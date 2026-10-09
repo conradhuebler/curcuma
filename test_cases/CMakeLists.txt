@@ -385,6 +385,20 @@ add_test(NAME gfnff_numgrad_builtin
 set_tests_properties(gfnff_numgrad_builtin
     PROPERTIES TIMEOUT 120 LABELS "gfnff;gradient;cpu")
 
+# Claude Generated (Oct 2026): -gfnff.inversion_role_rule reference|sorted|orbit -
+# default == reference, sorted/orbit atom-order invariant, analytic == FD gradient.
+# Inputs: GMTKN55 RSE43/P25 and BHPERI/04ts (test_cases/revgfnff/_log/INVERSION_ORDER_STATUS.md).
+add_executable(test_gfnff_inversion_roles test_gfnff_inversion_roles.cpp)
+target_link_libraries(test_gfnff_inversion_roles curcuma_core)
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_inversion_roles REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_inversion_roles
+         COMMAND test_gfnff_inversion_roles ${CMAKE_CURRENT_SOURCE_DIR}/gfnff_inversion_roles
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_inversion_roles
+    PROPERTIES TIMEOUT 300 LABELS "gfnff;gradient;cpu")
+
 # NOTE (Claude Generated, June 2026): the former gfnff_numgrad_fixed_charges ctest was
 # removed. It compared the analytical gradient against the FIXED-charge finite difference
 # (--fixed-charges, EEQ frozen) on the premise that the analytical gradient was a

@@ -368,6 +368,11 @@ parameters were fitted on. That needs an external verdict (r²SCAN-3c on the aff
 structures) before it can become a default. The charge placement is the largest and the
 clearest: which fragment carries an ion's charge must follow the chemistry, not the input
 file. Status: **open, measured, mechanisms partly identified.**
+**Inversion row, Oct 2026**: mechanism confirmed (ssort early exit, hub + ll channel; sensitive even
+to the last bits of the coordinates — `ICONF/N3P3H12_1` 7.84 kcal/mol is real). Two opt-in fixes,
+`-gfnff.inversion_role_rule sorted|orbit`, with an r2SCAN-3c comparison on 25 reactions: `sorted`
+leans weakly closer, `orbit` neutral and the only smooth one. Default unchanged, operator's call —
+[GFNFF_INVERSION_ROLE_RULE.md](GFNFF_INVERSION_ROLE_RULE.md), `test_cases/revgfnff/_log/INVERSION_ORDER_STATUS.md`.
 
 ### 18. Three-body (ATM) dispersion is absent from GFN-FF
 GFN-FF's dispersion is pairwise (`gfnff_gdisp0.f90` `d3_gradient`); D4 proper carries an
