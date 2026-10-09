@@ -60,7 +60,9 @@ def welldump(binp, pair, cfg, r):
 
 # half-order rows (sigma excess) are uncapped (ff_workspace_gfnff.cpp, P3 uncap = halfOrderWeight
 # = 1 at order 0.5); the pi-excess rows of O-O / S-S have no half-order row and keep the y = 2 cap.
-UNCAP = {"Cl2-": 1.0, "F2-": 1.0, "Br2-": 1.0, "I2-": 1.0, "ClF-": 1.0, "O2-": 0.0, "S2-": 0.0}
+UNCAP = {"Cl2-": 1.0, "F2-": 1.0, "Br2-": 1.0, "I2-": 1.0, "ClF-": 1.0, "O2-": 0.0, "S2-": 0.0,
+         # mixed interhalogens (Oct 2026): sigma-excess half-order rows, uncapped like ClF-
+         "BrCl-": 1.0, "BrF-": 1.0, "ICl-": 1.0, "IF-": 1.0, "IBr-": 1.0}
 
 
 def share_min_one(x, a):

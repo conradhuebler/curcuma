@@ -1,0 +1,179 @@
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf BrokenSym 1,1 MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 1.61201100
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 1.72081320
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 1.82961540
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 1.93841760
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 2.04721980
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 2.15602200
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 2.26482420
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 2.37362640
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 2.59123080
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 2.80883520
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 3.02643960
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 3.24404400
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 3.46164840
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 3.89685720
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 4.33206600
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 4.87607700
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 5.42008800
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 5.96409900
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 6.50811000
+*
+$new_job
+! r2SCAN-3c TightSCF EnGrad UKS SlowConv
+%pal nprocs 4 end
+%maxcore 2000
+%scf MaxIter 500 end
+* xyz 0 1
+Br 0.00000000 0.00000000 -0.02002200
+Cl 0.00000000 0.00000000 7.59613200
+*

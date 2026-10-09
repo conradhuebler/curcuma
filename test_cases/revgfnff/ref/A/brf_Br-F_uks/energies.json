@@ -1,0 +1,174 @@
+{
+ "class": "A",
+ "system": "brf_Br-F_uks",
+ "tag": "Br-F rigid stretch, UKS broken symmetry, independent per point",
+ "charge": 0,
+ "mult": 1,
+ "uks": true,
+ "broken_sym": true,
+ "n_points": 20,
+ "n_ok": 20,
+ "orca_rc": 0,
+ "points": [
+  {
+   "point": 0,
+   "label": "r=1.3375",
+   "energy_eh": -2673.69613710986,
+   "s2": 0.0,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 1,
+   "label": "r=1.4267",
+   "energy_eh": -2673.799435473664,
+   "s2": 0.0,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 2,
+   "label": "r=1.5159",
+   "energy_eh": -2673.85979281491,
+   "s2": 0.0,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 3,
+   "label": "r=1.6051",
+   "energy_eh": -2673.892688379817,
+   "s2": 0.0,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 4,
+   "label": "r=1.6942",
+   "energy_eh": -2673.907998701016,
+   "s2": 0.0,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 5,
+   "label": "r=1.7834",
+   "energy_eh": -2673.912090469348,
+   "s2": 0.0,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 6,
+   "label": "r=1.8726",
+   "energy_eh": -2673.828558271997,
+   "s2": 1.005274,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 7,
+   "label": "r=1.9617",
+   "energy_eh": -2673.837533013101,
+   "s2": 1.005236,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 8,
+   "label": "r=2.1401",
+   "energy_eh": -2673.880315658963,
+   "s2": 0.0,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 9,
+   "label": "r=2.3184",
+   "energy_eh": -2673.839923602786,
+   "s2": 1.0055,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 10,
+   "label": "r=2.4967",
+   "energy_eh": -2673.835573673463,
+   "s2": 1.005878,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 11,
+   "label": "r=2.6751",
+   "energy_eh": -2673.83179359727,
+   "s2": 1.005819,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 12,
+   "label": "r=2.8534",
+   "energy_eh": -2673.822395955276,
+   "s2": 1.004903,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 13,
+   "label": "r=3.2101",
+   "energy_eh": -2673.823675597911,
+   "s2": 1.005243,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 14,
+   "label": "r=3.5668",
+   "energy_eh": -2673.820764469584,
+   "s2": 1.005048,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 15,
+   "label": "r=4.0126",
+   "energy_eh": -2673.818804957131,
+   "s2": 1.004952,
+   "hirshfeld": null,
+   "source": "independent"
+  },
+  {
+   "point": 16,
+   "label": "r=4.4585",
+   "energy_eh": -2673.817514600617,
+   "s2": 1.00494,
+   "hirshfeld": null,
+   "source": "independent"
+  },
+  {
+   "point": 17,
+   "label": "r=4.9043",
+   "energy_eh": -2673.81717542431,
+   "s2": 1.004926,
+   "hirshfeld": null,
+   "source": "independent"
+  },
+  {
+   "point": 18,
+   "label": "r=5.3502",
+   "energy_eh": -2673.817711839644,
+   "s2": 1.004918,
+   "hirshfeld": null,
+   "source": "independent"
+  },
+  {
+   "point": 19,
+   "label": "r=6.2419",
+   "energy_eh": -2673.816994397058,
+   "s2": 1.004908,
+   "hirshfeld": null,
+   "source": "rerun SlowConv MaxIter 1000 nprocs 4 (/var/tmp/x2ih/classA/brf_pt19b)"
+  }
+ ]
+}

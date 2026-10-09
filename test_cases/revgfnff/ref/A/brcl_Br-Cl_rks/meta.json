@@ -1,0 +1,29 @@
+{
+ "date": "2026-10-09T10:05:15",
+ "host": "fjodor",
+ "curcuma_head": "45ceb5f1",
+ "orca": "/opt/orca/orca",
+ "script": "scripts/revgfnff_ref.py",
+ "argv": [
+  "run",
+  "--classes",
+  "A",
+  "--only",
+  "brcl",
+  "ibr",
+  "icl",
+  "if",
+  "brf",
+  "--jobs",
+  "3",
+  "--nprocs",
+  "4",
+  "--uks-inside-out",
+  "--slowconv"
+ ],
+ "orca_version": "6.0.0",
+ "keywords": "r2SCAN-3c TightSCF EnGrad",
+ "nprocs": 4,
+ "uks": false,
+ "broken_sym": false
+}

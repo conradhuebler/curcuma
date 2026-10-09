@@ -59,6 +59,11 @@ static constexpr Entry kPairEntries[] = {
     { 35, 35,   1.183487,   1.224448,   1.021135,   0.067712 },   // Br-Br (n = 1, fit rms 0.79) X2BR:pair br2_Br-Br class-A r2SCAN-3c, hand-inserted (_log/X2_SCOPE_STATUS.md)
     { 53, 53,   1.637324,   1.237805,   0.796582,   0.102556 },   // I-I (n = 1, fit rms 0.62) X2I:pair i2_I-I class-A r2SCAN-3c, hand-inserted (_log/I2_CLF_STATUS.md)
     {  9, 17,   1.173822,   1.544609,   2.347998,   0.098277 },   // Cl-F (n = 1, fit rms 1.21)
+    { 17, 35,   1.444556,   1.504247,   1.086285,   0.070941 },   // Br-Cl (n = 1, brcl_Br-Cl, class-A r2SCAN-3c, fit rms 0.82) X2IH:pair
+    {  9, 35,   1.020019,   1.364448,   1.322225,   0.050333 },   // Br-F (n = 1, brf_Br-F, class-A r2SCAN-3c, fit rms 1.16) X2IH:pair
+    { 17, 53,   1.724344,   1.495874,   0.753227,   0.132171 },   // I-Cl (n = 1, icl_I-Cl, class-A r2SCAN-3c, fit rms 0.76) X2IH:pair
+    {  9, 53,   1.336261,   1.344905,   0.732387,   0.043491 },   // I-F (n = 1, if_I-F, class-A r2SCAN-3c, fit rms 1.46) X2IH:pair
+    { 35, 53,   1.385710,   1.231422,   0.757241,   0.116270 },   // I-Br (n = 1, ibr_I-Br, class-A r2SCAN-3c, fit rms 0.59) X2IH:pair
     {  1, 17,   1.850313,   1.577804,   0.465050,   0.001089 },   // Cl-H (n = 1, fit rms 2.55)
     {  7, 17,   0.634339,   0.300000,   1.423038,  -0.036624 },   // Cl-N (n = 1, fit rms 1.22)
     {  8, 17,   0.870406,   1.523319,   1.727707,   0.127577 },   // Cl-O (n = 1, fit rms 1.26)
@@ -109,6 +114,11 @@ static constexpr OrderEntry kOrderEntries[] = {
     { 17, 17, 1,   1.825132,   1.854651,   1.235720,   0.034200 },   // Cl-Cl order 1 (n = 1, cl2_Cl-Cl, fit rms 1.07)
     { 35, 35, 1,   1.183487,   1.224448,   1.021135,   0.067712 },   // Br-Br order 1 (n = 1, br2_Br-Br, fit rms 0.79) X2BR:order1 hand-inserted (_log/X2_SCOPE_STATUS.md)
     { 53, 53, 1,   1.637324,   1.237805,   0.796582,   0.102556 },   // I-I order 1 (n = 1, i2_I-I, fit rms 0.62) X2I:order1 hand-inserted (_log/I2_CLF_STATUS.md)
+    { 17, 35, 1,   1.444556,   1.504247,   1.086285,   0.070941 },   // Br-Cl order 1 (n = 1, brcl_Br-Cl, class-A r2SCAN-3c, fit rms 0.82) X2IH:order1
+    {  9, 35, 1,   1.020019,   1.364448,   1.322225,   0.050333 },   // Br-F order 1 (n = 1, brf_Br-F, class-A r2SCAN-3c, fit rms 1.16) X2IH:order1
+    { 17, 53, 1,   1.724344,   1.495874,   0.753227,   0.132171 },   // I-Cl order 1 (n = 1, icl_I-Cl, class-A r2SCAN-3c, fit rms 0.76) X2IH:order1
+    {  9, 53, 1,   1.336261,   1.344905,   0.732387,   0.043491 },   // I-F order 1 (n = 1, if_I-F, class-A r2SCAN-3c, fit rms 1.46) X2IH:order1
+    { 35, 53, 1,   1.385710,   1.231422,   0.757241,   0.116270 },   // I-Br order 1 (n = 1, ibr_I-Br, class-A r2SCAN-3c, fit rms 0.59) X2IH:order1
     // S-S order 3 (s2_SDS, s 0.704767 ca 0.718655 beta 0.753023 dr0 0.129960, fit rms 6.70) was hand-inserted
     // here by the PI_STAR campaign and REMOVED again (Sep 26, 2026, PI_STAR_STATUS.md section 12): with no
     // S-S order-1 row, findOrder clamps EVERY S-S bond onto it, so default rev-gfnff moved on 19 GMTKN55
@@ -160,6 +170,11 @@ static constexpr HalfOrderEntry kHalfOrderEntries[] = {
     // Sep 27, 2026 (section 8.3): joint refit with the harris row on the EXTENDED bonded range (17 points
     // 2.04-6.00 A); previous row 2.155195, 1.384566, 0.343513, 0.505417 (rms 3.54 on that range).
     { 53, 53,   2.708738,   1.280517,   0.214582,   0.507642 },   // I-I order 0.5 (I2-, DLPNO-CCSD(T), joint refit on the extended range, bonded rms 1.16 LOO 1.88) X2I:half
+    { 17, 35,    1.541342,    1.262977,    0.361884,    0.495982 },   // Br-Cl order 0.5 (BrCl-, DLPNO-CCSD(T), joint refit recX, bonded rms 1.22 LOO 2.54, _log/X2_INTERHALOGEN_FIT_STATUS.md) X2IH:half
+    {  9, 35,    1.425150,    1.193860,    0.436699,    0.331513 },   // Br-F order 0.5 (BrF-, DLPNO-CCSD(T) F- convention, joint refit recX, bonded rms 1.84 LOO 2.86, _log/X2_INTERHALOGEN_FIT_STATUS.md) X2IH:half
+    { 17, 53,    2.062258,    1.367175,    0.315061,    0.509115 },   // I-Cl order 0.5 (ICl-, DLPNO-CCSD(T), joint refit recX, bonded rms 1.19 LOO 2.16, _log/X2_INTERHALOGEN_FIT_STATUS.md) X2IH:half
+    {  9, 53,    2.051228,    1.219794,    0.240366,    0.262877 },   // I-F order 0.5 (IF-, DLPNO-CCSD(T), joint refit recX, bonded rms 2.09 LOO 4.43, _log/X2_INTERHALOGEN_FIT_STATUS.md) X2IH:half
+    { 35, 53,    1.969915,    1.258291,    0.332681,    0.527097 },   // I-Br order 0.5 (IBr-, DLPNO-CCSD(T), joint refit recX, bonded rms 1.18 LOO 1.81, _log/X2_INTERHALOGEN_FIT_STATUS.md) X2IH:half
 };
 
 static constexpr std::size_t kHalfOrderCount = sizeof(kHalfOrderEntries) / sizeof(kHalfOrderEntries[0]);

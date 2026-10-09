@@ -1,0 +1,519 @@
+{
+ "class": "E",
+ "system": "ibrm_I-Br-_dlpno_ccsdt",
+ "tag": "I-Br(-) rigid stretch, DLPNO-CCSD(T) SIE-free reference (Oct 2026 interhalogen campaign, X2_INTERHALOGEN_FIT_STATUS.md)",
+ "method": "DLPNO-CCSD(T) aug-cc-pVTZ aug-cc-pVTZ/C RIJCOSX def2/J TightSCF (I: aug-cc-pVTZ-PP + SK-MCDHF-RSC ECP)",
+ "charge": -1,
+ "mult": 2,
+ "n_points": 20,
+ "n_ok": 20,
+ "s2_ideal": 0.75,
+ "grid_note": "Cl2- DLPNO grid scaled by r_eq(IBr)/r_eq(Cl2) = 2.5116/2.0315 (r2SCAN-3c) + gap fill + tail",
+ "branch_note": "r < 1.2 r_eq: unguided UHF ('u'); beyond: fragment-guided UHF (orca_mergefrag, MORead), reference branch 'b' = Br- guess; 'alt_branch' = the opposite guess where computed",
+ "fragment_energies_eh": {
+  "Br": -2572.667796358219,
+  "Br-": -2572.791521009153,
+  "I": -294.864677780441,
+  "I-": -294.980366679532,
+  "asymptote_eh": -2867.656198789594,
+  "asymptote": "Br- + I",
+  "asymptote_gap_kcal": 5.042510412023719,
+  "atom": -294.864677780441,
+  "anion": -2572.791521009153,
+  "note": "minimum of the grid: r=3.0139, E - asymptote = -26.27 kcal/mol"
+ },
+ "points": [
+  {
+   "point": 0,
+   "label": "r=1.8836",
+   "energy_eh": -2867.347242441684,
+   "branch": "u",
+   "s2": 0.750211,
+   "t1_diagnostic": 0.009012177,
+   "hirshfeld_charge_spin": [
+    [
+     -0.575732,
+     0.485218
+    ],
+    [
+     -0.410043,
+     0.500563
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 1,
+   "label": "r=2.0093",
+   "energy_eh": -2867.46570019779,
+   "branch": "u",
+   "s2": 0.750365,
+   "t1_diagnostic": 0.01255104,
+   "hirshfeld_charge_spin": [
+    [
+     0.092415,
+     -0.16396
+    ],
+    [
+     -1.080589,
+     1.152137
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 2,
+   "label": "r=2.1349",
+   "energy_eh": -2867.539848346057,
+   "branch": "u",
+   "s2": 0.751476,
+   "t1_diagnostic": 0.023760764,
+   "hirshfeld_charge_spin": [
+    [
+     -0.128087,
+     0.085132
+    ],
+    [
+     -0.863643,
+     0.906598
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 3,
+   "label": "r=2.2604",
+   "energy_eh": -2867.603428441956,
+   "branch": "u",
+   "s2": 0.762061,
+   "t1_diagnostic": 0.007617949,
+   "hirshfeld_charge_spin": [
+    [
+     -0.569929,
+     0.610119
+    ],
+    [
+     -0.429773,
+     0.389582
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 4,
+   "label": "r=2.3860",
+   "energy_eh": -2867.642067329285,
+   "branch": "u",
+   "s2": 0.76406,
+   "t1_diagnostic": 0.008108628,
+   "hirshfeld_charge_spin": [
+    [
+     -0.539201,
+     0.592407
+    ],
+    [
+     -0.460734,
+     0.407521
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 5,
+   "label": "r=2.5116",
+   "energy_eh": -2867.667553068492,
+   "branch": "u",
+   "s2": 0.765029,
+   "t1_diagnostic": 0.008122368,
+   "hirshfeld_charge_spin": [
+    [
+     -0.519065,
+     0.58728
+    ],
+    [
+     -0.48092,
+     0.412695
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 6,
+   "label": "r=2.6372",
+   "energy_eh": -2867.683199571015,
+   "branch": "u",
+   "s2": 0.765825,
+   "t1_diagnostic": 0.008197751,
+   "hirshfeld_charge_spin": [
+    [
+     -0.500573,
+     0.586917
+    ],
+    [
+     -0.499432,
+     0.413072
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 7,
+   "label": "r=2.7627",
+   "energy_eh": -2867.692322540217,
+   "branch": "u",
+   "s2": 0.766727,
+   "t1_diagnostic": 0.008308043,
+   "hirshfeld_charge_spin": [
+    [
+     -0.492774,
+     0.591028
+    ],
+    [
+     -0.507237,
+     0.408967
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 8,
+   "label": "r=3.0139",
+   "energy_eh": -2867.698057028631,
+   "branch": "b",
+   "s2": 0.768999,
+   "t1_diagnostic": 0.00912828,
+   "hirshfeld_charge_spin": [
+    [
+     -0.44723,
+     0.612109
+    ],
+    [
+     -0.552783,
+     0.387889
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ],
+   "alt_branch": {
+    "branch": "a",
+    "energy_eh": -2867.698050334685,
+    "hirshfeld_charge_spin": [
+     [
+      -0.44724,
+      0.612095
+     ],
+     [
+      -0.552773,
+      0.387903
+     ]
+    ],
+    "uhf_stability": [
+     "stable"
+    ],
+    "minus_ref_kcal": 0.00420051455472948
+   }
+  },
+  {
+   "point": 9,
+   "label": "r=3.2650",
+   "energy_eh": -2867.695115914968,
+   "branch": "b",
+   "s2": 0.770764,
+   "t1_diagnostic": 0.011820567,
+   "hirshfeld_charge_spin": [
+    [
+     -0.378021,
+     0.671407
+    ],
+    [
+     -0.622006,
+     0.328591
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 10,
+   "label": "r=3.3729",
+   "energy_eh": -2867.692565042747,
+   "branch": "b",
+   "s2": 0.770514,
+   "t1_diagnostic": 0.014127766,
+   "hirshfeld_charge_spin": [
+    [
+     -0.335946,
+     0.714853
+    ],
+    [
+     -0.664061,
+     0.285145
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ],
+   "alt_branch": {
+    "branch": "a",
+    "energy_eh": -2867.692564439822,
+    "hirshfeld_charge_spin": [
+     [
+      -0.335741,
+      0.715095
+     ],
+     [
+      -0.664267,
+      0.284902
+     ]
+    ],
+    "uhf_stability": [
+     "stable"
+    ],
+    "minus_ref_kcal": 0.00037834112211612773
+   }
+  },
+  {
+   "point": 11,
+   "label": "r=3.5162",
+   "energy_eh": -2867.688501963321,
+   "branch": "b",
+   "s2": 0.768832,
+   "t1_diagnostic": 0.017675265,
+   "hirshfeld_charge_spin": [
+    [
+     -0.275873,
+     0.782056
+    ],
+    [
+     -0.724156,
+     0.217945
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 12,
+   "label": "r=3.7673",
+   "energy_eh": -2867.680996026851,
+   "branch": "b",
+   "s2": 0.765108,
+   "t1_diagnostic": 0.021022785,
+   "hirshfeld_charge_spin": [
+    [
+     -0.174299,
+     0.876454
+    ],
+    [
+     -0.825725,
+     0.12354
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ],
+   "alt_branch": {
+    "branch": "a",
+    "energy_eh": -2867.680995590573,
+    "hirshfeld_charge_spin": [
+     [
+      -0.174287,
+      0.876468
+     ],
+     [
+      -0.825737,
+      0.123525
+     ]
+    ],
+    "uhf_stability": [
+     "stable"
+    ],
+    "minus_ref_kcal": 0.00027376873014098416
+   }
+  },
+  {
+   "point": 13,
+   "label": "r=4.0185",
+   "energy_eh": -2867.674499192878,
+   "branch": "b",
+   "s2": 0.762778,
+   "t1_diagnostic": 0.019385215,
+   "hirshfeld_charge_spin": [
+    [
+     -0.119741,
+     0.930638
+    ],
+    [
+     -0.880275,
+     0.069371
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 14,
+   "label": "r=4.5208",
+   "energy_eh": -2867.666094138883,
+   "branch": "b",
+   "s2": 0.76115,
+   "t1_diagnostic": 0.011044968,
+   "hirshfeld_charge_spin": [
+    [
+     -0.059888,
+     0.977341
+    ],
+    [
+     -0.940184,
+     0.022658
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ],
+   "alt_branch": {
+    "branch": "a",
+    "energy_eh": -2867.657646225075,
+    "hirshfeld_charge_spin": [
+     [
+      -0.945456,
+      0.033029
+     ],
+     [
+      -0.054547,
+      0.966977
+     ]
+    ],
+    "uhf_stability": [
+     "stable"
+    ],
+    "minus_ref_kcal": 5.301145950143634
+   }
+  },
+  {
+   "point": 15,
+   "label": "r=5.0231",
+   "energy_eh": -2867.662365019541,
+   "branch": "b",
+   "s2": 0.760847,
+   "t1_diagnostic": 0.008506661,
+   "hirshfeld_charge_spin": [
+    [
+     -0.028574,
+     0.992252
+    ],
+    [
+     -0.971419,
+     0.007671
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 16,
+   "label": "r=6.0000",
+   "energy_eh": -2867.659124415739,
+   "branch": "b",
+   "s2": 0.760796,
+   "t1_diagnostic": 0.007073651,
+   "hirshfeld_charge_spin": [
+    [
+     -0.038711,
+     0.999543
+    ],
+    [
+     -0.96185,
+     0.001074
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 17,
+   "label": "r=7.5000",
+   "energy_eh": -2867.657476073684,
+   "branch": "b",
+   "s2": 0.760808,
+   "t1_diagnostic": 0.00706378,
+   "hirshfeld_charge_spin": [
+    [
+     0.003867,
+     0.999293
+    ],
+    [
+     -1.002101,
+     3.7e-05
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 18,
+   "label": "r=9.0000",
+   "energy_eh": -2867.656870975644,
+   "branch": "b",
+   "s2": 0.760811,
+   "t1_diagnostic": 0.007063731,
+   "hirshfeld_charge_spin": [
+    [
+     0.000376,
+     0.999684
+    ],
+    [
+     -0.999667,
+     2e-06
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  },
+  {
+   "point": 19,
+   "label": "r=12.0000",
+   "energy_eh": -2867.656482155807,
+   "branch": "b",
+   "s2": 0.760818,
+   "t1_diagnostic": 0.007069382,
+   "hirshfeld_charge_spin": [
+    [
+     9.3e-05,
+     0.999955
+    ],
+    [
+     -1.000025,
+     0.0
+    ]
+   ],
+   "uhf_stability": [
+    "stable"
+   ]
+  }
+ ]
+}

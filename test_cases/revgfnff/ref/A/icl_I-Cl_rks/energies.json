@@ -1,0 +1,155 @@
+{
+ "class": "A",
+ "system": "icl_I-Cl_rks",
+ "tag": "I-Cl rigid stretch, RKS",
+ "charge": 0,
+ "mult": 1,
+ "uks": false,
+ "broken_sym": false,
+ "n_points": 20,
+ "n_ok": 20,
+ "orca_rc": 0,
+ "wall_s": 2042.3,
+ "points": [
+  {
+   "point": 0,
+   "label": "r=1.7720",
+   "energy_eh": -757.669741411875,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 1,
+   "label": "r=1.8901",
+   "energy_eh": -757.784033128016,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 2,
+   "label": "r=2.0083",
+   "energy_eh": -757.849791918527,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 3,
+   "label": "r=2.1264",
+   "energy_eh": -757.884975355748,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 4,
+   "label": "r=2.2445",
+   "energy_eh": -757.901028908216,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 5,
+   "label": "r=2.3627",
+   "energy_eh": -757.905219716129,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 6,
+   "label": "r=2.4808",
+   "energy_eh": -757.9022087808,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 7,
+   "label": "r=2.5989",
+   "energy_eh": -757.894951562174,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 8,
+   "label": "r=2.8352",
+   "energy_eh": -757.874846374153,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 9,
+   "label": "r=3.0715",
+   "energy_eh": -757.853626763042,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 10,
+   "label": "r=3.3077",
+   "energy_eh": -757.834664934434,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 11,
+   "label": "r=3.5440",
+   "energy_eh": -757.819206193534,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 12,
+   "label": "r=3.7803",
+   "energy_eh": -757.807077647839,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 13,
+   "label": "r=4.2528",
+   "energy_eh": -757.791289108265,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 14,
+   "label": "r=4.7254",
+   "energy_eh": -757.782919407828,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 15,
+   "label": "r=5.3160",
+   "energy_eh": -757.778160997222,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 16,
+   "label": "r=5.9067",
+   "energy_eh": -757.776205965146,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 17,
+   "label": "r=6.4974",
+   "energy_eh": -757.775155323771,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 18,
+   "label": "r=7.0880",
+   "energy_eh": -757.774760491816,
+   "s2": null,
+   "hirshfeld": null
+  },
+  {
+   "point": 19,
+   "label": "r=8.2694",
+   "energy_eh": -757.774566417505,
+   "s2": null,
+   "hirshfeld": null
+  }
+ ]
+}

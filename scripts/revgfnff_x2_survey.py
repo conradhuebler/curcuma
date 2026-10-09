@@ -51,6 +51,15 @@ PAIRS = {
     # PI_STAR_STATUS 11.3: the 7.5 A point is in the wrong electronic state (+61.9 above O + O-)
     "O2-": ("O", "O", "o2m_O-O-_dlpno_ccsdt", PI, {7.5: "wrong electronic state (PI_STAR 11.3)"}),
     "S2-": ("S", "S", "s2m_S-S-_dlpno_ccsdt", PI, {}),
+    # mixed interhalogens (Oct 2026, _log/X2_INTERHALOGEN_FIT_STATUS.md). A = the anion carrier of
+    # the reference's lower asymptote; EA flag as for ClF- (experimental EA picks the same carrier).
+    # BrF-: the reference (aug-cc-pVTZ) puts Br- + F 1.56 kcal/mol below F- + Br, experiment the
+    # opposite; the model (EA rule) carries F-, so BrF- is referenced to F- + Br (status file 4).
+    "BrCl-": ("Cl", "Br", "brclm_Br-Cl-_dlpno_ccsdt", EA, {}),
+    "BrF-": ("F", "Br", "brfm_Br-F-_dlpno_ccsdt", EA, {}),
+    "ICl-": ("Cl", "I", "iclm_I-Cl-_dlpno_ccsdt", EA, {}),
+    "IF-": ("F", "I", "ifm_I-F-_dlpno_ccsdt", EA, {}),
+    "IBr-": ("Br", "I", "ibrm_I-Br-_dlpno_ccsdt", EA, {}),
 }
 
 

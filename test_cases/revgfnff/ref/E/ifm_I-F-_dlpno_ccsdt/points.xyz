@@ -1,0 +1,88 @@
+2
+E=-394.339811585775 charge=-1 mult=2 point=0 label=r=1.4568 branch=u
+I 0.0 0.0 0.0
+F 0.0 0.0 1.456800
+2
+E=-394.464478436673 charge=-1 mult=2 point=1 label=r=1.5539 branch=u
+I 0.0 0.0 0.0
+F 0.0 0.0 1.553900
+2
+E=-394.542949930549 charge=-1 mult=2 point=2 label=r=1.6510 branch=u
+I 0.0 0.0 0.0
+F 0.0 0.0 1.651000
+2
+E=-394.593453270511 charge=-1 mult=2 point=3 label=r=1.7481 branch=u
+I 0.0 0.0 0.0
+F 0.0 0.0 1.748100
+2
+E=-394.626381939003 charge=-1 mult=2 point=4 label=r=1.8452 branch=u
+I 0.0 0.0 0.0
+F 0.0 0.0 1.845200
+2
+E=-394.647622360616 charge=-1 mult=2 point=5 label=r=1.9424 branch=u
+I 0.0 0.0 0.0
+F 0.0 0.0 1.942400
+2
+E=-394.660771129123 charge=-1 mult=2 point=6 label=r=2.0395 branch=u
+I 0.0 0.0 0.0
+F 0.0 0.0 2.039500
+2
+E=-394.668318508473 charge=-1 mult=2 point=7 label=r=2.1366 branch=u
+I 0.0 0.0 0.0
+F 0.0 0.0 2.136600
+2
+E=-394.672729380329 charge=-1 mult=2 point=8 label=r=2.3309 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 2.330900
+2
+E=-394.669347009504 charge=-1 mult=2 point=9 label=r=2.5250 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 2.525000
+2
+E=-394.666793526131 charge=-1 mult=2 point=10 label=r=2.6085 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 2.608500
+2
+E=-394.662893888131 charge=-1 mult=2 point=11 label=r=2.7193 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 2.719300
+2
+E=-394.655144162835 charge=-1 mult=2 point=12 label=r=2.9135 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 2.913500
+2
+E=-394.647481571077 charge=-1 mult=2 point=13 label=r=3.1078 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 3.107800
+2
+E=-394.634312263902 charge=-1 mult=2 point=14 label=r=3.4963 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 3.496300
+2
+E=-394.627170671027 charge=-1 mult=2 point=15 label=r=3.8848 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 3.884800
+2
+E=-394.623064139305 charge=-1 mult=2 point=16 label=r=4.2565 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 4.256500
+2
+E=-394.618915612317 charge=-1 mult=2 point=17 label=r=5.0000 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 5.000000
+2
+E=-394.616435069039 charge=-1 mult=2 point=18 label=r=6.0000 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 6.000000
+2
+E=-394.615027837006 charge=-1 mult=2 point=19 label=r=7.5000 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 7.500000
+2
+E=-394.614473595452 charge=-1 mult=2 point=20 label=r=9.0000 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 9.000000
+2
+E=-394.614037462704 charge=-1 mult=2 point=21 label=r=12.0000 branch=b
+I 0.0 0.0 0.0
+F 0.0 0.0 12.000000

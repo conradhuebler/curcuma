@@ -69,6 +69,13 @@ MOL = {
     "cl2":    (0, 1, [("Cl", 0, 0, 0), ("Cl", 0, 0, 1.99)]),
     "br2":    (0, 1, [("Br", 0, 0, 0), ("Br", 0, 0, 2.28)]),   # X2_SCOPE_STATUS.md (Sep 2026): Br-Br order-1 row
     "i2":     (0, 1, [("I", 0, 0, 0), ("I", 0, 0, 2.67)]),     # I2_CLF_STATUS.md (Sep 2026): I-I order-1 row
+    # mixed interhalogens, order-1 rows of BrCl- / BrF- / ICl- / IF- / IBr- (Oct 2026,
+    # X2_INTERHALOGEN_FIT_STATUS.md); start = experimental r_e
+    "brcl":   (0, 1, [("Br", 0, 0, 0), ("Cl", 0, 0, 2.136)]),
+    "brf":    (0, 1, [("Br", 0, 0, 0), ("F", 0, 0, 1.759)]),
+    "icl":    (0, 1, [("I", 0, 0, 0), ("Cl", 0, 0, 2.321)]),
+    "if":     (0, 1, [("I", 0, 0, 0), ("F", 0, 0, 1.910)]),
+    "ibr":    (0, 1, [("I", 0, 0, 0), ("Br", 0, 0, 2.469)]),
     "n2":     (0, 1, [("N", 0, 0, 0), ("N", 0, 0, 1.10)]),
     "co":     (0, 1, [("C", 0, 0, 0), ("O", 0, 0, 1.13)]),
     "o2":     (0, 3, [("O", 0, 0, 0), ("O", 0, 0, 1.21)]),
@@ -130,6 +137,8 @@ CURVES = [
     ("br2", 0, 1, "Br-Br"),
     # I-I order-1 row, prerequisite of the I2- half-order row (I2_CLF_STATUS.md, Sep 2026)
     ("i2", 0, 1, "I-I"),
+    # mixed interhalogen order-1 rows (Oct 2026, X2_INTERHALOGEN_FIT_STATUS.md)
+    ("brcl", 0, 1, "Br-Cl"), ("brf", 0, 1, "Br-F"), ("icl", 0, 1, "I-Cl"), ("if", 0, 1, "I-F"), ("ibr", 0, 1, "I-Br"),
     # S-S (triplet S2) order row, prerequisite of the S2- pi-excess row (PI_STAR_STATUS.md, Sep 2026)
     ("s2", 0, 1, "S=S"),
 ]

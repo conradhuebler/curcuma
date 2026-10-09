@@ -1,0 +1,9 @@
+{
+ "date": "2026-10-09T18:02:17",
+ "host": "fjodor",
+ "orca": "/opt/orca/orca",
+ "orca_version": "6.0.0",
+ "keywords": "DLPNO-CCSD(T) aug-cc-pVTZ aug-cc-pVTZ/C RIJCOSX def2/J TightSCF (I: aug-cc-pVTZ-PP + SK-MCDHF-RSC ECP)",
+ "input_extra": "%pal nprocs 6-8, %maxcore 3000, %shark PGCFlag 0, OMP_NUM_THREADS=1, Hirshfeld print, UHF StabPerform + StabRestartUHFifUnstable; atomic fragments reused from clfm/br2m/i2m (re-verified to 0.0 Eh with these inputs)",
+ "note": "Operator-authorized campaign, see test_cases/revgfnff/_log/X2_INTERHALOGEN_FIT_STATUS.md. Driver /var/tmp/x2ih/x2ih_dlpno.py."
+}

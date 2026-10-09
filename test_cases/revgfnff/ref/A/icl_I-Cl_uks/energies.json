@@ -1,0 +1,174 @@
+{
+ "class": "A",
+ "system": "icl_I-Cl_uks",
+ "tag": "I-Cl rigid stretch, UKS broken symmetry, independent per point",
+ "charge": 0,
+ "mult": 1,
+ "uks": true,
+ "broken_sym": true,
+ "n_points": 20,
+ "n_ok": 20,
+ "orca_rc": 0,
+ "points": [
+  {
+   "point": 0,
+   "label": "r=1.7720",
+   "energy_eh": -757.669741402835,
+   "s2": 0.0,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 1,
+   "label": "r=1.8901",
+   "energy_eh": -757.784033116791,
+   "s2": 0.0,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 2,
+   "label": "r=2.0083",
+   "energy_eh": -757.849791896354,
+   "s2": 0.0,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 3,
+   "label": "r=2.1264",
+   "energy_eh": -757.884975360594,
+   "s2": 0.0,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 4,
+   "label": "r=2.2445",
+   "energy_eh": -757.806958827193,
+   "s2": 1.006218,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 5,
+   "label": "r=2.3627",
+   "energy_eh": -757.829580958783,
+   "s2": 1.006101,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 6,
+   "label": "r=2.4808",
+   "energy_eh": -757.842599290478,
+   "s2": 1.005947,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 7,
+   "label": "r=2.5989",
+   "energy_eh": -757.849042032009,
+   "s2": 1.005794,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 8,
+   "label": "r=2.8352",
+   "energy_eh": -757.850402083624,
+   "s2": 1.005571,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 9,
+   "label": "r=3.0715",
+   "energy_eh": -757.844598678326,
+   "s2": 1.005508,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 10,
+   "label": "r=3.3077",
+   "energy_eh": -757.837790263727,
+   "s2": 1.006019,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 11,
+   "label": "r=3.5440",
+   "energy_eh": -757.833189623474,
+   "s2": 1.006249,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 12,
+   "label": "r=3.7803",
+   "energy_eh": -757.829887440116,
+   "s2": 1.006277,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 13,
+   "label": "r=4.2528",
+   "energy_eh": -757.825901902463,
+   "s2": 1.006379,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 14,
+   "label": "r=4.7254",
+   "energy_eh": -757.82397435557,
+   "s2": 1.006539,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 15,
+   "label": "r=5.3160",
+   "energy_eh": -757.822920531483,
+   "s2": 1.006714,
+   "hirshfeld": null,
+   "source": "chained (salvaged)"
+  },
+  {
+   "point": 16,
+   "label": "r=5.9067",
+   "energy_eh": -757.82278293093,
+   "s2": 1.006827,
+   "hirshfeld": null,
+   "source": "independent"
+  },
+  {
+   "point": 17,
+   "label": "r=6.4974",
+   "energy_eh": -757.822304420652,
+   "s2": 1.006874,
+   "hirshfeld": null,
+   "source": "independent"
+  },
+  {
+   "point": 18,
+   "label": "r=7.0880",
+   "energy_eh": -757.822191102491,
+   "s2": 1.006902,
+   "hirshfeld": null,
+   "source": "independent"
+  },
+  {
+   "point": 19,
+   "label": "r=8.2694",
+   "energy_eh": -757.822248730415,
+   "s2": 1.006902,
+   "hirshfeld": null,
+   "source": "independent"
+  }
+ ]
+}

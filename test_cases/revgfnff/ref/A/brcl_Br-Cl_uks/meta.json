@@ -1,0 +1,14 @@
+{
+ "date": "2026-10-09T17:47:30",
+ "host": "fjodor",
+ "curcuma_head": "45ceb5f1",
+ "orca": "/opt/orca/orca",
+ "script": "scripts/revgfnff_ref.py",
+ "argv": [],
+ "orca_version": "6.0.0",
+ "keywords": "r2SCAN-3c TightSCF EnGrad",
+ "nprocs": 2,
+ "uks": true,
+ "broken_sym": true,
+ "note": "independent per-point jobs (/var/tmp/x2ih/classA_indep.py); chained run stalled in TRAH, its converged points salvaged (X2_INTERHALOGEN_FIT_STATUS.md section 1)"
+}

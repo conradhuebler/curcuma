@@ -81,6 +81,11 @@ inline constexpr HarrisEntry kHarrisEntries[] = {
     // 9.20 -> 1.54 (LOO 6.46). Previous row: -11.8546099202, -198.5314773496, 0.05 (I2_CLF 12).
     // Sep 27, 2026 (section 8.3): refit again on the extended range; previous 100.7065823477, 0, 0.5.
     { 9, 17, 133.4827130410, 0.0, 0.1000000000 },               // Cl-F (ClF-, DLPNO-CCSD(T), joint refit on the extended range, g constant) X2CLF:harris
+    { 17, 35, 113.8247548975, 0.0000000000, 0.1000000000 },   // Br-Cl (BrCl-, DLPNO-CCSD(T), joint refit recX, g constant) X2IH:harris
+    { 9, 35, 189.2013272467, 0.0000000000, 0.1000000000 },   // Br-F (BrF-, DLPNO-CCSD(T), joint refit recX, g constant) X2IH:harris
+    { 17, 53, 122.4833128177, 0.0000000000, 0.1000000000 },   // I-Cl (ICl-, DLPNO-CCSD(T), joint refit recX, g constant) X2IH:harris
+    { 9, 53, 200.7157234060, 0.0000000000, 0.1000000000 },   // I-F (IF-, DLPNO-CCSD(T), joint refit recX, g constant) X2IH:harris
+    { 35, 53, 122.2341205377, 0.0000000000, 0.1000000000 },   // I-Br (IBr-, DLPNO-CCSD(T), joint refit recX, g constant) X2IH:harris
     // O-O / S-S: DLPNO-CCSD(T) O2- / S2- curves (PI_STAR_STATUS.md), kappa = 0 free-charge target
     // with the FINAL pi-excess well row baked in, bonded points only (O 12, r = 1.01-1.96 A; S 11,
     // r = 1.60-2.60 A). REFIT Sep 26, 2026 (section 12) after the well refit: the first O-O row

@@ -1,0 +1,19 @@
+{
+ "date": "2026-10-09T09:13:00",
+ "host": "fjodor",
+ "curcuma_head": "45ceb5f1",
+ "orca": "/opt/orca/orca",
+ "script": "scripts/revgfnff_ref.py",
+ "argv": [
+  "plan",
+  "--classes",
+  "A",
+  "--only",
+  "brcl",
+  "ibr",
+  "icl",
+  "if",
+  "brf"
+ ],
+ "keywords": "r2SCAN-3c TightSCF Opt"
+}
