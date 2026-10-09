@@ -35,6 +35,14 @@ Optional **continuous window** (`frag_charge_s_max` > 1, opt-in): fragment pairs
 corners, at most `frag_charge_max_edges`) with a merged corner, so the energy stays continuous
 where the fragment count changes. The analytic gradient includes the blend weights.
 
+**Window scope** (`frag_charge_window_scope`, Oct 2026): `x2` (default) opens the window only for
+atom pairs the rev-gfnff X2- model is calibrated for. That means net charge -1 and an element pair
+with a half-order or pi-excess well row, the same test as `rev_excess_bond_extend`. `all` is the
+earlier behaviour (every contact). In x2 mode, `he2+_1.0` no longer moves (was -233 kcal/mol at
+`s_max` 1.1), and the seven X2- curves are bit-identical. The non-X2 window gains (BH76 48.5 ->
+42.3) are also gone. GMTKN55 WTMAD-2 at `s_max` 1.1: off 92.60, all 91.50, x2 92.65.
+Details: `test_cases/revgfnff/_log/FRAG_CHARGE_WINDOW_SCOPE_STATUS.md`.
+
 `reference` reproduces the pprcht/xtb rule bit for bit. Engaged only for charge != 0 with two or
 more fragments, on the CPU path, and not in `topology_mode react`.
 

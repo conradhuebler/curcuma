@@ -199,6 +199,11 @@ std::vector<GFNFF::FragEdge> GFNFF::fragWindowEdges(const std::vector<int>& frag
             const int fj = fraglist[j] - 1;
             if (fi == fj || fi < 0 || fj < 0 || fi >= nfrag || fj >= nfrag)
                 continue;
+            // frag_charge_window_scope x2 (Oct 2026): only a contact the X2- model is calibrated
+            // for may blend with a merged corner; any other contact keeps the discrete placement
+            // (FRAG_CHARGE_WINDOW_SCOPE_STATUS.md: he2+_1.0 -233 kcal/mol from an unscoped window).
+            if (m_frag_window_x2_only && !revX2WindowElements(i, j))
+                continue;
             const double r = (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm();
             const double thr = fragPass1Threshold(i, j);
             if (thr <= 0.0 || r >= m_frag_s_max * thr)

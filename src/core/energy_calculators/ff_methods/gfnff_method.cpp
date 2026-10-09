@@ -664,6 +664,16 @@ GFNFF::GFNFF(const json& parameters)
         }
         m_frag_ensemble = (fm == "ensemble");
         m_frag_s_max = std::max(1.0, m_parameters.value("frag_charge_s_max", 1.0));  // 1.0 = no window (placement rule only)
+        {
+            // hardcoded fallback = the PARAM default in gfnff.h (see the caveat above)
+            std::string ws = m_parameters.value("frag_charge_window_scope", std::string("x2"));
+            std::transform(ws.begin(), ws.end(), ws.begin(), [](unsigned char c) { return std::tolower(c); });
+            if (ws != "x2" && ws != "all") {
+                CurcumaLogger::warn(fmt::format("GFNFF: unknown frag_charge_window_scope '{}', using 'x2'", ws));
+                ws = "x2";
+            }
+            m_frag_window_x2_only = (ws == "x2");
+        }
         m_frag_tau_eh = std::max(1e-6, m_parameters.value("frag_charge_tau", 1.0)) / 627.5094740631;
         m_frag_sigma = std::max(1e-6, m_parameters.value("frag_charge_sigma", 0.05));
         m_frag_atomic_ea = m_parameters.value("frag_charge_atomic_ea", false);        // opt-in, I2_CLF_STATUS.md
@@ -1333,7 +1343,18 @@ std::vector<std::pair<int,int>> GFNFF::perceiveGeometricBonds() const
 // ---------------------------------------------------------------------------------------------
 bool GFNFF::revX2PairElements(int i, int j) const
 {
-    if (m_rev_bond_extend <= 1.0 || m_charge != -1 || i == j || i < 0 || j < 0 || i >= m_atomcount || j >= m_atomcount)
+    if (m_rev_bond_extend <= 1.0)
+        return false;
+    return revX2WindowElements(i, j);
+}
+
+// Claude Generated (Oct 2026, test_cases/revgfnff/_log/FRAG_CHARGE_WINDOW_SCOPE_STATUS.md): the
+// element/charge half of the 2c-3e candidate test, without the rev_excess_bond_extend switch, so
+// the frag_charge_model ensemble window can be scoped to exactly the pairs the X2- model is
+// calibrated for (frag_charge_window_scope x2) even when the bond extension itself is off.
+bool GFNFF::revX2WindowElements(int i, int j) const
+{
+    if (m_charge != -1 || i == j || i < 0 || j < 0 || i >= m_atomcount || j >= m_atomcount)
         return false;
     const int zi = m_atoms[i], zj = m_atoms[j];
     if (RevWellTableV2::hasHalfOrder(zi, zj))
