@@ -86,3 +86,22 @@ unphysical ion energetics in those reaction energies.
 - Tested: GMTKN55, MOR41, S30L-CI, the Cl2- / H3O+(H2O)2 cases of `cli_gfnff_05_frag_charge_ensemble`
   and `gfnff_frag_charge_history`. **Not tested**: periodic systems, charged systems with more than
   a few fragments in a window, long MD with the window on.
+- **Known limitation, documented not fixed (Oct 10, 2026)**: stage 1's parity filter
+  (`if (ne & 1L) ++c.radicals;`, `gfnff_frag_charge.cpp`) counts raw electron-count parity, not true
+  open-shell character, so a genuine ground-state triplet with an even electron count (O2, S2, SO,
+  ...) is scored as closed-shell. For a charged system like `[O2...CH3]-` the rule can place the
+  charge on the wrong fragment (confirmed: both atom orders give the identical wrong placement,
+  weight 1.000, charge on CH3 instead of O2; vertical EA favours O2, 0.45 eV > CH3 0.08 eV). A
+  narrower fix (rank by ground-state unpaired-electron count, a small triplet lookup table plus
+  Hund's rule) was tried and found to be structurally impossible: O2+CH3 and O2+NH2 have identical
+  spin bookkeeping under either placement but need opposite answers (EA(CH3) 0.08 < EA(O2) 0.45 <
+  EA(NH2) 0.77 eV), so no parity/spin-only rule can resolve it — a real fix needs a per-fragment
+  electron-affinity-type quantity (a molecular EA table, or the full GFN2-derived "P1" currency; see
+  [[Ladungsplatzierung bei geladenen Mehrfragment-Systemen in GFN-FF - was ist physikalisch besser]]
+  in the vault). **Zero exposure on any validated reference set**: 0/2462 GMTKN55 + 0/285 MOR41
+  structures move (the path needs a genuinely open-shell-ground-state fragment next to a charged
+  one, which none of them have); S30L-CI is all-neutral by construction and cannot engage it at all.
+  Left undone deliberately — building infrastructure for a currently-hypothetical case was judged
+  not worth it; revisit if a real system surfaces it. See `test_cases/revgfnff/o2_parity/` and
+  `test_cases/revgfnff/_log/O2_PARITY_STATUS.md` (on branch `revgfnff`, uncommitted investigation —
+  the attempted fix was reverted, nothing shipped) for the full probe set and the failed-fix detail.
