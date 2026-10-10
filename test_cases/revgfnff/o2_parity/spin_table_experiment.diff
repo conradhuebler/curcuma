@@ -1,0 +1,116 @@
+diff --git a/src/core/energy_calculators/ff_methods/gfnff.h b/src/core/energy_calculators/ff_methods/gfnff.h
+index a8a1c9c3..c201c275 100644
+--- a/src/core/energy_calculators/ff_methods/gfnff.h
++++ b/src/core/energy_calculators/ff_methods/gfnff.h
+@@ -305,6 +305,7 @@ PARAM(frag_charge_window_scope, String, "x2", "frag_charge_model ensemble, only
+ PARAM(frag_charge_tau, Double, 1.0, "frag_charge_model ensemble: temperature in kcal/mol of the Boltzmann average over integer charge placements. Small = the lowest-energy placement wins; placements closer than a few tau are averaged, which keeps the energy and gradient smooth at degeneracies such as a symmetric X...X- pair.", "Advanced", {})
+ PARAM(frag_charge_sigma, Double, 0.05, "frag_charge_model ensemble: width in elementary charges of the weighting between chemically DIFFERENT charge carriers that the electron-count parity rule leaves tied, by the free single-constraint Phase-1 EEQ charge each carrier holds. Chemically identical carriers, e.g. the two ends of a symmetric X...X- pair, are weighted by their energies with frag_charge_tau instead.", "Advanced", {})
+ PARAM(frag_charge_atomic_ea, Bool, false, "frag_charge_model ensemble, opt-in (Sep 2026, test_cases/revgfnff/_log/I2_CLF_STATUS.md): for a net charge of -1 whose parity-tied carrier candidates are all SINGLE atoms, weight the chemically different carriers by the experimental atomic electron affinity instead of the free Phase-1 EEQ charge. The asymptote gap E(A-) + E(B) - E(A) - E(B-) is exactly EA(B) - EA(A), while the EEQ free charge measures electronegativity, and the two order F and Cl oppositely: ClF- then dissociates to Cl- + F (the lower state) instead of Cl + F-. Falls back to the free-charge rule when any candidate is polyatomic or its element has no tabulated value.", "Advanced", {})
++PARAM(frag_charge_spin_table, Bool, true, "frag_charge_model ensemble (Oct 2026, test_cases/revgfnff/_log/O2_PARITY_STATUS.md): the first-stage filter ranks placements by the number of unpaired electrons in each group's ground state instead of by electron-count parity alone. Identical to parity except for groups whose EVEN-electron ground state is a triplet - single atoms/ions up to 18 electrons by Hund's rule (C, O, S, N-, ...) and the neutral molecules O2, S2, SO, NH, PH, NF, CH2 - which parity wrongly counted as closed shells, so that O2 + CH3 with charge -1 put the -1 on CH3 instead of O2. false = the original parity count.", "Advanced", {})
+ PARAM(frag_charge_ea_sigma, Double, 0.02, "frag_charge_atomic_ea: width in eV of the softmax over the atomic electron affinities of the candidate carriers (0.02 eV: a hard choice except at near-ties such as Br / F, 0.04 eV apart).", "Advanced", {})
+ PARAM(frag_charge_max_edges, Int, 4, "frag_charge_model ensemble: maximum number of fragment-fragment contacts inside the window that are blended - 2^n corners are evaluated. Contacts beyond this count, the most separated first, are treated as fully separated and a warning is printed.", "Advanced", {})
+ PARAM(frag_charge_max_placements, Int, 6, "frag_charge_model ensemble: maximum number of integer charge placements evaluated per corner. With more groups the candidates are pre-selected by the free single-constraint Phase-1 EEQ charge of each group.", "Advanced", {})
+@@ -3209,6 +3210,7 @@ private:
+     double m_frag_tau_eh = 1.0 / 627.5094740631;
+     double m_frag_sigma = 0.05;          ///< e, width of the free-charge softmax over carrier classes
+     bool m_frag_atomic_ea = false;       ///< frag_charge_atomic_ea: single-atom anion carriers ranked by atomic EA (I2_CLF_STATUS.md)
++    bool m_frag_spin_table = true;       ///< frag_charge_spin_table: rank by ground-state unpaired electrons, not ne mod 2 (O2_PARITY_STATUS.md)
+     double m_frag_ea_sigma = 0.02;       ///< eV, width of the EA softmax
+     int m_frag_max_edges = 4;
+     int m_frag_max_placements = 6;
+diff --git a/src/core/energy_calculators/ff_methods/gfnff_frag_charge.cpp b/src/core/energy_calculators/ff_methods/gfnff_frag_charge.cpp
+index 28950d51..dd623f99 100644
+--- a/src/core/energy_calculators/ff_methods/gfnff_frag_charge.cpp
++++ b/src/core/energy_calculators/ff_methods/gfnff_frag_charge.cpp
+@@ -99,6 +99,52 @@ double atomicElectronAffinityEV(int z)
+     }
+ }
+ 
++/// Number of unpaired electrons in the ground state of an isolated group with `ne` electrons and
++/// the sorted element multiset `z` - the key of the placement rule's first stage.
++///
++/// Default: ne mod 2, i.e. "closed shell if the electron count is even". That is exact for nearly
++/// every fragment the rule meets (closed-shell molecules and ions, doublet radicals), but wrong for
++/// species whose EVEN-electron ground state is a triplet: counting them as closed made a radical
++/// partner's closed-shell anion look better than the real placement. O2 + CH3 (charge -1) then put
++/// the -1 on CH3 (O2 + CH3-, 0 odd groups) instead of O2 (O2- + CH3, 2 odd groups), although both
++/// have two unpaired electrons and EA(O2) = 0.45 eV > EA(CH3) = 0.08 eV.
++/// Overrides (experimental ground-state multiplicities, Huber/Herzberg; NIST CCCBDB):
++///   - single atoms/ions with ne <= 18: Hund's rule on the open s/p shell (C, O, Si, S, N-, P-,
++///     F+, ... are triplets; N, P, O+, ... quartets);
++///   - neutral triplet diatomics/triatomics: O2, S2, SO, NH, PH, NF (3Sigma-), CH2 (3B1).
++/// Everything else keeps the parity value, so the rule is unchanged wherever no table entry matches.
++/// Claude Generated (Oct 2026), test_cases/revgfnff/_log/O2_PARITY_STATUS.md.
++int groundStateUnpairedElectrons(const std::vector<int>& z, long ne)
++{
++    const int parity = static_cast<int>(ne & 1L);
++    if (ne <= 0)
++        return parity;                // bare nucleus (or worse): ranked by the bare-nuclei term
++    if (z.size() == 1 && ne <= 18) {
++        // shells 1s(2) | 2s(2) 2p(6) | 3s(2) 3p(6): electrons in the outermost open shell
++        long v = ne;
++        if (v > 10) v -= 10;          // beyond the Ne core: 3s/3p
++        else if (v > 2) v -= 2;       // beyond the He core: 2s/2p
++        else return parity;           // 1s: H, He, Li+, H- ...
++        if (v <= 2) return static_cast<int>(v & 1L);   // s1 / s2
++        const long np = v - 2;        // p electrons, 1..6 (6 = closed noble-gas shell)
++        return static_cast<int>(np <= 3 ? np : 6 - np);
++    }
++    struct Entry { std::vector<int> z; long ne; int unpaired; };
++    static const std::vector<Entry> triplets = {
++        { { 8, 8 }, 16, 2 },          // O2   3Sigma_g-
++        { { 16, 16 }, 32, 2 },        // S2   3Sigma_g-
++        { { 8, 16 }, 24, 2 },         // SO   3Sigma-
++        { { 1, 7 }, 8, 2 },           // NH   3Sigma-
++        { { 1, 15 }, 16, 2 },         // PH   3Sigma-
++        { { 7, 9 }, 16, 2 },          // NF   3Sigma-
++        { { 1, 1, 6 }, 8, 2 },        // CH2  3B1
++    };
++    for (const auto& e : triplets)
++        if (e.ne == ne && e.z == z)
++            return e.unpaired;
++    return parity;
++}
++
+ /// scoped per-thread verbosity (the variants run silently)
+ struct FragQuiet {
+     int saved;
+@@ -430,9 +476,13 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master)
+         std::vector<std::vector<int>> comps;
+         std::vector<int> cur;
+         compositions(nq, G, cur, comps);
+-        // rank = bare_nuclei * (G + 1) + radicals: a placement that strips a group of ALL its
++        // rank = bare_nuclei * (3G + 1) + unpaired: a placement that strips a group of ALL its
+         // electrons (a bare proton next to CO in a pass-2-split CH2O2+) is never preferred to one
+-        // that does not, whatever the radical count; then the fewest odd-electron groups.
++        // that does not, whatever the spin count (at most 3 unpaired electrons per group); then the
++        // fewest ground-state unpaired electrons. With frag_charge_spin_table false (or no table
++        // entry matching) "unpaired" is ne mod 2, i.e. the fewest odd-electron groups - the original
++        // rule; the table only changes groups whose even-electron ground state is a triplet (O2 ...,
++        // O2_PARITY_STATUS.md), which the parity count wrongly treated as closed shells.
+         struct Cand { std::vector<double> qg; int radicals; double S; std::string cls; double ea; };
+         std::vector<Cand> cands;
+         int rmin = std::numeric_limits<int>::max();
+@@ -446,8 +496,8 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master)
+             for (int g = 0; g < G; ++g) {
+                 c.qg[g] = unit * cmp[g];
+                 const long ne = nelec[g] - static_cast<long>(c.qg[g]);
+-                if (ne & 1L) ++c.radicals;
+-                if (ne <= 0) c.radicals += G + 1;
++                c.radicals += m_frag_spin_table ? groundStateUnpairedElectrons(zlist[g], ne) : static_cast<int>(ne & 1L);
++                if (ne <= 0) c.radicals += 3 * G + 1;
+                 c.S += c.qg[g] * qfree_g[g] / static_cast<double>(nq);
+                 if (m_charge == -1 && cmp[g] == 1 && zlist[g].size() == 1)
+                     c.ea = atomicElectronAffinityEV(zlist[g][0]);
+diff --git a/src/core/energy_calculators/ff_methods/gfnff_method.cpp b/src/core/energy_calculators/ff_methods/gfnff_method.cpp
+index c7dafc20..4fa03388 100644
+--- a/src/core/energy_calculators/ff_methods/gfnff_method.cpp
++++ b/src/core/energy_calculators/ff_methods/gfnff_method.cpp
+@@ -677,6 +677,7 @@ GFNFF::GFNFF(const json& parameters)
+         m_frag_tau_eh = std::max(1e-6, m_parameters.value("frag_charge_tau", 1.0)) / 627.5094740631;
+         m_frag_sigma = std::max(1e-6, m_parameters.value("frag_charge_sigma", 0.05));
+         m_frag_atomic_ea = m_parameters.value("frag_charge_atomic_ea", false);        // opt-in, I2_CLF_STATUS.md
++        m_frag_spin_table = m_parameters.value("frag_charge_spin_table", true);       // O2_PARITY_STATUS.md; keep == PARAM default
+         m_frag_ea_sigma = std::max(1e-6, m_parameters.value("frag_charge_ea_sigma", 0.02));
+         m_frag_max_edges = std::max(0, std::min(10, m_parameters.value("frag_charge_max_edges", 4)));
+         m_frag_max_placements = std::max(1, m_parameters.value("frag_charge_max_placements", 6));
