@@ -1,6 +1,6 @@
 /*
  * <GFN-FF Inversion/Out-of-Plane Implementation>
- * Copyright (C) 2019 - 2025 Conrad Hübler <Conrad.Huebler@gmx.net>
+ * Copyright (C) 2019 - 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -60,6 +60,7 @@
 #include "gfnff_par.h"
 
 #include "src/core/curcuma_logger.h"  // For logging
+#include <algorithm>                   // std::sort (inversion_role_rule sorted)
 #include <cmath>                       // For sin, cos, asin, etc.
 #include <chrono>                      // Claude Generated (February 2026): For inversion generation timing
 
@@ -762,6 +763,27 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
     const auto& topo_info = getCachedTopology();
     using namespace GFNFFParameters;
 
+    // Claude Generated (Oct 2026): role assignment of the three neighbours, see the
+    // PARAM inversion_role_rule in gfnff.h. "reference" (default) keeps the verbatim
+    // ssort port below, bit for bit - this is the GFNFF class's own default and governs
+    // plain -method gfnff, which must stay at Fortran-port fidelity. Method "revgfnff"/
+    // "gfnff-rev" override this PARAM to "orbit" by default in method_factory.cpp's
+    // createNativeGfnff() (unless the caller already set it explicitly), since there the
+    // whole point is to deviate from the reference where it has a measured defect - see
+    // docs/GFNFF_INVERSION_ROLE_RULE.md.
+    enum class RoleRule { Reference, Sorted, Orbit };
+    RoleRule role_rule = RoleRule::Reference;
+    {
+        const std::string rr = m_parameters.value("inversion_role_rule", std::string("reference"));
+        if (rr == "sorted") {
+            role_rule = RoleRule::Sorted;
+        } else if (rr == "orbit") {
+            role_rule = RoleRule::Orbit;
+        } else if (rr != "reference") {
+            CurcumaLogger::warn(fmt::format("GFN-FF: unknown inversion_role_rule '{}', using 'reference'", rr));
+        }
+    }
+
     for (int i = 0; i < m_atomcount; ++i) {
         int nb_count = static_cast<int>(topo_info.adjacency_list[i].size());
         if (nb_count != 3) continue;
@@ -787,9 +809,24 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
 
         if (!has_pi && !is_saturated_N) continue;
 
-        // Sort neighbors using exact Fortran ssort algorithm (gfnff_helpers.f90:267-289)
         std::vector<int> nb_list = topo_info.adjacency_list[i];
-        {
+        if (role_rule == RoleRule::Sorted) {
+            // Claude Generated (Oct 2026), option (a): what the reference comment above its
+            // sort states as the intent ("sort atoms according to distance to central atom
+            // such that the same inversion angle def. always results") - a FULL ascending
+            // sort: jj = nearest (damping hub), ll = farthest (out-of-plane atom). Exact
+            // distance ties are broken by atom index; at such a tie the roles may still depend
+            // on the numbering, which matters only between non-equivalent atoms at bit-equal
+            // distances. Discontinuous where two neighbour distances cross.
+            std::vector<double> dist(m_atomcount, 0.0);
+            for (int nb : nb_list)
+                dist[nb] = (m_geometry.row(i) - m_geometry.row(nb)).norm();
+            std::sort(nb_list.begin(), nb_list.end(), [&](int a, int b) {
+                if (dist[a] != dist[b]) return dist[a] < dist[b];
+                return a < b;
+            });
+        } else if (role_rule == RoleRule::Reference) {
+            // Sort neighbors using exact Fortran ssort algorithm (gfnff_helpers.f90:267-289)
             const int n = static_cast<int>(nb_list.size());
             std::vector<double> sdum(n);
             for (int m = 0; m < n; ++m) {
@@ -867,6 +904,28 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
             inv.fc = V;
             inv.omega0 = 0.0;
             inv.potential_type = 0;
+        }
+
+        if (role_rule == RoleRule::Orbit) {
+            // Claude Generated (Oct 2026), option (b): the orbit average over all six role
+            // assignments (jj, kk, ll) of the three neighbours. fc, omega0 and the potential
+            // type above are symmetric in the neighbours (sums and counts only), so the mean
+            // E = 1/6 sum_p fc * f(omega_p) * damp_p is exactly six ordinary terms with fc/6;
+            // the workspace kernel and its analytic gradient need no change. No sort, so no
+            // distance comparison and no switch: invariant under atom relabelling and as
+            // smooth in the geometry as each single term.
+            const int a = nb_list[0], b = nb_list[1], c = nb_list[2];
+            const int perms[6][3] = { { a, b, c }, { a, c, b }, { b, a, c },
+                { b, c, a }, { c, a, b }, { c, b, a } };
+            for (const auto& p : perms) {
+                Inversion t = inv;
+                t.j = p[0];
+                t.k = p[1];
+                t.l = p[2];
+                t.fc = inv.fc / 6.0;
+                inversions.push_back(t);
+            }
+            continue;
         }
 
         inversions.push_back(inv);

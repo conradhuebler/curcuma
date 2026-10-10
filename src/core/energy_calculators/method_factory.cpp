@@ -390,6 +390,13 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         gfnff_config["react_refractory_scans"] = 0;
         gfnff_config["react_exchange_scans"] = 0;
         gfnff_config["react_check_every"] = 1;   // a term must join the lists while its weight is still ~0
+        // Claude Generated (Oct 10, 2026): the inversion out-of-plane term's reference role
+        // assignment (ssort) has a genuine symmetry bug (energy depends on atom numbering, up
+        // to 9.9 kcal/mol on 106 GMTKN55 structures) with no r2SCAN-3c accuracy cost to fixing
+        // it (orbit: MAD 38.00 vs reference's 38.04) - unlike plain gfnff, revgfnff accepts
+        // this deliberate deviation from port fidelity by default. Respects an explicit flag.
+        if (!gfnff_config.contains("inversion_role_rule"))
+            gfnff_config["inversion_role_rule"] = "orbit";
         if (config.contains("gpu") && config["gpu"].is_string() && config["gpu"].get<std::string>() != "none"
             && config["gpu"].get<std::string>() != "") {
             CurcumaLogger::warn("Method 'revgfnff' is CPU-only in stage 1; ignoring -gpu");
