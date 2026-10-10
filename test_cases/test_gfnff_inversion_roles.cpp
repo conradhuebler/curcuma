@@ -7,7 +7,10 @@
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
  *
- * Claude Generated (Oct 2026): checks the opt-in -gfnff.inversion_role_rule options.
+ * Claude Generated (Oct 2026): checks the -gfnff.inversion_role_rule options. This constructs
+ * GFNFF directly (no method-name dispatch), so "default" here means the PARAM's own default,
+ * "reference" - the same one plain -method gfnff uses. Method revgfnff/gfnff-rev override it
+ * to "orbit" by default in method_factory.cpp's createNativeGfnff(), not tested here.
  *
  *   1. the default equals an explicit "reference" (no behaviour change without the flag);
  *   2. "sorted" and "orbit" are invariant under atom permutations (the reference is not -

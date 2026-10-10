@@ -765,7 +765,12 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
 
     // Claude Generated (Oct 2026): role assignment of the three neighbours, see the
     // PARAM inversion_role_rule in gfnff.h. "reference" (default) keeps the verbatim
-    // ssort port below, bit for bit.
+    // ssort port below, bit for bit - this is the GFNFF class's own default and governs
+    // plain -method gfnff, which must stay at Fortran-port fidelity. Method "revgfnff"/
+    // "gfnff-rev" override this PARAM to "orbit" by default in method_factory.cpp's
+    // createNativeGfnff() (unless the caller already set it explicitly), since there the
+    // whole point is to deviate from the reference where it has a measured defect - see
+    // docs/GFNFF_INVERSION_ROLE_RULE.md.
     enum class RoleRule { Reference, Sorted, Orbit };
     RoleRule role_rule = RoleRule::Reference;
     {

@@ -1,6 +1,12 @@
 # GFN-FF inversion role rule (`-gfnff.inversion_role_rule`)
 
-🤖 AI-generated, ⚙️ machine-tested (Oct 2026). Human production testing pending. Default unchanged.
+🤖 AI-generated, ⚙️ machine-tested (Oct 2026). Human production testing pending.
+**The PARAM's own default stays `reference`** (plain `-method gfnff`, bit-identical to the
+Fortran port including its sort bug — port fidelity is the stated default for plain GFN-FF).
+**Method `revgfnff`/`gfnff-rev` default it to `orbit` instead** (operator decision, Oct 10, 2026,
+set in `method_factory.cpp`'s `createNativeGfnff()`, overridable with an explicit flag): it is
+the only option that is both exactly order-independent and smooth in the geometry, at no measured
+r2SCAN-3c accuracy cost (38.04 vs 38.00) — see the table below.
 
 ## What it controls
 
@@ -13,9 +19,9 @@ even on the last bits of the coordinates.
 
 | value | rule | order-invariant | smooth |
 |---|---|---|---|
-| `reference` (default) | the verbatim ssort port | no | no |
+| `reference` (default: plain gfnff) | the verbatim ssort port | no | no |
 | `sorted` | full distance sort: jj nearest, ll farthest (the reference comment's stated intent) | yes | no (switches where two distances cross) |
-| `orbit` | mean over all six role assignments (six terms at fc/6) | yes | yes |
+| `orbit` (default: revgfnff/gfnff-rev) | mean over all six role assignments (six terms at fc/6) | yes | yes |
 
 Only the roles change; the force constant, omega0 and the potential type are symmetric in the
 neighbours and are untouched. Both options also change energies in the ORIGINAL atom order.

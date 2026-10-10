@@ -199,7 +199,7 @@ ctest -R test_gfnff_gradients --verbose
 - Angle bending (cosine + damping + pi_bond_orders) — < 0.12 mEh (all molecules)
 - Dihedral torsion + extra torsions — active, < 2.5 mEh (triose)
 - Inversion (out-of-plane) — exact Fortran `domegadr` gradient
-- 🤖 `-gfnff.inversion_role_rule reference|sorted|orbit` (Oct 2026, opt-in, default = verbatim ssort): order-invariant role choices; tested CPU single points + FD gradient only, GPU/MD untested — [docs/GFNFF_INVERSION_ROLE_RULE.md](../../../../docs/GFNFF_INVERSION_ROLE_RULE.md)
+- 🤖 `-gfnff.inversion_role_rule reference|sorted|orbit` (Oct 2026): PARAM default stays `reference` (plain `-method gfnff` keeps Fortran-port fidelity); method `revgfnff`/`gfnff-rev` default it to `orbit` instead since Oct 10, 2026 (`method_factory.cpp`'s `createNativeGfnff()`) — exactly order-independent and smooth, no measured accuracy cost. Tested CPU single points + FD gradient only, GPU/MD untested — [docs/GFNFF_INVERSION_ROLE_RULE.md](../../../../docs/GFNFF_INVERSION_ROLE_RULE.md)
 - Dispersion D4 (modified BJ + CN-only weighting) — < 1 µEh; GradComp √N precision limit accepted
 - Repulsion — < 0.4% error
 - Coulomb (dynamic EEQ charges) — < 0.1 mEh (< 1 nEh for small molecules)
