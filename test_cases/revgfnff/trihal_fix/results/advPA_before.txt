@@ -1,0 +1,20 @@
+ok  Cl- ... Cl-, q=-2, 4.0 A                                       fired 0  dE    +0.000
+ok  Cl- ... Cl, q=-1, water ON the axis between (O at mid)         fired 0  dE    +0.000
+ok  F- ... H-F (F bonded)                                          fired 0  dE    +0.000
+ok  Cl- ... CH3Cl entrance complex                                 fired 0  dE    +0.000
+ok  Cl- ... O=O (not a same-row pair)                              fired 0  dE    +0.000
+ok  SN2 [Cl..CH3..Cl]- d1 2.0 d2 2.60                              fired 0  dE    +0.000
+ok  SN2 [Cl..CH3..Cl]- d1 2.3 d2 2.30                              fired 0  dE    +0.000
+ok  SN2 [Cl..CH3..Cl]- d1 2.6 d2 2.36                              fired 0  dE    +0.000
+ok  SN2 [Cl..CH3..Cl]- d1 3.0 d2 2.44                              fired 0  dE    +0.000
+ok  SN2 [Cl..CH3..Cl]- d1 3.5 d2 2.54                              fired 0  dE    +0.000
+ok  Cl2- 2.7 A bare                                                fired 1  dE    +0.035
+ok  Cl2- 2.7 A + water H-bonded at one end (X..H 2.2 A on axis)    fired 1  dE    +0.214
+ok  Cl2- 2.7 A + water beside one end (perpendicular, X..H 2.2 A)  fired 1  dE    +0.188
+ok  Cl2- 3.3 A bare                                                fired 2  dE   -18.060
+ok  Cl2- 3.3 A + water H-bonded at one end (X..H 2.2 A on axis)    fired 2  dE   -13.662
+ok  Cl2- 3.3 A + water beside one end (perpendicular, X..H 2.2 A)  fired 2  dE   -13.859
+ok  Cl2- 4.0 A bare                                                fired 2  dE    -4.775
+ok  Cl2- 4.0 A + water H-bonded at one end (X..H 2.2 A on axis)    fired 2  dE    -0.264
+ok  Cl2- 4.0 A + water beside one end (perpendicular, X..H 2.2 A)  fired 2  dE    -0.197
+unexpected: 0

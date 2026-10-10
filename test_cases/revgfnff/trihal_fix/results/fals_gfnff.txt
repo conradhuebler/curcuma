@@ -1,0 +1,1 @@
+gfnff: {'G55': 2462, 'MOR41': 95, 'S30LCI': 90}, total 2647; moved(|dE|>1e-9 Eh) 0; failed 0 (status changed 0)

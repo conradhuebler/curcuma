@@ -1,0 +1,63 @@
+ok  rec  ClBrCl- (BrCl2-) 2.45/2.45                     x*g old   113.82 new     0.00  fired 0->0  dE(new-old)  -105.029
+ok  recX ClBrCl- (BrCl2-) 2.45/2.45                     x*g old   113.82 new     0.00  fired 0->0  dE(new-old)  -105.029
+ok  rec  ClICl- (ICl2-) 2.56/2.56                       x*g old   122.48 new     0.00  fired 0->0  dE(new-old)  -114.304
+ok  recX ClICl- (ICl2-) 2.56/2.56                       x*g old   122.48 new     0.00  fired 0->0  dE(new-old)  -114.304
+ok  rec  BrIBr- (IBr2-) 2.71/2.71                       x*g old   122.23 new     0.00  fired 0->0  dE(new-old)  -106.959
+ok  recX BrIBr- (IBr2-) 2.71/2.71                       x*g old   122.23 new     0.00  fired 0->0  dE(new-old)  -106.959
+ok  rec  FIF- (IF2-) 2.10/2.10                          x*g old   200.72 new     0.00  fired 0->0  dE(new-old)  -189.533
+ok  recX FIF- (IF2-) 2.10/2.10                          x*g old   200.72 new     0.00  fired 0->0  dE(new-old)  -189.533
+ok  rec  FBrF- (BrF2-) 1.95/1.95                        x*g old   189.20 new     0.00  fired 0->0  dE(new-old)  -180.470
+ok  recX FBrF- (BrF2-) 1.95/1.95                        x*g old   189.20 new     0.00  fired 0->0  dE(new-old)  -180.470
+ok  rec  BrBrCl- asym 2.55/2.40                         x*g old   105.92 new     0.00  fired 0->0  dE(new-old)   -99.377
+ok  recX BrBrCl- asym 2.55/2.40                         x*g old   105.92 new     0.00  fired 0->0  dE(new-old)   -99.377
+ok  rec  IICl- asym 2.95/2.55                           x*g old   108.62 new     0.00  fired 0->0  dE(new-old)   -93.765
+ok  recX IICl- asym 2.95/2.55                           x*g old   108.62 new     0.00  fired 0->0  dE(new-old)   -93.765
+BAD rec  ClBrCl- stretched 2.30/3.20                    x*g old     6.76 new     6.76  fired 0->0  dE(new-old)    +0.000
+BAD recX ClBrCl- stretched 2.30/3.20                    x*g old     6.76 new     6.76  fired 0->0  dE(new-old)    +0.000
+BAD rec  ClICl- stretched 2.40/3.40                     x*g old     1.28 new     1.28  fired 0->0  dE(new-old)    +0.000
+BAD recX ClICl- stretched 2.40/3.40                     x*g old     1.28 new     1.28  fired 0->0  dE(new-old)    +0.000
+BAD rec  Cl- ... Br-Cl (XB 3.0)                         x*g old    43.89 new    43.89  fired 0->0  dE(new-old)    +0.000
+BAD recX Cl- ... Br-Cl (XB 3.0)                         x*g old    43.89 new    43.89  fired 0->0  dE(new-old)    +0.000
+ok  rec  Br- ... I-Cl (XB 3.1)                          x*g old   122.36 new     0.00  fired 0->0  dE(new-old)  -111.460
+ok  recX Br- ... I-Cl (XB 3.1)                          x*g old   122.36 new     0.00  fired 0->0  dE(new-old)  -111.460
+ok  rec  F- ... Br-F (XB 2.4)                           x*g old   184.30 new     0.00  fired 0->0  dE(new-old)  -175.536
+ok  recX F- ... Br-F (XB 2.4)                           x*g old   184.30 new     0.00  fired 0->0  dE(new-old)  -175.536
+BAD rec  Cl- ... I-F (XB 3.0)                           x*g old   110.81 new   106.64  fired 0->0  dE(new-old)    -3.656
+BAD recX Cl- ... I-F (XB 3.0)                           x*g old   110.81 new   106.64  fired 0->0  dE(new-old)    -3.656
+ok  rec  I- ... I-Br (XB 3.3)                           x*g old   108.50 new     0.00  fired 0->0  dE(new-old)   -91.222
+ok  recX I- ... I-Br (XB 3.3)                           x*g old   108.50 new     0.00  fired 0->0  dE(new-old)   -91.222
+ok  rec  Cl- ... Br-CF3 (XB 3.1)                        x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  recX Cl- ... Br-CF3 (XB 3.1)                        x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  rec  Br- ... I-CF3 (XB 3.3)                         x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  recX Br- ... I-CF3 (XB 3.3)                         x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  rec  F- ... I-CF3 (XB 2.6)                          x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  recX F- ... I-CF3 (XB 2.6)                          x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  rec  neutral BrCl 2.18                              x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  recX neutral BrCl 2.18                              x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  rec  neutral IF ... NH3 (XB 2.6)                    x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  recX neutral IF ... NH3 (XB 2.6)                    x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  rec  Cl- ... Br- q=-2, 4.0 A                        x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  recX Cl- ... Br- q=-2, 4.0 A                        x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  rec  Cl- ... I-Br, Cl on the I side 5.5 A           x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  recX Cl- ... I-Br, Cl on the I side 5.5 A           x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  rec  BrCl- 2.83 bare                                x*g old   113.29 new   113.29  fired 0->0  dE(new-old)    +0.000
+ok  recX BrCl- 2.83 bare                                x*g old   113.82 new   113.82  fired 1->1  dE(new-old)    +0.000
+ok  rec  BrCl- 2.83 + water H-bonded on axis at Cl      x*g old   113.02 new   113.02  fired 0->0  dE(new-old)    +0.000
+ok  recX BrCl- 2.83 + water H-bonded on axis at Cl      x*g old   113.55 new   113.55  fired 1->1  dE(new-old)    +0.000
+ok  rec  BrF- 2.32 bare                                 x*g old   189.19 new   189.19  fired 0->0  dE(new-old)    +0.000
+ok  recX BrF- 2.32 bare                                 x*g old   189.20 new   189.20  fired 1->1  dE(new-old)    +0.000
+ok  rec  BrF- 2.32 + water H-bonded on axis at F        x*g old   188.71 new   188.71  fired 0->0  dE(new-old)    +0.000
+ok  recX BrF- 2.32 + water H-bonded on axis at F        x*g old   188.72 new   188.72  fired 1->1  dE(new-old)    +0.000
+BAD rec  ICl- 3.07 bare                                 x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  recX ICl- 3.07 bare                                 x*g old   122.48 new   122.48  fired 2->2  dE(new-old)    +0.000
+BAD rec  ICl- 3.07 + water H-bonded on axis at Cl       x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  recX ICl- 3.07 + water H-bonded on axis at Cl       x*g old   122.25 new   122.25  fired 2->2  dE(new-old)    +0.000
+ok  rec  IF- 2.53 bare                                  x*g old   197.91 new   197.91  fired 0->0  dE(new-old)    +0.000
+ok  recX IF- 2.53 bare                                  x*g old   200.72 new   200.72  fired 1->1  dE(new-old)    +0.000
+ok  rec  IF- 2.53 + water H-bonded on axis at F         x*g old   197.51 new   197.51  fired 0->0  dE(new-old)    +0.000
+ok  recX IF- 2.53 + water H-bonded on axis at F         x*g old   200.31 new   200.31  fired 1->1  dE(new-old)    +0.000
+BAD rec  IBr- 3.27 bare                                 x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  recX IBr- 3.27 bare                                 x*g old   122.23 new   122.23  fired 2->2  dE(new-old)    +0.000
+BAD rec  IBr- 3.27 + water H-bonded on axis at Br       x*g old     0.00 new     0.00  fired 0->0  dE(new-old)    +0.000
+ok  recX IBr- 3.27 + water H-bonded on axis at Br       x*g old   121.88 new   121.88  fired 2->2  dE(new-old)    +0.000
+unexpected: 12

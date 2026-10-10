@@ -1,0 +1,32 @@
+ClBrCl-   rev_default old  Emin  -105.19 @dr  0.31  max step  122.43 @dr  0.31  x*g>0 over dr None
+ClBrCl-   rev_default new  Emin  -105.19 @dr  0.31  max step  122.43 @dr  0.31  x*g>0 over dr None
+ClBrCl-   recX        old  Emin   -56.01 @dr  0.46  max step   49.62 @dr  0.41  x*g>0 over dr [-0.15, 0.86]
+ClBrCl-   recX        new  Emin  -106.73 @dr  0.36  max step   46.08 @dr  0.41  x*g>0 over dr [0.42, 0.86]
+ClICl-    rev_default old  Emin   -99.05 @dr  0.27  max step  118.47 @dr  0.27  x*g>0 over dr None
+ClICl-    rev_default new  Emin   -99.05 @dr  0.27  max step  118.47 @dr  0.27  x*g>0 over dr None
+ClICl-    recX        old  Emin   -47.21 @dr  0.42  max step   52.80 @dr  0.37  x*g>0 over dr [-0.15, 0.85]
+ClICl-    recX        new  Emin  -101.33 @dr  0.33  max step   52.46 @dr  0.37  x*g>0 over dr [0.38, 0.85]
+BrIBr-    rev_default old  Emin   -87.30 @dr  0.31  max step  129.08 @dr  0.31  x*g>0 over dr None
+BrIBr-    rev_default new  Emin   -87.30 @dr  0.31  max step  129.08 @dr  0.31  x*g>0 over dr None
+BrIBr-    recX        old  Emin   -41.79 @dr  0.47  max step   53.18 @dr  0.42  x*g>0 over dr [-0.15, 0.93]
+BrIBr-    recX        new  Emin   -90.13 @dr  0.38  max step   46.02 @dr  0.42  x*g>0 over dr [0.43, 0.93]
+FIF-      rev_default old  Emin  -130.58 @dr  0.34  max step  202.71 @dr  0.34  x*g>0 over dr None
+FIF-      rev_default new  Emin  -130.58 @dr  0.34  max step  202.71 @dr  0.34  x*g>0 over dr None
+FIF-      recX        old  Emin   -83.71 @dr  0.47  max step  130.65 @dr  0.44  x*g>0 over dr [-0.15, 0.84]
+FIF-      recX        new  Emin  -134.05 @dr  0.40  max step   46.53 @dr  0.44  x*g>0 over dr [0.45, 0.84]
+FBrF-     rev_default old  Emin  -143.11 @dr  0.30  max step  205.31 @dr  0.30  x*g>0 over dr None
+FBrF-     rev_default new  Emin  -143.11 @dr  0.30  max step  205.31 @dr  0.30  x*g>0 over dr None
+FBrF-     recX        old  Emin   -89.62 @dr  0.44  max step  117.00 @dr  0.40  x*g>0 over dr [-0.15, 0.76]
+FBrF-     recX        new  Emin  -146.57 @dr  0.35  max step   47.74 @dr  0.40  x*g>0 over dr [0.41, 0.76]
+ClClCl-   rev_default old  Emin  -117.76 @dr  0.23  max step  139.77 @dr  0.23  x*g>0 over dr None
+ClClCl-   rev_default new  Emin  -117.76 @dr  0.23  max step  139.77 @dr  0.23  x*g>0 over dr None
+ClClCl-   recX        old  Emin   -58.24 @dr  0.35  max step   34.48 @dr  0.34  x*g>0 over dr [-0.15, 0.75]
+ClClCl-   recX        new  Emin  -118.30 @dr  0.26  max step   49.57 @dr  0.34  x*g>0 over dr [0.35, 0.75]
+BrBrBr-   rev_default old  Emin   -93.22 @dr  0.36  max step  130.54 @dr  0.36  x*g>0 over dr None
+BrBrBr-   rev_default new  Emin   -93.22 @dr  0.36  max step  130.54 @dr  0.36  x*g>0 over dr None
+BrBrBr-   recX        old  Emin   -52.45 @dr  0.48  max step   45.58 @dr  0.47  x*g>0 over dr [-0.15, 0.96]
+BrBrBr-   recX        new  Emin   -95.50 @dr  0.42  max step   38.70 @dr  0.47  x*g>0 over dr [0.48, 0.96]
+III-      rev_default old  Emin   -54.25 @dr  0.29  max step  103.53 @dr  0.29  x*g>0 over dr None
+III-      rev_default new  Emin   -54.25 @dr  0.29  max step  103.53 @dr  0.29  x*g>0 over dr None
+III-      recX        old  Emin   -29.12 @dr  0.41  max step   41.72 @dr  0.40  x*g>0 over dr [-0.15, 0.95]
+III-      recX        new  Emin   -57.03 @dr  0.37  max step   26.59 @dr  0.40  x*g>0 over dr [0.41, 0.95]

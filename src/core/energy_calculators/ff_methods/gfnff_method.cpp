@@ -14771,6 +14771,9 @@ Vector GFNFF::revSolveSplitCharges(const CornerEEQ& ce, const Vector& topology_c
 // and nowhere else: a fragment without such a bond keeps x unapplied. Every input is a topology
 // constant, so x is too (no geometry derivative), and it is continuous in them (the clamps are
 // C0, like the mg3 order key). A neutral or cationic fragment has x = 0 identically.
+// Veto (Oct 10, 2026): a component containing a period >= 3 halogen with u_i > Val_Z (expanded
+// valence, the centre of X-Y-Z-) gets x = 0 - a 3c-4e trihalide is not two sigma*-populated
+// diatomics (spreading x over both bonds left Br3-/I3-/BrCl2-/... unbound). Component-wide.
 std::map<std::pair<int, int>, double> GFNFF::revExcessElectrons(const TopologyInfo& topo) const
 {
     std::map<std::pair<int, int>, double> out;
@@ -14809,6 +14812,7 @@ std::map<std::pair<int, int>, double> GFNFF::revExcessElectrons(const TopologyIn
         return out;
     // per-atom valence bookkeeping
     std::vector<double> u(N, 0.0), val(N, 0.0), f(N, 1.0);
+    std::vector<bool> expanded_halogen_veto(ncomp, false);
     for (int i = 0; i < N; ++i)
         for (int j : nb[i])
             u[i] += continuousBondOrder(i, j, topo);
@@ -14826,6 +14830,9 @@ std::map<std::pair<int, int>, double> GFNFF::revExcessElectrons(const TopologyIn
             X = std::max(0.0, 6.0 - vz);
         val[i] = vz + std::min(std::max(u[i] - vz, 0.0), X);
         f[i] = (u[i] > val[i] && u[i] > 0.0) ? val[i] / u[i] : 1.0;
+        // Trihalide veto (Claude Generated, Oct 10, 2026; _log/TRIHALIDE_MISPERCEPTION_FIX_STATUS.md)
+        if (period >= 3 && grp == 7 && u[i] > vz + 1e-6)
+            expanded_halogen_veto[comp[i]] = true;
     }
     std::vector<double> free_slots(ncomp, 0.0);
     for (int i = 0; i < N; ++i) {
@@ -14841,6 +14848,8 @@ std::map<std::pair<int, int>, double> GFNFF::revExcessElectrons(const TopologyIn
             if (j > i && RevWellTableV2::hasHalfOrder(m_atoms[i], m_atoms[j]))
                 elig[comp[i]].emplace_back(i, j);
     for (int c = 0; c < ncomp; ++c) {
+        if (expanded_halogen_veto[c])
+            continue;
         const double x = std::max(0.0, -Q[c] - free_slots[c]);
         if (x < 1e-9 || elig[c].empty())
             continue;

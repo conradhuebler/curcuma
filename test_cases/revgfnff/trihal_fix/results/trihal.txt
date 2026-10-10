@@ -1,0 +1,72 @@
+ClBrCl-: ref D  32.82
+   gfnff       A    D  118.67  rms   47.05  max x*g    0.00
+   gfnff       new  D  118.67  rms   47.05  max x*g    0.00
+   rev_default A    D   91.19  rms   35.20  max x*g    0.00
+   rev_default new  D   91.19  rms   35.20  max x*g    0.00
+   rec         A    D  -12.91  rms   24.11  max x*g  113.82
+   rec         new  D   91.19  rms   40.21  max x*g   29.19
+   recX        A    D  -12.91  rms   24.11  max x*g  113.82
+   recX        new  D   91.19  rms   40.21  max x*g   29.19
+ClICl-: ref D  38.23
+   gfnff       A    D  116.92  rms   44.14  max x*g    0.00
+   gfnff       new  D  116.92  rms   44.14  max x*g    0.00
+   rev_default A    D   87.01  rms   31.93  max x*g    0.00
+   rev_default new  D   87.01  rms   31.93  max x*g    0.00
+   rec         A    D  -25.33  rms   32.73  max x*g  122.48
+   rec         new  D   87.01  rms   27.92  max x*g   62.73
+   recX        A    D  -25.33  rms   32.73  max x*g  122.48
+   recX        new  D   87.01  rms   27.92  max x*g   62.73
+BrIBr-: ref D  33.36
+   gfnff       A    D  105.92  rms   44.05  max x*g    0.00
+   gfnff       new  D  105.92  rms   44.05  max x*g    0.00
+   rev_default A    D   73.60  rms   33.22  max x*g    0.00
+   rev_default new  D   73.60  rms   33.22  max x*g    0.00
+   rec         A    D  -31.44  rms   35.80  max x*g  122.23
+   rec         new  D   73.60  rms   30.29  max x*g   37.63
+   recX        A    D  -31.44  rms   35.80  max x*g  122.23
+   recX        new  D   73.60  rms   30.29  max x*g   37.63
+FIF-: ref D  55.21
+   gfnff       A    D  159.89  rms   63.62  max x*g    0.00
+   gfnff       new  D  159.89  rms   63.62  max x*g    0.00
+   rev_default A    D  112.61  rms   49.22  max x*g    0.00
+   rev_default new  D  112.61  rms   49.22  max x*g    0.00
+   rec         A    D  -76.46  rms   73.47  max x*g  200.72
+   rec         new  D  112.61  rms   42.53  max x*g   44.92
+   recX        A    D  -76.46  rms   73.47  max x*g  200.72
+   recX        new  D  112.61  rms   42.53  max x*g   44.92
+FBrF-: ref D  48.09
+   gfnff       A    D  161.02  rms   65.74  max x*g    0.00
+   gfnff       new  D  161.02  rms   65.74  max x*g    0.00
+   rev_default A    D  123.34  rms   51.17  max x*g    0.00
+   rev_default new  D  123.34  rms   51.17  max x*g    0.00
+   rec         A    D  -55.59  rms   56.12  max x*g  189.20
+   rec         new  D  123.34  rms   52.18  max x*g   22.61
+   recX        A    D  -55.59  rms   56.12  max x*g  189.20
+   recX        new  D  123.34  rms   52.18  max x*g   22.61
+ClClCl-: ref D  28.06
+   gfnff       A    D  124.83  rms   51.87  max x*g    0.00
+   gfnff       new  D  124.83  rms   51.87  max x*g    0.00
+   rev_default A    D  109.02  rms   44.48  max x*g    0.00
+   rev_default new  D  109.02  rms   44.48  max x*g    0.00
+   rec         A    D   14.91  rms   12.91  max x*g   96.61
+   rec         new  D  109.02  rms   44.85  max x*g   43.07
+   recX        A    D   14.91  rms   12.91  max x*g   96.61
+   recX        new  D  109.02  rms   44.85  max x*g   43.07
+BrBrBr-: ref D  28.34
+   gfnff       A    D  107.76  rms   45.81  max x*g    0.00
+   gfnff       new  D  107.76  rms   45.81  max x*g    0.00
+   rev_default A    D   76.53  rms   33.95  max x*g    0.00
+   rev_default new  D   76.53  rms   33.95  max x*g    0.00
+   rec         A    D  -12.89  rms   22.68  max x*g  100.79
+   rec         new  D   76.53  rms   35.44  max x*g   35.71
+   recX        A    D  -12.89  rms   22.68  max x*g  100.79
+   recX        new  D   76.53  rms   35.44  max x*g   35.71
+III-: ref D  28.05
+   gfnff       A    D   68.28  rms   33.05  max x*g    0.00
+   gfnff       new  D   68.28  rms   33.05  max x*g    0.00
+   rev_default A    D   41.42  rms   28.34  max x*g    0.00
+   rev_default new  D   41.42  rms   28.34  max x*g    0.00
+   rec         A    D  -30.50  rms   33.12  max x*g   94.76
+   rec         new  D   41.42  rms   16.48  max x*g   26.64
+   recX        A    D  -30.50  rms   33.12  max x*g   94.76
+   recX        new  D   41.42  rms   16.48  max x*g   26.64
