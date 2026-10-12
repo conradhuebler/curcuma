@@ -918,6 +918,9 @@ void ConfScan::start()
     if (m_molecules.empty() && !Filename().empty())
         openFile();
 
+    // Claude Generated (Oct 2026): the filter protocol is described in the ConfScan preprint
+    CitationRegistry::cite("confscan");
+
     SetUp();
     RunTimer timer(false);
     std::ofstream result_file;
@@ -1888,14 +1891,21 @@ void ConfScan::Finalise()
     m_collective_content += "\"" + m_first_node + "\";\n";
     m_collective_content += content_after;
 
-    // End-of-scan summary - critical final result. Sync the global logger verbosity
-    // to m_verbosity, since the RMSD machinery lowers it to 0 during the scan and would
-    // otherwise swallow this success() output at verbosity 1. Claude Generated.
+    // End-of-scan summary - critical final result. Sync the logger verbosity to
+    // m_verbosity, since the RMSD machinery lowers it to 0 during the scan and would
+    // otherwise swallow this success() output at verbosity 1. `effective_verbosity()`
+    // prefers a per-THREAD override over the process level (Known Issue #39), so the
+    // override - not just the process level - must be forced here too, or a thread
+    // override of 0 left behind by the reorder machinery silences this unconditionally.
+    // Claude Generated.
     if (m_verbosity >= 1) {
         int old_verbosity = CurcumaLogger::get_verbosity();
+        int old_thread_verbosity = CurcumaLogger::thread_verbosity();
         CurcumaLogger::set_verbosity(m_verbosity);
+        CurcumaLogger::set_thread_verbosity(m_verbosity);
         CurcumaLogger::success_fmt("{} structures were kept - of {} total!",
             m_stored_structures.size(), m_molecules.size() - m_fail);
+        CurcumaLogger::set_thread_verbosity(old_thread_verbosity);
         CurcumaLogger::set_verbosity(old_verbosity);
     }
 

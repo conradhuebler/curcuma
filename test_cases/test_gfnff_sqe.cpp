@@ -115,9 +115,9 @@ int main(int argc, char* argv[])
     // ---------------------------------------------------------------------------------------
     {
         const std::vector<std::string> molecules = {
-            "molecules/larger/caffeine.xyz", "molecules/larger/CH4.xyz",
-            "molecules/larger/CH3OH.xyz", "molecules/larger/C6H6.xyz",
-            "molecules/larger/CH3OCH3.xyz", "molecules/larger/C6H5COOH.xyz"
+            "structures/medium/caffeine.xyz", "structures/small/methane.xyz",
+            "structures/small/methanol.xyz", "structures/small/benzene.xyz",
+            "structures/small/dimethyl-ether.xyz", "structures/medium/benzoic-acid.xyz"
         };
         const double tol = 1e-8;
         for (const std::string& rel : molecules) {
@@ -565,9 +565,9 @@ int main(int argc, char* argv[])
         {
             const double tol = 1e-8;
             const std::vector<std::string> molecules = {
-                "molecules/larger/caffeine.xyz", "molecules/larger/CH4.xyz",
-                "molecules/larger/CH3OH.xyz", "molecules/larger/C6H6.xyz",
-                "molecules/larger/CH3OCH3.xyz", "molecules/larger/C6H5COOH.xyz"
+                "structures/medium/caffeine.xyz", "structures/small/methane.xyz",
+                "structures/small/methanol.xyz", "structures/small/benzene.xyz",
+                "structures/small/dimethyl-ether.xyz", "structures/medium/benzoic-acid.xyz"
             };
             for (const std::string& rel : molecules) {
                 curcuma::Molecule mol(root + "/" + rel);
@@ -727,9 +727,9 @@ int main(int argc, char* argv[])
                 return c;
             };
             // -- 5a no-op --------------------------------------------------------------------------
-            for (const std::string& rel : { std::string("molecules/larger/caffeine.xyz"), std::string("molecules/larger/CH4.xyz"),
-                     std::string("molecules/larger/CH3OH.xyz"), std::string("molecules/larger/C6H6.xyz"),
-                     std::string("molecules/larger/CH3OCH3.xyz"), std::string("molecules/larger/C6H5COOH.xyz") }) {
+            for (const std::string& rel : { std::string("structures/medium/caffeine.xyz"), std::string("structures/small/methane.xyz"),
+                     std::string("structures/small/methanol.xyz"), std::string("structures/small/benzene.xyz"),
+                     std::string("structures/small/dimethyl-ether.xyz"), std::string("structures/medium/benzoic-acid.xyz") }) {
                 curcuma::Molecule mol(root + "/" + rel);
                 const Out a = run(mol, cfgP(0.0, true, false));
                 const Out b = run(mol, cfgH());

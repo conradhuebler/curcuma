@@ -613,6 +613,7 @@ private:
     bool m_wall_wrap = false;            ///< wall_potential=pbc: wrap instead of push (wrapIntoContainer)
     StopReason m_stop_reason = StopReason::Running;  ///< see stopReason()
     std::vector<json> m_run_states;      // rescue states carried across step() calls
+    json m_last_dump_state;              // K6 (Oct 2026): state of the last WriteGeometry() dump, -rescue only
 
     // Claude Generated (Jun 2026): ConfSearch robustness gates (opt-in, default off)
     bool m_topo_check = false;           // abort on fragmentation; also gates bias deposition

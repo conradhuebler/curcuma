@@ -28,6 +28,10 @@
 #                  ensemble on the hydronium (its three H-bonded-O fragment sums to +1 +- 0.1).
 #   5. HISTORY   - Cl2- built at 2.50 A and evaluated at 2.70 A with the topology kept equals the
 #                  fresh evaluation to < 0.01 kcal/mol (explicit reference: ~99 kcal/mol apart).
+# (Merge note, Oct 2026: master ported a rewrite of this test for its own CLI, which lacks the
+# -batch/-batch_out/-batch_reuse_topology mechanism this script uses - revgfnff still has it
+# (src/main.cpp), so the original script below is kept unchanged and still runs all 5 checks
+# directly, plus GRADIENT as 6.)
 #   6. GRADIENT  - analytic vs central FD (h = 1e-4 A) at Cl2- 2.70 A + water, < 1e-5 Eh/A.
 # RE-PINNED Sep 25, 2026 (feature/multi-gpu merge): the H3OpH2O2 identity value moved
 # 0.466545744259 -> 0.466545743025 (-1.23e-9 Eh) solely because the reference-less bonded-triple
