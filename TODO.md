@@ -1026,6 +1026,33 @@
   alle Geraete-EEQ-Varianten sind auf ROCm Stubs.
 - **Verweis**: [docs/MULTI_GPU_GAPS.md](docs/MULTI_GPU_GAPS.md), CLAUDE.md Known Issue #35.
 
+### GFN-FF: Ladungsplatzierung (`frag_charge_model`) gegen r2SCAN-3c und in der MD (2026-10-07)
+- **Status**: ⏳ offen, 🤖 AI-generiert, ⚙️ machine-tested; Entscheidung ueber den Default liegt beim Betreiber.
+  Daten ungetrackt unter `test_cases/frag_charge_{r2scan,md,aimd}/`, Notizen im Vault (`Offene Fragen/Ladungsplatzierung ...`).
+- **Gemessen** (r2SCAN-3c, 59 ORCA-Jobs, GMTKN55-Geometrien): Gruppe A (n=20 Reaktionen) MAD `reference` 140,8 → `ensemble` 67,2 kcal/mol,
+  20/20 naeher dran, 0/21 schlechter; Cl2-/F2- (n=22 Punkte) `ensemble` s_max 1,0 identisch zu `reference`, Fenster 1,1/1,2 schlechter.
+  Restfehler mit `ensemble` 37-180 kcal/mol (Ionenenergetik von GFN-FF, nicht die Platzierung).
+- **MD** (Cl-/Na+ mit 6 H2O, `topology_mode constant`): Cl-(H2O)6, Ion zuletzt: `reference` Ion verlaesst Cluster in 5/5 Laeufen,
+  `ensemble` 0/5 (1 Wasser in 1/5); an gleicher Geometrie `reference` bis 96/234 kcal/mol reihenfolgeabhaengig, `ensemble` 0 (n=1803).
+- **Offen**:
+  - [x] r2SCAN-3c-MD (ORCA 6.1, 2,5 ps je System, 1 Trajektorie) ausgewertet, `test_cases/frag_charge_aimd/REPORT.md` (2026-10-09):
+        Cl-(H2O)6, Ion zuletzt: `reference` Ion verlaesst Cluster 5/5, `ensemble` 0/5, r2SCAN-3c und GFN2 halten es (kleinste CN_O 4 bzw. 2).
+        Aber `ensemble` bildet die Schale nicht besser ab: CN_O 5,3 gegen 4,34 (r2SCAN), Abstand Ion-Wassermitte ~1,0 gegen 2,10 A (Ion zu
+        zentral), A = C (Ion zuerst) bis ~3,4 ps identisch. Na+: Schalter wirkungslos, Reihenfolge-Unterschied 0,28 gegen 0,56 Wasser > 6 A (n=5).
+        Vorab festgelegtes Kriterium: kein "ja" (Haltebedingung verletzt schon r2SCAN-3c in 16,4 % der Frames; Toleranz enger als GFN2-Abweichung).
+  - [ ] Auswertung mit gelockerter Haltebedingung („CN_O >= 4 in jedem Frame“) wiederholen — nur als neue Auswertung mit Vermerk, nicht rueckwirkend.
+  - [ ] Chlorid in GFN-FF ueberkoordiniert und zu zentral (EEQ-Delokalisierung, REV_GFNFF_TODO #3): Thema fuer rev-gfnff.
+  - [ ] Schritt 3: r2SCAN-3c (Energie + Gradient) auf ~50 GFN2-Frames, Kraefte und Energieschwankung beider Regeln vergleichen.
+  - [ ] Gruppe D: Ion-Loesungsmittel-Cluster mit anderen Ionen, Kation-Anion-Kontaktpaare, Zwitterionen, r2SCAN-3c-optimierte Geometrien.
+  - [ ] **`topology_mode auto` + `ensemble`**: Na+(H2O)6, NVE, n=3 je Arm, Gesamtenergiesprung 2,3e-2..2,3e-1 Eh in 6/6 Laeufen
+        (`reference` 0/6); frischer Einzelpunkt an gleicher Geometrie gleich, also Pfadunterschied bei der Topologie-Neuberechnung
+        (18 statt 16 Bindungen). Ursache ungeklaert.
+  - [ ] **Bindungsflackern an der Schwelle**: Energiesprung bis 70 kcal/mol ohne Fragmentzahl-Wechsel (Na-O-Bindung, Bindungsterm
+        -66,8 kcal/mol); unabhaengig von der Ladungsregel, gehoert zu rev-gfnff (kontinuierliche Gewichtung statt Stufe).
+  - [ ] Reihenfolgeabhaengigkeit des Inversionsterms bei neutralen Molekuelen (7,84/4,29/2,42 kcal/mol, n=3; REV_GFNFF_TODO #12),
+        Mechanismus (Sortierfehler `ssort`, d67542ea) fuer die drei Strukturen noch nicht bestaetigt.
+- **Verweis**: [docs/FRAG_CHARGE_MODEL.md](docs/FRAG_CHARGE_MODEL.md), [docs/REV_GFNFF_TODO.md](docs/REV_GFNFF_TODO.md) #3, #12.
+
 ---
 
 ## 🔵 CAPABILITIES & ANALYSIS (src/capabilities/)
