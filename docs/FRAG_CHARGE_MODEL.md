@@ -119,6 +119,11 @@ clusters and bulk systems (up to 2910 atoms, charge -3..+3); `cli_gfnff_08_frag_
 - **GPU**: the GPU wrapper does not call `GFNFF::Calculation()`, so `-gpu` runs keep the reference
   rule (code inspection; not runtime-tested). Since Oct 11, 2026 a charged multi-fragment system with `-gpu` and
   `frag_charge_model` not `reference` prints one warning per run (`GFNFFGpuMethodImpl::setMolecule`).
+- **`topology_mode auto` is not a fair comparison of the two rules** (Oct 15, 2026): without `-gfnff.reuse_topology_check true` the plain path keeps the interaction
+  lists of the first frame, while `ensemble` rebuilds its variants from a fresh perception at every topology change. In a Na+(H2O)6 NVE run the two therefore differ
+  by 15.3 kcal/mol at the first rebuild (`ensemble` equals a fresh single point, `reference` does not); with the switch on, the energy jumps are identical in both
+  (bond flicker at the perception threshold, not the placement). With the switch on, `reference` still jumps 3.9e-3 Eh off a fresh single point at
+  0.0855 ps, 24 steps after a rebuild that itself agrees to 8e-7 Eh; the offset sits in the Coulomb term and ends at the next full topology update (cause open). Measure the rules in `topology_mode constant` (the default). See TODO.md.
 - Cost: each variant is a full GFN-FF evaluation; tiny for the parity-decided cases, 2^k corners
   times placements with the window on.
 - A reused calculator (optimisation, MD) on master still has the stale CN / D4-C6 defect of

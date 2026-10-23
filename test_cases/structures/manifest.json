@@ -1988,6 +1988,30 @@
    "description": "comment line: SiH4 d-shell validation (X-I1)"
   },
   {
+   "id": "trimethylene.gfnff-opt",
+   "class": "small",
+   "file": "small/trimethylene.gfnff-opt.xyz",
+   "format": "xyz",
+   "formula": "C3H6",
+   "natoms": 9,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 435,
+   "sha256": "0c90d69f15c99fcd995cb95858590c3738df3aba494e2ad01c190f95bf40064a",
+   "provenance": {
+    "kind": "optimized",
+    "program": "curcuma",
+    "version": "0.0.287-217-gc037ca12",
+    "method": "gfnff",
+    "convergence": "curcuma -opt default, constant topology",
+    "description": "Trimethylene (propane-1,3-diyl) open-chain diradical C3H6, built with obabel and relaxed with native GFN-FF at constant topology (C1-C3 1.655x the Pyykko covalent sum). Spin 0 = the force-field run carries no electronic spin; chemically a diradical. Positive control for the rev-gfnff 1,3 ring closure C1-C3 (task 5j-b).",
+    "evidence": "test_cases/revgfnff_caffeine_react/pos/REPORT_pos.md",
+    "energy_eh": -1.275218
+   }
+  },
+  {
    "id": "trisaccharide-c18h32o16",
    "class": "large",
    "file": "large/trisaccharide-c18h32o16.xyz",

@@ -326,6 +326,24 @@ struct RevSettings {
     /// and a change is carried by the existing s-blend. DEFAULT ON, and only read when
     /// share_conserving is on; -gfnff.rev_share_donor_rule false is the ablation arm.
     bool share_donor_rule = true;
+    /// rev-gfnff stage 3a(ii) (Claude Generated, Oct 17, 2026): the ONIUM RULE of the conserving
+    /// share. An N with exactly 4 or an O with exactly 3 partners in this corner (Val_Z + 1) is an
+    /// ammonium / oxonium centre and gets X_i >= 1, like the donor rule, provided that (a) the
+    /// system is closed shell (uhf 0 and an even electron count, RevSettings::closed_shell), so
+    /// NH3 + H, H2O + H keep X = 0, (b) no partner is a metal, (c) no partner itself carries
+    /// more partners than its nominal valence (a bridging H, a halogen-bonded I/Br keeps the
+    /// centre out), and (d) its bond-list component is a cation: rounded topological charge
+    /// >= +1, or an odd electron count (the cation of a neutral ion pair). (d) keeps neutral
+    /// one-component TS and zwitterions out and misses a dication with two counter-anions.
+    /// The charge rule cannot see these centres: the +1 of NR4+ sits on the alkyl
+    /// groups, not on N + H, and in a neutral ion pair GFN-FF assigns every fragment charge 0,
+    /// so qgroup ~ 0 and the share scaled all four wells by 3/4 while E_over charged ~42 kcal/mol
+    /// (IL16, S30L-CI 24/27/28, PArel, PA26, WATER27). Per-corner constant (bond list only), no
+    /// chain rule. false = legacy (bit-identical to Option A). test_cases/revgfnff_share_onium/.
+    bool share_onium_rule = true;
+    /// Claude Generated (Oct 17, 2026): uhf == 0 and (sum Z - charge) even; set per molecule by
+    /// GFNFF::fillRevPerAtom(). Read only by the onium rule.
+    bool closed_shell = true;
     /// rev-gfnff stage 3a(iii) (Claude Generated, Sep 18, 2026): the BOND WELL FORM.
     /// 0 = gauss (delivered, bit-identical), 1 = MG, 2 = erf-Morse. Both new forms are
     ///     E = -D (2y - y^2)
@@ -411,6 +429,38 @@ struct RevSettings {
     double bo5_width = -12.0;     ///< k of the non-bonded repulsion blend switch
     double over_k = 10.0;         ///< softplus steepness
     double over_shift = 0.5;      ///< penalty argument is (bo_sum - valence - over_shift): no penalty for a saturated atom
+    /// Claude Generated (Oct 16, 2026, OverCoord diagnosis): E_over's valence is Val_Z + X_i with X_i the
+    /// conserving share's excess-budget cap (shareCapForAtom: group 13 +1, period >= 3 groups 15-17
+    /// 6 - Val_Z, otherwise clip(Q_group) and the donor rule; H/F 0). Before, E_over used the bare
+    /// nominal valence, so NH4+/H3O+ (+42 kcal/mol), BF4- (+46), ClO4- (+1174) were penalised at
+    /// equilibrium while the share had already granted them the budget. false = legacy.
+    bool over_budget = true;
+    /// Claude Generated (Oct 16, 2026): count pairs with a metal end (PeriodicTable::getMetalType > 0) in
+    /// the over-coordination sums. Default false: the b2 switch radius scales with rcov (Na 1.60, Mo
+    /// 1.46 A), so every atom of a binding pocket within 1.4x the covalent sum read as a sigma partner
+    /// (S30L-CI 30: Na bo_sum 12.3, +6410 kcal/mol; MOR41 ED36/PR36 Mo +5300). The valence table's
+    /// Val = 6 for metals ('effectively no penalty') did not hold. true = legacy.
+    bool over_metal_pairs = false;
+    /// Claude Generated (Oct 17, 2026, TS calibration, test_cases/revgfnff_share_onium/REPORT_ts.md): weight
+    /// every partner j in atom i's over-coordination sum by g_j = min(1, Val_j / bo_sum_j), the partner's own
+    /// share factor on the b2 bond order (shareMinOne, C1). A migrating H between two heavy atoms has
+    /// bo_sum ~ 1.8 and g ~ 0.55, so each end sees ~1.1 instead of 2 partners and the H itself ~1.1 instead
+    /// of 2: the penalty that double-counted the conserving share at every H-transfer transition state
+    /// (PX13 (HF)n: 19.5 kcal/mol per H AND per F; WCPT18/BH76 4-33 kcal/mol per TS) vanishes, while a
+    /// terminal H added to a saturated atom (class-C adduct, g_H = 1) is penalised exactly as before.
+    /// false = plain sum (bit-identical to the state before). CPU only; GPU/MD untested.
+    bool over_partner_weight = false;
+    /// rev-gfnff (Claude Generated, Oct 17, 2026; test_cases/revgfnff_pw_md/5c): a FADING well (broken
+    /// bond, Bond::rev_fading) is multiplied by the term weight w also when it uses a new well form.
+    /// The scan drops a fading well at w < rev_bo_break on the premise that it is ~0 there; the
+    /// unweighted mg3 H-H well is still -270 kJ/mol at 1.6 A. false = legacy (unweighted).
+    bool fading_well_weight = true;
+    /// rev-gfnff (Claude Generated, Oct 18, 2026; test_cases/revgfnff_gradient_defects/c2): transition
+    /// coordinate s(u) of the corner blend as the quintic smootherstep 6u^5 - 15u^4 + 10u^3 (C2: s' and s''
+    /// vanish at both window ends) instead of the cubic smoothstep 3u^2 - 2u^3 (C1: the curvature jumps by
+    /// 6 D (du/dx)^2 at every window entry). Window widths unchanged. Opt-in (default false = cubic, bit-identical);
+    /// operator decision Oct 18, 2026, measurements in docs/REV_GFNFF_STAGE1.md "C2 blend window".
+    bool window_c2 = false;
     std::vector<double> rcov;     ///< per atom, Bohr (GFNFF covalent radius, as the react scan uses it)
     std::vector<double> fat;      ///< per atom, element scaling of the react scan threshold
     std::vector<double> over_p;   ///< per atom, penalty prefactor p_Z (Eh)
@@ -442,6 +492,7 @@ struct RevTransition {
     bool active = false;
     bool forming = true;            ///< formation (s grows as the pair closes) or break (s grows as it opens)
     bool tight = false;             ///< coordinate is the bond-order switch (1,3 ring closure) instead of the transition switch
+    bool one_three = false;         ///< 5j (Oct 2026): a FORMING topological 1,3 pair (common settled neighbour); its guarded revert rule reads rev_bo13_revert_guard
     bool well_blend = false;        ///< a FORMING pair: its own well lives only in the new corners, so the blend carries it in over s (rev_form_switch = order). false = the well is copied into every corner, which is only energy-neutral when the join sits where the term weight is ~0 (rev_form_switch = weight).
     int i = -1, j = -1;
     double w_a = 0.05, w_b = 0.5;   ///< window of the transition COORDINATE c (bo3 switch): s = (c - w_a) / (w_b - w_a), clamped to [0, 1]
@@ -756,11 +807,13 @@ public:
     /// @param qgroup_i         topological (Phase-1 EEQ) charge of the atom plus its H partners
     /// @param donor_i          true if the atom donates into a deficient/group-13 partner's
     ///                         orbital in this corner (the donor rule, rev_share_donor_rule)
+    /// @param onium_i          true for an ammonium/oxonium centre in this corner (the onium
+    ///                         rule, rev_share_onium_rule; the pair-validity gate passes false)
     /// @param valz             the atom's nominal sigma valence Val_Z(i) (GFNFF::revValence)
     /// @param fix_h            exclude hydrogen from hypervalent growth (rev_budget_fix_h)
     /// @param delivered_growth [out] true for a d-block metal (FABLE_REVIEW_2 A.5 does not
     ///                         budget metals; the caller reads is_metal instead of a finite cap)
-    static double shareCapForAtom(int Z, double qgroup_i, bool donor_i, double valz, bool fix_h,
+    static double shareCapForAtom(int Z, double qgroup_i, bool donor_i, bool onium_i, double valz, bool fix_h,
                                   bool& delivered_growth);
 
 private:
@@ -1068,6 +1121,10 @@ private:
     void prepareValenceShare();
     /// rev-gfnff 3a(ii) "conserving": per-atom budget cap, effective valence, f_i and df_i/dS_i
     void prepareConservingShare(bool fix_h);
+    /// Claude Generated (Oct 16, 2026): the per-atom excess-budget cap X_i (m_rev_share_cap, 99 for a
+    /// d-block element) of this corner - the qgroup / donor bookkeeping that used to live inside
+    /// prepareConservingShare(); shared with calcOverCoordination() since the budget fix.
+    void prepareShareCaps(bool fix_h);
     /// rev-gfnff 3a(iii): per-bond well-form parameters of the corner (D, a/u, tail), main thread
     void prepareWellForms();
     /// rev-gfnff 3a(iii): the erf-Morse offset u from 2 D h(-u/sigma)^2/sigma^2 = K (bisection)

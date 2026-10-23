@@ -40,7 +40,8 @@ from how much of each end's valence its partners already claim.
     c_ij  = 1 - g_ij (1 - (f_i + f_j)/2)
 
 `f_i` asks what the OTHER partners left over. A saturated equilibrium atom and a lone bond both
-clip to exactly 1, so **the equilibrium term is bit-identical** to plain GFN-FF's.
+clip to exactly 1, so **the equilibrium term is bit-identical** to plain GFN-FF's. This holds for
+the share factor of the bond well only; the over-coordination term E_over is separate (section 1.5).
 
 ### 1.2 The hydrogen budget (`rev_budget_fix_h`, DEFAULT ON since Sep 18, 2026)
 
@@ -106,6 +107,7 @@ referred to their own d = 3.00 A point:
 and on the grid, 487 -> **72** per-step events >= 50 kJ/mol, with `ch4_H/T1000_f10` going
 388.4 -> 33.5 kJ/mol and 40 -> 0 events (the carbon-budget snap of the first MD step disappears).
 rkt06 rms 2.7140 -> 2.7614; equilibria, ClO4- and BF4- unmoved; FD gradients <= 1.2e-07 Eh/A.
+(The falsifier energies of this section still contained the E_over penalty; see 1.5.)
 
 **What it cost until Sep 19, 2026**: a dative or ylidic neutral has a donor with four partners at
 a group charge well below 1, so `Val ~ 3.2` against `S ~ 4` and all four of its wells were scaled
@@ -153,6 +155,64 @@ arm (+0.00 kcal/mol), because the period >= 3 octet expansion already caps their
 is not exercised by any metal (no rev-gfnff reference set contains one) and the proton-shared
 dimers remain an open residual: their charge is split over two groups, so neither the charge rule
 nor the donor rule grants them a full budget.
+
+### 1.5 E_over measured against the share budget (Oct 17, 2026, 🤖/⚙️)
+
+Until Oct 17, 2026 the over-coordination term (STAGE1) measured `sum_j b2_ij` against the bare
+`Val_Z`, not against `Val_Z + X_i`, and counted pairs with a metal end. The falsifier energies
+recorded above (hypervalent ions, `WORK_STATUS.md`) therefore contained an E_over penalty at
+equilibrium; the falsifier only checked toggle invariance. Now `Val_Z + X_i` (`-gfnff.rev_over_budget`,
+default true) and no metal pairs (`-gfnff.rev_over_metal_pairs`, default false). E_over in kcal/mol,
+own geometries, old -> new: NH4+ 43.7 -> 0.0, H3O+ 44.1 -> 0.0, CH5+ 20.2 -> 0.18, ClO4- 1174.3 -> 0.0,
+BF4- (B-F 1.394 A) 46.2 -> 0.0, BF4- compressed (1.143 A) 686.7 -> 639.5. rkt06 (11 points) E_over 0.000
+at every point before and after, rms 1.9191 (own definition, fresh topology; the 2.7140/2.7614 above
+is another definition) unchanged. Toggle set (share x fix_h, 5 systems x 4) unchanged. Diagnosis,
+benchmark (GMTKN55 WTMAD-2 122.39 -> 103.90, gfnff 92.59) and open residuals:
+`test_cases/revgfnff_overcoord/REPORT.md`.
+
+#### 1.5.1 The onium rule (`-gfnff.rev_share_onium_rule`, DEFAULT ON, Oct 17, 2026, 🤖/⚙️)
+
+The charge rule (`qgroup = q_i + sum q_H`) cannot see NR4+/R2OH+: the +1 sits on the alkyl H, and in a
+neutral ion pair GFN-FF gives every fragment charge 0 (IL16/227: qgroup -0.024). Such a centre got X = 0, so
+the share scaled all its wells by 3/4 (O: 2/3) and E_over charged ~42 kcal/mol at equilibrium. Rule (a `max()`
+in `prepareShareCaps()`, like 1.4): N with exactly 4 / O with exactly 3 partners in the corner gets X >= 1 if
+(a) closed shell (uhf 0, even electron count), (b) no metal partner, (c) no partner has more partners than
+its nominal valence, (d) its bond-list component is a cation (rounded topological charge >= +1 or odd electron
+count). Per-corner constant, no new gradient path; the pair-validity gate passes `false`. `false` = Option A
+(above) bit-identical, 2647/2647 energies and term tables.
+
+Measured over all 2647 structures (GMTKN55, MOR41, S30L-CI; fresh dir, `-threads 1`): 38 genuine onium
+structures, 31 now below 1 kcal/mol E_over, 5 at 1.6-3.7 (IL16 187/202/212/227, PArel/sugar2: an H with a
+non-bonded anion/O contact pays, term calibration), S30L-CI 24 AB/B stay at 71 (dication with two counter-ions,
+component even, charge 0, (d) does not see it). Structures > 1 kcal/mol 121 -> 88, none new; `gfnff` 2647/2647
+bit-identical. GMTKN55 WTMAD-2 103.90 -> 102.59 (gfnff 92.59), MOR41 65.55 unchanged, S30L-CI 10.19 -> 10.23
+(n = 30, noise), BH76 42.54 unchanged. Side effect: 7 TS with an ion-pair-like bond list (H3O+/OH-, NH4+/NH2-)
+change, the topology cannot tell them from IL16: WCPT18 MAD 59.98 -> 35.15, PX13 374.3 -> 357.6; reference
+scan nh3_2_transit keeps a 94 kcal/mol jump between points 8 and 9 (2 of 231 scans move). Without (d) BHDIV10/ts1
+moved -119 kcal/mol (rejected). Open: MOR41/PR17 metal-bound amine N stays at f = 0.75 (excluded by (b)); GPU,
+react-MD (X changes discretely at a corner switch), gate + onium, triplet onium untested. The diagnosis count
+124 / ~60 is corrected to 121 / 38: for 22 frag_charge ensemble structures the term table belongs to the reference
+placement, the energy is the weighted sum over variants. Evidence: `test_cases/revgfnff_share_onium/REPORT_onium.md`.
+
+#### 1.5.2 The partner-weighted over-coordination sum (`-gfnff.rev_over_partner_weight`, OPT-IN, Oct 17, 2026, 🤖/⚙️)
+
+At an H-transfer transition state the b2 switch reads both partners of the migrating H as ~0.9 of a bond (hf_3_ts:
+H...F 1.163 A, b2 0.909), so the H pays 19.5 kcal/mol AND each F pays 19.5 (116.7 per (HF)3 TS; ~45 kcal/mol per
+transferred proton in PX13) although the conserving share already scales the same wells by f = 0.5: the share and
+E_over penalise the same partner twice. With the flag, partner j enters atom i's sum as b_ij g_j with
+g_j = min(1, Val_j/bo_sum_j) (shareMinOne, C1; chain rule through g_j in `calcOverCoordination()`). A shared H then
+counts 0.55 at each end and sees 1.1 itself (penalty ~0); a terminal H on a saturated atom (class-C radical adduct,
+the term's purpose) still counts 1. Measured over 2647 structures (`test_cases/revgfnff_share_onium/REPORT_ts.md`):
+barriers (6 sets, n = 167) paired d = -7.28 +- 2.71 kcal/mol (PX13 357.6 -> 267.5, WCPT18 35.2 -> 33.7, BHDIV10
+29.6 -> 27.9, BH76/BHPERI/INV24 unchanged), WTMAD-2 102.59 -> 100.37, MOR41 and S30L-CI unchanged (max 1.7e-4), no
+GMTKN55 subset worse by > 2 SE; B2H6 141 -> 5 kcal/mol, MB16-43/23 -787; class C curves unchanged (<= 4e-4 kcal/mol) except ch4_CH3
+(rms vs r2SCAN-3c 397.9 -> 78.1 kcal/mol, but a local pocket at C...C 1.3 A, >= 61 kcal/mol deep, from the topology flip
+that plain gfnff shows too and that the plain sum hid under E_over 686 kcal/mol); short class-S H contacts lose
+repulsion (ch4_h2o_CO at 2.3 A: r2SCAN-3c 48.4, plain sum 69.5, flag 8.7 kcal/mol; rms worse on 4/4 contact curves).
+Evidence (untracked): test_cases/revgfnff_share_onium/takeover_ts/scans. The radical H-abstraction TS of BH76 (X...H...Y with free valence
+on X and Y) is NOT changed: there the H still has two full partners. FD gradient (h = 0.002 A) on 10 structures
+<= 7e-5 Eh/A. false (default) is bit-identical (2647/2647 energies and term tables); `gfnff` untouched. Not
+tested: GPU, react-MD, geometry optimisation.
 
 ---
 
@@ -314,7 +374,7 @@ was a one-cell number. Cost: 4x wall time per picosecond relative to the 0.25 fs
 moves (the equilibrium, class-A, class-C and gradient checks are time-step independent by
 construction), and nothing about the model changes.
 
-**The effective default is 0.25 fs, and that is now a genuine 0.25 fs** (before the unit fix the
+**Since Oct 18, 2026 the cap is 0.125 fs (0.03125 fs above 1000 K) and applies only with `topology_mode react`; the text below describes the state of Sep 2026 (0.25 fs for every `revgfnff` run, see `docs/REV_GFNFF_STAGE1.md`, "Time-step cap").** **The effective default was 0.25 fs, and that was a genuine 0.25 fs** (before the unit fix the
 same setting integrated 0.488 fs). `-md.time_step` itself defaults to 1.0 fs, but `-method
 revgfnff` clamps it to `-md.rev_dt_cap` (default **0.25 fs**, stage 1,
 `docs/REV_GFNFF_STAGE1.md`) with a warning. The clock fix therefore improved the default by about
@@ -602,6 +662,90 @@ bit-identical too. Full acceptance table, the CH5+/B2H6 probe numbers and the sw
 `calculateTopologyInfoOnce`'s ring-building block, `detectPiSystems`); PARAMs and `RevSettings`
 fields in `gfnff.h`/`ff_workspace.h`.
 
+### 2.6 React 1,3 formation: distance guard and free-valence gate (Oct 2026; gate DEFAULT ON since Oct 23, guard opt-in, 🤖/⚙️)
+
+**Cause.** In `topology_mode react` a topological 1,3 pair (common SETTLED neighbour) becomes a formation
+candidate at bond order `rev_bo13_form` 0.1 = 1.611x the covalent sum (`detectReactiveBondChanges()`). The five
+5-ring 1,3 pairs of caffeine rest at 1.42-1.57x, so they form and revert from t = 0: release, NVE 300 K,
+dt 0.25/0.125, n=6: 1.63/1.57 rebuilds per step, collapse (Epot_min <= -100 kJ/mol) 3/6 and 3/6; 1000 and
+2000 K 6/6. Measurements: `test_cases/revgfnff_caffeine_react/REPORT.md`, `pos/REPORT_pos.md`, `REPORT_valenz.md` (untracked).
+
+Two switches, introduced with defaults off (PARAM, `m_parameters.value()` fallback and member initialiser); the gate is ON since Oct 23, 2026 (below):
+
+- `-gfnff.rev_bo13_guard` (+ `rev_bo13_form_guard` 0.7 = 1.31x, `rev_bo13_revert_guard` 0.5 = 1.40x): a pure
+  distance guard. Caffeine 0/36 collapse (300/1000/2000 K x dt 0.25/0.125, n=6), but it loses real ring closures:
+  pooled key events of the positive controls 45/54 -> 12/54 (trimethylene 1000 K 6/6 -> 0/6). No distance threshold
+  separates the two sides (the real pair starts at 1.655x, caffeine rests at 1.42-1.57x).
+- `-gfnff.rev_bo13_valence` (+ `rev_bo13_valence_rule any|both`, `rev_bo13_valence_free` 0.5): a 1,3 pair may form
+  only if a partner has free valence Val_Z - sum of the continuous orders of its settled bonds >= 0.5 (topology
+  constants only, energy of a fixed topology unchanged; FD max |fd - an| 2.2e-6 to 3.1e-6 Eh/A over 8 frames).
+  Caffeine 0/36 collapse, max 0.0003 rebuilds per step; six ring systems 300 K 0/18 collapse, 0 rebuilds;
+  positive controls 9/9 cells kept, pooled 45/54 -> 47/54 (trimethylene, homoallyl radical, ethyl cation, n=6 each).
+
+**Limits of the valence gate (measured, n=6 per cell).** It loses allyl cation -> cyclopropyl cation (2000 K
+6/6 -> 0/6), cyclopropylcarbinyl -> bicyclobutane (5/6 -> 1/6) and every 1,3 event between two saturated atoms by
+construction: geminal H shifts (trimethylene 3000 K 3/6 -> 0/6), H2 elimination from CH4 (CH4 3000 K 44.2 -> 0.3
+rebuilds/ps). Whether those events are real or over-binding artefacts is open (no QM barrier). Methanol dimer
+2000 K: 1/6 collapse to -534 kJ/mol, mechanism outside the rule (O-H after a C-H break). `both` and
+valence + guard lose real events (23/54, 10/54). Not tested: GPU, periodic systems, explicit spin, carbenes,
+metals, systems above 24 atoms, runs longer than 10 ps.
+
+**Takeover into the main tree (Oct 23, 2026).** Switches off: `gfnff` and `revgfnff -sp` 2647/2647 bit-identical
+to the previous binary; caffeine react 300 K 200 fs dt 0.125: 1601 rows, columns 0-12 identical, 3064 rebuilds in
+both. Switches on, caffeine NVE 300 K 5 ps dt 0.125, n=3 per switch: 0 rebuilds, no collapse, Tmax/T 1.02,
+|drift| <= 1.0e-7 Eh/ps. Test `cli_simplemd_22_gfnff_rev_bo13_valence` (caffeine gate on <= 0.1 rebuilds per step,
+gate off > 0.5 as control, trimethylene 1000 K closes C1-C3; about 5 s). Default stayed off until a QM reference
+decided the geminal events (done, below).
+
+**QM reference for the gated events (Oct 23, 2026, 🤖 AI-generated, ⚙️ machine-measured).** ORCA 6.1 r2SCAN-3c,
+electronic energies without ZPE, kcal/mol, **one path per case (n=1)**; rates are TST with prefactor 1e13/s, events
+per molecule per 10 ps; literature values were not checked. FF energies on the ORCA frames from the binary without
+the gate (`ebebe41a`). Raw data: `test_cases/revgfnff_caffeine_react/qm/REPORT_qm.md`, `qm2/REPORT_qm2.md` (untracked).
+
+- CH4 -> CH2 + H2 (geminal H-H, gated): no saddle, barrier = endothermicity, 114 to triplet CH2 + H2, 137 singlet
+  (S-T gap 23.7, probably too large); both > 100, TST 5e-7 at 3000 K: not reachable, the gate is right. revgfnff
+  gives 60.5 (gfnff 75, gfn2 141): about 77 too cheap.
+- Cyclopropane -> propene (H shift in the closed ring, gated): UKS broken-symmetry TS +67.7 (one imaginary mode, IRC
+  reaches propene and open trimethylene, not cyclopropane). TST 4e-6 at 2000 K, 1.2e-3 at 3000 K; the ungated base
+  arm shows it in 3/6 runs per 10 ps at 3000 K, about 3 orders of magnitude too often. revgfnff energetics wrong:
+  ring opening 105.5 at 2.6 A and rising vs 56.3; along the closed-shell carbene-path scan max 133 (react) to 169
+  (constant topology) vs 75.0.
+- Trimethylene -> cyclopropane: real, barrier <= 5.9 (upper bound, BS scan); the gate keeps it (6/6 -> 6/6 at
+  1000/2000/3000 K, n=6, `REPORT_valenz.md`). Reaction energy revgfnff -124 vs -56. Correction: `qm2/REPORT_qm2.md`
+  states the gate suppresses this ring closure; that is wrong, the suppressed event is the H shift in the closed ring.
+- Allyl+ -> cyclopropyl+ (gated): no minimum at cyclopropyl+ (monotone in both directions, +29 to +33), only a
+  transient visit. revgfnff reaction energy -38.5 vs about +30 (wrong sign).
+- Cyclopropylcarbinyl -> "bicyclobutane" (gated): the revgfnff event (new bond without a break) is unphysical; the
+  real counterpart is ring expansion to cyclobutyl, TS +49.1 (one imaginary mode, IRC connects), rare (4e-4 at
+  2000 K); revgfnff rises to +116 along that scan.
+- Not computed: MECP, CCSD(T), NEB; IRCs incomplete, scans with branch jumps are upper bounds.
+- Reading: every gated event is unreachable, rare (<= 1e-3 per 10 ps) or not a minimum; the ring closure the gate
+  must keep is kept. Separately, revgfnff energetics of H2 formation, ring opening/closing and the cyclopropyl cation is off by
+  49-77 kcal/mol (energetics defect, `TODO.md`); the gate hides this in MD, it does not fix it.
+
+**Default flip (Oct 23, 2026, 🤖/⚙️): `-gfnff.rev_bo13_valence` is ON by default** (PARAM `gfnff.h`, member
+initialiser `gfnff.h`, fallback `gfnff_method.cpp::setupRevSettings`); the guard stays off. Read only by `revgfnff`
+in `topology_mode react`; `-gfnff.rev_bo13_valence false` restores the previous scan bit for bit (test 17, test 20
+pinned arms: identical rows and rebuild counts). **Blocked by construction**: every 1,3 formation between two
+saturated atoms - geminal H-H (H2 loss from CH4), H shifts inside a saturated ring (cyclopropane -> propene),
+concerted eliminations and additions (N2 + 3 H2: N1-H4 across a bridging H). Acceptance (release binary
+`f8375bf5`, previous `a293de1e`, n per cell as given):
+- single points: `gfnff` and `revgfnff -sp` 2647/2647 bit-identical to the previous binary and to `rel_F.json`;
+- `ctest -R "gfnff|rev|cli_simplemd"` 96/96. Changed: test 17 (N2 + 3 H2, 3500 K) 96 -> 364 rebuilds, criteria
+  still met (median |dE_jump| 0.0, T_max 5.1 kK); test 20 lost its subject (bridging H on carbon, 44/58/24 -> 0
+  rebuilds), so its pinned arms now pin the gate off (bit-identical to before), shipped arm 0 rebuilds, 4.33 kJ/mol;
+  test 22 sets the switch explicitly in every case;
+- caffeine NVE 5 ps, 300/1000/2000 K x dt 0.25/0.125, n=3: 0/18 collapse, max 0.0007 rebuilds per step, |drift|
+  <= 4.0e-6 Eh/ps;
+- CH4/NH3/H2O 2000 K 5 ps n=3: NVE bit-identical to the previous binary (no event in either arm); CSVR runtime
+  equal within 2 SE (e.g. CH4 9.0 +- 0.1 vs 9.1 +- 0.2 s), previous binary 2-6 rebuilds per run, now 0;
+- positive controls (CSVR 10 ps, 1000/2000/3000 K, n=6): 9/9 key cells kept, pooled 47/54 vs base 45/54; runs
+  bit-identical to the worktree gate arm (54/54);
+- trisaccharide C18H32O16 (66 atoms) NVE 300 K 2 ps n=2: 0 rebuilds, no collapse, 11.3 s vs 133.7 s (previous
+  binary 322/362 rebuilds of ring 1,3 pairs).
+Not tested with the default on: GPU, periodic systems, charged/open-shell systems beyond the controls, > 66 atoms,
+> 10 ps, explicit spin, carbenes, metals. Raw data: `test_cases/revgfnff_caffeine_react/defon/` (untracked).
+
 ---
 
 ## 4. Files
@@ -617,4 +761,4 @@ fields in `gfnff.h`/`ff_workspace.h`.
 | the class-A harness | `scripts/revgfnff_classa.py` (`--mode kept --extra "-gfnff.topology_mode react"`) |
 | diagnostics | `CURCUMA_SHAREDUMP=1` (per-pair `share`/`shareD` rows and, in `conserving`, a per-atom `shareA` row whose `cap` column shows the donor grant), `CURCUMA_BLENDDUMP=1` (per energy call a `blendD` row per stage-1b transition: pair, forming/tight, window `[w_a, w_b]`, r, coordinate c, corner weight s), `CURCUMA_REVDUMP=1` (the resolved settings, incl. `share_form` / `share_donor_rule` / `well_form`), `CURCUMA_BONDDUMP=1` (per perceived bond the dynamic r0/fc/alpha/fqq/CN **and its continuous bond order**), `-gfnff.rev_well_order_override` (forces that order so `dE/d(order)` is measurable; `mg3` only, off by default) |
 | measurements | `test_cases/revgfnff/_log/WORK_STATUS.md`, `HBUDGET_STATUS.md`, `RUNAWAY_STATUS.md`, `FABLE_REVIEW_2.md` |
-| regression tests | `cli_simplemd_20_gfnff_rev_h_budget`, `cli_gfnff_03_rev_adduct_falsifier`, `cli_gfnff_04_rev_well_form`, `cli_gfnff_07_pair_validity_gate`, `cli_gfnff_08_h_scope` |
+| regression tests | `cli_simplemd_20_gfnff_rev_h_budget`, `cli_simplemd_22_gfnff_rev_bo13_valence`, `cli_gfnff_03_rev_adduct_falsifier`, `cli_gfnff_04_rev_well_form`, `cli_gfnff_07_pair_validity_gate`, `cli_gfnff_08_h_scope` |

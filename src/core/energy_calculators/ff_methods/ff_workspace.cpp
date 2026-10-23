@@ -741,7 +741,10 @@ void FFWorkspace::updateTransitions()
         double s, dsdw;
         if (u <= 0.0) { s = 0.0; dsdw = 0.0; }
         else if (u >= 1.0) { s = 1.0; dsdw = 0.0; }
-        else { s = u * u * (3.0 - 2.0 * u); dsdw = 6.0 * u * (1.0 - u) / span; }
+        else if (m_rev.window_c2) { // Claude Generated (Oct 18, 2026): C2 smootherstep, see RevSettings::window_c2
+            s = u * u * u * (u * (6.0 * u - 15.0) + 10.0);
+            dsdw = 30.0 * u * u * (1.0 - u) * (1.0 - u) / span;
+        } else { s = u * u * (3.0 - 2.0 * u); dsdw = 6.0 * u * (1.0 - u) / span; }
         tr.r = r;
         tr.w = w;
         tr.c = c;

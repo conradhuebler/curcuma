@@ -37,6 +37,7 @@ Hessian, docking. Energies and gradients always come from `EnergyCalculator`. Do
 - BMT via `initializeBMT()`: md, hessian, qmdfffit, confsearch, confscan, confstat, dock, rmsd, polymerbuild; via `BMTUtils::`: sp, opt, analysis
 - Analysis files: `basename.general.csv`, `basename.NNN.<type>.csv`, `basename.<type>_statistics.csv`
 - Pure-CG MD (`Molecule::isCGSystem()`, all atoms CG): timestep x10, PBC wrapping, VTF trajectory (`cg_write_vtf`)
+- revgfnff MD step cap only in `topology_mode react`, by T_ref (max of all target temperatures): 0.125 fs <= 1000 K, else 0.03125 (`ApplyRevTimeStepCap`, docs/REV_GFNFF_STAGE1.md)
 
 ## Status
 

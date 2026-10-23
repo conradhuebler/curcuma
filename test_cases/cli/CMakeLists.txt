@@ -254,6 +254,14 @@ set_tests_properties(cli_simplemd_19_gfnff_rev_form_refuses_hbond PROPERTIES TIM
 # (docs/REV_GFNFF_STAGE3A.md). Two-armed; the -gfnff.rev_budget_fix_h false control must fail.
 add_cli_test(simplemd 20_gfnff_rev_h_budget)
 set_tests_properties(cli_simplemd_20_gfnff_rev_h_budget PROPERTIES TIMEOUT 600 LABELS "simplemd;gfnff;react;rev")
+# Claude Generated (Oct 18, 2026): revgfnff time-step cap, react only and temperature dependent (option B,
+# docs/REV_GFNFF_STAGE1.md); checks the effective step from the MD table.
+add_cli_test(simplemd 21_gfnff_rev_dt_cap)
+set_tests_properties(cli_simplemd_21_gfnff_rev_dt_cap PROPERTIES TIMEOUT 300 LABELS "simplemd;gfnff;react;rev")
+# Claude Generated (Oct 23, 2026): opt-in free-valence gate of the 1,3 formation (-gfnff.rev_bo13_valence, task 5j-b,
+# docs/REV_GFNFF_STAGE3A.md): caffeine stops rattling, trimethylene still closes C1-C3, switch-off control rattles.
+add_cli_test(simplemd 22_gfnff_rev_bo13_valence)
+set_tests_properties(cli_simplemd_22_gfnff_rev_bo13_valence PROPERTIES TIMEOUT 300 LABELS "simplemd;gfnff;react;rev")
 # Claude Generated (Jul 2026): RMSD-MTD strided-scheme regression tests (docs/RMSD_MTD_TEXTBOOK.md 6)
 add_cli_test(simplemd 13_rmsd_mtd_legacy_ab)
 set_tests_properties(cli_simplemd_13_rmsd_mtd_legacy_ab PROPERTIES TIMEOUT 300 LABELS "simplemd;gfnff;rmsd_mtd")

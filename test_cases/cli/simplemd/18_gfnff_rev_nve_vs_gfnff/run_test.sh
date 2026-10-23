@@ -167,17 +167,78 @@ TEST_DIR="$SCRIPT_DIR"
 # it jumps back to 248/696. The widest margin inside the smooth stretch is at 12000 K
 # (5.70e-4 / 1.28e-3, i.e. 4.4x / 2.0x below the floor), but it sits directly under that cliff.
 # ---------------------------------------------------------------------------
-TEMPERATURE=8000
-MAXTIME_FS=10000        # 10 ps, see calibration above
-PRINT_FREQUENCY_FS=100  # 0.1 ps -- dense enough for a determined slope fit
-FIT_BUCKET_PS=0.1        # de-duplication bucket for the fit, matches print frequency
-RATIO_FACTOR=1.5
-SLOPE_FLOOR=2.5e-3       # Eh/ps, see the Sep 18, 2026 calibration above
-MAX_T_K=10400.0
-MIN_REBUILDS=20
+# FOURTH RE-SPECIFICATION (Oct 17, 2026, Claude Generated, operator task "recalibrate or replace
+# the statistic"). Raw data: test_cases/cli/simplemd/_recal/ (untracked; sweep*.tsv, table in
+# final_table_2p5ps.txt, scripts run_one.sh/analyze.py).
+#
+# Why it failed (8000 K, 10 ps): rev slope 1.79e-3 / 4.23e-3 Eh/ps at dt 0.25 / 0.125 (88 / 288
+# rebuilds). NOT an October regression: the three Oct switches on legacy values
+# (-gfnff.rev_share_onium_rule false -gfnff.rev_over_budget false -gfnff.rev_over_metal_pairs true)
+# give bit-identical energy tables in 48/48 runs, the pre-Option-A binary (build_bench) failed with
+# the identical 4.2313e-3, and the Sep 25 binary (build_rev) gives 4.21e-3 / 290 rebuilds (n=2).
+# What the 8000 K / 10 ps statistic measured instead:
+#  * every react event in every run comes from ONE molecule (H11-H12) whose vibration straddles
+#    the break radius - the "bath" is one oscillator; the other 11 H2 never react;
+#  * at dt >= 0.047 fs each break/re-form cycle gains energy (integration error of the narrow
+#    bond-order blend window: printed dE_jump is ~0, the gain happens between rebuilds), the
+#    molecule heats until it dissociates and Etot saturates at +0.115..0.125 Eh for EVERY dt in
+#    0.25..0.047 (n=2-6 each). The slope only measured WHEN that plateau is reached within the 10 ps
+#    fit window, which is why it grew as dt shrank (1.6e-3 / 4.3e-3 / 1.2e-2 / 1.3e-2 at
+#    0.25 / 0.125 / 0.0625 / 0.047, n=6/6/6/4) - a saturating trajectory, not a drift rate.
+#  * the cliff is in dt and T together: per-rebuild gain drops ~100x between dt 0.0625 and 0.03125
+#    at 8000 K; at 6500 K even dt 0.25 conserves (3.6e-4, n=6), at 7000 K dt 0.25 does not
+#    (2.7e-2, n=6). The shipped cap -md.rev_dt_cap 0.25 does not integrate this bath (see INFO arm).
+#
+# New operating point: the same 12-H2 bath and protocol (NVE, no wall, one thread), 7000 K,
+# BOTH methods at dt 0.015625 fs (a step that resolves the blend window), 2.5 ps, print 50 fs,
+# fit on one row per 0.05 ps. Window, 2.5 ps each (replicates = +5 K steps; -md.seed does not
+# change the velocities. CAVEAT: the bath is nearly integrable, so 5-K replicates are strongly
+# correlated - the spread ACROSS temperatures is the honest variability):
+#
+#   arm    T/K   dt/fs     n  Tmax/T  slope mean +- sd     max|slope|  rebuilds
+#   rev    6000  0.015625  8  1.036   +5.10e-05 2.7e-05    8.69e-05    680-682
+#   rev    6500  0.015625  6  1.034   +1.72e-04 3.8e-05    2.26e-04    712-714
+#   rev    7000  0.015625  8  1.035   +7.14e-05 2.6e-05    1.05e-04    735-736   <- test
+#   rev    7500  0.015625  6  1.033   +1.10e-04 3.5e-05    1.78e-04    749-750
+#   rev    8000  0.015625  8  1.034   +4.43e-04 3.4e-04    7.23e-04    760-760   (bimodal)
+#   rev    9000  0.015625  8  1.034   +1.42e-03 1.8e-05    1.44e-03    736-740   (not resolved)
+#   gfnff  6000-8000 0.015625 24 <=1.054  |slope| <= 4.56e-07, 0 rebuilds
+#   rev    5500  0.03125   8  1.037   +3.6e-07             1.11e-06    0         (no events)
+#
+# dt dependence at 7000 K (n=6-8 each): 0.0078 9.3e-5, 0.0156 7.1e-5, 0.03125 4.0e-5, 0.0625 1.0e-2,
+# 0.125 5.7e-2, 0.25 2.7e-2, 0.5 with -md.rev_dt_cap 0.5 1.65e-2 (min 9.3e-3). Below 0.03125 the
+# rev slope does NOT fall further at 7000-8000 K: a residual ~1e-4 Eh/ps (~3e-7 Eh per rebuild)
+# that is dt-independent - an open finding (TODO.md), not explained. At 6000 K it does fall
+# (0.0078: 1.6e-5, 0.0039: 4.9e-6, n=6/2).
+#
+# THRESHOLDS (same rule as before: ~4x the largest measured value in the window):
+#  * |slope_rev| <= 9.0e-4 Eh/ps = 4 x 2.26e-4 (largest |slope| over 6000-7500 K, n=28). 8000 K
+#    (max 7.23e-4) still passes, 9000 K (1.44e-3) does not. The old relative 1.5x |slope_gfnff|
+#    term is dropped: at this dt gfnff's slope is ~1e-7, three orders below rev's resolved floor.
+#  * |slope_gfnff| <= 2.0e-6 Eh/ps = ~4 x 4.56e-7 (n=24, 6000-8000 K): guards the integrator.
+#  * rebuilds >= 200 (measured 680-760 over 6000-8000 K; the bath gives 0 at 5500 K).
+#  * T_max <= 1.10 x 7000 K (measured <= 1.035 rev, <= 1.054 gfnff; 1.03 is already the t=0 value).
+# FALSIFIER: this script with the rev arm at dt 0.5 and -md.rev_dt_cap 0.5, and with dt 0.0625,
+# FAILS on the slope (see _recal/falsifier_*.log). The shipped-cap arm (dt 0.25) is run and printed
+# as INFO only (2.7e-2 Eh/ps measured, n=6): whether the cap should move is the operator's call.
+# ---------------------------------------------------------------------------
+TEMPERATURE=7000
+MAXTIME_FS=2500          # 2.5 ps
+DT_FS=0.015625           # both gated arms
+INFO_DT_FS=0.25          # requested step, reported only; since Oct 18, 2026 the react cap at 7000 K clamps it to 0.03125 fs
+PRINT_FREQUENCY_FS=50
+FIT_BUCKET_PS=0.05       # de-duplication bucket for the fit, matches print frequency
+REV_SLOPE_MAX=9.0e-4     # Eh/ps, see the Oct 17, 2026 calibration above
+GFNFF_SLOPE_MAX=2.0e-6   # Eh/ps
+MAX_T_K=7700.0
+MIN_REBUILDS=200
+# falsification hooks only, unset in ctest: REV_DT replaces the rev arm's step, REV_EXTRA adds flags
+# (e.g. REV_DT=0.5 REV_EXTRA="-md.rev_dt_cap 0.5")
+REV_DT="${REV_DT:-$DT_FS}"
+REV_EXTRA="${REV_EXTRA:-}"
 
 run_one() {
-    local sub="$1" method="$2" topo="$3" dt="$4"
+    local sub="$1" method="$2" topo="$3" dt="$4"; shift 4
     rm -rf "$sub"
     mkdir -p "$sub"
     cp input.xyz "$sub/input.xyz"
@@ -188,33 +249,32 @@ run_one() {
         -md.print_frequency "$PRINT_FREQUENCY_FS" \
         -md.wall_type none \
         -md.thermostat none -md.rattle_12 false -md.seed 42 \
-        -md.no_restart -threads 1 -verbosity 1 -no_bmt \
+        -md.no_restart -threads 1 -verbosity 1 -no_bmt "$@" \
         > stdout.log 2> stderr.log )
     return $?
 }
 
 run_test() {
     cd "$TEST_DIR"
-    rm -rf gfnff_025 gfnff_0125 rev_025 rev_0125
+    rm -rf gfnff_025 gfnff_0125 rev_025 rev_0125 gfnff_dt rev_dt rev_info
     cleanup_bmt_dirs
     local rc=0
-    run_one gfnff_025  gfnff    static 0.25  || rc=$?
-    run_one gfnff_0125 gfnff    static 0.125 || rc=$?
-    run_one rev_025    revgfnff react  0.25  || rc=$?
-    run_one rev_0125   revgfnff react  0.125 || rc=$?
+    run_one gfnff_dt gfnff    static "$DT_FS"      || rc=$?
+    # shellcheck disable=SC2086
+    run_one rev_dt   revgfnff react  "$REV_DT" $REV_EXTRA || rc=$?
+    run_one rev_info revgfnff react  "$INFO_DT_FS" || rc=$?
     return $rc
 }
 
 validate_results() {
     local failed=0
 
-    # 1. Numerical stability across all four sub-runs
+    # 1. Numerical stability across all sub-runs
     TESTS_RUN=$((TESTS_RUN + 1))
     if grep -qiE "Simulation got unstable|NaN/Inf velocity" \
-        gfnff_025/stdout.log gfnff_025/stderr.log \
-        gfnff_0125/stdout.log gfnff_0125/stderr.log \
-        rev_025/stdout.log rev_025/stderr.log \
-        rev_0125/stdout.log rev_0125/stderr.log 2>/dev/null; then
+        gfnff_dt/stdout.log gfnff_dt/stderr.log \
+        rev_dt/stdout.log rev_dt/stderr.log \
+        rev_info/stdout.log rev_info/stderr.log 2>/dev/null; then
         echo -e "${RED}✗ FAIL${NC}: MD reported instability in at least one run"
         TESTS_FAILED=$((TESTS_FAILED + 1)); failed=1
     else
@@ -222,21 +282,17 @@ validate_results() {
         TESTS_PASSED=$((TESTS_PASSED + 1))
     fi
 
-    # 2. slope(revgfnff) <= max(RATIO_FACTOR * slope(gfnff), SLOPE_FLOOR) at both dt,
-    #    at least MIN_REBUILDS reactive rebuilds in total, no non-finite table row,
-    #    T_max < MAX_T_K.
+    # 2. Gated arms (both at DT_FS): T_max and table finiteness first, then |slope_gfnff| <=
+    #    GFNFF_SLOPE_MAX, |slope_rev| <= REV_SLOPE_MAX, rebuilds(rev) >= MIN_REBUILDS. The INFO arm
+    #    (shipped cap) is printed, never gated.
     TESTS_RUN=$((TESTS_RUN + 1))
     local py_out py_rc
     set +e
-    py_out=$(python3 - "$RATIO_FACTOR" "$SLOPE_FLOOR" "$MAX_T_K" "$FIT_BUCKET_PS" "$MIN_REBUILDS" <<'PYEOF'
+    py_out=$(python3 - "$REV_SLOPE_MAX" "$GFNFF_SLOPE_MAX" "$MAX_T_K" "$FIT_BUCKET_PS" "$MIN_REBUILDS" "$TEMPERATURE" <<'PYEOF'
 import re, sys, math
 
-ratio_factor, slope_floor, max_t, bucket_ps, min_rebuilds = (float(x) for x in sys.argv[1:6])
+rev_max, gfnff_max, max_t, bucket_ps, min_rebuilds, t_target = (float(x) for x in sys.argv[1:7])
 ROW_RE = re.compile(r"\s+\d+\.\d+\s+[-\d.]+\s+[-\d.]+\s+[-\d.]+\s+[-\d.]+")
-
-def load(path):
-    txt = open(path).read()
-    return [l.split() for l in txt.splitlines() if ROW_RE.match(l)]
 
 def finite_row(r):
     try:
@@ -245,86 +301,70 @@ def finite_row(r):
         return False
     return all(v == v for v in vals)  # NaN != NaN
 
-def linfit_slope(t, y):
-    # Ordinary least squares slope of y vs t. Used only after de-duplicating
-    # to one row per time bucket (see header) so consecutive near-identical
-    # printed rows do not pose as independent evidence.
+def linfit(t, y):
+    # OLS slope and its standard error, on one row per time bucket: SimpleMD prints a burst of
+    # near-identical rows around each print interval (int(step*dt) % print_frequency), which
+    # must not pose as independent evidence.
     n = len(t)
-    tm = sum(t) / n
-    ym = sum(y) / n
+    tm, ym = sum(t) / n, sum(y) / n
     sxx = sum((ti - tm) ** 2 for ti in t)
     if sxx == 0:
-        return 0.0
-    sxy = sum((ti - tm) * (yi - ym) for ti, yi in zip(t, y))
-    return sxy / sxx
+        return 0.0, float("nan")
+    b = sum((ti - tm) * (yi - ym) for ti, yi in zip(t, y)) / sxx
+    res = sum((yi - ym - b * (ti - tm)) ** 2 for ti, yi in zip(t, y))
+    return b, (math.sqrt(res / (n - 2) / sxx) if n > 2 else float("nan"))
 
-def thin(rows, bucket):
-    seen = set()
-    out = []
-    for r in rows:
-        b = int(float(r[0]) / bucket)
-        if b not in seen:
-            seen.add(b)
-            out.append(r)
-    return out
-
-stats = {}
-any_nonfinite = False
-rebuilds = 0
-for name in ["gfnff_025", "gfnff_0125", "rev_025", "rev_0125"]:
-    txt = open(f"{name}/stdout.log").read()
-    rows = load(f"{name}/stdout.log")
-    if not rows:
-        print(f"FAIL: no MD table rows parsed for {name}")
-        sys.exit(1)
+def analyse(name):
+    txt = open(f"{name}/stdout.log", errors="replace").read()
+    rows = [l.split() for l in txt.splitlines() if ROW_RE.match(l)]
     good = [r for r in rows if finite_row(r)]
-    if len(good) < 3:
+    seen, thin = set(), []
+    for r in good:
+        b = int(float(r[0]) / bucket_ps)
+        if b not in seen:
+            seen.add(b); thin.append(r)
+    if len(thin) < 3:
+        return None
+    t = [float(r[0]) for r in thin]
+    E = [float(r[5]) for r in thin]
+    slope, se = linfit(t, E)
+    return dict(slope=slope, se=se, n=len(thin), tmax=max(float(r[7]) for r in good),
+                dE=E[-1] - E[0], nonfinite=len(good) != len(rows),
+                rebuilds=len(re.findall(r"REACT rebuild", txt)),
+                formed=len(re.findall(r"REACT bond formed", txt)),
+                broken=len(re.findall(r"REACT bond broken", txt)))
+
+S = {}
+for name in ("gfnff_dt", "rev_dt", "rev_info"):
+    S[name] = analyse(name)
+    if S[name] is None:
         print(f"FAIL: fewer than 3 finite MD table rows for {name}")
         sys.exit(1)
-    if len(good) != len(rows):
-        any_nonfinite = True
-    thinned = thin(good, bucket_ps)
-    t = [float(r[0]) for r in thinned]
-    Etot = [float(r[5]) for r in thinned]
-    slope = linfit_slope(t, Etot)
-    tmax = max(float(r[7]) for r in good)
-    stats[name] = (slope, tmax, len(thinned))
-    if name.startswith("rev"):
-        rebuilds += len(re.findall(r"REACT rebuild", txt))
-        print(f"{name}: {len(re.findall(r'REACT bond formed', txt))} formed, "
-              f"{len(re.findall(r'REACT bond broken', txt))} broken, "
-              f"{len(re.findall(r'REACT rebuild', txt))} rebuilds")
 
-t_max_all = max(v[1] for v in stats.values())
+# T_max and energy conservation before any statistic
+for name, s in S.items():
+    print(f"{name}: T_max={s['tmax']:.1f} K ({s['tmax']/t_target:.3f}x target)  "
+          f"Etot(end)-Etot(0)={s['dE']:+.6f} Eh  slope={s['slope']:+.4e} +- {s['se']:.1e} Eh/ps (n={s['n']})  "
+          f"react formed/broken/rebuilds={s['formed']}/{s['broken']}/{s['rebuilds']}")
+print(f"INFO: rev_info requests 0.25 fs and runs at the react hot cap (-md.rev_dt_cap_hot, 0.03125 fs since Oct 18, 2026); not gated (at a real 0.25 fs: 2.7e-2 Eh/ps, n=6)")
 
-def threshold_check(dt_label, gfnff_key, rev_key):
-    slope_g, _, n_g = stats[gfnff_key]
-    slope_r, _, n_r = stats[rev_key]
-    threshold = max(ratio_factor * abs(slope_g), slope_floor)
-    ok = abs(slope_r) <= threshold
-    print(f"dt={dt_label}: slope gfnff={slope_g:.4e} (n={n_g}) rev={slope_r:.4e} (n={n_r}) "
-          f"threshold={threshold:.4e} (1.5x={ratio_factor*abs(slope_g):.4e}, floor={slope_floor:.4e}) "
-          f"{'OK' if ok else 'EXCEEDED'}")
-    return ok
-
-ok_025 = threshold_check("0.25", "gfnff_025", "rev_025")
-ok_0125 = threshold_check("0.125", "gfnff_0125", "rev_0125")
-print(f"T_max={t_max_all:.1f} any_nonfinite_row={any_nonfinite} rev_rebuilds={rebuilds}")
-
-ok = True
-reasons = []
-if not ok_025:
-    ok = False; reasons.append("slope(rev, dt=0.25) exceeds threshold")
-if not ok_0125:
-    ok = False; reasons.append("slope(rev, dt=0.125) exceeds threshold")
-if rebuilds < min_rebuilds:
+ok, reasons = True, []
+for name in ("gfnff_dt", "rev_dt"):
+    s = S[name]
+    if s["tmax"] > max_t:
+        ok = False; reasons.append(f"{name}: T_max {s['tmax']:.1f} > {max_t}")
+    if s["nonfinite"]:
+        ok = False; reasons.append(f"{name}: non-finite MD table row(s)")
+if abs(S["gfnff_dt"]["slope"]) > gfnff_max:
+    ok = False; reasons.append(f"|slope gfnff| {abs(S['gfnff_dt']['slope']):.3e} > {gfnff_max:.1e} Eh/ps (integrator)")
+if abs(S["rev_dt"]["slope"]) > rev_max:
+    ok = False; reasons.append(f"|slope rev| {abs(S['rev_dt']['slope']):.3e} > {rev_max:.1e} Eh/ps")
+if S["rev_dt"]["rebuilds"] < min_rebuilds:
     ok = False
-    reasons.append(f"only {rebuilds} reactive rebuilds in the two revgfnff runs "
-                   f"(>= {min_rebuilds:.0f} required): the blend is not being exercised")
-if t_max_all > max_t:
-    ok = False; reasons.append(f"T_max {t_max_all:.1f} > {max_t}")
-if any_nonfinite:
-    ok = False; reasons.append("non-finite MD table row(s)")
+    reasons.append(f"only {S['rev_dt']['rebuilds']} reactive rebuilds (>= {min_rebuilds:.0f} required): "
+                   "the blend is not being exercised")
+print(f"thresholds: |slope rev| <= {rev_max:.1e}, |slope gfnff| <= {gfnff_max:.1e} Eh/ps, "
+      f"rebuilds >= {min_rebuilds:.0f}, T_max <= {max_t:.0f} K -> {'OK' if ok else 'EXCEEDED'}")
 if not ok:
     print("FAIL reasons: " + "; ".join(reasons))
 sys.exit(0 if ok else 1)
@@ -334,10 +374,10 @@ PYEOF
     set -e
     echo "$py_out"
     if [ $py_rc -eq 0 ]; then
-        echo -e "${GREEN}✓ PASS${NC}: revgfnff slope within threshold of plain gfnff's slope at both dt, blend exercised, T_max ok"
+        echo -e "${GREEN}✓ PASS${NC}: revgfnff and gfnff conserve energy at the resolving step, blend exercised, T_max ok"
         TESTS_PASSED=$((TESTS_PASSED + 1))
     else
-        echo -e "${RED}✗ FAIL${NC}: revgfnff slope, rebuild count, T_max, or table finiteness outside thresholds"
+        echo -e "${RED}✗ FAIL${NC}: slope, rebuild count, T_max, or table finiteness outside thresholds"
         TESTS_FAILED=$((TESTS_FAILED + 1)); failed=1
     fi
 

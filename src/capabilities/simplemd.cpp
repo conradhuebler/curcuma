@@ -303,22 +303,21 @@ void SimpleMD::LoadControlJson()
     m_spin = m_config.get<int>("spin");
     m_charge = m_config.get<int>("charge");
     m_dT = m_config.get<double>("time_step");
-    // Claude Generated (Sep 12, 2026, rev-gfnff): the reactive blend of revgfnff is integrable
-    // at 0.25 fs but not at 0.5 fs for hot X-H bonds (a re-parametrisation of several hundred
-    // kJ/mol released within one step catapults hydrogens; docs/REV_GFNFF_STAGE1.md). Cap the
-    // step unless the user switches the cap off.
-    if (m_method == "revgfnff" || m_method == "gfnff-rev") {
-        const double cap = m_config.get<double>("rev_dt_cap");
-        if (cap > 0.0 && m_dT > cap) {
-            m_rev_dt_requested = m_dT; // reported once the logger verbosity is set (below)
-            m_dT = cap;
-        }
-    }
     m_maxtime = m_config.get<double>("max_time");
     m_T0 = m_config.get<double>("temperature");
     m_T_init = m_config.get<double>("initial_temperature");
     if (m_T_init < 0) m_T_init = m_T0;
     if (m_T_init <= 0) m_T_init = m_T0; // defensive: reject non-positive explicit values
+
+    // Claude Generated (2026): global temperature ramp + per-atom-subset regions. Parsed here
+    // (Oct 2026: moved up from below the RMSD-MTD block) because the revgfnff react time-step cap
+    // needs every target temperature before anything derives from m_dT (coupling, MTD stride).
+    m_temp_ramp = m_config.get<bool>("temp_ramp");
+    m_global_ramp.schedule.clear();
+    m_global_ramp.enabled = m_temp_ramp
+        && ParseSchedule(m_config.get<std::string>("temp_schedule"), m_global_ramp.schedule, "temp_schedule");
+    ParseThermalRegions();
+    ApplyRevTimeStepCap();
     m_rmrottrans = m_config.get<int>("remove_com_mode");
     m_nocenter = m_config.get<bool>("no_center");
     m_COM = m_config.get<bool>("use_com");
@@ -416,12 +415,6 @@ void SimpleMD::LoadControlJson()
     m_temp_abort_factor = m_config.get<double>("temp_abort_factor", 1.5);
     m_temp_abort_delta = m_config.get<double>("temp_abort_delta", 300.0);
 
-    // Claude Generated (2026): global temperature ramp + per-atom-subset regions
-    m_temp_ramp = m_config.get<bool>("temp_ramp");
-    m_global_ramp.schedule.clear();
-    m_global_ramp.enabled = m_temp_ramp
-        && ParseSchedule(m_config.get<std::string>("temp_schedule"), m_global_ramp.schedule, "temp_schedule");
-    ParseThermalRegions();
     ParseExternalPotentials();
 
     // Claude Generated 2025: Output & Restart Parameters
@@ -593,6 +586,124 @@ void SimpleMD::LoadControlJson()
 }
 
 // Claude Generated 2025: Use ParameterRegistry for automatic help generation
+
+/* Claude Generated (Oct 2026): the configuration handed to EnergyCalculator, built from the
+ * controller only (no MD state), so LoadControlJson can read gfnff options (topology_mode) from
+ * exactly the view the energy method will see. Body moved verbatim from Initialise(). */
+json SimpleMD::BuildEnergyCalculatorConfig() const
+{
+    // Claude Generated (October 2025 - FIXED): Use controller["simplemd"] like CurcumaOpt uses controller["opt"]
+    // Also merge in global parameters and defaults from ParameterRegistry
+    json ec_config = m_controller.contains("simplemd") && m_controller["simplemd"].is_object()
+        ? m_controller["simplemd"]
+        : json::object();
+
+    // Forward flat user parameters from controller to energy calculator config.
+    // ConfSearch and other callers may pass parameters at the top level rather
+    // than nested inside controller["simplemd"]. Without this forwarding, keys
+    // like "gpu" or "charge" are silently dropped.
+    for (auto& [key, value] : m_controller.items()) {
+        if (key == "simplemd" || key == "global" || value.is_object())
+            continue;
+        if (!ec_config.contains(key) || ec_config[key].is_null()) {
+            ec_config[key] = value;
+        }
+    }
+
+    // Merge global parameters as fallback
+    if (m_controller.contains("global") && m_controller["global"].is_object()) {
+        for (auto& [key, value] : m_controller["global"].items()) {
+            if (!ec_config.contains(key)) {
+                ec_config[key] = value;
+            }
+        }
+    }
+
+    // WP-S/CLI-routing (May 2026): forward method-specific sub-scopes (gfnff, eeq_solver,
+    // tblite, xtb, ...) routed by CLI2Json::findOwnerModules. Without this the GFNFF
+    // constructor never sees flat flags like -static_all true or -eeq_distance_cutoff_auto
+    // true that the registry routed into controller["gfnff"]. Mirrors the
+    // EnergyCalculator::reattachMethodScopes fix used by the opt/sp path (WP6).
+    for (const auto& scope : MethodFactory::methodParameterScopes()) {
+        if (m_controller.contains(scope) && m_controller[scope].is_object()
+            && !ec_config.contains(scope)) {
+            ec_config[scope] = m_controller[scope];
+        }
+    }
+
+    // Ensure critical parameters exist with defaults from ParameterRegistry
+    json defaults = ParameterRegistry::getInstance().getDefaultJson("energycalculator");
+    for (auto& [key, value] : defaults.items()) {
+        if (!ec_config.contains(key) || ec_config[key].is_null()) {
+            ec_config[key] = value;
+        }
+    }
+    return ec_config;
+}
+
+/* Claude Generated (Oct 2026): topology_mode as GFNFF::GFNFF resolves it - keys under
+ * ec_config["gfnff"] override flat keys, and an unset mode is the GFN-FF default "constant"
+ * ("default" is its alias). */
+std::string SimpleMD::GfnffTopologyMode(const json& ec_config)
+{
+    std::string mode = "constant";
+    if (ec_config.contains("topology_mode") && ec_config["topology_mode"].is_string())
+        mode = ec_config["topology_mode"].get<std::string>();
+    if (ec_config.contains("gfnff") && ec_config["gfnff"].is_object()
+        && ec_config["gfnff"].contains("topology_mode") && ec_config["gfnff"]["topology_mode"].is_string())
+        mode = ec_config["gfnff"]["topology_mode"].get<std::string>();
+    if (mode == "default")
+        mode = "constant";
+    return mode;
+}
+
+/* Claude Generated (Oct 2026): the highest temperature this run is asked to reach - target
+ * temperature, initial temperature, every target of an enabled global schedule and every
+ * thermal region (its temperature and the targets of its schedule). Used to pick the
+ * revgfnff react time-step cap; it is a static bound, not the instantaneous temperature. */
+double SimpleMD::ReferenceTemperature() const
+{
+    double T_ref = std::max(m_T0, m_T_init);
+    if (m_global_ramp.enabled)
+        for (const auto& seg : m_global_ramp.schedule)
+            T_ref = std::max(T_ref, seg.target);
+    for (const auto& reg : m_thermal_regions) {
+        T_ref = std::max(T_ref, reg.T0);
+        if (reg.ramp.enabled)
+            for (const auto& seg : reg.ramp.schedule)
+                T_ref = std::max(T_ref, seg.target);
+    }
+    return T_ref;
+}
+
+/* Claude Generated (Oct 2026, operator decision "option B"): time-step cap for -method revgfnff.
+ * Only topology_mode react is capped; constant (the revgfnff default) integrates like plain gfnff.
+ * The cap depends on the reference temperature: rev_dt_cap (0.125 fs) up to
+ * rev_dt_cap_hot_threshold (1000 K), rev_dt_cap_hot (0.03125 fs) above. Basis: the dtcap campaign
+ * (test_cases/revgfnff_gradient_defects/dtcap/REPORT.md, NVE drift <= max(3 S(0.03125), 2e-5 Eh/ps),
+ * n=3-6 per cell, <= 24 atoms; docs/REV_GFNFF_STAGE1.md). rev_dt_cap 0 disables both caps; a
+ * requested step at or below the cap is kept. The warning is printed in Initialise() once the
+ * logger verbosity is set. */
+void SimpleMD::ApplyRevTimeStepCap()
+{
+    m_rev_dt_requested = 0.0;
+    m_rev_dt_Tref = 0.0;
+    if (m_method != "revgfnff" && m_method != "gfnff-rev")
+        return;
+    if (GfnffTopologyMode(BuildEnergyCalculatorConfig()) != "react")
+        return;
+    const double cap_cold = m_config.get<double>("rev_dt_cap");
+    if (cap_cold <= 0.0)
+        return;
+    m_rev_dt_Tref = ReferenceTemperature();
+    const double cap = m_rev_dt_Tref > m_config.get<double>("rev_dt_cap_hot_threshold")
+        ? m_config.get<double>("rev_dt_cap_hot")
+        : cap_cold;
+    if (cap > 0.0 && m_dT > cap) {
+        m_rev_dt_requested = m_dT;
+        m_dT = cap;
+    }
+}
 
 void SimpleMD::printHelp() const
 {
@@ -866,52 +977,9 @@ bool SimpleMD::Initialise()
     // std::cout << m_eigen_masses << std::endl;
     m_molecule.setCharge(m_charge);
     m_molecule.setSpin(m_spin);
-    // Claude Generated (October 2025 - FIXED): Use controller["simplemd"] like CurcumaOpt uses controller["opt"]
-    // Also merge in global parameters and defaults from ParameterRegistry
-    json ec_config = m_controller.contains("simplemd") && m_controller["simplemd"].is_object()
-        ? m_controller["simplemd"]
-        : json::object();
-
-    // Forward flat user parameters from controller to energy calculator config.
-    // ConfSearch and other callers may pass parameters at the top level rather
-    // than nested inside controller["simplemd"]. Without this forwarding, keys
-    // like "gpu" or "charge" are silently dropped.
-    for (auto& [key, value] : m_controller.items()) {
-        if (key == "simplemd" || key == "global" || value.is_object())
-            continue;
-        if (!ec_config.contains(key) || ec_config[key].is_null()) {
-            ec_config[key] = value;
-        }
-    }
-
-    // Merge global parameters as fallback
-    if (m_controller.contains("global") && m_controller["global"].is_object()) {
-        for (auto& [key, value] : m_controller["global"].items()) {
-            if (!ec_config.contains(key)) {
-                ec_config[key] = value;
-            }
-        }
-    }
-
-    // WP-S/CLI-routing (May 2026): forward method-specific sub-scopes (gfnff, eeq_solver,
-    // tblite, xtb, ...) routed by CLI2Json::findOwnerModules. Without this the GFNFF
-    // constructor never sees flat flags like -static_all true or -eeq_distance_cutoff_auto
-    // true that the registry routed into controller["gfnff"]. Mirrors the
-    // EnergyCalculator::reattachMethodScopes fix used by the opt/sp path (WP6).
-    for (const auto& scope : MethodFactory::methodParameterScopes()) {
-        if (m_controller.contains(scope) && m_controller[scope].is_object()
-            && !ec_config.contains(scope)) {
-            ec_config[scope] = m_controller[scope];
-        }
-    }
-
-    // Ensure critical parameters exist with defaults from ParameterRegistry
-    json defaults = ParameterRegistry::getInstance().getDefaultJson("energycalculator");
-    for (auto& [key, value] : defaults.items()) {
-        if (!ec_config.contains(key) || ec_config[key].is_null()) {
-            ec_config[key] = value;
-        }
-    }
+    // Claude Generated (October 2025 - FIXED, Oct 2026 moved into BuildEnergyCalculatorConfig so that
+    // LoadControlJson reads topology_mode from the same view the energy method gets)
+    json ec_config = BuildEnergyCalculatorConfig();
 
     // RATTLE builds its constraint list once at initialisation and cannot follow a
     // bond topology that changes during the run: refuse the combination with the
@@ -951,9 +1019,14 @@ bool SimpleMD::Initialise()
     // level here. (A deeper fix would stop the EnergyCalculator setup path leaking 0 in the first
     // place.)
     CurcumaLogger::set_verbosity(m_verbosity);
-    if (m_rev_dt_requested > 0.0) // plain print: the per-thread logger level may still be 0 here (Known Issue #31)
-        fmt::print("WARNING revgfnff: requested time step {:.3f} fs exceeds the reactive-blend limit; running with {:.3f} fs "
-                   "(-md.rev_dt_cap 0 keeps the requested step; docs/REV_GFNFF_STAGE1.md)\n", m_rev_dt_requested, m_dT);
+    if (m_rev_dt_requested > 0.0) { // plain print: the per-thread logger level may still be 0 here (Known Issue #31)
+        fmt::print("WARNING {} topology_mode=react: reference temperature {:.1f} K, requested time step {:.5f} fs exceeds "
+                   "the react time-step cap; running with {:.5f} fs (-md.rev_dt_cap 0 keeps the requested step)\n",
+            m_method, m_rev_dt_Tref, m_rev_dt_requested, m_dT);
+        fmt::print("NOTE revgfnff react: measured caps are 0.125 fs up to ~1000 K and 0.03125 fs above "
+                   "(NVE, <= 24 atoms, n=3-6); events at high temperature may need smaller steps "
+                   "(docs/REV_GFNFF_STAGE1.md)\n");
+    }
     // Claude Generated (Sep 2026): the per-thread override (llm-core WP4) shadows the
     // process default, so the re-assert above is only effective on the thread level.
     // A nested silent helper constructed during setup leaves the thread level at 0
@@ -1003,7 +1076,7 @@ bool SimpleMD::Initialise()
                 "2000 K, 9.76 ps each), the per-step maximum |dEpot| has median / cells above 100 kJ/mol "
                 "of 51.8 / 25 at 0.5 fs, 27.5 / 11 at 0.25 fs, 13.1 / 10 at 0.125 fs and 6.3 / 0 at "
                 "0.0625 fs. For quantitative react-mode runs use -md.time_step {:.4f} - the smallest step "
-                "at which no cell exceeds 100 kJ/mol (4x the wall time of the 0.25 fs default cap). "
+                "at which no cell exceeds 100 kJ/mol (4x the wall time of 0.25 fs, 2x that of the 0.125 fs react cap). "
                 "NOTE: every time here is a REAL femtosecond; before Sep 2026 the integrator ran "
                 "1.9516x faster than the requested step, so older recommendations read 1.9516x too large. "
                 "Detail: docs/REV_GFNFF_STAGE3A.md section 2.2",

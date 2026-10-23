@@ -24,7 +24,7 @@
 # symmetric. The H bond must therefore be refused.
 #
 # What this test asserts (standard Cs water dimer, 300 K, 1 ps, CSVR,
-# dt 0.25 fs, no wall, one thread):
+# dt 0.125 fs (0.25 before Oct 18, 2026), no wall, one thread):
 #   1. no instability in any of the three runs;
 #   2. default (order): ZERO "REACT bond formed" and ZERO "REACT rebuild" --
 #      the blend must not fire on a hydrogen-bonded pair at all;
@@ -68,7 +68,11 @@ TEST_DIR="$SCRIPT_DIR"
 
 TEMPERATURE=300
 MAXTIME_FS=1000         # 1 ps
-DT=0.25
+# Oct 18, 2026: 0.25 -> 0.125 fs. The revgfnff react time-step cap is now 0.125 fs at <= 1000 K
+# (option B, docs/REV_GFNFF_STAGE1.md): at 0.25 the react arms were clamped to 0.125 while the
+# static arms kept 0.25, so assertion 3 compared two different trajectories (-0.3242 kcal/mol).
+# All arms request the same step again; tolerances unchanged.
+DT=0.125
 PRINT_FREQUENCY_FS=100  # 0.1 ps, enough rows for a stable block mean
 EPOT_TOL_KCAL=0.01
 # RECALIBRATED Sep 18, 2026 (stage 3a; test_cases/revgfnff/_log/WORK_STATUS.md package 5).

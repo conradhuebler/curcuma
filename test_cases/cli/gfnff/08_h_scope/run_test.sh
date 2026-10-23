@@ -141,8 +141,11 @@ shift_total = (e_ch5p_on - e_ch5p_off) * AU2KCAL
 # not the doc's 0.66022068). Loosened accordingly; the BOND_FACTORS decomposition (bstr/ringf/fxh)
 # was cross-checked by hand against the doc's own table and matches exactly - see
 # H_SCOPE_IMPL_STATUS.md.
-check("CH5+ probe: current default close to the documented 0.66022 Eh (build-environment tolerance)",
-      abs(e_ch5p_off - 0.66022068) < 2e-3, f"{e_ch5p_off:.8f} Eh")
+# RE-PINNED Oct 17, 2026 (OverCoord fix, Option A: E_over valence = Val_Z + share cap;
+# test_cases/revgfnff_overcoord/REPORT.md): 0.66022068 -> 0.62576223 Eh, the CH5+ over-coordination
+# penalty (C with 5 H partners against the bare valence 4) is gone. Tolerance unchanged (2e-3).
+check("CH5+ probe: current default close to the recorded 0.62576 Eh (build-environment tolerance)",
+      abs(e_ch5p_off - 0.62576223) < 2e-3, f"{e_ch5p_off:.8f} Eh")
 check("CH5+ probe: total shift (bond+angle) at or above the bond-only lower bound 70.9 kcal/mol",
       shift_total > 70.0, f"{shift_total:.2f} kcal/mol (bond-only prediction [70.9, 87.8])")
 print(f"INFO CH5+ total shift = {shift_total:.2f} kcal/mol "

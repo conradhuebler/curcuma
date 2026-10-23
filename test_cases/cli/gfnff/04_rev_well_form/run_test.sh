@@ -38,6 +38,10 @@
 # gauss -4.673521641282 -> -4.673521644951 (+3.67e-9 Eh), gfnff -4.672737056419 -> -4.672737061444
 # (+5.03e-9 Eh) - both well inside the documented gfnff shift bound (<= 1.5e-4 kcal/mol). Nothing
 # else changed; thresholds unchanged.
+# RE-PINNED Oct 17, 2026 (OverCoord fix, Option A: E_over valence = Val_Z + share cap, metal pairs
+# out of the over-coordination sums; test_cases/revgfnff_overcoord/REPORT.md): gauss
+# -4.673521644951 -> -4.673522158527 (-5.1e-7 Eh, softplus tail of E_over measured against Val+cap);
+# gfnff pin unchanged (bit-identical). Thresholds unchanged.
 
 set -e
 
@@ -47,7 +51,7 @@ source "$SCRIPT_DIR/../test_utils.sh"
 TEST_NAME="gfnff - 04: rev-gfnff bond-well form identity and liveness"
 TEST_DIR="$SCRIPT_DIR"
 
-REV_GAUSS_EH=-4.673521644951   # the DELIVERED Gaussian; the default is mg3 since Sep 22, 2026
+REV_GAUSS_EH=-4.673522158527   # the DELIVERED Gaussian; the default is mg3 since Sep 22, 2026
 GFNFF_EH=-4.672737061444
 IDENTITY_TOL=1e-11
 LIVENESS_MIN=1e-6

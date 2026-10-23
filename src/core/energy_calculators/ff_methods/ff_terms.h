@@ -127,6 +127,10 @@ struct Bond {
     // unless rev_pi_excess_electron fires). A topology constant; the mg3 well blends towards
     // the pair's pi-excess row with weight min(1, y). rev_order is left untouched.
     double rev_pi_excess = 0.0;
+    // rev-gfnff (Claude Generated, Oct 17, 2026; test_cases/revgfnff_pw_md/5c): true for a FADING
+    // well, i.e. the frozen copy of a broken bond's well that appendFadingWells() puts into a corner.
+    // Read only by calcBonds() under -gfnff.rev_fading_well_weight (the copy is then weighted by w).
+    bool rev_fading = false;
 };
 
 struct Angle {

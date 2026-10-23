@@ -1854,14 +1854,27 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
         Vector new_charges;
         if (do_eeq && !skip_eeq && !eeq_charges_current) {
             t0 = std::chrono::high_resolution_clock::now();
+            // Claude Generated (Oct 18, 2026, test_cases/revgfnff_gradient_defects): in react MD the EEQ
+            // inputs are those of the force-field slot (m_react_slot_eeq), so the charges minimise the
+            // functional the workspace evaluates. getCachedTopology() re-derives the hybridisation from
+            // the geometry at every 0.5-Bohr full update (CH3: planar sp2 / pyramidal sp3) while the
+            // parameter set is only regenerated at a react event; the mismatch gave an h-independent
+            // Coulomb gradient error (Hellmann-Feynman broken). false = legacy.
+            const bool slot_sync = m_rev_react_eeq_sync && m_topology_mode == "react" && !m_rev_sqe
+                && m_react_slot_eeq && m_react_slot_eeq->topology_charges.size() == m_atomcount
+                && static_cast<int>(m_react_slot_eeq->hybridization.size()) == m_atomcount && m_react_slot_eeq->topo;
+            const Vector& qa_in = slot_sync ? m_react_slot_eeq->topology_charges : topo_ptr->topology_charges;
+            const std::vector<int>& hyb_in = slot_sync ? m_react_slot_eeq->hybridization : topo_ptr->hybridization;
+            const std::optional<EEQSolver::TopologyInput>& ti_in = slot_sync ? m_react_slot_eeq->topo : m_eeq_topo_cache;
+            const std::optional<Vector> alp_in = slot_sync ? m_react_slot_eeq->alpeeq : std::optional<Vector>(topo_ptr->alpeeq);
             new_charges = m_rev_sqe
                 ? revSolveSplitCharges(revSlotCorner(*topo_ptr), topo_ptr->topology_charges,
                       topo_ptr->hybridization, m_eeq_topo_cache, topo_ptr->alpeeq, pool, total_threads)
                 : m_eeq_solver->calculateFinalCharges(
                     m_atoms, m_geometry_bohr, m_charge,
-                    topo_ptr->topology_charges, m_last_cn,
-                    topo_ptr->hybridization, m_eeq_topo_cache,
-                    true, topo_ptr->alpeeq, pool, total_threads);
+                    qa_in, m_last_cn,
+                    hyb_in, ti_in,
+                    true, alp_in, pool, total_threads);
             if (do_timing) {
                 t_eeq_solve = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
             }
@@ -2576,7 +2589,11 @@ bool GFNFF::detectReactiveBondChanges()
             // a formation that never left s = 0 is undone once the pair turned back far enough: past
             // half the join weight (rev_form_switch = weight), or below the start of the transition
             // window (order; its join sits at c ~ 0.47, so c < rev_tr_begin means r > 1.89x rcov_sum)
-            } else if (tr.s <= 0.0 && ((tr.forming && ((m_rev_form_order && tr.tight) ? (tr.c < m_rev_tr_begin) : (tr.w < 0.5 * m_rev_bo_form)))
+            // 5j (Claude Generated, Oct 22, 2026): a guarded 1,3 formation (rev_bo13_guard) is undone
+            // below rev_bo13_revert_guard on its own (tight) order - the pair entered at 1.31x and is
+            // released at 1.40x instead of hanging at s = 0 until r > 1.74x (rev_tr_begin)
+            } else if (tr.s <= 0.0 && ((tr.forming && ((m_rev_bo13_guard && tr.one_three) ? (tr.c < m_rev_bo13_revert_guard)
+                                                     : (m_rev_form_order && tr.tight) ? (tr.c < m_rev_tr_begin) : (tr.w < 0.5 * m_rev_bo_form)))
                           || (!tr.forming && tr.c > m_rev_tr_revert))) {
                 finishTransition(t, false, "revert");
                 topology_changed = true;
@@ -2616,6 +2633,49 @@ bool GFNFF::detectReactiveBondChanges()
         fading_set.insert({ std::min(fw.i, fw.j), std::max(fw.i, fw.j) });
     std::vector<std::pair<int, int>> fading_drop;
     std::set<std::pair<int, int>> one_three_cand; // 1,3 pairs closing a ring: their transition runs on the bond-order switch
+    // 5j (Claude Generated, Oct 22, 2026): with -gfnff.rev_bo13_guard a 1,3 pair needs the tighter
+    // order rev_bo13_form_guard (0.7 = 1.31x) - the delivered 0.1 (1.611x) lies above the 1,3
+    // distance of every 5/6-ring pair (1.42-1.60x), which then rattles from t = 0 (caffeine)
+    const double bo13_form = m_rev_bo13_guard ? m_rev_bo13_form_guard : m_rev_bo13_form;
+    // 5j-b (Claude Generated, Oct 22, 2026): free valence per atom for the 1,3 formation gate
+    // -gfnff.rev_bo13_valence: nominal sigma valence (revValence) minus the continuous order
+    // 1 + pi * (sp-sp ? 2 : 1) of every SETTLED bond (the Hueckel orders of the cached topology,
+    // as continuousBondOrder() reads them). A saturated ring atom lands at <= 0.2, an aromatic
+    // atom below 0, a radical/cation centre at 1. Computed only when the gate or the scan trace
+    // needs it; it is a topology constant, no geometry enters.
+    std::vector<double> free_val;
+    const bool want_free = m_rev_settings.enabled && (m_rev_bo13_valence || s_react_scan_trace);
+    if (want_free) {
+        free_val.assign(m_atomcount, 0.0);
+        const std::vector<int>* hyb = (m_cached_topology && static_cast<int>(m_cached_topology->hybridization.size()) >= m_atomcount)
+            ? &m_cached_topology->hybridization : nullptr;
+        for (int i = 0; i < m_atomcount; ++i) {
+            double used = 0.0;
+            for (int k : settled_adj[i]) {
+                double o = 1.0;
+                if (pibo) {
+                    const double pi = std::max(0.0, (*pibo)[lin(i, k)]);
+                    const double factor = (hyb && (*hyb)[i] == 1 && (*hyb)[k] == 1) ? 2.0 : 1.0;
+                    o = std::min(3.0, std::max(1.0, 1.0 + pi * factor));
+                }
+                used += o;
+            }
+            free_val[i] = revValence(m_atoms[i]) - used;
+        }
+        if (s_react_scan_trace) {
+            std::string line;
+            for (int i = 0; i < m_atomcount; ++i)
+                line += fmt::format(" {:.2f}", free_val[i]);
+            CurcumaLogger::info(fmt::format("REACT free valence call {}:{}", m_react_calls, line));
+        }
+    }
+    auto valence_allows = [&](int i, int j) -> bool {
+        // rev-only: free_val is filled only with m_rev_settings.enabled; plain gfnff react stays ungated
+        if (!m_rev_bo13_valence)
+            return true;
+        const bool fi = free_val[i] >= m_rev_bo13_valence_free, fj = free_val[j] >= m_rev_bo13_valence_free;
+        return m_rev_bo13_valence_both ? (fi && fj) : (fi || fj);
+    };
     for (int i = 0; i < m_atomcount; ++i) {
         for (int j = i + 1; j < m_atomcount; ++j) {
             double r = (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm();
@@ -2673,7 +2733,10 @@ bool GFNFF::detectReactiveBondChanges()
                 && (CurcumaLogger::info(fmt::format("REACT scan call {}: pair {}-{} r {:.4f} w {:.4f} c {:.4f} fading {} one_three {} in_transition {} cooled {}",
                        m_react_calls, i + 1, j + 1, r, b_ij, c_ij, fading ? 1 : 0, one_three_raw ? 1 : 0, in_transition ? 1 : 0,
                        (m_rev_cooldown.count({ i, j }) && m_react_calls < m_rev_cooldown[{ i, j }]) ? 1 : 0)), false)) {
-            } else if (rev ? (!in_transition && (one_three ? (o_ij > m_rev_bo13_form) : fading ? (c_ij > m_rev_tr_begin)
+            } else if (rev && one_three && !in_transition && o_ij > bo13_form && s_react_scan_trace
+                && (CurcumaLogger::info(fmt::format("REACT 1,3 valence call {}: pair {}-{} r/rcov {:.3f} o {:.4f} free {:.3f} {:.3f} -> {}",
+                       m_react_calls, i + 1, j + 1, r / thr, o_ij, free_val[i], free_val[j], valence_allows(i, j) ? "allow" : "block")), false)) {
+            } else if (rev ? (!in_transition && (one_three ? (o_ij > bo13_form && valence_allows(i, j)) : fading ? (c_ij > m_rev_tr_begin)
                                                                                               : (m_rev_form_order ? (o_ij > m_rev_bo2_form) : (b_ij > m_rev_bo_form))))
                            : (r < m_react_form_factor * thr)) {
                 if (one_three)
@@ -2794,11 +2857,12 @@ bool GFNFF::detectReactiveBondChanges()
                 const double thr_c = (rcov[pair.first] + rcov[pair.second]) * fat_val[pair.first] * fat_val[pair.second];
                 const double c_now = tr.tight ? RevGFNFF::bondOrder(r_c, m_rev_settings.bo2_center * thr_c, m_rev_settings.bo2_width)
                                               : RevGFNFF::bondOrder(r_c, m_rev_settings.bo3_center * thr_c, m_rev_settings.bo3_width);
-                const double a0 = tr.tight ? (is13 ? m_rev_bo13_form : m_rev_bo2_form) : m_rev_tr_begin;
+                const double a0 = tr.tight ? (is13 ? bo13_form : m_rev_bo2_form) : m_rev_tr_begin;
                 const double b0 = tr.tight ? 0.9 : m_rev_tr_end;
                 tr.w_a = std::max(a0, std::min(c_now, b0 - 0.1));
                 tr.w_b = b0;
             }
+            tr.one_three = is13; // 5j: the revert rule of a guarded 1,3 formation reads this
             formed.push_back(pair);
             next.push_back(pair);
             m_rev_fading.erase(std::remove_if(m_rev_fading.begin(), m_rev_fading.end(), [&](const Bond& b) {
@@ -3085,6 +3149,7 @@ bool GFNFF::rebuildForceFieldForCurrentGeometry()
 
     m_cached_parameter_set = makeParameterSetCache(ff_params);
     m_workspace->rebuildInteractionLists(std::move(ff_params));
+    syncReactSlotEEQ();
     m_hbxb_updated = true;   // HB/XB lists were re-detected inside parameter generation
 
     // The rebuild is the answer to a silently wrong number, so it is never silent.
@@ -3114,6 +3179,9 @@ void GFNFF::updateReactiveTopologyIfNeeded()
     m_react_ref_geometry = m_geometry_bohr;
     if (changed)
         rebuildReactiveTopology();
+    // 5c (Oct 17, 2026): a fading well the scan dropped must also leave the force field
+    if (m_rev_fading_well_weight && m_rev_settings.enabled && m_rev_settings.blend)
+        removeOrphanFadingWells();
 }
 
 bool GFNFF::rebuildReactiveTopology()
@@ -3210,6 +3278,7 @@ bool GFNFF::rebuildReactiveTopology()
         } else {
             m_workspace->rebuildInteractionLists(std::move(ff_params));
         }
+        syncReactSlotEEQ();
     }
 
     refreshReactBondOrders();
@@ -4667,6 +4736,7 @@ bool GFNFF::initializeForceField()
         // two full copies cost ~3 s / 1.2 GB on a 3000-atom water box (B3, Sep 2026).
         m_cached_parameter_set = makeParameterSetCache(ff_params);
         m_workspace->setInteractionLists(std::move(ff_params));
+        syncReactSlotEEQ(); // Claude Generated (Oct 18, 2026): initial slot EEQ inputs (react mode)
 
         if (num_threads > 1 && threadPool()) {
             m_workspace->setPool(threadPool());
@@ -12393,7 +12463,10 @@ std::pair<std::vector<GFNFFRepulsion>, std::vector<GFNFFRepulsion>> GFNFF::gener
             // (they share lone pairs with the pi system), so a pi-weighted sum would penalise a
             // saturated ring atom. Stage 1 penalises sigma partners beyond the sigma valence;
             // the pi bonds are re-solved by the Hueckel topology at the next rebuild.
-            r.bo_mult = 1.0;
+            // Claude Generated (Oct 16, 2026): a pair with a metal end does not count in the
+            // over-coordination sums (RevSettings::over_metal_pairs).
+            r.bo_mult = (m_rev_settings.over_metal_pairs
+                         || (PeriodicTable::getMetalType(m_atoms[i]) == 0 && PeriodicTable::getMetalType(m_atoms[j]) == 0)) ? 1.0 : 0.0;
             (void)bond_multiplicity;
         }
 
@@ -12475,7 +12548,10 @@ std::pair<std::vector<GFNFFRepulsion>, std::vector<GFNFFRepulsion>> GFNFF::gener
             r.repab_n = r.repab;
             r.alpha_b = std::sqrt(repa_angewChem2020[zi] * repa_angewChem2020[zj]);
             r.repab_b = repz_i * repz_j * REPSCALB;
-            r.bo_mult = 1.0;
+            // Claude Generated (Oct 16, 2026): a pair with a metal end does not count in the
+            // over-coordination sums (RevSettings::over_metal_pairs).
+            r.bo_mult = (m_rev_settings.over_metal_pairs
+                         || (PeriodicTable::getMetalType(m_atoms[i]) == 0 && PeriodicTable::getMetalType(m_atoms[j]) == 0)) ? 1.0 : 0.0;
         }
 
         if (m_rep_diag) {
@@ -13616,6 +13692,9 @@ void GFNFF::setupRevSettings()
         // may not arrive through getDefaultJson(), so this fallback IS the default.
         m_rev_share_donor_rule = m_parameters.value("rev_share_donor_rule", true);
         rv.share_donor_rule = m_rev_share_donor_rule;
+        // Claude Generated (Oct 17, 2026): the ONIUM RULE (RevSettings::share_onium_rule). Same
+        // registry caveat - the fallback here IS the default.
+        rv.share_onium_rule = m_parameters.value("rev_share_onium_rule", true);
     }
     // Claude Generated (Sep 18, 2026): stage 3a(iii), the bond-well form.
     // Claude Generated (Sep 22, 2026): the fallback is now "mg3", i.e. the bond-order-resolved
@@ -13678,6 +13757,20 @@ void GFNFF::setupRevSettings()
     rv.bo2_width = m_parameters.value("rev_bo2_width", -6.0);
     rv.over_k = m_parameters.value("rev_over_k", 10.0);
     rv.over_shift = m_parameters.value("rev_over_shift", 0.5);
+    // Claude Generated (Oct 16, 2026, OverCoord diagnosis): see RevSettings. Same registry caveat as
+    // the flags around it - the hardcoded fallback here IS the default.
+    rv.over_budget = m_parameters.value("rev_over_budget", true);
+    rv.over_metal_pairs = m_parameters.value("rev_over_metal_pairs", false);
+    // Claude Generated (Oct 17, 2026, TS calibration): see RevSettings::over_partner_weight. Same registry
+    // caveat - the hardcoded fallback here IS the default (false = plain sum, bit-identical).
+    rv.over_partner_weight = m_parameters.value("rev_over_partner_weight", false);
+    // Claude Generated (Oct 17, 2026, 5c): see RevSettings::fading_well_weight. Hardcoded fallback = default.
+    rv.fading_well_weight = m_parameters.value("rev_fading_well_weight", true);
+    // Claude Generated (Oct 18, 2026, gradient defects): see m_react_slot_eeq. Hardcoded fallback = default.
+    m_rev_react_eeq_sync = m_parameters.value("rev_react_eeq_sync", true);
+    // Claude Generated (Oct 18, 2026, c2): see RevSettings::window_c2. Hardcoded fallback = default.
+    rv.window_c2 = m_parameters.value("rev_window_c2", false);
+    m_rev_fading_well_weight = rv.fading_well_weight;
     // Claude Generated (Sep 12, 2026): built-in over-coordination parameter sets, selected by
     // -gfnff.rev_over_preset (docs/REV_GFNFF_ROADMAP.md WP3, test_cases/revgfnff/params/).
     // "stage1a" is the default placeholder set and needs no table at all: the cleared maps make
@@ -13740,6 +13833,19 @@ void GFNFF::setupRevSettings()
     m_rev_tr_prebreak = m_parameters.value("rev_tr_prebreak", 0.5);
     m_rev_bo13_form = m_parameters.value("rev_bo13_form", 0.1);
     m_rev_bo13_ordinary_join = m_parameters.value("rev_bo13_ordinary_join", false);
+    // 5j (Oct 22, 2026): the fallbacks ARE the defaults (root CLAUDE.md, Known Issue #31)
+    m_rev_bo13_guard = m_parameters.value("rev_bo13_guard", false);
+    m_rev_bo13_form_guard = m_parameters.value("rev_bo13_form_guard", 0.7);
+    m_rev_bo13_revert_guard = m_parameters.value("rev_bo13_revert_guard", 0.5);
+    // 5j-b (Claude Generated, Oct 22, 2026): free-valence gate of the 1,3 formation; same fallback rule
+    m_rev_bo13_valence = m_parameters.value("rev_bo13_valence", true);
+    {
+        const std::string rule = m_parameters.value("rev_bo13_valence_rule", std::string("any"));
+        if (rule != "any" && rule != "both")
+            CurcumaLogger::warn(fmt::format("rev_bo13_valence_rule '{}' is not any|both - using any", rule));
+        m_rev_bo13_valence_both = (rule == "both");
+    }
+    m_rev_bo13_valence_free = m_parameters.value("rev_bo13_valence_free", 0.5);
     m_rev_demote_cooldown = m_parameters.value("rev_demote_cooldown", 0);
     m_rev_max_transitions = std::max(1, m_parameters.value("rev_max_transitions", 4));
     // (the preset's per-element values stay; the rev section below overrides them - Sep 12, 2026)
@@ -13953,16 +14059,18 @@ void GFNFF::setupRevSettings()
             rv.h_scope, rv.h_scope_h1, rv.h_scope_h2, rv.h_scope_r1, rv.blend));
         CurcumaLogger::result(fmt::format(
             "rev dump (scalars): bo {:.4f}/{:.4f} bo2 {:.4f}/{:.4f} bo3 {:.4f}/{:.4f} bo4 {:.4f}/{:.4f} "
-            "bo5 {:.4f}/{:.4f} over_k {:.4f} over_shift {:.4f} w_join {:.4f}",
+            "bo5 {:.4f}/{:.4f} over_k {:.4f} over_shift {:.4f} over_budget {} over_metal_pairs {} over_partner_weight {} w_join {:.4f}",
             rv.bo_center, rv.bo_width, rv.bo2_center, rv.bo2_width, rv.bo3_center, rv.bo3_width,
             rv.bo4_center, rv.bo4_width, rv.bo5_center, rv.bo5_width,
-            rv.over_k, rv.over_shift, rv.w_join));
+            rv.over_k, rv.over_shift, rv.over_budget, rv.over_metal_pairs, rv.over_partner_weight, rv.w_join));
         CurcumaLogger::result(fmt::format(
             "rev dump (flags): form {} bo2_form {:.4f} bo_form {:.4f} bo_break {:.4f} bo13_form {:.4f} "
-            "bo13_ordinary_join {} budget_fix_h {} share_form {} share_donor_rule {} well_form {} "
+            "bo13_ordinary_join {} bo13_guard {} ({:.3f}/{:.3f}) bo13_valence {} ({}/{:.2f}) budget_fix_h {} share_form {} share_donor_rule {} well_form {} "
             "tr {:.4f}/{:.4f}/{:.4f}/{:.4f} cooldown {} max_transitions {} sqe {} sqe_bmin {:.5f} preset {}",
             m_rev_form_order ? "order" : "weight", m_rev_bo2_form, m_rev_bo_form, m_rev_bo_break,
-            m_rev_bo13_form, m_rev_bo13_ordinary_join, m_rev_budget_fix_h, m_rev_share_form,
+            m_rev_bo13_form, m_rev_bo13_ordinary_join, m_rev_bo13_guard, m_rev_bo13_form_guard, m_rev_bo13_revert_guard,
+            m_rev_bo13_valence, m_rev_bo13_valence_both ? "both" : "any", m_rev_bo13_valence_free,
+            m_rev_budget_fix_h, m_rev_share_form,
             m_rev_share_donor_rule, m_rev_well_form,
             m_rev_tr_begin, m_rev_tr_end, m_rev_tr_revert, m_rev_tr_prebreak,
             m_rev_demote_cooldown, m_rev_max_transitions, m_rev_sqe, m_rev_sqe_bmin,
@@ -13986,6 +14094,12 @@ void GFNFF::fillRevPerAtom()
             rv.over_p[i] = it->second;
         rv.valence[i] = revValence(Z);
     }
+    // Claude Generated (Oct 17, 2026): closed shell = no unpaired electron requested and an
+    // even electron count; read only by the onium rule of the conserving share.
+    long zsum = 0;
+    for (int i = 0; i < m_atomcount; ++i)
+        zsum += m_atoms[i];
+    rv.closed_shell = (m_spin == 0) && (((zsum - m_charge) % 2) == 0);
 }
 
 // rev-gfnff stage 1b (Claude Generated, Sep 2026): end a transition before s reached 1.
@@ -15331,8 +15445,10 @@ void GFNFF::appendFadingWells(GFNFFParameterSet& params) const
                 present = true;
                 break;
             }
-        if (!present)
+        if (!present) {
             params.bonds.push_back(fw);
+            params.bonds.back().rev_fading = true; // 5c: read only under rev_fading_well_weight
+        }
     }
 }
 
@@ -15394,6 +15510,16 @@ bool GFNFF::prepareTransitionCorners(std::vector<GFNFFParameterSet>& out)
     return true;
 }
 
+// Claude Generated (Oct 18, 2026, test_cases/revgfnff_gradient_defects): capture the slot corner's EEQ
+// inputs right after its parameter set was generated - getCachedTopology() is still the topology that
+// set was built from (generateGFNFFParameterSetImpl caches it), so the capture is exact.
+void GFNFF::syncReactSlotEEQ()
+{
+    if (m_topology_mode != "react")
+        return;
+    m_react_slot_eeq = captureCornerEEQ(false);
+}
+
 void GFNFF::installCornerPrepare()
 {
     if (!m_workspace)
@@ -15437,6 +15563,80 @@ void GFNFF::dropTransitionCorners(int t, bool keep_new)
     }
     m_rev_corner_bonds = std::move(bonds);
     m_rev_corner_eeq = std::move(eeq);
+}
+
+/**
+ * @brief Remove fading wells the react scan has already dropped from the slot bond list (5c).
+ *
+ * The scan forgets a fading well (m_rev_fading) once its term weight w < rev_bo_break, but the copy
+ * appendFadingWells() put into the workspace stayed until the next unrelated rebuild - measured as
+ * an H-H well at 1.5-5.3 A for thousands of steps in react MD (test_cases/revgfnff_pw_md/5c). Only
+ * done with no transition in flight (the stored corners carry the copy too; they are regenerated
+ * when the transition ends). Same regeneration as the revert branch of finishTransition().
+ * Claude Generated (Oct 17, 2026).
+ * @return true if the slot list was regenerated
+ */
+bool GFNFF::removeOrphanFadingWells()
+{
+    if (!m_workspace || !m_workspace->transitions().empty())
+        return false;
+    std::set<std::pair<int, int>> fd;
+    for (const Bond& f : m_rev_fading)
+        fd.insert({ std::min(f.i, f.j), std::max(f.i, f.j) });
+    std::vector<std::pair<int, int>> orphans;
+    for (const Bond& bd : m_workspace->bonds())
+        if (bd.rev_fading && fd.count({ std::min(bd.i, bd.j), std::max(bd.i, bd.j) }) == 0)
+            orphans.emplace_back(bd.i, bd.j);
+    if (orphans.empty())
+        return false;
+    const bool diag = m_last_cn.size() == m_atomcount;
+    double e0 = 0.0;
+    if (diag) {
+        m_workspace->setGeometry(m_geometry_bohr);
+        e0 = m_workspace->calculate(false);
+    }
+    m_forced_bonds = m_react_bonds;
+    m_cached_bond_list.reset();
+    m_geometry_tracker.reset();
+    m_static_topology_valid = false;
+    try {
+        GFNFFParameterSet p = generateGFNFFParameterSet();
+        p.dispersion_enabled = m_parameters.value("dispersion", true);
+        p.hbond_enabled = m_parameters.value("hbond", true);
+        p.repulsion_enabled = m_parameters.value("repulsion", true);
+        p.coulomb_enabled = m_parameters.value("coulomb", true);
+        appendFadingWells(p);
+        m_cached_parameter_set = makeParameterSetCache(p);
+        m_workspace->rebuildInteractionLists(std::move(p));
+        syncReactSlotEEQ();
+        if (!m_rev_corner_eeq.empty()) { // same q0 rule as the revert branch of finishTransition()
+            Vector q0_keep = m_rev_corner_eeq.back().q0;
+            m_rev_corner_eeq.back() = captureCornerEEQ();
+            if (m_rev_sqe && q0_keep.size() == m_atomcount)
+                m_rev_corner_eeq.back().q0 = std::move(q0_keep);
+            const CornerEEQ& ce = m_rev_corner_eeq.back();
+            if (m_rev_sqe && m_eeq_solver && ce.q0.size() == m_atomcount && m_last_cn.size() == m_atomcount) {
+                Vector q = revSolveSplitCharges(ce, ce.topology_charges, ce.hybridization, ce.topo,
+                    ce.alpeeq, threadPool(), m_threads);
+                if (q.size() == m_atomcount && q.allFinite())
+                    m_workspace->setEEQCharges(q);
+            }
+        }
+    } catch (const std::exception& e) {
+        CurcumaLogger::error(std::string("REACT: regeneration after a dropped fading well failed: ") + e.what());
+        return false;
+    }
+    refreshReactBondOrders();
+    m_hbxb_updated = true;
+    if (diag) {
+        const double e1 = m_workspace->calculate(false); // always evaluated: no numerical path may depend on the print level
+        if (CurcumaLogger::get_verbosity() >= 1)
+        for (const auto& o : orphans)
+            CurcumaLogger::result(fmt::format("REACT fading well removed: {}-{}", o.first + 1, o.second + 1));
+        CurcumaLogger::result(fmt::format("REACT fading-well removal jump {:+.2f} kJ/mol",
+            (std::isfinite(e0) && std::isfinite(e1)) ? (e1 - e0) * CurcumaUnit::Energy::HARTREE_TO_KJMOL : std::nan("")));
+    }
+    return true;
 }
 
 void GFNFF::finishTransition(int t, bool keep_new, const char* why)
@@ -15493,6 +15693,7 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
             appendFadingWells(p);
             m_cached_parameter_set = makeParameterSetCache(p);
             m_workspace->rebuildInteractionLists(std::move(p));
+            syncReactSlotEEQ();
             if (!m_rev_corner_eeq.empty()) {
                 // rev-gfnff stage 2 (Sep 2026): a revert returns to a corner that ALREADY
                 // EXISTS - its q0 was frozen when that corner was created. Re-deriving it here

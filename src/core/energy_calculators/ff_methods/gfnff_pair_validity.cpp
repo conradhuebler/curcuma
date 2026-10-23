@@ -136,7 +136,9 @@ std::vector<std::pair<int, int>> GFNFF::findInvalidPairValidityPairs(const Topol
     std::vector<char> deficient(N, 0);
     for (int i = 0; i < N; ++i) {
         bool delivered_growth = false;
-        cap[i] = FFWorkspace::shareCapForAtom(m_atoms[i], qgroup[i], donor[i] != 0, valz[i],
+        // Claude Generated (Oct 17, 2026): onium_i = false - the gate (default off) does not
+        // evaluate the onium rule of the conserving share; not measured with the gate on.
+        cap[i] = FFWorkspace::shareCapForAtom(m_atoms[i], qgroup[i], donor[i] != 0, false, valz[i],
                                                m_rev_budget_fix_h, delivered_growth);
         Val[i] = valz[i] + cap[i]; // meaningful only when not metal(i); every VALID() clause that
                                    // reads Val_i is OR'd with metal(i), so a delivered-growth

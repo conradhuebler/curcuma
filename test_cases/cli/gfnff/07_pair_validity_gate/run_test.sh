@@ -29,6 +29,11 @@
 #   one-off corner regeneration - so under the new default the gate's repulsion-pair-derived
 #   terms (e.g. FFWorkspace::calcOverCoordination) silently kept reading the stale, ungated
 #   10-bond topology. Now also checks the flag, matching the sibling getCachedBondList().
+#   RE-PINNED Oct 17, 2026 (OverCoord fix, Option A: E_over valence = Val_Z + share cap, metal
+#   pairs out of the over-coordination sums; test_cases/revgfnff_overcoord/REPORT.md). The old
+#   pins carried the over-coordination penalty of B with 4 F partners against the bare valence 3:
+#   off +0.17707968 -> +0.10191711, gate ON -1.25025415 -> -1.32541666, realistic -1.47017678 ->
+#   -1.54381179 Eh (46.2 kcal/mol penalty gone). Tolerances unchanged (1e-7 / 1e-12).
 #   3. BF4- realistic      - at B-F 1.3998 A only 4 bonds are perceived in the first place (every
 #                            pair already valid): gate on/off must be bit-identical (the "all
 #                            pairs valid" falsifier, FABLE_BOND_STATE_2.md sec 4 step 2) AND
@@ -98,14 +103,14 @@ e_bf4c_off = batch([compressed], -1, GATE_OFF)[0]["energy_eh"]
 e_bf4c_none = batch([compressed], -1, [])[0]["energy_eh"]
 check("off bit-identity (BF4- compressed, explicit false vs absent)", abs(e_bf4c_off - e_bf4c_none) < 1e-12,
       f"{e_bf4c_off:.12f} vs {e_bf4c_none:.12f}")
-check("off matches the pre-gate 10-bond fresh perception (+0.17707968 Eh)",
-      abs(e_bf4c_off - 0.17707968) < 1e-7, f"{e_bf4c_off:.8f}")
+check("off matches the pre-gate 10-bond fresh perception (+0.10191711 Eh)",
+      abs(e_bf4c_off - 0.10191711) < 1e-7, f"{e_bf4c_off:.8f}")
 
 # 2. BF4- compressed, gate ON: the headline acceptance number (FABLE_BOND_STATE_2.md sec 2.3.1),
-#    -1.25025415 Eh EXACTLY, matching the topology's own 4-bond evaluation bit-for-bit.
+#    -1.32541666 Eh EXACTLY, matching the topology's own 4-bond evaluation bit-for-bit.
 e_bf4c_on = batch([compressed], -1, GATE_ON)[0]["energy_eh"]
 check("BF4- compressed, gate ON == pinned 4-bond evaluation, bit-for-bit",
-      abs(e_bf4c_on - (-1.25025415)) < 1e-7, f"{e_bf4c_on:.8f} vs -1.25025415")
+      abs(e_bf4c_on - (-1.32541666)) < 1e-7, f"{e_bf4c_on:.8f} vs -1.32541666")
 
 # 3. BF4- realistic (B-F 1.3998 A): only 4 bonds perceived in the first place -> gate on/off
 #    identical, and both equal Fable's own recorded value for this geometry.
@@ -113,8 +118,8 @@ e_bf4r_on = batch([realistic], -1, GATE_ON)[0]["energy_eh"]
 e_bf4r_off = batch([realistic], -1, GATE_OFF)[0]["energy_eh"]
 check("BF4- realistic (all pairs already valid): gate on == gate off", abs(e_bf4r_on - e_bf4r_off) < 1e-12,
       f"{e_bf4r_on:.12f} vs {e_bf4r_off:.12f}")
-check("BF4- realistic matches the recorded 4-bond value (-1.47017678 Eh)",
-      abs(e_bf4r_on - (-1.47017678)) < 1e-7, f"{e_bf4r_on:.8f}")
+check("BF4- realistic matches the recorded 4-bond value (-1.54381179 Eh)",
+      abs(e_bf4r_on - (-1.54381179)) < 1e-7, f"{e_bf4r_on:.8f}")
 
 # 4. Ordinary neutral organic molecule (caffeine, from the sibling test's own file): untouched
 caf = rd(os.path.join("..", "02_caffeine_gfnff_energy_components", "caffeine.xyz"))

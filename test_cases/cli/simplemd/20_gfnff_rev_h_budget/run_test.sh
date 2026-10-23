@@ -106,6 +106,17 @@
 # the pre-merge binary violates on 1/12, the merged binary on 2/12, the merged binary with the
 # old d4_cn_cache_threshold 0.01 on 3/12. T = 2000 K (this test) happens to be a violating draw
 # now. Left FAILING on purpose for the operator: see MULTIGPU_MERGE_STATUS.md, reconciliation.
+#
+# RE-CHECKED Oct 17, 2026 (Claude Generated; release binary md5 9119a98e, Option A + onium rule;
+# raw data test_cases/cli/simplemd/_recal/runs20, an20.py). The test PASSES again; nothing changed.
+# At T = 2000 K: fixed 37.11 kJ / 2.097 a0, control 34.50 / 2.038, shipped 56.34 / 1.547.
+# 12 replicates (T = 1975..2030 K, 5 K steps): fixed 0/12 violations (max 37.1 kJ, min 1.687 a0),
+# control 0/12 (max 42.3, min 1.907), shipped 2/12 (T = 1985 and 2015 K; max 333.1 kJ, min
+# 1.188 a0); shipped with the three Oct switches on legacy values 1/12 (T = 2015 K). The Oct
+# switches do change this C2H6 trajectory (56.34 vs 55.42 kJ at 2000 K), unlike the H2 bath of
+# test 18. What the test asserts still holds at its fixed T: both gated arms inside the bounds.
+# It remains a single draw of a rare event for the shipped arm (2/12, n=12) and still does not
+# falsify -gfnff.rev_budget_fix_h (control 0/12). No threshold or flag changed.
 
 set -e
 
@@ -135,7 +146,11 @@ run_one() {
 # the hydrogen budget only exists in the delivered share, and only the Gaussian well exposes
 # this runaway - so the two-armed statement pins both (see the header). The third arm is the
 # shipped default, with no flag at all.
-GAUSS_DELIVERED=(-gfnff.rev_well_form gauss -gfnff.rev_share_form delivered)
+# Oct 23, 2026 (Claude Generated): the pinned arms also pin -gfnff.rev_bo13_valence false. The
+# free-valence gate (default on since Oct 23) blocks every geminal H-H formation on a carbon, i.e.
+# the bridging H this test is about; with the gate on, all three arms run 0 rebuilds (were 44/58/24)
+# and the budget is never exercised. The shipped arm keeps the gate (0 rebuilds, 4.33 kJ, 2.027 a0).
+GAUSS_DELIVERED=(-gfnff.rev_well_form gauss -gfnff.rev_share_form delivered -gfnff.rev_bo13_valence false)
 
 run_test() {
     cd "$TEST_DIR"

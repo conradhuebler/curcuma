@@ -492,6 +492,10 @@ private:
     void StepRamp(RampState& rs, double& T0, double measuredT);  ///< advance one schedule by one step
     void UpdateTemperatureRamp();                                ///< drive global + region setpoints (called each step)
     void ParseThermalRegions();                                  ///< read temp_regions specs from the controller
+    json BuildEnergyCalculatorConfig() const;                    ///< controller view handed to EnergyCalculator (Claude Generated, Oct 2026)
+    static std::string GfnffTopologyMode(const json& ec_config); ///< topology_mode as GFNFF reads it, "constant" if unset
+    double ReferenceTemperature() const;                         ///< max of T0, T_init, ramp/region targets (rev dt cap)
+    void ApplyRevTimeStepCap();                                  ///< revgfnff react: temperature-dependent time-step cap
     void ParseExternalPotentials();                              ///< read external_potentials from the controller
     void ApplyExternalPotentials();                              ///< add their energy and gradient, and advance the work
     void ResolveThermalRegions();                                ///< resolve atom indices + default complement (needs molecule)
@@ -767,6 +771,7 @@ private:
 
     int m_mtd_dT = -1;
     double m_rev_dt_requested = 0.0; ///< revgfnff: the time step the user asked for when it was capped (0 = not capped)
+    double m_rev_dt_Tref = 0.0;      ///< revgfnff react: reference temperature (K) that selected the cap
     int m_seed = -1;
     int m_time_step = 0;
     int m_dof = 0;
@@ -822,7 +827,9 @@ private:
         "unit=K")
     PARAM(time_step, Double, 1.0, "Integration time step in femtoseconds.", "Basic", {"dt"},
         "tier=primary; unit=fs; min=0")
-    PARAM(rev_dt_cap, Double, 0.25, "Largest time step (fs) used with -method revgfnff; larger requested steps are clamped with a warning because the reactive blend is not integrable at ~1 fs for hot X-H bonds. 0 disables the cap. NOTE (Sep 2026): the value is unchanged but now means a REAL 0.25 fs - before the MD time-step unit fix the same number integrated 0.488 fs. For quantitative react-mode runs 0.0625 fs is the measured safe point (docs/REV_GFNFF_STAGE3A.md 2.2).", "Basic", {})
+    PARAM(rev_dt_cap, Double, 0.125, "Largest time step (fs) for -method revgfnff with -gfnff.topology_mode react when the reference temperature (max of temperature, initial_temperature, every temp_schedule target and every temp_regions temperature/target) is at most rev_dt_cap_hot_threshold; larger requested steps are clamped with a warning. topology_mode constant (the revgfnff default) is not capped. 0 disables the cap (also the hot cap). Measured (dtcap, Oct 2026, n=3-6, <= 24 atoms): 0.125 fs holds the NVE drift criterion up to 1000 K; 0.25 fs fails in every cell with topology events. docs/REV_GFNFF_STAGE1.md", "Basic", {})
+    PARAM(rev_dt_cap_hot, Double, 0.03125, "Largest time step (fs) for -method revgfnff react MD when the reference temperature exceeds rev_dt_cap_hot_threshold (measured: 0.03125 fs is the first step meeting the drift criterion for meoh2 at 2000 K NVE; events at higher temperature may need smaller steps). 0 removes the cap above the threshold only; rev_dt_cap 0 removes both.", "Basic", {})
+    PARAM(rev_dt_cap_hot_threshold, Double, 1000.0, "Reference temperature (K) above which rev_dt_cap_hot replaces rev_dt_cap for -method revgfnff react MD. The reference temperature is the maximum of temperature, initial_temperature, every temp_schedule target and every temp_regions temperature/target.", "Basic", {})
     PARAM(max_time, Double, 1000.0, "Maximum simulation time in femtoseconds.", "Basic", {"MaxTime"},
         "tier=primary; unit=fs; min=0")
     PARAM(charge, Int, 0, "Total charge of the system.", "Basic", {},

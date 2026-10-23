@@ -34,6 +34,7 @@
 #include "forcefieldfunctions.h"
 #include "gfnff_geometry.h"
 #include "src/core/units.h"
+#include "src/core/periodic_table.h" // PeriodicTable::getMetalType (onium rule, Oct 2026)
 #include "src/core/curcuma_logger.h"
 #include "src/core/math_compat.h"
 
@@ -273,7 +274,11 @@ void FFWorkspace::calcBonds(FFAccumulator& acc, const std::vector<Bond>& list, s
             }
             new_form = true;
         }
-        energy = new_form ? well : well * w;
+        // 5c (Oct 17, 2026): a fading well carries the term weight whatever its form, so that it is
+        // ~0 where the scan drops it (w < rev_bo_break). `own_decay` = the new-form branch without w.
+        const bool fade_w = new_form && bond.rev_fading && m_rev.fading_well_weight && m_rev.enabled && m_rev.bond_weight;
+        const bool own_decay = new_form && !fade_w;
+        energy = own_decay ? well : well * w;
         // Diagnostic (Claude Generated, Sep 26, 2026; _log/PI_STAR_STATUS.md section 12): the
         // RUNTIME well inputs, in particular r0_ij AFTER the stage-3a(i) pair-CN correction, which
         // CURCUMA_BONDDUMP's r0_dyn does not include. Zero cost unless CURCUMA_WELLDUMP is set.
@@ -306,7 +311,7 @@ void FFWorkspace::calcBonds(FFAccumulator& acc, const std::vector<Bond>& list, s
             // base*inv, because (K*w)*(1/w) is NOT bitwise K and the react MD amplifies one ulp
             // (Known Issue #33): measured, the round trip alone moved the 20-cell grid from 1186
             // to 1263 rebuilds.
-            const double Kshare = new_form ? base * inv : well;
+            const double Kshare = own_decay ? base * inv : well;
             // rev-gfnff stage 3a(ii) Sep 14, 2026: g = the genuineness of THIS pair (the smooth
             // 1,3 proxy, m_bonds order). It enters twice - the pair claims only w g of valence on
             // each end (so it is inside the sums, built by prepareValenceShare), and its own well
@@ -382,11 +387,11 @@ void FFWorkspace::calcBonds(FFAccumulator& acc, const std::vector<Bond>& list, s
             // this is also -dE/dr0 and the CN chain rule below is unchanged.
             // Same ulp caveat as Kshare above: for the Gaussian the delivered association
             // (-2 alpha dr) * energy is kept verbatim, which is bitwise what it always was.
-            double dEdr = new_form ? (dwell_dx * cshare) : (-2.0 * alpha * dr * energy);
+            double dEdr = own_decay ? (dwell_dx * cshare) : (fade_w ? (dwell_dx * w * cshare) : (-2.0 * alpha * dr * energy));
             // dE/dr through the term weight. Delivered: E = K w c, so dE/dw = K (c + w dc/dw).
             // New forms: E = well c and the weight is NOT on the well, so only the share's own
             // dc/dw survives, dE/dw = base dc/dw.
-            const double dEdw = new_form ? (dcdw != 0.0 ? base * dcdw : 0.0)
+            const double dEdw = own_decay ? (dcdw != 0.0 ? base * dcdw : 0.0)
                                          : well * (cshare + (dcdw != 0.0 ? w * dcdw : 0.0));
             double dEdr_cart = dEdr + ((w != 1.0 || dwdr != 0.0) ? dEdw * dwdr : 0.0);
             acc.gradient.row(bond.i) += dEdr_cart * derivate.row(0);
@@ -2616,7 +2621,7 @@ void FFWorkspace::prepareWellForms()
 // arguments, so it can be evaluated outside a populated FFWorkspace (the rev-gfnff pair-validity
 // gate, GFNFF::findInvalidPairValidityPairs, calls it directly). Verbatim body of the loop this
 // replaced in prepareConservingShare() below - no behaviour change there.
-double FFWorkspace::shareCapForAtom(int Z, double qgroup_i, bool donor_i, double valz, bool fix_h,
+double FFWorkspace::shareCapForAtom(int Z, double qgroup_i, bool donor_i, bool onium_i, double valz, bool fix_h,
                                      bool& delivered_growth)
 {
     delivered_growth = false;
@@ -2650,6 +2655,11 @@ double FFWorkspace::shareCapForAtom(int Z, double qgroup_i, bool donor_i, double
             // replacement - a charged donor keeps whichever cap is larger.
             if (donor_i)
                 cap = std::max(cap, 1.0);
+            // Claude Generated (Oct 17, 2026): the onium rule (RevSettings::share_onium_rule) -
+            // an ammonium/oxonium centre carries Val_Z + 1 genuine bonds whatever its EEQ
+            // group charge says. Same max(), same branch as the donor rule.
+            if (onium_i)
+                cap = std::max(cap, 1.0);
         }
     }
     if (fix_h && Z == 1)
@@ -2657,14 +2667,14 @@ double FFWorkspace::shareCapForAtom(int Z, double qgroup_i, bool donor_i, double
     return cap;
 }
 
-void FFWorkspace::prepareConservingShare(bool fix_h)
+// Claude Generated (Oct 16, 2026, OverCoord diagnosis): the cap bookkeeping of prepareConservingShare()
+// (qgroup, donor, shareCapForAtom) moved here unchanged so that calcOverCoordination() can grant the
+// same excess budget. m_rev_share_cap(i) = 99 for a d-block element (delivered growth), else X_i.
+void FFWorkspace::prepareShareCaps(bool fix_h)
 {
     const int N = m_natoms;
-    if (m_rev_share_f.size() != N) {
-        m_rev_share_f.resize(N);
-        m_rev_share_dfdS.resize(N);
+    if (m_rev_share_cap.size() != N)
         m_rev_share_cap.resize(N);
-    }
     const bool have_types = static_cast<int>(m_atom_types.size()) == N;
     const bool have_q = m_topology_charges.size() == N;
     // Q_i = the topological (phase-1 EEQ) charge of atom i plus that of its H partners IN THIS
@@ -2704,8 +2714,8 @@ void FFWorkspace::prepareConservingShare(bool fix_h)
     // octet expansion already carry a larger cap. A one-coordinate hydrogen is NOT deficient
     // (nb == Val_Z == 1), which is why a radical adduct (CH4 + H, NH3 + H, ...) is untouched.
     std::vector<char> donor(N, 0);
-    if (m_rev.share_donor_rule && have_types) {
-        std::vector<int> nb_count(N, 0);
+    std::vector<int> nb_count(N, 0);
+    if (have_types && (m_rev.share_donor_rule || m_rev.share_onium_rule)) {
         for (int p = 0; p < static_cast<int>(m_bonds.size()); ++p) {
             const Bond& b = m_bonds[p];
             if (b.i < 0 || b.j < 0 || b.i >= N || b.j >= N)
@@ -2713,6 +2723,8 @@ void FFWorkspace::prepareConservingShare(bool fix_h)
             ++nb_count[b.i];
             ++nb_count[b.j];
         }
+    }
+    if (m_rev.share_donor_rule && have_types) {
         auto acceptor = [&](int j) {
             const int Zj = m_atom_types[j];
             if (Zj >= 1 && Zj <= 86 && GFNFFParameters::periodic_group[Zj - 1] == 3)
@@ -2729,19 +2741,113 @@ void FFWorkspace::prepareConservingShare(bool fix_h)
                 donor[b.j] = 1;
         }
     }
-    const double a = m_rev.share_min_width > 1e-6 ? m_rev.share_min_width : 1e-6;
+    // rev-gfnff stage 3a(ii), the ONIUM RULE (Claude Generated, Oct 17, 2026; RevSettings::
+    // share_onium_rule). onium[i] is true for N with exactly 4 and O with exactly 3 partners in
+    // this corner (Val_Z + 1) when
+    //   (a) the system is closed shell (uhf 0, even electron count): NH3 + H, H2O + H stay out;
+    //   (b) no partner is a metal (metal pairs are outside E_over since Oct 16, 2026);
+    //   (c) no partner is itself over-coordinated (nb_j > Val_Z(j)): a bridging H or a
+    //       halogen-bonded I/Br keeps the centre out;
+    //   (d) the bond-list component the atom belongs to shows it is a cation: its rounded
+    //       topological charge is >= +1, or it holds an ODD number of electrons (sum Z - Q) in a
+    //       closed-shell system - the cation of a neutral ion pair, to which GFN-FF assigns
+    //       fragment charge 0. (d) keeps neutral one-component structures out (a C...O bond
+    //       forming in a transition state, a zwitterion), at the price of a dication paired with
+    //       two anions (even component, charge 0), which it cannot see.
+    // Like donor[], a per-corner constant read from the bond list and the topological charges -
+    // no chain rule, a change is carried by the s-blend. Measured (test_cases/revgfnff_share_onium/
+    // REPORT_onium.md): qgroup of an NR4+ or R2OH+ centre is ~0 (the charge sits on the alkyl H;
+    // in a neutral ion pair every GFN-FF fragment carries charge 0), so these centres had X = 0,
+    // f = 3/4 resp. 2/3 on all their wells and E_over ~ 0.066 Eh.
+    std::vector<char> onium(N, 0);
+    if (m_rev.share_onium_rule && m_rev.closed_shell && have_types && have_q) {
+        bool any = false;
+        for (int i = 0; i < N; ++i) {
+            const int Z = m_atom_types[i];
+            if ((Z == 7 && nb_count[i] == 4) || (Z == 8 && nb_count[i] == 3)) {
+                onium[i] = 1;
+                any = true;
+            }
+        }
+        if (any) {
+            // (b), (c): a metal partner or an over-coordinated partner blocks the centre
+            std::vector<char> blocks(N, 0);
+            for (int j = 0; j < N; ++j)
+                blocks[j] = (PeriodicTable::getMetalType(m_atom_types[j]) > 0)
+                            || (nb_count[j] > static_cast<int>(std::lround(m_rev.valence[j])));
+            std::vector<std::vector<int>> adj(N);
+            for (const Bond& b : m_bonds) {
+                if (b.i < 0 || b.j < 0 || b.i >= N || b.j >= N)
+                    continue;
+                adj[b.i].push_back(b.j);
+                adj[b.j].push_back(b.i);
+                if (blocks[b.j])
+                    onium[b.i] = 0;
+                if (blocks[b.i])
+                    onium[b.j] = 0;
+            }
+            // (d): connected components of this corner's bond list, their charge and electrons
+            std::vector<int> comp(N, -1);
+            int ncomp = 0;
+            for (int s0 = 0; s0 < N; ++s0) {
+                if (comp[s0] >= 0)
+                    continue;
+                std::vector<int> stack{ s0 };
+                comp[s0] = ncomp;
+                while (!stack.empty()) {
+                    const int a = stack.back();
+                    stack.pop_back();
+                    for (int c : adj[a])
+                        if (comp[c] < 0) {
+                            comp[c] = ncomp;
+                            stack.push_back(c);
+                        }
+                }
+                ++ncomp;
+            }
+            std::vector<double> qcomp(ncomp, 0.0);
+            std::vector<long> zcomp(ncomp, 0);
+            for (int i = 0; i < N; ++i) {
+                qcomp[comp[i]] += m_topology_charges(i);
+                zcomp[comp[i]] += m_atom_types[i];
+            }
+            for (int i = 0; i < N; ++i) {
+                if (!onium[i])
+                    continue;
+                const long Qf = std::lround(qcomp[comp[i]]);
+                const bool odd_electrons = ((zcomp[comp[i]] - Qf) % 2) != 0;
+                if (!(Qf >= 1 || odd_electrons))
+                    onium[i] = 0;
+            }
+        }
+    }
     for (int i = 0; i < N; ++i) {
-        const double S = m_rev_share_sum(i);
-        const double valz = m_rev.valence[i];
         const int Z = have_types ? m_atom_types[i] : 0;
-        // --- the cap X_i -----------------------------------------------------------------
         // Claude Generated (Sep 2026): extracted to the public static shareCapForAtom() so the
         // pair-validity gate (GFNFF::findInvalidPairValidityPairs, gfnff_pair_validity.cpp) can
         // read the identical formula without needing a populated FFWorkspace. Behaviour here is
         // unchanged - same branches, same inputs (qgroup[i], donor[i] built above), same output.
         bool delivered_growth = false;
-        const double cap = shareCapForAtom(Z, qgroup[i], donor[i] != 0, valz, fix_h, delivered_growth);
+        const double cap = shareCapForAtom(Z, qgroup[i], donor[i] != 0, onium[i] != 0, m_rev.valence[i], fix_h, delivered_growth);
         m_rev_share_cap(i) = delivered_growth ? 99.0 : cap;
+    }
+}
+
+void FFWorkspace::prepareConservingShare(bool fix_h)
+{
+    const int N = m_natoms;
+    if (m_rev_share_f.size() != N) {
+        m_rev_share_f.resize(N);
+        m_rev_share_dfdS.resize(N);
+    }
+    prepareShareCaps(fix_h);
+    const double a = m_rev.share_min_width > 1e-6 ? m_rev.share_min_width : 1e-6;
+    for (int i = 0; i < N; ++i) {
+        const double S = m_rev_share_sum(i);
+        const double valz = m_rev.valence[i];
+        // --- the cap X_i (prepareShareCaps above; 99 = d-block, delivered growth) -------------
+        const bool delivered_growth = m_rev_share_cap(i) >= 99.0;
+        const double cap = m_rev_share_cap(i);
         // --- the budget ----------------------------------------------------------------
         const double exc_arg = S - valz;
         const double G = shareExcess(exc_arg);
@@ -2922,17 +3028,98 @@ void FFWorkspace::calcOverCoordination(bool gradient)
     accumulate(m_bonded_reps);
     accumulate(m_nonbonded_reps);
 
+    // Claude Generated (Oct 16, 2026, OverCoord diagnosis): the valence the penalty measures against is
+    // Val_Z + X_i, the SAME budget the conserving share grants (RevSettings::over_budget). X_i is a
+    // per-corner constant (charges, bond list), so no derivative runs through it. A d-block cap of
+    // 99 means no penalty; metal pairs are already out of the sums through bo_mult.
+    std::vector<double> val_i(N);
+    if (m_rev.over_budget) {
+        prepareShareCaps(m_rev.budget_fix_h && static_cast<int>(m_atom_types.size()) == N);
+        for (int i = 0; i < N; ++i)
+            val_i[i] = m_rev.valence[i] + m_rev_share_cap(i);
+    } else {
+        for (int i = 0; i < N; ++i)
+            val_i[i] = m_rev.valence[i];
+    }
+    // Claude Generated (Oct 17, 2026, TS calibration, RevSettings::over_partner_weight): the partner-weighted
+    // sum   s_i = sum_j b_ij g_j,   g_j = shareMinOne(val_j / bo_sum_j, a)   (= min(1, Val_j/bo_sum_j), C1).
+    // E_i = p_i softplus(s_i - val_i - shift)^2. Chain rule for a pair (m, n) with b = b_mn:
+    //   dE/db = dE_m/ds_m g_n + dE_n/ds_n g_m + A_m g_m' + A_n g_n',   A_m = sum_i dE_i/ds_i b_im,
+    // where g_m' = d g_m / d bo_sum_m = shareMinOneD(x) (-val_m / bo_sum_m^2) and the A_m sum runs over the
+    // partners i of m (the same pair lists). Three passes over the pairs instead of two; with the flag off
+    // g = 1, g' = 0 and the code below reduces to the plain sum exactly (the plain branch is kept as is).
+    const bool pw = m_rev.over_partner_weight;
+    std::vector<double> g_i(N, 1.0), dg_i(N, 0.0);
+    Vector s_i = m_rev_bo_sum;
+    if (pw) {
+        const double a = m_rev.share_min_width > 1e-6 ? m_rev.share_min_width : 1e-6;
+        for (int i = 0; i < N; ++i) {
+            const double bs = m_rev_bo_sum(i);
+            if (bs > 1e-10 && val_i[i] < 99.0) {
+                const double x = val_i[i] / bs;
+                g_i[i] = shareMinOne(x, a);
+                dg_i[i] = shareMinOneD(x, a) * (-val_i[i] / (bs * bs));
+            }
+        }
+        s_i = Vector::Zero(N);
+        auto accumulate_w = [&](const std::vector<GFNFFRepulsion>& list) {
+            for (const auto& rep : list) {
+                if (!rep.blend) continue;
+                const double r = pair_r(rep.i, rep.j, nullptr);
+                if (r < 1e-8) continue;
+                const double b = revOrder(rep.i, rep.j, r, nullptr) * rep.bo_mult;
+                s_i(rep.i) += b * g_i[rep.j];
+                s_i(rep.j) += b * g_i[rep.i];
+            }
+        };
+        accumulate_w(m_bonded_reps);
+        accumulate_w(m_nonbonded_reps);
+    }
     double e_over = 0.0;
-    Vector dEdsum = Vector::Zero(N); // dE_over / d bo_sum_i
+    Vector dEdsum = Vector::Zero(N); // dE_over / d s_i (= d bo_sum_i with the flag off)
     for (int i = 0; i < N; ++i) {
         double dsp = 0.0;
-        const double sp = RevGFNFF::softplus(m_rev_bo_sum(i) - m_rev.valence[i] - m_rev.over_shift, m_rev.over_k, &dsp);
+        const double sp = RevGFNFF::softplus(s_i(i) - val_i[i] - m_rev.over_shift, m_rev.over_k, &dsp);
         e_over += m_rev.over_p[i] * sp * sp;
         dEdsum(i) = 2.0 * m_rev.over_p[i] * sp * dsp;
     }
     m_result_energy.over_coord += e_over;
     if (!gradient)
         return;
+    if (pw) {
+        Vector A = Vector::Zero(N); // A_m = sum_i dE_i/ds_i b_im over the partners i of m
+        auto accumulate_A = [&](const std::vector<GFNFFRepulsion>& list) {
+            for (const auto& rep : list) {
+                if (!rep.blend) continue;
+                const double r = pair_r(rep.i, rep.j, nullptr);
+                if (r < 1e-8) continue;
+                const double b = revOrder(rep.i, rep.j, r, nullptr) * rep.bo_mult;
+                A(rep.i) += dEdsum(rep.j) * b;
+                A(rep.j) += dEdsum(rep.i) * b;
+            }
+        };
+        accumulate_A(m_bonded_reps);
+        accumulate_A(m_nonbonded_reps);
+        auto apply_w = [&](const std::vector<GFNFFRepulsion>& list) {
+            for (const auto& rep : list) {
+                if (!rep.blend) continue;
+                Eigen::Vector3d vec;
+                const double r = pair_r(rep.i, rep.j, &vec);
+                if (r < 1e-8) continue;
+                double dbdr = 0.0;
+                revOrder(rep.i, rep.j, r, &dbdr);
+                const double dEdb = dEdsum(rep.i) * g_i[rep.j] + dEdsum(rep.j) * g_i[rep.i]
+                    + A(rep.i) * dg_i[rep.i] + A(rep.j) * dg_i[rep.j];
+                const double f = dEdb * rep.bo_mult * dbdr / r;
+                Eigen::Vector3d g = f * vec;
+                m_result_gradient.row(rep.i) += g.transpose();
+                m_result_gradient.row(rep.j) -= g.transpose();
+            }
+        };
+        apply_w(m_bonded_reps);
+        apply_w(m_nonbonded_reps);
+        return;
+    }
     auto apply = [&](const std::vector<GFNFFRepulsion>& list) {
         for (const auto& rep : list) {
             if (!rep.blend) continue;

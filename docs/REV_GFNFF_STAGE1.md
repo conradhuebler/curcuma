@@ -20,6 +20,15 @@ All switches have the erf form `b(r) = 1/2 (1 + erf(k (r - R)/R))`, `R = f (rcov
 Over-coordination: `E_over,i = p_Z softplus_k(sum_j b2_ij - Val_Z - 0.5)^2`, sigma partners only
 (k = 10, p = 0.3 Eh, per-element overrides via the `rev` section of `-gfnff.param_file`).
 
+**Changed Oct 17, 2026 (🤖/⚙️, OverCoord fix "Option A", `test_cases/revgfnff_overcoord/REPORT.md`):** `Val_Z`
+above is now `Val_Z + X_i`, the excess-budget cap of the conserving share (STAGE3A 1.3), and pairs with a metal
+end no longer enter `sum_j b2_ij`. Switches: `-gfnff.rev_over_budget` (default true; false = bare `Val_Z`) and
+`-gfnff.rev_over_metal_pairs` (default false; true = metal pairs counted); both legacy values reproduce the old
+energies bitwise. Before, E_over penalised NH4+/H3O+/BF4-/ClO4- at equilibrium (43.7-1174 kcal/mol) and read a
+whole binding pocket around Na/Mo as partners (S30L-CI 30_AB +6410 kcal/mol); the "Val = 6 for metals:
+effectively no penalty" statement in the FIXED note below did not hold. STAGE3A's "bit-identical at
+equilibrium" refers to the share factor only, never to E_over.
+
 **FIXED (Sep 2026, AI/machine-tested): a bare alkali/alkaline-earth cation read as grossly
 over-coordinated.** `revValence()` (`gfnff_method.cpp`) gave Li/Na/K (Z=3/11/19) a nominal
 valence of 1.0 and Be/Mg/Ca (Z=4/12/20) 2.0 - aimed at simple molecular compounds (LiH, MgO) - and
@@ -63,8 +72,9 @@ hyb = 0 (no sp-sp well doubling) makes the jumps larger because the angle term a
 takes a tetrahedral theta0 - the consistent treatment is stage 3. What did help: every
 transition window starts at the coordinate the scan actually saw (s = 0 by construction even
 when c moved 0.15 in one step) and s is a smoothstep in the window (C1 at both ends). So
-`revgfnff` MD is capped at **dt = 0.25 fs** (`-md.rev_dt_cap`, plain-printed warning + clamp, 0
-disables).
+`revgfnff` MD was capped at **dt = 0.25 fs** (`-md.rev_dt_cap`, plain-printed warning + clamp, 0
+disables); since Oct 18, 2026 the cap is react-only and temperature dependent, see
+"Time-step cap (option B)" below.
 
 > **Time-scale note (Sep 2026).** Every "fs" on this page predates the MD time-step unit fix
 > (`CurcumaUnit::Constants::MD_TIME_UNIT_FS`, `AIChangelog`), so it must be multiplied by
@@ -78,6 +88,28 @@ Final numbers (3 x 3 runs): at 0.25 fs 2 H2 78-97 % of the jumps below 1 kJ/mol 
 100 % below 5 (max 1-3), N2 + 3 H2 96-99 % below 1, 99-100 % below 5 (max 4, one run 43); at 0.5 fs
 with the cap off 2 H2 and N2 + 3 H2 no longer explode (T_max 9.7-12.5 / 3.7-6.3 kK) but only
 80-93 % of the jumps stay below 5 kJ/mol, and the 4 H square still blows up in 1 of 3 runs.
+
+### Time-step cap (option B, Oct 18, 2026, 🤖 AI-generated, ⚙️ machine-tested)
+
+`SimpleMD::ApplyRevTimeStepCap()` (`src/capabilities/simplemd.cpp`) clamps the step only for `-method revgfnff`
+with `topology_mode react` (read from the energy-calculator config, `gfnff` scope wins, unset = `constant`).
+T_ref = max(`temperature`, `initial_temperature`, `temp_schedule` targets, `temp_regions` temperatures and targets).
+Cap `-md.rev_dt_cap` **0.125 fs** for T_ref <= `-md.rev_dt_cap_hot_threshold` (1000 K), else `-md.rev_dt_cap_hot`
+**0.03125 fs**; `-md.rev_dt_cap 0` removes both; a step at or below the cap is kept; the clamp prints a WARNING
+(method, mode, T_ref, requested/used step) and one NOTE line. `constant` (the revgfnff default) is not capped.
+Basis: `test_cases/revgfnff_gradient_defects/dtcap/REPORT.md` (1617 runs, NVE 5 ps / CSVR 10 ps, n=3-6, <= 24 atoms,
+criterion fixed before the data: mean |dEtot/dt| <= max(3 S(0.03125), 2e-5 Eh/ps)):
+- `constant`: 0.5 fs passes every NVE cell up to 2000 K (12 cells incl. caffeine); 7000 K H2 bath needs 0.25.
+- react: 0.25 fs passes in no cell with topology events (water hexamer 300-2000 K, methanol dimer 2000 K, caffeine
+  300 K collapse in 2/3 runs, H2 bath); 0.125 fs holds up to 1000 K (C1 window), methanol dimer 2000 K NVE needs 0.03125.
+- Options: (A) 0.03125 everywhere, cost x7.9 against 0.25; (B) 0.125 up to 1000 K / 0.03125 above, x2.0 / x7.9;
+  (C) the existing 0.0625 advisory as cap, x4.0 (fails only methanol dimer 2000 K, 4.0e-5). Operator chose **B**.
+- Caffeine in react is defective at any dt (1,3 ring pairs formed/demoted ~1.7 rebuilds per step from t = 0,
+  collapse at 1000/2000 K); open (item 5j, `TODO.md` "react-Koffein defekt"). Events at high temperature may need smaller steps.
+- Tested: `cli_simplemd_21_gfnff_rev_dt_cap` (methane, six cases, effective step from the MD table). Not tested:
+  `temp_regions` (code reading only), GPU, restart (a restart file's `dT` overrides the cap as before).
+- Changed tests: 16, 17, 20 and the 18 INFO arm request 0.25 fs above 1000 K and now run at 0.03125 fs (they pass,
+  their calibration notes refer to 0.25); 19 requests 0.125 fs in every arm (react arms were clamped, static not).
 
 ## Stage 1b: multi-transition blending over topology corners
 
@@ -112,6 +144,71 @@ is perceived sp and its H-H bond takes `bsmat[1][1] = 1.98` instead of 1.00; a n
   formation restarts at once (`rev_demote_cooldown` 0).
 
 Everything is switchable: `rev_blend false` gives stage 1a (measured for comparison).
+
+### Fading-well weight (`rev_fading_well_weight`, Oct 17, 2026, 🤖 AI-generated, ⚙️ machine-tested)
+
+Evidence: `test_cases/revgfnff_pw_md/5c/` (REPORT_5c.md, verify/STATUS.md; untracked).
+
+- **Cause** of the geminal H-H bond at 1.5 A and beyond in react MD: the fading well of a broken bond was
+  not weighted by w in the new well form (`ff_workspace_gfnff.cpp` `calcBonds()`:
+  `energy = new_form ? well : well * w;`), and the scan's `fading_drop` (`gfnff_method.cpp`) only
+  removed the pair from `m_rev_fading`, so the copy stayed in the slot bond list until the next
+  unrelated rebuild (an H-H well of -270 kJ/mol at 1.6 A, -50 at 2.7 A).
+- **Fix** (default `true`; `false` = legacy, bit-identical to the previous binary): fading wells
+  (`Bond::rev_fading`) are multiplied by w in every well form, gradient as in the Gauss branch;
+  `removeOrphanFadingWells()` regenerates the slot list at ntr 0 when it carries a dropped fading well.
+- **Measured** (8 small systems x 1000/2000/3000 K x 6 replicates, dt 0.125 fs, 20 ps): persistent
+  geminal H-H 8/144 runs -> 0/144; geminal H-H at H...H >= 1.3 A at some point 30/144 in the base;
+  NH3 3000 K Epot_min -330/-333 kJ/mol before the fix. Single points and plain `gfnff` unchanged
+  (2647/2647 bit-identical).
+- **Not solved**: with the non-default A1 setting the fix gives 4/6 explosions on NH3-H2O (2000 K,
+  mechanism open); on the return path 1.2-1.4 A the bond term stays 125-289 kJ/mol too high in both
+  settings, and the fix makes 1.3-1.4 A worse (better from 1.5 A).
+- **Gradient**: the fading branch is exact (Richardson 1e-9, 226 frames; fix/legacy error ratio max
+  2.54); the pre-registered criterion max |analytic - FD| <= 5e-5 Eh/A was missed (2.6e-4) because of
+  two base defects present in both settings: an h-independent error on the CH4 carbon (1.2e-5 to
+  2.6e-4 Eh/A) and a kink at the start of the blend window (linear in h, 4.2e-3 at h = 0.001). The
+  operator relaxed the criterion for these two defects (Oct 17, 2026). `cli_simplemd_18` slope
+  +1.54e-4 Eh/ps against +1.05e-4 legacy, paired difference over 18 temperatures within 2 SE.
+
+### EEQ sync in react mode (`rev_react_eeq_sync`, Oct 18, 2026, 🤖 AI-generated, ⚙️ machine-tested)
+
+Evidence: `test_cases/revgfnff_gradient_defects/` (REPORT.md, c2/STATUS.md; untracked).
+
+- **Cause** of the h-independent gradient error on the CH4 carbon (up to 2.6e-4 Eh/A, Coulomb term):
+  `prepareCNAndEEQ()` took the Phase-2 EEQ inputs (Phase-1 charges, hybridisation, alpeeq, fragments) from
+  `getCachedTopology()`, which in react mode re-derives the hybridisation from the geometry at every 0.5 Bohr full
+  update (a CH3 radical flips sp2/sp3), while the workspace keeps the parameter set of the last rebuild. The
+  charges then minimise a different EEQ functional than the Coulomb term evaluates (Hellmann-Feynman broken).
+- **Fix** (default `true`; `false` = legacy, bit-identical: 5/5 react MD tables CH4/NH3/H2 bath): the slot's EEQ
+  inputs are captured whenever its parameter set is generated (`syncReactSlotEEQ()`, `m_react_slot_eeq`) and used
+  by the per-step solve. eeq charge model only; the sqe path is unchanged.
+- **Measured**: real FD plateau frames (CH4 3000 K, 4 trajectories, 7684 frames, h 0.004..0.00025 A) 93 -> 21,
+  at ntr = 0 74 -> 5; single points 2647/2647 unchanged (`gfnff`, `revgfnff -sp`); `cli_simplemd_18` unchanged
+  (H2 bath, +1.5392e-4 Eh/ps). React trajectories with CH3 events change: CH4 3000 K CSVR rebuild mean 384 -> 469
+  (n = 6, mixed sign per pair), NH3/H2O identical.
+- **Open**: worst residual 1.3e-4 Eh/A (CH3 + H, Coulomb, cache inputs = slot inputs); candidate `calculateDxi()`
+  re-detecting the hybridisation inside the solver. GPU and charged systems not checked.
+
+### C2 blend window (`rev_window_c2`, opt-in, Oct 18, 2026, 🤖 AI-generated, ⚙️ machine-tested)
+
+The window function s = 3u^2 - 2u^3 (`FFWorkspace::updateTransitions()`) is C1: the curvature jumps by
+6 D (du/dx)^2 at every window entry (4.7 Eh/Bohr^2 in the 12-H2 bath, ~13x the H2 force constant).
+`-gfnff.rev_window_c2 true` uses the quintic s = 6u^5 - 15u^4 + 10u^3 (C2, same window widths). **Default false**
+(cubic, bit-identical to the state before); operator decision Oct 18, 2026: adopted as opt-in. Data, rules and
+patch: `test_cases/revgfnff_gradient_defects/c2/`, `c2b/REPORT.md`, `dtcap/REPORT.md` (untracked; <= 24 atoms).
+- **Single points**: unchanged with both values (2647/2647 `gfnff` and `revgfnff -sp`); s acts only inside react
+  transitions. FD at s = 0 falls with h^2 (closest frame 1.2e-3 -> 1.1e-6 over h 0.004 -> 0.00025; C1 linear).
+- **Better with C2**: residual NVE drift in the H2 bath at small dt vanishes (dt 0.03125 fs 3.75e-4 -> 4.5e-5
+  Eh/ps; dt 0.0078 fs 3.3e-5 -> 1.0e-6, n = 6); test-18 point paired -1.51e-4 +- 4.0e-5 Eh/ps (n = 18). At
+  dt 0.125 fs C2 reaches the dt-converged rebuild rate (CH4 107 %, bath 106 %), C1 does not (23 %); the earlier
+  "+47..+174 % events" rested on that under-resolved C1 count. At dt 0.25 both arms see 4-13 % of it.
+- **Worse with C2**: H2 bath NVE at dt 0.125 fs drifts more (3.3e-2 vs 8.0e-3 Eh/ps, 6/6 near-identical reps);
+  CSVR rattling +4.7 +- 2.1 percentage points (2.3 SE; pooled +2.2 +- 1.6, n = 70).
+- **Unchanged**: at converged dt 98 % of the events are formation/revert rattling of one geminal H-H pair in both
+  arms (a model property, not C2 noise); the react dt cap choice for w6/meoh2 <= 2000 K is the same.
+- **Why default off**: the bath at dt 0.125 drifts more, CSVR rattling rises, and nh3 (SD ~ 100 rebuilds/ps),
+  larger, charged and open-shell systems, pair_validity, sqe charges and GPU are not measured.
 
 ## Formation criterion: which switch joins a new bond (`rev_form_switch`, Sep 12, 2026)
 
@@ -261,7 +358,7 @@ BOTH charge models.
 ## Parameters (all `-gfnff.<name>`, defaults in `gfnff.h`)
 
 `rev_bo_center/width` (2.0/-7.5), `rev_bo2_center/width` (1.4/-6), `rev_bo3_center/width`
-(1.6/-8), `rev_bo4_center/width` (1.7/-12), `rev_bo5_center/width` (1.3/-12), `-md.rev_dt_cap` (0.25 fs), `rev_bo_form/break` (0.05/0.02), `rev_tr_begin/end/prebreak/revert`
+(1.6/-8), `rev_bo4_center/width` (1.7/-12), `rev_bo5_center/width` (1.3/-12), `-md.rev_dt_cap` (0.125 fs, react only; `-md.rev_dt_cap_hot` 0.03125 above `-md.rev_dt_cap_hot_threshold` 1000 K), `rev_bo_form/break` (0.05/0.02), `rev_tr_begin/end/prebreak/revert`
 (0.02/0.8/0.5/0.75), `rev_bo13_form` (0.1), `rev_form_switch` (order), `rev_bo2_form` (0.1), `rev_max_transitions` (4), `rev_demote_cooldown`
 (0), `rev_blend` (true), `rev_over_p/k/shift`. Diagnostics: `CURCUMA_REACTSCAN=1` prints every
 stretched bond and every candidate pair per scan (call, r, w, c, fading/1,3/in-transition
