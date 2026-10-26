@@ -22,7 +22,7 @@ xtb 6.7.1 (`/opt/bin/xtb`), the pprcht/gfnff port source (built at
 `/home/conrad/src/curcuma/external/gfnff/_build/gfnff`), g-xTB. Not available: crest, tmer2,
 a tblite binary, and inside curcuma neither NEB nor relaxed scans nor a TS search.
 
-**What is missing for a reactive force field** (this is REV_GFNFF_TODO entry 15 made concrete):
+**What is missing for a reactive force field** (this is REV_GFNFF_TODO entry 18 made concrete):
 reaction *paths*, dissociation curves (RKS and UKS), hyper-coordinated species for an
 over-coordination term, off-equilibrium samples. The barrier subsets provide 194 barrier heights
 with 156 transition-state geometries, all small (mean 5-23 atoms), so an r2SCAN-3c campaign on

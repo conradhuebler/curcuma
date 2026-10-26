@@ -37,7 +37,7 @@ GPU kernels consume the same list; **the GPU path was not run** (no test here).
 | analytic vs full-FD gradient (`GFNFF::NumGrad`) | reference 1.07e-10 / 2.1e-10, sorted 1.07e-10 / 2.1e-10, orbit 1.05e-10 / 1.97e-10 Eh/Bohr (P25 / 04ts) |
 
 The 4.3e-7 Eh left on P25 under `sorted`/`orbit` is not the inversion term: it is the separate
-neutral-Coulomb order dependence (REV_GFNFF_TODO #17, most likely the `piadr` index cutoff), seen
+neutral-Coulomb order dependence (REV_GFNFF_TODO #12, most likely the `piadr` index cutoff), seen
 already by the Fable report.
 
 ## 3. Correction to the record: `ICONF/N3P3H12_1` IS atom-order dependent (7.840 kcal/mol)
@@ -168,7 +168,7 @@ grounds alone.
   would matter; any refit of the inversion parameters under `orbit`.
 - **Not implemented**: a smooth version of `sorted` (it would need a temperature/window, which
   `orbit` avoids); no change to the reference's other order-dependent mechanisms (charge placement,
-  neutral Coulomb, REV_GFNFF_TODO #17).
+  neutral Coulomb, REV_GFNFF_TODO #12).
 - **ctest**: see §9.
 
 ## 9. ctest

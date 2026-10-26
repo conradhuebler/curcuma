@@ -13,6 +13,7 @@ the mass-weighted, PBC-aware and per-fragment variants live on `Molecule::Gyrati
 which has the masses). Shared with the qurcuma GUI so the same numbers appear in its
 measurement HUD and its live plots. Pinned by the `geometry_tools` ctest.
 
+
 ## Files
 
 | File | Content |

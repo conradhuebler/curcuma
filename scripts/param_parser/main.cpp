@@ -171,6 +171,7 @@ static bool join_string_literals(const std::string& a, std::string& out)
 /// between the braces, untrimmed).
 static bool macro_to_parameter(const ParsedMacro& m, const std::string& module, Parameter& p)
 {
+    // Claude Generated 2026: the optional 7th argument is the annotation string ("min=1").
     if (m.args.size() != 6 && m.args.size() != 7) return false;
     std::string help, cat;
     if (!join_string_literals(m.args[3], help) || !join_string_literals(m.args[4], cat)) return false;
@@ -185,11 +186,7 @@ static bool macro_to_parameter(const ParsedMacro& m, const std::string& module, 
     p.category = trim(cat);
     p.aliases = al.substr(ob + 1, cb - ob - 1);
     p.annotation.clear();
-    if (m.args.size() == 7) {
-        std::string ann;
-        if (join_string_literals(m.args[6], ann))
-            p.annotation = ann;
-    }
+    if (m.args.size() == 7 && !join_string_literals(m.args[6], p.annotation)) return false;
     return !p.name.empty() && !p.type.empty();
 }
 
@@ -329,7 +326,6 @@ int main(int argc, char* argv[])
     std::vector<Module> all_modules;
     std::regex begin_regex(R"(BEGIN_PARAMETER_DEFINITION\s*\(\s*(\w+)\s*\))");
     std::regex end_regex(R"(END_PARAMETER_DEFINITION)");
-    std::regex module_info_regex(R"(MODULE_INFO\s*\(\s*\"(.*?)\"\s*,\s*\"(.*?)\"\s*,\s*\{(.*?)\}\s*\))", std::regex::ECMAScript);
     int malformed = 0;
 
     for (const auto& filepath : input_files) {
@@ -355,6 +351,25 @@ int main(int argc, char* argv[])
             std::vector<ParsedMacro> macros;
             std::vector<size_t> starts;
             extract_param_macros(block, macros, starts);
+            // Claude Generated 2026 - module metadata (MODULE_INFO). It sits in the same block as the
+            // PARAMs; the merge of the multi-line PARAM tokenizer dropped this step, which left every
+            // module without description and CLI verbs. [^"]* spans line breaks, unlike '.'.
+            static const std::regex module_info_regex(
+                R"(MODULE_INFO\s*\(\s*((?:\"[^\"]*\"\s*)+),\s*\"([^\"]*)\"\s*,\s*\{([^}]*)\}\s*\))",
+                std::regex::ECMAScript);
+            std::smatch info;
+            if (std::regex_search(block, info, module_info_regex) && info.size() == 4) {
+                // The description may be several adjacent literals ("a " "b"); join them.
+                std::string description;
+                bool in_quotes = false;
+                for (char c : info[1].str()) {
+                    if (c == '"')
+                        in_quotes = !in_quotes;
+                    else if (in_quotes)
+                        description += c;
+                }
+                all_modules.push_back({ module, trim(description), trim(info[2]), std::string(info[3]) });
+            }
             for (size_t k = 0; k < macros.size(); ++k) {
                 const int at = starts[k] < block_line_of_char.size() ? block_line_of_char[starts[k]] : line_number;
                 Parameter prm;
@@ -383,12 +398,6 @@ int main(int argc, char* argv[])
                 continue;
             }
             if (in_block) {
-                // Claude Generated 2026 - module metadata, one line, before the params.
-                if (std::regex_search(line, match, module_info_regex) && match.size() == 4) {
-                    all_modules.push_back({ module, trim(match[1]), trim(match[2]),
-                        std::string(match[3]) });
-                    continue;
-                }
                 block += line;
                 block += '\n';
                 block_line_of_char.resize(block.size(), line_number);

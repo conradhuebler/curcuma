@@ -651,7 +651,7 @@ position and the bonus. So: PASS on the falsifier as stated, with a measured-siz
   model gives ~2 x 0.176 / 0.142 = 2.5 HF-equivalents of well and a budget-1 QP would give ~1.0-1.1.
   Neither is right. The QP accepts the correct fix as a slack: `sum_p x_p <= Val_Z + y_i`, `y_i >= 0`
   with energy `+ (kappa_Z/2) y_i^2` in the objective — a per-element hypervalence hardness, which
-  is exactly the "over-coordination energy where a rule now stands" of REV_GFNFF_TODO #13 and a
+  is exactly the "over-coordination energy where a rule now stands" of REV_GFNFF_TODO #16 and a
   refit item (it needs the WP2 hyper-coordinated reference species), not a 3a change. Until then
   the delivered budget stays, with FHF- recorded as a known over-binding.
 
@@ -835,7 +835,7 @@ chain-rule surface rather than adding it.
    will bite the next stage otherwise: (i) `E_over`'s argument is a topology-gated raw sum and paid
    +2976 kJ in one step — it should read an apportioned order (3.6); (ii) the settled-count budget
    `sig = clip(2b - 1)` is a second geometric switch and decides 3c-4e species (FHF-) on its own
-   (4.3) — the proper form is a hypervalence slack with an energy (REV_GFNFF_TODO #13), which is a
+   (4.3) — the proper form is a hypervalence slack with an energy (REV_GFNFF_TODO #16), which is a
    refit item for WP2. And (iii) the corner-weight-from-`x` extension (5.4) is the candidate answer
    to the roadmap's parked question "is a term-weight switch the right carrier for which bonds
    exist" — as its own stage, after 3a(iii).

@@ -104,7 +104,7 @@ FABLE calls the function class "exhausted", and that claim applies to this class
 **1.6 Still-live smaller items from FABLE.**
 - §4.3: FHF- is decided by the budget, not by sharing (about 2.5 HF-well equivalents against about
   1.3 true). The proper form is a hypervalence slack with an energy, `+ (kappa_Z/2) y_i^2`, which
-  is REV_GFNFF_TODO #13 and a refit item.
+  is REV_GFNFF_TODO #16 and a refit item.
 - §5.4: corner weights taken from the apportioned `x` (the MS-ARMD ingredient) are offered as their
   own later stage, and as the candidate answer to the parked question. Not built. See §3.4 for a
   new caution.
@@ -411,7 +411,7 @@ read SETTLED bonds only in rev mode?**
 **Q8. Scope of an answer for the WP5 refit.**
 - Does WP5 need the continuous bond state, or only a frozen, documented choice of notion (§0) per
   consumer, so that fitted parameters stay consistent?
-- REV_GFNFF_TODO #11-13 (topology step, geometric radii, valence cap as a rule) are the refit
+- REV_GFNFF_TODO #14-16 (topology step, geometric radii, valence cap as a rule) are the refit
   shopping list, and all three are forms of this question.
 
 ## 5. Documentation that looks stale (noted, not edited)
@@ -457,5 +457,5 @@ read SETTLED bonds only in rev mode?**
 | why charge-forcing was dangerous, harris | `P2P3_ALTERNATIVES_STATUS.md` §1, §6; `P2P3_HARRIS_STATUS.md` |
 | fragment-level analogue, rejected energy selection | `FRAG_CHARGE_STATUS.md` §1-2, §5; top-level `CLAUDE.md` Known Issue #34 |
 | P-A mechanism, falsifiers, limits | `X2_COMPRESSED_SURVEY_STATUS.md` §3b, §5, §8; `docs/REV_GFNFF_STAGE2.md` last two sections; CODE `gfnff_method.cpp` `revX2PairElements` / `revX2PairExtendable` / `revX2ExtendBonds` |
-| refit shopping list in the same terms | `docs/REV_GFNFF_TODO.md` #11-13 (#5 for charged perception) |
+| refit shopping list in the same terms | `docs/REV_GFNFF_TODO.md` #14-16 (#5 for charged perception) |
 | smoothness metric definition | ROADMAP "The smoothness falsifier — two numbers per arm"; memory `revgfnff-tail-needs-replicates` |

@@ -80,7 +80,7 @@ int main(int argc, char* argv[])
 
     // tolerances: the energy print floor of these structures is ~1e-8 Eh; the "sorted"/"orbit"
     // spread may still carry the separate neutral-Coulomb order dependence (~4e-7 Eh on P25,
-    // REV_GFNFF_TODO #17), so 1e-6 Eh is the invariance gate, while the reference spread must
+    // REV_GFNFF_TODO #12), so 1e-6 Eh is the invariance gate, while the reference spread must
     // exceed 1e-3 Eh (it is 3.4e-3 / 3.9e-3 Eh here).
     const double tol_invariant = 1.0e-6;
     const double min_ref_spread = 1.0e-3;
