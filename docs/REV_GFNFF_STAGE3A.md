@@ -723,6 +723,22 @@ the gate (`ebebe41a`). Raw data: `test_cases/revgfnff_caffeine_react/qm/REPORT_q
   must keep is kept. Separately, revgfnff energetics of H2 formation, ring opening/closing and the cyclopropyl cation is off by
   49-77 kcal/mol (energetics defect, `TODO.md`); the gate hides this in MD, it does not fix it.
 
+**5k diagnosis of the energetics defect (Oct 23, 2026, 🤖 AI-generated, ⚙️ machine-measured, no code change).** Single
+points with term decomposition on the 8 ORCA paths (188 frames, r2SCAN-3c without ZPE, n=1 path each; release
+f8375bf5). The bond term carries the endpoint error on all 8 paths; it is well-depth bookkeeping: broken + formed +
+re-parametrised remaining wells. GFN-FF gives a three-coordinate C without pi partner sp2 parameters, so at ORCA
+geometries the C-H BDE of CH4 is 77.7 (revgfnff) / 75.3 (gfnff) vs 108.3, ethane C-C 47.5 / 31.6 vs 89.0; CH3
+tet -> planar relaxes by 27.3 vs 7.5; 3-ring C-C wells are 18-21 shallower than ethane's. The base error is GFN-FF
+(mean |endpoint error| over the 7 ungated paths: gfnff 49.4, revgfnff per-frame topology 66.0, react 72.9; MAE over
+188 frames 24.6 / 33.5 / 30.9; gfn2 14.7 / 8.3); the mg3 well form amplifies it in the same direction. Options with
+costs (fresh release baseline, n = 1505 GMTKN55 reactions): `-gfnff.rev_well_form mg` endpoint 72.9 -> 61.2, MAE
+30.9 -> 28.0, GMTKN55 paired |error| +2.97 (2 SE 2.06), MOR41 +3.03 (5.45), S30L-CI +0.19 (0.86), BH76 -0.97 (2.35);
+no sp2 re-parametrisation without pi partner, or an under-coordination term with one parameter p_C (draft 5k-b);
+dropping the 3-ring well correction; a refit of the mg3 table (excluded). Raw data and report:
+test_cases/revgfnff_caffeine_react/REPORT_5k.md and 5k/ (untracked). Side finding: test_cases/revgfnff_bench/
+energies_bench.json belongs to build_bench/curcuma 853839bc (revgfnff 1081/2647 equal to release), so it is not a
+baseline for the current binary.
+
 **Default flip (Oct 23, 2026, 🤖/⚙️): `-gfnff.rev_bo13_valence` is ON by default** (PARAM `gfnff.h`, member
 initialiser `gfnff.h`, fallback `gfnff_method.cpp::setupRevSettings`); the guard stays off. Read only by `revgfnff`
 in `topology_mode react`; `-gfnff.rev_bo13_valence false` restores the previous scan bit for bit (test 17, test 20

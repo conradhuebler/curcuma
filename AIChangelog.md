@@ -16,6 +16,7 @@ below. If it needs measurements or a derivation, write them into the matching `d
 
 ## Jul - Sep 2026 (and some late June), 108 entries, full text in AIChangelog_2026-late.md
 
+- rev-gfnff 5k energetics diagnosis (Oct 23, 2026, no code change, n=1 path each): bond-term well bookkeeping of the sp2 re-parametrisation (CH4 C-H 77.7 vs 108.3), mg3 amplifies the GFN-FF error — docs/REV_GFNFF_STAGE3A.md 2.6
 - rev-gfnff `-gfnff.rev_bo13_valence` DEFAULT ON (Oct 23, 2026, react only): SP 2647/2647 bit-identical, caffeine 0/18 collapse, ring closures 47/54 kept; test 20 pins gate off — docs/REV_GFNFF_STAGE3A.md 2.6
 - rev-gfnff 1,3 gate QM reference (Oct 23, 2026, r2SCAN-3c, no ZPE, n=1 path each): CH4 H2 loss 114/137 kcal/mol, cyclopropane H shift TS 67.7, ring closure <= 5.9 kept; revgfnff energetics off 49-77 — docs/REV_GFNFF_STAGE3A.md 2.6
 - rev-gfnff react 1,3 formation opt-ins `-gfnff.rev_bo13_valence` (free-valence gate) and `-gfnff.rev_bo13_guard` (distance guard) (Oct 23, 2026, default false, bit-identical 2647/2647 + MD): caffeine 300 K 1.6 rebuilds/step -> 0, gate keeps 47/54 real ring closures, guard 12/54; test cli_simplemd_22 — docs/REV_GFNFF_STAGE3A.md 2.6
