@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Claude Generated (Oct 2026): GFN-FF EEQ charge groups (-gfnff.charge_groups) on a protonated PDMAEMA (AB)2 chain.
 
-Uses only the curcuma binary. Builds the chain (polymerbuild also writes the group file), then checks
+Uses only the curcuma binary. Builds the chain (polymerbuild also writes the group file; the coordinates are the stored
+library chain pdmaema-ab2-h2.polymerbuild with the same atom order), then checks
   1. every group sums to its prescribed charge, the total to the molecule charge (the ungrouped EEQ does not);
   2. analytic gradient against a central finite difference of the own energy (perturbed geometry);
   3. broken input (an atom in two groups) is rejected: error message, energy equal to the ungrouped one;
@@ -43,7 +44,18 @@ check(len(groups) == 2 and all(g["charge"] == 1.0 for g in groups), "two groups 
 lines = open("polymer_A_final.xyz").read().split("\n")
 n = int(lines[0])
 el = [l.split()[0] for l in lines[2:2 + n]]
-X0 = np.array([[float(v) for v in l.split()[1:4]] for l in lines[2:2 + n]])
+# Claude Generated (Oct 31, 2026): the coordinates come from the stored library structure pdmaema-ab2-h2.polymerbuild
+# (the polymerbuild output of devel/methods), not from the fresh polymerbuild run. polymerbuild optimises the chain, and
+# that optimisation is chaotic: a last-bit change of the gradient (FMA contraction, compiler, branch) moves the result by
+# up to 15 A (measured: devel, revgfnff default and -DCURCUMA_FP_CONTRACT_OFF=ON give three different chains), and the
+# permutation and finite-difference checks below depend on the geometry. The fresh run still provides the group file
+# (same on all three binaries) and must have the same atom order. docs/FP_CONTRACTION.md
+stored = subprocess.run([sys.executable, src + "/scripts/structlib.py", "path", "pdmaema-ab2-h2.polymerbuild"],
+                        capture_output=True, text=True).stdout.strip()
+check(bool(stored) and os.path.exists(stored), "library structure pdmaema-ab2-h2.polymerbuild found")
+sl = open(stored).read().split("\n")
+check(int(sl[0]) == n and [l.split()[0] for l in sl[2:2 + n]] == el, "stored chain has the atom order of the polymerbuild output")
+X0 = np.array([[float(v) for v in l.split()[1:4]] for l in sl[2:2 + n]])
 np.random.seed(1)
 X = X0 + np.random.normal(0, 0.06, X0.shape)
 

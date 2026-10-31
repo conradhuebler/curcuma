@@ -146,6 +146,8 @@ Stand.
 - **H...Cl-Bindungserkennung als Energiestufe** (2026-10-25, starrer Scan n=1): frische GFN-FF-Topologie gibt +34 kcal/mol bei 1,7->1,6 A (ohne Gruppen),
   +50 bei 1,8->1,7 A mit Gruppen (Pass-2-Radien mit q(Cl) = -1), dazu -21 bei 1,2 A (N-Cl); ORCA/GFN2 glatt. In MD nicht erreicht; `auto` baut dort die
   Topologie ohne Bindungsterme neu, Gruppen bleiben ungeprueft (Codelesen). Entscheidung offen. [docs/POLYMERBUILD_CHARGE.md](docs/POLYMERBUILD_CHARGE.md)
+- `-gfnff.charge_groups` mit `rest per_fragment`: analytischer Gradient am Cl- falsch (0,93/-1,02 Eh/A gegen FD -0,009/0,021) auf `pdmaema-ab2-h2-water24-cl2.grad-defect`, ohne Gruppen korrekt, FMA-unabhaengig (2026-10-31).
+  Reproduktion: Gruppendatei `test_cases/reference_data/charge_groups/`; nicht behoben, Bezug zum H...Cl-Eintrag darueber ungeprueft. [docs/FP_CONTRACTION.md](docs/FP_CONTRACTION.md)
 
 ## 2. Leistung
 
@@ -268,7 +270,7 @@ Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projek
 
 - `-scf_precond_guard`: Vorgabe `g2:4:best` kostet auf dem unrelaxierten 599-Atom-Cluster bei 8 Threads 4 Iterationen gegen `none` (Kriterium war <= 3);
   über 5 Threadzahlen liegt frag (55-62) unter none (58-138). Varianten streuen 58-109, eine konvergiert nicht. Vorgabe behalten? [docs/SCF_PRECOND.md](docs/SCF_PRECOND.md)
-- `gfnff_charge_groups` rot auf revgfnff (2026-10-31): Ursache FMA-Kontraktion in den umgebauten Kernen, keine Formelaenderung (mit `-ffp-contract=off` bitgleich zu devel, 7/7 `-opt`); Toleranz 1e-5 belassen. Gespeicherte Geometrie fuer den Permutationstest, `-ffp-contract=off` fuer `ff_workspace_gfnff.cpp` oder Kern-Umbau? [docs/GFNFF_FMA_CONTRACTION_2026-10-31.md](docs/GFNFF_FMA_CONTRACTION_2026-10-31.md)
+- `gfnff_charge_groups`, Permutationspruefung `rest per_fragment` (Toleranz 1e-5): Wert haengt von der Kettengeometrie ab (5e-6, 5e-6, 1,18e-5 auf drei polymerbuild-Ketten, n=3); jetzt feste Bibliotheksgeometrie. Toleranz belassen?
 - `shouldUpdateHBXB()` korrigieren und damit von der Fortran-Referenz abweichen, oder als Referenzeigenschaft belassen?
 - UFF-/QMDFF-Gradient reparieren (Stand: "erstmal nicht")?
 - GPU-Bitgleichheit angehen (Sammel-Kernel statt `atomicAdd`) oder bei Ensemblevergleichen bleiben?
