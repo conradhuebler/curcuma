@@ -423,6 +423,7 @@ Learned during the Jul - Sep 2026 GFN-FF / xTB validation (evidence per item in
 - **Hardcoded fallbacks are the defaults** for `GFNFF::GFNFF(const json&)`: changing a PARAM default in `gfnff.h` alone has no runtime effect (#31).
 - **Element-indexed tables: check the length first.** Three 15-entry-short tables were undefined behaviour for Z >= 72 (#22).
 - **No numerical path may depend on the print level** (#38) or on atom order (#34); per-structure benchmarks cannot see reused-calculator bugs (#32).
+- **Bit-identical results only for the same build configuration incl. the FMA option**: default build lets GCC contract to FMA, `-DCURCUMA_FP_CONTRACT_OFF=ON` does not; bitwise references (MD hashes, `md_seed_reference`, SP JSONs) hold per configuration ([docs/FP_CONTRACTION.md](docs/FP_CONTRACTION.md)).
 - **Gradients**: validate against a central finite difference of curcuma's own energy with Angstrom displacements (`gradient_unit_contract`); the `getGradient()` contract is Eh/Angstrom (#28). A converged SCF criterion must cover everything the mixer mixes (#29).
 - **Deliberate deviations from a reference** are opt-in/out switches, listed with defaults in the archive's switch table (`-xtb.sto6g_legacy_4sp`, `-xtb.d4_atm_cutoff`, `-gfnff.storsion_reference_loop_bug`, `-gfnff.frag_charge_model reference`, ...).
 

@@ -8,6 +8,8 @@
 #      md5 over the physics columns of the MD table (Time .. <Virial>, columns 1-13; Remaining is a wall-clock estimate)
 #   B  the three runs of cli_simplemd_18 (12 H2, 7000 K, NVE, -md.seed 42): REACT rebuild counts
 # Prints each value next to the reference measured on revgfnff 014bffd8 and exits 1 on any difference.
+# The reference belongs to one build configuration (default, FMA contraction on); docs/FP_CONTRACTION.md. Measured
+# Oct 31, 2026: a -DCURCUMA_FP_CONTRACT_OFF=ON build of 4f615941 gives the same six values (n=1).
 import hashlib, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 

@@ -123,6 +123,13 @@ inside that terminal run `git clone --recursive ...`, `mkdir build`, `cd build`,
 see [docs/PORTABLE_ERF.md](docs/PORTABLE_ERF.md); native Windows runs have not been compared with Linux
 results on a Windows machine.
 
+### Bit-reproducible build (optional)
+
+By default the compiler may fuse `a*b+c` into one FMA instruction (faster, results differ only in the last
+bits). `-DCURCUMA_FP_CONTRACT_OFF=ON` compiles curcuma's own CPU code with `-ffp-contract=off`, so two
+branches with the same arithmetic give bitwise equal results. Bitwise reference values hold only for the
+build configuration they were made with. See [docs/FP_CONTRACTION.md](docs/FP_CONTRACTION.md).
+
 ### GPU acceleration (optional)
 
 One backend per build directory (`release_cuda/`, `release_rocm/`, `release_vulkan/`); the default build

@@ -74,6 +74,14 @@ option(USE_AVX512
 option(USE_PORTABLE_MATH
     "Use vendored fdlibm-derived erf()/acos()/exp()/log() instead of platform CRT/libm (deterministic across Wine/native-Windows)" OFF)
 
+# Claude Generated (Oct 31, 2026): opt-out of floating-point contraction (a*b+c -> FMA). OFF keeps the compiler
+# default (GCC -ffp-contract=fast, faster). ON compiles curcuma's own CPU targets with -ffp-contract=off, so the
+# result no longer depends on which operations the compiler fuses: same source arithmetic -> bitwise equal results
+# across branches whose kernels were restructured. external/ and FetchContent libraries and the GPU plugins are not
+# touched. Applied per target at the end of this file. See docs/FP_CONTRACTION.md.
+option(CURCUMA_FP_CONTRACT_OFF
+    "Compile curcuma CPU sources with -ffp-contract=off (no FMA contraction; bit-reproducible, slower)" OFF)
+
 option(USE_BLAS
     "Enable BLAS" OFF)
 
@@ -1709,6 +1717,50 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_include_directories(curcuma_core SYSTEM BEFORE PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 # --- End of Auto-generated Parameter Registry ---
+
+# Claude Generated (Oct 31, 2026): CURCUMA_FP_CONTRACT_OFF (option above). Collects the compiled targets defined in
+# this file and under test_cases/ (FetchContent subprojects live in other directories and are skipped) and adds the
+# flag to their C/C++ compilation; the GPU plugins keep their flags (nvcc/hipcc/Vulkan host code untouched).
+if(CURCUMA_FP_CONTRACT_OFF)
+    if(MSVC)
+        # MSVC: /fp:precise does not contract since VS 2022 unless /fp:contract is given; not verified here.
+        set(_curcuma_fp_flag /fp:precise)
+        message(WARNING "CURCUMA_FP_CONTRACT_OFF on MSVC: using /fp:precise (no contraction from VS 2022 on, "
+                        "older MSVC may still contract); bitwise equality with GCC/Clang builds is not expected")
+    else()
+        check_cxx_compiler_flag("-ffp-contract=off" CURCUMA_HAS_FP_CONTRACT_OFF)
+        if(NOT CURCUMA_HAS_FP_CONTRACT_OFF)
+            message(FATAL_ERROR "CURCUMA_FP_CONTRACT_OFF=ON but the compiler does not accept -ffp-contract=off")
+        endif()
+        set(_curcuma_fp_flag -ffp-contract=off)
+    endif()
+    set(_curcuma_fp_dirs "${PROJECT_SOURCE_DIR}")
+    set(_curcuma_fp_targets "")
+    while(_curcuma_fp_dirs)
+        list(POP_FRONT _curcuma_fp_dirs _dir)
+        get_property(_t DIRECTORY "${_dir}" PROPERTY BUILDSYSTEM_TARGETS)
+        list(APPEND _curcuma_fp_targets ${_t})
+        get_property(_sub DIRECTORY "${_dir}" PROPERTY SUBDIRECTORIES)
+        foreach(_s IN LISTS _sub)
+            if(_s MATCHES "^${PROJECT_SOURCE_DIR}/test_cases")
+                list(APPEND _curcuma_fp_dirs "${_s}")
+            endif()
+        endforeach()
+    endwhile()
+    set(_curcuma_fp_applied "")
+    foreach(_t IN LISTS _curcuma_fp_targets)
+        get_target_property(_type ${_t} TYPE)
+        if(_t MATCHES "^curcuma_(cuda|cuda_mgpu|rocm|vulkan)$")
+            continue()
+        endif()
+        if(_type MATCHES "^(EXECUTABLE|STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY)$")
+            target_compile_options(${_t} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:${_curcuma_fp_flag}>)
+            list(APPEND _curcuma_fp_applied ${_t})
+        endif()
+    endforeach()
+    list(LENGTH _curcuma_fp_applied _n)
+    message(STATUS "CURCUMA_FP_CONTRACT_OFF=ON: ${_curcuma_fp_flag} on ${_n} targets (GPU plugins and external libraries unchanged)")
+endif()
 
 # Claude Generated 2026 - only install curcuma's own standalone executables when
 # curcuma is the top-level project (its own release/ build), not when it's
