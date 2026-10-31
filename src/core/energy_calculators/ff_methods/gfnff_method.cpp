@@ -5505,7 +5505,7 @@ bool GFNFF::initializeForceField()
             else
                 CurcumaLogger::error("GFN-FF: cannot write dump_params file '" + dump + "'");
         }
-        m_workspace->setCnZeroGuard(m_parameters.value("cn_zero_guard", false));          // Oct 2026; fallback = PARAM default (reference)
+        m_workspace->setCnZeroGuard(cnZeroGuardEffective());                               // Oct 2026; PARAM (fallback false = reference) or a fragment-charge override (Oct 31, 2026)
 
         // Keep a copy for external consumers (full pair lists only when a GPU wrapper asked
         // for them, bonded terms otherwise), then MOVE the set into the workspace. The former

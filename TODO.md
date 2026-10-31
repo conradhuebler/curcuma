@@ -146,8 +146,6 @@ Stand.
 - **H...Cl-Bindungserkennung als Energiestufe** (2026-10-25, starrer Scan n=1): frische GFN-FF-Topologie gibt +34 kcal/mol bei 1,7->1,6 A (ohne Gruppen),
   +50 bei 1,8->1,7 A mit Gruppen (Pass-2-Radien mit q(Cl) = -1), dazu -21 bei 1,2 A (N-Cl); ORCA/GFN2 glatt. In MD nicht erreicht; `auto` baut dort die
   Topologie ohne Bindungsterme neu, Gruppen bleiben ungeprueft (Codelesen). Entscheidung offen. [docs/POLYMERBUILD_CHARGE.md](docs/POLYMERBUILD_CHARGE.md)
-- `-gfnff.charge_groups` mit `rest per_fragment`: analytischer Gradient am Cl- falsch (0,93/-1,02 Eh/A gegen FD -0,009/0,021) auf `pdmaema-ab2-h2-water24-cl2.grad-defect`, ohne Gruppen korrekt, FMA-unabhaengig (2026-10-31).
-  Reproduktion: Gruppendatei `test_cases/reference_data/charge_groups/`; nicht behoben, Bezug zum H...Cl-Eintrag darueber ungeprueft. [docs/FP_CONTRACTION.md](docs/FP_CONTRACTION.md)
 
 ## 2. Leistung
 
