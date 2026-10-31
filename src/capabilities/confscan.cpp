@@ -1894,7 +1894,7 @@ void ConfScan::Finalise()
     // End-of-scan summary - critical final result. Sync the logger verbosity to
     // m_verbosity, since the RMSD machinery lowers it to 0 during the scan and would
     // otherwise swallow this success() output at verbosity 1. `effective_verbosity()`
-    // prefers a per-THREAD override over the process level (Known Issue #43), so the
+    // prefers a per-THREAD override over the process level (Known Issue #44), so the
     // override - not just the process level - must be forced here too, or a thread
     // override of 0 left behind by the reorder machinery silences this unconditionally.
     // Claude Generated.

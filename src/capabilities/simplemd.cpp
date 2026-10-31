@@ -40,6 +40,8 @@
 #include "src/capabilities/optimizer_factory.h"
 #include "src/capabilities/rmsd.h"
 #include "src/capabilities/rmsdtraj.h"
+#include "src/capabilities/trajprops.h"        // Claude Generated (Oct 2026): hydrogen-bond classification
+#include "src/core/energy_calculators/ff_methods/gfnff.h"
 #include "src/capabilities/shared_bias_pool.h"  // Claude Generated (Apr 2026)
 #include "src/capabilities/rmsd_mtd_core.h"      // Claude Generated (Jul 2026): strided-scheme decision helpers
 
@@ -452,6 +454,10 @@ void SimpleMD::LoadControlJson()
     // WP-P1 (May 2026): per-phase wall-clock timing in the JSONL records
     m_md_diagnostics_timing = m_config.get<bool>("md_diagnostics_timing");
 
+    // Claude Generated (Oct 2026): hydrogen-bond log, off unless asked for
+    m_hb_log_frequency = m_config.get<int>("hb_log_frequency");
+    m_hb_log_limit_kj = m_config.get<double>("hb_log_energy_limit");
+
     // Claude Generated 2025: RATTLE Parameters
     m_rm_COM = m_config.get<double>("remove_com_motion");
     int rattle = m_config.get<int>("rattle");
@@ -603,7 +609,14 @@ json SimpleMD::BuildEnergyCalculatorConfig() const
     // than nested inside controller["simplemd"]. Without this forwarding, keys
     // like "gpu" or "charge" are silently dropped.
     for (auto& [key, value] : m_controller.items()) {
-        if (key == "simplemd" || key == "global" || value.is_object())
+        if (key == "simplemd" || key == "global")
+            continue;
+        // Objects used to be skipped wholesale, which silently dropped every method
+        // sub-scope -- '-gfnff.solvent', '-eeq_solver.*', '-deltaml.*' never reached the
+        // energy calculator from a dynamics run, while the identical flag worked from
+        // '-sp'. Forward the scopes the calculator actually consumes; other objects
+        // (other capabilities' blocks) stay out. Claude Generated (July 2026).
+        if (value.is_object() && !EnergyCalculator::isMethodScope(key))
             continue;
         if (!ec_config.contains(key) || ec_config[key].is_null()) {
             ec_config[key] = value;
@@ -757,8 +770,6 @@ bool SimpleMD::Initialise()
     m_eigen_masses = Eigen::VectorXd::Zero(3*m_natoms);
     m_eigen_inv_masses = Eigen::VectorXd::Zero(3*m_natoms);
 
-    static std::random_device rd{};
-    static std::mt19937 gen{ rd() };
     if (m_seed == -1) {
         const auto start = std::chrono::high_resolution_clock::now();
         m_seed = std::chrono::duration_cast<std::chrono::seconds>(start.time_since_epoch()).count();
@@ -766,7 +777,9 @@ bool SimpleMD::Initialise()
         m_seed = m_natoms * m_T0;
     if (m_verbosity >= 1)
         CurcumaLogger::raw("Random seed is ", m_seed);
-    gen.seed(m_seed);
+    // Claude Generated (Sep 2026): the engine that was seeded here was a function-local static
+    // nothing else ever used -- every stochastic site had its own, unseeded one. m_rng replaces
+    // all of them and is seeded in seedRandomEngine() once the geometry is in place.
 
     if (m_initfile != "none") {
         json md;
@@ -853,7 +866,8 @@ bool SimpleMD::Initialise()
         m_seed = m_T0 * m_natoms;
     if (m_verbosity >= 1)
         CurcumaLogger::raw("Random seed is ", m_seed);
-    gen.seed(m_seed);
+    // Claude Generated (Sep 2026): m_rng is seeded in seedRandomEngine() (geometry-dependent),
+    // called from InitVelocities. This second block only resolves the -1/0 sentinels.
 
 
     m_start_fragments = m_molecule.GetFragments();
@@ -904,7 +918,6 @@ bool SimpleMD::Initialise()
 
     //m_gradient = std::vector<double>(3 * m_natoms, 0);
     m_virial = std::vector<double>(3 * m_natoms, 0);
-    m_atom_temp = std::vector<std::vector<double>>(m_natoms);
     if(m_opt)
     {
         // Claude Generated (Apr 2026): Use unified optimizer instead of legacy CurcumaOpt
@@ -1318,9 +1331,24 @@ void SimpleMD::InitConstrainedBonds()
         CurcumaLogger::result_fmt("{} degrees of freedom (no constraints)", m_dof);
 }
 
+void SimpleMD::seedRandomEngine()
+{
+    // Claude Generated (Sep 2026): see the m_rng comment in the header. The geometry enters the
+    // seed so that the walkers of a search differ without needing per-walker seed bookkeeping,
+    // while a rerun of the SAME structure with the SAME -seed reproduces exactly. Coordinates are
+    // quantised to 1e-6 Angstrom first: bitwise noise from a re-read file must not change the seed.
+    std::size_t h = 1469598103934665603ULL;
+    for (int i = 0; i < 3 * m_natoms; ++i) {
+        const long long q = std::llround(m_eigen_geometry.data()[i] * 1e6);
+        h ^= static_cast<std::size_t>(q) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    }
+    m_rng.seed(static_cast<std::mt19937::result_type>(static_cast<std::size_t>(m_seed) ^ h));
+}
+
 void SimpleMD::InitVelocities(double scaling)
 {
-    static std::default_random_engine generator;
+    seedRandomEngine();
+    std::mt19937& generator = m_rng;
     for (size_t i = 0; i < m_natoms; ++i) {
         // Claude Generated (Jun 2026): sample from m_T_init (initial
         // temperature) rather than m_T0 (thermostat target) so callers can
@@ -2224,6 +2252,9 @@ void SimpleMD::prepareRun()
         }
     }
 
+    if (m_hb_log_frequency > 0)
+        SetupHydrogenBondLog();
+
     // WP-P1 (May 2026): force per-phase timing collection when diagnostics-timing is on
     if (m_md_diagnostics && m_md_diagnostics_timing && m_interface) {
         m_interface->setForcePhaseTiming(true);
@@ -2661,7 +2692,7 @@ void SimpleMD::ApplyThermostatRegion(const std::vector<int>& atoms, double T0, i
             return;
         const double Ekin_target = 0.5 * kb_Eh * T0 * dof;
         const double c = std::exp(-(m_dT / 2.0 * m_respa) / m_coupling);
-        static std::mt19937 gen{ std::random_device{}() };
+        std::mt19937& gen = m_rng; // Claude Generated (Sep 2026): instance RNG
         std::normal_distribution<double> dnorm{ 0.0, 1.0 };
         std::chi_squared_distribution<double> dchi{ static_cast<double>(dof) };
         const double R = dnorm(gen);
@@ -2676,7 +2707,7 @@ void SimpleMD::ApplyThermostatRegion(const std::vector<int>& atoms, double T0, i
             m_eigen_velocities.data()[3 * i + 2] *= alpha;
         }
     } else if (type == ThermostatType::Andersen) {
-        static std::default_random_engine generator;
+        std::mt19937& generator = m_rng; // Claude Generated (Sep 2026): instance RNG
         const double probability = m_andersen * m_dT;
         std::uniform_real_distribution<double> uniform_dist(0.0, 1.0);
         for (int i : atoms) {
@@ -2855,6 +2886,10 @@ bool SimpleMD::step()
         file2.close();
     }
     //////////// Dipole
+
+    // Claude Generated (Oct 2026): hydrogen-bond log (opt-in; the test is one integer compare when off)
+    if (m_hb_log_gfnff && m_step % m_hb_log_frequency == 0)
+        LogHydrogenBonds();
 
     if (m_step % m_dump == 0) {
         if (bool write = WriteGeometry()) {
@@ -5210,20 +5245,16 @@ void SimpleMD::CSVR()
 {
     double Ekin_target = 0.5 * kb_Eh * (m_T0)*m_dof;
     double c = exp(-(m_dT / 2.0 * m_respa) / m_coupling);
-    static std::default_random_engine rd{};
-    static std::mt19937 gen{ rd() };
-    static std::normal_distribution<> d{ 0, 1 };
-    // Lazy-reinit when m_dof changes (e.g. after RATTLE constraint setup or
-    // first call with a different molecule). A stale static distribution with
-    // the wrong DOF produces wrong fluctuation widths in the CSVR rescaling.
-    static int csvr_last_dof = -1;
-    static std::chi_squared_distribution<float> dchi{ 1.0f };
-    if (m_dof != csvr_last_dof) {
-        dchi = std::chi_squared_distribution<float>(static_cast<float>(m_dof));
-        csvr_last_dof = m_dof;
+    // Claude Generated (Sep 2026): the instance RNG, not a shared function-local static.
+    std::mt19937& gen = m_rng;
+    // Lazy-reinit when m_dof changes (e.g. after RATTLE constraint setup): a stale distribution
+    // with the wrong DOF produces wrong fluctuation widths in the CSVR rescaling.
+    if (m_dof != m_csvr_last_dof) {
+        m_csvr_chi = std::chi_squared_distribution<float>(static_cast<float>(m_dof));
+        m_csvr_last_dof = m_dof;
     }
-    double R = d(gen);
-    double SNf = dchi(gen);
+    double R = m_csvr_norm(gen);
+    double SNf = m_csvr_chi(gen);
     double alpha2 = c + (1 - c) * (SNf + R * R) * Ekin_target / (m_dof * m_Ekin) + 2 * R * sqrt(c * (1 - c) * Ekin_target / (m_dof * m_Ekin));
     m_Ekin_exchange += m_Ekin * (alpha2 - 1);
     double alpha = sqrt(alpha2);
@@ -5231,15 +5262,13 @@ void SimpleMD::CSVR()
         m_eigen_velocities.data()[3 * i + 0] *= alpha;
         m_eigen_velocities.data()[3 * i + 1] *= alpha;
         m_eigen_velocities.data()[3 * i + 2] *= alpha;
-
-        m_atom_temp[i].push_back(m_eigen_masses.data()[3 * i] * (m_eigen_velocities.data()[3 * i + 0] * m_eigen_velocities.data()[3 * i + 0] + m_eigen_velocities.data()[3 * i + 1] * m_eigen_velocities.data()[3 * i + 1] + m_eigen_velocities.data()[3 * i + 2] * m_eigen_velocities.data()[3 * i + 2]) / (kb_Eh * m_dof));
     }
     m_seed++;
 }
 
 void SimpleMD::Andersen()
 {
-    static std::default_random_engine generator;
+    std::mt19937& generator = m_rng; // Claude Generated (Sep 2026): instance RNG
     double probability = m_andersen * m_dT;
     std::uniform_real_distribution<double> uniform_dist(0.0, 1.0);
     for (size_t i = 0; i < m_natoms; ++i) {
@@ -5397,4 +5426,48 @@ void SimpleMD::flushReactEvents()
                                               m_react_rebuilds, g->reactiveBonds().size()));
         }
     }
+}
+
+/* Claude Generated (Oct 2026) - Hydrogen-bond log by GFN-FF triple energy.
+ *
+ * Opt-in (hb_log_frequency > 0). The triples are the A-H...B candidates GFN-FF evaluates anyway;
+ * their single energies are recorded by the force field (GFNFF::setRecordHBondEnergies) and counted
+ * here when below hb_log_energy_limit. Recording does not change the dynamics (the same terms are
+ * summed as before). Only GFN-FF has such triples; with another method the log is refused. */
+void SimpleMD::SetupHydrogenBondLog()
+{
+    GFNFF* gfnff = (m_interface && m_interface->Interface()) ? m_interface->Interface()->gfnffInstance() : nullptr;
+    if (!gfnff) {
+        CurcumaLogger::error("hb_log_frequency needs the gfnff method (hydrogen-bond triples); the hydrogen-bond log is off");
+        return;
+    }
+    m_hb_log_a = curcuma::resolveSelection(m_molecule, m_config.get<std::string>("hb_log_selection"));
+    m_hb_log_b = curcuma::resolveSelection(m_molecule, m_config.get<std::string>("hb_log_selection_b"));
+    if ((!m_config.get<std::string>("hb_log_selection").empty() && m_hb_log_a.empty())
+        || (!m_config.get<std::string>("hb_log_selection_b").empty() && m_hb_log_b.empty())) {
+        CurcumaLogger::error("hb_log_selection / hb_log_selection_b matched no atoms; the hydrogen-bond log is off");
+        return;
+    }
+    m_hb_log_file.open(outputPath(Basename() + ".hbonds.csv"));
+    if (!m_hb_log_file.is_open()) {
+        CurcumaLogger::error("cannot write " + outputPath(Basename() + ".hbonds.csv") + "; the hydrogen-bond log is off");
+        return;
+    }
+    m_hb_log_file << "step,time_fs,hbonds_total,a_donates,b_donates,energy_sum_kj_mol\n";
+    gfnff->setRecordHBondEnergies(true);
+    m_hb_log_gfnff = gfnff;
+}
+
+void SimpleMD::LogHydrogenBonds()
+{
+    const std::vector<GFNFFHBondEnergy> triples = m_hb_log_gfnff->hydrogenBondEnergies();
+    if (triples.empty() && !m_hb_log_warned_empty) {
+        CurcumaLogger::warn("hydrogen-bond log: no GFN-FF triples recorded (no candidates, or the force field does not record them)");
+        m_hb_log_warned_empty = true;
+    }
+    const curcuma::HBondEnergyCount c = curcuma::classifyHBondEnergies(
+        triples, static_cast<int>(m_natoms), m_hb_log_a, m_hb_log_b, m_hb_log_limit_kj);
+    m_hb_log_file << m_step << "," << m_currentStep << "," << c.count.total() << "," << c.count.aDonates << ","
+                  << c.count.bDonates << "," << c.energySumKJ << "\n";
+    m_hb_log_file.flush();
 }

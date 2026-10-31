@@ -384,6 +384,31 @@ endif()
 # (kept for reference; test is currently DISABLED)
 set_tests_properties(cli_sqm_10_gfn2_optimization_smoke PROPERTIES TIMEOUT 180)
 
+# =============================================================================
+# Delta-ML Tests
+# Claude Generated (July 2026): train a delta model, use it as a method, reload it.
+# Invariants only -- the sharp derivative check lives in the test_deltaml unit test.
+# =============================================================================
+add_cli_test(deltaml 01_train_and_predict)
+add_cli_test(deltaml 02_trajectory_workflow)
+set_tests_properties(cli_deltaml_02_trajectory_workflow PROPERTIES TIMEOUT 300)
+# Claude Generated (Oct 2026): energy-only second model, warning on gradient use, FD gate.
+# Reads the 9-atom fixture of 01_train_and_predict from its sibling build directory.
+add_cli_test(deltaml 03_energy_model)
+set_tests_properties(cli_deltaml_03_energy_model PROPERTIES TIMEOUT 300)
+# Claude Generated (Oct 2026): stored labels equal fresh -sp single points, input order, -threads 1 == 4.
+add_cli_test(deltaml 04_label_consistency)
+set_tests_properties(cli_deltaml_04_label_consistency PROPERTIES TIMEOUT 300)
+# Claude Generated (Oct 2026): learn mode reproducible at a fixed seed, prospective validation columns, al_criterion.
+add_cli_test(deltaml 05_al_validation)
+set_tests_properties(cli_deltaml_05_al_validation PROPERTIES TIMEOUT 300)
+# Claude Generated (Oct 2026): GPU path (prediction parity, FD gate, fit); exits 77 without a CUDA plugin or device.
+add_cli_test(deltaml 06_gpu_path)
+set_tests_properties(cli_deltaml_06_gpu_path PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu")
+# Claude Generated (Oct 2026): -md.seed seeds the initial velocities; no seed keeps the legacy sequence.
+add_cli_test(simplemd 16_md_seed)
+set_tests_properties(cli_simplemd_16_md_seed PROPERTIES TIMEOUT 120 LABELS "simplemd;gfnff")
+
 message(STATUS "Added CLI test scenarios with build directory isolation")
 message(STATUS "  - Tests execute from: ${CMAKE_CURRENT_BINARY_DIR}/category/test_name")
 message(STATUS "  - Source tree remains clean (all outputs in build directory)")

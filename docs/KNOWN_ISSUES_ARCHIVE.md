@@ -66,8 +66,9 @@ in the open-items table below; **info** = no defect.
 | 40 | GFN1/GFN2 GPU | device gradient used integer occupations: wrong for fractional (Fermi) occupations, up to 0.033 Eh/A on GMTKN55 | fixed (Oct 16, 2026) |
 | 41 | GFN2 GPU | resident SCF loop converged on the shell charges alone, ignoring the multipole moments (#29 on the CPU): H2, H2+ stopped after 2 iterations, gradient 0.002 against 0.0098 Eh/A | fixed (Oct 16, 2026) |
 | 42 | GFN-FF | inversion energy has a kink at exactly the ideal C3v ammonia geometry; analytic and finite-difference gradient differ by 6e-5 Eh/A there | open (found by the generated structure tests, Oct 25, 2026) |
-| 43 | MD | level-1 messages and react events muted by a per-thread verbosity shadow | fixed |
-| 44 | MD | final MD table row printed a stale total energy | fixed |
+| 43 | GFN-FF | Coulomb TERM 1b chain rule at CN = 0 (isolated ion) gives a spurious force | split (`-gfnff.cn_zero_guard`) |
+| 44 | MD | level-1 messages and react events muted by a per-thread verbosity shadow | fixed |
+| 45 | MD | final MD table row printed a stale total energy | fixed |
 
 ## Open items
 
@@ -91,7 +92,7 @@ statement is as old as its entry and may have been closed by a later one.
 | ROCm: GFN1/GFN2 ignore `-scf_mixed_precision false` (G2-13); wave32 reductions (F-17) | #37 | MULTI_GPU_GAPS.md |
 | Method limits, not bugs: GFN-FF is 60-70 kcal/mol from DLPNO on MOR41 reactions (#6), Cl2- delocalisation (#17), CH2- bend (#18), F-C-H bend softness (#19), conformer sets (#20) | #6 #17 #18 #19 #20 | REV_GFNFF_TODO.md |
 | `MB16-43` and `AL2X6/al2me6`: xtb and pprcht disagree; curcuma follows pprcht | #21-#23 | GMTKN55_VALIDATION.md |
-| The per-thread verbosity shadow may mute other capabilities that construct silent helpers; only MD was measured | #43 | not tracked elsewhere |
+| The per-thread verbosity shadow may mute other capabilities that construct silent helpers; only MD was measured | #44 | not tracked elsewhere |
 
 ## Switches that reproduce a reference or restore an old behaviour
 
@@ -112,6 +113,7 @@ the CLI section of `CLAUDE.md`).
 | `-gfnff.hh_repulsion_bpair false` | on | BFS distance for H...H repulsion | #34 |
 | `-gfnff.dispersion_c6_update false` | on | D4 C6 frozen at setup | #32 #33 |
 | `-gfnff.gpu_coulomb_implicit false` | on | ROCm workaround for the missing Coulomb term | #37 |
+| `-gfnff.cn_zero_guard true` | off (reference) | TERM 1b chain-rule term 0 at CN = 0: gradient only, energy unchanged; CUDA on the device, ROCm falls back to the CPU method | #43 |
 | `-DUSE_PORTABLE_MATH=ON` | off | fdlibm-derived `erf`/`acos`/`exp`/`log` | #7 |
 | `-DUSE_LEGACY_UNIT_CONSTANTS=ON` | off | pre-CODATA-2018 constants, bit for bit | #35 |
 
@@ -466,10 +468,16 @@ Fix: dq is taken over the packed input and output vectors (nsh + 9 nat entries) 
 
 Found by the generated structure tests ([STRUCTURE_TESTS.md](STRUCTURE_TESTS.md)): `ammonia.ideal-c3v`, gfnff, central finite difference (Richardson) against the analytic gradient differs by 5.5e-5 to 6.0e-5 Eh/A for every step from 0.0005 to 0.02 A, so it is neither truncation nor noise. Four of nine components agree to 1e-10, the others do not. Energy decomposition along a shift of the N atom in x (21 points, 0.002 A): bond, angle, dispersion, repulsion and Coulomb are smooth (ratio of the largest to the median second difference 1.0-1.5), the inversion term has ratio 74 and a slope that changes from about 9e-5 to 2e-6 Eh/A at exactly dx = 0. Distorting the geometry randomly by up to 0.02 A did not remove the mismatch in two of three cases (1.5e-4 and 1.9e-4 Eh/A, third 1.2e-8), so exact symmetry is not the only trigger. Not checked: whether pprcht/gfnff and xtb have the same kink (no reference program on this machine), which geometric quantity of the inversion term is non-differentiable, the relation to #34 (atom-order dependence; both live in geometry-dependent decisions). The test carries a 2e-4 Eh/A `known_deviations` limit with this reason.
 
-## #43 MD runs muted every level-1 message of the energy calculator, react events included — FIXED (Sep 2026, AI/machine-tested, revgfnff)
+## #43 GFN-FF: Coulomb TERM 1b chain rule at CN = 0 gives a spurious force on an isolated ion — opt-in switch (Oct 25, 2026, 🤖 AI-generated, ⚙️ machine-tested; human production testing pending)
+
+- **Cause**: `FFWorkspace::postProcess` (TERM 1b, `gfnff_engrad.F90`) adds `dcn * (-q*cnf/(2*sqrt(CN)+1e-16))`. For an atom without a neighbour inside the erf counting range `0.5*(1+erf(-7.5*dr))` rounds to exactly 0 (log-compressed CN = 0 for dr = r/r0-1 > 0.757 in FP64, smallest nonzero compressed CN 8.9e-16, no negative values; Python scan of the formula), while `dcn` keeps `exp(-56 dr^2)`: `q*cnf*1e16` times a tiny `dcn` row is a force on the ion and, equal and opposite, its neighbours. It matters for dr ~ 0.76-0.95 (H...Cl- about 3.1-3.4 A). The energy (`sqrt(max(CN,0))`) is flat there, so the derivative is 0. The same formula is in pprcht `gfnff_engrad.F90` (previous round, not re-checked here) and in the CUDA/ROCm kernels (`k_subtract_qtmp`, fused postprocess).
+- **Switch**: `-gfnff.cn_zero_guard true` sets the term to 0 when `max(CN,0) == 0.0` (exact test; for CN > 0 the formula is the derivative of the evaluated energy). Default off = reference. GPU (Oct 31, 2026): CUDA applies the same exact test in `k_coulomb_postprocess` (GPU against CPU gradient 3.9e-14 Eh/A on Cl- ... H2O, FD error 6.6e-4 -> 1.5e-5 on the GPU, RTX 5080, n=1; ctest `gfnff_gpu_charge_groups`); ROCm keeps the CPU fallback (kernel compiled, untested on hardware).
+- **Measured** (central FD h = 2e-3 A, 12 components, perturbed 0.06 A; off -> on): (AB)3 + Cl- (+2) with file groups +3/-1 3.86e-3 -> 1.9e-6 Eh/A, with `frag_charge_model ensemble` 3.86e-3 -> 2.0e-6; Cl- ... H2O at H-Cl 3.2 A 6.6e-4 -> 1.5e-5 (unperturbed 3.3e-3 -> 5.2e-6); at 2.2 A (CN > 0) and a water trimer unchanged, gradients bit-identical. 271 structures (every 12th of the 2647 GMTKN55/MOR41/S30L-CI sweep + 60 with a nearest neighbour beyond 2.4 A): printed energies identical to the reference build with the switch on and off, gradients identical off 271/271, on 270/271 (RG18/c2h6Ar, 1.2e-15). NVE 1 ps, 50 K, Cl- + 2 H2O (n=1 each): Etot max-min 3.1e-3 Eh, 6 jumps > 1e-3 Eh off; 2.6e-5 Eh, none on; with the reference formula the Cl- never came closer than 3.14 A to an H, with the switch it bound (1.85 A). (AB)2 + Cl- + 10 H2O: Cl- never at CN = 0, trajectories bit-identical. Test `gfnff_cn_zero_guard`.
+
+## #44 MD runs muted every level-1 message of the energy calculator, react events included — FIXED (Sep 2026, AI/machine-tested, revgfnff)
 
 On this branch `cli_simplemd_14_gfnff_react_h_recombination` failed with zero events although the bonds formed (a 10 K run drops Epot from +0.077 to -0.090 Eh at step 0). The per-thread verbosity override of the tool-API work (`CurcumaLogger::set_thread_verbosity`) shadows the process default; a nested silent helper constructed during MD setup left the thread level at 0, `SimpleMD`'s re-assert only touched the process default, and `EnergyCalculator::CalculateEnergy` lowered/restored the process default too. Now `EnergyCalculator` saves/sets/restores the **thread** level, `SimpleMD` re-asserts its level on the thread and runs the calculator one level below the run (quiet at `-v 1`, own output from `-v 2`), and reports react events itself: `SimpleMD::flushReactEvents()` drains `GFNFF::consumeReactEvents()` after every step, prints `REACT bond formed/broken` and `REACT rebuild #k ... dE_jump` at verbosity 1, a `REACT summary` at the end, and fills `Results()["react"]`. Test 14 passes again with the 3 formations / 6 rebuilds recorded in #28. The same shadowing may mute other capabilities that construct silent helpers; only MD was measured. Related: the react FD test's "pre-existing 1.0e-1 Eh/A residual" was a stale pre-#28 test binary — rebuilt it is 5.0e-5 Eh/A.
 
-## #44 SimpleMD: the final MD table row printed a stale total energy — FIXED (Sep 12, 2026, AI/machine-tested, revgfnff)
+## #45 SimpleMD: the final MD table row printed a stale total energy — FIXED (Sep 12, 2026, AI/machine-tested, revgfnff)
 
 `finalizeRun()` called `PrintStatus()` without refreshing `m_Etot = m_Epot + m_Ekin` (that refresh lived only in the periodic-print branch), so the last row carried the Etot of the last periodic print — for a run whose length is not a multiple of `print_frequency` that is the value from `t = (1 - dt) fs`. Every NVE-drift number read from the final row was therefore wrong; an apparent "drift linear in dt" on 2 H2 (2.1e-4 / 1.0e-4 / 5.2e-5 Eh at 0.25 / 0.125 / 0.0625 fs) was exactly this artefact. Interior rows always satisfied `Etot == Epot + Ekin` to 1e-9; the velocity-Verlet step itself was checked and is correct. Consequence for measurements: true NVE drift at 1 ps on small hot systems is swamped by vibrational-phase noise; measure it as the slope of a linear fit over >= 10 ps, not from endpoints. Separate, not fixed: `gfnff-fast` (frozen CN and charges) is not energy-conserving on a stretching H2 (dt-independent drift of 3e-2 Eh/ps) — expected for a frozen-CN approximation, documented here so nobody measures NVE with it.

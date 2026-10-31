@@ -45,6 +45,15 @@
 // The scope list lives in MethodFactory::methodParameterScopes() (single source of truth).
 
 
+bool EnergyCalculator::isMethodScope(const std::string& key)
+{
+    for (const std::string& scope : MethodFactory::methodParameterScopes()) {
+        if (key == scope)
+            return true;
+    }
+    return false;
+}
+
 EnergyCalculator::EnergyCalculator(const std::string& method, const json& controller)
     : m_method_name(method)
     , m_basename("")
