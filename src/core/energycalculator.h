@@ -432,6 +432,15 @@ public:
     void resetVerbosity();
 
     /**
+     * @brief Level at which the method's warnings stay visible while setVerbosity() lowers its other output
+     *
+     * Claude Generated (Oct 2026). SimpleMD runs the calculator one level below the run (Known Issue #44)
+     * but keeps solver warnings (EEQ fallbacks, guards) at the run's level, as on devel/methods where
+     * the calculator ran at the run's level. -1 (default) = no floor, warnings follow setVerbosity().
+     */
+    void setWarnVerbosity(int level) { m_warn_verbosity = level; }
+
+    /**
      * @brief Get current effective verbosity level
      * @return Current verbosity (override or system level)
      */
@@ -478,6 +487,7 @@ private:
 
     // Verbosity control (Claude Generated)
     int  m_verbosity_override = -1; ///< Override verbosity (-1 = use system)
+    int  m_warn_verbosity     = -1; ///< Floor for warnings during a call (-1 = none), setWarnVerbosity()
     bool m_is_iterative       = false; ///< MD/opt mode: raise output threshold by 1
 
     // Internal Methods

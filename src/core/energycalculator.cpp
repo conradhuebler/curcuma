@@ -472,8 +472,12 @@ double EnergyCalculator::CalculateEnergy(bool gradient)
         // MD path then either floods (calculator at the run's level) or, when a nested
         // silent helper left the thread level at 0, mutes the run's own messages.
         const int saved_thread_verbosity = CurcumaLogger::thread_verbosity();
+        const int saved_warn_floor = CurcumaLogger::thread_warn_floor();
         if (m_verbosity_override >= 0) {
             CurcumaLogger::set_thread_verbosity(m_verbosity_override);
+        }
+        if (m_warn_verbosity >= 0) {
+            CurcumaLogger::set_thread_warn_floor(m_warn_verbosity);
         }
 
         // Perform calculation using computational method
@@ -481,6 +485,7 @@ double EnergyCalculator::CalculateEnergy(bool gradient)
 
         // Restore the thread level that was in force before the call
         CurcumaLogger::set_thread_verbosity(saved_thread_verbosity);
+        CurcumaLogger::set_thread_warn_floor(saved_warn_floor);
 
         if (getEffectiveVerbosity() >= 3) {
             CurcumaLogger::info("Energy calculation completed");

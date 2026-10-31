@@ -45,6 +45,17 @@ int CurcumaLogger::m_verbosity = 1;
 // concurrent runs corrupt each other's.
 namespace {
 thread_local int t_verbosity_override = -1;
+thread_local int t_warn_floor = -1; // Claude Generated (Oct 2026): see set_thread_warn_floor()
+}
+
+void CurcumaLogger::set_thread_warn_floor(int level)
+{
+    t_warn_floor = level;
+}
+
+int CurcumaLogger::thread_warn_floor()
+{
+    return t_warn_floor;
 }
 
 void CurcumaLogger::set_thread_verbosity(int level)
@@ -134,7 +145,7 @@ void CurcumaLogger::error(const std::string& msg)
 
 void CurcumaLogger::warn(const std::string& msg)
 {
-    if (effective_verbosity() >= 1) {
+    if (std::max(effective_verbosity(), t_warn_floor) >= 1) {
         log_colored(fmt::color::orange, "[WARN]  ", msg, false, SinkLevel::Warning);
     }
 }

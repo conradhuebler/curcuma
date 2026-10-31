@@ -112,6 +112,12 @@ public:
     // the previous state when a scope ends.
     static void set_thread_verbosity(int level);
     static int thread_verbosity();
+    /// Claude Generated (Oct 2026): per-thread floor for warn() only, -1 = none (the default). A caller
+    /// that runs a helper one level below itself (SimpleMD's energy calculator) keeps the helper's warnings
+    /// at its own level; info()/result() still follow the lowered level. Set and restored by
+    /// EnergyCalculator::CalculateEnergy() when setWarnVerbosity() was called (Known Issue #44).
+    static void set_thread_warn_floor(int level);
+    static int thread_warn_floor();
     /// The level actually in force on this thread.
     static int effective_verbosity();
     static void set_colors(bool enable) { m_use_colors = enable; }

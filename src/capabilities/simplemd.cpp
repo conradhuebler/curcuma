@@ -1098,8 +1098,10 @@ bool SimpleMD::Initialise()
     }
     // The energy calculator runs one level below the run: quiet at the default -v 1,
     // its own per-call output appears from -v 2. Reaction events are reported by
-    // SimpleMD itself (flushReactEvents), independent of this level.
+    // SimpleMD itself (flushReactEvents), independent of this level. Warnings of the calculator
+    // (EEQ solver fallbacks and guards) stay at the run's level, as on devel/methods (Oct 2026).
     m_interface->setVerbosity(std::max(0, m_verbosity - 1));
+    m_interface->setWarnVerbosity(m_verbosity);
     // Iterative mode: raise SCF display threshold by one level so system verbosity
     // controls output (silent at default=1, visible at -v 2). Claude Generated.
     m_interface->setIterativeMode(true);
