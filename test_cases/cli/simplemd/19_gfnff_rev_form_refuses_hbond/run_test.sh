@@ -32,9 +32,9 @@
 #      -method gfnff -gfnff.topology_mode static run of the same trajectory
 #      length -- i.e. the react-mode run is energetically identical to the
 #      static one, which is the whole point of refusing the join. The
-#      trajectory is deterministic (test 16/18 note: -md.seed does not change
-#      the initial velocities on this branch), so this is a reproducible
-#      comparison, not a sampled one.
+#      trajectory is deterministic (fixed -md.seed 42; since the Oct 31, 2026
+#      devel/methods merge the seed sets the initial velocities, the default -1 is
+#      a time seed), so this is a reproducible comparison, not a sampled one.
 #   4. NEGATIVE CONTROL (-gfnff.rev_form_switch weight, the pre-fix
 #      behaviour): at least one formation. Without this the test could pass
 #      because the system went inert for an unrelated reason (e.g. the scan

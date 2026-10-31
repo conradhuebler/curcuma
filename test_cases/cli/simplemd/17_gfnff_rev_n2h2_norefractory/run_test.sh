@@ -37,6 +37,10 @@ source "$SCRIPT_DIR/../../test_utils.sh"
 
 TEST_NAME="simplemd - 17: revgfnff stage-1b smoothness (N2 + 3 H2, no refractory)"
 TEST_DIR="$SCRIPT_DIR"
+# Oct 31, 2026: explicit seed. Since the devel/methods merge -md.seed reaches the velocity draw and the
+# default -1 is a time seed, so a run without a seed is no longer reproducible. Env MD_SEED overrides
+# (replicate sweeps); the seed sweep behind the choice is in docs/MD_SEED_AFTER_DEVEL_MERGE.md.
+MD_SEED=${MD_SEED:-42}
 
 MAX_T_K=8000.0
 MAX_MEDIAN_KJ=2.0
@@ -54,7 +58,7 @@ run_test() {
         -temperature 3500 -maxtime 3000 -md.time_step 0.25 \
         -md.wall_radius 3.5 -md.wall_type spheric \
         -md.thermostat csvr -md.coupling 10 -md.rattle_12 false \
-        -md.no_restart -threads 1 -verbosity 1 -no_bmt \
+        -md.no_restart -md.seed $MD_SEED -threads 1 -verbosity 1 -no_bmt \
         > stdout.log 2> stderr.log
     return $?
 }

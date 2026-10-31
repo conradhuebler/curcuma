@@ -83,8 +83,8 @@
 #
 # The violation is not a threshold in dt - 0.45 and 0.50 sit on either side of 0.4879 and both
 # stay inside - it is a rare event of ONE chaotic trajectory that the step length reshuffles.
-# (-md.seed does not help: it does not change the initial velocities in this path, verified over
-# 8 seeds, all bit-identical.) Any "recalibrated" step would therefore be a lucky draw, so the
+# (-md.seed did not help then: it did not change the initial velocities in this path, verified over
+# 8 seeds, all bit-identical; since the Oct 31, 2026 devel/methods merge it does.) Any "recalibrated" step would therefore be a lucky draw, so the
 # thresholds and flags were deliberately left untouched.
 #
 # The substantive question for the operator: the falsifier for -gfnff.rev_budget_fix_h now only
@@ -101,7 +101,7 @@
 # control 25.03 / 2.064, shipped 224.44 / 1.403 -> the SHIPPED arm violates the dEpot bound.
 # That violation is an energy-non-conserving event at t = 1.376-1.380 ps right after an H-H
 # topology event. It was checked on 12 replicate runs (T = 1975..2030 K in 5 K steps; -md.seed
-# does not change the initial velocities), and it is the known rare event of one chaotic
+# did not change the initial velocities before Oct 31, 2026), and it is the known rare event of one chaotic
 # trajectory, not a merge regression:
 # the pre-merge binary violates on 1/12, the merged binary on 2/12, the merged binary with the
 # old d4_cn_cache_threshold 0.01 on 3/12. T = 2000 K (this test) happens to be a violating draw

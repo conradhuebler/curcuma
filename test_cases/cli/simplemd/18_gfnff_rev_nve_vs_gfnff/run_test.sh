@@ -148,8 +148,8 @@ TEST_DIR="$SCRIPT_DIR"
 #    measured slope") asks for 0.25x. The test only still passed pre-flip because of that 26 %
 #    of headroom.
 # 2. On top of that, mg3 IS reproducibly more dissipative on this particular bath. Measured with
-#    8 paired replicates (a 1e-5 A displacement; -md.seed does NOT perturb this run - 7 seeds give
-#    bit-identical trajectories): |slope| mg 1.854-1.986e-3 vs mg3 2.946-3.235e-3, paired
+#    8 paired replicates (a 1e-5 A displacement; -md.seed did NOT perturb this run then - 7 seeds gave
+#    bit-identical trajectories; since the Oct 31, 2026 devel/methods merge the seed reaches the velocities): |slope| mg 1.854-1.986e-3 vs mg3 2.946-3.235e-3, paired
 #    difference +1.04e-3 to +1.25e-3 with 8/8 positive and no overlap; mg3 is above the floor in
 #    8/8 replicates, mg in 0/8. At dt = 0.25 (5 replicates) both arms stay below the floor.
 #    This is a DIFFERENT statistic from the one package 11 settled (that one is the per-step
@@ -191,8 +191,8 @@ TEST_DIR="$SCRIPT_DIR"
 #
 # New operating point: the same 12-H2 bath and protocol (NVE, no wall, one thread), 7000 K,
 # BOTH methods at dt 0.015625 fs (a step that resolves the blend window), 2.5 ps, print 50 fs,
-# fit on one row per 0.05 ps. Window, 2.5 ps each (replicates = +5 K steps; -md.seed does not
-# change the velocities. CAVEAT: the bath is nearly integrable, so 5-K replicates are strongly
+# fit on one row per 0.05 ps. Window, 2.5 ps each (replicates = +5 K steps; -md.seed did not
+# change the velocities before Oct 31, 2026, it does now. CAVEAT: the bath is nearly integrable, so 5-K replicates are strongly
 # correlated - the spread ACROSS temperatures is the honest variability):
 #
 #   arm    T/K   dt/fs     n  Tmax/T  slope mean +- sd     max|slope|  rebuilds
@@ -217,6 +217,9 @@ TEST_DIR="$SCRIPT_DIR"
 #    term is dropped: at this dt gfnff's slope is ~1e-7, three orders below rev's resolved floor.
 #  * |slope_gfnff| <= 2.0e-6 Eh/ps = ~4 x 4.56e-7 (n=24, 6000-8000 K): guards the integrator.
 #  * rebuilds >= 200 (measured 680-760 over 6000-8000 K; the bath gives 0 at 5500 K).
+#    Oct 31, 2026: since -md.seed 42 reaches the velocities (devel/methods merge) the committed run gives
+#    1400 rebuilds (rev_dt; 1407 rev_info, was 742/744), slope_rev 1.39e-4 Eh/ps, T_max 1.009x; thresholds
+#    unchanged (docs/MD_SEED_AFTER_DEVEL_MERGE.md, scripts/md_seed_reference.py).
 #  * T_max <= 1.10 x 7000 K (measured <= 1.035 rev, <= 1.054 gfnff; 1.03 is already the t=0 value).
 # FALSIFIER: this script with the rev arm at dt 0.5 and -md.rev_dt_cap 0.5, and with dt 0.0625,
 # FAILS on the slope (see _recal/falsifier_*.log). The shipped-cap arm (dt 0.25) is run and printed

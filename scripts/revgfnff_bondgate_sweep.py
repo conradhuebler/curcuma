@@ -755,9 +755,9 @@ def run_reactive_md(frame_lines, temperature, maxtime, dt, workdir, seed=42, per
 def apply_perturbation(frame_lines, seed, magnitude=1e-5):
     """Package-11 protocol (WORK_STATUS.md section 11.0): displace every atom by a vector of
     exactly `magnitude` Angstrom in a uniformly random direction, RNG seeded by (cell, seed)
-    at the call site. `-md.seed` alone does NOT vary MD initial velocities on this path
-    (memory note curcuma-shell-and-bench-gotchas), so this positional jitter is the
-    established way to get an independent replicate from the same starting frame."""
+    at the call site. When this was written `-md.seed` alone did NOT vary MD initial velocities
+    (memory note curcuma-shell-and-bench-gotchas); since the Oct 31, 2026 devel/methods merge it
+    does, so seed replicates are possible too. The positional jitter stays the protocol of record."""
     import random
     rng = random.Random(seed)
     out = [frame_lines[0], frame_lines[1]]
@@ -941,8 +941,8 @@ def cmd_gridmd_search(a):
     bonded to the SAME carbon, neutral molecule) is actually LISTED as a bond -- v1's single
     seed-42 trajectory never saw one (n=1, no evidence either way per FABLE_BOND_STATE_2.md
     section 2.3 falsifier (i)). Runs a few independent replicates (package-11-style: same
-    frame-0 start, tiny random positional jitter, NOT `-md.seed`, which does not change MD
-    initial velocities on this path) and reports whether any C-bonded H...H contact was ever
+    frame-0 start, tiny random positional jitter, NOT `-md.seed`, which did not change MD
+    initial velocities before the Oct 31, 2026 devel/methods merge) and reports whether any C-bonded H...H contact was ever
     listed as a bond, and if so, evaluates v2 on it (re-verified via a static single point at
     that exact geometry, giving exact Phase-1 charges)."""
     frames = read_frames(FITWORK / "c2h6_1000K.xyz")

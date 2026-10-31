@@ -524,6 +524,30 @@
    ]
   },
   {
+   "id": "caffeine.gfnff-opt",
+   "class": "medium",
+   "file": "medium/caffeine.gfnff-opt.xyz",
+   "format": "xyz",
+   "formula": "C8H10N4O2",
+   "natoms": 24,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 999,
+   "sha256": "473fa3922fed23e181e0ee505a0adcf4be7c5d61d184650d9f30ca73e406e48c",
+   "provenance": {
+    "kind": "optimized",
+    "program": "curcuma",
+    "version": "0.0.287-217-gc037ca12",
+    "method": "gfnff",
+    "description": "GFN-FF minimum of caffeine (curcuma -opt, revgfnff c037ca12, energy from the comment line); start of the rev-gfnff caffeine react MD campaigns (5j/5k) and of the MD seed bit reference",
+    "evidence": "docs/MD_SEED_AFTER_DEVEL_MERGE.md",
+    "energy_eh": -4.677385
+   },
+   "variant_of": "caffeine"
+  },
+  {
    "id": "caffeine.opt",
    "class": "medium",
    "file": "medium/caffeine.opt.xyz",

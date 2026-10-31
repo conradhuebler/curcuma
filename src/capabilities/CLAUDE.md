@@ -38,6 +38,8 @@ Hessian, docking. Energies and gradients always come from `EnergyCalculator`. Do
 - BMT via `initializeBMT()`: md, hessian, qmdfffit, confsearch, confscan, confstat, dock, rmsd, polymerbuild; via `BMTUtils::`: sp, opt, analysis
 - Analysis files: `basename.general.csv`, `basename.NNN.<type>.csv`, `basename.<type>_statistics.csv`
 - Pure-CG MD (`Molecule::isCGSystem()`, all atoms CG): timestep x10, PBC wrapping, VTF trajectory (`cg_write_vtf`)
+- `-md.seed` seeds the velocity draw (seed XOR geometry hash); default -1 = wall-clock second, 0 = natoms*T0: tests and replicate runs pass an explicit seed ([docs](../../docs/MD_SEED_AFTER_DEVEL_MERGE.md))
+- SimpleMD runs its `EnergyCalculator` one verbosity level below the run (Known Issue #44), its warnings at the run's level (`setWarnVerbosity`)
 - revgfnff MD step cap only in `topology_mode react`, by T_ref (max of all target temperatures): 0.125 fs <= 1000 K, else 0.03125 (`ApplyRevTimeStepCap`, docs/REV_GFNFF_STAGE1.md)
 
 ## Status

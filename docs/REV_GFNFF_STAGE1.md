@@ -278,8 +278,10 @@ split per term (`REACT jump terms`, verbosity 3):
 | N2 + 3 H2, 3500 K, no blend | 192 | 0.02 | 0.12 | 1020 |
 | N2 + 3 H2, 3500 K, stage 1b | 0.1 | 0.89-0.98 | 0.98-1.00 | 4-9 |
 
-Ranges are three runs at 0.95/1.0/1.05 of the temperature (`-md.seed` does not change the
-initial velocities, so the temperature is the only cheap lever for statistics). Temperatures
+Ranges are three runs at 0.95/1.0/1.05 of the temperature (at the time `-md.seed` did not change
+the initial velocities, so the temperature was the only cheap lever for statistics; since the merge
+of devel/methods on 2026-10-31 the seed reaches the velocity draw and seed replicates at a fixed
+temperature are possible too; the T-shift ranges stay valid as measured). Temperatures
 stay at the thermostat value (2 H2 / N2+3H2: T_max 6-9 / 3.8-4.3 kK). Final numbers (all fixes,
 3 x 3 runs): N2 + 3 H2 95-96 % of the jumps below 1 kJ/mol, 99-100 % below 5, max 4-7 kJ/mol;
 2 H2 87-90 % below 5, max 6 (one run has no event at all in 2 ps once the repulsion leak that

@@ -7,7 +7,8 @@ WHY THIS EXISTS
 ---------------
 A react-mode MD "tail" number (the largest per-step |dEpot| a trajectory produces) is a
 RARE-EVENT statistic of a CHAOTIC trajectory: a 1-ulp change in the potential is amplified
-by the dynamics, and ``-md.seed`` does NOT vary the initial velocities on this path, so one
+by the dynamics, and ``-md.seed`` did NOT vary the initial velocities when this was written
+(it does since the Oct 31, 2026 devel/methods merge; the jitter protocol stays valid), so one
 run per (cell, arm) is ONE sample and cannot be told apart from luck.  Package 10's 130-cell
 aggregate and the orchestrator's single-cell spot-check disagreed for exactly that reason.
 
