@@ -269,6 +269,7 @@ Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projek
 
 - `-scf_precond_guard`: Vorgabe `g2:4:best` kostet auf dem unrelaxierten 599-Atom-Cluster bei 8 Threads 4 Iterationen gegen `none` (Kriterium war <= 3);
   über 5 Threadzahlen liegt frag (55-62) unter none (58-138). Varianten streuen 58-109, eine konvergiert nicht. Vorgabe behalten? [docs/SCF_PRECOND.md](docs/SCF_PRECOND.md)
+- `gfnff_charge_groups` rot auf revgfnff (2026-10-31): Ursache FMA-Kontraktion in den umgebauten Kernen, keine Formelaenderung (mit `-ffp-contract=off` bitgleich zu devel, 7/7 `-opt`); Toleranz 1e-5 belassen. Gespeicherte Geometrie fuer den Permutationstest, `-ffp-contract=off` fuer `ff_workspace_gfnff.cpp` oder Kern-Umbau? [docs/GFNFF_FMA_CONTRACTION_2026-10-31.md](docs/GFNFF_FMA_CONTRACTION_2026-10-31.md)
 - `shouldUpdateHBXB()` korrigieren und damit von der Fortran-Referenz abweichen, oder als Referenzeigenschaft belassen?
 - UFF-/QMDFF-Gradient reparieren (Stand: "erstmal nicht")?
 - GPU-Bitgleichheit angehen (Sammel-Kernel statt `atomicAdd`) oder bei Ensemblevergleichen bleiben?
