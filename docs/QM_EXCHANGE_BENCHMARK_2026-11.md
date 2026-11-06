@@ -95,6 +95,9 @@ n x n buffer, rank update of K per batch, B read) gives the same order. **Hypoth
 limited by memory bandwidth because the per-thread working set (F 4.8 MB, Y, K-triangle) exceeds the caches; a
 row-block tiled kernel would be the test. MKL is linked (`ldd`, `LD_DEBUG` binding of `dsymm_`), so a reference BLAS
 is not the cause.
+Counter-evidence: the CPU FP32 tensor (`-qm.ri_mixed_precision true`, half the traffic) was slower, 816 ms per build
+and 16 builds (exact corrections) against 545 ms and 13 builds, same energy to 8 decimals; that path has other
+overheads, so it neither confirms nor excludes the hypothesis.
 
 GPU RI-JK (HF/SVP, C32): 1035 ms per build in cuBLAS FP64, about 0.8 TFlop/s (flop count estimated from the formula above), of the order of the FP64 rate of a GeForce card.
 `-qm.ri_mixed_precision true` was slower (1836 ms per build; 377 ms per pass in the device J/K calls, the rest on the
