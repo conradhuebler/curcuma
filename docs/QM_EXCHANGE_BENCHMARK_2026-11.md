@@ -116,3 +116,56 @@ RI-J with exact K (`-qm.ri j` only, HF/SVP C16): 7.1 s against 3.9 s exact; no g
 Larger water clusters, compact 3D molecules other than clusters, charged or open-shell systems, other functionals,
 def2-QZVP, 4-core or other machines, repeats for variance, the SCF-loop-only times as a table (they are in the CSV),
 COSX on GPU (there is no device kernel; `-gpu` gives the counted fallback `qm_cosx`).
+
+## Low-rank incremental RI-K: measured, not built (Nov 6, 2026)
+
+> 🤖 AI-run measurement, ⚙️ n = 1, one machine (24 threads), throwaway probe in `QMEngine::buildJK` (not committed),
+> base commit 8ccbf3c8. Not ✅ TESTED.
+
+Idea: K[P_n] = K[P_ref] + K[dP], dP = P_n - P_ref = V S V^T (eigen-decomposition, keep |lambda| > thr), so the K build
+costs O(naux n^2 rank(dP)) instead of O(naux n^2 nocc). It pays only if rank(dP) << nocc in many iterations AND the
+build cost falls with the rank. Both were measured before any implementation (HF/def2-TZVP, `-qm.ri jk`, default
+thresholds, densities of the unchanged exact RI-JK SCF).
+
+Number of eigenvalues of dP = P_n - P_(n-1) with |lambda| > thr ("chain"; rank(dP) <= 2 nocc). AO = eigenvalues of
+dP itself, S = of S^1/2 dP S^1/2 (occupation-number changes); "self" = increment against the truncated accumulated
+density P_eff (P_eff += truncated part, so dropped parts are picked up later), shown for AO only.
+
+C16H34 (nbf 700, nocc 65, full build uses r = 65 columns):
+
+| build | dP_F | thr 1e-4 AO / S / self | thr 1e-5 AO / S / self | thr 1e-6 AO / S / self |
+|---|---|---|---|---|
+| 5 | 1.8e-1 | 130 / 130 / 130 | 130 / 130 / 130 | 130 / 130 / 130 |
+| 6 | 3.6e-2 | 123 / 98 / 123 | 130 / 130 / 130 | 130 / 130 / 130 |
+| 7 | 1.2e-2 | 100 / 98 / 100 | 130 / 114 / 130 | 130 / 130 / 130 |
+| 8 | 3.5e-3 | 78 / 58 / 80 | 106 / 98 / 106 | 130 / 122 / 130 |
+| 9 | 6.0e-4 | 11 / 0 / 20 | 97 / 90 / 97 | 128 / 98 / 128 |
+| 10 | 1.5e-4 | 0 / 0 / 10 | 42 / 12 / 43 | 100 / 98 / 100 |
+| 11 (final) | 3.4e-5 | 0 / 0 / 2 | 1 / 0 / 9 | 70 / 46 / 70 |
+
+C32H66 (nbf 1388, nocc 129), AO chain / self at thr 1e-5: builds 7-11: 258/258, 202/202, 187/188, 81/84, 0/11; at
+thr 1e-6: 258, 258, 222, 194, 128/130. Dropped density (Frobenius) in the self-corrected scheme: about 5e-5 (1e-5)
+and 5e-4 (1e-4) for C16H34.
+
+Cost of one stored-tensor CPU build `RIJK::build` with the first r columns of the orbital factor (same code path):
+
+| r | C16H34 ms | C32H66 ms |
+|---|---|---|
+| nocc (65 / 129) | 528, 485 | 6174, 6187 |
+| ~2/3 nocc | 420 | 5229 |
+| ~1/3 nocc | 362 | 4623 |
+| ~1/6 nocc | 337 | 3916 |
+| 2 | 310 | 3610 |
+| 1 | 307 | 3550 |
+
+Result: **no-go.** (1) dP has nearly full rank 2 nocc above 1e-6 in every iteration but the last one or two: every
+occupied orbital rotates a little in each step, there is no low-rank structure. A rank below nocc (the only case in
+which the increment is cheaper than the full orbital-factor build) needs thr >= 1e-5 and appears in at most the last
+one or two builds, of which the final build must be exact anyway. (2) 57-63 % of the build does not depend on r (the
+staging copy of each packed row, the J accumulation, the dsymm overhead), so even rank 1 is only 1.6x (C16) / 1.7x
+(C32) faster than the full build. Optimistic bound on the K-build total over one SCF (11 builds, no extra exact
+iteration, no factorisation cost): 1.03x at thr 1e-5, about 1.1x at thr 1e-4, where the dropped density (5e-4) is far
+above the 1e-8 Eh target and the forced exact verification build costs more than the saving. Below the 1.3x
+threshold set for the work, so `-qm.ri_lowrank_threshold` was not implemented. The r-independent part (staging copy
+and J loop, see the perf profile above) is the larger lever and would also speed up the full builds.
+Not measured: SVP basis, water clusters, other functionals, open shell, the GPU path.
