@@ -172,6 +172,11 @@ struct RIOptions {
     /// staged in row blocks of kBlockRows rows (L2-sized buffer), two dgemm per block, J = B^T g in one pass after the
     /// K loop. Same mathematics, other summation order (agreement ~1e-12 Eh). Other storages ignore it.
     std::string kernel = "classic";
+    /// Sparse fitted tensor (Claude Generated, Nov 2026; docs/QM_RI_SPARSE_2026-11.md), an APPROXIMATION: > 0 = B is
+    /// set up in column chunks and kept only in the tiles (auxiliary atom A, orbital tile I, orbital tile J <= I) whose
+    /// largest |B^Q_mn| (Q on A, m in I, n in J) exceeds this value; J and K are built from the kept tiles. 0 = the
+    /// dense tensor (default, bitwise the code without the option). Needs mode jk, the Cholesky metric, stored FP64.
+    double sparse_threshold = 0.0;
 };
 
 /// @brief Setup (3-index tensor, metric factor) once per geometry, then J/K builds per SCF iteration.
@@ -217,7 +222,15 @@ public:
     /// factor so that X^T X is the fitted integral: mode j (raw tensor) cholesky X := L^-1 X, eigen
     /// X := w^-1/2 U^T X (nfit rows); mode jk: unchanged (the tensor is already B = L^-1 T).
     void fitRows(Matrix& X) const;
-    double tensorMB() const { return (double)m_T.rows() * m_T.cols() * 8.0 / 1.0e6 + (double)m_T32.size() * 4.0 / 1.0e6; }
+    double tensorMB() const
+    {
+        return (double)m_T.rows() * m_T.cols() * 8.0 / 1.0e6 + (double)m_T32.size() * 4.0 / 1.0e6 + sparseMB();
+    }
+    /// -qm.ri_sparse_threshold > 0 (Claude Generated, Nov 2026): the fitted tensor is held as kept tiles only (tensor()
+    /// empty, storedFP64() false); sparseFraction() = stored doubles / (nfit n(n+1)/2) of the dense packed tensor.
+    bool sparse() const { return (bool)m_sp; }
+    double sparseFraction() const;
+    double sparseMB() const;
     std::string stats() const { return m_stats; }
 
     // --- Resource-saving storage (Claude Generated, Oct 2026; docs WP10 "RI-JK ressourcensparend") ---
@@ -346,6 +359,16 @@ private:
     /// Batched build with the local exchange fit (fit_radius > 0); false = not applicable for this density (indefinite
     /// P), the caller then runs the global batched build.
     bool buildBatchedLocal(const Matrix& P, Matrix& J, Matrix& K, const Eigen::MatrixXd* Vocc) const;
+    // Sparse fitted tensor (Claude Generated, Nov 2026, -qm.ri_sparse_threshold; qm_ri.cpp section 4c)
+    struct SparseTensor;
+    std::shared_ptr<SparseTensor> m_sp;
+    /// Sparse setup: B in column chunks of whole orbital tiles (raw rows, normalisation, B = L^-1 T per chunk), only
+    /// the kept tiles stored. Called by setup() after the metric factor; false with `why` (memory limit, layout).
+    bool setupSparse(const Eigen::VectorXd& dn, double& t_3c, long& blocks, long& skipped, std::string& why);
+    /// J and K from the kept tiles (density factor V, first npos columns sign +).
+    void buildSparse(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K) const;
+    /// J_p = sum_Q g_Q B^Q_p over the kept tiles, unpacked into the full n x n J.
+    void sparseCoulombFromG(const std::vector<double>& g, Matrix& J) const;
 };
 
 // ---------------------------------------------------------------------------

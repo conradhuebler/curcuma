@@ -110,7 +110,7 @@ const std::vector<MethodParamGroup> kGroups = {
       "Kohn-Sham exchange-correlation on the device." },
     { "qm_ri", "Density fitting (RI-J / RI-JK)", "qm", { "ri", "ri_aux", "ri_metric", "ri_metric_cutoff", "ri_max_memory_mb", "gpu_ri",
                                                           "gpu_ri_fit", "gpu_ri_grad", "ri_storage", "ri_kernel", "ri_batch_mb", "gpu_ri_stream",
-                                                          "gpu_ri_chunk_mb", "ri_mixed_precision", "ri_fp32_switch", "ri_fit_radius" }, {},
+                                                          "gpu_ri_chunk_mb", "ri_mixed_precision", "ri_fp32_switch", "ri_fit_radius", "ri_sparse_threshold" }, {},
       "-qm.ri off (default) is the exact reference; j/jk is a method variant with a fitting error." },
     { "qm_cosx", "Seminumerical exchange (COSX / RIJCOSX)", "qm", { "exchange_method", "cosx_grid", "cosx_fit_overlap", "cosx_threshold" }, {},
       "-qm.exchange_method exact (default) is the reference; cosx is an approximation with a grid error (docs/QM_COSX.md); energy only, closed shell, CPU." },

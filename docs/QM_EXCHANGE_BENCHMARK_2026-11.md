@@ -200,3 +200,13 @@ Every energy equals the classic RI-JK energy to the 8 printed decimals. The whol
 the gain per build (1.4x to 1.6x) because setup (3-index integrals, Cholesky, tensor) is unchanged. For def2-SVP above
 about 800 basis functions RI-JK stays well behind exact exchange (C64H130: 358 s against 96 s), so the N^4 scaling of the
 dense K build, not the kernel overhead, decides there; the remaining lever is exploiting sparsity.
+
+## Follow-up: sparse fitted tensor (Nov 6, 2026)
+
+Opt-in approximation `-qm.ri_sparse_threshold t` keeps the Cholesky-fitted B only in tiles (aux atom, orbital tile,
+orbital tile) with max |B| > t. Measured first: B is much sparser than assumed on extended molecules (C32H66/SVP 20 % of
+the shell-pair blocks above 1e-8, the fraction halves from C16 to C32). At t = 1e-8 (error against the dense RI-JK
+<= 2.3e-8 Eh up to C64H130): C64H130/SVP 19 % stored, 23.6 -> 12.3 s per build, wall 359 -> 236 s, peak RSS 69 -> 16 GB;
+C32H66/SVP 1.48x per build; (H2O)40 and C16H34/TZVP about 1.1x (little sparsity). The rank update K += X X^T and the
+setup solve stay dense, so exact integral-direct exchange remains faster for def2-SVP at C64 (96 s). Details, the probe
+tables and what was not tested: [QM_RI_SPARSE_2026-11.md](QM_RI_SPARSE_2026-11.md).

@@ -223,6 +223,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(ri_fit_radius, Double, 0.0,
           "RI-JK local fitting (an APPROXIMATION with a measured error, docs WP10): 0 = exact global fit (default) | R > 0 = each occupied (Cholesky-localised) orbital fits its exchange densities only with the auxiliary functions on atoms within R Bohr of its centre (robust Dunlap fit, as the LMP2 local fit); J keeps the global fit. Changes energies by the fit-domain error; an RI gradient with R > 0 is an error.",
           "DensityFitting", {})
+    PARAM(ri_sparse_threshold, Double, 0.0,
+          "RI-JK sparse fitted tensor (Claude Generated, Nov 2026; an APPROXIMATION, docs/QM_RI_SPARSE_2026-11.md): 0 = dense tensor (default, unchanged) | t > 0 = the Cholesky-fitted tensor B is set up in column chunks and kept only in the tiles (auxiliary atom, orbital tile, orbital tile) whose largest |B| exceeds t; J and K are built from the kept tiles. Less memory and faster K builds on extended molecules (C64H130/def2-SVP at t = 1e-8: 19 % of the tensor stored, 1.9x per build); adds an energy error relative to the dense RI-JK that grows with the system (measured on alkanes to C64H130 and water clusters: <= 2.3e-8 Eh at t <= 1e-8, up to 2.7e-6 Eh at 1e-7; t = 1e-5 made one SCF collapse by 10 Eh, so a warning is printed above 1e-7). Needs -qm.ri jk, the Cholesky metric and stored storage, CPU builds only (-gpu: counted fallback qm_ri); an RI gradient with t > 0 is an error.",
+          "DensityFitting", {})
     // Seminumerical exchange (Claude Generated, Nov 2026): chain-of-spheres COSX / RIJCOSX, implementation in qm_cosx.cpp
     PARAM(exchange_method, String, "exact",
           "Exchange matrix K of hf and the hybrid b3lyp: exact (analytic four-centre integrals, or the fit of -qm.ri jk; the reference) | cosx (seminumerical chain-of-spheres exchange, Neese et al. 2009: first electron on the grid -qm.cosx_grid, second analytic; with -qm.ri j this is RIJCOSX). An APPROXIMATION with a grid error (HF at the default grid: up to 8e-5 Eh on molecules up to C6H6, 4.5e-4 Eh for C20H42; docs/QM_COSX.md); on 4 cores slower than the exact direct J/K and RI-JK in every measured case. Closed shell, CPU only, energy only: an analytic gradient, -opt, open shell, ECPs, -qm.ri jk, -qm.scf_stability and the correlated methods are refused; -gpu is a counted fallback (qm_cosx). Ignored (warning) by functionals without exact exchange.",
@@ -783,6 +786,7 @@ private:
     std::string m_ri_mixed_precision = "false";  ///< true | false | auto
     double m_ri_fp32_switch = 1.0e-3;
     double m_ri_fit_radius = 0.0;             ///< 0 = exact global fit
+    double m_ri_sparse_threshold = 0.0;       ///< 0 = dense fitted tensor (Nov 2026, -qm.ri_sparse_threshold)
     /// Mixed-precision stage: 0 off, 1 FP32 GEMM/SYRK on the FP32 tensor, 2 FP64 arithmetic on the FP32 tensor plus the
     /// correction dJ/dK = exact - FP32-tensor build, refreshed by exact (batched) builds.
     mutable int m_ri_mp_stage = 0;

@@ -766,6 +766,7 @@ add_subdirectory(qm_gpu)
 # Native HF with density fitting (RI-J / RI-JK, WP10) vs PySCF + ORCA. Oct 2026.
 add_subdirectory(qm_ri)
 add_subdirectory(qm_ri_kernel)  # Claude Generated (Nov 2026): -qm.ri_kernel blocked vs classic (CPU RI-JK J/K loop order)
+add_subdirectory(qm_ri_sparse)  # Claude Generated (Nov 2026): -qm.ri_sparse_threshold, sparse fitted RI-JK tensor vs dense
 # Native canonical MP2 (WP11) vs PySCF, CPU and -gpu cuda. Oct 2026.
 add_subdirectory(qm_mp2)
 add_subdirectory(qm_ccsd)  # Claude Generated (Oct 2026, WP13): canonical RCCSD vs PySCF
