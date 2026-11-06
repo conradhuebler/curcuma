@@ -95,6 +95,12 @@ n x n buffer, rank update of K per batch, B read) gives the same order. **Hypoth
 limited by memory bandwidth because the per-thread working set (F 4.8 MB, Y, K-triangle) exceeds the caches; a
 row-block tiled kernel would be the test. MKL is linked (`ldd`, `LD_DEBUG` binding of `dsymm_`), so a reference BLAS
 is not the cause.
+`perf record` (HF/def2-TZVP, C16, 24 threads, whole run incl. setup, share of summed CPU samples, n = 1): MKL dgemm
+kernel 36 %, MKL operand packing (`dgemm_dcopy_*`) 17 %, libc (unnamed, presumably the `memcpy` of the packed row into
+the full buffer) 15 %, the J accumulation loop `jl[p] += g * tq[p]` (identified by disassembly: load, FMA, store over
+`np` doubles per fit row) 15 %, the remainder setup and small items. So under half of the samples are in the GEMM
+kernel; the packing, the staging copy and the per-row J loop are overhead of the current kernel layout.
+
 Counter-evidence: the CPU FP32 tensor (`-qm.ri_mixed_precision true`, half the traffic) was slower, 816 ms per build
 and 16 builds (exact corrections) against 545 ms and 13 builds, same energy to 8 decimals; that path has other
 overheads, so it neither confirms nor excludes the hypothesis.
