@@ -1,0 +1,36 @@
+# -qm.ri_kernel classic|blocked (Claude Generated, Nov 2026; docs/QM_RI_KERNEL_2026-11.md): the blocked CPU RI-JK J/K
+# loop on the stored packed FP64 tensor against the classic loop, same mathematics, other summation order.
+#   qm_ri_kernel_default_<mol>    no flag == -qm.ri_kernel classic, every printed SCF line identical, E vs PySCF 1e-8
+#   qm_ri_kernel_energy_<mol>     blocked vs classic: first-build max|dJ|, max|dK| <= 1e-11, |dE| <= 1e-10 Eh, PySCF 1e-8
+#   qm_ri_kernel_grad_<mol>       gradient blocked vs classic <= 1e-9 Eh/Bohr, vs the PySCF DF gradient <= 5e-10
+#   qm_ri_kernel_repeat_benzene   blocked, 4 threads, twice: SCF lines and gradient file identical
+#   qm_ri_kernel_threads_benzene  blocked at 1, 3, 8 threads vs 4: |dE| <= 1e-10, max|dg| <= 1e-9
+#   qm_ri_kernel_fd_<mol>         assembled surface: -dump_gradient vs four-point central FD of -sp energies (root
+#                                 CLAUDE.md gate), H2O (one row block) and benzene (three)
+#   qm_ri_kernel_unknown          -qm.ri_kernel foo fails loud
+#   qm_ri_kernel_opt_formaldehyde -opt -qm.ri jk -qm.ri_kernel blocked reaches the PySCF RI-JK minimum (qm_ri/check_qm_ri.py)
+# benzene/def2-SVP (n = 114) runs three row blocks of 48, H2O and formaldehyde one or two.
+# Run:  ctest -L qm_ri_kernel --output-on-failure
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    set(_RK ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_qm_ri_kernel.py --curcuma $<TARGET_FILE:curcuma>)
+    set(_rk_tests "")
+    foreach(_mol H2O formaldehyde benzene)
+        add_test(NAME qm_ri_kernel_default_${_mol} COMMAND ${_RK} --mol ${_mol} --check default)
+        add_test(NAME qm_ri_kernel_energy_${_mol} COMMAND ${_RK} --mol ${_mol} --check energy)
+        add_test(NAME qm_ri_kernel_grad_${_mol} COMMAND ${_RK} --mol ${_mol} --check gradient)
+        list(APPEND _rk_tests qm_ri_kernel_default_${_mol} qm_ri_kernel_energy_${_mol} qm_ri_kernel_grad_${_mol})
+    endforeach()
+    add_test(NAME qm_ri_kernel_repeat_benzene COMMAND ${_RK} --mol benzene --check repeat)
+    add_test(NAME qm_ri_kernel_threads_benzene COMMAND ${_RK} --mol benzene --check threads --threads 1,3,8)
+    add_test(NAME qm_ri_kernel_fd_H2O COMMAND ${_RK} --mol H2O --check fd)
+    add_test(NAME qm_ri_kernel_fd_benzene COMMAND ${_RK} --mol benzene --check fd)
+    add_test(NAME qm_ri_kernel_unknown COMMAND ${_RK} --mol H2O --check unknown)
+    # -opt uses the same J/K: the qm_ri optimisation check (PySCF RI-JK minimum, 1e-9 Eh, 1e-4 A) with the blocked kernel
+    add_test(NAME qm_ri_kernel_opt_formaldehyde COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../qm_ri/check_qm_ri.py
+        --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/../qm_ri/reference.json --mol formaldehyde --ri jk --check opt
+        "--extra=-qm.threads 4 -qm.ri_kernel blocked")
+    list(APPEND _rk_tests qm_ri_kernel_repeat_benzene qm_ri_kernel_threads_benzene qm_ri_kernel_fd_H2O qm_ri_kernel_fd_benzene qm_ri_kernel_unknown
+        qm_ri_kernel_opt_formaldehyde)
+    set_tests_properties(${_rk_tests} PROPERTIES TIMEOUT 900 LABELS "qm_ri_kernel")
+endif()

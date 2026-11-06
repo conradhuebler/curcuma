@@ -855,6 +855,7 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
                  const RIOptions& opt, std::string& why)
 {
     m_opt = opt;
+    m_kernel_checked = false;
     m_aux = aux;
     m_gL.resize(0, 0);
     m_gU.resize(0, 0);
@@ -887,6 +888,10 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     const std::string storage = lower(opt.storage);
     if (storage != "stored" && storage != "batched" && storage != "auto") {
         why = "unknown -qm.ri_storage '" + opt.storage + "' (use stored|batched|auto)";
+        return false;
+    }
+    if (opt.kernel != "classic" && opt.kernel != "blocked") {  // Claude Generated (Nov 2026)
+        why = "unknown -qm.ri_kernel '" + opt.kernel + "' (use classic|blocked)";
         return false;
     }
     const double need_mb = (double)N * np * 8.0 / 1.0e6 * (eig && jk ? 2.0 : 1.0);
@@ -1329,6 +1334,21 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
         Vp = &Vown;
     }
     const Eigen::MatrixXd& V = *Vp;
+    // -qm.ri_kernel blocked (Claude Generated, Nov 2026): same J and K, other loop order (buildStoredBlocked).
+    // CURCUMA_QM_RI_KERNEL_CHECK=1 also runs the classic loop below once per setup and prints the difference.
+    bool kernel_check = false;
+    Matrix Jb, Kb;
+    if (m_opt.kernel == "blocked") {
+        buildStoredBlocked(V, npos, Jb, Kb);
+        const char* chk = std::getenv("CURCUMA_QM_RI_KERNEL_CHECK");
+        kernel_check = !m_kernel_checked && chk && chk[0] == '1';
+        if (!kernel_check) {
+            J = Jb;
+            *K = Kb;
+            return;
+        }
+        m_kernel_checked = true;
+    }
     const int r = (int)V.cols(), nneg = r - npos;
     // One pass over B for J and K (Claude Generated, Oct 2026; before: J = coulomb(P), two more passes over the
     // naux x n^2 tensor, then K). Per batch of nq fit rows, per row q:
@@ -1404,8 +1424,123 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
             Kf(q, m) = Ks(m, q);
         }
     unpackSymmetric(Js.data(), n, Jf.data());
+    if (kernel_check) {  // the result of the selected kernel (blocked) is returned
+        CurcumaLogger::result(fmt::format("QM RI kernel check: n={} nfit={} r={} max|dJ|={:.3e} max|dK|={:.3e} max|J|={:.3e} max|K|={:.3e}", n,
+                                          m_nfit, r, (Jb - Jf).cwiseAbs().maxCoeff(), (Kb - Kf).cwiseAbs().maxCoeff(),
+                                          Jf.cwiseAbs().maxCoeff(), Kf.cwiseAbs().maxCoeff()));
+        J = Jb;
+        *K = Kb;
+        return;
+    }
     J = Jf;
     *K = Kf;
+}
+
+// ---------------------------------------------------------------------------------
+// 4. (cont.) Blocked J/K kernel on the stored packed tensor (Claude Generated, Nov 2026, -qm.ri_kernel blocked;
+//    measurements in docs/QM_RI_KERNEL_2026-11.md)
+// ---------------------------------------------------------------------------------
+//
+// The same quantities as the classic loop of build(), X^q = B^q V, g_q = sum_k s_k v_k . X^q_k, K = sum_q sum_k s_k
+// X^q_k X^q_k^T, J = sum_q g_q B^q, in another order. Why: the classic loop copies each packed row into a full n x n
+// buffer (larger than L2), MKL then packs that buffer again for the dsymm, and J_p += g_q B^q_p streams a thread-private
+// n(n+1)/2 array once per fit row; at 24 threads that overhead dominated the build (docs/QM_EXCHANGE_BENCHMARK_2026-11.md).
+//
+// X^q per row block I = [m0, m1) of the lower triangle (rows m, B(m, 0..m) contiguous in the packed row):
+//   A (column-major m1 x w, w = m1 - m0): A(k, i) = B(m0 + i, k) for k < m1; the upper half of the diagonal block
+//   (k > m0 + i) is filled from its lower half. A is ~kBlockRows n doubles and stays in L2.
+//   X[m0:m1, :]  = A^T V[0:m1, :]        (row block I and everything left of the diagonal, first write of these rows)
+//   X[0:m0, :]  += A[0:m0, :] V[m0:m1, :] (the transposed half: column block I above the diagonal block)
+// Every element B(m, k) enters X(m, :) and, for k < m, X(k, :) exactly once, as in the symmetric product.
+// K: the classic SYRK per batch of nq rows (smaller batches than classic, nq r >= 256: measured slightly faster).
+// J: after the K loop, J_p = sum_Q g_Q B^Q_p over column chunks, Q in order (one more pass over B at stream bandwidth,
+// cheaper than the per-row update of a thread-private array). Deterministic for a fixed thread count (static batches,
+// K summed in thread order; J does not depend on the thread count).
+void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K) const
+{
+    constexpr int kBlockRows = 48;  // micro-benchmark: 32-64 within 2 %, 128 and more slower (L2)
+    const int n = m_n, threads = std::max(1, m_opt.threads);
+    const int r = (int)V.cols(), nneg = r - npos;
+    const Eigen::Index np = npair();
+    const int nq = std::clamp(256 / std::max(1, r) + 1, 2, 64);
+    const int nbatch = (m_nfit + nq - 1) / nq;
+    using OStride = Eigen::OuterStride<>;
+    std::vector<Eigen::MatrixXd> Kt(threads);
+    std::vector<double> g((size_t)std::max(1, m_nfit), 0.0);
+#pragma omp parallel num_threads(threads)
+    {
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        Eigen::MatrixXd& Kl = Kt[tid];
+        Kl = Eigen::MatrixXd::Zero(n, n);
+        Eigen::MatrixXd Y;
+        std::vector<double> A((size_t)std::min(kBlockRows, n) * n);
+#pragma omp for schedule(static)
+        for (int b = 0; b < nbatch; ++b) {
+            const int Q0 = b * nq, cnt = std::min(nq, m_nfit - Q0);
+            const Eigen::Index ldy = (Eigen::Index)cnt * n;
+            Y.resize(ldy, r);
+            for (int q = 0; q < cnt; ++q) {
+                const double* tq = m_T.data() + (size_t)(Q0 + q) * np;
+                Eigen::Map<Eigen::MatrixXd, 0, OStride> X(Y.data() + (size_t)q * n, n, r, OStride(ldy));
+                for (int m0 = 0; m0 < n; m0 += kBlockRows) {
+                    const int m1 = std::min(n, m0 + kBlockRows), w = m1 - m0;
+                    for (int i = 0; i < w; ++i) {
+                        const int m = m0 + i;
+                        std::memcpy(A.data() + (size_t)i * m1, tq + (size_t)m * (m + 1) / 2, sizeof(double) * (size_t)(m + 1));
+                    }
+                    for (int i = 0; i < w; ++i)
+                        for (int j = i + 1; j < w; ++j) A[(size_t)i * m1 + m0 + j] = A[(size_t)j * m1 + m0 + i];
+                    Eigen::Map<const Eigen::MatrixXd, 0, OStride> Ab(A.data(), m1, w, OStride(m1));
+                    X.middleRows(m0, w).noalias() = Ab.transpose() * V.topRows(m1);
+                    if (m0 > 0) X.topRows(m0).noalias() += Ab.topRows(m0) * V.middleRows(m0, w);
+                }
+                double gq = 0.0;
+                for (int k = 0; k < r; ++k) {
+                    const double d = V.col(k).dot(X.col(k));
+                    gq += k < npos ? d : -d;
+                }
+                g[(size_t)(Q0 + q)] = gq;
+            }
+            if (npos > 0) {
+                Eigen::Map<const Eigen::MatrixXd> Yp(Y.data(), n, (Eigen::Index)cnt * npos);
+                Kl.selfadjointView<Eigen::Lower>().rankUpdate(Yp, 1.0);
+            }
+            if (nneg > 0) {
+                Eigen::Map<const Eigen::MatrixXd> Yn(Y.data() + (size_t)cnt * n * npos, n, (Eigen::Index)cnt * nneg);
+                Kl.selfadjointView<Eigen::Lower>().rankUpdate(Yn, -1.0);
+            }
+        }
+    }
+    Eigen::MatrixXd Ks = Eigen::MatrixXd::Zero(n, n);
+    for (int t = 0; t < threads; ++t)
+        if (Kt[t].size())
+            for (int q = 0; q < n; ++q)
+                for (int m = q; m < n; ++m) Ks(m, q) += Kt[t](m, q);
+    // J_p = sum_Q g_Q B^Q_p: column chunks in parallel, Q summed in order (as coulomb())
+    std::vector<double> Jp((size_t)np, 0.0);
+    const Eigen::Index chunk = 1024, nchunks = (np + chunk - 1) / chunk;
+#pragma omp parallel for schedule(static) num_threads(threads)
+    for (Eigen::Index c = 0; c < nchunks; ++c) {
+        const Eigen::Index c0 = c * chunk, cw = std::min(chunk, np - c0);
+        double* out = Jp.data() + c0;
+        for (int Q = 0; Q < m_nfit; ++Q) {
+            const double gQ = g[(size_t)Q];
+            const double* t = m_T.data() + (size_t)Q * np + c0;
+            for (Eigen::Index k = 0; k < cw; ++k) out[k] += gQ * t[k];
+        }
+    }
+    K.resize(n, n);
+    for (int q = 0; q < n; ++q)
+        for (int m = q; m < n; ++m) {
+            K(m, q) = Ks(m, q);
+            K(q, m) = Ks(m, q);
+        }
+    J.resize(n, n);
+    unpackSymmetric(Jp.data(), n, J.data());
 }
 
 // ---------------------------------------------------------------------------------
@@ -2900,6 +3035,7 @@ void QMEngine::readRIConfig(const json& config)
         m_ri_max_memory_mb = config["ri_max_memory_mb"].get<double>();
     // Resource-saving RI-JK (Claude Generated, Oct 2026)
     m_ri_storage = lowerStr(optString(config, "ri_storage", m_ri_storage));
+    m_ri_kernel = lowerStr(optString(config, "ri_kernel", m_ri_kernel));  // Claude Generated (Nov 2026)
     m_gpu_ri_stream = lowerStr(optString(config, "gpu_ri_stream", m_gpu_ri_stream));
     m_ri_mixed_precision = lowerStr(optString(config, "ri_mixed_precision", m_ri_mixed_precision));
     if (m_ri_mixed_precision == "on") m_ri_mixed_precision = "true";
@@ -3202,6 +3338,8 @@ void QMEngine::riReport() const
         if (m_gpu_ri_dev) {
             dev = "contractions on " + m_gpu_ri_dev->name();
             if (auto* lm = dynamic_cast<qmint::QMGpuRILowMem*>(m_gpu_ri_dev.get())) dev += " (" + lm->stats() + ")";
+        } else if (m_ri_kernel == "blocked" && m_ri_mode == "jk" && m_ri->storedFP64()) {
+            dev = "CPU, kernel blocked";  // -qm.ri_kernel (Nov 2026); classic keeps the old text
         }
         CurcumaLogger::info(fmt::format("QM: RI-{} J/K builds: {} in {:.1f} ms ({:.2f} ms each; density factorisation {:.1f} ms; {}; storage {})",
                                         m_ri_mode == "j" ? "J" : "JK", m_ri_builds, m_ri_build_ms, m_ri_build_ms / m_ri_builds,
@@ -3285,6 +3423,7 @@ bool QMEngine::ensureRI() const
         opt.spherical_aux = !m_cartesian_d;
         opt.threads = m_threads;
         opt.storage = m_ri_storage;
+        opt.kernel = m_ri_kernel;
         opt.batch_mb = m_ri_batch_mb;
         opt.fit_radius = m_ri_fit_radius;
         if (m_ri_fit_radius > 0.0 && m_ri_mode == "jk" && m_ri_mixed_precision == "true")

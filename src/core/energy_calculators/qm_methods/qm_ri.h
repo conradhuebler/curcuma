@@ -167,6 +167,11 @@ struct RIOptions {
     /// orbital k are fitted only with the auxiliary functions on atoms within fit_radius (Bohr) of its core atoms; J keeps
     /// the global fit. Implies batched storage. 0 = exact global fit.
     double fit_radius = 0.0;
+    /// Loop order of the stored FP64 J/K build (Claude Generated, Nov 2026; docs/QM_RI_KERNEL_2026-11.md): classic = one
+    /// dsymm per fit row on the row copied into a full n x n buffer, J accumulated per row | blocked = the packed row
+    /// staged in row blocks of kBlockRows rows (L2-sized buffer), two dgemm per block, J = B^T g in one pass after the
+    /// K loop. Same mathematics, other summation order (agreement ~1e-12 Eh). Other storages ignore it.
+    std::string kernel = "classic";
 };
 
 /// @brief Setup (3-index tensor, metric factor) once per geometry, then J/K builds per SCF iteration.
@@ -313,6 +318,7 @@ private:
     mutable long m_fp_builds = 0;
     mutable bool m_fp32_arith = true;
     mutable double m_fp_ms = 0;
+    mutable bool m_kernel_checked = false;          ///< CURCUMA_QM_RI_KERNEL_CHECK done for this setup
     /// Raw (unnormalised) rows (P|mn) for aux shells [c0, c1) and the orbital shell pairs `pairs` (indices into the
     /// Direct pair list) into out (row P - first row of c0, column pairIndex - col0, leading dimension ld); out zeroed by
     /// the caller. Same kernel, transforms and screen as the stored setup, so the values are bitwise the same.
@@ -322,6 +328,9 @@ private:
     Eigen::VectorXd metricSolve(const Eigen::VectorXd& g) const;
     void buildBatched(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc) const;
     void buildFP32(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc) const;
+    /// Stored FP64 tensor, kernel blocked (Claude Generated, Nov 2026): J and K from the density factor V (first npos
+    /// columns sign +, the rest sign -); the classic loop is the inline code of build().
+    void buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K) const;
     // Local fit (Claude Generated, Oct 2026)
     Eigen::MatrixXd m_Jn;                            ///< local fit: Coulomb-normalised metric (domain blocks)
     std::vector<int> m_ao_atom;                      ///< atom of each active orbital function

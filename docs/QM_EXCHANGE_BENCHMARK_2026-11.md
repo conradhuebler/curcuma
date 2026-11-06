@@ -169,3 +169,10 @@ above the 1e-8 Eh target and the forced exact verification build costs more than
 threshold set for the work, so `-qm.ri_lowrank_threshold` was not implemented. The r-independent part (staging copy
 and J loop, see the perf profile above) is the larger lever and would also speed up the full builds.
 Not measured: SVP basis, water clusters, other functionals, open shell, the GPU path.
+
+## Follow-up: blocked J/K kernel (Nov 6, 2026)
+
+The r-independent overhead named above (staging copy, per-row J loop, operand packing) was removed by an opt-in
+reformulation, `-qm.ri_kernel blocked`: C16H34/TZVP 519 -> 319-337 ms per build at 24 threads (1.55-1.63x), C32H66/SVP
+1.42-1.48x, C32H66/TZVP 1.57x; at 8 threads 1.13-1.17x, so the build now gains from the E cores. Micro-benchmark, full
+numbers and what was not tested: [QM_RI_KERNEL_2026-11.md](QM_RI_KERNEL_2026-11.md).

@@ -202,6 +202,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(ri_storage, String, "auto",
           "How the RI J/K builds get the 3-index quantities: stored (fitted tensor B = L^-1 (P|mn) kept in memory, naux x n(n+1)/2; error above ri_max_memory_mb) | batched (no tensor: the raw 3-index integrals are recomputed in auxiliary-shell batches in every J/K build; J from g = T w, c = J^-1 g in two passes, K exactly from the half-transformed integrals Y^P = T^P C_occ, X = L^-1 Y, K = sum X X^T; memory naux n n_occ, split into occupied batches with more integral passes when that exceeds ri_max_memory_mb; same energies up to rounding, slower) | auto (stored when the tensor fits ri_max_memory_mb, else batched). The RI gradient needs a stored FP64 tensor and builds one when the SCF ran batched or in FP32 (error if it does not fit).",
           "DensityFitting", {})
+    PARAM(ri_kernel, String, "classic",
+          "Loop order of the CPU RI-JK J/K build on the stored FP64 tensor (Claude Generated, Nov 2026; docs/QM_RI_KERNEL_2026-11.md): classic (default) = one dsymm per fit row on the row copied into a full n x n buffer, J accumulated per row | blocked = each packed row staged in blocks of 48 rows (cache-sized buffer), two dgemm per block, J = B^T g in one pass after the K loop. Same mathematics, other summation order: J/K agree to rounding (max|dJ|, max|dK| <= 1e-13 measured, energies equal to 10 decimals). Measured 1.4x-1.6x faster per build at 24 threads on one 8P+16E-core machine, 1.1x-1.2x at 8 threads. Batched, FP32, local-fit and device builds ignore it.",
+          "DensityFitting", {})
     PARAM(ri_batch_mb, Double, 0.0,
           "ri_storage batched: size (MB) of the buffer for one batch of recomputed 3-index rows (0 = auto: an eighth of ri_max_memory_mb, at most 256 MB). Smaller = more, shorter batches; the result does not depend on it.",
           "DensityFitting", {})
@@ -773,6 +776,7 @@ private:
     mutable bool m_gpu_ri_fit_failed = false;
     // Resource-saving RI-JK (Claude Generated, Oct 2026): storage, streaming, mixed precision, local fit.
     std::string m_ri_storage = "auto";        ///< stored | batched | auto
+    std::string m_ri_kernel = "classic";      ///< classic | blocked (stored FP64 CPU J/K loop order, Nov 2026)
     double m_ri_batch_mb = 0.0;
     std::string m_gpu_ri_stream = "auto";     ///< auto | on | off
     double m_gpu_ri_chunk_mb = 0.0;
