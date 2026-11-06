@@ -176,3 +176,27 @@ The r-independent overhead named above (staging copy, per-row J loop, operand pa
 reformulation, `-qm.ri_kernel blocked`: C16H34/TZVP 519 -> 319-337 ms per build at 24 threads (1.55-1.63x), C32H66/SVP
 1.42-1.48x, C32H66/TZVP 1.57x; at 8 threads 1.13-1.17x, so the build now gains from the E cores. Micro-benchmark, full
 numbers and what was not tested: [QM_RI_KERNEL_2026-11.md](QM_RI_KERNEL_2026-11.md).
+
+## Intermediate state with the blocked RI-JK kernel (Nov 6, 2026)
+
+> 🤖 AI-run, ⚙️ n = 1, same machine and settings as above, base commit 61df8a59, CPU RI-JK with `-qm.ri_kernel blocked`
+> ([QM_RI_KERNEL_2026-11.md](QM_RI_KERNEL_2026-11.md)). Wall time of the whole run in seconds.
+
+| System | Basis | Method | CPU exact | RI-JK classic | RI-JK blocked | Speedup |
+|---|---|---|---|---|---|---|
+| C16H34 | def2-SVP | HF | 3.9 | 2.3 | 2.0 | 1.15x |
+| (H2O)20 | def2-SVP | HF | 4.8 | 5.9 | 5.0 | 1.18x |
+| C32H66 | def2-SVP | HF | 19.3 | 30.2 | 22.1 | 1.37x |
+| (H2O)40 | def2-SVP | HF | 43.3 | 91.2 | 66.3 | 1.38x |
+| C64H130 | def2-SVP | HF | 96.4 | 470.4 | 358.4 | 1.31x |
+| C16H34 | def2-TZVP | HF | 37.6 | 9.0 | 6.8 | 1.32x |
+| C32H66 | def2-TZVP | HF | 215.9 | 102.6 | 75.8 | 1.35x |
+| C16H34 | def2-SVP | B3LYP | 7.9 | 5.5 | 5.5 | 1.00x |
+| (H2O)20 | def2-SVP | B3LYP | 13.4 | 13.5 | 12.6 | 1.07x |
+| C32H66 | def2-SVP | B3LYP | 33.1 | 40.4 | 33.4 | 1.21x |
+| (H2O)40 | def2-SVP | B3LYP | 94.4 | 143.9 | 115.3 | 1.25x |
+
+Every energy equals the classic RI-JK energy to the 8 printed decimals. The whole-run gain (1.0x to 1.4x) is smaller than
+the gain per build (1.4x to 1.6x) because setup (3-index integrals, Cholesky, tensor) is unchanged. For def2-SVP above
+about 800 basis functions RI-JK stays well behind exact exchange (C64H130: 358 s against 96 s), so the N^4 scaling of the
+dense K build, not the kernel overhead, decides there; the remaining lever is exploiting sparsity.
