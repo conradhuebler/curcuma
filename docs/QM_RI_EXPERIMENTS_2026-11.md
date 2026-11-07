@@ -45,8 +45,10 @@ Five ideas were measured in this order. Read this table before trying one of the
 - #4 and #5 are in `feature/qm` as INACTIVE opt-in options (`-qm.ri_occ_threshold`, `-qm.ri_qcomp_threshold`, default 0,
   bitwise old behaviour; help text says "experimental, measured not beneficial"). Refused combinations and the known
   failure (occ-RI-K does not converge on C16H34/def2-TZVP) are in the two measurement documents. The first prototypes
-  (with env switches and the v1 variant) stay in the local, unpushed branches `feature/qm-ri-occk-prototype` (b084efae)
-  and `feature/qm-ri-qcomp-prototype` (fadeb141).
+  (with env switches, the occ v1 variant and the qcomp probe) are kept in the local, unpushed branch
+  `archive/ri-experiments` on top of 7beb1487: one commit each, occ-RI-K prototype (cherry-pick of b084efae) and
+  Q-index compression probe (cherry-pick of fadeb141). Not for merging, not built or tested after the cherry-pick.
+  The older branches `feature/qm-ri-occk-prototype` and `feature/qm-ri-qcomp-prototype` carry the same two commits.
 - #1: never written. The method is described in the benchmark document above; the probe was a throwaway in
   `QMEngine::buildJK` at base commit 8ccbf3c8.
 - Also measured earlier and documented in the benchmark document: FP32 CPU RI-JK (slower than FP64), thread scaling
