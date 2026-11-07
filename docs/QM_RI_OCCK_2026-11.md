@@ -1,8 +1,8 @@
 # occ-RI-K: RI-JK exchange from local occupied orbitals, measured, not built (Nov 6, 2026)
 
-> 🤖 AI-generated prototype and measurement, n = 1 per cell, one machine. Not ✅ TESTED. **Outcome: no-go for an opt-in
-> option in this form.** The prototype code is not on this branch; it is kept on the local, unpushed branch
-> `feature/qm-ri-occk-prototype` (one commit on top of this one, not meant for merging).
+> 🤖 AI-generated prototype and measurement, n = 1 per cell, one machine. Not ✅ TESTED. **Outcome: no-go, measured not
+> beneficial.** The code is in the tree since Nov 7, 2026 as an INACTIVE, default-off option (`-qm.ri_occ_threshold`,
+> section [Code](#code)) for transparency and reproduction only; it is not a recommended setting.
 
 Question (TODO.md, from [QM_RI_SPARSE_2026-11.md](QM_RI_SPARSE_2026-11.md)): the sparse RI tensor leaves the rank
 update K += X X^T (X^Q = B^Q V) dense, about a third of the RI-K flops. Because K = sum_Q B^Q P B^Q does not depend on the
@@ -28,7 +28,7 @@ sparse threshold is 0), per SCF build, one threshold t (`-qm.ri_occ_threshold`):
    rotation U; v2 = L = P W (W^T P W)^-1/2 with the frozen local orbitals W (exact, L L^T = P).
 
 Refusals were wired as for the sparse tensor (open shell, gradient, eigen metric, batched storage, `-gpu` counted
-fallback). Default 0 = old code path (not md5-checked, since nothing is committed).
+fallback). Default 0 = old code path (md5-checked when the code was brought into the tree, section [Code](#code)).
 
 ## Measurements
 
@@ -78,8 +78,8 @@ Additional findings:
   without freezing: 69 instead of 37 iterations). Frozen selections remove the noise but K(P) is then a non-linear
   function of P (truncation in a P-dependent orbital basis), and DIIS slows down below that level: C32H66 27-29 instead
   of 20 iterations, C16H34/def2-TZVP not converged to 1e-10 in 100 iterations with either variant. In v2 the frozen
-  orbitals drift out of the frozen blocks: the K error at fixed density (`CURCUMA_QM_RI_OCC_CHECK`, compared with the
-  tile tensor) grew from 1e-6 to 5.7e-5 within 8 builds after the freeze at C16H34/TZVP. Two attempts did not fix
+  orbitals drift out of the frozen blocks: the K error at fixed density (prototype switch `CURCUMA_QM_RI_OCC_CHECK`,
+  compared with the tile tensor, not in the tree) grew from 1e-6 to 5.7e-5 within 8 builds after the freeze at C16H34/TZVP. Two attempts did not fix
   def2-TZVP: Pipek-Mezey converged to 1e-15 instead of 1e-10 (still no SCF), and dropping a tile by
   max |X(T, i)| max |X(., i)| <= t instead of max |X(T, i)| <= t (C16H34/TZVP t 1e-7: 3.4e-5 Eh off, 57 iterations).
   The SCF failures are on def2-TZVP only; all def2-SVP runs converged (C8H18 def2-TZVP also converged, 20 iterations,
@@ -105,6 +105,27 @@ What would be needed for another attempt (not done):
 - orbitals with faster decaying AO coefficients (overlap-weighted Pipek-Mezey or Boys with S; the coefficient-PM here
   needs no S but was not compared with them), or domains in the auxiliary index (the local fit, error 7.7e-6 Eh);
 - a cheaper RI setup at C64 and above, without which no RI-K variant beats exact exchange for def2-SVP there.
+
+## Code
+
+Since Nov 7, 2026 in `qm_ri.cpp` section 4d (`RIJK::buildOccK`, `pmCoefficientLocalize`), marked `INACTIVE (2026-11):
+measured not beneficial, switch -qm.ri_occ_threshold`; TODO.md section 7 holds the entry. It exists for transparency and
+reproduction of the v2 rows above, not for use.
+
+- `-qm.ri_occ_threshold t` (default 0 = off, bitwise the code before: md5 of the SCF lines and E_elec identical to a
+  build of 7beb1487 for benzene, C16H34 and (H2O)20, def2-SVP, RI-JK classic and blocked kernel, 4 threads). The code is
+  variant v2 (dominant-atom order, 4-orbital batches, L = P W (W^T P W)^-1/2 after the first build). It runs on the tile
+  tensor of `-qm.ri_sparse_threshold`; with that at 0 every tile is kept.
+- Refused with an error: open shell (UHF/UKS), an RI gradient (`-gradient`, `-opt`), `-qm.ri_metric eigen` (or a failed
+  Cholesky of the metric), `-qm.ri_storage batched`, `-qm.ri_mixed_precision true`, `-qm.ri_fit_radius`,
+  `-qm.ri_qcomp_threshold`, a negative value. `-qm.ri j` only warns (ignored); `-gpu` is a counted fallback (`qm_ri`).
+- Dropped from the prototype: the measurement switches `CURCUMA_QM_RI_OCC_{CHECK,LTHR,PMTOL,FREEZE_DP,DUMP,PRODUCT}`
+  (their defaults are the code now: factor threshold = t, Pipek-Mezey tolerance 1e-10, freeze at max |dP| < 1e-2, tile
+  kept when max |X(T, i)| > t). The v1 rows above cannot be rerun from the tree.
+- Tests: `ctest -L qm_ri_occk` (`test_cases/qm_ri_occk`): default unchanged, vs dense RI-JK <= 1e-7 Eh on benzene (t
+  1e-7, nothing dropped) and PEO8 (t 1e-6, def2-SVP: 89 % of the dense K flops, +3.7e-9 Eh), repeat at 4 threads
+  bitwise, refusals. The def2-TZVP SCF failure
+  is known and not tested; nothing larger than PEO8 runs in ctest.
 
 ## Not tested
 

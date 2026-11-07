@@ -1,9 +1,9 @@
 # Q-index compression of the RI-JK tensor, measured, not built (Nov 7, 2026)
 
 > 🤖 AI-generated measurement, n = 1 per cell, one machine (Intel Core Ultra 9 285K, 24 threads, shared: load 34-37
-> from other jobs during all curcuma runs). Not ✅ TESTED. **Outcome: no-go, no option added.** The throwaway probe
-> (env-gated, 40 lines in `RIJK::setup`) is kept on the local, unpushed branch `feature/qm-ri-qcomp-prototype` (one
-> commit on top of this one, not meant for merging).
+> from other jobs during all curcuma runs). Not ✅ TESTED. **Outcome: no-go, measured not beneficial.** The gram
+> variant is in the tree since Nov 7, 2026 as an INACTIVE, default-off option (`-qm.ri_qcomp_threshold`, section
+> [Code](#code)) for transparency and reproduction only; the PySCF probe is `scripts/ri_qcomp_probe/probe_pyscf.py`.
 
 Question: can the auxiliary dimension of the stored fitted tensor B^Q_mn (naux rows) be reduced to k < naux rows
 B'^k = sum_Q U_Qk B^Q, so that the J/K builds (work proportional to the number of rows) and maybe the setup solve get
@@ -97,6 +97,27 @@ No variant usable before the SCF meets the rule (error <= ~1e-7 Eh with >= 1.3x 
 1.003x-1.05x (water, benzene) and gramoa_g at 1.01x-1.04x. The physical soundness of the projection (PSD, robust,
 no SCF collapse) is confirmed, but the compact JKFIT basis leaves nothing to project away. The remaining RI-JK levers
 stay those in TODO.md (sparse tensor default, a cheaper setup, the K rank update).
+
+## Code
+
+Since Nov 7, 2026 in `qm_ri.cpp` section 4e (`RIJK::qcompProject`, called at the end of the Cholesky setup), marked
+`INACTIVE (2026-11): measured not beneficial, switch -qm.ri_qcomp_threshold`; TODO.md section 7 holds the entry. It
+exists for transparency and reproduction of the gram rows above, not for use.
+
+- `-qm.ri_qcomp_threshold t` (default 0 = off, bitwise the code before: md5 of the SCF lines and E_elec identical to a
+  build of 7beb1487 for benzene, C16H34 and (H2O)20, def2-SVP, RI-JK classic and blocked kernel, 4 threads). Only the
+  density-independent gram variant is implemented (it replaces the env probe `CURCUMA_QM_RI_QCOMP_PROBE=<t>`); the
+  density-weighted and metric variants exist only in the PySCF probe. The RI setup line names the kept rows.
+- Refused with an error: open shell, an RI gradient, `-qm.ri_metric eigen` (or a failed Cholesky), batched storage (also
+  when `auto` storage would fall back to batched), `-qm.ri_mixed_precision true`, `-qm.ri_fit_radius`,
+  `-qm.ri_sparse_threshold`, `-qm.ri_occ_threshold`, a negative value. `-qm.ri j` only warns (ignored); `-gpu` is a
+  counted fallback (`qm_ri`). RI-MP2/LMP2/double hybrids do not reuse the compressed SCF tensor (own setup).
+- Tests: `ctest -L qm_ri_qcomp` (`test_cases/qm_ri_qcomp`): default unchanged, all rows kept = dense to 1e-10 Eh,
+  vs dense RI-JK <= 1e-7 Eh with rows dropped (def2-SVP: benzene t 1e-5 531/558 rows, -3.0e-8 Eh;
+  water octamer t 3e-6 888/904, +1.5e-8 Eh), repeat at 4 threads
+  bitwise, ri-mp2 not reusing the tensor, refusals.
+- PySCF probe (kept for reproduction): `NT=<threads> python3 scripts/ri_qcomp_probe/probe_pyscf.py <xyz> <basis>
+  gram,gramoa_g,gramocc,metric` (PySCF 2.14), prints k, naux/k and dE at fixed density and after an SCF per threshold.
 
 ## Not tested
 

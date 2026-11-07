@@ -13,7 +13,9 @@ sparse B really is before anything was built.
 
 ## Step 1: sparsity of B and the error of dropping it (throwaway probe, not committed)
 
-Probe in `RIJK::build` (env-gated, removed again): on the converged density of the final SCF build, the tensor is cut into
+Probe in `RIJK::build` (env-gated `CURCUMA_RI_SPARSE_PROBE`, removed again; the session patch was not brought into the
+tree on Nov 7, 2026: it applies only to the qm_ri.cpp before the sparse tensor, and step 2 below implements its
+conclusion): on the converged density of the final SCF build, the tensor is cut into
 blocks (aux atom A) x (block of the orbital pair), a block is dropped when max |B| over it is <= thr, and J/K are rebuilt
 from the truncated tensor. "Stored" = doubles of the kept blocks / doubles of the dense packed tensor; dE = change of
 1/2 Tr(PJ) - 1/4 Tr(PK) at the fixed density (first-order energy error; the relaxed SCF error is measured in step 2).
