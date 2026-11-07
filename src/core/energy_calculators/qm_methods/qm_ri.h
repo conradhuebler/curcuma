@@ -177,11 +177,18 @@ struct RIOptions {
     /// largest |B^Q_mn| (Q on A, m in I, n in J) exceeds this value; J and K are built from the kept tiles. 0 = the
     /// dense tensor (default, bitwise the code without the option). Needs mode jk, the Cholesky metric, stored FP64.
     double sparse_threshold = 0.0;
+    /// occ-RI-K (Claude Generated, Nov 2026; docs/QM_RI_OCCK_2026-11.md), an APPROXIMATION: > 0 = K is built from the
+    /// pivoted-Cholesky factor of P (local occupied orbitals), dropping factor blocks (orbital tile, orbital) and X blocks
+    /// (aux atom, orbital tile, orbital) with max |.| <= this value. Holds B as tiles (section 4c; every tile kept when
+    /// sparse_threshold is 0). J stays exact for the held tensor. 0 = off (default, bitwise the code without the option).
+    double occ_threshold = 0.0;
 };
 
 /// @brief Setup (3-index tensor, metric factor) once per geometry, then J/K builds per SCF iteration.
 class RIJK {
 public:
+    RIJK() = default;
+    ~RIJK();  // out of line (Nov 2026): the implicit inline one trips -Winline since the occ-RI-K members
     /// @param basis  flat cartesian orbital basis (Bohr)
     /// @param Q      cartesian -> active (spherical) transform of the orbital basis, nullptr/empty = cartesian
     /// @param aux    auxiliary shells (auxiliaryShells)
@@ -369,6 +376,19 @@ private:
     void buildSparse(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K) const;
     /// J_p = sum_Q g_Q B^Q_p over the kept tiles, unpacked into the full n x n J.
     void sparseCoulombFromG(const std::vector<double>& g, Matrix& J) const;
+    // occ-RI-K (Claude Generated, Nov 2026, -qm.ri_occ_threshold; qm_ri.cpp section 4d)
+    /// J and K from the tiles with K from the localised factor of P; false (nothing written) for a density that has no
+    /// Cholesky factor (npos != r: negative eigenvalues), the caller then runs buildSparse.
+    bool buildOccK(const Matrix& P, int npos, int r, Matrix& J, Matrix& K) const;
+    mutable long m_oc_calls = 0, m_oc_builds = 0, m_oc_indefinite = 0;
+    mutable double m_oc_fx = 0, m_oc_fk = 0, m_oc_ofrac = 0, m_oc_loc_ms = 0, m_oc_x_ms = 0, m_oc_k_ms = 0;
+    mutable bool m_oc_sel_frozen = false;            ///< localisation U, factor and X selections fixed (smooth Fock matrix)
+    mutable Eigen::MatrixXd m_oc_U;                  ///< reference local orbitals W (n x r) of L = P W (W^T P W)^-1/2
+    mutable Eigen::MatrixXd m_oc_Pprev;              ///< density of the last build (freeze test)
+    mutable std::vector<std::vector<char>> m_oc_omark;            ///< [orbital tile][orbital] factor block kept
+    mutable std::vector<std::vector<std::vector<int>>> m_oc_sel;  ///< [work item][orbital] kept orbital tiles of X
+    mutable long m_oc_sweeps = 0, m_oc_frozen_builds = 0;
+    std::vector<std::vector<int>> m_oc_atom_aos;     ///< active orbital functions per atom (localisation)
 };
 
 // ---------------------------------------------------------------------------

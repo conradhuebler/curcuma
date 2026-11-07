@@ -944,12 +944,25 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         return false;
     }
     // -qm.ri_sparse_threshold (Claude Generated, Nov 2026): only the stored FP64 Cholesky-fitted RI-JK tensor
-    const bool sparse = opt.sparse_threshold > 0.0;
+    // -qm.ri_occ_threshold (Claude Generated, Nov 2026, section 4d) needs the same tile tensor (all tiles kept at
+    // ri_sparse_threshold 0), so the same restrictions apply; the messages name the option that was set.
+    const bool occk = opt.occ_threshold > 0.0;
+    const bool sparse = opt.sparse_threshold > 0.0 || occk;
     if (opt.sparse_threshold < 0.0 || std::isnan(opt.sparse_threshold)) {
         why = fmt::format("-qm.ri_sparse_threshold {:g} must be >= 0", opt.sparse_threshold);
         return false;
     }
+    if (opt.occ_threshold < 0.0 || std::isnan(opt.occ_threshold)) {
+        why = fmt::format("-qm.ri_occ_threshold {:g} must be >= 0", opt.occ_threshold);
+        return false;
+    }
     m_sp.reset();
+    m_oc_sel_frozen = false;
+    m_oc_U.resize(0, 0);
+    m_oc_Pprev.resize(0, 0);
+    m_oc_sel.clear();
+    m_oc_omark.clear();
+    m_oc_atom_aos.clear();
     if (sparse) {
         std::string bad;
         if (!jk) bad = "needs -qm.ri jk";
@@ -958,7 +971,9 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         else if (opt.fp32) bad = "does not combine with -qm.ri_mixed_precision";
         else if (opt.fit_radius > 0.0) bad = "does not combine with -qm.ri_fit_radius";
         if (!bad.empty()) {
-            why = "-qm.ri_sparse_threshold " + fmt::format("{:g}", opt.sparse_threshold) + " " + bad;
+            why = (opt.sparse_threshold > 0.0 ? "-qm.ri_sparse_threshold " + fmt::format("{:g}", opt.sparse_threshold)
+                                               : "-qm.ri_occ_threshold " + fmt::format("{:g}", opt.occ_threshold)) +
+                  " " + bad;
             return false;
         }
     }
@@ -1104,7 +1119,8 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     if (metric == "cholesky") {
         Eigen::LLT<Eigen::MatrixXd> llt(Jn);
         if (llt.info() != Eigen::Success && sparse) {
-            why = "-qm.ri_sparse_threshold needs the Cholesky metric, and the Cholesky factorisation of the RI metric failed";
+            why = std::string(opt.sparse_threshold > 0.0 ? "-qm.ri_sparse_threshold" : "-qm.ri_occ_threshold") +
+                  " needs the Cholesky metric, and the Cholesky factorisation of the RI metric failed";
             return false;
         }
         if (llt.info() != Eigen::Success) {
@@ -1142,10 +1158,18 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
             return false;
         }
         t_3c = t_int;
+        if (occk) {  // active orbital functions per atom for the localisation (section 4d)
+            int natoms = 0;
+            for (const Shell& s : osh) natoms = std::max(natoms, s.atom + 1);
+            m_oc_atom_aos.assign(natoms, {});
+            for (size_t s = 0; s < osh.size(); ++s)
+                for (int j = 0; j < oo.width[s]; ++j) m_oc_atom_aos[osh[s].atom].push_back(oo.first[s] + j);
+        }
         sparse_info = fmt::format("stored sparse (threshold {:.1e}: {} of {} tiles of ~{} functions kept, {:.2f} % of the dense packed tensor, "
-                                  "{:.1f} MB instead of {:.1f} MB)",
+                                  "{:.1f} MB instead of {:.1f} MB){}",
                                   opt.sparse_threshold, m_sp->kept, m_sp->total, SparseTensor::kTileTarget, 100.0 * sparseFraction(), sparseMB(),
-                                  (double)N * np * 8.0 / 1.0e6);
+                                  (double)N * np * 8.0 / 1.0e6,
+                                  occk ? fmt::format(", occ-RI-K threshold {:.1e}", opt.occ_threshold) : std::string());
     }
     if (metric == "eigen") {
         Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(Jn);
@@ -1296,6 +1320,8 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         t_chol > 0.0 ? fmt::format(" (Cholesky {:.1f} ms, solve {})", t_chol, solve_where) : std::string(), storage_info);
     return true;
 }
+
+RIJK::~RIJK() = default;
 
 Eigen::VectorXd RIJK::fitCoefficients(const Eigen::VectorXd& g) const
 {
@@ -1451,6 +1477,9 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
     }
     const Eigen::MatrixXd& V = *Vp;
     if (m_sp) {  // -qm.ri_sparse_threshold (Claude Generated, Nov 2026): kept tiles only (section 4c)
+        // INACTIVE (2026-11): measured not beneficial, switch -qm.ri_occ_threshold (docs/QM_RI_OCCK_2026-11.md; section 4d).
+        // Indefinite P: buildSparse.
+        if (m_opt.occ_threshold > 0.0 && buildOccK(P, npos, (int)V.cols(), J, *K)) return;
         buildSparse(V, npos, J, *K);
         return;
     }
@@ -1694,7 +1723,7 @@ bool RIJK::setupSparse(const Eigen::VectorXd& dn, double& t_3c, long& blocks, lo
             return false;
         }
     auto sp = std::make_shared<SparseTensor>();
-    sp->thr = m_opt.sparse_threshold;
+    sp->thr = m_opt.sparse_threshold > 0.0 ? m_opt.sparse_threshold : -1.0;  // occ-RI-K alone: every tile kept
     // orbital tiles: whole consecutive shells, >= kTileTarget functions (the last tile takes the rest)
     std::vector<int> tshell0;
     for (int s = 0; s < ns;) {
@@ -1935,6 +1964,476 @@ void RIJK::buildSparse(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K)
 }
 
 // ---------------------------------------------------------------------------------
+// 4d. occ-RI-K: exchange from a localised occupied factor with per-(aux atom, orbital) supports (Claude Generated,
+//     Nov 2026, -qm.ri_occ_threshold > 0, an APPROXIMATION; measurements in docs/QM_RI_OCCK_2026-11.md)
+//     INACTIVE (2026-11): measured not beneficial, switch -qm.ri_occ_threshold (default 0 = off). Kept in the tree for
+//     transparency and reproduction of the measurement only: the SCF fails to converge on C16H34/def2-TZVP, and where
+//     it converges the extra iterations cancel the per-build gain up to C32H66 (doc section "Decision: no-go").
+// ---------------------------------------------------------------------------------
+//
+// K_mn = sum_Q sum_i X^Q_mi X^Q_ni with X^Q = B^Q L for ANY factor P = L L^T: K does not change under L -> L U (U
+// orthogonal), so the exchange may be built from a factor whose columns are local. First build: L = pivoted Cholesky
+// factor of P (Aquilante, Bondo Pedersen, Sanchez de Meras, Koch, J. Chem. Phys. 125, 174101 (2006)), rotated by
+// Pipek-Mezey with coefficient populations and sorted by the dominant atom; these columns are the reference orbitals W.
+// Later builds (same rank): L = P W (W^T P W)^-1/2 (exact, L L^T = P, smooth in P, close to W); this is variant v2 of
+// the doc. Two kinds of blocks are dropped:
+//   (a) factor blocks: for orbital tile T and orbital i, L(T, i) is used only for the orbitals of the runs O_T
+//       (maximal runs of orbitals with max |L(T, i)| > thr, short gaps merged); outside the runs L is taken as zero,
+//   (b) X blocks: for one auxiliary atom (group of fit rows) and orbital i, X^Q(T, i) enters the rank update only for
+//       the orbital tiles T where max over Q in the group |X^Q(T, i)| > thr.
+// Then X^Q(I, O) += B^Q(I, Jrun) L(Jrun, O) and X^Q(Jrun, O') += B^Q(I, Jrun)^T L(I, O') over the kept tiles of the
+// tile tensor (section 4c), and K(S, S) += G G^T per batch of 4 orbitals on the union S of their kept tiles. J is not
+// approximated: g_Q = Tr(B^Q P) is contracted exactly over the kept tiles of the tensor, J = sum_Q g_Q B^Q as in
+// buildSparse. The selections (a)/(b) and W are frozen once max |P - P_prev| < kOccFreezeDP after a projected build
+// (smooth Fock matrix from then on; K(P) is still non-linear in P, which is what slows or stalls DIIS).
+// A density with negative eigenvalues (indefinite guess, response densities) has no Cholesky factor: buildSparse.
+// Determinism: work items (group, row chunk) in a fixed order, static schedule, K summed in thread order.
+
+namespace {
+/// Selection of occ-RI-K frozen once two builds with the same pivot order differ in P by less than this (max |dP|).
+constexpr double kOccFreezeDP = 1.0e-2;  // measured with 1e-2 (docs/QM_RI_OCCK_2026-11.md)
+
+/// @brief Pipek-Mezey localisation with coefficient populations (no overlap matrix): maximise
+/// F = sum_A sum_s (Q^A_ss)^2, Q^A_st = sum_{mu on A} L_mu,s L_mu,t, by Jacobi rotations of the columns of L (applied to
+/// U as well, so L = L0 U stays exact). Pair formula of Pipek, Mezey, J. Chem. Phys. 90, 4916 (1989), eq. 22-24, as
+/// jacobiLocalize in qm_lmp2.cpp; round-robin schedule over disjoint pairs (thread-count independent). The functional
+/// only decides the rotation; any orthogonal U leaves P = L L^T and K unchanged. Returns the number of sweeps
+/// (negative = not converged within max_sweeps). Claude Generated (Nov 2026).
+int pmCoefficientLocalize(Eigen::MatrixXd& L, Eigen::MatrixXd& U, const std::vector<std::vector<int>>& atom_aos, int threads, double tol,
+                          int max_sweeps)
+{
+    const int o = (int)L.cols(), natm = (int)atom_aos.size();
+    if (o < 2) return 0;
+    Eigen::MatrixXd pop(natm, o);
+    auto refresh = [&](int s) {
+        for (int A = 0; A < natm; ++A) {
+            double p = 0.0;
+            for (int mu : atom_aos[A]) p += L(mu, s) * L(mu, s);
+            pop(A, s) = p;
+        }
+    };
+    for (int s = 0; s < o; ++s) refresh(s);
+    double f = pop.squaredNorm();
+    const int np = o + (o % 2);
+    std::vector<int> ring(np);
+    for (int k = 0; k < np; ++k) ring[k] = k;
+    for (int sweep = 1; sweep <= max_sweeps; ++sweep) {
+        const double f0 = f;
+        for (int round = 0; round < np - 1; ++round) {
+#pragma omp parallel for schedule(static) num_threads(threads)
+            for (int k = 0; k < np / 2; ++k) {
+                const int s = std::min(ring[k], ring[np - 1 - k]), t = std::max(ring[k], ring[np - 1 - k]);
+                if (t >= o) continue;
+                double A = 0.0, B = 0.0;
+                for (int At = 0; At < natm; ++At) {
+                    const double ps = pop(At, s), pt = pop(At, t);
+                    const double d = ps - pt;
+                    double q = 0.0;
+                    if (ps * pt > 1.0e-28)  // |Q_st| <= sqrt(ps pt)
+                        for (int mu : atom_aos[At]) q += L(mu, s) * L(mu, t);
+                    A += q * q - 0.25 * d * d;
+                    B += q * d;
+                }
+                const double rr = std::sqrt(A * A + B * B);
+                if (rr < 1.0e-14) continue;
+                const double g = 0.25 * std::atan2(B, -A);
+                const double c = std::cos(g), si = std::sin(g);
+                if (std::abs(si) < 1.0e-12) continue;
+                for (Eigen::Index mu = 0; mu < L.rows(); ++mu) {
+                    const double a = L(mu, s), b = L(mu, t);
+                    L(mu, s) = c * a + si * b;
+                    L(mu, t) = -si * a + c * b;
+                }
+                for (Eigen::Index q2 = 0; q2 < U.rows(); ++q2) {
+                    const double a = U(q2, s), b = U(q2, t);
+                    U(q2, s) = c * a + si * b;
+                    U(q2, t) = -si * a + c * b;
+                }
+                refresh(s);
+                refresh(t);
+            }
+            const int last = ring[np - 1];
+            for (int k = np - 1; k > 1; --k) ring[k] = ring[k - 1];
+            ring[1] = last;
+        }
+        f = pop.squaredNorm();
+        if (std::abs(f - f0) < tol * std::max(1.0, std::abs(f))) return sweep;
+    }
+    return -max_sweeps;
+}
+}  // namespace
+
+bool RIJK::buildOccK(const Matrix& P, int npos, int r_in, Matrix& J, Matrix& K) const
+{
+    using clk = std::chrono::steady_clock;
+    using OStride = Eigen::OuterStride<>;
+    ++m_oc_calls;
+    if (!m_sp || npos != r_in || r_in <= 0) {  // indefinite (or empty) density: no Cholesky factor
+        ++m_oc_indefinite;
+        return false;
+    }
+    const SparseTensor& sp = *m_sp;
+    const int n = m_n, threads = std::max(1, m_opt.threads), ng = (int)sp.grow0.size(), nt = sp.ntile;
+    const double thr = m_opt.occ_threshold;
+    const double lthr = thr;  // factor-block threshold = X-block threshold (a separate factor threshold broke the SCF, doc)
+    curcuma::ScopedBlasThreads blas_guard(1);
+    const auto t0 = clk::now();
+
+    // 1. factor L of P (P = L L^T). With reference local orbitals W from an earlier build (n x r, same rank):
+    //      L = P W (W^T P W)^-1/2:  L L^T = P W (W^T P W)^-1 W^T P = P for P = V V^T with V^T W invertible,
+    //    a smooth function of P that stays close to W (local) while P is close to the density W came from. Else (first
+    //    build, rank change, ill-conditioned W^T P W): the pivoted Cholesky factor (n r^2).
+    const Eigen::MatrixXd Pd(P);
+    const double dmax = Pd.diagonal().maxCoeff();
+    if (!(dmax > 0.0)) {
+        ++m_oc_indefinite;
+        return false;
+    }
+    double dpmax = std::numeric_limits<double>::infinity();
+    if (m_oc_Pprev.rows() == n) dpmax = (Pd - m_oc_Pprev).cwiseAbs().maxCoeff();
+    m_oc_Pprev = Pd;
+    Eigen::MatrixXd L;
+    int r = r_in;
+    bool projected = false;
+    if (m_oc_U.rows() == n && m_oc_U.cols() == r_in) {
+        const Eigen::MatrixXd& W = m_oc_U;
+        Eigen::MatrixXd PW(n, r_in);
+        const int nb = std::max(1, std::min(threads, r_in)), chunk = (r_in + nb - 1) / nb;
+#pragma omp parallel for schedule(static) num_threads(nb)
+        for (int b = 0; b < nb; ++b) {
+            const int c0 = b * chunk, w = std::min(chunk, r_in - c0);
+            if (w > 0) PW.middleCols(c0, w).noalias() = Pd * W.middleCols(c0, w);
+        }
+        const Eigen::MatrixXd M = W.transpose() * PW;
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(M);
+        const Eigen::VectorXd& ev = es.eigenvalues();
+        if (es.info() == Eigen::Success && ev(0) > 1.0e-6 * ev(r_in - 1)) {
+            L.noalias() = PW * (es.eigenvectors() * ev.cwiseSqrt().cwiseInverse().asDiagonal() * es.eigenvectors().transpose());
+            projected = true;
+        }
+    }
+    if (!projected) {
+        m_oc_sel_frozen = false;
+        const double tol = 1.0e-12 * dmax;
+        Eigen::VectorXd dg = Pd.diagonal();
+        Eigen::MatrixXd Lc(n, std::min(n, r_in + 16));
+        r = 0;
+        for (; r < (int)Lc.cols(); ++r) {
+            Eigen::Index p = 0;
+            const double dp = dg.maxCoeff(&p);
+            if (dp <= tol) break;
+            Eigen::VectorXd col = Pd.col(p);
+            if (r > 0) col.noalias() -= Lc.leftCols(r) * Lc.row(p).leftCols(r).transpose();
+            col /= std::sqrt(dp);
+            Lc.col(r) = col;
+            dg -= col.cwiseAbs2();
+            dg(p) = 0.0;
+        }
+        if (dg.maxCoeff() > 1.0e-10 * dmax || dg.minCoeff() < -1.0e-8 * dmax || r == 0) {  // incomplete or indefinite
+            ++m_oc_indefinite;
+            m_oc_U.resize(0, 0);
+            return false;
+        }
+        L = Lc.leftCols(r);
+    }
+    // 2. localisation (not after the freeze): Pipek-Mezey rotations with coefficient populations (pmCoefficientLocalize;
+    //    any orthogonal rotation leaves P = L L^T and K unchanged), columns sorted by their dominant atom. The result is
+    //    the reference W of the next build; after the freeze W stays fixed, so L(P) is smooth in P.
+    int sweeps = 0;
+    if (!m_oc_sel_frozen) {
+        Eigen::MatrixXd U = Eigen::MatrixXd::Identity(r, r);
+        constexpr double pmtol = 1.0e-10;  // relative change of the PM functional (1e-15 did not fix the TZVP SCF, doc)
+        sweeps = std::abs(pmCoefficientLocalize(L, U, m_oc_atom_aos, threads, pmtol, 200));
+        // order: atom with the largest population sum_{mu on A} L_mu,k^2 (input atom order), then the population-weighted
+        // mean atom index (bond orbitals between two atoms sit between their neighbours)
+        const int natm = (int)m_oc_atom_aos.size();
+        std::vector<std::pair<int, double>> key(r, { 0, 0.0 });
+        for (int k = 0; k < r; ++k) {
+            double best = -1.0, w = 0.0, c = 0.0;
+            for (int A = 0; A < natm; ++A) {
+                double p = 0.0;
+                for (int mu : m_oc_atom_aos[A]) p += L(mu, k) * L(mu, k);
+                w += p;
+                c += p * A;
+                if (p > best) {
+                    best = p;
+                    key[k].first = A;
+                }
+            }
+            key[k].second = w > 0.0 ? c / w : 0.0;
+        }
+        std::vector<int> ord(r);
+        for (int k = 0; k < r; ++k) ord[k] = k;
+        std::stable_sort(ord.begin(), ord.end(), [&](int a, int b) { return key[a] < key[b]; });
+        Eigen::MatrixXd Ls(n, r);
+        for (int k = 0; k < r; ++k) Ls.col(k) = L.col(ord[k]);
+        L.swap(Ls);
+        m_oc_U = L;
+    }
+    // selections (factor blocks, X blocks) and W frozen from this build on once P changes by less than kOccFreezeDP
+    const bool freeze_now = !m_oc_sel_frozen && projected && dpmax < kOccFreezeDP;
+    m_oc_sweeps += sweeps;
+
+    // 3. factor runs per orbital tile T: maximal runs of orbitals with max |L(T, i)| > lthr, gaps <= kGap merged
+    constexpr int kGap = 2;
+    auto toRuns = [&](const std::vector<char>& mark, std::vector<std::array<int, 2>>& runs) {
+        runs.clear();
+        int last = -1000;
+        for (int i = 0; i < r; ++i) {
+            if (!mark[i]) continue;
+            if (!runs.empty() && i - last <= kGap + 1)
+                runs.back()[1] = i + 1 - runs.back()[0];
+            else
+                runs.push_back({ i, 1 });
+            last = i;
+        }
+    };
+    std::vector<std::vector<std::array<int, 2>>> orunT(nt);
+    if (!m_oc_sel_frozen) {
+        m_oc_omark.assign(nt, std::vector<char>(r, 0));
+        for (int T = 0; T < nt; ++T) {
+            const int fT = sp.tfirst[T], wT = sp.twidth[T];
+            for (int i = 0; i < r; ++i) m_oc_omark[T][i] = L.block(fT, i, wT, 1).cwiseAbs().maxCoeff() > lthr;
+        }
+    }
+    const std::vector<std::vector<char>>& omark = m_oc_omark;
+    double ofrac = 0.0;
+    for (int T = 0; T < nt; ++T) {
+        toRuns(omark[T], orunT[T]);
+        for (const auto& ru : orunT[T]) ofrac += (double)ru[1] * sp.twidth[T];
+    }
+    ofrac /= (double)n * r;
+    const double t_loc = msSince(t0);
+    // 4. work items: (group, first row, rows) in a fixed order, statically distributed
+    constexpr int kRows = 32;
+    std::vector<std::array<int, 3>> items;
+    for (int gi = 0; gi < ng; ++gi) {
+        const int R = sp.grow1[gi] - sp.grow0[gi];
+        const int nch = (R + kRows - 1) / kRows;
+        for (int c = 0; c < nch; ++c) {
+            const int q0 = (int)((long)c * R / nch), q1 = (int)((long)(c + 1) * R / nch);
+            items.push_back({ gi, q0, q1 - q0 });
+        }
+    }
+    const int nitems = (int)items.size();
+    const bool use_frozen = m_oc_sel_frozen && (int)m_oc_sel.size() == nitems;
+    if (!use_frozen) m_oc_sel.assign(nitems, {});
+    std::vector<Eigen::MatrixXd> Kt(threads);
+    std::vector<double> g((size_t)std::max(1, m_nfit), 0.0);
+    std::vector<double> fxt(threads, 0.0), fkt(threads, 0.0), xmst(threads, 0.0), kmst(threads, 0.0);
+#pragma omp parallel num_threads(threads)
+    {
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        Eigen::MatrixXd& Kl = Kt[tid];
+        Kl = Eigen::MatrixXd::Zero(n, n);
+        Eigen::MatrixXd Y, G, Tmp;
+        std::vector<char> U((size_t)nt * r);
+        std::vector<std::vector<std::array<int, 2>>> urun(nt);
+        // per (row tile I, run k of kept tiles): orbital runs of the product X(I, .) += B(I, run) L(run, .)
+        std::vector<std::vector<std::vector<std::array<int, 2>>>> prun(nt);
+        std::vector<char> tmpmark(r);
+        std::vector<int> stiles, spos;
+        double fx = 0.0, fk = 0.0, xms = 0.0, kms = 0.0;
+#pragma omp for schedule(static)
+        for (int it = 0; it < nitems; ++it) {
+            const int gi = items[it][0], q0 = items[it][1], cnt = items[it][2];
+            const auto tx = clk::now();
+            // structural support: U[T][i] = X^q(T, i) is written for this group
+            std::fill(U.begin(), U.end(), 0);
+            for (int I = 0; I < nt; ++I) {
+                const SparseTensor::RowTile& rt = sp.rt[gi][I];
+                prun[I].assign(rt.runs.size(), {});
+                const int nr = (int)rt.runs.size();
+                size_t j = 0;
+                for (int k = 0; k < nr; ++k) {
+                    const int c0 = rt.runs[k][0], w = rt.runs[k][2];
+                    std::fill(tmpmark.begin(), tmpmark.end(), 0);
+                    for (; j < rt.J.size() && rt.col[j] < c0 + w; ++j) {
+                        const int Jt = rt.J[j];
+                        for (int i = 0; i < r; ++i) tmpmark[i] |= omark[Jt][i];
+                    }
+                    toRuns(tmpmark, prun[I][k]);
+                    for (const auto& ru : prun[I][k])
+                        for (int i = ru[0]; i < ru[0] + ru[1]; ++i) U[(size_t)I * r + i] = 1;
+                }
+            }
+            // the transposed products write the factor runs of tile I (with gaps), mark them as written too
+            for (int I = 0; I < nt; ++I)
+                for (int k = 0; k < (int)sp.rt[gi][I].runs.size(); ++k) {
+                    const SparseTensor::RowTile& rt = sp.rt[gi][I];
+                    size_t j = 0;
+                    const int c0 = rt.runs[k][0], w = rt.runs[k][2];
+                    while (j < rt.J.size() && rt.col[j] < c0) ++j;
+                    for (; j < rt.J.size() && rt.col[j] < c0 + w; ++j)
+                        if (rt.J[j] != I)
+                            for (const auto& ru : orunT[I])
+                                for (int i = ru[0]; i < ru[0] + ru[1]; ++i) U[(size_t)rt.J[j] * r + i] = 1;
+                }
+            for (int T = 0; T < nt; ++T) {
+                std::vector<char> m(U.begin() + (size_t)T * r, U.begin() + (size_t)(T + 1) * r);
+                urun[T].clear();
+                for (int i = 0; i < r;) {  // exact runs (no gap merging: the zeroed set must be the written superset)
+                    if (!m[i]) {
+                        ++i;
+                        continue;
+                    }
+                    int e = i;
+                    while (e < r && m[e]) ++e;
+                    urun[T].push_back({ i, e - i });
+                    i = e;
+                }
+            }
+            const Eigen::Index ldy = (Eigen::Index)cnt * n;
+            Y.resize(ldy, r);
+            for (int ql = 0; ql < cnt; ++ql) {
+                const int q = q0 + ql;
+                Eigen::Map<Eigen::MatrixXd, 0, OStride> X(Y.data() + (size_t)ql * n, n, r, OStride(ldy));
+                for (int T = 0; T < nt; ++T)
+                    for (const auto& ru : urun[T]) X.block(sp.tfirst[T], ru[0], sp.twidth[T], ru[1]).setZero();
+                double gq = 0.0;
+                for (int I = 0; I < nt; ++I) {
+                    const SparseTensor::RowTile& rt = sp.rt[gi][I];
+                    if (rt.J.empty()) continue;
+                    const int fI = sp.tfirst[I], wI = sp.twidth[I], ws = rt.wsum;
+                    Eigen::Map<const Eigen::MatrixXd> M(rt.v.data() + (size_t)q * wI * ws, ws, wI);
+                    const int nr = (int)rt.runs.size();
+                    for (int k = 0; k < nr; ++k) {
+                        const int c0 = rt.runs[k][0], f0 = rt.runs[k][1], w = rt.runs[k][2];
+                        const int wt = (rt.diag && k == nr - 1) ? w - wI : w;
+                        for (const auto& ru : prun[I][k]) {
+                            X.block(fI, ru[0], wI, ru[1]).noalias() += M.middleRows(c0, w).transpose() * L.block(f0, ru[0], w, ru[1]);
+                            fx += 2.0 * wI * w * ru[1];
+                        }
+                        if (wt > 0) {
+                            for (const auto& ru : orunT[I]) {
+                                X.block(f0, ru[0], wt, ru[1]).noalias() += M.middleRows(c0, wt) * L.block(fI, ru[0], wI, ru[1]);
+                                fx += 2.0 * wI * wt * ru[1];
+                            }
+                            gq += 2.0 * M.middleRows(c0, wt).cwiseProduct(Pd.block(f0, fI, wt, wI)).sum();
+                        }
+                        if (wt < w) gq += M.middleRows(c0 + wt, wI).cwiseProduct(Pd.block(fI, fI, wI, wI)).sum();
+                    }
+                }
+                g[(size_t)(sp.grow0[gi] + q)] = gq;
+            }
+            const auto tk = clk::now();
+            xms += std::chrono::duration<double, std::milli>(tk - tx).count();
+            // selection per orbital (kept tiles of X^Q(., i) over the rows of this item), then the rank update per batch of
+            // kOrbBatch consecutive orbitals on the union of their tiles (zero rows where a tile is not kept for an
+            // orbital: the same sum K += sum_i G_i G_i^T, fewer and deeper SYRK calls and scatters)
+            constexpr int kOrbBatch = 4;
+            if (!use_frozen) {
+                m_oc_sel[it].assign(r, {});
+                // a tile is kept when max |X(T, i)| > thr (the product rule max |X(T, i)| max |X(., i)| > thr was measured
+                // worse: C16H34/TZVP t 1e-7 off by 3.4e-5 Eh, docs/QM_RI_OCCK_2026-11.md)
+                std::vector<double> tmax(nt, 0.0);
+                for (int i = 0; i < r; ++i) {
+                    std::vector<int>& sel = m_oc_sel[it][i];
+                    for (int T = 0; T < nt; ++T) {
+                        tmax[T] = 0.0;
+                        if (!U[(size_t)T * r + i]) continue;
+                        const int fT = sp.tfirst[T], wT = sp.twidth[T];
+                        double mx = 0.0;
+                        for (int ql = 0; ql < cnt; ++ql) {
+                            const double* x = Y.data() + (size_t)i * ldy + (size_t)ql * n + fT;
+                            for (int a = 0; a < wT; ++a) mx = std::max(mx, std::abs(x[a]));
+                        }
+                        tmax[T] = mx;
+                    }
+                    for (int T = 0; T < nt; ++T)
+                        if (U[(size_t)T * r + i] && tmax[T] > thr) sel.push_back(T);
+                }
+            }
+            for (int i0 = 0; i0 < r; i0 += kOrbBatch) {
+                const int i1 = std::min(r, i0 + kOrbBatch), nb = i1 - i0;
+                stiles.clear();
+                for (int i = i0; i < i1; ++i) stiles.insert(stiles.end(), m_oc_sel[it][i].begin(), m_oc_sel[it][i].end());
+                std::sort(stiles.begin(), stiles.end());
+                stiles.erase(std::unique(stiles.begin(), stiles.end()), stiles.end());
+                if (stiles.empty()) continue;
+                int ns = 0;
+                spos.assign(stiles.size() + 1, 0);
+                for (size_t s = 0; s < stiles.size(); ++s) {
+                    spos[s] = ns;
+                    ns += sp.twidth[stiles[s]];
+                }
+                spos[stiles.size()] = ns;
+                const bool contiguous = sp.tfirst[stiles.back()] + sp.twidth[stiles.back()] - sp.tfirst[stiles.front()] == ns;
+                G.setZero(ns, (Eigen::Index)nb * cnt);
+                for (int i = i0; i < i1; ++i) {
+                    const std::vector<int>& sel = m_oc_sel[it][i];
+                    size_t s = 0;
+                    for (int T : sel) {
+                        while (stiles[s] != T) ++s;
+                        for (int ql = 0; ql < cnt; ++ql)
+                            std::memcpy(G.data() + ((size_t)(i - i0) * cnt + ql) * ns + spos[s],
+                                        Y.data() + (size_t)i * ldy + (size_t)ql * n + sp.tfirst[T], sizeof(double) * (size_t)sp.twidth[T]);
+                    }
+                }
+                fk += (double)ns * ns * cnt * nb;
+                if (contiguous) {
+                    const int lo = sp.tfirst[stiles.front()];
+                    Kl.block(lo, lo, ns, ns).selfadjointView<Eigen::Lower>().rankUpdate(G, 1.0);
+                } else {
+                    Tmp.setZero(ns, ns);
+                    Tmp.selfadjointView<Eigen::Lower>().rankUpdate(G, 1.0);
+                    for (size_t sb = 0; sb < stiles.size(); ++sb)
+                        for (size_t sa = sb; sa < stiles.size(); ++sa) {
+                            const int fa = sp.tfirst[stiles[sa]], wa = sp.twidth[stiles[sa]];
+                            const int fb = sp.tfirst[stiles[sb]], wb = sp.twidth[stiles[sb]];
+                            if (sa == sb) {
+                                for (int b = 0; b < wb; ++b)
+                                    for (int a2 = b; a2 < wa; ++a2) Kl(fa + a2, fb + b) += Tmp(spos[sa] + a2, spos[sb] + b);
+                            } else
+                                Kl.block(fa, fb, wa, wb) += Tmp.block(spos[sa], spos[sb], wa, wb);
+                        }
+                }
+            }
+            kms += std::chrono::duration<double, std::milli>(clk::now() - tk).count();
+        }
+        fxt[tid] = fx;
+        fkt[tid] = fk;
+        xmst[tid] = xms;
+        kmst[tid] = kms;
+    }
+    Eigen::MatrixXd Ks = Eigen::MatrixXd::Zero(n, n);
+    for (int t = 0; t < threads; ++t)
+        if (Kt[t].size())
+            for (int q = 0; q < n; ++q)
+                for (int m = q; m < n; ++m) Ks(m, q) += Kt[t](m, q);
+    K.resize(n, n);
+    for (int q = 0; q < n; ++q)
+        for (int m = q; m < n; ++m) {
+            K(m, q) = Ks(m, q);
+            K(q, m) = Ks(m, q);
+        }
+    sparseCoulombFromG(g, J);
+    double fx = 0.0, fk = 0.0, xms = 0.0, kms = 0.0;
+    for (int t = 0; t < threads; ++t) {
+        fx += fxt[t];
+        fk += fkt[t];
+        xms += xmst[t];
+        kms += kmst[t];
+    }
+    // dense RI-K reference per build: X = B V 2 n^2 r, rank update n^2 r per fit row (r = the same rank)
+    const double dense_x = 2.0 * n * (double)n * r * m_nfit, dense_k = (double)n * n * r * m_nfit;
+    if (freeze_now) m_oc_sel_frozen = true;
+    if (use_frozen) ++m_oc_frozen_builds;
+    ++m_oc_builds;
+    m_oc_fx += fx / dense_x;
+    m_oc_fk += fk / dense_k;
+    m_oc_ofrac += ofrac;
+    m_oc_loc_ms += t_loc;
+    m_oc_x_ms += xms / threads;
+    m_oc_k_ms += kms / threads;
+    return true;
+}
+
+// ---------------------------------------------------------------------------------
 // 4a. Resource-saving J/K builds (Claude Generated, Oct 2026; docs WP10 "RI-JK ressourcensparend")
 // ---------------------------------------------------------------------------------
 //
@@ -1964,6 +2463,16 @@ std::string RIJK::takeBuildStats() const
                          "domain factors; pivoted Cholesky + domains {:.0f} ms, Y {:.0f} ms, local solves + SYRK {:.0f} ms",
                          m_opt.fit_radius, m_loc_builds, m_loc_global, m_loc_orbitals ? (double)m_loc_aux_sum / m_loc_orbitals : 0.0, m_naux,
                          m_loc_new_domains, m_loc_factor_ms, m_loc_y_ms, m_loc_solve_ms);
+    if (m_oc_calls > 0) {  // -qm.ri_occ_threshold (Claude Generated, Nov 2026)
+        const double nb = (double)std::max<long>(1, m_oc_builds);
+        s += fmt::format("{}occ-RI-K threshold {:.1e}: {} of {} builds localised ({} on the tile tensor: indefinite density); mean X flops "
+                         "{:.2f} % of dense, K flops {:.2f} % of dense, factor runs {:.2f} % of n r; pivoted Cholesky {:.0f} ms, X {:.0f} ms, "
+                         "rank update {:.0f} ms (per-thread means); {} localisation sweeps, selection frozen in {} builds",
+                         s.empty() ? "" : "; ", m_opt.occ_threshold, m_oc_builds, m_oc_calls, m_oc_indefinite, 100.0 * m_oc_fx / nb,
+                         100.0 * m_oc_fk / nb, 100.0 * m_oc_ofrac / nb, m_oc_loc_ms, m_oc_x_ms, m_oc_k_ms, m_oc_sweeps, m_oc_frozen_builds);
+        m_oc_calls = m_oc_builds = m_oc_indefinite = m_oc_sweeps = m_oc_frozen_builds = 0;
+        m_oc_fx = m_oc_fk = m_oc_ofrac = m_oc_loc_ms = m_oc_x_ms = m_oc_k_ms = 0.0;
+    }
     m_loc_builds = m_loc_global = m_loc_orbitals = m_loc_aux_sum = m_loc_new_domains = 0;
     m_loc_factor_ms = m_loc_y_ms = m_loc_solve_ms = 0.0;
     m_bt_builds = m_bt_passes = m_bt_ybatches = 0;
@@ -3443,6 +3952,7 @@ void QMEngine::readRIConfig(const json& config)
     num("ri_fp32_switch", m_ri_fp32_switch);
     num("ri_fit_radius", m_ri_fit_radius);
     num("ri_sparse_threshold", m_ri_sparse_threshold);  // Claude Generated (Nov 2026)
+    num("ri_occ_threshold", m_ri_occ_threshold);        // Claude Generated (Nov 2026, occ-RI-K)
 }
 
 namespace {
@@ -3654,6 +4164,11 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
                "truncated tensor, not the dense RI energy; run the gradient with -qm.ri_sparse_threshold 0";
         return false;
     }
+    if (m_ri_occ_threshold > 0.0 && m_ri_mode == "jk") {  // Claude Generated (Nov 2026)
+        info = "RI gradient not implemented for occ-RI-K (-qm.ri_occ_threshold > 0): the SCF energy is that of the truncated "
+               "exchange, not the dense RI energy; run the gradient with -qm.ri_occ_threshold 0";
+        return false;
+    }
     std::shared_ptr<qmri::RIJK> ri = m_ri;
     std::string rebuilt;
     if (!m_ri->storedFP64()) {
@@ -3735,10 +4250,13 @@ void QMEngine::riReport() const
         if (m_gpu_ri_dev) {
             dev = "contractions on " + m_gpu_ri_dev->name();
             if (auto* lm = dynamic_cast<qmint::QMGpuRILowMem*>(m_gpu_ri_dev.get())) dev += " (" + lm->stats() + ")";
+        } else if (m_ri->sparse() && !(m_ri_sparse_threshold > 0.0)) {
+            dev = fmt::format("CPU, occ-RI-K on the tile tensor (all tiles kept, threshold {:.1e})", m_ri_occ_threshold);  // Nov 2026
         } else if (m_ri->sparse()) {
             // -qm.ri_sparse_threshold (Nov 2026): the stored fraction of the dense packed tensor
-            dev = fmt::format("CPU, sparse tensor (threshold {:.1e}, {:.2f} % of the dense tensor stored)", m_ri_sparse_threshold,
-                              100.0 * m_ri->sparseFraction());
+            dev = fmt::format("CPU, sparse tensor (threshold {:.1e}, {:.2f} % of the dense tensor stored){}", m_ri_sparse_threshold,
+                              100.0 * m_ri->sparseFraction(),
+                              m_ri_occ_threshold > 0.0 ? fmt::format(", occ-RI-K threshold {:.1e}", m_ri_occ_threshold) : std::string());
         } else if (m_ri_kernel == "blocked" && m_ri_mode == "jk" && m_ri->storedFP64()) {
             dev = "CPU, kernel blocked";  // -qm.ri_kernel (Nov 2026); classic keeps the old text
         }
@@ -3834,12 +4352,16 @@ bool QMEngine::ensureRI() const
             CurcumaLogger::warn(fmt::format("QM: -qm.ri_sparse_threshold {:g} is above 1e-7: the measured energy errors there reach 1e-5 Eh "
                                             "and more (an SCF on a badly truncated tensor can collapse), docs/QM_RI_SPARSE_2026-11.md",
                                             m_ri_sparse_threshold));
+        opt.occ_threshold = m_ri_mode == "jk" ? m_ri_occ_threshold : 0.0;  // Claude Generated (Nov 2026, occ-RI-K)
+        if (m_ri_mode != "jk" && m_ri_occ_threshold > 0.0)
+            CurcumaLogger::warn("QM: -qm.ri_occ_threshold applies to -qm.ri jk only; ignored for -qm.ri " + m_ri_mode);
         if (m_ri_fit_radius > 0.0 && m_ri_mode == "jk" && m_ri_mixed_precision == "true")
             CurcumaLogger::warn("QM: -qm.ri_fit_radius > 0 runs batched FP64 builds; -qm.ri_mixed_precision is ignored");
         // -qm.ri_mixed_precision (Claude Generated, Oct 2026): true = FP32 tensor; auto = FP32 only when the FP64
         // tensor does not fit (host limit, or -qm.gpu_max_memory_mb with -gpu) but the FP32 one does.
         bool fp32 = m_ri_mode == "jk" && m_ri_mixed_precision == "true" && !(m_ri_fit_radius > 0.0);
-        if (m_ri_mode == "jk" && m_ri_mixed_precision == "auto" && !(m_ri_fit_radius > 0.0) && !(m_ri_sparse_threshold > 0.0)) {
+        if (m_ri_mode == "jk" && m_ri_mixed_precision == "auto" && !(m_ri_fit_radius > 0.0) && !(m_ri_sparse_threshold > 0.0) &&
+            !(m_ri_occ_threshold > 0.0)) {
             const double np = (double)m_nbf * (m_nbf + 1) / 2.0, N = (double)riAuxCount(sh, !m_cartesian_d);
             const double mb64 = N * np * 8.0 / 1.0e6, mb32 = mb64 / 2.0;
             const bool dev_cap = gpuRequested() && m_gpu_max_memory_mb > 0.0;
@@ -3995,7 +4517,8 @@ bool QMEngine::gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::Ma
     if (m_ri->batched()) return false;
     if (m_ri->sparse()) {  // Claude Generated (Nov 2026): no device path for the sparse tensor, counted once
         m_gpu_ri_failed = true;
-        curcuma::reportGpuFallback("qm_ri", "-qm.ri_sparse_threshold > 0: the sparse RI tensor has no device path, CPU builds");
+        curcuma::reportGpuFallback("qm_ri", m_ri_sparse_threshold > 0.0 ? "-qm.ri_sparse_threshold > 0: the sparse RI tensor has no device path, CPU builds"
+                                                                         : "-qm.ri_occ_threshold > 0: occ-RI-K has no device path, CPU builds");
         return false;
     }
     if (m_gpu_ri != "auto" && m_gpu_ri != "on" && m_gpu_ri != "true") {

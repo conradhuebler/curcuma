@@ -336,6 +336,12 @@ bool QMEngine::runUSCF()
         CurcumaLogger::error("QM UHF: S^{-1/2} construction failed (linear basis?)");
         return false;
     }
+    // Claude Generated (Nov 2026): the INACTIVE occ-RI-K experiment was measured closed shell only, open shell is refused
+    if (m_ri_occ_threshold > 0.0 && riActive() && m_ri_mode == "jk") {
+        CurcumaLogger::error("QM UHF: -qm.ri_occ_threshold (occ-RI-K) is implemented for closed shell (RHF/RKS) only; run open shell "
+                             "with -qm.ri_occ_threshold 0");
+        return false;
+    }
     if (riActive() && !ensureRI()) return false;
     const bool ks = isKohnSham();
     if (ks) {
