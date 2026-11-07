@@ -182,6 +182,10 @@ struct RIOptions {
     /// (aux atom, orbital tile, orbital) with max |.| <= this value. Holds B as tiles (section 4c; every tile kept when
     /// sparse_threshold is 0). J stays exact for the held tensor. 0 = off (default, bitwise the code without the option).
     double occ_threshold = 0.0;
+    /// Q-index compression (Claude Generated, Nov 2026; docs/QM_RI_QCOMP_2026-11.md), an APPROXIMATION and INACTIVE
+    /// (measured not beneficial): > 0 = the stored fitted tensor is projected onto the eigenvectors of its Gram matrix
+    /// B W B^T with eigenvalue > this value (k < naux rows). 0 = off (default, bitwise the code without the option).
+    double qcomp_threshold = 0.0;
 };
 
 /// @brief Setup (3-index tensor, metric factor) once per geometry, then J/K builds per SCF iteration.
@@ -236,6 +240,9 @@ public:
     /// -qm.ri_sparse_threshold > 0 (Claude Generated, Nov 2026): the fitted tensor is held as kept tiles only (tensor()
     /// empty, storedFP64() false); sparseFraction() = stored doubles / (nfit n(n+1)/2) of the dense packed tensor.
     bool sparse() const { return (bool)m_sp; }
+    /// -qm.ri_qcomp_threshold > 0 (Nov 2026): tensor() holds k < naux projected rows, not the fitted tensor of the aux set
+    /// (RI-MP2/LMP2 must not reuse it, the RI gradient is refused).
+    bool qcompressed() const { return m_qcomp_k > 0; }
     double sparseFraction() const;
     double sparseMB() const;
     std::string stats() const { return m_stats; }
@@ -376,6 +383,10 @@ private:
     void buildSparse(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K) const;
     /// J_p = sum_Q g_Q B^Q_p over the kept tiles, unpacked into the full n x n J.
     void sparseCoulombFromG(const std::vector<double>& g, Matrix& J) const;
+    // Q-index compression (Claude Generated, Nov 2026, -qm.ri_qcomp_threshold; qm_ri.cpp section 4e)
+    /// m_T := U_k^T m_T (eigenvectors of the Gram matrix with eigenvalue > threshold), m_nfit := k; info for the stats.
+    void qcompProject(int threads, std::string& info);
+    int m_qcomp_k = 0;  ///< 0 = no compression, else the number of kept rows
     // occ-RI-K (Claude Generated, Nov 2026, -qm.ri_occ_threshold; qm_ri.cpp section 4d)
     /// J and K from the tiles with K from the localised factor of P; false (nothing written) for a density that has no
     /// Cholesky factor (npos != r: negative eigenvalues), the caller then runs buildSparse.

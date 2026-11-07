@@ -195,7 +195,8 @@ std::shared_ptr<qmri::RIJK> QMEngine::correlationRI(const std::string& file, std
                                                     std::string& why)
 {
     setup_ms = 0.0;
-    if (riActive() && m_ri && m_ri_file == file && m_ri->storedFP64()) {  // batched / FP32 SCF: own stored setup below
+    // batched / FP32 SCF and the Q-index compressed tensor (-qm.ri_qcomp_threshold, Nov 2026): own stored setup below
+    if (riActive() && m_ri && m_ri_file == file && m_ri->storedFP64() && !m_ri->qcompressed()) {
         src = "RI tensor of the SCF reused (-qm.ri " + m_ri_mode + ")";
         return m_ri;
     }

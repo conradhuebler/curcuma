@@ -12,8 +12,8 @@ SVP behaviour only; the documented def2-TZVP SCF failure is not tested. Modes (-
   repeat     occ-RI-K at 4 threads twice: SCF lines identical (bitwise for a fixed thread count).
   threads    occ-RI-K at --threads vs 4: |dE| <= 1e-9.
   gradient   -gradient with the option on must fail loud naming it.
-  invalid    open shell, eigen metric, batched storage, mixed precision, local fit and a negative value must
-             fail loud.
+  invalid    open shell, eigen metric, batched storage, mixed precision, local fit, -qm.ri_qcomp_threshold and a negative
+             value must fail loud.
 Plain python3 (no numpy).
 """
 import argparse, os, re, shutil, subprocess, sys, tempfile
@@ -138,6 +138,7 @@ if a.check == "invalid":
              (OC(a.thr) + ["-qm.ri_storage", "batched"], "needs stored storage"),
              (OC(a.thr) + ["-qm.ri_mixed_precision", "true"], "does not combine with -qm.ri_mixed_precision"),
              (OC(a.thr) + ["-qm.ri_fit_radius", "8"], "does not combine with -qm.ri_fit_radius"),
+             (OC(a.thr) + ["-qm.ri_qcomp_threshold", "1e-6"], "does not combine with -qm.ri_occ_threshold"),
              (OC(a.thr) + ["-charge", "1", "-spin", "1"], "closed shell"),
              (OC(-1), "must be >= 0")]
     ok = True

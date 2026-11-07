@@ -956,6 +956,28 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         why = fmt::format("-qm.ri_occ_threshold {:g} must be >= 0", opt.occ_threshold);
         return false;
     }
+    // -qm.ri_qcomp_threshold (Claude Generated, Nov 2026, Q-index compression; INACTIVE (2026-11): measured not
+    // beneficial, switch -qm.ri_qcomp_threshold; docs/QM_RI_QCOMP_2026-11.md): stored FP64 Cholesky-fitted RI-JK only
+    const bool qcomp = opt.qcomp_threshold > 0.0;
+    m_qcomp_k = 0;
+    if (opt.qcomp_threshold < 0.0 || std::isnan(opt.qcomp_threshold)) {
+        why = fmt::format("-qm.ri_qcomp_threshold {:g} must be >= 0", opt.qcomp_threshold);
+        return false;
+    }
+    if (qcomp) {
+        std::string bad;
+        if (!jk) bad = "needs -qm.ri jk";
+        else if (eig) bad = "needs -qm.ri_metric cholesky";
+        else if (storage == "batched") bad = "needs stored storage (-qm.ri_storage stored|auto, not batched)";
+        else if (opt.fp32) bad = "does not combine with -qm.ri_mixed_precision";
+        else if (opt.fit_radius > 0.0) bad = "does not combine with -qm.ri_fit_radius";
+        else if (occk) bad = "does not combine with -qm.ri_occ_threshold";
+        else if (opt.sparse_threshold > 0.0) bad = "does not combine with -qm.ri_sparse_threshold";
+        if (!bad.empty()) {
+            why = fmt::format("-qm.ri_qcomp_threshold {:g} ", opt.qcomp_threshold) + bad;
+            return false;
+        }
+    }
     m_sp.reset();
     m_oc_sel_frozen = false;
     m_oc_U.resize(0, 0);
@@ -1002,6 +1024,11 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
                 return false;
             }
         }
+    }
+    if (qcomp && (batched || fp32)) {  // auto storage fell back to batched: no stored tensor to project
+        why = fmt::format("-qm.ri_qcomp_threshold {:g} needs the stored FP64 tensor, which needs {:.0f} MB, above -qm.ri_max_memory_mb {:g}",
+                          opt.qcomp_threshold, need_mb, opt.max_memory_mb);
+        return false;
     }
 
     // Pairs and Schwarz factors
@@ -1116,8 +1143,13 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     int dropped = 0;
     m_metric_used = metric;
     Eigen::MatrixXd Ffit;  // eigen + (batched or FP32): w^-1/2 U^T
+    std::string qcomp_info;  // -qm.ri_qcomp_threshold (Nov 2026)
     if (metric == "cholesky") {
         Eigen::LLT<Eigen::MatrixXd> llt(Jn);
+        if (llt.info() != Eigen::Success && qcomp) {
+            why = "-qm.ri_qcomp_threshold needs the Cholesky metric, and the Cholesky factorisation of the RI metric failed";
+            return false;
+        }
         if (llt.info() != Eigen::Success && sparse) {
             why = std::string(opt.sparse_threshold > 0.0 ? "-qm.ri_sparse_threshold" : "-qm.ri_occ_threshold") +
                   " needs the Cholesky metric, and the Cholesky factorisation of the RI metric failed";
@@ -1148,6 +1180,8 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
             if (opt.mode == "jk") m_L.resize(0, 0);
             m_T.swap(T3);
             m_nfit = N;
+            // INACTIVE (2026-11): measured not beneficial, switch -qm.ri_qcomp_threshold (section 4e)
+            if (qcomp) qcompProject(threads, qcomp_info);
         }
     }
     std::string sparse_info;
@@ -1251,6 +1285,7 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         m_batched = batched;
     }
     if (sparse) storage_info = sparse_info;
+    if (qcomp) storage_info += "; " + qcomp_info;
 
     // FP32 tensor (mode jk): column chunks of whole orbital rows m (shells B), each computed in FP64, normalised,
     // fitted (L^-1 or w^-1/2 U^T, columns are independent) and rounded to FP32. Peak = FP32 tensor + one chunk.
@@ -1319,6 +1354,66 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         N, m_nfit, n, tensorMB(), m_metric_used, cond, t_schwarz, t_3c, blocks, blocks + skipped, t_2c, t_fac,
         t_chol > 0.0 ? fmt::format(" (Cholesky {:.1f} ms, solve {})", t_chol, solve_where) : std::string(), storage_info);
     return true;
+}
+
+// ---------------------------------------------------------------------------------
+// 4e. Q-index compression of the fitted RI-JK tensor (Claude Generated, Nov 2026, -qm.ri_qcomp_threshold > 0, an
+//     APPROXIMATION; measurements in docs/QM_RI_QCOMP_2026-11.md)
+//     INACTIVE (2026-11): measured not beneficial, switch -qm.ri_qcomp_threshold (default 0 = off). Kept in the tree
+//     for transparency and reproduction of the measurement only: def2-universal-JKFIT leaves 0-3 % of the rows to drop
+//     at ~1e-7 Eh, and the Gram matrix plus projection cost 4-7x the dense setup.
+// ---------------------------------------------------------------------------------
+//
+// B' = U_k^T B with U_k the eigenvectors of the Gram matrix M = B W B^T (W = 2 for the off-diagonal packed pairs, so M
+// is the full-matrix Frobenius Gram of the rows) whose eigenvalues exceed the threshold. (mn|ls)' = B^T U_k U_k^T B is
+// a Coulomb-metric fit in a subspace of the auxiliary space: positive semidefinite and below the RI integrals, so the
+// J energy stays a lower bound (Dunlap's robust-fit argument applied to the subspace); the builds see k < naux rows.
+// Determinism: per-thread Gram parts over fixed column chunks, static schedule, summed in thread order (bitwise for a
+// fixed thread count; another thread count changes M by rounding only).
+void RIJK::qcompProject(int threads, std::string& info)
+{
+    const auto tq = std::chrono::steady_clock::now();
+    const double qthr = m_opt.qcomp_threshold;
+    const int n = m_n, N = m_nfit;
+    const Eigen::Index npc = m_T.cols();
+    curcuma::ScopedBlasThreads blas_guard(1);
+    std::vector<double> wq((size_t)npc, std::sqrt(2.0));
+    for (int mm = 0; mm < n; ++mm) wq[(size_t)pairIndex(mm, mm)] = 1.0;
+    const Eigen::Index cw = 2048;
+    const Eigen::Index nch = (npc + cw - 1) / cw;
+    std::vector<Eigen::MatrixXd> Mt(threads, Eigen::MatrixXd::Zero(N, N));
+#pragma omp parallel for schedule(static) num_threads(threads)
+    for (Eigen::Index c = 0; c < nch; ++c) {
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        const Eigen::Index c0 = c * cw, w = std::min(cw, npc - c0);
+        Eigen::MatrixXd blk = m_T.middleCols(c0, w);
+        for (Eigen::Index j = 0; j < w; ++j) blk.col(j) *= wq[(size_t)(c0 + j)];
+        Mt[tid].noalias() += blk * blk.transpose();
+    }
+    Eigen::MatrixXd M = Mt[0];
+    for (int t = 1; t < threads; ++t) M += Mt[t];
+    Mt.clear();
+    const double t_gram = msSince(tq);
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(M);
+    const double t_eig = msSince(tq) - t_gram;
+    std::vector<int> keep;
+    for (int kq = 0; kq < N; ++kq)
+        if (es.eigenvalues()(kq) > qthr) keep.push_back(kq);
+    Eigen::MatrixXd UkT((Eigen::Index)keep.size(), (Eigen::Index)N);
+    for (size_t kq = 0; kq < keep.size(); ++kq) UkT.row(kq) = es.eigenvectors().col(keep[kq]).transpose();
+    Matrix Bc;
+    leftMultiplyRows(UkT, m_T, Bc, threads);
+    m_T.swap(Bc);
+    m_nfit = (int)keep.size();
+    m_qcomp_k = m_nfit;
+    info = fmt::format("Q-index compression (threshold {:.1e}, INACTIVE experiment): {} of {} fit rows kept ({:.3f}x fewer), smallest Gram "
+                       "eigenvalue {:.3e}; Gram {:.0f} ms, eigendecomposition {:.0f} ms, projection {:.0f} ms",
+                       qthr, m_nfit, N, m_nfit > 0 ? (double)N / m_nfit : 0.0, es.eigenvalues()(0), t_gram, t_eig,
+                       msSince(tq) - t_gram - t_eig);
 }
 
 RIJK::~RIJK() = default;
@@ -3953,6 +4048,7 @@ void QMEngine::readRIConfig(const json& config)
     num("ri_fit_radius", m_ri_fit_radius);
     num("ri_sparse_threshold", m_ri_sparse_threshold);  // Claude Generated (Nov 2026)
     num("ri_occ_threshold", m_ri_occ_threshold);        // Claude Generated (Nov 2026, occ-RI-K)
+    num("ri_qcomp_threshold", m_ri_qcomp_threshold);    // Claude Generated (Nov 2026, Q-index compression)
 }
 
 namespace {
@@ -4169,6 +4265,11 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
                "exchange, not the dense RI energy; run the gradient with -qm.ri_occ_threshold 0";
         return false;
     }
+    if (m_ri_qcomp_threshold > 0.0 && m_ri_mode == "jk") {  // Claude Generated (Nov 2026)
+        info = "RI gradient not implemented for the Q-index compressed tensor (-qm.ri_qcomp_threshold > 0): the SCF energy is "
+               "that of the projected tensor, not the dense RI energy; run the gradient with -qm.ri_qcomp_threshold 0";
+        return false;
+    }
     std::shared_ptr<qmri::RIJK> ri = m_ri;
     std::string rebuilt;
     if (!m_ri->storedFP64()) {
@@ -4355,13 +4456,16 @@ bool QMEngine::ensureRI() const
         opt.occ_threshold = m_ri_mode == "jk" ? m_ri_occ_threshold : 0.0;  // Claude Generated (Nov 2026, occ-RI-K)
         if (m_ri_mode != "jk" && m_ri_occ_threshold > 0.0)
             CurcumaLogger::warn("QM: -qm.ri_occ_threshold applies to -qm.ri jk only; ignored for -qm.ri " + m_ri_mode);
+        opt.qcomp_threshold = m_ri_mode == "jk" ? m_ri_qcomp_threshold : 0.0;  // Claude Generated (Nov 2026, Q-index compression)
+        if (m_ri_mode != "jk" && m_ri_qcomp_threshold > 0.0)
+            CurcumaLogger::warn("QM: -qm.ri_qcomp_threshold applies to -qm.ri jk only; ignored for -qm.ri " + m_ri_mode);
         if (m_ri_fit_radius > 0.0 && m_ri_mode == "jk" && m_ri_mixed_precision == "true")
             CurcumaLogger::warn("QM: -qm.ri_fit_radius > 0 runs batched FP64 builds; -qm.ri_mixed_precision is ignored");
         // -qm.ri_mixed_precision (Claude Generated, Oct 2026): true = FP32 tensor; auto = FP32 only when the FP64
         // tensor does not fit (host limit, or -qm.gpu_max_memory_mb with -gpu) but the FP32 one does.
         bool fp32 = m_ri_mode == "jk" && m_ri_mixed_precision == "true" && !(m_ri_fit_radius > 0.0);
         if (m_ri_mode == "jk" && m_ri_mixed_precision == "auto" && !(m_ri_fit_radius > 0.0) && !(m_ri_sparse_threshold > 0.0) &&
-            !(m_ri_occ_threshold > 0.0)) {
+            !(m_ri_occ_threshold > 0.0) && !(m_ri_qcomp_threshold > 0.0)) {
             const double np = (double)m_nbf * (m_nbf + 1) / 2.0, N = (double)riAuxCount(sh, !m_cartesian_d);
             const double mb64 = N * np * 8.0 / 1.0e6, mb32 = mb64 / 2.0;
             const bool dev_cap = gpuRequested() && m_gpu_max_memory_mb > 0.0;
@@ -4519,6 +4623,11 @@ bool QMEngine::gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::Ma
         m_gpu_ri_failed = true;
         curcuma::reportGpuFallback("qm_ri", m_ri_sparse_threshold > 0.0 ? "-qm.ri_sparse_threshold > 0: the sparse RI tensor has no device path, CPU builds"
                                                                          : "-qm.ri_occ_threshold > 0: occ-RI-K has no device path, CPU builds");
+        return false;
+    }
+    if (m_ri->qcompressed()) {  // Claude Generated (Nov 2026): INACTIVE experiment, never run on a device, counted once
+        m_gpu_ri_failed = true;
+        curcuma::reportGpuFallback("qm_ri", "-qm.ri_qcomp_threshold > 0: the Q-index compressed tensor has no validated device path, CPU builds");
         return false;
     }
     if (m_gpu_ri != "auto" && m_gpu_ri != "on" && m_gpu_ri != "true") {

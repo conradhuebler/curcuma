@@ -5,7 +5,7 @@
 #                                 (K flops below dense required; measured 89 %, +3.7e-9 Eh)
 #   qm_ri_occk_repeat_peo8        t 1e-6, 4 threads twice, SCF lines identical
 #   qm_ri_occk_gradient_refused   -gradient with the option on fails loud naming it
-#   qm_ri_occk_invalid            eigen metric, batched storage, mixed precision, local fit, open shell, negative value
+#   qm_ri_occk_invalid            eigen metric, batched storage, mixed precision, local fit, qcomp, open shell, negative value
 # Not tested here (documented in the doc): the def2-TZVP SCF failure, larger systems, timings.
 # Run:  ctest -L qm_ri_occk --output-on-failure
 find_package(Python3 COMPONENTS Interpreter QUIET)
