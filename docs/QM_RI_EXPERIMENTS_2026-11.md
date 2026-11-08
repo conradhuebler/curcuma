@@ -16,10 +16,18 @@ Five ideas were measured in this order. Read this table before trying one of the
 | 4 | occ-RI-K: Pipek-Mezey local occupied orbitals, per-(Q, orbital) supports | no-go | X = B L does not shrink (92-99 % of blocks kept up to C32); selections that follow P cost extra SCF iterations; TZVP does not converge | `-qm.ri_occ_threshold`, INACTIVE | [QM_RI_OCCK_2026-11.md](QM_RI_OCCK_2026-11.md) |
 | 5 | Q-index compression: project B onto Gram-matrix eigenvectors above a threshold | no-go | no spectral tail of def2-universal-JKFIT; 0-5 % of the rows at ~1e-7 Eh; setup cost exceeds the saving | `-qm.ri_qcomp_threshold`, INACTIVE | [QM_RI_QCOMP_2026-11.md](QM_RI_QCOMP_2026-11.md) |
 
+## Follow-up (Nov 8, 2026): the cheap items of the root-cause analysis
+
+[QM_RI_WHY_SLOWER_2026-11.md](QM_RI_WHY_SLOWER_2026-11.md) ranked the remaining overheads; the avoidable ones were then
+implemented and measured in [QM_RI_SPEED_2026-11.md](QM_RI_SPEED_2026-11.md): #2 (blocked kernel) is the default now,
+a thread-count-independent dynamic schedule (`-qm.ri_schedule`) and an idempotent start density for the first build
+(`-qm.scf_guess_idempotent`) came on top (C32H66/def2-SVP 29.4 -> 21.1 s, C16H34/def2-TZVP 9.1 -> 6.7 s at 24 threads);
+fusing the Coulomb pass into the exchange batches was measured and dropped. None of it changes the N^4 scaling.
+
 ## What is still true after all five
 
 - Integral-direct exact exchange is faster than every RI-JK variant at C64H130/def2-SVP (96 s against 236 s with the sparse
-  tensor, 358 s classic). RI-JK is fastest for def2-TZVP.
+  tensor, 358 s classic; 327 s with the Nov 8 defaults, 474 s classic in the same session). RI-JK is fastest for def2-TZVP.
 - The cost that remains is the dense rank update K += X X^T (about a third of the dense flops) and the RI setup
   (about 90 s at C64H130/SVP). All truncation ideas attack the part that the blocked kernel and the sparse tensor
   already shrank; none removes the N^4 scaling.
