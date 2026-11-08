@@ -66,7 +66,7 @@ const std::vector<std::string> kScfAll = { "scf_threshold", "scf_max_iterations"
 const std::vector<std::string> kQmScf = { "scf_max_iterations", "scf_threshold", "scf_convergence", "scf_energy_threshold",
                                           "scf_gradient_threshold", "scf_gradient_threshold_tight", "scf_mode",
                                           "scf_diis_start", "scf_diis_subspace", "scf_damping", "scf_allow_unconverged",
-                                          "scf_guess", "scf_early_screening", "scf_early_switch", "scf_warm_start",
+                                          "scf_guess", "scf_guess_idempotent", "scf_early_screening", "scf_early_switch", "scf_warm_start",
                                           "scf_extrapolation", "scf_extrapolation_order", "scf_verified_stop", "reference",
                                           "uhf_guess_mix", "scf_level_shift", "scf_level_shift_off",
                                           "scf_stability", "scf_stability_max_follow" };

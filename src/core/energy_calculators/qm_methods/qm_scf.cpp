@@ -397,10 +397,29 @@ bool QMEngine::runSCF()
     // Initial guess (m_scf_guess): SAD (default) or the bare core Hamiltonian
     // (zero density -> first Fock = H).
     m_density = buildInitialGuess();
+    // Idempotent start density (Claude Generated, Nov 8 2026; -qm.scf_guess_idempotent, see wantIdempotentGuess):
+    // cold starts only; the orbital factor is handed to the RI-JK build of the first iteration (riOccFactor).
+    bool idempotent_guess = false;
+    if (!m_last_warm_start && wantIdempotentGuess()) {
+        Eigen::MatrixXd Cocc;
+        double lam_occ = 0.0, lam_virt = 0.0;
+        const Matrix Pi = projectIdempotent(m_density, n_occ, Cocc, lam_occ, lam_virt);
+        if (Pi.size() != 0) {
+            idempotent_guess = true;
+            m_density = Pi;
+            if (riActive() && m_ri_mode == "jk") {
+                m_ri_occ_factor = std::sqrt(2.0) * Cocc;
+                m_ri_occ_density = m_density;
+            }
+            if (CurcumaLogger::get_verbosity() >= 3)
+                CurcumaLogger::param("SCF guess", fmt::format("idempotent projection of the {} density (natural occupations: lowest "
+                                                              "kept {:.4f}, highest dropped {:.4f})", m_scf_guess, lam_occ, lam_virt));
+        }
+    }
     if (CurcumaLogger::get_verbosity() >= 3)
         CurcumaLogger::param("SCF guess",
-                             fmt::format("{} (Tr(PS) = {:.6f})", m_last_warm_start ? "warm start" : m_scf_guess,
-                                         m_density.cwiseProduct(m_S).sum()));
+                             fmt::format("{}{} (Tr(PS) = {:.6f})", m_last_warm_start ? "warm start" : m_scf_guess,
+                                         idempotent_guess ? ", idempotent" : "", m_density.cwiseProduct(m_S).sum()));
 
     // Q-G4: device-resident loop (same iterations on device matrices); -1 = not usable or a
     // device error, then the host loop below runs from the same start density.
@@ -1154,9 +1173,30 @@ Matrix QMEngine::buildExtrapolatedGuess() const
     Eigen::MatrixXd P = Eigen::MatrixXd::Zero(m_nbf, m_nbf);
     for (int j = 0; j < w.size(); ++j) P.noalias() += w(j) * Eigen::MatrixXd(m_dens_hist[j]);
     if (!P.allFinite()) return Matrix();
-    const Eigen::MatrixXd Xc(m_X), Sc(m_S);
+    double lam_occ = 0.0, lam_virt = 0.0;
+    Eigen::MatrixXd Cocc;
+    const Matrix Pi = projectIdempotent(Matrix(P), n_occ, Cocc, lam_occ, lam_virt);
+    if (Pi.size() == 0 || !(lam_occ - lam_virt > 1.0)) return Matrix();
+    if (CurcumaLogger::get_verbosity() >= 3)
+        CurcumaLogger::param("SCF guess", fmt::format("{} extrapolation over {} densities (natural occupations: "
+                                                      "lowest occupied {:.4f}, highest virtual {:.4f})",
+                                                      m_scf_extrapolation, static_cast<int>(w.size()), lam_occ, lam_virt));
+    CurcumaLogger::citation(m_scf_extrapolation == "aspc" ? "aspc" : "density_extrapolation");
+    return Pi;
+}
+
+// Claude Generated (Nov 8 2026; the operations of buildExtrapolatedGuess of Oct 27 2026, unchanged bit for bit):
+// projection of a symmetric density P onto an idempotent closed-shell density in the current metric: natural
+// orbitals of M = (S X)^T P (S X) (X = S^-1/2, so S X = S^1/2), the n_occ largest occupations kept, C = X V_occ,
+// P' = 2 C C^T (Tr(P' S) = N exactly). Cocc = C (n x n_occ), lam_occ / lam_virt = lowest kept / highest dropped
+// occupation. Empty when the eigensolver fails or n_occ is not below the basis size. Used by the density
+// extrapolation and by -qm.scf_guess_idempotent (docs/QM_RI_SPEED_2026-11.md).
+Matrix QMEngine::projectIdempotent(const Matrix& P, int n_occ, Eigen::MatrixXd& Cocc, double& lam_occ, double& lam_virt) const
+{
+    if (n_occ <= 0 || m_X.size() == 0 || P.rows() != m_nbf || P.cols() != m_nbf) return Matrix();
+    const Eigen::MatrixXd Pc(P), Xc(m_X), Sc(m_S);
     const Eigen::MatrixXd SX = gemmThreaded(Sc, false, Xc, m_threads);
-    const Eigen::MatrixXd PSX = gemmThreaded(P, false, SX, m_threads);
+    const Eigen::MatrixXd PSX = gemmThreaded(Pc, false, SX, m_threads);
     Eigen::MatrixXd M = gemmThreaded(SX, true, PSX, m_threads);
     M = 0.5 * (M + M.transpose());
     Eigen::VectorXd lam;
@@ -1164,17 +1204,26 @@ Matrix QMEngine::buildExtrapolatedGuess() const
     if (!curcuma::eigsolver::solveSymmetric(M, lam, V, m_threads)) return Matrix();
     const int m = static_cast<int>(lam.size());
     if (m <= n_occ) return Matrix();
-    const double lam_occ = lam(m - n_occ), lam_virt = lam(m - n_occ - 1);  // ascending order
-    if (!(lam_occ - lam_virt > 1.0)) return Matrix();
+    lam_occ = lam(m - n_occ);       // ascending order
+    lam_virt = lam(m - n_occ - 1);
     const Eigen::MatrixXd Vo = V.rightCols(n_occ);
     const Eigen::MatrixXd CoT = gemmThreaded(Vo, true, Xc.transpose(), m_threads);  // (X V_occ)^T
     const Eigen::MatrixXd Ph = gemmThreaded(CoT, true, CoT, m_threads);
-    if (CurcumaLogger::get_verbosity() >= 3)
-        CurcumaLogger::param("SCF guess", fmt::format("{} extrapolation over {} densities (natural occupations: "
-                                                      "lowest occupied {:.4f}, highest virtual {:.4f})",
-                                                      m_scf_extrapolation, static_cast<int>(w.size()), lam_occ, lam_virt));
-    CurcumaLogger::citation(m_scf_extrapolation == "aspc" ? "aspc" : "density_extrapolation");
+    Cocc = CoT.transpose();
     return Matrix(Ph + Ph.transpose());  // = 2 C_occ C_occ^T
+}
+
+// Claude Generated (Nov 8 2026): -qm.scf_guess_idempotent. The superposed atomic start density (sad/atom) is not
+// idempotent: its eigen-factor has 2-2.3 times n_occ columns, and an RI-JK exchange build costs in proportion to that
+// rank (the first build cost 2.2 steady-state builds at C32H66/def2-SVP, 2.6 at C64H130). Projected onto its n_occ
+// most occupied natural orbitals the first build takes the orbital factor like every later one. The SCF fixed point
+// is the same; only the path changes. auto = RI-JK exchange only; true = every path; false = off.
+bool QMEngine::wantIdempotentGuess() const
+{
+    if (m_scf_guess_idempotent == "false") return false;
+    if (m_scf_guess == "h0") return false;  // zero density, nothing to project
+    if (m_scf_guess_idempotent == "true") return true;
+    return riActive() && m_ri_mode == "jk";
 }
 
 Matrix QMEngine::buildInitialGuess() const

@@ -310,6 +310,21 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
         m_grid_options.radii_adjust = config["grid_radii_adjust"].get<std::string>();
     if (config.contains("scf_guess") && config["scf_guess"].is_string())
         m_scf_guess = config["scf_guess"].get<std::string>();
+    // Claude Generated (Nov 8 2026): idempotent start density, auto | true | false (bool JSON accepted)
+    if (config.contains("scf_guess_idempotent")) {
+        const auto& v = config["scf_guess_idempotent"];
+        if (v.is_boolean())
+            m_scf_guess_idempotent = v.get<bool>() ? "true" : "false";
+        else if (v.is_string()) {
+            std::string s = v.get<std::string>();
+            for (char& c : s) c = (char)std::tolower((unsigned char)c);
+            if (s == "on" || s == "1") s = "true";
+            if (s == "off" || s == "0") s = "false";
+            if (s != "auto" && s != "true" && s != "false")
+                throw std::invalid_argument(fmt::format("scf_guess_idempotent '{}' is unknown; use auto, true or false", s));
+            m_scf_guess_idempotent = s;
+        }
+    }
     // WP5 (Claude Generated, Oct 2026): the XC functional follows the method name; -qm.vwn_variant picks the VWN fit
     // of lda and (WP7) of b3lyp. Default vwn5 for both (ORCA's B3LYP); Gaussian/libxc/PySCF B3LYP is vwn_rpa.
     if (m_functional == QMFunctional::LDA || m_functional == QMFunctional::B3LYP) {

@@ -303,6 +303,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(scf_guess, String, "atom",
           "SCF initial guess: sad (superposition of atomic densities from each atom's block of the molecular core Hamiltonian; the default until Oct 2026) | atom (superposition of spherically averaged, fractionally occupied atomic RHF densities, one atomic SCF per element in its own basis) | h0 (bare core Hamiltonian, i.e. zero density).",
           "SCF", {})
+    PARAM(scf_guess_idempotent, String, "auto",
+          "Project the sad/atom start density onto an idempotent closed-shell density before the first Fock build (Claude Generated, Nov 8 2026; docs/QM_RI_SPEED_2026-11.md): natural orbitals of P in the overlap metric, the n_occ most occupied kept, P = 2 C C^T (as Psi4's SAD without fractional occupation). auto (default) = only when RI-JK builds the exchange (the cost of a K build grows with the rank of the density: the superposed atomic density has 2-2.3 times n_occ columns, so the first build cost 2.2 steady-state builds at C32H66/def2-SVP, 2.6 at C64H130; with the projection the first build uses the n_occ orbitals directly) | true = always (also the exact path and RI-J) | false = never (the start density of Oct 2026). Changes the SCF path, not its fixed point: final energies differ by at most the SCF threshold (measured <= 1e-10 Eh on seven systems at the default threshold, iteration count the same on six, one more on C16H34/def2-SVP); not applied to warm starts, extrapolated densities, the h0 guess and the UHF/UKS loop.",
+          "SCF", {})
     // Claude Generated (Oct 2026): large-system integral-direct SCF (docs/QM_GPU_ROADMAP.md section 2)
     PARAM(scf_early_screening, Double, 1.0e-10,
           "Integral-direct SCF only: screening threshold of the J/K builds at the start of the SCF (e.g. 1e-10), replaced by eri_screening, with a full J/K build, once ||dP|| < scf_early_switch; convergence is only accepted with eri_screening, and the final J/K build always uses it. Not used for warm starts. 0 = off (eri_screening throughout).",
@@ -683,6 +686,9 @@ private:
     long m_geom_serial = 0;                  // incremented by UpdateMolecule()
     long m_dens_hist_serial = -1;            // geometry serial of m_dens_hist.front()
     Matrix buildExtrapolatedGuess() const;   // empty matrix if not applicable
+    /// Idempotent closed-shell projection of P (natural orbitals, n_occ kept; Claude Generated, Nov 8 2026); empty on failure.
+    Matrix projectIdempotent(const Matrix& P, int n_occ, Eigen::MatrixXd& Cocc, double& lam_occ, double& lam_virt) const;
+    bool wantIdempotentGuess() const;        // -qm.scf_guess_idempotent auto|true|false for this SCF
     // Integral-direct SCF (Sep 2026): shell-pair tables for recomputing J/K without
     // the stored tensor; rebuilt lazily per geometry (reset together with the ERI).
     std::string m_scf_direct = "auto";       // auto | on | off
@@ -790,6 +796,7 @@ private:
     std::string m_ri_storage = "auto";        ///< stored | batched | auto
     std::string m_ri_kernel = "blocked";      ///< classic | blocked (stored FP64 CPU J/K loop order, Nov 2026; blocked default since Nov 8 2026)
     std::string m_ri_schedule = "dynamic";    ///< dynamic | static (thread schedule of the blocked kernel, Nov 8 2026)
+    std::string m_scf_guess_idempotent = "auto";  ///< auto | true | false (idempotent start density, Nov 8 2026)
     double m_ri_batch_mb = 0.0;
     std::string m_gpu_ri_stream = "auto";     ///< auto | on | off
     double m_gpu_ri_chunk_mb = 0.0;

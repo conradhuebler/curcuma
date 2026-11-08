@@ -9,6 +9,8 @@ Both kernels form the same J and K from the stored packed FP64 tensor in a diffe
   static    -qm.ri_schedule static vs dynamic (blocked kernel, 4 threads): |dE| <= --tol, first-build max|dJ|, max|dK|
             <= --tol-jk from the static run's own kernel check line (CURCUMA_QM_RI_KERNEL_CHECK=1, vs classic); the
             log names "schedule static"; -qm.ri_schedule foo fails loud.
+  guess     -qm.scf_guess_idempotent auto (default with RI-JK) vs false: |dE| <= --tol (same fixed point, another SCF
+            path), the verbosity-3 log of the default run names the idempotent projection, the false run does not.
   energy    blocked vs classic: |dE| <= --tol (1e-10 Eh at scf_threshold 1e-10); CURCUMA_QM_RI_KERNEL_CHECK=1 line of the
             first build: max|dJ|, max|dK| <= --tol-jk (1e-11); the log names "kernel blocked"; E vs PySCF <= 1e-8.
   gradient  -gradient -dump_gradient: blocked vs classic max|dg| <= --tol-grad (1e-9 Eh/Bohr), blocked vs the PySCF DF
@@ -127,6 +129,17 @@ if a.check == "static":
           f"(tol {a.tol_jk:.0e}); unknown schedule {'fails loud' if loud else 'NOT REJECTED'}  {'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
 
+if a.check == "guess":
+    rc0, t0 = run(["-verbosity", "3"])
+    need(rc0, t0, "default run")
+    rc1, t1 = run(["-qm.scf_guess_idempotent", "false", "-verbosity", "3"])
+    need(rc1, t1, "scf_guess_idempotent false run")
+    d = energy(t1) - energy(t0)
+    marker = "idempotent projection" in t0 and "idempotent projection" not in t1
+    ok = abs(d) <= a.tol and marker
+    print(f"{a.mol}: E (idempotent guess off) - E (default) {d:+.2e} (tol {a.tol:.0e}); projection logged {'in the default run only' if marker else 'WRONG'}; "
+          f"iterations {len([l for l in scf_lines(t0) if 'SCF iter' in l])} vs {len([l for l in scf_lines(t1) if 'SCF iter' in l])}  {'ok' if ok else 'FAIL'}")
+    sys.exit(0 if ok else 1)
 
 if a.check == "energy":
     rc0, t0 = run(["-qm.ri_kernel", "classic"])
