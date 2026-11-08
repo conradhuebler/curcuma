@@ -3,8 +3,9 @@
 
 Both kernels form the same J and K from the stored packed FP64 tensor in a different order of operations
 (qm_ri.cpp, RIJK::build and RIJK::buildStoredBlocked; docs/QM_RI_KERNEL_2026-11.md). Modes (--check):
-  default   no flag vs -qm.ri_kernel classic: every printed SCF line and E_elec identical (the default is the old loop),
-            E vs PySCF (test_cases/qm_ri/reference.json) <= 1e-8 Eh.
+  default   no flag vs -qm.ri_kernel blocked: every printed SCF line and E_elec identical (the default is the blocked
+            kernel since Nov 8 2026), the log names "kernel blocked", E vs PySCF (test_cases/qm_ri/reference.json)
+            <= 1e-8 Eh.
   energy    blocked vs classic: |dE| <= --tol (1e-10 Eh at scf_threshold 1e-10); CURCUMA_QM_RI_KERNEL_CHECK=1 line of the
             first build: max|dJ|, max|dK| <= --tol-jk (1e-11); the log names "kernel blocked"; E vs PySCF <= 1e-8.
   gradient  -gradient -dump_gradient: blocked vs classic max|dg| <= --tol-grad (1e-9 Eh/Bohr), blocked vs the PySCF DF
@@ -95,14 +96,14 @@ BLOCKED = ["-qm.ri_kernel", "blocked"]
 if a.check == "default":
     rc0, t0 = run([])
     need(rc0, t0, "default run")
-    rc1, t1 = run(["-qm.ri_kernel", "classic"])
-    need(rc1, t1, "classic run")
+    rc1, t1 = run(BLOCKED)
+    need(rc1, t1, "blocked run")
     same = scf_lines(t0) == scf_lines(t1) and len(scf_lines(t0)) > 2
-    marker = "kernel blocked" not in t0 and "kernel blocked" not in t1
+    marker = "kernel blocked" in t0 and "kernel blocked" in t1
     dp = energy(t0) - ref["pyscf"]["jk"]
     ok = same and marker and abs(dp) <= 1e-8
-    print(f"{a.mol}: default and -qm.ri_kernel classic SCF lines {'identical' if same else 'DIFFER'} ({len(scf_lines(t0))} lines), "
-          f"E - PySCF {dp:+.2e}  {'ok' if ok else 'FAIL'}")
+    print(f"{a.mol}: default and -qm.ri_kernel blocked SCF lines {'identical' if same else 'DIFFER'} "
+          f"({len(scf_lines(t0))} lines), marker {'found' if marker else 'MISSING'}, E - PySCF {dp:+.2e}  {'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
 
 if a.check == "energy":

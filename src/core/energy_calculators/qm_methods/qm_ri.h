@@ -168,10 +168,10 @@ struct RIOptions {
     /// the global fit. Implies batched storage. 0 = exact global fit.
     double fit_radius = 0.0;
     /// Loop order of the stored FP64 J/K build (Claude Generated, Nov 2026; docs/QM_RI_KERNEL_2026-11.md): classic = one
-    /// dsymm per fit row on the row copied into a full n x n buffer, J accumulated per row | blocked = the packed row
-    /// staged in row blocks of kBlockRows rows (L2-sized buffer), two dgemm per block, J = B^T g in one pass after the
-    /// K loop. Same mathematics, other summation order (agreement ~1e-12 Eh). Other storages ignore it.
-    std::string kernel = "classic";
+    /// dsymm per fit row on the row copied into a full n x n buffer, J accumulated per row | blocked (default since
+    /// Nov 8 2026) = the packed row staged in row blocks of kBlockRows rows (L2-sized buffer), two dgemm per block.
+    /// Same mathematics, other summation order (agreement ~1e-12 Eh). Other storages ignore it.
+    std::string kernel = "blocked";
     /// Sparse fitted tensor (Claude Generated, Nov 2026; docs/QM_RI_SPARSE_2026-11.md), an APPROXIMATION: > 0 = B is
     /// set up in column chunks and kept only in the tiles (auxiliary atom A, orbital tile I, orbital tile J <= I) whose
     /// largest |B^Q_mn| (Q on A, m in I, n in J) exceeds this value; J and K are built from the kept tiles. 0 = the

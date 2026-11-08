@@ -4,7 +4,9 @@
 > ONE machine (Intel Core Ultra 9 285K, 8 P + 16 E cores, AVX2, no AVX-512, MKL sequential under OpenMP). Human
 > production test pending.
 
-Opt-in switch `-qm.ri_kernel classic|blocked` (default `classic` = the loop of Oct 2026, bitwise unchanged). It only
+Switch `-qm.ri_kernel classic|blocked`; `blocked` is the default since Nov 8 2026 (`classic` = the loop of Oct 2026,
+bitwise unchanged; the default decision, a thread-count-independent schedule and the idempotent first build:
+[QM_RI_SPEED_2026-11.md](QM_RI_SPEED_2026-11.md)). This document describes the opt-in state of Nov 6 2026. It only
 changes the CPU J/K build on the stored FP64 tensor (`RIJK::build` in `src/core/energy_calculators/qm_methods/qm_ri.cpp`,
 new `RIJK::buildStoredBlocked`). Batched, FP32 (`-qm.ri_mixed_precision`), local-fit and device builds, the RI gradient
 densities and the RI-MP2/LMP2 users of `tensor()` do not read it. Motivation and the earlier profile:
