@@ -31,6 +31,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -39,6 +40,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -943,6 +945,10 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         why = "unknown -qm.ri_kernel '" + opt.kernel + "' (use classic|blocked)";
         return false;
     }
+    if (opt.schedule != "dynamic" && opt.schedule != "static") {  // Claude Generated (Nov 8 2026)
+        why = "unknown -qm.ri_schedule '" + opt.schedule + "' (use dynamic|static)";
+        return false;
+    }
     // -qm.ri_sparse_threshold (Claude Generated, Nov 2026): only the stored FP64 Cholesky-fitted RI-JK tensor
     // -qm.ri_occ_threshold (Claude Generated, Nov 2026, section 4d) needs the same tile tensor (all tiles kept at
     // ri_sparse_threshold 0), so the same restrictions apply; the messages name the option that was set.
@@ -1584,6 +1590,18 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
     Matrix Jb, Kb;
     if (m_opt.kernel == "blocked") {
         buildStoredBlocked(V, npos, Jb, Kb);
+        // CURCUMA_QM_RI_KERNEL_HASH=1 (Claude Generated, Nov 8 2026): FNV-1a hash of the bytes of J and K of the first build
+        // of this setup, to compare runs bitwise (thread counts, schedules) without printing the matrices.
+        if (const char* hs = std::getenv("CURCUMA_QM_RI_KERNEL_HASH"); hs && hs[0] == '1' && !m_kernel_hashed) {
+            m_kernel_hashed = true;
+            auto fnv = [](const Matrix& M) {
+                const unsigned char* p = reinterpret_cast<const unsigned char*>(M.data());
+                unsigned long long h = 1469598103934665603ULL;
+                for (size_t i = 0; i < (size_t)M.size() * sizeof(double); ++i) h = (h ^ p[i]) * 1099511628211ULL;
+                return h;
+            };
+            CurcumaLogger::result(fmt::format("QM RI kernel hash: n={} nfit={} r={} J={:016x} K={:016x}", n, m_nfit, (int)V.cols(), fnv(Jb), fnv(Kb)));
+        }
         const char* chk = std::getenv("CURCUMA_QM_RI_KERNEL_CHECK");
         kernel_check = !m_kernel_checked && chk && chk[0] == '1';
         if (!kernel_check) {
@@ -1681,8 +1699,8 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
 }
 
 // ---------------------------------------------------------------------------------
-// 4. (cont.) Blocked J/K kernel on the stored packed tensor (Claude Generated, Nov 2026, -qm.ri_kernel blocked;
-//    measurements in docs/QM_RI_KERNEL_2026-11.md)
+// 4. (cont.) Blocked J/K kernel on the stored packed tensor (Claude Generated, Nov 2026, -qm.ri_kernel blocked, the
+//    default since Nov 8 2026; measurements in docs/QM_RI_KERNEL_2026-11.md and docs/QM_RI_SPEED_2026-11.md)
 // ---------------------------------------------------------------------------------
 //
 // The same quantities as the classic loop of build(), X^q = B^q V, g_q = sum_k s_k v_k . X^q_k, K = sum_q sum_k s_k
@@ -1697,20 +1715,83 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
 //   X[0:m0, :]  += A[0:m0, :] V[m0:m1, :] (the transposed half: column block I above the diagonal block)
 // Every element B(m, k) enters X(m, :) and, for k < m, X(k, :) exactly once, as in the symmetric product.
 // K: the classic SYRK per batch of nq rows (smaller batches than classic, nq r >= 256: measured slightly faster).
-// J: after the K loop, J_p = sum_Q g_Q B^Q_p over column chunks, Q in order (one more pass over B at stream bandwidth,
-// cheaper than the per-row update of a thread-private array). Deterministic for a fixed thread count (static batches,
-// K summed in thread order; J does not depend on the thread count).
+//
+// Two thread schedules (-qm.ri_schedule, Nov 8 2026):
+//   dynamic (default): the batches are taken in order by whichever thread is free (one atomic counter, so a P-core of a
+//     hybrid CPU takes more of them than an E-core). The SYRK of batch b goes into slot s = b mod kSlots: a thread
+//     holds slot s exclusively and waits (yield) until the slot has absorbed batch b - kSlots, so every slot sums its
+//     batches in the fixed order b = s, s + kSlots, ...; the slots are then summed in slot order. K is therefore
+//     bitwise independent of the thread count and of which thread ran which batch (J always was: one pass, Q in
+//     order). Deadlock-free: the earliest unfinished batch never waits. Memory: kSlots n^2 doubles (C32H66/def2-SVP
+//     0.31 GB beside the 8.7 GB tensor).
+//   static: equal batch ranges per thread (omp for schedule(static)), one K per thread summed in thread order (the
+//     code of Nov 6 2026, bitwise unchanged); reproducible only at a fixed thread count.
+// J = B^T g in one pass after the K loop in both schedules.
+namespace {
+constexpr int kBlockRows = 48;  // micro-benchmark: 32-64 within 2 %, 128 and more slower (L2)
+
+/// X^q = B^q V for the fit rows [Q0, Q0 + cnt) into Y (row block q at Y.data() + q n, leading dimension cnt n) and
+/// g_q = sum_k s_k v_k . X^q_k into g[q]. A: staging buffer of kBlockRows x n doubles. Claude Generated (Nov 2026).
+void stageBatchBlocked(const double* T, Eigen::Index np, int n, const Eigen::MatrixXd& V, int npos, int Q0, int cnt,
+                       Eigen::MatrixXd& Y, std::vector<double>& A, double* g)
+{
+    using OStride = Eigen::OuterStride<>;
+    const int r = (int)V.cols();
+    const Eigen::Index ldy = (Eigen::Index)cnt * n;
+    Y.resize(ldy, r);
+    for (int q = 0; q < cnt; ++q) {
+        const double* tq = T + (size_t)(Q0 + q) * np;
+        Eigen::Map<Eigen::MatrixXd, 0, OStride> X(Y.data() + (size_t)q * n, n, r, OStride(ldy));
+        for (int m0 = 0; m0 < n; m0 += kBlockRows) {
+            const int m1 = std::min(n, m0 + kBlockRows), w = m1 - m0;
+            for (int i = 0; i < w; ++i) {
+                const int m = m0 + i;
+                std::memcpy(A.data() + (size_t)i * m1, tq + (size_t)m * (m + 1) / 2, sizeof(double) * (size_t)(m + 1));
+            }
+            for (int i = 0; i < w; ++i)
+                for (int j = i + 1; j < w; ++j) A[(size_t)i * m1 + m0 + j] = A[(size_t)j * m1 + m0 + i];
+            Eigen::Map<const Eigen::MatrixXd, 0, OStride> Ab(A.data(), m1, w, OStride(m1));
+            X.middleRows(m0, w).noalias() = Ab.transpose() * V.topRows(m1);
+            if (m0 > 0) X.topRows(m0).noalias() += Ab.topRows(m0) * V.middleRows(m0, w);
+        }
+        double gq = 0.0;
+        for (int k = 0; k < r; ++k) {
+            const double d = V.col(k).dot(X.col(k));
+            gq += k < npos ? d : -d;
+        }
+        g[q] = gq;
+    }
+}
+
+/// K_l += Y+ Y+^T - Y- Y-^T (lower triangle) for the staged batch. Claude Generated (Nov 2026).
+void rankUpdateBlocked(const Eigen::MatrixXd& Y, int n, int cnt, int npos, int nneg, Eigen::MatrixXd& Kl)
+{
+    if (npos > 0) {
+        Eigen::Map<const Eigen::MatrixXd> Yp(Y.data(), n, (Eigen::Index)cnt * npos);
+        Kl.selfadjointView<Eigen::Lower>().rankUpdate(Yp, 1.0);
+    }
+    if (nneg > 0) {
+        Eigen::Map<const Eigen::MatrixXd> Yn(Y.data() + (size_t)cnt * n * npos, n, (Eigen::Index)cnt * nneg);
+        Kl.selfadjointView<Eigen::Lower>().rankUpdate(Yn, -1.0);
+    }
+}
+}  // namespace
+
 void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K) const
 {
-    constexpr int kBlockRows = 48;  // micro-benchmark: 32-64 within 2 %, 128 and more slower (L2)
+    constexpr int kSlots = 64;  // dynamic schedule: accumulator slots, a constant so that the result is thread-count independent
     const int n = m_n, threads = std::max(1, m_opt.threads);
     const int r = (int)V.cols(), nneg = r - npos;
     const Eigen::Index np = npair();
     const int nq = std::clamp(256 / std::max(1, r) + 1, 2, 64);
     const int nbatch = (m_nfit + nq - 1) / nq;
-    using OStride = Eigen::OuterStride<>;
-    std::vector<Eigen::MatrixXd> Kt(threads);
-    std::vector<double> g((size_t)std::max(1, m_nfit), 0.0);
+    const bool dynamic = m_opt.schedule != "static";
+    const int nslot = dynamic ? std::min(kSlots, std::max(1, nbatch)) : threads;
+    std::vector<Eigen::MatrixXd> Kt(nslot);
+    std::vector<double> g((size_t)std::max(1, m_nfit), 0.0);  // every g_Q written exactly once, by the thread of its batch
+    std::vector<std::atomic<int>> absorbed(dynamic ? nslot : 0);  // dynamic: batches summed into each slot so far
+    for (auto& a : absorbed) a.store(0, std::memory_order_relaxed);
+    std::atomic<int> next_batch{ 0 };
 #pragma omp parallel num_threads(threads)
     {
 #ifdef _OPENMP
@@ -1718,53 +1799,48 @@ void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Mat
 #else
         const int tid = 0;
 #endif
-        Eigen::MatrixXd& Kl = Kt[tid];
-        Kl = Eigen::MatrixXd::Zero(n, n);
         Eigen::MatrixXd Y;
         std::vector<double> A((size_t)std::min(kBlockRows, n) * n);
+        if (dynamic) {
 #pragma omp for schedule(static)
-        for (int b = 0; b < nbatch; ++b) {
-            const int Q0 = b * nq, cnt = std::min(nq, m_nfit - Q0);
-            const Eigen::Index ldy = (Eigen::Index)cnt * n;
-            Y.resize(ldy, r);
-            for (int q = 0; q < cnt; ++q) {
-                const double* tq = m_T.data() + (size_t)(Q0 + q) * np;
-                Eigen::Map<Eigen::MatrixXd, 0, OStride> X(Y.data() + (size_t)q * n, n, r, OStride(ldy));
-                for (int m0 = 0; m0 < n; m0 += kBlockRows) {
-                    const int m1 = std::min(n, m0 + kBlockRows), w = m1 - m0;
-                    for (int i = 0; i < w; ++i) {
-                        const int m = m0 + i;
-                        std::memcpy(A.data() + (size_t)i * m1, tq + (size_t)m * (m + 1) / 2, sizeof(double) * (size_t)(m + 1));
-                    }
-                    for (int i = 0; i < w; ++i)
-                        for (int j = i + 1; j < w; ++j) A[(size_t)i * m1 + m0 + j] = A[(size_t)j * m1 + m0 + i];
-                    Eigen::Map<const Eigen::MatrixXd, 0, OStride> Ab(A.data(), m1, w, OStride(m1));
-                    X.middleRows(m0, w).noalias() = Ab.transpose() * V.topRows(m1);
-                    if (m0 > 0) X.topRows(m0).noalias() += Ab.topRows(m0) * V.middleRows(m0, w);
-                }
-                double gq = 0.0;
-                for (int k = 0; k < r; ++k) {
-                    const double d = V.col(k).dot(X.col(k));
-                    gq += k < npos ? d : -d;
-                }
-                g[(size_t)(Q0 + q)] = gq;
+            for (int s = 0; s < nslot; ++s) Kt[s] = Eigen::MatrixXd::Zero(n, n);  // zeroed in parallel, barrier before the batches
+            for (;;) {
+                const int b = next_batch.fetch_add(1, std::memory_order_relaxed);
+                if (b >= nbatch) break;
+                const int Q0 = b * nq, cnt = std::min(nq, m_nfit - Q0);
+                stageBatchBlocked(m_T.data(), np, n, V, npos, Q0, cnt, Y, A, g.data() + Q0);
+                const int s = b % nslot, k = b / nslot;
+                while (absorbed[s].load(std::memory_order_acquire) != k) std::this_thread::yield();
+                rankUpdateBlocked(Y, n, cnt, npos, nneg, Kt[s]);
+                absorbed[s].store(k + 1, std::memory_order_release);
             }
-            if (npos > 0) {
-                Eigen::Map<const Eigen::MatrixXd> Yp(Y.data(), n, (Eigen::Index)cnt * npos);
-                Kl.selfadjointView<Eigen::Lower>().rankUpdate(Yp, 1.0);
-            }
-            if (nneg > 0) {
-                Eigen::Map<const Eigen::MatrixXd> Yn(Y.data() + (size_t)cnt * n * npos, n, (Eigen::Index)cnt * nneg);
-                Kl.selfadjointView<Eigen::Lower>().rankUpdate(Yn, -1.0);
+        } else {
+            Eigen::MatrixXd& Kl = Kt[tid];
+            Kl = Eigen::MatrixXd::Zero(n, n);
+#pragma omp for schedule(static)
+            for (int b = 0; b < nbatch; ++b) {
+                const int Q0 = b * nq, cnt = std::min(nq, m_nfit - Q0);
+                stageBatchBlocked(m_T.data(), np, n, V, npos, Q0, cnt, Y, A, g.data() + Q0);
+                rankUpdateBlocked(Y, n, cnt, npos, nneg, Kl);
             }
         }
     }
+    // K = sum over slots in slot order (dynamic: columns in parallel, each element summed sequentially; static: as before)
     Eigen::MatrixXd Ks = Eigen::MatrixXd::Zero(n, n);
-    for (int t = 0; t < threads; ++t)
-        if (Kt[t].size())
-            for (int q = 0; q < n; ++q)
-                for (int m = q; m < n; ++m) Ks(m, q) += Kt[t](m, q);
-    // J_p = sum_Q g_Q B^Q_p: column chunks in parallel, Q summed in order (as coulomb())
+    if (dynamic) {
+#pragma omp parallel for schedule(static) num_threads(threads)
+        for (int q = 0; q < n; ++q)
+            for (int s = 0; s < nslot; ++s)
+                for (int m = q; m < n; ++m) Ks(m, q) += Kt[s](m, q);
+    } else {
+        for (int t = 0; t < nslot; ++t)
+            if (Kt[t].size())
+                for (int q = 0; q < n; ++q)
+                    for (int m = q; m < n; ++m) Ks(m, q) += Kt[t](m, q);
+    }
+    // J_p = sum_Q g_Q B^Q_p: column chunks in parallel, Q summed in order (as coulomb()); independent of threads and schedule.
+    // Fusing this contraction into the batches (J_s += g_q B^q right after the SYRK) was measured and dropped: the
+    // read-modify-write of a full-length J per batch costs more than this pass (docs/QM_RI_SPEED_2026-11.md, item D).
     std::vector<double> Jp((size_t)np, 0.0);
     const Eigen::Index chunk = 1024, nchunks = (np + chunk - 1) / chunk;
 #pragma omp parallel for schedule(static) num_threads(threads)
@@ -4031,6 +4107,7 @@ void QMEngine::readRIConfig(const json& config)
     // Resource-saving RI-JK (Claude Generated, Oct 2026)
     m_ri_storage = lowerStr(optString(config, "ri_storage", m_ri_storage));
     m_ri_kernel = lowerStr(optString(config, "ri_kernel", m_ri_kernel));  // Claude Generated (Nov 2026)
+    m_ri_schedule = lowerStr(optString(config, "ri_schedule", m_ri_schedule));  // Claude Generated (Nov 8 2026)
     m_gpu_ri_stream = lowerStr(optString(config, "gpu_ri_stream", m_gpu_ri_stream));
     m_ri_mixed_precision = lowerStr(optString(config, "ri_mixed_precision", m_ri_mixed_precision));
     if (m_ri_mixed_precision == "on") m_ri_mixed_precision = "true";
@@ -4359,7 +4436,7 @@ void QMEngine::riReport() const
                               100.0 * m_ri->sparseFraction(),
                               m_ri_occ_threshold > 0.0 ? fmt::format(", occ-RI-K threshold {:.1e}", m_ri_occ_threshold) : std::string());
         } else if (m_ri_kernel == "blocked" && m_ri_mode == "jk" && m_ri->storedFP64()) {
-            dev = "CPU, kernel blocked";  // -qm.ri_kernel (Nov 2026); classic keeps the old text
+            dev = "CPU, kernel blocked, schedule " + m_ri_schedule;  // -qm.ri_kernel/-qm.ri_schedule (Nov 2026); classic keeps the old text
         }
         CurcumaLogger::info(fmt::format("QM: RI-{} J/K builds: {} in {:.1f} ms ({:.2f} ms each; density factorisation {:.1f} ms; {}; storage {})",
                                         m_ri_mode == "j" ? "J" : "JK", m_ri_builds, m_ri_build_ms, m_ri_build_ms / m_ri_builds,
@@ -4444,6 +4521,7 @@ bool QMEngine::ensureRI() const
         opt.threads = m_threads;
         opt.storage = m_ri_storage;
         opt.kernel = m_ri_kernel;
+        opt.schedule = m_ri_schedule;
         opt.batch_mb = m_ri_batch_mb;
         opt.fit_radius = m_ri_fit_radius;
         opt.sparse_threshold = m_ri_mode == "jk" ? m_ri_sparse_threshold : 0.0;  // Claude Generated (Nov 2026)

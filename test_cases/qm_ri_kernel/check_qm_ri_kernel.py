@@ -3,9 +3,12 @@
 
 Both kernels form the same J and K from the stored packed FP64 tensor in a different order of operations
 (qm_ri.cpp, RIJK::build and RIJK::buildStoredBlocked; docs/QM_RI_KERNEL_2026-11.md). Modes (--check):
-  default   no flag vs -qm.ri_kernel blocked: every printed SCF line and E_elec identical (the default is the blocked
-            kernel since Nov 8 2026), the log names "kernel blocked", E vs PySCF (test_cases/qm_ri/reference.json)
-            <= 1e-8 Eh.
+  default   no flag vs -qm.ri_kernel blocked -qm.ri_schedule dynamic: every printed SCF line and E_elec identical (the
+            default is the blocked kernel with the dynamic schedule since Nov 8 2026), the log names "kernel blocked,
+            schedule dynamic", E vs PySCF (test_cases/qm_ri/reference.json) <= 1e-8 Eh.
+  static    -qm.ri_schedule static vs dynamic (blocked kernel, 4 threads): |dE| <= --tol, first-build max|dJ|, max|dK|
+            <= --tol-jk from the static run's own kernel check line (CURCUMA_QM_RI_KERNEL_CHECK=1, vs classic); the
+            log names "schedule static"; -qm.ri_schedule foo fails loud.
   energy    blocked vs classic: |dE| <= --tol (1e-10 Eh at scf_threshold 1e-10); CURCUMA_QM_RI_KERNEL_CHECK=1 line of the
             first build: max|dJ|, max|dK| <= --tol-jk (1e-11); the log names "kernel blocked"; E vs PySCF <= 1e-8.
   gradient  -gradient -dump_gradient: blocked vs classic max|dg| <= --tol-grad (1e-9 Eh/Bohr), blocked vs the PySCF DF
@@ -96,15 +99,34 @@ BLOCKED = ["-qm.ri_kernel", "blocked"]
 if a.check == "default":
     rc0, t0 = run([])
     need(rc0, t0, "default run")
-    rc1, t1 = run(BLOCKED)
-    need(rc1, t1, "blocked run")
+    rc1, t1 = run(BLOCKED + ["-qm.ri_schedule", "dynamic"])
+    need(rc1, t1, "blocked/dynamic run")
     same = scf_lines(t0) == scf_lines(t1) and len(scf_lines(t0)) > 2
-    marker = "kernel blocked" in t0 and "kernel blocked" in t1
+    marker = "kernel blocked, schedule dynamic" in t0 and "kernel blocked, schedule dynamic" in t1
     dp = energy(t0) - ref["pyscf"]["jk"]
     ok = same and marker and abs(dp) <= 1e-8
-    print(f"{a.mol}: default and -qm.ri_kernel blocked SCF lines {'identical' if same else 'DIFFER'} "
+    print(f"{a.mol}: default and -qm.ri_kernel blocked -qm.ri_schedule dynamic SCF lines {'identical' if same else 'DIFFER'} "
           f"({len(scf_lines(t0))} lines), marker {'found' if marker else 'MISSING'}, E - PySCF {dp:+.2e}  {'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
+
+if a.check == "static":
+    rc0, t0 = run(BLOCKED + ["-qm.ri_schedule", "dynamic"])
+    need(rc0, t0, "dynamic run")
+    rc1, t1 = run(BLOCKED + ["-qm.ri_schedule", "static"], env={"CURCUMA_QM_RI_KERNEL_CHECK": "1"})
+    need(rc1, t1, "static run")
+    m = re.search(r"QM RI kernel check: n=(\d+) nfit=(\d+) r=(\d+) max\|dJ\|=(\S+) max\|dK\|=(\S+)", t1)
+    if not m or "schedule static" not in t1:
+        print(t1[-3000:])
+        sys.exit("static schedule did not run (no check line / no 'schedule static' in the build statistics)")
+    dJ, dK = float(m.group(4)), float(m.group(5))
+    d = energy(t1) - energy(t0)
+    rc2, t2 = run(BLOCKED + ["-qm.ri_schedule", "foo"])
+    loud = rc2 != 0 and "unknown -qm.ri_schedule" in t2
+    ok = abs(d) <= a.tol and dJ <= a.tol_jk and dK <= a.tol_jk and loud
+    print(f"{a.mol}: E static - dynamic {d:+.2e} (tol {a.tol:.0e}); static first build vs classic max|dJ|={dJ:.2e} max|dK|={dK:.2e} "
+          f"(tol {a.tol_jk:.0e}); unknown schedule {'fails loud' if loud else 'NOT REJECTED'}  {'ok' if ok else 'FAIL'}")
+    sys.exit(0 if ok else 1)
+
 
 if a.check == "energy":
     rc0, t0 = run(["-qm.ri_kernel", "classic"])

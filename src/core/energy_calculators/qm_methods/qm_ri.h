@@ -172,6 +172,11 @@ struct RIOptions {
     /// Nov 8 2026) = the packed row staged in row blocks of kBlockRows rows (L2-sized buffer), two dgemm per block.
     /// Same mathematics, other summation order (agreement ~1e-12 Eh). Other storages ignore it.
     std::string kernel = "blocked";
+    /// Thread schedule of the blocked kernel (Claude Generated, Nov 8 2026; docs/QM_RI_SPEED_2026-11.md): dynamic =
+    /// batches taken by any free thread, rank updates accumulated into 64 fixed slots in a fixed order (J and K bitwise
+    /// independent of the thread count) | static = equal batch ranges per thread, one K per thread (the code of
+    /// Nov 6 2026; bitwise only at a fixed thread count). J = B^T g after the K loop in both.
+    std::string schedule = "dynamic";
     /// Sparse fitted tensor (Claude Generated, Nov 2026; docs/QM_RI_SPARSE_2026-11.md), an APPROXIMATION: > 0 = B is
     /// set up in column chunks and kept only in the tiles (auxiliary atom A, orbital tile I, orbital tile J <= I) whose
     /// largest |B^Q_mn| (Q on A, m in I, n in J) exceeds this value; J and K are built from the kept tiles. 0 = the
@@ -346,6 +351,7 @@ private:
     mutable bool m_fp32_arith = true;
     mutable double m_fp_ms = 0;
     mutable bool m_kernel_checked = false;          ///< CURCUMA_QM_RI_KERNEL_CHECK done for this setup
+    mutable bool m_kernel_hashed = false;           ///< CURCUMA_QM_RI_KERNEL_HASH printed for this setup (Nov 8 2026)
     /// Raw (unnormalised) rows (P|mn) for aux shells [c0, c1) and the orbital shell pairs `pairs` (indices into the
     /// Direct pair list) into out (row P - first row of c0, column pairIndex - col0, leading dimension ld); out zeroed by
     /// the caller. Same kernel, transforms and screen as the stored setup, so the values are bitwise the same.

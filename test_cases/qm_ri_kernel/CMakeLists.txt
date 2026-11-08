@@ -1,7 +1,9 @@
 # -qm.ri_kernel classic|blocked (Claude Generated, Nov 2026; docs/QM_RI_KERNEL_2026-11.md): the blocked CPU RI-JK J/K
 # loop on the stored packed FP64 tensor against the classic loop, same mathematics, other summation order.
-#   qm_ri_kernel_default_<mol>    no flag == -qm.ri_kernel blocked (the default since Nov 8 2026), every printed SCF line
-#                                 identical, E vs PySCF 1e-8
+#   qm_ri_kernel_default_<mol>    no flag == -qm.ri_kernel blocked -qm.ri_schedule dynamic (the default since Nov 8 2026),
+#                                 every printed SCF line identical, E vs PySCF 1e-8
+#   qm_ri_kernel_static_<mol>     -qm.ri_schedule static vs dynamic: |dE| <= 1e-10, static first build vs classic <= 1e-11,
+#                                 unknown schedule name = error
 #   qm_ri_kernel_energy_<mol>     blocked vs classic: first-build max|dJ|, max|dK| <= 1e-11, |dE| <= 1e-10 Eh, PySCF 1e-8
 #   qm_ri_kernel_grad_<mol>       gradient blocked vs classic <= 1e-9 Eh/Bohr, vs the PySCF DF gradient <= 5e-10
 #   qm_ri_kernel_repeat_benzene   blocked, 4 threads, twice: SCF lines and gradient file identical
@@ -20,7 +22,9 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME qm_ri_kernel_default_${_mol} COMMAND ${_RK} --mol ${_mol} --check default)
         add_test(NAME qm_ri_kernel_energy_${_mol} COMMAND ${_RK} --mol ${_mol} --check energy)
         add_test(NAME qm_ri_kernel_grad_${_mol} COMMAND ${_RK} --mol ${_mol} --check gradient)
-        list(APPEND _rk_tests qm_ri_kernel_default_${_mol} qm_ri_kernel_energy_${_mol} qm_ri_kernel_grad_${_mol})
+        add_test(NAME qm_ri_kernel_static_${_mol} COMMAND ${_RK} --mol ${_mol} --check static)
+        list(APPEND _rk_tests qm_ri_kernel_default_${_mol} qm_ri_kernel_energy_${_mol} qm_ri_kernel_grad_${_mol}
+            qm_ri_kernel_static_${_mol})
     endforeach()
     add_test(NAME qm_ri_kernel_repeat_benzene COMMAND ${_RK} --mol benzene --check repeat)
     add_test(NAME qm_ri_kernel_threads_benzene COMMAND ${_RK} --mol benzene --check threads --threads 1,3,8)
