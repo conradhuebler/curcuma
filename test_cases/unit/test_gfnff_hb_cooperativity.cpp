@@ -657,8 +657,41 @@ static Mol waterRing7(double R)
     return m;
 }
 
+// (g) strength weighting (Nov 10, 2026): water bonds have s = 1 (p = 1 bitwise equal to p = 0); with the reference
+//     doubled every s is 1/2, so hbcoop must be 1/4 (p = 1) resp. 1/2 (p = 0.5) of the unweighted value; gradient rows scale alike.
+static void testStrength(const char* label, const Mol& m)
+{
+    std::printf("(g) strength weighting: %s\n", label);
+    json c0 = configTerm("on", m.m_has_pbc);
+    c0["hb_coop_strength_power"] = 0.0;
+    json c1 = c0;
+    c1["hb_coop_strength_power"] = 1.0;
+    Matrix g0, g1, gh;
+    const double e0 = termEnergy(m, c0, true, &g0), e1 = termEnergy(m, c1, true, &g1);
+    // s = 1 up to the last bits: the topology charges of the water molecules of one cluster agree to about 1e-15, not bitwise
+    check(std::abs(e1 - e0) <= 1e-13 * std::abs(e0) && maxAbsDiff(g0, g1) <= 1e-13 * g0.cwiseAbs().maxCoeff(), std::string(label) + ": water s = 1: p = 1 equals p = 0 (energy rel., gradient max abs rel.)", std::abs(e1 - e0) / std::abs(e0), 1e-13);
+    json c2 = c1;
+    c2["hb_coop_strength_ref"] = 2.0 * 0.087702942359245445;
+    const double e2 = termEnergy(m, c2, true, &gh);
+    check(std::abs(e2 - 0.25 * e0) <= 1e-14 * std::abs(e0), std::string(label) + ": reference doubled, p = 1: hbcoop = 1/4 (rel.)", std::abs(e2 - 0.25 * e0) / std::max(std::abs(e0), 1e-30), 1e-14);
+    json c3 = c2;
+    c3["hb_coop_strength_power"] = 0.5;
+    const double e3 = termEnergy(m, c3, false);
+    check(std::abs(e3 - 0.5 * e0) <= 1e-14 * std::abs(e0), std::string(label) + ": reference doubled, p = 0.5: hbcoop = 1/2 (rel.)", std::abs(e3 - 0.5 * e0) / std::max(std::abs(e0), 1e-30), 1e-14);
+    // the term's own gradient scales with the same factor: difference of total gradients (p=1, ref doubled) - (off) = 1/4 of (p=0) - (off)
+    Matrix goff;
+    json coff = configTerm("off", m.m_has_pbc);
+    termEnergy(m, coff, true, &goff);
+    const double d = maxAbsDiff(gh - goff, 0.25 * (g0 - goff));
+    check(d <= 1e-14 * std::max((g0 - goff).cwiseAbs().maxCoeff(), 1e-30), std::string(label) + ": term gradient scales by 1/4 (max abs diff, Eh/Bohr)", d, 1e-14 * (g0 - goff).cwiseAbs().maxCoeff());
+}
+
 int main()
 {
+    {
+        CurcumaLogger::set_verbosity(0);
+        testStrength("ring hexamer + centre", waterRing7(2.75));
+    }
     {
         // (f) first on the H-bonded structures, then the former checks
         CurcumaLogger::set_verbosity(0);

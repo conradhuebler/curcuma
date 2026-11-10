@@ -1064,6 +1064,8 @@ public:
         double cos0 = -1.0 / 3.0;                     ///< cos(109.47 deg)
         int lin_power = 1;                            ///< m
         double beta = 1.0;                            ///< radial factor exp(-beta (r_HB - r0)) per bond, 1/Bohr units set by the caller
+        double strength_power = 1.0;                  ///< p: pair energy times (s_t s_t')^p, s = acidity_A basicity_B Q_A Q_B scale / strength_ref (ATM-like: the three-body strength follows the pair strengths); 0 = off
+        double strength_ref = 0.087702942359245445;    ///< the water value of acidity_A basicity_B Q_A Q_B scale (s = 1 for water)
         double r0 = 1.9 / 0.52917721067;              ///< Bohr (1.9 A)
     };
     void setHBCoopTerm(const HBCoopParams& p) { m_hbcoop = p; }
@@ -1221,7 +1223,7 @@ private:
     std::vector<int> m_hb_coop_don_off, m_hb_coop_don_list;  ///< CSR by donor atom A: the entries this atom donates
     void computeHBCooperativityCounts();  ///< main thread, before the partitions (reads m_geometry and m_hbonds)
     HBCoopParams m_hbcoop;                ///< adjacent-pair cooperativity term (setHBCoopTerm); enabled = false is the reference
-    struct HBCoopTriple { int A, H, B; };
+    struct HBCoopTriple { int A, H, B; int hb; double s; };  ///< hb = index into m_hbonds; s = HB strength prefactor of the triple relative to water (strength weighting)
     struct HBCoopPair { int motif; int t1, t2; int M; };  ///< motif 0 seq (t1 accepted by M, t2 donated), 1 dd, 2 aa
     std::vector<HBCoopTriple> m_hbcoop_tr;
     std::vector<HBCoopPair> m_hbcoop_pairs;

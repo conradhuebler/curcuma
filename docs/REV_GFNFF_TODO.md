@@ -634,7 +634,7 @@ dataset-fitted values 2.6 on the thermal geometries); octamer d2d snapshots (tes
 and 2.8 (B). Liquid test (3 seeds each): structure repaired like round 1 (g_OO minimum 3.29 A, coordination 4.8, <q>
 0.64) but density unchanged, 1.023 +- 0.011 (off: 1.023 +- 0.010, n = 4): the +2.6 % density excess is a two-body
 problem, not cooperativity. GMTKN55 HB subsets within 0.02 except WATER27 21.4 -> 18.8 (better) and SCONF 2.24 -> 3.07
-(worse). Open: two-body O...O curve and angular form (#20), SCONF over-stabilisation, non-water donors/acceptors.
+(worse). SCONF fix (Nov 10): strength weighting (s_t s_t')^1, s = raw topology-charge HB prefactor relative to water, capped at 1: SCONF 1.32 -> 1.39 (limit +0.2 met), WATER27 27.0, PCONF21 2.03 (= off), other conformer sets unchanged, water bitwise to 1e-15; liquid with the final defaults (n = 3): density 1.007 +- 0.004, g_OO minimum 3.3 A, coordination 4.8, <q> 0.655; thermal-cluster overbinding untouched (two-body). Open: two-body O...O curve and angular form (#20), non-water donors/acceptors.
 
 ## How to add to this list
 

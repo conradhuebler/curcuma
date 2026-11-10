@@ -83,8 +83,52 @@ scan of round 1: GFN-FF 0.7 to 0.8 too deep between 2.8 and 3.0 A), which partly
 energy; the term removes the compensation. The dataset minima improve (+4.7 ... +15.6 -> about -5 ... +5), the
 thermal ones get worse. The two-body error is the next open item, not a scale factor.
 
+### SCONF diagnosis and the strength weighting (Nov 10, 2026)
+
+Finding: with the term, SCONF (sugar conformers, GMTKN55) got worse, revgfnff MAD 1.318 -> 1.777 (+0.46, limit +0.2).
+Diagnosis (per-pair dump `CURCUMA_HBCOOP_DUMP=1`): the conformer C1 (the reference minimum) carries two chain pairs of
+intramolecular O-H...O-H...O bonds (-1.1 kcal/mol), C3 to C15 one or none, so every C1 -> Cx reaction moves by +0.6 to
++1.1 kcal/mol; GFN-FF already favours C1 by +0.7 to +2.4 against the reference (and against r2SCAN-3c: MAD off 1.24,
+on 1.54; r2SCAN-3c itself is within 0.33 of the dataset reference, 17 reactions, 19 structures). The cause is confirmed:
+the term rewards the sugar OH chains like water chains. The hypothesis "weaker alcohol bonds in GFN-FF" turned out to be
+only half right: the HB kernel's prefactor acidity x basicity x Q_A Q_B is the same for sugar and water oxygens
+(acidity 1.5, basicity 0.67, and the charge scaling Q = e^{15 q}/(e^{15 q} + 1) is 0.998 to 1.000 for every O), only the
+raw topology charges differ (water O -0.57, alcohol O -0.42, ether O -0.33).
+
+Fix (default): strength weighting of each pair by (s_t s_t')^p with s = acidity_A basicity_B q_A q_B scale / (water
+value 0.0877029...), the RAW topology charges, capped at 1 (an OH- acceptor would otherwise reach s = 2 to 3 and
+multiply its pairs by 4 to 9: WATER27 31.84 -> 31.98 without the cap, 27.02 with it). Water bonds have s = 1 (p = 1
+equals p = 0 to 1e-15, the per-molecule topology charges of a cluster agree to that), alcohol 0.55, ether 0.43, so a
+sugar chain pair is scaled by 0.23 to 0.30. PARAMs `hb_coop_strength_power` (p, default 1; 0 = the form before) and
+`hb_coop_strength_ref`. A constant per pair, no extra gradient (FD gate on the sugar C1 and OH-(H2O)3 below).
+
+| set (revgfnff, MAD kcal/mol) | n | off | p = 1 (default) | p = 0.5 | p = 0 (before) | p = 0, m = 2 |
+|---|---|---|---|---|---|---|
+| SCONF | 17 | 1.32 | **1.39** | 1.50 | 1.78 | 1.61 |
+| PCONF21 | 18 | 2.03 | 2.03 | 2.04 | 1.97 | 2.02 |
+| BUT14DIOL / Amino20x4 / MCONF / ACONF | 64/80/51/15 | 1.64 / 1.71 / 0.57 / 0.20 | same | same | 1.64 / 1.72 / 0.57 / 0.20 | same |
+| UPU23 | 23 | 2.81 | 2.81 | 2.81 | 2.77 | 2.78 |
+| WATER27 | 27 | 31.84 | **27.02** | 27.10 | 27.22 | 27.40 |
+| S66 | 66 | 0.82 | 0.82 | 0.82 | 0.82 | 0.82 |
+
+The rejected alternatives: intramolecular exclusion (= off for every conformer set: SCONF 1.32 but the PCONF21 and UPU23
+gains lost, WATER27 as before) and the geometry-only sharpening m = 2 (SCONF 1.61, over the limit). The thermal
+water-cluster finding (total binding median -2.9 -> -5.6 kcal/mol, 99 snapshots) is NOT changed by the weighting
+(s = 1 for water) nor by m = 2 (median -5.63 both): it is a two-body effect, not fitted here. Water fit unchanged:
+many-body rms 0.62 (given parameters) / LOFO 0.68 on the complete snapshot set (99 geometries plus chain).
+Liquid test with the final defaults (Nov 10, 432 H2O, protocol as above, seeds 14021/14121/14221, last 10 ps, n = 3):
+density 1.0048 / 1.0118 / 1.0054 = 1.007 +- 0.004 g/cm3 (off 1.023 +- 0.010, n = 4; the earlier term batch with the
+pre-fit parameters 1.023 +- 0.011: the difference between the two term batches is seed/window scatter, the parameters
+differ by <= 0.2 kcal/mol per pair), g_OO first minimum 3.28 / 3.38 / 3.28 A, coordination 4.66 / 5.05 / 4.71, first
+maximum 2.85 A (height 3.4), <q> 0.655 +- 0.004, 3.86 H-bonds per molecule, Delta E_pot -11.60 kcal/mol per molecule;
+K7 failed on the trend criteria in all three (as in #20). Structure requirement (minimum 3.3 A, coordination 4.7 to 4.9)
+met; the water part of the term is unchanged by the weighting (s = 1).
+PCONF21: the term's gain of 0.05 against the reference is lost with the weighting (amide N-H...O=C bonds get s about
+0.3); against r2SCAN-3c the term improved 9 of 18 PCONF21 reactions and worsened 9, i.e. no real gain to lose.
+
 ### Acceptance (CPU, machine)
 
+- Nov 10 (strength weighting): `gfnff` and `revgfnff -gfnff.hb_coop_term off` bitwise equal to the binary of a6a27bed (36/36); unit test section (g): water p = 1 equals p = 0 (1e-15), doubled reference gives 1/4 (p = 1) and 1/2 (p = 0.5) of the term and of its gradient; CLI FD gate (revgfnff default) on SCONF C1 and OH-(H2O)3: see the changelog line.
 - `gfnff` (auto = off) and `revgfnff -gfnff.hb_coop_term off`: `-sp` energies and `-dump_gradient` md5 bitwise equal to
   the binary of f11cc133 on 9 structures x 1/4 threads (36/36, `accept_r2.sh`); ctest `gfnff_hb_cooperativity` (f):
   total energy and gradient of `gfnff` bitwise with and without the key on dimer, 21-atom cluster, cluster in a cell.

@@ -4233,7 +4233,19 @@ void FFWorkspace::buildHBCoopPairs()
         const double rcovij = rcov_scal * rcov_43 * (rcov_base[m_atom_types[hb.j] - 1] + rcov_base[m_atom_types[hb.k] - 1]);
         if (r > 1.25 * rcovij)  // w(r) is exactly 0 beyond 1.22 r_cov (erf(-6) == -1 in double)
             continue;
-        m_hbcoop_tr.push_back({ hb.i, hb.j, hb.k });
+        // strength weighting (Claude Generated, Nov 10, 2026): acidity_A basicity_B q_A q_B global_scale of this triple with the
+        // RAW topology charges, relative to the water value (the HB kernel's saturated charge scaling Q = e^{15q}/(e^{15q}+1)
+        // is 0.998 to 1.000 for every O, so it cannot distinguish alcohol (q -0.42) or ether (-0.33) from water (-0.57) O;
+        // the raw product does: s = 0.55 resp. 0.43 per bond). Negative products (a positive acceptor charge) give s = 0.
+        double s = 1.0;
+        if (m_hbcoop.strength_power != 0.0) {
+            using namespace GFNFFParameters;
+            const double gs = (hb.case_type == 3) ? XHACI_COH : XHACI_GLOBABH;
+            // capped at 1: a bond is never more cooperative than the water bond the term was fitted to (an OH- acceptor
+            // with q about -0.9 would otherwise get s = 2 to 3 per bond, i.e. 4 to 9 times the water pair energy)
+            s = std::clamp(hb.acidity_A * hb.basicity_B * hb.q_A * hb.q_B * gs / m_hbcoop.strength_ref, 0.0, 1.0);
+        }
+        m_hbcoop_tr.push_back({ hb.i, hb.j, hb.k, static_cast<int>(&hb - &m_hbonds[0]), s });
     }
     const int n = static_cast<int>(m_hbcoop_tr.size());
     if (n < 2)
@@ -4334,9 +4346,13 @@ void FFWorkspace::calcHBCoopImpl(int p)
         evalBond(m_hbcoop_tr[pr.t2], xM, b2);
         if (b1.w == 0.0 || b2.w == 0.0)
             continue;
-        const double k = (pr.motif == 0) ? hp.k_seq : (pr.motif == 1) ? hp.k_dd : hp.k_aa;
+        double k = (pr.motif == 0) ? hp.k_seq : (pr.motif == 1) ? hp.k_dd : hp.k_aa;
         if (k == 0.0)
             continue;
+        if (hp.strength_power != 0.0) {  // strength weighting: k times (s_t s_t')^p, a constant per pair (no extra gradient)
+            const double ss = m_hbcoop_tr[pr.t1].s * m_hbcoop_tr[pr.t2].s;
+            k *= (hp.strength_power == 1.0) ? ss : std::pow(ss, hp.strength_power);
+        }
         // angle factor at M between the two hydrogens of the pair (seq, aa); 1 for dd
         double G = 1.0, dG_dc = 0.0, cth = 0.0;
         Eigen::Vector3d u1 = Eigen::Vector3d::Zero(), u2 = Eigen::Vector3d::Zero();
@@ -4363,6 +4379,15 @@ void FFWorkspace::calcHBCoopImpl(int p)
         const double ww = b1.w * b2.w;
         const double E = k * ww * P * G;
         acc.energy.hbcoop += E;
+        static const bool coop_dump = (std::getenv("CURCUMA_HBCOOP_DUMP") != nullptr);  // diagnostics (Claude Generated, Nov 2026)
+        if (coop_dump) {
+            const auto& h1 = m_hbonds[m_hbcoop_tr[pr.t1].hb];
+            const auto& h2 = m_hbonds[m_hbcoop_tr[pr.t2].hb];
+            fmt::print("HBCOOP motif={} M={} t1=({},{},{}) t2=({},{},{}) F1={:.4f} F2={:.4f} L1={:.4f} L2={:.4f} G={:.4f} E={:.8f} s1={:.17g} s2={:.17g} acb1={:.3f},{:.3f} acb2={:.3f},{:.3f} q1={:.3f},{:.3f} q2={:.3f},{:.3f}\n",
+                pr.motif, pr.M + 1, b1.A + 1, b1.H + 1, b1.B + 1, b2.A + 1, b2.H + 1, b2.B + 1, b1.w, b2.w, b1.L, b2.L, G, E,
+                m_hbcoop_tr[pr.t1].s, m_hbcoop_tr[pr.t2].s,
+                h1.acidity_A, h1.basicity_B, h2.acidity_A, h2.basicity_B, h1.q_A, h1.q_B, h2.q_A, h2.q_B);
+        }
         if (!m_do_gradient)
             continue;
         if constexpr (VIRIAL) {

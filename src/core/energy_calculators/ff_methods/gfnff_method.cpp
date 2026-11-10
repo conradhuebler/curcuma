@@ -5839,8 +5839,10 @@ bool GFNFF::initializeForceField()
             hp.lin_power = m_parameters.value("hb_coop_lin_power", 1);
             hp.beta = m_parameters.value("hb_coop_beta", 1.0) * CurcumaUnit::Length::BOHR_TO_ANGSTROM;  // 1/A -> 1/Bohr
             hp.r0 = 1.9 * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+            hp.strength_power = m_parameters.value("hb_coop_strength_power", 1.0);
+            hp.strength_ref = m_parameters.value("hb_coop_strength_ref", 0.087702942359245445);
             hp.cos0 = std::cos(109.47 * M_PI / 180.0);
-            if (hp.enabled && (!std::isfinite(hp.k_seq) || !std::isfinite(hp.k_dd) || !std::isfinite(hp.k_aa) || !std::isfinite(hp.kappa) || !std::isfinite(hp.beta) || hp.lin_power < 0))
+            if (hp.enabled && (!std::isfinite(hp.k_seq) || !std::isfinite(hp.k_dd) || !std::isfinite(hp.k_aa) || !std::isfinite(hp.kappa) || !std::isfinite(hp.beta) || !std::isfinite(hp.strength_power) || !(hp.strength_ref > 0.0) || hp.lin_power < 0))
                 throw std::runtime_error("GFN-FF: hb_coop_term parameters must be finite, hb_coop_lin_power >= 0");
             if (hp.enabled && CurcumaLogger::get_verbosity() >= 2)
                 CurcumaLogger::info(fmt::format("GFN-FF: HB cooperativity term on (k_seq {:.3f}, k_dd {:.3f}, k_aa {:.3f} kcal/mol, beta {:.2f} 1/A, kappa {:.2f}, m {}; rev-gfnff, water-fitted)",
