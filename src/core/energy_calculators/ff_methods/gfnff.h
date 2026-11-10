@@ -174,6 +174,7 @@ struct GFNFFEnergyReport {
     double coulomb = 0, hbond = 0, xbond = 0, atm = 0, batm = 0;
     double over_coord = 0;   // rev-gfnff stage 1 (Sep 2026)
     double sqe_hardness = 0; // rev-gfnff stage 2 (Sep 2026)
+    double disp_tail = 0;  ///< Nov 2026 (A3c): homogeneous D4 tail, printed only when non-zero (periodic cell)
     // Claude Generated (May 2026, HB-investigation): per-case HB diagnostic split.
     // hbond = case1 + case2 + case3 + case4. Counts compare against Fortran nhb1/nhb2.
     double hbond_case1 = 0, hbond_case2 = 0, hbond_case3 = 0, hbond_case4 = 0;
@@ -304,6 +305,12 @@ PARAM(solve_method, String, "auto", "EEQ linear solver: auto, cholesky, ppcg, pc
 PARAM(solve, String, "auto", "Older name of solve_method; a non-auto solve_method wins when both are given.", "EEQ", {})
 PARAM(eeq_ppcg_min_atoms, Int, 500, "auto takes ppcg only from this many atoms on; smaller systems use the exact cholesky solve.", "EEQ", {})
 PARAM(eeq_ppcg_min_nfrag, Int, 1, "auto takes ppcg only with at least this many fragments. 0: auto never takes it; solve_method ppcg still runs it.", "EEQ", {})
+PARAM(eeq_ewald_dense_max_atoms, Int, 1000, "Periodic cell with coulomb_ewald: solve_method auto builds the dense Ewald EEQ matrix (cholesky) up to this many atoms and uses the matrix-free pcg (Jacobi, warm start) above. An explicit cholesky/lu/ldlt is always dense, pcg always matrix-free; ppcg is redirected to pcg, batched refused.", "EEQ", {})
+PARAM(eeq_ewald_precond, String, "block", "Periodic cell, matrix-free pcg (P1): preconditioner. block = per fragment (cut into chunks of at most eeq_ewald_precond_block atoms) the inverse of the non-periodic Gaussian EEQ block erf(r/sqrt(alp_i+alp_j))/r at minimum-image distance; jacobi = the exact diagonal of the Ewald matrix (the B3 choice).", "EEQ", {})
+PARAM(eeq_ewald_tol, Double, 1e-9, "Periodic cell, matrix-free pcg (P1): relative residual tolerance |P r| <= tol*(|b|+1) of the periodic EEQ solve (the non-periodic ppcg keeps eeq_ppcg_tol). 1e-9 is the largest tolerance with max gradient error <= 1e-8 Eh/Bohr and energy error <= 1e-9 Eh per atom against 1e-14 on the P1 test boxes (docs/WP-PERIODIC-NONBONDED.md, P1).", "EEQ", {})
+PARAM(eeq_ewald_extrapolation, String, "aspc", "Periodic cell, matrix-free pcg (P1): start vector from the converged charges of the last steps: aspc (Kolafa predictor, fixed-step MD), gauss (polynomial fit, irregular steps) or none (last charges, the B3 choice). The converged charges do not depend on it beyond eeq_ewald_tol.", "EEQ", {})
+PARAM(eeq_ewald_extrapolation_order, Int, 1, "Order of eeq_ewald_extrapolation: aspc k uses k+2 steps, gauss the polynomial degree.", "EEQ", {})
+PARAM(eeq_ewald_precond_block, Int, 32, "Periodic pcg with eeq_ewald_precond block: largest dense block in atoms; larger fragments are cut into consecutive chunks of their atom list.", "EEQ", {})
 PARAM(eeq_ppcg_tol, Double, 1e-12, "Relative residual tolerance of the CPU ppcg solve, |P r| <= tol*(|b|+1). The GPU ppcg uses pcg_tolerance as an absolute tolerance instead.", "EEQ", {})
 PARAM(eeq_ppcg_max_iter, Int, 500, "Iteration cap of ppcg on CPU and GPU; a CPU solve that does not converge uses the exact cholesky solve for that step.", "EEQ", {})
 PARAM(eeq_ppcg_precond, String, "localinv", "ppcg preconditioner: 'localinv' (sparse local inverse, fewer iterations, costs a build) or 'diag' (Jacobi). If localinv is not positive definite the solve uses diag with a warning.", "EEQ", {"ppcg_precond"})
@@ -360,6 +367,7 @@ PARAM(ionpair_aromatic, Bool, false, "EXPERIMENTAL (Oct 2026), only with charge_
 // Oct 2026, so the two branches differ: THIS version is the newer one, take it on merge.
 PARAM(topology_mode, String, "constant", "'constant' freezes the topology after setup, as the reference; 'auto' recomputes it once an atom moved > 0.5 Bohr; 'react' re-detects bonds during MD. 'default' = constant.", "Topology", {})
 PARAM(reuse_topology_check, Bool, false, "Re-validate a carried-over force-field topology against the geometry it is used on: the bond graph the interaction lists (bonds, angles, torsions, repulsion partition, EEQ fragments) were built from is compared with the one the current geometry yields, and they are rebuilt for this frame - with a warning - when the two differ. Enabled automatically by -batch_reuse_topology true, which is what makes calculator reuse safe for bond-stretch scans, dissociation curves, conformer series and multi-molecule batches; a homogeneous series (frames of one MD trajectory of one molecule) never trips it, so its numbers and cost are unchanged. false (the default, and the pre-Sep-2026 behaviour) trusts the first frame's topology unconditionally, which is silently wrong for structurally different frames by 18-117 kcal/mol at one geometry (test_cases/revgfnff/_log/OUTLIER_STATUS.md section F); pass -gfnff.reuse_topology_check false to opt back into that. MD and geometry optimisation freeze the topology on purpose (one molecule, one trajectory) and never enable it.", "Topology", {})
+PARAM(topology_file, String, "", "Path to a reference .topo.json whose PERCEPTION this calculation adopts instead of re-deriving it from its own input geometry: hybridisation and itag are restored verbatim, and the Phase-1 EEQ block (topology charges, dxi, dgam, alpeeq, qfrag) is read from the same file. The file is validated against the current structure's topology fingerprint (atom count, elements, bond list) -- on mismatch a warning is issued and the topology is derived fresh, so a reaction product never inherits a foreign parameterisation. The file is never written to. Why this exists: GFN-FF derives its parameterisation from the input geometry, so in a conformer search every snapshot optimisation perceives its own topology -- a thermally distorted snapshot can cross a perception threshold (measured: a guanidine =N-H at 179 deg became sp via the GEODEP angle rule), get parameters that legitimise its own distortion, and found a self-reinforcing artefact family (75 percent of a WEKLQ pool). It also mixes energy scales silently (~1 kJ/mol between re-perceptions of the same conformer, 158 kJ/mol at a flip). ConfSearch sets this for all its force-field children (see -confsearch.topology_lock); set it manually to score an ensemble on one fixed parameterisation.", "Advanced", {})
 PARAM(cn_cutoff_bohr, Double, 10.0, "Neighbour-list cutoff (Bohr) of the coordination number; 10 matches the reference. 0 uses the cn_accuracy threshold instead.", "Topology", {})
 PARAM(cn_accuracy, Double, 1.0, "With cn_cutoff_bohr 0: CN threshold as in the reference, 100 - 50*log10(acc) Bohr^2. 0 takes all pairs.", "Topology", {})
 PARAM(static_cn, Bool, false, "Keep CN, its derivatives and the D4 weights and C6 of the first call for all later steps. Only for equilibrium MD; wrong when hybridisation changes.", "Topology", {})
@@ -471,17 +479,28 @@ PARAM(hb_thr1_bohr2, Double, 0.0, "Override hbthr1, the A-B distance-squared cut
 PARAM(hb_thr2_bohr2, Double, 0.0, "Override hbthr2, the A-H-B sum-of-squares cutoff of the HB search (Bohr^2); 0 derives it from hb_accuracy.", "HB/XB", {})
 PARAM(hb_update_rmsd_bohr, Double, 0.3, "Rebuild the HB/XB lists once sqrt(sum d^2)/N since the last build exceeds this (Bohr), as the reference; 0.3 is the reference value.", "HB/XB", {})
 PARAM(hb_update_force_every, Int, 10, "Also rebuild the HB/XB lists every N energy calls, since the displacement trigger rarely fires in large systems. 0 = trigger only, 1 = every call.", "HB/XB", {})
+PARAM(hb_scale, Double, 1.0, "Diagnostic factor on the GFN-FF hydrogen-bond energy (case 1-4 triples, energy, gradient and virial); 1.0 is the reference; any other value deviates from the reference parametrisation. Not scaled: HB detection, HB-CN modulation of the X-H bond strength, halogen bonds. CPU only (-gpu falls back to the CPU).", "HB/XB", {})
+PARAM(repulsion_scale, Double, 1.0, "Diagnostic factor on the GFN-FF repulsion energy (bonded and non-bonded exponential repulsion, energy, gradient and virial); 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Advanced", {})
+PARAM(dispersion_scale, Double, 1.0, "Diagnostic factor on the GFN-FF D4 dispersion: pair term with its dC6/dCN force, and with a cell the homogeneous tail (E6 and E8, its dE/dCN force, its virial and the pressure_lrc correction); energy, gradient and virial. The ATM three-body term and BATM are not scaled. 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Dispersion", {})
+PARAM(coulomb_scale, Double, 1.0, "Diagnostic factor on the whole GFN-FF electrostatic energy component (pair term or Ewald real/reciprocal, self term -q chi + q^2 (gam + ...)/2, Ewald self/background terms, the chi(CN) chain rule); energy, gradient and virial. The EEQ charges stay unchanged (a scaled functional has the same minimum). Refused with an implicit solvent. 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Coulomb", {})
 PARAM(hb_min_pair_energy_eh, Double, 1e-9, "Drop unbound (case 1) H-bond candidates with exact |E_HB| below this (Eh); donor-bonded cases and the serial small-system search keep all. 0 keeps all.", "HB/XB", {})
 PARAM(xb_min_pair_energy_eh, Double, 1e-9, "Drop halogen-bond candidates whose exact |E_XB| is below this (Eh). 0 keeps all.", "HB/XB", {})
 PARAM(hb_parallel_min_pairs, Int, 500, "Run the H-bond detection on the thread pool above this many A-B pairs; 0 = always, -1 = never.", "HB/XB", {})
 // ---- Dispersion ----
-PARAM(dispersion_cutoff_bohr, Double, 0.0, "Cutoff (Bohr) of the D4 dispersion pair list; 0 keeps all pairs, as the reference. A cutoff also widens the CN-derivative range to match.", "Dispersion", {})
+PARAM(dispersion_cutoff_bohr, Double, 0.0, "Cutoff (Bohr) of the D4 dispersion pair list; 0 keeps all pairs, as the reference. A cutoff also widens the CN-derivative range to match. With a periodic cell, 0 reduces the 50 Bohr evaluation radius to just below L_min/2 (the part beyond it is added by dispersion_tail); an explicit value must be below L_min/2.", "Dispersion", {})
+PARAM(dispersion_tail, Bool, true, "Periodic cell only: add the long-range D4 tail beyond the evaluation radius for homogeneous density (g(r) = 1), from the current CN, with its force through dE/dCN; reported as 'Dispersion tail'. No effect without a cell. false leaves the pair term cut at the evaluation radius.", "Dispersion", {})
+PARAM(pressure_lrc, Bool, true, "Periodic cell with dispersion_tail only: the reported pressure (MD column P, barostat) adds the long-range correction of the D4 pairs crossing the evaluation radius, tr Xi_lrc = 3 E6_tail + 5 E8_tail (homogeneous estimator g(r) = 1, not a derivative of the model energy). false: pressure from the model-energy derivative alone (behaviour before Nov 9, 2026). No effect on energies and forces.", "Dispersion", {})
 PARAM(dispersion_c6_update, Bool, true, "Recompute the D4 pair C6 from the current CN at each evaluation, so MD and optimisation agree with single points (CPU: the 'Stale-CN fix B' block at the end of GFNFF prepare, which also covers stored rev-gfnff corner lists; GPU: the device-side refresh). false keeps C6 of the setup geometry.", "Dispersion", {})
 PARAM(disp_c6_fused, Bool, true, "CPU: evaluate each D4 pair's C6 and dC6/dCN inside the dispersion energy loop instead of storing them per pair every step (same values bit for bit, less memory traffic). false for the stored per-pair path.", "Dispersion", {})
 PARAM(disp_half_contraction, Bool, true, "Faster per-atom contraction for the D4 C6 and dC6/dCN; it changes the summation order (energies agree to about 1e-10 Eh). false for the plain contraction.", "Dispersion", {})
 // ---- Electrostatics ----
 PARAM(coulomb_r_cut, Double, 0.0, "Hard per-pair cutoff (Bohr) of the GFN-FF electrostatics; 0 = none, as the reference. A cutoff makes the energy discontinuous and truncates the 1/r sum.", "Coulomb", {})
 PARAM(coulomb_implicit, Bool, true, "CPU: evaluate the Coulomb pairs on the fly from per-atom data instead of storing an N^2/2 pair list; same energies, but -gfnff.dump_params then holds no Coulomb list and the reduction order can change at -threads > 1. Not used with eeq_distance_cutoff > 0.", "Coulomb", {})
+PARAM(coulomb_ewald, Bool, true, "Periodic cell only (CPU): the GFN-FF Coulomb pair term q_i q_j erf(g_ij r)/r is summed over all periodic images by Ewald summation (point-charge Ewald plus the real-space Gaussian correction -erfc(g_ij r)/r, charged cells with neutralising background and Gaussian background term) and the Phase-2 EEQ charges are solved with the same Ewald matrix (B3), so energy, charges and gradient are consistent. No effect without a cell; incompatible with eeq_distance_cutoff, coulomb_r_cut and an implicit solvent. false = plain distances in Coulomb and EEQ (emergency exit, not periodic).", "Coulomb", {})
+PARAM(ewald_tolerance, Double, 1e-8, "coulomb_ewald: per-term tolerance eps that sets the splitting parameter alpha = sqrt(-ln eps)/r_cut and k_max = 2 alpha sqrt(-ln eps) (ewald.h). Overridden by ewald_alpha.", "Coulomb", {})
+PARAM(ewald_r_cut, Double, 0.0, "coulomb_ewald: real-space cutoff (Bohr) of the Ewald sum; 0 = automatic, min(L_min/2, max(17.5 sqrt(L_min/40), r_g)) (prefactor 15 before P1) with r_g = 6 sqrt(2 max alp_i) the radius beyond which every Gaussian correction erfc(g_ij r) is below 2e-17. The loop radius is max(ewald_r_cut, r_g) and must stay below L_min/2.", "Coulomb", {})
+PARAM(ewald_kernel_cache_mb, Double, 1024.0, "coulomb_ewald (P1): memory cap in MB of the real-space kernel values stored once per geometry (16 bytes per pair) and shared by the periodic EEQ iterations and the Coulomb energy; above it the kernel is evaluated in every matrix-vector product (slower, same numbers). 0 = never store.", "Coulomb", {})
+PARAM(ewald_alpha, Double, 0.0, "coulomb_ewald: splitting parameter alpha (1/Bohr); 0 = from ewald_tolerance and the cutoff. An explicit value keeps k_max = 2 alpha sqrt(-ln ewald_tolerance). For alpha-independence tests.", "Coulomb", {})
 PARAM(farfield_shortcut, Bool, true, "CPU Coulomb energy and EEQ matrix: use 1/r for erf(g r)/r where g r >= 6.5, where erf is exactly 1.0 in FP64. Bit-identical in the cases checked; false evaluates erf everywhere.", "Coulomb", {})
 // ---- Pair lists ----
 PARAM(nb_cell_list_min_atoms, Int, 800, "From this atom count on, non-bonded neighbours (repulsion, HB/XB, cutoff Coulomb) come from a cell list; below, all pairs are scanned. 0 = always the cell list.", "Pair lists", {"hb_cell_list_min_atoms"})
@@ -514,6 +533,7 @@ PARAM(gpu_staged_list_upload, Bool, true, "GPU MD: convert rebuilt pair lists on
 PARAM(gpu_coulomb_implicit, Bool, true, "GPU: enumerate the Coulomb pairs on the device instead of uploading an N^2/2 host list. Not used with eeq_distance_cutoff > 0.", "GPU", {})
 PARAM(gpu_disp_pairs_on_device, Bool, true, "GPU: build the D4 dispersion pair list on the device, in the host order. false builds it on the host.", "GPU", {})
 PARAM(gpu_rep_pairs_on_device, Bool, true, "GPU: rebuild the repulsion pair list on the device when the skin rule fires; only for distance-filtered lists (nb_cell_list_min_atoms). false builds it on the host.", "GPU", {})
+PARAM(gpu_periodic, Bool, false, "CUDA GFN-FF with a periodic cell (opt-in, stage S1 of the GPU port): run the local terms (CN, D4 pair term and tail, repulsion, bonded terms, HB/XB) on the device with the minimum image. Only with coulomb_ewald false (the device Coulomb is a minimum-image sum, not Ewald; the periodic EEQ/Ewald Coulomb arrive with S3/S4); with coulomb_ewald true (default) the run falls back to the CPU as before. false = every periodic cell runs on the CPU.", "GPU", {})
 PARAM(eeq_mixed_precision, Bool, false, "GPU EEQ: factor the matrix in FP32 and refine to FP64 accuracy, for FP64-weak cards. Opt-in; few-fragment paths only.", "GPU", {})
 PARAM(eeq_mixed_precision_iters, Int, 2, "Refinement steps of eeq_mixed_precision, at least 1.", "GPU", {})
 PARAM(gpu_block_jacobi_max_frag_atoms, Int, 300, "GPU pcg: fragments larger than this get the diagonal instead of the dense block-Jacobi preconditioner, whose build grows steeply with size. See EEQ_SOLVER_CONTROL.md.", "GPU", {})
@@ -629,7 +649,7 @@ public:
      */
     struct GFNFFDynamicState {
         Vector coordination_numbers;                             // D3 CN (geometry-dependent)
-        Eigen::MatrixXd distance_matrix;                         // N×N distances in Bohr (only for initial topology, not per-step)
+        Eigen::MatrixXd distance_matrix;                         // unused since Nov 2026 (A4c): the topology forms its distances on the fly; kept empty
     };
 
     /**
@@ -1320,6 +1340,48 @@ public:
      * compared against (see updateDispersionPairsIfNeeded()).
      */
     static double maxAtomDisplacement(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b);
+    /**
+     * @brief Wrap-safe variant (WP-PERIODIC-NONBONDED A3b) - Claude Generated (Nov 2026)
+     *
+     * With an active cell each per-atom displacement b_i - a_i is taken as its minimum image, so an
+     * atom (or a whole fragment, SimpleMD::applyPeriodicBoundaryConditions) moved by a lattice vector
+     * counts as not moved. This is exact for the skin test: the minimum-image pair distance d(x) is
+     * 1-Lipschitz in each atom position and invariant under lattice shifts, hence
+     * |d(b) - d(a)| <= |mic(b_i - a_i)| + |mic(b_j - a_j)|, and the minimum-image displacement never
+     * exceeds the true (unwrapped) one. Valid while no atom moves more than L_min/2 - skin/2 between
+     * two calls (the reference is reset at every rebuild). Inactive cell: the function above.
+     */
+    static double maxAtomDisplacement(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b,
+                                      const PBCUtils::OrthoCell& cell);
+
+    /**
+     * @brief The two radii of the D4 pair list, one source of truth - Claude Generated (Nov 2026, A3b)
+     *
+     * eval: radius of the kernel (GFNFFDispersion::r_cut); build: radius of the list (Verlet
+     * list, skin = build - eval). Without a cell: build min(60, dispersion_cutoff_bohr),
+     * eval min(50, dispersion_cutoff_bohr), as before. With a cell and no user cutoff
+     * (dispersion_cutoff_bohr <= 0) the evaluation radius is reduced to just below L_min/2 when 50
+     * is not below it (capped = true), and the build radius to eval + 10 (the default skin). A user
+     * cutoff is never reduced; one >= L_min/2 is refused by configurePeriodicCell().
+     * Read by applyDispersionCutoff(), dispersionSkinBohr(), activeCutoffsBohr(), the generator.
+     */
+    struct D4RadiiBohr {
+        double eval = 50.0;
+        double build = 60.0;
+        bool capped = false;           ///< eval reduced to L_min/2 (no user cutoff)
+        double eval_uncapped = 50.0;   ///< eval before the reduction
+        bool user_cutoff = false;      ///< dispersion_cutoff_bohr > 0
+    };
+    D4RadiiBohr dispersionRadiiBohr() const;
+    /// Claude Generated (Nov 2026, A3c): true when the homogeneous D4 tail is evaluated (cell, dispersion on,
+    /// dispersion_tail true, CPU D4 generator present)
+    bool dispersionTailActive() const;
+    /// Claude Generated (Nov 2026, A3b): number of D4 pair-list rebuilds since set-up (diagnostic, tests)
+    long dispersionRebuildCount() const { return m_disp_rebuild_count; }
+    /// Claude Generated (Nov 2026, N2): number of updateCell() calls on this instance (diagnostic, tests)
+    int cellUpdateCount() const { return m_cell_update_count; }
+    /// Claude Generated (Nov 2026, A4a): number of non-bonded repulsion list rebuilds since set-up (diagnostic, tests)
+    long repulsionRebuildCount() const { return m_rep_rebuild_count; }
 
     // Claude Generated (Apr 2026): Timing accessors for GPU orchestrator
     double getParamGenTimeMs() const { return m_param_gen_time_ms; }
@@ -1472,6 +1534,8 @@ public:
 
     // Getters for CN/EEQ results (valid after prepareCNAndEEQ)
     const Vector& getLastCN() const { return m_last_cn; }
+    /// Nov 2026 (B3): the EEQ solver (periodic-path diagnostics in tests); nullptr before construction.
+    const EEQSolver* eeqSolver() const { return m_eeq_solver.get(); }
     const Vector& getLastCharges() const { return m_charges; }
 
     // F-Q4 (Claude Generated): true iff the most recent InitialiseMolecule/Calculation
@@ -1528,6 +1592,24 @@ public:
     };
     const Vector& getLastCNF() const { return m_last_cnf; }
     FFWorkspace* getWorkspace() const { return m_workspace.get(); }
+
+    // Periodic Coulomb by Ewald summation (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED B2)
+    /// true when a cell is active and coulomb_ewald is set: the workspace sums the Coulomb pair term by Ewald.
+    bool coulombEwaldActive() const { return m_cell_bohr_ortho.active && m_coulomb_ewald; }
+    /// Claude Generated (Nov 2026, S1): the coulomb_ewald option as read from the parameters (before any cell is
+    /// known); MethodFactory::periodicCellNeedsCpu() and the GPU wrapper decide the periodic GPU release with it.
+    bool coulombEwaldRequested() const { return m_coulomb_ewald; }
+    /// Claude Generated (Nov 2026, S1): PARAM gpu_periodic (opt-in for the CUDA GFN-FF path with a cell).
+    bool gpuPeriodicRequested() const { return m_gpu_periodic; }
+    /// true when the Phase-2 EEQ runs with the periodic Ewald matrix (cell and coulomb_ewald).
+    bool periodicEEQActive() const;
+    /// dE_pair/dq_i of the periodic Coulomb pair energy (fixed charges) after Calculation() with
+    /// setWantCoulombPotentials(true); empty otherwise. Input for the periodic EEQ (B3).
+    void setWantCoulombPotentials(bool v);
+    Vector coulombPotentials() const;
+    /// Claude Generated (Nov 2026, A4c): element factor of the bond criterion (fat table), read by the periodic topology
+    /// test to enumerate images independently; 1.0 outside 1..86.
+    static double bondDetectionElementFactor(int z) { return (z >= 1 && z <= 86) ? fat[z] : 1.0; }
 
     /**
      * @brief Record the energy of every hydrogen-bond triple at each evaluation.
@@ -1847,8 +1929,84 @@ private:
     double dispersionSkinBohr() const;
     /// Claude Generated (Sep 2026): Verlet skin of the repulsion / explicit-Coulomb lists (nonbonded_skin_bohr)
     double nonbondedSkinBohr() const;
+    /**
+     * @brief Periodic cell set-up and cell-size check (WP-PERIODIC-NONBONDED A1) - Claude Generated (Nov 2026)
+     *
+     * Without a cell (m_has_pbc false) this only resets m_cell_bohr_ortho and the non-periodic
+     * path stays unchanged. With a cell: refuses a non-orthorhombic cell and every active cutoff
+     * that is not below L_min/2 (D4 evaluation radius, since A3b not the build radius, and reduced to
+     * L_min/2 when no dispersion_cutoff_bohr is set; repulsion incl. Verlet skin, CN list
+     * and CN-derivative range, HB/XB search radii, coulomb_r_cut if set, reactive bond scan).
+     * Coulomb and EEQ without a cutoff are not checked (needs Ewald, out of A1 scope).
+     * @throws std::runtime_error with the names, values and L_min/2 in Bohr
+     */
+    void configurePeriodicCell();
+    /// Claude Generated (Nov 2026, B3): with a cell and coulomb_ewald, fix the Ewald parameters (m_ewald_params),
+    /// check the incompatible options and hand the periodic matrix to the EEQ solver; clears it otherwise.
+    void configurePeriodicEwald();
+    /// P1 (Nov 2026): ewald_kernel_cache_mb in bytes (cap of the stored real-space kernel)
+    size_t ewaldKernelCapBytes() const;
+    /// Claude Generated (Nov 2026, A3c): evaluate the homogeneous D4 tail for the current CN weights and hand
+    /// energy and dE/dCN to the workspace (clears it when dispersionTailActive() is false). Called right
+    /// before m_workspace->calculate() in calculationSingle().
+    void updateDispersionTail(bool gradient);
+    /// Claude Generated (Nov 2026, A1): (name, radius in Bohr) of every cutoff in use; checked by configurePeriodicCell().
+    std::vector<std::pair<std::string, double>> activeCutoffsBohr() const;
+    /// Claude Generated (Nov 2026, A4c): x_i - x_j in Bohr from m_geometry_bohr, minimum image with a cell (one
+    /// branch per call; the O(N^2) loops of the bond detection and the reactive scan branch once per call instead).
+    Eigen::RowVector3d pairVectorBohr(int i, int j) const
+    {
+        Eigen::RowVector3d d = m_geometry_bohr.row(i) - m_geometry_bohr.row(j);
+        if (m_cell_bohr_ortho.active)
+            PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, d(0), d(1), d(2));
+        return d;
+    }
+    /**
+     * @brief Reassembled geometry for the topology build with a periodic cell - Claude Generated (Nov 2026, A4c)
+     *
+     * Every connected component of the current bond list (getCachedBondList(), minimum-image distances) is placed
+     * as one intact molecule: its lowest-index atom keeps its position, every bonded neighbour is put at the
+     * minimum image next to the atom it was reached from (breadth first). The result differs from m_geometry_bohr
+     * by whole lattice vectors per atom, so every minimum-image quantity (CN, D4, repulsion, HB/XB, bonded terms)
+     * is unchanged, while the plain-distance topology code (hybridisation angles, neighbour sets, angle/torsion/
+     * inversion generation, Phase-1 EEQ) sees intact molecules. A component whose bonds close around the cell
+     * (a chain bonded to its own image) has no such placement: error with the offending bond. Without a cell the
+     * input is returned unchanged.
+     * @return false with the message in error when a component winds around the cell
+     */
+    bool unwrapFragmentsForTopology(GeoGradMatrix& unwrapped_bohr, std::string& error) const;
+    /**
+     * @brief Swap the reassembled geometry in for the topology build - Claude Generated (Nov 2026, A4c)
+     *
+     * Constructed at the start of generateGFNFFParameterSet(): with an active cell it replaces m_geometry_bohr and
+     * m_geometry by the result of unwrapFragmentsForTopology() and restores both in the destructor (also on an
+     * exception). The bond list is detected on the input geometry first (minimum image, it defines the placement) and
+     * once more on the reassembled geometry inside the build (same set, lattice shifts do not change the minimum image).
+     * Reference geometries recorded during the build (pair-list skins, HB trigger) hold the reassembled copy; their
+     * triggers take minimum-image displacements, so the restored input counts as unmoved. Without a cell: no-op.
+     */
+    struct TopologyGeometryScope {
+        explicit TopologyGeometryScope(GFNFF& ff);
+        ~TopologyGeometryScope();
+        TopologyGeometryScope(const TopologyGeometryScope&) = delete;
+        TopologyGeometryScope& operator=(const TopologyGeometryScope&) = delete;
+        GFNFF& m_ff;
+        bool m_swapped = false;
+        GeoGradMatrix m_saved_bohr, m_saved_ang;
+    };
+    /// Claude Generated (Nov 2026, A2): range of the per-step CN in Bohr; CN-derivative range with a cell.
+    double cnDerivativeRangeBohr() const;
+    /// Claude Generated (Nov 2026, A2): CN threshold in Bohr^2 for cn_cutoff_bohr = 0, reference cnthr(cn_accuracy).
+    double cnThresholdSqBohr() const;
     /// Claude Generated (Sep 2026): electrostatics pair cutoff in Bohr; coulomb_r_cut <= 0 (default) = none, as the reference
     double coulombRCutBohr() const;
+
+    // Periodic Coulomb by Ewald summation (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED B2); public part at getWorkspace()
+    /// Radius r_g = 6 sqrt(2 max alp_i) beyond which the Gaussian correction is below 2e-17 (ewald.h);
+    /// from the topology's charge-corrected alpeeq when available, else from the element table alpha^2.
+    double ewaldGaussianRadiusBohr() const;
+    /// Ewald parameters of this instance: ewald_alpha / ewald_tolerance / ewald_r_cut, loop radius max(r_cut, r_g).
+    curcuma::ewald::EwaldParameters ewaldParameters() const;
     /// Claude Generated (Sep 2026): true if the repulsion list is cell-list built (distance-filtered),
     /// false if the O(N^2) build stores every pair (N < nb_cell_list_min_atoms) and so cannot go stale
     bool repulsionListIsDistanceFiltered() const;
@@ -2308,6 +2466,17 @@ private:
      * instead of broken ad-hoc path-finding. O(1) lookup via atom_to_rings.
      */
     bool areAtomsInSameRing(int i, int j, int& ring_size) const;
+    /**
+     * @brief Ring-membership lookup on an EXPLICIT topology.
+     *
+     * Claude Generated (Jul 2026). The no-topology overload calls getCachedTopology(), which may
+     * decide the geometry changed and REASSIGN m_cached_topology -- invalidating any reference a
+     * caller still holds. generateBondsNative()/getGFNFFBondParameters() iterate over exactly such a
+     * reference, so the re-fetch could pull the topology out from under them mid-loop (intermittent
+     * segfault in areAtomsInSameRing, seen when a second GFN-FF instance is initialised in the same
+     * process). Call sites that already have a TopologyInfo must use this overload.
+     */
+    bool areAtomsInSameRing(int i, int j, int& ring_size, const TopologyInfo& topo) const;
 
     /**
      * @brief Find smallest ring containing all four atoms of a torsion quartet
@@ -2321,6 +2490,8 @@ private:
      * Reference: gfnff_ini.f90:1846 (rings4 = ringstors(ii,jj,kk,ll,...))
      */
     int smallestRingContainingAll(int i, int j, int k, int l) const;
+    /// Same, on an explicit topology (see areAtomsInSameRing overload).
+    int smallestRingContainingAll(int i, int j, int k, int l, const TopologyInfo& topo) const;
 
     /**
      * @brief Find smallest ring containing all three atoms of an angle bend
@@ -2468,11 +2639,12 @@ private:
      *
      * @param ii Atom index
      * @param nb Neighbour list to search (pass nb_hc for Fortran parity)
-     * @param distance_matrix Interatomic distances
      * @return CN of the closest non-metal neighbour, or 0 if there is none
+     *
+     * Nov 2026 (A4c): distances formed from m_geometry_bohr on the fly (the former dense N x N matrix had
+     * no other reader; 240 MB at 5475 atoms). Same expression as the matrix entry, bitwise equal.
      */
-    int nnNearestNoM(int ii, const std::vector<std::vector<int>>& nb,
-                     const Eigen::MatrixXd& distance_matrix) const;
+    int nnNearestNoM(int ii, const std::vector<std::vector<int>>& nb) const;
 
     /**
      * @brief Fortran-faithful hybridization assignment
@@ -2486,14 +2658,13 @@ private:
      * Also WRITES itag: sets +1 for carbenes and NO2 nitrogen (consumed by Hueckel/HB),
      * on top of the -1 eta tags already set by computeEtaCoordination().
      *
-     * @param topo Topology holding nb_full / nb_hc / nb_nometal / distance_matrix
+     * @param topo Topology holding nb_full / nb_hc / nb_nometal
      * @param nbdum The eta-aware per-atom mixture
      * @param itag In/out tag vector (-1 eta in, +1 carbene/NO2 out)
      * @return Hybridization per atom (0 none/octahedral, 1 sp, 2 sp2, 3 sp3, 5 hypervalent)
      */
     std::vector<int> determineHybridizationFortran(const GFNFFTopology& topo,
                                                    const std::vector<std::vector<int>>& nbdum,
-                                                   const Eigen::MatrixXd& distance_matrix,
                                                    std::vector<int>& itag) const;
 
     /**
@@ -2670,6 +2841,56 @@ public:
      * @return Dispersion correction energy or 0 if not calculated
      */
     double DispersionEnergy() const;
+    /// Claude Generated (Nov 2026, A3c): homogeneous long-range D4 tail (0 without a cell or with dispersion_tail false)
+    double DispersionTailEnergy() const;
+
+    // === Atomic virial (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED N1) ===
+    /// Request Xi_ab = -dE/d(eps_ab) (Eh; affine strain of cell and atoms at fixed fractional coordinates) with every
+    /// gradient call. Available for the periodic CPU path only: a cell with the Ewald Coulomb/EEQ (coulomb_ewald),
+    /// no ensemble charge blend, no implicit solvent, no ATM; otherwise throws (initialised instance) or the first
+    /// Calculation() does. Off by default: the kernels then run their non-virial instantiations.
+    void setWantVirial(bool v);
+    bool wantVirial() const { return m_want_virial; }
+    /// Empty when the virial can be computed on this instance, else the reason (for callers that want to report it).
+    std::string virialUnavailableReason() const;
+    /// True when the last Calculation(true) produced the virial on the CPU workspace (false: not requested, no cell,
+    /// energy-only call, or the GPU hybrid that evaluates the local terms elsewhere).
+    bool virialValid() const;
+    /// Xi (3x3, Eh) of the last gradient call; zero unless virialValid(). Pressure: P = (2 K + tr Xi) / (3 V).
+    Eigen::Matrix3d virial() const;
+    /// Per-term split of the same tensor (nullptr unless virialValid()).
+    const FFVirialComponents* virialComponents() const;
+    /// Volume of the orthorhombic cell in Bohr^3 (0 without a cell).
+    double cellVolumeBohr3() const;
+
+    /**
+     * @brief Change the periodic cell of an initialised instance between two energy calls (barostat) - Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2)
+     *
+     * The caller scales the atom positions itself (SimpleMD: all positions by mu, then this call with the cell
+     * scaled by mu; the next UpdateMolecule()/Calculation() sees both). Keeps consistent: m_unit_cell (A),
+     * m_cell_bohr_ortho, the workspace cell, the Ewald sums of the workspace and of the EEQ solver (new lattice
+     * and k vectors at the FIXED alpha, r_cut and k_max of m_ewald_params; n_max per axis follows L), the shared
+     * Ewald geometry data (invalidated), the D4 generator cell, the D4 tail (reads the cell per call), and every
+     * pair list / HB-XB detection (forced rebuild at the next Calculation(), see m_lists_rebuild_pending). The
+     * topology, its charges and the EEQ warm-start history are kept. Every active cutoff is checked against the
+     * new L_min/2 first; a violated check leaves the instance unchanged and throws std::runtime_error with the
+     * cutoff name, its value and L_min/2 in Bohr.
+     */
+    void updateCell(const Eigen::Matrix3d& cell_angstrom);
+    /**
+     * @brief Freeze every evaluation radius at an absolute value before the cell starts to change - Claude Generated (Nov 2026, N2)
+     *
+     * The atomic virial (N1) is the strain derivative at fixed cutoff radii, so a barostat must not let the D4
+     * evaluation radius follow L/2 (dispersionRadiiBohr() without a user cutoff). The frozen D4 radius is
+     * min(current, nextafter(L_min/2 (1 + density_gain)^(-1/3))) so that the density may rise by density_gain
+     * before the D4 radius alone would stop the run (the part beyond it is covered by the homogeneous tail, A3c);
+     * repulsion (20), HB/XB search radii and the Ewald r_cut (m_ewald_params) are absolute already. Forces a pair
+     * list rebuild (the stamped per-pair r_cut changes). Throws without a cell or before the set-up.
+     */
+    void freezeCutoffsForCellChanges(double density_gain = 0.15);
+    bool cutoffsFrozen() const { return m_cutoffs_frozen; }
+    /// N2: the largest active cutoff (Bohr) and its name: the cell must keep L_min > 2 x this value.
+    std::pair<std::string, double> largestActiveCutoffBohr() const;
 
     /**
      * @brief Get Coulomb electrostatic energy component
@@ -2697,6 +2918,11 @@ public:
 
     // Claude Generated (April 2026): PBC accessors for GPU path
     bool hasPBC() const { return m_has_pbc; }
+    /// Claude Generated (Nov 2026, S0): copy of the Ewald parameters in force (alpha, r_cut, k_max in atomic units), as
+    /// fixed by configurePeriodicEwald() and shared by the EEQ matrix and the Coulomb energy; all zero when the Ewald
+    /// sum is inactive. For the GPU port (stage S3), so that host and device use the same parameters. Not to be
+    /// confused with the private ewaldParameters(), which recomputes them from the options.
+    curcuma::ewald::EwaldParameters activeEwaldParameters() const { return m_ewald_params; }
     Eigen::Matrix3d getUnitCellBohr() const {
         constexpr double ANG2BOHR = CurcumaUnit::Length::ANGSTROM_TO_BOHR;
         return m_unit_cell * ANG2BOHR;
@@ -2969,6 +3195,11 @@ public:
 private:
     // Molecular structure (formerly from QMInterface base class)
     int m_atomcount = 0; ///< Number of atoms
+    /* Claude Generated (Jul 2026): how often this instance produced a non-finite gradient. The
+     * per-term NaN scan is a diagnostic and a line search re-enters the same pathological geometry
+     * up to max_line_search times, so one bad structure in a batch printed ~20 nine-line blocks.
+     * The full scan is printed for the first occurrence and every 100th; verbosity >= 2 prints all. */
+    int m_nan_gradient_reports = 0;
     GeoGradMatrix m_geometry; ///< Molecular geometry in Angström — WP-G: RowMajor
     GeoGradMatrix m_gradient; ///< Gradient in Hartree/Bohr — WP-G: RowMajor
     std::vector<int> m_atoms; ///< Atomic numbers (Z values)
@@ -3271,6 +3502,9 @@ private:
     // Claude Generated (April 2026): Periodic Boundary Conditions
     bool m_has_pbc = false;                                              ///< PBC active flag
     Eigen::Matrix3d m_unit_cell = Eigen::Matrix3d::Identity();          ///< Unit cell (Angstrom, from Mol)
+    /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): orthorhombic cell in Bohr, set by
+    /// configurePeriodicCell() and handed to the FFWorkspace; inactive without a cell.
+    PBCUtils::OrthoCell m_cell_bohr_ortho;
 
     double m_energy_total; ///< Total energy in Hartree
     Vector m_charges; ///< Atomic partial charges
@@ -3354,7 +3588,8 @@ private:
      */
     bool rebuildReactiveTopology();
 
-    // Topology caching mode: "auto" (two-tier caching) or "constant" (never recalculate)
+    // Topology caching mode: "constant" (derive once, never again -- default) or "auto" (two-tier
+    // caching, full re-derivation once an atom moved > 0.5 Bohr). See the PARAM help above.
     std::string m_topology_mode = "constant";
 
     // Claude Generated (March 2026): Topology persistence in param.json
@@ -3368,6 +3603,23 @@ private:
     bool m_skip_host_disp_pairs = false;  ///< WP-A: GPU builds D4 pairs; skip host O(N^2) loop
     bool m_implicit_coulomb_pairs = false; ///< GPU enumerates Coulomb pairs; skip host list
     bool m_print_timing = true;     ///< Print init timing summary at verbosity >= 1
+    bool m_dispersion_tail = true;  ///< Nov 2026 (A3c): PARAM dispersion_tail (periodic cell only)
+    bool m_pressure_lrc = true;     ///< Nov 2026 (V-LRC): PARAM pressure_lrc (virial component tail_lrc)
+    bool m_want_virial = false;     ///< Nov 2026 (N1): atomic virial requested (setWantVirial)
+    bool m_cutoffs_frozen = false;  ///< Nov 2026 (N2): dispersionRadiiBohr() returns m_frozen_d4 (freezeCutoffsForCellChanges)
+    D4RadiiBohr m_frozen_d4;        ///< Nov 2026 (N2): the frozen D4 radii
+    bool m_lists_rebuild_pending = false;  ///< Nov 2026 (N2): rebuild every pair list and the HB/XB lists at the next Calculation() (set by updateCell / freeze, cleared in calculationSingle)
+    int m_cell_update_count = 0;    ///< Nov 2026 (N2): number of updateCell() calls (diagnostic, tests)
+    bool m_atm_enabled_for_virial_check() const;  ///< N1: dispersion_atm read for virialUnavailableReason()
+    bool m_coulomb_ewald = true;    ///< Nov 2026 (B2/B3): PARAM coulomb_ewald (periodic cell only; default true since B3)
+    bool m_gpu_periodic = false;    ///< Nov 2026 (S1): PARAM gpu_periodic (CUDA GFN-FF with a cell, opt-in; ABI version 2)
+    curcuma::ewald::EwaldParameters m_ewald_params;  ///< Nov 2026 (B3): parameters shared by the EEQ matrix and the Coulomb energy, set in configurePeriodicEwald()
+    int m_eeq_ewald_dense_max = 1000;  ///< Nov 2026 (B3): PARAM eeq_ewald_dense_max_atoms
+    double m_ewald_tolerance = 1e-8;  ///< Nov 2026 (B2): PARAM ewald_tolerance
+    double m_ewald_r_cut = 0.0;       ///< Nov 2026 (B2): PARAM ewald_r_cut, 0 = automatic
+    double m_ewald_alpha = 0.0;       ///< Nov 2026 (B2): PARAM ewald_alpha, 0 = from the tolerance
+    double m_ewald_kernel_cache_mb = 1024.0;  ///< Nov 2026 (P1): PARAM ewald_kernel_cache_mb
+    std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache;  ///< Nov 2026 (P1): geometry data shared by the EEQ solver and the workspace
 
     // Claude Generated (April 2026): Timing for consolidated summary
     double m_param_gen_time_ms = 0.0;       ///< Parameter generation time (generateGFNFFParameterSet) for summary

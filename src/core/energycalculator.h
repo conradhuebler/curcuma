@@ -280,6 +280,17 @@ public:
     /// Number of detected halogen bonds (GFN-FF only); 0 elsewhere.
     int XBCount() const;
 
+    /// Claude Generated (Nov 2026, A6): the energy of the current molecule is periodic in its cell
+    /// (ComputationalMethod::hasPeriodicEnergy(); only native CPU GFN-FF with cell and coulomb_ewald).
+    bool hasPeriodicEnergy() const;
+
+    /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): change the unit cell (Angstrom, lattice vectors as
+    /// rows/columns as in Mol::m_unit_cell) of the current molecule between two energy calls; the caller scales the
+    /// positions itself (barostat). Only the periodic native CPU GFN-FF energy supports it (GFNFF::updateCell, which
+    /// keeps the Ewald sums, pair lists and caches consistent); throws std::runtime_error otherwise, and when the
+    /// new cell is too small for a cutoff (the instance is then unchanged).
+    void setUnitCell(const Eigen::Matrix3d& cell_angstrom);
+
     /// WP-P1 (May 2026): per-phase CPU timing JSON from the last calculation.
     json LastPrepTiming() const;
 
@@ -453,6 +464,8 @@ public:
 
     /** @brief Enable/disable SCF warm-start (reuse converged charges across steps). */
     void setWarmStart(bool on);
+    /// Claude Generated (Aug 2026): drop the saved SCF guess (call when the STRUCTURE changes).
+    void resetWarmStart();
 
     /** @brief Enable/disable iterative mode (raise SCF display threshold by one level). */
     void setIterativeMode(bool on);
@@ -467,6 +480,7 @@ private:
     json m_parameter;                                 ///< Method-specific parameters
     
     std::string m_method_name;                        ///< Method name
+    std::string m_requested_method_name;              ///< Name passed to createMethod() (gfnff-fast stays gfnff-fast on a CPU fallback)
     std::string m_geometry_file;                      ///< Geometry file for caching
     std::string m_basename;                           ///< Base name for parameter files
     
@@ -478,6 +492,11 @@ private:
     // Status flags
     bool m_initialized = false;                       ///< Initialization status
     bool m_containsNaN = false;                      ///< NaN detection flag
+    /* Claude Generated (Jul 2026): how often this calculator reported a non-finite energy/gradient.
+     * A line search re-enters the same pathological geometry many times, so the message is printed
+     * once per structure (all of them at verbosity >= 2). The error STATE is always set. */
+    int m_nan_energy_reports = 0;
+    int m_nan_gradient_reports = 0;
     bool m_error = false;                            ///< Error state flag
     std::string m_error_message;                     ///< Error description
     bool m_gpu_fallback = false;                    ///< GPU requested but its plugin is absent (CPU used)

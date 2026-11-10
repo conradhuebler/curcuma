@@ -174,6 +174,7 @@ void addScaled(FFEnergyComponents& a, const FFEnergyComponents& b, double w)
     a.coulomb += w * b.coulomb; a.hbond += w * b.hbond; a.xbond += w * b.xbond;
     a.atm += w * b.atm; a.batm += w * b.batm; a.stors += w * b.stors; a.over_coord += w * b.over_coord;
     a.sqe_hardness += w * b.sqe_hardness;
+    a.disp_tail += w * b.disp_tail;  // Nov 2026 (A3c)
     a.hbond_case1 += w * b.hbond_case1; a.hbond_case2 += w * b.hbond_case2;
     a.hbond_case3 += w * b.hbond_case3; a.hbond_case4 += w * b.hbond_case4;
 }
@@ -233,30 +234,38 @@ double GFNFF::fragPass1Threshold(int i, int j) const
 std::vector<GFNFF::FragEdge> GFNFF::fragWindowEdges(const std::vector<int>& fraglist, int nfrag) const
 {
     std::map<std::pair<int, int>, FragEdge> edges;
-    for (int i = 0; i < m_atomcount; ++i) {
-        const int fi = fraglist[i] - 1;
-        for (int j = i + 1; j < m_atomcount; ++j) {
-            const int fj = fraglist[j] - 1;
-            if (fi == fj || fi < 0 || fj < 0 || fi >= nfrag || fj >= nfrag)
-                continue;
-            // frag_charge_window_scope x2 (Oct 2026): only a contact the X2- model is calibrated
-            // for may blend with a merged corner; any other contact keeps the discrete placement
-            // (FRAG_CHARGE_WINDOW_SCOPE_STATUS.md: he2+_1.0 -233 kcal/mol from an unscoped window).
-            if (m_frag_window_x2_only && !revX2WindowElements(i, j))
-                continue;
-            const double r = (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm();
-            const double thr = fragPass1Threshold(i, j);
-            if (thr <= 0.0 || r >= m_frag_s_max * thr)
-                continue;
-            double L, dL;
-            fragWindowL(r / thr, m_frag_s_max, L, dL);
-            const auto key = std::make_pair(std::min(fi, fj), std::max(fi, fj));
-            FragEdge& e = edges[key];
-            e.f = key.first;
-            e.g = key.second;
-            e.contacts.push_back({ i, j, thr, L, dL });
+    // Nov 2026 (A4c): with a periodic cell the contact distance is the minimum image, so fragments
+    // touching across a cell face enter the window like any other pair (functor chosen once per call).
+    auto collect = [&](auto&& pair_distance) {
+        for (int i = 0; i < m_atomcount; ++i) {
+            const int fi = fraglist[i] - 1;
+            for (int j = i + 1; j < m_atomcount; ++j) {
+                const int fj = fraglist[j] - 1;
+                if (fi == fj || fi < 0 || fj < 0 || fi >= nfrag || fj >= nfrag)
+                    continue;
+                // frag_charge_window_scope x2 (Oct 2026): only a contact the X2- model is calibrated
+                // for may blend with a merged corner; any other contact keeps the discrete placement
+                // (FRAG_CHARGE_WINDOW_SCOPE_STATUS.md: he2+_1.0 -233 kcal/mol from an unscoped window).
+                if (m_frag_window_x2_only && !revX2WindowElements(i, j))
+                    continue;
+                const double r = pair_distance(i, j);
+                const double thr = fragPass1Threshold(i, j);
+                if (thr <= 0.0 || r >= m_frag_s_max * thr)
+                    continue;
+                double L, dL;
+                fragWindowL(r / thr, m_frag_s_max, L, dL);
+                const auto key = std::make_pair(std::min(fi, fj), std::max(fi, fj));
+                FragEdge& e = edges[key];
+                e.f = key.first;
+                e.g = key.second;
+                e.contacts.push_back({ i, j, thr, L, dL });
+            }
         }
-    }
+    };
+    if (m_cell_bohr_ortho.active)
+        collect([&](int i, int j) { return pairVectorBohr(i, j).norm(); });
+    else
+        collect([&](int i, int j) { return (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm(); });
     std::vector<FragEdge> out;
     for (auto& kv : edges) {
         FragEdge e = std::move(kv.second);
@@ -500,7 +509,7 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master)
         for (int i = 0; i < m_atomcount; ++i)
             for (int j : topo.nb_full[i]) {
                 if (j <= i || j >= m_atomcount) continue;
-                const double r = (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm();
+                const double r = pairVectorBohr(i, j).norm();  // Nov 2026 (A4c): minimum image with a cell
                 if (r <= fragPass1Threshold(i, j))
                     parent[root(i)] = root(j);
             }
@@ -973,7 +982,7 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master)
                 for (size_t m2 = 0; m2 < cs.size(); ++m2)
                     if (m2 != m) dlam *= cs[m2].L;
                 if (dlam == 0.0) continue;
-                const Eigen::RowVector3d rij = m_geometry_bohr.row(cs[m].i) - m_geometry_bohr.row(cs[m].j);
+                const Eigen::RowVector3d rij = pairVectorBohr(cs[m].i, cs[m].j);  // Nov 2026 (A4c): minimum image with a cell
                 const double r = rij.norm();
                 const Eigen::RowVector3d ds = rij / (r * cs[m].thr);
                 g.row(cs[m].i) += coef * dlam * ds;

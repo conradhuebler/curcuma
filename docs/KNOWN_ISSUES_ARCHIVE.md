@@ -69,6 +69,7 @@ in the open-items table below; **info** = no defect.
 | 43 | GFN-FF | Coulomb TERM 1b chain rule at CN = 0 (isolated ion) gives a spurious force | split (`-gfnff.cn_zero_guard`) |
 | 44 | MD | level-1 messages and react events muted by a per-thread verbosity shadow | fixed |
 | 45 | MD | final MD table row printed a stale total energy | fixed |
+| 46 | GFN-FF | halogen-bond gradient: derivatives of the short- and long-range damping wrong (energy correct), 1.2e-4 Eh/A on F-I ... pyridine | fixed CPU + CUDA; ROCm open (Nov 1, 2026) |
 
 ## Open items
 
@@ -112,6 +113,8 @@ the CLI section of `CLAUDE.md`).
 | `-gfnff.dispersion_atm true` | off | bonded-triple D4 ATM term (not in the reference) | #34 |
 | `-gfnff.hh_repulsion_bpair false` | on | BFS distance for H...H repulsion | #34 |
 | `-gfnff.dispersion_c6_update false` | on | D4 C6 frozen at setup | #32 #33 |
+| `-gfnff.hb_scale s` | 1.0 | diagnostic factor on the HB term (energy, gradient, virial; not the HB-CN bond modulation), CPU only | REV_GFNFF_TODO #19 |
+| `-gfnff.repulsion_scale s`, `dispersion_scale s`, `coulomb_scale s` | 1.0 | diagnostic factors on repulsion, D4 dispersion (pair + tail, not ATM), whole Coulomb component (charges unchanged); CPU only | REV_GFNFF_TODO #19 |
 | `-gfnff.gpu_coulomb_implicit false` | on | ROCm workaround for the missing Coulomb term | #37 |
 | `-gfnff.cn_zero_guard true` | off (reference) with the reference charge model; always on with a fragment-charge override (charge groups, ensemble variants) since Oct 31, 2026 | TERM 1b chain-rule term 0 at CN = 0: gradient only, energy unchanged; CUDA on the device, ROCm falls back to the CPU method | #43 |
 | `-DUSE_PORTABLE_MATH=ON` | off | fdlibm-derived `erf`/`acos`/`exp`/`log` | #7 |
@@ -482,3 +485,35 @@ On this branch `cli_simplemd_14_gfnff_react_h_recombination` failed with zero ev
 ## #45 SimpleMD: the final MD table row printed a stale total energy — FIXED (Sep 12, 2026, AI/machine-tested, revgfnff)
 
 `finalizeRun()` called `PrintStatus()` without refreshing `m_Etot = m_Epot + m_Ekin` (that refresh lived only in the periodic-print branch), so the last row carried the Etot of the last periodic print — for a run whose length is not a multiple of `print_frequency` that is the value from `t = (1 - dt) fs`. Every NVE-drift number read from the final row was therefore wrong; an apparent "drift linear in dt" on 2 H2 (2.1e-4 / 1.0e-4 / 5.2e-5 Eh at 0.25 / 0.125 / 0.0625 fs) was exactly this artefact. Interior rows always satisfied `Etot == Epot + Ekin` to 1e-9; the velocity-Verlet step itself was checked and is correct. Consequence for measurements: true NVE drift at 1 ps on small hot systems is swamped by vibrational-phase noise; measure it as the slope of a linear fit over >= 10 ps, not from endpoints. Separate, not fixed: `gfnff-fast` (frozen CN and charges) is not energy-conserving on a stretching H2 (dt-independent drift of 3e-2 Eh/ps) — expected for a frozen-CN approximation, documented here so nobody measures NVE with it.
+## #45 `gfnff_d4_fused_c6` is a bitwise test and the build flags decide it - OPEN (Nov 1, 2026, AI/machine-tested)
+
+The test requires the fused D4 pair-C6 path (`-gfnff.disp_c6_fused true`, default) and the stored
+path to produce byte-identical gradient files. Measured on `trisaccharide-c18h32o16`, `-sp`,
+1 thread (4 threads behave the same), always the same source tree:
+
+| build | fused | stored | |
+|---|---|---|---|
+| `USE_AVX512=ON USE_AVX2=ON USE_BLAS=ON` (this repo's `release/`) | `ff8b2021` | `12a07749` | differ |
+| same source, all three `OFF` | `cbb97316` | `cbb97316` | identical, whole check passes |
+| devel/methods, all three `OFF` | `68b040cb` | `68b040cb` | identical |
+
+So the mismatch is a property of the translation, not of the code: vectorisation and an external
+BLAS reorder the summation in one path and not in the other. The energy is unaffected
+(-9.91771881 Eh in every build); only the last bits of the gradient move. Two ways out: the test
+declares its flag assumption and skips otherwise, or the two paths are made order-identical under
+vectorisation.
+
+Side note for any bitwise comparison ACROSS builds: two builds of the same source differ anyway in
+the 11th digit of the gradient and by 5e-15 Eh in the energy. Only fused-vs-stored WITHIN one
+binary is a meaningful bitwise test.
+
+## #44 Geometry restraints: gradient unit bug made `-hold_polar_h` optimisations fail - FIXED (Oct 9, 2026, AI/machine-tested)
+
+`GeometryRestraints::apply()` multiplied its gradient by 0.529 (stale Eh/Bohr assumption) while `EnergyCalculator::Gradient()` and the optimisers use Eh/Angstrom, so restraint energy and gradient disagreed and the LBFGS line search stopped with "zero step" whenever a restraint was stretched. In the gfn2 portfolio runs (`-hold_polar_h`) 36-50 % of all optimisations ended unsuccessfully (563/1376, 495/1380, 548/1377, 688/1382); unsuccessful structures are written with their last geometry and energy. Probe, 12 real RELAX inputs, 16 polar-H restraints (k = 5 Eh/A^2): zero-step 12/12 before, 0/12 after the fix; converged 4/12 (k = 5), 6/12 (k = 2), 7/12 (k = 1), 10/12 unrestrained. Energy offset to the unrestrained minimum on 4 converged frames: +3.7 / +2.9 / +1.9 kJ/mol (k = 5 / 2 / 1). Second bug of the same cause family: `prime()` handed restraint-inclusive energy/gradient to `LBFGSppObjectiveFunction::operator()`, which added the restraints again (start geometry counted twice; master's `prime()` x this branch's restraints). Regression test: `test_geometry_restraints` (finite difference of the whole objective, 22/22). **ConfSearch check after the fix (Oct 2026, gfn2, 1 cycle at 600 K, 2 seeds, 20-21 RELAX structures each, identical inputs per seed):** unsuccessful optimisations free 0/41, k = 1 0/41, k = 2 0/41, k = 5 1/41 (the unit bug had given 25-45 % in comparable first-repetition batches: 5/20, 6/21, 10/19, 9/22); median energy offset to the unrestrained result +0.2/+0.5 (k = 1), +0.3/+0.8 (k = 2), +0.4/+1.1 kJ/mol (k = 5) per seed. The plain `-opt` probe above converged less (k = 5: 4/12), so its stiffness warning does not carry over to ConfSearch's RELAX step (reason not investigated: different convergence settings are likely). **Protection untested:** the unrestrained arm produced 0 tautomers in 41 structures (RATTLE is auto-enabled at 600 K in the exploration MD, largest H-donor distance 1.02 A), so the test cannot show whether a weaker k still prevents proton transfer. Harder scenarios (not run): start structures with a polar H moved 0.3-0.5 A towards an acceptor, relax free vs k = 1/2/5; 800-1000 K without RATTLE. **Open:** ANCOPT multiplies the gradient by 1.889 (`ancopt_optimizer.cpp:540-556`, same old assumption); all earlier `-hold_polar_h` results (incl. run `20260930_235013` and the gfn2 portfolio) were produced with the bug. Details: [CONFSEARCH_POTENTIAL_REVIEW.md](CONFSEARCH_POTENTIAL_REVIEW.md).
+
+## #46 GFN-FF: halogen-bond gradient had wrong damping derivatives - FIXED on CPU and CUDA, ROCm open (Nov 1, 2026, AI/machine-tested)
+
+- **Cause**: `FFWorkspace::calcHalogenBonds` (and the same code in `cuda/gfnff_kernels.cu`, `k_xbonds` and `k_xbonds_mixed`) differentiated `damp_s = 1/(1+t)`, `t = (xbscut*rvdw/r^2)^alp` with the wrong sign, and `damp_l = 1/(1+u)`, `u = (r^2/longcut_xb)^alp` with `r/longcut` in place of `1/r`. Correct, and identical to pprcht `gfnff_engrad.F90` `rbxgfnff_eg` (`gi = rdamp*(-2a*ratio1/(1+ratio1) + 2a*ratio3/(1+ratio3) - 3)/rbx2`): `d damp_s/dr = +2a*damp_s*t/(r(1+t))`, `d damp_l/dr = -2a*damp_l*u/(r(1+u))`. The HB kernel (`calcHydrogenBonds`, `ddamp`) already had the reference form. Energy unaffected.
+- **Measured** (fi-pyridine perturbed by N(0, 0.03 A), and fi-pyridine + acetic-acid-dimer at +8 A; central FD of the `-dump_gradient` energy, all components): before max |FD - analytic| 1.20e-4 / 1.29e-4 Eh/A at h = 1e-4 and 2e-4 A alike (an analytic error); after 8.3e-9 / 1.6e-8 at h = 1e-4, ratio to h = 2e-4 exactly 4.00 (FD truncation), Richardson 2.9e-11 / 1.3e-10 Eh/A. CUDA (RTX 5080): GPU vs CPU gradient 1.2e-4 -> 4e-14 / 8e-14 Eh/A, GPU Richardson 2.3e-10 / 2.7e-10. `k_xbonds_mixed` has no runtime caller (`use_mixed_precision` false, `FFWorkspaceGPU::setMixedPrecision` uncalled): edited and compiled, not run.
+- **Regression**: energies (15 decimals) identical before/after on 76 library structures (<= 400 kB, without `ensembles`/`cg`) plus the composite; gradient md5 changed only where the XB term is nonzero (fi-pyridine, the composite; fi-pyridine is the only library structure with an active XB term). The generated structure tests (`max_atoms` 12) do not reach the 13-atom fi-pyridine.
+- **Open**: `rocm/gfnff_rocm.hip` has the same two lines in its FP64 and FP32 XB kernels (search `ddamp_short_dr`); not changed, no HIP compiler on the machine of the fix. Test: `gfnff_xb_gradient_fd`.

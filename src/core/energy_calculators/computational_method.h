@@ -41,6 +41,10 @@ using json = nlohmann::json;
  * - Error handling and status reporting
  * 
  * Claude Generated: Big-Bang refactoring of EnergyCalculator architecture
+ *
+ * ABI (Nov 2026, S0): GPU plugins derive from this class in a separately built .so. Any change to its virtual
+ * functions or members must raise CURCUMA_GPU_PLUGIN_ABI_VERSION in gpu_plugin_abi.h, so that an old plugin is
+ * refused instead of calling the wrong vtable slot.
  */
 class ComputationalMethod {
 public:
@@ -137,7 +141,19 @@ public:
     /// Reason shown with the counted GPU fallback when requestsCpuFallback() is true (empty: the default
     /// charge-rule text). Claude Generated (Oct 2026).
     virtual std::string cpuFallbackReason() const { return std::string(); }
-    
+
+    /**
+     * @brief True if the energy of the current molecule is periodic in its unit cell (Claude Generated, Nov 2026).
+     *
+     * Periodic means: moving one molecule by a lattice vector leaves energy and forces unchanged, because
+     * every term uses minimum-image distances or an Ewald sum. Only then is wrapping a molecule back into
+     * the cell pure bookkeeping (SimpleMD, wall_potential pbc; docs/WP-PERIODIC-NONBONDED.md A6). Today
+     * this holds only for the native CPU GFN-FF with a cell and coulomb_ewald (periodic EEQ active). A GPU
+     * GFN-FF with a cell is replaced by the CPU method in EnergyCalculator::setMolecule() (periodicCellNeedsCpu),
+     * so it answers through that method. Default false: no other method reads the cell.
+     */
+    virtual bool hasPeriodicEnergy() const { return false; }
+
     /**
      * @brief Copy gradient into pre-allocated target (avoids heap allocation).
      *
@@ -310,6 +326,8 @@ public:
 
     /** @brief Enable/disable warm-start: reuse converged charges from previous step. */
     virtual void setWarmStart(bool /*on*/) {}
+    /// Claude Generated (Aug 2026): drop any saved SCF guess -- call when switching STRUCTURE.
+    virtual void resetWarmStart() {}
 
     /** @brief Enable/disable iterative mode: raise SCF display threshold by one level. */
     virtual void setIterativeMode(bool /*on*/) {}

@@ -77,6 +77,8 @@ void FFWorkspace::computeHBCoordinationNumbers(int p)
             double dx = m_geometry(B, 0) - m_geometry(H, 0);
             double dy = m_geometry(B, 1) - m_geometry(H, 1);
             double dz = m_geometry(B, 2) - m_geometry(H, 2);
+            if (m_cell_bohr.active)  // Nov 2026 (A4b): B as the image next to H, as in calcHydrogenBonds
+                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, dx, dy, dz);
             double r2 = dx * dx + dy * dy + dz * dz;
             if (r2 > thr) continue;
             double r = std::sqrt(r2);
@@ -116,17 +118,116 @@ void FFWorkspace::computeHBCoordinationNumbers(int p)
 }
 
 // ============================================================================
+// Periodic cell: local image frame of a bonded term
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A4a)
+//
+// With an active cell every bonded term (bond, angle, torsion, inversion, sTors) is evaluated
+// on a small local copy of its atoms in which each atom is the minimum image next to its chain
+// predecessor (bond vector x_atom - x_ref taken as minimum image, Allen & Tildesley 2017,
+// Sec. 1.6.3). So the bond, angle and torsion vectors are minimum-image vectors and a molecule
+// that the input tears across a face gives the same term as the intact one. The local copy
+// differs from the true positions by whole lattice vectors per atom, so d(term)/d(local
+// position) = d(term)/d(true position): the gradient goes to the same atom indices as before,
+// with the same sign. Without a cell nothing here runs; the kernels read m_geometry as before.
+// ============================================================================
+
+/// loc.row(slot) = loc.row(ref_slot) + minimum image of (geo.row(atom) - loc.row(ref_slot)).
+static inline void placeMinimumImage(const PBCUtils::OrthoCell& cell, const GeoGradMatrix& geo,
+                                     GeoGradMatrix& loc, int slot, int atom, int ref_slot)
+{
+    double d0 = geo(atom, 0) - loc(ref_slot, 0);
+    double d1 = geo(atom, 1) - loc(ref_slot, 1);
+    double d2 = geo(atom, 2) - loc(ref_slot, 2);
+    PBCUtils::applyMinimumImageOrtho(cell, d0, d1, d2);
+    loc(slot, 0) = loc(ref_slot, 0) + d0;
+    loc(slot, 1) = loc(ref_slot, 1) + d1;
+    loc(slot, 2) = loc(ref_slot, 2) + d2;
+}
+
+/// Local frame of a four-atom chain a-b-c-d (torsions, sTors): b at its position, a and c
+/// next to b, d next to c; slots 0..3 = a, b, c, d.
+static inline void placeChainOfFour(const PBCUtils::OrthoCell& cell, const GeoGradMatrix& geo,
+                                    GeoGradMatrix& loc, int a, int b, int c, int d)
+{
+    loc.row(1) = geo.row(b);
+    placeMinimumImage(cell, geo, loc, 0, a, 1);
+    placeMinimumImage(cell, geo, loc, 2, c, 1);
+    placeMinimumImage(cell, geo, loc, 3, d, 2);
+}
+
+// ============================================================================
+// Atomic virial of one term (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED N1)
+//
+// Xi_ab = -dE/d(eps_ab) at fixed fractional coordinates. For a term whose energy depends on the positions
+// x_a^frame it was evaluated with (the kernel's image frame; plain positions without a cell), a strain moves every
+// frame position affinely, so dE_term/d(eps_ab) = sum_a x_{a,a}^frame G_{a,b}, i.e. Xi_ab -= x_a G_b over the
+// atoms of the term with the gradient rows G the term wrote. The row sum of one term is zero (translation
+// invariance), so the origin of the frame drops out; positions are taken relative to the first atom to keep the
+// products small. VirialTermRows records the accumulator rows before the term and reads the difference after it,
+// so every write site of a kernel is covered without touching the kernel's arithmetic. An atom listed twice (an
+// HB neighbour of B that is also the donor A) is counted once with its first frame position; the frames agree
+// there (A4b closure). Pair kernels use virialPair(): Xi_ab -= d_a G_{i,b} with d = x_i - x_j (minimum image).
+// ============================================================================
+struct VirialTermRows {
+    struct Entry {
+        int atom;
+        Eigen::Vector3d pos;
+        Eigen::RowVector3d before;
+    };
+    std::vector<Entry> e;
+    void begin() { e.clear(); }
+    void add(int atom, const Eigen::Vector3d& pos, const GeoGradMatrix& grad)
+    {
+        for (const Entry& x : e)
+            if (x.atom == atom)
+                return;
+        e.push_back({ atom, pos, grad.row(atom) });
+    }
+    void finish(const GeoGradMatrix& grad, Eigen::Matrix3d& xi) const
+    {
+        if (e.empty())
+            return;
+        const Eigen::Vector3d origin = e[0].pos;
+        for (const Entry& x : e) {
+            const Eigen::RowVector3d dG = grad.row(x.atom) - x.before;
+            xi.noalias() -= (x.pos - origin) * dG;
+        }
+    }
+};
+
+/// Xi_ab -= d_a G_b for a pair term: d = x_i - x_j as the kernel formed it, G = gradient row added to atom i (atom j gets -G).
+static inline void virialPair(Eigen::Matrix3d& xi, const Eigen::Vector3d& d_ij, const Eigen::Vector3d& grad_i)
+{
+    xi.noalias() -= d_ij * grad_i.transpose();
+}
+
+/// The row recorder exists only in the VIRIAL instantiation; the other gets an empty struct (no object, no code).
+struct NoVirialRows { };
+template <bool V> struct VirialRowsOf { using type = NoVirialRows; };
+template <> struct VirialRowsOf<true> { using type = VirialTermRows; };
+
+// ============================================================================
 // Bond Stretching (GFN-FF exponential potential)
 // Reference: Fortran gfnff_engrad.F90:675-721
 // ============================================================================
 
-void FFWorkspace::calcBonds(FFAccumulator& acc, const std::vector<Bond>& list, std::pair<int, int> range)
+// Merge of rev-gfnff and feature/bulk (Claude Generated, Nov 2026): the six bonded kernels keep the
+// rev-gfnff signature (accumulator, list, index range - the same code evaluates the primary and the
+// alternative topology of a blend) and are templated on VIRIAL as in feature/bulk (N1). Without a
+// cell and with VIRIAL = false every statement is the former rev-gfnff kernel statement; the cell
+// branches (A4a local image frame) and the `if constexpr (VIRIAL)` blocks are the bulk additions.
+// rev terms together with a periodic cell are rejected at set-up (GFNFF::InitialiseMolecule), since
+// the valence-share chain rule, E_over and the SQE hardness write the gradient outside the kernels
+// and are not part of the virial, and the rev distances are not minimum-image distances.
+template <bool VIRIAL>
+void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& list, std::pair<int, int> range)
 {
     auto [begin, end] = range;
     Matrix grad_before;
     if (acc.has_components && m_do_gradient) grad_before = acc.gradient;
 
     bool use_dynamic_r0 = (m_d3_cn.size() > 0);
+    const bool pbc = m_cell_bohr.active;  // Nov 2026 (A4a): minimum-image bond vector
     // Claude Generated (Sep 14, 2026): the per-pair well-depth dump, same env gate as the share
     // table of prepareValenceShare(). Read once per process.
     static const bool s_share_dump = [] {
@@ -161,6 +262,13 @@ void FFWorkspace::calcBonds(FFAccumulator& acc, const std::vector<Bond>& list, s
 
         Eigen::VectorXd vi = m_geometry.row(bond.i);
         Eigen::VectorXd vj = m_geometry.row(bond.j);
+        if (pbc) {  // j as the image next to i; dr/dx_j is the same for every image of j
+            double d0 = vj(0) - vi(0), d1 = vj(1) - vi(1), d2 = vj(2) - vi(2);
+            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+            vj(0) = vi(0) + d0;
+            vj(1) = vi(1) + d1;
+            vj(2) = vi(2) + d2;
+        }
         Matrix derivate;
         double rij = UFF::BondStretching(vi, vj, derivate, m_do_gradient);
 
@@ -397,6 +505,11 @@ void FFWorkspace::calcBonds(FFAccumulator& acc, const std::vector<Bond>& list, s
             double dEdr_cart = dEdr + ((w != 1.0 || dwdr != 0.0) ? dEdw * dwdr : 0.0);
             acc.gradient.row(bond.i) += dEdr_cart * derivate.row(0);
             acc.gradient.row(bond.j) += dEdr_cart * derivate.row(1);
+            if constexpr (VIRIAL) {  // N1: d = x_i - x_j (frame), G_i = dEdr_cart * derivate.row(0)
+                const Eigen::Vector3d d(vi(0) - vj(0), vi(1) - vj(1), vi(2) - vj(2));
+                const Eigen::Vector3d gi = dEdr_cart * Eigen::Vector3d(derivate(0, 0), derivate(0, 1), derivate(0, 2));
+                virialPair(acc.virial.bond, d, gi);
+            }
 
             // HB alpha-modulation chain-rule gradient. Not applicable to the new well forms:
             // they do not use the modulated alpha (see prepareWellForms), so there is nothing to
@@ -410,6 +523,14 @@ void FFWorkspace::calcBonds(FFAccumulator& acc, const std::vector<Bond>& list, s
                         const auto& hbg = m_hb_grad_entries[m_hb_grad_list[k]];
                         acc.gradient.row(H) += zz * hbg.dCN_dH.transpose();
                         acc.gradient.row(hbg.B_atom) += zz * hbg.dCN_dB.transpose();
+                        if constexpr (VIRIAL) {  // N1: B as the image next to H (computeHBCoordinationNumbers); G_B = zz dCN_dB
+                            double d0 = m_geometry(hbg.B_atom, 0) - m_geometry(H, 0);
+                            double d1 = m_geometry(hbg.B_atom, 1) - m_geometry(H, 1);
+                            double d2 = m_geometry(hbg.B_atom, 2) - m_geometry(H, 2);
+                            if (pbc)
+                                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+                            virialPair(acc.virial.bond, Eigen::Vector3d(d0, d1, d2), Eigen::Vector3d(zz * hbg.dCN_dB));
+                        }
                     }
                 }
             }
@@ -431,6 +552,10 @@ void FFWorkspace::calcBonds(FFAccumulator& acc, const std::vector<Bond>& list, s
                     const double coef = -(yy * bond.ff * (bond.cnfak_i + bond.cnfak_j)) * dcpair_dr;
                     acc.gradient.row(bond.i) += coef * derivate.row(0);
                     acc.gradient.row(bond.j) += coef * derivate.row(1);
+                    if constexpr (VIRIAL) {  // merge (Nov 2026): same pair vector as the bond itself
+                        const Eigen::Vector3d d(vi(0) - vj(0), vi(1) - vj(1), vi(2) - vj(2));
+                        virialPair(acc.virial.bond, d, coef * Eigen::Vector3d(derivate(0, 0), derivate(0, 1), derivate(0, 2)));
+                    }
                 }
             }
         }
@@ -445,7 +570,8 @@ void FFWorkspace::calcBonds(FFAccumulator& acc, const std::vector<Bond>& list, s
 // Reference: Fortran gfnff_engrad.F90:857-916
 // ============================================================================
 
-void FFWorkspace::calcAngles(FFAccumulator& acc, const std::vector<Angle>& list, std::pair<int, int> range)
+template <bool VIRIAL>
+void FFWorkspace::calcAnglesImpl(FFAccumulator& acc, const std::vector<Angle>& list, std::pair<int, int> range)
 {
     auto [begin, end] = range;
     Matrix grad_before;
@@ -462,11 +588,27 @@ void FFWorkspace::calcAngles(FFAccumulator& acc, const std::vector<Angle>& list,
         return 1.0 * GFNFFParameters::gfnff_aatoau * rcov_scale_angle;
     };
 
+    // Nov 2026 (A4a): with a cell the positions come from the local image frame (slots 0, 1, 2 =
+    // i, j, k; i and k next to the centre j), see placeMinimumImage(). Gradient rows below still
+    // use angle.i/j/k.
+    const bool pbc = m_cell_bohr.active;
+    GeoGradMatrix loc;
+    if (pbc) loc.resize(3, 3);
+    const GeoGradMatrix& G = pbc ? loc : m_geometry;
+    typename VirialRowsOf<VIRIAL>::type rows;  // N1
+
     for (int idx = begin; idx < end; ++idx) {
         const auto& angle = list[idx];
-        auto i = m_geometry.row(angle.i);
-        auto j = m_geometry.row(angle.j);
-        auto k = m_geometry.row(angle.k);
+        int si = angle.i, sj = angle.j, sk = angle.k;
+        if (pbc) {
+            loc.row(1) = m_geometry.row(angle.j);
+            placeMinimumImage(m_cell_bohr, m_geometry, loc, 0, angle.i, 1);
+            placeMinimumImage(m_cell_bohr, m_geometry, loc, 2, angle.k, 1);
+            si = 0; sj = 1; sk = 2;
+        }
+        auto i = G.row(si);
+        auto j = G.row(sj);
+        auto k = G.row(sk);
         Matrix derivate;
         double costheta = UFF::AngleBending(i, j, k, derivate, m_do_gradient);
         costheta = std::max(-1.0, std::min(1.0, costheta));
@@ -538,9 +680,17 @@ void FFWorkspace::calcAngles(FFAccumulator& acc, const std::vector<Angle>& list,
             Vector grad_j = dedtheta * damp * Vector(derivate.row(1));
             Vector grad_k = dedtheta * damp * Vector(derivate.row(2));
 
+            if constexpr (VIRIAL) {  // N1: frame positions i, j, k against the rows written below
+                rows.begin();
+                rows.add(angle.i, Eigen::Vector3d(i.transpose()), acc.gradient);
+                rows.add(angle.j, Eigen::Vector3d(j.transpose()), acc.gradient);
+                rows.add(angle.k, Eigen::Vector3d(k.transpose()), acc.gradient);
+            }
             acc.gradient.row(angle.i) += (grad_i + term1).transpose();
             acc.gradient.row(angle.j) += (grad_j - term1 - term2).transpose();
             acc.gradient.row(angle.k) += (grad_k + term2).transpose();
+            if constexpr (VIRIAL)
+                rows.finish(acc.gradient, acc.virial.angle);
         }
     }
 
@@ -553,7 +703,8 @@ void FFWorkspace::calcAngles(FFAccumulator& acc, const std::vector<Angle>& list,
 // Reference: Fortran gfnff_engrad.F90:1041-1122
 // ============================================================================
 
-void FFWorkspace::calcDihedrals(FFAccumulator& acc, const std::vector<Dihedral>& list, std::pair<int, int> range)
+template <bool VIRIAL>
+void FFWorkspace::calcDihedralsImpl(FFAccumulator& acc, const std::vector<Dihedral>& list, std::pair<int, int> range)
 {
     auto [begin, end] = range;
     Matrix grad_before;
@@ -569,15 +720,27 @@ void FFWorkspace::calcDihedrals(FFAccumulator& acc, const std::vector<Dihedral>&
         return 1.0 * GFNFFParameters::gfnff_aatoau * rcov_scale_tors;
     };
 
+    // Nov 2026 (A4a): local image frame with a cell (slots 0..3 = i, j, k, l), placeChainOfFour()
+    const bool pbc = m_cell_bohr.active;
+    GeoGradMatrix loc;
+    if (pbc) loc.resize(4, 3);
+    const GeoGradMatrix& G = pbc ? loc : m_geometry;
+    typename VirialRowsOf<VIRIAL>::type rows;  // N1
+
     for (int idx = begin; idx < end; ++idx) {
         const auto& dih = list[idx];
+        int si = dih.i, sj = dih.j, sk = dih.k, sl = dih.l;
+        if (pbc) {
+            placeChainOfFour(m_cell_bohr, m_geometry, loc, dih.i, dih.j, dih.k, dih.l);
+            si = 0; sj = 1; sk = 2; sl = 3;
+        }
 
         Matrix derivate;
         double phi = GFNFF_Geometry::calculateDihedralAngle(
-            m_geometry.row(dih.i).transpose(),
-            m_geometry.row(dih.j).transpose(),
-            m_geometry.row(dih.k).transpose(),
-            m_geometry.row(dih.l).transpose(),
+            G.row(si).transpose(),
+            G.row(sj).transpose(),
+            G.row(sk).transpose(),
+            G.row(sl).transpose(),
             derivate, m_do_gradient);
 
         double V = dih.V;
@@ -589,10 +752,10 @@ void FFWorkspace::calcDihedrals(FFAccumulator& acc, const std::vector<Dihedral>&
         double energy = V * (1.0 + std::cos(c1));
 
         // Three-bond distance damping
-        Eigen::Vector3d ri = m_geometry.row(dih.i).transpose();
-        Eigen::Vector3d rj = m_geometry.row(dih.j).transpose();
-        Eigen::Vector3d rk = m_geometry.row(dih.k).transpose();
-        Eigen::Vector3d rl = m_geometry.row(dih.l).transpose();
+        Eigen::Vector3d ri = G.row(si).transpose();
+        Eigen::Vector3d rj = G.row(sj).transpose();
+        Eigen::Vector3d rk = G.row(sk).transpose();
+        Eigen::Vector3d rl = G.row(sl).transpose();
 
         double r_ij_sq = (ri - rj).squaredNorm();
         double r_jk_sq = (rj - rk).squaredNorm();
@@ -620,6 +783,7 @@ void FFWorkspace::calcDihedrals(FFAccumulator& acc, const std::vector<Dihedral>&
         double damp2jk = (r_jk_sq > 1e-8) ? -4.0 * rr_jk / (r_jk_sq * (1.0 + rr_jk) * (1.0 + rr_jk)) : 0.0;
         double damp2kl = (r_kl_sq > 1e-8) ? -4.0 * rr_kl / (r_kl_sq * (1.0 + rr_kl) * (1.0 + rr_kl)) : 0.0;
         int rev_extra_i = -1, rev_extra_l = -1;
+        int rev_slot_i = -1, rev_slot_l = -1;  // merge (Nov 2026): frame slots of the bonded partners
         double rev_d1 = 0.0, rev_d3 = 0.0, rev_r1 = 0.0, rev_r3 = 0.0, rev_w1 = 1.0, rev_w3 = 1.0, rev_damp0_ij = 0.0, rev_damp0_kl = 0.0;
         if (m_rev.enabled && m_rev.term_weights) { // rev-gfnff stage 1 (Sep 2026), see calcAngles
             double r1 = std::sqrt(r_ij_sq), r2 = std::sqrt(r_jk_sq), r3 = std::sqrt(r_kl_sq);
@@ -631,8 +795,11 @@ void FFWorkspace::calcDihedrals(FFAccumulator& acc, const std::vector<Dihedral>&
             // the weights were 0.5-0.96 at equilibrium and halved caffeine's torsion term).
             const int pi = m_bonded_pairs.count({ dih.i, dih.k }) ? dih.k : dih.j;
             const int pl = m_bonded_pairs.count({ dih.l, dih.j }) ? dih.j : dih.k;
-            const double r1b = (m_geometry.row(dih.i) - m_geometry.row(pi)).norm();
-            const double r3b = (m_geometry.row(dih.l) - m_geometry.row(pl)).norm();
+            // without a cell the slot is the atom index and G is m_geometry (the former expression)
+            rev_slot_i = (pi == dih.k) ? sk : sj;
+            rev_slot_l = (pl == dih.j) ? sj : sk;
+            const double r1b = (G.row(si) - G.row(rev_slot_i)).norm();
+            const double r3b = (G.row(sl) - G.row(rev_slot_l)).norm();
             double w1 = revWeight(dih.i, pi, r1b, &d1), w2 = revWeight(dih.j, dih.k, r2, &d2), w3 = revWeight(dih.l, pl, r3b, &d3);
             (void)r1; (void)r3;
             // d w1 / d r acts on the bond i-pi, not on i-j: fold it into the Cartesian gradient of
@@ -650,6 +817,13 @@ void FFWorkspace::calcDihedrals(FFAccumulator& acc, const std::vector<Dihedral>&
         if (m_do_gradient) {
             double dEdphi = -V * n * std::sin(c1) * damp;
 
+            if constexpr (VIRIAL) {  // N1 (the rev partners pi, pl are among j, k)
+                rows.begin();
+                rows.add(dih.i, ri, acc.gradient);
+                rows.add(dih.j, rj, acc.gradient);
+                rows.add(dih.k, rk, acc.gradient);
+                rows.add(dih.l, rl, acc.gradient);
+            }
             // derivate.row() is 1×3: no .transpose() needed for row() +=
             acc.gradient.row(dih.i) += dEdphi * derivate.row(0);
             acc.gradient.row(dih.j) += dEdphi * derivate.row(1);
@@ -674,17 +848,19 @@ void FFWorkspace::calcDihedrals(FFAccumulator& acc, const std::vector<Dihedral>&
             if (rev_extra_i >= 0) { // d w1 / d r on the bond i-pi and d w3 / d r on l-pl (rev-gfnff, Sep 12, 2026)
                 if (rev_r1 > 1e-8) {
                     const double f1 = energy * rev_damp0_ij * damp_jk * damp_kl * rev_d1 / rev_r1;
-                    Eigen::Vector3d g1 = f1 * (m_geometry.row(dih.i) - m_geometry.row(rev_extra_i)).transpose();
+                    Eigen::Vector3d g1 = f1 * (G.row(si) - G.row(rev_slot_i)).transpose();
                     acc.gradient.row(dih.i) += g1.transpose();
                     acc.gradient.row(rev_extra_i) -= g1.transpose();
                 }
                 if (rev_r3 > 1e-8) {
                     const double f3 = energy * damp_ij * damp_jk * rev_damp0_kl * rev_d3 / rev_r3;
-                    Eigen::Vector3d g3 = f3 * (m_geometry.row(dih.l) - m_geometry.row(rev_extra_l)).transpose();
+                    Eigen::Vector3d g3 = f3 * (G.row(sl) - G.row(rev_slot_l)).transpose();
                     acc.gradient.row(dih.l) += g3.transpose();
                     acc.gradient.row(rev_extra_l) -= g3.transpose();
                 }
             }
+            if constexpr (VIRIAL)
+                rows.finish(acc.gradient, acc.virial.dihedral);
         }
     }
 
@@ -696,7 +872,8 @@ void FFWorkspace::calcDihedrals(FFAccumulator& acc, const std::vector<Dihedral>&
 // Extra Torsions (sp3-sp3 gauche, same formula)
 // ============================================================================
 
-void FFWorkspace::calcExtraTorsions(FFAccumulator& acc, const std::vector<Dihedral>& list, std::pair<int, int> range)
+template <bool VIRIAL>
+void FFWorkspace::calcExtraTorsionsImpl(FFAccumulator& acc, const std::vector<Dihedral>& list, std::pair<int, int> range)
 {
     auto [begin, end] = range;
     if (begin == end) return;
@@ -713,15 +890,27 @@ void FFWorkspace::calcExtraTorsions(FFAccumulator& acc, const std::vector<Dihedr
         return 1.0 * GFNFFParameters::gfnff_aatoau * rcov_scale_tors;
     };
 
+    // Nov 2026 (A4a): local image frame with a cell, as in calcDihedrals()
+    const bool pbc = m_cell_bohr.active;
+    GeoGradMatrix loc;
+    if (pbc) loc.resize(4, 3);
+    const GeoGradMatrix& G = pbc ? loc : m_geometry;
+    typename VirialRowsOf<VIRIAL>::type rows;  // N1
+
     for (int idx = begin; idx < end; ++idx) {
         const auto& dih = list[idx];
+        int si = dih.i, sj = dih.j, sk = dih.k, sl = dih.l;
+        if (pbc) {
+            placeChainOfFour(m_cell_bohr, m_geometry, loc, dih.i, dih.j, dih.k, dih.l);
+            si = 0; sj = 1; sk = 2; sl = 3;
+        }
 
         Matrix derivate;
         double phi = GFNFF_Geometry::calculateDihedralAngle(
-            m_geometry.row(dih.i).transpose(),
-            m_geometry.row(dih.j).transpose(),
-            m_geometry.row(dih.k).transpose(),
-            m_geometry.row(dih.l).transpose(),
+            G.row(si).transpose(),
+            G.row(sj).transpose(),
+            G.row(sk).transpose(),
+            G.row(sl).transpose(),
             derivate, m_do_gradient);
 
         double V = dih.V;
@@ -732,10 +921,10 @@ void FFWorkspace::calcExtraTorsions(FFAccumulator& acc, const std::vector<Dihedr
         double c1 = n * (phi - phi0) + M_PI;
         double energy = V * (1.0 + std::cos(c1));
 
-        Eigen::Vector3d ri = m_geometry.row(dih.i).transpose();
-        Eigen::Vector3d rj = m_geometry.row(dih.j).transpose();
-        Eigen::Vector3d rk = m_geometry.row(dih.k).transpose();
-        Eigen::Vector3d rl = m_geometry.row(dih.l).transpose();
+        Eigen::Vector3d ri = G.row(si).transpose();
+        Eigen::Vector3d rj = G.row(sj).transpose();
+        Eigen::Vector3d rk = G.row(sk).transpose();
+        Eigen::Vector3d rl = G.row(sl).transpose();
 
         double r_ij_sq = (ri - rj).squaredNorm();
         double r_jk_sq = (rj - rk).squaredNorm();
@@ -761,6 +950,7 @@ void FFWorkspace::calcExtraTorsions(FFAccumulator& acc, const std::vector<Dihedr
         double damp2jk = (r_jk_sq > 1e-8) ? -4.0 * rr_jk / (r_jk_sq * (1.0 + rr_jk) * (1.0 + rr_jk)) : 0.0;
         double damp2kl = (r_kl_sq > 1e-8) ? -4.0 * rr_kl / (r_kl_sq * (1.0 + rr_kl) * (1.0 + rr_kl)) : 0.0;
         int rev_extra_i = -1, rev_extra_l = -1;
+        int rev_slot_i = -1, rev_slot_l = -1;  // merge (Nov 2026): frame slots of the bonded partners
         double rev_d1 = 0.0, rev_d3 = 0.0, rev_r1 = 0.0, rev_r3 = 0.0, rev_w1 = 1.0, rev_w3 = 1.0, rev_damp0_ij = 0.0, rev_damp0_kl = 0.0;
         if (m_rev.enabled && m_rev.term_weights) { // rev-gfnff stage 1 (Sep 2026), see calcAngles
             double r1 = std::sqrt(r_ij_sq), r2 = std::sqrt(r_jk_sq), r3 = std::sqrt(r_kl_sq);
@@ -772,8 +962,11 @@ void FFWorkspace::calcExtraTorsions(FFAccumulator& acc, const std::vector<Dihedr
             // the weights were 0.5-0.96 at equilibrium and halved caffeine's torsion term).
             const int pi = m_bonded_pairs.count({ dih.i, dih.k }) ? dih.k : dih.j;
             const int pl = m_bonded_pairs.count({ dih.l, dih.j }) ? dih.j : dih.k;
-            const double r1b = (m_geometry.row(dih.i) - m_geometry.row(pi)).norm();
-            const double r3b = (m_geometry.row(dih.l) - m_geometry.row(pl)).norm();
+            // without a cell the slot is the atom index and G is m_geometry (the former expression)
+            rev_slot_i = (pi == dih.k) ? sk : sj;
+            rev_slot_l = (pl == dih.j) ? sj : sk;
+            const double r1b = (G.row(si) - G.row(rev_slot_i)).norm();
+            const double r3b = (G.row(sl) - G.row(rev_slot_l)).norm();
             double w1 = revWeight(dih.i, pi, r1b, &d1), w2 = revWeight(dih.j, dih.k, r2, &d2), w3 = revWeight(dih.l, pl, r3b, &d3);
             (void)r1; (void)r3;
             // d w1 / d r acts on the bond i-pi, not on i-j: fold it into the Cartesian gradient of
@@ -790,6 +983,13 @@ void FFWorkspace::calcExtraTorsions(FFAccumulator& acc, const std::vector<Dihedr
 
         if (m_do_gradient) {
             double dEdphi = -V * n * std::sin(c1) * damp;
+            if constexpr (VIRIAL) {  // N1 (the rev partners pi, pl are among j, k)
+                rows.begin();
+                rows.add(dih.i, ri, acc.gradient);
+                rows.add(dih.j, rj, acc.gradient);
+                rows.add(dih.k, rk, acc.gradient);
+                rows.add(dih.l, rl, acc.gradient);
+            }
             // derivate.row() is 1×3: no .transpose() needed for row() +=
             acc.gradient.row(dih.i) += dEdphi * derivate.row(0);
             acc.gradient.row(dih.j) += dEdphi * derivate.row(1);
@@ -809,17 +1009,19 @@ void FFWorkspace::calcExtraTorsions(FFAccumulator& acc, const std::vector<Dihedr
             if (rev_extra_i >= 0) { // d w1 / d r on the bond i-pi and d w3 / d r on l-pl (rev-gfnff, Sep 12, 2026)
                 if (rev_r1 > 1e-8) {
                     const double f1 = energy * rev_damp0_ij * damp_jk * damp_kl * rev_d1 / rev_r1;
-                    Eigen::Vector3d g1 = f1 * (m_geometry.row(dih.i) - m_geometry.row(rev_extra_i)).transpose();
+                    Eigen::Vector3d g1 = f1 * (G.row(si) - G.row(rev_slot_i)).transpose();
                     acc.gradient.row(dih.i) += g1.transpose();
                     acc.gradient.row(rev_extra_i) -= g1.transpose();
                 }
                 if (rev_r3 > 1e-8) {
                     const double f3 = energy * damp_ij * damp_jk * rev_damp0_kl * rev_d3 / rev_r3;
-                    Eigen::Vector3d g3 = f3 * (m_geometry.row(dih.l) - m_geometry.row(rev_extra_l)).transpose();
+                    Eigen::Vector3d g3 = f3 * (G.row(sl) - G.row(rev_slot_l)).transpose();
                     acc.gradient.row(dih.l) += g3.transpose();
                     acc.gradient.row(rev_extra_l) -= g3.transpose();
                 }
             }
+            if constexpr (VIRIAL)
+                rows.finish(acc.gradient, acc.virial.dihedral);
         }
     }
 
@@ -833,7 +1035,8 @@ void FFWorkspace::calcExtraTorsions(FFAccumulator& acc, const std::vector<Dihedr
 // Uses domegadr analytical derivatives from gfnff_inversions.cpp
 // ============================================================================
 
-void FFWorkspace::calcInversions(FFAccumulator& acc, const std::vector<Inversion>& list, std::pair<int, int> range)
+template <bool VIRIAL>
+void FFWorkspace::calcInversionsImpl(FFAccumulator& acc, const std::vector<Inversion>& list, std::pair<int, int> range)
 {
     // Claude Generated (Mar 2026): Complete inversion with gradient
     // Ported from ForceFieldThread::CalculateGFNFFInversionContribution
@@ -867,14 +1070,31 @@ void FFWorkspace::calcInversions(FFAccumulator& acc, const std::vector<Inversion
         return -4.0 * rr_val / (r2_val * one_plus_rr * one_plus_rr);
     };
 
+    // Nov 2026 (A4a): local image frame with a cell: the centre i at its position, its three
+    // bonded neighbours as the images next to it (slots 0..3 = i, j, k, l); the 1-3 damping
+    // distances nb1-nb2, nb1-nb3 follow from these positions.
+    const bool pbc = m_cell_bohr.active;
+    GeoGradMatrix loc;
+    if (pbc) loc.resize(4, 3);
+    const GeoGradMatrix& G = pbc ? loc : m_geometry;
+    typename VirialRowsOf<VIRIAL>::type rows;  // N1
+
     for (int idx = begin; idx < end; ++idx) {
         const auto& inv = list[idx];
+        int si = inv.i, sj = inv.j, sk = inv.k, sl = inv.l;
+        if (pbc) {
+            loc.row(0) = m_geometry.row(inv.i);
+            placeMinimumImage(m_cell_bohr, m_geometry, loc, 1, inv.j, 0);
+            placeMinimumImage(m_cell_bohr, m_geometry, loc, 2, inv.k, 0);
+            placeMinimumImage(m_cell_bohr, m_geometry, loc, 3, inv.l, 0);
+            si = 0; sj = 1; sk = 2; sl = 3;
+        }
 
         // Atom layout: i=center, j=nb1, k=nb2, l=nb3
-        Eigen::Vector3d r_center = m_geometry.row(inv.i).transpose();
-        Eigen::Vector3d r_nb1 = m_geometry.row(inv.j).transpose();
-        Eigen::Vector3d r_nb2 = m_geometry.row(inv.k).transpose();
-        Eigen::Vector3d r_nb3 = m_geometry.row(inv.l).transpose();
+        Eigen::Vector3d r_center = G.row(si).transpose();
+        Eigen::Vector3d r_nb1 = G.row(sj).transpose();
+        Eigen::Vector3d r_nb2 = G.row(sk).transpose();
+        Eigen::Vector3d r_nb3 = G.row(sl).transpose();
 
         // Out-of-plane angle via calculateOutOfPlaneAngle
         Matrix derivate;
@@ -929,6 +1149,13 @@ void FFWorkspace::calcInversions(FFAccumulator& acc, const std::vector<Inversion
         acc.energy.inversion += et * damp;
 
         if (m_do_gradient) {
+            if constexpr (VIRIAL) {  // N1
+                rows.begin();
+                rows.add(inv.i, r_center, acc.gradient);
+                rows.add(inv.j, r_nb1, acc.gradient);
+                rows.add(inv.k, r_nb2, acc.gradient);
+                rows.add(inv.l, r_nb3, acc.gradient);
+            }
             // PART 1: Omega derivative
             // Note: derivate.row() is 1×3; no transpose needed for row() += row()
             acc.gradient.row(inv.i) += dEdomega * derivate.row(0);
@@ -970,6 +1197,8 @@ void FFWorkspace::calcInversions(FFAccumulator& acc, const std::vector<Inversion
                 add_pair(inv.i, inv.k, r_nb2 - r_center, r_c2, dw_c2);
                 add_pair(inv.i, inv.l, r_nb3 - r_center, r_c3, dw_c3);
             }
+            if constexpr (VIRIAL)
+                rows.finish(acc.gradient, acc.virial.inversion);
         }
     }
 
@@ -982,7 +1211,8 @@ void FFWorkspace::calcInversions(FFAccumulator& acc, const std::vector<Inversion
 // Reference: Fortran gfnff_engrad.F90:3454
 // ============================================================================
 
-void FFWorkspace::calcSTorsions(FFAccumulator& acc, const std::vector<GFNFFSTorsion>& list, std::pair<int, int> range)
+template <bool VIRIAL>
+void FFWorkspace::calcSTorsionsImpl(FFAccumulator& acc, const std::vector<GFNFFSTorsion>& list, std::pair<int, int> range)
 {
     auto [begin, end] = range;
     if (begin == end) return;
@@ -990,15 +1220,29 @@ void FFWorkspace::calcSTorsions(FFAccumulator& acc, const std::vector<GFNFFSTors
     Matrix grad_before;
     if (acc.has_components && m_do_gradient) grad_before = acc.gradient;
 
+    // Nov 2026 (A4a): local image frame with a cell. The sTors atoms ii-jj-kk-ll are not a bond
+    // chain (jj and kk sit at the two ends of the C#C unit, about 7.5 Bohr apart); each step of
+    // the chain is still far below L/2, so placeChainOfFour() images them consistently.
+    const bool pbc = m_cell_bohr.active;
+    GeoGradMatrix loc;
+    if (pbc) loc.resize(4, 3);
+    const GeoGradMatrix& G = pbc ? loc : m_geometry;
+    typename VirialRowsOf<VIRIAL>::type rows;  // N1
+
     for (int idx = begin; idx < end; ++idx) {
         const auto& stor = list[idx];
+        int si = stor.i, sj = stor.j, sk = stor.k, sl = stor.l;
+        if (pbc) {
+            placeChainOfFour(m_cell_bohr, m_geometry, loc, stor.i, stor.j, stor.k, stor.l);
+            si = 0; sj = 1; sk = 2; sl = 3;
+        }
         Matrix derivate;
         // GFN-FF uses Bohr coordinates internally (m_au = 1.0)
         double phi = GFNFF_Geometry::calculateDihedralAngle(
-            m_geometry.row(stor.i).transpose(),
-            m_geometry.row(stor.j).transpose(),
-            m_geometry.row(stor.k).transpose(),
-            m_geometry.row(stor.l).transpose(),
+            G.row(si).transpose(),
+            G.row(sj).transpose(),
+            G.row(sk).transpose(),
+            G.row(sl).transpose(),
             derivate, m_do_gradient);
 
         double erefhalf = stor.erefhalf;
@@ -1007,11 +1251,20 @@ void FFWorkspace::calcSTorsions(FFAccumulator& acc, const std::vector<GFNFFSTors
 
         if (m_do_gradient) {
             double dEdphi = 2.0 * erefhalf * std::sin(2.0 * phi);
+            if constexpr (VIRIAL) {  // N1
+                rows.begin();
+                rows.add(stor.i, Eigen::Vector3d(G.row(si).transpose()), acc.gradient);
+                rows.add(stor.j, Eigen::Vector3d(G.row(sj).transpose()), acc.gradient);
+                rows.add(stor.k, Eigen::Vector3d(G.row(sk).transpose()), acc.gradient);
+                rows.add(stor.l, Eigen::Vector3d(G.row(sl).transpose()), acc.gradient);
+            }
             // derivate.row() is 1×3: no .transpose() needed for row() +=
             acc.gradient.row(stor.i) += dEdphi * derivate.row(0);
             acc.gradient.row(stor.j) += dEdphi * derivate.row(1);
             acc.gradient.row(stor.k) += dEdphi * derivate.row(2);
             acc.gradient.row(stor.l) += dEdphi * derivate.row(3);
+            if constexpr (VIRIAL)
+                rows.finish(acc.gradient, acc.virial.stors);
         }
     }
 
@@ -1025,7 +1278,8 @@ void FFWorkspace::calcSTorsions(FFAccumulator& acc, const std::vector<GFNFFSTors
 // Reference: gfnff_gdisp0.f90:365-377
 // ============================================================================
 
-void FFWorkspace::calcDispersion(int p)
+template <bool VIRIAL>
+void FFWorkspace::calcDispersionImpl(int p)
 {
     auto& acc = m_accumulators[p];
     auto [begin, end] = m_partitions[p].dispersions;
@@ -1068,6 +1322,8 @@ void FFWorkspace::calcDispersion(int p)
             Eigen::Vector3d grad = dEdr * rij_vec / rij;
             acc.gradient.row(disp.i) += grad.transpose();
             acc.gradient.row(disp.j) -= grad.transpose();
+            if constexpr (VIRIAL)
+                virialPair(acc.virial.dispersion, rij_vec, grad);  // N1
 
             // dc6dcn chain-rule (Oct 2026: per-pair lookup; a pair outside the D4 list had a
             // zero matrix cell, and subtracting 0 left dEdcn unchanged, so it is skipped)
@@ -1089,7 +1345,8 @@ void FFWorkspace::calcDispersion(int p)
 // Reference: gfnff_gdisp0.f90:365-377
 // ============================================================================
 
-void FFWorkspace::calcD4Dispersion(int p)
+template <bool VIRIAL>
+void FFWorkspace::calcD4DispersionImpl(int p)
 {
     auto& acc = m_accumulators[p];
     auto [begin, end] = m_partitions[p].d4_dispersions;
@@ -1113,6 +1370,12 @@ void FFWorkspace::calcD4Dispersion(int p)
         Eigen::Vector3d ri = m_geometry.row(disp.i);
         Eigen::Vector3d rj = m_geometry.row(disp.j);
         Eigen::Vector3d rij_vec = ri - rj;
+        // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A3b): minimum image with a periodic
+        // cell (no-op without one). r_cut < L_min/2 (GFNFF::dispersionRadiiBohr(), checked in
+        // configurePeriodicCell()), so at most one image of j lies within r_cut of i, and it is
+        // this one; energy, force and the dE/dCN terms below all use it.
+        if (m_cell_bohr.active)
+            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
         double rij = rij_vec.norm();
 
         if (rij > disp.r_cut || rij < 1e-10) continue;
@@ -1145,6 +1408,8 @@ void FFWorkspace::calcD4Dispersion(int p)
             Eigen::Vector3d grad = dEdr * rij_vec / rij;
             acc.gradient.row(disp.i) += grad.transpose();
             acc.gradient.row(disp.j) -= grad.transpose();
+            if constexpr (VIRIAL)
+                virialPair(acc.virial.dispersion, rij_vec, grad);  // N1: minimum-image d, CN part in postProcess
 
             // dc6dcn chain-rule, per-pair lookup (see calcDispersion); fused: computed here.
             // Every pair of the workspace list is in the generator's list, so the lookup of
@@ -1178,7 +1443,8 @@ void FFWorkspace::calcD4Dispersion(int p)
 // Reference: Fortran gfnff_engrad.F90:467-495
 // ============================================================================
 
-void FFWorkspace::calcBondedRepulsion(int p)
+template <bool VIRIAL>
+void FFWorkspace::calcBondedRepulsionImpl(int p)
 {
     auto& acc = m_accumulators[p];
     auto [begin, end] = m_partitions[p].bonded_reps;
@@ -1187,12 +1453,17 @@ void FFWorkspace::calcBondedRepulsion(int p)
     Matrix grad_before;
     if (acc.has_components && m_do_gradient) grad_before = acc.gradient;
 
+    // Nov 2026 (A4a): minimum-image pair vector with a cell (no-op without one); 20 Bohr < L_min/2
+    // (activeCutoffsBohr()), so the nearest image is the only one within r_cut.
+    const bool pbc = m_cell_bohr.active;
     for (int idx = begin; idx < end; ++idx) {
         const auto& rep = m_bonded_reps[idx];
 
         Eigen::Vector3d ri = m_geometry.row(rep.i);
         Eigen::Vector3d rj = m_geometry.row(rep.j);
         Eigen::Vector3d rij_vec = ri - rj;
+        if (pbc)
+            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
         double rij = rij_vec.norm();
         if (rij > rep.r_cut || rij < 1e-8) continue;
 
@@ -1220,6 +1491,8 @@ void FFWorkspace::calcBondedRepulsion(int p)
             Eigen::Vector3d grad = dEdr * rij_vec / rij;
             acc.gradient.row(rep.i) += grad.transpose();
             acc.gradient.row(rep.j) -= grad.transpose();
+            if constexpr (VIRIAL)
+                virialPair(acc.virial.repulsion, rij_vec, grad);  // N1
         }
     }
 
@@ -1232,19 +1505,26 @@ void FFWorkspace::calcBondedRepulsion(int p)
 // Reference: Fortran gfnff_engrad.F90:255-276
 // ============================================================================
 
-void FFWorkspace::calcNonbondedRepulsion(int p)
+template <bool VIRIAL>
+void FFWorkspace::calcNonbondedRepulsionImpl(int p)
 {
     auto& acc = m_accumulators[p];
     auto [begin, end] = m_partitions[p].nonbonded_reps;
     if (begin == end) return;
     // Non-bonded repulsion goes to total gradient only, NOT to g_rep component
 
+    // Nov 2026 (A4a): minimum-image pair vector with a cell, as in calcD4Dispersion(): the list
+    // holds pairs (i < j, each once, never images); r_cut 20 < L_min/2, so only the nearest image
+    // of j can lie within r_cut of i, and no self-image can.
+    const bool pbc = m_cell_bohr.active;
     for (int idx = begin; idx < end; ++idx) {
         const auto& rep = m_nonbonded_reps[idx];
 
         Eigen::Vector3d ri = m_geometry.row(rep.i);
         Eigen::Vector3d rj = m_geometry.row(rep.j);
         Eigen::Vector3d rij_vec = ri - rj;
+        if (pbc)
+            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
         double rij = rij_vec.norm();
         if (rij > rep.r_cut || rij < 1e-8) continue;
 
@@ -1272,6 +1552,8 @@ void FFWorkspace::calcNonbondedRepulsion(int p)
             Eigen::Vector3d grad = dEdr * rij_vec / rij;
             acc.gradient.row(rep.i) += grad.transpose();
             acc.gradient.row(rep.j) -= grad.transpose();
+            if constexpr (VIRIAL)
+                virialPair(acc.virial.repulsion, rij_vec, grad);  // N1
         }
     }
 }
@@ -1291,7 +1573,8 @@ void FFWorkspace::calcNonbondedRepulsion(int p)
 static constexpr double COULOMB_FARFIELD_GAMMA_R = 6.5;
 static constexpr double COULOMB_FARFIELD_X2 = COULOMB_FARFIELD_GAMMA_R * COULOMB_FARFIELD_GAMMA_R;  // 42.25
 
-void FFWorkspace::calcCoulomb(int p)
+template <bool VIRIAL>
+void FFWorkspace::calcCoulombImpl(int p)
 {
     auto& acc = m_accumulators[p];
     auto [begin, end] = m_partitions[p].coulombs;
@@ -1337,6 +1620,8 @@ void FFWorkspace::calcCoulomb(int p)
                             const Eigen::Vector3d grad = dEdr_pair * rij_vec / rij;
                             acc.gradient.row(i) += grad.transpose();
                             acc.gradient.row(j) -= grad.transpose();
+                            if constexpr (VIRIAL)
+                                virialPair(acc.virial.coulomb, rij_vec, grad);  // N1 (plain distances: cluster virial)
                         }
                         continue;
                     }
@@ -1355,6 +1640,8 @@ void FFWorkspace::calcCoulomb(int p)
                         const Eigen::Vector3d grad = dEdr_pair * rij_vec / rij;
                         acc.gradient.row(i) += grad.transpose();
                         acc.gradient.row(j) -= grad.transpose();
+                        if constexpr (VIRIAL)
+                            virialPair(acc.virial.coulomb, rij_vec, grad);  // N1
                     }
                 }
             }
@@ -1394,6 +1681,8 @@ void FFWorkspace::calcCoulomb(int p)
                 Eigen::Vector3d grad = dEdr_pair * rij_vec / rij;
                 acc.gradient.row(coul.i) += grad.transpose();
                 acc.gradient.row(coul.j) -= grad.transpose();
+                if constexpr (VIRIAL)
+                    virialPair(acc.virial.coulomb, rij_vec, grad);  // N1
             }
             continue;
         }
@@ -1410,6 +1699,66 @@ void FFWorkspace::calcCoulomb(int p)
             Eigen::Vector3d grad = dEdr_pair * rij_vec / rij;
             acc.gradient.row(coul.i) += grad.transpose();
             acc.gradient.row(coul.j) -= grad.transpose();
+            if constexpr (VIRIAL)
+                virialPair(acc.virial.coulomb, rij_vec, grad);  // N1
+        }
+    }
+
+    if (acc.has_components && m_do_gradient)
+        acc.grad_coulomb += (acc.gradient - grad_before);
+}
+
+// ============================================================================
+// Periodic Coulomb by Ewald summation (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED B2)
+// Pair term of the GFN-FF Coulomb energy, sum_{i<j} q_i q_j erf(g_ij r)/r (calcCoulomb above), summed over
+// all periodic images: point-charge Ewald sum plus the real-space Gaussian correction -erfc(g_ij r)/r per
+// pair (ewald.h). Partition p takes the pair range [begin, end) of the per-step pair list and the k range
+// [k_begin, k_end) of the half-space k list, both linear splits as every other list here, so the result at a
+// fixed thread count is reproducible. Self, background and Gaussian background terms: postProcess().
+// Charges: m_eeq_charges (fixed during the step, the non-periodic EEQ until B3); alp: m_coul_alp (alpeeq).
+// ============================================================================
+template <bool VIRIAL>
+void FFWorkspace::calcCoulombEwaldImpl(int p)
+{
+    auto& acc = m_accumulators[p];
+    const int T = m_num_threads;
+    const curcuma::ewald::EwaldGeometryCache& cache = *m_ewald_cache;  // built in calculate() for this geometry (P1)
+    const auto [begin, end] = linearRange(static_cast<int>(cache.pairs.size()), p, T);
+    const auto [k_begin, k_end] = linearRange(m_ewald->numberOfKVectors(), p, T);
+    if (begin == end && k_begin == k_end)
+        return;
+
+    Matrix grad_before;
+    if (acc.has_components && m_do_gradient) grad_before = acc.gradient;
+
+    const bool want_pot = acc.coulomb_potentials.size() == m_natoms;
+    curcuma::ewald::EwaldResult res;
+    if (m_do_gradient)
+        res.gradient = Eigen::MatrixXd::Zero(m_natoms, 3);
+    if (want_pot)
+        res.potentials = Eigen::VectorXd::Zero(m_natoms);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    m_ewald->realSpaceRangeCached(cache, m_eeq_charges, begin, end, m_do_gradient, want_pot, res);
+    const auto t1 = std::chrono::steady_clock::now();
+    m_ewald->reciprocalRange(cache.table, m_eeq_charges, k_begin, k_end, m_do_gradient, want_pot, res);
+    const auto t2 = std::chrono::steady_clock::now();
+    acc.ewald_real_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    acc.ewald_recip_ms += std::chrono::duration<double, std::milli>(t2 - t1).count();
+
+    acc.energy.coulomb += res.terms.real + res.terms.reciprocal;
+    acc.ewald_real += res.terms.real;
+    acc.ewald_recip += res.terms.reciprocal;
+    if (m_do_gradient)
+        acc.gradient += res.gradient;
+    if (want_pot)
+        acc.coulomb_potentials += res.potentials;
+    if constexpr (VIRIAL) {
+        // N1 (Nov 2026): separate passes over the same pair and k ranges (ewald.cpp, derivation there); the
+        // self term is strain-independent, the background terms are added in postProcess().
+        if (m_do_gradient) {
+            m_ewald->realSpaceVirialRange(cache, m_eeq_charges, begin, end, acc.virial.coulomb);
+            m_ewald->reciprocalVirialRange(cache.table, m_eeq_charges, k_begin, k_end, acc.virial.coulomb);
         }
     }
 
@@ -1429,7 +1778,8 @@ void FFWorkspace::calcCoulomb(int p)
 // Reference: gfnff_engrad.F90 - abhgfnff_eg1, abhgfnff_eg2new, abhgfnff_eg3
 // ============================================================================
 
-void FFWorkspace::calcHydrogenBonds(int p)
+template <bool VIRIAL>
+void FFWorkspace::calcHydrogenBondsImpl(int p)
 {
     auto& acc = m_accumulators[p];
     auto [begin, end] = m_partitions[p].hbonds;
@@ -1440,6 +1790,25 @@ void FFWorkspace::calcHydrogenBonds(int p)
 
     using namespace GFNFFParameters;
 
+    // Nov 2026 (WP-PERIODIC-NONBONDED A4b): with a cell each triple is evaluated in a local image
+    // frame anchored on the hydrogen: A and B as the minimum images next to H, the neighbours of B and
+    // the acceptor parent C next to B, the neighbours D of C next to C (case 3). All distances, the
+    // out-of-line terms, the lone-pair vector and the H...B=C angle / D-B-C-H torsions therefore come
+    // from minimum-image vectors of one consistent geometry, also for a molecule torn across a face.
+    // The frame differs from the true positions by whole lattice vectors per atom, so the gradient rows
+    // and signs are unchanged (same argument as placeMinimumImage). Without a cell imageNear() returns
+    // the row of m_geometry, i.e. the former code path value for value.
+    const bool pbc = m_cell_bohr.active;
+    auto imageNear = [&](int atom, const Eigen::Vector3d& ref) -> Eigen::Vector3d {
+        Eigen::Vector3d x = m_geometry.row(atom).transpose();
+        if (!pbc)
+            return x;
+        double d0 = x(0) - ref(0), d1 = x(1) - ref(1), d2 = x(2) - ref(2);
+        PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+        return Eigen::Vector3d(ref(0) + d0, ref(1) + d1, ref(2) + d2);
+    };
+    typename VirialRowsOf<VIRIAL>::type rows;  // N1
+
     for (int idx = begin; idx < end; ++idx) {
         const auto& hb = m_hbonds[idx];
         // Partitions own disjoint index ranges, so writing slot idx needs no lock.
@@ -1447,9 +1816,9 @@ void FFWorkspace::calcHydrogenBonds(int p)
         if (record)
             m_hb_triple_energy[idx] = 0.0;
 
-        Eigen::Vector3d pos_A = m_geometry.row(hb.i).transpose();
         Eigen::Vector3d pos_H = m_geometry.row(hb.j).transpose();
-        Eigen::Vector3d pos_B = m_geometry.row(hb.k).transpose();
+        Eigen::Vector3d pos_A = imageNear(hb.i, pos_H);
+        Eigen::Vector3d pos_B = imageNear(hb.k, pos_H);
 
         double r_AH = (pos_H - pos_A).norm();
         double r_HB = (pos_B - pos_H).norm();
@@ -1484,7 +1853,7 @@ void FFWorkspace::calcHydrogenBonds(int p)
         if (hb.case_type >= 2) {
             double hbnbcut_save = (elem_B == 7 && hb.neighbors_B.size() == 1) ? 2.0 : HB_NBCUT;
             for (int nb : hb.neighbors_B) {
-                Eigen::Vector3d pos_nb = m_geometry.row(nb).transpose();
+                Eigen::Vector3d pos_nb = imageNear(nb, pos_B);
                 double r_Anb = (pos_nb - pos_A).norm();
                 double r_Bnb = (pos_nb - pos_B).norm();
                 double expo_nb = (hbnbcut_save / r_vdw_AB) * ((r_Anb + r_Bnb) / r_AB - 1.0);
@@ -1515,7 +1884,7 @@ void FFWorkspace::calcHydrogenBonds(int p)
 
             nbb_lp = static_cast<int>(hb.neighbors_B.size());
             for (int nb_idx : hb.neighbors_B) {
-                lp_vector += (m_geometry.row(nb_idx).transpose() - pos_B);
+                lp_vector += (imageNear(nb_idx, pos_B) - pos_B);
             }
             double vnorm = lp_vector.norm();
             if (vnorm > 1e-10 && nbb_lp > 0) {
@@ -1558,9 +1927,9 @@ void FFWorkspace::calcHydrogenBonds(int p)
                 double fc_bend = 1.0 - BEND_HB;
                 double kijk = fc_bend / ((std::cos(0.0) - std::cos(c0)) * (std::cos(0.0) - std::cos(c0)));
 
-                Eigen::Vector3d va = m_geometry.row(C_idx).transpose();
-                Eigen::Vector3d vb = m_geometry.row(B_idx).transpose();
-                Eigen::Vector3d vc = m_geometry.row(H_idx).transpose();
+                Eigen::Vector3d va = imageNear(C_idx, pos_B);  // C next to B (A4b)
+                Eigen::Vector3d vb = pos_B;
+                Eigen::Vector3d vc = pos_H;
 
                 Eigen::Vector3d vab = va - vb;
                 Eigen::Vector3d vcb = vc - vb;
@@ -1595,14 +1964,15 @@ void FFWorkspace::calcHydrogenBonds(int p)
             }
 
             // etors: product of torsion terms D-B-C-H (with gradient)
+            const Eigen::Vector3d pos_C = imageNear(C_idx, pos_B);
             for (int D_idx : hb.neighbors_C) {
                 if (D_idx == B_idx) continue;
                 Matrix dihedral_grad;
                 double phi = GFNFF_Geometry::calculateDihedralAngle(
-                    m_geometry.row(D_idx).transpose(),
-                    m_geometry.row(B_idx).transpose(),
-                    m_geometry.row(C_idx).transpose(),
-                    m_geometry.row(H_idx).transpose(),
+                    imageNear(D_idx, pos_C),  // D next to C (A4b)
+                    pos_B,
+                    pos_C,
+                    pos_H,
                     dihedral_grad, m_do_gradient);
 
                 double tshift = TORS_HB;
@@ -1667,6 +2037,21 @@ void FFWorkspace::calcHydrogenBonds(int p)
         // Claude Generated (Mar 2026): Complete port from ForceFieldThread
         // Reference: gfnff_engrad.F90 - abhgfnff_eg1/eg2new/eg2_rnr/eg3
         if (m_do_gradient) {
+            if constexpr (VIRIAL) {  // N1: every atom a gradient row below can reach, at its frame position
+                rows.begin();
+                rows.add(hb.i, pos_A, acc.gradient);
+                rows.add(hb.j, pos_H, acc.gradient);
+                rows.add(hb.k, pos_B, acc.gradient);
+                for (int nb : hb.neighbors_B)
+                    rows.add(nb, imageNear(nb, pos_B), acc.gradient);
+                if (hb.case_type == 3 && hb.acceptor_parent_index != -1) {
+                    const Eigen::Vector3d pc = imageNear(hb.acceptor_parent_index, pos_B);
+                    rows.add(hb.acceptor_parent_index, pc, acc.gradient);
+                    for (int D_idx : hb.neighbors_C)
+                        if (D_idx != hb.k)
+                            rows.add(D_idx, imageNear(D_idx, pc), acc.gradient);
+                }
+            }
             // Fortran convention distance vectors (all in Bohr)
             Eigen::Vector3d drab = pos_A - pos_B;  // A - B
             Eigen::Vector3d drah = pos_A - pos_H;  // A - H
@@ -1741,7 +2126,7 @@ void FFWorkspace::calcHydrogenBonds(int p)
                 double hbnbcut_g = (elem_B == 7 && hb.neighbors_B.size() == 1) ? 2.0 : HB_NBCUT;
                 for (size_t nb_i = 0; nb_i < hb.neighbors_B.size(); ++nb_i) {
                     int nb = hb.neighbors_B[nb_i];
-                    Eigen::Vector3d pos_nb = m_geometry.row(nb).transpose();
+                    Eigen::Vector3d pos_nb = imageNear(nb, pos_B);
                     Eigen::Vector3d dranb = pos_A - pos_nb;
                     Eigen::Vector3d drbnb = pos_B - pos_nb;
                     double ranb = dranb.norm();
@@ -1902,6 +2287,8 @@ void FFWorkspace::calcHydrogenBonds(int p)
             acc.gradient.row(hb.i) += ga.transpose();
             acc.gradient.row(hb.k) += gb.transpose();
             acc.gradient.row(hb.j) += gh.transpose();
+            if constexpr (VIRIAL)
+                rows.finish(acc.gradient, acc.virial.hbond);  // N1 (the expo > 15 'continue' above wrote no row: 0)
         }
     }
 
@@ -1914,7 +2301,8 @@ void FFWorkspace::calcHydrogenBonds(int p)
 // Reference: gfnff_engrad.F90 - rbxgfnff_eg
 // ============================================================================
 
-void FFWorkspace::calcHalogenBonds(int p)
+template <bool VIRIAL>
+void FFWorkspace::calcHalogenBondsImpl(int p)
 {
     auto& acc = m_accumulators[p];
     auto [begin, end] = m_partitions[p].xbonds;
@@ -1925,12 +2313,23 @@ void FFWorkspace::calcHalogenBonds(int p)
 
     using namespace GFNFFParameters;
 
+    // Nov 2026 (WP-PERIODIC-NONBONDED A4b): with a cell A and B are the minimum images next to the
+    // halogen X (local image frame as in calcHydrogenBonds); the r_XB cut r_cut = 20 Bohr is below
+    // L_min/2 (checked in GFNFF::activeCutoffsBohr), so the image of B within it is unique.
+    const bool pbc = m_cell_bohr.active;
     for (int idx = begin; idx < end; ++idx) {
         const auto& xb = m_xbonds[idx];
 
         Eigen::Vector3d pos_A = m_geometry.row(xb.i).transpose();
         Eigen::Vector3d pos_X = m_geometry.row(xb.j).transpose();
         Eigen::Vector3d pos_B = m_geometry.row(xb.k).transpose();
+        if (pbc) {
+            for (Eigen::Vector3d* p : { &pos_A, &pos_B }) {
+                double d0 = (*p)(0) - pos_X(0), d1 = (*p)(1) - pos_X(1), d2 = (*p)(2) - pos_X(2);
+                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+                *p = Eigen::Vector3d(pos_X(0) + d0, pos_X(1) + d1, pos_X(2) + d2);
+            }
+        }
 
         Eigen::Vector3d r_AX_vec = pos_X - pos_A;
         Eigen::Vector3d r_XB_vec = pos_B - pos_X;
@@ -1969,17 +2368,23 @@ void FFWorkspace::calcHalogenBonds(int p)
         // Claude Generated (Mar 2026): Port from ForceFieldThread
         // Reference: gfnff_engrad.F90 - rbxgfnff_eg()
         if (m_do_gradient) {
-            // Short-range damping derivative w.r.t. r_XB
+            // Short-range damping derivative w.r.t. r_XB.
+            // damp_s = 1/(1+t), t = (scut*rvdw/r^2)^alp, dt/dr = -2*alp*t/r
+            // => d(damp_s)/dr = +2*alp*damp_s*t / (r*(1+t))
+            // (Fortran rbxgfnff_eg: +2*hbalp*ratio3/(1+ratio3); Known Issue #46, sign was wrong)
             double ratio_short = XB_SCUT * r_vdw_AB / (r_XB * r_XB);
             double damp_short_term = std::pow(ratio_short, HB_ALP);
-            double ddamp_short_dr = -2.0 * HB_ALP * damp_short * damp_short_term
+            double ddamp_short_dr = 2.0 * HB_ALP * damp_short * damp_short_term
                                   / (r_XB * (1.0 + damp_short_term));
 
-            // Long-range damping derivative w.r.t. r_XB
+            // Long-range damping derivative w.r.t. r_XB.
+            // damp_l = 1/(1+u), u = (r^2/longcut)^alp, du/dr = 2*alp*u/r
+            // => d(damp_l)/dr = -2*alp*damp_l*u / (r*(1+u))
+            // (Fortran: -2*hbalp*ratio1/(1+ratio1); Known Issue #46, was r/longcut instead of 1/r)
             double ratio_long = (r_XB * r_XB) / HB_LONGCUT_XB;
             double damp_long_term = std::pow(ratio_long, HB_ALP);
-            double ddamp_long_dr = -2.0 * HB_ALP * r_XB * damp_long * damp_long_term
-                                 / (HB_LONGCUT_XB * (1.0 + damp_long_term));
+            double ddamp_long_dr = -2.0 * HB_ALP * damp_long * damp_long_term
+                                 / (r_XB * (1.0 + damp_long_term));
 
             // Out-of-line damping derivatives
             double exp_term = std::exp(expo_outl);
@@ -2017,6 +2422,10 @@ void FFWorkspace::calcHalogenBonds(int p)
             acc.gradient.row(xb.i) += grad_A.transpose();
             acc.gradient.row(xb.j) += grad_X.transpose();
             acc.gradient.row(xb.k) += grad_B.transpose();
+            if constexpr (VIRIAL) {  // N1: frame anchored on X; grad_X = -(grad_A + grad_B)
+                virialPair(acc.virial.xbond, Eigen::Vector3d(pos_A - pos_X), grad_A);
+                virialPair(acc.virial.xbond, Eigen::Vector3d(pos_B - pos_X), grad_B);
+            }
         }
     }
 
@@ -2091,7 +2500,8 @@ void FFWorkspace::calcATM(int p)
 // Reference: external/cpp-d4/src/damping/atm.cpp:141-289
 // ============================================================================
 
-void FFWorkspace::calcATMGradient(int p)
+template <bool VIRIAL>
+void FFWorkspace::calcATMGradientImpl(int p)
 {
     auto& acc = m_accumulators[p];
     auto [begin, end] = m_partitions[p].atm_triples;
@@ -2161,6 +2571,10 @@ void FFWorkspace::calcATMGradient(int p)
         acc.gradient.row(triple.i) += -(dgij + dgik);
         acc.gradient.row(triple.j) += (dgij - dgjk);
         acc.gradient.row(triple.k) += (dgik + dgjk);
+        if constexpr (VIRIAL) {  // N1: plain positions (ATM has no minimum image, A3b); Xi -= sum x G with origin i
+            virialPair(acc.virial.atm, rij_vec, Eigen::Vector3d(dgij - dgjk));
+            virialPair(acc.virial.atm, rik_vec, Eigen::Vector3d(dgik + dgjk));
+        }
     }
 }
 
@@ -2169,7 +2583,8 @@ void FFWorkspace::calcATMGradient(int p)
 // Reference: gfnff_engrad.F90:3267-3334 (batmgfnff_eg)
 // ============================================================================
 
-void FFWorkspace::calcBATM(int p)
+template <bool VIRIAL>
+void FFWorkspace::calcBATMImpl(int p)
 {
     auto& acc = m_accumulators[p];
     auto [begin, end] = m_partitions[p].batm_triples;
@@ -2238,6 +2653,10 @@ void FFWorkspace::calcBATM(int p)
             acc.gradient.row(batm.j) += (-dgij + dgjk);
             acc.gradient.row(batm.k) += (-dgik - dgjk);
             acc.gradient.row(batm.i) += (dgij + dgik);
+            if constexpr (VIRIAL) {  // N1: plain positions (BATM has no minimum image, A3b); origin at i
+                virialPair(acc.virial.batm, rij_vec, Eigen::Vector3d(-dgij + dgjk));
+                virialPair(acc.virial.batm, rik_vec, Eigen::Vector3d(-dgik - dgjk));
+            }
         }
     }
 
@@ -3277,4 +3696,298 @@ void FFWorkspace::calcSqeHardness(bool gradient)
         m_result_gradient.row(sp.j) -= g.transpose();
     }
     m_result_energy.sqe_hardness += e_sqe;
+}
+
+// ============================================================================
+// N1 (Nov 2026): dispatch on the virial request outside the loops (the six bonded kernels in the
+// rev-gfnff signature acc/list/range, merge Nov 2026); the false instantiation is the
+// former kernel, the true one also accumulates the atomic virial (ff_workspace.h, FFVirialComponents).
+// ============================================================================
+void FFWorkspace::calcBonds(FFAccumulator& acc, const std::vector<Bond>& list, std::pair<int, int> range)
+{
+    if (m_want_virial)
+        calcBondsImpl<true>(acc, list, range);
+    else
+        calcBondsImpl<false>(acc, list, range);
+}
+void FFWorkspace::calcAngles(FFAccumulator& acc, const std::vector<Angle>& list, std::pair<int, int> range)
+{
+    if (m_want_virial)
+        calcAnglesImpl<true>(acc, list, range);
+    else
+        calcAnglesImpl<false>(acc, list, range);
+}
+void FFWorkspace::calcDihedrals(FFAccumulator& acc, const std::vector<Dihedral>& list, std::pair<int, int> range)
+{
+    if (m_want_virial)
+        calcDihedralsImpl<true>(acc, list, range);
+    else
+        calcDihedralsImpl<false>(acc, list, range);
+}
+void FFWorkspace::calcExtraTorsions(FFAccumulator& acc, const std::vector<Dihedral>& list, std::pair<int, int> range)
+{
+    if (m_want_virial)
+        calcExtraTorsionsImpl<true>(acc, list, range);
+    else
+        calcExtraTorsionsImpl<false>(acc, list, range);
+}
+void FFWorkspace::calcInversions(FFAccumulator& acc, const std::vector<Inversion>& list, std::pair<int, int> range)
+{
+    if (m_want_virial)
+        calcInversionsImpl<true>(acc, list, range);
+    else
+        calcInversionsImpl<false>(acc, list, range);
+}
+void FFWorkspace::calcSTorsions(FFAccumulator& acc, const std::vector<GFNFFSTorsion>& list, std::pair<int, int> range)
+{
+    if (m_want_virial)
+        calcSTorsionsImpl<true>(acc, list, range);
+    else
+        calcSTorsionsImpl<false>(acc, list, range);
+}
+void FFWorkspace::calcDispersion(int p)
+{
+    if (m_dispersion_scale != 1.0) {  // term-scale diagnostic (Nov 2026): the 1.0 path below stays the former code
+        calcTermScaled(p, ScaledTerm::Dispersion, m_dispersion_scale, [this, p]() {
+            if (m_want_virial)
+                calcDispersionImpl<true>(p);
+            else
+                calcDispersionImpl<false>(p);
+        });
+        return;
+    }
+    if (m_want_virial)
+        calcDispersionImpl<true>(p);
+    else
+        calcDispersionImpl<false>(p);
+}
+void FFWorkspace::calcD4Dispersion(int p)
+{
+    if (m_dispersion_scale != 1.0) {  // term-scale diagnostic (Nov 2026): the 1.0 path below stays the former code
+        calcTermScaled(p, ScaledTerm::Dispersion, m_dispersion_scale, [this, p]() {
+            if (m_want_virial)
+                calcD4DispersionImpl<true>(p);
+            else
+                calcD4DispersionImpl<false>(p);
+        });
+        return;
+    }
+    if (m_want_virial)
+        calcD4DispersionImpl<true>(p);
+    else
+        calcD4DispersionImpl<false>(p);
+}
+void FFWorkspace::calcBondedRepulsion(int p)
+{
+    if (m_repulsion_scale != 1.0) {  // term-scale diagnostic (Nov 2026): the 1.0 path below stays the former code
+        calcTermScaled(p, ScaledTerm::Repulsion, m_repulsion_scale, [this, p]() {
+            if (m_want_virial)
+                calcBondedRepulsionImpl<true>(p);
+            else
+                calcBondedRepulsionImpl<false>(p);
+        });
+        return;
+    }
+    if (m_want_virial)
+        calcBondedRepulsionImpl<true>(p);
+    else
+        calcBondedRepulsionImpl<false>(p);
+}
+void FFWorkspace::calcNonbondedRepulsion(int p)
+{
+    if (m_repulsion_scale != 1.0) {  // term-scale diagnostic (Nov 2026): the 1.0 path below stays the former code
+        calcTermScaled(p, ScaledTerm::Repulsion, m_repulsion_scale, [this, p]() {
+            if (m_want_virial)
+                calcNonbondedRepulsionImpl<true>(p);
+            else
+                calcNonbondedRepulsionImpl<false>(p);
+        });
+        return;
+    }
+    if (m_want_virial)
+        calcNonbondedRepulsionImpl<true>(p);
+    else
+        calcNonbondedRepulsionImpl<false>(p);
+}
+void FFWorkspace::calcCoulomb(int p)
+{
+    if (m_coulomb_scale != 1.0) {  // term-scale diagnostic (Nov 2026): the 1.0 path below stays the former code
+        calcTermScaled(p, ScaledTerm::Coulomb, m_coulomb_scale, [this, p]() {
+            if (m_want_virial)
+                calcCoulombImpl<true>(p);
+            else
+                calcCoulombImpl<false>(p);
+        });
+        return;
+    }
+    if (m_want_virial)
+        calcCoulombImpl<true>(p);
+    else
+        calcCoulombImpl<false>(p);
+}
+void FFWorkspace::calcCoulombEwald(int p)
+{
+    if (m_coulomb_scale != 1.0) {  // term-scale diagnostic (Nov 2026): the 1.0 path below stays the former code
+        calcTermScaled(p, ScaledTerm::Coulomb, m_coulomb_scale, [this, p]() {
+            if (m_want_virial)
+                calcCoulombEwaldImpl<true>(p);
+            else
+                calcCoulombEwaldImpl<false>(p);
+        });
+        return;
+    }
+    if (m_want_virial)
+        calcCoulombEwaldImpl<true>(p);
+    else
+        calcCoulombEwaldImpl<false>(p);
+}
+void FFWorkspace::calcHydrogenBonds(int p)
+{
+    if (m_hb_scale != 1.0) {  // hb_scale diagnostic (Nov 2026): the 1.0 path below stays the former code
+        calcHydrogenBondsScaled(p);
+        return;
+    }
+    if (m_want_virial)
+        calcHydrogenBondsImpl<true>(p);
+    else
+        calcHydrogenBondsImpl<false>(p);
+}
+
+// hb_scale (Claude Generated, Nov 2026): diagnostic factor s on the hydrogen-bond term, not part of the
+// reference (gfnff_engrad.F90 has no such factor). The unchanged kernel runs first; then everything it added
+// to this partition's accumulator is multiplied by s: E_HB and its per-case split, the gradient rows (also the
+// grad_hb component), the HB virial component and the recorded per-triple energies. E_HB is linear in the
+// prefactor, so this is exactly the energy s * E_HB with its consistent gradient and virial. Not touched: the HB
+// detection (same triples, pair-energy filter on the unscaled E_HB), the HB-CN modulation of the X-H bond
+// strength (calcBonds, bond energy and its CN chain rule), the halogen bonds, the counts.
+void FFWorkspace::calcHydrogenBondsScaled(int p)
+{
+    auto& acc = m_accumulators[p];
+    const double s = m_hb_scale;
+    const FFEnergyComponents e0 = acc.energy;
+    const bool grad = m_do_gradient;
+    GeoGradMatrix g0, ghb0;
+    if (grad) {
+        g0 = acc.gradient;
+        if (acc.has_components)
+            ghb0 = acc.grad_hb;
+    }
+    const Eigen::Matrix3d xi0 = acc.virial.hbond;
+
+    if (m_want_virial)
+        calcHydrogenBondsImpl<true>(p);
+    else
+        calcHydrogenBondsImpl<false>(p);
+
+    acc.energy.hbond = e0.hbond + s * (acc.energy.hbond - e0.hbond);
+    acc.energy.hbond_case1 = e0.hbond_case1 + s * (acc.energy.hbond_case1 - e0.hbond_case1);
+    acc.energy.hbond_case2 = e0.hbond_case2 + s * (acc.energy.hbond_case2 - e0.hbond_case2);
+    acc.energy.hbond_case3 = e0.hbond_case3 + s * (acc.energy.hbond_case3 - e0.hbond_case3);
+    acc.energy.hbond_case4 = e0.hbond_case4 + s * (acc.energy.hbond_case4 - e0.hbond_case4);
+    if (grad) {
+        acc.gradient = g0 + s * (acc.gradient - g0);
+        if (acc.has_components)
+            acc.grad_hb = ghb0 + s * (acc.grad_hb - ghb0);
+    }
+    if (m_want_virial)
+        acc.virial.hbond = xi0 + s * (acc.virial.hbond - xi0);
+    auto [begin, end] = m_partitions[p].hbonds;
+    if (m_record_hb_energies)
+        for (int idx = begin; idx < end && idx < static_cast<int>(m_hb_triple_energy.size()); ++idx)
+            m_hb_triple_energy[idx] *= s;
+}
+// term-scale switches (Claude Generated, Nov 2026): diagnostic factors repulsion_scale, dispersion_scale and
+// coulomb_scale, not part of the reference. Same scheme as calcHydrogenBondsScaled: the unchanged kernel runs, then
+// everything it added to this partition's accumulator for its term is multiplied by s (energy fields, gradient
+// rows, the per-term gradient component, the dE/dCN of the dispersion kernels, the term's virial component; for the
+// Coulomb kernels also the Ewald real/reciprocal split and the pair potentials dE/dq). Every term is linear in its
+// prefactor, so this is exactly s * E_term with its consistent gradient and virial. The parts outside the kernels
+// are scaled where they are formed: the D4 tail in setDispersionTail(), the Coulomb self term, the Ewald
+// self/background terms and TERM 1b in postProcess().
+void FFWorkspace::calcTermScaled(int p, ScaledTerm term, double s, const std::function<void()>& kernel)
+{
+    auto& acc = m_accumulators[p];
+    const FFEnergyComponents e0 = acc.energy;
+    const bool grad = m_do_gradient;
+    GeoGradMatrix* comp = nullptr;
+    Eigen::Matrix3d* xi = nullptr;
+    switch (term) {
+    case ScaledTerm::Repulsion:
+        comp = &acc.grad_repulsion;
+        xi = &acc.virial.repulsion;
+        break;
+    case ScaledTerm::Dispersion:
+        comp = &acc.grad_dispersion;
+        xi = &acc.virial.dispersion;
+        break;
+    case ScaledTerm::Coulomb:
+        comp = &acc.grad_coulomb;
+        xi = &acc.virial.coulomb;
+        break;
+    }
+    GeoGradMatrix g0, gc0;
+    Vector dcn0, pot0;
+    if (grad) {
+        g0 = acc.gradient;
+        if (acc.has_components)
+            gc0 = *comp;
+        if (term == ScaledTerm::Dispersion)
+            dcn0 = acc.dEdcn;
+    }
+    const Eigen::Matrix3d xi0 = *xi;
+    const double er0 = acc.ewald_real, ek0 = acc.ewald_recip;
+    const bool pot = term == ScaledTerm::Coulomb && acc.coulomb_potentials.size() == m_natoms;
+    if (pot)
+        pot0 = acc.coulomb_potentials;
+
+    kernel();
+
+    auto sc = [s](double& x, double x0) { x = x0 + s * (x - x0); };
+    switch (term) {
+    case ScaledTerm::Repulsion:
+        sc(acc.energy.bonded_rep, e0.bonded_rep);
+        sc(acc.energy.nonbonded_rep, e0.nonbonded_rep);
+        break;
+    case ScaledTerm::Dispersion:
+        sc(acc.energy.dispersion, e0.dispersion);
+        break;
+    case ScaledTerm::Coulomb:
+        sc(acc.energy.coulomb, e0.coulomb);
+        sc(acc.ewald_real, er0);
+        sc(acc.ewald_recip, ek0);
+        if (pot)
+            acc.coulomb_potentials = pot0 + s * (acc.coulomb_potentials - pot0);
+        break;
+    }
+    if (grad) {
+        acc.gradient = g0 + s * (acc.gradient - g0);
+        if (acc.has_components)
+            *comp = gc0 + s * (*comp - gc0);
+        if (term == ScaledTerm::Dispersion)
+            acc.dEdcn = dcn0 + s * (acc.dEdcn - dcn0);
+    }
+    if (m_want_virial)
+        *xi = xi0 + s * (*xi - xi0);
+}
+
+void FFWorkspace::calcHalogenBonds(int p)
+{
+    if (m_want_virial)
+        calcHalogenBondsImpl<true>(p);
+    else
+        calcHalogenBondsImpl<false>(p);
+}
+void FFWorkspace::calcATMGradient(int p)
+{
+    if (m_want_virial)
+        calcATMGradientImpl<true>(p);
+    else
+        calcATMGradientImpl<false>(p);
+}
+void FFWorkspace::calcBATM(int p)
+{
+    if (m_want_virial)
+        calcBATMImpl<true>(p);
+    else
+        calcBATMImpl<false>(p);
 }

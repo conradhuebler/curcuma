@@ -61,6 +61,21 @@ double LBFGSppObjectiveFunction::operator()(const Vector& x, Vector& grad)
             }
         }
 
+        // Claude Generated (Aug 2026): NaN/Inf is not the only unusable probe. A near-degenerate
+        // L-BFGS update (s.y ~ 0, which is what happens when the structure is ALREADY at its
+        // minimum) produces a search direction of ~1e150, and the resulting coordinates are large
+        // but perfectly FINITE -- so the check above passes them straight to the energy method,
+        // where every overlap exponential overflows. Measured on a batch of 30 peptide conformers
+        // that were already gfn2 minima: 52 such probes, each surfacing as "native SCF eigensolver
+        // failed at iteration 0 (often a singular overlap, e.g. an unsupported basis shell)", which
+        // is a diagnosis of the symptom. Rejecting the probe here costs one comparison and lets the
+        // line search back off; the SCF has its own guard for callers that bypass this one.
+        constexpr double kMaxCoordAngstrom = 1.0e4;
+        if (x.cwiseAbs().maxCoeff() > kMaxCoordAngstrom) {
+            m_error = true;
+            return 0.0;
+        }
+
         double energy;
         const bool reuse = m_primed && m_primed_x.size() == x.size() && m_primed_gradient.size() == x.size()
             && (m_primed_x.array() == x.array()).all();
@@ -91,6 +106,27 @@ double LBFGSppObjectiveFunction::operator()(const Vector& x, Vector& grad)
             Geometry gradient_geom = m_energy_calculator->Gradient();
             grad = Vector::Map(gradient_geom.data(), gradient_geom.size());
         }
+
+        // Claude Generated (Jul 2026): a NON-FINITE GRADIENT is an error too. Only the ENERGY was
+        // checked here, so a method that returns a finite energy with a NaN gradient (GFN-FF does
+        // exactly that for pathological geometries: "energy is finite and returned, but the
+        // gradient is invalid") fed NaN straight into LBFGSpp's line search. hasError() makes the
+        // driver take a zero step and stop on this structure instead of following garbage.
+        if (!grad.allFinite()) {
+            m_error = true;
+            return 0.0;
+        }
+
+        // Claude Generated (Jul 2026): harmonic dihedral restraints, E += 1/2 k (phi - phi_0)^2.
+        // Added here, inside the objective, so LBFGSpp's own line-search evaluations see the same
+        // biased surface (see bindRestraints). Energy and gradient are updated together --
+        // the line search accepts a step by the returned energy, so a gradient-only bias would be
+        // fought by it (the identical lesson as the interactive-grab bias below).
+        // Claude Generated (Oct 2026): NOT on the primed (reused) evaluation -- the driver's
+        // evaluateEnergyAndGradient() has already added the restraints to the energy/gradient that
+        // prime() hands over, so adding them again counted them twice at the start geometry.
+        if (!reuse && m_restraints && !m_restraints->empty())
+            energy += m_restraints->apply(m_molecule->getGeometry(), grad);
 
         // Apply constraints to gradient
         for (int i = 0; i < m_atom_count && i < m_constraints.size(); ++i) {
@@ -176,6 +212,9 @@ bool LBFGSppOptimizer::InitializeOptimizerInternal()
         // Claude Generated 2026 - Route the driver's interactive grab bias into
         // the objective so it reaches LBFGSpp's internal gradient evaluations.
         m_objective->bindExternalForces(&m_external_forces);
+        // Claude Generated (Jul 2026): same routing for the dihedral restraints -- they must be
+        // visible to LBFGSpp's internal evaluations, not only to the driver's.
+        m_objective->bindRestraints(&m_context.restraints);
 
         // Initialize coordinate vector and LBFGSpp single-step workspace
         m_current_coordinates = MoleculeToCoordinates(m_molecule);

@@ -21,6 +21,7 @@
 #include "energycalculator.h"
 #include "src/core/gpu_fallback.h"
 #include "energy_calculators/ff_methods/forcefield_method.h"
+#include "energy_calculators/ff_methods/gfnff.h"  // N2: GFNFF::updateCell in setUnitCell()
 #include "gpu_device_pool.h"
 #include "energy_calculators/gpu_plugin.h"
 #include "src/tools/general.h"
@@ -183,6 +184,7 @@ void EnergyCalculator::initializeCommon(const json& controller) {
 bool EnergyCalculator::createMethod(const std::string& method_name, const json& config) {
     CurcumaLogger::info("Creating computational method");
     CurcumaLogger::param("requested_method", method_name);
+    m_requested_method_name = method_name;
     
     try {
         // Prepare configuration for method creation
@@ -294,6 +296,19 @@ void EnergyCalculator::setMolecule(const Mol& mol) {
             CurcumaLogger::info("Calling computational method setMolecule...");
         }
         
+        // Claude Generated (Nov 2026, A3b): the GPU GFN-FF paths (CUDA, ROCm, Vulkan) have no minimum image
+        // (device pair builders, EEQ matrix), so a periodic cell would give a wrong energy without a message.
+        // Swap to the CPU method BEFORE the device setup; counted GPU fallback, -gpu_strict true stops here.
+        if (MethodFactory::periodicCellNeedsCpu(mol, *m_method)) {
+            json cpu_config = m_controller;
+            cpu_config["gpu"] = "none";
+            if (!createMethod(m_requested_method_name, cpu_config)) {
+                CurcumaLogger::error("Failed to create the CPU method after the GPU fallback (periodic cell)");
+                handleMethodError("createMethod for CPU method after GPU fallback (periodic cell)");
+                return;
+            }
+        }
+
         // Set molecule in computational method
         if (!m_method->setMolecule(mol)) {
             CurcumaLogger::error("Failed to set molecule in computational method");
@@ -316,7 +331,7 @@ void EnergyCalculator::setMolecule(const Mol& mol) {
                                        !why.empty() ? fmt::format("{} atoms; -gfnff.solvent none keeps the GPU", mol.m_number_atoms)
                                                     : fmt::format("{} atoms, charge {}; -gfnff.frag_charge_model reference keeps the GPU",
                                                                   mol.m_number_atoms, mol.m_charge));
-            if (!createMethod(m_method_name, cpu_config) || !m_method->setMolecule(mol)) {
+            if (!createMethod(m_requested_method_name, cpu_config) || !m_method->setMolecule(mol)) {
                 CurcumaLogger::error("Failed to set molecule in the CPU method after the GPU fallback");
                 handleMethodError("setMolecule in CPU method after GPU fallback");
                 return;
@@ -524,20 +539,33 @@ double EnergyCalculator::CalculateEnergy(bool gradient)
                         break;
                     }
         }
+        // Claude Generated (Jul 2026): rate-limit both messages. A line search re-enters the same
+        // pathological geometry up to max_line_search times, so ONE bad structure in a batch printed
+        // 20 identical lines; a ConfSearch cycle drowned in them. The state (m_containsNaN, m_error)
+        // is set every time regardless -- only the printing is throttled.
         if (energy_nan) {
             m_containsNaN = true;
-            CurcumaLogger::error(fmt::format(
-                "NaN/Inf in {} energy — returning 0.0",
-                m_method_name));
+            ++m_nan_energy_reports;
+            if (m_nan_energy_reports == 1 || getEffectiveVerbosity() >= 2)
+                CurcumaLogger::error(fmt::format(
+                    "NaN/Inf in {} energy — returning 0.0",
+                    m_method_name));
+            else if (m_nan_energy_reports == 2)
+                CurcumaLogger::warn(fmt::format(
+                    "NaN/Inf in {} energy: further occurrences on this structure are silent "
+                    "(raise -verbosity to 2 to see them all)",
+                    m_method_name));
             handleMethodError("NaN values detected in energy");
             return 0.0;
         }
         if (grad_nan) {
             m_containsNaN = true;
-            CurcumaLogger::error(fmt::format(
-                "NaN/Inf in {} gradient — energy {:.8f} Eh is finite and returned, "
-                "but the gradient is invalid (optimization/MD should abort or restart)",
-                m_method_name, m_energy));
+            ++m_nan_gradient_reports;
+            if (m_nan_gradient_reports == 1 || getEffectiveVerbosity() >= 2)
+                CurcumaLogger::error(fmt::format(
+                    "NaN/Inf in {} gradient — energy {:.8f} Eh is finite and returned, "
+                    "but the gradient is invalid (optimization/MD should abort or restart)",
+                    m_method_name, m_energy));
             // Do NOT substitute 0.0 for a valid energy. Mark error state so callers
             // checking hasError()/m_containsNaN can refuse to use the gradient.
             m_error = true;
@@ -836,6 +864,11 @@ void EnergyCalculator::setWarmStart(bool on)
     if (m_method) m_method->setWarmStart(on);
 }
 
+void EnergyCalculator::resetWarmStart()
+{
+    if (m_method) m_method->resetWarmStart();
+}
+
 void EnergyCalculator::setIterativeMode(bool on)
 {
     m_is_iterative = on;
@@ -967,6 +1000,24 @@ int EnergyCalculator::HBCount() const
 int EnergyCalculator::XBCount() const
 {
     return m_method ? m_method->getXBCount() : 0;
+}
+
+// Claude Generated (Nov 2026, A6): asked after setMolecule(), so a GPU GFN-FF with a cell has already been
+// replaced by the CPU method (periodicCellNeedsCpu) and answers through it.
+bool EnergyCalculator::hasPeriodicEnergy() const
+{
+    return m_method && m_method->hasPeriodicEnergy();
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2)
+void EnergyCalculator::setUnitCell(const Eigen::Matrix3d& cell_angstrom)
+{
+    GFNFF* ff = m_method ? m_method->gfnffInstance() : nullptr;
+    if (!ff || !hasPeriodicEnergy())
+        throw std::runtime_error("EnergyCalculator::setUnitCell: only the periodic native CPU GFN-FF energy "
+                                 "(method gfnff with a unit cell and coulomb_ewald) can change its cell");
+    ff->updateCell(cell_angstrom);  // throws (instance unchanged) when a cutoff no longer fits below L_min/2
+    m_mol.m_unit_cell = cell_angstrom;
 }
 
 // WP-P1 (May 2026): per-phase timing forwarders for MDDiagnosticsWriter

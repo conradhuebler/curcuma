@@ -56,6 +56,7 @@
 #include "src/core/units.h"               // Claude Generated (Sep 2026): CurcumaUnit::Constants::FS_TO_MD_TIME
 
 #include "src/tools/geometry.h"
+#include "src/tools/pbc_utils.h"  // fragment-wise PBC wrap (Nov 2026, A1)
 
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
 
@@ -162,6 +163,7 @@ int BiasThread::execute()
         }
     };
 
+    m_min_rmsd = std::numeric_limits<double>::infinity();
     for (int i = 0; i < m_biased_structures.size(); ++i) {
         // Structure 0 supplies the COLVAR reference RMSD, so it is never skipped.
         bool centered = false;
@@ -185,6 +187,11 @@ int BiasThread::execute()
         m_last_evaluated++;
         m_driver.setTarget(m_target);
         double rmsd = centered ? m_driver.BestFitRMSDCentered() : m_driver.BestFitRMSD();
+        // Claude Generated (Jul 2026): distance to the closest visited structure, for the novelty
+        // target (rmsd_mtd_target). Tracked in BOTH bias paths -- this legacy per-run pool is what a
+        // standalone -md uses, the shared pool is what ConfSearch uses.
+        if (rmsd < m_min_rmsd)
+            m_min_rmsd = rmsd;
         double expr = exp(-rmsd * rmsd * m_alpha);
         double height = m_k * m_biased_structures[i].counter; // W_i = k * counter_i
         double bias_energy = height * expr;
@@ -262,6 +269,22 @@ SimpleMD::SimpleMD(const json& controller, const bool silent)
     , m_config("simplemd", controller)  // Claude Generated - ConfigManager initialization
 {
     UpdateController(controller);  // This calls LoadControlJson() internally
+    // Claude Generated (Nov 2026, F-MD): was -seed given? Same sources as ConfigManager("simplemd", ...):
+    // the module object, "global", flat top-level keys (case-insensitive). The registry default (-1) is
+    // indistinguishable from an explicit -1 by value, so the controller is asked, not m_seed.
+    auto has_seed = [](const json& obj) {
+        if (!obj.is_object())
+            return false;
+        for (const auto& item : obj.items()) {
+            std::string k = item.key();
+            std::transform(k.begin(), k.end(), k.begin(), ::tolower);
+            if (k == "seed" && !item.value().is_object())
+                return true;
+        }
+        return false;
+    };
+    m_seed_user_set = (controller.contains("simplemd") && has_seed(controller["simplemd"]))
+        || (controller.contains("global") && has_seed(controller["global"])) || has_seed(controller);
 }
 
 SimpleMD::~SimpleMD()
@@ -324,7 +347,7 @@ void SimpleMD::LoadControlJson()
     m_nocenter = m_config.get<bool>("no_center");
     m_COM = m_config.get<bool>("use_com");
     m_dump = m_config.get<int>("dump_frequency");
-    m_print = m_config.get<int>("print_frequency");
+    m_print = m_config.get<double>("print_frequency"); // fs; double since F-MD (Nov 2026), see printDue()
     m_max_top_diff = m_config.get<int>("MaxTopoDiff", 15);  // Not in PARAM block, using default
     m_seed = m_config.get<int>("seed");
     m_threads = m_config.get<int>("threads");
@@ -369,6 +392,44 @@ void SimpleMD::LoadControlJson()
     m_rmsd_mtd = m_config.get<bool>("rmsd_mtd");
     m_k_rmsd = m_config.get<double>("rmsd_mtd_k");
     m_alpha_rmsd = m_config.get<double>("rmsd_mtd_alpha");
+    // Claude Generated (Sep 2026): Gyrationsradius-Bias
+    m_gyration_bias = m_config.get<bool>("gyration_bias");
+    m_gyration_target = m_config.get<double>("gyration_target");
+    m_gyration_force = m_config.get<double>("gyration_force");
+    m_gyration_one_sided = m_config.get<bool>("gyration_one_sided");
+    m_gyration_heavy_only = m_config.get<bool>("gyration_heavy_only");
+    // Claude Generated (Sep 2026): Rg flooding (target-free compactness CV), see ApplyRgFlood()
+    m_rg_flood = m_config.get<bool>("rg_flood");
+    m_rg_flood_sigma = m_config.get<double>("rg_flood_sigma");
+    m_rg_flood_w0 = m_config.get<double>("rg_flood_w0");
+    m_rg_flood_dt = m_config.get<double>("rg_flood_dt");
+    m_rg_flood_wall = m_config.get<double>("rg_flood_wall");
+    m_rg_flood_wall_force = m_config.get<double>("rg_flood_wall_force");
+    m_rg_flood_warmup_fs = m_config.get<double>("rg_flood_warmup");
+    {
+        // Hills handed in by the caller (ConfSearch: the Rg of the pool minima found so far) -- a plain
+        // array, not a registered PARAM; ConfigManager keeps unknown flat keys verbatim.
+        json cfg = m_config.exportConfig();
+        m_rg_seed_hills.clear();
+        if (cfg.contains("rg_flood_seed_hills") && cfg["rg_flood_seed_hills"].is_array())
+            for (const auto& v : cfg["rg_flood_seed_hills"])
+                if (v.is_number())
+                    m_rg_seed_hills.push_back(v.get<double>());
+        // Claude Generated (Sep 2026): distance restraints during the dynamics (ConfGen steering).
+        m_distance_restraints.clear();
+        if (cfg.contains("distance_restraints") && cfg["distance_restraints"].is_array())
+            for (const auto& e : cfg["distance_restraints"]) {
+                if (!e.is_object())
+                    continue;
+                MDDistanceRestraint r;
+                r.i = e.value("i", -1);
+                r.j = e.value("j", -1);
+                r.target = e.value("target", 0.0);
+                r.force = e.value("force", 1.0);
+                if (r.i >= 0 && r.j >= 0 && r.i != r.j && r.target > 0.0)
+                    m_distance_restraints.push_back(r);
+            }
+    }
     m_mtd_steps = m_config.get<int>("rmsd_mtd_pace");
     m_chain_length = m_config.get<int>("chain_length");
     m_rmsd_rmsd = m_config.get<double>("rmsd_rmsd", 1.0);  // Not in PARAM block - legacy
@@ -413,9 +474,12 @@ void SimpleMD::LoadControlJson()
     m_topo_check_interval = m_config.get<int>("topo_check_interval", 0);
     m_epot_abort = m_config.get<bool>("epot_abort", false);
     m_epot_abort_window = m_config.get<double>("epot_abort_window", 250.0);
+    m_rmsd_mtd_target = m_config.get<double>("rmsd_mtd_target", 0.0);
     m_temp_abort = m_config.get<bool>("temp_abort", false);
     m_temp_abort_factor = m_config.get<double>("temp_abort_factor", 1.5);
     m_temp_abort_delta = m_config.get<double>("temp_abort_delta", 300.0);
+    m_geometry_abort_factor = m_config.get<double>("geometry_abort_factor", 10.0);
+
 
     ParseExternalPotentials();
 
@@ -453,6 +517,8 @@ void SimpleMD::LoadControlJson()
     m_md_diagnostics = m_config.get<bool>("md_diagnostics");
     // WP-P1 (May 2026): per-phase wall-clock timing in the JSONL records
     m_md_diagnostics_timing = m_config.get<bool>("md_diagnostics_timing");
+    // M1 (Nov 2026): per-step phase profile on stderr (diagnostic only, see simplemd.h)
+    m_stepphase = std::getenv("CURCUMA_MD_STEPPHASE") != nullptr;
 
     // Claude Generated (Oct 2026): hydrogen-bond log, off unless asked for
     m_hb_log_frequency = m_config.get<int>("hb_log_frequency");
@@ -460,6 +526,13 @@ void SimpleMD::LoadControlJson()
 
     // Claude Generated 2025: RATTLE Parameters
     m_rm_COM = m_config.get<double>("remove_com_motion");
+    m_compute_pressure = m_config.get<bool>("compute_pressure");  // Nov 2026 (N1); no effect without a cell
+    // Nov 2026 (N2): barostat (type resolved and checked in setupBarostat(), after the energy set-up)
+    m_barostat = m_config.get<std::string>("barostat");
+    m_pressure0_bar = m_config.get<double>("pressure");
+    m_tau_p = m_config.get<double>("tau_p");
+    m_compressibility = m_config.get<double>("compressibility");
+    m_pcoupl_interval = std::max(1, m_config.get<int>("pcoupl_interval"));
     int rattle = m_config.get<int>("rattle");
 
     m_rattle_maxiter = m_config.get<int>("rattle_max_iterations");
@@ -764,6 +837,35 @@ bool SimpleMD::Initialise()
     m_eigen_geometry = Eigen::MatrixXd::Zero(m_natoms, 3);
     m_eigen_geometry_old = Eigen::MatrixXd::Zero(m_natoms, 3);
     m_eigen_gradient = Eigen::MatrixXd::Zero(m_natoms, 3);
+    /* Claude Generated (Sep 2026): Atomauswahl und ggf. Zielwert des Gyrationsradius-Bias. Der
+     * Vorgabewert -1 leitet das Ziel aus der Startstruktur ab (5 % Kontraktion), damit der Term
+     * ohne Kenntnis einer Referenzstruktur benutzbar ist. */
+    if (m_gyration_bias) {
+        m_gyration_indices.clear();
+        for (int i = 0; i < m_natoms; ++i)
+            if (!m_gyration_heavy_only || m_molecule.Atom(i).first != 1)
+                m_gyration_indices.push_back(i);
+    }
+    /* Claude Generated (Sep 2026): Rg flooding works on the heavy atoms only and starts every run
+     * fresh -- its hills are this trajectory's memory, the search-wide memory arrives through
+     * rg_flood_seed_hills. */
+    if (!m_distance_restraints.empty() && m_verbosity >= 1)
+        CurcumaLogger::result_fmt("SimpleMD: {} harmonic distance restraint(s) act during the dynamics",
+            static_cast<int>(m_distance_restraints.size()));
+    if (m_rg_flood) {
+        m_rg_indices.clear();
+        for (int i = 0; i < m_natoms; ++i)
+            if (m_molecule.Atom(i).first != 1)
+                m_rg_indices.push_back(i);
+        m_rg_hill_pos.clear();
+        m_rg_hill_w.clear();
+        m_rg_warmup.clear();
+        m_rg_flood_armed = false;
+        m_rg_flood_deposits = 0;
+        m_rg_flood_last_deposit_step = -1;
+        m_rg_seen_min = 1e9;
+        m_rg_seen_max = 0.0;
+    }
     m_eigen_gradient_old = Eigen::MatrixXd::Zero(m_natoms, 3);
     m_eigen_velocities = Eigen::MatrixXd::Zero(m_natoms, 3);
 
@@ -777,6 +879,7 @@ bool SimpleMD::Initialise()
         m_seed = m_natoms * m_T0;
     if (m_verbosity >= 1)
         CurcumaLogger::raw("Random seed is ", m_seed);
+    const int seed_before_restart = m_seed; // F-MD: the resolved CLI/default seed, see after the restart load
     // Claude Generated (Sep 2026): the engine that was seeded here was a function-local static
     // nothing else ever used -- every stochastic site had its own, unseeded one. m_rng replaces
     // all of them and is seeded in seedRandomEngine() once the geometry is in place.
@@ -791,10 +894,29 @@ bool SimpleMD::Initialise()
         } catch ([[maybe_unused]] nlohmann::json::parse_error& e) {
             throw 404;
         }
-        LoadRestartInformation(md);
+        // Claude Generated (Nov 2026, D1): the files curcuma writes (<basename>.final.json,
+        // <basename>_step_N.json) wrap the state in {"MD": {...}}, as the automatic restart
+        // (LoadRestartInformation() below) expects. Passed through -restart_file, the wrapped
+        // object failed the "method" check and the run silently started fresh.
+        const std::string key = MethodName()[0];
+        if (md.contains(key) && md[key].is_object())
+            LoadRestartInformation(md[key]);
+        else
+            LoadRestartInformation(md);
 
     } else if (!m_restart && !m_norestart)
         LoadRestartInformation();
+
+    // Claude Generated (Nov 2026, F-MD): LoadRestartInformation() takes "seed" from the file. An explicit -seed
+    // wins over it (a repetition of a restart with another realisation of the thermostat noise); without -seed
+    // the file's seed stays; a file without "seed" keeps the CLI/default one. The engine itself is seeded
+    // below, where a fresh run calls InitVelocities() (before Nov 2026 it was not seeded at all after a restart:
+    // every repetition drew the same default-constructed mt19937 sequence, whatever -seed said).
+    if (m_restart && m_seed_user_set && m_seed != seed_before_restart) {
+        if (m_verbosity >= 1)
+            CurcumaLogger::raw("Restart: seed ", m_seed, " of the restart file replaced by -seed ", seed_before_restart);
+        m_seed = seed_before_restart;
+    }
 
     if (m_molecule.AtomCount() == 0)
         return false;
@@ -872,6 +994,23 @@ bool SimpleMD::Initialise()
 
     m_start_fragments = m_molecule.GetFragments();
     m_start_fragment_count = static_cast<int>(m_start_fragments.size());  // Claude Generated (Jun 2026): topo-check reference
+    /* Claude Generated (Aug 2026): the walker index for the provenance of a deposit. ConfSearch gives
+     * every MD run a basename ending in ".tN"; N is the walker. Read HERE and not in
+     * LoadControlJson: the basename is overridden by MDThread after the constructor has run. */
+    {
+        const std::string base = Basename();
+        const std::size_t pos = base.rfind(".t");
+        if (pos != std::string::npos) {
+            try { m_walker_id = std::stoi(base.substr(pos + 2)); } catch (...) { m_walker_id = -1; }
+        }
+    }
+    // Claude Generated (Aug 2026): yardstick for the geometry sanity abort, see m_geometry_abort_factor.
+    {
+        const Geometry start_geometry = m_molecule.getGeometry();
+        m_start_extent = (start_geometry.rows() > 0)
+            ? (start_geometry.colwise().maxCoeff() - start_geometry.colwise().minCoeff()).maxCoeff()
+            : 0.0;
+    }
     m_scaling_vector_linear = std::vector<double>(m_natoms, 1);
     m_scaling_vector_nonlinear = std::vector<double>(m_natoms, 1);
     if (m_scaling_json != "none") {
@@ -1024,6 +1163,10 @@ bool SimpleMD::Initialise()
         CurcumaLogger::error("MD setup failed while setting the molecule: " + m_interface->ErrorMessage());
         return false;
     }
+    // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A6b): asked once, here, after setMolecule(): a GPU
+    // GFN-FF with a cell has been replaced by the CPU method by now. Read by InitialiseWalls(), the DOF count
+    // (InitConstrainedBonds), applyPeriodicBoundaryConditions() and RemoveRotation().
+    m_periodic_energy = m_has_pbc && m_interface->hasPeriodicEnergy();
     // Energy-method-setup boundary (Claude Generated, Jun 2026): EnergyCalculator construction +
     // setMolecule (e.g. GFN-FF parameter generation) leaves the global CurcumaLogger verbosity
     // clamped to 0 (it captures/restores around an already-clamped level), so the remaining setup
@@ -1102,6 +1245,67 @@ bool SimpleMD::Initialise()
     // (EEQ solver fallbacks and guards) stay at the run's level, as on devel/methods (Oct 2026).
     m_interface->setVerbosity(std::max(0, m_verbosity - 1));
     m_interface->setWarnVerbosity(m_verbosity);
+    // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N1): instantaneous pressure from the atomic virial. Needs a
+    // cell with the periodic CPU GFN-FF energy; RATTLE is refused (the constraint force virial is not implemented),
+    // as is the per-step EnergyCalculator mode (cleanenergy: a fresh instance per step carries no virial request).
+    // Nov 2026 (N2): a barostat needs the pressure; its own checks follow after the pressure set-up.
+    const std::string barostat_lc = [this] { std::string s = m_barostat; std::transform(s.begin(), s.end(), s.begin(), ::tolower); return s; }();
+    if (barostat_lc == "none" || barostat_lc.empty()) {
+        m_barostat_type = BarostatType::None;
+    } else if (barostat_lc == "berendsen") {
+        m_barostat_type = BarostatType::Berendsen;
+    } else if (barostat_lc == "crescale" || barostat_lc == "c-rescale") {
+        m_barostat_type = BarostatType::CRescale;
+    } else {
+        CurcumaLogger::error("barostat: unknown type '" + m_barostat + "' (none | berendsen | crescale)");
+        return false;
+    }
+    const char* pressure_user = m_barostat_type != BarostatType::None ? "barostat" : "compute_pressure";
+    if (m_barostat_type != BarostatType::None) {
+        if (!m_has_pbc) {
+            CurcumaLogger::error("barostat: no unit cell set (add 'unitcell a b c [alpha beta gamma]' to the XYZ comment line)");
+            return false;
+        }
+        m_compute_pressure = true;
+    }
+    if (m_compute_pressure && !m_has_pbc) {
+        if (m_verbosity >= 1)
+            CurcumaLogger::warn("compute_pressure: no unit cell set, no pressure is computed");
+        m_compute_pressure = false;
+    }
+    if (m_compute_pressure) {
+        if (m_rattle) {
+            CurcumaLogger::error(fmt::format("{}: pressure with constraints not implemented (rattle)", pressure_user));
+            return false;
+        }
+        if (m_config.get<bool>("cleanenergy", false)) {
+            CurcumaLogger::error(fmt::format("{}: not available with cleanenergy (per-step energy calculator)", pressure_user));
+            return false;
+        }
+        GFNFF* gfnff = m_interface->Interface() ? m_interface->Interface()->gfnffInstance() : nullptr;
+        if (!m_periodic_energy || !gfnff) {
+            CurcumaLogger::error(fmt::format("{}: needs the periodic native CPU GFN-FF energy (method gfnff with a unit cell and coulomb_ewald)", pressure_user));
+            return false;
+        }
+        try {
+            gfnff->setWantVirial(true);
+        } catch (const std::exception& e) {
+            CurcumaLogger::error(fmt::format("{}: {}", pressure_user, e.what()));
+            return false;
+        }
+        const Eigen::Matrix3d cell = m_molecule.getUnitCell();
+        m_cell_volume_ang3 = std::abs(cell.determinant());
+        m_cell_edge_ang = std::min({ cell.row(0).norm(), cell.row(1).norm(), cell.row(2).norm() });
+        m_total_mass_amu = 0.0;
+        for (int i = 0; i < m_natoms; ++i)
+            m_total_mass_amu += Elements::AtomicMass[m_atomtype[i]];
+        if (m_verbosity >= 1)
+            CurcumaLogger::info(fmt::format("compute_pressure: atomic virial of the periodic GFN-FF energy; V = {:.3f} A^3, mass {:.3f} amu, density {:.4f} g/cm^3",
+                m_cell_volume_ang3, m_total_mass_amu,
+                CurcumaUnit::Pressure::amu_per_angstrom3_to_gcm3(m_total_mass_amu, m_cell_volume_ang3)));
+    }
+    if (m_barostat_type != BarostatType::None && !setupBarostat())
+        return false;
     // Iterative mode: raise SCF display threshold by one level so system verbosity
     // controls output (silent at default=1, visible at -v 2). Claude Generated.
     m_interface->setIterativeMode(true);
@@ -1123,7 +1327,16 @@ bool SimpleMD::Initialise()
     }
     m_dof = 3 * m_natoms;
     InitialiseWalls();
-    if (!m_restart) {
+    if (m_restart) {
+        // Claude Generated (Nov 2026, F-MD): a restart skipped InitConstrainedBonds(), so m_dof stayed 3N (no
+        // COM/rotation and no constraint correction): reported and regulated T were off by 3/(3N-3) or
+        // 6/(3N-6) (box 0.08 %, droplet 1 %). The constraint list comes from the file (not rebuilt from the
+        // restart geometry); the count uses the same rules as a fresh start. Then seed m_rng (see above).
+        if (m_rattle && m_bond_constrained.empty() && m_bond_13_constrained.empty())
+            CurcumaLogger::warn("Restart with RATTLE: the restart state holds no constraints, RATTLE constrains nothing");
+        countDegreesOfFreedom(-1);
+        seedRandomEngine();
+    } else {
 
         InitConstrainedBonds();
         InitVelocities(m_scale_velo);
@@ -1188,29 +1401,72 @@ bool SimpleMD::Initialise()
             m_bias_threads.push_back(thread);
             m_bias_pool->addThread(thread);
         }
+        // Claude Generated (Jul 2026): resolve the hills file before touching FileIterator, which
+        // THROWS on a missing file -- an uncaught std::runtime_error here aborted the whole MD run.
+        // A restart written before Jul 2026 (or copied to another directory) records a bare
+        // "<basename>.mtd.xyz" while the file sits in the BMT directory, so try the recorded path
+        // first, then the two canonical locations. An unresolvable file is a warning, not a crash:
+        // the run continues with an empty bias pool, which is exactly what a fresh run does.
+        auto resolveBiasFile = [this](const std::string& recorded) -> std::string {
+            std::vector<std::string> candidates;
+            if (!recorded.empty() && recorded != "none")
+                candidates.push_back(recorded);
+            candidates.push_back(outputPath(Basename() + ".mtd.xyz"));
+            candidates.push_back(Basename() + ".mtd.xyz");
+            for (const auto& c : candidates) {
+                std::ifstream test(c);
+                if (test.good())
+                    return c;
+            }
+            return "";
+        };
+
         if (m_restart) {
-            if (m_verbosity >= 1) {
-                CurcumaLogger::raw("Reading structure files from ", m_rmsd_ref_file);
-                for (const auto& i : m_bias_json)
-                    CurcumaLogger::raw(i);
-            }
-            FileIterator file(m_rmsd_ref_file);
-            int index = 0;
-            while (!file.AtEnd()) {
-                Molecule mol = file.Next();
+            const std::string bias_file = resolveBiasFile(m_rmsd_ref_file);
+            if (bias_file.empty()) {
+                // fmt::print (not CurcumaLogger) for the same reason as the neighbouring cout: the
+                // global logger level is still clamped to 0 by the energy-method setup at this point,
+                // so a warn_fmt here would be swallowed. Gated on m_verbosity to honour silent mode.
                 if (m_verbosity >= 1)
-                    CurcumaLogger::raw(m_bias_json[index]);
-                int thread_index = index % m_bias_threads.size();
-                m_bias_threads[thread_index]->addGeometry(mol.getGeometry(), m_bias_json[index]);
-                ++index;
+                    fmt::print("[WARNING] RMSD-MTD restart: hills file '{}' not found -- continuing with an empty bias pool\n",
+                        m_rmsd_ref_file.empty() ? std::string("none") : m_rmsd_ref_file);
+            } else {
+                if (m_verbosity >= 1) {
+                    CurcumaLogger::raw("Reading structure files from ", bias_file);
+                    for (const auto& i : m_bias_json)
+                        CurcumaLogger::raw(i);
+                }
+                FileIterator file(bias_file);
+                int index = 0;
+                while (!file.AtEnd()) {
+                    Molecule mol = file.Next();
+                    // The bias metadata (counter/index/...) and the geometry file are two separate
+                    // artefacts; a truncated or mismatched pair must not read out of bounds.
+                    if (index >= static_cast<int>(m_bias_json.size())) {
+                        if (m_verbosity >= 1)
+                            fmt::print("[WARNING] RMSD-MTD restart: {} holds more structures than the restart metadata ({}) -- ignoring the surplus\n",
+                                bias_file, static_cast<int>(m_bias_json.size()));
+                        break;
+                    }
+                    if (m_verbosity >= 1)
+                        CurcumaLogger::raw(m_bias_json[index]);
+                    int thread_index = index % m_bias_threads.size();
+                    m_bias_threads[thread_index]->addGeometry(mol.getGeometry(), m_bias_json[index]);
+                    ++index;
+                }
+                m_bias_structure_count = index;
             }
-            m_bias_structure_count = index;
-        } else {
-            if (m_rmsd_ref_file != "none") {
+        } else if (m_rmsd_ref_file != "none") {
+            // User-supplied reference structures (-rmsd_mtd_ref_file): a missing file IS a user
+            // error, so it stays loud -- but reported instead of an uncaught exception.
+            std::ifstream test(m_rmsd_ref_file);
+            if (!test.good()) {
+                fmt::print("[ERROR] RMSD-MTD: reference file '{}' (-rmsd_mtd_ref_file) not found -- starting without preloaded hills\n",
+                    m_rmsd_ref_file);
+            } else {
                 if (m_verbosity >= 1)
                     CurcumaLogger::raw("Reading structure files from ", m_rmsd_ref_file);
                 int index = 0;
-
                 FileIterator file(m_rmsd_ref_file);
                 while (!file.AtEnd()) {
                     Molecule mol = file.Next();
@@ -1261,8 +1517,48 @@ void SimpleMD::InitConstrainedBonds()
                 }
                 }
             }
+        // M1 (Nov 2026, Claude Generated): the constraint list above is built from RAW distances
+        // (DistanceMatrix, CalculateDistance) and Rattle() evaluates raw coordinate differences. The cell
+        // wrap moves whole fragments, so a molecule that is whole at the start stays whole and its
+        // constraints stay valid. A bond that already crosses a cell face in the INPUT (one atom wrapped
+        // alone) is bonded for the periodic energy and for the fragment search (minimum image) but is
+        // silently left unconstrained here, and stays torn for the whole run. Diagnostic only: count such
+        // bonds and warn; nothing changes the constraint list (unwrapping the input is the user's fix).
+        if (m_periodic_energy) {
+            int crossing = 0;
+            for (const auto& frag : m_molecule.GetFragments()) {
+                for (std::size_t a = 0; a < frag.size(); ++a) {
+                    for (std::size_t b = 0; b < a; ++b) {
+                        const int i = std::max(frag[a], frag[b]), j = std::min(frag[a], frag[b]);
+                        if (m.second(i, j))
+                            continue;
+                        if (m_rattle == 2 && m_molecule.Atom(i).first != 1 && m_molecule.Atom(j).first != 1)
+                            continue;
+                        const double cutoff = (Elements::CovalentRadius[m_molecule.Atom(i).first]
+                                                  + Elements::CovalentRadius[m_molecule.Atom(j).first])
+                            * m_molecule.getScaling();
+                        if (m_molecule.CalculateDistancePBC(i, j) <= cutoff)
+                            ++crossing;
+                    }
+                }
+            }
+            m_rattle_crossing_bonds = crossing;
+            if (crossing > 0)
+                CurcumaLogger::warn(fmt::format("RATTLE with a cell: {} bond(s) cross a cell face in the input geometry "
+                                                "(bonded by minimum image, not by raw distance) and are NOT constrained; "
+                                                "make the molecules whole in the input (unwrap) before using -rattle",
+                    crossing));
+        }
     }
 
+    countDegreesOfFreedom(total_bonds);
+}
+
+void SimpleMD::countDegreesOfFreedom(int total_bonds)
+{
+    // Claude Generated (Nov 2026, F-MD): split off InitConstrainedBonds() unchanged; total_bonds < 0 = unknown
+    // (restart: the topology was not scanned), only used in the report.
+    m_dof = 3 * m_natoms;
     // Step 1: subtract RATTLE constraints (each bond/angle constraint = 1 DOF)
     int n_constraints = static_cast<int>(m_bond_constrained.size() + m_bond_13_constrained.size());
     const int total_dof = m_dof; // 3N before any correction
@@ -1286,7 +1582,9 @@ void SimpleMD::InitConstrainedBonds()
             return 6;              // 3 trans + 3 rot (non-linear)
         };
         if (m_rmrottrans == 1) {
-            dof_com_removed = dof_for_fragment(static_cast<size_t>(m_natoms));
+            // With a cell and a periodic energy RemoveRotation() removes the translation only (see there);
+            // a cell with a non-periodic energy (A6b: no wrap) is the vacuum case.
+            dof_com_removed = m_periodic_energy ? 3 : dof_for_fragment(static_cast<size_t>(m_natoms));
         } else {
             for (const auto& frag : m_molecule.GetFragments())
                 dof_com_removed += dof_for_fragment(frag.size());
@@ -1298,7 +1596,8 @@ void SimpleMD::InitConstrainedBonds()
     // Report
     if (m_rattle) {
         CurcumaLogger::result_fmt("RATTLE: {} constraints | {} of {} 1-2 bonds{} + {} 1-3 angles | DOF {} -> {} ({:+d})",
-            n_constraints, m_bond_constrained.size(), total_bonds, m_rattle == 2 ? " (X-H only)" : "",
+            n_constraints, m_bond_constrained.size(), total_bonds < 0 ? std::string("?") : std::to_string(total_bonds),
+            m_rattle == 2 ? " (X-H only)" : "",
             m_bond_13_constrained.size(), total_dof, dof_after_rattle, dof_after_rattle - total_dof);
         if (CurcumaLogger::get_verbosity() >= 3) {
             if (!m_bond_constrained.empty()) {
@@ -1331,6 +1630,23 @@ void SimpleMD::InitConstrainedBonds()
             m_rmrottrans, dof_com_removed, m_dof);
     else if (!m_rattle)
         CurcumaLogger::result_fmt("{} degrees of freedom (no constraints)", m_dof);
+}
+
+bool SimpleMD::printDue() const
+{
+    if (m_step == 0)
+        return false;
+    if (m_print <= 0)
+        return true; // every step (before F-MD: integer modulus by 0, SIGFPE)
+    const int p = static_cast<int>(m_print);
+    if (static_cast<double>(p) == m_print) {
+        // integer fs: the pre-F-MD test unchanged. With dt < 1 fs it prints a grid time on every step whose truncated
+        // time equals it (dt 0.5: steps 100 and 101 both give the 50 fs row). Kept on purpose: gfnff_d4_fused_c6
+        // counts one row per step at dt 0.5 / print 1 and the project parsers tolerate the repeats (F-MD item 2).
+        return static_cast<int>(m_step * m_dT) % p == 0;
+    }
+    // fractional fs: print when the step enters a new grid interval [k p, (k+1) p)
+    return std::floor(m_step * m_dT / m_print) != std::floor((m_step - 1) * m_dT / m_print);
 }
 
 void SimpleMD::seedRandomEngine()
@@ -1668,6 +1984,49 @@ void SimpleMD::InitialiseWalls()
             m_molecule.addBorderPoint(x0);
         }
     }
+    // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A6): one decision, one source of truth. The energy is
+    // periodic only if the method says so after setMolecule() (EnergyCalculator::hasPeriodicEnergy(); a GPU
+    // GFN-FF with a cell has already fallen back to the CPU method there). Then a box container with
+    // wall_potential pbc needs no clearance test and no reflection: applyPeriodicBoundaryConditions() does the
+    // wrap (one lattice vector per fragment) and wrapIntoContainer() is skipped. A sphere has no lattice and
+    // keeps the container rule. Logging only below; the fallback path is unchanged bit for bit.
+    {
+        const bool periodic_energy = m_periodic_energy; // A6b: cached after setMolecule() in Initialise()
+        m_wall_wrap_by_cell = m_wall_wrap && m_wall_type == 2 && periodic_energy;
+        if (m_wall_wrap_by_cell) {
+            const Eigen::Matrix3d cell = m_molecule.getUnitCell();
+            const double tol = 1e-6; // Angstrom
+            const bool box_is_cell = std::abs(m_wall_x_min) < tol && std::abs(m_wall_y_min) < tol && std::abs(m_wall_z_min) < tol
+                && std::abs(m_wall_x_max - cell(0, 0)) < tol && std::abs(m_wall_y_max - cell(1, 1)) < tol
+                && std::abs(m_wall_z_max - cell(2, 2)) < tol;
+            if (m_verbosity >= 1) {
+                CurcumaLogger::info(fmt::format("wall_potential pbc: energy of method {} is periodic in the unit cell; "
+                                                "the wrap is the cell wrap (no clearance test, no reflection)",
+                    m_method));
+                if (!box_is_cell)
+                    CurcumaLogger::warn(fmt::format(
+                        "wall_potential pbc: container bounds [{:.4f},{:.4f}] x [{:.4f},{:.4f}] x [{:.4f},{:.4f}] A differ from "
+                        "the unit cell [0,{:.4f}] x [0,{:.4f}] x [0,{:.4f}] A; the cell defines the periodicity, the bounds are ignored",
+                        m_wall_x_min, m_wall_x_max, m_wall_y_min, m_wall_y_max, m_wall_z_min, m_wall_z_max,
+                        cell(0, 0), cell(1, 1), cell(2, 2)));
+            }
+        } else if (m_wall_wrap && m_verbosity >= 1) {
+            CurcumaLogger::warn(fmt::format("wall_potential pbc: energy of method {} is not periodic{}; "
+                                            "wrap uses the clearance/reflection fallback",
+                m_method,
+                m_wall_type == 1 ? " (spherical container, no lattice)"
+                                 : (m_has_pbc ? " (the method ignores the unit cell)" : " (no unit cell)")));
+        }
+        // A6b: with a cell and a non-periodic energy the cell wrap is skipped (the energy is translation
+        // invariant, a wrap only risks landing on another molecule), and the COM/rotation removal is the
+        // vacuum one (angular momentum is conserved without wraps). The container wrap above is unchanged.
+        if (m_has_pbc && !periodic_energy && m_verbosity >= 1) {
+            CurcumaLogger::warn(fmt::format("unit cell set but the energy of method {} is not periodic: coordinates "
+                                            "are not wrapped into the cell",
+                m_method));
+        }
+    }
+
     // Claude Generated: Store wall configuration info for PrintStatus() display
     // Claude Generated 2025: Wall Configuration
     m_wall_geometry = m_config.get<std::string>("wall_type");
@@ -1735,6 +2094,25 @@ nlohmann::json SimpleMD::WriteRestartInformation()
     restart["average_Etot"] = m_aver_Etot;
     restart["average_Virial"] = m_average_virial_correction;
     restart["average_Wall"] = m_average_wall_potential;
+    // Nov 2026 (N2): cell and barostat state (the cell of the molecule, also without a barostat when one is set)
+    if (m_has_pbc) {
+        const Eigen::Matrix3d cell = m_molecule.getUnitCell();
+        json c = json::array();
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k)
+                c.push_back(cell(r, k));
+        restart["cell"] = c;
+    }
+    if (m_barostat_type != BarostatType::None) {
+        restart["barostat"] = m_barostat;
+        restart["pressure"] = m_pressure0_bar;
+        restart["tau_p"] = m_tau_p;
+        restart["compressibility"] = m_compressibility;
+        restart["pcoupl_interval"] = m_pcoupl_interval;
+        restart["pcoupl_calls"] = m_pcoupl_calls;
+        restart["pcoupl_events"] = m_pcoupl_events;
+        restart["average_P"] = m_aver_pressure_bar;
+    }
 
     restart["rattle"] = m_rattle;
     restart["rattle_maxiter"] = m_rattle_maxiter;
@@ -1763,8 +2141,11 @@ nlohmann::json SimpleMD::WriteRestartInformation()
         restart["rmsd_econv"] = m_rmsd_econv;
         restart["wtmtd"] = m_wtmtd;
         restart["rmsd_DT"] = m_rmsd_DT;
-        // The deposits are written through outputPath(), so record that same path - a bare
-        // basename resolves against the CWD, where the file does not exist in BMT mode.
+        // Claude Generated (Jul 2026): record the path the hills file was ACTUALLY written to.
+        // Every writer of ".mtd.xyz" goes through outputPath(), so under BMT the file lives in
+        // "<basename>.<keyword>.<timestamp>/". Storing the bare name here made every restart point
+        // at a non-existent CWD path -> the reload in Initialise() threw an uncaught
+        // std::runtime_error ("File not found") and the whole run aborted with exit 1.
         restart["rmsd_ref_file"] = outputPath(Basename() + ".mtd.xyz");
         restart["counter"] = m_bias_structure_count;
         restart["rmsd_atoms"] = m_rmsd_atoms;
@@ -1847,8 +2228,13 @@ bool SimpleMD::LoadRestartInformation()
     return true;
 };
 
-bool SimpleMD::LoadRestartInformation(const json& state)
+bool SimpleMD::LoadRestartInformation(const json& state_in)
 {
+    // Claude Generated (Nov 2026): the reads below are state["key"] inside try/catch(type_error), which only works on a
+    // NON-const json: a missing key then yields null and the conversion throws. On a const json, operator[] with a missing
+    // key is undefined behaviour (it dereferences end()): hand-written restart files without e.g. "thermostat" crashed
+    // at random (about 1 run in 20). Work on a local copy.
+    json state = state_in;
     // Claude Generated 2025: Validate restart data before parsing
     auto validation = validateRestartData(state,
         {"method", "geometry", "velocities"},  // required fields
@@ -1924,6 +2310,24 @@ bool SimpleMD::LoadRestartInformation(const json& state)
     try {
         m_average_wall_potential = state["average_Wall"];
     } catch ([[maybe_unused]] json::type_error& e) {
+    }
+    // Nov 2026 (N2): the cell of the saved state (a barostat run changes it) and the barostat state
+    if (state.contains("cell") && state["cell"].is_array() && state["cell"].size() == 9) {
+        Eigen::Matrix3d cell;
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k)
+                cell(r, k) = state["cell"][3 * r + k].get<double>();
+        m_molecule.setUnitCell(cell, true);
+    }
+    if (state.contains("barostat") && state["barostat"].is_string()) {
+        m_barostat = state["barostat"].get<std::string>();
+        m_pressure0_bar = state.value("pressure", m_pressure0_bar);
+        m_tau_p = state.value("tau_p", m_tau_p);
+        m_compressibility = state.value("compressibility", m_compressibility);
+        m_pcoupl_interval = std::max(1, state.value("pcoupl_interval", m_pcoupl_interval));
+        m_pcoupl_calls = state.value("pcoupl_calls", 0L);
+        m_pcoupl_events = state.value("pcoupl_events", 0L);
+        m_aver_pressure_bar = state.value("average_P", 0.0);
     }
 
     try {
@@ -2158,7 +2562,6 @@ std::string SimpleMD::stopReasonText() const
 void SimpleMD::prepareRun()
 {
     if (m_initialised == false) {
-        CurcumaLogger::error("MD not initialised (setup failed, see the messages above) - nothing to run");
         m_run_prepared = false;
         return;
     }
@@ -2321,6 +2724,14 @@ void SimpleMD::prepareRun()
         if (m_dipole) {
             header += fmt::format(" {: ^15}", "Dipole");
             units  += fmt::format(" {: ^15}", "Debye");
+        }
+        if (m_compute_pressure) {  // N1 (Nov 2026): instantaneous pressure, its running mean, cell volume, mass density
+            header += fmt::format(" {: ^15} {: ^15} {: ^15} {: ^15}", "P", "<P>", "V", "rho");
+            units  += fmt::format(" {: ^15} {: ^15} {: ^15} {: ^15}", "bar", "bar", "A^3", "g/cm^3");
+        }
+        if (m_barostat_type != BarostatType::None) {  // N2 (Nov 2026): shortest cell edge
+            header += fmt::format(" {: ^15}", "L");
+            units  += fmt::format(" {: ^15}", "A");
         }
         if (m_rmsd_mtd) {
             header += fmt::format(" {: ^15}", "nBias");
@@ -2742,6 +3153,11 @@ bool SimpleMD::step()
     }
 
     auto step0 = std::chrono::system_clock::now();
+    if (m_stepphase) {
+        m_phase = StepPhaseTimes();
+        m_phase_mark = std::chrono::steady_clock::now();
+    }
+    const auto phase_step0 = m_phase_mark;
 
     if (CheckStop() == true) {
         TriggerWriteRestart();
@@ -2768,6 +3184,7 @@ bool SimpleMD::step()
     // integrator/thermostat runs this step, so the thermostat tracks the updated m_T0.
     // No-op unless temp_ramp is enabled; a live setTargetTemperature() overrides it.
     UpdateTemperatureRamp();
+    phaseLap(m_phase.after);  // CheckStop, external forces, ramp
 
     if (m_rm_COM_step > 0 && m_step % m_rm_COM_step == 0) {
         if (m_rmrottrans == 1)
@@ -2779,6 +3196,7 @@ bool SimpleMD::step()
             RemoveRotation();
         }
     }
+    phaseLap(m_phase.com);
 
     // WP-P1 (May 2026): wall-clock the integrator step for MD diagnostics
     double integrator_ms = 0.0;
@@ -2792,6 +3210,18 @@ bool SimpleMD::step()
     }
     m_last_integrator_ms = integrator_ms;
     AverageQuantities();
+
+    // Nov 2026 (N2): pressure coupling after the full step (positions x_{n+1}, their forces and virial, the
+    // velocities after the thermostat; P of this step is in m_pressure_bar). Scales cell and positions
+    // together; the next step's first half-kick uses the forces of the unscaled x_{n+1} (see applyBarostat()).
+    if (m_barostat_type != BarostatType::None && !m_unstable) {
+        ++m_pcoupl_calls;
+        if (m_pcoupl_calls % m_pcoupl_interval == 0 && !applyBarostat()) {
+            m_run_aborted = true;
+            m_stop_reason = StopReason::CellLimit;
+            return false;
+        }
+    }
 
     // Claude Generated (Jun 2026): ConfSearch robustness gates (opt-in, default off).
     // Both set m_run_aborted (like the stop-file path) so finalizeRun() still runs and
@@ -2815,6 +3245,28 @@ bool SimpleMD::step()
         m_stop_reason = StopReason::EpotAbort;
         return false;
     }
+    // Claude Generated (Aug 2026): geometry sanity abort. Not a chemical criterion like topo_check
+    // (which the user may deliberately leave off for reactive dynamics) but a "this is not a
+    // molecule any more" test: once the largest coordinate span has grown past
+    // geometry_abort_factor times its starting value, every further step is wasted and, worse,
+    // every further deposit poisons the shared bias pool. Measured on a 107-atom peptide (span
+    // 16 A) under an accumulated bias of 27-98 Eh: spans of 1000-9500 A, run continuing to the
+    // last of 50000 steps. The floor of 50 A keeps small molecules from tripping on normal motion.
+    if (m_geometry_abort_factor > 0 && m_step > 0 && m_eigen_geometry.rows() > 0) {
+        const double extent = (m_eigen_geometry.colwise().maxCoeff() - m_eigen_geometry.colwise().minCoeff()).maxCoeff();
+        const double limit = std::max(50.0, m_geometry_abort_factor * m_start_extent);
+        if (extent > limit) {
+            if (m_verbosity >= 1)
+                fmt::print(fg(fmt::color::orange) | fmt::emphasis::bold,
+                    "MD aborted: the structure spans {:.0f} A (start {:.1f} A, limit {:.0f} A) -- it has been "
+                    "torn apart, not deformed. With RMSD-MTD this usually means the accumulated hills "
+                    "(W = k*counter) outweigh the molecule; bound them with -rmsd_mtd_max_height or "
+                    "lower -rmsd_mtd_k.\n",
+                    extent, m_start_extent, limit);
+            m_run_aborted = true;
+            return false;
+        }
+    }
     // Temperature runaway abort: the shared bias pool's hills (W_i = k*counter_i) grow over
     // successive runs and pump energy in faster than the thermostat removes it -> the running-mean
     // temperature climbs above the target. Either an over-factor (relative) or over-delta (absolute)
@@ -2834,6 +3286,29 @@ bool SimpleMD::step()
             return false;
         }
     }
+    // Claude Generated (Jul 2026): novelty target -- end the run once the walker stands at least
+    // rmsd_mtd_target Angstrom away from EVERY structure the bias pool has seen (including its own
+    // start, which is hill 0). This makes "explore until you are somewhere genuinely new" the
+    // termination criterion instead of a fixed number of femtoseconds: a run that escapes early
+    // stops early and hands its budget to the next one, and a run that is still circling its start
+    // keeps going until max_time.
+    //
+    // Why the distance to the POOL and not to the start: measured on a 107-atom peptide, the
+    // conformers a search produces already sit 4-6 A from the input (117 of 141 in that shell) --
+    // the radius is not the problem. What is missing is coverage of DIRECTIONS at that radius; the
+    // closest structure to a reference conformer 5.4 A away was still 2.7 A off. Distance to the
+    // nearest visited point measures exactly that, distance to the start does not.
+    if (m_rmsd_mtd_target > 0 && m_rmsd_mtd && m_step > 0
+        && std::isfinite(m_bias_min_rmsd) && m_bias_min_rmsd >= m_rmsd_mtd_target) {
+        if (m_verbosity >= 1)
+            fmt::print(fg(fmt::color::green) | fmt::emphasis::bold,
+                "MD stopped: novelty target reached -- {:.2f} A from every visited structure "
+                "(target {:.2f} A) after {:.0f} fs\n",
+                m_bias_min_rmsd, m_rmsd_mtd_target, m_currentStep * m_time_step);
+        m_novelty_reached = true;
+        return false;
+    }
+
     // Topology abort: a growth in the connected-component count means the molecule
     // fragmented. Only the fragment count is used (robust against transient bond-length
     // fluctuations at high T). m_eigen_geometry holds the current coordinates.
@@ -2990,7 +3465,7 @@ bool SimpleMD::step()
         restart[MethodName()[0]] = WriteRestartInformation();
         restart_file << restart << std::endl;
     }
-    if ((m_step && static_cast<int>(m_step * m_dT) % m_print == 0)) {
+    if (printDue()) {  // merge (Nov 2026): print_frequency in fs (feature/bulk), wall energy in Etot (rev-gfnff)
         // Assembled fresh from the members (never accumulated into the previous Etot), so the wall
         // energy enters exactly once per printed row. m_wall_potential was set by WallPotential()
         // inside Verlet()/Rattle() during the step that has just been integrated, i.e. it belongs
@@ -3023,6 +3498,16 @@ bool SimpleMD::step()
         if (m_verbosity >= 1)
             fmt::print(fg(fmt::color::salmon) | fmt::emphasis::bold, "Nothing really helps");
         return false;
+    }
+    if (m_stepphase) {
+        phaseLap(m_phase.after);  // averages, aborts, output, restart, status line
+        m_phase.total = std::chrono::duration<double, std::milli>(m_phase_mark - phase_step0).count();
+        const StepPhaseTimes& p = m_phase;
+        fmt::print(stderr,
+            "MDPHASE step={} com={:.3f} kick1={:.3f} geom={:.3f} energy={:.3f} grad={:.3f} bias={:.3f} kick2={:.3f} "
+            "thermo={:.3f} wrap={:.3f} frag={:.3f} container={:.3f} after={:.3f} total={:.3f}\n",
+            m_step, p.com, p.kick1, p.geom, p.energy, p.grad, p.bias, p.kick2, p.thermo, p.wrap, p.frag,
+            p.container, p.after, p.total);
     }
     m_step++;
     m_currentStep += m_dT;
@@ -3088,6 +3573,13 @@ void SimpleMD::finalizeRun()
     if (m_rmsd_mtd) {
         if (m_verbosity >= 1)
             CurcumaLogger::raw("Sum of Energy of COLVARs:");
+        // Claude Generated (Jul 2026): the final hills dump must TRUNCATE on its first structure and
+        // append afterwards. The old condition "i == j && i == 0" only truncates when bias thread 0
+        // owns a structure at position 0 -- with an empty thread 0 (round-robin distribution) every
+        // structure was appended, so a stale .mtd.xyz (e.g. from an earlier run sharing the same BMT
+        // directory) silently got this run's hills appended to it and the restart reload then read a
+        // mixture of two runs.
+        bool first_hill_dump = true;
         for (int i = 0; i < m_bias_threads.size(); ++i) {
             auto structures = m_bias_threads[i]->getBiasStructure();
             for (int j = 0; j < structures.size(); ++j) {
@@ -3096,9 +3588,10 @@ void SimpleMD::finalizeRun()
                 m_rmsd_mtd_molecule.setGeometry(structures[j].geometry);
                 m_rmsd_mtd_molecule.setEnergy(structures[j].energy);
                 m_rmsd_mtd_molecule.setName(std::to_string(structures[j].index) + " " + std::to_string(structures[j].rmsd_reference));
-                if (i == j && i == 0)
+                if (first_hill_dump) {
                     m_rmsd_mtd_molecule.writeXYZFile(outputPath(Basename() + ".mtd.xyz"));
-                else
+                    first_hill_dump = false;
+                } else
                     m_rmsd_mtd_molecule.appendXYZFile(outputPath(Basename() + ".mtd.xyz"));
             }
         }
@@ -3113,6 +3606,13 @@ void SimpleMD::finalizeRun()
                 m_bias_hills_evaluated, m_bias_hills_screened, screen_pct, m_mtd_time) << std::endl;
         writeMtdProvenance();
     }
+    // Claude Generated (Sep 2026): one line on the Rg flooding, so a log shows what the term did.
+    if (m_rg_flood && m_verbosity >= 1)
+        std::cout << fmt::format("Rg flooding: {} hill(s) deposited by this run (+{} seeded), sigma {:.3f} A, W0 {:.5f} Eh, "
+                                 "Rg visited {:.3f}-{:.3f} A{}",
+            m_rg_flood_deposits, static_cast<int>(m_rg_seed_hills.size()), m_rg_flood_sigma_eff, m_rg_flood_w0_eff,
+            m_rg_seen_min, m_rg_seen_max,
+            m_rg_flood_armed ? "" : " (never armed -- run shorter than rg_flood_warmup)") << std::endl;
     // Per-instance filename so concurrent MD workers don't overwrite each other's final dump.
     std::ofstream restart_file(snapshotPath(Basename() + ".final.json"));
     nlohmann::json restart;
@@ -3238,6 +3738,13 @@ void SimpleMD::writeMtdProvenance()
     if (m_verbosity >= 1)
         std::cout << "RMSD-MTD provenance: " << m_mtd_deposits.size() << " deposits written to "
                   << base << ".mtd_hills.csv (+ coverage, gnuplot)" << std::endl;
+    // Claude Generated (Aug 2026): a run that keeps proposing hills on a molecule which has come
+    // apart is not exploring any more -- say so, even though the deposits themselves are refused.
+    if (m_deposits_rejected > 0 && m_verbosity >= 1)
+        fmt::print(fg(fmt::color::orange),
+            "RMSD-MTD: {} deposit(s) refused -- the molecule had fragmented at that point "
+            "(they would have biased a structure that no longer exists).\n",
+            m_deposits_rejected);
 }
 
 /* Claude Generated 2026 - Queue external per-atom force contribution for the
@@ -3277,7 +3784,8 @@ void SimpleMD::AdjustRattleTolerance()
 // rationale and the limitation. Whole fragments are relocated, never single atoms.
 void SimpleMD::wrapIntoContainer()
 {
-    if (!m_wall_wrap)
+    // A6: with a cell and a periodic energy the cell wrap (applyPeriodicBoundaryConditions) is the wrap.
+    if (!m_wall_wrap || m_wall_wrap_by_cell)
         return;
 
     // Cheap O(N) gate: only pay for the fragment analysis when something actually
@@ -3381,6 +3889,7 @@ void SimpleMD::wrapIntoContainer()
         }
 
         if (!destination_free) {
+            ++m_container_refused;
             // Occupied: reflect the fragment elastically instead. Reversing the
             // outward component of its centre-of-mass velocity keeps it in the
             // container and conserves kinetic energy exactly, so this fallback does
@@ -3399,6 +3908,7 @@ void SimpleMD::wrapIntoContainer()
                     m_eigen_velocities(a, 2) -= 2.0 * vn * nz;
                 }
                 ++reflected;
+                ++m_container_reflections;
             }
             continue;
         }
@@ -3411,6 +3921,7 @@ void SimpleMD::wrapIntoContainer()
             m_eigen_geometry(a, 2) += dz;
         }
         ++wrapped;
+        ++m_container_wraps;
     }
 
     if (wrapped > 0)
@@ -3421,35 +3932,56 @@ void SimpleMD::wrapIntoContainer()
             wrapped, reflected));
 }
 
-// Claude Generated (Oct 2025): Apply Periodic Boundary Conditions
-// Wraps all atoms into the central unit cell using fractional coordinates
+// Claude Generated (Oct 2025, changed Nov 2026 for WP-PERIODIC-NONBONDED A1): Apply Periodic
+// Boundary Conditions. Wraps whole fragments by their centre of mass into the central cell.
+// The former per-atom wrap into fractional [0,1) tore every molecule that crossed a face, and
+// the bonded terms use raw coordinate differences, so a torn bond became a ~L long bond.
+// Fragments come from the covalent-radius bond graph of Molecule::GetFragments() (with a cell
+// it uses minimum-image distances), as in wrapIntoContainer(). Systems with CG beads
+// (m_is_cg_system) keep the per-bead wrap: a CG bead has a 2 A "covalent radius", so the bond graph would merge a dense melt into
+// one fragment and nothing would ever be wrapped.
 void SimpleMD::applyPeriodicBoundaryConditions()
 {
-    if (!m_has_pbc) return;
+    // A6b (Nov 2026): only a periodic energy (cell AND EnergyCalculator::hasPeriodicEnergy()) is wrapped.
+    // For every other method the energy does not read the cell, so a wrap changes nothing but can put a
+    // fragment onto another one (no clearance test here); it also fought the container wrap (+L/-L per step).
+    if (!m_periodic_energy) return;
 
-    // Get unit cell matrix and its inverse
-    Eigen::Matrix3d cell = m_molecule.getUnitCell();
-    Eigen::Matrix3d cell_inv = m_molecule.getUnitCellInverse();
+    const Eigen::Matrix3d cell = m_molecule.getUnitCell();
+    const Eigen::Matrix3d cell_inv = m_molecule.getUnitCellInverse();
 
-    // Wrap each atom into central cell
-    for (int i = 0; i < m_natoms; ++i) {
-        Eigen::Vector3d pos = m_eigen_geometry.row(i);
-
-        // Convert to fractional coordinates: r_frac = cell_inv * r_cart
-        Eigen::Vector3d frac = cell_inv * pos;
-
-        // Wrap to [0, 1) range
-        frac[0] -= std::floor(frac[0]);
-        frac[1] -= std::floor(frac[1]);
-        frac[2] -= std::floor(frac[2]);
-
-        // Convert back to Cartesian: r_cart = cell * r_frac
-        pos = cell * frac;
-        m_eigen_geometry.row(i) = pos;
+    // Cheap O(N) gate, as in wrapIntoContainer(): the O(N^2) fragment analysis only runs when
+    // some atom is outside fractional [0,1). (A molecule straddling a face keeps it running.)
+    bool any_outside = false;
+    for (int i = 0; i < m_natoms && !any_outside; ++i) {
+        const Eigen::Vector3d frac = cell_inv * Eigen::Vector3d(m_eigen_geometry(i, 0), m_eigen_geometry(i, 1), m_eigen_geometry(i, 2));
+        any_outside = (frac.minCoeff() < 0.0 || frac.maxCoeff() >= 1.0);
     }
+    if (!any_outside)
+        return;
+
+    std::vector<std::vector<int>> fragments;
+    if (m_is_cg_system) {
+        fragments.resize(m_natoms);
+        for (int i = 0; i < m_natoms; ++i)
+            fragments[i] = { i };
+    } else {
+        // Fragments from the CURRENT geometry (reactive runs combine and split molecules).
+        phaseLap(m_phase.wrap);
+        m_molecule.setGeometry(m_eigen_geometry);
+        fragments = m_molecule.GetFragments();
+        phaseLap(m_phase.frag);
+    }
+    std::vector<double> masses(m_natoms);
+    for (int i = 0; i < m_natoms; ++i)
+        masses[i] = Elements::AtomicMass[m_atomtype[i]];
+
+    const int moved = PBCUtils::wrapFragmentsIntoCell(m_eigen_geometry, masses, fragments, cell, cell_inv);
+    m_cell_wraps += moved;
 
     // Update molecule geometry after PBC wrapping
-    m_molecule.setGeometry(m_eigen_geometry);
+    if (moved > 0)
+        m_molecule.setGeometry(m_eigen_geometry);
 }
 
 /* Claude Generated (Sep 2026): threshold of the step-rejection criterion, in Hartree.
@@ -3673,6 +4205,7 @@ void SimpleMD::Verlet()
     ekin *= 0.5;
     m_T = 2.0 * ekin / (kb_Eh * m_dof);
     m_Ekin = ekin;
+    phaseLap(m_phase.kick1);
     // Thermostat NOT applied here — half-step velocities not representative.
     // Apply thermostat only after full velocity update (second half-step).
     m_Epot = Energy();
@@ -3706,6 +4239,10 @@ void SimpleMD::Verlet()
 #endif
     WallPotential();
     ApplyExternalPotentials();
+    m_gyration_potential = ApplyGyrationBias();
+    m_rg_flood_potential = ApplyRgFlood();
+    m_restraint_potential = ApplyDistanceRestraints();
+    phaseLap(m_phase.bias);
     ekin = 0.0;
 
     for (int i = 0; i < m_natoms; ++i) {
@@ -3724,12 +4261,16 @@ void SimpleMD::Verlet()
     m_T = T;
     m_Ekin = ekin;
     m_ekin_pre_thermostat = ekin;  // Claude Generated (Sep 2026): step-rejection reference
+    phaseLap(m_phase.kick2);
     ApplyThermostat();
     EKin();
+    phaseLap(m_phase.thermo);
 
     // Claude Generated (Oct 2025): Apply PBC wrapping after integration step
     applyPeriodicBoundaryConditions();
+    phaseLap(m_phase.wrap);
     wrapIntoContainer();
+    phaseLap(m_phase.container);
 }
 
 void SimpleMD::Rattle()
@@ -3961,6 +4502,9 @@ void SimpleMD::Rattle()
 #endif
     WallPotential();
     ApplyExternalPotentials();
+    m_gyration_potential = ApplyGyrationBias();
+    m_rg_flood_potential = ApplyRgFlood();
+    m_restraint_potential = ApplyDistanceRestraints();
 
     for (int i = 0; i < m_natoms; ++i) {
         m_eigen_velocities.data()[3 * i + 0] -= 0.5 * dt * m_eigen_gradient.data()[3 * i + 0] * m_eigen_inv_masses.data()[3 * i + 0];
@@ -4061,8 +4605,19 @@ void SimpleMD::Rattle()
     if (max_err_12 > m_rattle_max_err_12) m_rattle_max_err_12 = max_err_12;
     if (max_err_13 > m_rattle_max_err_13) m_rattle_max_err_13 = max_err_13;
 
-    if (move)
-        RemoveRotations();
+    // Claude Generated (Jul 2026): the unconditional per-fragment RemoveRotations() that used to sit
+    // here is gone. It zeroed EVERY fragment's linear and angular momentum on EVERY constrained step,
+    // which silently disabled all inter-fragment motion: an RMSD-MTD bias (or any collective force)
+    // accelerates two fragments apart, and the removal threw that momentum away again in the same
+    // step. Measured A/B on the acetic-acid dimer (3 ps, gfnff, rmsd_mtd, T=500 K, seed 42, rattle 2):
+    // with the call the fragment-COM distance spanned 0.43 A and 44 hills were deposited, without it
+    // 2.17 A and 127 hills -- i.e. "the bias does not grip" under RATTLE. Pinned by
+    // test_cases/cli/simplemd/15_rattle_mtd_fragments.
+    // It also removed 6*nfrag DOF while the DOF bookkeeping in InitConstrainedBonds only accounts for
+    // the configured remove_com_mode, so the reported temperature was too low (thermostat overheats).
+    // COM/rotation removal is the main loop's job (m_rm_COM_step + remove_com_mode, applied before the
+    // integrator for Verlet AND Rattle), so this path now behaves like the unconstrained one.
+    (void)move;
 
     delete[] coord;
     for (int i = 0; i < m_natoms; ++i) {
@@ -4074,12 +4629,16 @@ void SimpleMD::Rattle()
     m_T = T;
     m_Ekin = ekin;
     m_ekin_pre_thermostat = ekin;  // Claude Generated (Sep 2026): step-rejection reference
+    phaseLap(m_phase.kick2);
     ApplyThermostat();
     EKin();
+    phaseLap(m_phase.thermo);
 
     // Claude Generated (Oct 2025): Apply PBC wrapping after integration step
     applyPeriodicBoundaryConditions();
+    phaseLap(m_phase.wrap);
     wrapIntoContainer();
+    phaseLap(m_phase.container);
 }
 
 // Claude Generated (Jul 2026): Milestone 2 held-force wrapper, called every step. The expensive bias
@@ -4175,6 +4734,9 @@ void SimpleMD::EvaluateBias(bool do_deposit)
     }
 
     double current_bias = 0;    // exploration bias: drives force + deposition
+    double current_bias_unit = 0; // Claude Generated (Aug 2026): k-free sum (counter*Gaussian) --
+                                  // deposit criterion for k=0 harvest-only mode, where current_bias
+                                  // is identically zero and the k-scaled criterion would never fire
     double current_bias_wt = 0; // optional well-tempered energy (opt-in, COLVAR output only)
     double rmsd_reference = 0;
 
@@ -4205,6 +4767,7 @@ void SimpleMD::EvaluateBias(bool do_deposit)
             initial.time = m_currentStep;
             initial.rmsd_reference = 0;
             initial.counter = 1;
+            initial.energy = m_Epot; // see the deposit path below
             initial.index = 0;
             initial.temperature = m_T0;
             int deposited = m_shared_pool->depositBiasStructure(initial);
@@ -4216,6 +4779,8 @@ void SimpleMD::EvaluateBias(bool do_deposit)
             Molecule out_mol(m_molecule);
             out_mol.setGeometry(full_geometry);
             out_mol.setName(std::to_string(m_currentStep));
+            // Claude Generated (Jul 2026): route through outputPath() like every other .mtd.xyz
+            // writer (BMT rule) -- the shared-pool path was the only one dropping it into the CWD.
             out_mol.writeXYZFile(outputPath(Basename() + ".mtd.xyz"));
             if (m_nocolvarfile == false) {
                 std::ofstream colvarfile;
@@ -4312,6 +4877,7 @@ void SimpleMD::EvaluateBias(bool do_deposit)
         // Evaluate the bias from the snapshot — hill height W_i = k * counter_i,
         // V(x) = Sum_i Sum_p W_i * exp(-alpha*RMSD_{i,p}^2) (p over identity + symmetry images),
         // force = exact negative gradient. Well-tempered (opt-in) only feeds current_bias_wt.
+        m_bias_min_rmsd = std::numeric_limits<double>::infinity();
         for (const auto& bs : bias_snapshot) {
             // Effective hill counter: frozen if inherited at run start (only this run's deposits
             // grow), then capped by rmsd_mtd_max_height. Both default-off -> eff = bs.counter
@@ -4337,8 +4903,14 @@ void SimpleMD::EvaluateBias(bool do_deposit)
                 // two CenterMolecule passes; else the legacy self-centering BestFitRMSD.
                 double rmsd = centered ? m_shared_pool_driver.BestFitRMSDCentered()
                                        : m_shared_pool_driver.BestFitRMSD();
+                // Claude Generated (Jul 2026): distance to the CLOSEST visited structure. Free here
+                // -- the bias evaluates exactly this RMSD for every hill anyway. Hills skipped by
+                // the Gaussian screen are provably far, so they can never hold the minimum.
+                if (rmsd < m_bias_min_rmsd)
+                    m_bias_min_rmsd = rmsd;
                 double expr = exp(-rmsd * rmsd * m_alpha_rmsd);
                 current_bias += height * expr;
+                current_bias_unit += eff_counter * expr;
                 if (m_wtmtd)
                     current_bias_wt += m_k_rmsd * bs.factor * expr;
                 double dEdR = -2.0 * m_alpha_rmsd * height * rmsd * expr;
@@ -4464,15 +5036,29 @@ void SimpleMD::EvaluateBias(bool do_deposit)
         // to the number of existing reference structures → it is a new conformation.
         // First structure (pool empty) is always accepted.
         int pool_count = m_shared_pool->biasStructureCount();
+        // Claude Generated (Aug 2026): k = 0 is harvest-only mode (zero bias force, deposits still
+        // wanted). The k-scaled criterion is then 0 < 0 = never; use the k-free unit-height sums
+        // instead -- for k > 0 both formulations are the same inequality scaled by 1/k, but the
+        // k > 0 path stays untouched to remain bit-identical.
+        const double crit_bias = (m_k_rmsd > 0.0) ? current_bias : current_bias_unit;
+        const double crit_vmin = (m_k_rmsd > 0.0) ? m_vmin : RMSDMTD::vMin(1.0, m_alpha_rmsd, m_r_dep);
         bool deposit = !m_rmsd_fix_structure
-            && (strided ? (do_deposit && RMSDMTD::shouldDeposit(current_bias, m_vmin, pool_count))
-                        : (pool_count == 0 || current_bias * m_rmsd_econv < static_cast<double>(pool_count)));
-        // Claude Generated (Jun 2026): never deposit a fragmented structure into the shared
-        // pool (only relevant when topo_check is on; the run aborts shortly after anyway).
-        if (deposit && m_topo_check) {
+            && (strided ? (do_deposit && RMSDMTD::shouldDeposit(crit_bias, crit_vmin, pool_count))
+                        : (pool_count == 0 || crit_bias * m_rmsd_econv < static_cast<double>(pool_count)));
+        // Claude Generated (Jun 2026, unconditional since Aug 2026): never deposit a fragmented
+        // structure into the shared pool. This used to be gated on -topo_check (default off), so a
+        // trajectory that had been torn apart kept filling the pool with debris -- measured on a
+        // 107-atom peptide, 98.8 % of a 32000-structure pool were fragments of median extent
+        // 1695 Angstrom. Such hills bias nothing useful and make every later cycle worse, whether
+        // or not the user wants the run itself to abort (which is what -topo_check decides).
+        if (deposit) {
             m_molecule.setGeometry(full_geometry);
-            if (static_cast<int>(m_molecule.GetFragments().size()) > m_start_fragment_count)
+            if (static_cast<int>(m_molecule.GetFragments().size()) > m_start_fragment_count) {
                 deposit = false;
+                m_deposits_rejected++;
+                if (m_shared_pool)
+                    m_shared_pool->noteRejectedDeposit();
+            }
         }
         if (deposit) {
             BiasStructure new_bs;
@@ -4480,7 +5066,13 @@ void SimpleMD::EvaluateBias(bool do_deposit)
             new_bs.rmsd_reference = rmsd_reference;
             new_bs.time = m_currentStep;
             new_bs.counter = 1;
+            // Claude Generated (Jul 2026): record the snapshot's own potential energy. It was left at
+            // 0, and ConfSearch writes bias structures as copies of a reference molecule -- so every
+            // exported snapshot carried the REFERENCE's energy in its xyz comment, a plausible-looking
+            // number belonging to a different geometry.
+            new_bs.energy = m_Epot;
             new_bs.temperature = m_T0;
+            new_bs.origin = m_walker_id;   // provenance, see BiasStructure::origin
             int new_count = m_shared_pool->depositBiasStructure(new_bs);
             m_mtd_deposits.push_back({new_count, double(m_step), m_step * m_dT, m_Epot, rmsd_reference, 'B', 0, false});
             m_bias_structure_count++;
@@ -4488,7 +5080,7 @@ void SimpleMD::EvaluateBias(bool do_deposit)
             Molecule out_mol(m_molecule);
             out_mol.setGeometry(full_geometry);
             out_mol.setName(std::to_string(m_currentStep));
-            out_mol.appendXYZFile(outputPath(Basename() + ".mtd.xyz"));
+            out_mol.appendXYZFile(outputPath(Basename() + ".mtd.xyz")); // BMT, see the write above
             if (CurcumaLogger::get_verbosity() >= 2)
                 CurcumaLogger::result_fmt("RMSD-MTD: Deposited bias structure {} (pool total: {})",
                     new_count, m_shared_pool->biasStructureCount());
@@ -4565,6 +5157,11 @@ void SimpleMD::EvaluateBias(bool do_deposit)
         m_bias_pool->Reset();
     }
     rmsd_reference = m_bias_threads[0]->RMSDReference();
+    // Claude Generated (Jul 2026): novelty measure for rmsd_mtd_target -- the distance to the
+    // closest visited structure across all bias threads (each thread holds a slice of the pool).
+    m_bias_min_rmsd = std::numeric_limits<double>::infinity();
+    for (auto* t : m_bias_threads)
+        m_bias_min_rmsd = std::min(m_bias_min_rmsd, t->MinRMSD());
     m_rmsd_mtd_molecule.setGeometry(current_geometry);
 
     if (m_nocolvarfile == false) {
@@ -4588,6 +5185,15 @@ void SimpleMD::EvaluateBias(bool do_deposit)
     bool local_deposit = (m_rmsd_fix_structure == false)
         && (strided ? (do_deposit && RMSDMTD::shouldDeposit(current_bias, m_vmin, m_bias_structure_count))
                     : (current_bias * m_rmsd_econv < m_bias_structure_count));
+    // Claude Generated (Aug 2026): same fragment guard as the shared-pool path above -- a hill on
+    // a molecule that has come apart biases nothing that exists.
+    if (local_deposit) {
+        m_molecule.setGeometry(m_rmsd_mtd_molecule.getGeometry());
+        if (static_cast<int>(m_molecule.GetFragments().size()) > m_start_fragment_count) {
+            local_deposit = false;
+            m_deposits_rejected++;
+        }
+    }
     if (local_deposit) {
         int thread_index = m_bias_structure_count % m_bias_threads.size();
         m_bias_threads[thread_index]->addGeometry(current_geometry, rmsd_reference, m_currentStep, m_bias_structure_count);
@@ -4741,6 +5347,195 @@ double SimpleMD::ApplyRectLogFermiWalls()
 
     return potential;
     // std::cout << potential*kbT << std::endl;
+}
+
+
+double SimpleMD::ApplyGyrationBias()
+{
+    /* Claude Generated (Sep 2026): Bias auf den Gyrationsradius als zweite Kollektivvariable neben
+     * dem RMSD-Bias.
+     *
+     *     Rg^2 = 1/N * sum_i |r_i - R|^2,   R = Schwerpunkt der gewaehlten Atome
+     *     E    = 1/2 * k * (Rg - Rg0)^2                    (einseitig: nur fuer Rg > Rg0)
+     *     dE/dr_j = k * (Rg - Rg0) * (r_j - R) / (N * Rg)
+     *
+     * Die Ableitung des Schwerpunkts faellt heraus, weil sum_i (r_i - R) = 0 ist.
+     *
+     * EINHEITEN: dieselbe Konvention wie die beiden anderen Zusatzterme dieser Datei -- die
+     * Wandpotentiale und der RMSD-Hügelgradient schreiben Eh/Angstrom in m_eigen_gradient, und
+     * dieser Term muss mit dem RMSD-Bias auf einer Skala liegen, weil beide gleichzeitig wirken.
+     * (Die QM-Schnittstelle liefert ihren Gradienten selbst; ob deren Konvention dieselbe ist, ist
+     * eine offene Frage, die aelter ist als dieser Term und beide vorhandenen Zusatzterme
+     * gleichermassen betrifft.) */
+    if (!m_gyration_bias || m_gyration_indices.empty())
+        return 0.0;
+    const int n = static_cast<int>(m_gyration_indices.size());
+    double cx = 0.0, cy = 0.0, cz = 0.0;
+    for (int idx : m_gyration_indices) {
+        cx += m_eigen_geometry.data()[3 * idx + 0];
+        cy += m_eigen_geometry.data()[3 * idx + 1];
+        cz += m_eigen_geometry.data()[3 * idx + 2];
+    }
+    cx /= n; cy /= n; cz /= n;
+    double sum2 = 0.0;
+    for (int idx : m_gyration_indices) {
+        const double dx = m_eigen_geometry.data()[3 * idx + 0] - cx;
+        const double dy = m_eigen_geometry.data()[3 * idx + 1] - cy;
+        const double dz = m_eigen_geometry.data()[3 * idx + 2] - cz;
+        sum2 += dx * dx + dy * dy + dz * dz;
+    }
+    const double rg = std::sqrt(sum2 / n);
+    m_gyration_current = rg;
+    if (rg < 1e-8)
+        return 0.0;
+    /* Vorgabe -1: Ziel aus der STARTGEOMETRIE ableiten, einmalig beim ersten Aufruf. So ist der Term
+     * ohne Kenntnis einer Referenzstruktur benutzbar -- er verlangt dann 5 % Kontraktion gegenueber
+     * dem Punkt, an dem der Lauf beginnt, statt einen absoluten Wert vorauszusetzen. */
+    if (m_gyration_target <= 0.0) {
+        m_gyration_target = 0.95 * rg;
+        if (m_verbosity >= 1)
+            CurcumaLogger::result_fmt("SimpleMD: gyration bias -- target derived from the start "
+                                      "structure: Rg0 = {:.3f} A (0.95 x {:.3f}), k = {} Eh/A^2{}",
+                m_gyration_target, rg, m_gyration_force, m_gyration_one_sided ? ", one-sided" : "");
+    }
+    const double dev = rg - m_gyration_target;
+    if (m_gyration_one_sided && dev <= 0.0)
+        return 0.0;
+    const double energy = 0.5 * m_gyration_force * dev * dev;
+    const double pref = m_gyration_force * dev / (n * rg);
+    for (int idx : m_gyration_indices) {
+        m_eigen_gradient.data()[3 * idx + 0] += pref * (m_eigen_geometry.data()[3 * idx + 0] - cx);
+        m_eigen_gradient.data()[3 * idx + 1] += pref * (m_eigen_geometry.data()[3 * idx + 1] - cy);
+        m_eigen_gradient.data()[3 * idx + 2] += pref * (m_eigen_geometry.data()[3 * idx + 2] - cz);
+    }
+    return energy;
+}
+
+double SimpleMD::ApplyRgFlood()
+{
+    /* Claude Generated (Sep 2026): target-free compactness sampling. Well-tempered metadynamics on
+     * the heavy-atom radius of gyration (see PARAM rg_flood for the measurement behind it):
+     *
+     *     Rg      = sqrt( 1/N sum_i |r_i - R|^2 ),   R = centroid of the heavy atoms
+     *     V(Rg)   = sum_j w_j exp( -(Rg - Rg_j)^2 / (2 sigma^2) )  [+ 1/2 k (Rg - wall)^2 for Rg > wall]
+     *     w_new   = W0 exp( -V_hills(Rg) / (kB dT) )              (Barducci, Bussi, Parrinello 2008)
+     *     dE/dr_j = dV/dRg * (r_j - R) / (N Rg)                  (centroid derivative cancels)
+     *
+     * Same unit convention as ApplyGyrationBias and the wall potentials (Eh, Angstrom). The first
+     * rg_flood_warmup fs only record Rg: the adaptive sigma is the fluctuation of the starting basin,
+     * and the hills the caller hands in (rg_flood_seed_hills) are placed with that sigma once known. */
+    if (!m_rg_flood || m_rg_indices.empty())
+        return 0.0;
+    const int n = static_cast<int>(m_rg_indices.size());
+    double cx = 0.0, cy = 0.0, cz = 0.0;
+    for (int idx : m_rg_indices) {
+        cx += m_eigen_geometry.data()[3 * idx + 0];
+        cy += m_eigen_geometry.data()[3 * idx + 1];
+        cz += m_eigen_geometry.data()[3 * idx + 2];
+    }
+    cx /= n; cy /= n; cz /= n;
+    double sum2 = 0.0;
+    for (int idx : m_rg_indices) {
+        const double dx = m_eigen_geometry.data()[3 * idx + 0] - cx;
+        const double dy = m_eigen_geometry.data()[3 * idx + 1] - cy;
+        const double dz = m_eigen_geometry.data()[3 * idx + 2] - cz;
+        sum2 += dx * dx + dy * dy + dz * dz;
+    }
+    const double rg = std::sqrt(sum2 / n);
+    if (rg < 1e-8)
+        return 0.0;
+    m_rg_seen_min = std::min(m_rg_seen_min, rg);
+    m_rg_seen_max = std::max(m_rg_seen_max, rg);
+
+    if (!m_rg_flood_armed) {
+        m_rg_warmup.push_back(rg);
+        if (m_step * m_dT < m_rg_flood_warmup_fs)
+            return 0.0;
+        if (m_rg_flood_sigma > 0.0) {
+            m_rg_flood_sigma_eff = m_rg_flood_sigma;
+        } else {
+            double mean = 0.0;
+            for (double v : m_rg_warmup) mean += v;
+            mean /= m_rg_warmup.size();
+            double var = 0.0;
+            for (double v : m_rg_warmup) var += (v - mean) * (v - mean);
+            var /= std::max<std::size_t>(1, m_rg_warmup.size() - 1);
+            m_rg_flood_sigma_eff = (std::sqrt(var) >= 0.05) ? std::sqrt(var) : 0.15;
+        }
+        m_rg_flood_w0_eff = (m_rg_flood_w0 > 0.0) ? m_rg_flood_w0 : kb_Eh * m_T0 / 4.0;
+        for (double p : m_rg_seed_hills) {
+            m_rg_hill_pos.push_back(p);
+            m_rg_hill_w.push_back(m_rg_flood_w0_eff);
+        }
+        m_rg_flood_armed = true;
+        m_rg_flood_last_deposit_step = m_step;
+        if (m_verbosity >= 1)
+            CurcumaLogger::result_fmt("Rg flooding armed after {:.0f} fs: sigma = {:.3f} A{}, W0 = {:.5f} Eh "
+                                      "({:.2f} kJ/mol), dT = {} K, {} hill(s) seeded from the caller{}, Rg now {:.3f} A",
+                m_step * m_dT, m_rg_flood_sigma_eff, m_rg_flood_sigma > 0.0 ? "" : " (adaptive)",
+                m_rg_flood_w0_eff, m_rg_flood_w0_eff * 2625.5, m_rg_flood_dt,
+                static_cast<int>(m_rg_seed_hills.size()),
+                m_rg_flood_wall > 0.0 ? fmt::format(", soft wall above {:.3f} A", m_rg_flood_wall) : "", rg);
+    }
+
+    const double s2 = m_rg_flood_sigma_eff * m_rg_flood_sigma_eff;
+    double v_hills = 0.0, dv = 0.0;
+    for (std::size_t j = 0; j < m_rg_hill_pos.size(); ++j) {
+        const double d = rg - m_rg_hill_pos[j];
+        const double g = std::exp(-d * d / (2.0 * s2));
+        v_hills += m_rg_hill_w[j] * g;
+        dv += -m_rg_hill_w[j] * g * d / s2;
+    }
+    double energy = v_hills;
+    if (m_rg_flood_wall > 0.0 && rg > m_rg_flood_wall) {
+        const double dev = rg - m_rg_flood_wall;
+        energy += 0.5 * m_rg_flood_wall_force * dev * dev;
+        dv += m_rg_flood_wall_force * dev;
+    }
+    // Deposit on the same cadence as the RMSD hills; the height is damped by the bias already there.
+    if (m_step - m_rg_flood_last_deposit_step >= std::max(1, m_deposit_stride_steps)) {
+        const double w = m_rg_flood_w0_eff * std::exp(-v_hills / (kb_Eh * std::max(1.0, m_rg_flood_dt)));
+        m_rg_hill_pos.push_back(rg);
+        m_rg_hill_w.push_back(w);
+        m_rg_flood_last_deposit_step = m_step;
+        ++m_rg_flood_deposits;
+    }
+    const double pref = dv / (n * rg);
+    for (int idx : m_rg_indices) {
+        m_eigen_gradient.data()[3 * idx + 0] += pref * (m_eigen_geometry.data()[3 * idx + 0] - cx);
+        m_eigen_gradient.data()[3 * idx + 1] += pref * (m_eigen_geometry.data()[3 * idx + 1] - cy);
+        m_eigen_gradient.data()[3 * idx + 2] += pref * (m_eigen_geometry.data()[3 * idx + 2] - cz);
+    }
+    return energy;
+}
+
+double SimpleMD::ApplyDistanceRestraints()
+{
+    // Claude Generated (Sep 2026): E = sum 1/2 k (d - d0)^2, dE/dr_i = k (d - d0) (r_i - r_j)/d.
+    // Same unit convention as the wall, RMSD-hill and Rg terms of this file (Eh, Angstrom).
+    if (m_distance_restraints.empty())
+        return 0.0;
+    double energy = 0.0;
+    for (const MDDistanceRestraint& r : m_distance_restraints) {
+        if (r.i >= m_natoms || r.j >= m_natoms)
+            continue;
+        const double dx = m_eigen_geometry.data()[3 * r.i + 0] - m_eigen_geometry.data()[3 * r.j + 0];
+        const double dy = m_eigen_geometry.data()[3 * r.i + 1] - m_eigen_geometry.data()[3 * r.j + 1];
+        const double dz = m_eigen_geometry.data()[3 * r.i + 2] - m_eigen_geometry.data()[3 * r.j + 2];
+        const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (d < 1e-8)
+            continue;
+        const double dev = d - r.target;
+        energy += 0.5 * r.force * dev * dev;
+        const double pref = r.force * dev / d;
+        m_eigen_gradient.data()[3 * r.i + 0] += pref * dx;
+        m_eigen_gradient.data()[3 * r.i + 1] += pref * dy;
+        m_eigen_gradient.data()[3 * r.i + 2] += pref * dz;
+        m_eigen_gradient.data()[3 * r.j + 0] -= pref * dx;
+        m_eigen_gradient.data()[3 * r.j + 1] -= pref * dy;
+        m_eigen_gradient.data()[3 * r.j + 2] -= pref * dz;
+    }
+    return energy;
 }
 
 double SimpleMD::ApplySphericHarmonicWalls()
@@ -5018,8 +5813,18 @@ void SimpleMD::RemoveRotation()
     // molecules, single atoms). See SimpleMD::RemoveRotations above for the
     // rationale. Required so that 2-atom systems do not get NaN velocities
     // at step 0 and crash the integrator with "NaN/Inf velocity".
+    //
+    // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED D1): with a unit cell only the
+    // total momentum is conserved; the angular momentum about the centre of mass of the
+    // WRAPPED coordinates is not a constant of motion (no rotational symmetry, and every
+    // wrap moves a molecule by a lattice vector). Subtracting that rigid rotation every
+    // remove_com_motion fs removed 1/2 L^T I^-1 L of kinetic energy each time: 60 H2O in
+    // L = 44 Bohr lost 6e-3 Eh/ps in NVE, 8 H2O 3e-3 Eh/ps, nothing with the removal off.
+    // In a periodic system only the translation is removed (DOF count: InitConstrainedBonds).
+    // A6b: "periodic" means cell AND periodic energy; with a cell and a non-periodic method nothing is
+    // wrapped, L is conserved as in vacuum, and the full removal runs.
     Position omega = { 0, 0, 0 };
-    if (m_natoms > 1) {
+    if (m_natoms > 1 && !m_periodic_energy) {
         Eigen::JacobiSVD<Geometry> svd(matrix, Eigen::ComputeFullU | Eigen::ComputeFullV);
         const double sv0 = svd.singularValues()(0);
         const double sv_tol = 1e-12 * std::max(sv0, 1e-300);
@@ -5082,6 +5887,11 @@ void SimpleMD::PrintStatus() const
             remaining, m_time_step / 1000.0);
         if (m_dipole)
             line += fmt::format(" {: ^15f}", m_aver_dipol_linear * 2.5418 * 3.3356);
+        if (m_compute_pressure)  // N1 (Nov 2026)
+            line += fmt::format(" {: ^15.2f} {: ^15.2f} {: ^15.3f} {: ^15.5f}", m_pressure_bar, m_aver_pressure_bar,
+                m_cell_volume_ang3, m_density_gcm3);
+        if (m_barostat_type != BarostatType::None)  // N2 (Nov 2026): shortest cell edge
+            line += fmt::format(" {: ^15.5f}", m_cell_edge_ang);
         if (m_rmsd_mtd)
             line += fmt::format(" {: ^15}", m_bias_structure_count);
         else if (m_writeUnique)
@@ -5131,13 +5941,18 @@ double SimpleMD::CleanEnergy()
 
 double SimpleMD::FastEnergy()
 {
+    phaseLap(m_phase.after);  // RATTLE/other work before the call (Verlet: nothing)
     m_interface->updateGeometry(m_eigen_geometry);
+    phaseLap(m_phase.geom);
 
     // WP-P1 (May 2026): wall-clock the FF call for MD diagnostics
     auto t_ff_start = std::chrono::high_resolution_clock::now();
     const double Energy = m_interface->CalculateEnergy(true);
     auto t_ff_end = std::chrono::high_resolution_clock::now();
     m_last_ff_ms = std::chrono::duration<double, std::milli>(t_ff_end - t_ff_start).count();
+    phaseLap(m_phase.energy);
+    if (m_compute_pressure)
+        readVirial();  // N1 (Nov 2026)
     m_eigen_gradient = m_interface->Gradient();
     flushReactEvents(); // Claude Generated (Sep 2026): report bond changes of this step
 
@@ -5149,6 +5964,7 @@ double SimpleMD::FastEnergy()
             return Energy;
         }
     }
+    phaseLap(m_phase.grad);
 
     if (m_dipole && m_method == "gfn2") {
         m_molecule.setDipole(m_interface->Dipole()*au);// in eA
@@ -5187,6 +6003,190 @@ void SimpleMD::AverageQuantities()
     }
     m_average_wall_potential = (m_wall_potential + (m_currentStep)*m_average_wall_potential) / (m_currentStep + 1);
     m_average_virial_correction = (m_virial_correction + (m_currentStep)*m_average_virial_correction) / (m_currentStep + 1);
+    if (m_compute_pressure) {
+        // N1 (Nov 2026): P = (2 K + tr Xi) / (3 V), K = m_Ekin (Eh, all atoms), Xi in Eh, V in Bohr^3; printed in bar
+        const double v_bohr3 = m_cell_volume_ang3 / CurcumaUnit::Length::BOHR3_TO_ANGSTROM3;
+        m_pressure_bar = CurcumaUnit::Pressure::au_to_bar((2.0 * m_Ekin + m_virial_trace_eh) / (3.0 * v_bohr3));
+        m_aver_pressure_bar = (m_pressure_bar + (m_currentStep)*m_aver_pressure_bar) / (m_currentStep + 1);
+        m_density_gcm3 = CurcumaUnit::Pressure::amu_per_angstrom3_to_gcm3(m_total_mass_amu, m_cell_volume_ang3);
+    }
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): barostat set-up after the energy set-up (m_compute_pressure
+// is on and the virial request accepted by now).
+bool SimpleMD::setupBarostat()
+{
+    if (m_defaults.value("gpu", std::string("none")) != "none" || m_config.get<std::string>("gpu", "none") != "none") {
+        CurcumaLogger::error("barostat: not available with -gpu (the GPU hybrid carries no atomic virial and no cell update); run on the CPU");
+        return false;
+    }
+    if (m_wall_type != 0) {
+        CurcumaLogger::error("barostat: not available together with a wall potential (the walls do not scale with the cell)");
+        return false;
+    }
+    if (m_tau_p <= 0.0 || m_compressibility <= 0.0) {
+        CurcumaLogger::error("barostat: tau_p and compressibility must be positive");
+        return false;
+    }
+    GFNFF* gfnff = m_interface->Interface() ? m_interface->Interface()->gfnffInstance() : nullptr;
+    if (!gfnff) {
+        CurcumaLogger::error("barostat: needs the periodic native CPU GFN-FF energy");
+        return false;
+    }
+    try {
+        gfnff->freezeCutoffsForCellChanges(0.15);
+    } catch (const std::exception& e) {
+        CurcumaLogger::error(std::string("barostat: ") + e.what());
+        return false;
+    }
+    if (m_barostat_type == BarostatType::CRescale) {
+        CitationRegistry::cite("crescale");
+        auto thermo_it = thermostat_map.find(m_thermostat);
+        if (thermo_it != thermostat_map.end() && thermo_it->second == ThermostatType::None && m_verbosity >= 1)
+            CurcumaLogger::warn("barostat crescale without a thermostat: the stochastic cell rescaling samples the "
+                                "isothermal-isobaric ensemble only together with a thermostat (NVE + barostat is not an ensemble)");
+    } else {
+        CitationRegistry::cite("berendsen");
+    }
+    if (m_verbosity >= 1) {
+        const auto big = gfnff->largestActiveCutoffBohr();
+        CurcumaLogger::info(fmt::format("barostat {}: P0 {:.5f} bar, tau_p {:.1f} fs, compressibility {:.3e} 1/bar, every {} steps "
+                                        "(coupling time step {:.2f} fs); cell edge {:.4f} A, limit L_min > {:.4f} A ({})",
+            m_barostat_type == BarostatType::CRescale ? "crescale" : "berendsen", m_pressure0_bar, m_tau_p, m_compressibility,
+            m_pcoupl_interval, m_pcoupl_interval * m_dT, m_cell_edge_ang,
+            2.0 * big.second * CurcumaUnit::Length::BOHR_TO_ANGSTROM, big.first));
+    }
+    return true;
+}
+
+/* Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): isotropic pressure coupling.
+ *
+ * Both barostats act on the logarithmic volume strain eps = d ln V every N = pcoupl_interval steps with the
+ * coupling time step Dt = N dt, using the full instantaneous pressure of the step just finished,
+ *     P = (2 K + tr Xi) / (3 V)      (K: kinetic energy of all atoms after the thermostat, Xi: atomic virial of
+ *                                      the periodic GFN-FF energy at the positions of this step, N1),
+ * then scale the cell edges and EVERY atom position about the origin by mu = exp(eps/3) (atomic scaling,
+ * consistent with the atomic virial Xi = -dE/d(strain) at fixed fractional coordinates of every atom).
+ *
+ * Berendsen (Berendsen, Postma, van Gunsteren, DiNola, Haak, J. Chem. Phys. 81, 3684 (1984), eq. 32-33):
+ *     mu^3 = 1 - (Dt / tau_p) beta (P0 - P)
+ * with the isothermal compressibility beta (1/bar), target P0; velocities unchanged. Weak coupling: the volume
+ * relaxes with tau_p but its fluctuations are suppressed (no ensemble).
+ *
+ * Stochastic cell rescaling, "C-rescale" (Bernetti and Bussi, J. Chem. Phys. 153, 114107 (2020), arXiv:2006.09250;
+ * the isotropic equations as written here are taken from the WP order and from memory, NOT checked against the
+ * paper's text -- the one web search allowed for this work did not return them; they agree with the GROMACS
+ * implementation as remembered):
+ *     d eps = -(beta / tau_p) (P0 - P) dt  +  sqrt(2 kB T beta / (V tau_p)) dW,      eps = ln V,
+ * integrated over Dt with the Wiener increment dW = sqrt(Dt) xi, xi ~ N(0, 1) from the seeded MD generator
+ * (reproducible with -seed; drawn after the thermostat's numbers of the same step); T is the thermostat target
+ * temperature. Positions scale by exp(eps/3), momenta (velocities) by exp(-eps/3). The volume-dependent noise
+ * (Ito form) gives the stationary density V exp(-beta_T (H + P0 V)) in (r, p, eps), i.e. exp(-beta_T (H + P0 V))
+ * in (r, p, V): the isothermal-isobaric ensemble, whose ideal-gas limit is <V> = (N + 1) kB T / P0 with the
+ * relative variance 1/(N + 1) (checked in ctest pbc_npt_idealgas). The first-order Berendsen drift and the
+ * noise are both O(Dt): one Euler-Maruyama step per coupling.
+ *
+ * Placement in the velocity-Verlet step (both barostats): kick - drift - force(x_{n+1}) - kick - thermostat -
+ * barostat. The forces kept for the first half-kick of the next step are those of the unscaled x_{n+1}; the
+ * cell and the positions are scaled by the same mu (|mu - 1| ~ 1e-4 per coupling at the default settings), so
+ * the error of using them at mu x_{n+1} is of the order of the Berendsen scheme itself (as in GROMACS, which
+ * does not recompute the forces after the scaling either). No extra energy evaluation, and without a barostat
+ * the step is bitwise the N1 step.
+ *
+ * Units: positions and cell in Angstrom, K in Eh, P in bar; kB T beta / V = au_to_bar(kB T) [bar Bohr^3] x beta
+ * [1/bar] / V [Bohr^3] is dimensionless.
+ */
+bool SimpleMD::applyBarostat()
+{
+    const double dt_p = m_pcoupl_interval * m_dT;  // fs, same unit as tau_p
+    const double P = m_pressure_bar;               // bar, this step (AverageQuantities())
+    double mu = 1.0, eps = 0.0;
+    bool scale_velocities = false;
+    if (m_barostat_type == BarostatType::Berendsen) {
+        const double mu3 = 1.0 - (dt_p / m_tau_p) * m_compressibility * (m_pressure0_bar - P);
+        if (!(mu3 > 0.0) || !std::isfinite(mu3)) {
+            CurcumaLogger::error(fmt::format("barostat berendsen: mu^3 = {:.4e} at step {} (P = {:.2f} bar): the coupling is too strong "
+                                             "for this pressure; raise tau_p or lower compressibility", mu3, m_step, P));
+            m_unstable = true;
+            return false;
+        }
+        mu = std::cbrt(mu3);
+        eps = 3.0 * std::log(mu);
+    } else {
+        const double v_bohr3 = m_cell_volume_ang3 / CurcumaUnit::Length::BOHR3_TO_ANGSTROM3;
+        const double kT_bar_bohr3 = CurcumaUnit::Pressure::au_to_bar(kb_Eh * m_T0);  // kB T as pressure x volume
+        const double drift = -(m_compressibility / m_tau_p) * (m_pressure0_bar - P) * dt_p;
+        const double noise = std::sqrt(2.0 * kT_bar_bohr3 * m_compressibility * dt_p / (v_bohr3 * m_tau_p)) * m_baro_norm(m_rng);
+        eps = drift + noise;
+        if (!std::isfinite(eps)) {
+            CurcumaLogger::error(fmt::format("barostat crescale: non-finite strain at step {} (P = {:.2f} bar)", m_step, P));
+            m_unstable = true;
+            return false;
+        }
+        mu = std::exp(eps / 3.0);
+        scale_velocities = true;
+    }
+
+    const Eigen::Matrix3d old_cell = m_molecule.getUnitCell();
+    const Eigen::Matrix3d new_cell = old_cell * mu;
+    m_eigen_geometry *= mu;  // every atom about the origin (a lattice point): fixed fractional coordinates
+    try {
+        m_interface->setUnitCell(new_cell);  // GFNFF::updateCell: cutoff check, Ewald lattice, lists, caches
+    } catch (const std::exception& e) {
+        // The last valid state is the unscaled one: restore it, save it, stop.
+        m_eigen_geometry /= mu;
+        m_molecule.setGeometry(m_eigen_geometry);
+        const double l_new = std::min({ new_cell.row(0).norm(), new_cell.row(1).norm(), new_cell.row(2).norm() }) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+        GFNFF* gfnff = m_interface->Interface() ? m_interface->Interface()->gfnffInstance() : nullptr;
+        const auto big = gfnff ? gfnff->largestActiveCutoffBohr() : std::pair<std::string, double>{ "", 0.0 };
+        const std::string restart_name = snapshotPath(Basename() + ".npt_limit.json");
+        {
+            std::ofstream restart_file(restart_name);
+            json restart;
+            restart[MethodName()[0]] = WriteRestartInformation();
+            restart_file << restart << std::endl;
+        }
+        CurcumaLogger::error(fmt::format("NPT: cell shrank below the cutoff limit L={:.4f} Bohr (needs > {:.4f} Bohr, {}) at step {} "
+                                         "(t = {:.2f} fs, mu = {:.6f}, P = {:.2f} bar); restart written: {}. Reason: {}",
+            l_new, 2.0 * big.second, big.first, m_step, m_currentStep, mu, P, restart_name, e.what()));
+        return false;
+    }
+    m_molecule.setUnitCell(new_cell, true);
+    m_molecule.setGeometry(m_eigen_geometry);
+    if (scale_velocities) {
+        m_eigen_velocities /= mu;
+        EKin();  // K and T of the scaled momenta (the status line and <Ekin> of this step show the scaled values)
+        m_ekin_pre_thermostat = m_Ekin;
+    }
+    m_cell_volume_ang3 = std::abs(new_cell.determinant());
+    m_cell_edge_ang = std::min({ new_cell.row(0).norm(), new_cell.row(1).norm(), new_cell.row(2).norm() });
+    m_density_gcm3 = CurcumaUnit::Pressure::amu_per_angstrom3_to_gcm3(m_total_mass_amu, m_cell_volume_ang3);
+    m_last_cell_scale = mu;
+    ++m_pcoupl_events;
+    if (m_verbosity >= 3)
+        CurcumaLogger::info(fmt::format("barostat: step {} P {:.2f} bar, eps {:+.3e}, mu {:.6f}, L {:.5f} A, V {:.3f} A^3, rho {:.5f} g/cm^3",
+            m_step, P, eps, mu, m_cell_edge_ang, m_cell_volume_ang3, m_density_gcm3));
+    return true;
+}
+
+std::string SimpleMD::trajectoryComment() const
+{
+    std::string c = m_molecule.Header();
+    while (!c.empty() && (c.back() == '\n' || c.back() == '\r'))
+        c.pop_back();
+    const Eigen::Matrix3d cell = m_molecule.getUnitCell();
+    c += fmt::format(" unitcell {:.6f} {:.6f} {:.6f} 90.0 90.0 90.0", cell.row(0).norm(), cell.row(1).norm(), cell.row(2).norm());
+    return c;
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N1)
+void SimpleMD::readVirial()
+{
+    GFNFF* gfnff = (m_interface && m_interface->Interface()) ? m_interface->Interface()->gfnffInstance() : nullptr;
+    if (!gfnff || !gfnff->virialValid())
+        throw std::runtime_error("compute_pressure: the energy of this step carries no atomic virial (the energy was not evaluated "
+                                 "by the CPU GFN-FF workspace, e.g. a GPU path); run without -gpu or without compute_pressure");
+    m_virial_trace_eh = gfnff->virial().trace();
 }
 
 bool SimpleMD::WriteGeometry()
@@ -5215,7 +6215,10 @@ bool SimpleMD::WriteGeometry()
     if (m_writeXYZ) {
         m_molecule.setEnergy(m_Epot);
         m_molecule.setName(std::to_string(m_currentStep));
-        m_molecule.appendXYZFile(outputPath(Basename() + ".trj.xyz"));
+        if (m_barostat_type != BarostatType::None)  // N2: the frame carries its cell (it changes along the run)
+            m_molecule.appendXYZFile(outputPath(Basename() + ".trj.xyz"), trajectoryComment());
+        else
+            m_molecule.appendXYZFile(outputPath(Basename() + ".trj.xyz"));
     }
     if (m_writeUnique) {
         if (m_unqiue->CheckMolecule(new Molecule(m_molecule))) {

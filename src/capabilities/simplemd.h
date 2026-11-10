@@ -63,7 +63,20 @@ struct BiasStructure {
     int index = 0;
     double counter = 0; // Claude Generated (Jul 2026): soft residence-weighted height (strided scheme); was int visit count
     double temperature = 0;  // Claude Generated (Apr 2026): deposition temperature for cross-T propagation
+    /* Claude Generated (Aug 2026): which MD RUN deposited this hill -- the walker index inside the
+     * phase (one MD per seed, see MDThread). Together with `time` it says where a structure came
+     * from, which the pool index alone does not: a search hands its structures through five stages
+     * and several files, and without this the question "which trajectory found the best conformer,
+     * and when" cannot be answered afterwards. -1 = unknown (restart from an older checkpoint). */
+    int origin = -1;
     bool persistent = false; // Claude Generated (Jun 2026): fed-back optimised minimum; exempt from counter pruning
+    /* Claude Generated (Aug 2026): this snapshot has already been handed to the optimisation.
+     * The pool keeps every deposit forever (it IS the bias), so without this mark a stage
+     * repetition re-exports and re-optimises everything the previous ones already processed --
+     * measured: repetitions 2 and 3 of a 600 K stage produced byte-identical results, 148
+     * optimisations and a 215 s deduplication each, because the newly deposited snapshots all
+     * failed the topology gate and the survivors were the same old ones every time. */
+    bool exported = false;
 };
 
 class SharedBiasPool;  // Claude Generated (Apr 2026): forward declaration
@@ -122,6 +135,9 @@ public:
     inline double RMSDReference() const { return m_rmsd_reference; }
     // Exploration bias V(x) = Sum_i k*counter_i*exp(-alpha*RMSD_i^2): drives force + deposition.
     inline double BiasEnergy() const { return m_current_bias; }
+    /* Claude Generated (Jul 2026): best-fit RMSD to the CLOSEST structure in this thread's bias
+     * pool -- how new the walker's current position is. Free: the bias computes it anyway. */
+    inline double MinRMSD() const { return m_min_rmsd; }
     // Optional well-tempered energy (opt-in, output only — never used for force/deposition).
     inline double BiasEnergyWT() const { return m_current_bias_wt; }
     inline void setk(double k) { m_k = k; }
@@ -153,6 +169,7 @@ private:
     Geometry m_gradient;
     double m_k, m_alpha, m_DT, m_currentStep, m_rmsd_reference, m_current_bias, m_rmsd_econv;
     double m_current_bias_wt = 0; // well-tempered bias energy (opt-in, output only)
+    double m_min_rmsd = std::numeric_limits<double>::infinity(); // novelty measure, see MinRMSD()
     double m_counter = 0; // reported soft-counter sum (diagnostic only)
     int m_atoms = 0;
     // Claude Generated (Jul 2026): Gaussian-cutoff screen (see SimpleMD::m_rmsd_mtd_screen).
@@ -257,7 +274,8 @@ public:
         Unstable,    ///< NaN/Inf in gradient, velocities or energy
         EpotAbort,   ///< epot_abort: the mean potential energy left its window
         TempAbort,   ///< temp_abort: the mean temperature ran away from the target
-        TopoCheck    ///< topo_check: the molecule broke into more fragments than it started with
+        TopoCheck,   ///< topo_check: the molecule broke into more fragments than it started with
+        CellLimit    ///< N2: the barostat shrank the cell below the frozen cutoff limit (restart written)
     };
 
     /// Why the run ended. Meaningful once step() has returned false.
@@ -326,6 +344,33 @@ public:
      */
     double density() const;
 
+    /// Claude Generated (Nov 2026, A6): wrap bookkeeping (docs/WP-PERIODIC-NONBONDED.md A6). Cell wraps count
+    /// fragments moved by a lattice vector, container wraps/refusals/reflections the clearance fallback of
+    /// wall_potential pbc; wallWrapByCell() is true when the container wrap is the pure cell wrap.
+    long cellWrapCount() const { return m_cell_wraps; }
+    /// Claude Generated (Nov 2026, N2): barostat state for tests and callers (values of the last step)
+    double cellVolumeAng3() const { return m_cell_volume_ang3; }
+    double pressureBar() const { return m_pressure_bar; }
+    double virialTraceEh() const { return m_virial_trace_eh; }
+    double densityGcm3() const { return m_density_gcm3; }
+    Eigen::Matrix3d unitCell() const { return m_molecule.getUnitCell(); }
+    long barostatEvents() const { return m_pcoupl_events; }
+    double lastCellScale() const { return m_last_cell_scale; }
+    /// The restart state (what the restart files hold under "MD"), for tests and embedding callers.
+    nlohmann::json restartState() { return WriteRestartInformation(); }
+    long containerWrapCount() const { return m_container_wraps; }
+    long containerRefusedCount() const { return m_container_refused; }
+    long containerReflectionCount() const { return m_container_reflections; }
+    bool wallWrapByCell() const { return m_wall_wrap_by_cell; }
+    /// A6b: cell set and periodic energy; only then does applyPeriodicBoundaryConditions() wrap.
+    bool periodicEnergy() const { return m_periodic_energy; }
+    /// D1/A6b: degrees of freedom used for the temperature (after RATTLE and COM/rotation removal).
+    int degreesOfFreedom() const { return m_dof; }
+    /// M1 (Nov 2026): RATTLE bookkeeping for tests: 1-2 and 1-3 constraints, input bonds across a cell face
+    /// (bonded by minimum image only, left unconstrained, see InitConstrainedBonds()).
+    int rattleBondConstraints() const { return static_cast<int>(m_bond_constrained.size()); }
+    int rattleAngleConstraints() const { return static_cast<int>(m_bond_13_constrained.size()); }
+    int rattleCrossingBonds() const { return m_rattle_crossing_bonds; }
     double potentialEnergy() const { return m_Epot; }
     double kineticEnergy() const { return m_Ekin; }
     double currentTemperature() const { return m_T; }
@@ -402,13 +447,26 @@ private:
      * geometry is in place. */
     void seedRandomEngine();
 
+    /* Claude Generated (Nov 2026, F-MD): true when the status line of step m_step is due. print_frequency is a
+     * time in fs. Integer frequencies keep the old test int(step*dt) % freq == 0 (with dt < 1 fs two steps share
+     * a truncated time and both print, left as is); fractional ones print when floor(step*dt / freq) changes;
+     * a value <= 0 prints every step (before: modulus by 0, SIGFPE). */
+    bool printDue() const;
+
+    /* Claude Generated (Nov 2026, F-MD): the DOF bookkeeping of InitConstrainedBonds() (RATTLE constraints,
+     * COM/rotation removal per the D1/A6b matrix), split off so that a restarted run counts with the same
+     * rules as a fresh one. Starts from 3N; reads m_bond_constrained/m_bond_13_constrained as they are. */
+    void countDegreesOfFreedom(int total_bonds);
+
     double FastEnergy();
     double CleanEnergy();
 
     void PrintMatrix(const double* matrix) const;
 
     bool WriteGeometry();
-    void applyPeriodicBoundaryConditions();  // Claude Generated (Oct 2025): PBC wrapping
+    /// Claude Generated (Oct 2025): PBC wrapping. A6b (Nov 2026): a no-op unless m_periodic_energy (cell AND a
+    /// method whose energy reads the cell); a translation-invariant energy gains nothing from the wrap.
+    void applyPeriodicBoundaryConditions();
 
     /**
      * @brief Re-enter molecules that left the wall container on the opposite side.
@@ -428,13 +486,18 @@ private:
      * cannot tile space, so a fragment leaving at r is placed at the antipodal point
      * the same distance inside the boundary; that is a container rule, not a lattice.
      *
-     * INCOMPLETE, and knowingly so: the GFN-FF energy has no minimum-image
-     * convention, so a wrapped fragment does not continue its interactions across
-     * the boundary and its destination can be genuinely occupied (measured: a wrap
-     * to 0.024 A, NaN one step later). Until the non-bonded terms are periodic this
-     * refuses a wrap into occupied space and reflects the fragment elastically
-     * instead. Contained and free of heating, but not periodic. The real fix is
-     * docs/WP-PERIODIC-NONBONDED.md.
+     * Two cases (Nov 2026, WP-PERIODIC-NONBONDED A6):
+     * - Box, unit cell set, and a periodic energy (EnergyCalculator::hasPeriodicEnergy(): native
+     *   CPU GFN-FF with coulomb_ewald): m_wall_wrap_by_cell, this function does nothing. The wrap
+     *   is the cell wrap of applyPeriodicBoundaryConditions() (fragment COM into [0,1) by a
+     *   lattice vector), with no clearance test and no reflection: the destination was already
+     *   a neighbour through its periodic image. The cell, not the container bounds, defines it.
+     * - Every other case (no cell, a sphere, or a method whose energy ignores the cell): the
+     *   energy has no minimum image, so a wrapped fragment does not continue its interactions
+     *   across the boundary and its destination can be genuinely occupied (measured: a wrap to
+     *   0.024 A, NaN one step later). The stopgap stays: a wrap into occupied space
+     *   (kWrapClearance) is refused and the fragment reflected elastically. Contained and free of
+     *   heating, but not periodic. A warning at verbosity 1 says so once per run.
      */
     void wrapIntoContainer();
     /*! \brief Claude Generated (Sep 2026): run one integration step, with optional step
@@ -520,6 +583,18 @@ private:
     double ApplyRectLogFermiWalls();
 
     double ApplySphericHarmonicWalls();
+
+    /** Bias auf den Gyrationsradius; addiert dE/dr auf m_eigen_gradient und gibt E zurueck. */
+    double ApplyGyrationBias();
+    /** Claude Generated (Sep 2026): target-free, well-tempered 1-D metadynamics on the heavy-atom radius
+     *  of gyration -- hills at the Rg values this trajectory (and, seeded by ConfSearch, the search) has
+     *  visited, no target value. Adds dE/dr to m_eigen_gradient, returns E. See PARAM rg_flood. */
+    double ApplyRgFlood();
+    /** Claude Generated (Sep 2026): harmonic distance restraints 1/2 k (d - d0)^2 acting during the
+     *  dynamics (json list `distance_restraints`, same form the optimiser reads). Adds dE/dr to
+     *  m_eigen_gradient in the convention of the other added terms, returns E. Used by ConfGen's
+     *  steered relaxation of a built proposal. */
+    double ApplyDistanceRestraints();
     double ApplyRectHarmonicWalls();
 
     void InitConstrainedBonds();
@@ -548,7 +623,8 @@ private:
     int m_hmass = 1;
     double m_single_step = 1;
     double m_dT = 0.5, m_currentStep = 0, m_maxtime = 1000;
-    int m_spin = 0, m_charge = 0, m_print = 100;
+    int m_spin = 0, m_charge = 0;
+    double m_print = 100; ///< print_frequency in fs (F-MD, Nov 2026: was an int, 0.5 became 0 and a divisor -> SIGFPE)
     double m_T0 = 298.15, m_aver_Temp = 0, m_aver_rattle_Temp = 0, m_rmsd = 1.5;
     // Claude Generated (Jun 2026): initial velocity sampling temperature. Set to
     // -1 in the constructor and resolved against m_T0 in performMolecularDynamics
@@ -623,6 +699,18 @@ private:
     bool m_run_prepared = false;         // true after prepareRun(), false after finalizeRun()
     bool m_run_aborted = false;          // mirrors former local `aborted` flag in start()
     bool m_wall_wrap = false;            ///< wall_potential=pbc: wrap instead of push (wrapIntoContainer)
+    /// Claude Generated (Nov 2026, A6): wall_potential=pbc in a box with a cell and a periodic energy
+    /// (EnergyCalculator::hasPeriodicEnergy()): the wrap is the cell wrap of applyPeriodicBoundaryConditions(),
+    /// wrapIntoContainer() does nothing (no clearance test, no reflection).
+    bool m_wall_wrap_by_cell = false;
+    long m_container_wraps = 0;          ///< A6: fragments wrapped by wrapIntoContainer() (fallback path)
+    long m_container_refused = 0;        ///< A6: wraps refused by the clearance test (fallback path)
+    long m_container_reflections = 0;    ///< A6: refused wraps answered with an elastic reflection
+    long m_cell_wraps = 0;               ///< A6: fragments moved by a lattice vector in applyPeriodicBoundaryConditions()
+    /// Claude Generated (Nov 2026, A6b): unit cell set AND EnergyCalculator::hasPeriodicEnergy(), asked once
+    /// after setMolecule() (GPU-to-CPU swap done). Gates the cell wrap and the D1 translation-only COM removal
+    /// (-3 DOF); false with a cell and a non-periodic method: no cell wrap, vacuum removal (-6 DOF).
+    bool m_periodic_energy = false;
     StopReason m_stop_reason = StopReason::Running;  ///< see stopReason()
     std::vector<json> m_run_states;      // rescue states carried across step() calls
     json m_last_dump_state;              // K6 (Oct 2026): state of the last WriteGeometry() dump, -rescue only
@@ -635,6 +723,22 @@ private:
     bool m_epot_abort = false;           // abort when running-mean potential climbs too high
     double m_epot_abort_window = 250.0;  // kJ/mol above the starting energy
     double m_epot_ref = 0.0;             // bare potential energy at run start (reference)
+    /* Claude Generated (Jul 2026): novelty target. > 0 ends the run once the walker is at least
+     * this far (best-fit RMSD, Angstrom) from EVERY structure in the bias pool -- "run until you
+     * are somewhere new" instead of "run for N fs". m_bias_min_rmsd is the distance to the closest
+     * visited structure, which the RMSD-MTD bias computes for every hill anyway. */
+    double m_rmsd_mtd_target = 0.0;
+    double m_bias_min_rmsd = std::numeric_limits<double>::infinity();
+    bool m_novelty_reached = false;
+    /* Claude Generated (Aug 2026): sanity abort on a geometry that has been torn apart. The
+     * largest coordinate span of the starting structure is the yardstick; a run whose span grows
+     * past factor * that is not sampling anything. Measured on a 107-atom peptide (span 16 A)
+     * under an accumulated RMSD-MTD bias of 27-98 Eh: the span reached 1000-9500 A while the run
+     * continued to its last step and kept depositing the debris. */
+    double m_geometry_abort_factor = 10.0;
+    int m_walker_id = -1;                // provenance: which MD run of the phase this is
+    double m_start_extent = 0.0;
+    int m_deposits_rejected = 0;         // deposits refused because the molecule had fragmented
     bool m_temp_abort = false;           // abort when running-mean temperature runs away from target
     double m_temp_abort_factor = 1.5;    // abort if <T> > factor * T0 (<= 0 disables)
     double m_temp_abort_delta = 300.0;   // abort if <T> > T0 + delta [K] (<= 0 disables)
@@ -671,6 +775,53 @@ private:
     double m_wall_spheric_radius = 6, m_wall_temp = 298.15, m_wall_beta = 6;
     double m_wall_x_min = 0, m_wall_x_max = 0, m_wall_y_min = 0, m_wall_y_max = 0, m_wall_z_min = 0, m_wall_z_max = 0;
     double m_wall_potential = 0, m_average_wall_potential = 0;
+    /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N1): instantaneous pressure from the atomic virial (compute_pressure)
+    bool m_compute_pressure = false;
+    double m_virial_trace_eh = 0.0;      ///< tr Xi of the last energy call (Eh)
+    double m_cell_volume_ang3 = 0.0;     ///< orthorhombic cell volume (A^3), set in Initialise()
+    double m_total_mass_amu = 0.0;       ///< sum of the atom masses (amu), set in Initialise()
+    double m_pressure_bar = 0.0, m_aver_pressure_bar = 0.0;
+    double m_density_gcm3 = 0.0;
+    /// Read tr Xi from the GFN-FF instance after an energy call; throws when no virial was produced (GPU path).
+    void readVirial();
+    /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): isotropic barostat (Berendsen / stochastic cell rescaling)
+    enum class BarostatType { None, Berendsen, CRescale };
+    BarostatType m_barostat_type = BarostatType::None;
+    std::string m_barostat = "none";
+    double m_pressure0_bar = 1.01325;    ///< target pressure (bar)
+    double m_tau_p = 1000.0;             ///< coupling time (fs)
+    double m_compressibility = 4.5e-5;   ///< isothermal compressibility (1/bar)
+    int m_pcoupl_interval = 10;          ///< the barostat acts every N steps with the time step N dt
+    long m_pcoupl_calls = 0;             ///< steps counted towards the interval (restart-persistent)
+    long m_pcoupl_events = 0;            ///< cell changes applied
+    double m_last_cell_scale = 1.0;      ///< mu of the last cell change
+    double m_cell_edge_ang = 0.0;        ///< shortest cell edge (A), status line
+    std::normal_distribution<double> m_baro_norm{ 0.0, 1.0 };  ///< crescale noise, drawn from m_rng (seeded, reproducible)
+    /// One pressure-coupling step at the end of an MD step: scales cell and positions (crescale: velocities too) and
+    /// updates the energy calculator; false when the cell shrank below the cutoff limit (restart written, run aborted).
+    bool applyBarostat();
+    /// Checks of the barostat set-up after setMolecule(); false with the error printed.
+    bool setupBarostat();
+    /// Comment line of a trajectory frame with the cell (`unitcell a b c 90.0 90.0 90.0`) when a barostat runs.
+    std::string trajectoryComment() const;
+    // Claude Generated (Sep 2026): Gyrationsradius-Bias, siehe ApplyGyrationBias()
+    bool m_gyration_bias = false, m_gyration_one_sided = true, m_gyration_heavy_only = true;
+    double m_gyration_target = -1.0, m_gyration_force = 0.1, m_gyration_potential = 0.0;
+    std::vector<int> m_gyration_indices;
+    double m_gyration_current = 0.0;
+    // Claude Generated (Sep 2026): Rg flooding, see ApplyRgFlood() and PARAM rg_flood
+    bool m_rg_flood = false, m_rg_flood_armed = false;
+    double m_rg_flood_sigma = -1.0, m_rg_flood_sigma_eff = 0.15, m_rg_flood_w0 = -1.0, m_rg_flood_w0_eff = 0.0;
+    double m_rg_flood_dt = 2000.0, m_rg_flood_wall = -1.0, m_rg_flood_wall_force = 0.05, m_rg_flood_warmup_fs = 300.0;
+    double m_rg_flood_potential = 0.0, m_rg_seen_min = 1e9, m_rg_seen_max = 0.0;
+    int m_rg_flood_last_deposit_step = -1, m_rg_flood_deposits = 0;
+    std::vector<int> m_rg_indices;                       ///< heavy atoms the CV is computed over
+    std::vector<double> m_rg_hill_pos, m_rg_hill_w;       ///< deposited hills: centre (A) and height (Eh)
+    std::vector<double> m_rg_seed_hills, m_rg_warmup;    ///< hills handed in by the caller; Rg samples of the warm-up
+    // Claude Generated (Sep 2026): distance restraints during MD, see ApplyDistanceRestraints()
+    struct MDDistanceRestraint { int i = -1, j = -1; double target = 0.0, force = 1.0; };
+    std::vector<MDDistanceRestraint> m_distance_restraints;
+    double m_restraint_potential = 0.0;
     double m_virial_correction = 0, m_average_virial_correction = 0;
     double m_deltaT = 0;
     double m_k_rmsd = 0.01;
@@ -736,6 +887,7 @@ private:
     double m_rattle_max_err_12 = 0;  // worst 1-2 constraint error this interval
     double m_rattle_max_err_13 = 0;  // worst 1-3 constraint error this interval
     int m_rattle_constrained_atoms = 0; // atoms involved in constraints
+    int m_rattle_crossing_bonds = 0; // M1: input bonds across a cell face, not constrained
     std::vector<double> m_collected_dipole;
     Matrix m_topo_initial;
     std::vector<Molecule*> m_unique_structures;
@@ -787,10 +939,32 @@ private:
     double m_last_hbxb_ms = 0.0;   ///< placeholder; HBXB-update lives inside Calculation() and is hard to isolate
     double m_last_integrator_ms = 0.0;  ///< wall-clock of last Integrator() call in step()
 
+    /* M1 (Nov 2026, Claude Generated): per-step phase profile of SimpleMD::step(), switched on by the
+     * environment variable CURCUMA_MD_STEPPHASE=1 (read once in Initialise()); one "MDPHASE" line per step
+     * on stderr, ms per item. Off: one bool test per item, no clock read. Never changes a number. */
+    bool m_stepphase = false;
+    struct StepPhaseTimes {
+        double com = 0, kick1 = 0, geom = 0, energy = 0, grad = 0, bias = 0, kick2 = 0, thermo = 0,
+               wrap = 0, frag = 0, container = 0, after = 0, total = 0;
+    } m_phase;
+    std::chrono::steady_clock::time_point m_phase_mark;
+    /// Adds the wall time since the last mark to \p slot and sets a new mark (no-op unless m_stepphase).
+    void phaseLap(double& slot)
+    {
+        if (!m_stepphase)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        slot += std::chrono::duration<double, std::milli>(now - m_phase_mark).count();
+        m_phase_mark = now;
+    }
+
     int m_mtd_dT = -1;
     double m_rev_dt_requested = 0.0; ///< revgfnff: the time step the user asked for when it was capped (0 = not capped)
     double m_rev_dt_Tref = 0.0;      ///< revgfnff react: reference temperature (K) that selected the cap
     int m_seed = -1;
+    /// Claude Generated (Nov 2026, F-MD): -seed was given by the caller (controller simplemd/global/flat key);
+    /// then it wins over the seed stored in a restart file. Set in the constructor.
+    bool m_seed_user_set = false;
     /* Claude Generated (Sep 2026): THE random source of this MD instance. Before, every
      * stochastic site held its own function-local `static` engine: InitVelocities and Andersen
      * used a default-constructed (i.e. fixed-seed) engine, CSVR a random_device-seeded one, and
@@ -872,7 +1046,7 @@ private:
         "tier=primary")
     PARAM(spin, Int, 0, "Total spin multiplicity of the system (0=singlet, 1=doublet).", "Basic", {"Spin"},
         "tier=primary")
-    PARAM(seed, Int, -1, "Random seed (-1: time, 0: auto).", "Basic", {})
+    PARAM(seed, Int, -1, "Random seed (-1: time in seconds, 0: from atom count and T0). The generator is seeded from the seed and the start geometry. After a restart (-restart_file or curcuma_restart*.json) an explicit -seed wins over the seed stored in the file; without -seed the stored one is used (docs/WP-PERIODIC-NONBONDED.md F-MD).", "Basic", {})
     PARAM(threads, Int, 1, "Number of parallel threads.", "Basic", {},
         "min=1")
 
@@ -909,12 +1083,24 @@ private:
 
     // --- Output & Restart ---
     PARAM(dump_frequency, Int, 50, "Save coordinates every N steps.", "Output", {"dump"})
-    PARAM(print_frequency, Int, 1000, "Print status every N steps.", "Output", {"print"})
+    PARAM(print_frequency, Double, 1000.0, "Print the status line every N fs of simulated time (not steps; fractional values such as 0.5 are allowed). At most one line per step; with dt < 1 fs and an integer value every step whose truncated time is a multiple prints (dt 0.5: two rows per grid time). A value <= 0 prints every step.", "Output", {"print"})
     PARAM(write_xyz, Bool, true, "Write trajectory to XYZ file.", "Output", {"writeXYZ"})
     PARAM(write_initial_state, Bool, false, "Write initial conditions to a .init.json file.", "Output", {"writeinit"})
     PARAM(restart_file, String, "none", "Restart file to load initial state from.", "Restart", {"initfile"})
     PARAM(write_restart_frequency, Int, 1000, "Write restart file every N steps.", "Restart", {"writerestart"})
     PARAM(no_restart, Bool, false, "Disable automatic loading from restart files.", "Restart", {"norestart"})
+    PARAM(compute_pressure, Bool, false, "With a unit cell and the periodic CPU GFN-FF energy (coulomb_ewald): compute the atomic virial Xi = -dE/d(strain) with every step and print the instantaneous pressure P = (2 Ekin + tr Xi)/(3 V) in bar, the cell volume (A^3) and the mass density (g/cm^3) as extra columns. No effect without a cell. Refused with RATTLE (constraint virial not implemented), with a GPU-evaluated energy, the ensemble charge model or an implicit solvent. See docs/WP-PERIODIC-NONBONDED.md N1.", "Output", {})
+
+    // --- Barostat (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED N2) ---
+    PARAM(barostat, String, "none", "Isotropic barostat for a unit cell with the periodic CPU GFN-FF energy (method gfnff, coulomb_ewald): none | berendsen (Berendsen et al. 1984: weak coupling, mu^3 = 1 - (N dt/tau_p) beta (P0 - P), suppresses the volume fluctuations) | crescale (stochastic cell rescaling, Bernetti and Bussi 2020: Berendsen drift plus the noise sqrt(2 kB T beta N dt/(V tau_p)) dW on ln V, samples the NPT volume distribution; meant for use with a thermostat). Every pcoupl_interval steps the cell and all atom positions are scaled by mu (crescale also the velocities by 1/mu), using the full instantaneous pressure P = (2 Ekin + tr Xi)/(3 V) of that step (compute_pressure is switched on). The evaluation radii of the force field are frozen at absolute values when the run starts (D4 radius chosen so that the density may rise by 15 percent); when the cell shrinks below one of them the run stops with a restart file of the last valid state. Refused with RATTLE, cleanenergy, a GPU energy, walls, a non-periodic energy or without a cell. Pressure, volume, density and cell edge are printed, the restart file carries cell and barostat state, the trajectory comment line carries `unitcell a b c 90.0 90.0 90.0`. See docs/NPT.md.", "Barostat", {})
+    PARAM(pressure, Double, 1.01325, "Target pressure of the barostat in bar (1 atm = 1.01325 bar).", "Barostat", {},
+        "unit=bar")
+    PARAM(tau_p, Double, 1000.0, "Pressure coupling time constant in fs: the relaxation time of the volume (Berendsen) or of the cell-rescaling process (crescale).", "Barostat", {},
+        "unit=fs; min=0")
+    PARAM(compressibility, Double, 4.5e-5, "Isothermal compressibility beta used by the barostat, in 1/bar (liquid water at 300 K: 4.5e-5; it sets the strength of the coupling, not the result).", "Barostat", {},
+        "unit=1/bar; min=0")
+    PARAM(pcoupl_interval, Int, 10, "Apply the barostat every N MD steps; the coupling time step is N x dt (the pair lists and HB/XB lists of the force field are rebuilt at every cell change).", "Barostat", {},
+        "min=1")
 
     // --- RATTLE Constraints ---
     PARAM(rattle, Int, 0, "RATTLE constraint algorithm (0:off, 1:on, 2:H-only). Not available with gfnff topology_mode=react (constraints are frozen at initialisation).", "RATTLE", {})
@@ -927,7 +1113,7 @@ private:
     // --- Wall Potentials ---
     PARAM(wall_type, String, "none", "Wall type: none|spheric|rect.", "Walls", {"wall"},
         "enum=none|spheric|rect")
-    PARAM(wall_potential, String, "harmonic", "Wall behaviour: logfermi|harmonic push escaping atoms back (and do work on them); pbc exerts no force and instead moves a whole molecule that left the container back in on the opposite side. pbc is a container, not a periodic cell: the energy has no minimum image, so interactions are not continued across the boundary and a molecule whose destination is occupied is reflected instead (see docs/WP-PERIODIC-NONBONDED.md).", "Walls", {},
+    PARAM(wall_potential, String, "harmonic", "Wall behaviour: logfermi|harmonic push escaping atoms back (and do work on them); pbc exerts no force and instead moves a whole molecule that left the container back in on the opposite side. Without a periodic energy pbc is a container, not a periodic cell: interactions are not continued across the boundary and a molecule whose destination is occupied is reflected instead. With a unit cell, a box and native CPU GFN-FF (coulomb_ewald) the energy is periodic and pbc is the plain cell wrap (no clearance test, no reflection; the cell, not the wall bounds, defines it). See docs/WP-PERIODIC-NONBONDED.md A6.", "Walls", {},
         "enum=logfermi|harmonic|pbc; requires=wall_type!=none")
     PARAM(wall_radius, Double, 0.0, "Radius for spherical wall (Å). Auto-sized if 0.", "Walls", {"wall_spheric_radius"},
         "unit=A; min=0; requires=wall_type=spheric")
@@ -956,6 +1142,28 @@ private:
     PARAM(rmsd_mtd, Bool, false, "Enable internal RMSD-based metadynamics.", "RMSD-MTD", {})
     PARAM(rmsd_mtd_k, Double, 0.01, "Hill-height constant: bias height W_i = k * counter_i (Eh). The force is the exact gradient of the bias, so k is ~100x smaller than the pre-2026 value.", "RMSD-MTD", {"k_rmsd"},
         "requires=rmsd_mtd")
+    PARAM(gyration_bias, Bool, false, "Add a bias on the RADIUS OF GYRATION to the dynamics: E = 1/2 * k * (Rg - Rg0)^2, with the analytic gradient. A second collective variable next to the RMSD bias, and it addresses a gap that variable cannot: the RMSD bias drives AWAY from visited structures but has no preference in compactness, so a search can sit in an extended family indefinitely. Measured on a 107-atom peptide: the deep basin sits at Rg = 4.076 A; of a run that found it, 38 of 2210 structures lie below 4.20, and of a run that did not, 0 of 1513 -- the compact corner was simply never entered. Imposing the same compaction as a STATIC restraint in an optimisation was tried and does not work (0 of 45 restrained builds survive the clash gate: a harmonic restraint between two distant atoms satisfies its distance along the shortest path, which runs through the molecule). During dynamics the molecule folds along a physical trajectory instead, which is why this belongs here and not in the proposal generator. Off by default -- new term, measure before trusting.", "Bias", {})
+    PARAM(gyration_target, Double, -1.0, "Target radius of gyration Rg0 in Angstrom for -gyration_bias. -1 = derive it from the starting structure as 0.95 * Rg(start), i.e. ask for a 5 percent contraction relative to where the run begins. Set an absolute value when a target compactness is known from a reference structure.", "Bias", {},
+        "requires=gyration_bias")
+    PARAM(gyration_force, Double, 0.1, "Force constant k of the gyration bias in Eh/Angstrom^2. Scale reference: at k = 0.1 a deviation of 0.5 A costs 0.0125 Eh = 33 kJ/mol, which is the order of the conformer spread on a peptide of this size -- strong enough to matter, not strong enough to dominate the force field. The RMSD hills next to it are k_hill * counter with k_hill = 0.01 Eh.", "Bias", {},
+        "requires=gyration_bias")
+    PARAM(gyration_one_sided, Bool, true, "Act only when Rg EXCEEDS the target, like a wall. The bias then pushes towards compactness and never resists a structure that is already compact enough -- which is the asymmetry the measurement calls for (the missing region is compact, not extended). false = a plain two-sided harmonic that also holds the molecule away from over-collapse.", "Bias", {},
+        "requires=gyration_bias")
+    PARAM(gyration_heavy_only, Bool, true, "Compute Rg over heavy atoms only. Hydrogens follow their host and add noise without adding a coordinate; the reference numbers this term was designed against are heavy-atom radii.", "Bias", {},
+        "requires=gyration_bias")
+    PARAM(rg_flood, Bool, false, "Target-free compactness sampling: well-tempered 1-D metadynamics on the heavy-atom radius of gyration, V(Rg) = SUM_j w_j exp(-(Rg-Rg_j)^2/(2 sigma^2)), a hill deposited every rmsd_mtd_deposit_stride at the CURRENT Rg with height w = W0 exp(-V(Rg)/(kB dT)) (Barducci). It has no target value: it pushes the trajectory away from the Rg values already visited, towards BOTH the compact and the extended side. Why (measured on a 107-atom peptide, 17343 bias deposits of two production runs): the RMSD bias alone leaves the seed's Rg upwards in 90 percent of deposits, +0.7 to +0.85 A median at every temperature, because expansion is the cheapest way to gain RMSD against every deposited hill; a direct A/B from the same seed (450 K, 1000 fs) gave +0.20 A without and +0.52 A with the RMSD bias. In all four pools examined the mean energy is worst exactly in the Rg bins where those deposits land. Compact products were only ever inherited from compact seeds. This term corrects the distribution of candidates; it is NOT a ranking criterion (Spearman Rg-E only 0.2-0.5) and knows nothing about any reference structure. Off by default -- new term, A/B pending.", "Bias", {})
+    PARAM(rg_flood_sigma, Double, -1.0, "Hill width sigma in Angstrom for -rg_flood. -1 = adaptive: the standard deviation of Rg over the first rg_flood_warmup fs of THIS trajectory, i.e. the fluctuation inside the starting basin (the textbook choice of a metadynamics hill width). Measured on 299 walkers of a peptide search: median 0.17 A (quartiles 0.12-0.24). Fallback 0.15 A when the warm-up gives less than 0.05 A.", "Bias", {},
+        "requires=rg_flood")
+    PARAM(rg_flood_w0, Double, -1.0, "Initial hill height W0 in Hartree for -rg_flood. -1 = kB*T/4 of the run temperature (about 0.9 kJ/mol at 450 K). With the well-tempered damping (rg_flood_dt) the bias converges to dT/(T+dT) times the free-energy profile along Rg -- it can level that profile, it can never grow into a mountain (the lesson of the RMSD counter runaway).", "Bias", {},
+        "requires=rg_flood")
+    PARAM(rg_flood_dt, Double, 2000.0, "Well-tempered bias temperature dT in Kelvin for -rg_flood: each new hill is damped by exp(-V(Rg)/(kB dT)). Same default as rmsd_mtd_dt.", "Bias", {},
+        "requires=rg_flood")
+    PARAM(rg_flood_wall, Double, -1.0, "Soft upper wall for -rg_flood in Angstrom: above this Rg a one-sided harmonic 1/2 k (Rg-wall)^2 (k = rg_flood_wall_force) is added, so the flooding does not spend its budget filling the extended side first. -1 = no wall. ConfSearch sets it per repetition from the search's OWN pool (the rg_flood_wall_quantile of the heavy-atom Rg of the optimised minima found so far), i.e. data-driven and reference-free; measured, 98-100 percent of the 50 lowest conformers of every pool lie below its 95th percentile.", "Bias", {},
+        "requires=rg_flood")
+    PARAM(rg_flood_wall_force, Double, 0.05, "Force constant of the -rg_flood_wall in Eh/Angstrom^2 (0.05: a 0.5 A excursion beyond the wall costs 16 kJ/mol).", "Bias", {},
+        "requires=rg_flood")
+    PARAM(rg_flood_warmup, Double, 300.0, "Warm-up in fs before -rg_flood starts acting: Rg is only recorded (for the adaptive sigma), no hill and no force. Measured basin fluctuation settles within 300 fs.", "Bias", {},
+        "requires=rg_flood")
     PARAM(rmsd_mtd_alpha, Double, 10.0, "Width parameter for RMSD Gaussians.", "RMSD-MTD", {"alpha_rmsd"},
         "requires=rmsd_mtd")
     PARAM(rmsd_mtd_pace, Int, 1, "DEPRECATED and ignored under the strided scheme (use rmsd_mtd_deposit_stride). Only honoured by rmsd_mtd_scheme=legacy.", "RMSD-MTD", {"mtd_steps"})
@@ -998,9 +1206,11 @@ private:
     PARAM(topo_check_interval, Int, 0, "Steps between topology checks (0 -> use dump_frequency).", "ConfSearch", {})
     PARAM(epot_abort, Bool, false, "Abort the MD run when the running-mean potential energy climbs more than epot_abort_window above the run's starting energy.", "ConfSearch", {})
     PARAM(epot_abort_window, Double, 250.0, "Energy window (kJ/mol) above the starting energy for epot_abort. Must exceed the thermal baseline (~N_dof*kT/2) plus typical barriers.", "ConfSearch", {})
+    PARAM(rmsd_mtd_target, Double, 0.0, "End the RMSD-MTD run once the walker stands at least this far (best-fit RMSD in Angstrom) from EVERY structure in the bias pool, its own starting structure included. 0 = off, run for the full max_time. Turns the run length into a property of the exploration instead of a fixed number of femtoseconds: a walker that escapes early stops early, one that is still circling its start keeps going. The distance is measured to the NEAREST visited structure, not to the start -- on a 107-atom peptide the conformers already sat 4-6 Angstrom from the input while the closest approach to a known reference conformer was still 2.7 Angstrom, i.e. the radius was never the limitation, the coverage of directions was.", "ConfSearch", {})
     PARAM(temp_abort, Bool, false, "Abort the MD run when the running-mean temperature runs away from the target (catches bias-driven heating). Uses temp_abort_factor and/or temp_abort_delta.", "ConfSearch", {})
     PARAM(temp_abort_factor, Double, 1.5, "Abort when <T> exceeds temp_abort_factor * target T. <= 0 disables this threshold. Only active when temp_abort=true.", "ConfSearch", {})
     PARAM(temp_abort_delta, Double, 300.0, "Abort when <T> exceeds (target T + temp_abort_delta) Kelvin. <= 0 disables this threshold. Only active when temp_abort=true.", "ConfSearch", {})
+    PARAM(geometry_abort_factor, Double, 10.0, "Abort the MD when the molecule's largest coordinate span grows beyond this factor times its span at the start (never below 50 Angstrom, so small molecules keep room). Unlike topo_check this is not about chemistry -- it catches a trajectory that has been torn apart and is no longer sampling anything. Measured on a 107-atom peptide (span 16 Angstrom) whose accumulated RMSD-MTD bias reached 27-98 Eh: the span grew past 1000 Angstrom, the run continued to its last step and kept depositing the debris into the shared bias pool. 0 disables the check.", "ConfSearch", {})
 
     // --- Temperature Ramp (Jun 2026, Claude Generated) ---
     // Claude Generated 2026 - Registered at last. It was read from the controller by

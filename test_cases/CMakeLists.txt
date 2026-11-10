@@ -102,6 +102,32 @@ endif()
 add_test(NAME test_bmt_utils COMMAND test_bmt_utils)
 set_tests_properties(test_bmt_utils PROPERTIES TIMEOUT 10 LABELS "bmt;unit")
 
+# Claude Generated (Jul 2026): torsion-space reduction (rotatable bonds, rotamer states, setDihedral)
+add_executable(test_torsion_space
+        test_torsion_space.cpp)
+
+target_link_libraries(test_torsion_space curcuma_core test_molecule_registry)
+
+if(USE_PCH)
+        target_precompile_headers(test_torsion_space REUSE_FROM curcuma_core)
+endif()
+
+add_test(NAME test_torsion_space COMMAND test_torsion_space)
+set_tests_properties(test_torsion_space PROPERTIES TIMEOUT 20 LABELS "conformer;unit")
+
+# Claude Generated (Jul 2026): harmonic geometry restraints (dihedral + distance; FD gradient checks)
+add_executable(test_geometry_restraints
+        test_geometry_restraints.cpp)
+
+target_link_libraries(test_geometry_restraints curcuma_core test_molecule_registry)
+
+if(USE_PCH)
+        target_precompile_headers(test_geometry_restraints REUSE_FROM curcuma_core)
+endif()
+
+add_test(NAME test_geometry_restraints COMMAND test_geometry_restraints)
+set_tests_properties(test_geometry_restraints PROPERTIES TIMEOUT 60 LABELS "conformer;optimiser;unit")
+
 # Claude Generated 2026: Delta-ML descriptor and regression unit tests
 add_executable(test_deltaml
         test_deltaml.cpp)
@@ -303,6 +329,21 @@ add_test(NAME test_orca_interface
          COMMAND test_orca_interface)
 set_tests_properties(test_orca_interface PROPERTIES TIMEOUT 30 LABELS "orca;unit")
 
+# Claude Generated (Nov 2026): "unitcell a b c" without angles gives a 90/90/90 cell,
+# "unitcell abc" gives no cell and a warning (both on the stdout checked below).
+add_executable(test_xyz_comment_unitcell
+        unit/test_xyz_comment_unitcell.cpp)
+target_link_libraries(test_xyz_comment_unitcell curcuma_core test_molecule_registry)
+if(USE_PCH)
+        target_precompile_headers(test_xyz_comment_unitcell REUSE_FROM curcuma_core)
+endif()
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/xyz_comment_unitcell)
+add_test(NAME xyz_comment_unitcell
+         COMMAND test_xyz_comment_unitcell ${CMAKE_CURRENT_BINARY_DIR}/xyz_comment_unitcell)
+# PASS_REGULAR_EXPRESSION replaces the exit-code check: the success line is printed only on exit 0
+set_tests_properties(xyz_comment_unitcell PROPERTIES TIMEOUT 30 LABELS "unit;pbc"
+    PASS_REGULAR_EXPRESSION "no cell was read[^\n]*unitcell abc.*ALL 6 CHECKS PASSED")
+
 # Claude Generated (May 2026, WP-D Stage B): fast_exp_neg_sq_block unit test
 add_executable(test_fast_exp
         unit/test_fast_exp.cpp)
@@ -343,6 +384,19 @@ set_tests_properties(test_gfnff_reinit PROPERTIES TIMEOUT 120 LABELS "gfnff;unit
 
 add_test(NAME test_fast_exp
          COMMAND test_fast_exp)
+
+# Claude Generated (Nov 2026, B0): stand-alone Ewald sum for point charges (ewald.h);
+# NaCl Madelung vs Evjen, alpha independence, FD, supercell, charged cell; "perf" = timing scan.
+add_executable(test_ewald
+        unit/test_ewald.cpp)
+target_link_libraries(test_ewald curcuma_core)
+if(USE_PCH)
+        target_precompile_headers(test_ewald REUSE_FROM curcuma_core)
+endif()
+add_test(NAME ewald_correctness COMMAND test_ewald)
+set_tests_properties(ewald_correctness PROPERTIES TIMEOUT 120 LABELS "ewald;unit")
+add_test(NAME ewald_performance COMMAND test_ewald perf)
+set_tests_properties(ewald_performance PROPERTIES TIMEOUT 600 LABELS "ewald;perf")
 
 # Claude Generated (Sep 2026): vendored fdlibm erf/acos/exp/log (CURCUMA_PORTABLE_MATH
 # layer, docs/PORTABLE_ERF.md) pinned against the host libm + special values. Header-only
@@ -520,7 +574,9 @@ if(USE_CUDA)
     # plugin); the test links the plugin directly for the GFNFFGPUComputationalMethod
     # typeinfo it dynamic_casts to.
     target_link_libraries(test_gfnff_gpu curcuma_core curcuma_cuda CUDA::cudart)
-    target_compile_definitions(test_gfnff_gpu PRIVATE USE_CUDA)
+    # S1 (Nov 2026): source root for the geometry_file paths of the .ref.json files (they are relative to a build
+    # directory inside the repository; a build directory elsewhere found no structure).
+    target_compile_definitions(test_gfnff_gpu PRIVATE USE_CUDA CURCUMA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
     if(USE_PCH)
         target_precompile_headers(test_gfnff_gpu REUSE_FROM curcuma_core)
@@ -545,6 +601,48 @@ if(USE_CUDA)
         set_tests_properties(${GPU_TEST_NAME}
             PROPERTIES TIMEOUT 120 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;validation")
     endforeach()
+
+    # Claude Generated (Nov 2026, S0): the CUDA wrapper refuses a periodic cell even when the guard is bypassed
+    add_executable(test_gfnff_gpu_pbc_refuse unit/test_gfnff_gpu_pbc_refuse.cpp)
+    target_link_libraries(test_gfnff_gpu_pbc_refuse curcuma_core curcuma_cuda CUDA::cudart test_molecule_registry)
+    target_compile_definitions(test_gfnff_gpu_pbc_refuse PRIVATE USE_CUDA)
+    if(USE_PCH)
+        target_precompile_headers(test_gfnff_gpu_pbc_refuse REUSE_FROM curcuma_core)
+    endif()
+    add_test(NAME gfnff_gpu_pbc_refuse COMMAND test_gfnff_gpu_pbc_refuse WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_gpu_pbc_refuse PROPERTIES TIMEOUT 120 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc")
+endif()
+
+# Claude Generated (Nov 2026, S1): local GFN-FF terms with a cell on the CUDA device against the CPU, term by term
+# (pbc_* structures, invariance, supercell, FD, Verlet wrap, bitwise). Built in every configuration; without CUDA
+# the program returns 77 (ctest "skipped").
+add_executable(test_gfnff_gpu_pbc_terms unit/test_gfnff_gpu_pbc_terms.cpp)
+target_link_libraries(test_gfnff_gpu_pbc_terms curcuma_core test_molecule_registry)
+if(USE_CUDA)
+    target_link_libraries(test_gfnff_gpu_pbc_terms curcuma_cuda CUDA::cudart)
+    target_compile_definitions(test_gfnff_gpu_pbc_terms PRIVATE USE_CUDA)
+endif()
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_gpu_pbc_terms REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_gpu_pbc_terms COMMAND test_gfnff_gpu_pbc_terms WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_terms PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+
+# Claude Generated (Nov 2026, S2): the CUDA periodic hybrid (local terms on the device, periodic EEQ + Ewald Coulomb on
+# the host) against the CPU periodic path: charges, energy, gradient, FD gate, invariances, bitwise. 77 without CUDA.
+add_executable(test_gfnff_gpu_pbc_hybrid unit/test_gfnff_gpu_pbc_hybrid.cpp)
+target_link_libraries(test_gfnff_gpu_pbc_hybrid curcuma_core test_molecule_registry)
+if(USE_CUDA)
+    target_link_libraries(test_gfnff_gpu_pbc_hybrid curcuma_cuda CUDA::cudart)
+    target_compile_definitions(test_gfnff_gpu_pbc_hybrid PRIVATE USE_CUDA)
+endif()
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_gpu_pbc_hybrid REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_gpu_pbc_hybrid COMMAND test_gfnff_gpu_pbc_hybrid WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_hybrid PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+
+if(USE_CUDA)
 
     # Claude Generated (March 2026): GPU analytical vs numerical gradient test
     add_executable(test_gpu_numgrad unit/test_gpu_numgrad.cpp)
@@ -676,6 +774,258 @@ add_executable(test_ionize test_ionize.cpp)
 target_link_libraries(test_ionize curcuma_cap curcuma_core)
 add_test(NAME ionize_capability COMMAND test_ionize)
 set_tests_properties(ionize_capability PROPERTIES TIMEOUT 120)
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): orthorhombic minimum image, GFN-FF cell-size
+# check and fragment-wise PBC wrap (docs/WP-PERIODIC-NONBONDED.md)
+add_executable(test_pbc_foundation unit/test_pbc_foundation.cpp)
+target_link_libraries(test_pbc_foundation curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_foundation REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_foundation COMMAND test_pbc_foundation WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_foundation PROPERTIES TIMEOUT 120 LABELS "pbc;gfnff")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A2): periodic coordination number (value and
+# derivative), periodic SpatialCellList. Tests the CN only; the energy terms have no minimum image yet.
+add_executable(test_pbc_cn unit/test_pbc_cn.cpp)
+target_link_libraries(test_pbc_cn curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_cn REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_cn COMMAND test_pbc_cn WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_cn PROPERTIES TIMEOUT 300 LABELS "pbc;gfnff")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A3b): periodic D4 dispersion pair term (energy,
+# gradient incl. dC6/dCN, cut-off reduction, Verlet list under wrapping). Dispersion term only.
+add_executable(test_pbc_dispersion unit/test_pbc_dispersion.cpp)
+target_link_libraries(test_pbc_dispersion curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_dispersion REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_dispersion COMMAND test_pbc_dispersion WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_dispersion PROPERTIES TIMEOUT 300 LABELS "pbc;gfnff")
+
+# Homogeneous long-range D4 tail (WP-PERIODIC-NONBONDED A3c, Claude Generated Nov 2026); --measure for the replica comparison
+add_executable(test_pbc_dispersion_tail unit/test_pbc_dispersion_tail.cpp)
+target_link_libraries(test_pbc_dispersion_tail curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_dispersion_tail REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_dispersion_tail COMMAND test_pbc_dispersion_tail WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_dispersion_tail PROPERTIES TIMEOUT 300 LABELS "pbc;gfnff")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED B2): periodic GFN-FF Coulomb pair term by Ewald summation
+# (coulomb_ewald): alpha independence with the GFN-FF Gaussian widths, large-cell limit, fixed-charge invariances,
+# finite differences, charged cell, pure k-space Gaussian reference, point-charge limit, no-cell bitwise check.
+add_executable(test_pbc_coulomb_ewald unit/test_pbc_coulomb_ewald.cpp)
+target_link_libraries(test_pbc_coulomb_ewald curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_coulomb_ewald REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_coulomb_ewald COMMAND test_pbc_coulomb_ewald WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_coulomb_ewald PROPERTIES TIMEOUT 600 LABELS "pbc;gfnff;ewald")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED B3): periodic EEQ with the Ewald matrix (dense and matrix-free),
+# consistency of charges, energy and total gradient with a cell (finite differences), large-cell limit, invariances,
+# MIC-only EEQ against the Ewald EEQ, no-cell bitwise check.
+add_executable(test_pbc_eeq_ewald unit/test_pbc_eeq_ewald.cpp)
+target_link_libraries(test_pbc_eeq_ewald curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_eeq_ewald REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_eeq_ewald COMMAND test_pbc_eeq_ewald WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_eeq_ewald PROPERTIES TIMEOUT 900 LABELS "pbc;gfnff;ewald;eeq")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N1): atomic virial of the periodic GFN-FF energy against central
+# finite differences under an affine strain (term by term and total), invariances, gradient unchanged, pressure in bar.
+add_executable(test_pbc_virial unit/test_pbc_virial.cpp)
+target_link_libraries(test_pbc_virial curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_virial REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_virial COMMAND test_pbc_virial WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_virial PROPERTIES TIMEOUT 1800 LABELS "pbc;gfnff;ewald")
+
+# Claude Generated (Nov 2026, V-LRC): long-range pressure correction of the D4 tail (component tail_lrc), water boxes
+# and the r_c independence of the corrected pressure for 800 uncorrelated Ne atoms
+add_executable(test_pbc_virial_lrc unit/test_pbc_virial_lrc.cpp)
+target_link_libraries(test_pbc_virial_lrc curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_virial_lrc REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_virial_lrc COMMAND test_pbc_virial_lrc WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_virial_lrc PROPERTIES TIMEOUT 1800 LABELS "pbc;gfnff;ewald")
+
+# Claude Generated (Nov 2026, S-HB): diagnostic factor gfnff.hb_scale on the HB term (energy, gradient FD, virial FD, vs hbond false)
+add_executable(test_gfnff_hb_scale unit/test_gfnff_hb_scale.cpp)
+target_link_libraries(test_gfnff_hb_scale curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_hb_scale REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_hb_scale COMMAND test_gfnff_hb_scale WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_hb_scale PROPERTIES TIMEOUT 1200 LABELS "gfnff;pbc;hbond")
+
+# Claude Generated (Nov 2026, T-SCALE): diagnostic factors gfnff.repulsion_scale, dispersion_scale, coulomb_scale
+# (energy linearity, charges unchanged, gradient FD with charges solved anew, virial FD, pressure_lrc on/off)
+add_executable(test_gfnff_term_scale unit/test_gfnff_term_scale.cpp)
+target_link_libraries(test_gfnff_term_scale curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_term_scale REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_term_scale COMMAND test_gfnff_term_scale WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_term_scale PROPERTIES TIMEOUT 3600 LABELS "gfnff;pbc")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A4a): periodic repulsion and bonded terms (minimum image)
+add_executable(test_pbc_bonded_repulsion unit/test_pbc_bonded_repulsion.cpp)
+target_link_libraries(test_pbc_bonded_repulsion curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_bonded_repulsion REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_bonded_repulsion COMMAND test_pbc_bonded_repulsion WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_bonded_repulsion PROPERTIES TIMEOUT 300 LABELS "pbc;gfnff")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A4b): periodic hydrogen- and halogen-bond terms (minimum image)
+add_executable(test_pbc_hbond unit/test_pbc_hbond.cpp)
+target_link_libraries(test_pbc_hbond curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_hbond REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_hbond COMMAND test_pbc_hbond WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_hbond PROPERTIES TIMEOUT 300 LABELS "pbc;gfnff")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): barostat cell update (updated instance == fresh instance),
+# cutoff-limit abort with restart file, restart with cell and barostat state
+add_executable(test_pbc_npt unit/test_pbc_npt.cpp)
+target_link_libraries(test_pbc_npt curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_npt REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_npt_cell_update COMMAND test_pbc_npt WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_npt_cell_update PROPERTIES TIMEOUT 600 LABELS "pbc;simplemd;gfnff;ewald")
+# N2: NPT ideal gas (64 Ne, CSVR 300 K): crescale <V> = (N+1) kT/P0 with relative variance 1/(N+1), berendsen
+# <V> = (dof/3) kT/P0 with suppressed fluctuations; 200 ps each (~60 s), block statistics
+add_executable(test_pbc_npt_idealgas unit/test_pbc_npt_idealgas.cpp)
+target_link_libraries(test_pbc_npt_idealgas curcuma_core)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_npt_idealgas REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_npt_idealgas_crescale COMMAND test_pbc_npt_idealgas crescale 200 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_npt_idealgas_crescale PROPERTIES TIMEOUT 1800 LABELS "pbc;simplemd;gfnff;ewald")
+add_test(NAME pbc_npt_idealgas_berendsen COMMAND test_pbc_npt_idealgas berendsen 200 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_npt_idealgas_berendsen PROPERTIES TIMEOUT 1800 LABELS "pbc;simplemd;gfnff;ewald")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A4c): periodic topology generation, reactive scan, cache key
+add_executable(test_pbc_topology unit/test_pbc_topology.cpp)
+target_link_libraries(test_pbc_topology curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_topology REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_topology COMMAND test_pbc_topology WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_topology PROPERTIES TIMEOUT 300 LABELS "pbc;gfnff;react")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED D1): with a cell SimpleMD's COM removal must leave the rigid
+# rotation alone (it is not conserved under PBC and its removal drained the NVE energy); -restart_file accepts
+# the {"MD": {...}} layout curcuma writes.
+add_executable(test_pbc_md_com_removal unit/test_pbc_md_com_removal.cpp)
+target_link_libraries(test_pbc_md_com_removal curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_md_com_removal REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_md_com_removal COMMAND test_pbc_md_com_removal WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_md_com_removal PROPERTIES TIMEOUT 300 LABELS "pbc;simplemd;gfnff")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A6): wall_potential pbc is the pure cell wrap with a periodic energy
+add_executable(test_pbc_md_wrap_pure unit/test_pbc_md_wrap_pure.cpp)
+target_link_libraries(test_pbc_md_wrap_pure curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_md_wrap_pure REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_md_wrap_pure COMMAND test_pbc_md_wrap_pure WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_md_wrap_pure PROPERTIES TIMEOUT 300 LABELS "pbc;simplemd;gfnff")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A6b): a cell with a non-periodic method is not wrapped, vacuum COM removal
+add_executable(test_pbc_md_nonperiodic_cell unit/test_pbc_md_nonperiodic_cell.cpp)
+target_link_libraries(test_pbc_md_nonperiodic_cell curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_md_nonperiodic_cell REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_md_nonperiodic_cell COMMAND test_pbc_md_nonperiodic_cell WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_md_nonperiodic_cell PROPERTIES TIMEOUT 300 LABELS "pbc;simplemd")
+
+# Claude Generated (Nov 2026, F-MD): print_frequency in fs (no SIGFPE, no repeated rows); seed and DOF after a restart
+add_executable(test_simplemd_fmd unit/test_simplemd_fmd.cpp)
+target_link_libraries(test_simplemd_fmd curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_simplemd_fmd REUSE_FROM curcuma_core)
+endif()
+add_test(NAME simplemd_print_frequency COMMAND test_simplemd_fmd print WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(simplemd_print_frequency PROPERTIES TIMEOUT 300 LABELS "simplemd")
+add_test(NAME simplemd_restart_state COMMAND test_simplemd_fmd restart WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(simplemd_restart_state PROPERTIES TIMEOUT 300 LABELS "simplemd;pbc;gfnff")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED M1): RATTLE with a cell (constraints through wraps, DOF, torn input)
+add_executable(test_pbc_md_rattle unit/test_pbc_md_rattle.cpp)
+target_link_libraries(test_pbc_md_rattle curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_md_rattle REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_md_rattle COMMAND test_pbc_md_rattle WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_md_rattle PROPERTIES TIMEOUT 300 LABELS "pbc;simplemd;gfnff")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED M1): cell-grid fragment search == all-pairs scan bit for bit
+add_executable(test_molecule_fragments_celllist unit/test_molecule_fragments_celllist.cpp)
+target_link_libraries(test_molecule_fragments_celllist curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_molecule_fragments_celllist REUSE_FROM curcuma_core)
+endif()
+add_test(NAME molecule_fragments_celllist COMMAND test_molecule_fragments_celllist WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(molecule_fragments_celllist PROPERTIES TIMEOUT 300 LABELS "pbc;simplemd;frag")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A3b): a periodic cell sends a GPU GFN-FF method to the CPU
+# (MethodFactory::periodicCellNeedsCpu); runs without a GPU, with a stand-in for the plugin wrapper.
+add_executable(test_pbc_gpu_guard unit/test_pbc_gpu_guard.cpp)
+target_link_libraries(test_pbc_gpu_guard curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_gpu_guard REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_gpu_guard COMMAND test_pbc_gpu_guard WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_gpu_guard PROPERTIES TIMEOUT 120 LABELS "pbc;gfnff;gpu")
+
+# GPU plugin ABI version check (S0, gpu_plugin_abi.h) - Claude Generated (Nov 2026). Runs without a GPU: stand-in
+# plugins (no GPU code) without the version symbol, with a wrong and with the right version, and with a wrong Eigen
+# alignment. Each lives in its own output directory so that no stand-in can ever sit next to the curcuma executable.
+if(NOT WIN32)
+    function(curcuma_abi_stub target backend outdir)
+        add_library(${target} SHARED unit/gpu_plugin_abi_stub/stub_plugin.cpp)
+        target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR} $<TARGET_PROPERTY:curcuma_core,INCLUDE_DIRECTORIES>)
+        target_compile_definitions(${target} PRIVATE STUB_BACKEND=${backend} ${ARGN})
+        set_target_properties(${target} PROPERTIES OUTPUT_NAME curcuma_${backend}
+            LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${outdir})
+    endfunction()
+    set(_abi_stub_dir abi_stub)
+    curcuma_abi_stub(abi_stub_none abitest_none ${_abi_stub_dir})
+    curcuma_abi_stub(abi_stub_wrong abitest_wrong ${_abi_stub_dir} "STUB_ABI=(CURCUMA_GPU_PLUGIN_ABI_VERSION+1)")
+    curcuma_abi_stub(abi_stub_ok abitest_ok ${_abi_stub_dir} "STUB_ABI=CURCUMA_GPU_PLUGIN_ABI_VERSION")
+    curcuma_abi_stub(abi_stub_align abitest_align ${_abi_stub_dir} "STUB_ABI=CURCUMA_GPU_PLUGIN_ABI_VERSION" STUB_ALIGN=8)
+    # Stand-ins named like the real CUDA plugin, for the CLI check (CURCUMA_PLUGIN_DIR selects one of them)
+    curcuma_abi_stub(abi_stub_cuda_old cuda abi_stub_cuda_old)
+    curcuma_abi_stub(abi_stub_cuda_ok cuda abi_stub_cuda_ok "STUB_ABI=CURCUMA_GPU_PLUGIN_ABI_VERSION")
+
+    add_executable(test_gpu_plugin_abi unit/test_gpu_plugin_abi.cpp)
+    target_link_libraries(test_gpu_plugin_abi curcuma_core ${CMAKE_DL_LIBS})
+    add_dependencies(test_gpu_plugin_abi abi_stub_none abi_stub_wrong abi_stub_ok abi_stub_align abi_stub_cuda_old abi_stub_cuda_ok)
+    if(USE_PCH)
+        target_precompile_headers(test_gpu_plugin_abi REUSE_FROM curcuma_core)
+    endif()
+    add_test(NAME gpu_plugin_abi COMMAND test_gpu_plugin_abi ${CMAKE_CURRENT_BINARY_DIR}/${_abi_stub_dir})
+    set_tests_properties(gpu_plugin_abi PROPERTIES TIMEOUT 60 LABELS "gpu;plugin")
+    add_test(NAME gpu_plugin_abi_cli
+        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gpu_plugin_abi_cli.sh $<TARGET_FILE:curcuma>
+                ${CMAKE_CURRENT_BINARY_DIR}/abi_stub_cuda_old ${CMAKE_CURRENT_BINARY_DIR}/abi_stub_cuda_ok
+                ${CMAKE_SOURCE_DIR}/test_cases/structures/clusters/water8-cluster.xyz
+                ${CMAKE_CURRENT_BINARY_DIR}/gpu_plugin_abi_cli_work)
+    set_tests_properties(gpu_plugin_abi_cli PROPERTIES TIMEOUT 120 LABELS "gpu;plugin")
+endif()
 
 # Streaming trajectory properties. Claude Generated 2026 - geometry worked out by hand.
 add_executable(test_trajprops test_trajprops.cpp)
@@ -886,6 +1236,14 @@ if(Python3_Interpreter_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cn_zero_guard.py
                      $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR})
     set_tests_properties(gfnff_cn_zero_guard PROPERTIES TIMEOUT 300 LABELS "gfnff")
+
+    # Claude Generated (Nov 2026): GFN-FF halogen-bond gradient against a central finite difference of the
+    # assembled energy (fi-pyridine, fi-pyridine + acetic acid dimer); Known Issue #46.
+    add_test(NAME gfnff_xb_gradient_fd
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_xb_gradient_fd.py
+                     $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR})
+    set_tests_properties(gfnff_xb_gradient_fd PROPERTIES TIMEOUT 300 LABELS "gfnff")
 
     # Claude Generated (Oct 2026): fused D4 pair C6 (-gfnff.disp_c6_fused, default on) is bit-identical to the
     # stored per-pair path: -sp gradient files and 20-step MD (also with d4_cn_cache_threshold); docs/GFNFF_STATUS.md.

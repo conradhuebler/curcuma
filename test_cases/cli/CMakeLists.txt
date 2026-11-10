@@ -95,6 +95,7 @@ add_cli_test(curcumaopt 05_alias_singlepoint)
 add_cli_test(curcumaopt 06_opth_only)
 add_cli_test(curcumaopt 07_opt_multixyz)
 set_tests_properties(cli_curcumaopt_07_opt_multixyz PROPERTIES TIMEOUT 300 LABELS "curcumaopt;gfnff;multixyz")
+add_cli_test(curcumaopt 08_not_converged_report)
 
 # =============================================================================
 # GFN-FF Tests (2 scenarios)
@@ -287,12 +288,31 @@ add_cli_test(simplemd 13_rmsd_mtd_legacy_ab)
 set_tests_properties(cli_simplemd_13_rmsd_mtd_legacy_ab PROPERTIES TIMEOUT 300 LABELS "simplemd;gfnff;rmsd_mtd")
 add_cli_test(simplemd 14_rmsd_mtd_coverage)
 set_tests_properties(cli_simplemd_14_rmsd_mtd_coverage PROPERTIES TIMEOUT 200 LABELS "simplemd;gfnff;rmsd_mtd")
+# Claude Generated (Jul 2026): RATTLE must not freeze inter-fragment motion (bias-under-constraints)
+add_cli_test(simplemd 15_rattle_mtd_fragments)
+set_tests_properties(cli_simplemd_15_rattle_mtd_fragments PROPERTIES TIMEOUT 250 LABELS "simplemd;gfnff;rmsd_mtd;rattle")
+
+# =============================================================================
+# ConfGen Tests (Claude Generated, Jul 2026): torsion/energy-decomposition ensemble analysis
+# =============================================================================
+add_cli_test(confgen 01_matched_pairs)
+set_tests_properties(cli_confgen_01_matched_pairs PROPERTIES TIMEOUT 250 LABELS "confgen;gfnff;conformer")
+add_cli_test(confgen 02_generate)
+set_tests_properties(cli_confgen_02_generate PROPERTIES TIMEOUT 300 LABELS "confgen;gfnff;conformer")
 
 # =============================================================================
 # ConfSearch Tests (Claude Generated, Jul 2026)
 # =============================================================================
 add_cli_test(confsearch 01_gfnff_smoke)
 set_tests_properties(cli_confsearch_01_gfnff_smoke PROPERTIES TIMEOUT 400 LABELS "confsearch;gfnff;rmsd_mtd")
+add_cli_test(confsearch 02_confgen_phase)
+set_tests_properties(cli_confsearch_02_confgen_phase PROPERTIES TIMEOUT 400 LABELS "confsearch;gfnff;confgen")
+add_cli_test(confsearch 03_two_stage_phase3b)
+set_tests_properties(cli_confsearch_03_two_stage_phase3b PROPERTIES TIMEOUT 400 LABELS "confsearch;gfnff;qmdff;dual_method")
+add_cli_test(confsearch 04_relax_pes_opt)
+set_tests_properties(cli_confsearch_04_relax_pes_opt PROPERTIES TIMEOUT 400 LABELS "confsearch;gfnff;qmdff;dual_method")
+add_cli_test(confsearch 05_seed_cold_bias)
+set_tests_properties(cli_confsearch_05_seed_cold_bias PROPERTIES TIMEOUT 600 LABELS "confsearch;gfnff;seeding")
 
 # =============================================================================
 # CG (Coarse Graining) Tests — disabled: -vtf command not implemented in main.cpp

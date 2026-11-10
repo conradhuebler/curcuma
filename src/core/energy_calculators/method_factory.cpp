@@ -193,6 +193,14 @@ static std::string resolveGpuMode(const json& config, const char* label) {
         return "none";
     }
     if (!gpu_plugin::available(gpu_mode)) {
+        // Claude Generated (Nov 2026, S0): the plugin exists but was refused (ABI version or Eigen alignment differs
+        // from this executable); the loader has already printed why, so do not claim it is missing.
+        const std::string rejected = gpu_plugin::rejectionReason(gpu_mode);
+        if (!rejected.empty()) {
+            curcuma::reportGpuFallback(std::string(label) + ": GPU plugin built from another source state (ABI/variant check), "
+                                       "calculation on the CPU", rejected);
+            return "none";
+        }
         std::string upper = gpu_mode;
         std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
         CurcumaLogger::warn(std::string(label) + ": GPU acceleration requested (-gpu " + gpu_mode
@@ -464,7 +472,25 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
     }
     const std::string gpu = resolveGpuMode(gfnff_config, "GFN-FF");
     fixEEQSolverChoice(gfnff_config, gpu);
-    if (gpu != "none") {
+    // Claude Generated (Nov 2026): the diagnostic factors hb_scale, repulsion_scale, dispersion_scale and coulomb_scale
+    // exist only in the CPU workspace (FFWorkspace::calcHydrogenBondsScaled, calcTermScaled, postProcess); the GPU kernels
+    // would ignore them, so any value other than 1.0 runs on the CPU (counted fallback, -gpu_strict stops).
+    auto scaleFactor = [&gfnff_config](const char* key) {
+        if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains(key)
+            && gfnff_config["gfnff"][key].is_number())
+            return gfnff_config["gfnff"][key].get<double>();
+        if (gfnff_config.contains(key) && gfnff_config[key].is_number())
+            return gfnff_config[key].get<double>();
+        return 1.0;
+    };
+    std::string cpu_only_scale;
+    for (const char* key : { "hb_scale", "repulsion_scale", "dispersion_scale", "coulomb_scale" })
+        if (scaleFactor(key) != 1.0)
+            cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("{} = {}", key, scaleFactor(key));
+    if (gpu != "none" && !cpu_only_scale.empty()) {
+        CurcumaLogger::warn("GFN-FF: " + cpu_only_scale + " is implemented on the CPU only; using CPU");
+        curcuma::reportGpuFallback("GFN-FF: a term-scale factor != 1 (" + cpu_only_scale + ") is not applied by the GPU path, calculation on the CPU", gpu);
+    } else if (gpu != "none") {
         CurcumaLogger::info("GFN-FF: using GPU acceleration (" + gpu + ")");
         if (auto m = gpu_plugin::createGfnff(gpu, gfnff_config))
             return m;   // the plugin logs why when it declines (e.g. Vulkan: shaders not ported)
@@ -646,6 +672,30 @@ bool MethodFactory::readsSharedScfScope(const std::string& method_name)
     auto in = [&m](const std::vector<std::string>& v) { return std::find(v.begin(), v.end(), m) != v.end(); };
     return m == "gfn1" || m == "gfn2" || m == "ngfn1" || m == "ngfn2" || isNativeNddo(m)
         || isExternalXtbGfn(m) || m.rfind("tblite-", 0) == 0 || in(m_tblite_methods) || in(m_ulysses_methods);
+}
+
+// Claude Generated (Nov 2026): see method_factory.h. The plugin classes (GFNFFGpuMethodImpl<Backend>) are not
+// visible here; they are recognised as "has a GFNFF object, but is not the CPU wrapper".
+bool MethodFactory::isGpuGfnffMethod(const ComputationalMethod& method)
+{
+    return method.gfnffInstance() != nullptr && dynamic_cast<const GFNFFComputationalMethod*>(&method) == nullptr;
+}
+
+// Claude Generated (Nov 2026, A3b guard): one decision for EnergyCalculator::setMolecule() and the deltaml base.
+bool MethodFactory::periodicCellNeedsCpu(const Mol& mol, const ComputationalMethod& method)
+{
+    if (!mol.m_has_pbc || !isGpuGfnffMethod(method))
+        return false;
+    // Claude Generated (Nov 2026, S1/S2): opt-in release of the device path. -gfnff.gpu_periodic true keeps the GPU:
+    // with coulomb_ewald true (default) as the S2 hybrid (local terms on the device, periodic EEQ and Ewald Coulomb on
+    // the host, periodic energy), with coulomb_ewald false as the S1 minimum-image Coulomb (non-periodic EEQ). A backend
+    // without the minimum-image kernels (ROCm) is refused by the wrapper's setMolecule() itself.
+    if (const GFNFF* g = method.gfnffInstance(); g && g->gpuPeriodicRequested())
+        return false;
+    CurcumaLogger::warn("periodic cell set: GPU path has no minimum image yet, using CPU");
+    curcuma::reportGpuFallback("GFN-FF: periodic cell set, GPU path has no minimum image yet, calculation on the CPU",
+                               fmt::format("{} atoms", mol.m_number_atoms));
+    return true;
 }
 
 void MethodFactory::applySharedScfScope(json& config, const std::string& method_name)

@@ -2,7 +2,7 @@
 
 User-facing commands built on `src/core`: optimisation, MD, conformer search and scan, RMSD, trajectory analysis,
 Hessian, docking. Energies and gradients always come from `EnergyCalculator`. Docs: [CONFSEARCH_DUAL_METHOD](../../docs/CONFSEARCH_DUAL_METHOD.md),
-[CONFSEARCH_RESTART](../../docs/CONFSEARCH_RESTART.md), [CONFSEARCH_ROADMAP](../../docs/CONFSEARCH_ROADMAP.md), BMT in [../tools/CLAUDE.md](../tools/CLAUDE.md).
+[CONFSEARCH_RESTART](../../docs/CONFSEARCH_RESTART.md), [CONFSEARCH_DEVELOPMENT_NOTES](../../docs/CONFSEARCH_DEVELOPMENT_NOTES.md) (detail bullets), [CONFSEARCH_POTENTIAL_REVIEW](../../docs/CONFSEARCH_POTENTIAL_REVIEW.md), [CONFSEARCH_ROADMAP](../../docs/CONFSEARCH_ROADMAP.md), BMT in [../tools/CLAUDE.md](../tools/CLAUDE.md).
 
 ## Layout and ownership
 
@@ -25,6 +25,7 @@ Hessian, docking. Energies and gradients always come from `EnergyCalculator`. Do
 
 ## Invariants and traps
 
+- Distance/dihedral restraints (`optimisation/geometry_restraints.h`) add their gradient in Eh/Angstrom, like `EnergyCalculator::Gradient()`; a Bohr factor makes the LBFGS line search stop with "zero step" (#39, test `test_geometry_restraints`). The driver's `evaluateEnergyAndGradient` already contains the restraints, so a primed evaluation must not add them again.
 - `-opt` PARAMs live in `curcumaopt.h` although `CurcumaOpt` is not built: the registry is generated from every header (`GLOB_RECURSE`), built or not
 - `-optimizer auto` (default) always means LBFGSpp; `selectOptimalOptimizer()` has no caller. `lbfgs` is the native L-BFGS; unknown names fall back to LBFGSpp
 - `OptimizerDriver` owns loop, convergence and output; every abort returns the last accepted structure, which `-opt` writes even if not converged
@@ -37,10 +38,19 @@ Hessian, docking. Energies and gradients always come from `EnergyCalculator`. Do
 - `RMSDDriver` writes `<target>.rmsd.json` (rmsd, rmsd_raw, permutation, reference_xyz, reorder_xyz, file names) to BMT and CWD, also without reordering
 - BMT via `initializeBMT()`: md, hessian, qmdfffit, confsearch, confscan, confstat, dock, rmsd, polymerbuild; via `BMTUtils::`: sp, opt, analysis
 - Analysis files: `basename.general.csv`, `basename.NNN.<type>.csv`, `basename.<type>_statistics.csv`
-- Pure-CG MD (`Molecule::isCGSystem()`, all atoms CG): timestep x10, PBC wrapping, VTF trajectory (`cg_write_vtf`)
 - `-md.seed` seeds the velocity draw (seed XOR geometry hash); default -1 = wall-clock second, 0 = natoms*T0: tests and replicate runs pass an explicit seed ([docs](../../docs/MD_SEED_AFTER_DEVEL_MERGE.md))
 - SimpleMD runs its `EnergyCalculator` one verbosity level below the run (Known Issue #44), its warnings at the run's level (`setWarnVerbosity`)
 - revgfnff MD step cap only in `topology_mode react`, by T_ref (max of all target temperatures): 0.125 fs <= 1000 K, else 0.03125 (`ApplyRevTimeStepCap`, docs/REV_GFNFF_STAGE1.md)
+- Pure-CG MD (`Molecule::isCGSystem()`, all atoms CG): timestep x10, VTF trajectory (no cell wrap since A6b: the cg energy does not read the cell) (`cg_write_vtf`)
+- SimpleMD wraps per step: `applyPeriodicBoundaryConditions()` (cell) only if `m_periodic_energy` (cell AND `EnergyCalculator::hasPeriodicEnergy()`, cached after `setMolecule`), then `wrapIntoContainer()` (`wall_potential pbc` stopgap), skipped with a periodic energy in a box (WP-PERIODIC-NONBONDED A6, A6b)
+- `m_periodic_energy` also selects the COM removal: translation only, -3 DOF; otherwise (no cell, or cell + non-periodic method) translation + rotation, -6 DOF (D1, A6b)
+- Per-step phase profile of SimpleMD: env `CURCUMA_MD_STEPPHASE=1`, one `MDPHASE` line per step on stderr (WP-PERIODIC-NONBONDED M1)
+- `-md -compute_pressure true` (WP-PERIODIC-NONBONDED N1): with a cell and the periodic CPU GFN-FF energy the status line gains P, <P> (bar), V (A^3), rho (g/cm^3), P = (2 Ekin + tr Xi)/(3 V) from `GFNFF::virial()` read in `FastEnergy()`; no effect without a cell; refused with RATTLE, `cleanenergy` or a non-periodic energy; a GPU-evaluated energy throws at the first step (no virial).
+- `-md -barostat berendsen|crescale` (WP-PERIODIC-NONBONDED N2, [docs/NPT.md](../../docs/NPT.md)): isotropic, every `pcoupl_interval` steps after the thermostat; scales cell + all positions (crescale: velocities 1/mu) and calls `EnergyCalculator::setUnitCell()` (GFN-FF only); cutoffs frozen at the start, `StopReason::CellLimit` + `<basename>.npt_limit.json` when the cell falls below one
+- Barostat placement: the next step's first half-kick uses the forces of the unscaled positions (no extra energy call; without a barostat bitwise the N1 step). Restart carries `cell` and the barostat state; the trajectory comment line ends with `unitcell a b c 90.0 90.0 90.0` only with a barostat
+- SimpleMD `print_frequency` is a time in fs (PARAM Double, `printDue()`); a restart re-seeds `m_rng` (explicit `-seed` wins over the file) and counts DOF via `countDegreesOfFreedom()` (WP-PERIODIC-NONBONDED F-MD)
+- A `Double` PARAM needs a floating default literal (`1000.0`): with `1000` the `std::any` cast fails, the key is missing from the defaults and `ConfigManager::get` throws (F-MD)
+- RATTLE uses raw distances (list and loops): valid through cell wraps (whole fragments move), but an input bond across a face stays unconstrained (warned, `rattleCrossingBonds()`); the 1-3 list only finds i > j > k chains (M1, TODO.md)
 
 ## Status
 
