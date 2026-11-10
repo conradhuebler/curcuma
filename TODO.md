@@ -187,6 +187,8 @@ Stand.
 - **H...Cl-Bindungserkennung als Energiestufe** (2026-10-25, starrer Scan n=1): frische GFN-FF-Topologie gibt +34 kcal/mol bei 1,7->1,6 A (ohne Gruppen),
   +50 bei 1,8->1,7 A mit Gruppen (Pass-2-Radien mit q(Cl) = -1), dazu -21 bei 1,2 A (N-Cl); ORCA/GFN2 glatt. In MD nicht erreicht; `auto` baut dort die
   Topologie ohne Bindungsterme neu, Gruppen bleiben ungeprueft (Codelesen). Entscheidung offen. [docs/POLYMERBUILD_CHARGE.md](docs/POLYMERBUILD_CHARGE.md)
+- **revgfnff mit Zelle, offene Teile (11a5b765, 🤖/⚙️, 2026-11-10)**: `topology_mode react` und `rev_charge_model sqe` mit Zelle werden abgelehnt (Virial je Ecke und Übergangsterm fehlen; die Ewald-EEQ kennt das Split-Charge-System nicht); GFN-FF lehnt Zellen unter etwa 42,5 Bohr ab (feste HB-/Repulsions-/XB-Radien), `revgfnff_pbc` testet daher 64 H2O bei 0,15 g/cm3 und eine Zundel-Box; Flüssigdichte nur durch einen FD-Gradient an drei Atomen der 432-H2O-Box belegt (Rest 1e-5 Eh/A wie bei gfnff, #21). Dazu: NVE-Drift revgfnff -8,4e-7 Eh/Schritt bei 0,5 fs gegen gfnff -1,7e-8 (auch ohne Zelle; bei 0,25 fs -4,9e-8, n = 1).
+- **FD-Virial in einer netto geladenen Zelle (gfnff und revgfnff, vorbestehend)**: H3O+ in der Box, isotropes FD verfehlt das analytische Virial um 0,019 Eh; Ursache nicht untersucht (Verdacht: neutralisierender Hintergrund der Ewald-Summe, unbelegt). Betrifft Ionen in Lösung unter NPT.
 
 ## 2. Leistung
 
