@@ -623,6 +623,19 @@ low; a weaker term (c about 0.07) would interpolate the density to about 0.995 a
 structure (linear interpolation of three means, n = 1 baseline). Gas phase (WATER27 clusters, error of the binding energy
 against r2SCAN-3c, median |error| / mean): off 6.77 / +8.26, B 3.46 / +4.50, A 3.10 / +0.84 kcal/mol; the dimer is unchanged.
 
+**Round 2 (Nov 10, 2026): adjacent-pair term `hb_coop_term`, own component like ATM, on by default in `revgfnff`, off and
+bitwise in `gfnff`** ([REV_GFNFF_HB_COOPERATIVITY.md](REV_GFNFF_HB_COOPERATIVITY.md)): E = k_motif F F (L L)^m over pairs
+of H-bonds sharing a molecule (chain / double donor / double acceptor; F = erf count x exp(-beta (r - 1.9 A)), L =
+linearity), no angle factor at the shared molecule because the r2SCAN-3c three-body energy of a chain trimer is
+independent of that angle (9-point scan, -0.52 to -0.59 kcal/mol from 75 to 180 deg). Fit to the many-body deficit of
+98 r2SCAN-3c geometries (dataset clusters, thermal snapshots n = 3-6, chain): k_seq -1.10, k_dd +0.05, k_aa +2.34,
+beta 1 /A, m 1; train rms 0.56, leave-one-family-out test 0.61 kcal/mol (round-1 factor refit: 1.15 / 1.25; its
+dataset-fitted values 2.6 on the thermal geometries); octamer d2d snapshots (test only, n = 5): 0.81 against 5.2 (A)
+and 2.8 (B). Liquid test (3 seeds each): structure repaired like round 1 (g_OO minimum 3.29 A, coordination 4.8, <q>
+0.64) but density unchanged, 1.023 +- 0.011 (off: 1.023 +- 0.010, n = 4): the +2.6 % density excess is a two-body
+problem, not cooperativity. GMTKN55 HB subsets within 0.02 except WATER27 21.4 -> 18.8 (better) and SCONF 2.24 -> 3.07
+(worse). Open: two-body O...O curve and angular form (#20), SCONF over-stabilisation, non-water donors/acceptors.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

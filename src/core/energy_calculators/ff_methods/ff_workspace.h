@@ -61,6 +61,7 @@ struct FFEnergyComponents {
     double bonded_rep = 0, nonbonded_rep = 0;   // GFN-FF exponential repulsion
     double coulomb = 0, hbond = 0, xbond = 0;
     double atm = 0, batm = 0, stors = 0;
+    double hbcoop = 0;                          // adjacent-H-bond cooperativity term (Claude Generated, Nov 2026, rev-gfnff; own component like atm)
     double over_coord = 0;                      // rev-gfnff stage 1: over-coordination penalty (Sep 2026)
     double sqe_hardness = 0;                    // rev-gfnff stage 2: bond hardness 1/2 kappa_ij p_ij^2 (Sep 2026)
     // Claude Generated (Nov 2026, A3c): homogeneous long-range D4 tail, periodic cell only (0 otherwise);
@@ -81,6 +82,7 @@ struct FFEnergyComponents {
         bonded_rep = nonbonded_rep = 0;
         coulomb = hbond = xbond = 0;
         atm = batm = stors = 0;
+        hbcoop = 0;
         over_coord = 0;
         sqe_hardness = 0;
         disp_tail = 0;
@@ -96,6 +98,7 @@ struct FFEnergyComponents {
         bonded_rep += o.bonded_rep; nonbonded_rep += o.nonbonded_rep;
         coulomb += o.coulomb; hbond += o.hbond; xbond += o.xbond;
         atm += o.atm; batm += o.batm; stors += o.stors;
+        hbcoop += o.hbcoop;
         over_coord += o.over_coord;
         sqe_hardness += o.sqe_hardness;
         disp_tail += o.disp_tail;
@@ -114,7 +117,7 @@ struct FFEnergyComponents {
         return bond + angle + dihedral + inversion + dispersion +
                vdw + rep +
                bonded_rep + nonbonded_rep + coulomb + hbond + xbond +
-               atm + batm + stors + over_coord + sqe_hardness + disp_tail;  // disp_tail last: + 0.0 leaves the sum unchanged without a cell
+               atm + batm + stors + over_coord + sqe_hardness + hbcoop + disp_tail;  // disp_tail last: + 0.0 leaves the sum unchanged without a cell
     }
 };
 
@@ -144,6 +147,7 @@ struct FFVirialComponents {
     Eigen::Matrix3d coulomb;      ///< Coulomb pair term (plain, or Ewald real + reciprocal)
     Eigen::Matrix3d coulomb_bg;   ///< Ewald neutralising and Gaussian background: (E_bg + E_gbg) * I
     Eigen::Matrix3d hbond, xbond, batm, atm;
+    Eigen::Matrix3d hbcoop;       ///< adjacent-H-bond cooperativity term (Nov 2026)
     Eigen::Matrix3d cn_bond, cn_dispersion, cn_coulomb; ///< CN chain rule, attributed as the gradient components are
     // Claude Generated (Nov 2026, rev-gfnff with a cell): the rev-gfnff terms that write the gradient on the main thread,
     // outside the bonded kernels (pair virial of the minimum-image pair vector, as virialPair). Zero for plain gfnff.
@@ -154,7 +158,7 @@ struct FFVirialComponents {
     {
         for (Eigen::Matrix3d* m : { &bond, &angle, &dihedral, &inversion, &stors, &dispersion, &disp_tail, &tail_lrc,
                  &repulsion, &coulomb, &coulomb_bg, &hbond, &xbond, &batm, &atm, &cn_bond, &cn_dispersion, &cn_coulomb,
-                 &share, &over_coord })
+                 &share, &over_coord, &hbcoop })
             m->setZero();
     }
     FFVirialComponents& operator+=(const FFVirialComponents& o)
@@ -164,6 +168,7 @@ struct FFVirialComponents {
         coulomb += o.coulomb; coulomb_bg += o.coulomb_bg; hbond += o.hbond; xbond += o.xbond;
         batm += o.batm; atm += o.atm; cn_bond += o.cn_bond; cn_dispersion += o.cn_dispersion; cn_coulomb += o.cn_coulomb;
         share += o.share; over_coord += o.over_coord;
+        hbcoop += o.hbcoop;
         return *this;
     }
     /// Per-energy-term totals (kernel part plus its CN chain-rule part), matching the FFEnergyComponents fields;
@@ -175,7 +180,7 @@ struct FFVirialComponents {
     Eigen::Matrix3d total() const
     {
         return bondTotal() + angle + dihedral + inversion + stors + dispersionTotal() + repulsion + coulombTotal()
-            + hbond + xbond + batm + atm + over_coord;
+            + hbond + xbond + batm + atm + over_coord + hbcoop;
     }
     /// V-LRC: the virial of the reported pressure, total() + tail_lrc (bitwise total() when tail_lrc is zero)
     Eigen::Matrix3d pressureTotal() const { return total() + tail_lrc; }
@@ -192,11 +197,13 @@ struct FFTermTimings {
     double bonds = -1, angles = -1, dihedrals = -1, inversions = -1, stors = -1;
     double dispersion = -1, bonded_rep = -1, nonbonded_rep = -1;
     double coulomb = -1, hbond = -1, xbond = -1, atm = -1, batm = -1;
+    double hbcoop = -1;
 
     void reset() {
         bonds = angles = dihedrals = inversions = stors = -1;
         dispersion = bonded_rep = nonbonded_rep = -1;
         coulomb = hbond = xbond = atm = batm = -1;
+        hbcoop = -1;
     }
     // Sum across partitions: -1 means "not measured" — only sum positive contributions.
     static void merge(double& dst, double src) {
@@ -210,7 +217,7 @@ struct FFTermTimings {
         merge(stors, o.stors); merge(dispersion, o.dispersion);
         merge(bonded_rep, o.bonded_rep); merge(nonbonded_rep, o.nonbonded_rep);
         merge(coulomb, o.coulomb); merge(hbond, o.hbond); merge(xbond, o.xbond);
-        merge(atm, o.atm); merge(batm, o.batm);
+        merge(atm, o.atm); merge(batm, o.batm); merge(hbcoop, o.hbcoop);
         return *this;
     }
 };
@@ -233,7 +240,7 @@ struct FFAccumulator {
 
     // Optional per-component gradients (only allocated if store_components=true)
     GeoGradMatrix grad_bond, grad_angle, grad_torsion, grad_repulsion;
-    GeoGradMatrix grad_coulomb, grad_dispersion, grad_hb, grad_xb, grad_batm, grad_atm;
+    GeoGradMatrix grad_coulomb, grad_dispersion, grad_hb, grad_xb, grad_batm, grad_atm, grad_hbcoop;
 
     bool has_components = false;
 
@@ -277,7 +284,7 @@ struct FFAccumulator {
             };
             resetMat(grad_bond); resetMat(grad_angle); resetMat(grad_torsion);
             resetMat(grad_repulsion); resetMat(grad_coulomb); resetMat(grad_dispersion);
-            resetMat(grad_hb); resetMat(grad_xb); resetMat(grad_batm); resetMat(grad_atm);
+            resetMat(grad_hb); resetMat(grad_xb); resetMat(grad_batm); resetMat(grad_atm); resetMat(grad_hbcoop);
         }
     }
 };
@@ -826,6 +833,7 @@ public:
     const GeoGradMatrix& gradientXB() const { return m_result_grad_xb; }
     const GeoGradMatrix& gradientBATM() const { return m_result_grad_batm; }
     const GeoGradMatrix& gradientATM() const { return m_result_grad_atm; }
+    const GeoGradMatrix& gradientHBCoop() const { return m_result_grad_hbcoop; }
 
     // === Configuration ===
 
@@ -1039,6 +1047,28 @@ public:
     double hbAntiCooperativity() const { return m_hb_anticoop; }
     bool hbCooperativityActive() const { return m_hb_coop != 0.0 || m_hb_anticoop != 0.0; }
 
+    /// Adjacent-H-bond cooperativity term (Claude Generated, Nov 2026, rev-gfnff, docs/REV_GFNFF_HB_COOPERATIVITY.md).
+    /// An own energy component like the ATM term (FFEnergyComponents::hbcoop, virial.hbcoop, gradientHBCoop()),
+    /// the HB term itself stays the reference value. Over every pair of donor-bonded H-bond triples (cases 2-4)
+    /// that share a molecule M:  seq: M accepts t and donates t' (chain A-H...M-H'...C), dd: M donates both,
+    /// aa: M accepts both;  E = k_motif F_t F_t' (L_t L_t')^m G(theta),  F = w exp(-beta (r_HB - r0)), w = the erf count of the HB coordination
+    /// number on r_HB (exactly 0 beyond 1.22 r_cov, so smooth under list rebuilds), L = (1 - cos(A-H...B))/2
+    /// (linearity, 1 for a straight bond), G = exp(-kappa (cos theta - cos theta0)^2) with theta the angle at M
+    /// between the two hydrogens of the pair (H_in...M...H_own for seq, the two incoming H for aa; G = 1 for dd,
+    /// whose angle is the intramolecular HOH angle). k in Eh (negative = cooperative). Positions in a frame anchored
+    /// on M (minimum image), gradient analytic, virial by the row contraction of the term. Off = the former code.
+    struct HBCoopParams {
+        bool enabled = false;
+        double k_seq = 0.0, k_dd = 0.0, k_aa = 0.0;  ///< Eh
+        double kappa = 0.0;                           ///< angle factor off by default (the chain scan shows no theta dependence)
+        double cos0 = -1.0 / 3.0;                     ///< cos(109.47 deg)
+        int lin_power = 1;                            ///< m
+        double beta = 1.0;                            ///< radial factor exp(-beta (r_HB - r0)) per bond, 1/Bohr units set by the caller
+        double r0 = 1.9 / 0.52917721067;              ///< Bohr (1.9 A)
+    };
+    void setHBCoopTerm(const HBCoopParams& p) { m_hbcoop = p; }
+    const HBCoopParams& hbCoopTerm() const { return m_hbcoop; }
+
     /// Diagnostic factors on three further GFN-FF terms (PARAMs gfnff.repulsion_scale, dispersion_scale,
     /// coulomb_scale; Claude Generated Nov 2026, "term-scale" switches, docs/REV_GFNFF_TODO.md #19). Same scheme as
     /// hb_scale: 1.0 (default, the reference) runs the unchanged kernels; any other value runs the unchanged kernel
@@ -1190,6 +1220,14 @@ private:
     std::vector<int> m_hb_coop_acc_off, m_hb_coop_acc_list;  ///< CSR by acceptor atom B: the entries this atom accepts
     std::vector<int> m_hb_coop_don_off, m_hb_coop_don_list;  ///< CSR by donor atom A: the entries this atom donates
     void computeHBCooperativityCounts();  ///< main thread, before the partitions (reads m_geometry and m_hbonds)
+    HBCoopParams m_hbcoop;                ///< adjacent-pair cooperativity term (setHBCoopTerm); enabled = false is the reference
+    struct HBCoopTriple { int A, H, B; };
+    struct HBCoopPair { int motif; int t1, t2; int M; };  ///< motif 0 seq (t1 accepted by M, t2 donated), 1 dd, 2 aa
+    std::vector<HBCoopTriple> m_hbcoop_tr;
+    std::vector<HBCoopPair> m_hbcoop_pairs;
+    void buildHBCoopPairs();              ///< main thread, once per evaluation: triples with w > 0 and their adjacent pairs
+    void calcHBCoop(int p);
+    template <bool VIRIAL> void calcHBCoopImpl(int p);
     double m_repulsion_scale = 1.0;           ///< term-scale diagnostic factors (setRepulsionScale, ...); 1.0 = reference, plugin ABI 7
     double m_dispersion_scale = 1.0;
     double m_coulomb_scale = 1.0;
@@ -1298,7 +1336,7 @@ private:
     // WP-G: RowMajor result gradient buffers
     GeoGradMatrix m_result_grad_bond, m_result_grad_angle, m_result_grad_torsion;
     GeoGradMatrix m_result_grad_repulsion, m_result_grad_coulomb, m_result_grad_dispersion;
-    GeoGradMatrix m_result_grad_hb, m_result_grad_xb, m_result_grad_batm, m_result_grad_atm;
+    GeoGradMatrix m_result_grad_hb, m_result_grad_xb, m_result_grad_batm, m_result_grad_atm, m_result_grad_hbcoop;
 
     // === Core execution ===
     void executeGFNFF(int partition);

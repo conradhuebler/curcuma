@@ -180,13 +180,14 @@ struct GFNFFEnergyReport {
     double hbond_case1 = 0, hbond_case2 = 0, hbond_case3 = 0, hbond_case4 = 0;
     int hbond_case1_count = 0, hbond_case2_count = 0, hbond_case3_count = 0, hbond_case4_count = 0;
     double hbond_coop = 0;  ///< hb_cooperativity part of hbond (Nov 2026); 0 with the switch off
+    double hbcoop = 0;      ///< adjacent-H-bond cooperativity term, own component (Nov 2026, rev-gfnff)
     double total = 0;
 
     // Per-term timing: cpu_sum (across all threads), gpu (phase wall-clock); -1 = N/A
     struct TermTiming { double cpu_sum = -1.0, gpu = -1.0; };
     TermTiming t_bond, t_angle, t_dihedral, t_inversion, t_stors;
     TermTiming t_dispersion, t_bonded_rep, t_nonbonded_rep;
-    TermTiming t_coulomb, t_hbond, t_xbond, t_atm, t_batm;
+    TermTiming t_coulomb, t_hbond, t_xbond, t_atm, t_batm, t_hbcoop;
 
     // Gradient
     double gradient_norm = -1.0;
@@ -482,6 +483,13 @@ PARAM(hb_update_rmsd_bohr, Double, 0.3, "Rebuild the HB/XB lists once sqrt(sum d
 PARAM(hb_update_force_every, Int, 10, "Also rebuild the HB/XB lists every N energy calls, since the displacement trigger rarely fires in large systems. 0 = trigger only, 1 = every call.", "HB/XB", {})
 PARAM(hb_scale, Double, 1.0, "Diagnostic factor on the GFN-FF hydrogen-bond energy (case 1-4 triples, energy, gradient and virial); 1.0 is the reference; any other value deviates from the reference parametrisation. Not scaled: HB detection, HB-CN modulation of the X-H bond strength, halogen bonds. CPU only (-gpu falls back to the CPU).", "HB/XB", {})
 PARAM(hb_cooperativity, Double, 0.0, "rev-gfnff candidate (Nov 2026, AI-generated, machine-tested): cooperative strengthening of the donor-bonded hydrogen bonds. Each triple A-H...B (cases 2-4) is multiplied by 1 + c S - a T (a = hb_anticooperativity), S = smooth count of the other H-bonds the donor A accepts plus those the acceptor B donates (0.5 (1 + erf(-27.5 (r - r_cov)/r_cov)) of their H...acceptor distances, the HB-CN form; the two bonds between the same pair of molecules are excluded). An isolated dimer is unchanged (S = 0); a chain gets S = 1, a ring S = 2 per bond, liquid water about 3.5. Energy, gradient and virial are consistent; smooth under list rebuilds. 0 (default) is the reference. Not scaled: HB detection, HB-CN modulation of the X-H bonds, halogen bonds. CPU only (-gpu falls back to the CPU). Docs: docs/REV_GFNFF_HB_COOPERATIVITY.md.", "HB/XB", {})
+PARAM(hb_coop_term, String, "auto", "rev-gfnff (Nov 2026, AI-generated, machine-tested): adjacent-H-bond cooperativity as an own energy component (reported as HB cooperativity, like ATM): for every pair of donor-bonded H-bonds that share a molecule, E = k F F (L L)^m G(theta) with F = w exp(-beta (r - 1.9 A)), w the erf count of the H...acceptor distance (0 beyond about 2.75 A), L the linearity of each bond, G = exp(-kappa (cos theta - cos 109.47)^2) of the angle at the shared molecule between the two hydrogens (chain and double-acceptor motifs; 1 for the double donor). auto = on for method revgfnff, off for gfnff (bitwise reference); on / off force it. Parameters hb_coop_k_seq (chain), hb_coop_k_dd (double donor), hb_coop_k_aa (double acceptor) in kcal/mol, hb_coop_kappa, hb_coop_lin_power. Fitted to the r2SCAN-3c many-body energy of water clusters only. CPU only. Docs: docs/REV_GFNFF_HB_COOPERATIVITY.md.", "HB/XB", {})
+PARAM(hb_coop_k_seq, Double, -1.10, "hb_coop_term: energy (kcal/mol) of a chain pair A-H...M-H...C at w = L = G = 1 (negative = cooperative).", "HB/XB", {})
+PARAM(hb_coop_k_dd, Double, 0.05, "hb_coop_term: energy (kcal/mol) of a double-donor pair (M donates both bonds; positive = anti-cooperative).", "HB/XB", {})
+PARAM(hb_coop_k_aa, Double, 2.34, "hb_coop_term: energy (kcal/mol) of a double-acceptor pair (M accepts both bonds) at G = 1.", "HB/XB", {})
+PARAM(hb_coop_kappa, Double, 0.0, "hb_coop_term: width of the angle factor G = exp(-kappa (cos theta - cos 109.47 deg)^2) at the shared molecule (chain and double-acceptor pairs); 0 (default) = no angle dependence: the r2SCAN-3c three-body energy of a chain trimer is independent of this angle (docs).", "HB/XB", {})
+PARAM(hb_coop_beta, Double, 1.0, "hb_coop_term: radial factor exp(-beta (r_HB - 1.9 A)) per H-bond of the pair, beta in 1/A; 0 = none.", "HB/XB", {})
+PARAM(hb_coop_lin_power, Int, 1, "hb_coop_term: exponent m of the linearity factor (L_t L_t')^m, L = (1 - cos(A-H...B))/2; 0 = no linearity dependence.", "HB/XB", {})
 PARAM(hb_anticooperativity, Double, 0.0, "rev-gfnff candidate (Nov 2026, AI-generated, machine-tested), companion of hb_cooperativity: weakening factor a of a donor-bonded hydrogen bond A-H...B by the other H-bonds its donor A donates and its acceptor B accepts (double-donor / double-acceptor motifs), T = their smooth count (same erf form), factor 1 + c S - a T. Rings and chains have T = 0; prism/cage hexamers T about 1 to 1.3 per bond, liquid water about 1.9. 0 (default) is the reference. CPU only.", "HB/XB", {})
 PARAM(repulsion_scale, Double, 1.0, "Diagnostic factor on the GFN-FF repulsion energy (bonded and non-bonded exponential repulsion, energy, gradient and virial); 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Advanced", {})
 PARAM(dispersion_scale, Double, 1.0, "Diagnostic factor on the GFN-FF D4 dispersion: pair term with its dC6/dCN force, and with a cell the homogeneous tail (E6 and E8, its dE/dCN force, its virial and the pressure_lrc correction); energy, gradient and virial. The ATM three-body term and BATM are not scaled. 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Dispersion", {})
@@ -2951,6 +2959,8 @@ public:
      * Claude Generated (Dec 2025): ATM energy accessor via ForceField
      */
     double ATMEnergy() const;
+    /// Adjacent-H-bond cooperativity term (Nov 2026, rev-gfnff), Eh; 0 unless hb_coop_term is on. Claude Generated.
+    double HBCoopEnergy() const { return m_workspace ? m_workspace->energyComponents().hbcoop : 0.0; }
 
     // =================================================================================
     // Per-Component Gradient Decomposition (Claude Generated February 2026)

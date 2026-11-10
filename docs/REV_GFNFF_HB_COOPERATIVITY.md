@@ -1,4 +1,147 @@
-# Cooperative hydrogen bonds in GFN-FF: `-gfnff.hb_cooperativity` / `-gfnff.hb_anticooperativity` (Nov 10, 2026)
+# Cooperative hydrogen bonds in GFN-FF (rev-gfnff): the adjacent-pair term `hb_coop_term` (Nov 10, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested, **not** human production tested. Entry #22 in [REV_GFNFF_TODO.md](REV_GFNFF_TODO.md);
+the water-density experiment is #20. Two implementations exist; the first (multiplicative factor on the HB term,
+`hb_cooperativity` / `hb_anticooperativity`, section "Round 1" below) is the **comparison basis**, the second (this
+section) is the term: an own energy component like the ATM three-body dispersion, **on by default in `revgfnff`**
+(`hb_coop_term auto`), off and bitwise reference in `gfnff`.
+
+## The term
+
+For every pair of donor-bonded hydrogen-bond triples t = A-H...B (cases 2 to 4 of the GFN-FF HB list) that share a
+molecule M, one energy contribution
+
+    E_pair = k_motif * F_t F_t' * (L_t L_t')^m * G(theta)
+
+- motifs: **seq** (chain, M accepts t and donates t', A-H...M-H...C), **dd** (M donates both), **aa** (M accepts both);
+  three distinct molecules for seq, the same donor or the same acceptor for dd / aa;
+- F = w(r_HB) exp(-beta (r_HB - 1.9 A)); w = 1/2 (1 + erf(-27.5 (r - r_cov)/r_cov)), r_cov = 1.78 * 4/3 (r_D3(H) +
+  r_D3(B)) (the HB-coordination-number form of GFN-FF, exactly 0 beyond 1.22 r_cov = 2.75 A for O...H, so the term is
+  smooth under candidate-list rebuilds); the radial factor exp(-beta dr) carries the distance dependence of the
+  three-body energy that w alone does not have;
+- L = (1 - cos(A-H...B))/2, the linearity of each bond (1 = straight);
+- G = exp(-kappa (cos theta - cos 109.47 deg)^2), theta = angle at M between the two hydrogens of the pair (for dd the
+  intramolecular HOH angle, G = 1). **Default kappa = 0**: measured, see the chain scan below.
+- Parameters (PARAMs, kcal/mol, 1/A): `hb_coop_k_seq`, `hb_coop_k_dd`, `hb_coop_k_aa`, `hb_coop_beta`,
+  `hb_coop_kappa`, `hb_coop_lin_power` (m); `hb_coop_term auto|on|off`. Reported at verbosity 2 as "HB cooperativity",
+  `FFEnergyComponents::hbcoop`, `GFNFF::HBCoopEnergy()`, virial component `hbcoop`, gradient component
+  `gradientHBCoop()`. Code: `FFWorkspace::buildHBCoopPairs()` (main thread, per evaluation, from the HB list) and
+  `calcHBCoopImpl<VIRIAL>` in `ff_workspace_gfnff.cpp`; positions in a frame anchored on M (minimum image), analytic
+  gradient of F, L and G, virial by the row contraction of the term (`VirialTermRows`). The HB term, its detection
+  and the HB-CN bond modulation are untouched.
+- Default mechanism: `hb_coop_term auto` resolves to on when `m_rev_settings.enabled` (method `revgfnff`), off for
+  `gfnff`; the hardcoded fallbacks in `GFNFF::GFNFF(const json&)` are the defaults (registry caveat of the rev flags).
+
+### Why this form (measured)
+
+1. Chain trimer angle scan (scan3.py; D-H...M-H...C built from the dataset dimer, third water at r(H...O_M) = 1.95 A,
+   rotated so that theta(H_in-O_M-H_own) runs 60 to 180 deg; r2SCAN-3c and gfnff MBE at every point, n = 9 points):
+   the reference three-body energy is -0.52 to -0.59 kcal/mol from 75 to 180 deg (-0.31 at 60 deg, where the third
+   water touches C), gfnff +0.16 to -0.29: the deficit -0.47 to -0.59 is **independent of theta**. A tetrahedral
+   angle factor at the shared molecule (the second hypothesis of #20) is therefore not supported: kappa = 0.
+   The angular defects of the two-body HB form (round 1 dimer scans: donor bend too steep, acceptor flap minimum
+   off) remain and cannot be addressed by a three-body term, which vanishes on a dimer.
+2. The pair energy depends on the bond lengths: compact ring clusters (r_HB 1.7 to 1.8 A) show -1.4 to -1.9 kcal/mol
+   per chain pair, the chain scan (1.95 A) -0.55: beta = 1 /A per bond fits best in leave-one-family-out validation
+   (beta 0: test rms 0.80, 1: 0.65, 2: 1.00 at m = 1, kappa = 0, data of 84 geometries).
+3. Model selection on 98 geometries (LOFO test rms, kcal/mol): m = 1, kappa = 0, beta = 1: 0.61 (train 0.56);
+   m = 2: 0.59; m = 0: 0.64; beta = 0: 0.80; beta = 2: 0.71; kappa = 2 would give 0.50 to 0.55 but contradicts the chain
+   scan (a factor 2.4 between 60 and 180 deg where the reference varies by 20 %), so it is not used; kappa = 8 (the
+   9-cluster fit of the first attempt) gives a wrong angular shape (chain residuals -0.5 to +0.7). Chosen: m = 1,
+   kappa = 0, beta = 1 /A, **k_seq = -1.10, k_dd = +0.05, k_aa = +2.34 kcal/mol** (the double-acceptor motif carries the
+   anti-cooperativity, the double donor is neutral within the data).
+
+### Fit and validation (r2SCAN-3c only, frozen geometries)
+
+Data: the 10 WATER27 neutral clusters at the dataset geometries (round 1), thermal snapshots from short GFN-FF MD
+of every cluster (gen_snapshots.py: 20 each for n = 3, 4, 5 at 200 K; 5 per hexamer and octamer isomer at 150 K;
+2 per 20-mer at 100 K, totals only) with a full MBE to third order (monomers, dimers, trimers, full cluster:
+2 899 r2SCAN-3c single points, `energies2.json`), and the 9 chain-scan points. Target D = (E3 + E4+)(r2SCAN-3c) -
+(E3 + E4+)(gfnff). Fit: linear least squares of (k_seq, k_dd, k_aa) at fixed (m, kappa, beta) on a grid, model
+selection by leave-one-family-out (LOFO) test error, families = cluster isomer (all snapshots of one isomer leave
+together) and the chain.
+
+Numbers (98 geometries at the time of the fit: 10 dataset clusters, 63 snapshots n = 3-5, 24 hexamer snapshots,
+9 chain points; the octamer snapshots were still running and are reported as test data in the TODO entry):
+
+| model | train rms | LOFO test rms | worst family (rms) |
+|---|---|---|---|
+| off (D itself) | 4.17 | - | octamers 12 |
+| **adjacent-pair term** (this) | **0.56** | **0.61** | H2O6c2 ring hexamer 0.89 |
+| multiplicative round-1 form, refit (c 0.175, a 0.099) | 1.15 | 1.25 | H2O6c 4.6 at the round-1 values |
+| round-1 values c 0.30 / a 0.31 (fitted on the 9 dataset clusters) | 2.60 | - | H2O6c 4.61 |
+| round-1 variant B c 0.15 / a 0.16 | 1.51 | - | H2O8s4 6.48 |
+
+Reading: the round-1 factor, fitted on compact minima, does not transfer to thermal geometries (its S/T counts
+saturate at w = 1 and carry no distance dependence); the pair term with the radial factor does (LOFO 0.61 against
+1.25). Per family (pair term, rms): trimer 0.36, tetramer 0.54, pentamer 0.61, prism 0.12, book 0.71, cage 0.84,
+ring hexamer 0.89, octamers 0.35 / 0.81, chain 0.44.
+
+Total binding energies (gfnff - r2SCAN-3c, 89 geometries with a full MBE): off median -2.91 (mean -1.98, max 15.6),
+with the term -5.25 (mean -5.53, max 14.6): the thermal snapshots are **over**bound by the two-body part (the dimer
+scan of round 1: GFN-FF 0.7 to 0.8 too deep between 2.8 and 3.0 A), which partly compensated the missing many-body
+energy; the term removes the compensation. The dataset minima improve (+4.7 ... +15.6 -> about -5 ... +5), the
+thermal ones get worse. The two-body error is the next open item, not a scale factor.
+
+### Acceptance (CPU, machine)
+
+- `gfnff` (auto = off) and `revgfnff -gfnff.hb_coop_term off`: `-sp` energies and `-dump_gradient` md5 bitwise equal to
+  the binary of f11cc133 on 9 structures x 1/4 threads (36/36, `accept_r2.sh`); ctest `gfnff_hb_cooperativity` (f):
+  total energy and gradient of `gfnff` bitwise with and without the key on dimer, 21-atom cluster, cluster in a cell.
+- Energy identity: hbcoop = an independent evaluation of the pair sum in the test (relative 5e-16), EEQ charges bitwise
+  unchanged, E_tot(on) - E_tot(ref) = hbcoop.
+- FD gradient (Angstrom, Richardson, with the term on): unit test dimer 9e-12, 21-atom network 3.7e-11, in a cell
+  5.2e-11, 60-atom cluster 1.0e-10 Eh/A (limit 1e-6 max|g|); CLI `-dump_gradient` vs `-sp` (15-digit term block):
+  prism hexamer 3.4e-11 (gfnff + on), cage hexamer 2.5e-11 (revgfnff default); see also the entries below.
+- FD virial (cell, isotropic strain 1e-5): term component 1.9e-8 relative (limit 1e-6), other components bitwise.
+- Atom permutation (60 atoms): hbcoop invariant to 1e-18 Eh.
+- ctest labels gfnff, rev, react, pbc in the worktree: 143 tests, 100 % passed (xtb_cpscf, cli_deltaml_04,
+  cli_simplemd_18 excluded: red before this work; 3 GPU tests skipped).
+- GPU: `hb_coop_term on` with `-gpu` falls back to the CPU (counted); `revgfnff` is CPU-only anyway; not run-tested.
+
+### Liquid test (not fitted; 432 H2O, protocol of #20: 20 ps NPT Berendsen + 20 ps production, CSVR, 0.5 fs, 4 threads,
+start = equilibrated gfnff box A2_box432_s1; last 10 ps of the production, `analyse10.py`)
+
+| variant | n | density g/cm3 (mean, run spread) | g_OO max A / height | g_OO min A | CN | <q> | HB/mol | Delta E_pot kcal/mol/mol |
+|---|---|---|---|---|---|---|---|---|
+| off (gfnff; seeds 14021, 14121, 14221, 14021 with 40 ps NPT) | 4 | 1.023 (1.010 - 1.033) | 2.917 / 2.98 | 3.86 | 7.9 | 0.543 | 3.62 | -9.20 |
+| **adjacent-pair term** (k -1.13 / -0.14 / 2.54, beta 1, m 1; seeds 14021, 14121, 14221) | 3 | **1.023 (1.014 - 1.035)** | 2.844 / 3.33 | 3.29 | 4.8 | 0.643 | 3.85 | -11.65 |
+| round-1 factor A (c 0.30 / a 0.33) | 2 | 0.973 (0.971 - 0.976) | 2.909 / 3.71 | 3.33 | 4.8 | 0.660 | 3.93 | -12.89 |
+| round-1 factor B (c 0.15 / a 0.16) | 3 | 0.980 (0.975 - 0.988) | 2.914 / 3.45 | 3.48 | 5.5 | 0.622 | 3.85 | -11.14 |
+| experiment (secondary, #20) | | 0.997 | about 2.8 / 2.75-2.8 | 3.3-3.4 | 4.3-4.5 | ? | | Delta H_vap 10.52 |
+
+Reading (n as given; K7 failed on the Epot/T trends in 10 of 12 runs as in #20): the pair term repairs the structure like
+the round-1 factor (first minimum 3.86 -> 3.29 A, coordination 7.9 -> 4.8, <q> 0.54 -> 0.64, first maximum 2.92 ->
+2.84 A, now at the experimental position) but, unlike the factor, leaves the density unchanged (1.023 +- 0.011 against
+1.023 +- 0.010); Delta H_vap 8.9 -> 11.4 kcal/mol (experiment 10.5): overbound by about 0.9. The liquid runs used the
+parameter set fitted before the hexamer snapshots (k_seq -1.13, k_dd -0.14, k_aa 2.54); the final defaults differ by
+at most 0.2 kcal/mol per pair; not re-run. Conclusion for #20: the density excess of +2.6 % is not caused by the
+missing cooperativity (it survives the structural repair); it belongs to the two-body part (the dimer O...O curve
+0.7 to 0.8 kcal/mol too deep at 2.8 to 3.0 A and the thermal snapshots overbound), which is the next item.
+
+### GMTKN55 hydrogen-bond subsets (single points, MAD kcal/mol, off -> final parameters)
+
+WATER27 21.37 -> 18.81, S66 0.81 -> 0.82, AHB21 10.32 -> 10.32, CARBHB12 3.30 -> 3.31, BUT14DIOL 1.15 -> 1.15,
+Amino20x4 1.59 -> 1.60, PCONF21 1.65 -> 1.58, IL16 and HEAVY28 unchanged, **SCONF 2.24 -> 3.07** (+0.83, over the
++0.2 limit): the intramolecular OH...O chains of the sugar conformers are over-stabilised (the term has no element or
+strength dependence beyond the geometry; the round-1 factor gave +0.55). Open: an intramolecular exclusion or an
+E_HB-weighted bond factor; both untested.
+
+### Not tested / not implemented
+
+- Only water (clusters, chain, liquid) was fitted and measured; N-H donors, carbonyl and sp2-N acceptors, ions
+  (H3O+, OH-), metals and mixed systems: untested (the GMTKN55 subsets above are the only non-water data).
+- GPU kernels do not have the term; `-gpu` with `hb_coop_term on` falls back to the CPU (counted), `revgfnff` is
+  CPU-only; not run-tested.
+- `revgfnff` with a periodic cell is refused by the workspace (another work package); the term itself is cell-ready
+  (minimum image, FD virial) and was tested in the box through `gfnff -gfnff.hb_coop_term on`.
+- Relative to a polarisable model: no induction, no charge response, no coupling to the HB strength parameters.
+- Octamer s4 snapshots and the 20-mer totals were still running when this was written; `basis_compare.py` in the
+  scratchpad recomputes the test table from `energies2.json`.
+
+---
+
+# Round 1 (comparison basis): the multiplicative factor `-gfnff.hb_cooperativity` / `-gfnff.hb_anticooperativity` (Nov 10, 2026)
 
 rev-gfnff candidate, 🤖 AI-generated, ⚙️ machine-tested, **not** human production tested. Default 0 / 0 = the
 reference (`gfnff` and `revgfnff` bitwise unchanged). Operator decision pending on whether `revgfnff` switches it on.

@@ -4198,3 +4198,208 @@ void FFWorkspace::calcBATM(int p)
     else
         calcBATMImpl<false>(p);
 }
+
+// ============================================================================
+// Adjacent-H-bond cooperativity term (Claude Generated, Nov 2026, rev-gfnff)
+// docs/REV_GFNFF_HB_COOPERATIVITY.md. An own energy component (FFEnergyComponents::hbcoop), the HB term stays the
+// reference. For every pair of donor-bonded triples t = A-H...B (cases 2-4 of m_hbonds) that share a molecule M:
+//   motif 0 seq: M = B_t = A_t'  (M accepts t, donates t'; chain),   H1 = H_t (incoming), H2 = H_t' (own)
+//   motif 1 dd : M = A_t = A_t'  (M donates both),                   H1 = H_t, H2 = H_t' (own, own)
+//   motif 2 aa : M = B_t = B_t'  (M accepts both),                   H1 = H_t, H2 = H_t' (incoming, incoming)
+//   E = k_motif * F_t F_t' * (L_t L_t')^m * G(theta),   F = w exp(-beta (r_HB - r0))  [radial factor, r0 = 1.9 A]
+//   w(r_HB) = 1/2 (1 + erf(-kn (r - r_cov)/r_cov)), kn = 27.5, r_cov = 1.78 * 4/3 (r_D3(H) + r_D3(B))   [HB-CN form]
+//   L = (1 - cos(A-H...B))/2                                                                           [1 = linear]
+//   G = exp(-kappa (cos theta - cos0)^2), theta = angle H1-M-H2 (seq, aa); G = 1 for dd
+// Positions in a frame anchored on M (minimum image with a cell), so all vectors are consistent and the gradient
+// rows and signs are the same as without a cell; the virial is the row contraction of the term (VirialTermRows).
+// ============================================================================
+void FFWorkspace::buildHBCoopPairs()
+{
+    m_hbcoop_tr.clear();
+    m_hbcoop_pairs.clear();
+    const int nat = static_cast<int>(m_atom_types.size());
+    static const std::vector<double>& rcov_base = GFNFFParameters::covalent_rad_d3;
+    constexpr double rcov_43 = 4.0 / 3.0;
+    constexpr double rcov_scal = 1.78;
+    for (const auto& hb : m_hbonds) {
+        if (hb.case_type < 2)
+            continue;
+        double dx = m_geometry(hb.j, 0) - m_geometry(hb.k, 0);
+        double dy = m_geometry(hb.j, 1) - m_geometry(hb.k, 1);
+        double dz = m_geometry(hb.j, 2) - m_geometry(hb.k, 2);
+        if (m_cell_bohr.active)
+            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, dx, dy, dz);
+        const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const double rcovij = rcov_scal * rcov_43 * (rcov_base[m_atom_types[hb.j] - 1] + rcov_base[m_atom_types[hb.k] - 1]);
+        if (r > 1.25 * rcovij)  // w(r) is exactly 0 beyond 1.22 r_cov (erf(-6) == -1 in double)
+            continue;
+        m_hbcoop_tr.push_back({ hb.i, hb.j, hb.k });
+    }
+    const int n = static_cast<int>(m_hbcoop_tr.size());
+    if (n < 2)
+        return;
+    std::vector<std::vector<int>> acc(nat), don(nat);
+    for (int t = 0; t < n; ++t) {
+        acc[m_hbcoop_tr[t].B].push_back(t);
+        don[m_hbcoop_tr[t].A].push_back(t);
+    }
+    for (int M = 0; M < nat; ++M) {
+        for (int t : acc[M])
+            for (int u : don[M])
+                if (m_hbcoop_tr[u].B != m_hbcoop_tr[t].A)  // three distinct molecules in a chain
+                    m_hbcoop_pairs.push_back({ 0, t, u, M });
+        for (std::size_t a = 0; a < don[M].size(); ++a)
+            for (std::size_t b = a + 1; b < don[M].size(); ++b)
+                m_hbcoop_pairs.push_back({ 1, don[M][a], don[M][b], M });
+        for (std::size_t a = 0; a < acc[M].size(); ++a)
+            for (std::size_t b = a + 1; b < acc[M].size(); ++b)
+                m_hbcoop_pairs.push_back({ 2, acc[M][a], acc[M][b], M });
+    }
+}
+
+void FFWorkspace::calcHBCoop(int p)
+{
+    if (m_want_virial)
+        calcHBCoopImpl<true>(p);
+    else
+        calcHBCoopImpl<false>(p);
+}
+
+template <bool VIRIAL>
+void FFWorkspace::calcHBCoopImpl(int p)
+{
+    auto& acc = m_accumulators[p];
+    const int T = m_num_threads;
+    const int np = static_cast<int>(m_hbcoop_pairs.size());
+    const int begin = static_cast<int>(static_cast<long long>(np) * p / T);
+    const int end = static_cast<int>(static_cast<long long>(np) * (p + 1) / T);
+    if (begin == end)
+        return;
+    Matrix grad_before;
+    if (acc.has_components && m_do_gradient)
+        grad_before = acc.gradient;
+    static const std::vector<double>& rcov_base = GFNFFParameters::covalent_rad_d3;
+    constexpr double rcov_43 = 4.0 / 3.0;
+    constexpr double kn = 27.5;
+    constexpr double rcov_scal = 1.78;
+    constexpr double inv_sqrt_pi = 0.5641895835477563;
+    const bool pbc = m_cell_bohr.active;
+    const HBCoopParams& hp = m_hbcoop;
+    const int m = hp.lin_power;
+    auto imageNear = [&](int atom, const Eigen::Vector3d& ref) -> Eigen::Vector3d {
+        Eigen::Vector3d x = m_geometry.row(atom).transpose();
+        if (!pbc)
+            return x;
+        double d0 = x(0) - ref(0), d1 = x(1) - ref(1), d2 = x(2) - ref(2);
+        PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+        return Eigen::Vector3d(ref(0) + d0, ref(1) + d1, ref(2) + d2);
+    };
+    // one H bond of the pair: w(r_HB) and L(phi) with their derivatives on A, H, B
+    struct Bond {
+        int A, H, B;
+        Eigen::Vector3d xA, xH, xB;
+        double w, L;
+        Eigen::Vector3d dw_H, dw_B;          // dw/dx (dw/dx_A = 0)
+        Eigen::Vector3d dL_A, dL_H, dL_B;    // dL/dx
+    };
+    auto evalBond = [&](const HBCoopTriple& t, const Eigen::Vector3d& ref, Bond& b) {
+        b.A = t.A; b.H = t.H; b.B = t.B;
+        b.xA = imageNear(t.A, ref); b.xH = imageNear(t.H, ref); b.xB = imageNear(t.B, ref);
+        const Eigen::Vector3d dHB = b.xH - b.xB;
+        const double r = dHB.norm();
+        const double rcovij = rcov_scal * rcov_43 * (rcov_base[m_atom_types[t.H] - 1] + rcov_base[m_atom_types[t.B] - 1]);
+        const double arg = -kn * (r - rcovij) / rcovij;
+        const double w = 0.5 * (1.0 + curcuma_erf(arg));
+        const double ex = std::exp(-hp.beta * (r - hp.r0));  // radial factor
+        b.w = w * ex;                                         // F = w exp(-beta (r - r0)) and its derivative
+        const double dw_dr = (w == 0.0) ? 0.0 : (inv_sqrt_pi * (-kn / rcovij) * std::exp(-arg * arg) - hp.beta * w) * ex;
+        b.dw_H = (dw_dr / r) * dHB;
+        b.dw_B = -b.dw_H;
+        const Eigen::Vector3d v1 = b.xA - b.xH, v2 = b.xB - b.xH;
+        const double n1 = v1.norm(), n2 = v2.norm();
+        const double c = v1.dot(v2) / (n1 * n2);
+        b.L = 0.5 * (1.0 - c);
+        const Eigen::Vector3d dc_A = v2 / (n1 * n2) - (c / (n1 * n1)) * v1;
+        const Eigen::Vector3d dc_B = v1 / (n1 * n2) - (c / (n2 * n2)) * v2;
+        b.dL_A = -0.5 * dc_A;
+        b.dL_B = -0.5 * dc_B;
+        b.dL_H = -(b.dL_A + b.dL_B);
+    };
+    typename VirialRowsOf<VIRIAL>::type rows;
+    Bond b1, b2;
+    for (int idx = begin; idx < end; ++idx) {
+        const HBCoopPair& pr = m_hbcoop_pairs[idx];
+        const Eigen::Vector3d xM = m_geometry.row(pr.M).transpose();
+        evalBond(m_hbcoop_tr[pr.t1], xM, b1);
+        evalBond(m_hbcoop_tr[pr.t2], xM, b2);
+        if (b1.w == 0.0 || b2.w == 0.0)
+            continue;
+        const double k = (pr.motif == 0) ? hp.k_seq : (pr.motif == 1) ? hp.k_dd : hp.k_aa;
+        if (k == 0.0)
+            continue;
+        // angle factor at M between the two hydrogens of the pair (seq, aa); 1 for dd
+        double G = 1.0, dG_dc = 0.0, cth = 0.0;
+        Eigen::Vector3d u1 = Eigen::Vector3d::Zero(), u2 = Eigen::Vector3d::Zero();
+        double nu1 = 1.0, nu2 = 1.0;
+        if (pr.motif != 1 && hp.kappa != 0.0) {
+            u1 = b1.xH - xM; u2 = b2.xH - xM;
+            nu1 = u1.norm(); nu2 = u2.norm();
+            cth = u1.dot(u2) / (nu1 * nu2);
+            const double d = cth - hp.cos0;
+            G = std::exp(-hp.kappa * d * d);
+            dG_dc = -2.0 * hp.kappa * d * G;
+        }
+        // linearity factor P = (L1 L2)^m
+        double P = 1.0, dP_dL1 = 0.0, dP_dL2 = 0.0;
+        if (m > 0) {
+            const double LL = b1.L * b2.L;
+            double LLm1 = 1.0;
+            for (int q = 1; q < m; ++q)
+                LLm1 *= LL;
+            P = LLm1 * LL;
+            dP_dL1 = m * LLm1 * b2.L;
+            dP_dL2 = m * LLm1 * b1.L;
+        }
+        const double ww = b1.w * b2.w;
+        const double E = k * ww * P * G;
+        acc.energy.hbcoop += E;
+        if (!m_do_gradient)
+            continue;
+        if constexpr (VIRIAL) {
+            rows.begin();
+            rows.add(pr.M, xM, acc.gradient);
+            for (const Bond* b : { &b1, &b2 }) {
+                rows.add(b->A, b->xA, acc.gradient);
+                rows.add(b->H, b->xH, acc.gradient);
+                rows.add(b->B, b->xB, acc.gradient);
+            }
+        }
+        // dE = k [ dw1 w2 P G + w1 dw2 P G + ww dP G + ww P dG ]
+        const double cw1 = k * b2.w * P * G, cw2 = k * b1.w * P * G;
+        acc.gradient.row(b1.H) += (cw1 * b1.dw_H).transpose();
+        acc.gradient.row(b1.B) += (cw1 * b1.dw_B).transpose();
+        acc.gradient.row(b2.H) += (cw2 * b2.dw_H).transpose();
+        acc.gradient.row(b2.B) += (cw2 * b2.dw_B).transpose();
+        if (m > 0) {
+            const double cL1 = k * ww * G * dP_dL1, cL2 = k * ww * G * dP_dL2;
+            acc.gradient.row(b1.A) += (cL1 * b1.dL_A).transpose();
+            acc.gradient.row(b1.H) += (cL1 * b1.dL_H).transpose();
+            acc.gradient.row(b1.B) += (cL1 * b1.dL_B).transpose();
+            acc.gradient.row(b2.A) += (cL2 * b2.dL_A).transpose();
+            acc.gradient.row(b2.H) += (cL2 * b2.dL_H).transpose();
+            acc.gradient.row(b2.B) += (cL2 * b2.dL_B).transpose();
+        }
+        if (dG_dc != 0.0) {
+            const double cG = k * ww * P * dG_dc;
+            const Eigen::Vector3d dc_1 = u2 / (nu1 * nu2) - (cth / (nu1 * nu1)) * u1;
+            const Eigen::Vector3d dc_2 = u1 / (nu1 * nu2) - (cth / (nu2 * nu2)) * u2;
+            acc.gradient.row(b1.H) += (cG * dc_1).transpose();
+            acc.gradient.row(b2.H) += (cG * dc_2).transpose();
+            acc.gradient.row(pr.M) -= (cG * (dc_1 + dc_2)).transpose();
+        }
+        if constexpr (VIRIAL)
+            rows.finish(acc.gradient, acc.virial.hbcoop);
+    }
+    if (acc.has_components && m_do_gradient)
+        acc.grad_hbcoop += (acc.gradient - grad_before);
+}

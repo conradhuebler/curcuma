@@ -206,6 +206,8 @@ void printGFNFFEnergyReport(const GFNFFEnergyReport& r)
     row("X-bonds",             r.xbond,        r.t_xbond);
     row("ATM (3-body)",        r.atm,          r.t_atm);
     row("BATM",                r.batm,         r.t_batm);
+    if (r.hbcoop != 0.0 || r.t_hbcoop.cpu_sum >= 0.0)  // hb_coop_term (Nov 2026, rev-gfnff): own component, printed when active
+        row("HB cooperativity",    r.hbcoop,       r.t_hbcoop);
     if (r.over_coord != 0.0 || r.sqe_hardness != 0.0) {
         CurcumaLogger::result("  rev-gfnff:");
         if (r.over_coord != 0.0)
@@ -4282,6 +4284,7 @@ double GFNFF::calculationSingle(bool gradient)
             rep.coulomb       = comp.coulomb;
             rep.hbond         = comp.hbond;
             rep.hbond_coop    = comp.hbond_coop;  // hb_cooperativity (Nov 2026)
+            rep.hbcoop        = comp.hbcoop;      // hb_coop_term (Nov 2026)
             // Claude Generated (May 2026, HB-investigation): per-case split for Fortran comparison
             rep.hbond_case1   = comp.hbond_case1;
             rep.hbond_case2   = comp.hbond_case2;
@@ -4313,6 +4316,7 @@ double GFNFF::calculationSingle(bool gradient)
             rep.t_hbond.cpu_sum         = tt.hbond;
             rep.t_xbond.cpu_sum         = tt.xbond;
             rep.t_atm.cpu_sum           = tt.atm;
+            rep.t_hbcoop.cpu_sum        = tt.hbcoop;
             rep.t_batm.cpu_sum          = tt.batm;
 
             // Parallelism summary — workspace tracks thread count + wall-clock t_threads
@@ -4325,7 +4329,7 @@ double GFNFF::calculationSingle(bool gradient)
             add_pos(tt.inversions); add_pos(tt.stors);
             add_pos(tt.dispersion); add_pos(tt.bonded_rep); add_pos(tt.nonbonded_rep);
             add_pos(tt.coulomb); add_pos(tt.hbond); add_pos(tt.xbond);
-            add_pos(tt.atm); add_pos(tt.batm);
+            add_pos(tt.atm); add_pos(tt.batm); add_pos(tt.hbcoop);
             rep.t_pool_cpu_sum = (sum_cpu > 0.0) ? sum_cpu : -1.0;
         }
 
@@ -5817,6 +5821,31 @@ bool GFNFF::initializeForceField()
                                                 "their H-bonded environment (rev-gfnff candidate, deviates from the reference)", hb_coop, hb_anti));
             m_workspace->setHBCooperativity(hb_coop);
             m_workspace->setHBAntiCooperativity(hb_anti);
+        }
+        {
+            // hb_coop_term (Claude Generated, Nov 2026, rev-gfnff): adjacent-H-bond cooperativity as an own component.
+            // auto = on with the rev settings (method revgfnff), off for plain gfnff; the fallbacks here ARE the
+            // defaults (registry caveat of the rev_* flags above): keep them equal to the PARAM defaults in gfnff.h.
+            const std::string mode = m_parameters.value("hb_coop_term", std::string("auto"));
+            if (mode != "auto" && mode != "on" && mode != "off")
+                throw std::runtime_error("GFN-FF: hb_coop_term must be auto, on or off (got '" + mode + "')");
+            FFWorkspace::HBCoopParams hp;
+            hp.enabled = (mode == "on") || (mode == "auto" && m_rev_settings.enabled);
+            const double kcal = CurcumaUnit::Energy::HARTREE_TO_KCALMOL;
+            hp.k_seq = m_parameters.value("hb_coop_k_seq", -1.10) / kcal;
+            hp.k_dd = m_parameters.value("hb_coop_k_dd", 0.05) / kcal;
+            hp.k_aa = m_parameters.value("hb_coop_k_aa", 2.34) / kcal;
+            hp.kappa = m_parameters.value("hb_coop_kappa", 0.0);
+            hp.lin_power = m_parameters.value("hb_coop_lin_power", 1);
+            hp.beta = m_parameters.value("hb_coop_beta", 1.0) * CurcumaUnit::Length::BOHR_TO_ANGSTROM;  // 1/A -> 1/Bohr
+            hp.r0 = 1.9 * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+            hp.cos0 = std::cos(109.47 * M_PI / 180.0);
+            if (hp.enabled && (!std::isfinite(hp.k_seq) || !std::isfinite(hp.k_dd) || !std::isfinite(hp.k_aa) || !std::isfinite(hp.kappa) || !std::isfinite(hp.beta) || hp.lin_power < 0))
+                throw std::runtime_error("GFN-FF: hb_coop_term parameters must be finite, hb_coop_lin_power >= 0");
+            if (hp.enabled && CurcumaLogger::get_verbosity() >= 2)
+                CurcumaLogger::info(fmt::format("GFN-FF: HB cooperativity term on (k_seq {:.3f}, k_dd {:.3f}, k_aa {:.3f} kcal/mol, beta {:.2f} 1/A, kappa {:.2f}, m {}; rev-gfnff, water-fitted)",
+                    hp.k_seq * kcal, hp.k_dd * kcal, hp.k_aa * kcal, hp.beta * CurcumaUnit::Length::ANGSTROM_TO_BOHR, hp.kappa, hp.lin_power));
+            m_workspace->setHBCoopTerm(hp);
         }
         {
             // term-scale switches (Claude Generated, Nov 2026): diagnostic factors on the repulsion, the D4 dispersion

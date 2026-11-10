@@ -19,6 +19,7 @@
  *     pbc_virial) on the sparse 20-water box and the cluster in a cell; the other virial components bitwise unchanged.
  * (e) atom-order invariance: a random permutation of the cluster's atoms gives the same total energy (1e-10 Eh) and
  *     the same hbond_coop at c = 0.15.
+ * (f) hb_coop_term (the adjacent-pair term, own component): see the block before main().
  * Structures as test_gfnff_hb_scale.cpp (registry water monomer; rigid placements, not minima).
  */
 #include "src/core/curcuma_logger.h"
@@ -464,8 +465,213 @@ static void testPermutation(const char* label, const Mol& m)
     check(std::abs(a.hb_coop - b.hb_coop) <= 1e-12, std::string(label) + ": hbond_coop invariant (abs, Eh)", std::abs(a.hb_coop - b.hb_coop), 1e-12);
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------
+// (f) adjacent-pair cooperativity term hb_coop_term (own component, Claude Generated Nov 2026): gfnff with the
+//     default auto is bitwise the reference; "on" gives hbcoop = an independent evaluation of
+//     sum_pairs k w w (L L)^m G(theta) in this file (relative 1e-12) on the dataset-like H-bonded structures; the HB
+//     term and every other term stay bitwise; FD gradient and FD virial (cell) with the term on; permutation.
+// ---------------------------------------------------------------------------------------------------------------
+static const double kKseq = -1.13, kKdd = -0.14, kKaa = 2.54, kKappa = 3.0, kBeta = 1.0;  // kappa != 0 here so that the angle derivative is exercised
+static const int kM = 1;
+
+static json configTerm(const char* mode, bool cell)
+{
+    json c = config(0.0, cell, false);
+    c["hb_coop_term"] = mode;
+    c["hb_coop_k_seq"] = kKseq;
+    c["hb_coop_k_dd"] = kKdd;
+    c["hb_coop_k_aa"] = kKaa;
+    c["hb_coop_kappa"] = kKappa;
+    c["hb_coop_beta"] = kBeta;
+    c["hb_coop_lin_power"] = kM;
+    return c;
+}
+
+static double termEnergy(const Mol& m, const json& cfg, bool gradient, Matrix* grad = nullptr, Eigen::Matrix3d* xi = nullptr, double* e_tot = nullptr, Vector* q = nullptr)
+{
+    GFNFF ff(cfg);
+    if (xi)
+        ff.setWantVirial(true);
+    if (!ff.InitialiseMolecule(m))
+        return std::nan("");
+    const double e = ff.Calculation(gradient || xi);
+    if (e_tot)
+        *e_tot = e;
+    if (grad && ff.getWorkspace())
+        *grad = ff.getWorkspace()->gradient();
+    if (xi && ff.virialComponents())
+        *xi = ff.virialComponents()->hbcoop;
+    if (q)
+        *q = ff.Charges();
+    return ff.HBCoopEnergy();
+}
+
+/// Independent evaluation: all O-H...O with w > 0 from the geometry (every such triple is a case-2 candidate)
+static double termIndependent(const Mol& m)
+{
+    const int n = m.m_number_atoms;
+    auto pos = [&](int i) { return Eigen::Vector3d(m.m_geometry.row(i).transpose() * A2B); };
+    std::vector<int> O, H;
+    for (int i = 0; i < n; ++i)
+        (m.m_atoms[i] == 8 ? O : H).push_back(i);
+    struct T { int A, H, B; double w, L; };
+    std::vector<T> tr;
+    for (int h : H) {
+        int a = O[0];
+        for (int o : O)
+            if ((pos(h) - pos(o)).norm() < (pos(h) - pos(a)).norm())
+                a = o;
+        for (int b : O) {
+            if (b == a)
+                continue;
+            const double r = (pos(h) - pos(b)).norm();
+            const double rcov = 1.78 * (4.0 / 3.0) * (GFNFFParameters::covalent_rad_d3[0] + GFNFFParameters::covalent_rad_d3[7]);
+            const double w = 0.5 * (1.0 + std::erf(-27.5 * (r - rcov) / rcov)) * std::exp(-kBeta * (r / A2B - 1.9));  // F = w exp(-beta (r - r0)), r in A
+            if (w <= 0.0)
+                continue;
+            const Eigen::Vector3d v1 = pos(a) - pos(h), v2 = pos(b) - pos(h);
+            tr.push_back({ a, h, b, w, 0.5 * (1.0 - v1.dot(v2) / (v1.norm() * v2.norm())) });
+        }
+    }
+    const double cos0 = std::cos(109.47 * M_PI / 180.0);
+    auto G = [&](int M, int h1, int h2) {
+        const Eigen::Vector3d u1 = pos(h1) - pos(M), u2 = pos(h2) - pos(M);
+        const double c = u1.dot(u2) / (u1.norm() * u2.norm());
+        return std::exp(-kKappa * (c - cos0) * (c - cos0));
+    };
+    double E = 0.0;
+    for (std::size_t t = 0; t < tr.size(); ++t)
+        for (std::size_t u = 0; u < tr.size(); ++u) {
+            if (t == u)
+                continue;
+            const T& a = tr[t];
+            const T& b = tr[u];
+            const double base = a.w * b.w * std::pow(a.L * b.L, kM);
+            if (a.B == b.A && b.B != a.A)  // seq: a accepted by M = a.B, b donated by M (ordered pair, counted once)
+                E += kKseq * base * G(a.B, a.H, b.H);
+            if (t < u && a.A == b.A)  // dd
+                E += kKdd * base;
+            if (t < u && a.B == b.B)  // aa
+                E += kKaa * base * G(a.B, a.H, b.H);
+        }
+    return E / CurcumaUnit::Energy::HARTREE_TO_KCALMOL;
+}
+
+static void testTerm(const char* label, const Mol& m, int n_fd_atoms)
+{
+    const bool cell = m.m_has_pbc;
+    std::printf("(f) hb_coop_term: %s (%d atoms%s)\n", label, m.m_number_atoms, cell ? ", cell" : "");
+    Matrix g_ref, g_off, g_on;
+    double et_ref = 0, et_off = 0, et_on = 0;
+    Vector q_ref, q_off, q_on;
+    const Eval ref = evaluate(m, config(0.0, cell, false), true, false);
+    const double e_auto = termEnergy(m, configTerm("auto", cell), true, &g_off, nullptr, &et_off, &q_off);
+    const double e_on = termEnergy(m, configTerm("on", cell), true, &g_on, nullptr, &et_on, &q_on);
+    if (!ref.ok || std::isnan(e_auto) || std::isnan(e_on)) {
+        check(false, "instances", 0, 0);
+        return;
+    }
+    check(e_auto == 0.0 && et_off == ref.e[T_TOTAL] && maxAbsDiff(g_off, ref.gradient) == 0.0,
+        std::string(label) + ": gfnff with hb_coop_term auto: hbcoop 0, total energy and gradient bitwise the reference", std::abs(et_off - ref.e[T_TOTAL]), 0.0);
+    const double e_ind = termIndependent(m);
+    std::printf("  hbcoop %.12e Eh, independent %.12e Eh\n", e_on, e_ind);
+    check(std::abs(e_on - e_ind) <= 1e-12 * std::max(std::abs(e_ind), 1e-30), std::string(label) + ": hbcoop = independent pair sum (relative)", std::abs(e_on - e_ind) / std::max(std::abs(e_ind), 1e-30), 1e-12);
+    check(std::abs((et_on - ref.e[T_TOTAL]) - e_on) <= 1e-13 * std::abs(ref.e[T_TOTAL]), std::string(label) + ": E_tot(on) - E_tot(ref) = hbcoop (rel.)", std::abs((et_on - ref.e[T_TOTAL]) - e_on) / std::abs(ref.e[T_TOTAL]), 1e-13);
+    check((q_on - ref.charges).cwiseAbs().maxCoeff() == 0.0, std::string(label) + ": EEQ charges bitwise unchanged", (q_on - ref.charges).cwiseAbs().maxCoeff(), 0.0);
+    // FD gradient
+    double gmax = 0.0, err_h = 0.0, err_2h = 0.0, err_rich = 0.0;
+    const double h = 1e-4;
+    const json cfg = configTerm("on", cell);
+    for (int i = 0; i < n_fd_atoms; ++i)
+        for (int k = 0; k < 3; ++k) {
+            double e[4];
+            const double steps[4] = { -2 * h, -h, h, 2 * h };
+            for (int qq = 0; qq < 4; ++qq) {
+                Mol d = m;
+                d.m_geometry(i, k) += steps[qq];
+                termEnergy(d, cfg, false, nullptr, nullptr, &e[qq]);
+            }
+            const double fd_h = (e[2] - e[1]) / (2 * h), fd_2h = (e[3] - e[0]) / (4 * h), rich = (4 * fd_h - fd_2h) / 3;
+            const double g = g_on(i, k) * A2B;
+            gmax = std::max(gmax, std::abs(fd_h));
+            err_h = std::max(err_h, std::abs(g - fd_h));
+            err_2h = std::max(err_2h, std::abs(g - fd_2h));
+            err_rich = std::max(err_rich, std::abs(g - rich));
+        }
+    std::printf("  FD: max|g| %.4e Eh/A; |g_an - FD| h %.3e, 2h %.3e, Richardson %.3e (ratio %.2f)\n", gmax, err_h, err_2h, err_rich, err_2h / std::max(err_h, 1e-300));
+    check(err_rich <= 1e-6 * std::max(gmax, 1e-3), std::string(label) + ": FD gate of the total gradient with the term on", err_rich, 1e-6 * std::max(gmax, 1e-3));
+    if (cell) {
+        Eigen::Matrix3d xi;
+        termEnergy(m, cfg, true, nullptr, &xi);
+        double ev[4];
+        const double eps_list[4] = { -2e-5, -1e-5, 1e-5, 2e-5 };
+        for (int qq = 0; qq < 4; ++qq)
+            ev[qq] = termEnergy(strained(m, eps_list[qq]), cfg, false);
+        const double fd = -(ev[2] - ev[1]) / 2e-5, fd2 = -(ev[3] - ev[0]) / 4e-5, rich = (4 * fd - fd2) / 3;
+        std::printf("  virial hbcoop: Xi_an %.9e FD %.9e Richardson %.9e Eh\n", xi.trace(), fd, rich);
+        check(std::abs(xi.trace() - fd) <= 1e-6 * std::max(std::abs(fd), 1e-6), std::string(label) + ": FD gate of the term virial (cell)", std::abs(xi.trace() - fd) / std::max(std::abs(fd), 1e-6), 1e-6);
+    }
+    // permutation
+    std::vector<int> perm(m.m_number_atoms);
+    std::iota(perm.begin(), perm.end(), 0);
+    std::mt19937 rng(20261111);
+    std::shuffle(perm.begin(), perm.end(), rng);
+    Mol pm = m;
+    for (int i = 0; i < m.m_number_atoms; ++i) {
+        pm.m_geometry.row(i) = m.m_geometry.row(perm[i]);
+        pm.m_atoms[i] = m.m_atoms[perm[i]];
+    }
+    const double e_perm = termEnergy(pm, cfg, false);
+    check(std::abs(e_perm - e_on) <= 1e-12, std::string(label) + ": hbcoop invariant under an atom permutation (abs, Eh)", std::abs(e_perm - e_on), 1e-12);
+}
+
+/// Ring hexamer-like cluster: six waters on a ring of radius R (A), each donating one H to the next; a dense
+/// H-bond network with chain, double-donor and double-acceptor pairs when a seventh water is put in the centre.
+static Mol waterRing7(double R)
+{
+    const Mol w = waterUnit();
+    const Eigen::Vector3d o = w.m_geometry.row(0).transpose();
+    Mol m = w;
+    m.m_atoms.clear();
+    m.m_geometry = Geometry(0, 3);
+    auto place = [&](const Eigen::Vector3d& centre, const Eigen::Matrix3d& Rm) {
+        const int n0 = static_cast<int>(m.m_geometry.rows());
+        m.m_geometry.conservativeResize(n0 + 3, 3);
+        for (int i = 0; i < 3; ++i) {
+            m.m_geometry.row(n0 + i) = (centre + Rm * (w.m_geometry.row(i).transpose() - o)).transpose();
+            m.m_atoms.push_back(w.m_atoms[i]);
+        }
+    };
+    for (int k = 0; k < 6; ++k) {
+        const double a = 2.0 * M_PI * k / 6.0;
+        const Eigen::Vector3d c(R * std::cos(a), R * std::sin(a), (k % 2) ? 0.3 : -0.3);
+        const Eigen::Vector3d next(R * std::cos(a + M_PI / 3.0), R * std::sin(a + M_PI / 3.0), ((k + 1) % 2) ? 0.3 : -0.3);
+        const Eigen::Vector3d u = (w.m_geometry.row(1).transpose() - o).normalized();
+        const Eigen::Matrix3d Rm = Eigen::Quaterniond::FromTwoVectors(u, (next - c).normalized()).toRotationMatrix();
+        place(c, Rm);
+    }
+    place(Eigen::Vector3d(0.0, 0.0, 0.2), Eigen::Matrix3d::Identity());
+    m.m_number_atoms = static_cast<int>(m.m_geometry.rows());
+    m.m_charge = 0;
+    return m;
+}
+
 int main()
 {
+    {
+        // (f) first on the H-bonded structures, then the former checks
+        CurcumaLogger::set_verbosity(0);
+        const Mol ring7 = waterRing7(2.75);
+        Mol ring7c = ring7;
+        ring7c.m_geometry.array() -= 1.5;
+        ring7c.m_has_pbc = true;
+        ring7c.m_unit_cell = Eigen::Matrix3d::Identity() * (kL / A2B);
+        testTerm("water dimer", hbDimer(), 6);
+        testTerm("ring hexamer + centre", ring7, 9);
+        testTerm("ring hexamer + centre in cell", ring7c, 9);
+        testTerm("20 H2O cluster", waterPack(20, 9.0, 20261108, 2.4, false), 6);
+    }
     CurcumaLogger::set_verbosity(0);
     const Mol dimer = hbDimer();
     const Mol cluster = waterPack(20, 9.0, 20261108, 2.4, false);
