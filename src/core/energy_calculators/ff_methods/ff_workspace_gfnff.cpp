@@ -1778,12 +1778,17 @@ void FFWorkspace::calcCoulombEwaldImpl(int p)
 // Reference: gfnff_engrad.F90 - abhgfnff_eg1, abhgfnff_eg2new, abhgfnff_eg3
 // ============================================================================
 
-template <bool VIRIAL>
+template <bool VIRIAL, bool COOP>
 void FFWorkspace::calcHydrogenBondsImpl(int p)
 {
     auto& acc = m_accumulators[p];
     auto [begin, end] = m_partitions[p].hbonds;
     if (begin == end) return;
+    // hb_cooperativity (Claude Generated, Nov 2026): the COOP instantiation multiplies every donor-bonded triple by
+    // f = 1 + c S (S from computeHBCooperativityCounts); COOP = false keeps the former statements (bitwise reference).
+    [[maybe_unused]] const double coop_c = m_hb_coop;
+    [[maybe_unused]] const double coop_a = m_hb_anticoop;
+    [[maybe_unused]] std::vector<std::pair<int, double>> coop_used;  // (entry index, coefficient +c or -a) of the current triple's S and T
 
     Matrix grad_before;
     if (acc.has_components && m_do_gradient) grad_before = acc.gradient;
@@ -1807,7 +1812,7 @@ void FFWorkspace::calcHydrogenBondsImpl(int p)
         PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
         return Eigen::Vector3d(ref(0) + d0, ref(1) + d1, ref(2) + d2);
     };
-    typename VirialRowsOf<VIRIAL>::type rows;  // N1
+    typename VirialRowsOf<VIRIAL || COOP>::type rows;  // N1 (COOP reuses the row recorder to scale the triple's rows)
 
     for (int idx = begin; idx < end; ++idx) {
         const auto& hb = m_hbonds[idx];
@@ -2018,6 +2023,49 @@ void FFWorkspace::calcHydrogenBondsImpl(int p)
         if (record)
             m_hb_triple_energy[idx] = E_HB;
 
+        // hb_cooperativity (Claude Generated, Nov 2026): S = n_acc(A) + n_don(B) over the other donor-bonded triples,
+        // without the two triples between the same pair of molecules (sequential motifs); T = n_don(A) + n_acc(B)
+        // without the triple itself (double-donor / double-acceptor motifs). E_coop = (c S - a T) E_HB; case 1: 0.
+        double coop_S = 0.0, coop_E = 0.0;  // coop_S holds c S - a T (the factor f - 1)
+        if constexpr (COOP) {
+            coop_used.clear();
+            if (hb.case_type >= 2 && !m_hb_coop_entries.empty()) {
+                for (int e = m_hb_coop_acc_off[hb.i]; e < m_hb_coop_acc_off[hb.i + 1]; ++e) {
+                    const int t = m_hb_coop_acc_list[e];
+                    if (m_hb_coop_entries[t].A == hb.k || m_hb_coop_entries[t].w == 0.0) continue;  // B donating to A: same pair
+                    coop_S += coop_c * m_hb_coop_entries[t].w;
+                    coop_used.emplace_back(t, coop_c);
+                }
+                for (int e = m_hb_coop_don_off[hb.k]; e < m_hb_coop_don_off[hb.k + 1]; ++e) {
+                    const int t = m_hb_coop_don_list[e];
+                    if (m_hb_coop_entries[t].B == hb.i || m_hb_coop_entries[t].w == 0.0) continue;  // B donating to A: same pair
+                    coop_S += coop_c * m_hb_coop_entries[t].w;
+                    coop_used.emplace_back(t, coop_c);
+                }
+                if (coop_a != 0.0) {
+                    for (int e = m_hb_coop_don_off[hb.i]; e < m_hb_coop_don_off[hb.i + 1]; ++e) {
+                        const int t = m_hb_coop_don_list[e];
+                        const HBCoopEntry& en = m_hb_coop_entries[t];
+                        if ((en.H == hb.j && en.B == hb.k) || en.w == 0.0) continue;  // the triple itself
+                        coop_S -= coop_a * en.w;
+                        coop_used.emplace_back(t, -coop_a);
+                    }
+                    for (int e = m_hb_coop_acc_off[hb.k]; e < m_hb_coop_acc_off[hb.k + 1]; ++e) {
+                        const int t = m_hb_coop_acc_list[e];
+                        const HBCoopEntry& en = m_hb_coop_entries[t];
+                        if ((en.H == hb.j && en.A == hb.i) || en.w == 0.0) continue;  // the triple itself
+                        coop_S -= coop_a * en.w;
+                        coop_used.emplace_back(t, -coop_a);
+                    }
+                }
+                coop_E = coop_S * E_HB;
+                acc.energy.hbond += coop_E;
+                acc.energy.hbond_coop += coop_E;
+                if (record)
+                    m_hb_triple_energy[idx] += coop_E;
+            }
+        }
+
         static const bool hb_dump = (std::getenv("CURCUMA_HB_DUMP") != nullptr);  // once, not per triple
         if (hb_dump && std::abs(E_HB) > 1e-13) {
             fmt::print("HBTRIP A={:3d} H={:3d} B={:3d} case={} E={:.12f}\n",
@@ -2032,12 +2080,20 @@ void FFWorkspace::calcHydrogenBondsImpl(int p)
             case 4: acc.energy.hbond_case4 += E_HB; ++acc.energy.hbond_case4_count; break;
             default: break;
         }
+        if constexpr (COOP) {  // the cooperative part belongs to the same case (sum of cases = hbond)
+            switch (hb.case_type) {
+                case 2: acc.energy.hbond_case2 += coop_E; break;
+                case 3: acc.energy.hbond_case3 += coop_E; break;
+                case 4: acc.energy.hbond_case4 += coop_E; break;
+                default: break;
+            }
+        }
 
         // ========== ANALYTICAL GRADIENT CALCULATION ==========
         // Claude Generated (Mar 2026): Complete port from ForceFieldThread
         // Reference: gfnff_engrad.F90 - abhgfnff_eg1/eg2new/eg2_rnr/eg3
         if (m_do_gradient) {
-            if constexpr (VIRIAL) {  // N1: every atom a gradient row below can reach, at its frame position
+            if constexpr (VIRIAL || COOP) {  // N1: every atom a gradient row below can reach, at its frame position
                 rows.begin();
                 rows.add(hb.i, pos_A, acc.gradient);
                 rows.add(hb.j, pos_H, acc.gradient);
@@ -2287,8 +2343,32 @@ void FFWorkspace::calcHydrogenBondsImpl(int p)
             acc.gradient.row(hb.i) += ga.transpose();
             acc.gradient.row(hb.k) += gb.transpose();
             acc.gradient.row(hb.j) += gh.transpose();
+            if constexpr (COOP) {
+                // d(f E_t)/dr = f dE_t/dr + E_t d(c S - a T)/dr: scale the rows this triple wrote by f - 1 ...
+                if (coop_S != 0.0) {
+                    const double fm1 = coop_S;
+                    for (const auto& x : rows.e) {
+                        const Eigen::RowVector3d dG = acc.gradient.row(x.atom) - x.before;
+                        acc.gradient.row(x.atom) += fm1 * dG;
+                    }
+                }
+            }
             if constexpr (VIRIAL)
                 rows.finish(acc.gradient, acc.virial.hbond);  // N1 (the expo > 15 'continue' above wrote no row: 0)
+            if constexpr (COOP) {
+                // ... then the count derivative on the (H', B') pairs of the entries that formed S and T (pair form, so
+                // the virial is the pair contraction, after rows.finish so that these rows are not counted twice)
+                if (!coop_used.empty()) {
+                    for (const auto& [t, coef] : coop_used) {
+                        const HBCoopEntry& en = m_hb_coop_entries[t];
+                        const Eigen::Vector3d gH = (coef * E_HB) * en.dw_dH;
+                        acc.gradient.row(en.H) += gH.transpose();
+                        acc.gradient.row(en.B) -= gH.transpose();
+                        if constexpr (VIRIAL)
+                            virialPair(acc.virial.hbond, en.d_HB, gH);
+                    }
+                }
+            }
         }
     }
 
@@ -3841,6 +3921,68 @@ void FFWorkspace::calcCoulombEwald(int p)
     else
         calcCoulombEwaldImpl<false>(p);
 }
+// hb_cooperativity (Claude Generated, Nov 2026): the smooth counts behind S_t = n_acc(A) + n_don(B). One entry per
+// donor-bonded triple (cases 2-4) of the list: w(r_HB) in the HB-CN form of computeHBCoordinationNumbers (kn = 27.5,
+// r_cov = 1.78 * 4/3 (r_D3(H) + r_D3(B)), minimum image with a cell), its derivative and the pair vector; indexed by
+// acceptor atom (what the atom accepts) and by donor atom (what the atom donates). Entries with w = 0 (r > 1.22 r_cov)
+// are kept in the lists but skipped by the kernel. Runs once per evaluation on the main thread (reads m_hbonds,
+// which the HB/XB refresh may have replaced), before the partitions.
+void FFWorkspace::computeHBCooperativityCounts()
+{
+    const int nat = static_cast<int>(m_atom_types.size());
+    m_hb_coop_entries.clear();
+    m_hb_coop_acc_off.assign(nat + 1, 0);
+    m_hb_coop_don_off.assign(nat + 1, 0);
+    static const std::vector<double>& rcov_base = GFNFFParameters::covalent_rad_d3;
+    constexpr double rcov_43 = 4.0 / 3.0;
+    constexpr double kn = 27.5;
+    constexpr double rcov_scal = 1.78;
+    constexpr double inv_sqrt_pi = 0.5641895835477563;
+    for (const auto& hb : m_hbonds) {
+        if (hb.case_type < 2)
+            continue;
+        HBCoopEntry e;
+        e.A = hb.i; e.H = hb.j; e.B = hb.k;
+        double dx = m_geometry(hb.j, 0) - m_geometry(hb.k, 0);
+        double dy = m_geometry(hb.j, 1) - m_geometry(hb.k, 1);
+        double dz = m_geometry(hb.j, 2) - m_geometry(hb.k, 2);
+        if (m_cell_bohr.active)
+            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, dx, dy, dz);
+        e.d_HB = Eigen::Vector3d(dx, dy, dz);
+        const double r = e.d_HB.norm();
+        const double rcovij = rcov_scal * rcov_43 * (rcov_base[m_atom_types[hb.j] - 1] + rcov_base[m_atom_types[hb.k] - 1]);
+        const double arg = -kn * (r - rcovij) / rcovij;
+        e.w = 0.5 * (1.0 + curcuma_erf(arg));
+        const double dw_dr = (e.w == 0.0) ? 0.0 : inv_sqrt_pi * (-kn / rcovij) * std::exp(-arg * arg);
+        e.dw_dH = (dw_dr / r) * e.d_HB;
+        m_hb_coop_entries.push_back(e);
+        ++m_hb_coop_acc_off[hb.k + 1];
+        ++m_hb_coop_don_off[hb.i + 1];
+    }
+    for (int a = 0; a < nat; ++a) {
+        m_hb_coop_acc_off[a + 1] += m_hb_coop_acc_off[a];
+        m_hb_coop_don_off[a + 1] += m_hb_coop_don_off[a];
+    }
+    const int n = static_cast<int>(m_hb_coop_entries.size());
+    m_hb_coop_acc_list.assign(n, 0);
+    m_hb_coop_don_list.assign(n, 0);
+    std::vector<int> fa(m_hb_coop_acc_off.begin(), m_hb_coop_acc_off.end() - 1);
+    std::vector<int> fd(m_hb_coop_don_off.begin(), m_hb_coop_don_off.end() - 1);
+    for (int t = 0; t < n; ++t) {
+        m_hb_coop_acc_list[fa[m_hb_coop_entries[t].B]++] = t;
+        m_hb_coop_don_list[fd[m_hb_coop_entries[t].A]++] = t;
+    }
+}
+
+template <bool VIRIAL>
+void FFWorkspace::calcHydrogenBondsDispatch(int p)
+{
+    if (hbCooperativityActive())  // hb_cooperativity (Nov 2026): c = a = 0 runs the former kernel instantiation
+        calcHydrogenBondsImpl<VIRIAL, true>(p);
+    else
+        calcHydrogenBondsImpl<VIRIAL, false>(p);
+}
+
 void FFWorkspace::calcHydrogenBonds(int p)
 {
     if (m_hb_scale != 1.0) {  // hb_scale diagnostic (Nov 2026): the 1.0 path below stays the former code
@@ -3848,9 +3990,9 @@ void FFWorkspace::calcHydrogenBonds(int p)
         return;
     }
     if (m_want_virial)
-        calcHydrogenBondsImpl<true>(p);
+        calcHydrogenBondsDispatch<true>(p);
     else
-        calcHydrogenBondsImpl<false>(p);
+        calcHydrogenBondsDispatch<false>(p);
 }
 
 // hb_scale (Claude Generated, Nov 2026): diagnostic factor s on the hydrogen-bond term, not part of the
@@ -3875,11 +4017,12 @@ void FFWorkspace::calcHydrogenBondsScaled(int p)
     const Eigen::Matrix3d xi0 = acc.virial.hbond;
 
     if (m_want_virial)
-        calcHydrogenBondsImpl<true>(p);
+        calcHydrogenBondsDispatch<true>(p);
     else
-        calcHydrogenBondsImpl<false>(p);
+        calcHydrogenBondsDispatch<false>(p);
 
     acc.energy.hbond = e0.hbond + s * (acc.energy.hbond - e0.hbond);
+    acc.energy.hbond_coop = e0.hbond_coop + s * (acc.energy.hbond_coop - e0.hbond_coop);  // hb_cooperativity part
     acc.energy.hbond_case1 = e0.hbond_case1 + s * (acc.energy.hbond_case1 - e0.hbond_case1);
     acc.energy.hbond_case2 = e0.hbond_case2 + s * (acc.energy.hbond_case2 - e0.hbond_case2);
     acc.energy.hbond_case3 = e0.hbond_case3 + s * (acc.energy.hbond_case3 - e0.hbond_case3);

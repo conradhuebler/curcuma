@@ -487,6 +487,17 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
     for (const char* key : { "hb_scale", "repulsion_scale", "dispersion_scale", "coulomb_scale" })
         if (scaleFactor(key) != 1.0)
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("{} = {}", key, scaleFactor(key));
+    // hb_cooperativity / hb_anticooperativity (Claude Generated, Nov 2026): same CPU-only rule, neutral value 0
+    for (const char* key : { "hb_cooperativity", "hb_anticooperativity" }) {
+        double v = 0.0;
+        if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains(key)
+            && gfnff_config["gfnff"][key].is_number())
+            v = gfnff_config["gfnff"][key].get<double>();
+        else if (gfnff_config.contains(key) && gfnff_config[key].is_number())
+            v = gfnff_config[key].get<double>();
+        if (v != 0.0)
+            cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("{} = {}", key, v);
+    }
     if (gpu != "none" && !cpu_only_scale.empty()) {
         CurcumaLogger::warn("GFN-FF: " + cpu_only_scale + " is implemented on the CPU only; using CPU");
         curcuma::reportGpuFallback("GFN-FF: a term-scale factor != 1 (" + cpu_only_scale + ") is not applied by the GPU path, calculation on the CPU", gpu);

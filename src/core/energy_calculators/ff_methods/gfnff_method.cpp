@@ -184,6 +184,8 @@ void printGFNFFEnergyReport(const GFNFFEnergyReport& r)
     row("Coulomb",             r.coulomb,      r.t_coulomb);
     CurcumaLogger::result("  Non-covalent:");
     row("H-bonds",             r.hbond,        r.t_hbond);
+    if (r.hbond_coop != 0.0)  // hb_cooperativity (Nov 2026): the cooperative part, contained in H-bonds
+        CurcumaLogger::result(fmt::format("    of which cooperative (hb_cooperativity): {:>+16.10f} Eh", r.hbond_coop));
     // Claude Generated (May 2026, HB-investigation): per-case split when verbosity>=2.
     // Compare counts to Fortran nhb1 (case 1) / nhb2 (case 2+3+4) split.
     if (CurcumaLogger::get_verbosity() >= 2 &&
@@ -4279,6 +4281,7 @@ double GFNFF::calculationSingle(bool gradient)
             rep.nonbonded_rep = comp.nonbonded_rep;
             rep.coulomb       = comp.coulomb;
             rep.hbond         = comp.hbond;
+            rep.hbond_coop    = comp.hbond_coop;  // hb_cooperativity (Nov 2026)
             // Claude Generated (May 2026, HB-investigation): per-case split for Fortran comparison
             rep.hbond_case1   = comp.hbond_case1;
             rep.hbond_case2   = comp.hbond_case2;
@@ -5797,6 +5800,19 @@ bool GFNFF::initializeForceField()
                 CurcumaLogger::warn(fmt::format("GFN-FF: hb_scale = {} multiplies the hydrogen-bond energy, gradient and virial "
                                                 "(diagnostic, deviates from the reference parametrisation)", hb_scale));
             m_workspace->setHBScale(hb_scale);
+        }
+        {
+            // hb_cooperativity (Claude Generated, Nov 2026, rev-gfnff candidate): cooperative factor 1 + c S on the
+            // donor-bonded HB triples (FFWorkspace::setHBCooperativity); fallback 0.0 = PARAM default = reference.
+            const double hb_coop = m_parameters.value("hb_cooperativity", 0.0);
+            const double hb_anti = m_parameters.value("hb_anticooperativity", 0.0);
+            if (!std::isfinite(hb_coop) || !std::isfinite(hb_anti))
+                throw std::runtime_error("GFN-FF: hb_cooperativity and hb_anticooperativity must be finite numbers");
+            if ((hb_coop != 0.0 || hb_anti != 0.0) && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn(fmt::format("GFN-FF: hb_cooperativity = {}, hb_anticooperativity = {}: hydrogen bonds scaled by "
+                                                "their H-bonded environment (rev-gfnff candidate, deviates from the reference)", hb_coop, hb_anti));
+            m_workspace->setHBCooperativity(hb_coop);
+            m_workspace->setHBAntiCooperativity(hb_anti);
         }
         {
             // term-scale switches (Claude Generated, Nov 2026): diagnostic factors on the repulsion, the D4 dispersion

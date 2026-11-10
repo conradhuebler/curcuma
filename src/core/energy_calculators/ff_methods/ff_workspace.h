@@ -70,6 +70,9 @@ struct FFEnergyComponents {
     // Sum of cases equals hbond. Counts compare against Fortran nhb1/nhb2.
     double hbond_case1 = 0, hbond_case2 = 0, hbond_case3 = 0, hbond_case4 = 0;
     int hbond_case1_count = 0, hbond_case2_count = 0, hbond_case3_count = 0, hbond_case4_count = 0;
+    // Claude Generated (Nov 2026, hb_cooperativity): the cooperative part c S E_HB summed over the triples; it is
+    // already contained in hbond (and in the per-case split), so it is NOT added by total(). 0 with the switch off.
+    double hbond_coop = 0;
 
     void reset() {
         bond = angle = dihedral = inversion = 0;
@@ -83,6 +86,7 @@ struct FFEnergyComponents {
         disp_tail = 0;
         hbond_case1 = hbond_case2 = hbond_case3 = hbond_case4 = 0;
         hbond_case1_count = hbond_case2_count = hbond_case3_count = hbond_case4_count = 0;
+        hbond_coop = 0;
     }
 
     FFEnergyComponents& operator+=(const FFEnergyComponents& o) {
@@ -102,6 +106,7 @@ struct FFEnergyComponents {
         hbond_case2_count += o.hbond_case2_count;
         hbond_case3_count += o.hbond_case3_count;
         hbond_case4_count += o.hbond_case4_count;
+        hbond_coop += o.hbond_coop;
         return *this;
     }
 
@@ -1006,6 +1011,27 @@ public:
     void setHBScale(double s) { m_hb_scale = s; }
     double hbScale() const { return m_hb_scale; }
 
+    /// Cooperative hydrogen bonds (PARAMs gfnff.hb_cooperativity c and gfnff.hb_anticooperativity a, Claude Generated
+    /// Nov 2026, rev-gfnff candidate, docs/REV_GFNFF_HB_COOPERATIVITY.md). Every donor-bonded triple t = A-H...B
+    /// (cases 2-4) is multiplied by f_t = 1 + c S_t - a T_t. S_t = n_acc(A) + n_don(B) is a smooth count of the
+    /// OTHER hydrogen bonds the donor A accepts and the acceptor B donates (sequential, cooperative motifs); T_t =
+    /// n_don(A) + n_acc(B) counts the other bonds the donor A donates and the acceptor B accepts (double-donor /
+    /// double-acceptor motifs, anti-cooperative). For each donor-bonded triple t' = A'-H'...B' of the list,
+    /// w(r_H'B') = 0.5 (1 + erf(-kn (r - r_cov)/r_cov)) with kn = 27.5 and r_cov = 1.78 * 4/3 (r_D3(H') + r_D3(B')),
+    /// the form of the HB coordination number of the X-H bond term; n_acc(X) sums w over the t' with B' = X, n_don(X)
+    /// over the t' with A' = X. S excludes the two triples between the same pair of molecules (A' = B resp. B' = A),
+    /// T excludes the triple itself. The chain D-H...O(B)-H...O gets S = 1, T = 0 at both links; an isolated dimer
+    /// S = T = 0, so the dimer is unchanged; a ring S = 2, T = 0; liquid water S about 3.5, T about 1.9. w is exactly 0
+    /// for r > 1.22 r_cov (about 2.75 A for O...H), far inside the candidate-list thresholds, so the energy is smooth
+    /// under list rebuilds. Energy (c S_t - a T_t) E_t, gradient (f_t - 1) times the triple's own gradient rows plus
+    /// E_t (c dS_t - a dT_t)/dr on the (H', B') pairs, virial consistent (pair form). c = a = 0 (default) runs the
+    /// unchanged kernel and is the reference. Not part of the HB detection, the HB-CN bond modulation or XB.
+    void setHBCooperativity(double c) { m_hb_coop = c; }
+    void setHBAntiCooperativity(double a) { m_hb_anticoop = a; }
+    double hbCooperativity() const { return m_hb_coop; }
+    double hbAntiCooperativity() const { return m_hb_anticoop; }
+    bool hbCooperativityActive() const { return m_hb_coop != 0.0 || m_hb_anticoop != 0.0; }
+
     /// Diagnostic factors on three further GFN-FF terms (PARAMs gfnff.repulsion_scale, dispersion_scale,
     /// coulomb_scale; Claude Generated Nov 2026, "term-scale" switches, docs/REV_GFNFF_TODO.md #19). Same scheme as
     /// hb_scale: 1.0 (default, the reference) runs the unchanged kernels; any other value runs the unchanged kernel
@@ -1144,6 +1170,19 @@ private:
     std::vector<GFNFFHydrogenBond> m_hbonds;
     bool m_record_hb_energies = false;
     double m_hb_scale = 1.0;                  ///< hb_scale diagnostic factor (setHBScale); 1.0 = reference, plugin ABI 5
+    double m_hb_coop = 0.0;                   ///< hb_cooperativity factor c (setHBCooperativity); 0 = reference, plugin ABI 8
+    double m_hb_anticoop = 0.0;               ///< hb_anticooperativity factor a (setHBAntiCooperativity); 0 = reference
+    /// One donor-bonded triple of m_hbonds as a count entry of hb_cooperativity (computeHBCooperativityCounts)
+    struct HBCoopEntry {
+        int A, H, B;              ///< donor, hydrogen, acceptor of the triple
+        double w;                 ///< w(r_HB)
+        Eigen::Vector3d d_HB;     ///< x_H - x_B as formed (minimum image), Bohr
+        Eigen::Vector3d dw_dH;    ///< dw/dr_H (dw/dr_B = -dw_dH)
+    };
+    std::vector<HBCoopEntry> m_hb_coop_entries;
+    std::vector<int> m_hb_coop_acc_off, m_hb_coop_acc_list;  ///< CSR by acceptor atom B: the entries this atom accepts
+    std::vector<int> m_hb_coop_don_off, m_hb_coop_don_list;  ///< CSR by donor atom A: the entries this atom donates
+    void computeHBCooperativityCounts();  ///< main thread, before the partitions (reads m_geometry and m_hbonds)
     double m_repulsion_scale = 1.0;           ///< term-scale diagnostic factors (setRepulsionScale, ...); 1.0 = reference, plugin ABI 7
     double m_dispersion_scale = 1.0;
     double m_coulomb_scale = 1.0;
@@ -1434,7 +1473,9 @@ private:
     template <bool VIRIAL> void calcNonbondedRepulsionImpl(int p);
     template <bool VIRIAL> void calcCoulombImpl(int p);
     template <bool VIRIAL> void calcCoulombEwaldImpl(int p);
-    template <bool VIRIAL> void calcHydrogenBondsImpl(int p);
+    /// COOP = false is the former kernel statement for statement; COOP = true adds the hb_cooperativity factor
+    template <bool VIRIAL, bool COOP> void calcHydrogenBondsImpl(int p);
+    template <bool VIRIAL> void calcHydrogenBondsDispatch(int p);  ///< picks the COOP instantiation from m_hb_coop
     void calcHydrogenBondsScaled(int p);  ///< hb_scale != 1: the unchanged kernel, then its contributions times s
     enum class ScaledTerm { Repulsion, Dispersion, Coulomb };
     /// term-scale != 1 (Nov 2026): runs `kernel` (the unchanged calc*Impl), then multiplies what it added to the

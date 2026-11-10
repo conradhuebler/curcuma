@@ -575,6 +575,54 @@ Detail: `docs/WP-PERIODIC-NONBONDED.md` D1 and the plan of the experiment folder
   `-gfnff.frag_charge_model reference` (reproduces the magnitude of the September WATER27 run); the charged WATER27 rows of `reactions_cur_gfnff.csv` (Sep) are
   reference-model values.
 
+### 22. Missing hydrogen-bond cooperativity: `hb_cooperativity` / `hb_anticooperativity` (rev-gfnff candidate, Nov 10, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested, default 0 / 0 = reference; detail and acceptance in
+[REV_GFNFF_HB_COOPERATIVITY.md](REV_GFNFF_HB_COOPERATIVITY.md). Diagnosis (MBE of 9 WATER27 clusters at r2SCAN-3c,
+frozen dataset geometries, one geometry each): GFN-FF has 18 to 25 % of the three-body energy (E3 r2SCAN-3c / gfnff:
+trimer -2.60 / -0.48, pentamer -9.66 / -2.35, prism -8.16 / -1.60, octamer d2d -14.37 / -2.86 kcal/mol); the missing
+many-body part is the largest error of every cluster from the trimer on; the HB term is pairwise by construction
+(topology charges), only the EEQ Coulomb response is non-additive. Two-body errors remain with both signs (-3.8 to
++7.0). The liquid (one 432-water frame) is underbound by about 1.6 kcal/mol per molecule (Delta H_vap 8.9 vs 10.52,
+experiment from memory). Term: each donor-bonded triple times 1 + c S - a T (S = other bonds the donor accepts plus
+the acceptor donates, T = other bonds the donor donates plus the acceptor accepts, erf counts). Fit to the MBE deficit
+over 9 clusters: c = 0.30, a = 0.31, rms 0.43 kcal/mol (S alone: rms 2.21); predicts -1.76 kcal/mol per molecule for
+the liquid frame. GMTKN55 subsets at c 0.30 / a 0.33: WATER27 MAD 21.4 -> 18.3, SCONF 2.24 -> 2.79 (worse), S66 /
+AHB21 / CARBHB12 / PCONF21 +0.03 to +0.16, BUT14DIOL / Amino20x4 / IL16 / HEAVY28 unchanged. Hypothesis test:
+"missing cooperativity" is confirmed as the dominant error (what would have refuted it: GFN-FF E3 equal to the
+reference E3 - it is 4 to 5 times too small); "missing angular form" is a second, two-body effect, measured by rigid
+dimer scans against r2SCAN-3c (n = 1 geometry per point): the donor O-H...O bend is 1.1 to 2 kcal/mol too steep at
+30 deg (E_HB gone by 30 deg) and the acceptor out-of-plane flap has its minimum 30 to 45 deg off (error -1.6 at
++45 deg; no lone-pair direction for a case-2 O); the in-plane rotation is right in shape; the O...O curve is 0.7 to
+0.8 too deep at 2.8 to 3.0 A and 0.6 too repulsive at 2.5 A. Open: an angular form for the case-2 acceptor and a
+softer donor bend (two-body, not a scale factor). Liquid probe (n = 1, protocol of entry #20: 432 H2O from the
+equilibrated gfnff box A2_box432_s1, 20 ps NPT Berendsen + 20 ps production, CSVR, 0.5 fs, c = 0.30, a = 0.33, K7
+failed on the Epot and T trends like most runs of #20): density 1.022 -> 0.978 g/cm^3 (+2.5 % -> -1.9 % against 0.997),
+g_OO first minimum 3.83 -> 3.28 A (experiment 3.3 to 3.4), coordination number to the minimum 7.85 -> 4.68 (4.3 to
+4.5), first maximum 2.915 -> 2.911 A with height 2.99 -> 3.66 (experiment about 2.8, from memory: now too high),
+H-bonds per molecule 3.63 -> 3.93, <q> 0.542 -> 0.661 +- 0.002 (the 21 scaled variants of #20 never left 0.52 to
+0.58), <E_pot> per molecule -3.7 kcal/mol lower (predicted -1.8 at the frozen gfnff frame: the liquid reorganises
+into the cooperative motifs), i.e. Delta H_vap about 12.6 against 10.52: the structural defect of #20 (interstitial
+non-bonded neighbours) is removed, the strength fitted to the clusters overshoots in the liquid (density -1.9 %,
+energy +2 kcal/mol per molecule, peak too high). Open: whether a smaller (c, a) or the two-body angular fix brings
+clusters and liquid together without a liquid-fitted factor; the operator decides on the revgfnff default.
+
+Replication and same-protocol baseline (Nov 10, 2026, 6 runs, 432 H2O, 20 ps NPT + 20 ps production, means over the last 10 ps;
+K7 met in 1 of 6; densities against 0.99705): switch off (c = a = 0) n = 1: 1.0095 g/cm^3 (+1.2 %), g_OO minimum 3.925 A,
+coordination 8.11, <q> 0.549, dEpot -9.18 kcal/mol (Delta H_vap about 8.9); option B (c 0.15 / a 0.16) n = 3: 0.9772 / 0.9751 /
+0.9879 (mean 0.9801, -1.7 %, range 0.013), minimum 3.375 / 3.475 / 3.575 A, coordination 5.07 / 5.40 / 5.90, <q> 0.62,
+dEpot -11.14 (Delta H_vap about 10.8); option A (c 0.30 / a 0.33) n = 2: 0.9758 / 0.9711 (mean 0.9734, -2.4 %), minimum 3.325 A,
+coordination 4.79, <q> 0.660, dEpot -12.89 (Delta H_vap about 12.6). Corrections to the n = 1 paragraph above: (i) the
+'+2.5 % -> -1.9 %' compared A with the matrix baseline of #20 (1.0215 to 1.0247); in this protocol the switched-off run gives
+1.0095, so the baseline differs by 1.2 % between protocols (not explained: merged binary, shorter equilibration and the new
+default pressure_lrc are candidates) and the effect of the term on the density is -0.034 (A) / -0.029 (B), not -0.046;
+(ii) the density barely depends on the strength between B and A (0.980 vs 0.973) while structure and energy do: B's first
+minimum is flat and its location and the coordination number are poorly determined (spread 0.2 A / 0.8). Reading (hypothesis,
+not tested): the energy of B is near the experiment (+0.3 kcal/mol, secondary memory value) but the density is still 1.7 %
+low; a weaker term (c about 0.07) would interpolate the density to about 0.995 and Delta H_vap to about 9.9 but not the
+structure (linear interpolation of three means, n = 1 baseline). Gas phase (WATER27 clusters, error of the binding energy
+against r2SCAN-3c, median |error| / mean): off 6.77 / +8.26, B 3.46 / +4.50, A 3.10 / +0.84 kcal/mol; the dimer is unchanged.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

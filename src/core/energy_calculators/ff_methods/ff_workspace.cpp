@@ -468,6 +468,10 @@ double FFWorkspace::calculateSingle(bool gradient)
     // here on the main thread, before the parallel dispatch; partitions now only read it.
     if (m_method_type == FFMethodType::GFN_FF)
         computeHBCoordinationNumbers(0);
+    // hb_cooperativity (Claude Generated, Nov 2026): the smooth H-bond counts of the current geometry, read by every
+    // partition's calcHydrogenBonds; same place and reason as the HB coordination numbers above.
+    if (m_method_type == FFMethodType::GFN_FF && m_hbond_enabled && hbCooperativityActive())
+        computeHBCooperativityCounts();
 
     // rev-gfnff stage 3a(ii) (Sep 2026): the valence share of a bond needs the atom's complete
     // bond-order sum, so it is built once per corner on the main thread, before the partitions.
