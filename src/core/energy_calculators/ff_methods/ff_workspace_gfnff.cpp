@@ -216,9 +216,11 @@ template <> struct VirialRowsOf<true> { using type = VirialTermRows; };
 // alternative topology of a blend) and are templated on VIRIAL as in feature/bulk (N1). Without a
 // cell and with VIRIAL = false every statement is the former rev-gfnff kernel statement; the cell
 // branches (A4a local image frame) and the `if constexpr (VIRIAL)` blocks are the bulk additions.
-// rev terms together with a periodic cell are rejected at set-up (GFNFF::InitialiseMolecule), since
-// the valence-share chain rule, E_over and the SQE hardness write the gradient outside the kernels
-// and are not part of the virial, and the rev distances are not minimum-image distances.
+// rev terms with a periodic cell (Claude Generated, Nov 2026): every rev distance inside these kernels is
+// a frame distance (minimum image) and the rev gradient rows are inside the virial recorders. The rev
+// terms that write the gradient on the main thread (valence-share chain rule, E_over, SQE hardness) take
+// the minimum-image pair vector revPairVector() and add their pair virial themselves (FFVirialComponents
+// share / over_coord). The react corner blend and the SQE charge model with a cell stay refused (GFNFF set-up).
 template <bool VIRIAL>
 void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& list, std::pair<int, int> range)
 {
@@ -2807,7 +2809,7 @@ void FFWorkspace::prepareValenceShare()
         const Bond& b = m_bonds[p];
         if (b.i < 0 || b.j < 0 || b.i >= N || b.j >= N)
             continue;
-        const Eigen::Vector3d d = m_geometry.row(b.i) - m_geometry.row(b.j);
+        const Eigen::Vector3d d = revPairVector(b.i, b.j);  // minimum image with a cell (Nov 2026)
         const double r = d.norm();
         if (r < 1e-8)
             continue;
@@ -2918,7 +2920,7 @@ void FFWorkspace::prepareValenceShare()
             const Bond& b = m_bonds[p];
             if (b.i < 0 || b.j < 0 || b.i >= N || b.j >= N)
                 continue;
-            const double r = (m_geometry.row(b.i) - m_geometry.row(b.j)).norm();
+            const double r = revPairVector(b.i, b.j).norm();
             const double w = revWeight(b.i, b.j, r, nullptr);
             const double bo = revOrder(b.i, b.j, r, nullptr);
             double c1, c2, fi, fj, cshare;
@@ -3428,14 +3430,12 @@ void FFWorkspace::applyValenceShareGradient()
     // +1/2 K g f_i' for Val_i and -1/2 K g f_i' for sum_i, i.e. the two are exact negatives), and
     // dVal_i/dr = dG/dx * shareSettledD(b_ik) * db_ik/dr, so the same bond list carries it too.
     const bool share_masked = m_rev_share_g.size() == m_bonds.size();
-    for (int p = 0; p < static_cast<int>(m_bonds.size()); ++p) {
-        const Bond& b = m_bonds[p];
-        if (b.i < 0 || b.j < 0 || b.i >= m_natoms || b.j >= m_natoms)
-            continue;
-        const Eigen::Vector3d d = m_geometry.row(b.i) - m_geometry.row(b.j);
-        const double r = d.norm();
-        if (r < 1e-8)
-            continue;
+    // Nov 2026 (cell): pair vectors as minimum images; the atomic virial of a pair force g on i (-g on j) along
+    // d = x_i - x_j is Xi -= d g^T (virialPair), collected in FFVirialComponents::share.
+    // The virial runs as a pass of its own (Nov 2026): sharing the force vector with the virial changed the FMA
+    // contraction of the gradient rows in the last bit, so the gradient passes stay the former code.
+    const bool virial = virialRequested();
+    auto pairDEdr = [&](int p, const Bond& b, double r) -> double {
         double dwdr = 0.0;
         revWeight(b.i, b.j, r, &dwdr);
         double dbdr = 0.0;
@@ -3461,13 +3461,37 @@ void FFWorkspace::applyValenceShareGradient()
                 dEdr_val = -(m_dEdshare_total(b.i) * m_rev_share_dval(b.i)
                              + m_dEdshare_total(b.j) * m_rev_share_dval(b.j)) * scd * dbdr;
         }
-        const double dEdr = dEdr_sum + dEdr_val;
+        return dEdr_sum + dEdr_val;
+    };
+    for (int p = 0; p < static_cast<int>(m_bonds.size()); ++p) {
+        const Bond& b = m_bonds[p];
+        if (b.i < 0 || b.j < 0 || b.i >= m_natoms || b.j >= m_natoms)
+            continue;
+        const Eigen::Vector3d d = revPairVector(b.i, b.j);
+        const double r = d.norm();
+        if (r < 1e-8)
+            continue;
+        const double dEdr = pairDEdr(p, b, r);
         if (dEdr == 0.0)
             continue;
         const double f = dEdr / r;
         const Eigen::Vector3d g = f * d;
         m_result_gradient.row(b.i) += g.transpose();
         m_result_gradient.row(b.j) -= g.transpose();
+    }
+    if (virial) {
+        for (int p = 0; p < static_cast<int>(m_bonds.size()); ++p) {
+            const Bond& b = m_bonds[p];
+            if (b.i < 0 || b.j < 0 || b.i >= m_natoms || b.j >= m_natoms)
+                continue;
+            const Eigen::Vector3d d = revPairVector(b.i, b.j);
+            const double r = d.norm();
+            if (r < 1e-8)
+                continue;
+            const double dEdr = pairDEdr(p, b, r);
+            if (dEdr != 0.0)
+                virialPair(m_result_virial.share, d, (dEdr / r) * d);
+        }
     }
     // rev-gfnff stage 3a(ii) (Claude Generated, Sep 14, 2026): the THREE-BODY chain rule of the
     // smooth 1,3 proxy. g_p = shareClip(1 - t_p) with t_p = sum_k sigma_ik sigma_jk, so
@@ -3486,44 +3510,54 @@ void FFWorkspace::applyValenceShareGradient()
             if (v != 0.0) { any = true; break; }
         if (any && m_rev_share_gclip.size() == m_bonds.size()
             && m_rev_share_stamp.size() == static_cast<size_t>(m_natoms)) {
-            std::fill(m_rev_share_stamp.begin(), m_rev_share_stamp.end(), -1);
-            auto addRadial = [&](int a, int c, double dEdr) {
-                const Eigen::Vector3d d = m_geometry.row(a) - m_geometry.row(c);
-                const double r = d.norm();
-                if (r < 1e-8 || dEdr == 0.0)
-                    return;
-                const double f = dEdr / r;
-                m_result_gradient.row(a) += (f * d).transpose();
-                m_result_gradient.row(c) -= (f * d).transpose();
-            };
-            for (int p = 0; p < static_cast<int>(m_bonds.size()); ++p) {
-                const Bond& b = m_bonds[p];
-                if (b.i < 0 || b.j < 0 || b.i >= m_natoms || b.j >= m_natoms)
-                    continue;
-                const Eigen::Vector3d d = m_geometry.row(b.i) - m_geometry.row(b.j);
-                const double r = d.norm();
-                if (r < 1e-8)
-                    continue;
-                const double wp = revWeight(b.i, b.j, r, nullptr);
-                const double lam = m_rev_share_dg[p]
-                                   + wp * (m_dEdshare_total(b.i) + m_dEdshare_total(b.j));
-                const double cd = m_rev_share_gclip[p] * lam;
-                if (cd == 0.0)
-                    continue;
-                for (int qa : m_rev_adj[b.i])
-                    m_rev_share_stamp[otherEndOf(qa, b.i)] = qa;
-                for (int qb : m_rev_adj[b.j]) {
-                    const int k = otherEndOf(qb, b.j);
-                    const int qa = m_rev_share_stamp[k];
-                    if (qa < 0)
+            // two instantiations: the gradient pass (the former code) and, with a cell, the virial pass
+            auto threeBody = [&](auto vir_tag) {
+                constexpr bool VIR = decltype(vir_tag)::value;
+                std::fill(m_rev_share_stamp.begin(), m_rev_share_stamp.end(), -1);
+                auto addRadial = [&](int a, int c, double dEdr) {
+                    const Eigen::Vector3d d = revPairVector(a, c);
+                    const double r = d.norm();
+                    if (r < 1e-8 || dEdr == 0.0)
+                        return;
+                    const double f = dEdr / r;
+                    if constexpr (VIR) {
+                        virialPair(m_result_virial.share, d, f * d);
+                    } else {
+                        m_result_gradient.row(a) += (f * d).transpose();
+                        m_result_gradient.row(c) -= (f * d).transpose();
+                    }
+                };
+                for (int p = 0; p < static_cast<int>(m_bonds.size()); ++p) {
+                    const Bond& b = m_bonds[p];
+                    if (b.i < 0 || b.j < 0 || b.i >= m_natoms || b.j >= m_natoms)
                         continue;
-                    // d sigma_ik / dr_ik dr_ik/dx  and  d sigma_jk / dr_jk dr_jk/dx
-                    addRadial(b.i, k, cd * m_rev_share_sig[qb] * m_rev_share_dsig[qa]);
-                    addRadial(b.j, k, cd * m_rev_share_sig[qa] * m_rev_share_dsig[qb]);
+                    const double r = revPairVector(b.i, b.j).norm();
+                    if (r < 1e-8)
+                        continue;
+                    const double wp = revWeight(b.i, b.j, r, nullptr);
+                    const double lam = m_rev_share_dg[p]
+                                       + wp * (m_dEdshare_total(b.i) + m_dEdshare_total(b.j));
+                    const double cd = m_rev_share_gclip[p] * lam;
+                    if (cd == 0.0)
+                        continue;
+                    for (int qa : m_rev_adj[b.i])
+                        m_rev_share_stamp[otherEndOf(qa, b.i)] = qa;
+                    for (int qb : m_rev_adj[b.j]) {
+                        const int k = otherEndOf(qb, b.j);
+                        const int qa = m_rev_share_stamp[k];
+                        if (qa < 0)
+                            continue;
+                        // d sigma_ik / dr_ik dr_ik/dx  and  d sigma_jk / dr_jk dr_jk/dx
+                        addRadial(b.i, k, cd * m_rev_share_sig[qb] * m_rev_share_dsig[qa]);
+                        addRadial(b.j, k, cd * m_rev_share_sig[qa] * m_rev_share_dsig[qb]);
+                    }
+                    for (int qa : m_rev_adj[b.i])
+                        m_rev_share_stamp[otherEndOf(qa, b.i)] = -1;
                 }
-                for (int qa : m_rev_adj[b.i])
-                    m_rev_share_stamp[otherEndOf(qa, b.i)] = -1;
-            }
+            };
+            threeBody(std::false_type{});
+            if (virial)
+                threeBody(std::true_type{});
         }
     }
 }
@@ -3542,9 +3576,10 @@ void FFWorkspace::calcOverCoordination(bool gradient)
     if (N == 0 || static_cast<int>(m_rev.over_p.size()) != N || static_cast<int>(m_rev.valence.size()) != N)
         return;
     m_rev_bo_sum = Vector::Zero(N);
+    // Nov 2026 (cell): minimum-image pair vector; the pair virial goes to FFVirialComponents::over_coord
+    const bool virial = gradient && virialRequested();
     auto pair_r = [&](int i, int j, Eigen::Vector3d* vec) {
-        Eigen::Vector3d ri = m_geometry.row(i), rj = m_geometry.row(j);
-        Eigen::Vector3d d = ri - rj;
+        const Eigen::Vector3d d = revPairVector(i, j);
         if (vec) *vec = d;
         return d.norm();
     };
@@ -3651,6 +3686,22 @@ void FFWorkspace::calcOverCoordination(bool gradient)
         };
         apply_w(m_bonded_reps);
         apply_w(m_nonbonded_reps);
+        // Nov 2026 (cell): the pair virial in a pass of its own, so that the gradient loop above is the former
+        // code (sharing g with the virial changed the FMA contraction of the gradient rows in the last bit)
+        if (virial) {
+            for (const auto* list : { &m_bonded_reps, &m_nonbonded_reps })
+                for (const auto& rep : *list) {
+                    if (!rep.blend) continue;
+                    Eigen::Vector3d vec;
+                    const double r = pair_r(rep.i, rep.j, &vec);
+                    if (r < 1e-8) continue;
+                    double dbdr = 0.0;
+                    revOrder(rep.i, rep.j, r, &dbdr);
+                    const double dEdb = dEdsum(rep.i) * g_i[rep.j] + dEdsum(rep.j) * g_i[rep.i]
+                        + A(rep.i) * dg_i[rep.i] + A(rep.j) * dg_i[rep.j];
+                    virialPair(m_result_virial.over_coord, vec, (dEdb * rep.bo_mult * dbdr / r) * vec);
+                }
+        }
         return;
     }
     auto apply = [&](const std::vector<GFNFFRepulsion>& list) {
@@ -3671,6 +3722,18 @@ void FFWorkspace::calcOverCoordination(bool gradient)
     };
     apply(m_bonded_reps);
     apply(m_nonbonded_reps);
+    if (virial) {  // Nov 2026 (cell): separate pass, see the partner-weighted branch above
+        for (const auto* list : { &m_bonded_reps, &m_nonbonded_reps })
+            for (const auto& rep : *list) {
+                if (!rep.blend) continue;
+                Eigen::Vector3d vec;
+                const double r = pair_r(rep.i, rep.j, &vec);
+                if (r < 1e-8) continue;
+                double dbdr = 0.0;
+                revOrder(rep.i, rep.j, r, &dbdr);
+                virialPair(m_result_virial.over_coord, vec, ((dEdsum(rep.i) + dEdsum(rep.j)) * rep.bo_mult * dbdr / r) * vec);
+            }
+    }
 }
 
 // ============================================================================
@@ -3690,6 +3753,8 @@ void FFWorkspace::calcSqeHardness(bool gradient)
         return;
     const double bmin = std::max(m_sqe_bmin, 1e-12);
     double e_sqe = 0.0;
+    // Nov 2026: minimum-image pair vectors (revPairVector). The SQE charge model is refused with a cell (the
+    // Ewald EEQ does not solve the split-charge system), so this term has no virial component.
     for (const SqePairData& sp : m_sqe_pairs) {
         if (sp.i < 0 || sp.j < 0 || sp.i >= m_natoms || sp.j >= m_natoms)
             continue;
@@ -3702,7 +3767,7 @@ void FFWorkspace::calcSqeHardness(bool gradient)
         if (sp.frac_c > 0.0 && m_eeq_charges.size() == m_natoms && m_coul_alp.size() == m_natoms
             && m_coul_gam.size() == m_natoms && m_coul_alp(sp.i) > 0.0 && m_coul_alp(sp.j) > 0.0) {
             const double sqrt_2_over_pi = 0.797884560802865;
-            const Eigen::Vector3d dvec = m_geometry.row(sp.i) - m_geometry.row(sp.j);
+            const Eigen::Vector3d dvec = revPairVector(sp.i, sp.j);
             const double rr = dvec.norm();
             if (rr > 1e-8) {
                 const double qi = m_eeq_charges(sp.i), qj = m_eeq_charges(sp.j);
@@ -3730,7 +3795,7 @@ void FFWorkspace::calcSqeHardness(bool gradient)
         // q0 and it carries no delocalisation energy to correct (measured in react mode: without
         // this gate the correction outlived the delocalisation by +147 / +247 kcal/mol).
         if (sp.harris_x != 0.0 && static_cast<int>(m_atom_types.size()) == m_natoms) {
-            const Eigen::Vector3d dvec = m_geometry.row(sp.i) - m_geometry.row(sp.j);
+            const Eigen::Vector3d dvec = revPairVector(sp.i, sp.j);
             const double rr = dvec.norm();
             double g = 0.0, dgdr = 0.0;
             if (rr > 1e-8 && revOrder(sp.i, sp.j, rr / sp.b_scale, nullptr) > m_sqe_bmin
@@ -3745,8 +3810,7 @@ void FFWorkspace::calcSqeHardness(bool gradient)
         }
         if ((sp.kappa0 == 0.0 && sp.kappa_x == 0.0) || sp.p == 0.0)
             continue;
-        Eigen::Vector3d ri = m_geometry.row(sp.i), rj = m_geometry.row(sp.j);
-        const Eigen::Vector3d d = ri - rj;
+        const Eigen::Vector3d d = revPairVector(sp.i, sp.j);
         const double r = d.norm();
         if (r < 1e-8)
             continue;

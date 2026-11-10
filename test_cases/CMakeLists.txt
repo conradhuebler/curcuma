@@ -885,6 +885,16 @@ endif()
 add_test(NAME gfnff_term_scale COMMAND test_gfnff_term_scale WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_term_scale PROPERTIES TIMEOUT 3600 LABELS "gfnff;pbc")
 
+# Claude Generated (Nov 2026): revgfnff (static topology) with a periodic cell: rev terms active, FD gradient,
+# FD virial (isotropic and uniaxial), lattice-vector shift, large cell against no cell
+add_executable(test_revgfnff_pbc unit/test_revgfnff_pbc.cpp)
+target_link_libraries(test_revgfnff_pbc curcuma_core)
+if(USE_PCH)
+    target_precompile_headers(test_revgfnff_pbc REUSE_FROM curcuma_core)
+endif()
+add_test(NAME revgfnff_pbc COMMAND test_revgfnff_pbc WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(revgfnff_pbc PROPERTIES TIMEOUT 1800 LABELS "rev;pbc;gfnff")
+
 # Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A4a): periodic repulsion and bonded terms (minimum image)
 add_executable(test_pbc_bonded_repulsion unit/test_pbc_bonded_repulsion.cpp)
 target_link_libraries(test_pbc_bonded_repulsion curcuma_core test_molecule_registry)

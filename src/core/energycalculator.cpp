@@ -349,6 +349,9 @@ void EnergyCalculator::setMolecule(const Mol& mol) {
         }
 
     } catch (const std::exception& e) {
+        // Claude Generated (Nov 2026): print the set-up error itself; before, only the later generic
+        // "CalculateEnergy called before proper initialization" reached the terminal.
+        CurcumaLogger::error(fmt::format("Method set-up failed: {}", e.what()));
         handleMethodError(fmt::format("setMolecule: {}", e.what()));
     }
 }
@@ -466,6 +469,8 @@ double EnergyCalculator::CalculateEnergy(bool gradient)
     }
 
     if (!m_initialized || !m_method) {
+        if (m_error && !m_error_message.empty())  // Claude Generated (Nov 2026): the reason of the failed set-up
+            CurcumaLogger::error(m_error_message);
         CurcumaLogger::error("CalculateEnergy called before proper initialization");
         CurcumaLogger::param("initialized", m_initialized);
         CurcumaLogger::param("method_available", m_method != nullptr);

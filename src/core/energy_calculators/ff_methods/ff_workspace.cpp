@@ -1100,7 +1100,8 @@ double FFWorkspace::calculate(bool gradient)
         return calculateSingle(gradient);
     // Merge rev-gfnff + feature/bulk (Claude Generated, Nov 2026): the corner blend below averages energy and
     // gradient but not the atomic virial (each calculateSingle() overwrites it), and the transition gradient
-    // uses the plain pair vector. GFNFF refuses rev with a cell at set-up; this guards any other caller.
+    // uses the plain pair vector. GFNFF refuses rev react mode with a cell at set-up (Nov 2026: the static rev
+    // topology runs with a cell); this guards any other caller.
     if (m_cell_bohr.active)
         throw std::runtime_error("FFWorkspace: rev-gfnff topology blend (active transition) is not supported with a periodic cell");
     updateTransitions();

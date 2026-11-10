@@ -3,8 +3,7 @@
 UFF, UFF-D3, QMDFF, coarse-grained `cg` and the native GFN-FF, all on one energy/gradient engine.
 Status: 🤖 AI-implemented, ⚙️ machine-tested, no human production testing (see root `CLAUDE.md`, validation in
 [docs/GFNFF_STATUS.md](../../../../docs/GFNFF_STATUS.md)). The former long version of this file (gradient status of Feb 2026,
-D3/D4 fix records, GPU phase log, TODO checkboxes) is kept in
-[docs/archive/FF_METHODS_NOTES_2026-10.md](../../../../docs/archive/FF_METHODS_NOTES_2026-10.md), with a list of the statements in it that are out of date.
+D3/D4 fix records, GPU phase log, TODO checkboxes) is kept in [docs/archive/FF_METHODS_NOTES_2026-10.md](../../../../docs/archive/FF_METHODS_NOTES_2026-10.md), with a list of the statements in it that are out of date.
 
 ## Architecture (one engine)
 
@@ -90,6 +89,7 @@ Each item was a real defect; evidence in [docs/KNOWN_ISSUES_ARCHIVE.md](../../..
 
 ## revgfnff-only parameters
 
+- 🤖⚙️ revgfnff with a periodic cell (static topology): rev pair vectors via `FFWorkspace::revPairVector()` (minimum image), virial components `share`/`over_coord`; react and SQE refused with a cell; charged-cell FD virial and BATM plain distances are pre-existing gfnff gaps — [docs/REV_GFNFF_STAGE3A.md](../../../../docs/REV_GFNFF_STAGE3A.md) 3.1, test `revgfnff_pbc`; trap: a virial that reuses the gradient's force vector changes the FMA contraction, keep it in its own pass
 - 🤖 `-gfnff.inversion_role_rule reference|sorted|orbit` (Oct 2026): PARAM default stays `reference` (plain `-method gfnff` keeps Fortran-port fidelity); method `revgfnff`/`gfnff-rev` default it to `orbit` instead (`method_factory.cpp`'s `createNativeGfnff()`) — exactly order-independent and smooth, no measured accuracy cost. Tested CPU single points + FD gradient only, GPU/MD untested — [docs/GFNFF_INVERSION_ROLE_RULE.md](../../../../docs/GFNFF_INVERSION_ROLE_RULE.md)
 - 🤖⚙️ `-gfnff.rev_over_budget` (Oct 2026, default true): E_over measures against Val_Z + the conserving share's cap X_i (`prepareShareCaps()`); false = bare Val_Z (legacy) — [docs/REV_GFNFF_STAGE3A.md](../../../../docs/REV_GFNFF_STAGE3A.md) 1.5
 - 🤖⚙️ `-gfnff.rev_over_metal_pairs` (Oct 2026, default false): pairs with a metal end do not enter the E_over sums (`bo_mult` 0); true = legacy. CPU only, GPU/MD untested

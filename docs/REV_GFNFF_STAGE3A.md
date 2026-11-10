@@ -762,6 +762,34 @@ concerted eliminations and additions (N2 + 3 H2: N1-H4 across a bridging H). Acc
 Not tested with the default on: GPU, periodic systems, charged/open-shell systems beyond the controls, > 66 atoms,
 > 10 ps, explicit spin, carbenes, metals. Raw data: `test_cases/revgfnff_caffeine_react/defon/` (untracked).
 
+### 3.1 revgfnff with a periodic cell (Nov 10, 2026, 🤖 AI-generated, ⚙️ machine-tested)
+
+The static topology (`topology_mode constant`, the default, and `auto`) runs with an orthorhombic cell. Every rev
+distance is a minimum image: inside the bonded kernels through their image frames (already since the bulk merge), in
+the main-thread terms (valence share and its chain rule, E_over, SQE hardness) through `FFWorkspace::revPairVector()`.
+The main-thread terms add their pair virial Xi -= d g^T to two new components of `FFVirialComponents`: `share` (part
+of `bondTotal()`) and `over_coord` (in `total()`); the rev parts inside the bonded kernels were already in the row
+recorders. The CN chain rule needs nothing new (rev adds dE/dCN only through the bond r0). Both new virial passes run
+separately from the gradient loops: sharing the force vector changed GCC's FMA contraction of the gradient rows.
+Refused with a cell, with a message: `topology_mode react` (corner blend: per-corner virial and the transition-pair
+term are not periodic) and `rev_charge_model sqe` (the Ewald EEQ ignores the split-charge system).
+
+Tested (`ctest -R revgfnff_pbc`, 66 checks; L = 44 Bohr, the smallest cell GFN-FF's fixed search radii allow): 64
+water box, H5O2+ Cl- in water (share chain-rule virial 0.32 Eh, E_over 0.062 Eh, `rev_bo_center 1.5`,
+`rev_share_onethree true`), H3O+(H2O)2 in water (charge +1). FD gradient (Richardson) max rel. error 2e-9 to 9e-10;
+FD virial (isotropic and xx/yy/zz) <= 8e-10 rel. on the neutral boxes, E_over part <= 1e-10; lattice-vector shift
+<= 3e-14 Eh; torn across a face = intact (all terms except BATM, see below) 7e-15 Eh; large cell = no cell 8e-16 Eh.
+A negative control (minimum image removed from `revPairVector`) fails 7 checks. NVE 64 H2O (L 23.3 A, 200 steps, dt
+0.5 fs, n = 1): drift -8.4e-7 Eh/step (gfnff -1.7e-8); the same without a cell -9.1e-7, at dt 0.25 fs -4.9e-8 with a
+cell, i.e. integration error of the stiffer rev wells, not the cell. NPT Berendsen 300 steps: no NaN, pressure column.
+
+Not tested / known: GPU (revgfnff is CPU-only), triclinic cells, react mode and SQE (refused), metals, cells below 44
+Bohr (refused by GFN-FF, which rules out a 64-water box at liquid density), production-length NPT. Pre-existing GFN-FF
+limitations that also hit revgfnff: the bonded ATM (batm) uses plain distances (a torn H5O2+ differs by 1.6e-5 Eh);
+with a net charge in the cell the FD virial misses the analytic one by 0.019 Eh for gfnff and revgfnff alike (rev adds
+< 1e-9 Eh to that difference; the iso FD is not the sum of the uniaxial FDs there, cause not investigated). Human
+production testing pending.
+
 ---
 
 ## 4. Files
@@ -777,4 +805,4 @@ Not tested with the default on: GPU, periodic systems, charged/open-shell system
 | the class-A harness | `scripts/revgfnff_classa.py` (`--mode kept --extra "-gfnff.topology_mode react"`) |
 | diagnostics | `CURCUMA_SHAREDUMP=1` (per-pair `share`/`shareD` rows and, in `conserving`, a per-atom `shareA` row whose `cap` column shows the donor grant), `CURCUMA_BLENDDUMP=1` (per energy call a `blendD` row per stage-1b transition: pair, forming/tight, window `[w_a, w_b]`, r, coordinate c, corner weight s), `CURCUMA_REVDUMP=1` (the resolved settings, incl. `share_form` / `share_donor_rule` / `well_form`), `CURCUMA_BONDDUMP=1` (per perceived bond the dynamic r0/fc/alpha/fqq/CN **and its continuous bond order**), `-gfnff.rev_well_order_override` (forces that order so `dE/d(order)` is measurable; `mg3` only, off by default) |
 | measurements | `test_cases/revgfnff/_log/WORK_STATUS.md`, `HBUDGET_STATUS.md`, `RUNAWAY_STATUS.md`, `FABLE_REVIEW_2.md` |
-| regression tests | `cli_simplemd_20_gfnff_rev_h_budget`, `cli_simplemd_22_gfnff_rev_bo13_valence`, `cli_gfnff_03_rev_adduct_falsifier`, `cli_gfnff_04_rev_well_form`, `cli_gfnff_07_pair_validity_gate`, `cli_gfnff_08_h_scope` |
+| regression tests | `revgfnff_pbc` (cell, section 3.1), `cli_simplemd_20_gfnff_rev_h_budget`, `cli_simplemd_22_gfnff_rev_bo13_valence`, `cli_gfnff_03_rev_adduct_falsifier`, `cli_gfnff_04_rev_well_form`, `cli_gfnff_07_pair_validity_gate`, `cli_gfnff_08_h_scope` |

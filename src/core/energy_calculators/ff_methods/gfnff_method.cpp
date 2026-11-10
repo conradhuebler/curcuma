@@ -5781,13 +5781,17 @@ bool GFNFF::initializeForceField()
                 CurcumaLogger::error("GFN-FF: cannot write dump_params file '" + dump + "'");
         }
         m_workspace->setCnZeroGuard(cnZeroGuardEffective());                               // Oct 2026; PARAM (fallback false = reference) or a fragment-charge override (Oct 31, 2026)
-        // Merge rev-gfnff + feature/bulk (Claude Generated, Nov 2026): the rev terms are not periodic. Their
-        // distances (term weights, valence share, E_over, SQE hardness, react scan corners) are plain distances,
-        // several of them write the gradient outside the bonded kernels and so outside the atomic virial, and the
-        // topology blend does not average the virial over its corners. Refused instead of a silent wrong number.
-        if (m_rev_settings.enabled && m_cell_bohr_ortho.active)
-            throw std::runtime_error("GFN-FF: rev-gfnff (method revgfnff / -gfnff.rev_*) is not supported with a periodic cell "
-                                     "(rev terms use plain distances and are not part of the virial); use gfnff for periodic boxes");
+        // rev-gfnff with a periodic cell (Claude Generated, Nov 2026): the static topology (topology_mode constant/auto)
+        // runs with minimum-image rev distances and the rev virial (FFWorkspace: bonded kernels, revPairVector, the
+        // share / over_coord virial components; docs/REV_GFNFF_STAGE3A.md). Two parts stay refused:
+        // the react corner blend (corner virial and the transition-pair term are not periodic) and the split-charge
+        // model (the periodic Ewald EEQ does not solve the SQE system, the charges would not be the SQE ones).
+        if (m_rev_settings.enabled && m_cell_bohr_ortho.active && m_topology_mode == "react")
+            throw std::runtime_error("GFN-FF: rev-gfnff with topology_mode react is not supported with a periodic cell "
+                                     "(the topology corner blend is not periodic and has no virial); use topology_mode constant");
+        if (m_rev_settings.enabled && m_cell_bohr_ortho.active && m_rev_sqe)
+            throw std::runtime_error("GFN-FF: rev-gfnff rev_charge_model sqe is not supported with a periodic cell "
+                                     "(the periodic EEQ does not solve the split-charge system); use rev_charge_model eeq");
         m_workspace->setPeriodicCell(m_cell_bohr_ortho);                                   // Nov 2026: read by the D4 (A3b), repulsion and bonded-term (A4a) kernels; inactive without a cell
         m_workspace->setWantVirial(m_want_virial);                                         // Nov 2026 (N1): requested before the set-up
         {

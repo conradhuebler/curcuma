@@ -145,11 +145,16 @@ struct FFVirialComponents {
     Eigen::Matrix3d coulomb_bg;   ///< Ewald neutralising and Gaussian background: (E_bg + E_gbg) * I
     Eigen::Matrix3d hbond, xbond, batm, atm;
     Eigen::Matrix3d cn_bond, cn_dispersion, cn_coulomb; ///< CN chain rule, attributed as the gradient components are
+    // Claude Generated (Nov 2026, rev-gfnff with a cell): the rev-gfnff terms that write the gradient on the main thread,
+    // outside the bonded kernels (pair virial of the minimum-image pair vector, as virialPair). Zero for plain gfnff.
+    Eigen::Matrix3d share;        ///< valence-share chain rule (applyValenceShareGradient); part of the bond energy
+    Eigen::Matrix3d over_coord;   ///< over-coordination energy E_over (calcOverCoordination); SQE is refused with a cell
 
     void reset()
     {
         for (Eigen::Matrix3d* m : { &bond, &angle, &dihedral, &inversion, &stors, &dispersion, &disp_tail, &tail_lrc,
-                 &repulsion, &coulomb, &coulomb_bg, &hbond, &xbond, &batm, &atm, &cn_bond, &cn_dispersion, &cn_coulomb })
+                 &repulsion, &coulomb, &coulomb_bg, &hbond, &xbond, &batm, &atm, &cn_bond, &cn_dispersion, &cn_coulomb,
+                 &share, &over_coord })
             m->setZero();
     }
     FFVirialComponents& operator+=(const FFVirialComponents& o)
@@ -158,17 +163,19 @@ struct FFVirialComponents {
         dispersion += o.dispersion; disp_tail += o.disp_tail; tail_lrc += o.tail_lrc; repulsion += o.repulsion;
         coulomb += o.coulomb; coulomb_bg += o.coulomb_bg; hbond += o.hbond; xbond += o.xbond;
         batm += o.batm; atm += o.atm; cn_bond += o.cn_bond; cn_dispersion += o.cn_dispersion; cn_coulomb += o.cn_coulomb;
+        share += o.share; over_coord += o.over_coord;
         return *this;
     }
-    /// Per-energy-term totals (kernel part plus its CN chain-rule part), matching the FFEnergyComponents fields
-    Eigen::Matrix3d bondTotal() const { return bond + cn_bond; }
+    /// Per-energy-term totals (kernel part plus its CN chain-rule part), matching the FFEnergyComponents fields;
+    /// the bond total carries the valence-share chain rule (rev-gfnff, zero otherwise: + 0 leaves the sum unchanged)
+    Eigen::Matrix3d bondTotal() const { return bond + cn_bond + share; }
     Eigen::Matrix3d dispersionTotal() const { return dispersion + disp_tail + cn_dispersion; }
     Eigen::Matrix3d coulombTotal() const { return coulomb + coulomb_bg + cn_coulomb; }
     /// -dE/d(eps) of the model energy (sum of the terms above; tail_lrc NOT included)
     Eigen::Matrix3d total() const
     {
         return bondTotal() + angle + dihedral + inversion + stors + dispersionTotal() + repulsion + coulombTotal()
-            + hbond + xbond + batm + atm;
+            + hbond + xbond + batm + atm + over_coord;
     }
     /// V-LRC: the virial of the reported pressure, total() + tail_lrc (bitwise total() when tail_lrc is zero)
     Eigen::Matrix3d pressureTotal() const { return total() + tail_lrc; }
@@ -1326,6 +1333,17 @@ private:
         if (dw) *dw = d / denom;
         return (w - m_rev.w_join) / denom;
     }
+    /// Claude Generated (Nov 2026): pair vector x_i - x_j of a rev-gfnff term that runs outside the bonded kernels
+    /// (valence share, E_over, SQE hardness); with a periodic cell the minimum image (orthorhombic, as the kernels).
+    /// Without a cell it is the former expression m_geometry.row(i) - m_geometry.row(j), bit for bit.
+    Eigen::Vector3d revPairVector(int i, int j) const {
+        Eigen::Vector3d d = m_geometry.row(i) - m_geometry.row(j);
+        if (m_cell_bohr.active)
+            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d(0), d(1), d(2));
+        return d;
+    }
+    /// Claude Generated (Nov 2026): the atomic virial is requested for the running gradient call (as calculateSingle)
+    bool virialRequested() const { return m_want_virial && m_do_gradient && m_method_type == FFMethodType::GFN_FF; }
     /// the raw (unshifted) term-weight switch, as the react scan sees it
     double revWeightRaw(int i, int j, double r, double* dw) const {
         return RevGFNFF::bondOrder(r, m_rev.R(i, j), m_rev.bo_width, dw);
