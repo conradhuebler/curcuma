@@ -636,6 +636,38 @@ and 2.8 (B). Liquid test (3 seeds each): structure repaired like round 1 (g_OO m
 problem, not cooperativity. GMTKN55 HB subsets within 0.02 except WATER27 21.4 -> 18.8 (better) and SCONF 2.24 -> 3.07
 (worse). SCONF fix (Nov 10): strength weighting (s_t s_t')^1, s = raw topology-charge HB prefactor relative to water, capped at 1: SCONF 1.32 -> 1.39 (limit +0.2 met), WATER27 27.0, PCONF21 2.03 (= off), other conformer sets unchanged, water bitwise to 1e-15; liquid with the final defaults (n = 3): density 1.007 +- 0.004, g_OO minimum 3.3 A, coordination 4.8, <q> 0.655; thermal-cluster overbinding untouched (two-body). Open: two-body O...O curve and angular form (#20), non-water donors/acceptors.
 
+### 24. revgfnff monomer deformation: the mg3 well puts the water O-H minimum at 0.919 A (Nov 11, 2026, measurement, no change)
+
+🤖 AI-measured, ⚙️ machine-tested; binary 811d3156, r2SCAN-3c references (ORCA 6.0.0), scratchpad r5/ (scan/, revmd/, permol.json).
+Finding confirmed: on the 600 water monomers of the 98 gfnff-MD cluster snapshots revgfnff's monomer deformation
+energy E1 is +1.46 kcal/mol per molecule above r2SCAN-3c (median +1.45, max +4.84; gfnff -0.30; per cluster +8.96 with
+n = 3..20 giving +4.1 to +28.1, i.e. +1.3 to +1.7 per molecule at every size). It grows with the longest O-H: 0.94-0.97 A
+0.0, 0.97-0.99 +1.35, 0.99-1.01 +2.26, 1.01-1.03 +3.3 (n = 92/332/150/22); the bend plays no role (all well forms
+share one bend curve).
+Cause (scans of the isolated monomer, r2SCAN-3c r_min 0.962 A, k_sym 2493, k_asym 1264 kcal/mol/A^2): the default well
+form `mg3` (and `mg2`) has the water O-H minimum at 0.919 A (-0.043) with k 2744 / 1373 (+10 %): E(1.00 A) 7.98 / 3.98
+against 1.63 / 0.83; `gauss` 0.973 (k -23 %), `mg` 0.967 (k +1 %, best), gfnff 0.971 (k -17 %). Ammonia N-H: mg3 0.999
+against 1.016 (-0.017), gfnff 1.006, the bend again identical for all forms. The shift comes from the H-O row of
+`rev_well_table_v2.h`: dr0 = -0.138 A, ca = 1.22, fit rms 3.03 (H-N: dr0 +0.001, rms 0.45); the stage-3a notes
+(REV_GFNFF_STAGE3A.md 2.3) record the 0.9179 A water O-H and say dr0 was re-solved against the relaxed bond length,
+but the shipped table still gives 0.918 A. Not involved: valence share, E_over, bond weight (switching each off leaves
+the scan bit-identical).
+Consequence: in revgfnff's own MD (10 clusters, 200 K, 144 monomers) the O-H sits at 0.929 A mean, which r2SCAN-3c
+scores as 3.93 kcal/mol deformation per molecule while revgfnff gives -0.77 (error -4.70; gfnff +0.68 on the same
+geometries). Thermal amplitude (classical, 300 K, asymmetric stretch sqrt(kT/k)): reference 0.022 A, mg3 0.021, gfnff
+0.024: the amplitude is right, the position is 2 sigma off. A gfnff-equilibrated box therefore carries -112 000 bar
+under revgfnff (every O-H wants to contract), a transient of the first femtoseconds, not a steady-state pressure error.
+Liquid cost (estimate from the dimer, no run): with all O-H at 0.918 A the dimer H-bond term is 9.5 % weaker and the
+revgfnff binding 0.5 kcal/mol stronger (-5.12 -> -5.68; gfnff -5.91 -> -5.74), i.e. up to about +-1 kcal/mol per
+molecule and, by the hb_scale sensitivity of #20, of order +-1 % density; sign not established.
+Measured switch: `-gfnff.rev_well_form mg` gives E1 error -0.17 per monomer (n = 600; gauss -0.37, mg3 +1.46) and the
+best stretch curve; its cost elsewhere is the stage-3a class-A harness (mg 22.2 against mg3 13.2 rms, STAGE3A 2.3).
+Proposal for the operator (not implemented): re-solve dr0 of the H-O (and C-H) rows against the relaxed bond length as
+the notes intend, or key the H-O row on the hybridisation (water / alcohol) instead of the bond order; until then
+`rev_well_form mg` for water work.
+
+**Check by the orchestrator (Nov 11, 2026, n = 1 per entry, binary 811d3156, not the agent's data)**: water O-H minimum reproduced (gfnff 0.9707, revgfnff default 0.9178, mg 0.9669, gauss 0.9727 A; r2SCAN-3c 0.9618 A, agent value). The shortening is not water-specific: relaxed O-H lengths, r2SCAN-3c / gfnff / revgfnff default (mg3) / revgfnff mg, in A: methanol 0.9622 / 0.9852 / 0.9303 / 0.9806; H2O2 0.9689 / 0.9699 / 0.9160 / 0.9361; formic acid 0.9672 / 0.9795 / 0.9257 / 0.9753 (approximate start geometries, ORCA 6.0.0 r2SCAN-3c Opt). Every O-H bond is 0.03 to 0.05 A too short with mg3: the H-O row of the well table, not water. Matrix with `-gfnff.rev_well_form mg` instead of mg3 (revgfnff, hb_coop_term on, 1038 points, n = 1 per structure, pooled MAD, target in brackets): conformers 1.582 -> 1.506 (<= 1.6), NCI 5.309 -> 3.993 (<= 8), charged NCI 41.96 -> 40.52 (<= 38.9, still missed); WATER27 27.0 -> 15.2, BUT14DIOL 1.64 -> 1.29, PCONF21 2.03 -> 1.61, but SCONF 1.39 -> 2.05, ICONF 3.08 -> 3.22. Other classes mg3 -> mg (190 barriers of 194, 102 isomerisations, 301 closed-shell reactions, n = 1): barriers 51.6 -> 50.8 (gfnff 40.0), isomerisations 40.2 -> 37.2 (gfnff 31.5), closed-shell reactions 222 -> 238 (gfnff 228; DARC 71 -> 138, G2RC 54 -> 67, MB16-43 376 -> 445 worse). So mg is no clean replacement; the evidence points to re-solving only the H-O row (data: scratchpad guard5/guard6 of the session, vault `_artefacts/2026-11-10_hb-kooperativitaet-wasser/`).
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)
