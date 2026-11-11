@@ -682,6 +682,21 @@ Details and the operator's decision: docs/REV_GFNFF_STAGE3A.md 2.3.1.
 
 **Check by the orchestrator (Nov 11, 2026, n = 1 per entry, binary 811d3156, not the agent's data)**: water O-H minimum reproduced (gfnff 0.9707, revgfnff default 0.9178, mg 0.9669, gauss 0.9727 A; r2SCAN-3c 0.9618 A, agent value). The shortening is not water-specific: relaxed O-H lengths, r2SCAN-3c / gfnff / revgfnff default (mg3) / revgfnff mg, in A: methanol 0.9622 / 0.9852 / 0.9303 / 0.9806; H2O2 0.9689 / 0.9699 / 0.9160 / 0.9361; formic acid 0.9672 / 0.9795 / 0.9257 / 0.9753 (approximate start geometries, ORCA 6.0.0 r2SCAN-3c Opt). Every O-H bond is 0.03 to 0.05 A too short with mg3: the H-O row of the well table, not water. Matrix with `-gfnff.rev_well_form mg` instead of mg3 (revgfnff, hb_coop_term on, 1038 points, n = 1 per structure, pooled MAD, target in brackets): conformers 1.582 -> 1.506 (<= 1.6), NCI 5.309 -> 3.993 (<= 8), charged NCI 41.96 -> 40.52 (<= 38.9, still missed); WATER27 27.0 -> 15.2, BUT14DIOL 1.64 -> 1.29, PCONF21 2.03 -> 1.61, but SCONF 1.39 -> 2.05, ICONF 3.08 -> 3.22. Other classes mg3 -> mg (190 barriers of 194, 102 isomerisations, 301 closed-shell reactions, n = 1): barriers 51.6 -> 50.8 (gfnff 40.0), isomerisations 40.2 -> 37.2 (gfnff 31.5), closed-shell reactions 222 -> 238 (gfnff 228; DARC 71 -> 138, G2RC 54 -> 67, MB16-43 376 -> 445 worse). So mg is no clean replacement; the evidence points to re-solving only the H-O row (data: scratchpad guard5/guard6 of the session, vault `_artefacts/2026-11-10_hb-kooperativitaet-wasser/`).
 
+### 25. Sugar conformers: the errors are ring puckering and the exo-anomeric rotamer, not the hydrogen bonds (Nov 11, 2026, diagnosis, no change)
+
+🤖 AI-measured, ⚙️ machine-tested; binary cd0f2313; detail in [REV_GFNFF_SUGAR_HB.md](REV_GFNFF_SUGAR_HB.md); set in
+[SUGAR_REFERENCE_SET.md](SUGAR_REFERENCE_SET.md). On the 345 DLPNO-CCSD(T) methyl-glycoside conformers revgfnff (and gfnff
+within 0.2) over-stabilises the 1C4 ring by 2.9 kcal/mol (n = 61; -5 on the beta ring flip against DLPNO +3.3 / +3.5) and
+under-stabilises boats/skews by 1.0 (n = 136); inside beta 4C1 the exo-anomeric OMe rotamer (g-) comes out 4.3 / 2.1 kcal/mol
+too high (n = 13/12, 13/8) and the alpha-beta offset is -3.4 / -2.2 (n = 36/13, 48/13; r2SCAN-3c -0.3 / 0.0): terms are
+Coulomb, non-bonded repulsion, BATM and dihedral, the H-bond term within 0.04. r2SCAN-3c agrees with DLPNO to SD 0.38 (n = 72).
+Short intramolecular O-H...O bonds (6/7-ring, < 2.1 A) are too stable in both the sugar set (strict-3 class -2.2, n = 27)
+and SCONF (C1 +0.8, G3/G4 -7 to -8): the earlier "H-bond-rich too little stabilised" came from a loose contact count that
+is dominated by energetically inert 1,2-diol contacts. Removing the whole H-bond term (`hb_scale 0`) leaves 1C4 at -2.2 and
+G3/G4 at -4 to -7 (train MAD 2.03 -> 1.56, test 2.21 -> 2.03, test SD within sugar unchanged). No few-parameter H-bond
+correction was built (stage 2 not started); candidates for other work packages: ring/anomeric torsions, intramolecular
+H-bond scale (new structure dependency, effect on BUT14DIOL / PCONF21 / Amino20x4 unmeasured).
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)
