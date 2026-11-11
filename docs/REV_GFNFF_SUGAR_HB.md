@@ -130,3 +130,45 @@ C-O-C-O (anomeric) and ring torsions against scans; whether the 1C4 error is the
   SCONF gains and BUT14DIOL loses by the same order, and 0.7 breaks the conformer target (<= 1.6): no single intramolecular scale
   passes. Whether a ring-size dependent scale (5/6-ring bridges weaker, 7-ring bridges unchanged) separates SCONF from BUT14DIOL
   was not tested (bridge ring size of BUT14DIOL not classified).
+
+## 8. O2, steps A and B: ring-size classes of the intramolecular bridges and the separating effect (Nov 11, 2026, no code)
+
+🤖 AI-measured. Per-triple HB energies from `CURCUMA_HB_DUMP=1` (HEAD binary cd0f2313, revgfnff, single points at the
+dataset geometries; sum of the triples equals the H-bond term, checked on SCONF C1 to 1e-5 kcal/mol). Class of a bridge =
+topological donor...acceptor distance in bonds (3 = 5-ring, 4 = 6-ring, 5 = 7-ring, >= 6 = larger); "strict" = H...B < 2.4 A
+and angle > 120 deg; case-1 (C-H) triples and intermolecular bridges excluded. Scripts: scratchpad `hbclass/` (`run.py`,
+`ana.py`, `emul.py`, `hb_rev.json`, `ana_rev.out`, `emul.out`).
+
+- Inventory of strict bridges (count, mean H-bond term per bridge, kcal/mol): sugar set 5-ring 22 (-0.02), 6-ring 230 (-0.34),
+  7-ring 111 (-1.38); SCONF 6-ring 8 (-0.30), 7-ring 8 (-1.56); **BUT14DIOL 7-ring only, 6 (-1.26)**; ICONF 6-ring 9 (-0.74);
+  PCONF21 7-ring N-H...O=C 9 (-0.89), O-H...O=C 5 (-2.64), >= 8-ring N-H...O=C 8 (-0.82); Amino20x4 7-ring N-H...O=C 55 (-0.83),
+  >= 8-ring 15 (-1.1 to -3.0), 6-ring 10 (-0.2 to -0.6); UPU23 mostly C-H...O and 7-ring O-H...O (-0.26); ACONF/MCONF none.
+  The GFN-FF term is already strongly ring-size dependent: 5-ring bridges are inert, 6-ring bridges give a quarter of a 7-ring
+  bridge. The over-stabilised structures (SCONF C1: 7-ring -2.16 plus 6-ring -0.20; G3: 6/7/6-ring; G4: 7/6/7-ring; sugar
+  strict-3 class) carry their term energy in the 7-ring class, the same class as BUT14DIOL.
+- Regression of the reaction error on the per-class H-bond energy differences (c; the scale that would zero the error is
+  1 - c; +- standard error): BUT14DIOL 7-ring c = -0.87 +- 0.08 (n = 64; wants 7-ring bridges 1.9x STRONGER); SCONF 7-ring
+  c = +0.78 +- 0.22 (n = 17; wants 0.2x), 6-ring c = +7.7 +- 1.0 (the 6-ring term is too small to carry its error: a scale
+  cannot fix it); sugar 7-ring c = +1.00 +- 0.15 (train, n = 174) but +0.25 +- 0.26 (test, n = 171), 6-ring +1.9 +- 0.4 /
+  +3.2 +- 0.6; PCONF21 7-ring+ c = +1.32 +- 0.58 (n = 18); Amino20x4 7-ring+ +0.05 +- 0.19 (n = 80). SCONF and BUT14DIOL
+  demand opposite scales of the SAME class (7-ring O-H...O); no ring-size border separates them. The class border and these
+  readings are "in the sample" (chosen on SCONF/BUT14DIOL).
+- Exact emulation of a two-class scale (E' = E + (s_k - 1) E_HB,k per triple, no build; reproduces the orchestrator's
+  `hb_scale 0.5` within 0.02 on SCONF/BUT14DIOL/Amino20x4, PCONF21 differs because the emulation leaves C-H...O triples at 1):
+
+| s_small (ring <= 6) / s_large (>= 7) | sugar train MAD/SD/rho (n = 174) | test (n = 171) | rho per sugar | SCONF | BUT14DIOL | PCONF21 | Amino20x4 | ICONF |
+|---|---|---|---|---|---|---|---|---|
+| 1 / 1 (HEAD) | 2.03 / 1.95 / 0.69 | 2.21 / 2.27 / 0.41 | 0.74 0.38 0.78 0.39 | 1.78 | 1.41 | 1.80 | 1.71 | 3.06 |
+| 0.5 / 1 | 1.93 / 1.93 / 0.70 | 2.17 / 2.24 / 0.42 | 0.74 0.41 0.77 0.40 | 1.68 | 1.41 | 1.82 | 1.73 | 3.08 |
+| 0 / 1 | 1.85 / 1.91 / 0.72 | 2.13 / 2.22 / 0.44 | 0.75 0.45 0.77 0.40 | 1.58 | 1.41 | 1.84 | 1.74 | 3.11 |
+| 1 / 0.5 | 1.84 / 1.86 / 0.73 | 2.14 / 2.31 / 0.43 | 0.74 0.37 0.78 0.41 | 1.37 | 2.13 | 1.80 | 1.63 | 3.06 |
+| 1 / 1.5 | 2.24 / 2.09 / 0.64 | 2.32 / 2.28 / 0.37 | 0.73 0.37 0.77 0.39 | 2.53 | 0.89 | 2.01 | 1.87 | 3.06 |
+| 0.5 / 0.5 | 1.75 / 1.83 / 0.74 | 2.10 / 2.27 / 0.44 | 0.75 0.41 0.78 0.41 | 1.29 | 2.13 | 1.82 | 1.64 | 3.08 |
+
+  (UPU23 2.84, MCONF 0.57, ACONF 0.20 unchanged in every row except s_large != 1: UPU23 2.70 to 2.98. Lowest-conformer gap
+  per sugar unchanged, 1.6 / 4.7 to 5.1 / 1.6 / 5.5 kcal/mol.)
+- Reading: the large-ring scale is the lever with weight but is blocked (SCONF down 0.4 = BUT14DIOL up 0.7 at 0.5); the
+  small-ring scale is free of BUT14DIOL but weak: switching the 5/6-ring bridges off (s_small = 0) gives SCONF -0.20, sugar
+  MAD -0.18 (train) / -0.08 (test), rho +0.03 / +0.03, SD within sugar -0.04 / -0.05, PCONF21 +0.04, Amino20x4 +0.03,
+  ICONF +0.05 (n = 17), BUT14DIOL unchanged, everything else bitwise. The emulation does not include the cooperativity term's
+  pairs (unchanged by construction) nor the HB-CN modulation of the X-H bond term (not scaled by hb_scale either).

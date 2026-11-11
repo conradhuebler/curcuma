@@ -697,6 +697,14 @@ G3/G4 at -4 to -7 (train MAD 2.03 -> 1.56, test 2.21 -> 2.03, test SD within sug
 correction was built (stage 2 not started); candidates for other work packages: ring/anomeric torsions, intramolecular
 H-bond scale (new structure dependency, effect on BUT14DIOL / PCONF21 / Amino20x4 unmeasured).
 
+O2 steps A and B (Nov 11, 2026, no code, REV_GFNFF_SUGAR_HB.md section 8): the ring-size classes of the intramolecular bridges do NOT
+separate SCONF and BUT14DIOL: both carry their H-bond energy in the same class (7-ring O-H...O), and they demand opposite scales
+of it (BUT14DIOL c = -0.87 +- 0.08, n = 64: 1.9x stronger; SCONF c = +0.78 +- 0.22, n = 17: 0.2x). The only free lever is to
+switch off the 5/6-ring bridges (emulated exactly, no build): SCONF 1.78 -> 1.58, sugar train MAD 2.03 -> 1.85 / test 2.21 ->
+2.13, rho +0.03, SD within sugar -0.04 / -0.05, BUT14DIOL bitwise, PCONF21 +0.04, Amino20x4 +0.03, ICONF +0.05; worth at most
+0.2 kcal/mol because the class carries almost no term energy. The over-stabilisation of the 6-ring bridged structures comes from
+Coulomb and repulsion, not from the H-bond term. Step C (switches `hb_intra_scale_small/large`) NOT built; operator decision.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)
