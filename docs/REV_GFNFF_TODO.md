@@ -671,7 +671,7 @@ best stretch curve; its cost elsewhere is the stage-3a class-A harness (mg 22.2 
 Proposal for the operator (not implemented): re-solve dr0 of the H-O (and C-H) rows against the relaxed bond length as
 the notes intend, or key the H-O row on the hybridisation (water / alcohol) instead of the bond order; until then
 `rev_well_form mg` for water work.
-Experiment `rev_well_table v3` (Nov 11, 2026, branch feature/rev-ho-well-row, default v2 = bitwise): the H-O row
+`rev_well_table v3` (Nov 11, 2026, merged into revgfnff and the DEFAULT since the operator decision of Nov 11, 2026; `v2` = former rows, bitwise): the H-O row
 re-solved on relaxed r2SCAN-3c O-H lengths per oxygen environment (water-like +0.0170/1.302, alcohol -0.0170/1.265,
 acid-like +0.0122/1.305; peroxide keeps the alcohol row, its own row broke the O-O bond): relaxed O-H within 0.0012 A
 (training, 5 bonds) and 0.0075 A (test, 15 bonds; v2 0.051), thermal-cluster E1 +8.96 -> +0.14 kcal/mol per cluster,

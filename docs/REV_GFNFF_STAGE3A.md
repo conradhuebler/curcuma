@@ -590,7 +590,7 @@ flags except the ones tabulated above.
   shipped default at +343.6 kcal/mol vs share-off, +895.7 vs the corner's own 4-bond evaluation) -
   and the perception question itself is now RESOLVED, not merely documented: see below.
 
-### 2.3.1 The H-O row re-solved on relaxed O-H lengths: `rev_well_table v3` (Nov 11, 2026, experiment, default v2)
+### 2.3.1 The H-O row re-solved on relaxed O-H lengths: `rev_well_table v3` (Nov 11, 2026; default v3 since Nov 11, 2026, `-gfnff.rev_well_table v2` restores the former rows)
 
 🤖 AI-generated, ⚙️ machine-tested; branch `feature/rev-ho-well-row`, scratchpad r6/. Entry #24 of REV_GFNFF_TODO.md.
 Cause (measured): the shipped v2 H-O row (`rev_well_table_v2.h`, dr0 -0.138 A, ca 1.22, fit rms 3.03) was solved on
