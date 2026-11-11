@@ -696,6 +696,14 @@ is dominated by energetically inert 1,2-diol contacts. Removing the whole H-bond
 G3/G4 at -4 to -7 (train MAD 2.03 -> 1.56, test 2.21 -> 2.03, test SD within sugar unchanged). No few-parameter H-bond
 correction was built (stage 2 not started); candidates for other work packages: ring/anomeric torsions, intramolecular
 H-bond scale (new structure dependency, effect on BUT14DIOL / PCONF21 / Amino20x4 unmeasured).
+O2 steps A/B (same day): ring-size classes do not separate SCONF from BUT14DIOL (both carry their term energy in 7-ring
+bridges with opposite demands); C not built. C2 (same day, branch `feature/rev-sugar-hb`, section 9 of the doc): pairwise
+diagnosis of Coulomb/repulsion/dispersion per topological class, charges and dipoles against r2SCAN-3c (not the cause,
+n = 78), fixed-charge emulation of every class; the only clean class is the 1-4 O..O Coulomb repulsion (O-C-C-O), built as
+opt-in PARAM `coulomb_14_oo_scale` (kernel and Phase-2 EEQ matrix scaled consistently, FD gate 1e-8, default 1.0 bitwise,
+water bitwise 66/66): at 0.9 sugar test rho 0.41 -> 0.49, MAD 2.21 -> 1.94, SCONF 1.78 -> 1.84 (not an improvement; first values were wrong,
+Section 9.5), UPU23 2.84 -> 3.03 (rule A fails, rule B passes with 0.013, aGlu SD +0.07); at 0.95 all conditions are met
+(UPU23 +0.09). No default change; options in the report.
 
 O2 steps A and B (Nov 11, 2026, no code, REV_GFNFF_SUGAR_HB.md section 8): the ring-size classes of the intramolecular bridges do NOT
 separate SCONF and BUT14DIOL: both carry their H-bond energy in the same class (7-ring O-H...O), and they demand opposite scales

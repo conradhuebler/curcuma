@@ -1347,6 +1347,19 @@ void FFWorkspace::calcDispersionImpl(int p)
 // Reference: gfnff_gdisp0.f90:365-377
 // ============================================================================
 
+// Claude Generated (Nov 2026, sugar diagnosis): CURCUMA_PAIR_DUMP=1 prints every pair energy of the D4 dispersion,
+// bonded / non-bonded repulsion and Coulomb kernels ("PAIRE kind i j E", 1-based) and the per-atom EEQ self terms
+// ("SELFE", postProcess). Read once; the energy path is unchanged (no arithmetic behind the flag). Use -threads 1.
+// Compiled in only with -DCURCUMA_PAIR_DUMP_ENABLED: a print statement inside the pair loops changes the compiler's
+// contraction choices and with it the last bit of some energies (methanol, caffeine) even when it never executes,
+// so the default build carries no dump code at all (bitwise reference).
+#ifdef CURCUMA_PAIR_DUMP_ENABLED
+static const bool s_pair_dump = (std::getenv("CURCUMA_PAIR_DUMP") != nullptr);
+#define CURCUMA_PAIR_DUMP_PRINT(...) do { if (s_pair_dump) fmt::print(__VA_ARGS__); } while (0)
+#else
+#define CURCUMA_PAIR_DUMP_PRINT(...) do { } while (0)
+#endif
+
 template <bool VIRIAL>
 void FFWorkspace::calcD4DispersionImpl(int p)
 {
@@ -1400,6 +1413,7 @@ void FFWorkspace::calcD4DispersionImpl(int p)
         }
         double pair_energy = -C6 * disp_sum * disp.zetac6;
         acc.energy.dispersion += pair_energy;
+        CURCUMA_PAIR_DUMP_PRINT("PAIRE disp {:4d} {:4d} {:+.12f}\n", disp.i + 1, disp.j + 1, pair_energy);  // Claude Generated (Nov 2026, sugar diagnosis)
 
         if (m_do_gradient) {
             double d6 = -6.0 * r2 * r2 * t6 * t6;
@@ -1488,6 +1502,7 @@ void FFWorkspace::calcBondedRepulsionImpl(int p)
             dEdr = (-base_energy / rij - 1.5 * rep.alpha * std::sqrt(rij) * base_energy);
         }
         acc.energy.bonded_rep += base_energy;
+        CURCUMA_PAIR_DUMP_PRINT("PAIRE repb {:4d} {:4d} {:+.12f}\n", rep.i + 1, rep.j + 1, base_energy);  // Claude Generated (Nov 2026, sugar diagnosis)
 
         if (m_do_gradient) {
             Eigen::Vector3d grad = dEdr * rij_vec / rij;
@@ -1549,6 +1564,7 @@ void FFWorkspace::calcNonbondedRepulsionImpl(int p)
             dEdr = (-base_energy / rij - 1.5 * rep.alpha * std::sqrt(rij) * base_energy);
         }
         acc.energy.nonbonded_rep += base_energy;
+        CURCUMA_PAIR_DUMP_PRINT("PAIRE repn {:4d} {:4d} {:+.12f}\n", rep.i + 1, rep.j + 1, base_energy);  // Claude Generated (Nov 2026, sugar diagnosis)
 
         if (m_do_gradient) {
             Eigen::Vector3d grad = dEdr * rij_vec / rij;
@@ -1575,7 +1591,10 @@ void FFWorkspace::calcNonbondedRepulsionImpl(int p)
 static constexpr double COULOMB_FARFIELD_GAMMA_R = 6.5;
 static constexpr double COULOMB_FARFIELD_X2 = COULOMB_FARFIELD_GAMMA_R * COULOMB_FARFIELD_GAMMA_R;  // 42.25
 
-template <bool VIRIAL>
+// Claude Generated (Nov 2026, coulomb_14_oo_scale): SCALED = false is the former kernel statement for statement (the
+// pair-factor lookup is compiled out, so the reference path stays bitwise); SCALED = true multiplies q_j of a listed
+// pair by its factor before the unchanged energy/gradient expressions.
+template <bool VIRIAL, bool SCALED>
 void FFWorkspace::calcCoulombImpl(int p)
 {
     auto& acc = m_accumulators[p];
@@ -1604,7 +1623,7 @@ void FFWorkspace::calcCoulombImpl(int p)
                 if (std::isnan(qi) || alp_i <= 0.0) continue;
                 const Eigen::Vector3d ri = m_geometry.row(i);
                 for (int j = i + 1; j < m_natoms; ++j) {
-                    const double qj = m_eeq_charges(j);
+                    const double qj = SCALED ? coulombPairScaledCharge(i, j, m_eeq_charges(j)) : m_eeq_charges(j);
                     const double alp_j = m_coul_alp(j);
                     if (std::isnan(qj) || alp_j <= 0.0) continue;
                     const Eigen::Vector3d rij_vec = ri - m_geometry.row(j).transpose();
@@ -1617,6 +1636,7 @@ void FFWorkspace::calcCoulombImpl(int p)
                         const double rij = std::sqrt(r2);  // == rij_vec.norm()
                         if (rij > m_coulomb_implicit_rcut) continue;
                         acc.energy.coulomb += qi * qj / rij;
+                        CURCUMA_PAIR_DUMP_PRINT("PAIRE coul {:4d} {:4d} {:+.12f}\n", i + 1, j + 1, qi * qj / rij);  // Claude Generated (Nov 2026, sugar diagnosis)
                         if (m_do_gradient) {
                             const double dEdr_pair = qi * qj * (-1.0 / (rij * rij));
                             const Eigen::Vector3d grad = dEdr_pair * rij_vec / rij;
@@ -1634,6 +1654,7 @@ void FFWorkspace::calcCoulombImpl(int p)
                     const double gamma_r = gamma_ij * rij;
                     const double erf_term = curcuma_erf(gamma_r);
                     acc.energy.coulomb += qi * qj * erf_term / rij;
+                    CURCUMA_PAIR_DUMP_PRINT("PAIRE coul {:4d} {:4d} {:+.12f}\n", i + 1, j + 1, qi * qj * erf_term / rij);  // Claude Generated (Nov 2026, sugar diagnosis)
 
                     if (m_do_gradient) {
                         const double exp_term = std::exp(-gamma_r * gamma_r);
@@ -1673,11 +1694,14 @@ void FFWorkspace::calcCoulombImpl(int p)
                 qj = qj_dyn;
             }
         }
+        if constexpr (SCALED)  // Claude Generated (Nov 2026, coulomb_14_oo_scale): factor s on q_i q_j
+            qj = coulombPairScaledCharge(std::min(coul.i, coul.j), std::max(coul.i, coul.j), qj);
 
         double gamma_r = coul.gamma_ij * rij;
         if (m_farfield_shortcut && gamma_r >= COULOMB_FARFIELD_GAMMA_R) {
             // Far field, same exact shortcut as the implicit loop above.
             acc.energy.coulomb += qi * qj / rij;
+            CURCUMA_PAIR_DUMP_PRINT("PAIRE coul {:4d} {:4d} {:+.12f}\n", coul.i + 1, coul.j + 1, qi * qj / rij);  // Claude Generated (Nov 2026, sugar diagnosis)
             if (m_do_gradient) {
                 const double dEdr_pair = qi * qj * (-1.0 / (rij * rij));
                 Eigen::Vector3d grad = dEdr_pair * rij_vec / rij;
@@ -1691,6 +1715,7 @@ void FFWorkspace::calcCoulombImpl(int p)
         double erf_term = curcuma_erf(gamma_r);
         double energy_pair = qi * qj * erf_term / rij;
         acc.energy.coulomb += energy_pair;
+        CURCUMA_PAIR_DUMP_PRINT("PAIRE coul {:4d} {:4d} {:+.12f}\n", coul.i + 1, coul.j + 1, energy_pair);  // Claude Generated (Nov 2026, sugar diagnosis)
 
         if (m_do_gradient) {
             const double sqrt_pi = 1.772453850905516;
@@ -4004,16 +4029,16 @@ void FFWorkspace::calcCoulomb(int p)
     if (m_coulomb_scale != 1.0) {  // term-scale diagnostic (Nov 2026): the 1.0 path below stays the former code
         calcTermScaled(p, ScaledTerm::Coulomb, m_coulomb_scale, [this, p]() {
             if (m_want_virial)
-                calcCoulombImpl<true>(p);
+                m_coul_pair_scale.empty() ? calcCoulombImpl<true, false>(p) : calcCoulombImpl<true, true>(p);
             else
-                calcCoulombImpl<false>(p);
+                m_coul_pair_scale.empty() ? calcCoulombImpl<false, false>(p) : calcCoulombImpl<false, true>(p);
         });
         return;
     }
     if (m_want_virial)
-        calcCoulombImpl<true>(p);
+        m_coul_pair_scale.empty() ? calcCoulombImpl<true, false>(p) : calcCoulombImpl<true, true>(p);
     else
-        calcCoulombImpl<false>(p);
+        m_coul_pair_scale.empty() ? calcCoulombImpl<false, false>(p) : calcCoulombImpl<false, true>(p);
 }
 void FFWorkspace::calcCoulombEwald(int p)
 {

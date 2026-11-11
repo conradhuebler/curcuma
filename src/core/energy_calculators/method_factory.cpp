@@ -484,7 +484,7 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         return 1.0;
     };
     std::string cpu_only_scale;
-    for (const char* key : { "hb_scale", "repulsion_scale", "dispersion_scale", "coulomb_scale" })
+    for (const char* key : { "hb_scale", "repulsion_scale", "dispersion_scale", "coulomb_scale", "coulomb_14_oo_scale" })
         if (scaleFactor(key) != 1.0)
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("{} = {}", key, scaleFactor(key));
     // hb_cooperativity / hb_anticooperativity (Claude Generated, Nov 2026): same CPU-only rule, neutral value 0

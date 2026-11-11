@@ -41,6 +41,7 @@
 #include <Eigen/Dense>
 #include <array>
 #include <functional>
+#include <unordered_map>
 #include <Eigen/Sparse>
 
 #include <functional>
@@ -1171,6 +1172,9 @@ private:
     /// (GFN-FF only); see calcCoulomb().
     bool   m_coulomb_implicit = false;
     double m_coulomb_implicit_rcut = std::numeric_limits<double>::infinity();  // no cutoff, as the reference (Sep 2026)
+    /// Claude Generated (Nov 2026, coulomb_14_oo_scale): per-pair factor on the Coulomb pair kernel, keyed
+    /// min(i,j) * natoms + max(i,j); empty = reference (the kernels keep their former statements, see calcCoulomb).
+    std::unordered_map<long long, double> m_coul_pair_scale;
     /// Claude Generated (Oct 2026): skip erf/exp for gamma_ij*r >= 6.5 (erf = 1 exactly in FP64), see calcCoulomb.
     bool   m_farfield_shortcut = true;
     /// Claude Generated (Oct 2026): opt-in, default false = reference formula (gfnff.cn_zero_guard).
@@ -1536,7 +1540,13 @@ private:
     template <bool VIRIAL> void calcD4DispersionImpl(int p);
     template <bool VIRIAL> void calcBondedRepulsionImpl(int p);
     template <bool VIRIAL> void calcNonbondedRepulsionImpl(int p);
-    template <bool VIRIAL> void calcCoulombImpl(int p);
+    template <bool VIRIAL, bool SCALED> void calcCoulombImpl(int p);  ///< SCALED: coulomb_14_oo_scale pair factors (Nov 2026)
+    /// Claude Generated (Nov 2026, coulomb_14_oo_scale): q_j times the pair factor of (i < j), q_j itself when unlisted.
+    double coulombPairScaledCharge(int i, int j, double qj) const
+    {
+        const auto it = m_coul_pair_scale.find(static_cast<long long>(i) * m_natoms + j);
+        return it == m_coul_pair_scale.end() ? qj : qj * it->second;
+    }
     template <bool VIRIAL> void calcCoulombEwaldImpl(int p);
     /// COOP = false is the former kernel statement for statement; COOP = true adds the hb_cooperativity factor
     template <bool VIRIAL, bool COOP> void calcHydrogenBondsImpl(int p);
