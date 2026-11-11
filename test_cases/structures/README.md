@@ -54,6 +54,8 @@ hook). Large benchmark sets are not stored here, they are fetched (see `sets` in
 | `ensembles` | multi-frame files (conformer sets, trajectories used as input) |
 | `cg` | coarse-grained systems (`.vtf` or element 226 beads) |
 
+Sugar conformer set (four `sugar-*-dlpno-frames*` ensembles, DLPNO-CCSD(T) energies in `test_cases/reference_data/sugar_dlpno/`): [docs/SUGAR_REFERENCE_SET.md](../../docs/SUGAR_REFERENCE_SET.md).
+
 ## Rules
 
 1. **Format**: plain `.xyz` (single frame unless class `ensembles`), coordinates in **Angstrom**, charge and spin in the
