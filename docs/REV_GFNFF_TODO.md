@@ -665,6 +665,14 @@ best stretch curve; its cost elsewhere is the stage-3a class-A harness (mg 22.2 
 Proposal for the operator (not implemented): re-solve dr0 of the H-O (and C-H) rows against the relaxed bond length as
 the notes intend, or key the H-O row on the hybridisation (water / alcohol) instead of the bond order; until then
 `rev_well_form mg` for water work.
+Experiment `rev_well_table v3` (Nov 11, 2026, branch feature/rev-ho-well-row, default v2 = bitwise): the H-O row
+re-solved on relaxed r2SCAN-3c O-H lengths per oxygen environment (water-like +0.0170/1.302, alcohol -0.0170/1.265,
+acid-like +0.0122/1.305; peroxide keeps the alcohol row, its own row broke the O-O bond): relaxed O-H within 0.0012 A
+(training, 5 bonds) and 0.0075 A (test, 15 bonds; v2 0.051), thermal-cluster E1 +8.96 -> +0.14 kcal/mol per cluster,
+revgfnff-own monomers -4.70 -> +0.34, many-body rms unchanged 0.58, harness median 12.12 = , matrix conformers 1.58
+-> 1.54, NCI 5.31 -> 4.16, charged NCI 41.96 -> 40.90, barriers +1.9 %, isomerisations -1.8 %, reactions -0.1 %; costs:
+SCONF 1.39 -> 1.78 (+0.39), WCPT18 35.2 -> 40.0, AHB21 +0.12, H2O2 O-H still -0.025 A. Liquid not run (SCONF rule).
+Details and the operator's decision: docs/REV_GFNFF_STAGE3A.md 2.3.1.
 
 **Check by the orchestrator (Nov 11, 2026, n = 1 per entry, binary 811d3156, not the agent's data)**: water O-H minimum reproduced (gfnff 0.9707, revgfnff default 0.9178, mg 0.9669, gauss 0.9727 A; r2SCAN-3c 0.9618 A, agent value). The shortening is not water-specific: relaxed O-H lengths, r2SCAN-3c / gfnff / revgfnff default (mg3) / revgfnff mg, in A: methanol 0.9622 / 0.9852 / 0.9303 / 0.9806; H2O2 0.9689 / 0.9699 / 0.9160 / 0.9361; formic acid 0.9672 / 0.9795 / 0.9257 / 0.9753 (approximate start geometries, ORCA 6.0.0 r2SCAN-3c Opt). Every O-H bond is 0.03 to 0.05 A too short with mg3: the H-O row of the well table, not water. Matrix with `-gfnff.rev_well_form mg` instead of mg3 (revgfnff, hb_coop_term on, 1038 points, n = 1 per structure, pooled MAD, target in brackets): conformers 1.582 -> 1.506 (<= 1.6), NCI 5.309 -> 3.993 (<= 8), charged NCI 41.96 -> 40.52 (<= 38.9, still missed); WATER27 27.0 -> 15.2, BUT14DIOL 1.64 -> 1.29, PCONF21 2.03 -> 1.61, but SCONF 1.39 -> 2.05, ICONF 3.08 -> 3.22. Other classes mg3 -> mg (190 barriers of 194, 102 isomerisations, 301 closed-shell reactions, n = 1): barriers 51.6 -> 50.8 (gfnff 40.0), isomerisations 40.2 -> 37.2 (gfnff 31.5), closed-shell reactions 222 -> 238 (gfnff 228; DARC 71 -> 138, G2RC 54 -> 67, MB16-43 376 -> 445 worse). So mg is no clean replacement; the evidence points to re-solving only the H-O row (data: scratchpad guard5/guard6 of the session, vault `_artefacts/2026-11-10_hb-kooperativitaet-wasser/`).
 

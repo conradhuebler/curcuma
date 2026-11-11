@@ -15812,6 +15812,13 @@ void GFNFF::setupRevSettings()
                 "rev_well_form '{}' is not gauss|mg|erfmorse|mg2|mg3 - using gauss", form));
         m_rev_well_form = form;
         rv.well_order_override = m_parameters.value("rev_well_order_override", -1.0);
+        // H-O well row experiment (Claude Generated, Nov 11, 2026): v2 = shipped rows (bitwise), v3 = re-solved H-O rows.
+        const std::string tab = m_parameters.value("rev_well_table", std::string("v2"));
+        rv.well_table = (tab == "v3") ? 3 : 2;
+        if (tab != "v2" && tab != "v3")
+            CurcumaLogger::warn(fmt::format("rev_well_table '{}' is not v2|v3 - using v2", tab));
+        rv.ho_dr0_override = m_parameters.value("rev_well_ho_dr0", -9.0);
+        rv.ho_ca_override = m_parameters.value("rev_well_ho_ca", -9.0);
     }
     // Claude Generated (Sep 14, 2026): the smooth 1,3 proxy of the share - the claim of a pair is
     // w_p g_p with g the bond-order leak of a settled shared partner (see FFWorkspace). Off = the

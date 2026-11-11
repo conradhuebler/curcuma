@@ -590,6 +590,55 @@ flags except the ones tabulated above.
   shipped default at +343.6 kcal/mol vs share-off, +895.7 vs the corner's own 4-bond evaluation) -
   and the perception question itself is now RESOLVED, not merely documented: see below.
 
+### 2.3.1 The H-O row re-solved on relaxed O-H lengths: `rev_well_table v3` (Nov 11, 2026, experiment, default v2)
+
+🤖 AI-generated, ⚙️ machine-tested; branch `feature/rev-ho-well-row`, scratchpad r6/. Entry #24 of REV_GFNFF_TODO.md.
+Cause (measured): the shipped v2 H-O row (`rev_well_table_v2.h`, dr0 -0.138 A, ca 1.22, fit rms 3.03) was solved on
+the class-A rigid-scan minimum of the well against a charge-frozen rest; in the full model the bonded repulsion and
+the Coulomb term shift the total minimum, so every relaxed O-H comes out 0.03 to 0.05 A short (water 0.918 A). The
+`dr0_fixed` path of `revgfnff_wellfit.py` ("relaxed-geometry solve", package 9a) exists but the shipped row does not
+carry its result. `rev_well_table v3` keeps s and beta of the v2 row and re-solves dr0 and ca on the FULL model
+(secant on the relaxed O-H length, curvature from a rigid single-bond scan at the relaxed geometry, r2SCAN-3c
+targets), per oxygen environment: water-like (O bound only to H: dr0 +0.0170, ca 1.302, solved on water 0.9618 A /
+k 1264), alcohol (O bound to a C with four partners, or to N: -0.0170 / 1.2649, mean of methanol and ethanol), acid /
+phenol-like (O bound to a C with three partners: +0.0122 / 1.3054, formic acid), O-bound (peroxide) takes the alcohol
+row: its own row (+0.1315 / 1.296, solved on H2O2) gave the right O-H but relaxed the O-O bond to 1.73 A (reference
+1.469), the base r0 of a peroxide O-H being coupled to the O-O bond through the CN. Only H-O bonds change; v2 is
+bit-identical (36/36 structures x gfnff/revgfnff x 1/4 threads against 811d3156). Diagnostic overrides
+`rev_well_ho_dr0` / `rev_well_ho_ca` apply one value to every H-O bond.
+
+Relaxed O-H lengths (curcuma -opt from the r2SCAN-3c geometry; deviation model - r2SCAN-3c, A): training (water,
+methanol, ethanol, formic acid; n = 5 bonds) v2 -0.032 to -0.044, v3 within 0.0012; H2O2 (training molecule, alcohol
+row) v3 -0.025 (v2 -0.051; O-O 1.537 vs 1.469). Test (acetic acid, phenol, ethylene glycol, tert-butanol, glycerol,
+hydroxylamine, water dimer, formic acid dimer; n = 15 bonds): v2 -0.033 to -0.051 (max 0.051), v3 -0.0075 to +0.0059
+(max 0.0075; target 0.015 met; gfnff +0.006 to +0.022). Stretch curves (r_min / k in kcal/mol/A^2 / E at 1.03 A):
+water r2SCAN-3c 0.962 / 1264 / 2.45, v2 0.919 / 1373 / 6.85, v3 0.963 / 1317 / 2.40; methanol 0.963 / 1240 / 2.35,
+v2 0.931 / 1411 / 5.27, v3 0.963 / 1288 / 2.33; formic 0.968 / 1244 / 1.97, v3 0.968 / 1344 / 2.03; ethanol v3
+0.963 / 1288 / 2.36 (ref 2.24); H2O2 v3 0.950 / 1239 / 3.38 (ref 0.967 / 1253 / 2.01).
+Monomer deformation of the 98 thermal water clusters (600 monomers): E1 error per cluster v2 +8.96 -> v3 +0.14
+kcal/mol (gfnff -1.83); revgfnff-own 200 K monomers (n = 144): -4.70 -> +0.34 per monomer. Many-body rms with the
+cooperativity term unchanged (0.58 thermal, 1.00 dataset), so its coefficients need no refit. Thermal-cluster total
+binding error (median, n = 98): +3.41 (v2 + term) -> -3.15 (v3 + term): the two-body overbinding (E2 -3.29) is now
+exposed. Class-A harness (`revgfnff_classa.py`, 40 bond types): median rms 12.12 for v2 and v3 (unchanged; the
+rows h2o_O-H 18.2 -> 17.1, ch3oh_HO-H 3.3 -> 8.0: the break-side objective the v2 row was fitted to gets worse,
+the relaxed length right). Gradient FD gate (`# energy` header, revgfnff v3): dimer 1.1e-11, methanol 1.4e-11, formic
+dimer 9e-12, H3O+(H2O)3 with -charge 1 1e-11 Eh/A.
+Validation matrix (guard9, revgfnff with hb_coop_term on, pooled MAD kcal/mol, n): conformers (285) v2 1.582 ->
+v3 1.543, NCI (261) 5.309 -> 4.157, charged NCI (43) 41.960 -> 40.896, IDISP 20.72 = ; sets moving by more than 0.10:
+WATER27 27.02 -> 15.91, CHB6 60.78 -> 52.73, BUT14DIOL 1.64 -> 1.41, PCONF21 2.03 -> 1.80, AHB21 14.28 -> 14.40,
+**SCONF 1.39 -> 1.78 (+0.39, over the +0.2 rule)**: the v2 SCONF value rests on sugar O-H bonds 0.035 A too short
+(gfnff 2.24), so it is error compensation, but the rule is the operator's. Barriers / isomerisations / closed-shell
+reactions (guard10, n = 190 / 102 / 301): 51.60 -> 52.56 (+1.9 %), 40.19 -> 39.47 (-1.8 %), 222.2 -> 222.0 (-0.1 %);
+sets over 2 %: WCPT18 35.2 -> 40.0 (+14 %, proton-transfer barriers), BH76 44.0 -> 45.1, BHDIV10 29.6 -> 30.5,
+ISO34 33.6 -> 35.2, G2RC 54.1 -> 56.6, FH51 41.5 -> 42.5; better: TAUT15 37.4 -> 30.6, ISOL24 56.6 -> 55.1. All of
+these sets are tests, not fit targets. Pressure of the gfnff-equilibrated 432-water box (revgfnff, cell, 298 K frame):
+analytic configurational -109 576 bar (v2) -> -29 193 bar (v3); the finite-difference -dE/dV (isotropic +-0.2 %) gives
+-112 474 -> -32 091: the v3 - v2 difference agrees to 1 bar (80 383 vs 80 384), the common 2 900 bar offset is the
+cell-dependent cutoff handling of the single points, not the well. Not run: the liquid (the rule "only after (a) to
+(g)" is not met by SCONF; the running liquid campaign blocks the cores anyway), GPU, charged species beyond the
+H3O+ cluster, metals.
+ctest labels gfnff, rev, react, pbc with the v3 build (default v2): 144 of 144 passed, `cli_gfnff_04_rev_well_form` unchanged (its reference is the v2 default).
+
 ### 2.4 The pair-validity gate (Sep 29, 2026) resolves the compressed-BF4- perception question
 
 `FABLE_BOND_STATE_2.md` section 2.1-rev's VALID(i,j,b) rule - a per-corner, geometry-free test of

@@ -465,6 +465,13 @@ struct RevSettings {
     /// rev-gfnff 3b diagnostic: when >= 0, every bond's continuous order is replaced by this
     /// value before the order-resolved well table is read (PARAM rev_well_order_override).
     double well_order_override = -1.0;
+    /// rev-gfnff H-O well row experiment (Claude Generated, Nov 11, 2026, docs/REV_GFNFF_STAGE3A.md): 2 = the shipped
+    /// v2 rows (bit-identical), 3 = the re-solved H-O rows keyed on the oxygen's environment (water / C-bound / O,N-bound);
+    /// PARAM rev_well_table v2|v3. Only H-O bonds are affected. The two overrides replace dr0 [A] resp. the curvature
+    /// scale of EVERY H-O bond when > -8 (diagnostics for the solve, PARAMs rev_well_ho_dr0 / rev_well_ho_ca).
+    int well_table = 2;
+    double ho_dr0_override = -9.0;
+    double ho_ca_override = -9.0;
     /// rev-gfnff stage 3a(ii) (Sep 2026): "an H is never sp" - an sp hydrogen is not treated as
     /// a bridging atom, so its bond keeps the full strength instead of the reference's 0.30
     /// scaling. See the comment at the rule in gfnff_method.cpp.
