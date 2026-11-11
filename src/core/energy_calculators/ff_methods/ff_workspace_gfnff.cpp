@@ -3098,6 +3098,52 @@ void FFWorkspace::prepareWellForms()
                 }
             }
         }
+        // H-O well row experiment (Claude Generated, Nov 11, 2026): v3 rows keyed on the oxygen environment and the
+        // diagnostic overrides. The shipped v2 row of H-O (dr0 -0.138 A, ca 1.22, fit rms 3.03) puts the water O-H
+        // minimum at 0.918 A (r2SCAN-3c 0.962); the v3 rows keep s and beta of the v2 row and re-solve dr0 and ca per
+        // environment so that the RELAXED model O-H length and curvature match r2SCAN-3c (docs/REV_GFNFF_STAGE3A.md).
+        if (have_v2 && v2 && ((b.z_i == 1 && b.z_j == 8) || (b.z_i == 8 && b.z_j == 1))) {
+            if (m_rev.well_table == 3) {
+                // environment of the oxygen: 0 = alcohol (O bound to a C with four partners), 1 = water-like (O bound
+                // only to H), 2 = O-bound (peroxide; same row as the alcohol, see below), 3 = acid/phenol-like (O bound to a C or N with
+                // three or fewer partners; an N partner with more goes to the alcohol row). Solved on r2SCAN-3c relaxed O-H lengths and rigid-scan curvatures of
+                // methanol+ethanol / water / H2O2 / formic acid (Nov 11, 2026); s and beta stay those of the v2 row.
+                const int o_atom = (b.z_i == 8) ? b.i : b.j, h_atom = (b.z_i == 8) ? b.j : b.i;
+                int cls = 1;
+                int c_partner = -1;
+                bool has_on = false;
+                for (const Bond& o : m_bonds) {
+                    const int other = (o.i == o_atom) ? o.j : (o.j == o_atom) ? o.i : -1;
+                    if (other < 0 || other == h_atom)
+                        continue;
+                    const int z = m_atom_types[other];
+                    if (z == 8)
+                        has_on = true;           // peroxide: its own row (the model's base r0 is 0.05 A too short there)
+                    else if (z != 1 && c_partner < 0)
+                        c_partner = other;       // C, N, ...: N-O-H (hydroxylamine) takes the alcohol row (the peroxide row put it at 1.027 A)
+                }
+                if (has_on)
+                    cls = 2;
+                else if (c_partner >= 0) {
+                    int deg = 0;
+                    for (const Bond& o : m_bonds)
+                        if (o.i == c_partner || o.j == c_partner)
+                            ++deg;
+                    cls = (deg >= 4) ? 0 : 3;
+                }
+                // The peroxide row solved on H2O2 (dr0 +0.1315, ca 1.296) reproduced its O-H (0.967 A) but relaxed the O-O bond
+                // to 1.73 A (reference 1.469): the base r0 of a peroxide O-H is coupled to the O-O bond through the CN, which a
+                // constant offset cannot repair. O-bound O-H therefore takes the alcohol row (measured deviation, STAGE3A).
+                static constexpr double kV3dr0[4] = { -0.0170, 0.0170, -0.0170, 0.0122 };   // [A] alcohol, water, O-bound (= alcohol), acid
+                static constexpr double kV3ca[4] = { 1.2649, 1.3020, 1.2649, 1.3054 };
+                v2_dr0 = kV3dr0[cls];
+                v2_ca = kV3ca[cls];
+            }
+            if (m_rev.ho_dr0_override > -8.0)
+                v2_dr0 = m_rev.ho_dr0_override;
+            if (m_rev.ho_ca_override > -8.0)
+                v2_ca = m_rev.ho_ca_override;
+        }
         if (!e && !have_v2) {
             const int z1 = std::min(b.z_i, b.z_j), z2 = std::max(b.z_i, b.z_j);
             if (std::find(missing.begin(), missing.end(), std::make_pair(z1, z2)) == missing.end())
