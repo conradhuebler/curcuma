@@ -142,7 +142,130 @@ except that F-...H2O (002) keeps +17 while F-...NH3 (001) moves from +13 to 0 wi
 - Fitted and measured on OH- and H3O+ water clusters only; AHB21 / CHB6 / IL16 are the only non-water ionic data (held
   out); no F-, Cl-, carboxylate, ammonium or metal-ion fit. No liquid or MD run. No periodic cell run (the term is
   minimum-image like the cooperativity term, FD virial not run).
-- The three-body double-donor deficit at H3O+ (+4.9 to +6.4 per pair in the reference vs +1.4 to +1.8 from
-  `hb_coop_k_dd`), the shared-proton topology of the dimers, and the long-range (beyond 2.4 A) part of the deficit are
-  not addressed.
+- The shared-proton topology of the dimers and the long-range (beyond 2.4 A) part of the deficit are not addressed;
+  the double-donor three-body deficit at H3O+ is the subject of section 5.
 - GPU kernels do not have the term.
+
+## 5. Double donor at a cation: `hb_coop_k_dd_q` (Nov 12, 2026, opt-in, default 0)
+
+🤖 AI-generated, ⚙️ machine-tested, **not** human production tested. Binary 1677cc1a (= hb_qassist) plus this change;
+scripts and raw data in the session scratchpad `fable_dd/` (mbe_dd.py, orca_dd.py, fit_dd.py, fit_all.py, nh4_mbe.py,
+eval_dd.py, fd.py, perm.py, accept.py), report `fable_dd/BERICHT.md`. All curcuma numbers with `hb_qassist on`.
+
+### 5.1 Is the H3O+ deficit a three-body one? Yes, and a one-body one comes with it
+
+Full decomposition of the WATER27 H3O+ reactions (frozen cluster, relaxed dataset monomers; r2SCAN-3c monomers
+H3O+ -76.6927008, H2O -76.4189102 Eh), kcal/mol, error = revgfnff - reference; E1 = deformation of the monomers,
+E2 ion-water / water-water, E3 by motif (dd = the hydronium donates to both waters), E4+ rest, ref = r2SCAN-3c,
+"W27" = the WATER27 reference reaction energy (CCSD(T) level):
+
+| cluster | ref react / W27 | E1 ref / rev | E2 iw ref / rev+qassist | E2 ww ref / rev | E3 dd per triple ref / rev (n) | react rev+qassist - W27 |
+|---|---|---|---|---|---|---|
+| H3O+(H2O)2 | -58.9 / -56.9 | +4.3 / -2.3 | -70.5 / -67.0 | +1.0 / +0.9 | +6.4 / +1.8 (1) | -9.7 |
+| H3O+(H2O)3 | -77.9 / -76.5 | +2.1 / -3.9 | -96.2 / -95.7 | +2.2 / +2.0 | +4.9 / +1.4 (3) | -17.1 |
+| H3O+(H2O)6 3d | -120.3 / -117.8 | +4.1 / +0.9 | -114.2 / -107.8 | -22.3 / -15.2 | +5.4 / +1.4 (3) | -5.0 |
+| H3O+(H2O)6 2d | -117.0 / -114.9 | +18.6 / +7.3 | -130.4 / -115.7 | -11.0 / -13.3 | Zundel unit, see text | +5.6 |
+
+- `hb_qassist` is a pure pair term here: E3 of every triple is identical with the switch on and off (n = 2, 3, 3d),
+  so it does not cause the three-body deficit. In the 2d hexamer the H3O+ forms a Zundel unit (shared proton 1.20 A)
+  with one water and the topology, hence the charge and K of the qassist triples, differs between the sub-clusters
+  (E3 "changes" by +11 with qassist on); that cluster is excluded from the three-body fit.
+- Three-body: the dd triples are anti-cooperative by +4.9 to +6.4 (r2SCAN-3c, n = 7 triples in 3 clusters) against
+  +1.4 to +1.8 from the kernel: deficit 3.5 to 4.6 per pair, 4.6 / 10.5 / 12.0 per cluster. Divided by the radial
+  factor F F' of the cooperativity term (2.0 to 2.4) the deficit is 1.75 to 1.96, i.e. the beta = 1 /A radial form
+  fits within 10 %. DLPNO-CCSD(T)/aug-cc-pVTZ (TightPNO; monomers, pairs and ion triples of n = 2, 3, 3d, 2d plus
+  the full n = 2, 3 clusters, 113 serial points, 2397 s wall on 12 cores) confirms it: dd triples +4.4 to +5.9, i.e.
+  r2SCAN-3c is 0.44 to 0.51 per triple too anti-cooperative; the DLPNO reaction energies reproduce WATER27 within
+  0.5 / 0.7 (n = 2, 3), the one-body E1 is +4.6 / +2.4 (rev -2.3 / -3.9) and the pair sum with qassist is +1.9 / -1.2
+  from DLPNO.
+- One-body, not seen by the predecessor report (which compared binding energies at frozen monomers): the GFN-FF H3O+
+  monomer is planar with r(O-H) = 1.025 A (revgfnff optimum; gfnff 1.022 A) against the pyramidal reference 0.980 A
+  (sum of HOH angles 337 deg); the dataset H3O+ geometry lies 7.0 kcal/mol (gfnff 6.0) above the force-field
+  minimum, and the cluster hydroniums (r 1.01 to 1.04 A) in between. The deformation energy E1 is therefore
+  **negative** (-2.3 / -3.9) where the reference has +4.3 / +2.1: an error of -6.6 / -6.0 kcal/mol on the n = 2, 3
+  reactions, as large as the three-body deficit. The OH- clusters do not have this (E1 rev within 1 kcal/mol of
+  r2SCAN-3c, n = 7, including the 1.13 A O-H stretch of the shared-proton dimer, 11.3 vs 11.9). Not addressed here
+  (H3O+ bond and inversion parameters of the kernel).
+- Error budget of the n = 3 reaction with qassist (-17.1): E1 -6.0, E2 +0.3, E3 -10.5, E4 +0.5, r2SCAN-3c vs W27 -1.4.
+
+### 5.2 The term, and why the donor-H charge is the wrong variable
+
+Second cation as the held-out test: NH4+(H2O)n, n = 2, 3, 4 (r2SCAN-3c optimised, `nh4/`), r2SCAN-3c MBE. The dd
+triples at NH4+ are anti-cooperative too, +1.9 to +2.7 against +0.6 to +0.8 from the kernel (deficit 1.4 to 1.9,
+n = 10), while the pair assist is nearly right there (E2 ion-water -39.7 vs -41.4 for n = 2). The raw topology charge
+of the NH4+ hydrogen is +0.401, i.e. exactly at the hb_qassist threshold 0.40 (H3O+ +0.515, water +0.285): a term in the
+excess donor-H charge (tried first, k dq dq', fitted to H3O+ alone with LOCO rms 0.33) predicts +0.01 for NH4+ and is
+refuted. The variable that both cations share is the formal charge of the donor molecule: per dd pair at one
+donor molecule M,
+
+    E_dd = [ k_dd (s s')^p + k_dd_q Q_M^2 ] F F' (L L')^m,   Q_M = formal charge of M's EEQ fragment / charge group
+
+(polarisation of two acceptors by one ion saturates; the per-fragment EEQ has no such three-body energy). Water and
+every neutral donor keep k_dd exactly (Q_M = 0), the gradient is the existing one (k is a constant per pair). Code:
+`GFNFFHydrogenBond::q_frag_A` (set once at the end of `detectHydrogenBondsNative()` from `fraglist`/`qfrag` of the
+instance's placement), `HBCoopTriple::qM`, `buildHBCoopPairs()` / `calcHBCoopImpl()`, PARAM `hb_coop_k_dd_q`
+(kcal/mol per e^2, default 0 = off for gfnff and revgfnff), HBCOOP dump prints qH, qM, k.
+
+Fit of the one parameter (target E3_ref - E3_rev per dd triple, r2SCAN-3c, X = Q^2 F F' L L'):
+
+| data | n triples (clusters) | k_dd_q | rms | leave-one-cluster-out rms |
+|---|---|---|---|---|
+| H3O+ only, r2SCAN-3c | 7 (3) | 1.86 | 0.20 | 0.33 |
+| H3O+ only, DLPNO-CCSD(T) | 7 (3) | 1.63 | 0.18 | 0.29 |
+| H3O+ + NH4+, r2SCAN-3c | 17 (6) | **1.66** | 0.49 | 0.60; leave-one-species-out 1.02 (H3O+ held out: +1.3 mean residual) |
+
+The default of the opt-in value is **1.66**: the r2SCAN-3c all-species fit and the DLPNO H3O+ fit coincide within 0.03
+(no DLPNO check of the NH4+ triples; if r2SCAN-3c overshoots there as at H3O+, the NH4+ value on the DLPNO scale is
+about 1.1 and the species gap stays).
+
+Third and fourth cation (r2SCAN-3c optimised to a converged gradient, the step criterion not met after 50 cycles;
+r2SCAN-3c MBE): CH3NH3+(H2O)3 dd triples +1.7 vs +0.3 (n = 3), CH3OH2+(H2O)2 +5.2 vs +0.7 (n = 1). With all four
+species (21 triples, 8 clusters) k_dd_q = 1.67, rms 0.51, leave-one-cluster-out rms 0.60: the same value, so the
+default stays 1.66. The residual is a **donor-element split**, not a charge one: the deficit per unit F F' is 1.75 to
+2.07 for the two oxonium donors (H3O+, CH3OH2+) and 1.19 to 1.30 for the two ammonium donors (NH4+, CH3NH3+); a
+k per donor element (O 1.89, N 1.24; rms 0.15, hold-out of either species of an element within 0.1 for N and 0.45
+for O) would fit but rests on n = 2 species per element and is **not built** (recorded as the next step). The donor-H
+charge is refuted a second time: its values are 0.515 (H3O+), 0.401 (NH4+), 0.363 (CH3OH2+), 0.259 (CH3NH3+, below
+water), uncorrelated with the deficit. Q^2 vs |Q| cannot be separated with |Q| = 1 data; Q^2 was chosen
+(polarisation scales with Q^2) and is untested for |Q| = 2.
+
+Side finding on `hb_qassist` (section 2): its donor-H threshold 0.40 misses the protonated alcohol and amine
+entirely (no triple listed): the first-shell pair sum is -29.8 against -60.5 for CH3OH2+(H2O)2 and -46.3 against
+-54.4 for CH3NH3+(H2O)3 (r2SCAN-3c, 2 and 3 pairs), i.e. the pair deficit the term was built for is 15 kcal/mol per
+bond at CH3OH2+ and 2.7 at CH3NH3+, while the term is silent. Open.
+
+### 5.3 Effect (MAD kcal/mol, error = computed - reference, `hb_qassist on` in both columns)
+
+| set | n | rev + qassist | + `hb_coop_k_dd_q 1.66` | note |
+|---|---|---|---|---|
+| WATER27 H3O+ | 5 | 7.81 (signed +4.9) | **6.08** (signed -1.0) | 016 +9.7 -> +5.7, 017 +17.1 -> +7.2, 018 +5.0 -> -5.2, 019 (Zundel 2d) -5.6 -> -10.6, 015 unchanged |
+| WATER27 OH- / neutral / 027 | 7 / 14 / 1 | 12.75 / 5.77 / 33.6 | bitwise equal | no charged double donor |
+| AHB21, CHB6, IL16 | 21 / 6 / 16 | 11.08 / 52.73 / 71.24 | bitwise equal | no charged H-donor molecule with two bonds (IL16 C-H donors are not GFN-FF donors) |
+| S66, S22, CARBHB12, SCONF, ACONF, BUT14DIOL, Amino20x4, PCONF21, HAL59, PNICO23 | 376 reactions | | bitwise equal | 847 structures evaluated, exactly 4 differ (the four H3O+ clusters) |
+
+Remaining H3O+ error after the term (n = 2, 3): -5.6 / -5.9 from the one-body H3O+ geometry defect (5.1); the 3d
+hexamer is now 5 kcal/mol underbound (E2 ion-water +6.3 and water-water +7.1 too weak against r2SCAN-3c, formerly
+cancelled by the missing three-body); the 2d Zundel hexamer loses the cancellation of its one-body (-11) and two-body
+(+15) errors. Rule A/B: revgfnff + qassist + dd stays far better than gfnff on H3O+ (27.8); the sugar and other guards
+are untouched by construction.
+
+### 5.4 Acceptance (CPU, machine)
+
+- Bitwise: gfnff and revgfnff (default = switch off) against the 1677cc1a binary, 7 structures x 1/4 threads, energy
+  (15 digits) + gradient md5: 28/28 (accept.py, final binary f1b74c3e).
+- FD gate of the fully assembled gradient (Richardson h = 0.002 / 0.001 A, `hb_qassist on`, k_dd_q 1.66):
+  H3O+(H2O)3 1.5e-11 Eh/A (limit 4e-8), term alone 7.5e-13; H3O+(H2O)6 3d 3.0e-11.
+- Atom permutation (waters and their atoms shuffled, 3 each): OH-(H2O)3 1.3e-15, H3O+(H2O)3 4.0e-15, OH-(H2O)6
+  1.8e-15 Eh total, term bitwise.
+- `make GenerateParams` without warnings; ctest `gfnff_hb_cooperativity`, `gfnff_rev_fd` 2/2.
+- Not run: liquid, MD, periodic cell (virial by rows as before, not FD-checked), GPU (falls back, counted).
+
+### 5.5 Shared-proton dimers: what the topology pass does (diagnostic only)
+
+Pass 1 of the bond perception (`perceiveGeometricBonds`, gfnff_method.cpp:1377-1381: `r < 1.25 rco` with the
+charge shrink `qshift = 0`) already bonds the shared proton to both heavy atoms in H5O2+ (1.20/1.20 A: 6 bonds, 1
+fragment, "Detected 0 hydrogen bonds"), FHF- (AHB21_003, 1.14/1.14) and ClHCl- (AHB21_008); pass 2 with the
+charge-shrunk radii (`rco -= qshift[i] + qshift[j]`, line 1378) changes nothing (same bond count). OH-(H2O)
+(WATER27_020, 1.13/1.34 A) stays two fragments (3 bonds) in both passes; its -42 kcal/mol is not a bonding defect:
+the reference rule puts the -1 on the fragment of atom 1, which is the H2O (atoms 1, 3, 5), so the "hydroxide" is a
+neutral OH fragment (predecessor report corrected on this point).

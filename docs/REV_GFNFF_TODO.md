@@ -726,6 +726,19 @@ bonds the proton to both O; rev +4 / gfnff +50 kcal/mol against -47 for the froz
 (beyond 2.4 A) 6 to 8 kcal/mol deficit of the ion-water pair; (iv) element dependence (F-...H2O keeps +17); liquid,
 MD, cell and GPU not run. Operator decision on the revgfnff default pending.
 
+**Follow-up Nov 12, 2026 (REV_GFNFF_ANION_HB.md section 5), opt-in `-gfnff.hb_coop_k_dd_q 1.66`, default 0:** (i) is a
+real three-body deficit (qassist is a pure pair term; dd triples +4.9 to +6.4 vs +1.4 to +1.8, n = 7), and NH4+(H2O)n
+has it too (+1.9 to +2.7 vs +0.6 to +0.8, n = 10) although its donor H sits at the qassist charge threshold, so the
+charged-donor pair energy is k_dd + k_dd_q Q_M^2 with Q_M the donor molecule's formal charge (one parameter, 21
+triples, 4 cations incl. CH3NH3+ and CH3OH2+, LOCO rms 0.6; the residual is a donor-element split, oxonium 1.9 vs
+ammonium 1.24 per unit radial factor, n = 2 species each, not built). WATER27 H3O+ MAD 7.8 -> 6.1 (signed +4.9 ->
+-1.0), 847 other structures bitwise. Side finding: `hb_qassist` is silent for CH3OH2+ and CH3NH3+ (donor-H charge
+0.363 / 0.259 below its 0.40 threshold) although the CH3OH2+...H2O pair is 15 kcal/mol per bond too weak. New finding: the GFN-FF H3O+ monomer is planar with r(O-H) 1.025 A (reference pyramidal
+0.980 A), 7 kcal/mol below the dataset geometry, so the one-body deformation enters the n = 2, 3 reactions with -6.6 /
+-6.0 kcal/mol, as large as the three-body deficit and left open. (ii) corrected: the shared proton of H5O2+, FHF-,
+ClHCl- is bonded to both heavy atoms already in pass 1 (r < 1.25 rco); OH-(H2O) stays two fragments and its -42 is
+the reference charge-placement rule (the -1 lands on the H2O fragment of atom 1).
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

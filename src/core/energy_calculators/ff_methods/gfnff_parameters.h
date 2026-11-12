@@ -236,6 +236,7 @@ struct GFNFFHydrogenBond {
     double basicity_A = 0.0, basicity_B = 0.0;
     double acidity_A = 0.0, acidity_B = 0.0;
     double q_H = 0.0, q_A = 0.0, q_B = 0.0;
+    double q_frag_A = 0.0;  ///< formal (EEQ constraint) charge of the donor A's fragment / charge group (Claude Generated, Nov 12, 2026; hb_coop_k_dd_q)
     double r_cut = 50.0;
 
     int case_type = 1;

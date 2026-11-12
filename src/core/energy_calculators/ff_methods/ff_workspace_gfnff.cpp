@@ -4291,7 +4291,10 @@ void FFWorkspace::buildHBCoopPairs()
             // with q about -0.9 would otherwise get s = 2 to 3 per bond, i.e. 4 to 9 times the water pair energy)
             s = std::clamp(hb.acidity_A * hb.basicity_B * hb.q_A * hb.q_B * gs / m_hbcoop.strength_ref, 0.0, 1.0);
         }
-        m_hbcoop_tr.push_back({ hb.i, hb.j, hb.k, static_cast<int>(&hb - &m_hbonds[0]), s });
+        // charged double donor (Claude Generated, Nov 12, 2026): formal charge of the donor's fragment (H3O+, NH4+ +1,
+        // water 0); only read with k_dd_q != 0
+        const double qM = (m_hbcoop.k_dd_q != 0.0) ? hb.q_frag_A : 0.0;
+        m_hbcoop_tr.push_back({ hb.i, hb.j, hb.k, static_cast<int>(&hb - &m_hbonds[0]), s, qM });
     }
     const int n = static_cast<int>(m_hbcoop_tr.size());
     if (n < 2)
@@ -4393,12 +4396,17 @@ void FFWorkspace::calcHBCoopImpl(int p)
         if (b1.w == 0.0 || b2.w == 0.0)
             continue;
         double k = (pr.motif == 0) ? hp.k_seq : (pr.motif == 1) ? hp.k_dd : hp.k_aa;
-        if (k == 0.0)
+        // charged double donor (Claude Generated, Nov 12, 2026, opt-in k_dd_q): k_dd (s s')^p + k_dd_q Q_M Q_M, Q_M the
+        // formal charge of the donor molecule M of both bonds (0 for water and every neutral donor: k_dd exactly)
+        const bool dd_q = (pr.motif == 1 && hp.k_dd_q != 0.0);
+        if (k == 0.0 && !dd_q)
             continue;
         if (hp.strength_power != 0.0) {  // strength weighting: k times (s_t s_t')^p, a constant per pair (no extra gradient)
             const double ss = m_hbcoop_tr[pr.t1].s * m_hbcoop_tr[pr.t2].s;
             k *= (hp.strength_power == 1.0) ? ss : std::pow(ss, hp.strength_power);
         }
+        if (dd_q)
+            k += hp.k_dd_q * m_hbcoop_tr[pr.t1].qM * m_hbcoop_tr[pr.t2].qM;  // constant per pair: the gradient below carries k
         // angle factor at M between the two hydrogens of the pair (seq, aa); 1 for dd
         double G = 1.0, dG_dc = 0.0, cth = 0.0;
         Eigen::Vector3d u1 = Eigen::Vector3d::Zero(), u2 = Eigen::Vector3d::Zero();
@@ -4429,10 +4437,11 @@ void FFWorkspace::calcHBCoopImpl(int p)
         if (coop_dump) {
             const auto& h1 = m_hbonds[m_hbcoop_tr[pr.t1].hb];
             const auto& h2 = m_hbonds[m_hbcoop_tr[pr.t2].hb];
-            fmt::print("HBCOOP motif={} M={} t1=({},{},{}) t2=({},{},{}) F1={:.4f} F2={:.4f} L1={:.4f} L2={:.4f} G={:.4f} E={:.8f} s1={:.17g} s2={:.17g} acb1={:.3f},{:.3f} acb2={:.3f},{:.3f} q1={:.3f},{:.3f} q2={:.3f},{:.3f}\n",
+            fmt::print("HBCOOP motif={} M={} t1=({},{},{}) t2=({},{},{}) F1={:.4f} F2={:.4f} L1={:.4f} L2={:.4f} G={:.4f} E={:.8f} s1={:.17g} s2={:.17g} acb1={:.3f},{:.3f} acb2={:.3f},{:.3f} q1={:.3f},{:.3f} q2={:.3f},{:.3f} qH={:.4f},{:.4f} qM={:.3f},{:.3f} k={:.6f}\n",
                 pr.motif, pr.M + 1, b1.A + 1, b1.H + 1, b1.B + 1, b2.A + 1, b2.H + 1, b2.B + 1, b1.w, b2.w, b1.L, b2.L, G, E,
                 m_hbcoop_tr[pr.t1].s, m_hbcoop_tr[pr.t2].s,
-                h1.acidity_A, h1.basicity_B, h2.acidity_A, h2.basicity_B, h1.q_A, h1.q_B, h2.q_A, h2.q_B);
+                h1.acidity_A, h1.basicity_B, h2.acidity_A, h2.basicity_B, h1.q_A, h1.q_B, h2.q_A, h2.q_B,
+                h1.q_H, h2.q_H, m_hbcoop_tr[pr.t1].qM, m_hbcoop_tr[pr.t2].qM, k * 627.5094740631);
         }
         if (!m_do_gradient)
             continue;

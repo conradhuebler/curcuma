@@ -1081,6 +1081,13 @@ public:
         double strength_power = 1.0;                  ///< p: pair energy times (s_t s_t')^p, s = acidity_A basicity_B Q_A Q_B scale / strength_ref (ATM-like: the three-body strength follows the pair strengths); 0 = off
         double strength_ref = 0.087702942359245445;    ///< the water value of acidity_A basicity_B Q_A Q_B scale (s = 1 for water)
         double r0 = 1.9 / 0.52917721067;              ///< Bohr (1.9 A)
+        /// Charged double donor (Claude Generated, Nov 12, 2026, opt-in, docs/REV_GFNFF_ANION_HB.md section 5): the
+        /// double-donor pair energy becomes k_dd (s s')^p + k_dd_q Q_M^2 with Q_M the formal charge of the donor
+        /// molecule (fragment / charge group; GFNFFHydrogenBond::q_frag_A): the polarisation of two acceptors by one
+        /// ion saturates, which the per-fragment EEQ cannot describe. Water and every neutral donor keep k_dd exactly
+        /// (Q_M = 0). The excess of the donor-H charge (hb_qassist's variable) was tried first and refuted by NH4+
+        /// (q_H 0.401 vs the 0.40 threshold, deficit 1.4 to 1.9 kcal/mol per pair). k_dd_q in Eh per e^2; 0 = off.
+        double k_dd_q = 0.0;
     };
     void setHBCoopTerm(const HBCoopParams& p) { m_hbcoop = p; }
     const HBCoopParams& hbCoopTerm() const { return m_hbcoop; }
@@ -1260,7 +1267,7 @@ private:
     std::vector<int> m_hb_coop_don_off, m_hb_coop_don_list;  ///< CSR by donor atom A: the entries this atom donates
     void computeHBCooperativityCounts();  ///< main thread, before the partitions (reads m_geometry and m_hbonds)
     HBCoopParams m_hbcoop;                ///< adjacent-pair cooperativity term (setHBCoopTerm); enabled = false is the reference
-    struct HBCoopTriple { int A, H, B; int hb; double s; };  ///< hb = index into m_hbonds; s = HB strength prefactor of the triple relative to water (strength weighting)
+    struct HBCoopTriple { int A, H, B; int hb; double s; double qM; };  ///< hb = index into m_hbonds; s = HB strength prefactor of the triple relative to water (strength weighting); qM = formal charge of the donor's fragment (charged double donor, 0 unless k_dd_q != 0)
     struct HBCoopPair { int motif; int t1, t2; int M; };  ///< motif 0 seq (t1 accepted by M, t2 donated), 1 dd, 2 aa
     std::vector<HBCoopTriple> m_hbcoop_tr;
     std::vector<HBCoopPair> m_hbcoop_pairs;

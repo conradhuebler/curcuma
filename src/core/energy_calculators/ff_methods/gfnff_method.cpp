@@ -5846,11 +5846,17 @@ bool GFNFF::initializeForceField()
             hp.strength_power = m_parameters.value("hb_coop_strength_power", 1.0);
             hp.strength_ref = m_parameters.value("hb_coop_strength_ref", 0.087702942359245445);
             hp.cos0 = std::cos(109.47 * M_PI / 180.0);
-            if (hp.enabled && (!std::isfinite(hp.k_seq) || !std::isfinite(hp.k_dd) || !std::isfinite(hp.k_aa) || !std::isfinite(hp.kappa) || !std::isfinite(hp.beta) || !std::isfinite(hp.strength_power) || !(hp.strength_ref > 0.0) || hp.lin_power < 0))
+            // charged double donor (Claude Generated, Nov 12, 2026, opt-in): k_dd + k_dd_q Q_M^2; fallback 0.0 = PARAM default = off
+            hp.k_dd_q = m_parameters.value("hb_coop_k_dd_q", 0.0) / kcal;
+            if (hp.enabled && (!std::isfinite(hp.k_seq) || !std::isfinite(hp.k_dd) || !std::isfinite(hp.k_aa) || !std::isfinite(hp.kappa) || !std::isfinite(hp.beta) || !std::isfinite(hp.strength_power) || !(hp.strength_ref > 0.0) || hp.lin_power < 0
+                    || !std::isfinite(hp.k_dd_q)))
                 throw std::runtime_error("GFN-FF: hb_coop_term parameters must be finite, hb_coop_lin_power >= 0");
             if (hp.enabled && CurcumaLogger::get_verbosity() >= 2)
                 CurcumaLogger::info(fmt::format("GFN-FF: HB cooperativity term on (k_seq {:.3f}, k_dd {:.3f}, k_aa {:.3f} kcal/mol, beta {:.2f} 1/A, kappa {:.2f}, m {}; rev-gfnff, water-fitted)",
                     hp.k_seq * kcal, hp.k_dd * kcal, hp.k_aa * kcal, hp.beta * CurcumaUnit::Length::ANGSTROM_TO_BOHR, hp.kappa, hp.lin_power));
+            if (hp.enabled && hp.k_dd_q != 0.0 && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn(fmt::format("GFN-FF: hb_coop_k_dd_q = {:.2f} kcal/mol/e^2: double-donor pairs at a charged donor molecule are anti-cooperative by k_dd_q Q_M^2 (rev-gfnff candidate, deviates from the reference)",
+                    hp.k_dd_q * kcal));
             m_workspace->setHBCoopTerm(hp);
         }
         {
@@ -11973,6 +11979,16 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
     // Fortran analyzer's "nhb1 = / nhb2 =" lines for an element-class-wise HB-list check.
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::info(fmt::format("  HB split: nhb1 = {}, nhb2 = {}", nhb1_count, nhb2_count));
+    }
+
+    // Claude Generated (Nov 12, 2026, hb_coop_k_dd_q): the formal charge of the donor's fragment (or charge group) of
+    // this instance's placement, read by the charged double-donor pair energy of the cooperativity term. Pure
+    // bookkeeping: nothing in the H-bond kernel reads it.
+    if (static_cast<int>(topo_info.fraglist.size()) == m_atomcount && !topo_info.qfrag.empty()) {
+        for (auto& hb : hbonds) {
+            const int f = topo_info.fraglist[hb.i] - 1;
+            hb.q_frag_A = (f >= 0 && f < static_cast<int>(topo_info.qfrag.size())) ? topo_info.qfrag[f] : 0.0;
+        }
     }
 
     // Claude Generated (February 2026): Report timing at verbosity 1+
