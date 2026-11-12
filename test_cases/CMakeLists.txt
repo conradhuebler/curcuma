@@ -885,6 +885,17 @@ endif()
 add_test(NAME gfnff_ion_q2 COMMAND test_gfnff_ion_q2 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_ion_q2 PROPERTIES TIMEOUT 900 LABELS "gfnff;pbc;charge;rev")
 
+# Claude Generated (Nov 12, 2026): hb_qassist (default auto = on for revgfnff) in an orthorhombic cell with an ion
+# (OH-(H2O)4, H3O+(H2O)3, a pair across the face): gradient FD and virial FD of the term (relative 1e-8);
+# docs/REV_GFNFF_ANION_HB.md sections 4 and 9
+add_executable(test_gfnff_hb_qassist_cell unit/test_gfnff_hb_qassist_cell.cpp)
+target_link_libraries(test_gfnff_hb_qassist_cell curcuma_core)
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_hb_qassist_cell REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_hb_qassist_cell COMMAND test_gfnff_hb_qassist_cell WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_hb_qassist_cell PROPERTIES TIMEOUT 900 LABELS "gfnff;pbc;charge;hbond;rev")
+
 # Claude Generated (Nov 2026, T-SCALE): diagnostic factors gfnff.repulsion_scale, dispersion_scale, coulomb_scale
 # (energy linearity, charges unchanged, gradient FD with charges solved anew, virial FD, pressure_lrc on/off)
 add_executable(test_gfnff_term_scale unit/test_gfnff_term_scale.cpp)

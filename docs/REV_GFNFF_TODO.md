@@ -783,6 +783,10 @@ spread (std 5.88 -> 8.55); the saturated form (n0 = 1, LOO 5.13) is exactly that
 unchanged because none has a +- fragment pair. Open: a reference quantity that varies like the IL16 gap (the LED with
 n = 4 does not separate it), a test set with several ion pairs / counter-ion solvation, and the 2:1 / periodic cases.
 
+### 31. Diagnostics and charge placement of charged cells (Nov 12, 2026, found by the hb_qassist virial test, no change)
+
+(A) `frag_charge_model reference` puts the net charge on the fragment of atom 1; with a water first in the file `hb_qassist` (default on in revgfnff) silently drops out for an ion elsewhere (E_hbq = 0, energy 0.17 Eh higher, n = 1 cluster): needs a warning or an ion-first rule. (B) In `ensemble` mode `HBQAssistEnergy()`, `getWorkspace()->gradient()` and the verbosity 2 component print show the master placement only (E_hbq = 0), the final energy and `GFNFF::Gradient()` are right. (C) The virial of a charged cell needs `reference` (refused with `ensemble`); a charged-cell virial with two clusters in an empty cell agreed with FD to 1.3e-9 relative, so the Vault question "Virial in geladener periodischer Zelle" is not reproduced by this geometry (not investigated further). Test: `gfnff_hb_qassist_cell`.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)
