@@ -208,6 +208,8 @@ void printGFNFFEnergyReport(const GFNFFEnergyReport& r)
     row("BATM",                r.batm,         r.t_batm);
     if (r.hbcoop != 0.0 || r.t_hbcoop.cpu_sum >= 0.0)  // hb_coop_term (Nov 2026, rev-gfnff): own component, printed when active
         row("HB cooperativity",    r.hbcoop,       r.t_hbcoop);
+    if (r.hbq != 0.0 || r.t_hbq.cpu_sum >= 0.0)  // hb_qassist (Nov 2026, rev-gfnff, opt-in): own component, printed when active
+        row("HB charge-assisted",  r.hbq,          r.t_hbq);
     if (r.over_coord != 0.0 || r.sqe_hardness != 0.0) {
         CurcumaLogger::result("  rev-gfnff:");
         if (r.over_coord != 0.0)
@@ -4285,6 +4287,7 @@ double GFNFF::calculationSingle(bool gradient)
             rep.hbond         = comp.hbond;
             rep.hbond_coop    = comp.hbond_coop;  // hb_cooperativity (Nov 2026)
             rep.hbcoop        = comp.hbcoop;      // hb_coop_term (Nov 2026)
+            rep.hbq           = comp.hbq;         // hb_qassist (Nov 2026)
             // Claude Generated (May 2026, HB-investigation): per-case split for Fortran comparison
             rep.hbond_case1   = comp.hbond_case1;
             rep.hbond_case2   = comp.hbond_case2;
@@ -4317,6 +4320,7 @@ double GFNFF::calculationSingle(bool gradient)
             rep.t_xbond.cpu_sum         = tt.xbond;
             rep.t_atm.cpu_sum           = tt.atm;
             rep.t_hbcoop.cpu_sum        = tt.hbcoop;
+            rep.t_hbq.cpu_sum           = tt.hbq;
             rep.t_batm.cpu_sum          = tt.batm;
 
             // Parallelism summary — workspace tracks thread count + wall-clock t_threads
@@ -4329,7 +4333,7 @@ double GFNFF::calculationSingle(bool gradient)
             add_pos(tt.inversions); add_pos(tt.stors);
             add_pos(tt.dispersion); add_pos(tt.bonded_rep); add_pos(tt.nonbonded_rep);
             add_pos(tt.coulomb); add_pos(tt.hbond); add_pos(tt.xbond);
-            add_pos(tt.atm); add_pos(tt.batm); add_pos(tt.hbcoop);
+            add_pos(tt.atm); add_pos(tt.batm); add_pos(tt.hbcoop); add_pos(tt.hbq);
             rep.t_pool_cpu_sum = (sum_cpu > 0.0) ? sum_cpu : -1.0;
         }
 
@@ -5842,12 +5846,43 @@ bool GFNFF::initializeForceField()
             hp.strength_power = m_parameters.value("hb_coop_strength_power", 1.0);
             hp.strength_ref = m_parameters.value("hb_coop_strength_ref", 0.087702942359245445);
             hp.cos0 = std::cos(109.47 * M_PI / 180.0);
-            if (hp.enabled && (!std::isfinite(hp.k_seq) || !std::isfinite(hp.k_dd) || !std::isfinite(hp.k_aa) || !std::isfinite(hp.kappa) || !std::isfinite(hp.beta) || !std::isfinite(hp.strength_power) || !(hp.strength_ref > 0.0) || hp.lin_power < 0))
+            // charged double donor (Claude Generated, Nov 12, 2026, opt-in): k_dd + k_dd_q Q_M^2; fallback 0.0 = PARAM default = off
+            hp.k_dd_q = m_parameters.value("hb_coop_k_dd_q", 0.0) / kcal;
+            if (hp.enabled && (!std::isfinite(hp.k_seq) || !std::isfinite(hp.k_dd) || !std::isfinite(hp.k_aa) || !std::isfinite(hp.kappa) || !std::isfinite(hp.beta) || !std::isfinite(hp.strength_power) || !(hp.strength_ref > 0.0) || hp.lin_power < 0
+                    || !std::isfinite(hp.k_dd_q)))
                 throw std::runtime_error("GFN-FF: hb_coop_term parameters must be finite, hb_coop_lin_power >= 0");
             if (hp.enabled && CurcumaLogger::get_verbosity() >= 2)
                 CurcumaLogger::info(fmt::format("GFN-FF: HB cooperativity term on (k_seq {:.3f}, k_dd {:.3f}, k_aa {:.3f} kcal/mol, beta {:.2f} 1/A, kappa {:.2f}, m {}; rev-gfnff, water-fitted)",
                     hp.k_seq * kcal, hp.k_dd * kcal, hp.k_aa * kcal, hp.beta * CurcumaUnit::Length::ANGSTROM_TO_BOHR, hp.kappa, hp.lin_power));
+            if (hp.enabled && hp.k_dd_q != 0.0 && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn(fmt::format("GFN-FF: hb_coop_k_dd_q = {:.2f} kcal/mol/e^2: double-donor pairs at a charged donor molecule are anti-cooperative by k_dd_q Q_M^2 (rev-gfnff candidate, deviates from the reference)",
+                    hp.k_dd_q * kcal));
             m_workspace->setHBCoopTerm(hp);
+        }
+        {
+            // hb_qassist (Claude Generated, Nov 2026, rev-gfnff candidate, opt-in): charge-assisted H-bond term for ionic
+            // donors/acceptors as an own component (FFWorkspace::setHBQAssist). The fallbacks here ARE the defaults
+            // (registry caveat): keep them equal to the PARAM defaults in gfnff.h; off = reference for gfnff and revgfnff.
+            const std::string mode = m_parameters.value("hb_qassist", std::string("off"));
+            if (mode != "on" && mode != "off")
+                throw std::runtime_error("GFN-FF: hb_qassist must be on or off (got '" + mode + "')");
+            FFWorkspace::HBQAssistParams qp;
+            qp.enabled = (mode == "on");
+            const double kcal = CurcumaUnit::Energy::HARTREE_TO_KCALMOL;
+            qp.k_acc = m_parameters.value("hb_qassist_k_acc", 32.0) / kcal;
+            qp.k_don = m_parameters.value("hb_qassist_k_don", 70.0) / kcal;
+            qp.q_acc0 = m_parameters.value("hb_qassist_q_acc0", 0.60);
+            qp.q_don0 = m_parameters.value("hb_qassist_q_don0", 0.40);
+            qp.alpha = m_parameters.value("hb_qassist_alpha", 2.75) * CurcumaUnit::Length::BOHR_TO_ANGSTROM;  // 1/A -> 1/Bohr
+            qp.r0 = m_parameters.value("hb_qassist_r0", 1.6) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+            qp.lin_power = m_parameters.value("hb_qassist_lin_power", 1);
+            if (qp.enabled && (!std::isfinite(qp.k_acc) || !std::isfinite(qp.k_don) || !std::isfinite(qp.q_acc0) || !std::isfinite(qp.q_don0)
+                    || !std::isfinite(qp.alpha) || !std::isfinite(qp.r0) || qp.lin_power < 0))
+                throw std::runtime_error("GFN-FF: hb_qassist parameters must be finite, hb_qassist_lin_power >= 0");
+            if (qp.enabled && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn(fmt::format("GFN-FF: hb_qassist on (k_acc {:.2f}, k_don {:.2f} kcal/mol/e, q_acc0 {:.2f}, q_don0 {:.2f}, alpha {:.2f} 1/A, r0 {:.2f} A, m {}): charge-assisted H-bond term for ionic donors/acceptors (rev-gfnff candidate, deviates from the reference)",
+                    qp.k_acc * kcal, qp.k_don * kcal, qp.q_acc0, qp.q_don0, qp.alpha * CurcumaUnit::Length::ANGSTROM_TO_BOHR, qp.r0 * CurcumaUnit::Length::BOHR_TO_ANGSTROM, qp.lin_power));
+            m_workspace->setHBQAssist(qp);
         }
         {
             // term-scale switches (Claude Generated, Nov 2026): diagnostic factors on the repulsion, the D4 dispersion
@@ -11944,6 +11979,16 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
     // Fortran analyzer's "nhb1 = / nhb2 =" lines for an element-class-wise HB-list check.
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::info(fmt::format("  HB split: nhb1 = {}, nhb2 = {}", nhb1_count, nhb2_count));
+    }
+
+    // Claude Generated (Nov 12, 2026, hb_coop_k_dd_q): the formal charge of the donor's fragment (or charge group) of
+    // this instance's placement, read by the charged double-donor pair energy of the cooperativity term. Pure
+    // bookkeeping: nothing in the H-bond kernel reads it.
+    if (static_cast<int>(topo_info.fraglist.size()) == m_atomcount && !topo_info.qfrag.empty()) {
+        for (auto& hb : hbonds) {
+            const int f = topo_info.fraglist[hb.i] - 1;
+            hb.q_frag_A = (f >= 0 && f < static_cast<int>(topo_info.qfrag.size())) ? topo_info.qfrag[f] : 0.0;
+        }
     }
 
     // Claude Generated (February 2026): Report timing at verbosity 1+

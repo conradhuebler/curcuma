@@ -475,6 +475,9 @@ double FFWorkspace::calculateSingle(bool gradient)
     // adjacent-pair cooperativity term (Claude Generated, Nov 2026): the pair list of the current geometry
     if (m_method_type == FFMethodType::GFN_FF && m_hbond_enabled && m_hbcoop.enabled)
         buildHBCoopPairs();
+    // charge-assisted H-bond term (Claude Generated, Nov 2026, rev-gfnff, opt-in): the triple list of the current geometry
+    if (m_method_type == FFMethodType::GFN_FF && m_hbond_enabled && m_hbq.enabled)
+        buildHBQAssistTriples();
 
     // rev-gfnff stage 3a(ii) (Sep 2026): the valence share of a bond needs the atom's complete
     // bond-order sum, so it is built once per corner on the main thread, before the partitions.
@@ -523,6 +526,7 @@ double FFWorkspace::calculateSingle(bool gradient)
             m_result_grad_batm.swap(m_accumulators[0].grad_batm);
             m_result_grad_atm.swap(m_accumulators[0].grad_atm);
             m_result_grad_hbcoop.swap(m_accumulators[0].grad_hbcoop);
+            m_result_grad_hbq.swap(m_accumulators[0].grad_hbq);
         }
     } else {
         // T>1: Pool + barrier
@@ -586,6 +590,7 @@ double FFWorkspace::calculateSingle(bool gradient)
         fmt::print("  overcoord = {:+.15e}\n", m_result_energy.over_coord);
         fmt::print("  sqe_hard  = {:+.15e}\n", m_result_energy.sqe_hardness);
         fmt::print("  hbcoop    = {:+.15e}\n", m_result_energy.hbcoop);  // adjacent-pair cooperativity term (Nov 2026)
+        fmt::print("  hbq       = {:+.15e}\n", m_result_energy.hbq);     // charge-assisted H-bond term (Nov 2026)
         CurcumaLogger::info("=== CPU ENERGY END ===");
     }
 
@@ -655,6 +660,10 @@ void FFWorkspace::executeGFNFF(int p)
     if (m_hbcoop.enabled && !m_hbcoop_pairs.empty()) {
         t = tic(); calcHBCoop(p); timings.hbcoop = toc(t);
     }
+    // charge-assisted H-bond term (Claude Generated, Nov 2026, rev-gfnff, opt-in): own component, triples built in calculate()
+    if (m_hbq.enabled && !m_hbq_tr.empty()) {
+        t = tic(); calcHBQAssist(p); timings.hbq = toc(t);
+    }
 
     // Triple bond torsions: evaluated inside runBonded() with the other bonded terms.
 }
@@ -717,6 +726,7 @@ void FFWorkspace::reduce()
         m_result_grad_batm = m_accumulators[0].grad_batm;
         m_result_grad_atm = m_accumulators[0].grad_atm;
         m_result_grad_hbcoop = m_accumulators[0].grad_hbcoop;
+        m_result_grad_hbq = m_accumulators[0].grad_hbq;
     }
 
     for (int t = 1; t < m_num_threads; ++t) {
@@ -749,6 +759,7 @@ void FFWorkspace::reduce()
             m_result_grad_batm += m_accumulators[t].grad_batm;
             m_result_grad_atm += m_accumulators[t].grad_atm;
             m_result_grad_hbcoop += m_accumulators[t].grad_hbcoop;
+            m_result_grad_hbq += m_accumulators[t].grad_hbq;
         }
     }
 }

@@ -181,13 +181,14 @@ struct GFNFFEnergyReport {
     int hbond_case1_count = 0, hbond_case2_count = 0, hbond_case3_count = 0, hbond_case4_count = 0;
     double hbond_coop = 0;  ///< hb_cooperativity part of hbond (Nov 2026); 0 with the switch off
     double hbcoop = 0;      ///< adjacent-H-bond cooperativity term, own component (Nov 2026, rev-gfnff)
+    double hbq = 0;         ///< charge-assisted H-bond term for ionic donors/acceptors, own component (Nov 2026, rev-gfnff, opt-in)
     double total = 0;
 
     // Per-term timing: cpu_sum (across all threads), gpu (phase wall-clock); -1 = N/A
     struct TermTiming { double cpu_sum = -1.0, gpu = -1.0; };
     TermTiming t_bond, t_angle, t_dihedral, t_inversion, t_stors;
     TermTiming t_dispersion, t_bonded_rep, t_nonbonded_rep;
-    TermTiming t_coulomb, t_hbond, t_xbond, t_atm, t_batm, t_hbcoop;
+    TermTiming t_coulomb, t_hbond, t_xbond, t_atm, t_batm, t_hbcoop, t_hbq;
 
     // Gradient
     double gradient_norm = -1.0;
@@ -496,6 +497,15 @@ PARAM(hb_coop_beta, Double, 1.0, "hb_coop_term: radial factor exp(-beta (r_HB - 
 PARAM(hb_coop_strength_power, Double, 1.0, "hb_coop_term: exponent p of the strength weighting (s_t s_t')^p of a pair, s = acidity x basicity x raw topology charges q_A q_B x case scale of the bond relative to the water value hb_coop_strength_ref (the kernel's saturated charge scaling cannot tell alcohol from water O); s is capped at 1 (never stronger than the water bond; an OH- acceptor would otherwise reach 2 to 3); water bonds have s = 1, alcohol O about 0.55, ether O about 0.43 (Nov 10, 2026, SCONF diagnosis). 0 = no weighting (the Nov 11 form).", "HB/XB", {})
 PARAM(hb_coop_strength_ref, Double, 0.087702942359245445, "hb_coop_term: reference value of the hydrogen-bond prefactor for the strength weighting; the default is the water O-H...O value (s = 1 for water).", "HB/XB", {})
 PARAM(hb_coop_lin_power, Int, 1, "hb_coop_term: exponent m of the linearity factor (L_t L_t')^m, L = (1 - cos(A-H...B))/2; 0 = no linearity dependence.", "HB/XB", {})
+PARAM(hb_coop_k_dd_q, Double, 0.0, "hb_coop_term, charged double donor (Nov 12, 2026, AI-generated, machine-tested, NOT human-tested, opt-in): the double-donor pair energy becomes k_dd (s s')^p + hb_coop_k_dd_q Q_M^2 with Q_M the formal charge of the donor molecule (its EEQ fragment or charge group): two acceptors polarised by one ion saturate each other, a three-body energy the per-fragment EEQ cannot give (r2SCAN-3c many-body energy of H3O+(H2O)n: +4.9 to +6.4 kcal/mol per pair against +1.4 to +1.8 from the kernel; NH4+(H2O)n +1.9 to +2.7 against +0.6 to +0.8; docs/REV_GFNFF_ANION_HB.md section 5). Water and every neutral donor keep k_dd exactly (Q_M = 0); the excess donor-H charge of hb_qassist was tried first and refuted by NH4+. kcal/mol per e^2; 0 (default) = off for gfnff and revgfnff; the fitted value is given in the docs. Meant together with hb_qassist on. CPU only.", "HB/XB", {})
+PARAM(hb_qassist, String, "off", "rev-gfnff candidate (Nov 2026, AI-generated, machine-tested, NOT human-tested): charge-assisted hydrogen-bond term for ionic donors and acceptors, own energy component (reported as HB charge-assisted). Diagnosis: the GFN-FF H-bond kernel saturates its charge scaling Q = e^(15 q)/(e^(15 q)+1) at |q| about 0.3, so an OH- acceptor (topology charge -0.925) or an H3O+ donor H (+0.515) gets the water pair energy; against r2SCAN-3c the two-body ion-water interaction is 40 % (OH-) and 30 % (H3O+) too weak and the deficit falls off exponentially with r(H...B) (docs/REV_GFNFF_ANION_HB.md). Term per donor-bonded triple A-H...B (cases 2-4): E = -K w(r) exp(-alpha (r - r0)) L^m with K = hb_qassist_k_acc max(0, -q_B - hb_qassist_q_acc0) + hb_qassist_k_don max(0, q_H - hb_qassist_q_don0) from the raw topology charges, w the erf count of the HB coordination number (0 beyond about 2.75 A), L the linearity. K = 0 for water, alcohol and amide bonds: neutral systems are untouched. on / off; off (default) is the reference for gfnff and revgfnff. CPU only (-gpu falls back to the CPU).", "HB/XB", {})
+PARAM(hb_qassist_k_acc, Double, 32.0, "hb_qassist: strength (kcal/mol per e) per unit excess negative topology charge of the acceptor beyond hb_qassist_q_acc0 at r = hb_qassist_r0 and a linear bond. Fitted to DLPNO-CCSD(T)/aug-cc-pVTZ two-body OH-...H2O deficits (n = 16 pairs, rms 0.8 kcal/mol).", "HB/XB", {})
+PARAM(hb_qassist_k_don, Double, 70.0, "hb_qassist: strength (kcal/mol per e) per unit excess positive topology charge of the donor hydrogen beyond hb_qassist_q_don0 at r = hb_qassist_r0 and a linear bond. Fitted to DLPNO-CCSD(T)/aug-cc-pVTZ two-body H3O+...OH2 deficits (n = 11 pairs, rms 0.6 kcal/mol).", "HB/XB", {})
+PARAM(hb_qassist_q_acc0, Double, 0.60, "hb_qassist: acceptor charge threshold (e, magnitude); water O has -0.571, alcohol O -0.42, OH- O -0.925 (raw topology charges).", "HB/XB", {})
+PARAM(hb_qassist_q_don0, Double, 0.40, "hb_qassist: donor-hydrogen charge threshold (e); water H has +0.285, H3O+ H +0.515 (raw topology charges).", "HB/XB", {})
+PARAM(hb_qassist_alpha, Double, 2.75, "hb_qassist: decay of the radial factor exp(-alpha (r_HB - r0)), 1/A (one value for both ions; leave-one-cluster-out optimum 2.75 to 3.0).", "HB/XB", {})
+PARAM(hb_qassist_r0, Double, 1.6, "hb_qassist: reference H...B distance (A) of the radial factor (the first-shell ion-water distance).", "HB/XB", {})
+PARAM(hb_qassist_lin_power, Int, 1, "hb_qassist: exponent m of the linearity factor L^m, L = (1 - cos(A-H...B))/2; 0 = none.", "HB/XB", {})
 PARAM(hb_anticooperativity, Double, 0.0, "rev-gfnff candidate (Nov 2026, AI-generated, machine-tested), companion of hb_cooperativity: weakening factor a of a donor-bonded hydrogen bond A-H...B by the other H-bonds its donor A donates and its acceptor B accepts (double-donor / double-acceptor motifs), T = their smooth count (same erf form), factor 1 + c S - a T. Rings and chains have T = 0; prism/cage hexamers T about 1 to 1.3 per bond, liquid water about 1.9. 0 (default) is the reference. CPU only.", "HB/XB", {})
 PARAM(repulsion_scale, Double, 1.0, "Diagnostic factor on the GFN-FF repulsion energy (bonded and non-bonded exponential repulsion, energy, gradient and virial); 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Advanced", {})
 PARAM(dispersion_scale, Double, 1.0, "Diagnostic factor on the GFN-FF D4 dispersion: pair term with its dC6/dCN force, and with a cell the homogeneous tail (E6 and E8, its dE/dCN force, its virial and the pressure_lrc correction); energy, gradient and virial. The ATM three-body term and BATM are not scaled. 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Dispersion", {})
@@ -2967,6 +2977,8 @@ public:
     double ATMEnergy() const;
     /// Adjacent-H-bond cooperativity term (Nov 2026, rev-gfnff), Eh; 0 unless hb_coop_term is on. Claude Generated.
     double HBCoopEnergy() const { return m_workspace ? m_workspace->energyComponents().hbcoop : 0.0; }
+    /// Charge-assisted H-bond term (Nov 2026, rev-gfnff, opt-in), Eh; 0 unless hb_qassist is on. Claude Generated.
+    double HBQAssistEnergy() const { return m_workspace ? m_workspace->energyComponents().hbq : 0.0; }
 
     // =================================================================================
     // Per-Component Gradient Decomposition (Claude Generated February 2026)

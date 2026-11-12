@@ -705,6 +705,40 @@ switch off the 5/6-ring bridges (emulated exactly, no build): SCONF 1.78 -> 1.58
 0.2 kcal/mol because the class carries almost no term energy. The over-stabilisation of the 6-ring bridged structures comes from
 Coulomb and repulsion, not from the H-bond term. Step C (switches `hb_intra_scale_small/large`) NOT built; operator decision.
 
+### 26. Ion-water hydrogen bonds: the two-body kernel cannot see the ion charge; opt-in term `hb_qassist` (Nov 11, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested, **default off** (gfnff and revgfnff bitwise); detail in
+[REV_GFNFF_ANION_HB.md](REV_GFNFF_ANION_HB.md). MBE of the WATER27 ion clusters (r2SCAN-3c, 340 points): the first-shell
+OH-...H2O pair is 40 % too weak (-16.5 to -19.2 against -27 to -36, n = 20 pairs), H3O+...OH2 30 % (n = 8); the
+double-acceptor three-body energy at OH- is anti-cooperative in the reference (+5.7 per pair, n = 3 clusters) and the
+cooperativity term reproduces it (+5.5), so "k_aa is wrong for anions" is refuted (the WATER27 gain with k_aa = 0 was
+error cancellation). Cause: the HB prefactor Q = e^{15 q}/(e^{15 q} + 1) saturates (OH- O -0.925 and water O -0.571 both
+give 1.00; per-bond E_HB -2.8 for both). Term: E = -K w exp(-alpha (r - 1.6 A)) L per donor-bonded triple, K from the
+raw topology charge beyond the water values (acceptor q < -0.60, donor H q > +0.40), own component `hbq`, analytic
+gradient (FD 1e-12), 3 fitted parameters (k_acc 32, k_don 70 kcal/mol/e, alpha 2.75 /A; DLPNO-CCSD(T)/aug-cc-pVTZ pair
+energies, n = 16 + 11, LOCO 0.9 / 0.8 kcal/mol; r2SCAN-3c overbinds OH-...H2O by 5 to 6 per pair and WATER27 OH- by
++8 to +14.5, unusable as the reference here). Effect (MAD): WATER27 OH- 36.9 -> 12.8 (7.9 without the shared-proton
+dimer; gfnff 30.0), H3O+ 11.4 -> 7.8 (now overbound where the double-donor three-body deficit +10.5 no longer cancels),
+AHB21 14.4 -> 11.1 (4.3 without the two shared-proton complexes; gfnff 10.3 / 8.2), CHB6, IL16 and all 394 guard
+reactions exactly unchanged. Open: (i) the double-donor three-body at H3O+ (`hb_coop_k_dd` 0.05 was fitted to neutral
+water; reference +4.9 to +6.4 per pair); (ii) the shared-proton topology of OH-(H2O) and H5O2+ (second topology pass
+bonds the proton to both O; rev +4 / gfnff +50 kcal/mol against -47 for the frozen OH- dimer); (iii) the long-range
+(beyond 2.4 A) 6 to 8 kcal/mol deficit of the ion-water pair; (iv) element dependence (F-...H2O keeps +17); liquid,
+MD, cell and GPU not run. Operator decision on the revgfnff default pending.
+
+**Follow-up Nov 12, 2026 (REV_GFNFF_ANION_HB.md section 5), opt-in `-gfnff.hb_coop_k_dd_q 1.66`, default 0:** (i) is a
+real three-body deficit (qassist is a pure pair term; dd triples +4.9 to +6.4 vs +1.4 to +1.8, n = 7), and NH4+(H2O)n
+has it too (+1.9 to +2.7 vs +0.6 to +0.8, n = 10) although its donor H sits at the qassist charge threshold, so the
+charged-donor pair energy is k_dd + k_dd_q Q_M^2 with Q_M the donor molecule's formal charge (one parameter, 21
+triples, 4 cations incl. CH3NH3+ and CH3OH2+, LOCO rms 0.6; the residual is a donor-element split, oxonium 1.9 vs
+ammonium 1.24 per unit radial factor, n = 2 species each, not built). WATER27 H3O+ MAD 7.8 -> 6.1 (signed +4.9 ->
+-1.0), 847 other structures bitwise. Side finding: `hb_qassist` is silent for CH3OH2+ and CH3NH3+ (donor-H charge
+0.363 / 0.259 below its 0.40 threshold) although the CH3OH2+...H2O pair is 15 kcal/mol per bond too weak. New finding: the GFN-FF H3O+ monomer is planar with r(O-H) 1.025 A (reference pyramidal
+0.980 A), 7 kcal/mol below the dataset geometry, so the one-body deformation enters the n = 2, 3 reactions with -6.6 /
+-6.0 kcal/mol, as large as the three-body deficit and left open. (ii) corrected: the shared proton of H5O2+, FHF-,
+ClHCl- is bonded to both heavy atoms already in pass 1 (r < 1.25 rco); OH-(H2O) stays two fragments and its -42 is
+the reference charge-placement rule (the -1 lands on the H2O fragment of atom 1).
+
 ### 27. SQE charge model: kappa = 0 does not reproduce `eeq` for charged multi-fragment systems, and `rev_sqe_virtual_pairs` has no effect (Nov 12, 2026, defects found, no change)
 
 Found in the charge-model matrix of Nov 11, 2026 (binary 9d23c7fe, `-cache_topology false`, GMTKN55 geometries, one run per structure). Not caused by the water work; recorded because `rev_charge_model sqe` is the only route to a charge-transfer model.

@@ -4291,7 +4291,10 @@ void FFWorkspace::buildHBCoopPairs()
             // with q about -0.9 would otherwise get s = 2 to 3 per bond, i.e. 4 to 9 times the water pair energy)
             s = std::clamp(hb.acidity_A * hb.basicity_B * hb.q_A * hb.q_B * gs / m_hbcoop.strength_ref, 0.0, 1.0);
         }
-        m_hbcoop_tr.push_back({ hb.i, hb.j, hb.k, static_cast<int>(&hb - &m_hbonds[0]), s });
+        // charged double donor (Claude Generated, Nov 12, 2026): formal charge of the donor's fragment (H3O+, NH4+ +1,
+        // water 0); only read with k_dd_q != 0
+        const double qM = (m_hbcoop.k_dd_q != 0.0) ? hb.q_frag_A : 0.0;
+        m_hbcoop_tr.push_back({ hb.i, hb.j, hb.k, static_cast<int>(&hb - &m_hbonds[0]), s, qM });
     }
     const int n = static_cast<int>(m_hbcoop_tr.size());
     if (n < 2)
@@ -4393,12 +4396,17 @@ void FFWorkspace::calcHBCoopImpl(int p)
         if (b1.w == 0.0 || b2.w == 0.0)
             continue;
         double k = (pr.motif == 0) ? hp.k_seq : (pr.motif == 1) ? hp.k_dd : hp.k_aa;
-        if (k == 0.0)
+        // charged double donor (Claude Generated, Nov 12, 2026, opt-in k_dd_q): k_dd (s s')^p + k_dd_q Q_M Q_M, Q_M the
+        // formal charge of the donor molecule M of both bonds (0 for water and every neutral donor: k_dd exactly)
+        const bool dd_q = (pr.motif == 1 && hp.k_dd_q != 0.0);
+        if (k == 0.0 && !dd_q)
             continue;
         if (hp.strength_power != 0.0) {  // strength weighting: k times (s_t s_t')^p, a constant per pair (no extra gradient)
             const double ss = m_hbcoop_tr[pr.t1].s * m_hbcoop_tr[pr.t2].s;
             k *= (hp.strength_power == 1.0) ? ss : std::pow(ss, hp.strength_power);
         }
+        if (dd_q)
+            k += hp.k_dd_q * m_hbcoop_tr[pr.t1].qM * m_hbcoop_tr[pr.t2].qM;  // constant per pair: the gradient below carries k
         // angle factor at M between the two hydrogens of the pair (seq, aa); 1 for dd
         double G = 1.0, dG_dc = 0.0, cth = 0.0;
         Eigen::Vector3d u1 = Eigen::Vector3d::Zero(), u2 = Eigen::Vector3d::Zero();
@@ -4429,10 +4437,11 @@ void FFWorkspace::calcHBCoopImpl(int p)
         if (coop_dump) {
             const auto& h1 = m_hbonds[m_hbcoop_tr[pr.t1].hb];
             const auto& h2 = m_hbonds[m_hbcoop_tr[pr.t2].hb];
-            fmt::print("HBCOOP motif={} M={} t1=({},{},{}) t2=({},{},{}) F1={:.4f} F2={:.4f} L1={:.4f} L2={:.4f} G={:.4f} E={:.8f} s1={:.17g} s2={:.17g} acb1={:.3f},{:.3f} acb2={:.3f},{:.3f} q1={:.3f},{:.3f} q2={:.3f},{:.3f}\n",
+            fmt::print("HBCOOP motif={} M={} t1=({},{},{}) t2=({},{},{}) F1={:.4f} F2={:.4f} L1={:.4f} L2={:.4f} G={:.4f} E={:.8f} s1={:.17g} s2={:.17g} acb1={:.3f},{:.3f} acb2={:.3f},{:.3f} q1={:.3f},{:.3f} q2={:.3f},{:.3f} qH={:.4f},{:.4f} qM={:.3f},{:.3f} k={:.6f}\n",
                 pr.motif, pr.M + 1, b1.A + 1, b1.H + 1, b1.B + 1, b2.A + 1, b2.H + 1, b2.B + 1, b1.w, b2.w, b1.L, b2.L, G, E,
                 m_hbcoop_tr[pr.t1].s, m_hbcoop_tr[pr.t2].s,
-                h1.acidity_A, h1.basicity_B, h2.acidity_A, h2.basicity_B, h1.q_A, h1.q_B, h2.q_A, h2.q_B);
+                h1.acidity_A, h1.basicity_B, h2.acidity_A, h2.basicity_B, h1.q_A, h1.q_B, h2.q_A, h2.q_B,
+                h1.q_H, h2.q_H, m_hbcoop_tr[pr.t1].qM, m_hbcoop_tr[pr.t2].qM, k * 627.5094740631);
         }
         if (!m_do_gradient)
             continue;
@@ -4473,4 +4482,139 @@ void FFWorkspace::calcHBCoopImpl(int p)
     }
     if (acc.has_components && m_do_gradient)
         acc.grad_hbcoop += (acc.gradient - grad_before);
+}
+
+// ============================================================================
+// Charge-assisted hydrogen-bond term for ionic donors / acceptors (Claude Generated, Nov 2026, rev-gfnff, opt-in
+// PARAM gfnff.hb_qassist; docs/REV_GFNFF_ANION_HB.md). Own energy component FFEnergyComponents::hbq; the HB kernel,
+// its detection and the HB-CN bond modulation are untouched. Per donor-bonded triple A-H...B (cases 2 to 4):
+//   E_t = -K_t F(r_HB) L^m,  K_t = k_acc max(0, -q_B - q_acc0) + k_don max(0, q_H - q_don0)  [raw topology charges]
+//   F = w(r) exp(-alpha (r - r0)),  w = 1/2 (1 + erf(-kn (r - r_cov)/r_cov))  [HB-CN form, exactly 0 beyond 1.22 r_cov]
+//   L = (1 - cos(A-H...B))/2
+// Triples with K_t = 0 (every neutral water / alcohol / amide bond) are not listed, so neutral systems are untouched.
+// Same frame conventions as the cooperativity term (anchored on H, minimum image); gradient analytic, virial by rows.
+// ============================================================================
+void FFWorkspace::buildHBQAssistTriples()
+{
+    m_hbq_tr.clear();
+    static const std::vector<double>& rcov_base = GFNFFParameters::covalent_rad_d3;
+    constexpr double rcov_43 = 4.0 / 3.0;
+    constexpr double rcov_scal = 1.78;
+    for (const auto& hb : m_hbonds) {
+        if (hb.case_type < 2)
+            continue;
+        const double dqB = std::max(0.0, -hb.q_B - m_hbq.q_acc0);
+        const double dqH = std::max(0.0, hb.q_H - m_hbq.q_don0);
+        const double K = m_hbq.k_acc * dqB + m_hbq.k_don * dqH;
+        if (K == 0.0)
+            continue;
+        double dx = m_geometry(hb.j, 0) - m_geometry(hb.k, 0);
+        double dy = m_geometry(hb.j, 1) - m_geometry(hb.k, 1);
+        double dz = m_geometry(hb.j, 2) - m_geometry(hb.k, 2);
+        if (m_cell_bohr.active)
+            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, dx, dy, dz);
+        const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const double rcovij = rcov_scal * rcov_43 * (rcov_base[m_atom_types[hb.j] - 1] + rcov_base[m_atom_types[hb.k] - 1]);
+        if (r > 1.25 * rcovij)  // w(r) is exactly 0 beyond 1.22 r_cov
+            continue;
+        m_hbq_tr.push_back({ hb.i, hb.j, hb.k, static_cast<int>(&hb - &m_hbonds[0]), K });
+    }
+}
+
+void FFWorkspace::calcHBQAssist(int p)
+{
+    if (m_want_virial)
+        calcHBQAssistImpl<true>(p);
+    else
+        calcHBQAssistImpl<false>(p);
+}
+
+template <bool VIRIAL>
+void FFWorkspace::calcHBQAssistImpl(int p)
+{
+    auto& acc = m_accumulators[p];
+    const int T = m_num_threads;
+    const int nt = static_cast<int>(m_hbq_tr.size());
+    const int begin = static_cast<int>(static_cast<long long>(nt) * p / T);
+    const int end = static_cast<int>(static_cast<long long>(nt) * (p + 1) / T);
+    if (begin == end)
+        return;
+    Matrix grad_before;
+    if (acc.has_components && m_do_gradient)
+        grad_before = acc.gradient;
+    static const std::vector<double>& rcov_base = GFNFFParameters::covalent_rad_d3;
+    constexpr double rcov_43 = 4.0 / 3.0;
+    constexpr double kn = 27.5;
+    constexpr double rcov_scal = 1.78;
+    constexpr double inv_sqrt_pi = 0.5641895835477563;
+    const bool pbc = m_cell_bohr.active;
+    const HBQAssistParams& qp = m_hbq;
+    const int m = qp.lin_power;
+    auto imageNear = [&](int atom, const Eigen::Vector3d& ref) -> Eigen::Vector3d {
+        Eigen::Vector3d x = m_geometry.row(atom).transpose();
+        if (!pbc)
+            return x;
+        double d0 = x(0) - ref(0), d1 = x(1) - ref(1), d2 = x(2) - ref(2);
+        PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+        return Eigen::Vector3d(ref(0) + d0, ref(1) + d1, ref(2) + d2);
+    };
+    typename VirialRowsOf<VIRIAL>::type rows;
+    static const bool q_dump = (std::getenv("CURCUMA_HBQ_DUMP") != nullptr);  // diagnostics (Claude Generated, Nov 2026)
+    for (int idx = begin; idx < end; ++idx) {
+        const HBQTriple& t = m_hbq_tr[idx];
+        const Eigen::Vector3d xH = m_geometry.row(t.H).transpose();
+        const Eigen::Vector3d xA = imageNear(t.A, xH), xB = imageNear(t.B, xH);
+        const Eigen::Vector3d dHB = xH - xB;
+        const double r = dHB.norm();
+        const double rcovij = rcov_scal * rcov_43 * (rcov_base[m_atom_types[t.H] - 1] + rcov_base[m_atom_types[t.B] - 1]);
+        const double arg = -kn * (r - rcovij) / rcovij;
+        const double w = 0.5 * (1.0 + curcuma_erf(arg));
+        if (w == 0.0)
+            continue;
+        const double ex = std::exp(-qp.alpha * (r - qp.r0));
+        const double F = w * ex;
+        const double dF_dr = (inv_sqrt_pi * (-kn / rcovij) * std::exp(-arg * arg) - qp.alpha * w) * ex;
+        // linearity L = (1 - cos(A-H...B))/2 and its derivative
+        const Eigen::Vector3d v1 = xA - xH, v2 = xB - xH;
+        const double n1 = v1.norm(), n2 = v2.norm();
+        const double c = v1.dot(v2) / (n1 * n2);
+        const double L = 0.5 * (1.0 - c);
+        double P = 1.0, dP_dL = 0.0;
+        if (m > 0) {
+            double Lm1 = 1.0;
+            for (int q = 1; q < m; ++q)
+                Lm1 *= L;
+            P = Lm1 * L;
+            dP_dL = m * Lm1;
+        }
+        const double E = -t.K * F * P;
+        acc.energy.hbq += E;
+        if (q_dump)
+            fmt::print("HBQ A={} H={} B={} r={:.4f} w={:.4f} F={:.4f} L={:.4f} K={:.4f} E={:.8f}\n", t.A + 1, t.H + 1, t.B + 1,
+                r * 0.52917721067, w, F, L, t.K * 627.5094740631, E);
+        if (!m_do_gradient)
+            continue;
+        if constexpr (VIRIAL) {
+            rows.begin();
+            rows.add(t.A, xA, acc.gradient);
+            rows.add(t.H, xH, acc.gradient);
+            rows.add(t.B, xB, acc.gradient);
+        }
+        // dE = -K [ dF P + F dP ]
+        const Eigen::Vector3d gF = (-t.K * P * dF_dr / r) * dHB;  // dE/dx_H from F (dE/dx_B = -gF)
+        acc.gradient.row(t.H) += gF.transpose();
+        acc.gradient.row(t.B) -= gF.transpose();
+        if (m > 0) {
+            const Eigen::Vector3d dc_A = v2 / (n1 * n2) - (c / (n1 * n1)) * v1;
+            const Eigen::Vector3d dc_B = v1 / (n1 * n2) - (c / (n2 * n2)) * v2;
+            const double cL = -t.K * F * dP_dL * (-0.5);  // dE/dL * dL/dc, dL/dc = -1/2
+            acc.gradient.row(t.A) += (cL * dc_A).transpose();
+            acc.gradient.row(t.B) += (cL * dc_B).transpose();
+            acc.gradient.row(t.H) -= (cL * (dc_A + dc_B)).transpose();
+        }
+        if constexpr (VIRIAL)
+            rows.finish(acc.gradient, acc.virial.hbq);
+    }
+    if (acc.has_components && m_do_gradient)
+        acc.grad_hbq += (acc.gradient - grad_before);
 }
