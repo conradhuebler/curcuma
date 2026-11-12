@@ -357,3 +357,50 @@ untouched by construction (no metals).
   passed. Full ctest not run. `scripts/check_docs.py`: 11 errors before and after this change (none added).
 - Not run: liquid, MD, periodic cell, GPU (charge groups reach the CUDA EEQ per GFNFF_STATUS; this mode not run there;
   ROCm falls back), Mg2+/Ca2+ (+2 assigned, no test), mixed metal + counter-ion systems (rule switches off).
+
+## 7. Dispersion of ions: diagnosis, nothing built (Nov 12, 2026)
+
+🤖 AI-measured, no code change. Entry #29 in [REV_GFNFF_TODO.md](REV_GFNFF_TODO.md). Binary dfe9796a; scripts and raw
+data in the session scratchpad `fable_iondisp/` (run_cur.py, pairs.py, run_xtb.py, run_orca_disp.py, run_led.py,
+`BERICHT.md`). Brief: the IL16 LED decomposition (section 6, n = 4) shows curcuma's inter-fragment dispersion at
+-1.0 against LED -3.1 to -3.9; does the charge scaling of the D4 C6 (zeta) lower the anion C6, and is a correction justified?
+
+**What GFN-FF uses** (port checked against `gfnff_ini.f90:684-701, 1979-2028`): pairwise D4 reference C6 interpolated
+over the CN, BJ damping R0 = 0.58 sqrt(r4r2ij) + 4.80 Bohr, s6 = 1, s8 = 2.0, evaluated to 50 Bohr, no ATM (#13);
+zeta_ij = zeta(Z_i, qa_i) zeta(Z_j, qa_j) with the fixed Phase-1 topology charges, qref = 0 and the dftd4 `gam` table
+**without** dftd4's factor gc = 2 (`gfnff_par.h:1025`). zeta(Cl-, -1) = 1.083 (dftd4 1.170), O-/F- 1.27 (1.59), N+ 0.82,
+H(+0.3) 0.71, Li+/Na+/K+ 0.88/0.96/0.98: the scaling **raises** the anion C6 by 8 % and lowers the cation H C6 by 30 %.
+
+**Inter-fragment dispersion** (complex minus frozen monomers, kcal/mol; IL16 with `charge_groups ionpairs`; xtb 6.7.1;
+ORCA 6.0.0 HF/def2-SVP host with `%method D3S6 1.0 D3S8 2.0 D3A1 0.58 D3A2 4.80`; LED = DLPNO-CCSD(T)/def2-TZVP strong +
+weak pairs, AHB21/CHB6 LED new, 7 runs):
+
+| set | n | curcuma rev = gfnff | xtb-gfnff | GFN2-D4 (SCC charges) | dftd4-EEQ, GFN-FF damping | D3, GFN-FF damping | LED |
+|---|---|---|---|---|---|---|---|
+| IL16 148/212/227/228 | 4 | -0.86 / -1.09 / -0.99 / -1.08 | -1.17 / -1.52 / -1.35 / -1.38 | -1.26 / -1.46 / -1.33 / -1.38 | -1.25 / -1.42 / -1.26 / -1.23 | -0.81 / -1.02 / -0.96 / -1.05 | -3.14 / -3.41 / -3.45 / -3.94 |
+| AHB21 Cl-...NH3 / H2O / HF / H2S (4, 5, 6, 7) | 4 | -0.39 / -0.31 / -0.21 / -0.50 | same | -0.55 / -0.45 / -0.31 / -0.69 | -0.49 / -0.39 / -0.28 / -0.57 | -0.38 / -0.31 / -0.22 / -0.47 | -1.25 / -1.46 / -1.60 / -2.45 |
+| CHB6 Li+ / Na+ / K+ H2O | 3 | -0.16 / -0.18 / -0.21 | same | -0.14 / -0.18 / -0.26 | -0.10 / -0.16 / -0.20 | -0.22 / -0.24 / -0.27 | -0.33 / -0.59 / -0.92 |
+
+- **zeta is irrelevant**: with zeta = 1 the inter-fragment dispersion of all 11 complexes moves by -0.06 to +0.06, with
+  the dftd4 zeta (gc = 2) by -0.04 to +0.04 kcal/mol (pairs.py on `-gfnff.dump_params`, reproduces the curcuma sum to
+  1e-3). The hypothesis "the charge scaling lowers the anion C6" is refuted (zeta > 1 for q < 0). A Slater-Kirkwood
+  estimate (alpha Cl 14.7 / Cl- 37 a.u., I 0.477 / EA 0.133 Eh) gives C6(Cl-,C)/C6(Cl,C) ~ 1.15: the order of zeta.
+- **The gap to LED is the damping, by design**: undamped C6/r^6 sums of the same pairs are -20 to -33 (IL16), -6 to
+  -19 (AHB21), -14 to -63 (CHB6); the BJ damping removes 95 to 99 % (R0(Cl-H) ~ 3.5 A against contacts of 1.8 to 2.3 A).
+  Every damped model (topology, EEQ or self-consistent charges, D3 without charge) agrees within 0.5; LED is 2.5 to 7.6x
+  larger because it contains the undamped short-range correlation that DFT-D leaves to the functional and GFN-FF to the
+  fitted repulsion / H-bond terms (also for neutral contacts: the GFN-FF water dimer is 0.5 too deep, not too shallow).
+- **What it would take**: a1/a2 scan on the IL16 dumps (no code): 0.52/5.00 (GFN2) -0.94 to -1.18; 0.40/4.00
+  -2.8 to -3.6 (= LED); 0.44/3.10 -4.5 to -5.5. Only a damping that triples every pair energy in the force field reaches
+  LED; a1/a2 are global constants, so this is a refit, not an ion correction. An ion-only damping has no physical
+  basis (the same short-range correlation is missing and fitted away for neutral contacts).
+- **Gain bound**: even with the LED dispersion as target the IL16 gap drops from +19.5 to +17.0 (n = 4): rule 3 of the
+  brief, nothing built. AHB21 Cl- would gain 0.9 to 2.0, CHB6 0.2 to 0.7, far below their errors (section 6).
+- Side finding: without charge groups the complex has both fragments at 0 and the monomers at +-1, so the zeta of the
+  **intramolecular** pairs differ between complex and monomers: 0.3 to 0.4 kcal/mol of the default-mode "dispersion
+  interaction" of the IL16 pairs is a setup artefact (227: complex dispersion -3.24 default vs -2.88 ionpairs, inter-
+  fragment part identical -0.99); xtb-gfnff shows the same numbers (curcuma default = xtb to 2 decimals). `ionpairs`
+  removes it.
+- Not done: no local dftd4/s-dftd3 binary (cpp-d4 needs LAPACKE, absent); ORCA D4 includes ATM (estimated < 0.1); no
+  counterpoise in LED; Cl-(H2O)n only n = 1 (AHB21/5); no oxyanion besides 228; no FD / permutation / bitwise runs
+  (no code change).
