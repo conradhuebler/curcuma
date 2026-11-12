@@ -705,6 +705,15 @@ switch off the 5/6-ring bridges (emulated exactly, no build): SCONF 1.78 -> 1.58
 0.2 kcal/mol because the class carries almost no term energy. The over-stabilisation of the 6-ring bridged structures comes from
 Coulomb and repulsion, not from the H-bond term. Step C (switches `hb_intra_scale_small/large`) NOT built; operator decision.
 
+### 27. SQE charge model: kappa = 0 does not reproduce `eeq` for charged multi-fragment systems, and `rev_sqe_virtual_pairs` has no effect (Nov 12, 2026, defects found, no change)
+
+Found in the charge-model matrix of Nov 11, 2026 (binary 9d23c7fe, `-cache_topology false`, GMTKN55 geometries, one run per structure). Not caused by the water work; recorded because `rev_charge_model sqe` is the only route to a charge-transfer model.
+- `-gfnff.rev_charge_model sqe` with all kappa = 0 differs from `eeq` on 3 of 50 structures of WATER27, AHB21, CHB6 and IL16: WATER27 OH-...H2O by 0.0585 Eh (36.7 kcal/mol; -1.79156299 Eh eeq, -1.85006699 Eh sqe; reproduced twice), IL16 structures 230 and 231 by 4.4e-6 Eh. The other 47 and all 294 guard-set reactions (S66, S22, CARBHB12, SCONF, ACONF, BUT14DIOL, Amino20x4, PCONF21) are identical to < 1e-8 Eh. STAGE2 acceptance 1 (identity at kappa = 0) was measured on six neutral molecules and 43 charged GMTKN55 reactions only; the charged multi-fragment case with the ensemble placement is not covered. Candidate cause (not checked): the SQE q0 placement differs from the frag-charge ensemble corner.
+- `-gfnff.rev_sqe_virtual_pairs true` gives bit-identical energies to the run without it on 12 sets (6057 runs, max difference 0.0 Eh); no warning at verbosity 2. Either the flag is not read on this path or it needs a second switch (`rev_sqe_group_pairs_only`); not investigated.
+- kappa_O = kappa_H = 0.5 leaves the OH-...H2O energy unchanged (identical to 8 digits, n = 1) although it changes other WATER27 structures.
+- Global kappa 0.5 / 1.0 (H, C, N, O) worsens neutral water clusters (MAD 5.8 -> 38.7 / 48.9, n = 14) and the guard pool (1.39 -> 2.19 / 2.41, n = 294); it is no candidate for a default. Details: `chg1/BERICHT.md` of the session scratchpad.
+Next step: a test with `-gfnff.rev_charge_model sqe` against `eeq` on a charged two-fragment system (OH- + H2O, Cl- + H2O) at kappa 0, with the charge placement printed.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)
