@@ -705,6 +705,27 @@ switch off the 5/6-ring bridges (emulated exactly, no build): SCONF 1.78 -> 1.58
 0.2 kcal/mol because the class carries almost no term energy. The over-stabilisation of the 6-ring bridged structures comes from
 Coulomb and repulsion, not from the H-bond term. Step C (switches `hb_intra_scale_small/large`) NOT built; operator decision.
 
+### 26. Ion-water hydrogen bonds: the two-body kernel cannot see the ion charge; opt-in term `hb_qassist` (Nov 11, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested, **default off** (gfnff and revgfnff bitwise); detail in
+[REV_GFNFF_ANION_HB.md](REV_GFNFF_ANION_HB.md). MBE of the WATER27 ion clusters (r2SCAN-3c, 340 points): the first-shell
+OH-...H2O pair is 40 % too weak (-16.5 to -19.2 against -27 to -36, n = 20 pairs), H3O+...OH2 30 % (n = 8); the
+double-acceptor three-body energy at OH- is anti-cooperative in the reference (+5.7 per pair, n = 3 clusters) and the
+cooperativity term reproduces it (+5.5), so "k_aa is wrong for anions" is refuted (the WATER27 gain with k_aa = 0 was
+error cancellation). Cause: the HB prefactor Q = e^{15 q}/(e^{15 q} + 1) saturates (OH- O -0.925 and water O -0.571 both
+give 1.00; per-bond E_HB -2.8 for both). Term: E = -K w exp(-alpha (r - 1.6 A)) L per donor-bonded triple, K from the
+raw topology charge beyond the water values (acceptor q < -0.60, donor H q > +0.40), own component `hbq`, analytic
+gradient (FD 1e-12), 3 fitted parameters (k_acc 32, k_don 70 kcal/mol/e, alpha 2.75 /A; DLPNO-CCSD(T)/aug-cc-pVTZ pair
+energies, n = 16 + 11, LOCO 0.9 / 0.8 kcal/mol; r2SCAN-3c overbinds OH-...H2O by 5 to 6 per pair and WATER27 OH- by
++8 to +14.5, unusable as the reference here). Effect (MAD): WATER27 OH- 36.9 -> 12.8 (7.9 without the shared-proton
+dimer; gfnff 30.0), H3O+ 11.4 -> 7.8 (now overbound where the double-donor three-body deficit +10.5 no longer cancels),
+AHB21 14.4 -> 11.1 (4.3 without the two shared-proton complexes; gfnff 10.3 / 8.2), CHB6, IL16 and all 394 guard
+reactions exactly unchanged. Open: (i) the double-donor three-body at H3O+ (`hb_coop_k_dd` 0.05 was fitted to neutral
+water; reference +4.9 to +6.4 per pair); (ii) the shared-proton topology of OH-(H2O) and H5O2+ (second topology pass
+bonds the proton to both O; rev +4 / gfnff +50 kcal/mol against -47 for the frozen OH- dimer); (iii) the long-range
+(beyond 2.4 A) 6 to 8 kcal/mol deficit of the ion-water pair; (iv) element dependence (F-...H2O keeps +17); liquid,
+MD, cell and GPU not run. Operator decision on the revgfnff default pending.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

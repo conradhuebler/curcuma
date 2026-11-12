@@ -509,6 +509,17 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         if (mode == "on")
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("hb_coop_term = on");
     }
+    // hb_qassist (Claude Generated, Nov 2026): on = CPU only (charge-assisted H-bond term, not in the GPU kernels)
+    {
+        std::string mode;
+        if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains("hb_qassist")
+            && gfnff_config["gfnff"]["hb_qassist"].is_string())
+            mode = gfnff_config["gfnff"]["hb_qassist"].get<std::string>();
+        else if (gfnff_config.contains("hb_qassist") && gfnff_config["hb_qassist"].is_string())
+            mode = gfnff_config["hb_qassist"].get<std::string>();
+        if (mode == "on")
+            cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("hb_qassist = on");
+    }
     if (gpu != "none" && !cpu_only_scale.empty()) {
         CurcumaLogger::warn("GFN-FF: " + cpu_only_scale + " is implemented on the CPU only; using CPU");
         curcuma::reportGpuFallback("GFN-FF: a term-scale factor != 1 (" + cpu_only_scale + ") is not applied by the GPU path, calculation on the CPU", gpu);
