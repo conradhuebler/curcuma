@@ -768,6 +768,10 @@ partial charge transfer (same root as #3, #27). Coulomb damping irrelevant (<= 0
 (induction / penetration of contact ions, Q^2-like; needs a reference decomposition before a term), M-L bond term of
 metal cations, FHF-/ClHCl- rev topology, Mg2+/Ca2+ and GPU/MD for `metal_ions`.
 
+### 29. Dispersion for ions: no change (Nov 12, 2026, diagnosis, no code)
+
+IL16 ion pairs are bound too weakly by about 20 kcal/mol (n = 4 decomposed: 3 Cl-, 1 NO3-); DLPNO-CCSD(T)-LED gives an inter-fragment dispersion of -3.1 to -3.9 kcal/mol against -0.9 to -1.1 in curcuma. Measured on 11 complexes (IL16 4, AHB21 Cl- 4, CHB6 3): all damped models agree within 0.5 kcal/mol (curcuma, xtb-GFN-FF, GFN2-D4, ORCA D4/D3 with GFN-FF damping); the charge scaling zeta does not lower the anion C6 (zeta(Cl-) = 1.08 > 1) and changes the inter-fragment dispersion by at most 0.06 kcal/mol; the gap is the short-range damping (a1 0.58, a2 4.80), which removes 95 to 99 % of the undamped sum. Loosening the damping globally would raise every pair energy by a factor of 2.5 to 3.5 (S66, S22, sugars). Even the LED dispersion as target would leave +17 of +19.5 kcal/mol. No switch built. Details: REV_GFNFF_ANION_HB.md section 7, scratchpad `fable_iondisp/BERICHT.md`.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)
