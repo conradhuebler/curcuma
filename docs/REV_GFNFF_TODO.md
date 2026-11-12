@@ -768,6 +768,17 @@ partial charge transfer (same root as #3, #27). Coulomb damping irrelevant (<= 0
 (induction / penetration of contact ions, Q^2-like; needs a reference decomposition before a term), M-L bond term of
 metal cations, FHF-/ClHCl- rev topology, Mg2+/Ca2+ and GPU/MD for `metal_ions`.
 
+### 30. IL16 ion pairs: an ion-pair contact term -k |Q_A Q_B| S(N_AB) is one constant per ion pair; opt-in investigation tool `ion_q2_k` (Nov 12, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested, **default 0** (gfnff and revgfnff bitwise 36/36), not recommended as a default; detail in
+[REV_GFNFF_ANION_HB.md](REV_GFNFF_ANION_HB.md) section 8. Term over pairs of oppositely charged EEQ fragments / charge
+groups, N_AB the erf contact count between the two ions (CN radii x 1.78), linear or saturated (`ion_q2_sat`). IL16
+(n = 16, `ionpairs`): MAD 19.56 -> 7.13 at the fitted k = 2.74 (linear), leave-one-out 7.66, worse than a plain constant
+shift per ion pair (LOO 5.13); the contact count correlates with the wrong sign with the gap (r = +0.32) and widens the
+spread (std 5.88 -> 8.55); the saturated form (n0 = 1, LOO 5.13) is exactly that constant. 799 guard energies in 13 sets
+unchanged because none has a +- fragment pair. Open: a reference quantity that varies like the IL16 gap (the LED with
+n = 4 does not separate it), a test set with several ion pairs / counter-ion solvation, and the 2:1 / periodic cases.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

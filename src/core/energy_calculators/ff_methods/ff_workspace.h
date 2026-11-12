@@ -63,6 +63,7 @@ struct FFEnergyComponents {
     double atm = 0, batm = 0, stors = 0;
     double hbcoop = 0;                          // adjacent-H-bond cooperativity term (Claude Generated, Nov 2026, rev-gfnff; own component like atm)
     double hbq = 0;                             // charge-assisted H-bond term for ionic donors/acceptors (Claude Generated, Nov 2026, rev-gfnff, opt-in)
+    double ionq2 = 0;                           // ion-pair contact term -k |Q_A Q_B| S(N_AB) between oppositely charged fragments (Claude Generated, Nov 2026, rev-gfnff, opt-in)
     double over_coord = 0;                      // rev-gfnff stage 1: over-coordination penalty (Sep 2026)
     double sqe_hardness = 0;                    // rev-gfnff stage 2: bond hardness 1/2 kappa_ij p_ij^2 (Sep 2026)
     // Claude Generated (Nov 2026, A3c): homogeneous long-range D4 tail, periodic cell only (0 otherwise);
@@ -85,6 +86,7 @@ struct FFEnergyComponents {
         atm = batm = stors = 0;
         hbcoop = 0;
         hbq = 0;
+        ionq2 = 0;
         over_coord = 0;
         sqe_hardness = 0;
         disp_tail = 0;
@@ -102,6 +104,7 @@ struct FFEnergyComponents {
         atm += o.atm; batm += o.batm; stors += o.stors;
         hbcoop += o.hbcoop;
         hbq += o.hbq;
+        ionq2 += o.ionq2;
         over_coord += o.over_coord;
         sqe_hardness += o.sqe_hardness;
         disp_tail += o.disp_tail;
@@ -120,7 +123,7 @@ struct FFEnergyComponents {
         return bond + angle + dihedral + inversion + dispersion +
                vdw + rep +
                bonded_rep + nonbonded_rep + coulomb + hbond + xbond +
-               atm + batm + stors + over_coord + sqe_hardness + hbcoop + hbq + disp_tail;  // disp_tail last: + 0.0 leaves the sum unchanged without a cell
+               atm + batm + stors + over_coord + sqe_hardness + hbcoop + hbq + ionq2 + disp_tail;  // disp_tail last: + 0.0 leaves the sum unchanged without a cell
     }
 };
 
@@ -152,6 +155,7 @@ struct FFVirialComponents {
     Eigen::Matrix3d hbond, xbond, batm, atm;
     Eigen::Matrix3d hbcoop;       ///< adjacent-H-bond cooperativity term (Nov 2026)
     Eigen::Matrix3d hbq;          ///< charge-assisted H-bond term (Nov 2026)
+    Eigen::Matrix3d ionq2;        ///< ion-pair contact term (Nov 2026, opt-in), pair virial of the minimum-image atom pairs
     Eigen::Matrix3d cn_bond, cn_dispersion, cn_coulomb; ///< CN chain rule, attributed as the gradient components are
     // Claude Generated (Nov 2026, rev-gfnff with a cell): the rev-gfnff terms that write the gradient on the main thread,
     // outside the bonded kernels (pair virial of the minimum-image pair vector, as virialPair). Zero for plain gfnff.
@@ -162,7 +166,7 @@ struct FFVirialComponents {
     {
         for (Eigen::Matrix3d* m : { &bond, &angle, &dihedral, &inversion, &stors, &dispersion, &disp_tail, &tail_lrc,
                  &repulsion, &coulomb, &coulomb_bg, &hbond, &xbond, &batm, &atm, &cn_bond, &cn_dispersion, &cn_coulomb,
-                 &share, &over_coord, &hbcoop, &hbq })
+                 &share, &over_coord, &hbcoop, &hbq, &ionq2 })
             m->setZero();
     }
     FFVirialComponents& operator+=(const FFVirialComponents& o)
@@ -174,6 +178,7 @@ struct FFVirialComponents {
         share += o.share; over_coord += o.over_coord;
         hbcoop += o.hbcoop;
         hbq += o.hbq;
+        ionq2 += o.ionq2;
         return *this;
     }
     /// Per-energy-term totals (kernel part plus its CN chain-rule part), matching the FFEnergyComponents fields;
@@ -185,7 +190,7 @@ struct FFVirialComponents {
     Eigen::Matrix3d total() const
     {
         return bondTotal() + angle + dihedral + inversion + stors + dispersionTotal() + repulsion + coulombTotal()
-            + hbond + xbond + batm + atm + over_coord + hbcoop + hbq;
+            + hbond + xbond + batm + atm + over_coord + hbcoop + hbq + ionq2;
     }
     /// V-LRC: the virial of the reported pressure, total() + tail_lrc (bitwise total() when tail_lrc is zero)
     Eigen::Matrix3d pressureTotal() const { return total() + tail_lrc; }
@@ -204,6 +209,7 @@ struct FFTermTimings {
     double coulomb = -1, hbond = -1, xbond = -1, atm = -1, batm = -1;
     double hbcoop = -1;
     double hbq = -1;
+    double ionq2 = -1;
 
     void reset() {
         bonds = angles = dihedrals = inversions = stors = -1;
@@ -211,6 +217,7 @@ struct FFTermTimings {
         coulomb = hbond = xbond = atm = batm = -1;
         hbcoop = -1;
         hbq = -1;
+        ionq2 = -1;
     }
     // Sum across partitions: -1 means "not measured" — only sum positive contributions.
     static void merge(double& dst, double src) {
@@ -224,7 +231,7 @@ struct FFTermTimings {
         merge(stors, o.stors); merge(dispersion, o.dispersion);
         merge(bonded_rep, o.bonded_rep); merge(nonbonded_rep, o.nonbonded_rep);
         merge(coulomb, o.coulomb); merge(hbond, o.hbond); merge(xbond, o.xbond);
-        merge(atm, o.atm); merge(batm, o.batm); merge(hbcoop, o.hbcoop); merge(hbq, o.hbq);
+        merge(atm, o.atm); merge(batm, o.batm); merge(hbcoop, o.hbcoop); merge(hbq, o.hbq); merge(ionq2, o.ionq2);
         return *this;
     }
 };
@@ -247,7 +254,7 @@ struct FFAccumulator {
 
     // Optional per-component gradients (only allocated if store_components=true)
     GeoGradMatrix grad_bond, grad_angle, grad_torsion, grad_repulsion;
-    GeoGradMatrix grad_coulomb, grad_dispersion, grad_hb, grad_xb, grad_batm, grad_atm, grad_hbcoop, grad_hbq;
+    GeoGradMatrix grad_coulomb, grad_dispersion, grad_hb, grad_xb, grad_batm, grad_atm, grad_hbcoop, grad_hbq, grad_ionq2;
 
     bool has_components = false;
 
@@ -291,7 +298,7 @@ struct FFAccumulator {
             };
             resetMat(grad_bond); resetMat(grad_angle); resetMat(grad_torsion);
             resetMat(grad_repulsion); resetMat(grad_coulomb); resetMat(grad_dispersion);
-            resetMat(grad_hb); resetMat(grad_xb); resetMat(grad_batm); resetMat(grad_atm); resetMat(grad_hbcoop); resetMat(grad_hbq);
+            resetMat(grad_hb); resetMat(grad_xb); resetMat(grad_batm); resetMat(grad_atm); resetMat(grad_hbcoop); resetMat(grad_hbq); resetMat(grad_ionq2);
         }
     }
 };
@@ -1115,6 +1122,40 @@ public:
     const HBQAssistParams& hbQAssist() const { return m_hbq; }
     const GeoGradMatrix& gradientHBQAssist() const { return m_result_grad_hbq; }
 
+    /// Ion-pair contact term (Claude Generated, Nov 12, 2026, rev-gfnff, opt-in, PARAM gfnff.ion_q2_k;
+    /// docs/REV_GFNFF_ANION_HB.md section 8). Motivation: with formal +-1 fragment charges the IL16 ion pairs stay
+    /// +4 to +27 kcal/mol (mean +20, n = 16) underbound although the point-charge Coulomb already matches the
+    /// reference; a DLPNO-CCSD(T) LED (n = 4) puts two thirds of the gap on the HF level (electrostatic penetration,
+    /// exchange, induction of the contact ions) and one third in correlation. None of these scales with a hydrogen
+    /// bond; all vanish for neutral partners and grow with the charge product and the overlap of the two ions.
+    /// Term, over every pair of EEQ fragments / charge groups (A, B) with formal charges Q_A Q_B < 0 whose atoms lie
+    /// in different topological fragments (no bond path between them):
+    ///     E = -k Σ_{A<B} |Q_A Q_B| S(N_AB),  N_AB = Σ_{i in A, j in B} g(r_ij),  g = 1/2 (1 + erf(-kn (r - r0_ij)/r0_ij)),
+    ///     r0_ij = rscale (R_i + R_j) with R the GFN-FF CN radii (4/3 of the D3 covalent radii),
+    ///     S(N) = N (sat = 0) or n0 (1 - exp(-N/n0)) (sat = n0 > 0: saturates to one constant per contact ion pair).
+    /// N_AB is the GFN-FF coordination-number count between the two ions at a non-bonded contact radius (the HB
+    /// coordination number uses the same form with rscale 1.78): a smooth, bounded contact area, no list threshold,
+    /// 0 for separated ions, at most one per atom pair. The formal charges are constants of the topology (no charge
+    /// gradient); Q = 0 anywhere makes the pair unlisted, so neutral systems and ion + neutral partner are exactly
+    /// untouched. Gradient analytic (erf), virial by the minimum-image pair vector. k = 0 (default) = reference.
+    struct IonQ2Params {
+        bool enabled = false;
+        double k = 0.0;          ///< Eh per e^2 (set by the caller from kcal/mol)
+        double rscale = 1.78;    ///< contact radius scale on R_i + R_j
+        double kn = 7.5;         ///< steepness of the erf count (the GFN-FF CN value)
+        double sat = 0.0;        ///< n0 of the saturation S(N) = n0 (1 - exp(-N/n0)); 0 = linear S(N) = N
+    };
+    /// group_of_atom: 0-based EEQ fragment / charge group per atom; q_group: formal charge per group (Eh units irrelevant, e)
+    void setIonQ2(const IonQ2Params& p, const std::vector<int>& group_of_atom, const std::vector<double>& q_group)
+    {
+        m_ionq2 = p;
+        m_ionq2_group = group_of_atom;
+        m_ionq2_qgroup = q_group;
+        m_ionq2_built = false;
+    }
+    const IonQ2Params& ionQ2() const { return m_ionq2; }
+    const GeoGradMatrix& gradientIonQ2() const { return m_result_grad_ionq2; }
+
     /// Diagnostic factors on three further GFN-FF terms (PARAMs gfnff.repulsion_scale, dispersion_scale,
     /// coulomb_scale; Claude Generated Nov 2026, "term-scale" switches, docs/REV_GFNFF_TODO.md #19). Same scheme as
     /// hb_scale: 1.0 (default, the reference) runs the unchanged kernels; any other value runs the unchanged kernel
@@ -1281,6 +1322,20 @@ private:
     void buildHBQAssistTriples();         ///< main thread, once per evaluation: donor-bonded triples with K > 0 and w > 0
     void calcHBQAssist(int p);
     template <bool VIRIAL> void calcHBQAssistImpl(int p);
+    // ion-pair contact term (Claude Generated, Nov 12, 2026, rev-gfnff, opt-in): see IonQ2Params
+    IonQ2Params m_ionq2;
+    std::vector<int> m_ionq2_group;       ///< 0-based EEQ fragment / charge group per atom (setIonQ2)
+    std::vector<double> m_ionq2_qgroup;   ///< formal charge per group (setIonQ2)
+    struct IonQ2Pair { int gA, gB; double wq; int first, count; };  ///< one group pair with Q_A Q_B < 0: wq = |Q_A Q_B|, its atom pairs are m_ionq2_atoms[first, first + count)
+    std::vector<IonQ2Pair> m_ionq2_pairs;
+    std::vector<std::pair<int, int>> m_ionq2_atoms;   ///< atom pairs (i in A, j in B) of all group pairs, grouped by pair
+    std::vector<double> m_ionq2_r0;                   ///< r0_ij of each atom pair (Bohr)
+    std::vector<double> m_ionq2_N;                    ///< N_AB per group pair of the current geometry (main thread)
+    bool m_ionq2_built = false;                       ///< pair list built for the current setIonQ2 data
+    void buildIonQ2Pairs();               ///< main thread, once per topology (setIonQ2 data): group pairs and their atom pairs
+    void computeIonQ2Counts();            ///< main thread, once per evaluation: N_AB of the current geometry (needed by S'(N))
+    void calcIonQ2(int p);
+    template <bool VIRIAL> void calcIonQ2Impl(int p);
     double m_repulsion_scale = 1.0;           ///< term-scale diagnostic factors (setRepulsionScale, ...); 1.0 = reference, plugin ABI 7
     double m_dispersion_scale = 1.0;
     double m_coulomb_scale = 1.0;
@@ -1389,7 +1444,7 @@ private:
     // WP-G: RowMajor result gradient buffers
     GeoGradMatrix m_result_grad_bond, m_result_grad_angle, m_result_grad_torsion;
     GeoGradMatrix m_result_grad_repulsion, m_result_grad_coulomb, m_result_grad_dispersion;
-    GeoGradMatrix m_result_grad_hb, m_result_grad_xb, m_result_grad_batm, m_result_grad_atm, m_result_grad_hbcoop, m_result_grad_hbq;
+    GeoGradMatrix m_result_grad_hb, m_result_grad_xb, m_result_grad_batm, m_result_grad_atm, m_result_grad_hbcoop, m_result_grad_hbq, m_result_grad_ionq2;
 
     // === Core execution ===
     void executeGFNFF(int partition);

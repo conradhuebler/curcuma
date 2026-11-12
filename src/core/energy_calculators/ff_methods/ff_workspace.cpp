@@ -478,6 +478,13 @@ double FFWorkspace::calculateSingle(bool gradient)
     // charge-assisted H-bond term (Claude Generated, Nov 2026, rev-gfnff, opt-in): the triple list of the current geometry
     if (m_method_type == FFMethodType::GFN_FF && m_hbond_enabled && m_hbq.enabled)
         buildHBQAssistTriples();
+    // ion-pair contact term (Claude Generated, Nov 12, 2026, rev-gfnff, opt-in): the pair list is a constant of the
+    // topology (built once), the contact counts N_AB belong to the current geometry
+    if (m_method_type == FFMethodType::GFN_FF && m_ionq2.enabled) {
+        if (!m_ionq2_built)
+            buildIonQ2Pairs();
+        computeIonQ2Counts();
+    }
 
     // rev-gfnff stage 3a(ii) (Sep 2026): the valence share of a bond needs the atom's complete
     // bond-order sum, so it is built once per corner on the main thread, before the partitions.
@@ -527,6 +534,7 @@ double FFWorkspace::calculateSingle(bool gradient)
             m_result_grad_atm.swap(m_accumulators[0].grad_atm);
             m_result_grad_hbcoop.swap(m_accumulators[0].grad_hbcoop);
             m_result_grad_hbq.swap(m_accumulators[0].grad_hbq);
+            m_result_grad_ionq2.swap(m_accumulators[0].grad_ionq2);
         }
     } else {
         // T>1: Pool + barrier
@@ -591,6 +599,7 @@ double FFWorkspace::calculateSingle(bool gradient)
         fmt::print("  sqe_hard  = {:+.15e}\n", m_result_energy.sqe_hardness);
         fmt::print("  hbcoop    = {:+.15e}\n", m_result_energy.hbcoop);  // adjacent-pair cooperativity term (Nov 2026)
         fmt::print("  hbq       = {:+.15e}\n", m_result_energy.hbq);     // charge-assisted H-bond term (Nov 2026)
+        fmt::print("  ionq2     = {:+.15e}\n", m_result_energy.ionq2);   // ion-pair contact term (Nov 2026, opt-in)
         CurcumaLogger::info("=== CPU ENERGY END ===");
     }
 
@@ -664,6 +673,10 @@ void FFWorkspace::executeGFNFF(int p)
     if (m_hbq.enabled && !m_hbq_tr.empty()) {
         t = tic(); calcHBQAssist(p); timings.hbq = toc(t);
     }
+    // ion-pair contact term (Claude Generated, Nov 12, 2026, rev-gfnff, opt-in): own component, atom pairs built once per topology
+    if (m_ionq2.enabled && !m_ionq2_atoms.empty()) {
+        t = tic(); calcIonQ2(p); timings.ionq2 = toc(t);
+    }
 
     // Triple bond torsions: evaluated inside runBonded() with the other bonded terms.
 }
@@ -727,6 +740,7 @@ void FFWorkspace::reduce()
         m_result_grad_atm = m_accumulators[0].grad_atm;
         m_result_grad_hbcoop = m_accumulators[0].grad_hbcoop;
         m_result_grad_hbq = m_accumulators[0].grad_hbq;
+        m_result_grad_ionq2 = m_accumulators[0].grad_ionq2;
     }
 
     for (int t = 1; t < m_num_threads; ++t) {
@@ -760,6 +774,7 @@ void FFWorkspace::reduce()
             m_result_grad_atm += m_accumulators[t].grad_atm;
             m_result_grad_hbcoop += m_accumulators[t].grad_hbcoop;
             m_result_grad_hbq += m_accumulators[t].grad_hbq;
+            m_result_grad_ionq2 += m_accumulators[t].grad_ionq2;
         }
     }
 }

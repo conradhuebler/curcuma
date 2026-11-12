@@ -210,6 +210,8 @@ void printGFNFFEnergyReport(const GFNFFEnergyReport& r)
         row("HB cooperativity",    r.hbcoop,       r.t_hbcoop);
     if (r.hbq != 0.0 || r.t_hbq.cpu_sum >= 0.0)  // hb_qassist (Nov 2026, rev-gfnff, opt-in): own component, printed when active
         row("HB charge-assisted",  r.hbq,          r.t_hbq);
+    if (r.ionq2 != 0.0 || r.t_ionq2.cpu_sum >= 0.0)  // ion_q2_k (Nov 12, 2026, rev-gfnff, opt-in): own component, printed when active
+        row("Ion-pair contact Q2", r.ionq2,        r.t_ionq2);
     if (r.over_coord != 0.0 || r.sqe_hardness != 0.0) {
         CurcumaLogger::result("  rev-gfnff:");
         if (r.over_coord != 0.0)
@@ -4288,6 +4290,7 @@ double GFNFF::calculationSingle(bool gradient)
             rep.hbond_coop    = comp.hbond_coop;  // hb_cooperativity (Nov 2026)
             rep.hbcoop        = comp.hbcoop;      // hb_coop_term (Nov 2026)
             rep.hbq           = comp.hbq;         // hb_qassist (Nov 2026)
+            rep.ionq2         = comp.ionq2;       // ion_q2_k (Nov 12, 2026)
             // Claude Generated (May 2026, HB-investigation): per-case split for Fortran comparison
             rep.hbond_case1   = comp.hbond_case1;
             rep.hbond_case2   = comp.hbond_case2;
@@ -4321,6 +4324,7 @@ double GFNFF::calculationSingle(bool gradient)
             rep.t_atm.cpu_sum           = tt.atm;
             rep.t_hbcoop.cpu_sum        = tt.hbcoop;
             rep.t_hbq.cpu_sum           = tt.hbq;
+            rep.t_ionq2.cpu_sum         = tt.ionq2;
             rep.t_batm.cpu_sum          = tt.batm;
 
             // Parallelism summary — workspace tracks thread count + wall-clock t_threads
@@ -4333,7 +4337,7 @@ double GFNFF::calculationSingle(bool gradient)
             add_pos(tt.inversions); add_pos(tt.stors);
             add_pos(tt.dispersion); add_pos(tt.bonded_rep); add_pos(tt.nonbonded_rep);
             add_pos(tt.coulomb); add_pos(tt.hbond); add_pos(tt.xbond);
-            add_pos(tt.atm); add_pos(tt.batm); add_pos(tt.hbcoop); add_pos(tt.hbq);
+            add_pos(tt.atm); add_pos(tt.batm); add_pos(tt.hbcoop); add_pos(tt.hbq); add_pos(tt.ionq2);
             rep.t_pool_cpu_sum = (sum_cpu > 0.0) ? sum_cpu : -1.0;
         }
 
@@ -5959,6 +5963,42 @@ bool GFNFF::initializeForceField()
                 CurcumaLogger::warn(fmt::format("GFN-FF: hb_qassist on (k_acc {:.2f}, k_don {:.2f} kcal/mol/e, q_acc0 {:.2f}, q_don0 {:.2f}, alpha {:.2f} 1/A, r0 {:.2f} A, m {}): charge-assisted H-bond term for ionic donors/acceptors (rev-gfnff candidate, deviates from the reference)",
                     qp.k_acc * kcal, qp.k_don * kcal, qp.q_acc0, qp.q_don0, qp.alpha * CurcumaUnit::Length::ANGSTROM_TO_BOHR, qp.r0 * CurcumaUnit::Length::BOHR_TO_ANGSTROM, qp.lin_power));
             m_workspace->setHBQAssist(qp);
+        }
+        {
+            // ion_q2_k (Claude Generated, Nov 12, 2026, rev-gfnff, opt-in investigation tool): ion-pair contact term
+            // -k |Q_A Q_B| S(N_AB) between oppositely charged EEQ fragments / charge groups (FFWorkspace::setIonQ2,
+            // docs/REV_GFNFF_ANION_HB.md section 8). The fallbacks here ARE the defaults (registry caveat): keep them
+            // equal to the PARAM defaults in gfnff.h; k = 0 = reference for gfnff and revgfnff. The formal charges
+            // are this instance's placement (qfrag of the cached topology: user groups, ionpairs, metal_ions or an
+            // ensemble variant), constants of the topology.
+            const double kcal = CurcumaUnit::Energy::HARTREE_TO_KCALMOL;
+            FFWorkspace::IonQ2Params ip;
+            ip.k = m_parameters.value("ion_q2_k", 0.0) / kcal;
+            ip.rscale = m_parameters.value("ion_q2_rscale", 1.78);
+            ip.kn = m_parameters.value("ion_q2_kn", 7.5);
+            ip.sat = m_parameters.value("ion_q2_sat", 0.0);
+            ip.enabled = (ip.k != 0.0);
+            if (ip.enabled && (!std::isfinite(ip.k) || !std::isfinite(ip.rscale) || !(ip.rscale > 0.0) || !std::isfinite(ip.kn) || !(ip.kn > 0.0)
+                    || !std::isfinite(ip.sat) || ip.sat < 0.0))
+                throw std::runtime_error("GFN-FF: ion_q2 parameters must be finite, ion_q2_rscale > 0, ion_q2_kn > 0, ion_q2_sat >= 0");
+            std::vector<int> group_of_atom;
+            std::vector<double> q_group;
+            if (ip.enabled && m_cached_topology.has_value() && static_cast<int>(m_cached_topology->fraglist.size()) == m_atomcount
+                && !m_cached_topology->qfrag.empty()) {
+                group_of_atom.resize(m_atomcount);
+                for (int i = 0; i < m_atomcount; ++i)
+                    group_of_atom[i] = m_cached_topology->fraglist[i] - 1;  // 1-based fragment / group id -> 0-based
+                q_group = m_cached_topology->qfrag;
+            }
+            if (ip.enabled && CurcumaLogger::get_verbosity() >= 1) {
+                int n_cat = 0, n_an = 0;
+                for (double q : q_group)
+                    (q > 0.0 ? n_cat : n_an) += (q != 0.0);
+                CurcumaLogger::warn(fmt::format("GFN-FF: ion_q2_k = {:.2f} kcal/mol/e^2 (rscale {:.2f}, kn {:.1f}, sat {:.2f}): ion-pair contact term between "
+                                                "oppositely charged fragments ({} cationic, {} anionic of {} groups; rev-gfnff investigation tool, deviates from the reference)",
+                    ip.k * kcal, ip.rscale, ip.kn, ip.sat, n_cat, n_an, q_group.size()));
+            }
+            m_workspace->setIonQ2(ip, group_of_atom, q_group);
         }
         {
             // term-scale switches (Claude Generated, Nov 2026): diagnostic factors on the repulsion, the D4 dispersion

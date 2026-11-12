@@ -4618,3 +4618,174 @@ void FFWorkspace::calcHBQAssistImpl(int p)
     if (acc.has_components && m_do_gradient)
         acc.grad_hbq += (acc.gradient - grad_before);
 }
+
+// ============================================================================
+// Ion-pair contact term (Claude Generated, Nov 12, 2026, rev-gfnff, opt-in PARAM gfnff.ion_q2_k;
+// docs/REV_GFNFF_ANION_HB.md section 8). Own energy component FFEnergyComponents::ionq2. Over every pair of EEQ
+// fragments / charge groups (A, B) with formal charges Q_A Q_B < 0 whose atoms are not connected by bonds:
+//   E = -k |Q_A Q_B| S(N_AB),   N_AB = sum_{i in A, j in B} g(r_ij),   g = 1/2 (1 + erf(-kn (r - r0_ij)/r0_ij)),
+//   r0_ij = rscale (R_i + R_j), R = GFN-FF CN radii;   S(N) = N  or  n0 (1 - exp(-N/n0)) (sat = n0 > 0).
+// dE/dx_i = -k |Q_A Q_B| S'(N_AB) g'(r_ij) (x_i - x_j)/r_ij per atom pair; S'(N) needs the complete count of the
+// group pair, so N_AB is formed on the main thread (computeIonQ2Counts) before the partitions. Minimum image on
+// every atom pair, virial by the pair vector. Atom pairs with arg < -6 (g < 2e-17) are skipped in both passes.
+// ============================================================================
+void FFWorkspace::buildIonQ2Pairs()
+{
+    m_ionq2_built = true;
+    m_ionq2_pairs.clear();
+    m_ionq2_atoms.clear();
+    m_ionq2_r0.clear();
+    m_ionq2_N.clear();
+    const int n = m_natoms;
+    if (static_cast<int>(m_ionq2_group.size()) != n || m_ionq2_qgroup.empty())
+        return;
+    const int ng = static_cast<int>(m_ionq2_qgroup.size());
+    // topological fragments (union-find over the bond list): a group pair inside one molecule (zwitterion) is not a contact ion pair
+    std::vector<int> parent(n);
+    for (int i = 0; i < n; ++i)
+        parent[i] = i;
+    auto find = [&](int a) {
+        while (parent[a] != a) {
+            parent[a] = parent[parent[a]];
+            a = parent[a];
+        }
+        return a;
+    };
+    for (const auto& b : m_bonds) {
+        if (b.i < 0 || b.j < 0 || b.i >= n || b.j >= n)
+            continue;
+        const int ra = find(b.i), rb = find(b.j);
+        if (ra != rb)
+            parent[ra] = rb;
+    }
+    std::vector<std::vector<int>> atoms_of(ng);
+    for (int i = 0; i < n; ++i) {
+        const int g = m_ionq2_group[i];
+        if (g >= 0 && g < ng)
+            atoms_of[g].push_back(i);
+    }
+    for (int gA = 0; gA < ng; ++gA) {
+        const double qA = m_ionq2_qgroup[gA];
+        if (qA == 0.0 || atoms_of[gA].empty())
+            continue;
+        for (int gB = gA + 1; gB < ng; ++gB) {
+            const double qB = m_ionq2_qgroup[gB];
+            if (qA * qB >= 0.0 || atoms_of[gB].empty())
+                continue;
+            const int first = static_cast<int>(m_ionq2_atoms.size());
+            for (int i : atoms_of[gA]) {
+                const int fi = find(i);
+                const double Ri = GFNFFParameters::gfnff_cn_rcov_bohr(m_atom_types[i]);
+                for (int j : atoms_of[gB]) {
+                    if (find(j) == fi)
+                        continue;
+                    m_ionq2_atoms.emplace_back(i, j);
+                    m_ionq2_r0.push_back(m_ionq2.rscale * (Ri + GFNFFParameters::gfnff_cn_rcov_bohr(m_atom_types[j])));
+                }
+            }
+            const int count = static_cast<int>(m_ionq2_atoms.size()) - first;
+            if (count == 0)
+                continue;
+            m_ionq2_pairs.push_back({ gA, gB, std::abs(qA * qB), first, count });
+        }
+    }
+    m_ionq2_N.assign(m_ionq2_pairs.size(), 0.0);
+}
+
+void FFWorkspace::computeIonQ2Counts()
+{
+    static const bool q_dump = (std::getenv("CURCUMA_IONQ2_DUMP") != nullptr);  // diagnostics (Claude Generated, Nov 2026)
+    const bool pbc = m_cell_bohr.active;
+    const double kn = m_ionq2.kn;
+    for (size_t p = 0; p < m_ionq2_pairs.size(); ++p) {
+        const IonQ2Pair& gp = m_ionq2_pairs[p];
+        double N = 0.0;
+        for (int a = gp.first; a < gp.first + gp.count; ++a) {
+            const auto [i, j] = m_ionq2_atoms[a];
+            double dx = m_geometry(i, 0) - m_geometry(j, 0);
+            double dy = m_geometry(i, 1) - m_geometry(j, 1);
+            double dz = m_geometry(i, 2) - m_geometry(j, 2);
+            if (pbc)
+                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, dx, dy, dz);
+            const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const double r0 = m_ionq2_r0[a];
+            const double arg = -kn * (r - r0) / r0;
+            if (arg < -6.0)
+                continue;
+            N += 0.5 * (1.0 + curcuma_erf(arg));
+        }
+        m_ionq2_N[p] = N;
+        if (q_dump) {
+            const double S = (m_ionq2.sat > 0.0) ? m_ionq2.sat * (1.0 - std::exp(-N / m_ionq2.sat)) : N;
+            fmt::print("IONQ2 groups {} {} |QaQb|={:.3f} natompairs={} N={:.6f} S={:.6f} E={:.8f} kcal/mol\n", gp.gA + 1, gp.gB + 1, gp.wq,
+                gp.count, N, S, -m_ionq2.k * gp.wq * S * 627.5094740631);
+        }
+    }
+}
+
+void FFWorkspace::calcIonQ2(int p)
+{
+    if (m_want_virial)
+        calcIonQ2Impl<true>(p);
+    else
+        calcIonQ2Impl<false>(p);
+}
+
+template <bool VIRIAL>
+void FFWorkspace::calcIonQ2Impl(int p)
+{
+    auto& acc = m_accumulators[p];
+    const int T = m_num_threads;
+    const int np = static_cast<int>(m_ionq2_pairs.size());
+    // partition over the group pairs: each one's energy and all of its atom-pair gradients in one partition
+    const int begin = static_cast<int>(static_cast<long long>(np) * p / T);
+    const int end = static_cast<int>(static_cast<long long>(np) * (p + 1) / T);
+    if (begin == end)
+        return;
+    Matrix grad_before;
+    if (acc.has_components && m_do_gradient)
+        grad_before = acc.gradient;
+    constexpr double inv_sqrt_pi = 0.5641895835477563;
+    const bool pbc = m_cell_bohr.active;
+    const double kn = m_ionq2.kn;
+    for (int ip = begin; ip < end; ++ip) {
+        const IonQ2Pair& gp = m_ionq2_pairs[ip];
+        const double N = m_ionq2_N[ip];
+        double S, dS;
+        if (m_ionq2.sat > 0.0) {
+            dS = std::exp(-N / m_ionq2.sat);
+            S = m_ionq2.sat * (1.0 - dS);
+        } else {
+            S = N;
+            dS = 1.0;
+        }
+        const double pref = -m_ionq2.k * gp.wq;  // E = pref S(N)
+        acc.energy.ionq2 += pref * S;
+        if (!m_do_gradient)
+            continue;
+        const double dE_dN = pref * dS;
+        for (int a = gp.first; a < gp.first + gp.count; ++a) {
+            const auto [i, j] = m_ionq2_atoms[a];
+            double dx = m_geometry(i, 0) - m_geometry(j, 0);
+            double dy = m_geometry(i, 1) - m_geometry(j, 1);
+            double dz = m_geometry(i, 2) - m_geometry(j, 2);
+            if (pbc)
+                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, dx, dy, dz);
+            const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const double r0 = m_ionq2_r0[a];
+            const double arg = -kn * (r - r0) / r0;
+            if (arg < -6.0)
+                continue;
+            const double dg_dr = -(kn / r0) * inv_sqrt_pi * std::exp(-arg * arg);  // d/dr of 1/2 (1 + erf(arg))
+            const double f = dE_dN * dg_dr / r;
+            const Eigen::Vector3d d(dx, dy, dz);
+            const Eigen::Vector3d gi = f * d;
+            acc.gradient.row(i) += gi.transpose();
+            acc.gradient.row(j) -= gi.transpose();
+            if constexpr (VIRIAL)
+                virialPair(acc.virial.ionq2, d, gi);
+        }
+    }
+    if (acc.has_components && m_do_gradient)
+        acc.grad_ionq2 += (acc.gradient - grad_before);
+}

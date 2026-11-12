@@ -875,6 +875,16 @@ endif()
 add_test(NAME gfnff_hb_cooperativity COMMAND test_gfnff_hb_cooperativity WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_hb_cooperativity PROPERTIES TIMEOUT 1800 LABELS "gfnff;pbc;hbond;rev")
 
+# Claude Generated (Nov 12, 2026): opt-in ion-pair contact term gfnff.ion_q2_k (k = 0 bitwise, energy identity against
+# an independent loop, gradient FD, virial FD in a cell, neutral system untouched); docs/REV_GFNFF_ANION_HB.md section 8
+add_executable(test_gfnff_ion_q2 unit/test_gfnff_ion_q2.cpp)
+target_link_libraries(test_gfnff_ion_q2 curcuma_core)
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_ion_q2 REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_ion_q2 COMMAND test_gfnff_ion_q2 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_ion_q2 PROPERTIES TIMEOUT 900 LABELS "gfnff;pbc;charge;rev")
+
 # Claude Generated (Nov 2026, T-SCALE): diagnostic factors gfnff.repulsion_scale, dispersion_scale, coulomb_scale
 # (energy linearity, charges unchanged, gradient FD with charges solved anew, virial FD, pressure_lrc on/off)
 add_executable(test_gfnff_term_scale unit/test_gfnff_term_scale.cpp)
