@@ -166,6 +166,8 @@ Stand.
 - **`charge_groups ionpairs`** (experimentell, Paritätsregel, 2026-10-24): setzt Formalladungen auch in Protonentransfer-TS und Komplexen mit geteiltem
   Proton (WTMAD-2 +0,47; WCPT18/PX13 bis +143 kcal/mol; Kontrollen 6/10 +39 bis +196). Offen: Wahrnehmung Guanidinium/Amidinium, Phosphonium,
   Sulfonium, protonierte Carbonyle, Dianionen; Gruppen je Instanz eingefroren (MD/react nicht geprüft). [docs/FRAG_CHARGE_MODEL.md](docs/FRAG_CHARGE_MODEL.md)
+- **`charge_groups metal_ions`** (experimentell, 2026-11-12, REV_GFNFF_TODO #28): Alkali-/Erdalkalikation behält seine Formalladung als EEQ-Gruppe; CHB6 52,7 → 23,0 (n=6),
+  held-out M+-Cluster 46,3 → 24,5 (n=9, 2/9 schlechter). Offen: M-L-Bindungsterm (-25 bis -40 kcal/mol bleibt), Mg2+/Ca2+, GPU/MD, Systeme mit Gegenion (Regel aus).
 - **Kontinuierliches Ladungsmodell für Ionenpaare** (rev-gfnff, SQE/ACKS2-artig): kein geprüftes GFN-FF-Maß trennt Ammoniumhalogenid-Paare von
   Protonentransfer-TS. Falsifikator-Paket im Vault; dessen `species/*.xyz` passen bei 85/124 Spezies nicht zu den ORCA-Energien (vor Nutzung ersetzen).
 - **Fragmentreihenfolge im Mehrfragment-EEQ**: IL16/144 (neutrales Ionenpaar) ändert beim Vertauschen der Fragmentreihenfolge die Energie um

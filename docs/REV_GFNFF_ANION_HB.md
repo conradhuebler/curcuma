@@ -269,3 +269,91 @@ charge-shrunk radii (`rco -= qshift[i] + qshift[j]`, line 1378) changes nothing 
 (WATER27_020, 1.13/1.34 A) stays two fragments (3 bonds) in both passes; its -42 kcal/mol is not a bonding defect:
 the reference rule puts the -1 on the fragment of atom 1, which is the H2O (atoms 1, 3, 5), so the "hydroxide" is a
 neutral OH fragment (predecessor report corrected on this point).
+
+## 6. Charged H-bond complexes and ion pairs: CHB6, AHB21, IL16 (Nov 12, 2026); opt-in `-gfnff.charge_groups metal_ions`
+
+🤖 AI-generated, ⚙️ machine-tested, **not** human production tested. Entry #28 in [REV_GFNFF_TODO.md](REV_GFNFF_TODO.md).
+Binary 52b4161e (= hb_qassist + hb_coop_k_dd_q merged, both off) plus this change; scripts and raw data in the session
+scratchpad `fable_ionpair/` (diag.py, frac.py, coul.py, chb6_groups.py, orca_hirsh.py, orca_metal.py, eval_sets.py,
+eval_metal.py, fd.py, perm.py, accept.py), report `fable_ionpair/BERICHT.md`. Brief: why does revgfnff overbind CHB6
+(MAD 52.7, n = 6) and IL16 (71.2, n = 16) and scatter on AHB21 (14.4, n = 21), and is the vault hypothesis "the formal
+fragment charges +-1 are too large, r2SCAN-3c Hirshfeld gives 0.65 for the cation in the complex" a lever?
+
+### 6.1 Diagnosis (term differences complex - fragments, revgfnff; the brief's MADs reproduced exactly)
+
+- **CHB6** (Li+/Na+/K+ with H2O or C6H6): in 5 of 6 complexes GFN-FF bonds the metal to the ligand (btyp 5, ONE
+  fragment) and the free EEQ moves 0.36-0.60 e from the ligand onto the cation (q(M) 0.40-0.64; r2SCAN-3c Hirshfeld
+  0.52-0.88, i.e. 0.12-0.48 e moved, CHELPG 0.66-1.00). Coulomb difference -84 (Li+ H2O), -155 (Li+ C6H6), -50 (K+ C6H6)
+  plus an M-L bond term of -25 to -40 kcal/mol; Na+ C6H6 (two fragments, q = 1) has only -5.6 error. TODO #3 (the EEQ
+  over-rewards delocalisation) at a new case. Holding +1 on the metal by an EEQ group: MAD 52.7 -> 23.0 (6/6 better);
+  the remainder is the M-L bond term (bond and electrostatics count the contact twice; port fidelity, not touched).
+- **AHB21** (anion + HX): no placement error (the -1 sits on the anion in all 19 two-fragment cases, ensemble shift 0),
+  no one-body term (frozen monomers). The error grows with the shortness of the X...H contact: non-bonded repulsion
+  +12 to +29 at r < 1.6 A against an HB kernel of -2 to -4 (F- NH3 +13, F- H2O +41, OH- H2O +30), the two-body
+  deficit of section 1; `hb_qassist on` takes them to 0 / +17 / +10 (AHB21 14.40 -> 11.08). FHF- (003) and ClHCl-
+  (008) are one fragment (shared proton bonded to both): revgfnff -84 / -68 (bond -63 / -47, OverCoord +24 / +25)
+  against gfnff -27 / -33, a rev defect of the symmetric three-centre case (#26 (ii)). Damping of the Coulomb kernel is
+  irrelevant: point-charge minus erf-damped inter-fragment energy <= 0.4 kcal/mol in all 43 complexes of the three sets.
+- **IL16** (neutral onium / imidazolium pairs): the default error is placement (both fragments 0 in the complex, +-1 as
+  monomers; the Coulomb difference is then the EEQ self-energy of the ions with any sign per anion class: Cl- pairs
+  -97 to -138, NO3-/RCOO-/RSO3- +8 to +65). With `-gfnff.charge_groups ionpairs -gfnff.ionpair_aromatic true` all
+  16 pairs get +1/-1: MAD 71.24 -> **19.56, signed +19.6** (+4 to +27, uniform over anion classes and whether a
+  classical N-H...X bridge exists: Me4N+ Cl- +25, imidazolium Cl- +17). The point-charge Coulomb between the
+  fragments with GFN-FF's charges is -86 to -124 (mean -104) against the reference total -87 to -121 (mean -109): the
+  +-1 electrostatics alone carry the binding; GFN-FF's other terms sum to +20 (repulsion +4 to +10, dispersion -1 to
+  -3, HB -1 to -4, charge reorganisation +5 to +10) where the reference has about 0 +- 10. `hb_qassist on` adds -6
+  to -7 on the five N-H+...Cl- pairs (17.49); `hb_coop_k_dd_q` nothing.
+
+### 6.2 The fractional-charge hypothesis is refuted (frac.py)
+
+Complex with the ion fragment held at +-q by an EEQ group, monomers at +-1, revgfnff, MAD / signed mean:
+
+| q | CHB6 (6) | AHB21 (21) | IL16 (16) |
+|---|---|---|---|
+| free (default) | 52.7 / -52.7 | 14.4 / -0.2 | 71.2 / -38.9 |
+| 1.00 | **23.0** / -23.0 | **8.7** / +8.5 | **19.6** / +19.6 |
+| 0.80 | 57.0 / -57.0 | 32.7 / -31.4 | 26.4 / -21.1 |
+| 0.65 | 68.9 / -68.9 | 43.0 / -38.1 | 43.6 / -40.2 |
+| 0.50 | 49.2 / -49.2 | 42.3 / -26.9 | 55.5 / -51.4 |
+
+The EEQ energy gain for 0.2 e of transfer (q 1.0 -> 0.8) is -72 to -78 for chloride pairs, -25 to -27 for ClO4-, -15 to
+-25 for NO3-/RCOO- (IL16), -103 / -107 for F-...NH3 / H2O, -0 to -6 for HCOO- (AHB21), -42 to -57 for the metals:
+-75 to -540 kcal/mol per electron and class dependent. What would have supported the hypothesis: E(q = 0.65) - E(q = 1)
+of about -20 +- 10 in every class (the IL16 remainder); measured -110 (Cl-), -45 (ClO4-), -20 to -30 (oxyanions). The
+EEQ is no model for the energy of a partial charge transfer between fragments (same root as #3 and #27); a fractional
+fragment charge, Hirshfeld-like or fitted, worsens all three sets. The IL16 remainder +20 scales with the charge, not
+with a bridge (induction / charge penetration of contact ions, absent in GFN-FF), and is **not built**; the missing
+measurement is a decomposition of the reference interaction (cation in the point-charge field of the anion, ORCA
+`%pointcharges`, or SAPT on 4-6 pairs) that shows -15 to -25 of induction + penetration before a term is justified.
+
+### 6.3 The switch: `-gfnff.charge_groups metal_ions` (default off, gfnff and revgfnff bitwise)
+
+`GFNFF::buildMetalIonChargeGroups()` (gfnff_method.cpp, same mechanism as `ionpairs`: perceived once on the final
+reference topology, one rebuilt q-loop with the groups in Phase 10 of pass 1): every alkali (Li-Cs) or alkaline-earth
+(Be-Ba) atom becomes its own EEQ group with +1 / +2, the other atoms of every topological fragment one neutral group
+(every atom covered; the groups may split a fragment, `m_user_groups_allow_split`). Fires only when the metal charges
+sum to the molecule charge (cation plus neutral ligands); neutral salts, anions and mixed systems: no effect with a
+warning. Element and fragment membership only (Known Issue #34). The groups are constants of the topology (no extra
+gradient term); the limit of an infinitely hard M-L bond in a split-charge model, no fitted parameter.
+
+| set | n | rev (off) | rev + metal_ions | gfnff | note |
+|---|---|---|---|---|---|
+| CHB6 | 6 | 52.73 (signed -52.7) | **23.02** (-23.0) | 51.36 | 001 -84 -> -30, 002 -12 -> -6, 003 -25 -> -11, 004 -144 -> -67, 006 -45 -> -19, 005 unchanged (two fragments); rule = group file bitwise 6/6 |
+| held-out M+(H2O)2/4, M+ NH3 (M = Li, Na, K; r2SCAN-3c opt + frozen-monomer E_int, new, unseen) | 9 | 46.26 (-34.4) | **24.46** (-4.8) | 46.15 | 7/9 better (Li(H2O)2 -87 -> -32, Li NH3 -111 -> -42, Na NH3 -35 -> -20, K NH3 -51 -> -28), 2/9 worse: Na(H2O)4 +41 -> +49, K(H2O)4 +12 -> +33 (already underbound with the free EEQ); scatter stays +-30 to 50 (M-L energetics of the kernel) |
+| WATER27, AHB21, IL16, S66, S22, CARBHB12, SCONF, ACONF, BUT14DIOL, Amino20x4, PCONF21, HAL59, PNICO23 | 876 structures | | 0 energies change | | no metal atom, the rule does not fire; falsifier package (124 species) 0 differ |
+
+Rule A/B: revgfnff + metal_ions stays better than gfnff on CHB6 and on the held-out clusters; the sugar sets are
+untouched by construction (no metals).
+
+### 6.4 Acceptance (CPU, machine)
+
+- Bitwise: gfnff and revgfnff (switch off = default) against the 52b4161e binary on 9 structures (incl. CHB6/22, CHB6/25)
+  x 1/4 threads, energy (15 digits) + gradient md5: 36/36 (accept.py, final binary 46f43013).
+- FD gate of the fully assembled gradient (Richardson h = 0.002 / 0.001 A, limit 1e-6 of max|g|): CHB6/22 Li+ H2O
+  switch on 3.5e-11 Eh/A (off 3.3e-11), CHB6/25 Li+ C6H6 switch on 2.9e-8 (limit 5.7e-8; the mg3 bonded terms, same
+  order with every switch). Energy smooth along the Li displacement (+-0.01 A, 8 points, no topology flip).
+- Atom permutation (metal last, ligand atoms shuffled, 3 each): CHB6/22 and CHB6/25 0.0 Eh.
+- `make GenerateParams` without warnings; ctest `gfnff_rev_fd`, `gfnff_charge_groups`, `gfnff_hb_cooperativity` 3/3
+  passed. Full ctest not run. `scripts/check_docs.py`: 11 errors before and after this change (none added).
+- Not run: liquid, MD, periodic cell, GPU (charge groups reach the CUDA EEQ per GFNFF_STATUS; this mode not run there;
+  ROCm falls back), Mg2+/Ca2+ (+2 assigned, no test), mixed metal + counter-ion systems (rule switches off).

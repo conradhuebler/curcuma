@@ -734,7 +734,7 @@ GFNFF::GFNFF(const json& parameters)
     // Claude Generated (Oct 2026): user EEQ charge groups. The cached topology holds Phase-1 charges that depend
     // on the constraints, so the cache is bypassed (read and write) while groups are given.
     loadUserChargeGroups();
-    if (!m_user_groups.empty() || m_auto_charge_groups || m_ionpair_groups)
+    if (!m_user_groups.empty() || m_auto_charge_groups || m_ionpair_groups || m_metal_ion_groups)
         m_cache_topology = false;
 
     // Initialize EEQ solver (Dec 2025 - Phase 3)
@@ -4948,6 +4948,12 @@ void GFNFF::loadUserChargeGroups()
         m_ionpair_aromatic = m_parameters.value("ionpair_aromatic", false);
         return;
     }
+    if (file == "metal_ions") {
+        // Claude Generated (Nov 2026): EXPERIMENTAL, alkali / alkaline-earth cations keep their formal charge; the groups
+        // are perceived from the topology (Phase 10, buildMetalIonChargeGroups).
+        m_metal_ion_groups = true;
+        return;
+    }
     try {
         std::ifstream in(file);
         if (!in.good()) {
@@ -5092,8 +5098,9 @@ void GFNFF::applyUserChargeGroups(int nfrag_topological, const std::vector<int>*
     } else if (std::abs(rest_charge) > 1e-6) {
         return reject(fmt::format("the groups cover all atoms but their charges sum to {:.4f}, molecule charge is {}", assigned, m_charge));
     }
-    if (nfrag_topological > 1) {
-        // every topological fragment must lie completely inside one group (the fragment charges are then well defined)
+    if (nfrag_topological > 1 && !m_user_groups_allow_split) {
+        // every topological fragment must lie completely inside one group (the fragment charges are then well defined);
+        // metal_ions (Nov 2026) covers every atom with an explicit group charge and may split a fragment on purpose
         std::map<int, int> owner;
         for (int i = 0; i < n; ++i) {
             auto it = owner.find((*topo_fraglist)[i]);
@@ -5365,6 +5372,75 @@ void GFNFF::buildIonPairChargeGroups(const TopologyInfo& topo_info, int nfrag_to
             desc, n_cat, q, n_an, -q));
         CurcumaLogger::result("GFNFF charge_groups ionpairs: intended for stable ion pairs, NOT for reactions with a shared proton (proton-transfer transition states, H3O+/OH- or NH4+/NH2- type complexes)");
     }
+    m_user_groups = std::move(groups); // applied by calculateTopologyInfo (rebuilt q-loop, Phase 10 of pass 1)
+}
+
+/**
+ * @brief -gfnff.charge_groups metal_ions: alkali / alkaline-earth cations keep their formal charge (EXPERIMENTAL)
+ *
+ * Claude Generated (Nov 2026, docs/REV_GFNFF_ANION_HB.md section 6). Every atom of group 1 (Li, Na, K, Rb, Cs) or
+ * group 2 (Be, Mg, Ca, Sr, Ba) becomes its own EEQ charge group with charge +1 or +2; the other atoms of every
+ * topological fragment form one neutral group per fragment (every atom covered, no rest group). Condition: the formal
+ * metal charges sum to the molecule charge (a cation with neutral ligands); a neutral salt, an anion or a system with
+ * other charge carriers is ambiguous and nothing happens (warning). Decisions use element and fragment membership
+ * only, not the atom order (Known Issue #34). The groups are constants of the topology: no extra gradient term.
+ */
+void GFNFF::buildMetalIonChargeGroups(const TopologyInfo& topo_info, int nfrag_topological, const std::vector<int>& topo_fraglist) const
+{
+    m_metal_ion_done = true;
+    m_user_groups.clear();
+    m_user_groups_allow_split = false;
+    const int n = m_atomcount;
+    const bool verbose = CurcumaLogger::get_verbosity() >= 1;
+    auto off = [&](const std::string& why, bool warn) {
+        if (warn)
+            CurcumaLogger::warn("GFNFF charge_groups metal_ions: " + why + ", no effect");
+        else if (verbose)
+            CurcumaLogger::result("GFNFF charge_groups metal_ions: " + why + ", no effect");
+    };
+    if (static_cast<int>(topo_fraglist.size()) != n || static_cast<int>(topo_info.nb_full.size()) != n)
+        return off("topology incomplete", true);
+    const int nf = nfrag_topological;
+    auto formal = [](int z) -> int {
+        switch (z) {
+        case 3: case 11: case 19: case 37: case 55: return 1;   // Li, Na, K, Rb, Cs
+        case 4: case 12: case 20: case 38: case 56: return 2;   // Be, Mg, Ca, Sr, Ba
+        default: return 0;
+        }
+    };
+    std::vector<UserChargeGroup> groups;
+    std::vector<int> rest_group(nf, -1);
+    int sum_q = 0, n_metal = 0;
+    for (int i = 0; i < n; ++i) {
+        const int f = topo_fraglist[i] - 1;
+        if (f < 0 || f >= nf)
+            return off("fragment list inconsistent", true);
+        const int q = formal(m_atoms[i]);
+        if (q > 0) {
+            UserChargeGroup g;
+            g.atoms = { i };
+            g.charge = static_cast<double>(q);
+            groups.push_back(g);
+            sum_q += q;
+            ++n_metal;
+            continue;
+        }
+        if (rest_group[f] < 0) {
+            rest_group[f] = static_cast<int>(groups.size());
+            groups.push_back(UserChargeGroup{});
+        }
+        groups[rest_group[f]].atoms.push_back(i); // ascending within each fragment
+    }
+    const std::string head = fmt::format("{} fragments, {} metal cation(s) with formal charge sum {:+d}, molecule charge {:+d}", nf, n_metal, sum_q, m_charge);
+    if (n_metal == 0)
+        return off(head, false);
+    if (sum_q != m_charge)
+        return off(head + " (the metal charges must carry the whole molecule charge: neutral salts, anions and mixed systems are ambiguous)", true);
+    if (static_cast<int>(groups.size()) == n_metal)
+        return off(head + ", bare ion(s) without ligands", false);
+    if (verbose)
+        CurcumaLogger::result("GFNFF charge_groups metal_ions: " + head + fmt::format(", {} groups (one per metal atom, one neutral group per fragment remainder)", groups.size()));
+    m_user_groups_allow_split = true;  // the neutral remainder of the metal's fragment is a group of its own
     m_user_groups = std::move(groups); // applied by calculateTopologyInfo (rebuilt q-loop, Phase 10 of pass 1)
 }
 
@@ -12564,6 +12640,19 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfo() const
     // rebuild happens only when the rule fires (one extra topology build at initialisation, no cost per step).
     if (m_ionpair_groups && !m_ionpair_done && !m_frag_override.active) {
         buildIonPairChargeGroups(topo2, topo2.nfrag, topo2.fraglist);
+        if (!m_user_groups.empty()) {
+            m_cached_bond_list.reset();
+            if (m_eeq_solver) {
+                m_eeq_solver->invalidateCholeskyCache();
+                m_eeq_solver->invalidateMatrixCache();
+            }
+            return calculateTopologyInfo();
+        }
+    }
+    // Claude Generated (Nov 2026): -gfnff.charge_groups metal_ions, same mechanism as ionpairs (perceived once on the
+    // final reference topology, then one rebuilt q-loop with the groups in Phase 10 of pass 1).
+    if (m_metal_ion_groups && !m_metal_ion_done && !m_frag_override.active) {
+        buildMetalIonChargeGroups(topo2, topo2.nfrag, topo2.fraglist);
         if (!m_user_groups.empty()) {
             m_cached_bond_list.reset();
             if (m_eeq_solver) {

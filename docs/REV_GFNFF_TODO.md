@@ -748,6 +748,26 @@ Found in the charge-model matrix of Nov 11, 2026 (binary 9d23c7fe, `-cache_topol
 - Global kappa 0.5 / 1.0 (H, C, N, O) worsens neutral water clusters (MAD 5.8 -> 38.7 / 48.9, n = 14) and the guard pool (1.39 -> 2.19 / 2.41, n = 294); it is no candidate for a default. Details: `chg1/BERICHT.md` of the session scratchpad.
 Next step: a test with `-gfnff.rev_charge_model sqe` against `eeq` on a charged two-fragment system (OH- + H2O, Cl- + H2O) at kappa 0, with the charge placement printed.
 
+### 28. Charged H-bond complexes and ion pairs: CHB6 is EEQ delocalisation onto a bonded metal cation, IL16 with +-1 keeps a uniform +20, fractional fragment charges refuted; opt-in `charge_groups metal_ions` (Nov 12, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested, **default off** (gfnff and revgfnff bitwise 36/36); detail in
+[REV_GFNFF_ANION_HB.md](REV_GFNFF_ANION_HB.md) section 6. CHB6 (n = 6): GFN-FF bonds M+ to H2O / C6H6 (one fragment) and the
+free EEQ moves 0.36-0.60 e onto the cation (Hirshfeld 0.12-0.48, CHELPG 0.01-0.34 e): Coulomb -84 (Li+ H2O) to -155
+(Li+ C6H6) plus an M-L bond term of -25 to -40; `-gfnff.charge_groups metal_ions` (alkali / alkaline-earth atom = own
+EEQ group with its formal charge, rest of each fragment neutral; fires only for cation + neutral ligands) gives MAD
+52.7 -> 23.0, held-out M+(H2O)2/4 and M+ NH3 (r2SCAN-3c, n = 9) 46.3 -> 24.5 (7/9 better, Na/K(H2O)4 worse), 876 guard
+structures and the 124 falsifier species unchanged; the M-L bond term remains. IL16 (n = 16): default error is placement
+(both fragments 0); with `ionpairs` + `ionpair_aromatic` all 16 at +-1: 71.2 -> 19.6 but uniformly +20 underbound
+(+4 to +27) although the +-1 point-charge Coulomb (-86 to -124) already matches the reference total (-87 to -121):
+GFN-FF's non-electrostatic terms sum to +20 where the reference has about 0; `hb_qassist` -6 on the N-H...Cl pairs only.
+AHB21: two-body kernel at short X...H (repulsion +12 to +29 vs HB -2 to -4, #26) and the one-fragment FHF-/ClHCl-
+defect (rev -84 / -68 vs gfnff -27 / -33). **Refuted**: a fractional fragment charge (0.8, 0.65, 0.5) worsens all three
+sets (IL16 19.6 -> 26.4 / 43.6 / 55.5; AHB21 8.7 -> 32.7 / 43.0; CHB6 23.0 -> 57.0 / 68.9) because the EEQ pays -75 to
+-540 kcal/mol per transferred electron, class dependent (chloride -360, oxyanion -100): the EEQ energy is no model of
+partial charge transfer (same root as #3, #27). Coulomb damping irrelevant (<= 0.4 kcal/mol). Open: IL16 remainder
+(induction / penetration of contact ions, Q^2-like; needs a reference decomposition before a term), M-L bond term of
+metal cations, FHF-/ClHCl- rev topology, Mg2+/Ca2+ and GPU/MD for `metal_ions`.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)
