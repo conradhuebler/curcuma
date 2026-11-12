@@ -404,3 +404,67 @@ weak pairs, AHB21/CHB6 LED new, 7 runs):
 - Not done: no local dftd4/s-dftd3 binary (cpp-d4 needs LAPACKE, absent); ORCA D4 includes ATM (estimated < 0.1); no
   counterpoise in LED; Cl-(H2O)n only n = 1 (AHB21/5); no oxyanion besides 228; no FD / permutation / bitwise runs
   (no code change).
+
+## 8. Ion-pair contact term `-gfnff.ion_q2_k` (Nov 12, 2026, opt-in investigation tool, default 0)
+
+🤖 AI-generated, ⚙️ machine-tested, **not** human production tested, **not a recommended default**. Entry #30 in
+[REV_GFNFF_TODO.md](REV_GFNFF_TODO.md). Section 7 (ion dispersion) is kept in a separate branch. Built on dfe9796a;
+scripts and raw data in the session scratchpad `fable_q2/` (il16.py, guard.py, accept.py, zero15.py, fd.py, perm.py,
+`v2_*.log`), report `fable_q2/BERICHT.md`. Brief: provide a one-parameter energy that grows with the product of the
+fragment charges, for the uniform IL16 underbinding of section 6 (+4 to +27, mean +19.6, n = 16, with `ionpairs`).
+
+### 8.1 Form
+
+E = -k Σ_{A<B, Q_A Q_B < 0} |Q_A Q_B| S(N_AB), N_AB = Σ_{i∈A, j∈B} ½(1 + erf(-kn (r_ij - r0_ij)/r0_ij)),
+r0_ij = rscale (R_i + R_j) (GFN-FF CN radii), S(N) = N (`ion_q2_sat 0`) or n0 (1 - exp(-N/n0)) (`ion_q2_sat n0`).
+A, B are EEQ fragments / charge groups with their formal charges (constants of the topology; a group pair inside one
+bonded molecule is skipped). N_AB is the coordination-number count between the two ions at a non-bonded contact
+radius (rscale 1.78 = the HB coordination number's scale, kn 7.5 = the CN steepness; neither fitted): smooth, no list
+threshold, 0 for separated ions. Reasoning against the LED (n = 4): two thirds of the gap are HF level (penetration,
+exchange, induction of contact ions), one third correlation; all vanish for neutral partners and grow with charge and
+overlap. Alternatives not built: distance of the closest atoms (non-smooth min), a 1/R^4 induction tail (no LED data on
+the distance dependence, long-ranged in a cell), fractional charges (refuted, 6.2). Code: `FFWorkspace::buildIonQ2Pairs`
+/ `computeIonQ2Counts` / `calcIonQ2Impl<VIRIAL>` (ff_workspace_gfnff.cpp), own component `ionq2`, report row
+"Ion-pair contact Q2", minimum image and pair virial; PARAMs `ion_q2_k` (kcal/mol/e^2), `ion_q2_rscale`, `ion_q2_kn`,
+`ion_q2_sat`. Acts under `-method gfnff` as well (like `hb_qassist`); `-gpu` with k != 0 falls back to the CPU (counted;
+fallback path not run, no GPU plugin in the test build). The term needs formal fragment charges: for IL16 only with
+`-gfnff.charge_groups ionpairs` (or a group file); without them the neutral complex has no +- pair and nothing changes.
+
+### 8.2 IL16 (n = 16, revgfnff + `ionpairs` + `ionpair_aromatic`, real runs at every k)
+
+Linear form, scan (signed mean / std / min..max in kcal/mol):
+
+| k (kcal/mol/e^2) | 0 | 1 | 2 | 2.74 (LS fit) | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|---|
+| MAD | 19.56 | 13.41 | 8.71 | 7.13 | 6.87 | 8.60 | 13.34 |
+| signed | +19.56 | +12.98 | +6.41 | +1.54 | -0.17 | -6.74 | -13.31 |
+| std | 5.88 | 6.61 | 7.65 | 8.55 | 8.88 | 10.24 | 11.68 |
+| min..max | +4.4..+27.4 | -3.4..+21.3 | -11.1..+15.2 | -16.9..+10.7 | -18.9..+9.5 | -26.7..+4.9 | -36.4..+0.2 |
+
+Leave-one-out (k fitted on 15, error of the 16th, 16 folds), against "one constant per ion pair" (shift by the mean of
+the other 15): constant 5.13 (in-sample 4.81); linear rscale 1.78 7.66 (k 2.65-2.95), rscale 1.4 6.11, rscale 2.2 7.70;
+saturated n0 = 1 5.13 (k 19.1-20.7), n0 = 3 5.43. The contact count N_AB spreads 4.0-10.3 over the 16 pairs, but
+correlates with the wrong sign with the gap (r = +0.32: larger gap, fewer contacts; rscale 1.4: r = -0.11, rscale 2.2:
++0.18). **The term does not distinguish the reactions**: the spread grows (std 5.88 -> 8.55 at the fit) and the best
+form, n0 = 1, saturates to -k per ion pair for all 16 (response -0.98 to -1.00 per unit k), i.e. it **is** one constant
+per ion pair (in-sample range -15.3..+7.8, std 5.88 unchanged). With `hb_qassist on` and `hb_coop_k_dd_q 1.66` on top
+(k = 2.74 not refitted): 17.56 -> 6.23. Every one of the 32 monomers is bitwise unchanged (single ions have no pair).
+
+### 8.3 Guards and acceptance (CPU, machine, binary c100d191)
+
+- Energies that change at k = 2.74 (and at k = 19.63, n0 = 1, for IL16/AHB21/CHB6/WATER27): IL16 16/48 (the complexes);
+  0 of AHB21 63, CHB6 18 (with and without `metal_ions`), WATER27 30 (with and without the `hb_qassist` / `hb_coop_k_dd_q`
+  switches: neutral 5.77, H3O+ 6.08, OH- 12.75 unchanged), S66 198, S22 57, CARBHB12 36, HAL59 105, PNICO23 69, SCONF 19,
+  BUT14DIOL 65, Amino20x4 100, ACONF 18, PCONF21 21: none has two oppositely charged fragments. Rule A/B and the sugar
+  order hold by construction; **no guard set exercises the term**, so they cannot falsify it.
+- Q = 0 exactness: k = 20 vs k = 0, energy (15 digits) and gradient md5, 12 systems x gfnff/revgfnff: 24/24 bitwise.
+- Bitwise with the switch off against dfe9796a (9 structures x gfnff/revgfnff x 1/4 threads, energy + gradient md5): 36/36.
+- FD gate of the fully assembled gradient (Richardson h = 0.002 / 0.001 A, limit 1e-6 max|g|), k = 20: IL16/227
+  1.0e-11, IL16/230 1.3e-11, IL16/008 with n0 = 1 9.8e-11 Eh/A. Unit test `gfnff_ion_q2` (test_gfnff_ion_q2.cpp):
+  energy = independent loop (<= 1.9e-15 relative), gradient FD <= 5.9e-11 Eh/A, virial FD (cell 44 Bohr, pair across
+  the boundary, one and two NH4+ Cl- pairs) <= 7.8e-11 relative, k = 0 and a neutral water pair bitwise.
+- Atom permutation (3 orders each): IL16/008, 230 (linear), 214 (n0 = 1): the term bitwise; the total moves by 0, 6.5e-6
+  and 1.2e-4 Eh with and without the term alike (Known Issue #34).
+- `make GenerateParams` 1185 definitions; ctest `gfnff_rev_fd`, `gfnff_charge_groups`, `gfnff_hb_cooperativity`,
+  `gfnff_ion_q2` 4/4. Full ctest not run. `scripts/check_docs.py` 11 errors on dfe9796a and with this change.
+- Not run: liquid, MD, GPU, a real periodic ionic system, metal_ions pairs with counter-anions, 2+ charges.

@@ -520,6 +520,17 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         if (mode == "on")
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("hb_qassist = on");
     }
+    // ion_q2_k (Claude Generated, Nov 12, 2026): != 0 = CPU only (ion-pair contact term, not in the GPU kernels), neutral value 0
+    {
+        double v = 0.0;
+        if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains("ion_q2_k")
+            && gfnff_config["gfnff"]["ion_q2_k"].is_number())
+            v = gfnff_config["gfnff"]["ion_q2_k"].get<double>();
+        else if (gfnff_config.contains("ion_q2_k") && gfnff_config["ion_q2_k"].is_number())
+            v = gfnff_config["ion_q2_k"].get<double>();
+        if (v != 0.0)
+            cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("ion_q2_k = {}", v);
+    }
     if (gpu != "none" && !cpu_only_scale.empty()) {
         CurcumaLogger::warn("GFN-FF: " + cpu_only_scale + " is implemented on the CPU only; using CPU");
         curcuma::reportGpuFallback("GFN-FF: a term-scale factor != 1 (" + cpu_only_scale + ") is not applied by the GPU path, calculation on the CPU", gpu);
