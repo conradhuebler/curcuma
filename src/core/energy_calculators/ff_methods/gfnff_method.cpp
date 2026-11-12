@@ -5942,12 +5942,13 @@ bool GFNFF::initializeForceField()
         {
             // hb_qassist (Claude Generated, Nov 2026, rev-gfnff candidate, opt-in): charge-assisted H-bond term for ionic
             // donors/acceptors as an own component (FFWorkspace::setHBQAssist). The fallbacks here ARE the defaults
-            // (registry caveat): keep them equal to the PARAM defaults in gfnff.h; off = reference for gfnff and revgfnff.
-            const std::string mode = m_parameters.value("hb_qassist", std::string("off"));
-            if (mode != "on" && mode != "off")
-                throw std::runtime_error("GFN-FF: hb_qassist must be on or off (got '" + mode + "')");
+            // (registry caveat): keep them equal to the PARAM defaults in gfnff.h. auto = on with the rev settings
+            // (method revgfnff, default since Nov 12, 2026), off for plain gfnff (bitwise reference).
+            const std::string mode = m_parameters.value("hb_qassist", std::string("auto"));
+            if (mode != "auto" && mode != "on" && mode != "off")
+                throw std::runtime_error("GFN-FF: hb_qassist must be auto, on or off (got '" + mode + "')");
             FFWorkspace::HBQAssistParams qp;
-            qp.enabled = (mode == "on");
+            qp.enabled = (mode == "on") || (mode == "auto" && m_rev_settings.enabled);
             const double kcal = CurcumaUnit::Energy::HARTREE_TO_KCALMOL;
             qp.k_acc = m_parameters.value("hb_qassist_k_acc", 32.0) / kcal;
             qp.k_don = m_parameters.value("hb_qassist_k_don", 70.0) / kcal;

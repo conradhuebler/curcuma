@@ -71,7 +71,7 @@ w = the erf count of the HB coordination number (exactly 0 beyond 1.22 r_cov, ab
 r0 = 1.6 A, q_acc0 = 0.60 (water O -0.571, alcohol -0.42, OH- -0.925), q_don0 = 0.40 (water H +0.285, H3O+ +0.515).
 Own component `hbq` ("HB charge-assisted" at verbosity 2), `GFNFF::HBQAssistEnergy()`, gradient component
 `gradientHBQAssist()`, virial `hbq`; code `FFWorkspace::buildHBQAssistTriples()` / `calcHBQAssistImpl<VIRIAL>` in
-`ff_workspace_gfnff.cpp`; PARAMs `hb_qassist on|off` (**default off** for gfnff and revgfnff), `hb_qassist_k_acc`,
+`ff_workspace_gfnff.cpp`; PARAMs `hb_qassist auto|on|off` (**default auto = on for revgfnff, off for gfnff (bitwise) since Nov 12, 2026, operator decision**), `hb_qassist_k_acc`,
 `hb_qassist_k_don` (kcal/mol per e), `hb_qassist_alpha` (1/A), `hb_qassist_r0`, `hb_qassist_q_acc0`, `hb_qassist_q_don0`,
 `hb_qassist_lin_power`; the hardcoded fallbacks in `GFNFF::GFNFF(const json&)` are the defaults. K_t = 0 for every
 neutral water, alcohol, amide and carboxylate bond (the triple is not listed), so neutral systems are untouched even
@@ -468,3 +468,13 @@ per ion pair (in-sample range -15.3..+7.8, std 5.88 unchanged). With `hb_qassist
 - `make GenerateParams` 1185 definitions; ctest `gfnff_rev_fd`, `gfnff_charge_groups`, `gfnff_hb_cooperativity`,
   `gfnff_ion_q2` 4/4. Full ctest not run. `scripts/check_docs.py` 11 errors on dfe9796a and with this change.
 - Not run: liquid, MD, GPU, a real periodic ionic system, metal_ions pairs with counter-anions, 2+ charges.
+
+## 9. `hb_qassist` as the revgfnff default: liquid, MD with ions, GPU (Nov 12, 2026)
+
+Operator decision Nov 12, 2026: `hb_qassist` is `auto` (on for `revgfnff`, off for `gfnff`, bitwise reference kept). Checks done before and after the switch (binary `release_cell`, `-cache_topology false`):
+
+- **Bitwise:** the new default equals the earlier explicit `-gfnff.hb_qassist on` and plain `gfnff` equals the old binary on 7 (structure, method) cases (OH-(H2O)4, H3O+(H2O)3, (H2O)6, SCONF C1; revgfnff and gfnff); neutral structures are unchanged by construction (thresholds q_B < -0.60, q_H > 0.40 lie above the water charges). ctest labels `gfnff|rev|react|pbc|hb`: 139 of 146 passed; the 7 failures (`cli_confgen_*`, `cli_confsearch_02..05`, `cli_simplemd_15_rattle_mtd_fragments`) call the stale `release/curcuma` of Oct 31, not the tested binary.
+- **Liquid (432 H2O, v3 table, 3 seeds, 4 threads, 20 ps production after 20 ps NPT):** density 1.0112 +- 0.0198, g_OO minimum 3.325 A, coordination 4.83, q 0.642, dvapH 10.59 kcal/mol, identical for `hb_qassist on`, off (same binary) and the V3 run of Nov 11 (older binary); the trajectories are bitwise equal in the analysis (n = 3 seeds, one thread count). The term does not act in neutral liquid water.
+- **MD with an ion (gas-phase droplets of 40 H2O, 122 to 124 atoms, NVE 20 ps, dt 0.5 fs, n = 4 seeds per row; scratchpad `md_ion/BERICHT.md`):** drift of Etot -1.2e-5 Eh/ps (OH-) and -1.1e-5 (H3O+) with the term on and off alike and -9.7e-6 for the neutral control; HB/XB lists updated at every call lower it 8 to 10 times (-9.4e-7), so the drift comes from the list interval (#21), not from the term. Largest 25 fs step in Etot 3.7e-4 to 5.3e-4 Eh in every variant (integration noise); no NaN, no topology break. NVT: no proton transfer (static topology), droplets lose a water in 3 of 12 runs. Not tested: a cell with an ion, reactive mode.
+- **GPU (RTX 5080, CUDA build of 109352b3, sm_120 included; CPU against `-gpu cuda`, n = 1 run per structure and variant, 5 small structures plus the 432-water box):** `revgfnff` ignores `-gpu` (CPU, warning). Under `-method gfnff`: `hb_qassist on`, `ion_q2_k != 0`, `hb_coop_term on` run on the CPU with a warning and a counted fallback, energies bitwise equal to the CPU, `-gpu_strict true` stops (exit code 3); charged multi-fragment systems and the periodic box fall back as before; `charge_groups metal_ions` acts on the GPU (CPU = GPU 1.05852836 Eh, one charged case). Silent-ignore defect found and fixed: `-method gfnff -gfnff.rev_enabled true -gpu cuda` computed plain GFN-FF on the GPU without a message (W20 -6.8278 Eh against -9.8903 Eh); `rev_enabled` is now in the CPU-only list of `createNativeGfnff` (commit `aeda783c`). Not tested: a neutral metal system, performance, other GPUs or backends (ROCm, Vulkan).
+- **Not checked for the default:** the virial of the term in a periodic cell with ions is not FD-checked (see section 4); with water-only cells the term is inactive.

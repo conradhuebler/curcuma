@@ -707,7 +707,7 @@ Coulomb and repulsion, not from the H-bond term. Step C (switches `hb_intra_scal
 
 ### 26. Ion-water hydrogen bonds: the two-body kernel cannot see the ion charge; opt-in term `hb_qassist` (Nov 11, 2026)
 
-🤖 AI-generated, ⚙️ machine-tested, **default off** (gfnff and revgfnff bitwise); detail in
+🤖 AI-generated, ⚙️ machine-tested, **default auto since Nov 12, 2026 (on for revgfnff, off for gfnff, bitwise)**; detail in
 [REV_GFNFF_ANION_HB.md](REV_GFNFF_ANION_HB.md). MBE of the WATER27 ion clusters (r2SCAN-3c, 340 points): the first-shell
 OH-...H2O pair is 40 % too weak (-16.5 to -19.2 against -27 to -36, n = 20 pairs), H3O+...OH2 30 % (n = 8); the
 double-acceptor three-body energy at OH- is anti-cooperative in the reference (+5.7 per pair, n = 3 clusters) and the
