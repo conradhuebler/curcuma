@@ -531,6 +531,20 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         if (v != 0.0)
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("ion_q2_k = {}", v);
     }
+    // rev_enabled (Claude Generated, Nov 12, 2026): the whole rev_* family (continuous bond orders, rev well tables,
+    // over-coordination, cooperativity auto) is CPU only. The revgfnff preset is routed to the CPU before this point;
+    // `-method gfnff -gfnff.rev_enabled true -gpu cuda` used to compute plain GFN-FF on the GPU without a warning
+    // (W20: -6.8278 Eh GPU against -9.8903 Eh CPU, -gpu_strict did not stop it).
+    {
+        bool rev = false;
+        if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains("rev_enabled")
+            && gfnff_config["gfnff"]["rev_enabled"].is_boolean())
+            rev = gfnff_config["gfnff"]["rev_enabled"].get<bool>();
+        else if (gfnff_config.contains("rev_enabled") && gfnff_config["rev_enabled"].is_boolean())
+            rev = gfnff_config["rev_enabled"].get<bool>();
+        if (rev)
+            cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("rev_enabled = true");
+    }
     if (gpu != "none" && !cpu_only_scale.empty()) {
         CurcumaLogger::warn("GFN-FF: " + cpu_only_scale + " is implemented on the CPU only; using CPU");
         curcuma::reportGpuFallback("GFN-FF: a term-scale factor != 1 (" + cpu_only_scale + ") is not applied by the GPU path, calculation on the CPU", gpu);
