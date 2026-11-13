@@ -1498,6 +1498,15 @@ Matrix EEQSolver::buildCorrectedEEQMatrix(
             }
         }
     }
+    // Claude Generated (Nov 2026, coulomb_14_oo_scale): the scaled pairs of the geometric (Phase-2) matrix; the
+    // workspace multiplies the same pairs' energy kernel, so the solved charges minimise the evaluated functional.
+    if (!m_scaled_pairs.empty() && distance_mode == EEQDistanceMode::Geometric) {
+        for (const auto& [i, j] : m_scaled_pairs) {
+            if (i < 0 || j < 0 || i >= natoms || j >= natoms || i == j) continue;
+            A(i, j) *= m_scaled_pair_factor;
+            A(j, i) *= m_scaled_pair_factor;
+        }
+    }
 
     // Step 5: Charge constraint row and column
     for (int f = 0; f < nfrag; ++f) {
@@ -4331,6 +4340,16 @@ Vector EEQSolver::calculateFinalCharges(
                 for (auto& th : threads) th.join();
             } else {
                 tile_worker(0, 1);
+            }
+            // Claude Generated (Nov 2026, coulomb_14_oo_scale): the scaled pairs of the Phase-2 matrix (same
+            // factor as the workspace's pair kernel, so the charges minimise the evaluated functional). Applied
+            // before the cache snapshot below, so a reused block carries the factor too. Empty = reference.
+            if (!m_scaled_pairs.empty()) {
+                for (const auto& [i, j] : m_scaled_pairs) {
+                    if (i < 0 || j < 0 || i >= natoms || j >= natoms || i == j) continue;
+                    A(i, j) *= m_scaled_pair_factor;
+                    A(j, i) *= m_scaled_pair_factor;
+                }
             }
         }
         if (show_coulomb_progress) fmt::print(stderr, " done\n");

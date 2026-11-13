@@ -380,6 +380,12 @@ struct GFNFFParameterSet {
     bool   coulomb_implicit = false;
     double coulomb_implicit_rcut = std::numeric_limits<double>::infinity();  // no cutoff, as the reference (Sep 2026)
 
+    // Claude Generated (Nov 2026, coulomb_14_oo_scale): atom pairs (i < j) whose Coulomb pair kernel is multiplied
+    // by coulomb_pair_scale in the workspace (the EEQ solver gets the same list through EEQSolver::setScaledPairs).
+    // Empty = reference (every pair unscaled).
+    std::vector<std::pair<int, int>> coulomb_scaled_pairs;
+    double coulomb_pair_scale = 1.0;
+
     // Three-body terms
     std::vector<GFNFFHydrogenBond> hbonds;
     std::vector<GFNFFHalogenBond> xbonds;

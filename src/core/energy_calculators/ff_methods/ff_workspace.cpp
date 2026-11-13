@@ -85,6 +85,12 @@ void FFWorkspace::setInteractionLists(GFNFFParameterSet&& params)
     m_coulomb_enabled = params.coulomb_enabled;
     m_coulomb_implicit = params.coulomb_implicit;
     m_coulomb_implicit_rcut = params.coulomb_implicit_rcut;
+    // Claude Generated (Nov 2026, coulomb_14_oo_scale): per-pair Coulomb factors (empty = reference)
+    m_coul_pair_scale.clear();
+    for (const auto& [i, j] : params.coulomb_scaled_pairs) {
+        const long long a = std::min(i, j), b = std::max(i, j);
+        m_coul_pair_scale[a * static_cast<long long>(m_natoms) + b] = params.coulomb_pair_scale;
+    }
 
     // Build bonded pairs cache for fast repulsion lookup
     m_bonded_pairs.clear();
@@ -809,6 +815,14 @@ void FFWorkspace::postProcess(bool gradient)
             }
             E_en -= q * chi;
             E_self += 0.5 * q * q * (m_coul_gam(i) + sqrt_2_over_pi / std::sqrt(m_coul_alp(i)));
+#ifdef CURCUMA_PAIR_DUMP_ENABLED
+            // Claude Generated (Nov 2026, sugar diagnosis): per-atom EEQ self terms and charge; compiled in only with
+            // -DCURCUMA_PAIR_DUMP_ENABLED (see ff_workspace_gfnff.cpp), switched by CURCUMA_PAIR_DUMP=1
+            static const bool pair_dump = (std::getenv("CURCUMA_PAIR_DUMP") != nullptr);
+            if (pair_dump)
+                fmt::print("SELFE {:4d} q={:+.10f} chi={:+.10f} Een={:+.12f} Eself={:+.12f}\n", i + 1, q, chi, -q * chi,
+                           0.5 * q * q * (m_coul_gam(i) + sqrt_2_over_pi / std::sqrt(m_coul_alp(i))));
+#endif
         }
         if (m_coulomb_scale != 1.0) {  // coulomb_scale diagnostic (Nov 2026): the else branch is the former code
             E_en *= m_coulomb_scale;

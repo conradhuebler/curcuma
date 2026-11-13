@@ -6089,6 +6089,32 @@ bool GFNFF::initializeForceField()
 }
 
 // Claude Generated (March 2026): Native parameter set generation — bypasses JSON entirely
+// Claude Generated (Nov 2026, coulomb_14_oo_scale): oxygen pairs at bond-graph distance exactly 3 (O-X-Y-O), i < j,
+// by a 3-step breadth-first search from every oxygen over the neighbour lists (shortest path, so a pair that is
+// also 1-2 or 1-3 through a ring is not counted). Used for the Phase-2 EEQ matrix and the workspace kernel alike.
+std::vector<std::pair<int, int>> GFNFF::coulomb14OOPairs(const std::vector<std::vector<int>>& nb) const
+{
+    std::vector<std::pair<int, int>> out;
+    const int n = static_cast<int>(nb.size());
+    std::vector<int> dist(n);
+    for (int a = 0; a < n; ++a) {
+        if (a >= static_cast<int>(m_atoms.size()) || m_atoms[a] != 8) continue;
+        std::fill(dist.begin(), dist.end(), -1);
+        dist[a] = 0;
+        std::vector<int> frontier{ a };
+        for (int step = 1; step <= 3 && !frontier.empty(); ++step) {
+            std::vector<int> next;
+            for (int x : frontier)
+                for (int y : nb[x])
+                    if (y >= 0 && y < n && dist[y] < 0) { dist[y] = step; next.push_back(y); }
+            frontier.swap(next);
+        }
+        for (int b = a + 1; b < n; ++b)
+            if (m_atoms[b] == 8 && dist[b] == 3) out.emplace_back(a, b);
+    }
+    return out;
+}
+
 // Uses native generators for bonds/angles, converts JSON for remaining terms (incremental migration)
 // Claude Generated (Sep 2026): renamed from generateGFNFFParameterSet() when the pair-validity
 // gate wrapper was added (gfnff_pair_validity.cpp) - this Impl() is the actual generator, called
@@ -6197,6 +6223,39 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
         params.coulomb_implicit_rcut = coulombRCutBohr();
     } else {
         params.coulombs = generateCoulombPairsNative();
+    }
+    {
+        // Claude Generated (Nov 2026, rev-gfnff sugar experiment): coulomb_14_oo_scale. Oxygen pairs at topological
+        // distance 3 (bpair == 3, O-X-Y-O) get their Coulomb pair kernel scaled by s in the workspace and in the
+        // Phase-2 EEQ matrix (EEQSolver::setScaledPairs), so the charges still minimise the evaluated functional.
+        // Default 1.0 leaves both lists empty (reference path untouched). The class is a topology constant: it is
+        // rebuilt here with every parameter-set generation (react mode: at each topology change).
+        const double s14 = m_parameters.value("coulomb_14_oo_scale", 1.0);
+        if (!std::isfinite(s14))
+            throw std::runtime_error("GFN-FF: coulomb_14_oo_scale must be a finite number");
+        params.coulomb_scaled_pairs.clear();
+        params.coulomb_pair_scale = 1.0;
+        if (s14 != 1.0) {
+            params.coulomb_scaled_pairs = coulomb14OOPairs(topo_info.neighbor_lists);
+            params.coulomb_pair_scale = s14;
+            // Systems without any O-X-Y-O pair (water, most clusters) keep the reference path; the refusals below
+            // only matter where the class is populated, because the periodic (Ewald) EEQ matrix, the split-charge
+            // solve and the solvated EEQ functional do not carry the per-pair factor.
+            if (!params.coulomb_scaled_pairs.empty()) {
+                if (m_cell_bohr_ortho.active)
+                    throw std::runtime_error("GFN-FF: coulomb_14_oo_scale is not supported with a periodic cell (Ewald EEQ)");
+                if (m_rev_sqe)
+                    throw std::runtime_error("GFN-FF: coulomb_14_oo_scale is not supported with rev_charge_model sqe");
+                if (m_solvation)
+                    throw std::runtime_error("GFN-FF: coulomb_14_oo_scale is not supported with an implicit solvent");
+            }
+            if (CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn(fmt::format("GFN-FF: coulomb_14_oo_scale = {} scales the Coulomb kernel and the EEQ matrix of {} "
+                                                "1,4 O..O pairs (experiment, deviates from the reference parametrisation)",
+                                                s14, params.coulomb_scaled_pairs.size()));
+        }
+        if (m_eeq_solver)
+            m_eeq_solver->setScaledPairs(params.coulomb_scaled_pairs, params.coulomb_pair_scale);
     }
     m_coul_list_ref_geometry = m_geometry_bohr;  // Claude Generated (Sep 2026): skin reference
     {
@@ -13125,6 +13184,17 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
             }
         }
 
+        {
+            // Claude Generated (Nov 2026, coulomb_14_oo_scale): the solver must know the scaled pairs BEFORE any
+            // Phase-2 solve (the one of the topology set-up below, and the one after a topology-cache hit, which
+            // skips Phase 1), so the class is built here from the neighbour lists on both paths;
+            // generateGFNFFParameterSetImpl() gives the workspace the same list. Default 1.0: empty list.
+            const double s14 = m_parameters.value("coulomb_14_oo_scale", 1.0);
+            if (s14 != 1.0)
+                m_eeq_solver->setScaledPairs(coulomb14OOPairs(topo_info.neighbor_lists), s14);
+            else
+                m_eeq_solver->setScaledPairs({}, 1.0);
+        }
         if (!topology_from_cache) {
         // ===== PHASE 1: Topology Charges (topo%qa) =====
         // Compute topology charges using Dijkstra topological distances

@@ -896,6 +896,16 @@ endif()
 add_test(NAME gfnff_hb_qassist_cell COMMAND test_gfnff_hb_qassist_cell WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_hb_qassist_cell PROPERTIES TIMEOUT 900 LABELS "gfnff;pbc;charge;hbond;rev")
 
+# Claude Generated (Nov 2026): gfnff.coulomb_14_oo_scale (rev-gfnff sugar experiment): bitwise reference at s = 1,
+# unchanged without the class, FD gradient gate (Hellmann-Feynman with the scaled Phase-2 EEQ matrix), permutation
+add_executable(test_gfnff_coulomb_14_oo_scale unit/test_gfnff_coulomb_14_oo_scale.cpp)
+target_link_libraries(test_gfnff_coulomb_14_oo_scale curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_coulomb_14_oo_scale REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_coulomb_14_oo_scale COMMAND test_gfnff_coulomb_14_oo_scale WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_coulomb_14_oo_scale PROPERTIES TIMEOUT 1800 LABELS "gfnff;rev")
+
 # Claude Generated (Nov 2026, T-SCALE): diagnostic factors gfnff.repulsion_scale, dispersion_scale, coulomb_scale
 # (energy linearity, charges unchanged, gradient FD with charges solved anew, virial FD, pressure_lrc on/off)
 add_executable(test_gfnff_term_scale unit/test_gfnff_term_scale.cpp)

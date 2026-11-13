@@ -791,6 +791,15 @@ public:
         m_external_srab_too_close = too_close;
     }
 
+    /// Claude Generated (Nov 2026, coulomb_14_oo_scale): pairs (i, j) whose off-diagonal entry of the Phase-2
+    /// (geometric) EEQ matrix is multiplied by scale, so the charges minimise the functional the workspace
+    /// evaluates with the same per-pair factor. Phase 1 (topological distances) is untouched. Empty = reference.
+    void setScaledPairs(const std::vector<std::pair<int, int>>& pairs, double scale)
+    {
+        m_scaled_pairs = pairs;
+        m_scaled_pair_factor = scale;
+    }
+
     /// WP5 (June 2026): self-consistent implicit-solvation reaction field. When set,
     /// calculateFinalCharges adds this symmetric nat×nat Born matrix B into the
     /// top-left block of the augmented EEQ matrix before the linear solve, so the
@@ -1351,6 +1360,8 @@ private:
     // Local-inverse preconditioner of the projected PCG (Claude Generated, Oct 2026), see
     // LocalInversePreconditioner. On by default (eeq_ppcg_precond = localinv), diag restores Jacobi.
     bool   m_farfield_shortcut = true;  ///< from farfield_shortcut (default true), see eeq_solver.cpp
+    std::vector<std::pair<int, int>> m_scaled_pairs;  ///< coulomb_14_oo_scale pairs (setScaledPairs), empty = reference
+    double m_scaled_pair_factor = 1.0;                ///< their factor in the Phase-2 matrix
     bool   m_ppcg_localinv = false;     ///< set from eeq_ppcg_precond in the constructor (default localinv)
     double m_localinv_radius = 8.0;     ///< eeq_localinv_radius_bohr (kept entries per row)
     double m_localinv_ext = 10.0;       ///< eeq_localinv_ext_bohr (block that is inverted)
