@@ -787,6 +787,25 @@ n = 4 does not separate it), a test set with several ion pairs / counter-ion sol
 
 (A) `frag_charge_model reference` puts the net charge on the fragment of atom 1; with a water first in the file `hb_qassist` (default on in revgfnff) silently drops out for an ion elsewhere (E_hbq = 0, energy 0.17 Eh higher, n = 1 cluster): needs a warning or an ion-first rule. (B) In `ensemble` mode `HBQAssistEnergy()`, `getWorkspace()->gradient()` and the verbosity 2 component print show the master placement only (E_hbq = 0), the final energy and `GFNFF::Gradient()` are right. (C) The virial of a charged cell needs `reference` (refused with `ensemble`); a charged-cell virial with two clusters in an empty cell agreed with FD to 1.3e-9 relative, so the Vault question "Virial in geladener periodischer Zelle" is not reproduced by this geometry (not investigated further). Test: `gfnff_hb_qassist_cell`.
 
+### 32. H3O+ monomer planar with r(O-H) 1.025 A: Coulomb beats the generic sp3 angle, cnfak_O stretches the bond; opt-in oxonium rules (Nov 13, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested, **default off** (gfnff and revgfnff bitwise, 1214/1214 energies, 28/28 gradients); detail in
+[REV_GFNFF_OXONIUM.md](REV_GFNFF_OXONIUM.md). Term scan of H3O+ at fixed r (r2SCAN-3c references from `/opt/orca/orca`, n = 1 species
+each): from the 337 deg pyramid to planar the Coulomb term falls by 7.7 kcal/mol (three +0.515 e hydrogens), the angle term
+(generic theta0 109.5, the reference has no rule for a three-coordinate O) rises by only 4.1, so the planar form lies 3.8 below the
+pyramid (r2SCAN-3c +1.9 above); NH3 is held by its theta0 = 104 angle rule (+6.6), its saturated-N inversion term contributes 0.07.
+The bond: the GFN-FF bond-well minimum of the oxonium O-H is 0.985 A against < 0.92 in water because cnfak_O = 0.305 bohr per
+coordination unit (N 0.098) enters the dynamic radius with CN 3 instead of 2; the bonded repulsion then sets 1.025 A (CH3OH2+,
+EtOH2+ 1.034; r2SCAN-3c 0.977 to 0.981). NH4+ (0.019 vs 0.025) and OH- are fine. Built, opt-in: `rev_oxonium_angle_r0` 104 (the
+isoelectronic saturated-N rule with its substituent f2), `rev_oxonium_angle_f2` 0.7 per H-O-H angle (fitted on H3O+ alone;
+CH3OH2+, EtOH2+ hold-out: 334 / 332 vs 336 / 333 deg), `rev_oxonium_cn_scale` 0.32 (= cnfak_N / cnfak_O): H3O+ 337 deg / 0.989 A,
+dataset geometry 0.12 kcal/mol above the minimum (before 7.27); WATER27 H3O+ MAD 7.81 -> 5.51, with `hb_coop_k_dd_q 1.66`
+6.08 -> 3.92 (signed -0.33, n = 5); 027 (auto-ionised octamer) 33.6 -> 44.5; AHB21 and 8 guard sets bitwise. Open: the fixed-bond
+inversion barrier is 3.9 against 1.9 (an angle term cannot give both the minimum and a soft inversion against the Coulomb drive;
+an inversion term or a smaller q_H would), shared-proton oxygens (Zundel, 015/019) are excluded rather than modelled (#26 (ii)),
+R2OH+ (no H-O-H angle, no fit data) and the `hb_qassist` interplay in the 3d hexamer (018 -7.3 with dd) untested; liquid, MD, cell,
+GPU not run.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)
