@@ -146,7 +146,7 @@ except that F-...H2O (002) keeps +17 while F-...NH3 (001) moves from +13 to 0 wi
   the double-donor three-body deficit at H3O+ is the subject of section 5.
 - GPU kernels do not have the term.
 
-## 5. Double donor at a cation: `hb_coop_k_dd_q` (Nov 12, 2026, opt-in, default 0)
+## 5. Double donor at a cation: `hb_coop_k_dd_q` (Nov 12, 2026; default `auto` = 1.66 for revgfnff, 0 for gfnff since Nov 13, 2026)
 
 🤖 AI-generated, ⚙️ machine-tested, **not** human production tested. Binary 1677cc1a (= hb_qassist) plus this change;
 scripts and raw data in the session scratchpad `fable_dd/` (mbe_dd.py, orca_dd.py, fit_dd.py, fit_all.py, nh4_mbe.py,

@@ -454,6 +454,7 @@ structures as stated, one binary, MAD in kcal/mol against GMTKN55 references, `-
 | periodic cell | static topology, orthorhombic (feature/bulk merged, `beb0a378`) | box 432 H2O runs; react mode and `sqe` with a cell are refused | `11a5b765` |
 | `rev_well_table` | `v3` (H-O row keyed on the oxygen environment) | liquid density 1.078 -> 1.011 (n = 3 seeds) | `cd0f2313` |
 | `hb_coop_term` | `auto` = on | adjacent-H-bond cooperativity, strength weighted | `a6a27bed`, `811d3156` |
+| `hb_coop_k_dd_q` | `auto` = 1.66 (Nov 13, operator decision; 0 for gfnff) | H3O+ 7.81 -> 6.08 (n = 5); 2964 further energies (19 sets) bitwise | Nov 13 |
 | `hb_qassist` | `auto` = on (Nov 12) | ion-water two-body assist: OH- 36.89 -> 12.75 (n = 7), H3O+ 11.36 -> 7.81 (n = 5), AHB21 14.40 -> 11.08 (n = 21) | `3faa6a48` |
 | `cache_topology` | registered PARAM | `-cache_topology false` works flat | `9d23c7fe` |
 | GPU | `rev_enabled` in the CPU-only list | silent plain-GFN-FF on the GPU fixed | `aeda783c` |
@@ -462,12 +463,11 @@ structures as stated, one binary, MAD in kcal/mol against GMTKN55 references, `-
 
 | switch | gain (n) | catch | where |
 |---|---|---|---|
-| `hb_coop_k_dd_q 1.66` | H3O+ 7.81 -> 6.08 (5) | one parameter, 4 cations | merged `c9b8953b` |
 | `charge_groups metal_ions` | CHB6 52.73 -> 23.02 (6); held-out n = 9: 46.3 -> 24.5, 7/9 better | Na+/K+(H2O)4 worse; M-L bond term left | merged `dfe9796a` |
 | `charge_groups ionpairs` (+ `ionpair_aromatic`) | IL16 71.24 -> 19.56 (16) | WATER27_027 +33.6 -> +114.1 (shared proton) | earlier |
 | `ion_q2_k` | IL16 19.56 -> 7.13 at k = 2.74 (16) | one constant per ion pair; leave-one-out 7.66 against 5.13 for a plain constant | merged `109352b3` |
-| `coulomb_14_oo_scale` | sugar test MAD 2.21 -> 1.94 at 0.9 | UPU23 +0.19, SCONF no gain | branch `feature/rev-sugar-hb`, not merged |
-| `rev_tors_occo_gauche`, `rev_tors_anomeric` | none that carries | anomeric k comes out against the effect | branch `feature/sugar-ring-torsion`, not merged |
+| `coulomb_14_oo_scale` | sugar test MAD 2.21 -> 1.94 at 0.9 (n = 171) | UPU23 +0.19, SCONF no gain; refused in a cell when the class is occupied | merged Nov 13 (opt-in, default 1.0) |
+| `rev_tors_occo_gauche`, `rev_tors_anomeric` | none that carries | anomeric k comes out against the effect | merged Nov 13 as INACTIVE opt-in code |
 | `rev_oxonium_angle_r0/_f2`, `rev_oxonium_cn_scale` | H3O+ 7.81 -> 5.51 (5), with `hb_coop_k_dd_q` 3.92; monomer 7.27 -> 0.12 kcal/mol | fit on one molecule (n = 1); WATER27_027 +10.9; barrier too high | merged |
 | `rev_sqe_group_pairs_only` | sqe(kappa 0) = eeq on all 5384 energies (max 4.4e-6 Eh) | earlier operator decision against a default (BH76_anionic 62 -> 76) | merged `8ec9f313` |
 
@@ -509,7 +509,7 @@ ctest labels `gfnff|rev|react|pbc|hb` 139 of 146 (7 CLI tests call the stale `re
 
 ### Decisions pending (operator)
 
-`coulomb_14_oo_scale` default (0.95 / 0.9 / tool only; branch not merged); `rev_sqe_group_pairs_only` default; `ion_q2_k` restricted to `revgfnff` or not (it acts under `gfnff` with an explicit value); stale `release/` build for the CLI tests.
+Decided Nov 13, 2026 (operator, on the briefing of that day): `hb_coop_k_dd_q` default `auto` (done); `coulomb_14_oo_scale`, the two sugar torsion switches (INACTIVE), `ion_q2_k`, `rev_oxonium_*`, `ionpairs`, `rev_sqe_group_pairs_only`: opt-in, merged and documented, to be made defaults only when the data base supports it; `ion_q2_k` stays allowed under `gfnff` (value 0 = off); `hb_twobody` (branch `feature/hb-twobody-term`, experiment, superseded by `hb_coop_term` and `hb_qassist`) not merged. Prepared, not decided: `charge_groups metal_ions` as default (criteria: Mg2+/Ca2+ test of Nov 13, see `docs/REV_GFNFF_ANION_HB.md` section 6); stale `release/` build for the CLI tests (needs `make` in `release/`, operator's call).
 
 ## WP6 - Delta-ML
 

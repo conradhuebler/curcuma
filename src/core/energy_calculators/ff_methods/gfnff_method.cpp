@@ -5930,15 +5930,19 @@ bool GFNFF::initializeForceField()
             hp.strength_power = m_parameters.value("hb_coop_strength_power", 1.0);
             hp.strength_ref = m_parameters.value("hb_coop_strength_ref", 0.087702942359245445);
             hp.cos0 = std::cos(109.47 * M_PI / 180.0);
-            // charged double donor (Claude Generated, Nov 12, 2026, opt-in): k_dd + k_dd_q Q_M^2; fallback 0.0 = PARAM default = off
-            hp.k_dd_q = m_parameters.value("hb_coop_k_dd_q", 0.0) / kcal;
+            // charged double donor (Claude Generated, Nov 12, 2026): k_dd + k_dd_q Q_M^2. Default since Nov 13, 2026 (operator decision):
+            // a negative value (the PARAM default -1) = auto = 1.66 kcal/mol/e^2 with the rev settings (method revgfnff), 0 for plain gfnff.
+            // The term is zero for every neutral donor molecule (Q_M = 0); the fallback here equals the PARAM default in gfnff.h.
+            double kddq_param = m_parameters.value("hb_coop_k_dd_q", -1.0);
+            if (kddq_param < 0.0) kddq_param = m_rev_settings.enabled ? 1.66 : 0.0;
+            hp.k_dd_q = kddq_param / kcal;
             if (hp.enabled && (!std::isfinite(hp.k_seq) || !std::isfinite(hp.k_dd) || !std::isfinite(hp.k_aa) || !std::isfinite(hp.kappa) || !std::isfinite(hp.beta) || !std::isfinite(hp.strength_power) || !(hp.strength_ref > 0.0) || hp.lin_power < 0
                     || !std::isfinite(hp.k_dd_q)))
                 throw std::runtime_error("GFN-FF: hb_coop_term parameters must be finite, hb_coop_lin_power >= 0");
             if (hp.enabled && CurcumaLogger::get_verbosity() >= 2)
                 CurcumaLogger::info(fmt::format("GFN-FF: HB cooperativity term on (k_seq {:.3f}, k_dd {:.3f}, k_aa {:.3f} kcal/mol, beta {:.2f} 1/A, kappa {:.2f}, m {}; rev-gfnff, water-fitted)",
                     hp.k_seq * kcal, hp.k_dd * kcal, hp.k_aa * kcal, hp.beta * CurcumaUnit::Length::ANGSTROM_TO_BOHR, hp.kappa, hp.lin_power));
-            if (hp.enabled && hp.k_dd_q != 0.0 && CurcumaLogger::get_verbosity() >= 1)
+            if (hp.enabled && hp.k_dd_q != 0.0 && m_parameters.contains("hb_coop_k_dd_q") && m_parameters.value("hb_coop_k_dd_q", -1.0) >= 0.0 && CurcumaLogger::get_verbosity() >= 1)
                 CurcumaLogger::warn(fmt::format("GFN-FF: hb_coop_k_dd_q = {:.2f} kcal/mol/e^2: double-donor pairs at a charged donor molecule are anti-cooperative by k_dd_q Q_M^2 (rev-gfnff candidate, deviates from the reference)",
                     hp.k_dd_q * kcal));
             m_workspace->setHBCoopTerm(hp);
