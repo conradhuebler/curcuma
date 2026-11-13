@@ -440,6 +440,76 @@ stale-`*.topo.json` hazard of Known Issue #11, quantified.
       guards (conformers <= 1.6, NCI <= 10, MOR41 reaction MAD <= 70, S30L-CI not worse than
       gfnff), held-out 20 % of WP2 plus BHDIV10 and INV24.
 
+## Water, ions and hydrogen bonds (Nov 9-13, 2026): status, results, open items
+
+AI-generated, machine-tested, not human production tested. Detail per item in `docs/REV_GFNFF_TODO.md` #19-#33,
+`docs/REV_GFNFF_HB_COOPERATIVITY.md`, `docs/REV_GFNFF_ANION_HB.md` (sections 1-9), `docs/REV_GFNFF_STAGE3A.md` 2.3.1,
+`docs/REV_GFNFF_SUGAR_HB.md`, `docs/REV_GFNFF_SUGAR_TORSION.md`, `docs/SUGAR_REFERENCE_SET.md`. All numbers: n = reactions or
+structures as stated, one binary, MAD in kcal/mol against GMTKN55 references, `-cache_topology false`.
+
+### Defaults in `revgfnff` now (`gfnff` stays bitwise)
+
+| switch | value | effect | source |
+|---|---|---|---|
+| periodic cell | static topology, orthorhombic (feature/bulk merged, `beb0a378`) | box 432 H2O runs; react mode and `sqe` with a cell are refused | `11a5b765` |
+| `rev_well_table` | `v3` (H-O row keyed on the oxygen environment) | liquid density 1.078 -> 1.011 (n = 3 seeds) | `cd0f2313` |
+| `hb_coop_term` | `auto` = on | adjacent-H-bond cooperativity, strength weighted | `a6a27bed`, `811d3156` |
+| `hb_qassist` | `auto` = on (Nov 12) | ion-water two-body assist: OH- 36.89 -> 12.75 (n = 7), H3O+ 11.36 -> 7.81 (n = 5), AHB21 14.40 -> 11.08 (n = 21) | `3faa6a48` |
+| `cache_topology` | registered PARAM | `-cache_topology false` works flat | `9d23c7fe` |
+| GPU | `rev_enabled` in the CPU-only list | silent plain-GFN-FF on the GPU fixed | `aeda783c` |
+
+### Opt-in switches (default off, bitwise with the switch off)
+
+| switch | gain (n) | catch | where |
+|---|---|---|---|
+| `hb_coop_k_dd_q 1.66` | H3O+ 7.81 -> 6.08 (5) | one parameter, 4 cations | merged `c9b8953b` |
+| `charge_groups metal_ions` | CHB6 52.73 -> 23.02 (6); held-out n = 9: 46.3 -> 24.5, 7/9 better | Na+/K+(H2O)4 worse; M-L bond term left | merged `dfe9796a` |
+| `charge_groups ionpairs` (+ `ionpair_aromatic`) | IL16 71.24 -> 19.56 (16) | WATER27_027 +33.6 -> +114.1 (shared proton) | earlier |
+| `ion_q2_k` | IL16 19.56 -> 7.13 at k = 2.74 (16) | one constant per ion pair; leave-one-out 7.66 against 5.13 for a plain constant | merged `109352b3` |
+| `coulomb_14_oo_scale` | sugar test MAD 2.21 -> 1.94 at 0.9 | UPU23 +0.19, SCONF no gain | branch `feature/rev-sugar-hb`, not merged |
+| `rev_tors_occo_gauche`, `rev_tors_anomeric` | none that carries | anomeric k comes out against the effect | branch `feature/sugar-ring-torsion`, not merged |
+| `rev_sqe_group_pairs_only` | sqe(kappa 0) = eeq on all 5384 energies (max 4.4e-6 Eh) | earlier operator decision against a default (BH76_anionic 62 -> 76) | merged `8ec9f313` |
+
+### Results of the three Fable work packages of Nov 13
+
+- **SQE defects and charged-cell traps (TODO #32, merged `8ec9f313`):** sqe(kappa 0) != eeq at OH-...H2O is Known Issue #17 (a pass-2 bond moves 0.62 e across the constraint-group border), cured by `rev_sqe_group_pairs_only`; `rev_sqe_virtual_pairs` acts only in merged ensemble corners (not a defect); real bug fixed: `fragVariant()` dropped the `gfnff` sub-object, so `rev_sqe_kappa_*` never reached the charged multi-fragment variants. With kappa working, a global kappa 0.25/0.5/1.0 (H, O, N, C) worsens neutral water (5.77 -> 27.7 / 38.7 / 48.9, n = 14), the guards (1.39 -> 1.92 / 2.19 / 2.41, n = 294) and IL16 (71.2 -> 110.8 / 147.7 / 186.9, n = 16); only CHB6 (-> 33.6 at 1.0), WATER27_027 (-> 1.30 at 1.0, n = 1) and SCONF (-> 1.15) gain. **SQE does not solve the EEQ problems at present.** Also: a warning for `reference` charge placement away from atom 1, averaged ion-term diagnostics.
+- **O1 sugar ring torsion (TODO #33, data merged `6a660c38`, code on a branch):** the 1C4 error (-4.9 kcal/mol, n = 58/46) is Coulomb -4.3, non-bonded repulsion -3.2, H-bond -1.7, dispersion -1.1, the dihedral works against it (+2.1); two torsion terms fitted on train n = 174 do not carry (SCONF 1.78 -> 1.90, anomeric term wrong sign, worse in leave-one-sugar-out). 2-Methoxytetrahydropyran reproduces the sugar errors without hydroxyl (exo-anomeric rotamer 3.1 too high, ax/eq 2.4 too axial). 15 new r2SCAN-3c model geometries in the structure library.
+- **H3O+ monomer (planar, r(O-H) 1.025 A against 0.980 A):** agent still running when this section was written; result not yet recorded here.
+
+### Liquid water (432 H2O, v3, `hb_qassist` on, 3 seeds per group, last 10 ps)
+
+| group | lists | NPT | density g/cm3 | g_OO min A | coordination | K7 |
+|---|---|---|---|---|---|---|
+| CT | every 10 steps | 20 ps | 1.0112 +- 0.0198 | 3.325 | 4.83 | 0 of 3 |
+| F1 | every step | 20 ps | 1.0078 +- 0.0151 | 3.325 | 4.83 | 0 of 3 |
+| F2 | every step | 40 ps | 1.0157 +- 0.0040 | 3.292 | 4.73 | 0 of 3 |
+
+`hb_qassist` is bitwise inactive in neutral liquid water; the list interval does not shift the density beyond the seed spread
+(n = 3); the seed spread shrinks with the longer equilibration; K7 is met in 0 of 9; the density rose slightly in the production
+window of all three F2 seeds (n = 3). A 60 ps continuation (`G_s1..3`, default list interval) was running when this section
+was written.
+
+### Checks done for the new defaults
+
+Bitwise `gfnff` and `revgfnff` with switches off (7 + 36 + 469 cases); FD gradient and virial of `hb_qassist`, `ion_q2_k` in a
+cell with an ion (n = 2 systems, `gfnff_hb_qassist_cell`, `gfnff_ion_q2`); NVE drift of ion droplets (n = 4 seeds, 122-124
+atoms: no switch effect, drift from the HB list interval); GPU parity (RTX 5080, sm_120: counted CPU fallback for the new terms, strict stops);
+ctest labels `gfnff|rev|react|pbc|hb` 139 of 146 (7 CLI tests call the stale `release/curcuma`).
+
+### Open items, in the order of expected benefit
+
+1. **Liquid water validity:** K7 (equilibrium) not met in any run; wait for the 60 ps continuation, then decide the protocol (longer NPT, more seeds). Density 1.01-1.02 (+1.4 to +1.9 %) is "good" by K4 but not yet valid.
+2. **Sugars:** next measurements named in TODO #33 (OMe rotation scans of both anomers, 1,3-diaxial O...O, term dump of BATM/repulsion/Coulomb at the acetal unit, BATM of the reference gfnff). The H-bond and torsion levers are exhausted (O2, C2, O1).
+3. **Ion-pair gap IL16 (+20 kcal/mol):** no single component (HF level 2/3, correlation 1/3 of n = 4); dispersion at most 2.5; `ion_q2_k` is only a constant. Nothing to build without a larger decomposition.
+4. **Charge model:** a kappa that acts only on pairs across a fragment border (not on neutral bonds) is the one untested SQE variant; `rev_sqe_group_pairs_only` as default is an operator decision (BH76_anionic 62 -> 76).
+5. **H3O+ monomer, F-...H2O (+17), shared-proton dimers (FHF-, ClHCl-, H5O2+, AHB21_003/008: revgfnff -84/-68 against gfnff -27/-33):** core parameters and the pass-1 topology.
+6. **IL16 230/231 eeq first-call charges (TODO #32, also `gfnff`).**
+7. Not tested anywhere: ion in a water box, triclinic cells, NPT with an ion, ROCm/Vulkan, a neutral metal system on the GPU.
+
+### Decisions pending (operator)
+
+`coulomb_14_oo_scale` default (0.95 / 0.9 / tool only; branch not merged); `rev_sqe_group_pairs_only` default; `ion_q2_k` restricted to `revgfnff` or not (it acts under `gfnff` with an explicit value); stale `release/` build for the CLI tests.
+
 ## WP6 - Delta-ML
 
 - [ ] Merge `feature/delta-ml` only once the rev surface is continuous (WP3 accepted), the WP2
