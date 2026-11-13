@@ -1,0 +1,232 @@
+{
+ "method": "r2SCAN-3c TightOpt TightSCF, ORCA 6.0.0 (DME: relaxed scan of O-C-C-O, 7 points 180..0 deg)",
+ "built_from": "2-methoxytetrahydropyran and trans-1,2-dimethoxycyclohexane cut out of the DLPNO glucoside chairs bGlu_crest_k20 (4C1), aGlu_crest_k3 (4C1), bGlu_crest_k32 (1C4); 1,2-dimethoxyethane from obabel --gen3d; starting rotamers set by hand, then optimised",
+ "purpose": "model compounds for the sugar torsion work (docs/REV_GFNFF_SUGAR_TORSION.md): generalised anomeric effect (ax/eq, exo-anomeric rotamers), O-C-C-O gauche effect in a ring and acyclic",
+ "entries": [
+  {
+   "id": "dmc_diax",
+   "frame_index": 0,
+   "molecule": "trans-1,2-dimethoxycyclohexane",
+   "E_r2scan3c_Eh": -464.797939482053,
+   "torsion": "O2-C2-C3-O3",
+   "torsion_deg": 170.8,
+   "atom_indices_0based": {
+    "O2": 6,
+    "C2": 1,
+    "C3": 2,
+    "O3": 7
+   },
+   "ensemble_file": "ensembles/dimethoxycyclohexane-r2scan3c-frames2.xyz"
+  },
+  {
+   "id": "dmc_dieq",
+   "frame_index": 1,
+   "molecule": "trans-1,2-dimethoxycyclohexane",
+   "E_r2scan3c_Eh": -464.796170438115,
+   "torsion": "O2-C2-C3-O3",
+   "torsion_deg": 64.8,
+   "atom_indices_0based": {
+    "O2": 6,
+    "C2": 1,
+    "C3": 2,
+    "O3": 7
+   },
+   "ensemble_file": "ensembles/dimethoxycyclohexane-r2scan3c-frames2.xyz"
+  },
+  {
+   "id": "dme_occo180",
+   "frame_index": 0,
+   "molecule": "1,2-dimethoxyethane (constrained O-C-C-O, CCOC anti)",
+   "E_r2scan3c_Eh": -308.7802466,
+   "torsion": "O1-C2-C3-O2",
+   "torsion_deg": 180.0,
+   "atom_indices_0based": {
+    "O1": 1,
+    "C2": 2,
+    "C3": 3,
+    "O2": 4
+   },
+   "ensemble_file": "ensembles/dimethoxyethane-occo-scan-r2scan3c-frames7.xyz"
+  },
+  {
+   "id": "dme_occo150",
+   "frame_index": 1,
+   "molecule": "1,2-dimethoxyethane (constrained O-C-C-O, CCOC anti)",
+   "E_r2scan3c_Eh": -308.77859503,
+   "torsion": "O1-C2-C3-O2",
+   "torsion_deg": 150.0,
+   "atom_indices_0based": {
+    "O1": 1,
+    "C2": 2,
+    "C3": 3,
+    "O2": 4
+   },
+   "ensemble_file": "ensembles/dimethoxyethane-occo-scan-r2scan3c-frames7.xyz"
+  },
+  {
+   "id": "dme_occo120",
+   "frame_index": 2,
+   "molecule": "1,2-dimethoxyethane (constrained O-C-C-O, CCOC anti)",
+   "E_r2scan3c_Eh": -308.77685975,
+   "torsion": "O1-C2-C3-O2",
+   "torsion_deg": 120.0,
+   "atom_indices_0based": {
+    "O1": 1,
+    "C2": 2,
+    "C3": 3,
+    "O2": 4
+   },
+   "ensemble_file": "ensembles/dimethoxyethane-occo-scan-r2scan3c-frames7.xyz"
+  },
+  {
+   "id": "dme_occo090",
+   "frame_index": 3,
+   "molecule": "1,2-dimethoxyethane (constrained O-C-C-O, CCOC anti)",
+   "E_r2scan3c_Eh": -308.77933572,
+   "torsion": "O1-C2-C3-O2",
+   "torsion_deg": 90.0,
+   "atom_indices_0based": {
+    "O1": 1,
+    "C2": 2,
+    "C3": 3,
+    "O2": 4
+   },
+   "ensemble_file": "ensembles/dimethoxyethane-occo-scan-r2scan3c-frames7.xyz"
+  },
+  {
+   "id": "dme_occo060",
+   "frame_index": 4,
+   "molecule": "1,2-dimethoxyethane (constrained O-C-C-O, CCOC anti)",
+   "E_r2scan3c_Eh": -308.77942456,
+   "torsion": "O1-C2-C3-O2",
+   "torsion_deg": 60.0,
+   "atom_indices_0based": {
+    "O1": 1,
+    "C2": 2,
+    "C3": 3,
+    "O2": 4
+   },
+   "ensemble_file": "ensembles/dimethoxyethane-occo-scan-r2scan3c-frames7.xyz"
+  },
+  {
+   "id": "dme_occo030",
+   "frame_index": 5,
+   "molecule": "1,2-dimethoxyethane (constrained O-C-C-O, CCOC anti)",
+   "E_r2scan3c_Eh": -308.77249382,
+   "torsion": "O1-C2-C3-O2",
+   "torsion_deg": 30.0,
+   "atom_indices_0based": {
+    "O1": 1,
+    "C2": 2,
+    "C3": 3,
+    "O2": 4
+   },
+   "ensemble_file": "ensembles/dimethoxyethane-occo-scan-r2scan3c-frames7.xyz"
+  },
+  {
+   "id": "dme_occo000",
+   "frame_index": 6,
+   "molecule": "1,2-dimethoxyethane (constrained O-C-C-O, CCOC anti)",
+   "E_r2scan3c_Eh": -308.76727778,
+   "torsion": "O1-C2-C3-O2",
+   "torsion_deg": -0.0,
+   "atom_indices_0based": {
+    "O1": 1,
+    "C2": 2,
+    "C3": 3,
+    "O2": 4
+   },
+   "ensemble_file": "ensembles/dimethoxyethane-occo-scan-r2scan3c-frames7.xyz"
+  },
+  {
+   "id": "thp_ax_phi+180",
+   "frame_index": 0,
+   "molecule": "2-methoxytetrahydropyran",
+   "E_r2scan3c_Eh": -386.204231319547,
+   "torsion": "O5-C1-O1-CMe",
+   "torsion_deg": 160.5,
+   "atom_indices_0based": {
+    "O5": 5,
+    "C1": 0,
+    "O1": 15,
+    "CMe": 16
+   },
+   "ensemble_file": "ensembles/methoxytetrahydropyran-r2scan3c-frames6.xyz"
+  },
+  {
+   "id": "thp_ax_phi+60",
+   "frame_index": 1,
+   "molecule": "2-methoxytetrahydropyran",
+   "E_r2scan3c_Eh": -386.210264826813,
+   "torsion": "O5-C1-O1-CMe",
+   "torsion_deg": 61.2,
+   "atom_indices_0based": {
+    "O5": 5,
+    "C1": 0,
+    "O1": 15,
+    "CMe": 16
+   },
+   "ensemble_file": "ensembles/methoxytetrahydropyran-r2scan3c-frames6.xyz"
+  },
+  {
+   "id": "thp_ax_phi-60",
+   "frame_index": 2,
+   "molecule": "2-methoxytetrahydropyran",
+   "E_r2scan3c_Eh": -386.197011767892,
+   "torsion": "O5-C1-O1-CMe",
+   "torsion_deg": -96.6,
+   "atom_indices_0based": {
+    "O5": 5,
+    "C1": 0,
+    "O1": 15,
+    "CMe": 16
+   },
+   "ensemble_file": "ensembles/methoxytetrahydropyran-r2scan3c-frames6.xyz"
+  },
+  {
+   "id": "thp_eq_phi+180",
+   "frame_index": 3,
+   "molecule": "2-methoxytetrahydropyran",
+   "E_r2scan3c_Eh": -386.201535272845,
+   "torsion": "O5-C1-O1-CMe",
+   "torsion_deg": -155.5,
+   "atom_indices_0based": {
+    "O5": 5,
+    "C1": 0,
+    "O1": 14,
+    "CMe": 16
+   },
+   "ensemble_file": "ensembles/methoxytetrahydropyran-r2scan3c-frames6.xyz"
+  },
+  {
+   "id": "thp_eq_phi+60",
+   "frame_index": 4,
+   "molecule": "2-methoxytetrahydropyran",
+   "E_r2scan3c_Eh": -386.204263575423,
+   "torsion": "O5-C1-O1-CMe",
+   "torsion_deg": 65.3,
+   "atom_indices_0based": {
+    "O5": 5,
+    "C1": 0,
+    "O1": 14,
+    "CMe": 16
+   },
+   "ensemble_file": "ensembles/methoxytetrahydropyran-r2scan3c-frames6.xyz"
+  },
+  {
+   "id": "thp_eq_phi-60",
+   "frame_index": 5,
+   "molecule": "2-methoxytetrahydropyran",
+   "E_r2scan3c_Eh": -386.208020330398,
+   "torsion": "O5-C1-O1-CMe",
+   "torsion_deg": -65.2,
+   "atom_indices_0based": {
+    "O5": 5,
+    "C1": 0,
+    "O1": 14,
+    "CMe": 16
+   },
+   "ensemble_file": "ensembles/methoxytetrahydropyran-r2scan3c-frames6.xyz"
+  }
+ ]
+}
