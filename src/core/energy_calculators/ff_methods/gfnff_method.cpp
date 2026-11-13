@@ -6654,6 +6654,25 @@ GFNFF::EEQParameters GFNFF::getEEQParameters(int atomic_number) const
     return params;
 }
 
+// Claude Generated (Nov 13, 2026, rev-gfnff): the centre the rev_oxonium_* switches act on - an
+// oxygen with exactly three bonded neighbours that is not a pi atom (post-Hueckel array when
+// present, the pre-Hueckel candidate list otherwise, as the inversion generator reads it).
+// H3O+, protonated alcohols and ethers qualify; carbonyl, ether, hydroxyl and water oxygens do not.
+bool GFNFF::isOxoniumCentre(int atom, const TopologyInfo& topo) const
+{
+    if (atom < 0 || atom >= m_atomcount || m_atoms[atom] != 8) return false;
+    if (static_cast<int>(topo.adjacency_list.size()) != m_atomcount || topo.adjacency_list[atom].size() != 3) return false;
+    const std::vector<int>& piadr = (static_cast<int>(topo.pi_atoms_final.size()) == m_atomcount)
+        ? topo.pi_atoms_final : topo.pi_fragments;
+    if (static_cast<int>(piadr.size()) == m_atomcount && piadr[atom] > 0) return false;
+    // A shared proton (H bonded to this oxygen AND another atom, as in the one-fragment Zundel
+    // H5O2+, WATER27 015/019) makes both oxygens three-coordinate although neither is an
+    // oxonium; such a centre is excluded and keeps the reference terms (TODO #26 (ii)).
+    for (int nb : topo.adjacency_list[atom])
+        if (m_atoms[nb] == 1 && topo.adjacency_list[nb].size() != 1) return false;
+    return true;
+}
+
 GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z1, int z2,
                                                       double distance, const TopologyInfo& topo) const
 {
@@ -6767,6 +6786,20 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
     double r0_2 = (z2 >= 1 && z2 <= static_cast<int>(r0_gfnff.size())) ? r0_gfnff[z2 - 1] : 2.0;
     double cnfak_1 = (z1 >= 1 && z1 <= static_cast<int>(cnfak_gfnff.size())) ? cnfak_gfnff[z1 - 1] : 0.0;
     double cnfak_2 = (z2 >= 1 && z2 <= static_cast<int>(cnfak_gfnff.size())) ? cnfak_gfnff[z2 - 1] : 0.0;
+
+    // Claude Generated (Nov 13, 2026, rev-gfnff, opt-in rev_oxonium_cn_scale, docs/REV_GFNFF_OXONIUM.md):
+    // a three-coordinate oxygen without pi character (H3O+, R-OH2+) keeps only the fraction s of
+    // its coordination-number excess above 2 in the dynamic bond radius, r_O = r0_O + cnfak_O
+    // (2 + s (CN_O - 2)). Written as a shifted base radius and a scaled cnfak so that r0 stays
+    // linear in CN and the CN gradient path (bond.cnfak_i) is unchanged. Off (s = 1) for gfnff,
+    // and for revgfnff by default: bit-identical to the reference then.
+    {
+        const double s_ox = m_parameters.value("rev_oxonium_cn_scale", 1.0);
+        if (s_ox != 1.0 && m_parameters.value("rev_enabled", false)) {
+            if (isOxoniumCentre(atom1, topo)) { r0_1 += cnfak_1 * 2.0 * (1.0 - s_ox); cnfak_1 *= s_ox; }
+            if (isOxoniumCentre(atom2, topo)) { r0_2 += cnfak_2 * 2.0 * (1.0 - s_ox); cnfak_2 *= s_ox; }
+        }
+    }
 
     double ra = r0_1 + cnfak_1 * cn1;  // CN-dependent radius A
     double rb = r0_2 + cnfak_2 * cn2;  // CN-dependent radius B
@@ -8409,6 +8442,24 @@ GFNFF::GFNFFAngleParams GFNFF::getGFNFFAngleParameters(int atom_i, int atom_j, i
                     r0_deg = 180.0;  // Metal coordination can be linear (GEODEP)
                     f2 = 0.3;        // Much weaker force constant
                 }
+            }
+        }
+        // Claude Generated (Nov 13, 2026, rev-gfnff, opt-in rev_oxonium_angle_r0, docs/REV_GFNFF_OXONIUM.md):
+        // a three-coordinate oxygen without pi character (oxonium) has no rule in the reference and
+        // keeps the generic sp3 theta0 = 109.5 with the generic force constant; the Coulomb repulsion
+        // of its +0.5 e hydrogens then makes H3O+ planar. An O+ with three bonds is isoelectronic
+        // with a saturated N, whose reference rule (gfnff_ini.f90:1528-1533) is theta0 = 104 deg and
+        // f2 = 0.40 + 0.19 nH + 0.25 nO + 0.01 nC. Off (r0 = 0) for gfnff, and for revgfnff by
+        // default; then bit-identical to the reference.
+        else if (neighbors.size() == 3 && m_parameters.value("rev_enabled", false)) {
+            const double r0_ox = m_parameters.value("rev_oxonium_angle_r0", 0.0);
+            if (r0_ox > 0.0 && isOxoniumCentre(atom_j, topo_info)) {
+                r0_deg = r0_ox;
+                // the saturated-N substituent rule plus k per H...H pair at the centre: the Coulomb
+                // repulsion that flattens the oxonium acts between its +0.5 e hydrogens, so the
+                // stiffening that compensates it counts those pairs (3 in H3O+, 1 in R-OH2+, 0 in R2OH+)
+                f2 = 0.40 + nh * 0.19 + no * 0.25 + nc * 0.01
+                   + m_parameters.value("rev_oxonium_angle_f2", 0.0) * 0.5 * nh * (nh - 1);
             }
         }
     }
