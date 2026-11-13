@@ -13172,6 +13172,12 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
                 m_atoms, m_geometry_bohr, m_charge, topo_info.coordination_numbers,
                 eeq_topology_input, true, pool_setup, m_threads);
         }
+        // Claude Generated (Nov 13, 2026, TODO #31 A): the reference rule above charges the fragment of
+        // atom 1; warn once when the free EEQ would put the charge elsewhere and an ion-aware term is on.
+        // Never runs for the ensemble master, a variant / charge-group override, plain gfnff (no ion-aware
+        // term) or a neutral system, so the default paths are untouched.
+        if (!m_frag_override.active && !m_frag_ensemble && m_charge != 0 && topo_info.nfrag >= 2 && !frag_autodetect)
+            warnReferenceChargePlacement(topo_info, eeq_topology_input, pool_setup);
 
         if (topo_info.topology_charges.size() != m_atomcount) {
             CurcumaLogger::warn("calculateTopologyInfo: Phase 1 topology charges failed - using uniform fallback");

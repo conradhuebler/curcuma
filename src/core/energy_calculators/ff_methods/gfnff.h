@@ -2981,11 +2981,13 @@ public:
      */
     double ATMEnergy() const;
     /// Adjacent-H-bond cooperativity term (Nov 2026, rev-gfnff), Eh; 0 unless hb_coop_term is on. Claude Generated.
-    double HBCoopEnergy() const { return m_workspace ? m_workspace->energyComponents().hbcoop : 0.0; }
+    /// With the frag_charge_model ensemble active these three return the energy-weighted blend over the
+    /// charge variants (Nov 13, 2026, TODO #31 B); before, they showed the master placement only.
+    double HBCoopEnergy() const { return m_frag_blend_valid ? m_frag_blend_comp.hbcoop : (m_workspace ? m_workspace->energyComponents().hbcoop : 0.0); }
     /// Charge-assisted H-bond term (Nov 2026, rev-gfnff, opt-in), Eh; 0 unless hb_qassist is on. Claude Generated.
-    double HBQAssistEnergy() const { return m_workspace ? m_workspace->energyComponents().hbq : 0.0; }
+    double HBQAssistEnergy() const { return m_frag_blend_valid ? m_frag_blend_comp.hbq : (m_workspace ? m_workspace->energyComponents().hbq : 0.0); }
     /// Ion-pair contact term (Nov 12, 2026, rev-gfnff, opt-in), Eh; 0 unless ion_q2_k != 0. Claude Generated.
-    double IonQ2Energy() const { return m_workspace ? m_workspace->energyComponents().ionq2 : 0.0; }
+    double IonQ2Energy() const { return m_frag_blend_valid ? m_frag_blend_comp.ionq2 : (m_workspace ? m_workspace->energyComponents().ionq2 : 0.0); }
 
     // =================================================================================
     // Per-Component Gradient Decomposition (Claude Generated February 2026)
@@ -3821,6 +3823,11 @@ private:
     bool m_frag_enumerate = false;       ///< validation: full enumeration of the placements (pre-Oct-2026 path)
     bool m_frag_warned_memory = false;
     bool m_frag_warned_select = false;
+    mutable bool m_frag_warned_placement = false;   ///< TODO #31 A warning printed (once per instance). Claude Generated, Nov 13, 2026
+    /// Warn once when `frag_charge_model reference` charges the fragment of atom 1 although the free EEQ puts the
+    /// charge on another fragment and an ion-aware term (hb_qassist, charge_groups, ion_q2) is on. Claude Generated.
+    void warnReferenceChargePlacement(const TopologyInfo& topo_info, const EEQSolver::TopologyInput& eeq_topology_input,
+                                      CxxThreadPool* pool) const;
     struct FragContact { int i, j; double thr, L, dL; };   // dL = dL/ds
     struct FragEdge { int f, g; double lambda = 1.0; std::vector<FragContact> contacts; };
     struct FragVariant {

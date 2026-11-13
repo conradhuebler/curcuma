@@ -746,7 +746,7 @@ Found in the charge-model matrix of Nov 11, 2026 (binary 9d23c7fe, `-cache_topol
 - `-gfnff.rev_sqe_virtual_pairs true` gives bit-identical energies to the run without it on 12 sets (6057 runs, max difference 0.0 Eh); no warning at verbosity 2. Either the flag is not read on this path or it needs a second switch (`rev_sqe_group_pairs_only`); not investigated.
 - kappa_O = kappa_H = 0.5 leaves the OH-...H2O energy unchanged (identical to 8 digits, n = 1) although it changes other WATER27 structures.
 - Global kappa 0.5 / 1.0 (H, C, N, O) worsens neutral water clusters (MAD 5.8 -> 38.7 / 48.9, n = 14) and the guard pool (1.39 -> 2.19 / 2.41, n = 294); it is no candidate for a default. Details: `chg1/BERICHT.md` of the session scratchpad.
-Next step: a test with `-gfnff.rev_charge_model sqe` against `eeq` on a charged two-fragment system (OH- + H2O, Cl- + H2O) at kappa 0, with the charge placement printed.
+Next step: a test with `-gfnff.rev_charge_model sqe` against `eeq` on a charged two-fragment system (OH- + H2O, Cl- + H2O) at kappa 0, with the charge placement printed. **Done, see #32** (Nov 13, 2026): (1) is the #17 cross-group pair, (2) was a null test, (3) was a lost-parameter bug, fixed.
 
 ### 28. Charged H-bond complexes and ion pairs: CHB6 is EEQ delocalisation onto a bonded metal cation, IL16 with +-1 keeps a uniform +20, fractional fragment charges refuted; opt-in `charge_groups metal_ions` (Nov 12, 2026)
 
@@ -785,7 +785,37 @@ n = 4 does not separate it), a test set with several ion pairs / counter-ion sol
 
 ### 31. Diagnostics and charge placement of charged cells (Nov 12, 2026, found by the hb_qassist virial test, no change)
 
-(A) `frag_charge_model reference` puts the net charge on the fragment of atom 1; with a water first in the file `hb_qassist` (default on in revgfnff) silently drops out for an ion elsewhere (E_hbq = 0, energy 0.17 Eh higher, n = 1 cluster): needs a warning or an ion-first rule. (B) In `ensemble` mode `HBQAssistEnergy()`, `getWorkspace()->gradient()` and the verbosity 2 component print show the master placement only (E_hbq = 0), the final energy and `GFNFF::Gradient()` are right. (C) The virial of a charged cell needs `reference` (refused with `ensemble`); a charged-cell virial with two clusters in an empty cell agreed with FD to 1.3e-9 relative, so the Vault question "Virial in geladener periodischer Zelle" is not reproduced by this geometry (not investigated further). Test: `gfnff_hb_qassist_cell`.
+(A) `frag_charge_model reference` puts the net charge on the fragment of atom 1; with a water first in the file `hb_qassist` (default on in revgfnff) silently drops out for an ion elsewhere (E_hbq = 0, energy 0.17 Eh higher, n = 1 cluster): needs a warning or an ion-first rule. (B) In `ensemble` mode `HBQAssistEnergy()`, `getWorkspace()->gradient()` and the verbosity 2 component print show the master placement only (E_hbq = 0), the final energy and `GFNFF::Gradient()` are right. (C) The virial of a charged cell needs `reference` (refused with `ensemble`); a charged-cell virial with two clusters in an empty cell agreed with FD to 1.3e-9 relative, so the Vault question "Virial in geladener periodischer Zelle" is not reproduced by this geometry (not investigated further). Test: `gfnff_hb_qassist_cell`. **(A) warning and (B) blended diagnostics done in #32** (Nov 13, 2026).
+
+### 32. SQE defects of #27 and the charged-cell traps of #31: cross-group pair, null test, kappa lost in the ensemble variants (Nov 13, 2026)
+
+Mini set OH-/H2O (WATER27 OHmH2O and its atom permutation), Cl-/H2O both orders, H3O+/H2O, (H2O)2, IL16 230/231; matrix of
+469 GMTKN55 structures (WATER27 30, AHB21 63, CHB6 18, IL16 48, S66 198, S22 57, CARBHB12 36, SCONF 19; one run per
+structure, fresh directory, `-cache_topology false`) against a binary of 15fd8249. Detail: [REV_GFNFF_STAGE2.md](REV_GFNFF_STAGE2.md),
+last section; scratchpad `fable_sqe/BERICHT.md`.
+- **#27 (1), root-caused, no default change**: OH-...H2O `sqe` kappa 0 = `eeq` - 36.71 kcal/mol because the variant with the -1 on
+  OH- (and the reference rule with the ion first) perceives the bridging H...O (1.34 A) as a pass-2 bond while the constraint groups
+  stay the pass-1 fragments: one split-charge pair across two groups moves 0.62 e (Known Issue #17 class, SQE_INVARIANT_STATUS.md).
+  `-gfnff.rev_sqe_group_pairs_only true`: WATER27/AHB21/CHB6 `sqe` kappa 0 identical to `eeq` to < 1e-8 Eh (111/111); IL16 230/231 keep
+  4.4e-6 Eh, which is not SQE (below). Flipping the default is the operator decision of Sep 25, 2026 (recommended setting favours yes;
+  harris without window loses BH76_anionic 62 -> 76); not done here.
+- **#27 (2), no defect**: `rev_sqe_virtual_pairs` acts only on a merged ensemble corner; the Nov 11 matrix had none
+  (`frag_charge_s_max` 1.0). Cl2- 3.0 A, s_max 1.2: -4.39 -> -9.81 kcal/mol vs the reference rule (n = 1); it reaches the variants.
+- **#27 (3), bug fixed**: `fragVariant()` dropped the `gfnff` sub-object, `MergeJson()` lowercased the flat mixed-case keys, so
+  `rev_sqe_kappa_{H,C,N,O,F,Cl}` were 0 in every ensemble variant (kappa had no lever on any charged multi-fragment system). Fixed by
+  passing the resolved flat keys as the sub-object. Effect at kappa_O = kappa_H = 0.5: WATER27 11/30, AHB21 19/63, CHB6 1/18 change
+  (up to 238 kcal/mol on H3O+(H2O)6; the neutral 310 guard structures and IL16 48/48 unchanged, every `eeq`/`gfnff` default bitwise 469/469).
+  FD gate (Richardson, h 0.002 A) 4.3e-10 Eh/A on OH-...H2O ensemble kappa 0.5, with group pairs, `eeq` default, Cl-/H2O kappa 0.5 and
+  the reference-rule warning path (n = 5 systems); permutation OH-/H2O identical.
+- **#31 (A)**: one warning at verbosity 1 when `frag_charge_model reference` charges the fragment of atom 1 while the free EEQ puts the
+  charge on another fragment and `hb_qassist`/`charge_groups`/`ion_q2_k` is on (Cl- behind a water: -0.40 vs -0.60 e; OH- behind a
+  water: -0.46 vs -0.54 e). **(B)**: `HBQAssistEnergy()`/`HBCoopEnergy()`/`IonQ2Energy()` blend over the variants; the verbosity-2 block
+  names the component table as master placement and prints the blended Coulomb/HB/HBq/HBcoop/Q2. `getWorkspace()->gradient()` stays the
+  master's (documented, not changed).
+- **Open (side finding)**: IL16 230/231 `eeq` vs `sqe` 4.4e-6 Eh: the first single point reuses the initialisation Phase-2 charges
+  (solved with the topology CN), the SQE path re-solves with the energy CN; the two CN differ on these two contact ion pairs. Which
+  charge set the workspace energy should see (and whether an MD step 2 then jumps by 4e-6 Eh) is untested; affects `gfnff` too
+  (reference parity validated at 1e-4 Eh only).
 
 ## How to add to this list
 

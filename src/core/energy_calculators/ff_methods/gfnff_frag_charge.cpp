@@ -175,6 +175,11 @@ void addScaled(FFEnergyComponents& a, const FFEnergyComponents& b, double w)
     a.atm += w * b.atm; a.batm += w * b.batm; a.stors += w * b.stors; a.over_coord += w * b.over_coord;
     a.sqe_hardness += w * b.sqe_hardness;
     a.disp_tail += w * b.disp_tail;  // Nov 2026 (A3c)
+    // Claude Generated (Nov 13, 2026, TODO #31 B): the rev-gfnff H-bond / ion components were missing
+    // here, so HBQAssistEnergy() & co. could only report the master placement (E_hbq = 0 when the
+    // reference rule charges the wrong fragment). Diagnostics only; the energy and gradient blend
+    // never read these fields.
+    a.hbcoop += w * b.hbcoop; a.hbq += w * b.hbq; a.ionq2 += w * b.ionq2; a.hbond_coop += w * b.hbond_coop;
     a.hbond_case1 += w * b.hbond_case1; a.hbond_case2 += w * b.hbond_case2;
     a.hbond_case3 += w * b.hbond_case3; a.hbond_case4 += w * b.hbond_case4;
 }
@@ -290,6 +295,14 @@ GFNFF* GFNFF::fragVariant(const std::string& key, const std::vector<int>& group_
     p["cache_topology"] = false;
     p["frag_charge_model"] = "reference";
     p["print_timing"] = false;
+    // Claude Generated (Nov 13, 2026, TODO #27 (3)): the GFNFF constructor passes an unknown flat key
+    // through MergeJson(), which LOWERCASES it (global.h), and only the keys of a "gfnff" sub-object are
+    // promoted with their original spelling. Without a sub-object every mixed-case PARAM - today the six
+    // rev_sqe_kappa_{H,C,N,O,F,Cl} - arrived in the variant as "rev_sqe_kappa_o" and read back as 0:
+    // kappa had no effect on any charged multi-fragment system (OH-...H2O identical to 8 digits at
+    // kappa 0.5 while the master solved with kappa 0.53 Eh). Hand the flat copy over as the sub-object
+    // too, so the variant promotes exactly the master's resolved keys.
+    p["gfnff"] = p;
     auto sub = std::make_unique<GFNFF>(p);
     sub->setThreadCount(m_threads);
     sub->setFragmentOverride(group_of_atom, ngroups, qgroup);
@@ -1011,6 +1024,76 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master)
                 CurcumaLogger::info(fmt::format("  variant {:<40s} weight {:.6f}  E - E(reference rule) = {:+.4f} kcal/mol",
                     m_frag_variants[v].key, a[v], (m_frag_variants[v].energy - e_master) * 627.5094740631));
         CurcumaLogger::info(fmt::format("  blended E = {:.10f} Eh, E - E(reference rule) = {:+.4f} kcal/mol", E, (E - e_master) * 627.5094740631));
+        // Claude Generated (Nov 13, 2026, TODO #31 B): the component table printed above by
+        // calculationSingle() is the MASTER placement (reference rule); the blended components
+        // (same weights as the energy) are the ones the *Energy() accessors return.
+        CurcumaLogger::info(fmt::format("  component table above = master placement only; blended: Coulomb {:+.10f}, H-bonds {:+.10f}, "
+                                        "HB charge-assisted {:+.10f}, HB cooperativity {:+.10f}, ion-pair Q2 {:+.10f} Eh",
+            comp.coulomb, comp.hbond, comp.hbq, comp.hbcoop, comp.ionq2));
     }
     return E;
+}
+
+void GFNFF::warnReferenceChargePlacement(const TopologyInfo& topo_info, const EEQSolver::TopologyInput& eeq_topology_input,
+                                         CxxThreadPool* pool) const
+{
+    // Claude Generated (Nov 13, 2026, TODO #31 A). The reference rule puts the whole net charge on
+    // the fragment of atom 1. The rev-gfnff terms that react to an ion - hb_qassist (default on with
+    // revgfnff), charge_groups, ion_q2_k - then act on THAT fragment; with a water written first and
+    // the ion elsewhere they silently see no ion (E_hbq = 0, 0.17 Eh on one cluster). Cheap check,
+    // once per instance: one free single-constraint Phase-1 solve (the same probe the ensemble uses
+    // for its placement pre-selection); if the free charge concentrates on another fragment, warn.
+    // Diagnostics only: nothing numerical is read from the probe, the caches it touches are keyed on
+    // geometry + CN and rebuilt by the next solve exactly as before.
+    if (m_frag_warned_placement || m_atomcount < 2 || !m_eeq_solver)
+        return;
+    const std::string hbq_mode = m_parameters.value("hb_qassist", std::string("auto"));
+    const bool hbq_on = (hbq_mode == "on") || (hbq_mode == "auto" && m_rev_settings.enabled);
+    const bool groups_on = !m_user_groups.empty() || m_auto_charge_groups;
+    const bool ionq2_on = m_parameters.value("ion_q2_k", 0.0) != 0.0;
+    if (!(hbq_on || groups_on || ionq2_on))
+        return;
+    if (static_cast<int>(topo_info.fraglist.size()) != m_atomcount || topo_info.nfrag < 2)
+        return;
+    m_frag_warned_placement = true;
+    EEQSolver::TopologyInput ti = eeq_topology_input;
+    ti.nfrag = 1;
+    ti.fraglist.assign(m_atomcount, 1);
+    ti.qfrag = { static_cast<double>(m_charge) };
+    Vector qfree;
+    {
+        FragQuiet quiet(0);
+        m_eeq_solver->invalidateCholeskyCache();
+        m_eeq_solver->invalidateMatrixCache();
+        try {
+            qfree = m_eeq_solver->calculateTopologyCharges(m_atoms, m_geometry_bohr, m_charge,
+                topo_info.coordination_numbers, ti, true, pool, m_threads);
+        } catch (...) {
+            qfree = Vector();
+        }
+        m_eeq_solver->invalidateCholeskyCache();
+        m_eeq_solver->invalidateMatrixCache();
+    }
+    if (qfree.size() != m_atomcount)
+        return;
+    std::vector<double> qf(topo_info.nfrag, 0.0);
+    std::vector<int> nf(topo_info.nfrag, 0), first(topo_info.nfrag, -1);
+    for (int i = 0; i < m_atomcount; ++i) {
+        const int f = topo_info.fraglist[i] - 1;
+        if (f < 0 || f >= topo_info.nfrag) continue;
+        qf[f] += qfree(i);
+        nf[f]++;
+        if (first[f] < 0) first[f] = i;
+    }
+    const double sgn = (m_charge > 0) ? 1.0 : -1.0;
+    int carrier = 0;
+    for (int f = 1; f < topo_info.nfrag; ++f)
+        if (sgn * qf[f] > sgn * qf[carrier]) carrier = f;
+    if (carrier == 0)
+        return;
+    CurcumaLogger::warn(fmt::format(
+        "GFN-FF: frag_charge_model reference puts the net charge {:+d} on the fragment of atom 1 ({} atoms, free EEQ share {:+.2f} e), "
+        "but the free EEQ puts {:+.2f} e on fragment {} ({} atoms, first atom {}); hb_qassist / charge_groups / ion_q2 act on the "
+        "charged fragment only. Write the ion first, or use -gfnff.frag_charge_model ensemble or -gfnff.charge_groups.",
+        m_charge, nf[0], qf[0], qf[carrier], carrier + 1, nf[carrier], first[carrier] + 1));
 }

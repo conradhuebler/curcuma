@@ -776,3 +776,37 @@ Built on the operator's decision; `X2_COMPRESSED_SURVEY_STATUS.md` section 8.
   (incl. the SN2 TS, after an ellipsoid block added for BH76/clch3clts), AHB21 and CHB6 are untouched.
 - **Not covered.** Halogen react-mode forming is unchanged.
 - **Recommended.** Add `-gfnff.rev_excess_bond_extend 1.8` to the settings above.
+
+## TODO #27 / #31 resolved: SQE at kappa = 0 vs `eeq` on charged multi-fragment systems, kappa lost in the ensemble variants (2026-11-13)
+
+Scratchpad `fable_sqe/BERICHT.md`; TODO #32 holds the numbers. Three findings, two code changes, one operator decision.
+
+- **(1) OH-...H2O, sqe kappa 0 = eeq - 36.7 kcal/mol: the Known-Issue-#17 cross-group pair, not a placement
+  defect.** With the -1 on the OH- fragment (ensemble variant, or the reference rule with the ion written first) pass 2
+  perceives the bridging H...O (1.34 A) as a bond; the EEQ constraint groups stay the pass-1 fragments, so the Phase-2
+  split-charge pair H1-O4 moves 0.62 e across the group border. `-gfnff.rev_sqe_group_pairs_only true` restores
+  `eeq` to 1e-8 Eh (and the master, which has no cross pair, was identical all along). Same mechanism as
+  `test_cases/revgfnff/_log/SQE_INVARIANT_STATUS.md` (Sep 25, 2026). Whether the flag becomes the default of the
+  `sqe` model stays the operator decision recorded there; nothing was flipped.
+- **(2) `rev_sqe_virtual_pairs` "without effect" was a null test**: the flag only chains the bond-graph components of a
+  MERGED ensemble corner, and the Nov 11 matrix ran at `frag_charge_s_max` 1.0 (no window, no merged corner).
+  Cl2- at 3.0 A with `-gfnff.frag_charge_s_max 1.2`: -4.39 -> -9.81 kcal/mol against the reference rule (n = 1). It is
+  read, and it reaches the variants.
+- **(3) kappa had no effect on any charged multi-fragment system - a real bug, fixed.** `fragVariant()` erased the
+  `gfnff` sub-object, so the flat keys went through `MergeJson()` (global.h), which lowercases a key it does not know:
+  `rev_sqe_kappa_O` arrived as `rev_sqe_kappa_o` and read back as 0 in every variant. Only the six mixed-case
+  PARAMs (`rev_sqe_kappa_{H,C,N,O,F,Cl}`) were affected; the variant now receives the master's resolved keys as its
+  `gfnff` sub-object. OH-...H2O at kappa_O = kappa_H = 0.5: -1.85006699 (before, kappa silently 0) ->
+  -1.76762198 Eh. FD gate 4.3e-10 Eh/A, permutation identical, `gfnff` and `revgfnff` defaults bitwise unchanged.
+- **#31 (A)**: with `frag_charge_model reference`, a charged multi-fragment system and an ion-aware term on
+  (`hb_qassist`, `charge_groups`, `ion_q2_k`), one free single-constraint Phase-1 solve checks whether the free EEQ
+  puts the charge on another fragment than atom 1's; if so, one warning names both fragments. Never runs for the
+  ensemble master, a variant, plain `gfnff` or a neutral system.
+- **#31 (B)**: `HBQAssistEnergy()`, `HBCoopEnergy()`, `IonQ2Energy()` return the energy-weighted blend when the
+  ensemble is active (the fields were missing from the blend); the verbosity-2 ensemble block now says that the
+  component table above is the master placement and prints the blended Coulomb / HB / HBq / HBcoop / Q2.
+  `getWorkspace()->gradient()` remains the master's; `GFNFF::Gradient()` is the blended one (unchanged).
+- **Side finding (no change)**: IL16 230/231 `eeq` vs `sqe` 4.3e-6 Eh is not SQE. The first single point reuses the
+  initialisation Phase-2 charges ("Skipping redundant Phase-2 EEQ"), solved with the topology CN
+  (`topo_info.coordination_numbers`); the SQE path always re-solves with `m_last_cn`. The two CN differ on these two
+  ion pairs only; which charge set the workspace energy should use is open (TODO #32).
