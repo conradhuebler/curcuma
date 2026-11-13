@@ -827,7 +827,7 @@ last section; scratchpad `fable_sqe/BERICHT.md`.
 
 ### 33. Sugar ring puckering and anomeric torsion: not a torsion-term problem; opt-in `rev_tors_occo_gauche` / `rev_tors_anomeric` do not carry (Nov 13, 2026)
 
-🤖 AI-measured, ⚙️ machine-tested; the two opt-in switches exist only on the branch `feature/sugar-ring-torsion` (not merged, commit kept for reference); the data and the diagnosis are in `revgfnff`; detail in [REV_GFNFF_SUGAR_TORSION.md](REV_GFNFF_SUGAR_TORSION.md). Term split of the ring
+🤖 AI-measured, ⚙️ machine-tested; the two opt-in switches are merged (Nov 13, 2026, default 0, INACTIVE: no lasting benefit, kept for documentation and further work; branch `feature/sugar-ring-torsion`); data and diagnosis likewise; detail in [REV_GFNFF_SUGAR_TORSION.md](REV_GFNFF_SUGAR_TORSION.md). Term split of the ring
 classes (per-sugar centred, n = 58/46 beta 1C4/4C1): the 1C4 over-stabilisation (-4.9 kcal/mol against DLPNO) is Coulomb -4.3,
 non-bonded repulsion -3.2, H-bond -1.7, dispersion -1.1; the dihedral term works against it (+2.1). Two opt-in n = 2 torsion
 entries (O-C(sp3)-C(sp3)-O gauche term, O-C(acetal)-O-R anomeric term, kcal/mol of effective barrier, default 0, revgfnff only,

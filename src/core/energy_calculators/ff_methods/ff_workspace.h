@@ -577,6 +577,12 @@ struct RevSettings {
     /// The scan drops a fading well at w < rev_bo_break on the premise that it is ~0 there; the
     /// unweighted mg3 H-H well is still -270 kJ/mol at 1.6 A. false = legacy (unweighted).
     bool fading_well_weight = true;
+    /// rev-gfnff sugar torsion candidates (Claude Generated, Nov 13, 2026; docs/REV_GFNFF_SUGAR_TORSION.md).
+    /// Both are read in GFNFF::generateTorsionsNative() only (extra n = 2, phi0 = 90 deg entries of the
+    /// ordinary torsion list, kcal/mol); 0 = no entry = bit-identical to the state before. Gated on
+    /// `enabled`, so plain gfnff never sees them.
+    double tors_occo_gauche = 0.0;  ///< V of the O-C(sp3)-C(sp3)-O gauche term, kcal/mol
+    double tors_anomeric = 0.0;     ///< V of the O-C(acetal)-O-R gauche term, kcal/mol
     /// rev-gfnff (Claude Generated, Oct 18, 2026; test_cases/revgfnff_gradient_defects/c2): transition
     /// coordinate s(u) of the corner blend as the quintic smootherstep 6u^5 - 15u^4 + 10u^3 (C2: s' and s''
     /// vanish at both window ends) instead of the cubic smoothstep 3u^2 - 2u^3 (C1: the curvature jumps by

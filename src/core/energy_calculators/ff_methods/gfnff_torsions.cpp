@@ -1692,6 +1692,7 @@ std::pair<std::vector<Dihedral>, std::vector<Dihedral>> GFNFF::generateTorsionsN
 
     int torsion_count = 0;
     int extra_torsion_count = 0;
+    int rev_tors_count = 0;  // rev-gfnff sugar torsion candidates (Nov 13, 2026), see STEP 7C
 
     // Claude Generated Fix (2025-12-12): Add duplicate tracking to prevent torsion explosion
     // Problem: Dimethyl ether (CH3OCH3) generates 132 torsions instead of ~15 due to duplicates
@@ -1922,6 +1923,66 @@ std::pair<std::vector<Dihedral>, std::vector<Dihedral>> GFNFF::generateTorsionsN
                 }
 
                 // ==========================================================
+                // STEP 7C: rev-gfnff sugar torsion candidates (Claude Generated, Nov 13, 2026)
+                // ==========================================================
+                // Opt-in (-gfnff.rev_tors_occo_gauche, -gfnff.rev_tors_anomeric, kcal/mol, default 0),
+                // revgfnff only. Each adds an ordinary torsion entry n = 2, phi0 = 90 deg, so the kernel
+                // (calcDihedrals: E = V (1 + cos(n (phi - phi0) + pi)) x damping) gives V (1 + cos 2 phi):
+                // gauche (+-60 deg) costs 0.5 V, anti and syn 2 V. Physics: the gauche effect of vicinal
+                // O-C-C-O (n(O) -> sigma*(C-O) hyperconjugation; GFN-FF has only the ACYCLIC n = 1 extra
+                // torsion of STEP 7B, so ring C-C bonds carry no gauche preference at all) and the
+                // generalised anomeric effect of O-C-O-R around an acetal carbon. With the Fortran atom
+                // order (l, j, k, i) the kernel's phi is -phi(i,j,k,l); the term is even in phi, so the
+                // sign does not matter. Nothing here runs when both values are 0 (bit-identical).
+                // Docs: docs/REV_GFNFF_SUGAR_TORSION.md.
+                if (m_rev_settings.enabled
+                    && (m_rev_settings.tors_occo_gauche != 0.0 || m_rev_settings.tors_anomeric != 0.0)) {
+                    const int zi = m_atoms[i], zj = m_atoms[j], zk = m_atoms[k], zl = m_atoms[l];
+                    // The kernel multiplies every torsion by the three-distance damping of the reference
+                    // (1/(1 + (r^2/rcut)^2) per pair, rcut = atcutt (rcov_a + rcov_b)^2 with the 4/3-scaled D3
+                    // radii, on the two 1,3 distances and the central bond), which is about 0.003 for a
+                    // bonded O-C-C-O chain. So that V means kcal/mol of the EFFECTIVE barrier, V is divided
+                    // by that damping evaluated once at ideal distances (1,3 pairs 2.40 A, central bond
+                    // r_c): a constant per element quartet, independent of the input geometry.
+                    auto ideal_damping = [&](double r_central_A) {
+                        const double atcutt = T().gen.atcutt;
+                        auto rcov = [&](int z) { return GFNFFParameters::covalent_rad_d3[z - 1] * (4.0 / 3.0); };
+                        auto f = [&](int za, int zb, double r_A) {
+                            const double r2 = std::pow(r_A * GFNFFParameters::gfnff_aatoau, 2);
+                            const double rcut = atcutt * std::pow(rcov(za) + rcov(zb), 2);
+                            return 1.0 / (1.0 + std::pow(r2 / rcut, 2));
+                        };
+                        return f(zl, zj, 2.40) * f(zj, zk, r_central_A) * f(zk, zi, 2.40);
+                    };
+                    auto push_twofold = [&](double v_kcal, double r_central_A, const char* tag) {
+                        Dihedral rd;
+                        rd.type = 3;
+                        rd.i = l; rd.j = j; rd.k = k; rd.l = i;   // Fortran convention as in STEP 7
+                        rd.n = 2;
+                        rd.V = CurcumaUnit::Energy::kcalmol_to_hartree(v_kcal) / ideal_damping(r_central_A);
+                        rd.phi0 = 0.5 * M_PI;
+                        rd.is_extra = false;
+                        rd.is_nci = false;
+                        dihedrals.push_back(rd);
+                        rev_tors_count++;
+                        if (CurcumaLogger::get_verbosity() >= 3)
+                            CurcumaLogger::info(fmt::format("REV_TORS_DEBUG | {} | 2 | {} | {} | {} | {} | 90.00 | {:.6f} | {:.6f}",
+                                tag, l, j, k, i, rd.V, phi));
+                    };
+                    // (a) O-C(sp3)-C(sp3)-O, ring or acyclic
+                    if (m_rev_settings.tors_occo_gauche != 0.0 && zi == 8 && zl == 8 && zj == 6 && zk == 6
+                        && hybridization[j] == 3 && hybridization[k] == 3)
+                        push_twofold(m_rev_settings.tors_occo_gauche, 1.53, "OCCO");
+                    // (b) O-C-O-R with the central sp3 carbon carrying both oxygens (acetal / glycosidic C)
+                    if (m_rev_settings.tors_anomeric != 0.0) {
+                        const bool acetal_j = (zj == 6 && hybridization[j] == 3 && zk == 8 && zi == 8);  // i(O)-j(C)-k(O)-l
+                        const bool acetal_k = (zk == 6 && hybridization[k] == 3 && zj == 8 && zl == 8);  // i-j(O)-k(C)-l(O)
+                        if (acetal_j || acetal_k)
+                            push_twofold(m_rev_settings.tors_anomeric, 1.43, "OCOR");
+                    }
+                }
+
+                // ==========================================================
                 // STEP 7B: Extra sp3-sp3 torsion (n=1 gauche)
                 // ==========================================================
                 // Claude Generated (Feb 10, 2026): Merged into primary loop to match Fortran
@@ -2057,6 +2118,9 @@ std::pair<std::vector<Dihedral>, std::vector<Dihedral>> GFNFF::generateTorsionsN
             int primary_count = torsion_count;
             CurcumaLogger::result(fmt::format("GFN-FF torsions: {} primary (n=2,3), {} extra sp3-sp3 (n=1)",
                                                primary_count, extra_torsion_count));
+            if (rev_tors_count > 0)
+                CurcumaLogger::result(fmt::format("rev-gfnff sugar torsion candidates: {} entries (n=2, phi0=90; occo {} / anomeric {} kcal/mol)",
+                                                   rev_tors_count, m_rev_settings.tors_occo_gauche, m_rev_settings.tors_anomeric));
         }
 
         // Debug output for analysis
