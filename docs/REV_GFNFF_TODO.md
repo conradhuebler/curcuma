@@ -787,6 +787,26 @@ n = 4 does not separate it), a test set with several ion pairs / counter-ion sol
 
 (A) `frag_charge_model reference` puts the net charge on the fragment of atom 1; with a water first in the file `hb_qassist` (default on in revgfnff) silently drops out for an ion elsewhere (E_hbq = 0, energy 0.17 Eh higher, n = 1 cluster): needs a warning or an ion-first rule. (B) In `ensemble` mode `HBQAssistEnergy()`, `getWorkspace()->gradient()` and the verbosity 2 component print show the master placement only (E_hbq = 0), the final energy and `GFNFF::Gradient()` are right. (C) The virial of a charged cell needs `reference` (refused with `ensemble`); a charged-cell virial with two clusters in an empty cell agreed with FD to 1.3e-9 relative, so the Vault question "Virial in geladener periodischer Zelle" is not reproduced by this geometry (not investigated further). Test: `gfnff_hb_qassist_cell`.
 
+### 32. Sugar ring puckering and anomeric torsion: not a torsion-term problem; opt-in `rev_tors_occo_gauche` / `rev_tors_anomeric` do not carry (Nov 13, 2026)
+
+🤖 AI-measured, ⚙️ machine-tested; detail in [REV_GFNFF_SUGAR_TORSION.md](REV_GFNFF_SUGAR_TORSION.md). Term split of the ring
+classes (per-sugar centred, n = 58/46 beta 1C4/4C1): the 1C4 over-stabilisation (-4.9 kcal/mol against DLPNO) is Coulomb -4.3,
+non-bonded repulsion -3.2, H-bond -1.7, dispersion -1.1; the dihedral term works against it (+2.1). Two opt-in n = 2 torsion
+entries (O-C(sp3)-C(sp3)-O gauche term, O-C(acetal)-O-R anomeric term, kcal/mol of effective barrier, default 0, revgfnff only,
+FD 5.9e-6 Eh/A = the off floor, permutation 0.0, 729/729 energies bitwise with the switches off) were fitted on the train half:
+k_occo +0.22 buys 0.02 of test SD and costs 0.05 MAD; k_anom comes out -0.47 (AGAINST the anomeric effect), buys 0.09 SD / 0.05 rho
+on test and makes both alpha sugars worse in leave-one-sugar-out; SCONF 1.78 -> 1.90 with both, all other guard sets and WATER27
+neutral (5.7739) untouched. Independent fit source, r2SCAN-3c model compounds (`methoxytetrahydropyran-r2scan3c-frames6`, `dimethoxycyclohexane-r2scan3c-frames2`, `dimethoxyethane-occo-scan-r2scan3c-frames7`): revgfnff
+over-prefers anti O-C-C-O by 0.45 (trans-1,2-dimethoxycyclohexane) / 0.66 kcal/mol (1,2-dimethoxyethane at 60 deg), consistent
+with k_occo 0.2-0.4 but too small to matter for the sugars; 2-methoxytetrahydropyran reproduces the sugar errors without any
+hydroxyl: equatorial exo-anomeric rotamer (g-) 3.1 kcal/mol too high against g+ (r2SCAN-3c -2.36, revgfnff +0.75; carriers
+non-bonded repulsion +1.3, dihedral +1.1, BATM +0.5), axial/equatorial balance 2.4 too axial (BATM +2.4, Coulomb +1.3), equatorial
+t rotamer 4.6 too high (Coulomb +1.9, BATM +2.1, dihedral +1.9). No torsion function of phi alone can separate g+ from g- (both
+gauche). Next: the 1,3/1,4 non-bonded terms (BATM, repulsion, Coulomb) of the acetal unit against the 15-frame model set and the
+S30L-style term dump; measurement missing: r2SCAN-3c or DLPNO scans of the OMe rotation in both anomers (not only minima) and the
+1,3-diaxial O...O interaction (cyclohexane-1,3-diol / 1,3-dimethoxycyclohexane ax/eq) to separate the 1C4 Coulomb/repulsion error
+from the H-bond term.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

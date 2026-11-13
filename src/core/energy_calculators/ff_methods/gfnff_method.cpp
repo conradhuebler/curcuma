@@ -4779,6 +4779,10 @@ std::string GFNFF::computeTopologyFingerprint() const
             data += ",xrc=1";
         if (m_rev_pi_excess)   // P3 pi* prototype (Sep 25, 2026): changes the Phase-1 charges under flat
             data += ",xpi=1";
+        // sugar torsion candidates (Nov 13, 2026): extra entries of the cached torsion list; appended
+        // only when set, so every existing fingerprint is unchanged
+        if (rv.tors_occo_gauche != 0.0 || rv.tors_anomeric != 0.0)
+            data += fmt::format("|TORS={:.6f},{:.6f}", rv.tors_occo_gauche, rv.tors_anomeric);
     }
     // Nov 2026 (A4c): the cell is part of the key, appended ONLY when one is active, so the
     // fingerprint (and every existing cache file) without a cell is unchanged. A topology built
@@ -16046,6 +16050,13 @@ void GFNFF::setupRevSettings()
     rv.over_partner_weight = m_parameters.value("rev_over_partner_weight", false);
     // Claude Generated (Oct 17, 2026, 5c): see RevSettings::fading_well_weight. Hardcoded fallback = default.
     rv.fading_well_weight = m_parameters.value("rev_fading_well_weight", true);
+    // Claude Generated (Nov 13, 2026): sugar torsion candidates, see RevSettings. Hardcoded fallback = default (0 = off).
+    rv.tors_occo_gauche = m_parameters.value("rev_tors_occo_gauche", 0.0);
+    rv.tors_anomeric = m_parameters.value("rev_tors_anomeric", 0.0);
+    if (!std::isfinite(rv.tors_occo_gauche) || !std::isfinite(rv.tors_anomeric))
+        throw std::runtime_error("GFN-FF: rev_tors_occo_gauche / rev_tors_anomeric must be finite numbers (kcal/mol)");
+    if (!rv.enabled && (rv.tors_occo_gauche != 0.0 || rv.tors_anomeric != 0.0))
+        CurcumaLogger::warn("rev-gfnff: rev_tors_occo_gauche / rev_tors_anomeric have no effect while rev_enabled is false (use -method revgfnff)");
     // Claude Generated (Oct 18, 2026, gradient defects): see m_react_slot_eeq. Hardcoded fallback = default.
     m_rev_react_eeq_sync = m_parameters.value("rev_react_eeq_sync", true);
     // Claude Generated (Oct 18, 2026, c2): see RevSettings::window_c2. Hardcoded fallback = default.
