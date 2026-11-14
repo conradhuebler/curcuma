@@ -563,6 +563,16 @@ struct RevSettings {
     /// (S30L-CI 30: Na bo_sum 12.3, +6410 kcal/mol; MOR41 ED36/PR36 Mo +5300). The valence table's
     /// Val = 6 for metals ('effectively no penalty') did not hold. true = legacy.
     bool over_metal_pairs = false;
+    /// Claude Generated (Nov 14, 2026, TODO #35): count pairs with a metal end (PeriodicTable::getMetalType > 0)
+    /// in the VALENCE-SHARE sums S_i and scale their own well by the share. true (default, legacy): a
+    /// water oxygen bonded to a metal reads S_O = 3 against Val_Z = 2; up to metal CN 5 the donor rule
+    /// hides it (the metal, Val_Z 6, has a free site, so the O gets cap 1), at CN 6 the rule stops and
+    /// every O-H and M-O well of the complex is multiplied by f_O ~ 0.67-0.74: +434 to +537 kcal/mol
+    /// in the bond term of M(H2O)6, M = Li, Na, K, Mg, Ca (measured, docs/REV_GFNFF_ANION_HB.md
+    /// section 11). false: a metal contact is not a sigma partner of the ligand atom - the same
+    /// decision over_metal_pairs makes for E_over - the pair claims no valence, counts as no settled
+    /// partner and its well keeps c = 1.
+    bool share_metal_pairs = true;
     /// Claude Generated (Oct 17, 2026, TS calibration, test_cases/revgfnff_share_onium/REPORT_ts.md): weight
     /// every partner j in atom i's over-coordination sum by g_j = min(1, Val_j / bo_sum_j), the partner's own
     /// share factor on the b2 bond order (shareMinOne, C1). A migrating H between two heavy atoms has
@@ -1438,6 +1448,7 @@ private:
     /// exactly 1 for a 1,3 contact and reduces to the plain share for a genuine bond. A pair with
     /// g = 0 keeps its own term, exactly as the over-coordination term keeps its 1,3 repulsion.
     std::vector<double> m_rev_share_g;      ///< g_p (per pair, m_bonds order)
+    std::vector<char> m_rev_share_skip;     ///< 1 = pair outside the share (metal end, RevSettings::share_metal_pairs false); m_bonds order
     std::vector<double> m_rev_share_dg;     ///< dE/dg_p, accumulated by calcBonds
     std::vector<double> m_rev_share_gclip;  ///< dg_p/d t_p = -shareClipD(1 - t_p)
     std::vector<double> m_rev_share_sig;    ///< sigma_p = shareSettled(b_p)

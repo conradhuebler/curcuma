@@ -16176,6 +16176,9 @@ void GFNFF::setupRevSettings()
     // the flags around it - the hardcoded fallback here IS the default.
     rv.over_budget = m_parameters.value("rev_over_budget", true);
     rv.over_metal_pairs = m_parameters.value("rev_over_metal_pairs", false);
+    // Claude Generated (Nov 14, 2026, TODO #35): see RevSettings::share_metal_pairs. Hardcoded fallback = default
+    // (true = legacy, the metal pair stays in the valence share).
+    rv.share_metal_pairs = m_parameters.value("rev_share_metal_pairs", true);
     // Claude Generated (Oct 17, 2026, TS calibration): see RevSettings::over_partner_weight. Same registry
     // caveat - the hardcoded fallback here IS the default (false = plain sum, bit-identical).
     rv.over_partner_weight = m_parameters.value("rev_over_partner_weight", false);
@@ -16279,6 +16282,7 @@ void GFNFF::setupRevSettings()
     if (rev.contains("bo2_width")) rv.bo2_width = rev["bo2_width"].get<double>();
     if (rev.contains("over_k")) rv.over_k = rev["over_k"].get<double>();
     if (rev.contains("valence_share")) rv.valence_share = rev["valence_share"].get<bool>();
+    if (rev.contains("share_metal_pairs")) rv.share_metal_pairs = rev["share_metal_pairs"].get<bool>();  // TODO #35, Nov 2026
     if (rev.contains("over_shift")) rv.over_shift = rev["over_shift"].get<double>();
     if (rev.contains("bo_form")) { m_rev_bo_form = rev["bo_form"].get<double>(); rv.w_join = m_rev_bo_form; }
     if (rev.contains("bo2_form")) m_rev_bo2_form = rev["bo2_form"].get<double>();

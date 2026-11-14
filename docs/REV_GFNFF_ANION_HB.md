@@ -482,3 +482,90 @@ Operator decision Nov 12, 2026: `hb_qassist` is `auto` (on for `revgfnff`, off f
 ## 10. `metal_ions` as a default? Mg2+, Ca2+, six waters (Nov 13, 2026)
 
 Result of the preparation measurement (details and numbers in TODO #35, scratchpad `metal_ions/BERICHT.md`): the switch is not default-ready. Fires in 12 of 12 charged Mg2+/Ca2+ cases, silent for neutral metal systems (8 of 8 bitwise); Mg2+ MAD 342.7 -> 52.0 (n = 6, Spearman 1.00, relative error -30 %); Ca2+ 135.6 -> 58.2 against gfnff 55.8 (n = 6, three of six worse); CHB6 23.02 reproduced; Li+/Na+/K+ with six waters: revgfnff itself binds repulsively (+428 to +537 kcal/mol against -106 to -1 in gfnff, n = 3), the switch fixes Li+, Mg2+, Ca2+ but not Na+/K+. Correction to section 6: the CHB6 remainder at Li+ H2O and Li+ C6H6 is Coulomb (-30 / -71), not the M-L bond term. Criteria for a default ("not worse than gfnff in every sub-group, mean better"): met by CHB6, the held-out set of section 6 (n = 9, two worse) and Mg2+; not met by Ca2+ and by M(H2O)6. References r2SCAN-3c without counterpoise, symmetric (Td/Oh) start geometries.
+
+## 11. The M(H2O)6 defect is the valence share, not the bond term: opt-in `-gfnff.rev_share_metal_pairs false` (Nov 14, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested, **not** human production tested. Entry #35 in [REV_GFNFF_TODO.md](REV_GFNFF_TODO.md).
+Binary adf48799 (baseline) and the same plus this change; scripts, logs and the 13 new r2SCAN-3c geometries in the
+session scratchpad `fable_mh2o6/` (diag.py, scan6.py, sets_metal.py, fd.py, perm.py, accept.py, orca_n35.py,
+newset35/, ref35.json), report `fable_mh2o6/BERICHT.md`. Brief: which term carries the +470 kcal/mol of section 10,
+why does gfnff not have it, and is there a small, structurally justified correction?
+
+### 11.1 Diagnosis (term differences complex - ion - ligands, revgfnff against gfnff, `frag_charge_model reference`)
+
+- Only the **bond term** differs: Li/Na/K/Mg/Ca(H2O)6 +533.7 / +538.7 / +537.1 / +434.5 / +476.5 kcal/mol against
+  gfnff; angle, repulsion, Coulomb, dispersion, H-bond within 0.1, OverCoord 0.0 (metal pairs are outside E_over since
+  Oct 16, 2026, `rev_over_metal_pairs false`). At n <= 4 the bond term is within 1.8 of gfnff for every metal.
+- The share dump (`CURCUMA_SHAREDUMP=1`) names the mechanism: every water oxygen bonded to the metal carries
+  **S_O = 3.000** (two O-H and one O-M term weight, all 1.000) against **Val_Z = 2**. Up to metal CN 5 the donor rule
+  of the conserving share hides it: the metal (nominal valence 6 since the CHB6 fix) has a free site
+  (`nb_count < 5.5`), the oxygen counts as a donor and gets cap 1, Val_O = 3 = S_O, f_O = 1. At CN 6 the rule stops,
+  cap(O) falls to clip(Q_group) = 0.02-0.22, Val_O = 2.02-2.22 and **f_O = 0.674-0.740**; every O-H and M-O well of
+  the complex is multiplied by it (c = f_O f_H = f_O). Sum of D_p (1 - c_p) over the complex: 536.1 / 540.1 / 437.0 /
+  479.1 kcal/mol (Li, K, Mg, Ca) against the measured bond-term differences 533.7 / 537.1 / 434.5 / 476.5 - the
+  share accounts for the whole defect to 2.6 kcal/mol (the remainder is the rev CN-pair r0 correction, present at n <= 4
+  too). The metal itself is never shared (S_M = 6 = Val_Z(M)).
+- Why `charge_groups metal_ions` fixes Li/Mg/Ca and not Na/K (section 10): with the formal charge on the metal the
+  topology perceives **no** M-O bond for Li+, Mg2+, Ca2+ (0 of 6; S_O = 2, f = 1), but keeps all 6 for Na+/K+ (f_O =
+  0.667, cap 0 for a neutral water group). A charge effect on the topology, not on the term.
+- Gegenfragen. (i) "The Gaussian fallback for Na-O/K-O (no class-A pair) is the cause": refuted, Li-O has no class-A
+  entry either and is fine at n <= 4, and all five metals show the same defect at n = 6 with the same f. (ii) "The
+  over-coordination penalty": E_over = 0.0 in every row. (iii) "The CN-dependent r0 or the repulsion": < 0.1 kcal/mol
+  against gfnff. (iv) "It is a property of the geometry, not a step": the scan of the sixth water approaching
+  Na(H2O)5 (scan6.py, Na_w6 geometry, one water pulled along the Na-O axis) is smooth for 5 perceived Na-O bonds and
+  jumps by **+559 kcal/mol** where the sixth bond enters the topology (2.6 -> 2.7 A), against +17.7 for gfnff and
+  +19.4 with the correction: a step in the surface at every sixth coordination of an alkali or alkaline-earth ion.
+
+### 11.2 The switch: `-gfnff.rev_share_metal_pairs false` (default true = legacy, revgfnff only)
+
+`RevSettings::share_metal_pairs`, read in `FFWorkspace::prepareValenceShare()` (ff_workspace_gfnff.cpp): a pair with a
+metal end (`PeriodicTable::getMetalType > 0`: alkali, alkaline earth, d-block, main-group metals) is outside the share
+- it claims no valence on either end (w = 0 in S_i), counts as no settled partner (sigma = 0), and its own well keeps
+c = 1 (`m_rev_share_skip`, read by calcBonds and applyValenceShareGradient). The same decision `rev_over_metal_pairs`
+made for E_over; zero new parameters. With the flag true (default) the skip vector is empty and every expression is
+the former one bit for bit.
+
+| set | n | ref | gfnff | rev (off) | rev + switch | note |
+|---|---|---|---|---|---|---|
+| Li/Na/K/Mg/Ca(H2O)6 E_int error | 5 | r2SCAN-3c | +22.1 / +106.9 / +80.0 / -261.2 / +82.5 | +555.8 / +645.5 / +616.9 / +173.3 / +559.0 | **+19.7 / +104.5 / +76.8 / -263.8 / +79.9** | every metal 2-3 better than gfnff; the remaining Na/K/Ca errors are Coulomb (+66 / +66 / -72) and gfnff's own |
+| M(L)n, n <= 4, Li/Na/K/Mg/Ca, L = H2O, NH3, MeOH (sections 6, 10) | 25 | | | | 0 energies change | c was 1 already (donor rule) |
+| M(H2O)n, n = 1, 3, 5 (Li/Na/K), n = 3, 5 (Mg/Ca); new r2SCAN-3c geometries, fable_mh2o6/newset35 | 13 | r2SCAN-3c | e.g. Li -84 / -66 / -9, Na -12 / +14 / +75, K -27 / -13 / +48, Mg(3,5) -363 / -298, Ca(3,5) -20 / +47 | within 2 of gfnff | = rev (off) | f_O = 1.000 at every n <= 5, the defect is a step at n = 6 only (5 of 37 M(L)n systems move, all five n = 6); the Na/K error growing with n is Coulomb (+2 -> +67), gfnff's own |
+| CHB6 | 6 | | 51.36 | 52.73 | 52.73 | metal CN 1, nothing moves |
+| AL2X6 (bridging hydrides Al-H-Al) | 6 rx | | 59.01 | 140.19 | **58.63** | 5 reactions move, 5/5 closer to the reference, 5/5 better than gfnff |
+| ALK8 (Li/Na clusters, Li4Me4, Li5CH) | 8 rx | | 59.09 | 115.05 | 60.55 | 4 move: 003 (Li4Me4 -> 4 LiMe) -441 -> +3.6 (ref 131, gfnff 3.4), 005 better, 006 (Li5CH) 61.4 -> 90.1 against ref 66.3 (gfnff 86.9), 008 unchanged within 0.3; 2 better / 2 worse vs ref, set MAD 1.5 above gfnff |
+| MB16-43 (mindless, Li/Na/Mg/Al) | 42 rx | | 388.3 | 372.8 | **327.8** | 30 reactions move by up to 335 kcal/mol, 18 closer / 12 farther from the reference; GFN-FF is 300-500 off here either way |
+| MOR41 | 41 rx | DLPNO | 62.57 | 66.10 | **58.49** | 3 move (H2 adducts PR06 Cr(CO)5H2, PR07 W(CO)3(PR3)2H2, PR17 Ru-MeOH): 151.6 / 147.1 / 126.3 -> 36.4 / 26.5 / 49.9 against -23.2 / -16.2 / -16.1 (gfnff 119.4 / 104.3 / 5.7); 3/3 closer to the reference, reaction 17 stays 44 above gfnff |
+| ALKBDE10, DC13, DIPCS10, G21IP, G2RC, HEAVY28, HEAVYSB11, W4-11 | 285 structures with metal atoms | | | | 0 move | metal CN <= 5 or no shared ligand atom (Pb/Bi hydrides: the H has one partner) |
+| S66, S22, CARBHB12, SCONF, ACONF, BUT14DIOL, Amino20x4, PCONF21, HAL59, PNICO23, WATER27, AHB21, IL16 | all | | | | 0 by construction | element scan over every GMTKN55 structure: no metal atom in any of these subsets; 4 metal-free probes bitwise |
+
+Where the share moved (AL2X6, ALK8, MB16-43, MOR41) the shared atom was a bridging hydride, a carbon with 5-6 Li
+partners or a dihydrogen ligand's H - i.e. an atom whose electron-poor metal contacts the share had counted as full
+sigma partners. In every one of those sets the reference does not support the share (the defect was +80 to +445
+kcal/mol against gfnff); ALK8_006 is the one reaction where the shared well happened to be closer to the reference.
+
+### 11.3 Acceptance (CPU, machine)
+
+- Bitwise, switch off, against the adf48799 binary: gfnff and revgfnff, 1 and 4 threads, energy (15 digits) and
+  gradient md5 on 11 structures (Li/Na/Mg(H2O)6, Ca(H2O)4, K(H2O)2, CHB6/22, CHB6/25, WATER27 H2O6b, AHB21/3, S66/01,
+  SCONF C1): **44/44**; switch on for the 4 metal-free structures = off bitwise.
+- FD gate of the fully assembled gradient (Richardson h = 0.002 / 0.001 A, limit 1e-6 of max|g|), switch on:
+  Na(H2O)6 3.2e-11 Eh/A, Mg(H2O)6 1.5e-11, Ca(H2O)4 3.2e-11, CHB6/25 (Li+ C6H6) 3.0e-8 (limit 5.2e-8); Li(H2O)6
+  1.56e-7 against a limit of 9.4e-8 **with the switch off and on alike** (identical digits), 9.0e-8 = pass for both
+  at h = 0.0005 / 0.00025: an FD-step artefact of a sharp Li term, not of this change. Switch off Na(H2O)6 3.1e-11.
+- Atom permutation (metal last, ligand atoms shuffled, 3 each), switch on: Na(H2O)6, Mg(H2O)6, CHB6/25 all 0.0 Eh.
+- `make GenerateParams` without warnings. ctest `-L "gfnff|rev|react"` (145 tests, all test targets built): 144 pass;
+  `cli_simplemd_18_gfnff_rev_nve_vs_gfnff` fails on its plain-gfnff arm (|slope| 6.364e-6 > 2e-6 Eh/ps) with the
+  adf48799 binary digit for digit the same way - pre-existing, not this change (the 36 CLI tests need a `build/` or
+  `release/` directory to find the binary).
+- Not run: liquid, MD, periodic cell, GPU (revgfnff is CPU-only), transition-metal complexes beyond MOR41, mixed
+  metal + counter-ion systems, any system with a metal at CN >= 7.
+
+### 11.4 Verdict and the open question
+
+The +470 is a bookkeeping defect of the valence share (a metal contact counted as a sigma partner of the ligand
+atom) that the donor rule masks up to CN 5 and that appears as a 540 kcal/mol step at the sixth coordination. The
+correction is parameter-free and returns the metal-ligand wells to gfnff's behaviour; metal-free systems cannot
+change. Default decision for the operator (rule A/B): rev + switch is better than gfnff on M(H2O)6 (5/5), AL2X6,
+MB16-43 and MOR41, 1.5 kcal/mol (n = 8) worse on ALK8 through one Li5CH reaction. Open: `metal_ions` as a default
+(section 10) can now be re-judged with the share corrected - the Na/K(H2O)6 Coulomb error (+66) is gfnff's own and
+not touched by either switch.

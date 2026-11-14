@@ -414,7 +414,10 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
         // share-side derivative, so the two well forms share one code path from here on.
         const double base = energy;
         double cshare = 1.0, dcdw = 0.0;
-        if (rev_share && w > 1e-12 && idx < static_cast<int>(m_rev_share_g.size())) {
+        // Claude Generated (Nov 14, 2026, TODO #35): a pair outside the share (metal end,
+        // RevSettings::share_metal_pairs false) keeps c = 1 and feeds no share derivative.
+        const bool share_skip = idx < static_cast<int>(m_rev_share_skip.size()) && m_rev_share_skip[idx];
+        if (rev_share && !share_skip && w > 1e-12 && idx < static_cast<int>(m_rev_share_g.size())) {
             const double inv = 1.0 / w;
             // the "K" of the share formulas below is base/w: the share's own derivatives carry a
             // 1/w (f_i has w in its denominator), which is a property of the share, not the well.
@@ -2830,6 +2833,14 @@ void FFWorkspace::prepareValenceShare()
     // weight w and settled weight sigma are computed in the same pass.
     m_rev_adj.assign(N, {});
     std::vector<double> wp(nb, 0.0);
+    // Claude Generated (Nov 14, 2026, TODO #35): with RevSettings::share_metal_pairs false a pair with a
+    // metal end is outside the share altogether - no claim on either end's valence (w = 0 here), no
+    // settled partner (sigma = 0), and calcBonds / applyValenceShareGradient skip it through
+    // m_rev_share_skip. The pair stays in m_rev_adj so the 1,3 proxy's neighbour lookup is unchanged
+    // (its sigma is 0, so it contributes nothing there either). With the flag true (default) the
+    // vector is empty and every expression below is bit for bit the former one.
+    const bool skip_metal = !m_rev.share_metal_pairs && static_cast<int>(m_atom_types.size()) == N;
+    m_rev_share_skip.assign(skip_metal ? nb : 0, 0);
     for (int p = 0; p < nb; ++p) {
         const Bond& b = m_bonds[p];
         if (b.i < 0 || b.j < 0 || b.i >= N || b.j >= N)
@@ -2840,6 +2851,11 @@ void FFWorkspace::prepareValenceShare()
             continue;
         m_rev_adj[b.i].push_back(p);
         m_rev_adj[b.j].push_back(p);
+        if (skip_metal && (PeriodicTable::getMetalType(m_atom_types[b.i]) > 0
+                           || PeriodicTable::getMetalType(m_atom_types[b.j]) > 0)) {
+            m_rev_share_skip[p] = 1;   // sigma, dsig and wp stay 0
+            continue;
+        }
         double dbdr = 0.0;
         const double bo = revOrder(b.i, b.j, r, &dbdr);
         m_rev_share_sig[p] = shareSettled(bo);
@@ -2949,6 +2965,11 @@ void FFWorkspace::prepareValenceShare()
             const double w = revWeight(b.i, b.j, r, nullptr);
             const double bo = revOrder(b.i, b.j, r, nullptr);
             double c1, c2, fi, fj, cshare;
+            if (p < static_cast<int>(m_rev_share_skip.size()) && m_rev_share_skip[p]) {
+                CurcumaLogger::result(fmt::format("share {:3d} {:3d}-{:3d} r {:8.4f} w {:7.4f} b {:7.4f} metal pair outside the share, c  1.0000",
+                    p, b.i + 1, b.j + 1, r, w, bo));
+                continue;
+            }
             if (conserving) {
                 // u = Val/S (the argument of the smooth min), f = the per-atom share factor
                 c1 = m_rev_share_sum(b.i) > 1e-12 ? m_rev_share_val(b.i) / m_rev_share_sum(b.i) : 1.0;
@@ -3506,7 +3527,11 @@ void FFWorkspace::applyValenceShareGradient()
     // The virial runs as a pass of its own (Nov 2026): sharing the force vector with the virial changed the FMA
     // contraction of the gradient rows in the last bit, so the gradient passes stay the former code.
     const bool virial = virialRequested();
+    // Claude Generated (Nov 14, 2026, TODO #35): pairs outside the share (RevSettings::share_metal_pairs false)
+    const bool have_skip = m_rev_share_skip.size() == m_bonds.size();
     auto pairDEdr = [&](int p, const Bond& b, double r) -> double {
+        if (have_skip && m_rev_share_skip[p])
+            return 0.0;   // no claim, no settled part: the pair's w and b never entered a sum
         double dwdr = 0.0;
         revWeight(b.i, b.j, r, &dwdr);
         double dbdr = 0.0;
@@ -3605,7 +3630,7 @@ void FFWorkspace::applyValenceShareGradient()
                     const double r = revPairVector(b.i, b.j).norm();
                     if (r < 1e-8)
                         continue;
-                    const double wp = revWeight(b.i, b.j, r, nullptr);
+                    const double wp = (have_skip && m_rev_share_skip[p]) ? 0.0 : revWeight(b.i, b.j, r, nullptr);
                     const double lam = m_rev_share_dg[p]
                                        + wp * (m_dEdshare_total(b.i) + m_dEdshare_total(b.j));
                     const double cd = m_rev_share_gclip[p] * lam;
