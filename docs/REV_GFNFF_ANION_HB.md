@@ -573,3 +573,142 @@ not touched by either switch.
 ### 11.x Default decision (Nov 14, 2026)
 
 Operator decision on the data of section 11: `rev_share_metal_pairs` is **false by default** in `revgfnff` (PARAM default and the fallback in `gfnff_method.cpp` flipped; `gfnff` untouched, the rev_* family is inactive there). My re-measurement with the frozen binary of the branch (n = 3 structures, `frag_charge_model reference`): E_int of M(H2O)6 (kcal/mol) Na+ +537.2 -> -3.7, K+ +533.1 -> -7.1, Li+ +427.9 -> -108.2 (gfnff -1.4 / -3.9 / -105.9); GMTKN55 AL2X6 (n = 6) 140.19 -> 58.63 (gfnff 59.01), ALK8 (n = 8) 115.05 -> 60.55 (gfnff 59.09, rule B missed by 1.5); SCONF, S66, WATER27 (n = 27), CHB6 unchanged (max change 0.000). The agent reports for n <= 5 ligands 32 systems unchanged and MOR41 66.10 -> 58.49 (gfnff 62.57), MB16-43 372.8 -> 327.8 (gfnff 388.3, 18 better and 12 worse of 30). Not tested: MD, cell, GPU, metal coordination >= 7, transition-metal complexes beyond MOR41, react mode with metals.
+
+## 12. The cation as a non-covalent partner: `rev_cation_nonbonded`, `rev_cation_wall`, `rev_cation_induction_k` (Nov 14, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested, **not** human production tested. Entry #35 in [REV_GFNFF_TODO.md](REV_GFNFF_TODO.md).
+Binary c4648cb3 (baseline) and the same plus this change (worktree `feature/metal-water-clusters`); scripts, logs and
+the ORCA charge references in the session scratchpad `fable_metal_water/` (cur.py, diag.py, eeq_replica.py,
+eeq_variants.py, coul_model.py, fitwall.py, opt.py, fd.py, perm.py, accept.py, sets.py, guard_chg12.py, orca_q.py),
+report `fable_metal_water/BERICHT.md`. Brief: for M = Li+, Na+, K+, Mg2+, Ca2+ and M(H2O)n, n = 1..6 (30 systems,
+r2SCAN-3c references without counterpoise, ligands frozen from the complex), which terms carry the error of section
+11 (Na/K/Ca(H2O)6 +77 to +105, Mg -264, Li -84 at n = 1), how does it grow with n, and is there a structurally
+justified, parameter-poor correction? All new switches are off by default (operator decision pending).
+
+### 12.1 Diagnosis: the EEQ Coulomb of a cation-ligand contact is a cancellation, not electrostatics
+
+Reproduced with the c4648cb3 binary (gfnff = revgfnff within 2.5 kcal/mol here; `frag_charge_model ensemble` =
+`reference`, one fragment): E_int errors Li -84/-87/-66/-38/-9/+22, Na -12/-8/+14/+43/+75/+107, K -27/-31/-13/+14/+48/+80,
+Mg -255/-362/-363/-335/-298/-261, Ca +17/-29/-20/+8/+47/+83 (n = 1..6; per-metal MAD 51 / 43 / 35 / 312 / 34).
+
+- **Term shares.** Only the bond term (M-O well, -39 kcal/mol for one Na-O, saturating to -73 for six) and the
+  Coulomb term move with n; angle, repulsion, dispersion stay below 3. The Coulomb term of Na(H2O)n is **+2.0 at n = 1
+  and +66 at n = 6** (+13 to +17 per further water from n = 3 on); for K the same (+66), for Ca -72, Li -47, Mg -493.
+- **A Python replica of the GFN-FF EEQ energy** (topo.json dump + charges; EN, self and pair parts reproduced to 1e-10
+  Eh, eeq_replica.py) splits E_coul(complex) - E_coul(ion) - n E_coul(H2O) at frozen fragment charges into
+  (a) the CN shift of the electronegativity chi(CN) = chi + cnf sqrt(CN): the metal raises CN(O) from 1.92 to 2.69-2.78
+  (its CN radius is large), cnf(O) = 0.157 - **+16 to +17 kcal/mol per coordinated water**;
+  (a') the topology-dependent one-body EEQ parameters: the water O loses the "H2O" dxi rule (-0.03 -> +0.005, "O with
+  three partners", **+13.6 per water**), the metal's alpeeq and dgam follow its topology charge (+54 to +72 per complex);
+  (b) the frozen-charge electrostatics ion-water (-21.8 for Na-H2O, -92.6 for six; undamped: the erf damping is 0 at
+  these distances) and water-water (+2.6);
+  (c) the EEQ relaxation (charge transfer M <- ligands, q(Na) 1 -> 0.56-0.64): -57 at n = 1, saturating at -69 by n = 3.
+  Na(H2O)6: +0.8 + 93.9 + 62.3 + 68.2 - 92.6 + 2.6 - 69.2 = +66.1. The growth with n is (a) + (a') = +27 per water
+  against an electrostatic gain of -15 per water and a relaxation gain that saturates. For Mg2+ the relaxation is
+  -709 (n = 1) to -1024 (n = 6), q(Mg) 0.67 -> 0.23 (section 10: the free-EEQ over-binding).
+- **Charges.** r2SCAN-3c on the same geometries (orca_q.py, 8 complexes): Hirshfeld q(M) Na 0.83 / 0.53 / 0.31 (n = 1, 3,
+  6), K 0.45, Li 0.19, Mg 1.60 / 0.46 (n = 1, 6), Ca 0.53; CHELPG 1.00 / 1.08 / 0.69, 0.80, 0.82, 1.94 / 2.16, 2.23. The two
+  population schemes disagree by up to 1.7 e on the buried dication; neither fixes "the" charge of the cation. The EEQ
+  gives Na 0.64 -> 0.56, Mg 0.67 -> 0.23, i.e. Hirshfeld-like charges with a 10-20 x too large energy for the transfer.
+- **What-if (eeq_variants.py, same replica, EEQ re-solved):** restoring the fragment one-body parameters alone makes
+  everything far too attractive (Na(H2O)6 error +107 -> -76, Mg -261 -> -423): the one-body penalties are the brake
+  on the EEQ charge transfer, not an independent error. **The one combination that works:** cation held at its formal
+  charge (metal_ions group), every water a neutral group, every atom with the one-body EEQ parameters of its isolated
+  fragment, complex pair matrix (coul_model.py): the Coulomb part alone is Li -34.7 / -65.6 / -91.3 / -109.8 / -115.2 /
+  -119.0, Na -24.0 / -46.1 / -65.0 / -80.9 / -91.1 / -96.8, K -16.6 / -32.0 / -45.9 / -58.2 / -67.7 / -74.5, Mg -69.0 / -133.1 /
+  -189.4 / -236.9 / -269.6 / -300.9, Ca -50.9 / -95.6 / -138.6 / -176.5 / -207.4 / -236.2 against the references -34.1 / ... /
+  -127.9, -24.4 / ... / -108.2, -16.9 / ... / -83.9, -80.2 / ... / -326.3, -59.0 / ... / -255.8: the fixed-charge electrostatics
+  of the ion with the polarisable water is 88-101 % (M+) and 85-92 % (M2+) of the whole interaction; the M-O "bond"
+  of the reference GFN-FF (-39 for Na-O) is what the EEQ Coulomb should have been.
+- **Gegenfragen.** (i) "The bond term saturates wrongly" - its per-bond energy does fall from 39 to 12 kcal/mol
+  (Na, n = 1 -> 6), but the sum of bond + Coulomb at n = 1 is what the reference fitted; the n-dependence comes from
+  the Coulomb's one-body penalties (+27 per water, measured at frozen charges), not from the well. (ii) "The water-
+  water repulsion is too large" - +2.6 (Na, n = 6) at frozen charges, +28 for Mg; the r2SCAN-3c total already
+  includes it; refuted as the main carrier. (iii) "A fractional cation charge is the answer" - section 6.2 refuted it
+  for CHB6/AHB21/IL16; here the free EEQ charge (0.23-0.64) carries -57 to -1024 kcal/mol of relaxation for 0.4-1.8 e
+  of transfer; the formal charge with frozen fragment identity reproduces the references within 12 % without any of it.
+
+### 12.2 The switches (revgfnff only, all default off)
+
+- `-gfnff.rev_cation_nonbonded true` (implies `charge_groups metal_ions` when none is given; no effect without a firing
+  metal_ions rule): the alkali / alkaline-earth cation is a non-covalent partner - no bond is perceived to it (bond
+  list and icase 2/3 lists), it is left out of every coordination number (`cnAtoms()`: Z 0 in the CN routines, CN 0
+  itself, no contribution to the ligands; the CN derivative loops skip a zero radius), its non-bonded pairs stay out
+  of the rev repulsion blend. The ligand then keeps the neighbour count, dxi, hybridisation, D4 weights and dynamic
+  bond lengths of the free ligand; the bond-term change of the O-H bonds is exactly 0.0. Zero parameters.
+- `-gfnff.rev_cation_wall nonbonded|bonded|none|born` (+ `rev_cation_wall_a` kcal/mol, `rev_cation_wall_rho` A): the
+  short-range repulsion of the cation pairs. `born` = Born-Mayer exchange wall A q_M^2 exp(-(r - R_M - R_j)/rho) with
+  the Shannon ionic radius (CN 6) of the cation and the Bondi vdW radius of the ligand element, replacing the GFN-FF
+  repulsion pair; energy in the non-bonded repulsion component (printed separately), analytic gradient, virial.
+- `-gfnff.rev_cation_induction_k k`: cation-ligand induction -1/2 k q_M^2 alpha_j / (r^4 + R0^4), alpha_j free-atom
+  static polarizabilities (Schwerdtfeger & Nagle 2019, 12 ligand elements), R0 = D3 covalent radii (Becke-Johnson
+  damping), formal q_M; energy in the Coulomb component (printed separately), analytic gradient, virial.
+
+### 12.3 Results (E_int error calc - ref, kcal/mol, n = 1..6; MAD per metal; 30 systems)
+
+| arm | Li | Na | K | Mg | Ca | MAD (5 metals) |
+|---|---|---|---|---|---|---|
+| gfnff | -84/-87/-66/-38/-9/+22 (51.2) | -12/-8/+14/+43/+75/+107 (43.0) | -27/-31/-13/+14/+48/+80 (35.4) | -255/-362/-363/-335/-298/-261 (312.3) | +17/-29/-20/+8/+47/+83 (33.9) | 95.2 |
+| revgfnff c4648cb3 | (51.4) | (42.0) | (34.3) | (313.8) | (32.9) | 94.9 |
+| rev + metal_ions (sec. 10) | (18.9) | (46.0) | (38.0) | (70.1) | (41.7) | 42.9 |
+| rev + cation_nonbonded, wall nonbonded, k 0 | -1/-2/-3/-3/+2/+10 (3.6) | +5/+9/+12/+15/+19/+28 (14.8) | +1/+1/+2/+2/+4/+10 (3.4) | +20/+36/+45/+51/+54/+57 (43.8) | +10/+16/+20/+22/+24/+25 (19.4) | 17.0 |
+| ... wall bonded, k 0.154 (fit, LOMO 0.14-0.16) | (5.3) | (2.1) | (2.1) | (2.9) | (2.4) | **3.0**, 30/30 within 15 % - but the geometries collapse (12.4) |
+| **... wall born A 2.8 q^2 rho 0.30, k 1.1** | -0/-2/-5/-9/-12/-12 (6.7) | +2/+3/+2/+1/+2/+5 (2.4) | +3/+4/+5/+6/+8/+13 (6.3) | +3/+1/-9/-23/-40/-58 (22.3) | +14/+18/+21/+19/+13/+6 (14.8) | **10.5**, 26/30 within 15 % or 3 kcal/mol |
+
+Criterion fixed before the measurements: per system |error| <= 15 % of |E_int| or <= 3 kcal/mol; saturation
+(increments decreasing in magnitude, Spearman against the reference increments >= 0.8, every water bound); ion order
+Mg > Ca > Li > Na > K at every n; optimised M-O distances within 0.15 A, coordination number kept; metal-free systems
+bitwise. The born arm: increments Spearman 0.94 / 0.94 / 0.83 / 1.00 / 0.94 (Li/Na/K/Mg/Ca), all increments negative,
+ion order right at all six n; **CHB6 (held out, not fitted) MAD 52.7 -> 2.41** (001 Li+ H2O +0.3, 002 +1.4, 003 +3.5,
+004 Li+ C6H6 -0.5, 005 Na+ C6H6 +1.4, 006 K+ C6H6 +7.4; metal_ions alone 23.0).
+
+### 12.4 Geometries (`-opt -method revgfnff -opt.optimizer lbfgspp` from the r2SCAN-3c geometries, 30 systems)
+
+| arm | mean dr(M-O) | MAD | max | CN kept | per metal mean dr |
+|---|---|---|---|---|---|
+| gfnff | -0.02 A | 0.07 | 0.21 | 30/30 | Li -0.04 Na -0.01 K -0.08 Mg +0.12 Ca 0.00 |
+| revgfnff c4648cb3 | -0.01 | 0.07 | 0.21 | 30/30 | Li -0.05 Na +0.02 K -0.09 Mg +0.13 Ca 0.00 |
+| cation_nonbonded, wall nonbonded, k 0.333 | -0.30 | 0.47 | 3.9 | 28/30 | Li -0.27 Na -0.15 K -0.54 Mg -0.30 Ca -0.56 (Li(H2O)6 loses 3 waters) |
+| wall bonded, k 0.154 | -0.5 to -0.9 | 1.9 | - | 27/30 | Li -0.27 Na -0.41 K -0.82 Mg (one water expelled) Ca -0.75 |
+| **wall born A 2.8 q^2 rho 0.30, k 1.1** | +0.01 | 0.10 | 0.93 | 29/30 | Li -0.11 Na -0.03 K +0.16 Mg -0.08 Ca +0.10 (K(H2O)6 -> 4 + 2 at 3.75 A) |
+
+Both GFN-FF repulsions (non-bonded and bonded parameters) are too soft to hold a formal point charge against a water
+dipole; the reference holds the distance with the Gaussian M-O well. The Born-Mayer wall restores the distances to
+0.1 A with two global numbers. The exact per-system solutions of (k, A) at the reference geometry (energy and
+equilibrium condition, fitwall.py) are strikingly constant within a metal and in k (k 0.9-1.7, mean 1.3; A/q^2 Li
+3.4-4.0, Na 3.0-3.5, K 2.2-2.4, Mg 3.2-3.4, Ca 2.2-2.4): a per-metal A (5 numbers) would satisfy energies and
+geometries at once; with the global A = 2.8 Li (needs 3.7) sits 0.11 A too close, K/Ca (need 2.3) 0.1-0.16 A too far.
+The joint least-squares fit of (k, A) over the 60 conditions is dominated by the dication forces and useless (k < 0);
+the quoted values are the mean of the per-system solutions, rounded, rho fixed at the Tosi-Fumi 0.30 A (not fitted).
+Leave-one-metal-out of the per-metal A/q^2 is trivially stable (constant in n); for the global pair the held-out
+errors are the per-metal columns above.
+
+### 12.5 Acceptance (CPU, machine)
+
+- Bitwise, switches off, against the c4648cb3 binary: gfnff and revgfnff, 1 and 4 threads, energy (15 digits) and
+  gradient md5 on 11 structures: 44/44; metal-free structures with the switches on = off 4/4; **922 metal-free
+  GMTKN55 structures of 17 sets x gfnff/revgfnff (1844 energies) = the chg12 reference cache, 0 differ**.
+- FD gate (Richardson h 0.002 / 0.001 A, limit 1e-6 of max|g|), every arm: Na(H2O)6 3.4e-11 Eh/A, Mg(H2O)6 1.3e-11,
+  Ca(H2O)3 1.5e-11, Ca(H2O)5 3.6e-11, Li(H2O) 1.4e-11, K(H2O)5 2.5e-11, CHB6/25 1.4e-11 (16 FD runs, all PASS).
+- Atom permutation (metal last, ligands shuffled, 3 each): Na(H2O)6, Mg(H2O)6, CHB6/25 0.0 Eh in every arm.
+- Switches on where metal_ions does not fire: AL2X6 (11), ALK8 (17), MOR41 (3), WATER27 (5 incl. OH-/H3O+), AHB21 (3),
+  IL16 (1): 0 energies differ (bitwise); the 13 guard sets carry no metal atom (section 11).
+- `make GenerateParams` rc 0 without warnings; ctest `-L "gfnff|rev|react"` (145 tests, all test targets built): 144 pass,
+  `cli_simplemd_18_gfnff_rev_nve_vs_gfnff` fails on its plain-gfnff arm with slope +6.3637e-06 Eh/ps, digit for digit
+  the pre-existing failure of section 11.3 (metal-free system, binary bitwise equal to the baseline there).
+- Not run: liquid, MD, periodic cell, GPU (revgfnff CPU-only), transition metals, mixed cation + anion systems
+  (metal_ions rule off by construction), cations beyond Ca (Rb, Cs, Sr, Ba have radii but no reference), ligands
+  other than water and benzene (CHB6), counterpoise or DLPNO references for more than the 6 systems of section 10.
+
+### 12.6 Verdict
+
+The reference GFN-FF describes a cation-water contact as a covalent bond whose well (-39 kcal/mol for Na-O) carries
+what electrostatics should, while its EEQ Coulomb is a near-cancellation (+2 at n = 1) that grows by +27 per further
+water through the re-identification of every coordinated oxygen (CN-dependent chi, loss of the H2O dxi rule) against a
+saturating charge-transfer gain. Treating the cation as a non-covalent partner (formal charge, no bond, no CN
+radius) makes the fixed-charge EEQ electrostatics 85-100 % of the reference interaction at the reference geometries
+(0 parameters, MAD 17 kcal/mol over 30 systems against 95 for gfnff) but leaves no wall; the Born-Mayer wall with
+q^2 scaling and one induction scale (2 fitted numbers, rho fixed) gives MAD 10.5 (26/30 within 15 %), right ion
+order and saturation, CHB6 2.4 (held out), M-O distances within 0.10 A on average. Rule A/B: better than gfnff on
+every metal and on CHB6, bitwise elsewhere. Default decision for the operator: the per-metal spread of the wall
+(factor 1.7 in A/q^2) is the known residual; five per-metal A values or a better radius rule would remove it.

@@ -835,6 +835,89 @@ void FFWorkspace::postProcess(bool gradient)
             CurcumaLogger::info(fmt::format("  Coulomb self-energy (workspace): EN={:+.12f}, Self={:+.12f} Eh", E_en, E_self));
         }
     }
+    // Cation-ligand induction (Claude Generated, Nov 2026, TODO #35, rev-gfnff, opt-in; see CationIndParams):
+    // E = -1/2 k sum_M sum_j q_M^2 alpha_j / (r^4 + R0^4), dE/dr = +2 k q_M^2 alpha_j r^3 / (r^4 + R0^4)^2.
+    // Sequential, O(n_cations N), thread-count independent; energy into the Coulomb component (and cation_ind),
+    // gradient into the total (and the Coulomb component gradient), virial by the minimum-image pair vector.
+    if (m_coulomb_enabled && m_method_type == FFMethodType::GFN_FF && m_cation_ind.enabled
+        && static_cast<int>(m_cation_ind.alpha.size()) == m_natoms && static_cast<int>(m_cation_ind.rcov.size()) == m_natoms) {
+        double e_ind = 0.0;
+        const bool virial = virialRequested();
+        for (size_t c = 0; c < m_cation_ind.cations.size(); ++c) {
+            const int M = m_cation_ind.cations[c];
+            const double kq2 = m_cation_ind.k * m_cation_ind.q[c] * m_cation_ind.q[c];
+            for (int j = 0; j < m_natoms; ++j) {
+                const double alpha = m_cation_ind.alpha[j];
+                if (alpha <= 0.0 || j == M)
+                    continue;
+                Eigen::Vector3d d = m_geometry.row(M) - m_geometry.row(j);
+                if (m_cell_bohr.active)
+                    PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d(0), d(1), d(2));
+                const double r2 = d.squaredNorm();
+                const double r4 = r2 * r2;
+                const double R0 = m_cation_ind.rcov[M] + m_cation_ind.rcov[j];
+                const double den = r4 + R0 * R0 * R0 * R0;
+                e_ind += -0.5 * kq2 * alpha / den;
+                if (gradient) {
+                    // dE/dr * (d / r) = 2 k q^2 alpha r^3 / den^2 * d / r = 2 k q^2 alpha r^2 / den^2 * d
+                    const Eigen::Vector3d g = (2.0 * kq2 * alpha * r2 / (den * den)) * d;
+                    m_result_gradient.row(M) += g.transpose();
+                    m_result_gradient.row(j) -= g.transpose();
+                    if (m_store_components && m_result_grad_coulomb.rows() == m_natoms) {
+                        m_result_grad_coulomb.row(M) += g.transpose();
+                        m_result_grad_coulomb.row(j) -= g.transpose();
+                    }
+                    if (virial)
+                        m_result_virial.coulomb.noalias() -= d * g.transpose();  // as virialPair(): Xi_ab -= d_a G_b
+                }
+            }
+        }
+        m_result_energy.coulomb += e_ind;
+        m_result_energy.cation_ind += e_ind;
+        if (CurcumaLogger::get_verbosity() >= 3)
+            CurcumaLogger::info(fmt::format("  Cation-ligand induction (workspace): {:+.12f} Eh", e_ind));
+    }
+    // Born-Mayer cation-ligand wall (Claude Generated, Nov 2026, TODO #35, rev_cation_wall born; see CationIndParams):
+    // E = A exp(-(r - R0)/rho), dE/dr = -E/rho; energy in the non-bonded repulsion component (and cation_wall).
+    if (m_repulsion_enabled && m_method_type == FFMethodType::GFN_FF && m_cation_ind.wall && m_cation_ind.wall_a != 0.0
+        && static_cast<int>(m_cation_ind.rwall.size()) == m_natoms) {
+        double e_wall = 0.0;
+        const bool virial = virialRequested();
+        for (size_t c = 0; c < m_cation_ind.cations.size(); ++c) {
+            const int M = m_cation_ind.cations[c];
+            const double a_eff = m_cation_ind.wall_a * m_cation_ind.q[c] * m_cation_ind.q[c];  // A q_M^2: the per-system fits give A/q^2 constant within a metal (section 12)
+            for (int j = 0; j < m_natoms; ++j) {
+                if (j == M || m_cation_ind.rwall[j] <= 0.0)
+                    continue;
+                Eigen::Vector3d d = m_geometry.row(M) - m_geometry.row(j);
+                if (m_cell_bohr.active)
+                    PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d(0), d(1), d(2));
+                const double r = d.norm();
+                if (r < 1e-10)
+                    continue;
+                const double x = -(r - m_cation_ind.rwall[M] - m_cation_ind.rwall[j]) / m_cation_ind.wall_rho;
+                if (x < -40.0)
+                    continue;  // exp below 1e-17 of A
+                const double e = a_eff * std::exp(x);
+                e_wall += e;
+                if (gradient) {
+                    const Eigen::Vector3d g = (-e / m_cation_ind.wall_rho / r) * d;  // dE/dr * d/r
+                    m_result_gradient.row(M) += g.transpose();
+                    m_result_gradient.row(j) -= g.transpose();
+                    if (m_store_components && m_result_grad_repulsion.rows() == m_natoms) {
+                        m_result_grad_repulsion.row(M) += g.transpose();
+                        m_result_grad_repulsion.row(j) -= g.transpose();
+                    }
+                    if (virial)
+                        m_result_virial.repulsion.noalias() -= d * g.transpose();
+                }
+            }
+        }
+        m_result_energy.nonbonded_rep += e_wall;
+        m_result_energy.cation_wall += e_wall;
+        if (CurcumaLogger::get_verbosity() >= 3)
+            CurcumaLogger::info(fmt::format("  Cation-ligand Born-Mayer wall (workspace): {:+.12f} Eh", e_wall));
+    }
     // Periodic Coulomb (Claude Generated, Nov 2026, B2): Ewald self term, neutralising background and the
     // Gaussian background (pi Q/V) sum q_i alp_i of the point-charge-plus-correction sum (ewald.h). Sequential,
     // O(N), thread-count independent. The GFN-FF self term above (Gaussian self-energy, chi) is untouched.

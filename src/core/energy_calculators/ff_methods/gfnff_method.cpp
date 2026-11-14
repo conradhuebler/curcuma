@@ -180,8 +180,12 @@ void printGFNFFEnergyReport(const GFNFFEnergyReport& r)
         row("Dispersion tail",     r.disp_tail,    GFNFFEnergyReport::TermTiming{});
     row("Repulsion (bonded)",  r.bonded_rep,   r.t_bonded_rep);
     row("Repulsion (nonbond)", r.nonbonded_rep, r.t_nonbonded_rep);
+    if (r.cation_wall != 0.0)  // rev_cation_wall born (Nov 2026): the Born-Mayer cation-ligand wall, contained in Repulsion (nonbond)
+        CurcumaLogger::result(fmt::format("    of which cation-ligand Born-Mayer wall (rev_cation_wall born): {:>+16.10f} Eh", r.cation_wall));
     CurcumaLogger::result("  Electrostatics:");
     row("Coulomb",             r.coulomb,      r.t_coulomb);
+    if (r.cation_ind != 0.0)  // rev_cation_induction_k (Nov 2026): the induction part, contained in Coulomb
+        CurcumaLogger::result(fmt::format("    of which cation-ligand induction (rev_cation_induction_k): {:>+16.10f} Eh", r.cation_ind));
     CurcumaLogger::result("  Non-covalent:");
     row("H-bonds",             r.hbond,        r.t_hbond);
     if (r.hbond_coop != 0.0)  // hb_cooperativity (Nov 2026): the cooperative part, contained in H-bonds
@@ -1383,7 +1387,7 @@ std::vector<std::pair<int,int>> GFNFF::perceiveGeometricBonds() const
                 const double threshold = fm_atom[i] * fm_atom[j] * rthr * rco;
                 const double distance = pair_distance(i, j);
 
-                if (distance < threshold) {
+                if (distance < threshold && !cationPair(i, j)) {  // rev_cation_nonbonded (Nov 2026): a cation end is never a bond
                     row_bonds[i].emplace_back(i, j);
                 }
             }
@@ -1594,7 +1598,7 @@ void GFNFF::updateDynamicState(TopologyInfo& topo) const {
     // P2b (Apr 2026): Configurable CN cutoff — neighbor list, accuracy-based, or full O(N²)
     double cn_cutoff_bohr = m_parameters.value("cn_cutoff_bohr", 10.0);
     double cn_accuracy = m_parameters.value("cn_accuracy", 1.0);
-    auto cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, cn_cutoff_bohr, cn_accuracy, -7.5, 4.4,
+    auto cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, cn_cutoff_bohr, cn_accuracy, -7.5, 4.4,
         &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
     topo.coordination_numbers = Eigen::Map<const Eigen::VectorXd>(cn_vec.data(), cn_vec.size());
 }
@@ -1756,7 +1760,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                 // Oct 2026: rows over the pool, bitwise equal to the serial pass (see cn_calculator.cpp).
                 // Nov 2026 (A2): periodic neighbour list and minimum image with a cell.
                 auto cn_result = CNCalculator::calculateGFNFFCNWithNeighbors(
-                    m_atoms, m_geometry_bohr, cn_cutoff_bohr, -7.5, 4.4, threadPool(), m_threads,
+                    cnAtoms(), m_geometry_bohr, cn_cutoff_bohr, -7.5, 4.4, threadPool(), m_threads,
                     &m_cell_bohr_ortho);
                 if (m_gpu_path_preallocated) {
                     std::memcpy(m_last_cn.data(), cn_result.cn_values.data(), m_atomcount * sizeof(double));
@@ -1771,7 +1775,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                 // updateDynamicState; it was a fixed 1600 Bohr^2 here before.
                 std::vector<double> cn_raw_std;
                 auto cn_vec = CNCalculator::calculateGFNFFCN(
-                    m_atoms, m_geometry_bohr, cnThresholdSqBohr(), -7.5, 4.4, &cn_raw_std, &m_cell_bohr_ortho);
+                    cnAtoms(), m_geometry_bohr, cnThresholdSqBohr(), -7.5, 4.4, &cn_raw_std, &m_cell_bohr_ortho);
                 if (m_gpu_path_preallocated) {
                     std::memcpy(m_last_cn.data(), cn_vec.data(), m_atomcount * sizeof(double));
                 } else {
@@ -4291,6 +4295,8 @@ double GFNFF::calculationSingle(bool gradient)
             rep.hbcoop        = comp.hbcoop;      // hb_coop_term (Nov 2026)
             rep.hbq           = comp.hbq;         // hb_qassist (Nov 2026)
             rep.ionq2         = comp.ionq2;       // ion_q2_k (Nov 12, 2026)
+            rep.cation_ind    = comp.cation_ind;  // rev_cation_induction_k (Nov 2026), contained in coulomb
+            rep.cation_wall   = comp.cation_wall; // rev_cation_wall born (Nov 2026), contained in nonbonded_rep
             // Claude Generated (May 2026, HB-investigation): per-case split for Fortran comparison
             rep.hbond_case1   = comp.hbond_case1;
             rep.hbond_case2   = comp.hbond_case2;
@@ -4938,7 +4944,30 @@ json GFNFF::exportTopology() const
 void GFNFF::loadUserChargeGroups()
 {
     m_user_groups.clear();
-    const std::string file = m_parameters.value("charge_groups", std::string());
+    std::string file = m_parameters.value("charge_groups", std::string());
+    // Claude Generated (Nov 2026, TODO #35): -gfnff.rev_cation_nonbonded (see the PARAM in gfnff.h). revgfnff only;
+    // implies metal_ions when no charge_groups mode is given, has no effect with another mode.
+    m_rev_cation_nonbonded = m_parameters.value("rev_cation_nonbonded", false) && m_parameters.value("rev_enabled", false);
+    if (m_parameters.value("rev_cation_nonbonded", false) && !m_parameters.value("rev_enabled", false))
+        CurcumaLogger::warn("rev-gfnff: rev_cation_nonbonded has no effect while rev_enabled is false (use -method revgfnff)");
+    {
+        const std::string wall = m_parameters.value("rev_cation_wall", std::string("nonbonded"));
+        if (wall != "nonbonded" && wall != "bonded" && wall != "none" && wall != "born")
+            throw std::runtime_error("GFN-FF: rev_cation_wall must be nonbonded, bonded, none or born, got " + wall);
+        m_rev_cation_wall_bonded = m_rev_cation_nonbonded && wall == "bonded";
+        m_rev_cation_wall_none = m_rev_cation_nonbonded && (wall == "none" || wall == "born");
+        m_rev_cation_wall_born = m_rev_cation_nonbonded && wall == "born";
+    }
+    if (m_rev_cation_nonbonded) {
+        if (file.empty()) {
+            file = "metal_ions";
+            if (CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::result("rev-gfnff: rev_cation_nonbonded implies charge_groups metal_ions");
+        } else if (file != "metal_ions") {
+            CurcumaLogger::warn("rev-gfnff: rev_cation_nonbonded needs charge_groups metal_ions (or none); no effect with charge_groups " + file);
+            m_rev_cation_nonbonded = false;
+        }
+    }
     if (file.empty())
         return;
     if (file == "auto") {
@@ -5398,6 +5427,8 @@ void GFNFF::buildMetalIonChargeGroups(const TopologyInfo& topo_info, int nfrag_t
     m_metal_ion_done = true;
     m_user_groups.clear();
     m_user_groups_allow_split = false;
+    m_cation_atoms.clear();  // rev_cation_nonbonded (Nov 2026): set below only when the rule fires
+    m_cn_atoms.clear();
     const int n = m_atomcount;
     const bool verbose = CurcumaLogger::get_verbosity() >= 1;
     auto off = [&](const std::string& why, bool warn) {
@@ -5450,6 +5481,19 @@ void GFNFF::buildMetalIonChargeGroups(const TopologyInfo& topo_info, int nfrag_t
         CurcumaLogger::result("GFNFF charge_groups metal_ions: " + head + fmt::format(", {} groups (one per metal atom, one neutral group per fragment remainder)", groups.size()));
     m_user_groups_allow_split = true;  // the neutral remainder of the metal's fragment is a group of its own
     m_user_groups = std::move(groups); // applied by calculateTopologyInfo (rebuilt q-loop, Phase 10 of pass 1)
+    if (m_rev_cation_nonbonded) {
+        // Claude Generated (Nov 2026, TODO #35): the cations of this rule are the non-covalent partners of
+        // rev_cation_nonbonded (no bond, no CN radius) in the rebuilt topology and in every later step.
+        m_cation_atoms.assign(n, 0);
+        m_cn_atoms = m_atoms;
+        for (int i = 0; i < n; ++i)
+            if (formal(m_atoms[i]) > 0) {
+                m_cation_atoms[i] = 1;
+                m_cn_atoms[i] = 0;
+            }
+        if (verbose)
+            CurcumaLogger::result(fmt::format("rev-gfnff rev_cation_nonbonded: {} cation(s) without bonds and without coordination-number radius", n_metal));
+    }
 }
 
 /**
@@ -6008,6 +6052,62 @@ bool GFNFF::initializeForceField()
                     ip.k * kcal, ip.rscale, ip.kn, ip.sat, n_cat, n_an, q_group.size()));
             }
             m_workspace->setIonQ2(ip, group_of_atom, q_group);
+        }
+        {
+            // rev_cation_induction_k (Claude Generated, Nov 2026, TODO #35, rev-gfnff, opt-in; needs rev_cation_nonbonded):
+            // cation-ligand induction -1/2 k q_M^2 alpha_j / (r^4 + R0^4), FFWorkspace::CationIndParams and
+            // docs/REV_GFNFF_ANION_HB.md section 12. The fallback 0.0 IS the default (registry caveat) = off.
+            // alpha: free-atom static dipole polarizabilities in atomic units (Bohr^3), Schwerdtfeger & Nagle,
+            // Mol. Phys. 117, 1200 (2019), table of recommended values; only the usual ligand elements, every other
+            // element 0 (no induction, documented). R0 from the D3 covalent radii (gfnff_par.h, Bohr).
+            FFWorkspace::CationIndParams cp;
+            cp.k = m_parameters.value("rev_cation_induction_k", 0.0);
+            cp.enabled = (cp.k != 0.0) && cationNonbondedActive();
+            cp.wall = m_rev_cation_wall_born && cationNonbondedActive();
+            cp.wall_a = m_parameters.value("rev_cation_wall_a", 0.0) / CurcumaUnit::Energy::HARTREE_TO_KCALMOL;
+            cp.wall_rho = m_parameters.value("rev_cation_wall_rho", 0.30) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+            if (cp.wall && (!std::isfinite(cp.wall_a) || !std::isfinite(cp.wall_rho) || !(cp.wall_rho > 0.0)))
+                throw std::runtime_error("GFN-FF: rev_cation_wall_a must be finite and rev_cation_wall_rho > 0");
+            if (cp.k != 0.0 && !std::isfinite(cp.k))
+                throw std::runtime_error("GFN-FF: rev_cation_induction_k must be finite");
+            if (cp.k != 0.0 && !cationNonbondedActive() && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn("rev-gfnff: rev_cation_induction_k has no effect without an active rev_cation_nonbonded (revgfnff, metal_ions rule fired)");
+            if (cp.enabled || cp.wall) {
+                static const std::map<int, double> alpha_au = {
+                    { 1, 4.50 }, { 5, 20.5 }, { 6, 11.3 }, { 7, 7.4 }, { 8, 5.3 }, { 9, 3.74 },
+                    { 14, 37.3 }, { 15, 25.0 }, { 16, 19.4 }, { 17, 14.6 }, { 35, 21.0 }, { 53, 32.9 } };
+                // Shannon ionic radii (CN 6, A) of the cations and Bondi van der Waals radii (A) of the ligand elements
+                static const std::map<int, double> r_ion = { { 3, 0.76 }, { 11, 1.02 }, { 19, 1.38 }, { 37, 1.52 }, { 55, 1.67 },
+                                                             { 4, 0.45 }, { 12, 0.72 }, { 20, 1.00 }, { 38, 1.18 }, { 56, 1.35 } };
+                static const std::map<int, double> r_vdw = { { 1, 1.10 }, { 5, 1.92 }, { 6, 1.70 }, { 7, 1.55 }, { 8, 1.52 }, { 9, 1.47 },
+                                                             { 14, 2.10 }, { 15, 1.80 }, { 16, 1.80 }, { 17, 1.75 }, { 35, 1.85 }, { 53, 1.98 } };
+                const double a2b = CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+                cp.alpha.assign(m_atomcount, 0.0);
+                cp.rcov.assign(m_atomcount, 0.0);
+                cp.rwall.assign(m_atomcount, 0.0);
+                for (int i = 0; i < m_atomcount; ++i) {
+                    const int z = m_atoms[i];
+                    cp.rcov[i] = (z >= 1 && z <= static_cast<int>(GFNFFParameters::covalent_rad_d3.size())) ? GFNFFParameters::covalent_rad_d3[z - 1] : 0.0;
+                    if (m_cation_atoms[i]) {
+                        auto ri = r_ion.find(z);
+                        cp.rwall[i] = (ri != r_ion.end()) ? ri->second * a2b : 0.0;
+                        cp.cations.push_back(i);
+                        cp.q.push_back(static_cast<double>((z == 3 || z == 11 || z == 19 || z == 37 || z == 55) ? 1 : 2));
+                        continue;
+                    }
+                    auto it = alpha_au.find(z);
+                    cp.alpha[i] = (it != alpha_au.end()) ? it->second : 0.0;
+                    auto rv = r_vdw.find(z);
+                    cp.rwall[i] = (rv != r_vdw.end()) ? rv->second * a2b : 0.0;
+                }
+                if (cp.wall && CurcumaLogger::get_verbosity() >= 1)
+                    CurcumaLogger::warn(fmt::format("GFN-FF: rev_cation_wall born: A {:.3f} kcal/mol, rho {:.3f} A on {} cation(s) (rev-gfnff candidate, deviates from the reference)",
+                        cp.wall_a * CurcumaUnit::Energy::HARTREE_TO_KCALMOL, cp.wall_rho * CurcumaUnit::Length::BOHR_TO_ANGSTROM, cp.cations.size()));
+                if (cp.enabled && CurcumaLogger::get_verbosity() >= 1)
+                    CurcumaLogger::warn(fmt::format("GFN-FF: rev_cation_induction_k = {:.3f}: cation-ligand induction -1/2 k q^2 alpha/(r^4 + R0^4) for {} cation(s) (rev-gfnff candidate, deviates from the reference)",
+                        cp.k, cp.cations.size()));
+            }
+            m_workspace->setCationInduction(cp);
         }
         {
             // term-scale switches (Claude Generated, Nov 2026): diagnostic factors on the repulsion, the D4 dispersion
@@ -8789,7 +8889,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
     // Pre-compute covalent radii in Bohr with 4/3 scaling
     std::vector<double> rcov_bohr(m_atomcount);
     for (int i = 0; i < m_atomcount; ++i) {
-        rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(m_atoms[i]);
+        rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(cnAtoms()[i]);  // rev_cation_nonbonded (Nov 2026): a masked cation has Z 0 and radius 0
     }
 
     // Step 1: Compute raw CN — parallelise over atoms (each atom independent).
@@ -8805,8 +8905,10 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
             for (int i = t_id; i < m_atomcount; i += T) {
                 double cn_i = 0.0;
                 Eigen::Vector3d pos_i = m_geometry_bohr.row(i);
+                if (rcov_bohr[i] == 0.0) { cn_raw[i] = 0.0; continue; }  // rev_cation_nonbonded (Nov 2026): masked atom
                 for (int j = 0; j < m_atomcount; ++j) {
                     if (i == j) continue;
+                    if (rcov_bohr[j] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
                     Eigen::Vector3d d_ij = pos_i - m_geometry_bohr.row(j).transpose();
                     if (pbc) PBCUtils::applyMinimumImageOrtho(cell, d_ij[0], d_ij[1], d_ij[2]);  // A2: minimum image
                     double distance_sq = d_ij.squaredNorm();
@@ -8839,8 +8941,10 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
         for (int i = 0; i < m_atomcount; ++i) {
             double cn_i = 0.0;
             Eigen::Vector3d pos_i = m_geometry_bohr.row(i);
+            if (rcov_bohr[i] == 0.0) { cn_raw[i] = 0.0; continue; }  // rev_cation_nonbonded (Nov 2026): masked atom
             for (int j = 0; j < m_atomcount; ++j) {
                 if (i == j) continue;
+                if (rcov_bohr[j] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
                 Eigen::Vector3d d_ij = pos_i - m_geometry_bohr.row(j).transpose();
                 if (pbc) PBCUtils::applyMinimumImageOrtho(cell, d_ij[0], d_ij[1], d_ij[2]);  // A2: minimum image
                 double distance_sq = d_ij.squaredNorm();
@@ -8910,6 +9014,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
             // Interleaved row assignment for triangular load-balancing
             for (int i = t_id; i < m_atomcount; i += T) {
                 Eigen::Vector3d ri = m_geometry_bohr.row(i);
+                if (rcov_bohr[i] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
                 double dlogdcn_i = dlogdcn[i];
 
 #ifdef GFNFF_FAST_EXP
@@ -8920,6 +9025,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
                 if (neighbors != nullptr) {
                     for (int j : (*neighbors)[i]) {
                         if (j >= i) continue;  // upper triangle only
+                        if (rcov_bohr[j] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
                         Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                         if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                         double r_ij_sq = r_ij_vec.squaredNorm();
@@ -8937,6 +9043,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
                     }
                 } else {
                     for (int j = 0; j < i; ++j) {
+                        if (rcov_bohr[j] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
                         Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                         if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                         double r_ij_sq = r_ij_vec.squaredNorm();
@@ -8988,6 +9095,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
                 if (neighbors != nullptr) {
                     for (int j : (*neighbors)[i]) {
                         if (j >= i) continue;
+                        if (rcov_bohr[j] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
                         Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                         if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                         double r_ij = std::sqrt(r_ij_vec.squaredNorm());
@@ -9010,6 +9118,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
                     }
                 } else {
                     for (int j = 0; j < i; ++j) {
+                        if (rcov_bohr[j] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
                         Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                         if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                         double r_ij_sq = r_ij_vec.squaredNorm();
@@ -9078,6 +9187,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
 
     for (int i = 0; i < m_atomcount; ++i) {
         Eigen::Vector3d ri = m_geometry_bohr.row(i);
+        if (rcov_bohr[i] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
         double dlogdcn_i = dlogdcn[i];
 
 #ifdef GFNFF_FAST_EXP
@@ -9087,6 +9197,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
         if (neighbors != nullptr) {
             for (int j : (*neighbors)[i]) {
                 if (j >= i) continue;
+                if (rcov_bohr[j] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
                 Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                 if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                 double r_ij_sq = r_ij_vec.squaredNorm();
@@ -9104,6 +9215,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
             }
         } else {
             for (int j = 0; j < i; ++j) {
+                if (rcov_bohr[j] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
                 Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                 if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                 double r_ij_sq = r_ij_vec.squaredNorm();
@@ -9149,6 +9261,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
         if (neighbors != nullptr) {
             for (int j : (*neighbors)[i]) {
                 if (j >= i) continue;
+                if (rcov_bohr[j] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
                 Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                 if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                 double r_ij = std::sqrt(r_ij_vec.squaredNorm());
@@ -9171,6 +9284,7 @@ CNDerivStore GFNFF::calculateCoordinationNumberDerivatives(const Vector& cn, con
             }
         } else {
             for (int j = 0; j < i; ++j) {
+                if (rcov_bohr[j] == 0.0) continue;  // rev_cation_nonbonded (Nov 2026): masked atom
                 Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                 if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
                 double r_ij_sq = r_ij_vec.squaredNorm();
@@ -9225,7 +9339,7 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
     // Pre-compute covalent radii in Bohr with GFN-FF 4/3 scaling
     std::vector<double> rcov_bohr(N);
     for (int i = 0; i < N; ++i)
-        rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(m_atoms[i]);
+        rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(cnAtoms()[i]);  // rev_cation_nonbonded (Nov 2026): a masked cation has Z 0 and radius 0
 
     CNAndDerivResult result;
     result.cn_values.resize(N);
@@ -10759,6 +10873,7 @@ void GFNFF::buildNeighborListSet(GFNFFTopology& topo, std::vector<std::vector<in
     const bool geometric_nb = m_forced_bonds.empty();
     auto pair_bonded_no_fm = [&](int i, int j) -> bool {
         using GFNFFParameters::normcn;
+        if (cationPair(i, j)) return false;  // rev_cation_nonbonded (Nov 2026): a cation end is never a bond
         constexpr double rthr = 1.25;      // gen%rthr
         constexpr double rqshrink = 0.23;  // gen%rqshrink
         const int zi = m_atoms[i], zj = m_atoms[j];
@@ -11211,7 +11326,7 @@ std::vector<Angle> GFNFF::generateAnglesNative(const TopologyInfo& topo_info) co
     // CN VALUE cutoff: see explanatory comment at the constexpr definition in
     // generateGFNFFAngles (~ line 3500). Distinct from cn_deriv_cutoff_sq.
     constexpr double cn_value_cutoff_sq = 40.0 * 40.0;
-    auto cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, cn_value_cutoff_sq, -7.5, 4.4,
+    auto cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, cn_value_cutoff_sq, -7.5, 4.4,
         nullptr, &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
     Vector coord_numbers = Eigen::Map<Vector>(cn_vec.data(), cn_vec.size());
 
@@ -12959,7 +13074,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
     std::vector<double> cn_vec;
     {
         SetupScope sc("topo:   GFN-FF CN (full O(N^2))");
-        cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
+        cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
             &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
     }
     topo_info.coordination_numbers = Eigen::Map<Vector>(cn_vec.data(), cn_vec.size());
@@ -14316,6 +14431,7 @@ std::pair<std::vector<GFNFFRepulsion>, std::vector<GFNFFRepulsion>> GFNFF::gener
         int j = std::max(ii, jj);
         if (i == j) return false;
         if (is_listed_bond(i, j)) return false;
+        if (m_rev_cation_wall_none && cationPair(i, j)) return false;  // rev_cation_wall none/born (Nov 2026): no GFN-FF repulsion pair, the Born-Mayer wall takes over
 
         int zi = m_atoms[i] - 1;
         int zj = m_atoms[j] - 1;
@@ -14364,8 +14480,17 @@ std::pair<std::vector<GFNFFRepulsion>, std::vector<GFNFFRepulsion>> GFNFF::gener
         r.j = j;
         r.alpha = std::sqrt(dum1 * dum2) * ff;
         r.repab = repz_i * repz_j * REPSCALN;
+        if (m_rev_cation_wall_bonded && cationPair(i, j)) {
+            // rev_cation_wall bonded (Claude Generated, Nov 2026, TODO #35): the cation-ligand pair is non-bonded (no
+            // well, no angle, plain Coulomb) but its repulsion is the GFN-FF BONDED repulsion of the pair - the wall the
+            // reference calibrated against the M-O bond well, i.e. at the right distance. The non-bonded repulsion of a
+            // cation (never used for a bonded contact in the reference) is too soft: with the point-charge Coulomb the
+            // M-O distances collapse by 0.2-0.7 A (opt test, docs/REV_GFNFF_ANION_HB.md section 12).
+            r.alpha = std::sqrt(repa_angewChem2020[zi] * repa_angewChem2020[zj]);
+            r.repab = repz_i * repz_j * REPSCALB;
+        }
         r.r_cut = NB_REP_RCUT;
-        if (rev_blend && topo_dist_ij != 2) { // rev-gfnff stage 1: the bonded set of this pair, for the blend when it comes close (a 1,3 pair stays purely non-bonded; non-bonded pairs blend on the tight bo5 switch, so 1,4 pairs and H-bonds read ~0)
+        if (rev_blend && topo_dist_ij != 2 && !cationPair(i, j)) { // rev-gfnff stage 1: the bonded set of this pair, for the blend when it comes close (a 1,3 pair stays purely non-bonded; non-bonded pairs blend on the tight bo5 switch, so 1,4 pairs and H-bonds read ~0); rev_cation_nonbonded (Nov 2026): a cation pair stays plain non-bonded
             r.blend = true;
             r.alpha_n = r.alpha;
             r.repab_n = r.repab;
@@ -15396,7 +15521,7 @@ bool GFNFF::calculateTopologyCharges(TopologyInfo& topo_info) const
     // Initialize coordination numbers if not already present
     if (topo_info.coordination_numbers.size() != m_atomcount) {
         // Phase 2C: Migrate to shared CNCalculator for GFN-FF CN calculation
-        auto cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
+        auto cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
             &m_cell_bohr_ortho);  // Nov 2026 (A2)
         topo_info.coordination_numbers = Eigen::Map<Vector>(cn_vec.data(), cn_vec.size());
         if (topo_info.coordination_numbers.size() != m_atomcount) {
@@ -15923,7 +16048,7 @@ Matrix GFNFF::NumGradFixedCharges(double dx)
     Matrix numgrad = Matrix::Zero(m_atomcount, 3);
 
     auto energy_at = [&]() {
-        auto cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
+        auto cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
             &m_cell_bohr_ortho);  // Nov 2026 (A2)
         m_workspace->setGeometry(m_geometry_bohr);
         const Vector cn = Vector::Map(cn_vec.data(), cn_vec.size()).eval();

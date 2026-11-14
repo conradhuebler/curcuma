@@ -77,6 +77,12 @@ struct FFEnergyComponents {
     // Claude Generated (Nov 2026, hb_cooperativity): the cooperative part c S E_HB summed over the triples; it is
     // already contained in hbond (and in the per-case split), so it is NOT added by total(). 0 with the switch off.
     double hbond_coop = 0;
+    /// Claude Generated (Nov 2026, TODO #35, rev_cation_induction_k): the cation-ligand induction part, already
+    /// contained in coulomb (second-order electrostatics), NOT added by total(). 0 with the switch off.
+    double cation_ind = 0;
+    /// Claude Generated (Nov 2026, TODO #35, rev_cation_wall born): the Born-Mayer cation-ligand wall, contained in
+    /// nonbonded_rep, NOT added by total(). 0 with the switch off.
+    double cation_wall = 0;
 
     void reset() {
         bond = angle = dihedral = inversion = 0;
@@ -94,6 +100,8 @@ struct FFEnergyComponents {
         hbond_case1 = hbond_case2 = hbond_case3 = hbond_case4 = 0;
         hbond_case1_count = hbond_case2_count = hbond_case3_count = hbond_case4_count = 0;
         hbond_coop = 0;
+        cation_ind = 0;
+        cation_wall = 0;
     }
 
     FFEnergyComponents& operator+=(const FFEnergyComponents& o) {
@@ -117,6 +125,8 @@ struct FFEnergyComponents {
         hbond_case3_count += o.hbond_case3_count;
         hbond_case4_count += o.hbond_case4_count;
         hbond_coop += o.hbond_coop;
+        cation_ind += o.cation_ind;
+        cation_wall += o.cation_wall;
         return *this;
     }
 
@@ -1173,6 +1183,35 @@ public:
     const IonQ2Params& ionQ2() const { return m_ionq2; }
     const GeoGradMatrix& gradientIonQ2() const { return m_result_grad_ionq2; }
 
+    /// Cation-ligand induction (Claude Generated, Nov 2026, TODO #35, rev-gfnff, opt-in PARAM gfnff.rev_cation_induction_k,
+    /// needs rev_cation_nonbonded; docs/REV_GFNFF_ANION_HB.md section 12). With the cation a non-covalent partner of its
+    /// ligands (formal charge, no bond, no CN radius) the EEQ Coulomb is the fixed-charge electrostatics of the ion with
+    /// the polarisable ligands; what the EEQ cannot give is the induction of the ligand atoms by the ion's field,
+    /// -1/2 alpha E^2 = -1/2 alpha q^2 / r^4 for a point charge. Term over every (cation M, non-cation atom j):
+    ///     E = -1/2 k sum_M sum_j q_M^2 alpha_j / (r_Mj^4 + R0_Mj^4),   R0_Mj = Rcov_M + Rcov_j (D3 covalent radii),
+    /// a Becke-Johnson damped charge-induced-dipole energy: finite at r -> 0, the plain -1/2 alpha q^2 / r^4 beyond
+    /// about 1.5 R0. alpha_j = free-atom static dipole polarizability of the element (Bohr^3, table in gfnff_method.cpp),
+    /// q_M the formal charge (a constant of the topology, no charge gradient), k the one fitted scale (1 = free-atom
+    /// polarizabilities, no many-body screening). Pairwise additive: the saturation with the number of ligands comes only
+    /// from the ligand-ligand electrostatics of the EEQ. Energy counted in the Coulomb component (and in cation_ind),
+    /// gradient analytic, virial by the minimum-image pair vector. k = 0 (default) = off.
+    struct CationIndParams {
+        bool enabled = false;
+        double k = 0.0;                 ///< dimensionless scale
+        std::vector<int> cations;       ///< atom indices of the cations
+        std::vector<double> q;          ///< formal charge per cation (e), same order as cations
+        std::vector<double> alpha;      ///< per atom: static polarizability (Bohr^3), 0 for a cation or an element without a table value
+        std::vector<double> rcov;       ///< per atom: D3 covalent radius (Bohr) of the damping radius R0 = rcov_i + rcov_j
+        /// rev_cation_wall born (Nov 2026): Born-Mayer exchange wall E = A q_M^2 exp(-(r - Rw_M - Rw_j) / rho) on the same pairs
+        /// (replaces the GFN-FF repulsion of the cation pairs); Rw = Shannon ionic radius (cation) / Bondi vdW radius (ligand atom)
+        bool wall = false;
+        double wall_a = 0.0;            ///< A (Eh)
+        double wall_rho = 1.0;          ///< rho (Bohr)
+        std::vector<double> rwall;      ///< per atom: wall radius (Bohr)
+    };
+    void setCationInduction(const CationIndParams& p) { m_cation_ind = p; }
+    const CationIndParams& cationInduction() const { return m_cation_ind; }
+
     /// Diagnostic factors on three further GFN-FF terms (PARAMs gfnff.repulsion_scale, dispersion_scale,
     /// coulomb_scale; Claude Generated Nov 2026, "term-scale" switches, docs/REV_GFNFF_TODO.md #19). Same scheme as
     /// hb_scale: 1.0 (default, the reference) runs the unchanged kernels; any other value runs the unchanged kernel
@@ -1344,6 +1383,7 @@ private:
     template <bool VIRIAL> void calcHBQAssistImpl(int p);
     // ion-pair contact term (Claude Generated, Nov 12, 2026, rev-gfnff, opt-in): see IonQ2Params
     IonQ2Params m_ionq2;
+    CationIndParams m_cation_ind;         ///< cation-ligand induction (Nov 2026, opt-in), evaluated sequentially in postProcess
     std::vector<int> m_ionq2_group;       ///< 0-based EEQ fragment / charge group per atom (setIonQ2)
     std::vector<double> m_ionq2_qgroup;   ///< formal charge per group (setIonQ2)
     struct IonQ2Pair { int gA, gB; double wq; int first, count; };  ///< one group pair with Q_A Q_B < 0: wq = |Q_A Q_B|, its atom pairs are m_ionq2_atoms[first, first + count)
