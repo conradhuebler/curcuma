@@ -477,18 +477,19 @@ structures as stated, one binary, MAD in kcal/mol against GMTKN55 references, `-
 - **O1 sugar ring torsion (TODO #33, data merged `6a660c38`, code on a branch):** the 1C4 error (-4.9 kcal/mol, n = 58/46) is Coulomb -4.3, non-bonded repulsion -3.2, H-bond -1.7, dispersion -1.1, the dihedral works against it (+2.1); two torsion terms fitted on train n = 174 do not carry (SCONF 1.78 -> 1.90, anomeric term wrong sign, worse in leave-one-sugar-out). 2-Methoxytetrahydropyran reproduces the sugar errors without hydroxyl (exo-anomeric rotamer 3.1 too high, ax/eq 2.4 too axial). 15 new r2SCAN-3c model geometries in the structure library.
 - **H3O+ monomer (TODO #34, `docs/REV_GFNFF_OXONIUM.md`, merged opt-in):** H3O+ is planar because the Coulomb repulsion of the three +0.515 e hydrogens (7.7 kcal/mol) beats the generic 109.5 degree angle term (4.1; the reference has no rule for O with three bonds, no inversion term), and r(O-H) is 1.025 A because of the CN-dependent bond radius (cnfak_O 0.305 against N 0.098). Opt-in `-gfnff.rev_oxonium_angle_r0 104`, `_angle_f2 0.7`, `rev_oxonium_cn_scale 0.32`: H3O+ 337 degrees / 0.989 A (reference 335 / 0.981), monomer error 7.27 -> 0.12 kcal/mol (n = 1 fit; hold-out CH3OH2+, EtOH2+ angles 334 / 332 against 336 / 333), WATER27 H3O+ 7.81 -> 5.51 and with `hb_coop_k_dd_q 1.66` 6.08 -> 3.92 (n = 5, my re-measurement); cost: WATER27_027 33.59 -> 44.53 (n = 1), inversion barrier 3.9 instead of 1.9; all other sets bitwise (n = 607 structures, 5 change). Open: inversion term for O+, rule for the Zundel centre, q_H against reference charges.
 
-### Liquid water (432 H2O, v3, `hb_qassist` on, 3 seeds per group, last 10 ps)
+### Liquid water (432 H2O, v3, `hb_qassist` on, 3 seeds per group, last 10 ps; Weg 1, operator Nov 14, 2026)
 
-| group | lists | NPT | density g/cm3 | g_OO min A | coordination | K7 |
+| group | lists | NPT before | density g/cm3 | g_OO min A | coordination | K7 |
 |---|---|---|---|---|---|---|
 | CT | every 10 steps | 20 ps | 1.0112 +- 0.0198 | 3.325 | 4.83 | 0 of 3 |
 | F1 | every step | 20 ps | 1.0078 +- 0.0151 | 3.325 | 4.83 | 0 of 3 |
 | F2 | every step | 40 ps | 1.0157 +- 0.0040 | 3.292 | 4.73 | 0 of 3 |
+| G (continuation of F2, +60 ps, lists every 10 steps, velocities redrawn) | every 10 steps | 40 + 40 ps | 1.0148 +- 0.0147 | 3.358 | 4.98 | 0 of 3 |
 
-`hb_qassist` is bitwise inactive in neutral liquid water; the list interval does not shift the density beyond the seed spread
-(n = 3); the seed spread shrinks with the longer equilibration; K7 is met in 0 of 9; the density rose slightly in the production
-window of all three F2 seeds (n = 3). A 60 ps continuation (`G_s1..3`, default list interval) was running when this section
-was written.
+- **Density estimate: 1.0113 +- 0.0049 g/cm3 (standard error, standard deviation 0.0148, n = 9 independent trajectories: CT, F1, G; F2 is in the G chain and not counted twice), +1.4 % against 0.997, about 3 standard errors above it; K4 "good" (< 2 %).** The reference value 0.997 is from memory (Versuchsplan K4), not yet checked against the CRC handbook.
+- **Correction (Nov 14, 2026):** the statement of Nov 13 that the seed spread shrinks with longer equilibration is refuted: after 60 more ps the spread is back at 0.0147 (F2: 0.0040, n = 3); the density fluctuates by 0.01 to 0.02 over tens of ps in a 432-molecule box. The slight rise of the density in all three F2 production windows is not continued in G (-0.018, +0.012, +0.004 over 10 ps). g_OO minimum and coordination move between F2 and G by more than the spread inside a group; no claim from n = 3.
+- `hb_qassist` is bitwise inactive in neutral liquid water; the HB list interval does not shift the density beyond the spread (CT against F1, n = 3); every-step lists cost a factor 4 in time (4.5 against 17 ps/h).
+- **K7 is met in 0 of 12 runs** (CT, F1, F2, G); part (c) (Epot trend, revision 2 of the Versuchsplan: |slope| x 20 ps < 2 SE_block) fails in 11 of 12. With the observed fluctuations it is practically not satisfiable for this box; the density is therefore reported as a mean over many trajectories with its standard error, not as a validated equilibrium run. A re-formulated K7(c) (trend over the whole production, block bootstrap) would be a post-hoc "Revision 3" of the Versuchsplan and is not decided; a larger box (864, 3456) is the other route.
 
 ### Checks done for the new defaults
 
@@ -499,7 +500,7 @@ ctest labels `gfnff|rev|react|pbc|hb` 139 of 146 (7 CLI tests call the stale `re
 
 ### Open items, in the order of expected benefit
 
-1. **Liquid water validity:** K7 (equilibrium) not met in any run; wait for the 60 ps continuation, then decide the protocol (longer NPT, more seeds). Density 1.01-1.02 (+1.4 to +1.9 %) is "good" by K4 but not yet valid.
+1. **Liquid water validity:** K7 not met in 0 of 12 runs, (c) practically unsatisfiable at 432 H2O; density 1.0113 +- 0.0049 (n = 9) reported as a multi-trajectory mean (Weg 1). Open: Revision 3 of K7(c) or a larger box.
 2. **Sugars:** next measurements named in TODO #33 (OMe rotation scans of both anomers, 1,3-diaxial O...O, term dump of BATM/repulsion/Coulomb at the acetal unit, BATM of the reference gfnff). The H-bond and torsion levers are exhausted (O2, C2, O1).
 3. **Ion-pair gap IL16 (+20 kcal/mol):** no single component (HF level 2/3, correlation 1/3 of n = 4); dispersion at most 2.5; `ion_q2_k` is only a constant. Nothing to build without a larger decomposition.
 4. **Charge model:** a kappa that acts only on pairs across a fragment border (not on neutral bonds) is the one untested SQE variant; `rev_sqe_group_pairs_only` as default is an operator decision (BH76_anionic 62 -> 76).
