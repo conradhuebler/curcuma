@@ -454,6 +454,7 @@ structures as stated, one binary, MAD in kcal/mol against GMTKN55 references, `-
 | periodic cell | static topology, orthorhombic (feature/bulk merged, `beb0a378`) | box 432 H2O runs; react mode and `sqe` with a cell are refused | `11a5b765` |
 | `rev_well_table` | `v3` (H-O row keyed on the oxygen environment) | liquid density 1.078 -> 1.011 (n = 3 seeds) | `cd0f2313` |
 | `hb_coop_term` | `auto` = on | adjacent-H-bond cooperativity, strength weighted | `a6a27bed`, `811d3156` |
+| `rev_share_metal_pairs` | `false` (Nov 14, operator decision) | M(H2O)6 E_int +537 -> -3.7 (Na+), AL2X6 140.19 -> 58.63 (6), ALK8 115.05 -> 60.55 (8, gfnff 59.09); metal-free sets unchanged | f7592af3 + default flip |
 | `hb_coop_k_dd_q` | `auto` = 1.66 (Nov 13, operator decision; 0 for gfnff) | H3O+ 7.81 -> 6.08 (n = 5); 2964 further energies (19 sets) bitwise | Nov 13 |
 | `hb_qassist` | `auto` = on (Nov 12) | ion-water two-body assist: OH- 36.89 -> 12.75 (n = 7), H3O+ 11.36 -> 7.81 (n = 5), AHB21 14.40 -> 11.08 (n = 21) | `3faa6a48` |
 | `cache_topology` | registered PARAM | `-cache_topology false` works flat | `9d23c7fe` |
@@ -504,13 +505,13 @@ ctest labels `gfnff|rev|react|pbc|hb` 139 of 146 (7 CLI tests call the stale `re
 2. **Sugars:** next measurements named in TODO #33 (OMe rotation scans of both anomers, 1,3-diaxial O...O, term dump of BATM/repulsion/Coulomb at the acetal unit, BATM of the reference gfnff). The H-bond and torsion levers are exhausted (O2, C2, O1).
 3. **Ion-pair gap IL16 (+20 kcal/mol):** no single component (HF level 2/3, correlation 1/3 of n = 4); dispersion at most 2.5; `ion_q2_k` is only a constant. Nothing to build without a larger decomposition.
 4. **Charge model:** a kappa that acts only on pairs across a fragment border (not on neutral bonds) is the one untested SQE variant; `rev_sqe_group_pairs_only` as default is an operator decision (BH76_anionic 62 -> 76).
-5. **Metal ions with six ligands (TODO #35: revgfnff E_int +428 to +537 kcal/mol for Li+/Na+/K+(H2O)6 against -106 to -1 in gfnff, n = 3; rule B violated), H3O+ inversion barrier and Zundel centre, F-...H2O (+17), shared-proton dimers (FHF-, ClHCl-, H5O2+, AHB21_003/008: revgfnff -84/-68 against gfnff -27/-33):** core parameters and the pass-1 topology.
+5. **Metals (TODO #35, valence share fixed Nov 14; open: Na/K(H2O)6 Coulomb +67 and Mg2+ free EEQ -264 are gfnff's own, ALK8 1.5 over gfnff, MB16-43 mixed), H3O+ inversion barrier and Zundel centre, F-...H2O (+17), shared-proton dimers (FHF-, ClHCl-, H5O2+, AHB21_003/008: revgfnff -84/-68 against gfnff -27/-33):** core parameters and the pass-1 topology.
 6. **IL16 230/231 eeq first-call charges (TODO #32, also `gfnff`).**
 7. Not tested anywhere: ion in a water box, triclinic cells, NPT with an ion, ROCm/Vulkan, a neutral metal system on the GPU.
 
 ### Decisions pending (operator)
 
-Decided Nov 13, 2026 (operator, on the briefing of that day): `hb_coop_k_dd_q` default `auto` (done); `coulomb_14_oo_scale`, the two sugar torsion switches (INACTIVE), `ion_q2_k`, `rev_oxonium_*`, `ionpairs`, `rev_sqe_group_pairs_only`: opt-in, merged and documented, to be made defaults only when the data base supports it; `ion_q2_k` stays allowed under `gfnff` (value 0 = off); `hb_twobody` (branch `feature/hb-twobody-term`, experiment, superseded by `hb_coop_term` and `hb_qassist`) not merged. `charge_groups metal_ions` as default: checked Nov 13, not ready (Ca2+ and M(H2O)6 fail the criteria; revgfnff binds M(H2O)6 repulsively, TODO #35, `docs/REV_GFNFF_ANION_HB.md` section 10); stale `release/` build for the CLI tests (needs `make` in `release/`, operator's call).
+Decided Nov 13, 2026 (operator, on the briefing of that day): `hb_coop_k_dd_q` default `auto` (done); `coulomb_14_oo_scale`, the two sugar torsion switches (INACTIVE), `ion_q2_k`, `rev_oxonium_*`, `ionpairs`, `rev_sqe_group_pairs_only`: opt-in, merged and documented, to be made defaults only when the data base supports it; `ion_q2_k` stays allowed under `gfnff` (value 0 = off); `hb_twobody` (branch `feature/hb-twobody-term`, experiment, superseded by `hb_coop_term` and `hb_qassist`) not merged. `charge_groups metal_ions` as default: checked Nov 13, not ready (Ca2+ fails the criteria; Mg2+ and alkali re-judge after the `rev_share_metal_pairs` default of Nov 14: the M(H2O)6 repulsion was a valence-share defect, TODO #35, `docs/REV_GFNFF_ANION_HB.md` sections 10 and 11); stale `release/` build for the CLI tests (needs `make` in `release/`, operator's call).
 
 ## WP6 - Delta-ML
 

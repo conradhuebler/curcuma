@@ -16178,7 +16178,7 @@ void GFNFF::setupRevSettings()
     rv.over_metal_pairs = m_parameters.value("rev_over_metal_pairs", false);
     // Claude Generated (Nov 14, 2026, TODO #35): see RevSettings::share_metal_pairs. Hardcoded fallback = default
     // (true = legacy, the metal pair stays in the valence share).
-    rv.share_metal_pairs = m_parameters.value("rev_share_metal_pairs", true);
+    rv.share_metal_pairs = m_parameters.value("rev_share_metal_pairs", false);  // fallback = PARAM default (gfnff.h): metal pairs are not counted in the valence share since Nov 14, 2026
     // Claude Generated (Oct 17, 2026, TS calibration): see RevSettings::over_partner_weight. Same registry
     // caveat - the hardcoded fallback here IS the default (false = plain sum, bit-identical).
     rv.over_partner_weight = m_parameters.value("rev_over_partner_weight", false);

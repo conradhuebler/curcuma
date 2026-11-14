@@ -483,7 +483,7 @@ Operator decision Nov 12, 2026: `hb_qassist` is `auto` (on for `revgfnff`, off f
 
 Result of the preparation measurement (details and numbers in TODO #35, scratchpad `metal_ions/BERICHT.md`): the switch is not default-ready. Fires in 12 of 12 charged Mg2+/Ca2+ cases, silent for neutral metal systems (8 of 8 bitwise); Mg2+ MAD 342.7 -> 52.0 (n = 6, Spearman 1.00, relative error -30 %); Ca2+ 135.6 -> 58.2 against gfnff 55.8 (n = 6, three of six worse); CHB6 23.02 reproduced; Li+/Na+/K+ with six waters: revgfnff itself binds repulsively (+428 to +537 kcal/mol against -106 to -1 in gfnff, n = 3), the switch fixes Li+, Mg2+, Ca2+ but not Na+/K+. Correction to section 6: the CHB6 remainder at Li+ H2O and Li+ C6H6 is Coulomb (-30 / -71), not the M-L bond term. Criteria for a default ("not worse than gfnff in every sub-group, mean better"): met by CHB6, the held-out set of section 6 (n = 9, two worse) and Mg2+; not met by Ca2+ and by M(H2O)6. References r2SCAN-3c without counterpoise, symmetric (Td/Oh) start geometries.
 
-## 11. The M(H2O)6 defect is the valence share, not the bond term: opt-in `-gfnff.rev_share_metal_pairs false` (Nov 14, 2026)
+## 11. The M(H2O)6 defect is the valence share, not the bond term: `-gfnff.rev_share_metal_pairs false` (default since Nov 14, 2026) (Nov 14, 2026)
 
 🤖 AI-generated, ⚙️ machine-tested, **not** human production tested. Entry #35 in [REV_GFNFF_TODO.md](REV_GFNFF_TODO.md).
 Binary adf48799 (baseline) and the same plus this change; scripts, logs and the 13 new r2SCAN-3c geometries in the
@@ -516,7 +516,7 @@ why does gfnff not have it, and is there a small, structurally justified correct
   jumps by **+559 kcal/mol** where the sixth bond enters the topology (2.6 -> 2.7 A), against +17.7 for gfnff and
   +19.4 with the correction: a step in the surface at every sixth coordination of an alkali or alkaline-earth ion.
 
-### 11.2 The switch: `-gfnff.rev_share_metal_pairs false` (default true = legacy, revgfnff only)
+### 11.2 The switch: `-gfnff.rev_share_metal_pairs` (default false since Nov 14, 2026 on operator decision; true = legacy, revgfnff only)
 
 `RevSettings::share_metal_pairs`, read in `FFWorkspace::prepareValenceShare()` (ff_workspace_gfnff.cpp): a pair with a
 metal end (`PeriodicTable::getMetalType > 0`: alkali, alkaline earth, d-block, main-group metals) is outside the share
@@ -569,3 +569,7 @@ change. Default decision for the operator (rule A/B): rev + switch is better tha
 MB16-43 and MOR41, 1.5 kcal/mol (n = 8) worse on ALK8 through one Li5CH reaction. Open: `metal_ions` as a default
 (section 10) can now be re-judged with the share corrected - the Na/K(H2O)6 Coulomb error (+66) is gfnff's own and
 not touched by either switch.
+
+### 11.x Default decision (Nov 14, 2026)
+
+Operator decision on the data of section 11: `rev_share_metal_pairs` is **false by default** in `revgfnff` (PARAM default and the fallback in `gfnff_method.cpp` flipped; `gfnff` untouched, the rev_* family is inactive there). My re-measurement with the frozen binary of the branch (n = 3 structures, `frag_charge_model reference`): E_int of M(H2O)6 (kcal/mol) Na+ +537.2 -> -3.7, K+ +533.1 -> -7.1, Li+ +427.9 -> -108.2 (gfnff -1.4 / -3.9 / -105.9); GMTKN55 AL2X6 (n = 6) 140.19 -> 58.63 (gfnff 59.01), ALK8 (n = 8) 115.05 -> 60.55 (gfnff 59.09, rule B missed by 1.5); SCONF, S66, WATER27 (n = 27), CHB6 unchanged (max change 0.000). The agent reports for n <= 5 ligands 32 systems unchanged and MOR41 66.10 -> 58.49 (gfnff 62.57), MB16-43 372.8 -> 327.8 (gfnff 388.3, 18 better and 12 worse of 30). Not tested: MD, cell, GPU, metal coordination >= 7, transition-metal complexes beyond MOR41, react mode with metals.
