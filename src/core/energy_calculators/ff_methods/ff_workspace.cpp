@@ -571,7 +571,7 @@ double FFWorkspace::calculateSingle(bool gradient)
     }
 
     // rev-gfnff stage 1 (Sep 2026): the over-coordination energy needs the complete
-    // bond-order sums, so it runs once on the main thread after the partitions.
+    // bond-order sums, so it runs once after the partitions (its pair passes on the pool since Nov 15, 2026).
     t_rev0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     if (m_rev.enabled && m_rev.over_coord && m_method_type == FFMethodType::GFN_FF)
         calcOverCoordination(gradient);

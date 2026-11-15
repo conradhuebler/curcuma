@@ -1292,6 +1292,15 @@ private:
     std::shared_ptr<const GFNFFTables> m_tables = GFNFFTables::defaults(); ///< runtime tables (Sep 2026)
     RevSettings m_rev;         ///< rev-gfnff stage 1 (Sep 2026)
     Vector m_rev_bo_sum;       ///< per-atom sum_j b_ij BO_ij of the last step (rev mode)
+    /// Claude Generated (Nov 15, 2026): scratch of one thread-pool block of calcOverCoordination() - its per-atom
+    /// partial sums, gradient and virial (T > 1 only) and the indices of its pairs that are not far (all T)
+    struct OverCoordBlock {
+        Vector vec;
+        GeoGradMatrix grad;
+        Eigen::Matrix3d vir = Eigen::Matrix3d::Zero();
+        std::vector<long> pairs;
+    };
+    std::vector<OverCoordBlock> m_over_blocks;
     std::vector<SqePairData> m_sqe_pairs; ///< rev-gfnff stage 2: split-charge pairs of the slot corner
     double m_sqe_bmin = 1e-3;  ///< rev-gfnff stage 2: bond-order floor of the hardness term
     int m_sqe_kappa_form = 0;         ///< rev-gfnff stage 2 "B2": EEQSolver::SqeKappaForm as an int
@@ -1586,6 +1595,12 @@ private:
     double revOrder(int i, int j, double r, double* db) const {
         return RevGFNFF::bondOrder(r, m_rev.R2(i, j), m_rev.bo2_width, db);
     }
+    /// Claude Generated (Nov 15, 2026): d revOrder/dr alone (bit for bit the db of revOrder, without its erf)
+    double revOrderD(int i, int j, double r) const {
+        return RevGFNFF::bondOrderD(r, m_rev.R2(i, j), m_rev.bo2_width);
+    }
+    /// Claude Generated (Nov 15, 2026): r^2 > (far_c R2)^2, i.e. b2 switch argument below -30: b = 0 and db/dr = 0 exactly
+    bool overPairFar(int i, int j, double r2, double far_c) const;
     /// rev-gfnff: repulsion blend weight of a pair (see RevSettings::bo4_center)
     double revBlend(int i, int j, double r, double* db) const {
         return RevGFNFF::bondOrder(r, m_rev.R4(i, j), m_rev.bo4_width, db);

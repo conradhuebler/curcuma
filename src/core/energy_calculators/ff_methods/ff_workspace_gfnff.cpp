@@ -44,6 +44,8 @@
 #include <fmt/format.h>
 
 #include <cmath>
+#include <functional>
+#include <future>
 #include <unordered_map>
 
 // ============================================================================
@@ -218,7 +220,7 @@ template <> struct VirialRowsOf<true> { using type = VirialTermRows; };
 // branches (A4a local image frame) and the `if constexpr (VIRIAL)` blocks are the bulk additions.
 // rev terms with a periodic cell (Claude Generated, Nov 2026): every rev distance inside these kernels is
 // a frame distance (minimum image) and the rev gradient rows are inside the virial recorders. The rev
-// terms that write the gradient on the main thread (valence-share chain rule, E_over, SQE hardness) take
+// terms that write the gradient after the partitions (valence-share chain rule, E_over, SQE hardness) take
 // the minimum-image pair vector revPairVector() and add their pair virial themselves (FFVirialComponents
 // share / over_coord). The react corner blend and the SQE charge model with a cell stay refused (GFNFF set-up).
 template <bool VIRIAL>
@@ -3663,8 +3665,39 @@ void FFWorkspace::applyValenceShareGradient()
 //   bo_sum_i = sum_j b_ij BO_ij over every pair that carries the blended repulsion
 //   E_over  = sum_i p_i sp(bo_sum_i - Val_i)^2,  sp = softplus (rev_bond_order.h)
 // Two passes over the pairs: the sums first, then the gradient through d b_ij / dr.
-// Runs on the main thread after the partitions (needs the complete sums).
+// Runs after the partitions (needs the complete sums).
+//
+// Thread pool (Claude Generated, Nov 15, 2026, docs/REV_GFNFF_GPU.md section 5): the pair passes run on the
+// workspace pool. The bonded and the non-bonded repulsion list form one index range 0..P-1 (bonded first), cut into
+// T contiguous blocks; block t sums into its own per-atom vector / gradient matrix / virial, and the main thread adds
+// the blocks in the order t = 0..T-1, so the result is the same for a fixed thread count. T = 1 (one thread, or
+// fewer than kOverMinPairsPerThread pairs per thread) writes the members directly in the former order: bit for bit
+// the serial code. The per-atom softplus stays serial (O(N)). The first pass also keeps the indices of the pairs that
+// are not "far" (overPairFar: b and db/dr exactly 0), and the later passes run over those only.
 // ============================================================================
+
+namespace {
+/// Claude Generated (Nov 15, 2026): pairs per thread below which the passes stay on one thread (pool dispatch costs
+/// ~10-20 us, a pair ~5-10 ns)
+constexpr long kOverMinPairsPerThread = 4096;
+}
+
+/// Claude Generated (Nov 15, 2026): the b2 switch b = 1/2 (1 + erf(x)), x = k (r - R2)/R2, is EXACTLY 0 and its
+/// derivative k/(R2 sqrt(pi)) exp(-x^2) EXACTLY 0 in double precision for x < -27.3 (erf(x) = -1 below x ~ -5.9,
+/// exp(-x^2) underflows to 0 below -x^2 ~ -745.1). A pair with x < -30, i.e. (k < 0) r > (1 + 30/|k|) R2 = far_c R2,
+/// adds +0 to the sums and a zero vector to the gradient and virial, so skipping it changes no bit; the test runs on
+/// r^2, which saves the sqrt, the erf and the exp of every distant non-bonded pair (two thirds of the 432-water box).
+/// far_c <= 0 (k >= 0, a switch that does not vanish at large r) skips nothing.
+bool FFWorkspace::overPairFar(int i, int j, double r2, double far_c) const
+{
+    if (far_c <= 0.0)
+        return false;
+    const double R = m_rev.R2(i, j);
+    if (!(R > 0.0))
+        return false;
+    const double rf = far_c * R;
+    return r2 > rf * rf;
+}
 
 void FFWorkspace::calcOverCoordination(bool gradient)
 {
@@ -3679,18 +3712,72 @@ void FFWorkspace::calcOverCoordination(bool gradient)
         if (vec) *vec = d;
         return d.norm();
     };
-    auto accumulate = [&](const std::vector<GFNFFRepulsion>& list) {
-        for (const auto& rep : list) {
-            if (!rep.blend) continue;
-            const double r = pair_r(rep.i, rep.j, nullptr);
-            if (r < 1e-8) continue;
-            const double b = revOrder(rep.i, rep.j, r, nullptr) * rep.bo_mult;
-            m_rev_bo_sum(rep.i) += b;
-            m_rev_bo_sum(rep.j) += b;
-        }
+    // --- the pair range and its blocks (thread pool, Nov 15, 2026) ----------------------------------------------
+    const int nb = static_cast<int>(m_bonded_reps.size());
+    const long P = static_cast<long>(nb) + static_cast<long>(m_nonbonded_reps.size());
+    auto rep_at = [&](long p) -> const GFNFFRepulsion& {
+        return p < nb ? m_bonded_reps[p] : m_nonbonded_reps[p - nb];
     };
-    accumulate(m_bonded_reps);
-    accumulate(m_nonbonded_reps);
+    int T = 1;
+    if (m_pool && m_num_threads > 1)
+        T = static_cast<int>(std::max(1L, std::min(static_cast<long>(m_num_threads), P / kOverMinPairsPerThread)));
+    if (static_cast<int>(m_over_blocks.size()) < T)
+        m_over_blocks.resize(T);
+    auto block_lo = [&](int t) { return (P * t) / T; };
+    auto run = [&](const std::function<void(int)>& f) {
+        if (T == 1) {
+            f(0);
+            return;
+        }
+        std::vector<std::future<void>> futures;
+        futures.reserve(T - 1);
+        for (int t = 1; t < T; ++t)
+            futures.push_back(m_pool->enqueue([&f, t]() { f(t); }));
+        f(0);
+        for (auto& fu : futures)
+            fu.get();
+    };
+    // a per-atom vector of block t: the member itself for T = 1, else the block's zeroed buffer
+    auto block_vec = [&](int t, Vector& target) -> Vector& {
+        if (T == 1)
+            return target;
+        Vector& v = m_over_blocks[t].vec;
+        v = Vector::Zero(N);
+        return v;
+    };
+    auto reduce_vec = [&](Vector& target) {
+        if (T == 1)
+            return;
+        for (int t = 0; t < T; ++t)
+            target += m_over_blocks[t].vec;
+    };
+
+    // pass 1: the sums bo_sum_i, and the list of the pairs that are not far. r = sqrt(|d|^2) is d.norm() bit for bit.
+    const double far_c = m_rev.bo2_width < 0.0 ? 1.0 + 30.0 / (-m_rev.bo2_width) : 0.0;
+    run([&](int t) {
+        auto& blk = m_over_blocks[t];
+        Vector& sum = block_vec(t, m_rev_bo_sum);
+        blk.pairs.clear();
+        const long lo = block_lo(t), hi = block_lo(t + 1);
+        auto sweep = [&](const std::vector<GFNFFRepulsion>& list, long offset, long a, long e) {
+            for (long q = a; q < e; ++q) {
+                const auto& rep = list[q];
+                if (!rep.blend) continue;
+                const double r2 = revPairVector(rep.i, rep.j).squaredNorm();
+                if (overPairFar(rep.i, rep.j, r2, far_c)) continue;
+                const double r = std::sqrt(r2);
+                if (r < 1e-8) continue;
+                blk.pairs.push_back(offset + q);
+                const double b = revOrder(rep.i, rep.j, r, nullptr) * rep.bo_mult;
+                sum(rep.i) += b;
+                sum(rep.j) += b;
+            }
+        };
+        // the block's part of the bonded list, then of the non-bonded list (the former order)
+        sweep(m_bonded_reps, 0, std::min<long>(lo, nb), std::min<long>(hi, nb));
+        sweep(m_nonbonded_reps, nb, std::max<long>(lo, nb) - nb, std::max<long>(hi, nb) - nb);
+    });
+    reduce_vec(m_rev_bo_sum);
 
     // Claude Generated (Oct 16, 2026, OverCoord diagnosis): the valence the penalty measures against is
     // Val_Z + X_i, the SAME budget the conserving share grants (RevSettings::over_budget). X_i is a
@@ -3726,18 +3813,17 @@ void FFWorkspace::calcOverCoordination(bool gradient)
             }
         }
         s_i = Vector::Zero(N);
-        auto accumulate_w = [&](const std::vector<GFNFFRepulsion>& list) {
-            for (const auto& rep : list) {
-                if (!rep.blend) continue;
+        run([&](int t) {
+            Vector& s = block_vec(t, s_i);
+            for (const long p : m_over_blocks[t].pairs) {
+                const auto& rep = rep_at(p);
                 const double r = pair_r(rep.i, rep.j, nullptr);
-                if (r < 1e-8) continue;
                 const double b = revOrder(rep.i, rep.j, r, nullptr) * rep.bo_mult;
-                s_i(rep.i) += b * g_i[rep.j];
-                s_i(rep.j) += b * g_i[rep.i];
+                s(rep.i) += b * g_i[rep.j];
+                s(rep.j) += b * g_i[rep.i];
             }
-        };
-        accumulate_w(m_bonded_reps);
-        accumulate_w(m_nonbonded_reps);
+        });
+        reduce_vec(s_i);
     }
     double e_over = 0.0;
     Vector dEdsum = Vector::Zero(N); // dE_over / d s_i (= d bo_sum_i with the flag off)
@@ -3750,85 +3836,69 @@ void FFWorkspace::calcOverCoordination(bool gradient)
     m_result_energy.over_coord += e_over;
     if (!gradient)
         return;
+
+    // the radial pair force dE/db * bo_mult * db/dr / r of pair p, applied to the gradient of block t (the member
+    // for T = 1) and, in a pass of its own, to the virial (Nov 2026 (cell): sharing g with the virial changed the
+    // FMA contraction of the gradient rows in the last bit, so the gradient pass stays the former statement)
+    Vector A;
     if (pw) {
-        Vector A = Vector::Zero(N); // A_m = sum_i dE_i/ds_i b_im over the partners i of m
-        auto accumulate_A = [&](const std::vector<GFNFFRepulsion>& list) {
-            for (const auto& rep : list) {
-                if (!rep.blend) continue;
+        A = Vector::Zero(N); // A_m = sum_i dE_i/ds_i b_im over the partners i of m
+        run([&](int t) {
+            Vector& a_t = block_vec(t, A);
+            for (const long p : m_over_blocks[t].pairs) {
+                const auto& rep = rep_at(p);
                 const double r = pair_r(rep.i, rep.j, nullptr);
-                if (r < 1e-8) continue;
                 const double b = revOrder(rep.i, rep.j, r, nullptr) * rep.bo_mult;
-                A(rep.i) += dEdsum(rep.j) * b;
-                A(rep.j) += dEdsum(rep.i) * b;
+                a_t(rep.i) += dEdsum(rep.j) * b;
+                a_t(rep.j) += dEdsum(rep.i) * b;
             }
-        };
-        accumulate_A(m_bonded_reps);
-        accumulate_A(m_nonbonded_reps);
-        auto apply_w = [&](const std::vector<GFNFFRepulsion>& list) {
-            for (const auto& rep : list) {
-                if (!rep.blend) continue;
-                Eigen::Vector3d vec;
-                const double r = pair_r(rep.i, rep.j, &vec);
-                if (r < 1e-8) continue;
-                double dbdr = 0.0;
-                revOrder(rep.i, rep.j, r, &dbdr);
-                const double dEdb = dEdsum(rep.i) * g_i[rep.j] + dEdsum(rep.j) * g_i[rep.i]
-                    + A(rep.i) * dg_i[rep.i] + A(rep.j) * dg_i[rep.j];
-                const double f = dEdb * rep.bo_mult * dbdr / r;
-                Eigen::Vector3d g = f * vec;
-                m_result_gradient.row(rep.i) += g.transpose();
-                m_result_gradient.row(rep.j) -= g.transpose();
-            }
-        };
-        apply_w(m_bonded_reps);
-        apply_w(m_nonbonded_reps);
-        // Nov 2026 (cell): the pair virial in a pass of its own, so that the gradient loop above is the former
-        // code (sharing g with the virial changed the FMA contraction of the gradient rows in the last bit)
-        if (virial) {
-            for (const auto* list : { &m_bonded_reps, &m_nonbonded_reps })
-                for (const auto& rep : *list) {
-                    if (!rep.blend) continue;
-                    Eigen::Vector3d vec;
-                    const double r = pair_r(rep.i, rep.j, &vec);
-                    if (r < 1e-8) continue;
-                    double dbdr = 0.0;
-                    revOrder(rep.i, rep.j, r, &dbdr);
-                    const double dEdb = dEdsum(rep.i) * g_i[rep.j] + dEdsum(rep.j) * g_i[rep.i]
-                        + A(rep.i) * dg_i[rep.i] + A(rep.j) * dg_i[rep.j];
-                    virialPair(m_result_virial.over_coord, vec, (dEdb * rep.bo_mult * dbdr / r) * vec);
-                }
-        }
-        return;
+        });
+        reduce_vec(A);
     }
-    auto apply = [&](const std::vector<GFNFFRepulsion>& list) {
-        for (const auto& rep : list) {
-            if (!rep.blend) continue;
+    auto dEdb_of = [&](const GFNFFRepulsion& rep) -> double {
+        if (pw)
+            return dEdsum(rep.i) * g_i[rep.j] + dEdsum(rep.j) * g_i[rep.i]
+                + A(rep.i) * dg_i[rep.i] + A(rep.j) * dg_i[rep.j];
+        return dEdsum(rep.i) + dEdsum(rep.j);
+    };
+    run([&](int t) {
+        auto& blk = m_over_blocks[t];
+        GeoGradMatrix* grad = &m_result_gradient;
+        if (T > 1) {
+            blk.grad = GeoGradMatrix::Zero(N, 3);
+            grad = &blk.grad;
+        }
+        for (const long p : blk.pairs) {
+            const auto& rep = rep_at(p);
             Eigen::Vector3d vec;
             const double r = pair_r(rep.i, rep.j, &vec);
-            if (r < 1e-8) continue;
-            double dbdr = 0.0;
-            revOrder(rep.i, rep.j, r, &dbdr);
-            const double f = (dEdsum(rep.i) + dEdsum(rep.j)) * rep.bo_mult * dbdr / r;
-            {
-                Eigen::Vector3d g = f * vec;
-                m_result_gradient.row(rep.i) += g.transpose();
-                m_result_gradient.row(rep.j) -= g.transpose();
-            }
+            const double dbdr = revOrderD(rep.i, rep.j, r);
+            const double f = dEdb_of(rep) * rep.bo_mult * dbdr / r;
+            Eigen::Vector3d g = f * vec;
+            grad->row(rep.i) += g.transpose();
+            grad->row(rep.j) -= g.transpose();
         }
-    };
-    apply(m_bonded_reps);
-    apply(m_nonbonded_reps);
-    if (virial) {  // Nov 2026 (cell): separate pass, see the partner-weighted branch above
-        for (const auto* list : { &m_bonded_reps, &m_nonbonded_reps })
-            for (const auto& rep : *list) {
-                if (!rep.blend) continue;
+        if (virial) {
+            Eigen::Matrix3d* vir = &m_result_virial.over_coord;
+            if (T > 1) {
+                blk.vir.setZero();
+                vir = &blk.vir;
+            }
+            for (const long p : blk.pairs) {
+                const auto& rep = rep_at(p);
                 Eigen::Vector3d vec;
                 const double r = pair_r(rep.i, rep.j, &vec);
-                if (r < 1e-8) continue;
-                double dbdr = 0.0;
-                revOrder(rep.i, rep.j, r, &dbdr);
-                virialPair(m_result_virial.over_coord, vec, ((dEdsum(rep.i) + dEdsum(rep.j)) * rep.bo_mult * dbdr / r) * vec);
+                const double dbdr = revOrderD(rep.i, rep.j, r);
+                virialPair(*vir, vec, (dEdb_of(rep) * rep.bo_mult * dbdr / r) * vec);
             }
+        }
+    });
+    if (T > 1) {
+        for (int t = 0; t < T; ++t) {
+            m_result_gradient += m_over_blocks[t].grad;
+            if (virial)
+                m_result_virial.over_coord += m_over_blocks[t].vir;
+        }
     }
 }
 

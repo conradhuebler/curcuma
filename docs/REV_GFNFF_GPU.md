@@ -145,7 +145,7 @@ at 1296 atoms, 4 threads, first call (n = 3): E_over 8.4-9.4 ms (serial), bonded
 
 ## 4. Not done, limits
 
-- E_over and the repulsion blend still run on the host (M2/M3 above); the gain of M1 is bounded by them.
+- E_over and the repulsion blend still run on the host (M2/M3 above); E_over now runs on the thread pool (section 5).
 - ROCm/Vulkan: counted fallback (the HIP workspace has no `setBondedOnDevice`); the periodic cell and react mode too.
 - The host part runs with the `-threads` pool like the CPU path; the device kernels of this step overlap it only partly
   (the host part starts after the EEQ charges exist, because the cation induction term reads them).
@@ -153,3 +153,61 @@ at 1296 atoms, 4 threads, first call (n = 3): E_over 8.4-9.4 ms (serial), bonded
   and revgfnff, CPU; not caused by the hybrid, not fixed here.
 - Not tested: MD longer than 1 ps, `-opt`, multi-GPU split, charged systems with the ensemble charge model on the GPU
   (parallel work package), systems with halogen bonds under the hybrid, `hb_cooperativity != 0` (still CPU-only).
+
+## 5. E_over on the CPU thread pool (Nov 15, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested, not human production tested. Worktree `feature/overcoord-threadpool` on 21a244e2;
+scripts and raw tables in the session scratchpad `overcoord_pool/` (`overtime.py`, `accept.py`, `extra.py`, `mdtime.py`,
+`BERICHT.md`). `FFWorkspace::calcOverCoordination` serves CPU revgfnff and the host part of the GPU hybrid alike.
+
+- The loop: one index range over the bonded and the non-bonded repulsion list (all `blend` pairs; 234k pairs at 1296
+  atoms), cut into T contiguous blocks; each block sums into its own per-atom vector, gradient matrix and virial, which
+  the main thread adds in block order. T = 1 (one thread, or fewer than 4096 pairs per thread) writes the members in the
+  former order. The per-atom softplus stays serial (O(N), 0.03 ms).
+- Two bit-neutral savings in the serial work: a pair with b2 switch argument x < -30 has b = 0 and db/dr = 0 exactly
+  (erf = -1, exp underflows), so it is skipped after an r^2 test (68 % of the pairs of the water box); the gradient pass
+  evaluates db/dr alone (`RevGFNFF::bondOrderD`, same statements as `bondOrder`). 1 thread: 8.0 -> 4.1 ms at 1296 atoms.
+- E_over per call (`-sp`, energy + gradient, verbosity-2 phase line, median of n = 5, CPU build with AVX-512; ms):
+
+| structure | N | pairs | HEAD 1 / 4 / 8 thr | new 1 / 4 / 8 thr | gain at 8 thr |
+|---|---:|---:|---:|---:|---:|
+| trisaccharide | 66 | 2.1k | 0.066 / 0.068 / 0.067 | 0.051 / 0.050 / 0.051 (T = 1) | 1.3x |
+| urea/water | 197 | 19k | 0.63 / 0.62 / 0.63 | 0.36 / 0.19 / 0.21 | 3.0x |
+| polystyrene20 | 325 | 53k | 1.40 / 1.41 / 1.44 | 0.50 / 0.31 / 0.20 | 7.4x |
+| 432 H2O, no cell | 1296 | 234k | 7.97 / 8.21 / 8.27 | 4.07 / 1.66 / 1.30 | 6.4x |
+| urea400/water1000 | 6200 | 1.47M | 51.6 / 51.5 / 52.2 | 31.0 / 11.3 / 7.9 | 6.6x |
+
+- Acceptance: 1 thread bitwise against HEAD (md5 of the `-dump_gradient` file incl. the 15-digit energy) in 32 of 32
+  cases (16 structures x gfnff/revgfnff), gfnff also at 4 threads, the CUDA hybrid at 1 thread 16/16 and below the
+  pool threshold at 4 threads; `rev_over_partner_weight true` 5/5; the 432-water box with cell (sp, and 20 Berendsen
+  NPT steps: Epot, Etot, P, V as printed). With the pool path (>= 197 atoms, 4 threads) the gradient moves by <= 5.6e-17
+  Eh/A against HEAD at the same thread count, energy unchanged in 15 digits. New 4 / 8 threads against new 1 thread:
+  <= 3.1e-13 / 1.1e-12 Eh, <= 1.1e-15 Eh/A; HEAD differs from its own 1-thread result by the same amounts (the partition
+  sums of the other terms). FD gate of the assembled gradient at 4 threads (Richardson, h = 1e-3 A, 9 components each):
+  urea/water 7.7e-11, pep20 1.3e-10, polystyrene20 8.7e-11, 1296 waters 1.6e-9 Eh/A, identical to HEAD. Reversed atom
+  order: identical deviations to HEAD on 7 structures. ctest `-L "gfnff|rev|react"` (CPU build): 144/145, the failing
+  `cli_simplemd_18` (gfnff drift slope 6.4e-6 > 2e-6 Eh/ps) fails identically with the HEAD binary.
+- MD step (slope 50 -> 250 steps, CSVR 300 K, dt 0.5 fs, CUDA build for both arms, n = 3, median (min-max), ms). The
+  RTX 5080 ran another user's GFN2 MD during all runs (39-96 % load; plain gfnff GPU at 1296 atoms 4.2 ms instead of the
+  1.5 ms of section 3.1), so the GPU columns are slower than in section 3.1 for HEAD and new alike:
+
+| structure | N | thr | CPU HEAD | CPU new | gain | GPU hybrid HEAD | GPU hybrid new | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| caffeine | 24 | 4 | 0.09 (0.08-0.13) | 0.10 (0.10-0.11) | 0.9x | 1.17 (1.14-1.18) | 1.15 (1.13-1.33) | 1.0x |
+| urea/water | 197 | 4 | 2.69 (2.46-2.74) | 2.02 (1.90-2.04) | 1.33x | 6.97 (6.94-7.00) | 6.00 (5.72-6.03) | 1.16x |
+| polystyrene20 | 325 | 4 | 3.97 (3.86-3.98) | 2.57 (2.51-2.64) | 1.54x | 7.26 (7.21-7.45) | 5.81 (5.79-5.86) | 1.25x |
+| 432 H2O, no cell | 1296 | 4 | 28.1 (28.1-28.3) | 20.9 (20.7-21.1) | 1.35x | 26.5 (26.3-26.6) | 19.3 (18.4-19.7) | 1.37x |
+| polystyrene20 | 325 | 8 | 3.61 (3.55-3.66) | 2.07 (2.06-2.14) | 1.74x | 7.12 (7.11-7.38) | 5.03 (4.85-5.04) | 1.42x |
+| 432 H2O, no cell | 1296 | 8 | 23.2 (22.9-23.3) | 15.1 (15.0-15.3) | 1.54x | 25.0 (24.7-25.6) | 15.8 (15.2-15.8) | 1.58x |
+
+- Against the predecessor's estimate (1296 atoms, 4 threads, both against the HEAD CPU revgfnff step: CPU ~1.3x, GPU
+  hybrid ~2.4x): CPU measured 1.35x. The hybrid saves 7.2 ms per step like the CPU, but on the shared GPU the new hybrid
+  step (19.3 ms) is only 1.46x below the HEAD CPU step (28.1 ms), not 2.4x. Uncontended, the same saving on the 18.5 ms
+  of section 3.1 would give ~11.3 ms, 2.6x below the 29.0 ms CPU step there - computed, not measured.
+- Next bottleneck (1296 atoms, 4 threads, first call): CPU revgfnff is the partition (dispersion 8.9, H-bonds 9.0,
+  non-bonded repulsion 7.8, Coulomb 4.0 ms CPU sum, 13.4 ms wall) and the HB/XB re-detection; E_over is 1.8 ms. In the
+  hybrid the host keeps the bonded + repulsion partition (2.9 ms), the host H-bond detection (1.8 ms, section 2),
+  E_over (1.7 ms) and rev_prepare (0.7 ms). A device E_over (M2) can save at most the 1.3-1.7 ms left; M3 (repulsion
+  blend on the device) and the device HB detection carry more.
+- Not done: the per-atom loop and prepareShareCaps stay serial; ROCm/Vulkan not built; the threaded virial is checked
+  only through the printed NPT columns (the virial unit test `revgfnff_pbc` runs below the pool threshold).

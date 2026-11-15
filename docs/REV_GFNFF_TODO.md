@@ -882,6 +882,14 @@ multi-fragment GMTKN55 structures, 18 of them with another placement than the re
 (22 of 64) stays a counted CPU fallback. Open: blend on the device, re-plan only at the 0.5 Bohr trigger, ROCm. Details:
 [FRAG_CHARGE_MODEL.md](FRAG_CHARGE_MODEL.md) "GPU", TODO.md "GPU-Ladungsplatzierung".
 
+### 37. E_over on the CPU thread pool (Nov 15, 2026, 🤖 AI-generated, ⚙️ machine-tested, performance, no energy change)
+
+`calcOverCoordination` ran on one core (8 ms of a 28 ms MD step at 1296 atoms). Now pool blocks with per-block buffers,
+reduced in block order (deterministic per thread count, bitwise HEAD at 1 thread in 32/32 cases) and two bit-neutral
+skips (pairs with b = db/dr = 0 exactly; derivative-only gradient pass): 8.3 -> 1.3 ms at 8 threads, MD step 1.35x (CPU,
+4 threads, n = 3). Open: the GPU hybrid gain on an unshared GPU (measured 1.37x on a GPU shared with another job), a
+threaded-virial FD test. Details: [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 5.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

@@ -55,6 +55,14 @@ inline double bondOrder(double r, double R, double k, double* dbdr = nullptr)
     return 0.5 * (1.0 + std::erf(x));
 }
 
+/// Claude Generated (Nov 15, 2026): db/dr of bondOrder() alone - the same statements, so the same bits - without the
+/// erf, for a pass that needs the derivative only (FFWorkspace::calcOverCoordination's gradient pass)
+inline double bondOrderD(double r, double R, double k)
+{
+    const double x = k * (r - R) / R;
+    return k / (R * 1.7724538509055159) * std::exp(-x * x);
+}
+
 /// softplus with steepness k, and its derivative (the logistic function)
 inline double softplus(double x, double k, double* dsp = nullptr)
 {
