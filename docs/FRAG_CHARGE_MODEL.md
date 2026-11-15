@@ -116,13 +116,14 @@ clusters and bulk systems (up to 2910 atoms, charge -3..+3); `cli_gfnff_08_frag_
 - **The hardcoded fallback is the real default.** `GFNFF::GFNFF(const json&)` reads each setting with
   `m_parameters.value(key, FALLBACK)`, and the CLI does not merge full registry defaults into
   `controller["gfnff"]`. Changing the PARAM default in `gfnff.h` alone has no runtime effect.
-- **GPU**: the GPU wrapper does not call `GFNFF::Calculation()`, so it cannot apply the ensemble. Since Oct 14, 2026 a charged
-  multi-fragment system with `-gpu` and `frag_charge_model` not `reference` runs on the CPU method: `GFNFFGpuMethodImpl` sets
-  `requestsCpuFallback()` after its setup, `EnergyCalculator::setMolecule()` reports a GPU fallback (counted, `-gpu_strict true`
-  exits with code 3) and replaces the method. `-gfnff.frag_charge_model reference` keeps the GPU with the same rule on both sides.
-  Measured on ROCm (n = 1 per structure): GMTKN55 gfnff, ROCm against CPU 0 of 2462 differ (25 before); `cl2-anion` and
-  `hydronium-water2`, 100 MD steps, last frame identical. Tests `cli_gfnff_gpu_05_rocm_charged_fragments`. CUDA uses the same
-  wrapper code and was not run.
+- **GPU** (see the section "GPU: the single-variant placement runs on the device" below): the GPU wrapper does not call
+  `GFNFF::Calculation()`, so it cannot run the blend. Oct 14 - Nov 15, 2026 every charged multi-fragment system with `-gpu` and
+  `frag_charge_model` not `reference` ran on the CPU method: `GFNFFGpuMethodImpl` sets `requestsCpuFallback()` after its setup,
+  `EnergyCalculator::setMolecule()` reports a GPU fallback (counted, `-gpu_strict true` exits with code 3) and replaces the
+  method. `-gfnff.frag_charge_model reference` keeps the GPU with the same rule on both sides. Measured on ROCm (n = 1 per
+  structure): GMTKN55 gfnff, ROCm against CPU 0 of 2462 differ (25 before); `cl2-anion` and `hydronium-water2`, 100 MD steps,
+  last frame identical. Tests `cli_gfnff_gpu_05_rocm_charged_fragments`. Since Nov 15, 2026 CUDA runs the single-variant plans
+  itself; ROCm keeps the fallback for every charged multi-fragment system.
 - **`topology_mode auto` is not a fair comparison of the two rules** (Oct 15, 2026): without `-gfnff.reuse_topology_check true` the plain path keeps the interaction
   lists of the first frame, while `ensemble` rebuilds its variants from a fresh perception at every topology change. In a Na+(H2O)6 NVE run the two therefore differ
   by 15.3 kcal/mol at the first rebuild (`ensemble` equals a fresh single point, `reference` does not); with the switch on, the energy jumps are identical in both
@@ -155,6 +156,68 @@ clusters and bulk systems (up to 2910 atoms, charge -3..+3); `cli_gfnff_08_frag_
   not worth it; revisit if a real system surfaces it. See `test_cases/revgfnff/o2_parity/` and
   `test_cases/revgfnff/_log/O2_PARITY_STATUS.md` (on branch `revgfnff`, uncommitted investigation —
   the attempted fix was reverted, nothing shipped) for the full probe set and the failed-fix detail.
+
+## GPU: the single-variant placement runs on the device (Nov 15, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested (CUDA, RTX 5080), **not** human production tested. Branch `feature/gpu-frag-charge-ensemble`;
+scripts and logs in the session scratchpad `gpu_ensemble/` (ens.py, par.py, perm.py, fd.py, chain3.sh, report `BERICHT.md`).
+PARAM `-gfnff.gpu_frag_charge_placement` (default true; false = the counted fallback for every charged multi-fragment system).
+
+**How often does the ensemble need the blend at all?** CPU, every charged GMTKN55 structure (327, `.CHRG` != 0), `gfnff`,
+`-gfnff.frag_charge_model ensemble` against `reference`, 1 thread, fresh directory each, HEAD 3f5ea7b6:
+
+| | n |
+|---|---|
+| charged structures | 327 |
+| one fragment (ensemble inactive, device path unchanged) | 263 |
+| two or more fragments, ensemble plans | 64 (AHB21 19, SIE4x4 16, WATER27 11, BH76 10, PArel 2, CHB6/DIPCS10/G21EA/G21IP/PA26/RC21 1 each) |
+| of these: ONE variant of weight 1 (window contacts 0, one corner in all 64) | 42 |
+| same placement as the reference rule: energy identical, gradient within 1.2e-15 Eh/A | 24 |
+| other placement than the reference rule (WATER27 11, BH76 6, PArel 1): 8 to 131.6 kcal/mol apart | 18 |
+| two variants (SIE4x4 symmetric dimer cations 16, EA_25 Cl2-, IP_64, RC21/5e) | 19 |
+| three variants (BH76 SN2 transition states fch3fts, clch3clts, hoch3fts) | 3 |
+
+`revgfnff` on the CPU gives the same picture (63 multi-fragment, 41 single variant; CHB6/26 is one fragment there). So
+the blend proper (weights, energy softmax, window gradient) is needed in 22 of 64 cases, all of them symmetric X...X
+dimers or SN2 transition states; the ion-plus-neutrals case (WATER27, AHB21, CHB6, BH76 complexes) is always one variant,
+and in 18 of 42 the GPU's old reference rule gave the wrong placement (counted fallback since Oct 14, 2026, before that
+silently wrong).
+
+**What the GPU does now** (`GFNFFGpuMethodImpl::setMolecule`, `GFNFF::fragEnsemblePlacement`): after the host topology
+(reference rule) the ensemble is asked for its plan, the planning pass of `fragEnsembleBlend()` without building a variant.
+One variant of weight 1 (one corner, no window contact, one placement class above the 1e-14 cut): if it equals the
+reference placement nothing changes; otherwise a second host instance with that variant's `setFragmentOverride()` (the
+same `fragVariantParameters()` the CPU blend uses) becomes the device's `m_gfnff`, and the reference-rule instance stays
+as planner. Charge groups (`charge_groups file|auto|ionpairs|metal_ions`, also implied by `rev_cation_nonbonded`): the
+ensemble does not act on the CPU either (`m_frag_is_variant`), so the device runs the groups and the fallback of Oct 14 -
+Nov 15 for M(H2O)n is gone. Several variants, a window contact, a master corner, ROCm (no CN = 0 guard on the device) or
+the switch off: counted CPU fallback naming the variant count, `-gpu_strict true` exits 3. Re-plan at the 0.5 Bohr
+displacement trigger of the GPU step (the CPU re-plans every step); a changed plan is a counted fallback and the device keeps
+the set-up placement.
+
+**Acceptance** (every number in the session report `BERICHT.md`, re-measured with the final build): CPU ensemble against GPU on the 64 charged
+multi-fragment GMTKN55 structures plus 10 cation clusters with `rev_cation_nonbonded` (Li/Na/K/Mg/Ca(H2O)6, Mg/K(H2O)3,
+CHB6 22/24/27): the 42 single-variant and the 10 charge-group cases run on the device without a fallback, |dE| <= 1.4e-13
+Eh, |dg| <= 3.8e-13 Eh/A; the 22 multi-variant cases take the counted fallback with the CPU energy; `reference` on the
+device: |dE| <= 1.4e-13 Eh for all 74. Permutation (reversed and rotated atom order; H3O+(H2O)2, OH-(H2O)3, H3O+(H2O)6
+3d, Na(H2O)6): device energy within 1.4e-14 Eh, gradient within 2e-15 Eh/A, while the reference rule moves by -105.7 and
+-108.0 kcal/mol when atom 1 leaves the ion. FD gate (Richardson, h 0.002/0.001 A) of the assembled device gradient:
+OH-(H2O)3 3.7e-11, H3O+(H2O)6 3d 3.5e-11, F-...CH3Cl 2.1e-11, Na(H2O)6 with charge groups 3.4e-11, H3O+(H2O)2 6.9e-9
+Eh/A (the CPU gives the same 6.9e-9, at h 0.0005 A the device gives 4.5e-11: step error of the difference, not of the
+gradient). NVE MD (200 steps, n = 1) H3O+(H2O)2 and Na(H2O)6: CPU and GPU equal at all 11 printed points (6 decimals);
+`-opt` OH-(H2O)3 and H3O+(H2O)6 3d: same final energy at 6 decimals, geometries within 0.004 A. Bitwise against a build of
+HEAD 3f5ea7b6: 0 of 474 cases differ (energy and gradient md5; 79 structures = the 64 above + 10 clusters + 5 others;
+CPU ensemble gfnff/revgfnff at 1 and 4 threads, CPU reference, GPU reference resp. GPU default on the neutral ones).
+ctest `cli_gfnff_gpu_06_cuda_frag_charge_placement`.
+
+**Limits.** The device runs one placement; the re-plan happens only at the displacement trigger (the CPU blend at every
+step), so a plan change between two triggers is seen late, and a transient change (an LBFGS trial step of OH-(H2O)3 that
+stretches bonds past the perception threshold: the CPU blend used 5 variants for that one evaluation out of 62; the GPU
+message says 6 because it counts the master corner) is counted and stops a `-gpu_strict` run (exit 3); without strict the
+GPU keeps the set-up placement for that step, so its surface differs from the CPU there. The re-plan costs one `fragWindowEdges()` pass, O(N^2) on the host, per trigger (not measured above 22
+atoms). ROCm keeps the fallback. Not tested: periodic cells with the placement (the GPU periodic hybrid refuses the
+ensemble as before), the window `frag_charge_s_max > 1` on the device (fallback by design), systems above 22 atoms with a
+non-reference placement, `-opt` on the device beyond OH-(H2O)3.
 
 ## Ion pairs: `-gfnff.charge_groups ionpairs` (Oct 2026, experimental)
 

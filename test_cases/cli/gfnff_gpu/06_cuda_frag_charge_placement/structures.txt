@@ -1,0 +1,3 @@
+# Structures from test_cases/structures (id, optionally 'as <file name>'); see structures/README.md
+hydronium-water2 as h3o.xyz
+cl2-anion as cl2.xyz

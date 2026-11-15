@@ -350,7 +350,7 @@ PARAM(static_charges, Bool, false, "Keep the EEQ charges of the first call for a
 PARAM(verbosity, Int, 0, "Print level of the EEQ solver alone (0-3). GFN-FF sets it from -verbosity unless -eeq_solver.verbosity is given.", "Output", {})
 PARAM(dump_charges, Bool, false, "Write the Phase-1 and Phase-2 charges of each final-charge solve to charges_dump_N<atoms>.json in the working directory, for diagnosis.", "Output", {})
 // ---- Net charge of multi-fragment systems ----
-PARAM(frag_charge_model, String, "ensemble", "Net charge of a charged multi-fragment system: 'reference' puts it on the fragment of atom 1 (pprcht/xtb), 'ensemble' weights the placements continuously; CPU only. See FRAG_CHARGE_MODEL.md and test_cases/revgfnff/_log/FRAG_CHARGE_STATUS.md.", "Fragment charge", {})
+PARAM(frag_charge_model, String, "ensemble", "Net charge of a charged multi-fragment system: 'reference' puts it on the fragment of atom 1 (pprcht/xtb), 'ensemble' weights the placements continuously. CPU; -gpu cuda runs the ensemble when its plan is a single variant (gpu_frag_charge_placement), else the counted CPU fallback. See FRAG_CHARGE_MODEL.md and test_cases/revgfnff/_log/FRAG_CHARGE_STATUS.md.", "Fragment charge", {})
 PARAM(frag_charge_s_max, Double, 1.0, "ensemble: end of the contact window in units of the bond threshold r_thr; between 1 and s_max close fragments are blended. 1.0 = no window, placement rule only.", "Fragment charge", {})
 PARAM(frag_charge_window_scope, String, "x2", "frag_charge_model ensemble, only with frag_charge_s_max > 1 (Oct 2026, test_cases/revgfnff/_log/FRAG_CHARGE_WINDOW_SCOPE_STATUS.md): which fragment contacts may open the continuous window. x2 = only an atom pair the rev-gfnff X2- model is calibrated for - net charge -1 and an element pair with a half-order well row (or, with rev_pi_excess_electron, a pi-excess row), the same element/charge test as rev_excess_bond_extend; every other contact keeps the discrete placement rule. all = every contact of a charged multi-fragment system (the behaviour before Oct 2026), which moves e.g. SIE4x4 he2+_1.0 by -233 kcal/mol because the merged corner inherits plain GFN-FF's over-delocalised one-fragment charge state.", "Fragment charge", {})
 PARAM(frag_charge_tau, Double, 1.0, "ensemble: temperature (kcal/mol) of the Boltzmann average over chemically identical charge placements; keeps energy and gradient smooth at degeneracies.", "Fragment charge", {})
@@ -567,6 +567,7 @@ PARAM(rev_oxonium_cn_scale, Double, 1.0, "rev-gfnff oxonium centre (Nov 13, 2026
 PARAM(inversion_role_rule, String, "reference", "How the out-of-plane (inversion) term of a 3-coordinate centre assigns its three neighbours to the roles jj (damping hub), kk and ll (out-of-plane atom). reference (default for plain -method gfnff, which stays at Fortran-port fidelity) = the verbatim port: the neighbours are distance-sorted with ssort (gfnff_helpers.f90:267-289), whose early exit leaves the list partly unsorted, so the roles - and the energy - depend on the atom order of the input (RSE43/P25 4.29, BHPERI/04ts 2.42 kcal/mol over atom orders). sorted = what the reference comment states as the intent: jj nearest, ll farthest neighbour, a full sort (ties by atom index); order-independent but the roles switch discontinuously where two neighbour distances cross; weak r2SCAN-3c improvement (37.60 vs reference's 38.04), mostly from one correlated C60ISO block. orbit = the mean of the term over all six role assignments of the three neighbours (hub included); exactly order-independent and smooth in the geometry, no new constant, no measured accuracy cost (r2SCAN-3c 38.00) - fixes a genuine symmetry violation (up to 9.9 kcal/mol over atom orders on 106 GMTKN55 structures); this is the default for method revgfnff/gfnff-rev (set in method_factory.cpp's createNativeGfnff(), overridable with this flag), since there the whole point is deliberate, measured deviation from the reference. Claude Generated (Oct 2026), AI-generated and machine-tested only; see test_cases/revgfnff/_log/INVERSION_ORDER_STATUS.md for the r2SCAN-3c comparison.", "Reference", {})
 // ---- GPU ----
 PARAM(gpu_block_size, Int, 0, "GPU kernel block size: 0 adaptive, else 32, 64, 128, 256 or 512.", "GPU", {})
+PARAM(gpu_frag_charge_placement, Bool, true, "CUDA GFN-FF with frag_charge_model ensemble on a charged system of several fragments (Nov 2026, AI-generated, machine-tested, NOT human-tested; docs/FRAG_CHARGE_MODEL.md 'GPU'): true = ask the ensemble for its charge placements on the host and, when exactly one variant of weight 1 results (an ion next to neutral fragments, decided by the electron-count parity rule; the blend is then exactly that variant), run it on the device with that variant's fragment groups and integer charges instead of the reference rule (charge on the fragment of atom 1). Several variants, a window contact (frag_charge_s_max > 1) or a failed variant take the counted CPU fallback as before (-gpu_strict true stops). The plan is re-asked at the 0.5 Bohr displacement trigger; a changed plan is a counted fallback and the device keeps the set-up placement. false = the counted CPU fallback for every charged multi-fragment system (behaviour before Nov 2026). ROCm: always the CPU fallback (no CN = 0 guard on the device).", "GPU", {})
 PARAM(gpu_cn_pair_regen, Bool, true, "GPU: rebuild the CN-derivative pair list when the topology displacement check fires. false builds it once.", "GPU", {})
 PARAM(gpu_cn_pair_regen_every, Int, 0, "GPU: also rebuild the CN-derivative pair list every N gradient steps; 0 = on the displacement check only.", "GPU", {})
 PARAM(gpu_cn_pair_cutoff_factor, Double, 2.5, "GPU CN-derivative pair list cutoff, factor*(rcov_i+rcov_j). Larger is slower and more complete, smaller is faster and truncates more.", "GPU", {})
@@ -867,6 +868,9 @@ public:
 
     /// Claude Generated (Oct 2026): -gfnff.charge_groups was given (EEQ constraint groups inside one fragment)
     bool hasUserChargeGroups() const { return !m_user_groups.empty(); }
+    /// Claude Generated (Nov 2026): a fragment-charge override is in force (charge groups file|auto|ionpairs|metal_ions, or a
+    /// variant); the frag_charge_model ensemble then does not act on this instance (Calculation() runs the override alone).
+    bool fragChargeOverrideActive() const { return m_frag_override.active; }
 
     /// Claude Generated (Nov 2026, TODO #35 GPU addendum): rev_cation_nonbonded is active (switch on, metal_ions rule
     /// fired). The GPU wrapper then uploads cnAtomTypes() for its CN kernels and adds the host cation terms.
@@ -888,6 +892,32 @@ public:
 
     /// frag_charge_model ensemble: number of charge variants evaluated in the last call (0 = inactive)
     int fragEnsembleVariantCount() const { return m_frag_last_nvariants; }
+
+    /**
+     * @brief The charge placements the frag_charge_model ensemble would evaluate at the current geometry
+     *
+     * Claude Generated (Nov 2026, GPU frag-charge placement, docs/FRAG_CHARGE_MODEL.md "GPU"). The same planning
+     * pass as fragEnsembleBlend() (base fragments from the kept bond graph, window contacts, corners, parity and
+     * free-charge ranked placements, class weights), stopped before any variant is built or evaluated. The GPU
+     * wrapper uses it on its reference-rule instance: with exactly one variant of weight 1 (one corner, no window
+     * contact, one placement class above the 1e-14 cut) the ensemble energy IS that variant's energy, so the device
+     * can run it directly with setFragmentOverride(); any other plan needs the blend and stays on the CPU.
+     */
+    struct FragPlacementSummary {
+        int fragments = 0;                 ///< base fragments F at this geometry
+        int window_contacts = 0;           ///< k, contacts inside the window (2^k corners)
+        int corners = 0;                   ///< corners with W > 0 that would be evaluated
+        int variants = 0;                  ///< charge variants that would be evaluated (weight >= 1e-14)
+        bool master_corner = false;        ///< a corner reuses the master's own evaluation (one-fragment master)
+        std::vector<int> group_of_atom;    ///< the single variant: 1-based group per atom (variants == 1 only)
+        std::vector<double> qgroup;        ///< the single variant: integer charge per group (variants == 1 only)
+        std::string key;                   ///< the single variant's cache key
+    };
+    bool fragEnsemblePlacement(FragPlacementSummary& out);
+
+    /// Parameters a charge variant is built from (the master's resolved keys, reference rule, no topology cache);
+    /// shared by fragVariant() and the GPU wrapper's override instance. Claude Generated (Nov 2026).
+    json fragVariantParameters() const;
 
     /**
      * @brief Get analytical gradients
@@ -3892,7 +3922,8 @@ private:
     std::vector<FragEdge> fragWindowEdges(const std::vector<int>& fraglist, int nfrag) const;
     GFNFF* fragVariant(const std::string& key, const std::vector<int>& group_of_atom, int ngroups,
                        const std::vector<double>& qgroup);
-    double fragEnsembleBlend(bool gradient, double e_master);
+    /// plan_only != nullptr: fill the summary after the planning pass and return e_master (no variant built)
+    double fragEnsembleBlend(bool gradient, double e_master, FragPlacementSummary* plan_only = nullptr);
     double calculationSingle(bool gradient);            ///< the reference (single-variant) Calculation()
     CNDerivStore m_last_dcn; ///< CN derivatives (gradient only). Claude Generated (WP4, May 2026): pair-list replaces std::vector<SpMatrix>
 

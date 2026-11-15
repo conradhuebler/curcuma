@@ -187,6 +187,13 @@ private:
      */
     bool initGPUWorkspace();
 
+    /// Host-side settings every GFNFF instance of this wrapper needs (device list builds, no CPU workspace refresh).
+    /// Claude Generated (Nov 2026): one place, because the frag-charge override instance is built after the first one.
+    void configureHostInstance(GFNFF& ff);
+    /// Claude Generated (Nov 2026, GPU frag-charge placement): re-plan the ensemble placement at the topology
+    /// displacement trigger; a plan other than the one the device runs is a counted fallback (the placement is kept).
+    void recheckFragPlacement();
+
     std::unique_ptr<GFNFF>          m_gfnff;
     // Claude Generated (Sep 2026, docs/MULTI_GPU_GAPS.md F-16): the part of the host parameter
     // set the GPU path still reads after the workspace is built (bonds + bond_hb_data for the
@@ -237,6 +244,15 @@ private:
     bool             m_cation_hybrid = false;
     double           m_host_cation_energy = 0.0, m_host_cation_ind = 0.0, m_host_cation_wall = 0.0;
     GeoGradMatrix    m_host_cation_grad;     ///< N x 3, Eh/Bohr; pre-allocated before the device init
+    // Claude Generated (Nov 2026, GPU frag-charge placement, docs/FRAG_CHARGE_MODEL.md "GPU"): a charged
+    // multi-fragment system whose frag_charge_model ensemble plan is ONE variant of weight 1 runs on the device with
+    // that variant's fragment override (the ensemble energy is then exactly the variant's); the reference-rule
+    // instance is kept only when its placement differs, for the re-plan at the displacement trigger.
+    bool                   m_frag_placement_on = true;     ///< -gfnff.gpu_frag_charge_placement (false: old CPU fallback)
+    bool                   m_frag_override_active = false; ///< m_gfnff carries the ensemble placement as its override
+    std::string            m_frag_placement_key;           ///< key of the placement the device runs ("" = not an ensemble case)
+    std::unique_ptr<GFNFF> m_frag_plan_master;             ///< reference-rule instance for the re-plan (override case only)
+    int                    m_frag_plan_changes = 0;        ///< re-plans whose result differed from the placement run
     Matrix           m_host_ewald_grad;      ///< N x 3, Eh/Bohr (the device gradient unit); pre-allocated
     curcuma::ewald::EwaldEnergyTerms m_host_ewald_terms;
 
@@ -570,6 +586,12 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
                                      + " is not available (" + std::to_string(count) + " visible)");
     }
 
+    // Claude Generated (Nov 2026, GPU frag-charge placement): -gfnff.gpu_frag_charge_placement (PARAM, gfnff.h); the
+    // gfnff scope wins over the top level, false restores the counted CPU fallback for every charged multi-fragment system.
+    m_frag_placement_on = config.value("gpu_frag_charge_placement", true);
+    if (config.contains("gfnff") && config["gfnff"].is_object())
+        m_frag_placement_on = config["gfnff"].value("gpu_frag_charge_placement", m_frag_placement_on);
+
     m_gfnff = std::make_unique<GFNFF>(config);
 }
 
@@ -660,32 +682,7 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     // WP-A (Jun 2026): if the GPU builds the D4 pair list on device, tell the host
     // generator to skip its O(N^2) pair loop (keep only CN + gw the device reuses).
     // Must be set before InitialiseMolecule triggers host parameter generation.
-    {
-        // Claude Generated (Oct 14, 2026): default on for CUDA and ROCm (device build in the host pair order; checked on
-        // 27 structures on CUDA and 16 on ROCm, docs/GPU_STEP_PAUSES_2026-10-14.md). The gfnff scope wins over the top level.
-        bool disp_dev = Backend::default_disp_pairs_on_device;
-        if (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object()
-            && m_parameters["gfnff"].contains("gpu_disp_pairs_on_device"))
-            disp_dev = m_parameters["gfnff"].value("gpu_disp_pairs_on_device", disp_dev);
-        else
-            disp_dev = m_parameters.value("gpu_disp_pairs_on_device", disp_dev);
-        m_disp_pairs_requested = disp_dev;
-        m_gfnff->setSkipHostDispPairs(disp_dev);
-        // Claude Generated (Sep 2026): the device enumerates the Coulomb pairs itself;
-        // `-gpu_coulomb_implicit false` restores the host pair list.
-        bool coul_implicit = m_parameters.value("gpu_coulomb_implicit", true);
-        if (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object())
-            coul_implicit = m_parameters["gfnff"].value("gpu_coulomb_implicit", coul_implicit);
-        m_gfnff->setImplicitCoulombPairs(coul_implicit);
-        m_gfnff->setKeepFullParameterSet(true);  // consumeCachedParameterSet() needs every pair list
-        // Claude Generated (Oct 2026): the wrapper never runs the CPU workspace of m_gfnff (no
-        // GFNFF::Calculation()), so its HB/XB lists need no update on a re-detection (every backend
-        // since the CUDA measurement of Oct 14; first ROCm only).
-        m_gfnff->setSkipHostHBWorkspaceUpdate(true);
-        // Claude Generated (Oct 2026): the repulsion lists of the wrapper come from getLast*Repulsions();
-        // the CPU workspace never runs, so a refresh need not copy them into it (every backend).
-        m_gfnff->setSkipHostRepulsionWorkspaceUpdate(true);
-    }
+    configureHostInstance(*m_gfnff);
 
     // CPU topology + parameter generation (same as CPU gfnff)
     if (!m_gfnff->InitialiseMolecule(mol)) {
@@ -693,6 +690,85 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         m_error_message = "GFNFFGPUMethod: InitialiseMolecule failed";
         CurcumaLogger::error(m_error_message);
         return false;
+    }
+
+    // Claude Generated (Nov 2026, GPU frag-charge placement, docs/FRAG_CHARGE_MODEL.md "GPU"): the wrapper never
+    // calls GFNFF::Calculation(), so the frag_charge_model ensemble blend cannot run here. Before Nov 2026 every
+    // charged multi-fragment system therefore took the counted CPU fallback (the reference rule would charge the
+    // fragment of atom 1: GMTKN55 gfnff, 25 of 2462 structures up to 131 kcal/mol). The ensemble plan is now asked
+    // for on the host: with exactly ONE variant of weight 1 (the ion-plus-neutrals case decided by the parity rule)
+    // the blend is that variant's energy, gradient and charges, so the device runs the variant - the same
+    // setFragmentOverride() instance the CPU blend would build - and the reference-rule instance is kept for the
+    // re-plan at the displacement trigger (recheckFragPlacement). A plan with several variants, a window contact or
+    // a master corner still needs the blend (weights, energy softmax, window gradient) and takes the counted CPU
+    // fallback, as does a backend without the CN = 0 guard of the override (ROCm) and -gfnff.gpu_frag_charge_placement false.
+    m_frag_override_active = false;
+    m_frag_plan_master.reset();
+    m_frag_placement_key.clear();
+    m_frag_plan_changes = 0;
+    std::string frag_fallback;
+    if (m_gfnff->getTopologyInfo().nfrag > 1 && mol.m_charge != 0 && m_gfnff->fragEnsembleRequested()
+        && m_gfnff->fragChargeOverrideActive()) {
+        // charge groups (file|auto|ionpairs|metal_ions, also implied by rev_cation_nonbonded): the CPU ensemble does not
+        // act on top of them (GFNFF::Calculation() runs the groups alone), so the device runs the same groups - the
+        // fallback this case took until Nov 15, 2026 was unnecessary (M(H2O)n needed frag_charge_model reference).
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info("GFN-FF GPU: charge groups fix the fragment charges, the frag_charge_model ensemble does not act (as on the CPU) - device path");
+    } else if (m_gfnff->getTopologyInfo().nfrag > 1 && mol.m_charge != 0 && m_gfnff->fragEnsembleRequested()) {
+        GFNFF::FragPlacementSummary fp;
+        const bool planned = m_gfnff->fragEnsemblePlacement(fp);
+        const int natoms = static_cast<int>(m_atom_types.size());
+        if (!m_frag_placement_on || !Backend::has_charge_groups_cn_guard) {
+            frag_fallback = std::string("GFN-FF: charged system with several fragments needs frag_charge_model ensemble, ")
+                + (Backend::has_charge_groups_cn_guard ? "gpu_frag_charge_placement false: " : "not on this backend: ")
+                + "calculation on the CPU";
+        } else if (!planned) {
+            frag_fallback = "GFN-FF: frag_charge_model ensemble could not plan the charge placement, calculation on the CPU";
+        } else if (fp.variants != 1 || fp.window_contacts > 0 || fp.corners != 1 || fp.master_corner
+                   || static_cast<int>(fp.group_of_atom.size()) != natoms) {
+            frag_fallback = fmt::format("GFN-FF: frag_charge_model ensemble blends {} charge variant(s) over {} corner(s) "
+                                        "({} window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU",
+                fp.variants, fp.corners, fp.window_contacts);
+        } else {
+            const auto& topo = m_gfnff->getTopologyInfo();
+            bool same = topo.nfrag == static_cast<int>(fp.qgroup.size()) && topo.fraglist == fp.group_of_atom
+                && topo.qfrag.size() == fp.qgroup.size();
+            for (size_t g = 0; same && g < fp.qgroup.size(); ++g)
+                same = (topo.qfrag[g] == fp.qgroup[g]);
+            m_frag_placement_key = fp.key;
+            if (same) {
+                if (CurcumaLogger::get_verbosity() >= 2)
+                    CurcumaLogger::info(fmt::format("GFN-FF GPU: frag_charge_model ensemble has one charge variant here ({} fragments), "
+                                                    "identical to the reference rule - device path", fp.fragments));
+            } else {
+                auto inst = std::make_unique<GFNFF>(m_gfnff->fragVariantParameters());
+                configureHostInstance(*inst);
+                inst->setFragmentOverride(fp.group_of_atom, static_cast<int>(fp.qgroup.size()), fp.qgroup);
+                bool ok = false;
+                {
+                    const int saved = CurcumaLogger::thread_verbosity();
+                    CurcumaLogger::set_thread_verbosity(0);
+                    ok = inst->InitialiseMolecule(mol) && !inst->eeqSolveFailed();
+                    CurcumaLogger::set_thread_verbosity(saved);
+                }
+                if (!ok) {
+                    frag_fallback = "GFN-FF: the single frag_charge_model ensemble variant failed to initialise on the host, calculation on the CPU";
+                    m_frag_placement_key.clear();
+                } else {
+                    m_frag_plan_master = std::move(m_gfnff);
+                    m_gfnff = std::move(inst);
+                    m_frag_override_active = true;
+                    if (CurcumaLogger::get_verbosity() >= 1) {
+                        std::string groups;
+                        for (size_t g = 0; g < fp.qgroup.size(); ++g)
+                            if (fp.qgroup[g] != 0.0)
+                                groups += fmt::format("{}group {} {:+d}", groups.empty() ? "" : ", ", g + 1, static_cast<int>(fp.qgroup[g]));
+                        CurcumaLogger::result(fmt::format("GFN-FF GPU: frag_charge_model ensemble has one charge variant here ({} fragments, {}); "
+                                                          "the device runs it instead of the reference rule (atom 1's fragment)", fp.fragments, groups));
+                    }
+                }
+            }
+        }
     }
     auto t_after_topo = std::chrono::high_resolution_clock::now();
 
@@ -736,13 +812,11 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
 
     m_initialized = true;
 
-    // Claude Generated (Oct 2026): the GPU wrapper never calls GFNFF::Calculation(), so the
-    // frag_charge_model ensemble (CPU default) does not act here: the reference rule would put the whole
-    // net charge on the fragment holding atom 1 (GMTKN55 gfnff, ROCm against CPU: 25 of 2462 structures
-    // differ, up to 131 kcal/mol, all of them charged). A charged molecule with several fragments therefore
-    // asks EnergyCalculator for the CPU method (requestsCpuFallback()); -gfnff.frag_charge_model reference
-    // keeps the GPU and makes the CPU use the same rule.
-    m_cpu_fallback_requested = (m_eeq_nfrag > 1 && mol.m_charge != 0 && m_gfnff->fragEnsembleRequested());
+    // Claude Generated (Oct 2026 / Nov 2026): the ensemble cases the device cannot run (decided above, after the host
+    // topology) ask EnergyCalculator for the CPU method (requestsCpuFallback()); -gfnff.frag_charge_model reference
+    // keeps the GPU with the reference rule on both sides.
+    m_cpu_fallback_requested = !frag_fallback.empty();
+    m_cpu_fallback_reason = frag_fallback;
     // Claude Generated (Oct 2026): user EEQ charge groups (-gfnff.charge_groups file|auto|ionpairs) need no CPU
     // fallback on CUDA: the topology build (calculateTopologyInfo, Phase 10) writes them into TopologyInfo::fraglist/nfrag/
     // qfrag, prepareEEQParametersForGPU hands exactly these to the device EEQ (fraglist -> uploadFragmentTopology,
@@ -759,7 +833,7 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     // energy without a message (caffeine, 1 run: -4.67273706 against -4.68976245 Eh on the CPU).
     if (m_gfnff->solvationActive()) {
         m_cpu_fallback_requested = true;
-        m_cpu_fallback_reason = "GFN-FF: implicit solvent (ALPB) is not applied by the GPU path, calculation on the CPU";
+        m_cpu_fallback_reason = "GFN-FF: implicit solvent (ALPB) is not applied by the GPU path, calculation on the CPU (-gfnff.solvent none keeps the GPU)";
     }
     // Claude Generated (Nov 2026, TODO #35 GPU addendum, docs/REV_GFNFF_ANION_HB.md section 13): rev_cation_nonbonded.
     // The topology part (no cation bond, cation charge group) comes from the host topology like every other term; the
@@ -788,6 +862,64 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     CitationRegistry::cite("d4", "gfnff");
 
     return true;
+}
+
+template <class Backend>
+void GFNFFGpuMethodImpl<Backend>::configureHostInstance(GFNFF& ff)
+{
+    // Claude Generated (Oct 14, 2026): default on for CUDA and ROCm (device build in the host pair order; checked on
+    // 27 structures on CUDA and 16 on ROCm, docs/GPU_STEP_PAUSES_2026-10-14.md). The gfnff scope wins over the top level.
+    bool disp_dev = Backend::default_disp_pairs_on_device;
+    if (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object()
+        && m_parameters["gfnff"].contains("gpu_disp_pairs_on_device"))
+        disp_dev = m_parameters["gfnff"].value("gpu_disp_pairs_on_device", disp_dev);
+    else
+        disp_dev = m_parameters.value("gpu_disp_pairs_on_device", disp_dev);
+    m_disp_pairs_requested = disp_dev;
+    ff.setSkipHostDispPairs(disp_dev);
+    // Claude Generated (Sep 2026): the device enumerates the Coulomb pairs itself;
+    // `-gpu_coulomb_implicit false` restores the host pair list.
+    bool coul_implicit = m_parameters.value("gpu_coulomb_implicit", true);
+    if (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object())
+        coul_implicit = m_parameters["gfnff"].value("gpu_coulomb_implicit", coul_implicit);
+    ff.setImplicitCoulombPairs(coul_implicit);
+    ff.setKeepFullParameterSet(true);  // consumeCachedParameterSet() needs every pair list
+    // Claude Generated (Oct 2026): the wrapper never runs the CPU workspace of m_gfnff (no
+    // GFNFF::Calculation()), so its HB/XB lists need no update on a re-detection (every backend
+    // since the CUDA measurement of Oct 14; first ROCm only).
+    ff.setSkipHostHBWorkspaceUpdate(true);
+    // Claude Generated (Oct 2026): the repulsion lists of the wrapper come from getLast*Repulsions();
+    // the CPU workspace never runs, so a refresh need not copy them into it (every backend).
+    ff.setSkipHostRepulsionWorkspaceUpdate(true);
+}
+
+template <class Backend>
+void GFNFFGpuMethodImpl<Backend>::recheckFragPlacement()
+{
+    // Claude Generated (Nov 2026, GPU frag-charge placement). The CPU blend re-plans at every step (base fragments
+    // from the kept bond graph at the current distances, window contacts, placements). The device runs one fixed
+    // placement, so the plan is re-asked where the GPU path re-derives its other geometry-dependent lists: at the
+    // 0.5 Bohr displacement trigger. The planner is the reference-rule instance (the CPU master plans on it too);
+    // in the override case that is m_frag_plan_master, which updateGeometry() keeps at the current geometry.
+    GFNFF* planner = m_frag_plan_master ? m_frag_plan_master.get() : m_gfnff.get();
+    if (!planner)
+        return;
+    GFNFF::FragPlacementSummary fp;
+    bool same = false;
+    {
+        const int saved = CurcumaLogger::thread_verbosity();
+        CurcumaLogger::set_thread_verbosity(0);
+        const bool planned = planner->fragEnsemblePlacement(fp);
+        CurcumaLogger::set_thread_verbosity(saved);
+        same = planned && fp.variants == 1 && fp.window_contacts == 0 && fp.corners == 1 && !fp.master_corner
+            && fp.key == m_frag_placement_key;
+    }
+    if (same)
+        return;
+    ++m_frag_plan_changes;
+    curcuma::reportGpuFallback("GFN-FF: the frag_charge_model ensemble plan changed during the run; the GPU keeps the placement of the set-up",
+        fmt::format("{} variant(s), {} corner(s), {} window contact(s) now; the CPU method would switch", fp.variants, fp.corners,
+            fp.window_contacts));
 }
 
 // ---------------------------------------------------------------------------
@@ -1275,6 +1407,8 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     {
         bool needs_topo_update = m_gpu_workspace->checkDisplacement(0.5);
         m_gfnff->setExternalTopologyDecision(needs_topo_update);
+        if (needs_topo_update && !m_frag_placement_key.empty())
+            recheckFragPlacement();   // Nov 2026: ensemble placement re-plan (counted fallback on a change)
         if (needs_topo_update && !cn_pair_skin_mode) {
             // Reference geometry updated after topology recalculation (triggered inside prepareCNAndEEQ)
             // — updateReferenceGeometry() called below after prepareCNAndEEQ.
@@ -2758,6 +2892,9 @@ bool GFNFFGpuMethodImpl<Backend>::updateGeometry(const Matrix& geometry)
 {
     bindDevice();
     if (!m_gfnff) return false;
+    // Nov 2026: the reference-rule planner of the frag-charge placement follows the geometry (same Angstrom input)
+    if (m_frag_plan_master)
+        m_frag_plan_master->UpdateMolecule(geometry);
     return m_gfnff->UpdateMolecule(geometry);
 }
 
