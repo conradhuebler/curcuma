@@ -897,6 +897,14 @@ true). CPU = GPU to 7.1e-12 Eh / 1.05e-13 Eh/A on 16 structures; MD step at 1296
 GPU, n = 3), no gain below 325 atoms. Open: H-bond CN + hbcoop lists on the host (3.1 ms at 1296 atoms), host HB
 detection (1.4 ms), timing on an unshared GPU, ROCm. Details: [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 6.
 
+### 39. revgfnff with a periodic cell in the GPU hybrid; no virial on the GPU path (Nov 15, 2026, 🤖 AI-generated, ⚙️ machine-tested, CUDA)
+
+`-method revgfnff -gpu cuda -gfnff.gpu_periodic true` now runs with a cell (S2 periodic hybrid plus the host rev terms);
+CPU = GPU to 1.65e-11 Eh / 1.5e-13 Eh/A on 9 boxes, MD step 52.3 -> 41.8 ms at 1296 atoms (1.25x, n = 3, shared GPU).
+Open: atomic virial of the device terms (pressure, NPT on the GPU; about 800 lines, plan in the session report), device
+periodic EEQ/Ewald (S3/S4: the host EEQ is 80 % of the gfnff hybrid step), E_over/H-bond CN on the device (11-15 ms
+host part with a cell). Details: [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 7.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

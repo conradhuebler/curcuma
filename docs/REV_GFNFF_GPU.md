@@ -264,3 +264,44 @@ Worktree `feature/gpu-revgfnff-m3` on 74fa179f; scripts, logs and raw tables in 
   verbosity-2 FFWorkspace serial-phase line prints `hb_cn` and `hb_lists`.
 - Not tested: ROCm/Vulkan (not built), multi-GPU, MD longer than 125 fs, `-opt`, halogen bonds under the hybrid, an
   unshared GPU.
+
+## 7. revgfnff with a periodic cell in the GPU hybrid (Nov 15, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested (CUDA, RTX 5080 shared with another job, machine load 4-32), not human production
+tested. Worktree `feature/gpu-cell-minimum-image` on d2f70edb; scripts, logs and raw tables in the session scratchpad
+`gpu_cell/` (`build_structs.py`, `verify.py`, `fd.py`, `md_cmp.py`, `mdtime.py`, `stepphase.py`, `BERICHT.md`).
+
+- **Change**: `-method revgfnff -gpu cuda -gfnff.gpu_periodic true` with an orthorhombic cell runs the rev hybrid inside
+  the S2 periodic hybrid ([WP-PERIODIC-NONBONDED.md](WP-PERIODIC-NONBONDED.md) S1/S2) instead of the counted CPU fallback:
+  device CN/D4 + tail/HB/XB/BATM/repulsion blend with the minimum image, host periodic EEQ + Ewald pair term, host rev
+  terms (bonded, E_over, share, hbcoop/hbq, cation induction/wall) in the CPU `FFWorkspace`, whose terms already take the
+  minimum image. `rev_cation_nonbonded` with a cell stays on the GPU in the same hybrid (also for plain gfnff). S1
+  (`coulomb_ewald false`) keeps the fallback. Cell with react or `rev_charge_model sqe` is refused on CPU and GPU alike.
+- **Three seams fixed in `FFWorkspace` (only with `setHostHybridTerms`, false on every CPU path)**: the Ewald self and
+  background terms were added a second time by the host part (they come with `evaluateEwaldCoulomb`), the host D4 tail
+  energy is a device term, and the host part claimed a valid virial: `-compute_pressure` printed -77187 bar against 917
+  bar on the CPU (432 H2O, first test run); now it stops with the "no atomic virial" message like plain gfnff on the GPU.
+- **Acceptance**: CPU = GPU on 9 cell structures (64/128/216/432/864 H2O, methyl glucoside and caffeine in water, Na+ and
+  Cl- in 127 H2O, L 23.2 A, 192-2592 atoms), gfnff and revgfnff, 1 and 4 threads: |dE| <= 1.65e-11 Eh, |dg| <= 1.5e-13
+  Eh/A (gate 1e-8 / 1e-6); Na+ with the default ensemble model (charge groups) 1.9e-12 Eh. FD of the assembled GPU
+  surface (Richardson, h 1e-3/5e-4 A, 3 atoms nearest a face x 3 components, 3 structures): 2.0e-7 Eh/A worst, the same
+  2.0e-7 on the CPU, for gfnff as well (one water atom of the glucoside box), so a property of the periodic surface, not
+  of the hybrid. Reversed atom order: GPU = CPU control (Na+ under gfnff `reference` moves 0.18 Eh on both: charge on
+  the fragment of atom 1). Bitwise against d2f70edb: 0 of 90 cases (CPU gfnff/revgfnff 1/4 threads with and without a
+  cell, 18 structures, plus gfnff GPU); CPU-only build 0 of 72 (before the virial fix, see BERICHT). NVT 100 fs CPU vs
+  GPU: printed Epot identical (3 boxes). ctest: `gfnff_gpu_pbc_refuse/terms/hybrid`, `pbc_gpu_guard`, `revgfnff_pbc`,
+  `pbc_virial`, `gfnff_hb_qassist_cell`, `gfnff_ion_q2`, `pbc_npt_cell_update`, the cli GPU tests (new
+  `cli_gfnff_gpu_07_revgfnff_gpu_cell`, fails with the d2f70edb binary) pass.
+- **Time per MD step** (4 threads, slope 50 -> 350 steps, CSVR 300 K, n = 3 median; GPU shared at 7-85 % load, ms):
+
+| box | N | gfnff CPU | gfnff GPU | gain | revgfnff CPU | revgfnff GPU (was CPU fallback) | gain |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 432 H2O | 1296 | 45.4 | 30.7 | 1.48x | 52.3 | 41.8 | 1.25x |
+| 864 H2O | 2592 | 119.4 | 76.3 | 1.57x | 132.1 | 114.1 | 1.16x |
+
+- Where the hybrid step goes (432 H2O, 4 threads, STEPPHASE median of calls 21-120, n = 3): gfnff 29.2 ms = host EEQ
+  23.5 + host Ewald 2.5 + device < 1; at 8 / 16 threads 19.9 / 13.3 ms (EEQ 16.2 / 10.9). revgfnff adds the host rev
+  part, ~11-15 ms with the cell against 4.8 without: the bulk box has 442k non-bonded repulsion pairs (233k as a
+  cluster) and 160k H-bond triples (97k), so E_over (4.8 ms), the X-H H-bond CN (3.0) and the hbcoop lists (2.8) grow.
+- Not done: atomic virial on the GPU path (pressure and barostats still need the CPU; plan in the session BERICHT),
+  device EEQ/Ewald (S3/S4), ROCm/Vulkan, multi-GPU, MD longer than 175 fs on the GPU with a cell.

@@ -693,11 +693,14 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     // Must be set before InitialiseMolecule triggers host parameter generation.
     {
         // Claude Generated (Nov 2026, revgfnff GPU hybrid): the rev family runs as a host/device hybrid on a backend whose
-        // workspace can leave the bonded kernels out (CUDA); react topology mode, a periodic cell and the SQE charge model
-        // are not covered and take the counted CPU fallback (set below, after InitialiseMolecule). PARAM rev_gpu_hybrid.
+        // workspace can leave the bonded kernels out (CUDA); react topology mode and the SQE charge model are not covered
+        // and take the counted CPU fallback (set below, after InitialiseMolecule). PARAM rev_gpu_hybrid.
+        // Nov 15, 2026 (gpu_cell): a periodic cell is covered when the S2 periodic hybrid runs (gpu_periodic with
+        // coulomb_ewald): the host rev part is the CPU FFWorkspace, whose terms already apply the minimum image of the
+        // cell; the device part is the S1/S2 periodic gfnff path. The S1 path (coulomb_ewald false) stays a fallback.
         // Decided here (needs mol) before the host instance is configured: configureHostInstance reads m_rev_hybrid.
         m_rev_hybrid = m_gfnff->revEnabled() && m_gfnff->revGpuHybridRequested()
-            && Backend::has_rev_hybrid && !mol.m_has_pbc
+            && Backend::has_rev_hybrid && (!mol.m_has_pbc || m_periodic_hybrid)
             && m_gfnff->topologyMode() != "react" && !m_gfnff->revSqeActive();
         configureHostInstance(*m_gfnff);
     }
@@ -858,17 +861,20 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     // Claude Generated (Nov 2026, TODO #35 GPU addendum, docs/REV_GFNFF_ANION_HB.md section 13): rev_cation_nonbonded.
     // The topology part (no cation bond, cation charge group) comes from the host topology like every other term; the
     // CN mask is uploaded in initGPUWorkspace(); induction and Born-Mayer wall run on the host (few pairs) and are
-    // added to the device energy and gradient. Not covered: a periodic cell (no host virial/minimum image hand-off)
-    // and a backend without the CN mask (ROCm) - both take the counted CPU fallback.
+    // added to the device energy and gradient. Not covered: a periodic cell outside the S2 periodic hybrid (with it, the
+    // pair loops take the minimum image of the workspace cell; no virial on the GPU path either way, Nov 15, 2026) and a
+    // backend without the CN mask (ROCm) - both take the counted CPU fallback.
     m_cation_hybrid = false;
     if (m_gfnff->cationNonbondedEnabled()) {
         FFWorkspace* ws = m_gfnff->getWorkspace();
         if (!gfnffWorkspaceCNAtomTypes<GpuWorkspace>::value) {
             m_cpu_fallback_requested = true;
             m_cpu_fallback_reason = std::string("GFN-FF: rev_cation_nonbonded is not implemented on the ") + Backend::name + " path, calculation on the CPU";
-        } else if (m_gfnff->hasPBC()) {
+        } else if (m_gfnff->hasPBC() && !m_periodic_hybrid) {
+            // Nov 15, 2026 (gpu_cell): both cation pair loops apply the minimum image of the workspace cell
+            // (cationInductionTerm/cationWallTerm), so the S2 periodic hybrid keeps the GPU; S1 (coulomb_ewald false) does not.
             m_cpu_fallback_requested = true;
-            m_cpu_fallback_reason = "GFN-FF: rev_cation_nonbonded with a periodic cell is not implemented on the GPU path, calculation on the CPU";
+            m_cpu_fallback_reason = "GFN-FF: rev_cation_nonbonded with a periodic cell needs the periodic GPU hybrid (coulomb_ewald true), calculation on the CPU";
         } else if (ws && ws->cationTermsOn()) {
             // the rev hybrid's host workspace evaluates the cation terms itself in its postProcess (no separate add)
             m_cation_hybrid = !m_rev_hybrid;
@@ -888,7 +894,8 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         else if (!Backend::has_rev_hybrid)
             m_cpu_fallback_reason = std::string("GFN-FF: the revgfnff hybrid is not implemented on the ") + Backend::name + " path, calculation on the CPU";
         else if (m_gfnff->hasPBC())
-            m_cpu_fallback_reason = "GFN-FF: revgfnff with a periodic cell is not implemented on the GPU path, calculation on the CPU";
+            m_cpu_fallback_reason = "GFN-FF: revgfnff with a periodic cell runs on the GPU only in the periodic hybrid (-gfnff.gpu_periodic true "
+                                    "with coulomb_ewald true), calculation on the CPU";
         else if (m_gfnff->topologyMode() == "react")
             m_cpu_fallback_reason = "GFN-FF: revgfnff react topology mode is not implemented on the GPU path, calculation on the CPU";
         else

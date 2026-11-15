@@ -422,7 +422,9 @@ double FFWorkspace::calculateSingle(bool gradient)
     // Not reached without setEwald(): the non-periodic path is bitwise what it was.
     m_ewald_terms = curcuma::ewald::EwaldEnergyTerms();
     m_ewald_setup_ms = 0.0;
-    const bool ewald_now = ewaldActive() && m_coulomb_enabled && m_method_type == FFMethodType::GFN_FF;
+    // Nov 15, 2026 (gpu_cell): the host part of the revgfnff GPU hybrid evaluates no Coulomb (m_host_hybrid; the periodic
+    // hybrid's Ewald pair term is FFWorkspace::evaluateEwaldCoulomb()), so it needs no Ewald geometry cache either.
+    const bool ewald_now = ewaldActive() && m_coulomb_enabled && !m_host_hybrid && m_method_type == FFMethodType::GFN_FF;
     if (ewald_now) {
         if (m_coul_alp.size() != m_natoms || m_eeq_charges.size() != m_natoms)
             throw std::runtime_error("FFWorkspace: Ewald Coulomb needs per-atom alp and EEQ charges of size natoms");
@@ -617,6 +619,10 @@ double FFWorkspace::calculateSingle(bool gradient)
             m_bonds.size(), m_bonded_reps.size(), m_nonbonded_reps.size(), m_hbonds.size()));
     }
     m_virial_valid = want_virial;  // N1: components summed in reduce()/the T=1 copy, remainder in postProcess()
+    // Nov 15, 2026 (gpu_cell): the host part of the revgfnff GPU hybrid holds only its own terms, the device terms carry
+    // no virial; claiming a valid virial here gave a wrong pressure (-77187 bar against 917 bar on the CPU, 432 H2O box).
+    if (m_host_hybrid)
+        m_virial_valid = false;
 
     // CPU ENERGY TERMS (verbosity >= 3)
     if (CurcumaLogger::get_verbosity() >= 3) {
@@ -900,7 +906,8 @@ double FFWorkspace::cationWallTerm(const GeoGradMatrix& geom, bool gradient, Geo
 
 // GPU hybrid (Claude Generated, Nov 2026, TODO #35 GPU addendum, docs/REV_GFNFF_ANION_HB.md section 13): both cation
 // terms at the given geometry, gradient (Eh/Bohr) into grad_out (zeroed and resized here), no component copies, no
-// virial (the GPU wrapper refuses a cell while the terms are on). Returns E_ind + E_wall; the split in e_ind/e_wall.
+// virial (the GPU path produces none; with a cell, only the S2 periodic hybrid calls this, and the pair loops take the
+// minimum image). Returns E_ind + E_wall; the split in e_ind/e_wall.
 double FFWorkspace::evaluateCationTermsHost(const GeoGradMatrix& geometry_bohr, bool gradient, GeoGradMatrix* grad_out,
                                             double* e_ind, double* e_wall) const
 {
@@ -994,7 +1001,10 @@ void FFWorkspace::postProcess(bool gradient)
     // Periodic Coulomb (Claude Generated, Nov 2026, B2): Ewald self term, neutralising background and the
     // Gaussian background (pi Q/V) sum q_i alp_i of the point-charge-plus-correction sum (ewald.h). Sequential,
     // O(N), thread-count independent. The GFN-FF self term above (Gaussian self-energy, chi) is untouched.
-    if (ewaldActive() && m_coulomb_enabled && m_method_type == FFMethodType::GFN_FF
+    // Nov 15, 2026 (gpu_cell): not in the host part of the revgfnff GPU hybrid (m_host_hybrid) - in the periodic hybrid
+    // these background terms come with FFWorkspace::evaluateEwaldCoulomb() (selfAndBackground there), so adding them here
+    // as well would count them twice; m_host_hybrid is false on every CPU path.
+    if (ewaldActive() && m_coulomb_enabled && !m_host_hybrid && m_method_type == FFMethodType::GFN_FF
         && m_coul_alp.size() == m_natoms && m_eeq_charges.size() == m_natoms) {
         curcuma::ewald::EwaldResult tail;
         const bool want_pot = m_result_coulomb_potentials.size() == m_natoms;
@@ -1025,7 +1035,7 @@ void FFWorkspace::postProcess(bool gradient)
 
     // Homogeneous long-range D4 tail (Claude Generated, Nov 2026, A3c): energy computed by GFNFF from the
     // current CN weights, see setDispersionTail(); its dE/dCN joins the chain rule below.
-    if (m_disp_tail_active)
+    if (m_disp_tail_active && !m_host_hybrid)   // Nov 15, 2026 (gpu_cell): in the GPU hybrid the tail is a device term (k_d4_tail_*)
         m_result_energy.disp_tail = m_disp_tail_energy;
 
     // =========================================================================
