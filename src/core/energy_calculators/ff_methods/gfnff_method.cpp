@@ -4947,11 +4947,15 @@ void GFNFF::loadUserChargeGroups()
     std::string file = m_parameters.value("charge_groups", std::string());
     // Claude Generated (Nov 2026, TODO #35): -gfnff.rev_cation_nonbonded (see the PARAM in gfnff.h). revgfnff only;
     // implies metal_ions when no charge_groups mode is given, has no effect with another mode.
-    m_rev_cation_nonbonded = m_parameters.value("rev_cation_nonbonded", false) && m_parameters.value("rev_enabled", false);
-    if (m_parameters.value("rev_cation_nonbonded", false) && !m_parameters.value("rev_enabled", false))
+    // Default since Nov 15, 2026 (operator decision, MD and energies of the metal-water clusters, docs/REV_GFNFF_ANION_HB.md section 12):
+    // on for revgfnff (the fallback equals rev_enabled = the PARAM default in gfnff.h, which is documented as "auto"), off for gfnff.
+    const bool rev_cat_explicit = m_parameters.contains("rev_cation_nonbonded");
+    const bool rev_cat_param = m_parameters.value("rev_cation_nonbonded", m_parameters.value("rev_enabled", false));
+    m_rev_cation_nonbonded = rev_cat_param && m_parameters.value("rev_enabled", false);
+    if (rev_cat_explicit && rev_cat_param && !m_parameters.value("rev_enabled", false))
         CurcumaLogger::warn("rev-gfnff: rev_cation_nonbonded has no effect while rev_enabled is false (use -method revgfnff)");
     {
-        const std::string wall = m_parameters.value("rev_cation_wall", std::string("nonbonded"));
+        const std::string wall = m_parameters.value("rev_cation_wall", std::string("born"));  // default born since Nov 15, 2026 (= PARAM default)
         if (wall != "nonbonded" && wall != "bonded" && wall != "none" && wall != "born")
             throw std::runtime_error("GFN-FF: rev_cation_wall must be nonbonded, bonded, none or born, got " + wall);
         m_rev_cation_wall_bonded = m_rev_cation_nonbonded && wall == "bonded";
@@ -4964,7 +4968,8 @@ void GFNFF::loadUserChargeGroups()
             if (CurcumaLogger::get_verbosity() >= 1)
                 CurcumaLogger::result("rev-gfnff: rev_cation_nonbonded implies charge_groups metal_ions");
         } else if (file != "metal_ions") {
-            CurcumaLogger::warn("rev-gfnff: rev_cation_nonbonded needs charge_groups metal_ions (or none); no effect with charge_groups " + file);
+            if (rev_cat_explicit)
+                CurcumaLogger::warn("rev-gfnff: rev_cation_nonbonded needs charge_groups metal_ions (or none); no effect with charge_groups " + file);
             m_rev_cation_nonbonded = false;
         }
     }
@@ -6061,16 +6066,16 @@ bool GFNFF::initializeForceField()
             // Mol. Phys. 117, 1200 (2019), table of recommended values; only the usual ligand elements, every other
             // element 0 (no induction, documented). R0 from the D3 covalent radii (gfnff_par.h, Bohr).
             FFWorkspace::CationIndParams cp;
-            cp.k = m_parameters.value("rev_cation_induction_k", 0.0);
+            cp.k = m_parameters.value("rev_cation_induction_k", 1.1);  // default 1.1 since Nov 15, 2026 (= PARAM default); active only with an active rev_cation_nonbonded
             cp.enabled = (cp.k != 0.0) && cationNonbondedActive();
             cp.wall = m_rev_cation_wall_born && cationNonbondedActive();
-            cp.wall_a = m_parameters.value("rev_cation_wall_a", 0.0) / CurcumaUnit::Energy::HARTREE_TO_KCALMOL;
+            cp.wall_a = m_parameters.value("rev_cation_wall_a", 2.8) / CurcumaUnit::Energy::HARTREE_TO_KCALMOL;
             cp.wall_rho = m_parameters.value("rev_cation_wall_rho", 0.30) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
             if (cp.wall && (!std::isfinite(cp.wall_a) || !std::isfinite(cp.wall_rho) || !(cp.wall_rho > 0.0)))
                 throw std::runtime_error("GFN-FF: rev_cation_wall_a must be finite and rev_cation_wall_rho > 0");
             if (cp.k != 0.0 && !std::isfinite(cp.k))
                 throw std::runtime_error("GFN-FF: rev_cation_induction_k must be finite");
-            if (cp.k != 0.0 && !cationNonbondedActive() && CurcumaLogger::get_verbosity() >= 1)
+            if (cp.k != 0.0 && !cationNonbondedActive() && m_parameters.contains("rev_cation_induction_k") && CurcumaLogger::get_verbosity() >= 1)
                 CurcumaLogger::warn("rev-gfnff: rev_cation_induction_k has no effect without an active rev_cation_nonbonded (revgfnff, metal_ions rule fired)");
             if (cp.enabled || cp.wall) {
                 static const std::map<int, double> alpha_au = {

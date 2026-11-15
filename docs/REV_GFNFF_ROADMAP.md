@@ -454,6 +454,7 @@ structures as stated, one binary, MAD in kcal/mol against GMTKN55 references, `-
 | periodic cell | static topology, orthorhombic (feature/bulk merged, `beb0a378`) | box 432 H2O runs; react mode and `sqe` with a cell are refused | `11a5b765` |
 | `rev_well_table` | `v3` (H-O row keyed on the oxygen environment) | liquid density 1.078 -> 1.011 (n = 3 seeds) | `cd0f2313` |
 | `hb_coop_term` | `auto` = on | adjacent-H-bond cooperativity, strength weighted | `a6a27bed`, `811d3156` |
+| `rev_cation_nonbonded` + `rev_cation_wall born` (A 2.8) + `rev_cation_induction_k 1.1` | on (Nov 15, operator decision) | Na(H2O)6 E_int -3.7 -> -103.1 (ref -108.2), CHB6 52.73 -> 2.41 (6); MD: old default unstable (Mg2+ falls apart in < 3.1 ps), switches on stable (n = 4); metal-free sets bitwise | 37f0a850 + default flip |
 | `rev_share_metal_pairs` | `false` (Nov 14, operator decision) | M(H2O)6 E_int +537 -> -3.7 (Na+), AL2X6 140.19 -> 58.63 (6), ALK8 115.05 -> 60.55 (8, gfnff 59.09); metal-free sets unchanged | f7592af3 + default flip |
 | `hb_coop_k_dd_q` | `auto` = 1.66 (Nov 13, operator decision; 0 for gfnff) | H3O+ 7.81 -> 6.08 (n = 5); 2964 further energies (19 sets) bitwise | Nov 13 |
 | `hb_qassist` | `auto` = on (Nov 12) | ion-water two-body assist: OH- 36.89 -> 12.75 (n = 7), H3O+ 11.36 -> 7.81 (n = 5), AHB21 14.40 -> 11.08 (n = 21) | `3faa6a48` |
@@ -464,7 +465,7 @@ structures as stated, one binary, MAD in kcal/mol against GMTKN55 references, `-
 
 | switch | gain (n) | catch | where |
 |---|---|---|---|
-| `charge_groups metal_ions` | CHB6 52.73 -> 23.02 (6); held-out n = 9: 46.3 -> 24.5, 7/9 better | Na+/K+(H2O)4 worse; M-L bond term left | merged `dfe9796a` |
+| `charge_groups metal_ions` (alone) | CHB6 52.73 -> 23.02 (6); held-out n = 9: 46.3 -> 24.5, 7/9 better | Na+/K+(H2O)4 worse; M-L bond term left | merged `dfe9796a` |
 | `charge_groups ionpairs` (+ `ionpair_aromatic`) | IL16 71.24 -> 19.56 (16) | WATER27_027 +33.6 -> +114.1 (shared proton) | earlier |
 | `ion_q2_k` | IL16 19.56 -> 7.13 at k = 2.74 (16) | one constant per ion pair; leave-one-out 7.66 against 5.13 for a plain constant | merged `109352b3` |
 | `coulomb_14_oo_scale` | sugar test MAD 2.21 -> 1.94 at 0.9 (n = 171) | UPU23 +0.19, SCONF no gain; refused in a cell when the class is occupied | merged Nov 13 (opt-in, default 1.0) |
