@@ -4945,15 +4945,15 @@ void GFNFF::loadUserChargeGroups()
 {
     m_user_groups.clear();
     std::string file = m_parameters.value("charge_groups", std::string());
-    // Claude Generated (Nov 2026, TODO #35): -gfnff.rev_cation_nonbonded (see the PARAM in gfnff.h). revgfnff only;
-    // implies metal_ions when no charge_groups mode is given, has no effect with another mode.
-    // Default since Nov 15, 2026 (operator decision, MD and energies of the metal-water clusters, docs/REV_GFNFF_ANION_HB.md section 12):
-    // on for revgfnff (the fallback equals rev_enabled = the PARAM default in gfnff.h, which is documented as "auto"), off for gfnff.
+    // Claude Generated (Nov 2026, TODO #35): -gfnff.rev_cation_nonbonded (see the PARAM in gfnff.h). Implies
+    // metal_ions when no charge_groups mode is given, has no effect with another mode. Default since Nov 15, 2026
+    // (operator decision): on for revgfnff (the fallback follows rev_enabled = the PARAM default "auto"), off for plain gfnff.
+    // Since the GPU addendum (section 13) also plain gfnff when set explicitly (opt-in, deviates from the reference): no part
+    // of the switch needs the rev family (its only rev-specific rule, "no bo5 repulsion blend", has nothing to act on without rev_enabled).
     const bool rev_cat_explicit = m_parameters.contains("rev_cation_nonbonded");
-    const bool rev_cat_param = m_parameters.value("rev_cation_nonbonded", m_parameters.value("rev_enabled", false));
-    m_rev_cation_nonbonded = rev_cat_param && m_parameters.value("rev_enabled", false);
-    if (rev_cat_explicit && rev_cat_param && !m_parameters.value("rev_enabled", false))
-        CurcumaLogger::warn("rev-gfnff: rev_cation_nonbonded has no effect while rev_enabled is false (use -method revgfnff)");
+    m_rev_cation_nonbonded = m_parameters.value("rev_cation_nonbonded", m_parameters.value("rev_enabled", false));
+    if (rev_cat_explicit && m_rev_cation_nonbonded && !m_parameters.value("rev_enabled", false) && CurcumaLogger::get_verbosity() >= 1)
+        CurcumaLogger::warn("GFN-FF: rev_cation_nonbonded on plain gfnff (opt-in, deviates from the reference; the fitted wall/induction values of section 12 are revgfnff fits)");
     {
         const std::string wall = m_parameters.value("rev_cation_wall", std::string("born"));  // default born since Nov 15, 2026 (= PARAM default)
         if (wall != "nonbonded" && wall != "bonded" && wall != "none" && wall != "born")
@@ -14628,6 +14628,10 @@ bool GFNFF::repulsionDeviceInputs(RepulsionDeviceInputs& out) const
     const bool hh_use_bpair = m_parameters.value("hh_repulsion_bpair", true);
     const SparseTopoTable& hh_table = hh_use_bpair ? topo.bpair : topo.topo_distances;
     if (hh_table.n != N || hh_table.default_value == 2 || hh_table.default_value == 3)
+        return false;
+    // Claude Generated (Nov 2026, TODO #35 GPU addendum): rev_cation_wall bonded/none/born change or drop the cation
+    // pairs in make_nb_rep(); the device build knows neither rule, so the host build (which applies them) is kept.
+    if (cationNonbondedActive() && (m_rev_cation_wall_bonded || m_rev_cation_wall_none))
         return false;
 
     out = RepulsionDeviceInputs{};

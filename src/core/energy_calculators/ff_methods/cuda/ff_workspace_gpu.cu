@@ -793,6 +793,7 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<double> d_cn_raw;        ///< [N] raw CN values (erf sum)
     CudaBuffer<double> d_cn_final;       ///< [N] log-transformed CN values
     CudaBuffer<int>    d_atom_types;    ///< [N] atomic numbers for CN lookup
+    CudaBuffer<int>    d_cn_atom_types; ///< [N] atom numbers of the CN kernels (Nov 2026, rev_cation_nonbonded: cations Z 0); empty = d_atom_types
 
     // WP5-C (May 2026): GPU-side D4 dc6dcn skip-check buffers
     CudaBuffer<double> d_cn_d4_ref;        ///< [N] CN snapshot from previous step
@@ -2615,7 +2616,7 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
     k_generate_cn_pairs_count<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
-        impl.d_atom_types.ptr,
+        impl.d_cn_atom_types.ptr ? impl.d_cn_atom_types.ptr : impl.d_atom_types.ptr,  // Nov 2026: CN atom numbers
         m_cn_pair_cutoff_factor,  // cutoff_factor (Task #10: tunable)
         2.0 * m_cn_pair_skin_bohr, // K1 (Oct 2026): Verlet skin, 0 = legacy list
         impl.d_cn_pair_counter.ptr);
@@ -2646,7 +2647,7 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
     k_generate_cn_pairs_write<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
-        impl.d_atom_types.ptr,
+        impl.d_cn_atom_types.ptr ? impl.d_cn_atom_types.ptr : impl.d_atom_types.ptr,  // Nov 2026: CN atom numbers
         m_cn_pair_cutoff_factor,  // cutoff_factor (Task #10: tunable)
         2.0 * m_cn_pair_skin_bohr, // K1 (Oct 2026): Verlet skin, 0 = legacy list
         impl.d_cn_pair_counter.ptr,
@@ -4333,6 +4334,21 @@ void FFWorkspaceGPU::setGeometry(const GeoGradMatrix& geom)
 // Claude Generated (March 2026): Compute coordination numbers on GPU
 // ============================================================================
 
+// Claude Generated (Nov 2026, TODO #35 GPU addendum): CN atom numbers, see the header. Equal to the real atom
+// numbers -> no extra buffer (the CN kernels keep reading d_atom_types, bitwise unchanged).
+void FFWorkspaceGPU::setCNAtomTypes(const std::vector<int>& cn_atom_types)
+{
+    auto& impl = *m_impl;
+    if (static_cast<int>(cn_atom_types.size()) != m_natoms || cn_atom_types == impl.host_atom_types) {
+        impl.d_cn_atom_types.free();
+        return;
+    }
+    impl.d_cn_atom_types.alloc(m_natoms);
+    std::vector<int> h = cn_atom_types;
+    impl.d_cn_atom_types.upload(h, impl.stream);
+    checkCuda(cudaStreamSynchronize(impl.stream), "setCNAtomTypes upload");
+}
+
 void FFWorkspaceGPU::computeCN(const std::vector<int>& atom_types)
 {
     auto& impl = *m_impl;
@@ -4392,7 +4408,7 @@ void FFWorkspaceGPU::computeCN(const std::vector<int>& atom_types)
             impl.coords.d_x.ptr,
             impl.coords.d_y.ptr,
             impl.coords.d_z.ptr,
-            impl.d_atom_types.ptr,
+            impl.d_cn_atom_types.ptr ? impl.d_cn_atom_types.ptr : impl.d_atom_types.ptr,  // Nov 2026: CN atom numbers
             impl.d_cn_raw.ptr,
             impl.d_cn_final.ptr,
             kn,

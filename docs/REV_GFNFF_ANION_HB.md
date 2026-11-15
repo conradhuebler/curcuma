@@ -716,3 +716,39 @@ every metal and on CHB6, bitwise elsewhere. Default decision for the operator: t
 ### 12.x Default decision (Nov 15, 2026)
 
 Operator decision (condition: no difficulties in the MD test): `rev_cation_nonbonded true`, `rev_cation_wall born`, `rev_cation_wall_a 2.8`, `rev_cation_induction_k 1.1` are the defaults of `revgfnff` (PARAM defaults and the fallbacks in `gfnff_method.cpp`; the terms are active only with the rev settings and only where the `metal_ions` rule fires, cation plus neutral ligands; plain `gfnff` untouched). Checks with the new binary (`-cache_topology false`): 922 structures of 19 metal-free sets and gfnff bitwise identical to the state before (916 of 922 revgfnff energies identical, the 6 changed are the metal CHB6 structures; max change 0.23 Eh); CHB6 52.73 -> 2.41 (n = 6, not fitted); AL2X6 (6), ALK8 (8), AHB21 (21), IL16 (16), WATER27 (27) unchanged to 0.000. **MD test (n = 4 seeds per row, 20 ps, gas phase, 8 systems M(H2O)6 and M+40 H2O; scratchpad `md_metal/BERICHT.md`, 160 runs, binary `4a5a00b5` = `37f0a850`):** with the switches on no NaN, no abort, no step above 1e-3 Eh (max 8.2e-4), NVE drift 1e-7 Eh/ps (M(H2O)6) and -7e-6 to -1.25e-5 (M+40 H2O; -2e-7 to -1.3e-6 with HB lists updated every step, so the remainder is the list interval, not the switches); NVT: Mg2+ shell stable (CN 6.00 and 8.01), Ca2+ stable (CN 6). **The old default is unstable:** Mg2+(H2O)6 and Mg2+ + 40 H2O fall apart in under 3.1 ps (MD aborts, 8 of 8 NVE, 6 of 8 NVT), Li+(H2O)6 NVE aborts in 4 of 4 at 6 to 11 ps, Na+/K+ show energy jumps of 1e-3 to 1.5e-1 Eh and drift 1e-3 to 4e-3 Eh/ps (the starting geometries were relaxed with the switches on, which disadvantages the old default slightly). Observations with the switches on: one water evaporates in Li+(H2O)6 2 of 4, Na+(H2O)6 1 of 4 and Na+ + 40 H2O 1 of 4 NVT runs (gas-phase droplet artefact), minimum Li-O 1.55 A in one frame, mean M-O distances 0.1 to 0.45 A larger than with the old default (K+ + 40 H2O 3.07 against 2.62 A; no reference distance compared), K+ + 40 H2O shell CN 7.5 (4 to 11) with 1079 exchange events. Not tested: GPU (see section 13), cell, liquid, transition metals, Rb/Cs/Sr/Ba, counter-ions.
+
+## 13. The cation switches on plain gfnff and on the GPU (Nov 15, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested (CUDA, RTX 5080), **not** human production tested. Worktree `feature/gpu-cation-terms`
+on 37f0a850; scripts and logs in the session scratchpad `gpu_cation/` (sp.py, eint.py, parity.py, fd.py, optcheck.py,
+report `BERICHT.md`).
+
+- **Prior question: can the GPU reproduce revgfnff + switches?** The GPU runs the gfnff path only (the rev family is
+  CPU-only). Measured with `rev_cation_nonbonded` opened to plain gfnff: E_int of the 30 M(H2O)n and the 6 CHB6
+  reactions, gfnff + switches against revgfnff + switches (born, A 2.8, rho 0.30, k 1.1): 32/36 equal within 1e-12
+  kcal/mol, max 0.25 (Na(H2O)6), 0.13 (K(H2O)5,6), 0.01 (Li(H2O)6); MAD 10.50 against 10.52 (M(H2O)n), CHB6 2.41
+  both. Total energies differ (rev well tables of the O-H bonds), E_int does not: for these clusters the switches
+  carry the whole rev effect. Optimised geometries and anything with rev bond orders were not compared.
+- **What changed.** (i) `rev_cation_nonbonded` acts on plain gfnff too (opt-in, warning). (ii) GPU: the topology and
+  the cation charge group come from the host topology as before; the CN kernels (`k_cn_compute`, CN pair list) read
+  masked atom numbers (`FFWorkspaceGPU::setCNAtomTypes`, cation Z 0); induction and Born-Mayer wall run on the host
+  (`FFWorkspace::evaluateCationTermsHost`, the same pair loops as `postProcess`, O(n_cations N)) and are added to the
+  device energy and gradient; `rev_cation_wall` bonded/none/born keeps the host repulsion build.
+- **Limits.** `-gpu cuda` needs `-gfnff.frag_charge_model reference` (a charged cluster has several fragments once the
+  cation has no bond; the ensemble default takes the counted CPU fallback, `-gpu_strict` stops). On the CPU ensemble =
+  reference bitwise on Na/Mg/K(H2O)6 and CHB6/22 (n = 4). ROCm and a periodic cell: counted CPU fallback (not run).
+  `-method revgfnff -gpu` stays CPU-only.
+- **Acceptance.** CPU against GPU, 10 systems (Li/Na/K/Mg/Ca(H2O)6, Mg/K(H2O)3, CHB6 22/24/27) x 4 wall arms: max
+  |dE| 3.7e-14 Eh, max |dg| 1.4e-14 Eh/A, 40/40 on the GPU without fallback; E_int GPU = CPU within 1.6e-11 kcal/mol.
+  FD gate of the assembled GPU surface: Mg(H2O)3 born 1.6e-11, K(H2O)3 bonded 1.7e-11, Na(H2O)6 born 3.4e-11 Eh/A
+  (PASS). `-opt` lbfgspp CPU against GPU (Na/Mg/K(H2O)6, CHB6/27): same step count, same energy (6 digits), geometry
+  within 2e-6 A. Bitwise against 37f0a850: switches off (gfnff, revgfnff, 1 and 4 threads, gfnff GPU) and revgfnff with
+  the switches on (refactored loops), 15 structures incl. 5 metal-free: 105/105.
+- **ctest** `-L "gfnff|rev|react"` (183 tests, CUDA build, `CURCUMA` set to the build): 178 pass; `gfnff_gpu_charge_groups`,
+  `cli_gfnff_06_eeq_solver_control`, `cli_confsearch_05_seed_cold_bias`, `cli_simplemd_18_gfnff_rev_nve_vs_gfnff` fail
+  identically with the 37f0a850 binary; `hbond_energies_cuda` (C++ test, no base build) fails on the HB-list entry count,
+  a path this change does not touch with the switches off; not proven pre-existing.
+
+### 13.x Merge note (Nov 15, 2026)
+
+The GPU branch was built before the default decision of section 12.x and is merged with it: `rev_cation_nonbonded` defaults to the value of `rev_enabled` (on for `revgfnff`, off for plain `gfnff`), so `-method gfnff` (also with `-gpu cuda`) stays bitwise unchanged unless the switch is set explicitly; with an explicit `-gfnff.rev_cation_nonbonded true` plain `gfnff` runs the terms on the CPU or, with `-gfnff.frag_charge_model reference`, on the GPU. The wall and induction values `rev_cation_wall born`, `rev_cation_wall_a 2.8`, `rev_cation_induction_k 1.1` are the PARAM defaults and act only where the switch is active.
