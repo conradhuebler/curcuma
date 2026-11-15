@@ -201,6 +201,9 @@ Stand.
 
 ## 2. Leistung
 
+- **revgfnff auf der GPU, Stufen M2-M4** (2026-11-15, [docs/REV_GFNFF_GPU.md](docs/REV_GFNFF_GPU.md) Abschnitt 2): M1 (Hybrid) besteht die Paritaet, bringt aber nur 1,6x bei 1296 Atomen (n = 3) und ist unter ~300 Atomen langsamer als die CPU, weil E_over (8-9 ms seriell), die Host-Partition (2,8 ms) und die Host-HB-Erkennung (1,8 ms) auf dem Host bleiben.
+  Offen: M2 E_over-Kernels (bo-Summe, Softplus, Paargradient) auf dem Device, M3 Blend-Variante von `k_repulsion` samt 1,3-/Kationenausschluss im Device-Listenbau, M4 hbcoop/hbq; Zwischenschritt ohne GPU: `calcOverCoordination` ueber den Thread-Pool parallelisieren (nuetzt auch der CPU). ROCm/Vulkan, Zelle, react, sqe: gezaehlter Rueckfall.
+
 - **Delta-ML-Labels auf der GPU lohnen nicht** (2026-10-27, n=2 Wiederholungen, peo8 + 90-Atom-Wirt, [docs/DELTA_ML_LABEL_GPU_2026-10.md](docs/DELTA_ML_LABEL_GPU_2026-10.md)): beste GPU 0,06x / 0,25x der besten CPU, kein `label_gpu`.
   Offen (Entscheidung): `-activelearn -gpu cuda` schickt die Labels heute schon auf die GPU (`LabelThread` übernimmt den globalen `gpu`-Schlüssel), 4-16x langsamer; Labels bei `-gpu` auf die CPU festlegen?
 

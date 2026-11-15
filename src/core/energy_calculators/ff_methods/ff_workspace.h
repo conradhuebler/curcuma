@@ -853,6 +853,15 @@ public:
     /// Set baseline energy (e0 from parameter set)
     void setE0(double e0) { m_e0 = e0; }
 
+    /// Claude Generated (Nov 2026, revgfnff GPU hybrid, docs/REV_GFNFF_GPU.md): true = this CPU workspace evaluates only the
+    /// terms the GPU rev hybrid keeps on the host - the bonded kernels (bonds with rev weight, well form, valence share and
+    /// CN pair correction; angles, dihedrals, inversions, sTors with the term weights), both repulsion lists (blend), E_over,
+    /// the share chain rule, SQE hardness, hbcoop, hbq, ionq2 and the cation terms - and skips dispersion, Coulomb (pairs,
+    /// self term, TERM 1b), H/X-bonds, ATM, BATM and the CN chain rule. dEdcnTotal() then holds the bond dE/dCN that the
+    /// device CN chain rule adds. The HB list is still needed (HB CN of the X-H bonds, hbcoop pairs, hbq triples).
+    void setHostHybridTerms(bool v) { m_host_hybrid = v; }
+    bool hostHybridTerms() const { return m_host_hybrid; }
+
     // === Main calculation ===
 
     /// Calculate total energy (and gradient if requested)
@@ -1349,6 +1358,7 @@ private:
     bool m_hbond_enabled = true;
     bool m_repulsion_enabled = true;
     bool m_coulomb_enabled = true;
+    bool m_host_hybrid = false;   ///< Nov 2026: host part of the revgfnff GPU hybrid (setHostHybridTerms)
 
     // === Method type (set by setInteractionLists) ===
     FFMethodType m_method_type = FFMethodType::GFN_FF;

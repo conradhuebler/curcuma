@@ -78,6 +78,9 @@ struct GFNFFRocmBackend {
     /// Claude Generated (Oct 2026): H-bond triples enumerated on the device (FFWorkspaceHip::detectHBondsOnDevice(),
     /// rows by (case, A) instead of a key sort); -gfnff.gpu_hb_detect_on_device false restores the host detection.
     static constexpr bool has_device_hb_detect = true;
+    /// Claude Generated (Nov 2026, revgfnff GPU hybrid, docs/REV_GFNFF_GPU.md): host/device rev hybrid (ROCm: the HIP workspace shares the declaration but neither defines setHostDEdcn nor honours setBondedOnDevice);
+    /// false = -method revgfnff -gpu takes the counted CPU fallback.
+    static constexpr bool has_rev_hybrid = false;
     /// Claude Generated (Oct 2026): -gfnff.gpu_disp_pairs_on_device defaults to true on ROCm as well (ordered
     /// device build with the gather CSR on the device, FFWorkspaceHip::generateDispersionPairListOnGPU);
     /// -gfnff.gpu_disp_pairs_on_device false restores the host build.

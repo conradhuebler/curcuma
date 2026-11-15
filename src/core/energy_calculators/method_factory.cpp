@@ -454,11 +454,22 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         // this deliberate deviation from port fidelity by default. Respects an explicit flag.
         if (!gfnff_config.contains("inversion_role_rule"))
             gfnff_config["inversion_role_rule"] = "orbit";
+        // Claude Generated (Nov 2026, revgfnff GPU hybrid, docs/REV_GFNFF_GPU.md): with rev_gpu_hybrid (default true) a
+        // requested -gpu reaches the plugin, which runs the device/host hybrid or takes the counted CPU fallback (ROCm,
+        // cell, react, sqe). rev_gpu_hybrid false restores the old rule: revgfnff ignores -gpu.
         if (config.contains("gpu") && config["gpu"].is_string() && config["gpu"].get<std::string>() != "none"
             && config["gpu"].get<std::string>() != "") {
-            CurcumaLogger::warn("Method 'revgfnff' is CPU-only in stage 1; ignoring -gpu");
+            bool hybrid = true;
+            if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains("rev_gpu_hybrid")
+                && gfnff_config["gfnff"]["rev_gpu_hybrid"].is_boolean())
+                hybrid = gfnff_config["gfnff"]["rev_gpu_hybrid"].get<bool>();
+            else if (gfnff_config.contains("rev_gpu_hybrid") && gfnff_config["rev_gpu_hybrid"].is_boolean())
+                hybrid = gfnff_config["rev_gpu_hybrid"].get<bool>();
+            if (!hybrid) {
+                CurcumaLogger::warn("Method 'revgfnff' with rev_gpu_hybrid false is CPU-only; ignoring -gpu");
+                gfnff_config["gpu"] = "none";
+            }
         }
-        gfnff_config["gpu"] = "none";
         CurcumaLogger::info("rev-gfnff stage 1: continuous bond order, blended repulsion, over-coordination energy "
                             "(docs/REV_GFNFF_ROADMAP.md); AI-generated, machine-tested only; reactive MD needs dt <= 0.25 fs");
     }
@@ -484,6 +495,23 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         return 1.0;
     };
     std::string cpu_only_scale;
+    // Claude Generated (Nov 2026, revgfnff GPU hybrid): with rev_enabled and rev_gpu_hybrid the plugin evaluates the rev
+    // terms (hb_coop_term, hb_qassist, ion_q2_k, the rev family itself) on the host next to the device kernels, so these
+    // switches no longer force the CPU; the per-kernel scale factors and hb_cooperativity (device kernels) still do.
+    bool rev_host = false;
+    {
+        bool rev = false, hybrid = true;
+        auto rd = [&](const char* key, bool& out) {
+            if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains(key)
+                && gfnff_config["gfnff"][key].is_boolean())
+                out = gfnff_config["gfnff"][key].get<bool>();
+            else if (gfnff_config.contains(key) && gfnff_config[key].is_boolean())
+                out = gfnff_config[key].get<bool>();
+        };
+        rd("rev_enabled", rev);
+        rd("rev_gpu_hybrid", hybrid);
+        rev_host = rev && hybrid;
+    }
     for (const char* key : { "hb_scale", "repulsion_scale", "dispersion_scale", "coulomb_scale", "coulomb_14_oo_scale" })
         if (scaleFactor(key) != 1.0)
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("{} = {}", key, scaleFactor(key));
@@ -506,7 +534,7 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
             mode = gfnff_config["gfnff"]["hb_coop_term"].get<std::string>();
         else if (gfnff_config.contains("hb_coop_term") && gfnff_config["hb_coop_term"].is_string())
             mode = gfnff_config["hb_coop_term"].get<std::string>();
-        if (mode == "on")
+        if (mode == "on" && !rev_host)
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("hb_coop_term = on");
     }
     // hb_qassist (Claude Generated, Nov 2026): on = CPU only (charge-assisted H-bond term, not in the GPU kernels)
@@ -517,7 +545,7 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
             mode = gfnff_config["gfnff"]["hb_qassist"].get<std::string>();
         else if (gfnff_config.contains("hb_qassist") && gfnff_config["hb_qassist"].is_string())
             mode = gfnff_config["hb_qassist"].get<std::string>();
-        if (mode == "on")
+        if (mode == "on" && !rev_host)
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("hb_qassist = on");
     }
     // ion_q2_k (Claude Generated, Nov 12, 2026): != 0 = CPU only (ion-pair contact term, not in the GPU kernels), neutral value 0
@@ -528,7 +556,7 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
             v = gfnff_config["gfnff"]["ion_q2_k"].get<double>();
         else if (gfnff_config.contains("ion_q2_k") && gfnff_config["ion_q2_k"].is_number())
             v = gfnff_config["ion_q2_k"].get<double>();
-        if (v != 0.0)
+        if (v != 0.0 && !rev_host)
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("ion_q2_k = {}", v);
     }
     // rev_enabled (Claude Generated, Nov 12, 2026): the whole rev_* family (continuous bond orders, rev well tables,
@@ -542,7 +570,7 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
             rev = gfnff_config["gfnff"]["rev_enabled"].get<bool>();
         else if (gfnff_config.contains("rev_enabled") && gfnff_config["rev_enabled"].is_boolean())
             rev = gfnff_config["rev_enabled"].get<bool>();
-        if (rev)
+        if (rev && !rev_host)   // Nov 2026: with rev_gpu_hybrid the plugin runs the rev hybrid (docs/REV_GFNFF_GPU.md)
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("rev_enabled = true");
     }
     if (gpu != "none" && !cpu_only_scale.empty()) {
@@ -618,7 +646,7 @@ const std::vector<MethodDescriptor>& MethodFactory::methodTable()
         { {"pm6"}, "Quantum Methods (native)", "PM6 (NDDO)", always, {{"Native", always}},
           [](const std::string&, const json& c) -> std::unique_ptr<ComputationalMethod> { return std::make_unique<NDDOMethod>(NDDOMethodType::PM6, c); } },
         // ---- native force fields ----
-        { {"gfnff", "gfnff-fast", "revgfnff", "gfnff-rev"}, "Force Fields (native)", "GFN-FF, native (gfnff-fast: frozen charges/CN; -gpu cuda|rocm; revgfnff: reactive stage 1, CPU)",
+        { {"gfnff", "gfnff-fast", "revgfnff", "gfnff-rev"}, "Force Fields (native)", "GFN-FF, native (gfnff-fast: frozen charges/CN; -gpu cuda|rocm; revgfnff: reactive stage 1, -gpu cuda as host/device hybrid)",
           always, {{"Native", always},
                    {"Native+GPU", []() { return gpu_plugin::available("cuda") || gpu_plugin::available("rocm"); }}},
           [](const std::string& m, const json& c) { return createNativeGfnff(m, c); } },
@@ -940,8 +968,10 @@ json MethodFactory::getMethodInfo(const std::string& method_name) {
         info["description"] = d->description;
         for (const auto& p : d->providers)
             info["providers"].push_back({{"name", p.first}, {"available", p.second()}});
-        if (m == "gfnff" || m == "gfnff-fast")  // revgfnff: CPU-only
+        if (m == "gfnff" || m == "gfnff-fast")
             info["gpu_support"] = gpu_plugin::available("cuda") || gpu_plugin::available("rocm");
+        else if (m == "revgfnff" || m == "gfnff-rev")  // Nov 2026: CUDA host/device hybrid (docs/REV_GFNFF_GPU.md)
+            info["gpu_support"] = gpu_plugin::available("cuda");
     }
     return info;
 }

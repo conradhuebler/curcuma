@@ -651,6 +651,7 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<double> d_topo_charges; ///< [N] topology charges (for BATM)
     CudaBuffer<double> d_grad;      ///< [N*3] gradient output (atomicAdd)
     CudaBuffer<double> d_dEdcn;     ///< [N] bond dE/dCN (atomicAdd)
+    CudaBuffer<double> d_host_dEdcn; ///< [N] Nov 2026: dE/dCN of the host bond term (revgfnff hybrid, setHostDEdcn), doubles
     CudaBuffer<double> d_dlogdcn;  ///< [N] logistic squashing factor for CN chain-rule
     CudaBuffer<double> d_energy;    ///< [1] total GPU energy (atomicAdd)
 
@@ -2490,6 +2491,27 @@ void FFWorkspaceGPU::updateCoulombPairs(const std::vector<GFNFFCoulomb>& pairs)
     m_impl->coulomb.upload(pairs, m_impl->stream);
 }
 
+// Claude Generated (Nov 2026, revgfnff GPU hybrid): dEdcn[i] += host[i] (doubles, after k_fix_to_double of d_dEdcn)
+__global__ void k_add_host_vector(int n, double* __restrict__ dst, const double* __restrict__ src)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n)
+        dst[i] += src[i];
+}
+
+void FFWorkspaceGPU::setHostDEdcn(const Vector& dEdcn)
+{
+    auto& impl = *m_impl;
+    const int N = static_cast<int>(dEdcn.size());
+    if (N <= 0)
+        return;
+    impl.d_host_dEdcn.ensure(N);
+    // pageable H2D copy on the main stream: synchronous with respect to the host (the vector may go out of scope),
+    // stream-ordered before the phase-2 kernels (or the replayed phase-2 graph) that read d_host_dEdcn
+    checkCuda(cudaMemcpyAsync(impl.d_host_dEdcn.ptr, dEdcn.data(), N * sizeof(double), cudaMemcpyHostToDevice, impl.stream),
+              "setHostDEdcn upload");
+}
+
 void FFWorkspaceGPU::setDispersionEnabled(bool v)  { m_dispersion_enabled = v; }
 void FFWorkspaceGPU::setHBondEnabled(bool v)        { m_hbond_enabled = v; }
 void FFWorkspaceGPU::setRepulsionEnabled(bool v)    { m_repulsion_enabled = v; }
@@ -3389,6 +3411,9 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     // --- Stream B: Bonded terms (bonds, angles, dihedrals, inversions, storsions, hb_alpha) ---
     // Phase 8: outer bonds.n > 0 guard removed — n=0 produces a 1-block no-op.
     // Inner hb_alpha guard kept: d_zz_hb.ptr may be null when hb_alpha.n == 0.
+    // Claude Generated (Nov 2026, revgfnff GPU hybrid): with m_bonded_on_device false the whole block is skipped; the host
+    // workspace evaluates the bonded terms (rev weights, wells, share) and hands its dE/dCN over through setHostDEdcn().
+    if (m_bonded_on_device) {
     if (gradient && impl.hb_alpha.n > 0) {
         impl.d_zz_hb.zero(N, sB);
     }
@@ -3508,6 +3533,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
             impl.d_grad.ptr,
             hb_kn);
     }
+    }   // m_bonded_on_device
     // Per-kernel snapshot: after all stream B kernels (Claude Generated April 2026)
     if (gradient && impl.d_grad_after_sB.ptr) {
         k_fix_copy<<<(3*N + 255) / 256, 256, 0, sB>>>(3*N, impl.d_grad.ptr, impl.d_grad_after_sB.ptr, 1.0 / GFNFF_FIX_FORCE);
@@ -3859,6 +3885,11 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     auto convert_dEdcn = [&] {
         if (dEdcn_converted) return;
         k_fix_to_double<<<(N + 255) / 256, 256, 0, stream>>>(N, impl.d_dEdcn.ptr, 1.0 / GFNFF_FIX_FORCE);
+        // Claude Generated (Nov 2026, revgfnff GPU hybrid): the host bond term's dE/dCN (setHostDEdcn, uploaded on this
+        // stream before the call) joins the device sum here, so TERM 1b's qtmp subtraction and the CN chain rule see it.
+        // The condition is constant over a run, so a captured phase-2 graph contains the node or not, consistently.
+        if (!m_bonded_on_device && impl.d_host_dEdcn.ptr)
+            k_add_host_vector<<<(N + 255) / 256, 256, 0, stream>>>(N, impl.d_dEdcn.ptr, impl.d_host_dEdcn.ptr);
         dEdcn_converted = true;
     };
     // Claude Generated (Nov 2026, S1): homogeneous D4 tail (periodic cell): energy slot E_DISP_TAIL and its dE/dCN

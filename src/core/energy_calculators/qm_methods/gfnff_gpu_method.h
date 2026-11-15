@@ -64,6 +64,9 @@ struct GFNFFCudaBackend {
     static constexpr bool has_staged_list_upload = true;
     /// Oct 2026: device-side H-bond detection (FFWorkspaceGPU::detectHBondsOnDevice()).
     static constexpr bool has_device_hb_detect = true;
+    /// Claude Generated (Nov 2026, revgfnff GPU hybrid, docs/REV_GFNFF_GPU.md): host/device rev hybrid (CUDA: FFWorkspaceGPU::setBondedOnDevice/setHostDEdcn);
+    /// false = -method revgfnff -gpu takes the counted CPU fallback.
+    static constexpr bool has_rev_hybrid = true;
     /// Oct 14, 2026: -gfnff.gpu_disp_pairs_on_device defaults to true (CUDA and ROCm).
     static constexpr bool default_disp_pairs_on_device = true;
     /// Oct 2026: non-bonded repulsion list rebuilt on the device (generateNonbondedRepulsionOnGPU()).

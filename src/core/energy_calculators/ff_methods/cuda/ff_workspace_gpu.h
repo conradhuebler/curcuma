@@ -473,6 +473,16 @@ public:
     /// the host Ewald pair energy and gradient (FFWorkspace::evaluateEwaldCoulomb). Default true.
     void setCoulombPairOnDevice(bool v) { m_coulomb_pair_on_device = v; }
     bool coulombPairOnDevice() const { return m_coulomb_pair_on_device; }
+    /// Claude Generated (Nov 2026, revgfnff GPU hybrid, docs/REV_GFNFF_GPU.md): false = the five bonded kernels (bonds,
+    /// angles, dihedrals, inversions, sTors) and the HB-alpha chain rule are not launched; the host workspace adds them
+    /// (FFWorkspace::setHostHybridTerms). Set before the first step (the phase-1 graph is captured with it).
+    void setBondedOnDevice(bool v) { m_bonded_on_device = v; }
+    bool bondedOnDevice() const { return m_bonded_on_device; }
+    /// Claude Generated (Nov 2026, revgfnff GPU hybrid): per-atom dE/dCN [N] (Eh) of the host-evaluated bond term, uploaded
+    /// on the main stream now and added to the device dE/dCN of the next launchChargeDependentAndFinish() right after its
+    /// fixed-point conversion, i.e. before the Coulomb TERM 1b post-process and the CN chain rule read it. Active only
+    /// with bondedOnDevice() false; pass zeros for an energy-only step.
+    void setHostDEdcn(const Vector& dEdcn);
 
     /// Claude Generated (April 2026): Set unit cell for PBC minimum image convention.
     /// cell_bohr: 3×3 matrix (column-major, in Bohr). Uploads to GPU constant memory.
@@ -794,6 +804,7 @@ private:
     bool m_repulsion_enabled  = true;
     bool m_coulomb_enabled    = true;
     bool m_coulomb_pair_on_device = true;   ///< S2 (Nov 2026): device pair Coulomb; false in the periodic hybrid (host Ewald)
+    bool m_bonded_on_device   = true;   ///< Nov 2026: false in the revgfnff hybrid (host bonded terms, setBondedOnDevice)
     int  m_verbosity          = 0;
 
     // G3a (Apr 2026): GPU kernel block size override (0 = adaptive default)

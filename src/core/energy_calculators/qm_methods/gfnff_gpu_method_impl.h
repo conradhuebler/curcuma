@@ -237,6 +237,15 @@ private:
     bool             m_cation_hybrid = false;
     double           m_host_cation_energy = 0.0, m_host_cation_ind = 0.0, m_host_cation_wall = 0.0;
     GeoGradMatrix    m_host_cation_grad;     ///< N x 3, Eh/Bohr; pre-allocated before the device init
+    // Claude Generated (Nov 2026, revgfnff GPU hybrid, docs/REV_GFNFF_GPU.md): the rev family on the GPU. The device runs
+    // the plain-gfnff kernels of CN, EEQ, Coulomb, dispersion, H/X-bonds and BATM; the host FFWorkspace of m_gfnff
+    // (setHostHybridTerms) evaluates the rev-modified terms - bonded terms with the continuous bond order, well forms and
+    // valence share, both repulsion lists with the blend, E_over, hbcoop/hbq/ionq2 and the cation terms - at the device CN;
+    // energy and gradient (Eh/Bohr) are added here, the bond dE/dCN goes into the device CN chain rule (setHostDEdcn).
+    bool             m_rev_hybrid = false;
+    double           m_host_rev_energy = 0.0;
+    FFEnergyComponents m_host_rev_comp;
+    GeoGradMatrix    m_host_rev_grad;        ///< N x 3, Eh/Bohr; pre-allocated before the device init
     Matrix           m_host_ewald_grad;      ///< N x 3, Eh/Bohr (the device gradient unit); pre-allocated
     curcuma::ewald::EwaldEnergyTerms m_host_ewald_terms;
 
@@ -678,13 +687,20 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
             coul_implicit = m_parameters["gfnff"].value("gpu_coulomb_implicit", coul_implicit);
         m_gfnff->setImplicitCoulombPairs(coul_implicit);
         m_gfnff->setKeepFullParameterSet(true);  // consumeCachedParameterSet() needs every pair list
+        // Claude Generated (Nov 2026, revgfnff GPU hybrid): the rev family runs as a host/device hybrid on a backend whose
+        // workspace can leave the bonded kernels out (CUDA); react topology mode, a periodic cell and the SQE charge model
+        // are not covered and take the counted CPU fallback (set below, after InitialiseMolecule). PARAM rev_gpu_hybrid.
+        m_rev_hybrid = m_gfnff->revEnabled() && m_gfnff->revGpuHybridRequested()
+            && Backend::has_rev_hybrid && !mol.m_has_pbc
+            && m_gfnff->topologyMode() != "react" && !m_gfnff->revSqeActive();
         // Claude Generated (Oct 2026): the wrapper never runs the CPU workspace of m_gfnff (no
         // GFNFF::Calculation()), so its HB/XB lists need no update on a re-detection (every backend
-        // since the CUDA measurement of Oct 14; first ROCm only).
-        m_gfnff->setSkipHostHBWorkspaceUpdate(true);
+        // since the CUDA measurement of Oct 14; first ROCm only). The rev hybrid DOES run that workspace
+        // (bonded and repulsion terms), so it keeps both list copies.
+        m_gfnff->setSkipHostHBWorkspaceUpdate(!m_rev_hybrid);
         // Claude Generated (Oct 2026): the repulsion lists of the wrapper come from getLast*Repulsions();
         // the CPU workspace never runs, so a refresh need not copy them into it (every backend).
-        m_gfnff->setSkipHostRepulsionWorkspaceUpdate(true);
+        m_gfnff->setSkipHostRepulsionWorkspaceUpdate(!m_rev_hybrid);
     }
 
     // CPU topology + parameter generation (same as CPU gfnff)
@@ -724,6 +740,8 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         if (m_parameters.contains("gpu_rep_pairs_on_device")) rep_dev = m_parameters.value("gpu_rep_pairs_on_device", rep_dev);
         if (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object())
             rep_dev = m_parameters["gfnff"].value("gpu_rep_pairs_on_device", rep_dev);
+        if (m_rev_hybrid)
+            rep_dev = false;   // the rev hybrid evaluates the repulsion (blend) on the host from the host lists
         typename GFNFF::RepulsionDeviceInputs probe;
         if (rep_dev && m_gfnff->repulsionDeviceInputs(probe)) {
             m_rep_pairs_on_device = true;
@@ -776,11 +794,45 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
             m_cpu_fallback_requested = true;
             m_cpu_fallback_reason = "GFN-FF: rev_cation_nonbonded with a periodic cell is not implemented on the GPU path, calculation on the CPU";
         } else if (ws && ws->cationTermsOn()) {
-            m_cation_hybrid = true;
+            // the rev hybrid's host workspace evaluates the cation terms itself in its postProcess (no separate add)
+            m_cation_hybrid = !m_rev_hybrid;
             m_host_cation_grad = GeoGradMatrix::Zero(static_cast<int>(m_atom_types.size()), 3);
         } else if (!ws) {
             m_cpu_fallback_requested = true;
             m_cpu_fallback_reason = "GFN-FF: rev_cation_nonbonded without a host workspace for the cation terms, calculation on the CPU";
+        }
+    }
+
+    // Claude Generated (Nov 2026, revgfnff GPU hybrid): the rev family without the hybrid (backend, cell, react, sqe,
+    // rev_gpu_hybrid false) is a counted CPU fallback - never a silent plain-gfnff result (W20, Nov 12, 2026).
+    if (m_gfnff->revEnabled() && !m_rev_hybrid && !m_cpu_fallback_requested) {
+        m_cpu_fallback_requested = true;
+        if (!m_gfnff->revGpuHybridRequested())
+            m_cpu_fallback_reason = "GFN-FF: rev_gpu_hybrid false, revgfnff runs on the CPU";
+        else if (!Backend::has_rev_hybrid)
+            m_cpu_fallback_reason = std::string("GFN-FF: the revgfnff hybrid is not implemented on the ") + Backend::name + " path, calculation on the CPU";
+        else if (m_gfnff->hasPBC())
+            m_cpu_fallback_reason = "GFN-FF: revgfnff with a periodic cell is not implemented on the GPU path, calculation on the CPU";
+        else if (m_gfnff->topologyMode() == "react")
+            m_cpu_fallback_reason = "GFN-FF: revgfnff react topology mode is not implemented on the GPU path, calculation on the CPU";
+        else
+            m_cpu_fallback_reason = "GFN-FF: revgfnff rev_charge_model sqe is not implemented on the GPU path, calculation on the CPU";
+    }
+    if (m_rev_hybrid) {
+        FFWorkspace* ws = m_gfnff->getWorkspace();
+        if (!ws) {
+            m_cpu_fallback_requested = true;
+            m_cpu_fallback_reason = "GFN-FF: revgfnff hybrid without a host workspace, calculation on the CPU";
+            m_rev_hybrid = false;
+        } else {
+            ws->setHostHybridTerms(true);
+            if constexpr (Backend::has_rev_hybrid)   // ROCm shares the header but has no definition (setHostDEdcn)
+                m_gpu_workspace->setBondedOnDevice(false);
+            m_gpu_workspace->setRepulsionEnabled(false);
+            m_host_rev_grad = GeoGradMatrix::Zero(static_cast<int>(m_atom_types.size()), 3);
+            // result(), not info(): visible at verbosity 1, where the cli test greps for it
+            CurcumaLogger::result("rev-gfnff GPU hybrid: CN, EEQ, Coulomb, dispersion, H/X-bonds and BATM on the device; bonded terms, "
+                                    "repulsion blend, over-coordination and the rev H-bond terms on the host (docs/REV_GFNFF_GPU.md)");
         }
     }
 
@@ -984,7 +1036,8 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
             m_gpu_workspace->setStagedListUpload(cfg_get_bool("gpu_staged_list_upload", true), m_host_threads);
         // Claude Generated (Oct 2026): H-bond triples enumerated on the device (CUDA and ROCm, default on).
         if constexpr (Backend::has_device_hb_detect) {
-            m_hb_detect_on_device = cfg_get_bool("gpu_hb_detect_on_device", true);
+            // the rev hybrid's host workspace needs the H-bond list (HB CN of the X-H bonds, hbcoop pairs): host detection
+            m_hb_detect_on_device = !m_rev_hybrid && cfg_get_bool("gpu_hb_detect_on_device", true);
             m_hb_detect_verify = m_hb_detect_on_device && cfg_get_bool("gpu_hb_detect_verify", false);
         }
         // Claude Generated (Sep 2026): per-step D4 C6 refresh on the device, same switch as the
@@ -2369,9 +2422,36 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     }
     auto t_ewald_end = std::chrono::high_resolution_clock::now();
 
+    // Claude Generated (Nov 2026, revgfnff GPU hybrid): the host part at the device CN of this step. The host workspace
+    // holds the current bonded and repulsion lists and the host-detected HB list (setSkipHost*WorkspaceUpdate false,
+    // host HB detection); it skips every device term (FFWorkspace::setHostHybridTerms). Its gradient is Eh/Bohr like the
+    // device gradient; its bond dE/dCN joins the device CN chain rule in launchChargeDependentAndFinish().
+    m_host_rev_energy = 0.0;
+    if (m_rev_hybrid) {
+        FFWorkspace* ws = m_gfnff->getWorkspace();
+        m_gpu_workspace->finalizeCNForCPU(m_gpu_cn_final);
+        ws->setGeometry(geom_bohr);
+        ws->setD3CN(m_gpu_cn_final);
+        ws->setCN(m_gpu_cn_final);
+        if (charges.size() == N)
+            ws->setEEQCharges(charges);
+        m_host_rev_energy = ws->calculate(gradient);
+        m_host_rev_comp = ws->energyComponents();
+        if (gradient)
+            m_host_rev_grad = ws->gradient();
+        if constexpr (Backend::has_rev_hybrid) {
+            if (gradient)
+                m_gpu_workspace->setHostDEdcn(ws->dEdcnTotal().size() == N ? ws->dEdcnTotal() : Vector(Vector::Zero(N)));
+            else
+                m_gpu_workspace->setHostDEdcn(Vector::Zero(N));
+        }
+    }
+
     // === Finish: Coulomb + postprocess + download ===
     // Note: setEEQCharges / setEEQDeviceCharges already called above per path.
     m_last_energy = m_gpu_workspace->launchChargeDependentAndFinish(gradient);
+    if (m_rev_hybrid)
+        m_last_energy += m_host_rev_energy;
     if (m_periodic_hybrid)
         m_last_energy += m_host_ewald_energy;
     // TODO #35 GPU addendum (Nov 2026): host cation induction + Born-Mayer wall at the current geometry
@@ -2496,17 +2576,27 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         GFNFFEnergyReport rep;
         rep.is_gpu = true;
 
-        rep.bond          = comp.bond;
-        rep.angle         = comp.angle;
-        rep.dihedral      = comp.dihedral;
-        rep.inversion     = comp.inversion;
-        rep.stors         = comp.stors;
+        // Nov 2026 (revgfnff GPU hybrid): the host workspace's components are added (its skipped terms are 0 there)
+        const FFEnergyComponents& hc = m_host_rev_comp;
+        const bool rh = m_rev_hybrid;
+        rep.bond          = comp.bond + (rh ? hc.bond : 0.0);
+        rep.angle         = comp.angle + (rh ? hc.angle : 0.0);
+        rep.dihedral      = comp.dihedral + (rh ? hc.dihedral : 0.0);
+        rep.inversion     = comp.inversion + (rh ? hc.inversion : 0.0);
+        rep.stors         = comp.stors + (rh ? hc.stors : 0.0);
         rep.dispersion    = comp.dispersion;
-        rep.bonded_rep    = comp.bonded_rep;
-        rep.nonbonded_rep = comp.nonbonded_rep + m_host_cation_wall;   // TODO #35: host Born-Mayer wall, as on the CPU
-        rep.coulomb       = comp.coulomb + m_host_ewald_energy + m_host_cation_ind;   // S2: device self term + host Ewald pair term; TODO #35: host induction
-        rep.cation_ind    = m_host_cation_ind;
-        rep.cation_wall   = m_host_cation_wall;
+        rep.bonded_rep    = comp.bonded_rep + (rh ? hc.bonded_rep : 0.0);
+        rep.nonbonded_rep = comp.nonbonded_rep + m_host_cation_wall + (rh ? hc.nonbonded_rep : 0.0);   // TODO #35: host Born-Mayer wall, as on the CPU
+        rep.coulomb       = comp.coulomb + m_host_ewald_energy + m_host_cation_ind + (rh ? hc.coulomb : 0.0);   // S2: device self term + host Ewald pair term; TODO #35: host induction
+        rep.cation_ind    = m_host_cation_ind + (rh ? hc.cation_ind : 0.0);
+        rep.cation_wall   = m_host_cation_wall + (rh ? hc.cation_wall : 0.0);
+        if (rh) {
+            rep.over_coord   = hc.over_coord;
+            rep.sqe_hardness = hc.sqe_hardness;
+            rep.hbcoop       = hc.hbcoop;
+            rep.hbq          = hc.hbq;
+            rep.ionq2        = hc.ionq2;
+        }
         rep.hbond         = comp.hbond;
         rep.xbond         = comp.xbond;
         rep.atm           = comp.atm;
@@ -2574,6 +2664,9 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // TODO #35 GPU addendum: host cation-term gradient (Eh/Bohr)
         if (m_cation_hybrid && m_host_cation_grad.rows() == m_cached_gradient.rows())
             m_cached_gradient += m_host_cation_grad;
+        // revgfnff GPU hybrid (Nov 2026): host bonded/repulsion/rev-term gradient (Eh/Bohr)
+        if (m_rev_hybrid && m_host_rev_grad.rows() == m_cached_gradient.rows())
+            m_cached_gradient += m_host_rev_grad;
     }
 
     return m_last_energy;

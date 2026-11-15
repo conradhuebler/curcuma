@@ -328,7 +328,10 @@ void EnergyCalculator::setMolecule(const Mol& mol) {
             curcuma::reportGpuFallback(!why.empty() ? why
                                        : "GFN-FF: charged system with several fragments needs frag_charge_model ensemble, "
                                          "calculation on the CPU",
-                                       !why.empty() ? fmt::format("{} atoms; -gfnff.solvent none keeps the GPU", mol.m_number_atoms)
+                                       // Nov 2026: the solvent hint only where the reason is the solvent (rev, cation, ... give their own)
+                                       !why.empty() ? (why.find("olv") != std::string::npos
+                                                           ? fmt::format("{} atoms; -gfnff.solvent none keeps the GPU", mol.m_number_atoms)
+                                                           : fmt::format("{} atoms", mol.m_number_atoms))
                                                     : fmt::format("{} atoms, charge {}; -gfnff.frag_charge_model reference keeps the GPU",
                                                                   mol.m_number_atoms, mol.m_charge));
             if (!createMethod(m_requested_method_name, cpu_config) || !m_method->setMolecule(mol)) {

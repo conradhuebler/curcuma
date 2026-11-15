@@ -492,6 +492,10 @@ double FFWorkspace::calculateSingle(bool gradient)
         computeIonQ2Counts();
     }
 
+    // Claude Generated (Nov 2026, GPU inventory): wall time of the serial rev-gfnff phases of this call, printed at
+    // verbosity >= 2 below so that the per-term table of the energy report accounts for them (timing only).
+    double t_rev_prepare = 0.0, t_rev_over = 0.0, t_rev_share = 0.0, t_rev_sqe = 0.0;
+    auto t_rev0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     // rev-gfnff stage 3a(ii) (Sep 2026): the valence share of a bond needs the atom's complete
     // bond-order sum, so it is built once per corner on the main thread, before the partitions.
     if (m_rev.enabled && m_rev.valence_share && m_method_type == FFMethodType::GFN_FF)
@@ -501,6 +505,8 @@ double FFWorkspace::calculateSingle(bool gradient)
     // not run inside the per-partition energy loop.
     if (m_rev.enabled && m_rev.well_form != 0 && m_method_type == FFMethodType::GFN_FF)
         prepareWellForms();
+    if (do_timing)
+        t_rev_prepare = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_rev0).count();
 
     auto t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     if (m_num_threads == 1) {
@@ -566,22 +572,40 @@ double FFWorkspace::calculateSingle(bool gradient)
 
     // rev-gfnff stage 1 (Sep 2026): the over-coordination energy needs the complete
     // bond-order sums, so it runs once on the main thread after the partitions.
+    t_rev0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     if (m_rev.enabled && m_rev.over_coord && m_method_type == FFMethodType::GFN_FF)
         calcOverCoordination(gradient);
+    if (do_timing) {
+        t_rev_over = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_rev0).count();
+        t_rev0 = std::chrono::high_resolution_clock::now();
+    }
     // rev-gfnff stage 3a(ii) (Sep 2026): the valence share's own chain rule - the share factor of
     // every bond depends on the sum over both atoms' OTHER pairs, so each pair also carries the
     // derivative of those. Same place as E_over: after the complete sums exist.
     if (gradient && m_rev.enabled && m_rev.valence_share && m_method_type == FFMethodType::GFN_FF)
         applyValenceShareGradient();
+    if (do_timing) {
+        t_rev_share = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_rev0).count();
+        t_rev0 = std::chrono::high_resolution_clock::now();
+    }
     // rev-gfnff stage 2 (Sep 2026): the bond-hardness term of the split-charge model. Same
     // place as E_over: it is a per-pair term over the whole corner, not a partitioned list.
     if (m_rev.enabled && !m_sqe_pairs.empty() && m_method_type == FFMethodType::GFN_FF)
         calcSqeHardness(gradient);
+    if (do_timing)
+        t_rev_sqe = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_rev0).count();
 
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     postProcess(gradient);
     if (do_timing) {
         t_post = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
+        // Claude Generated (Nov 2026, GPU inventory): the serial phases of calculateSingle() that the per-term table
+        // of the energy report does not show (wall ms, one line; m_rev.enabled false prints zeros for the rev phases).
+        CurcumaLogger::result(fmt::format(
+            "  FFWorkspace serial phases [ms]: rev_prepare={:.3f} rev_over_coord={:.3f} rev_share_grad={:.3f} rev_sqe={:.3f} "
+            "pool_execute={:.3f} reduce={:.3f} postProcess={:.3f} (lists: bonds {} bonded_rep {} nonbonded_rep {} hb_triples {})",
+            t_rev_prepare, t_rev_over, t_rev_share, t_rev_sqe, t_execute, t_reduce, t_post,
+            m_bonds.size(), m_bonded_reps.size(), m_nonbonded_reps.size(), m_hbonds.size()));
     }
     m_virial_valid = want_virial;  // N1: components summed in reduce()/the T=1 copy, remainder in postProcess()
 
@@ -633,8 +657,9 @@ void FFWorkspace::executeGFNFF(int p)
     runBonded(m_accumulators[p], m_partitions[p], &timings);
     (void)t;
 
-    // Non-bonded pairwise terms
-    if (m_dispersion_enabled) {
+    // Non-bonded pairwise terms. Claude Generated (Nov 2026, revgfnff GPU hybrid): with m_host_hybrid the device computes
+    // dispersion, Coulomb, H/X-bonds, ATM and BATM; this workspace keeps the rev-modified terms (bonded, repulsion blend).
+    if (m_dispersion_enabled && !m_host_hybrid) {
         t = tic();
         calcDispersion(p);
         calcD4Dispersion(p);
@@ -644,7 +669,7 @@ void FFWorkspace::executeGFNFF(int p)
         t = tic(); calcBondedRepulsion(p);    timings.bonded_rep    = toc(t);
         t = tic(); calcNonbondedRepulsion(p); timings.nonbonded_rep = toc(t);
     }
-    if (m_coulomb_enabled) {
+    if (m_coulomb_enabled && !m_host_hybrid) {
         t = tic();
         if (ewaldActive())
             calcCoulombEwald(p);  // Nov 2026 (B2): periodic cell with coulomb_ewald
@@ -653,14 +678,14 @@ void FFWorkspace::executeGFNFF(int p)
         timings.coulomb = toc(t);
     }
 
-    // HB/XB three-body terms
-    if (m_hbond_enabled) {
+    // HB/XB three-body terms (device terms in the GPU hybrid; the HB list itself stays, see setHostHybridTerms)
+    if (m_hbond_enabled && !m_host_hybrid) {
         t = tic(); calcHydrogenBonds(p); timings.hbond = toc(t);
         t = tic(); calcHalogenBonds(p);  timings.xbond = toc(t);
     }
 
     // Three-body dispersion
-    if (!m_atm_triples.empty()) {
+    if (!m_atm_triples.empty() && !m_host_hybrid) {
         t = tic();
         calcATM(p);
         if (m_do_gradient) calcATMGradient(p);
@@ -668,7 +693,7 @@ void FFWorkspace::executeGFNFF(int p)
     }
 
     // Bonded ATM
-    if (!m_batm_triples.empty()) {
+    if (!m_batm_triples.empty() && !m_host_hybrid) {
         t = tic(); calcBATM(p); timings.batm = toc(t);
     }
     // adjacent-H-bond cooperativity (Claude Generated, Nov 2026, rev-gfnff): own component, pairs built in calculate()
@@ -896,7 +921,8 @@ void FFWorkspace::postProcess(bool gradient)
     auto t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     // Nov 2026 (S1): `coulomb false` switches the whole Coulomb term off, the self term and TERM 1b included, as the
     // GPU workspace does (before, the CPU kept +0.71 Eh of self energy on water8 and the two sides disagreed).
-    if (m_coulomb_enabled && m_coul_gam.size() == m_natoms && m_eeq_charges.size() == m_natoms) {
+    // Nov 2026 (revgfnff GPU hybrid): the self term and TERM 1b belong to the device (k_coulomb_postprocess) when m_host_hybrid
+    if (m_coulomb_enabled && !m_host_hybrid && m_coul_gam.size() == m_natoms && m_eeq_charges.size() == m_natoms) {
         const double sqrt_2_over_pi = 0.797884560802865;
         const bool has_cn = (m_cn.size() == m_natoms);
         double E_en = 0.0, E_self = 0.0;
@@ -998,7 +1024,9 @@ void FFWorkspace::postProcess(bool gradient)
     // Reference: Fortran gfnff_engrad.F90:418-422 (bond/disp), 449-454 (coulomb)
     // =========================================================================
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
-    if (gradient && !m_dcn.empty() && m_dcn.natoms == m_natoms) {
+    // Nov 2026 (revgfnff GPU hybrid): the device applies the CN chain rule to the host dE/dCN (setHostDEdcn); explicit guard
+    // although m_dcn stays empty there (setCNDerivatives is only called by GFNFF::Calculation, which the hybrid never runs)
+    if (gradient && !m_host_hybrid && !m_dcn.empty() && m_dcn.natoms == m_natoms) {
         // Snapshot gradient before CN chain-rule (diagnostic)
         m_grad_before_cn = m_result_gradient;
 
@@ -1014,7 +1042,7 @@ void FFWorkspace::postProcess(bool gradient)
 
         // Compute TERM 1b qtmp
         Vector qtmp = Vector::Zero(m_natoms);
-        bool has_term1b = (m_coulomb_enabled &&   // S1: off with `coulomb false`, as the GPU postprocess
+        bool has_term1b = (m_coulomb_enabled && !m_host_hybrid &&   // S1: off with `coulomb false`, as the GPU postprocess; Nov 2026: device term in the GPU hybrid
                           m_eeq_charges.size() == m_natoms &&
                           m_cnf.size() == m_natoms &&
                           m_cn.size() == m_natoms);

@@ -153,6 +153,10 @@ if(USE_CUDA)
     add_cli_test(gfnff_gpu 01_gfnff_gpu_singlepoint)
     set_tests_properties(cli_gfnff_gpu_01_gfnff_gpu_singlepoint
         PROPERTIES TIMEOUT 120 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;cli")
+    # Claude Generated (Nov 2026): revgfnff host/device hybrid against the CPU revgfnff (docs/REV_GFNFF_GPU.md).
+    add_cli_test(gfnff_gpu 06_revgfnff_gpu_hybrid)
+    set_tests_properties(cli_gfnff_gpu_06_revgfnff_gpu_hybrid
+        PROPERTIES TIMEOUT 300 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;cli;rev")
 endif()
 
 # ROCm GFN-FF — only when USE_ROCM=ON. Self-skips at runtime if no HIP device.
