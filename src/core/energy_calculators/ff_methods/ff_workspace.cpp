@@ -560,21 +560,25 @@ double FFWorkspace::calculateSingle(bool gradient)
             m_result_grad_ionq2.swap(m_accumulators[0].grad_ionq2);
         }
     } else {
-        // T>1: Pool + barrier
-        for (int t = 0; t < m_num_threads; ++t)
-            m_accumulators[t].reset(m_natoms, gradient, m_store_components, want_pot, want_virial);
-
+        // T>1: Pool + barrier. Nov 15, 2026 (CPU thread scaling): each partition zeroes its own accumulator on its
+        // worker (up to 14 N x 3 matrices with the gradient components; this was a serial loop over all T before).
         std::vector<std::future<void>> futures;
         futures.reserve(m_num_threads - 1);
         for (int t = 1; t < m_num_threads; ++t)
-            futures.push_back(m_pool->enqueue([this, t, &executeMethod]() { executeMethod(t); }));
+            futures.push_back(m_pool->enqueue([this, t, &executeMethod, gradient, want_pot, want_virial]() {
+                m_accumulators[t].reset(m_natoms, gradient, m_store_components, want_pot, want_virial);
+                executeMethod(t);
+            }));
+        m_accumulators[0].reset(m_natoms, gradient, m_store_components, want_pot, want_virial);
         executeMethod(0);  // Main thread works on partition 0
         for (auto& f : futures)
             f.get();
 
+        // Nov 15, 2026: t_reduce was taken before t_execute was set and so printed the whole pool phase
+        const auto t_red0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
         reduce();
         if (do_timing) {
-            t_reduce = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count() - t_execute;
+            t_reduce = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_red0).count();
         }
     }
     if (do_timing) {
@@ -752,43 +756,17 @@ void FFWorkspace::runBonded(FFAccumulator& acc, const PartitionRanges& pr, FFTer
 
 void FFWorkspace::reduce()
 {
-    // Sum all accumulators into result
+    // Sum all accumulators into result. Scalars (energies, timings, Ewald split, virial) in partition order on this
+    // thread; the per-atom arrays below in row blocks.
     m_result_energy = m_accumulators[0].energy;
     m_result_timings = m_accumulators[0].timings;  // Claude Generated (May 2026)
     m_ewald_terms.real = m_accumulators[0].ewald_real;  // B2 (Nov 2026): fixed partition order, reproducible per thread count
     m_ewald_terms.reciprocal = m_accumulators[0].ewald_recip;
     m_ewald_real_ms = m_accumulators[0].ewald_real_ms;
     m_ewald_recip_ms = m_accumulators[0].ewald_recip_ms;
-    m_result_coulomb_potentials = m_accumulators[0].coulomb_potentials;
     const bool virial = m_want_virial && m_do_gradient && m_method_type == FFMethodType::GFN_FF;  // N1
     if (virial)
         m_result_virial = m_accumulators[0].virial;
-    if (m_do_gradient) {
-        m_result_gradient = m_accumulators[0].gradient;
-        m_dEdcn_total = m_accumulators[0].dEdcn;
-        m_dEdcn_bond_total = m_accumulators[0].dEdcn_bond;
-        // Claude Generated (Sep 14, 2026): dEdshare was never reduced, so with more than one
-        // thread the valence share's chain rule (applyValenceShareGradient) read a stale or empty
-        // m_dEdshare_total - the share gradient was silently thread-count dependent. The T=1 path
-        // always took the accumulator directly, which is why only the threaded path was wrong.
-        m_dEdshare_total = m_accumulators[0].dEdshare;
-    }
-    if (m_store_components && m_do_gradient) {
-        m_result_grad_bond = m_accumulators[0].grad_bond;
-        m_result_grad_angle = m_accumulators[0].grad_angle;
-        m_result_grad_torsion = m_accumulators[0].grad_torsion;
-        m_result_grad_repulsion = m_accumulators[0].grad_repulsion;
-        m_result_grad_coulomb = m_accumulators[0].grad_coulomb;
-        m_result_grad_dispersion = m_accumulators[0].grad_dispersion;
-        m_result_grad_hb = m_accumulators[0].grad_hb;
-        m_result_grad_xb = m_accumulators[0].grad_xb;
-        m_result_grad_batm = m_accumulators[0].grad_batm;
-        m_result_grad_atm = m_accumulators[0].grad_atm;
-        m_result_grad_hbcoop = m_accumulators[0].grad_hbcoop;
-        m_result_grad_hbq = m_accumulators[0].grad_hbq;
-        m_result_grad_ionq2 = m_accumulators[0].grad_ionq2;
-    }
-
     for (int t = 1; t < m_num_threads; ++t) {
         m_result_energy += m_accumulators[t].energy;
         m_result_timings += m_accumulators[t].timings;  // Claude Generated (May 2026): CPU-sum
@@ -796,32 +774,114 @@ void FFWorkspace::reduce()
         m_ewald_terms.reciprocal += m_accumulators[t].ewald_recip;
         m_ewald_real_ms += m_accumulators[t].ewald_real_ms;
         m_ewald_recip_ms += m_accumulators[t].ewald_recip_ms;
-        if (m_result_coulomb_potentials.size() == m_natoms && m_accumulators[t].coulomb_potentials.size() == m_natoms)
-            m_result_coulomb_potentials += m_accumulators[t].coulomb_potentials;
         if (virial)
             m_result_virial += m_accumulators[t].virial;  // N1, partition order
-        if (m_do_gradient) {
-            m_result_gradient += m_accumulators[t].gradient;
-            m_dEdcn_total += m_accumulators[t].dEdcn;
-            m_dEdcn_bond_total += m_accumulators[t].dEdcn_bond;
-            if (m_dEdshare_total.size() == m_accumulators[t].dEdshare.size())
-                m_dEdshare_total += m_accumulators[t].dEdshare;
+    }
+
+    // Per-atom arrays (Claude Generated, Nov 15, 2026, CPU thread scaling): result = acc[0] + acc[1] + ... + acc[T-1]
+    // element by element, partitions in ascending order as before; only the atom rows are split over the pool, so every
+    // element sees the same additions in the same order (bitwise the former serial reduction). With the gradient
+    // components (MD: always) these are up to 14 N x 3 matrices per partition, ~T x 0.5 MB at 1296 atoms.
+    const int N = m_natoms;
+    const FFAccumulator& a0 = m_accumulators[0];
+    // Sizes as the former whole-array assignments: result takes acc[0]'s shape; a partition array of another size
+    // is skipped (only the potentials and dEdshare had that guard; the other arrays are N rows in every partition).
+    const bool pot = a0.coulomb_potentials.size() == N;
+    if (!pot)
+        m_result_coulomb_potentials = a0.coulomb_potentials;
+    else if (m_result_coulomb_potentials.size() != N)
+        m_result_coulomb_potentials.resize(N);
+    std::vector<std::pair<GeoGradMatrix*, GeoGradMatrix FFAccumulator::*>> mats;
+    std::vector<std::pair<Vector*, Vector FFAccumulator::*>> vecs;
+    if (pot)
+        vecs.push_back({ &m_result_coulomb_potentials, &FFAccumulator::coulomb_potentials });
+    if (m_do_gradient) {
+        mats.push_back({ &m_result_gradient, &FFAccumulator::gradient });
+        vecs.push_back({ &m_dEdcn_total, &FFAccumulator::dEdcn });
+        vecs.push_back({ &m_dEdcn_bond_total, &FFAccumulator::dEdcn_bond });
+        // Claude Generated (Sep 14, 2026): dEdshare was never reduced, so with more than one
+        // thread the valence share's chain rule (applyValenceShareGradient) read a stale or empty
+        // m_dEdshare_total - the share gradient was silently thread-count dependent. The T=1 path
+        // always took the accumulator directly, which is why only the threaded path was wrong.
+        vecs.push_back({ &m_dEdshare_total, &FFAccumulator::dEdshare });
+    }
+    if (m_store_components && m_do_gradient) {
+        mats.push_back({ &m_result_grad_bond, &FFAccumulator::grad_bond });
+        mats.push_back({ &m_result_grad_angle, &FFAccumulator::grad_angle });
+        mats.push_back({ &m_result_grad_torsion, &FFAccumulator::grad_torsion });
+        mats.push_back({ &m_result_grad_repulsion, &FFAccumulator::grad_repulsion });
+        mats.push_back({ &m_result_grad_coulomb, &FFAccumulator::grad_coulomb });
+        mats.push_back({ &m_result_grad_dispersion, &FFAccumulator::grad_dispersion });
+        mats.push_back({ &m_result_grad_hb, &FFAccumulator::grad_hb });
+        mats.push_back({ &m_result_grad_xb, &FFAccumulator::grad_xb });
+        mats.push_back({ &m_result_grad_batm, &FFAccumulator::grad_batm });
+        mats.push_back({ &m_result_grad_atm, &FFAccumulator::grad_atm });
+        mats.push_back({ &m_result_grad_hbcoop, &FFAccumulator::grad_hbcoop });
+        mats.push_back({ &m_result_grad_hbq, &FFAccumulator::grad_hbq });
+        mats.push_back({ &m_result_grad_ionq2, &FFAccumulator::grad_ionq2 });
+    }
+    // shape of acc[0]; an array acc[0] does not hold at N rows is copied whole (former assignment) and not summed
+    std::vector<char> mat_rows(mats.size(), 0), vec_rows(vecs.size(), 0);
+    for (std::size_t k = 0; k < mats.size(); ++k) {
+        const GeoGradMatrix& src = a0.*(mats[k].second);
+        if (src.rows() == N && src.cols() == 3) {
+            if (mats[k].first->rows() != N || mats[k].first->cols() != 3)
+                mats[k].first->resize(N, 3);
+            mat_rows[k] = 1;
+        } else {
+            *mats[k].first = src;
         }
-        if (m_store_components && m_do_gradient) {
-            m_result_grad_bond += m_accumulators[t].grad_bond;
-            m_result_grad_angle += m_accumulators[t].grad_angle;
-            m_result_grad_torsion += m_accumulators[t].grad_torsion;
-            m_result_grad_repulsion += m_accumulators[t].grad_repulsion;
-            m_result_grad_coulomb += m_accumulators[t].grad_coulomb;
-            m_result_grad_dispersion += m_accumulators[t].grad_dispersion;
-            m_result_grad_hb += m_accumulators[t].grad_hb;
-            m_result_grad_xb += m_accumulators[t].grad_xb;
-            m_result_grad_batm += m_accumulators[t].grad_batm;
-            m_result_grad_atm += m_accumulators[t].grad_atm;
-            m_result_grad_hbcoop += m_accumulators[t].grad_hbcoop;
-            m_result_grad_hbq += m_accumulators[t].grad_hbq;
-            m_result_grad_ionq2 += m_accumulators[t].grad_ionq2;
+    }
+    for (std::size_t k = 0; k < vecs.size(); ++k) {
+        const Vector& src = a0.*(vecs[k].second);
+        if (src.size() == N) {
+            if (vecs[k].first->size() != N)
+                vecs[k].first->resize(N);
+            vec_rows[k] = 1;
+        } else {
+            *vecs[k].first = src;
         }
+    }
+    auto sum_rows = [&](int b, int e) {
+        const int n = e - b;
+        if (n <= 0)
+            return;
+        for (std::size_t k = 0; k < mats.size(); ++k) {
+            if (!mat_rows[k])
+                continue;
+            auto out = mats[k].first->middleRows(b, n);
+            out = (a0.*(mats[k].second)).middleRows(b, n);
+            for (int t = 1; t < m_num_threads; ++t) {
+                const GeoGradMatrix& m = m_accumulators[t].*(mats[k].second);
+                if (m.rows() == N)
+                    out += m.middleRows(b, n);
+            }
+        }
+        for (std::size_t k = 0; k < vecs.size(); ++k) {
+            if (!vec_rows[k])
+                continue;
+            auto out = vecs[k].first->segment(b, n);
+            out = (a0.*(vecs[k].second)).segment(b, n);
+            for (int t = 1; t < m_num_threads; ++t) {
+                const Vector& v = m_accumulators[t].*(vecs[k].second);
+                if (v.size() == N)
+                    out += v.segment(b, n);
+            }
+        }
+    };
+    // below ~512 atoms the whole reduction is a few microseconds; the pool dispatch would cost more
+    const int T = (m_pool && m_num_threads > 1 && N >= 512) ? m_num_threads : 1;
+    if (T == 1) {
+        sum_rows(0, N);
+    } else {
+        auto lo = [N, T](int t) { return static_cast<int>(static_cast<long long>(N) * t / T); };
+        std::vector<std::future<void>> futures;
+        futures.reserve(T - 1);
+        for (int t = 1; t < T; ++t)
+            futures.push_back(m_pool->enqueue([&sum_rows, &lo, t]() { sum_rows(lo(t), lo(t + 1)); }));
+        sum_rows(lo(0), lo(1));
+        for (auto& f : futures)
+            f.get();
     }
 }
 

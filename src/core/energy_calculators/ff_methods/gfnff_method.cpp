@@ -6608,7 +6608,10 @@ GFNFF::BondHBRebuildResult GFNFF::rebuildBondHBDataCore(
         std::vector<std::vector<std::pair<int, int>>> hits(nchunk);
         auto scan = [&](int c) {
             const size_t a = nhbs * c / nchunk, e = nhbs * (c + 1) / nchunk;
-            auto& out = hits[c];
+            // Nov 15, 2026 (CPU thread scaling): the chunk list grows on the worker's stack and is moved into
+            // hits[c] at the end; emplace_back through hits[c] wrote the vector headers of neighbouring chunks,
+            // which share cache lines (false sharing). Same entries in the same order.
+            std::vector<std::pair<int, int>> out;
             for (size_t m = a; m < e; ++m) {
                 int hb_A, hb_H, hb_B;
                 get_hb(m, hb_A, hb_H, hb_B);
@@ -6618,6 +6621,7 @@ GFNFF::BondHBRebuildResult GFNFF::rebuildBondHBDataCore(
                 for (int q = key_off[hb_H]; q < key_fill[hb_H]; ++q)
                     if (key_A[q] == hb_A) { out.emplace_back(key_id[q], hb_B); break; }
             }
+            hits[c] = std::move(out);
         };
         if (nchunk == 1) {
             scan(0);
@@ -14553,10 +14557,15 @@ std::pair<std::vector<GFNFFRepulsion>, std::vector<GFNFFRepulsion>> GFNFF::gener
             const int a = static_cast<int>(static_cast<long long>(m_atomcount) * c / n_chunks);
             const int b = static_cast<int>(static_cast<long long>(m_atomcount) * (c + 1) / n_chunks);
             GFNFFRepulsion r;
+            // Nov 15, 2026 (CPU thread scaling): grown through a stack-local header (the capacity of part[c] is
+            // kept by the swaps); push_back through part[c] wrote headers that share cache lines across chunks.
+            std::vector<GFNFFRepulsion> local;
+            local.swap(part[c]);
             for (int i = a; i < b; ++i)
                 rep_cells.forEachPairOfAtom(i, [&](int ii, int jj, double /*r2*/) {
-                    if (make_nb_rep(ii, jj, r)) part[c].push_back(r);
+                    if (make_nb_rep(ii, jj, r)) local.push_back(r);
                 });
+            part[c].swap(local);
         };
         if (n_chunks <= 1) {
             if (n_chunks == 1) run_chunk(0);

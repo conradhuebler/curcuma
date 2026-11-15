@@ -65,36 +65,94 @@ void FFWorkspace::computeHBCoordinationNumbers(int p)
     constexpr double kn = 27.5;
     constexpr double rcov_scal = 1.78;
     constexpr double thr = 900.0;
-
-    std::unordered_map<int, double> hb_cn_map;
-    m_hb_grad_entries.clear();
     constexpr double inv_sqrt_pi = 0.5641895835477563;
 
-    for (const auto& entry : m_bond_hb_data) {
-        int H = entry.H;
-        int ati = m_atom_types[H];
+    // Claude Generated (Nov 15, 2026, CPU thread scaling): this ran serially on the main thread before every
+    // partition dispatch (1.6-1.8 ms per call at 1296 atoms, at every thread count). Now the entries are cut into
+    // contiguous blocks on the pool; each block runs the former loop body unchanged into its own list, and the lists
+    // are concatenated in block order, i.e. the list the serial loop built (entry order, B order within an entry).
+    // The per-H sums are formed afterwards on this thread in that order, so hb_cn_H, the entries and the CSR index
+    // are bitwise the former ones for every thread count.
+    const int ne = static_cast<int>(m_bond_hb_data.size());
+    // CURCUMA_GFNFF_STEPPHASE=1: one HBCN line per call on stderr (pairs, ms of the pair pass / copy / serial rest)
+    static const bool phase_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    const auto tp0 = std::chrono::steady_clock::now();
+    // a block of fewer than ~32 entries is not worth a dispatch
+    const int T = (m_pool && m_num_threads > 1) ? std::max(1, std::min(m_num_threads, ne / 32)) : 1;
+    m_hb_cn_part.resize(T);
+    m_hb_cn_part_terms.resize(T);
+    auto lo = [ne, T](int t) { return static_cast<int>(static_cast<long long>(ne) * t / T); };
+    auto block = [&](int t) {
+        // the block lists live on the worker's stack while they grow (their capacity is kept in the members): the
+        // vector headers of neighbouring blocks share a cache line, and push_back through them made the pass as slow
+        // as the serial loop (false sharing, measured 1.25 ms of 1.43 at 8 threads)
+        std::vector<HBGradEntry> out;
+        std::vector<double> terms;
+        out.swap(m_hb_cn_part[t]);
+        terms.swap(m_hb_cn_part_terms[t]);
+        out.clear();
+        terms.clear();
+        for (int e = lo(t); e < lo(t + 1); ++e) {
+            const auto& entry = m_bond_hb_data[e];
+            int H = entry.H;
+            int ati = m_atom_types[H];
 
-        for (int B : entry.B_atoms) {
-            int atj = m_atom_types[B];
-            double dx = m_geometry(B, 0) - m_geometry(H, 0);
-            double dy = m_geometry(B, 1) - m_geometry(H, 1);
-            double dz = m_geometry(B, 2) - m_geometry(H, 2);
-            if (m_cell_bohr.active)  // Nov 2026 (A4b): B as the image next to H, as in calcHydrogenBonds
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, dx, dy, dz);
-            double r2 = dx * dx + dy * dy + dz * dz;
-            if (r2 > thr) continue;
-            double r = std::sqrt(r2);
+            for (int B : entry.B_atoms) {
+                int atj = m_atom_types[B];
+                double dx = m_geometry(B, 0) - m_geometry(H, 0);
+                double dy = m_geometry(B, 1) - m_geometry(H, 1);
+                double dz = m_geometry(B, 2) - m_geometry(H, 2);
+                if (m_cell_bohr.active)  // Nov 2026 (A4b): B as the image next to H, as in calcHydrogenBonds
+                    PBCUtils::applyMinimumImageOrtho(m_cell_bohr, dx, dy, dz);
+                double r2 = dx * dx + dy * dy + dz * dz;
+                if (r2 > thr) continue;
+                double r = std::sqrt(r2);
 
-            double rcovij = rcov_scal * rcov_43 * (rcov_base[ati - 1] + rcov_base[atj - 1]);
-            double arg = -kn * (r - rcovij) / rcovij;
-            double tmp = 0.5 * (1.0 + curcuma_erf(arg));
-            hb_cn_map[H] += tmp;
+                double rcovij = rcov_scal * rcov_43 * (rcov_base[ati - 1] + rcov_base[atj - 1]);
+                double arg = -kn * (r - rcovij) / rcovij;
+                double tmp = 0.5 * (1.0 + curcuma_erf(arg));
+                double dCN_dr = inv_sqrt_pi * (-kn / rcovij) * std::exp(-arg * arg) / r;
+                // Nov 15, 2026: a pair whose count term and derivative are both exactly zero (erf = -1 and exp
+                // underflow, r > ~2 r_cov: 38k of 46k pairs at 1296 waters) is not stored. Its contributions were
+                // + 0.0 to hb_cn_H and +-0.0 times a factor to two gradient rows; leaving them out changes no
+                // value (x + 0 = x), at most the sign of a component that is exactly zero.
+                if (tmp == 0.0 && dCN_dr == 0.0)
+                    continue;
+                terms.push_back(tmp);
 
-            double dCN_dr = inv_sqrt_pi * (-kn / rcovij) * std::exp(-arg * arg) / r;
-            Eigen::Vector3d r_HB(dx, dy, dz);
-            m_hb_grad_entries.push_back({H, B, -dCN_dr * r_HB, dCN_dr * r_HB});
+                Eigen::Vector3d r_HB(dx, dy, dz);
+                out.push_back({H, B, -dCN_dr * r_HB, dCN_dr * r_HB});
+            }
         }
-    }
+        m_hb_cn_part[t].swap(out);
+        m_hb_cn_part_terms[t].swap(terms);
+    };
+    auto run = [&](const std::function<void(int)>& f) {
+        if (T == 1) { f(0); return; }
+        std::vector<std::future<void>> futures;
+        futures.reserve(T - 1);
+        for (int t = 1; t < T; ++t)
+            futures.push_back(m_pool->enqueue([&f, t]() { f(t); }));
+        f(0);
+        for (auto& fu : futures) fu.get();
+    };
+    run(block);
+    const auto tp1 = std::chrono::steady_clock::now();
+    std::vector<int> off(T + 1, 0);
+    for (int t = 0; t < T; ++t) off[t + 1] = off[t] + static_cast<int>(m_hb_cn_part[t].size());
+    const int npairs = off[T];
+    m_hb_grad_entries.resize(npairs);
+    m_hb_cn_terms.resize(npairs);
+    run([&](int t) {
+        std::copy(m_hb_cn_part[t].begin(), m_hb_cn_part[t].end(), m_hb_grad_entries.begin() + off[t]);
+        std::copy(m_hb_cn_part_terms[t].begin(), m_hb_cn_part_terms[t].end(), m_hb_cn_terms.begin() + off[t]);
+    });
+
+    const auto tp2 = std::chrono::steady_clock::now();
+    // per-H sums in the serial order (a dense vector instead of the former unordered_map: same additions from 0.0)
+    const int nat = static_cast<int>(m_atom_types.size());
+    m_hb_cn_sum.assign(nat, 0.0);
+    for (int k = 0; k < npairs; ++k) m_hb_cn_sum[m_hb_grad_entries[k].H_atom] += m_hb_cn_terms[k];
 
     for (auto& bond : m_bonds) {
         if (bond.nr_hb < 1) continue;
@@ -102,14 +160,12 @@ void FFWorkspace::computeHBCoordinationNumbers(int p)
         if (m_atom_types[bond.i] == 1) H = bond.i;
         else if (m_atom_types[bond.j] == 1) H = bond.j;
         if (H >= 0) {
-            auto it = hb_cn_map.find(H);
-            bond.hb_cn_H = (it != hb_cn_map.end()) ? it->second : 0.0;
+            bond.hb_cn_H = m_hb_cn_sum[H];  // 0.0 for an H without a pair inside thr, as the former map lookup
         }
     }
 
     // CSR index by H atom. The per-H entry order equals the order the former linear
     // scan visited them, so the gradient accumulation order (and result) is unchanged.
-    const int nat = static_cast<int>(m_atom_types.size());
     m_hb_grad_offsets.assign(nat + 1, 0);
     for (const auto& e : m_hb_grad_entries) ++m_hb_grad_offsets[e.H_atom + 1];
     for (int a = 0; a < nat; ++a) m_hb_grad_offsets[a + 1] += m_hb_grad_offsets[a];
@@ -117,6 +173,14 @@ void FFWorkspace::computeHBCoordinationNumbers(int p)
     std::vector<int> fill(m_hb_grad_offsets.begin(), m_hb_grad_offsets.end() - 1);
     for (int k = 0; k < static_cast<int>(m_hb_grad_entries.size()); ++k)
         m_hb_grad_list[fill[m_hb_grad_entries[k].H_atom]++] = k;
+    if (phase_log) {
+        const auto tp3 = std::chrono::steady_clock::now();
+        auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        long long nz = 0;
+        for (int k = 0; k < npairs; ++k) nz += (m_hb_cn_terms[k] != 0.0);
+        fmt::print(stderr, "HBCN entries {} pairs {} nonzero_cn {} blocks {} ms pairs {:.3f} copy {:.3f} serial {:.3f}\n", ne, npairs, nz, T,
+                   ms(tp0, tp1), ms(tp1, tp2), ms(tp2, tp3));
+    }
 }
 
 // ============================================================================
@@ -4381,41 +4445,67 @@ void FFWorkspace::calcBATM(int p)
 // ============================================================================
 void FFWorkspace::buildHBCoopPairs()
 {
-    m_hbcoop_tr.clear();
     m_hbcoop_pairs.clear();
     const int nat = static_cast<int>(m_atom_types.size());
     static const std::vector<double>& rcov_base = GFNFFParameters::covalent_rad_d3;
     constexpr double rcov_43 = 4.0 / 3.0;
     constexpr double rcov_scal = 1.78;
-    for (const auto& hb : m_hbonds) {
-        if (hb.case_type < 2)
-            continue;
-        double dx = m_geometry(hb.j, 0) - m_geometry(hb.k, 0);
-        double dy = m_geometry(hb.j, 1) - m_geometry(hb.k, 1);
-        double dz = m_geometry(hb.j, 2) - m_geometry(hb.k, 2);
-        if (m_cell_bohr.active)
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, dx, dy, dz);
-        const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
-        const double rcovij = rcov_scal * rcov_43 * (rcov_base[m_atom_types[hb.j] - 1] + rcov_base[m_atom_types[hb.k] - 1]);
-        if (r > 1.25 * rcovij)  // w(r) is exactly 0 beyond 1.22 r_cov (erf(-6) == -1 in double)
-            continue;
-        // strength weighting (Claude Generated, Nov 10, 2026): acidity_A basicity_B q_A q_B global_scale of this triple with the
-        // RAW topology charges, relative to the water value (the HB kernel's saturated charge scaling Q = e^{15q}/(e^{15q}+1)
-        // is 0.998 to 1.000 for every O, so it cannot distinguish alcohol (q -0.42) or ether (-0.33) from water (-0.57) O;
-        // the raw product does: s = 0.55 resp. 0.43 per bond). Negative products (a positive acceptor charge) give s = 0.
-        double s = 1.0;
-        if (m_hbcoop.strength_power != 0.0) {
-            using namespace GFNFFParameters;
-            const double gs = (hb.case_type == 3) ? XHACI_COH : XHACI_GLOBABH;
-            // capped at 1: a bond is never more cooperative than the water bond the term was fitted to (an OH- acceptor
-            // with q about -0.9 would otherwise get s = 2 to 3 per bond, i.e. 4 to 9 times the water pair energy)
-            s = std::clamp(hb.acidity_A * hb.basicity_B * hb.q_A * hb.q_B * gs / m_hbcoop.strength_ref, 0.0, 1.0);
+    // Claude Generated (Nov 15, 2026, CPU thread scaling): the filter over the whole H-bond list (all cases; ~1 ms per
+    // call at 1296 waters, serial before every partition dispatch) runs in contiguous blocks of m_hbonds on the pool;
+    // each block keeps the former loop body and the block lists are concatenated in order, i.e. the former list.
+    const int nhb = static_cast<int>(m_hbonds.size());
+    const int T = (m_pool && m_num_threads > 1) ? std::max(1, std::min(m_num_threads, nhb / 2048)) : 1;
+    m_hbcoop_tr_part.resize(T);
+    auto lo = [nhb, T](int t) { return static_cast<int>(static_cast<long long>(nhb) * t / T); };
+    auto block = [&](int t) {
+        std::vector<HBCoopTriple> out;  // on the worker's stack while it grows (no false sharing of the headers)
+        out.swap(m_hbcoop_tr_part[t]);
+        out.clear();
+        for (int ihb = lo(t); ihb < lo(t + 1); ++ihb) {
+            const auto& hb = m_hbonds[ihb];
+            if (hb.case_type < 2)
+                continue;
+            double dx = m_geometry(hb.j, 0) - m_geometry(hb.k, 0);
+            double dy = m_geometry(hb.j, 1) - m_geometry(hb.k, 1);
+            double dz = m_geometry(hb.j, 2) - m_geometry(hb.k, 2);
+            if (m_cell_bohr.active)
+                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, dx, dy, dz);
+            const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const double rcovij = rcov_scal * rcov_43 * (rcov_base[m_atom_types[hb.j] - 1] + rcov_base[m_atom_types[hb.k] - 1]);
+            if (r > 1.25 * rcovij)  // w(r) is exactly 0 beyond 1.22 r_cov (erf(-6) == -1 in double)
+                continue;
+            // strength weighting (Claude Generated, Nov 10, 2026): acidity_A basicity_B q_A q_B global_scale of this triple with the
+            // RAW topology charges, relative to the water value (the HB kernel's saturated charge scaling Q = e^{15q}/(e^{15q}+1)
+            // is 0.998 to 1.000 for every O, so it cannot distinguish alcohol (q -0.42) or ether (-0.33) from water (-0.57) O;
+            // the raw product does: s = 0.55 resp. 0.43 per bond). Negative products (a positive acceptor charge) give s = 0.
+            double s = 1.0;
+            if (m_hbcoop.strength_power != 0.0) {
+                using namespace GFNFFParameters;
+                const double gs = (hb.case_type == 3) ? XHACI_COH : XHACI_GLOBABH;
+                // capped at 1: a bond is never more cooperative than the water bond the term was fitted to (an OH- acceptor
+                // with q about -0.9 would otherwise get s = 2 to 3 per bond, i.e. 4 to 9 times the water pair energy)
+                s = std::clamp(hb.acidity_A * hb.basicity_B * hb.q_A * hb.q_B * gs / m_hbcoop.strength_ref, 0.0, 1.0);
+            }
+            // charged double donor (Claude Generated, Nov 12, 2026): formal charge of the donor's fragment (H3O+, NH4+ +1,
+            // water 0); only read with k_dd_q != 0
+            const double qM = (m_hbcoop.k_dd_q != 0.0) ? hb.q_frag_A : 0.0;
+            out.push_back({ hb.i, hb.j, hb.k, static_cast<int>(&hb - &m_hbonds[0]), s, qM });
         }
-        // charged double donor (Claude Generated, Nov 12, 2026): formal charge of the donor's fragment (H3O+, NH4+ +1,
-        // water 0); only read with k_dd_q != 0
-        const double qM = (m_hbcoop.k_dd_q != 0.0) ? hb.q_frag_A : 0.0;
-        m_hbcoop_tr.push_back({ hb.i, hb.j, hb.k, static_cast<int>(&hb - &m_hbonds[0]), s, qM });
+        m_hbcoop_tr_part[t].swap(out);
+    };
+    if (T == 1) {
+        block(0);
+    } else {
+        std::vector<std::future<void>> futures;
+        futures.reserve(T - 1);
+        for (int t = 1; t < T; ++t)
+            futures.push_back(m_pool->enqueue([&block, t]() { block(t); }));
+        block(0);
+        for (auto& f : futures) f.get();
     }
+    m_hbcoop_tr.clear();
+    for (int t = 0; t < T; ++t)
+        m_hbcoop_tr.insert(m_hbcoop_tr.end(), m_hbcoop_tr_part[t].begin(), m_hbcoop_tr_part[t].end());
     const int n = static_cast<int>(m_hbcoop_tr.size());
     if (n < 2)
         return;
