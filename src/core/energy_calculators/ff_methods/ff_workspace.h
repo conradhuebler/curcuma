@@ -1211,6 +1211,19 @@ public:
     };
     void setCationInduction(const CationIndParams& p) { m_cation_ind = p; }
     const CationIndParams& cationInduction() const { return m_cation_ind; }
+    /// Claude Generated (Nov 2026, TODO #35 GPU addendum): the induction / wall term is evaluated (same conditions as postProcess)
+    bool cationInductionOn() const {
+        return m_coulomb_enabled && m_method_type == FFMethodType::GFN_FF && m_cation_ind.enabled
+            && static_cast<int>(m_cation_ind.alpha.size()) == m_natoms && static_cast<int>(m_cation_ind.rcov.size()) == m_natoms;
+    }
+    bool cationWallOn() const {
+        return m_repulsion_enabled && m_method_type == FFMethodType::GFN_FF && m_cation_ind.wall && m_cation_ind.wall_a != 0.0
+            && static_cast<int>(m_cation_ind.rwall.size()) == m_natoms;
+    }
+    bool cationTermsOn() const { return cationInductionOn() || cationWallOn(); }
+    /// GPU hybrid: both cation terms on the host at geometry_bohr (Eh; gradient Eh/Bohr into grad_out, no virial).
+    double evaluateCationTermsHost(const GeoGradMatrix& geometry_bohr, bool gradient, GeoGradMatrix* grad_out,
+                                   double* e_ind, double* e_wall) const;
 
     /// Diagnostic factors on three further GFN-FF terms (PARAMs gfnff.repulsion_scale, dispersion_scale,
     /// coulomb_scale; Claude Generated Nov 2026, "term-scale" switches, docs/REV_GFNFF_TODO.md #19). Same scheme as
@@ -1384,6 +1397,10 @@ private:
     // ion-pair contact term (Claude Generated, Nov 12, 2026, rev-gfnff, opt-in): see IonQ2Params
     IonQ2Params m_ionq2;
     CationIndParams m_cation_ind;         ///< cation-ligand induction (Nov 2026, opt-in), evaluated sequentially in postProcess
+    double cationInductionTerm(const GeoGradMatrix& geom, bool gradient, GeoGradMatrix* grad, GeoGradMatrix* grad_comp,
+                               Eigen::Matrix3d* vir) const;  ///< pair loop of the induction term (postProcess, GPU hybrid)
+    double cationWallTerm(const GeoGradMatrix& geom, bool gradient, GeoGradMatrix* grad, GeoGradMatrix* grad_comp,
+                          Eigen::Matrix3d* vir) const;       ///< pair loop of the Born-Mayer wall (postProcess, GPU hybrid)
     std::vector<int> m_ionq2_group;       ///< 0-based EEQ fragment / charge group per atom (setIonQ2)
     std::vector<double> m_ionq2_qgroup;   ///< formal charge per group (setIonQ2)
     struct IonQ2Pair { int gA, gB; double wq; int first, count; };  ///< one group pair with Q_A Q_B < 0: wq = |Q_A Q_B|, its atom pairs are m_ionq2_atoms[first, first + count)

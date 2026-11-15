@@ -712,3 +712,35 @@ q^2 scaling and one induction scale (2 fitted numbers, rho fixed) gives MAD 10.5
 order and saturation, CHB6 2.4 (held out), M-O distances within 0.10 A on average. Rule A/B: better than gfnff on
 every metal and on CHB6, bitwise elsewhere. Default decision for the operator: the per-metal spread of the wall
 (factor 1.7 in A/q^2) is the known residual; five per-metal A values or a better radius rule would remove it.
+
+## 13. The cation switches on plain gfnff and on the GPU (Nov 15, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested (CUDA, RTX 5080), **not** human production tested. Worktree `feature/gpu-cation-terms`
+on 37f0a850; scripts and logs in the session scratchpad `gpu_cation/` (sp.py, eint.py, parity.py, fd.py, optcheck.py,
+report `BERICHT.md`).
+
+- **Prior question: can the GPU reproduce revgfnff + switches?** The GPU runs the gfnff path only (the rev family is
+  CPU-only). Measured with `rev_cation_nonbonded` opened to plain gfnff: E_int of the 30 M(H2O)n and the 6 CHB6
+  reactions, gfnff + switches against revgfnff + switches (born, A 2.8, rho 0.30, k 1.1): 32/36 equal within 1e-12
+  kcal/mol, max 0.25 (Na(H2O)6), 0.13 (K(H2O)5,6), 0.01 (Li(H2O)6); MAD 10.50 against 10.52 (M(H2O)n), CHB6 2.41
+  both. Total energies differ (rev well tables of the O-H bonds), E_int does not: for these clusters the switches
+  carry the whole rev effect. Optimised geometries and anything with rev bond orders were not compared.
+- **What changed.** (i) `rev_cation_nonbonded` acts on plain gfnff too (opt-in, warning). (ii) GPU: the topology and
+  the cation charge group come from the host topology as before; the CN kernels (`k_cn_compute`, CN pair list) read
+  masked atom numbers (`FFWorkspaceGPU::setCNAtomTypes`, cation Z 0); induction and Born-Mayer wall run on the host
+  (`FFWorkspace::evaluateCationTermsHost`, the same pair loops as `postProcess`, O(n_cations N)) and are added to the
+  device energy and gradient; `rev_cation_wall` bonded/none/born keeps the host repulsion build.
+- **Limits.** `-gpu cuda` needs `-gfnff.frag_charge_model reference` (a charged cluster has several fragments once the
+  cation has no bond; the ensemble default takes the counted CPU fallback, `-gpu_strict` stops). On the CPU ensemble =
+  reference bitwise on Na/Mg/K(H2O)6 and CHB6/22 (n = 4). ROCm and a periodic cell: counted CPU fallback (not run).
+  `-method revgfnff -gpu` stays CPU-only.
+- **Acceptance.** CPU against GPU, 10 systems (Li/Na/K/Mg/Ca(H2O)6, Mg/K(H2O)3, CHB6 22/24/27) x 4 wall arms: max
+  |dE| 3.7e-14 Eh, max |dg| 1.4e-14 Eh/A, 40/40 on the GPU without fallback; E_int GPU = CPU within 1.6e-11 kcal/mol.
+  FD gate of the assembled GPU surface: Mg(H2O)3 born 1.6e-11, K(H2O)3 bonded 1.7e-11, Na(H2O)6 born 3.4e-11 Eh/A
+  (PASS). `-opt` lbfgspp CPU against GPU (Na/Mg/K(H2O)6, CHB6/27): same step count, same energy (6 digits), geometry
+  within 2e-6 A. Bitwise against 37f0a850: switches off (gfnff, revgfnff, 1 and 4 threads, gfnff GPU) and revgfnff with
+  the switches on (refactored loops), 15 structures incl. 5 metal-free: 105/105.
+- **ctest** `-L "gfnff|rev|react"` (183 tests, CUDA build, `CURCUMA` set to the build): 178 pass; `gfnff_gpu_charge_groups`,
+  `cli_gfnff_06_eeq_solver_control`, `cli_confsearch_05_seed_cold_bias`, `cli_simplemd_18_gfnff_rev_nve_vs_gfnff` fail
+  identically with the 37f0a850 binary; `hbond_energies_cuda` (C++ test, no base build) fails on the HB-list entry count,
+  a path this change does not touch with the switches off; not proven pre-existing.

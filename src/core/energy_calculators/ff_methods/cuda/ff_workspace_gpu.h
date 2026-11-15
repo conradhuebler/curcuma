@@ -160,6 +160,14 @@ public:
     void computeCN(const std::vector<int>& atom_types);
 
     /**
+     * @brief Claude Generated (Nov 2026, TODO #35 GPU addendum): atom numbers the CN kernels read (k_cn_compute,
+     * CN pair-list build). Default: the real atom numbers. -gfnff.rev_cation_nonbonded masks its cations to Z 0
+     * (GFNFF::cnAtomTypes()), which every CN kernel already skips (no radius, CN 0, no pair). Every other kernel
+     * (D4, repulsion, HB) keeps the real atom numbers. Call before the first computeCN().
+     */
+    void setCNAtomTypes(const std::vector<int>& cn_atom_types);
+
+    /**
      * @brief Finalize deferred CN download after Phase 4 launch (G-P1, Apr 2026).
      * Syncs the main CUDA stream and copies CN_final from pinned buffer to out_cn.
      * Call after prepareAndLaunchChargeIndependent() so the GPU finishes CN during

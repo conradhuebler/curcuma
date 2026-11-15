@@ -93,6 +93,13 @@ template <class B>
 struct gfnffBackendRepulsionBuild<B, std::void_t<decltype(B::has_device_repulsion_build)>>
     : std::bool_constant<B::has_device_repulsion_build> {};
 
+/// Claude Generated (Nov 2026, TODO #35 GPU addendum): true when the device workspace has setCNAtomTypes() (CUDA);
+/// without it (ROCm) a run with -gfnff.rev_cation_nonbonded takes the counted CPU fallback.
+template <class W, class = void>
+struct gfnffWorkspaceCNAtomTypes : std::false_type {};
+template <class W>
+struct gfnffWorkspaceCNAtomTypes<W, std::void_t<decltype(&W::setCNAtomTypes)>> : std::true_type {};
+
 template <class Backend>
 class GFNFFGpuMethodImpl : public ComputationalMethod {
 public:
@@ -225,6 +232,11 @@ private:
     // energy and gradient at those charges (Eh, Eh/Bohr), added to the device result here.
     bool             m_periodic_hybrid = false;
     double           m_host_ewald_energy = 0.0;
+    // Claude Generated (Nov 2026, TODO #35 GPU addendum): rev_cation_nonbonded hybrid - the cation induction and
+    // Born-Mayer wall (FFWorkspace::evaluateCationTermsHost, O(n_cations N)) on the host, added to the device result.
+    bool             m_cation_hybrid = false;
+    double           m_host_cation_energy = 0.0, m_host_cation_ind = 0.0, m_host_cation_wall = 0.0;
+    GeoGradMatrix    m_host_cation_grad;     ///< N x 3, Eh/Bohr; pre-allocated before the device init
     Matrix           m_host_ewald_grad;      ///< N x 3, Eh/Bohr (the device gradient unit); pre-allocated
     curcuma::ewald::EwaldEnergyTerms m_host_ewald_terms;
 
@@ -749,6 +761,28 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         m_cpu_fallback_requested = true;
         m_cpu_fallback_reason = "GFN-FF: implicit solvent (ALPB) is not applied by the GPU path, calculation on the CPU";
     }
+    // Claude Generated (Nov 2026, TODO #35 GPU addendum, docs/REV_GFNFF_ANION_HB.md section 13): rev_cation_nonbonded.
+    // The topology part (no cation bond, cation charge group) comes from the host topology like every other term; the
+    // CN mask is uploaded in initGPUWorkspace(); induction and Born-Mayer wall run on the host (few pairs) and are
+    // added to the device energy and gradient. Not covered: a periodic cell (no host virial/minimum image hand-off)
+    // and a backend without the CN mask (ROCm) - both take the counted CPU fallback.
+    m_cation_hybrid = false;
+    if (m_gfnff->cationNonbondedEnabled()) {
+        FFWorkspace* ws = m_gfnff->getWorkspace();
+        if (!gfnffWorkspaceCNAtomTypes<GpuWorkspace>::value) {
+            m_cpu_fallback_requested = true;
+            m_cpu_fallback_reason = std::string("GFN-FF: rev_cation_nonbonded is not implemented on the ") + Backend::name + " path, calculation on the CPU";
+        } else if (m_gfnff->hasPBC()) {
+            m_cpu_fallback_requested = true;
+            m_cpu_fallback_reason = "GFN-FF: rev_cation_nonbonded with a periodic cell is not implemented on the GPU path, calculation on the CPU";
+        } else if (ws && ws->cationTermsOn()) {
+            m_cation_hybrid = true;
+            m_host_cation_grad = GeoGradMatrix::Zero(static_cast<int>(m_atom_types.size()), 3);
+        } else if (!ws) {
+            m_cpu_fallback_requested = true;
+            m_cpu_fallback_reason = "GFN-FF: rev_cation_nonbonded without a host workspace for the cation terms, calculation on the CPU";
+        }
+    }
 
     CitationRegistry::cite("gfnff");
     CitationRegistry::cite("d4", "gfnff");
@@ -829,6 +863,12 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // are in the topology at this point (calculateTopologyInfo Phase 10 ran before the parameter set). Not run
         // on hardware after this change (no CUDA build of this worktree).
         m_gpu_workspace->setCnZeroGuard(m_gfnff->cnZeroGuardEffective());
+        // Claude Generated (Nov 2026, TODO #35 GPU addendum): rev_cation_nonbonded leaves the cation out of every
+        // coordination number; the device CN kernels then read the masked atom numbers (cation Z 0) of the host.
+        if constexpr (gfnffWorkspaceCNAtomTypes<GpuWorkspace>::value) {
+            if (m_gfnff->cationNonbondedEnabled())
+                m_gpu_workspace->setCNAtomTypes(m_gfnff->cnAtomTypes());
+        }
 
         // Claude Generated (Sep 2026, F-16): keep only what the GPU path reads later (bonds and
         // the bond-HB cross-reference, see calculateEnergy); the rest (D4 pairs, repulsion
@@ -2334,6 +2374,13 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     m_last_energy = m_gpu_workspace->launchChargeDependentAndFinish(gradient);
     if (m_periodic_hybrid)
         m_last_energy += m_host_ewald_energy;
+    // TODO #35 GPU addendum (Nov 2026): host cation induction + Born-Mayer wall at the current geometry
+    m_host_cation_energy = m_host_cation_ind = m_host_cation_wall = 0.0;
+    if (m_cation_hybrid) {
+        m_host_cation_energy = m_gfnff->getWorkspace()->evaluateCationTermsHost(
+            geom_bohr, gradient, gradient ? &m_host_cation_grad : nullptr, &m_host_cation_ind, &m_host_cation_wall);
+        m_last_energy += m_host_cation_energy;
+    }
 
     // Claude Generated (Sep 2026): say once which parts of the multi-GPU split ran (or why not).
     if constexpr (Backend::has_multi_gpu_split) {
@@ -2456,8 +2503,10 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         rep.stors         = comp.stors;
         rep.dispersion    = comp.dispersion;
         rep.bonded_rep    = comp.bonded_rep;
-        rep.nonbonded_rep = comp.nonbonded_rep;
-        rep.coulomb       = comp.coulomb + m_host_ewald_energy;   // S2: device self term + host Ewald pair term
+        rep.nonbonded_rep = comp.nonbonded_rep + m_host_cation_wall;   // TODO #35: host Born-Mayer wall, as on the CPU
+        rep.coulomb       = comp.coulomb + m_host_ewald_energy + m_host_cation_ind;   // S2: device self term + host Ewald pair term; TODO #35: host induction
+        rep.cation_ind    = m_host_cation_ind;
+        rep.cation_wall   = m_host_cation_wall;
         rep.hbond         = comp.hbond;
         rep.xbond         = comp.xbond;
         rep.atm           = comp.atm;
@@ -2522,6 +2571,9 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // S2: host Ewald pair gradient (Eh/Bohr, like the device gradient) on top; both accessors convert to Eh/A
         if (m_periodic_hybrid && m_host_ewald_grad.rows() == m_cached_gradient.rows())
             m_cached_gradient += m_host_ewald_grad;
+        // TODO #35 GPU addendum: host cation-term gradient (Eh/Bohr)
+        if (m_cation_hybrid && m_host_cation_grad.rows() == m_cached_gradient.rows())
+            m_cached_gradient += m_host_cation_grad;
     }
 
     return m_last_energy;
