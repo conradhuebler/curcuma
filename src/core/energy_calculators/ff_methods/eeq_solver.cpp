@@ -2453,6 +2453,13 @@ Vector EEQSolver::solveWithProjectedPCG(
         for (int i = 0; i < natoms; ++i) z(i) -= Minv(i) * s[frag[i]] / sM[frag[i]];
     };
 
+    // Claude Generated (Nov 15, 2026, CPU thread scaling): no OpenMP team inside the CG. dispatchSolve() raises the
+    // OpenMP thread count to -threads (ScopedBlasThreads, for the LAPACK solvers), so the Eigen sparse product
+    // G * r in LocalInversePreconditioner::apply() opened a team of that size at every iteration; its threads then
+    // spin-wait (libgomp default) while the pool workers run the next matvec, i.e. 2T busy threads. At -threads 32
+    // the solve took 60-80 ms instead of 1-3 ms (1296 waters, docs/CPU_THREAD_SCALING.md). The sparse product
+    // computes each row by one thread in a fixed order, so the serial product is bitwise the same.
+    curcuma::ScopedBlasThreads no_omp_team_in_cg(1);
     const double tol_abs = m_ppcg_tol * (rhs_atoms.norm() + 1.0);
     Vector q(natoms), r(natoms), z(natoms), p(natoms), Ap(natoms);
     double r_norm = 0.0;

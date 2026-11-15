@@ -1408,6 +1408,7 @@ private:
     struct HBCoopTriple { int A, H, B; int hb; double s; double qM; };  ///< hb = index into m_hbonds; s = HB strength prefactor of the triple relative to water (strength weighting); qM = formal charge of the donor's fragment (charged double donor, 0 unless k_dd_q != 0)
     struct HBCoopPair { int motif; int t1, t2; int M; };  ///< motif 0 seq (t1 accepted by M, t2 donated), 1 dd, 2 aa
     std::vector<HBCoopTriple> m_hbcoop_tr;
+    std::vector<std::vector<HBCoopTriple>> m_hbcoop_tr_part;  ///< per-block triple lists of buildHBCoopPairs (Nov 15, 2026)
     std::vector<HBCoopPair> m_hbcoop_pairs;
     void buildHBCoopPairs();              ///< main thread, once per evaluation: triples with w > 0 and their adjacent pairs
     void calcHBCoop(int p);
@@ -1450,6 +1451,10 @@ private:
     // CSR index of m_hb_grad_entries by H atom, insertion order preserved (B3, Sep 2026):
     // calcBonds() visits only the entries of its own H instead of scanning all of them.
     std::vector<int> m_hb_grad_offsets, m_hb_grad_list;
+    // computeHBCoordinationNumbers work buffers (Nov 15, 2026): per-block pair lists and erf terms, the erf term per pair, the per-atom sums
+    std::vector<std::vector<HBGradEntry>> m_hb_cn_part;
+    std::vector<std::vector<double>> m_hb_cn_part_terms;
+    std::vector<double> m_hb_cn_terms, m_hb_cn_sum;
     std::vector<vdW> m_vdws;                    ///< UFF/QMDFF LJ non-bonded pairs
 
     // Cached bonded pairs for fast repulsion lookup

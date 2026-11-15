@@ -897,6 +897,17 @@ true). CPU = GPU to 7.1e-12 Eh / 1.05e-13 Eh/A on 16 structures; MD step at 1296
 GPU, n = 3), no gain below 325 atoms. Open: H-bond CN + hbcoop lists on the host (3.1 ms at 1296 atoms), host HB
 detection (1.4 ms), timing on an unshared GPU, ROCm. Details: [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 6.
 
+### 39. CPU thread scaling: OpenMP team in the EEQ PCG, serial HB lists (Nov 15, 2026, 🤖 AI-generated, ⚙️ machine-tested, performance, no energy change)
+
+MD at 32 threads was 5-6x slower than at 16 (1296 waters): the EEQ PCG preconditioner opened an OpenMP team of
+`-threads` threads per iteration whose spinning threads fought the pool workers. Fixed (serial sparse product, bitwise),
+plus pool-parallel HB coordination numbers / hbcoop filter, per-worker accumulator reset, row-parallel reduce, false
+sharing in four list builders. 1296 waters, MD step, n = 5: 32 thr 71.7 -> 11.6 ms (gfnff), 83.2 -> 15.3 ms (revgfnff);
+16 thr 1.28-1.32x / 1.19-1.28x; 8 thr 1.16-1.17x / 1.13-1.16x (two sets); 6200 atoms 32 thr 2.0-2.1x, 8-16 thr 1.05-1.10x (n = 3). Bitwise HEAD at
+1, 4, 8, 16 threads (96/96). Open: the 25 % goal at 8 threads is not met (partition imbalance, EEQ matrix + PCG, HB
+refresh); FD of revgfnff on the 1296-water box 6.8e-5 Eh/A at one of 9 components, identical in HEAD, not root-caused;
+CUDA build not built (the GPU hybrid's host part uses the changed functions). Details: [CPU_THREAD_SCALING.md](CPU_THREAD_SCALING.md).
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)
