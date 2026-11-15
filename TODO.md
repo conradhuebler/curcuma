@@ -15,6 +15,8 @@ Stand.
 
 
 
+- **GPU-Ladungsplatzierung (`gpu_frag_charge_placement`, 2026-11-15, REV_GFNFF_TODO #36)**: der Plan wird nur am 0,5-Bohr-Verschiebungs-Trigger neu geprueft (CPU: jeder Schritt), eine Planaenderung ist ein gezaehlter Rueckfall (Platzierung bleibt), `-gpu_strict` stoppt dort auch bei einem transienten LBFGS-Probeschritt (OH-(H2O)3, 1 von 62 Auswertungen); Mehr-Varianten-Faelle (22 von 64 GMTKN55, symmetrische Dimere, SN2-TS) und ROCm bleiben CPU-Rueckfall; Kosten der Neuplanung O(N^2) je Trigger ueber 22 Atome nicht gemessen; [docs/FRAG_CHARGE_MODEL.md](docs/FRAG_CHARGE_MODEL.md) "GPU".
+
 - **`-gfnff.charge_groups` auf der GPU** (2026-10-23): GPU-Methode faellt auf die CPU zurueck (Aenderung in `gfnff_gpu_method_impl.h` nicht uebersetzt, nicht gelaufen); mehrere Fragmente nur, wenn jede Gruppe eine Vereinigung ganzer Fragmente ist (2026-10-24) oder mit `"rest": "per_fragment"` (2026-10-25).
 
 - **`-gfnff.charge_groups auto`: offene Grenzen** (2026-10-23): nur Kationen (Anionen, Carbenium fehlen); nur ein Fragment (Ionenpaare, S30L-CI 24/27/28 nicht erfasst); Gruppe einmal je Instanz, kein Neu-Gruppieren bei Bindungsbruch (unstetig, nicht gelaufen); GPU nicht gelaufen. Gruppenausdehnung (Radius 2, 14 Atome) offen (Schritt 3, Potentialmass). [docs/POLYMERBUILD_CHARGE.md](docs/POLYMERBUILD_CHARGE.md)

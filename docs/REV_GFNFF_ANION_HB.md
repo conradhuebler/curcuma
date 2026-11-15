@@ -734,10 +734,11 @@ report `BERICHT.md`).
   masked atom numbers (`FFWorkspaceGPU::setCNAtomTypes`, cation Z 0); induction and Born-Mayer wall run on the host
   (`FFWorkspace::evaluateCationTermsHost`, the same pair loops as `postProcess`, O(n_cations N)) and are added to the
   device energy and gradient; `rev_cation_wall` bonded/none/born keeps the host repulsion build.
-- **Limits.** `-gpu cuda` needs `-gfnff.frag_charge_model reference` (a charged cluster has several fragments once the
-  cation has no bond; the ensemble default takes the counted CPU fallback, `-gpu_strict` stops). On the CPU ensemble =
-  reference bitwise on Na/Mg/K(H2O)6 and CHB6/22 (n = 4). ROCm and a periodic cell: counted CPU fallback (not run).
-  `-method revgfnff -gpu` stays CPU-only.
+- **Limits.** Until Nov 15, 2026 `-gpu cuda` needed `-gfnff.frag_charge_model reference` (a charged cluster has several
+  fragments once the cation has no bond; the ensemble default took the counted CPU fallback, `-gpu_strict` stopped). On the
+  CPU ensemble = reference bitwise on Na/Mg/K(H2O)6 and CHB6/22 (n = 4). Since Nov 15, 2026 the default `ensemble` runs on
+  CUDA for these clusters too (one charge variant: docs/FRAG_CHARGE_MODEL.md "GPU"). ROCm and a periodic cell: counted CPU
+  fallback (not run). `-method revgfnff -gpu` stays CPU-only.
 - **Acceptance.** CPU against GPU, 10 systems (Li/Na/K/Mg/Ca(H2O)6, Mg/K(H2O)3, CHB6 22/24/27) x 4 wall arms: max
   |dE| 3.7e-14 Eh, max |dg| 1.4e-14 Eh/A, 40/40 on the GPU without fallback; E_int GPU = CPU within 1.6e-11 kcal/mol.
   FD gate of the assembled GPU surface: Mg(H2O)3 born 1.6e-11, K(H2O)3 bonded 1.7e-11, Na(H2O)6 born 3.4e-11 Eh/A

@@ -282,13 +282,8 @@ std::vector<GFNFF::FragEdge> GFNFF::fragWindowEdges(const std::vector<int>& frag
     return out;
 }
 
-GFNFF* GFNFF::fragVariant(const std::string& key, const std::vector<int>& group_of_atom, int ngroups,
-                          const std::vector<double>& qgroup)
+json GFNFF::fragVariantParameters() const
 {
-    for (auto& v : m_frag_variants)
-        if (v.key == key)
-            return v.ff.get();
-
     json p = m_parameters;
     p.erase("gfnff");          // its keys are already promoted; it would re-enable the ensemble
     p.erase("geometry_file");  // no on-disk topology cache shared with the master
@@ -303,7 +298,27 @@ GFNFF* GFNFF::fragVariant(const std::string& key, const std::vector<int>& group_
     // kappa 0.5 while the master solved with kappa 0.53 Eh). Hand the flat copy over as the sub-object
     // too, so the variant promotes exactly the master's resolved keys.
     p["gfnff"] = p;
-    auto sub = std::make_unique<GFNFF>(p);
+    return p;
+}
+
+bool GFNFF::fragEnsemblePlacement(FragPlacementSummary& out)
+{
+    // Claude Generated (Nov 2026, GPU frag-charge placement). Planning pass of fragEnsembleBlend() only.
+    out = FragPlacementSummary();
+    if (!m_initialized || !m_frag_ensemble || m_frag_is_variant || m_charge == 0)
+        return false;
+    fragEnsembleBlend(false, 0.0, &out);
+    return out.fragments > 0;
+}
+
+GFNFF* GFNFF::fragVariant(const std::string& key, const std::vector<int>& group_of_atom, int ngroups,
+                          const std::vector<double>& qgroup)
+{
+    for (auto& v : m_frag_variants)
+        if (v.key == key)
+            return v.ff.get();
+
+    auto sub = std::make_unique<GFNFF>(fragVariantParameters());
     sub->setThreadCount(m_threads);
     sub->setFragmentOverride(group_of_atom, ngroups, qgroup);
 
@@ -494,7 +509,7 @@ std::vector<std::vector<int>> GFNFF::fragSelectPlacements(int nq, double unit, c
     return out;
 }
 
-double GFNFF::fragEnsembleBlend(bool gradient, double e_master)
+double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSummary* plan_only)
 {
     const TopologyInfo& topo = getCachedTopology();
     if (static_cast<int>(topo.fraglist.size()) != m_atomcount || static_cast<int>(topo.nb_full.size()) != m_atomcount) {
@@ -817,6 +832,35 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master)
             m_atomcount, variant_bytes / (1024.0 * 1024.0), m_frag_variant_memory_mb, n_corners, max_place, act_mask.size(),
             m_frag_max_placements));
         m_frag_warned_memory = true;
+    }
+
+    // ---- plan only (GPU wrapper): report what would be evaluated, build nothing ----------------
+    // Claude Generated (Nov 2026, GPU frag-charge placement). A variant is a distinct non-empty key; a master
+    // corner counts once. The single-variant case is exact: a = W * Omega * omega = 1 * 1 * 1 and the window
+    // term is empty (k = 0), so E = E_variant, dE/dx = dE_variant/dx and the charges are the variant's.
+    if (plan_only) {
+        plan_only->fragments = F;
+        plan_only->window_contacts = k;
+        plan_only->corners = static_cast<int>(plans.size());
+        std::set<std::string> uniq;
+        const CornerPlan* single = nullptr;
+        int single_n = -1;
+        for (const auto& pl : plans) {
+            if (pl.master)
+                plan_only->master_corner = true;
+            for (size_t n = 0; n < pl.keys.size(); ++n)
+                if (!pl.keys[n].empty() && uniq.insert(pl.keys[n]).second) {
+                    single = &pl;
+                    single_n = static_cast<int>(n);
+                }
+        }
+        plan_only->variants = static_cast<int>(uniq.size()) + (plan_only->master_corner ? 1 : 0);
+        if (plan_only->variants == 1 && !plan_only->master_corner && single && k == 0 && plans.size() == 1) {
+            plan_only->group_of_atom = single->group_of_atom;
+            plan_only->qgroup = single->kept[single_n].qg;
+            plan_only->key = single->keys[single_n];
+        }
+        return e_master;
     }
 
     // ---- release variants this step does not need, if keeping them would exceed the budget -----

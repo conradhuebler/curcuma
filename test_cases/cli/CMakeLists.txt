@@ -157,6 +157,12 @@ if(USE_CUDA)
     add_cli_test(gfnff_gpu 06_revgfnff_gpu_hybrid)
     set_tests_properties(cli_gfnff_gpu_06_revgfnff_gpu_hybrid
         PROPERTIES TIMEOUT 300 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;cli;rev")
+
+    # Claude Generated (Nov 2026): frag_charge_model ensemble with one variant runs on the device (H3O+(H2O)2), two
+    # variants take the counted fallback (Cl2-), -gpu_strict exits 3 there, gpu_frag_charge_placement false = old fallback.
+    add_cli_test(gfnff_gpu 06_cuda_frag_charge_placement)
+    set_tests_properties(cli_gfnff_gpu_06_cuda_frag_charge_placement
+        PROPERTIES TIMEOUT 300 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;gfnff;cli")
 endif()
 
 # ROCm GFN-FF — only when USE_ROCM=ON. Self-skips at runtime if no HIP device.
