@@ -156,6 +156,13 @@ struct RepulsionSoA {
     CudaBuffer<int>    idx_i, idx_j;
     CudaBuffer<double> alpha, repab, r_cut;
     int n = 0;
+    // Claude Generated (Nov 2026, revgfnff GPU hybrid M3): the blend flag per pair and the two parameter sets of a
+    // rev-gfnff blend pair ([4n]: alpha_b, repab_b, alpha_n, repab_n; GFNFFRepulsion::blend). Filled by the CUDA upload
+    // paths when a pair of the list carries the blend (has_blend), read by k_repulsion_blend only. The HIP upload leaves
+    // them empty (ROCm takes the counted CPU fallback for revgfnff).
+    CudaBuffer<int>    blend;
+    CudaBuffer<double> blend_par;
+    bool has_blend = false;
 
     void upload(const std::vector<GFNFFRepulsion>& v, gpuStream_t stream = nullptr);
 };

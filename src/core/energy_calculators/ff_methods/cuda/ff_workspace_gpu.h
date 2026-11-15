@@ -483,6 +483,14 @@ public:
     /// fixed-point conversion, i.e. before the Coulomb TERM 1b post-process and the CN chain rule read it. Active only
     /// with bondedOnDevice() false; pass zeros for an energy-only step.
     void setHostDEdcn(const Vector& dEdcn);
+    /// Claude Generated (Nov 2026, revgfnff GPU hybrid M3, docs/REV_GFNFF_GPU.md section 6): evaluate the repulsion blend
+    /// of the rev-gfnff pairs on the device (k_repulsion_blend). rcov/fat [N] are RevSettings::rcov/fat, the switch
+    /// centres/widths bo4_* (bonded list) and bo5_* (non-bonded list). The pair flags and second parameter sets come with
+    /// the repulsion lists (GFNFFRepulsion::blend). Call once before the first step (phase-1 graph). CUDA only: the HIP
+    /// workspace shares this header but has no definition (the call sits behind Backend::has_rev_hybrid).
+    void setRepulsionBlend(const std::vector<double>& rcov, const std::vector<double>& fat,
+                           double bo4_center, double bo4_width, double bo5_center, double bo5_width);
+    bool repulsionBlendOnDevice() const { return m_rep_blend_on; }
 
     /// Claude Generated (April 2026): Set unit cell for PBC minimum image convention.
     /// cell_bohr: 3×3 matrix (column-major, in Bohr). Uploads to GPU constant memory.
@@ -805,6 +813,8 @@ private:
     bool m_coulomb_enabled    = true;
     bool m_coulomb_pair_on_device = true;   ///< S2 (Nov 2026): device pair Coulomb; false in the periodic hybrid (host Ewald)
     bool m_bonded_on_device   = true;   ///< Nov 2026: false in the revgfnff hybrid (host bonded terms, setBondedOnDevice)
+    bool m_rep_blend_on       = false;  ///< Nov 2026 (M3): rev-gfnff repulsion blend on the device (setRepulsionBlend)
+    double m_rep_bo4_center = 0.0, m_rep_bo4_width = 0.0, m_rep_bo5_center = 0.0, m_rep_bo5_width = 0.0;
     int  m_verbosity          = 0;
 
     // G3a (Apr 2026): GPU kernel block size override (0 = adaptive default)

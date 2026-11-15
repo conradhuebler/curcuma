@@ -379,6 +379,82 @@ __global__ void k_repulsion(
 }
 
 // ============================================================================
+// Kernel 2a: Repulsion with the rev-gfnff blend (Claude Generated, Nov 2026, revgfnff GPU hybrid M3)
+// Statement for statement FFWorkspace::calcBondedRepulsionImpl / calcNonbondedRepulsionImpl (ff_workspace_gfnff.cpp)
+// with the switch of RevGFNFF::bondOrder (rev_bond_order.h) and R = RevSettings::R4 / R5 (ff_workspace.h). The weight b
+// depends on r and per-atom constants (rcov, fat) only: no CN chain rule. A pair without the blend flag is the
+// k_repulsion formula, including its NaN / exponent guard.
+// ============================================================================
+__global__ void k_repulsion_blend(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const double* __restrict__ alpha,
+    const double* __restrict__ repab,
+    const double* __restrict__ r_cut,
+    const int*    __restrict__ blend,
+    const double* __restrict__ blend_par,
+    const double* __restrict__ rcov,
+    const double* __restrict__ fat,
+    double center, double width,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy)
+{
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+
+    if (tid < n) {
+        int i = idx_i[tid], j = idx_j[tid];
+        double dx = cx[i] - cx[j];
+        double dy = cy[i] - cy[j];
+        double dz = cz[i] - cz[j];
+        applyMIC(dx, dy, dz);
+        double r2  = dx*dx + dy*dy + dz*dz;
+        double rij = sqrt(r2);
+
+        if (rij <= r_cut[tid] && rij >= 1e-8) {
+            double r1_5 = rij * sqrt(rij);
+            double E = 0.0, dEdr = 0.0;
+            bool have = false;
+            if (blend[tid]) {
+                const double alpha_b = blend_par[4 * tid + 0], repab_b = blend_par[4 * tid + 1];
+                const double alpha_n = blend_par[4 * tid + 2], repab_n = blend_par[4 * tid + 3];
+                // b = RevGFNFF::bondOrder(r, R, k): x = k (r - R) / R, b = (1 + erf x) / 2, db/dr = k/(R sqrt(pi)) e^{-x^2}
+                const double R  = center * (rcov[i] + rcov[j]) * fat[i] * fat[j];
+                const double x  = width * (rij - R) / R;
+                const double dw = width / (R * 1.7724538509055159) * exp(-x * x);
+                const double w  = 0.5 * (1.0 + erf(x));
+                const double eb = repab_b * exp(-alpha_b * r1_5) / rij;
+                const double en = repab_n * exp(-alpha_n * r1_5) / rij;
+                E = w * eb + (1.0 - w) * en;
+                const double deb = -eb / rij - 1.5 * alpha_b * sqrt(rij) * eb;
+                const double den = -en / rij - 1.5 * alpha_n * sqrt(rij) * en;
+                dEdr = w * deb + (1.0 - w) * den + (eb - en) * dw;
+                have = true;
+            } else {
+                double alp_r = alpha[tid] * r1_5;
+                if (!isnan(alp_r) && !isnan(repab[tid]) && alp_r <= 700.0) {
+                    E = repab[tid] * exp(-alp_r) / rij;
+                    dEdr = -E / rij - 1.5 * alpha[tid] * sqrt(rij) * E;
+                    have = true;
+                }
+            }
+            if (have) {
+                local_E = E;
+                double fac = dEdr / rij;
+                add_grad(grad, i,  fac*dx,  fac*dy,  fac*dz);
+                add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+            }
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy);
+}
+
+// ============================================================================
 // Kernel 2b: Repulsion with FP32 intermediates (mixed precision)
 // Claude Generated (March 2026): Halves register pressure for intermediates.
 // Same formula as k_repulsion, but distances/exp computed in float.

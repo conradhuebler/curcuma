@@ -890,6 +890,13 @@ skips (pairs with b = db/dr = 0 exactly; derivative-only gradient pass): 8.3 -> 
 4 threads, n = 3). Open: the GPU hybrid gain on an unshared GPU (measured 1.37x on a GPU shared with another job), a
 threaded-virial FD test. Details: [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 5.
 
+### 38. revgfnff GPU hybrid M3: the repulsion blend on the device (Nov 15, 2026, 🤖 AI-generated, ⚙️ machine-tested, CUDA, performance, no energy change)
+
+`k_repulsion_blend` evaluates both repulsion lists with the rev blend on the device (PARAM `rev_gpu_repulsion`, default
+true). CPU = GPU to 7.1e-12 Eh / 1.05e-13 Eh/A on 16 structures; MD step at 1296 atoms 18.6 -> 16.4 ms (1.14x, shared
+GPU, n = 3), no gain below 325 atoms. Open: H-bond CN + hbcoop lists on the host (3.1 ms at 1296 atoms), host HB
+detection (1.4 ms), timing on an unshared GPU, ROCm. Details: [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 6.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

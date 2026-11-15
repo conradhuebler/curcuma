@@ -171,9 +171,33 @@ void DispersionSoA::upload(const std::vector<GFNFFDispersion>& v, cudaStream_t s
 }
 
 // ---------------------------------------------------------------------------
+/// Claude Generated (Nov 2026, revgfnff GPU hybrid M3): the blend columns of a repulsion list (flag per pair,
+/// alpha_b/repab_b/alpha_n/repab_n). Uploaded only when a pair carries GFNFFRepulsion::blend; a list without blend
+/// pairs (plain gfnff) leaves them untouched and has_blend false, so k_repulsion runs as before.
+static void uploadRepulsionBlendColumns(RepulsionSoA& soa, const std::vector<GFNFFRepulsion>& v, cudaStream_t stream)
+{
+    const int n = static_cast<int>(v.size());
+    soa.has_blend = false;
+    for (int k = 0; k < n && !soa.has_blend; ++k)
+        soa.has_blend = v[k].blend;
+    if (!soa.has_blend) return;
+    std::vector<int> h_b(n);
+    std::vector<double> h_p(4 * static_cast<size_t>(n));
+    for (int k = 0; k < n; ++k) {
+        h_b[k] = v[k].blend ? 1 : 0;
+        h_p[4 * k + 0] = v[k].alpha_b;
+        h_p[4 * k + 1] = v[k].repab_b;
+        h_p[4 * k + 2] = v[k].alpha_n;
+        h_p[4 * k + 3] = v[k].repab_n;
+    }
+    soa.blend.upload(h_b, stream);
+    soa.blend_par.upload(h_p, stream);
+}
+
 void RepulsionSoA::upload(const std::vector<GFNFFRepulsion>& v, cudaStream_t stream)
 {
     n = static_cast<int>(v.size());
+    has_blend = false;
     if (n == 0) return;
 
     std::vector<int>    h_i(n), h_j(n);
@@ -192,6 +216,7 @@ void RepulsionSoA::upload(const std::vector<GFNFFRepulsion>& v, cudaStream_t str
     alpha.upload(h_alpha, stream);
     repab.upload(h_repab, stream);
     r_cut.upload(h_rcut, stream);
+    uploadRepulsionBlendColumns(*this, v, stream);
 }
 
 // ---------------------------------------------------------------------------
@@ -652,6 +677,7 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<double> d_grad;      ///< [N*3] gradient output (atomicAdd)
     CudaBuffer<double> d_dEdcn;     ///< [N] bond dE/dCN (atomicAdd)
     CudaBuffer<double> d_host_dEdcn; ///< [N] Nov 2026: dE/dCN of the host bond term (revgfnff hybrid, setHostDEdcn), doubles
+    CudaBuffer<double> d_rev_rcov, d_rev_fat; ///< [N] Nov 2026 (M3): RevSettings::rcov / fat for k_repulsion_blend (setRepulsionBlend)
     CudaBuffer<double> d_dlogdcn;  ///< [N] logistic squashing factor for CN chain-rule
     CudaBuffer<double> d_energy;    ///< [1] total GPU energy (atomicAdd)
 
@@ -1028,6 +1054,7 @@ void stagedRepulsionUpload(FFWorkspaceGPUImpl& impl, RepulsionSoA& soa,
                            const std::vector<GFNFFRepulsion>& v, int threads)
 {
     soa.n = static_cast<int>(v.size());
+    soa.has_blend = false;
     if (soa.n == 0) return;
     soa.idx_i.ensure(soa.n);
     soa.idx_j.ensure(soa.n);
@@ -1053,6 +1080,8 @@ void stagedRepulsionUpload(FFWorkspaceGPUImpl& impl, RepulsionSoA& soa,
                 jj[q]    = v[k].j;
             }
         });
+    // M3 (Nov 2026): the blend columns of a rev-gfnff list (serial; only at a list refresh, plain gfnff skips them)
+    uploadRepulsionBlendColumns(soa, v, impl.stream);
 }
 
 /// Claude Generated (Oct 2026): hydrogen-bond list through the staged upload; same device content as
@@ -2512,6 +2541,24 @@ void FFWorkspaceGPU::setHostDEdcn(const Vector& dEdcn)
               "setHostDEdcn upload");
 }
 
+// Claude Generated (Nov 2026, revgfnff GPU hybrid M3): per-atom constants of the repulsion blend switch (set-up, once)
+void FFWorkspaceGPU::setRepulsionBlend(const std::vector<double>& rcov, const std::vector<double>& fat,
+                                       double bo4_center, double bo4_width, double bo5_center, double bo5_width)
+{
+    auto& impl = *m_impl;
+    if (rcov.empty() || rcov.size() != fat.size()) {
+        m_rep_blend_on = false;
+        return;
+    }
+    impl.d_rev_rcov.upload(rcov);
+    impl.d_rev_fat.upload(fat);
+    m_rep_bo4_center = bo4_center;
+    m_rep_bo4_width = bo4_width;
+    m_rep_bo5_center = bo5_center;
+    m_rep_bo5_width = bo5_width;
+    m_rep_blend_on = true;
+}
+
 void FFWorkspaceGPU::setDispersionEnabled(bool v)  { m_dispersion_enabled = v; }
 void FFWorkspaceGPU::setHBondEnabled(bool v)        { m_hbond_enabled = v; }
 void FFWorkspaceGPU::setRepulsionEnabled(bool v)    { m_repulsion_enabled = v; }
@@ -2935,6 +2982,7 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
 
     auto& nb = impl.nonbonded_rep;
     nb.n = h_count;
+    nb.has_blend = false;   // M3 (Nov 2026): the device builder writes plain gfnff pairs (the rev hybrid keeps the host build)
     if (nb.idx_i.n < h_count) {   // grow only: the SoA keeps its capacity across rebuilds
         const int cap = h_count + h_count / 8;
         nb.idx_i.alloc(cap); nb.idx_j.alloc(cap); nb.alpha.alloc(cap); nb.repab.alloc(cap); nb.r_cut.alloc(cap);
@@ -3349,7 +3397,22 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     if (m_repulsion_enabled) {
         // Phase 8: n > 0 guard removed — n=0 produces a 1-block no-op (graph-capture safe)
         LaunchConfig cfg = getLaunchConfig(impl.bonded_rep.n, m_block_size);
-        if (impl.use_mixed_precision) {
+        if (m_rep_blend_on && impl.bonded_rep.has_blend) {
+            // M3 (Nov 2026): rev-gfnff blend pairs (FP64 always; the mixed-precision variant has no blend)
+            k_repulsion_blend<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
+                impl.bonded_rep.n,
+                impl.bonded_rep.idx_i.ptr,  impl.bonded_rep.idx_j.ptr,
+                impl.bonded_rep.alpha.ptr,  impl.bonded_rep.repab.ptr,
+                impl.bonded_rep.r_cut.ptr,
+                impl.bonded_rep.blend.ptr,  impl.bonded_rep.blend_par.ptr,
+                impl.d_rev_rcov.ptr,   impl.d_rev_fat.ptr,
+                m_rep_bo4_center, m_rep_bo4_width,
+                impl.coords.d_x.ptr,
+                impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr,
+                impl.d_grad.ptr,
+                &impl.d_energies.ptr[impl.E_BREP]);
+        } else if (impl.use_mixed_precision) {
             k_repulsion_mixed<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
                 impl.bonded_rep.n,
                 impl.bonded_rep.idx_i.ptr,  impl.bonded_rep.idx_j.ptr,
@@ -3376,7 +3439,22 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     if (m_repulsion_enabled) {
         // Phase 8: n > 0 guard removed — n=0 produces a 1-block no-op (graph-capture safe)
         LaunchConfig cfg = getLaunchConfig(impl.nonbonded_rep.n, m_block_size);
-        if (impl.use_mixed_precision) {
+        if (m_rep_blend_on && impl.nonbonded_rep.has_blend) {
+            // M3 (Nov 2026): rev-gfnff blend pairs (FP64 always; the mixed-precision variant has no blend)
+            k_repulsion_blend<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
+                impl.nonbonded_rep.n,
+                impl.nonbonded_rep.idx_i.ptr,  impl.nonbonded_rep.idx_j.ptr,
+                impl.nonbonded_rep.alpha.ptr,  impl.nonbonded_rep.repab.ptr,
+                impl.nonbonded_rep.r_cut.ptr,
+                impl.nonbonded_rep.blend.ptr,  impl.nonbonded_rep.blend_par.ptr,
+                impl.d_rev_rcov.ptr,   impl.d_rev_fat.ptr,
+                m_rep_bo5_center, m_rep_bo5_width,
+                impl.coords.d_x.ptr,
+                impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr,
+                impl.d_grad.ptr,
+                &impl.d_energies.ptr[impl.E_NBREP]);
+        } else if (impl.use_mixed_precision) {
             k_repulsion_mixed<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
                 impl.nonbonded_rep.n,
                 impl.nonbonded_rep.idx_i.ptr,  impl.nonbonded_rep.idx_j.ptr,

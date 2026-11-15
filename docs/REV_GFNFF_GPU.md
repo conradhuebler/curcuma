@@ -211,3 +211,56 @@ scripts and raw tables in the session scratchpad `overcoord_pool/` (`overtime.py
   blend on the device) and the device HB detection carry more.
 - Not done: the per-atom loop and prepareShareCaps stay serial; ROCm/Vulkan not built; the threaded virial is checked
   only through the printed NPT columns (the virial unit test `revgfnff_pbc` runs below the pool threshold).
+
+## 6. M3: the repulsion blend on the device (Nov 15, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested (CUDA, RTX 5080 shared with other jobs at 35-100 % load), not human production tested.
+Worktree `feature/gpu-revgfnff-m3` on 74fa179f; scripts, logs and raw tables in the session scratchpad `gpu_m3/`
+(`decomp.py`, `mdtime.py`, `verify.py`, `fdv.py`, `stufe_1.md`, `BERICHT.md`).
+
+- Kernel `k_repulsion_blend` (`cuda/gfnff_kernels.cu`): statement for statement `calcBondedRepulsionImpl` /
+  `calcNonbondedRepulsionImpl`, b = (1 + erf x)/2 with R = bo4 (bonded list) or bo5 (non-bonded list) centre times
+  (rcov_i + rcov_j) fat_i fat_j. b depends on r and per-atom constants only, so no dE/dCN crosses the seam. Pairs
+  without the blend flag take the `k_repulsion` formula. Always FP64 (the mixed-precision variant has no blend).
+- The blend flag and the second parameter set travel with the repulsion lists (`RepulsionSoA::blend`, `blend_par`,
+  filled by both CUDA upload paths only when a pair carries `GFNFFRepulsion::blend`; plain gfnff lists are untouched);
+  rcov/fat are uploaded once (`FFWorkspaceGPU::setRepulsionBlend`). The host keeps both lists (E_over and the share read
+  them) and their refresh; every refresh re-uploads them (`updateRepulsion`). The host workspace skips the two
+  repulsion kernels (`FFWorkspace::setHostSkipRepulsion`, default false = CPU path unchanged).
+- PARAM `rev_gpu_repulsion` (default true); false = the M1 hybrid, bitwise the 74fa179f hybrid (16/16). CUDA only
+  (`Backend::has_rev_hybrid`); ROCm/Vulkan keep the counted CPU fallback for revgfnff.
+- Acceptance: CPU = GPU on 16 structures (13-1296 atoms, q -1..+2): |dE| <= 7.1e-12 Eh, |dg| <= 1.05e-13 Eh/A at 1 and 4
+  threads; compressed/stretched geometries (x0.70/0.80/1.15, blend inside its switch, |g| up to 13 Eh/A) <= 9.9e-14 Eh
+  and 1.8e-12 Eh/A; FD gate of the GPU surface (Richardson, h 1e-3 A, 6 structures x 9 components) 6.2e-11 Eh/A;
+  reversed atom order identical to the CPU control (urea/water 1.5e-3 Eh on both = Known Issue #34); bitwise against
+  74fa179f 0/112 (CUDA build: CPU paths, gfnff GPU, hybrid off, M1) and 0/64 (CPU build); counted fallback for react,
+  sqe, cell, the two-variant ensemble (Cl2-), exit 3 with `-gpu_strict true`; ctest `-L "gfnff|rev|react"` 178/185
+  pass, the same 5 fail and 2 skip on the 74fa179f build.
+- Time per MD step (4 threads, slope 50 -> 250 steps, CSVR 300 K, dt 0.5 fs, median of n = 3 (min-max), ms; plain gfnff
+  GPU 4.1 ms at 1296 atoms instead of the ~1.5 ms of an unshared GPU, so all GPU columns are inflated):
+
+| structure | N | revgfnff CPU | hybrid M1 (74fa179f) | hybrid M3 | M3 vs M1 | gfnff GPU |
+|---|---:|---:|---:|---:|---:|---:|
+| trisaccharide | 66 | 0.38 (0.32-0.40) | 1.91 (1.87-2.20) | 2.26 (2.08-2.64) | none (noise) | 2.05 |
+| urea/water | 197 | 1.87 (1.86-2.15) | 6.31 (6.28-6.65) | 5.61 (5.52-5.93) | -0.7 ms | 4.62 |
+| polystyrene20 | 325 | 2.49 (2.45-2.60) | 5.95 (5.68-6.04) | 5.61 (5.57-5.89) | -0.3 ms | 3.47 |
+| 432 H2O, no cell | 1296 | 20.8 (20.8-20.9) | 18.6 (18.6-19.6) | 16.4 (15.7-17.1) | -2.2 ms (1.14x) | 4.09 |
+
+- Against the estimate (~3.5 ms host time saved at 1296 atoms): 2.2 ms per step measured; the host partition fell from
+  2.3-2.5 to 0.36-0.43 ms (`-sp`, verbosity 2), the host part of the step (`host_calc`, STEPPHASE) from 7.1 to 4.8 ms.
+- Host part left at 1296 atoms (`-sp`, 4 threads, ms): X-H H-bond CN of the bond term (`computeHBCoordinationNumbers`,
+  97k triples) 1.8, hbcoop/hbq lists 1.3, E_over 0.9-2.2, rev_prepare 0.55, bonded partition 0.4; plus the host H-bond
+  detection 1.4 ms per step (refresh every 10 steps; the device detection of plain gfnff 0.47). The candidates of the
+  stage plan carry little: bonded terms alone <= 0.4 ms (with the H-bond CN <= 2.2 ms, but the whole rev bond term would
+  have to move); device HB detection <= 0.9 ms at 1296 atoms and nothing at <= 325 atoms (device 0.32-0.65 against host
+  0.29-0.56 ms), and the host would still need the full H-bond list (case, acidity, basicity, charges) for hbcoop and the
+  bond HB data. Neither was built. The largest remaining item is the H-bond CN + hbcoop list pair (3.1 ms, serial,
+  identical on the CPU path).
+- Below ~300 atoms the hybrid stays 3-6x slower than the CPU on this shared GPU (as plain gfnff GPU is); M3 does not
+  change that: the step there is device latency, not host work. Recommendation for an automatic `-gpu` choice
+  (nothing built): revgfnff on the GPU only from ~1000 atoms; the crossover between 325 and 1296 atoms was not located
+  and must be measured on an unshared GPU.
+- Diagnostics added: the STEPPHASE line (CURCUMA_GFNFF_STEPPHASE=1) prints `host_rev`, `host_cnwait`, `host_calc`; the
+  verbosity-2 FFWorkspace serial-phase line prints `hb_cn` and `hb_lists`.
+- Not tested: ROCm/Vulkan (not built), multi-GPU, MD longer than 125 fs, `-opt`, halogen bonds under the hybrid, an
+  unshared GPU.

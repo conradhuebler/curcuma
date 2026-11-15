@@ -861,6 +861,11 @@ public:
     /// device CN chain rule adds. The HB list is still needed (HB CN of the X-H bonds, hbcoop pairs, hbq triples).
     void setHostHybridTerms(bool v) { m_host_hybrid = v; }
     bool hostHybridTerms() const { return m_host_hybrid; }
+    /// Claude Generated (Nov 2026, revgfnff GPU hybrid M3): with the hybrid, true = the device evaluates both repulsion
+    /// lists with the blend (k_repulsion_blend), so this workspace skips calcBondedRepulsion/calcNonbondedRepulsion. The
+    /// lists stay here: E_over and the valence share read them. Default false (CPU path unchanged).
+    void setHostSkipRepulsion(bool v) { m_host_skip_repulsion = v; }
+    bool hostSkipRepulsion() const { return m_host_skip_repulsion; }
 
     // === Main calculation ===
 
@@ -1368,6 +1373,7 @@ private:
     bool m_repulsion_enabled = true;
     bool m_coulomb_enabled = true;
     bool m_host_hybrid = false;   ///< Nov 2026: host part of the revgfnff GPU hybrid (setHostHybridTerms)
+    bool m_host_skip_repulsion = false;   ///< Nov 2026 (M3): repulsion on the device in the hybrid (setHostSkipRepulsion)
 
     // === Method type (set by setInteractionLists) ===
     FFMethodType m_method_type = FFMethodType::GFN_FF;

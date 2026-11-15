@@ -902,13 +902,36 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
             m_rev_hybrid = false;
         } else {
             ws->setHostHybridTerms(true);
-            if constexpr (Backend::has_rev_hybrid)   // ROCm shares the header but has no definition (setHostDEdcn)
+            // Claude Generated (Nov 2026, M3, docs/REV_GFNFF_GPU.md section 6): both repulsion lists with the blend on the
+            // device (k_repulsion_blend; PARAM rev_gpu_repulsion, default true). The host keeps the lists (E_over, share)
+            // and their refresh; the device copy is re-uploaded with every host refresh (updateRepulsion). The blend weight
+            // depends on r and per-atom constants only, so no dE/dCN crosses the seam. false = M1 (host repulsion).
+            bool rep_on_device = false;
+            if constexpr (Backend::has_rev_hybrid) {   // ROCm shares the header but has no definition (setHostDEdcn, setRepulsionBlend)
                 m_gpu_workspace->setBondedOnDevice(false);
-            m_gpu_workspace->setRepulsionEnabled(false);
+                const auto& rv = ws->rev();
+                const size_t natoms = m_atom_types.size();
+                if (m_gfnff->revGpuRepulsionRequested()) {
+                    if (!(rv.enabled && rv.blend_repulsion)) {
+                        rep_on_device = true;   // plain list-membership repulsion: the k_repulsion of plain gfnff
+                    } else if (rv.rcov.size() == natoms && rv.fat.size() == natoms) {
+                        m_gpu_workspace->setRepulsionBlend(rv.rcov, rv.fat, rv.bo4_center, rv.bo4_width, rv.bo5_center, rv.bo5_width);
+                        rep_on_device = m_gpu_workspace->repulsionBlendOnDevice();
+                    }
+                }
+            }
+            if (rep_on_device)
+                ws->setHostSkipRepulsion(true);
+            else
+                m_gpu_workspace->setRepulsionEnabled(false);
             m_host_rev_grad = GeoGradMatrix::Zero(static_cast<int>(m_atom_types.size()), 3);
             // result(), not info(): visible at verbosity 1, where the cli test greps for it
-            CurcumaLogger::result("rev-gfnff GPU hybrid: CN, EEQ, Coulomb, dispersion, H/X-bonds and BATM on the device; bonded terms, "
-                                    "repulsion blend, over-coordination and the rev H-bond terms on the host (docs/REV_GFNFF_GPU.md)");
+            if (rep_on_device)
+                CurcumaLogger::result("rev-gfnff GPU hybrid: CN, EEQ, Coulomb, dispersion, repulsion blend, H/X-bonds and BATM on the device; bonded terms, "
+                                        "over-coordination and the rev H-bond terms on the host (docs/REV_GFNFF_GPU.md)");
+            else
+                CurcumaLogger::result("rev-gfnff GPU hybrid: CN, EEQ, Coulomb, dispersion, H/X-bonds and BATM on the device; bonded terms, "
+                                        "repulsion blend, over-coordination and the rev H-bond terms on the host (docs/REV_GFNFF_GPU.md)");
         }
     }
 
@@ -2564,15 +2587,21 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // host HB detection); it skips every device term (FFWorkspace::setHostHybridTerms). Its gradient is Eh/Bohr like the
     // device gradient; its bond dE/dCN joins the device CN chain rule in launchChargeDependentAndFinish().
     m_host_rev_energy = 0.0;
+    // Nov 2026 (M3): wall times of the host part (whole, CN download wait, FFWorkspace::calculate), STEPPHASE line only
+    double t_host_rev_ms = 0.0, t_host_cnwait_ms = 0.0, t_host_calc_ms = 0.0;
+    const auto t_host_rev0 = std::chrono::high_resolution_clock::now();
     if (m_rev_hybrid) {
         FFWorkspace* ws = m_gfnff->getWorkspace();
         m_gpu_workspace->finalizeCNForCPU(m_gpu_cn_final);
+        const auto t_host_cn1 = std::chrono::high_resolution_clock::now();
+        t_host_cnwait_ms = std::chrono::duration<double, std::milli>(t_host_cn1 - t_host_rev0).count();
         ws->setGeometry(geom_bohr);
         ws->setD3CN(m_gpu_cn_final);
         ws->setCN(m_gpu_cn_final);
         if (charges.size() == N)
             ws->setEEQCharges(charges);
         m_host_rev_energy = ws->calculate(gradient);
+        t_host_calc_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_host_cn1).count();
         m_host_rev_comp = ws->energyComponents();
         if (gradient)
             m_host_rev_grad = ws->gradient();
@@ -2582,6 +2611,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             else
                 m_gpu_workspace->setHostDEdcn(Vector::Zero(N));
         }
+        t_host_rev_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_host_rev0).count();
     }
 
     // === Finish: Coulomb + postprocess + download ===
@@ -2654,9 +2684,9 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         }();
         if (phase_log) {
             const auto& T = m_last_gpu_prep_timing;
-            fmt::print(stderr, "STEPPHASE {} grad={} cn={:.2f} dlogdcn={:.2f} hb_cn={:.2f} hbxb={:.2f}{} launch={:.2f} eeq={:.2f} ewald={:.2f} coul={:.2f} total={:.2f}\n",
+            fmt::print(stderr, "STEPPHASE {} grad={} cn={:.2f} dlogdcn={:.2f} hb_cn={:.2f} hbxb={:.2f}{} launch={:.2f} eeq={:.2f} ewald={:.2f} coul={:.2f} host_rev={:.2f} host_cnwait={:.2f} host_calc={:.2f} total={:.2f}\n",
                        m_calc_count, gradient ? 1 : 0, T.cn, T.dlogdcn, T.hb_cn, T.hbxb, hbxb_updated ? "[F]" : "",
-                       T.launch, T.eeq_solve, T.host_ewald, T.coulomb_postprocess, T.total);
+                       T.launch, T.eeq_solve, T.host_ewald, T.coulomb_postprocess, t_host_rev_ms, t_host_cnwait_ms, t_host_calc_ms, T.total);
         }
     }
 

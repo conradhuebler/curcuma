@@ -79,6 +79,32 @@ __global__ GFNFF_KERNEL_BOUNDS void k_repulsion(
     double*                    energy
 );
 
+/// Claude Generated (Nov 2026, revgfnff GPU hybrid M3): repulsion with the rev-gfnff blend, the device twin of
+/// FFWorkspace::calcBondedRepulsionImpl / calcNonbondedRepulsionImpl. A pair with blend[t] != 0 gives
+///   E = b E(alpha_b, repab_b) + (1 - b) E(alpha_n, repab_n),  b = (1 + erf(x)) / 2,  x = k (r - R) / R,
+///   R = center (rcov_i + rcov_j) fat_i fat_j  (RevSettings::R4 for the bonded list, R5 for the non-bonded one),
+///   dE/dr = b dE_b/dr + (1 - b) dE_n/dr + (E_b - E_n) db/dr,  db/dr = k / (R sqrt(pi)) exp(-x^2)
+/// (RevGFNFF::bondOrder); b depends on r and per-atom constants only, so there is no CN chain rule. Any other pair
+/// is the k_repulsion formula.
+__global__ GFNFF_KERNEL_BOUNDS void k_repulsion_blend(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const double* __restrict__ alpha,
+    const double* __restrict__ repab,
+    const double* __restrict__ r_cut,
+    const int*    __restrict__ blend,      ///< [n] 1 = blend pair
+    const double* __restrict__ blend_par,  ///< [4n] alpha_b, repab_b, alpha_n, repab_n
+    const double* __restrict__ rcov,       ///< [N] RevSettings::rcov
+    const double* __restrict__ fat,        ///< [N] RevSettings::fat
+    double center, double width,           ///< bo4_center/bo4_width (bonded) or bo5_* (non-bonded)
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy
+);
+
 /// Mixed-precision variant: FP32 intermediates, FP64 accumulation
 __global__ GFNFF_KERNEL_BOUNDS void k_repulsion_mixed(
     int n,

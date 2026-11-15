@@ -472,8 +472,15 @@ double FFWorkspace::calculateSingle(bool gradient)
     // hb_cn_H (wrong bond exponent -> non-deterministic bond energy, ~0.2 Eh drift on
     // many-fragment systems) and raced on the m_hb_grad_entries push_back. Compute it ONCE
     // here on the main thread, before the parallel dispatch; partitions now only read it.
+    // Nov 2026 (M3 timing): wall time of the serial pre-dispatch lists (HB CN, hbcoop pairs, hbq triples, ionq2 counts)
+    double t_hbcn = 0.0, t_prelists = 0.0;
+    auto t_pre0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     if (m_method_type == FFMethodType::GFN_FF)
         computeHBCoordinationNumbers(0);
+    if (do_timing) {
+        t_hbcn = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_pre0).count();
+        t_pre0 = std::chrono::high_resolution_clock::now();
+    }
     // hb_cooperativity (Claude Generated, Nov 2026): the smooth H-bond counts of the current geometry, read by every
     // partition's calcHydrogenBonds; same place and reason as the HB coordination numbers above.
     if (m_method_type == FFMethodType::GFN_FF && m_hbond_enabled && hbCooperativityActive())
@@ -491,6 +498,8 @@ double FFWorkspace::calculateSingle(bool gradient)
             buildIonQ2Pairs();
         computeIonQ2Counts();
     }
+    if (do_timing)
+        t_prelists = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_pre0).count();
 
     // Claude Generated (Nov 2026, GPU inventory): wall time of the serial rev-gfnff phases of this call, printed at
     // verbosity >= 2 below so that the per-term table of the energy report accounts for them (timing only).
@@ -602,9 +611,9 @@ double FFWorkspace::calculateSingle(bool gradient)
         // Claude Generated (Nov 2026, GPU inventory): the serial phases of calculateSingle() that the per-term table
         // of the energy report does not show (wall ms, one line; m_rev.enabled false prints zeros for the rev phases).
         CurcumaLogger::result(fmt::format(
-            "  FFWorkspace serial phases [ms]: rev_prepare={:.3f} rev_over_coord={:.3f} rev_share_grad={:.3f} rev_sqe={:.3f} "
+            "  FFWorkspace serial phases [ms]: hb_cn={:.3f} hb_lists={:.3f} rev_prepare={:.3f} rev_over_coord={:.3f} rev_share_grad={:.3f} rev_sqe={:.3f} "
             "pool_execute={:.3f} reduce={:.3f} postProcess={:.3f} (lists: bonds {} bonded_rep {} nonbonded_rep {} hb_triples {})",
-            t_rev_prepare, t_rev_over, t_rev_share, t_rev_sqe, t_execute, t_reduce, t_post,
+            t_hbcn, t_prelists, t_rev_prepare, t_rev_over, t_rev_share, t_rev_sqe, t_execute, t_reduce, t_post,
             m_bonds.size(), m_bonded_reps.size(), m_nonbonded_reps.size(), m_hbonds.size()));
     }
     m_virial_valid = want_virial;  // N1: components summed in reduce()/the T=1 copy, remainder in postProcess()
@@ -665,7 +674,7 @@ void FFWorkspace::executeGFNFF(int p)
         calcD4Dispersion(p);
         timings.dispersion = toc(t);
     }
-    if (m_repulsion_enabled) {
+    if (m_repulsion_enabled && !m_host_skip_repulsion) {   // M3 (Nov 2026): device repulsion blend in the GPU hybrid
         t = tic(); calcBondedRepulsion(p);    timings.bonded_rep    = toc(t);
         t = tic(); calcNonbondedRepulsion(p); timings.nonbonded_rep = toc(t);
     }
