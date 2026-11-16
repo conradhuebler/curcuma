@@ -93,15 +93,28 @@ numbers (operator to confirm). All numbers: MAD in kcal/mol, n = reactions, bina
 | PCONF21 | 18 | 1.80 | 1.65 | |
 | ACONF | 15 | 0.20 | 0.16 | |
 | CARBHB12 / S66 | 12 / 66 | 3.32 / 0.82 | 3.30 / 0.81 | within 0.02 (noise level, still listed) |
-| barriers (measured Sep 12, 2026, NOT repeated with today's defaults): BH76 (76) | | 59.4 | 56.4 | see G1 |
-| BHDIV10 / PX13 / WCPT18 | 10 / 13 / 18 | 47.8 / 251 / 38.2 | 39.9 / 143 / 31.8 | see G1 |
+| PX13 (proton transfer, open) | 13 | 360.69 | 143.04 | was 251 in Sep; see G1 |
+| PArel | 20 | 40.72 | 22.55 | not on the list before the inventory |
+| ISO34 (isomerisation) | 34 | 35.22 | 21.31 | not on the list before the inventory |
+| WCPT18 | 18 | 40.01 | 31.76 | see G1 |
+| BH76RC | 30 | 53.13 | 45.60 | |
+| C60ISO / TAUT15 | 9 / 15 | 26.81 / 30.57 | 19.58 / 27.45 | |
+| W4-11 / NBPRC / RSE43 / CDIE20 | 140 / 12 / 43 / 20 | 69.8 / 38.7 / 24.4 / 6.65 | 67.7 / 36.7 / 22.5 / 5.42 | |
 
-First step: re-measure the whole validation matrix (below) with today's defaults, so that the list is complete
-(MOR41, GMTKN55 conformers/NCI/barriers, S30L-CI, react baseline); then one work package per violating set.
+Full table of all 53 evaluated GMTKN55 subsets, pooled classes and the caveats (closed-shell evaluation of all
+structures): [REV_GFNFF_INVENTORY_2026-11-16.md](REV_GFNFF_INVENTORY_2026-11-16.md). **The barrier numbers of Sep 12
+quoted earlier (BH76 59.4 against 56.4, BHDIV10 47.8 against 39.9) are outdated: BH76 (72) 44.74 against 49.58, BHDIV10 (10)
+30.54 against 39.89 and BHPERI (26) 28.42 against 35.42 are now better than `gfnff`; PX13 and WCPT18 remain worse.**
+Pooled classes today: isomerisation (n = 102) 39.56 against 31.45, barriers (n = 190) 52.43 against 39.99, conformers
+(n = 279) 1.57 against 1.49.
+
+First step done for GMTKN55 (inventory above); still to re-measure: MOR41, S30L-CI, the react baseline, the sugar DLPNO set;
+then one work package per violating set.
 
 **G1 - reactivity is a goal (priority raised).** Stage 1 (continuous bond order, over-coordination) is built and its
-smoothness acceptance is met (`dE_jump` median 0.1 kJ/mol), but the barrier acceptance is not (numbers above, Sep 2026,
-H-transfer sets 49.0 against 43.0). Original targets (validation matrix): BH76 hydrogen transfer >= 30 % better than
+smoothness acceptance is met (`dE_jump` median 0.1 kJ/mol). Barrier sets today (GMTKN55 inventory, closed-shell): BH76 44.74
+against 49.58, BHDIV10 30.54 against 39.89, BHPERI 28.42 against 35.42 (better than `gfnff`), PX13 360.69 against 143.04,
+WCPT18 40.01 against 31.76 (worse), pooled barriers (n = 190) 52.43 against 39.99. Original targets (validation matrix): BH76 hydrogen transfer >= 30 % better than
 `gfnff`, PX13 < 2x the reference, stage 3 barrier MAD < 10. Next: (a) repeat the barrier sets with today's defaults
 (v3 well table, cooperativity, ion terms changed the baseline since Sep), (b) the open items of stage 1b (late-join tail,
 chatter cost), (c) the stage 3 refit of the element tables (not started), (d) the charge model for anionic transition

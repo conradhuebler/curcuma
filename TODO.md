@@ -11,7 +11,7 @@ Stand.
 
 ## 1. Korrektheit (offen)
 
-- **rev-gfnff Ziele (Betreiber, 2026-11-16)**: G0 alles, was schlechter als `gfnff` wurde (HAL59 7,61 gegen 4,01, n = 59, u. a.), wieder besser; G1 Reaktivität
+- **rev-gfnff Ziele (Betreiber, 2026-11-16)**: G0 alles, was schlechter als `gfnff` wurde (PX13 360,7 gegen 143,0, PArel 40,7 gegen 22,6, ISO34 35,2 gegen 21,3, HAL59 7,61 gegen 4,01 u. a., Inventur [docs/REV_GFNFF_INVENTORY_2026-11-16.md](docs/REV_GFNFF_INVENTORY_2026-11-16.md)), wieder besser; G1 Reaktivität
   (Barrieren) mit Priorität; G2 Metallorganik; G3 Dreikörper-Dispersion (ATM); G4 Unabhängigkeit von der Atomreihenfolge. Messwerte, Ziele und erste Schritte:
   [docs/REV_GFNFF_ROADMAP.md](docs/REV_GFNFF_ROADMAP.md) Abschnitt "Goals"; Entscheidung offen: Lesart von G3/G4 ("triple-potential") und die vorgeschlagenen Zielwerte.
 
