@@ -167,6 +167,61 @@ __device__ __forceinline__ void blockReduceAddEnergy(double local_E, double* ene
 }
 
 // ============================================================================
+// Atomic virial on the device (Claude Generated, Nov 2026, gpu_box S1; docs/REV_GFNFF_GPU.md section 8)
+// Xi_ab = -dE/d(eps_ab) under an affine strain of the cell and of every atom at fixed fractional coordinates, as the
+// CPU workspace defines it (ff_workspace_gfnff.cpp, VirialTermRows / virialPair): a gradient row G that a kernel
+// writes for an atom at the frame position p it used (its minimum-image frame, relative to an origin inside the
+// term; the rows of one term sum to zero, so the origin drops out) adds Xi_ab -= p_a G_b. A pair term whose atom i
+// gets +G and atom j gets -G with d = x_i - x_j adds Xi_ab -= d_a G_b. Each contribution is rounded to the
+// fixed-point energy grid per item (fix_round, GFNFF_FIX_ENERGY), so the nine sums do not depend on the thread or
+// list order, like the energies. Only the VIRIAL kernel instantiations carry this code; the others are the former
+// kernels statement for statement.
+// ============================================================================
+struct GfnffVirAcc {
+    long long v[9];
+    __device__ __forceinline__ GfnffVirAcc() { for (int c = 0; c < 9; ++c) v[c] = 0ll; }
+    /// Xi_ab -= p_a g_b (row-major slot 3a+b)
+    __device__ __forceinline__ void row(double px, double py, double pz, double gx, double gy, double gz)
+    {
+        v[0] += fix_round(-px * gx, GFNFF_FIX_ENERGY); v[1] += fix_round(-px * gy, GFNFF_FIX_ENERGY); v[2] += fix_round(-px * gz, GFNFF_FIX_ENERGY);
+        v[3] += fix_round(-py * gx, GFNFF_FIX_ENERGY); v[4] += fix_round(-py * gy, GFNFF_FIX_ENERGY); v[5] += fix_round(-py * gz, GFNFF_FIX_ENERGY);
+        v[6] += fix_round(-pz * gx, GFNFF_FIX_ENERGY); v[7] += fix_round(-pz * gy, GFNFF_FIX_ENERGY); v[8] += fix_round(-pz * gz, GFNFF_FIX_ENERGY);
+    }
+};
+/// The non-virial instantiations get an empty accumulator: no registers, no code.
+struct GfnffNoVirAcc {
+    __device__ __forceinline__ void row(double, double, double, double, double, double) {}
+};
+template <bool V> struct GfnffVirOf { using type = GfnffNoVirAcc; };
+template <> struct GfnffVirOf<true> { using type = GfnffVirAcc; };
+
+/// Block reduction of the nine fixed-point virial sums into slot9[0..8] (a fixed-point accumulator, converted with
+/// the energy slots by k_fix_to_double). Every thread of the block must call it (as blockReduceAddEnergyFix).
+__device__ __forceinline__ void blockReduceAddVirialFix(const GfnffVirAcc& acc, double* slot9)
+{
+    __shared__ long long sh[9][32];
+    const int lane = threadIdx.x & 31;
+    const int warp_id = threadIdx.x >> 5;
+    const int num_warps = (blockDim.x + 31) >> 5;
+    #pragma unroll
+    for (int c = 0; c < 9; ++c) {
+        long long s = acc.v[c];
+        for (int off = 16; off > 0; off >>= 1) s += __shfl_down_sync(0xffffffffu, s, off);
+        if (lane == 0) sh[c][warp_id] = s;
+    }
+    __syncthreads();
+    if (warp_id == 0) {
+        #pragma unroll
+        for (int c = 0; c < 9; ++c) {
+            long long s = (lane < num_warps) ? sh[c][lane] : 0ll;
+            for (int off = 16; off > 0; off >>= 1) s += __shfl_down_sync(0xffffffffu, s, off);
+            if (lane == 0)
+                atomicAdd(reinterpret_cast<unsigned long long*>(slot9 + c), static_cast<unsigned long long>(s));
+        }
+    }
+}
+
+// ============================================================================
 // PBC: Minimum Image Convention (Claude Generated April 2026)
 // d_lattice[9]    — unit cell vectors in Bohr (column-major: col0=a, col1=b, col2=c)
 // d_lattice_inv[9]— inverse of d_lattice
@@ -262,6 +317,7 @@ __global__ void k_check_displacement(
 // Reference: ff_workspace_gfnff.cpp:calcD4Dispersion, Fortran gfnff_gdisp0.f90:365-377
 // ============================================================================
 
+template <bool VIRIAL>
 __global__ void k_dispersion(
     int n,
     const int*    __restrict__ idx_i,
@@ -278,9 +334,11 @@ __global__ void k_dispersion(
     const double* __restrict__ cz,
     double*                    dEdcn,
     double*                    grad,
-    double*                    energy)
+    double*                    energy,
+    double*                    virial)   ///< gpu_box S1: 9 fixed-point slots (VIRIAL instantiation only)
 {
     long long local_Efx = 0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
 
     // K2 (Oct 2026): grid-stride loop. With the full grid (gridDim*blockDim >= n) every thread
     // handles at most one pair, exactly as before; a capped grid (background launch) loops.
@@ -315,6 +373,7 @@ __global__ void k_dispersion(
 
             add_grad(grad, i,  fac*dx,  fac*dy,  fac*dz);
             add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+            if constexpr (VIRIAL) vir.row(dx, dy, dz, fac*dx, fac*dy, fac*dz);   // pair: d = x_i - x_j, G_i
 
             if (dc6dcn_ij && dEdcn) {
                 double disp_value = disp_sum * zetac6[tid];
@@ -325,6 +384,7 @@ __global__ void k_dispersion(
     }
 
     blockReduceAddEnergyFix(local_Efx, energy);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -334,6 +394,7 @@ __global__ void k_dispersion(
 // Reference: ff_workspace_gfnff.cpp:calcBondedRepulsion (lines 792-802)
 // ============================================================================
 
+template <bool VIRIAL>
 __global__ void k_repulsion(
     int n,
     const int*    __restrict__ idx_i,
@@ -345,10 +406,12 @@ __global__ void k_repulsion(
     const double* __restrict__ cy,
     const double* __restrict__ cz,
     double*                    grad,
-    double*                    energy)
+    double*                    energy,
+    double*                    virial)   ///< gpu_box S1 (VIRIAL instantiation only)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
 
     if (tid < n) {
         int i = idx_i[tid], j = idx_j[tid];
@@ -371,11 +434,13 @@ __global__ void k_repulsion(
                 double fac  = dEdr / rij;
                 add_grad(grad, i,  fac*dx,  fac*dy,  fac*dz);
                 add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+                if constexpr (VIRIAL) vir.row(dx, dy, dz, fac*dx, fac*dy, fac*dz);
             }
         }
     }
 
     blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -385,6 +450,7 @@ __global__ void k_repulsion(
 // depends on r and per-atom constants (rcov, fat) only: no CN chain rule. A pair without the blend flag is the
 // k_repulsion formula, including its NaN / exponent guard.
 // ============================================================================
+template <bool VIRIAL>
 __global__ void k_repulsion_blend(
     int n,
     const int*    __restrict__ idx_i,
@@ -401,10 +467,12 @@ __global__ void k_repulsion_blend(
     const double* __restrict__ cy,
     const double* __restrict__ cz,
     double*                    grad,
-    double*                    energy)
+    double*                    energy,
+    double*                    virial)   ///< gpu_box S1 (VIRIAL instantiation only)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
 
     if (tid < n) {
         int i = idx_i[tid], j = idx_j[tid];
@@ -447,11 +515,13 @@ __global__ void k_repulsion_blend(
                 double fac = dEdr / rij;
                 add_grad(grad, i,  fac*dx,  fac*dy,  fac*dz);
                 add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+                if constexpr (VIRIAL) vir.row(dx, dy, dz, fac*dx, fac*dy, fac*dz);
             }
         }
     }
 
     blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -809,6 +879,7 @@ __global__ void k_add_disp_parts(int N, int nparts, const double* __restrict__ g
 // Reference: ff_workspace_gfnff.cpp:calcBonds (lines 120-175)
 // ============================================================================
 
+template <bool VIRIAL>
 __global__ void k_bonds(
     int n,
     const int*    __restrict__ idx_i,
@@ -832,10 +903,12 @@ __global__ void k_bonds(
     double*                    grad,
     double*                    dEdcn,
     double*                    zz_hb,
-    double*                    energy)
+    double*                    energy,
+    double*                    virial)   ///< gpu_box S1 (VIRIAL instantiation only)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
 
     if (tid < n) {
         int i = idx_i[tid], j = idx_j[tid];
@@ -875,6 +948,7 @@ __global__ void k_bonds(
             double fac  = dEdr / rij;
             add_grad(grad, i,  fac*dx,  fac*dy,  fac*dz);
             add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+            if constexpr (VIRIAL) vir.row(dx, dy, dz, fac*dx, fac*dy, fac*dz);
 
             if (dEdcn && cn && r0_base_i[tid] > 0.0) {
                 double yy = -dEdr;
@@ -894,6 +968,7 @@ __global__ void k_bonds(
     }
 
     blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -987,7 +1062,7 @@ __device__ double cos_angle_grad(
 // verbatim (a rewrite through local arrays changed the FMA contraction of the bonded kernels by one fixed-point
 // quantum on urea197/peo201; the SASS of k_*<false> is compared against the pre-S1 plugin), the true instantiation
 // builds the CPU image frame. FFWorkspaceGPU launches k_*<true> only with an active cell.
-template <bool PBC>
+template <bool PBC, bool VIRIAL>
 __global__ void k_angles(
     int n,
     const int*    __restrict__ idx_i,
@@ -1003,10 +1078,12 @@ __global__ void k_angles(
     const double* __restrict__ cz,
     const double* __restrict__ rcov_d3,  // unused arg; uses constant d_rcov_d3 directly
     double*                    grad,
-    double*                    energy)
+    double*                    energy,
+    double*                    virial)   ///< gpu_box S1 (VIRIAL instantiation only, PBC true)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
 
     if (tid < n) {
         int i = idx_i[tid], j = idx_j[tid], k = idx_k[tid];
@@ -1113,10 +1190,15 @@ __global__ void k_angles(
             add_grad(grad, i, gi_x + t1_x, gi_y + t1_y, gi_z + t1_z);
             add_grad(grad, j, gj_x - t1_x - t2_x, gj_y - t1_y - t2_y, gj_z - t1_z - t2_z);
             add_grad(grad, k, gk_x + t2_x, gk_y + t2_y, gk_z + t2_z);
+            if constexpr (VIRIAL) {   // frame origin at the centre j: i at d_ij, k at d_kj
+                vir.row(dij_x, dij_y, dij_z, gi_x + t1_x, gi_y + t1_y, gi_z + t1_z);
+                vir.row(dkj_x, dkj_y, dkj_z, gk_x + t2_x, gk_y + t2_y, gk_z + t2_z);
+            }
         }
     }
 
     blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -1244,7 +1326,7 @@ __device__ double dihedral_angle_grad(
 // Reference: ff_workspace_gfnff.cpp:calcDihedrals (lines 299-380)
 // ============================================================================
 
-template <bool PBC>
+template <bool PBC, bool VIRIAL>
 __global__ void k_dihedrals(
     int n,
     const int*    __restrict__ idx_i,
@@ -1264,10 +1346,12 @@ __global__ void k_dihedrals(
     const double* __restrict__ cz,
     const double* __restrict__ rcov_d3_unused,
     double*                    grad,
-    double*                    energy)
+    double*                    energy,
+    double*                    virial)   ///< gpu_box S1 (VIRIAL instantiation only, PBC true)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
 
     if (tid < n) {
         int ai = idx_i[tid], aj = idx_j[tid], ak = idx_k[tid], al = idx_l[tid];
@@ -1355,6 +1439,9 @@ __global__ void k_dihedrals(
                          dEdphi * damp * derivate[a][0],
                          dEdphi * damp * derivate[a][1],
                          dEdphi * damp * derivate[a][2]);
+                if constexpr (VIRIAL)   // frame origin at slot 1 (j)
+                    vir.row(lx[a] - lx[1], ly[a] - ly[1], lz[a] - lz[1],
+                            dEdphi * damp * derivate[a][0], dEdphi * damp * derivate[a][1], dEdphi * damp * derivate[a][2]);
             }
 
             // Gradient from damping: E_raw * d(damp)/d(rXY²) * rXY_vec
@@ -1365,6 +1452,7 @@ __global__ void k_dihedrals(
                 double fac = E_raw * d2_ij * d_jk * d_kl;
                 add_grad(grad, ai,  fac*dx,  fac*dy,  fac*dz);
                 add_grad(grad, aj, -fac*dx, -fac*dy, -fac*dz);
+                if constexpr (VIRIAL) vir.row(dx, dy, dz, fac*dx, fac*dy, fac*dz);   // pair of the damping
             }
             {
                 double dx, dy, dz;
@@ -1373,6 +1461,7 @@ __global__ void k_dihedrals(
                 double fac = E_raw * d_ij * d2_jk * d_kl;
                 add_grad(grad, aj,  fac*dx,  fac*dy,  fac*dz);
                 add_grad(grad, ak, -fac*dx, -fac*dy, -fac*dz);
+                if constexpr (VIRIAL) vir.row(dx, dy, dz, fac*dx, fac*dy, fac*dz);   // pair of the damping
             }
             {
                 double dx, dy, dz;
@@ -1381,11 +1470,13 @@ __global__ void k_dihedrals(
                 double fac = E_raw * d_ij * d_jk * d2_kl;
                 add_grad(grad, ak,  fac*dx,  fac*dy,  fac*dz);
                 add_grad(grad, al, -fac*dx, -fac*dy, -fac*dz);
+                if constexpr (VIRIAL) vir.row(dx, dy, dz, fac*dx, fac*dy, fac*dz);   // pair of the damping
             }
         }
     }
 
     blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -1517,7 +1608,7 @@ __device__ double inversion_angle_grad(
 // Reference: ff_workspace_gfnff.cpp:calcInversions
 // ============================================================================
 
-template <bool PBC>
+template <bool PBC, bool VIRIAL>
 __global__ void k_inversions(
     int n,
     const int*    __restrict__ idx_i,
@@ -1538,10 +1629,12 @@ __global__ void k_inversions(
     const double* __restrict__ cy,
     const double* __restrict__ cz,
     double*                    grad,
-    double*                    energy)
+    double*                    energy,
+    double*                    virial)   ///< gpu_box S1 (VIRIAL instantiation only, PBC true)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
 
     if (tid < n) {
         int i = idx_i[tid], j = idx_j[tid], k = idx_k[tid], l = idx_l[tid];
@@ -1632,6 +1725,9 @@ __global__ void k_inversions(
                      dEdOmega * derivate[a][0],
                      dEdOmega * derivate[a][1],
                      dEdOmega * derivate[a][2]);
+            if constexpr (VIRIAL)   // frame origin at the centre i (slot 0)
+                vir.row(lx[a] - lx[0], ly[a] - ly[0], lz[a] - lz[0],
+                        dEdOmega * derivate[a][0], dEdOmega * derivate[a][1], dEdOmega * derivate[a][2]);
         }
 
         auto calc_ddamp = [&](double rsq, double ra, double rb) -> double {
@@ -1657,6 +1753,7 @@ __global__ void k_inversions(
             double fac = E_raw * dd_ij * damp_jk * damp_jl;
             add_grad(grad, i,  fac*dx,  fac*dy,  fac*dz);
             add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+            if constexpr (VIRIAL) vir.row(dx, dy, dz, fac*dx, fac*dy, fac*dz);   // pair of the damping
         }
         {
             double dx, dy, dz;
@@ -1665,6 +1762,7 @@ __global__ void k_inversions(
             double fac = E_raw * damp_ij * dd_jk * damp_jl;
             add_grad(grad, k,  fac*dx,  fac*dy,  fac*dz);
             add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+            if constexpr (VIRIAL) vir.row(dx, dy, dz, fac*dx, fac*dy, fac*dz);   // pair of the damping
         }
         {
             double dx, dy, dz;
@@ -1673,10 +1771,12 @@ __global__ void k_inversions(
             double fac = E_raw * damp_ij * damp_jk * dd_jl;
             add_grad(grad, l,  fac*dx,  fac*dy,  fac*dz);
             add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+            if constexpr (VIRIAL) vir.row(dx, dy, dz, fac*dx, fac*dy, fac*dz);   // pair of the damping
         }
     }
 
     blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // Claude Generated (Nov 2026, S1): the cell symbols live in this translation unit; a cudaMemcpyToSymbol on an
@@ -1765,7 +1865,7 @@ __device__ __forceinline__ double d_charge_scaling(double q, double st, double s
 // Reference: ff_workspace_gfnff.cpp:calcSTorsions (lines 611-648)
 // ============================================================================
 
-template <bool PBC>
+template <bool PBC, bool VIRIAL>
 __global__ void k_storsions(
     int n,
     const int*    __restrict__ idx_i,
@@ -1777,10 +1877,12 @@ __global__ void k_storsions(
     const double* __restrict__ cy,
     const double* __restrict__ cz,
     double*                    grad,
-    double*                    energy)
+    double*                    energy,
+    double*                    virial)   ///< gpu_box S1 (VIRIAL instantiation only, PBC true)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
 
     if (tid < n) {
         int ai = idx_i[tid], aj = idx_j[tid], ak = idx_k[tid], al = idx_l[tid];
@@ -1788,8 +1890,8 @@ __global__ void k_storsions(
         // Nov 2026 (S1, PBC): local image frame as in k_dihedrals (CPU calcSTorsions, placeChainOfFour)
         double derivate[4][3];
         double phi;
+        [[maybe_unused]] double lx[4], ly[4], lz[4];   // gpu_box S1: frame kept for the virial rows (was block-local)
         if constexpr (PBC) {
-            double lx[4], ly[4], lz[4];
             micChainOfFour(cx, cy, cz, ai, aj, ak, al, lx, ly, lz);
             phi = dihedral_angle_grad(lx, ly, lz, 0, 1, 2, 3, derivate, true);
         } else {
@@ -1806,10 +1908,14 @@ __global__ void k_storsions(
                      dEdphi * derivate[a][0],
                      dEdphi * derivate[a][1],
                      dEdphi * derivate[a][2]);
+            if constexpr (VIRIAL)   // frame origin at slot 1
+                vir.row(lx[a] - lx[1], ly[a] - ly[1], lz[a] - lz[1],
+                        dEdphi * derivate[a][0], dEdphi * derivate[a][1], dEdphi * derivate[a][2]);
         }
     }
 
     blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -1819,6 +1925,7 @@ __global__ void k_storsions(
 // Reference: ff_workspace_gfnff.cpp:calcBATM (lines 1652-1726)
 // ============================================================================
 
+template <bool VIRIAL>
 __global__ void k_batm(
     int n,
     const int*    __restrict__ idx_i,
@@ -1832,10 +1939,12 @@ __global__ void k_batm(
     const double* __restrict__ cz,
     const double* __restrict__ topo_charges,
     double*                    grad,
-    double*                    energy)
+    double*                    energy,
+    double*                    virial)   ///< gpu_box S1 (VIRIAL instantiation only; plain distances like the CPU BATM)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
 
     if (tid < n) {
         int i = idx_i[tid], j = idx_j[tid], k = idx_k[tid];
@@ -1894,10 +2003,15 @@ __global__ void k_batm(
             add_grad(grad, j, -fij*rij_x + fjk*rjk_x, -fij*rij_y + fjk*rjk_y, -fij*rij_z + fjk*rjk_z);
             add_grad(grad, k, -fik*rik_x - fjk*rjk_x, -fik*rik_y - fjk*rjk_y, -fik*rik_z - fjk*rjk_z);
             add_grad(grad, i,  fij*rij_x + fik*rik_x,  fij*rij_y + fik*rik_y,  fij*rij_z + fik*rik_z);
+            if constexpr (VIRIAL) {   // origin at i: j at r_ij, k at r_ik (plain vectors, as calcBATM)
+                vir.row(rij_x, rij_y, rij_z, -fij*rij_x + fjk*rjk_x, -fij*rij_y + fjk*rjk_y, -fij*rij_z + fjk*rjk_z);
+                vir.row(rik_x, rik_y, rik_z, -fik*rik_x - fjk*rjk_x, -fik*rik_y - fjk*rjk_y, -fik*rik_z - fjk*rjk_z);
+            }
         }
     }
 
     blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -2099,7 +2213,7 @@ __global__ void k_atm(
 // Reference: ff_workspace_gfnff.cpp:calcHalogenBonds (lines 1402-1510)
 // ============================================================================
 
-template <bool PBC>
+template <bool PBC, bool VIRIAL>
 __global__ void k_xbonds(
     int n,
     const int*    __restrict__ idx_i,
@@ -2115,10 +2229,12 @@ __global__ void k_xbonds(
     const double* __restrict__ cy,
     const double* __restrict__ cz,
     double*                    grad,
-    double*                    energy)
+    double*                    energy,
+    double*                    virial)   ///< gpu_box S1 (VIRIAL instantiation only, PBC true)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
 
     if (tid < n) {
         const double XB_SCUT_D = 5.0;
@@ -2224,11 +2340,22 @@ __global__ void k_xbonds(
                 add_grad(grad, B, dE_drXB * rXB_x * inv_rXB + dE_drAB * rAB_x * inv_rAB,
                                   dE_drXB * rXB_y * inv_rXB + dE_drAB * rAB_y * inv_rAB,
                                   dE_drXB * rXB_z * inv_rXB + dE_drAB * rAB_z * inv_rAB);
+                if constexpr (VIRIAL) {   // origin at X: A at x_A - x_X = -r_AX, B at r_XB
+                    vir.row(-rAX_x, -rAX_y, -rAX_z,
+                            -dE_drAX * rAX_x * inv_rAX - dE_drAB * rAB_x * inv_rAB,
+                            -dE_drAX * rAX_y * inv_rAX - dE_drAB * rAB_y * inv_rAB,
+                            -dE_drAX * rAX_z * inv_rAX - dE_drAB * rAB_z * inv_rAB);
+                    vir.row(rXB_x, rXB_y, rXB_z,
+                            dE_drXB * rXB_x * inv_rXB + dE_drAB * rAB_x * inv_rAB,
+                            dE_drXB * rXB_y * inv_rXB + dE_drAB * rAB_y * inv_rAB,
+                            dE_drXB * rXB_z * inv_rXB + dE_drAB * rAB_z * inv_rAB);
+                }
             }
         }
     }
 
     blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -2394,7 +2521,7 @@ __global__ void k_gather_hb_charges(
     }
 }
 
-template <bool PBC>
+template <bool PBC, bool VIRIAL>
 __global__ void k_hbonds(
     int n,
     const int*    __restrict__ idx_i,
@@ -2424,10 +2551,12 @@ __global__ void k_hbonds(
     const double* __restrict__ cz,
     double*                    grad,
     double*                    energy,
-    double*       __restrict__ e_triple)
+    double*       __restrict__ e_triple,
+    double*                    virial)   ///< gpu_box S1 (VIRIAL instantiation only, PBC true; frame origin at H)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
 
     if (tid < n) {
 
@@ -2752,6 +2881,8 @@ __global__ void k_hbonds(
                 double dgb_nb_x = gi_nb * drbnb_x, dgb_nb_y = gi_nb * drbnb_y, dgb_nb_z = gi_nb * drbnb_z;
                 gb_x += dgb_nb_x; gb_y += dgb_nb_y; gb_z += dgb_nb_z;
                 add_grad(grad, nb, -dga_nb_x - dgb_nb_x, -dga_nb_y - dgb_nb_y, -dga_nb_z - dgb_nb_z);
+                if constexpr (VIRIAL)
+                    vir.row(nbx - hx, nby - hy, nbz - hz, -dga_nb_x - dgb_nb_x, -dga_nb_y - dgb_nb_y, -dga_nb_z - dgb_nb_z);
             }
         }
 
@@ -2812,6 +2943,8 @@ __global__ void k_hbonds(
             // gangl_3body: row0=B, row1=C, row2=H
             gb_x += bterm_c3 * dedb_x; gb_y += bterm_c3 * dedb_y; gb_z += bterm_c3 * dedb_z;
             add_grad(grad, C_idx, bterm_c3 * (-deda_x), bterm_c3 * (-deda_y), bterm_c3 * (-deda_z));
+            if constexpr (VIRIAL)
+                vir.row(C_x - hx, C_y - hy, C_z - hz, bterm_c3 * (-deda_x), bterm_c3 * (-deda_y), bterm_c3 * (-deda_z));
             gh_x += bterm_c3 * (-dedc_x); gh_y += bterm_c3 * (-dedc_y); gh_z += bterm_c3 * (-dedc_z);
 
             // Torsion gradient: D-B-C-H for each neighbor of C
@@ -2827,10 +2960,12 @@ __global__ void k_hbonds(
 
                 double derivate[4][3];
                 double phi;
+                [[maybe_unused]] double dfx = 0.0, dfy = 0.0, dfz = 0.0;   // gpu_box S1: frame position of D (virial)
                 if constexpr (PBC) {
                     double tx[4] = { 0.0, bx, C_x, hx }, ty[4] = { 0.0, by, C_y, hy }, tz[4] = { 0.0, bz, C_z, hz };
                     micPlace(cx, cy, cz, D_idx, C_x, C_y, C_z, tx[0], ty[0], tz[0]);   // D next to C
                     phi = dihedral_angle_grad(tx, ty, tz, 0, 1, 2, 3, derivate, true);
+                    if constexpr (VIRIAL) { dfx = tx[0]; dfy = ty[0]; dfz = tz[0]; }
                 } else {
                     phi = dihedral_angle_grad(cx, cy, cz, D_idx, B, C_idx, H, derivate, true);
                 }
@@ -2849,6 +2984,10 @@ __global__ void k_hbonds(
                 add_grad(grad, D_idx, t_k * dij * derivate[0][0], t_k * dij * derivate[0][1], t_k * dij * derivate[0][2]);
                 gb_x += t_k * dij * derivate[1][0]; gb_y += t_k * dij * derivate[1][1]; gb_z += t_k * dij * derivate[1][2];
                 add_grad(grad, C_idx, t_k * dij * derivate[2][0], t_k * dij * derivate[2][1], t_k * dij * derivate[2][2]);
+                if constexpr (VIRIAL) {
+                    vir.row(dfx - hx, dfy - hy, dfz - hz, t_k * dij * derivate[0][0], t_k * dij * derivate[0][1], t_k * dij * derivate[0][2]);
+                    vir.row(C_x - hx, C_y - hy, C_z - hz, t_k * dij * derivate[2][0], t_k * dij * derivate[2][1], t_k * dij * derivate[2][2]);
+                }
                 gh_x += t_k * dij * derivate[3][0]; gh_y += t_k * dij * derivate[3][1]; gh_z += t_k * dij * derivate[3][2];
             }
         }
@@ -2908,6 +3047,11 @@ __global__ void k_hbonds(
                 for (int ni = 0; ni < nbb_lp_c4; ++ni) {
                     int nb = nb_B_flat[nb_off + ni];
                     add_grad(grad, nb, -gnb_share_x, -gnb_share_y, -gnb_share_z);
+                    if constexpr (VIRIAL) {   // the neighbour image next to B, as in the energy part
+                        double nbx, nby, nbz;
+                        micPlace(cx, cy, cz, nb, bx, by, bz, nbx, nby, nbz);
+                        vir.row(nbx - hx, nby - hy, nbz - hz, -gnb_share_x, -gnb_share_y, -gnb_share_z);
+                    }
                 }
             }
         }
@@ -2971,6 +3115,10 @@ __global__ void k_hbonds(
     add_grad(grad, A, ga_x, ga_y, ga_z);
     add_grad(grad, B, gb_x, gb_y, gb_z);
     add_grad(grad, H, gh_x, gh_y, gh_z);
+    if constexpr (VIRIAL) {   // H is the origin of the frame
+        vir.row(ax - hx, ay - hy, az - hz, ga_x, ga_y, ga_z);
+        vir.row(bx - hx, by - hy, bz - hz, gb_x, gb_y, gb_z);
+    }
 
     } // expo <= 15.0
     } // r_AB in range
@@ -2983,6 +3131,7 @@ __global__ void k_hbonds(
     } // tid < n
 
     blockReduceAddEnergy(local_E, energy);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -3117,6 +3266,9 @@ __global__ GFNFF_KERNEL_BOUNDS void k_coulomb_postprocess(
 //   grad_i += fac * (ri - rj),  grad_j -= fac * (ri - rj)
 // Reference: gfnff_method.cpp:calculateCoordinationNumberDerivatives
 // ============================================================================
+// gpu_box S1 (Nov 2026): VIRIAL instantiation without the early returns (every thread reaches the block reduction);
+// the false instantiation keeps them, statement for statement the former kernel.
+template <bool VIRIAL>
 __global__ void k_cn_chainrule(
     int n_pairs,
     const int*    __restrict__ idx_i,
@@ -3128,10 +3280,15 @@ __global__ void k_cn_chainrule(
     const double* __restrict__ dEdcn,
     const double* __restrict__ dlogdcn,
     double*                    grad,
-    double        kn)
+    double        kn,
+    double*                    virial)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= n_pairs) return;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
+    if constexpr (!VIRIAL) {
+        if (tid >= n_pairs) return;
+    }
+    if (tid < n_pairs) {
 
     int i = idx_i[tid], j = idx_j[tid];
     double dx = cx[i] - cx[j];
@@ -3140,7 +3297,10 @@ __global__ void k_cn_chainrule(
     applyMIC(dx, dy, dz);
     double r2 = dx*dx + dy*dy + dz*dz;
     double rij = sqrt(r2);
-    if (rij < 1e-10) return;
+    if constexpr (!VIRIAL) {
+        if (rij < 1e-10) return;
+    }
+    if (rij >= 1e-10) {
 
     double rcov = rcov_sum[tid];
     double dr = (rij - rcov) / rcov;
@@ -3164,6 +3324,10 @@ __global__ void k_cn_chainrule(
 
     add_grad(grad, i,  fac * dx,  fac * dy,  fac * dz);
     add_grad(grad, j, -fac * dx, -fac * dy, -fac * dz);
+    if constexpr (VIRIAL) vir.row(dx, dy, dz, fac * dx, fac * dy, fac * dz);
+    }   // rij >= 1e-10
+    }   // tid < n_pairs
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -3178,6 +3342,7 @@ __global__ void k_cn_chainrule(
 //
 // Reference: Fortran gfnff_engrad.F90:1054-1063 (egbond_hb, hb_dcn term)
 // ============================================================================
+template <bool VIRIAL>   // gpu_box S1: as k_cn_chainrule
 __global__ void k_hb_alpha_chainrule(
     int n_pairs,
     const int*    __restrict__ idx_H,
@@ -3188,10 +3353,15 @@ __global__ void k_hb_alpha_chainrule(
     const double* __restrict__ cz,
     const double* __restrict__ zz_hb,
     double*                    grad,
-    double        kn)
+    double        kn,
+    double*                    virial)
 {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= n_pairs) return;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
+    if constexpr (!VIRIAL) {
+        if (tid >= n_pairs) return;
+    }
+    if (tid < n_pairs) {
 
     int H = idx_H[tid], B = idx_B[tid];
     double dx = cx[H] - cx[B];
@@ -3200,7 +3370,10 @@ __global__ void k_hb_alpha_chainrule(
     applyMIC(dx, dy, dz);
     double r2 = dx*dx + dy*dy + dz*dz;
     double rij = sqrt(r2);
-    if (rij < 1e-10) return;
+    if constexpr (!VIRIAL) {
+        if (rij < 1e-10) return;
+    }
+    if (rij >= 1e-10) {
 
     double rcov = rcov_sum[tid];
     double dr = (rij - rcov) / rcov;
@@ -3214,6 +3387,10 @@ __global__ void k_hb_alpha_chainrule(
     double fac = zz_hb[H] * dSdr / rij;
     add_grad(grad, H,  fac*dx,  fac*dy,  fac*dz);
     add_grad(grad, B, -fac*dx, -fac*dy, -fac*dz);
+    if constexpr (VIRIAL) vir.row(dx, dy, dz, fac*dx, fac*dy, fac*dz);
+    }   // rij >= 1e-10
+    }   // tid < n_pairs
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
 }
 
 // ============================================================================
@@ -4867,15 +5044,18 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_d4_tail_W(
     W[t] = acc;
 }
 
+template <bool SPLIT8>   // gpu_box S1: true also sums the C8 part alone into energy8 (pressure_lrc); false = the former kernel
 __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_d4_tail_atoms(
     int N, int K, const int* __restrict__ slot_of_atom, const int* __restrict__ slot_elem,
     const int* __restrict__ nref_slot, const double* __restrict__ sqz_slot, const double* __restrict__ zeta,
     const double* __restrict__ gw, const double* __restrict__ dgw, const double* __restrict__ c6_flat,
     const double* __restrict__ W, double pref6, double pref8, int want_grad,
-    double* __restrict__ dEdcn, double* __restrict__ energy)
+    double* __restrict__ dEdcn, double* __restrict__ energy,
+    double* __restrict__ energy8)   ///< gpu_box S1: nullable; the C8 part alone (pressure_lrc needs E6 and E8 apart)
 {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     double local_E = 0.0;
+    [[maybe_unused]] double local_E8 = 0.0;
     if (i < N) {
         const int si = slot_of_atom[i];
         const int ei = slot_elem[si] - 1;
@@ -4902,10 +5082,15 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_d4_tail_atoms(
         const double zi = zeta[i];
         const double r4 = 3.0 * sqz_slot[si];
         local_E = pref6 * (zi * c6sum) + pref8 * (zi * r4 * c8sum);
+        if constexpr (SPLIT8) local_E8 = pref8 * (zi * r4 * c8sum);
         if (want_grad)
             fix_add(&dEdcn[i], 2.0 * zi * (pref6 * d6sum + pref8 * r4 * d8sum), GFNFF_FIX_FORCE);
     }
     blockReduceAddEnergy(local_E, energy);
+    if constexpr (SPLIT8) {
+        __syncthreads();
+        blockReduceAddEnergy(local_E8, energy8);
+    }
 }
 
 // Claude Generated (Oct 2026): host access to d_gfnff_fix_bad, which lives in this translation unit only.
@@ -4927,38 +5112,279 @@ void gfnffFixBadReset()
 // instantiated here (nvcc gives the host stubs of template kernels hidden visibility, so another translation unit
 // cannot launch them); pbc false launches the former kernel, true the image-frame variant.
 // ============================================================================
-void launch_k_angles(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* ati, const int* atj, const int* atk, const double* fc, const double* theta0, const double* cx, const double* cy, const double* cz, const double* rcov_d3, double* grad, double* energy)
+void launch_k_angles(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* ati, const int* atj, const int* atk, const double* fc, const double* theta0, const double* cx, const double* cy, const double* cz, const double* rcov_d3, double* grad, double* energy, double* virial)
 {
-    if (pbc) k_angles<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, ati, atj, atk, fc, theta0, cx, cy, cz, rcov_d3, grad, energy);
-    else     k_angles<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, ati, atj, atk, fc, theta0, cx, cy, cz, rcov_d3, grad, energy);
+    if (pbc && virial) k_angles<true, true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, ati, atj, atk, fc, theta0, cx, cy, cz, rcov_d3, grad, energy, virial);
+    else if (pbc)      k_angles<true, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, ati, atj, atk, fc, theta0, cx, cy, cz, rcov_d3, grad, energy, nullptr);
+    else               k_angles<false, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, ati, atj, atk, fc, theta0, cx, cy, cz, rcov_d3, grad, energy, nullptr);
 }
 
-void launch_k_dihedrals(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const int* ati, const int* atj, const int* atk, const int* atl, const double* V, const double* phi0, const double* n_period, const int* is_nci, const double* cx, const double* cy, const double* cz, const double* rcov_d3_unused, double* grad, double* energy)
+void launch_k_dihedrals(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const int* ati, const int* atj, const int* atk, const int* atl, const double* V, const double* phi0, const double* n_period, const int* is_nci, const double* cx, const double* cy, const double* cz, const double* rcov_d3_unused, double* grad, double* energy, double* virial)
 {
-    if (pbc) k_dihedrals<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, V, phi0, n_period, is_nci, cx, cy, cz, rcov_d3_unused, grad, energy);
-    else     k_dihedrals<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, V, phi0, n_period, is_nci, cx, cy, cz, rcov_d3_unused, grad, energy);
+    if (pbc && virial) k_dihedrals<true, true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, V, phi0, n_period, is_nci, cx, cy, cz, rcov_d3_unused, grad, energy, virial);
+    else if (pbc)      k_dihedrals<true, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, V, phi0, n_period, is_nci, cx, cy, cz, rcov_d3_unused, grad, energy, nullptr);
+    else               k_dihedrals<false, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, V, phi0, n_period, is_nci, cx, cy, cz, rcov_d3_unused, grad, energy, nullptr);
 }
 
-void launch_k_inversions(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const int* ati, const int* atj, const int* atk, const int* atl, const double* fc, const double* omega0, const double* C0, const double* C1, const double* C2, const int* potential_type, const double* cx, const double* cy, const double* cz, double* grad, double* energy)
+void launch_k_inversions(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const int* ati, const int* atj, const int* atk, const int* atl, const double* fc, const double* omega0, const double* C0, const double* C1, const double* C2, const int* potential_type, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* virial)
 {
-    if (pbc) k_inversions<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, fc, omega0, C0, C1, C2, potential_type, cx, cy, cz, grad, energy);
-    else     k_inversions<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, fc, omega0, C0, C1, C2, potential_type, cx, cy, cz, grad, energy);
+    if (pbc && virial) k_inversions<true, true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, fc, omega0, C0, C1, C2, potential_type, cx, cy, cz, grad, energy, virial);
+    else if (pbc)      k_inversions<true, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, fc, omega0, C0, C1, C2, potential_type, cx, cy, cz, grad, energy, nullptr);
+    else               k_inversions<false, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, ati, atj, atk, atl, fc, omega0, C0, C1, C2, potential_type, cx, cy, cz, grad, energy, nullptr);
 }
 
-void launch_k_storsions(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const double* erefhalf, const double* cx, const double* cy, const double* cz, double* grad, double* energy)
+void launch_k_storsions(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const double* erefhalf, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* virial)
 {
-    if (pbc) k_storsions<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, erefhalf, cx, cy, cz, grad, energy);
-    else     k_storsions<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, erefhalf, cx, cy, cz, grad, energy);
+    if (pbc && virial) k_storsions<true, true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, erefhalf, cx, cy, cz, grad, energy, virial);
+    else if (pbc)      k_storsions<true, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, erefhalf, cx, cy, cz, grad, energy, nullptr);
+    else               k_storsions<false, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, idx_l, erefhalf, cx, cy, cz, grad, energy, nullptr);
 }
 
-void launch_k_xbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_X, const double* q_B, const double* acidity_X, const double* r_cut, const double* cx, const double* cy, const double* cz, double* grad, double* energy)
+void launch_k_xbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_X, const double* q_B, const double* acidity_X, const double* r_cut, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* virial)
 {
-    if (pbc) k_xbonds<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_X, q_B, acidity_X, r_cut, cx, cy, cz, grad, energy);
-    else     k_xbonds<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_X, q_B, acidity_X, r_cut, cx, cy, cz, grad, energy);
+    if (pbc && virial) k_xbonds<true, true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_X, q_B, acidity_X, r_cut, cx, cy, cz, grad, energy, virial);
+    else if (pbc)      k_xbonds<true, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_X, q_B, acidity_X, r_cut, cx, cy, cz, grad, energy, nullptr);
+    else               k_xbonds<false, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_X, q_B, acidity_X, r_cut, cx, cy, cz, grad, energy, nullptr);
 }
 
-void launch_k_hbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_H, const double* q_A, const double* q_B, const double* basicity_A, const double* basicity_B, const double* acidity_A, const double* acidity_B, const double* r_cut, const int* case_type, const int* nb_B_offset, const int* nb_B_count, const int* nb_B_flat, const int* acceptor_parent, const int* nb_C_offset, const int* nb_C_count, const int* nb_C_flat, const double* repz_B, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* e_triple)
+void launch_k_hbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_H, const double* q_A, const double* q_B, const double* basicity_A, const double* basicity_B, const double* acidity_A, const double* acidity_B, const double* r_cut, const int* case_type, const int* nb_B_offset, const int* nb_B_count, const int* nb_B_flat, const int* acceptor_parent, const int* nb_C_offset, const int* nb_C_count, const int* nb_C_flat, const double* repz_B, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* e_triple, double* virial)
 {
-    if (pbc) k_hbonds<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple);
-    else     k_hbonds<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple);
+    if (pbc && virial) k_hbonds<true, true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple, virial);
+    else if (pbc)      k_hbonds<true, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple, nullptr);
+    else               k_hbonds<false, false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A, acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat, repz_B, cx, cy, cz, grad, energy, e_triple, nullptr);
+}
+
+// ============================================================================
+// Claude Generated (Nov 2026, gpu_box S1): launch wrappers of the VIRIAL-templated kernels (same reason as above);
+// virial (energy8 for the tail) nullptr launches the former kernel.
+// ============================================================================
+void launch_k_dispersion(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const double* C6, const double* r4r2ij, const double* r0_sq, const double* zetac6, const double* r_cut, const double* dc6dcn_ij, const double* dc6dcn_ji, const double* cx, const double* cy, const double* cz, double* dEdcn, double* grad, double* energy)
+{
+    if (virial) k_dispersion<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, C6, r4r2ij, r0_sq, zetac6, r_cut, dc6dcn_ij, dc6dcn_ji, cx, cy, cz, dEdcn, grad, energy, virial);
+    else        k_dispersion<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, C6, r4r2ij, r0_sq, zetac6, r_cut, dc6dcn_ij, dc6dcn_ji, cx, cy, cz, dEdcn, grad, energy, nullptr);
+}
+
+void launch_k_repulsion(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const double* alpha, const double* repab, const double* r_cut, const double* cx, const double* cy, const double* cz, double* grad, double* energy)
+{
+    if (virial) k_repulsion<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, alpha, repab, r_cut, cx, cy, cz, grad, energy, virial);
+    else        k_repulsion<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, alpha, repab, r_cut, cx, cy, cz, grad, energy, nullptr);
+}
+
+void launch_k_repulsion_blend(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const double* alpha, const double* repab, const double* r_cut, const int* blend, const double* blend_par, const double* rcov, const double* fat, double center, double width, const double* cx, const double* cy, const double* cz, double* grad, double* energy)
+{
+    if (virial) k_repulsion_blend<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, alpha, repab, r_cut, blend, blend_par, rcov, fat, center, width, cx, cy, cz, grad, energy, virial);
+    else        k_repulsion_blend<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, alpha, repab, r_cut, blend, blend_par, rcov, fat, center, width, cx, cy, cz, grad, energy, nullptr);
+}
+
+void launch_k_bonds(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const double* r0, const double* r0_base_i, const double* r0_base_j, const double* cnfak_i, const double* cnfak_j, const double* rabshift, const double* ff, const double* fc, const double* alpha, const int* nr_hb, const double* hb_cn_H, const int* hb_H_atom, const double* cx, const double* cy, const double* cz, const double* cn, double* grad, double* dEdcn, double* zz_hb, double* energy)
+{
+    if (virial) k_bonds<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, r0, r0_base_i, r0_base_j, cnfak_i, cnfak_j, rabshift, ff, fc, alpha, nr_hb, hb_cn_H, hb_H_atom, cx, cy, cz, cn, grad, dEdcn, zz_hb, energy, virial);
+    else        k_bonds<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, r0, r0_base_i, r0_base_j, cnfak_i, cnfak_j, rabshift, ff, fc, alpha, nr_hb, hb_cn_H, hb_H_atom, cx, cy, cz, cn, grad, dEdcn, zz_hb, energy, nullptr);
+}
+
+void launch_k_batm(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const double* zb3atm_i, const double* zb3atm_j, const double* zb3atm_k, const double* cx, const double* cy, const double* cz, const double* topo_charges, double* grad, double* energy)
+{
+    if (virial) k_batm<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, zb3atm_i, zb3atm_j, zb3atm_k, cx, cy, cz, topo_charges, grad, energy, virial);
+    else        k_batm<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, idx_k, zb3atm_i, zb3atm_j, zb3atm_k, cx, cy, cz, topo_charges, grad, energy, nullptr);
+}
+
+void launch_k_cn_chainrule(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n_pairs, const int* idx_i, const int* idx_j, const double* rcov_sum, const double* cx, const double* cy, const double* cz, const double* dEdcn, const double* dlogdcn, double* grad, double kn)
+{
+    if (virial) k_cn_chainrule<true><<<grid, block, 0, stream>>>(n_pairs, idx_i, idx_j, rcov_sum, cx, cy, cz, dEdcn, dlogdcn, grad, kn, virial);
+    else        k_cn_chainrule<false><<<grid, block, 0, stream>>>(n_pairs, idx_i, idx_j, rcov_sum, cx, cy, cz, dEdcn, dlogdcn, grad, kn, nullptr);
+}
+
+void launch_k_hb_alpha_chainrule(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n_pairs, const int* idx_H, const int* idx_B, const double* rcov_sum, const double* cx, const double* cy, const double* cz, const double* zz_hb, double* grad, double kn)
+{
+    if (virial) k_hb_alpha_chainrule<true><<<grid, block, 0, stream>>>(n_pairs, idx_H, idx_B, rcov_sum, cx, cy, cz, zz_hb, grad, kn, virial);
+    else        k_hb_alpha_chainrule<false><<<grid, block, 0, stream>>>(n_pairs, idx_H, idx_B, rcov_sum, cx, cy, cz, zz_hb, grad, kn, nullptr);
+}
+
+void launch_k_d4_tail_atoms(double* energy8, dim3 grid, dim3 block, cudaStream_t stream, int N, int K, const int* slot_of_atom, const int* slot_elem, const int* nref_slot, const double* sqz_slot, const double* zeta, const double* gw, const double* dgw, const double* c6_flat, const double* W, double pref6, double pref8, int want_grad, double* dEdcn, double* energy)
+{
+    if (energy8) k_d4_tail_atoms<true><<<grid, block, 0, stream>>>(N, K, slot_of_atom, slot_elem, nref_slot, sqz_slot, zeta, gw, dgw, c6_flat, W, pref6, pref8, want_grad, dEdcn, energy, energy8);
+    else         k_d4_tail_atoms<false><<<grid, block, 0, stream>>>(N, K, slot_of_atom, slot_elem, nref_slot, sqz_slot, zeta, gw, dgw, c6_flat, W, pref6, pref8, want_grad, dEdcn, energy, nullptr);
+}
+
+// ============================================================================
+// Reciprocal Ewald sum on the device (Claude Generated, Nov 2026, gpu_box S2a; docs/REV_GFNFF_GPU.md section 8)
+// The same sum as curcuma::ewald::EwaldSum::reciprocalRange / reciprocalVirialRange (ewald.cpp), k vectors of the half
+// space in the host's order with the host's weights (already doubled for -k):
+//   e_k(r_i) = exp(i k.r_i) from per-axis phase factors exp(i 2 pi n x_a / L_a) (the host's recurrence, n = 0..nmax_a,
+//              negative n by conjugation), multiplied in the host's order (x * y) * z,
+//   S(k) = sum_i q_i e_k(r_i),  E = sum_k w_k |S(k)|^2,  phi_i = sum_k 2 w_k Re(conj(e_ik) S(k)),
+//   dE/dr_i = sum_k 2 w_k q_i k Im(conj(e_ik) S(k)),  Xi_ab = sum_k w_k |S|^2 [delta_ab - 2 k_a k_b (1/k^2 + 1/(4 a^2))].
+// Every sum has a fixed order (per-k block tree reduction for S, per-atom sequential k chunks summed in chunk order for phi
+// and the gradient, one block for E and Xi), so the result is reproducible; it differs from the host by the summation order.
+// ============================================================================
+namespace {
+__device__ __forceinline__ void ekPhase(const double* __restrict__ tab, int base0, int base1, int base2,
+                                        int nn0, int nn1, int nn2, int N, int i, int nx, int ny, int nz,
+                                        double& er, double& ei)
+{
+    const int ax = nx >= 0 ? nx : -nx, ay = ny >= 0 ? ny : -ny, az = nz >= 0 ? nz : -nz;
+    const double xr = tab[base0 + ax * N + i], xim = (nx >= 0 ? 1.0 : -1.0) * tab[base0 + nn0 * N + ax * N + i];
+    const double yr = tab[base1 + ay * N + i], yim = (ny >= 0 ? 1.0 : -1.0) * tab[base1 + nn1 * N + ay * N + i];
+    const double zr = tab[base2 + az * N + i], zim = (nz >= 0 ? 1.0 : -1.0) * tab[base2 + nn2 * N + az * N + i];
+    const double pr = xr * yr - xim * yim;
+    const double pi = xr * yim + xim * yr;
+    er = pr * zr - pi * zim;
+    ei = pr * zim + pi * zr;
+}
+
+/// one thread per (atom, axis): cos/sin(2 pi n x_a / L_a), n = 0..nmax_a, by the host's recurrence
+__global__ void k_ewald_phase(int N, int nmax0, int nmax1, int nmax2, double il0, double il1, double il2,
+                              const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+                              double* __restrict__ tab)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= 3 * N) return;
+    const int a = t / N, i = t % N;
+    const int nmax = a == 0 ? nmax0 : (a == 1 ? nmax1 : nmax2);
+    const double il = a == 0 ? il0 : (a == 1 ? il1 : il2);
+    const double x = a == 0 ? cx[i] : (a == 1 ? cy[i] : cz[i]);
+    const int base = a == 0 ? 0 : (a == 1 ? 2 * (nmax0 + 1) * N : 2 * (nmax0 + 1) * N + 2 * (nmax1 + 1) * N);
+    const int nn = nmax + 1;
+    double* re = tab + base;
+    double* im = tab + base + nn * N;
+    const double ph = 2.0 * 3.14159265358979323846 * x * il;
+    const double c1 = cos(ph), s1 = sin(ph);
+    double c = 1.0, sn = 0.0;
+    re[i] = 1.0; im[i] = 0.0;
+    for (int n = 1; n < nn; ++n) {
+        const double cn = c * c1 - sn * s1;
+        const double snn = c * s1 + sn * c1;
+        c = cn; sn = snn;
+        re[n * N + i] = c;
+        im[n * N + i] = sn;
+    }
+}
+
+/// one block per k vector: S(k) = sum_i q_i e_k(r_i) (block tree reduction, fixed order)
+__global__ void k_ewald_sk(int nk, int N, const int* __restrict__ kn, const double* __restrict__ tab,
+                           int base1, int base2, int nn0, int nn1, int nn2,
+                           const double* __restrict__ q, double* __restrict__ S)
+{
+    __shared__ double shr[256], shi[256];
+    const int k = blockIdx.x;
+    if (k >= nk) return;
+    const int nx = kn[3 * k], ny = kn[3 * k + 1], nz = kn[3 * k + 2];
+    double sr = 0.0, si = 0.0;
+    for (int i = threadIdx.x; i < N; i += blockDim.x) {
+        double er, ei;
+        ekPhase(tab, 0, base1, base2, nn0, nn1, nn2, N, i, nx, ny, nz, er, ei);
+        sr += q[i] * er;
+        si += q[i] * ei;
+    }
+    shr[threadIdx.x] = sr; shi[threadIdx.x] = si;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (threadIdx.x < s) { shr[threadIdx.x] += shr[threadIdx.x + s]; shi[threadIdx.x] += shi[threadIdx.x + s]; }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) { S[2 * k] = shr[0]; S[2 * k + 1] = shi[0]; }
+}
+
+/// thread (atom i, chunk c): partial phi_i (mode 0) or partial dE/dr_i (mode 1, 3 components) over the chunk's k range
+__global__ void k_ewald_atoms(int nk, int N, int kc, int mode, const int* __restrict__ kn, const double* __restrict__ kk,
+                              const double* __restrict__ kw, const double* __restrict__ tab, int base1, int base2,
+                              int nn0, int nn1, int nn2, const double* __restrict__ q, const double* __restrict__ S,
+                              double* __restrict__ part)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int c = blockIdx.y;
+    if (i >= N) return;
+    const int per = (nk + kc - 1) / kc;
+    const int k0 = c * per, k1 = min(nk, k0 + per);
+    double p = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
+    const double qi = q[i];
+    for (int k = k0; k < k1; ++k) {
+        double er, ei;
+        ekPhase(tab, 0, base1, base2, nn0, nn1, nn2, N, i, kn[3 * k], kn[3 * k + 1], kn[3 * k + 2], er, ei);
+        const double w2 = 2.0 * kw[k];
+        const double Sr = S[2 * k], Si = S[2 * k + 1];
+        if (mode == 0) {
+            p += w2 * (er * Sr + ei * Si);
+        } else {
+            const double g = w2 * qi * (er * Si - ei * Sr);
+            gx += g * kk[3 * k]; gy += g * kk[3 * k + 1]; gz += g * kk[3 * k + 2];
+        }
+    }
+    if (mode == 0) {
+        part[static_cast<size_t>(c) * N + i] = p;
+    } else {
+        double* o = part + (static_cast<size_t>(c) * N + i) * 3;
+        o[0] = gx; o[1] = gy; o[2] = gz;
+    }
+}
+
+/// out[j] = sum over chunks c of part[c * width + j], chunk order fixed
+__global__ void k_ewald_sum_chunks(int width, int kc, const double* __restrict__ part, double* __restrict__ out)
+{
+    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= width) return;
+    double s = 0.0;
+    for (int c = 0; c < kc; ++c) s += part[static_cast<size_t>(c) * width + j];
+    out[j] = s;
+}
+
+/// one block: E = sum_k w |S|^2 and Xi (row-major 9) of the reciprocal sum; out[0] = E, out[1..9] = Xi
+__global__ void k_ewald_energy_virial(int nk, const double* __restrict__ kk, const double* __restrict__ kw,
+                                      const double* __restrict__ S, double inv_4a2, double* __restrict__ out)
+{
+    __shared__ double sh[10][256];
+    double v[10] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    for (int k = threadIdx.x; k < nk; k += blockDim.x) {
+        const double Sr = S[2 * k], Si = S[2 * k + 1];
+        const double ek = kw[k] * (Sr * Sr + Si * Si);
+        const double kx = kk[3 * k], ky = kk[3 * k + 1], kz = kk[3 * k + 2];
+        const double cc = 2.0 * (1.0 / (kx * kx + ky * ky + kz * kz) + inv_4a2);
+        const double kv[3] = { kx, ky, kz };
+        v[0] += ek;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b)
+                v[1 + 3 * a + b] += ek * ((a == b ? 1.0 : 0.0) - cc * kv[a] * kv[b]);
+    }
+    for (int c = 0; c < 10; ++c) sh[c][threadIdx.x] = v[c];
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (threadIdx.x < s)
+            for (int c = 0; c < 10; ++c) sh[c][threadIdx.x] += sh[c][threadIdx.x + s];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0)
+        for (int c = 0; c < 10; ++c) out[c] = sh[c][0];
+}
+}   // namespace
+
+void ewaldRecipPhase(cudaStream_t s, int N, const int nmax[3], const double inv_L[3], const double* cx, const double* cy,
+                     const double* cz, double* tab)
+{
+    const int n = 3 * N;
+    k_ewald_phase<<<(n + 127) / 128, 128, 0, s>>>(N, nmax[0], nmax[1], nmax[2], inv_L[0], inv_L[1], inv_L[2], cx, cy, cz, tab);
+}
+
+void ewaldRecipStructureFactor(cudaStream_t s, int nk, int N, const int* kn, const double* tab, const int nmax[3],
+                               const double* q, double* S)
+{
+    const int nn0 = nmax[0] + 1, nn1 = nmax[1] + 1, nn2 = nmax[2] + 1;
+    const int base1 = 2 * nn0 * N, base2 = base1 + 2 * nn1 * N;
+    if (nk > 0) k_ewald_sk<<<nk, 256, 0, s>>>(nk, N, kn, tab, base1, base2, nn0, nn1, nn2, q, S);
+}
+
+void ewaldRecipAtoms(cudaStream_t s, int nk, int N, int kc, int mode, const int* kn, const double* kk, const double* kw,
+                     const double* tab, const int nmax[3], const double* q, const double* S, double* part, double* out)
+{
+    const int nn0 = nmax[0] + 1, nn1 = nmax[1] + 1, nn2 = nmax[2] + 1;
+    const int base1 = 2 * nn0 * N, base2 = base1 + 2 * nn1 * N;
+    dim3 grid((N + 127) / 128, kc);
+    k_ewald_atoms<<<grid, 128, 0, s>>>(nk, N, kc, mode, kn, kk, kw, tab, base1, base2, nn0, nn1, nn2, q, S, part);
+    const int width = mode == 0 ? N : 3 * N;
+    k_ewald_sum_chunks<<<(width + 255) / 256, 256, 0, s>>>(width, kc, part, out);
+}
+
+void ewaldRecipEnergyVirial(cudaStream_t s, int nk, const double* kk, const double* kw, const double* S, double alpha,
+                            double* out10)
+{
+    k_ewald_energy_virial<<<1, 256, 0, s>>>(nk, kk, kw, S, 1.0 / (4.0 * alpha * alpha), out10);
 }

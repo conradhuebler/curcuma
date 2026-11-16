@@ -6016,8 +6016,12 @@ void SimpleMD::AverageQuantities()
 // is on and the virial request accepted by now).
 bool SimpleMD::setupBarostat()
 {
-    if (m_defaults.value("gpu", std::string("none")) != "none" || m_config.get<std::string>("gpu", "none") != "none") {
-        CurcumaLogger::error("barostat: not available with -gpu (the GPU hybrid carries no atomic virial and no cell update); run on the CPU");
+    // gpu_box S1 (Nov 2026): the CUDA periodic GPU hybrid (-gfnff.gpu_periodic true) carries the atomic virial and follows a
+    // cell change (GFNFFGpuMethodImpl: device virial kernels, device cell refresh); its energy is periodic
+    // (hasPeriodicEnergy). Any other -gpu path has no periodic energy and is refused, as before.
+    if ((m_defaults.value("gpu", std::string("none")) != "none" || m_config.get<std::string>("gpu", "none") != "none")
+        && !m_periodic_energy) {
+        CurcumaLogger::error("barostat: with -gpu only the periodic GPU hybrid (-gfnff.gpu_periodic true, coulomb_ewald) carries an atomic virial and a cell update; run on the CPU");
         return false;
     }
     if (m_wall_type != 0) {
@@ -6184,9 +6188,28 @@ void SimpleMD::readVirial()
 {
     GFNFF* gfnff = (m_interface && m_interface->Interface()) ? m_interface->Interface()->gfnffInstance() : nullptr;
     if (!gfnff || !gfnff->virialValid())
-        throw std::runtime_error("compute_pressure: the energy of this step carries no atomic virial (the energy was not evaluated "
-                                 "by the CPU GFN-FF workspace, e.g. a GPU path); run without -gpu or without compute_pressure");
+        throw std::runtime_error("compute_pressure: the energy of this step carries no atomic virial (neither the CPU GFN-FF "
+                                 "workspace nor the periodic GPU hybrid produced one, e.g. a GPU path without -gfnff.gpu_periodic, "
+                                 "mixed precision or plain-gfnff cation terms on the GPU); run without -gpu or without compute_pressure");
     m_virial_trace_eh = gfnff->virial().trace();
+    // gpu_box S1 (Nov 2026): CURCUMA_GFNFF_VIRIAL_DUMP=1 prints the tensor and its per-term traces (Eh, full precision) on
+    // stderr at every read, for CPU/GPU comparisons; diagnostics only, no effect on the run.
+    static const bool dump = [] { const char* e = std::getenv("CURCUMA_GFNFF_VIRIAL_DUMP"); return e && *e && std::string(e) != "0"; }();
+    if (dump) {
+        const Eigen::Matrix3d x = gfnff->virial();
+        const FFVirialComponents* c = gfnff->virialComponents();
+        fmt::print(stderr, "VIRIAL step={} xx={:.15e} xy={:.15e} xz={:.15e} yx={:.15e} yy={:.15e} yz={:.15e} zx={:.15e} zy={:.15e} zz={:.15e}\n",
+                   m_currentStep, x(0, 0), x(0, 1), x(0, 2), x(1, 0), x(1, 1), x(1, 2), x(2, 0), x(2, 1), x(2, 2));
+        if (c)
+            fmt::print(stderr, "VIRTERM step={} bond={:.15e} angle={:.15e} dihedral={:.15e} inversion={:.15e} stors={:.15e} disp={:.15e} "
+                               "disp_tail={:.15e} tail_lrc={:.15e} rep={:.15e} coul={:.15e} coul_bg={:.15e} hb={:.15e} xb={:.15e} "
+                               "batm={:.15e} atm={:.15e} cn={:.15e} share={:.15e} over={:.15e} hbcoop={:.15e} hbq={:.15e} ionq2={:.15e}\n",
+                       m_currentStep, c->bond.trace(), c->angle.trace(), c->dihedral.trace(), c->inversion.trace(),
+                       c->stors.trace(), c->dispersion.trace(), c->disp_tail.trace(), c->tail_lrc.trace(), c->repulsion.trace(),
+                       c->coulomb.trace(), c->coulomb_bg.trace(), c->hbond.trace(), c->xbond.trace(), c->batm.trace(), c->atm.trace(),
+                       (c->cn_bond + c->cn_dispersion + c->cn_coulomb).trace(), c->share.trace(), c->over_coord.trace(),
+                       c->hbcoop.trace(), c->hbq.trace(), c->ionq2.trace());
+    }
 }
 
 bool SimpleMD::WriteGeometry()

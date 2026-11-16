@@ -951,9 +951,30 @@ public:
      * The GFN-FF self term (TERM 2+3) and TERM 1b are NOT included (they stay on the device, k_coulomb_postprocess).
      * \param geometry_bohr N x 3 positions (Bohr); \param charges EEQ charges (e); \param gradient also dE/dr
      * \param gradient_out receives N x 3 Eh/Bohr when gradient is set (resized); \param terms_out the split (may be null)
-     * \return E_pair (Eh). Throws without setEwald() or without per-atom alp. */
+     * \return E_pair (Eh). Throws without setEwald() or without per-atom alp.
+     * gpu_box S1 (Nov 2026): \param virial_out (may be null) receives the virial of the same pair energy at fixed charges
+     * (Hellmann-Feynman, as on the CPU path): Ewald real + reciprocal passes (EwaldSum::realSpaceVirialRange /
+     * reciprocalVirialRange) plus the neutralising and Gaussian backgrounds (EwaldSum::backgroundVirial); the self term
+     * is strain-independent. Computed only for a gradient call with a non-null pointer; else the former code. */
     double evaluateEwaldCoulomb(const Matrix& geometry_bohr, const Vector& charges, bool gradient,
-                                Matrix* gradient_out, curcuma::ewald::EwaldEnergyTerms* terms_out);
+                                Matrix* gradient_out, curcuma::ewald::EwaldEnergyTerms* terms_out,
+                                Eigen::Matrix3d* virial_out = nullptr);
+    /// gpu_box S1 (Nov 2026): the GPU hybrid stores the virial it assembled (device terms + host Ewald + host rev part)
+    /// here, so GFNFF::virialValid()/virial()/virialComponents() report it as for the CPU path. Valid until the next
+    /// calculate() or evaluateEwaldCoulomb(), which clear it.
+    void setHybridVirial(const FFVirialComponents& v)
+    {
+        m_result_virial = v;
+        m_virial_valid = true;
+    }
+    /// gpu_box S2a (Nov 2026, Claude Generated): external (device) reciprocal part of evaluateEwaldCoulomb() for the GPU
+    /// periodic hybrid (PARAM gfnff.gpu_ewald_recip). Called once per evaluateEwaldCoulomb() with the charges; it sets
+    /// e_rec (Eh) and ADDS dE_rec/dr (Eh/Bohr, N x 3) to grad_add and the reciprocal virial (Eh) to virial_add when these
+    /// are non-null, and returns true; false = the host reciprocal pass runs (counted GPU fallback). Unset (default) and
+    /// in calculate(): the host pass, the former code.
+    using EwaldReciprocalHook = std::function<bool(const Vector& q, bool gradient, double& e_rec, Matrix* grad_add,
+                                                   Eigen::Matrix3d* virial_add)>;
+    void setEwaldReciprocalHook(EwaldReciprocalHook h) { m_ewald_recip_hook = std::move(h); }
     // === Atomic virial (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED N1) ===
     /// Request the virial tensor Xi_ab = -dE/d(eps_ab) (Eh) with every gradient evaluation. Off (default): every
     /// kernel runs its non-virial instantiation and nothing here costs anything. Meaningful only for GFN-FF with a
@@ -1352,6 +1373,8 @@ private:
     PBCUtils::OrthoCell m_cell_bohr;
     /// Claude Generated (Nov 2026, B2): Ewald sum of the GFN-FF Coulomb term, see setEwald().
     std::unique_ptr<curcuma::ewald::EwaldSum> m_ewald;
+    EwaldReciprocalHook m_ewald_recip_hook;   ///< gpu_box S2a: device reciprocal part of evaluateEwaldCoulomb (unset = host)
+    bool m_skip_ewald_recip = false;          ///< gpu_box S2a: true only inside evaluateEwaldCoulomb() with the hook set
     bool m_coulomb_ewald = false;
     bool m_want_coulomb_potentials = false;
     /// P1 (Nov 2026): pair list, real-space kernel values and phase table of the current geometry, shared with the

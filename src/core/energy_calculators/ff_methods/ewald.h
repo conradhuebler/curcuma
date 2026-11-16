@@ -294,13 +294,19 @@ public:
     int numberOfKVectors() const { return static_cast<int>(m_kvectors.size()); }
     double volume() const { return m_volume; }
 
-private:
     /// One reciprocal vector of the half space (n and -n give the same term; only one is stored).
     struct KVector {
         int n[3];      ///< integer indices
         double k[3];   ///< 2 pi n_a / L_a (1/Bohr)
         double weight; ///< (4 pi / V) exp(-k^2/(4 a^2)) / k^2; already doubled for the -k partner
     };
+    /// gpu_box S2a (Nov 2026): the stored k list, per-axis n_max and the cell, for a device copy of the reciprocal sum
+    /// (FFWorkspaceGPU::setEwaldReciprocal); read-only, same order as reciprocalRange() walks it.
+    const std::vector<KVector>& kvectors() const { return m_kvectors; }
+    int nmax(int axis) const { return m_nmax[axis]; }
+    const PBCUtils::OrthoCell& cell() const { return m_cell; }
+
+private:
 
     PBCUtils::OrthoCell m_cell;
     EwaldParameters m_par;

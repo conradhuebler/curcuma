@@ -1837,7 +1837,8 @@ void FFWorkspace::calcCoulombEwaldImpl(int p)
     const auto t0 = std::chrono::steady_clock::now();
     m_ewald->realSpaceRangeCached(cache, m_eeq_charges, begin, end, m_do_gradient, want_pot, res);
     const auto t1 = std::chrono::steady_clock::now();
-    m_ewald->reciprocalRange(cache.table, m_eeq_charges, k_begin, k_end, m_do_gradient, want_pot, res);
+    if (!m_skip_ewald_recip)   // gpu_box S2a: the device evaluates the reciprocal part (evaluateEwaldCoulomb hook)
+        m_ewald->reciprocalRange(cache.table, m_eeq_charges, k_begin, k_end, m_do_gradient, want_pot, res);
     const auto t2 = std::chrono::steady_clock::now();
     acc.ewald_real_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
     acc.ewald_recip_ms += std::chrono::duration<double, std::milli>(t2 - t1).count();
@@ -1854,7 +1855,8 @@ void FFWorkspace::calcCoulombEwaldImpl(int p)
         // self term is strain-independent, the background terms are added in postProcess().
         if (m_do_gradient) {
             m_ewald->realSpaceVirialRange(cache, m_eeq_charges, begin, end, acc.virial.coulomb);
-            m_ewald->reciprocalVirialRange(cache.table, m_eeq_charges, k_begin, k_end, acc.virial.coulomb);
+            if (!m_skip_ewald_recip)
+                m_ewald->reciprocalVirialRange(cache.table, m_eeq_charges, k_begin, k_end, acc.virial.coulomb);
         }
     }
 

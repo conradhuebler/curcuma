@@ -43,6 +43,7 @@
 /// GFN-FF D4 dispersion (BJ-damped, GFN-FF modified formula)
 /// E = -C6 * zetac6 * (t6 + 2*r4r2ij*t8)  where t6=1/(r6+R06), t8=1/(r8+R08)
 /// Reference: Fortran gfnff_gdisp0.f90:365-377
+template <bool VIRIAL>   // gpu_box S1: false = former kernel, true = also the atomic virial
 __global__ GFNFF_KERNEL_BOUNDS void k_dispersion(
     int n,
     const int*    __restrict__ idx_i,
@@ -60,11 +61,13 @@ __global__ GFNFF_KERNEL_BOUNDS void k_dispersion(
     double*                    dEdcn,    ///< [N] CN chain-rule accumulator (atomicAdd, nullptr ok)
     double*                    grad,     ///< [N*3] atomicAdd
     double*                    energy    ///< [1]   atomicAdd
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 /// GFN-FF bonded or non-bonded repulsion (same formula, different params)
 /// E = repab * exp(-alpha * r^1.5) / r
 /// Reference: Fortran gfnff_engrad.F90:467-495 (bonded), 255-276 (nonbonded)
+template <bool VIRIAL>   // gpu_box S1: false = former kernel, true = also the atomic virial
 __global__ GFNFF_KERNEL_BOUNDS void k_repulsion(
     int n,
     const int*    __restrict__ idx_i,
@@ -77,6 +80,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_repulsion(
     const double* __restrict__ cz,
     double*                    grad,
     double*                    energy
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 /// Claude Generated (Nov 2026, revgfnff GPU hybrid M3): repulsion with the rev-gfnff blend, the device twin of
@@ -86,6 +90,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_repulsion(
 ///   dE/dr = b dE_b/dr + (1 - b) dE_n/dr + (E_b - E_n) db/dr,  db/dr = k / (R sqrt(pi)) exp(-x^2)
 /// (RevGFNFF::bondOrder); b depends on r and per-atom constants only, so there is no CN chain rule. Any other pair
 /// is the k_repulsion formula.
+template <bool VIRIAL>   // gpu_box S1: false = former kernel, true = also the atomic virial
 __global__ GFNFF_KERNEL_BOUNDS void k_repulsion_blend(
     int n,
     const int*    __restrict__ idx_i,
@@ -103,6 +108,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_repulsion_blend(
     const double* __restrict__ cz,
     double*                    grad,
     double*                    energy
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 /// Mixed-precision variant: FP32 intermediates, FP64 accumulation
@@ -214,6 +220,7 @@ __global__ void k_coulomb_tiles(
 /// GFN-FF bond stretching (exponential potential, CN-dependent r0)
 /// E = fc * exp(-alpha * (r - r0)^2)
 /// Reference: Fortran gfnff_engrad.F90:675-721
+template <bool VIRIAL>   // gpu_box S1: false = former kernel, true = also the atomic virial
 __global__ GFNFF_KERNEL_BOUNDS void k_bonds(
     int n,
     const int*    __restrict__ idx_i,
@@ -238,12 +245,13 @@ __global__ GFNFF_KERNEL_BOUNDS void k_bonds(
     double*                    dEdcn,  ///< [N] CN chain-rule accumulator (atomicAdd)
     double*                    zz_hb,  ///< [N] HB alpha chain-rule zz accumulator (atomicAdd, nullable)
     double*                    energy
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 /// GFN-FF angle bending (cosine + distance damping)
 /// E = fc * (cos(theta) - cos(theta0))^2 * damp_ij * damp_jk
 /// Reference: Fortran gfnff_engrad.F90:857-916
-template <bool PBC>   // S1: false = former kernel, true = image frame of the cell
+template <bool PBC, bool VIRIAL>   // S1: PBC false = former kernel, true = image frame; gpu_box S1: VIRIAL (PBC only)
 __global__ GFNFF_KERNEL_BOUNDS void k_angles(
     int n,
     const int*    __restrict__ idx_i,
@@ -260,12 +268,13 @@ __global__ GFNFF_KERNEL_BOUNDS void k_angles(
     const double* __restrict__ rcov_d3, ///< [MAX_ELEM] covalent radii table (Bohr)
     double*                    grad,
     double*                    energy
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 /// GFN-FF dihedral torsions (Fourier + distance damping, standard + extra)
 /// E = V * (1 + cos(n*(phi - phi0) + pi)) * damp
 /// Reference: Fortran gfnff_engrad.F90:1041-1122
-template <bool PBC>   // S1: false = former kernel, true = image frame of the cell
+template <bool PBC, bool VIRIAL>   // S1: PBC false = former kernel, true = image frame; gpu_box S1: VIRIAL (PBC only)
 __global__ GFNFF_KERNEL_BOUNDS void k_dihedrals(
     int n,
     const int*    __restrict__ idx_i,
@@ -286,12 +295,13 @@ __global__ GFNFF_KERNEL_BOUNDS void k_dihedrals(
     const double* __restrict__ rcov_d3,
     double*                    grad,
     double*                    energy
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 /// GFN-FF out-of-plane inversions
 /// E = fc * (1 - cos(omega)) * damp  or  fc * (cos(omega) - cos(omega0))^2 * damp
 /// Reference: Fortran gfnff_ini.f90 inversion potential
-template <bool PBC>   // S1: false = former kernel, true = image frame of the cell
+template <bool PBC, bool VIRIAL>   // S1: PBC false = former kernel, true = image frame; gpu_box S1: VIRIAL (PBC only)
 __global__ GFNFF_KERNEL_BOUNDS void k_inversions(
     int n,
     const int*    __restrict__ idx_i,
@@ -313,6 +323,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_inversions(
     const double* __restrict__ cz,
     double*                    grad,
     double*                    energy
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 // ============================================================================
@@ -321,7 +332,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_inversions(
 
 /// Triple bond torsions: E = -erefhalf * cos(2φ) + erefhalf
 /// Reference: ff_workspace_gfnff.cpp:calcSTorsions, Fortran gfnff_engrad.F90:3454
-template <bool PBC>   // S1: false = former kernel, true = image frame of the cell
+template <bool PBC, bool VIRIAL>   // S1: PBC false = former kernel, true = image frame; gpu_box S1: VIRIAL (PBC only)
 __global__ GFNFF_KERNEL_BOUNDS void k_storsions(
     int n,
     const int*    __restrict__ idx_i,
@@ -334,10 +345,12 @@ __global__ GFNFF_KERNEL_BOUNDS void k_storsions(
     const double* __restrict__ cz,
     double*                    grad,
     double*                    energy
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 /// Bonded ATM (BATM): 3-body charge-scaled angular term for 1,4-pairs
 /// Reference: ff_workspace_gfnff.cpp:calcBATM, Fortran gfnff_engrad.F90:3267-3334
+template <bool VIRIAL>   // gpu_box S1: false = former kernel, true = also the atomic virial
 __global__ GFNFF_KERNEL_BOUNDS void k_batm(
     int n,
     const int*    __restrict__ idx_i,
@@ -352,6 +365,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_batm(
     const double* __restrict__ topo_charges, ///< [N] Phase-1 topology charges
     double*                    grad,
     double*                    energy
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 /// Mixed-precision variant of k_batm: FP32 intermediates, FP64 accumulation
@@ -417,7 +431,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_atm(
 
 /// Halogen bonds (3-body A-X...B): distance damped electrostatic
 /// Reference: ff_workspace_gfnff.cpp:calcHalogenBonds, Fortran rbxgfnff_eg
-template <bool PBC>   // S1: false = former kernel, true = image frame of the cell
+template <bool PBC, bool VIRIAL>   // S1: PBC false = former kernel, true = image frame; gpu_box S1: VIRIAL (PBC only)
 __global__ GFNFF_KERNEL_BOUNDS void k_xbonds(
     int n,
     const int*    __restrict__ idx_i,     ///< donor A
@@ -434,6 +448,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_xbonds(
     const double* __restrict__ cz,
     double*                    grad,
     double*                    energy
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 /// Claude Generated (June 2026): device-resident HB charge refresh. Gathers the live
@@ -449,7 +464,7 @@ __global__ void k_gather_hb_charges(
 /// Reference: ff_workspace_gfnff.cpp:calcHydrogenBonds, Fortran abhgfnff_eg*
 /// e_triple (Claude Generated, Oct 2026): [n] energy of each triple (0 outside its cut-off), the value
 /// the block reduction adds to `energy`; nullptr = not recorded, no extra memory access.
-template <bool PBC>   // S1: false = former kernel, true = image frame of the cell
+template <bool PBC, bool VIRIAL>   // S1: PBC false = former kernel, true = image frame; gpu_box S1: VIRIAL (PBC only)
 __global__ GFNFF_KERNEL_BOUNDS void k_hbonds(
     int n,
     const int*    __restrict__ idx_i,     ///< donor A
@@ -480,6 +495,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_hbonds(
     double*                    grad,
     double*                    energy,
     double*       __restrict__ e_triple   ///< [n] per-triple energy, nullptr = off
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 // ============================================================================
@@ -534,6 +550,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_coulomb_postprocess(
 /// where fac = dS/dr / rij * (dEdcn[i]*dlogdcn[i] + dEdcn[j]*dlogdcn[j])
 /// Replaces: dcn[dim] * dEdcn_combined sparse matrix-vector multiply
 /// Reference: gfnff_method.cpp:calculateCoordinationNumberDerivatives (CN formula)
+template <bool VIRIAL>   // gpu_box S1: false = former kernel, true = also the atomic virial
 __global__ GFNFF_KERNEL_BOUNDS void k_cn_chainrule(
     int n_pairs,
     const int*    __restrict__ idx_i,
@@ -546,12 +563,14 @@ __global__ GFNFF_KERNEL_BOUNDS void k_cn_chainrule(
     const double* __restrict__ dlogdcn,        ///< [N] logistic squashing factor
     double*                    grad,
     double        kn                            ///< CN decay constant (-7.5)
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 /// HB alpha-modulation chain-rule gradient: pairwise kernel over (H, B) pairs.
 /// For each pair: grad_H += zz_H * dS/dr * (rH-rB)/r, grad_B -= same
 /// where dS/dr = (-kn / (rcov*sqrt(pi))) * exp(-(kn*dr)^2), dr=(r-rcov)/rcov
 /// Reference: Fortran gfnff_engrad.F90:1054-1063
+template <bool VIRIAL>   // gpu_box S1: false = former kernel, true = also the atomic virial
 __global__ GFNFF_KERNEL_BOUNDS void k_hb_alpha_chainrule(
     int n_pairs,
     const int*    __restrict__ idx_H,
@@ -563,6 +582,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_hb_alpha_chainrule(
     const double* __restrict__ zz_hb,          ///< [N] per-H zz accumulator from k_bonds
     double*                    grad,
     double        kn                            ///< HB CN decay constant (27.5)
+    , double* virial   ///< gpu_box S1: 9 fixed-point virial slots (VIRIAL instantiation; nullptr otherwise)
 );
 
 // ============================================================================
@@ -1240,20 +1260,44 @@ void gfnffFixBadReadAsync(int* h_pinned, cudaStream_t stream);
 __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_d4_tail_W(
     int N, int K, const int* __restrict__ slot_of_atom, const int* __restrict__ nref_slot,
     const double* __restrict__ zeta, const double* __restrict__ gw, double* __restrict__ W);
+template <bool SPLIT8>   // gpu_box S1: true also sums the C8 part alone into energy8 (pressure_lrc)
 __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_d4_tail_atoms(
     int N, int K, const int* __restrict__ slot_of_atom, const int* __restrict__ slot_elem,
     const int* __restrict__ nref_slot, const double* __restrict__ sqz_slot, const double* __restrict__ zeta,
     const double* __restrict__ gw, const double* __restrict__ dgw, const double* __restrict__ c6_flat,
     const double* __restrict__ W, double pref6, double pref8, int want_grad,
-    double* __restrict__ dEdcn, double* __restrict__ energy);
+    double* __restrict__ dEdcn, double* __restrict__ energy, double* __restrict__ energy8);
 void gfnffFixBadReset();
 
 #endif // USE_CUDA
 
 // Claude Generated (Nov 2026, S1): launch wrappers of the PBC-templated kernels above (defined in gfnff_kernels.cu).
-void launch_k_angles(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* ati, const int* atj, const int* atk, const double* fc, const double* theta0, const double* cx, const double* cy, const double* cz, const double* rcov_d3, double* grad, double* energy);
-void launch_k_dihedrals(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const int* ati, const int* atj, const int* atk, const int* atl, const double* V, const double* phi0, const double* n_period, const int* is_nci, const double* cx, const double* cy, const double* cz, const double* rcov_d3_unused, double* grad, double* energy);
-void launch_k_inversions(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const int* ati, const int* atj, const int* atk, const int* atl, const double* fc, const double* omega0, const double* C0, const double* C1, const double* C2, const int* potential_type, const double* cx, const double* cy, const double* cz, double* grad, double* energy);
-void launch_k_storsions(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const double* erefhalf, const double* cx, const double* cy, const double* cz, double* grad, double* energy);
-void launch_k_xbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_X, const double* q_B, const double* acidity_X, const double* r_cut, const double* cx, const double* cy, const double* cz, double* grad, double* energy);
-void launch_k_hbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_H, const double* q_A, const double* q_B, const double* basicity_A, const double* basicity_B, const double* acidity_A, const double* acidity_B, const double* r_cut, const int* case_type, const int* nb_B_offset, const int* nb_B_count, const int* nb_B_flat, const int* acceptor_parent, const int* nb_C_offset, const int* nb_C_count, const int* nb_C_flat, const double* repz_B, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* e_triple);
+void launch_k_angles(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* ati, const int* atj, const int* atk, const double* fc, const double* theta0, const double* cx, const double* cy, const double* cz, const double* rcov_d3, double* grad, double* energy, double* virial = nullptr);
+void launch_k_dihedrals(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const int* ati, const int* atj, const int* atk, const int* atl, const double* V, const double* phi0, const double* n_period, const int* is_nci, const double* cx, const double* cy, const double* cz, const double* rcov_d3_unused, double* grad, double* energy, double* virial = nullptr);
+void launch_k_inversions(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const int* ati, const int* atj, const int* atk, const int* atl, const double* fc, const double* omega0, const double* C0, const double* C1, const double* C2, const int* potential_type, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* virial = nullptr);
+void launch_k_storsions(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const double* erefhalf, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* virial = nullptr);
+void launch_k_xbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_X, const double* q_B, const double* acidity_X, const double* r_cut, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* virial = nullptr);
+void launch_k_hbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_H, const double* q_A, const double* q_B, const double* basicity_A, const double* basicity_B, const double* acidity_A, const double* acidity_B, const double* r_cut, const int* case_type, const int* nb_B_offset, const int* nb_B_count, const int* nb_B_flat, const int* acceptor_parent, const int* nb_C_offset, const int* nb_C_count, const int* nb_C_flat, const double* repz_B, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* e_triple, double* virial = nullptr);
+// gpu_box S1 (Nov 2026): virial != nullptr launches the VIRIAL instantiation (with a cell only for the PBC kernels above),
+// which also adds the atomic virial of the term into the 9 fixed-point slots at virial[0..8]; nullptr = the former kernel.
+void launch_k_dispersion(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const double* C6, const double* r4r2ij, const double* r0_sq, const double* zetac6, const double* r_cut, const double* dc6dcn_ij, const double* dc6dcn_ji, const double* cx, const double* cy, const double* cz, double* dEdcn, double* grad, double* energy);
+void launch_k_repulsion(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const double* alpha, const double* repab, const double* r_cut, const double* cx, const double* cy, const double* cz, double* grad, double* energy);
+void launch_k_repulsion_blend(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const double* alpha, const double* repab, const double* r_cut, const int* blend, const double* blend_par, const double* rcov, const double* fat, double center, double width, const double* cx, const double* cy, const double* cz, double* grad, double* energy);
+void launch_k_bonds(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const double* r0, const double* r0_base_i, const double* r0_base_j, const double* cnfak_i, const double* cnfak_j, const double* rabshift, const double* ff, const double* fc, const double* alpha, const int* nr_hb, const double* hb_cn_H, const int* hb_H_atom, const double* cx, const double* cy, const double* cz, const double* cn, double* grad, double* dEdcn, double* zz_hb, double* energy);
+void launch_k_batm(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const double* zb3atm_i, const double* zb3atm_j, const double* zb3atm_k, const double* cx, const double* cy, const double* cz, const double* topo_charges, double* grad, double* energy);
+void launch_k_cn_chainrule(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n_pairs, const int* idx_i, const int* idx_j, const double* rcov_sum, const double* cx, const double* cy, const double* cz, const double* dEdcn, const double* dlogdcn, double* grad, double kn);
+void launch_k_hb_alpha_chainrule(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n_pairs, const int* idx_H, const int* idx_B, const double* rcov_sum, const double* cx, const double* cy, const double* cz, const double* zz_hb, double* grad, double kn);
+void launch_k_d4_tail_atoms(double* energy8, dim3 grid, dim3 block, cudaStream_t stream, int N, int K, const int* slot_of_atom, const int* slot_elem, const int* nref_slot, const double* sqz_slot, const double* zeta, const double* gw, const double* dgw, const double* c6_flat, const double* W, double pref6, double pref8, int want_grad, double* dEdcn, double* energy);
+
+// gpu_box S2a (Nov 2026, Claude Generated): reciprocal Ewald sum on the device (gfnff_kernels.cu, contract there).
+// tab: per-axis phase table, axis a at offset sum_{b<a} 2 (nmax_b + 1) N, re[n N + i] then im[n N + i].
+// kn [3 nk] integer indices, kk [3 nk] k vectors (1/Bohr), kw [nk] weights; S [2 nk]; part [kc N] (mode 0) / [3 kc N] (1);
+// out N potentials (mode 0) or 3N gradient rows (mode 1, atom-major x y z, Eh/Bohr); out10 = E, Xi row-major.
+void ewaldRecipPhase(cudaStream_t s, int N, const int nmax[3], const double inv_L[3], const double* cx, const double* cy,
+                     const double* cz, double* tab);
+void ewaldRecipStructureFactor(cudaStream_t s, int nk, int N, const int* kn, const double* tab, const int nmax[3],
+                               const double* q, double* S);
+void ewaldRecipAtoms(cudaStream_t s, int nk, int N, int kc, int mode, const int* kn, const double* kk, const double* kw,
+                     const double* tab, const int nmax[3], const double* q, const double* S, double* part, double* out);
+void ewaldRecipEnergyVirial(cudaStream_t s, int nk, const double* kk, const double* kw, const double* S, double alpha,
+                            double* out10);

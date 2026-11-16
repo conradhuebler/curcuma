@@ -625,6 +625,48 @@ public:
     const Matrix&             gradient()         const;
     const FFEnergyComponents& energyComponents() const;
 
+    // =========================================================================
+    // Atomic virial of the device terms (Claude Generated, Nov 2026, gpu_box S1; docs/REV_GFNFF_GPU.md section 8)
+    // =========================================================================
+    /// Request Xi_ab = -dE/d(eps_ab) (Eh) of the device terms with every gradient call that runs with a cell: the
+    /// local-term kernels run their VIRIAL instantiations (frame positions x gradient rows, as FFWorkspace), summed in
+    /// fixed point next to the energy slots. Off (default): the former kernels, nothing else changes. A change of the
+    /// request invalidates the captured CUDA graph.
+    void setWantVirial(bool v);
+    bool wantVirial() const { return m_want_virial; }
+    /// True after a gradient call with a cell and the request on, when every device term that ran carried its virial
+    /// (false with the FP32 mixed-precision kernels, the multi-GPU dispersion split or an energy-only call).
+    bool virialValid() const { return m_virial_valid; }
+    /// Device part of the virial, per term as FFVirialComponents: bond (incl. the HB-alpha chain rule), angle,
+    /// dihedral, inversion, stors, dispersion (pair term), repulsion (both lists), hbond, xbond, batm, and the whole
+    /// CN chain rule in cn_bond (the device sums one dE/dCN; FFWorkspace splits it into cn_bond/cn_dispersion/
+    /// cn_coulomb). The D4 tail (disp_tail, tail_lrc), the Ewald terms and the host terms are added by the caller.
+    const FFVirialComponents& deviceVirial() const { return m_result_virial; }
+    /// C8 part of the homogeneous D4 tail of the last call (Eh; the C6 part is energyComponents().disp_tail minus it),
+    /// summed only while the virial is requested (pressure_lrc needs both parts), else 0.
+    double dispersionTailE8() const { return m_disp_tail_e8; }
+
+    // =========================================================================
+    // Reciprocal Ewald sum on the device (Claude Generated, Nov 2026, gpu_box S2a; PARAM gfnff.gpu_ewald_recip)
+    // =========================================================================
+    /// Upload the host EwaldSum's k list (kn [3 nk] integer indices, kk [3 nk] k vectors in 1/Bohr, kw [nk] weights,
+    /// already doubled for -k), the per-axis n_max and 1/L (1/Bohr) and alpha. Again after every cell change. CUDA only.
+    bool setEwaldReciprocal(const std::vector<int>& kn, const std::vector<double>& kk, const std::vector<double>& kw,
+                            const int nmax[3], const double inv_L[3], double alpha);
+    void clearEwaldReciprocal() { m_ew_nk = 0; }
+    bool ewaldReciprocalActive() const { return m_ew_nk > 0; }
+    int ewaldReciprocalKCount() const { return m_ew_nk; }
+    /// ADDS the reciprocal potentials phi_rec(q) [N] at the current device geometry (setGeometry) to pot. Blocking.
+    bool ewaldReciprocalPotentials(const double* q, int n, double* pot);
+    /// The same in two halves: Launch enqueues upload, kernels and download and returns; Fetch waits and ADDS into pot.
+    bool ewaldReciprocalPotentialsLaunch(const double* q, int n);
+    bool ewaldReciprocalPotentialsFetch(double* pot, int n);
+    /// Reciprocal energy (Eh) of the charges q at the current device geometry; with gradient also ADDS dE/dr (Eh/Bohr,
+    /// atom-major x y z, 3N) to grad_add; with virial_add non-null ADDS Xi (row-major 9, Eh). Blocking.
+    bool ewaldReciprocalEnergy(const double* q, int n, bool gradient, double& e_rec, double* grad_add, double* virial_add);
+    /// Wall ms of the device reciprocal calls since the last reset (diagnostics, STEPPHASE)
+    double ewaldReciprocalMs(bool reset) { const double v = m_ew_ms; if (reset) m_ew_ms = 0.0; return v; }
+
     // Claude Generated (May 2026): Per-kernel GPU timing in ms (collected via CUDA events).
     // -1 = not measured this step (e.g., timing disabled). All times are individual-kernel
     // execution times measured between cudaEventRecord pairs on the same stream.
@@ -843,6 +885,27 @@ private:
     double* m_h_grad_after_sB     = nullptr; ///< [3*N] grad after all stream B
     double* m_h_grad_after_sC     = nullptr; ///< [3*N] grad after stream C (3-body)
     double* m_h_energies   = nullptr; ///< [14] pinned staging for per-term energy download
+
+    // gpu_box S2a (Nov 2026): device reciprocal Ewald sum
+    int                m_ew_nk = 0;
+    int                m_ew_nmax[3] = { 0, 0, 0 };
+    double             m_ew_inv_L[3] = { 0.0, 0.0, 0.0 };
+    double             m_ew_alpha = 0.0;
+    int                m_ew_kc = 32;            ///< k chunks of the per-atom passes (fixed order of the chunk sum)
+    long               m_geom_version = 0;      ///< incremented by setGeometry()
+    long               m_ew_phase_version = -1; ///< geometry version of the device phase table
+    double             m_ew_ms = 0.0;
+    bool               m_ew_pending = false;   ///< a Launch without its Fetch
+    std::vector<double> m_ew_h_in, m_ew_h_out;  ///< host staging (N resp. 3N, and 10 for E + Xi)
+    bool ensureEwaldPhase();
+
+    // gpu_box S1 (Nov 2026): device virial (setWantVirial)
+    bool               m_want_virial  = false;
+    bool               m_virial_valid = false;
+    FFVirialComponents m_result_virial;
+    double             m_disp_tail_e8 = 0.0;
+    /// slot pointer of virial group g (9 fixed-point slots) when the VIRIAL kernels run this step, else nullptr
+    double* virialSlot(int g) const;
 
     // Results
     Matrix             m_result_gradient;
