@@ -38,6 +38,7 @@
 #include "cn_calculator.h"  // Shared CN calculation utility
 
 #include "src/core/curcuma_logger.h"
+#include "src/core/gpu_fallback.h"  // gpu_box S2a: counted refusal of the device reciprocal hook
 #include "src/core/elements.h"
 #include "src/core/math_compat.h"
 #include "src/tools/spatial_cell_list.h"
@@ -5804,10 +5805,13 @@ struct PeriodicEEQOperator {
     mutable std::vector<double> t_real, t_recip;  // P1 profile, per worker CPU time
     mutable double apply_wall = 0.0;
     mutable int applies = 0;
+    const EEQSolver::ReciprocalPotentialHook* hook = nullptr;   ///< gpu_box S2a: device reciprocal pass (nullptr = host)
+    mutable int hook_failures = 0;
 
     PeriodicEEQOperator(const curcuma::ewald::EwaldSum& e, const curcuma::ewald::EwaldGeometryCache& c, const Vector& alp_in,
-        const Vector& diag_in, CxxThreadPool* p, int threads)
-        : ew(e), cache(c), alp(alp_in), diag_local(diag_in), pool(p), N(static_cast<int>(c.pos.rows()))
+        const Vector& diag_in, CxxThreadPool* p, int threads, const EEQSolver::ReciprocalPotentialHook* h = nullptr)
+        : ew(e), cache(c), alp(alp_in), diag_local(diag_in), pool(p), N(static_cast<int>(c.pos.rows())),
+          hook((h && *h) ? h : nullptr)
     {
         T = (p && threads > 1) ? threads : 1;
         t_real.assign(T, 0.0);
@@ -5819,14 +5823,24 @@ struct PeriodicEEQOperator {
     {
         std::vector<curcuma::ewald::EwaldResult> acc(T);
         const auto tw = std::chrono::steady_clock::now();
+        // gpu_box S2a: start the device reciprocal pass first, so that it runs while the host does the real-space gather
+        Vector rec_dummy;
+        bool hook_started = false;
+        if (hook) {
+            const auto th0 = std::chrono::steady_clock::now();
+            hook_started = (*hook)(0, x, rec_dummy);
+            t_recip[0] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - th0).count();
+        }
         auto worker = [&](int t) {
             acc[t].potentials = Vector::Zero(N);
             const auto t0 = std::chrono::steady_clock::now();
             const auto [b, e] = periodicRange(static_cast<int>(cache.pairs.size()), t, T);
             ew.realSpaceRangeCached(cache, x, b, e, false, true, acc[t]);
             const auto t1 = std::chrono::steady_clock::now();
-            const auto [kb, ke] = periodicRange(ew.numberOfKVectors(), t, T);
-            ew.reciprocalRange(cache.table, x, kb, ke, false, true, acc[t]);
+            if (!hook) {   // gpu_box S2a: with the device hook the reciprocal pass runs below, once, on the device
+                const auto [kb, ke] = periodicRange(ew.numberOfKVectors(), t, T);
+                ew.reciprocalRange(cache.table, x, kb, ke, false, true, acc[t]);
+            }
             const auto t2 = std::chrono::steady_clock::now();
             t_real[t] += std::chrono::duration<double, std::milli>(t1 - t0).count();
             t_recip[t] += std::chrono::duration<double, std::milli>(t2 - t1).count();
@@ -5845,6 +5859,19 @@ struct PeriodicEEQOperator {
         Vector y = acc[0].potentials;
         for (int t = 1; t < T; ++t)
             y += acc[t].potentials;
+        if (hook) {   // gpu_box S2a: device reciprocal potentials; a refusal falls back to the host pass for this call
+            const auto th0 = std::chrono::steady_clock::now();
+            Vector rec = Vector::Zero(N);
+            if (!hook_started || !(*hook)(1, x, rec)) {
+                ++hook_failures;
+                curcuma::ewald::EwaldResult r;
+                r.potentials = Vector::Zero(N);
+                ew.reciprocalRange(cache.table, x, 0, ew.numberOfKVectors(), false, true, r);
+                rec = r.potentials;
+            }
+            y += rec;
+            t_recip[0] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - th0).count();
+        }
         curcuma::ewald::EwaldResult tail;
         tail.potentials = Vector::Zero(N);
         ew.selfAndBackground(x, &alp, true, tail);
@@ -6087,7 +6114,7 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
                 T > 1 ? curcuma::ewald::EwaldParallelFor(run) : curcuma::ewald::EwaldParallelFor());
         }
         const double setup_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_setup).count();
-        const PeriodicEEQOperator op(*m_ewald, *m_ewald_cache, alpha_corrected, diag_local, pool, T);
+        const PeriodicEEQOperator op(*m_ewald, *m_ewald_cache, alpha_corrected, diag_local, pool, T, &m_recip_hook);
         const auto t_pc = std::chrono::steady_clock::now();
         const PeriodicBlockPreconditioner pc(m_ewald_precond, m_ewald_precond_block, geometry_bohr, m_ewald_cell,
             alpha_corrected, diag_local, op.diagonal(), atom_frag, nfrag);
@@ -6167,6 +6194,9 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         for (double v : op.t_recip) m_periodic_profile.recip_cpu_ms += v;
         m_periodic_profile.apply_wall_ms = op.apply_wall;
         m_periodic_profile.applies = op.applies;
+        if (op.hook_failures > 0)   // gpu_box S2a: counted, -gpu_strict true stops there
+            curcuma::reportGpuFallback("GFN-FF periodic EEQ: device reciprocal Ewald sum refused, host pass",
+                fmt::format("{} of {} operator calls", op.hook_failures, op.applies));
         if (!converged) {
             const std::string why = breakdown ? "breakdown (A not positive definite on the constraint space)" : "no convergence";
             if (natoms <= 4 * m_ewald_dense_max) {
@@ -6258,7 +6288,7 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
     if (CurcumaLogger::get_verbosity() >= 2) {
         Vector Aq;
         if (method == EEQSolveMethod::PCG) {
-            const PeriodicEEQOperator op(*m_ewald, *m_ewald_cache, alpha_corrected, diag_local, pool, T);
+            const PeriodicEEQOperator op(*m_ewald, *m_ewald_cache, alpha_corrected, diag_local, pool, T, &m_recip_hook);
             Aq = op.apply(new_charges);
         } else {
             Aq = m_phase2_A.topLeftCorner(natoms, natoms) * new_charges;

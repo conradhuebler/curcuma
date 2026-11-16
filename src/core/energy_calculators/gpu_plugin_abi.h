@@ -41,11 +41,13 @@
 // 5 = Nov 2026, S-HB (FFWorkspace gained m_hb_scale, the diagnostic hb_scale factor);
 // 6 = Nov 2026, V-LRC (FFVirialComponents gained tail_lrc; FFWorkspace gained m_disp_tail_e6/e8/lrc; GFNFF m_pressure_lrc);
 // 7 = Nov 2026, T-SCALE (FFWorkspace gained m_repulsion_scale, m_dispersion_scale, m_coulomb_scale, the term-scale factors);
-// 8 = Nov 2026, HB-COOP (FFWorkspace gained m_hb_coop and the hb_cooperativity count lists; FFEnergyComponents hbond_coop).
+// 8 = Nov 2026, HB-COOP (FFWorkspace gained m_hb_coop and the hb_cooperativity count lists; FFEnergyComponents hbond_coop);
+// 9 = Nov 2026, gpu_box S1 (FFWorkspace::evaluateEwaldCoulomb gained the virial output, FFWorkspace::setHybridVirial; the
+//     GPU hybrid now feeds the host virial that SimpleMD reads, and SimpleMD lets the barostat run on that path).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 8
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 9
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

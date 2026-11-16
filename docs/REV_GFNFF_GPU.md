@@ -305,3 +305,63 @@ tested. Worktree `feature/gpu-cell-minimum-image` on d2f70edb; scripts, logs and
   cluster) and 160k H-bond triples (97k), so E_over (4.8 ms), the X-H H-bond CN (3.0) and the hbcoop lists (2.8) grow.
 - Not done: atomic virial on the GPU path (pressure and barostats still need the CPU; plan in the session BERICHT),
   device EEQ/Ewald (S3/S4), ROCm/Vulkan, multi-GPU, MD longer than 175 fs on the GPU with a cell.
+
+## 8. Box MD on the GPU: virial, NPT and the reciprocal Ewald sum (Nov 16, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested (CUDA, RTX 5080 shared with another job at 0-100 % load, machine load 3-8), not human
+production tested. Worktree `feature/gpu-box-md` on d56ea24e; scripts, logs and raw tables in the session scratchpad
+`gpu_box/` (`vircmp.py`, `fdvir.py`, `nptcmp.py`, `s2md.py`, `stepphase.py`, `mdtime.py`, `stufe_0.md` ... `BERICHT.md`).
+
+- **Where the step goes (S0, gfnff hybrid, 432/864 H2O, median of n = 3, ms)**: 1296 atoms, 4 threads: step 26.1 = host
+  EEQ 21.1 (pcg 6 iterations: set-up 7.3, 7 operator calls 11.7, reciprocal part 88 % of their CPU time) + host Ewald
+  2.4 + device < 0.6; 16 threads 11.2 (EEQ 9.3); 2592 atoms 68.5 / 32.9 (EEQ 56.3 / 27.5). Classical Ewald (k list,
+  per-axis phase table), no FFT; ~5800 half-space k vectors at L = 43.9 Bohr.
+- **Atomic virial on the device (S1)**: VIRIAL instantiations of the local-term kernels (dispersion, both repulsions,
+  bonds, angles, torsions, inversions, sTors, BATM, XB, HB, CN and HB-alpha chain rules; `GfnffVirAcc`: frame position x
+  gradient row per contribution, fixed point as the energies, 12 groups x 9 slots after the energy slots), C8 part of
+  the D4 tail for `pressure_lrc`; the host adds the Ewald pair virial at fixed charges (`evaluateEwaldCoulomb(...,
+  virial_out)`), the tail (E_tail I and V-LRC) and, for revgfnff, the host-term virial; stored with
+  `FFWorkspace::setHybridVirial`, so SimpleMD reads it as on the CPU. A cell change (`GFNFF::updateCell`, freeze of the
+  radii) refreshes the device state (D4 tail volume and radius, CN pair list, graphs; host list requests then cleared).
+  The barostat refusal with `-gpu` now applies only without a periodic energy. Plugin ABI 9.
+- **Acceptance S1**: virial GPU = CPU on 10 cells x {gfnff, revgfnff} x {1, 4 threads}: max|dXi|/max|Xi| <= 1.2e-11,
+  trace <= 4.0e-11 (40/40), single terms <= 1.1e-10 Eh; FD of the GPU surface under iso/xx/yy/zz strains (Richardson h
+  1e-4) on three clusters across the cell corner (10 H2O, F-I...pyridine with XB, Na+(H2O)6), gfnff and revgfnff: <=
+  3.3e-8 relative except one 2.8e-5 Eh component at 1.7e-6 (4.7e-11 Eh, the GPU energy noise; CPU 6.9e-8); on the dense
+  boxes FD is dominated by D4 pairs crossing the sharp radius on CPU and GPU alike (as in `pbc_virial`); CPU path bitwise
+  0/90 against HEAD; NPT 200 steps CPU vs GPU (Berendsen n = 3, C-rescale n = 3, revgfnff n = 3 + 1, NVT with P n = 1):
+  printed Epot, P, V identical in all rows; ctest pbc_virial, pbc_virial_lrc, pbc_npt_cell_update, revgfnff_pbc,
+  gfnff_gpu_pbc_*, gfnff_hb_qassist_cell, gfnff_ion_q2, pbc_gpu_guard, gpu_plugin_abi(_cli) 12/12 (idealgas not built).
+  Time per step 1296 atoms, 4 threads, n = 3: NPT CPU 49.6 / GPU 35.1 ms (gfnff), 60.6 / 50.1 ms (revgfnff); GPU NVT
+  without pressure 29.1 / 40.6 ms.
+- **Reciprocal Ewald on the device (S2a, opt-in `-gfnff.gpu_ewald_recip true`)**: the reciprocal potentials of every
+  operator call of the host matrix-free pcg (hook `EEQSolver::setReciprocalPotentialHook`, started before the host
+  real-space gather and fetched after it) and the reciprocal energy/gradient/virial of the pair term
+  (`FFWorkspace::setEwaldReciprocalHook`) come from `k_ewald_*` (same k list and weights, fixed summation order); the
+  host keeps pair list, erfc kernel, real-space gather, pcg, block preconditioner and tolerance. Charges GPU vs CPU <=
+  6.4e-14 e over 20 MD steps, pcg iterations equal in all 151 calls (w432, w864 x gfnff/revgfnff), virial after 10 steps
+  <= 5.6e-11 relative (24 cases), NPT 200 steps identical in the printed digits (n = 5), CPU path bitwise 0/90.
+- **Time per MD step (ms, slope 50 -> 250 steps, n = 3)**:
+
+| box | threads | CPU | GPU hybrid | GPU + gpu_ewald_recip |
+|---|---:|---:|---:|---:|
+| 432 H2O gfnff | 4 | 43.5 | 29.3 | 24.4 |
+| 432 H2O gfnff | 16 | 22.1 | 16.2 | 18.8 |
+| 864 H2O gfnff | 4 | 104.0 | 75.9 | 59.3 |
+| 864 H2O gfnff | 16 | 55.5 | 39.5 | 46.3 |
+| 432 H2O revgfnff | 4 | 50.9 | 41.5 | 37.7 |
+
+  The device reciprocal sum costs ~0.66 ms per operator call at 1296 atoms: FP64-bound (RTX 5080 FP64 = 1/64 FP32) on a
+  shared card. It pays against 4 host threads (1.20-1.28x) and loses against 16 (0.85x), where the host reciprocal pass
+  takes ~0.4 ms per call; hence opt-in. The predecessor's 5-10x needs the rest of the periodic EEQ on the device (pair
+  list, erfc kernel, real-space gather, pcg; plan in the session `plan.md`, not built), and stays FP64-bound in the
+  reciprocal part on this card.
+- **Permutation and density probe (S3)**: reversed atom order, 4 cells x 2 methods: GPU = CPU on the permuted cells
+  (16/16 <= 5.4e-12); the trace moves with the order only where the energy does on the CPU as well (caffeine box 3e-4 Eh,
+  Known Issue #34; Na+ box under gfnff `reference`: charge on the fragment of atom 1). revgfnff 432 H2O, Berendsen NPT
+  5 ps from the packing (rho0 1.033), CPU and GPU with the same seed, n = 2: mean density over 2.5-5 ps CPU 1.0238 /
+  1.0246, GPU 1.0209 / 1.0326 g/cm3; differences 0.003 / 0.008, below the CPU seed spread 0.015 (Liquid water section of
+  REV_GFNFF_ROADMAP.md) - consistent, no density statement (not equilibrated, n = 2). Step 54 vs 64.6 ms (arms side by side).
+- Not tested: ROCm/Vulkan (not built), multi-GPU, sTors and ATM under the virial (no system / refused), mixed precision
+  (no device virial, refused at the first pressure read), MD longer than 5 ps on the GPU with a barostat, an unshared GPU,
+  FP64-strong GPUs.

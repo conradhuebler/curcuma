@@ -19,6 +19,7 @@
  */
 
 #include "ff_workspace.h"
+#include "src/core/gpu_fallback.h"  // gpu_box S2a
 #include "cn_calculator.h"
 #include "gfnff_par.h"  // GFNFFParameters::gfnff_cn_rcov_bohr: the one CN radius source (Sep 2026)
 #include "src/core/curcuma_logger.h"
@@ -335,7 +336,8 @@ void FFWorkspace::setEwald(const curcuma::ewald::EwaldParameters& p)
 
 // Claude Generated (Nov 2026, S2): the Ewald pair part alone, for the GPU hybrid (see ff_workspace.h)
 double FFWorkspace::evaluateEwaldCoulomb(const Matrix& geometry_bohr, const Vector& charges, bool gradient,
-                                         Matrix* gradient_out, curcuma::ewald::EwaldEnergyTerms* terms_out)
+                                         Matrix* gradient_out, curcuma::ewald::EwaldEnergyTerms* terms_out,
+                                         Eigen::Matrix3d* virial_out)
 {
     if (!ewaldActive() || m_method_type != FFMethodType::GFN_FF)
         throw std::runtime_error("FFWorkspace::evaluateEwaldCoulomb: Ewald sum not set up (setEwald)");
@@ -366,20 +368,34 @@ double FFWorkspace::evaluateEwaldCoulomb(const Matrix& geometry_bohr, const Vect
             T > 1 ? curcuma::ewald::EwaldParallelFor(run) : curcuma::ewald::EwaldParallelFor());
         m_ewald_setup_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
     }
+    // gpu_box S1 (Nov 2026): the virial passes of calcCoulombEwaldImpl<true> run only when the caller asks for the
+    // virial (gradient call, virial_out set); calcCoulombEwald() reads m_want_virial, so it is set for these calls only.
+    const bool want_v = gradient && virial_out != nullptr;
+    const bool saved_want_virial = m_want_virial;
+    m_want_virial = want_v;
     for (int t = 0; t < m_num_threads; ++t)
-        m_accumulators[t].reset(m_natoms, gradient, /*store_components=*/false, /*want_potentials=*/false);
+        m_accumulators[t].reset(m_natoms, gradient, /*store_components=*/false, /*want_potentials=*/false, want_v);
     m_virial_valid = false;  // N1: the hybrid result holds no atomic virial of the local terms
-    if (m_num_threads == 1 || !m_pool) {
-        calcCoulombEwald(0);
-    } else {
-        std::vector<std::future<void>> futures;
-        futures.reserve(m_num_threads - 1);
-        for (int t = 1; t < m_num_threads; ++t)
-            futures.push_back(m_pool->enqueue([this, t]() { calcCoulombEwald(t); }));
-        calcCoulombEwald(0);
-        for (auto& f : futures)
-            f.get();
+    m_skip_ewald_recip = static_cast<bool>(m_ewald_recip_hook);   // gpu_box S2a: reciprocal part below, on the device
+    try {
+        if (m_num_threads == 1 || !m_pool) {
+            calcCoulombEwald(0);
+        } else {
+            std::vector<std::future<void>> futures;
+            futures.reserve(m_num_threads - 1);
+            for (int t = 1; t < m_num_threads; ++t)
+                futures.push_back(m_pool->enqueue([this, t]() { calcCoulombEwald(t); }));
+            calcCoulombEwald(0);
+            for (auto& f : futures)
+                f.get();
+        }
+    } catch (...) {
+        m_want_virial = saved_want_virial;
+        m_skip_ewald_recip = false;
+        throw;
     }
+    m_want_virial = saved_want_virial;
+    m_skip_ewald_recip = false;
     // partition order, as reduce()
     double e_pair = 0.0;
     m_ewald_real_ms = m_ewald_recip_ms = 0.0;
@@ -398,6 +414,28 @@ double FFWorkspace::evaluateEwaldCoulomb(const Matrix& geometry_bohr, const Vect
         if (gradient && gradient_out)
             *gradient_out += acc.gradient;
     }
+    // gpu_box S2a: the reciprocal part from the device hook (energy, gradient, virial); a refusal runs the host pass
+    Eigen::Matrix3d xi_rec = Eigen::Matrix3d::Zero();
+    if (m_ewald_recip_hook) {
+        double e_rec = 0.0;
+        Matrix* gadd = (gradient && gradient_out) ? gradient_out : nullptr;
+        if (m_ewald_recip_hook(m_eeq_charges, gradient, e_rec, gadd, want_v ? &xi_rec : nullptr)) {
+            e_pair += e_rec;
+            m_ewald_terms.reciprocal = e_rec;
+        } else {
+            curcuma::reportGpuFallback("GFN-FF periodic Ewald: device reciprocal sum refused, host pass");
+            curcuma::ewald::EwaldResult r;
+            if (gradient)
+                r.gradient = Eigen::MatrixXd::Zero(m_natoms, 3);
+            m_ewald->reciprocalRange(m_ewald_cache->table, m_eeq_charges, 0, m_ewald->numberOfKVectors(), gradient, false, r);
+            if (want_v)
+                m_ewald->reciprocalVirialRange(m_ewald_cache->table, m_eeq_charges, 0, m_ewald->numberOfKVectors(), xi_rec);
+            e_pair += r.terms.reciprocal;
+            m_ewald_terms.reciprocal = r.terms.reciprocal;
+            if (gadd)
+                *gadd += r.gradient;
+        }
+    }
     curcuma::ewald::EwaldResult tail;
     m_ewald->selfAndBackground(m_eeq_charges, &m_coul_alp, /*want_potentials=*/false, tail);
     m_ewald_terms.self = tail.terms.self;
@@ -406,6 +444,14 @@ double FFWorkspace::evaluateEwaldCoulomb(const Matrix& geometry_bohr, const Vect
     e_pair += tail.terms.self + tail.terms.background + tail.terms.gaussian_background;
     if (terms_out)
         *terms_out = m_ewald_terms;
+    if (want_v) {   // partition order, as the energy; background as postProcessVirial()
+        Eigen::Matrix3d xi = Eigen::Matrix3d::Zero();
+        for (int t = 0; t < m_num_threads; ++t)
+            xi += m_accumulators[t].virial.coulomb;
+        xi += xi_rec;   // gpu_box S2a: zero without the device hook (the partitions summed the host reciprocal virial)
+        xi += curcuma::ewald::EwaldSum::backgroundVirial(m_ewald_terms);
+        *virial_out = xi;
+    }
     return e_pair;
 }
 
@@ -1429,11 +1475,13 @@ double FFWorkspace::calculate(bool gradient)
 // ============================================================================
 void FFWorkspace::postProcessVirial(bool has_term1b, const Vector& qtmp, bool tail_cn)
 {
-    if (ewaldActive() && m_coulomb_enabled)
+    // gpu_box S1 (Nov 2026): in the host part of the GPU hybrid (m_host_hybrid, false on every CPU path) the Ewald
+    // backgrounds come with evaluateEwaldCoulomb() and the D4 tail is a device term, so neither is added here.
+    if (ewaldActive() && m_coulomb_enabled && !m_host_hybrid)
         m_result_virial.coulomb_bg += curcuma::ewald::EwaldSum::backgroundVirial(m_ewald_terms);
-    if (m_disp_tail_active)
+    if (m_disp_tail_active && !m_host_hybrid)
         m_result_virial.disp_tail += m_disp_tail_energy * Eigen::Matrix3d::Identity();
-    if (m_disp_tail_active && m_disp_tail_lrc)
+    if (m_disp_tail_active && m_disp_tail_lrc && !m_host_hybrid)
         m_result_virial.tail_lrc += ((3.0 * m_disp_tail_e6 + 5.0 * m_disp_tail_e8) / 3.0) * Eigen::Matrix3d::Identity();
     if (m_dcn.empty() || m_dcn.natoms != m_natoms || m_dEdcn_total.size() != m_natoms)
         return;

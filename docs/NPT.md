@@ -1,4 +1,4 @@
-# NPT: isotropic barostat for the periodic GFN-FF (CPU)
+# NPT: isotropic barostat for the periodic GFN-FF (CPU; CUDA periodic GPU hybrid since Nov 16, 2026)
 
 Status: 🤖 AI-generated, ⚙️ machine-tested (Nov 2026, WP-PERIODIC-NONBONDED N2); no human production testing.
 Work-package record with every measurement: [WP-PERIODIC-NONBONDED.md](WP-PERIODIC-NONBONDED.md) section N2.
@@ -85,10 +85,19 @@ at step ...; restart written: <basename>.npt_limit.json` holding the last valid 
 after `finalizeRun`). Larger boxes with the same water density are limited the same way (same absolute radii), i.e.
 by a density gain of 12.9 % at 432 waters and more at larger boxes.
 
+## On the GPU (CUDA, Nov 16, 2026, gpu_box S1; 🤖 AI-generated, ⚙️ machine-tested)
+
+With `-gpu cuda -gfnff.gpu_periodic true` (and `coulomb_ewald`, the default) `compute_pressure` and both barostats run
+on the periodic GPU hybrid: the device kernels add the atomic virial of the local terms, the host adds the Ewald and
+rev-host parts, and a cell change refreshes the device state (cell, D4 tail volume, CN pair list, lists). Virial and
+NPT agree with the CPU path (virial 1e-11 relative, 200-step NPT trajectories identical in the printed digits); numbers
+and limits in [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 8. Any other `-gpu` path is refused as below.
+
 ## Refused
 
-RATTLE (constraint virial not implemented), `cleanenergy`, `-gpu` (the GPU hybrid carries no atomic virial and no
-cell update), wall potentials (they do not scale), a non-periodic energy or no cell, `frag_charge_model ensemble`
+RATTLE (constraint virial not implemented), `cleanenergy`, `-gpu` outside the periodic GPU hybrid (no periodic
+energy), FP32 mixed-precision GPU kernels and plain-gfnff cation terms on the GPU (no device virial: the first pressure
+read stops with "no atomic virial"), wall potentials (they do not scale), a non-periodic energy or no cell, `frag_charge_model ensemble`
 with a net charge, an implicit solvent, `dispersion_atm`. `crescale` without a thermostat runs with a warning (NVE +
 barostat is not an ensemble).
 

@@ -905,6 +905,17 @@ Open: atomic virial of the device terms (pressure, NPT on the GPU; about 800 lin
 periodic EEQ/Ewald (S3/S4: the host EEQ is 80 % of the gfnff hybrid step), E_over/H-bond CN on the device (11-15 ms
 host part with a cell). Details: [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 7.
 
+### 41. Box MD on the GPU: virial and NPT on the periodic GPU hybrid; reciprocal Ewald on the device (Nov 16, 2026, 🤖 AI-generated, ⚙️ machine-tested, CUDA)
+
+`-compute_pressure` and `-barostat berendsen|crescale` now run with `-gpu cuda -gfnff.gpu_periodic true` (gfnff and
+revgfnff): device virial kernels plus host Ewald / rev parts, device refresh on a cell change; virial GPU = CPU to
+4e-11 relative (40 cases), FD gate on clusters <= 3.3e-8 (one 2.8e-5 Eh component at the 4.7e-11 Eh noise), 200-step
+NPT identical to the CPU in the printed digits. Opt-in `-gfnff.gpu_ewald_recip true` moves the reciprocal Ewald sum
+(EEQ pcg operator and pair term) to the device: charges 6e-14 e, pcg iterations equal. Open: the rest of the periodic
+EEQ on the device (pair list, erfc kernel, real-space gather, pcg loop; plan `gpu_box/plan.md` option (a), ~1500
+lines), whether `gpu_ewald_recip` becomes the default (operator), the FP64 rate of the RTX 5080 (1/64) caps the
+device reciprocal sum. Details: [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 8.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

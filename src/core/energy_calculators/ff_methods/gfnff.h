@@ -582,7 +582,8 @@ PARAM(gpu_staged_list_upload, Bool, true, "GPU MD: convert rebuilt pair lists on
 PARAM(gpu_coulomb_implicit, Bool, true, "GPU: enumerate the Coulomb pairs on the device instead of uploading an N^2/2 host list. Not used with eeq_distance_cutoff > 0.", "GPU", {})
 PARAM(gpu_disp_pairs_on_device, Bool, true, "GPU: build the D4 dispersion pair list on the device, in the host order. false builds it on the host.", "GPU", {})
 PARAM(gpu_rep_pairs_on_device, Bool, true, "GPU: rebuild the repulsion pair list on the device when the skin rule fires; only for distance-filtered lists (nb_cell_list_min_atoms). false builds it on the host.", "GPU", {})
-PARAM(gpu_periodic, Bool, false, "CUDA GFN-FF with a periodic cell (opt-in, AI-generated, machine-tested): the local terms (CN, D4 pair term and tail, repulsion, bonded terms, HB/XB) run on the device with the minimum image; with coulomb_ewald true (default, S2 hybrid) the periodic EEQ and the Ewald Coulomb pair term run on the host (most of the step time), with coulomb_ewald false (S1) the device Coulomb is a minimum-image pair sum and the EEQ non-periodic. gfnff and revgfnff (rev host terms on the host, since Nov 15, 2026). No atomic virial: -compute_pressure and barostats need the CPU. false = every periodic cell runs on the CPU (docs/WP-PERIODIC-NONBONDED.md S1/S2, docs/REV_GFNFF_GPU.md section 7).", "GPU", {})
+PARAM(gpu_periodic, Bool, false, "CUDA GFN-FF with a periodic cell (opt-in, AI-generated, machine-tested): the local terms (CN, D4 pair term and tail, repulsion, bonded terms, HB/XB) run on the device with the minimum image; with coulomb_ewald true (default, S2 hybrid) the periodic EEQ and the Ewald Coulomb pair term run on the host (most of the step time), with coulomb_ewald false (S1) the device Coulomb is a minimum-image pair sum and the EEQ non-periodic. gfnff and revgfnff (rev host terms on the host, since Nov 15, 2026). Since Nov 16, 2026 (gpu_box S1) also the atomic virial: -compute_pressure and the barostats (berendsen, crescale, with cell updates) run on this path. false = every periodic cell runs on the CPU (docs/WP-PERIODIC-NONBONDED.md S1/S2, docs/REV_GFNFF_GPU.md section 7).", "GPU", {})
+PARAM(gpu_ewald_recip, Bool, false, "CUDA periodic GPU hybrid only (gpu_periodic true, coulomb_ewald, AI-generated, machine-tested, gpu_box S2a Nov 2026): the reciprocal part of the Ewald sum runs on the device - the reciprocal potentials of every operator call of the matrix-free periodic EEQ pcg (the host keeps the pair list, the real-space kernel, the pcg loop, its block preconditioner and tolerance, so the iterations are the host ones) and the reciprocal energy, gradient and virial of the Ewald Coulomb pair term. Same k vectors and weights as the host, other summation order. The dense EEQ path (N <= eeq_ewald_dense_max_atoms) is not affected. false (default) = the host reciprocal sum, bitwise the former code. A device refusal is a counted GPU fallback to the host pass.", "GPU", {})
 PARAM(eeq_mixed_precision, Bool, false, "GPU EEQ: factor the matrix in FP32 and refine to FP64 accuracy, for FP64-weak cards. Opt-in; few-fragment paths only.", "GPU", {})
 PARAM(eeq_mixed_precision_iters, Int, 2, "Refinement steps of eeq_mixed_precision, at least 1.", "GPU", {})
 PARAM(gpu_block_jacobi_max_frag_atoms, Int, 300, "GPU pcg: fragments larger than this get the diagonal instead of the dense block-Jacobi preconditioner, whose build grows steeply with size. See EEQ_SOLVER_CONTROL.md.", "GPU", {})
@@ -1472,6 +1473,13 @@ public:
     long dispersionRebuildCount() const { return m_disp_rebuild_count; }
     /// Claude Generated (Nov 2026, N2): number of updateCell() calls on this instance (diagnostic, tests)
     int cellUpdateCount() const { return m_cell_update_count; }
+    /// Claude Generated (Nov 2026, gpu_box S1): the GPU hybrid, which never runs Calculation(), reads and clears the N2
+    /// list-rebuild request itself: true after updateCell() / freezeCutoffsForCellChanges() until the lists of the next
+    /// step were rebuilt (clearListsRebuildPending() once the step's list refreshes are done).
+    bool listsRebuildPending() const { return m_lists_rebuild_pending; }
+    void clearListsRebuildPending() { m_lists_rebuild_pending = false; }
+    /// Claude Generated (Nov 2026, gpu_box S1): PARAM pressure_lrc (virial component tail_lrc), for the GPU hybrid
+    bool pressureLrc() const { return m_pressure_lrc; }
     /// Claude Generated (Nov 2026, A4a): number of non-bonded repulsion list rebuilds since set-up (diagnostic, tests)
     long repulsionRebuildCount() const { return m_rep_rebuild_count; }
 
@@ -1628,6 +1636,8 @@ public:
     const Vector& getLastCN() const { return m_last_cn; }
     /// Nov 2026 (B3): the EEQ solver (periodic-path diagnostics in tests); nullptr before construction.
     const EEQSolver* eeqSolver() const { return m_eeq_solver.get(); }
+    /// gpu_box S2a (Nov 2026): the same solver writable, for the GPU hybrid's device reciprocal hook only.
+    EEQSolver* eeqSolverForHooks() { return m_eeq_solver.get(); }
     const Vector& getLastCharges() const { return m_charges; }
 
     // F-Q4 (Claude Generated): true iff the most recent InitialiseMolecule/Calculation

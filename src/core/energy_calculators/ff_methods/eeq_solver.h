@@ -835,6 +835,17 @@ public:
         m_ewald_kernel_cap = kernel_cap_bytes;
     }
     bool periodicEwaldActive() const { return m_ewald != nullptr; }
+    /// gpu_box S2a (Nov 2026): the Ewald sum of the periodic EEQ (nullptr without setPeriodicEwald()), read-only.
+    const curcuma::ewald::EwaldSum* periodicEwald() const { return m_ewald.get(); }
+    /// gpu_box S2a (Nov 2026, Claude Generated): external reciprocal Ewald potentials for the matrix-free periodic pcg
+    /// (the GPU periodic hybrid, PARAM gfnff.gpu_ewald_recip). Called twice per operator application: phase 0 with the
+    /// iterate x starts the device sum (asynchronous; pot unused) before the host real-space pass, phase 1 after it ADDS
+    /// phi_rec(x) = sum_k 2 w_k Re(conj(e_ik) S(k)) into pot (size N). A false return (either phase) leaves pot untouched
+    /// and the host reciprocal pass runs for that call. Unset (default): the host pass, the former code. The dense path
+    /// (N <= eeq_ewald_dense_max_atoms) never calls it.
+    using ReciprocalPotentialHook = std::function<bool(int phase, const Vector& x, Vector& pot)>;
+    void setReciprocalPotentialHook(ReciprocalPotentialHook h) { m_recip_hook = std::move(h); }
+    bool hasReciprocalPotentialHook() const { return static_cast<bool>(m_recip_hook); }
     /// Diagnostics of the last periodic Phase-2 solve: CG iterations (0 on the dense path), solve time, path name.
     int lastPeriodicIterations() const { return m_periodic_iters; }
     double lastPeriodicSolveMs() const { return m_periodic_solve_ms; }
@@ -1510,6 +1521,7 @@ private:
 
     // ===== Periodic EEQ (B3, Nov 2026), see setPeriodicEwald() =====
     std::unique_ptr<curcuma::ewald::EwaldSum> m_ewald;  ///< Ewald sum of the cell; nullptr = non-periodic matrix
+    ReciprocalPotentialHook m_recip_hook;               ///< gpu_box S2a: device reciprocal potentials (unset = host)
     PBCUtils::OrthoCell m_ewald_cell;                   ///< the cell m_ewald was built for
     int    m_ewald_dense_max = 1000;                    ///< `auto`: dense up to this many atoms, matrix-free CG above
     bool   m_periodic_ppcg_warned = false;              ///< the ppcg -> pcg redirection is reported once
