@@ -40,7 +40,7 @@ what it was checked against when it is closed. Roadmap of the CUDA side: [QM_GPU
 | 8 | ECP matrix and gradient | `qm_gpu_ecp.cu` (649) | `create_qm_ecp_v1` | `check_qm_gpu_ecp.py` | 3, 4 |
 | 9 | Closing: full `ctest -L qm_gpu` on ROCm and CPU, docs (`QM_GPU_ROADMAP.md` ROCm statements, `GPU_PARITY_CUDA_ROCM.md`, CLAUDE.md of the directory), timing table for the RX 9060 XT | docs only | none | all of the above | 1-8 |
 
-Status: WP0 machine-tested (Nov 16, 2026); WP1-WP9 open. Details: [QM_ROCM_STATUS.md](QM_ROCM_STATUS.md).
+Status: WP0 machine-tested (Nov 16, 2026); WP1 machine-tested (Nov 16, 2026, f/g shells not on the device); WP2-WP9 open. Details: [QM_ROCM_STATUS.md](QM_ROCM_STATUS.md).
 
 WP3/WP4 may reuse the kernels of WP1/WP2 by `#include` of the HIP headers; a header shared by several packages is changed only by the package that created it, others report the need.
 
@@ -51,6 +51,9 @@ WP3/WP4 may reuse the kernels of WP1/WP2 by `#include` of the HIP headers; a hea
 - FP32:FP64 ratio: HIP reports none, the helper returns 0 (unknown). WP2 decides how `-qm.gpu_eri_precision auto` treats 0 on gfx1200 and records the measured ratio.
 - HIP reports 16 multiprocessors for 32 compute units on this card: grids sized by the multiprocessor count are left as ported, a package that sees a throughput problem reports it (no tuning, see Out of scope).
 - Test scripts: each package makes the `-gpu cuda` literals of the scripts of its own stage take `--gpu`/`CURCUMA_QM_GPU_BACKEND` (WP5: `qm_mgga`, WP6: `qm_ri`, WP7: `qm_mp2`, `qm_dh`, WP2: `qm_fg`, WP3/WP4: `qm_uhf`), and registers CUDA-only tests for ROCm builds too (WP5: meta-GGA and double-hybrid in `test_cases/qm_gpu_dft/CMakeLists.txt`).
+- Namespace of the HIP copies is `qmhip` (not `qmgpu`): both plugins are opened with `RTLD_GLOBAL`, equal symbol names could shadow each other. All later packages use it.
+- `qm_gpu_backend.h` stays in `QM_HIP_HEADERS` (dependency of the HIP files); every package lists the headers its files include.
+- The test scripts compare the total energy to 8 decimals only, so ctest checks 1e-8 although the acceptance says 1e-9: each package also compares `E_elec` (10 decimals) of the CPU and the ROCm run by hand and records it in the status file. Changing the scripts (CUDA side too) is a TODO for the CUDA machine.
 
 ## Out of scope
 
