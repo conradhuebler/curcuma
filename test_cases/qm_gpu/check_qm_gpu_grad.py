@@ -18,7 +18,7 @@ Passes when
     energy (Angstrom displacements --fd-step, energies from the 15-decimal dump header, both in
     Eh/Angstrom as the getGradient() contract) within --tol-fd.
 --extra adds flags to both runs, --dev-extra to the device run only (e.g. "-qm.gpu_direct on").
-Exit 77 (ctest SKIP) when no CUDA plugin / device is usable.
+Exit 77 (ctest SKIP) when no CUDA plugin / device is usable (--gpu rocm: also when the plugin lacks the entry point).
 """
 import argparse, os, re, subprocess, sys, tempfile
 
@@ -40,7 +40,44 @@ ap.add_argument("--tol-total", type=float, default=1e-8)
 ap.add_argument("--fd", action="store_true")
 ap.add_argument("--fd-step", type=float, default=1e-4, help="Angstrom")
 ap.add_argument("--tol-fd", type=float, default=1e-7, help="Eh/Angstrom (h = 1e-4: 2.1e-8 measured for H2O)")
+# Claude Generated (Nov 2026, QM ROCm WP0): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a whole ctest run
+ap.add_argument("--gpu", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"), choices=["cuda", "rocm"],
+                help="device backend of the GPU runs (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
 a = ap.parse_args()
+if a.gpu not in ("cuda", "rocm"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
+    ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu)
+
+
+def plugin_lacks(entries):
+    """Entry points (without the curcuma_<gpu>_ prefix) that libcurcuma_<gpu>.so does not export; [] when the plugin
+    is not found next to --curcuma / in $CURCUMA_PLUGIN_DIR or nm is unavailable (the run decides then).
+    Claude Generated (Nov 2026, QM ROCm WP0)."""
+    lib = f"libcurcuma_{a.gpu}.so"
+    dirs = [os.environ.get("CURCUMA_PLUGIN_DIR", ""), os.path.dirname(os.path.realpath(a.curcuma))]
+    path = next((os.path.join(d, lib) for d in dirs if d and os.path.exists(os.path.join(d, lib))), None)
+    if path is None:
+        return []
+    try:
+        r = subprocess.run(["nm", "-D", "--defined-only", path], capture_output=True, text=True)
+    except OSError:
+        return []
+    if r.returncode != 0:
+        return []
+    have = {l.split()[-1] for l in r.stdout.splitlines() if l.strip()}
+    return [e for e in entries if f"curcuma_{a.gpu}_{e}" not in have]
+
+
+def skip_missing_entry(txt, marker, entries):
+    """--gpu other than cuda: the device path of this test did not run (marker not in the output) and the plugin
+    lacks an entry point (reported by the run, or one of `entries` not exported): the stage is not ported yet
+    (docs/QM_ROCM_STATUS.md), skip instead of fail. The cuda behaviour is unchanged. Claude Generated (Nov 2026)."""
+    if a.gpu == "cuda" or marker in txt:
+        return
+    m = re.search(r"no entry point (curcuma_\w+)", txt)
+    missing = ([m.group(1)] if m else []) + [f"curcuma_{a.gpu}_{e}" for e in plugin_lacks(entries)]
+    if missing:
+        print(f"plugin libcurcuma_{a.gpu}.so has no entry point {', '.join(missing)}: skipped")
+        sys.exit(77)
 work = tempfile.mkdtemp(prefix="qm_gpu_grad_")
 
 
@@ -67,9 +104,11 @@ def run(gpu, extra, xyz, check):
     return e, g, txt
 
 
-e_dev, g_dev, txt = run("cuda", a.extra + " " + a.dev_extra, a.xyz, True)
+e_dev, g_dev, txt = run(a.gpu, a.extra + " " + a.dev_extra, a.xyz, True)
+skip_missing_entry(txt, "QM GPU grad1e check:" if a.no_2e else "QM GPU grad check:",
+                   ["create_qm_grad2e_uhf", "create_qm_grad1e"])
 if "not loadable" in txt or "no GPU plugin" in txt:
-    print("no usable CUDA device/plugin: skipped")
+    print(f"no usable {a.gpu.upper()} device/plugin: skipped")
     sys.exit(77)
 if "GPU fallbacks during this run" in txt:
     print(txt[-3000:])
@@ -117,7 +156,7 @@ if a.fd:
                 p = os.path.join(work, "fd.xyz")
                 with open(p, "w") as f:
                     f.write(f"{nat}\n\n" + "\n".join(" ".join(r[:4]) for r in at) + "\n")
-                es.append(run("cuda", a.extra + " " + a.dev_extra + " -qm.scf_warm_start false", p, False)[0])
+                es.append(run(a.gpu, a.extra + " " + a.dev_extra + " -qm.scf_warm_start false", p, False)[0])
             fd = (es[0] - es[1]) / (2 * h)  # Eh/Angstrom
             dmax = max(dmax, abs(fd - g_dev[3 * i + k]))
     print(f"device run: max|g - FD(own energy, h = {h} Angstrom)| = {dmax:.2e} Eh/Angstrom")

@@ -1524,7 +1524,35 @@ if(USE_ROCM)
     add_custom_target(curcuma_hip_gfnff DEPENDS ${_hip_ff_obj})
     set_source_files_properties(${_hip_ff_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
-    # ---- the loadable plugin: g++ host wrappers + C entry points + the two hipcc objects
+    # ---- native QM engine device TUs: hipcc -c qm_methods/rocm/qm_hip_*.hip -> .o ----------
+    # Claude Generated (Nov 2026, QM ROCm WP0, docs/QM_ROCM_WP.md): HIP mirrors of cuda/qm_gpu_*.cu,
+    # one custom command per source, same flags as the two TUs above. QM_HIP_HEADERS lists every
+    # header these TUs include (no implicit header scanning, see the DEPENDS comment above); each
+    # package appends its sources and headers. qm_hip_smoke.hip only compiles the common header and
+    # exports curcuma_rocm_qm_probe.
+    set(_qm_hip_dir ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm)
+    set(QM_HIP_SOURCES
+        ${_qm_hip_dir}/qm_hip_smoke.hip)
+    set(QM_HIP_HEADERS
+        ${_qm_hip_dir}/qm_hip_common.hiph)
+    set(_qm_hip_objs "")
+    foreach(_qm_src IN LISTS QM_HIP_SOURCES)
+        get_filename_component(_qm_name ${_qm_src} NAME)
+        set(_qm_obj ${CMAKE_CURRENT_BINARY_DIR}/${_qm_name}.o)
+        add_custom_command(
+            OUTPUT  ${_qm_obj}
+            COMMAND ${HIPCC_EXECUTABLE} -c -fPIC -O2 -std=c++17 ${_rocm_offload_flags}
+                    ${_hipcc_defs} ${_hipcc_incs}
+                    ${_qm_src} -o ${_qm_obj}
+            DEPENDS ${_qm_src} ${QM_HIP_HEADERS}
+            COMMENT "Compiling HIP QM ${_qm_name} with hipcc (arch ${ROCM_GPU_ARCH})"
+            VERBATIM)
+        set_source_files_properties(${_qm_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+        list(APPEND _qm_hip_objs ${_qm_obj})
+    endforeach()
+    add_custom_target(curcuma_hip_qm DEPENDS ${_qm_hip_objs})
+
+    # ---- the loadable plugin: g++ host wrappers + C entry points + the hipcc objects
     # Undefined core symbols (XTB, FFWorkspace, CurcumaLogger, ...) resolve against the
     # -rdynamic curcuma executable at dlopen time, exactly like libcurcuma_cuda.so.
     add_library(curcuma_rocm SHARED
@@ -1532,8 +1560,9 @@ if(USE_ROCM)
         src/core/energy_calculators/qm_methods/gfnff_hip_method.cpp
         src/core/energy_calculators/qm_methods/rocm/gpu_plugin_entry_rocm.cpp
         ${_hip_ctx_obj}
-        ${_hip_ff_obj})
-    add_dependencies(curcuma_rocm curcuma_hip_ctx curcuma_hip_gfnff)
+        ${_hip_ff_obj}
+        ${_qm_hip_objs})
+    add_dependencies(curcuma_rocm curcuma_hip_ctx curcuma_hip_gfnff curcuma_hip_qm)
     target_include_directories(curcuma_rocm PRIVATE ${PROJECT_SOURCE_DIR} /opt/rocm/include)
     target_link_libraries(curcuma_rocm PRIVATE ${ROCM_HIP_RT} ${ROCM_ROCSOLVER} ${ROCM_ROCBLAS})
     # __HIP_PLATFORM_AMD__: the g++-compiled wrappers include <hip/hip_runtime.h> (host-side

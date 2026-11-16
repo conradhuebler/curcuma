@@ -13,7 +13,7 @@ it fits and with the stored CPU tensor when the host may hold it. Then the SCF e
   and the run reports no GPU fallback.
 --extra selects the path, e.g. "-qm.gpu_direct on" (forced) or
 "-qm.gpu_max_memory_mb 100" (the stored tensor does not fit: auto must go direct on the device).
-Exit 77 (ctest SKIP) when no CUDA plugin / device is usable.
+Exit 77 (ctest SKIP) when no CUDA plugin / device is usable (--gpu rocm: also when the plugin lacks the entry point).
 """
 import argparse, os, re, subprocess, sys
 
@@ -26,7 +26,44 @@ ap.add_argument("--tol-jk", type=float, default=1e-10)
 ap.add_argument("--tol-e", type=float, default=1e-9)
 ap.add_argument("--extra", default="", help="extra curcuma flags (one string, use --extra=...)")
 ap.add_argument("--cpu-extra", default="", help="extra flags for the CPU reference run only")
+# Claude Generated (Nov 2026, QM ROCm WP0): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a whole ctest run
+ap.add_argument("--gpu", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"), choices=["cuda", "rocm"],
+                help="device backend of the GPU runs (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
 a = ap.parse_args()
+if a.gpu not in ("cuda", "rocm"):  # a default from $CURCUMA_QM_GPU_BACKEND is not checked by choices
+    ap.error("--gpu / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu)
+
+
+def plugin_lacks(entries):
+    """Entry points (without the curcuma_<gpu>_ prefix) that libcurcuma_<gpu>.so does not export; [] when the plugin
+    is not found next to --curcuma / in $CURCUMA_PLUGIN_DIR or nm is unavailable (the run decides then).
+    Claude Generated (Nov 2026, QM ROCm WP0)."""
+    lib = f"libcurcuma_{a.gpu}.so"
+    dirs = [os.environ.get("CURCUMA_PLUGIN_DIR", ""), os.path.dirname(os.path.realpath(a.curcuma))]
+    path = next((os.path.join(d, lib) for d in dirs if d and os.path.exists(os.path.join(d, lib))), None)
+    if path is None:
+        return []
+    try:
+        r = subprocess.run(["nm", "-D", "--defined-only", path], capture_output=True, text=True)
+    except OSError:
+        return []
+    if r.returncode != 0:
+        return []
+    have = {l.split()[-1] for l in r.stdout.splitlines() if l.strip()}
+    return [e for e in entries if f"curcuma_{a.gpu}_{e}" not in have]
+
+
+def skip_missing_entry(txt, marker, entries):
+    """--gpu other than cuda: the device path of this test did not run (marker not in the output) and the plugin
+    lacks an entry point (reported by the run, or one of `entries` not exported): the stage is not ported yet
+    (docs/QM_ROCM_STATUS.md), skip instead of fail. The cuda behaviour is unchanged. Claude Generated (Nov 2026)."""
+    if a.gpu == "cuda" or marker in txt:
+        return
+    m = re.search(r"no entry point (curcuma_\w+)", txt)
+    missing = ([m.group(1)] if m else []) + [f"curcuma_{a.gpu}_{e}" for e in plugin_lacks(entries)]
+    if missing:
+        print(f"plugin libcurcuma_{a.gpu}.so has no entry point {', '.join(missing)}: skipped")
+        sys.exit(77)
 
 
 def run(gpu, check, extra):
@@ -50,11 +87,12 @@ def run(gpu, check, extra):
     return float(m.group(1)), txt
 
 
-e_gpu, txt = run("cuda", True, a.extra)
+e_gpu, txt = run(a.gpu, True, a.extra)
+skip_missing_entry(txt, f"integral-direct J/K on {a.gpu}", ["create_qm_direct_jk_spin"])
 if "no GPU plugin" in txt or "not loadable" in txt:
-    print("no usable CUDA device/plugin: skipped")
+    print(f"no usable {a.gpu.upper()} device/plugin: skipped")
     sys.exit(77)
-if "integral-direct J/K on cuda" not in txt:
+if f"integral-direct J/K on {a.gpu}" not in txt:
     print(txt[-3000:])
     sys.exit("the device integral-direct path (Q-G3) did not run")
 if "GPU fallbacks during this run" in txt:
