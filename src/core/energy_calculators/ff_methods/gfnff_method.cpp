@@ -4817,7 +4817,7 @@ void GFNFF::loadUserChargeGroups()
     std::string file = m_parameters.value("charge_groups", std::string());
     // Claude Generated (Nov 2026, TODO #35): -gfnff.rev_cation_nonbonded (see the PARAM in gfnff.h). Implies
     // metal_ions when no charge_groups mode is given, has no effect with another mode. Default since Nov 15, 2026
-    // (operator decision): on for revgfnff (the fallback follows rev_enabled = the PARAM default "auto"), off for plain gfnff.
+    // (operator decision): on for revgfnff (the fallback follows rev_enabled; the PARAM default is true), off for plain gfnff.
     // Since the GPU addendum (section 13) also plain gfnff when set explicitly (opt-in, deviates from the reference): no part
     // of the switch needs the rev family (its only rev-specific rule, "no bo5 repulsion blend", has nothing to act on without rev_enabled).
     const bool rev_cat_explicit = m_parameters.contains("rev_cation_nonbonded");

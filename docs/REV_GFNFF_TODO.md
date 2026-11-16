@@ -927,6 +927,10 @@ EEQ on the device (pair list, erfc kernel, real-space gather, pcg loop; plan `gp
 lines), whether `gpu_ewald_recip` becomes the default (operator), the FP64 rate of the RTX 5080 (1/64) caps the
 device reciprocal sum. Details: [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 8.
 
+### 42. `-export_run` / `-import_config` replays a revgfnff run as plain gfnff (Nov 16, 2026, defect found, no change)
+
+Found by the rules-overview check (`docs/REV_GFNFF_RULES_OVERVIEW.md`, n = 1 molecule each): a run with any gfnff-scoped flag makes `-export_run` write all registry defaults of the module; `-import_config` of that file then overwrites the `revgfnff` preset and replays the run at the plain gfnff energy (methanol -0.86303999 Eh revgfnff against -0.76020330 Eh replayed). A plain gfnff replay of an exported file switches `rev_cation_nonbonded` on (the registry default `true`, not the fallback `rev_enabled`). Cause: the exported registry defaults are written as explicit keys, so they win over the method preset and the fallbacks (CLAUDE.md known trap #31). Fix direction: export only the keys the run actually set, or resolve the preset/fallback values before writing. Also corrected: help texts of `rev_share_metal_pairs` and `rev_cation_wall` that named the old default.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

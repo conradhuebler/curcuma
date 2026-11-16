@@ -3,6 +3,8 @@
 AI-generated (Sep 2026). Plan approved by the operator on 2026-09-11; this file is the working
 TODO list per stage. Findings live in `docs/REV_GFNFF_DATA_BASIS.md`, the physics backlog in
 `docs/REV_GFNFF_TODO.md`, the reactive mode in `docs/GFNFF_REACT_TOPOLOGY.md`.
+Rules of `gfnff` and `revgfnff` side by side, with every default checked in the code and at runtime:
+[REV_GFNFF_RULES_OVERVIEW.md](REV_GFNFF_RULES_OVERVIEW.md) (Nov 16, 2026).
 
 ## Decisions (operator, 2026-09-11)
 
