@@ -108,7 +108,7 @@ quoted earlier (BH76 59.4 against 56.4, BHDIV10 47.8 against 39.9) are outdated:
 Pooled classes today: isomerisation (n = 102) 39.56 against 31.45, barriers (n = 190) 52.43 against 39.99, conformers
 (n = 279) 1.57 against 1.49.
 
-First step done for GMTKN55 (inventory above); still to re-measure: MOR41, S30L-CI, the react baseline, the sugar DLPNO set;
+Which rule causes which regression (ablation, one switch at a time, 18700 single points): [REV_GFNFF_ABLATION_2026-11-16.md](REV_GFNFF_ABLATION_2026-11-16.md). Result in one line: the mg3 bond-well form explains ISO34, BH76RC, C60ISO, TAUT15, RSE43, CDIE20, BUT14DIOL, PCONF21, Amino20x4, ALK8 (`rev_well_form gauss` returns exactly to gfnff on them), the valence share explains HAL59, `rev_h_not_sp` plus over-coordination the proton-transfer sets (PX13, PArel, WCPT18, NBPRC); the first work package is the mg3 well. First step done for GMTKN55 (inventory above); still to re-measure: MOR41, S30L-CI, the react baseline, the sugar DLPNO set;
 then one work package per violating set.
 
 **G1 - reactivity is a goal (priority raised).** Stage 1 (continuous bond order, over-coordination) is built and its
