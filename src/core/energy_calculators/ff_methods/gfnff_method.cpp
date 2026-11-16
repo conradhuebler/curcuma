@@ -94,6 +94,7 @@ struct SetupScope {
 #include "src/core/config_manager.h"
 #include <cmath>
 #include <algorithm>
+#include <sstream>  // Claude Generated (Nov 17, 2026): rev_well_mixed_pairs parsing
 #include <fstream>
 #include <functional>
 #include <future>  // Claude Generated (March 2026): std::async for parallel init phases
@@ -15858,10 +15859,34 @@ void GFNFF::setupRevSettings()
         // stage 3b; gauss/mg/erfmorse are untouched by them, bit-for-bit.
         const std::string form = m_parameters.value("rev_well_form", std::string("mg3"));
         rv.well_form = (form == "mg") ? 1 : (form == "erfmorse") ? 2
-            : (form == "mg2") ? 3 : (form == "mg3") ? 4 : 0;
-        if (form != "gauss" && form != "mg" && form != "erfmorse" && form != "mg2" && form != "mg3")
+            : (form == "mg2") ? 3 : (form == "mg3") ? 4 : (form == "mixed") ? 5 : 0;
+        if (form != "gauss" && form != "mg" && form != "erfmorse" && form != "mg2" && form != "mg3" && form != "mixed")
             CurcumaLogger::warn(fmt::format(
-                "rev_well_form '{}' is not gauss|mg|erfmorse|mg2|mg3 - using gauss", form));
+                "rev_well_form '{}' is not gauss|mg|erfmorse|mg2|mg3|mixed - using gauss", form));
+        // G0 work package 1 (Claude Generated, Nov 17, 2026): the 'mixed' form - Gaussian everywhere, mg3 for the listed
+        // element pairs. Fallbacks are the registry defaults (H-O, depth gauss, HB softening on).
+        {
+            const std::string pairs = m_parameters.value("rev_well_mixed_pairs", std::string("H-O"));
+            rv.well_mixed_pairs.clear();
+            std::stringstream ss(pairs);
+            std::string tok;
+            while (std::getline(ss, tok, ',')) {
+                tok.erase(std::remove_if(tok.begin(), tok.end(), ::isspace), tok.end());
+                if (tok.empty())
+                    continue;
+                const auto dash = tok.find('-');
+                const int za = (dash == std::string::npos) ? 0 : Elements::String2Element(tok.substr(0, dash));
+                const int zb = (dash == std::string::npos) ? 0 : Elements::String2Element(tok.substr(dash + 1));
+                if (za <= 0 || zb <= 0)
+                    throw std::runtime_error(fmt::format("rev_well_mixed_pairs: '{}' is not an element pair like H-O", tok));
+                rv.well_mixed_pairs.emplace_back(std::min(za, zb), std::max(za, zb));
+            }
+            const std::string depth = m_parameters.value("rev_well_mixed_depth", std::string("gauss"));
+            if (depth != "gauss" && depth != "mg3")
+                throw std::runtime_error(fmt::format("rev_well_mixed_depth '{}' is not gauss|mg3", depth));
+            rv.well_mixed_depth_mg3 = (depth == "mg3");
+            rv.well_mixed_hb = m_parameters.value("rev_well_mixed_hb", true);
+        }
         m_rev_well_form = form;
         rv.well_order_override = m_parameters.value("rev_well_order_override", -1.0);
         // H-O well row experiment (Claude Generated, Nov 11, 2026): v2 = shipped rows (bitwise), v3 = re-solved H-O rows.

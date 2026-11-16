@@ -931,6 +931,18 @@ device reciprocal sum. Details: [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 8.
 
 Found by the rules-overview check (`docs/REV_GFNFF_RULES_OVERVIEW.md`, n = 1 molecule each): a run with any gfnff-scoped flag makes `-export_run` write all registry defaults of the module; `-import_config` of that file then overwrites the `revgfnff` preset and replays the run at the plain gfnff energy (methanol -0.86303999 Eh revgfnff against -0.76020330 Eh replayed). A plain gfnff replay of an exported file switches `rev_cation_nonbonded` on (the registry default `true`, not the fallback `rev_enabled`). Cause: the exported registry defaults are written as explicit keys, so they win over the method preset and the fallbacks (CLAUDE.md known trap #31). Fix direction: export only the keys the run actually set, or resolve the preset/fallback values before writing. Also corrected: help texts of `rev_share_metal_pairs` and `rev_cation_wall` that named the old default.
 
+### 43. G0 work package 1: the mg3 well depth breaks isomerisations; opt-in `rev_well_form mixed` (Nov 17, 2026, 🤖 AI-generated, ⚙️ machine-tested)
+
+E(mg3) - E(gauss) at fixed geometry is the depth s |k_b| of the order-resolved table (ISO34, n = 34: 28.3 of 28.4
+kcal/mol mean |dE|; C=O -66.5, H-O -47.7 per bond). `-gfnff.rev_well_form mixed` = Gaussian everywhere, H-O with the mg3
+shape at the Gaussian depth and the egbond_hb softening (v3 rows re-solved for s = 1): ISO34 21.51, BH76RC 45.49, TAUT15
+27.46, BUT14DIOL 1.16, WATER27 7.42 (gfnff 21.31 / 45.60 / 27.45 / 1.15 / 21.37), water O-H 0.9618 A. Open, operator:
+default flip (conflicts: ISO34 +0.20, SCONF 2.32 against 2.24, sugar test Spearman 0.41 -> 0.40, MB16-43 +48 and MOR41
++0.25 against mg3, DARC/DC13 back to gfnff level), liquid density. Found on the way, NOT fixed: `GFNFF::classifyBondType`
+reads `getCachedTopology()` (imetal_of) while the topology is being built; heap-dependent SIGSEGV for metal-metal bonds
+(ALK8 li2, 36 structures of ALK8/AL2X6/MB16-43 under one flag combination, also `-gfnff.rev_well_form gauss
+-gfnff.rev_well_table v3` on li2). Details: [REV_GFNFF_STAGE3A.md](REV_GFNFF_STAGE3A.md) section 2.7.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

@@ -404,6 +404,7 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
         double well = k_b * exp_term;
         double dwell_dx = -2.0 * alpha * dr * well;
         bool new_form = false;
+        double dwell_dhb = 0.0;   // G0 'mixed' (Nov 17, 2026): d well / d hb_cn_H of an HB-softened MG well, else 0
         if (rev_well_on && idx < static_cast<int>(m_rev_well.size()) && m_rev_well[idx].form != 0) {
             const RevWellPar& wp = m_rev_well[idx];
             // rev-gfnff 3a(iii) step 2 (Claude Generated, Sep 20, 2026): the well coordinate. The
@@ -412,7 +413,7 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
             // dr0 is a CONSTANT, so dx/dr = 1 and d x/d r0 = -1 exactly as before: the gradient
             // and the CN chain rule below are untouched by it.
             const double xw = (wp.dr0 != 0.0) ? (dr - wp.dr0) : dr;
-            double y, dy_dx;
+            double y, dy_dx, dy_dhb = 0.0;
             if (wp.form == 2) {
                 // erf-Morse: y = erfc((x - u)/sigma) / erfc(-u/sigma)
                 const double n0 = std::erfc(-wp.p1 / wp.p2);
@@ -421,10 +422,22 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
                 dy_dx = -2.0 / (1.7724538509055159 * wp.p2 * n0) * std::exp(-z * z);
             } else {
                 // MG (form 1 curvature-pinned, form 3 free curvature): y = exp(-(a x + beta x^2))
-                const double phi = wp.p1 * xw + wp.p2 * xw * xw;
+                // G0 'mixed' with rev_well_mixed_hb (Claude Generated, Nov 17, 2026): the Gaussian's egbond_hb softening
+                // alpha -> f alpha, f = 1 - 0.1 hb_cn_H (gfnff_engrad.F90:957-958), carried over as a -> a sqrt(f), so that
+                // the well's curvature 2 D a^2 scales with f exactly as the Gaussian's 2 alpha |k_b| does. hb_soft is false
+                // for every other form, and then a_eff is bitwise wp.p1 (no multiplication happens).
+                double a_eff = wp.p1, da_dhb = 0.0;
+                if (wp.hb_soft && bond.nr_hb >= 1) {
+                    const double f = 1.0 - 0.1 * bond.hb_cn_H;
+                    const double sf = std::sqrt(f);
+                    a_eff = wp.p1 * sf;
+                    da_dhb = wp.p1 * (-0.05 / sf);
+                }
+                const double phi = a_eff * xw + wp.p2 * xw * xw;
                 const double yr = std::exp(-std::min(std::max(phi, -50.0), 200.0));
                 y = yr;
-                dy_dx = -(wp.p1 + 2.0 * wp.p2 * xw) * yr;
+                dy_dx = -(a_eff + 2.0 * wp.p2 * xw) * yr;
+                dy_dhb = -xw * da_dhb * yr;
             }
             // The inner side is capped at y = 2 (C1, exact below y = 1.6, so the fitted region
             // and the minimum itself are untouched): E = -D(2y - y^2) = D((y-1)^2 - 1) is then
@@ -436,6 +449,8 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
             const double dyc_dy = shareMinOneD(t, kYCapWidth);
             well = -wp.D * (2.0 * yc - yc * yc);
             dwell_dx = -wp.D * (2.0 - 2.0 * yc) * dyc_dy * dy_dx;
+            if (dy_dhb != 0.0)
+                dwell_dhb = -wp.D * (2.0 - 2.0 * yc) * dyc_dy * dy_dhb;
             // rev-gfnff P3 (Claude Generated, Sep 23, 2026): a half-order (2c-3e) row keeps the
             // Morse-type inner wall instead of the cap. The extra electron in sigma* is what makes
             // X2- repel at compression where X2 still binds, and no other term knows the electron
@@ -448,6 +463,8 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
                 const double dwu = -wp.D * (2.0 - 2.0 * y) * dy_dx;
                 well = (1.0 - u) * well + u * wu;
                 dwell_dx = (1.0 - u) * dwell_dx + u * dwu;
+                if (dy_dhb != 0.0)
+                    dwell_dhb = (1.0 - u) * dwell_dhb + u * (-wp.D * (2.0 - 2.0 * y) * dy_dhb);
             }
             new_form = true;
         }
@@ -585,9 +602,12 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
             // HB alpha-modulation chain-rule gradient. Not applicable to the new well forms:
             // they do not use the modulated alpha (see prepareWellForms), so there is nothing to
             // differentiate - and applying the Gaussian's dE/d hb_cn_H to them would be wrong.
-            if (bond.nr_hb >= 1 && !new_form) {
+            // G0 'mixed' (Nov 17, 2026): an HB-softened MG well (rev_well_mixed_hb) has its own dE/d hb_cn_H, the well's
+            // derivative times what multiplies the well afterwards (w for a fading well, and the share factor c).
+            if (bond.nr_hb >= 1 && (!new_form || dwell_dhb != 0.0)) {
                 constexpr double t1 = 0.1;
-                double zz = t1 * alpha_orig * dr * dr * energy;
+                double zz = !new_form ? t1 * alpha_orig * dr * dr * energy
+                                      : dwell_dhb * (own_decay ? 1.0 : w) * cshare;
                 int H = (m_atom_types[bond.i] == 1) ? bond.i : bond.j;
                 if (H + 1 < static_cast<int>(m_hb_grad_offsets.size())) {
                     for (int k = m_hb_grad_offsets[H]; k < m_hb_grad_offsets[H + 1]; ++k) {
@@ -3166,10 +3186,19 @@ void FFWorkspace::prepareWellForms()
     // and sigma [A] -> [Bohr] divides by it.
     constexpr double kBohrPerAng = 1.8897261246257702;
     std::vector<std::pair<int, int>> missing;
+    // G0 'mixed' (Claude Generated, Nov 17, 2026): form 5 reads the mg3 table (order-keyed) for the selected element
+    // pairs only; every other bond is skipped here, keeps form 0 and is therefore the delivered Gaussian, bitwise.
+    const bool mixed = (m_rev.well_form == 5);
+    const bool order_keyed = (m_rev.well_form == 4) || mixed;
     for (int p = 0; p < nb; ++p) {
         const Bond& b = m_bonds[p];
         if (b.z_i <= 0 || b.z_j <= 0)
             continue;
+        if (mixed) {
+            const std::pair<int, int> key{ std::min(b.z_i, b.z_j), std::max(b.z_i, b.z_j) };
+            if (std::find(m_rev.well_mixed_pairs.begin(), m_rev.well_mixed_pairs.end(), key) == m_rev.well_mixed_pairs.end())
+                continue;                               // not selected: form 0, the Gaussian (no 'missing' report)
+        }
         const bool v2 = (m_rev.well_form >= 3);
         const RevWellTable::Entry* e = v2 ? nullptr : RevWellTable::find(b.z_i, b.z_j);
         // rev-gfnff 3a(iii) step 2 / 3b (Claude Generated, Sep 20, 2026): the free-curvature
@@ -3180,7 +3209,7 @@ void FFWorkspace::prepareWellForms()
         if (v2) {
             const double ord = (m_rev.well_order_override >= 0.0) ? m_rev.well_order_override
                                                                   : b.rev_order;
-            if (m_rev.well_form == 4 && ord > 0.0)
+            if (order_keyed && ord > 0.0)
                 have_v2 = RevWellTableV2::findOrder(b.z_i, b.z_j, ord,
                                                     v2_s, v2_ca, v2_beta, v2_dr0);
             // rev-gfnff P3 pi* prototype (Claude Generated, Sep 25, 2026; _log/PI_STAR_STATUS.md):
@@ -3192,12 +3221,12 @@ void FFWorkspace::prepareWellForms()
             // row completely anyway. (Sep 26, 2026, PI_STAR_STATUS.md section 12: the first
             // version needed an S-S order-3 row in kOrderEntries just to open this branch, and
             // that row leaked into DEFAULT rev-gfnff - every S-S bond, S8 +104 kcal/mol.)
-            if (m_rev.well_form == 4 && b.rev_pi_excess > 0.0 && !have_v2
+            if (order_keyed && b.rev_pi_excess > 0.0 && !have_v2
                 && RevWellTableV2::hasPiExcess(b.z_i, b.z_j)) {
                 v2_s = v2_ca = v2_beta = v2_dr0 = 0.0;
                 RevWellTableV2::applyPiExcess(b.z_i, b.z_j, 1.0, v2_s, v2_ca, v2_beta, v2_dr0);
                 have_v2 = true;
-            } else if (m_rev.well_form == 4 && have_v2 && b.rev_pi_excess > 0.0)
+            } else if (order_keyed && have_v2 && b.rev_pi_excess > 0.0)
                 RevWellTableV2::applyPiExcess(b.z_i, b.z_j, b.rev_pi_excess,
                                               v2_s, v2_ca, v2_beta, v2_dr0);
             if (!have_v2) {
@@ -3252,6 +3281,18 @@ void FFWorkspace::prepareWellForms()
                 static constexpr double kV3ca[4] = { 1.2649, 1.3020, 1.2649, 1.3054 };
                 v2_dr0 = kV3dr0[cls];
                 v2_ca = kV3ca[cls];
+                // G0 'mixed' with the depth pinned to the Gaussian's (s = 1, Claude Generated, Nov 17, 2026): the same
+                // v3 solve (secant on the relaxed r2SCAN-3c O-H length, ca from the rigid-scan curvature at the relaxed
+                // geometry; water 0.9618 A / 1264, methanol 0.9622 / 1240, ethanol 0.9635 / 1240, formic acid 0.9673 /
+                // 1244 kcal/mol/A^2) re-run on the s = 1 well, whose larger a = ca sqrt(alpha) makes the well more
+                // anharmonic, so the v3 rows of s = 1.55 relax the water O-H to 0.9646 instead of 0.9618 A.
+                // Alcohol = mean of methanol (-0.0049 / 1.4323) and ethanol (+0.0011 / 1.4303). Scratchpad well_form/solve.
+                if (mixed && !m_rev.well_mixed_depth_mg3) {
+                    static constexpr double kV3s1dr0[4] = { -0.0019, 0.0242, -0.0019, 0.0204 };   // [A]
+                    static constexpr double kV3s1ca[4] = { 1.4313, 1.4127, 1.4313, 1.4322 };
+                    v2_dr0 = kV3s1dr0[cls];
+                    v2_ca = kV3s1ca[cls];
+                }
             }
             if (m_rev.ho_dr0_override > -8.0)
                 v2_dr0 = m_rev.ho_dr0_override;
@@ -3279,16 +3320,21 @@ void FFWorkspace::prepareWellForms()
             //     D = s |k_b|,  a = ca sqrt(alpha / s),  i.e.  K_well = 2 D a^2 = ca^2 K_gauss.
             // ca = 1 and dr0 = 0 reproduce the curvature-pinned branch below BIT-FOR-BIT
             // (x * 1.0 == x, dr - 0.0 == dr), which is how this path was verified.
+            // G0 'mixed': the depth pinned to the Gaussian's (s = 1) unless rev_well_mixed_depth mg3. The minimum (dr0)
+            // and the curvature K_well = ca^2 K_gauss do not depend on s, so they stay those of the mg3 row.
+            if (mixed && !m_rev.well_mixed_depth_mg3)
+                v2_s = 1.0;
             const double D = v2_s * kb;
             m_rev_well[p] = RevWellPar{ D, v2_ca * std::sqrt(alpha / v2_s),
                                         v2_beta / (kBohrPerAng * kBohrPerAng), 3,
                                         v2_dr0 * kBohrPerAng };
             // rev-gfnff P3 (Sep 23, 2026): 0 for every order >= 1 and every pair without a
             // half-order row, so only a perceived 2c-3e bond (Bond::rev_order < 1) uncaps.
-            if (m_rev.well_form == 4) {
+            if (order_keyed) {
                 const double ord = (m_rev.well_order_override >= 0.0) ? m_rev.well_order_override : b.rev_order;
                 m_rev_well[p].uncap = RevWellTableV2::halfOrderWeight(b.z_i, b.z_j, ord);
             }
+            m_rev_well[p].hb_soft = mixed && m_rev.well_mixed_hb;
         } else if (m_rev.well_form == 1) {
             const double D = e->mg_s * kb;
             m_rev_well[p] = RevWellPar{ D, std::sqrt(alpha / e->mg_s),

@@ -811,6 +811,66 @@ concerted eliminations and additions (N2 + 3 H2: N1-H4 across a bridging H). Acc
 Not tested with the default on: GPU, periodic systems, charged/open-shell systems beyond the controls, > 66 atoms,
 > 10 ps, explicit spin, carbenes, metals. Raw data: `test_cases/revgfnff_caffeine_react/defon/` (untracked).
 
+### 2.7 G0 work package 1: the `mixed` well form (Nov 17, 2026, 🤖 AI-generated, ⚙️ machine-tested, OPT-IN, default stays `mg3`)
+
+(Numbered 2.7 because 2.4 is taken.) `-gfnff.rev_well_form mixed`: the delivered Gaussian for every bond, the mg3 well
+only for the pairs of `rev_well_mixed_pairs` (default `H-O`, all orders, so no switch in the continuous order), with
+`rev_well_mixed_depth gauss` (default: D = |k_b|, s = 1) and `rev_well_mixed_hb true` (default: the Gaussian's
+egbond_hb softening carried over as a -> a sqrt(1 - 0.1 hb_cn_H), with its gradient). With s = 1 the v3 rows relax the
+water O-H to 0.9646 A, so the same v3 solve was re-run on the s = 1 well (water +0.0242 A / ca 1.4127, alcohol -0.0019 /
+1.4313 = mean of methanol and ethanol, acid +0.0204 / 1.4322, peroxide = alcohol); `rev_well_table v2` or depth `mg3`
+keep the old rows. Raw data and scripts: session scratchpad `well_form/` (BERICHT.md).
+
+**Diagnosis (fixed geometry, per-bond dumps, n = reactions).** E(mg3) - E(gauss) is the bond term alone (residual 0.000
+kcal/mol on every additive set) and is almost entirely DEPTH: mg3's D = s |k_b| with s from the order-resolved table.
+ISO34 (34): mean |dE| 28.4, depth part 28.3, shape part 1.4; TAUT15 (15) 10.3 / 10.7 / 1.9; C60ISO (9) 6.9 / 7.7 / 0.8;
+the conformer sets carry no depth term, only shape (BUT14DIOL 0.34, PCONF21 0.56 mean |dE|). Depth shift per bond at
+the Gaussian minimum (median bond of the class, kcal/mol): C=O -66.5, H-O -47.7 (s 1.55), C-O(ar) -30.2, C-Cl -27.8,
+C-C -16.8, C(ar)-C(ar) -11.4, C-N(ar) +17.8, C=N +35.4, H-C -3.3, H-N -4.4; mg3 curvatures 1.1-1.8x the Gaussian's,
+minima +0.05 A for C-C/C-N/C-O. Answer to the counter-question: `mg` has the Gaussian's r_min and curvature but its
+element-pair s is ~1 for C-C (1.008) and C-H (1.025), while mg3 splits by order (C-C single 1.17, C=O 1.47), so mean
+|E(mg) - E(gauss)| on ISO34 is 9.5 against 28.4 for mg3 (MAD 26.04 against 35.22). The same depth that breaks
+isomerisations carries mg3's gains on DARC, DC13, MB16-43, G2RC, FH51, BHDIV10, BHPERI.
+
+**Variants** (B rejected on the fixed-geometry prescreen from the per-bond dumps, exact where the bond term is additive -
+it reproduces the measured A and A_s1 ISO34/TAUT15/conformer MADs to 0.01 - and approximate on sets with share-scaled
+structures, BH76/WATER27/MB16-43): A = H-O mg3 full depth: ISO34 23.43, BH76RC 49.90, BHDIV10 45.51; B = A + the pairs whose relaxed length mg3 hits
+> 0.01 A better (C=C, C-N, C=N, C-O, C-F, C-Cl, N-N, N-O, X-X, H-H, H-Cl): ISO34 28.69, TAUT15 34.26, ALK8 60.84, PCONF21
+1.93; B with s = 1: ISO34 23.05, PCONF21 1.91, MB16-43 561; C (inner gauss, outer mg3) not built: A_s1/mixed keep all
+three barrier sets better than gfnff (the brief's condition for C).
+
+| set (n) | mg3 (default) | A_s1 (hb off) | **mixed** | gauss | gfnff |
+|---|---:|---:|---:|---:|---:|
+| ISO34 (34) / BH76RC (30) | 35.22 / 53.13 | 21.51 / 45.49 | 21.51 / 45.49 | 21.29 / 45.66 | 21.31 / 45.60 |
+| C60ISO (9) / TAUT15 (15) / RSE43 (43) / CDIE20 (20) | 26.81 / 30.57 / 24.38 / 6.65 | 19.97 / 27.52 / 22.50 / 5.44 | 19.97 / 27.46 / 22.50 / 5.44 | 19.97 / 27.44 / 22.47 / 5.44 | 19.58 / 27.45 / 22.50 / 5.42 |
+| BUT14DIOL (64) / PCONF21 (18) / Amino20x4 (80) | 1.41 / 1.80 / 1.71 | 1.43 / 1.74 / 1.57 | 1.16 / 1.70 / 1.59 | 1.14 / 1.65 / 1.59 | 1.15 / 1.65 / 1.59 |
+| SCONF (17) / ICONF (17) / PArel (20) | 1.78 / 3.06 / 40.72 | 1.70 / 3.18 / 36.53 | 2.32 / 3.11 / 36.60 | 2.51 / 3.13 / 36.87 | 2.24 / 2.85 / 22.55 |
+| BH76 (72) / BHPERI (26) / BHDIV10 (10) | 44.74 / 28.42 / 30.54 | 40.03 / 30.34 / 37.59 | 40.03 / 30.34 / 37.62 | 40.00 / 30.34 / 37.91 | 49.58 / 35.42 / 39.89 |
+| WATER27 (27) / neutral (14) / H3O+ (5) | 8.67 / 5.77 / 6.08 | 9.65 / 5.73 / 8.92 | 7.42 / 2.33 / 8.53 | 7.00 / 3.01 / 8.26 | 21.37 / 13.38 / 27.84 |
+| AHB21 (21) / CHB6 (6) / HAL59 (59) / ALK8 (7) / AL2X6 (6) | 11.08 / 2.41 / 7.61 / 54.87 / 58.63 | 9.11 / 2.41 / 7.12 / 53.16 / 58.69 | 9.00 / 2.41 / 7.12 / 53.16 / 58.69 | 9.06 / 2.41 / 7.12 / 53.16 / 58.69 | 10.32 / 51.36 / 4.01 / 53.15 / 59.01 |
+| MB16-43 (42) / MOR41 (41) | 327.78 / 58.49 | 375.87 / 58.74 | 375.96 / 58.74 | 375.74 / 58.80 | 388.34 / 62.57 |
+| DARC (14) / DC13 (13) / G2RC (25) / FH51 (50) | 70.95 / 92.23 / 56.59 / 42.54 | 132.15 / 138.56 / 60.41 / 45.38 | 132.15 / 138.54 / 60.40 / 45.38 | 132.15 / 138.51 / 60.29 / 45.73 | 132.37 / 138.59 / 60.19 / 45.55 |
+| sugar DLPNO Spearman train (174) / test (171) | 0.69 / 0.41 | 0.71 / 0.43 | 0.67 / 0.40 | 0.65 / 0.38 | 0.67 / 0.39 |
+| pooled conformers (279) / isomerisation (102) / barriers (190) / closed-shell reactions (320) | 1.57 / 39.56 / 52.43 / 157.20 | 1.54 / 34.32 / 44.57 / 169.47 | 1.51 / 34.33 / 44.59 / 169.48 | 1.52 / 34.25 / 44.47 / 169.51 | 1.49 / 31.45 / 39.99 / 171.38 |
+
+Geometry (`-opt`, A): water O-H 0.9617 (default) / 0.9618 (mixed) / 0.9727 (gauss), HOH 106.18 / 106.18 / 106.12; 22 O-H
+bonds of 13 molecules against r2SCAN-3c: training max 0.0012 for default and mixed, test max without H2O2 0.0075
+(default) / 0.0059 (mixed, the H-bonded donors move towards the reference: formic dimer -0.0075 -> -0.0033, water dimer
+donor -0.0058 -> -0.0019); WATER27 001-006 optimised binding energies overbind more with mixed (hexamer 49.69 against
+48.26 default, ref 46.00), O...O +0.002 A. Liquid density not run (operator).
+
+**Conflicts that remain (not set as default):** ISO34 +0.20 over gfnff (the H-O shape at fixed geometry); SCONF 2.32
+against 2.24 and sugar ranks -0.01/-0.02 (with `rev_well_mixed_hb false` both pass, but then BUT14DIOL 1.43, PCONF21
+1.74 and WATER27 9.65 fail); MB16-43 +48 and MOR41 +0.25 against the default, DARC/DC13/G2RC/FH51/BHDIV10/BHPERI lose
+mg3's depth gains (back to gfnff level); WATER27 H3O+ clusters 6.08 -> 8.53 (n = 5); ICONF and PArel are not the well.
+Checks: 2503 GMTKN55 structures bitwise (printed energy) for default and gfnff against 862b3bbb, 10 structures with
+`-gfnff.rev_well_form mg3` explicit / default / gfnff / 4 threads identical gradient files; FD gate of the assembled
+surface (Richardson, h 1e-3 A, 6 structures incl. donors, H3O+, OH-, O-H at 1.30/1.60 A) worst 8.5e-12 Eh/A; permutation
+equal to the default; ctest -L gfnff|rev|react 152/154 (cli_simplemd_18, cli_confsearch_03 fail with the old binary too);
+react jump stats median 0.2 kJ/mol, max 1.5 (n2_3h2, n = 1 trajectory each). GPU: not run; the bond term is a host term
+of the hybrid (`m_host_hybrid` does not gate `calcBonds`), parity not measured. Not tested: liquids, periodic cells,
+metals beyond ALK8/AL2X6/MB16-43/MOR41, open shell.
+
 ### 3.1 revgfnff with a periodic cell (Nov 10, 2026, 🤖 AI-generated, ⚙️ machine-tested)
 
 The static topology (`topology_mode constant`, the default, and `auto`) runs with an orthorhombic cell. Every rev
