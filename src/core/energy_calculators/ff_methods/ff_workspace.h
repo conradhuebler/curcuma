@@ -481,12 +481,23 @@ struct RevSettings {
     /// The term weight w is NOT applied to these wells: they decay by themselves (the fit
     /// measures |E_pair| at the last grid point as median 0.000, max 0.69 kcal/mol), so
     /// multiplying by w would truncate the tail the fit just put there.
-    /// 0 = gauss, 1 = mg, 2 = erfmorse, 3 = mg2, 4 = mg3 (the bond-order-resolved MG well).
+    /// 0 = gauss, 1 = mg, 2 = erfmorse, 3 = mg2, 4 = mg3 (the bond-order-resolved MG well), 5 = mixed (see below).
     /// DEFAULT 4 (MG3) since Sep 22, 2026 (operator decision; 1 = MG from Sep 19 to Sep 22).
     /// This in-class initializer is inert: GFNFF::setupRevSettings() assigns well_form
     /// unconditionally in the constructor, and the whole rev path is gated on `enabled`
     /// (false here), so plain -method gfnff cannot see this - verified, not assumed.
     int well_form = 4;
+    /// rev-gfnff G0 work package 1 (Claude Generated, Nov 17, 2026): well_form 5 = 'mixed'. Every bond keeps the
+    /// delivered Gaussian (form 0, bitwise the 'gauss' path) EXCEPT the element pairs in well_mixed_pairs (z1 <= z2),
+    /// which take the mg3 well (same table, same order interpolation, same v3 H-O rows). A pair is selected for ALL its
+    /// bond orders, so the choice never depends on the continuous order and needs no blend. well_mixed_depth_mg3 false
+    /// pins the selected wells' depth to the Gaussian's, D = |k_b| (s = 1): the mg3 minimum (dr0) and curvature
+    /// (ca^2 * 2 alpha |k_b|) are unchanged by that, only the depth and the anharmonic shape. well_mixed_hb carries the
+    /// Gaussian's hydrogen-bond softening (egbond_hb, alpha -> (1 - 0.1 hb_cn_H) alpha) into the selected wells as
+    /// a -> a sqrt(1 - 0.1 hb_cn_H), with its chain-rule gradient. docs/REV_GFNFF_STAGE3A.md section 2.7.
+    std::vector<std::pair<int, int>> well_mixed_pairs = { { 1, 8 } };
+    bool well_mixed_depth_mg3 = false;
+    bool well_mixed_hb = true;
     /// rev-gfnff 3b diagnostic: when >= 0, every bond's continuous order is replaced by this
     /// value before the order-resolved well table is read (PARAM rev_well_order_override).
     double well_order_override = -1.0;
@@ -1523,7 +1534,9 @@ private:
     struct RevWellPar { double D = 0.0, p1 = 0.0, p2 = 0.0; int form = 0; double dr0 = 0.0;
         /// rev-gfnff P3 (Sep 23, 2026): weight of the UNCAPPED inner branch (0 = the y = 2 cap as
         /// always; 1 = a half-order row's full Morse-type wall). RevWellTableV2::halfOrderWeight.
-        double uncap = 0.0; };
+        double uncap = 0.0;
+        /// G0 'mixed' (Nov 17, 2026): apply the egbond_hb softening a -> a sqrt(1 - 0.1 hb_cn_H) to this MG well.
+        bool hb_soft = false; };
     std::vector<RevWellPar> m_rev_well;
     /// rev-gfnff 3a(iii): the (fc, exponent, z_i, z_j) the current m_rev_well was built from.
     /// prepareWellForms() runs on every energy call (next to the share's own pass), but its
