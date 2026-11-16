@@ -297,6 +297,9 @@ set_tests_properties(cli_simplemd_21_gfnff_rev_dt_cap PROPERTIES TIMEOUT 300 LAB
 # docs/REV_GFNFF_STAGE3A.md): caffeine stops rattling, trimethylene still closes C1-C3, switch-off control rattles.
 add_cli_test(simplemd 22_gfnff_rev_bo13_valence)
 set_tests_properties(cli_simplemd_22_gfnff_rev_bo13_valence PROPERTIES TIMEOUT 300 LABELS "simplemd;gfnff;react;rev")
+add_cli_test(simplemd 15_csv_output)
+set_tests_properties(cli_simplemd_15_csv_output PROPERTIES TIMEOUT 120 LABELS "simplemd;uff;csv")
+
 # Claude Generated (Jul 2026): RMSD-MTD strided-scheme regression tests (docs/RMSD_MTD_TEXTBOOK.md 6)
 add_cli_test(simplemd 13_rmsd_mtd_legacy_ab)
 set_tests_properties(cli_simplemd_13_rmsd_mtd_legacy_ab PROPERTIES TIMEOUT 300 LABELS "simplemd;gfnff;rmsd_mtd")
@@ -329,6 +332,35 @@ add_cli_test(confsearch 05_seed_cold_bias)
 set_tests_properties(cli_confsearch_05_seed_cold_bias PROPERTIES TIMEOUT 600 LABELS "confsearch;gfnff;seeding")
 
 # =============================================================================
+# NEB-MD Tests
+# =============================================================================
+
+add_cli_test(nebmd 01_gfnff_ethane)
+add_cli_test(nebmd 02_neb_optimize)
+set_tests_properties(cli_nebmd_01_gfnff_ethane cli_nebmd_02_neb_optimize
+    PROPERTIES TIMEOUT 300 LABELS "nebmd;gfnff")
+# Claude Generated 2026: scheme 'string' (finite-temperature string, stage 1)
+add_cli_test(nebmd 03_string_ethane)
+set_tests_properties(cli_nebmd_03_string_ethane PROPERTIES TIMEOUT 300 LABELS "nebmd;gfnff")
+# Claude Generated 2026: two-stage pipeline string -> path-CV mean force
+add_cli_test(nebmd 04_pipeline_ethane)
+set_tests_properties(cli_nebmd_04_pipeline_ethane PROPERTIES TIMEOUT 300 LABELS "nebmd;gfnff")
+# Claude Generated 2026: cv_histogram (reference G_ref(s) from a trajectory, synthetic input)
+add_cli_test(nebmd 05_cv_histogram)
+set_tests_properties(cli_nebmd_05_cv_histogram PROPERTIES TIMEOUT 120 LABELS "nebmd;gfnff")
+# Claude Generated 2026: path CV decoupled from the windows (cv_frames) and extended beyond the
+# path ends (cv_extend); basin-referenced barrier
+add_cli_test(nebmd 06_extended_cv)
+set_tests_properties(cli_nebmd_06_extended_cv PROPERTIES TIMEOUT 300 LABELS "nebmd;gfnff")
+# Claude Generated 2026: string stage aborts on a dead image (string_abort_on_dead), pipeline
+# does not start stage 2
+add_cli_test(nebmd 07_string_dead_abort)
+set_tests_properties(cli_nebmd_07_string_dead_abort PROPERTIES TIMEOUT 60 LABELS "nebmd;gfnff")
+# Claude Generated 2026: fe.csv split of the constrained mean force (gradE + metric + wall = dGds)
+add_cli_test(nebmd 08_fe_split)
+set_tests_properties(cli_nebmd_08_fe_split PROPERTIES TIMEOUT 300 LABELS "nebmd;gfnff")
+
+# =============================================================================
 # CG (Coarse Graining) Tests — disabled: -vtf command not implemented in main.cpp
 # =============================================================================
 
@@ -351,6 +383,9 @@ add_cli_test(analysis 02_scattering_options)
 add_cli_test(routing 01_flat_param_routing)
 add_cli_test(routing 02_roundtrip_replay)
 add_cli_test(routing 03_confsearch_param_routing)   # ConfSearch registry migration guard
+add_cli_test(routing 04_numeric_bool_flags)          # -write_trajectory 0|1 and other numeric Bool flags (Nov 2026)
+add_cli_test(routing 05_unknown_key_warning)         # unknown flags are reported, known ones are not (Nov 2026)
+add_cli_test(routing 06_annotation_warning)           # enum/min/max violations are reported (Nov 2026)
 
 # =============================================================================
 # Error Handling Tests (6 scenarios) - Phase 1-2 Implementation
