@@ -11,6 +11,10 @@ Stand.
 
 ## 1. Korrektheit (offen)
 
+- **rev-gfnff Ziele (Betreiber, 2026-11-16)**: G0 alles, was schlechter als `gfnff` wurde (HAL59 7,61 gegen 4,01, n = 59, u. a.), wieder besser; G1 Reaktivität
+  (Barrieren) mit Priorität; G2 Metallorganik; G3 Dreikörper-Dispersion (ATM); G4 Unabhängigkeit von der Atomreihenfolge. Messwerte, Ziele und erste Schritte:
+  [docs/REV_GFNFF_ROADMAP.md](docs/REV_GFNFF_ROADMAP.md) Abschnitt "Goals"; Entscheidung offen: Lesart von G3/G4 ("triple-potential") und die vorgeschlagenen Zielwerte.
+
 - **GFN-FF unter Last nicht bitgleich** (2026-11-14): zwei identische `-sp`-Läufe (Defektstruktur der Ladungsgruppen, 273 Atome, `-threads 1`) unterscheiden sich unter paralleler Last um bis zu 6.7e-16 Eh/A (Gradient bis 0.74); im Leerlauf 6 von 6 identisch, unter Last 4 von 8 verschieden, auch auf `devel/methods` pur. Die Ursache (Summationsreihenfolge trotz einem Thread) ist nicht gesucht.
   Folge: Testskripte mit Bitvergleich (`check_cn_zero_guard.py`, `check_adaptive_step.py`, `check_lbfgs_atom_step_cap.py`, `check_d4_fused_c6.py`) können unter `ctest -j` flackern; `check_charge_groups.py` vergleicht jetzt mit 1e-12.
 - **FEHLER: GMTKN55 `G21EA/EA_16` (SiH3-) mit gfn1 liefert keine Energie** (2026-10-30, Ursache bekannt, vorerst gewollt): Abbruch "implausible charge distribution" (max |q| 5.55 > 5.00, auch aus H0); xtb 6.7 konvergiert auf dieselbe SCC-Energie (-7.94141906 Eh) mit Si = -5.55 e, derselbe q^3-Runaway.

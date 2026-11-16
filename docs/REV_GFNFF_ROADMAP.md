@@ -73,6 +73,70 @@ kcal/mol on hydrogen transfer" holds only with `hcnts` in the set - RKT-only (n=
 Gaussian contributes 375 of ~1876 kcal/mol/A^2), so every k_e statement is about well +
 repulsion, not the well.
 
+## Goals (operator, 2026-11-16) - the working list
+
+Stated by the operator on Nov 16, 2026 after the inventory of the water/ion/GPU work; they supersede the earlier
+remark that reactivity is "not fixed yet". Baselines are measured, targets marked **proposal** are not yet agreed
+numbers (operator to confirm). All numbers: MAD in kcal/mol, n = reactions, binary of Nov 16, 2026 after the merge of
+`devel/methods` (`-cache_topology false`, one run per structure), unless a date is given.
+
+**G0 - everything that became worse must become better again.** Rule: no validation set where `revgfnff` is worse than
+`gfnff` (target **proposal**: MAD(revgfnff) <= MAD(gfnff) + 0.05 for n >= 10) and no set worse than the previous
+`revgfnff` without a stated reason. Sets that violate it today:
+
+| set | n | revgfnff | gfnff | note |
+|---|---:|---:|---:|---|
+| HAL59 (halogen bonds) | 59 | 7.61 | 4.01 | largest violation; cause not investigated, onset date unknown |
+| AHB21 | 21 | 11.08 | 10.32 | rest = two shared-proton complexes (FHF-, ClHCl-) |
+| BUT14DIOL | 64 | 1.41 | 1.15 | intramolecular H-bonds |
+| Amino20x4 | 80 | 1.71 | 1.59 | |
+| PCONF21 | 18 | 1.80 | 1.65 | |
+| ACONF | 15 | 0.20 | 0.16 | |
+| CARBHB12 / S66 | 12 / 66 | 3.32 / 0.82 | 3.30 / 0.81 | within 0.02 (noise level, still listed) |
+| barriers (measured Sep 12, 2026, NOT repeated with today's defaults): BH76 (76) | | 59.4 | 56.4 | see G1 |
+| BHDIV10 / PX13 / WCPT18 | 10 / 13 / 18 | 47.8 / 251 / 38.2 | 39.9 / 143 / 31.8 | see G1 |
+
+First step: re-measure the whole validation matrix (below) with today's defaults, so that the list is complete
+(MOR41, GMTKN55 conformers/NCI/barriers, S30L-CI, react baseline); then one work package per violating set.
+
+**G1 - reactivity is a goal (priority raised).** Stage 1 (continuous bond order, over-coordination) is built and its
+smoothness acceptance is met (`dE_jump` median 0.1 kJ/mol), but the barrier acceptance is not (numbers above, Sep 2026,
+H-transfer sets 49.0 against 43.0). Original targets (validation matrix): BH76 hydrogen transfer >= 30 % better than
+`gfnff`, PX13 < 2x the reference, stage 3 barrier MAD < 10. Next: (a) repeat the barrier sets with today's defaults
+(v3 well table, cooperativity, ion terms changed the baseline since Sep), (b) the open items of stage 1b (late-join tail,
+chatter cost), (c) the stage 3 refit of the element tables (not started), (d) the charge model for anionic transition
+states (`BH76_anionic` 62 with `eeq`; SQE as a global kappa fails, see TODO #32), (e) react mode with a cell, SQE and the
+GPU (all refused or counted CPU fallback today).
+
+**G2 - organometallics and metals.** Baselines: MOR41 (41 reactions, metal-organic) 66.10 -> 58.49 after the valence-share
+fix (gfnff 62.57, agent), MB16-43 372.8 -> 327.8 (gfnff 388.3; 18 of 30 better, 12 worse), AL2X6 58.63 (gfnff 59.01), ALK8
+60.55 (gfnff 59.09, rule B missed by 1.5), metal-water clusters Li/Na/K/Mg/Ca n = 1-6 within about 16 % (Mg 18 %). Not tested:
+transition-metal complexes beyond MOR41, metal + counter-ion, coordination numbers >= 7, Rb/Cs/Sr/Ba, react mode with
+metals, metal systems in a cell and on the GPU. Needs a reference set (DLPNO for organometallics, r2SCAN-3c only as a
+diagnostic). Targets **proposal**: MOR41 and MB16-43 not worse than `gfnff` in every sub-group; ALK8 <= gfnff.
+
+**G3 - three-body dispersion (Axilrod-Teller-Muto, "triple potential").** GFN-FF has none (REV_GFNFF_TODO #13: pairwise
+D4-type dispersion only; the bonded-triple ATM of Dec 2025 was empty and is off). A real ATM term over all triples within
+a cutoff is a candidate for `revgfnff`; GFN-FF was fitted without it, so the dispersion scaling must be refitted against
+an external reference (S30L-CI, S22/S66, large dispersion-bound complexes, liquid density). *The wording of the operator
+("triple-potential") is read as this term; to be confirmed.*
+
+**G4 - independence of the atom order.** An energy must not change when the atoms are relabelled (TODO #12): 911 of 2557
+structures change, 698 by more than 0.01 kcal/mol (the reference shows the same). Mechanisms: charge placement on the
+fragment with atom 1 (charged, up to 237 kcal/mol; partly solved in `revgfnff` by `frag_charge_model ensemble` as a
+default, `reference` rule still depends on the order), inversion term (neutral, up to 9.9, ssort early exit; opt-in
+`-gfnff.inversion_role_rule sorted|orbit`, `docs/GFNFF_INVERSION_ROLE_RULE.md`), Coulomb dgam amide rule (index cutoff
+`piadr`, 1.3), bond term (charged, 64; MB16-43, 19.6). Also seen: the first-call EEQ charges of IL16 230/231 (TODO #32) and
+the permutation spread of the urea/water system (1.5e-3 Eh). Target **proposal**: `revgfnff` energies identical under
+permutation to 1e-8 Eh on the permutation test set (65 structures plus the 20 sets above); each fix needs an external
+verdict (r2SCAN-3c) because it changes the energies in the original order, too. *Read together with G3 under the
+operator's phrase "triple-potential-reihenfolgenabhaengig"; if the operator meant one single item (e.g. the order
+dependence of the three-neighbour inversion term), G3 and G4 collapse into the inversion row of #12.*
+
+**Carried goals (see the status section below):** sugar rings and the anomeric rotation (TODO #33), ion pairs IL16
+(+20 kcal/mol), validity of the liquid-water density (K7), box MD on the GPU (EEQ + Ewald on the device), CPU thread
+scaling, and the default decisions listed under "Decisions pending".
+
 ## WP0 - data basis (done 2026-09-11)
 
 - [x] `scripts/gmtkn55_reactions.py`: 1505 reactions from `.res` + upstream CSV, WTMAD-2 verified
