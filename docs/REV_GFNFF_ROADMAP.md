@@ -113,6 +113,16 @@ Pooled classes today: isomerisation (n = 102) 39.56 against 31.45, barriers (n =
 Which rule causes which regression (ablation, one switch at a time, 18700 single points): [REV_GFNFF_ABLATION_2026-11-16.md](REV_GFNFF_ABLATION_2026-11-16.md). Result in one line: the mg3 bond-well form explains ISO34, BH76RC, C60ISO, TAUT15, RSE43, CDIE20, BUT14DIOL, PCONF21, Amino20x4, ALK8 (`rev_well_form gauss` returns exactly to gfnff on them), the valence share explains HAL59, `rev_h_not_sp` plus over-coordination the proton-transfer sets (PX13, PArel, WCPT18, NBPRC); the first work package is the mg3 well. First step done for GMTKN55 (inventory above); still to re-measure: MOR41, S30L-CI, the react baseline, the sugar DLPNO set;
 then one work package per violating set.
 
+**G0 work package 1 result (Nov 17, 2026, opt-in `-gfnff.rev_well_form mixed`, TODO #43, `docs/REV_GFNFF_STAGE3A.md` 2.7):** the Gaussian
+well for all bonds, mg3/v3 only for H-O at the Gaussian depth. Measured (n = reactions, MAD kcal/mol, mg3 default -> mixed, gfnff): ISO34 (34) 35.22 ->
+21.51 (21.31), BH76RC (30) 53.13 -> 45.49 (45.60), C60ISO (9) 26.81 -> 19.97 (19.58), TAUT15 (15) 30.57 -> 27.46 (27.45), BUT14DIOL (64) 1.41 ->
+1.16 (1.15), Amino20x4 (80) 1.71 -> 1.59 (1.59), ALK8 (7) 54.87 -> 53.16 (53.15), WCPT18 (18) 40.01 -> 30.83 (31.76), AHB21 (21) 11.08 -> 9.00 (10.32),
+WATER27 (27) 8.67 -> 7.42 (21.37), BH76 (72) 44.74 -> 40.03 (49.58); **costs** (it removes the mg3 depth by bond order): DARC (14) 70.95 -> 132.15 (132.37),
+DC13 (13) 92.23 -> 138.54, MB16-43 (42) 327.78 -> 375.96 (388.34), FH51 (50) 42.54 -> 45.38, G2RC (25) 56.59 -> 60.40, BHDIV10 (10) 30.54 -> 37.62 (39.89),
+SCONF (17) 1.78 -> 2.32 (2.24), ICONF (17) 3.11 (2.85), PCONF21 (18) 1.70 (1.65); not helped: PArel (36.60), PX13 (276.2), HAL59 (7.12). The depth that mg3
+gives per bond order (C=O -66.5, H-O -47.7, C-C -16.8 kcal/mol against the Gaussian) fixes the bond-order-changing reactions (DARC, DC13, MB16-43) and breaks the
+isomerisations (ISO34): one well cannot do both; default stays mg3, the switch of the default is the operator's decision.
+
 **G1 - reactivity is a goal (priority raised).** Stage 1 (continuous bond order, over-coordination) is built and its
 smoothness acceptance is met (`dE_jump` median 0.1 kJ/mol). Barrier sets today (GMTKN55 inventory, closed-shell): BH76 44.74
 against 49.58, BHDIV10 30.54 against 39.89, BHPERI 28.42 against 35.42 (better than `gfnff`), PX13 360.69 against 143.04,

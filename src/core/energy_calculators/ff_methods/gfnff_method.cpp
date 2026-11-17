@@ -6542,7 +6542,8 @@ bool GFNFF::calculateTopology()
 }
 
 int GFNFF::classifyBondType(int atom_i, int atom_j, int hyb_i, int hyb_j,
-                             bool is_metal_i, bool is_metal_j) const
+                             bool is_metal_i, bool is_metal_j,
+                             const std::vector<std::vector<int>>& neighbor_lists) const
 {
     /**
      * Bond type classification following Fortran gfnff_ini.f90:1131-1148
@@ -6616,9 +6617,11 @@ int GFNFF::classifyBondType(int atom_i, int atom_j, int hyb_i, int hyb_j,
         if (z < 1 || z > 86) return 0;
         int im = GFNFFParameters::metal_type[z - 1];
         const int grp = GFNFFParameters::periodic_group[z - 1];
-        const auto& topo_nb = getCachedTopology().neighbor_lists;
-        const int nb_a = (a < static_cast<int>(topo_nb.size()))
-                             ? static_cast<int>(topo_nb[a].size()) : 0;
+        // Nov 17, 2026: the neighbour counts come from the topology that is being built (passed in), not from
+        // getCachedTopology(), which is called while that topology is still under construction (empty or stale
+        // cache: a metal-metal bond crashed depending on the memory layout, Li2 in 4 of 8 runs of one build).
+        const int nb_a = (a >= 0 && a < static_cast<int>(neighbor_lists.size()))
+                             ? static_cast<int>(neighbor_lists[a].size()) : 0;
         if (nb_a <= 4 && grp > 3) im = 0;
         return im;
     };
@@ -13778,7 +13781,8 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
 
         topo_info.bond_types[bond_idx] = classifyBondType(atom_i, atom_j,
                                                             hyb_i, hyb_j,
-                                                            is_metal_i, is_metal_j);
+                                                            is_metal_i, is_metal_j,
+                                                            topo_info.neighbor_lists);
 
         // Reference btyp re-classification inside the bond-parameter loop. Two steps,
         // in this order:
