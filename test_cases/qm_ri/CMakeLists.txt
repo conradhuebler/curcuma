@@ -16,6 +16,7 @@
 #   qm_ri_hf3c_ignored      hf-3c ignores -qm.ri with a warning
 #   qm_gpu_ri_benzene_jk    device contractions (cuBLAS) vs the CPU, exit 77 without device
 #   qm_gpu_ri_grad_benzene_* device 3-index RI gradient (cuda/qm_gpu_ri_grad.cu) vs the CPU (1e-10), exit 77 without device
+#   device tests run -gpu cuda, or -gpu rocm with CURCUMA_QM_GPU_BACKEND=rocm (check_qm_ri.py --gpu-backend; QM ROCm WP6)
 #
 # Run:  ctest -L qm_ri --output-on-failure
 find_package(Python3 COMPONENTS Interpreter QUIET)

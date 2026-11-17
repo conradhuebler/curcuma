@@ -16,15 +16,21 @@ Modes (--check):
                   request was this error; the analytic RI gradient replaced it.)
   local_gradient_error  -gradient with -qm.ri_fit_radius 6 must fail loud (local fit has no gradient).
   hf3c            -method hf-3c ignores -qm.ri (warning) and returns the exact-integral energy.
-  gpu_grad        -gpu cuda -gradient with CURCUMA_QM_GPU_RI_GRAD_CHECK=1: device 3-index RI gradient vs the CPU one
+  gpu_grad        -gpu <backend> -gradient with CURCUMA_QM_GPU_RI_GRAD_CHECK=1: device 3-index RI gradient vs the CPU one
                   (<= 1e-10 Eh/Bohr), full gradient vs PySCF (--tol-grad), no fallback. Exit 77 without plugin/device.
   storage         resource-saving RI (Oct 2026): the variant (--extra, e.g. -qm.ri_storage batched, -qm.ri_mixed_precision
                   true, -qm.gpu_ri_stream on) against the default stored run of the same binary: |dE| <= --tol (pass 1e-9),
-                  E vs PySCF <= 1e-8, every --expect text in the variant's output; --gpu: -gpu cuda, no fallback, exit 77
+                  E vs PySCF <= 1e-8, every --expect text in the variant's output; --gpu: -gpu <backend>, no fallback, exit 77
                   without plugin/device.
-  gpu             -gpu cuda with CURCUMA_QM_GPU_RI_CHECK=1: device J/K of the first build vs the CPU contraction
+  gpu             -gpu <backend> with CURCUMA_QM_GPU_RI_CHECK=1: device J/K of the first build vs the CPU contraction
                   (<= 1e-10), energy vs PySCF, no fallback. Exit 77 (ctest SKIP) without plugin/device.
 Plain python3 (no numpy): parses E_elec and E_nn (verbosity 2, 10 decimals).
+
+Device backend (QM ROCm WP6, Nov 2026): --gpu-backend cuda|rocm, default cuda or $CURCUMA_QM_GPU_BACKEND (the flag
+--gpu is taken: it switches --check storage to the device path). The device checks (gpu, gpu_grad, storage --gpu) run
+with -gpu <backend>; they exit 77 without a usable plugin/device of the backend, and for a backend other than cuda also
+when the run reports a plugin entry point that the backend's plugin does not export ("no entry point", stage not
+ported yet, docs/QM_ROCM_STATUS.md).
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 
@@ -41,8 +47,22 @@ ap.add_argument("--extra", default="", help="extra curcuma flags (one string, us
 ap.add_argument("--dump", default="", help="dump_qm_gradient binary (--check fd)")
 ap.add_argument("--tol-grad", type=float, default=5e-10)
 ap.add_argument("--expect", default="", help="--check storage: text that must appear in the variant's output (one or more, '|'-separated)")
-ap.add_argument("--gpu", action="store_true", help="--check storage: the variant runs with -gpu cuda (exit 77 without device)")
+ap.add_argument("--gpu", action="store_true", help="--check storage: the variant runs with -gpu <backend> (exit 77 without device)")
+# Claude Generated (Nov 2026, QM ROCm WP6): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a ctest run
+ap.add_argument("--gpu-backend", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"),
+                help="device backend of the GPU checks: cuda or rocm (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
 a = ap.parse_args()
+if a.gpu_backend not in ("cuda", "rocm"):
+    ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu_backend)
+GB = a.gpu_backend
+
+
+def no_device(txt):
+    """True when the device run had no usable plugin/device of the backend (or, for a backend other than cuda, the
+    plugin lacks an entry point the run needed): the check is skipped (exit 77)."""
+    if "no GPU plugin" in txt or "not loadable" in txt or "cudaSetDevice failed" in txt or "hipSetDevice failed" in txt:
+        return True
+    return GB != "cuda" and "no entry point" in txt
 
 ref = json.load(open(a.ref))[a.mol]
 xyz = os.path.join(os.path.dirname(os.path.abspath(a.ref)), ref["xyz"])
@@ -190,10 +210,10 @@ if a.check == "gpu_grad":
     gref = gradient_ref()["cases"][a.mol][a.ri]
     with tempfile.TemporaryDirectory() as tmp:
         dump = os.path.join(tmp, "g.txt")
-        rc, txt = run(hf + ["-qm.ri", a.ri, "-gpu", "cuda", "-qm.threads", "4", "-gradient", "-dump_gradient", dump],
+        rc, txt = run(hf + ["-qm.ri", a.ri, "-gpu", GB, "-qm.threads", "4", "-gradient", "-dump_gradient", dump],
                       env={"CURCUMA_QM_GPU_RI_GRAD_CHECK": "1"})
-        if "no GPU plugin" in txt or "not loadable" in txt or "cudaSetDevice failed" in txt:
-            print("no usable CUDA device/plugin: skipped")
+        if no_device(txt):
+            print("no usable %s device/plugin (or entry point): skipped" % GB.upper())
             sys.exit(77)
         m = re.search(r"QM GPU RI grad check: natoms=(\d+) max\|dev-cpu\|=(\S+)", txt)
         if rc != 0 or not m or not os.path.exists(dump):
@@ -211,9 +231,9 @@ if a.check == "gpu_grad":
     sys.exit(0 if ok else 1)
 
 if a.check == "gpu":
-    rc, txt = run(hf + ["-qm.ri", a.ri, "-gpu", "cuda", "-qm.threads", "4"], env={"CURCUMA_QM_GPU_RI_CHECK": "1"})
-    if "no GPU plugin" in txt or "not loadable" in txt or "cudaSetDevice failed" in txt:
-        print("no usable CUDA device/plugin: skipped")
+    rc, txt = run(hf + ["-qm.ri", a.ri, "-gpu", GB, "-qm.threads", "4"], env={"CURCUMA_QM_GPU_RI_CHECK": "1"})
+    if no_device(txt):
+        print("no usable %s device/plugin (or entry point): skipped" % GB.upper())
         sys.exit(77)
     m = re.search(r"QM GPU RI check: n=(\d+) naux=(\d+) max\|dJ\|=(\S+) max\|dK\|=(\S+)", txt)
     if rc != 0 or not m:
@@ -241,10 +261,10 @@ if a.check == "storage":
     if out0.returncode != 0:
         print(t0[-3000:])
         sys.exit("reference run failed")
-    var = hf + ["-qm.ri", a.ri, "-qm.threads", "4"] + (["-gpu", "cuda"] if a.gpu else [])
+    var = hf + ["-qm.ri", a.ri, "-qm.threads", "4"] + (["-gpu", GB] if a.gpu else [])
     rc, txt = run(var)
-    if a.gpu and ("no GPU plugin" in txt or "not loadable" in txt or "cudaSetDevice failed" in txt):
-        print("no usable CUDA device/plugin: skipped")
+    if a.gpu and no_device(txt):
+        print("no usable %s device/plugin (or entry point): skipped" % GB.upper())
         sys.exit(77)
     if rc != 0:
         print(txt[-3000:])

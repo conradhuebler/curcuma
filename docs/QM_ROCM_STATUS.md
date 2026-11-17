@@ -482,3 +482,83 @@ run after the build loads the code object: H2O lda 743 ms):
 - `test_qm_gpu_wgrad.cpp` has `"cuda"` literal; the ROCm numbers above come from a scratch copy.
 - The weight derivative at 1410 atoms is 3x slower on this card than the CPU with 8 threads (FP64 rate); not tuned.
 - `qm_uscf.cpp` (CURCUMA_QM_SCF_TRACE diagnostic) classifies the 2e gradient as device by the substring "cuda"; not edited.
+
+## WP6: RI fitting (packed 3-index tensor, metric solve, low-memory, RI gradient)
+
+**State: machine-tested** (Nov 17, 2026). AI-generated; no human review.
+
+### What exists
+
+- `qm_methods/rocm/qm_hip_ri.hip` (entry `curcuma_rocm_create_qm_ri_packed`), `qm_hip_ri_fit.hip` (`curcuma_rocm_qm_ri_lower_solve`),
+  `qm_hip_ri_lowmem.hip` (`curcuma_rocm_create_qm_ri_lowmem`, `curcuma_rocm_create_qm_ri_ysolver`), `qm_hip_ri_grad.hip`
+  (`curcuma_rocm_qm_ri_grad`): mirrors of `cuda/qm_gpu_ri*.cu`, signatures of the CUDA entries, namespace `qmhip`
+  (classes in an anonymous namespace inside it). Kernels, launch shapes, chunk sizes, streams/events and library call
+  order are the CUDA ones. Changed: hip* names (`cudaMallocHost` -> `hipHostMalloc`, `cudaHostRegister` -> `hipHostRegister`),
+  cuBLAS -> `qmhip::gemv/gemm/syrk/trsm` (D and S), handles from `qmhip::createBlas` (default math mode, atomics off), device
+  names `rocm:<device> (rocBLAS ...)`, `hipFuncGetAttributes` with `reinterpret_cast<const void*>`, the two warp reductions
+  of the gradient kernel `__shfl_down(v, off)` (as WP4). `__syncwarp` and the 32-thread warp need wave32 (RDNA, as WP2/WP4).
+- No cuSOLVER call in these files (the Cholesky factor comes from the host), so no rocSOLVER wrapper was added;
+  `qm_hip_common.hiph` unchanged. No `__d*_rn`: default contraction as on nvcc. rocBLAS workspace: the handle's default
+  (on demand), no user workspace.
+- `qm_hip_ri_fit.hip` keeps the `#pragma omp parallel for` of the host pack/unpack loops; the hipcc rule passes no
+  `-fopenmp`, so they run serially in this TU (result unchanged).
+- `test_cases/qm_ri/check_qm_ri.py`: `--gpu-backend cuda|rocm` (default cuda or `$CURCUMA_QM_GPU_BACKEND`; `--gpu` was taken),
+  the `-gpu cuda` literals of `gpu`, `gpu_grad`, `storage --gpu` use it; exit 77 without plugin/device (also `hipSetDevice
+  failed`) and, for a backend other than cuda, when the run reports `no entry point`. `qm_ri/CMakeLists.txt` has no
+  `USE_CUDA` condition; one comment line added. `CMakeLists.txt`: four `.hip` and the three `../qm_gpu_ri*_backend.h` appended.
+
+### Commands
+
+```bash
+cd /home/conrad/src/curcuma_worktrees/tech_debt/qm_rocm_build
+make -j8 curcuma_rocm curcuma
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -R "qm_ri" --output-on-failure
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -R "qm_gpu_ri" --output-on-failure -V      # device RI checks with numbers
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -L qm_gpu_dft -R "ri" --output-on-failure
+# by hand: ./curcuma -sp <xyz> -no_bmt -method hf|b3lyp -qm.ri jk -qm.basis def2-SVP -qm.scf_threshold 1e-10 -qm.threads 4
+#   -verbosity 2 -gpu none|rocm [-gradient -dump_gradient g.txt]; low memory: -qm.gpu_max_memory_mb 150 (caffeine, streams),
+#   -qm.ri_mixed_precision true, -qm.ri_storage batched (y-solver), -qm.gpu_ri_fit on (metric solve)
+```
+
+### Measured
+
+| Check | Result |
+|---|---|
+| `make -j8 curcuma_rocm` | exit 0; hipcc `-Wall -Wextra` on the four TUs: 0 warnings |
+| `ctest -R qm_ri`, rocm, `-j1` | 62/62 passed, 0 skipped, 33 s |
+| device checks (`qm_gpu_ri_*`, 8 of the 62) | dJ <= 8.5e-14, dK <= 1.8e-14 (first build vs CPU); 3-index gradient dev vs CPU <= 1.7e-13 Eh/Bohr, full gradient vs PySCF <= 2.6e-11; streamed, FP32 mixed, mixed+streamed, batched: dE = 0 vs the stored CPU run; no fallback |
+| `ctest -L qm_gpu_dft -R ri`, rocm | 4 passed (`pbe_rij`, `b3lyp_rijk`, `tpss_rijk` incl. `-gpu_strict true`, `fallback_h2o_strict`), 1 skipped (`fallback_dh_h2o_b2plyp_grad_strict`: `qm_rimp2_energy`, WP7) |
+| `ctest -L qm_gpu_dft`, rocm | 77: 59 passed, 14 failed, 4 skipped, 315 s. 14 failed: 11 counted `qm_ri_mp2` or `qm_mp2`+`qm_mp2_grad`, 3 DH devloop runs stop at `-gpu_strict` on the missing `curcuma_rocm_qm_rimp2_energy` (no total DH line); skipped: 3 `wgrad_*` (executable hardcodes cuda), 1 `qm_rimp2_energy`. All WP7. After WP5: 16 failed, 5 skipped |
+| regression `-R "qm_gpu_(jk\|eri\|direct\|scf\|grad)\|qm_fg\|qm_uhf"` | 123/123 passed, 90 s |
+| register use (`-Rpass-analysis=kernel-resource-usage`) | 10 kernels, 0 VGPR spills; `riGrad3cKernel<9,56,4>` 151 VGPR, SGPR spill 51, scratch 28 B/lane, LDS 44880 B; `<13,220,1>` 205 VGPR, SGPR spill 50, scratch 28, LDS 44448 B; the 8 RI/low-memory kernels <= 21 VGPR, no scratch, LDS <= 2 KB |
+
+E_elec at 10 decimals, RI-JK, def2-SVP (def2-universal-JKFIT), `-qm.threads 4`; CPU and ROCm equal at the printed 10
+decimals in all 6 cases; RI contractions on `rocm:0`, no fallback. Wall ms of the whole `-sp` run, CPU / ROCm, warm GPU:
+
+| Case (n, naux) | HF | ms | B3LYP | ms |
+|---|---|---|---|---|
+| H2O distorted (24) | -85.5897475826 | 23 / 232 | -85.9459399502 | 97 / 298 |
+| formaldehyde (38) | -144.3314739849 | 33 / 251 | -144.9128391423 | 223 / 369 |
+| benzene (114, 558) | -434.5558514382 | 739 / 942 | -435.9494124089 | 2364 / 1422 |
+
+- Gradient (`-gradient -dump_gradient`, RI-JK, 3 ROCm runs), max |g_rocm - g_cpu| / spread of the 3 runs, Eh/Bohr:
+  formaldehyde HF 3.2e-13 / 2.8e-14, B3LYP 2.4e-13 / 1.1e-14; benzene HF 4.4e-13 / 2.1e-14, B3LYP 7.2e-13 / 1.2e-13. Total
+  energy (17 digits): bit-identical in the 3 runs except benzene B3LYP (spread 4.0e-13 Eh); |E_rocm - E_cpu| <= 4e-13 Eh.
+  Gradients never bit-identical (FP64 atomics of this kernel and of the WP4 kernels). Wall ms CPU / ROCm (3 runs):
+  formaldehyde HF 50 / 682 (first after a build), 283, 289; benzene HF 1040 / 1155, 1155, 1152; benzene B3LYP 2868 / 1742, 1325, 1309.
+- RI 3-index gradient, benzene HF: device 156 ms (kernel 128 ms, host prep 22 ms) vs CPU 146 ms with 4 threads; not tuned.
+- Low-memory paths (benzene HF unless noted; E_elec equal to the CPU run at 10 decimals, no fallback): FP32 mixed tensor
+  (resident, then exact FP64 builds with batched device exchange); batched storage (y-solver on rocm, 2541 ms); metric
+  solve on the device (`solve device`, 558 ms); caffeine (n 246, naux 1242, tensor 301.9 MB) with
+  `-qm.gpu_max_memory_mb 150`: streamed from pinned host memory, 29 passes, 8.75 GB streamed, 83 rows per chunk, E_elec
+  -1607.8335306125 as CPU and resident ROCm; wall CPU 5856 / streamed 4639 / resident 4208 ms.
+- Device memory limit: not measured. The resident packed tensor takes about 20 n^3 bytes (naux ~ 5 n for def2-SVP with
+  universal-JKFIT, measured on benzene and caffeine) plus 64 MB slack, so on the 16 GB card about n <= 900 resident
+  (estimate); above that `-qm.gpu_ri_stream auto` streams from host memory (path checked with the cap above), so the limit
+  is then host memory and time, not the device.
+
+### Open
+
+- The DH/RI-MP2 cases of `qm_gpu_dft` and `qm_gpu_rimp2_*` need `qm_rimp2_energy`, `qm_mp2_energy`, `create_qm_mp2_grad2e` (WP7).
+- No molecule near the estimated resident limit was run; the n ~ 900 figure is arithmetic, not a measurement.
+- `qm_hip_ri_fit.hip` host loops serial (no `-fopenmp` in the hipcc rule); whether nvcc builds the CUDA copy with OpenMP was not checked.
