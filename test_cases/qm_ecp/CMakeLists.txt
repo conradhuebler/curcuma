@@ -35,6 +35,8 @@ if(Python3_Interpreter_FOUND)
         set_tests_properties(qm_ecp_gpu_${_case} PROPERTIES TIMEOUT 600 LABELS "qm_ecp" SKIP_RETURN_CODE 77)
     endforeach()
     # ECP matrix and gradient on the device (Nov 2026, label qm_gpu_ecp; 77 = skip without CUDA plugin/device):
+    #   backend cuda by default; CURCUMA_QM_GPU_BACKEND=rocm runs the same tests on libcurcuma_rocm.so (QM ROCm WP8,
+    #   rocm/qm_hip_ecp.hip); no USE_CUDA condition here, the scripts skip without plugin/device
     #   qm_gpu_ecp_<case>     check_qm_gpu_ecp.py: device vs CPU of the same binary (E 1e-10 Eh, gradient 1e-10 Eh/Bohr),
     #                         ECP matrix element-wise 1e-13 Eh, equal radial orders, ECP gradient 1e-11 Eh/Bohr; fails on
     #                         a counted qm_ecp fallback

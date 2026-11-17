@@ -1549,7 +1549,8 @@ if(USE_ROCM)
         ${_qm_hip_dir}/qm_hip_ri_grad.hip
         ${_qm_hip_dir}/qm_hip_mp2.hip
         ${_qm_hip_dir}/qm_hip_rimp2.hip
-        ${_qm_hip_dir}/qm_hip_mp2_grad.hip)
+        ${_qm_hip_dir}/qm_hip_mp2_grad.hip
+        ${_qm_hip_dir}/qm_hip_ecp.hip)
     set(QM_HIP_HEADERS
         ${_qm_hip_dir}/qm_hip_common.hiph
         ${_qm_hip_dir}/qm_hip_jk.hiph
@@ -1570,7 +1571,9 @@ if(USE_ROCM)
         ${_qm_hip_dir}/../qm_gpu_ri_grad_backend.h
         ${_qm_hip_dir}/../qm_gpu_mp2_backend.h
         ${_qm_hip_dir}/../qm_gpu_rimp2_backend.h
-        ${_qm_hip_dir}/../qm_gpu_mp2_grad_backend.h)
+        ${_qm_hip_dir}/../qm_gpu_mp2_grad_backend.h
+        ${_qm_hip_dir}/../qm_ecp_kernels.h
+        ${_qm_hip_dir}/../qm_gpu_ecp_backend.h)
     set(_qm_hip_objs "")
     foreach(_qm_src IN LISTS QM_HIP_SOURCES)
         get_filename_component(_qm_name ${_qm_src} NAME)

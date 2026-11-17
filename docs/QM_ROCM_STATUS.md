@@ -642,3 +642,84 @@ H2O run includes the code object load):
 - The MP2 gradient of caffeine-sized systems (ncart^4 2PDM on the device) was not tried.
 - `qm_dh_grad_threads_benzene_dsd-pbep86-d3bj` (CPU, bitwise thread invariance) fails before and after this package; not investigated.
 - `-R "qm_mp2"` does not select the device MP2 tests (`qm_gpu_mp2_*`, `qm_gpu_rimp2_*`); use the label `qm_gpu` or the regex above.
+
+## WP8: ECP matrix and ECP gradient
+
+**State: machine-tested** (Nov 17, 2026). AI-generated; no human review.
+
+### What exists
+
+- `qm_methods/rocm/qm_hip_ecp.hip`: mirror of `cuda/qm_gpu_ecp.cu` (class `QmGpuEcpHip`, namespace `qmhip` with an
+  anonymous namespace inside), entry `curcuma_rocm_create_qm_ecp_v1` (signature of the CUDA entry, layout check of
+  `QMGpuEcpSetup`/`QMGpuEcpCentre` unchanged). Kernels, launch shapes, the fixed chunk budget (2^26 doubles), the
+  two-stage gradient sums and the library call order are the CUDA ones. Changed: hip* names, `cublasDgemm` ->
+  `qmhip::gemm` (one rocBLAS handle per device from `createBlas`, cached for the process as on CUDA, atomics off),
+  `qmhip::deviceName`, `(void)` on ignored `hipError_t` returns.
+- The `__constant__` binomial table compiles unchanged (initialised in the TU, no `hipMemcpyToSymbol`). No `__shfl_*`,
+  `__syncwarp`, atomics, textures, dynamic parallelism or `__d*_rn` in the CUDA file: no wave-size dependence, default
+  contraction as on nvcc. `../qm_ecp_kernels.h` and `../qm_gpu_ecp_backend.h` compile unchanged with hipcc (not edited).
+- `CMakeLists.txt`: `qm_hip_ecp.hip` appended to `QM_HIP_SOURCES`, `../qm_ecp_kernels.h` and `../qm_gpu_ecp_backend.h`
+  to `QM_HIP_HEADERS`. `test_cases/qm_ecp/CMakeLists.txt` has no `USE_CUDA` condition (comment added);
+  `check_qm_gpu_ecp.py` takes `--gpu` since WP0, `check_qm_fg.py` (the `qm_ecp_gpu_*` and FD tests) `--gpu-backend` since WP2:
+  no script changed.
+
+### Commands
+
+```bash
+cd /home/conrad/src/curcuma_worktrees/tech_debt/qm_rocm_build
+make -j8 curcuma_rocm curcuma dump_qm_energy
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -R "qm_ecp|qm_gpu_ecp" --output-on-failure -V
+# by hand (17 digits, gradient Eh/Bohr): CURCUMA_PLUGIN_DIR=. CURCUMA_QM_BASIS_EMBEDDED_ONLY=1 [CURCUMA_QM_GPU_ECP_CHECK=1]
+#   test_cases/qm_basis_embed/dump_qm_energy <xyz> hf|b3lyp --threads 4 --gradient --qm basis def2-SVP
+#   --qm scf_threshold 1e-10 [--qm grid sg1] [--gpu rocm]; ECP alone on the device: add --qm gpu_grad off
+#   --qm gpu_grad1e off --qm gpu_eri off --qm gpu_scf off --qm gpu_xc off --qm gpu_direct off
+```
+
+### Measured
+
+| Check | Result |
+|---|---|
+| `make -j8 curcuma_rocm` | exit 0; hipcc `-Wall -Wextra` on `qm_hip_ecp.hip`: 0 warnings; `nm -D`: `curcuma_rocm_create_qm_ecp_v1` exported |
+| `ctest -R "qm_ecp\|qm_gpu_ecp"`, rocm, `-j1` | 36/36 passed, 0 skipped, 100 s (22 `qm_ecp` CPU incl. 2 `qm_ecp_gpu_*`, 14 `qm_gpu_ecp`); no counted `qm_ecp` |
+| ECP matrix device vs CPU (same density; limit max(1e-13, 5e-15 max\|V\|)) | worst 7.96e-13 (CeF4 SVP, max\|V\| 528, limit 2.6e-12), HI-tilted TZVP 2.56e-13 (199), XeF2 1.99e-13 (206), others <= 3.2e-14; radial orders equal in 9/9 (HgCl2 TZVP: 1 centre CPU-ordered, safety band) |
+| ECP gradient device vs CPU (limit 1e-11 Eh/Bohr) | worst 6.6e-17 Eh/Bohr (CeF4) |
+| whole run device vs CPU (limits 1e-10 Eh, 1e-10 Eh/Bohr) | dE worst 4.3e-12 Eh (CeF4); total gradient worst 3.9e-11 Eh/Bohr (HgCl2 TZVP, includes the WP4 2e gradient) |
+| regression `-R "qm_gpu_(jk\|eri\|direct\|scf\|grad\|mp2\|rimp2)\|qm_fg\|qm_uhf\|qm_ri"`, rocm | 200/200 passed, 0 skipped, 133 s (the WP7 set of 185 plus the 15 `qm_gpu_(mp2\|rimp2)` tests) |
+| `ctest -L qm_gpu_dft`, rocm | 77/77 passed, 0 skipped, 415 s |
+| FD gate of the device gradient (`qm_gpu_ecp_fd_*`, limit 1e-8) | worst 2.7e-10 Eh/Bohr (HgCl2 TZVP HF); CPU `qm_ecp_fd_*` <= 1.2e-10 |
+| register use (`-Rpass-analysis=kernel-resource-usage`) | 9 kernels, 0 VGPR spills; `ecpProjKernel` 71 VGPR, scratch 464 B/lane (25 accumulators + power arrays); `ecpLocalKernel`/`ecpLocalGradKernel` 110/111 VGPR, SGPR spill 3/1, LDS 65536 B/block although the source has no shared memory (the AMDGPU alloca-to-LDS promotion of the private primitive structs; 6 ds_* instructions); `ecpGradDotKernel` LDS 2 KB |
+
+The device-vs-CPU ECP matrix differences are about 10x the CUDA ones of QM_GPU_ROADMAP.md 4.6 (CeF4 8.5e-14, HI TZVP
+3.2e-14 on the RTX 5090) and reach 1.5e-15 of max|V| (limit 5e-15). Not investigated (device `exp`/`pow` of ROCm's
+ocml against libdevice, FMA contraction are candidates).
+
+By hand (`dump_qm_energy`, 4 threads, scf 1e-10, energy at 12 printed decimals, gradient Eh/Bohr; 3 ROCm runs). "all":
+default device paths; "ECP only": every other device path off.
+
+| Case (ECP centres) | E CPU | dE rocm | max\|dg\| all / ECP only | spread of 3: E, g (all / ECP only) | wall ms CPU / rocm all / ECP only |
+|---|---|---|---|---|---|
+| CH3I HF SVP (1) | -336.232987427737 | -1.1e-13 | 3.5e-12 / 3.6e-14 | 0, 3.6e-15 / 0 | 272 / 1589 (first), 1006, 1006 / 1043 (first), 639, 565 |
+| CH3I B3LYP SVP sg1 (1) | -337.546705666771 | -1.7e-13 | 7.6e-13 / 2.4e-14 | 0, 5.3e-15 / 0 | 587 / 1169-1190 / 887-898 |
+| CsI HF SVP (2) | -316.604162615122 | -1.1e-13 | 2.5e-12 / 7.1e-15 | 0, 3.6e-15 / 0 | 252 / 863-873 / 550-560 |
+| CsI B3LYP SVP sg1 (2) | -317.916007896714 | -2.3e-13 | 1.7e-12 / 1.9e-14 | 0, 4.4e-15 / 0 | 384 / 933-935 / 669-684 |
+| HgCl2 HF TZVP (1) | -1071.620105583477 | 2.3e-13 | 3.9e-11 / 1.4e-14 | 0, 1.8e-14 / 0 | 1989 / 3053-3189 / 1819-1854 |
+
+- Repeatability: with only the ECP on the device, energy and gradient are bit-identical in 3/3 runs of all 5 cases
+  (fixed chunking, no atomics, as on CUDA); with all device paths the gradient spread (<= 1.8e-14) comes from the FP64
+  atomics of the WP4 gradient kernels. No counted fallback in any run (`fallback` lines: none).
+- ECP times per call (`CURCUMA_QM_GPU_ECP_CHECK=1` lines of the ctest runs): matrix device 51-76 ms (531 ms CeF4, 4095
+  points) vs CPU 8-48 ms (476 ms CeF4), the device time of the first matrix includes the first rocBLAS use; gradient
+  device 12-40 ms (83 ms CeF4) vs CPU 15-55 ms (776 ms CeF4). Warm, inside `-opt` (CH3I SVP): matrix 11.2-11.7 ms,
+  gradient 21-22 ms per geometry.
+- `-opt` CH3I HF/def2-SVP (`-qm.threads 4`): 4 LBFGS iterations, 10 energy evaluations, final -336.23304059 Eh on CPU and
+  ROCm, final geometry equal in the written digits (signs of zeros differ), E_elec -397.5620848608 / -397.5620848609 Eh;
+  all 10 ECP matrices and the gradients on rocm (`CURCUMA_QM_SCF_TRACE=1`). Wall 2.4 s CPU, 11.1 s ROCm, 11.2 s ROCm with
+  `-qm.gpu_ecp off`: the extra time is not the ECP (about 0.9 s per geometry elsewhere in the device setup, not analysed).
+
+### Open
+
+- The 10x larger device-vs-CPU ECP matrix difference than on CUDA is not root-caused (within the script limits, margin 3.3x).
+- The 64 KB LDS of the local kernels (alloca promotion) caps their occupancy; not tuned (out of scope).
+- No hand-built multi-centre timing case (SnI4, C6I6 of QM_GPU_ROADMAP.md 4.6) was run on this card; CsI is the only
+  multi-centre case.
+- The per-geometry overhead of the ROCm `-opt` on small molecules (11 s against 2.4 s CPU) is not from this package.
