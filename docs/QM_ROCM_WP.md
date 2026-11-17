@@ -40,7 +40,7 @@ what it was checked against when it is closed. Roadmap of the CUDA side: [QM_GPU
 | 8 | ECP matrix and gradient | `qm_gpu_ecp.cu` (649) | `create_qm_ecp_v1` | `check_qm_gpu_ecp.py` | 3, 4 |
 | 9 | Closing: full `ctest -L qm_gpu` on ROCm and CPU, docs (`QM_GPU_ROADMAP.md` ROCm statements, `GPU_PARITY_CUDA_ROCM.md`, CLAUDE.md of the directory), timing table for the RX 9060 XT | docs only | none | all of the above | 1-8 |
 
-Status: WP0 machine-tested (Nov 16, 2026); WP1 machine-tested (Nov 16, 2026, f/g shells on the device since WP2); WP2 machine-tested (Nov 17, 2026); WP3 machine-tested (Nov 17, 2026, RHF device loop; KS in it waits for WP5); WP4-WP9 open. Details: [QM_ROCM_STATUS.md](QM_ROCM_STATUS.md).
+Status: WP0 machine-tested (Nov 16, 2026); WP1 machine-tested (Nov 16, 2026, f/g shells on the device since WP2); WP2 machine-tested (Nov 17, 2026); WP3 machine-tested (Nov 17, 2026, RHF device loop; KS in it waits for WP5); WP4 machine-tested (Nov 17, 2026, RHF/UHF 2e and 1e gradients); WP5-WP9 open. Details: [QM_ROCM_STATUS.md](QM_ROCM_STATUS.md).
 
 WP3/WP4 may reuse the kernels of WP1/WP2 by `#include` of the HIP headers; a header shared by several packages is changed only by the package that created it, others report the need.
 

@@ -329,3 +329,73 @@ device run below. Wall time of the whole `-sp` run (ms), warm GPU.
   first gemm/syevd fail (counted fallback `qm_scf`), which did not happen in any run.
 - `-qm.gpu_scf auto` keeps the host loop below 200 basis functions (`gpu_scf_min_nbf`, set for CUDA); not re-measured
   for the RX 9060 XT (tuning is out of scope).
+
+## WP4: gradients (two-electron RHF/UHF, one-electron)
+
+**State: machine-tested** (Nov 17, 2026). AI-generated; no human review.
+
+### What exists
+
+- `qm_methods/rocm/qm_hip_grad.hip`: mirror of `cuda/qm_gpu_grad.cu` (class `QmGpuGrad2eHip`: `compute`, `computeUHF`; warp
+  and block kernels, both SFB instances), entry `curcuma_rocm_create_qm_grad2e_uhf` (signature of the CUDA entry).
+- `qm_methods/rocm/qm_hip_grad1e.hip`: mirror of `cuda/qm_gpu_grad1e.cu` (class `QmGpuGrad1eHip`, MAXL 5 and 9),
+  entry `curcuma_rocm_create_qm_grad1e`.
+- Kernels, launch shapes, class order, streams, screening and the 46 KB shared budget are the CUDA ones. Changed: hip*
+  names, `qmhip::pairClassBase`, `qmhip::deviceName`/`computeUnits`/`memInfo`; the warp reduction uses
+  `__shfl_down(v, off)` instead of `__shfl_down_sync(0xffffffff, v, off)` (HIP's `_sync` forms take a 64-bit mask; all
+  32 lanes are active there, the quartet test is uniform per warp/block). `__syncwarp` and the 32-thread "warp" are one
+  wavefront on wave32 only (RDNA, as WP2).
+- FMA: neither CUDA file uses `__d*_rn`/`__fma_rn`, so the WP3 rule does not apply; default contraction as on nvcc.
+- No change to WP1-WP3 files or `qm_hip_common.hiph`. `CMakeLists.txt`: the two `.hip` and `../qm_gpu_grad_backend.h`,
+  `../qm_gpu_grad1e_backend.h` appended. Test scripts: `check_qm_gpu_grad.py` takes `--gpu` since WP0; `qm_grad/`,
+  `qm_dft_grad/`, `qm_dh_grad/`, `qm_hessian/` contain no `-gpu cuda` literal (only `-gpu none`), nothing changed.
+
+### Commands
+
+```bash
+cd /home/conrad/src/curcuma_worktrees/tech_debt/qm_rocm_build
+make -j8 curcuma_rocm
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -R "qm_gpu_grad" --output-on-failure -V
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -L "qm_gpu_uhf|^qm_gpu_fg$" --output-on-failure
+# total gradient by hand, CPU vs ROCm (stored; direct adds -qm.gpu_direct on; UHF adds -charge 1 -spin 1):
+# ./curcuma -sp <xyz> -method hf -qm.basis def2-SVP -qm.scf_threshold 1e-10 -qm.threads 4 -verbosity 2 -no_bmt
+#   -gpu none|rocm -dump_gradient g.txt
+```
+
+### Measured
+
+| Check | Result |
+|---|---|
+| `make -j8 curcuma_rocm` | exit 0; `-Wall -Wextra` on both TUs: only `unused function threadKernelUsable` (WP1 header) |
+| `ctest -R qm_gpu_grad`, rocm, `-j1` | 15/15 passed, 0 skipped, no fallback, 29.3 s |
+| 2e device vs CPU 2e (same P), 9 tests | max 6.2e-12 Eh/Bohr (benzene), H2O/formaldehyde <= 1.4e-14 |
+| 1e device vs CPU 1e (same P, W), 15 tests | max 5.0e-13 Eh/Bohr (benzene) |
+| translational invariance, device sums | max 1.0e-13 (2e), 1.8e-14 (1e) |
+| FD of the device run (H2O, h = 1e-4 Angstrom) | 2.0e-8 Eh/Angstrom (tolerance of the script unchanged) |
+| `ctest -L qm_gpu_uhf`, rocm | 21: 10 passed (UHF gradients incl. direct, FD, f shells), 11 skipped (xc_spin WP5, RI WP6) |
+| `ctest -L ^qm_gpu_fg$`, rocm | 19: 8 passed (HF gradients TZVP/QZVPP/TZVPD, direct, cartesian, FD), 11 skipped (XC, RI, MP2, ECP) |
+| regression `-R "qm_gpu_(jk\|eri\|direct\|scf)\|qm_fg\|qm_uhf"` | 108/108 passed, 61 s |
+| register use (`-Rpass-analysis=kernel-resource-usage`) | 8 kernels, 0 VGPR spills; warp kernel 174 VGPR, SGPR spill 89, scratch 656 B/lane (thread-local R^0 of the primitive mode); block kernel 121 VGPR, SGPR spill 171, scratch 656; grad1e 138-139 VGPR, SGPR spill 36-40, scratch 896 (MAXL 5) / 2496 (MAXL 9); static LDS 288 B (block kernel), dynamic at most 46 KB |
+
+Total gradient (`-dump_gradient`, def2-SVP HF, `-qm.threads 4`), largest |g_rocm - g_cpu| per component in Eh/Bohr,
+E_elec equal at the printed 10 decimals in all 8 device runs, no fallback except `qm_uhf_scf` (host UHF loop by design):
+
+| Case | stored | direct | 2e grad ms rocm (kernels) / CPU | 1e ms rocm / CPU | `-sp` wall ms CPU / stored / direct |
+|---|---|---|---|---|---|
+| H2O | 4.1e-14 | 2.5e-13 | 31 (25) / 2.8 | 3.8 / 2.1 | 33 / 528 (first run) / 240 |
+| formaldehyde | 3.0e-13 | 5.3e-12 | 55 (48) / 12.4 | 4.4 / 7.1 | 60 / 246 / 350 |
+| benzene | 6.2e-12 | 6.6e-12 | 889 (882) / 611 | 4.2 / 133 | 1595 / 1475 / 1755 |
+| H2O+ UHF | 4.0e-14 | 4.0e-14 | 23 (16) / 2.8 | 3.7 / 2.2 | 29 / 144 / 220 |
+
+- `-opt` H2O distorted (`-opt.convergence_preset tight`): 9 steps on CPU and ROCm, final geometry identical in the written
+  digits, E_elec -85.2739571874 for both; 13/13 gradients of the ROCm run on the device; 140 ms CPU, 1256 ms ROCm.
+- Repeatability (3 identical ROCm runs): no case bit-identical in the gradient. Stored path: energy bit-identical, gradient
+  spread 2.2e-15 (H2O+), 5.3e-15 (formaldehyde), 7.1e-15 (benzene) Eh/Bohr, from the FP64 atomics of both gradient
+  kernels (as on CUDA). Direct path: energy spread 8.6e-14 (formaldehyde), 5.1e-13 Eh (benzene) (direct J/K atomics, WP2), gradient 8.9e-15 (H2O+),
+  8.3e-14 (benzene), 2.5e-12 (formaldehyde).
+- The 2e gradient of benzene is slower on this card than the CPU with 4 threads (882 ms kernels vs 611 ms); not tuned.
+
+### Open
+
+- `CURCUMA_QM_GPU_GRAD_PROFILE=1` (per-class times) is compiled, its output was not seen at `-verbosity 2`.
+- Kohn-Sham gradients (XC part, WP5), RI gradients (WP6), MP2 gradient (WP7), ECP gradient (WP8) skip on ROCm.
