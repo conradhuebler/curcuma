@@ -6,10 +6,11 @@
 #   qm_fg_fd_<case>    analytic gradient vs a 4-point central difference of curcuma's own energies (1e-8 Eh/Bohr)
 #   qm_fg_kernel_<case> Hermite-matrix 2e gradient kernel vs the reference kernel (1e-11 Eh/Bohr, Nov 2026)
 #   qm_fg_threads_<case> f/g gradient at 1 and 4 threads bit for bit (Nov 2026)
-#   qm_fg_gpu_<case>   -gpu cuda run finishes with the CPU energy; 77 = skip without CUDA
-#   qm_gpu_fg_*        stage 6b (label qm_gpu_fg): dump_qm_energy --gpu cuda vs the CPU (energy 1e-9 Eh, gradient 1e-10
+#   qm_fg_gpu_<case>   -gpu <backend> run finishes with the CPU energy; 77 = skip without plugin/device
+#   qm_gpu_fg_*        stage 6b (label qm_gpu_fg): dump_qm_energy --gpu <backend> vs the CPU (energy 1e-9 Eh, gradient 1e-10
 #                      Eh/Bohr) and FD gate / PySCF reference on the device path; fail on any counted fallback of the f/g
 #                      device kernels (qm_eri, qm_direct, qm_grad, qm_grad1e, qm_mp2_grad, qm_ri_grad); 77 = skip
+#   <backend>: cuda (default) or rocm, from check_qm_fg.py --gpu-backend or $CURCUMA_QM_GPU_BACKEND (docs/QM_ROCM.md)
 # Geometries: the xyz files of qm_1e (no new structure files).
 # Run:  ctest -L qm_fg --output-on-failure
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -44,7 +45,7 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME qm_fg_gpu_${_case} COMMAND ${_FG_CHECK} --check gpu --case ${_case} --curcuma $<TARGET_FILE:curcuma>)
         set_tests_properties(qm_fg_gpu_${_case} PROPERTIES TIMEOUT 600 LABELS "qm_fg" SKIP_RETURN_CODE 77)
     endforeach()
-    # stage 6b (Nov 2026): f/g shells in the CUDA ERI, J/K and gradient kernels (no counted fallback allowed)
+    # stage 6b (Nov 2026): f/g shells in the device ERI, J/K and gradient kernels, CUDA and ROCm (no counted fallback allowed)
     set(_FG_GPU ${_FG_CHECK} --check gpudev --gtol 1e-10)
     foreach(_case hfgrad_H2O_def2-TZVP hfgrad_H2O_def2-QZVPP hfgrad_NH3_def2-TZVPD b3lypgrad_H2O_def2-QZVP_sg1
                   pbegrad_H2O_def2-TZVP_sg1 rijk_H2O_def2-TZVP pberij_H2O_def2-TZVP_sg1)

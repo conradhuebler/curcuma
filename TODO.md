@@ -202,11 +202,16 @@ Stand.
   (Gitterableitung, Überlappungsfit nicht variationell), offene Schale; ohne diese bleibt die Option nur ein Mess-/Lehrpfad.
 - **Native LDA/PBE (WP5/WP6): J-only-Weg für integral-direct** (2026-10-30, [WP5](docs/DFT_ROADMAP/WP5_lda_vwn5.md)): `-method lda`/`pbe` mit `-qm.scf_direct on` bzw. Device-Tensor berechnet K mit und verwirft es; ein J-Digest mit eigenem Screening fehlt (CPU und GPU); auch der 2e-Gradient (kx = 0) lässt nur die K-Produkte weg.
 - **KS-DFT auf der GPU, offen** (2026-10-30, [QM_GPU_ROADMAP Abschnitt 4](docs/QM_GPU_ROADMAP.md#4-kohn-sham-dft-on-the-gpu-oct-2026)): FP32-Phase (`-qm.gpu_eri_precision auto`) kostet bei KS direct +2 Iterationen (Koffein);
-  Becke-Gewichtsableitung O(npts natoms^2) (CPU und GPU) dominiert ab ~60 Atomen den XC-Gradienten (Nachbarlisten nur mit Stratmann exakt); nur RTX 5090 getestet, ROCm (`qm_xc_kernels.h` hipcc-tauglich) nicht gebaut;
+  Becke-Gewichtsableitung O(npts natoms^2) (CPU und GPU) dominiert ab ~60 Atomen den XC-Gradienten (Nachbarlisten nur mit Stratmann exakt); getestet auf RTX 5090 und (ROCm) RX 9060 XT;
   `qm_gpu_dft_scf_benzene_pbe_rij` scheitert seit dem AO-Screening an der Iterationszahl (CPU 16 / GPU 14, dP-Grenzfall bei 1e-10, Energie gleich; QM_GPU_ROADMAP 4.1).
+- **Native QM auf ROCm, Leistung** (2026-11-17, [docs/QM_ROCM.md](docs/QM_ROCM.md), RX 9060 XT): langsamer als die CPU sind der 2e-Gradient (Benzol 884/609 ms, Koffein 8,4/7,7 s),
+  der MP2-Gradient von Benzol (3,4/3,1 s), die Becke-Gewichtsableitung bei 1410 Atomen (29,3/10,0 s, 8 Threads), ERI-Tensor und 2e-Gradient von CH3I (`-opt` 11,0/2,3 s, Kernzeit,
+  nicht Setup) und die ECP-Matrix (45/11 ms); VGPR/SGPR-Spills der großen Kernel (bis 8479 VGPR im (dd|dd)-md-Kern, [Status](docs/QM_ROCM_STATUS.md)); nicht getunt.
 
 ## 3. Tests und Validierung
 
+- **Native QM auf ROCm, ungetestet** (2026-11-17, [docs/QM_ROCM.md](docs/QM_ROCM.md)): nur eine Karte (gfx1200) gemessen; gfx11/gfx1201 ohne Messung, CDNA/wave64 ungetestet
+  (CMake lehnt es ab); Speichergrenzen nicht fein gemessen (kanonisches MP2 zwischen n 114 und 246, residenter RI-Tensor n <= 900 geschätzt); kein Multi-GPU.
 - **`gfnff_d4_fused_c6` hängt an den Build-Flags** (2026-11-01, gemessen): der Test verlangt
   Bitgleichheit von fused- und stored-D4-Pfad; mit `-DUSE_AVX512/AVX2/BLAS=ON` weichen die
   Gradienten ab, aus demselben Quellbaum ohne die drei sind sie gleich (Details Archiv #45).
@@ -250,11 +255,11 @@ Stand.
   ECP, RI, g-Schalen, GPU; 2e-Ableitungsteil ungescreent O(N^4) (Dimethylether TZVP: 100 von 155 s); keine Hessian-Datei; K-Kr ungetestet; Entscheidung, ob `analytic` für `hf` Default wird. [docs/QM_HF_HESSIAN.md](docs/QM_HF_HESSIAN.md)
 
 - **Native QM, nächste Basis-Stufe** (Nov 2026): H-Rn mit s-g und def2-ECP laufen (Stufe 4), hf-3c H-Rn (Stufe 5a); offen:
-  ECP auf ROCm/Vulkan und das Atom-ECP der Startdichte (CUDA-ECP seit Nov 4 2026, [4.6](docs/QM_GPU_ROADMAP.md#46-ecp-matrix-and-ecp-gradient-on-the-device-nov-2026); Hg-TZVP liegt im Sicherheitsband, CPU-Ordnung); otool_gcp-Gradientenfehler (He/Ne-Paare, Exponenten < 0.1) gegen ORCA-EnGrad nicht isoliert; f/g-Generic-Kern der CUDA-Direkt-J/K langsam (H2O QZVPP 75 % der Kernzeit, [6b](docs/QM_GPU_ROADMAP.md#45-f-and-g-shells-on-the-device-nov-2026-stage-6b)), RI-Gradient mit Aux-h auf der GPU; CPU-f/g-Rest (Nov 2026, [CPU f/g](docs/NATIVE_QM_IMPLEMENTATION.md#cpu-fg-speed-nov-4-2026)): SCF-Digest der direkten J/K und die s/p/d-Klassen dominieren das Koffein-TZVP-SCF, unverändert (Bitgleichheit); XeF2: PySCF weicht
+  ECP auf Vulkan und das Atom-ECP der Startdichte (CUDA-ECP seit Nov 4 2026, [4.6](docs/QM_GPU_ROADMAP.md#46-ecp-matrix-and-ecp-gradient-on-the-device-nov-2026); Hg-TZVP liegt im Sicherheitsband, CPU-Ordnung); otool_gcp-Gradientenfehler (He/Ne-Paare, Exponenten < 0.1) gegen ORCA-EnGrad nicht isoliert; f/g-Generic-Kern der CUDA-Direkt-J/K langsam (H2O QZVPP 75 % der Kernzeit, [6b](docs/QM_GPU_ROADMAP.md#45-f-and-g-shells-on-the-device-nov-2026-stage-6b)), RI-Gradient mit Aux-h auf der GPU; CPU-f/g-Rest (Nov 2026, [CPU f/g](docs/NATIVE_QM_IMPLEMENTATION.md#cpu-fg-speed-nov-4-2026)): SCF-Digest der direkten J/K und die s/p/d-Klassen dominieren das Koffein-TZVP-SCF, unverändert (Bitgleichheit); XeF2: PySCF weicht
   1.6e-6 Eh von curcuma/ORCA ab, ungeklärt. [Stufe 4](docs/NATIVE_QM_IMPLEMENTATION.md#stage-4-elements-beyond-ne-and-def2-ecp-nov-1-2026)
 - **Native QM offene Schale, Rest** (2026-11-03, Stufen 5b/6a): UHF/UKS laufen (hf, hf-3c, lda, pbe, b3lyp; CUDA ohne SCF-Schleife); offen: device-residente
   UHF-Schleife (gezählt `qm_uhf_scf`), Zwei-Dichten-RI-JK-Kern, UKS mit AO-Screening, inkrementelle direkte Fock-Builds, ROHF, spinpolarisierte Meta-GGAs,
-  UMP2/UCCSD/UHF-Doppelhybride, Broken-Symmetry, ROCm/Vulkan. [Stufe 5b](docs/NATIVE_QM_IMPLEMENTATION.md#stage-5b-open-shell-uhf-and-uks-nov-2-2026), [6a](docs/QM_GPU_ROADMAP.md#44-open-shell-uhf-and-uks-on-the-device-nov-2026-stage-6a)
+  UMP2/UCCSD/UHF-Doppelhybride, Broken-Symmetry, Vulkan (ROCm wie CUDA seit Nov 2026). [Stufe 5b](docs/NATIVE_QM_IMPLEMENTATION.md#stage-5b-open-shell-uhf-and-uks-nov-2-2026), [6a](docs/QM_GPU_ROADMAP.md#44-open-shell-uhf-and-uks-on-the-device-nov-2026-stage-6a)
 - **Doppelhybride, GPU-Rest** (2026-10-31): im GPU-Gradienten bleiben die
   PT2-Zwischengrößen (RI-/kanonische Amplituden, Lagrangian, Z-Vektor-Algebra) Host-Code, gezählt als `qm_dh_grad_pt2` (`-gpu_strict
   true` endet beim Gradienten mit Exit 3); ROCm/Vulkan fehlen. [WP12](docs/DFT_ROADMAP/WP12_doppelhybride.md) Stufe 3
@@ -277,6 +282,8 @@ Stand.
 
 ## 6. Entscheidungen und Fragen
 
+- **`-qm.gpu_grad auto` auf ROCm** (2026-11-17, [Status WP9](docs/QM_ROCM_STATUS.md#wp9-closing-checks-timing-docs)): auf der RX 9060 XT ist der 2e-Gradient auf der CPU schneller, der 1e-Gradient
+  auf dem Gerät (Split spart HF Benzol 0,25 s, Koffein 0,54 s); soll `auto` nach Backend/FP64-Rate trennen? Schwellen `gpu_scf_min_nbf` 200 und `gpu_eri_precision auto` passen zu den Messungen.
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
 - `-scf_precond_guard`: Vorgabe `g2:4:best` kostet auf dem unrelaxierten 599-Atom-Cluster bei 8 Threads 4 Iterationen gegen `none` (Kriterium war <= 3);

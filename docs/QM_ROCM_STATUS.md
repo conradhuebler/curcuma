@@ -2,6 +2,25 @@
 
 AI-generated, machine-tested at most. Plan and acceptance rules: [QM_ROCM_WP.md](QM_ROCM_WP.md). Hardware of every
 measurement: AMD Radeon RX 9060 XT (gfx1200), hipcc 7.2 (HIP 7.2.53211), rocBLAS 5.2, Manjaro, Nov 2026.
+User-facing summary: [QM_ROCM.md](QM_ROCM.md).
+
+## Summary (end of WP9, Nov 17, 2026)
+
+| WP | Content | State |
+|---|---|---|
+| 0 | HIP common header, CMake rule, backend option of the test scripts | machine-tested |
+| 1 | stored ERI tensor, J/K | machine-tested |
+| 2 | integral-direct J/K, FP32 phase, f/g shells | machine-tested |
+| 3 | device-resident RHF/RKS SCF loop | machine-tested |
+| 4 | 2e (RHF/UHF) and 1e gradients | machine-tested |
+| 5 | Kohn-Sham XC incl. spin, gradient, double-hybrid parts | machine-tested |
+| 6 | RI fitting, low-memory paths, RI gradient | machine-tested |
+| 7 | MP2, RI-MP2, MP2/PT2 2e gradient | machine-tested |
+| 8 | ECP matrix and gradient | machine-tested |
+| 9 | closing checks, timing, docs | machine-tested (section WP9) |
+
+All 16 QM plugin entries of the CUDA plugin are exported by `libcurcuma_rocm.so`; the 192 tests of the labels
+`qm_gpu*` pass on ROCm with 0 skipped. Nothing has been reviewed or production-tested by a human.
 
 ## WP0: foundations
 
@@ -723,3 +742,138 @@ default device paths; "ECP only": every other device path off.
 - No hand-built multi-centre timing case (SnI4, C6I6 of QM_GPU_ROADMAP.md 4.6) was run on this card; CsI is the only
   multi-centre case.
 - The per-geometry overhead of the ROCm `-opt` on small molecules (11 s against 2.4 s CPU) is not from this package.
+
+## WP9: closing checks, timing, docs
+
+**State: machine-tested** (Nov 17, 2026). AI-generated; no human review. No HIP source and no threshold was changed.
+
+### Commands
+
+```bash
+cd /home/conrad/src/curcuma_worktrees/tech_debt/qm_rocm_build
+make -j8
+nm -D --defined-only libcurcuma_rocm.so | grep 'curcuma_rocm_.*qm'
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -R "qm.*gpu|gpu.*qm|qm_ri|qm_uhf|qm_fg|qm_mp2|qm_ecp|qm_dh|qm_mgga|qm_lmp2" --output-on-failure
+ctest -j4                         # whole suite, no backend variable (QM GPU scripts skip on the missing CUDA plugin)
+# timing: ./curcuma -sp <xyz> -method hf|b3lyp -qm.basis def2-SVP -qm.threads 4 -qm.scf_threshold 1e-8 -verbosity 2
+#   -no_bmt -gpu none|rocm [-qm.gpu_scf on|off] [-qm.gpu_eri_precision fp64] [-gradient [-qm.gpu_grad off -qm.gpu_grad1e off]]
+```
+
+### Build and exports
+
+| Check | Result |
+|---|---|
+| `make -j8` (all targets, incremental after the WP8 commit) | exit 0; a second `make -j8` builds nothing; no warning from a QM HIP file (the build passes no `-Wall`) |
+| hipcc `-Wall -Wextra` per file (scratch objects, host and device pass counted once) | 0: smoke, eri, direct, ecp, ri, ri_fit, ri_lowmem, ri_grad; `-Wsign-compare` (`threadIdx.x < o`, CUDA expression kept): jk 2, scf 3, xc 5, mp2 1, rimp2 1; unused functions of the WP1 header `qm_hip_eri_kernels.hiph` (`setWhy`, `uploadCommonTables`, `threadKernelUsable`; `boysDev` unneeded): eri_generic 3, direct_md 3, direct_fp32 4, grad 1, grad1e 1, mp2_grad 1. No warning of another kind |
+
+`nm -D --defined-only libcurcuma_rocm.so` against the `extern "C"` entries of `cuda/qm_gpu_*.cu` (the brief expected 14;
+the CUDA files define 16, all resolved by `gpu_plugin.cpp`):
+
+| CUDA entry (`curcuma_cuda_...`) | ROCm entry (`curcuma_rocm_...`) | ROCm file |
+|---|---|---|
+| `create_qm_jk_spin` | exported | `qm_hip_jk.hip` |
+| `create_qm_eri_jk_spin` | exported | `qm_hip_eri.hip` |
+| `create_qm_direct_jk_spin` | exported | `qm_hip_direct.hip` |
+| `create_qm_scf_ks` | exported | `qm_hip_scf.hip` |
+| `create_qm_grad2e_uhf` | exported | `qm_hip_grad.hip` |
+| `create_qm_grad1e` | exported | `qm_hip_grad1e.hip` |
+| `create_qm_xc_spin` | exported | `qm_hip_xc.hip` |
+| `create_qm_ri_packed` | exported | `qm_hip_ri.hip` |
+| `qm_ri_lower_solve` | exported | `qm_hip_ri_fit.hip` |
+| `create_qm_ri_lowmem`, `create_qm_ri_ysolver` | exported | `qm_hip_ri_lowmem.hip` |
+| `qm_ri_grad` | exported | `qm_hip_ri_grad.hip` |
+| `qm_mp2_energy` | exported | `qm_hip_mp2.hip` |
+| `qm_rimp2_energy` | exported | `qm_hip_rimp2.hip` |
+| `create_qm_mp2_grad2e` | exported | `qm_hip_mp2_grad.hip` |
+| `create_qm_ecp_v1` | exported | `qm_hip_ecp.hip` |
+| (none) | `qm_probe` (WP0 smoke test, not called by the core) | `qm_hip_smoke.hip` |
+
+### Tests
+
+| Run | Result |
+|---|---|
+| ROCm, `-j1`, regex above (670 tests: labels `qm_gpu`, `qm_gpu_dft`, `qm_gpu_ecp`, `qm_gpu_uhf`, `qm_gpu_fg` plus every QM test that takes the backend) | 669 passed, 0 skipped, 1 failed, 2004 s. The 192 tests of the labels `qm_gpu*`: 192/192 passed, 0 skipped, 679 s of test time (the 199 tests with `qm...gpu` in the name: 199/199) |
+| the one failure | `qm_dh_grad_threads_benzene_dsd-pbep86-d3bj`: CPU only, 1/4/8 threads max\|dg\| 9.0e-15, bitwise gate; same value as in WP7, where it failed with and without the WP7 changes |
+| whole suite, `ctest -j4`, no backend variable (1847 tests, 3 disabled) | 1844 run: 1748 passed (199 of them skipped), 96 failed, 2155 s |
+| the 96 failures again, `-j1`, with `CURCUMA=<build>/curcuma` | 81 pass: 79 CLI tests whose `test_utils.sh` looks for `curcuma` only in `<source>/release` etc. (not in this out-of-tree build), and 2 of the 3 timeouts at 900 s under `-j4` (`qm_lmp2_exact_threads1_acetic_acid_dimer_fc`, `qm_mgga_grad_threads_benzene_tpss`; they ran in parallel with `qm_dh_grad_threads_benzene_dsd-pbep86-d3bj` at the start, which fails as above) |
+| 15 left after `-j1` | none from this branch (it changes only `qm_methods/rocm/`, the QM HIP block of `CMakeLists.txt`, a trace line of `qm_uscf.cpp` and QM test scripts): `parameter_io_tests`, `cli_errors_01`..`_06` hardcode `release/curcuma` (TODO.md, "Voller ctest 2026-10-11"); `gfnff_charge_groups`, `gfnff_cn_zero_guard`, `opt_lbfgs_atom_step_cap` need numpy (not installed); `xtb_cpscf` (docs/BROKEN_TESTS_2026-10-14.md); `qm_dh_grad_threads_benzene_dsd-pbep86-d3bj` (above); not explained, code not touched by this branch: `hbond_energies_rocm` (GFN-FF HB energies on the device, docs/HBOND_ENERGIES.md says it never ran on a GPU before; fails here on gfx1200), `cli_confsearch_05_seed_cold_bias` (seed count, ranking), `cli_deltaml_04_label_consistency` (labels: expected 0, got 2 mismatches) |
+
+### Thresholds on this card (B(c))
+
+Wall time of the whole `-sp` process in s, minimum of 2 runs, def2-SVP, `-qm.threads 4`, `-qm.scf_threshold 1e-8`, default
+grid. E_elec equal at the 10 printed decimals in all 58 runs, no counted fallback. Benzene n 114 (stored tensor), caffeine
+n 246 (tensor 29 GB: integral-direct J/K on the device). "auto" = defaults (`gpu_scf_min_nbf` 200, `-qm.gpu_grad auto`,
+`-qm.gpu_eri_precision auto`).
+
+| Case | CPU | ROCm auto | `gpu_scf on` | `gpu_scf off` | `eri_precision fp64` | grad CPU | grad ROCm auto | grad ROCm, `gpu_grad`/`gpu_grad1e` off |
+|---|---|---|---|---|---|---|---|---|
+| H2O HF | 0.02 | 0.12 | 0.25 | 0.11 | | 0.03 | 0.14 | 0.12 |
+| H2O B3LYP | 0.09 | 0.19 | 0.30 | 0.19 | | 0.10 | 0.22 | 0.20 |
+| formaldehyde HF | 0.03 | 0.14 | 0.26 | 0.14 | | 0.06 | 0.19 | 0.14 |
+| formaldehyde B3LYP | 0.18 | 0.25 | 0.36 | 0.25 | | 0.22 | 0.32 | 0.28 |
+| benzene HF | 0.78 | 0.53 | 0.67 | 0.53 | | 1.52 | 1.43 | 1.27 |
+| benzene B3LYP | 2.08 | 0.93 | 1.02 | 0.91 | | 3.01 | 1.91 | 1.77 |
+| caffeine HF | 18.36 | 6.22 (device loop, FP32 phase) | 6.21 | 6.78 | 6.94 | 27.23 | 14.68 | 15.14 |
+| caffeine B3LYP | 29.74 | 9.99 (device loop, FP32 phase) | 9.98 | 10.60 | 10.55 | 39.34 | 18.79 | 19.30 |
+
+- `gpu_scf_min_nbf` 200: benzene (114) inside the SCF loop is faster on the device loop (HF 100.9 against 108.4 ms host
+  loop with device J/K), but the device state setup (134 ms) makes the run slower (0.67 against 0.53 s); at caffeine
+  (246) the device loop saves 0.57 s (HF) and 0.62 s (B3LYP). The crossover lies between 114 and 246 functions; 200 is
+  consistent with this card, nothing between was measured. Recommendation: keep 200.
+- `-qm.gpu_eri_precision auto` (FP32 phase for >= 150 functions with ratio 28): caffeine HF 6.22 against 6.94 s fp64
+  (-10 %), B3LYP 9.99 against 10.55 s (-5 %, 24 iterations against 22). Recommendation: keep.
+- `-qm.gpu_grad auto` (device 2e gradient whenever `-gpu` is set): the device 2e gradient is slower than the CPU with 4
+  threads at every measured size: benzene HF 884 against 609 ms, caffeine HF 8352 against 7678 ms. The device 1e gradient
+  is faster (benzene 4.6 against 135 ms, caffeine 14 against 1187 ms). The ROCm auto runs win at caffeine only through the
+  1e part. Recommendation for this card: 2e on the CPU, 1e on the device; as a default change that would need a backend-
+  or FP64-rate-dependent rule, which is the operator's decision (not changed). Split `-qm.gpu_grad off -qm.gpu_grad1e on`
+  (wall s, minimum of 2, same energies, no fallback): benzene HF 1.18, B3LYP 1.66; caffeine HF 14.14, B3LYP 18.25,
+  each the fastest of the three gradient variants in the table.
+
+### Extra time of `-opt` on CH3I (B(d))
+
+`-opt` CH3I HF/def2-SVP, `-qm.threads 4`, 10 energy+gradient evaluations each, final energy -336.233041 Eh in all runs, no
+fallback (one run each; the first attempt passed the switches as one quoted argument, which the plugin lookup took as
+the backend name and fell back; repeated with separate arguments):
+
+| Run | wall s |
+|---|---|
+| CPU | 2.31 |
+| ROCm, defaults | 10.97 |
+| ROCm, `-qm.gpu_grad off -qm.gpu_grad1e off` | 5.54 |
+| ROCm, `-qm.gpu_eri false` | 7.14 |
+| ROCm, gradients off and `-qm.gpu_eri false` | 2.39 |
+
+The 0.87 s per geometry are kernel time, not setup: per geometry (single point with gradient, `-verbosity 3`) the device
+ERI tensor kernels take 236 ms (CPU tensor 34 ms, 52813 quartets, 55 functions) and the device 2e gradient kernels
+529 ms (CPU 95 ms); context and module load 4.4 ms, tables and allocation 0.9 ms, gradient setup 5.8 ms, ECP matrix
+45 ms device against 11 ms CPU. The iodine def2-SVP shells are long contractions, and the FP64-bound kernels run at
+1/28 of the FP32 rate on this card. No handle or buffer is recreated in a way that costs measurable time, so no code
+was changed.
+
+### ECP matrix deviation (B(e))
+
+- ISA of `qm_hip_ecp.hip` (gfx1200, `--offload-device-only -S`): 814 `v_fma_f64` with the default contraction, 773 with
+  `-ffp-contract=off`; almost all come from the inlined ocml `exp`/`pow`/`log`, not from contraction of the source.
+- Scratch plugin with the ECP object built with `-ffp-contract=off` (not in the repository): CeF4 matrix deviation
+  7.96e-13 -> 7.39e-13, HI-tilted TZVP 2.56e-13 -> 2.56e-13. Contraction is not the cause.
+- Device math library against glibc (scratch program, 2^20 random arguments, exp on [-700, 0], pow(y, x/100) with y in
+  [1e-3, 50], log): exp differs in 6.2 %, pow in 25.0 %, log in 0.6 % of the samples, each by at most 1 ulp. That the
+  ocml `exp`/`pow` rounding is the cause is likely but not proven (libdevice on CUDA also differs from glibc; not
+  compared here). Nothing was changed; the deviation is within the script limit (margin 3.3x).
+
+### `-fopenmp` for `qm_hip_ri_fit.hip` (B(a))
+
+Not built in. hipcc `-fopenmp` compiles the pack/unpack loops against the LLVM runtime (`__kmpc_fork_call`,
+`__kmpc_for_static_init_4`, ... undefined in the object); `-fopenmp=libgomp` emits no OpenMP calls at all (loops serial
+as now). The executable and the plugin link only libgomp, which has no `__kmpc_*` symbols, and the plugin is opened with
+`RTLD_NOW`, so the plugin would fail to load unless libomp is linked in as a second OpenMP runtime next to libgomp (the
+conflict the comment in the `USE_ROCM` block and the libiomp5 note describe). The CUDA side is serial as well: the nvcc
+flags (`CMAKE_CUDA_FLAGS`) carry no `-Xcompiler -fopenmp` (code reading, not built). Not measured.
+
+### Open
+
+- Device 2e gradient slower than the CPU at every measured size (above); MP2 gradient of benzene and the Becke weight
+  derivative at 1410 atoms slower than the CPU (WP5, WP7).
+- Memory limits of the resident MP2 (n between 114 and 246) and RI tensors (estimate n <= 900) not measured finely.
+- Not run: CDNA/wave64 (refused at configure time), other RDNA cards (gfx11, gfx1201), more than one card.

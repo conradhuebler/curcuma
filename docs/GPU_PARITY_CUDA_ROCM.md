@@ -110,6 +110,16 @@ to the CPU method. Broader open-shell check (Oct 25, 2026): every 6th of the 320
 for the factor probe only, without comparing energies).
 
 
+## D. Native QM engine (HF, KS-DFT, RI, MP2, ECP; Nov 2026)
+
+Every CUDA device path of the native QM engine (`qm_methods/cuda/qm_gpu_*`) has a HIP mirror (`qm_methods/rocm/qm_hip_*`)
+that exports the same 16 plugin entries with the prefix `curcuma_rocm_` (ERI/J/K stored and direct, FP32 phase, f/g
+shells, resident RHF/RKS loop, 1e/2e/UHF gradients, XC incl. double-hybrid parts, RI fitting and RI gradient, MP2,
+RI-MP2, MP2 gradient, ECP matrix and gradient). Kernels, launch shapes and reduction order are the CUDA ones; the HIP
+code assumes wave32. On both backends the open-shell SCF loop and the PT2 intermediates of the double-hybrid gradient
+stay on the host. ROCm was measured on one RX 9060 XT (gfx1200) only, CUDA on the RTX 5090; the ECP matrix differs from
+the CPU by about 10x more on ROCm than on CUDA (both within the test limit). Details and limits: [QM_ROCM.md](QM_ROCM.md).
+
 ## Mechanical check (Oct 2026)
 
 `python3 scripts/gpu_parity_check.py` reads the source text of both backends and lists differences; nothing is compiled or run. Sections `seam` (GpuScfBackend `supports*` overrides, GFN1/GFN2) and `traits` (GFN-FF backend traits) are counted: a one-sided or differing entry without a reason in `scripts/gpu_parity_known.json` is UNEXPLAINED, and `--fail-on-unexplained` exits with 1. Sections `kernels` (`__global__` names), `env` (`CURCUMA_*` literals) and `params` (`rocm_*` PARAMs) are printed for reading only, because the two backends name and group kernels and switches differently. Checked on the state of Oct 30, 2026: `seam` and `traits` reproduce the differences listed above (5 differences, all recorded in the known file with the table they come from); `seam` shows "switch" where ROCm decides at runtime, which means present, not on by default. It does not compare speed or correctness. Not wired into CI or `/pre-merge-check`.
