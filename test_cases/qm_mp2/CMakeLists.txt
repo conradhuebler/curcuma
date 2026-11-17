@@ -18,8 +18,8 @@
 #                        tol 1e-8 Eh/Bohr; PySCF's analytic mp.MP2(mf).nuc_grad_method() with CPHF tol 1e-13 within
 #                        2.5e-7, because it differs from its own FD by up to 1.1e-7); *_fd also against the FD of
 #                        curcuma's own energy (1e-7); scs/sos only against the own FD (PySCF has no SCS gradient)
-#   qm_gpu_mp2_grad_*    the same with -gpu cuda (2e derivative part on the device; label qm_gpu, exit 77 = skip)
-#   qm_gpu_mp2_*         -gpu cuda (label qm_gpu, exit 77 = skip without plugin/device)
+#   qm_gpu_mp2_grad_*    the same with -gpu <backend> (2e derivative part on the device; label qm_gpu, exit 77 = skip)
+#   qm_gpu_mp2_*         -gpu <backend> (cuda, or $CURCUMA_QM_GPU_BACKEND) (label qm_gpu, exit 77 = skip without plugin/device)
 # RI-MP2 (methods ri-mp2, scs-ri-mp2, sos-ri-mp2; Claude Generated, Oct 2026) against reference_ri.json, produced by
 # scripts/rimp2_reference.py (PySCF 2.14 with the auxiliary basis read from curcuma's own
 # def2-universal-{JKFIT,JFIT}.turbomole files; manual Cholesky evaluation, cross-checked with mp.dfmp2.DFMP2 to
@@ -30,7 +30,7 @@
 #   qm_rimp2_rijk_*      -qm.ri jk: RI-JK SCF, its tensor reused for the correlation part
 #   qm_rimp2_eigen_*     -qm.ri_metric eigen;  qm_rimp2_threads1_*  one thread
 #   qm_rimp2_opt_error   -opt with ri-mp2 must stop with the "no analytic gradient" error
-#   qm_gpu_rimp2_*       -gpu cuda, device pair energies (label qm_gpu, exit 77 = skip)
+#   qm_gpu_rimp2_*       -gpu <backend>, device pair energies (label qm_gpu, exit 77 = skip)
 #
 # Run:  ctest -L qm_mp2 --output-on-failure
 

@@ -10,7 +10,8 @@
  *   test_qm_gpu_wgrad --xyz <file> --grid sg0 [--partition becke|stratmann] [--threads 8] [--tol 1e-12] [--stride 7]
  *
  * Prints one line "WGRAD natoms=... npts=... max|dg|=... max|g|=... rel=... cpu_ms=... dev_ms=..." and the device
- * statistics; exit 0 when rel = max|g_dev - g_cpu| / max|g_cpu| <= tol, 1 otherwise, 77 without a CUDA device/plugin.
+ * statistics; exit 0 when rel = max|g_dev - g_cpu| / max|g_cpu| <= tol, 1 otherwise, 77 without a device/plugin.
+ * Device backend: $CURCUMA_QM_GPU_BACKEND (cuda or rocm), default cuda (Claude Generated, Nov 2026, QM ROCm WP7).
  *
  * This program is free software under GPL-3.0
  */
@@ -160,11 +161,18 @@ int main(int argc, char** argv)
     su.a_adjust = a_adj.data();
     su.stratmann = stratmann ? 1 : 0;
     su.block_points = 1024;  // small AO blocks: the test needs little device memory besides the weight scratch
-    if (!gpu_plugin::available("cuda")) {
-        std::printf("no CUDA plugin: skipped\n");
+    // Claude Generated (Nov 2026, QM ROCm WP7): backend from $CURCUMA_QM_GPU_BACKEND (as the test scripts), default cuda
+    std::string backend = "cuda";
+    if (const char* env = std::getenv("CURCUMA_QM_GPU_BACKEND"); env && *env) backend = env;
+    if (backend != "cuda" && backend != "rocm") {
+        std::printf("CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not %s\n", backend.c_str());
+        return 1;
+    }
+    if (!gpu_plugin::available(backend)) {
+        std::printf("no %s plugin: skipped\n", backend.c_str());
         return 77;
     }
-    auto dev = gpu_plugin::createQmXC("cuda", su, 0, why);
+    auto dev = gpu_plugin::createQmXC(backend, su, 0, why);
     if (!dev) {
         std::printf("no device XC object (%s): skipped\n", why.c_str());
         return 77;

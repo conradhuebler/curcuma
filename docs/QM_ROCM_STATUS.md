@@ -562,3 +562,83 @@ decimals in all 6 cases; RI contractions on `rocm:0`, no fallback. Wall ms of th
 - The DH/RI-MP2 cases of `qm_gpu_dft` and `qm_gpu_rimp2_*` need `qm_rimp2_energy`, `qm_mp2_energy`, `create_qm_mp2_grad2e` (WP7).
 - No molecule near the estimated resident limit was run; the n ~ 900 figure is arithmetic, not a measurement.
 - `qm_hip_ri_fit.hip` host loops serial (no `-fopenmp` in the hipcc rule); whether nvcc builds the CUDA copy with OpenMP was not checked.
+
+## WP7: MP2, RI-MP2 and the MP2 gradient (incl. the double-hybrid PT2 2e part)
+
+**State: machine-tested** (Nov 17, 2026). AI-generated; no human review.
+
+### What exists
+
+- `qm_methods/rocm/qm_hip_mp2.hip` (entry `curcuma_rocm_qm_mp2_energy`), `qm_hip_rimp2.hip` (`curcuma_rocm_qm_rimp2_energy`),
+  `qm_hip_mp2_grad.hip` (`curcuma_rocm_create_qm_mp2_grad2e`): mirrors of `cuda/qm_gpu_mp2.cu`, `_rimp2.cu`, `_mp2_grad.cu`,
+  signatures of the CUDA entries. Kernels, launch shapes, memory estimates, batching and library call order are the CUDA
+  ones. MP2/RI-MP2: namespace `qmhip` (anonymous inside), cuBLAS Dgemm / DgemmStridedBatched -> `qmhip::gemm` /
+  `qmhip::gemmStridedBatched` (handle from `createBlas`, atomics off, default workspace). The canonical MP2 uses the
+  resident tensor of the SCF (`stored device tensor of the SCF (rocm:...)` in the output) or rebuilds/uploads it as on
+  CUDA; RI-MP2 uploads the host factors B (as on CUDA; B comes from the RI fitting of WP6 on the host).
+- `qm_hip_mp2_grad.hip`: the same edits as `qm_hip_grad.hip` (WP4): hip* names, WP1/WP2 HIP headers, `qmhip::deviceName`/
+  `computeUnits`/`memInfo`, the two warp reductions `__shfl_down(v, off)`. `__syncwarp` and 32-lane groups need wave32 (RDNA).
+- No `__d*_rn`/`__fma_rn` in the three CUDA files: default contraction as on nvcc. `qm_hip_common.hiph` unchanged (the
+  WP0 wrappers sufficed). No WP1-WP6 file changed.
+- `CMakeLists.txt`: the three `.hip` and `../qm_gpu_mp2_backend.h`, `../qm_gpu_rimp2_backend.h`, `../qm_gpu_mp2_grad_backend.h` appended.
+- `test_cases/qm_mp2/check_mp2.py`, `check_mp2_gradient.py`: `--gpu-backend cuda|rocm` (default cuda or
+  `$CURCUMA_QM_GPU_BACKEND`), device markers with the backend name, exit 77 without plugin/device (also `hipSetDevice
+  failed`) and, for a backend other than cuda, on `no entry point`. `check_mp2_opt.py`, `qm_dh_grad/*`, `qm_lmp2/*` contain no
+  `-gpu cuda` (CPU or `-gpu none` only): unchanged. No `USE_CUDA` condition in these CMakeLists (comments of
+  `qm_mp2/CMakeLists.txt` updated).
+- WP9 items from WP5, done here: `check_qm_gpu_dft.py` also skips when the device marker is present but the run names a
+  missing `curcuma_<backend>_*` entry that `nm -D` confirms (a fallback whose entry exists stays a failure);
+  `test_qm_gpu_wgrad.cpp` takes the backend from `$CURCUMA_QM_GPU_BACKEND` (default cuda); `qm_uscf.cpp`, trace line of
+  `CURCUMA_QM_SCF_TRACE`: the UHF 2e part counts as device unless its info says `CPU`/`(CPU)` (no backend name).
+
+### Commands
+
+```bash
+cd /home/conrad/src/curcuma_worktrees/tech_debt/qm_rocm_build
+make -j8
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -R "qm_gpu_(mp2|rimp2)" -V          # the device MP2 tests (not matched by -R qm_mp2)
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -R "qm_mp2|qm_dh|qm_lmp2" --output-on-failure
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -L qm_gpu_dft --output-on-failure
+# by hand: ./curcuma -sp <xyz> -method mp2|ri-mp2|b2plyp -qm.basis def2-SVP -qm.scf_threshold 1e-10 -qm.threads 4
+#   -verbosity 2 -no_bmt -gpu none, and -gpu rocm -qm.gpu_scf on [-gradient -dump_gradient g.txt]
+```
+
+### Measured
+
+| Check | Result |
+|---|---|
+| `make -j8` (all targets) | exit 0; hipcc `-Wall -Wextra`: `-Wsign-compare` (`threadIdx.x < s`, CUDA expression kept) in mp2/rimp2, unused `threadKernelUsable` (WP1 header) in mp2_grad |
+| `ctest -R "qm_gpu_(mp2\|rimp2)"`, rocm | 15/15 passed, 0 skipped, no fallback: E_corr device vs CPU 0 (12 dec.) in the 7 `--cpu-check` cases; MP2 2e gradient device vs CPU <= 9.9e-14 Eh/Bohr (benzene), formaldehyde <= 1.6e-14 |
+| `ctest -R "qm_mp2\|qm_dh\|qm_lmp2"`, rocm | 224: 223 passed, 0 skipped, 1 failed: `qm_dh_grad_threads_benzene_dsd-pbep86-d3bj` (CPU only: 1/4/8 threads max\|dg\| 9.0e-15, not bitwise; fails identically with the HEAD `qm_uscf.cpp`, so not from this package) |
+| `ctest -L qm_gpu_dft`, rocm | 77/77 passed, 0 skipped, 416 s (after WP6: 14 failed, 4 skipped); the 3 `wgrad_*` run on rocm now |
+| regression `-R "qm_gpu_(jk\|eri\|direct\|scf\|grad)\|qm_fg\|qm_uhf\|qm_ri"`, rocm | 185/185 passed, 0 skipped, 116 s |
+| register use (`-Rpass-analysis=kernel-resource-usage`) | 0 VGPR spills in all 7 kernels; pair-energy kernels 29 VGPR, LDS 4 KB, no scratch; MP2 2e warp kernels 170 VGPR, SGPR spill 79, scratch 656 B/lane; block kernels 115 VGPR, SGPR spill 168, scratch 656, LDS 288 B |
+
+Energies at the printed decimals (E_elec 10, total 12), def2-SVP, `-qm.scf_threshold 1e-10`, `-qm.threads 4`; ROCm
+`-qm.gpu_scf on`; no counted fallback in any energy run. Wall ms of the whole `-sp` process, CPU / ROCm (3 runs, the first
+H2O run includes the code object load):
+
+| Case | mp2 E_total | ms | ri-mp2 E_total | ms | b2plyp E_total | ms |
+|---|---|---|---|---|---|---|
+| H2O | -76.157498082477 | 23 / 623, 253, 257 | -76.157527055025 | 25 / 255, 248, 249 | -76.282020842710 | 93 / 311, 317, 319 |
+| formaldehyde | -114.099904677339 | 39 / 272, 271, 273 | -114.099894604080 | 45 / 276, 279, 279 | -114.305695003731 | 203 / 384, 382, 381 |
+| benzene | -231.333007412561 | 1074 / 766, 746, 741 | -231.332879877256 | 972 / 802, 807, 810 | -231.817583290394 | 2605 / 1251, 1240, 1248 |
+
+- CPU vs ROCm: E_elec equal at 10 decimals in all 9 cases; totals equal at 12 decimals except benzene (1e-12 in all three
+  methods). The 3 ROCm runs of every case print identical energies.
+- Gradient (`-gradient -dump_gradient`), max |g_rocm - g_cpu| / spread of 3 ROCm runs, Eh/Bohr: formaldehyde mp2
+  1.2e-12 / 8.9e-15, b2plyp 1.2e-12 / 8.0e-15; benzene mp2 3.9e-13 / 2.0e-14, b2plyp 7.8e-12 / 3.0e-14. Wall ms CPU / ROCm:
+  formaldehyde mp2 72 / 340-357, b2plyp 456 / 699-709; benzene mp2 3062 / 3369-3407, b2plyp 6486 / 5021-5783. The b2plyp
+  gradient counts `qm_dh_grad_pt2` (host PT2 intermediates, by design as on CUDA, QM_GPU_ROADMAP.md 4.3); the mp2 gradient
+  counts nothing.
+- Device memory: the canonical MP2 needs the n^4 tensor (resident or rebuilt) plus one batch. Benzene (n 114, 1.35 GB) runs;
+  caffeine (n 246, 29.3 GB) reports `device MP2 failed: device memory too small (16611 MB free, need 29510 MB)` and counts
+  `qm_mp2` (CPU result, -677.932818288 Eh, wall 44.4 s CPU / 32.0 s ROCm run). The limit lies between n 114 and 246
+  (about n 200 by the n^4 estimate, not measured). RI-MP2 of caffeine (naux 1242) runs on the device: E equal to the CPU
+  run within 5e-11 Eh (SCF at 1e-8), wall 20.7 s CPU / 8.5 s ROCm, pair energies 1358 / 670 ms.
+
+### Open
+
+- The MP2 gradient of caffeine-sized systems (ncart^4 2PDM on the device) was not tried.
+- `qm_dh_grad_threads_benzene_dsd-pbep86-d3bj` (CPU, bitwise thread invariance) fails before and after this package; not investigated.
+- `-R "qm_mp2"` does not select the device MP2 tests (`qm_gpu_mp2_*`, `qm_gpu_rimp2_*`); use the label `qm_gpu` or the regex above.

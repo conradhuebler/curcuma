@@ -7,8 +7,10 @@ variant) with the PySCF values (scripts/mp2_reference.py: PySCF RHF conv_tol 1e-
 def2-SVP spherical, frozen=None or the chemical frozen core).
 
   --fc          adds -qm.frozen_core true and compares with the frozen-core reference
-  --gpu         adds -gpu cuda; the run must report the device path and no fallback; exit 77
-                (ctest SKIP) when no CUDA plugin / device is usable
+  --gpu         adds -gpu <backend>; the run must report the device path and no fallback; exit 77
+                (ctest SKIP) when no plugin / device of the backend is usable
+  --gpu-backend cuda|rocm (default cuda, or $CURCUMA_QM_GPU_BACKEND); for a backend other than cuda a run
+                that reports a plugin entry point the backend's plugin lacks ("no entry point") also exits 77
   --cpu-check   also runs the CPU path (same flags without -gpu) and requires |dE_corr| <= --tol-cpu
   --extra=...   further flags (one string)
   --ri-ref F    RI-MP2 mode (methods ri-mp2, scs-ri-mp2, sos-ri-mp2): compare with F (reference_ri.json,
@@ -32,8 +34,23 @@ ap.add_argument("--tol-hf", type=float, default=1e-8)
 ap.add_argument("--tol-cpu", type=float, default=1e-10)
 ap.add_argument("--ri-ref", default="")
 ap.add_argument("--aux", default="def2-universal-JKFIT")
+# Claude Generated (Nov 2026, QM ROCm WP7): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a ctest run
+ap.add_argument("--gpu-backend", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"),
+                help="device backend of --gpu: cuda or rocm (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
 ap.add_argument("--scf", default="exact", choices=["exact", "rijk"])
 a = ap.parse_args()
+if a.gpu_backend not in ("cuda", "rocm"):
+    ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu_backend)
+GB = a.gpu_backend
+
+
+def no_device(txt):
+    """True when the device run had no usable plugin/device of the backend (or, for a backend other than cuda, the
+    plugin lacks an entry point the run needed): the check is skipped (exit 77)."""
+    if "no GPU plugin" in txt or "not loadable" in txt or "cudaSetDevice failed" in txt or "hipSetDevice failed" in txt:
+        return True
+    return GB != "cuda" and "no entry point" in txt
+
 
 if a.ri_ref:
     # Claude Generated (Oct 2026, RI-MP2)
@@ -61,11 +78,11 @@ def run(gpu):
            "-qm.threads", "4", "-verbosity", "2", "-no_bmt"]
     if a.fc:
         cmd += ["-qm.frozen_core", "true"]
-    cmd += ["-gpu", "cuda" if gpu else "none"] + a.extra.split()
+    cmd += ["-gpu", GB if gpu else "none"] + a.extra.split()
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=3000)
     txt = re.sub(r"\x1b\[[0-9;]*m", "", out.stdout + out.stderr)
-    if gpu and ("no GPU plugin" in txt or "not loadable" in txt):
-        print("no usable CUDA device/plugin: skipped")
+    if gpu and no_device(txt):
+        print(f"no usable {GB} device/plugin (or entry point): skipped")
         sys.exit(77)
     val = {}
     for k, p in PAT.items():
@@ -85,7 +102,7 @@ for line in txt.splitlines():
 if a.ri_ref and ("RI-MP2 (aux " + a.aux) not in txt:
     sys.exit("the RI-MP2 path with aux " + a.aux + " did not run")
 if a.gpu:
-    dev = r"RI-MP2 timing:.*energy on cuda" if a.ri_ref else r"MP2 timing:.*\(cuda"
+    dev = (r"RI-MP2 timing:.*energy on " + GB) if a.ri_ref else (r"MP2 timing:.*\(" + GB)
     if "MP2 timing" not in txt or re.search(dev, txt) is None:
         sys.exit("the device MP2 path did not run")
     if "GPU fallbacks during this run" in txt:

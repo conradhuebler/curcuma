@@ -117,6 +117,20 @@ def skip_check(txt, marker=None):
         if missing:
             print(f"plugin libcurcuma_{a.gpu}.so has no entry point {', '.join(missing)}: skipped")
             sys.exit(77)
+    # Claude Generated (Nov 2026, QM ROCm WP7, WP9 item from WP5): with the device marker present, a part of the run can
+    # still have fallen back because the plugin lacks that part's entry point (as the qm_uhf/qm_fg/qm_ri scripts:
+    # skip). Only entries the plugin really does not export count (nm -D); a fallback whose entry point exists stays a
+    # failure (no_fallback). When the plugin cannot be inspected, the run's "no entry point" text decides.
+    if a.gpu != "cuda":
+        named = sorted(set(re.findall(rf"no entry point curcuma_{a.gpu}_(\w+)", txt)))
+        if named:
+            lacking = plugin_lacks(named)
+            inspected = plugin_lacks(["__curcuma_probe_no_such_entry__"]) != []  # [] = plugin or nm not available
+            missing = lacking if inspected else named
+            if missing:
+                print(f"plugin libcurcuma_{a.gpu}.so has no entry point "
+                      f"{', '.join('curcuma_' + a.gpu + '_' + e for e in missing)}: skipped")
+                sys.exit(77)
     if "not loadable" in txt or "no GPU plugin" in txt:
         print(f"no usable {a.gpu.upper()} device/plugin: skipped")
         sys.exit(77)
