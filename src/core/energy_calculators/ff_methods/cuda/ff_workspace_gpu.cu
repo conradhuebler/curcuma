@@ -183,15 +183,18 @@ static void uploadRepulsionBlendColumns(RepulsionSoA& soa, const std::vector<GFN
     if (!soa.has_blend) return;
     std::vector<int> h_b(n);
     std::vector<double> h_p(4 * static_cast<size_t>(n));
+    std::vector<double> h_m(n);   // M2 (Nov 17, 2026): bond-order multiplicity for the E_over sums
     for (int k = 0; k < n; ++k) {
         h_b[k] = v[k].blend ? 1 : 0;
         h_p[4 * k + 0] = v[k].alpha_b;
         h_p[4 * k + 1] = v[k].repab_b;
         h_p[4 * k + 2] = v[k].alpha_n;
         h_p[4 * k + 3] = v[k].repab_n;
+        h_m[k] = v[k].bo_mult;
     }
     soa.blend.upload(h_b, stream);
     soa.blend_par.upload(h_p, stream);
+    soa.bo_mult.upload(h_m, stream);
 }
 
 void RepulsionSoA::upload(const std::vector<GFNFFRepulsion>& v, cudaStream_t stream)
@@ -678,6 +681,11 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<double> d_dEdcn;     ///< [N] bond dE/dCN (atomicAdd)
     CudaBuffer<double> d_host_dEdcn; ///< [N] Nov 2026: dE/dCN of the host bond term (revgfnff hybrid, setHostDEdcn), doubles
     CudaBuffer<double> d_rev_rcov, d_rev_fat; ///< [N] Nov 2026 (M3): RevSettings::rcov / fat for k_repulsion_blend (setRepulsionBlend)
+    // Nov 17, 2026 (M2): rev-gfnff E_over on the device (setOverCoordination / setOverCoordValence, k_rev_over_*), [N] each
+    CudaBuffer<double> d_over_p, d_over_val;          ///< per-atom prefactor p_Z (Eh) and valence val_i
+    CudaBuffer<double> d_over_sum, d_over_s;          ///< bo_sum_i and (partner weight) s_i: fixed point, then doubles
+    CudaBuffer<double> d_over_g, d_over_dg;           ///< partner weight g_i, dg_i/dbo_sum_i (rev_over_partner_weight)
+    CudaBuffer<double> d_over_dEdsum, d_over_A;       ///< dE/ds_i; A_m (partner weight): fixed point, then doubles
     CudaBuffer<double> d_dlogdcn;  ///< [N] logistic squashing factor for CN chain-rule
     CudaBuffer<double> d_energy;    ///< [1] total GPU energy (atomicAdd)
 
@@ -841,11 +849,15 @@ struct FFWorkspaceGPUImpl {
         // gpu_box S1 (Nov 2026): atomic virial, 9 fixed-point slots (row-major Xi_ab) per group below, from VIR_BASE.
         // Zeroed, converted (GFNFF_FIX_ENERGY) and downloaded with the energy slots, so no extra transfer or kernel.
         VIR_BASE = 16,
-        N_ENERGY_SLOTS = 16 + 9 * 12
+        // Nov 17, 2026 (M2): rev-gfnff E_over (k_rev_over_atoms) after the 13 virial blocks (VG_OVER is the 13th)
+        E_OVER = 16 + 9 * 13,
+        N_ENERGY_SLOTS = 16 + 9 * 13 + 1
     };
     enum VirialGroup {   ///< gpu_box S1: one 9-slot block per device term (FFWorkspaceGPU::deviceVirial())
         VG_BOND = 0, VG_HBALPHA = 1, VG_ANGLE = 2, VG_DIHED = 3, VG_INV = 4, VG_STORS = 5,
-        VG_DISP = 6, VG_REP = 7, VG_HBOND = 8, VG_XBOND = 9, VG_BATM = 10, VG_CN = 11, N_VG = 12
+        VG_DISP = 6, VG_REP = 7, VG_HBOND = 8, VG_XBOND = 9, VG_BATM = 10, VG_CN = 11,
+        VG_OVER = 12,    ///< Nov 17, 2026 (M2): rev-gfnff E_over pair gradient
+        N_VG = 13
     };
     bool virial_step = false;   ///< gpu_box S1: the VIRIAL kernels run in this call (set in prepareAndLaunchChargeIndependent)
     // gpu_box S2a (Nov 2026): device reciprocal Ewald sum (FFWorkspaceGPU::setEwaldReciprocal), own stream
@@ -2575,6 +2587,95 @@ void FFWorkspaceGPU::setRepulsionBlend(const std::vector<double>& rcov, const st
     m_rep_blend_on = true;
 }
 
+// Claude Generated (Nov 17, 2026, revgfnff GPU hybrid M2): constants of the device E_over (set-up, once)
+void FFWorkspaceGPU::setOverCoordination(const std::vector<double>& over_p, double bo2_center, double bo2_width,
+                                         double over_k, double over_shift, bool partner_weight, double share_min_width)
+{
+    auto& impl = *m_impl;
+    const int N = m_natoms;
+    m_over_on = false;
+    if (!m_rep_blend_on || N <= 0 || static_cast<int>(over_p.size()) != N)
+        return;   // rcov/fat come with setRepulsionBlend
+    impl.d_over_p.upload(over_p);
+    impl.d_over_val.ensure(N);
+    impl.d_over_sum.ensure(N);
+    impl.d_over_dEdsum.ensure(N);
+    if (partner_weight) {
+        impl.d_over_s.ensure(N);
+        impl.d_over_g.ensure(N);
+        impl.d_over_dg.ensure(N);
+        impl.d_over_A.ensure(N);
+    }
+    m_over_center = bo2_center;
+    m_over_width = bo2_width;
+    m_over_k = over_k;
+    m_over_shift = over_shift;
+    m_over_pw = partner_weight;
+    m_over_a = share_min_width > 1e-6 ? share_min_width : 1e-6;   // as calcOverCoordination
+    m_over_val_host.clear();
+    m_over_on = true;
+}
+
+// Claude Generated (Nov 17, 2026, M2): per-step valence; a synchronous upload only when it changed (per-corner constant)
+void FFWorkspaceGPU::setOverCoordValence(const std::vector<double>& val_i)
+{
+    if (!m_over_on || static_cast<int>(val_i.size()) != m_natoms)
+        return;
+    if (val_i == m_over_val_host)
+        return;
+    m_impl->d_over_val.upload(val_i);
+    m_over_val_host = val_i;
+}
+
+// Claude Generated (Nov 17, 2026, M2): the E_over kernel chain on one stream, after the repulsion kernels of phase 1.
+// Order of FFWorkspace::calcOverCoordination: sums -> (partner weight: g, s) -> per-atom softplus -> (A) -> gradient.
+// Every accumulator is zeroed here, so a replayed phase-1 graph repeats the whole chain.
+void FFWorkspaceGPU::launchOverCoordination(bool gradient, void* stream_v)
+{
+    auto& impl = *m_impl;
+    cudaStream_t s = static_cast<cudaStream_t>(stream_v);
+    const int N = m_natoms;
+    const double far_c = m_over_width < 0.0 ? 1.0 + 30.0 / (-m_over_width) : 0.0;
+    RepulsionSoA* lists[2] = { &impl.bonded_rep, &impl.nonbonded_rep };
+    // only lists that carry blend pairs (a list without them adds nothing on the host either)
+    auto sum_pass = [&](const double* w, double* acc) {
+        cudaMemsetAsync(acc, 0, N * sizeof(double), s);
+        for (RepulsionSoA* L : lists) {
+            if (!L->has_blend || L->n <= 0) continue;
+            LaunchConfig cfg = getLaunchConfig(L->n, m_block_size);
+            launch_k_rev_over_sum(cfg.gridSize, cfg.blockSize, s, L->n, L->idx_i.ptr, L->idx_j.ptr, L->blend.ptr,
+                                  L->bo_mult.ptr, impl.d_rev_rcov.ptr, impl.d_rev_fat.ptr, m_over_center, m_over_width,
+                                  far_c, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, w, acc);
+        }
+        k_fix_to_double<<<(N + 255) / 256, 256, 0, s>>>(N, acc, 1.0 / GFNFF_FIX_FORCE);
+    };
+    LaunchConfig cfg_atoms = getLaunchConfig(N, m_block_size);
+    sum_pass(nullptr, impl.d_over_sum.ptr);
+    const double* s_i = impl.d_over_sum.ptr;
+    if (m_over_pw) {
+        launch_k_rev_over_weights(cfg_atoms.gridSize, cfg_atoms.blockSize, s, N, impl.d_over_sum.ptr, impl.d_over_val.ptr,
+                                  m_over_a, impl.d_over_g.ptr, impl.d_over_dg.ptr);
+        sum_pass(impl.d_over_g.ptr, impl.d_over_s.ptr);
+        s_i = impl.d_over_s.ptr;
+    }
+    launch_k_rev_over_atoms(cfg_atoms.gridSize, cfg_atoms.blockSize, s, N, s_i, impl.d_over_val.ptr, impl.d_over_p.ptr,
+                            m_over_k, m_over_shift, impl.d_over_dEdsum.ptr, &impl.d_energies.ptr[FFWorkspaceGPUImpl::E_OVER]);
+    if (!gradient)
+        return;
+    if (m_over_pw)
+        sum_pass(impl.d_over_dEdsum.ptr, impl.d_over_A.ptr);
+    for (RepulsionSoA* L : lists) {
+        if (!L->has_blend || L->n <= 0) continue;
+        LaunchConfig cfg = getLaunchConfig(L->n, m_block_size);
+        launch_k_rev_over_grad(virialSlot(FFWorkspaceGPUImpl::VG_OVER), cfg.gridSize, cfg.blockSize, s, L->n,
+                               L->idx_i.ptr, L->idx_j.ptr, L->blend.ptr, L->bo_mult.ptr, impl.d_rev_rcov.ptr,
+                               impl.d_rev_fat.ptr, m_over_center, m_over_width, far_c,
+                               impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_over_dEdsum.ptr,
+                               m_over_pw ? impl.d_over_g.ptr : nullptr, m_over_pw ? impl.d_over_dg.ptr : nullptr,
+                               m_over_pw ? impl.d_over_A.ptr : nullptr, impl.d_grad.ptr);
+    }
+}
+
 void FFWorkspaceGPU::setDispersionEnabled(bool v)  { m_dispersion_enabled = v; }
 void FFWorkspaceGPU::setHBondEnabled(bool v)        { m_hbond_enabled = v; }
 void FFWorkspaceGPU::setRepulsionEnabled(bool v)    { m_repulsion_enabled = v; }
@@ -3657,6 +3758,9 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
                 &impl.d_energies.ptr[impl.E_NBREP]);
         }
     }
+    // M2 (Nov 17, 2026): rev-gfnff E_over on the device (coordinates and the repulsion lists only, no charges, no CN)
+    if (m_over_on)
+        launchOverCoordination(gradient, sA);
     // NOTE: k_coulomb is NOT launched here — it needs EEQ charges
     // Per-kernel snapshot: after stream A repulsion (Claude Generated April 2026)
     if (gradient && impl.d_grad_after_sA.ptr) {
@@ -4544,6 +4648,7 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     m_result_energy.xbond         = e_xbond;
     m_result_energy.hbond         = e_hbond;
     m_result_energy.disp_tail     = e_disp_tail;
+    m_result_energy.over_coord    = m_over_on ? m_h_energies[impl.E_OVER] : 0.0;   // M2 (Nov 17, 2026)
 
     // gpu_box S1 (Nov 2026): device virial blocks (converted and downloaded with the energy slots)
     m_virial_valid = impl.virial_step && gradient;
@@ -4569,6 +4674,8 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
         m_result_virial.xbond      = block(FFWorkspaceGPUImpl::VG_XBOND);
         m_result_virial.batm       = block(FFWorkspaceGPUImpl::VG_BATM);
         m_result_virial.cn_bond    = block(FFWorkspaceGPUImpl::VG_CN);   // the whole CN chain rule (see the header)
+        if (m_over_on)
+            m_result_virial.over_coord = block(FFWorkspaceGPUImpl::VG_OVER);   // M2 (Nov 17, 2026)
         m_disp_tail_e8 = m_h_energies[FFWorkspaceGPUImpl::E_DISP_TAIL8];
     }
 

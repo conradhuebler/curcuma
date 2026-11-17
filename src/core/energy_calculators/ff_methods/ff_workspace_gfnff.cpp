@@ -3811,6 +3811,29 @@ bool FFWorkspace::overPairFar(int i, int j, double r2, double far_c) const
     return r2 > rf * rf;
 }
 
+// Claude Generated (Nov 17, 2026, M2): the valence of E_over, moved out of calcOverCoordination() unchanged, so that the
+// device E_over of the GPU hybrid (FFWorkspaceGPU::setOverCoordValence) reads the same numbers.
+void FFWorkspace::overCoordinationValence(std::vector<double>& val_i)
+{
+    const int N = m_natoms;
+    val_i.clear();
+    if (N == 0 || static_cast<int>(m_rev.valence.size()) != N)
+        return;
+    // Claude Generated (Oct 16, 2026, OverCoord diagnosis): the valence the penalty measures against is
+    // Val_Z + X_i, the SAME budget the conserving share grants (RevSettings::over_budget). X_i is a
+    // per-corner constant (charges, bond list), so no derivative runs through it. A d-block cap of
+    // 99 means no penalty; metal pairs are already out of the sums through bo_mult.
+    val_i.resize(N);
+    if (m_rev.over_budget) {
+        prepareShareCaps(m_rev.budget_fix_h && static_cast<int>(m_atom_types.size()) == N);
+        for (int i = 0; i < N; ++i)
+            val_i[i] = m_rev.valence[i] + m_rev_share_cap(i);
+    } else {
+        for (int i = 0; i < N; ++i)
+            val_i[i] = m_rev.valence[i];
+    }
+}
+
 void FFWorkspace::calcOverCoordination(bool gradient)
 {
     const int N = m_natoms;
@@ -3891,19 +3914,8 @@ void FFWorkspace::calcOverCoordination(bool gradient)
     });
     reduce_vec(m_rev_bo_sum);
 
-    // Claude Generated (Oct 16, 2026, OverCoord diagnosis): the valence the penalty measures against is
-    // Val_Z + X_i, the SAME budget the conserving share grants (RevSettings::over_budget). X_i is a
-    // per-corner constant (charges, bond list), so no derivative runs through it. A d-block cap of
-    // 99 means no penalty; metal pairs are already out of the sums through bo_mult.
-    std::vector<double> val_i(N);
-    if (m_rev.over_budget) {
-        prepareShareCaps(m_rev.budget_fix_h && static_cast<int>(m_atom_types.size()) == N);
-        for (int i = 0; i < N; ++i)
-            val_i[i] = m_rev.valence[i] + m_rev_share_cap(i);
-    } else {
-        for (int i = 0; i < N; ++i)
-            val_i[i] = m_rev.valence[i];
-    }
+    std::vector<double> val_i;
+    overCoordinationValence(val_i);   // Nov 17, 2026 (M2): moved unchanged into its own function (shared with the GPU)
     // Claude Generated (Oct 17, 2026, TS calibration, RevSettings::over_partner_weight): the partner-weighted
     // sum   s_i = sum_j b_ij g_j,   g_j = shareMinOne(val_j / bo_sum_j, a)   (= min(1, Val_j/bo_sum_j), C1).
     // E_i = p_i softplus(s_i - val_i - shift)^2. Chain rule for a pair (m, n) with b = b_mn:

@@ -491,6 +491,19 @@ public:
     void setRepulsionBlend(const std::vector<double>& rcov, const std::vector<double>& fat,
                            double bo4_center, double bo4_width, double bo5_center, double bo5_width);
     bool repulsionBlendOnDevice() const { return m_rep_blend_on; }
+    /// Claude Generated (Nov 17, 2026, revgfnff GPU hybrid M2, docs/REV_GFNFF_GPU.md section 9): evaluate the
+    /// over-coordination energy E_over = sum_i p_i sp(s_i - val_i - shift)^2 on the device (k_rev_over_*), statement for
+    /// statement FFWorkspace::calcOverCoordination: bond-order sums over the blend pairs of both repulsion lists (b2
+    /// switch, R = bo2_center (rcov_i + rcov_j) fat_i fat_j, times GFNFFRepulsion::bo_mult), per-atom softplus, pair
+    /// gradient and virial (group VG_OVER); with partner_weight the rev_over_partner_weight chain (g_j, A_m). Needs
+    /// setRepulsionBlend() first (rcov/fat on the device); over_p [N] in Eh. No CN dependence, so nothing crosses the
+    /// dE/dCN seam. Call once before the first step. CUDA only (behind Backend::has_rev_hybrid, as setRepulsionBlend).
+    void setOverCoordination(const std::vector<double>& over_p, double bo2_center, double bo2_width,
+                             double over_k, double over_shift, bool partner_weight, double share_min_width);
+    /// Claude Generated (Nov 17, 2026, M2): the valence val_i [N] of this step (FFWorkspace::overCoordinationValence);
+    /// uploaded only when it differs from the last upload. Call before prepareAndLaunchChargeIndependent().
+    void setOverCoordValence(const std::vector<double>& val_i);
+    bool overCoordOnDevice() const { return m_over_on; }
 
     /// Claude Generated (April 2026): Set unit cell for PBC minimum image convention.
     /// cell_bohr: 3×3 matrix (column-major, in Bohr). Uploads to GPU constant memory.
@@ -857,6 +870,13 @@ private:
     bool m_bonded_on_device   = true;   ///< Nov 2026: false in the revgfnff hybrid (host bonded terms, setBondedOnDevice)
     bool m_rep_blend_on       = false;  ///< Nov 2026 (M3): rev-gfnff repulsion blend on the device (setRepulsionBlend)
     double m_rep_bo4_center = 0.0, m_rep_bo4_width = 0.0, m_rep_bo5_center = 0.0, m_rep_bo5_width = 0.0;
+    // Nov 17, 2026 (M2): rev-gfnff E_over on the device (setOverCoordination)
+    bool   m_over_on = false;
+    bool   m_over_pw = false;   ///< rev_over_partner_weight
+    double m_over_center = 0.0, m_over_width = 0.0, m_over_k = 0.0, m_over_shift = 0.0, m_over_a = 1e-6;
+    std::vector<double> m_over_val_host;   ///< last uploaded val_i (setOverCoordValence)
+    /// Nov 17, 2026 (M2): enqueue the E_over kernels on stream s (prepareAndLaunchChargeIndependent)
+    void launchOverCoordination(bool gradient, void* stream);
     int  m_verbosity          = 0;
 
     // G3a (Apr 2026): GPU kernel block size override (0 = adaptive default)

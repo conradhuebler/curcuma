@@ -253,6 +253,8 @@ private:
     double           m_host_rev_energy = 0.0;
     FFEnergyComponents m_host_rev_comp;
     GeoGradMatrix    m_host_rev_grad;        ///< N x 3, Eh/Bohr; pre-allocated before the device init
+    bool             m_rev_over_on_device = false;   ///< Nov 17, 2026 (M2): E_over on the device (PARAM rev_gpu_over)
+    std::vector<double> m_rev_over_val;               ///< Nov 17, 2026 (M2): val_i of the step (FFWorkspace::overCoordinationValence)
     // Claude Generated (Nov 2026, GPU frag-charge placement, docs/FRAG_CHARGE_MODEL.md "GPU"): a charged
     // multi-fragment system whose frag_charge_model ensemble plan is ONE variant of weight 1 runs on the device with
     // that variant's fragment override (the ensemble energy is then exactly the variant's); the reference-rule
@@ -951,9 +953,26 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
                 ws->setHostSkipRepulsion(true);
             else
                 m_gpu_workspace->setRepulsionEnabled(false);
+            // Claude Generated (Nov 17, 2026, M2, docs/REV_GFNFF_GPU.md section 9): E_over on the device (k_rev_over_*;
+            // PARAM rev_gpu_over, default true). It reads the device repulsion lists with their blend flags, so it needs
+            // M3 (rep_on_device with the blend); the valence val_i is uploaded before each phase-1 launch when it changed.
+            m_rev_over_on_device = false;
+            if constexpr (Backend::has_rev_hybrid) {
+                const auto& rv = ws->rev();
+                if (rep_on_device && m_gfnff->revGpuOverRequested() && rv.enabled && rv.over_coord && rv.blend_repulsion
+                    && m_gpu_workspace->repulsionBlendOnDevice()) {
+                    m_gpu_workspace->setOverCoordination(rv.over_p, rv.bo2_center, rv.bo2_width, rv.over_k, rv.over_shift,
+                                                         rv.over_partner_weight, rv.share_min_width);
+                    m_rev_over_on_device = m_gpu_workspace->overCoordOnDevice();
+                }
+            }
+            ws->setHostSkipOverCoordination(m_rev_over_on_device);
             m_host_rev_grad = GeoGradMatrix::Zero(static_cast<int>(m_atom_types.size()), 3);
             // result(), not info(): visible at verbosity 1, where the cli test greps for it
-            if (rep_on_device)
+            if (m_rev_over_on_device)
+                CurcumaLogger::result("rev-gfnff GPU hybrid: CN, EEQ, Coulomb, dispersion, repulsion blend, over-coordination, H/X-bonds and BATM on the device; "
+                                        "bonded terms and the rev H-bond terms on the host (docs/REV_GFNFF_GPU.md)");
+            else if (rep_on_device)
                 CurcumaLogger::result("rev-gfnff GPU hybrid: CN, EEQ, Coulomb, dispersion, repulsion blend, H/X-bonds and BATM on the device; bonded terms, "
                                         "over-coordination and the rev H-bond terms on the host (docs/REV_GFNFF_GPU.md)");
             else
@@ -1812,6 +1831,13 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // fence in Phase 1 orders stream A after it.
     if (!gradient && !m_gpu_workspace->frozenCN()) {
         m_gpu_workspace->computeGaussianWeightsOnGPU(/*use_cn_final=*/true);
+    }
+    // M2 (Nov 17, 2026): the valence of the device E_over (per-corner constant; re-uploaded only when it changed)
+    if constexpr (Backend::has_rev_hybrid) {
+        if (m_rev_hybrid && m_rev_over_on_device) {
+            m_gfnff->getWorkspace()->overCoordinationValence(m_rev_over_val);
+            m_gpu_workspace->setOverCoordValence(m_rev_over_val);
+        }
     }
     m_gpu_workspace->prepareAndLaunchChargeIndependent(gradient);
 
@@ -2825,7 +2851,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         rep.cation_ind    = m_host_cation_ind + (rh ? hc.cation_ind : 0.0);
         rep.cation_wall   = m_host_cation_wall + (rh ? hc.cation_wall : 0.0);
         if (rh) {
-            rep.over_coord   = hc.over_coord;
+            rep.over_coord   = comp.over_coord + hc.over_coord;   // M2: device E_over (0 when it runs on the host)
             rep.sqe_hardness = hc.sqe_hardness;
             rep.hbcoop       = hc.hbcoop;
             rep.hbq          = hc.hbq;

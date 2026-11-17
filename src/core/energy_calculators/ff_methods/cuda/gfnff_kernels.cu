@@ -525,6 +525,164 @@ __global__ void k_repulsion_blend(
 }
 
 // ============================================================================
+// rev-gfnff over-coordination energy E_over on the device (Claude Generated, Nov 17, 2026, revgfnff GPU hybrid M2,
+// docs/REV_GFNFF_GPU.md section 9). Statement for statement FFWorkspace::calcOverCoordination (ff_workspace_gfnff.cpp):
+//   bo_sum_i = sum_j b_ij m_ij over the blend pairs of both repulsion lists, m_ij = GFNFFRepulsion::bo_mult,
+//   b_ij = (1 + erf x)/2, x = k (r - R)/R, R = bo2_center (rcov_i + rcov_j) fat_i fat_j   (RevGFNFF::bondOrder, R2)
+//   E_over = sum_i p_i sp(s_i - val_i - shift)^2,  sp = softplus(., over_k)  (s_i = bo_sum_i, or the partner-weighted
+//   sum s_i = sum_j b_ij g_j with g_j = shareMinOne(val_j / bo_sum_j) under rev_over_partner_weight)
+//   dE/dr_ij = dE/db_ij m_ij db/dr,  db/dr = k/(R sqrt(pi)) exp(-x^2)
+// The per-atom sums are fixed-point accumulators (GFNFF_FIX_FORCE, order-independent, converted with k_fix_to_double),
+// so the result does not depend on the list order or the thread schedule. A pair with x < -30 (r > far_c R) has b = 0
+// and db/dr = 0 exactly and is skipped, as on the host (FFWorkspace::overPairFar). No CN enters, so no dE/dCN.
+// ============================================================================
+
+/// One pair of a repulsion list as E_over sees it: false = not a blend pair, far, or r < 1e-8 (host: the same skips).
+__device__ __forceinline__ bool rev_over_pair(int tid, const int* __restrict__ idx_i, const int* __restrict__ idx_j,
+                                              const int* __restrict__ blend, const double* __restrict__ rcov,
+                                              const double* __restrict__ fat, double center, double far_c,
+                                              const double* __restrict__ cx, const double* __restrict__ cy,
+                                              const double* __restrict__ cz, int& i, int& j,
+                                              double& dx, double& dy, double& dz, double& r, double& R)
+{
+    if (!blend[tid]) return false;
+    i = idx_i[tid]; j = idx_j[tid];
+    dx = cx[i] - cx[j]; dy = cy[i] - cy[j]; dz = cz[i] - cz[j];
+    applyMIC(dx, dy, dz);
+    const double r2 = dx * dx + dy * dy + dz * dz;
+    R = center * (rcov[i] + rcov[j]) * fat[i] * fat[j];
+    if (far_c > 0.0 && R > 0.0) {
+        const double rf = far_c * R;
+        if (r2 > rf * rf) return false;
+    }
+    r = sqrt(r2);
+    return r >= 1e-8;
+}
+
+/// sum[i] += b_ij m_ij w[j], sum[j] += b_ij m_ij w[i] (w == nullptr: w = 1). Three uses: bo_sum (w = 1), the partner
+/// weighted s_i (w = g), and A_m = sum_i dE/ds_i b_im (w = dE/ds). sum is a fixed-point accumulator (GFNFF_FIX_FORCE).
+__global__ void k_rev_over_sum(int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j,
+                               const int* __restrict__ blend, const double* __restrict__ bo_mult,
+                               const double* __restrict__ rcov, const double* __restrict__ fat,
+                               double center, double width, double far_c,
+                               const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+                               const double* __restrict__ w, double* sum)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= n) return;
+    int i, j;
+    double dx, dy, dz, r, R;
+    if (!rev_over_pair(tid, idx_i, idx_j, blend, rcov, fat, center, far_c, cx, cy, cz, i, j, dx, dy, dz, r, R))
+        return;
+    const double x = width * (r - R) / R;
+    const double b = 0.5 * (1.0 + erf(x)) * bo_mult[tid];
+    if (w) {
+        fix_add(&sum[i], b * w[j], GFNFF_FIX_FORCE);
+        fix_add(&sum[j], b * w[i], GFNFF_FIX_FORCE);
+    } else {
+        fix_add(&sum[i], b, GFNFF_FIX_FORCE);
+        fix_add(&sum[j], b, GFNFF_FIX_FORCE);
+    }
+}
+
+/// rev_over_partner_weight: g_i = shareMinOne(val_i / bo_sum_i, a), dg_i = d g_i / d bo_sum_i (FFWorkspace::shareMinOne);
+/// g = 1, dg = 0 for bo_sum <= 1e-10 or val >= 99 (d-block cap), as on the host.
+__global__ void k_rev_over_weights(int N, const double* __restrict__ bo_sum, const double* __restrict__ val, double a,
+                                   double* __restrict__ g, double* __restrict__ dg)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    double gi = 1.0, dgi = 0.0;
+    const double bs = bo_sum[i];
+    if (bs > 1e-10 && val[i] < 99.0) {
+        const double x = val[i] / bs;
+        const double u = x - 1.0;
+        double f, fd;
+        if (u >= 0.0)     { f = 1.0; fd = 0.0; }
+        else if (u <= -a) { f = x;   fd = 1.0; }
+        else              { f = 1.0 - u * u * u / (a * a) - 2.0 * u * u / a; fd = -3.0 * u * u / (a * a) - 4.0 * u / a; }
+        gi = f;
+        dgi = fd * (-val[i] / (bs * bs));
+    }
+    g[i] = gi;
+    dg[i] = dgi;
+}
+
+/// Per-atom penalty: E_i = p_i sp^2, dEdsum_i = 2 p_i sp dsp, sp = RevGFNFF::softplus(s_i - val_i - shift, k)
+/// (same branches). Energy into the fixed-point slot (blockReduceAddEnergy; every thread reaches it).
+__global__ void k_rev_over_atoms(int N, const double* __restrict__ s, const double* __restrict__ val,
+                                 const double* __restrict__ p, double k, double shift,
+                                 double* __restrict__ dEdsum, double* energy)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    if (i < N) {
+        const double xx = s[i] - val[i] - shift;
+        const double kx = k * xx;
+        double sp, dsp;
+        if (kx > 30.0)       { sp = xx;                    dsp = 1.0; }
+        else if (kx < -30.0) { sp = exp(kx) / k;           dsp = exp(kx); }
+        else                 { sp = log1p(exp(kx)) / k;    dsp = 1.0 / (1.0 + exp(-kx)); }
+        local_E = p[i] * sp * sp;
+        dEdsum[i] = 2.0 * p[i] * sp * dsp;
+    }
+    blockReduceAddEnergy(local_E, energy);
+}
+
+/// Pair gradient: f = dE/db m db/dr / r, grad_i += f d, grad_j -= f d (Eh/Bohr, fixed point), virial Xi -= d (f d)^T.
+/// dE/db = dEdsum_i + dEdsum_j, or with the partner weight (g != nullptr)
+///   dEdsum_i g_j + dEdsum_j g_i + A_i dg_i + A_j dg_j.
+template <bool VIRIAL>
+__global__ void k_rev_over_grad(int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j,
+                                const int* __restrict__ blend, const double* __restrict__ bo_mult,
+                                const double* __restrict__ rcov, const double* __restrict__ fat,
+                                double center, double width, double far_c,
+                                const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+                                const double* __restrict__ dEdsum, const double* __restrict__ g,
+                                const double* __restrict__ dg, const double* __restrict__ A,
+                                double* grad, double* virial)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
+    if (tid < n) {
+        int i, j;
+        double dx, dy, dz, r, R;
+        if (rev_over_pair(tid, idx_i, idx_j, blend, rcov, fat, center, far_c, cx, cy, cz, i, j, dx, dy, dz, r, R)) {
+            const double x = width * (r - R) / R;
+            const double dbdr = width / (R * 1.7724538509055159) * exp(-x * x);
+            const double dEdb = g ? dEdsum[i] * g[j] + dEdsum[j] * g[i] + A[i] * dg[i] + A[j] * dg[j]
+                                  : dEdsum[i] + dEdsum[j];
+            const double f = dEdb * bo_mult[tid] * dbdr / r;
+            add_grad(grad, i,  f * dx,  f * dy,  f * dz);
+            add_grad(grad, j, -f * dx, -f * dy, -f * dz);
+            if constexpr (VIRIAL) vir.row(dx, dy, dz, f * dx, f * dy, f * dz);
+        }
+    }
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial);
+}
+
+void launch_k_rev_over_sum(dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* blend, const double* bo_mult, const double* rcov, const double* fat, double center, double width, double far_c, const double* cx, const double* cy, const double* cz, const double* w, double* sum)
+{
+    k_rev_over_sum<<<grid, block, 0, stream>>>(n, idx_i, idx_j, blend, bo_mult, rcov, fat, center, width, far_c, cx, cy, cz, w, sum);
+}
+
+void launch_k_rev_over_weights(dim3 grid, dim3 block, cudaStream_t stream, int N, const double* bo_sum, const double* val, double a, double* g, double* dg)
+{
+    k_rev_over_weights<<<grid, block, 0, stream>>>(N, bo_sum, val, a, g, dg);
+}
+
+void launch_k_rev_over_atoms(dim3 grid, dim3 block, cudaStream_t stream, int N, const double* s, const double* val, const double* p, double k, double shift, double* dEdsum, double* energy)
+{
+    k_rev_over_atoms<<<grid, block, 0, stream>>>(N, s, val, p, k, shift, dEdsum, energy);
+}
+
+void launch_k_rev_over_grad(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* blend, const double* bo_mult, const double* rcov, const double* fat, double center, double width, double far_c, const double* cx, const double* cy, const double* cz, const double* dEdsum, const double* g, const double* dg, const double* A, double* grad)
+{
+    if (virial) k_rev_over_grad<true><<<grid, block, 0, stream>>>(n, idx_i, idx_j, blend, bo_mult, rcov, fat, center, width, far_c, cx, cy, cz, dEdsum, g, dg, A, grad, virial);
+    else        k_rev_over_grad<false><<<grid, block, 0, stream>>>(n, idx_i, idx_j, blend, bo_mult, rcov, fat, center, width, far_c, cx, cy, cz, dEdsum, g, dg, A, grad, nullptr);
+}
+
+// ============================================================================
 // Kernel 2b: Repulsion with FP32 intermediates (mixed precision)
 // Claude Generated (March 2026): Halves register pressure for intermediates.
 // Same formula as k_repulsion, but distances/exp computed in float.

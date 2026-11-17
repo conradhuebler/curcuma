@@ -877,6 +877,16 @@ public:
     /// lists stay here: E_over and the valence share read them. Default false (CPU path unchanged).
     void setHostSkipRepulsion(bool v) { m_host_skip_repulsion = v; }
     bool hostSkipRepulsion() const { return m_host_skip_repulsion; }
+    /// Claude Generated (Nov 17, 2026, revgfnff GPU hybrid M2, docs/REV_GFNFF_GPU.md section 9): with the hybrid, true =
+    /// the device evaluates the over-coordination energy E_over (k_rev_over_*), so this workspace skips
+    /// calcOverCoordination(). Default false (CPU path unchanged).
+    void setHostSkipOverCoordination(bool v) { m_host_skip_over = v; }
+    bool hostSkipOverCoordination() const { return m_host_skip_over; }
+    /// Claude Generated (Nov 17, 2026, M2): the valence val_i that E_over measures against (Val_Z + the share cap X_i
+    /// with rev_over_budget, else Val_Z), the same statements calcOverCoordination() uses. Per-corner constant (charges,
+    /// bond list); calls prepareShareCaps(), whose member m_rev_share_cap every reader recomputes before use. Empty when
+    /// the rev per-atom tables are not set.
+    void overCoordinationValence(std::vector<double>& val_i);
 
     // === Main calculation ===
 
@@ -1408,6 +1418,7 @@ private:
     bool m_coulomb_enabled = true;
     bool m_host_hybrid = false;   ///< Nov 2026: host part of the revgfnff GPU hybrid (setHostHybridTerms)
     bool m_host_skip_repulsion = false;   ///< Nov 2026 (M3): repulsion on the device in the hybrid (setHostSkipRepulsion)
+    bool m_host_skip_over = false;        ///< Nov 17, 2026 (M2): E_over on the device in the hybrid (setHostSkipOverCoordination)
 
     // === Method type (set by setInteractionLists) ===
     FFMethodType m_method_type = FFMethodType::GFN_FF;

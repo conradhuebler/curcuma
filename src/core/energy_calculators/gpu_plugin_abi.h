@@ -44,10 +44,11 @@
 // 8 = Nov 2026, HB-COOP (FFWorkspace gained m_hb_coop and the hb_cooperativity count lists; FFEnergyComponents hbond_coop);
 // 9 = Nov 2026, gpu_box S1 (FFWorkspace::evaluateEwaldCoulomb gained the virial output, FFWorkspace::setHybridVirial; the
 //     GPU hybrid now feeds the host virial that SimpleMD reads, and SimpleMD lets the barostat run on that path).
+// 10 = Nov 17, 2026, M2 (FFWorkspace gained m_host_skip_over and overCoordinationValence(); E_over on the device).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 9
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 10
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

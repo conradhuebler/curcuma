@@ -146,6 +146,7 @@ at 1296 atoms, 4 threads, first call (n = 3): E_over 8.4-9.4 ms (serial), bonded
 ## 4. Not done, limits
 
 - E_over and the repulsion blend still run on the host (M2/M3 above); E_over now runs on the thread pool (section 5).
+  Superseded: the repulsion blend runs on the device since M3 (section 6), E_over since M2 (section 9).
 - ROCm/Vulkan: counted fallback (the HIP workspace has no `setBondedOnDevice`); the periodic cell and react mode too.
 - The host part runs with the `-threads` pool like the CPU path; the device kernels of this step overlap it only partly
   (the host part starts after the EEQ charges exist, because the cation induction term reads them).
@@ -365,3 +366,51 @@ production tested. Worktree `feature/gpu-box-md` on d56ea24e; scripts, logs and 
 - Not tested: ROCm/Vulkan (not built), multi-GPU, sTors and ATM under the virial (no system / refused), mixed precision
   (no device virial, refused at the first pressure read), MD longer than 5 ps on the GPU with a barostat, an unshared GPU,
   FP64-strong GPUs.
+
+## 9. M2: the over-coordination energy E_over on the device (Nov 17, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested (CUDA, RTX 5080 shared with another user's GFN2 job, 29-100 % utilisation before the
+timed runs, median 80 %), not human production tested. Worktree on revgfnff 9d5c85eb; reference = a CUDA build of
+9d5c85eb (sm_120, same flags). Scripts in the session scratchpad (`parity.py`, `bitwise.py`, `fd.py`, `virial.sh`,
+`mdtime.py`, `stepphase.sh`).
+
+- **Kernels** (`cuda/gfnff_kernels.cu`, `k_rev_over_sum`, `k_rev_over_weights`, `k_rev_over_atoms`, `k_rev_over_grad<VIRIAL>`):
+  statement for statement `FFWorkspace::calcOverCoordination` - bond-order sums over the blend pairs of both device
+  repulsion lists (b2 switch, `bo_mult` as a new `RepulsionSoA` column), the per-atom softplus, the pair gradient and
+  virial (group `VG_OVER`, energy slot `E_OVER`); with `rev_over_partner_weight` also g_j and A_m. Per-atom sums are
+  fixed-point (2^-52), so the result is order-independent; far pairs (x < -30) are skipped as on the host. No CN enters,
+  so nothing crosses the dE/dCN seam. Launched on stream A after the repulsion kernels (phase 1, overlaps the host part).
+- **Valence** val_i (Val_Z + share cap, `FFWorkspace::overCoordinationValence`, moved unchanged out of
+  `calcOverCoordination`) is computed on the host before every phase-1 launch and uploaded only when it changed.
+- **Switch**: PARAM `rev_gpu_over` (default true; needs `rev_gpu_repulsion`); the host workspace skips
+  `calcOverCoordination` (`setHostSkipOverCoordination`). false = the M3 hybrid, bitwise. CUDA only (`has_rev_hybrid`).
+  Plugin ABI 10 (FFWorkspace layout).
+- **Acceptance** (n = number of structures):
+  - CPU = GPU, `-sp -dump_gradient`, 19 structures of 4-1296 atoms (14 library structures, a 432-H2O lattice box with and
+    without a 23.4 A cell, and compressed trisaccharide x0.80, caffeine x0.75, urea/water x0.85 where E_over is 0.13-8.8
+    Eh): |dE| <= 1.0e-11 Eh, |dg| <= 1.6e-12 Eh/A at 1 and 4 threads and with `rev_over_partner_weight true`; except
+    Na2Cl2 isolated ions (1.1e-10 / 1.7e-9, E_over = 0 there), identical on the reference hybrid and with
+    `rev_gpu_over false`, so not from this change. Device E_over announced, no fallback in every run (`-gpu_strict true`).
+  - FD of the assembled GPU surface (Richardson, h 1e-3 A, 9 components each): compressed trisaccharide 9.3e-11,
+    caffeine 7.6e-11 Eh/A (partner weight 8.4e-11 / 7.0e-11); urea/water x0.85 1.7e-7 and 432 H2O 5.8e-8 in one component
+    each, the same component and value on the CPU (urea also with `rev_over_coord false`), a property of the surface.
+  - Virial with a cell (`CURCUMA_GFNFF_VIRIAL_DUMP`, first MD step, CPU vs GPU, compressed urea/water in a 25 A cell and
+    432 H2O, partner weight off/on, n = 4): max |dXi| <= 7.8e-12 Eh (relative <= 1.1e-12), E_over trace <= 2.9e-13; the
+    device path ran (its bits differ from `rev_gpu_over false`).
+  - Bitwise against 9d5c85eb: 0 of 114 md5 differ (19 structures x gfnff/revgfnff CPU 1 and 4 threads, gfnff GPU,
+    revgfnff hybrid with `rev_gpu_over false`).
+  - ctest `-L "gfnff|rev|gpu"` (438 tests, CLI tests with `CURCUMA` set): the same failures as the reference build
+    (hbond_energies_cuda, gfnff_gpu_charge_groups, cli_gfnff_06_eeq_solver_control, cli_simplemd_18, cli_confsearch_05;
+    2 skipped); new `cli_gfnff_gpu_08_revgfnff_gpu_over` passes and fails with the reference binary.
+- **Time** (4 threads, -md CSVR 300 K, dt 0.5 fs, slope 50 -> 250 steps, median of n = 3 (min-max), ms; arms interleaved):
+
+| structure | N | revgfnff CPU | hybrid M3 (9d5c85eb) | hybrid M2 | host part M3 -> M2 (STEPPHASE host_calc, n = 3) |
+|---|---:|---:|---:|---:|---:|
+| urea/water | 197 | 2.20 (1.92-2.37) | 8.00 (5.41-8.54) | 5.62 (4.18-7.26) | 0.59 -> 0.34 |
+| polystyrene20 | 325 | 3.23 (2.91-3.34) | 5.53 (5.40-5.69) | 5.07 (4.77-5.49) | 0.68 -> 0.41 |
+| 432 H2O, no cell | 1296 | 18.8 (18.6-19.1) | 15.8 (13.4-16.3) | 12.9 (11.8-13.3) | 3.37 -> 1.66 |
+
+  The host part falls by 1.7 ms at 1296 atoms (the E_over share of section 6); the step by ~2.9 ms, inside the spread of
+  the shared GPU at 197/325 atoms (ranges overlap, no statement there). Below ~1000 atoms the hybrid stays slower than
+  the CPU, as before.
+- Not tested: ROCm/Vulkan (not built), multi-GPU, react mode (fallback), MD longer than 125 fs, an unshared GPU.

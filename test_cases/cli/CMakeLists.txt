@@ -161,6 +161,10 @@ if(USE_CUDA)
     add_cli_test(gfnff_gpu 07_revgfnff_gpu_cell)
     set_tests_properties(cli_gfnff_gpu_07_revgfnff_gpu_cell
         PROPERTIES TIMEOUT 300 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;cli;rev;pbc")
+    # Claude Generated (Nov 17, 2026, M2): device E_over of the hybrid (plain and partner-weighted) on a compressed geometry.
+    add_cli_test(gfnff_gpu 08_revgfnff_gpu_over)
+    set_tests_properties(cli_gfnff_gpu_08_revgfnff_gpu_over
+        PROPERTIES TIMEOUT 300 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;cli;rev")
 
     # Claude Generated (Nov 2026): frag_charge_model ensemble with one variant runs on the device (H3O+(H2O)2), two
     # variants take the counted fallback (Cl2-), -gpu_strict exits 3 there, gpu_frag_charge_placement false = old fallback.

@@ -162,6 +162,7 @@ struct RepulsionSoA {
     // them empty (ROCm takes the counted CPU fallback for revgfnff).
     CudaBuffer<int>    blend;
     CudaBuffer<double> blend_par;
+    CudaBuffer<double> bo_mult;   ///< [n] Nov 17, 2026 (M2): GFNFFRepulsion::bo_mult, read by the E_over kernels (k_rev_over_*)
     bool has_blend = false;
 
     void upload(const std::vector<GFNFFRepulsion>& v, gpuStream_t stream = nullptr);
