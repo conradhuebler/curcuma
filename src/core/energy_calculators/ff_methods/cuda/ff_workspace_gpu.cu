@@ -678,6 +678,21 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<double> d_dEdcn;     ///< [N] bond dE/dCN (atomicAdd)
     CudaBuffer<double> d_host_dEdcn; ///< [N] Nov 2026: dE/dCN of the host bond term (revgfnff hybrid, setHostDEdcn), doubles
     CudaBuffer<double> d_rev_rcov, d_rev_fat; ///< [N] Nov 2026 (M3): RevSettings::rcov / fat for k_repulsion_blend (setRepulsionBlend)
+    // Nov 17, 2026 (M4): hbcoop/hbq candidates (FFWorkspace::exportRevHBCandidates), per-step bond factors of the
+    // triple kernel, CSR by donor A / acceptor B over the candidates, and an own fixed-point slot block:
+    // [0] E_hbcoop, [1] E_hbq, [2..10] virial hbcoop, [11..19] virial hbq (zeroed, converted and downloaded with the step)
+    // Packed in two blocks of capacity revhb_cap (one async copy each from pinned staging, uploadRevHBCandidates):
+    // ints  [A | H | B | don_list | acc_list | don_off (N+1) | acc_off (N+1)], doubles [rc | s | qM | K];
+    // per-step bond factors [F | L | gFH (3) | dLA (3) | dLB (3)] in d_revhb_wbuf.
+    RevHBKernelParams  revhb_par;
+    int                revhb_n = 0, revhb_cap = 0;
+    CudaBuffer<int>    d_revhb_ibuf;
+    CudaBuffer<double> d_revhb_dbuf, d_revhb_wbuf;
+    int*               h_revhb_ibuf = nullptr;
+    double*            h_revhb_dbuf = nullptr;
+    static constexpr int REVHB_SLOTS = 20;
+    CudaBuffer<double> d_revhb_slots;
+    double*            h_revhb_slots = nullptr;   ///< pinned [REVHB_SLOTS]
     CudaBuffer<double> d_dlogdcn;  ///< [N] logistic squashing factor for CN chain-rule
     CudaBuffer<double> d_energy;    ///< [1] total GPU energy (atomicAdd)
 
@@ -1622,6 +1637,9 @@ FFWorkspaceGPU::~FFWorkspaceGPU()
             if (m_impl->list_stage_ev[b]) cudaEventDestroy(m_impl->list_stage_ev[b]);
             if (m_impl->list_stage[b])    cudaFreeHost(m_impl->list_stage[b]);
         }
+        if (m_impl->h_revhb_ibuf)  cudaFreeHost(m_impl->h_revhb_ibuf);    // Nov 17, 2026 (M4)
+        if (m_impl->h_revhb_dbuf)  cudaFreeHost(m_impl->h_revhb_dbuf);
+        if (m_impl->h_revhb_slots) cudaFreeHost(m_impl->h_revhb_slots);
 
         if (m_impl->ew_geom_ev)      cudaEventDestroy(m_impl->ew_geom_ev);   // gpu_box S2a
         if (m_impl->ew_stream)       cudaStreamDestroy(m_impl->ew_stream);
@@ -2575,6 +2593,86 @@ void FFWorkspaceGPU::setRepulsionBlend(const std::vector<double>& rcov, const st
     m_rep_blend_on = true;
 }
 
+// Claude Generated (Nov 17, 2026, revgfnff GPU hybrid M4): parameters of hb_coop_term / hb_qassist (set-up, once)
+void FFWorkspaceGPU::setRevHBTerms(const FFWorkspace::HBCoopParams& coop, const FFWorkspace::HBQAssistParams& hbq)
+{
+    auto& impl = *m_impl;
+    RevHBKernelParams p;
+    p.coop_on = coop.enabled ? 1 : 0;
+    p.k_seq = coop.k_seq; p.k_dd = coop.k_dd; p.k_aa = coop.k_aa;
+    p.kappa = coop.kappa; p.cos0 = coop.cos0; p.coop_m = coop.lin_power;
+    p.coop_beta = coop.beta; p.coop_r0 = coop.r0;
+    p.strength_power = coop.strength_power; p.k_dd_q = coop.k_dd_q;
+    p.q_on = hbq.enabled ? 1 : 0;
+    p.q_alpha = hbq.alpha; p.q_r0 = hbq.r0; p.q_m = hbq.lin_power;
+    impl.revhb_par = p;
+    impl.revhb_n = 0;
+    m_rev_hb_on = (p.coop_on || p.q_on);
+    if (m_rev_hb_on) {
+        impl.d_revhb_slots.ensure(FFWorkspaceGPUImpl::REVHB_SLOTS);
+        impl.d_revhb_slots.zero(FFWorkspaceGPUImpl::REVHB_SLOTS, impl.stream);
+        if (!impl.h_revhb_slots) {
+            checkCuda(cudaHostAlloc(&impl.h_revhb_slots, FFWorkspaceGPUImpl::REVHB_SLOTS * sizeof(double), cudaHostAllocDefault),
+                      "revhb pinned slots");
+            std::fill(impl.h_revhb_slots, impl.h_revhb_slots + FFWorkspaceGPUImpl::REVHB_SLOTS, 0.0);
+        }
+    }
+    invalidateGraph();
+}
+
+// Claude Generated (Nov 17, 2026, M4): device copy of the candidates of one host H-bond list plus the CSR lists by
+// donor A and acceptor B (candidate order inside each row, as the CPU builder's acc[M]/don[M] lists). Packed into two
+// pinned staging blocks and copied asynchronously on the main stream (ordered before the next phase-1 launch; the
+// previous step's kernels have finished at its final sync). The capacity grows by 25 % headroom, so a refresh of a
+// slightly longer list does not reallocate (a reallocation synchronises the device: up to 5.7 ms measured).
+void FFWorkspaceGPU::uploadRevHBCandidates(const FFWorkspace::RevHBCandidates& c)
+{
+    auto& impl = *m_impl;
+    const int n = static_cast<int>(c.A.size());
+    const int N = m_natoms;
+    if (n > impl.revhb_cap || !impl.h_revhb_ibuf) {
+        const int cap = std::max(1024, n + n / 4);
+        cudaStreamSynchronize(impl.stream);
+        if (impl.h_revhb_ibuf) cudaFreeHost(impl.h_revhb_ibuf);
+        if (impl.h_revhb_dbuf) cudaFreeHost(impl.h_revhb_dbuf);
+        checkCuda(cudaHostAlloc(&impl.h_revhb_ibuf, (5 * static_cast<size_t>(cap) + 2 * (N + 1)) * sizeof(int), cudaHostAllocDefault), "revhb pinned ints");
+        checkCuda(cudaHostAlloc(&impl.h_revhb_dbuf, 4 * static_cast<size_t>(cap) * sizeof(double), cudaHostAllocDefault), "revhb pinned doubles");
+        impl.d_revhb_ibuf.alloc(5 * cap + 2 * (N + 1));
+        impl.d_revhb_dbuf.alloc(4 * cap);
+        impl.d_revhb_wbuf.alloc(11 * cap);
+        impl.revhb_cap = cap;
+        invalidateGraph();
+    }
+    const int cap = impl.revhb_cap;
+    int* I = impl.h_revhb_ibuf;
+    int* don_list = I + 3 * cap;
+    int* acc_list = I + 4 * cap;
+    int* don_off = I + 5 * cap;
+    int* acc_off = don_off + (N + 1);
+    std::fill(don_off, don_off + 2 * (N + 1), 0);
+    for (int t = 0; t < n; ++t) {
+        I[t] = c.A[t]; I[cap + t] = c.H[t]; I[2 * cap + t] = c.B[t];
+        ++don_off[c.A[t] + 1]; ++acc_off[c.B[t] + 1];
+    }
+    for (int a = 0; a < N; ++a) { don_off[a + 1] += don_off[a]; acc_off[a + 1] += acc_off[a]; }
+    {
+        std::vector<int> fd(don_off, don_off + N), fa(acc_off, acc_off + N);
+        for (int t = 0; t < n; ++t) { don_list[fd[c.A[t]]++] = t; acc_list[fa[c.B[t]]++] = t; }
+    }
+    double* D = impl.h_revhb_dbuf;
+    std::copy(c.rc.begin(), c.rc.end(), D);
+    std::copy(c.s.begin(), c.s.end(), D + cap);
+    std::copy(c.qM.begin(), c.qM.end(), D + 2 * cap);
+    std::copy(c.K.begin(), c.K.end(), D + 3 * cap);
+    checkCuda(cudaMemcpyAsync(impl.d_revhb_ibuf.ptr, I, (5 * static_cast<size_t>(cap) + 2 * (N + 1)) * sizeof(int),
+                              cudaMemcpyHostToDevice, impl.stream), "revhb ints upload");
+    checkCuda(cudaMemcpyAsync(impl.d_revhb_dbuf.ptr, D, 4 * static_cast<size_t>(cap) * sizeof(double),
+                              cudaMemcpyHostToDevice, impl.stream), "revhb doubles upload");
+    if (n != impl.revhb_n)
+        invalidateGraph();
+    impl.revhb_n = n;
+}
+
 void FFWorkspaceGPU::setDispersionEnabled(bool v)  { m_dispersion_enabled = v; }
 void FFWorkspaceGPU::setHBondEnabled(bool v)        { m_hbond_enabled = v; }
 void FFWorkspaceGPU::setRepulsionEnabled(bool v)    { m_repulsion_enabled = v; }
@@ -3487,6 +3585,8 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     cudaMemsetAsync(impl.d_dEdcn.ptr,  0, N*sizeof(double),       stream);
     cudaMemsetAsync(impl.d_energies.ptr, 0,
                     FFWorkspaceGPUImpl::N_ENERGY_SLOTS * sizeof(double), stream);
+    if (m_rev_hb_on)   // Nov 17, 2026 (M4): own fixed-point slots of hbcoop/hbq
+        cudaMemsetAsync(impl.d_revhb_slots.ptr, 0, FFWorkspaceGPUImpl::REVHB_SLOTS * sizeof(double), stream);
 
     // =========================================================================
     // 2. Upload CN (NOT EEQ charges — those come later)
@@ -3901,6 +4001,27 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
             &impl.d_energies.ptr[impl.E_HBOND],
             hbTripleEnergyTarget(impl, m_record_hb_energies), virialSlot(FFWorkspaceGPUImpl::VG_HBOND));   // Oct 2026: nullptr unless recording
     }
+    // Nov 17, 2026 (M4): hb_qassist and hb_coop_term of the rev hybrid (own slot block, zeroed in step 1 above)
+    if (m_rev_hb_on && m_hbond_enabled && impl.revhb_n > 0) {
+        double* sl = impl.d_revhb_slots.ptr;
+        const int cap = impl.revhb_cap, n = impl.revhb_n;
+        const int* I = impl.d_revhb_ibuf.ptr;
+        const double* D = impl.d_revhb_dbuf.ptr;
+        double* Wb = impl.d_revhb_wbuf.ptr;
+        const int* don_off = I + 5 * cap;
+        const int* acc_off = don_off + (N + 1);
+        LaunchConfig cfg = getLaunchConfig(n, m_block_size);
+        launch_k_rev_hb_triples(impl.virial_step ? sl + 11 : nullptr, cfg.gridSize, cfg.blockSize, sC, n,
+            I, I + cap, I + 2 * cap, D, D + 3 * cap,
+            impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.revhb_par,
+            Wb, Wb + 2 * cap, Wb + cap, Wb + 5 * cap, Wb + 8 * cap, impl.d_grad.ptr, sl + 1);
+        if (impl.revhb_par.coop_on)
+            launch_k_rev_hbcoop_pairs(impl.virial_step ? sl + 2 : nullptr, cfg.gridSize, cfg.blockSize, sC, n,
+                I, I + cap, I + 2 * cap, D + cap, D + 2 * cap,
+                Wb, Wb + 2 * cap, Wb + cap, Wb + 5 * cap, Wb + 8 * cap,
+                don_off, I + 3 * cap, acc_off, I + 4 * cap,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.revhb_par, impl.d_grad.ptr, sl);
+    }
     // Per-kernel snapshot: after all stream C kernels (Claude Generated April 2026)
     if (gradient && impl.d_grad_after_sC.ptr) {
         k_fix_copy<<<(3*N + 255) / 256, 256, 0, sC>>>(3*N, impl.d_grad.ptr, impl.d_grad_after_sC.ptr, 1.0 / GFNFF_FIX_FORCE);
@@ -4261,6 +4382,12 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     k_fix_to_double<<<1, 1, 0, stream>>>(1, impl.d_energies.ptr, 1.0 / GFNFF_FIX_ENERGY_DISP);
     k_fix_to_double<<<1, FFWorkspaceGPUImpl::N_ENERGY_SLOTS, 0, stream>>>(
         FFWorkspaceGPUImpl::N_ENERGY_SLOTS - 1, impl.d_energies.ptr + 1, 1.0 / GFNFF_FIX_ENERGY);
+    if (m_rev_hb_on) {   // Nov 17, 2026 (M4): hbcoop/hbq slots (energy grid, as the energy slots)
+        k_fix_to_double<<<1, FFWorkspaceGPUImpl::REVHB_SLOTS, 0, stream>>>(
+            FFWorkspaceGPUImpl::REVHB_SLOTS, impl.d_revhb_slots.ptr, 1.0 / GFNFF_FIX_ENERGY);
+        checkCuda(cudaMemcpyAsync(impl.h_revhb_slots, impl.d_revhb_slots.ptr, FFWorkspaceGPUImpl::REVHB_SLOTS * sizeof(double),
+                                  cudaMemcpyDeviceToHost, stream), "async rev HB slot download");
+    }
     checkCuda(cudaGetLastError(), "postprocess final check");
     if (impl.h_fix_bad)   // range / finiteness flag of the accumulation, read after the final sync (parity item 12)
         gfnffFixBadReadAsync(impl.h_fix_bad, stream);
@@ -4544,6 +4671,10 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     m_result_energy.xbond         = e_xbond;
     m_result_energy.hbond         = e_hbond;
     m_result_energy.disp_tail     = e_disp_tail;
+    if (m_rev_hb_on) {   // Nov 17, 2026 (M4): device hbcoop/hbq (0 slots without candidates)
+        m_result_energy.hbcoop    = impl.h_revhb_slots[0];
+        m_result_energy.hbq       = impl.h_revhb_slots[1];
+    }
 
     // gpu_box S1 (Nov 2026): device virial blocks (converted and downloaded with the energy slots)
     m_virial_valid = impl.virial_step && gradient;
@@ -4569,6 +4700,13 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
         m_result_virial.xbond      = block(FFWorkspaceGPUImpl::VG_XBOND);
         m_result_virial.batm       = block(FFWorkspaceGPUImpl::VG_BATM);
         m_result_virial.cn_bond    = block(FFWorkspaceGPUImpl::VG_CN);   // the whole CN chain rule (see the header)
+        if (m_rev_hb_on) {   // Nov 17, 2026 (M4): own slot block, row-major Xi_ab
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) {
+                    m_result_virial.hbcoop(a, b) = impl.h_revhb_slots[2 + 3 * a + b];
+                    m_result_virial.hbq(a, b)    = impl.h_revhb_slots[11 + 3 * a + b];
+                }
+        }
         m_disp_tail_e8 = m_h_energies[FFWorkspaceGPUImpl::E_DISP_TAIL8];
     }
 

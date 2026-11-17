@@ -1,0 +1,4 @@
+# Structures from test_cases/structures (id, optionally 'as <file name>'); see structures/README.md
+water27-ohm-h2o6
+hydronium-water2
+urea3-water8.gfn2-relaxed

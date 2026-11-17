@@ -365,3 +365,49 @@ production tested. Worktree `feature/gpu-box-md` on d56ea24e; scripts, logs and 
 - Not tested: ROCm/Vulkan (not built), multi-GPU, sTors and ATM under the virial (no system / refused), mixed precision
   (no device virial, refused at the first pressure read), MD longer than 5 ps on the GPU with a barostat, an unshared GPU,
   FP64-strong GPUs.
+
+## 9. M4: hb_coop_term and hb_qassist on the device (Nov 17, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested (CUDA, RTX 5080 shared with another user's GFN2 job, GPU load median 71-76 %), not
+human production tested. Worktree on revgfnff 9d5c85eb; scripts, logs and raw tables in the session scratchpad `m4/`
+(`m4verify.py`, `vircmp.py`, `fdv.py`, `mdtime.py`, `stepphase.py`, `s1_*`/`s3_*`).
+
+- **What moved**: `hb_coop_term` (component hbcoop, incl. `hb_coop_k_dd_q`) and `hb_qassist` (hbq), energy, gradient
+  and virial; PARAM `rev_gpu_hb` (default true; false = the M3 hybrid). Both read geometry and per-triple constants of
+  the host H-bond list only (raw topology charges, no CN, no EEQ charge), so no dE/dq or dE/dCN crosses the seam.
+- **Kernels** (`cuda/gfnff_kernels.cu`): `k_rev_hb_triples` per donor-bonded candidate (r filter of the CPU builders,
+  bond factor F = w exp(-beta dr), linearity L and their derivatives; the whole hbq term), `k_rev_hbcoop_pairs` per
+  candidate with F != 0 (walks the seq/dd/aa partners through CSR lists by donor and acceptor, sums dE/dF and dE/dL,
+  writes its own rows once; angle factor rows per pair; each pair energy counted by one member). Fixed-point sums, own
+  slot block (energies + 2 x 9 virial slots).
+- **Host side**: `FFWorkspace::exportRevHBCandidates` (statements of `buildHBCoopPairs`/`buildHBQAssistTriples` without
+  the geometry filter) is uploaded whenever `hbListVersion()` changes (packed pinned blocks, 25 % capacity headroom);
+  the host workspace skips both lists and kernels (`setHostSkipHBTerms`). The host H-bond detection stays (the X-H
+  H-bond CN of the bond term needs it). `hb_cooperativity != 0` keeps its counted CPU fallback (`method_factory.cpp`).
+  Plugin ABI 10 (FFWorkspace members).
+- **Acceptance** (final binary, n = 1 run per case):
+  - CPU = GPU `-sp -dump_gradient`, 16 structures of 13-1296 atoms (WATER27 H2O6/H2O20/OH-(H2O)6/H3O+(H2O)6, SCONF,
+    sugar, trisaccharide, CHB6, Na+(H2O)6, Ca2+, caffeine, aaa-bglc, urea/water 197, pep20, polystyrene20, 432 H2O),
+    q -1..+2: |dE| <= 6.4e-12 Eh (1 thread) / 7.1e-12 (4), |dg| <= 1.05e-13 Eh/A; hbcoop non-zero on 13, hbq on 2 of
+    16, both equal to the 10 printed decimals. With a cell (`gpu_periodic`, 432 H2O, Cl-/Na+ in 127 H2O, glucoside box,
+    382-1296 atoms, 4 threads): <= 7.5e-12 Eh, <= 8.2e-14 Eh/A.
+  - Virial with a cell (5 boxes x 1 and 4 threads, MD step 0): max|dXi|/max|Xi| <= 8.7e-12, hbcoop/hbq traces equal.
+  - FD of the assembled GPU gradient (Richardson, h 1e-3 A, 6 clusters x 9 components): 4 of 6 <= 4e-11 Eh/A,
+    OH-(H2O)6 6.5e-8 and H2O20 1.7e-8, identical on the CPU and with both terms off, 1.9e-8 / 4.7e-9 at h 5e-4
+    (truncation of the surface, not the new terms).
+  - Bitwise against 9d5c85eb: 0 of 96 (16 structures x gfnff CPU 1/4 threads, revgfnff CPU 1/4, gfnff GPU, M3 hybrid
+    against `rev_gpu_hb false`).
+- **Time per MD step** (4 threads, slope 50 -> 250 steps, CSVR 300 K, dt 0.5 fs, median of n = 3 (min-max), ms; GPU
+  shared):
+
+| structure | N | revgfnff CPU | hybrid M3 (9d5c85eb) | hybrid M4 | M4 vs M3 |
+|---|---:|---:|---:|---:|---:|
+| urea/water | 197 | 1.80 (1.76-2.03) | 5.93 (5.79-6.10) | 5.98 (5.84-6.39) | none (noise) |
+| polystyrene20 | 325 | 2.50 (2.39-2.50) | 6.09 (5.44-6.17) | 5.84 (5.56-5.89) | -0.25 (noise range) |
+| 432 H2O, no cell | 1296 | 18.24 (18.20-18.81) | 14.27 (13.65-14.28) | 13.32 (12.21-13.37) | -0.95 ms (1.07x) |
+
+- Calculator phases (STEPPHASE, calls 21-250, median of n = 3): 1296 atoms host part 3.79 -> 2.77 ms, call 6.90 ->
+  5.26 ms; 197/325 atoms within 0.15 ms. A list refresh (every 10 steps here) costs export ~1.0 ms + upload 0.25 ms at
+  1296 atoms (46k candidates); before the packed upload a first version lost 0.36 ms per step at 197 atoms (n = 5).
+- Not done / not tested: ROCm/Vulkan (counted fallback as before), multi-GPU, the host H-bond detection and the X-H
+  H-bond CN (still host), the serial export loop, MD longer than 125 fs with the device terms, an unshared GPU.
