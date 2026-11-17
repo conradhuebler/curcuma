@@ -149,9 +149,103 @@ CURCUMA_QM_GPU_BACKEND=rocm ctest -R "qm_gpu_(jk|eri)" --output-on-failure -V
 
 ### Open
 
-- f/g shells: the generic kernel (`cuda/qm_gpu_eri_generic.cu`, belongs to WP2) is not ported. A basis with L > 2 is
-  refused by `curcuma_rocm_create_qm_eri_jk_spin` with a reason; the SCF reports a `qm_eri` fallback and uses the Q-G1
-  upload (`qm_hip_jk.hip` has no L limit). Not run on an f/g basis.
+- f/g shells: done in WP2 (the L > 2 refusal of this package was removed there).
 - The scripts compare the total energy at 8 printed decimals, so `ctest` alone resolves 1e-8, not the 1e-9 tolerance;
   the 1e-10 statement above comes from the E_elec lines of the direct runs (same on CUDA, script unchanged).
 - The Q-G3 (`DIRECT = true`) instances of the header and `buildDevice` are compiled but not run (WP2, WP3).
+
+## WP2: integral-direct J/K, FP32 variant, f/g shells
+
+**State: machine-tested** (Nov 17, 2026). AI-generated; no human review.
+
+### What exists
+
+- `qm_methods/rocm/qm_hip_direct.hip`: mirror of `cuda/qm_gpu_direct.cu` (class `QmGpuDirectJkHip`: `build`, `buildSpin`,
+  `buildDevice`, `setFP32`, `setScreening`), entry `curcuma_rocm_create_qm_direct_jk_spin` (signature of the CUDA entry).
+- `qm_hip_direct_md.hip` + `.hiph` + `qm_hip_direct_md_impl.hiph` (thread-per-quartet md kernels, FP64 instances),
+  `qm_hip_direct_fp32.hip` (FP32 instances, Q-G5), `qm_hip_eri_generic.hip` + `.hiph` (generic f/g kernel, stage 6b).
+- Kernel code, launch shapes, class/stream assignment and screening are the CUDA ones; changed are the hip* names,
+  namespace `qmhip`, `qmhip::deviceName`, and the FP32:FP64 rate (below). `__syncwarp()` (generic kernel, groups of 32)
+  is the HIP wavefront barrier; a 32-thread group is one wavefront only on wave32 (the plugin accepts RDNA only).
+  `__ldg`, `__expf`, `__double_as_longlong`, FP64 `atomicAdd`/`atomicMax` compile unchanged; no `__shfl_*` or
+  `__activemask` in these files (`countQuartet` of the WP1 header is used). Shared memory: at most 42.5 KB dynamic
+  (Hermite kernel, (dd|dd)), generic kernel at most ~16 KB dynamic plus 3.9 KB static, under the 64 KB LDS.
+- WP1 files changed for f/g: `qm_hip_eri.hip` no longer refuses L > 2; it uploads the tables with `maxL = 4` and runs
+  the f/g classes through `qmhip::genInit`/`genLaunch` on stream 0, as `cuda/qm_gpu_eri.cu`.
+- `qmhip::fp32ToFp64Ratio` (`qm_hip_common.hiph`): 28 for gfx1200 (measured, main session restricted it from gfx11/gfx12), else 0.
+  With 28 >= 16, `-qm.gpu_eri_precision auto` takes the FP32 phase on gfx1200 for at least 150 basis functions, as on
+  a GeForce card.
+- `test_cases/qm_fg/check_qm_fg.py`: option `--gpu-backend cuda|rocm` (default cuda or `$CURCUMA_QM_GPU_BACKEND`;
+  `--gpu` was already a switch of the script); plugin/device check per backend; for a backend other than cuda a counted
+  fallback whose entry point the plugin does not export exits 77. `qm_fg/CMakeLists.txt` unchanged.
+- `CMakeLists.txt`: four `.hip` and three `.hiph` appended to `QM_HIP_SOURCES`/`QM_HIP_HEADERS`.
+
+### Commands
+
+```bash
+cd /home/conrad/src/curcuma_worktrees/tech_debt/qm_rocm_build
+make -j8 curcuma_rocm && make -j4 dump_qm_energy   # dump_qm_energy: the CPU qm_fg tests need it
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -R "qm_gpu_direct|qm_fg" --output-on-failure
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -R "qm_gpu_(jk|eri)" --output-on-failure
+# f/g by hand: tensor vs CPU and direct J/K vs CPU DirectJK
+python3 ../qm_rocm/test_cases/qm_gpu/check_qm_gpu_eri.py --curcuma ./curcuma --xyz ../qm_rocm/test_cases/qm_1e/H2O.xyz --basis def2-QZVP --gpu rocm
+python3 ../qm_rocm/test_cases/qm_gpu/check_qm_gpu_direct.py --curcuma ./curcuma --xyz ../qm_rocm/test_cases/qm_1e/H2O.xyz --basis def2-QZVP --gpu rocm "--extra=-qm.gpu_direct on"
+# E_elec: ./curcuma -sp <xyz> -method hf -qm.basis <basis> -qm.threads 2 -verbosity 2 -no_bmt -gpu none
+#         and -gpu rocm -qm.gpu_direct on -qm.gpu_eri_precision fp64|mixed
+```
+
+### Measured
+
+| Check | Result |
+|---|---|
+| `make -j8 curcuma_rocm` | exit 0; no warning from a QM HIP file (the 109 warnings of the log come from host TUs) |
+| `ctest -R "qm_gpu_direct\|qm_fg"`, rocm, `-j1` | 51/51 passed, 0 skipped (7 direct, 44 qm_fg), 44.6 s |
+| `ctest -R "qm_gpu_(jk\|eri)"`, rocm | 10/10 passed, max ERI deviation 6.2e-15 |
+| direct tests: device J/K vs CPU DirectJK, first build | max 1.1e-14 (dJ), 3.6e-15 (dK); quartet counts equal in 7/7 |
+| f/g stored tensor vs CPU (H2O def2-TZVP n = 43, def2-QZVP n = 117) | 6.2e-15, 1.7e-14; 0 elements above 1e-12 |
+| f/g direct J/K vs CPU DirectJK (same two) | dJ 5.3e-15 / 1.1e-14, dK 1.8e-15 / 5.3e-15, quartet counts equal |
+| `qm_fg_gpu_*` (curcuma `-sp`, 8 decimals) | diff 0 for both; b3lyp reports one `qm_xc` fallback (XC is WP5), hf none |
+
+E_elec at 10 decimals, HF, `-qm.threads 2`, wall time of the whole `-sp` run (ms), warm GPU; "fp64" and "mixed" are
+`-gpu rocm -qm.gpu_direct on -qm.gpu_eri_precision fp64|mixed`. The deviation from the CPU run is 0 at the printed 10
+decimals in all 12 device runs.
+
+| Case (basis, n) | E_elec | CPU | fp64 | mixed | notes |
+|---|---|---|---|---|---|
+| H2O distorted (SVP, 24) | -85.5898010135 | 26 | 543 | 152 | 543: first run after the build (code object load); mixed: 7 FP32 builds |
+| formaldehyde (SVP, 38) | -144.3315758981 | 40 | 212 | 197 | mixed: 8 FP32 builds |
+| benzene (SVP, 114) | -434.5559678466 | 914 | 491 | 425 | J/K kernels 296 ms fp64, 222 ms mixed |
+| H2O+ UHF (SVP, 24) | -85.1863718133 | 25 | 161 | 156 | `buildSpin` on rocm; `qm_uhf_scf` fallback (host UHF loop by design, as WP1); no FP32 phase in UHF |
+| H2O (TZVP, f, 43) | -85.7002471951 | 66 | 402 | 417 | generic f/g kernel (13 MB) |
+| H2O (QZVP, f+g, 117) | -85.7083840925 | 1251 | 2822 | 2982 | generic kernel (43 MB); J/K kernels 2348 / 2497 ms |
+
+With f/g shells the mixed mode is not faster: the f/g classes run in FP64 in both modes (no FP32 generic instance, as on
+CUDA).
+
+FP32:FP64 throughput (scratch micro-benchmark, not in the repository): FMA loop `x = fma(x, a, b)` on 8 and 16
+independent chains per thread, 4096 blocks x 256 threads, 4096 (FP32) / 512 (FP64) iterations, best of 5 launches,
+5 process runs. Warm (runs 3-5): FP32 11.3 TFLOP/s, FP64 0.397 TFLOP/s, ratio 28.6; runs 1-2: 19.6 and 25.2 (FP32
+lower while the clock ramps, FP64 0.33-0.40). The FP32 code had no dual-issue (VOPD) instruction (24 `v_fma(c)_f32`,
+0 `v_dual_*` in the ISA), so kernels that dual-issue can reach up to twice the FP32 rate. Constant set to 28.
+
+Register use (`-Rpass-analysis=kernel-resource-usage`, gfx1200, -O2), kernels with VGPR spills / largest spill (VGPRs)
+/ largest scratch (bytes per lane):
+
+| TU | kernels | with VGPR spill | max spill | max scratch |
+|---|---|---|---|---|
+| `qm_hip_direct.hip` (incl. the DIRECT instances of the WP1 header) | 69 | 16 | 120 (`eriThreadKernel<2,1,0,0>`) | 476 |
+| `qm_hip_direct_md.hip` (FP64 md) | 46 | 17 | 8479 (`eriMdKernel<double,2,2,2,2>`) | 1360 |
+| `qm_hip_direct_fp32.hip` (FP32 md) | 46 | 4 | 275 (`eriMdKernel<float,2,2,2,2>`) | 204 |
+| `qm_hip_eri_generic.hip` | 5 | 0 (SGPR spills 9-30 in 4 instances) | 0 | 0 |
+| `qm_hip_eri.hip` (WP1, for comparison) | 63 | 17 | 110 | 436 |
+
+Every kernel ran correctly; nothing was tuned. The (dd|dd) md kernel spills most; its time share is not measured.
+
+### Open
+
+- FP32 ratio for gfx11 is an assumption (no RDNA3 card here).
+- The FP32 phase is not used by UHF (`buildSpin` refuses FP32, as on CUDA).
+- `qm_gpu_fg_*` (label `qm_gpu_fg`, dump_qm_energy on the device incl. gradients, MP2, RI) was not run: those need
+  WP4/WP6/WP7 entry points; with `--gpu-backend rocm` they skip on a missing entry, which is untested.
+- `CURCUMA_QM_GPU_FP32_CHECK=1` and `CURCUMA_QM_GPU_DIRECT_PROFILE=1` diagnostics are compiled, not run.
+- The `-gpu cuda` literal in the comment of `test_cases/qm_fg/CMakeLists.txt` is unchanged (file not in this package).

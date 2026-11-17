@@ -22,7 +22,8 @@
  *   cudaFuncGetAttributes(&a, kernel)                       -> hipFuncGetAttributes(&a, reinterpret_cast<const void*>(kernel))
  *   cudaDevAttrMultiProcessorCount                          -> hipDeviceAttributeMultiprocessorCount (compute units)
  *   cudaDevAttrSingleToDoublePrecisionPerfRatio             -> no AMD value: the HIP enum entry is marked "Cuda only";
- *                                                              qmhip::fp32ToFp64Ratio() below returns 0 (unknown)
+ *                                                              qmhip::fp32ToFp64Ratio() below: measured constant
+ *                                                              for gfx1200, else 0 (unknown)
  *   cublasDgemm/Sgemm/Dgemv/Dsyrk/Ssyrk/Dsyr2k/Dtrsm/DgemmStridedBatched -> qmhip::gemm/gemv/syrk/syr2k/trsm/gemmStridedBatched
  *   cusolverDnDsyevd_bufferSize + cusolverDnDsyevd          -> qmhip::syevdWorkspace + qmhip::syevd
  *
@@ -138,9 +139,24 @@ inline int computeUnits(int device, int fallback = 16)
     return cu > 0 ? cu : fallback;
 }
 
-/// FP32:FP64 throughput ratio. HIP reports no value on AMD (the attribute is "Cuda only"):
-/// 0 = unknown. A port that chooses an FP32 path from this ratio needs its own rule (WP2).
-inline int fp32ToFp64Ratio(int /*device*/) { return 0; }
+/// FP32:FP64 throughput ratio (the CUDA attribute cudaDevAttrSingleToDoublePrecisionPerfRatio). HIP reports
+/// no value on AMD (the HIP enum entry is "Cuda only"), so this is a constant per GPU family, 0 = unknown.
+/// Claude Generated (Nov 2026, QM ROCm WP2): gfx12 = 28 from a measurement on the RX 9060 XT (gfx1200):
+/// FMA loop, 4096 x 256 threads, 8/16 independent chains, best of 5 launches, warm clocks: FP32 11.3 TFLOP/s,
+/// FP64 0.397 TFLOP/s, ratio 28.6 (19.6-25 in the first runs before the clock ramp); hipcc emitted no
+/// dual-issue (VOPD) FP32 instructions, so code that uses them can see up to twice this ratio.
+/// docs/QM_ROCM_STATUS.md, WP2. gfx11 (RDNA3) is NOT measured: the same constant is assumed because both
+/// families have the same FP64 rate per CU in AMD's specifications. Other families: 0.
+/// Used by -qm.gpu_eri_precision auto (qm_scf.cpp: FP32 phase for a ratio >= 16).
+inline int fp32ToFp64Ratio(int device)
+{
+    hipDeviceProp_t prop{};
+    if (hipGetDeviceProperties(&prop, device >= 0 ? device : 0) != hipSuccess) return 0;
+    const std::string arch = prop.gcnArchName;
+    // 28.6 measured on gfx1200 only (WP2); other architectures are not measured: 0 = unknown.
+    if (arch.rfind("gfx1200", 0) == 0) return 28;
+    return 0;
+}
 
 /// Free and total device memory of the current device in bytes (cudaMemGetInfo).
 inline bool memInfo(size_t& free_b, size_t& total_b)

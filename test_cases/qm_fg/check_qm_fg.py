@@ -13,18 +13,23 @@ Checks (--check):
          --gradient) against a 4-point central difference of curcuma's own energies, step 0.005 Bohr, on the
          coordinates --coords (atom:axis, default 0:z 1:x 1:z), max |dg| <= --gtol (default 1e-8 Eh/Bohr;
          measured <= 2.4e-10 on every case, largest on O z in every method, cause not analysed)
-  gpu    curcuma -sp with -gpu cuda on an f basis: the run finishes, the energy equals the CPU run to 1e-9 Eh;
-         exit 77 (skip) without a usable CUDA plugin/device
-  gpudev stage 6b (label qm_gpu_fg): dump_qm_energy --gpu cuda against the CPU run of the same binary (energy
+  gpu    curcuma -sp with -gpu <backend> on an f basis: the run finishes, the energy equals the CPU run to 1e-9 Eh;
+         exit 77 (skip) without a usable plugin/device of the backend
+  gpudev stage 6b (label qm_gpu_fg): dump_qm_energy --gpu <backend> against the CPU run of the same binary (energy
          |dE| <= 1e-9 Eh, gradient max |dg| <= --gtol); FAILS on any counted GPU fallback except those named in
          --allow (the f/g device kernels must run: qm_eri, qm_direct, qm_grad, qm_grad1e, qm_mp2_grad, qm_ri_grad
          are not allowed); --qm KEY=VALUE adds engine options; with --gpu also ref/fd run the device path
-         (same fallback rule). Exit 77 without libcurcuma_cuda.so next to dump_qm_energy (or CURCUMA_PLUGIN_DIR)
-         or without a CUDA device
+         (same fallback rule). Exit 77 without libcurcuma_<backend>.so next to dump_qm_energy (or CURCUMA_PLUGIN_DIR)
+         or without a device of the backend
   kernel two-electron gradient kernels (Nov 2026): the Hermite-matrix kernel that f/g bases use by default against
          the reference kernel quartetGradient (CURCUMA_QM_GRAD_KERNEL=reference), same binary and threads, so the
          same SCF; max |dg| <= --gtol (default 1e-11 Eh/Bohr), energies equal bit for bit
   threads the default (f/g) gradient with 1 and --threads threads: energy and gradient bit for bit equal
+
+Device backend (QM ROCm WP2, Nov 2026): --gpu-backend cuda|rocm, default cuda or $CURCUMA_QM_GPU_BACKEND (the flag
+--gpu is taken: it switches ref/fd to the device path). For a backend other than cuda a counted fallback whose plugin
+entry point libcurcuma_<backend>.so does not export (stage not ported yet, docs/QM_ROCM_STATUS.md) exits 77 instead
+of failing; the cuda behaviour is unchanged.
 
 Claude Generated (Nov 2026).
 """
@@ -54,27 +59,58 @@ def qm_args(qm):
     return out
 
 
-GPU = {"on": False, "fallbacks": {}, "allow": set()}  # stage 6b: device path of dump_qm_energy (--gpu)
+GPU = {"on": False, "fallbacks": {}, "allow": set(), "backend": "cuda", "plugin": ""}  # stage 6b: device path (--gpu)
+
+# Plugin entry point (without the curcuma_<backend>_ prefix) behind each counted QM fallback category
+# (reportGpuFallback in qm_methods, entry names of gpu_plugin.cpp). Claude Generated (Nov 2026, QM ROCm WP2).
+FALLBACK_ENTRY = {"qm_jk": "create_qm_jk_spin", "qm_eri": "create_qm_eri_jk_spin", "qm_direct": "create_qm_direct_jk_spin",
+                  "qm_scf": "create_qm_scf_ks", "qm_uhf_scf": "create_qm_scf_ks", "qm_grad": "create_qm_grad2e_uhf",
+                  "qm_grad1e": "create_qm_grad1e", "qm_xc": "create_qm_xc_spin", "qm_dh_xc": "create_qm_xc_spin",
+                  "qm_ri": "create_qm_ri_packed", "qm_ri_fit": "create_qm_ri_ysolver", "qm_ri_grad": "qm_ri_grad",
+                  "qm_mp2": "qm_mp2_energy", "qm_ri_mp2": "qm_rimp2_energy", "qm_mp2_grad": "create_qm_mp2_grad2e",
+                  "qm_ecp": "create_qm_ecp_v1"}
 
 
-def gpu_available(a):
-    """libcurcuma_cuda.so in CURCUMA_PLUGIN_DIR or next to dump_qm_energy's build tree, and a CUDA device; else exit 77."""
+def plugin_exports(path):
+    """Defined dynamic symbols of the plugin, or None when nm is unavailable."""
+    try:
+        r = subprocess.run(["nm", "-D", "--defined-only", path], capture_output=True, text=True)
+    except OSError:
+        return None
+    if r.returncode != 0:
+        return None
+    return {l.split()[-1] for l in r.stdout.splitlines() if l.strip()}
+
+
+def device_present(backend):
+    cmd = ["nvidia-smi", "-L"] if backend == "cuda" else ["rocminfo"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError:
+        return False
+    return r.returncode == 0 and (backend == "cuda" or "gfx" in r.stdout)
+
+
+def plugin_dir(start, backend):
+    """Directory holding libcurcuma_<backend>.so: CURCUMA_PLUGIN_DIR or up to four levels above `start`."""
     cands = [os.environ.get("CURCUMA_PLUGIN_DIR", "")]
-    d = os.path.dirname(os.path.abspath(a.dump))
+    d = os.path.dirname(os.path.abspath(start))
     for _ in range(4):  # dump_qm_energy lives in <build>/test_cases/qm_basis_embed
         cands.append(d)
         d = os.path.dirname(d)
-    pdir = next((c for c in cands if c and os.path.exists(os.path.join(c, "libcurcuma_cuda.so"))), "")
-    ok = bool(pdir)
-    if ok:
-        try:
-            ok = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).returncode == 0
-        except OSError:
-            ok = False
+    lib = "libcurcuma_%s.so" % backend
+    return next((c for c in cands if c and os.path.exists(os.path.join(c, lib))), ""), cands
+
+
+def gpu_available(a):
+    """libcurcuma_<backend>.so in CURCUMA_PLUGIN_DIR or next to dump_qm_energy's build tree, and a device; else exit 77."""
+    pdir, cands = plugin_dir(a.dump, a.gpu_backend)
+    ok = bool(pdir) and device_present(a.gpu_backend)
     if not ok:
-        print("skip: no CUDA plugin found (%s) or no CUDA device" % cands)
+        print("skip: no %s plugin found (%s) or no %s device" % (a.gpu_backend.upper(), cands, a.gpu_backend.upper()))
         sys.exit(77)
     os.environ["CURCUMA_PLUGIN_DIR"] = pdir
+    GPU["plugin"] = os.path.join(pdir, "libcurcuma_%s.so" % a.gpu_backend)
 
 
 def run_dump(dump, xyz, method, qm, gradient=False, threads=1, gpu=None, charge=0, spin=0, env_extra=None):
@@ -84,7 +120,7 @@ def run_dump(dump, xyz, method, qm, gradient=False, threads=1, gpu=None, charge=
     if charge or spin:
         cmd += ["--charge", str(charge), "--spin", str(spin)]
     if gpu:
-        cmd += ["--gpu", "cuda"]
+        cmd += ["--gpu", GPU["backend"]]
     if gradient:
         cmd.append("--gradient")
     env = env_embedded()
@@ -105,6 +141,15 @@ def run_dump(dump, xyz, method, qm, gradient=False, threads=1, gpu=None, charge=
 def check_gpu_fallbacks():
     bad = {k: v for k, v in GPU["fallbacks"].items() if k not in GPU["allow"]}
     print("counted GPU fallbacks: %s (allowed: %s)" % (GPU["fallbacks"] or "none", sorted(GPU["allow"]) or "none"))
+    if bad and GPU["backend"] != "cuda" and GPU["plugin"]:
+        # stage of the fallback not ported to this backend yet: skip (QM ROCm WP2, Nov 2026)
+        have = plugin_exports(GPU["plugin"])
+        prefix = "curcuma_%s_" % GPU["backend"]
+        missing = sorted({prefix + FALLBACK_ENTRY[k] for k in bad if k in FALLBACK_ENTRY}
+                         - (have if have is not None else set()))
+        if have is not None and missing:
+            print("plugin %s has no entry point %s: skipped" % (os.path.basename(GPU["plugin"]), ", ".join(missing)))
+            sys.exit(77)
     if bad:
         raise SystemExit("FAILED: device path fell back to the CPU: %s" % bad)
 
@@ -210,10 +255,11 @@ def check_gpu(a):
                                 "-threads", str(a.threads)] + args + extra, capture_output=True, text=True, cwd=d,
                                env=env_embedded())
         return p.returncode, p.stdout + p.stderr
-    rc, out = cli(["-gpu", "cuda"])
-    if "no GPU plugin" in out or "plugin" in out and "not found" in out or "no CUDA device" in out:
+    b = a.gpu_backend
+    rc, out = cli(["-gpu", b])
+    if "no GPU plugin" in out or "plugin" in out and "not found" in out or "no %s device" % b.upper() in out:
         print(out[-2000:])
-        print("skip: no usable CUDA plugin/device")
+        print("skip: no usable %s plugin/device" % b.upper())
         sys.exit(77)
     rc0, out0 = cli([])
     def energy(o):
@@ -222,14 +268,14 @@ def check_gpu(a):
     e, e0 = energy(out), energy(out0)
     print(out[-3000:])
     if rc != 0 or e is None or e0 is None:
-        raise SystemExit("FAILED: -gpu cuda run did not finish (rc %d)" % rc)
-    print("CPU %.8f  -gpu cuda %.8f  diff %+.1e" % (e0, e, e - e0))
+        raise SystemExit("FAILED: -gpu %s run did not finish (rc %d)" % (b, rc))
+    print("CPU %.8f  -gpu %s %.8f  diff %+.1e" % (e0, b, e, e - e0))
     if abs(e - e0) > 1e-8:
         raise SystemExit("FAILED: GPU energy differs from the CPU")
 
 
 def check_gpudev(a):
-    """Stage 6b: device path (dump_qm_energy --gpu cuda) against the CPU path of the same binary."""
+    """Stage 6b: device path (dump_qm_energy --gpu <backend>) against the CPU path of the same binary."""
     ref = json.load(open(a.reference))["cases"][a.case]
     xyz = os.path.join(TC, ref["xyz"])
     qm = case_qm(a, ref)
@@ -290,6 +336,9 @@ def main():
     ap.add_argument("--reference", default=os.path.join(HERE, "reference.json"),
                     help="reference file (default: qm_fg/reference.json; test_cases/qm_ecp passes its own)")
     ap.add_argument("--gpu", action="store_true", help="ref/fd: run the device path (stage 6b)")
+    # Claude Generated (Nov 2026, QM ROCm WP2): device backend; CURCUMA_QM_GPU_BACKEND sets the default for a ctest run
+    ap.add_argument("--gpu-backend", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"),
+                    help="device backend of the GPU runs: cuda or rocm (default cuda, or $CURCUMA_QM_GPU_BACKEND)")
     ap.add_argument("--gradient", action="store_true", help="gpudev: also compare the gradient")
     ap.add_argument("--allow", nargs="*", default=[], help="counted GPU fallbacks that may occur")
     ap.add_argument("--qm", nargs="*", default=[], help="extra engine options KEY=VALUE")
@@ -297,6 +346,9 @@ def main():
     ap.add_argument("--charge", type=int, default=None, help="fd: molecular charge instead of the case's")
     ap.add_argument("--spin", type=int, default=None, help="fd: unpaired electrons instead of the case's")
     a = ap.parse_args()
+    if a.gpu_backend not in ("cuda", "rocm"):
+        ap.error("--gpu-backend / CURCUMA_QM_GPU_BACKEND must be cuda or rocm, not " + a.gpu_backend)
+    GPU["backend"] = a.gpu_backend
     if a.gtol is None:
         a.gtol = 1e-11 if a.check == "kernel" else 1e-8
     if a.check == "gpudev" or a.gpu:
