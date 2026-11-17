@@ -17,6 +17,10 @@ Gates (definitions as in check_qm_mgga.py; measured values in docs/DFT_ROADMAP/W
              decimals) |E|, |g| <= 1e-9; analytic gradient vs 4-point FD of the D4 energy <= 1e-10 Eh/Bohr
   dhd4 / ksd4  method with D4 - method without = the D4 term (energy 1e-12 Eh, gradient 1e-12 Eh/Bohr); dhd4 with
              --fd: whole-method gradient vs 4-point FD of its energy <= 5e-10 Eh/Bohr (moving grid, VWN5-P86)
+Device backend of --check gpu (QM ROCm WP5, Nov 2026): --gpu cuda|rocm, default cuda or $CURCUMA_QM_GPU_BACKEND. For
+a backend other than cuda a run that reports a missing plugin entry point (stage not ported, docs/QM_ROCM_STATUS.md)
+exits 77; the cuda behaviour is unchanged.
+
 Claude Generated (Oct 2026, WP12 stage 1).
 """
 import argparse
@@ -330,9 +334,13 @@ def check_gpu(a, case):
         try:
             base = ["-sp", "in.xyz", "-method", fn, "-no_bmt", "-qm.scf_threshold", "1e-10"]
             rc0, cpu = curcuma_run(a, base, tmp)
-            rc1, gpu = curcuma_run(a, base + ["-gpu", "cuda"], tmp)
+            rc1, gpu = curcuma_run(a, base + ["-gpu", a.gpu], tmp)
             if "no GPU plugin" in gpu or "plugin" in gpu and "not available" in gpu:
-                print("no CUDA plugin/device: skipped")
+                print(f"no {a.gpu.upper()} plugin/device: skipped")
+                sys.exit(77)
+            # QM ROCm WP5 (Nov 2026): another backend without the entry point of a stage is skipped as well
+            if a.gpu != "cuda" and "no entry point" in gpu:
+                print(f"{a.gpu} plugin lacks an entry point of this run: skipped")
                 sys.exit(77)
             rx = re.compile(r"E\(" + re.escape(fn) + r"\)\s+=\s+(-?\d+\.\d+)")
             mc, mg = rx.search(cpu), rx.search(gpu)
@@ -345,7 +353,7 @@ def check_gpu(a, case):
             if "qm_xc" in gpu or "GPU fallbacks during this run" in gpu:
                 print(gpu[-2000:])
                 sys.exit("expected the device XC path (no counted qm_xc fallback)")
-            rc2, strict = curcuma_run(a, base + ["-gpu", "cuda", "-gpu_strict", "true"], tmp)
+            rc2, strict = curcuma_run(a, base + ["-gpu", a.gpu, "-gpu_strict", "true"], tmp)
             ms = rx.search(strict)
             print(f"  -gpu_strict true exit {rc2}")
             if d > 1e-8 or rc2 != 0 or not ms or abs(float(ms.group(1)) - float(mc.group(1))) > 1e-8:
@@ -367,6 +375,8 @@ def main():
     ap.add_argument("--curcuma", required=True)
     ap.add_argument("--check", required=True)
     ap.add_argument("--case", default="")
+    ap.add_argument("--gpu", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"), choices=["cuda", "rocm"],
+                    help="device backend of --check gpu (default cuda or $CURCUMA_QM_GPU_BACKEND)")
     a = ap.parse_args()
     ref = json.load(open(a.ref))
     for e in ref["energies"].values():

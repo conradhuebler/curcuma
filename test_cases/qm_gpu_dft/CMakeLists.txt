@@ -10,8 +10,8 @@
 #                         -gpu_strict true -> exit code 3
 #   qm_gpu_dft_*screen*   AO screening (-qm.xc_ao_threshold, default on): unscreened device path and small groups
 #   qm_gpu_dft_wgrad_*    Becke weight derivative device vs CPU, incl. 1410 atoms (test_qm_gpu_wgrad.cpp)
-#   *_tpss*, *_scan*      meta-GGA on the device (WP11 stage 3), only registered with USE_CUDA
-#   *_dh_*, DH names      double hybrids on the device (WP12 stage 3, USE_CUDA only): P86/B95 V_xc, DH energies with
+#   *_tpss*, *_scan*      meta-GGA on the device (WP11 stage 3), registered with USE_CUDA or USE_ROCM
+#   *_dh_*, DH names      double hybrids on the device (WP12 stage 3, USE_CUDA or USE_ROCM): P86/B95 V_xc, DH energies with
 #                         -gpu_strict true, gradient parts incl. F_xc / XC response / PT2 2e (qm_dh_grad_pt2 allowed)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
@@ -99,9 +99,9 @@ if(Python3_Interpreter_FOUND)
         --xyz ${_QD_BENZ} --mode grad --method b3lyp "--extra=-qm.xc_ao_threshold 0")
     list(APPEND _qd_tests qm_gpu_dft_xc_benzene_pbe_noscreen qm_gpu_dft_grad_benzene_pbe_screen_groups
         qm_gpu_dft_grad_benzene_b3lyp_noscreen)
-    # Meta-GGA TPSS/SCAN on the device (WP11 stage 3, Claude Generated, Oct 2026); registered only with a CUDA build.
+    # Meta-GGA TPSS/SCAN on the device (WP11 stage 3, Claude Generated, Oct 2026); registered with a CUDA or ROCm build.
     # Same gates as LDA/GGA/B3LYP; SCAN is grid-sensitive, so every comparison is CPU vs GPU on the SAME grid.
-    if(USE_CUDA)
+    if(USE_CUDA OR USE_ROCM)
         set(_qm_tests "")
         foreach(_mol H2O NH3 BENZ)
             foreach(_m tpss scan)
@@ -220,7 +220,7 @@ if(Python3_Interpreter_FOUND)
         list(APPEND _qd_tests ${_dh_tests})
     endif()
     set_tests_properties(${_qd_tests} PROPERTIES TIMEOUT 1500 LABELS "qm_gpu_dft;gpu" SKIP_RETURN_CODE 77)
-    if(USE_CUDA)
+    if(USE_CUDA OR USE_ROCM)
         set_tests_properties(${_dh_tests} PROPERTIES LABELS "qm_gpu_dft;qm_dh;gpu")
     endif()
 endif()

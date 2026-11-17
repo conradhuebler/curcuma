@@ -28,9 +28,13 @@ Checks (--check):
   update      UpdateMolecule A -> B equals a fresh engine on B (1e-9 Eh)
   threads     1 and 4 threads give the same energy (1e-10 Eh)
   screen      AO screening off (-qm.xc_ao_threshold 0) vs default 1e-12: |dE| <= 1e-9 Eh
-  gpu         curcuma -sp ... -gpu cuda: the meta-GGA XC part runs on the device (WP11 stage 3; until then a counted
-              qm_xc fallback): no qm_xc fallback, energy equals the CPU run to 1e-8 Eh, -gpu_strict true passes (exit 0);
-              exit 77 (skip) without a usable CUDA plugin/device
+  gpu         curcuma -sp ... -gpu <backend>: the meta-GGA XC part runs on the device (WP11 stage 3; until then a
+              counted qm_xc fallback): no qm_xc fallback, energy equals the CPU run to 1e-8 Eh, -gpu_strict true passes
+              (exit 0); exit 77 (skip) without a usable plugin/device of the backend
+
+Device backend (QM ROCm WP5, Nov 2026): --gpu cuda|rocm, default cuda or $CURCUMA_QM_GPU_BACKEND. For a backend other
+than cuda a run that reports a missing plugin entry point (stage not ported, docs/QM_ROCM_STATUS.md) exits 77; the
+cuda behaviour is unchanged.
 
 Claude Generated (Oct 2026, WP11 stage 1; gradient check stage 2).
 """
@@ -175,6 +179,8 @@ def main():
     ap.add_argument("--check", required=True)
     ap.add_argument("--case", default="H2O_tpss_sg1")
     ap.add_argument("--curcuma", default="")
+    ap.add_argument("--gpu", default=os.environ.get("CURCUMA_QM_GPU_BACKEND", "cuda"), choices=["cuda", "rocm"],
+                    help="device backend of --check gpu (default cuda or $CURCUMA_QM_GPU_BACKEND)")
     a = ap.parse_args()
     ref = json.load(open(a.ref))
     tc = os.path.join(os.path.dirname(os.path.abspath(a.ref)), "..")
@@ -218,18 +224,22 @@ def main():
         with tempfile.TemporaryDirectory() as td:
             os.chdir(td)
             rc0, e_cpu, _ = cli_energy(a.curcuma, xyz, fn, ["-gpu", "none"])
-            rc1, e_gpu, txt = cli_energy(a.curcuma, xyz, fn, ["-gpu", "cuda"])
-            rc2, e_strict, _ = cli_energy(a.curcuma, xyz, fn, ["-gpu", "cuda", "-gpu_strict", "true"])
+            rc1, e_gpu, txt = cli_energy(a.curcuma, xyz, fn, ["-gpu", a.gpu])
+            rc2, e_strict, _ = cli_energy(a.curcuma, xyz, fn, ["-gpu", a.gpu, "-gpu_strict", "true"])
         # WP11 stage 3 (Oct 2026): the meta-GGA XC part runs on the device; no qm_xc fallback, -gpu_strict passes.
-        # Without a usable CUDA plugin/device the run falls back for that reason: skipped (exit 77).
+        # Without a usable plugin/device the run falls back for that reason: skipped (exit 77).
         if "no GPU plugin" in txt or "not loadable" in txt:
-            print(f"{mol} {fn}: no usable CUDA plugin/device: skipped")
+            print(f"{mol} {fn}: no usable {a.gpu.upper()} plugin/device: skipped")
+            sys.exit(77)
+        # QM ROCm WP5 (Nov 2026): another backend without the entry point of this stage is skipped as well
+        if a.gpu != "cuda" and "no entry point" in txt:
+            print(f"{mol} {fn}: {a.gpu} plugin lacks the XC entry point: skipped")
             sys.exit(77)
         fallback = re.search(r"\d+ x qm_xc", txt) is not None
         good = rc0 == 0 and rc1 == 0 and rc2 == 0 and None not in (e_cpu, e_gpu, e_strict) \
             and abs(e_gpu - e_cpu) <= 1e-8 and abs(e_strict - e_cpu) <= 1e-8 and not fallback
         ok &= good
-        print(f"{mol} {fn}: CPU {e_cpu} (exit {rc0}), -gpu cuda {e_gpu} (exit {rc1}, qm_xc fallback {fallback}), "
+        print(f"{mol} {fn}: CPU {e_cpu} (exit {rc0}), -gpu {a.gpu} {e_gpu} (exit {rc1}, qm_xc fallback {fallback}), "
               f"diff {None if e_cpu is None or e_gpu is None else f'{e_gpu - e_cpu:.2e}'}; -gpu_strict true exit {rc2} "
               f"(expected 0) {'OK' if good else 'FAIL'}")
     elif a.check in ("invariance", "update", "threads", "screen"):

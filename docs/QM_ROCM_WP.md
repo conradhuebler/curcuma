@@ -40,7 +40,7 @@ what it was checked against when it is closed. Roadmap of the CUDA side: [QM_GPU
 | 8 | ECP matrix and gradient | `qm_gpu_ecp.cu` (649) | `create_qm_ecp_v1` | `check_qm_gpu_ecp.py` | 3, 4 |
 | 9 | Closing: full `ctest -L qm_gpu` on ROCm and CPU, docs (`QM_GPU_ROADMAP.md` ROCm statements, `GPU_PARITY_CUDA_ROCM.md`, CLAUDE.md of the directory), timing table for the RX 9060 XT | docs only | none | all of the above | 1-8 |
 
-Status: WP0 machine-tested (Nov 16, 2026); WP1 machine-tested (Nov 16, 2026, f/g shells on the device since WP2); WP2 machine-tested (Nov 17, 2026); WP3 machine-tested (Nov 17, 2026, RHF device loop; KS in it waits for WP5); WP4 machine-tested (Nov 17, 2026, RHF/UHF 2e and 1e gradients); WP5-WP9 open. Details: [QM_ROCM_STATUS.md](QM_ROCM_STATUS.md).
+Status: WP0 machine-tested (Nov 16, 2026); WP1 machine-tested (Nov 16, 2026, f/g shells on the device since WP2); WP2 machine-tested (Nov 17, 2026); WP3 machine-tested (Nov 17, 2026, RHF device loop; KS in it waits for WP5); WP4 machine-tested (Nov 17, 2026, RHF/UHF 2e and 1e gradients); WP5 machine-tested (Nov 17, 2026, XC incl. resident KS loop; RI/MP2 parts of the DH tests wait for WP6/WP7); WP6-WP9 open. Details: [QM_ROCM_STATUS.md](QM_ROCM_STATUS.md).
 
 WP3/WP4 may reuse the kernels of WP1/WP2 by `#include` of the HIP headers; a header shared by several packages is changed only by the package that created it, others report the need.
 
@@ -56,6 +56,7 @@ WP3/WP4 may reuse the kernels of WP1/WP2 by `#include` of the HIP headers; a hea
 - The test scripts compare the total energy to 8 decimals only, so ctest checks 1e-8 although the acceptance says 1e-9: each package also compares `E_elec` (10 decimals) of the CPU and the ROCm run by hand and records it in the status file. Changing the scripts (CUDA side too) is a TODO for the CUDA machine.
 - Rule from WP3: `__dadd_rn`/`__dsub_rn`/`__dmul_rn`/`__fma_rn` are plain operators in clang and hipcc fuses `a*b+c` by default (`-ffp-contract=fast-honor-pragmas`). A port that uses them keeps the rounding by local helpers under `#pragma clang fp contract(off)` and checks the ISA for `v_fma_f64` (as `qm_hip_scf.hip`). Only `cuda/qm_gpu_scf.cu` uses them in the QM files.
 - `-qm.gpu_scf auto` threshold (`gpu_scf_min_nbf` 200, set for CUDA): benzene (114 functions) is already faster on the ROCm device loop; the threshold stays until WP9 measures it on this card.
+- WP5 left for WP9 (not closed by earlier packages): `check_qm_gpu_dft.py` fails a test on a counted fallback even when the plugin lacks that entry (the other scripts skip), `test_qm_gpu_wgrad.cpp` hardcodes `"cuda"` (needs a backend option; with `"rocm"` in a scratch copy it passes), `qm_uscf.cpp` finds the device for its trace line by the substring `cuda`. At the end of WP7 `ctest -L qm_gpu_dft` must have 0 failed and 0 skipped; the 16 failures after WP5 are missing RI/RI-MP2/MP2-gradient entries (WP6, WP7).
 
 ## Out of scope
 

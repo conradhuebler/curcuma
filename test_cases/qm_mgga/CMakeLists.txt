@@ -12,8 +12,8 @@
 #   qm_mgga_gradient_<fn>        a gradient request succeeds (stage 2; values: test_cases/qm_mgga_grad)
 #   qm_mgga_invariance_<case>    atom order and translation 1e-9 Eh; rotation (grid fixed in space) at sg1 and sg3
 #   qm_mgga_{update,threads,screen}_H2O_<fn>
-#   qm_mgga_gpu_H2O_<fn>         -gpu cuda: XC on the device (WP11 stage 3), no qm_xc fallback, same energy, -gpu_strict
-#                                passes; skipped (77) without a CUDA plugin/device
+#   qm_mgga_gpu_H2O_<fn>         -gpu <backend> (cuda, or $CURCUMA_QM_GPU_BACKEND): XC on the device (WP11 stage 3), no qm_xc fallback, same energy, -gpu_strict
+#                                passes; skipped (77) without a plugin/device of the backend
 # Geometries: the xyz files of qm_1e and qm_hf3c (no new structure files, as qm_pbe).
 # Run:  ctest -L qm_mgga --output-on-failure
 

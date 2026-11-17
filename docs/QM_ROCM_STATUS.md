@@ -399,3 +399,86 @@ E_elec equal at the printed 10 decimals in all 8 device runs, no fallback except
 
 - `CURCUMA_QM_GPU_GRAD_PROFILE=1` (per-class times) is compiled, its output was not seen at `-verbosity 2`.
 - Kohn-Sham gradients (XC part, WP5), RI gradients (WP6), MP2 gradient (WP7), ECP gradient (WP8) skip on ROCm.
+
+## WP5: Kohn-Sham XC (LDA/GGA/meta-GGA, open shell, gradient, double-hybrid parts)
+
+**State: machine-tested** (Nov 17, 2026). AI-generated; no human review.
+
+### What exists
+
+- `qm_methods/rocm/qm_hip_xc.hip`: mirror of `cuda/qm_gpu_xc.cu` (class `QmGpuXCHip`, anonymous namespace as the CUDA file:
+  `vxc`, `vxcDevice`, `gradient`, `weightGradient`, `fxc`, `responseGradient`, `vxcSpin`, `gradientSpin`; AO screening
+  groups), entry `curcuma_rocm_create_qm_xc_spin` (signature of the CUDA entry). Kernels, launch shapes, block sizes,
+  reduction order and library call order are the CUDA ones. Changed: hip* names, cuBLAS Dgemm / DgemmStridedBatched ->
+  `qmhip::gemm` / `qmhip::gemmStridedBatched` (one rocBLAS handle on the null stream, atomics off by `createBlas`),
+  `qmhip::deviceName`, `qmhip::computeUnits` (16 here: the weight derivative launches 64 virtual blocks), `(void)` on
+  ignored `hipError_t` returns (HIP declares them nodiscard).
+- No `__shfl_*`, `__ballot`, `__activemask`, `__syncwarp`, FP atomics, cub/thrust or `__d*_rn` in the CUDA file: no
+  wave-size dependence, default FMA contraction as on nvcc (WP3 rule not needed). Shared memory at most 8 KB static.
+- `../qm_xc_kernels.h`, `../qm_xc_spin_kernels.h`, `../qm_xc_fxc_kernels.h` compile unchanged with hipcc (0 warnings and
+  0 errors from them with `-Wall -Wextra`); not edited. No addition to `qm_hip_common.hiph`, no change to `qm_hip_scf.hip`:
+  the resident KS branch (`setKohnSham`, `fockKSKernel`, Tr(P V_xc) term) ran unchanged (`device-resident loop`,
+  `Fock incl. N device V_xc builds (rocm:...)` in every closed-shell KS run below).
+- `CMakeLists.txt`: `qm_hip_xc.hip` appended to `QM_HIP_SOURCES`, the three `../qm_xc*_kernels.h` to `QM_HIP_HEADERS`.
+- `test_cases/qm_gpu_dft/CMakeLists.txt`: meta-GGA and double-hybrid blocks `if(USE_CUDA OR USE_ROCM)` (lists and
+  tolerances unchanged; 77 tests in the label now). `qm_mgga/check_qm_mgga.py`, `qm_dh/check_qm_dh.py`: `--gpu cuda|rocm`
+  (default cuda or `$CURCUMA_QM_GPU_BACKEND`), for a backend other than cuda a run reporting `no entry point` exits 77;
+  their CMakeLists had no USE_CUDA condition (only the comments changed).
+- Plugin exports no `qmxc`/`qmgrid` symbol (`nm -D`), so the inline host/device functions cannot shadow the core's.
+
+### Commands
+
+```bash
+cd /home/conrad/src/curcuma_worktrees/tech_debt/qm_rocm_build
+cmake . && make -j8 curcuma_rocm curcuma
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -L qm_gpu_dft --output-on-failure        # 307 s
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -R "qm_mgga_gpu|qm_dh_gpu" --output-on-failure
+# E_elec: ./curcuma -sp <xyz> -method lda|pbe|b3lyp|tpss|b2plyp -qm.basis def2-SVP -qm.threads 4 -verbosity 2 -no_bmt
+#         -qm.scf_threshold 1e-10 -gpu none, and -gpu rocm -qm.gpu_scf on [-dump_gradient g.txt] [-charge 1 -spin 1]
+```
+
+### Measured
+
+| Check | Result |
+|---|---|
+| `make -j8 curcuma_rocm` | exit 0; hipcc `-Wall -Wextra` on `qm_hip_xc.hip`: only `-Wsign-compare` (`threadIdx.x < o`, CUDA expression kept) |
+| `ctest -L qm_gpu_dft`, rocm, `-j1` | 77: 56 passed, 16 failed, 5 skipped (all 21 from WP6/WP7 entries, below) |
+| 56 passed, worst (same density) | V_xc rel 1.6e-14, E_xc rel 3.4e-15; XC gradient basis 1.7e-14, points 7.3e-14, weights 2.7e-15, 2e 1.4e-11 Eh/Bohr; total gradient run vs run 1.5e-11 Eh/Bohr; SCF E_elec diff 0 (8 dec. of the script), `-opt` 4/4 diff 0; fallback mode 2/2 counted `qm_xc` with CPU energy |
+| 16 failed | counted fallbacks `qm_ri` (2, RI-J/RI-JK), `qm_ri_mp2` (8), `qm_ri_grad` + `qm_ri_mp2` (5), `qm_mp2` + `qm_mp2_grad` (1): entries of WP6/WP7 |
+| same 16 by hand with these fallbacks allowed (and without `-gpu_strict`) | 11 pass: RI-J/RI-JK E_elec diff 0; DH V_xc rel <= 1.9e-15; DH devloop E_elec diff 0, totals <= 1.0e-12 Eh; DH `-opt` diff 0. 5 DH gradients still fail: the script requires the device RI 3-index part (4 cases, WP6) or the canonical PT2 2e part (`qm_mp2_grad`, 1 case, WP7) |
+| DH gradient parts of WP5 by hand (H2O dsd-pbep86-d3bj, benzene dsd-pbeb95-d3bj) | F_xc rel <= 8.6e-16; XC response gradient <= 3.3e-17; KS XC gradient <= 1.5e-14; 2e (KS + PT2 passes) <= 8.1e-12 Eh/Bohr |
+| 5 skipped | `wgrad_*` (3, executable hardcodes `cuda`), `scf_benzene_tpss_rijk` (no `create_qm_ri_packed`), `fallback_dh_h2o_b2plyp_grad_strict` (no `qm_rimp2_energy`) |
+| `test_qm_gpu_wgrad` with "rocm" (scratch copy of the .cpp, not in the repo) | caffeine sg0 rel 5.2e-15 (CPU 72 ms, rocm 147 ms); peo201 (1410 atoms) becke 5.3e-15 (CPU 10.0 s 8 thr, rocm 29.3 s), stratmann 7.3e-16 (9.6 s / 32.2 s); 1 wave, 2.0 GB scratch |
+| `qm_mgga_gpu_H2O_{tpss,scan}`, `qm_dh_gpu_H2O` | 2 passed (diff 0, strict exit 0); dh skipped (no `qm_rimp2_energy`) |
+| regression `-R "qm_gpu_(jk\|eri\|direct\|scf\|grad)\|qm_fg\|qm_uhf"` | 123/123 passed, 90 s |
+| register use (`-Rpass-analysis=kernel-resource-usage`) | 21 kernels; VGPR spills in 3: `densitySpinKernel` 152 (scratch 516 B/lane), `densityXCMetaKernel` 68 (296), `densityPairKernel` 24 (100); `aoKernel` 0 spills, scratch 1984 B/lane (private e/ae/aae/cart arrays); LDS at most 8 KB |
+
+E_elec at 10 decimals, def2-SVP, sg1, `-qm.threads 4`, `-qm.scf_threshold 1e-10`; ROCm `-qm.gpu_scf on`. CPU and ROCm
+equal at the 10 printed decimals in all 16 cases; wall time of the whole `-sp` process (ms) CPU / ROCm, warm GPU (the first
+run after the build loads the code object: H2O lda 743 ms):
+
+| Case | lda | pbe | b3lyp | tpss | b2plyp |
+|---|---|---|---|---|---|
+| H2O distorted (24) | -85.4191358424, 72 / 743 | -85.8955615878, 95 / 365 | -85.9459279700, 101 / 312 | -85.9836807302, 148 / 466 | -85.8514696711, 103 / 319 |
+| formaldehyde (38) | -144.0590603807, 165 / 388 | -144.8408094074, 206 / 392 | -144.9128319013, 225 / 399 | -144.9896769321, 354 / 611 | -144.7555103915, 229 / 408 |
+| benzene (114) | -433.9491471969, 2096 / 1125 | -435.7911773185, 2610 / 1149 | -435.9493629108, 2514 / 1148 | -436.1494572452, 5157 / 2118 | -435.5789739292, 2600 / 1245 |
+
+- Loop: device-resident in all 15 closed-shell ROCm runs; b2plyp counts `qm_ri_mp2` (WP7), total E(b2plyp) equal at 12
+  decimals except benzene 1e-12. UKS H2O+ b3lyp (`-charge 1 -spin 1`): E_elec -85.4886429986 both, V_xc via `vxcSpin` on
+  rocm, only `qm_uhf_scf` counted (host UHF loop by design); 165 / 280 ms. No `qm_xc` fallback in any run.
+- V_xc per build, benzene (15 builds): CPU 4 threads 86 ms (lda) to 290 ms (tpss), ROCm 27 ms (lda), 30 ms (b3lyp),
+  94 ms (tpss).
+- Total gradient (`-dump_gradient`, Eh/Angstrom), max |g_rocm - g_cpu| / spread of 3 ROCm runs: formaldehyde b3lyp
+  5.3e-13 / 2.0e-14; benzene b3lyp 1.7e-11 / 5.0e-14; benzene tpss 4.6e-11 / 5.4e-14; H2O+ UKS b3lyp 2.1e-13 / 2.5e-15.
+  Energies bit-identical in the 3 runs of each case (stored tensor); the gradient spread comes from the FP64 atomics of
+  the WP4 gradient kernels. Wall ms CPU / ROCm (3 runs): formaldehyde 256 / 978, 556, 459; benzene b3lyp 3436 / 2162,
+  2139, 2137; benzene tpss 6180 / 3800, 3053, 2977; H2O+ 178 / 312, 314, 311.
+
+### Open
+
+- RI-J/RI-JK with KS (WP6), the RI-MP2 sum and the double-hybrid PT2 gradient (WP6/WP7) fall back on ROCm; the
+  qm_gpu_dft cases that need them fail (counted fallback) or skip. `check_qm_gpu_dft.py` fails on a counted fallback even
+  when its entry is missing (only a missing device marker skips); the `qm_uhf`/`qm_fg` scripts skip there instead.
+- `test_qm_gpu_wgrad.cpp` has `"cuda"` literal; the ROCm numbers above come from a scratch copy.
+- The weight derivative at 1410 atoms is 3x slower on this card than the CPU with 8 threads (FP64 rate); not tuned.
+- `qm_uscf.cpp` (CURCUMA_QM_SCF_TRACE diagnostic) classifies the 2e gradient as device by the substring "cuda"; not edited.
