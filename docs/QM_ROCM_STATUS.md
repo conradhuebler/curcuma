@@ -249,3 +249,83 @@ Every kernel ran correctly; nothing was tuned. The (dd|dd) md kernel spills most
   WP4/WP6/WP7 entry points; with `--gpu-backend rocm` they skip on a missing entry, which is untested.
 - `CURCUMA_QM_GPU_FP32_CHECK=1` and `CURCUMA_QM_GPU_DIRECT_PROFILE=1` diagnostics are compiled, not run.
 - The `-gpu cuda` literal in the comment of `test_cases/qm_fg/CMakeLists.txt` is unchanged (file not in this package).
+
+## WP3: device-resident SCF loop (RHF, Kohn-Sham seam)
+
+**State: machine-tested** (Nov 17, 2026). AI-generated; no human review.
+
+### What exists
+
+- `qm_methods/rocm/qm_hip_scf.hip`: mirror of `cuda/qm_gpu_scf.cu` (class `QmGpuScfHip`, anonymous namespace), entry
+  `curcuma_rocm_create_qm_scf_ks` (signature of the CUDA entry). Kernels, launch shapes, two-stage reductions and the
+  order of the library calls are the CUDA ones. The J/K builder arrives through `qmint::QMGpuJK::buildDevice` (the WP1/WP2
+  objects, chosen by `QMEngine::gpuScfJK`), so no WP1/WP2 file was changed.
+- Changed against CUDA: one `rocblas_handle` for BLAS and rocSOLVER; `rocsolver_dsyevd` with the extra device array `E`
+  (n doubles) and its `rocblas_int` info word (read with the reduction results, as on CUDA); workspace: one size query
+  over every gemm/syrk/syevd call of the class, one user-owned buffer handed to the handle (a user workspace serves all
+  calls of the handle, so measuring syevd alone would not be enough); the handle is destroyed before the buffers.
+- FMA: clang's `__dadd_rn`/`__dsub_rn`/`__dmul_rn` are plain `+ - *` (`__clang_hip_math.h` without
+  `OCML_BASIC_ROUNDED_OPERATIONS`) and hipcc contracts by default: the verbatim copy had 5 `v_fma_f64` in the gfx1200 ISA
+  (Fock, combine, damping kernels). A pragma or macro in the file does not reach the header (implicitly included before
+  line 1). The file defines `dadd_rn`/`dsub_rn`/`dmul_rn` under `#pragma clang fp contract(off)` and calls those: 0 `v_fma_f64`.
+- `qm_hip_common.hiph`: `startWorkspaceQuery`, `stopWorkspaceQuery`, `queryOk`, `setWorkspace` (documented there). The WP0
+  wrappers `gemm` (N/T), `syrk` (lower, N) and `syevd` (vectors, lower) ran here for the first time on the device.
+- `test_cases/qm_uhf/check_qm_uhf.py`: `--gpu-backend cuda|rocm` (default cuda or `$CURCUMA_QM_GPU_BACKEND`), plugin and
+  device check per backend, skip (77) for a counted fallback whose entry point the plugin lacks (as `check_qm_fg.py`).
+- `CMakeLists.txt`: `qm_hip_scf.hip`, `../qm_gpu_scf_backend.h`, `../qm_gpu_xc_backend.h` appended.
+- Open shell: CUDA has no resident UHF loop either (`QMGpuSCF` is closed-shell; `qm_uscf.cpp` counts `qm_uhf_scf`).
+  Kohn-Sham: the device loop needs a device XC object (`ensureGpuXC`, WP5); until then KS runs in the host loop with
+  device J/K (`qm_xc`, `qm_xc_spin` counted). `fockKSKernel` and `setKohnSham` are compiled, not run.
+
+### Commands
+
+```bash
+cd /home/conrad/src/curcuma_worktrees/tech_debt/qm_rocm_build
+make -j8 curcuma_rocm
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -R "qm_gpu_scf|qm_uhf" --output-on-failure
+CURCUMA_QM_GPU_BACKEND=rocm ctest -j1 -L qm_gpu_uhf --output-on-failure
+# E_elec: ./curcuma -sp <xyz> -method hf -qm.basis def2-SVP -qm.threads 2 -verbosity 2 -no_bmt -gpu none
+#         and -gpu rocm -qm.gpu_scf on [-qm.gpu_direct on -qm.gpu_eri_precision fp64|mixed]
+# all bits: CURCUMA_PLUGIN_DIR=. test_cases/qm_basis_embed/dump_qm_energy <xyz> hf --qm basis def2-SVP --threads 2
+#           --gpu rocm --qm gpu_scf on [--qm gpu_direct on --qm gpu_eri_precision fp64|mixed]   ("energy %.17g")
+```
+
+### Measured
+
+| Check | Result |
+|---|---|
+| `make -j8 curcuma_rocm` | exit 0, no warning from a QM HIP file; `-Wall -Wextra` on `qm_hip_scf.hip`: 3 `-Wsign-compare` (`threadIdx.x < o`, CUDA expression kept) |
+| `ctest -R "qm_gpu_scf\|qm_uhf"`, rocm, `-j1` | 47/47 passed, 0 skipped (9 `qm_gpu_scf_*`, 38 `qm_uhf_*` CPU tests) |
+| `qm_gpu_scf_*`: E_elec device loop vs host loop and CPU (10 dec.) | diff 0 in 9/9; iterations device = host in 9/9 (`benzene_fp32` 10/10, CPU 9) |
+| `ctest -L qm_gpu_uhf`, rocm | 21: 2 passed (`uhf_o2_svp`, `ref_uhf_k_svp`), 19 skipped (no grad1e/grad2e_uhf/xc_spin/ri entry: WP4-WP6) |
+| `ctest -R "qm_gpu_(jk\|eri\|direct)\|qm_fg"`, rocm | 61/61 passed |
+| Register use (`-Rpass-analysis=kernel-resource-usage`) | 13 kernels, 0 VGPR/SGPR spills, scratch 0 |
+
+E_elec at 10 decimals, `-qm.threads 2`; ROCm runs with `-qm.gpu_scf on`; "stored", "fp64", "mixed" = stored device tensor,
+`-qm.gpu_direct on -qm.gpu_eri_precision fp64|mixed`. Deviation from the CPU run: 0 at the printed 10 decimals in every
+device run below. Wall time of the whole `-sp` run (ms), warm GPU.
+
+| Case (n) | E_elec | CPU | stored | fp64 | mixed | loop |
+|---|---|---|---|---|---|---|
+| H2O distorted (24) | -85.5898010135 | 25 | 242 (617 first run) | 281 | 261 | device, 9 it. (mixed 10) |
+| formaldehyde (38) | -144.3315758981 | 39 | 254 | 302 | 296 | device, 11 it. (mixed 12) |
+| benzene (114) | -434.5559678466 | 912 | 635 | 604 | 546 | device, 9 it. (mixed 10) |
+| H2O+ UHF (24) | -85.1863718133 | 24 | 113 | 157 | 154 | host (`qm_uhf_scf`), J/K on rocm |
+| H2O b3lyp (24) | -85.9459279700 | 100 | 194 | 226 | 215 | host (`qm_xc`, `qm_xc_spin`) |
+| benzene b3lyp (114) | -435.9493629108 | 2817 | 2440 | 2427 | 2794 | host (`qm_xc`, `qm_xc_spin`) |
+
+- Device loop of benzene (8 resident iterations): Fock 39 ms (stored) / 292 ms (fp64) / 183 ms (mixed, 10 it.), eigensolve
+  (X^T F X + syevd) 23-30 ms, DIIS 2.3 ms; state setup 100-136 ms per run (rocBLAS/rocSOLVER warm-up). CPU loop of
+  benzene: 424 ms, eigensolve 25.6 ms (9 it.).
+- Total energy at 17 digits (`dump_qm_energy`, 3 runs each), largest |E_rocm - E_cpu|: stored 6.8e-13 Eh, fp64 2.2e-12,
+  mixed 2.5e-12 (benzene). Repeatability: stored bit-identical 3/3 on all three molecules; fp64 bit-identical on H2O and
+  benzene, formaldehyde spread 6e-14; mixed spread up to 5.7e-13 (benzene), all from the FP64 atomics of the direct J/K
+  builder (WP2), not from this loop.
+
+### Open
+
+- Kohn-Sham in the device loop (`fockKSKernel`, `setKohnSham`, Tr(P V_xc) term) runs only after WP5.
+- The workspace size the query returned is not logged; `rocblas_set_workspace` with too small a buffer would make the
+  first gemm/syevd fail (counted fallback `qm_scf`), which did not happen in any run.
+- `-qm.gpu_scf auto` keeps the host loop below 200 basis functions (`gpu_scf_min_nbf`, set for CUDA); not re-measured
+  for the RX 9060 XT (tuning is out of scope).

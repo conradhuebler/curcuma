@@ -12,7 +12,8 @@
  *   2. device helpers: device name, compute units, memory info, streams, event timer
  *   3. the cuBLAS/cuSOLVER enums the CUDA QM files use, mapped to rocBLAS/rocSOLVER
  *   4. thin rocBLAS/rocSOLVER wrappers for exactly the calls the CUDA QM files make:
- *      gemm (D, S), gemv (D), syrk (D, S), syr2k (D), trsm (D), gemm strided batched (D), syevd (D)
+ *      gemm (D, S), gemv (D), syrk (D, S), syr2k (D), trsm (D), gemm strided batched (D), syevd (D),
+ *      and the handle-workspace query over several calls (WP3: startWorkspaceQuery ... setWorkspace)
  *
  * API names used by cuda/qm_gpu_* (grep, Nov 2026) and their HIP counterparts:
  *   cudaMalloc/Free/Memcpy(Async)/Memset(Async)/Memcpy2D  -> hipMalloc/... (same arguments)
@@ -318,5 +319,33 @@ inline rocblas_status syevdWorkspace(rocblas_handle h, rocblas_evect evect, rocb
         return call;
     return st;
 }
+
+// Claude Generated (Nov 2026, QM ROCm WP3): workspace of a handle shared by several calls. A user-owned workspace
+// (rocblas_set_workspace) is used by EVERY rocBLAS/rocSOLVER call on that handle, gemm and syrk included, and a call
+// whose need exceeds it fails (rocblas_status_memory_error) instead of allocating. A handle that runs syevd next to
+// BLAS calls therefore measures all of them in one query: startWorkspaceQuery(h); each call once with its real sizes
+// and valid device pointers, each result checked with queryOk(); stopWorkspaceQuery(h, bytes); allocate; setWorkspace.
+// Nothing is computed in query mode. cuda/qm_gpu_scf.cu has no such step (cuBLAS keeps its own workspace, the
+// cuSOLVER work array is passed per call). syevdWorkspace() above is the single-call form.
+
+/// rocblas_start_device_memory_size_query: the following calls on h only report their workspace size.
+inline rocblas_status startWorkspaceQuery(rocblas_handle h) { return rocblas_start_device_memory_size_query(h); }
+
+/// rocblas_stop_device_memory_size_query: largest workspace (bytes) any call since startWorkspaceQuery() needed.
+inline rocblas_status stopWorkspaceQuery(rocblas_handle h, size_t& bytes)
+{
+    bytes = 0;
+    return rocblas_stop_device_memory_size_query(h, &bytes);
+}
+
+/// Status of a call made inside a size query: success, size_unchanged and size_increased all mean "measured".
+inline bool queryOk(rocblas_status s)
+{
+    return s == rocblas_status_success || s == rocblas_status_size_unchanged || s == rocblas_status_size_increased;
+}
+
+/// rocblas_set_workspace: hand a device buffer of `bytes` to the handle (user-owned: the caller frees it after the
+/// handle is destroyed or has been given another workspace).
+inline rocblas_status setWorkspace(rocblas_handle h, void* ptr, size_t bytes) { return rocblas_set_workspace(h, ptr, bytes); }
 
 } // namespace qmhip

@@ -40,7 +40,7 @@ what it was checked against when it is closed. Roadmap of the CUDA side: [QM_GPU
 | 8 | ECP matrix and gradient | `qm_gpu_ecp.cu` (649) | `create_qm_ecp_v1` | `check_qm_gpu_ecp.py` | 3, 4 |
 | 9 | Closing: full `ctest -L qm_gpu` on ROCm and CPU, docs (`QM_GPU_ROADMAP.md` ROCm statements, `GPU_PARITY_CUDA_ROCM.md`, CLAUDE.md of the directory), timing table for the RX 9060 XT | docs only | none | all of the above | 1-8 |
 
-Status: WP0 machine-tested (Nov 16, 2026); WP1 machine-tested (Nov 16, 2026, f/g shells on the device since WP2); WP2 machine-tested (Nov 17, 2026); WP3-WP9 open. Details: [QM_ROCM_STATUS.md](QM_ROCM_STATUS.md).
+Status: WP0 machine-tested (Nov 16, 2026); WP1 machine-tested (Nov 16, 2026, f/g shells on the device since WP2); WP2 machine-tested (Nov 17, 2026); WP3 machine-tested (Nov 17, 2026, RHF device loop; KS in it waits for WP5); WP4-WP9 open. Details: [QM_ROCM_STATUS.md](QM_ROCM_STATUS.md).
 
 WP3/WP4 may reuse the kernels of WP1/WP2 by `#include` of the HIP headers; a header shared by several packages is changed only by the package that created it, others report the need.
 
@@ -54,6 +54,8 @@ WP3/WP4 may reuse the kernels of WP1/WP2 by `#include` of the HIP headers; a hea
 - Namespace of the HIP copies is `qmhip` (not `qmgpu`): both plugins are opened with `RTLD_GLOBAL`, equal symbol names could shadow each other. All later packages use it.
 - `qm_gpu_backend.h` stays in `QM_HIP_HEADERS` (dependency of the HIP files); every package lists the headers its files include.
 - The test scripts compare the total energy to 8 decimals only, so ctest checks 1e-8 although the acceptance says 1e-9: each package also compares `E_elec` (10 decimals) of the CPU and the ROCm run by hand and records it in the status file. Changing the scripts (CUDA side too) is a TODO for the CUDA machine.
+- Rule from WP3: `__dadd_rn`/`__dsub_rn`/`__dmul_rn`/`__fma_rn` are plain operators in clang and hipcc fuses `a*b+c` by default (`-ffp-contract=fast-honor-pragmas`). A port that uses them keeps the rounding by local helpers under `#pragma clang fp contract(off)` and checks the ISA for `v_fma_f64` (as `qm_hip_scf.hip`). Only `cuda/qm_gpu_scf.cu` uses them in the QM files.
+- `-qm.gpu_scf auto` threshold (`gpu_scf_min_nbf` 200, set for CUDA): benzene (114 functions) is already faster on the ROCm device loop; the threshold stays until WP9 measures it on this card.
 
 ## Out of scope
 
