@@ -1278,6 +1278,17 @@ void launch_k_inversions(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, i
 void launch_k_storsions(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* idx_l, const double* erefhalf, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* virial = nullptr);
 void launch_k_xbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_X, const double* q_B, const double* acidity_X, const double* r_cut, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* virial = nullptr);
 void launch_k_hbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const int* idx_k, const int* elem_A, const int* elem_B, const double* q_H, const double* q_A, const double* q_B, const double* basicity_A, const double* basicity_B, const double* acidity_A, const double* acidity_B, const double* r_cut, const int* case_type, const int* nb_B_offset, const int* nb_B_count, const int* nb_B_flat, const int* acceptor_parent, const int* nb_C_offset, const int* nb_C_count, const int* nb_C_flat, const double* repz_B, const double* cx, const double* cy, const double* cz, double* grad, double* energy, double* e_triple, double* virial = nullptr);
+// revgfnff GPU hybrid M4 (Claude Generated, Nov 17, 2026): hb_coop_term and hb_qassist (gfnff_kernels.cu, contract there).
+// Parameters as FFWorkspace::HBCoopParams / HBQAssistParams (Bohr, Eh); virial != nullptr launches the VIRIAL instantiation.
+struct RevHBKernelParams {
+    int coop_on = 0, q_on = 0;
+    double k_seq = 0.0, k_dd = 0.0, k_aa = 0.0, kappa = 0.0, cos0 = 0.0, coop_beta = 0.0, coop_r0 = 0.0;
+    double strength_power = 0.0, k_dd_q = 0.0;
+    int coop_m = 1, q_m = 1;
+    double q_alpha = 0.0, q_r0 = 0.0;
+};
+void launch_k_rev_hb_triples(double* virial_q, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* tA, const int* tH, const int* tB, const double* rc, const double* Kq, const double* cx, const double* cy, const double* cz, const RevHBKernelParams& p, double* F, double* gFH, double* L, double* dLA, double* dLB, double* grad, double* energy_q);
+void launch_k_rev_hbcoop_pairs(double* virial_c, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* tA, const int* tH, const int* tB, const double* s, const double* qM, const double* F, const double* gFH, const double* L, const double* dLA, const double* dLB, const int* don_off, const int* don_list, const int* acc_off, const int* acc_list, const double* cx, const double* cy, const double* cz, const RevHBKernelParams& p, double* grad, double* energy_c);
 // gpu_box S1 (Nov 2026): virial != nullptr launches the VIRIAL instantiation (with a cell only for the PBC kernels above),
 // which also adds the atomic virial of the term into the 9 fixed-point slots at virial[0..8]; nullptr = the former kernel.
 void launch_k_dispersion(double* virial, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* idx_i, const int* idx_j, const double* C6, const double* r4r2ij, const double* r0_sq, const double* zetac6, const double* r_cut, const double* dc6dcn_ij, const double* dc6dcn_ji, const double* cx, const double* cy, const double* cz, double* dEdcn, double* grad, double* energy);

@@ -5313,6 +5313,253 @@ void launch_k_hbonds(bool pbc, dim3 grid, dim3 block, cudaStream_t stream, int n
 }
 
 // ============================================================================
+// revgfnff GPU hybrid M4 (Claude Generated, Nov 17, 2026, docs/REV_GFNFF_GPU.md section 9): hb_coop_term (component
+// hbcoop) and hb_qassist (component hbq) on the device. Same formulas as FFWorkspace::calcHBCoopImpl /
+// calcHBQAssistImpl (ff_workspace_gfnff.cpp, derivation there); the candidates are all donor-bonded triples of the
+// host H-bond list (FFWorkspace::exportRevHBCandidates), the w == 0 test replaces the r <= 1.25 r_cov filter of the
+// CPU builders (exactly the same pairs contribute). Both terms read geometry and per-triple constants only (raw
+// topology charges), so no dE/dCN and no dE/dq cross the seam.
+//
+// k_rev_hb_triples (one thread per candidate t): the per-bond factor of hbcoop, F_t = w exp(-beta (r - r0)) with dF/dx_H,
+//   and the linearity L_t with dL/dx_A, dL/dx_B, stored for the pair kernel (frame anchored on H, minimum image);
+//   and the whole hbq term of t (E = -K F_q L^m, gradient, virial).
+// k_rev_hbcoop_pairs (one thread per candidate t with F_t != 0): walks every pair the CPU builds with t in it
+//   (seq: t accepted by M = B_t, partner donated by M, or t donated by M = A_t, partner accepted; dd: both donated by
+//   M = A_t; aa: both accepted by M = B_t), sums dE/dF_t and dE/dL_t over the partners and writes t's own rows once;
+//   the angle factor G (kappa != 0) adds its H_t / M rows per pair. Each pair energy is counted by one member (seq: the
+//   accepted bond; dd, aa: the lower index). Fixed-point sums, so the result does not depend on the thread order.
+// ============================================================================
+template <bool VIRIAL>
+__global__ void k_rev_hb_triples(int n, const int* __restrict__ tA, const int* __restrict__ tH, const int* __restrict__ tB,
+                                 const double* __restrict__ rc, const double* __restrict__ Kq,
+                                 const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+                                 RevHBKernelParams p,
+                                 double* __restrict__ F, double* __restrict__ gFH, double* __restrict__ L,
+                                 double* __restrict__ dLA, double* __restrict__ dLB,
+                                 double* grad, double* energy_q, double* virial_q)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
+    constexpr double kn = 27.5;
+    constexpr double inv_sqrt_pi = 0.5641895835477563;
+    if (t < n) {
+        const int A = tA[t], H = tH[t], B = tB[t];
+        const double hx = cx[H], hy = cy[H], hz = cz[H];
+        double ax, ay, az, bx, by, bz;
+        micPlace(cx, cy, cz, A, hx, hy, hz, ax, ay, az);
+        micPlace(cx, cy, cz, B, hx, hy, hz, bx, by, bz);
+        const double dx = hx - bx, dy = hy - by, dz = hz - bz;   // dHB = x_H - x_B
+        const double r = sqrt(dx * dx + dy * dy + dz * dz);
+        const double rcovij = rc[t];
+        // the r filter of the CPU builders: w is exactly 0 beyond 1.22 r_cov (erf(-6) == -1), so nothing else is needed
+        if (r > 1.25 * rcovij) {
+            if (p.coop_on) F[t] = 0.0;
+        } else {
+        const double arg = -kn * (r - rcovij) / rcovij;
+        const double w = 0.5 * (1.0 + erf(arg));
+        // linearity L = (1 - cos(A-H...B))/2 and dc/dx_A, dc/dx_B
+        const double v1x = ax - hx, v1y = ay - hy, v1z = az - hz;
+        const double v2x = bx - hx, v2y = by - hy, v2z = bz - hz;
+        const double n1 = sqrt(v1x * v1x + v1y * v1y + v1z * v1z);
+        const double n2 = sqrt(v2x * v2x + v2y * v2y + v2z * v2z);
+        const double c = (v1x * v2x + v1y * v2y + v1z * v2z) / (n1 * n2);
+        const double Lt = 0.5 * (1.0 - c);
+        const double dcAx = v2x / (n1 * n2) - (c / (n1 * n1)) * v1x;
+        const double dcAy = v2y / (n1 * n2) - (c / (n1 * n1)) * v1y;
+        const double dcAz = v2z / (n1 * n2) - (c / (n1 * n1)) * v1z;
+        const double dcBx = v1x / (n1 * n2) - (c / (n2 * n2)) * v2x;
+        const double dcBy = v1y / (n1 * n2) - (c / (n2 * n2)) * v2y;
+        const double dcBz = v1z / (n1 * n2) - (c / (n2 * n2)) * v2z;
+        if (p.coop_on) {
+            const double ex = exp(-p.coop_beta * (r - p.coop_r0));
+            const double Ft = w * ex;
+            const double dw_dr = (w == 0.0) ? 0.0 : (inv_sqrt_pi * (-kn / rcovij) * exp(-arg * arg) - p.coop_beta * w) * ex;
+            F[t] = Ft;
+            L[t] = Lt;
+            gFH[3 * t] = (dw_dr / r) * dx; gFH[3 * t + 1] = (dw_dr / r) * dy; gFH[3 * t + 2] = (dw_dr / r) * dz;
+            dLA[3 * t] = -0.5 * dcAx; dLA[3 * t + 1] = -0.5 * dcAy; dLA[3 * t + 2] = -0.5 * dcAz;
+            dLB[3 * t] = -0.5 * dcBx; dLB[3 * t + 1] = -0.5 * dcBy; dLB[3 * t + 2] = -0.5 * dcBz;
+        }
+        const double K = p.q_on ? Kq[t] : 0.0;
+        if (K != 0.0 && w != 0.0) {
+            const double ex = exp(-p.q_alpha * (r - p.q_r0));
+            const double Fq = w * ex;
+            const double dF_dr = (inv_sqrt_pi * (-kn / rcovij) * exp(-arg * arg) - p.q_alpha * w) * ex;
+            double P = 1.0, dP_dL = 0.0;
+            if (p.q_m > 0) {
+                double Lm1 = 1.0;
+                for (int q = 1; q < p.q_m; ++q) Lm1 *= Lt;
+                P = Lm1 * Lt;
+                dP_dL = p.q_m * Lm1;
+            }
+            local_E = -K * Fq * P;
+            const double gf = -K * P * dF_dr / r;
+            double gHx = gf * dx, gHy = gf * dy, gHz = gf * dz;
+            double gBx = -gHx, gBy = -gHy, gBz = -gHz;
+            double gAx = 0.0, gAy = 0.0, gAz = 0.0;
+            if (p.q_m > 0) {
+                const double cL = -K * Fq * dP_dL * (-0.5);
+                gAx = cL * dcAx; gAy = cL * dcAy; gAz = cL * dcAz;
+                gBx += cL * dcBx; gBy += cL * dcBy; gBz += cL * dcBz;
+                gHx -= cL * (dcAx + dcBx); gHy -= cL * (dcAy + dcBy); gHz -= cL * (dcAz + dcBz);
+            }
+            add_grad(grad, A, gAx, gAy, gAz);
+            add_grad(grad, H, gHx, gHy, gHz);
+            add_grad(grad, B, gBx, gBy, gBz);
+            if constexpr (VIRIAL) {
+                vir.row(ax, ay, az, gAx, gAy, gAz);
+                vir.row(hx, hy, hz, gHx, gHy, gHz);
+                vir.row(bx, by, bz, gBx, gBy, gBz);
+            }
+        }
+        }   // r filter
+    }
+    blockReduceAddEnergy(local_E, energy_q);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial_q);
+}
+
+template <bool VIRIAL>
+__global__ void k_rev_hbcoop_pairs(int n, const int* __restrict__ tA, const int* __restrict__ tH, const int* __restrict__ tB,
+                                   const double* __restrict__ s, const double* __restrict__ qM,
+                                   const double* __restrict__ F, const double* __restrict__ gFH, const double* __restrict__ L,
+                                   const double* __restrict__ dLA, const double* __restrict__ dLB,
+                                   const int* __restrict__ don_off, const int* __restrict__ don_list,
+                                   const int* __restrict__ acc_off, const int* __restrict__ acc_list,
+                                   const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+                                   RevHBKernelParams p, double* grad, double* energy_c, double* virial_c)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+    [[maybe_unused]] typename GfnffVirOf<VIRIAL>::type vir;
+    const double Ft = (t < n) ? F[t] : 0.0;
+    if (t < n && Ft != 0.0) {
+        const int At = tA[t], Ht = tH[t], Bt = tB[t];
+        const double Lt = L[t];
+        const int m = p.coop_m;
+        double cF = 0.0, cL = 0.0;
+        // one pair (t, u) of the given motif around M; credit: t counts the pair energy
+        auto pair = [&](int u, int motif, int M, bool credit) {
+            const double Fu = F[u];
+            if (Fu == 0.0) return;
+            double k = (motif == 0) ? p.k_seq : (motif == 1) ? p.k_dd : p.k_aa;
+            const bool dd_q = (motif == 1 && p.k_dd_q != 0.0);
+            if (k == 0.0 && !dd_q) return;
+            if (p.strength_power != 0.0) {
+                const double ss = s[t] * s[u];
+                k *= (p.strength_power == 1.0) ? ss : pow(ss, p.strength_power);
+            }
+            if (dd_q) k += p.k_dd_q * qM[t] * qM[u];
+            // angle factor at M between H_t and H_u (seq, aa); 1 for dd
+            double G = 1.0, dG_dc = 0.0, cth = 0.0;
+            double mx = 0.0, my = 0.0, mz = 0.0, u1x = 0.0, u1y = 0.0, u1z = 0.0, u2x = 0.0, u2y = 0.0, u2z = 0.0;
+            double nu1 = 1.0, nu2 = 1.0;
+            if (motif != 1 && p.kappa != 0.0) {
+                mx = cx[M]; my = cy[M]; mz = cz[M];
+                double h1x, h1y, h1z, h2x, h2y, h2z;
+                micPlace(cx, cy, cz, Ht, mx, my, mz, h1x, h1y, h1z);
+                micPlace(cx, cy, cz, tH[u], mx, my, mz, h2x, h2y, h2z);
+                u1x = h1x - mx; u1y = h1y - my; u1z = h1z - mz;
+                u2x = h2x - mx; u2y = h2y - my; u2z = h2z - mz;
+                nu1 = sqrt(u1x * u1x + u1y * u1y + u1z * u1z);
+                nu2 = sqrt(u2x * u2x + u2y * u2y + u2z * u2z);
+                cth = (u1x * u2x + u1y * u2y + u1z * u2z) / (nu1 * nu2);
+                const double d = cth - p.cos0;
+                G = exp(-p.kappa * d * d);
+                dG_dc = -2.0 * p.kappa * d * G;
+            }
+            const double Lu = L[u];
+            double P = 1.0, dP_dLt = 0.0;
+            if (m > 0) {
+                const double LL = Lt * Lu;
+                double LLm1 = 1.0;
+                for (int q = 1; q < m; ++q) LLm1 *= LL;
+                P = LLm1 * LL;
+                dP_dLt = m * LLm1 * Lu;
+            }
+            const double ww = Ft * Fu;
+            if (credit) local_E += k * ww * P * G;
+            cF += k * Fu * P * G;
+            if (m > 0) cL += k * ww * G * dP_dLt;
+            if (dG_dc != 0.0) {
+                const double cG = k * ww * P * dG_dc;
+                const double dcx = u2x / (nu1 * nu2) - (cth / (nu1 * nu1)) * u1x;
+                const double dcy = u2y / (nu1 * nu2) - (cth / (nu1 * nu1)) * u1y;
+                const double dcz = u2z / (nu1 * nu2) - (cth / (nu1 * nu1)) * u1z;
+                add_grad(grad, Ht, cG * dcx, cG * dcy, cG * dcz);
+                add_grad(grad, M, -cG * dcx, -cG * dcy, -cG * dcz);
+                if constexpr (VIRIAL) {
+                    vir.row(mx + u1x, my + u1y, mz + u1z, cG * dcx, cG * dcy, cG * dcz);
+                    vir.row(mx, my, mz, -cG * dcx, -cG * dcy, -cG * dcz);
+                }
+            }
+        };
+        // seq, t accepted by M = B_t: partners donated by M, excluding B donating back to A_t
+        for (int e = don_off[Bt]; e < don_off[Bt + 1]; ++e) {
+            const int u = don_list[e];
+            if (tB[u] != At) pair(u, 0, Bt, true);
+        }
+        // seq, t donated by M = A_t: partners accepted by M (the partner is the first bond of the pair)
+        for (int e = acc_off[At]; e < acc_off[At + 1]; ++e) {
+            const int u = acc_list[e];
+            if (Bt != tA[u]) pair(u, 0, At, false);
+        }
+        // dd: both donated by M = A_t
+        for (int e = don_off[At]; e < don_off[At + 1]; ++e) {
+            const int u = don_list[e];
+            if (u != t) pair(u, 1, At, t < u);
+        }
+        // aa: both accepted by M = B_t
+        for (int e = acc_off[Bt]; e < acc_off[Bt + 1]; ++e) {
+            const int u = acc_list[e];
+            if (u != t) pair(u, 2, Bt, t < u);
+        }
+        // t's own rows: cF dF/dx + cL dL/dx (dF/dx_B = -dF/dx_H, dL/dx_H = -(dL/dx_A + dL/dx_B))
+        if (cF != 0.0 || cL != 0.0) {
+            const double fHx = gFH[3 * t], fHy = gFH[3 * t + 1], fHz = gFH[3 * t + 2];
+            const double lAx = dLA[3 * t], lAy = dLA[3 * t + 1], lAz = dLA[3 * t + 2];
+            const double lBx = dLB[3 * t], lBy = dLB[3 * t + 1], lBz = dLB[3 * t + 2];
+            const double gAx = cL * lAx, gAy = cL * lAy, gAz = cL * lAz;
+            const double gBx = -cF * fHx + cL * lBx, gBy = -cF * fHy + cL * lBy, gBz = -cF * fHz + cL * lBz;
+            const double gHx = cF * fHx - cL * (lAx + lBx), gHy = cF * fHy - cL * (lAy + lBy), gHz = cF * fHz - cL * (lAz + lBz);
+            add_grad(grad, At, gAx, gAy, gAz);
+            add_grad(grad, Ht, gHx, gHy, gHz);
+            add_grad(grad, Bt, gBx, gBy, gBz);
+            if constexpr (VIRIAL) {
+                const double hx = cx[Ht], hy = cy[Ht], hz = cz[Ht];
+                double ax, ay, az, bx, by, bz;
+                micPlace(cx, cy, cz, At, hx, hy, hz, ax, ay, az);
+                micPlace(cx, cy, cz, Bt, hx, hy, hz, bx, by, bz);
+                vir.row(ax, ay, az, gAx, gAy, gAz);
+                vir.row(hx, hy, hz, gHx, gHy, gHz);
+                vir.row(bx, by, bz, gBx, gBy, gBz);
+            }
+        }
+    }
+    blockReduceAddEnergy(local_E, energy_c);
+    if constexpr (VIRIAL) blockReduceAddVirialFix(vir, virial_c);
+}
+
+void launch_k_rev_hb_triples(double* virial_q, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* tA, const int* tH,
+                             const int* tB, const double* rc, const double* Kq, const double* cx, const double* cy,
+                             const double* cz, const RevHBKernelParams& p, double* F, double* gFH, double* L, double* dLA,
+                             double* dLB, double* grad, double* energy_q)
+{
+    if (virial_q) k_rev_hb_triples<true><<<grid, block, 0, stream>>>(n, tA, tH, tB, rc, Kq, cx, cy, cz, p, F, gFH, L, dLA, dLB, grad, energy_q, virial_q);
+    else          k_rev_hb_triples<false><<<grid, block, 0, stream>>>(n, tA, tH, tB, rc, Kq, cx, cy, cz, p, F, gFH, L, dLA, dLB, grad, energy_q, nullptr);
+}
+
+void launch_k_rev_hbcoop_pairs(double* virial_c, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* tA, const int* tH,
+                               const int* tB, const double* s, const double* qM, const double* F, const double* gFH,
+                               const double* L, const double* dLA, const double* dLB, const int* don_off, const int* don_list,
+                               const int* acc_off, const int* acc_list, const double* cx, const double* cy, const double* cz,
+                               const RevHBKernelParams& p, double* grad, double* energy_c)
+{
+    if (virial_c) k_rev_hbcoop_pairs<true><<<grid, block, 0, stream>>>(n, tA, tH, tB, s, qM, F, gFH, L, dLA, dLB, don_off, don_list, acc_off, acc_list, cx, cy, cz, p, grad, energy_c, virial_c);
+    else          k_rev_hbcoop_pairs<false><<<grid, block, 0, stream>>>(n, tA, tH, tB, s, qM, F, gFH, L, dLA, dLB, don_off, don_list, acc_off, acc_list, cx, cy, cz, p, grad, energy_c, nullptr);
+}
+
+// ============================================================================
 // Claude Generated (Nov 2026, gpu_box S1): launch wrappers of the VIRIAL-templated kernels (same reason as above);
 // virial (energy8 for the tail) nullptr launches the former kernel.
 // ============================================================================

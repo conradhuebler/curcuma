@@ -4791,6 +4791,44 @@ void FFWorkspace::buildHBQAssistTriples()
     }
 }
 
+// Claude Generated (Nov 17, 2026, revgfnff GPU hybrid M4, docs/REV_GFNFF_GPU.md section 9): the geometry-independent
+// part of buildHBCoopPairs and buildHBQAssistTriples for the device kernels. Every donor-bonded triple (cases 2-4) is a
+// candidate; the CPU r <= 1.25 r_cov filter is not applied here because a filtered triple has w == 0 exactly, which the
+// device kernels test per step (a pair with one w == 0 bond is skipped on the CPU as well).
+void FFWorkspace::exportRevHBCandidates(RevHBCandidates& out) const
+{
+    out = RevHBCandidates();
+    for (auto* v : { &out.A, &out.H, &out.B }) v->reserve(m_hbonds.size());
+    for (auto* v : { &out.rc, &out.s, &out.qM, &out.K }) v->reserve(m_hbonds.size());
+    static const std::vector<double>& rcov_base = GFNFFParameters::covalent_rad_d3;
+    constexpr double rcov_43 = 4.0 / 3.0;
+    constexpr double rcov_scal = 1.78;
+    for (const auto& hb : m_hbonds) {
+        if (hb.case_type < 2)
+            continue;
+        double s = 1.0;   // buildHBCoopPairs, statement for statement
+        if (m_hbcoop.strength_power != 0.0) {
+            using namespace GFNFFParameters;
+            const double gs = (hb.case_type == 3) ? XHACI_COH : XHACI_GLOBABH;
+            s = std::clamp(hb.acidity_A * hb.basicity_B * hb.q_A * hb.q_B * gs / m_hbcoop.strength_ref, 0.0, 1.0);
+        }
+        const double qM = (m_hbcoop.k_dd_q != 0.0) ? hb.q_frag_A : 0.0;
+        double K = 0.0;   // buildHBQAssistTriples, statement for statement
+        if (m_hbq.enabled) {
+            const double dqB = std::max(0.0, -hb.q_B - m_hbq.q_acc0);
+            const double dqH = std::max(0.0, hb.q_H - m_hbq.q_don0);
+            K = m_hbq.k_acc * dqB + m_hbq.k_don * dqH;
+        }
+        out.A.push_back(hb.i);
+        out.H.push_back(hb.j);
+        out.B.push_back(hb.k);
+        out.rc.push_back(rcov_scal * rcov_43 * (rcov_base[m_atom_types[hb.j] - 1] + rcov_base[m_atom_types[hb.k] - 1]));
+        out.s.push_back(s);
+        out.qM.push_back(qM);
+        out.K.push_back(K);
+    }
+}
+
 void FFWorkspace::calcHBQAssist(int p)
 {
     if (m_want_virial)

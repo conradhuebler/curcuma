@@ -60,6 +60,7 @@ void FFWorkspace::setInteractionLists(GFNFFParameterSet&& params)
     m_coulombs = std::move(params.coulombs);
 
     m_hbonds = std::move(params.hbonds);
+    ++m_hb_list_version;  // M4 (Nov 17, 2026): device copy of the rev H-bond candidates is stale
     if (m_record_hb_energies)
         m_hb_triple_energy.assign(m_hbonds.size(), 0.0);
     m_xbonds = std::move(params.xbonds);
@@ -254,6 +255,7 @@ std::vector<GFNFFHBondEnergy> FFWorkspace::hydrogenBondEnergies() const
 void FFWorkspace::updateHBonds(const std::vector<GFNFFHydrogenBond>& hbonds)
 {
     m_hbonds = hbonds;
+    ++m_hb_list_version;  // M4 (Nov 17, 2026)
     if (m_record_hb_energies)
         m_hb_triple_energy.assign(m_hbonds.size(), 0.0);
     // Re-partition HB ranges only
@@ -534,10 +536,11 @@ double FFWorkspace::calculateSingle(bool gradient)
     if (m_method_type == FFMethodType::GFN_FF && m_hbond_enabled && hbCooperativityActive())
         computeHBCooperativityCounts();
     // adjacent-pair cooperativity term (Claude Generated, Nov 2026): the pair list of the current geometry
-    if (m_method_type == FFMethodType::GFN_FF && m_hbond_enabled && m_hbcoop.enabled)
+    // M4 (Nov 17, 2026): with setHostSkipHBTerms the GPU hybrid evaluates hbcoop and hbq on the device
+    if (m_method_type == FFMethodType::GFN_FF && m_hbond_enabled && m_hbcoop.enabled && !m_host_skip_hb_terms)
         buildHBCoopPairs();
     // charge-assisted H-bond term (Claude Generated, Nov 2026, rev-gfnff, opt-in): the triple list of the current geometry
-    if (m_method_type == FFMethodType::GFN_FF && m_hbond_enabled && m_hbq.enabled)
+    if (m_method_type == FFMethodType::GFN_FF && m_hbond_enabled && m_hbq.enabled && !m_host_skip_hb_terms)
         buildHBQAssistTriples();
     // ion-pair contact term (Claude Generated, Nov 12, 2026, rev-gfnff, opt-in): the pair list is a constant of the
     // topology (built once), the contact counts N_AB belong to the current geometry
@@ -762,11 +765,11 @@ void FFWorkspace::executeGFNFF(int p)
         t = tic(); calcBATM(p); timings.batm = toc(t);
     }
     // adjacent-H-bond cooperativity (Claude Generated, Nov 2026, rev-gfnff): own component, pairs built in calculate()
-    if (m_hbcoop.enabled && !m_hbcoop_pairs.empty()) {
+    if (m_hbcoop.enabled && !m_hbcoop_pairs.empty() && !m_host_skip_hb_terms) {
         t = tic(); calcHBCoop(p); timings.hbcoop = toc(t);
     }
     // charge-assisted H-bond term (Claude Generated, Nov 2026, rev-gfnff, opt-in): own component, triples built in calculate()
-    if (m_hbq.enabled && !m_hbq_tr.empty()) {
+    if (m_hbq.enabled && !m_hbq_tr.empty() && !m_host_skip_hb_terms) {
         t = tic(); calcHBQAssist(p); timings.hbq = toc(t);
     }
     // ion-pair contact term (Claude Generated, Nov 12, 2026, rev-gfnff, opt-in): own component, atom pairs built once per topology
@@ -1272,6 +1275,7 @@ void FFWorkspace::swapState(TopologyState& st)
     std::swap(m_nonbonded_reps, st.nonbonded_reps);
     std::swap(m_coulombs, st.coulombs);
     std::swap(m_hbonds, st.hbonds);
+    ++m_hb_list_version;  // M4 (Nov 17, 2026)
     std::swap(m_xbonds, st.xbonds);
     std::swap(m_atm_triples, st.atm_triples);
     std::swap(m_batm_triples, st.batm_triples);

@@ -504,6 +504,13 @@ public:
     /// uploaded only when it differs from the last upload. Call before prepareAndLaunchChargeIndependent().
     void setOverCoordValence(const std::vector<double>& val_i);
     bool overCoordOnDevice() const { return m_over_on; }
+    /// Claude Generated (Nov 17, 2026, revgfnff GPU hybrid M4, docs/REV_GFNFF_GPU.md section 9): evaluate hb_coop_term and
+    /// hb_qassist on the device (k_rev_hb_triples, k_rev_hbcoop_pairs; components hbcoop/hbq of energyComponents() and
+    /// deviceVirial()). Parameters as the host workspace's; call once before the first step, then upload the candidates
+    /// of every host H-bond list (uploadRevHBCandidates) before the step that uses it. CUDA only (Backend::has_rev_hybrid).
+    void setRevHBTerms(const FFWorkspace::HBCoopParams& coop, const FFWorkspace::HBQAssistParams& hbq);
+    void uploadRevHBCandidates(const FFWorkspace::RevHBCandidates& c);
+    bool revHBTermsOnDevice() const { return m_rev_hb_on; }
 
     /// Claude Generated (April 2026): Set unit cell for PBC minimum image convention.
     /// cell_bohr: 3×3 matrix (column-major, in Bohr). Uploads to GPU constant memory.
@@ -869,6 +876,7 @@ private:
     bool m_coulomb_pair_on_device = true;   ///< S2 (Nov 2026): device pair Coulomb; false in the periodic hybrid (host Ewald)
     bool m_bonded_on_device   = true;   ///< Nov 2026: false in the revgfnff hybrid (host bonded terms, setBondedOnDevice)
     bool m_rep_blend_on       = false;  ///< Nov 2026 (M3): rev-gfnff repulsion blend on the device (setRepulsionBlend)
+    bool m_rev_hb_on          = false;  ///< Nov 17, 2026 (M4): hbcoop/hbq on the device (setRevHBTerms)
     double m_rep_bo4_center = 0.0, m_rep_bo4_width = 0.0, m_rep_bo5_center = 0.0, m_rep_bo5_width = 0.0;
     // Nov 17, 2026 (M2): rev-gfnff E_over on the device (setOverCoordination)
     bool   m_over_on = false;

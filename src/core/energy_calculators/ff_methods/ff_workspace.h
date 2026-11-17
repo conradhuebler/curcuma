@@ -887,6 +887,24 @@ public:
     /// bond list); calls prepareShareCaps(), whose member m_rev_share_cap every reader recomputes before use. Empty when
     /// the rev per-atom tables are not set.
     void overCoordinationValence(std::vector<double>& val_i);
+    /// Claude Generated (Nov 17, 2026, revgfnff GPU hybrid M4, docs/REV_GFNFF_GPU.md section 9): true = the device
+    /// evaluates hb_coop_term and hb_qassist (k_rev_hb_triples / k_rev_hbcoop_pairs), so this workspace neither builds
+    /// their lists nor runs calcHBCoop/calcHBQAssist. The HB list stays here (HB CN, export below). Default false.
+    void setHostSkipHBTerms(bool v) { m_host_skip_hb_terms = v; }
+    bool hostSkipHBTerms() const { return m_host_skip_hb_terms; }
+    /// Counter raised whenever m_hbonds is replaced (setInteractionLists, updateHBonds, react corner swap); the GPU
+    /// hybrid re-uploads its device copy of the rev H-bond candidates when it changes (Claude Generated, Nov 17, 2026).
+    unsigned long hbListVersion() const { return m_hb_list_version; }
+    /// Donor-bonded candidates (cases 2-4) of m_hbonds with the per-triple constants of hb_coop_term and hb_qassist,
+    /// in list order (Claude Generated, Nov 17, 2026, M4). Same statements as buildHBCoopPairs/buildHBQAssistTriples:
+    /// rc = 1.78 * 4/3 (r_D3(H) + r_D3(B)) (Bohr), s = clamped strength weight (1 with strength_power 0), qM = q_frag_A
+    /// (0 with k_dd_q 0), K = hbq prefactor (0 with hb_qassist off). Geometry-independent: the w(r) filter of the two
+    /// CPU builders is the w == 0 test of the device kernels.
+    struct RevHBCandidates {
+        std::vector<int> A, H, B;
+        std::vector<double> rc, s, qM, K;
+    };
+    void exportRevHBCandidates(RevHBCandidates& out) const;
 
     // === Main calculation ===
 
@@ -1419,6 +1437,8 @@ private:
     bool m_host_hybrid = false;   ///< Nov 2026: host part of the revgfnff GPU hybrid (setHostHybridTerms)
     bool m_host_skip_repulsion = false;   ///< Nov 2026 (M3): repulsion on the device in the hybrid (setHostSkipRepulsion)
     bool m_host_skip_over = false;        ///< Nov 17, 2026 (M2): E_over on the device in the hybrid (setHostSkipOverCoordination)
+    bool m_host_skip_hb_terms = false;    ///< Nov 17, 2026 (M4): hbcoop/hbq on the device in the hybrid (setHostSkipHBTerms)
+    unsigned long m_hb_list_version = 0;  ///< Nov 17, 2026 (M4): raised whenever m_hbonds is replaced (hbListVersion)
 
     // === Method type (set by setInteractionLists) ===
     FFMethodType m_method_type = FFMethodType::GFN_FF;

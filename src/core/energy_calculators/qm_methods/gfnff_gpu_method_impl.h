@@ -255,6 +255,10 @@ private:
     GeoGradMatrix    m_host_rev_grad;        ///< N x 3, Eh/Bohr; pre-allocated before the device init
     bool             m_rev_over_on_device = false;   ///< Nov 17, 2026 (M2): E_over on the device (PARAM rev_gpu_over)
     std::vector<double> m_rev_over_val;               ///< Nov 17, 2026 (M2): val_i of the step (FFWorkspace::overCoordinationValence)
+    // Claude Generated (Nov 17, 2026, M4, docs/REV_GFNFF_GPU.md section 9): hb_coop_term / hb_qassist on the device
+    // (PARAM rev_gpu_hb); the candidates follow the host H-bond list (FFWorkspace::hbListVersion()).
+    bool             m_rev_hb_device = false;
+    unsigned long    m_revhb_version = ~0ul;
     // Claude Generated (Nov 2026, GPU frag-charge placement, docs/FRAG_CHARGE_MODEL.md "GPU"): a charged
     // multi-fragment system whose frag_charge_model ensemble plan is ONE variant of weight 1 runs on the device with
     // that variant's fragment override (the ensemble energy is then exactly the variant's); the reference-rule
@@ -967,6 +971,19 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
                 }
             }
             ws->setHostSkipOverCoordination(m_rev_over_on_device);
+            // Claude Generated (Nov 17, 2026, M4, docs/REV_GFNFF_GPU.md section 9): hb_coop_term and hb_qassist on the
+            // device (PARAM rev_gpu_hb, default true). Both read geometry and per-triple constants of the host H-bond list
+            // only (raw topology charges, no CN, no EEQ charge), so nothing crosses the seam but the candidate list, which
+            // is re-uploaded whenever the host list changes. false = M3 (host terms).
+            m_rev_hb_device = false;
+            m_revhb_version = ~0ul;
+            if constexpr (Backend::has_rev_hybrid) {
+                if (m_gfnff->revGpuHBRequested() && (ws->hbCoopTerm().enabled || ws->hbQAssist().enabled)) {
+                    m_gpu_workspace->setRevHBTerms(ws->hbCoopTerm(), ws->hbQAssist());
+                    m_rev_hb_device = m_gpu_workspace->revHBTermsOnDevice();
+                    ws->setHostSkipHBTerms(m_rev_hb_device);
+                }
+            }
             m_host_rev_grad = GeoGradMatrix::Zero(static_cast<int>(m_atom_types.size()), 3);
             // result(), not info(): visible at verbosity 1, where the cli test greps for it
             if (m_rev_over_on_device)
@@ -978,6 +995,8 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
             else
                 CurcumaLogger::result("rev-gfnff GPU hybrid: CN, EEQ, Coulomb, dispersion, H/X-bonds and BATM on the device; bonded terms, "
                                         "repulsion blend, over-coordination and the rev H-bond terms on the host (docs/REV_GFNFF_GPU.md)");
+            if (m_rev_hb_device)   // M4 (Nov 17, 2026)
+                CurcumaLogger::result("rev-gfnff GPU hybrid: hb_coop_term and hb_qassist on the device (rev_gpu_hb)");
         }
     }
 
@@ -1837,6 +1856,26 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         if (m_rev_hybrid && m_rev_over_on_device) {
             m_gfnff->getWorkspace()->overCoordinationValence(m_rev_over_val);
             m_gpu_workspace->setOverCoordValence(m_rev_over_val);
+        }
+    }
+    // Claude Generated (Nov 17, 2026, M4): the device hbcoop/hbq candidates follow the host H-bond list (refreshed by the
+    // HB/XB step above); an unchanged list (same version) is not re-uploaded.
+    if constexpr (Backend::has_rev_hybrid) {
+        if (m_rev_hb_device) {
+            FFWorkspace* ws = m_gfnff->getWorkspace();
+            if (ws->hbListVersion() != m_revhb_version) {
+                const auto t_up0 = std::chrono::high_resolution_clock::now();
+                FFWorkspace::RevHBCandidates cand;
+                ws->exportRevHBCandidates(cand);
+                const auto t_up1 = std::chrono::high_resolution_clock::now();
+                m_gpu_workspace->uploadRevHBCandidates(cand);
+                m_revhb_version = ws->hbListVersion();
+                static const bool up_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+                if (up_log)   // diagnostics only (STEPPHASE), Nov 17, 2026
+                    fmt::print(stderr, "REVHBUP n={} export={:.3f} upload={:.3f}\n", cand.A.size(),
+                               std::chrono::duration<double, std::milli>(t_up1 - t_up0).count(),
+                               std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_up1).count());
+            }
         }
     }
     m_gpu_workspace->prepareAndLaunchChargeIndependent(gradient);
@@ -2853,8 +2892,8 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         if (rh) {
             rep.over_coord   = comp.over_coord + hc.over_coord;   // M2: device E_over (0 when it runs on the host)
             rep.sqe_hardness = hc.sqe_hardness;
-            rep.hbcoop       = hc.hbcoop;
-            rep.hbq          = hc.hbq;
+            rep.hbcoop       = hc.hbcoop + comp.hbcoop;   // M4 (Nov 17, 2026): one of the two is 0 (rev_gpu_hb)
+            rep.hbq          = hc.hbq + comp.hbq;
             rep.ionq2        = hc.ionq2;
         }
         rep.hbond         = comp.hbond;

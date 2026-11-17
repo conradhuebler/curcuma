@@ -740,6 +740,54 @@
    "description": "comment line: H2 equilibrium bond length 0.741 A"
   },
   {
+   "id": "dimethoxycyclohexane-r2scan3c-frames2",
+   "class": "ensembles",
+   "file": "ensembles/dimethoxycyclohexane-r2scan3c-frames2.xyz",
+   "format": "xyz",
+   "formula": "C8H16O2",
+   "natoms": 26,
+   "frames": 2,
+   "charge": 0,
+   "spin": 0,
+   "role": "ensemble",
+   "size_bytes": 4221,
+   "sha256": "91f213c2eb9b17a79b31a8e3d4ac32c0663c0ab6757eaae5e510510e719c1dd2",
+   "provenance": {
+    "kind": "optimized",
+    "program": "ORCA",
+    "version": "6.0.0",
+    "method": "r2SCAN-3c",
+    "convergence": "TightOpt TightSCF",
+    "description": "trans-1,2-dimethoxycyclohexane, diaxial (O-C-C-O 171 deg) and diequatorial (65 deg) chair, OMe anti to the ring. r2SCAN-3c TightOpt TightSCF geometries for the sugar torsion work (docs/REV_GFNFF_SUGAR_TORSION.md); energies in Eh in the comment lines and in the evidence JSON; starting structures cut out of the DLPNO glucoside chairs (bGlu_crest_k20, aGlu_crest_k3, bGlu_crest_k32) resp. built with obabel --gen3d, then optimised with ORCA 6.0.0.",
+    "evidence": "test_cases/reference_data/anomeric_models/anomeric_models_r2scan3c.json"
+   },
+   "description": "trans-1,2-dimethoxycyclohexane, diaxial (O-C-C-O 171 deg) and diequatorial (65 deg) chair, OMe anti to the ring. Model compound for docs/REV_GFNFF_SUGAR_TORSION.md (Nov 13, 2026)."
+  },
+  {
+   "id": "dimethoxyethane-occo-scan-r2scan3c-frames7",
+   "class": "ensembles",
+   "file": "ensembles/dimethoxyethane-occo-scan-r2scan3c-frames7.xyz",
+   "format": "xyz",
+   "formula": "C4H10O2",
+   "natoms": 16,
+   "frames": 7,
+   "charge": 0,
+   "spin": 0,
+   "role": "ensemble",
+   "size_bytes": 9579,
+   "sha256": "b2a5047b91e1aa1ecb55251dc15d8133eaa82630518d082bd17340de370f4810",
+   "provenance": {
+    "kind": "optimized",
+    "program": "ORCA",
+    "version": "6.0.0",
+    "method": "r2SCAN-3c",
+    "convergence": "TightOpt TightSCF, relaxed scan of O-C-C-O 180..0 deg in 30 deg steps (C-O-C-C anti)",
+    "description": "1,2-dimethoxyethane, relaxed O-C-C-O scan 180, 150, 120, 90, 60, 30, 0 deg (frames 0..6); frames 1-6 are constrained scan points, not minima. r2SCAN-3c TightOpt TightSCF geometries for the sugar torsion work (docs/REV_GFNFF_SUGAR_TORSION.md); energies in Eh in the comment lines and in the evidence JSON; starting structures cut out of the DLPNO glucoside chairs (bGlu_crest_k20, aGlu_crest_k3, bGlu_crest_k32) resp. built with obabel --gen3d, then optimised with ORCA 6.0.0.",
+    "evidence": "test_cases/reference_data/anomeric_models/anomeric_models_r2scan3c.json"
+   },
+   "description": "1,2-dimethoxyethane, relaxed O-C-C-O scan 180, 150, 120, 90, 60, 30, 0 deg (frames 0..6); frames 1-6 are constrained scan points, not minima. Model compound for docs/REV_GFNFF_SUGAR_TORSION.md (Nov 13, 2026)."
+  },
+  {
    "id": "dimethyl-ether",
    "class": "small",
    "file": "small/dimethyl-ether.xyz",
@@ -1698,6 +1746,30 @@
    "needs_name": true
   },
   {
+   "id": "methoxytetrahydropyran-r2scan3c-frames6",
+   "class": "ensembles",
+   "file": "ensembles/methoxytetrahydropyran-r2scan3c-frames6.xyz",
+   "format": "xyz",
+   "formula": "C6H12O2",
+   "natoms": 20,
+   "frames": 6,
+   "charge": 0,
+   "spin": 0,
+   "role": "ensemble",
+   "size_bytes": 10015,
+   "sha256": "26537aefcc70ba2eab542b4cf060ec0f1704ffc9a8c4cfbfcc7fc0eff28140e3",
+   "provenance": {
+    "kind": "optimized",
+    "program": "ORCA",
+    "version": "6.0.0",
+    "method": "r2SCAN-3c",
+    "convergence": "TightOpt TightSCF",
+    "description": "2-methoxytetrahydropyran, 6 minima: axial OMe (phi(O5-C1-O1-CMe) +61 exo-anomeric, +160, -97 deg) and equatorial (+65, -65 exo-anomeric, -156 deg). r2SCAN-3c TightOpt TightSCF geometries for the sugar torsion work (docs/REV_GFNFF_SUGAR_TORSION.md); energies in Eh in the comment lines and in the evidence JSON; starting structures cut out of the DLPNO glucoside chairs (bGlu_crest_k20, aGlu_crest_k3, bGlu_crest_k32) resp. built with obabel --gen3d, then optimised with ORCA 6.0.0.",
+    "evidence": "test_cases/reference_data/anomeric_models/anomeric_models_r2scan3c.json"
+   },
+   "description": "2-methoxytetrahydropyran, 6 minima: axial OMe (phi(O5-C1-O1-CMe) +61 exo-anomeric, +160, -97 deg) and equatorial (+65, -65 exo-anomeric, -156 deg). Model compound for docs/REV_GFNFF_SUGAR_TORSION.md (Nov 13, 2026)."
+  },
+  {
    "id": "methyl-a-d-galactopyranoside",
    "class": "medium",
    "file": "medium/methyl-a-d-galactopyranoside.xyz",
@@ -2582,6 +2654,26 @@
    "description": "comment line: water C2v, r(OH)=0.9572 A"
   },
   {
+   "id": "water27-ohm-h2o6",
+   "class": "clusters",
+   "file": "clusters/water27-ohm-h2o6.xyz",
+   "format": "xyz",
+   "formula": "H13O7",
+   "natoms": 20,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 1759,
+   "sha256": "f2f2d589a9aa3213057d4f2e1bcf07277d3edcf1b3a6aa2f4a11ddc7df999e8d",
+   "provenance": {
+    "kind": "database",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset WATER27, structure OHmH2O6",
+    "description": "OH-(H2O)6 (20 atoms, q -1) of GMTKN55 WATER27; charged acceptor for hb_qassist and hb_coop_term (revgfnff GPU M4 test)"
+   },
+   "notes": "Copied unchanged from test_cases/GMTKN55-testset/WATER27/OHmH2O6/struc.xyz (scripts/fetch_testset.py fetch gmtkn55)"
+  },
+  {
    "id": "water8-cluster",
    "class": "clusters",
    "file": "clusters/water8-cluster.xyz",
@@ -2602,78 +2694,6 @@
    "aliases": [
     "water8_cluster"
    ]
-  },
-  {
-   "id": "methoxytetrahydropyran-r2scan3c-frames6",
-   "class": "ensembles",
-   "file": "ensembles/methoxytetrahydropyran-r2scan3c-frames6.xyz",
-   "format": "xyz",
-   "formula": "C6H12O2",
-   "natoms": 20,
-   "frames": 6,
-   "charge": 0,
-   "spin": 0,
-   "role": "ensemble",
-   "size_bytes": 10015,
-   "sha256": "26537aefcc70ba2eab542b4cf060ec0f1704ffc9a8c4cfbfcc7fc0eff28140e3",
-   "provenance": {
-    "kind": "optimized",
-    "program": "ORCA",
-    "version": "6.0.0",
-    "method": "r2SCAN-3c",
-    "convergence": "TightOpt TightSCF",
-    "description": "2-methoxytetrahydropyran, 6 minima: axial OMe (phi(O5-C1-O1-CMe) +61 exo-anomeric, +160, -97 deg) and equatorial (+65, -65 exo-anomeric, -156 deg). r2SCAN-3c TightOpt TightSCF geometries for the sugar torsion work (docs/REV_GFNFF_SUGAR_TORSION.md); energies in Eh in the comment lines and in the evidence JSON; starting structures cut out of the DLPNO glucoside chairs (bGlu_crest_k20, aGlu_crest_k3, bGlu_crest_k32) resp. built with obabel --gen3d, then optimised with ORCA 6.0.0.",
-    "evidence": "test_cases/reference_data/anomeric_models/anomeric_models_r2scan3c.json"
-   },
-   "description": "2-methoxytetrahydropyran, 6 minima: axial OMe (phi(O5-C1-O1-CMe) +61 exo-anomeric, +160, -97 deg) and equatorial (+65, -65 exo-anomeric, -156 deg). Model compound for docs/REV_GFNFF_SUGAR_TORSION.md (Nov 13, 2026)."
-  },
-  {
-   "id": "dimethoxycyclohexane-r2scan3c-frames2",
-   "class": "ensembles",
-   "file": "ensembles/dimethoxycyclohexane-r2scan3c-frames2.xyz",
-   "format": "xyz",
-   "formula": "C8H16O2",
-   "natoms": 26,
-   "frames": 2,
-   "charge": 0,
-   "spin": 0,
-   "role": "ensemble",
-   "size_bytes": 4221,
-   "sha256": "91f213c2eb9b17a79b31a8e3d4ac32c0663c0ab6757eaae5e510510e719c1dd2",
-   "provenance": {
-    "kind": "optimized",
-    "program": "ORCA",
-    "version": "6.0.0",
-    "method": "r2SCAN-3c",
-    "convergence": "TightOpt TightSCF",
-    "description": "trans-1,2-dimethoxycyclohexane, diaxial (O-C-C-O 171 deg) and diequatorial (65 deg) chair, OMe anti to the ring. r2SCAN-3c TightOpt TightSCF geometries for the sugar torsion work (docs/REV_GFNFF_SUGAR_TORSION.md); energies in Eh in the comment lines and in the evidence JSON; starting structures cut out of the DLPNO glucoside chairs (bGlu_crest_k20, aGlu_crest_k3, bGlu_crest_k32) resp. built with obabel --gen3d, then optimised with ORCA 6.0.0.",
-    "evidence": "test_cases/reference_data/anomeric_models/anomeric_models_r2scan3c.json"
-   },
-   "description": "trans-1,2-dimethoxycyclohexane, diaxial (O-C-C-O 171 deg) and diequatorial (65 deg) chair, OMe anti to the ring. Model compound for docs/REV_GFNFF_SUGAR_TORSION.md (Nov 13, 2026)."
-  },
-  {
-   "id": "dimethoxyethane-occo-scan-r2scan3c-frames7",
-   "class": "ensembles",
-   "file": "ensembles/dimethoxyethane-occo-scan-r2scan3c-frames7.xyz",
-   "format": "xyz",
-   "formula": "C4H10O2",
-   "natoms": 16,
-   "frames": 7,
-   "charge": 0,
-   "spin": 0,
-   "role": "ensemble",
-   "size_bytes": 9579,
-   "sha256": "b2a5047b91e1aa1ecb55251dc15d8133eaa82630518d082bd17340de370f4810",
-   "provenance": {
-    "kind": "optimized",
-    "program": "ORCA",
-    "version": "6.0.0",
-    "method": "r2SCAN-3c",
-    "convergence": "TightOpt TightSCF, relaxed scan of O-C-C-O 180..0 deg in 30 deg steps (C-O-C-C anti)",
-    "description": "1,2-dimethoxyethane, relaxed O-C-C-O scan 180, 150, 120, 90, 60, 30, 0 deg (frames 0..6); frames 1-6 are constrained scan points, not minima. r2SCAN-3c TightOpt TightSCF geometries for the sugar torsion work (docs/REV_GFNFF_SUGAR_TORSION.md); energies in Eh in the comment lines and in the evidence JSON; starting structures cut out of the DLPNO glucoside chairs (bGlu_crest_k20, aGlu_crest_k3, bGlu_crest_k32) resp. built with obabel --gen3d, then optimised with ORCA 6.0.0.",
-    "evidence": "test_cases/reference_data/anomeric_models/anomeric_models_r2scan3c.json"
-   },
-   "description": "1,2-dimethoxyethane, relaxed O-C-C-O scan 180, 150, 120, 90, 60, 30, 0 deg (frames 0..6); frames 1-6 are constrained scan points, not minima. Model compound for docs/REV_GFNFF_SUGAR_TORSION.md (Nov 13, 2026)."
   }
  ],
  "sets": [
