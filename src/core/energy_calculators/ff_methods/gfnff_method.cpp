@@ -11146,6 +11146,77 @@ std::vector<double> GFNFF::calculatePiBondOrders(
 
 // OVERLOAD 1: New signature (Claude Generated Jan 15, 2026) - accepts full TopologyInfo with pi_bond_orders
 // Claude Generated (March 2026): Native bond generator — returns Bond structs directly
+/**
+ * @brief rev-gfnff well form 'strength': bond-strength factor of the well depth (Claude Generated, Nov 18, 2026).
+ *
+ * GFN-FF's k_b is a force-constant parameter: the Gaussian well k_b exp(-alpha x^2) has the curvature 2 alpha |k_b|,
+ * so every factor that makes a bond STIFFER also makes it DEEPER. Stiffness and strength part ways in two textbook
+ * cases, and this function removes exactly those from the depth D = |k_b| g (the curvature keeps k_b):
+ *
+ *     g = 1 - p_pi * pit / n - p_ring3 * [3-ring],          n = clamp(Bond::rev_order, 1, 3)
+ *     pit = (n - 1) * ( c_i / max(V_i, c_i) + c_j / max(V_j, c_j) ) / 2,     V_i = sum_k (n_ik - 1)
+ *
+ * (a) pi bonds: |k_b| is linear in n, i.e. a pi bond is priced like a sigma bond; p_pi = 1 - E_pi/E_sigma (Pauling,
+ *     The Nature of the Chemical Bond, 3rd ed. 1960, ch. 3 and 7). The pi order is counted in LOCALISED pi bonds:
+ *     an atom with pi capacity c_i (one p orbital: 1; sp C/N: 2) cannot hold more than c_i pi bonds, so a pi valence
+ *     V_i above c_i (delocalisation: benzene 4/3, the inner atoms of a diene) is scaled back to c_i, never up.
+ *     Benzene counts 3 pi bonds, C60 30 for every isomer, butadiene 1.89 (the missing 0.11 p_pi k_b is the
+ *     conjugation energy; additivity of localised bond energies: Dewar & de Llano, J. Am. Chem. Soc. 91 (1969) 789;
+ *     Hess & Schaad, J. Am. Chem. Soc. 93 (1971) 305).
+ * (b) 3-rings: gfnff's ring factor ringf = 1 + 0.02 (6 - ring size)^2 raises |k_b| by 18 % for a 3-ring bond (stiff,
+ *     short), while the bent bond is WEAKER (Coulson & Moffitt, Philos. Mag. 40 (1949) 1; strain energy of
+ *     cyclopropane 27.5 kcal/mol). Only rings whose three atoms are C, N, O, Si, P or S: bridged metal and boron
+ *     "rings" are multi-centre bonds, not strained sigma rings.
+ *
+ * Topology constants (no geometry derivative). Not applied to anything but the well depth of rev_well_form strength.
+ */
+static void revStrengthDepthScale(std::vector<Bond>& bonds, const std::vector<int>& hybridization, int natoms,
+    double p_pi, double p_ring3)
+{
+    auto order = [](const Bond& b) { return std::min(3.0, std::max(1.0, b.rev_order)); };
+    std::vector<double> V(natoms, 0.0);
+    std::vector<int> Z(natoms, 0);
+    std::vector<std::vector<int>> nb(natoms);
+    for (const Bond& b : bonds) {
+        if (b.i < 0 || b.j < 0 || b.i >= natoms || b.j >= natoms)
+            continue;
+        V[b.i] += order(b) - 1.0;
+        V[b.j] += order(b) - 1.0;
+        Z[b.i] = b.z_i;
+        Z[b.j] = b.z_j;
+        nb[b.i].push_back(b.j);
+        nb[b.j].push_back(b.i);
+    }
+    auto capacity = [&](int i) {
+        const bool sp = i < static_cast<int>(hybridization.size()) && hybridization[i] == 1;
+        return (sp && (Z[i] == 6 || Z[i] == 7)) ? 2.0 : 1.0;
+    };
+    auto ring_element = [](int z) { return z == 6 || z == 7 || z == 8 || z == 14 || z == 15 || z == 16; };
+    for (Bond& b : bonds) {
+        b.rev_depth_scale = 1.0;
+        if (b.i < 0 || b.j < 0 || b.i >= natoms || b.j >= natoms)
+            continue;
+        const double n = order(b);
+        const double ci = capacity(b.i), cj = capacity(b.j);
+        const double pit = (n - 1.0) * 0.5 * (ci / std::max(V[b.i], ci) + cj / std::max(V[b.j], cj));
+        double g = 1.0 - p_pi * pit / n;
+        if (p_ring3 != 0.0 && ring_element(b.z_i) && ring_element(b.z_j)) {
+            bool ring3 = false;
+            for (int k : nb[b.i]) {
+                if (k == b.j || !ring_element(Z[k]))
+                    continue;
+                if (std::find(nb[b.j].begin(), nb[b.j].end(), k) != nb[b.j].end()) {
+                    ring3 = true;
+                    break;
+                }
+            }
+            if (ring3)
+                g -= p_ring3;
+        }
+        b.rev_depth_scale = std::max(0.1, g);   // guard: a depth must stay positive for any user value of the two p
+    }
+}
+
 std::vector<Bond> GFNFF::generateBondsNative(const TopologyInfo& topo_info) const
 {
     auto start_time = std::chrono::high_resolution_clock::now();
@@ -11235,6 +11306,12 @@ std::vector<Bond> GFNFF::generateBondsNative(const TopologyInfo& topo_info) cons
             }
         }
     }
+
+    // rev-gfnff G0 fourth design (Claude Generated, Nov 18, 2026): the bond-strength factor of rev_well_form strength.
+    // Only this form reads Bond::rev_depth_scale; fallbacks = the PARAM defaults (registry caveat, root CLAUDE.md).
+    if (m_parameters.value("rev_well_form", std::string("mg3")) == "strength")
+        revStrengthDepthScale(bonds, topo_info.hybridization, m_atomcount,
+            m_parameters.value("rev_well_strength_pi", 0.40), m_parameters.value("rev_well_strength_ring3", 0.12));
 
     auto end_time = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
@@ -16176,16 +16253,29 @@ void GFNFF::setupRevSettings()
         // stage 3b; gauss/mg/erfmorse are untouched by them, bit-for-bit.
         const std::string form = m_parameters.value("rev_well_form", std::string("mg3"));
         rv.well_form = (form == "mg") ? 1 : (form == "erfmorse") ? 2
-            : (form == "mg2") ? 3 : (form == "mg3") ? 4 : (form == "mixed") ? 5 : (form == "sigmapi") ? 6 : 0;
+            : (form == "mg2") ? 3 : (form == "mg3") ? 4 : (form == "mixed") ? 5 : (form == "sigmapi") ? 6
+            : (form == "strength") ? 7 : 0;
         if (form != "gauss" && form != "mg" && form != "erfmorse" && form != "mg2" && form != "mg3" && form != "mixed"
-            && form != "sigmapi")
+            && form != "sigmapi" && form != "strength")
             CurcumaLogger::warn(fmt::format(
-                "rev_well_form '{}' is not gauss|mg|erfmorse|mg2|mg3|mixed|sigmapi - using gauss", form));
+                "rev_well_form '{}' is not gauss|mg|erfmorse|mg2|mg3|mixed|sigmapi|strength - using gauss", form));
         // G0 third design (Claude Generated, Nov 18, 2026): the 'sigmapi' form. Fallbacks = the PARAM defaults
         // (registry caveat, root CLAUDE.md). Only read by form 6; every other form ignores the three values.
         rv.well_pi_weight = m_parameters.value("rev_well_pi_weight", 0.70);
         rv.well_switch_begin = m_parameters.value("rev_well_switch_begin", 0.20);
         rv.well_switch_end = m_parameters.value("rev_well_switch_end", 0.40);
+        if (rv.well_form == 7) {
+            // G0 fourth design 'strength' (Claude Generated, Nov 18, 2026): same core/tail as sigmapi, depth from
+            // Bond::rev_depth_scale (generateBondsNative reads the two PARAMs with the same fallbacks).
+            const double ppi = m_parameters.value("rev_well_strength_pi", 0.40);
+            const double pr3 = m_parameters.value("rev_well_strength_ring3", 0.12);
+            if (!(rv.well_switch_end > rv.well_switch_begin) || rv.well_switch_begin < 0.0)
+                throw std::runtime_error(fmt::format("rev_well_form strength: need 0 <= rev_well_switch_begin ({}) < "
+                                                     "rev_well_switch_end ({})", rv.well_switch_begin, rv.well_switch_end));
+            if (ppi < 0.0 || ppi >= 1.0 || pr3 < 0.0 || pr3 >= 0.5)
+                throw std::runtime_error(fmt::format("rev_well_form strength: need 0 <= rev_well_strength_pi ({}) < 1 and "
+                                                     "0 <= rev_well_strength_ring3 ({}) < 0.5", ppi, pr3));
+        }
         if (rv.well_form == 6) {
             if (!(rv.well_switch_end > rv.well_switch_begin) || rv.well_switch_begin < 0.0)
                 throw std::runtime_error(fmt::format("rev_well_form sigmapi: need 0 <= rev_well_switch_begin ({}) < "

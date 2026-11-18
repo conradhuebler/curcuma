@@ -138,6 +138,9 @@ set_tests_properties(cli_gfnff_12_rev_well_sigmapi PROPERTIES TIMEOUT 300 LABELS
 # identity with the dumped EEQ charges, Coulomb-only effect of scope phase2, FD gate, error messages.
 add_cli_test(gfnff 12_external_charges)
 set_tests_properties(cli_gfnff_12_external_charges PROPERTIES TIMEOUT 600 LABELS "gfnff;charges")
+# Claude Generated (Nov 18, 2026): rev_well_form strength, G0 fourth bond-well design (docs/REV_GFNFF_STAGE3A.md 2.9)
+add_cli_test(gfnff 13_rev_well_strength)
+set_tests_properties(cli_gfnff_13_rev_well_strength PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
 # Claude Generated (Oct 2026): the ensemble with hundreds of fragments - bounded memory (no full enumeration of the
 # charge distributions), index-free carrier, equality with the former enumeration, variant memory budget.
 add_cli_test(gfnff 08_frag_charge_many_fragments)

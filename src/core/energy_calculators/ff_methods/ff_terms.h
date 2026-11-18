@@ -127,6 +127,13 @@ struct Bond {
     // unless rev_pi_excess_electron fires). A topology constant; the mg3 well blends towards
     // the pair's pi-excess row with weight min(1, y). rev_order is left untouched.
     double rev_pi_excess = 0.0;
+    // rev-gfnff G0 fourth design 'strength' (Claude Generated, Nov 18, 2026; docs/REV_GFNFF_STAGE3A.md 2.9): the
+    // bond-strength factor g of the well depth, D = |k_b| g with
+    //     g = 1 - p_pi * pit / n - p_ring3 * [bond in a 3-ring of C/N/O/Si/P/S],
+    //     pit = (n - 1) * (c_i / max(V_i, c_i) + c_j / max(V_j, c_j)) / 2,  V_i = sum_k (n_ik - 1),
+    // n the continuous bond order, c_i the pi-bond capacity of atom i (2 for sp C/N, else 1). 1 = not set (every
+    // form but 'strength'). A TOPOLOGY constant like rev_order: no geometry derivative. GFNFF::generateBondsNative.
+    double rev_depth_scale = 1.0;
     // rev-gfnff (Claude Generated, Oct 17, 2026; test_cases/revgfnff_pw_md/5c): true for a FADING
     // well, i.e. the frozen copy of a broken bond's well that appendFadingWells() puts into a corner.
     // Read only by calcBonds() under -gfnff.rev_fading_well_weight (the copy is then weighted by w).

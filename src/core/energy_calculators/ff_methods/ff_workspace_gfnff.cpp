@@ -3213,7 +3213,7 @@ void FFWorkspace::prepareWellForms()
             const auto& st = m_rev_well_stamp[p];
             if (st[0] != b.fc || st[1] != b.exponent
                 || st[2] != static_cast<double>(b.z_i) || st[3] != static_cast<double>(b.z_j)
-                || st[4] != b.rev_order || st[5] != b.rev_pi_excess) {
+                || st[4] != ((m_rev.well_form == 7) ? b.rev_depth_scale : b.rev_order) || st[5] != b.rev_pi_excess) {
                 same = false;
                 break;
             }
@@ -3227,8 +3227,11 @@ void FFWorkspace::prepareWellForms()
         const Bond& b = m_bonds[p];
         m_rev_well_stamp[p] = { b.fc, b.exponent, static_cast<double>(b.z_i),
                                 static_cast<double>(b.z_j),
-                                (m_rev.well_order_override >= 0.0) ? m_rev.well_order_override
-                                                                   : b.rev_order,
+                                // form 7 ('strength', Nov 18, 2026): the depth depends on the order only through
+                                // Bond::rev_depth_scale, so that is the stamp entry (no new member, no layout change)
+                                (m_rev.well_form == 7) ? b.rev_depth_scale
+                                : (m_rev.well_order_override >= 0.0) ? m_rev.well_order_override
+                                                                     : b.rev_order,
                                 b.rev_pi_excess };
     }
     m_rev_well.assign(nb, RevWellPar{});
@@ -3241,7 +3244,8 @@ void FFWorkspace::prepareWellForms()
     // pairs only; every other bond is skipped here, keeps form 0 and is therefore the delivered Gaussian, bitwise.
     // sigmapi (form 6, Nov 18, 2026): the pairs of rev_well_mixed_pairs (default H-O) keep the 'mixed' well (the v3 H-O
     // rows at the Gaussian depth, with the HB softening) as their equilibrium core; every other bond takes form 6.
-    const bool mixed = (m_rev.well_form == 5) || (m_rev.well_form == 6);
+    // strength (form 7, Nov 18, 2026): as sigmapi, with the depth D = |k_b| * Bond::rev_depth_scale.
+    const bool mixed = (m_rev.well_form == 5) || (m_rev.well_form == 6) || (m_rev.well_form == 7);
     const bool order_keyed = (m_rev.well_form == 4) || mixed;
     for (int p = 0; p < nb; ++p) {
         const Bond& b = m_bonds[p];
@@ -3257,17 +3261,23 @@ void FFWorkspace::prepareWellForms()
         // curvature 2 D a^2 = 2 alpha |k_b| = the Gaussian's at r0), p2 = R_cov = rcov_i + rcov_j, the length that scales
         // the stretch u = (r - r0)/R_cov: GFN-FF covalent radii (element constants, the ones the rev react scan uses),
         // so u has no hidden geometry dependence (a topology r0 would carry the CN of the set-up geometry).
-        const bool mixed_pair6 = (m_rev.well_form == 6)
+        const bool form67 = (m_rev.well_form == 6) || (m_rev.well_form == 7);
+        const bool mixed_pair6 = form67
             && std::find(m_rev.well_mixed_pairs.begin(), m_rev.well_mixed_pairs.end(),
                          std::make_pair(std::min(b.z_i, b.z_j), std::max(b.z_i, b.z_j))) != m_rev.well_mixed_pairs.end();
-        if (m_rev.well_form == 6 && !mixed_pair6) {
+        if (form67 && !mixed_pair6) {
             const double kb6 = std::abs(b.fc);
             const int nat6 = static_cast<int>(m_rev.rcov.size());
             if (kb6 <= 0.0 || b.i >= nat6 || b.j >= nat6 || !(m_rev.rcov[b.i] + m_rev.rcov[b.j] > 0.0))
                 continue;                               // form stays 0 -> the Gaussian
             const double ord6 = (m_rev.well_order_override >= 0.0) ? m_rev.well_order_override : b.rev_order;
             const double n6 = std::min(3.0, std::max(1.0, ord6));
-            const double D6 = kb6 * (1.0 + m_rev.well_pi_weight * (n6 - 1.0)) / n6;
+            // G0 fourth design 'strength' (Claude Generated, Nov 18, 2026): D = |k_b| g, g = Bond::rev_depth_scale
+            // (localised-pi and 3-ring bond-strength factor, a topology constant; revStrengthDepthScale in
+            // gfnff_method.cpp has the equation and the literature). Evaluated by the form-6 code path: same Gaussian
+            // core, switch and Morse tail, only D differs. rev_well_order_override does not act on g.
+            const double D6 = (m_rev.well_form == 7) ? kb6 * b.rev_depth_scale
+                                                     : kb6 * (1.0 + m_rev.well_pi_weight * (n6 - 1.0)) / n6;
             m_rev_well[p] = RevWellPar{ D6, std::sqrt(b.exponent * kb6 / D6), m_rev.rcov[b.i] + m_rev.rcov[b.j], 6 };
             continue;
         }

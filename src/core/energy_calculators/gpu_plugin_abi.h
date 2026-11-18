@@ -53,10 +53,11 @@
 //     Claude Generated).
 // 13 = Nov 18, 2026, external charges (GFNFF gained m_ext_charges, a unique_ptr<GFNFFExternalCharges>; sizeof(GFNFF)
 //     changes and the plugin allocates GFNFF itself). Claude Generated.
+// 14 = Nov 18, 2026, G0 fourth well design 'strength' (Bond gained rev_depth_scale; Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 13
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 14
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

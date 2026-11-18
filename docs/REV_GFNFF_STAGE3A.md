@@ -921,6 +921,62 @@ was derived from (FD 3.7e-4 Eh/A); R_cov removes it. Not tested: MD beyond one 2
 mg3), periodic cells and the virial (code path shared with mg3, not measured), ROCm, react mode, metals beyond MOR41/MB16-43/ALK8/
 AL2X6, open shell. Human production testing pending.
 
+### 2.9 G0 fourth design: the `strength` well form (Nov 18, 2026, 🤖 AI-generated, ⚙️ machine-tested, OPT-IN, default stays `mg3`)
+
+`-gfnff.rev_well_form strength`. Core, switch and tail of `sigmapi` (2.8) unchanged; only the depth differs. Two PARAMs
+(`rev_well_strength_pi` 0.40, `rev_well_strength_ring3` 0.12) plus the two switch values of 2.8:
+
+    D = |k_b| g,   g = 1 - p_pi pit/n - p_ring3 [bond in a 3-ring of C/N/O/Si/P/S]
+    pit = (n - 1) (c_i/max(V_i, c_i) + c_j/max(V_j, c_j))/2,   V_i = sum_k (n_ik - 1),   c_i = 1 (2 for sp C/N)
+
+**Cause (measured).** GFN-FF's k_b is a force-constant parameter: the Gaussian's curvature is 2 alpha |k_b|, so whatever
+makes a bond stiffer makes it deeper. Where stiffness and strength part ways the depth is wrong in a known direction:
+(a) pi bonds are priced like sigma bonds (|k_b| linear in n; W4-11 atomisation errors, Gaussian well, + = overbound: C2H4
++37, C2H2 +146, HCN +117, N2 +50 kcal/mol); (b) the ring factor 1 + 0.02 (6 - ring size)^2 deepens a 3-ring bond by 18 %
+although the bent bond is weaker (ISO34 propene -> cyclopropane -28, acetaldehyde-type -> oxirane -40). mg3 repaired the
+depth from rigid first-bond dissociation scans against a charge-frozen rest; with relaxed EEQ charges the Coulomb energy of a
+polar bond is then counted twice: on W4-11 (n = 140) the depth mg3 adds per molecule follows the molecule's EEQ energy
+(slope +1.08, r = +0.41), mg3 is better than the Gaussian for the less polar half (MAD 52.9 against 67.4, n = 70) and worse
+for the polar half (86.7 against 70.4, n = 70; H2O +68, CO2 +201, H2CO +100). mg3's gain on MB16-43 is a shift of the mean
+(-321 -> +66) at a larger scatter (SD 417 -> 428, n = 43), the same on PA26, HEAVYSB11, ALKBDE10.
+
+**Why the pi order is saturated.** `sigmapi` scales sum(n - 1), which contains the Hueckel delocalisation (benzene 4.0,
+butadiene 2.2); the GFN-FF total energy has no conjugation energy to remove (CDIE20 signed error -4.1, n = 20), so the
+linear law destabilised every conjugated system. An atom has c_i p orbitals and cannot hold more than c_i localised pi bonds:
+a pi valence above c_i is scaled back, never up (benzene 3, C60 30 for every isomer, butadiene 1.89; the difference to 2 is
+the conjugation energy, 0.11 p_pi |k_b|/n ~ 4 kcal/mol). A normalisation in both directions (weak pi orders scaled up to a
+full bond) was emulated and rejected (YBDE18 +6, DC13 +13 against sigmapi). Emulated and rejected as well: a 4-ring term
+(regression coefficient -0.02 to +0.004), a lone-pair weakening of N-N/O-O/F-F single bonds (G2RC -9, FH51 -8, but YBDE18
++9, DC13 +9), a Pauling ionic term (helps MB16-43 only).
+
+**Parameters.** p_pi from a leave-one-set-out least-squares fit of the Gaussian-well reaction errors on 23 GMTKN55 sets
+(0.33-0.39 for every left-out set; class-A depth ratios of 2.8: 0.31); p_ring3 from the same fit (0.09-0.15 equivalent;
+0.153 = exact removal of the ring factor). Both are fitted to GMTKN55, unlike lambda of 2.8.
+
+Measured (n = reactions, MAD kcal/mol; `-cache_topology false`, one run per structure, closed shell):
+
+| set (n) | gfnff | mg3 | sigmapi | strength |
+|---|---:|---:|---:|---:|
+| ISO34 (34) / ISOL24 (24) / TAUT15 (15) / RSE43 (43) | 21.31 / 60.18 / 27.45 / 22.50 | 35.22 / 55.12 / 30.57 / 24.38 | 20.46 / 42.49 / 24.86 / 13.76 | 15.45 / 28.64 / 22.24 / 11.99 |
+| C60ISO (9) / CDIE20 (20) / ALK8 (8) | 19.64 / 5.42 / 59.09 | 26.81 / 6.65 / 60.55 | 28.24 / 11.16 / 60.21 | 21.17 / 2.71 / 60.60 |
+| DARC (14) / DC13 (13) / MB16-43 (43) / FH51 (51) / G2RC (25) / W4-11 (140) | 132.37 / 138.59 / 389.94 / 46.02 / 60.19 / 67.73 | 70.95 / 92.23 / 322.53 / 43.12 / 56.59 / 69.80 | 55.40 / 90.33 / 338.80 / 34.46 / 54.92 / 57.32 | 53.15 / 86.30 / 350.55 / 31.16 / 51.68 / 55.10 |
+| BH76 (76) / BHDIV10 (10) / BHPERI (26) / WCPT18 (18) / PX13 (13) / PArel (20) | 48.50 / 39.89 / 35.42 / 31.76 / 143.04 / 22.55 | 43.25 / 30.54 / 28.42 / 40.01 / 360.69 / 40.72 | 36.40 / 30.26 / 30.26 / 28.72 / 276.05 / 38.28 | 35.69 / 29.69 / 28.89 / 28.72 / 276.05 / 39.37 |
+| MOR41 (41) / S30L-CI (30) / HAL59 (59) / WATER27 (27) | 62.57 / 10.44 / 4.01 / 21.37 | 58.49 / 10.23 / 7.61 / 8.67 | 61.58 / 8.72 / 7.09 / 7.42 | 56.95 / 9.21 / 7.09 / 7.42 |
+
+Sets worse than gfnff + 0.05: 9 (7 with n >= 10: PX13, PArel, SIE4x4, HAL59, G21EA, SCONF +0.09, INV24 +0.07; with n < 10:
+C60ISO +1.54, ALK8 +1.51); mg3 23, sigmapi 10. Worse than mg3 + 0.05: 11 (MB16-43 +28.0, PA26 +5.5, HEAVYSB11 +3.1,
+ALKBDE10 +2.9, BSR36 +1.1, G21EA +0.8, SCONF +0.5, BHPERI +0.5, three sets by 0.05). Worse than sigmapi + 0.05: 7 (MB16-43
++11.8, IDISP +2.6 (n = 6), PArel +1.1, G21IP +0.9, S30L-CI +0.5, YBDE18 +0.4, ALK8 +0.4); better than sigmapi in 20 sets.
+Sugar DLPNO Spearman train/test 0.67/0.40 (= sigmapi; mg3 0.69/0.41, gfnff 0.67/0.39), conformer sets = sigmapi.
+Checks: default and gfnff bitwise against `release_cuda2` (16 structures x 2 methods, gradient md5, 1 thread); printed
+energies of gfnff, mg3 and sigmapi equal to the 2.8 arms (2627/2627 each); FD of the assembled surface (Richardson, h 1e-3 A,
+all 3N) at 7 structures incl. cyclopropane with one C-C stretched to 1.91 A, a pericyclic TS, SN2 and proton-transfer TS:
+worst 1.4e-10 Eh/A (mg3 control 1.0e-10); CUDA = CPU at 7 structures (|dE| <= 7e-13 Eh, |dg| <= 2.9e-13 Eh/A, `-gpu_strict
+true`); `Bond` gained `rev_depth_scale` (plugin ABI bump). Not tested: MD, react mode (the 3-ring flag and the pi valence
+change only at a topology rebuild, like the bond order), periodic cells, ROCm, open shell, metals beyond MOR41/MB16-43/ALK8/
+AL2X6, geometry optimisation (bonds below the switch keep the GFN-FF force, so minima of unstretched structures are those of
+`sigmapi`); the 3-ring term has no ctest (no three-membered ring in the structure library). Human production testing pending.
+
 ### 3.1 revgfnff with a periodic cell (Nov 10, 2026, 🤖 AI-generated, ⚙️ machine-tested)
 
 The static topology (`topology_mode constant`, the default, and `auto`) runs with an orthorhombic cell. Every rev
