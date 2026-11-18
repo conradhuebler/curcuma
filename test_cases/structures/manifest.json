@@ -1869,6 +1869,26 @@
    "description": "comment line: 4 isolated Na+/Cl- ions"
   },
   {
+   "id": "nh3-brf.hal59",
+   "class": "clusters",
+   "file": "clusters/nh3-brf.hal59.xyz",
+   "format": "xyz",
+   "formula": "BrFH3N",
+   "natoms": 6,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 660,
+   "sha256": "eef5eed3a96c37c2422d119f031d737756fecbb93b70825dc1091e8e9cc40c7d",
+   "provenance": {
+    "kind": "database",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset HAL59, structure NH3_FBr",
+    "description": "H3N...BrF halogen-bond complex (6 atoms, q 0) of GMTKN55 HAL59; N-Br 2.36 A counts as a bond in GFN-FF; probe of the revgfnff prototype K1/K2 switches (rev_share_halogen_donor, rev_over_exclude_halogen_pairs)"
+   },
+   "notes": "Coordinates copied unchanged from test_cases/GMTKN55-testset/HAL59/NH3_FBr/struc.xyz, comment line written by structlib.py add (scripts/fetch_testset.py fetch gmtkn55)"
+  },
+  {
    "id": "ozone",
    "class": "small",
    "file": "small/ozone.xyz",

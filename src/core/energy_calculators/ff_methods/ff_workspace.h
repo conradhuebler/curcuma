@@ -466,6 +466,15 @@ struct RevSettings {
     /// (IL16, S30L-CI 24/27/28, PArel, PA26, WATER27). Per-corner constant (bond list only), no
     /// chain rule. false = legacy (bit-identical to Option A). test_cases/revgfnff_share_onium/.
     bool share_onium_rule = true;
+    /// rev-gfnff stage 3a(ii) (Claude Generated, Nov 18, 2026, prototype K1, opt-in): a third acceptor
+    /// test of the donor rule (share_donor_rule). An N or O is a donor when a partner in this corner is a
+    /// period >= 3 element of groups 15-17 (P, S, Cl, As, Se, Br, ..., I) that carries MORE partners than
+    /// its nominal sigma valence: the lone pair of the N/O is the extra bond of a hypervalent (three-centre
+    /// four-electron) acceptor, as in the halogen-bonded NH3...BrF and H3N...IF complexes of HAL59, where
+    /// N-Br/N-I counts as a bond and N would otherwise get f = 3/4 on all four wells. Read only when
+    /// share_donor_rule is on; per-corner constant like the other donor tests (no chain rule).
+    /// false (default) = bitwise the state before. -gfnff.rev_share_halogen_donor.
+    bool share_halogen_donor = false;
     /// Claude Generated (Oct 17, 2026): uhf == 0 and (sum Z - charge) even; set per molecule by
     /// GFNFF::fillRevPerAtom(). Read only by the onium rule.
     bool closed_shell = true;
@@ -594,6 +603,13 @@ struct RevSettings {
     /// decision over_metal_pairs makes for E_over - the pair claims no valence, counts as no settled
     /// partner and its well keeps c = 1.
     bool share_metal_pairs = true;
+    /// Claude Generated (Nov 18, 2026, prototype K2, opt-in): pairs of N/O/F with Cl/Br/I do not enter the
+    /// E_over sums (GFNFFRepulsion::bo_mult 0, set in the repulsion list build like over_metal_pairs).
+    /// The b2 switch reads a halogen-bond contact N...X / F...I (2.3-2.9 A) as a sigma partner and charges
+    /// it as over-coordination (7 HAL59 reactions, ~40 kcal/mol error sum). Also removes the covalent
+    /// X-O/X-F bonds of the same element pairs from the sums. false (default) = bitwise the state before.
+    /// -gfnff.rev_over_exclude_halogen_pairs.
+    bool over_exclude_halogen_pairs = false;
     /// Claude Generated (Oct 17, 2026, TS calibration, test_cases/revgfnff_share_onium/REPORT_ts.md): weight
     /// every partner j in atom i's over-coordination sum by g_j = min(1, Val_j / bo_sum_j), the partner's own
     /// share factor on the b2 bond order (shareMinOne, C1). A migrating H between two heavy atoms has

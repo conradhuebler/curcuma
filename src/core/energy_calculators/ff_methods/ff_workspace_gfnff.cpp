@@ -3481,6 +3481,31 @@ void FFWorkspace::prepareShareCaps(bool fix_h)
             if (acceptor(b.i))
                 donor[b.j] = 1;
         }
+        // Claude Generated (Nov 18, 2026, prototype K1, RevSettings::share_halogen_donor, opt-in):
+        //   (c) a hypervalent acceptor - a period >= 3 element of main groups 15-17 that carries MORE
+        //       partners than its nominal sigma valence (Br in NH3...BrF: N and F against Val_Z 1) - makes
+        //       an N or O partner a donor. The N lone pair is the extra bond of the 3c-4e acceptor
+        //       (Pimentel-Rundle picture of the halogen-bond complex), so the N keeps all four wells at f = 1
+        //       instead of 3/4. Same corner bond list and nb_count as (a)/(b): a per-corner constant.
+        if (m_rev.share_halogen_donor) {
+            auto hyper_acceptor = [&](int j) {
+                const int Zj = m_atom_types[j];
+                if (Zj <= 10 || Zj > 86)
+                    return false;                             // period >= 3 only
+                const int grp = GFNFFParameters::periodic_group[Zj - 1];
+                return grp >= 5 && grp <= 7 && nb_count[j] > m_rev.valence[j] + 0.5;
+            };
+            auto n_or_o = [&](int i) { return m_atom_types[i] == 7 || m_atom_types[i] == 8; };
+            for (int p = 0; p < static_cast<int>(m_bonds.size()); ++p) {
+                const Bond& b = m_bonds[p];
+                if (b.i < 0 || b.j < 0 || b.i >= N || b.j >= N)
+                    continue;
+                if (n_or_o(b.i) && hyper_acceptor(b.j))
+                    donor[b.i] = 1;
+                if (n_or_o(b.j) && hyper_acceptor(b.i))
+                    donor[b.j] = 1;
+            }
+        }
     }
     // rev-gfnff stage 3a(ii), the ONIUM RULE (Claude Generated, Oct 17, 2026; RevSettings::
     // share_onium_rule). onium[i] is true for N with exactly 4 and O with exactly 3 partners in

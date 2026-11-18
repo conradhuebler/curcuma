@@ -131,6 +131,27 @@ std::vector<std::pair<int, int>> GFNFF::findInvalidPairValidityPairs(const Topol
                     donor[i] = 1;
                     break;
                 }
+        // Claude Generated (Nov 18, 2026, prototype K1): acceptor test (c) of FFWorkspace::prepareShareCaps(),
+        // RevSettings::share_halogen_donor - an N/O next to a period >= 3 group 15-17 atom with more partners
+        // than its nominal valence. Kept verbatim so the gate reads the same cap; the gate itself is opt-in.
+        if (m_rev_settings.share_halogen_donor) {
+            for (int i = 0; i < N; ++i) {
+                if (m_atoms[i] != 7 && m_atoms[i] != 8)
+                    continue;
+                for (int j : nb[i]) {
+                    if (j < 0 || j >= N)
+                        continue;
+                    const int Zj = m_atoms[j];
+                    if (Zj <= 10 || Zj > 86)
+                        continue;
+                    const int grp = GFNFFParameters::periodic_group[Zj - 1];
+                    if (grp >= 5 && grp <= 7 && static_cast<double>(nb[j].size()) > valz[j] + 0.5) {
+                        donor[i] = 1;
+                        break;
+                    }
+                }
+            }
+        }
     }
     std::vector<double> cap(N, 0.0), Val(N, 0.0);
     std::vector<char> deficient(N, 0);

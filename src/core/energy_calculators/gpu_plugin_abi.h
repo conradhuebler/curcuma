@@ -47,10 +47,12 @@
 // 10 = Nov 17, 2026, M2 (FFWorkspace gained m_host_skip_over and overCoordinationValence(); E_over on the device).
 //    and M4 (FFWorkspace gained m_host_skip_hb_terms, m_hb_list_version, exportRevHBCandidates; GFNFF reads
 //     PARAM rev_gpu_hb).
+// 11 = Nov 18, 2026, prototype K1/K2 (RevSettings, a member of FFWorkspace, gained share_halogen_donor and
+//     over_exclude_halogen_pairs).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 10
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 11
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

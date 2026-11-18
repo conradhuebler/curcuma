@@ -136,6 +136,17 @@ static inline bool is_transition_metal(int Z) {
            (Z >= 72 && Z <= 80);    // 5d series
 }
 
+/// Claude Generated (Nov 18, 2026, prototype K2): true for an element pair of a lone-pair end (N, O, F) and
+/// a heavy halogen (Cl, Br, I), in either order. Such a pair is left out of the rev-gfnff over-coordination
+/// sums when RevSettings::over_exclude_halogen_pairs is set: the b2 bond order of the halogen-bond contact
+/// N...X / F...I counts it as a sigma partner although the 3c-4e bond needs no extra valence.
+static inline bool revHalogenOverPair(int Zi, int Zj)
+{
+    auto lp = [](int Z) { return Z == 7 || Z == 8 || Z == 9; };
+    auto hx = [](int Z) { return Z == 17 || Z == 35 || Z == 53; };
+    return (lp(Zi) && hx(Zj)) || (lp(Zj) && hx(Zi));
+}
+
 // =============================================================================
 // printGFNFFEnergyReport — unified verbosity-2 output for CPU and GPU paths
 // Claude Generated (May 2026)
@@ -14268,6 +14279,10 @@ std::pair<std::vector<GFNFFRepulsion>, std::vector<GFNFFRepulsion>> GFNFF::gener
             // over-coordination sums (RevSettings::over_metal_pairs).
             r.bo_mult = (m_rev_settings.over_metal_pairs
                          || (PeriodicTable::getMetalType(m_atoms[i]) == 0 && PeriodicTable::getMetalType(m_atoms[j]) == 0)) ? 1.0 : 0.0;
+            // Claude Generated (Nov 18, 2026, prototype K2): an N/O/F - Cl/Br/I pair leaves the sums too
+            // (RevSettings::over_exclude_halogen_pairs, opt-in).
+            if (m_rev_settings.over_exclude_halogen_pairs && revHalogenOverPair(m_atoms[i], m_atoms[j]))
+                r.bo_mult = 0.0;
             (void)bond_multiplicity;
         }
 
@@ -14363,6 +14378,10 @@ std::pair<std::vector<GFNFFRepulsion>, std::vector<GFNFFRepulsion>> GFNFF::gener
             // over-coordination sums (RevSettings::over_metal_pairs).
             r.bo_mult = (m_rev_settings.over_metal_pairs
                          || (PeriodicTable::getMetalType(m_atoms[i]) == 0 && PeriodicTable::getMetalType(m_atoms[j]) == 0)) ? 1.0 : 0.0;
+            // Claude Generated (Nov 18, 2026, prototype K2): an N/O/F - Cl/Br/I pair leaves the sums too
+            // (RevSettings::over_exclude_halogen_pairs, opt-in).
+            if (m_rev_settings.over_exclude_halogen_pairs && revHalogenOverPair(m_atoms[i], m_atoms[j]))
+                r.bo_mult = 0.0;
         }
 
         if (m_rep_diag) {
@@ -15947,6 +15966,10 @@ void GFNFF::setupRevSettings()
     // the flags around it - the hardcoded fallback here IS the default.
     rv.over_budget = m_parameters.value("rev_over_budget", true);
     rv.over_metal_pairs = m_parameters.value("rev_over_metal_pairs", false);
+    // Claude Generated (Nov 18, 2026, prototypes K1/K2): see RevSettings::share_halogen_donor and
+    // RevSettings::over_exclude_halogen_pairs. Hardcoded fallback = PARAM default (false, bitwise the state before).
+    rv.share_halogen_donor = m_parameters.value("rev_share_halogen_donor", false);
+    rv.over_exclude_halogen_pairs = m_parameters.value("rev_over_exclude_halogen_pairs", false);
     // Claude Generated (Nov 14, 2026, TODO #35): see RevSettings::share_metal_pairs. Hardcoded fallback = default
     // (true = legacy, the metal pair stays in the valence share).
     rv.share_metal_pairs = m_parameters.value("rev_share_metal_pairs", false);  // fallback = PARAM default (gfnff.h): metal pairs are not counted in the valence share since Nov 14, 2026

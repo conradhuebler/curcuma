@@ -97,6 +97,13 @@
       "test": "fd",
       "limit": 0.0002,
       "why": "the GFN-FF inversion energy has a kink at exactly this C3v geometry (N shifted in x: slope 9e-5 -> 2e-6 Eh/A at 0, 2nd-difference ratio 74 against 1-2 for every other term, Oct 25 2026); analytic and finite-difference gradient differ by 6e-5 Eh/A there, whether the reference code has the same kink is not checked (no xtb/pprcht on this machine)"
+    },
+    {
+      "structure": "nh3-brf.hal59",
+      "method": "gfnff",
+      "test": "permute",
+      "limit": 0.0005,
+      "why": "GFN-FF atom-order dependence (Known Issue #34): permuted H3N...BrF gives |dE| 2.6e-4 Eh (Nov 18, 2026, plain gfnff, md5-identical to release_cuda2 ae8242b7 on this structure); cause not analysed, not checked against pprcht"
     }
   ]
 }
