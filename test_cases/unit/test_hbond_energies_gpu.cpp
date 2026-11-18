@@ -10,8 +10,10 @@
  * caller uses (EnergyCalculator -> Interface()->gfnffInstance() -> setRecordHBondEnergies /
  * hydrogenBondEnergies):
  *  - nothing is returned before recording is switched on, nor after switching on but before an evaluation,
- *  - one entry per triple of getLastHBonds(), in that order, with its atoms and case type,
- *  - the GPU list equals the CPU list, and each GPU triple energy equals the CPU one within 1e-8 Eh,
+ *  - one entry per triple; with host H-bond detection in the order of getLastHBonds(), with its atoms and case type
+ *    (device detection, the default, leaves that host list empty: the entry count is compared with the CPU list),
+ *  - the GPU triples equal the CPU ones as a set (device order differs, case-1 A/B swapped), and each GPU triple
+ *    energy equals the matching CPU one within 1e-8 Eh,
  *  - the GPU sum equals the CPU HBond term within 1e-6 Eh,
  *  - recording leaves the GPU energy unchanged (1e-10 Eh), a gradient call records the same values,
  *  - switching recording off empties the result again.
@@ -110,18 +112,46 @@ static void compareMolecule(const std::string& name, const std::string& backend)
     const std::vector<GFNFFHBondEnergy> gpu_e = gpu_ff->hydrogenBondEnergies();
     const std::vector<GFNFFHydrogenBond>& gpu_list = gpu_ff->getLastHBonds();
 
-    check(!gpu_e.empty() && gpu_e.size() == gpu_list.size(),
-        "one entry per triple of getLastHBonds() (" + std::to_string(gpu_e.size()) + ")");
-    check(sameAtoms(gpu_e, gpu_list), "entries in list order with the list's atoms and case type");
-    check(gpu_e.size() == cpu_e.size() && sameAtoms(gpu_e, cpu_list), "GPU and CPU have the same triples");
+    // Claude Generated (Nov 2026): with the default device H-bond detection (gpu_hb_detect_on_device) the device
+    // list is the only copy (GFNFF::commitHBXBDeviceUpdate clears GFNFF::getLastHBonds() of the GPU instance), and
+    // the device enumerates the same triples in another order and writes case-1 triples (H bonded to neither
+    // flanking atom) with A < B, the host with A > B. The list-order check therefore runs only when a host list
+    // exists, and the CPU comparison matches triples by (A, H, B, case type), A/B of case 1 sorted.
+    const bool host_list = !gpu_list.empty();
+    check(!gpu_e.empty() && gpu_e.size() == (host_list ? gpu_list.size() : cpu_list.size()),
+        "one entry per triple (" + std::to_string(gpu_e.size()) + ", "
+            + (host_list ? "host list" : "device list, compared with the CPU list size") + ")");
+    if (host_list)
+        check(sameAtoms(gpu_e, gpu_list), "entries in list order with the list's atoms and case type");
+    auto normalised = [](std::vector<GFNFFHBondEnergy> v) {
+        for (auto& t : v)
+            if (t.case_type == 1 && t.donor > t.acceptor)
+                std::swap(t.donor, t.acceptor);
+        std::sort(v.begin(), v.end(), [](const GFNFFHBondEnergy& a, const GFNFFHBondEnergy& b) {
+            if (a.donor != b.donor) return a.donor < b.donor;
+            if (a.hydrogen != b.hydrogen) return a.hydrogen < b.hydrogen;
+            if (a.acceptor != b.acceptor) return a.acceptor < b.acceptor;
+            return a.case_type < b.case_type;
+        });
+        return v;
+    };
+    auto same_key = [](const GFNFFHBondEnergy& a, const GFNFFHBondEnergy& b) {
+        return a.donor == b.donor && a.hydrogen == b.hydrogen && a.acceptor == b.acceptor && a.case_type == b.case_type;
+    };
+    const std::vector<GFNFFHBondEnergy> gpu_sorted = normalised(gpu_e), cpu_sorted = normalised(cpu_e);
+    const bool unique_keys = std::adjacent_find(cpu_sorted.begin(), cpu_sorted.end(), same_key) == cpu_sorted.end();
+    bool same_set = unique_keys && sameAtoms(cpu_e, cpu_list) && gpu_sorted.size() == cpu_sorted.size();
+    for (std::size_t i = 0; same_set && i < gpu_sorted.size(); ++i)
+        same_set = same_key(gpu_sorted[i], cpu_sorted[i]);
+    check(same_set, "GPU and CPU have the same triples (as a set; case-1 A/B unordered)");
 
     double max_diff = 0.0;
-    if (gpu_e.size() == cpu_e.size())
-        for (std::size_t i = 0; i < gpu_e.size(); ++i)
-            max_diff = std::max(max_diff, std::fabs(gpu_e[i].energy - cpu_e[i].energy));
+    if (same_set)
+        for (std::size_t i = 0; i < gpu_sorted.size(); ++i)
+            max_diff = std::max(max_diff, std::fabs(gpu_sorted[i].energy - cpu_sorted[i].energy));
     char buf[160];
     std::snprintf(buf, sizeof(buf), "per-triple energy GPU vs CPU, max |dE| = %.3e Eh (tol 1e-8)", max_diff);
-    check(gpu_e.size() == cpu_e.size() && max_diff < 1e-8, buf);
+    check(same_set && max_diff < 1e-8, buf);
     std::snprintf(buf, sizeof(buf), "GPU sum %.10f vs CPU HBond term %.10f Eh (tol 1e-6)", sum(gpu_e), cpu_term);
     check(std::fabs(sum(gpu_e) - cpu_term) < 1e-6, buf);
     std::snprintf(buf, sizeof(buf), "recording leaves the GPU energy unchanged (%.3e Eh)", e_on - e_off);
