@@ -405,7 +405,55 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
         double dwell_dx = -2.0 * alpha * dr * well;
         bool new_form = false;
         double dwell_dhb = 0.0;   // G0 'mixed' (Nov 17, 2026): d well / d hb_cn_H of an HB-softened MG well, else 0
-        if (rev_well_on && idx < static_cast<int>(m_rev_well.size()) && m_rev_well[idx].form != 0) {
+        // G0 third design 'sigmapi' (Claude Generated, Nov 18, 2026): the form carries the term weight w itself (on its
+        // Gaussian core only), so the generic "new forms are not multiplied by w" logic below must not touch it again.
+        // dwell_dw = d well / d w at fixed x (the core's Gaussian, plus the Morse part for a fading well).
+        bool self_weighted = false;
+        double dwell_dw = 0.0;
+        if (rev_well_on && idx < static_cast<int>(m_rev_well.size()) && m_rev_well[idx].form == 6) {
+            // E = (1 - S) [ w Eg - dD ] + S Em        (RevSettings::well_pi_weight has the full definition)
+            //   Eg = k_b exp(-alpha_eff x^2)            the delivered Gaussian, k_b < 0 (bitwise exp_term above)
+            //   Em = -D (2 y - y^2), y = exp(-a x)      Morse, a = p1 sqrt(f), f = alpha_eff / alpha_orig (HB softening)
+            //   S  = 10 t^3 - 15 t^4 + 6 t^5,  t = clamp((u - u1)/(u2 - u1), 0, 1),  u = x / R_cov (p2)
+            // At u <= u1: E = w Eg - dD, i.e. the GFN-FF force and curvature exactly; the depth change is a constant.
+            // S is C2 (S' = S'' = 0 at both ends), so E is C2 in r. x = r - r0 with r0 dynamic, R_cov constant:
+            // E depends on r and r0 only through x, so dE/dr0 = -dE/dr and the CN chain rule below is unchanged.
+            const RevWellPar& wp = m_rev_well[idx];
+            const double D = wp.D, dD = wp.D - std::abs(k_b);
+            const double x = dr;
+            const double u1 = m_rev.well_switch_begin, u2 = m_rev.well_switch_end;
+            const double inv_span = 1.0 / ((u2 - u1) * wp.p2);           // dt/dx
+            const double t = std::min(1.0, std::max(0.0, (x / wp.p2 - u1) / (u2 - u1)));
+            const double S = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
+            const double dS_dx = (t > 0.0 && t < 1.0) ? 30.0 * t * t * (1.0 - t) * (1.0 - t) * inv_span : 0.0;
+            const double Eg = exp_term * k_b;                             // == well before this block
+            const double dEg_dx = -2.0 * alpha * x * Eg;
+            const bool fading6 = bond.rev_fading && m_rev.fading_well_weight && m_rev.bond_weight;   // 5c: as fade_w below
+            const double fade = fading6 ? w : 1.0;
+            double Em = 0.0, dEm_dx = 0.0, dEm_da = 0.0, a_eff = wp.p1, da_dhb = 0.0;
+            if (S > 0.0) {
+                if (bond.nr_hb >= 1) {
+                    // alpha = (1 - 0.1 hb_cn_H) alpha_orig (egbond_hb above), so a = p1 sqrt(alpha/alpha_orig)
+                    const double f = alpha / alpha_orig;
+                    const double sf = std::sqrt(f);
+                    a_eff = wp.p1 * sf;
+                    da_dhb = wp.p1 * (-0.05 / sf);                        // d(p1 sqrt(1 - 0.1 h))/dh
+                }
+                const double y = std::exp(-std::min(std::max(a_eff * x, -50.0), 200.0));
+                Em = -D * (2.0 * y - y * y);
+                dEm_dx = -D * (2.0 - 2.0 * y) * (-a_eff * y);
+                dEm_da = -D * (2.0 - 2.0 * y) * (-x * y);
+            }
+            well = (1.0 - S) * (w * Eg - dD) + S * fade * Em;
+            dwell_dx = (1.0 - S) * w * dEg_dx + S * fade * dEm_dx + dS_dx * (fade * Em - (w * Eg - dD));
+            dwell_dw = (1.0 - S) * Eg + (fading6 ? S * Em : 0.0);
+            if (bond.nr_hb >= 1) {
+                // d/d hb_cn_H: the Gaussian's alpha (dEg/dh = 0.1 alpha_orig x^2 Eg) and the Morse range
+                dwell_dhb = (1.0 - S) * w * (0.1 * alpha_orig * x * x * Eg) + S * fade * dEm_da * da_dhb;
+            }
+            new_form = true;
+            self_weighted = true;
+        } else if (rev_well_on && idx < static_cast<int>(m_rev_well.size()) && m_rev_well[idx].form != 0) {
             const RevWellPar& wp = m_rev_well[idx];
             // rev-gfnff 3a(iii) step 2 (Claude Generated, Sep 20, 2026): the well coordinate. The
             // curvature-pinned forms (1, 2) inherit the model's r0 exactly and have dr0 == 0, so
@@ -470,7 +518,7 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
         }
         // 5c (Oct 17, 2026): a fading well carries the term weight whatever its form, so that it is
         // ~0 where the scan drops it (w < rev_bo_break). `own_decay` = the new-form branch without w.
-        const bool fade_w = new_form && bond.rev_fading && m_rev.fading_well_weight && m_rev.enabled && m_rev.bond_weight;
+        const bool fade_w = new_form && !self_weighted && bond.rev_fading && m_rev.fading_well_weight && m_rev.enabled && m_rev.bond_weight;
         const bool own_decay = new_form && !fade_w;
         energy = own_decay ? well : well * w;
         // Diagnostic (Claude Generated, Sep 26, 2026; _log/PI_STAR_STATUS.md section 12): the
@@ -588,8 +636,11 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
             // dE/dr through the term weight. Delivered: E = K w c, so dE/dw = K (c + w dc/dw).
             // New forms: E = well c and the weight is NOT on the well, so only the share's own
             // dc/dw survives, dE/dw = base dc/dw.
-            const double dEdw = own_decay ? (dcdw != 0.0 ? base * dcdw : 0.0)
-                                         : well * (cshare + (dcdw != 0.0 ? w * dcdw : 0.0));
+            double dEdw = own_decay ? (dcdw != 0.0 ? base * dcdw : 0.0)
+                                   : well * (cshare + (dcdw != 0.0 ? w * dcdw : 0.0));
+            // sigmapi (Nov 18, 2026): the weight sits inside the well (Gaussian core), so dE/dw gains c * d well/dw.
+            if (self_weighted)
+                dEdw += cshare * dwell_dw;
             double dEdr_cart = dEdr + ((w != 1.0 || dwdr != 0.0) ? dEdw * dwdr : 0.0);
             acc.gradient.row(bond.i) += dEdr_cart * derivate.row(0);
             acc.gradient.row(bond.j) += dEdr_cart * derivate.row(1);
@@ -3188,12 +3239,38 @@ void FFWorkspace::prepareWellForms()
     std::vector<std::pair<int, int>> missing;
     // G0 'mixed' (Claude Generated, Nov 17, 2026): form 5 reads the mg3 table (order-keyed) for the selected element
     // pairs only; every other bond is skipped here, keeps form 0 and is therefore the delivered Gaussian, bitwise.
-    const bool mixed = (m_rev.well_form == 5);
+    // sigmapi (form 6, Nov 18, 2026): the pairs of rev_well_mixed_pairs (default H-O) keep the 'mixed' well (the v3 H-O
+    // rows at the Gaussian depth, with the HB softening) as their equilibrium core; every other bond takes form 6.
+    const bool mixed = (m_rev.well_form == 5) || (m_rev.well_form == 6);
     const bool order_keyed = (m_rev.well_form == 4) || mixed;
     for (int p = 0; p < nb; ++p) {
         const Bond& b = m_bonds[p];
         if (b.z_i <= 0 || b.z_j <= 0)
             continue;
+        // G0 third design 'sigmapi' (Claude Generated, Nov 18, 2026; RevSettings::well_pi_weight). No table: the depth
+        // follows Pauling's bond-energy / bond-order relation with one pi-to-sigma ratio lambda,
+        //     D = |k_b| (1 + lambda (n - 1)) / n,   n = clamp(continuous bond order, 1, 3),
+        // (L. Pauling, The Nature of the Chemical Bond, 3rd ed. 1960, ch. 3 and 7; H. S. Johnston, Adv. Chem. Phys. 3
+        // (1960) 131 for the bond-energy/bond-order idea), because GFN-FF's |k_b| is linear in n (Spicher & Grimme, Angew.
+        // Chem. Int. Ed. 59 (2020) 15665: k_b carries the pi bond order linearly), i.e. it prices a pi bond like a sigma
+        // bond. p1 = the Morse range a = sqrt(alpha |k_b| / D) without the HB softening (Morse, Phys. Rev. 34 (1929) 57:
+        // curvature 2 D a^2 = 2 alpha |k_b| = the Gaussian's at r0), p2 = R_cov = rcov_i + rcov_j, the length that scales
+        // the stretch u = (r - r0)/R_cov: GFN-FF covalent radii (element constants, the ones the rev react scan uses),
+        // so u has no hidden geometry dependence (a topology r0 would carry the CN of the set-up geometry).
+        const bool mixed_pair6 = (m_rev.well_form == 6)
+            && std::find(m_rev.well_mixed_pairs.begin(), m_rev.well_mixed_pairs.end(),
+                         std::make_pair(std::min(b.z_i, b.z_j), std::max(b.z_i, b.z_j))) != m_rev.well_mixed_pairs.end();
+        if (m_rev.well_form == 6 && !mixed_pair6) {
+            const double kb6 = std::abs(b.fc);
+            const int nat6 = static_cast<int>(m_rev.rcov.size());
+            if (kb6 <= 0.0 || b.i >= nat6 || b.j >= nat6 || !(m_rev.rcov[b.i] + m_rev.rcov[b.j] > 0.0))
+                continue;                               // form stays 0 -> the Gaussian
+            const double ord6 = (m_rev.well_order_override >= 0.0) ? m_rev.well_order_override : b.rev_order;
+            const double n6 = std::min(3.0, std::max(1.0, ord6));
+            const double D6 = kb6 * (1.0 + m_rev.well_pi_weight * (n6 - 1.0)) / n6;
+            m_rev_well[p] = RevWellPar{ D6, std::sqrt(b.exponent * kb6 / D6), m_rev.rcov[b.i] + m_rev.rcov[b.j], 6 };
+            continue;
+        }
         if (mixed) {
             const std::pair<int, int> key{ std::min(b.z_i, b.z_j), std::max(b.z_i, b.z_j) };
             if (std::find(m_rev.well_mixed_pairs.begin(), m_rev.well_mixed_pairs.end(), key) == m_rev.well_mixed_pairs.end())

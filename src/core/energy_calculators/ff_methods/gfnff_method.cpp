@@ -15882,10 +15882,24 @@ void GFNFF::setupRevSettings()
         // stage 3b; gauss/mg/erfmorse are untouched by them, bit-for-bit.
         const std::string form = m_parameters.value("rev_well_form", std::string("mg3"));
         rv.well_form = (form == "mg") ? 1 : (form == "erfmorse") ? 2
-            : (form == "mg2") ? 3 : (form == "mg3") ? 4 : (form == "mixed") ? 5 : 0;
-        if (form != "gauss" && form != "mg" && form != "erfmorse" && form != "mg2" && form != "mg3" && form != "mixed")
+            : (form == "mg2") ? 3 : (form == "mg3") ? 4 : (form == "mixed") ? 5 : (form == "sigmapi") ? 6 : 0;
+        if (form != "gauss" && form != "mg" && form != "erfmorse" && form != "mg2" && form != "mg3" && form != "mixed"
+            && form != "sigmapi")
             CurcumaLogger::warn(fmt::format(
-                "rev_well_form '{}' is not gauss|mg|erfmorse|mg2|mg3|mixed - using gauss", form));
+                "rev_well_form '{}' is not gauss|mg|erfmorse|mg2|mg3|mixed|sigmapi - using gauss", form));
+        // G0 third design (Claude Generated, Nov 18, 2026): the 'sigmapi' form. Fallbacks = the PARAM defaults
+        // (registry caveat, root CLAUDE.md). Only read by form 6; every other form ignores the three values.
+        rv.well_pi_weight = m_parameters.value("rev_well_pi_weight", 0.70);
+        rv.well_switch_begin = m_parameters.value("rev_well_switch_begin", 0.20);
+        rv.well_switch_end = m_parameters.value("rev_well_switch_end", 0.40);
+        if (rv.well_form == 6) {
+            if (!(rv.well_switch_end > rv.well_switch_begin) || rv.well_switch_begin < 0.0)
+                throw std::runtime_error(fmt::format("rev_well_form sigmapi: need 0 <= rev_well_switch_begin ({}) < "
+                                                     "rev_well_switch_end ({})", rv.well_switch_begin, rv.well_switch_end));
+            if (!(rv.well_pi_weight > 0.0))
+                throw std::runtime_error(fmt::format("rev_well_form sigmapi: rev_well_pi_weight ({}) must be > 0",
+                                                     rv.well_pi_weight));
+        }
         // G0 work package 1 (Claude Generated, Nov 17, 2026): the 'mixed' form - Gaussian everywhere, mg3 for the listed
         // element pairs. Fallbacks are the registry defaults (H-O, depth gauss, HB softening on).
         {

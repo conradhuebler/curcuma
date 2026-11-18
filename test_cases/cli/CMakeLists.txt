@@ -131,6 +131,9 @@ set_tests_properties(cli_gfnff_08_h_scope PROPERTIES TIMEOUT 300 LABELS "gfnff;r
 # opt-in) on H3N...BrF of HAL59: off bitwise, on lowers the complex energy, plain gfnff unaffected.
 add_cli_test(gfnff 11_rev_halogen_donor)
 set_tests_properties(cli_gfnff_11_rev_halogen_donor PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
+# Claude Generated (Nov 18, 2026): rev_well_form sigmapi, G0 third bond-well design (docs/REV_GFNFF_STAGE3A.md 2.8)
+add_cli_test(gfnff 12_rev_well_sigmapi)
+set_tests_properties(cli_gfnff_12_rev_well_sigmapi PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
 # Claude Generated (Oct 2026): the ensemble with hundreds of fragments - bounded memory (no full enumeration of the
 # charge distributions), index-free carrier, equality with the former enumeration, variant memory budget.
 add_cli_test(gfnff 08_frag_charge_many_fragments)

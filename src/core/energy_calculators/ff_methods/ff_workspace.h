@@ -490,7 +490,7 @@ struct RevSettings {
     /// The term weight w is NOT applied to these wells: they decay by themselves (the fit
     /// measures |E_pair| at the last grid point as median 0.000, max 0.69 kcal/mol), so
     /// multiplying by w would truncate the tail the fit just put there.
-    /// 0 = gauss, 1 = mg, 2 = erfmorse, 3 = mg2, 4 = mg3 (the bond-order-resolved MG well), 5 = mixed (see below).
+    /// 0 = gauss, 1 = mg, 2 = erfmorse, 3 = mg2, 4 = mg3 (the bond-order-resolved MG well), 5 = mixed, 6 = sigmapi (see below).
     /// DEFAULT 4 (MG3) since Sep 22, 2026 (operator decision; 1 = MG from Sep 19 to Sep 22).
     /// This in-class initializer is inert: GFNFF::setupRevSettings() assigns well_form
     /// unconditionally in the constructor, and the whole rev path is gated on `enabled`
@@ -507,6 +507,17 @@ struct RevSettings {
     std::vector<std::pair<int, int>> well_mixed_pairs = { { 1, 8 } };
     bool well_mixed_depth_mg3 = false;
     bool well_mixed_hb = true;
+    /// rev-gfnff G0 third design (Claude Generated, Nov 18, 2026): well_form 6 = 'sigmapi', one form for every bond
+    /// (docs/REV_GFNFF_STAGE3A.md section 2.8). With x = r - r0 (dynamic r0), u = x / R_cov (R_cov = rcov_i + rcov_j,
+    /// element constants, so dE/dr0 = -dE/dr still holds for the CN chain rule) and S(u) the C2 smootherstep from
+    /// well_switch_begin to well_switch_end:
+    ///     E = (1 - S) [ w k_b exp(-alpha_eff x^2) - dD ] + S [ -D (2y - y^2) ],   y = exp(-a x),  a = sqrt(alpha_eff |k_b| / D)
+    ///     D = |k_b| (1 + lambda (n - 1)) / n,   dD = D - |k_b|,   n = clamp(Bond::rev_order, 1, 3)
+    /// (Morse 1929 for the tail, curvature 2 D a^2 = 2 alpha_eff |k_b| = the Gaussian's at r0; Pauling's bond-energy /
+    /// bond-order relation for D with lambda = E_pi/E_sigma; GFN-FF's own |k_b| is linear in n, i.e. lambda = 1).
+    double well_pi_weight = 0.70;
+    double well_switch_begin = 0.20;
+    double well_switch_end = 0.40;
     /// rev-gfnff 3b diagnostic: when >= 0, every bond's continuous order is replaced by this
     /// value before the order-resolved well table is read (PARAM rev_well_order_override).
     double well_order_override = -1.0;

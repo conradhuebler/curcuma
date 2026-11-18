@@ -871,6 +871,56 @@ react jump stats median 0.2 kJ/mol, max 1.5 (n2_3h2, n = 1 trajectory each). GPU
 of the hybrid (`m_host_hybrid` does not gate `calcBonds`), parity not measured. Not tested: liquids, periodic cells,
 metals beyond ALK8/AL2X6/MB16-43/MOR41, open shell.
 
+### 2.8 G0 third design: the `sigmapi` well form (Nov 18, 2026, 🤖 AI-generated, ⚙️ machine-tested, OPT-IN, default stays `mg3`)
+
+`-gfnff.rev_well_form sigmapi`. One form for every bond, no element-pair table; three PARAMs. With x = r - r0 (dynamic
+r0), u = x / (rcov_i + rcov_j) (GFN-FF covalent radii) and S(u) the C2 smootherstep from `rev_well_switch_begin` (0.20)
+to `rev_well_switch_end` (0.40):
+
+    E = (1 - S) [ w k_b exp(-alpha x^2) - dD ] + S [ -D (2y - y^2) ],  y = exp(-a x),  a = sqrt(alpha |k_b| / D)
+    D = |k_b| (1 + lambda (n - 1)) / n,  dD = D - |k_b|,  n = clamp(continuous bond order, 1, 3),  lambda = rev_well_pi_weight (0.70)
+
+- **Depth (thermochemistry):** GFN-FF's |k_b| is linear in the bond order (median |k_b|/n 86-105 kcal/mol for C-C, C-N, C-O,
+  N-N at n = 1-3, 30763 GMTKN55 bonds), i.e. it prices a pi bond like a sigma bond. lambda = E_pi/E_sigma (Pauling) from the
+  class-A r2SCAN-3c depth ratios s(n)/s(1) of C-C (0.71, 0.68) and C-N (0.64, 0.75), mean 0.69; not fitted to GMTKN55.
+- **Core (equilibrium):** GFN-FF bonds sit on the Gaussian's outer slope (u median 0.105, 99 % below 0.159, n = 29163 non-TS
+  bonds); below u = 0.20 force and curvature are GFN-FF's exactly, the depth change is a constant. Conformers, geometries,
+  frequencies of bonds below the switch: unchanged. Pairs in `rev_well_mixed_pairs` (default H-O) keep the `mixed` core (v3).
+- **Tail (kinetics):** Morse with the Gaussian's curvature at r0 (no fitted tail); a shorter tail a = kappa/R_cov
+  (kappa 2.5-3.5) was worse on BH76/BHDIV10/BHPERI in the fixed-geometry emulation.
+
+Diagnosis that led here (fixed geometry, per-bond dumps, exact for the additive bond term): a shape change alone (curvature-pinned
+Morse, depth |k_b|) leaves DARC at 130.6 (gauss 132.2, n = 14); a depth law moves it. Refutation test named beforehand: the law must
+recover >= 50 % of mg3's gain on DARC/DC13/MB16-43 and keep ISO34/TAUT15/RSE43/C60ISO/CDIE20 within gfnff + 0.5. Result: DARC
+132.2 -> 55.4, DC13 138.5 -> 90.3, MB16-43 377.4 -> 338.8 (71 % of mg3's gain); ISO34 20.46, TAUT15 24.86, RSE43 13.76 pass;
+**C60ISO 28.24 (gfnff 19.64, n = 9) and CDIE20 11.16 (5.42, n = 20) fail**: lambda also scales the Hueckel delocalisation part of
+the bond orders (sum(n - 1) = 2.205 for a conjugated diene against 2.000 for two isolated C=C). Normalising the pi correction to
+the pi-electron count per pi system (emulated with a heuristic electron count) repairs both (5.31, 23.5) but costs DC13 (120),
+YBDE18 (31.2) and ISO34 (22.9): not built.
+
+Measured (n = reactions, MAD kcal/mol; `-cache_topology false`, one run per structure, closed shell; BH76 n = 76 here):
+
+| set (n) | gfnff | mg3 | mixed | sigmapi |
+|---|---:|---:|---:|---:|
+| ISO34 (34) / BH76RC (30) / TAUT15 (15) / RSE43 (43) | 21.31 / 49.07 / 27.45 / 22.50 | 35.22 / 55.67 / 30.57 / 24.38 | 21.51 / 48.02 / 27.46 / 22.50 | 20.46 / 46.89 / 24.86 / 13.76 |
+| C60ISO (9) / CDIE20 (20) / ALK8 (8) | 19.64 / 5.42 / 59.09 | 26.81 / 6.65 / 60.55 | 19.97 / 5.44 / 59.05 | 28.24 / 11.16 / 60.21 |
+| DARC (14) / DC13 (13) / MB16-43 (43) / FH51 (51) / G2RC (25) / ISOL24 (24) | 132.37 / 138.59 / 389.94 / 46.02 / 60.19 / 60.18 | 70.95 / 92.23 / 322.53 / 43.12 / 56.59 / 55.12 | 132.15 / 138.54 / 377.56 / 45.86 / 60.40 / 60.28 | 55.40 / 90.33 / 338.80 / 34.46 / 54.92 / 42.49 |
+| BH76 (76) / BHDIV10 (10) / BHPERI (26) / WCPT18 (18) / PX13 (13) | 48.50 / 39.89 / 35.42 / 31.76 / 143.04 | 43.25 / 30.54 / 28.42 / 40.01 / 360.69 | 39.45 / 37.62 / 30.34 / 30.83 / 276.23 | 36.40 / 30.26 / 30.26 / 28.72 / 276.05 |
+| WATER27 (27) / AHB21 (21) / HAL59 (59) / S30L-CI (30) / MOR41 (41) | 21.37 / 10.32 / 4.01 / 10.44 / 62.57 | 8.67 / 11.08 / 7.61 / 10.23 / 58.49 | 7.42 / 9.00 / 7.12 / 10.59 / 58.74 | 7.42 / 8.75 / 7.09 / 8.72 / 61.58 |
+| BUT14DIOL (64) / PCONF21 (18) / SCONF (17) / Amino20x4 (80) / INV24 (24) | 1.15 / 1.65 / 2.24 / 1.59 / 9.68 | 1.41 / 1.80 / 1.78 / 1.71 / 9.83 | 1.16 / 1.70 / 2.32 / 1.59 / 9.74 | 1.16 / 1.70 / 2.32 / 1.59 / 9.75 |
+
+Sets worse than gfnff + 0.05: 10 (mg3 23,
+mixed 17, gauss 15); worse than mg3 + 0.05: 12 (MB16-43 +16.3, CDIE20, HEAVYSB11, MOR41 +3.1, ALKBDE10, BHPERI +1.8, C60ISO,
+BSR36, SCONF, open-shell sets). Sugar DLPNO Spearman train/test 0.67/0.40 (= mixed; mg3 0.69/0.41, gfnff 0.67/0.39).
+Checks: default and gfnff bitwise against the reference binary (16 structures, gradient md5, 1 thread; 2442 + 95 + 90 printed
+energies); FD of the assembled surface (Richardson, h 1e-3 A) at 7 structures incl. SN2/H-transfer/proton-transfer TS, a pi bond
+in the switch region and H-bonded X-H on form 6: worst 1.4e-10 Eh/A (mg3 control 1.4e-10); CUDA = CPU (7 structures, |dE| <=
+7e-13 Eh, |dg| <= 2.9e-13 Eh/A, no fallback: the bond term is a host term of the hybrid); plugin ABI 12 (RevSettings layout).
+A first version scaled u by the topology r0 (`Bond::r0_ij`): its set-up CN made the switch depend on the geometry the topology
+was derived from (FD 3.7e-4 Eh/A); R_cov removes it. Not tested: MD beyond one 2 ps NVE run (cyclohexene 1500 K, drift equal to
+mg3), periodic cells and the virial (code path shared with mg3, not measured), ROCm, react mode, metals beyond MOR41/MB16-43/ALK8/
+AL2X6, open shell. Human production testing pending.
+
 ### 3.1 revgfnff with a periodic cell (Nov 10, 2026, 🤖 AI-generated, ⚙️ machine-tested)
 
 The static topology (`topology_mode constant`, the default, and `auto`) runs with an orthorhombic cell. Every rev
