@@ -140,3 +140,33 @@ method, charge kind, scope, sums and the rms deviation from the EEQ charges of t
 - Not tested: periodic cells, charged multi-fragment systems, ROCm, Vulkan, `topology_mode react`,
   metals, Hessian. Tested cases and numbers: AIChangelog entry of Nov 18, 2026 and the CLI test
   `cli_gfnff_12_external_charges`.
+
+## QMDFF/UFF
+
+🤖 AI-generated, ⚙️ machine-tested (Nov 18, 2026); human production testing pending. Methods `uff`, `uff-d3`,
+`qmdff`; `cg` refuses the switch. Code: `ForceFieldMethod::initExternalChargeOptions()`, `prepareExternalCharges()`,
+`updateMethodCharges()` (`ff_methods/forcefield_method.cpp`), term `ForceField::setCoulombCharges()`
+(`forcefield.cpp`); reader and checks shared with GFN-FF in `ff_methods/external_charges.cpp`.
+
+- **No Coulomb term before.** UFF/QMDFF had none: `ForceFieldGenerator` wrote an `esps` pair list, but nothing
+  evaluated it (`getEnergyDecomposition()` reported `Coulomb` 0). `charge_source file|method` adds
+  E_C = s sum_(i<j) q_i q_j / r_ij (Eh, r in Bohr, epsilon 1, no damping, no cutoff) over the vdW pair list, so
+  pairs bonded 1-2, 1-3 and 1-4 carry none (no 1-4 scaling); s = `coulomb_scaling` (module `forcefield`, default 1).
+  Default `eeq` = no term: energies and gradients bitwise as before (16 structures each for uff, uff-d3, qmdff).
+- **Same switches.** The GFN-FF block is shared: flat `-charge_source`, `-charge_file`, `-charges_method`,
+  `-charges_rescale` or the dotted `-gfnff.<name>` with `-method uff|uff-d3|qmdff`; file formats, sum check, list per
+  structure and error texts as above (prefix `UFF`/`QMDFF`). `charge_scope` accepts `all`, `phase2`, `coulomb` (all
+  the same: one charge set); `phase1` is an error. `"charges_phase1"` in a file is ignored with a warning.
+- **Gradient.** Exact for constant charges (FD of the charge-induced part 2e-8 Eh/A or better). The UFF and QMDFF
+  gradients themselves fail a central-difference check on water-containing structures (UFF water 4.7e-2, water dimer
+  5.4e-2 Eh/A; QMDFF water dimer 1.6e-2; also in the build before this switch; benzene UFF 1.6e-5): open,
+  `TODO.md` "UFF- und QMDFF-Gradient falsch".
+- **Method source.** As for GFN-FF: side method once, recomputed after every geometry change, no dq/dx in the force.
+- **Cache.** The parameter cache (`<input>.param.json`) is neither read nor written while the switch is active.
+- **`setNCI` fix (Nov 2026).** The `esps` list dropped every pair with a negative atom (`std::abs(q < 1e-5)`); it
+  now compares |q|. The list is exported only (parameter JSON, `qmdfffit` init file), so no energy changed.
+- **qmdfffit.** Its `charges_file` (`scf.json`, `"charges"` as a `|`-separated string) only fills that exported
+  list and is not read by `charge_file`; the new switch is not equivalent (it evaluates the term).
+- **GPU.** UFF/QMDFF run on the CPU; `-gpu cuda` is ignored without a message (also without the switch).
+- Not tested: periodic cells, charged multi-fragment systems beyond H7O3+ and OH-(H2O)6, ROCm, `qmdfffit` with
+  the switch, energy conservation in MD with `method`.

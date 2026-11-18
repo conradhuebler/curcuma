@@ -25,6 +25,7 @@
 
 #include "src/core/curcuma_logger.h"
 #include "src/core/global.h"
+#include "src/core/units.h"
 
 #include <fmt/core.h>
 #include <fmt/format.h>
@@ -893,7 +894,37 @@ double ForceField::Calculate(bool gradient)
     m_rep_energy         = e.rep;
     m_dispersion_energy  = e.dispersion;
     m_d3_energy          = e.dispersion;  // D3 dispersion stored here for uff-d3
+
+    // Claude Generated (Nov 2026, docs/EXTERNAL_CHARGES.md): external-charge Coulomb term, only after
+    // setCoulombCharges(). Geometry in Angstrom, E = s q_i q_j / r_Bohr, gradient in Eh/Angstrom.
+    if (m_coulomb_active) {
+        const double s = m_parameters.value("coulomb_scaling", 1.0);
+        const double a2b = CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+        double ec = 0.0;
+        for (const auto& p : m_vdWs) {
+            const Eigen::Vector3d d = (m_geometry.row(p.i) - m_geometry.row(p.j)).transpose();
+            const double r_ang = d.norm();
+            const double qq = s * m_coulomb_charges(p.i) * m_coulomb_charges(p.j);
+            ec += qq / (r_ang * a2b);
+            if (gradient) {
+                // dE/dx_i = -qq / (a2b r^2) * (x_i - x_j) / r   (r in Angstrom)
+                const Eigen::Vector3d g = (-qq / (a2b * r_ang * r_ang * r_ang)) * d;
+                m_gradient.row(p.i) += g.transpose();
+                m_gradient.row(p.j) -= g.transpose();
+            }
+        }
+        m_coulomb_energy = ec;
+        energy += ec;
+    }
     return energy;
+}
+
+void ForceField::setCoulombCharges(const Vector& charges)
+{
+    if (charges.size() != m_natoms)
+        throw std::runtime_error(fmt::format("ForceField::setCoulombCharges: {} charges for {} atoms", charges.size(), m_natoms));
+    m_coulomb_charges = charges;
+    m_coulomb_active = true;
 }
 
 // Claude Generated: Print comprehensive parameter summary

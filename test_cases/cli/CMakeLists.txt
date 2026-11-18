@@ -145,6 +145,10 @@ set_tests_properties(cli_gfnff_13_rev_well_strength PROPERTIES TIMEOUT 300 LABEL
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)
 set_tests_properties(cli_gfnff_13_external_charges_projection PROPERTIES TIMEOUT 600 LABELS "gfnff;charges")
+# Claude Generated (Nov 18, 2026): external charges for UFF/QMDFF (shared charge_source block, Coulomb term over the
+# vdW pair list) and the setNCI pair-list fix for negative charges (docs/EXTERNAL_CHARGES.md "QMDFF/UFF").
+add_cli_test(forcefield 01_external_charges)
+set_tests_properties(cli_forcefield_01_external_charges PROPERTIES TIMEOUT 600 LABELS "uff;qmdff;forcefield;charges")
 # Claude Generated (Oct 2026): the ensemble with hundreds of fragments - bounded memory (no full enumeration of the
 # charge distributions), index-free carrier, equality with the former enumeration, variant memory budget.
 add_cli_test(gfnff 08_frag_charge_many_fragments)

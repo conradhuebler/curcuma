@@ -24,6 +24,11 @@
 #include "src/core/curcuma_logger.h"
 #include "src/core/config_manager.h"
 #include "src/core/units.h"
+#include "src/core/energy_calculators/method_factory.h"
+#include "external_charges.h"
+
+#include <algorithm>
+#include <chrono>
 
 #include <fmt/format.h>
 #include <iostream>
@@ -65,7 +70,180 @@ ForceFieldMethod::ForceFieldMethod(const std::string& method_name, const json& c
         return;
     }
     
+    // External atomic charges (Claude Generated, Nov 2026): throws on an invalid option, like GFNFF's constructor
+    initExternalChargeOptions(config);
+
     CurcumaLogger::success("ForceFieldMethod created successfully");
+}
+
+// =================================================================================
+// External atomic charges (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md)
+//
+// UFF/QMDFF/UFF-D3 have no charge model and, before this switch, no Coulomb term (the "esps" list of
+// ForceFieldGenerator was never evaluated). charge_source file|method supplies atomic charges and switches
+// on E_C = s sum_(i<j) q_i q_j / r_ij over the vdW pair list (1-2, 1-3, 1-4 excluded; ForceField::
+// setCoulombCharges). The options are those of GFN-FF (shared block in gfnff.h, same file reader and
+// checks in external_charges.cpp). With charge_source method the charges are recomputed at every geometry
+// and the force lacks dq/dx (not the gradient of the energy along a path).
+// =================================================================================
+
+std::string ForceFieldMethod::ownerName() const
+{
+    std::string n = m_method_name;
+    std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return std::toupper(c); });
+    return n;
+}
+
+void ForceFieldMethod::initExternalChargeOptions(const json& config)
+{
+    // Shared GFN-FF block: the flat CLI flags are routed to controller["gfnff"]; the dotted form is -gfnff.<name>.
+    auto opt = [&](const char* key) -> json {
+        if (config.contains("gfnff") && config["gfnff"].is_object() && config["gfnff"].contains(key))
+            return config["gfnff"][key];
+        if (config.contains(key))
+            return config[key];
+        return json();
+    };
+    auto str = [&](const char* key, const std::string& fallback) {
+        const json v = opt(key);
+        return v.is_string() ? v.get<std::string>() : fallback;
+    };
+    auto lower = [](std::string v) {
+        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return std::tolower(c); });
+        return v;
+    };
+    const std::string owner = ownerName();
+    const std::string src = lower(str("charge_source", "eeq"));   // fallback == PARAM default (gfnff.h)
+    if (src == "eeq")
+        return;
+    if (src != "file" && src != "method")
+        throw std::runtime_error(fmt::format("{}: unknown charge_source '{}' (eeq | file | method)", owner, src));
+    if (m_method_name == "cg" || m_method_name == "cg-lj")
+        throw std::runtime_error(fmt::format("{}: external charges are not available for the coarse-grained model "
+                                             "(beads carry no atomic charges); use uff, uff-d3 or qmdff", owner));
+    const std::string scope = lower(str("charge_scope", "all"));
+    if (scope == "phase1")
+        throw std::runtime_error(fmt::format("{}: charge_scope phase1 has no meaning here (no topology charges; "
+                                             "the charges enter only the Coulomb term: all | phase2 | coulomb)", owner));
+    if (scope != "all" && scope != "phase2" && scope != "coulomb")
+        throw std::runtime_error(fmt::format("{}: unknown charge_scope '{}' (all | phase2 | coulomb)", owner, scope));
+    m_charge_file = str("charge_file", "");
+    m_charges_method_name = str("charges_method", "gfn2");
+    {
+        const json v = opt("charges_rescale");
+        m_charges_rescale = v.is_boolean() ? v.get<bool>() : (v.is_string() ? (lower(v.get<std::string>()) == "true") : false);
+        const json f = opt("charges_frame");
+        m_charges_frame = f.is_number_integer() ? f.get<int>() : -1;
+    }
+    if (src == "file" && m_charge_file.empty())
+        throw std::runtime_error(fmt::format("{}: charge_source file needs charge_file <path>", owner));
+    if (src == "method") {
+        const std::string m = lower(m_charges_method_name);
+        if (m.find("gfnff") != std::string::npos || m == "uff" || m == "uff-d3" || m == "qmdff" || m == "cg" || m == "cg-lj")
+            throw std::runtime_error(fmt::format("charges_method '{}' is a force field; use a QM method (gfn2, gfn1)", m_charges_method_name));
+        if (m == "gfn2" || m == "gfn1")
+            m_charge_kind = "Mulliken charges of native " + m + " (q = n0 - n, minimal-basis populations)";
+        else
+            m_charge_kind = "ComputationalMethod::getCharges() of " + m + " (type not documented in curcuma)";
+        json cfg = config;
+        cfg["method"] = m_charges_method_name;
+        cfg["gpu"] = "none";
+        m_charge_method = MethodFactory::create(m_charges_method_name, cfg);
+        if (!m_charge_method)
+            throw std::runtime_error(fmt::format("charges_method '{}' could not be created", m_charges_method_name));
+    }
+    m_charge_source = src;
+    // The parameter cache would carry the charge-dependent "esps" list of another charge set: off.
+    m_parameters["parameter_caching"] = false;
+    if (m_forcefield)
+        m_forcefield->setParameterCaching(false);
+}
+
+bool ForceFieldMethod::updateMethodCharges(bool initial)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    const int saved = CurcumaLogger::get_verbosity();
+    if (saved < 3)
+        CurcumaLogger::set_verbosity(0);   // the side method's SCF output is not part of the force-field log
+    m_charge_method->calculateEnergy(false);
+    CurcumaLogger::set_verbosity(saved);
+    const bool failed = m_charge_method->hasError();
+    Vector q = m_charge_method->getCharges();
+    const double dt = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    m_charge_method_ms += dt;
+    ++m_charge_method_calls;
+    if (failed) {
+        m_has_error = true;
+        m_error_message = fmt::format("charges_method {} failed: {}", m_charges_method_name, m_charge_method->getErrorMessage());
+        CurcumaLogger::error(m_error_message);
+        return false;
+    }
+    if (q.size() == 0 || (q.array() == 0.0).all()) {
+        m_has_error = true;
+        m_error_message = fmt::format("charges_method {} returned no atomic charges (getCharges() empty or all zero)",
+                                      m_charges_method_name);
+        CurcumaLogger::error(m_error_message);
+        return false;
+    }
+    try {
+        ExternalCharges::checkChargeVector(q, m_molecule.m_number_atoms, m_molecule.m_charge, m_charges_rescale,
+                                           ownerName(), "charges_method " + m_charges_method_name);
+    } catch (const std::exception& e) {
+        m_has_error = true;
+        m_error_message = e.what();
+        CurcumaLogger::error(m_error_message);
+        return false;
+    }
+    m_ext_charges = q;
+    if (!initial)
+        m_forcefield->setCoulombCharges(m_ext_charges);
+    m_charge_geometry_dirty = false;
+    if (CurcumaLogger::get_verbosity() >= 2)
+        CurcumaLogger::info(fmt::format("{} charges_method {}: evaluation {} took {:.1f} ms (mean {:.1f} ms), sum {:+.6f} e",
+            ownerName(), m_charges_method_name, m_charge_method_calls, dt, m_charge_method_ms / m_charge_method_calls, q.sum()));
+    return true;
+}
+
+bool ForceFieldMethod::prepareExternalCharges(const Mol& mol)
+{
+    const std::string owner = ownerName();
+    try {
+        if (m_charge_source == "file") {
+            std::vector<std::vector<double>> q2_lists, q1_lists;
+            ExternalCharges::readChargeFile(m_charge_file, q2_lists, q1_lists, m_charge_kind);
+            size_t idx = 0;
+            if (q2_lists.size() > 1) {
+                if (m_charges_frame < 0)
+                    throw std::runtime_error(fmt::format(
+                        "charge_file '{}' holds {} charge lists (one per structure) but this run has no structure index; "
+                        "use it with a multi-structure -sp input", m_charge_file, q2_lists.size()));
+                if (static_cast<size_t>(m_charges_frame) >= q2_lists.size())
+                    throw std::runtime_error(fmt::format("charge_file '{}' holds {} charge lists, structure {} has none",
+                                                         m_charge_file, q2_lists.size(), m_charges_frame + 1));
+                idx = static_cast<size_t>(m_charges_frame);
+            }
+            if (!q1_lists.empty() && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn(fmt::format("{}: \"charges_phase1\" in '{}' ignored (one charge set: the Coulomb term)", owner, m_charge_file));
+            Vector q = Eigen::Map<const Vector>(q2_lists[idx].data(), q2_lists[idx].size());
+            ExternalCharges::checkChargeVector(q, mol.m_number_atoms, mol.m_charge, m_charges_rescale, owner, "charges");
+            m_ext_charges = q;
+        } else {
+            if (!m_charge_method->setMolecule(mol)) {
+                m_has_error = true;
+                m_error_message = "charges_method " + m_charges_method_name + ": setMolecule failed";
+                CurcumaLogger::error(m_error_message);
+                return false;
+            }
+            if (!updateMethodCharges(true))
+                return false;
+        }
+    } catch (const std::exception& e) {
+        m_has_error = true;
+        m_error_message = e.what();
+        CurcumaLogger::error(e.what());
+        return false;
+    }
+    return true;
 }
 
 bool ForceFieldMethod::initializeForceField() {
@@ -179,14 +357,39 @@ bool ForceFieldMethod::setMolecule(const Mol& mol) {
         m_calculation_done = false;
         clearError();
 
+        // External charges (Claude Generated, Nov 2026): loaded/computed first; the generator gets them as
+        // partial charges (its exported "esps" list), the energy term is switched on after generation.
+        Mol gen_mol = mol;
+        if (m_charge_source != "eeq") {
+            if (!prepareExternalCharges(mol))
+                return false;
+            gen_mol.m_partial_charges = m_ext_charges;
+        }
+
         // Set molecule in ForceField
-        m_forcefield->setMolecule(mol);
+        m_forcefield->setMolecule(gen_mol);
 
         // Generate parameters if needed
-        if (!generateParametersIfNeeded(mol)) {
+        if (!generateParametersIfNeeded(gen_mol)) {
             CurcumaLogger::error("Failed to generate ForceField parameters");
             handleForceFieldError("parameter generation");
             return false;
+        }
+
+        if (m_charge_source != "eeq") {
+            m_forcefield->setCoulombCharges(m_ext_charges);
+            if (CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::result(fmt::format("{}: external charges active - source {} ({}), scope coulomb",
+                    ownerName(), m_charge_source, m_charge_source == "file" ? m_charge_file : m_charges_method_name));
+            if (CurcumaLogger::get_verbosity() >= 2) {
+                CurcumaLogger::info(ownerName() + " external charges (docs/EXTERNAL_CHARGES.md):");
+                CurcumaLogger::param("  kind", m_charge_kind);
+                CurcumaLogger::param("  sum", fmt::format("{:+.6f} e", m_ext_charges.sum()));
+                CurcumaLogger::param("  Coulomb pairs", fmt::format("{} (vdW pair list; 1-2, 1-3, 1-4 excluded)", m_forcefield->coulombPairCount()));
+                CurcumaLogger::param("  gradient", std::string(m_charge_source == "method"
+                    ? "fixed-charge force, dq/dx of the method charges NOT included (approximation; energy not conserved in MD)"
+                    : "exact for the constant charges (no charge response)"));
+            }
         }
 
         m_initialized = true;
@@ -213,6 +416,17 @@ bool ForceFieldMethod::updateGeometry(const Matrix& geometry) {
         // Update geometry in ForceField
         m_forcefield->UpdateGeometry(geometry);
 
+        if (m_charge_method) {   // charge_source method (Claude Generated, Nov 2026)
+            m_charge_method->updateGeometry(geometry);
+            m_charge_geometry_dirty = true;
+            if (!m_charge_motion_warned) {
+                m_charge_motion_warned = true;
+                CurcumaLogger::warn(fmt::format("{} charge_source method ({}) with a moving geometry: the charges are "
+                    "recomputed at every step, but the force has no dq/dx term - it is not the gradient of the energy "
+                    "along the path (MD: energy not conserved; optimisation: approximate force)", ownerName(), m_charges_method_name));
+            }
+        }
+
         return true;
         
     } catch (const std::exception& e) {
@@ -230,6 +444,9 @@ double ForceFieldMethod::calculateEnergy(bool gradient)
     
     try {
         clearError();
+
+        if (m_charge_method && m_charge_geometry_dirty && !updateMethodCharges(false))
+            return 0.0;
 
         CitationRegistry::cite("uff");
         // Perform ForceField calculation
@@ -270,6 +487,8 @@ Vector ForceFieldMethod::getCharges() const {
     if (!m_initialized) {
         return Vector::Zero(1);
     }
+    if (m_charge_source != "eeq" && m_ext_charges.size() == m_molecule.m_number_atoms)
+        return m_ext_charges;   // charge_source file|method (Nov 2026)
     return Vector::Zero(m_molecule.m_number_atoms);
 }
 
@@ -290,6 +509,8 @@ Position ForceFieldMethod::getDipole() const {
 void ForceFieldMethod::setThreadCount(int threads) {
     m_thread_count = std::max(1, threads);
     m_parameters["threads"] = m_thread_count;
+    if (m_charge_method)
+        m_charge_method->setThreadCount(threads);
     
     // ForceField doesn't have a direct setThreadCount method
     // Threading is configured via constructor - would need to recreate FF
@@ -694,7 +915,7 @@ json ForceFieldMethod::getEnergyDecomposition() const {
     energy_json["Torsion"] = m_forcefield->DihedralEnergy();
     energy_json["Inversion"] = m_forcefield->InversionEnergy();
     energy_json["Dispersion"] = m_forcefield->DispersionEnergy();
-    energy_json["Coulomb"] = 0.0;
+    energy_json["Coulomb"] = m_forcefield->CoulombEnergy();   // external charges only (Nov 2026), else 0.0
     // Claude Generated (Jul 2026, kept on the merge): Repulsion and VdW were missing although both
     // accessors exist and are non-zero for UFF/QMDFF -- without them the decomposition does not sum
     // to the total energy, which breaks any analysis attributing differences to structure (ConfGen).

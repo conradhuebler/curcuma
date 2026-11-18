@@ -18,6 +18,7 @@
 
 #include "src/tools/bmt_utils.h"
 #include "gfnff.h"
+#include "external_charges.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"
 #include "src/core/curcuma_logger.h"
 #include "src/core/elements.h"
@@ -15444,104 +15445,7 @@ Matrix GFNFF::getDispCNCorrection() const { return Matrix(); }
 // dq/dx: it is NOT the derivative of the energy along a trajectory (energy not conserved in NVE MD).
 // =================================================================================
 
-namespace {
-/// Read one or several charge lists from a text or JSON file. Claude Generated (Nov 2026).
-/// Text: one value per non-comment line, or columns "index element q" (the last column is q); '#' starts
-/// a comment, a first line whose last token is not a number is a header. JSON: {"charges": [...]},
-/// {"charges": [[...], ...]} (one list per structure), optional "charges_phase1" of the same shape, or
-/// the curcuma -dump_charges file (atoms[].q_phase1 / q_phase2).
-void readExternalChargeFile(const std::string& path, std::vector<std::vector<double>>& q2_lists,
-                            std::vector<std::vector<double>>& q1_lists, std::string& kind)
-{
-    std::ifstream in(path);
-    if (!in.good())
-        throw std::runtime_error(fmt::format("charge_file '{}' cannot be opened (path relative to the working directory)", path));
-    std::stringstream buf;
-    buf << in.rdbuf();
-    const std::string text = buf.str();
-    const size_t first = text.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos)
-        throw std::runtime_error(fmt::format("charge_file '{}' is empty", path));
-    if (text[first] == '{' || text[first] == '[') {
-        json j;
-        try {
-            j = json::parse(text);
-        } catch (const std::exception& e) {
-            throw std::runtime_error(fmt::format("charge_file '{}': JSON parse error: {}", path, e.what()));
-        }
-        auto lists = [&](const json& v, const char* key) {
-            std::vector<std::vector<double>> out;
-            if (!v.is_array() || v.empty())
-                throw std::runtime_error(fmt::format("charge_file '{}': \"{}\" must be a non-empty array", path, key));
-            if (v[0].is_array()) {
-                for (const auto& l : v)
-                    out.push_back(l.get<std::vector<double>>());
-            } else {
-                out.push_back(v.get<std::vector<double>>());
-            }
-            return out;
-        };
-        if (j.is_array()) {
-            q2_lists = lists(j, "charges");
-            kind = "file (JSON array)";
-        } else if (j.contains("charges")) {
-            q2_lists = lists(j["charges"], "charges");
-            if (j.contains("charges_phase1"))
-                q1_lists = lists(j["charges_phase1"], "charges_phase1");
-            kind = j.contains("kind") && j["kind"].is_string() ? "file: " + j["kind"].get<std::string>() : "file (JSON)";
-        } else if (j.contains("atoms") && j["atoms"].is_array()) {
-            std::vector<double> q1, q2;
-            for (const auto& a : j["atoms"]) {
-                if (!a.contains("q_phase2"))
-                    throw std::runtime_error(fmt::format("charge_file '{}': atoms[] entry without q_phase2", path));
-                q2.push_back(a["q_phase2"].get<double>());
-                if (a.contains("q_phase1"))
-                    q1.push_back(a["q_phase1"].get<double>());
-            }
-            q2_lists.push_back(q2);
-            if (q1.size() == q2.size())
-                q1_lists.push_back(q1);
-            kind = "file: curcuma EEQ charge dump";
-        } else {
-            throw std::runtime_error(fmt::format("charge_file '{}': JSON without \"charges\" or \"atoms\"", path));
-        }
-        if (!q1_lists.empty() && q1_lists.size() != q2_lists.size())
-            throw std::runtime_error(fmt::format("charge_file '{}': {} \"charges_phase1\" lists for {} \"charges\" lists",
-                                                 path, q1_lists.size(), q2_lists.size()));
-        return;
-    }
-    std::vector<double> q;
-    std::istringstream lines(text);
-    std::string line;
-    int lineno = 0;
-    while (std::getline(lines, line)) {
-        ++lineno;
-        const size_t hash = line.find('#');
-        if (hash != std::string::npos)
-            line = line.substr(0, hash);
-        std::istringstream ls(line);
-        std::vector<std::string> tok;
-        std::string t;
-        while (ls >> t)
-            tok.push_back(t);
-        if (tok.empty())
-            continue;
-        try {
-            size_t used = 0;
-            const double v = std::stod(tok.back(), &used);
-            if (used != tok.back().size())
-                throw std::invalid_argument("trailing");
-            q.push_back(v);
-        } catch (const std::exception&) {
-            if (q.empty())
-                continue;  // header line
-            throw std::runtime_error(fmt::format("charge_file '{}', line {}: '{}' is not a number", path, lineno, tok.back()));
-        }
-    }
-    q2_lists.push_back(q);
-    kind = "file (text)";
-}
-} // namespace
+// readExternalChargeFile() moved to external_charges.cpp (ExternalCharges::readChargeFile, Nov 2026); shared with UFF/QMDFF.
 
 void GFNFF::initExternalChargeOptions()
 {
@@ -15598,21 +15502,8 @@ void GFNFF::initExternalChargeOptions()
 
 void GFNFF::checkExternalChargeVector(Vector& q, const std::string& label) const
 {
-    if (q.size() != m_atomcount)
-        throw std::runtime_error(fmt::format("GFN-FF external charges ({}): {} values for {} atoms", label, q.size(), m_atomcount));
-    if (!q.allFinite())
-        throw std::runtime_error(fmt::format("GFN-FF external charges ({}): non-finite value", label));
-    const double diff = q.sum() - static_cast<double>(m_charge);
-    if (std::abs(diff) > 1e-4) {
-        if (!m_ext_charges->rescale)
-            throw std::runtime_error(fmt::format(
-                "GFN-FF external charges ({}): sum {:+.6f} e differs from the molecule charge {} by {:+.2e} e "
-                "(tolerance 1e-4 e; -charges_rescale true shifts every charge by the same amount)",
-                label, q.sum(), m_charge, diff));
-        q.array() -= diff / static_cast<double>(m_atomcount);
-        CurcumaLogger::warn(fmt::format("GFN-FF external charges ({}): sum off by {:+.4e} e, shifted every charge by {:+.4e} e",
-                                        label, diff, -diff / static_cast<double>(m_atomcount)));
-    }
+    // Shared with UFF/QMDFF (external_charges.cpp, Nov 2026); messages unchanged (owner "GFN-FF").
+    ExternalCharges::checkChargeVector(q, m_atomcount, m_charge, m_ext_charges->rescale, "GFN-FF", label);
 }
 
 bool GFNFF::prepareExternalCharges()
@@ -15624,7 +15515,7 @@ bool GFNFF::prepareExternalCharges()
     try {
         if (st.source == "file") {
             std::vector<std::vector<double>> q2_lists, q1_lists;
-            readExternalChargeFile(st.file, q2_lists, q1_lists, st.charge_kind);
+            ExternalCharges::readChargeFile(st.file, q2_lists, q1_lists, st.charge_kind);
             size_t idx = 0;
             if (q2_lists.size() > 1) {
                 if (st.frame < 0)

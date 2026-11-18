@@ -82,6 +82,22 @@ public:
     inline double VdWEnergy() const { return m_vdw_energy; }
     inline double RepulsionEnergy() const { return m_rep_energy; }
     inline double DispersionEnergy() const { return m_dispersion_energy; }
+    /// Fixed-charge Coulomb energy (Eh) of the external charges; 0 without them. Claude Generated (Nov 2026).
+    inline double CoulombEnergy() const { return m_coulomb_energy; }
+
+    /**
+     * @brief Switch on the point-charge Coulomb term with given atomic charges (charge_source file|method).
+     *
+     * Claude Generated (Nov 2026, docs/EXTERNAL_CHARGES.md). E_C = s * sum_(i<j) q_i q_j / r_ij (Eh, r in Bohr,
+     * epsilon = 1, no damping, no cutoff) over the van der Waals pair list of the force field: pairs bonded
+     * 1-2, 1-3 or 1-4 (the exclusions of ForceFieldGenerator) carry no Coulomb term. s = coulomb_scaling of
+     * the parameter set (default 1). The charges are constants: the gradient is the exact fixed-charge
+     * derivative. Without a call the term does not exist (default path unchanged).
+     * @param charges one charge per atom in e (may be replaced before every Calculate())
+     */
+    void setCoulombCharges(const Vector& charges);
+    /// Number of Coulomb pairs (vdW pair list), 0 while the term is off.
+    int coulombPairCount() const { return m_coulomb_active ? static_cast<int>(m_vdWs.size()) : 0; }
 
     void setParameter(const json& parameter);
     void setParameterFile(const std::string& file);
@@ -136,6 +152,9 @@ private:
     double m_rep_energy = 0.0;
     double m_dispersion_energy = 0.0;
     double m_d3_energy = 0.0;       // Claude Generated (Jan 2, 2026): D3 dispersion energy (uff-d3)
+    double m_coulomb_energy = 0.0;  // Claude Generated (Nov 2026): external-charge Coulomb term
+    bool m_coulomb_active = false;  ///< setCoulombCharges() was called
+    Vector m_coulomb_charges;       ///< charges of the Coulomb term (e)
 
     GeoGradMatrix m_geometry, m_gradient;  // WP-G: RowMajor N×3 hot data
     std::vector<int> m_atom_types;

@@ -98,7 +98,7 @@ Stand.
   [docs/ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md](docs/ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md).
 - **Exitcode bei fehlgeschlagenem Setup**: `-md` gibt seit `a2b7c5f0` 1 zurück; prüfen, ob dasselbe für `-opt` und `-sp` gilt (nicht geprüft).
 - **UFF- und QMDFF-Gradient falsch** (Eintrag vom 2026-09-27: UFF-Winkel ohne den Faktor -sin(theta); Fix vorbereitet, Betreiber: "erstmal nicht").
-  Nicht erneut geprüft; Details im Archiv unter "UFF- und QMDFF-Gradient falsch".
+  Details im Archiv unter "UFF- und QMDFF-Gradient falsch". 2026-11-18 nachgemessen (zentrale Differenzen, h = 1e-3 Å, Stand e962bdc0): UFF Wasser 4,7e-2, Wasserdimer 5,4e-2, Koffein 7,7e-2 Eh/Å, Methan 2e-8, Benzol 1,6e-5; QMDFF Wasserdimer 1,6e-2, Benzol 4,5e-3 Eh/Å.
 - **`shouldUpdateHBXB()`: RMSD-Formel ohne Faktor `sqrt(natoms)`** (`gfnff_method.cpp:3058`, geprüft 2026-10-01). Bei 7320 Atomen
   ~13,6 Å mittlere Verschiebung bis zum Auslösen. Aus der Fortran-Referenz übernommen (`gfnff_ini2.f90:717`); vor einer Änderung gegen
   MOR41/GMTKN55 prüfen und das Abweichen von der Referenz entscheiden.

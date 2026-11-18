@@ -219,11 +219,37 @@ public:
      * Returns the 10-key layout shared with GFN-FF:
      * - Bond, Angle, Torsion, Inversion (bonded terms)
      * - Dispersion (uff-d3)
-     * - Coulomb, HBond, XBond, ATM, BATM are always 0.0 for UFF/QMDFF
+     * - Coulomb: the external-charge Coulomb term (charge_source file|method), else 0.0
+     * - HBond, XBond, ATM, BATM are always 0.0 for UFF/QMDFF
      */
     json getEnergyDecomposition() const override;
 
 private:
+    // ---- External atomic charges (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md) ----
+    // The options are the GFN-FF ones (module gfnff: charge_source, charge_file, charges_method, charge_scope,
+    // charges_rescale, charges_frame), read from the JSON sub-scope "gfnff" or flat. UFF/QMDFF have no own
+    // charge model: charge_source eeq (default) = no Coulomb term, as before.
+    std::string m_charge_source = "eeq";               ///< eeq | file | method
+    std::string m_charge_file;                         ///< charge_source file
+    std::string m_charges_method_name;                 ///< charge_source method (gfn2, gfn1)
+    std::string m_charge_kind;                         ///< what the charges are, for the log
+    bool m_charges_rescale = false;                    ///< charges_rescale
+    int m_charges_frame = -1;                          ///< charges_frame (list of a per-structure file)
+    Vector m_ext_charges;                              ///< current external charges (e)
+    std::unique_ptr<ComputationalMethod> m_charge_method;  ///< side method of charge_source method
+    bool m_charge_geometry_dirty = false;              ///< geometry moved since the last side-method call
+    bool m_charge_motion_warned = false;               ///< MD/opt warning printed once
+    int m_charge_method_calls = 0;                     ///< side-method evaluations
+    double m_charge_method_ms = 0.0;                   ///< their summed wall time (ms)
+    /// Display name for messages ("UFF", "UFF-D3", "QMDFF").
+    std::string ownerName() const;
+    /// Read and validate the external-charge options (constructor); throws on an invalid value.
+    void initExternalChargeOptions(const json& config);
+    /// Load (file) or compute (method) the charges for mol before parameter generation; false = error set.
+    bool prepareExternalCharges(const Mol& mol);
+    /// charge_source method: evaluate the side method at its current geometry; false = error set.
+    bool updateMethodCharges(bool initial);
+
     std::unique_ptr<ForceField> m_forcefield;      ///< Wrapped ForceField implementation
     std::string m_method_name;                     ///< ForceField method name
     Mol m_molecule;                                ///< Current molecule

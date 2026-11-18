@@ -677,7 +677,11 @@ void ForceFieldGenerator::setNCI()
 
             if (m_mol.m_partial_charges.size() <= i || m_mol.m_partial_charges.size() <= j)
                 continue;
-            if (std::abs(m_mol.m_partial_charges[i] < q_thresh) || std::abs(m_mol.m_partial_charges[j] < q_thresh))
+            // Nov 2026 (Claude Generated): the magnitude is compared with the threshold. Before, std::abs() was
+            // applied to the bool of "q < q_thresh", which is true for every negative charge, so every pair with a
+            // negative atom was dropped from this list. The list is exported only (getParameter "esps"); the
+            // energy term of the external charges uses the vdW pair list (ForceField::setCoulombCharges).
+            if (std::abs(m_mol.m_partial_charges[i]) < q_thresh || std::abs(m_mol.m_partial_charges[j]) < q_thresh)
                 continue;
             json esp = EQJson;
             esp["i"] = i;

@@ -598,6 +598,7 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/xtb_gradient.cpp
         src/core/energy_calculators/qm_methods/nddo_params.cpp
         src/core/energy_calculators/ff_methods/gfnff_method.cpp
+        src/core/energy_calculators/ff_methods/external_charges.cpp
         src/core/energy_calculators/ff_methods/gfnff_torsions.cpp
         src/core/energy_calculators/ff_methods/gfnff_inversions.cpp
         src/core/energy_calculators/ff_methods/gfnff_frag_charge.cpp
