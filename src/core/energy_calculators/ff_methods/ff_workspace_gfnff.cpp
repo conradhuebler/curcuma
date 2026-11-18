@@ -3297,7 +3297,8 @@ void FFWorkspace::prepareWellForms()
             const auto& st = m_rev_well_stamp[p];
             if (st[0] != b.fc || st[1] != b.exponent
                 || st[2] != static_cast<double>(b.z_i) || st[3] != static_cast<double>(b.z_j)
-                || st[4] != ((m_rev.well_form == 7) ? b.rev_depth_scale : b.rev_order) || st[5] != b.rev_pi_excess) {
+                || st[4] != ((m_rev.well_form == 7) ? b.rev_depth_scale : b.rev_order) || st[5] != b.rev_pi_excess
+                || st[6] != b.rev_depth_scale) {
                 same = false;
                 break;
             }
@@ -3316,7 +3317,10 @@ void FFWorkspace::prepareWellForms()
                                 (m_rev.well_form == 7) ? b.rev_depth_scale
                                 : (m_rev.well_order_override >= 0.0) ? m_rev.well_order_override
                                                                      : b.rev_order,
-                                b.rev_pi_excess };
+                                b.rev_pi_excess,
+                                // TM ligand depth (Claude Generated, Nov 18, 2026): outside form 7 the depth factor is
+                                // set only by revTMLigandDepth and selects the form-6 kernel below
+                                b.rev_depth_scale };
     }
     m_rev_well.assign(nb, RevWellPar{});
     // The table is in Angstrom units (that is how the class-A fit reports it and how the header
@@ -3360,10 +3364,29 @@ void FFWorkspace::prepareWellForms()
             // (localised-pi and 3-ring bond-strength factor, a topology constant; revStrengthDepthScale in
             // gfnff_method.cpp has the equation and the literature). Evaluated by the form-6 code path: same Gaussian
             // core, switch and Morse tail, only D differs. rev_well_order_override does not act on g.
-            const double D6 = (m_rev.well_form == 7) ? kb6 * b.rev_depth_scale
-                                                     : kb6 * (1.0 + m_rev.well_pi_weight * (n6 - 1.0)) / n6;
+            double D6 = (m_rev.well_form == 7) ? kb6 * b.rev_depth_scale
+                                               : kb6 * (1.0 + m_rev.well_pi_weight * (n6 - 1.0)) / n6;
+            // TM ligand depth (Claude Generated, Nov 18, 2026): in form 6 the factor is 1 except where revTMLigandDepth
+            // added a TM-ligand depth; that addition (in units of |k_b|) goes on top of the sigma/pi depth.
+            if (m_rev.well_form == 6 && b.rev_depth_scale != 1.0)
+                D6 += kb6 * (b.rev_depth_scale - 1.0);
             m_rev_well[p] = RevWellPar{ D6, std::sqrt(b.exponent * kb6 / D6), m_rev.rcov[b.i] + m_rev.rcov[b.j], 6 };
             continue;
+        }
+        // TM ligand depth prototype (Claude Generated, Nov 18, 2026; rev_tm_x_depth / rev_tm_l_depth, opt-in). Outside
+        // form 7 Bond::rev_depth_scale differs from 1 only where revTMLigandDepth (gfnff_method.cpp) gave a
+        // transition-metal-ligand bond an additional depth. Such a bond takes the form-6 kernel whatever the selected
+        // form: D = |k_b| rev_depth_scale, the Gaussian core unchanged below rev_well_switch_begin (the depth change is a
+        // constant there, no force), a Morse tail of the Gaussian's curvature 2 alpha |k_b| beyond rev_well_switch_end.
+        // Every other bond (factor exactly 1.0) skips this branch, so forms 1-5 are bitwise unchanged with the switch off.
+        if (m_rev.well_form != 7 && b.rev_depth_scale != 1.0) {
+            const double kbt = std::abs(b.fc);
+            const int natt = static_cast<int>(m_rev.rcov.size());
+            if (kbt > 0.0 && b.i < natt && b.j < natt && m_rev.rcov[b.i] + m_rev.rcov[b.j] > 0.0) {
+                const double Dt = kbt * b.rev_depth_scale;
+                m_rev_well[p] = RevWellPar{ Dt, std::sqrt(b.exponent * kbt / Dt), m_rev.rcov[b.i] + m_rev.rcov[b.j], 6 };
+                continue;
+            }
         }
         if (mixed) {
             const std::pair<int, int> key{ std::min(b.z_i, b.z_j), std::max(b.z_i, b.z_j) };

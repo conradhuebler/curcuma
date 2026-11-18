@@ -1035,6 +1035,75 @@ Checks: switches off bitwise against the own reference build of `a40ecf06` (16 s
 geometries, liquids (the ring rule leaves intermolecular contacts unchanged by construction), the angle dependence the ring size
 stands in for. Human production testing pending.
 
+### 2.11 Transition-metal ligand depth (Nov 18, 2026, 🤖 AI-generated, ⚙️ machine-tested, OPT-IN, fitted to MOR41 only)
+
+Two PARAMs, both 0 by default (0 = bitwise as before): `-gfnff.rev_tm_x_depth D_X` and `-gfnff.rev_tm_l_depth D_L`
+(kcal/mol per valence). Code: `revTMLigandDepth` (gfnff_method.cpp), the TM branch of `FFWorkspace::prepareWellForms`.
+Scripts and raw data: session scratchpad `tm_depth/` (STATUS.md).
+
+    D = |k_b| g + D_X x_w + D_L l_w      (bonds between a transition metal, metal_type 2 = mtyp 4, and a ligand atom)
+
+**Diagnosis.** GFN-FF gives every TM-ligand sigma bond the same strength (bstren(5) = 1.00, Spicher & Grimme 2020),
+whether the ligand saturates a metal valence or donates a pair. On MOR41 (DLPNO-CCSD(T), 41 reactions) the error follows
+the change in X-type bonds (oxidative additions +92 kcal/mol on average, n = 18; dN_X = 0 +22, n = 20). Every TM-ligand bond
+of the 95 structures sits in the core of the `sigmapi` kernel (u <= 0.157 < 0.20, n = 412), so the added depth is a
+constant per bond at equilibrium; the real binary reproduces the static prediction to < 1e-4 kcal/mol on all 41 reactions.
+
+**Classification (X/L, Green, J. Organomet. Chem. 500 (1995) 127).** Delete every TM atom; a ligand fragment with an odd
+electron count (sum of Z, neutral-ligand convention) carries one X valence, x_w = 1/n_M over its n_M bonds to TMs; an even
+fragment is L. l_w = (1 - x_w), halved for a side-on bond (ligand atom with a neighbour on the same metal). MOR41 (bond entries over 95
+structures): 190 X-type (42 terminal halides x_w 1, 4 bridging Cl 1/2, 12 hydrides, 24 sigma-C 1, 70 Cp C 1/5, 14 eta3 C 1/3,
+18 O/S/Se 1 or 1/2, 6 donor atoms of chelates 1/3 or 1/2), 222 L-type (89 CO, 60 phosphines, 9 N donors, 40 olefin/arene
+C, 19 carbene/alkylidene C including the NHCs of R16/R21/R25, 4 eta2-H2 H, 1 Cl bound to Al). Blind
+spot: X2 ligands with an even count are L (Ti=CH2, Ru=CH2, Ru=CHPh, cobaltacyclopentadiene; reactions 4, 40, 41).
+Rejected: a free-valence count from the continuous bond order (CO with a continuous order near 2 becomes X2: 16 of 89 CO bonds).
+
+**Physical laws tried (static, exact here; MAD kcal/mol, n = 41; CV = fit on one fold, test on the other, pooled).**
+
+| law (free values) | fit all | CV pooled | fold A test (n = 21) | fold B test (n = 20) |
+|---|---:|---:|---:|---:|
+| none (default) | 58.49 | - | 47.91 | 69.60 |
+| D_X constant (1) | 33.93 | 34.07 | 28.85 | 39.55 |
+| D_X + P dchi^2, Pauling (2) | 33.82 | 37.78 | 35.33 | 40.36 |
+| c abs(k_b) (1) | 42.07 | 44.43 | 34.95 | 54.39 |
+| D_X + c abs(k_b) (2) | 33.26 | 40.53 | 33.87 | 47.52 |
+| D_X + gamma (CN_M - 5) (2) | 33.71 | 38.34 | 31.66 | 45.34 |
+| D_X + beta (R_cov,M + R_cov,X - 2 A) (2) | 31.97 | 36.83 | 28.58 | 45.49 |
+| D_X + D_L (2) | 32.16 | 36.65 | 30.57 | 43.03 |
+| four ligand types H/halogen/chalcogen/C (4) | 29.78 | 40.31 | 37.34 | 43.43 |
+
+The constant is the only law that holds out of sample: D_X = 46.5 (all), 46.75 (fold A), 45.25 (fold B); leave-one-out 34.44.
+Pauling's 23.06 dchi^2 gives M-H 0.0 (median, n = 12), M-halide 21.3 (46), M-chalcogen 31.0 (20) kcal/mol, while the
+4-type fit wants H 65, halogen 42: the ionic term misses the largest need. The halving target (CV <= 29.2) is NOT met
+(-42 %). Plausibility only, not a fit: GFN-FF's M-H well depth is 21.6 kcal/mol (median, n = 16 incl. 4 eta2-H2); +46.5 gives 68, inside the
+roughly 55-75 kcal/mol range of measured M-H bond energies (Simoes & Beauchamp, Chem. Rev. 90 (1990) 629).
+
+**MOR41 in the binary** (D_X 46.5): MAD 58.49 -> 33.93 (fold A 47.91 -> 28.61, fold B 69.60 -> 39.50), mean error +54.2 ->
++22.5; CV with the other fold's value: B 39.55, A 28.85. No reaction gets a larger absolute error; the sign flips in 7
+(overcorrected: R11 +54.2 -> -38.8, R21 +55.4 -> -37.6, R18 +60.8 -> -32.2, R19, R22, R23, R20). Untouched by
+construction (dN_X = 0): R4 +200.8 (metallacycle, X2), R15 +100.4, R37 +70.4, R39 +69.7 (dimerisation: the extra mu-Cl
+bonds are L), R17, R40, R6/R7 (eta2-H2 is L, +59.6/+42.7).
+
+**Checks.** Switch off: 32/32 gradient and energy md5 equal to the own reference build of dec2b84e (16 library
+structures x gfnff/revgfnff, 1 thread), and 2992/2992 printed energies (GMTKN55 2462, MOR41 95, S30L-CI 90, sugar 345)
+for gfnff and revgfnff; switch on (D_X 46.5, D_L 10): exactly the 70 MOR41 structures with a TM change, the 2922 others
+and every gfnff energy are bitwise unchanged (no other set contains a TM). FD of the assembled surface (all 3N, h 1e-3 A,
+Richardson) at PR05, PR06 (eta2-H2), PR08, PR10, PR20 and PR05 with the Mn-C(formyl) bond in the switch region (topology
+kept in batch mode; a fresh -sp no longer perceives that bond beyond +0.25 A): <= 5.9e-11 Eh/A, PR08 5.9e-7 and PR39 3.5e-4
+equal with the switch off (pre-existing, not investigated). CUDA = CPU (RTX 5080, `-gpu_strict true`, PR05/08/10/20/39):
+abs(dE) <= 1.1e-13 Eh, abs(dg) <= 5.3e-14 Eh/A (bond term on the host). No plugin ABI change (no shared layout changed).
+Hints only (n = 1 each, D_X 46.5 against off): `-opt` PR05 45 = 45 steps, final geometries identical (max shift 0.0000 A),
+E shifted by exactly -46.50 kcal/mol; PR08 339 against 359 steps, final structures 0.054 A apart (the optimisation itself
+moves 2.49 A), E shifted by -139.51 = 3 x -46.5. NVE 10 steps of 0.25 fs, 300 K: Etot drift PR05 -0.0025 (off) / -0.0031 (on),
+PR08 +0.059 / +0.059 kcal/mol (print resolution 6e-4 kcal/mol). ctest -L "gfnff|rev|charges|structinv" 420/424 (the 4 known
+failures), new `cli_gfnff_15_rev_tm_ligand_depth` 9/9 checks.
+
+**Not tested / limits.** Fitted and tested on the same 41 reactions (two folds), no independent metal data; other metals,
+ligands and oxidation states outside MOR41; open shell; react mode and bond breaking at TM centres (the Morse tail of depth
+D is long: on PR05 the extra binding is still -40.6 kcal/mol at +1.2 A with the topology kept); periodic cells; ROCm;
+geometries (bonds below the switch keep the GFN-FF force, so equilibrium structures are unchanged); `rev_well_form gauss`
+(not read). Human production testing pending.
+
 ### 3.1 revgfnff with a periodic cell (Nov 10, 2026, 🤖 AI-generated, ⚙️ machine-tested)
 
 The static topology (`topology_mode constant`, the default, and `auto`) runs with an orthorhombic cell. Every rev

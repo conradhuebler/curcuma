@@ -149,6 +149,9 @@ set_tests_properties(cli_gfnff_13_rev_well_strength PROPERTIES TIMEOUT 300 LABEL
 # Claude Generated (Nov 18, 2026): ionic-resonance depth and bridge-ring rule of the strength well (STAGE3A 2.10)
 add_cli_test(gfnff 14_rev_well_ionic_ring)
 set_tests_properties(cli_gfnff_14_rev_well_ionic_ring PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
+# Claude Generated (Nov 18, 2026): transition-metal ligand depth prototype rev_tm_x_depth / rev_tm_l_depth (STAGE3A 2.11)
+add_cli_test(gfnff 15_rev_tm_ligand_depth)
+set_tests_properties(cli_gfnff_15_rev_tm_ligand_depth PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

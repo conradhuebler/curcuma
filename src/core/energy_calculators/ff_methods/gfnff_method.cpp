@@ -11278,6 +11278,93 @@ static void revStrengthDepthScale(std::vector<Bond>& bonds, const std::vector<in
     }
 }
 
+/**
+ * @brief rev-gfnff transition-metal ligand depth (Claude Generated, Nov 18, 2026; PROTOTYPE, opt-in, AI-generated,
+ *        machine-tested, human testing pending).
+ *
+ * GFN-FF prices every TM-ligand bond with the same bond strength (bstren(5) = 1.00 for a sigma bond, Spicher & Grimme,
+ * Angew. Chem. Int. Ed. 59 (2020) 15665), whether the ligand is a covalent one-electron (X) ligand that saturates a
+ * metal valence (hydride, halide, alkyl, aryl, acyl, alkoxide, thiolate) or a dative two-electron (L) donor (CO, PR3,
+ * amine, nitrile, carbene, olefin, arene, eta2-H2). On MOR41 the reaction error follows the change of the X count
+ * (oxidative additions, Spearman +0.73, n = 41). This adds a depth per valence:
+ *
+ *     D = |k_b| g + D_X x_w + D_L l_w            (k_b, D in Eh; D_X, D_L in kcal/mol on the CLI)
+ *
+ * X/L classification (covalent bond classification, M. L. H. Green, J. Organomet. Chem. 500 (1995) 127): delete every
+ * transition-metal atom (metal_type 2 = mtyp 4); a remaining ligand fragment with an ODD electron count (sum of Z,
+ * neutral-ligand convention, independent of the molecular charge) is a one-electron ligand and carries one X valence,
+ * shared equally by its bonds to transition metals, x_w = 1/n_M (Cp: 1/5 per bond, mu-Cl: 1/2 per bond); an even
+ * fragment has x_w = 0. l_w = (1 - x_w) per sigma bond and (1 - x_w)/2 per side-on bond (the ligand atom has a
+ * neighbour bound to the same metal: eta2-olefin = 1 L, eta6-arene = 3 L, Cp = 2 L + 1 X).
+ * Known blind spot: X2 ligands with an even electron count (oxo, imido, alkylidene, metallacycles) count as L.
+ *
+ * The depth goes into Bond::rev_depth_scale (factor on |k_b|), which FFWorkspace::prepareWellForms() evaluates with the
+ * curvature-pinned sigmapi kernel: below rev_well_switch_begin the depth change is a constant (force and curvature of
+ * the Gaussian unchanged), beyond rev_well_switch_end a Morse tail of the Gaussian's curvature and depth D.
+ * Topology constants (no geometry derivative). THIN DATA: D_X fitted to MOR41 only (41 reactions, two folds).
+ */
+static void revTMLigandDepth(std::vector<Bond>& bonds, const std::vector<int>& Z, int natoms, double dx_kcal,
+    double dl_kcal, int* n_x, int* n_l)
+{
+    auto tm = [&](int a) {
+        const int z = (a >= 0 && a < static_cast<int>(Z.size())) ? Z[a] : 0;
+        return z >= 1 && z <= 86 && GFNFFParameters::metal_type[z - 1] == 2;
+    };
+    auto valid = [&](const Bond& b) { return b.i >= 0 && b.j >= 0 && b.i < natoms && b.j < natoms; };
+    std::vector<int> par(natoms);
+    for (int a = 0; a < natoms; ++a)
+        par[a] = a;
+    auto find = [&](int a) {
+        while (par[a] != a) {
+            par[a] = par[par[a]];
+            a = par[a];
+        }
+        return a;
+    };
+    std::vector<std::vector<int>> nb(natoms);
+    for (const Bond& b : bonds) {
+        if (!valid(b))
+            continue;
+        nb[b.i].push_back(b.j);
+        nb[b.j].push_back(b.i);
+        if (!tm(b.i) && !tm(b.j))
+            par[find(b.i)] = find(b.j);
+    }
+    std::vector<long> nel(natoms, 0);
+    std::vector<int> nmb(natoms, 0);
+    for (int a = 0; a < natoms; ++a)
+        if (!tm(a))
+            nel[find(a)] += Z[a];
+    for (const Bond& b : bonds)
+        if (valid(b) && tm(b.i) != tm(b.j))
+            ++nmb[find(tm(b.i) ? b.j : b.i)];
+    int cx = 0, cl = 0;
+    for (Bond& b : bonds) {
+        if (!valid(b) || tm(b.i) == tm(b.j))
+            continue;                                   // not a TM-ligand bond (TM-TM, non-metal, main-group metal)
+        const int m = tm(b.i) ? b.i : b.j, x = tm(b.i) ? b.j : b.i;
+        const int root = find(x);
+        const double xw = (nel[root] % 2 == 1) ? 1.0 / nmb[root] : 0.0;
+        bool side_on = false;
+        for (int y : nb[x])
+            if (y != m && !tm(y) && std::find(nb[m].begin(), nb[m].end(), y) != nb[m].end()) {
+                side_on = true;
+                break;
+            }
+        const double lw = (1.0 - xw) * (side_on ? 0.5 : 1.0);
+        (xw > 0.0 ? cx : cl)++;
+        const double add = dx_kcal * xw + dl_kcal * lw;
+        const double kb = std::abs(b.fc);
+        if (add == 0.0 || kb <= 0.0)
+            continue;
+        b.rev_depth_scale = std::max(0.1, b.rev_depth_scale + add / CurcumaUnit::Energy::HARTREE_TO_KCALMOL / kb);
+    }
+    if (n_x)
+        *n_x = cx;
+    if (n_l)
+        *n_l = cl;
+}
+
 std::vector<Bond> GFNFF::generateBondsNative(const TopologyInfo& topo_info) const
 {
     auto start_time = std::chrono::high_resolution_clock::now();
@@ -11374,6 +11461,19 @@ std::vector<Bond> GFNFF::generateBondsNative(const TopologyInfo& topo_info) cons
         revStrengthDepthScale(bonds, topo_info.hybridization, m_atomcount,
             m_parameters.value("rev_well_strength_pi", 0.40), m_parameters.value("rev_well_strength_ring3", 0.12),
             m_parameters.value("rev_well_strength_ionic", 0.0), m_parameters.value("rev_well_strength_ionic_h", false));
+
+    // rev-gfnff transition-metal ligand depth prototype (Claude Generated, Nov 18, 2026; opt-in, revgfnff only). Fallbacks =
+    // the PARAM defaults (registry caveat, root CLAUDE.md); 0/0 leaves every Bond::rev_depth_scale untouched (bitwise).
+    if (m_parameters.value("rev_enabled", false)) {
+        const double tm_dx = m_parameters.value("rev_tm_x_depth", 0.0), tm_dl = m_parameters.value("rev_tm_l_depth", 0.0);
+        if (tm_dx != 0.0 || tm_dl != 0.0) {
+            int nx = 0, nl = 0;
+            revTMLigandDepth(bonds, m_atoms, m_atomcount, tm_dx, tm_dl, &nx, &nl);
+            if (CurcumaLogger::get_verbosity() >= 2)
+                CurcumaLogger::info(fmt::format("rev-gfnff TM ligand depth: {} X-type and {} L-type TM-ligand bonds "
+                                                "(D_X {} / D_L {} kcal/mol per valence)", nx, nl, tm_dx, tm_dl));
+        }
+    }
 
     auto end_time = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
@@ -16352,6 +16452,21 @@ void GFNFF::setupRevSettings()
                                                      "kcal/mol", pion));
         } else if (m_parameters.value("rev_well_strength_ionic", 0.0) != 0.0) {
             CurcumaLogger::warn("rev_well_strength_ionic is only read by rev_well_form strength - ignored");
+        }
+        // TM ligand depth prototype (Claude Generated, Nov 18, 2026): range check, and the gauss form has no well table
+        // to carry it (prepareWellForms returns early for form 0).
+        {
+            const double tm_dx = m_parameters.value("rev_tm_x_depth", 0.0), tm_dl = m_parameters.value("rev_tm_l_depth", 0.0);
+            if (tm_dx != 0.0 || tm_dl != 0.0) {
+                if (tm_dx < -50.0 || tm_dx > 200.0 || tm_dl < -50.0 || tm_dl > 200.0)
+                    throw std::runtime_error(fmt::format("rev_tm_x_depth ({}) and rev_tm_l_depth ({}) must lie in [-50, 200] "
+                                                         "kcal/mol", tm_dx, tm_dl));
+                if (!(rv.well_switch_end > rv.well_switch_begin) || rv.well_switch_begin < 0.0)
+                    throw std::runtime_error(fmt::format("rev_tm_x_depth/rev_tm_l_depth: need 0 <= rev_well_switch_begin ({}) < "
+                                                         "rev_well_switch_end ({})", rv.well_switch_begin, rv.well_switch_end));
+                if (rv.well_form == 0)
+                    CurcumaLogger::warn("rev_tm_x_depth/rev_tm_l_depth are not read by rev_well_form gauss - ignored");
+            }
         }
         if (rv.well_form == 6) {
             if (!(rv.well_switch_end > rv.well_switch_begin) || rv.well_switch_begin < 0.0)
