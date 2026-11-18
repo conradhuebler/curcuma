@@ -11199,10 +11199,30 @@ std::vector<double> GFNFF::calculatePiBondOrders(
  *     cyclopropane 27.5 kcal/mol). Only rings whose three atoms are C, N, O, Si, P or S: bridged metal and boron
  *     "rings" are multi-centre bonds, not strained sigma rings.
  *
+ * (c) ionic resonance (rev_well_strength_ionic, opt-in, Claude Generated Nov 18, 2026): GFN-FF's k_b has no
+ *     electronegativity difference, so a polar bond is priced like the covalent mean of its ends. Pauling's ionic
+ *     resonance energy is added to the depth of a bond between two non-metals,
+ *         D = |k_b| g + P (chi_i - chi_j)^2,   chi = Pauling electronegativity, P in kcal/mol,
+ *     (Pauling, J. Am. Chem. Soc. 54 (1932) 3570; P = 23.06 kcal/mol = 1 eV in his scale). Stored as a factor on
+ *     |k_b| so that the form-7 path stays unchanged. Bonds with a metal end are left out (their ionic energy is the
+ *     EEQ Coulomb term), X-H bonds only with include_h.
+ *
  * Topology constants (no geometry derivative). Not applied to anything but the well depth of rev_well_form strength.
  */
+static double revPaulingNonMetalEN(int z)
+{
+    // Pauling electronegativities of the non-metals H, B, C, N, O, F, Si, P, S, Cl, As, Se, Br, Te, I (CRC values);
+    // 0 = metal, noble gas or not tabulated -> no ionic term.
+    switch (z) {
+    case 1: return 2.20;  case 5: return 2.04;  case 6: return 2.55;  case 7: return 3.04;  case 8: return 3.44;
+    case 9: return 3.98;  case 14: return 1.90; case 15: return 2.19; case 16: return 2.58; case 17: return 3.16;
+    case 33: return 2.18; case 34: return 2.55; case 35: return 2.96; case 52: return 2.10; case 53: return 2.66;
+    default: return 0.0;
+    }
+}
+
 static void revStrengthDepthScale(std::vector<Bond>& bonds, const std::vector<int>& hybridization, int natoms,
-    double p_pi, double p_ring3)
+    double p_pi, double p_ring3, double p_ionic_kcal = 0.0, bool ionic_h = false)
 {
     auto order = [](const Bond& b) { return std::min(3.0, std::max(1.0, b.rev_order)); };
     std::vector<double> V(natoms, 0.0);
@@ -11245,6 +11265,16 @@ static void revStrengthDepthScale(std::vector<Bond>& bonds, const std::vector<in
                 g -= p_ring3;
         }
         b.rev_depth_scale = std::max(0.1, g);   // guard: a depth must stay positive for any user value of the two p
+        // (c) ionic resonance depth, as a factor on |k_b| (k_b in Eh, P in kcal/mol). p_ionic_kcal == 0 skips it, so
+        // the factor above is bitwise the one before this option.
+        if (p_ionic_kcal != 0.0 && (ionic_h || (b.z_i != 1 && b.z_j != 1))) {
+            const double chi_i = revPaulingNonMetalEN(b.z_i), chi_j = revPaulingNonMetalEN(b.z_j);
+            const double kb = std::abs(b.fc);
+            if (chi_i > 0.0 && chi_j > 0.0 && kb > 0.0) {
+                const double dchi = chi_i - chi_j;
+                b.rev_depth_scale += p_ionic_kcal / CurcumaUnit::Energy::HARTREE_TO_KCALMOL * dchi * dchi / kb;
+            }
+        }
     }
 }
 
@@ -11342,7 +11372,8 @@ std::vector<Bond> GFNFF::generateBondsNative(const TopologyInfo& topo_info) cons
     // Only this form reads Bond::rev_depth_scale; fallbacks = the PARAM defaults (registry caveat, root CLAUDE.md).
     if (m_parameters.value("rev_well_form", std::string("mg3")) == "strength")
         revStrengthDepthScale(bonds, topo_info.hybridization, m_atomcount,
-            m_parameters.value("rev_well_strength_pi", 0.40), m_parameters.value("rev_well_strength_ring3", 0.12));
+            m_parameters.value("rev_well_strength_pi", 0.40), m_parameters.value("rev_well_strength_ring3", 0.12),
+            m_parameters.value("rev_well_strength_ionic", 0.0), m_parameters.value("rev_well_strength_ionic_h", false));
 
     auto end_time = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
@@ -16314,6 +16345,13 @@ void GFNFF::setupRevSettings()
             if (ppi < 0.0 || ppi >= 1.0 || pr3 < 0.0 || pr3 >= 0.5)
                 throw std::runtime_error(fmt::format("rev_well_form strength: need 0 <= rev_well_strength_pi ({}) < 1 and "
                                                      "0 <= rev_well_strength_ring3 ({}) < 0.5", ppi, pr3));
+            // fifth design (Claude Generated, Nov 18, 2026): the ionic-resonance depth must not make a well shallower
+            const double pion = m_parameters.value("rev_well_strength_ionic", 0.0);
+            if (pion < 0.0 || pion > 50.0)
+                throw std::runtime_error(fmt::format("rev_well_form strength: need 0 <= rev_well_strength_ionic ({}) <= 50 "
+                                                     "kcal/mol", pion));
+        } else if (m_parameters.value("rev_well_strength_ionic", 0.0) != 0.0) {
+            CurcumaLogger::warn("rev_well_strength_ionic is only read by rev_well_form strength - ignored");
         }
         if (rv.well_form == 6) {
             if (!(rv.well_switch_end > rv.well_switch_begin) || rv.well_switch_begin < 0.0)
@@ -16346,6 +16384,10 @@ void GFNFF::setupRevSettings()
                 throw std::runtime_error(fmt::format("rev_well_mixed_depth '{}' is not gauss|mg3", depth));
             rv.well_mixed_depth_mg3 = (depth == "mg3");
             rv.well_mixed_hb = m_parameters.value("rev_well_mixed_hb", true);
+            // bridge-ring rule of the H-O core softening (Claude Generated, Nov 18, 2026); fallback = PARAM default
+            rv.well_mixed_hb_min_ring = m_parameters.value("rev_well_mixed_hb_min_ring", 0);
+            if (rv.well_mixed_hb_min_ring < 0 || rv.well_mixed_hb_min_ring > 12)
+                throw std::runtime_error(fmt::format("rev_well_mixed_hb_min_ring {} is not in 0..12", rv.well_mixed_hb_min_ring));
         }
         m_rev_well_form = form;
         rv.well_order_override = m_parameters.value("rev_well_order_override", -1.0);

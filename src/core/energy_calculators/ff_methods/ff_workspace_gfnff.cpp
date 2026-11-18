@@ -163,6 +163,55 @@ void FFWorkspace::computeHBCoordinationNumbers(int p)
             bond.hb_cn_H = m_hb_cn_sum[H];  // 0.0 for an H without a pair inside thr, as the former map lookup
         }
     }
+    // rev-gfnff G0 (Claude Generated, Nov 18, 2026): bridge-ring rule of the HB softening of the mixed/sigmapi/strength
+    // H-O core (RevSettings::well_mixed_hb_min_ring). The softening a -> a sqrt(1 - 0.1 hb_cn_H) is the force-field image
+    // of the red shift of the donor X-H stretch, which needs the n -> sigma*(X-H) charge transfer of a near-linear
+    // X-H...B (Badger-Bauer relation; J. Chem. Phys. 5 (1937) 839). An intramolecular contact that closes a ring of
+    // fewer than min_ring atoms (H included; ring = bond-graph distance donor..B + 2) is too bent for it: vicinal and
+    // 1,3-diols show OH shifts of 10-90 cm-1 against ~160 cm-1 for the 7-ring of 1,4-butanediol. Such contacts are
+    // left out of the H's softening count (m_hb_cn_soft), every other count stays. A topology constant per contact:
+    // the gradient keeps the dCN entries of the counted contacts only (calcBonds). 0 = every contact (bitwise as before).
+    if (m_rev.enabled && m_rev.well_mixed_hb_min_ring > 0) {
+        const int depth = m_rev.well_mixed_hb_min_ring - 3;    // skip contacts with dist(D, B) <= depth
+        size_t stamp = m_bonds.size();                         // topology stamp: the bond list itself
+        for (const auto& b : m_bonds)
+            stamp = stamp * 1000003u + static_cast<size_t>(b.i) * 7919u + static_cast<size_t>(b.j);
+        if (m_hb_near_stamp != stamp || static_cast<int>(m_hb_near.size()) != nat) {
+            std::vector<std::vector<int>> adj(nat);
+            for (const auto& b : m_bonds)
+                if (b.i >= 0 && b.j >= 0 && b.i < nat && b.j < nat) { adj[b.i].push_back(b.j); adj[b.j].push_back(b.i); }
+            m_hb_near.assign(nat, {});
+            for (int H = 0; H < nat; ++H) {
+                if (m_atom_types[H] != 1 || adj[H].size() != 1 || depth < 1)
+                    continue;                                   // only a terminal H has one donor
+                const int D = adj[H][0];
+                std::vector<int> frontier{ D }, seen{ D, H };
+                for (int dd = 1; dd <= depth; ++dd) {           // bounded breadth-first search from the donor
+                    std::vector<int> next;
+                    for (int a : frontier)
+                        for (int nb : adj[a])
+                            if (std::find(seen.begin(), seen.end(), nb) == seen.end()) { seen.push_back(nb); next.push_back(nb); }
+                    m_hb_near[H].insert(m_hb_near[H].end(), next.begin(), next.end());
+                    frontier.swap(next);
+                }
+            }
+            m_hb_near_stamp = stamp;
+        }
+        m_hb_soft_skip.assign(npairs, 0);
+        m_hb_cn_soft.assign(nat, 0.0);
+        for (int k = 0; k < npairs; ++k) {
+            const int H = m_hb_grad_entries[k].H_atom, Bt = m_hb_grad_entries[k].B_atom;
+            const auto& nr = m_hb_near[H];
+            if (std::find(nr.begin(), nr.end(), Bt) != nr.end())
+                m_hb_soft_skip[k] = 1;
+            else
+                m_hb_cn_soft[H] += m_hb_cn_terms[k];            // same order of additions as m_hb_cn_sum
+        }
+    } else {
+        m_hb_soft_skip.clear();
+        m_hb_cn_soft.clear();
+    }
+
 
     // CSR index by H atom. The per-H entry order equals the order the former linear
     // scan visited them, so the gradient accumulation order (and result) is unchanged.
@@ -476,7 +525,10 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
                 // for every other form, and then a_eff is bitwise wp.p1 (no multiplication happens).
                 double a_eff = wp.p1, da_dhb = 0.0;
                 if (wp.hb_soft && bond.nr_hb >= 1) {
-                    const double f = 1.0 - 0.1 * bond.hb_cn_H;
+                    // bridge-ring rule (RevSettings::well_mixed_hb_min_ring): the count without the small-ring contacts
+                    const double hcn_s = m_hb_cn_soft.empty() ? bond.hb_cn_H
+                                                              : m_hb_cn_soft[(m_atom_types[bond.i] == 1) ? bond.i : bond.j];
+                    const double f = 1.0 - 0.1 * hcn_s;
                     const double sf = std::sqrt(f);
                     a_eff = wp.p1 * sf;
                     da_dhb = wp.p1 * (-0.05 / sf);
@@ -660,8 +712,14 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
                 double zz = !new_form ? t1 * alpha_orig * dr * dr * energy
                                       : dwell_dhb * (own_decay ? 1.0 : w) * cshare;
                 int H = (m_atom_types[bond.i] == 1) ? bond.i : bond.j;
+                // bridge-ring rule (Nov 18, 2026): an HB-softened mixed H-O core counts only the contacts that are not
+                // skipped, so its dE/d hb_cn_H acts on those entries only (the Gaussian and the form-6 core keep all)
+                const bool ring_rule = new_form && !m_hb_soft_skip.empty() && idx < static_cast<int>(m_rev_well.size())
+                                       && m_rev_well[idx].hb_soft && m_rev_well[idx].form != 6;
                 if (H + 1 < static_cast<int>(m_hb_grad_offsets.size())) {
                     for (int k = m_hb_grad_offsets[H]; k < m_hb_grad_offsets[H + 1]; ++k) {
+                        if (ring_rule && m_hb_soft_skip[m_hb_grad_list[k]])
+                            continue;
                         const auto& hbg = m_hb_grad_entries[m_hb_grad_list[k]];
                         acc.gradient.row(H) += zz * hbg.dCN_dH.transpose();
                         acc.gradient.row(hbg.B_atom) += zz * hbg.dCN_dB.transpose();

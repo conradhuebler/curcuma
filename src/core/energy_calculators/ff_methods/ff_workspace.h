@@ -525,6 +525,10 @@ struct RevSettings {
     std::vector<std::pair<int, int>> well_mixed_pairs = { { 1, 8 } };
     bool well_mixed_depth_mg3 = false;
     bool well_mixed_hb = true;
+    /// bridge-ring rule (Claude Generated, Nov 18, 2026; forms 5-7, only with well_mixed_hb): an intramolecular
+    /// X-H...B contact whose ring (H included, bond-graph distance donor..B + 2) has fewer than this many atoms does not
+    /// soften the H-O core (too bent for the red shift). 0 = every contact softens (bitwise as before).
+    int well_mixed_hb_min_ring = 0;
     /// rev-gfnff G0 third design (Claude Generated, Nov 18, 2026): well_form 6 = 'sigmapi', one form for every bond
     /// (docs/REV_GFNFF_STAGE3A.md section 2.8). With x = r - r0 (dynamic r0), u = x / R_cov (R_cov = rcov_i + rcov_j,
     /// element constants, so dE/dr0 = -dE/dr still holds for the CN chain rule) and S(u) the C2 smootherstep from
@@ -1575,6 +1579,13 @@ private:
     std::vector<std::vector<HBGradEntry>> m_hb_cn_part;
     std::vector<std::vector<double>> m_hb_cn_part_terms;
     std::vector<double> m_hb_cn_terms, m_hb_cn_sum;
+    /// bridge-ring rule of the H-O core softening (RevSettings::well_mixed_hb_min_ring, Claude Generated Nov 18, 2026):
+    /// per H the atoms within bond-graph distance min_ring - 3 of its donor (stamp = bond count), per HB-CN entry a skip
+    /// flag, per H the softening count without the skipped contacts
+    std::vector<std::vector<int>> m_hb_near;
+    size_t m_hb_near_stamp = 0;
+    std::vector<unsigned char> m_hb_soft_skip;
+    std::vector<double> m_hb_cn_soft;
     std::vector<vdW> m_vdws;                    ///< UFF/QMDFF LJ non-bonded pairs
 
     // Cached bonded pairs for fast repulsion lookup

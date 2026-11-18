@@ -146,6 +146,9 @@ set_tests_properties(cli_gfnff_12_external_charges PROPERTIES TIMEOUT 600 LABELS
 # Claude Generated (Nov 18, 2026): rev_well_form strength, G0 fourth bond-well design (docs/REV_GFNFF_STAGE3A.md 2.9)
 add_cli_test(gfnff 13_rev_well_strength)
 set_tests_properties(cli_gfnff_13_rev_well_strength PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
+# Claude Generated (Nov 18, 2026): ionic-resonance depth and bridge-ring rule of the strength well (STAGE3A 2.10)
+add_cli_test(gfnff 14_rev_well_ionic_ring)
+set_tests_properties(cli_gfnff_14_rev_well_ionic_ring PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

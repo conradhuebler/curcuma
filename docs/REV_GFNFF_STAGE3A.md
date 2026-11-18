@@ -977,6 +977,64 @@ change only at a topology rebuild, like the bond order), periodic cells, ROCm, o
 AL2X6, geometry optimisation (bonds below the switch keep the GFN-FF force, so minima of unstretched structures are those of
 `sigmapi`); the 3-ring term has no ctest (no three-membered ring in the structure library). Human production testing pending.
 
+### 2.10 G0 fifth step: ionic depth and bridge-ring rule on top of `strength` (Nov 18, 2026, 🤖 AI-generated, ⚙️ machine-tested, OPT-IN)
+
+Two switches, both off by default (off = `strength` bitwise): `-gfnff.rev_well_strength_ionic P` (kcal/mol, with
+`rev_well_strength_ionic_h`) and `-gfnff.rev_well_mixed_hb_min_ring R`. Suggested arm ("draft"): `rev_well_form strength`, P = 8,
+ionic_h false, R = 7. Scripts and raw data: session scratchpad `well_A/` (STATUS.md).
+
+**Diagnosis 1, the "double counting" reading of mg3 is refuted.** (a) The depth mg3 adds on W4-11 follows the molecule's EEQ
+energy (slope +1.08, r^2 0.17, n = 140), but so does the table alone (sum (s - 1)|k_b| against -E_coul: +1.04, r^2 0.16): polar
+pairs carry large s (H-O 1.55, C=O 1.47). The ERROR of mg3 does not follow it (slope +0.49, r^2 0.01; partial r after sum |k_b|
++0.10); on MB16-43 the sign is reversed (err_mg3 against -E_coul -2.28, r^2 0.10, n = 43). (b) Fixed charges (Phase-1 topology
+charges as `charge_source file`, `charge_scope phase2`) move every arm by the same amount (W4-11 mean 1.54, max 27.1; MB16-43 7.08,
+max 17.9 kcal/mol) and leave mg3's added depth unchanged (mean |d| 0.000): at fixed geometry well and charges are independent.
+(c) The alternative variable carries the errors: sum (dchi)^2 (Pauling) gives W4-11 slopes -20.6 (gauss, r^2 0.36), -18.4 (strength,
+0.43), -16.6 (mg3, 0.24) kcal/mol per unit: polar bonds are UNDER-bound, by about Pauling's 23 dchi^2.
+
+**Diagnosis 2, what mg3 wins on.** Per element pair (fixed-geometry emulation on the `gauss` dumps, strength depth -> mg3 depth one
+pair at a time): MB16-43 H-O -37, O-O -33, F-F -28 (the elemental O2/F2 shallower, H2O deeper), H-H +80; HEAVYSB11 Cl-Cl -2.3,
+Br-Br -0.8; ALKBDE10 H-F -1.4; BSR36 C-C -1.0; PA26 H-O -9.2. mg3's MB16-43 322.5 is not depth alone: the mg3 shape at s = 1
+gives 590.8 (mean -586), the mg3 depth on the Gaussian core 479 (emulated, mean +357); the set has SD 420-480 in every arm (n = 43).
+The gains on HEAVYSB11, BSR36, ALKBDE10, PA26 sit on homonuclear or X-H pairs (dchi = 0 or H): no polarity law reaches them.
+
+**Law (c), ionic resonance.** D = |k_b| g + P (chi_i - chi_j)^2 for bonds between two non-metals (Pauling, J. Am. Chem. Soc. 54
+(1932) 3570), stored in `Bond::rev_depth_scale`; metal-ligand bonds excluded (ionic energy = EEQ Coulomb), X-H only with ionic_h
+(H-O never: it keeps the `mixed` core). One parameter: leave-one-set-out over 57 sets 7-14 (heavy-atom bonds), 5-7 (all
+non-metal pairs); Pauling's own 23.06 overshoots (G2RC 61, BHDIV10 40, emulated). Refutation test: the slope of the error
+against sum dchi^2 (heavy-atom bonds) must move by +P towards 0 and no further. Measured: W4-11 -20.1 (strength, r^2 0.32) -> -12.1 (draft,
+0.15), MB16-43 -17.2 -> -9.8 (n = 140 / 43): the term acts as stated, and the residual -12 is what the barrier sets do not allow.
+
+**Rule (d), bridge rings.** The HB softening a -> a sqrt(1 - 0.1 hb_cn_H) of the H-O core is the image of the X-H red shift, which
+needs a near-linear contact (Badger-Bauer). Decomposition (contact classes switched off one at a time, strength form, n = sets):
+WATER27 needs only the intermolecular contacts (7.42 with them, 9.65 without), BUT14DIOL and PCONF21 only the 7-ring ones (1.16 ->
+1.43, 1.70 -> 1.75 without), SCONF and the sugar ranking are hurt by the 6-ring (and 7-ring) ones (no 6-ring: SCONF 1.98, sugar
+2.05/0.70, 2.16/0.42), 5-ring contacts are inert. Rule: an intramolecular contact whose ring (H included, bond-graph distance donor..B
++ 2) has fewer than R atoms does not soften; R = 7 removes the 5- and 6-ring contacts. Topology constant per contact; the gradient
+keeps the dCN entries of the counted contacts.
+
+| set (n) | gfnff | mg3 | strength | + ionic 8 | draft (+ ring 7) |
+|---|---:|---:|---:|---:|---:|
+| W4-11 (140) / MB16-43 (43) / FH51 (51) / DC13 (13) / NBPRC (12) / G2RC (25) / RC21 (21) | 67.73 / 389.94 / 46.02 / 138.59 / 36.67 / 60.19 / 39.19 | 69.80 / 322.53 / 43.12 / 92.23 / 38.72 / 56.59 / 34.78 | 55.10 / 350.55 / 31.16 / 86.30 / 30.25 / 51.68 / 27.67 | 49.83 / 306.85 / 29.98 / 84.17 / 25.76 / 51.42 / 27.28 | 49.82 / 306.76 / 29.99 / 84.18 / 25.76 / 51.43 / 27.28 |
+| PA26 (26) / HEAVYSB11 (11) / ALKBDE10 (10) / BSR36 (36) / MOR41 (41) | 1034.57 / 45.43 / 35.74 / 6.82 / 62.57 | 1015.95 / 42.26 / 32.88 / 5.72 / 58.49 | 1021.40 / 45.40 / 35.74 / 6.83 / 56.95 | 1021.72 / 45.40 / 35.74 / 6.83 / 57.03 | 1021.72 / 45.40 / 35.74 / 6.83 / 57.03 |
+| ISO34 (34) / ISOL24 (24) / TAUT15 (15) / CDIE20 (20) / C60ISO (9) | 21.31 / 60.18 / 27.45 / 5.42 / 19.64 | 35.22 / 55.12 / 30.57 / 6.65 / 26.81 | 15.45 / 28.64 / 22.24 / 2.71 / 21.17 | 15.97 / 29.64 / 22.24 / 2.71 / 21.17 | 15.97 / 29.75 / 22.35 / 2.71 / 21.17 |
+| BH76 (76) / BH76RC (30) / BHDIV10 (10) / YBDE18 (18) / PArel (20) / PX13 (13) / WCPT18 (18) | 48.50 / 49.07 / 39.89 / 24.97 / 22.55 / 143.04 / 31.76 | 43.25 / 55.67 / 30.54 / 25.57 / 40.72 / 360.69 / 40.01 | 35.69 / 46.23 / 29.69 / 23.17 / 39.37 / 276.05 / 28.72 | 36.18 / 47.03 / 31.30 / 23.58 / 39.67 / 276.05 / 28.72 | 36.18 / 47.03 / 31.27 / 23.58 / 39.63 / 276.05 / 28.71 |
+| WATER27 (27) / AHB21 (21) / BUT14DIOL (64) / PCONF21 (18) / SCONF (17) / Amino20x4 (80) / ICONF (17) / UPU23 (23) | 21.37 / 10.32 / 1.15 / 1.65 / 2.24 / 1.59 / 3.31 / 2.95 | 8.67 / 11.08 / 1.41 / 1.80 / 1.78 / 1.71 / 3.06 / 2.81 | 7.42 / 8.75 / 1.16 / 1.70 / 2.32 / 1.59 / 3.11 / 2.86 | 7.42 / 8.75 / 1.16 / 1.70 / 2.32 / 1.59 / 3.11 / 2.86 | 7.42 / 8.75 / 1.16 / 1.69 / 1.94 / 1.59 / 3.18 / 2.93 |
+| S30L-CI (30) / sugar DLPNO Spearman train (174) / test (171) | 10.44 / 0.67 / 0.39 | 10.23 / 0.69 / 0.41 | 9.21 / 0.67 / 0.40 | 9.21 / 0.67 / 0.40 | 9.22 / 0.69 / 0.41 |
+
+Rule A (MAD <= gfnff + 0.05): draft 8 sets (6 with n >= 10: PX13, PArel, SIE4x4, HAL59, G21EA, INV24 +0.07), strength 9. Rule B
+against mg3: 11 (PA26 +5.8, HEAVYSB11 +3.1, ALKBDE10 +2.9, BSR36 +1.1, G21EA, BHDIV10 +0.73, BHPERI, SCONF +0.16, UPU23 +0.12,
+ICONF +0.12, AL2X6), strength 11 (MB16-43 is no longer among them). Rule B against strength: 12 (BHDIV10 +1.59, ISOL24 +1.11,
+BH76RC +0.80, ISO34 +0.52, BH76 +0.49, YBDE18 +0.40, PA26 +0.32, PArel +0.26, TAUT15 +0.11, MOR41, UPU23, ICONF +0.06-0.08);
+better than strength in 8 sets. **The conflict that remains:** any depth added to polar bonds raises the barriers of reactions in
+which such bonds are partly broken in the transition state (BHDIV10, BH76, BH76RC; with ionic_h PX13 +21, TAUT15 +2.7), because the
+stretched TS bonds carry less of a constant depth than the reactant bond; and the homonuclear/X-H depth errors mg3 repairs
+(F2, O2, Cl2, Br2, H2, H-O) are pair properties, not polarity.
+
+Checks: switches off bitwise against the own reference build of `a40ecf06` (16 structures x revgfnff/gfnff, gradient file and printed energy md5, 1 thread: 32/32; strength without the switches 16/16); `strength` arm of the new binary equal to the 2.9 arm in all 2627 printed energies; FD of the assembled surface (Richardson, h 1e-3 A, all 3N) at 9 structures incl. SCONF C1 and BUT14DIOL B1 (ring rule), the water dimer, SN2 and Diels-Alder-type TS, stretched cyclopropane and CO2 with one C=O at 1.55 A (also with ionic_h, and PX13 h2o_2_ts): worst 1.5e-10 Eh/A; CUDA = CPU (RTX 5080, `-gpu_strict true`, draft settings) at 5 structures: |dE| <= 5.2e-13 Eh, |dg| <= 2.6e-13 Eh/A, no fallback (bond term and H-O core softening are host terms); ctest -L "gfnff|rev|charges" 206/210 (the 4 known failures), new `cli_gfnff_14_rev_well_ionic_ring` 10/10 checks; plugin ABI 15 (RevSettings and FFWorkspace members). Not tested: MD, react mode, periodic cells, ROCm, open shell, metals beyond MOR41/MB16-43/ALK8/AL2X6, optimised
+geometries, liquids (the ring rule leaves intermolecular contacts unchanged by construction), the angle dependence the ring size
+stands in for. Human production testing pending.
+
 ### 3.1 revgfnff with a periodic cell (Nov 10, 2026, 🤖 AI-generated, ⚙️ machine-tested)
 
 The static topology (`topology_mode constant`, the default, and `auto`) runs with an orthorhombic cell. Every rev
