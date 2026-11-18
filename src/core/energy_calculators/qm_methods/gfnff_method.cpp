@@ -20,12 +20,78 @@
 #include "gfnff_method.h"
 #include "src/core/citation_registry.h"
 #include "src/tools/general.h"
+#include "src/core/energy_calculators/method_factory.h"
+
+#include <algorithm>
+#include <chrono>
 
 GFNFFComputationalMethod::GFNFFComputationalMethod(const std::string& method_name, const json& config)
     : m_parameters(config)
     , m_method_name(method_name)
 {
     m_gfnff = std::make_unique<GFNFF>(config);
+
+    // charge_source method (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md): GFNFF validated the options;
+    // the side method is built here because MethodFactory lives outside the force-field library.
+    const GFNFFExternalCharges* ext = m_gfnff->externalCharges();
+    if (ext && ext->source == "method") {
+        m_charge_method_name = ext->method;
+        std::string m = m_charge_method_name;
+        std::transform(m.begin(), m.end(), m.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (m.find("gfnff") != std::string::npos || m == "uff" || m == "uff-d3" || m == "qmdff" || m == "cg")
+            throw std::runtime_error(fmt::format("charges_method '{}' is a force field; use a QM method (gfn2, gfn1)", m_charge_method_name));
+        if (m == "gfn2" || m == "gfn1")
+            m_charge_kind = "Mulliken charges of native " + m + " (q = n0 - n, minimal-basis populations)";
+        else
+            m_charge_kind = "ComputationalMethod::getCharges() of " + m + " (type not documented in curcuma)";
+        json cfg = config;
+        cfg["method"] = m_charge_method_name;
+        cfg["gpu"] = "none";
+        m_charge_method = MethodFactory::create(m_charge_method_name, cfg);
+        if (!m_charge_method)
+            throw std::runtime_error(fmt::format("charges_method '{}' could not be created", m_charge_method_name));
+    }
+}
+
+bool GFNFFComputationalMethod::updateMethodCharges(bool initial)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    const int saved = CurcumaLogger::get_verbosity();
+    if (saved < 3)
+        CurcumaLogger::set_verbosity(0);   // the side method's SCF output is not part of the GFN-FF log
+    m_charge_method->calculateEnergy(false);
+    CurcumaLogger::set_verbosity(saved);
+    const bool failed = m_charge_method->hasError();
+    const Vector q = m_charge_method->getCharges();
+    const double dt = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    m_charge_method_ms += dt;
+    ++m_charge_method_calls;
+    if (failed) {
+        m_has_error = true;
+        m_error_message = fmt::format("charges_method {} failed: {}", m_charge_method_name, m_charge_method->getErrorMessage());
+        CurcumaLogger::error(m_error_message);
+        return false;
+    }
+    if (q.size() == 0 || (q.array() == 0.0).all()) {
+        m_has_error = true;
+        m_error_message = fmt::format("charges_method {} returned no atomic charges (getCharges() empty or all zero)",
+                                      m_charge_method_name);
+        CurcumaLogger::error(m_error_message);
+        return false;
+    }
+    try {
+        m_gfnff->setMethodCharges(q, m_charge_kind, initial);
+    } catch (const std::exception& e) {
+        m_has_error = true;
+        m_error_message = e.what();
+        CurcumaLogger::error(m_error_message);
+        return false;
+    }
+    m_charge_geometry_dirty = false;
+    if (CurcumaLogger::get_verbosity() >= 2)
+        CurcumaLogger::info(fmt::format("GFN-FF charges_method {}: evaluation {} took {:.1f} ms (mean {:.1f} ms), sum {:+.6f} e",
+            m_charge_method_name, m_charge_method_calls, dt, m_charge_method_ms / m_charge_method_calls, q.sum()));
+    return true;
 }
 
 bool GFNFFComputationalMethod::setMolecule(const Mol& mol) {
@@ -36,6 +102,19 @@ bool GFNFFComputationalMethod::setMolecule(const Mol& mol) {
 
     // Cache check is now done inside GFNFF::initializeForceField()
     // where it has access to the ForceField instance
+
+    // charge_source method (Claude Generated, Nov 2026): charges of the start geometry first; they are the
+    // Phase-1 charges of the topology build as well (scope all/phase1)
+    if (m_charge_method) {
+        if (!m_charge_method->setMolecule(mol)) {
+            m_has_error = true;
+            m_error_message = "charges_method " + m_charge_method_name + ": setMolecule failed";
+            CurcumaLogger::error(m_error_message);
+            return false;
+        }
+        if (!updateMethodCharges(true))
+            return false;
+    }
 
     if (!m_gfnff->InitialiseMolecule(mol)) {
         CurcumaLogger::error("GFNFFComputationalMethod: InitialiseMolecule failed");
@@ -61,6 +140,16 @@ bool GFNFFComputationalMethod::updateGeometry(const Matrix& geometry) {
         return false;
     }
 
+    if (m_charge_method) {
+        m_charge_method->updateGeometry(geometry);
+        m_charge_geometry_dirty = true;
+        if (!m_charge_motion_warned) {
+            m_charge_motion_warned = true;
+            CurcumaLogger::warn(fmt::format("GFN-FF charge_source method ({}) with a moving geometry: the charges are "
+                "recomputed at every step, but the force has no dq/dx term - it is not the gradient of the energy "
+                "along the path (MD: energy not conserved; optimisation: approximate force)", m_charge_method_name));
+        }
+    }
     return m_gfnff->UpdateMolecule(geometry);
 }
 
@@ -77,6 +166,9 @@ double GFNFFComputationalMethod::calculateEnergy(bool gradient) {
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::info("=== GFNFFComputationalMethod::calculateEnergy() START ===");
     }
+
+    if (m_charge_method && m_charge_geometry_dirty && !updateMethodCharges(false))
+        return 0.0;
 
     m_last_energy = m_gfnff->Calculation(gradient);
 
@@ -143,6 +235,8 @@ void GFNFFComputationalMethod::setThreadCount(int threads) {
     if (m_gfnff) {
         m_gfnff->setThreadCount(threads);
     }
+    if (m_charge_method)
+        m_charge_method->setThreadCount(threads);
     m_parameters["threads"] = (threads > 0 ? threads : 1);
 }
 

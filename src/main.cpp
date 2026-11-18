@@ -1283,6 +1283,47 @@ public:
 };
 
 /**
+ * @brief Number of per-structure charge lists of a GFN-FF charge_file (charge_source file).
+ *
+ * Claude Generated (Nov 2026, docs/EXTERNAL_CHARGES.md): a JSON charge_file {"charges": [[...], [...]]} holds one
+ * list per structure of a multi-structure -sp input; the batch paths hand each structure its index through
+ * gfnff.charges_frame. Returns 0 when no such file is in use (charge_source eeq/method, text file, single list).
+ * Throws std::runtime_error when the file cannot be read; GFNFF itself checks every list.
+ */
+static int perStructureChargeLists(const json& ctrl)
+{
+    auto str = [&](const char* key) -> std::string {
+        if (ctrl.contains("gfnff") && ctrl["gfnff"].is_object() && ctrl["gfnff"].contains(key) && ctrl["gfnff"][key].is_string())
+            return ctrl["gfnff"][key].get<std::string>();
+        if (ctrl.contains(key) && ctrl[key].is_string())
+            return ctrl[key].get<std::string>();
+        return std::string();
+    };
+    if (str("charge_source") != "file")
+        return 0;
+    const std::string path = str("charge_file");
+    std::ifstream in(path);
+    if (!in.good())
+        throw std::runtime_error("charge_file '" + path + "' cannot be opened (path relative to the working directory)");
+    std::stringstream buf;
+    buf << in.rdbuf();
+    const std::string text = buf.str();
+    const size_t first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos || (text[first] != '{' && text[first] != '['))
+        return 0;
+    json j;
+    try {
+        j = json::parse(text);
+    } catch (const std::exception&) {
+        return 0;   // GFNFF reports the parse error with the file name
+    }
+    const json* q = j.is_array() ? &j : (j.contains("charges") ? &j["charges"] : nullptr);
+    if (q && q->is_array() && !q->empty() && (*q)[0].is_array())
+        return static_cast<int>(q->size());
+    return 0;
+}
+
+/**
  * @brief Single points for every frame of a multi-structure file (batch mode of -sp).
  *
  * Workers = -threads (at least the number of GPU slots when a device pool is active, so
@@ -1304,6 +1345,18 @@ int executeSinglePointBatch(const std::vector<Molecule>& frames, const std::stri
 
     json worker_controller = energy_controller;
     worker_controller["verbosity"] = 0;
+    // External charges with one list per structure (Claude Generated, Nov 2026)
+    int charge_lists = 0;
+    try {
+        charge_lists = perStructureChargeLists(energy_controller);
+    } catch (const std::exception& e) {
+        CurcumaLogger::error(e.what());
+        return 1;
+    }
+    if (charge_lists > 0 && charge_lists != static_cast<int>(frames.size())) {
+        CurcumaLogger::error(fmt::format("charge_file holds {} charge lists for {} structures", charge_lists, frames.size()));
+        return 1;
+    }
 
     CxxThreadPool pool;
     pool.setProgressBar(controller.value("noprogress", false) ? CxxThreadPool::ProgressBarType::None
@@ -1313,7 +1366,10 @@ int executeSinglePointBatch(const std::vector<Molecule>& frames, const std::stri
     for (size_t i = 0; i < frames.size(); ++i) {
         // The pool owns and deletes the workers (auto-delete default); results are read below
         // while the pool is still alive.
-        auto* th = new SinglePointBatchThread(i, frames[i], method, worker_controller);
+        json frame_controller = worker_controller;
+        if (charge_lists > 0)
+            frame_controller["gfnff"]["charges_frame"] = static_cast<int>(i);
+        auto* th = new SinglePointBatchThread(i, frames[i], method, frame_controller);
         workers.push_back(th);
         pool.addThread(th);
     }
@@ -1484,6 +1540,17 @@ int executeSinglePoint(const json& controller, int argc, char** argv) {
         std::unique_ptr<EnergyCalculator> calc;
         std::vector<int> last_atoms;
         int n_frames = 0, n_failed = 0;
+        // External charges with one list per structure (Claude Generated, Nov 2026): a fresh calculator per frame
+        // carries the frame index; the count is checked at the end (the frame iterator does not know it up front)
+        int charge_lists = 0;
+        try {
+            charge_lists = perStructureChargeLists(energy_controller);
+        } catch (const std::exception& e) {
+            CurcumaLogger::error(e.what());
+            return 1;
+        }
+        if (charge_lists > 0 && reuse_topology)
+            CurcumaLogger::warn("charge_file with one list per structure: -batch_reuse_topology ignored (fresh calculator per frame)");
         while (!frames.AtEnd()) {
             Molecule frame = frames.Next();
             if (controller.contains("charge"))
@@ -1495,8 +1562,11 @@ int executeSinglePoint(const json& controller, int argc, char** argv) {
             rec["frame"] = n_frames;
             rec["natoms"] = frame.AtomCount();
             try {
-                if (!calc || !(reuse_topology && same_composition)) {
-                    calc = std::make_unique<EnergyCalculator>(method, energy_controller);
+                if (!calc || !(reuse_topology && same_composition) || charge_lists > 0) {
+                    json frame_controller = energy_controller;
+                    if (charge_lists > 0)
+                        frame_controller["gfnff"]["charges_frame"] = n_frames;
+                    calc = std::make_unique<EnergyCalculator>(method, frame_controller);
                     calc->setMolecule(frame.getMolInfo());
                     last_atoms = frame.Atoms();
                 } else {
@@ -1528,6 +1598,10 @@ int executeSinglePoint(const json& controller, int argc, char** argv) {
             }
             out << rec.dump() << "\n";
             ++n_frames;
+        }
+        if (charge_lists > 0 && charge_lists != n_frames) {
+            CurcumaLogger::error(fmt::format("charge_file holds {} charge lists for {} frames", charge_lists, n_frames));
+            ++n_failed;
         }
         fmt::print("Batch single point: {} frames, {} failed, written to {}\n", n_frames, n_failed, batch_out);
         return n_failed ? 1 : 0;

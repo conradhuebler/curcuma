@@ -348,6 +348,13 @@ PARAM(calculate_cn, Bool, true, "Compute the coordination numbers inside the EEQ
 PARAM(static_charges, Bool, false, "Keep the EEQ charges of the first call for all later steps. Only for equilibrium MD; wrong for charge transfer or ionic dynamics.", "EEQ", {})
 PARAM(verbosity, Int, 0, "Print level of the EEQ solver alone (0-3). GFN-FF sets it from -verbosity unless -eeq_solver.verbosity is given.", "Output", {})
 PARAM(dump_charges, Bool, false, "Write the Phase-1 and Phase-2 charges of each final-charge solve to charges_dump_N<atoms>.json in the working directory, for diagnosis.", "Output", {})
+// ---- External atomic charges (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md) ----
+PARAM(charge_source, String, "eeq", "Origin of the atomic charges: 'eeq' (default, the GFN-FF EEQ model), 'file' (charge_file) or 'method' (charges_method, evaluated at every geometry). External charges are constants: no charge response enters the gradient. CPU only (-gpu: counted CPU fallback). Not with rev_charge_model sqe.", "External charges", {})
+PARAM(charge_file, String, "", "charge_source file: text file with one charge per line or 'index element q' columns, or JSON {\"charges\": [...]} (optional \"charges_phase1\": [...] for scope all/phase1), or {\"charges\": [[...], [...]]} with one list per structure of a multi-structure -sp input. Path relative to the working directory; length = atom count, sum = molecule charge within 1e-4 e.", "External charges", {})
+PARAM(charges_method, String, "gfn2", "charge_source method: curcuma method whose atomic charges replace the EEQ ones (gfn2, gfn1: Mulliken charges). Evaluated at every geometry; in MD the energy is not conserved because the force lacks dq/dx.", "External charges", {})
+PARAM(charge_scope, String, "all", "Which GFN-FF charges the external ones replace: 'all' (Phase-1 topology charges and Phase-2 charges), 'phase2' (Phase-2 only: Coulomb and ALPB; alias 'coulomb'), 'phase1' (topology charges only: bond/angle parameters, HB/XB strengths, BATM, D4 zeta, EEQ hardness; Phase 2 stays EEQ).", "External charges", {})
+PARAM(charges_rescale, Bool, false, "Shift every external charge by the same amount so the sum equals the molecule charge, instead of stopping with an error when it differs by more than 1e-4 e.", "External charges", {})
+PARAM(charges_frame, Int, -1, "Index of the list to use in a charge_file with one list per structure; set by the multi-structure -sp paths. -1: the file must hold a single list.", "External charges", {})
 // ---- Net charge of multi-fragment systems ----
 PARAM(frag_charge_model, String, "ensemble", "Net charge of a charged multi-fragment system: 'reference' puts it on the fragment of atom 1 (pprcht/xtb), 'ensemble' weights the placements continuously. CPU; -gpu cuda runs the ensemble when its plan is a single variant (gpu_frag_charge_placement), else the counted CPU fallback. See FRAG_CHARGE_MODEL.md and test_cases/revgfnff/_log/FRAG_CHARGE_STATUS.md.", "Fragment charge", {})
 PARAM(frag_charge_s_max, Double, 1.0, "ensemble: end of the contact window in units of the bond threshold r_thr; between 1 and s_max close fragments are blended. 1.0 = no window, placement rule only.", "Fragment charge", {})
@@ -615,8 +622,47 @@ PARAM(cache_topology, Bool, true, "Store the Phase-1 topology in <input>.topo.js
 PARAM(print_timing, Bool, true, "Print the initialisation timing at verbosity >= 1.", "Output", {})
 END_PARAMETER_DEFINITION
 
+/**
+ * @brief State of the external atomic charges (charge_source file | method).
+ *
+ * Claude Generated (Nov 2026, docs/EXTERNAL_CHARGES.md). GFN-FF uses two charge sets: the Phase-1
+ * topology charges q_a (bond-graph EEQ; bond/angle parameters, HB/XB strengths, BATM, D4 zeta, the
+ * EEQ hardness/alpha corrections) and the Phase-2 charges q (geometric EEQ; Coulomb and ALPB only).
+ * The external charges replace one or both. They are constants: E(x; q fixed) is evaluated and its
+ * analytic gradient is the fixed-charge gradient (the Hellmann-Feynman form of the EEQ gradient
+ * without the stationarity argument). Only allocated when charge_source != eeq, so the default path
+ * does not touch it.
+ */
+struct GFNFFExternalCharges {
+    std::string source = "eeq";   ///< eeq | file | method
+    std::string scope = "all";    ///< all | phase2 | phase1
+    std::string file;             ///< charge_source file: path as given
+    std::string method;           ///< charge_source method: method name
+    std::string charge_kind;      ///< what the charges are (Mulliken, file contents, ...), for the log
+    bool rescale = false;         ///< charges_rescale
+    int frame = -1;               ///< charges_frame (list index of a per-structure file)
+    bool phase1 = false;          ///< replace the Phase-1 topology charges
+    bool phase2 = false;          ///< replace the Phase-2 charges
+    Vector q1;                    ///< Phase-1 replacement
+    Vector q2;                    ///< Phase-2 replacement (method: updated at every geometry)
+    Vector ref_q1;                ///< EEQ Phase-1 charges of the set-up (rms report only)
+    Vector ref_q2;                ///< EEQ Phase-2 charges of the set-up (rms report only)
+};
+
 class GFNFF {
 public:
+    // ---- External atomic charges (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md) ----
+    /// true when charge_source is file or method.
+    bool externalChargesActive() const { return static_cast<bool>(m_ext_charges); }
+    /// charge_source method: set the charges computed by the side method at the current geometry
+    /// (before InitialiseMolecule() for the set-up, before Calculation() for every later geometry).
+    /// @param charges one charge per atom in e; @param kind what they are (for the log)
+    /// @param initial true before InitialiseMolecule() (also sets the Phase-1 charges; checked there)
+    /// @throws std::runtime_error on a wrong length, non-finite values or a wrong sum (initial = false)
+    void setMethodCharges(const Vector& charges, const std::string& kind, bool initial);
+    /// External charge state (nullptr with charge_source eeq).
+    const GFNFFExternalCharges* externalCharges() const { return m_ext_charges.get(); }
+
     /// Test hook: #EEQ PCG solves that used the multi-step warm-start extrapolation
     /// (eeq_extrapolation). 0 with the default 'none'. Claude Generated.
     long eeqPcgExtrapolationCount() const {
@@ -3818,6 +3864,19 @@ private:
         0.95,  // 83: Bi
         1.00, 1.00, 1.00   // 84-86: Po-Rn
     };
+
+    // ---- External atomic charges (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md) ----
+    // Changes sizeof(GFNFF), which the GPU plugin allocates itself: plugin ABI 12. The GPU paths never set
+    // it (charge_source != eeq is a counted CPU fallback in createNativeGfnff()).
+    std::unique_ptr<GFNFFExternalCharges> m_ext_charges;
+    /// Read charge_source/charges_*/charge_scope in the constructor; throws on an unknown value.
+    void initExternalChargeOptions();
+    /// Load and check the charges for the current molecule (InitialiseMolecule); false = error logged.
+    bool prepareExternalCharges();
+    /// Check length, finiteness and sum of one charge vector (rescale if charges_rescale); throws.
+    void checkExternalChargeVector(Vector& q, const std::string& label) const;
+    /// Verbosity-2 report of source, scope, sums and rms against the EEQ charges of the set-up.
+    void reportExternalCharges() const;
 };
 
 /**

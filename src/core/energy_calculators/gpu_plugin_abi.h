@@ -51,10 +51,12 @@
 //     over_exclude_halogen_pairs).
 // 12 = Nov 18, 2026, G0 third well design (RevSettings gained well_pi_weight, well_switch_begin, well_switch_end;
 //     Claude Generated).
+// 13 = Nov 18, 2026, external charges (GFNFF gained m_ext_charges, a unique_ptr<GFNFFExternalCharges>; sizeof(GFNFF)
+//     changes and the plugin allocates GFNFF itself). Claude Generated.
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 12
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 13
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

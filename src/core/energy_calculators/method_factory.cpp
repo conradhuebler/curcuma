@@ -574,9 +574,22 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         if (rev && !rev_host)   // Nov 2026: with rev_gpu_hybrid the plugin runs the rev hybrid (docs/REV_GFNFF_GPU.md)
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("rev_enabled = true");
     }
+    // charge_source file|method (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md): the device solves its own EEQ and
+    // keeps the charges on the device (CN, EEQ, Coulomb kernels); feeding given charges there would need a new plugin entry
+    // point, so external charges run on the CPU method (counted fallback, -gpu_strict true stops).
+    {
+        std::string src;
+        if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains("charge_source")
+            && gfnff_config["gfnff"]["charge_source"].is_string())
+            src = gfnff_config["gfnff"]["charge_source"].get<std::string>();
+        else if (gfnff_config.contains("charge_source") && gfnff_config["charge_source"].is_string())
+            src = gfnff_config["charge_source"].get<std::string>();
+        if (!src.empty() && src != "eeq")
+            cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("charge_source = ") + src;
+    }
     if (gpu != "none" && !cpu_only_scale.empty()) {
         CurcumaLogger::warn("GFN-FF: " + cpu_only_scale + " is implemented on the CPU only; using CPU");
-        curcuma::reportGpuFallback("GFN-FF: a term-scale factor != 1 (" + cpu_only_scale + ") is not applied by the GPU path, calculation on the CPU", gpu);
+        curcuma::reportGpuFallback("GFN-FF: a CPU-only setting (" + cpu_only_scale + ") is not applied by the GPU path, calculation on the CPU", gpu);
     } else if (gpu != "none") {
         CurcumaLogger::info("GFN-FF: using GPU acceleration (" + gpu + ")");
         if (auto m = gpu_plugin::createGfnff(gpu, gfnff_config))

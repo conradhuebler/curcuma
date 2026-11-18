@@ -87,7 +87,18 @@ public:
     bool hasPeriodicEnergy() const override;
 
 private:
+    /// charge_source method (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md): evaluate the side
+    /// method at the current geometry and hand its charges to GFN-FF; initial = before InitialiseMolecule().
+    bool updateMethodCharges(bool initial);
+
     std::unique_ptr<GFNFF> m_gfnff;
+    std::unique_ptr<ComputationalMethod> m_charge_method;  ///< side method of charge_source method (else null)
+    std::string m_charge_method_name;                      ///< its name (gfn2, gfn1, ...)
+    std::string m_charge_kind;                             ///< what its getCharges() returns, for the log
+    bool m_charge_geometry_dirty = false;                  ///< geometry changed since the last charge evaluation
+    bool m_charge_motion_warned = false;                   ///< MD/opt warning printed once
+    int m_charge_method_calls = 0;                         ///< number of side-method evaluations
+    double m_charge_method_ms = 0.0;                       ///< their summed wall time (ms)
     json m_parameters;
     std::string m_method_name;
     bool m_has_error = false;

@@ -753,6 +753,9 @@ GFNFF::GFNFF(const json& parameters)
     loadUserChargeGroups();
     if (!m_user_groups.empty() || m_auto_charge_groups || m_ionpair_groups || m_metal_ion_groups)
         m_cache_topology = false;
+    // Claude Generated (Nov 2026): external atomic charges (charge_source file | method). Nothing is
+    // allocated or changed with the default 'eeq'.
+    initExternalChargeOptions();
 
     // Initialize EEQ solver (Dec 2025 - Phase 3)
     // CRITICAL FIX (Dec 25, 2025): Pass global CurcumaLogger verbosity to EEQSolver
@@ -1096,6 +1099,10 @@ bool GFNFF::InitialiseMolecule()
         return false;
     }
 
+    // Claude Generated (Nov 2026): external charges must be known before the topology build reads them
+    if (m_ext_charges && !prepareExternalCharges())
+        return false;
+
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::success("Molecule validation passed");
         CurcumaLogger::info("Allocating gradient and charge arrays...");
@@ -1160,6 +1167,9 @@ bool GFNFF::InitialiseMolecule()
             }
         }
     }
+
+    if (m_ext_charges)
+        reportExternalCharges();
 
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::success("GFN-FF initialization complete");
@@ -1817,7 +1827,9 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     const TopologyInfo* topo_ptr = nullptr;
     // Static-Mode (WP-S1): freeze_eeq overrides do_eeq once initial charges are captured.
-    bool do_eeq = (m_eeq_solver && !m_skip_eeq_recalc && !freeze_eeq);
+    // External Phase-2 charges (Claude Generated, Nov 2026): no EEQ solve, the given charges are used
+    const bool ext_q2 = m_ext_charges && m_ext_charges->phase2 && m_ext_charges->q2.size() == m_atomcount;
+    bool do_eeq = (m_eeq_solver && !m_skip_eeq_recalc && !freeze_eeq && !ext_q2);
     bool eeq_charges_current = (m_charges.size() == m_atomcount)
         && (m_last_eeq_geometry.rows() == m_geometry_bohr.rows())
         && (m_last_eeq_geometry == m_geometry_bohr)
@@ -2076,6 +2088,21 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                 }
             }
         }
+    }
+
+    // External Phase-2 charges (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md): constants for this
+    // step. Coulomb pair term, self term and TERM 1b (q_i dchi_i/dCN) read them from the workspace; with
+    // q fixed this is the complete gradient of the evaluated energy, no dq/dx term exists.
+    if (ext_q2) {
+        if (!gpu_only && m_workspace)
+            m_workspace->setEEQCharges(m_ext_charges->q2);
+        if (m_gpu_path_preallocated && m_charges.size() == m_atomcount)
+            std::memcpy(m_charges.data(), m_ext_charges->q2.data(), m_atomcount * sizeof(double));
+        else
+            m_charges = m_ext_charges->q2;
+        if (CurcumaLogger::get_verbosity() >= 3)
+            CurcumaLogger::info(fmt::format("GFN-FF: external Phase-2 charges ({}), sum {:+.6f} e, no EEQ solve",
+                                            m_ext_charges->source, m_ext_charges->q2.sum()));
     }
 
     // Stale-CN fix B (Claude Generated, Sep 2026, Known Issue #35): refresh the per-pair D4 C6(CN) at the
@@ -13340,6 +13367,14 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         // the size check above misses it — pick up its status flag explicitly.
         if (m_eeq_solver->lastSolveFailed()) m_eeq_solve_failed = true;
 
+        // External Phase-1 charges (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md): replace q_a here,
+        // before dxi/alpeeq/dgam and the parameter generation read it. Applies in both q-loop passes, so the
+        // external charges also drive the charge-shrunk bond radii of pass 2. The EEQ q_a is kept for the report.
+        if (m_ext_charges && m_ext_charges->phase1 && m_ext_charges->q1.size() == m_atomcount) {
+            m_ext_charges->ref_q1 = topo_info.topology_charges;
+            topo_info.topology_charges = m_ext_charges->q1;
+        }
+
         {
             std::chrono::duration<double, std::milli> dt = std::chrono::high_resolution_clock::now() - phase_timer;
             m_param_gen_report.t_eeq_phase1 = static_cast<double>(dt.count());
@@ -13435,6 +13470,12 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
             m_eeq_solve_failed = true;  // F-Q4: placeholder charges -> wrapper must refuse
         }
         if (m_eeq_solver->lastSolveFailed()) m_eeq_solve_failed = true;  // F-Q4 (see Phase 1)
+        // External Phase-2 charges (Claude Generated, Nov 2026): the set-up charges that seed m_charges and
+        // the workspace; the EEQ solution above is kept for the rms report only.
+        if (m_ext_charges && m_ext_charges->phase2 && m_ext_charges->q2.size() == m_atomcount) {
+            m_ext_charges->ref_q2 = topo_info.eeq_charges;
+            topo_info.eeq_charges = m_ext_charges->q2;
+        }
 
         // Validate charge conservation for both charge systems
         double total_charge_qa = topo_info.topology_charges.sum();
@@ -15296,6 +15337,259 @@ GFNFF_WS_GRADIENT(GradientATM, gradientATM)
 // The workspace folds the D4 CN chain-rule into the total gradient; no separate
 // per-term CN correction is stored. Returns empty (consumers treat that as "n/a").
 Matrix GFNFF::getDispCNCorrection() const { return Matrix(); }
+
+// =================================================================================
+// External atomic charges (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md)
+//
+// GFN-FF reads two charge sets (Spicher & Grimme, Angew. Chem. Int. Ed. 59 (2020) 15665):
+//   Phase 1, q_a (topology charges): bond-graph EEQ at the set-up; bond and angle parameters, HB/XB
+//            strengths, BATM, D4 charge scaling, hardness (dgam) and width (alpeeq) of the Phase-2 EEQ.
+//   Phase 2, q (energy charges): geometric EEQ at every step; Coulomb pair + self term, TERM 1b, ALPB.
+// charge_source file|method replaces them by given numbers (charge_scope all | phase2 | phase1). The
+// charges are then constants, E(x; q) is evaluated as written, and the analytic gradient at fixed q is
+// the existing one (pair term, TERM 1b), because the EEQ gradient never contained dq/dx (Hellmann-
+// Feynman). With charge_source method the charges move with the geometry but the force still has no
+// dq/dx: it is NOT the derivative of the energy along a trajectory (energy not conserved in NVE MD).
+// =================================================================================
+
+namespace {
+/// Read one or several charge lists from a text or JSON file. Claude Generated (Nov 2026).
+/// Text: one value per non-comment line, or columns "index element q" (the last column is q); '#' starts
+/// a comment, a first line whose last token is not a number is a header. JSON: {"charges": [...]},
+/// {"charges": [[...], ...]} (one list per structure), optional "charges_phase1" of the same shape, or
+/// the curcuma -dump_charges file (atoms[].q_phase1 / q_phase2).
+void readExternalChargeFile(const std::string& path, std::vector<std::vector<double>>& q2_lists,
+                            std::vector<std::vector<double>>& q1_lists, std::string& kind)
+{
+    std::ifstream in(path);
+    if (!in.good())
+        throw std::runtime_error(fmt::format("charge_file '{}' cannot be opened (path relative to the working directory)", path));
+    std::stringstream buf;
+    buf << in.rdbuf();
+    const std::string text = buf.str();
+    const size_t first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos)
+        throw std::runtime_error(fmt::format("charge_file '{}' is empty", path));
+    if (text[first] == '{' || text[first] == '[') {
+        json j;
+        try {
+            j = json::parse(text);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(fmt::format("charge_file '{}': JSON parse error: {}", path, e.what()));
+        }
+        auto lists = [&](const json& v, const char* key) {
+            std::vector<std::vector<double>> out;
+            if (!v.is_array() || v.empty())
+                throw std::runtime_error(fmt::format("charge_file '{}': \"{}\" must be a non-empty array", path, key));
+            if (v[0].is_array()) {
+                for (const auto& l : v)
+                    out.push_back(l.get<std::vector<double>>());
+            } else {
+                out.push_back(v.get<std::vector<double>>());
+            }
+            return out;
+        };
+        if (j.is_array()) {
+            q2_lists = lists(j, "charges");
+            kind = "file (JSON array)";
+        } else if (j.contains("charges")) {
+            q2_lists = lists(j["charges"], "charges");
+            if (j.contains("charges_phase1"))
+                q1_lists = lists(j["charges_phase1"], "charges_phase1");
+            kind = j.contains("kind") && j["kind"].is_string() ? "file: " + j["kind"].get<std::string>() : "file (JSON)";
+        } else if (j.contains("atoms") && j["atoms"].is_array()) {
+            std::vector<double> q1, q2;
+            for (const auto& a : j["atoms"]) {
+                if (!a.contains("q_phase2"))
+                    throw std::runtime_error(fmt::format("charge_file '{}': atoms[] entry without q_phase2", path));
+                q2.push_back(a["q_phase2"].get<double>());
+                if (a.contains("q_phase1"))
+                    q1.push_back(a["q_phase1"].get<double>());
+            }
+            q2_lists.push_back(q2);
+            if (q1.size() == q2.size())
+                q1_lists.push_back(q1);
+            kind = "file: curcuma EEQ charge dump";
+        } else {
+            throw std::runtime_error(fmt::format("charge_file '{}': JSON without \"charges\" or \"atoms\"", path));
+        }
+        if (!q1_lists.empty() && q1_lists.size() != q2_lists.size())
+            throw std::runtime_error(fmt::format("charge_file '{}': {} \"charges_phase1\" lists for {} \"charges\" lists",
+                                                 path, q1_lists.size(), q2_lists.size()));
+        return;
+    }
+    std::vector<double> q;
+    std::istringstream lines(text);
+    std::string line;
+    int lineno = 0;
+    while (std::getline(lines, line)) {
+        ++lineno;
+        const size_t hash = line.find('#');
+        if (hash != std::string::npos)
+            line = line.substr(0, hash);
+        std::istringstream ls(line);
+        std::vector<std::string> tok;
+        std::string t;
+        while (ls >> t)
+            tok.push_back(t);
+        if (tok.empty())
+            continue;
+        try {
+            size_t used = 0;
+            const double v = std::stod(tok.back(), &used);
+            if (used != tok.back().size())
+                throw std::invalid_argument("trailing");
+            q.push_back(v);
+        } catch (const std::exception&) {
+            if (q.empty())
+                continue;  // header line
+            throw std::runtime_error(fmt::format("charge_file '{}', line {}: '{}' is not a number", path, lineno, tok.back()));
+        }
+    }
+    q2_lists.push_back(q);
+    kind = "file (text)";
+}
+} // namespace
+
+void GFNFF::initExternalChargeOptions()
+{
+    std::string src = m_parameters.value("charge_source", std::string("eeq"));   // fallback == PARAM default
+    std::transform(src.begin(), src.end(), src.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (src == "eeq")
+        return;
+    if (src != "file" && src != "method")
+        throw std::runtime_error(fmt::format("GFN-FF: unknown charge_source '{}' (eeq | file | method)", src));
+    auto st = std::make_unique<GFNFFExternalCharges>();
+    st->source = src;
+    st->file = m_parameters.value("charge_file", std::string(""));
+    st->method = m_parameters.value("charges_method", std::string("gfn2"));
+    st->rescale = m_parameters.value("charges_rescale", false);
+    st->frame = m_parameters.value("charges_frame", -1);
+    std::string scope = m_parameters.value("charge_scope", std::string("all"));
+    std::transform(scope.begin(), scope.end(), scope.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (scope == "coulomb")
+        scope = "phase2";  // the Phase-2 charges are read by Coulomb (and ALPB) only, see the map above
+    if (scope != "all" && scope != "phase2" && scope != "phase1")
+        throw std::runtime_error(fmt::format("GFN-FF: unknown charge_scope '{}' (all | phase2 | coulomb | phase1)", scope));
+    st->scope = scope;
+    st->phase1 = (scope == "all" || scope == "phase1");
+    st->phase2 = (scope == "all" || scope == "phase2");
+    if (src == "file" && st->file.empty())
+        throw std::runtime_error("GFN-FF: charge_source file needs charge_file <path>");
+    if (m_rev_sqe)
+        throw std::runtime_error("GFN-FF: external charges are not available with rev_charge_model sqe "
+                                 "(the split-charge hardness term needs the bond charges of the SQE solve)");
+    // The cached topology stores Phase-1 charges; never read or write it with external charges.
+    m_cache_topology = false;
+    // The charge placement over fragments is the EEQ's business; with given charges every variant would
+    // carry the same numbers, so the ensemble blend is switched off (reference rule for the EEQ parts).
+    if (m_frag_ensemble) {
+        m_frag_ensemble = false;
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info("GFN-FF external charges: frag_charge_model ensemble not used (charges are given)");
+    }
+    m_ext_charges = std::move(st);
+}
+
+void GFNFF::checkExternalChargeVector(Vector& q, const std::string& label) const
+{
+    if (q.size() != m_atomcount)
+        throw std::runtime_error(fmt::format("GFN-FF external charges ({}): {} values for {} atoms", label, q.size(), m_atomcount));
+    if (!q.allFinite())
+        throw std::runtime_error(fmt::format("GFN-FF external charges ({}): non-finite value", label));
+    const double diff = q.sum() - static_cast<double>(m_charge);
+    if (std::abs(diff) > 1e-4) {
+        if (!m_ext_charges->rescale)
+            throw std::runtime_error(fmt::format(
+                "GFN-FF external charges ({}): sum {:+.6f} e differs from the molecule charge {} by {:+.2e} e "
+                "(tolerance 1e-4 e; -charges_rescale true shifts every charge by the same amount)",
+                label, q.sum(), m_charge, diff));
+        q.array() -= diff / static_cast<double>(m_atomcount);
+        CurcumaLogger::warn(fmt::format("GFN-FF external charges ({}): sum off by {:+.4e} e, shifted every charge by {:+.4e} e",
+                                        label, diff, -diff / static_cast<double>(m_atomcount)));
+    }
+}
+
+bool GFNFF::prepareExternalCharges()
+{
+    GFNFFExternalCharges& st = *m_ext_charges;
+    try {
+        if (st.source == "file") {
+            std::vector<std::vector<double>> q2_lists, q1_lists;
+            readExternalChargeFile(st.file, q2_lists, q1_lists, st.charge_kind);
+            size_t idx = 0;
+            if (q2_lists.size() > 1) {
+                if (st.frame < 0)
+                    throw std::runtime_error(fmt::format(
+                        "charge_file '{}' holds {} charge lists (one per structure) but this run has no structure index; "
+                        "use it with a multi-structure -sp input", st.file, q2_lists.size()));
+                if (static_cast<size_t>(st.frame) >= q2_lists.size())
+                    throw std::runtime_error(fmt::format("charge_file '{}' holds {} charge lists, structure {} has none",
+                                                         st.file, q2_lists.size(), st.frame + 1));
+                idx = static_cast<size_t>(st.frame);
+            }
+            st.q2 = Eigen::Map<const Vector>(q2_lists[idx].data(), q2_lists[idx].size());
+            st.q1 = q1_lists.empty() ? st.q2 : Vector(Eigen::Map<const Vector>(q1_lists[idx].data(), q1_lists[idx].size()));
+            checkExternalChargeVector(st.q2, "charges");
+            if (!q1_lists.empty())
+                checkExternalChargeVector(st.q1, "charges_phase1");
+            else
+                st.q1 = st.q2;
+        } else {
+            if (st.q2.size() != m_atomcount)
+                throw std::runtime_error(fmt::format("charge_source method: '{}' returned {} charges for {} atoms",
+                                                     st.method, st.q2.size(), m_atomcount));
+            checkExternalChargeVector(st.q2, "charges_method " + st.method);
+            st.q1 = st.q2;
+        }
+    } catch (const std::exception& e) {
+        CurcumaLogger::error(e.what());
+        return false;
+    }
+    if (CurcumaLogger::get_verbosity() >= 1)
+        CurcumaLogger::result(fmt::format("GFN-FF: external charges active - source {} ({}), scope {}",
+            st.source, st.source == "file" ? st.file : st.method, st.scope));
+    return true;
+}
+
+void GFNFF::setMethodCharges(const Vector& charges, const std::string& kind, bool initial)
+{
+    if (!m_ext_charges || m_ext_charges->source != "method")
+        throw std::runtime_error("GFNFF::setMethodCharges called without charge_source method");
+    Vector q = charges;
+    // Before InitialiseMolecule() atom count and molecule charge are not known yet: the check runs in
+    // prepareExternalCharges(). Later geometries are checked here.
+    if (!initial)
+        checkExternalChargeVector(q, "charges_method " + m_ext_charges->method);
+    m_ext_charges->charge_kind = kind;
+    m_ext_charges->q2 = q;
+    if (initial)
+        m_ext_charges->q1 = q;  // Phase 1 is a set-up quantity: the charges of the initial geometry
+}
+
+void GFNFF::reportExternalCharges() const
+{
+    if (CurcumaLogger::get_verbosity() < 2 || !m_ext_charges)
+        return;
+    const GFNFFExternalCharges& st = *m_ext_charges;
+    auto rms = [](const Vector& a, const Vector& b) {
+        return (a.size() == b.size() && a.size() > 0) ? std::sqrt((a - b).squaredNorm() / static_cast<double>(a.size())) : -1.0;
+    };
+    CurcumaLogger::info("GFN-FF external charges (docs/EXTERNAL_CHARGES.md):");
+    CurcumaLogger::param("  source", st.source == "file" ? "file " + st.file : "method " + st.method);
+    CurcumaLogger::param("  kind", st.charge_kind);
+    CurcumaLogger::param("  scope", st.scope + (st.phase1 ? " (Phase 1 replaced" : " (Phase 1 EEQ")
+                                    + (st.phase2 ? ", Phase 2 replaced)" : ", Phase 2 EEQ)"));
+    if (st.phase1)
+        CurcumaLogger::param("  Phase 1", fmt::format("sum {:+.6f} e, rms vs EEQ q_a {}", st.q1.sum(),
+            rms(st.q1, st.ref_q1) >= 0 ? fmt::format("{:.6f} e", rms(st.q1, st.ref_q1)) : std::string("n/a")));
+    if (st.phase2)
+        CurcumaLogger::param("  Phase 2", fmt::format("sum {:+.6f} e, rms vs EEQ q at the set-up geometry {}", st.q2.sum(),
+            rms(st.q2, st.ref_q2) >= 0 ? fmt::format("{:.6f} e", rms(st.q2, st.ref_q2)) : std::string("n/a")));
+    CurcumaLogger::param("  gradient", std::string(st.source == "method"
+        ? "fixed-charge force, dq/dx of the method charges NOT included (approximation; energy not conserved in MD)"
+        : "exact for the constant charges (no charge response)"));
+}
 
 // =================================================================================
 // Charge Injection for Testing/Validation (Claude Generated December 2025)
