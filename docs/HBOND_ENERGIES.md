@@ -35,7 +35,12 @@ std::vector<GFNFFHBondEnergy> e = gfnff->hydrogenBondEnergies();   // donor, hyd
   atom indices and case types of the device list (`FFWorkspaceGPU::downloadHBondEnergies`); nothing is copied unless
   it is called. The wrapper unregisters itself in its destructor.
 - Order: that of `getLastHBonds()`, as on the CPU. ROCm stores the triples grouped by case type
-  (`hbCasePermutation`); the download puts them back into list order.
+  (`hbCasePermutation`); the download puts them back into list order. **Not so with device detection**
+  (`gpu_hb_detect_on_device`, CUDA default true, Nov 18, 2026): the host `getLastHBonds()` is then empty, the device
+  returns the same triples in a different (sorted) order, and case-1 triples have A and B swapped (device A < B, host
+  A > B; 190 of 210 triples of the monosaccharide). Compare by the key (A, H, B, case) with A/B ordered for case 1;
+  `classifyHBondEnergies` (`-hb_log_frequency`, `-trajprops`) counts such a triple as "A donates" on the CPU and as
+  "B donates" on the GPU, the total is the same.
 - Switching the recording, or a list that outgrows the device array, drops a captured Phase-1 graph, because the
   array is a kernel argument.
 - Vulkan has no GFN-FF port (`curcuma_vulkan_create_gfnff` returns nullptr): `-gpu vulkan` runs GFN-FF on the CPU,
@@ -43,7 +48,7 @@ std::vector<GFNFFHBondEnergy> e = gfnff->hydrogenBondEnergies();   // donor, hyd
 
 ## Status
 
-🤖 AI-generated. CPU path ⚙️ machine-tested; GPU path compiled only.
+🤖 AI-generated. CPU path ⚙️ machine-tested; GPU path: `hbond_energies_cuda` ran on an RTX 5080 (Nov 18, 2026, n = 1 monosaccharide and a water dimer) and passes since the test compares as a set (max 2.8e-16 Eh); ROCm not run.
 
 Checked (`test_hbond_energies`, 12 checks, constructed water dimers): nothing recorded unless asked, one entry per
 triple in list order with the list's atoms, sum equals the `HBond` term to 1e-12 Eh, recording leaves the energy
@@ -85,8 +90,8 @@ curcuma -md system.xyz -method gfnff -hb_log_frequency 100 -hb_log_energy_limit 
   the log; it does not stop.
 - The row reflects the force evaluation of the step it is written in. The logging code is one function
   (`SimpleMD::LogHydrogenBonds`) over `curcuma::classifyHBondEnergies()`, the same counting as `-trajprops`.
-- GPU runs: the energies are downloaded from the device at each logged step (see the GPU section); not run on
-  hardware.
+- GPU runs: the energies are downloaded from the device at each logged step (see the GPU section); only the unit
+  test ran on hardware (CUDA), no MD run with `-hb_log_frequency`.
 - The limit has no standard value. Choose it from the histogram of `-trajprops -hb_criterion energy` for a
   trajectory of the same system.
 
