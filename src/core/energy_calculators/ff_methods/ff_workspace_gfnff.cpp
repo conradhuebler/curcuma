@@ -3071,8 +3071,34 @@ void FFWorkspace::prepareValenceShare()
     // come out at exactly Val = S, i.e. f = 1 and a bit-identical energy, instead of the +0.17 /
     // +0.05 kcal/mol the review measured offline with the settled-count budget.
     const bool conserving = m_rev.share_conserving;
+    m_rev_share_hfirst = false;
     if (conserving) {
         prepareConservingShare(fix_h);
+        // Claude Generated (Nov 18, 2026, proton-transfer prototype P1, RevSettings::share_h_first, opt-in): the
+        // H-first share. The first pass above fixed f_H of every hydrogen from its plain sum S_H (an H keeps
+        // Val = 1, fix_h). A non-H atom now counts an H partner j by the fraction f_j that H gives it,
+        //     S_i = sum_j w_ij g_ij h_j,   h_j = f_j (Z_j = 1), 1 otherwise,
+        // and the second pass recomputes the non-H factors from these sums. The H sums are not touched (an H counts
+        // its partners plainly), so the second pass reproduces f_H bit for bit. Same pair order as pass 3; a term
+        // with h_j = 1 adds the plain claim, so a structure without a shared H (all f_H = 1) is bitwise unchanged.
+        if (m_rev.share_h_first && fix_h) {
+            m_rev_share_hfirst = true;
+            for (int i = 0; i < N; ++i)
+                if (m_atom_types[i] != 1)
+                    m_rev_share_sum(i) = 0.0;
+            for (int p = 0; p < nb; ++p) {
+                const Bond& b = m_bonds[p];
+                if (b.i < 0 || b.j < 0 || b.i >= N || b.j >= N)
+                    continue;
+                const double claim = wp[p] * m_rev_share_g[p];
+                const bool hi = m_atom_types[b.i] == 1, hj = m_atom_types[b.j] == 1;
+                if (!hi)
+                    m_rev_share_sum(b.i) += hj ? claim * m_rev_share_f(b.j) : claim;
+                if (!hj)
+                    m_rev_share_sum(b.j) += hi ? claim * m_rev_share_f(b.i) : claim;
+            }
+            prepareConservingShare(fix_h);
+        }
     } else {
         m_rev_share_f.resize(0);
         m_rev_share_dfdS.resize(0);
@@ -3456,6 +3482,11 @@ double FFWorkspace::shareCapForAtom(int Z, double qgroup_i, bool donor_i, bool o
     double cap = 0.0;
     if (Z == 1 || Z == 9) {
         cap = 0.0;                   // H is never hypervalent; F is never hypervalent
+        // Claude Generated (Nov 18, 2026, prototype P2): ... except a fluoronium centre (R2F+, RFH+), which carries
+        // two bonds like the isoelectronic R2O. onium_i is true for F only when RevSettings::share_halonium_rule set it
+        // in prepareShareCaps(), so this branch is bitwise the former code with the switch off.
+        if (Z == 9 && onium_i)
+            cap = 1.0;
     } else {
         const int grp = (Z >= 1 && Z <= 86) ? GFNFFParameters::periodic_group[Z - 1] : 0;
         const int period = Z <= 2 ? 1 : Z <= 10 ? 2 : Z <= 18 ? 3 : Z <= 36 ? 4 : Z <= 54 ? 5 : 6;
@@ -3543,7 +3574,7 @@ void FFWorkspace::prepareShareCaps(bool fix_h)
     // (nb == Val_Z == 1), which is why a radical adduct (CH4 + H, NH3 + H, ...) is untouched.
     std::vector<char> donor(N, 0);
     std::vector<int> nb_count(N, 0);
-    if (have_types && (m_rev.share_donor_rule || m_rev.share_onium_rule)) {
+    if (have_types && (m_rev.share_donor_rule || m_rev.share_onium_rule || m_rev.share_halonium_rule)) {
         for (int p = 0; p < static_cast<int>(m_bonds.size()); ++p) {
             const Bond& b = m_bonds[p];
             if (b.i < 0 || b.j < 0 || b.i >= N || b.j >= N)
@@ -3674,6 +3705,66 @@ void FFWorkspace::prepareShareCaps(bool fix_h)
             }
         }
     }
+    // Claude Generated (Nov 18, 2026, proton-transfer prototype P2, RevSettings::share_halonium_rule, opt-in): the
+    // HALONIUM rule - a fluorine with exactly 2 partners in this corner (Val_Z + 1) in a closed-shell cationic
+    // component, no metal partner. Conditions (a), (b), (d) of the onium rule above; (c) is NOT applied: the F of
+    // a fluoronium bridge F-H-F+ shares a bridging H (2 partners > Val_H) and is exactly the case meant. R2F+ is
+    // isoelectronic with R2O (two genuine bonds). Cl, Br, I need no rule (octet-expansion cap). The flag is
+    // passed to shareCapForAtom through its onium argument (F reads it only when this rule set it).
+    if (m_rev.share_halonium_rule && m_rev.closed_shell && have_types && have_q) {
+        std::vector<char> halo(N, 0);
+        bool any = false;
+        for (int i = 0; i < N; ++i)
+            if (m_atom_types[i] == 9 && nb_count[i] == 2) {
+                halo[i] = 1;
+                any = true;
+            }
+        if (any) {
+            std::vector<std::vector<int>> adj(N);
+            for (const Bond& b : m_bonds) {
+                if (b.i < 0 || b.j < 0 || b.i >= N || b.j >= N)
+                    continue;
+                adj[b.i].push_back(b.j);
+                adj[b.j].push_back(b.i);
+                if (PeriodicTable::getMetalType(m_atom_types[b.j]) > 0)
+                    halo[b.i] = 0;
+                if (PeriodicTable::getMetalType(m_atom_types[b.i]) > 0)
+                    halo[b.j] = 0;
+            }
+            std::vector<int> comp(N, -1);
+            int ncomp = 0;
+            for (int s0 = 0; s0 < N; ++s0) {
+                if (comp[s0] >= 0)
+                    continue;
+                std::vector<int> stack{ s0 };
+                comp[s0] = ncomp;
+                while (!stack.empty()) {
+                    const int a = stack.back();
+                    stack.pop_back();
+                    for (int c : adj[a])
+                        if (comp[c] < 0) {
+                            comp[c] = ncomp;
+                            stack.push_back(c);
+                        }
+                }
+                ++ncomp;
+            }
+            std::vector<double> qcomp(ncomp, 0.0);
+            std::vector<long> zcomp(ncomp, 0);
+            for (int i = 0; i < N; ++i) {
+                qcomp[comp[i]] += m_topology_charges(i);
+                zcomp[comp[i]] += m_atom_types[i];
+            }
+            for (int i = 0; i < N; ++i) {
+                if (!halo[i])
+                    continue;
+                const long Qf = std::lround(qcomp[comp[i]]);
+                const bool odd_electrons = ((zcomp[comp[i]] - Qf) % 2) != 0;
+                if (Qf >= 1 || odd_electrons)
+                    onium[i] = 1;
+            }
+        }
+    }
     for (int i = 0; i < N; ++i) {
         const int Z = have_types ? m_atom_types[i] : 0;
         // Claude Generated (Sep 2026): extracted to the public static shareCapForAtom() so the
@@ -3755,6 +3846,44 @@ void FFWorkspace::applyValenceShareGradient()
     const bool virial = virialRequested();
     // Claude Generated (Nov 14, 2026, TODO #35): pairs outside the share (RevSettings::share_metal_pairs false)
     const bool have_skip = m_rev_share_skip.size() == m_bonds.size();
+    // Claude Generated (Nov 18, 2026, prototype P1, RevSettings::share_h_first): with the H-first sums a non-H atom i
+    // counts an H partner j as w g f_j, f_j = f_H(S_j). Two extra chains:
+    //   (1) dS_i/dw_ij = g f_j (instead of g)          -> the pair factor m_i below,
+    //   (2) dS_i/dS_j  = w_ij g_ij df_j/dS_j            -> Lam_j += df_j/dS_j sum_i Lam_i w_ij g_ij  (j = H, i != H).
+    // S_j of the H itself is the plain sum, so the pair's own dw feeds Lam_j with factor 1. Lam = dE/dS from calcBonds.
+    const bool hfirst = m_rev_share_hfirst && static_cast<int>(m_atom_types.size()) == m_natoms
+                        && m_rev_share_dfdS.size() == m_natoms && m_rev_share_f.size() == m_natoms;
+    Vector lam_h;
+    if (hfirst) {
+        lam_h = m_dEdshare_total;
+        for (int p = 0; p < static_cast<int>(m_bonds.size()); ++p) {
+            const Bond& b = m_bonds[p];
+            if (b.i < 0 || b.j < 0 || b.i >= m_natoms || b.j >= m_natoms)
+                continue;
+            if (have_skip && m_rev_share_skip[p])
+                continue;
+            const bool hi = m_atom_types[b.i] == 1, hj = m_atom_types[b.j] == 1;
+            if (hi == hj)
+                continue;
+            const double r = revPairVector(b.i, b.j).norm();
+            if (r < 1e-8)
+                continue;
+            const double claim = revWeight(b.i, b.j, r, nullptr) * (share_masked ? m_rev_share_g[p] : 1.0);
+            if (hi)
+                lam_h(b.i) += m_rev_share_dfdS(b.i) * m_dEdshare_total(b.j) * claim;
+            else
+                lam_h(b.j) += m_rev_share_dfdS(b.j) * m_dEdshare_total(b.i) * claim;
+        }
+    }
+    // sum of the two ends' dE/dS times the end's dS/d(claim) factor (1, or f_H for a non-H end with an H partner)
+    auto lamPair = [&](const Bond& b) -> double {
+        if (!hfirst)
+            return m_dEdshare_total(b.i) + m_dEdshare_total(b.j);
+        const bool hi = m_atom_types[b.i] == 1, hj = m_atom_types[b.j] == 1;
+        const double mi = (!hi && hj) ? m_rev_share_f(b.j) : 1.0;
+        const double mj = (!hj && hi) ? m_rev_share_f(b.i) : 1.0;
+        return lam_h(b.i) * mi + lam_h(b.j) * mj;
+    };
     auto pairDEdr = [&](int p, const Bond& b, double r) -> double {
         if (have_skip && m_rev_share_skip[p])
             return 0.0;   // no claim, no settled part: the pair's w and b never entered a sum
@@ -3769,10 +3898,14 @@ void FFWorkspace::applyValenceShareGradient()
         // without the factor the share's sum channel is short by (1 - g_p) times the atoms' claims.
         double dEdr_sum = 0.0;
         if (dwdr != 0.0) {
-            const double coeff = share_masked ? m_rev_share_g[p]
-                                                    * (m_dEdshare_total(b.i) + m_dEdshare_total(b.j))
-                                              : (m_dEdshare_total(b.i) + m_dEdshare_total(b.j));
-            dEdr_sum = coeff * dwdr;
+            if (!hfirst) {
+                const double coeff = share_masked ? m_rev_share_g[p]
+                                                        * (m_dEdshare_total(b.i) + m_dEdshare_total(b.j))
+                                                  : (m_dEdshare_total(b.i) + m_dEdshare_total(b.j));
+                dEdr_sum = coeff * dwdr;
+            } else {
+                dEdr_sum = (share_masked ? m_rev_share_g[p] * lamPair(b) : lamPair(b)) * dwdr;
+            }
         }
         // dE/d Val: only the SETTLED part of the pair changes Val (shareSettledD is 0 outside the
         // unit interval of b, so a pair that is fully or barely bonded contributes nothing).
@@ -3857,7 +3990,8 @@ void FFWorkspace::applyValenceShareGradient()
                     if (r < 1e-8)
                         continue;
                     const double wp = (have_skip && m_rev_share_skip[p]) ? 0.0 : revWeight(b.i, b.j, r, nullptr);
-                    const double lam = m_rev_share_dg[p]
+                    const double lam = hfirst ? m_rev_share_dg[p] + wp * lamPair(b)
+                                              : m_rev_share_dg[p]
                                        + wp * (m_dEdshare_total(b.i) + m_dEdshare_total(b.j));
                     const double cd = m_rev_share_gclip[p] * lam;
                     if (cd == 0.0)

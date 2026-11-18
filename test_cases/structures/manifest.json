@@ -433,6 +433,26 @@
    "description": "comment line: anti conformation for torsion testing"
   },
   {
+   "id": "c2h2f4-h-bridged.parel",
+   "class": "small",
+   "file": "small/c2h2f4-h-bridged.parel.xyz",
+   "format": "xyz",
+   "formula": "C2H3F4",
+   "natoms": 9,
+   "frames": 1,
+   "charge": 1,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 903,
+   "sha256": "04f93272506bd45f6ac70a9ebe03191240dd342b43bf81ef097e3adbe1ba266a",
+   "provenance": {
+    "kind": "database",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset PArel, structure c2h2f42",
+    "description": "protonated 1,1,2,2-tetrafluoroethane isomer with an F-H-F bridged proton (9 atoms, q +1); probe of the revgfnff prototypes P2/P3 (rev_share_halonium_rule, rev_x_bridge_share)"
+   },
+   "notes": "Coordinates copied unchanged from test_cases/GMTKN55-testset/PArel/c2h2f42/struc.xyz (scripts/fetch_testset.py fetch gmtkn55)"
+  },
+  {
    "id": "c33h45n9-agal-frames44",
    "class": "ensembles",
    "file": "ensembles/c33h45n9-agal-frames44.xyz",
@@ -1030,6 +1050,26 @@
     "he2"
    ],
    "description": "comment line: He2 non-bonded test, 3.0 A separation"
+  },
+  {
+   "id": "hf3-ts.px13",
+   "class": "clusters",
+   "file": "clusters/hf3-ts.px13.xyz",
+   "format": "xyz",
+   "formula": "F3H3",
+   "natoms": 6,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "transition-state",
+   "size_bytes": 657,
+   "sha256": "ae169b671e1ad5077eef88526a73a062fdcffc29e5ba43bbeb9df575055a085b",
+   "provenance": {
+    "kind": "database",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset PX13, structure hf_3_ts",
+    "description": "cyclic (HF)3 concerted proton-transfer transition state (6 atoms, q 0); every H and F 2-coordinate in GFN-FF; probe of the revgfnff proton-transfer prototypes P1/P3 (rev_share_h_first, rev_x_bridge_share)"
+   },
+   "notes": "Coordinates copied unchanged from test_cases/GMTKN55-testset/PX13/hf_3_ts/struc.xyz (scripts/fetch_testset.py fetch gmtkn55)"
   },
   {
    "id": "hydrogen-chloride",

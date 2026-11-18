@@ -131,6 +131,11 @@ set_tests_properties(cli_gfnff_08_h_scope PROPERTIES TIMEOUT 300 LABELS "gfnff;r
 # opt-in) on H3N...BrF of HAL59: off bitwise, on lowers the complex energy, plain gfnff unaffected.
 add_cli_test(gfnff 11_rev_halogen_donor)
 set_tests_properties(cli_gfnff_11_rev_halogen_donor PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
+# Claude Generated (Nov 18, 2026): revgfnff proton-transfer prototypes P1-P3 (rev_share_h_first, rev_share_halonium_rule,
+# rev_x_bridge_share, opt-in) on the (HF)3 TS of PX13 and the F-H-F bridged cation of PArel: off bitwise, on lowers the
+# energies, FD gate, plain gfnff unaffected.
+add_cli_test(gfnff 14_rev_proton_transfer)
+set_tests_properties(cli_gfnff_14_rev_proton_transfer PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): rev_well_form sigmapi, G0 third bond-well design (docs/REV_GFNFF_STAGE3A.md 2.8)
 add_cli_test(gfnff 12_rev_well_sigmapi)
 set_tests_properties(cli_gfnff_12_rev_well_sigmapi PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")

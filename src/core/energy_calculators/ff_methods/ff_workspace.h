@@ -475,6 +475,24 @@ struct RevSettings {
     /// share_donor_rule is on; per-corner constant like the other donor tests (no chain rule).
     /// false (default) = bitwise the state before. -gfnff.rev_share_halogen_donor.
     bool share_halogen_donor = false;
+    /// rev-gfnff proton-transfer prototype P1 (Claude Generated, Nov 18, 2026, opt-in): the H-first
+    /// conserving share. A hydrogen's single valence is split over its partners first (f_H from the plain
+    /// sum S_H, as before); a non-H atom then counts an H partner j only by the fraction it receives:
+    ///     S_i = sum_j w_ij g_ij h_j,   h_j = f_j if Z_j = 1 (and Z_i != 1), else 1.
+    /// Bond-order conservation of a 3c-4e X-H-Y unit: each X-H half bond has order 1/2, so X is NOT
+    /// over-coordinated by it. The plain sum counted the bridging H as a full partner of X, gave f_X < 1 and
+    /// with c = f_X f_H scaled every spectator X-Z bond of the transition state as well (PX13 (H2O)2 TS:
+    /// terminal O-H c = 2/3, bridging O-H c = 1/3 instead of 1 and 1/2). Read only with share_conserving and
+    /// budget_fix_h; gradient through h_j = f_j(S_j) in applyValenceShareGradient. false (default) = bitwise
+    /// the state before. -gfnff.rev_share_h_first.
+    bool share_h_first = false;
+    /// rev-gfnff proton-transfer prototype P2 (Claude Generated, Nov 18, 2026, opt-in): the halonium rule. A
+    /// fluorine with exactly 2 partners in a closed-shell cationic bond-list component (conditions (a), (b),
+    /// (d) of the onium rule; (c) is not applied, so a fluorine sharing a bridging H qualifies) gets the share
+    /// cap X >= 1: R2F+ / RFH+ is isoelectronic with R2O and carries two genuine bonds (octet rule). Cl, Br,
+    /// I already carry the period >= 3 octet-expansion cap. Per-corner constant (bond list), no chain rule.
+    /// false (default) = bitwise the state before. -gfnff.rev_share_halonium_rule.
+    bool share_halonium_rule = false;
     /// Claude Generated (Oct 17, 2026): uhf == 0 and (sum Z - charge) even; set per molecule by
     /// GFNFF::fillRevPerAtom(). Read only by the onium rule.
     bool closed_shell = true;
@@ -535,6 +553,16 @@ struct RevSettings {
     /// stays as its own, narrower, independent mechanism (see the note at h_scope) rather than
     /// being removed or aliased, since it is the only handle left when h_scope_h1 is off.
     bool h_not_sp = true;
+    /// rev-gfnff proton-transfer prototype P3 (Claude Generated, Nov 18, 2026, opt-in): the halogen analogue of
+    /// h_not_sp. The reference reads a 2-coordinate (sp) halogen as a BRIDGING atom and scales both of its bonds
+    /// to 0.50 (Cl, Br, I) resp. 0.30 (F) of bstren[1] (gfnff_ini.f90:1170-1201) - a crude valence share. With
+    /// the conserving share on, the valence of such a halogen is already accounted (Cl/Br/I octet cap, F by
+    /// share_halonium_rule / share_h_first), and the 0.30/0.50 scale doubles the penalty (PX13 (HF)n TS: wells
+    /// 0.30 of the free H-F AND c = 1/4). With this flag the scale is skipped when neither the halogen nor any
+    /// of its partners is a metal (the Al2Cl6-type bridges stay outside the share, share_metal_pairs, and keep
+    /// the reference scale). Topology constant (bond strength), no gradient term. false (default) = bitwise the
+    /// state before. -gfnff.rev_x_bridge_share.
+    bool x_bridge_share = false;
     /// rev-gfnff Q5 (Claude Generated, Sep 2026; FABLE_BOND_STATE_2.md sec 7.6, "H-scope"):
     /// master switch for the hydrogen-perception rule set. A hydrogen bridging two partners
     /// (an X-H-Y 3c-4e/3c-2e bond, a geminal migrating H) is today given hyb = 1 ("sp") by
@@ -1578,6 +1606,9 @@ private:
     /// the whole chain rule rides the existing Lambda pass over the term weights and
     /// m_rev_share_dval is exactly 0 in this mode.
     Vector m_rev_share_f, m_rev_share_dfdS;
+    /// Claude Generated (Nov 18, 2026, prototype P1): true while the sums of the non-H atoms of this corner are the
+    /// H-first sums (RevSettings::share_h_first); read by applyValenceShareGradient for the extra chain through f_H.
+    bool m_rev_share_hfirst = false;
     /// rev-gfnff 3a(ii) "conserving": the per-atom excess budget cap X_i (element/charge rule).
     /// Diagnostic only after prepareValenceShare; kept for the CURCUMA_SHAREDUMP table.
     Vector m_rev_share_cap;

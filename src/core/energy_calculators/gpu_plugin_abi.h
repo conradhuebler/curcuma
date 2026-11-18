@@ -54,10 +54,12 @@
 // 13 = Nov 18, 2026, external charges (GFNFF gained m_ext_charges, a unique_ptr<GFNFFExternalCharges>; sizeof(GFNFF)
 //     changes and the plugin allocates GFNFF itself). Claude Generated.
 // 14 = Nov 18, 2026, G0 fourth well design 'strength' (Bond gained rev_depth_scale; Claude Generated).
+// 15 = Nov 18, 2026, proton-transfer prototypes P1-P3 (RevSettings gained share_h_first, share_halonium_rule,
+//     x_bridge_share; FFWorkspace gained m_rev_share_hfirst; Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 14
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 15
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

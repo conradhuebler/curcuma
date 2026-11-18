@@ -7226,7 +7226,33 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
             is_bridge = true;
         }
 
-        if (is_bridge) {
+        // rev-gfnff proton-transfer prototype P3 (Claude Generated, Nov 18, 2026; RevSettings::x_bridge_share,
+        // opt-in): with the conserving valence share on, a bridging halogen keeps the strength of its bond
+        // (the share accounts its valence) unless the halogen or one of its partners is a metal. bbtyp = 3 (no
+        // torsion through the linear halogen) is kept; only the 0.50/0.30 strength scale is skipped.
+        bool x_bridge_kept = false;
+        if (is_bridge && m_rev_settings.enabled && m_rev_settings.x_bridge_share && m_rev_settings.valence_share
+            && m_rev_settings.share_conserving) {
+            auto metal_free = [&](int a) {
+                if (PeriodicTable::getMetalType(m_atoms[a]) > 0)
+                    return false;
+                if (a < static_cast<int>(topo.neighbor_lists.size()))
+                    for (int nb : topo.neighbor_lists[a])
+                        if (nb >= 0 && nb < m_atomcount && PeriodicTable::getMetalType(m_atoms[nb]) > 0)
+                            return false;
+                return true;
+            };
+            const bool x1 = (grp1 == 7 && hyb1_value == 1), x2 = (grp2 == 7 && hyb2_value == 1);
+            const bool h_bridge = (z1 == 1 && h_sp && hyb1_value == 1) || (z2 == 1 && h_sp && hyb2_value == 1);
+            x_bridge_kept = (x1 || x2) && !h_bridge && (!x1 || metal_free(atom1)) && (!x2 || metal_free(atom2))
+                && PeriodicTable::getMetalType(z1) == 0 && PeriodicTable::getMetalType(z2) == 0;
+        }
+        if (x_bridge_kept) {
+            // a 2-coordinate halogen has no sp hybrid: its bonds are single bonds (bstren[1]); the bsmat sp
+            // column (1.32-1.98) would make them deeper than the terminal bond of the same pair
+            bstrength = bstren[1];
+        }
+        if (is_bridge && !x_bridge_kept) {
             // Bridging halogen (group 7): bstrength = bstren[1] * 0.50
             if (grp1 == 7) bstrength = bstren[1] * 0.50;
             if (grp2 == 7) bstrength = bstren[1] * 0.50;
@@ -16381,6 +16407,11 @@ void GFNFF::setupRevSettings()
     // RevSettings::over_exclude_halogen_pairs. Hardcoded fallback = PARAM default (false, bitwise the state before).
     rv.share_halogen_donor = m_parameters.value("rev_share_halogen_donor", false);
     rv.over_exclude_halogen_pairs = m_parameters.value("rev_over_exclude_halogen_pairs", false);
+    // Claude Generated (Nov 18, 2026, proton-transfer prototypes P1-P3): see RevSettings::share_h_first,
+    // share_halonium_rule, x_bridge_share. Hardcoded fallback = PARAM default (false, bitwise the state before).
+    rv.share_h_first = m_parameters.value("rev_share_h_first", false);
+    rv.share_halonium_rule = m_parameters.value("rev_share_halonium_rule", false);
+    rv.x_bridge_share = m_parameters.value("rev_x_bridge_share", false);
     // Claude Generated (Nov 14, 2026, TODO #35): see RevSettings::share_metal_pairs. Hardcoded fallback = default
     // (true = legacy, the metal pair stays in the valence share).
     rv.share_metal_pairs = m_parameters.value("rev_share_metal_pairs", false);  // fallback = PARAM default (gfnff.h): metal pairs are not counted in the valence share since Nov 14, 2026

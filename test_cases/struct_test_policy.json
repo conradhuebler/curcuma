@@ -69,7 +69,16 @@
       ],
       "tests": "translate,rotate,sumforce,torque,fd,repeat,threads",
       "name_prefix": "structff",
-      "gpu": false
+      "gpu": false,
+      "exclude": {
+        "hf3-ts.px13": {
+          "methods": [
+            "uff",
+            "uff-d3"
+          ],
+          "why": "UFF energy 259.4 Eh and gradient up to 584 Eh/A at this (H-F)3 transition-state geometry (GMTKN55 PX13 hf_3_ts): the Richardson fd test at h = 0.005 A gives 1.5e-6 Eh/A (limit 1e-6); the full 3N fd with parameters held fixed gives 3.9e-4 at h = 1e-3 A and 9.8e-5 at h = 5e-4 A (n = 1 structure, uff and uff-d3 alike), i.e. a factor 4 per halving of h = truncation error of a very stiff surface, not a gradient error; qmdff passes; Nov 18, 2026"
+        }
+      }
     }
   },
   "tolerances": {
