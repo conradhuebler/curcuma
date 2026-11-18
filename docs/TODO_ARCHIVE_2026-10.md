@@ -907,7 +907,7 @@ Der Verweis "Known Issue #33" im Eintrag "Unit System Migration" meint die Einhe
   verworfene GPU-EEQ-Ladungen werden trotzdem benutzt) — nicht behoben, nur festgehalten.
 
 ### UFF- und QMDFF-Gradient falsch (gefunden 2026-09-27)
-- **Status**: ⏳ OFFEN — Ursache gefunden, Fix vorbereitet, Betreiber: "uff und qmdff erstmal nicht"
+- **Status**: behoben 2026-11-18 (plus vdW-Faktor m_au, Inversion, Torsions-acos), siehe docs/GRADIENT_VALIDATION.md "UFF, UFF-D3, QMDFF"; vorher Betreiber: "uff und qmdff erstmal nicht"
 - **UFF-Winkel** (`FFWorkspace::calcUFFAngles`, `ff_workspace_uff.cpp`): `UFF::AngleBending` liefert
   dθ/dx, der Kern multipliziert mit dE/dcosθ = fc(C1 + 4 C2 cosθ) ohne den Faktor −sinθ → falsches
   Vorzeichen, Optimierungen laufen in jedem Winkel bergauf. Gemessen (FD, Wasser): 5,1e-2 Eh/Å, mit

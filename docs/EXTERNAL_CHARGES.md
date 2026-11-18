@@ -158,9 +158,8 @@ method, charge kind, scope, sums and the rms deviation from the EEQ charges of t
   structure and error texts as above (prefix `UFF`/`QMDFF`). `charge_scope` accepts `all`, `phase2`, `coulomb` (all
   the same: one charge set); `phase1` is an error. `"charges_phase1"` in a file is ignored with a warning.
 - **Gradient.** Exact for constant charges (FD of the charge-induced part 2e-8 Eh/A or better). The UFF and QMDFF
-  gradients themselves fail a central-difference check on water-containing structures (UFF water 4.7e-2, water dimer
-  5.4e-2 Eh/A; QMDFF water dimer 1.6e-2; also in the build before this switch; benzene UFF 1.6e-5): open,
-  `TODO.md` "UFF- und QMDFF-Gradient falsch".
+  gradients without charges failed the full FD check until Nov 18, 2026 (UFF water 4.7e-2 Eh/A); fixed, see
+  [GRADIENT_VALIDATION.md](GRADIENT_VALIDATION.md) "UFF, UFF-D3, QMDFF". `cli_forcefield_01_external_charges` (FD of the charge-induced part) passes after that fix.
 - **Method source.** As for GFN-FF: side method once, recomputed after every geometry change, no dq/dx in the force.
 - **Cache.** The parameter cache (`<input>.param.json`) is neither read nor written while the switch is active.
 - **`setNCI` fix (Nov 2026).** The `esps` list dropped every pair with a negative atom (`std::abs(q < 1e-5)`); it

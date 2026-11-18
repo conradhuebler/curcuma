@@ -53,6 +53,23 @@
           "why": "the structure scaled to 0.30 about its centroid (6-atom anion complex, charge -1) does not run: the test reports a failed gfn1 run, and a direct run of the compressed geometry gives a native gfn2 SCF with max |q| 7.38 e > 5 (error, n = 1 each); the pre-change binary release_cuda_head (Nov 16, 2026) behaves identically; the cause is not analysed; Nov 18, 2026"
         }
       }
+    },
+    "forcefield": {
+      "note": "Claude Generated (Nov 18, 2026): UFF, UFF-D3 and QMDFF (ForceFieldMethod on FFWorkspace); the fd test holds the base run's parameter cache fixed (struct_invariants.py Runner.hold_params). Measured (18 structures x 3 methods, CPU): fd max 9.9e-10 Eh/A, sumforce 8.7e-17, torque 8.1e-16, threads 9.7e-17, rotate 9.7e-13; default limits apply. 'permute' is left out: the energy depends on the atom order in 32 of 54 pairs (acetic-acid-dimer uff 5.1e-4, qmdff 0.50 Eh), already before the Nov 2026 gradient fix (TODO.md). CPU only, these methods have no GPU path. docs/GRADIENT_VALIDATION.md 'UFF, UFF-D3, QMDFF'.",
+      "max_atoms": 16,
+      "classes": [
+        "small",
+        "medium",
+        "clusters"
+      ],
+      "methods": [
+        "uff",
+        "uff-d3",
+        "qmdff"
+      ],
+      "tests": "translate,rotate,sumforce,torque,fd,repeat,threads",
+      "name_prefix": "structff",
+      "gpu": false
     }
   },
   "tolerances": {

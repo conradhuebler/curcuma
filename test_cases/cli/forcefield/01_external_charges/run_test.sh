@@ -93,8 +93,8 @@ for a in range(len(geo)):
 with open(os.path.join(d, "fd.xyz"), "w") as f:
     for fr in frames:
         f.write(f"{len(fr)}\n\n" + "".join(f"{x[0]} {x[1]:.12f} {x[2]:.12f} {x[3]:.12f}\n" for x in fr))
-# The UFF gradient of water itself fails this FD check by 4.7e-2 Eh/A (pre-existing, also in the build before the
-# switch, reported in docs/EXTERNAL_CHARGES.md); the gate therefore checks the charge-induced part: the gradient
+# The UFF gradient of water itself failed this FD check by 4.7e-2 Eh/A until Nov 18, 2026 (fixed, now gated by the
+# structff_* tests, docs/GRADIENT_VALIDATION.md); this gate checks the charge-induced part: the gradient
 # difference with/without charges against the central difference of the energy difference.
 run(["-sp", "mol.xyz"] + BASE("uff") + EXT("q.txt") + ["-dump_gradient", "ga.txt"], d)
 run(["-sp", "mol.xyz"] + BASE("uff") + ["-dump_gradient", "g0.txt"], d)

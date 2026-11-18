@@ -13,7 +13,8 @@ Tests (names as in `--tests`):
   permute     energy unchanged by a fixed shuffle of the atom order
   sumforce    sum of the forces = 0 (translation invariance of the energy)
   torque      sum of r x g = 0 (rotation invariance of the energy)
-  fd          analytic gradient against a central finite difference of curcuma's own energy (Angstrom steps)
+  fd          analytic gradient against a central finite difference of curcuma's own energy (Angstrom steps); for
+              uff/uff-d3/qmdff the displaced runs reuse the parameter cache of the base run (Runner.hold_params)
   repeat      two identical CPU runs give the same energy and gradient
   threads     -threads 1 against -threads 4
   gpu         CPU against the GPU backend named by --gpu (skipped, exit 77, when it is not available)
@@ -76,13 +77,33 @@ class Runner:
         self.n = 0
         # tight SCF so that the finite difference is not limited by the convergence threshold
         self.extra = ["-scf_threshold", "1e-10"] if args.method in ("gfn1", "gfn2") else []
+        self.param_file = {}   # tag of a base run -> its <name>.param.json (UFF/QMDFF parameter cache)
 
-    def calc(self, atoms, threads=1, gpu="cpu", tag="run"):
-        """Energy (Eh) and gradient (list of [gx, gy, gz], Eh/Angstrom) at the given atoms; None when curcuma fails."""
+    @staticmethod
+    def hold_params(src, dst, atoms):
+        """Claude Generated (Nov 2026): copy the UFF/QMDFF parameter cache of a base run next to a displaced geometry so
+        that the displaced run uses the SAME parameters. QMDFF takes r0/theta0 and uff-d3 its C6 from the geometry it is
+        set up at; in one run (opt, MD) they stay fixed, so the finite difference must hold them fixed too. ForceField
+        rejects a cache whose geometry signature differs (ForceField::geometrySignature: sum llround(x * 1e6) * (3i+k+1)
+        over the Angstrom coordinates), so the signature is rewritten for the displaced geometry."""
+        P = json.load(open(src))
+        cs = 0.0
+        for i, a in enumerate(atoms):
+            for k in range(3):
+                v = float("%.12f" % a[k + 1]) * 1e6        # the coordinates exactly as write_xyz writes them
+                cs += (int(abs(v) + 0.5) * (1 if v >= 0 else -1)) * float(3 * i + k + 1)
+        P["_geometry_signature"]["coord_hash"] = cs
+        json.dump(P, open(dst, "w"))
+
+    def calc(self, atoms, threads=1, gpu="cpu", tag="run", params_of=None):
+        """Energy (Eh) and gradient (list of [gx, gy, gz], Eh/Angstrom) at the given atoms; None when curcuma fails.
+        params_of: tag of an earlier run whose force-field parameter cache is held fixed (UFF/QMDFF finite differences)."""
         self.n += 1
         d = os.path.join(self.tmp, "%s_%d" % (tag, self.n))   # fresh directory per call: no topology cache is reused
         os.makedirs(d)
         write_xyz(os.path.join(d, "s.xyz"), atoms)
+        if params_of is not None and self.param_file.get(params_of):
+            self.hold_params(self.param_file[params_of], os.path.join(d, "s.param.json"), atoms)
         cmd = [self.curcuma, "-sp", "s.xyz", "-method", self.method, "-charge", str(self.charge), "-spin", str(self.spin),
                "-gpu", gpu, "-threads", str(threads), "-dump_gradient", "g.txt", "-no_bmt", "-verbosity", "0"] + self.extra
         if gpu != "cpu":
@@ -101,6 +122,9 @@ class Runner:
                 g.append([float(x) for x in l.split()])
         if e is None or len(g) != len(atoms):
             return None
+        pf = os.path.join(d, "s.param.json")
+        if params_of is None and os.path.exists(pf):
+            self.param_file[tag] = pf
         return e, g
 
 
@@ -224,7 +248,7 @@ def main():
                     for sgn in (+1, -1):
                         a2 = [list(a) for a in atoms]
                         a2[i][k + 1] += sgn * step
-                        r = R.calc(a2, tag="fd")
+                        r = R.calc(a2, tag="fd", params_of="base")
                         if r is None:
                             bad = True
                             break
@@ -280,7 +304,7 @@ def main():
                             for sgn in (+1, -1):
                                 a2 = [list(a) for a in sc]
                                 a2[i][k + 1] += sgn * step
-                                r = R.calc(a2, tag="fdc")
+                                r = R.calc(a2, tag="fdc", params_of="comp")
                                 if r is None:
                                     bad = True
                                     break

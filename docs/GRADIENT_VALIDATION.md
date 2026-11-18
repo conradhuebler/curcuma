@@ -178,14 +178,35 @@ correctly: E = -4.27427100 vs xtb's -4.27427080 Eh, C-H 1.08609 vs 1.08580 A.
 - **Not tested**: MOR41 and S30L-CI gradients (the script supports `--set mor41`/`s30lci`,
   they have not been run); solvated gradients beyond the existing `xtb_solvation_numgrad` /
   `gfnff_numgrad_alpb_water` tests; GPU gradient paths; gradients of any method other than
-  these three (UFF, EHT and QMDFF behave differently in a first probe and were not pursued
-  — see the note below).
-- **Open**: a first unit probe on `-method uff`, `eht` and `qmdff` gave gradient/FD ratios
-  of 10.8, ~0 and 1.02 on H2O, i.e. none of them clearly honours the Eh/Angstrom contract.
-  The `gradient_unit_contract` ctest deliberately covers only the three validated methods.
-  **Update Sep 27, 2026**: for UFF and QMDFF this is not a unit problem but wrong chain rules
-  (UFF angle: missing −sinθ, so the wrong sign; QMDFF angle: missing sinθ; QMDFF bond: missing
-  dx/dr = −r0/r²). A prepared fix brings both to the FD print floor (~4e-5 Eh/Å); deferred by
-  the operator, details in TODO.md "UFF- und QMDFF-Gradient falsch". EHT not investigated.
+  these three, except UFF/UFF-D3/QMDFF (section below).
+- **Open**: a first unit probe on `-method eht` gave a gradient/FD ratio of ~0 on H2O; not pursued.
+  The `gradient_unit_contract` ctest covers gfn1, gfn2, gfnff.
+
+## UFF, UFF-D3, QMDFF (FD gate, Nov 18, 2026, 🤖 AI-generated, ⚙️ machine-tested)
+
+Full gate: every one of the 3N components, central differences of `-sp -dump_gradient` energies (15 decimals),
+h = 1e-3 and 5e-4 A, 1 thread, 14 structures (water, methane, benzene, ethene, ammonia, methanol, ethane,
+dimethyl ether, HCN, water dimer, acetic-acid dimer, methyl glucopyranoside, caffeine, anti-butane).
+
+- **Parameters depend on the set-up geometry.** QMDFF takes r0 and theta0, `uff-d3` its C6 from the geometry the
+  parameters are generated at; within one run (opt, MD) they stay fixed. A FD over independent `-sp` runs
+  regenerates them at every displaced geometry and is a different surface: QMDFF 3.4e-3 - 5.6e-3, `uff-d3` up
+  to 1.8e-2 Eh/A (caffeine) after the fix, independent of h. Plain `uff` parameters do not depend on the
+  geometry (fresh = fixed, bitwise). The gate therefore reuses the base run's `<input>.param.json` (its geometry
+  signature rewritten, `scripts/struct_invariants.py` `Runner.hold_params`).
+- **Defects found and fixed** (`ff_workspace_uff.cpp`): UFF angle without dE/dtheta = -sin(theta) dE/dcos;
+  QMDFF angle without sin(theta); QMDFF bond without dx/dr = -r0/r^2; LJ vdW one factor `m_au` short (gradient
+  1/1.89 of the FD); UFF inversion gradient replaced by the derivative of the implemented energy; dihedral
+  cosine not clamped before acos (round-off past 1 gave NaN, the term was dropped: energy jump 0.5 V).
+- **Before** (fixed parameters, max over 3N, h = 1e-3): uff methane 2.3e-8, benzene 1.6e-5, water 4.7e-2,
+  caffeine 7.7e-2, ethane 7.98 (the jump); qmdff methane 2.8e-4, benzene 1.4e-3, HCN 0.48, ethane 7.97.
+- **After**: max 4.4e-7 (uff, uff-d3, ammonia) and 2.0e-6 (qmdff, ammonia) at h = 1e-3, four times smaller
+  at h = 5e-4 (truncation), n = 14 x 3 methods. Energies bitwise except anti-butane (+7.965e-3 Eh, the
+  dropped C-C-C-C term).
+- **Permanent gate**: family `forcefield` in `test_cases/struct_test_policy.json` (ctests `structff_*`, 18
+  structures x 3 methods, Richardson FD of 3 atoms x 3; max 9.9e-10 Eh/A; 48 of 54 fail on the pre-fix binary).
+- **Not tested**: periodic cells, `cg`, external charges beyond docs/EXTERNAL_CHARGES.md, GPU (no path),
+  Hessian frequencies, systems above 27 atoms; the energy model itself (see TODO.md: sp3-sp3 torsion
+  parameters, vdW units, atom-order dependence).
 
 Human production testing pending until the operator removes this note.

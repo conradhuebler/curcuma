@@ -127,7 +127,11 @@ void FFWorkspace::calcUFFAngles(int p)
         acc.energy.angle += angle.fc * (angle.C0 + angle.C1 * costheta + angle.C2 * cos2theta);
 
         if (m_do_gradient) {
-            double diff = angle.fc * (angle.C1 + 4.0 * angle.C2 * costheta);
+            // Claude Generated (Nov 2026, FD gate): derivate holds dtheta/dx (UFF::AngleBending), so the
+            // factor is dE/dtheta = dE/dcos * dcos/dtheta = fc (C1 + 4 C2 cos) * (-sin theta).
+            // Before, the -sin(theta) factor was missing (wrong sign and size; FD water 4.7e-2 Eh/A).
+            const double sintheta = std::sqrt(std::max(0.0, 1.0 - costheta * costheta));
+            double diff = -sintheta * angle.fc * (angle.C1 + 4.0 * angle.C2 * costheta);
             acc.gradient.row(angle.i) += diff * derivate.row(0);
             acc.gradient.row(angle.j) += diff * derivate.row(1);
             acc.gradient.row(angle.k) += diff * derivate.row(2);
@@ -160,7 +164,16 @@ void FFWorkspace::calcUFFDihedrals(int p)
         Eigen::Vector3d ji = jj - i;
 
         double sign = ((-ji).dot(njkl) < 0) ? -1.0 : 1.0;
-        double phi = M_PI + sign * std::acos(dotpr / (n_ijk * n_jkl));
+        // Claude Generated (Nov 2026, FD gate): clamp the cosine before acos. Round-off pushed it past +-1 at
+        // phi near 0 or 180 degrees (anti butane, staggered ethane); acos gave NaN and the isnan() guard below
+        // dropped the whole term, an energy jump between neighbouring geometries. A NaN from a degenerate
+        // (collinear) dihedral stays NaN and is skipped as before.
+        double cosphi = dotpr / (n_ijk * n_jkl);
+        if (cosphi > 1.0)
+            cosphi = 1.0;
+        else if (cosphi < -1.0)
+            cosphi = -1.0;
+        double phi = M_PI + sign * std::acos(cosphi);
         double tmp_energy = 0.5 * dihedral.V * (1.0 - std::cos(dihedral.n * dihedral.phi0) * std::cos(dihedral.n * phi));
         if (std::isnan(tmp_energy))
             continue;
@@ -226,45 +239,27 @@ void FFWorkspace::calcUFFInversions(int p)
         acc.energy.inversion += tmp_energy;
 
         if (m_do_gradient) {
-            Eigen::Vector3d ji = jj - i;
-            Eigen::Vector3d jk = k - i;
-            Eigen::Vector3d jl = l - i;
-
-            if (ji.norm() < 1e-5 || jk.norm() < 1e-5 || jl.norm() < 1e-5)
+            // Claude Generated (Nov 2026, FD gate): analytic derivative of exactly the energy above.
+            // c = cosY = n.a / (|n| |a|), n = (j - i) x (j - k), a = i - l; s = sinY = sqrt(1 - c^2);
+            // E = fc (C0 + C1 s + C2 (s^2 - 1))  ->  dE/dc = fc (C1 + 2 C2 s) * (-c / s).
+            // The former gradient (a different angle convention, atoms permuted) failed the FD check
+            // (ammonia 9.5e-3 Eh/A, n = 1). At s = 0 (i-l along the plane normal) E has a kink: no gradient.
+            const double nn = nijk.norm();
+            const double na = ail.norm();
+            if (nn < 1e-12 || na < 1e-12 || sinY < 1e-12)
                 continue;
+            const double dEdc = inv.fc * (inv.C1 + 2.0 * inv.C2 * sinY) * (-cosY / sinY);
+            const Eigen::Vector3d g_n = ail / (nn * na) - cosY * nijk / (nn * nn); // dc/dn
+            const Eigen::Vector3d g_a = nijk / (nn * na) - cosY * ail / (na * na); // dc/da
+            const Eigen::Vector3d u = jj - i;   // n = u x v
+            const Eigen::Vector3d v = jj - k;
+            const Eigen::Vector3d dc_du = v.cross(g_n);
+            const Eigen::Vector3d dc_dv = g_n.cross(u);
 
-            double dji = ji.norm(), djk = jk.norm(), djl = jl.norm();
-            ji /= dji; jk /= djk; jl /= djl;
-
-            Eigen::Vector3d nijk2 = ji.cross(jk);
-            nijk2 /= nijk2.norm();
-
-            double cosY2 = nijk2.dot(jl);
-            double sinYSq2 = 1.0 - cosY2 * cosY2;
-            double sinY2 = (sinYSq2 > 0.0) ? std::sqrt(sinYSq2) : 0.0;
-            double cosTheta = ji.dot(jk);
-            double sinThetaSq = std::max(1.0 - cosTheta * cosTheta, 1.0e-8);
-            double sinTheta = std::sqrt(sinThetaSq);
-
-            double dEdY = -inv.fc * (inv.C1 * cosY2 - 4.0 * inv.C2 * cosY2 * sinY2);
-
-            Eigen::Vector3d p1 = ji.cross(jk);
-            Eigen::Vector3d p2 = jk.cross(jl);
-            Eigen::Vector3d p3 = jl.cross(ji);
-
-            double sin_dl = p1.dot(jl) / sinTheta;
-            double dll = std::asin(sin_dl);
-            (void)dll;  // used only for cos_dl concept; kept for clarity
-
-            Eigen::Vector3d dYdl = (p1 / sinTheta - jl * sin_dl) / djl;
-            Eigen::Vector3d dYdi = ((p2 + ((-ji + jk * cosTheta) * sin_dl) / sinTheta) / dji) / sinTheta;
-            Eigen::Vector3d dYdk = ((p3 + ((-jk + ji * cosTheta) * sin_dl) / sinTheta) / djk) / sinTheta;
-            Eigen::Vector3d dYdj = -(dYdi + dYdk + dYdl);
-
-            acc.gradient.row(inv.i) += (dEdY * dYdj).transpose();
-            acc.gradient.row(inv.j) += (dEdY * dYdi).transpose();
-            acc.gradient.row(inv.k) += (dEdY * dYdk).transpose();
-            acc.gradient.row(inv.l) += (dEdY * dYdl).transpose();
+            acc.gradient.row(inv.i) += (dEdc * (g_a - dc_du)).transpose();
+            acc.gradient.row(inv.j) += (dEdc * (dc_du + dc_dv)).transpose();
+            acc.gradient.row(inv.k) += (dEdc * (-dc_dv)).transpose();
+            acc.gradient.row(inv.l) += (dEdc * (-g_a)).transpose();
         }
     }
 }
@@ -289,9 +284,10 @@ void FFWorkspace::calcUFFvdW(int p)
         acc.energy.rep += vdw.C_ij * (pow6 * pow6)  / 100.0;
 
         if (m_do_gradient) {
-            // dE/dr = 12*C_ij*(pow6 - pow6^2) / r^2 / 100
-            // But we need to convert back: r_geom = ij/m_au
-            double diff = 12.0 * vdw.C_ij * (pow6 - pow6 * pow6) / (ij * ij) / 100.0 * m_au;
+            // ij = m_au * |r_i - r_j| (Bohr). dE/d(ij) = 12 C_ij (pow6 - pow6^2) / ij / 100 and
+            // dE/dx_i = dE/d(ij) * m_au * (x_i - x_j) / |r_i - r_j| = dE/d(ij) * m_au^2 / ij * dr.
+            // Claude Generated (Nov 2026, FD gate): one factor m_au was missing (gradient 1/1.89 too small).
+            double diff = 12.0 * vdw.C_ij * (pow6 - pow6 * pow6) / (ij * ij) / 100.0 * m_au * m_au;
             Eigen::Vector3d dr = (m_geometry.row(vdw.i) - m_geometry.row(vdw.j)).transpose();
             acc.gradient.row(vdw.i) += (diff * dr).transpose();
             acc.gradient.row(vdw.j) -= (diff * dr).transpose();
@@ -322,8 +318,11 @@ void FFWorkspace::calcQMDFFBonds(int p)
                                      - 2.0 * std::pow(ratio, bond.exponent * 0.75));
 
         if (m_do_gradient) {
+            // diff = -dE/dx with x = r0/r; dE/dr = -dE/dx * r0/r^2 = diff * ratio / distance.
+            // Claude Generated (Nov 2026, FD gate): the factor dx/dr = -r0/r^2 was missing before.
             double diff = fc * (-bond.exponent * std::pow(ratio, bond.exponent - 1.0)
                                 + 2.0 * bond.exponent * 0.75 * std::pow(ratio, bond.exponent * 0.75 - 1.0));
+            diff *= ratio / distance;
             acc.gradient.row(bond.i) += (diff * ij / distance).transpose();
             acc.gradient.row(bond.j) -= (diff * ij / distance).transpose();
         }
@@ -353,7 +352,10 @@ void FFWorkspace::calcQMDFFAngles(int p)
         acc.energy.angle += angle.fc * dcos * dcos;
 
         if (m_do_gradient) {
-            double dEdTheta = 2.0 * angle.fc * dcos;
+            // Claude Generated (Nov 2026, FD gate): dE/dtheta = 2 fc (cos - cos0) * (-sin theta); derivate is
+            // dtheta/dx. Before, the sin(theta) factor was missing (sign was right).
+            const double sintheta = std::sqrt(std::max(0.0, 1.0 - costheta * costheta));
+            double dEdTheta = 2.0 * angle.fc * dcos * sintheta;
             acc.gradient.row(angle.i) -= (dEdTheta * derivate.row(0)).transpose();
             acc.gradient.row(angle.j) -= (dEdTheta * derivate.row(1)).transpose();
             acc.gradient.row(angle.k) -= (dEdTheta * derivate.row(2)).transpose();

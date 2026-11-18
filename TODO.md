@@ -97,8 +97,10 @@ Stand.
   [docs/MULTI_GPU_GAPS.md](docs/MULTI_GPU_GAPS.md). Leistung (EEQ auf der CPU, rocSOLVER-Eigenloeser):
   [docs/ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md](docs/ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md).
 - **Exitcode bei fehlgeschlagenem Setup**: `-md` gibt seit `a2b7c5f0` 1 zurück; prüfen, ob dasselbe für `-opt` und `-sp` gilt (nicht geprüft).
-- **UFF- und QMDFF-Gradient falsch** (Eintrag vom 2026-09-27: UFF-Winkel ohne den Faktor -sin(theta); Fix vorbereitet, Betreiber: "erstmal nicht").
-  Details im Archiv unter "UFF- und QMDFF-Gradient falsch". 2026-11-18 nachgemessen (zentrale Differenzen, h = 1e-3 Å, Stand e962bdc0): UFF Wasser 4,7e-2, Wasserdimer 5,4e-2, Koffein 7,7e-2 Eh/Å, Methan 2e-8, Benzol 1,6e-5; QMDFF Wasserdimer 1,6e-2, Benzol 4,5e-3 Eh/Å.
+- **UFF-Torsionsparameter sp3-sp3 ueberschrieben** (2026-11-18, gemessen): `ForceFieldGenerator::setDihedrals()` (`forcefieldgenerator.cpp:577-596`): dem `if` in Zeile 583 fehlt das `else`, der letzte `else`-Zweig setzt fuer sp3-sp3 phi0 = 90 Grad (n = 3) und die sp2-Formel fuer V; die Ethan-Torsion ist flach (0-180 Grad: 0,072275020149 Eh +-3e-13). Aendert alle UFF/QMDFF-Energien mit sp3-sp3-Torsionen: Entscheidung.
+- **UFF/QMDFF-LJ in gemischten Einheiten** (2026-11-18, Code gelesen): `calcUFFvdW` vergleicht `r0_ij` (UFF x_i, nach UFF in Å) mit r in Bohr und teilt durch 100; vdW-Gradient nur ~3e-7 Eh/Å (Wasserdimer, Koffein, gemessen). Formel klaeren (Energieaenderung). QMDFF-Bindungsexponent 0,75 siehe Archiv; QMDFF-Koffein hat an der eigenen Geometrie 9,15 Eh, `-opt` faellt in 500 Schritten auf 0,11 Eh (n = 1).
+- **UFF/QMDFF-Energie haengt von der Atomreihenfolge ab** (2026-11-18): `struct_invariants.py --tests permute` in 32 von 54 Paaren ueber 1e-8 Eh, acetic-acid-dimer uff 5,1e-4, qmdff 0,50 Eh; vor dem Gradienten-Fix gleich. Ursache (Parametergenerator) nicht untersucht; `permute` fehlt deshalb in der Familie `forcefield`.
+- **`-hessian -method uff` meldet "Cannot open file none"** (2026-11-18): `ForceFieldMethod::updateForceFieldConfig()` (`forcefield_method.cpp:677`) ruft `setParameterFile("none")`; danach normale Parametererzeugung, Frequenzen laufen. `-confsearch -method uff`: "Failed to set molecule" in ConfScan (butane: 18 ERROR-Zeilen vorher, 3 nachher, n = 1), Ursache nicht untersucht.
 - **`shouldUpdateHBXB()`: RMSD-Formel ohne Faktor `sqrt(natoms)`** (`gfnff_method.cpp:3058`, geprüft 2026-10-01). Bei 7320 Atomen
   ~13,6 Å mittlere Verschiebung bis zum Auslösen. Aus der Fortran-Referenz übernommen (`gfnff_ini2.f90:717`); vor einer Änderung gegen
   MOR41/GMTKN55 prüfen und das Abweichen von der Referenz entscheiden.
@@ -366,7 +368,6 @@ Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projek
 - `gfnff_charge_groups`, Permutationspruefung `rest per_fragment` (Toleranz 1e-5): Wert haengt von der Kettengeometrie ab (5e-6, 5e-6, 1,18e-5 auf drei polymerbuild-Ketten, n=3); jetzt feste Bibliotheksgeometrie. Toleranz belassen?
 - `eeq_ewald_dense_max_atoms` (1000) senken? Matrixfreies pcg ist bei 900 Atomen 7,2 statt 84 ms (300 Atome: 1,5 statt 16 ms), liefert aber nur `eeq_ewald_tol`-Genauigkeit statt exakt; die kleinen pbc-Tests laufen heute dicht (WP-Doku P1).
 - `shouldUpdateHBXB()` korrigieren und damit von der Fortran-Referenz abweichen, oder als Referenzeigenschaft belassen?
-- UFF-/QMDFF-Gradient reparieren (Stand: "erstmal nicht")?
 - GPU-Bitgleichheit angehen (Sammel-Kernel statt `atomicAdd`) oder bei Ensemblevergleichen bleiben?
 - Defaults je Modul für `verbosity`, `threads`, `method`, `charge`, `spin` (Casino-Verbosity 2, Opt 1, Trajektorienanalyse 2): ein Wert aus `global` für alle (ändert Ausgaben) oder die Modul-Vorgaben behalten? ([PARAMS.md](docs/debt_2026-11/PARAMS.md) M3)
 - ConfScan: `-method` ist die Alignment-Methode (`confscan.h`, `rmsd.h`), die Energiemethode heißt `energy_method` und ist kein PARAM; `-method gfn2` wird dort als ungültiger Alignment-Name gemeldet (H2). `energy_method` als PARAM einführen und `-method` dafür auswerten?
