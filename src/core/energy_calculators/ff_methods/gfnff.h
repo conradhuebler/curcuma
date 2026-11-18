@@ -355,6 +355,7 @@ PARAM(charges_method, String, "gfn2", "charge_source method: curcuma method whos
 PARAM(charge_scope, String, "all", "Which GFN-FF charges the external ones replace: 'all' (Phase-1 topology charges and Phase-2 charges), 'phase2' (Phase-2 only: Coulomb and ALPB; alias 'coulomb'), 'phase1' (topology charges only: bond/angle parameters, HB/XB strengths, BATM, D4 zeta, EEQ hardness; Phase 2 stays EEQ).", "External charges", {})
 PARAM(charges_rescale, Bool, false, "Shift every external charge by the same amount so the sum equals the molecule charge, instead of stopping with an error when it differs by more than 1e-4 e.", "External charges", {})
 PARAM(charges_frame, Int, -1, "Index of the list to use in a charge_file with one list per structure; set by the multi-structure -sp paths. -1: the file must hold a single list.", "External charges", {})
+PARAM(charges_fragment_project, String, "none", "Fragment projection of the external charges: 'none' (default, charges used as given; a charged multi-fragment system then has frag_charge_model ensemble switched off and the reference rule in Phase 1) or 'eeq' (alias 'integer'): inside every EEQ constraint group (gfnff fragment) all charges are shifted by the same amount until the group sum equals the EEQ constraint of that group, i.e. the integer fragment charge of the placement; frag_charge_model ensemble stays on and every placement variant projects onto its own group charges. One fragment: no change.", "External charges", {})
 // ---- Net charge of multi-fragment systems ----
 PARAM(frag_charge_model, String, "ensemble", "Net charge of a charged multi-fragment system: 'reference' puts it on the fragment of atom 1 (pprcht/xtb), 'ensemble' weights the placements continuously. CPU; -gpu cuda runs the ensemble when its plan is a single variant (gpu_frag_charge_placement), else the counted CPU fallback. See FRAG_CHARGE_MODEL.md and test_cases/revgfnff/_log/FRAG_CHARGE_STATUS.md.", "Fragment charge", {})
 PARAM(frag_charge_s_max, Double, 1.0, "ensemble: end of the contact window in units of the bond threshold r_thr; between 1 and s_max close fragments are blended. 1.0 = no window, placement rule only.", "Fragment charge", {})
@@ -649,6 +650,12 @@ struct GFNFFExternalCharges {
     Vector q2;                    ///< Phase-2 replacement (method: updated at every geometry)
     Vector ref_q1;                ///< EEQ Phase-1 charges of the set-up (rms report only)
     Vector ref_q2;                ///< EEQ Phase-2 charges of the set-up (rms report only)
+    // charges_fragment_project (Claude Generated, Nov 2026). Lives in this heap struct, so sizeof(GFNFF) is unchanged.
+    bool project = false;         ///< charges_fragment_project eeq: shift per EEQ constraint group to its qfrag
+    bool inherited = false;       ///< frag_charge_model ensemble variant: charges handed over by the master
+    int proj_nfrag = 0;           ///< constraint groups seen by the last set-up projection (log)
+    std::vector<double> proj_q1_before, proj_q1_after;  ///< Phase-1 group sums of the last q-loop pass (log)
+    std::vector<double> proj_q2_before, proj_q2_after;  ///< Phase-2 group sums at the set-up (log)
 };
 
 class GFNFF {
@@ -3879,6 +3886,23 @@ private:
     void checkExternalChargeVector(Vector& q, const std::string& label) const;
     /// Verbosity-2 report of source, scope, sums and rms against the EEQ charges of the set-up.
     void reportExternalCharges() const;
+    /**
+     * @brief charges_fragment_project eeq: shift q inside every EEQ constraint group by one constant so that the
+     * group sum equals qfrag of that group (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md).
+     *
+     * The EEQ of GFN-FF minimises under exactly these constraints (sum_{i in g} q_i = qfrag_g, integer per
+     * fragment or charge group), so the projected charges carry no charge transfer between fragments, as the EEQ.
+     * The shift is the minimum-norm correction for that constraint set; for fixed q it is a constant, so the
+     * fixed-charge gradient stays exact. nfrag < 2 or inconsistent lists: q is returned unchanged.
+     * @param fraglist 1-based group id per atom; @param qfrag target charge per group
+     * @param before, after optional group sums before and after the shift (log)
+     */
+    Vector projectExternalCharges(const Vector& q, int nfrag, const std::vector<int>& fraglist, const std::vector<double>& qfrag,
+                                  std::vector<double>* before = nullptr, std::vector<double>* after = nullptr) const;
+    /// The Phase-2 charges to use now: m_ext_charges->q2, projected onto the cached topology's groups if requested.
+    Vector externalPhase2Charges() const;
+    /// frag_charge_model ensemble variant: take the master's external charge state (before InitialiseMolecule()).
+    void inheritExternalCharges(const GFNFFExternalCharges& master);
 };
 
 /**

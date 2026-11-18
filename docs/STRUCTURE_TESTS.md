@@ -28,6 +28,7 @@ Current selection, family `invariants` (prefix `structinv`): 12 structures with 
 Set from the worst case of the pilot run times a margin of at least 20 (`measured` block of the policy), not from a wish.
 Energy 1e-8 Eh, gradient 1e-8 Eh/A, sum of forces 1e-10, torque 1e-7, fd 1e-6 (gfnff 1e-5), repeat 1e-12, threads 1e-10,
 CPU against GPU 1e-8 Eh and 1e-5 Eh/A; compressed: fd 1e-5, force sum 1e-8, CPU against GPU gradient 1e-6 (worst measured 3.4e-7 and 1.4e-9). A limit is loosened only through `known_deviations` (structure + method + test + reason, printed with
+A structure/method pair whose run cannot complete at all (no gradient to compare) is left out of a family through `families.<family>.exclude` in the policy (`methods` and `why`); `gen_struct_tests.py --plan` lists it as skipped. Currently one entry: `fluoride-ch3cl.sn2-complex` gfn1 in `compressed`.
 the result) or the method-wide `permute_energy` of gfnff (1e-4 Eh, Known Issue #34: HCN 6.8e-5 Eh measured).
 
 ## Findings of the first run

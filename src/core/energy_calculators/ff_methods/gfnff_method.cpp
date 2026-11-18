@@ -2094,15 +2094,19 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
     // step. Coulomb pair term, self term and TERM 1b (q_i dchi_i/dCN) read them from the workspace; with
     // q fixed this is the complete gradient of the evaluated energy, no dq/dx term exists.
     if (ext_q2) {
+        // charges_fragment_project eeq: shifted onto the constraint groups of the current topology (per step,
+        // because charge_source method changes q2 at every geometry); 'none' uses q2 itself (bitwise as before)
+        const Vector q2_projected = m_ext_charges->project ? externalPhase2Charges() : Vector();
+        const Vector& q2 = m_ext_charges->project ? q2_projected : m_ext_charges->q2;
         if (!gpu_only && m_workspace)
-            m_workspace->setEEQCharges(m_ext_charges->q2);
+            m_workspace->setEEQCharges(q2);
         if (m_gpu_path_preallocated && m_charges.size() == m_atomcount)
-            std::memcpy(m_charges.data(), m_ext_charges->q2.data(), m_atomcount * sizeof(double));
+            std::memcpy(m_charges.data(), q2.data(), m_atomcount * sizeof(double));
         else
-            m_charges = m_ext_charges->q2;
+            m_charges = q2;
         if (CurcumaLogger::get_verbosity() >= 3)
-            CurcumaLogger::info(fmt::format("GFN-FF: external Phase-2 charges ({}), sum {:+.6f} e, no EEQ solve",
-                                            m_ext_charges->source, m_ext_charges->q2.sum()));
+            CurcumaLogger::info(fmt::format("GFN-FF: external Phase-2 charges ({}{}), sum {:+.6f} e, no EEQ solve",
+                                            m_ext_charges->source, m_ext_charges->project ? ", fragment-projected" : "", q2.sum()));
     }
 
     // Stale-CN fix B (Claude Generated, Sep 2026, Known Issue #35): refresh the per-pair D4 C6(CN) at the
@@ -13449,7 +13453,11 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         // external charges also drive the charge-shrunk bond radii of pass 2. The EEQ q_a is kept for the report.
         if (m_ext_charges && m_ext_charges->phase1 && m_ext_charges->q1.size() == m_atomcount) {
             m_ext_charges->ref_q1 = topo_info.topology_charges;
-            topo_info.topology_charges = m_ext_charges->q1;
+            if (m_ext_charges->project)  // charges_fragment_project eeq: onto this pass's constraint groups
+                topo_info.topology_charges = projectExternalCharges(m_ext_charges->q1, topo_info.nfrag, topo_info.fraglist,
+                    topo_info.qfrag, &m_ext_charges->proj_q1_before, &m_ext_charges->proj_q1_after);
+            else
+                topo_info.topology_charges = m_ext_charges->q1;
         }
 
         {
@@ -13549,9 +13557,16 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         if (m_eeq_solver->lastSolveFailed()) m_eeq_solve_failed = true;  // F-Q4 (see Phase 1)
         // External Phase-2 charges (Claude Generated, Nov 2026): the set-up charges that seed m_charges and
         // the workspace; the EEQ solution above is kept for the rms report only.
+        if (m_ext_charges)
+            m_ext_charges->proj_nfrag = topo_info.nfrag;  // log only (reportExternalCharges)
         if (m_ext_charges && m_ext_charges->phase2 && m_ext_charges->q2.size() == m_atomcount) {
             m_ext_charges->ref_q2 = topo_info.eeq_charges;
-            topo_info.eeq_charges = m_ext_charges->q2;
+            if (m_ext_charges->project) {
+                topo_info.eeq_charges = projectExternalCharges(m_ext_charges->q2, topo_info.nfrag, topo_info.fraglist,
+                    topo_info.qfrag, &m_ext_charges->proj_q2_before, &m_ext_charges->proj_q2_after);
+            } else {
+                topo_info.eeq_charges = m_ext_charges->q2;
+            }
         }
 
         // Validate charge conservation for both charge systems
@@ -15532,6 +15547,13 @@ void GFNFF::initExternalChargeOptions()
 {
     std::string src = m_parameters.value("charge_source", std::string("eeq"));   // fallback == PARAM default
     std::transform(src.begin(), src.end(), src.begin(), [](unsigned char c) { return std::tolower(c); });
+    // charges_fragment_project (Claude Generated, Nov 2026): validated even with charge_source eeq (no effect there)
+    std::string proj = m_parameters.value("charges_fragment_project", std::string("none"));   // fallback == PARAM default
+    std::transform(proj.begin(), proj.end(), proj.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (proj == "integer")
+        proj = "eeq";  // the EEQ constraint sums ARE the integer fragment charges of the placement (see projectExternalCharges)
+    if (proj != "none" && proj != "eeq")
+        throw std::runtime_error(fmt::format("GFN-FF: unknown charges_fragment_project '{}' (none | eeq | integer)", proj));
     if (src == "eeq")
         return;
     if (src != "file" && src != "method")
@@ -15558,9 +15580,15 @@ void GFNFF::initExternalChargeOptions()
                                  "(the split-charge hardness term needs the bond charges of the SQE solve)");
     // The cached topology stores Phase-1 charges; never read or write it with external charges.
     m_cache_topology = false;
+    st->project = (proj == "eeq");
     // The charge placement over fragments is the EEQ's business; with given charges every variant would
     // carry the same numbers, so the ensemble blend is switched off (reference rule for the EEQ parts).
-    if (m_frag_ensemble) {
+    // With charges_fragment_project eeq every variant projects the given charges onto its own integer group
+    // charges, so the variants differ and the ensemble stays on (Phase 1 keeps the ensemble placement).
+    if (m_frag_ensemble && st->project) {
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info("GFN-FF external charges: frag_charge_model ensemble kept (charges_fragment_project eeq)");
+    } else if (m_frag_ensemble) {
         m_frag_ensemble = false;
         if (CurcumaLogger::get_verbosity() >= 2)
             CurcumaLogger::info("GFN-FF external charges: frag_charge_model ensemble not used (charges are given)");
@@ -15590,6 +15618,9 @@ void GFNFF::checkExternalChargeVector(Vector& q, const std::string& label) const
 bool GFNFF::prepareExternalCharges()
 {
     GFNFFExternalCharges& st = *m_ext_charges;
+    // ensemble variant (charges_fragment_project eeq): the master has read and checked the charges already
+    if (st.inherited)
+        return st.q1.size() == m_atomcount && st.q2.size() == m_atomcount;
     try {
         if (st.source == "file") {
             std::vector<std::vector<double>> q2_lists, q1_lists;
@@ -15644,6 +15675,66 @@ void GFNFF::setMethodCharges(const Vector& charges, const std::string& kind, boo
         m_ext_charges->q1 = q;  // Phase 1 is a set-up quantity: the charges of the initial geometry
 }
 
+Vector GFNFF::projectExternalCharges(const Vector& q, int nfrag, const std::vector<int>& fraglist,
+                                     const std::vector<double>& qfrag, std::vector<double>* before,
+                                     std::vector<double>* after) const
+{
+    // Claude Generated (Nov 2026, docs/EXTERNAL_CHARGES.md "Fragment projection").
+    // EEQ constraint of GFN-FF: sum_{i in g} q_i = qfrag_g for every group g (Spicher & Grimme 2020; in the code
+    // the fragment rows of the Phase-1 and Phase-2 EEQ matrices). The smallest change of q (Euclidean norm)
+    // that satisfies it is the uniform shift  q_i <- q_i + (qfrag_g - S_g) / n_g,  S_g = sum_{i in g} q_i.
+    if (before) before->clear();
+    if (after) after->clear();
+    if (nfrag < 2 || static_cast<int>(fraglist.size()) != q.size() || static_cast<int>(qfrag.size()) < nfrag)
+        return q;
+    std::vector<double> S(nfrag, 0.0);
+    std::vector<int> n(nfrag, 0);
+    for (int i = 0; i < q.size(); ++i) {
+        const int g = fraglist[i] - 1;
+        if (g < 0 || g >= nfrag)
+            return q;  // inconsistent group list: leave the charges as given (never seen; logged by the caller's sums)
+        S[g] += q(i);
+        ++n[g];
+    }
+    Vector out = q;
+    for (int i = 0; i < q.size(); ++i) {
+        const int g = fraglist[i] - 1;
+        out(i) += (qfrag[g] - S[g]) / static_cast<double>(n[g]);
+    }
+    if (before)
+        *before = S;
+    if (after) {
+        after->assign(nfrag, 0.0);
+        for (int i = 0; i < q.size(); ++i)
+            (*after)[fraglist[i] - 1] += out(i);
+    }
+    return out;
+}
+
+Vector GFNFF::externalPhase2Charges() const
+{
+    if (!m_ext_charges)
+        return Vector();
+    if (!m_ext_charges->project)
+        return m_ext_charges->q2;
+    const TopologyInfo& topo = getCachedTopology();
+    return projectExternalCharges(m_ext_charges->q2, topo.nfrag, topo.fraglist, topo.qfrag);
+}
+
+void GFNFF::inheritExternalCharges(const GFNFFExternalCharges& master)
+{
+    // Claude Generated (Nov 2026): a frag_charge_model ensemble variant evaluates the master's charges (file or
+    // method, raw = not projected) and projects them onto its own integer group charges. The master's side method
+    // is not rebuilt per variant; fragEnsembleBlend() copies q2 before every variant evaluation.
+    m_ext_charges = std::make_unique<GFNFFExternalCharges>(master);
+    m_ext_charges->inherited = true;
+    m_ext_charges->proj_q1_before.clear();
+    m_ext_charges->proj_q1_after.clear();
+    m_ext_charges->proj_q2_before.clear();
+    m_ext_charges->proj_q2_after.clear();
+    m_cache_topology = false;
+}
+
 void GFNFF::reportExternalCharges() const
 {
     if (CurcumaLogger::get_verbosity() < 2 || !m_ext_charges)
@@ -15663,6 +15754,37 @@ void GFNFF::reportExternalCharges() const
     if (st.phase2)
         CurcumaLogger::param("  Phase 2", fmt::format("sum {:+.6f} e, rms vs EEQ q at the set-up geometry {}", st.q2.sum(),
             rms(st.q2, st.ref_q2) >= 0 ? fmt::format("{:.6f} e", rms(st.q2, st.ref_q2)) : std::string("n/a")));
+    // charges_fragment_project and the Phase-1 placement rule (Claude Generated, Nov 2026)
+    {
+        const int nfrag = st.proj_nfrag;  // recorded at the set-up Phase-2 solve (no topology access here)
+        auto sums = [](const std::vector<double>& v) {
+            std::string s;
+            for (size_t g = 0; g < v.size(); ++g)
+                s += fmt::format("{}{:+.4f}", g ? " / " : "", v[g]);
+            return s.empty() ? std::string("n/a") : s;
+        };
+        std::string rule;
+        if (nfrag < 2)
+            rule = "one fragment (whole charge on it)";
+        else if (m_charge == 0)
+            rule = "neutral fragments (0 e each)";
+        else if (m_frag_ensemble)
+            rule = "frag_charge_model ensemble (integer placements over the fragments, every variant projects onto its own groups;"
+                   " the sums below are the master's reference placement)";
+        else
+            rule = "reference rule (whole charge on fragment 0)";
+        CurcumaLogger::param("  fragments", fmt::format("{} (EEQ constraint groups); Phase-1 placement: {}", nfrag, rule));
+        if (!st.project) {
+            CurcumaLogger::param("  projection", std::string("none (charges_fragment_project none)"));
+        } else if (nfrag < 2) {
+            CurcumaLogger::param("  projection", std::string("eeq: one fragment, nothing to project"));
+        } else {
+            if (st.phase1)
+                CurcumaLogger::param("  Phase 1 group sums", "external " + sums(st.proj_q1_before) + " -> projected " + sums(st.proj_q1_after));
+            if (st.phase2)
+                CurcumaLogger::param("  Phase 2 group sums", "external " + sums(st.proj_q2_before) + " -> projected " + sums(st.proj_q2_after));
+        }
+    }
     CurcumaLogger::param("  gradient", std::string(st.source == "method"
         ? "fixed-charge force, dq/dx of the method charges NOT included (approximation; energy not conserved in MD)"
         : "exact for the constant charges (no charge response)"));

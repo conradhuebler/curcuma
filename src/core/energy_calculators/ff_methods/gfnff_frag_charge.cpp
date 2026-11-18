@@ -321,6 +321,10 @@ GFNFF* GFNFF::fragVariant(const std::string& key, const std::vector<int>& group_
     auto sub = std::make_unique<GFNFF>(fragVariantParameters());
     sub->setThreadCount(m_threads);
     sub->setFragmentOverride(group_of_atom, ngroups, qgroup);
+    // External charges with charges_fragment_project eeq (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md):
+    // the variant takes the master's charges and projects them onto ITS group charges qgroup.
+    if (m_ext_charges)
+        sub->inheritExternalCharges(*m_ext_charges);
 
     Mol mol;
     mol.m_number_atoms = m_atomcount;
@@ -940,6 +944,9 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
             continue;
         }
         FragQuiet quiet(0);
+        // charge_source method: the master's side method has just refreshed q2 at this geometry
+        if (m_ext_charges && fv.ff->m_ext_charges)
+            fv.ff->m_ext_charges->q2 = m_ext_charges->q2;
         fv.ff->UpdateMolecule(geom_ang);
         fv.energy = fv.ff->Calculation(gradient);
         fv.ok = std::isfinite(fv.energy) && !fv.ff->eeqSolveFailed();

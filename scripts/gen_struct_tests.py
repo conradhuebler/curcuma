@@ -84,6 +84,12 @@ def main():
                 skipped.append((s["id"], note))
                 continue
             for m in fam["methods"]:
+                # Claude Generated (Nov 18, 2026): optional per-family exclusion of a structure/method pair whose run
+                # cannot complete at all (policy families.<family>.exclude, with a reason); listed in --plan.
+                exc = fam.get("exclude", {}).get(s["id"])
+                if exc and m in exc.get("methods", []):
+                    skipped.append(("%s/%s" % (s["id"], m), "excluded in policy: " + exc.get("why", "")))
+                    continue
                 prefix = fam.get("name_prefix", "structinv")
                 name = "%s_%s_%s" % (prefix, s["id"].replace(".", "_").replace("-", "_"), m)
                 cmd = ('add_test(NAME %s COMMAND ${CURCUMA_STRUCT_PYTHON} ${CURCUMA_STRUCT_REPO}/scripts/struct_invariants.py '

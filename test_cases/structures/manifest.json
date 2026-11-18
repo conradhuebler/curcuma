@@ -920,6 +920,46 @@
    "description": "formula C5H5FIN; GMTKN55 HAL59 FI_pyr (a halogen-bond complex, see docs/KNOWN_ISSUES_ARCHIVE.md #26); identity from the name and the formula"
   },
   {
+   "id": "fluoride-ch3cl.sn2-complex",
+   "class": "clusters",
+   "file": "clusters/fluoride-ch3cl.sn2-complex.xyz",
+   "format": "xyz",
+   "formula": "CH3ClF",
+   "natoms": 6,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 677,
+   "sha256": "e74c7ec0fa746487ad95c40aa2978e9865331aa2a286b2f5117529ca5aadc583",
+   "provenance": {
+    "kind": "database",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset BH76, structure fch3clcomp1",
+    "description": "F- ... CH3Cl SN2 entrance complex (6 atoms, q -1); GFN-FF perceives 2 fragments, the reference rule charges the CH3Cl fragment (docs/EXTERNAL_CHARGES.md, fragment projection)"
+   },
+   "notes": "Copied unchanged from test_cases/GMTKN55-testset/BH76/fch3clcomp1/struc.xyz (scripts/fetch_testset.py fetch gmtkn55)"
+  },
+  {
+   "id": "formic-acid-water.proton-transfer-ts",
+   "class": "clusters",
+   "file": "clusters/formic-acid-water.proton-transfer-ts.xyz",
+   "format": "xyz",
+   "formula": "CH4O3",
+   "natoms": 8,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "transition-state",
+   "size_bytes": 839,
+   "sha256": "7d50c31cdc07b8f1d8b047a44c3b49d9d7ee7118e974a38bbbb24de377cfba19",
+   "provenance": {
+    "kind": "database",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset WCPT18, structure ts1h2o",
+    "description": "HCOOH + H2O water-assisted proton-transfer TS (8 atoms, q 0); GFN-FF perceives 2 fragments, gfn2 Mulliken charges carry 0.5 e across them (docs/EXTERNAL_CHARGES.md, fragment projection)"
+   },
+   "notes": "Copied unchanged from test_cases/GMTKN55-testset/WCPT18/ts1h2o/struc.xyz (scripts/fetch_testset.py fetch gmtkn55)"
+  },
+  {
    "id": "h-atoms4",
    "class": "clusters",
    "file": "clusters/h-atoms4.xyz",
