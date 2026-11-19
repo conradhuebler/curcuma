@@ -601,17 +601,72 @@ void transformAxis3(std::vector<double>& blk, std::vector<double>& tmp, int d[3]
 constexpr Eigen::Index kRowChunk = 256;
 using StridedMap = Eigen::Map<Eigen::MatrixXd, 0, Eigen::OuterStride<>>;
 
+/// Which columns of T the setup solve touches (Claude Generated, Nov 2026; -qm.ri_fit_solve, docs/QM_RI_SETUP_2026-11.md).
+/// A column of the raw 3-index tensor whose orbital shell pair fails the Schwarz screen for every auxiliary shell is
+/// exactly zero, and L^-1 0 = 0, so its solve is wasted work.
+enum class FitSolve {
+    All,     ///< every 256-column chunk (the code up to Nov 2026)
+    Skip,    ///< the same chunks on the same grid, a chunk is left out when all its columns are zero: every solved
+             ///< chunk is the same dtrsm call on the same data, so the tensor keeps its bits
+    Compact  ///< chunks of 256 consecutive NON-ZERO columns (gathered, solved, scattered): the least work, but a
+             ///< column shares its dtrsm with other neighbours, so the last bits can differ from All/Skip
+};
+
 /// In place T := L^-1 T (L lower triangular N x N)  <=>  X := X L^-T per column chunk (dtrsm).
-void lowerSolveRows(const Eigen::MatrixXd& L, Matrix& T, int threads)
+/// colnz (optional, ncol flags): colnz[c] == 0 marks a column of T that is exactly zero; `mode` says what is done
+/// with them (FitSolve). Returns the number of columns that went through a dtrsm.
+Eigen::Index lowerSolveRows(const Eigen::MatrixXd& L, Matrix& T, int threads, const unsigned char* colnz = nullptr,
+                            FitSolve mode = FitSolve::All)
 {
     const Eigen::Index N = T.rows(), ncol = T.cols(), nchunks = (ncol + kRowChunk - 1) / kRowChunk;
     double* base = T.data();
-#pragma omp parallel for schedule(dynamic) num_threads(std::max(1, threads))
+    if (colnz == nullptr) mode = FitSolve::All;
+    if (mode == FitSolve::Compact) {
+        std::vector<Eigen::Index> idx;
+        for (Eigen::Index c = 0; c < ncol; ++c)
+            if (colnz[c]) idx.push_back(c);
+        const Eigen::Index nnz = (Eigen::Index)idx.size(), nch = (nnz + kRowChunk - 1) / kRowChunk;
+#pragma omp parallel num_threads(std::max(1, threads))
+        {
+            Eigen::MatrixXd G;  // gathered chunk, w x N column-major (thread-private)
+#pragma omp for schedule(dynamic)
+            for (Eigen::Index b = 0; b < nch; ++b) {
+                const Eigen::Index i0 = b * kRowChunk, w = std::min(kRowChunk, nnz - i0);
+                if (idx[i0 + w - 1] - idx[i0] == w - 1) {  // a contiguous run: in place, as All does
+                    StridedMap X(base + idx[i0], w, N, Eigen::OuterStride<>(ncol));
+                    L.transpose().triangularView<Eigen::Upper>().solveInPlace<Eigen::OnTheRight>(X);
+                    continue;
+                }
+                G.resize(w, N);
+                for (Eigen::Index P = 0; P < N; ++P) {
+                    const double* row = base + P * ncol;
+                    double* g = G.data() + P * w;
+                    for (Eigen::Index i = 0; i < w; ++i) g[i] = row[idx[i0 + i]];
+                }
+                L.transpose().triangularView<Eigen::Upper>().solveInPlace<Eigen::OnTheRight>(G);
+                for (Eigen::Index P = 0; P < N; ++P) {
+                    double* row = base + P * ncol;
+                    const double* g = G.data() + P * w;
+                    for (Eigen::Index i = 0; i < w; ++i) row[idx[i0 + i]] = g[i];
+                }
+            }
+        }
+        return nnz;
+    }
+    Eigen::Index solved = 0;
+#pragma omp parallel for schedule(dynamic) num_threads(std::max(1, threads)) reduction(+ : solved)
     for (Eigen::Index b = 0; b < nchunks; ++b) {
         const Eigen::Index c0 = b * kRowChunk, w = std::min(kRowChunk, ncol - c0);
+        if (mode == FitSolve::Skip) {
+            bool any = false;
+            for (Eigen::Index c = c0; c < c0 + w && !any; ++c) any = colnz[c] != 0;
+            if (!any) continue;
+        }
         StridedMap X(base + c0, w, N, Eigen::OuterStride<>(ncol));
         L.transpose().triangularView<Eigen::Upper>().solveInPlace<Eigen::OnTheRight>(X);
+        solved += w;
     }
+    return solved;
 }
 
 /// out := F T (F: r x N, T: N x ncol row-major)  <=>  Out_chunk = X F^T (dgemm).
@@ -795,6 +850,10 @@ struct RIJK::Direct {
     std::vector<Pair> opairs;                 ///< canonical orbital shell pairs A <= B not screened for every aux shell
     std::vector<std::pair<int, int>> oidx;    ///< (A, B) of opairs
     std::vector<Pair> apairs;                 ///< (aux shell, unit s) pairs
+    /// colnz[pairIndex(m, k)] = 1 when the packed column belongs to a kept shell pair, 0 = the column of the raw tensor
+    /// is exactly zero (never written by fillRows). Claude Generated (Nov 2026, -qm.ri_fit_solve).
+    std::vector<unsigned char> colnz;
+    FitSolve fit_solve = FitSolve::Skip;
 };
 
 // Sparse fitted tensor (Claude Generated, Nov 2026, -qm.ri_sparse_threshold; section 4c). Orbital tiles = runs of whole
@@ -846,7 +905,7 @@ double RIJK::sparseFraction() const
 double RIJK::sparseMB() const { return m_sp ? (double)m_sp->stored * 8.0 / 1.0e6 : 0.0; }
 
 void RIJK::fillRows(const std::vector<int>* pairs, int c0, int c1, double* out, Eigen::Index ld, Eigen::Index col0, long& blocks,
-                    long& skipped) const
+                    long& skipped, const double* scale) const
 {
     const Direct& d = *m_dd;
     const int threads = std::max(1, m_opt.threads);
@@ -877,7 +936,11 @@ void RIJK::fillRows(const std::vector<int>* pairs, int c0, int c1, double* out, 
                     const double* v = &buf[((size_t)a * dm[1] + b) * dm[2]];
                     const Eigen::Index col = pairIndex(m, nn) - col0;
                     double* o = out + (size_t)(d.ao.first[c] - row0) * ld + col;
-                    for (int p = 0; p < dm[2]; ++p) o[(size_t)p * ld] = v[p];
+                    if (scale) {  // Nov 2026: the Coulomb normalisation as the value is written (one product, as row *= dn)
+                        const double* sc = scale + d.ao.first[c];
+                        for (int p = 0; p < dm[2]; ++p) o[(size_t)p * ld] = v[p] * sc[p];
+                    } else
+                        for (int p = 0; p < dm[2]; ++p) o[(size_t)p * ld] = v[p];
                 }
         }
     }
@@ -947,6 +1010,14 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     }
     if (opt.schedule != "dynamic" && opt.schedule != "static") {  // Claude Generated (Nov 8 2026)
         why = "unknown -qm.ri_schedule '" + opt.schedule + "' (use dynamic|static)";
+        return false;
+    }
+    // -qm.ri_fit_solve (Claude Generated, Nov 2026): which columns the setup solve B = L^-1 T touches
+    FitSolve fit_solve = FitSolve::Skip;
+    if (opt.fit_solve == "all") fit_solve = FitSolve::All;
+    else if (opt.fit_solve == "compact") fit_solve = FitSolve::Compact;
+    else if (opt.fit_solve != "skip") {
+        why = "unknown -qm.ri_fit_solve '" + opt.fit_solve + "' (use skip|compact|all)";
         return false;
     }
     // -qm.ri_sparse_threshold (Claude Generated, Nov 2026): only the stored FP64 Cholesky-fitted RI-JK tensor
@@ -1078,6 +1149,17 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         }
         std::vector<Pair>().swap(opairs);
     }
+    // Packed columns of the kept pairs (the columns fillRows can write); every other column of the raw tensor is zero
+    // and stays zero in B = L^-1 T (Claude Generated, Nov 2026, -qm.ri_fit_solve).
+    dd->fit_solve = fit_solve;
+    dd->colnz.assign((size_t)np, 0);
+    for (const std::pair<int, int>& ab : dd->oidx)
+        for (int a = 0; a < oo.width[ab.first]; ++a)
+            for (int b = 0; b < oo.width[ab.second]; ++b) {
+                const int m = oo.first[ab.first] + a, nn = oo.first[ab.second] + b;
+                if (ab.first == ab.second && m < nn) continue;
+                dd->colnz[(size_t)pairIndex(m, nn)] = 1;
+            }
     m_dd = dd;
     const double t_schwarz = msSince(t0);
 
@@ -1103,18 +1185,28 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     const auto t1 = std::chrono::steady_clock::now();
     Matrix T3;
     long blocks = 0, skipped = pre_skipped;
+    double t_zero = 0.0, t_solve = 0.0;  // diagnostic split of the stored setup (Nov 2026)
+    const char* dump_env = std::getenv("CURCUMA_QM_RI_DUMP");
+    const bool raw_dump = dump_env && dump_env[0] != '\0';
+    Eigen::Index cols_solved = -1;
     if (!batched && !fp32 && !sparse) {
-        T3 = Matrix::Zero(N, np);
-        fillRows(nullptr, 0, naux_sh, T3.data(), np, 0, blocks, skipped);
+        // zeros written row by row in parallel (Nov 2026; Matrix::Zero filled naux x n(n+1)/2 doubles on one thread)
+        T3.resize(N, np);
+#pragma omp parallel for schedule(static) num_threads(threads)
+        for (int P = 0; P < N; ++P) std::fill_n(T3.data() + (size_t)P * np, (size_t)np, 0.0);
+        t_zero = msSince(t1);
+        // The Coulomb normalisation is applied as the values are written (same product as the row scaling below, which
+        // is kept only for the diagnostic dump of the raw integrals): one pass over the tensor less.
+        fillRows(nullptr, 0, naux_sh, T3.data(), np, 0, blocks, skipped, raw_dump ? nullptr : dn.data());
     }
-    double t_3c = msSince(t1);
+    double t_3c = msSince(t1) - t_zero;
     if (!batched && !fp32 && !sparse) {
-        if (const char* dump = std::getenv("CURCUMA_QM_RI_DUMP"); dump && dump[0] != '\0') {
+        if (raw_dump) {
             m_raw_metric = Jraw;
             m_raw_T3.resize(N, (Eigen::Index)n * n);  // full n^2 columns for the dump (diagnostic)
             for (int P = 0; P < N; ++P) unpackSymmetric(T3.data() + (size_t)P * np, n, m_raw_T3.data() + (size_t)P * n * n);
+            for (int P = 0; P < N; ++P) T3.row(P) *= dn(P);
         }
-        for (int P = 0; P < N; ++P) T3.row(P) *= dn(P);
     }
     Eigen::MatrixXd Jn = dn.asDiagonal() * Eigen::MatrixXd(Jraw) * dn.asDiagonal();
     Matrix().swap(Jraw);
@@ -1181,7 +1273,11 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
                     }
                     solve_where = dev == 1 ? "device" : "host (device failed: " + dwhy + ")";
                 }
-                if (dev != 1) lowerSolveRows(m_L, T3, threads);
+                if (dev != 1) {
+                    const auto ts = std::chrono::steady_clock::now();
+                    cols_solved = lowerSolveRows(m_L, T3, threads, dd->colnz.data(), fit_solve);
+                    t_solve = msSince(ts);
+                }
             }
             if (opt.mode == "jk") m_L.resize(0, 0);
             m_T.swap(T3);
@@ -1326,7 +1422,7 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
             for (int P = 0; P < N; ++P) C.row(P) *= dn(P);
             const Matrix* src = &C;
             if (m_gL.size()) {
-                lowerSolveRows(m_gL, C, threads);
+                lowerSolveRows(m_gL, C, threads, dd->colnz.data() + col0, fit_solve);
             } else {
                 leftMultiplyRows(Ffit, C, Cf, threads);
                 src = &Cf;
@@ -1356,9 +1452,15 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
                       dropped ? fmt::format(", {} dropped below {:.1e}", dropped, opt.metric_cutoff) : std::string());
     m_stats = fmt::format(
         "naux {} (fit rows {}), n {}, tensor {:.1f} MB; metric {} ({}); setup: Schwarz {:.1f} ms, 3-index {:.1f} ms ({} of {} shell "
-        "blocks), metric {:.1f} ms, factor/B {:.1f} ms{}; storage {}",
-        N, m_nfit, n, tensorMB(), m_metric_used, cond, t_schwarz, t_3c, blocks, blocks + skipped, t_2c, t_fac,
-        t_chol > 0.0 ? fmt::format(" (Cholesky {:.1f} ms, solve {})", t_chol, solve_where) : std::string(), storage_info);
+        "blocks){}, metric {:.1f} ms, factor/B {:.1f} ms{}; storage {}",
+        N, m_nfit, n, tensorMB(), m_metric_used, cond, t_schwarz, t_3c, blocks, blocks + skipped,
+        t_zero > 0.0 ? fmt::format(", tensor zero-fill {:.1f} ms", t_zero) : std::string(), t_2c, t_fac,
+        t_chol > 0.0 ? fmt::format(" (Cholesky {:.1f} ms, solve {}{})", t_chol, solve_where,
+                                   cols_solved >= 0 ? fmt::format(" {:.1f} ms, -qm.ri_fit_solve {}: {} of {} columns", t_solve, opt.fit_solve,
+                                                                  (long)cols_solved, (long)np)
+                                                    : std::string())
+                     : std::string(),
+        storage_info);
     return true;
 }
 
@@ -1947,7 +2049,7 @@ bool RIJK::setupSparse(const Eigen::VectorXd& dn, double& t_3c, long& blocks, lo
         fillRows(&plist, 0, naux_sh, C.data(), cols, col0, blocks, skipped);
         t_int += msSince(ti);
         for (int P = 0; P < N; ++P) C.row(P) *= dn(P);
-        lowerSolveRows(m_gL, C, threads);
+        lowerSolveRows(m_gL, C, threads, d.colnz.data() + col0, d.fit_solve);  // zero columns: -qm.ri_fit_solve (Nov 2026)
         // select and copy the kept tiles of these row tiles, group by group (each group writes only its own lists)
 #pragma omp parallel for schedule(dynamic) num_threads(threads)
         for (int gi = 0; gi < ng; ++gi) {
@@ -4108,6 +4210,7 @@ void QMEngine::readRIConfig(const json& config)
     m_ri_storage = lowerStr(optString(config, "ri_storage", m_ri_storage));
     m_ri_kernel = lowerStr(optString(config, "ri_kernel", m_ri_kernel));  // Claude Generated (Nov 2026)
     m_ri_schedule = lowerStr(optString(config, "ri_schedule", m_ri_schedule));  // Claude Generated (Nov 8 2026)
+    m_ri_fit_solve = lowerStr(optString(config, "ri_fit_solve", m_ri_fit_solve));  // Claude Generated (Nov 2026)
     m_gpu_ri_stream = lowerStr(optString(config, "gpu_ri_stream", m_gpu_ri_stream));
     m_ri_mixed_precision = lowerStr(optString(config, "ri_mixed_precision", m_ri_mixed_precision));
     if (m_ri_mixed_precision == "on") m_ri_mixed_precision = "true";
@@ -4522,6 +4625,7 @@ bool QMEngine::ensureRI() const
         opt.storage = m_ri_storage;
         opt.kernel = m_ri_kernel;
         opt.schedule = m_ri_schedule;
+        opt.fit_solve = m_ri_fit_solve;
         opt.batch_mb = m_ri_batch_mb;
         opt.fit_radius = m_ri_fit_radius;
         opt.sparse_threshold = m_ri_mode == "jk" ? m_ri_sparse_threshold : 0.0;  // Claude Generated (Nov 2026)

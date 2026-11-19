@@ -208,6 +208,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(ri_schedule, String, "dynamic",
           "Thread schedule of the blocked RI-JK J/K build (Claude Generated, Nov 8 2026; docs/QM_RI_SPEED_2026-11.md): dynamic (default) = batches of fit rows are taken in order by whichever thread is free and their rank updates accumulated into 64 fixed slots in a fixed order, so J and K are bitwise independent of the thread count and of the schedule (1, 4, 8, 24 threads, P-cores or E-cores: the same bits; measured). Memory 64 n^2 doubles beside the tensor (C32H66/def2-SVP 0.31 GB). static = equal batch ranges per thread, one K per thread summed in thread order (the code of Nov 6 2026): bitwise reproducible only at a fixed thread count; use it if dynamic is slower on a machine. Measured on one 8P+16E-core machine: dynamic 5-6 % faster per build at 24 threads, equal on the 8 P-cores alone.",
           "DensityFitting", {})
+    PARAM(ri_fit_solve, String, "skip",
+          "Columns of the RI-JK setup solve B = L^-1 (P|mn) (Claude Generated, Nov 2026; docs/QM_RI_SETUP_2026-11.md). A packed column mn whose orbital shell pair fails the Schwarz screen (eri_screening) for every auxiliary shell is exactly zero before and after the solve, so solving it is wasted work (extended molecules: most columns). skip (default) = the 256-column chunks of the old code on the same grid, chunks whose columns are all zero are left out; every solved chunk is the same BLAS call on the same data, so the tensor and the energy keep their bits | compact = only the non-zero columns, gathered into chunks of 256, solved and written back: the least work, but the last bits of B differ from skip/all (measured |dE| <= 1e-10 Eh, not bitwise) | all = every chunk (the code up to Nov 2026). Host solve of the stored FP64, FP32 and sparse setups; the device solve (gpu_ri_fit) and the batched storage ignore it.",
+          "DensityFitting", {})
     PARAM(ri_batch_mb, Double, 0.0,
           "ri_storage batched: size (MB) of the buffer for one batch of recomputed 3-index rows (0 = auto: an eighth of ri_max_memory_mb, at most 256 MB). Smaller = more, shorter batches; the result does not depend on it.",
           "DensityFitting", {})
@@ -795,6 +798,7 @@ private:
     // Resource-saving RI-JK (Claude Generated, Oct 2026): storage, streaming, mixed precision, local fit.
     std::string m_ri_storage = "auto";        ///< stored | batched | auto
     std::string m_ri_kernel = "blocked";      ///< classic | blocked (stored FP64 CPU J/K loop order, Nov 2026; blocked default since Nov 8 2026)
+    std::string m_ri_fit_solve = "skip";      ///< skip | compact | all (columns of the setup solve B = L^-1 T, Nov 2026)
     std::string m_ri_schedule = "dynamic";    ///< dynamic | static (thread schedule of the blocked kernel, Nov 8 2026)
     std::string m_scf_guess_idempotent = "auto";  ///< auto | true | false (idempotent start density, Nov 8 2026)
     double m_ri_batch_mb = 0.0;

@@ -177,6 +177,12 @@ struct RIOptions {
     /// independent of the thread count) | static = equal batch ranges per thread, one K per thread (the code of
     /// Nov 6 2026; bitwise only at a fixed thread count). J = B^T g after the K loop in both.
     std::string schedule = "dynamic";
+    /// Columns of the setup solve B = L^-1 T (Claude Generated, Nov 2026; docs/QM_RI_SETUP_2026-11.md). A packed column
+    /// whose orbital shell pair fails the Schwarz screen for every auxiliary shell is exactly zero before and after the
+    /// solve. skip (default) = the 256-column chunks of the old code on the same grid, all-zero chunks left out (the
+    /// solved chunks are the same calls on the same data: B keeps its bits) | compact = only the non-zero columns,
+    /// gathered into chunks of 256 (least work; last bits of B can differ) | all = every chunk (the code up to Nov 2026).
+    std::string fit_solve = "skip";
     /// Sparse fitted tensor (Claude Generated, Nov 2026; docs/QM_RI_SPARSE_2026-11.md), an APPROXIMATION: > 0 = B is
     /// set up in column chunks and kept only in the tiles (auxiliary atom A, orbital tile I, orbital tile J <= I) whose
     /// largest |B^Q_mn| (Q on A, m in I, n in J) exceeds this value; J and K are built from the kept tiles. 0 = the
@@ -355,8 +361,10 @@ private:
     /// Raw (unnormalised) rows (P|mn) for aux shells [c0, c1) and the orbital shell pairs `pairs` (indices into the
     /// Direct pair list) into out (row P - first row of c0, column pairIndex - col0, leading dimension ld); out zeroed by
     /// the caller. Same kernel, transforms and screen as the stored setup, so the values are bitwise the same.
+    /// scale (optional, one factor per auxiliary function of the whole set): each value is multiplied by the factor of
+    /// its row as it is written (the stored setup passes the Coulomb normalisation, Nov 2026); nullptr = raw values.
     void fillRows(const std::vector<int>* pairs, int c0, int c1, double* out, Eigen::Index ld, Eigen::Index col0, long& blocks,
-                  long& skipped) const;
+                  long& skipped, const double* scale = nullptr) const;
     /// c = J_n^-1 g with the kept metric factor (Cholesky or eigen).
     Eigen::VectorXd metricSolve(const Eigen::VectorXd& g) const;
     void buildBatched(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc) const;
