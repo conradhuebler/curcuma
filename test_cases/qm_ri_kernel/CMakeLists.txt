@@ -12,8 +12,9 @@
 #   qm_ri_kernel_fd_<mol>         assembled surface: -dump_gradient vs four-point central FD of -sp energies (root
 #                                 CLAUDE.md gate), H2O (one row block) and benzene (three)
 #   qm_ri_kernel_unknown          -qm.ri_kernel foo fails loud
-#   qm_ri_kernel_fitsolve         -qm.ri_fit_solve skip (default) == all bitwise (SCF lines, first-build J/K hash) on a generated
-#                                 He120 chain with all-zero column chunks, compact |dE| <= 1e-10 (docs/QM_RI_SETUP_2026-11.md)
+#   qm_ri_kernel_fitsolve         -qm.ri_fit_solve skip == all bitwise (SCF lines, first-build J/K hash) on a generated He120
+#                                 chain with all-zero column chunks, default == compact bitwise (compact is the default
+#                                 since Nov 19 2026), compact vs all |dE| <= 1e-10 Eh (docs/QM_RI_SETUP_2026-11.md)
 #   qm_ri_kernel_opt_formaldehyde -opt -qm.ri jk -qm.ri_kernel blocked reaches the PySCF RI-JK minimum (qm_ri/check_qm_ri.py)
 # benzene/def2-SVP (n = 114) runs three row blocks of 48, H2O and formaldehyde one or two.
 # Run:  ctest -L qm_ri_kernel --output-on-failure

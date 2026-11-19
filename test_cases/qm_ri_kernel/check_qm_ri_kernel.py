@@ -24,9 +24,10 @@ Both kernels form the same J and K from the stored packed FP64 tensor in a diffe
   unknown   -qm.ri_kernel foo must fail loud (non-zero exit, message), never run.
   fitsolve  -qm.ri_fit_solve skip|compact|all (setup solve B = L^-1 T, docs/QM_RI_SETUP_2026-11.md) on a generated chain of
             120 He atoms 10 Angstrom apart (n = 600: packed columns of distant pairs are exactly zero and fill whole
-            256-column chunks): the default (must report "skip") == all in every SCF line and in the first-build J/K hash
-            (CURCUMA_QM_RI_KERNEL_HASH=1), skip solves fewer columns than all, compact fewer than skip, |E compact - E all|
-            <= --tol; on --mol: default SCF lines == all; -qm.ri_fit_solve foo fails loud.
+            256-column chunks): skip == all in every SCF line and in the first-build J/K hash
+            (CURCUMA_QM_RI_KERNEL_HASH=1), the default (must report "compact", the default since Nov 19 2026) == compact
+            in the same two, skip solves fewer columns than all, compact fewer than skip, |E compact - E all| <= --tol;
+            on --mol: skip SCF lines == all, default == compact; -qm.ri_fit_solve foo fails loud.
 Plain python3 (no numpy).
 """
 import argparse, json, os, re, subprocess, sys, tempfile
@@ -126,26 +127,32 @@ if a.check == "fitsolve":
             for i in range(120):
                 f.write(f"He {10.0 * i:.6f} 0.0 0.0\n")
         res = {}
-        for mode in ("default", "all", "compact"):
+        for mode in ("default", "skip", "all", "compact"):
             rc, txt = run([] if mode == "default" else ["-qm.ri_fit_solve", mode], env={"CURCUMA_QM_RI_KERNEL_HASH": "1"}, geom=chain, cwd=tmp)
             need(rc, txt, f"He chain, {mode}")
             res[mode] = (scf_lines(txt), khash(txt), cols(txt), energy(txt))
     d_name, d_cols, total = res["default"][2]
-    same = res["default"][0] == res["all"][0] and res["default"][1] == res["all"][1] and len(res["all"][0]) > 2
-    fewer = d_name == "skip" and d_cols < res["all"][2][1] == total and 0 < res["compact"][2][1] < d_cols
+    s_cols, c_cols = res["skip"][2][1], res["compact"][2][1]
+    # skip == all bitwise (same dtrsm calls on the same data); default == compact bitwise (the default IS compact)
+    same = res["skip"][0] == res["all"][0] and res["skip"][1] == res["all"][1] and len(res["all"][0]) > 2
+    same_dc = res["default"][0] == res["compact"][0] and res["default"][1] == res["compact"][1] and len(res["compact"][0]) > 2
+    fewer = d_name == "compact" and d_cols == c_cols and s_cols < res["all"][2][1] == total and 0 < c_cols < s_cols
     dc = res["compact"][3] - res["all"][3]
-    rc0, t0 = run([])
-    need(rc0, t0, "default run")
-    rc1, t1 = run(["-qm.ri_fit_solve", "all"])
-    need(rc1, t1, "all run")
-    mol_same = scf_lines(t0) == scf_lines(t1) and len(scf_lines(t0)) > 2
+    mol = {}
+    for mode in ("default", "skip", "all", "compact"):
+        rc0, t0 = run([] if mode == "default" else ["-qm.ri_fit_solve", mode])
+        need(rc0, t0, f"{mode} run")
+        mol[mode] = (scf_lines(t0), energy(t0))
+    mol_same = mol["skip"][0] == mol["all"][0] and mol["default"][0] == mol["compact"][0] and len(mol["all"][0]) > 2
+    mol_dc = mol["compact"][1] - mol["all"][1]
     rc2, t2 = run(["-qm.ri_fit_solve", "foo"])
     loud = rc2 != 0 and "unknown -qm.ri_fit_solve" in t2
-    ok = same and fewer and abs(dc) <= a.tol and mol_same and loud
-    print(f"He120 chain: default (skip) vs all SCF lines and J/K hash {'identical' if same else 'DIFFER'}; columns solved all {res['all'][2][1]}, "
-          f"skip {d_cols}, compact {res['compact'][2][1]} of {total} ({'ok' if fewer else 'WRONG'}); E compact - all {dc:+.2e} "
-          f"(tol {a.tol:.0e}); {a.mol}: default vs all SCF lines {'identical' if mol_same else 'DIFFER'}; unknown name "
-          f"{'fails loud' if loud else 'NOT REJECTED'}  {'ok' if ok else 'FAIL'}")
+    ok = same and same_dc and fewer and abs(dc) <= a.tol and mol_same and abs(mol_dc) <= a.tol and loud
+    print(f"He120 chain: skip vs all SCF lines and J/K hash {'identical' if same else 'DIFFER'}, default vs compact "
+          f"{'identical' if same_dc else 'DIFFER'}; columns solved all {res['all'][2][1]}, skip {s_cols}, compact {c_cols}, default "
+          f"({d_name}) {d_cols} of {total} ({'ok' if fewer else 'WRONG'}); E compact - all {dc:+.2e} (tol {a.tol:.0e}); {a.mol}: "
+          f"skip vs all and default vs compact SCF lines {'identical' if mol_same else 'DIFFER'}, E compact - all {mol_dc:+.2e}; "
+          f"unknown name {'fails loud' if loud else 'NOT REJECTED'}  {'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
 
 if a.check == "default":

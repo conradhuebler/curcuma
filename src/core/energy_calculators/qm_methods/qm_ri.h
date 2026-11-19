@@ -179,10 +179,11 @@ struct RIOptions {
     std::string schedule = "dynamic";
     /// Columns of the setup solve B = L^-1 T (Claude Generated, Nov 2026; docs/QM_RI_SETUP_2026-11.md). A packed column
     /// whose orbital shell pair fails the Schwarz screen for every auxiliary shell is exactly zero before and after the
-    /// solve. skip (default) = the 256-column chunks of the old code on the same grid, all-zero chunks left out (the
-    /// solved chunks are the same calls on the same data: B keeps its bits) | compact = only the non-zero columns,
-    /// gathered into chunks of 256 (least work; last bits of B can differ) | all = every chunk (the code up to Nov 2026).
-    std::string fit_solve = "skip";
+    /// solve. compact (default since Nov 19 2026, operator decision) = only the non-zero columns, gathered into chunks of
+    /// 256 (least work; last bits of B can differ from skip/all) | skip = the 256-column chunks of the old code on the same
+    /// grid, all-zero chunks left out (the solved chunks are the same calls on the same data: B keeps the bits of all) |
+    /// all = every chunk (the code up to Nov 2026).
+    std::string fit_solve = "compact";
     /// Sparse fitted tensor (Claude Generated, Nov 2026; docs/QM_RI_SPARSE_2026-11.md), an APPROXIMATION: > 0 = B is
     /// set up in column chunks and kept only in the tiles (auxiliary atom A, orbital tile I, orbital tile J <= I) whose
     /// largest |B^Q_mn| (Q on A, m in I, n in J) exceeds this value; J and K are built from the kept tiles. 0 = the

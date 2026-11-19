@@ -853,7 +853,7 @@ struct RIJK::Direct {
     /// colnz[pairIndex(m, k)] = 1 when the packed column belongs to a kept shell pair, 0 = the column of the raw tensor
     /// is exactly zero (never written by fillRows). Claude Generated (Nov 2026, -qm.ri_fit_solve).
     std::vector<unsigned char> colnz;
-    FitSolve fit_solve = FitSolve::Skip;
+    FitSolve fit_solve = FitSolve::Compact;
 };
 
 // Sparse fitted tensor (Claude Generated, Nov 2026, -qm.ri_sparse_threshold; section 4c). Orbital tiles = runs of whole
@@ -1013,10 +1013,10 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         return false;
     }
     // -qm.ri_fit_solve (Claude Generated, Nov 2026): which columns the setup solve B = L^-1 T touches
-    FitSolve fit_solve = FitSolve::Skip;
+    FitSolve fit_solve = FitSolve::Compact;  // default since Nov 19 2026
     if (opt.fit_solve == "all") fit_solve = FitSolve::All;
-    else if (opt.fit_solve == "compact") fit_solve = FitSolve::Compact;
-    else if (opt.fit_solve != "skip") {
+    else if (opt.fit_solve == "skip") fit_solve = FitSolve::Skip;
+    else if (opt.fit_solve != "compact") {
         why = "unknown -qm.ri_fit_solve '" + opt.fit_solve + "' (use skip|compact|all)";
         return false;
     }
