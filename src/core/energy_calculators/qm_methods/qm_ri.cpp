@@ -38,6 +38,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -818,9 +819,11 @@ Matrix coulombMetric(const std::vector<Shell>& aux, bool spherical, int threads)
 
 // Packed lower triangle -> full symmetric block (Claude Generated, Oct 2026): the lower rows are contiguous
 // in the packed vector (memcpy), the upper triangle is mirrored in 32 x 32 tiles (cache-friendly transpose).
-void unpackSymmetric(const double* p, int n, double* f)
+namespace {
+/// Upper triangle of the row-major n x n block f := its lower triangle, in 32 x 32 tiles (the loop of unpackSymmetric).
+/// Claude Generated (Nov 2026, split out of unpackSymmetric).
+void mirrorLowerTriangle(int n, double* f)
 {
-    for (int m = 0; m < n; ++m) std::memcpy(f + (size_t)m * n, p + (size_t)m * (m + 1) / 2, sizeof(double) * (size_t)(m + 1));
     constexpr int bs = 32;
     for (int i0 = 0; i0 < n; i0 += bs)
         for (int j0 = 0; j0 <= i0; j0 += bs) {
@@ -828,6 +831,13 @@ void unpackSymmetric(const double* p, int n, double* f)
             for (int i = i0; i < i1; ++i)
                 for (int j = j0, je = std::min(j1, i); j < je; ++j) f[(size_t)j * n + i] = f[(size_t)i * n + j];
         }
+}
+}  // namespace
+
+void unpackSymmetric(const double* p, int n, double* f)
+{
+    for (int m = 0; m < n; ++m) std::memcpy(f + (size_t)m * n, p + (size_t)m * (m + 1) / 2, sizeof(double) * (size_t)(m + 1));
+    mirrorLowerTriangle(n, f);
 }
 
 void packContractionWeights(const Matrix& P, std::vector<double>& w)
@@ -855,6 +865,67 @@ struct RIJK::Direct {
     std::vector<unsigned char> colnz;
     FitSolve fit_solve = FitSolve::Compact;
 };
+
+// ---------------------------------------------------------------------------------
+// 4f. Column-compact storage of the fitted RI-JK tensor (Claude Generated, Nov 19 2026, -qm.ri_colcompact;
+//     docs/QM_RI_COLCOMPACT_2026-11.md). EXACT: no threshold beyond the Schwarz screen the tensor already has.
+// ---------------------------------------------------------------------------------
+// A packed column (m, k) whose orbital shell pair fails the Schwarz screen for every auxiliary shell is never written
+// by fillRows: it is exactly 0.0 in (P|mk) and in B = L^-1 (P|mk). Such a column contributes exactly nothing to
+//   g_Q = sum_mk B^Q_mk P_mk,   J_mk = sum_Q g_Q B^Q_mk (J_mk = 0 there),   X^Q_m. = sum_k B^Q_mk V_k.
+// K = sum_Q X^Q X^Q^T itself is dense (X^Q_mi is the half-transformed integral with a delocalised orbital i), so only the
+// contraction X^Q = B^Q V and the J stream shrink, not the rank update.
+//
+// Kernel order. In the caller's orbital order the zero pattern is scattered (the atoms of a chain need not be numbered
+// along it). The compact tensor is stored in a permuted orbital order ("kernel order", perm): the shells in reverse
+// Cuthill-McKee order of the graph of kept shell pairs, which makes the pattern a band, as narrow as the molecule
+// allows (a chain: the reach of its most diffuse shells; a compact 3D cluster: nearly everything). Only this file sees
+// the permutation: V is gathered into kernel order per build, K and J are returned in the caller's order.
+//
+// The compact tensor m_Tc keeps the non-zero columns of the lower triangle in kernel order: row mu owns a contiguous
+// range of compact columns, as runs of consecutive kappa <= mu.
+// The blocked kernel (stageBatchCompact) is the packed kernel on a band. A row block I = [m0, m0 + w) is staged as
+//   A (kc x w, column-major), kc = m0 + w - klo: the columns kappa in [klo, m0 + w), klo = the first column that is
+//   non-zero for at least one row of the block; the diagonal block (kappa in I) holds both halves (mirrored),
+//   X[I, :]       = A^T V[klo : m0 + w, :]
+//   X[klo:m0, :] += A[0 : m0 - klo, :] V[I, :]
+// V and X are read and written in place, as in the packed kernel, which is the case klo = 0 for every block. A column
+// inside the band that is zero for some row of the block is a zero in A (the buffer is cleared per block).
+struct RIJK::ColCompact {
+    int n = 0;
+    Eigen::Index nnz = 0, np = 0;
+    std::vector<int> perm, iperm;       ///< kernel order: perm[m] = position mu of orbital function m, iperm[mu] = m
+    std::vector<int> runptr;            ///< n + 1: runs of kernel row mu are [runptr[mu], runptr[mu + 1])
+    std::vector<int> run_k, run_len;    ///< first column kappa (<= mu) and length of a run of consecutive non-zero pairs
+    std::vector<Eigen::Index> run_src;  ///< compact column of the run's first element
+    std::vector<int> cm, ck;            ///< compact column -> the orbital pair (m, k), m >= k, in the caller's order
+    struct Block {
+        int m0 = 0, w = 0, klo = 0;     ///< rows [m0, m0 + w), band columns [klo, m0 + w)
+    };
+    std::vector<Block> blocks;
+    Eigen::Index max_a = 0;             ///< largest staging block (kc w doubles)
+    double fill = 0.0;                  ///< staged elements (sum kc w) / nnz: zeros inside the band per stored element
+    /// Compact row -> packed row in the caller's order (packed zeroed by the caller).
+    void scatterRow(const double* c, double* packed) const
+    {
+        for (Eigen::Index i = 0; i < nnz; ++i) packed[(size_t)cm[i] * (cm[i] + 1) / 2 + ck[i]] = c[i];
+    }
+    /// Packed row -> compact row (the values of the stored columns).
+    void gatherRow(const double* packed, double* c) const
+    {
+        for (Eigen::Index i = 0; i < nnz; ++i) c[i] = packed[(size_t)cm[i] * (cm[i] + 1) / 2 + ck[i]];
+    }
+};
+
+namespace {
+constexpr int kBlockRows = 48;  // row block of the blocked kernel; micro-benchmark: 32-64 within 2 %, 128 and more slower (L2)
+
+/// Kernel order and run tables of the column-compact storage (Claude Generated, Nov 19 2026). kept: the orbital shell
+/// pairs (A <= B) that pass the Schwarz screen for at least one auxiliary shell (Direct::oidx); first/width: active
+/// functions of each orbital shell; colnz: the non-zero mask of the packed columns built from the same list.
+std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pair<int, int>>& kept, const std::vector<int>& first,
+                                                        const std::vector<int>& width, const std::vector<unsigned char>& colnz, int n);
+}  // namespace
 
 // Sparse fitted tensor (Claude Generated, Nov 2026, -qm.ri_sparse_threshold; section 4c). Orbital tiles = runs of whole
 // consecutive shells with at least kTileTarget functions; groups = the auxiliary functions of one atom (contiguous rows
@@ -905,7 +976,7 @@ double RIJK::sparseFraction() const
 double RIJK::sparseMB() const { return m_sp ? (double)m_sp->stored * 8.0 / 1.0e6 : 0.0; }
 
 void RIJK::fillRows(const std::vector<int>* pairs, int c0, int c1, double* out, Eigen::Index ld, Eigen::Index col0, long& blocks,
-                    long& skipped, const double* scale) const
+                    long& skipped, const double* scale, const Eigen::Index* colmap) const
 {
     const Direct& d = *m_dd;
     const int threads = std::max(1, m_opt.threads);
@@ -934,7 +1005,7 @@ void RIJK::fillRows(const std::vector<int>* pairs, int c0, int c1, double* out, 
                     const int m = d.oo.first[A] + a, nn = d.oo.first[B] + b;
                     if (A == B && m < nn) continue;
                     const double* v = &buf[((size_t)a * dm[1] + b) * dm[2]];
-                    const Eigen::Index col = pairIndex(m, nn) - col0;
+                    const Eigen::Index col = colmap ? colmap[pairIndex(m, nn)] : pairIndex(m, nn) - col0;
                     double* o = out + (size_t)(d.ao.first[c] - row0) * ld + col;
                     if (scale) {  // Nov 2026: the Coulomb normalisation as the value is written (one product, as row *= dn)
                         const double* sc = scale + d.ao.first[c];
@@ -962,6 +1033,7 @@ std::string RIJK::storageUsed() const
 {
     if (m_batched) return "batched";
     if (m_sp) return "stored sparse";
+    if (m_cc) return "stored column-compact";
     return m_T32.empty() ? "stored" : "stored FP32";
 }
 
@@ -975,6 +1047,9 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     m_gU.resize(0, 0);
     m_gw.resize(0);
     m_T.resize(0, 0);
+    m_Tc.resize(0, 0);
+    m_cc.reset();
+    m_cc_note.clear();
     std::vector<float>().swap(m_T32);
     m_batched = false;
     m_dd.reset();
@@ -1076,38 +1151,6 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
             return false;
         }
     }
-    const double need_mb = (double)N * np * 8.0 / 1.0e6 * (eig && jk ? 2.0 : 1.0);
-    // FP32 setup in column chunks: FP32 tensor + one FP64 chunk (two with eigen)
-    const Eigen::Index chunk_cols = std::max<Eigen::Index>(1, (Eigen::Index)(256.0e6 / (8.0 * std::max(1, N))));
-    const double need32_mb = (double)N * np * 4.0 / 1.0e6 + (double)N * std::min(np, chunk_cols) * 8.0 / 1.0e6 * (eig ? 2.0 : 1.0);
-    bool batched = storage == "batched" || (opt.fit_radius > 0.0 && jk), fp32 = false;  // local fit: always batched
-    if (!batched && !sparse) {  // sparse: the size is known only after the setup (checked while the tiles are kept)
-        if (opt.fp32 && jk) {
-            if (need32_mb <= opt.max_memory_mb)
-                fp32 = true;
-            else if (storage == "auto")
-                batched = true;
-            else {
-                why = fmt::format("FP32 3-index tensor needs {:.0f} MB (naux {} x n(n+1)/2 {}, packed), above -qm.ri_max_memory_mb {:g}",
-                                  need32_mb, N, (long)np, opt.max_memory_mb);
-                return false;
-            }
-        } else if (need_mb > opt.max_memory_mb) {
-            if (storage == "auto")
-                batched = true;
-            else {
-                why = fmt::format("3-index tensor needs {:.0f} MB (naux {} x n(n+1)/2 {}, packed), above -qm.ri_max_memory_mb {:g}", need_mb,
-                                  N, (long)np, opt.max_memory_mb);
-                return false;
-            }
-        }
-    }
-    if (qcomp && (batched || fp32)) {  // auto storage fell back to batched: no stored tensor to project
-        why = fmt::format("-qm.ri_qcomp_threshold {:g} needs the stored FP64 tensor, which needs {:.0f} MB, above -qm.ri_max_memory_mb {:g}",
-                          opt.qcomp_threshold, need_mb, opt.max_memory_mb);
-        return false;
-    }
-
     // Pairs and Schwarz factors
     std::vector<Pair> opairs;
     std::vector<std::pair<int, int>> oidx;
@@ -1163,6 +1206,89 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     m_dd = dd;
     const double t_schwarz = msSince(t0);
 
+    // -qm.ri_colcompact (Claude Generated, Nov 19 2026; section 4f): store only the non-zero packed columns. Decided
+    // here, after the Schwarz screen (the column count) and before the memory test, which then uses the compact size.
+    const char* dump_env = std::getenv("CURCUMA_QM_RI_DUMP");
+    const bool raw_dump = dump_env && dump_env[0] != '\0';
+    Eigen::Index nnz = 0;
+    for (unsigned char c : dd->colnz) nnz += c;
+    std::string ccopt = lower(opt.colcompact);
+    if (ccopt == "on" || ccopt == "yes" || ccopt == "1") ccopt = "true";  // the CLI turns true/false into on/off
+    if (ccopt == "off" || ccopt == "no" || ccopt == "0") ccopt = "false";
+    if (ccopt != "auto" && ccopt != "true" && ccopt != "false") {
+        why = "unknown -qm.ri_colcompact '" + opt.colcompact + "' (use auto|true|false)";
+        return false;
+    }
+    constexpr double kColCompactAuto = 0.85;  // auto: compact up to this non-zero fraction (measured, docs/QM_RI_COLCOMPACT_2026-11.md section 4)
+    bool cc = false;
+    bool want_fp32 = opt.fp32 && jk;
+    if (ccopt != "false") {
+        if (!jk) m_cc_note = "needs -qm.ri jk";
+        else if (eig) m_cc_note = "needs -qm.ri_metric cholesky";
+        else if (storage == "batched" || opt.fit_radius > 0.0) m_cc_note = "batched storage holds no tensor";
+        else if (sparse) m_cc_note = "the sparse tile tensor (-qm.ri_sparse_threshold / -qm.ri_occ_threshold) is used";
+        else if (qcomp) m_cc_note = "does not combine with -qm.ri_qcomp_threshold";
+        else if (want_fp32 && !opt.fp32_auto) m_cc_note = "the FP32 tensor (-qm.ri_mixed_precision) is used";
+        else if (opt.kernel != "blocked") m_cc_note = "needs -qm.ri_kernel blocked";
+        else if (opt.device_lower_solve) m_cc_note = "the device fit solve and device contractions (-gpu) take the packed tensor";
+        else if (raw_dump) m_cc_note = "CURCUMA_QM_RI_DUMP needs the packed tensor";
+        else if (nnz == 0) m_cc_note = "no non-zero column";
+        else if (ccopt == "auto" && fit_solve != FitSolve::Compact)
+            m_cc_note = "auto keeps the packed tensor with -qm.ri_fit_solve skip|all (the bits of that solve)";
+        else if (ccopt == "auto" && (double)nnz > kColCompactAuto * (double)np &&
+                 !((double)N * np * 8.0 / 1.0e6 > opt.max_memory_mb && (double)N * nnz * 8.0 / 1.0e6 <= opt.max_memory_mb))
+            // (the exception: the packed tensor does not fit the memory limit and the compact one does)
+            m_cc_note = fmt::format("auto: {:.1f} % of the packed columns are non-zero, above {:.0f} %", 100.0 * (double)nnz / (double)np,
+                                    100.0 * kColCompactAuto);
+        else
+            cc = true;
+    }
+    if (cc && want_fp32) {  // -qm.ri_mixed_precision auto asked for FP32 because the packed FP64 tensor does not fit
+        if ((double)N * nnz * 8.0 / 1.0e6 <= opt.max_memory_mb)
+            want_fp32 = false;
+        else {
+            cc = false;
+            m_cc_note = "the column-compact FP64 tensor does not fit -qm.ri_max_memory_mb either, FP32 tensor used";
+        }
+    }
+    const Eigen::Index ncols = cc ? nnz : np;  // columns of the stored FP64 tensor
+    const double need_mb = (double)N * ncols * 8.0 / 1.0e6 * (eig && jk ? 2.0 : 1.0);
+    // FP32 setup in column chunks: FP32 tensor + one FP64 chunk (two with eigen)
+    const Eigen::Index chunk_cols = std::max<Eigen::Index>(1, (Eigen::Index)(256.0e6 / (8.0 * std::max(1, N))));
+    const double need32_mb = (double)N * np * 4.0 / 1.0e6 + (double)N * std::min(np, chunk_cols) * 8.0 / 1.0e6 * (eig ? 2.0 : 1.0);
+    bool batched = storage == "batched" || (opt.fit_radius > 0.0 && jk), fp32 = false;  // local fit: always batched
+    if (!batched && !sparse) {  // sparse: the size is known only after the setup (checked while the tiles are kept)
+        if (want_fp32) {
+            if (need32_mb <= opt.max_memory_mb)
+                fp32 = true;
+            else if (storage == "auto")
+                batched = true;
+            else {
+                why = fmt::format("FP32 3-index tensor needs {:.0f} MB (naux {} x n(n+1)/2 {}, packed), above -qm.ri_max_memory_mb {:g}",
+                                  need32_mb, N, (long)np, opt.max_memory_mb);
+                return false;
+            }
+        } else if (need_mb > opt.max_memory_mb) {
+            if (storage == "auto")
+                batched = true;
+            else {
+                why = fmt::format("3-index tensor needs {:.0f} MB (naux {} x {} {}), above -qm.ri_max_memory_mb {:g}", need_mb, N,
+                                  cc ? "non-zero packed columns" : "n(n+1)/2", (long)ncols, opt.max_memory_mb);
+                if (cc) why += fmt::format(" (packed: {} columns)", (long)np);
+                return false;
+            }
+        }
+    }
+    if (cc && (batched || fp32)) {
+        cc = false;
+        m_cc_note = fmt::format("the column-compact tensor ({:.0f} MB) does not fit -qm.ri_max_memory_mb", need_mb);
+    }
+    if (qcomp && (batched || fp32)) {  // auto storage fell back to batched: no stored tensor to project
+        why = fmt::format("-qm.ri_qcomp_threshold {:g} needs the stored FP64 tensor, which needs {:.0f} MB, above -qm.ri_max_memory_mb {:g}",
+                          opt.qcomp_threshold, need_mb, opt.max_memory_mb);
+        return false;
+    }
+
     // Metric (raw) and the Coulomb normalisation: every aux function scaled to (P|P) = 1. The fit is invariant to
     // it; it only puts the metric eigenvalues on a common scale for the eigen cutoff and the report.
     const auto t2 = std::chrono::steady_clock::now();
@@ -1186,18 +1312,25 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     Matrix T3;
     long blocks = 0, skipped = pre_skipped;
     double t_zero = 0.0, t_solve = 0.0;  // diagnostic split of the stored setup (Nov 2026)
-    const char* dump_env = std::getenv("CURCUMA_QM_RI_DUMP");
-    const bool raw_dump = dump_env && dump_env[0] != '\0';
     Eigen::Index cols_solved = -1;
+    std::shared_ptr<ColCompact> cct;
     if (!batched && !fp32 && !sparse) {
+        // Column-compact (Nov 19 2026): the same values written to the compact column of their pair (colmap).
+        std::vector<Eigen::Index> colmap;
+        if (cc) {
+            cct = makeColCompactTables(dd->oidx, oo.first, oo.width, dd->colnz, n);
+            if (cct->nnz != nnz) throw std::logic_error("RI column-compact: run tables and column mask disagree");
+            colmap.assign((size_t)np, -1);
+            for (Eigen::Index i = 0; i < nnz; ++i) colmap[(size_t)pairIndex(cct->cm[i], cct->ck[i])] = i;
+        }
         // zeros written row by row in parallel (Nov 2026; Matrix::Zero filled naux x n(n+1)/2 doubles on one thread)
-        T3.resize(N, np);
+        T3.resize(N, ncols);
 #pragma omp parallel for schedule(static) num_threads(threads)
-        for (int P = 0; P < N; ++P) std::fill_n(T3.data() + (size_t)P * np, (size_t)np, 0.0);
+        for (int P = 0; P < N; ++P) std::fill_n(T3.data() + (size_t)P * ncols, (size_t)ncols, 0.0);
         t_zero = msSince(t1);
         // The Coulomb normalisation is applied as the values are written (same product as the row scaling below, which
         // is kept only for the diagnostic dump of the raw integrals): one pass over the tensor less.
-        fillRows(nullptr, 0, naux_sh, T3.data(), np, 0, blocks, skipped, raw_dump ? nullptr : dn.data());
+        fillRows(nullptr, 0, naux_sh, T3.data(), ncols, 0, blocks, skipped, raw_dump ? nullptr : dn.data(), cc ? colmap.data() : nullptr);
     }
     double t_3c = msSince(t1) - t_zero;
     if (!batched && !fp32 && !sparse) {
@@ -1253,6 +1386,24 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
                   " needs the Cholesky metric, and the Cholesky factorisation of the RI metric failed";
             return false;
         }
+        if (llt.info() != Eigen::Success && cc) {
+            // Column-compact needs the Cholesky factor: back to the packed layout for the eigen fallback (2x the memory)
+            if (2.0 * (double)N * np * 8.0 / 1.0e6 > opt.max_memory_mb) {
+                why = fmt::format("the Cholesky factorisation of the RI metric failed and the eigen fallback needs the packed tensor twice "
+                                  "({:.0f} MB), above -qm.ri_max_memory_mb {:g}", 2.0 * (double)N * np * 8.0 / 1.0e6, opt.max_memory_mb);
+                return false;
+            }
+            Matrix Tp(N, np);
+#pragma omp parallel for schedule(static) num_threads(threads)
+            for (int P = 0; P < N; ++P) {
+                std::fill_n(Tp.data() + (size_t)P * np, (size_t)np, 0.0);
+                cct->scatterRow(T3.data() + (size_t)P * nnz, Tp.data() + (size_t)P * np);
+            }
+            T3.swap(Tp);
+            cc = false;
+            cct.reset();
+            m_cc_note = "the Cholesky factorisation of the metric failed (eigen metric, packed tensor)";
+        }
         if (llt.info() != Eigen::Success) {
             metric = "eigen";
             m_metric_used = "eigen (Cholesky failed)";
@@ -1260,6 +1411,18 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
             m_L = llt.matrixL();
             m_gL = m_L;  // gradient: F^T = L^-T in both modes
             t_chol = msSince(t3);
+            // CURCUMA_QM_RI_KERNEL_HASH=1 (Nov 19 2026): the inputs of the fit solve, to locate a thread-count dependence
+            if (const char* hs = std::getenv("CURCUMA_QM_RI_KERNEL_HASH"); hs && hs[0] == '1') {
+                auto fnvb = [](const void* d, size_t bytes) {
+                    const unsigned char* p = static_cast<const unsigned char*>(d);
+                    unsigned long long h = 1469598103934665603ULL;
+                    for (size_t i = 0; i < bytes; ++i) h = (h ^ p[i]) * 1099511628211ULL;
+                    return h;
+                };
+                CurcumaLogger::result(fmt::format("QM RI setup hash: metric={:016x} L={:016x} T(before the solve)={:016x}",
+                                                  fnvb(Jn.data(), (size_t)Jn.size() * sizeof(double)), fnvb(m_L.data(), (size_t)m_L.size() * sizeof(double)),
+                                                  fnvb(T3.data(), (size_t)T3.size() * sizeof(double))));
+            }
             if (opt.mode == "jk" && !batched && !fp32 && !sparse) {
                 // B = L^-1 T (triangular solve, no explicit inverse): on the device if the caller asks for it
                 // and it works, else on the host. Both are the same solve; only the summation order differs.
@@ -1275,12 +1438,18 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
                 }
                 if (dev != 1) {
                     const auto ts = std::chrono::steady_clock::now();
-                    cols_solved = lowerSolveRows(m_L, T3, threads, dd->colnz.data(), fit_solve);
+                    // column-compact: every stored column is non-zero, chunks of 256 consecutive stored columns (the
+                    // chunks FitSolve::Compact gathers from the packed tensor)
+                    cols_solved = cc ? lowerSolveRows(m_L, T3, threads) : lowerSolveRows(m_L, T3, threads, dd->colnz.data(), fit_solve);
                     t_solve = msSince(ts);
                 }
             }
             if (opt.mode == "jk") m_L.resize(0, 0);
-            m_T.swap(T3);
+            if (cc) {
+                m_Tc.swap(T3);
+                m_cc = cct;
+            } else
+                m_T.swap(T3);
             m_nfit = N;
             // INACTIVE (2026-11): measured not beneficial, switch -qm.ri_qcomp_threshold (section 4e)
             if (qcomp) qcompProject(threads, qcomp_info);
@@ -1388,6 +1557,13 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     }
     if (sparse) storage_info = sparse_info;
     if (qcomp) storage_info += "; " + qcomp_info;
+    if (m_cc)  // Nov 19 2026
+        storage_info = fmt::format("stored column-compact ({} of {} packed columns, {:.1f} %, {:.1f} MB instead of {:.1f} MB; {} row blocks, "
+                                   "band/stored elements {:.2f})",
+                                   (long)nnz, (long)np, 100.0 * (double)nnz / (double)np, (double)N * nnz * 8.0 / 1.0e6,
+                                   (double)N * np * 8.0 / 1.0e6, m_cc->blocks.size(), m_cc->fill);
+    else if (jk && !m_cc_note.empty() && (ccopt == "true" || (ccopt == "auto" && CurcumaLogger::get_verbosity() >= 3)))
+        storage_info += "; -qm.ri_colcompact " + ccopt + " not used: " + m_cc_note;  // text only, no numerical path
 
     // FP32 tensor (mode jk): column chunks of whole orbital rows m (shells B), each computed in FP64, normalised,
     // fitted (L^-1 or w^-1/2 U^T, columns are independent) and rounded to FP32. Peak = FP32 tensor + one chunk.
@@ -1456,12 +1632,181 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         N, m_nfit, n, tensorMB(), m_metric_used, cond, t_schwarz, t_3c, blocks, blocks + skipped,
         t_zero > 0.0 ? fmt::format(", tensor zero-fill {:.1f} ms", t_zero) : std::string(), t_2c, t_fac,
         t_chol > 0.0 ? fmt::format(" (Cholesky {:.1f} ms, solve {}{})", t_chol, solve_where,
-                                   cols_solved >= 0 ? fmt::format(" {:.1f} ms, -qm.ri_fit_solve {}: {} of {} columns", t_solve, opt.fit_solve,
-                                                                  (long)cols_solved, (long)np)
+                                   cols_solved >= 0 ? fmt::format(" {:.1f} ms, -qm.ri_fit_solve {}: {} of {} columns", t_solve,
+                                                                  m_cc ? std::string("compact") : opt.fit_solve, (long)cols_solved, (long)np)
                                                     : std::string())
                      : std::string(),
         storage_info);
     return true;
+}
+
+namespace {
+std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pair<int, int>>& kept, const std::vector<int>& first,
+                                                        const std::vector<int>& width, const std::vector<unsigned char>& colnz, int n)
+{
+    auto cc = std::make_shared<RIJK::ColCompact>();
+    cc->n = n;
+    cc->np = (Eigen::Index)n * (n + 1) / 2;
+    const int nsh = (int)first.size();
+    // 1. Shell order: reverse Cuthill-McKee on the graph of kept shell pairs (George, Liu, Computer Solution of Large
+    //    Sparse Positive Definite Systems, 1981, ch. 4). Per connected component: start at a pseudo-peripheral shell (the
+    //    lowest-degree shell of the last level of a breadth-first search, twice), breadth-first with the neighbours in
+    //    order of (degree, index), then the whole order reversed. Deterministic.
+    std::vector<std::vector<int>> adj(nsh);
+    for (const std::pair<int, int>& ab : kept)
+        if (ab.first != ab.second) {
+            adj[ab.first].push_back(ab.second);
+            adj[ab.second].push_back(ab.first);
+        }
+    for (std::vector<int>& a : adj)
+        std::sort(a.begin(), a.end(), [&](int x, int y) { return adj[x].size() != adj[y].size() ? adj[x].size() < adj[y].size() : x < y; });
+    std::vector<char> seen(nsh, 0);
+    std::vector<int> order, level(nsh, 0);
+    auto bfs = [&](int start, std::vector<int>& out, std::vector<char>& mark) {
+        size_t head = out.size();
+        out.push_back(start);
+        mark[start] = 1;
+        level[start] = 0;
+        while (head < out.size()) {
+            const int u = out[head++];
+            for (int v : adj[u])
+                if (!mark[v]) {
+                    mark[v] = 1;
+                    level[v] = level[u] + 1;
+                    out.push_back(v);
+                }
+        }
+    };
+    for (;;) {
+        int start = -1;
+        for (int A = 0; A < nsh; ++A)
+            if (!seen[A] && (start < 0 || adj[A].size() < adj[start].size())) start = A;
+        if (start < 0) break;
+        for (int it = 0; it < 2; ++it) {
+            std::vector<char> mark = seen;
+            std::vector<int> tmp;
+            bfs(start, tmp, mark);
+            int far = tmp.back();
+            for (int v : tmp)
+                if (level[v] == level[tmp.back()] && (adj[v].size() < adj[far].size() || (adj[v].size() == adj[far].size() && v < far))) far = v;
+            start = far;
+        }
+        bfs(start, order, seen);
+    }
+    std::reverse(order.begin(), order.end());
+    // 2. Kernel order of the functions; row blocks = runs of whole shells with at least kBlockRows functions
+    cc->perm.assign((size_t)n, -1);
+    cc->iperm.assign((size_t)n, -1);
+    std::vector<int> bstart{ 0 };
+    int mu = 0;
+    for (int A : order) {
+        for (int a = 0; a < width[A]; ++a) {
+            cc->perm[first[A] + a] = mu;
+            cc->iperm[mu++] = first[A] + a;
+        }
+        if (mu - bstart.back() >= kBlockRows) bstart.push_back(mu);
+    }
+    bool covered = mu == n;
+    for (int m = 0; m < n && covered; ++m) covered = cc->perm[m] >= 0;
+    if (!covered) throw std::logic_error("RI column-compact: the orbital shells do not cover the active basis");
+    if (bstart.back() != n) bstart.push_back(n);
+    // 3. Non-zero mask in kernel order (lower triangle), runs per kernel row
+    std::vector<unsigned char> nzk((size_t)cc->np, 0);
+    for (int m = 0; m < n; ++m)
+        for (int k = 0; k <= m; ++k)
+            if (colnz[(size_t)m * (m + 1) / 2 + k]) nzk[(size_t)pairIndex(cc->perm[m], cc->perm[k])] = 1;
+    cc->runptr.assign((size_t)n + 1, 0);
+    for (int row = 0; row < n; ++row) {
+        const unsigned char* nz = nzk.data() + (size_t)row * (row + 1) / 2;
+        for (int k = 0; k <= row;) {
+            if (!nz[k]) {
+                ++k;
+                continue;
+            }
+            const int k0 = k;
+            while (k <= row && nz[k]) {
+                const int a = cc->iperm[row], b = cc->iperm[k];
+                cc->cm.push_back(std::max(a, b));
+                cc->ck.push_back(std::min(a, b));
+                ++k;
+            }
+            cc->run_k.push_back(k0);
+            cc->run_len.push_back(k - k0);
+            cc->run_src.push_back(cc->nnz);
+            cc->nnz += k - k0;
+        }
+        cc->runptr[(size_t)row + 1] = (int)cc->run_k.size();
+    }
+    // 4. Row blocks: the band start klo of each
+    double staged = 0.0;
+    for (size_t bi = 0; bi + 1 < bstart.size(); ++bi) {
+        RIJK::ColCompact::Block b;
+        b.m0 = bstart[bi];
+        b.w = bstart[bi + 1] - b.m0;
+        b.klo = b.m0;
+        for (int m = b.m0; m < b.m0 + b.w; ++m)
+            if (cc->runptr[m] < cc->runptr[m + 1]) b.klo = std::min(b.klo, cc->run_k[cc->runptr[m]]);
+        const Eigen::Index kc = b.m0 + b.w - b.klo;
+        cc->max_a = std::max(cc->max_a, kc * b.w);
+        staged += (double)kc * b.w;
+        cc->blocks.push_back(b);
+    }
+    cc->fill = cc->nnz > 0 ? staged / (double)cc->nnz : 0.0;
+    return cc;
+}
+}  // namespace
+
+double RIJK::colCompactFraction() const { return m_cc ? (double)m_cc->nnz / (double)m_cc->np : 1.0; }
+
+void RIJK::unpackRow(int Q, double* full) const
+{
+    if (!m_cc) {
+        unpackSymmetric(m_T.data() + (size_t)Q * m_T.cols(), m_n, full);
+        return;
+    }
+    // column-compact (Claude Generated, Nov 19 2026): the stored pairs into the zeroed block, both halves
+    const ColCompact& cc = *m_cc;
+    const int n = m_n;
+    const double* c = m_Tc.data() + (size_t)Q * cc.nnz;
+    std::fill_n(full, (size_t)n * n, 0.0);
+    for (Eigen::Index i = 0; i < cc.nnz; ++i) {
+        full[(size_t)cc.cm[i] * n + cc.ck[i]] = c[i];
+        full[(size_t)cc.ck[i] * n + cc.cm[i]] = c[i];
+    }
+}
+
+const Matrix& RIJK::tensor() const
+{
+    if (m_cc) expandColCompact();
+    return m_T;
+}
+
+/// Column-compact -> packed (Claude Generated, Nov 19 2026): for a consumer that reads tensor() directly (device upload).
+/// Both tensors exist during the copy; above max_memory_mb this throws instead of swapping.
+void RIJK::expandColCompact() const
+{
+    static std::mutex mx;
+    std::lock_guard<std::mutex> lock(mx);
+    if (!m_cc) return;
+    const ColCompact& cc = *m_cc;
+    const Eigen::Index np = cc.np, nnz = cc.nnz;
+    const int rows = (int)m_Tc.rows(), threads = std::max(1, m_opt.threads);
+    const double both_mb = (double)rows * (double)(np + nnz) * 8.0 / 1.0e6;
+    if (both_mb > m_opt.max_memory_mb)
+        throw std::runtime_error(fmt::format("RI: expanding the column-compact tensor to the packed layout needs {:.0f} MB (both copies), above "
+                                             "-qm.ri_max_memory_mb {:g}; run with -qm.ri_colcompact false", both_mb, m_opt.max_memory_mb));
+    Matrix T(rows, np);
+#pragma omp parallel for schedule(static) num_threads(threads)
+    for (int Q = 0; Q < rows; ++Q) {
+        std::fill_n(T.data() + (size_t)Q * np, (size_t)np, 0.0);
+        cc.scatterRow(m_Tc.data() + (size_t)Q * nnz, T.data() + (size_t)Q * np);
+    }
+    m_T.swap(T);
+    Matrix().swap(m_Tc);
+    m_cc.reset();
+    if (CurcumaLogger::get_verbosity() >= 2)
+        CurcumaLogger::info(fmt::format("QM: RI column-compact tensor expanded to the packed layout ({:.1f} MB) for a consumer of tensor()",
+                                        (double)rows * np * 8.0 / 1.0e6));
 }
 
 // ---------------------------------------------------------------------------------
@@ -1598,15 +1943,23 @@ Matrix RIJK::coulomb(const Matrix& P) const
     const int n = m_n, threads = std::max(1, m_opt.threads);
     std::vector<double> Pw;  // packed contraction weights (P_mm, P_mk + P_km)
     packContractionWeights(P, Pw);
-    const Eigen::Index ncol = npair();
+    // Column-compact storage (Nov 19 2026): the same sums over the stored columns (the others are exactly zero)
+    const ColCompact* cc = m_cc.get();
+    const Eigen::Index ncol = cc ? cc->nnz : npair();
+    const double* Td = cc ? m_Tc.data() : m_T.data();
+    if (cc) {
+        std::vector<double> wc((size_t)ncol);
+        cc->gatherRow(Pw.data(), wc.data());
+        Pw.swap(wc);
+    }
     // g_Q = sum_mn T_Q,mn P_mn (one dot product per row). Rows of the tensor, not m_nfit: in mode j
     // with the eigen metric the tensor keeps all naux rows while m_nfit counts the kept eigenvalues
     // (fixed Oct 2026; before, a dropped eigenvalue in mode j read past g).
-    const int rows = (int)m_T.rows();
+    const int rows = tensorRows();
     Eigen::VectorXd g(rows);
 #pragma omp parallel for schedule(static) num_threads(threads)
     for (int Q = 0; Q < rows; ++Q) {
-        const double* t = m_T.data() + (size_t)Q * ncol;
+        const double* t = Td + (size_t)Q * ncol;
         double s = 0.0;
         for (Eigen::Index k = 0; k < ncol; ++k) s += t[k] * Pw[k];
         g(Q) = s;
@@ -1622,9 +1975,14 @@ Matrix RIJK::coulomb(const Matrix& P) const
         for (Eigen::Index k = 0; k < w; ++k) out[k] = 0.0;
         for (int Q = 0; Q < rows; ++Q) {
             const double cq = c(Q);
-            const double* t = m_T.data() + (size_t)Q * ncol + c0;
+            const double* t = Td + (size_t)Q * ncol + c0;
             for (Eigen::Index k = 0; k < w; ++k) out[k] += cq * t[k];
         }
+    }
+    if (cc) {
+        std::vector<double> Jfull((size_t)npair(), 0.0);
+        cc->scatterRow(Jp.data(), Jfull.data());
+        Jp.swap(Jfull);
     }
     Matrix J(n, n);
     unpackSymmetric(Jp.data(), n, J.data());
@@ -1702,7 +2060,19 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
                 for (size_t i = 0; i < (size_t)M.size() * sizeof(double); ++i) h = (h ^ p[i]) * 1099511628211ULL;
                 return h;
             };
+            // Inputs of the build (Nov 19 2026): the density, its factor and the fitted tensor, to tell a kernel difference
+            // from a difference that was already in the inputs (the density of a threaded eigensolver, the tensor).
+            auto fnvb = [](const void* d, size_t bytes) {
+                const unsigned char* p = static_cast<const unsigned char*>(d);
+                unsigned long long h = 1469598103934665603ULL;
+                for (size_t i = 0; i < bytes; ++i) h = (h ^ p[i]) * 1099511628211ULL;
+                return h;
+            };
             CurcumaLogger::result(fmt::format("QM RI kernel hash: n={} nfit={} r={} J={:016x} K={:016x}", n, m_nfit, (int)V.cols(), fnv(Jb), fnv(Kb)));
+            CurcumaLogger::result(fmt::format("QM RI kernel hash inputs: P={:016x} V={:016x} B={:016x}", fnv(P),
+                                              fnvb(V.data(), (size_t)V.size() * sizeof(double)),
+                                              m_cc ? fnvb(m_Tc.data(), (size_t)m_Tc.size() * sizeof(double))
+                                                   : fnvb(m_T.data(), (size_t)m_T.size() * sizeof(double))));
         }
         const char* chk = std::getenv("CURCUMA_QM_RI_KERNEL_CHECK");
         kernel_check = !m_kernel_checked && chk && chk[0] == '1';
@@ -1728,7 +2098,10 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
     // batches; per thread private packed J and lower-triangle K, batches statically distributed (deterministic
     // for a fixed thread count), summed in thread order. J equals coulomb(P) up to the summation order and the
     // eigenvalues factorDensity drops (|lambda| <= 1e-13 max|lambda|; none with the orbital factor).
-    const Eigen::Index np = npair();
+    // Column-compact storage reaches this loop only for the kernel check: rows and J over the stored columns.
+    const ColCompact* cc = m_cc.get();
+    const Eigen::Index np = cc ? cc->nnz : npair();
+    const double* Td = cc ? m_Tc.data() : m_T.data();
     const int nq = std::clamp(512 / std::max(1, r) + 1, 1, 64);  // SYRK depth nq * r >= 512
     const int nbatch = (m_nfit + nq - 1) / nq;
     std::vector<Eigen::MatrixXd> Kt(threads);
@@ -1750,9 +2123,12 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
             const int Q0 = b * nq, cnt = std::min(nq, m_nfit - Q0);
             Y.resize((Eigen::Index)cnt * n, r);
             for (int q = 0; q < cnt; ++q) {
-                const double* tq = m_T.data() + (size_t)(Q0 + q) * np;
+                const double* tq = Td + (size_t)(Q0 + q) * np;
                 // column-major F(k, m) = B^q_mk for k <= m: the upper triangle of F holds the packed rows
-                for (int m = 0; m < n; ++m) std::memcpy(F.data() + (size_t)m * n, tq + (size_t)m * (m + 1) / 2, sizeof(double) * (size_t)(m + 1));
+                if (cc)
+                    unpackRow(Q0 + q, F.data());  // the full symmetric block (only its upper triangle is read)
+                else
+                    for (int m = 0; m < n; ++m) std::memcpy(F.data() + (size_t)m * n, tq + (size_t)m * (m + 1) / 2, sizeof(double) * (size_t)(m + 1));
                 Y.middleRows((Eigen::Index)q * n, n).noalias() = F.selfadjointView<Eigen::Upper>() * V;
                 double g = 0.0;
                 for (int k = 0; k < r; ++k) {
@@ -1787,6 +2163,11 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
             Kf(m, q) = Ks(m, q);
             Kf(q, m) = Ks(m, q);
         }
+    if (cc) {
+        std::vector<double> Jfull((size_t)npair(), 0.0);
+        cc->scatterRow(Js.data(), Jfull.data());
+        Js.swap(Jfull);
+    }
     unpackSymmetric(Js.data(), n, Jf.data());
     if (kernel_check) {  // the result of the selected kernel (blocked) is returned
         CurcumaLogger::result(fmt::format("QM RI kernel check: n={} nfit={} r={} max|dJ|={:.3e} max|dK|={:.3e} max|J|={:.3e} max|K|={:.3e}", n,
@@ -1830,8 +2211,6 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
 //     code of Nov 6 2026, bitwise unchanged); reproducible only at a fixed thread count.
 // J = B^T g in one pass after the K loop in both schedules.
 namespace {
-constexpr int kBlockRows = 48;  // micro-benchmark: 32-64 within 2 %, 128 and more slower (L2)
-
 /// X^q = B^q V for the fit rows [Q0, Q0 + cnt) into Y (row block q at Y.data() + q n, leading dimension cnt n) and
 /// g_q = sum_k s_k v_k . X^q_k into g[q]. A: staging buffer of kBlockRows x n doubles. Claude Generated (Nov 2026).
 void stageBatchBlocked(const double* T, Eigen::Index np, int n, const Eigen::MatrixXd& V, int npos, int Q0, int cnt,
@@ -1877,6 +2256,43 @@ void rankUpdateBlocked(const Eigen::MatrixXd& Y, int n, int cnt, int npos, int n
         Kl.selfadjointView<Eigen::Lower>().rankUpdate(Yn, -1.0);
     }
 }
+
+/// stageBatchBlocked on the column-compact tensor (Claude Generated, Nov 19 2026; section 4f): the same X^q = B^q V and
+/// g_q with each row block staged from its stored runs, on the band [klo, m0 + w) of the block instead of [0, m0 + w).
+/// Everything is in kernel order (ColCompact::perm): V is the permuted density factor, X and Y come out in that order.
+/// Tc: compact tensor (nnz columns); A: staging buffer of ColCompact::max_a doubles.
+void stageBatchCompact(const double* Tc, const RIJK::ColCompact& cc, const Eigen::MatrixXd& V, int npos, int Q0, int cnt,
+                       Eigen::MatrixXd& Y, std::vector<double>& A, double* g)
+{
+    using OStride = Eigen::OuterStride<>;
+    const int n = cc.n, r = (int)V.cols();
+    const Eigen::Index ldy = (Eigen::Index)cnt * n;
+    Y.resize(ldy, r);
+    for (int q = 0; q < cnt; ++q) {
+        const double* tq = Tc + (size_t)(Q0 + q) * cc.nnz;
+        Eigen::Map<Eigen::MatrixXd, 0, OStride> X(Y.data() + (size_t)q * n, n, r, OStride(ldy));
+        for (const RIJK::ColCompact::Block& bl : cc.blocks) {
+            const int m0 = bl.m0, w = bl.w, klo = bl.klo, h = m0 - klo, kc = h + w;
+            std::fill_n(A.data(), (size_t)kc * w, 0.0);
+            for (int i = 0; i < w; ++i) {
+                double* ai = A.data() + (size_t)i * kc;  // column i of A: A(kappa - klo, i)
+                for (int t = cc.runptr[m0 + i]; t < cc.runptr[m0 + i + 1]; ++t)
+                    std::memcpy(ai + (cc.run_k[t] - klo), tq + cc.run_src[t], sizeof(double) * (size_t)cc.run_len[t]);
+            }
+            for (int i = 0; i < w; ++i)  // upper half of the diagonal block from its lower half
+                for (int j = i + 1; j < w; ++j) A[(size_t)i * kc + h + j] = A[(size_t)j * kc + h + i];
+            Eigen::Map<const Eigen::MatrixXd, 0, OStride> Ab(A.data(), kc, w, OStride(kc));
+            X.middleRows(m0, w).noalias() = Ab.transpose() * V.middleRows(klo, kc);
+            if (h > 0) X.middleRows(klo, h).noalias() += Ab.topRows(h) * V.middleRows(m0, w);
+        }
+        double gq = 0.0;
+        for (int k = 0; k < r; ++k) {
+            const double d = V.col(k).dot(X.col(k));
+            gq += k < npos ? d : -d;
+        }
+        g[q] = gq;
+    }
+}
 }  // namespace
 
 void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K) const
@@ -1888,6 +2304,16 @@ void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Mat
     const int nq = std::clamp(256 / std::max(1, r) + 1, 2, 64);
     const int nbatch = (m_nfit + nq - 1) / nq;
     const bool dynamic = m_opt.schedule != "static";
+    // Column-compact storage (Nov 19 2026, section 4f): the same loops, each row block staged from its stored columns.
+    // Vk = V in kernel order (the compact tensor's orbital order); X, g and the K slots are formed in that order.
+    const ColCompact* cc = m_cc.get();
+    Eigen::MatrixXd Vk;
+    if (cc) {
+        Vk.resize(n, r);
+#pragma omp parallel for schedule(static) num_threads(threads)
+        for (int k = 0; k < r; ++k)
+            for (int mu = 0; mu < n; ++mu) Vk(mu, k) = V(cc->iperm[mu], k);
+    }
     const int nslot = dynamic ? std::min(kSlots, std::max(1, nbatch)) : threads;
     std::vector<Eigen::MatrixXd> Kt(nslot);
     std::vector<double> g((size_t)std::max(1, m_nfit), 0.0);  // every g_Q written exactly once, by the thread of its batch
@@ -1902,7 +2328,7 @@ void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Mat
         const int tid = 0;
 #endif
         Eigen::MatrixXd Y;
-        std::vector<double> A((size_t)std::min(kBlockRows, n) * n);
+        std::vector<double> A(cc ? (size_t)cc->max_a : (size_t)std::min(kBlockRows, n) * n);
         if (dynamic) {
 #pragma omp for schedule(static)
             for (int s = 0; s < nslot; ++s) Kt[s] = Eigen::MatrixXd::Zero(n, n);  // zeroed in parallel, barrier before the batches
@@ -1910,7 +2336,10 @@ void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Mat
                 const int b = next_batch.fetch_add(1, std::memory_order_relaxed);
                 if (b >= nbatch) break;
                 const int Q0 = b * nq, cnt = std::min(nq, m_nfit - Q0);
-                stageBatchBlocked(m_T.data(), np, n, V, npos, Q0, cnt, Y, A, g.data() + Q0);
+                if (cc)
+                    stageBatchCompact(m_Tc.data(), *cc, Vk, npos, Q0, cnt, Y, A, g.data() + Q0);
+                else
+                    stageBatchBlocked(m_T.data(), np, n, V, npos, Q0, cnt, Y, A, g.data() + Q0);
                 const int s = b % nslot, k = b / nslot;
                 while (absorbed[s].load(std::memory_order_acquire) != k) std::this_thread::yield();
                 rankUpdateBlocked(Y, n, cnt, npos, nneg, Kt[s]);
@@ -1922,7 +2351,10 @@ void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Mat
 #pragma omp for schedule(static)
             for (int b = 0; b < nbatch; ++b) {
                 const int Q0 = b * nq, cnt = std::min(nq, m_nfit - Q0);
-                stageBatchBlocked(m_T.data(), np, n, V, npos, Q0, cnt, Y, A, g.data() + Q0);
+                if (cc)
+                    stageBatchCompact(m_Tc.data(), *cc, Vk, npos, Q0, cnt, Y, A, g.data() + Q0);
+                else
+                    stageBatchBlocked(m_T.data(), np, n, V, npos, Q0, cnt, Y, A, g.data() + Q0);
                 rankUpdateBlocked(Y, n, cnt, npos, nneg, Kl);
             }
         }
@@ -1943,24 +2375,41 @@ void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Mat
     // J_p = sum_Q g_Q B^Q_p: column chunks in parallel, Q summed in order (as coulomb()); independent of threads and schedule.
     // Fusing this contraction into the batches (J_s += g_q B^q right after the SYRK) was measured and dropped: the
     // read-modify-write of a full-length J per batch costs more than this pass (docs/QM_RI_SPEED_2026-11.md, item D).
-    std::vector<double> Jp((size_t)np, 0.0);
-    const Eigen::Index chunk = 1024, nchunks = (np + chunk - 1) / chunk;
+    // Column-compact: the pass runs over the stored columns only; the others are exactly zero in B and so in J.
+    const Eigen::Index ncj = cc ? cc->nnz : np;
+    const double* Tj = cc ? m_Tc.data() : m_T.data();
+    std::vector<double> Jp((size_t)ncj, 0.0);
+    const Eigen::Index chunk = 1024, nchunks = (ncj + chunk - 1) / chunk;
 #pragma omp parallel for schedule(static) num_threads(threads)
     for (Eigen::Index c = 0; c < nchunks; ++c) {
-        const Eigen::Index c0 = c * chunk, cw = std::min(chunk, np - c0);
+        const Eigen::Index c0 = c * chunk, cw = std::min(chunk, ncj - c0);
         double* out = Jp.data() + c0;
         for (int Q = 0; Q < m_nfit; ++Q) {
             const double gQ = g[(size_t)Q];
-            const double* t = m_T.data() + (size_t)Q * np + c0;
+            const double* t = Tj + (size_t)Q * ncj + c0;
             for (Eigen::Index k = 0; k < cw; ++k) out[k] += gQ * t[k];
         }
     }
+    if (cc) {
+        std::vector<double> Jfull((size_t)np, 0.0);
+        cc->scatterRow(Jp.data(), Jfull.data());
+        Jp.swap(Jfull);
+    }
     K.resize(n, n);
-    for (int q = 0; q < n; ++q)
-        for (int m = q; m < n; ++m) {
-            K(m, q) = Ks(m, q);
-            K(q, m) = Ks(m, q);
-        }
+    if (cc) {  // Ks is in kernel order: back to the caller's order
+        for (int q = 0; q < n; ++q)
+            for (int m = q; m < n; ++m) {
+                const int a = cc->perm[m], b = cc->perm[q];
+                const double v = Ks(std::max(a, b), std::min(a, b));
+                K(m, q) = v;
+                K(q, m) = v;
+            }
+    } else
+        for (int q = 0; q < n; ++q)
+            for (int m = q; m < n; ++m) {
+                K(m, q) = Ks(m, q);
+                K(q, m) = Ks(m, q);
+            }
     J.resize(n, n);
     unpackSymmetric(Jp.data(), n, J.data());
 }
@@ -3698,19 +4147,30 @@ void RIJK::applyFitTranspose(Matrix& X) const
 bool RIJK::gradientDensities(const Matrix& P, double kx, Eigen::VectorXd& c, Matrix& G, Eigen::MatrixXd& M2, std::string& why) const
 {
     const int n = m_n, N = m_naux, threads = std::max(1, m_opt.threads);
-    const int rows = (int)m_T.rows();  // mode jk: nfit (B), mode j: naux (T_n)
+    const int rows = tensorRows();     // mode jk: nfit (B), mode j: naux (T_n)
     const Matrix Pc = P;               // contiguous row-major
     const Eigen::Index ncol = npair(); // packed tensor and G columns
     std::vector<double> Pw;
     packContractionWeights(Pc, Pw);
-    // g_Q = sum_mn T_Q,mn P_mn = sum_p T_Q,p w_p
+    // g_Q = sum_mn T_Q,mn P_mn = sum_p T_Q,p w_p (column-compact storage, Nov 19 2026: over the stored columns)
     Eigen::VectorXd gq(rows);
+    {
+        const ColCompact* cc = m_cc.get();
+        const Eigen::Index nc = cc ? cc->nnz : ncol;
+        const double* Td = cc ? m_Tc.data() : m_T.data();
+        std::vector<double> wc;
+        if (cc) {
+            wc.resize((size_t)nc);
+            cc->gatherRow(Pw.data(), wc.data());
+        }
+        const double* w = cc ? wc.data() : Pw.data();
 #pragma omp parallel for schedule(static) num_threads(threads)
-    for (int Q = 0; Q < rows; ++Q) {
-        const double* t = m_T.data() + (size_t)Q * ncol;
-        double s = 0.0;
-        for (Eigen::Index k = 0; k < ncol; ++k) s += t[k] * Pw[k];
-        gq(Q) = s;
+        for (int Q = 0; Q < rows; ++Q) {
+            const double* t = Td + (size_t)Q * nc;
+            double s = 0.0;
+            for (Eigen::Index k = 0; k < nc; ++k) s += t[k] * w[k];
+            gq(Q) = s;
+        }
     }
     Eigen::VectorXd cn;
     if (m_opt.mode == "j") {
@@ -4211,6 +4671,9 @@ void QMEngine::readRIConfig(const json& config)
     m_ri_kernel = lowerStr(optString(config, "ri_kernel", m_ri_kernel));  // Claude Generated (Nov 2026)
     m_ri_schedule = lowerStr(optString(config, "ri_schedule", m_ri_schedule));  // Claude Generated (Nov 8 2026)
     m_ri_fit_solve = lowerStr(optString(config, "ri_fit_solve", m_ri_fit_solve));  // Claude Generated (Nov 2026)
+    m_ri_colcompact = lowerStr(optString(config, "ri_colcompact", m_ri_colcompact));  // Claude Generated (Nov 19 2026)
+    if (m_ri_colcompact == "on" || m_ri_colcompact == "yes" || m_ri_colcompact == "1") m_ri_colcompact = "true";  // CLI spelling of true/false
+    if (m_ri_colcompact == "off" || m_ri_colcompact == "no" || m_ri_colcompact == "0") m_ri_colcompact = "false";
     m_gpu_ri_stream = lowerStr(optString(config, "gpu_ri_stream", m_gpu_ri_stream));
     m_ri_mixed_precision = lowerStr(optString(config, "ri_mixed_precision", m_ri_mixed_precision));
     if (m_ri_mixed_precision == "on") m_ri_mixed_precision = "true";
@@ -4540,6 +5003,8 @@ void QMEngine::riReport() const
                               m_ri_occ_threshold > 0.0 ? fmt::format(", occ-RI-K threshold {:.1e}", m_ri_occ_threshold) : std::string());
         } else if (m_ri_kernel == "blocked" && m_ri_mode == "jk" && m_ri->storedFP64()) {
             dev = "CPU, kernel blocked, schedule " + m_ri_schedule;  // -qm.ri_kernel/-qm.ri_schedule (Nov 2026); classic keeps the old text
+            if (m_ri->colCompact())  // -qm.ri_colcompact (Nov 19 2026)
+                dev += fmt::format(", column-compact tensor ({:.1f} % of the packed columns)", 100.0 * m_ri->colCompactFraction());
         }
         CurcumaLogger::info(fmt::format("QM: RI-{} J/K builds: {} in {:.1f} ms ({:.2f} ms each; density factorisation {:.1f} ms; {}; storage {})",
                                         m_ri_mode == "j" ? "J" : "JK", m_ri_builds, m_ri_build_ms, m_ri_build_ms / m_ri_builds,
@@ -4626,6 +5091,10 @@ bool QMEngine::ensureRI() const
         opt.kernel = m_ri_kernel;
         opt.schedule = m_ri_schedule;
         opt.fit_solve = m_ri_fit_solve;
+        opt.colcompact = m_ri_colcompact;  // Claude Generated (Nov 19 2026)
+        // The device contractions (-qm.gpu_ri) upload the packed tensor: no column-compact storage with -gpu.
+        const bool cc_dev = gpuRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed;
+        if (cc_dev && m_ri_colcompact != "false") opt.colcompact = "false";
         opt.batch_mb = m_ri_batch_mb;
         opt.fit_radius = m_ri_fit_radius;
         opt.sparse_threshold = m_ri_mode == "jk" ? m_ri_sparse_threshold : 0.0;  // Claude Generated (Nov 2026)
@@ -4655,6 +5124,8 @@ bool QMEngine::ensureRI() const
                    (dev_cap && mb64 > m_gpu_max_memory_mb && mb32 <= m_gpu_max_memory_mb && mb32 <= ri_limit);
         }
         opt.fp32 = fp32;
+        // host limit only: the setup prefers the column-compact FP64 tensor when that fits (Nov 19 2026)
+        opt.fp32_auto = fp32 && m_ri_mixed_precision == "auto" && !gpuRequested();
         // -qm.gpu_ri_fit (Claude Generated, Oct 2026): the B = L^-1 T solve on the device when the RI
         // contractions will run there too. Failure before any write: host solve; after a partial write:
         // setup repeated without the device. Both counted as qm_ri_fit.
@@ -4692,6 +5163,10 @@ bool QMEngine::ensureRI() const
         if (ok) {
             m_ri = ri;
             m_ri_file = file;
+            // an explicit -qm.ri_colcompact true that cannot be honoured is said once per setup, never silently dropped
+            if (m_ri_colcompact == "true" && m_ri_mode == "jk" && !ri->colCompact())
+                CurcumaLogger::warn("QM: -qm.ri_colcompact true not used: " +
+                                    (cc_dev ? std::string("the device contractions (-gpu) upload the packed tensor") : ri->colCompactNote()));
         }
     } catch (const std::exception& e) {
         why = e.what();

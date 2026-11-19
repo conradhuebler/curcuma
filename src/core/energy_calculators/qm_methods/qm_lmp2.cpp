@@ -1167,7 +1167,7 @@ bool QMEngine::computeLMP2(const qmint::LMP2Options& opt, qmint::LMP2Result& res
             return false;
         }
         res.t_ri_setup_ms = setup_ms;
-        const int nrows = (int)ri->tensor().rows();
+        const int nrows = ri->tensorRows();  // either tensor layout (Nov 19 2026)
         b_mb = (double)ncol * nrows * 8.0 / 1.0e6;
         if (2.0 * b_mb > opt.max_memory_mb) {
             CurcumaLogger::error(fmt::format("LMP2: the factors B_(i,r)^P need 2 x {:.1f} MB ({} columns over the extended domains x {} "

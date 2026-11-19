@@ -15,6 +15,10 @@
 #   qm_ri_kernel_fitsolve         -qm.ri_fit_solve skip == all bitwise (SCF lines, first-build J/K hash) on a generated He120
 #                                 chain with all-zero column chunks, default == compact bitwise (compact is the default
 #                                 since Nov 19 2026), compact vs all |dE| <= 1e-10 Eh (docs/QM_RI_SETUP_2026-11.md)
+#   qm_ri_kernel_colcompact_<mol> -qm.ri_colcompact (column-compact tensor, Nov 19 2026; docs/QM_RI_COLCOMPACT_2026-11.md): He120 chain
+#                                 auto vs false |dE| <= 1e-10, compact first build vs classic <= 1e-11 at 1, 3, 4, 8 threads;
+#                                 on <mol> true vs false: HF, B3LYP and UHF gradients <= 1e-9 Eh/Bohr, RI-MP2 and b2plyp on
+#                                 the SCF tensor <= 1e-10 Eh, LMP2 <= 1e-9 Eh; true with the classic kernel warns, unknown name fails loud
 #   qm_ri_kernel_opt_formaldehyde -opt -qm.ri jk -qm.ri_kernel blocked reaches the PySCF RI-JK minimum (qm_ri/check_qm_ri.py)
 # benzene/def2-SVP (n = 114) runs three row blocks of 48, H2O and formaldehyde one or two.
 # Run:  ctest -L qm_ri_kernel --output-on-failure
@@ -37,11 +41,13 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME qm_ri_kernel_fd_benzene COMMAND ${_RK} --mol benzene --check fd)
     add_test(NAME qm_ri_kernel_unknown COMMAND ${_RK} --mol H2O --check unknown)
     add_test(NAME qm_ri_kernel_fitsolve COMMAND ${_RK} --mol benzene --check fitsolve)
+    add_test(NAME qm_ri_kernel_colcompact_formaldehyde COMMAND ${_RK} --mol formaldehyde --check colcompact)
+    add_test(NAME qm_ri_kernel_colcompact_benzene COMMAND ${_RK} --mol benzene --check colcompact)
     # -opt uses the same J/K: the qm_ri optimisation check (PySCF RI-JK minimum, 1e-9 Eh, 1e-4 A) with the blocked kernel
     add_test(NAME qm_ri_kernel_opt_formaldehyde COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../qm_ri/check_qm_ri.py
         --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/../qm_ri/reference.json --mol formaldehyde --ri jk --check opt
         "--extra=-qm.threads 4 -qm.ri_kernel blocked")
     list(APPEND _rk_tests qm_ri_kernel_repeat_benzene qm_ri_kernel_threads_benzene qm_ri_kernel_fd_H2O qm_ri_kernel_fd_benzene qm_ri_kernel_unknown
-        qm_ri_kernel_opt_formaldehyde qm_ri_kernel_fitsolve)
+        qm_ri_kernel_opt_formaldehyde qm_ri_kernel_fitsolve qm_ri_kernel_colcompact_formaldehyde qm_ri_kernel_colcompact_benzene)
     set_tests_properties(${_rk_tests} PROPERTIES TIMEOUT 900 LABELS "qm_ri_kernel")
 endif()

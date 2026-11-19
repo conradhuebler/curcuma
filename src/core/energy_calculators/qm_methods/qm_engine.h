@@ -211,6 +211,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(ri_fit_solve, String, "compact",
           "Columns of the RI-JK setup solve B = L^-1 (P|mn) (Claude Generated, Nov 2026; docs/QM_RI_SETUP_2026-11.md). A packed column mn whose orbital shell pair fails the Schwarz screen (eri_screening) for every auxiliary shell is exactly zero before and after the solve, so solving it is wasted work (extended molecules: most columns). compact (default since Nov 19 2026) = only the non-zero columns, gathered into chunks of 256, solved and written back: the least work; the last bits of B differ from skip/all (measured |dE| <= 1e-10 Eh, not bitwise) | skip = the 256-column chunks of the old code on the same grid, chunks whose columns are all zero are left out; every solved chunk is the same BLAS call on the same data, so the tensor and the energy keep the bits of all | all = every chunk (the code up to Nov 2026). Host solve of the stored FP64, FP32 and sparse setups; the device solve (gpu_ri_fit) and the batched storage ignore it.",
           "DensityFitting", {})
+    PARAM(ri_colcompact, String, "auto",
+          "Column-compact storage of the fitted RI-JK tensor for the CPU J/K builds (Claude Generated, Nov 19 2026; docs/QM_RI_COLCOMPACT_2026-11.md), exact: a packed column mn whose orbital shell pair fails the Schwarz screen (eri_screening) for every auxiliary shell is exactly zero in B, so only the other columns are stored, staged and streamed (C32H66/def2-SVP 31 % of the columns, C64H130 16 %, (H2O)20 61 %, benzene 99 %); the tensor memory and the memory test of ri_storage shrink by the same factor, the rank update K += X X^T stays dense. auto (default) = used when at most 85 % of the columns are non-zero (measured: 6-46 % faster per build there, 3-4 % slower at 99 %) or when only the compact tensor fits ri_max_memory_mb, and ri_fit_solve is compact | true = whenever it applies (a warning names the reason when it does not) | false = the packed tensor (the builds before Nov 19 2026). Applies to ri jk with the Cholesky metric, stored FP64 storage, ri_kernel blocked on the CPU; sparse, FP32, batched and device (-gpu) builds keep their own layout. Energies agree with the packed tensor to rounding (measured <= 1e-10 Eh), not bitwise. RI-MP2, LMP2, double hybrids and the RI gradient read the rows through the same interface.",
+          "DensityFitting", {})
     PARAM(ri_batch_mb, Double, 0.0,
           "ri_storage batched: size (MB) of the buffer for one batch of recomputed 3-index rows (0 = auto: an eighth of ri_max_memory_mb, at most 256 MB). Smaller = more, shorter batches; the result does not depend on it.",
           "DensityFitting", {})
@@ -800,6 +803,7 @@ private:
     std::string m_ri_kernel = "blocked";      ///< classic | blocked (stored FP64 CPU J/K loop order, Nov 2026; blocked default since Nov 8 2026)
     std::string m_ri_fit_solve = "compact";   ///< compact | skip | all (columns of the setup solve B = L^-1 T, Nov 2026)
     std::string m_ri_schedule = "dynamic";    ///< dynamic | static (thread schedule of the blocked kernel, Nov 8 2026)
+    std::string m_ri_colcompact = "auto";     ///< auto | true | false (column-compact RI-JK tensor, Nov 19 2026)
     std::string m_scf_guess_idempotent = "auto";  ///< auto | true | false (idempotent start density, Nov 8 2026)
     double m_ri_batch_mb = 0.0;
     std::string m_gpu_ri_stream = "auto";     ///< auto | on | off

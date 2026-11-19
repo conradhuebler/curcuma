@@ -109,7 +109,7 @@ const std::vector<MethodParamGroup> kGroups = {
     { "qm_gpu_xc", "GPU (-gpu cuda)", "qm", { "gpu_xc", "gpu_xc_max_memory_mb", "gpu_xc_block_points" }, {},
       "Kohn-Sham exchange-correlation on the device." },
     { "qm_ri", "Density fitting (RI-J / RI-JK)", "qm", { "ri", "ri_aux", "ri_metric", "ri_metric_cutoff", "ri_max_memory_mb", "gpu_ri",
-                                                          "gpu_ri_fit", "gpu_ri_grad", "ri_storage", "ri_kernel", "ri_schedule", "ri_fit_solve", "ri_batch_mb", "gpu_ri_stream",
+                                                          "gpu_ri_fit", "gpu_ri_grad", "ri_storage", "ri_kernel", "ri_schedule", "ri_fit_solve", "ri_colcompact", "ri_batch_mb", "gpu_ri_stream",
                                                           "gpu_ri_chunk_mb", "ri_mixed_precision", "ri_fp32_switch", "ri_fit_radius", "ri_sparse_threshold",
                                                           "ri_occ_threshold", "ri_qcomp_threshold" }, {},
       "-qm.ri off (default) is the exact reference; j/jk is a method variant with a fitting error." },

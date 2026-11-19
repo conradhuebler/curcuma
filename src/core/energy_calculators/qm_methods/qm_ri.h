@@ -184,6 +184,16 @@ struct RIOptions {
     /// grid, all-zero chunks left out (the solved chunks are the same calls on the same data: B keeps the bits of all) |
     /// all = every chunk (the code up to Nov 2026).
     std::string fit_solve = "compact";
+    /// Column-compact storage of the fitted RI-JK tensor (Claude Generated, Nov 19 2026; docs/QM_RI_COLCOMPACT_2026-11.md),
+    /// exact: only the packed columns that are not identically zero (orbital shell pairs that pass the Schwarz screen for
+    /// at least one auxiliary shell) are stored and streamed by the CPU J/K build. auto (default) = when at most 85 %
+    /// of the columns are non-zero and fit_solve is compact | true = whenever it applies | false = the packed tensor.
+    /// Applies to mode jk, Cholesky metric, stored FP64, kernel blocked, host fit solve; otherwise the packed tensor is
+    /// used and colCompactNote() says why. Consumers of tensor() get the packed layout (expanded on demand).
+    std::string colcompact = "auto";
+    /// fp32 was chosen by -qm.ri_mixed_precision auto because the packed FP64 tensor does not fit the host limit: the
+    /// setup takes the column-compact FP64 tensor instead when that fits (Nov 19 2026).
+    bool fp32_auto = false;
     /// Sparse fitted tensor (Claude Generated, Nov 2026; docs/QM_RI_SPARSE_2026-11.md), an APPROXIMATION: > 0 = B is
     /// set up in column chunks and kept only in the tiles (auxiliary atom A, orbital tile I, orbital tile J <= I) whose
     /// largest |B^Q_mn| (Q on A, m in I, n in J) exceeds this value; J and K are built from the kept tiles. 0 = the
@@ -233,11 +243,21 @@ public:
     const std::string& metricUsed() const { return m_metric_used; }
     /// rows: fitted 3-index tensor, row Q holds the PACKED lower triangle of the symmetric n x n block
     /// (npair() columns, pairIndex(m, k)) -- B (mode jk) or (Q|mn) (mode j). Packed since Oct 2026 (before: n^2
-    /// columns); unpackRow() gives the full block.
-    const Matrix& tensor() const { return m_T; }
+    /// columns); unpackRow() gives the full block. With column-compact storage (colCompact(), Nov 19 2026) the first
+    /// call EXPANDS the tensor to the packed layout and drops the compact copy (both exist during the copy; the J/K
+    /// builds use the packed kernel from then on; throws above max_memory_mb): use tensorRows()/unpackRow() to read rows
+    /// without that. Not to be called from inside a parallel region.
+    const Matrix& tensor() const;
+    /// Rows of the fitted tensor (mode jk: nfit, mode j: naux) in either layout, without expanding it.
+    int tensorRows() const { return (int)(m_cc ? m_Tc.rows() : m_T.rows()); }
     Eigen::Index npair() const { return (Eigen::Index)m_n * (m_n + 1) / 2; }
-    /// Full symmetric n x n block of tensor row Q into `full` (n^2 doubles).
-    void unpackRow(int Q, double* full) const { unpackSymmetric(m_T.data() + (size_t)Q * m_T.cols(), m_n, full); }
+    /// Full symmetric n x n block of tensor row Q into `full` (n^2 doubles); either layout.
+    void unpackRow(int Q, double* full) const;
+    /// Column-compact storage in use (-qm.ri_colcompact): fraction of the packed columns stored, and why not ("" if in use).
+    struct ColCompact;  ///< run tables (qm_ri.cpp section 4f): which packed columns are stored, how a row block is staged
+    bool colCompact() const { return (bool)m_cc; }
+    double colCompactFraction() const;
+    const std::string& colCompactNote() const { return m_cc_note; }
     /// mode j: J^-1 g applied on the host (exposed for the device path)
     Eigen::VectorXd fitCoefficients(const Eigen::VectorXd& g) const;
     /// RI-MP2 (Claude Generated, Oct 2026): X has one row per row of tensor() and was obtained from
@@ -247,7 +267,8 @@ public:
     void fitRows(Matrix& X) const;
     double tensorMB() const
     {
-        return (double)m_T.rows() * m_T.cols() * 8.0 / 1.0e6 + (double)m_T32.size() * 4.0 / 1.0e6 + sparseMB();
+        return (double)m_T.rows() * m_T.cols() * 8.0 / 1.0e6 + (double)m_Tc.rows() * m_Tc.cols() * 8.0 / 1.0e6 +
+               (double)m_T32.size() * 4.0 / 1.0e6 + sparseMB();
     }
     /// -qm.ri_sparse_threshold > 0 (Claude Generated, Nov 2026): the fitted tensor is held as kept tiles only (tensor()
     /// empty, storedFP64() false); sparseFraction() = stored doubles / (nfit n(n+1)/2) of the dense packed tensor.
@@ -260,14 +281,14 @@ public:
     std::string stats() const { return m_stats; }
 
     // --- Resource-saving storage (Claude Generated, Oct 2026; docs WP10 "RI-JK ressourcensparend") ---
-    /// Storage in use: "stored", "stored FP32" or "batched".
+    /// Storage in use: "stored", "stored column-compact", "stored sparse", "stored FP32" or "batched".
     std::string storageUsed() const;
     /// No stored tensor: every build recomputes the 3-index integrals (J in two passes, K from Y = T V, X = L^-1 Y).
     bool batched() const { return m_batched; }
     /// The fitted tensor is held in FP32 (tensor32(), mode jk, ri_mixed_precision).
     bool fp32() const { return !m_T32.empty(); }
-    /// tensor() holds the fitted FP64 tensor (RI-MP2 reuse, RI gradient, FP64 device upload need it).
-    bool storedFP64() const { return !m_batched && m_T32.empty() && m_T.size() > 0; }
+    /// The fitted FP64 tensor is held, packed or column-compact (RI-MP2 reuse, RI gradient, FP64 device upload need it).
+    bool storedFP64() const { return !m_batched && m_T32.empty() && (m_T.size() > 0 || m_cc); }
     /// FP32 copy of the fitted tensor (same packed row layout as tensor()), empty unless fp32().
     const std::vector<float>& tensor32() const { return m_T32; }
     /// FP32 tensor: true = FP32 GEMM/SYRK (first phase), false = rows widened to FP64, FP64 arithmetic (second phase).
@@ -326,7 +347,12 @@ private:
     RIOptions m_opt;
     int m_n = 0, m_naux = 0, m_nfit = 0;
     std::string m_metric_used, m_stats;
-    Matrix m_T;                       ///< nfit x n(n+1)/2 (packed lower triangle per row)
+    mutable Matrix m_T;               ///< nfit x n(n+1)/2 (packed lower triangle per row); mutable: tensor() expands m_Tc
+    // Column-compact storage (Claude Generated, Nov 19 2026, -qm.ri_colcompact; qm_ri.cpp section 4f)
+    mutable std::shared_ptr<ColCompact> m_cc;  ///< set = m_Tc holds the tensor and m_T is empty
+    mutable Matrix m_Tc;              ///< nfit x nnz: the non-zero packed columns in packed order
+    std::string m_cc_note;            ///< why the packed tensor is used although colcompact was not "false"
+    void expandColCompact() const;    ///< m_Tc -> m_T (packed), m_cc dropped
     Eigen::MatrixXd m_L;              ///< mode j, cholesky: lower Cholesky factor of the normalised metric
     Eigen::MatrixXd m_U;              ///< mode j, eigen: kept eigenvectors
     Eigen::VectorXd m_w;              ///< mode j, eigen: kept eigenvalues
@@ -364,14 +390,17 @@ private:
     /// the caller. Same kernel, transforms and screen as the stored setup, so the values are bitwise the same.
     /// scale (optional, one factor per auxiliary function of the whole set): each value is multiplied by the factor of
     /// its row as it is written (the stored setup passes the Coulomb normalisation, Nov 2026); nullptr = raw values.
+    /// colmap (optional, npair() entries, Nov 19 2026): the column of out is colmap[pairIndex] instead of pairIndex - col0
+    /// (column-compact setup; only columns of kept pairs are looked up).
     void fillRows(const std::vector<int>* pairs, int c0, int c1, double* out, Eigen::Index ld, Eigen::Index col0, long& blocks,
-                  long& skipped, const double* scale = nullptr) const;
+                  long& skipped, const double* scale = nullptr, const Eigen::Index* colmap = nullptr) const;
     /// c = J_n^-1 g with the kept metric factor (Cholesky or eigen).
     Eigen::VectorXd metricSolve(const Eigen::VectorXd& g) const;
     void buildBatched(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc) const;
     void buildFP32(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* Vocc) const;
     /// Stored FP64 tensor, kernel blocked (Claude Generated, Nov 2026): J and K from the density factor V (first npos
     /// columns sign +, the rest sign -); the classic loop is the inline code of build().
+    /// With column-compact storage the same loop on the stored columns only (stageBatchCompact).
     void buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K) const;
     // Local fit (Claude Generated, Oct 2026)
     Eigen::MatrixXd m_Jn;                            ///< local fit: Coulomb-normalised metric (domain blocks)

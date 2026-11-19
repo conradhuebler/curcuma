@@ -301,7 +301,7 @@ bool QMEngine::computeRIMP2(const qmint::MP2Options& opt, qmint::MP2Result& res)
     res.t_ri_setup_ms = setup_ms;
 
     // ---- 2. B[i][a][P] ----
-    const int nrows = (int)ri->tensor().rows();
+    const int nrows = ri->tensorRows();  // either tensor layout (Nov 19 2026)
     const size_t ov = (size_t)o * v;
     const double b_mb = (double)ov * nrows * 8.0 / 1.0e6;
     // Peak host memory (Claude Generated, Oct 25 2026): (Q|ia) X and its transpose B exist together; an own RI setup is
