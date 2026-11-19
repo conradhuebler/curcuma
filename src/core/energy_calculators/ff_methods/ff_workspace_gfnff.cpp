@@ -5261,6 +5261,7 @@ void FFWorkspace::calcHBCoopImpl(int p)
 // PARAM gfnff.hb_qassist; docs/REV_GFNFF_ANION_HB.md). Own energy component FFEnergyComponents::hbq; the HB kernel,
 // its detection and the HB-CN bond modulation are untouched. Per donor-bonded triple A-H...B (cases 2 to 4):
 //   E_t = -K_t F(r_HB) L^m,  K_t = k_acc max(0, -q_B - q_acc0) + k_don max(0, q_H - q_don0)  [raw topology charges]
+//     (opt-in hb_qassist_kcap: K_t = min(K_t, k_cap); opt-in hb_qassist_bounded: F saturates below r_sat, see below)
 //   F = w(r) exp(-alpha (r - r0)),  w = 1/2 (1 + erf(-kn (r - r_cov)/r_cov))  [HB-CN form, exactly 0 beyond 1.22 r_cov]
 //   L = (1 - cos(A-H...B))/2
 // Triples with K_t = 0 (every neutral water / alcohol / amide bond) are not listed, so neutral systems are untouched.
@@ -5275,11 +5276,10 @@ void FFWorkspace::buildHBQAssistTriples()
     for (const auto& hb : m_hbonds) {
         if (hb.case_type < 2)
             continue;
-        double dqB = std::max(0.0, -hb.q_B - m_hbq.q_acc0);
-        double dqH = std::max(0.0, hb.q_H - m_hbq.q_don0);
-        if (m_hbq.dq_acc_max > 0.0) dqB = std::min(dqB, m_hbq.dq_acc_max);  // hb_qassist_bounded (Nov 2026)
-        if (m_hbq.dq_don_max > 0.0) dqH = std::min(dqH, m_hbq.dq_don_max);
-        const double K = m_hbq.k_acc * dqB + m_hbq.k_don * dqH;
+        const double dqB = std::max(0.0, -hb.q_B - m_hbq.q_acc0);
+        const double dqH = std::max(0.0, hb.q_H - m_hbq.q_don0);
+        double K = m_hbq.k_acc * dqB + m_hbq.k_don * dqH;
+        if (m_hbq.k_cap > 0.0) K = std::min(K, m_hbq.k_cap);  // hb_qassist_kcap (Claude Generated, Nov 19, 2026)
         if (K == 0.0)
             continue;
         double dx = m_geometry(hb.j, 0) - m_geometry(hb.k, 0);
@@ -5319,11 +5319,10 @@ void FFWorkspace::exportRevHBCandidates(RevHBCandidates& out) const
         const double qM = (m_hbcoop.k_dd_q != 0.0) ? hb.q_frag_A : 0.0;
         double K = 0.0;   // buildHBQAssistTriples, statement for statement
         if (m_hbq.enabled) {
-            double dqB = std::max(0.0, -hb.q_B - m_hbq.q_acc0);
-            double dqH = std::max(0.0, hb.q_H - m_hbq.q_don0);
-            if (m_hbq.dq_acc_max > 0.0) dqB = std::min(dqB, m_hbq.dq_acc_max);  // hb_qassist_bounded (Nov 2026)
-            if (m_hbq.dq_don_max > 0.0) dqH = std::min(dqH, m_hbq.dq_don_max);
+            const double dqB = std::max(0.0, -hb.q_B - m_hbq.q_acc0);
+            const double dqH = std::max(0.0, hb.q_H - m_hbq.q_don0);
             K = m_hbq.k_acc * dqB + m_hbq.k_don * dqH;
+            if (m_hbq.k_cap > 0.0) K = std::min(K, m_hbq.k_cap);  // hb_qassist_kcap (Claude Generated, Nov 19, 2026)
         }
         out.A.push_back(hb.i);
         out.H.push_back(hb.j);

@@ -1,0 +1,6 @@
+4
+id=ahb21-fluoride-water charge=-1 spin=0 level=n/a source=database:Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset AHB21, structure 2
+F           -1.23638891242469        0.01223899892089        0.00000000000000
+O            1.19756591471928       -0.10808699225716        0.00000000000000
+H            1.41539689966303        0.82701394114129        0.00000000000000
+H            0.13482999027236       -0.08437799420910        0.00000000000000

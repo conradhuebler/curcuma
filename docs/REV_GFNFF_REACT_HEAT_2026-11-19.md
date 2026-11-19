@@ -40,10 +40,11 @@ Topology events are not the energy source: summed dE_jump over the run +1069 (A,
 | PARAM (`-gfnff.`) | change | where it acts |
 |---|---|---|
 | `rev_linear_guard` (+ `rev_linear_guard_angle` 170) | torsion and inversion term x f, f = smoothstep(sin^2 theta / sin^2 170 deg), theta = the angle whose collinearity leaves the dihedral/out-of-plane angle undefined; C1, force -> 0 at the line | `ff_workspace_gfnff.cpp` `linearGuard()`, `calcDihedralsImpl`, `calcExtraTorsionsImpl`, `calcInversionsImpl` (host; the GPU hybrid keeps bonded terms on the host) |
-| `hb_qassist_bounded` (+ `hb_qassist_rsat` 1.5 A) | radial factor continued below r_sat as exp(-alpha (r_sat - r0) + 1 - exp(-alpha (r_sat - r))) (C1, at most e F(r_sat)); excess charges of K clipped at the fitted species (OH- O -0.925, H3O+ H +0.515) | `buildHBQAssistTriples`, `exportRevHBCandidates`, `calcHBQAssistImpl`, CUDA `k_rev_hb_triples` |
+| `hb_qassist_bounded` (+ `hb_qassist_rsat` 1.5 A) | radial factor continued below r_sat as exp(-alpha (r_sat - r0) + 1 - exp(-alpha (r_sat - r))) (C1, at most e F(r_sat)); saturation only since the split below | `calcHBQAssistImpl`, CUDA `k_rev_hb_triples` |
+| `hb_qassist_kcap` (kcal/mol, 0 = off; split of Nov 19, 2026) | K_t = min(K_t, kcap) at every distance | `buildHBQAssistTriples`, `exportRevHBCandidates` (the device kernel receives the capped K) |
 | `rev_react_p1_definite` | a react slot or corner whose Phase-1 block is not positive definite on the fragment-charge constraints (Cholesky of Z^T A Z) is refused like a set outside the repulsion domain | `EEQSolver::calculateTopologyChargesMultiRHS`, `GFNFF::reactParameterSetDefect` |
 
-Plugin ABI 16 -> 17 (RevSettings, HBQAssistParams, EEQSolver members).
+Plugin ABI 16 -> 17 (RevSettings, HBQAssistParams, EEQSolver members); 17 -> 18 with the split (HBQAssistParams).
 
 ## Checks
 
@@ -88,7 +89,7 @@ Rohdaten (nicht versioniert): `_agent_artifacts_2026-11-18/hbq_bounded/` bzw. Sc
   Alle Aenderungen positiv (H-Bruecke schwaecher): +5,91 (BH76/hoch3fcomp1), +5,46 (AHB21/2), +2,49, +1,29, +1,07, +0,81, +0,57, +0,32 (AHB21), +0,17 (WATER27). hbq-Tripel treten nur in 25 von 2972 Strukturen auf.
 - **Zwei gekoppelte Anteile:** (a) die K-Begrenzung wirkt bei **jedem** Abstand auf Halogenid-Akzeptoren (F-, Cl-: Topologieladung -1,0, K = 12,8 -> 10,4 kcal/mol, 11 von 11 Tripeln; 7 Strukturen, r = 1,59 bis 3,7 A);
   die Fit-Spezies sind OH- und H3O+, F-/Cl- sind nicht gefittet; (b) die Saettigung unterhalb r_sat = 1,5 A trifft nur 4 Strukturen (r = 1,359 bis 1,456 A). Nicht strikt additiv.
-  Offen: die K-Obergrenze liegt in der Messung bei 10,4 kcal/mol, der react-Agent nannte "im Fit hoechstens 18,5"; nicht aufgeloest.
+  Aufgeloest im Abschnitt "Trennung" unten: der alte Schalter klippte die beiden Ueberschussladungen einzeln (Akzeptor <= 10,4, Donor <= 8,05 kcal/mol), 18,45 ist deren Summe.
 - **MAD (kcal/mol, n = Reaktionen; gfnff / Standard / Standard + bounded / ALL / ALL + bounded / ohne hbq):** AHB21 (21) 10,319 / 11,084 / 11,511 / 8,751 / 9,238 / 14,399; BH76 (76) 48,496 / 43,249 / 43,327 / 35,352 / 35,430 / 43,574;
   BH76RC (30) 49,071 / 55,671 / 55,868 / 47,028 / 47,225 / 56,496; WATER27 (27) 21,372 / 8,669 / 8,663 / 6,762 / 6,756 / 16,989. Alle uebrigen Saetze und der Zucker-Spearman aendern sich nicht (auf 3 Stellen 0,000).
   Regel B: 3 Verletzungen (AHB21 +0,43, BH76RC +0,20, BH76 +0,08). Ohne `hbq` aendern sich 23 Strukturen, Maximum 29,6 kcal/mol: der Term selbst ist wichtig, die Aenderung durch den Schalter klein.
@@ -96,3 +97,50 @@ Rohdaten (nicht versioniert): `_agent_artifacts_2026-11-18/hbq_bounded/` bzw. Sc
   eine reine Saettigungsvariante mit r_sat <= 1,25 A haette statisch keine Wirkung. Analytisch (nicht gemessen) ist der Radialfaktor bei r = 0,57 A ungebunden 16,99, bei r_sat 1,0 / 1,25 / 1,5 / 2,0 A 10,42 / 6,10 / 3,31 / 0,89; ob r_sat = 1,25 A die react-Mulde ausreichend begrenzt, ist nicht gemessen.
 - Nicht geprueft: periodische Systeme, GPU-Kernel, MD, Optimierungen, Gradienten, Metalle, Einzelschalter von ALL einzeln mit dem Schalter. Default-Entscheidung beim Betreiber.
 
+
+## Trennung: `hb_qassist_bounded` (Saettigung) und `hb_qassist_kcap` (K-Obergrenze) (19.11.2026)
+
+🤖 AI-generated, ⚙️ machine-tested. Der Schalter `hb_qassist_bounded` von 208ec2a1 koppelte zwei Dinge; seit der Trennung:
+`-gfnff.hb_qassist_bounded true` (+ `hb_qassist_rsat`, 1,5 A) = nur die Saettigung des Radialfaktors (`calcHBQAssistImpl`, CUDA `k_rev_hb_triples`);
+`-gfnff.hb_qassist_kcap <kcal/mol>` (Default 0 = aus) = K_t = min(K_t, kcap) bei jedem Abstand (`buildHBQAssistTriples`, `exportRevHBCandidates`; der Kernel erhaelt das begrenzte K).
+Namen ohne Alias (der Schalter war einen Tag alt, ohne Nutzer); wer den alten gekoppelten Schalter will: `hb_qassist_bounded true` + `hb_qassist_kcap 10.4`. Plugin-ABI 17 -> 18 (HBQAssistParams).
+
+- **K-Widerspruch 10,4 gegen 18,5:** der alte Code (gfnff_method.cpp, 208ec2a1) klippte die beiden Ueberschussladungen einzeln, dq_B <= 0,925 - 0,60 = 0,325 (K_acc <= 32 x 0,325 = 10,4 kcal/mol, OH-) und dq_H <= 0,515 - 0,40 = 0,115 (K_don <= 70 x 0,115 = 8,05, H3O+);
+  18,45 ist die Summe und wird nur erreicht, wenn Akzeptor und Donor-H zugleich ueber den Fit-Spezies liegen (react-Ladungen). Statisch gibt es nur Halogenid-Akzeptoren ohne Donor-Ueberschuss: dort wirkt 10,4.
+  Die neue Obergrenze ist eine Summe (eine Zahl), nicht zwei Ladungsgrenzen; 10,4 = groesstes K einer gefitteten Spezies.
+- **Bitgleich bei beiden aus:** `-sp -dump_gradient` 16 Strukturen x gfnff/revgfnff, 1 Thread: 32/32 md5 = `release_cuda3`; 2972/2972 Energien = Standardarm der Vormessung (8 Stellen).
+- **Statisch (n = 2972, Standard revgfnff; geaenderte Strukturen > 1e-6 Eh; MAD kcal/mol AHB21 21 / BH76 76 / BH76RC 30 / WATER27 27 Reaktionen):**
+
+| Arm | geaendert | groesste Aenderung | AHB21 | BH76 | BH76RC | WATER27 |
+|---|---:|---|---:|---:|---:|---:|
+| beide aus | 0 | - | 11,084 | 43,249 | 55,671 | 8,669 |
+| Saettigung r_sat 1,0 / 1,25 | 0 / 0 (2972/2972 bitgleich in 8 Stellen) | - | 11,084 | 43,249 | 55,671 | 8,669 |
+| Saettigung 1,5 | 4 | BH76/hoch3fcomp1 +1,570 | 11,204 | 43,270 | 55,723 | 8,663 |
+| Saettigung 2,0 | 18 | BH76/hoch3fcomp1 +15,000 | 12,461 | 43,446 | 56,171 | 10,815 |
+| kcap 10,4 | 7 | BH76/hoch3fcomp1 +4,638 | 11,402 | 43,310 | 55,826 | 8,669 |
+| kcap 18,45 | 0 | - | 11,084 | 43,249 | 55,671 | 8,669 |
+| beide (1,5 + 10,4) | 9 = alter Schalter (2972/2972 gleich) | BH76/hoch3fcomp1 +5,914 | 11,511 | 43,327 | 55,868 | 8,663 |
+
+  Alle uebrigen Saetze aendern sich in keinem Arm um mehr als 0,0005 kcal/mol MAD.
+- **react, Fall B** (M2/fa2/2000 K/r4, dt 0,25 mit ausgeliefertem Cap, n = 1 je Variante; T_max, kleinstes E_hbq eines Tripels):
+  aus 9,8e7 K (8,49 ps, E_hbq -13,5 Eh bei r 0,069 A, K 135); Saettigung allein r_sat 1,0 / 1,25 / 1,5: 163047 / 50433 / 36957 K, E_hbq -2,91 / -1,41 / -0,77 Eh, K 175 / 160 / 194 kcal/mol;
+  kcap 10,4 allein 5500 K, kcap 18,45 allein 5683 K; Saettigung 1,0 / 1,25 / 1,5 + kcap 10,4: 5467 / 5467 / 7040 K; mit `rev_linear_guard` + `rev_react_p1_definite` (LP) 5087 K mit und ohne Saettigung (kein hbq-Tripel).
+  Die react-Ladungen treiben K weit ueber den Fit (bis 194 kcal/mol); die Saettigung allein begrenzt die Mulde nicht, die K-Obergrenze schon.
+- **react, Hauptzelle** fa2/2000 K, M2 und M6, r0-r5, dt 0,25 / 0,125 / 0,0625, `-md.rev_dt_cap 0` (n = 36 je Variante; Laeufe mit T_max > 10000 K):
+
+| Variante | > 5 T | T_max max (K) | kleinstes E_hbq (Eh), K (kcal/mol) |
+|---|---:|---:|---|
+| aus | 2 (M2 r3 dt 0,25 = Fall C; M6 r0 dt 0,0625 = Fall A) | 1,0e7 | -0,07, 11,3 |
+| Saettigung 1,0 / 1,25 / 1,5 | 2 / 2 / 1 | 1,0e7 / 1,0e7 / 18039 | -0,07 / -0,06 / -0,04 |
+| kcap 10,4; Saettigung 1,25 + kcap 10,4 | 1; 1 (Fall C) | 18039 | -0,06, 10,4 |
+| LP | 1 (M6 r1 dt 0,125, hbq) | 41698 | -2,22, 50,1 |
+| Saettigung 1,0 / 1,25 / 1,5 + LP | 1 / 1 / 1 (M6 r1 dt 0,125) | 27782 / 35037 / 18154 | -0,79 / -0,80 / -0,42, K 50-101 |
+| kcap 10,4 + LP; + Saettigung 1,25; + Saettigung 1,5 | 0 / 0 / 0 | 8890 | -0,09 / -0,08 / -0,05, 10,4 |
+
+  Ergebnis (Messung, kein Default-Vorschlag): bei keinem r_sat <= 1,5 A begrenzt die Saettigung allein die react-Mulde (Fall B und M6 r1 dt 0,125 bleiben ueber 5 T);
+  ein statisch bitgleiches r_sat (<= 1,25 A) genuegt nicht. Wirksam ist die K-Obergrenze; statisch kostet sie bei 10,4 die Halogenid-Akzeptoren (7 Strukturen, AHB21 +0,318 MAD), bei 18,45 nichts (0 von 2972), in Fall B wirkt auch 18,45 (5683 K, n = 1).
+  Die gekoppelte Variante (Saettigung 1,5 + kcap 10,4) ist statisch gleich dem alten Schalter, in react nicht zwingend: die alte Ladungsklippung liess bis 18,45 zu (Fall B alt 5467 K, neu 7040 K, n = 1).
+- **Gates:** FD (h 1e-3 A, alle 3N, r_sat 3,0 + kcap 8, beide aktiv): AHB21/2 6,4e-6, WATER27/OHmH2O3 3,4e-6, BH76/hoch3fcomp1 5,1e-6 Eh/A (ohne Schalter 6,5e-6 / 3,3e-6 / 5,2e-6).
+  CPU = CUDA (`-gpu cuda -gpu_strict true`, hbq auf dem Geraet, 4 Strukturen x {aus, Saettigung, kcap, beide}): |dE| <= 5,0e-14 Eh, |dg| <= 3,8e-13 Eh/A, kein Fallback.
+  Test `cli_gfnff_16_rev_hbq_bounds` (F-...H2O, neue Bibliotheksstruktur `ahb21-fluoride-water`): je Schalter aus = bitgleich, r_sat 1,25 und kcap 13 wirkungslos, Wirkung von Saettigung (+1,231) und kcap 10,4 (+4,458 kcal/mol), FD.
+- Nicht geprueft: periodische Systeme, andere Systeme als fa2 in react, geladene und solvatisierte Systeme in react, ROCm, Laeufe ueber 20 ps, GPU-react (CPU-Fallback), kcap-Werte zwischen 10,4 und 18,45 in der Hauptzelle.

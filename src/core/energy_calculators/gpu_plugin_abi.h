@@ -59,10 +59,11 @@
 // 16 = Nov 18, 2026, G0 well ionic/ring rules (RevSettings gained well_mixed_hb_min_ring, FFWorkspace four members; Claude Generated).
 // 17 = Nov 19, 2026, react-heat guards (RevSettings gained linear_guard, linear_guard_s2; HBQAssistParams gained r_sat,
 //     dq_acc_max, dq_don_max; EEQSolver gained m_rec_p1_def, m_p1_indef_seen; Claude Generated).
+// 18 = Nov 19, 2026, hb_qassist bounds split (HBQAssistParams: dq_acc_max, dq_don_max replaced by k_cap; Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 17
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 18
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

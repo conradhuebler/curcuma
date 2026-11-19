@@ -152,6 +152,10 @@ set_tests_properties(cli_gfnff_14_rev_well_ionic_ring PROPERTIES TIMEOUT 600 LAB
 # Claude Generated (Nov 18, 2026): transition-metal ligand depth prototype rev_tm_x_depth / rev_tm_l_depth (STAGE3A 2.11)
 add_cli_test(gfnff 15_rev_tm_ligand_depth)
 set_tests_properties(cli_gfnff_15_rev_tm_ligand_depth PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
+# Claude Generated (Nov 19, 2026): hb_qassist bounds as two independent opt-in switches (hb_qassist_bounded = saturation
+# below r_sat, hb_qassist_kcap = K cap) on F-...H2O of AHB21: off bitwise, each alone changes E, FD gate with both active.
+add_cli_test(gfnff 16_rev_hbq_bounds)
+set_tests_properties(cli_gfnff_16_rev_hbq_bounds PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

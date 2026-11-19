@@ -1287,10 +1287,12 @@ public:
         double r0 = 1.6 / 0.52917721067;  ///< Bohr
         int lin_power = 1;
         /// Claude Generated (Nov 2026, opt-in hb_qassist_bounded): r_sat > 0 = the radial factor saturates below r_sat
-        /// (Bohr) instead of growing as exp(alpha (r0 - r)); dq_acc_max / dq_don_max > 0 clip the excess charges of K
-        /// at the fitted range. 0 = the former unbounded term.
+        /// (Bohr) instead of growing as exp(alpha (r0 - r)). 0 = the former unbounded radial factor.
         double r_sat = 0.0;
-        double dq_acc_max = 0.0, dq_don_max = 0.0;
+        /// Claude Generated (Nov 19, 2026, opt-in hb_qassist_kcap): k_cap > 0 = K_t = min(K_t, k_cap) (Eh), applied where
+        /// K_t is formed (buildHBQAssistTriples, exportRevHBCandidates; the device kernel receives the capped K).
+        /// 0 = the former K. Independent of r_sat.
+        double k_cap = 0.0;
     };
     void setHBQAssist(const HBQAssistParams& p) { m_hbq = p; }
     const HBQAssistParams& hbQAssist() const { return m_hbq; }

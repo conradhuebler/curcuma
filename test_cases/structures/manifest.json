@@ -221,6 +221,26 @@
    "description": "comment line: cyclic hydrogen-bonded acetic acid dimer"
   },
   {
+   "id": "ahb21-fluoride-water",
+   "class": "clusters",
+   "file": "clusters/ahb21-fluoride-water.xyz",
+   "format": "xyz",
+   "formula": "FH2O",
+   "natoms": 4,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 506,
+   "sha256": "5fe24b83d76cca09f297f1888bbc1768c6971db87b41d5846b54054dad7aa4ba",
+   "provenance": {
+    "kind": "database",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset AHB21, structure 2",
+    "description": "F-...H2O (4 atoms, q -1) of GMTKN55 AHB21; halide acceptor at r(H...F) 1.375 A for hb_qassist_bounded / hb_qassist_kcap tests"
+   },
+   "notes": "Copied unchanged from test_cases/GMTKN55-testset/AHB21/2/struc.xyz (scripts/fetch_testset.py fetch gmtkn55)"
+  },
+  {
    "id": "ammonia.alt1",
    "class": "small",
    "file": "small/ammonia.alt1.xyz",

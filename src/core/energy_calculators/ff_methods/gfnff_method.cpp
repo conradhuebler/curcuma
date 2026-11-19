@@ -5958,13 +5958,19 @@ bool GFNFF::initializeForceField()
             qp.alpha = m_parameters.value("hb_qassist_alpha", 2.75) * CurcumaUnit::Length::BOHR_TO_ANGSTROM;  // 1/A -> 1/Bohr
             qp.r0 = m_parameters.value("hb_qassist_r0", 1.6) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
             qp.lin_power = m_parameters.value("hb_qassist_lin_power", 1);
-            // Claude Generated (Nov 2026): keep the term inside the range it was fitted on (docs/REV_GFNFF_REACT_HEAT_2026-11-19.md)
+            // Claude Generated (Nov 2026, split Nov 19, 2026): two independent opt-in bounds of the term
+            // (docs/REV_GFNFF_REACT_HEAT_2026-11-19.md): hb_qassist_bounded saturates the radial factor below r_sat,
+            // hb_qassist_kcap caps K_t at every distance. Fallbacks = PARAM defaults (false, 1.5 A, 0 = off).
             if (m_parameters.value("hb_qassist_bounded", false)) {
                 qp.r_sat = m_parameters.value("hb_qassist_rsat", 1.5) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
-                qp.dq_acc_max = std::max(0.0, 0.925 - qp.q_acc0);  // OH- O, the most negative fitted acceptor
-                qp.dq_don_max = std::max(0.0, 0.515 - qp.q_don0);  // H3O+ H, the most positive fitted donor
                 if (!(qp.r_sat > 0.0) || !std::isfinite(qp.r_sat))
                     throw std::runtime_error("GFN-FF: hb_qassist_rsat must be positive");
+            }
+            {
+                const double kcap = m_parameters.value("hb_qassist_kcap", 0.0);
+                if (!std::isfinite(kcap) || kcap < 0.0)
+                    throw std::runtime_error("GFN-FF: hb_qassist_kcap must be >= 0 (kcal/mol; 0 = off)");
+                qp.k_cap = kcap / kcal;
             }
             if (qp.enabled && (!std::isfinite(qp.k_acc) || !std::isfinite(qp.k_don) || !std::isfinite(qp.q_acc0) || !std::isfinite(qp.q_don0)
                     || !std::isfinite(qp.alpha) || !std::isfinite(qp.r0) || qp.lin_power < 0))
