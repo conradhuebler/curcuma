@@ -3745,10 +3745,18 @@ bool GFNFF::rebuildReactiveTopology()
         return false;
     }
     GFNFFParameterSet ff_params;
-    try {
-        ff_params = generateGFNFFParameterSet();
-    } catch (const std::exception& e) {
-        CurcumaLogger::error(std::string("REACT rebuild: parameter generation failed, keeping the previous topology: ") + e.what());
+    // Nov 19, 2026: one rollback for a failed and for a non-representable slot set. With a pending transition,
+    // prepareTransitionCorners() has already appended the new corners' bookkeeping; it is cut back to the corners in
+    // flight (before, the exception path left it one transition ahead: "corner bookkeeping out of step" at the next event).
+    auto rollback = [&]() {
+        if (m_rev_pending) {
+            const size_t n_old = size_t(1) << (m_workspace ? m_workspace->transitions().size() : 0);
+            if (m_rev_corner_bonds.size() > n_old)
+                m_rev_corner_bonds.resize(n_old);
+            if (m_rev_corner_eeq.size() > n_old)
+                m_rev_corner_eeq.resize(n_old);
+            m_rev_pending = false;
+        }
         m_forced_bonds = old_bonds;
         m_react_bonds = old_bonds;
         m_cached_bond_list.reset();
@@ -3756,6 +3764,17 @@ bool GFNFF::rebuildReactiveTopology()
         m_static_topology_valid = false;
         if (!m_react_events.empty())
             m_react_events.pop_back();
+    };
+    try {
+        ff_params = generateGFNFFParameterSet();
+    } catch (const std::exception& e) {
+        CurcumaLogger::error(std::string("REACT rebuild: parameter generation failed, keeping the previous topology: ") + e.what());
+        rollback();
+        return false;
+    }
+    if (const std::string why = reactParameterSetDefect(ff_params); !why.empty()) {
+        CurcumaLogger::warn("REACT rebuild: topology not representable, keeping the previous topology: " + why);
+        rollback();
         return false;
     }
 
@@ -18243,6 +18262,51 @@ void GFNFF::revApplyPhase1Sqe(TopologyInfo& topo) const
     m_eeq_solver->invalidateMatrixCache();
 }
 
+// Claude Generated (Nov 19, 2026; docs/REV_GFNFF_REACT_NAN_2026-11-19.md): can a react topology be parametrised?
+//
+// The react scan and the stage-1b corner products (2^k corners for k concurrent transitions) can produce bond graphs that
+// no geometry has - measured in react MD at 2000 K: three H each bonded to BOTH N of a formamide dimer, three H each
+// bonded to both O and N of NH3...H2O. Their Phase-1 topological EEQ gives charges far outside the chemical range
+// (q -3.76 / +6.40 and -3.14 / +1.49; the Coulomb block of the first is indefinite, smallest eigenvalue -1.5e-2), and
+// the non-bonded repulsion exponent of GFN-FF,
+//     alpha_n(ij) = sqrt( repan_i (1 + q_i qrepscal) fn_i  *  repan_j (1 + q_j qrepscal) fn_j ) ff_ij
+// (Spicher & Grimme, Angew. Chem. Int. Ed. 59 (2020) 15665; gfnff_ini.f90, generateRepulsionPairsNative), is not
+// defined for q_i < -1/qrepscal = -2.87: the square root of a negative number is NaN, and one NaN pair makes the energy
+// and the gradient of the whole step NaN (also through a corner of blend weight 0, since 0 * NaN = NaN). Such a set is
+// therefore not adopted: the callers treat it like a failed parameter generation (keep the previous topology; the
+// change is re-detected at the next scan). Every parameter set inside the domain passes unchanged, so a run that never
+// meets such a graph is bitwise what it was.
+std::string GFNFF::reactParameterSetDefect(const GFNFFParameterSet& p) const
+{
+    const double qrepscal = T().gen.qrepscal;
+    for (int i = 0; i < p.topology_charges.size(); ++i) {
+        const double q = p.topology_charges(i);
+        if (!std::isfinite(q) || !(1.0 + q * qrepscal > 0.0))
+            return fmt::format("Phase-1 charge of atom {} is {:.4f}, outside the domain q > {:.3f} of the repulsion exponent",
+                               i + 1, q, -1.0 / qrepscal);
+    }
+    for (int i = 0; i < p.eeq_charges.size(); ++i)
+        if (!std::isfinite(p.eeq_charges(i)))
+            return fmt::format("EEQ charge of atom {} is not finite", i + 1);
+    auto rep_ok = [](const GFNFFRepulsion& r) {
+        return std::isfinite(r.alpha) && std::isfinite(r.repab) && std::isfinite(r.alpha_b) && std::isfinite(r.repab_b)
+               && std::isfinite(r.alpha_n) && std::isfinite(r.repab_n);
+    };
+    for (const auto& r : p.bonded_repulsions)
+        if (!rep_ok(r))
+            return fmt::format("bonded repulsion parameter of {}-{} is not finite", r.i + 1, r.j + 1);
+    for (const auto& r : p.nonbonded_repulsions)
+        if (!rep_ok(r))
+            return fmt::format("non-bonded repulsion parameter of {}-{} is not finite", r.i + 1, r.j + 1);
+    for (const auto& b : p.bonds)
+        if (!(std::isfinite(b.fc) && std::isfinite(b.exponent) && std::isfinite(b.r0_ij)))
+            return fmt::format("bond parameter of {}-{} is not finite", b.i + 1, b.j + 1);
+    for (const auto& a : p.angles)
+        if (!(std::isfinite(a.fc) && std::isfinite(a.theta0_ijk)))
+            return fmt::format("angle parameter of {}-{}-{} is not finite", a.i + 1, a.j + 1, a.k + 1);
+    return std::string();
+}
+
 void GFNFF::appendFadingWells(GFNFFParameterSet& params) const
 {
     // fading wells (broken bonds) and the wells of forming transitions in flight: a corner
@@ -18314,6 +18378,11 @@ bool GFNFF::prepareTransitionCorners(std::vector<GFNFFParameterSet>& out)
         out[mk].hbond_enabled = m_parameters.value("hbond", true);
         out[mk].repulsion_enabled = m_parameters.value("repulsion", true);
         out[mk].coulomb_enabled = m_parameters.value("coulomb", true);
+        // Nov 19, 2026: a corner outside the domain of the parameter formulas drops the transition (react-MD NaN)
+        if (const std::string why = reactParameterSetDefect(out[mk]); !why.empty()) {
+            CurcumaLogger::warn("REACT stage 1b: corner topology not representable, transition dropped: " + why);
+            return false;
+        }
         appendFadingWells(out[mk]);
         new_eeq[mk] = captureCornerEEQ();
     }

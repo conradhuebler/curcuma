@@ -3270,6 +3270,10 @@ private:
     /// spread uniformly). Falls back to the initialisation rule when no charges exist yet.
     CornerEEQ captureCornerEEQ(bool corner_generation = true);
     bool prepareTransitionCorners(std::vector<GFNFFParameterSet>& out); ///< generate the new corners except the all-ones one
+    /// Claude Generated (Nov 19, 2026): empty if a react parameter set (slot or stage-1b corner) is inside the domain of
+    /// the GFN-FF parameter formulas (Phase-1 charges q > -1/qrepscal, every repulsion/bond/angle parameter finite),
+    /// else the reason. A set outside it is not adopted (react-MD NaN, docs/REV_GFNFF_REACT_NAN_2026-11-19.md).
+    std::string reactParameterSetDefect(const GFNFFParameterSet& p) const;
     void appendFadingWells(GFNFFParameterSet& params) const;
     bool removeOrphanFadingWells(); ///< 5c: regenerate the slot list when it carries a fading well the scan has dropped
     void installCornerPrepare();                   ///< per-corner EEQ solve callback into the workspace

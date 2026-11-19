@@ -338,6 +338,10 @@ set_tests_properties(cli_simplemd_21_gfnff_rev_dt_cap PROPERTIES TIMEOUT 300 LAB
 # docs/REV_GFNFF_STAGE3A.md): caffeine stops rattling, trimethylene still closes C1-C3, switch-off control rattles.
 add_cli_test(simplemd 22_gfnff_rev_bo13_valence)
 set_tests_properties(cli_simplemd_22_gfnff_rev_bo13_valence PROPERTIES TIMEOUT 300 LABELS "simplemd;gfnff;react;rev")
+# Claude Generated (Nov 19, 2026): react MD refuses a topology outside the domain of the GFN-FF parameter formulas
+# (Phase-1 charge q < -1/qrepscal made the repulsion exponent NaN; docs/REV_GFNFF_REACT_NAN_2026-11-19.md)
+add_cli_test(simplemd 23_gfnff_rev_react_nan)
+set_tests_properties(cli_simplemd_23_gfnff_rev_react_nan PROPERTIES TIMEOUT 120 LABELS "simplemd;gfnff;react;rev")
 add_cli_test(simplemd 15_csv_output)
 set_tests_properties(cli_simplemd_15_csv_output PROPERTIES TIMEOUT 120 LABELS "simplemd;uff;csv")
 
