@@ -157,6 +157,9 @@ Evidence: `test_cases/revgfnff_pw_md/5c/` (REPORT_5c.md, verify/STATUS.md; untra
 - **Fix** (default `true`; `false` = legacy, bit-identical to the previous binary): fading wells
   (`Bond::rev_fading`) are multiplied by w in every well form, gradient as in the Gauss branch;
   `removeOrphanFadingWells()` regenerates the slot list at ntr 0 when it carries a dropped fading well.
+  The regeneration re-perceives the topology at the current geometry and can re-parametrise unchanged
+  neighbours without an event (Nov 19, 2026, +362 kJ/mol); opt-in `rev_fading_remove_in_place` erases the
+  copy in place instead: [REV_GFNFF_FADING_REMOVAL_2026-11-19.md](REV_GFNFF_FADING_REMOVAL_2026-11-19.md).
 - **Measured** (8 small systems x 1000/2000/3000 K x 6 replicates, dt 0.125 fs, 20 ps): persistent
   geminal H-H 8/144 runs -> 0/144; geminal H-H at H...H >= 1.3 A at some point 30/144 in the base;
   NH3 3000 K Epot_min -330/-333 kJ/mol before the fix. Single points and plain `gfnff` unchanged

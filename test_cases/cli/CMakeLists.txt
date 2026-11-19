@@ -344,6 +344,10 @@ add_cli_test(simplemd 23_gfnff_rev_react_nan)
 set_tests_properties(cli_simplemd_23_gfnff_rev_react_nan PROPERTIES TIMEOUT 120 LABELS "simplemd;gfnff;react;rev")
 add_cli_test(simplemd 24_gfnff_rev_linear_guard)
 set_tests_properties(cli_simplemd_24_gfnff_rev_linear_guard PROPERTIES TIMEOUT 120 LABELS "simplemd;gfnff;react;rev")
+# Claude Generated (Nov 19, 2026): removing a dropped fading well erases only its copy (no re-parametrisation of the
+# neighbours at the current geometry; docs/REV_GFNFF_FADING_REMOVAL_2026-11-19.md)
+add_cli_test(simplemd 25_gfnff_rev_fading_remove)
+set_tests_properties(cli_simplemd_25_gfnff_rev_fading_remove PROPERTIES TIMEOUT 120 LABELS "simplemd;gfnff;react;rev")
 add_cli_test(simplemd 15_csv_output)
 set_tests_properties(cli_simplemd_15_csv_output PROPERTIES TIMEOUT 120 LABELS "simplemd;uff;csv")
 

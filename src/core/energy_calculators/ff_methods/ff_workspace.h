@@ -1125,6 +1125,11 @@ public:
      */
     void rebuildInteractionLists(GFNFFParameterSet&& params);
 
+    /// rev-gfnff react (Claude Generated, Nov 19, 2026; rev_fading_remove_in_place): erase the fading-well copies
+    /// (Bond::rev_fading) of the given canonical (i < j) pairs from the slot bond list and re-partition the bond
+    /// ranges. The caches derived from the list (well-form parameters m_rev_well, the HB ring-rule sets m_hb_near)
+    /// keep their values for the remaining bonds, so the energy changes by the erased terms only. Returns the count.
+    int removeFadingBonds(const std::set<std::pair<int, int>>& pairs);
     void updateHBonds(const std::vector<GFNFFHydrogenBond>& hbonds);
     void updateXBonds(const std::vector<GFNFFHalogenBond>& xbonds);
 

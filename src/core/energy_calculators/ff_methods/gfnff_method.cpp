@@ -18514,6 +18514,34 @@ bool GFNFF::removeOrphanFadingWells()
         m_workspace->setGeometry(m_geometry_bohr);
         e0 = m_workspace->calculate(false);
     }
+    // Claude Generated (Nov 19, 2026; docs/REV_GFNFF_FADING_REMOVAL_2026-11-19.md), opt-in
+    // -gfnff.rev_fading_remove_in_place: erase only the orphaned copies. The bond graph is unchanged by the drop,
+    // but the regeneration below re-perceives the topology at the CURRENT geometry, and its geometry-dependent
+    // perception (GEODEP hybridisation of a 2-coordinate C at 150 degrees or N at lintr, gfnff_ini.f90) can differ
+    // from the geometry the slot was generated at: fa2 2000 K re-parametrised C2-N4/C2-O12 (fc -0.265 -> -0.183,
+    // pi order 1.48 -> 1.30) at w = 0 and Epot jumped by +362 kJ/mol with no react event. Read from the JSON
+    // here (no member: GFNFF layout and plugin ABI unchanged).
+    if (m_parameters.value("rev_fading_remove_in_place", false)) {
+        std::set<std::pair<int, int>> drop;
+        for (const auto& o : orphans)
+            drop.insert({ std::min(o.first, o.second), std::max(o.first, o.second) });
+        m_workspace->removeFadingBonds(drop);
+        if (m_cached_parameter_set) { // keep the JSON-export copy in step with the slot
+            auto& cb = m_cached_parameter_set->bonds;
+            cb.erase(std::remove_if(cb.begin(), cb.end(), [&](const Bond& b) {
+                return b.rev_fading && drop.count({ std::min(b.i, b.j), std::max(b.i, b.j) }) > 0; }), cb.end());
+        }
+        if (diag) {
+            const double e1 = m_workspace->calculate(false);
+            if (CurcumaLogger::get_verbosity() >= 1) {
+                for (const auto& o : orphans)
+                    CurcumaLogger::result(fmt::format("REACT fading well removed in place: {}-{}", o.first + 1, o.second + 1));
+                CurcumaLogger::result(fmt::format("REACT fading-well removal jump {:+.2f} kJ/mol",
+                    (std::isfinite(e0) && std::isfinite(e1)) ? (e1 - e0) * CurcumaUnit::Energy::HARTREE_TO_KJMOL : std::nan("")));
+            }
+        }
+        return true;
+    }
     m_forced_bonds = m_react_bonds;
     m_cached_bond_list.reset();
     m_geometry_tracker.reset();

@@ -53,6 +53,58 @@
 // Reference: Fortran gfnff_engrad.F90:361, gfnff_data_types.f90:88
 // ============================================================================
 
+namespace {
+// Topology stamp of a bond list (pairs in list order), the cache key of the HB ring-rule sets m_hb_near.
+size_t bondListStamp(const std::vector<Bond>& bonds)
+{
+    size_t stamp = bonds.size();
+    for (const auto& b : bonds)
+        stamp = stamp * 1000003u + static_cast<size_t>(b.i) * 7919u + static_cast<size_t>(b.j);
+    return stamp;
+}
+} // namespace
+
+int FFWorkspace::removeFadingBonds(const std::set<std::pair<int, int>>& pairs)
+{
+    // Claude Generated (Nov 19, 2026; docs/REV_GFNFF_FADING_REMOVAL_2026-11-19.md). A dropped fading well has w ~ 0,
+    // so erasing its entry changes its own term by ~0. Two caches are derived from the whole list and would be
+    // rebuilt by the next call because the list changed: the well-form parameters (prepareWellForms(), whose H-O
+    // row reads the oxygen's partners from m_bonds, a fading copy included: fa2/meoh2 M2 -13 kJ/mol on an O-H well
+    // when the copy left) and the HB ring-rule sets (keyed on bondListStamp()). Both keep their values for the
+    // remaining bonds here; they are re-derived at the next regeneration of the slot, whose jump is measured.
+    const size_t n0 = m_bonds.size();
+    std::vector<char> erase(n0, 0);
+    int removed = 0;
+    for (size_t p = 0; p < n0; ++p) {
+        const Bond& b = m_bonds[p];
+        if (b.rev_fading && pairs.count({ std::min(b.i, b.j), std::max(b.i, b.j) }) > 0) {
+            erase[p] = 1;
+            ++removed;
+        }
+    }
+    if (removed == 0)
+        return 0;
+    auto compact = [&](auto& v) {
+        if (v.size() != n0)
+            return;
+        size_t w = 0;
+        for (size_t p = 0; p < n0; ++p)
+            if (!erase[p])
+                v[w++] = v[p];
+        v.resize(w);
+    };
+    const bool keep_near = (m_hb_near_stamp == bondListStamp(m_bonds));
+    compact(m_bonds);
+    compact(m_rev_well);
+    compact(m_rev_well_stamp);
+    if (keep_near)
+        m_hb_near_stamp = bondListStamp(m_bonds);
+    const int T = m_num_threads;
+    for (int t = 0; t < T; ++t)
+        m_partitions[t].bonds = linearRange(m_bonds.size(), t, T);
+    return removed;
+}
+
 void FFWorkspace::computeHBCoordinationNumbers(int p)
 {
     // Only partition 0 runs this — it modifies the shared m_bonds array,
@@ -173,9 +225,7 @@ void FFWorkspace::computeHBCoordinationNumbers(int p)
     // the gradient keeps the dCN entries of the counted contacts only (calcBonds). 0 = every contact (bitwise as before).
     if (m_rev.enabled && m_rev.well_mixed_hb_min_ring > 0) {
         const int depth = m_rev.well_mixed_hb_min_ring - 3;    // skip contacts with dist(D, B) <= depth
-        size_t stamp = m_bonds.size();                         // topology stamp: the bond list itself
-        for (const auto& b : m_bonds)
-            stamp = stamp * 1000003u + static_cast<size_t>(b.i) * 7919u + static_cast<size_t>(b.j);
+        const size_t stamp = bondListStamp(m_bonds);           // topology stamp: the bond list itself
         if (m_hb_near_stamp != stamp || static_cast<int>(m_hb_near.size()) != nat) {
             std::vector<std::vector<int>> adj(nat);
             for (const auto& b : m_bonds)
