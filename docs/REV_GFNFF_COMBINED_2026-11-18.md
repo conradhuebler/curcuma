@@ -65,10 +65,39 @@ K2 wirkt additiv. Die WELL-Teile ionic und Ringregel sind untereinander additiv 
   c2cl4+; alle Ladung +1) tragen 100 % der Summe |R|. PT-Seite: P3 +3,93, Kreuzterm +2,2. Ob die Halogene verbrückend stehen, ist
   nicht geprüft. Folge: PT allein bringt PArel auf 23,26 (gfnff 22,55), mit WELL 28,27; Regel A bleibt um +5,72 verletzt.
 
+## react-MD der kombinierten Schalter (Sonnet-Agent, 4500 Läufe, Rohdaten `md_combined/`)
+
+Protokoll nach `test_cases/revgfnff_pw_md/pw_md_sweep.py` (untracked): 10 Systeme (nh3_3, hf3, w2, w3, w6, w8, fa2, meoh2, acoh2, nh3_h2o;
+alle neutral, bis 24 Atome) x 600/1200/2000 K, react, csvr 10 fs, Seed 42, 20 ps, 6 gepaarte Replikate (r0 unverschoben, r1-5 mit 1e-5 A
+Stoerung), Cluster-Bootstrap ueber 30 Zellen, n = 180 je Arm und dt. Binary md5 `8019c6dbc21c89981a8f1c67b5ef0c0a`, 1 Thread, 0 Laeufe mit rc != 0.
+**Abweichung vom ausgelieferten Verhalten:** `-md.rev_dt_cap 0` in allen Armen (das Binary kappt react-dt auf 0,125 fs bis 1000 K, 0,03125 fs darueber).
+Arme: M0 gfnff, M1 Standard, M2 ALL, M3 ALL ohne WELL, M4 ohne PT, M5 ohne K2, M6 ALL + `rev_over_partner_weight`, M7 Standard + PW, M8/M9 Fading-Well legacy.
+dt 0,0625 nur fuer M0, M1, M2, M6, M7.
+
+- **Die Kampagne vom 17.10.2026 wird nicht reproduziert.** Schlechte Trajektorien (max Epot-Schritt >= 100 kJ/mol) bei dt 0,25: M1 0,006 [0, 0,017] (1/180)
+  gegen alt 0,033; M7 (Standard + PW) 0,011 [0, 0,028] (2/180) gegen alt 0,128 (23/180); das KI schliesst die alten Werte aus. Der NH3-Kollaps ab 2000 K
+  tritt bei `nh3_3` in keinem Arm auf (0/18). Das Kampagnen-Binary (9119a98e) existiert nicht mehr (562 Commits dazwischen); Diagnosearme (Oct-31-Binary,
+  Fading-Well legacy, Onium-Regel und `rev_over_budget` aus) bringen die alten Werte nicht zurueck. **"`rev_over_partner_weight` als Default nicht vertretbar"
+  ist an diesem Binary weder bestaetigt noch widerlegt**; der PW-Effekt zeigt sich nur in der Kombination ALL + PW (M6).
+- **Bad-Anteil (k von 180, dt 0,25 / 0,125 / 0,0625):** M0 0/0/0, M1 1/2/0, M2 4/0/2, M6 1/3/4, M7 2/0/0. Alle bad-Laeufe liegen bei 2000 K, bei 600 und 1200 K gibt es
+  in keinem Arm einen (3017 Laeufe, 2 Kollapsfaelle: M4 hf3_T600 dt 0,125, M8 fa2_T1200 dt 0,125). Gepoolt ueber 3 dt (540 gepaarte, nicht unabhaengige Einheiten): M1 0,006,
+  M2 0,011 (dp +0,006 [-0,007, +0,022]), M6 0,015, M7 0,004.
+- **Kollaps** (NaN, T_max > 5 T oder Epot_min - Epot0 < -150 kJ/mol; operationaler Zaehler, Tautomerie bei fa2/meoh2 nicht ausgeschlossen) bei 2000 K gepoolt (n = 180):
+  M1 0,022 [0, 0,050], M2 0,072 [0, 0,167] (dp +0,050 [0, +0,122]), M6 0,094 [0, 0,200] (dp +0,072), M7 0,033. Betroffen nur `fa2`, `meoh2`, bei M6 auch `nh3_h2o`; nh3_3, hf3, w2,
+  w3, w6, w8: in allen Armen 0; gfnff 0. Nach der vorab festgelegten Regel (dp gegen M1 enthaelt 0 UND Kollapszahl nicht ueber M1) ist kein Arm durchgehend unauffaellig; die Zaehlungen
+  (0 bis 9 je Arm) liegen im Rauschen, die KI-Untergrenze 0 ist ein Randartefakt des Bootstraps.
+- **NaN, zwei lokalisierte Faelle (je n = 1 Lauf, chaotisch):** M2/fa2/2000 K/dt 0,25/r3, im Schritt des Ereignisses "N3-H7 broken" (13913,5 fs) nach einer Kaskade von 363 REACT-Ereignissen
+  (H-Austausch N3/N4, T bis 16761 K); M3 und M4 haben dort kein NaN. M6/nh3_h2o/2000 K, im Schritt "O1-H7 formed" (12064,8 fs, dt 0,25 r0; ebenso dt 0,125 r2, dt 0,0625 r4);
+  M2 und M7 dort ohne NaN. Dazu eine Explosion auf 1e7 K bei M6/fa2/dt 0,0625/r0. Der statische Einzelpunkt vor dem NaN ist unauffaellig (zwischen M1 und M2 unterscheidet sich nur der
+  Bindungsterm, +0,24 bis +0,32 Eh durch WELL); Vermutung: Topologiewechsel im Ereignisschritt, nicht verifiziert.
+- **NVE** (T0 1200 K, dt 0,0625 fs, 2 ps, ohne Thermostat/Wand, n = 1 je Arm und System, 5 Systeme): M1 und M2 |Steigung Etot| <= 3,3e-6 Eh/ps, max Abweichung <= 0,032 kJ/mol, kein NaN.
+- **Nicht geprueft:** K2 (die Systeme haben keine Cl/Br/I-Paare; M5 bitgleich zu M2 in 360/360 Paaren), der ausgelieferte dt-Cap, M3/M4/M5/M8/M9 bei dt 0,0625, Replikatsatz 2 (r6-r11),
+  geladene Systeme, Loesungsmittel, Zelle, GPU, Metalle, offene Schale, Laeufe ueber 20 ps, die Ursache der NaN.
+
 ## Offen
 
 - PArel-Restfall (3 Reaktionen, siehe TODO.md); PX13-Mechanismus nur Vermutung (kein Test mit einzelnen PT-Schaltern auf W0/W1, keine Termzerlegung am hf_n-TS).
-- MD der kombinierten Schalter: in Arbeit (react-MD nach dem Protokoll vom 17.10.2026), Ergebnis noch nicht in diesem Dokument.
+- NaN im react-Ereignisschritt (zwei lokalisierte Fälle, siehe MD-Abschnitt): Ursache nicht gefunden, Untersuchung läuft.
 - Abweichungen zu älteren Dokumenten, nicht erklärt: BH76 hier n = 76 (Ablationsdoku 72; A1 43,25 gegen 44,74), ALK8 n = 8 (STAGE3A 7; gfnff 59,09
   gegen 53,15), der Harness liefert 55 Sätze, nicht 57.
 - Nicht geprüft: periodische Systeme, GPU, Gradienten/FD der kombinierten Fläche, Optimierungen, andere Parameterwerte (P = 8, Ring 7 fest).
