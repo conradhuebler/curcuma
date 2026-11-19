@@ -423,6 +423,13 @@ public:
      * @param qfrag_variants One qfrag vector per desired solve (size nfrag each).
      * @return One charge vector per variant, in order.
      */
+    /// Claude Generated (Nov 2026, opt-in rev_react_p1_definite): when recording is on, every Phase-1 solve tests
+    /// whether its block A_nn is positive definite on the fragment-charge constraint space (Cholesky of Z^T A Z,
+    /// Z = charge-difference basis per fragment); phase1IndefiniteSeen() is true when one solve since the last
+    /// resetPhase1Definiteness() was not. Off: no test, no cost.
+    void setRecordPhase1Definiteness(bool on) { m_rec_p1_def = on; }
+    bool phase1IndefiniteSeen() const { return m_p1_indef_seen; }
+    void resetPhase1Definiteness() { m_p1_indef_seen = false; }
     std::vector<Vector> calculateTopologyChargesMultiRHS(
         const std::vector<int>& atoms,
         const Matrix& geometry_bohr,
@@ -867,6 +874,9 @@ public:
                    ? m_eeq_distance_cutoff_override
                    : m_config.get<double>("eeq_distance_cutoff", 0.0);
     }
+
+    bool m_rec_p1_def = false;     ///< rev_react_p1_definite (Nov 2026)
+    bool m_p1_indef_seen = false;
 
 private:
     // ===== rev-gfnff stage 2: split-charge (SQE) context (Claude Generated, Sep 2026) =====

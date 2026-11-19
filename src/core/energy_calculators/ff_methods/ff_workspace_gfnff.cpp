@@ -903,6 +903,43 @@ void FFWorkspace::calcAnglesImpl(FFAccumulator& acc, const std::vector<Angle>& l
 // Reference: Fortran gfnff_engrad.F90:1041-1122
 // ============================================================================
 
+/* Claude Generated (Nov 2026, rev-gfnff, opt-in rev_linear_guard; docs/REV_GFNFF_REACT_HEAT_2026-11-19.md).
+ * Linear-angle guard of the torsion and inversion terms. A dihedral angle is undefined when three consecutive
+ * atoms of its quartet are collinear (|v1 x v2| = 0), an out-of-plane angle when the centre lies on the line of
+ * two neighbours (|re x rd| = 0). The GFN-FF energy V (1 + cos(n (phi - phi0) + pi)) is bounded but jumps across
+ * that line, and d phi / d r grows as 1 / (r sin theta) (gfnff_helpers.f90 dphidr, domegadr: same form), so the
+ * force is unbounded while the energy is not. The reference never builds such a term: chktors (gfnff_ini2.f90)
+ * drops a torsion with a bond angle above 170 degrees at set-up, and static topologies do not reach the line.
+ * With react topologies at high temperature it is reached (measured: N-C-O at 179.998 degrees, 2.8e3 Eh/A).
+ * The guard is the continuous form of chktors: the term is multiplied by
+ *     f(s2) = 1 for s2 >= s2a,   f = 3 u^2 - 2 u^3, u = s2 / s2a, below,
+ * s2 = sin^2 of the angle between a and b, s2a = sin^2(rev_linear_guard_angle). f is C1 at s2a, and the force
+ * f dE/dphi dphi/dr ~ u^2 / sin theta stays bounded (-> 0) at the line. Returns f and df/da, df/db. */
+namespace {
+struct LinearGuard {
+    double f = 1.0;
+    Eigen::Vector3d da = Eigen::Vector3d::Zero(), db = Eigen::Vector3d::Zero();
+};
+inline LinearGuard linearGuard(const Eigen::Vector3d& a, const Eigen::Vector3d& b, double s2a)
+{
+    LinearGuard g;
+    const double aa = a.squaredNorm(), bb = b.squaredNorm(), ab = a.dot(b);
+    if (aa <= 0.0 || bb <= 0.0)
+        return g;
+    const double c2 = ab * ab / (aa * bb);
+    const double s2 = 1.0 - c2;
+    if (s2 >= s2a)
+        return g;
+    const double u = std::max(s2, 0.0) / s2a;
+    g.f = u * u * (3.0 - 2.0 * u);
+    const double dfds2 = 6.0 * u * (1.0 - u) / s2a;
+    // ds2/da = -d(c2)/da, c2 = ab^2 / (aa bb)
+    g.da = -dfds2 * ((2.0 * ab / (aa * bb)) * b - (2.0 * c2 / aa) * a);
+    g.db = -dfds2 * ((2.0 * ab / (aa * bb)) * a - (2.0 * c2 / bb) * b);
+    return g;
+}
+} // namespace
+
 template <bool VIRIAL>
 void FFWorkspace::calcDihedralsImpl(FFAccumulator& acc, const std::vector<Dihedral>& list, std::pair<int, int> range)
 {
@@ -1012,7 +1049,19 @@ void FFWorkspace::calcDihedralsImpl(FFAccumulator& acc, const std::vector<Dihedr
         }
         double damp = damp_ij * damp_jk * damp_kl;
 
-        acc.energy.dihedral += energy * damp;
+        // rev_linear_guard (Claude Generated, Nov 2026): see linearGuard(); off or f = 1: the former statements
+        LinearGuard lg1, lg2;
+        double lgF = 1.0;
+        if (m_rev.enabled && m_rev.linear_guard) {
+            lg1 = linearGuard(rj - ri, rk - rj, m_rev.linear_guard_s2);
+            lg2 = linearGuard(rk - rj, rl - rk, m_rev.linear_guard_s2);
+            lgF = lg1.f * lg2.f;
+        }
+        const bool lg_on = lgF < 1.0;
+        if (lg_on)
+            acc.energy.dihedral += energy * damp * lgF;
+        else
+            acc.energy.dihedral += energy * damp;
 
         if (m_do_gradient) {
             double dEdphi = -V * n * std::sin(c1) * damp;
@@ -1023,6 +1072,13 @@ void FFWorkspace::calcDihedralsImpl(FFAccumulator& acc, const std::vector<Dihedr
                 rows.add(dih.j, rj, acc.gradient);
                 rows.add(dih.k, rk, acc.gradient);
                 rows.add(dih.l, rl, acc.gradient);
+            }
+            Eigen::Matrix<double, 4, 3> lg_snap;
+            if (lg_on) {
+                lg_snap.row(0) = acc.gradient.row(dih.i);
+                lg_snap.row(1) = acc.gradient.row(dih.j);
+                lg_snap.row(2) = acc.gradient.row(dih.k);
+                lg_snap.row(3) = acc.gradient.row(dih.l);
             }
             // derivate.row() is 1×3: no .transpose() needed for row() +=
             acc.gradient.row(dih.i) += dEdphi * derivate.row(0);
@@ -1058,6 +1114,18 @@ void FFWorkspace::calcDihedralsImpl(FFAccumulator& acc, const std::vector<Dihedr
                     acc.gradient.row(dih.l) += g3.transpose();
                     acc.gradient.row(rev_extra_l) -= g3.transpose();
                 }
+            }
+            if (lg_on) { // rev_linear_guard: scale the term's own gradient by F, add E dF/dr (all four atoms distinct)
+                const int lg_at[4] = { dih.i, dih.j, dih.k, dih.l };
+                for (int q = 0; q < 4; ++q)
+                    acc.gradient.row(lg_at[q]) = lg_snap.row(q) + lgF * (acc.gradient.row(lg_at[q]) - lg_snap.row(q));
+                const double E0 = energy * damp;
+                const Eigen::Vector3d g1a = E0 * lg2.f * lg1.da, g1b = E0 * lg2.f * lg1.db;
+                const Eigen::Vector3d g2a = E0 * lg1.f * lg2.da, g2b = E0 * lg1.f * lg2.db;
+                acc.gradient.row(dih.i) -= g1a.transpose();
+                acc.gradient.row(dih.j) += (g1a - g1b - g2a).transpose();
+                acc.gradient.row(dih.k) += (g1b + g2a - g2b).transpose();
+                acc.gradient.row(dih.l) += g2b.transpose();
             }
             if constexpr (VIRIAL)
                 rows.finish(acc.gradient, acc.virial.dihedral);
@@ -1179,7 +1247,19 @@ void FFWorkspace::calcExtraTorsionsImpl(FFAccumulator& acc, const std::vector<Di
         }
         double damp = damp_ij * damp_jk * damp_kl;
 
-        acc.energy.dihedral += energy * damp;
+        // rev_linear_guard (Claude Generated, Nov 2026): see linearGuard(); off or f = 1: the former statements
+        LinearGuard lg1, lg2;
+        double lgF = 1.0;
+        if (m_rev.enabled && m_rev.linear_guard) {
+            lg1 = linearGuard(rj - ri, rk - rj, m_rev.linear_guard_s2);
+            lg2 = linearGuard(rk - rj, rl - rk, m_rev.linear_guard_s2);
+            lgF = lg1.f * lg2.f;
+        }
+        const bool lg_on = lgF < 1.0;
+        if (lg_on)
+            acc.energy.dihedral += energy * damp * lgF;
+        else
+            acc.energy.dihedral += energy * damp;
 
         if (m_do_gradient) {
             double dEdphi = -V * n * std::sin(c1) * damp;
@@ -1189,6 +1269,13 @@ void FFWorkspace::calcExtraTorsionsImpl(FFAccumulator& acc, const std::vector<Di
                 rows.add(dih.j, rj, acc.gradient);
                 rows.add(dih.k, rk, acc.gradient);
                 rows.add(dih.l, rl, acc.gradient);
+            }
+            Eigen::Matrix<double, 4, 3> lg_snap;
+            if (lg_on) {
+                lg_snap.row(0) = acc.gradient.row(dih.i);
+                lg_snap.row(1) = acc.gradient.row(dih.j);
+                lg_snap.row(2) = acc.gradient.row(dih.k);
+                lg_snap.row(3) = acc.gradient.row(dih.l);
             }
             // derivate.row() is 1×3: no .transpose() needed for row() +=
             acc.gradient.row(dih.i) += dEdphi * derivate.row(0);
@@ -1219,6 +1306,18 @@ void FFWorkspace::calcExtraTorsionsImpl(FFAccumulator& acc, const std::vector<Di
                     acc.gradient.row(dih.l) += g3.transpose();
                     acc.gradient.row(rev_extra_l) -= g3.transpose();
                 }
+            }
+            if (lg_on) { // rev_linear_guard: scale the term's own gradient by F, add E dF/dr (all four atoms distinct)
+                const int lg_at[4] = { dih.i, dih.j, dih.k, dih.l };
+                for (int q = 0; q < 4; ++q)
+                    acc.gradient.row(lg_at[q]) = lg_snap.row(q) + lgF * (acc.gradient.row(lg_at[q]) - lg_snap.row(q));
+                const double E0 = energy * damp;
+                const Eigen::Vector3d g1a = E0 * lg2.f * lg1.da, g1b = E0 * lg2.f * lg1.db;
+                const Eigen::Vector3d g2a = E0 * lg1.f * lg2.da, g2b = E0 * lg1.f * lg2.db;
+                acc.gradient.row(dih.i) -= g1a.transpose();
+                acc.gradient.row(dih.j) += (g1a - g1b - g2a).transpose();
+                acc.gradient.row(dih.k) += (g1b + g2a - g2b).transpose();
+                acc.gradient.row(dih.l) += g2b.transpose();
             }
             if constexpr (VIRIAL)
                 rows.finish(acc.gradient, acc.virial.dihedral);
@@ -1346,7 +1445,16 @@ void FFWorkspace::calcInversionsImpl(FFAccumulator& acc, const std::vector<Inver
             dEdomega = -2.0 * V * std::sin(omega) * diff * damp;
         }
 
-        acc.energy.inversion += et * damp;
+        // rev_linear_guard (Claude Generated, Nov 2026): the out-of-plane angle is undefined when the centre lies on
+        // the line nb1-nb2 (re x rd = 0); see linearGuard(). Off or f = 1: the former statements.
+        LinearGuard lgi;
+        if (m_rev.enabled && m_rev.linear_guard)
+            lgi = linearGuard(r_center - r_nb1, r_nb2 - r_nb1, m_rev.linear_guard_s2);
+        const bool lg_on = lgi.f < 1.0;
+        if (lg_on)
+            acc.energy.inversion += et * damp * lgi.f;
+        else
+            acc.energy.inversion += et * damp;
 
         if (m_do_gradient) {
             if constexpr (VIRIAL) {  // N1
@@ -1355,6 +1463,13 @@ void FFWorkspace::calcInversionsImpl(FFAccumulator& acc, const std::vector<Inver
                 rows.add(inv.j, r_nb1, acc.gradient);
                 rows.add(inv.k, r_nb2, acc.gradient);
                 rows.add(inv.l, r_nb3, acc.gradient);
+            }
+            Eigen::Matrix<double, 4, 3> lg_snap;
+            if (lg_on) {
+                lg_snap.row(0) = acc.gradient.row(inv.i);
+                lg_snap.row(1) = acc.gradient.row(inv.j);
+                lg_snap.row(2) = acc.gradient.row(inv.k);
+                lg_snap.row(3) = acc.gradient.row(inv.l);
             }
             // PART 1: Omega derivative
             // Note: derivate.row() is 1×3; no transpose needed for row() += row()
@@ -1396,6 +1511,16 @@ void FFWorkspace::calcInversionsImpl(FFAccumulator& acc, const std::vector<Inver
                 add_pair(inv.i, inv.j, r_nb1 - r_center, r_c1, dw_c1);
                 add_pair(inv.i, inv.k, r_nb2 - r_center, r_c2, dw_c2);
                 add_pair(inv.i, inv.l, r_nb3 - r_center, r_c3, dw_c3);
+            }
+            if (lg_on) { // rev_linear_guard: scale by f, add E df/dr
+                const int lg_at[4] = { inv.i, inv.j, inv.k, inv.l };
+                for (int q = 0; q < 4; ++q)
+                    acc.gradient.row(lg_at[q]) = lg_snap.row(q) + lgi.f * (acc.gradient.row(lg_at[q]) - lg_snap.row(q));
+                const double E0 = et * damp;
+                const Eigen::Vector3d ga = E0 * lgi.da, gb = E0 * lgi.db;
+                acc.gradient.row(inv.i) += ga.transpose();
+                acc.gradient.row(inv.j) -= (ga + gb).transpose();
+                acc.gradient.row(inv.k) += gb.transpose();
             }
             if constexpr (VIRIAL)
                 rows.finish(acc.gradient, acc.virial.inversion);
@@ -5100,8 +5225,10 @@ void FFWorkspace::buildHBQAssistTriples()
     for (const auto& hb : m_hbonds) {
         if (hb.case_type < 2)
             continue;
-        const double dqB = std::max(0.0, -hb.q_B - m_hbq.q_acc0);
-        const double dqH = std::max(0.0, hb.q_H - m_hbq.q_don0);
+        double dqB = std::max(0.0, -hb.q_B - m_hbq.q_acc0);
+        double dqH = std::max(0.0, hb.q_H - m_hbq.q_don0);
+        if (m_hbq.dq_acc_max > 0.0) dqB = std::min(dqB, m_hbq.dq_acc_max);  // hb_qassist_bounded (Nov 2026)
+        if (m_hbq.dq_don_max > 0.0) dqH = std::min(dqH, m_hbq.dq_don_max);
         const double K = m_hbq.k_acc * dqB + m_hbq.k_don * dqH;
         if (K == 0.0)
             continue;
@@ -5142,8 +5269,10 @@ void FFWorkspace::exportRevHBCandidates(RevHBCandidates& out) const
         const double qM = (m_hbcoop.k_dd_q != 0.0) ? hb.q_frag_A : 0.0;
         double K = 0.0;   // buildHBQAssistTriples, statement for statement
         if (m_hbq.enabled) {
-            const double dqB = std::max(0.0, -hb.q_B - m_hbq.q_acc0);
-            const double dqH = std::max(0.0, hb.q_H - m_hbq.q_don0);
+            double dqB = std::max(0.0, -hb.q_B - m_hbq.q_acc0);
+            double dqH = std::max(0.0, hb.q_H - m_hbq.q_don0);
+            if (m_hbq.dq_acc_max > 0.0) dqB = std::min(dqB, m_hbq.dq_acc_max);  // hb_qassist_bounded (Nov 2026)
+            if (m_hbq.dq_don_max > 0.0) dqH = std::min(dqH, m_hbq.dq_don_max);
             K = m_hbq.k_acc * dqB + m_hbq.k_don * dqH;
         }
         out.A.push_back(hb.i);
@@ -5206,9 +5335,19 @@ void FFWorkspace::calcHBQAssistImpl(int p)
         const double w = 0.5 * (1.0 + curcuma_erf(arg));
         if (w == 0.0)
             continue;
-        const double ex = std::exp(-qp.alpha * (r - qp.r0));
+        // hb_qassist_bounded (Claude Generated, Nov 2026): below r_sat the exponent -alpha (r - r0) is continued as
+        // -alpha (r_sat - r0) + 1 - exp(-alpha (r_sat - r)) (same value and slope at r_sat, C1), so F <= e F(r_sat)
+        // instead of exp(alpha r0) at r -> 0. r_sat = 0 or r >= r_sat: the former statements.
+        double ex, dF_dr;
+        if (qp.r_sat > 0.0 && r < qp.r_sat) {
+            const double es = std::exp(-qp.alpha * (qp.r_sat - r));
+            ex = std::exp(-qp.alpha * (qp.r_sat - qp.r0) + 1.0 - es);
+            dF_dr = (inv_sqrt_pi * (-kn / rcovij) * std::exp(-arg * arg) - qp.alpha * es * w) * ex;
+        } else {
+            ex = std::exp(-qp.alpha * (r - qp.r0));
+            dF_dr = (inv_sqrt_pi * (-kn / rcovij) * std::exp(-arg * arg) - qp.alpha * w) * ex;
+        }
         const double F = w * ex;
-        const double dF_dr = (inv_sqrt_pi * (-kn / rcovij) * std::exp(-arg * arg) - qp.alpha * w) * ex;
         // linearity L = (1 - cos(A-H...B))/2 and its derivative
         const Eigen::Vector3d v1 = xA - xH, v2 = xB - xH;
         const double n1 = v1.norm(), n2 = v2.norm();

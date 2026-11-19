@@ -3590,6 +3590,38 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
         }
     }
 
+    // Claude Generated (Nov 2026, rev_react_p1_definite): the EEQ functional chi q + 1/2 q A q has a minimum on the
+    // constraint set only if A_nn is positive definite on it; Z^T A Z with Z the per-fragment difference basis
+    // (e_a - e_first) has the same inertia as the projection (Sylvester), so one Cholesky decides it.
+    if (m_rec_p1_def && natoms > 1) {
+        std::vector<std::vector<int>> members(nfrag);
+        for (int j = 0; j < natoms; ++j) {
+            int f = 0;
+            if (topology.has_value() && j < static_cast<int>(topology->fraglist.size()))
+                f = topology->fraglist[j] - 1;
+            if (f >= 0 && f < nfrag)
+                members[f].push_back(j);
+        }
+        std::vector<std::pair<int, int>> zc; // (atom, first atom of its fragment)
+        for (const auto& m : members)
+            for (size_t q = 1; q < m.size(); ++q)
+                zc.push_back({ m[q], m[0] });
+        const int nz = static_cast<int>(zc.size());
+        if (nz > 0) {
+            Matrix P(nz, nz);
+            for (int a = 0; a < nz; ++a)
+                for (int b = 0; b <= a; ++b) {
+                    const int i1 = zc[a].first, i0 = zc[a].second, j1 = zc[b].first, j0 = zc[b].second;
+                    const double v = A(i1, j1) - A(i1, j0) - A(i0, j1) + A(i0, j0);
+                    P(a, b) = v;
+                    P(b, a) = v;
+                }
+            Eigen::LLT<Matrix> llt(P);
+            if (llt.info() != Eigen::Success)
+                m_p1_indef_seen = true;
+        }
+    }
+
     // Claude Generated (March 2026): Print Phase 1 charge summary
     if (m_verbosity >= 3 && natoms <= 10) {
         std::cerr << "\nPhase 1 charges:" << std::endl;

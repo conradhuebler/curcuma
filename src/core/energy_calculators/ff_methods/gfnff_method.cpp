@@ -616,6 +616,7 @@ GFNFF::GFNFF()
     eeq_params["eeq_solver"]["verbosity"] = CurcumaLogger::get_verbosity();
     ConfigManager eeq_config("eeq_solver", eeq_params);
     m_eeq_solver = std::make_unique<EEQSolver>(eeq_config);
+    m_eeq_solver->setRecordPhase1Definiteness(m_parameters.value("rev_react_p1_definite", false)); // Nov 2026, opt-in
     m_eeq_solver->setTables(m_tables); // Claude Generated (Sep 2026): runtime EEQ tables
 
     // Initialize Hückel solver (Jan 2026 - Phase 1: Full Hückel implementation)
@@ -772,6 +773,7 @@ GFNFF::GFNFF(const json& parameters)
     }
     ConfigManager eeq_config("eeq_solver", eeq_params);
     m_eeq_solver = std::make_unique<EEQSolver>(eeq_config);
+    m_eeq_solver->setRecordPhase1Definiteness(m_parameters.value("rev_react_p1_definite", false)); // Nov 2026, opt-in
     m_eeq_solver->setTables(m_tables); // Claude Generated (Sep 2026): runtime EEQ tables
 
     // Initialize Hückel solver (Jan 2026 - Phase 1: Full Hückel implementation)
@@ -3765,6 +3767,8 @@ bool GFNFF::rebuildReactiveTopology()
         if (!m_react_events.empty())
             m_react_events.pop_back();
     };
+    if (m_eeq_solver)
+        m_eeq_solver->resetPhase1Definiteness();  // rev_react_p1_definite: judge only this set's solves
     try {
         ff_params = generateGFNFFParameterSet();
     } catch (const std::exception& e) {
@@ -5954,6 +5958,14 @@ bool GFNFF::initializeForceField()
             qp.alpha = m_parameters.value("hb_qassist_alpha", 2.75) * CurcumaUnit::Length::BOHR_TO_ANGSTROM;  // 1/A -> 1/Bohr
             qp.r0 = m_parameters.value("hb_qassist_r0", 1.6) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
             qp.lin_power = m_parameters.value("hb_qassist_lin_power", 1);
+            // Claude Generated (Nov 2026): keep the term inside the range it was fitted on (docs/REV_GFNFF_REACT_HEAT_2026-11-19.md)
+            if (m_parameters.value("hb_qassist_bounded", false)) {
+                qp.r_sat = m_parameters.value("hb_qassist_rsat", 1.5) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+                qp.dq_acc_max = std::max(0.0, 0.925 - qp.q_acc0);  // OH- O, the most negative fitted acceptor
+                qp.dq_don_max = std::max(0.0, 0.515 - qp.q_don0);  // H3O+ H, the most positive fitted donor
+                if (!(qp.r_sat > 0.0) || !std::isfinite(qp.r_sat))
+                    throw std::runtime_error("GFN-FF: hb_qassist_rsat must be positive");
+            }
             if (qp.enabled && (!std::isfinite(qp.k_acc) || !std::isfinite(qp.k_don) || !std::isfinite(qp.q_acc0) || !std::isfinite(qp.q_don0)
                     || !std::isfinite(qp.alpha) || !std::isfinite(qp.r0) || qp.lin_power < 0))
                 throw std::runtime_error("GFN-FF: hb_qassist parameters must be finite, hb_qassist_lin_power >= 0");
@@ -16403,6 +16415,15 @@ void GFNFF::setupRevSettings()
     rv.enabled = m_parameters.value("rev_enabled", false);
     rv.bond_weight = m_parameters.value("rev_bond_weight", true);
     rv.term_weights = m_parameters.value("rev_term_weights", true);
+    // Claude Generated (Nov 2026): linear-angle guard of torsions/inversions (opt-in, docs/REV_GFNFF_REACT_HEAT_2026-11-19.md)
+    rv.linear_guard = m_parameters.value("rev_linear_guard", false);
+    {
+        const double deg = m_parameters.value("rev_linear_guard_angle", 170.0);
+        if (!(deg > 90.0 && deg < 180.0))
+            throw std::runtime_error("GFN-FF: rev_linear_guard_angle must lie between 90 and 180 degrees");
+        const double sn = std::sin(deg * M_PI / 180.0);
+        rv.linear_guard_s2 = sn * sn;
+    }
     rv.blend_repulsion = m_parameters.value("rev_blend_repulsion", true);
     rv.over_coord = m_parameters.value("rev_over_coord", true);
     rv.valence_share = m_parameters.value("rev_valence_share", true);
@@ -18278,6 +18299,14 @@ void GFNFF::revApplyPhase1Sqe(TopologyInfo& topo) const
 // meets such a graph is bitwise what it was.
 std::string GFNFF::reactParameterSetDefect(const GFNFFParameterSet& p) const
 {
+    // Claude Generated (Nov 2026, opt-in rev_react_p1_definite; docs/REV_GFNFF_REACT_HEAT_2026-11-19.md): a Phase-1
+    // block that is not positive definite on the charge constraints has no EEQ minimum; its stationary charges
+    // (measured +2.27 on N, -1.12 on H) feed the Phase-2 corrections, whose matrix then crosses a singular point
+    // during the dynamics (charge and energy pole). The set is refused like a set outside the repulsion domain.
+    if (m_eeq_solver && m_eeq_solver->phase1IndefiniteSeen()) {
+        m_eeq_solver->resetPhase1Definiteness();
+        return "Phase-1 Coulomb block is not positive definite on the fragment-charge constraints";
+    }
     const double qrepscal = T().gen.qrepscal;
     for (int i = 0; i < p.topology_charges.size(); ++i) {
         const double q = p.topology_charges(i);
@@ -18368,6 +18397,8 @@ bool GFNFF::prepareTransitionCorners(std::vector<GFNFFParameterSet>& out)
         m_cached_bond_list.reset();
         m_geometry_tracker.reset();
         m_static_topology_valid = false;
+        if (m_eeq_solver)
+            m_eeq_solver->resetPhase1Definiteness();  // rev_react_p1_definite: judge only this corner's solves
         try {
             out[mk] = generateGFNFFParameterSet();
         } catch (const std::exception& e) {

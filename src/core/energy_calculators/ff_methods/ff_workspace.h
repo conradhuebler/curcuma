@@ -365,6 +365,10 @@ struct RevSettings {
     bool enabled = false;
     bool bond_weight = true;      ///< bond well  x  b_ij
     bool term_weights = true;     ///< angle/torsion/inversion damping  x  product of bond weights
+    /// Claude Generated (Nov 2026, opt-in rev_linear_guard): torsion/inversion x f(sin^2 of the angle that makes the
+    /// dihedral / out-of-plane angle undefined), f = 1 above s2 = linear_guard_s2 (see linearGuard() in ff_workspace_gfnff.cpp)
+    bool linear_guard = false;
+    double linear_guard_s2 = 0.030153689607045786;  ///< sin^2(170 deg)
     bool blend_repulsion = true;  ///< E_rep = b E_bonded + (1-b) E_nonbonded on every pair that carries both sets
     bool over_coord = true;       ///< E_over,i = p_Z sp(sum_j b_ij BO_ij - Val_Z)^2
     /// rev-gfnff stage 3a(ii) (Sep 2026): valence share of the bond well,
@@ -1277,6 +1281,11 @@ public:
         double alpha = 0.0;               ///< 1/Bohr (set by the caller from 1/A)
         double r0 = 1.6 / 0.52917721067;  ///< Bohr
         int lin_power = 1;
+        /// Claude Generated (Nov 2026, opt-in hb_qassist_bounded): r_sat > 0 = the radial factor saturates below r_sat
+        /// (Bohr) instead of growing as exp(alpha (r0 - r)); dq_acc_max / dq_don_max > 0 clip the excess charges of K
+        /// at the fitted range. 0 = the former unbounded term.
+        double r_sat = 0.0;
+        double dq_acc_max = 0.0, dq_don_max = 0.0;
     };
     void setHBQAssist(const HBQAssistParams& p) { m_hbq = p; }
     const HBQAssistParams& hbQAssist() const { return m_hbq; }

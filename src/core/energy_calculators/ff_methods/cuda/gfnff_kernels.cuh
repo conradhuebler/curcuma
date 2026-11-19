@@ -1286,6 +1286,7 @@ struct RevHBKernelParams {
     double strength_power = 0.0, k_dd_q = 0.0;
     int coop_m = 1, q_m = 1;
     double q_alpha = 0.0, q_r0 = 0.0;
+    double q_rsat = 0.0;  ///< hb_qassist_bounded (Nov 2026): 0 = unbounded radial factor
 };
 void launch_k_rev_hb_triples(double* virial_q, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* tA, const int* tH, const int* tB, const double* rc, const double* Kq, const double* cx, const double* cy, const double* cz, const RevHBKernelParams& p, double* F, double* gFH, double* L, double* dLA, double* dLB, double* grad, double* energy_q);
 void launch_k_rev_hbcoop_pairs(double* virial_c, dim3 grid, dim3 block, cudaStream_t stream, int n, const int* tA, const int* tH, const int* tB, const double* s, const double* qM, const double* F, const double* gFH, const double* L, const double* dLA, const double* dLB, const int* don_off, const int* don_list, const int* acc_off, const int* acc_list, const double* cx, const double* cy, const double* cz, const RevHBKernelParams& p, double* grad, double* energy_c);

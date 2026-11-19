@@ -5383,9 +5383,17 @@ __global__ void k_rev_hb_triples(int n, const int* __restrict__ tA, const int* _
         }
         const double K = p.q_on ? Kq[t] : 0.0;
         if (K != 0.0 && w != 0.0) {
-            const double ex = exp(-p.q_alpha * (r - p.q_r0));
+            // hb_qassist_bounded (Claude Generated, Nov 2026): saturating continuation below q_rsat, as on the CPU
+            double ex, dF_dr;
+            if (p.q_rsat > 0.0 && r < p.q_rsat) {
+                const double es = exp(-p.q_alpha * (p.q_rsat - r));
+                ex = exp(-p.q_alpha * (p.q_rsat - p.q_r0) + 1.0 - es);
+                dF_dr = (inv_sqrt_pi * (-kn / rcovij) * exp(-arg * arg) - p.q_alpha * es * w) * ex;
+            } else {
+                ex = exp(-p.q_alpha * (r - p.q_r0));
+                dF_dr = (inv_sqrt_pi * (-kn / rcovij) * exp(-arg * arg) - p.q_alpha * w) * ex;
+            }
             const double Fq = w * ex;
-            const double dF_dr = (inv_sqrt_pi * (-kn / rcovij) * exp(-arg * arg) - p.q_alpha * w) * ex;
             double P = 1.0, dP_dL = 0.0;
             if (p.q_m > 0) {
                 double Lm1 = 1.0;

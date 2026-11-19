@@ -2706,6 +2706,7 @@ void FFWorkspaceGPU::setRevHBTerms(const FFWorkspace::HBCoopParams& coop, const 
     p.strength_power = coop.strength_power; p.k_dd_q = coop.k_dd_q;
     p.q_on = hbq.enabled ? 1 : 0;
     p.q_alpha = hbq.alpha; p.q_r0 = hbq.r0; p.q_m = hbq.lin_power;
+    p.q_rsat = hbq.r_sat;
     impl.revhb_par = p;
     impl.revhb_n = 0;
     m_rev_hb_on = (p.coop_on || p.q_on);
