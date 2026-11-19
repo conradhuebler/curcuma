@@ -77,3 +77,22 @@ Plugin ABI 16 -> 17 (RevSettings, HBQAssistParams, EEQSolver members).
 - `rev_linear_guard` changes ordinary 2000 K trajectories (above); a narrower window was not measured.
 - Not tested: other systems than fa2 (meoh2 only under M1), charged/solvated/periodic systems, ROCm, runs longer than
   20 ps, GPU react MD (CPU fallback), temperatures other than 2000 K.
+
+## Statische Wirkung von `hb_qassist_bounded` (Messung 19.11.2026, Sonnet-Agent)
+
+🤖 AI-generated, ⚙️ machine-measured. 15 Arme x 2972 Strukturen (GMTKN55 2462, MOR41 95, S30L-CI 90, Zucker 345) = 44580 Laeufe, 0 Fehler, CPU, 1 Thread,
+Binary des react-Heiz-Agenten (md5 `0fe37559802aa68b5978e0efb57f797e`); Kontrollen Standard = A1 und ALL = A2 der Gesamtmessung bitgleich (2972/2972, in 8 gedruckten Stellen).
+Rohdaten (nicht versioniert): `_agent_artifacts_2026-11-18/hbq_bounded/` bzw. Scratchpad `hbq_bounded/` (`report.md`, `arms/E_*.json`).
+
+- **Reichweite (n = 2972):** 9 Strukturen aendern sich um mehr als 1e-6 Eh (AHB21 7 von 21, BH76/hoch3fcomp1, WATER27/H3OpH2O2), 2963 sind exakt gleich; MOR41, S30L-CI, Zucker 0.
+  Alle Aenderungen positiv (H-Bruecke schwaecher): +5,91 (BH76/hoch3fcomp1), +5,46 (AHB21/2), +2,49, +1,29, +1,07, +0,81, +0,57, +0,32 (AHB21), +0,17 (WATER27). hbq-Tripel treten nur in 25 von 2972 Strukturen auf.
+- **Zwei gekoppelte Anteile:** (a) die K-Begrenzung wirkt bei **jedem** Abstand auf Halogenid-Akzeptoren (F-, Cl-: Topologieladung -1,0, K = 12,8 -> 10,4 kcal/mol, 11 von 11 Tripeln; 7 Strukturen, r = 1,59 bis 3,7 A);
+  die Fit-Spezies sind OH- und H3O+, F-/Cl- sind nicht gefittet; (b) die Saettigung unterhalb r_sat = 1,5 A trifft nur 4 Strukturen (r = 1,359 bis 1,456 A). Nicht strikt additiv.
+  Offen: die K-Obergrenze liegt in der Messung bei 10,4 kcal/mol, der react-Agent nannte "im Fit hoechstens 18,5"; nicht aufgeloest.
+- **MAD (kcal/mol, n = Reaktionen; gfnff / Standard / Standard + bounded / ALL / ALL + bounded / ohne hbq):** AHB21 (21) 10,319 / 11,084 / 11,511 / 8,751 / 9,238 / 14,399; BH76 (76) 48,496 / 43,249 / 43,327 / 35,352 / 35,430 / 43,574;
+  BH76RC (30) 49,071 / 55,671 / 55,868 / 47,028 / 47,225 / 56,496; WATER27 (27) 21,372 / 8,669 / 8,663 / 6,762 / 6,756 / 16,989. Alle uebrigen Saetze und der Zucker-Spearman aendern sich nicht (auf 3 Stellen 0,000).
+  Regel B: 3 Verletzungen (AHB21 +0,43, BH76RC +0,20, BH76 +0,08). Ohne `hbq` aendern sich 23 Strukturen, Maximum 29,6 kcal/mol: der Term selbst ist wichtig, die Aenderung durch den Schalter klein.
+- **r_sat-Abhaengigkeit (Strukturen geaendert; AHB21 / WATER27 dMAD):** 0,01 bis 1,25 A: 7; +0,319 / 0,000. 1,5 A: 9; +0,427 / -0,006. 2,0 A: 20; +1,545 / +2,146. 3,0 A: 23; +3,122 / +7,752. Der kuerzeste statische hbq-Abstand ist 1,359 A:
+  eine reine Saettigungsvariante mit r_sat <= 1,25 A haette statisch keine Wirkung. Analytisch (nicht gemessen) ist der Radialfaktor bei r = 0,57 A ungebunden 16,99, bei r_sat 1,0 / 1,25 / 1,5 / 2,0 A 10,42 / 6,10 / 3,31 / 0,89; ob r_sat = 1,25 A die react-Mulde ausreichend begrenzt, ist nicht gemessen.
+- Nicht geprueft: periodische Systeme, GPU-Kernel, MD, Optimierungen, Gradienten, Metalle, Einzelschalter von ALL einzeln mit dem Schalter. Default-Entscheidung beim Betreiber.
+
