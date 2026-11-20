@@ -93,6 +93,16 @@ hook). Large benchmark sets are not stored here, they are fetched (see `sets` in
       `needs_name` until someone names it.
 10. **Roles**: `equilibrium`, `non-equilibrium`, `transition-state`, `ensemble`, `stress` (deliberately difficult), `invalid-input`
     (deliberately malformed, for error-path tests), `unspecified` (legacy only).
+11. **A new structure is validated with several methods before it is added (operator rule, Nov 20, 2026).**
+    Internal: curcuma's own methods, at least `gfnff` and `gfn2` (single point and a short optimisation or gradient
+    norm; for a structure meant for the native QM engine also an `hf`/def2-SVP SCF that converges). External: at least
+    one program that is not curcuma, for the same two levels (xtb or tblite with GFN-FF and GFN2; ORCA or PySCF for
+    the QM engine). The results go into `reference_calculations` (program, version, method, energy, gradient norm,
+    evidence path), together with the deviation between internal and external energies and a sanity check of the
+    geometry (connectivity as intended, no atoms closer than covalent radii allow, charge and spin). A deviation
+    that is not understood is written down, not hidden, and the structure gets role `stress` until it is explained.
+    `structlib.py check` does not enforce this yet; it is a review rule. Structures that a script generates in code
+    (`scripts/qm_timing/geometries.py`) stay out of the library and are not covered until someone adds them.
 
 ## Using a structure in a CLI test
 
