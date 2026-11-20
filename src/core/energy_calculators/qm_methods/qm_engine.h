@@ -214,6 +214,12 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(ri_colcompact, String, "auto",
           "Column-compact storage of the fitted RI-JK tensor for the CPU J/K builds (Claude Generated, Nov 19 2026; docs/QM_RI_COLCOMPACT_2026-11.md), exact: a packed column mn whose orbital shell pair fails the Schwarz screen (eri_screening) for every auxiliary shell is exactly zero in B, so only the other columns are stored, staged and streamed (C32H66/def2-SVP 31 % of the columns, C64H130 16 %, (H2O)20 61 %, benzene 99 %); the tensor memory and the memory test of ri_storage shrink by the same factor, the rank update K += X X^T stays dense. auto (default) = used when at most 85 % of the columns are non-zero (measured: 6-46 % faster per build there, 3-4 % slower at 99 %) or when only the compact tensor fits ri_max_memory_mb, and ri_fit_solve is compact | true = whenever it applies (a warning names the reason when it does not) | false = the packed tensor (the builds before Nov 19 2026). Applies to ri jk with the Cholesky metric, stored FP64 storage, ri_kernel blocked on the CPU; sparse, FP32, batched and device (-gpu) builds keep their own layout. Energies agree with the packed tensor to rounding (measured <= 1e-10 Eh), not bitwise. RI-MP2, LMP2, double hybrids and the RI gradient read the rows through the same interface.",
           "DensityFitting", {})
+    PARAM(ri_rank_tile, Int, 160,
+          "Tile width (columns) of the rank update K += X X^T in the blocked CPU RI-JK build (Claude Generated, Nov 20 2026; docs/QM_RI_RANKUPDATE_2026-11.md), exact: the lower triangle of each K slot is updated in column panels of this width (one SYRK on the diagonal block, one GEMM on the block below it) instead of one SYRK on the whole n x n triangle. Measured with MKL 2026.0 (sequential) on one 8P+16E-core AVX2 machine at 24 threads: the rank update takes 8-9 % less time in the build (in isolation 23-28 % for n >= 700; panels of 200 and more columns are slower than the single SYRK with that library), together with ri_row_blocks band 11 % per build at C32H66 and C64H130/def2-SVP, 2-7 % on smaller systems; with Eigen's own kernels (no BLAS) 13 % at C32H66. 0 = one SYRK (the build before Nov 20 2026, bitwise). A basis with at most this many functions runs the single SYRK anyway. Not measured with another BLAS, CPU or thread count: set 0 if it is slower there. Negative values are an error. J and K agree to rounding, bitwise thread-count independent as before.",
+          "DensityFitting", {})
+    PARAM(ri_row_blocks, String, "band",
+          "Row blocks of the column-compact RI-JK kernel (ri_colcompact; Claude Generated, Nov 20 2026; docs/QM_RI_RANKUPDATE_2026-11.md), exact: band (default) = blocks of 12-96 rows cut where the first non-zero column of the rows changes, so that fewer exact zeros inside the band are staged and multiplied (C32H66/def2-SVP 1.68 -> 1.38 multiplied elements per useful one, C64H130 1.78 -> 1.45; 3 % per build at C32H66 alone) | fixed = whole shells, at least 48 rows (the build of Nov 19 2026, bitwise). Energies agree to rounding. Ignored without the column-compact tensor.",
+          "DensityFitting", {})
     PARAM(ri_batch_mb, Double, 0.0,
           "ri_storage batched: size (MB) of the buffer for one batch of recomputed 3-index rows (0 = auto: an eighth of ri_max_memory_mb, at most 256 MB). Smaller = more, shorter batches; the result does not depend on it.",
           "DensityFitting", {})
@@ -804,6 +810,8 @@ private:
     std::string m_ri_fit_solve = "compact";   ///< compact | skip | all (columns of the setup solve B = L^-1 T, Nov 2026)
     std::string m_ri_schedule = "dynamic";    ///< dynamic | static (thread schedule of the blocked kernel, Nov 8 2026)
     std::string m_ri_colcompact = "auto";     ///< auto | true | false (column-compact RI-JK tensor, Nov 19 2026)
+    int m_ri_rank_tile = 160;                 ///< tile width of the rank update of the blocked kernel, 0 = one SYRK (Nov 20 2026)
+    std::string m_ri_row_blocks = "band";     ///< band | fixed (row blocks of the column-compact kernel, Nov 20 2026)
     std::string m_scf_guess_idempotent = "auto";  ///< auto | true | false (idempotent start density, Nov 8 2026)
     double m_ri_batch_mb = 0.0;
     std::string m_gpu_ri_stream = "auto";     ///< auto | on | off

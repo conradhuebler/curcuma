@@ -191,6 +191,15 @@ struct RIOptions {
     /// Applies to mode jk, Cholesky metric, stored FP64, kernel blocked, host fit solve; otherwise the packed tensor is
     /// used and colCompactNote() says why. Consumers of tensor() get the packed layout (expanded on demand).
     std::string colcompact = "auto";
+    /// Tile width of the rank update K += X X^T of the blocked kernel (Claude Generated, Nov 20 2026;
+    /// docs/QM_RI_RANKUPDATE_2026-11.md): > 0 = the lower triangle is updated in column panels of this many columns (one
+    /// SYRK on the diagonal block, one GEMM on the block below it), 0 = one SYRK on the whole n x n triangle (the code
+    /// up to Nov 19 2026, bitwise). Same products, same order per element group; K agrees to rounding. < 0 is an error.
+    int rank_tile = 160;
+    /// Row blocks of the column-compact kernel (Claude Generated, Nov 20 2026): band (default) = blocks of 12-96 rows
+    /// chosen so that rows with a similar band start share a block (fewer zeros inside the staged band) | fixed = whole
+    /// shells, at least 48 rows per block (the code of Nov 19 2026, bitwise). Exact either way.
+    std::string row_blocks = "band";
     /// fp32 was chosen by -qm.ri_mixed_precision auto because the packed FP64 tensor does not fit the host limit: the
     /// setup takes the column-compact FP64 tensor instead when that fits (Nov 19 2026).
     bool fp32_auto = false;

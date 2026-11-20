@@ -281,7 +281,8 @@ fixed thread count (eigensolver, start density), as before.
   existing opt-in `-qm.ri_sparse_threshold` and the inactive occ-RI-K.
 - Narrowing the band per row instead of per row block (a tight shell needs fewer columns than the diffuse one next to
   it; 1.5-1.9 multiplied elements per stored one remain): not built. Blocks of 24 or 32 rows had less of it and were not
-  faster in the gather kernel; not re-measured for the band kernel.
+  faster in the gather kernel; not re-measured for the band kernel. Built on Nov 20 2026 as `-qm.ri_row_blocks band`
+  ([QM_RI_RANKUPDATE_2026-11.md](QM_RI_RANKUPDATE_2026-11.md)); the finite-difference gate below runs on a compact tensor since then.
 - Column-compact storage for the FP32 tensor, the device upload and the batched rows: not done (other layouts and
   kernels; the device kernel would need the run tables).
 - `USE_BLAS` default in `CMakeLists.txt`: not changed (TODO.md).

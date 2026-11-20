@@ -31,6 +31,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -905,6 +906,7 @@ struct RIJK::ColCompact {
     std::vector<Block> blocks;
     Eigen::Index max_a = 0;             ///< largest staging block (kc w doubles)
     double fill = 0.0;                  ///< staged elements (sum kc w) / nnz: zeros inside the band per stored element
+    bool band_blocks = false;           ///< row blocks cut by band start (-qm.ri_row_blocks band) instead of fixed 48-row blocks
     /// Compact row -> packed row in the caller's order (packed zeroed by the caller).
     void scatterRow(const double* c, double* packed) const
     {
@@ -924,7 +926,8 @@ constexpr int kBlockRows = 48;  // row block of the blocked kernel; micro-benchm
 /// pairs (A <= B) that pass the Schwarz screen for at least one auxiliary shell (Direct::oidx); first/width: active
 /// functions of each orbital shell; colnz: the non-zero mask of the packed columns built from the same list.
 std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pair<int, int>>& kept, const std::vector<int>& first,
-                                                        const std::vector<int>& width, const std::vector<unsigned char>& colnz, int n);
+                                                        const std::vector<int>& width, const std::vector<unsigned char>& colnz, int n,
+                                                        bool band_blocks);
 }  // namespace
 
 // Sparse fitted tensor (Claude Generated, Nov 2026, -qm.ri_sparse_threshold; section 4c). Orbital tiles = runs of whole
@@ -1085,6 +1088,14 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     }
     if (opt.schedule != "dynamic" && opt.schedule != "static") {  // Claude Generated (Nov 8 2026)
         why = "unknown -qm.ri_schedule '" + opt.schedule + "' (use dynamic|static)";
+        return false;
+    }
+    if (opt.rank_tile < 0) {  // Claude Generated (Nov 20 2026)
+        why = fmt::format("invalid -qm.ri_rank_tile {} (use 0 = one SYRK, or a tile width > 0)", opt.rank_tile);
+        return false;
+    }
+    if (opt.row_blocks != "band" && opt.row_blocks != "fixed") {
+        why = "unknown -qm.ri_row_blocks '" + opt.row_blocks + "' (use band|fixed)";
         return false;
     }
     // -qm.ri_fit_solve (Claude Generated, Nov 2026): which columns the setup solve B = L^-1 T touches
@@ -1318,7 +1329,7 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         // Column-compact (Nov 19 2026): the same values written to the compact column of their pair (colmap).
         std::vector<Eigen::Index> colmap;
         if (cc) {
-            cct = makeColCompactTables(dd->oidx, oo.first, oo.width, dd->colnz, n);
+            cct = makeColCompactTables(dd->oidx, oo.first, oo.width, dd->colnz, n, opt.row_blocks == "band");
             if (cct->nnz != nnz) throw std::logic_error("RI column-compact: run tables and column mask disagree");
             colmap.assign((size_t)np, -1);
             for (Eigen::Index i = 0; i < nnz; ++i) colmap[(size_t)pairIndex(cct->cm[i], cct->ck[i])] = i;
@@ -1558,10 +1569,10 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     if (sparse) storage_info = sparse_info;
     if (qcomp) storage_info += "; " + qcomp_info;
     if (m_cc)  // Nov 19 2026
-        storage_info = fmt::format("stored column-compact ({} of {} packed columns, {:.1f} %, {:.1f} MB instead of {:.1f} MB; {} row blocks, "
+        storage_info = fmt::format("stored column-compact ({} of {} packed columns, {:.1f} %, {:.1f} MB instead of {:.1f} MB; {} row blocks ({}), "
                                    "band/stored elements {:.2f})",
                                    (long)nnz, (long)np, 100.0 * (double)nnz / (double)np, (double)N * nnz * 8.0 / 1.0e6,
-                                   (double)N * np * 8.0 / 1.0e6, m_cc->blocks.size(), m_cc->fill);
+                                   (double)N * np * 8.0 / 1.0e6, m_cc->blocks.size(), m_cc->band_blocks ? "band" : "fixed", m_cc->fill);
     else if (jk && !m_cc_note.empty() && (ccopt == "true" || (ccopt == "auto" && CurcumaLogger::get_verbosity() >= 3)))
         storage_info += "; -qm.ri_colcompact " + ccopt + " not used: " + m_cc_note;  // text only, no numerical path
 
@@ -1642,7 +1653,8 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
 
 namespace {
 std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pair<int, int>>& kept, const std::vector<int>& first,
-                                                        const std::vector<int>& width, const std::vector<unsigned char>& colnz, int n)
+                                                        const std::vector<int>& width, const std::vector<unsigned char>& colnz, int n,
+                                                        bool band_blocks)
 {
     auto cc = std::make_shared<RIJK::ColCompact>();
     cc->n = n;
@@ -1737,6 +1749,43 @@ std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pa
         }
         cc->runptr[(size_t)row + 1] = (int)cc->run_k.size();
     }
+    // 3b. -qm.ri_row_blocks band (Claude Generated, Nov 20 2026; docs/QM_RI_RANKUPDATE_2026-11.md): the fixed blocks mix rows
+    //     with a short band (tight shells) and rows with a long one (diffuse shells); the block is staged from the
+    //     smallest band start of its rows, so the short rows carry exact zeros (C32H66/def2-SVP: 1.68 multiplied
+    //     elements per useful one, the per-row limit is 1.10). The cuts are chosen instead by dynamic programming over
+    //     the row index: minimise  sum over blocks of [ kc w + h w + kBandBlockCost ]  (kc w + h w = the elements the
+    //     two GEMMs of a block multiply, h = m0 - klo, kc = h + w; the constant stands for the per-block overhead and
+    //     for the lower GEMM rate of thin blocks) with kBandMinRows <= w <= kBandMaxRows. Blocks need not end at a
+    //     shell boundary: the kernel only needs contiguous rows. Measured: constants 200-500 and minimum widths 8-12
+    //     are within the noise of each other, 4 rows and constants above 3000 are slower.
+    if (band_blocks && n > 0) {
+        constexpr int kBandMinRows = 12, kBandMaxRows = 96;
+        constexpr double kBandBlockCost = 500.0;
+        std::vector<int> klo_row((size_t)n);
+        for (int m = 0; m < n; ++m) klo_row[m] = cc->runptr[m] < cc->runptr[m + 1] ? cc->run_k[cc->runptr[m]] : m;
+        const double inf = std::numeric_limits<double>::max();
+        std::vector<double> best((size_t)n + 1, inf);
+        std::vector<int> prev((size_t)n + 1, 0);
+        best[0] = 0.0;
+        for (int m1 = 1; m1 <= n; ++m1) {
+            int kl = n;
+            for (int m0 = m1 - 1; m0 >= std::max(0, m1 - kBandMaxRows); --m0) {
+                kl = std::min(kl, klo_row[m0]);
+                const int w = m1 - m0;
+                if (best[m0] == inf || (w < kBandMinRows && !(m0 == 0 && m1 == n))) continue;
+                const double c = best[m0] + (double)(m1 - kl) * w + (double)(m0 - kl) * w + kBandBlockCost;
+                if (c < best[m1]) {
+                    best[m1] = c;
+                    prev[m1] = m0;
+                }
+            }
+        }
+        if (best[n] != inf) {  // always reachable (n < kBandMinRows: one block); otherwise the fixed blocks stay
+            bstart.assign(1, n);
+            while (bstart.back() > 0) bstart.push_back(prev[bstart.back()]);
+            std::reverse(bstart.begin(), bstart.end());
+        }
+    }
     // 4. Row blocks: the band start klo of each
     double staged = 0.0;
     for (size_t bi = 0; bi + 1 < bstart.size(); ++bi) {
@@ -1752,6 +1801,7 @@ std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pa
         cc->blocks.push_back(b);
     }
     cc->fill = cc->nnz > 0 ? staged / (double)cc->nnz : 0.0;
+    cc->band_blocks = band_blocks;
     return cc;
 }
 }  // namespace
@@ -2211,6 +2261,9 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
 //     code of Nov 6 2026, bitwise unchanged); reproducible only at a fixed thread count.
 // J = B^T g in one pass after the K loop in both schedules.
 namespace {
+/// Monotonic seconds for the CURCUMA_QM_RI_PROFILE timers. Claude Generated (Nov 20 2026).
+inline double profSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
 /// X^q = B^q V for the fit rows [Q0, Q0 + cnt) into Y (row block q at Y.data() + q n, leading dimension cnt n) and
 /// g_q = sum_k s_k v_k . X^q_k into g[q]. A: staging buffer of kBlockRows x n doubles. Claude Generated (Nov 2026).
 void stageBatchBlocked(const double* T, Eigen::Index np, int n, const Eigen::MatrixXd& V, int npos, int Q0, int cnt,
@@ -2245,8 +2298,36 @@ void stageBatchBlocked(const double* T, Eigen::Index np, int n, const Eigen::Mat
 }
 
 /// K_l += Y+ Y+^T - Y- Y-^T (lower triangle) for the staged batch. Claude Generated (Nov 2026).
-void rankUpdateBlocked(const Eigen::MatrixXd& Y, int n, int cnt, int npos, int nneg, Eigen::MatrixXd& Kl)
+/// tile > 0 (-qm.ri_rank_tile, Nov 20 2026; docs/QM_RI_RANKUPDATE_2026-11.md): the same update in column panels
+/// J = [j0, j0 + w), w <= tile:  K[J, J] += Y[J, :] Y[J, :]^T (SYRK, lower)  and  K[j0 + w : n, J] += Y[j0 + w : n, :] Y[J, :]^T
+/// (GEMM). Every element of the lower triangle receives the same k products as in the single SYRK; why it is faster
+/// is a property of the BLAS (MKL 2026.0 at 24 threads: panels below 200 columns run 23-28 % faster in isolation than
+/// the single dsyrk of n 778-1546, 8-9 % in the kernel; 200 and more are slower; Eigen's kernels gain too), measured,
+/// not derived. tile = 0 or n <= tile: the single SYRK.
+void rankUpdateBlocked(const Eigen::MatrixXd& Y, int n, int cnt, int npos, int nneg, Eigen::MatrixXd& Kl, int tile)
 {
+    if (tile > 0 && n > tile) {
+        using OStride = Eigen::OuterStride<>;
+        for (int part = 0; part < 2; ++part) {
+            const Eigen::Index k = (Eigen::Index)cnt * (part == 0 ? npos : nneg);
+            if (k == 0) continue;
+            const double* y = Y.data() + (part == 0 ? (size_t)0 : (size_t)cnt * n * npos);  // n x k, leading dimension n
+            const double sign = part == 0 ? 1.0 : -1.0;
+            for (int j0 = 0; j0 < n; j0 += tile) {
+                const int w = std::min(tile, n - j0), below = n - j0 - w;
+                Eigen::Map<const Eigen::MatrixXd, 0, OStride> Yd(y + j0, w, k, OStride(n));
+                Kl.block(j0, j0, w, w).selfadjointView<Eigen::Lower>().rankUpdate(Yd, sign);
+                if (below > 0) {
+                    Eigen::Map<const Eigen::MatrixXd, 0, OStride> Yb(y + j0 + w, below, k, OStride(n));
+                    if (part == 0)
+                        Kl.block(j0 + w, j0, below, w).noalias() += Yb * Yd.transpose();
+                    else
+                        Kl.block(j0 + w, j0, below, w).noalias() -= Yb * Yd.transpose();
+                }
+            }
+        }
+        return;
+    }
     if (npos > 0) {
         Eigen::Map<const Eigen::MatrixXd> Yp(Y.data(), n, (Eigen::Index)cnt * npos);
         Kl.selfadjointView<Eigen::Lower>().rankUpdate(Yp, 1.0);
@@ -2261,9 +2342,17 @@ void rankUpdateBlocked(const Eigen::MatrixXd& Y, int n, int cnt, int npos, int n
 /// g_q with each row block staged from its stored runs, on the band [klo, m0 + w) of the block instead of [0, m0 + w).
 /// Everything is in kernel order (ColCompact::perm): V is the permuted density factor, X and Y come out in that order.
 /// Tc: compact tensor (nnz columns); A: staging buffer of ColCompact::max_a doubles.
+/// prof (CURCUMA_QM_RI_PROFILE=1 only, else null): thread seconds added to prof[0] staging copy, [1] the two GEMMs, [2] g.
 void stageBatchCompact(const double* Tc, const RIJK::ColCompact& cc, const Eigen::MatrixXd& V, int npos, int Q0, int cnt,
-                       Eigen::MatrixXd& Y, std::vector<double>& A, double* g)
+                       Eigen::MatrixXd& Y, std::vector<double>& A, double* g, double* prof = nullptr)
 {
+    double tp = prof ? profSeconds() : 0.0;
+    auto lap = [&](int i) {
+        if (!prof) return;
+        const double t = profSeconds();
+        prof[i] += t - tp;
+        tp = t;
+    };
     using OStride = Eigen::OuterStride<>;
     const int n = cc.n, r = (int)V.cols();
     const Eigen::Index ldy = (Eigen::Index)cnt * n;
@@ -2282,8 +2371,10 @@ void stageBatchCompact(const double* Tc, const RIJK::ColCompact& cc, const Eigen
             for (int i = 0; i < w; ++i)  // upper half of the diagonal block from its lower half
                 for (int j = i + 1; j < w; ++j) A[(size_t)i * kc + h + j] = A[(size_t)j * kc + h + i];
             Eigen::Map<const Eigen::MatrixXd, 0, OStride> Ab(A.data(), kc, w, OStride(kc));
+            lap(0);
             X.middleRows(m0, w).noalias() = Ab.transpose() * V.middleRows(klo, kc);
             if (h > 0) X.middleRows(klo, h).noalias() += Ab.topRows(h) * V.middleRows(m0, w);
+            lap(1);
         }
         double gq = 0.0;
         for (int k = 0; k < r; ++k) {
@@ -2291,6 +2382,7 @@ void stageBatchCompact(const double* Tc, const RIJK::ColCompact& cc, const Eigen
             gq += k < npos ? d : -d;
         }
         g[q] = gq;
+        lap(2);
     }
 }
 }  // namespace
@@ -2320,6 +2412,16 @@ void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Mat
     std::vector<std::atomic<int>> absorbed(dynamic ? nslot : 0);  // dynamic: batches summed into each slot so far
     for (auto& a : absorbed) a.store(0, std::memory_order_relaxed);
     std::atomic<int> next_batch{ 0 };
+    const int tile = m_opt.rank_tile;  // -qm.ri_rank_tile (Nov 20 2026)
+    // CURCUMA_QM_RI_PROFILE=1 (Claude Generated, Nov 20 2026; docs/QM_RI_RANKUPDATE_2026-11.md): per-build phase times and
+    // flop counts of the dynamic schedule on stdout. Timers only, no numerical path depends on it.
+    static const bool profile = [] {
+        const char* e = std::getenv("CURCUMA_QM_RI_PROFILE");
+        return e && e[0] == '1';
+    }();
+    const bool prof = profile && dynamic;
+    std::vector<std::array<double, 6>> pt(prof ? (size_t)threads : 0, std::array<double, 6>{});  // copy, GEMM, g, wait, SYRK, zero
+    const double tw0 = prof ? profSeconds() : 0.0;
 #pragma omp parallel num_threads(threads)
     {
 #ifdef _OPENMP
@@ -2330,20 +2432,32 @@ void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Mat
         Eigen::MatrixXd Y;
         std::vector<double> A(cc ? (size_t)cc->max_a : (size_t)std::min(kBlockRows, n) * n);
         if (dynamic) {
+            double* pr = prof ? pt[(size_t)tid].data() : nullptr;
+            const double tz = prof ? profSeconds() : 0.0;
 #pragma omp for schedule(static)
             for (int s = 0; s < nslot; ++s) Kt[s] = Eigen::MatrixXd::Zero(n, n);  // zeroed in parallel, barrier before the batches
+            if (pr) pr[5] = profSeconds() - tz;
             for (;;) {
                 const int b = next_batch.fetch_add(1, std::memory_order_relaxed);
                 if (b >= nbatch) break;
                 const int Q0 = b * nq, cnt = std::min(nq, m_nfit - Q0);
                 if (cc)
-                    stageBatchCompact(m_Tc.data(), *cc, Vk, npos, Q0, cnt, Y, A, g.data() + Q0);
-                else
+                    stageBatchCompact(m_Tc.data(), *cc, Vk, npos, Q0, cnt, Y, A, g.data() + Q0, pr);
+                else {
+                    const double ts = pr ? profSeconds() : 0.0;
                     stageBatchBlocked(m_T.data(), np, n, V, npos, Q0, cnt, Y, A, g.data() + Q0);
+                    if (pr) pr[1] += profSeconds() - ts;  // packed kernel: copy, GEMMs and g in one number
+                }
                 const int s = b % nslot, k = b / nslot;
+                const double ta = pr ? profSeconds() : 0.0;
                 while (absorbed[s].load(std::memory_order_acquire) != k) std::this_thread::yield();
-                rankUpdateBlocked(Y, n, cnt, npos, nneg, Kt[s]);
+                const double tb = pr ? profSeconds() : 0.0;
+                rankUpdateBlocked(Y, n, cnt, npos, nneg, Kt[s], tile);
                 absorbed[s].store(k + 1, std::memory_order_release);
+                if (pr) {
+                    pr[3] += tb - ta;
+                    pr[4] += profSeconds() - tb;
+                }
             }
         } else {
             Eigen::MatrixXd& Kl = Kt[tid];
@@ -2355,10 +2469,11 @@ void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Mat
                     stageBatchCompact(m_Tc.data(), *cc, Vk, npos, Q0, cnt, Y, A, g.data() + Q0);
                 else
                     stageBatchBlocked(m_T.data(), np, n, V, npos, Q0, cnt, Y, A, g.data() + Q0);
-                rankUpdateBlocked(Y, n, cnt, npos, nneg, Kl);
+                rankUpdateBlocked(Y, n, cnt, npos, nneg, Kl, tile);
             }
         }
     }
+    const double tw1 = prof ? profSeconds() : 0.0;
     // K = sum over slots in slot order (dynamic: columns in parallel, each element summed sequentially; static: as before)
     Eigen::MatrixXd Ks = Eigen::MatrixXd::Zero(n, n);
     if (dynamic) {
@@ -2372,6 +2487,7 @@ void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Mat
                 for (int q = 0; q < n; ++q)
                     for (int m = q; m < n; ++m) Ks(m, q) += Kt[t](m, q);
     }
+    const double tw2 = prof ? profSeconds() : 0.0;
     // J_p = sum_Q g_Q B^Q_p: column chunks in parallel, Q summed in order (as coulomb()); independent of threads and schedule.
     // Fusing this contraction into the batches (J_s += g_q B^q right after the SYRK) was measured and dropped: the
     // read-modify-write of a full-length J per batch costs more than this pass (docs/QM_RI_SPEED_2026-11.md, item D).
@@ -2412,6 +2528,36 @@ void RIJK::buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Mat
             }
     J.resize(n, n);
     unpackSymmetric(Jp.data(), n, J.data());
+    if (prof) {
+        // Flops: X = B V executed = what the two GEMMs of every row block multiply, useful = the stored elements (each
+        // off-diagonal one enters two rows of X); rank update n (n + 1) r per fit row (lower triangle, X is dense).
+        const double tw3 = profSeconds();
+        std::array<double, 6> sum{}, mx{};
+        for (const std::array<double, 6>& t : pt)
+            for (int i = 0; i < 6; ++i) {
+                sum[i] += t[i];
+                mx[i] = std::max(mx[i], t[i]);
+            }
+        double x_exec = 2.0 * r * (double)n * n, x_useful = x_exec;
+        if (cc) {
+            x_exec = 0.0;
+            for (const ColCompact::Block& bl : cc->blocks) x_exec += 2.0 * r * (double)bl.w * (2.0 * (bl.m0 - bl.klo) + bl.w);
+            x_useful = 2.0 * r * (2.0 * (double)cc->nnz - n);
+        }
+        x_exec *= m_nfit;
+        x_useful *= m_nfit;
+        const double k_flop = (double)n * (n + 1) * r * m_nfit;
+        fmt::print("RI profile: n {} nfit {} r {} rows/batch {} batches {} slots {} tile {} blocks {} | wall ms: batch region {:.1f}, slot sum {:.1f}, "
+                   "J pass and output {:.1f}, total {:.1f} | thread s (sum/max of {}): slot zero {:.3f}/{:.3f}, staging copy {:.3f}/{:.3f}, "
+                   "X GEMM {:.3f}/{:.3f}, g {:.3f}/{:.3f}, slot wait {:.3f}/{:.3f}, rank update {:.3f}/{:.3f} | flops: X executed {:.3e} "
+                   "useful {:.3e} ({:.2f}x), rank update {:.3e} | GF/s (flops x threads / thread s): X {:.0f} executed, {:.0f} useful, "
+                   "rank update {:.0f}; build {:.0f} executed, {:.0f} useful\n",
+                   n, m_nfit, r, nq, nbatch, nslot, tile, cc ? (int)cc->blocks.size() : (n + kBlockRows - 1) / kBlockRows, (tw1 - tw0) * 1e3,
+                   (tw2 - tw1) * 1e3, (tw3 - tw2) * 1e3, (tw3 - tw0) * 1e3, threads, sum[5], mx[5], sum[0], mx[0], sum[1], mx[1], sum[2], mx[2],
+                   sum[3], mx[3], sum[4], mx[4], x_exec, x_useful, x_exec / x_useful, k_flop, x_exec * threads / sum[1] / 1e9,
+                   x_useful * threads / sum[1] / 1e9, k_flop * threads / sum[4] / 1e9, (x_exec + k_flop) / (tw3 - tw0) / 1e9,
+                   (x_useful + k_flop) / (tw3 - tw0) / 1e9);
+    }
 }
 
 // ---------------------------------------------------------------------------------
@@ -4674,6 +4820,9 @@ void QMEngine::readRIConfig(const json& config)
     m_ri_colcompact = lowerStr(optString(config, "ri_colcompact", m_ri_colcompact));  // Claude Generated (Nov 19 2026)
     if (m_ri_colcompact == "on" || m_ri_colcompact == "yes" || m_ri_colcompact == "1") m_ri_colcompact = "true";  // CLI spelling of true/false
     if (m_ri_colcompact == "off" || m_ri_colcompact == "no" || m_ri_colcompact == "0") m_ri_colcompact = "false";
+    // Claude Generated (Nov 20 2026): rank-update tiles and row blocks of the blocked kernel (docs/QM_RI_RANKUPDATE_2026-11.md)
+    if (config.contains("ri_rank_tile") && config["ri_rank_tile"].is_number()) m_ri_rank_tile = (int)config["ri_rank_tile"].get<double>();
+    m_ri_row_blocks = lowerStr(optString(config, "ri_row_blocks", m_ri_row_blocks));
     m_gpu_ri_stream = lowerStr(optString(config, "gpu_ri_stream", m_gpu_ri_stream));
     m_ri_mixed_precision = lowerStr(optString(config, "ri_mixed_precision", m_ri_mixed_precision));
     if (m_ri_mixed_precision == "on") m_ri_mixed_precision = "true";
@@ -5092,6 +5241,8 @@ bool QMEngine::ensureRI() const
         opt.schedule = m_ri_schedule;
         opt.fit_solve = m_ri_fit_solve;
         opt.colcompact = m_ri_colcompact;  // Claude Generated (Nov 19 2026)
+        opt.rank_tile = m_ri_rank_tile;    // Claude Generated (Nov 20 2026)
+        opt.row_blocks = m_ri_row_blocks;
         // The device contractions (-qm.gpu_ri) upload the packed tensor: no column-compact storage with -gpu.
         const bool cc_dev = gpuRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed;
         if (cc_dev && m_ri_colcompact != "false") opt.colcompact = "false";
