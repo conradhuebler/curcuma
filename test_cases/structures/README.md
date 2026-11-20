@@ -101,6 +101,10 @@ hook). Large benchmark sets are not stored here, they are fetched (see `sets` in
     evidence path), together with the deviation between internal and external energies and a sanity check of the
     geometry (connectivity as intended, no atoms closer than covalent radii allow, charge and spin). A deviation
     that is not understood is written down, not hidden, and the structure gets role `stress` until it is explained.
+    **Gate (operator, Nov 20, 2026):** the external part may still be open while a structure sits on a feature branch
+    (record `external_validation: pending` in its manifest entry), but a branch that adds or changes a structure with
+    pending or missing external validation is **not merged into `master`** (nor into `devel/methods` for release). Deviations
+    between internal and external results may be large (a stress structure); they do not waive the validation.
     `structlib.py check` does not enforce this yet; it is a review rule. Structures that a script generates in code
     (`scripts/qm_timing/geometries.py`) stay out of the library and are not covered until someone adds them.
 
