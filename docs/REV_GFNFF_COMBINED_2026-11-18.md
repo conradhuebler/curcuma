@@ -94,6 +94,17 @@ dt 0,0625 nur fuer M0, M1, M2, M6, M7.
 - **Nicht geprueft:** K2 (die Systeme haben keine Cl/Br/I-Paare; M5 bitgleich zu M2 in 360/360 Paaren), der ausgelieferte dt-Cap, M3/M4/M5/M8/M9 bei dt 0,0625, Replikatsatz 2 (r6-r11),
   geladene Systeme, Loesungsmittel, Zelle, GPU, Metalle, offene Schale, Laeufe ueber 20 ps, die Ursache der NaN.
 
+## Konfigurationen C0 bis C5 nach dem Preset (20.11.2026, Sonnet-Agent S5, Binary `release_cuda3` md5 `8de39f91e24390b08a82b5dcf48605ae`)
+
+2972 Strukturen (GMTKN55 **2442** in 55 Saetzen, MOR41 95, S30L-CI 90, Zucker 345) x 6 Arme = 17832 Laeufe, 0 Fehler. Frueher genannte "2462 GMTKN55-Strukturen" stammen aus aelteren Validierungen (54 Teilmengen);
+der aktuelle Harness liefert 2442 (2442 + 95 + 90 + 345 = 2972, mit 2462 waeren es 2992). Rohdaten: Sicherung `_agent_artifacts_2026-11-18/s5_inventory/` (`arms/E_C*.json`, `report.md`).
+
+- **Arme:** C0 revgfnff Standard mit Preset, C1 = C0 + WELL, C2 = C1 + K2 + PT, C3 = C2 + `rev_tm_x_depth 46.5`, C4 = C2 + `rev_over_partner_weight`, C5 = gfnff. Kontrollen: C0 = A1, C1 = A6, C2 = A2, C4 = A9, C5 = A0 je 2972/2972 gleich (8 gedruckte Stellen);
+  das Preset aendert statische Energien nicht (16/16 Strukturen auch per `-dump_gradient` md5); C3 gegen C2: GMTKN55, S30L-CI und Zucker gleich, nur MOR41 aendert sich (56 von 95).
+- **Mittel der Satz-MAD** (52 Saetze, ohne die offenschaligen; nur zur Orientierung): C5 37,61, C0 37,64, C1 31,87, C2 27,83, C3 27,45, C4 25,63. Regelbilanz wie in der Gesamtmessung (C2: A 2 grosse/2 kleine, B 8 grosse/1 kleiner; Verletzer PArel +5,72, INV24 +0,07; C60ISO +1,54, ALK8 +1,51).
+- **Zucker** (Spearman train/test): C5 0,665/0,394, C0 0,691/0,410, C1 bis C4 0,686/0,414. **MOR41** (n = 41): C5 62,57, C0 58,49, C1 = C2 = C4 57,03, **C3 37,51** (mittlerer Fehler +48,42 -> +16,67, maximaler Fehler 188,94). Das ist kein unabhaengiger Satz; D_X = 46,5 wurde an MOR41
+  auf der mg3-Basis angepasst (58,49 -> 33,93), auf der strength-Basis (C2) liegt das Ergebnis bei 37,51 (Optimum dort nicht bestimmt).
+
 ## Offen
 
 - PArel-Restfall (3 Reaktionen, siehe TODO.md); PX13-Mechanismus nur Vermutung (kein Test mit einzelnen PT-Schaltern auf W0/W1, keine Termzerlegung am hf_n-TS).

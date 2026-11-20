@@ -81,7 +81,7 @@ Plugin ABI 16 -> 17 (RevSettings, HBQAssistParams, EEQSolver members); 17 -> 18 
 
 ## Statische Wirkung von `hb_qassist_bounded` (Messung 19.11.2026, Sonnet-Agent)
 
-🤖 AI-generated, ⚙️ machine-measured. 15 Arme x 2972 Strukturen (GMTKN55 2462, MOR41 95, S30L-CI 90, Zucker 345) = 44580 Laeufe, 0 Fehler, CPU, 1 Thread,
+🤖 AI-generated, ⚙️ machine-measured. 15 Arme x 2972 Strukturen (GMTKN55 2442, MOR41 95, S30L-CI 90, Zucker 345) = 44580 Laeufe, 0 Fehler, CPU, 1 Thread,
 Binary des react-Heiz-Agenten (md5 `0fe37559802aa68b5978e0efb57f797e`); Kontrollen Standard = A1 und ALL = A2 der Gesamtmessung bitgleich (2972/2972, in 8 gedruckten Stellen).
 Rohdaten (nicht versioniert): `_agent_artifacts_2026-11-18/hbq_bounded/` bzw. Scratchpad `hbq_bounded/` (`report.md`, `arms/E_*.json`).
 
