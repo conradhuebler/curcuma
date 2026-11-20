@@ -348,3 +348,19 @@ Build ms; C32H66: 5 SCF iterations, n = 1-2, load 2-16, noise +-3 %; C64H130: 3 
 - `-gpu cuda`: CPU-only build; the device contractions do not run this kernel.
 - An idle machine: every run shared the machine; the C32H66 baseline alone moves by 4 % with the machine state (5.1).
 - The full ctest was not run (the RI labels and `method_catalog` only).
+
+## Wall-time split at C64H130/def2-SVP after the Nov 2026 changes (Nov 20, 2026)
+
+🤖 ⚙️ One run, n = 1, `release/` at 1efd393b, HF, `-qm.ri jk -threads 24`, load about 1 at the start, `-verbosity 2`
+(note: without `-threads` the run is single threaded and took more than 10 minutes, aborted).
+
+| part | s | share of 119 s |
+|---|---|---|
+| J/K builds (11 builds, 8.27 s each) | 91.0 | 76 % |
+| RI setup (3-index 4.5, Cholesky 1.9, solve 11.2, rest) | 18.4 | 15 % |
+| eigensolves | 5.3 | 4 % |
+| remainder (basis, one-electron integrals, guess, start-up) | about 4 | 3 % |
+
+The J/K builds are the only large part left; they run at the dgemm rate (see above), so a further factor needs fewer
+flops, not a better kernel. The exact integral-direct path (110 s in the earlier session, not re-measured here) is
+still about as fast as RI-JK at this size. Not measured: exact path on the same binary in the same session.
