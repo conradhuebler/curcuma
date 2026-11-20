@@ -332,7 +332,11 @@ GFNFF* GFNFF::fragVariant(const std::string& key, const std::vector<int>& group_
     mol.m_geometry = m_geometry_bohr * BOHR_TO_ANGSTROM;
     mol.m_charge = m_charge;
     mol.m_spin = m_spin;
-    mol.m_bonds = m_forced_bonds;
+    // react_frag_charge_ensemble (Nov 20, 2026): in react mode m_forced_bonds IS the master's react set, incl. the
+    // bonds of transitions in flight at full order; seeding a variant with it put such a bond into the variant at
+    // s = 1 (AHB21/13 N3-...HF: +59 kcal/mol over the master). A react variant starts as a fresh react instance at
+    // this geometry (the Mol's own bonds, normally none) and runs its own scans from there.
+    mol.m_bonds = (m_topology_mode == "react") ? m_mol_bonds : m_forced_bonds;
     mol.m_has_pbc = m_has_pbc;
     mol.m_unit_cell = m_unit_cell;
     bool ok = false;
@@ -520,8 +524,15 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         m_frag_variants.clear();
         return e_master;
     }
+    // react_frag_charge_ensemble (Claude Generated, Nov 20, 2026): in topology_mode react every variant is a react
+    // instance with its own bond history (seeded from the master's react set when it is built). The master's topology
+    // events do not discard them - a fresh variant would lose its transitions in flight and fading wells, i.e. jump by
+    // exactly what the stage-1 corner blend avoids. Only the free-charge probe (a constant of the master topology) is
+    // refreshed. The ensemble is on in react mode only with that switch (constructor).
+    const bool react_ens = (m_topology_mode == "react");
     if (m_topology_version != m_frag_variants_topo_version) {
-        m_frag_variants.clear();
+        if (!react_ens)
+            m_frag_variants.clear();
         m_frag_free_q = Vector();
         m_frag_variants_topo_version = m_topology_version;
     }
@@ -534,7 +545,86 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
     // the topology was built (package 25 section 4, topology-history dependence).
     std::vector<int> fraglist(m_atomcount, 0);
     int F = 0;
-    {
+    const bool proton_mode = react_ens && m_react_frag_proton;
+    std::vector<FragEdge> proton_edges;
+    if (proton_mode) {
+        // react_frag_proton_assign (Claude Generated, Nov 20, 2026). Core atoms: every non-hydrogen and every hydrogen
+        // with a pass-1 hydrogen partner (H2, H3+). Base fragments: components of the pass-1 restricted react bonds
+        // between core atoms; each remaining hydrogen joins the fragment of its closest core atom (geometric, any fragment), or
+        // is a bridge (its own base fragment plus one proton edge) when its second-closest partner in ANOTHER fragment
+        // lies within the window. A hydrogen therefore never joins two fragments into one constraint group.
+        std::vector<char> core(m_atomcount, 1);
+        for (int i = 0; i < m_atomcount; ++i)
+            if (m_atoms[i] == 1) {
+                core[i] = 0;
+                for (int j : topo.nb_full[i])
+                    if (j >= 0 && j < m_atomcount && m_atoms[j] == 1 && pairVectorBohr(i, j).norm() <= fragPass1Threshold(i, j))
+                        core[i] = 1;
+            }
+        std::vector<int> parent(m_atomcount);
+        std::iota(parent.begin(), parent.end(), 0);
+        std::function<int(int)> root = [&](int a) { return parent[a] == a ? a : (parent[a] = root(parent[a])); };
+        for (int i = 0; i < m_atomcount; ++i)
+            for (int j : topo.nb_full[i]) {
+                if (j <= i || j >= m_atomcount || !core[i] || !core[j]) continue;
+                if (pairVectorBohr(i, j).norm() <= fragPass1Threshold(i, j))
+                    parent[root(i)] = root(j);
+            }
+        struct Bridge { int h, a, b; double thr_a, thr_b, sig, dsig; };
+        std::vector<Bridge> bridges;
+        const double wdt = m_react_frag_proton_width;
+        for (int h = 0; h < m_atomcount; ++h) {
+            if (core[h]) continue;
+            std::map<int, std::pair<double, int>> best;   // core component root -> (s, partner)
+            // every core atom is a candidate (geometric, not the react bond list): a react event that adds a partner
+            // must not change the assignment discontinuously; sigma has compact support, so far atoms carry no weight
+            for (int j = 0; j < m_atomcount; ++j) {
+                if (j == h || !core[j]) continue;
+                const double thr = fragPass1Threshold(h, j);
+                if (thr <= 0.0) continue;
+                const double s = pairVectorBohr(h, j).norm() / thr;
+                const int rj = root(j);
+                auto it = best.find(rj);
+                if (it == best.end() || s < it->second.first) best[rj] = { s, j };
+            }
+            if (best.empty()) continue;                       // no core atom at all: its own fragment
+            std::vector<std::pair<double, int>> c;
+            for (const auto& kv : best) c.push_back(kv.second);
+            std::sort(c.begin(), c.end());
+            const double d = (c.size() >= 2) ? c[1].first - c[0].first : 1e30;
+            if (d >= wdt) {                                   // unambiguous: joins its closest partner's fragment
+                parent[root(h)] = root(c[0].second);
+                continue;
+            }
+            double L, dL;                                     // sigma = (1 - L(d/w))/2, dsigma/dd = -dL/2 (dL per unit d)
+            fragWindowL(1.0 + d / wdt, 2.0, L, dL);
+            bridges.push_back({ h, c[0].second, c[1].second, fragPass1Threshold(h, c[0].second), fragPass1Threshold(h, c[1].second),
+                0.5 * (1.0 - L), -0.5 * dL / wdt });
+            if (c.size() > 2 && c[2].first - c[0].first < wdt && !m_frag_warned_proton) {
+                CurcumaLogger::warn("GFNFF react_frag_proton_assign: a hydrogen has three partners in different fragments inside the window; "
+                                    "only the two closest are blended (the third enters discontinuously)");
+                m_frag_warned_proton = true;
+            }
+        }
+        std::map<int, int> lab;
+        for (int i = 0; i < m_atomcount; ++i) {
+            auto it = lab.find(root(i));
+            if (it == lab.end())
+                it = lab.emplace(root(i), static_cast<int>(lab.size()) + 1).first;
+            fraglist[i] = it->second;
+        }
+        F = static_cast<int>(lab.size());
+        for (const auto& b : bridges) {
+            FragEdge e;
+            e.f = fraglist[b.h] - 1;
+            e.g = fraglist[b.b] - 1;
+            e.alt = fraglist[b.a] - 1;
+            e.proton = b.h; e.ia = b.a; e.ib = b.b; e.thr_a = b.thr_a; e.thr_b = b.thr_b;
+            e.lambda = 1.0 - b.sig;   // weight of the assignment to the closest partner (bit unset)
+            e.dsig = b.dsig;
+            proton_edges.push_back(std::move(e));
+        }
+    } else {
         std::vector<int> parent(m_atomcount);
         std::iota(parent.begin(), parent.end(), 0);
         std::function<int(int)> root = [&](int a) { return parent[a] == a ? a : (parent[a] = root(parent[a])); };
@@ -559,9 +649,28 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         return e_master;
 
     // ---- contact edges inside the window -------------------------------------------------
-    std::vector<FragEdge> edges = fragWindowEdges(fraglist, F);
+    std::vector<FragEdge> edges = proton_mode ? std::move(proton_edges) : fragWindowEdges(fraglist, F);
     if (static_cast<int>(edges.size()) > m_frag_max_edges) {
-        std::stable_sort(edges.begin(), edges.end(), [](const FragEdge& a, const FragEdge& b) { return a.lambda < b.lambda; });
+        // proton edges: keep the most mixed (lambda closest to 1/2); a dropped one stays with its closest partner
+        if (proton_mode) {
+            std::stable_sort(edges.begin(), edges.end(), [](const FragEdge& a, const FragEdge& b) { return std::abs(a.lambda - 0.5) < std::abs(b.lambda - 0.5); });
+            for (size_t e = m_frag_max_edges; e < edges.size(); ++e)
+                for (int i = 0; i < m_atomcount; ++i)
+                    if (fraglist[i] - 1 == edges[e].f) fraglist[i] = edges[e].alt + 1;   // H joins A
+            edges.resize(m_frag_max_edges);
+            std::map<int, int> relab;                                                    // compact the labels again
+            for (int i = 0; i < m_atomcount; ++i)
+                if (!relab.count(fraglist[i])) relab.emplace(fraglist[i], static_cast<int>(relab.size()) + 1);
+            for (int i = 0; i < m_atomcount; ++i) fraglist[i] = relab[fraglist[i]];
+            for (auto& e : edges) { e.f = relab[e.f + 1] - 1; e.g = relab[e.g + 1] - 1; e.alt = relab[e.alt + 1] - 1; }
+            F = static_cast<int>(relab.size());
+            if (!m_frag_warned_edges) {
+                CurcumaLogger::warn(fmt::format("GFNFF react_frag_proton_assign: more bridging hydrogens than frag_charge_max_edges ({}); "
+                                                "the least mixed stay with their closest partner (discontinuous where they re-enter)", m_frag_max_edges));
+                m_frag_warned_edges = true;
+            }
+        } else
+            std::stable_sort(edges.begin(), edges.end(), [](const FragEdge& a, const FragEdge& b) { return a.lambda < b.lambda; });
         if (!m_frag_warned_edges) {
             CurcumaLogger::warn(fmt::format("GFNFF frag_charge_model ensemble: {} fragment contacts inside the window, blending the {} closest "
                                             "(frag_charge_max_edges); the rest are treated as separated",
@@ -694,6 +803,8 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         for (int e = 0; e < k; ++e)
             if ((mask >> e) & 1u)
                 parent[root(edges[e].f)] = root(edges[e].g);
+            else if (edges[e].alt >= 0)
+                parent[root(edges[e].f)] = root(edges[e].alt);   // proton edge, bit unset: the closest partner's fragment
         std::vector<int> gid(F, -1);
         std::map<int, int> rootg;
         for (int f = 0; f < F; ++f) {
@@ -929,6 +1040,8 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         for (const auto& pl : u)
             needed[pl.variant] = 1;
     const Matrix geom_ang = m_geometry_bohr * BOHR_TO_ANGSTROM;
+    struct VariantEvent { int variant; ReactEvent ev; };
+    std::vector<VariantEvent> variant_events;
     for (size_t v = 0; v < m_frag_variants.size(); ++v) {
         if (!needed[v])
             continue;
@@ -950,6 +1063,10 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         fv.ff->UpdateMolecule(geom_ang);
         fv.energy = fv.ff->Calculation(gradient);
         fv.ok = std::isfinite(fv.energy) && !fv.ff->eeqSolveFailed();
+        if (react_ens) {   // the variant's own react events (its log is silent); reported below with its weight
+            for (const auto& ev : fv.ff->consumeReactEvents())
+                variant_events.push_back({ static_cast<int>(v), ev });
+        }
         if (gradient)
             fv.gradient = fv.ff->Gradient();
         fv.charges = fv.ff->Charges();
@@ -1039,6 +1156,18 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
                 coef += d * (Ec[c] - E) / Wok;   // d(sum W E / sum W)/dlambda
             }
             if (coef == 0.0) continue;
+            if (edges[e].proton >= 0) {
+                // lambda = 1 - sigma(s_B - s_A): dlambda/ds_B = -dsigma/dd, dlambda/ds_A = +dsigma/dd
+                if (edges[e].dsig == 0.0) continue;
+                const int h = edges[e].proton;
+                const Eigen::RowVector3d rb = pairVectorBohr(h, edges[e].ib), ra = pairVectorBohr(h, edges[e].ia);
+                const Eigen::RowVector3d dsb = rb / (rb.norm() * edges[e].thr_b), dsa = ra / (ra.norm() * edges[e].thr_a);
+                const double cb = -coef * edges[e].dsig, ca = coef * edges[e].dsig;
+                g.row(h) += cb * dsb + ca * dsa;
+                g.row(edges[e].ib) -= cb * dsb;
+                g.row(edges[e].ia) -= ca * dsa;
+                continue;
+            }
             const auto& cs = edges[e].contacts;
             for (size_t m = 0; m < cs.size(); ++m) {
                 if (cs[m].dL == 0.0) continue;
@@ -1054,6 +1183,87 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
             }
         }
         m_gradient = g;
+    }
+
+    // ---- react_frag_charge_ensemble: plan changes and variant events (Claude Generated, Nov 20, 2026) -------
+    // The blend is continuous while the set of weighted variants stays the same (s_max 1.0: one corner, the weights
+    // move only through the energy softmax inside a class). When the base fragmentation or the parity decision
+    // changes, other variants carry the weight: that is a jump, measured here at THIS geometry as
+    // E(new plan) - E(old plan), the old plan's variants evaluated now with their last weights (class softmax not
+    // re-evaluated). The old variants are evaluated whatever the verbosity, so no numerical path depends on it.
+    if (react_ens) {
+        std::map<std::string, double> now;
+        for (int v = 0; v < nv; ++v)
+            if (a[v] > 0.0) now[m_frag_variants[v].key] = a[v];
+        bool changed = !m_frag_prev_weights.empty() && now.size() != m_frag_prev_weights.size();
+        if (!changed && !m_frag_prev_weights.empty())
+            for (const auto& kv : m_frag_prev_weights)
+                if (!now.count(kv.first)) { changed = true; break; }
+        if (changed) {
+            double e_old = 0.0;
+            bool ok = true;
+            for (const auto& kv : m_frag_prev_weights) {
+                int idx = -1;
+                for (int v = 0; v < static_cast<int>(m_frag_variants.size()); ++v)
+                    if (m_frag_variants[v].key == kv.first) idx = v;
+                double e = std::numeric_limits<double>::quiet_NaN();
+                if (idx >= 0 && idx < nv && a[idx] > 0.0)
+                    e = m_frag_variants[idx].energy;              // evaluated in this step anyway
+                else if (idx >= 0 && !m_frag_variants[idx].ff && kv.first == "master")
+                    e = e_master;
+                else if (idx >= 0 && m_frag_variants[idx].ff) {
+                    FragQuiet quiet(0);
+                    m_frag_variants[idx].ff->UpdateMolecule(geom_ang);
+                    e = m_frag_variants[idx].ff->Calculation(false);
+                    m_frag_variants[idx].ff->consumeReactEvents();
+                }
+                if (!std::isfinite(e)) ok = false;
+                e_old += kv.second * e;
+            }
+            ++m_frag_plan_changes;
+            m_frag_last_plan_jump = ok ? (E - e_old) : std::numeric_limits<double>::quiet_NaN();
+            if (CurcumaLogger::get_verbosity() >= 1) {
+                std::string desc;
+                for (const auto& kv : now) desc += fmt::format(" [{} w {:.3f}]", kv.first, kv.second);
+                CurcumaLogger::result(ok ? fmt::format("FRAGENS plan change #{}: {} -> {} variant(s), dE_jump = {:.6f} Eh ({:+.1f} kJ/mol);{}",
+                                               m_frag_plan_changes, m_frag_prev_weights.size(), now.size(), m_frag_last_plan_jump,
+                                               m_frag_last_plan_jump * CurcumaUnit::Energy::HARTREE_TO_KJMOL, desc)
+                                         : fmt::format("FRAGENS plan change #{}: {} -> {} variant(s), dE_jump = n/a;{}",
+                                               m_frag_plan_changes, m_frag_prev_weights.size(), now.size(), desc));
+            }
+        }
+        m_frag_prev_weights = std::move(now);
+        if (CurcumaLogger::get_verbosity() >= 1)
+            for (const auto& ve : variant_events)
+                CurcumaLogger::result(fmt::format("FRAGENS variant react rebuild: {} (+{} -{} bonds), weight {:.3f}, dE_jump = {:.6f} Eh, weighted {:+.1f} kJ/mol",
+                    m_frag_variants[ve.variant].key, ve.ev.formed.size(), ve.ev.broken.size(), a[ve.variant], ve.ev.de_jump_eh,
+                    a[ve.variant] * ve.ev.de_jump_eh * CurcumaUnit::Energy::HARTREE_TO_KJMOL));
+        // The event list a driver reads (SimpleMD flushReactEvents, consumeReactEvents) describes the BLENDED surface:
+        // the master's own events enter with the master corner's weight (dropped when it carries none), every variant
+        // event with its weight, and a plan change as an event without bond changes whose dE_jump is the measured jump.
+        std::vector<ReactEvent> master_ev = consumeReactEvents();
+        int mi = -1;
+        for (int v = 0; v < nv; ++v)
+            if (m_frag_variants[v].key == "master" && !m_frag_variants[v].ff) mi = v;
+        if (mi >= 0 && a[mi] > 0.0)
+            for (auto& ev : master_ev) {
+                ev.de_jump_eh *= a[mi];
+                m_react_events.push_back(std::move(ev));
+            }
+        for (auto& ve : variant_events) {
+            ReactEvent ev = ve.ev;
+            ev.call = m_react_calls;
+            ev.de_jump_eh *= a[ve.variant];
+            m_react_events.push_back(std::move(ev));
+        }
+        if (changed) {
+            ReactEvent ev;
+            ev.call = m_react_calls;
+            ev.de_jump_eh = m_frag_last_plan_jump;
+            m_react_events.push_back(std::move(ev));
+        }
+        if (m_react_events.size() > kReactEventLimit)
+            m_react_events.erase(m_react_events.begin(), m_react_events.end() - kReactEventLimit);
     }
 
     m_energy_total = E;

@@ -744,7 +744,11 @@ GFNFF::GFNFF(const json& parameters)
         m_frag_max_placements = std::max(1, m_parameters.value("frag_charge_max_placements", 6));
         m_frag_variant_memory_mb = std::max(0, m_parameters.value("frag_charge_variant_memory_mb", 8192));
         m_frag_enumerate = m_parameters.value("frag_charge_enumerate", false);
-        if (m_frag_ensemble && m_topology_mode == "react") {
+        // react_frag_charge_ensemble (Claude Generated, Nov 20, 2026, opt-in; fallback == PARAM default in gfnff.h)
+        m_react_frag_ensemble = m_parameters.value("react_frag_charge_ensemble", false);
+        m_react_frag_proton = m_parameters.value("react_frag_proton_assign", false);              // fallback == PARAM default
+        m_react_frag_proton_width = std::max(1e-3, m_parameters.value("react_frag_proton_width", 0.25)); // fallback == PARAM default
+        if (m_frag_ensemble && m_topology_mode == "react" && !m_react_frag_ensemble) {
             CurcumaLogger::warn("GFNFF: frag_charge_model ensemble is not available in react topology mode - using the reference rule");
             m_frag_ensemble = false;
         }
@@ -967,6 +971,7 @@ bool GFNFF::InitialiseMolecule(const Mol& molecule)
 
     // Store forced bonds from molecule (e.g. interface bonds from polymerbuild)
     m_forced_bonds = molecule.m_bonds;
+    m_mol_bonds = molecule.m_bonds;  // react_frag_charge_ensemble: seed of the variants (Claude Generated, Nov 20, 2026)
     if (!m_forced_bonds.empty() && CurcumaLogger::get_verbosity() >= 2) {
         CurcumaLogger::info(fmt::format("GFNFF: {} forced bonds from molecule", m_forced_bonds.size()));
     }

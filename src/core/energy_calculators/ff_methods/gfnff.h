@@ -368,6 +368,9 @@ PARAM(frag_charge_max_edges, Int, 4, "ensemble: most fragment contacts blended a
 PARAM(frag_charge_max_placements, Int, 6, "ensemble: most integer charge placements evaluated per corner, preselected by free Phase-1 EEQ charge.", "Fragment charge", {})
 PARAM(frag_charge_variant_memory_mb, Int, 8192, "ensemble: memory budget (MB) for the charge variants held at once; above it fewer placements and corners are kept, with a warning. See FRAG_CHARGE_MODEL.md.", "Fragment charge", {})
 PARAM(frag_charge_enumerate, Bool, false, "ensemble, validation only: enumerate all charge distributions instead of the bounded selection, which gives the same placements. Refused above 2 million distributions.", "Fragment charge", {})
+PARAM(react_frag_proton_assign, Bool, false, "react_frag_charge_ensemble only (Nov 20, 2026, AI-generated, machine-tested; default false = bitwise the state before): a hydrogen never merges two fragments into one EEQ constraint group. Base fragments are built from the bonds between non-hydrogen atoms (pass-1 restricted); every other hydrogen joins the fragment of its closest non-hydrogen atom (geometric, s = r / pass-1 threshold, also beyond the pass-1 split; not the react bond list). A hydrogen whose two closest partners lie in different fragments with s_B - s_A < react_frag_proton_width is blended between the two assignments (weight of B = (1 - smootherstep((s_B - s_A)/width))/2, 1/2 at the symmetric bridge, C2), so a proton between a charged and a neutral fragment moves the integer charge continuously instead of merging both groups (the merged group over-binds: F-...H2O one group -135.5 vs GFN2 -26.5 kcal/mol). See docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md.", "Reactive", {})
+PARAM(react_frag_proton_width, Double, 0.25, "react_frag_proton_assign: width of the assignment window in s_B - s_A (s = r / pass-1 bond threshold).", "Reactive", {})
+PARAM(react_frag_charge_ensemble, Bool, false, "topology_mode react, opt-in (Nov 20, 2026, AI-generated, machine-tested; default false = bitwise the state before): allow frag_charge_model ensemble in react mode. Without it react mode uses the reference rule (whole net charge on the fragment of atom 1, fragments = components of the react bond set). With it the master keeps its react topology and the charge variants are full react GFN-FF instances with fixed EEQ constraint groups (base fragments = react bonds a fresh pass-1 perception would still bond), each with its own react history; variants are not discarded at the master's topology events. A change of the plan (other variants) is a measured energy jump, logged as FRAGENS. See docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md.", "Reactive", {})
 PARAM(frag_charge_autodetect, Bool, false, "Charged system of exactly two fragments: try both charge placements and keep the lower EEQ energy. Off because the reference never does this and it can pick the wrong fragment.", "Fragment charge", {})
 PARAM(charge_groups, String, "", "Charge groups inside ONE connected molecule (with several fragments: every group a union of whole fragments): path of a JSON file {\"groups\": [{\"atoms\": [0, 1, ...], \"charge\": 1.0}, ...]} (0-based atom indices), the word auto, or the word ionpairs. Each group gets its own EEQ constraint sum(q_i) = charge, the atoms outside all groups form one more group with the remaining charge (total charge minus the group charges); with the file key \"rest\": \"per_fragment\" every fragment must instead be covered by groups completely or not at all, each uncovered fragment (e.g. a water molecule) becomes its own group with charge 0 and the group charges must sum to the total charge (solvated polymers, docs/POLYMERBUILD_CHARGE.md). Lets a polyelectrolyte keep its charge on the ammonium groups instead of spreading it over the chain. auto perceives onium centres (N with 4, O with 3 neighbours; closed shell, no metal or over-coordinated partner, molecule charge >= +1) and makes one +1 group of all atoms within charge_group_radius bonds of each; overlapping groups or more centres than the molecule charge reject the whole mode with a warning. ionpairs (EXPERIMENTAL, Oct 2026) acts on NEUTRAL closed-shell systems of several fragments: a fragment with onium centres (N with 4 / O with 3 partners, no metal or over-coordinated partner) is a cation with +ionpair_charge per centre; the fragments without a centre whose neutral electron count is odd are the anions (-ionpair_charge each; a fragment with an even count, e.g. a neutral host or solvent molecule, cannot be a closed-shell mono-ion and stays neutral); their number must equal the number of centres, otherwise the system is ambiguous and nothing happens (warning). The groups are whole fragments with fixed formal charges (one EEQ constraint per fragment, neutral fragments 0), perceived once per instance: intended for stable ion pairs, NOT for proton-transfer transition states or complexes with a shared proton (the formal charges are then wrong), and not for MD with bond breaking. Charged systems, one fragment, no centre: no effect. metal_ions (EXPERIMENTAL, Nov 2026, docs/REV_GFNFF_ANION_HB.md section 6): every alkali / alkaline-earth atom (Li-Cs, Be-Ba) keeps its formal charge +1 / +2 as its own EEQ group and the rest of every fragment is a neutral group, so the free EEQ cannot move ligand charge onto the cation (CHB6 M+...OH2 / C6H6: 0.36-0.60 e moved, r2SCAN-3c Hirshfeld 0.12-0.48, CHELPG 0.01-0.34; MAD 52.7 -> 23.0 kcal/mol, n = 6); fires only when the metal charges sum to the molecule charge (cation plus neutral ligands), otherwise no effect (warning). Off by default (reference behaviour). Topology cache is bypassed. GPU: runs on the CUDA device EEQ (no fallback since Oct 31, 2026); ROCm falls back to the CPU method (untested there).", "Charge", {})
 PARAM(charge_group_radius, Int, 2, "charge_groups auto: a group holds every atom within this many bonds of its onium centre (2 = the centre, its partners and their partners, e.g. the hydrogens of an ammonium head group).", "Charge", {})
@@ -3545,6 +3548,7 @@ private:
     mutable std::optional<std::vector<std::pair<int,int>>> m_cached_bond_list;
 
     std::vector<std::pair<int,int>> m_forced_bonds; ///< External bonds merged with geometric detection
+    std::vector<std::pair<int,int>> m_mol_bonds;    ///< the Mol's own bonds (react overwrites m_forced_bonds); seed of a react ensemble variant
 
     // Reused-topology invalidation (Claude Generated Sep 2026). m_ff_bond_graph is the
     // canonical bond graph of the topology the CURRENT interaction lists were built from
@@ -3816,6 +3820,14 @@ private:
     int m_frag_max_placements = 6;
     int m_frag_variant_memory_mb = 8192; ///< budget for the held variants (Claude Generated, Oct 2026)
     bool m_frag_enumerate = false;       ///< validation: full enumeration of the placements (pre-Oct-2026 path)
+    /// react_frag_charge_ensemble (Claude Generated, Nov 20, 2026): ensemble allowed in topology_mode react
+    bool m_react_frag_ensemble = false;
+    bool m_react_frag_proton = false;          ///< react_frag_proton_assign (Claude Generated, Nov 20, 2026)
+    double m_react_frag_proton_width = 0.25;   ///< react_frag_proton_width: window in s_B - s_A
+    bool m_frag_warned_proton = false;
+    std::map<std::string, double> m_frag_prev_weights;   ///< react ensemble: variant key -> energy weight of the last step
+    long m_frag_plan_changes = 0;                         ///< react ensemble: plan changes (key set changed) so far
+    double m_frag_last_plan_jump = 0.0;                   ///< react ensemble: E(new plan) - E(old plan) at the last change, Eh
     bool m_frag_warned_memory = false;
     bool m_frag_warned_select = false;
     mutable bool m_frag_warned_placement = false;   ///< TODO #31 A warning printed (once per instance). Claude Generated, Nov 13, 2026
@@ -3824,7 +3836,13 @@ private:
     void warnReferenceChargePlacement(const TopologyInfo& topo_info, const EEQSolver::TopologyInput& eeq_topology_input,
                                       CxxThreadPool* pool) const;
     struct FragContact { int i, j; double thr, L, dL; };   // dL = dL/ds
-    struct FragEdge { int f, g; double lambda = 1.0; std::vector<FragContact> contacts; };
+    /// proton >= 0 (react_frag_proton_assign, Nov 20, 2026): the edge is the choice of the bridging hydrogen `proton`
+    /// (its own base fragment f) between the fragments alt (bit unset, weight lambda) and g (bit set, weight 1 - lambda);
+    /// lambda = 1 - sigma(s_B - s_A) with s = r / pass-1 threshold of the pairs (proton, ia) and (proton, ib).
+    struct FragEdge {
+        int f, g; double lambda = 1.0; std::vector<FragContact> contacts;
+        int proton = -1, alt = -1, ia = -1, ib = -1; double thr_a = 1.0, thr_b = 1.0, dsig = 0.0;
+    };
     struct FragVariant {
         std::string key;
         std::unique_ptr<GFNFF> ff;

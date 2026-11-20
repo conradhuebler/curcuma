@@ -44,7 +44,8 @@ earlier behaviour (every contact). In x2 mode, `he2+_1.0` no longer moves (was -
 Details: `test_cases/revgfnff/_log/FRAG_CHARGE_WINDOW_SCOPE_STATUS.md`.
 
 `reference` reproduces the pprcht/xtb rule bit for bit. Engaged only for charge != 0 with two or
-more fragments, on the CPU path, and not in `topology_mode react`.
+more fragments, on the CPU path, and in `topology_mode react` only with the opt-in `react_frag_charge_ensemble`
+(Nov 20, 2026, [REV_GFNFF_REACT_FRAG_ENSEMBLE.md](REV_GFNFF_REACT_FRAG_ENSEMBLE.md)).
 
 ## Measured on master (Sep 27, 2026)
 
