@@ -1,5 +1,5 @@
 #!/bin/bash
-# Test: revgfnff switches the react-MD guards on by default (preset in method_factory.cpp, Nov 20, 2026)
+# Test: revgfnff switches the react-MD guards (and cn_zero_guard) on by default (preset in method_factory.cpp, Nov 20, 2026)
 # Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
 # Claude Generated (Nov 20, 2026), docs/REV_GFNFF_REACT_HEAT_2026-11-19.md "Default"
 #
@@ -8,6 +8,11 @@
 #        the dropped fading well is erased in place, the removal jump must be <= 0.5 kJ/mol.
 # Run b: the same with an explicit -gfnff.rev_fading_remove_in_place false: the explicit flag wins, the parameter set is
 #        regenerated and the jump is the -13.09 kJ/mol of the old behaviour (|jump| > 5 kJ/mol).
+# Runs c-e (Nov 20, 2026, cn_zero_guard in the preset, Known Issue #43): F- ... H2O frame of ahb21-fluoride-water at
+#        d(F...H) = 2.2497 A, where CN(F) is exactly 0 (react MD frame 153, 38.0 fs). -sp -dump_gradient in react mode:
+#        c revgfnff without the flag: max|g| <= 1 Eh/A (measured 0.214, FD 4.0e-8); d revgfnff with an explicit
+#        -gfnff.cn_zero_guard false: max|g| > 5 Eh/A (measured 18.8, the spurious TERM 1b force on F); e plain gfnff keeps
+#        the reference formula: max|g| > 5 Eh/A (18.8).
 # About 2 s, one thread.
 
 set -e
@@ -20,7 +25,7 @@ TEST_DIR="$SCRIPT_DIR"
 
 run_test() {
     cd "$TEST_DIR"
-    rm -rf a b
+    rm -rf a b c d e
     cleanup_bmt_dirs
     mkdir -p a
     cp "$TEST_DIR/../25_gfnff_rev_fading_remove/state.json" a/state.json
@@ -56,6 +61,16 @@ PY
         -md.rattle_12 false -md.no_restart -md.seed 42 -threads 1 -verbosity 2 -md.print_frequency 0.25 -no_bmt \
         -gfnff.cache_topology false -gfnff.rev_well_form strength -gfnff.rev_fading_remove_in_place false \
         > stdout.log 2> stderr.log )
+    for v in c d e; do
+        mkdir -p $v
+        printf '4\nahb21 frame 153, d(F...H4) = 2.2497 A\nF -1.914872 -0.131100 -0.001272\nO 1.142535 -0.277035 -0.007860\nH 1.038770 0.720333 0.066621\nH 0.298048 -0.532012 0.082117\n' > $v/input.xyz
+    done
+    ( cd c && timeout 60 $CURCUMA -sp input.xyz -method revgfnff -gfnff.topology_mode react -charge -1 -threads 1 -no_bmt \
+        -gfnff.cache_topology false -dump_gradient grad.txt > stdout.log 2> stderr.log )
+    ( cd d && timeout 60 $CURCUMA -sp input.xyz -method revgfnff -gfnff.topology_mode react -charge -1 -threads 1 -no_bmt \
+        -gfnff.cache_topology false -gfnff.cn_zero_guard false -dump_gradient grad.txt > stdout.log 2> stderr.log )
+    ( cd e && timeout 60 $CURCUMA -sp input.xyz -method gfnff -gfnff.topology_mode react -charge -1 -threads 1 -no_bmt \
+        -gfnff.cache_topology false -dump_gradient grad.txt > stdout.log 2> stderr.log )
     return $?
 }
 
@@ -74,11 +89,19 @@ ok_a = len(ja) >= 1 and ia >= 1 and all(abs(j) <= 0.5 for j in ja)
 ok_b = len(jb) >= 1 and ib == 0 and any(abs(j) > 5.0 for j in jb)
 print(f"a (preset): removals {len(ja)} in place {ia} jumps {ja}  {'ok' if ok_a else 'FAIL'}")
 print(f"b (explicit false): removals {len(jb)} in place {ib} jumps {jb}  {'ok' if ok_b else 'FAIL'}")
-sys.exit(0 if (ok_a and ok_b) else 1)
+def gmax(d):
+    rows = [l.split() for l in open(d + "/grad.txt") if not l.startswith("#")]
+    return max(abs(float(v)) for r in rows for v in r)
+gc, gd, ge = gmax("c"), gmax("d"), gmax("e")
+ok_c, ok_d, ok_e = gc <= 1.0, gd > 5.0, ge > 5.0
+print(f"c (revgfnff, preset cn_zero_guard): max|g| {gc:.4f} Eh/A  {'ok' if ok_c else 'FAIL'}")
+print(f"d (revgfnff, explicit cn_zero_guard false): max|g| {gd:.4f} Eh/A  {'ok' if ok_d else 'FAIL'}")
+print(f"e (plain gfnff, reference formula): max|g| {ge:.4f} Eh/A  {'ok' if ok_e else 'FAIL'}")
+sys.exit(0 if (ok_a and ok_b and ok_c and ok_d and ok_e) else 1)
 PY
     then
         TESTS_PASSED=$((TESTS_PASSED + 1))
-        echo -e "${GREEN}✓ PASS${NC}: revgfnff turns rev_fading_remove_in_place on in react mode; an explicit false wins"
+        echo -e "${GREEN}✓ PASS${NC}: revgfnff turns rev_fading_remove_in_place and cn_zero_guard on; an explicit false wins"
     else
         TESTS_FAILED=$((TESTS_FAILED + 1))
         echo -e "${RED}✗ FAIL${NC}: react-MD guard defaults do not behave as documented"

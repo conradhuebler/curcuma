@@ -475,6 +475,13 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         };
         if (!cfgHas("hb_qassist_kcap"))
             gfnff_config["hb_qassist_kcap"] = 18.45;
+        // Claude Generated (Nov 20, 2026): `cn_zero_guard` (Known Issue #43) for every revgfnff run. Gradient only: the Coulomb
+        // TERM 1b q*cnf/(2 sqrt(CN)+1e-16) is set to 0 where the FP64 CN is exactly 0 (an isolated charged atom), which is the
+        // derivative of the energy actually evaluated there; energies and every structure without a CN = 0 atom stay bitwise.
+        // react MD made the spike (ahb21-fluoride-water, 18.8 Eh/A at d(F...H) = 2.2497 A) and constant-topology MD meets the
+        // same atom state, so the switch is not tied to topology_mode (docs/REV_GFNFF_CN_ZERO_GUARD_2026-11-20.md).
+        if (!cfgHas("cn_zero_guard"))
+            gfnff_config["cn_zero_guard"] = true;
         if (cfgStr("topology_mode") == "react") {
             if (!cfgHas("rev_react_p1_definite"))
                 gfnff_config["rev_react_p1_definite"] = true;
