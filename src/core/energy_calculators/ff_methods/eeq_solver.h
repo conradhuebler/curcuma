@@ -876,6 +876,19 @@ public:
     }
 
     bool m_rec_p1_def = false;     ///< rev_react_p1_definite (Nov 2026)
+
+    /**
+     * @brief rev_frag_soft_charge (Claude Generated, Nov 20, 2026): soft fragment constraint of the Phase-2 solve
+     *
+     * With L set (nfrag x nfrag weighted Laplacian of the fragment contacts, conductances c_AB in e^2/Eh) the next
+     * calculateFinalCharges() solves the KKT system [[A, C^T], [C, -L]] [q; lambda] = [chi; Q] instead of the
+     * integer-constrained one: the minimum of 1/2 q^T A q - chi^T q + sum_AB t_AB^2 / (2 c_AB) subject to
+     * C q - B t = Q (B the contact incidence matrix), t = c (lambda_A - lambda_B). Dense LU of size N + nfrag.
+     * The pointer is read once per solve; the caller clears it. nullptr = the ordinary solve (bit-identical).
+     */
+    void setFragSoftLaplacian(const Matrix* L) { m_frag_soft_L = L; m_frag_soft_solved = false; }
+    bool fragSoftSolved() const { return m_frag_soft_solved; }
+    const Vector& fragSoftLambda() const { return m_frag_soft_lambda; }
     bool m_p1_indef_seen = false;
 
 private:
@@ -901,6 +914,9 @@ private:
         ProbeGeometryTerms* terms = nullptr;         ///< out (optional): see ProbeGeometryTerms
     };
     SqeContext* m_sqe_ctx = nullptr;
+    const Matrix* m_frag_soft_L = nullptr;   ///< rev_frag_soft_charge contact Laplacian (nullptr = off)
+    Vector m_frag_soft_lambda;               ///< fragment multipliers of the last soft solve (Eh/e)
+    bool m_frag_soft_solved = false;         ///< the last Phase-2 solve used m_frag_soft_L
 
     /// rev-gfnff stage 2: solve (B^T A B + K) p = -B^T (A q0 - chi) and return q = q0 + B p
     Vector solveSplitChargeSystem(const MatrixCRef& A_nn, const Vector& chi, int natoms, SqeContext& ctx) const;

@@ -4571,6 +4571,23 @@ Vector EEQSolver::calculateFinalCharges(
                 m_sqe_ctx->terms->reaction_field = (m_reaction_field && m_reaction_field->rows() == natoms);
             }
             new_charges = solveSplitChargeSystem(A_nn, x.head(natoms), natoms, *m_sqe_ctx);
+        } else if (m_frag_soft_L && nfrag >= 2 && m_frag_soft_L->rows() == nfrag && m_frag_soft_L->cols() == nfrag) {
+            // rev_frag_soft_charge (Claude Generated, Nov 20, 2026): the fragment rows read C q - L lambda = Q,
+            // so touching fragments exchange charge t = c (lambda_A - lambda_B); the total of every set of
+            // contact-connected fragments stays exact (L 1 = 0 on it). Dense LU on the full KKT matrix.
+            m_deferred_constraint_A = defer_constraints ? &A : nullptr;
+            fillDeferredConstraintBlock(natoms, nfrag);
+            Matrix K = A.topLeftCorner(m, m);
+            K.bottomRightCorner(nfrag, nfrag) = -(*m_frag_soft_L);
+            const Vector sol = Eigen::PartialPivLU<Matrix>(K).solve(x.head(m));
+            if (sol.allFinite()) {
+                new_charges = sol.head(natoms);
+                m_frag_soft_lambda = sol.tail(nfrag);
+                m_frag_soft_solved = true;
+            } else {
+                CurcumaLogger::warn("EEQ Phase 2: soft fragment solve (rev_frag_soft_charge) not finite, integer constraint used");
+                new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "final charges");
+            }
         } else {
             // Oct 2026 (devel/methods): the projected PCG leaves the constraint block unwritten;
             // dispatchSolve fills it only before a direct-solver fallback. The split-charge

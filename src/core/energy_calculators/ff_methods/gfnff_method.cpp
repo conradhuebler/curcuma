@@ -1876,6 +1876,13 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
             m_eeq_topo_cache = std::move(eeq_topo);
             m_eeq_topo_cache_version = m_topology_version;
         }
+        // rev_frag_soft_charge (Claude Generated, Nov 20, 2026): the set-up charges are the integer-constrained ones, so
+        // a structure with an active contact must be solved again; without one (no contact, one fragment, neutral in
+        // scope charged) the set-up charges stay and the result is bit-identical to the switch off
+        if (eeq_charges_current && m_frag_soft && buildFragSoftCoupling(m_eeq_topo_cache)) {
+            eeq_charges_current = false;
+            m_eeq_solver->setFragSoftLaplacian(nullptr); // installed again right before the solve
+        }
     }
     if (do_timing) {
         t_eeq_topo = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
@@ -1997,6 +2004,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
             const std::vector<int>& hyb_in = slot_sync ? m_react_slot_eeq->hybridization : topo_ptr->hybridization;
             const std::optional<EEQSolver::TopologyInput>& ti_in = slot_sync ? m_react_slot_eeq->topo : m_eeq_topo_cache;
             const std::optional<Vector> alp_in = slot_sync ? m_react_slot_eeq->alpeeq : std::optional<Vector>(topo_ptr->alpeeq);
+            const bool soft_on = !m_rev_sqe && buildFragSoftCoupling(ti_in); // rev_frag_soft_charge (Nov 20, 2026)
             new_charges = m_rev_sqe
                 ? revSolveSplitCharges(revSlotCorner(*topo_ptr), topo_ptr->topology_charges,
                       topo_ptr->hybridization, m_eeq_topo_cache, topo_ptr->alpeeq, pool, total_threads)
@@ -2005,6 +2013,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                     qa_in, m_last_cn,
                     hyb_in, ti_in,
                     true, alp_in, pool, total_threads);
+            if (m_frag_soft) finishFragSoftSolve(soft_on);
             if (do_timing) {
                 t_eeq_solve = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
             }
@@ -2062,6 +2071,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
             // Mirrors the gradient-path call at gfnff_method.cpp:1025-1029.
             auto* pool = threadPool();
             if (pool) pool->setActiveThreadCount(m_threads);
+            const bool soft_on = !m_rev_sqe && buildFragSoftCoupling(m_eeq_topo_cache); // rev_frag_soft_charge
             Vector new_charges = m_rev_sqe
                 ? revSolveSplitCharges(revSlotCorner(*topo_ptr), topo_ptr->topology_charges,
                       topo_ptr->hybridization, m_eeq_topo_cache, topo_ptr->alpeeq, pool, m_threads)
@@ -2070,6 +2080,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                     topo_ptr->topology_charges, m_last_cn,
                     topo_ptr->hybridization, m_eeq_topo_cache,
                     true, topo_ptr->alpeeq, pool, m_threads);
+            if (m_frag_soft) finishFragSoftSolve(soft_on);
             if (do_timing) {
                 t_eeq_solve = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
             }
@@ -2097,6 +2108,8 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
     // step. Coulomb pair term, self term and TERM 1b (q_i dchi_i/dCN) read them from the workspace; with
     // q fixed this is the complete gradient of the evaluated energy, no dq/dx term exists.
     if (ext_q2) {
+        m_frag_soft_edges.clear(); // rev_frag_soft_charge: external charges replace the soft solve
+        m_frag_soft_de = 0.0;
         // charges_fragment_project eeq: shifted onto the constraint groups of the current topology (per step,
         // because charge_source method changes q2 at every geometry); 'none' uses q2 itself (bitwise as before)
         const Vector q2_projected = m_ext_charges->project ? externalPhase2Charges() : Vector();
@@ -4084,6 +4097,14 @@ double GFNFF::calculationSingle(bool gradient)
             CurcumaLogger::info(fmt::format("rev SQE soft mu q0 blend: {} placements, energy correction {:+.10f} Eh",
                 m_rev_q0_blend_e.size(), m_rev_q0_blend_de));
     }
+    // rev_frag_soft_charge (Claude Generated, Nov 20, 2026): the workspace evaluated E_EEQ(q) at the soft charges;
+    // the transfer energy sum_AB t_AB^2 / (2 c_AB) completes the functional the charges minimise
+    if (m_frag_soft && !m_frag_soft_edges.empty()) {
+        energy_hartree += m_frag_soft_de;
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info(fmt::format("rev_frag_soft_charge: {} contact(s), transfer energy {:+.10f} Eh",
+                m_frag_soft_edges.size(), m_frag_soft_de));
+    }
     t_threads = std::chrono::duration<double, std::milli>(
         std::chrono::high_resolution_clock::now() - t_ff_start).count();
 
@@ -4132,6 +4153,8 @@ double GFNFF::calculationSingle(bool gradient)
         // rev-gfnff stage 2, soft mu q0 rule (Sep 24, 2026): q0's own geometry dependence
         if (m_rev_q0_blend)
             m_gradient += revSqeQ0BlendGradient();
+        if (m_frag_soft && !m_frag_soft_edges.empty())
+            m_gradient += fragSoftGradient();
 
         // Claude Generated (Mar 2026): Add ALPB solvation gradient
         // WP-G (May 2026): ALPB takes ColumnMajor Matrix; convert at the boundary.
@@ -16758,6 +16781,28 @@ void GFNFF::setupRevSettings()
         // hard gate on rev_enabled: plain `gfnff` must stay bit-identical even if someone
         // passes -gfnff.rev_charge_model sqe to it (the per-atom rev tables are not filled there)
         m_rev_sqe = (cm == "sqe") && rv.enabled;
+        // rev_frag_soft_charge (Claude Generated, Nov 20, 2026): soft fragment constraint of the Phase-2 EEQ. Gated on
+        // rev_enabled (plain gfnff bit-identical) and on the eeq charge model; cell and react mode are tested at use.
+        m_frag_soft = m_parameters.value("rev_frag_soft_charge", false) && rv.enabled && !m_rev_sqe;
+        m_frag_soft_c0 = m_parameters.value("rev_frag_soft_c0", 1.0);
+        m_frag_soft_blo = m_parameters.value("rev_frag_soft_b_lo", 0.05);
+        m_frag_soft_bhi = m_parameters.value("rev_frag_soft_b_hi", 0.5);
+        {
+            const std::string sc = m_parameters.value("rev_frag_soft_scope", std::string("charged"));
+            if (sc != "charged" && sc != "all")
+                throw std::runtime_error("rev-gfnff: rev_frag_soft_scope must be charged or all, got '" + sc + "'");
+            m_frag_soft_all = (sc == "all");
+        }
+        {
+            const std::string pr = m_parameters.value("rev_frag_soft_pairs", std::string("heavy"));
+            if (pr != "heavy" && pr != "all")
+                throw std::runtime_error("rev-gfnff: rev_frag_soft_pairs must be heavy or all, got '" + pr + "'");
+            m_frag_soft_heavy = (pr == "heavy");
+        }
+        if (m_frag_soft && !(m_frag_soft_bhi > m_frag_soft_blo && m_frag_soft_blo >= 0.0 && m_frag_soft_c0 >= 0.0))
+            throw std::runtime_error("rev-gfnff: rev_frag_soft_charge needs 0 <= b_lo < b_hi and c0 >= 0");
+        if (m_parameters.value("rev_frag_soft_charge", false) && m_rev_sqe && CurcumaLogger::get_verbosity() >= 1)
+            CurcumaLogger::warn("rev_frag_soft_charge ignored with rev_charge_model sqe");
         m_rev_sqe_bmin = m_parameters.value("rev_sqe_bmin", 1e-3);
         if (rev.contains("sqe_bmin"))
             m_rev_sqe_bmin = rev["sqe_bmin"].get<double>();
@@ -17500,6 +17545,148 @@ Matrix GFNFF::revSqeModelGradient(const Vector& q, const Vector& p, const EEQSol
 //   sum_p w_p (dE_p/dx - dE_0/dx)                                  (explicit, fixed q_p, p_p)
 // + sum_p E_p dw_p/dx = sum_k v_k dmu_k/dx,  v_k = (1/tau) sum_p w_p (E_p - Ebar) q0_p,k
 // (w_p ~ exp(mu.q0_p / tau), so dw_p/dx = (w_p/tau) (q0_p - sum_r w_r q0_r) . dmu/dx).
+/**
+ * @brief rev_frag_soft_charge: contacts between the EEQ constraint groups at the current geometry
+ *
+ * Claude Generated (Nov 20, 2026). b_AB = sum over atom pairs i in A, j in B of the narrow bond order
+ * b_ij = RevGFNFF::bondOrder(r_ij, R2_ij, rev_bo2_width) (1 at a bond, 0.1 at 1.61 x the covalent sum, ~4e-4 at a
+ * water H...O contact); conductance c_AB = c0 * s(u), u = (b_AB - b_lo) / (b_hi - b_lo), s = 3u^2 - 2u^3 clamped to
+ * [0, 1] (C1, exactly 0 below b_lo, so a system without such a contact keeps the integer constraint bit for bit).
+ * Pairs beyond 2.5 R2 (b < 1e-35) are skipped. Fills m_frag_soft_L and installs it in the solver.
+ * @return true when at least one contact has c_AB > 0
+ */
+bool GFNFF::buildFragSoftCoupling(const std::optional<EEQSolver::TopologyInput>& ti)
+{
+    m_frag_soft_edges.clear();
+    if (!m_frag_soft || !m_eeq_solver || !ti.has_value() || m_frag_soft_c0 <= 0.0)
+        return false;
+    if (!m_frag_soft_all && m_charge == 0)
+        return false;
+    if (m_cell_bohr_ortho.active || m_topology_mode == "react")
+        return false;
+    const int N = m_atomcount;
+    const int nf = ti->nfrag;
+    if (nf < 2 || static_cast<int>(ti->fraglist.size()) != N)
+        return false;
+    const RevSettings& rv = m_rev_settings;
+    if (static_cast<int>(rv.rcov.size()) != N || static_cast<int>(rv.fat.size()) != N)
+        return false;
+    m_frag_soft_atom_frag.assign(N, -1);
+    for (int i = 0; i < N; ++i) {
+        const int f = ti->fraglist[i] - 1;
+        m_frag_soft_atom_frag[i] = (f >= 0 && f < nf) ? f : -1;
+    }
+    std::map<std::pair<int, int>, double> bsum;
+    for (int i = 0; i < N; ++i) {
+        const int fi = m_frag_soft_atom_frag[i];
+        if (fi < 0) continue;
+        for (int j = i + 1; j < N; ++j) {
+            const int fj = m_frag_soft_atom_frag[j];
+            if (fj < 0 || fj == fi || !fragSoftPairCounts(i, j)) continue;
+            const double R = rv.R2(i, j);
+            const double r = (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm();
+            if (r > 2.5 * R) continue;
+            bsum[{ std::min(fi, fj), std::max(fi, fj) }] += RevGFNFF::bondOrder(r, R, rv.bo2_width);
+        }
+    }
+    const double w = m_frag_soft_bhi - m_frag_soft_blo;
+    for (const auto& [key, b] : bsum) {
+        if (b <= m_frag_soft_blo) continue;
+        const double u = (b - m_frag_soft_blo) / w;
+        FragSoftEdge e;
+        e.a = key.first; e.b = key.second; e.bsum = b;
+        if (u >= 1.0) { e.c = m_frag_soft_c0; e.dcdb = 0.0; }
+        else { e.c = m_frag_soft_c0 * u * u * (3.0 - 2.0 * u); e.dcdb = m_frag_soft_c0 * 6.0 * u * (1.0 - u) / w; }
+        m_frag_soft_edges.push_back(e);
+    }
+    if (m_frag_soft_edges.empty())
+        return false;
+    m_frag_soft_L = Matrix::Zero(nf, nf);
+    for (const auto& e : m_frag_soft_edges) {
+        m_frag_soft_L(e.a, e.a) += e.c; m_frag_soft_L(e.b, e.b) += e.c;
+        m_frag_soft_L(e.a, e.b) -= e.c; m_frag_soft_L(e.b, e.a) -= e.c;
+    }
+    m_eeq_solver->setFragSoftLaplacian(&m_frag_soft_L);
+    return true;
+}
+
+/// rev_frag_soft_pairs heavy: hydrogen and metal atoms do not open a soft contact. Claude Generated (Nov 20, 2026).
+bool GFNFF::fragSoftPairCounts(int i, int j) const
+{
+    if (!m_frag_soft_heavy) return true;
+    for (int k : { i, j }) {
+        const int z = m_atoms[k];
+        if (z == 1) return false;
+        if (z >= 1 && z <= 86 && GFNFFParameters::metal_type[z - 1] != 0) return false;
+    }
+    return true;
+}
+
+/// rev_frag_soft_charge: transfer energy sum_AB c_AB (lambda_A - lambda_B)^2 / 2 of the solve just done. Claude Generated (Nov 20, 2026).
+void GFNFF::finishFragSoftSolve(bool attempted)
+{
+    if (!m_eeq_solver) return;
+    const bool solved = attempted && m_eeq_solver->fragSoftSolved();
+    m_eeq_solver->setFragSoftLaplacian(nullptr);
+    m_frag_soft_de = 0.0;
+    if (!solved) {
+        m_frag_soft_edges.clear();
+        return;
+    }
+    m_frag_soft_lambda = m_eeq_solver->fragSoftLambda();
+    for (const auto& e : m_frag_soft_edges) {
+        const double dl = m_frag_soft_lambda(e.a) - m_frag_soft_lambda(e.b);
+        m_frag_soft_de += 0.5 * e.c * dl * dl;
+    }
+    if (CurcumaLogger::get_verbosity() >= 3)
+        for (const auto& e : m_frag_soft_edges)
+            CurcumaLogger::info(fmt::format("rev_frag_soft_charge: contact {}-{} b = {:.4f}, c = {:.4f} e^2/Eh, t = {:+.5f} e",
+                e.a + 1, e.b + 1, e.bsum, e.c, e.c * (m_frag_soft_lambda(e.a) - m_frag_soft_lambda(e.b))));
+}
+
+/**
+ * @brief rev_frag_soft_charge: explicit gradient of the transfer energy (Eh/Bohr)
+ *
+ * Claude Generated (Nov 20, 2026). The energy is stationary in q and t, so only the explicit dependence
+ * through c_AB(x) enters: d/dx [t^2 / (2c)] = -t^2/(2c^2) dc/dx = -1/2 (lambda_A - lambda_B)^2 dc/db db_AB/dx.
+ */
+Matrix GFNFF::fragSoftGradient() const
+{
+    const int N = m_atomcount;
+    Matrix G = Matrix::Zero(N, 3);
+    if (m_frag_soft_edges.empty() || static_cast<int>(m_frag_soft_atom_frag.size()) != N)
+        return G;
+    std::map<std::pair<int, int>, double> coef;
+    for (const auto& e : m_frag_soft_edges) {
+        const double dl = m_frag_soft_lambda(e.a) - m_frag_soft_lambda(e.b);
+        if (e.dcdb != 0.0) coef[{ e.a, e.b }] = -0.5 * dl * dl * e.dcdb;
+    }
+    if (coef.empty()) return G;
+    const RevSettings& rv = m_rev_settings;
+    for (int i = 0; i < N; ++i) {
+        const int fi = m_frag_soft_atom_frag[i];
+        if (fi < 0) continue;
+        for (int j = i + 1; j < N; ++j) {
+            const int fj = m_frag_soft_atom_frag[j];
+            if (fj < 0 || fj == fi || !fragSoftPairCounts(i, j)) continue;
+            const auto it = coef.find({ std::min(fi, fj), std::max(fi, fj) });
+            if (it == coef.end()) continue;
+            const double R = rv.R2(i, j);
+            const double dx = m_geometry_bohr(i, 0) - m_geometry_bohr(j, 0);
+            const double dy = m_geometry_bohr(i, 1) - m_geometry_bohr(j, 1);
+            const double dz = m_geometry_bohr(i, 2) - m_geometry_bohr(j, 2);
+            const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (r > 2.5 * R || r < 1e-12) continue;
+            double dbdr = 0.0;
+            RevGFNFF::bondOrder(r, R, rv.bo2_width, &dbdr);
+            const double sc = it->second * dbdr / r;
+            G(i, 0) += sc * dx; G(i, 1) += sc * dy; G(i, 2) += sc * dz;
+            G(j, 0) -= sc * dx; G(j, 1) -= sc * dy; G(j, 2) -= sc * dz;
+        }
+    }
+    return G;
+}
+
 Matrix GFNFF::revSqeQ0BlendGradient() const
 {
     const int N = m_atomcount;
