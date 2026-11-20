@@ -173,3 +173,16 @@ chaotisch, keine Signifikanzpruefung):**
 - Restfaelle ueber 5000 K (n = 1 je Fall): tiefe Mulden (Epot faellt im Peak um etwa 700 kJ/mol), Ursache nicht abschliessend geklaert.
 - Test `cli_simplemd_26_gfnff_rev_react_defaults`: ohne Flag wird das Fading in place geloescht (|Sprung| <= 0,5 kJ/mol), mit ausdruecklichem `false` gewinnt das Flag (Sprung -13,09 kJ/mol).
 
+## Restfaelle ueber 5000 K (Sonnet-Messung S4, 20.11.2026, Binary `release_cuda3` md5 `8de39f91e24390b08a82b5dcf48605ae`, n je Zeile)
+
+- Reproduktion: die vier Restfaelle (fa2) bitgleich zum Vorbericht (alle vier Schalter 7279/6963/6932/6201 K; neuer Default 5056/5666/4891/4893 K); Zusatzausgaben (Trajektorie je Schritt, `md_diagnostics`) aendern die Laeufe nicht (14/14).
+- **Die Vermutung "tiefe Mulde" ist fuer den neuen Default nicht bestaetigt.** Epot-Abfall im Fenster [t_peak - 200 fs, t_peak + 50 fs] (14 Laeufe): nur der Fall mit allen vier Schaltern M1 r3 faellt um -861 kJ/mol, die anderen drei -196 bis -267, die zehn weiteren Laeufe des neuen Defaults -73 bis -227;
+  M2 r2 (neuer Default) startet in einem angeregten Zustand (+850 kJ/mol) und kehrt auf das Normalniveau zurueck.
+- GFN2 an denselben Frames (n = 13 Laeufe mit Wert): der Epot-Minimum-Frame liegt im Median -368 kJ/mol (revgfnff) gegen -104 (GFN2) unter dem Mittel der uebrigen 60 Frames (Verhaeltnis 0,37; in 7 von 13 faellt GFN2 hoechstens halb so tief); die revgfnff-Flaeche ist auf den heissen Geometrien 2 bis 4 mal rauer. Auch gfnff faellt gleich tief (-844 gegen -861): kein revgfnff-spezifischer Zusatzterm.
+- Tragender Term (`md_diagnostics`): Bond in 11 von 14 Laeufen (M2 r3: Coulomb); E_over und `hbq` tragen nichts, `hbq` ist in keinem der 14 Minimum-Frames sichtbar.
+- **Hysterese:** die MD-Energie weicht von der Energie derselben Geometrie mit frischer Topologie (Einzelpunkt) in 62 % von 854 Frames um mehr als 100 kJ/mol und in 46 % um mehr als 300 kJ/mol ab (14 Laeufe); bei M1 mit dem neuen Default 0, bei vielen M2-Laeufen Median -250 bis -930 kJ/mol.
+  Detailfall (n = 1): die MD-Epot liegt 476 kJ/mol ueber dem Einzelpunkt, das schliesst sich in 3 Schritten (0,75 fs), die Geometrie-Energie aendert sich nur um -5 kJ/mol.
+  **Vorbehalt:** ein Einzelpunkt nimmt die konstante Topologiewahrnehmung, die react-MD rechnet mit Ueberblendungen und Fading-Wells; die Abweichung kann Modelleigenschaft sein. Die widerlegende Messung (Einzelpunkt mit dem MD-Zustand des Frames) fehlt, `-topology_file` greift nicht.
+- Geometrie am Minimum-Frame: keine Atome zu nah (0,93 bis 1,57 A, kein H-H unter 1,0 A), 6 von 14 mit einer Ausgangsbindung ueber 2,6 A, 6 von 14 ueberkoordiniert (N mit 4, O mit 3 Bindungen), 8 von 14 mit 1 bis 3 neuen Bindungen (teils protonentransferartig); kein H2- oder Produktmolekuel.
+- Haeufigkeit: Epot in der T_max-Zeile mehr als 300 kJ/mol unter dem Mittel der Zeilen davor: neuer Default 1 von 14, alle vier Schalter 3 von 19 (Schwelle und Referenz Wahl des Agenten). Nicht geprueft: GFN2 in zerfallenen Frames, offene Schale, andere Systeme als fa2, Seeds ausser 42, GPU.
+
