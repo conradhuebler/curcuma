@@ -144,3 +144,32 @@ Namen ohne Alias (der Schalter war einen Tag alt, ohne Nutzer); wer den alten ge
   CPU = CUDA (`-gpu cuda -gpu_strict true`, hbq auf dem Geraet, 4 Strukturen x {aus, Saettigung, kcap, beide}): |dE| <= 5,0e-14 Eh, |dg| <= 3,8e-13 Eh/A, kein Fallback.
   Test `cli_gfnff_16_rev_hbq_bounds` (F-...H2O, neue Bibliotheksstruktur `ahb21-fluoride-water`): je Schalter aus = bitgleich, r_sat 1,25 und kcap 13 wirkungslos, Wirkung von Saettigung (+1,231) und kcap 10,4 (+4,458 kcal/mol), FD.
 - Nicht geprueft: periodische Systeme, andere Systeme als fa2 in react, geladene und solvatisierte Systeme in react, ROCm, Laeufe ueber 20 ps, GPU-react (CPU-Fallback), kcap-Werte zwischen 10,4 und 18,45 in der Hauptzelle.
+
+## Default (Betreiberentscheidung 20.11.2026): W5 fuer revgfnff
+
+Entscheidung: `revgfnff` schaltet `rev_react_p1_definite`, `rev_fading_remove_in_place` und `hb_qassist_kcap 18.45` standardmaessig ein (Preset in `method_factory.cpp`
+`createNativeGfnff`, nach demselben Muster wie `inversion_role_rule`). Die beiden react-Schalter nur bei `-gfnff.topology_mode react`; `kcap` immer. Ein ausdrueckliches Flag (flach
+oder unter `gfnff`) gewinnt. Plain `gfnff` bleibt unveraendert (die PARAM-Defaults und die Hardcoded-Fallbacks stehen weiter auf false/false/0). **Nicht** im Default: `rev_linear_guard`
+(aendert alle 36 M1-Trajektorien) und `hb_qassist_bounded` (Saettigung).
+
+**Begruendung (Messkampagnen `react_all` und `react_w5`, 19.11.2026, Sonnet-Agenten, Binary `release_cuda3` md5 `5d94434f5a3e10aa77e6485ea26e8f0e`, alle Zahlen n = Laeufe, Trajektorien divergieren
+chaotisch, keine Signifikanzpruefung):**
+- Hauptzelle fa2/2000 K (M2 = ALL und M6 = ALL + PW, 3 dt, r0 bis r5, `-md.rev_dt_cap 0`, 20 ps, n = 36): keine Schalter 2 Laeufe ueber 5 T (T_max max 1,02e7 K); W5 (= p1_definite + kcap 18,45 + fading in place)
+  0 Laeufe ueber 5 T, 2 ueber 3 T, T_max max 6903 K, 0 Laeufe mit Epot-Sprung >= 100 kJ/mol ausserhalb von Ereignissen (ohne Schalter 4). W5 ist in allen 36 Laeufen bitgleich zu `rev_fading_remove_in_place` allein:
+  `rev_react_p1_definite` und `kcap` aendern dort ohne `rev_linear_guard` nichts.
+- Fall B (M2/fa2/r4, ausgelieferter dt-Cap, n = 1): ohne Schalter und mit fading allein 9,83e7 K (Ende 8,49 ps); W5 5467 K bis 20 ps. Die Wirkung kommt von `rev_react_p1_definite` und `kcap`, nicht vom Fading-Schalter.
+- Vier Restfaelle nach der Variante mit `rev_linear_guard` (7279/6963/6932/6201 K, n = 1 je Fall): unter W5 4891 bis 5666 K, ohne Epot-Sprung.
+- NVE (5 Systeme, M1 und M2, 2 ps, n = 1 je Arm und System): W5 bitgleich zu den Standardschaltern in 10/10. Statisch aendert `kcap` 18,45 keine der 2972 Strukturen (GMTKN55 2462, MOR41 95, S30L-CI 90, Zucker 345),
+  `rev_react_p1_definite` und das Fading wirken nur in react.
+- Warum 18,45: acceptor-Grenze 10,4 (32 x 0,325) + donor-Grenze 8,05 (70 x 0,115) der Fit-Spezies OH- und H3O+; die kleinere Obergrenze 10,4 aendert statisch 7 Halogenid-Strukturen (AHB21 +0,32 kcal/mol MAD).
+
+**Preis und Vorbehalte (nicht wegerklaert):**
+- **M1-Trajektorien** (Standard-revgfnff ohne die ALL-Schalter, fa2/meoh2/acoh2, dt 0,25 und 0,125, n = 36): W5 33/36 bitgleich; die 3 Abweichungen (acoh2 r0 dt 0,125, meoh2 r2 und r4 dt 0,125) kommen vom Fading-Schalter
+  (`rev_react_p1_definite` und `kcap` einzeln 3/3 bitgleich, Fading 0/3). Vermutung (n = 3): der Schalter greift dort, wo eine Fading-Well-Entfernung stattfindet, also wo der Sprung vermieden wird.
+  Eine Variante, die M1 strikt 36/36 bitgleich laesst, wurde nicht gefunden.
+- Der Default erzeugt in der react-MD **andere Trajektorien als die Versionen davor**; bit-identische MD-Referenzen mit `topology_mode react` aendern sich in den betroffenen Faellen.
+- Gemessen nur fuer fa2 (S22-Formamid-Dimer), meoh2, acoh2 (M1), 2000 K, Seed 42, 20 ps, CPU; andere Systeme, geladene, Loesungsmittel, Zelle, ROCm, Laeufe ueber 20 ps, GPU-react (CPU-Fallback) nicht.
+- **`-export_run` / `-import_config`:** Ein Lauf, der das `gfnff`-Modul beruehrt, schreibt alle Registry-Defaults als explizite Schluessel (hier false/false/0); ein Replay ueberschreibt damit das Preset (bekannter Defekt, `REV_GFNFF_RULES_OVERVIEW.md` 5.3, TODO #42).
+- Restfaelle ueber 5000 K (n = 1 je Fall): tiefe Mulden (Epot faellt im Peak um etwa 700 kJ/mol), Ursache nicht abschliessend geklaert.
+- Test `cli_simplemd_26_gfnff_rev_react_defaults`: ohne Flag wird das Fading in place geloescht (|Sprung| <= 0,5 kJ/mol), mit ausdruecklichem `false` gewinnt das Flag (Sprung -13,09 kJ/mol).
+

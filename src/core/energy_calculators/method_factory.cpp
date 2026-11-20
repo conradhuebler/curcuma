@@ -455,6 +455,32 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         // this deliberate deviation from port fidelity by default. Respects an explicit flag.
         if (!gfnff_config.contains("inversion_role_rule"))
             gfnff_config["inversion_role_rule"] = "orbit";
+        // Claude Generated (Nov 20, 2026): react-MD guards on by default for revgfnff (docs/REV_GFNFF_REACT_HEAT_2026-11-19.md,
+        // section "Default"): `rev_react_p1_definite` and `rev_fading_remove_in_place` only matter in topology_mode react
+        // (react slot/corner sets and fading wells) and are set only there, so static and constant-topology runs pay no
+        // extra Cholesky; `hb_qassist_kcap` 18.45 kcal/mol (acceptor 10.4 + donor 8.05, the two excess-charge limits of the
+        // fit species) changed 0 of 2972 static structures. Plain gfnff gets none of this (its PARAM defaults stay).
+        // An explicit flag, flat or under the "gfnff" scope, always wins.
+        auto cfgHas = [&gfnff_config](const char* key) {
+            return gfnff_config.contains(key)
+                || (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains(key));
+        };
+        auto cfgStr = [&gfnff_config](const char* key) -> std::string {
+            if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains(key)
+                && gfnff_config["gfnff"][key].is_string())
+                return gfnff_config["gfnff"][key].get<std::string>();
+            if (gfnff_config.contains(key) && gfnff_config[key].is_string())
+                return gfnff_config[key].get<std::string>();
+            return "";
+        };
+        if (!cfgHas("hb_qassist_kcap"))
+            gfnff_config["hb_qassist_kcap"] = 18.45;
+        if (cfgStr("topology_mode") == "react") {
+            if (!cfgHas("rev_react_p1_definite"))
+                gfnff_config["rev_react_p1_definite"] = true;
+            if (!cfgHas("rev_fading_remove_in_place"))
+                gfnff_config["rev_fading_remove_in_place"] = true;
+        }
         // Claude Generated (Nov 2026, revgfnff GPU hybrid, docs/REV_GFNFF_GPU.md): with rev_gpu_hybrid (default true) a
         // requested -gpu reaches the plugin, which runs the device/host hybrid or takes the counted CPU fallback (ROCm,
         // cell, react, sqe). rev_gpu_hybrid false restores the old rule: revgfnff ignores -gpu.

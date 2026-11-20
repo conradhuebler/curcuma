@@ -90,3 +90,5 @@ fa2 2000 K, M2 and M6, dt 0.0625/0.125/0.25, r0-r5 (n = 36 per column); removal 
 Other systems than fa2/meoh2/acoh2/formamide, charged or solvated systems, periodic cells, ROCm, runs longer than
 20 ps, temperatures other than 2000 K, GPU react MD (react takes the counted CPU fallback). The regeneration at
 ordinary events has the same geometry dependence; it is measured there (dE_jump) and not changed.
+
+**Default (20.11.2026):** `-method revgfnff` setzt `rev_fading_remove_in_place` bei `topology_mode react` auf true (Preset in `method_factory.cpp`); ein ausdrueckliches Flag gewinnt, plain `gfnff` unveraendert. Begruendung, Zahlen und Vorbehalte (M1 33/36 bitgleich, 3 Abweichungen durch diesen Schalter): [REV_GFNFF_REACT_HEAT_2026-11-19.md](REV_GFNFF_REACT_HEAT_2026-11-19.md) Abschnitt "Default".

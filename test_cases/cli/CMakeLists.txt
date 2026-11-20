@@ -352,6 +352,9 @@ set_tests_properties(cli_simplemd_24_gfnff_rev_linear_guard PROPERTIES TIMEOUT 1
 # neighbours at the current geometry; docs/REV_GFNFF_FADING_REMOVAL_2026-11-19.md)
 add_cli_test(simplemd 25_gfnff_rev_fading_remove)
 set_tests_properties(cli_simplemd_25_gfnff_rev_fading_remove PROPERTIES TIMEOUT 120 LABELS "simplemd;gfnff;react;rev")
+# Claude Generated (Nov 20, 2026): the revgfnff preset turns rev_fading_remove_in_place (react mode) on by default; an explicit false wins
+add_cli_test(simplemd 26_gfnff_rev_react_defaults)
+set_tests_properties(cli_simplemd_26_gfnff_rev_react_defaults PROPERTIES TIMEOUT 120 LABELS "simplemd;gfnff;react;rev")
 add_cli_test(simplemd 15_csv_output)
 set_tests_properties(cli_simplemd_15_csv_output PROPERTIES TIMEOUT 120 LABELS "simplemd;uff;csv")
 
