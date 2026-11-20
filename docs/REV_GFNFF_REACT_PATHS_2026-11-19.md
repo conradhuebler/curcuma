@@ -46,7 +46,7 @@ Referenz ohne ZPE; Spin im Kraftfeld nicht vorhanden. GFN2 konvergiert auf 8 von
 ## Einordnung
 
 Qualitativ nutzbar: Lage und Form des radikalischen H-Transfers (nicht die Höhe). Quantitativ unbrauchbar: SN2 (Endpunktsprung +100 im react-Replay, Zerfall in der MD),
-Cycloaddition/Diels-Alder (falsches Vorzeichen der Reaktionsenergie), N2 + H (-120 statt -4), Protonentransfer ohne PT, Carben-/CH2-Pfade. Die Fläche ist glatt, die Energetik reicht nicht für kinetische Aussagen.
+Cycloaddition/Diels-Alder (falsches Vorzeichen der Reaktionsenergie), N2 + H (Reaktionsenergie -124 statt -4 kcal/mol, Fehler -120; die Referenz ist dort unsicher: GFN2 liegt selbst 33,9 daneben), Protonentransfer ohne PT, Carben-/CH2-Pfade. Die Fläche ist glatt, die Energetik reicht nicht für kinetische Aussagen.
 
 ## Werkzeuglücken und Vorbehalte
 
@@ -54,3 +54,16 @@ Cycloaddition/Diels-Alder (falsches Vorzeichen der Reaktionsenergie), N2 + H (-1
 - **FF-NEB rechnet offenbar mit der Topologie von Bild 0:** Endpunkt +133 kcal/mol gegen den Einzelpunkt, Bild 0 identisch (n = 1 Lauf, **nicht im Code bestätigt**). Topologie je Frame: 4 von 18 NEB-Läufen konvergieren
   (13 von 18 mit dem Maximum am letzten oder vorletzten Bild); react: in 14 von 18 springen Nachbarbilder um mehr als 50 kcal/mol. Ausnahmen: Cyclobuten (55,8 gegen 43,2) und rkt21 (10,0 gegen 9,7).
 - Nicht geprüft: Spin/offenschalige Energetik im Kraftfeld, Lösungsmittel, Zelle, Systeme über 16 Atome, Metalle, Tunnelkorrektur, ZPE der Referenz, mehr als ein Pfad je Reaktion, echtes gesteuertes MD, GPU, GFN2 auf 8 offenschaligen Pfaden.
+
+## Nachtrag 20.11.2026 (Sonnet-Messung S2, Binary `release_cuda3` md5 `8de39f91e24390b08a82b5dcf48605ae`, n = 1 Pfad je Reaktion, Rohdaten `s2_paths/`)
+
+- **Korrektur der Zahlen oben:** Diels-Alder: Reaktionsenergie gfnff +99,3 (Fehler +163,0), revgfnff +34,9 (Fehler +98,6), ALL +24,1 (Fehler +87,9) gegen -63,7 kcal/mol; die Angaben "+163/+99/+88" waren Fehler, nicht Reaktionsenergien.
+  N2 + H: revgfnff -124,4 (Fehler -120,4). SN2 Cl ist eine Identitaetsreaktion: mit Topologie je Frame (pf) ist die Reaktionsenergie in allen 19 Armen exakt 0,00; **der Endpunktsprung +107 gibt es nur im react-Replay** (Topologie-Artefakt).
+- **SN2-Barriere (pf):** Der Fehler sitzt im Coulomb-Term (TS-Frame: revgfnff Bond +36,1, Winkel +27,5, Coulomb +21,0, E_over +2,8 = 88,1; gfnff 29,2). Mit unprojizierten gfn2-Mulliken-Ladungen faellt der Coulomb-Term am TS auf -66,9 und der Barrierenfehler von 78,5 auf -8,6 (SN2 Cl pf);
+  mit auf die Fragmentsummen projizierten Ladungen bleibt er (82,3). Hebel ist also die ganzzahlige Fragmentladungs-Bedingung der EEQ (n = 2 SN2-Pfade, Vermutung fuer die Klasse). Das Orakel ueberschiesst (BH76 anionische SN2, n = 16: MAD 52,8, MSE -52,8, vorher +66,6): die Wahrheit liegt dazwischen.
+- **Diels-Alder:** Der Fehler ist der Bond-Term (Endpunkt gfnff +80,2, revgfnff +15,8, ALL +5,0); Repulsion +14,2 und Torsion +7,7 sind in allen Armen gleich. Von 18 Schaltern senkt nur die strength-Form den Fehler (-10,8), Ladungen hoechstens 3. **N2 + H:** Bond ca. -130 in allen Armen, kein Schalter mehr als 4,6, Ladungen hoechstens 1,0. Ungeloest.
+- **H-Transfer-Barrieren:** rkt03 dBar 49,5 (revgfnff) -> 30,8 (ALL); BH76 Radikal-H-Transfer (n = 40) MAD gfnff 34,9, revgfnff 26,4, ALL 21,9. Das Maximum des Arms liegt einen Frame neben der Referenz (Bond-Term). `rev_h_not_sp false` verschlechtert alle drei geprueften Pfade (der Default stimmt).
+- **Wirkungslos auf allen 8 Pfaden (0,0):** K2, `rev_share_halonium_rule`, `rev_x_bridge_share`, `hb_qassist false`, `hb_coop_term false` (Ursache nicht untersucht). `rev_share_h_first` wirkt nur auf PX13 (dBar -51,0).
+- **Abweichung zum Vorbefund:** gfnff BH76 gesamt heute 48,5 gegen 56,4 aus dem alten Cache `_run/energies.json`; 7 von 79 Strukturen (geladene Mehrfragment-Komplexe, hoch3fts) weichen um mehr als 0,1 kcal/mol ab (vermutlich das spaetere Ensemble-Ladungsmodell, nicht geprueft).
+  Der Vorbefund "BH76_anionic 62 kcal/mol MAD" ist nicht rekonstruierbar: heute revgfnff 75,6, ALL 70,9, gfnff 84,9 (n = 16).
+
