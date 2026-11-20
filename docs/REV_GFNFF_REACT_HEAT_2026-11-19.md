@@ -186,3 +186,13 @@ chaotisch, keine Signifikanzpruefung):**
 - Geometrie am Minimum-Frame: keine Atome zu nah (0,93 bis 1,57 A, kein H-H unter 1,0 A), 6 von 14 mit einer Ausgangsbindung ueber 2,6 A, 6 von 14 ueberkoordiniert (N mit 4, O mit 3 Bindungen), 8 von 14 mit 1 bis 3 neuen Bindungen (teils protonentransferartig); kein H2- oder Produktmolekuel.
 - Haeufigkeit: Epot in der T_max-Zeile mehr als 300 kJ/mol unter dem Mittel der Zeilen davor: neuer Default 1 von 14, alle vier Schalter 3 von 19 (Schwelle und Referenz Wahl des Agenten). Nicht geprueft: GFN2 in zerfallenen Frames, offene Schale, andere Systeme als fa2, Seeds ausser 42, GPU.
 
+
+## Breite des neuen Defaults (Sonnet-Messung S1, 20.11.2026, Binary `release_cuda3` md5 `8de39f91e24390b08a82b5dcf48605ae`)
+
+🤖 ⚙️, keine Signifikanztests. 1680 Läufe (alle 20 ps, rc 0, NaN 0), 840 Paare neuer Default (W5) gegen alten, csvr, Seed 42, `-md.rev_dt_cap 0`, harmonische Wand wie `md_combined`; Rohdaten `_agent_artifacts_2026-11-18/s1_breadth/` (`report.md`, `all.jsonl`).
+
+- **Kampagnensysteme** (10 Systeme, 600/1200/2000 K, dt 0,25 und 0,125, n = 12 Paare je System und Temperatur): Läufe über 5T M1 1/1, M2 2/1 (alt/neu); über 3T M1 101/101, M2 100/99. Bei 600 K 240/240 bitgleich; Änderung fast nur bei 2000 K in M2 (32 von 120 Paaren nicht bitgleich). Kontrolle fa2 M2 2000 K dt 0,25 r3: 18039 K -> 4891 K.
+- **Neue Systeme** (M1, dt 0,25, 1200/2000 K, n = 6 Paare je Zelle, 10 Systeme, 120 Paare): über 5T 28/27, NaN 0/0, bitgleich 94/120. Materiell kühler: caffeine 2000 K r5 (10881 -> 3532 K). Kein Fall materiell heißer (> 1,05 x); nominell heißere Fälle haben Tmax-Unterschiede <= 1 %.
+- **Verschlechterung durch den Default belegt: keine** (NaN/Kollaps 0, neu über 5T bei altem nicht: 0). Verbesserung belegt: 4 Läufe materiell kühler (n = 1 je Paar).
+- **Weiter katastrophal heiß unter beiden Defaults:** ahb21-fluoride-water q-1 (4 Atome; 6/6 über 5T, Tmax bis 693422 K), water27-ohm-h2o6 q-1 2000 K (Tmax ~59950 K), acoh2 2000 K (über 5T). Ursache nicht untersucht.
+- Nicht gemessen: M2 bei neuen Systemen, dt < 0,25 bei neuen Systemen, ohne Wand, andere Seeds, > 20 ps, Vergleich mit gfnff/Referenz (Heiz-/Kollapsstatistik, keine Physik).
