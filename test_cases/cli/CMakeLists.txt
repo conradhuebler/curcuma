@@ -156,6 +156,10 @@ set_tests_properties(cli_gfnff_15_rev_tm_ligand_depth PROPERTIES TIMEOUT 600 LAB
 # below r_sat, hb_qassist_kcap = K cap) on F-...H2O of AHB21: off bitwise, each alone changes E, FD gate with both active.
 add_cli_test(gfnff 16_rev_hbq_bounds)
 set_tests_properties(cli_gfnff_16_rev_hbq_bounds PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
+# Claude Generated (Nov 21, 2026): charge-state reference rev_charge_state_ref on F-...H2O of AHB21: off bitwise, static
+# shift = c[-,F], gfnff ignores it, react proton window: offset between c[-,O] and c[-,F], FD gate of the assembled surface.
+add_cli_test(gfnff 17_rev_charge_state_ref)
+set_tests_properties(cli_gfnff_17_rev_charge_state_ref PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

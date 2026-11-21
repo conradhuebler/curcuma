@@ -3940,9 +3940,18 @@ double GFNFF::Calculation(bool gradient)
             throw std::runtime_error("GFN-FF: the atomic virial is not available: " + why);
     }
     const double e_master = calculationSingle(gradient);
+    double e_out = e_master;
     if (m_frag_ensemble && !m_frag_is_variant && m_charge != 0 && m_initialized)
-        return fragEnsembleBlend(gradient, e_master);
-    return e_master;
+        e_out = fragEnsembleBlend(gradient, e_master);
+    // rev_charge_state_ref (Claude Generated, Nov 21, 2026): one line with the offset of the returned energy and its
+    // features (sign*Z : |Q| w, blended like the energy), read by the table fit. Output only.
+    if (m_csr && !m_frag_is_variant && CurcumaLogger::get_verbosity() >= 2) {
+        std::string ft;
+        for (const auto& kv : m_csr_feat_total)
+            ft += fmt::format(" {}:{:.10f}", kv.first, kv.second);
+        CurcumaLogger::info(fmt::format("charge_state_ref total: offset {:+.10f} Eh; features{}", m_csr_offset_total, ft));
+    }
+    return e_out;
 }
 
 double GFNFF::calculationSingle(bool gradient)
@@ -4110,7 +4119,30 @@ double GFNFF::calculationSingle(bool gradient)
             CurcumaLogger::info(fmt::format("rev_frag_soft_charge: {} contact(s), transfer energy {:+.10f} Eh",
                 m_frag_soft_edges.size(), m_frag_soft_de));
     }
-    t_threads = std::chrono::duration<double, std::milli>(
+    // rev_charge_state_ref (Claude Generated, Nov 21, 2026): reference energy of this instance's charge state. A
+    // topology constant (Phase-1 charges, constraint groups), so it has no gradient of its own; in the fragment-charge
+    // ensemble every variant adds its own value here and the blend's dW/dx carries the force.
+    if (m_csr) {
+        const double o = chargeStateOffset();
+        if (o != 0.0)
+            energy_hartree += o;
+        if (m_topology_mode == "react" && m_csr_have_prev && o != m_csr_prev) {
+            // the offset changes only with the topology: book the change on this call's react event
+            const double d = o - m_csr_prev;
+            if (!m_react_events.empty() && m_react_events.back().call == m_react_calls && std::isfinite(m_react_events.back().de_jump_eh))
+                m_react_events.back().de_jump_eh += d;
+            if (CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::result(fmt::format("charge_state_ref: offset changed at a topology change by {:+.6f} Eh ({:+.1f} kJ/mol)",
+                    d, d * CurcumaUnit::Energy::HARTREE_TO_KJMOL));
+        }
+        m_csr_prev = o;
+        m_csr_have_prev = true;
+        m_csr_offset_total = o;
+        m_csr_feat_total = m_csr_feat;
+        if (CurcumaLogger::get_verbosity() >= 2 && o != 0.0)
+            CurcumaLogger::info(fmt::format("rev_charge_state_ref: offset {:+.10f} Eh", o));
+    }
+    t_threads =std::chrono::duration<double, std::milli>(
         std::chrono::high_resolution_clock::now() - t_ff_start).count();
 
     if (CurcumaLogger::get_verbosity() >= 3) {
@@ -16808,6 +16840,15 @@ void GFNFF::setupRevSettings()
             throw std::runtime_error("rev-gfnff: rev_frag_soft_charge needs 0 <= b_lo < b_hi and c0 >= 0");
         if (m_parameters.value("rev_frag_soft_charge", false) && m_rev_sqe && CurcumaLogger::get_verbosity() >= 1)
             CurcumaLogger::warn("rev_frag_soft_charge ignored with rev_charge_model sqe");
+        // rev_charge_state_ref (Claude Generated, Nov 21, 2026; fallbacks == PARAM defaults in gfnff.h). Gated on
+        // rev_enabled: plain gfnff stays bit-identical whatever is passed.
+        m_csr = m_parameters.value("rev_charge_state_ref", false) && rv.enabled;
+        m_csr_anion.clear();
+        m_csr_cation.clear();
+        if (m_csr) {
+            chargeStateRefTable(m_csr_anion, m_csr_cation);
+            parseChargeStateRefOverride(m_parameters.value("rev_charge_state_ref_values", std::string("")));
+        }
         m_rev_sqe_bmin = m_parameters.value("rev_sqe_bmin", 1e-3);
         if (rev.contains("sqe_bmin"))
             m_rev_sqe_bmin = rev["sqe_bmin"].get<double>();

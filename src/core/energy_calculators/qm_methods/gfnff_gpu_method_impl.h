@@ -884,6 +884,12 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         m_cpu_fallback_requested = true;
         m_cpu_fallback_reason = "GFN-FF: implicit solvent (ALPB) is not applied by the GPU path, calculation on the CPU (-gfnff.solvent none keeps the GPU)";
     }
+    // Claude Generated (Nov 21, 2026): rev_charge_state_ref adds its offset in GFNFF::calculationSingle(), which this
+    // wrapper never calls; a charged system (or charge groups) with the switch on runs on the CPU method (counted).
+    if (m_gfnff->chargeStateRefActive()) {
+        m_cpu_fallback_requested = true;
+        m_cpu_fallback_reason = "GFN-FF: rev_charge_state_ref is not applied by the GPU path, calculation on the CPU";
+    }
     // Claude Generated (Nov 2026, TODO #35 GPU addendum, docs/REV_GFNFF_ANION_HB.md section 13): rev_cation_nonbonded.
     // The topology part (no cation bond, cation charge group) comes from the host topology like every other term; the
     // CN mask is uploaded in initGPUWorkspace(); induction and Born-Mayer wall run on the host (few pairs) and are

@@ -1054,6 +1054,8 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
             fv.charges = m_charges;
             if (m_workspace)
                 fv.comp = m_workspace->energyComponents();
+            fv.csr_offset = m_csr_offset;   // rev_charge_state_ref: already inside e_master (Nov 21, 2026)
+            fv.csr_feat = m_csr_feat;
             continue;
         }
         FragQuiet quiet(0);
@@ -1072,6 +1074,8 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         fv.charges = fv.ff->Charges();
         if (fv.ff->m_workspace)
             fv.comp = fv.ff->m_workspace->energyComponents();
+        fv.csr_offset = fv.ff->m_csr_offset;   // rev_charge_state_ref: inside fv.energy (Nov 21, 2026)
+        fv.csr_feat = fv.ff->m_csr_feat;
     }
 
     // ---- blend ---------------------------------------------------------------------------
@@ -1127,6 +1131,20 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
     E /= Wok;
     for (int v = 0; v < nv; ++v) { a[v] /= Wok; b[v] /= Wok; }
     (void)Wsum;
+
+    // rev_charge_state_ref (Claude Generated, Nov 21, 2026): the offset of every variant is part of its energy, so
+    // E = sum_v a_v (E_v + O_v) and the gradient (b_v and the dW/dlambda term below, which uses Ec) are exact; here
+    // only the blended offset and features are recorded for the output line (same weights as the energy).
+    if (m_csr) {
+        m_csr_offset_total = 0.0;
+        m_csr_feat_total.clear();
+        for (int v = 0; v < nv; ++v) {
+            if (a[v] == 0.0) continue;
+            m_csr_offset_total += a[v] * m_frag_variants[v].csr_offset;
+            for (const auto& kv : m_frag_variants[v].csr_feat)
+                m_csr_feat_total[kv.first] += a[v] * kv.second;
+        }
+    }
 
     // components and charges: the same weights as the energy
     FFEnergyComponents comp;
@@ -1357,4 +1375,172 @@ void GFNFF::warnReferenceChargePlacement(const TopologyInfo& topo_info, const EE
         "but the free EEQ puts {:+.2f} e on fragment {} ({} atoms, first atom {}); hb_qassist / charge_groups / ion_q2 act on the "
         "charged fragment only. Write the ion first, or use -gfnff.frag_charge_model ensemble or -gfnff.charge_groups.",
         m_charge, nf[0], qf[0], qf[carrier], carrier + 1, nf[carrier], first[carrier] + 1));
+}
+
+// ============================================================================================
+// rev_charge_state_ref (Claude Generated, Nov 21, 2026) - AI-generated, machine-tested only; human production
+// testing pending. Design and measurements: docs/REV_GFNFF_CHARGE_STATE_REF.md.
+//
+// GFN-FF absolute energies of differently charged species are not comparable: the EEQ self-energy of an anion and
+// the bond terms of its conjugate acid are not calibrated against each other, so F- + H2O -> HF + OH- comes out at
+// -141.5 kcal/mol (revgfnff) against +20.8 (W4-11/G21EA cycle). The charge-state reference adds to every EEQ
+// constraint group g with integer charge Q_g != 0
+//
+//     O_g = |Q_g| sum_h w_h c[sign Q_g, Z_h],   w_h = max(0, s Q_h) / sum_h' max(0, s Q_h'),  s = sign Q_g,
+//
+// h = heavy-atom centres of the group (a hydrogen's Phase-1 charge goes to its bonded heavy atoms of the same group,
+// split evenly; a hydrogen without one is its own centre), Q_h = Phase-1 (topology) charge of the centre. Every
+// input is a topology constant, so O has no gradient of its own: in a static topology it is a constant per
+// species, in the frag_charge_model ensemble each charge variant carries its own O_k and the blend
+// E = sum_k W_k (E_k + O_k) moves it continuously through the existing corner weights (react_frag_proton_assign:
+// the bridging proton's assignment). Gauge: mu Q = 0 (no electron chemical potential; charge-conserving chemistry
+// cannot see it, EA/IP are outside the model). Elements without a table entry contribute 0.
+// ============================================================================================
+
+void GFNFF::chargeStateRefTable(std::map<int, double>& anion, std::map<int, double>& cation)
+{
+    // First subset, fitted Nov 21, 2026 (docs/REV_GFNFF_CHARGE_STATE_REF.md, table with n and sources). Eh per unit
+    // group charge. Fit: weighted IRLS-L1 on the reaction errors of revgfnff + rev_frag_soft_charge, training APA7 (7
+    // anion proton affinities from W4-11 TAE + G21EA EA + IP(H), local .res values), PA26, PArel, BH76RC (each set
+    // weight 1), bare-proton energy e_H free on the PA rows, ridge 1e-3 (anions) and 3e-2 (cations, shrunk: no
+    // out-of-sample skill on PA26). Features are the code's own weights w_h. The reference LEVELS of G21EA and BH76RC
+    // were not checked against their publications (marked (m) in the preparation): every anion entry rests on them.
+    // Elements not listed contribute 0 (no reference data, see TODO.md). Gauge mu Q = 0 (ridge minimum norm).
+    anion = {
+        { 6, -0.186625 },  // C  (CH3-, CN- share; APA7, n = 2)
+        { 7, -0.147706 },  // N  (NH2-, CN- share; APA7, n = 2)
+        { 8, -0.118791 },  // O  (OH-; APA7 1 + BH76RC 2)
+        { 9, -0.405343 },  // F  (F-; APA7 1 + BH76RC 4)
+        { 16, -0.123367 }, // S  (SH-; APA7 1)
+        { 17, -0.316939 }, // Cl (Cl-; APA7 1 + BH76RC 2)
+    };
+    cation = {
+        { 1, -0.068107 },  // H  (H3+; PA26 1)
+        { 6, +0.059167 },  // C  (share of protonated organics; PA26 18 + PArel 14)
+        { 7, +0.036665 },  // N  (PA26 7 + PArel 8)
+        { 8, +0.065590 },  // O  (PA26 4 + PArel 5)
+        { 9, -0.035901 },  // F  (PA26 1 + PArel 1)
+        { 14, -0.000161 }, // Si (PA26 2)
+        { 15, +0.009587 }, // P  (PA26 2 + PArel 1)
+        { 16, -0.001032 }, // S  (PA26 3 + PArel 1)
+        { 17, -0.067251 }, // Cl (PA26 1 + PArel 2)
+    };
+}
+
+void GFNFF::parseChargeStateRefOverride(const std::string& spec)
+{
+    if (spec.empty())
+        return;
+    if (spec == "zero") {
+        for (auto& kv : m_csr_anion) kv.second = 0.0;
+        for (auto& kv : m_csr_cation) kv.second = 0.0;
+        return;
+    }
+    size_t pos = 0;
+    while (pos < spec.size()) {
+        size_t end = spec.find(',', pos);
+        if (end == std::string::npos) end = spec.size();
+        const std::string item = spec.substr(pos, end - pos);
+        pos = end + 1;
+        if (item.empty())
+            continue;
+        const size_t eq = item.find('=');
+        if (eq == std::string::npos || eq < 2 || (item[0] != 'a' && item[0] != 'c'))
+            throw std::runtime_error("rev_charge_state_ref_values: entry '" + item + "' is not a<Z>=<Eh> or c<Z>=<Eh>");
+        int z = 0;
+        double v = 0.0;
+        try {
+            z = std::stoi(item.substr(1, eq - 1));
+            v = std::stod(item.substr(eq + 1));
+        } catch (...) {
+            throw std::runtime_error("rev_charge_state_ref_values: cannot read entry '" + item + "'");
+        }
+        if (z < 1 || z > 118 || !std::isfinite(v))
+            throw std::runtime_error("rev_charge_state_ref_values: entry '" + item + "' out of range");
+        (item[0] == 'a' ? m_csr_anion : m_csr_cation)[z] = v;
+    }
+}
+
+double GFNFF::chargeStateOffset()
+{
+    m_csr_offset = 0.0;
+    m_csr_feat.clear();
+    if (!m_csr || !m_cached_topology)
+        return 0.0;
+    const TopologyInfo& topo = *m_cached_topology;
+    const int n = m_atomcount;
+    if (static_cast<int>(topo.topology_charges.size()) != n || static_cast<int>(topo.nb_full.size()) != n)
+        return 0.0;
+    // constraint groups: the instance's own fragments and their integer charges (variant override, charge groups,
+    // reference rule); if they do not add up to the total charge, the whole system is one group
+    std::vector<int> grp(n, 0);
+    std::vector<double> qg;
+    bool ok = static_cast<int>(topo.fraglist.size()) == n && topo.nfrag >= 1 && static_cast<int>(topo.qfrag.size()) == topo.nfrag;
+    if (ok) {
+        double s = 0.0;
+        for (double q : topo.qfrag) s += q;
+        for (int i = 0; i < n && ok; ++i)
+            ok = topo.fraglist[i] >= 1 && topo.fraglist[i] <= topo.nfrag;
+        ok = ok && std::abs(s - m_charge) < 1e-6;
+    }
+    if (ok) {
+        for (int i = 0; i < n; ++i) grp[i] = topo.fraglist[i] - 1;
+        qg = topo.qfrag;
+    } else {
+        qg = { static_cast<double>(m_charge) };
+        if (!m_csr_warned_qfrag && CurcumaLogger::get_verbosity() >= 1 && m_charge != 0) {
+            CurcumaLogger::warn("rev_charge_state_ref: constraint groups inconsistent with the total charge - one group for the whole system");
+            m_csr_warned_qfrag = true;
+        }
+    }
+    bool any = false;
+    for (double q : qg) any = any || std::abs(q) > 1e-12;
+    if (!any)
+        return 0.0;
+    // heavy-atom centre charges Q_h
+    std::vector<double> Qc(n, 0.0);
+    std::vector<char> centre(n, 0);
+    for (int i = 0; i < n; ++i) {
+        if (m_atoms[i] != 1) {
+            centre[i] = 1;
+            Qc[i] += topo.topology_charges(i);
+            continue;
+        }
+        std::vector<int> heavy;
+        for (int j : topo.nb_full[i])
+            if (j >= 0 && j < n && m_atoms[j] != 1 && grp[j] == grp[i])
+                heavy.push_back(j);
+        if (heavy.empty()) {
+            centre[i] = 1;
+            Qc[i] += topo.topology_charges(i);
+        } else
+            for (int j : heavy) Qc[j] += topo.topology_charges(i) / static_cast<double>(heavy.size());
+    }
+    double off = 0.0;
+    for (int g = 0; g < static_cast<int>(qg.size()); ++g) {
+        const double Q = qg[g];
+        if (std::abs(Q) <= 1e-12)
+            continue;
+        const double s = (Q > 0.0) ? 1.0 : -1.0;
+        double sw = 0.0;
+        int nc = 0;
+        for (int i = 0; i < n; ++i)
+            if (centre[i] && grp[i] == g) { sw += std::max(0.0, s * Qc[i]); ++nc; }
+        if (nc == 0)
+            continue;
+        const auto& tab = (s < 0.0) ? m_csr_anion : m_csr_cation;
+        for (int i = 0; i < n; ++i) {
+            if (!centre[i] || grp[i] != g) continue;
+            // no centre carries the sign of the group (not expected): equal shares
+            const double w = (sw > 1e-12) ? std::max(0.0, s * Qc[i]) / sw : 1.0 / nc;
+            if (w == 0.0) continue;
+            const int key = (s < 0.0) ? -m_atoms[i] : m_atoms[i];
+            m_csr_feat[key] += std::abs(Q) * w;
+            auto it = tab.find(m_atoms[i]);
+            if (it != tab.end())
+                off += std::abs(Q) * w * it->second;
+        }
+    }
+    m_csr_offset = off;
+    return off;
 }

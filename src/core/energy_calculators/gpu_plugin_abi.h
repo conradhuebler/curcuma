@@ -60,10 +60,12 @@
 // 17 = Nov 19, 2026, react-heat guards (RevSettings gained linear_guard, linear_guard_s2; HBQAssistParams gained r_sat,
 //     dq_acc_max, dq_don_max; EEQSolver gained m_rec_p1_def, m_p1_indef_seen; Claude Generated).
 // 18 = Nov 19, 2026, hb_qassist bounds split (HBQAssistParams: dq_acc_max, dq_don_max replaced by k_cap; Claude Generated).
+// 19 = Nov 21, 2026, rev_charge_state_ref (GFNFF gained m_csr* members, FragVariant csr_offset/csr_feat; the members of
+//     rev_frag_soft_charge and react_frag_charge_ensemble of Nov 20 changed sizeof(GFNFF) without a raise; Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 18
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 19
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \
