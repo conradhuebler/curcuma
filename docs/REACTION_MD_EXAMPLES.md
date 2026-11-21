@@ -29,7 +29,7 @@ Steps/s: wall time of the verification run (incl. ~1 s start) over steps, 4 thre
 | Haber-Bosch Fe4 | `reactions-haber-bosch-fe4` (12: Fe4, N2, 3 H2) | `reactions-haber-bosch-fe4.json`, 1000 K, `electronic_temperature 2000`, `scf_damping 0.15`, tether `centroid_harmonic` k 5 per Fe (atoms 1-4), pull atoms 5-6 k 0.3 r0 3.2 | **forced** | N-N stretched, NH/NH2 on the metal, no NH3 | 113 | 3/3 seeds: N-N max 3.85, 3.71, 3.78 A (final 3.3, 3.3, 3.1), N-H on one N (NH or NH2), no free NH3; Fe-Fe max 2.7-2.8 A; Fe displacement from the tether target max 0.15 A (seed 1) | Fe4 spin 0 (GFN2 has no spin polarisation, Fe is not magnetic here); the tether is a model for a surface; Fe13 excluded (SCF aborts) |
 | Doebereiner, Pt4 | `reactions-doebereiner-pt4` (10: Pt4, 2 H2, O2) | `reactions-doebereiner-pt4.json`, 2000 K CSVR, spin 0, `electronic_temperature 2000`, wall R 6.5 -> 4.5 logfermi (`wall_radius_schedule "4.5:steps:10000"`), 20000 steps, 1 thread | free, wall radius ramp | H2 dissociates on Pt, O2 activated, OH and H2O on Pt | 86 | see "Doebereiner lighter" below | see below |
 | Doebereiner, control | `reactions-doebereiner-control` (6: 2 H2, O2) | `reactions-doebereiner-control.json`, same settings, no Pt, spin 0 | free | gas phase, less reaction | 2700 | see below | closed-shell singlet O2 is reactive without a catalyst |
-| Doebereiner, control (triplet) | same structure | `reactions-doebereiner-control-triplet.json`, `spin 2` | free | no stable O-H | 2700 | see below | spin 2 occupation, not a spin-polarised GFN2 |
+| Doebereiner, control (triplet) | same structure | `reactions-doebereiner-control-triplet.json`, `spin 2` | free | no stable O-H | 2700 | see below | spin 2 occupation without `-xtb.spin_polarization` |
 | Doebereiner, cold Pt7 | `reactions-doebereiner-pt7` (13: Pt7, 2 H2, O2) | `reactions-doebereiner-pt7.json`, Pt region 500 K, gas region 2000 K, `spin 2`, wall R 8 -> 5.5 (6000 steps), 12000 steps | free, wall radius ramp | H2 split and O2 stretched on Pt, no H2O gain | 27 | see "cold Pt7" below | not a catalytic effect on H2O |
 | Doebereiner, Pt7 control | `reactions-doebereiner-pt7-control` (6) | `reactions-doebereiner-pt7-control.json`, same gas, spin 2, same wall | free | gas phase | 2900 | see below | same wall radius as Pt7 |
 
@@ -56,7 +56,7 @@ Findings, without interpretation beyond the numbers:
 
 - **H2 dissociation on Pt is robust**: both H-H bonds above 1.0 A within 1 ps in 22 of 23 Pt4 runs of 20 ps (all temperatures, compression and spin variants); first Pt-H contact 30-100 fs in the 5 ps runs. In the gas the H2 molecules mostly stay H2 at 1000-1500 K.
 - **O2 is activated on Pt** (Pt-O contact after 80-120 fs, O-O stretched above 1.65 A in 8/8 at 2000 K compressed) and is not in the triplet gas (0/8). In the singlet gas control O-O breaks in 7/8, in H2O2-like species.
-- **The singlet control is not inert**: closed-shell O2 (GFN2 has no spin polarisation, `spin 0`) reacts with H2 without catalyst (H2O2-like species, one free H2O in 8). This is a model artefact (real O2 is a triplet; not checked against a reference how reactive H2 + O2 would be under these conditions); with `spin 2` the gas shows only transient O-H contacts. `spin 2` fixes the occupation, it is not a spin-polarised calculation, and was not tried for Pt4 with compression (Pt4 `spin 2` at 2000 K without compression, 3 seeds: O-H in 0.5-1.0 of the frames, no H2O).
+- **The singlet control is not inert**: closed-shell O2 (`spin 0`) reacts with H2 without catalyst (H2O2-like species, one free H2O in 8). This is a model artefact (real O2 is a triplet; not checked against a reference how reactive H2 + O2 would be under these conditions); with `spin 2` the gas shows only transient O-H contacts. `spin 2` without `-xtb.spin_polarization true` fixes the occupation, it is not a spin-polarised calculation, and was not tried for Pt4 with compression (Pt4 `spin 2` at 2000 K without compression, 3 seeds: O-H in 0.5-1.0 of the frames, no H2O).
 - **H2O formation on Pt is slow and not clearly catalytic here**: 3/8 Pt4 runs form a free H2O in 20 ps (6.5-10.9 ps), the singlet control 1/8, the triplet control 0/8; with 8 seeds the 3/8 against 1/8 is not significant. At 1000 and 1500 K Pt4 (3 seeds each, 20 ps, no compression): H2 split and O2 sometimes stretched, H2O 0/6.
 - **Without compression** (R 6.5 fixed, 2000 K, 3 seeds, 20 ps): one free H2O (19.9 ps), O-H persistent in 1/3. Compression raised the frequency of OH on Pt (8/8) and of H2O (3/8) in these runs; not tested whether the wall radius or the density is the cause.
 - **The Pt4 cluster does not stay a cluster**: Pt-Pt (start neighbours) up to 5.2-6.0 A in the compressed 2000 K runs, 4.8-5.1 A even at 1000 K; adsorption heats it and GFN2 over-binds Pt-H and Pt-O (not checked against a reference). Temperatures in the CSV range about 1200-3400 K at a target of 2000 K (instantaneous values, printed every 500 steps) in a 10-atom system.
@@ -90,13 +90,48 @@ Speed (CPU, 1 thread, 8 jobs in parallel, machine carrying a foreign job at load
 
 Inputs: `reactions-doebereiner-pt7.json` (geometry 1, spin 2, Pt cold) and `reactions-doebereiner-pt7-control.json` (same gas, spin 2, wall identical); structures `reactions-doebereiner-pt7`, `reactions-doebereiner-pt7-control`. Geometry 1 is not representative: in this one the cold Pt7 splits both H2 (640 fs) and stretches O2 (9.1 ps) without any O-H bond, while its spin-2 gas control forms H2O at 2.9 ps. Test: `cli_simplemd_18_reaction_md_inputs` F checks only the H2 split on Pt7 in 1200 steps.
 
-Not tested: other geometries as inputs, clusters larger than Pt7 or surfaces, Pt above 1000 K, times longer than 12 ps, wall radius against density (the wall was identical in Pt and control but the free volume is not), 1000-1500 K gas, spin-polarised O2 (spin 2 is only an occupation), comparison with a reference calculation or a different method. Caveats: GFN2 over-binding of Pt-H and Pt-O is not checked; cold Pt and hot gas is not an equilibrium situation; counts of one event in 16 runs are not suitable to rank variants.
+Not tested: other geometries as inputs, clusters larger than Pt7 or surfaces, Pt above 1000 K, times longer than 12 ps, wall radius against density (the wall was identical in Pt and control but the free volume is not), 1000-1500 K gas, spin-polarised O2 (spin 2 without `-xtb.spin_polarization` is only an occupation), comparison with a reference calculation or a different method. Caveats: GFN2 over-binding of Pt-H and Pt-O is not checked; cold Pt and hot gas is not an equilibrium situation; counts of one event in 16 runs are not suitable to rank variants.
+
+## What `-spin` does in native GFN2 without spin polarisation, and Pt7 at spin 0, 2, 4
+
+> Status: AI-generated (Nov 2026), machine-tested. Human production testing pending. All runs in this section use `-spin N` without `-xtb.spin_polarization`; the spin-polarised mode (`-xtb.spin_polarization true`, [SPIN_POLARISATION.md](SPIN_POLARISATION.md), CPU, CUDA, ROCm) was not used here. Result: the occupation-only treatment makes the catalyst effect on H2O formation visible (free H2O 1/16 in every Pt7 variant, 0-1/16 in every control).
+
+**What `-spin N` is** (`xtb_native.cpp` Z. 3151-3160, `xtb_scf.cpp` Z. 658-684, `xtb_native.h` Z. 1369-1372): N is the **number of unpaired electrons** (multiplicity - 1, tblite `nuhf`): `-spin 2` is a triplet, `-spin 4` a quintet. It sets n_alpha = (n_el - N)/2 + N and n_beta = (n_el - N)/2. The SCF keeps **one** set of orbitals and one Fock matrix and fills them with two Fermi fillings (n_alpha, n_beta), summed to one density (tblite `nspin == 1`). Without `-xtb.spin_polarization true` it is not a UHF with separate alpha and beta Fock matrices and has no spin-polarisation term; with the option the code builds two Fock matrices and uses the tblite spin constants ([SPIN_POLARISATION.md](SPIN_POLARISATION.md)). `-spin 0` is the closed-shell Fermi-smeared singlet. Consequence without the option: a triplet is only a constrained occupation of the same orbitals, so it lies **above** the singlet; the physical O2 ground state (triplet, about 22 kcal/mol below the singlet) cannot be obtained. Native GFN2 only; TBLite/xtb were not built for these runs (`USE_TBLITE=OFF`), so no external reference was available.
+
+Spin energy ladder, `-sp`, GFN2, `electronic_temperature` 2000 (O2 also 300), Eh as printed:
+
+| System | spin 0 | spin 2 | spin 4 | spin 6 | spin 8 |
+|---|---|---|---|---|---|
+| O2 1.21 A, 300 K | -7.90675236 | -7.90411828 | -7.14534257 | | |
+| O2 1.21 A, 2000 K | -7.92167879 | -7.90411829 | -7.14680292 | | |
+| Pt7 (pentagonal bipyramid) | -32.02907763 | -32.02660670 | -32.01891122 | -32.00486430 | -31.97890440 |
+| Pt7 + 2 H2 + O2, geometry 1 | -41.94941114 | -41.94733139 | -41.94092682 | -41.92960890 | -41.91194893 |
+| geometry 2 | -41.96167194 | -41.95958330 | -41.95315518 | -41.94180988 | -41.92413772 |
+| geometry 3 | -41.96656953 | -41.96446404 | -41.95799319 | -41.94661180 | -41.92899727 |
+
+Singlet is lowest in every case: triplet minus singlet is +1.65 kcal/mol (O2, 300 K), +1.55 (Pt7) and +1.31 (full system, geometry 1); the energy rises monotonically with spin. At 2000 K the singlet O2 energy is lowered by the smearing (11.0 kcal/mol below the triplet), while spin 2 gives the same energy at 300 and 2000 K (fixed occupation). Consequently there is no "energetically best" physical spin state; spin 0 is the GFN2 minimum and spin 2 is the constrained triplet that blocks the artificial fractional pi* occupation of the singlet O2.
+
+Runs (16 geometries each, same protocol, seeds and geometries as the cold-Pt7 section; Pt region 500 K, gas region 2000 K, 12000 steps), new here: **Pt7 at spin 4** (Pt7 triplet plus O2 triplet in the one-orbital-set picture) and the **gas control at spin 4**. Spin 4 for the control is not physical (O2 quintet is 0.76 Eh above the triplet); it is listed only for a like-for-like test.
+
+| 16 seeds each | Pt7 s0 | gas s0 | Pt7 s2 | gas s2 | Pt7 s4 | gas s4 |
+|---|---|---|---|---|---|---|
+| both H2 split within 1 ps | 12 | 2 | 14 | 3 | 10 | 16 |
+| O-O above 1.65 A | 15 | 11 | 13 | 1 | 15 | 2 |
+| any O-H bond | 7 | 16 | 10 | 10 | 8 | 8 |
+| O with two H | 1 | 9 | 1 | 1 | 1 | 0 |
+| free H2O | 1 | 1 | 1 | 1 | 1 (0.6 ps) | 0 |
+
+Fisher (two-sided): free H2O Pt7 against gas p = 1.0 at spin 0, 2 and 4 (1/16 against 1/16, 1/16, 0/16). Pt7 s4 against gas s2: O-O stretched p < 0.001, H2 split p = 0.029, H2O unit and free H2O p = 1.0. Pt7 s4 against Pt7 s0 and s2: all p >= 0.22. Multiple comparisons uncorrected. The only O-H-related difference is the one already reported (singlet gas forms H2O units 9/16, Pt7 1/16, p = 0.006). Spin 4 in the gas splits H2 16/16 because the forced occupation excites the H2 molecules, not a catalytic effect.
+
+Speed: Pt7 + 6 atoms 26.7-29.3 steps/s (12000 steps in 410-449 s, 16 Pt jobs and 6 control jobs in parallel on 24 threads; machine load average 15 at the end, 22 own threads, so a foreign load of about 14 threads at times); target 30 missed again. Control 3.3 s per run (3600 steps/s). No SCF error or abort in 32 runs (settings electronic_temperature 2000, scf_damping 0.15, scf_max_iterations 500, geometry_abort_factor 0; no countermeasure needed, no "false fixed point" warning in the checked logs).
+
+Not tested in this section: spin-polarised GFN2 (`-xtb.spin_polarization true`, see [SPIN_POLARISATION.md](SPIN_POLARISATION.md)), spin state per fragment (Pt7 singlet with O2 triplet is not expressible: `-spin` is global and with one orbital set the unpaired electrons go to the highest orbitals, wherever they are), other spins for the gas control, Pt7 spin 6/8, reference calculation. Caveat: because singlet GFN2 is the lowest state, the observed difference between spin 0 and spin 2 gas (O-O broken 11/16 against 1/16) is an effect of the occupation constraint, not of real O2 spin chemistry.
 
 ## What these are not
 
 - 4000 K, the 0.56 g/cm3 soup and the 3.5 A WGS sphere (6 molecules in 180 A3, about 33 per nm3) are far from real conditions; reactions occur because of temperature and density.
 - Pressure is only the wall radius: there is no barostat, `wall_pressure_GPa` is a force per wall area, not an equilibrium pressure. Periodic code is out of scope.
-- GFN2 without spin polarisation; radicals and free atoms (H, HO, CH3) run closed shell with Fermi smearing (`electronic_temperature` 1000-2000 K is a deliberate deviation from GFN2 that shifts energies by mEh, measured in the earlier campaign); metal clusters use spin 0.
+- These runs without `-xtb.spin_polarization`; radicals and free atoms (H, HO, CH3) run closed shell with Fermi smearing (`electronic_temperature` 1000-2000 K is a deliberate deviation from GFN2 that shifts energies by mEh, measured in the earlier campaign); metal clusters use spin 0.
 - Fe and Pt clusters are over-bound by GFN2 (earlier campaign, not checked against a reference).
 - Statistics are 1-3 seeds; "expectation" columns come from the earlier campaign (12 seeds for WGS, 10 for Haber-Bosch) and were not reproduced to that extent.
 
