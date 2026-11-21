@@ -52,6 +52,8 @@ scratchpad `.../scratchpad/p3/logs` (not durable).
   (1.5e-6 Eh/Angstrom at one coordinate of a 48-atom cluster: the energy surface has steps, each geometry makes its
   own selection); the gradient is refused above tau = 1e-6.
 - Contradictions with P2 and the plan: section 8. Not tested: section 9.
+- **Later the same day (section 10, lever 1)**: `-qm.ri_k_loc boys` brings (H2O)40 to R = 0.92 and C64H130 to 0.60 at tau
+  1e-6; K1 on (H2O)40 is still not met. Defaults unchanged.
 
 ## 1. What was built
 
@@ -356,6 +358,313 @@ groups x blocks x orbitals floats per thread. Measured peak RSS in section 4: wi
   last digits of dE, as they do for the dense RI-JK run of the same binary (n = 1). Bitwise equality of a local build
   across thread counts for equal inputs follows from the design (fixed slots, fixed batch order) but was not hashed.
 - `-gpu`: the fallback message was not exercised (CPU-only build).
-- Mulliken Pipek-Mezey, Boys, single-atom AO blocks, the corrected variant K~(P) + [K - K~](P_ref) of P2: not
-  implemented.
+- The corrected variant K~(P) + [K - K~](P_ref) of P2: not implemented. (Mulliken Pipek-Mezey, Boys and single-atom AO
+  blocks: implemented and measured later, section 10.)
 - All SCF rows n = 1; wall times n = 3 on one day.
+
+## 10. Lever 1: a tighter selection (localisation, AO blocks), one variable at a time (Nov 21, 2026, later the same day)
+
+> 🤖 AI-generated code and measurements, ⚙️ machine-tested (`ctest -L qm_ri_localk`, 21 cases). Nothing here is ✅ TESTED.
+> Same machine and build options as above, branch `feature/qm-ri-l1` on `36023fcd`, `-threads 24` in every run, one
+> heavy job at a time (exception noted in 10.2). Human production testing is pending.
+
+Question (section 8, items 1 and 3): the curcuma selection keeps 67 % of the blocks on (H2O)40 where the P2 probe kept
+48 %, and 27.6 % against 13.6 % on C64H130; the local build therefore does about 1.5 times the flops of the P2 model
+and (H2O)40 misses K1 (R = 1.02 at tau 1e-6). Suspected, not separated in P3: (i) AO blocks are atom groups instead
+of atoms, (ii) Pipek-Mezey with coefficient instead of Mulliken populations, (iii) Boys orbitals, (iv) staging
+overhead. This section separates them and keeps what helps.
+
+### 10.0 Result in short
+
+- **K1 on (H2O)40 at tau = 1e-6 is still not met.** Best variant measured: Boys orbitals, group blocks,
+  **R = 0.92** (36.7 s against 39.9 s exact, n = 3 interleaved; the P3 binary in the same rounds: 0.98; target 0.8).
+  C64H130: R = 0.65 -> **0.60**, not slower in any variant that is kept as a recommendation. Accuracy gates hold (+0
+  iterations, |dE| <= 7.0e-10 Eh per atom at 1e-6 with Boys on five systems and one b3lyp run, 10.4), the finite-difference gate at 1e-6 holds (10.5).
+- **New switches** (defaults = the P3 behaviour; without `-qm.ri_k_local true` nothing changes, 10.6):
+  `-qm.ri_k_loc pm|pm_mulliken|boys|cholesky` (default `pm`), `-qm.ri_k_blocks group|atom` (default `group`).
+- **Causes, separated** ((H2O)40, tau 1e-6, blocks kept / rank-update flops in % of the dense kernel): P3 67.1 / 48.7;
+  Mulliken instead of coefficient populations 63.6 / 44.6; atoms instead of atom groups 59.2 / 38.3; both 55.8 / 34.6
+  (the P2 probe with aux groups: 33.2 % rank flops, so the P2 flop count of the rank update is reproduced); Boys with
+  atoms 51.5 / 30.1. The X flops do not follow: 36.7 % in P3, 31.9-36.6 % with atom blocks (10.2).
+- **Fewer flops with atom blocks, but a slower build**: the rank update then runs at 265-365 GF/s instead of 440-560
+  (result blocks of 5 x 5 to 14 x 14 instead of 24 x 24) and the column ranges of the row sub-blocks grow (1.38 instead
+  of 1.20 staged elements per stored one). `-qm.ri_k_blocks atom` is slower than `group` on (H2O)40, C32H66 and
+  C64H130 with every localisation; it is kept as a research switch, not recommended.
+- **Boys is the one change that pays on both systems**: local build 2149 -> 1939 ms on (H2O)40, 2100 -> 1623 ms on
+  C64H130 (same binary, n = 3). On aaa-bglc.conf76 it moves the selection from 83 % to 71 % of the blocks; the "not
+  worth it" rule then runs local builds (4.08 s against 4.38 s dense), the whole run is as fast as the dense RI-JK
+  (86.6 against 86.8 s) where the P3 setting cost 7 % (93.0 s).
+- **What remains for (H2O)40** (10.7): 0.8 needs a local build of 1.46 s; it takes 1.94 s. Of the thread time of a
+  build 26 % are staging the upper triangle and gathering L (the price of the single stored triangle, K6), the rank
+  update runs at 63 % of the dense rate, and the flops of the atom-block selection cannot be used at a comparable
+  rate. tau = 1e-5 with Boys gives R = 0.76 (1.3e-9 Eh per atom), but the gradient gate fails there (section 5).
+
+### 10.1 What was built
+
+- `-qm.ri_k_loc`: the rotation applied to the pivoted Cholesky factor of the density in the selection build. `pm`:
+  `pmCoefficientLocalize` (as P3). `pm_mulliken`: `qmint::localizePMMulliken`, `boys`: `qmint::localizeBoys`, thin
+  wrappers in `qm_lmp2.cpp` around the LMP2 routines `pmLocalizeFast` (no support screening) and `jacobiLocalize`
+  (their arithmetic is untouched). Boys needs the dipole matrices of the orbital basis: `qmint::activeDipoleMatrices`
+  (the LMP2 integral code with its overlap self-check), computed once per RI setup. No cheaper proxy was needed: the
+  dipole integrals are n^2 one-electron integrals, the Jacobi sweeps act on three r x r matrices (190 ms on (H2O)40, 226
+  ms on C64H130 for 10 and 6 sweeps; Mulliken Pipek-Mezey 44 and 168 ms, coefficient Pipek-Mezey 30 and 101 ms).
+  `cholesky`: no rotation.
+- `-qm.ri_k_blocks atom`: the kernel order keeps the functions of an atom together inside its atom group
+  (`makeColCompactTables`, `shell_sub`: shells of a group ordered by atom, then by reach) and the AO row blocks of the
+  selection, of the X step and of the rank update are single atoms. The fit rows stay in atom groups. The kernel code
+  is the same; against the masked reference max|K~ - K_ref| <= 2.3e-14 on (H2O)10 with every localisation and both
+  block kinds (`CURCUMA_QM_RI_LOCALK_CHECK=1`), in ctest on PEO8 (`qm_ri_localk_keepall_atom_peo8`,
+  `qm_ri_localk_select_atom_peo8`).
+- Statistics line (verbosity 2, no behaviour change): the two settings, "kept X elements" (row-weighted, comparable
+  between block kinds) and the absolute flops of a local build and of the dense kernel.
+- Two exact changes of the kernel (bitwise the same results): the rows of L of a sub-block are copied range by range
+  instead of element by element (gather 5.3 -> 4.6 thread-s per build on (H2O)40), and the common orbital columns of a
+  block pair are copied run by run (rank update 531 -> 539 GF/s: the copy is not what limits it).
+
+### 10.2 One variable per run
+
+HF/def2-SVP, tau 1e-6, selection at iteration 2, n = 1 per row, `CURCUMA_QM_RI_PROFILE=1`, binary before the two exact
+kernel changes of 10.1. "kept": blocks / X elements; flops in % of what the dense kernel of the same run executes;
+"dE" against the dense RI-JK of the default layout; thread-s of the last local build.
+
+| system | AO blocks | orbitals | kept blocks / elements % | X flops % | rank flops % | flops X / rank | local build ms | wall s | iterations (dense) | dE Eh | per atom | staging / gather L / X GEMM / rank update thread-s | X all / rank GF/s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| (H2O)40 | group | pm (P3) | 67.1 / 67.1 | 36.7 | 48.7 | 5.82e11 / 4.06e11 | 2195 | 39.0 | 11 (11) | -1.19e-08 | 9.9e-11 | 6.6 / 6.0 / 14.9 / 17.5 | 488 / 558 |
+| | group | pm_mulliken | 63.6 / 63.6 | 34.8 | 44.6 | 5.53e11 / 3.72e11 | 2101 | 38.2 | 11 (11) | -2.17e-08 | 1.8e-10 | 6.5 / 5.7 / 14.2 / 16.4 | 482 / 544 |
+| | group | boys | 59.6 / 59.6 | 32.7 | 40.5 | 5.19e11 / 3.38e11 | 1981 | 37.1 | 11 (11) | -2.60e-08 | 2.2e-10 | 6.4 / 5.3 / 13.3 / 15.3 | 477 / 531 |
+| | group | cholesky | 64.1 / 64.1 | 35.1 | 45.1 | 5.57e11 / 3.76e11 | 2122 | 38.4 | 11 (11) | -1.31e-08 | 1.1e-10 | 6.5 / 5.9 / 14.4 / 16.8 | 480 / 538 |
+| | atom | pm | 59.2 / 58.7 | 36.6 | 38.3 | 5.94e11 / 3.19e11 | 2577 | 43.4 | 11 (11) | -2.84e-08 | 2.4e-10 | 5.6 / 6.9 / 15.4 / 27.0 | 498 / 284 |
+| | atom | pm_mulliken | 55.8 / 55.2 | 34.6 | 34.6 | 5.61e11 / 2.89e11 | 2438 | 42.0 | 11 (11) | -4.03e-08 | 3.4e-10 | 5.6 / 6.3 / 14.5 / 25.2 | 496 / 275 |
+| | atom | boys | 51.5 / 50.6 | 31.9 | 30.1 | 5.18e11 / 2.51e11 | 2232 | 40.1 | 11 (11) | -6.84e-08 | 5.7e-10 | 5.6 / 5.7 / 13.4 / 22.1 | 492 / 273 |
+| | atom | cholesky | 56.4 / 55.9 | 34.9 | 35.2 | 5.67e11 / 2.93e11 | 2463 | 42.2 | 11 (11) | -3.78e-08 | 3.2e-10 | 5.6 / 6.5 / 14.7 / 25.5 | 496 / 276 |
+| C32H66 | group | pm (P3) | 56.7 / 56.4 | 45.9 | 35.1 | 1.07e11 / 9.85e10 | 482 | 10.2 | 10 (10) | +1.40e-09 | 1.4e-11 | 1.7 / 0.4 / 2.7 / 3.8 | 501 / 616 |
+| | group | pm_mulliken | 53.8 / 53.5 | 43.6 | 32.4 | 1.02e11 / 9.10e10 | 470 | 10.1 | 10 (10) | -9.40e-09 | 9.6e-11 | 1.7 / 0.3 / 2.5 / 3.7 | 498 / 594 |
+| | group | boys | 44.0 / 43.8 | 35.7 | 22.2 | 8.33e10 / 6.24e10 | 407 | 9.6 | 10 (10) | -1.18e-08 | 1.2e-10 | 1.8 / 0.2 / 2.1 / 2.6 | 454 / 570 |
+| | group | cholesky | 63.6 / 63.3 | 51.3 | 45.9 | 1.20e11 / 1.29e11 | 543 | 10.7 | 10 (10) | -1.20e-09 | 1.2e-11 | 1.5 / 0.4 / 3.0 / 5.1 | 544 / 610 |
+| | atom | pm | 51.4 / 53.1 | 41.6 | 31.4 | 1.12e11 / 8.80e10 | 555 | 10.9 | 10 (10) | +1.06e-08 | 1.1e-10 | 1.3 / 0.7 / 2.8 / 5.8 | 535 / 365 |
+| | atom | pm_mulliken | 49.1 / 50.7 | 39.7 | 29.3 | 1.07e11 / 8.21e10 | 538 | 10.8 | 10 (10) | -1.08e-08 | 1.1e-10 | 1.3 / 0.6 / 2.7 / 5.6 | 532 / 353 |
+| | atom | boys | 40.5 / 41.6 | 32.7 | 20.3 | 8.82e10 / 5.70e10 | 450 | 10.0 | 10 (10) | -6.10e-09 | 6.2e-11 | 1.5 / 0.4 / 2.2 / 4.0 | 496 / 345 |
+| | atom | cholesky | 59.4 / 60.8 | 47.4 | 42.6 | 1.28e11 / 1.19e11 | 701 | 12.2 | 10 (10) | +1.10e-09 | 1.1e-11 | 1.2 / 0.9 / 3.3 / 8.9 | 544 / 323 |
+| C64H130 | group | pm (P3) | 27.6 / 27.5 | 21.9 | 9.2 | 4.31e11 / 4.02e11 | 2131 | 64.8 | 10 (10) | +3.05e-08 | 1.6e-10 | 6.7 / 2.5 / 10.3 / 19.6 | 496 / 493 |
+| | group | pm_mulliken | 25.6 / 25.5 | 20.3 | 8.1 | 3.99e11 / 3.55e11 | 2015 | 63.7 | 10 (10) | +1.60e-08 | 8.2e-11 | 6.9 / 2.2 / 9.5 / 18.2 | 482 / 469 |
+| | group | boys | 20.2 / 20.1 | 16.0 | 5.1 | 3.14e11 / 2.26e11 | 1642 | 60.6 | 10 (10) | -1.52e-08 | 7.8e-11 | 6.5 / 1.6 / 7.4 / 12.2 | 457 / 442 |
+| | group | cholesky | 35.0 / 34.9 | 27.8 | 16.4 | 5.46e11 / 7.18e11 | 3181 | 74.1 | 10 (10) | +1.47e-08 | 7.6e-11 | 7.9 / 3.7 / 12.9 / 39.3 | 496 / 438 |
+| | atom | pm | 24.2 / 25.4 | 19.4 | 7.8 | 4.47e11 / 3.43e11 | 2329 (rerun) | 66.8 (rerun) | 10 (10) | +6.67e-08 | 3.4e-10 | - | - |
+| | atom | pm_mulliken | 22.9 / 23.9 | 18.3 | 7.1 | 4.21e11 / 3.14e11 | 2210 (rerun) | 66.0 (rerun) | 10 (10) | +1.74e-08 | 9.0e-11 | - | - |
+| | atom | boys | 18.2 / 18.9 | 14.5 | 4.6 | 3.33e11 / 2.03e11 | 1729 (rerun) | 61.6 (rerun) | 10 (10) | +2.69e-08 | 1.4e-10 | - | - |
+| | atom | cholesky | 31.7 / 32.9 | 25.2 | 14.6 | 5.79e11 / 6.42e11 | not valid | not valid | 10 (10) | +2.96e-08 | 1.5e-10 | - | - |
+
+The four C64H130 rows with atom blocks ran while a compile job and a second run of this session were active (a
+mistake of the campaign, not another session): their times were discarded. Three were repeated alone (the binary
+with the range-wise gather of L, which is 2 % faster; group/boys in that binary 1622 ms); atom/cholesky was not
+repeated. Flop fractions, iterations and energies do not depend on the load and are those of the first run.
+
+Reading:
+
+- **P3's numbers are reproduced**: 67.1 % and 27.6 % of the blocks, X 36.7 / 21.9 %, rank 48.7 / 9.2 %, the same energies
+  to the printed digit.
+- **(i) atom groups against atoms** (AO side): 8 percentage points of the blocks and 21 % of the rank flops on
+  (H2O)40 (48.7 -> 38.3), 15 % on C64H130 (9.2 -> 7.8). The X flops do not fall (36.7 -> 36.6, 21.9 -> 19.4): the
+  sub-blocks of an atom are too small to separate tight from diffuse functions (hydrogen: one sub-block of five
+  rows), so the staged column ranges grow (1.38 instead of 1.20 staged elements per stored one on (H2O)40, 1.24
+  instead of 1.09 on C64H130) and cancel the orbitals that the finer selection drops.
+- **(ii) coefficient against Mulliken populations**: 3.5 points of the blocks, 8 % of the rank flops on (H2O)40
+  (48.7 -> 44.6), 12 % on C64H130. Coefficient Pipek-Mezey is no better than the unrotated Cholesky factor on
+  (H2O)40 (67.1 against 64.1 % of the blocks) and much better on the chains.
+- **(iii) Boys**: the largest single effect. Rank flops 48.7 -> 40.5 % on (H2O)40, 35.1 -> 22.2 % on C32H66, 9.2 -> 5.1 %
+  on C64H130; X flops -11 %, -22 %, -27 %. P2 had Boys / Mulliken Pipek-Mezey = 15.4 / 21.7 = 0.71 for the rank flops of
+  C32H66 with atom blocks; here 20.3 / 29.3 = 0.69.
+- **(iv) staging**: unchanged by the selection for group blocks (1.20 and 1.09), larger with atom blocks.
+- **Against P2**: with atom blocks and Mulliken Pipek-Mezey the rank flops are 34.6 % on (H2O)40 and 7.1 % on
+  C64H130; the P2 probe with aux groups had 33.2 % and 7.0 %. The rank-flop count of P2 is reproduced once the blocks
+  are the same. The block counts of P2 (48 % and 13.6 %) are for single aux atoms; the aux side was not varied here,
+  so the rest of the difference in kept blocks (55.8 against 47.6 %, 22.9 against 13.6 %) is attributed to the aux
+  groups by exclusion, not by a run. The X flops stay at 1.4 times P2's 4.0e11 on (H2O)40 (5.6e11): P2 counted
+  shell-level pair columns per AO atom, the kernel stages one column range per sub-block and column block.
+- **Time does not follow the flops with atom blocks**: rank update 265-365 GF/s against 440-620 with groups; every
+  atom row is slower than its group row.
+- Energies: +0 iterations in all 24 rows; |dE| <= 5.7e-10 Eh per atom; the tighter the selection, the larger the error
+  (atom blocks 2-3 times the group value on (H2O)40).
+
+**Other variables tried** (Boys, group blocks, n = 1 each, local build of (H2O)40 / C64H130 in ms; base 1953 / 1622):
+
+| variable | values | result |
+|---|---|---|
+| fit rows per X batch (4) | 2, 8, 16, 32 | 1971, 2063 / 1689, 2248 / 1912, 2437: larger batches gather L less often (4.6 -> 2.1 thread-s at 16) but the staging rises (6.4 -> 11.5): the upper-triangle pieces are read from rows that have left the cache. 4 stays. |
+| cost of a sub-block in the cut (0.5 n) | 0.1 n | 1916 / 1603 (X flops -3.6 %): 1-2 %, inside single-run scatter, not adopted. |
+| | 0.1 n and sub-blocks of 1 row; 0.02 n | 2026; 2194 on (H2O)40 (X flops -12 %, GEMMs of 1-3 rows run at 780-850 instead of 950 GF/s, more gathers). |
+| atom blocks with sub-blocks of 1 row, 0.1 n | | 2346 on (H2O)40 (X flops 23.3 % instead of 31.9 %, slower). |
+| threshold per (aux group, orbital): keep when w(G,M,i) wmax(G,i) > tau wref | | **fails K4 by a factor 50**: 13.8 % of the blocks, dE = +3.1e-3 Eh = 2.5e-5 per atom on (H2O)40 (C64H130 +1.0e-3 Eh). The many far (G, i) pairs all contribute at the bound. Removed from the code. |
+
+### 10.3 Wall time, interleaved (K1)
+
+Whole `curcuma -sp` runs, HF/def2-SVP, `-threads 24`, no `CURCUMA_*` variable, rounds of exact / dense RI-JK / P3
+binary (`release/` of the main tree at `36023fcd`, a CUDA-enabled build, CPU path) with the P3 settings / this branch
+with the P3 settings (`pm`) / `boys` / `boys` with `-qm.ri_k_select_iter 1` / `boys` with tau 1e-5; n = 3, medians,
+R = wall / wall(exact). No process of another session above 50 % CPU at the start of any round.
+
+| system | variant | wall s (three rounds) | load at start | median s | R | iterations | builds: average ms | local build ms | kept blocks / X / rank % | dE Eh (per atom) | peak RSS |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| (H2O)40 | exact | 38.3, 39.9, 39.9 | 6.1, 18.3, 22.6 | 39.9 | 1.00 | 12 | - | - | - | - | 1.2 GB |
+| | dense RI-JK | 43.9, 44.1, 44.1 | 14.2, 19.7, 23.3 | 44.1 | 1.11 | 11 | 2762, 2764, 2770 | - | - | 0 | 8.4 GB |
+| | P3 binary, pm | 39.1, 39.0, 39.0 | 16.9, 21.4, 23.8 | 39.0 | 0.98 | 11 | 2352, 2351, 2345 | 2198, 2193, 2189 | 67.1 / 36.7 / 48.7 | -1.19e-08 (9.9e-11) | 8.5 GB |
+| | pm | 38.6, 38.6, 38.6 | 18.5, 22.4, 21.1 | 38.6 | 0.97 | 11 | 2316, 2312, 2311 | 2154, 2149, 2148 | 67.1 / 36.7 / 48.7 | -1.19e-08 (9.9e-11) | 8.5 GB |
+| | **boys** | 36.6, 36.7, 36.7 | 20.1, 21.0, 22.5 | 36.7 | **0.92** | 11 | 2150, 2151, 2152 | 1939, 1938, 1940 | 59.6 / 32.7 / 40.5 | -2.60e-08 (2.2e-10) | 8.5 GB |
+| | boys, selection at iteration 1 | 34.9, 35.0, 35.0 | 20.1, 22.3, 21.3 | 35.0 | 0.88 | 11 | 2008, 2012, 2008 | 1881, 1884, 1881 | 57.8 / 31.7 / 38.5 | -5.94e-08 (5.0e-10) | 8.6 GB |
+| | boys, tau 1e-5 | 30.4, 30.4, 30.4 | 19.2, 21.7, 21.6 | 30.4 | 0.76 | 11 | 1631, 1631, 1631 | 1315, 1316, 1315 | 34.7 / 19.2 / 15.9 | -1.55e-07 (1.3e-09) | 8.5 GB |
+| C64H130 | exact | 99.8, 99.7, 100.0 | 22.6, 19.1, 19.8 | 99.8 | 1.00 | 10 | - | - | - | - | 2.4 GB |
+| | dense RI-JK | 120.0, 120.7, 119.8 | 22.9, 21.9, 20.7 | 120.0 | 1.20 | 10 | 8304, 8380, 8308 | - | - | 0 | 13.7 GB |
+| | P3 binary, pm | 64.6, 64.6, 64.6 | 22.3, 22.3, 21.4 | 64.6 | 0.65 | 10 | 3281, 3285, 3282 | 2127, 2131, 2127 | 27.6 / 21.9 / 9.2 | +3.05e-08 (1.6e-10) | 13.8 GB |
+| | pm | 64.3, 64.4, 64.3 | 21.0, 20.2, 19.8 | 64.3 | 0.64 | 10 | 3261, 3260, 3259 | 2100, 2102, 2099 | 27.6 / 21.9 / 9.2 | +3.05e-08 (1.6e-10) | 13.8 GB |
+| | **boys** | 60.3, 60.2, 60.3 | 19.9, 18.1, 18.1 | 60.3 | **0.60** | 10 | 2881, 2883, 2882 | 1622, 1625, 1624 | 20.2 / 16.0 / 5.1 | -1.52e-08 (7.8e-11) | 13.8 GB |
+| | boys, selection at iteration 1 | 62.5, 62.3, 62.3 | 20.1, 18.6, 17.8 | 62.3 | 0.62 | 10 | 3081, 3067, 3074 | 2504, 2491, 2495 | 28.9 / 22.9 / 11.4 | +6.08e-07 (3.1e-09) | 13.9 GB |
+| | boys, tau 1e-5 | 56.6, 56.7, 56.6 | 20.2, 19.7, 19.0 | 56.6 | 0.57 | 10 | 2547, 2544, 2540 | 1216, 1212, 1210 | 12.4 / 9.8 / 2.2 | -5.88e-06 (3.0e-08) | 13.8 GB |
+
+The three rounds of a variant print the same energy digits. The timed binary differs from the committed code in
+comments and help texts.
+
+- **(H2O)40: R = 0.92 with Boys at tau 1e-6; K1 (0.8) not met.** Against P3: the P3 document has 1.02 (40.8 s
+  against 40.1 s exact); the same binary gave 39.0 s against 39.9 s (0.98) in these rounds. The two exact kernel changes
+  bring 0.98 -> 0.97, Boys 0.97 -> 0.92.
+- **C64H130: R = 0.60** (P3: 0.65, reproduced). Not slower in any row but one: the selection at iteration 1.
+- **Selection at iteration 1** saves a dense build on (H2O)40 (0.88) and costs on C64H130 (0.62 against 0.60: the
+  start density is less local, 28.9 % of the blocks instead of 20.2 %; error 3.1e-9 Eh per atom instead of 7.8e-11).
+  Not a general gain; the default 2 stays.
+- **tau 1e-5 with Boys**: 0.76 and 0.57, errors 1.3e-9 and 3.0e-8 Eh per atom (limit 5e-7). It meets K1, K3 and K4 on
+  both systems; K5 fails at 1e-5 (section 5), so the gradient stays refused there.
+
+### 10.4 Accuracy and iterations on the other systems, and the "not worth it" rule
+
+Final binary of the timing campaign, 24 threads, n = 1, tau 1e-6, group blocks unless stated. "rule": the engine decides;
+"forced": `CURCUMA_QM_RI_LOCALK_FORCE=1`.
+
+| system | variant | kept blocks / X / rank % | builds | per build ms (dense: 1st row) | wall s | iterations (dense) | dE Eh | per atom |
+|---|---|---|---|---|---|---|---|---|
+| aaa-bglc.conf76 / def2-SVP (117 atoms) | dense RI-JK | - | dense | 4380 | 86.8 | 14 | 0 | - |
+| | pm, rule (P3) | 83.2 / 55.3 / 70.0 | dense by the rule, group order | 4791 (average of all builds) | 93.0 | 14 (14) | 0 | 0 |
+| | boys, rule | 71.0 / 47.1 / 54.1 | 13 local | 4079 | 86.6 | 14 (14) | +8.24e-08 | 7.0e-10 |
+| | pm_mulliken, forced | 76.9 / 51.1 / 61.3 | 13 local | 4365 | 87.8 | 14 (14) | +8.59e-08 | 7.3e-10 |
+| | boys, atom blocks, forced | 65.3 / 48.1 / 49.7 | 13 local | 4685 | 95.5 | 14 (14) | +9.79e-08 | 8.4e-10 |
+| C16H34 / def2-TZVP (50 atoms) | dense RI-JK | - | dense | 217 | 4.9 | 10 | 0 | - |
+| | pm, rule (P3) | 94.5 / 73.8 / 90.2 | dense by the rule | 224 | 5.0 | 10 (10) | 0 | 0 |
+| | boys, rule | 83.7 / 65.7 / 72.7 | dense by the rule | 224 | 5.0 | 10 (10) | 0 | 0 |
+| | boys, forced | 83.7 / 65.7 / 72.7 | 9 local | 289 | 5.6 | 10 (10) | -3.1e-09 | 6.2e-11 |
+| | pm_mulliken, forced | 89.5 / 69.9 / 82.4 | 9 local | 292 | 5.6 | 10 (10) | -5.0e-09 | 1.0e-10 |
+| | boys, atom blocks, forced | 79.3 / 65.9 / 69.8 | 9 local | 300 | 5.7 | 10 (10) | -3.6e-09 | 7.2e-11 |
+| C32H66 / def2-SVP (98 atoms) | dense RI-JK | - | dense | 676 | 11.9 | 10 | 0 | - |
+| | pm, rule (P3) | 56.7 / 45.9 / 35.1 | 9 local | 478 | 10.1 | 10 (10) | +1.4e-09 | 1.4e-11 |
+| | boys, rule | 44.0 / 35.7 / 22.2 | 9 local | 402 | 9.5 | 10 (10) | -1.18e-08 | 1.2e-10 |
+| | boys, atom blocks, forced | 40.5 / 32.7 / 20.3 | 9 local | 445 | 9.9 | 10 (10) | -6.1e-09 | 6.2e-11 |
+| C32H66, b3lyp | dense RI-JK | - | dense | 671 | 23.4 | 12 | 0 | - |
+| | boys, rule | 42.0 / 34.1 / 20.1 | 11 local | 384 | 20.4 | 12 (12) | +2.56e-08 | 2.6e-10 |
+
+- **K3, K4 with Boys and group blocks**: +0 iterations and |dE| <= 7.0e-10 Eh per atom on (H2O)40, C32H66, C64H130,
+  aaa-bglc.conf76, C16H34/def2-TZVP (forced) and C32H66/b3lyp (limit 5e-7). The errors are larger than with `pm`
+  (aaa-bglc 9.1e-11 in section 3, C32H66 1.4e-11): fewer blocks, more dropped. The practical bound "1e-9 at tau 1e-6"
+  holds in every row of this section, the largest value being 8.4e-10 (atom blocks, aaa-bglc).
+- **The rule** (constants unchanged: X at 0.55, rank update at 0.63 of the dense rates; re-measured 0.56 and 0.63 on
+  (H2O)40) still sends C16H34/def2-TZVP to the dense kernel with every localisation (forced local builds take 289-300
+  ms against 217 ms). On aaa-bglc.conf76 Boys passes the rule and the local build is faster than the dense one by 7 %
+  (4.08 against 4.38 s); the run gains nothing against the dense RI-JK (86.6 against 86.8 s: two slower dense builds
+  in the group order), but it no longer loses 7 % as with `pm`, where the rule runs every build dense in the group
+  order.
+
+### 10.5 Finite-difference gate and the selection quality (K5)
+
+The gradient is unchanged: the dense RI gradient at the local-K density, refused above tau 1e-6 (section 5). Same
+protocol as section 5 (the ctest driver, `-dump_gradient` against the four-point difference of the energies of
+displaced runs, h = 1e-3 Angstrom, each displaced run with its own selection, `CURCUMA_QM_RI_LOCALK_FORCE=1`, 24
+threads, n = 1), tau 1e-6:
+
+| system | orbitals, AO blocks | blocks kept % | coordinates | max \|analytic - FD\| Eh/Angstrom | K5 limit 1e-6 |
+|---|---|---|---|---|---|
+| urea3-water8 cluster (48 atoms) | pm, group (P3 setting) | 94.7 | 6 | 1.35e-08 | met |
+| | boys, group | 88.9 | 6 | 1.66e-08 | met |
+| | boys, atom | 83.3 | 6 | 2.19e-07 | met |
+| PEO8 chain (58 atoms) | boys, group | 89.9 | 6 | 2.76e-08 | met |
+| C32H66 (98 atoms) | boys, group | 44.0 | 2 | 7.6e-09 | met |
+
+- The P3 value for the cluster is reproduced (1.4e-8 there). With Boys and group blocks the gate is met with the same
+  margin as before (1.7e-8 and 2.8e-8; P3 had 5.6e-8 on PEO8 with `pm`).
+- **The tighter the selection, the rougher the surface.** With atom blocks (83.3 % of the blocks) four of the six
+  coordinates deviate by 8e-8 to 2.2e-7 Eh/Angstrom. The analytic values of that run equal those of the group run to
+  1e-9; it is the difference quotient of the stepped energy surface that moves, as at tau 1e-5 in section 5 (79.3 %
+  of the blocks, 1.5e-6, gate failed). The gate still holds at 1e-6, with a margin of 5 instead of 60. This is one
+  more reason not to recommend atom blocks.
+- These molecules are small and keep 83-95 % of the blocks. Where Boys removes the most (C64H130: 20 % kept) no
+  finite-difference run was made; C32H66 with Boys (44 % kept, two coordinates) gave 7.6e-9, as with `pm` in section 5
+  (1.0e-8 at 56.7 %): on the chain the smaller selection did not roughen the surface at these two coordinates.
+- `qm_ri_localk_fd_boys_uw` (two coordinates, Boys, limit 1e-6) is in ctest next to the P3 case.
+
+### 10.6 Verification
+
+- **Default unchanged**: the printed SCF lines and `E_elec` of `-method hf -qm.ri jk` without the switch on (H2O)20,
+  C16H34 and C8H18 have the same md5 in the timed binary of this branch and in the binary of `36023fcd` (`9733da46...`, `3235edad...`,
+  `01abc2ef...`; `ident.out`); ctest `qm_ri_localk_default_*` checks no flag == `-qm.ri_k_local false` on the committed code. With the switch
+  and the default sub-options (`pm`, `group`) the energies of (H2O)40, C32H66 and C64H130 equal P3's to the printed
+  digit (10.2, 10.3); the two exact kernel changes do not alter a result.
+- `ctest -L qm_ri_localk`: 21 cases (the 14 of P3 and `qm_ri_localk_keepall_atom_peo8`, `qm_ri_localk_select_atom_peo8`,
+  `qm_ri_localk_energy_boys_peo8`, `qm_ri_localk_energy_pmm_atom_uw`, `qm_ri_localk_energy_chol_peo8`,
+  `qm_ri_localk_repeat_boys_peo8`, `qm_ri_localk_fd_boys_uw`; `qm_ri_localk_invalid` also checks unknown values of both
+  switches and the warning without `-qm.ri_k_local`).
+- Registry and method catalog: `-help hf` lists both switches; `method_catalog_consistency` passes.
+- `ctest -R "qm_ri|qm_uhf|qm_hf|method_catalog" -j8`: 223 of 223 passed (run while a finite-difference job of this
+  campaign used the machine). Full `ctest -j8` (CPU-only build in a directory named `release`, 1649 tests run, 3
+  disabled): 1645 passed, 4 failed, none of them a QM test: the known `xtb_cpscf`, `gfnff_charge_groups`,
+  `cli_deltaml_04_label_consistency`, and `cli_confsearch_05_seed_cold_bias`, which section 7 already reports as
+  failing in a CPU-only build (it fails alone as well; this session did not build the parent commit CPU-only to
+  repeat that comparison). `cli_gfnff_06_eeq_solver_control` passed; `hbond_energies_cuda` is not part of this build.
+  Both runs were made on the code before the last comment-only edit of `qm_ri.cpp`; `qm_ri_localk`, `qm_ri_kernel` and
+  `method_catalog` were repeated on the committed code (50 of 50 passed).
+
+### 10.7 What remains for (H2O)40 (flops, rate, staging)
+
+Thread seconds of one local build (24 threads, Boys, group blocks, final kernel, n = 1): staging 6.4, gather of L 4.6,
+X GEMMs 13.1 (5.19e11 flops at 950 GF/s), copy into the kept X 1.1, rank update 15.0 (3.38e11 flops at 539 GF/s), fit
+coefficients 1.6; sum 41.8, wall 1.78 s plus 0.15 s for the slot sum, the J pass and the output. R = 0.8 needs 1.46 s
+per local build, i.e. 10 thread-s less.
+
+| factor | size | what would be needed |
+|---|---|---|
+| staging + gather (single stored triangle, K6) | 11.0 thread-s (26 %) | the upper triangle is read a second time at memory bandwidth, L is gathered per batch and sub-block (estimated from the table sizes, not measured: of the order of 90 GB of copies per build); caching the gathered L per aux group would cost of the order of 70 MB per thread (not built: K6); larger batches trade one for the other (10.2) |
+| rank-update rate | 539 GF/s against 854 dense: 5.5 thread-s | result blocks of 24 x 24 with 200-column operands; copying the common columns is not the limit (10.1); larger result panels would need block pairs with equal orbital lists |
+| flops of the rank update | 3.38e11; atom blocks 2.51e11: 3.9 thread-s at the group rate | a rank update that takes the orbitals kept for a whole group as one 24-row panel and only the rest per atom (not built) |
+| flops of the X step | 5.19e11; P2 counted 4.0e11 with Mulliken orbitals | column sets per shell instead of one range per sub-block and column block; the tried finer sub-blocks lose more in GEMM rate than they save (10.2) |
+
+No single item closes the gap; the first two are the price of the layout that K6 asked for, the last two need kernel
+work whose rate is not known. The P2 harness, which stored both triangles (twice the tensor memory), reached
+1.43 s for X step and rank update with Mulliken orbitals and its model gave R = 0.82: 0.8 at tau 1e-6 was not within
+the model either.
+
+### 10.8 Contradictions, not tested, raw data
+
+Contradictions with P2 / P3:
+
+1. P3, section 8 item 1 named "atom groups on the AO side and coefficient populations" as the cause of the 1.5 times
+   higher flops. Measured: both together explain the rank flops (48.7 -> 34.6 %, P2: 33.2 %), not the X flops (36.7 ->
+   34.6 % of the executed dense X; absolute 5.8e11 -> 5.6e11 against 4.0e11 in P2).
+2. P3, section 8 item 3 compared 27.6 % of the blocks with P2's 13.6 %: P2's number is for single aux atoms, P3's for
+   aux groups. With the same AO blocks and orbitals the rank flops agree (7.1 against 7.0 %).
+3. P3, section 1: "groups keep more blocks and give the BLAS calls 24 instead of 5-14 rows". Confirmed in time: atom
+   blocks are slower in every run although they execute fewer flops.
+4. P2, section 2: Boys keeps 15.4 % of the rank flops on C32H66 (aux atoms, AO atoms); here 20.3 % (aux groups, AO
+   atoms) and 22.2 % (groups on both sides). The ratio to Mulliken Pipek-Mezey agrees (0.69 against 0.71).
+5. P3, section 4: (H2O)40 R = 1.02 at tau 1e-6. The same binary gave 0.98 in today's rounds (39.0 s against 39.9 s
+   exact; P3: 40.8 against 40.1 s).
+6. Task text of this lever: "Boys needs r-matrix integrals; check whether a cheaper proxy exists". The dipole
+   integrals exist in the LMP2 code and are cheap; no proxy was tried.
+
+Not tested:
+
+- Aux blocks other than atom groups (single aux atoms were not built; the remaining difference to P2's block counts is
+  attributed to them by exclusion).
+- Boys beyond the systems of 10.2-10.4: no conjugated or aromatic system (Boys mixes sigma and pi orbitals), no
+  charged system, no element beyond H, C, N, O, def2-TZVP only forced on C16H34; b3lyp on C32H66 only.
+- The time of the dipole integrals alone (they are part of the setup of the timed runs).
+- `pm_mulliken` and `cholesky` in an interleaved campaign (n = 1 rows of 10.2 only); every row of 10.2 and 10.4 is n = 1.
+- Thread counts other than 24, any other CPU or BLAS; bitwise reproducibility across thread counts of the new
+  localisers (ctest repeats Boys at 4 threads: identical SCF lines).
+- Gradient: 10.5 only; no optimisation or MD.
+
+Raw data: session scratchpad `.../scratchpad/l1/` (`q1.out` .. `q4.out`, `camp_w40.out`, `camp_c64.out`, `acc.out`,
+`fd_*.out`, `ident.out`, `logs/`), not durable.

@@ -20,6 +20,15 @@
 #                                  (K5 of the project); the gradient is that of the dense RI energy, see the doc, section 5
 #   qm_ri_localk_invalid           open shell, ri-mp2, b2plyp, -qm.ri j/off, -qm.ri_colcompact false, bad values fail loud;
 #                                  the gradient is refused above tau 1e-6 and warned about at 1e-6; a pure functional warns
+# Lever 1 (Nov 21 2026, doc section 10): -qm.ri_k_loc pm|pm_mulliken|boys|cholesky and -qm.ri_k_blocks group|atom
+#   qm_ri_localk_keepall_atom_peo8   single-atom AO blocks, tau 0: kernel vs the reference and the dense K <= 1e-12
+#   qm_ri_localk_select_atom_peo8    single-atom AO blocks, tau 1e-4 (blocks dropped): kernel vs the reference <= 1e-12
+#   qm_ri_localk_energy_boys_peo8    Boys orbitals, tau 1e-6: the energy and iteration limits
+#   qm_ri_localk_energy_pmm_atom_uw  Mulliken Pipek-Mezey + atom blocks, urea3-water8, tau 1e-5: the same limits
+#   qm_ri_localk_energy_chol_peo8    Cholesky orbitals (no rotation), tau 1e-5: the same limits
+#   qm_ri_localk_repeat_boys_peo8    Boys, 4 threads twice: SCF lines identical
+#   qm_ri_localk_fd_boys_uw          the finite-difference gate with Boys orbitals, tau 1e-6, 2 coordinates
+#   (qm_ri_localk_invalid also covers unknown values of both switches and the warning without -qm.ri_k_local)
 # Not tested here (doc): timings, larger systems, other elements than H, C, N, O.
 # Run:  ctest -L qm_ri_localk --output-on-failure
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -45,6 +54,15 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME qm_ri_localk_threads_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check threads --tau 1e-5)
     add_test(NAME qm_ri_localk_fd_uw COMMAND ${_RL} --xyz ${_rl_uw} --check fd --tau 1e-6 --ncoord 2)
     add_test(NAME qm_ri_localk_invalid COMMAND ${_RL} --xyz ${_rl_benzene} --check invalid)
+    add_test(NAME qm_ri_localk_keepall_atom_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check keepall --blocks atom)
+    add_test(NAME qm_ri_localk_select_atom_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check select --tau 1e-4 --need-drop --blocks atom)
+    add_test(NAME qm_ri_localk_energy_boys_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check energy --tau 1e-6 --loc boys)
+    add_test(NAME qm_ri_localk_energy_pmm_atom_uw COMMAND ${_RL} --xyz ${_rl_uw} --check energy --tau 1e-5 --need-drop --loc pm_mulliken --blocks atom)
+    add_test(NAME qm_ri_localk_energy_chol_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check energy --tau 1e-5 --need-drop --loc cholesky)
+    add_test(NAME qm_ri_localk_repeat_boys_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check repeat --tau 1e-5 --loc boys)
+    add_test(NAME qm_ri_localk_fd_boys_uw COMMAND ${_RL} --xyz ${_rl_uw} --check fd --tau 1e-6 --ncoord 2 --loc boys)
+    list(APPEND _rl_tests qm_ri_localk_keepall_atom_peo8 qm_ri_localk_select_atom_peo8 qm_ri_localk_energy_boys_peo8
+        qm_ri_localk_energy_pmm_atom_uw qm_ri_localk_energy_chol_peo8 qm_ri_localk_repeat_boys_peo8 qm_ri_localk_fd_boys_uw)
     list(APPEND _rl_tests qm_ri_localk_select_peo8 qm_ri_localk_energy_peo8 qm_ri_localk_energy_t5_peo8 qm_ri_localk_b3lyp_peo8
         qm_ri_localk_tzvp_glc qm_ri_localk_cluster_uw qm_ri_localk_fd_uw qm_ri_localk_repeat_peo8 qm_ri_localk_threads_peo8 qm_ri_localk_invalid)
     set_tests_properties(${_rl_tests} PROPERTIES TIMEOUT 1800 LABELS "qm_ri_localk")

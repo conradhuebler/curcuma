@@ -957,12 +957,25 @@ struct RIJK::ColCompact {
 // written straight into the K slot of the batch (the 64 fixed slots of buildStoredBlocked: K is independent of the
 // thread count for equal inputs). No per-(G, i) result is scattered into an n x n accumulator (the P2 harness lost
 // half its rate there): each K tile receives |common| cnt products per touch, as in the dense tiled update.
+//
+// Lever 1 (Claude Generated, Nov 21 2026; doc section 10): how tight the selection is.
+//   -qm.ri_k_loc     the rotation of the Cholesky factor in the selection build: pm (coefficient populations, default) |
+//                    pm_mulliken | boys | cholesky (none). Fewer blocks pass tau the more local the orbitals are
+//                    (measured: boys < pm_mulliken < pm in kept blocks; cholesky near pm_mulliken on (H2O)40, last on alkanes); K before the selection is the same.
+//   -qm.ri_k_blocks  AO row blocks: group (default) | atom. With atom the kernel order keeps the functions of an atom
+//                    together inside its group (makeColCompactTables, shell_sub) and every table below is per atom.
+//                    Measured: 9-26 % fewer rank-update flops, but the rank update then fills 5 x 5 to 14 x 14 result blocks
+//                    instead of 24 x 24 ones at half the rate, and the column ranges of a sub-block grow (1.38 instead of 1.20
+//                    staged elements per stored one on (H2O)40): slower than group on the three systems of the doc.
 struct RIJK::LocalK {
     double tau = 1.0e-6;
     int n = 0, nb = 0, ng = 0, r = 0, nfit = 0, threads = 1;
     bool allow = false, selected = false, checked = false;
     bool not_worth = false;          ///< the selection keeps so much that the dense kernel is faster: dense builds (exact)
     Eigen::MatrixXd S;               ///< overlap of the active basis (caller order)
+    Eigen::MatrixXd Dip[3];          ///< dipole matrices of the active basis (caller order; -qm.ri_k_loc boys only)
+    std::string loc = "pm";          ///< -qm.ri_k_loc
+    bool atom_blocks = false;        ///< -qm.ri_k_blocks atom
     std::vector<int> b0;             ///< nb + 1: first kernel row of each AO row block
     std::vector<int> row_block;      ///< kernel row -> block
     /// Row sub-blocks s (rows [sb0[s], sb0[s + 1]) inside one block, similar column sets) and what is staged for them:
@@ -981,7 +994,10 @@ struct RIJK::LocalK {
     /// the compact row is read front to back)
     std::vector<int> usptr, us_dst, us_i0, us_len;
     std::vector<Eigen::Index> us_src;
-    std::vector<int> sxptr, sidx;    ///< CSR over s: the kernel rows of the staged ranges (their count is skc[s]): the gather list of L
+    /// CSR over s: the staged ranges as (first kernel row, length), one per column block with a partner, in staged
+    /// order (their lengths sum to skc[s]): the gather list of L, copied range by range (Nov 21 2026, lever 1: gather
+    /// 5.3 -> 4.6 thread-s per build on (H2O)40 against the element-wise index gather; same values)
+    std::vector<int> sxptr, sx_lo, sx_len;
     double staged_per_stored = 0.0;  ///< staged elements / stored elements (both triangles)
     Eigen::Index max_stage = 0;      ///< largest kc w
     int max_kc = 0, max_w = 0;
@@ -1009,6 +1025,8 @@ struct RIJK::LocalK {
     int max_cnt = 1, max_common = 0, max_o = 0, max_batch = 1;
     // statistics of the selection and counters since the last takeLocalKStats()
     double f_blocks = 0, f_x = 0, f_rank = 0, x_flops = 0, rank_flops = 0, table_mb = 0;
+    double f_elem = 0;               ///< kept elements of X / all elements (comparable between group and atom blocks)
+    double f_xdense = 0, f_rdense = 0;  ///< flops the dense kernel of this run executes (X on its band, rank update)
     int loc_sweeps = 0;
     double loc_ms = 0, sel_ms = 0, sel_build_ms = 0;
     long n_local = 0, n_select = 0, n_refused = 0, n_dense_faster = 0;
@@ -1043,9 +1061,12 @@ constexpr int kBlockRows = 48;  // row block of the blocked kernel; micro-benchm
 /// functions of each orbital shell; colnz: the non-zero mask of the packed columns built from the same list.
 /// shell_unit (Nov 21 2026, local RI-K, section 4g; nullptr = as before): a unit id per orbital shell (an atom group). The
 /// Cuthill-McKee order is then taken on the graph of the units and the shells of a unit stay together (index order).
+/// shell_sub (Nov 21 2026, -qm.ri_k_blocks atom; nullptr = as before): a second id per shell (its atom); the shells of
+/// a unit are then ordered by (sub id, reach) instead of by reach alone, so that the functions of an atom are one run.
 std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pair<int, int>>& kept, const std::vector<int>& first,
                                                         const std::vector<int>& width, const std::vector<unsigned char>& colnz, int n,
-                                                        bool band_blocks, const std::vector<int>* shell_unit = nullptr);
+                                                        bool band_blocks, const std::vector<int>* shell_unit = nullptr,
+                                                        const std::vector<int>* shell_sub = nullptr);
 }  // namespace
 
 // Sparse fitted tensor (Claude Generated, Nov 2026, -qm.ri_sparse_threshold; section 4c). Orbital tiles = runs of whole
@@ -1364,6 +1385,14 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
             why = "-qm.ri_k_local needs the column-compact tensor; remove -qm.ri_colcompact false";
             return false;
         }
+        if (opt.k_loc != "pm" && opt.k_loc != "pm_mulliken" && opt.k_loc != "boys" && opt.k_loc != "cholesky") {
+            why = "unknown -qm.ri_k_loc '" + opt.k_loc + "' (use pm|pm_mulliken|boys|cholesky)";
+            return false;
+        }
+        if (opt.k_blocks != "group" && opt.k_blocks != "atom") {
+            why = "unknown -qm.ri_k_blocks '" + opt.k_blocks + "' (use group|atom)";
+            return false;
+        }
         ccopt = "true";
         // Atom groups (aux groups and AO row blocks of the local RI-K): an atom with a small fitting set (below 60 % of the
         // largest: hydrogen next to C, N, O) joins the nearest large atom within 2.6 Bohr, every other atom is its own
@@ -1499,7 +1528,10 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
             if (opt.k_local) {  // local RI-K: atom groups contiguous in kernel order (section 4g)
                 std::vector<int> shell_unit(osh.size());
                 for (size_t A = 0; A < osh.size(); ++A) shell_unit[A] = lk_group_of[(size_t)osh[A].atom];
-                cct = makeColCompactTables(dd->oidx, oo.first, oo.width, dd->colnz, n, opt.row_blocks == "band", &shell_unit);
+                std::vector<int> shell_atom(osh.size());
+                for (size_t A = 0; A < osh.size(); ++A) shell_atom[A] = osh[A].atom;
+                cct = makeColCompactTables(dd->oidx, oo.first, oo.width, dd->colnz, n, opt.row_blocks == "band", &shell_unit,
+                                           opt.k_blocks == "atom" ? &shell_atom : nullptr);
             } else
                 cct = makeColCompactTables(dd->oidx, oo.first, oo.width, dd->colnz, n, opt.row_blocks == "band");
             if (cct->nnz != nnz) throw std::logic_error("RI column-compact: run tables and column mask disagree");
@@ -1830,7 +1862,7 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
                 for (int j2 = 0; j2 < oo.width[s2]; ++j2) ao_atom[(size_t)(oo.first[s2] + j2)] = osh[s2].atom;
             for (int c = 0; c < naux_sh; ++c)
                 for (int j2 = 0; j2 < ao.width[c]; ++j2) auxfn_atom[(size_t)(ao.first[c] + j2)] = aux[c].atom;
-            setupLocalK(ao_atom, auxfn_atom, lk_group_of, lk_ngroups);
+            setupLocalK(ao_atom, auxfn_atom, lk_group_of, lk_ngroups, opt.k_blocks == "atom");
         }
     }
     return true;
@@ -1839,7 +1871,7 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
 namespace {
 std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pair<int, int>>& kept, const std::vector<int>& first,
                                                         const std::vector<int>& width, const std::vector<unsigned char>& colnz, int n,
-                                                        bool band_blocks, const std::vector<int>* shell_unit)
+                                                        bool band_blocks, const std::vector<int>* shell_unit, const std::vector<int>* shell_sub)
 {
     auto cc = std::make_shared<RIJK::ColCompact>();
     cc->n = n;
@@ -1923,7 +1955,13 @@ std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pa
         std::vector<int> shells;
         for (int u : order) {
             std::vector<int>& mb = members[(size_t)u];
-            std::stable_sort(mb.begin(), mb.end(), [&](int x, int y) { return reach[(size_t)x] < reach[(size_t)y]; });
+            if (shell_sub)  // -qm.ri_k_blocks atom: the atoms of the unit in index order, by reach inside an atom
+                std::stable_sort(mb.begin(), mb.end(), [&](int x, int y) {
+                    const int sx = (*shell_sub)[(size_t)x], sy = (*shell_sub)[(size_t)y];
+                    return sx != sy ? sx < sy : reach[(size_t)x] < reach[(size_t)y];
+                });
+            else
+                std::stable_sort(mb.begin(), mb.end(), [&](int x, int y) { return reach[(size_t)x] < reach[(size_t)y]; });
             shells.insert(shells.end(), mb.begin(), mb.end());
         }
         order.swap(shells);
@@ -3536,6 +3574,12 @@ void RIJK::setLocalKOverlap(const Matrix& S) const
     if (m_lk) m_lk->S = Eigen::MatrixXd(S);
 }
 
+void RIJK::setLocalKDipole(const Eigen::MatrixXd D[3]) const
+{
+    if (m_lk)
+        for (int c = 0; c < 3; ++c) m_lk->Dip[c] = D[c];
+}
+
 void RIJK::setLocalKAllow(bool allow) const
 {
     if (m_lk) m_lk->allow = allow;
@@ -3554,11 +3598,13 @@ std::string RIJK::takeLocalKStats() const
     if (lk.selected && lk.not_worth)
         s += fmt::format("; the selection keeps too much for a faster local build: {} dense build(s) instead (exact RI-JK)", lk.n_dense_faster);
     if (lk.selected)
-        s += fmt::format("; selection: {} aux groups x {} AO row blocks x {} orbitals, {:.1f} % of the blocks kept, X flops {:.1f} %, "
-                         "rank-update flops {:.1f} % of the dense kernel, {} row sub-blocks ({:.2f} staged per stored element), tables {:.1f} MB; localisation {} sweeps {:.0f} ms, selection build "
+        s += fmt::format("; selection: orbitals {}, AO blocks {}, {} aux groups x {} AO row blocks x {} orbitals, {:.1f} % of the blocks kept, X flops {:.1f} %, "
+                         "rank-update flops {:.1f} % of the dense kernel, kept X elements {:.1f} %, flops per local build X {:.3e} rank {:.3e} "
+                         "(dense kernel X {:.3e} rank {:.3e}), {} row sub-blocks ({:.2f} staged per stored element), tables {:.1f} MB; localisation {} sweeps {:.0f} ms, selection build "
                          "{:.0f} ms, tables {:.0f} ms; per local build {:.1f} ms (tracking {:.1f} ms), smallest eigenvalue of the tracking "
                          "overlap {:.4f}",
-                         lk.ng, lk.nb, lk.r, 100.0 * lk.f_blocks, 100.0 * lk.f_x, 100.0 * lk.f_rank, lk.ns, lk.staged_per_stored, lk.table_mb, lk.loc_sweeps, lk.loc_ms,
+                         lk.loc, lk.atom_blocks ? "atom" : "group", lk.ng, lk.nb, lk.r, 100.0 * lk.f_blocks, 100.0 * lk.f_x, 100.0 * lk.f_rank,
+                         100.0 * lk.f_elem, lk.x_flops, lk.rank_flops, lk.f_xdense, lk.f_rdense, lk.ns, lk.staged_per_stored, lk.table_mb, lk.loc_sweeps, lk.loc_ms,
                          lk.sel_build_ms, lk.sel_ms, lk.n_local ? lk.local_ms / lk.n_local : 0.0, lk.n_local ? lk.track_ms / lk.n_local : 0.0,
                          lk.ev_min);
     lk.n_local = lk.n_select = lk.n_refused = lk.n_dense_faster = 0;
@@ -3571,7 +3617,8 @@ std::string RIJK::takeLocalKStats() const
 /// group_of: atom -> atom group (setup(): a heavy atom with its hydrogens). The kernel order keeps the functions of a
 /// group together (makeColCompactTables with shell_unit), so a row block = the functions of one group; the aux group =
 /// the fit rows of the atoms of the group. Row sub-blocks and staging tables: see the section header.
-void RIJK::setupLocalK(const std::vector<int>& ao_atom, const std::vector<int>& auxfn_atom, const std::vector<int>& group_of, int ngroups)
+void RIJK::setupLocalK(const std::vector<int>& ao_atom, const std::vector<int>& auxfn_atom, const std::vector<int>& group_of, int ngroups,
+                       bool atom_blocks)
 {
     const ColCompact& cc = *m_cc;
     auto lk = std::make_shared<LocalK>();
@@ -3580,12 +3627,15 @@ void RIJK::setupLocalK(const std::vector<int>& ao_atom, const std::vector<int>& 
     lk->n = n;
     lk->nfit = m_nfit;
     lk->threads = std::max(1, m_opt.threads);
+    lk->loc = m_opt.k_loc;
+    lk->atom_blocks = atom_blocks;
     lk->atom_aos.assign((size_t)natoms, {});
     for (int m = 0; m < n; ++m) lk->atom_aos[(size_t)ao_atom[(size_t)m]].push_back(m);
     lk->b0.assign(1, 0);
     for (int mu = 1; mu < n; ++mu) {
         const int a0 = ao_atom[(size_t)cc.iperm[(size_t)mu - 1]], a1 = ao_atom[(size_t)cc.iperm[(size_t)mu]];
-        if (group_of[(size_t)a0] != group_of[(size_t)a1]) lk->b0.push_back(mu);
+        // -qm.ri_k_blocks atom (Nov 21 2026): the kernel order keeps the functions of an atom together inside its group
+        if (atom_blocks ? a0 != a1 : group_of[(size_t)a0] != group_of[(size_t)a1]) lk->b0.push_back(mu);
     }
     lk->b0.push_back(n);
     lk->nb = (int)lk->b0.size() - 1;
@@ -3610,6 +3660,8 @@ void RIJK::setupLocalK(const std::vector<int>& ao_atom, const std::vector<int>& 
     // elements  sum_s w_s kc_s + kSubCost per sub-block (the per-sub-block overhead: one gather of L, one GEMM call)
     // (measured on (H2O)40 and C64H130/def2-SVP, 24 threads: 0.1 n .. 2 n within 5 % of each other; smaller sub-blocks
     // stage fewer zeros and gather L more often)
+    // Lever 1 (Nov 21 2026, n = 1 per point, Boys orbitals): 0.1 n saves 3.6 % of the X flops and 1-2 % of a local build on
+    // both systems (not adopted: inside the scatter of single runs); sub-blocks of 1 or 2 rows are slower (small GEMMs).
     const double kSubCost = 0.5 * n;
     constexpr int kSubMin = 4;
     lk->sb0.clear();
@@ -3671,10 +3723,15 @@ void RIJK::setupLocalK(const std::vector<int>& ao_atom, const std::vector<int>& 
             if (h < l) continue;
             pos[J] = kc;
             rlo[J] = l;
-            for (int k = l; k <= h; ++k) lk->sidx.push_back(k);
+            if ((int)lk->sx_lo.size() > lk->sxptr[(size_t)sidx] && lk->sx_lo.back() + lk->sx_len.back() == l)
+                lk->sx_len.back() += h - l + 1;  // adjacent to the range before: one copy
+            else {
+                lk->sx_lo.push_back(l);
+                lk->sx_len.push_back(h - l + 1);
+            }
             kc += h - l + 1;
         }
-        lk->sxptr[(size_t)sidx + 1] = (int)lk->sidx.size();
+        lk->sxptr[(size_t)sidx + 1] = (int)lk->sx_lo.size();
         lk->skc[(size_t)sidx] = kc;
         staged += (double)kc * w;
         lk->max_stage = std::max(lk->max_stage, (Eigen::Index)kc * w);
@@ -3757,14 +3814,17 @@ void RIJK::localKSelect() const
     // step = 4 rows ((H2O)40: 1 row 16.8, 2 rows 12.5, 4 rows 12.5, 8 rows 13.0, 32 rows 11.4 thread-s in staging + gather,
     // with too few batches for 24 threads at 32).
     constexpr double kZBytes = 3.0e6;
+    // Lever 1 (Nov 21 2026, re-measured with Boys orbitals, n = 1): per local build 1953 ms at 4 rows, 1971 at 2, 2063 at 8,
+    // 2248 at 16, 2437 at 32 on (H2O)40; C64H130 1622 / 1689 / 1912 ms at 4 / 8 / 16: larger batches gather L less often
+    // but the staging of the upper triangle then reads rows that have left the cache.
     constexpr int kMaxCnt = 8, kBatchRows = 4;
     const float tau = (float)lk.tau;
-    double kept = 0.0, xf = 0.0, rf = 0.0, tab = 0.0;
+    double kept = 0.0, xf = 0.0, rf = 0.0, tab = 0.0, kel = 0.0;
     lk.max_z = 0;
     lk.max_batch = 1;
     lk.max_cnt = 1;
     lk.max_common = lk.max_o = 0;
-#pragma omp parallel for schedule(dynamic) num_threads(lk.threads) reduction(+ : kept, xf, rf, tab)
+#pragma omp parallel for schedule(dynamic) num_threads(lk.threads) reduction(+ : kept, xf, rf, tab, kel)
     for (int g = 0; g < ng; ++g) {
         LocalK::Group& G = lk.groups[(size_t)g];
         G.optr.assign((size_t)nb + 1, 0);
@@ -3779,6 +3839,7 @@ void RIJK::localKSelect() const
             G.max_o = std::max(G.max_o, no);
         }
         kept += (double)G.oidx.size();
+        kel += (double)G.zoff[(size_t)nb] * (double)lk.grows[(size_t)g].size();
         const double zb = 8.0 * (double)G.zoff[(size_t)nb];
         G.cnt = zb > 0.0 ? std::clamp((int)(kZBytes / zb), 1, kMaxCnt) : kMaxCnt;
         // pairs (I, J < I) with common orbitals
@@ -3843,6 +3904,9 @@ void RIJK::localKSelect() const
     x_dense *= m_nfit;
     const double k_dense = (double)n * (n + 1) * r * m_nfit;
     lk.f_blocks = kept / (double)tot;
+    lk.f_elem = kel / ((double)m_nfit * n * r);
+    lk.f_xdense = x_dense;
+    lk.f_rdense = k_dense;
     lk.x_flops = xf;
     lk.rank_flops = rf;
     lk.f_x = xf / x_dense;
@@ -3935,11 +3999,15 @@ void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, M
                 for (int sb = lk.bsub[(size_t)I]; sb < lk.bsub[(size_t)I + 1]; ++sb) {
                     const int r0 = lk.sb0[sb], ws = lk.sb0[sb + 1] - r0, kc = lk.skc[(size_t)sb], soff = r0 - mI;
                     if (kc == 0) continue;
-                    const int* sx = lk.sidx.data() + lk.sxptr[(size_t)sb];
+                    const int x0 = lk.sxptr[(size_t)sb], x1 = lk.sxptr[(size_t)sb + 1];
                     for (int o = 0; o < nO; ++o) {
                         const double* lc = Lk.data() + (size_t)oi[o] * n;
                         double* lg = Lg.data() + (size_t)o * kc;
-                        for (int p = 0; p < kc; ++p) lg[p] = lc[sx[p]];
+                        for (int x = x0; x < x1; ++x) {
+                            const int len = lk.sx_len[(size_t)x];
+                            std::memcpy(lg, lc + lk.sx_lo[(size_t)x], sizeof(double) * (size_t)len);
+                            lg += len;
+                        }
                     }
                     lap(2);
                     CMap Lm(Lg.data(), kc, nO, OStride(kc));
@@ -3999,15 +4067,25 @@ void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, M
                         const double* pa = zi + (size_t)std::max(0, pp.cI) * cc_ * w;
                         const double* pb = zj + (size_t)std::max(0, pp.cJ) * cc_ * wJ;
                         if (pp.cI < 0) {  // the common columns of Z_I are not one run: gathered
+                            // consecutive positions are copied as one piece (lever 1, Nov 21 2026; same values. Measured:
+                            // rank update 531 -> 539 GF/s on (H2O)40, so this copy is not what limits the rate)
                             const int* pi = G.posI.data() + pp.ptr;
-                            for (int c = 0; c < pp.len; ++c)
-                                std::memcpy(G1.data() + (size_t)c * cc_ * w, zi + (size_t)pi[c] * cc_ * w, sizeof(double) * (size_t)cc_ * w);
+                            for (int c = 0; c < pp.len;) {
+                                int e = c + 1;
+                                while (e < pp.len && pi[e] == pi[e - 1] + 1) ++e;
+                                std::memcpy(G1.data() + (size_t)c * cc_ * w, zi + (size_t)pi[c] * cc_ * w, sizeof(double) * (size_t)(e - c) * cc_ * w);
+                                c = e;
+                            }
                             pa = G1.data();
                         }
                         if (pp.cJ < 0) {
                             const int* pj = G.posJ.data() + pp.ptr;
-                            for (int c = 0; c < pp.len; ++c)
-                                std::memcpy(G2.data() + (size_t)c * cc_ * wJ, zj + (size_t)pj[c] * cc_ * wJ, sizeof(double) * (size_t)cc_ * wJ);
+                            for (int c = 0; c < pp.len;) {
+                                int e = c + 1;
+                                while (e < pp.len && pj[e] == pj[e - 1] + 1) ++e;
+                                std::memcpy(G2.data() + (size_t)c * cc_ * wJ, zj + (size_t)pj[c] * cc_ * wJ, sizeof(double) * (size_t)(e - c) * cc_ * wJ);
+                                c = e;
+                            }
                             pb = G2.data();
                         }
                         CMap A(pa, w, kk, OStride(w));
@@ -4160,8 +4238,26 @@ bool RIJK::buildLocalK(const Matrix& P, const Eigen::MatrixXd& Vocc, Matrix& J, 
         }
         if (dg.maxCoeff() > 1.0e-10 * dmax || dg.minCoeff() < -1.0e-8 * dmax)
             return refuse("the density is not the product of the orbital factor (pivoted Cholesky incomplete)");
-        Eigen::MatrixXd U = Eigen::MatrixXd::Identity(r, r);
-        lk.loc_sweeps = std::abs(pmCoefficientLocalize(L, U, lk.atom_aos, threads, 1.0e-10, 200));
+        // -qm.ri_k_loc (Claude Generated, Nov 21 2026; doc section 10): which rotation of the Cholesky factor.
+        //   pm           Pipek-Mezey, coefficient populations Q^A_st = sum_{mu on A} L_mu,s L_mu,t (no overlap; P3)
+        //   pm_mulliken  Pipek-Mezey, Mulliken populations Q^A_st = 1/2 sum_{mu on A} (L_mu,s (S L)_mu,t + L_mu,t (S L)_mu,s)
+        //   boys         Foster-Boys: maximise sum_s |<s|r|s>|^2 (dipole matrices of the active basis)
+        //   cholesky     no rotation
+        // The LMP2 routines expect orbitals normalised to 1: L / sqrt(2) (L^T S L = 2 for the closed-shell density).
+        if (lk.loc == "pm") {
+            Eigen::MatrixXd U = Eigen::MatrixXd::Identity(r, r);
+            lk.loc_sweeps = std::abs(pmCoefficientLocalize(L, U, lk.atom_aos, threads, 1.0e-10, 200));
+        } else if (lk.loc == "pm_mulliken") {
+            L *= M_SQRT1_2;
+            lk.loc_sweeps = std::abs(qmint::localizePMMulliken(L, lk.S, lk.atom_aos, threads));
+            L *= M_SQRT2;
+        } else if (lk.loc == "boys") {
+            if (lk.Dip[0].rows() != n) return refuse("no dipole matrices were handed to the RI builder (-qm.ri_k_loc boys)");
+            L *= M_SQRT1_2;
+            lk.loc_sweeps = std::abs(qmint::localizeBoys(L, lk.Dip, threads));
+            L *= M_SQRT2;
+        } else
+            lk.loc_sweeps = 0;
         // 2. orbital order: centroid of |L_mu,i|^2 in kernel order, so that the orbitals kept for a row block form runs
         std::vector<std::pair<double, int>> key((size_t)r);
         for (int k = 0; k < r; ++k) {
@@ -5780,6 +5876,9 @@ void QMEngine::readRIConfig(const json& config)
     }
     num("ri_k_tau", m_ri_k_tau);
     if (config.contains("ri_k_select_iter") && config["ri_k_select_iter"].is_number()) m_ri_k_select_iter = (int)config["ri_k_select_iter"].get<double>();
+    // Lever 1 (Claude Generated, Nov 21 2026): localisation and AO blocks of the selection
+    if (config.contains("ri_k_loc") && config["ri_k_loc"].is_string()) m_ri_k_loc = lowerStr(config["ri_k_loc"].get<std::string>());
+    if (config.contains("ri_k_blocks") && config["ri_k_blocks"].is_string()) m_ri_k_blocks = lowerStr(config["ri_k_blocks"].get<std::string>());
 }
 
 namespace {
@@ -6103,9 +6202,17 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
 bool QMEngine::riLocalKValidate() const
 {
     if (!m_ri_k_local) {
-        if (m_ri_k_tau != 1.0e-6 || m_ri_k_select_iter != 2)
-            CurcumaLogger::warn("QM: -qm.ri_k_tau / -qm.ri_k_select_iter have no effect without -qm.ri_k_local true");
+        if (m_ri_k_tau != 1.0e-6 || m_ri_k_select_iter != 2 || m_ri_k_loc != "pm" || m_ri_k_blocks != "group")
+            CurcumaLogger::warn("QM: -qm.ri_k_tau / -qm.ri_k_select_iter / -qm.ri_k_loc / -qm.ri_k_blocks have no effect without -qm.ri_k_local true");
         return true;
+    }
+    if (m_ri_k_loc != "pm" && m_ri_k_loc != "pm_mulliken" && m_ri_k_loc != "boys" && m_ri_k_loc != "cholesky") {
+        CurcumaLogger::error("QM: unknown -qm.ri_k_loc '" + m_ri_k_loc + "' (use pm | pm_mulliken | boys | cholesky)");
+        return false;
+    }
+    if (m_ri_k_blocks != "group" && m_ri_k_blocks != "atom") {
+        CurcumaLogger::error("QM: unknown -qm.ri_k_blocks '" + m_ri_k_blocks + "' (use group | atom)");
+        return false;
     }
     if (!riActive() || m_ri_mode != "jk") {
         CurcumaLogger::error("QM: -qm.ri_k_local true needs -qm.ri jk (it is an approximation of the fitted exchange)");
@@ -6246,6 +6353,8 @@ bool QMEngine::ensureRI() const
         // -qm.ri_k_local (Claude Generated, Nov 21 2026; section 4g) has no device path: CPU RI builds, counted once
         opt.k_local = m_ri_k_local && m_ri_mode == "jk";
         opt.k_tau = m_ri_k_tau;
+        opt.k_loc = m_ri_k_loc;        // Claude Generated (Nov 21 2026, lever 1)
+        opt.k_blocks = m_ri_k_blocks;
         if (opt.k_local && gpuRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed) {
             m_gpu_ri_failed = true;
             curcuma::reportGpuFallback("qm_ri", "-qm.ri_k_local: the local RI-K has no device path, CPU RI builds");
@@ -6342,6 +6451,17 @@ bool QMEngine::ensureRI() const
             return false;
         }
         m_ri->setLocalKOverlap(m_S);
+        if (m_ri->localKNeedsDipole()) {  // -qm.ri_k_loc boys (Claude Generated, Nov 21 2026)
+            Eigen::MatrixXd D[3];
+            std::string dwhy;
+            if (!qmint::activeDipoleMatrices(m_gto_basis, m_Q, m_S, D, dwhy)) {
+                CurcumaLogger::error("QM: -qm.ri_k_loc boys is not possible: " + dwhy);
+                m_ri.reset();
+                m_ri_failed = true;
+                return false;
+            }
+            m_ri->setLocalKDipole(D);
+        }
     }
     m_ri_mp_stage = m_ri->fp32() ? 1 : 0;
     m_ri_mp_refresh = m_ri_mp_last_exact = false;

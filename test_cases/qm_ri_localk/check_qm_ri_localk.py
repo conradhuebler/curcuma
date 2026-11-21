@@ -19,6 +19,7 @@ Modes (--check), all at -qm.ri jk, HF unless stated, -qm.scf_threshold --scf-thr
              at the tight gradient threshold) for --ncoord coordinates spread over the molecule, h = --h Angstrom. Prints the largest deviation; passes when it is <= --tol-fd (Eh/Angstrom). The analytic
              gradient is that of the DENSE RI energy at the local-K density; each displaced geometry makes its own
              selection. See the doc for what this measures.
+  --loc / --blocks pass -qm.ri_k_loc / -qm.ri_k_blocks to every run with the switch (lever 1, Nov 21 2026).
   invalid    refusals: open shell, ri-mp2, b2plyp, -qm.ri j, -qm.ri off, -qm.ri_colcompact false, a negative tau, select
              iteration 0 fail loud; -gradient is refused at tau 1e-5 and returned with a warning at 1e-6; a pure
              functional (pbe) runs and warns that the option has no effect.
@@ -45,11 +46,17 @@ ap.add_argument("--threads", default="1,3,8")
 ap.add_argument("--need-drop", action="store_true")
 ap.add_argument("--scf-threshold", default="1e-10")
 ap.add_argument("--nthreads", type=int, default=4)
+ap.add_argument("--loc", default="")     # -qm.ri_k_loc (lever 1, Nov 21 2026); empty = not passed (default pm)
+ap.add_argument("--blocks", default="")  # -qm.ri_k_blocks; empty = not passed (default group)
 a = ap.parse_args()
 
 BASE = ["-method", a.method, "-qm.basis", a.basis, "-qm.ri", "jk", "-qm.scf_threshold", a.scf_threshold, "-verbosity", "2", "-no_bmt"]
 NAME = os.path.basename(a.xyz)
 LK = ["-qm.ri_k_local", "true"]
+if a.loc:
+    LK += ["-qm.ri_k_loc", a.loc]
+if a.blocks:
+    LK += ["-qm.ri_k_blocks", a.blocks]
 
 
 def run(args, threads=None, env=None, base=None, xyz_text=None, dump=False):
@@ -244,6 +251,8 @@ if a.check == "invalid":
         (["-method", "hf", "-qm.ri", "jk", "-qm.ri_colcompact", "false"] + HF + LK, "needs the column-compact tensor"),
         (["-method", "hf", "-qm.ri", "jk", "-qm.ri_k_tau", "-1"] + HF + LK, "ri_k_tau"),
         (["-method", "hf", "-qm.ri", "jk", "-qm.ri_k_select_iter", "0"] + HF + LK, "ri_k_select_iter"),
+        (["-method", "hf", "-qm.ri", "jk", "-qm.ri_k_loc", "nonsense"] + HF + LK, "unknown -qm.ri_k_loc"),
+        (["-method", "hf", "-qm.ri", "jk", "-qm.ri_k_blocks", "nonsense"] + HF + LK, "unknown -qm.ri_k_blocks"),
     ]
     ok = True
     for args, msg in cases:
@@ -264,6 +273,10 @@ if a.check == "invalid":
     good = rc == 0 and "has no effect" in txt
     ok = ok and good
     print(f"  pbe: {'runs with the warning' if good else 'UNEXPECTED'}")
+    rc, txt, _ = run([], base=["-method", "hf", "-qm.ri", "jk", "-qm.ri_k_loc", "boys"] + HF)
+    good = rc == 0 and "have no effect without -qm.ri_k_local true" in txt and "local RI-K tau" not in txt
+    ok = ok and good
+    print(f"  -qm.ri_k_loc boys without the switch: {'runs dense with the warning' if good else 'UNEXPECTED'}")
     print(f"{NAME}: refusals of -qm.ri_k_local  {'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
 

@@ -225,6 +225,14 @@ struct RIOptions {
     /// where it applies, in a kernel order that keeps the groups together). false = off (default, bitwise the code without it).
     bool k_local = false;
     double k_tau = 1.0e-6;   ///< block threshold on max |X| (0 keeps every block that is not exactly zero)
+    /// Lever 1 (Claude Generated, Nov 21 2026; docs/QM_RI_LOCALK_2026-11.md section 10): how tight the selection is.
+    /// k_loc: local orbitals of the selection build: pm (Pipek-Mezey with coefficient populations, the P3 behaviour) |
+    /// pm_mulliken (Pipek-Mezey with Mulliken populations, needs S) | boys (Foster-Boys, needs the dipole matrices) |
+    /// cholesky (the pivoted Cholesky factor of the density without any rotation).
+    /// k_blocks: AO row blocks of the selection and of the kernel: group (an atom group, the P3 behaviour) | atom
+    /// (single atoms; the kernel order then keeps the functions of an atom together inside its group).
+    std::string k_loc = "pm";
+    std::string k_blocks = "group";
 };
 
 /// @brief Setup (3-index tensor, metric factor) once per geometry, then J/K builds per SCF iteration.
@@ -367,6 +375,9 @@ public:
     const std::string& localKNote() const { return m_lk_note; }
     /// Overlap matrix of the active orbital basis (tracking of the reference orbitals needs it); call once after setup.
     void setLocalKOverlap(const Matrix& S) const;
+    /// Dipole matrices <mu|x,y,z|nu> of the active orbital basis (Bohr): needed by -qm.ri_k_loc boys only.
+    void setLocalKDipole(const Eigen::MatrixXd D[3]) const;
+    bool localKNeedsDipole() const { return m_lk && m_opt.k_loc == "boys"; }
     /// allow = true: the next builds that come with an orbital factor (Vocc, P = Vocc Vocc^T) take the local path: the
     /// first of them is the dense selection build, the later ones are local. false: dense builds (the selection, once
     /// made, is kept). Set by the SCF loop per iteration (builds before -qm.ri_k_select_iter are dense).
@@ -443,7 +454,8 @@ private:
     mutable std::shared_ptr<LocalK> m_lk;
     std::string m_lk_note;
     /// Tables that depend only on the setup (row blocks, aux groups); called at the end of setup().
-    void setupLocalK(const std::vector<int>& ao_atom, const std::vector<int>& auxfn_atom, const std::vector<int>& group_of, int ngroups);
+    void setupLocalK(const std::vector<int>& ao_atom, const std::vector<int>& auxfn_atom, const std::vector<int>& group_of, int ngroups,
+                     bool atom_blocks);
     /// The local path of build(): selection build (dense, in local orbitals) or a local build. false = not applicable
     /// for this call (nothing written; the caller runs the dense kernel), with the reason counted.
     bool buildLocalK(const Matrix& P, const Eigen::MatrixXd& Vocc, Matrix& J, Matrix& K) const;
@@ -541,6 +553,19 @@ private:
 }  // namespace qmri
 
 namespace qmint {
+/// @brief Localisers of qm_lmp2.cpp for the selection build of the local RI-K (-qm.ri_k_loc pm_mulliken | boys;
+/// Claude Generated, Nov 21 2026). L (n x o, columns orthonormal in the metric S) is rotated in place; the return value
+/// is the number of Jacobi sweeps (negative = not converged). Defined in qm_lmp2.cpp (thin wrappers around
+/// pmLocalizeFast and jacobiLocalize, whose arithmetic is unchanged); declared here so that qm_ri.cpp does not include
+/// the LMP2 header.
+///   Pipek-Mezey (Mulliken):  maximise sum_A sum_s (Q^A_ss)^2,  Q^A_st = 1/2 sum_{mu in A} (L_mu,s (S L)_mu,t + L_mu,t (S L)_mu,s)
+///   Foster-Boys:             maximise sum_c sum_s <s|r_c|s>^2  (c = x, y, z; equivalent to the smallest sum of spreads)
+int localizePMMulliken(Eigen::MatrixXd& L, const Eigen::MatrixXd& S, const std::vector<std::vector<int>>& atom_aos, int threads);
+int localizeBoys(Eigen::MatrixXd& L, const Eigen::MatrixXd Dip[3], int threads);
+/// @brief Dipole matrices <mu|x|nu>, <mu|y|nu>, <mu|z|nu> (origin 0, Bohr) in the active orbital basis (Q: the
+/// cartesian -> spherical transform, empty for a cartesian basis). false with a reason when the overlap that comes
+/// out of the same integral code differs from S by more than 1e-8 (self-check, as LMP2 does). Claude Generated (Nov 21 2026).
+bool activeDipoleMatrices(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const Matrix& S, Eigen::MatrixXd Dip[3], std::string& why);
 /// @brief Exchange part only, -1/8 sum (P_ml P_ns + P_ms P_nl) (mn|ls)^A, of the exact two-electron RHF
 /// gradient (Eh/Bohr): the same canonical-quartet kernel as gradientTwoElectron. Used by the RI-J
 /// gradient (Coulomb fitted, exchange exact). Defined in qm_integrals.cpp; declared here so that

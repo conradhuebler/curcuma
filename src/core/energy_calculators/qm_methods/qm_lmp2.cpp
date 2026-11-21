@@ -847,6 +847,52 @@ long localThreeIndex(const qmri::ThreeIndexDirect& eri, const MatX& L, const Mat
 
 }  // namespace
 
+// Localisers for the local RI-K (-qm.ri_k_loc; declared in qm_ri.h). Claude Generated (Nov 21 2026): thin wrappers, the
+// sweeps are those of LMP2 (same tolerance and sweep limit; Pipek-Mezey without support screening).
+namespace qmint {
+int localizePMMulliken(Eigen::MatrixXd& L, const Eigen::MatrixXd& S, const std::vector<std::vector<int>>& atom_aos, int threads)
+{
+    double f = 0.0;
+    PMSweepStats st;
+    return pmLocalizeFast(L, S, atom_aos, threads, kLocTol, kLocMaxSweeps, 0.0, f, st);
+}
+
+int localizeBoys(Eigen::MatrixXd& L, const Eigen::MatrixXd Dip[3], int threads)
+{
+    // M_c = L^T D_c L (o x o); jacobiLocalize rotates L and the three matrices together
+    std::vector<MatX> M;
+    for (int c = 0; c < 3; ++c) {
+        const MatX DL = productParallel(Dip[c], L, threads);
+        M.push_back(L.transpose() * DL);
+    }
+    double f = 0.0;
+    return jacobiLocalize(L, M, threads, kLocTol, kLocMaxSweeps, f);
+}
+
+bool activeDipoleMatrices(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const Matrix& S, Eigen::MatrixXd Dip[3], std::string& why)
+{
+    Matrix Sc, Xc, Yc, Zc;
+    cartesianDipoleIntegrals(basis, Sc, Xc, Yc, Zc);
+    Eigen::SparseMatrix<double> Qs;
+    const bool sph = Q.size() > 0;
+    if (sph) Qs = MatX(Q).sparseView();
+    auto toActive = [&](const Matrix& Mc) -> MatX {
+        if (!sph) return toEigen(Mc);
+        const MatX MQ = toEigen(Mc) * Qs;
+        return MatX(Qs.transpose() * MQ);
+    };
+    const double dS = (toActive(Sc) - toEigen(S)).cwiseAbs().maxCoeff();
+    if (dS > 1e-8) {
+        why = fmt::format("dipole integral self-check failed (overlap differs by {:.1e})", dS);
+        return false;
+    }
+    Dip[0] = toActive(Xc);
+    Dip[1] = toActive(Yc);
+    Dip[2] = toActive(Zc);
+    return true;
+}
+}  // namespace qmint
+
 // =====================================================================================================
 // 4. QMEngine::computeLMP2
 // =====================================================================================================
