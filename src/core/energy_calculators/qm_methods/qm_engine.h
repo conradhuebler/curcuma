@@ -835,6 +835,7 @@ private:
     bool m_ri_k_local = false;                ///< -qm.ri_k_local
     double m_ri_k_tau = 1.0e-6;               ///< -qm.ri_k_tau
     int m_ri_k_select_iter = 2;               ///< -qm.ri_k_select_iter
+    mutable bool m_ri_lk_grad_noted = false;  ///< the note about the gradient with -qm.ri_k_local was printed for this RI setup
     /// -qm.ri_k_local: false with an error message when the option cannot apply to this calculation (method, mode);
     /// true otherwise (also when the option is off). Called before the SCF loop.
     bool riLocalKValidate() const;

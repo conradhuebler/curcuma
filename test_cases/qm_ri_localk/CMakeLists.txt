@@ -15,9 +15,11 @@
 #   qm_ri_localk_cluster_uw        urea3-water8 cluster, tau 1e-5: the same limits (a 3D hydrogen-bonded system)
 #   qm_ri_localk_repeat_peo8       4 threads twice, SCF lines identical
 #   qm_ri_localk_threads_peo8      1, 3, 8 threads vs 4: |dE| <= 1e-9 Eh
-#   qm_ri_localk_fd_peo8           finite-difference statement of the assembled surface (root CLAUDE.md gate), see the script
+#   qm_ri_localk_fd_uw             finite-difference gate of the assembled surface (root CLAUDE.md): -dump_gradient vs four-point FD
+#                                  of the energies with the switch on, urea3-water8, tau 1e-6, 2 coordinates, limit 1e-6 Eh/Angstrom
+#                                  (K5 of the project); the gradient is that of the dense RI energy, see the doc, section 5
 #   qm_ri_localk_invalid           open shell, ri-mp2, b2plyp, -qm.ri j/off, -qm.ri_colcompact false, bad values fail loud;
-#                                  a pure functional warns
+#                                  the gradient is refused above tau 1e-6 and warned about at 1e-6; a pure functional warns
 # Not tested here (doc): timings, larger systems, other elements than H, C, N, O.
 # Run:  ctest -L qm_ri_localk --output-on-failure
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -41,8 +43,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME qm_ri_localk_cluster_uw COMMAND ${_RL} --xyz ${_rl_uw} --check energy --tau 1e-5 --need-drop)
     add_test(NAME qm_ri_localk_repeat_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check repeat --tau 1e-5)
     add_test(NAME qm_ri_localk_threads_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check threads --tau 1e-5)
+    add_test(NAME qm_ri_localk_fd_uw COMMAND ${_RL} --xyz ${_rl_uw} --check fd --tau 1e-6 --ncoord 2)
     add_test(NAME qm_ri_localk_invalid COMMAND ${_RL} --xyz ${_rl_benzene} --check invalid)
     list(APPEND _rl_tests qm_ri_localk_select_peo8 qm_ri_localk_energy_peo8 qm_ri_localk_energy_t5_peo8 qm_ri_localk_b3lyp_peo8
-        qm_ri_localk_tzvp_glc qm_ri_localk_cluster_uw qm_ri_localk_repeat_peo8 qm_ri_localk_threads_peo8 qm_ri_localk_invalid)
+        qm_ri_localk_tzvp_glc qm_ri_localk_cluster_uw qm_ri_localk_fd_uw qm_ri_localk_repeat_peo8 qm_ri_localk_threads_peo8 qm_ri_localk_invalid)
     set_tests_properties(${_rl_tests} PROPERTIES TIMEOUT 1800 LABELS "qm_ri_localk")
 endif()

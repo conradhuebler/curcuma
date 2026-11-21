@@ -5833,6 +5833,7 @@ void QMEngine::resetRI()
     m_gpu_ri_checked = false;
     m_ri_occ_factor.resize(0, 0);
     m_ri_occ_density.resize(0, 0);
+    m_ri_lk_grad_noted = false;
     m_ri_mp_stage = 0;
     m_ri_mp_refresh = m_ri_mp_last_exact = false;
     m_ri_mp_dJ.resize(0, 0);
@@ -5990,6 +5991,29 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
         info = "RI gradient not implemented for the sparse RI tensor (-qm.ri_sparse_threshold > 0): the SCF energy is that of the "
                "truncated tensor, not the dense RI energy; run the gradient with -qm.ri_sparse_threshold 0";
         return false;
+    }
+    // -qm.ri_k_local (Claude Generated, Nov 21 2026; docs/QM_RI_LOCALK_2026-11.md section 5). There is no gradient of the
+    // truncated functional. What follows is the gradient of the DENSE RI energy functional, evaluated with the density
+    // and the orbital energies of the SCF with the truncated exchange K~: not the exact derivative of the reported
+    // energy (which uses K~, with a selection made anew at every geometry: the surface has steps where a block enters or
+    // leaves it). Finite-difference gate of the assembled surface (four-point, h 1e-3 Angstrom, PEO8, a urea-water
+    // cluster, C32H66): met at tau 1e-6 (<= 5.6e-8 Eh/Angstrom against the limit 1e-6), NOT met at 1e-5 (1.5e-6). So:
+    // refused above 1e-6, returned with a warning (once per RI setup) at or below it. Not applied when the selection was
+    // found not worth it and every build was dense (then the energy is the dense RI energy).
+    if (m_ri_k_local && m_ri_mode == "jk" && m_ri->localKActive()) {
+        if (m_ri_k_tau > 1.0e-6) {
+            info = fmt::format("RI gradient refused with -qm.ri_k_local true and -qm.ri_k_tau {:g} > 1e-6: the gradient is that of the dense RI "
+                               "energy, and against finite differences of the reported energy it failed the gate at tau 1e-5 "
+                               "(1.5e-6 Eh/Angstrom, docs/QM_RI_LOCALK_2026-11.md section 5); use -qm.ri_k_tau <= 1e-6 or -qm.ri_k_local false",
+                               m_ri_k_tau);
+            return false;
+        }
+        if (!m_ri_lk_grad_noted) {
+            m_ri_lk_grad_noted = true;
+            CurcumaLogger::warn(fmt::format("QM: RI gradient with -qm.ri_k_local true (tau {:.1e}): this is the gradient of the dense RI energy at "
+                                            "the density of the truncated exchange, not the exact derivative of the reported energy, and "
+                                            "the selection is made anew at every geometry (docs/QM_RI_LOCALK_2026-11.md section 5)", m_ri_k_tau));
+        }
     }
     if (m_ri_occ_threshold > 0.0 && m_ri_mode == "jk") {  // Claude Generated (Nov 2026)
         info = "RI gradient not implemented for occ-RI-K (-qm.ri_occ_threshold > 0): the SCF energy is that of the truncated "

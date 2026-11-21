@@ -20,7 +20,8 @@ Modes (--check), all at -qm.ri jk, HF unless stated, -qm.scf_threshold --scf-thr
              gradient is that of the DENSE RI energy at the local-K density; each displaced geometry makes its own
              selection. See the doc for what this measures.
   invalid    refusals: open shell, ri-mp2, b2plyp, -qm.ri j, -qm.ri off, -qm.ri_colcompact false, a negative tau, select
-             iteration 0 fail loud; a pure functional (pbe) runs and warns that the option has no effect.
+             iteration 0 fail loud; -gradient is refused at tau 1e-5 and returned with a warning at 1e-6; a pure
+             functional (pbe) runs and warns that the option has no effect.
 Every run sets CURCUMA_QM_RI_LOCALK_FORCE=1: on molecules of this size the selection keeps nearly everything and the
 engine would otherwise run the dense kernel (its own "not worth it" rule), which would test nothing.
 Plain python3 (no numpy).
@@ -250,6 +251,15 @@ if a.check == "invalid":
         good = rc != 0 and msg in txt
         ok = ok and good
         print(f"  {' '.join(x for x in args if x not in HF)}: {'refused' if good else 'NOT REFUSED'} ({msg})")
+    # gradient: refused above tau 1e-6 (it failed the finite-difference gate at 1e-5), returned with a warning at 1e-6
+    rc, txt, _ = run([], base=["-method", "hf", "-qm.ri", "jk", "-qm.ri_k_tau", "1e-5", "-gradient"] + HF + LK)
+    good = "RI gradient refused with -qm.ri_k_local" in txt
+    ok = ok and good
+    print(f"  -gradient at tau 1e-5: {'refused' if good else 'NOT REFUSED'}")
+    rc, txt, _ = run([], base=["-method", "hf", "-qm.ri", "jk", "-gradient"] + HF + LK)
+    good = rc == 0 and "RI gradient with -qm.ri_k_local true" in txt and "RI gradient refused" not in txt
+    ok = ok and good
+    print(f"  -gradient at tau 1e-6: {'returned with the warning' if good else 'UNEXPECTED'}")
     rc, txt, _ = run([], base=["-method", "pbe", "-qm.ri", "jk"] + HF + LK)
     good = rc == 0 and "has no effect" in txt
     ok = ok and good
