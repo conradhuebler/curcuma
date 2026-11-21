@@ -217,6 +217,14 @@ struct RIOptions {
     /// (measured not beneficial): > 0 = the stored fitted tensor is projected onto the eigenvectors of its Gram matrix
     /// B W B^T with eigenvalue > this value (k < naux rows). 0 = off (default, bitwise the code without the option).
     double qcomp_threshold = 0.0;
+    /// Local RI-K with a selection fixed after the first builds (Claude Generated, Nov 21 2026;
+    /// docs/QM_RI_LOCALK_2026-11.md; qm_ri.cpp section 4g), an APPROXIMATION and opt-in (-qm.ri_k_local): K is built
+    /// from the blocks X(aux group, AO row block, local orbital) of X = B L whose largest |X| exceeded k_tau in ONE dense
+    /// build (the selection build); the set is then kept for every later build of this setup. J stays the dense fit.
+    /// Aux group = AO row block = an atom group (a heavy atom with its hydrogens). Needs the column-compact tensor (forced
+    /// where it applies, in a kernel order that keeps the groups together). false = off (default, bitwise the code without it).
+    bool k_local = false;
+    double k_tau = 1.0e-6;   ///< block threshold on max |X| (0 keeps every block that is not exactly zero)
 };
 
 /// @brief Setup (3-index tensor, metric factor) once per geometry, then J/K builds per SCF iteration.
@@ -352,6 +360,24 @@ public:
     void fitTransposeRows(Matrix& X) const { applyFitTranspose(X); }
     const Eigen::VectorXd& auxNormalisation() const { return m_dn; }
 
+    // --- Local RI-K with a fixed selection (Claude Generated, Nov 21 2026; qm_ri.cpp section 4g) ---
+    struct LocalK;  ///< blocks, groups, reference orbitals, selection and counters
+    /// The option is on and the setup holds what it needs (column-compact tensor); else localKNote() says why not.
+    bool localK() const { return (bool)m_lk; }
+    const std::string& localKNote() const { return m_lk_note; }
+    /// Overlap matrix of the active orbital basis (tracking of the reference orbitals needs it); call once after setup.
+    void setLocalKOverlap(const Matrix& S) const;
+    /// allow = true: the next builds that come with an orbital factor (Vocc, P = Vocc Vocc^T) take the local path: the
+    /// first of them is the dense selection build, the later ones are local. false: dense builds (the selection, once
+    /// made, is kept). Set by the SCF loop per iteration (builds before -qm.ri_k_select_iter are dense).
+    void setLocalKAllow(bool allow) const;
+    bool localKSelected() const;
+    /// The local kernel is what the builds use: a selection exists and the "not worth it" rule did not send the builds
+    /// back to the dense kernel (then the energy is the dense RI-JK energy).
+    bool localKActive() const;
+    /// Counters since the last call ("" if the option is off): builds, selection statistics, phase times.
+    std::string takeLocalKStats() const;
+
 private:
     RIOptions m_opt;
     int m_n = 0, m_naux = 0, m_nfit = 0;
@@ -410,7 +436,19 @@ private:
     /// Stored FP64 tensor, kernel blocked (Claude Generated, Nov 2026): J and K from the density factor V (first npos
     /// columns sign +, the rest sign -); the classic loop is the inline code of build().
     /// With column-compact storage the same loop on the stored columns only (stageBatchCompact).
-    void buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K) const;
+    /// rec (Nov 21 2026, local RI-K selection build, column-compact dynamic schedule only): the block maxima of X are
+    /// recorded into it; nullptr (default) = the build as before.
+    void buildStoredBlocked(const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K, LocalK* rec = nullptr) const;
+    // Local RI-K (Claude Generated, Nov 21 2026; qm_ri.cpp section 4g)
+    mutable std::shared_ptr<LocalK> m_lk;
+    std::string m_lk_note;
+    /// Tables that depend only on the setup (row blocks, aux groups); called at the end of setup().
+    void setupLocalK(const std::vector<int>& ao_atom, const std::vector<int>& auxfn_atom, const std::vector<int>& group_of, int ngroups);
+    /// The local path of build(): selection build (dense, in local orbitals) or a local build. false = not applicable
+    /// for this call (nothing written; the caller runs the dense kernel), with the reason counted.
+    bool buildLocalK(const Matrix& P, const Eigen::MatrixXd& Vocc, Matrix& J, Matrix& K) const;
+    void localKSelect() const;
+    void localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, Matrix& K) const;
     // Local fit (Claude Generated, Oct 2026)
     Eigen::MatrixXd m_Jn;                            ///< local fit: Coulomb-normalised metric (domain blocks)
     std::vector<int> m_ao_atom;                      ///< atom of each active orbital function

@@ -342,6 +342,11 @@ bool QMEngine::runUSCF()
                              "with -qm.ri_occ_threshold 0");
         return false;
     }
+    if (m_ri_k_local) {  // Claude Generated (Nov 21 2026): the local RI-K tracks ONE closed-shell occupied space
+        CurcumaLogger::error("QM UHF: -qm.ri_k_local true (local RI-K with a fixed selection) is implemented for closed shell (RHF/RKS) "
+                             "only; run open shell with -qm.ri_k_local false");
+        return false;
+    }
     if (m_ri_qcomp_threshold > 0.0 && riActive() && m_ri_mode == "jk") {
         CurcumaLogger::error("QM UHF: -qm.ri_qcomp_threshold (Q-index compression) is refused for open shell (measured closed shell "
                              "only); run open shell with -qm.ri_qcomp_threshold 0");

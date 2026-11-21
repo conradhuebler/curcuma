@@ -244,6 +244,15 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(ri_occ_threshold, Double, 0.0,
           "EXPERIMENTAL, measured not beneficial, see docs/QM_RI_OCCK_2026-11.md; kept for transparency and reproduction only (INACTIVE, Nov 2026, Claude Generated). occ-RI-K, an APPROXIMATION: 0 = off (default, bitwise unchanged) | t > 0 = the RI-JK exchange is built from a localised factor of the density (pivoted Cholesky + Pipek-Mezey, then P W (W^T P W)^-1/2), dropping factor blocks and blocks of X = B L (auxiliary atom, orbital tile, orbital) whose largest |.| is <= t; J stays exact. Measured: the SCF did not converge on C16H34/def2-TZVP, the extra SCF iterations cancel the per-build gain up to C32H66, and where it is faster (C64H130/def2-SVP) exact integral-direct exchange is still faster. Holds the fitted tensor as tiles (all tiles, or those of -qm.ri_sparse_threshold). Needs -qm.ri jk, the Cholesky metric and stored storage; refused: open shell, an RI gradient, -qm.ri_mixed_precision, -qm.ri_fit_radius, -qm.ri_qcomp_threshold; CPU builds only (-gpu: counted fallback qm_ri).",
           "DensityFitting", {})
+    PARAM(ri_k_local, Bool, false,
+          "Local RI-K with a fixed selection (Claude Generated, Nov 21 2026; AI-generated, machine-tested only; an APPROXIMATION and opt-in, docs/QM_RI_LOCALK_2026-11.md): false = the dense RI-JK exchange (default, bitwise unchanged) | true = the first SCF builds are dense; the build of iteration ri_k_select_iter is done in localised occupied orbitals (pivoted Cholesky + Pipek-Mezey) and records, per atom group of the fit functions (a heavy atom with its hydrogens), atom group of the orbital functions and local orbital, the largest half-transformed integral |X|; every later build forms K only from the blocks above ri_k_tau, with the localised orbitals tracked through the SCF by a Loewdin projection. The set of blocks never changes after the selection build (a set that moves with the density does not converge). J stays the dense fit. The energy is that of the truncated exchange. Measured (HF/def2-SVP, 24 threads, one machine, tau 1e-6): |dE| <= 1e-10 Eh per atom against the dense RI-JK and the same iteration count on four systems; faster than the dense RI-JK on alkane chains (C64H130), not on (H2O)40 or a compact host-guest complex, see the doc. When the selection keeps so much that the dense kernel is estimated faster, the dense kernel runs (exact RI-JK, reported in the RI line at verbosity 2). Needs -qm.ri jk, the Cholesky metric and the stored column-compact FP64 tensor (taken automatically, in an orbital order that keeps atom groups together: the dense builds of such a run are a few percent slower); closed-shell RHF and hybrid Kohn-Sham only. Refused with an error: open shell, double hybrids, MP2/RI-MP2/LMP2/CCSD, -qm.ri j, -qm.ri_colcompact false, storage modes without the compact tensor. Gradient: see the doc. -gpu: CPU RI builds (counted fallback qm_ri).",
+          "DensityFitting", {})
+    PARAM(ri_k_tau, Double, 1.0e-6,
+          "Block threshold of -qm.ri_k_local (Claude Generated, Nov 21 2026): a block X(aux group, AO row block, orbital) is kept when its largest |X| in the selection build exceeds this value. 1e-6 (default) is the value the measurements in docs/QM_RI_LOCALK_2026-11.md were made with; 1e-5 is faster and less accurate; 0 keeps every block that is not exactly zero (the dense K to rounding, for tests). Must be >= 0.",
+          "DensityFitting", {})
+    PARAM(ri_k_select_iter, Int, 2,
+          "SCF iteration whose J/K build fixes the selection of -qm.ri_k_local (Claude Generated, Nov 21 2026): the builds before it are dense with canonical orbitals, this one is dense in localised orbitals, the later ones are local. 2 (default) selects from the density after one iteration; 1 selects from the start density (one dense build less, about twice the energy error in the numpy probe of docs/QM_RI_P2_PROTOTYPE_2026-11.md). Must be >= 1. A second SCF on the same geometry (gradient, restart) keeps the selection it finds.",
+          "DensityFitting", {})
     PARAM(ri_qcomp_threshold, Double, 0.0,
           "EXPERIMENTAL, measured not beneficial, see docs/QM_RI_QCOMP_2026-11.md; kept for transparency and reproduction only (INACTIVE, Nov 2026, Claude Generated). Q-index compression of the RI-JK tensor, an APPROXIMATION: 0 = off (default, bitwise unchanged) | t > 0 = the stored fitted tensor B is projected onto the eigenvectors of its Gram matrix B W B^T with eigenvalue > t (k < naux rows, positive semidefinite fit in a subspace). Measured with def2-universal-JKFIT: at an extra error of ~1e-7 Eh only 0-3 % of the rows are dropped, and the Gram matrix plus projection cost 4-7x the dense setup. Needs -qm.ri jk, the Cholesky metric and the stored FP64 tensor; refused: open shell, an RI gradient, -qm.ri_mixed_precision, -qm.ri_fit_radius, -qm.ri_sparse_threshold, -qm.ri_occ_threshold; RI-MP2/LMP2 build their own uncompressed tensor; CPU builds only (-gpu: counted fallback qm_ri).",
           "DensityFitting", {})
@@ -822,6 +831,15 @@ private:
     double m_ri_sparse_threshold = 0.0;       ///< 0 = dense fitted tensor (Nov 2026, -qm.ri_sparse_threshold)
     double m_ri_occ_threshold = 0.0;          ///< 0 = off (Nov 2026, -qm.ri_occ_threshold, occ-RI-K)
     double m_ri_qcomp_threshold = 0.0;        ///< 0 = off (Nov 2026, -qm.ri_qcomp_threshold, Q-index compression)
+    // Local RI-K with a fixed selection (Claude Generated, Nov 21 2026; qm_ri.cpp section 4g)
+    bool m_ri_k_local = false;                ///< -qm.ri_k_local
+    double m_ri_k_tau = 1.0e-6;               ///< -qm.ri_k_tau
+    int m_ri_k_select_iter = 2;               ///< -qm.ri_k_select_iter
+    /// -qm.ri_k_local: false with an error message when the option cannot apply to this calculation (method, mode);
+    /// true otherwise (also when the option is off). Called before the SCF loop.
+    bool riLocalKValidate() const;
+    /// Per SCF iteration (1-based): dense builds before ri_k_select_iter, the local path from then on.
+    void riLocalKBeginIteration(int iteration) const;
     /// Mixed-precision stage: 0 off, 1 FP32 GEMM/SYRK on the FP32 tensor, 2 FP64 arithmetic on the FP32 tensor plus the
     /// correction dJ/dK = exact - FP32-tensor build, refreshed by exact (batched) builds.
     mutable int m_ri_mp_stage = 0;

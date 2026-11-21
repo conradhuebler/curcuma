@@ -367,6 +367,7 @@ bool QMEngine::runSCF()
     // Two-electron part: stored tensor (built once here) or integral-direct. WP10: RI-JK needs
     // neither (no 4-index tensor, full builds only); RI-J keeps the exact path for the exchange.
     const bool ri_jk = riActive() && m_ri_mode == "jk";
+    if (!riLocalKValidate()) return false;  // -qm.ri_k_local (Nov 21 2026): refusals before any setup
     if (riActive() && !ensureRI()) return false;
     // COSX (Nov 2026): RIJCOSX needs no 4-index quantity; COSX with exact J keeps the CPU tensor / direct path for J
     const bool cosx = cosxActive();
@@ -488,6 +489,7 @@ bool QMEngine::runSCF()
 
         // Fock from the current density (F = H + J - 1/2 K, spin-summed convention).
         const auto t_f0 = std::chrono::steady_clock::now();
+        riLocalKBeginIteration(iter + 1);  // -qm.ri_k_local (Nov 21 2026): dense builds before -qm.ri_k_select_iter
         Matrix fock = fockFromDensity(m_density);
         t_fock_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_f0).count();
 

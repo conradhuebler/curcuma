@@ -1,0 +1,48 @@
+# -qm.ri_k_local (Claude Generated, Nov 21 2026; docs/QM_RI_LOCALK_2026-11.md): local RI-K with a selection fixed after the
+# first SCF builds, an APPROXIMATION and opt-in (default off). AI-generated, machine-tested only.
+#   qm_ri_localk_default_<mol>     no flag == -qm.ri_k_local false, every printed SCF line identical, local path not run
+#   qm_ri_localk_keepall_<mol>     tau 0 (every block kept): kernel vs the plain reference and vs the dense K <= 1e-12
+#                                  (CURCUMA_QM_RI_LOCALK_CHECK=1), |dE| vs dense RI-JK <= 1e-10 Eh, same iterations
+#   qm_ri_localk_select_peo8       tau 1e-4 (blocks dropped, required): kernel vs the reference with the same blocks
+#                                  set to zero <= 1e-12
+#   qm_ri_localk_energy_peo8       tau 1e-6: |dE| <= 5e-7 Eh/atom vs dense RI-JK, iterations <= dense + 1
+#   qm_ri_localk_energy_t5_peo8    tau 1e-5, blocks dropped (required): the same limits
+#   qm_ri_localk_b3lyp_peo8        b3lyp, tau 1e-5: the same limits against dense RI-JK b3lyp
+#   qm_ri_localk_tzvp_glc          methyl glucopyranoside def2-TZVP, tau 1e-5, scf_threshold 1e-8 (at 1e-10 the DENSE RI-JK of this
+#                                  system already sits on its rounding floor, dP ~1.3e-10, and stops after 36-45 iterations
+#                                  by chance, with or without the option): the same limits (a def2-TZVP run; the chain
+#                                  C16H34/def2-TZVP on which the INACTIVE occ-RI-K failed is in the doc, not in ctest)
+#   qm_ri_localk_cluster_uw        urea3-water8 cluster, tau 1e-5: the same limits (a 3D hydrogen-bonded system)
+#   qm_ri_localk_repeat_peo8       4 threads twice, SCF lines identical
+#   qm_ri_localk_threads_peo8      1, 3, 8 threads vs 4: |dE| <= 1e-9 Eh
+#   qm_ri_localk_fd_peo8           finite-difference statement of the assembled surface (root CLAUDE.md gate), see the script
+#   qm_ri_localk_invalid           open shell, ri-mp2, b2plyp, -qm.ri j/off, -qm.ri_colcompact false, bad values fail loud;
+#                                  a pure functional warns
+# Not tested here (doc): timings, larger systems, other elements than H, C, N, O.
+# Run:  ctest -L qm_ri_localk --output-on-failure
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    curcuma_structure_path(peo8-chain.h-capped _rl_peo8)
+    set(_rl_benzene ${CMAKE_CURRENT_SOURCE_DIR}/../qm_hf3c/benzene.xyz)
+    curcuma_structure_path(methyl-a-d-glucopyranoside _rl_glc)
+    curcuma_structure_path(urea3-water8.gfn2-relaxed _rl_uw)
+    set(_RL ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_qm_ri_localk.py --curcuma $<TARGET_FILE:curcuma>)
+    set(_rl_tests "")
+    foreach(_case benzene peo8)
+        add_test(NAME qm_ri_localk_default_${_case} COMMAND ${_RL} --xyz ${_rl_${_case}} --check default)
+        add_test(NAME qm_ri_localk_keepall_${_case} COMMAND ${_RL} --xyz ${_rl_${_case}} --check keepall)
+        list(APPEND _rl_tests qm_ri_localk_default_${_case} qm_ri_localk_keepall_${_case})
+    endforeach()
+    add_test(NAME qm_ri_localk_select_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check select --tau 1e-4 --need-drop)
+    add_test(NAME qm_ri_localk_energy_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check energy --tau 1e-6)
+    add_test(NAME qm_ri_localk_energy_t5_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check energy --tau 1e-5 --need-drop)
+    add_test(NAME qm_ri_localk_b3lyp_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check energy --tau 1e-5 --method b3lyp)
+    add_test(NAME qm_ri_localk_tzvp_glc COMMAND ${_RL} --xyz ${_rl_glc} --check energy --tau 1e-5 --basis def2-TZVP --scf-threshold 1e-8)
+    add_test(NAME qm_ri_localk_cluster_uw COMMAND ${_RL} --xyz ${_rl_uw} --check energy --tau 1e-5 --need-drop)
+    add_test(NAME qm_ri_localk_repeat_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check repeat --tau 1e-5)
+    add_test(NAME qm_ri_localk_threads_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check threads --tau 1e-5)
+    add_test(NAME qm_ri_localk_invalid COMMAND ${_RL} --xyz ${_rl_benzene} --check invalid)
+    list(APPEND _rl_tests qm_ri_localk_select_peo8 qm_ri_localk_energy_peo8 qm_ri_localk_energy_t5_peo8 qm_ri_localk_b3lyp_peo8
+        qm_ri_localk_tzvp_glc qm_ri_localk_cluster_uw qm_ri_localk_repeat_peo8 qm_ri_localk_threads_peo8 qm_ri_localk_invalid)
+    set_tests_properties(${_rl_tests} PROPERTIES TIMEOUT 1800 LABELS "qm_ri_localk")
+endif()
