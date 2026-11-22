@@ -52,7 +52,7 @@ ap.add_argument("--threads", default="1,3,8")
 ap.add_argument("--need-drop", action="store_true")
 ap.add_argument("--scf-threshold", default="1e-10")
 ap.add_argument("--nthreads", type=int, default=4)
-ap.add_argument("--loc", default="")     # -qm.ri_k_loc (lever 1, Nov 21 2026); empty = not passed (default pm)
+ap.add_argument("--loc", default="")     # -qm.ri_k_loc (lever 1, Nov 21 2026); empty = not passed (default boys since Nov 22 2026)
 ap.add_argument("--blocks", default="")  # -qm.ri_k_blocks; empty = not passed (default group)
 ap.add_argument("--polish", action="store_true")  # -qm.ri_k_polish true (lever 3, Nov 22 2026)
 ap.add_argument("--tol-polish", type=float, default=1e-9)
@@ -321,10 +321,10 @@ if a.check == "invalid":
     good = rc == 0 and "has no effect" in txt
     ok = ok and good
     print(f"  pbe: {'runs with the warning' if good else 'UNEXPECTED'}")
-    rc, txt, _ = run([], base=["-method", "hf", "-qm.ri", "jk", "-qm.ri_k_loc", "boys"] + HF)
+    rc, txt, _ = run([], base=["-method", "hf", "-qm.ri", "jk", "-qm.ri_k_loc", "pm"] + HF)
     good = rc == 0 and "have no effect without -qm.ri_k_local true" in txt and "local RI-K tau" not in txt
     ok = ok and good
-    print(f"  -qm.ri_k_loc boys without the switch: {'runs dense with the warning' if good else 'UNEXPECTED'}")
+    print(f"  -qm.ri_k_loc pm (not the default) without the switch: {'runs dense with the warning' if good else 'UNEXPECTED'}")
     print(f"{NAME}: refusals of -qm.ri_k_local  {'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
 

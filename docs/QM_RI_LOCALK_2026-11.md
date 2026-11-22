@@ -58,6 +58,9 @@ scratchpad `.../scratchpad/p3/logs` (not durable).
   P3 gradient is within 1.0e-7 Eh/Angstrom at tau 1e-6 but up to 7.3e-6 off at tau 1e-5; the finite-difference failure
   at 1e-5 is traced to the per-geometry selection; `-qm.ri_k_polish true` ends the SCF on dense builds and returns the
   dense RI-JK energy and gradient at any tau, at the cost of 3-6 dense iterations per gradient SCF.
+- **Nov 22, 2026, later (section 12)**: the default of `-qm.ri_k_loc` is `boys` (was `pm`); `-qm.ri_k_local` and
+  `-qm.ri_k_polish` stay `false`. Sections 1-11 describe the code of their day: where they say "default `pm`" or run
+  `-qm.ri_k_local true` without `-qm.ri_k_loc`, the orbitals were coefficient Pipek-Mezey.
 
 ## 1. What was built
 
@@ -1079,3 +1082,39 @@ Not tested:
 
 Raw data: session scratchpad `.../scratchpad/l3/` (`campA.out`, `var_grad.out`, `fd.out`, `fd2.out`, `fd_selw.out`,
 `timing.out`, `timing_c64grad.out`, `opt.out`, `opt2.out`, `ident.out`, `logs/`), not durable.
+
+## 12. Default `boys` and kernel work on the local build (Nov 22, 2026)
+
+> 🤖 AI-generated code and measurements, ⚙️ machine-tested (`ctest -L qm_ri_localk`). Nothing here is ✅ TESTED. Same
+> machine and build options as above, branch `feature/qm-ri-k1` on `b523a342`, `-threads 24` in every timed run, one
+> heavy job at a time. Human production testing is pending.
+
+### 12.1 Step 0: `-qm.ri_k_loc` defaults to `boys`
+
+Decision of the operator after section 10: Boys orbitals are the default of `-qm.ri_k_loc`. The opt-in itself
+(`-qm.ri_k_local`) and `-qm.ri_k_polish` stay `false`.
+
+- **Changed**: the PARAM default (`qm_engine.h`), the member and `RIJK::Options` fallbacks (`qm_engine.h`, `qm_ri.h`,
+  `qm_ri.cpp`), the "no effect without -qm.ri_k_local" test (it now warns for a value other than `boys`), help text,
+  README, `qm_methods/CLAUDE.md`. The method catalog lists the parameter by name only (no default there).
+- **Default path unchanged**: without `-qm.ri_k_local true` the printed SCF lines and `E_elec` of `-method hf -qm.ri jk`
+  on (H2O)20, C16H34 and C8H18 have the same md5 in the binary of this change and in a build of `b523a342` of the same
+  tree and options (`b4d112ee...`, `584ac14e...`, `98b38aaa...`; the pattern of this session is `SCF iter|E_elec|SCF
+  converged`, so the hashes differ from those of 10.6 and 11.8; E_elec -3840.3398907391, -1642.7307197502,
+  -691.8834000592 Eh). ctest `qm_ri_localk_default_*` checks no flag == `-qm.ri_k_local false`.
+- **No cost without the switch**: the dipole matrices are computed in `QMEngine::ensureRI` only inside
+  `if (m_ri_k_local && m_ri_mode == "jk")` and only when `RIJK::localKNeedsDipole()` (which needs the local-K tables,
+  built only with the switch); checked in the code, and the three runs above take the same time in both binaries (3.5 /
+  3.4 s, 1.4 / 1.5 s, 0.2 / 0.2 s, n = 1).
+- **Refusals and the "not worth it" rule**: unchanged code. `qm_ri_localk_invalid` passes with the new default (open
+  shell, `ri-mp2`, `b2plyp`, `-qm.ri j`/off, `-qm.ri_colcompact false`, bad values, the gradient above tau 1e-6, a pure
+  functional warns; `-qm.ri_k_loc pm` without the switch now gives the "no effect" warning, `boys` no longer does).
+- **Tests**: every `qm_ri_localk` case without `--loc` now runs Boys orbitals; the former Boys twins run the old
+  default explicitly and are renamed (`qm_ri_localk_energy_pm_peo8`, `qm_ri_localk_repeat_pm_peo8`,
+  `qm_ri_localk_fd_pm_uw`, `qm_ri_localk_polish_pm_uw`); 26 cases as before.
+  `ctest -R "qm_ri|qm_uhf|qm_hf|method_catalog" -j8`: 230 of 230 passed.
+- **Why `-qm.ri_k_polish` stays `false`** (numbers of 11.5, not re-measured): an energy-only polished run costs three or
+  four dense builds; on (H2O)40 it is slower than the dense RI-JK (44.8 s against 42.5 s at tau 1e-6), on C64H130 it
+  takes 82.9 s against 56.4 s unpolished and 116.0 s dense. The unpolished energy error at tau 1e-6 is <= 7.0e-10 Eh
+  per atom (10.4) and the unpolished gradient within 1.0e-7 Eh/Angstrom of the dense one (11.2), inside K4 and K5.
+  The polish is for gradients above tau 1e-6 or when the dense result itself is wanted.

@@ -1222,8 +1222,8 @@ struct RIJK::ColCompact {
 // half its rate there): each K tile receives |common| cnt products per touch, as in the dense tiled update.
 //
 // Lever 1 (Claude Generated, Nov 21 2026; doc section 10): how tight the selection is.
-//   -qm.ri_k_loc     the rotation of the Cholesky factor in the selection build: pm (coefficient populations, default) |
-//                    pm_mulliken | boys | cholesky (none). Fewer blocks pass tau the more local the orbitals are
+//   -qm.ri_k_loc     the rotation of the Cholesky factor in the selection build: boys (default since Nov 22 2026) |
+//                    pm (coefficient populations) | pm_mulliken | cholesky (none). Fewer blocks pass tau the more local the orbitals are
 //                    (measured: boys < pm_mulliken < pm in kept blocks; cholesky near pm_mulliken on (H2O)40, last on alkanes); K before the selection is the same.
 //   -qm.ri_k_blocks  AO row blocks: group (default) | atom. With atom the kernel order keeps the functions of an atom
 //                    together inside its group (makeColCompactTables, shell_sub) and every table below is per atom.
@@ -1238,7 +1238,7 @@ struct RIJK::LocalK {
     bool last_local = false;         ///< the last RIJK::build ran the local kernel (Nov 22 2026, -qm.ri_k_polish)
     Eigen::MatrixXd S;               ///< overlap of the active basis (caller order)
     Eigen::MatrixXd Dip[3];          ///< dipole matrices of the active basis (caller order; -qm.ri_k_loc boys only)
-    std::string loc = "pm";          ///< -qm.ri_k_loc
+    std::string loc = "boys";        ///< -qm.ri_k_loc
     bool atom_blocks = false;        ///< -qm.ri_k_blocks atom
     std::vector<int> b0;             ///< nb + 1: first kernel row of each AO row block
     std::vector<int> row_block;      ///< kernel row -> block
@@ -6636,7 +6636,7 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
 bool QMEngine::riLocalKValidate() const
 {
     if (!m_ri_k_local) {
-        if (m_ri_k_tau != 1.0e-6 || m_ri_k_select_iter != 2 || m_ri_k_loc != "pm" || m_ri_k_blocks != "group" || m_ri_k_polish)
+        if (m_ri_k_tau != 1.0e-6 || m_ri_k_select_iter != 2 || m_ri_k_loc != "boys" || m_ri_k_blocks != "group" || m_ri_k_polish)
             CurcumaLogger::warn("QM: -qm.ri_k_tau / -qm.ri_k_select_iter / -qm.ri_k_loc / -qm.ri_k_blocks / -qm.ri_k_polish have no effect without -qm.ri_k_local true");
         return true;
     }

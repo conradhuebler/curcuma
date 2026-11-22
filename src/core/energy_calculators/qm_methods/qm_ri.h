@@ -231,12 +231,12 @@ struct RIOptions {
     bool k_local = false;
     double k_tau = 1.0e-6;   ///< block threshold on max |X| (0 keeps every block that is not exactly zero)
     /// Lever 1 (Claude Generated, Nov 21 2026; docs/QM_RI_LOCALK_2026-11.md section 10): how tight the selection is.
-    /// k_loc: local orbitals of the selection build: pm (Pipek-Mezey with coefficient populations, the P3 behaviour) |
-    /// pm_mulliken (Pipek-Mezey with Mulliken populations, needs S) | boys (Foster-Boys, needs the dipole matrices) |
-    /// cholesky (the pivoted Cholesky factor of the density without any rotation).
+    /// k_loc: local orbitals of the selection build: boys (Foster-Boys, needs the dipole matrices; the default since
+    /// Nov 22 2026) | pm (Pipek-Mezey with coefficient populations, the P3 behaviour) | pm_mulliken (Pipek-Mezey with
+    /// Mulliken populations, needs S) | cholesky (the pivoted Cholesky factor of the density without any rotation).
     /// k_blocks: AO row blocks of the selection and of the kernel: group (an atom group, the P3 behaviour) | atom
     /// (single atoms; the kernel order then keeps the functions of an atom together inside its group).
-    std::string k_loc = "pm";
+    std::string k_loc = "boys";
     std::string k_blocks = "group";
 };
 
