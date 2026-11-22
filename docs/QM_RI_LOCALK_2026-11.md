@@ -54,6 +54,10 @@ scratchpad `.../scratchpad/p3/logs` (not durable).
 - Contradictions with P2 and the plan: section 8. Not tested: section 9.
 - **Later the same day (section 10, lever 1)**: `-qm.ri_k_loc boys` brings (H2O)40 to R = 0.92 and C64H130 to 0.60 at tau
   1e-6; K1 on (H2O)40 is still not met. Defaults unchanged.
+- **Nov 22, 2026 (section 11, lever 3)**: the gradient statement above is revised. Against the dense RI-JK gradient the
+  P3 gradient is within 1.0e-7 Eh/Angstrom at tau 1e-6 but up to 7.3e-6 off at tau 1e-5; the finite-difference failure
+  at 1e-5 is traced to the per-geometry selection; `-qm.ri_k_polish true` ends the SCF on dense builds and returns the
+  dense RI-JK energy and gradient at any tau, at the cost of 3-6 dense iterations per gradient SCF.
 
 ## 1. What was built
 
@@ -279,7 +283,9 @@ Reading:
   only; it is the difference quotient that is off: the energies of the four displaced runs do not lie on one smooth
   surface (a step of about 2e-9 Eh would do; not traced to a particular block). The gradient at tau = 1e-5 is closer to
   the dense RI gradient than to the slope of the surface it is reported with.
-- Decision: **with -qm.ri_k_tau above 1e-6 the gradient is refused with an error** when local builds were used (it
+- Decision (extended on Nov 22, 2026, section 11.6: with `-qm.ri_k_polish true` the gradient is the dense one at any
+  tau; the numbers of this section are three-coordinate maxima, the full comparison is in 11.2): **with -qm.ri_k_tau
+  above 1e-6 the gradient is refused with an error** when local builds were used (it
   failed the gate); at tau <= 1e-6 it is returned with the warning. When the "not worth it" rule sent every build to
   the dense kernel, the energy is the dense RI energy and the gradient is the ordinary RI gradient (no warning).
 - Not done: a gradient of the K~ functional itself (it needs the derivative of the tracked factor and of the masked
@@ -668,3 +674,408 @@ Not tested:
 
 Raw data: session scratchpad `.../scratchpad/l1/` (`q1.out` .. `q4.out`, `camp_w40.out`, `camp_c64.out`, `acc.out`,
 `fd_*.out`, `ident.out`, `logs/`), not durable.
+
+## 11. Lever 3: gradient consistency and the dense polish (Nov 22, 2026)
+
+> 🤖 AI-generated code and measurements, ⚙️ machine-tested (`ctest -L qm_ri_localk`, 26 cases). Nothing here is ✅ TESTED.
+> Same machine and build options as above, branch `feature/qm-ri-l3` on `c2313afa` (levers 1 and 2 included),
+> `-threads 24` in every run. Human production testing is pending.
+
+Question (sections 5, 9, 10.5): with the switch on there is no gradient of the reported energy. P3 returns the dense RI
+gradient at the density of the truncated exchange, refuses it above tau 1e-6 and left the finite-difference failure at
+tau 1e-5 untraced. Goal of this lever: a gradient with a defined, measured error, with the least code.
+
+### 11.0 Result in short
+
+- **New switch `-qm.ri_k_polish true`** (default `false`; without `-qm.ri_k_local true` it only warns): when the SCF with
+  the local builds meets its convergence test, the builds become dense and the SCF continues until the same test holds
+  with them. Convergence is never accepted on a local build. Energy, density and gradient are then those of the dense
+  RI-JK to within the SCF convergence: |E - E(dense RI-JK)| <= 3.8e-11 Eh and max|g - g(dense RI-JK)| <= 3.1e-8
+  Eh/Angstrom in 20 runs (5 systems of 48-117 atoms, tau 1e-6 and 1e-5, `pm` and `boys`; 11.2); the finite-difference
+  gate of the assembled surface holds at tau 1e-5 and 1e-4 (<= 1.6e-8 Eh/Angstrom in 20 difference quotients on 14
+  coordinates of three systems, the dense control gives 6.6e-9; 11.4).
+- **Without the polish the P3 gradient is worse than P3 reported.** Against the dense RI-JK gradient, all components:
+  <= 1.0e-7 Eh/Angstrom at tau 1e-6 (K5 limit 1e-6: met on the five systems), but **up to 7.3e-6 at tau 1e-5**
+  (aaa-bglc.conf76; PEO8 1.5e-6, C32H66 1.3e-6): K5 is not met there, independently of any finite-difference argument.
+  P3's "analytic - analytic(tau 0) <= 6.5e-8" was the largest of three coordinates, not of the gradient (11.2, 11.9).
+- **The finite-difference failure at tau 1e-5 is the stepped surface, not a defect of the gradient code.** On the
+  failing coordinate of section 5 (reproduced: 1.50e-6) the four displaced runs each select 1-3 blocks differently
+  from the central run (of 27916 kept; block maxima within 0.7 % of tau). With the selection and the reference orbitals
+  of the central geometry reused in the displaced runs the same difference quotient deviates by 4.2e-8, and the energy
+  differences between the two sets of displaced runs (up to 3.7e-9 Eh) account for 1.46e-6 of the 1.50e-6 (11.3).
+- **Cost of the polish**: 3-6 dense SCF iterations after the switch in a gradient run (tight test), 2-3 in an
+  energy-only run, plus that the final build is dense; whole runs at 24 threads: energy-only C64H130 116.0 s dense /
+  56.4 s local / 82.9 s polished, (H2O)40 42.5 / 35.0 / 44.8 s (the polished run is slower than the dense one there);
+  gradient runs C32H66 41.5 / 37.2 / 40.2 s (n = 3), C64H130 382 / 300 / 338 s (n = 1). The polish gives the dense
+  result and spends most of what the local builds save; only the long chain keeps a gain (11.5).
+- **Gradient policy** (11.6): with `-qm.ri_k_polish true` the gradient is the ordinary RI gradient at any
+  `-qm.ri_k_tau`, no warning. Without it nothing changes: warned at tau <= 1e-6, refused above.
+- **Optimisation smoke test** (11.7): PEO8 (8 steps) and C32H66 (3 steps) with the switch, with and without the polish:
+  step energies equal to the dense RI-JK optimisation to the printed 1e-6 Eh, final coordinates within 1e-6 Angstrom,
+  every geometry re-selects after its second build; the polish adds 3 (tau 1e-6) or 4-6 (tau 1e-5) SCF iterations at
+  every geometry. No optimisation was run to convergence.
+- Contradictions with P3 / lever 1 and what is not tested: 11.9.
+
+### 11.1 The mathematics first
+
+Notation: E_d[P] the dense RI-JK energy functional, F_d[P] = h + J[P] - K[P]/2 its Fock matrix; K~ = K - dK the
+truncated exchange of a selection S, F~ = h + J - K~/2.
+
+1. **The SCF with K~ ends at a density that is not stationary for E_d.** It solves [F~(P~), P~] = 0. The orbital
+   gradient of the dense functional at that density is the occupied-virtual part of dK(P~)/2. It is measured directly
+   by the first dense build after the switch of 11.4.
+2. **The gradient that P3 returns has a first-order error.** The RI gradient code evaluates dE_d/dx = (explicit
+   derivative at fixed P) - tr(W dS/dx), which is the derivative of E_d only at a stationary P. At P~ it differs from
+   the gradient of the dense RI-JK by a term linear in dP = P~ - P_d, and dP is linear in the occupied-virtual part of
+   dK. The energy error is of first order in dK as well (E~ = E_d[P~] + tr(P~ dK)/4 + ...); nothing here is of second
+   order, unlike the energy error of an unconverged SCF.
+3. **The reported energy surface has steps.** Every geometry makes its own selection S(x) = { w(G, M, i; x) > tau }, a
+   piecewise constant function of x. Where a block maximum crosses tau, E~ jumps by the contribution of that block.
+   Between the jumps the selection build also re-localises the orbitals. A difference quotient across a jump of size
+   s is off by s / h.
+4. **Even with S held fixed, F~ is not the derivative of the energy with K~.** K~_mn = sum over the kept (G, M(m), i) and
+   (G, M(n), i) of X X: the mask acts on the half-transformed integrals, so tr(P K~) is not a quadratic form in L whose
+   derivative is K~, and L itself is a function of P (the Loewdin projection of W). The converged density is therefore
+   not a stationary point of E~ either, and an exact gradient of E~ needs a response equation (11.6).
+5. **What a dense polish gives.** If the loop accepts convergence only on dense builds, the accepted P meets the
+   dense test (|g_d| below the threshold), so E = E_d[P] is the dense RI-JK energy with an error of second order in the
+   residual, the RI gradient is the gradient of that energy with the usual first-order error in the residual, and the
+   surface is E_d(x): the selection can change the path to the fixed point, not the fixed point. Two polished runs
+   with different selections differ by the convergence error only.
+
+Measured sizes (urea3-water8, `boys`): the orbital gradient of the dense functional at the converged density of the
+local SCF, i.e. |g| of the first dense build after the switch, is 7.1e-5 at tau 1e-6 and 6.3e-4 at tau 1e-5, where the
+local SCF itself had reached 1.9e-7 (C32H66 at 1e-6: 8.4e-5). The tight test of a gradient run is 3e-7: the density of
+the truncated exchange misses the dense test by a factor 200 to 2000.
+
+### 11.2 (A) The error of the existing gradient against the dense RI-JK gradient
+
+HF/def2-SVP, `-gradient -dump_gradient`, 24 threads, n = 1 per row, `CURCUMA_QM_RI_LOCALK_FORCE=1` (the "not worth it"
+rule off) and, for the unpolished rows at tau 1e-5, `CURCUMA_QM_RI_LOCALK_GRAD_FORCE=1` (lifts the refusal; a measuring
+switch only). Reference: the same binary without `-qm.ri_k_local`. "max|dg|": largest component of the difference of
+the two dumped gradients (Eh/Angstrom, all 3 N components); energies from the dump files (17 digits). Largest gradient
+component of the systems: 0.046-0.104 Eh/Angstrom (the geometries are not HF minima).
+
+| system (atoms) | tau | orbitals | blocks kept % | no polish: E - E(dense) Eh | no polish: max\|dg\| | polish: E - E(dense) Eh | polish: max\|dg\| | iterations no polish / polish (dense) | dense iterations of the polish |
+|---|---|---|---|---|---|---|---|---|---|
+| urea3-water8 (48) | 1e-6 | pm | 94.7 | +9.26e-10 | 1.3e-08 | +6.4e-12 | 5.7e-09 | 16 / 19 (16) | 3 |
+| urea3-water8 (48) | 1e-6 | boys | 88.9 | -5.38e-09 | 3.6e-08 | +4.1e-12 | 4.9e-09 | 16 / 19 (16) | 3 |
+| urea3-water8 (48) | 1e-5 | pm | 79.3 | +8.29e-08 | 5.1e-07 | +8.6e-12 | 1.4e-08 | 16 / 20 (16) | 4 |
+| urea3-water8 (48) | 1e-5 | boys | 69.1 | +6.16e-08 | 3.7e-07 | +7.7e-12 | 2.0e-08 | 16 / 20 (16) | 4 |
+| PEO8 (58) | 1e-6 | pm | 95.1 | -8.28e-09 | 2.9e-08 | 0.0e+00 | 9.2e-09 | 16 / 19 (16) | 3 |
+| PEO8 (58) | 1e-6 | boys | 89.9 | -5.75e-09 | 3.5e-08 | +4.5e-12 | 9.2e-09 | 16 / 19 (16) | 3 |
+| PEO8 (58) | 1e-5 | pm | 82.5 | +4.29e-07 | **1.5e-06** | -5.5e-12 | 9.8e-09 | 16 / 22 (16) | 6 |
+| PEO8 (58) | 1e-5 | boys | 71.7 | +3.39e-07 | 6.7e-07 | +7.7e-12 | 1.9e-08 | 16 / 20 (16) | 4 |
+| (H2O)20 (60) | 1e-6 | pm | 90.5 | +7.23e-10 | 7.3e-09 | +2.3e-12 | 6.9e-09 | 14 / 17 (14) | 3 |
+| (H2O)20 (60) | 1e-6 | boys | 85.5 | -2.32e-09 | 9.2e-09 | 0.0e+00 | 7.0e-09 | 14 / 17 (14) | 3 |
+| (H2O)20 (60) | 1e-5 | pm | 67.1 | +1.03e-07 | 3.7e-07 | -4.5e-13 | 1.0e-08 | 14 / 18 (14) | 4 |
+| (H2O)20 (60) | 1e-5 | boys | 60.5 | -3.73e-08 | 3.6e-07 | -4.5e-12 | 1.0e-08 | 14 / 18 (14) | 4 |
+| C32H66 (98) | 1e-6 | pm | 56.7 | +1.40e-09 | 6.4e-09 | +1.1e-11 | 2.4e-09 | 14 / 17 (14) | 3 |
+| C32H66 (98) | 1e-6 | boys | 44.0 | -1.18e-08 | 3.1e-08 | +9.1e-12 | 2.7e-09 | 14 / 17 (14) | 3 |
+| C32H66 (98) | 1e-5 | pm | 39.0 | -1.90e-06 | **1.3e-06** | -1.4e-12 | 3.8e-09 | 14 / 19 (14) | 5 |
+| C32H66 (98) | 1e-5 | boys | 29.4 | -2.13e-06 | 4.6e-07 | +1.2e-11 | 4.3e-09 | 14 / 19 (14) | 5 |
+| aaa-bglc.conf76 (117) | 1e-6 | pm | 83.2 | +1.05e-08 | 7.4e-08 | +1.3e-11 | 1.8e-08 | 20 / 23 (20) | 3 |
+| aaa-bglc.conf76 (117) | 1e-6 | boys | 71.0 | +8.23e-08 | 1.0e-07 | -2.0e-11 | 1.9e-08 | 20 / 24 (20) | 4 |
+| aaa-bglc.conf76 (117) | 1e-5 | pm | 57.9 | +3.08e-06 | **4.5e-06** | -1.3e-11 | 2.2e-08 | 20 / 26 (20) | 6 |
+| aaa-bglc.conf76 (117) | 1e-5 | boys | 44.6 | +4.86e-06 | **7.3e-06** | -3.8e-11 | 3.1e-08 | 20 / 26 (20) | 6 |
+
+(Iterations: printed SCF iterations of the gradient run, tight test; "(dense)" = the run without the switch; the
+polished count is the unpolished one plus the dense iterations of the last column. The run without
+polish has the iteration count of the dense run in all 20 rows. Raw: `campA.out`.)
+
+Reading:
+
+- **tau 1e-6, no polish**: max|dg| 6.4e-9 to 1.0e-7 Eh/Angstrom, K5 (1e-6) met on the five systems with a margin of 10
+  or more. The largest values are those of the largest system.
+- **tau 1e-5, no polish**: 3.6e-7 to 7.3e-6; four of ten rows are above 1e-6. The error grows by a factor 10 to 200
+  for a factor 10 in tau (per system and localisation: 39, 10, 53, 19, 51, 39, 203, 15, 61, 71), i.e. faster than
+  linearly, as the energy error does. It also grows with the system: aaa-bglc is the worst row at both thresholds.
+- The energy error of these runs reproduces sections 3 and 10 (C32H66 +1.40e-9 / -1.18e-8, aaa-bglc +1.05e-8 /
+  +8.23e-8, to the printed digit).
+- **Polish**: |dE| <= 3.8e-11 Eh, max|dg| 2.4e-9 to 3.1e-8 Eh/Angstrom, independent of tau and of the localisation
+  within a factor 3. That is the spread between two dense SCFs converged to the same tight test on different paths
+  (the finite-difference control of 11.4 has 6.6e-9 for the dense run itself; gradient threshold 3e-7).
+
+### 11.3 (A) Why the finite-difference gate fails at tau 1e-5
+
+urea3-water8, tau 1e-5, `pm` (the failing row of section 5), the same three coordinates, four-point difference with
+h = 1e-3 Angstrom of the energies of displaced gradient runs. "4th difference": E(-2h) - 4 E(-h) + 6 E(0) - 4 E(h) +
+E(2h), which is h^4 E'''' (below 1e-12 Eh here) on a smooth surface: it measures roughness without reference to any
+gradient.
+
+| displaced runs | coordinate (atom, x) | analytic - FD Eh/Angstrom | 4th difference Eh |
+|---|---|---|---|
+| dense RI-JK (control) | 1 / 17 / 33 | -6.3e-09 / -6.6e-09 / +5.7e-10 | -1.9e-11 / +1.6e-11 / -4.6e-13 |
+| local, each run selects (P3 protocol) | 1 / 17 / 33 | +3.4e-08 / **+1.50e-06** / +1.1e-08 | -3.0e-10 / **+7.0e-09** / +4.6e-11 |
+| local, selection and reference orbitals of the central run | 1 / 17 / 33 | -1.3e-08 / +4.2e-08 / +3.1e-09 | +3.4e-11 / +6.1e-11 / +4.4e-11 |
+| local + polish | 1 / 17 / 33 | -3.6e-10 / -5.5e-10 / +4.3e-09 | +9.1e-11 / +2.3e-11 / +1.0e-11 |
+
+The third row uses a debug hook written for this test: `CURCUMA_QM_RI_LOCALK_REF=write:<file>` stores the reference
+orbitals W and the block maxima of the selection build, `read:<file>` takes both from the file (W = the Loewdin
+projection of the stored orbitals on the occupied space of the run's own second density, selection = the stored one).
+All displaced runs then share one truncated functional that depends smoothly on the geometry.
+
+Evidence that the steps of the selection are the cause:
+
+1. P3's number is reproduced (1.50e-6 at atom 17, x) and the roughness measure there is 7.0e-9 Eh, 400 times the
+   dense control. With the selection held fixed both fall to the level of the smooth runs (4.2e-8, 6.1e-11).
+2. The selections of the four displaced runs were written out and compared with the central one (35200 blocks, 27916
+   kept): 3, 1, 1 and 2 blocks change membership at -2h, -h, +h, +2h, every one of them with a block maximum between
+   0.9949e-5 and 1.0049e-5, i.e. within 0.7 % of tau; the kept counts are 27919, 27917, 27917, 27918.
+3. The energies of the re-selecting and of the fixed-selection displaced runs differ by -3.73e-9, -2.68e-9, -6.3e-11
+   and -3.0e-10 Eh at -2h, -h, +h, +2h. Put into the four-point formula these differences give 1.46e-6 Eh/Angstrom,
+   which is the difference of the two deviations (1.50e-6 - 4.2e-8). Nothing is left for another cause.
+
+So a step of 3e-9 Eh (2e-12 of the energy, a fraction of the 8.3e-8 Eh truncation error of this run) is what fails the
+gate with h = 1e-3 Angstrom; the "about 2e-9 Eh would do" of section 5 was right. Two consequences:
+
+- The analytic value of the unpolished run is closer to the slope of its own fixed-selection surface (4.2e-8) than to
+  the dense gradient (5.1e-7 over all components at this tau). Neither is the user-facing target; the target is the
+  dense RI-JK gradient, and against that the unpolished gradient at 1e-5 fails on its own (11.2).
+- A finite-difference gate on the re-selecting surface cannot be met by any analytic gradient at a tau where blocks
+  cross the threshold within the displacement; whether one does is a matter of the coordinate (C32H66, `boys`, tau
+  1e-5, two coordinates: 6.6e-9 and 1.7e-8 in this campaign, where P3 had 5.1e-7 with `pm`).
+
+### 11.4 (B) The dense polish: what was built, and the finite-difference gate of the polished surface
+
+`-qm.ri_k_polish true` (registry module `qm`, method catalog group of the RI parameters; `QMEngine::riLocalKApprox`,
+`riLocalKStartPolish`, `riLocalKAccepted` in `qm_ri.cpp`, four lines in `runSCF`). It follows the pattern of the mixed-
+precision RI (`riLowPrecision`):
+
+- A J/K build that ran the local kernel marks the iteration as approximate: the verified stop and the convergence
+  branch of `runSCF` do not accept it, and its Fock matrix is tagged in the DIIS store like an incremental one.
+- When the convergence test is met on such an iteration, the RI builder is told to stop using the selection
+  (`setLocalKAllow(false)`), the tagged Fock matrices leave the DIIS subspace and the energy of the previous iteration is
+  forgotten (the energy with K~ is not comparable). The loop goes on with the unchanged dense kernel until the same
+  test holds. The final build of the SCF and every later build of this geometry (a tight continuation, the gradient)
+  are dense; a new geometry starts with local builds again.
+- An SCF that is accepted on a dense build without a switch (the "not worth it" rule, refused local builds) is
+  unaffected: its result was dense already.
+- The gradient then runs the ordinary RI gradient code on a dense-converged density: no warning, no refusal.
+
+One variable per run for the two choices in this (urea3-water8, `boys`, gradient runs, n = 1; dense run: 16
+iterations; "dense iterations" after the switch, to which the final build adds one):
+
+| variant | tau 1e-6: iterations / dense iterations | tau 1e-5 |
+|---|---|---|
+| **switch at convergence, DIIS restarted (built)** | 19 / 3 | 20 / 4 |
+| the Fock matrices of the local builds stay in the DIIS subspace | 28 / 12 | 29 / 13 |
+| energy of the previous iteration kept | 19 / 3 | 20 / 4 |
+| switch as soon as the local \|g\| < 1e-4, DIIS restarted | 17 / 6 | 18 / 7 |
+| switch as soon as the local \|g\| < 1e-3, DIIS restarted | 17 / 8 | 17 / 8 |
+| switch at \|g\| < 1e-4 / 1e-3, DIIS kept | 16 / 5, 16 / 7 | 20 / 9, 17 / 8 |
+
+An early switch saves cheap local iterations and costs dense ones; keeping the old Fock matrices costs most (they
+differ from the dense ones by dK and the extrapolation carries that along). C32H66 at 1e-6: 17 / 3 with the built
+variant, 27 / 13 with the subspace kept. The experiment switches were removed from the code.
+
+**Finite-difference gate of the assembled surface with the polish** (root CLAUDE.md; `-dump_gradient` against the
+four-point difference of the energies of displaced runs, each displaced run with its own selection and its own polish,
+h = 1e-3 Angstrom, `CURCUMA_QM_RI_LOCALK_FORCE=1`, 24 threads, n = 1):
+
+| system | tau | orbitals | blocks kept % | coordinates | max \|analytic - FD\| Eh/Angstrom | largest \|4th difference\| Eh | K5 limit 1e-6 |
+|---|---|---|---|---|---|---|---|
+| urea3-water8 | dense RI-JK (control) | - | - | 3 | 6.6e-09 | 1.9e-11 | control |
+| urea3-water8 | 1e-5 | pm | 79.3 | 3 | 4.3e-09 | 9.1e-11 | met |
+| urea3-water8 | 1e-5 | boys | 69.1 | 6 | 9.3e-09 | 1.1e-10 | met |
+| urea3-water8 | 1e-4 | boys | 41.2 | 3 | 5.5e-09 | 4.2e-11 | met |
+| PEO8 | 1e-5 | pm | 82.5 | 6 | 1.6e-08 | 1.0e-10 | met |
+| C32H66 | 1e-5 | boys | 29.4 | 2 | 4.3e-09 | 7.4e-11 | met |
+
+The gate is met in every row with a margin of 60 or more, at thresholds where it failed without the polish (1.5e-6
+on the first system), and the deviations are those of the dense control. The energies of the polished displaced runs
+equal those of the dense displaced runs to 3e-12 .. 8e-12 Eh (the four points of the failing coordinate). ctest:
+`qm_ri_localk_fd_polish_uw` (tau 1e-5, `boys`, two coordinates).
+
+### 11.5 (B) Cost of the polish
+
+Whole `curcuma -sp` calls, HF/def2-SVP, `-threads 24`, final binary, no `CURCUMA_*` variable, `-qm.ri_k_loc boys`,
+rounds of dense RI-JK / tau 1e-6 / tau 1e-6 + polish / tau 1e-5 / tau 1e-5 + polish; n = 3, the three walls and
+their median; "load" = 1-minute average at the start (the tail of the run before; the busiest process at each start was the campaign script itself or below 2 % CPU). "J/K builds": number and summed time of all builds of the run.
+
+**Energy-only runs** (verified stop, test |g| < 1e-5):
+
+| system | variant | wall s (three rounds) | load at start | median s | against dense | printed iterations | J/K builds: number, s | dense iterations after the switch | E - E(dense) Eh |
+|---|---|---|---|---|---|---|---|---|---|
+| (H2O)40 | dense RI-JK | 42.4, 42.6, 42.5 | 16.1, 22.2, 20.7 | 42.5 | 1.00 | 11 | 12, 33.3 | - | 0 |
+| | tau 1e-6 | 35.0, 35.2, 35.0 | 19.9, 21.8, 21.4 | 35.0 | 0.82 | 11 | 12, 25.9 | - | -2.60e-08 |
+| | tau 1e-6 + polish | 44.8, 44.8, 44.7 | 20.0, 21.2, 20.9 | 44.8 | **1.05** | 14 | 15, 35.1 | 2 | below 1e-10 |
+| | tau 1e-5 | 28.7, 28.7, 28.8 | 19.9, 22.9, 20.7 | 28.7 | 0.68 | 11 | 12, 19.5 | - | -1.55e-07 |
+| | tau 1e-5 + polish | 41.7, 41.6, 41.6 | 21.5, 23.3, 20.4 | 41.6 | 0.98 | 15 | 16, 31.9 | 3 | below 1e-10 |
+| C64H130 | dense RI-JK | 116.3, 115.9, 116.0 | 22.2, 20.2, 20.7 | 116.0 | 1.00 | 10 | 11, 91.5 | - | 0 |
+| | tau 1e-6 | 56.5, 56.4, 56.2 | 21.9, 24.3, 21.6 | 56.4 | 0.49 | 10 | 11, 31.7 | - | -1.52e-08 |
+| | tau 1e-6 + polish | 82.9, 82.9, 82.9 | 21.6, 22.8, 18.5 | 82.9 | **0.71** | 13 | 14, 56.4 | 2 | below 1e-10 |
+| | tau 1e-5 | 52.8, 52.6, 52.5 | 22.6, 21.6, 19.5 | 52.6 | 0.45 | 10 | 11, 28.0 | - | -5.89e-06 |
+| | tau 1e-5 + polish | 88.5, 88.4, 88.2 | 19.4, 20.9, 19.5 | 88.4 | 0.76 | 14 | 15, 61.2 | 3 | below 1e-10 |
+
+(The printed energies have 10 decimals: "below 1e-10" = the same digits as the dense run. The runs without polish
+reproduce lever 2: 56.4 s and 35.1 s.)
+
+- An energy-only polish costs three or four dense builds (the dense iterations after the switch plus the build on which
+  the SCF is accepted): 26.5 s on C64H130 at tau 1e-6, 9.8 s on (H2O)40.
+- **C64H130**: the polished run takes 82.9 s against 116.0 s dense (0.71) and 56.4 s unpolished; the exact
+  integral-direct run of this system took 99.7-99.8 s in sections 4 and 10.3 (not repeated today), so the polished run
+  would be at about 0.83 of it.
+- **(H2O)40**: the polished run is **slower than the dense RI-JK** at tau 1e-6 (44.8 against 42.5 s) and equal at 1e-5:
+  a local build is only 30 % cheaper there, and the dense builds of a run with the switch are slower than those of a
+  default run (group order, section 1).
+- The looser threshold does not pay with the polish: the local builds are cheaper, but the density is further from
+  the dense one and the polish needs one more dense iteration (C64H130 88.4 against 82.9 s).
+
+**Gradient runs** (`-gradient`, tight test |g| < 3e-7; no verified stop, every SCF ends with a final build):
+
+| system | variant | wall s | median s | iterations | J/K builds: number, s | dense iterations after the switch | max\|g - g(dense)\| Eh/Angstrom |
+|---|---|---|---|---|---|---|---|
+| C32H66 (n = 3) | dense RI-JK | 41.5, 46.9, 40.5 | 41.5 | 14 | 15, 10.2 | - | 0 |
+| | tau 1e-6, no polish (warned) | 37.2, 36.8, 38.3 | 37.2 | 14 | 15, 6.7 | - | 3.1e-08 |
+| | tau 1e-6 + polish | 42.1, 39.5, 40.2 | 40.2 | 17 | 18, 9.0 | 3 | 2.7e-09 |
+| | tau 1e-5 + polish | 39.8, 41.2, 42.4 | 41.2 | 19 | 20, 9.5 | 5 | 4.3e-09 |
+| C64H130 (n = 1) | dense RI-JK | 381.8 | - | 14 | 15, 124.4 | - | 0 |
+| | tau 1e-6, no polish (warned) | 299.8 | - | 14 | 15, 38.3 | - | 5.6e-08 |
+| | tau 1e-6 + polish | 338.0 | - | 17 | 18, 69.8 | 3 | 3.2e-09 |
+| | tau 1e-5 + polish | 370.6 | - | 19 | 20, 81.5 | 5 | 4.3e-09 |
+
+- On C32H66 the SCF is a quarter of a gradient run (10 of 41 s) and the polish spends what the local builds saved
+  (9.0-9.5 s of builds against 10.2 s dense): **no gain against the dense RI-JK**, equal within the scatter of the three
+  rounds (the dense rounds span 40.5-46.9 s).
+- On C64H130 (n = 1 per row, one round) the builds of the SCF take 124.4 s dense, 38.3 s without and 69.8 s with the
+  polish at tau 1e-6; the whole gradient run 381.8, 299.8 and 338.0 s: **the polished run is 11 % faster than the dense
+  RI-JK, the unpolished one 21 %**. At tau 1e-5 the polish needs five dense iterations and the run takes 370.6 s (3 %
+  faster than dense): with the polish the tighter threshold is the faster one. The polished energies of these rows
+  are within 2.2e-11 Eh of the dense run.
+- A cheaper polish was considered and not built: after the switch, keep the local builds and add the correction
+  K - K~ of the last dense build (the "corrected variant" of P2, the scheme of the mixed-precision RI), with dense builds
+  only to form the correction and to verify. It would replace the three dense iterations at tau 1e-6 by two dense
+  builds and about three more local ones. By the build times of C64H130 (8.3 s dense, 1.6 s local) that is about 3 s of
+  the 70 s of SCF builds at tau 1e-6 (about 19 s of 81 s at 1e-5), and nothing on (H2O)40. An estimate from the iteration
+  counts above, not a measurement; not worth a second state in the loop.
+
+### 11.6 Gradient policy and (C) the gradient of the truncated functional
+
+**Policy** (`QMEngine::riGradientForDensity`, replaces the decision of section 5):
+
+| run | gradient |
+|---|---|
+| `-qm.ri_k_local true -qm.ri_k_polish true`, any `-qm.ri_k_tau` | the ordinary RI gradient of the dense RI-JK energy (the SCF was accepted on dense builds); no warning |
+| `-qm.ri_k_local true`, no polish, tau <= 1e-6 | as before: the dense RI gradient at the density of the truncated exchange, with the warning (measured <= 1.0e-7 Eh/Angstrom from the dense RI-JK gradient, 11.2) |
+| `-qm.ri_k_local true`, no polish, tau > 1e-6 | refused with an error that names `-qm.ri_k_polish true` (measured up to 7.3e-6 at tau 1e-5) |
+| the "not worth it" rule ran every build dense | the ordinary RI gradient, as before |
+
+No upper limit of tau is set for the polished gradient: the result does not depend on tau, only the number of dense
+iterations does (urea3-water8, `boys`: 3 at 1e-6, 4 at 1e-5, 8 at 1e-4 with 41 % of the blocks kept; the gate holds
+there too, 11.4). K4 does not apply to a polished run (its energy is the dense one).
+
+**(C), not implemented.** A gradient of the reported energy of an unpolished run would need, beyond the dense RI
+gradient: (i) the explicit derivative of the masked exchange, i.e. a block-selected variant of the exchange part of the
+3-index and metric gradient densities (a second kernel next to `threeIndexGradient`); (ii) the derivative of the tracked
+factor L = V M (M^T M)^-1/2 with M = V^T S W, which brings dS/dx in through an r x r Sylvester equation; (iii) a response
+(Z-vector) equation, because by item 4 of 11.1 the converged density is not a stationary point of the truncated energy:
+an iterative solve whose trial densities come without an orbital factor and would today be dense builds; (iv) a rule
+for the reference orbitals W across geometries. Estimate: of the order of 1000 lines and two new kernels. And it would
+not pass the gate either: the steps of 11.3 come from the per-geometry selection, not from the gradient. It is not a
+small change, so it was not started; the polish closes the gap with 60 lines in the SCF loop.
+
+### 11.7 (D) Optimisation smoke test
+
+`curcuma -opt`, HF/def2-SVP, `-qm.ri jk`, default optimiser (`auto`), a fixed number of steps (`-opt.max_iterations`),
+24 threads, `CURCUMA_QM_SCF_TRACE=1` (one line per SCF: iterations, start, local builds, polish), `boys`. PEO8 with
+`CURCUMA_QM_RI_LOCALK_FORCE=1` (the rule would run it dense), C32H66 without. Neither run reaches a minimum: the start
+geometries are far from the HF one (gradient norm 0.79 and 0.35 Eh/Bohr at the start, 0.058 and 0.046 at the end).
+n = 1 per row.
+
+| system | variant | gradient SCFs | SCF iterations per geometry | step energies against the dense run (printed to 1e-6 Eh) | final geometry: max coordinate difference to the dense run | wall s |
+|---|---|---|---|---|---|---|
+| PEO8, 8 steps | dense RI-JK | 10 | 16 14 14 13 12 13 11 12 12 11 | - | - | 133.7 |
+| | tau 1e-6, no polish (warned) | 10 | the same | equal in all 8 steps | 0 (below the 1e-6 Angstrom of the file) | 145.4 |
+| | tau 1e-6 + polish | 10 | 19 17 17 16 15 16 14 15 15 14 (+3 each) | equal in all 8 steps | 1e-6 Angstrom | 154.3 |
+| | tau 1e-5 + polish | 10 | 20 18 18 17 16 18 16 17 18 16 (+4 to +6) | equal in all 8 steps | 1e-6 Angstrom | 152.6 |
+| C32H66, 3 steps | dense RI-JK | 7 | 14 13 12 11 11 10 10 | - | - | 272.7 |
+| | tau 1e-6, no polish (warned) | 7 | the same | equal in all 3 steps | 1e-6 Angstrom | 256.9 |
+| | tau 1e-6 + polish | 7 | 17 16 15 14 14 13 13 (+3 each) | equal in all 3 steps | 0 | 279.4 |
+| | tau 1e-5 + polish | 7 | 19 17 17 17 16 15 15 (+4 to +6) | equal in all 3 steps | 0 | 278.5 |
+
+- **The trajectories of all three variants follow the dense run**: step energies equal to the printed digit (-1223.483465
+  and -1249.370097 Eh at the last step), final coordinates within the last digit of the output file. A difference
+  of one unit in that digit appears with and without the polish; it is rounding of the written file, not a measure
+  of the variants.
+- **First-step behaviour.** Every geometry is a new RI setup and a new selection. The SCF of a later geometry starts
+  from the previous density (start "warm"), its first build is dense, the second is the selection build, the rest
+  local: the trace shows the selection in every SCF and no SCF that converged before it. The iteration count of the
+  unpolished run equals the dense one at every geometry; the polish adds 3 (tau 1e-6) or 4-6 (tau 1e-5) dense
+  iterations at every geometry, also near the end: a warm start does not shorten it, because the local phase first
+  moves the density to the fixed point of the truncated exchange.
+- **A defect of repeated evaluations, seen in a discarded run**: when the optimiser evaluates the same geometry twice
+  (the first attempt of this test, `-opt.optimizer lbfgs`, which aborted after one step with and without the switch),
+  the dense run reconverges in 2 iterations and the unpolished local run in 7: the first two builds of the new setup
+  are dense and the converged density of the truncated exchange is not converged for them. Costly, not wrong.
+- **Time** (n = 1; the PEO8 rows are forced local builds on a molecule where they do not pay): C32H66 with the
+  polish 2 % slower than the dense run, without it 6 % faster. The smoke test shows that the optimisation works, not
+  that it is faster.
+- Not done: an optimisation to convergence, a comparison of minima, MD.
+
+### 11.8 Verification
+
+- **Default unchanged**: printed SCF lines and `E_elec` of `-method hf -qm.ri jk` without the switch on (H2O)20, C16H34
+  and C8H18 have the same md5 in the final binary and in the binary of `c2313afa` built in the same tree (`9733da46...`,
+  `3235edad...`, `01abc2ef...`: the values of section 10.6), and the `-dump_gradient` files of the three are identical
+  byte for byte (`ident.out`). ctest `qm_ri_localk_default_*` checks no flag == `-qm.ri_k_local false`. A run with
+  `-qm.ri_k_local true` and no polish takes no new branch (`riLocalKApprox` is false without `-qm.ri_k_polish`); its
+  energies in 11.2 and 11.5 reproduce sections 3, 10 and the lever-2 timings to the printed digit.
+- `ctest -L qm_ri_localk`: 26 cases, the 21 of lever 1 and `qm_ri_localk_polish_peo8`, `qm_ri_localk_polish_boys_uw`,
+  `qm_ri_localk_polish_b3lyp_peo8` (polished energy within 1e-9 Eh and gradient within 2e-7 Eh/Angstrom of the dense
+  RI-JK at tau 1e-5, no gradient warning), `qm_ri_localk_fd_polish_uw` (the finite-difference gate at tau 1e-5 with the
+  polish, limit 1e-6), `qm_ri_localk_repeat_polish_peo8`; `qm_ri_localk_invalid` also checks that the gradient at tau
+  1e-5 is returned with the polish and still refused without it, and that `-qm.ri_k_polish` without the switch warns.
+- Registry and method catalog: `-help hf` lists `ri_k_polish`; `method_catalog_consistency` passes.
+- `ctest -R "qm_ri|qm_uhf|qm_hf|method_catalog" -j8`: 230 of 230 passed, twice (once before the report line of the
+  polish was reworded, once as part of the full run on the reworded code). Full `ctest -j8` on that code (CPU-only
+  build in a directory named `release`, python of `~/.venvs/qmref`; 1656 tests run, the GPU cases skipped): 4 failed,
+  none of them a QM test and all four known: `xtb_cpscf`, `gfnff_charge_groups`, `cli_deltaml_04_label_consistency` and
+  `cli_confsearch_05_seed_cold_bias` (fails in CPU-only builds, sections 7 and 10.6). `cli_gfnff_06_eeq_solver_control`
+  and `cli_gfnff_09_farfield_shortcut` passed; `hbond_energies_cuda` is not part of this build.
+- The measured binary differs from the committed code in the wording of the polish report line (it contained "SCF
+  iteration" and was counted as an iteration by the campaign scripts; the iteration columns above are corrected for
+  that) and in two comments; after those edits the tree was rebuilt and `qm_ri_localk_invalid`,
+  `qm_ri_localk_polish_boys_uw`, `qm_ri_localk_default_benzene` and `method_catalog_consistency` were repeated (passed).
+
+### 11.9 Contradictions, not tested, raw data
+
+Contradictions with P3 / lever 1 and with the task text of this lever:
+
+1. **Section 5, column "analytic - analytic(tau 0)": 5.2e-8 (urea3-water8) and 6.5e-8 (PEO8) at tau 1e-5.** Those are
+   the largest of three coordinates. Over all components the same runs differ from the dense gradient by 5.1e-7 and
+   1.5e-6 (11.2). Section 5 concluded that "the gradient at tau = 1e-5 is closer to the dense RI gradient than to the
+   slope of the surface it is reported with": true for the failing coordinate, not a statement about the gradient.
+2. **Section 5 / 10.5: K5 "met at tau 1e-6".** Confirmed against the dense gradient too (<= 1.0e-7 on five systems), but
+   the margin is 10, not the 60 of the three-coordinate finite-difference numbers, and the error grows with the system.
+3. **Section 10.0: "tau = 1e-5 with Boys gives R = 0.76 on (H2O)40, but the gradient gate fails there."** With the
+   polish the gate holds at 1e-5, but the polished (H2O)40 run takes 41.6 s against 42.5 s dense (11.5): tau 1e-5 with
+   polish is not a way to K1 on the water cluster.
+4. **Task text: the polish costs "usually 1-2 iterations".** Measured: 3-6 dense iterations in a gradient run (2-3 in
+   an energy-only run) plus a dense final build. The density of the truncated exchange misses the dense test by a
+   factor 200-2000 (11.1), and the DIIS subspace has to be restarted.
+5. **Task text: "the error is dominated by the density difference".** Not separated from the orbital-energy part of
+   the gradient (W uses the eigenvalues of F~); what is measured is the total against the dense gradient.
+6. **Section 5: "a step of about 2e-9 Eh would do; not traced to a particular block".** Traced: 1-3 blocks per
+   displaced run, steps up to 3.7e-9 Eh (11.3).
+
+Not tested:
+
+- Polish: systems other than those of 11.2 and 11.5 (no conjugated, charged or open-shell system, no element beyond
+  H, C, N, O), def2-TZVP not at all, b3lyp only in ctest (`qm_ri_localk_polish_b3lyp_peo8`),
+  `pm_mulliken`, `cholesky` and atom blocks not at all (the polish does not depend on the selection, only its cost
+  does); level shift, `-qm.scf_mode plain` or `adiis` together with the polish; a second SCF after a polished one beyond
+  the tight continuation of ctest.
+- Gradient error without the polish: five systems, n = 1, HF only; no bound is claimed beyond them. The worst row is
+  the largest system.
+- The finite-difference gate with the polish: 14 coordinates of three systems (98 atoms at most).
+- Optimisation: the smoke test of 11.7 only (8 and 3 steps, two molecules); no converged optimisation, no MD, no
+  comparison of optimised minima.
+- Timings: one machine, 24 threads, n = 3 for the energy-only runs and C32H66 gradient runs, n = 1 for the C64H130
+  gradient row. The exact integral-direct runs were not repeated in this campaign.
+- The fixed-selection hook `CURCUMA_QM_RI_LOCALK_REF` was used on one system (urea3-water8, three coordinates); it is
+  an analysis tool without a ctest case.
+- The corrected-polish idea of 11.5 and the gradient of the truncated functional (11.6) are estimates, not code.
+
+Raw data: session scratchpad `.../scratchpad/l3/` (`campA.out`, `var_grad.out`, `fd.out`, `fd2.out`, `fd_selw.out`,
+`timing.out`, `timing_c64grad.out`, `opt.out`, `opt2.out`, `ident.out`, `logs/`), not durable.

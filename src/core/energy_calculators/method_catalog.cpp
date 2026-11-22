@@ -111,7 +111,7 @@ const std::vector<MethodParamGroup> kGroups = {
     { "qm_ri", "Density fitting (RI-J / RI-JK)", "qm", { "ri", "ri_aux", "ri_metric", "ri_metric_cutoff", "ri_max_memory_mb", "gpu_ri",
                                                           "gpu_ri_fit", "gpu_ri_grad", "ri_storage", "ri_kernel", "ri_schedule", "ri_fit_solve", "ri_3c_kernel", "ri_colcompact", "ri_rank_tile", "ri_row_blocks", "ri_batch_mb", "gpu_ri_stream",
                                                           "gpu_ri_chunk_mb", "ri_mixed_precision", "ri_fp32_switch", "ri_fit_radius", "ri_sparse_threshold",
-                                                          "ri_occ_threshold", "ri_qcomp_threshold", "ri_k_local", "ri_k_tau", "ri_k_select_iter", "ri_k_loc", "ri_k_blocks" }, {},
+                                                          "ri_occ_threshold", "ri_qcomp_threshold", "ri_k_local", "ri_k_tau", "ri_k_select_iter", "ri_k_loc", "ri_k_blocks", "ri_k_polish" }, {},
       "-qm.ri off (default) is the exact reference; j/jk is a method variant with a fitting error." },
     { "qm_cosx", "Seminumerical exchange (COSX / RIJCOSX)", "qm", { "exchange_method", "cosx_grid", "cosx_fit_overlap", "cosx_threshold" }, {},
       "-qm.exchange_method exact (default) is the reference; cosx is an approximation with a grid error (docs/QM_COSX.md); energy only, closed shell, CPU." },

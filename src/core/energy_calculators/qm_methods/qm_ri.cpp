@@ -1235,6 +1235,7 @@ struct RIJK::LocalK {
     int n = 0, nb = 0, ng = 0, r = 0, nfit = 0, threads = 1;
     bool allow = false, selected = false, checked = false;
     bool not_worth = false;          ///< the selection keeps so much that the dense kernel is faster: dense builds (exact)
+    bool last_local = false;         ///< the last RIJK::build ran the local kernel (Nov 22 2026, -qm.ri_k_polish)
     Eigen::MatrixXd S;               ///< overlap of the active basis (caller order)
     Eigen::MatrixXd Dip[3];          ///< dipole matrices of the active basis (caller order; -qm.ri_k_loc boys only)
     std::string loc = "pm";          ///< -qm.ri_k_loc
@@ -2706,6 +2707,7 @@ void RIJK::build(const Matrix& P, Matrix& J, Matrix* K, const Eigen::MatrixXd* V
     const Eigen::MatrixXd& V = *Vp;
     // -qm.ri_k_local (Claude Generated, Nov 21 2026; section 4g): only for a build that comes with the orbital factor of
     // its density and only while the SCF loop allows it; every other build is the dense kernel below.
+    if (m_lk) m_lk->last_local = false;  // Nov 22 2026 (-qm.ri_k_polish): set by the local kernel only
     if (m_lk && m_lk->allow && Vp == Vocc && buildLocalK(P, V, J, *K)) return;
     if (m_sp) {  // -qm.ri_sparse_threshold (Claude Generated, Nov 2026): kept tiles only (section 4c)
         // INACTIVE (2026-11): measured not beneficial, switch -qm.ri_occ_threshold (docs/QM_RI_OCCK_2026-11.md; section 4d).
@@ -3944,6 +3946,8 @@ void RIJK::setLocalKAllow(bool allow) const
 
 bool RIJK::localKSelected() const { return m_lk && m_lk->selected; }
 bool RIJK::localKActive() const { return m_lk && m_lk->selected && !m_lk->not_worth; }
+bool RIJK::localKLastLocal() const { return m_lk && m_lk->last_local; }
+long RIJK::localKBuilds() const { return m_lk ? m_lk->n_local : 0; }
 
 std::string RIJK::takeLocalKStats() const
 {
@@ -4601,7 +4605,43 @@ bool RIJK::buildLocalK(const Matrix& P, const Eigen::MatrixXd& Vocc, Matrix& J, 
         //   boys         Foster-Boys: maximise sum_s |<s|r|s>|^2 (dipole matrices of the active basis)
         //   cholesky     no rotation
         // The LMP2 routines expect orbitals normalised to 1: L / sqrt(2) (L^T S L = 2 for the closed-shell density).
-        if (lk.loc == "pm") {
+        // Debug hook (Claude Generated, Nov 22 2026; doc section 11.3): CURCUMA_QM_RI_LOCALK_REF=write:<file> stores the
+        // reference orbitals W and the block maxima of this selection build; read:<file> takes both from the file
+        // instead of localising and thresholding here: W = the Loewdin projection of the stored orbitals on the
+        // occupied space of THIS density (the tracking formula of the local builds), selection = the stored one. A set
+        // of displaced geometries that all read the file of the central one share one smooth truncated functional; that
+        // separates the steps of the per-geometry selection from every other cause in a finite-difference test.
+        // Analysis only: no numerical path of a run without the variable changes.
+        std::string ref_mode, ref_file;
+        if (const char* e = std::getenv("CURCUMA_QM_RI_LOCALK_REF"); e && e[0]) {
+            const std::string v(e);
+            const size_t c = v.find(':');
+            if (c != std::string::npos) {
+                ref_mode = v.substr(0, c);
+                ref_file = v.substr(c + 1);
+            }
+            if ((ref_mode != "write" && ref_mode != "read") || ref_file.empty())
+                return refuse("CURCUMA_QM_RI_LOCALK_REF must be write:<file> or read:<file>");
+        }
+        std::vector<float> ref_w;
+        if (ref_mode == "read") {
+            std::ifstream in(ref_file, std::ios::binary);
+            int hd[4] = { 0, 0, 0, 0 };
+            in.read(reinterpret_cast<char*>(hd), sizeof(hd));
+            if (!in || hd[0] != n || hd[1] != r || hd[2] != lk.ng || hd[3] != lk.nb)
+                return refuse("CURCUMA_QM_RI_LOCALK_REF: the file does not belong to this basis, occupation or block layout");
+            Eigen::MatrixXd Wref(n, r);
+            ref_w.resize((size_t)lk.ng * lk.nb * r);
+            in.read(reinterpret_cast<char*>(Wref.data()), (std::streamsize)sizeof(double) * n * r);
+            in.read(reinterpret_cast<char*>(ref_w.data()), (std::streamsize)(sizeof(float) * ref_w.size()));
+            if (!in) return refuse("CURCUMA_QM_RI_LOCALK_REF: the file is truncated");
+            const Eigen::MatrixXd Mr = L.transpose() * (lk.S * Wref);
+            Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> er(Mr.transpose() * Mr);
+            if (er.info() != Eigen::Success || !(er.eigenvalues()(0) > 1.0e-4 * er.eigenvalues()(r - 1)))
+                return refuse("CURCUMA_QM_RI_LOCALK_REF: the stored orbitals do not span the occupied space of this density");
+            L = L * (Mr * (er.eigenvectors() * er.eigenvalues().cwiseSqrt().cwiseInverse().asDiagonal() * er.eigenvectors().transpose()));
+            lk.loc_sweeps = 0;
+        } else if (lk.loc == "pm") {
             Eigen::MatrixXd U = Eigen::MatrixXd::Identity(r, r);
             lk.loc_sweeps = std::abs(pmCoefficientLocalize(L, U, lk.atom_aos, threads, 1.0e-10, 200));
         } else if (lk.loc == "pm_mulliken") {
@@ -4626,9 +4666,9 @@ bool RIJK::buildLocalK(const Matrix& P, const Eigen::MatrixXd& Vocc, Matrix& J, 
             }
             key[(size_t)k] = { wsum > 0.0 ? c / wsum : 0.0, k };
         }
-        std::stable_sort(key.begin(), key.end());
+        if (ref_mode != "read") std::stable_sort(key.begin(), key.end());  // read: the order of the stored orbitals
         Eigen::MatrixXd W(n, r);
-        for (int k = 0; k < r; ++k) W.col(k) = L.col(key[(size_t)k].second);
+        for (int k = 0; k < r; ++k) W.col(k) = L.col(ref_mode == "read" ? k : key[(size_t)k].second);
         // 3. S W for the tracking of the later builds
         lk.r = r;
         lk.SW.resize(n, r);
@@ -4647,6 +4687,19 @@ bool RIJK::buildLocalK(const Matrix& P, const Eigen::MatrixXd& Vocc, Matrix& J, 
         lk.rec.assign((size_t)threads, std::vector<float>((size_t)lk.ng * lk.nb * r, 0.0f));
         buildStoredBlocked(W, r, J, K, &lk);
         lk.sel_build_ms = msSince(t1);
+        if (ref_mode == "read") {
+            lk.rec.assign(1, ref_w);  // the selection of the reference geometry (debug hook above)
+        } else if (ref_mode == "write") {
+            std::vector<float>& w0 = lk.rec[0];
+            for (size_t t = 1; t < lk.rec.size(); ++t)
+                for (size_t i = 0; i < w0.size(); ++i) w0[i] = std::max(w0[i], lk.rec[t][i]);
+            std::ofstream out(ref_file, std::ios::binary);
+            const int hd[4] = { n, r, lk.ng, lk.nb };
+            out.write(reinterpret_cast<const char*>(hd), sizeof(hd));
+            out.write(reinterpret_cast<const char*>(W.data()), (std::streamsize)sizeof(double) * n * r);
+            out.write(reinterpret_cast<const char*>(w0.data()), (std::streamsize)(sizeof(float) * w0.size()));
+            if (!out) return refuse("CURCUMA_QM_RI_LOCALK_REF: cannot write " + ref_file);
+        }
         localKSelect();
         ++lk.n_select;
         return true;
@@ -4679,6 +4732,7 @@ bool RIJK::buildLocalK(const Matrix& P, const Eigen::MatrixXd& Vocc, Matrix& J, 
     localKKernel(P, Lk, J, K);
     lk.local_ms += msSince(t0);
     ++lk.n_local;
+    lk.last_local = true;
     return true;
 }
 
@@ -6237,6 +6291,15 @@ void QMEngine::readRIConfig(const json& config)
     // Lever 1 (Claude Generated, Nov 21 2026): localisation and AO blocks of the selection
     if (config.contains("ri_k_loc") && config["ri_k_loc"].is_string()) m_ri_k_loc = lowerStr(config["ri_k_loc"].get<std::string>());
     if (config.contains("ri_k_blocks") && config["ri_k_blocks"].is_string()) m_ri_k_blocks = lowerStr(config["ri_k_blocks"].get<std::string>());
+    // Lever 3 (Claude Generated, Nov 22 2026): dense polish
+    if (config.contains("ri_k_polish")) {
+        const auto& v = config["ri_k_polish"];
+        if (v.is_boolean()) m_ri_k_polish = v.get<bool>();
+        else if (v.is_string()) {
+            const std::string t = lowerStr(v.get<std::string>());
+            m_ri_k_polish = t == "true" || t == "on" || t == "yes" || t == "1";
+        } else if (v.is_number()) m_ri_k_polish = v.get<double>() != 0.0;
+    }
 }
 
 namespace {
@@ -6291,6 +6354,9 @@ void QMEngine::resetRI()
     m_ri_occ_factor.resize(0, 0);
     m_ri_occ_density.resize(0, 0);
     m_ri_lk_grad_noted = false;
+    m_ri_lk_polish_now = false;  // Nov 22 2026 (-qm.ri_k_polish): a new geometry starts with local builds again
+    m_ri_lk_polish_iter = 0;
+    m_ri_lk_polish_builds = 0;
     m_ri_mp_stage = 0;
     m_ri_mp_refresh = m_ri_mp_last_exact = false;
     m_ri_mp_dJ.resize(0, 0);
@@ -6449,27 +6515,36 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
                "truncated tensor, not the dense RI energy; run the gradient with -qm.ri_sparse_threshold 0";
         return false;
     }
-    // -qm.ri_k_local (Claude Generated, Nov 21 2026; docs/QM_RI_LOCALK_2026-11.md section 5). There is no gradient of the
-    // truncated functional. What follows is the gradient of the DENSE RI energy functional, evaluated with the density
-    // and the orbital energies of the SCF with the truncated exchange K~: not the exact derivative of the reported
-    // energy (which uses K~, with a selection made anew at every geometry: the surface has steps where a block enters or
-    // leaves it). Finite-difference gate of the assembled surface (four-point, h 1e-3 Angstrom, PEO8, a urea-water
-    // cluster, C32H66): met at tau 1e-6 (<= 5.6e-8 Eh/Angstrom against the limit 1e-6), NOT met at 1e-5 (1.5e-6). So:
-    // refused above 1e-6, returned with a warning (once per RI setup) at or below it. Not applied when the selection was
-    // found not worth it and every build was dense (then the energy is the dense RI energy).
-    if (m_ri_k_local && m_ri_mode == "jk" && m_ri->localKActive()) {
-        if (m_ri_k_tau > 1.0e-6) {
-            info = fmt::format("RI gradient refused with -qm.ri_k_local true and -qm.ri_k_tau {:g} > 1e-6: the gradient is that of the dense RI "
-                               "energy, and against finite differences of the reported energy it failed the gate at tau 1e-5 "
-                               "(1.5e-6 Eh/Angstrom, docs/QM_RI_LOCALK_2026-11.md section 5); use -qm.ri_k_tau <= 1e-6 or -qm.ri_k_local false",
+    // -qm.ri_k_local (Claude Generated, Nov 21 2026, policy revised Nov 22 2026; docs/QM_RI_LOCALK_2026-11.md sections 5
+    // and 11). There is no gradient of the truncated functional. Two cases:
+    //   -qm.ri_k_polish true  the SCF was accepted on dense builds (m_ri_lk_polish_now): density, Fock matrix and orbital
+    //                         energies are those of the dense RI-JK, what follows is its ordinary gradient. Any tau.
+    //   without the polish    what follows is the gradient of the DENSE RI energy functional, evaluated with the density
+    //                         and the orbital energies of the SCF with the truncated exchange K~: not the derivative of
+    //                         the reported energy, and first order in the truncation. Measured against the dense RI-JK
+    //                         gradient (all components, 5 systems of 48-117 atoms): <= 1.0e-7 Eh/Angstrom at tau 1e-6,
+    //                         up to 7.3e-6 at tau 1e-5 (limit of the project: 1e-6); the finite-difference gate of the
+    //                         reported energy fails at 1e-5 as well (steps of the per-geometry selection). So: refused
+    //                         above 1e-6, returned with a warning (once per RI setup) at or below it.
+    // Not applied when the selection was found not worth it and every build was dense (the energy is the dense RI energy).
+    // CURCUMA_QM_RI_LOCALK_GRAD_FORCE=1 lifts the refusal: only for measuring that error (doc section 11.2).
+    const char* lk_gf = std::getenv("CURCUMA_QM_RI_LOCALK_GRAD_FORCE");
+    if (m_ri_k_local && m_ri_mode == "jk" && m_ri->localKActive() && !m_ri_lk_polish_now) {
+        if (m_ri_k_tau > 1.0e-6 && !(lk_gf && lk_gf[0] == '1')) {
+            info = fmt::format("RI gradient refused with -qm.ri_k_local true and -qm.ri_k_tau {:g} > 1e-6 without -qm.ri_k_polish true: the "
+                               "gradient would be that of the dense RI energy at the density of the truncated exchange, measured up to "
+                               "7.3e-6 Eh/Angstrom from the dense RI-JK gradient at tau 1e-5, and the reported energy surface has steps "
+                               "(docs/QM_RI_LOCALK_2026-11.md section 11); add -qm.ri_k_polish true, or use -qm.ri_k_tau <= 1e-6 or "
+                               "-qm.ri_k_local false",
                                m_ri_k_tau);
             return false;
         }
         if (!m_ri_lk_grad_noted) {
             m_ri_lk_grad_noted = true;
-            CurcumaLogger::warn(fmt::format("QM: RI gradient with -qm.ri_k_local true (tau {:.1e}): this is the gradient of the dense RI energy at "
-                                            "the density of the truncated exchange, not the exact derivative of the reported energy, and "
-                                            "the selection is made anew at every geometry (docs/QM_RI_LOCALK_2026-11.md section 5)", m_ri_k_tau));
+            CurcumaLogger::warn(fmt::format("QM: RI gradient with -qm.ri_k_local true (tau {:.1e}) and no -qm.ri_k_polish: this is the gradient of "
+                                            "the dense RI energy at the density of the truncated exchange, not the exact derivative of the "
+                                            "reported energy, and the selection is made anew at every geometry; -qm.ri_k_polish true removes "
+                                            "both (docs/QM_RI_LOCALK_2026-11.md sections 5 and 11)", m_ri_k_tau));
         }
     }
     if (m_ri_occ_threshold > 0.0 && m_ri_mode == "jk") {  // Claude Generated (Nov 2026)
@@ -6561,8 +6636,8 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
 bool QMEngine::riLocalKValidate() const
 {
     if (!m_ri_k_local) {
-        if (m_ri_k_tau != 1.0e-6 || m_ri_k_select_iter != 2 || m_ri_k_loc != "pm" || m_ri_k_blocks != "group")
-            CurcumaLogger::warn("QM: -qm.ri_k_tau / -qm.ri_k_select_iter / -qm.ri_k_loc / -qm.ri_k_blocks have no effect without -qm.ri_k_local true");
+        if (m_ri_k_tau != 1.0e-6 || m_ri_k_select_iter != 2 || m_ri_k_loc != "pm" || m_ri_k_blocks != "group" || m_ri_k_polish)
+            CurcumaLogger::warn("QM: -qm.ri_k_tau / -qm.ri_k_select_iter / -qm.ri_k_loc / -qm.ri_k_blocks / -qm.ri_k_polish have no effect without -qm.ri_k_local true");
         return true;
     }
     if (m_ri_k_loc != "pm" && m_ri_k_loc != "pm_mulliken" && m_ri_k_loc != "boys" && m_ri_k_loc != "cholesky") {
@@ -6595,7 +6670,53 @@ bool QMEngine::riLocalKValidate() const
 
 void QMEngine::riLocalKBeginIteration(int iteration) const
 {
-    if (m_ri_k_local && m_ri && m_ri->localK()) m_ri->setLocalKAllow(iteration >= m_ri_k_select_iter || m_ri->localKSelected());
+    if (m_ri_k_local && m_ri && m_ri->localK()) {
+        // -qm.ri_k_polish (Nov 22 2026): after the switch every build of this geometry is the dense kernel
+        m_ri->setLocalKAllow(!m_ri_lk_polish_now && (iteration >= m_ri_k_select_iter || m_ri->localKSelected()));
+        if (m_ri_lk_polish_now) ++m_ri_lk_polish_builds;
+    }
+}
+
+// -qm.ri_k_polish (Claude Generated, Nov 22 2026; docs/QM_RI_LOCALK_2026-11.md section 11). The SCF with the truncated
+// exchange K~ converges to a density that is stationary for the K~ map, not for the dense RI-JK functional, and its
+// energy surface has steps (each geometry selects its own blocks). The polish removes both at the cost of a few dense
+// builds: the loop never accepts convergence on a local build (as the mixed-precision RI never accepts an FP32 build,
+// riLowPrecision); when the test is met on one, the builds become dense and the loop goes on. The orbital gradient of a
+// dense build is the stationarity of the DENSE functional at that density, so the accepted density meets the same test
+// as a dense RI-JK run and the final energy, Fock matrix and orbital energies come from dense builds only.
+bool QMEngine::riLocalKApprox() const
+{
+    return m_ri_k_local && m_ri_k_polish && !m_ri_lk_polish_now && m_ri && m_ri_mode == "jk" && m_ri->localKLastLocal();
+}
+
+bool QMEngine::riLocalKStartPolish(int iteration) const
+{
+    if (!riLocalKApprox()) return false;
+    m_ri_lk_polish_now = true;
+    m_ri_lk_polish_iter = iteration;
+    m_ri_lk_polish_builds = 0;
+    m_ri->setLocalKAllow(false);
+    if (CurcumaLogger::get_verbosity() >= 2)
+        CurcumaLogger::info(fmt::format("QM: -qm.ri_k_polish: the SCF with the local RI-K builds met its test at iteration {}; dense RI-JK "
+                                        "builds from now on", iteration));
+    return true;
+}
+
+std::string QMEngine::riLocalKTrace() const
+{
+    if (!m_ri_k_local || !m_ri || m_ri_mode != "jk" || !m_ri->localK()) return std::string();
+    return fmt::format(" local_k: selected={} local_builds={} polish_after_iteration={}", m_ri->localKSelected() ? 1 : 0, m_ri->localKBuilds(),
+                       m_ri_lk_polish_iter);
+}
+
+void QMEngine::riLocalKAccepted() const
+{
+    if (m_ri_k_local && m_ri_k_polish && m_ri && m_ri_mode == "jk" && m_ri->localK() && !m_ri_lk_polish_now) {
+        // accepted on a dense build without a switch (selection not worth it, refused local builds, or an SCF that
+        // converged before the selection): the final build and every later one of this geometry are dense as well
+        m_ri_lk_polish_now = true;
+        m_ri->setLocalKAllow(false);
+    }
 }
 
 // One line per SCF at verbosity 2: number and time of the RI J/K builds (diagnostic).
@@ -6628,6 +6749,10 @@ void QMEngine::riReport() const
         if (!bs.empty()) CurcumaLogger::info("QM: RI " + bs);
         const std::string ls = m_ri->takeLocalKStats();  // -qm.ri_k_local (Nov 21 2026)
         if (!ls.empty()) CurcumaLogger::info("QM: RI " + ls);
+        if (m_ri_k_local && m_ri_k_polish && m_ri_lk_polish_iter > 0)  // Nov 22 2026
+            CurcumaLogger::info(fmt::format("QM: RI local RI-K polish: local builds up to iteration {}, {} dense iteration(s) after it (and the final "
+                                            "build); energy, density and gradient are those of the dense RI-JK", m_ri_lk_polish_iter, m_ri_lk_polish_builds));
+        m_ri_lk_polish_builds = 0;
     }
     m_ri_build_ms = 0.0;
     m_ri_factor_ms = 0.0;

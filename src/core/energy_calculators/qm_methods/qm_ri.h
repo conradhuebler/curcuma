@@ -391,6 +391,10 @@ public:
     /// The local kernel is what the builds use: a selection exists and the "not worth it" rule did not send the builds
     /// back to the dense kernel (then the energy is the dense RI-JK energy).
     bool localKActive() const;
+    /// The last build() call ran the local kernel (truncated exchange); false after a dense or a selection build.
+    bool localKLastLocal() const;
+    /// Local builds since the last takeLocalKStats() (diagnostic: CURCUMA_QM_SCF_TRACE).
+    long localKBuilds() const;
     /// Counters since the last call ("" if the option is off): builds, selection statistics, phase times.
     std::string takeLocalKStats() const;
 

@@ -511,7 +511,8 @@ bool QMEngine::runSCF()
         if (use_diis && iter >= m_diis_start) {
             // FP32 RI builds (mixed precision) and FP32 direct builds (Q-G5) count as non-full: dropped
             // when the SCF switches to FP64
-            const int slot = diis.push(cadence.since_full == 0 && !riLowPrecision() && !cadence.fp32);
+            // -qm.ri_k_polish (Nov 22 2026): a Fock matrix with the truncated exchange is tagged like an incremental one
+            const int slot = diis.push(cadence.since_full == 0 && !riLowPrecision() && !cadence.fp32 && !riLocalKApprox());
             diis.setLastError(store.push(slot, fock, m_density, m_S, m_X, m_threads));
             grad_norm = store.e[slot].norm();
             Eigen::MatrixXd G, M;
@@ -528,7 +529,8 @@ bool QMEngine::runSCF()
         // Verified stop: this full build of P_n meets every condition -> P_n, F(P_n) and the orbitals C_(n-1)
         // that P_n was built from are the result; no further diagonalisation and no final build.
         if (!shifted_prev
-            && vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32 && !riLowPrecision())) {
+            && vstop.accept(conv, cadence.since_full == 0 && !cadence.early && !cadence.fp32 && !riLowPrecision() && !riLocalKApprox())) {
+            riLocalKAccepted();  // -qm.ri_k_polish: later builds of this geometry stay dense
             m_scf_last_dE = conv.dE;
             m_scf_last_grad = conv.grad;
             m_direct_thr_now = -1.0;
@@ -588,7 +590,8 @@ bool QMEngine::runSCF()
                                               shifted_now ? fmt::format(", level shift {:.2f}", lshift.b) : std::string()));
 
         // Never converged on an FP32 RI build (mixed precision): the FP32 noise floor is not the FP64 fixed point
-        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !riLowPrecision()) {
+        if (conv.converged(delta_P) && !cadence.early && !cadence.fp32 && !riLowPrecision() && !riLocalKApprox()) {
+            riLocalKAccepted();  // -qm.ri_k_polish: the final build and later ones of this geometry are dense
             if (shifted_now) {
                 // Level shift (ScfLevelShift): the returned orbitals, orbital energies and density come from the
                 // unshifted (extrapolated) Fock matrix of this iteration, as in the run without shift.
@@ -628,6 +631,15 @@ bool QMEngine::runSCF()
         if (riEndLowPrecision(delta_P)) {  // FP32 -> exact FP64 RI builds (host loop only: RI never runs the device loop)
             diis.dropIncrementalEntries();
             conv.resetEnergy();
+        }
+        // -qm.ri_k_polish (Claude Generated, Nov 22 2026; QMEngine::riLocalKApprox): the test is met on a build with the
+        // truncated exchange -> dense builds from the next iteration on, until the same test holds with them.
+        if (conv.converged(delta_P) && riLocalKStartPolish(iter + 1)) {
+            // Measured (urea3-water8, tight test, tau 1e-6 / 1e-5; doc section 11.4): 3 / 4 dense iterations when the
+            // Fock matrices of the local builds leave the DIIS subspace, 12 / 13 when they stay; switching earlier
+            // (|g| < 1e-4, 1e-3) needs 6-8 dense iterations. So: switch at convergence, restart the subspace.
+            diis.dropIncrementalEntries();
+            conv.resetEnergy();  // the energy of the truncated exchange is not comparable with the dense one
         }
         if (cadence.observe(delta_P)) {
             reportIncrementalStall(iter, cadence.best_dP, m_eri_screening);
@@ -707,9 +719,9 @@ void QMEngine::finishConvergedSCF(const Matrix& C, const Vector& eps, int n_occ,
     // Diagnostic (Q-G4): -opt and batch -sp silence the method, so the loop choice and warm start
     // are not visible there; CURCUMA_QM_SCF_TRACE=1 prints one ASCII line per converged SCF.
     if (const char* tr = std::getenv("CURCUMA_QM_SCF_TRACE"); tr && tr[0] == '1')
-        fmt::print(stderr, "QM SCF trace: loop={} n={} iterations={} start={} E_elec={:.10f}\n",
+        fmt::print(stderr, "QM SCF trace: loop={} n={} iterations={} start={} E_elec={:.10f}{}\n",
                    device_stats.empty() ? "host" : "device", m_nbf, iterations,
-                   m_last_warm_start ? "warm" : m_scf_guess, m_e_elec);
+                   m_last_warm_start ? "warm" : m_scf_guess, m_e_elec, riLocalKTrace());
 
     if (CurcumaLogger::get_verbosity() >= 2) {
         CurcumaLogger::success(fmt::format(

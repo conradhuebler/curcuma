@@ -29,6 +29,15 @@
 #   qm_ri_localk_repeat_boys_peo8    Boys, 4 threads twice: SCF lines identical
 #   qm_ri_localk_fd_boys_uw          the finite-difference gate with Boys orbitals, tau 1e-6, 2 coordinates
 #   (qm_ri_localk_invalid also covers unknown values of both switches and the warning without -qm.ri_k_local)
+# Lever 3 (Nov 22 2026, doc section 11): -qm.ri_k_polish true (dense polish; result = the dense RI-JK)
+#   qm_ri_localk_polish_peo8         tau 1e-5, blocks dropped: |E - E(dense RI-JK)| <= 1e-9 Eh and the gradient within 2e-7
+#                                    Eh/Angstrom of the dense RI gradient, the polish ran, no gradient warning
+#   qm_ri_localk_polish_boys_uw      the same with Boys orbitals on urea3-water8
+#   qm_ri_localk_polish_b3lyp_peo8   the same with b3lyp
+#   qm_ri_localk_fd_polish_uw        the finite-difference gate of the polished surface at tau 1e-5 (where the gate fails
+#                                    without the polish), Boys, 2 coordinates, limit 1e-6 Eh/Angstrom
+#   qm_ri_localk_repeat_polish_peo8  4 threads twice with the polish: SCF lines identical
+#   (qm_ri_localk_invalid also covers: gradient at tau 1e-5 returned with the polish, -qm.ri_k_polish without the switch warns)
 # Not tested here (doc): timings, larger systems, other elements than H, C, N, O.
 # Run:  ctest -L qm_ri_localk --output-on-failure
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -63,6 +72,13 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME qm_ri_localk_fd_boys_uw COMMAND ${_RL} --xyz ${_rl_uw} --check fd --tau 1e-6 --ncoord 2 --loc boys)
     list(APPEND _rl_tests qm_ri_localk_keepall_atom_peo8 qm_ri_localk_select_atom_peo8 qm_ri_localk_energy_boys_peo8
         qm_ri_localk_energy_pmm_atom_uw qm_ri_localk_energy_chol_peo8 qm_ri_localk_repeat_boys_peo8 qm_ri_localk_fd_boys_uw)
+    add_test(NAME qm_ri_localk_polish_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check polish --tau 1e-5 --need-drop)
+    add_test(NAME qm_ri_localk_polish_boys_uw COMMAND ${_RL} --xyz ${_rl_uw} --check polish --tau 1e-5 --need-drop --loc boys)
+    add_test(NAME qm_ri_localk_polish_b3lyp_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check polish --tau 1e-5 --method b3lyp)
+    add_test(NAME qm_ri_localk_fd_polish_uw COMMAND ${_RL} --xyz ${_rl_uw} --check fd --tau 1e-5 --ncoord 2 --loc boys --polish)
+    add_test(NAME qm_ri_localk_repeat_polish_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check repeat --tau 1e-5 --polish)
+    list(APPEND _rl_tests qm_ri_localk_polish_peo8 qm_ri_localk_polish_boys_uw qm_ri_localk_polish_b3lyp_peo8 qm_ri_localk_fd_polish_uw
+        qm_ri_localk_repeat_polish_peo8)
     list(APPEND _rl_tests qm_ri_localk_select_peo8 qm_ri_localk_energy_peo8 qm_ri_localk_energy_t5_peo8 qm_ri_localk_b3lyp_peo8
         qm_ri_localk_tzvp_glc qm_ri_localk_cluster_uw qm_ri_localk_fd_uw qm_ri_localk_repeat_peo8 qm_ri_localk_threads_peo8 qm_ri_localk_invalid)
     set_tests_properties(${_rl_tests} PROPERTIES TIMEOUT 1800 LABELS "qm_ri_localk")

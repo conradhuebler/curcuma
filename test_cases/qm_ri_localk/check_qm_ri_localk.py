@@ -19,10 +19,16 @@ Modes (--check), all at -qm.ri jk, HF unless stated, -qm.scf_threshold --scf-thr
              at the tight gradient threshold) for --ncoord coordinates spread over the molecule, h = --h Angstrom. Prints the largest deviation; passes when it is <= --tol-fd (Eh/Angstrom). The analytic
              gradient is that of the DENSE RI energy at the local-K density; each displaced geometry makes its own
              selection. See the doc for what this measures.
+  polish     -qm.ri_k_polish true (lever 3, Nov 22 2026) at -qm.ri_k_tau --tau against the dense RI-JK, both with
+             -gradient: a local build ran and the polish line is printed, |dE| <= --tol-polish (1e-9 Eh), largest
+             gradient component difference <= --tol-grad (2e-7 Eh/Angstrom), no gradient warning or refusal.
+  --polish   adds -qm.ri_k_polish true to the runs of fd (the finite-difference gate of the polished surface) and of
+             repeat.
   --loc / --blocks pass -qm.ri_k_loc / -qm.ri_k_blocks to every run with the switch (lever 1, Nov 21 2026).
   invalid    refusals: open shell, ri-mp2, b2plyp, -qm.ri j, -qm.ri off, -qm.ri_colcompact false, a negative tau, select
-             iteration 0 fail loud; -gradient is refused at tau 1e-5 and returned with a warning at 1e-6; a pure
-             functional (pbe) runs and warns that the option has no effect.
+             iteration 0 fail loud; -gradient is refused at tau 1e-5 and returned with a warning at 1e-6, with
+             -qm.ri_k_polish true it is returned at tau 1e-5 without either; -qm.ri_k_polish without the switch warns;
+             a pure functional (pbe) runs and warns that the option has no effect.
 Every run sets CURCUMA_QM_RI_LOCALK_FORCE=1: on molecules of this size the selection keeps nearly everything and the
 engine would otherwise run the dense kernel (its own "not worth it" rule), which would test nothing.
 Plain python3 (no numpy).
@@ -48,6 +54,9 @@ ap.add_argument("--scf-threshold", default="1e-10")
 ap.add_argument("--nthreads", type=int, default=4)
 ap.add_argument("--loc", default="")     # -qm.ri_k_loc (lever 1, Nov 21 2026); empty = not passed (default pm)
 ap.add_argument("--blocks", default="")  # -qm.ri_k_blocks; empty = not passed (default group)
+ap.add_argument("--polish", action="store_true")  # -qm.ri_k_polish true (lever 3, Nov 22 2026)
+ap.add_argument("--tol-polish", type=float, default=1e-9)
+ap.add_argument("--tol-grad", type=float, default=2e-7)
 a = ap.parse_args()
 
 BASE = ["-method", a.method, "-qm.basis", a.basis, "-qm.ri", "jk", "-qm.scf_threshold", a.scf_threshold, "-verbosity", "2", "-no_bmt"]
@@ -57,6 +66,8 @@ if a.loc:
     LK += ["-qm.ri_k_loc", a.loc]
 if a.blocks:
     LK += ["-qm.ri_k_blocks", a.blocks]
+if a.polish:
+    LK += ["-qm.ri_k_polish", "true"]
 
 
 def run(args, threads=None, env=None, base=None, xyz_text=None, dump=False):
@@ -190,6 +201,34 @@ if a.check == "threads":
     print(f"{NAME}: local RI-K at threads {a.threads} vs 4: max|dE| {worst:.2e} (tol 1e-9)  {'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
 
+if a.check == "polish":
+    def dumped(text):
+        e, g = None, []
+        for line in text.splitlines():
+            if line.startswith("# energy"):
+                e = float(line.split()[2])
+            elif not line.startswith("#") and line.strip():
+                g.append([float(x) for x in line.split()])
+        return e, g
+
+    rc0, t0, g0 = run([], dump=True)
+    need(rc0, t0, "dense run")
+    rc1, t1, g1 = run(LK + ["-qm.ri_k_polish", "true", "-qm.ri_k_tau", a.tau], dump=True)
+    need(rc1, t1, "polished run")
+    nloc, kept = stats(t1)
+    if g0 is None or g1 is None:
+        sys.exit("no gradient dump")
+    (e0, gr0), (e1, gr1) = dumped(g0), dumped(g1)
+    dg = max(abs(x - y) for r0, r1 in zip(gr0, gr1) for x, y in zip(r0, r1))
+    m = re.search(r"local RI-K polish: local builds up to iteration (\d+), (\d+) dense iteration", t1)
+    clean = "RI gradient with -qm.ri_k_local true" not in t1 and "RI gradient refused" not in t1
+    ok = m is not None and clean and abs(e1 - e0) <= a.tol_polish and dg <= a.tol_grad and (kept < 100.0 or not a.need_drop)
+    print(f"{NAME} {a.method}/{a.basis}: polish at tau {a.tau}: blocks kept {kept:.1f} %, {nloc} local builds, "
+          f"{'switch after iteration ' + m.group(1) + ', ' + m.group(2) + ' dense iterations' if m else 'NO polish line'}, iterations {iters(t1)} "
+          f"(dense {iters(t0)}), E - E(dense) {e1 - e0:+.3e} Eh (tol {a.tol_polish:.0e}), max|g - g(dense)| {dg:.2e} Eh/Angstrom "
+          f"(tol {a.tol_grad:.0e}), gradient {'without warning' if clean else 'WARNED OR REFUSED'}  {'ok' if ok else 'FAIL'}")
+    sys.exit(0 if ok else 1)
+
 if a.check == "fd":
     lines = open(a.xyz).read().splitlines()
     atoms = [l.split() for l in lines[2:2 + natoms]]
@@ -269,6 +308,15 @@ if a.check == "invalid":
     good = rc == 0 and "RI gradient with -qm.ri_k_local true" in txt and "RI gradient refused" not in txt
     ok = ok and good
     print(f"  -gradient at tau 1e-6: {'returned with the warning' if good else 'UNEXPECTED'}")
+    # lever 3: with the dense polish the result is the dense RI-JK, the gradient is returned at any tau without the warning
+    rc, txt, _ = run([], base=["-method", "hf", "-qm.ri", "jk", "-qm.ri_k_tau", "1e-5", "-qm.ri_k_polish", "true", "-gradient"] + HF + LK)
+    good = rc == 0 and "RI gradient refused" not in txt and "RI gradient with -qm.ri_k_local true" not in txt and "local RI-K polish" in txt
+    ok = ok and good
+    print(f"  -gradient at tau 1e-5 with -qm.ri_k_polish true: {'returned, no warning' if good else 'UNEXPECTED'}")
+    rc, txt, _ = run([], base=["-method", "hf", "-qm.ri", "jk", "-qm.ri_k_polish", "true"] + HF)
+    good = rc == 0 and "have no effect without -qm.ri_k_local true" in txt and "local RI-K tau" not in txt
+    ok = ok and good
+    print(f"  -qm.ri_k_polish true without the switch: {'runs dense with the warning' if good else 'UNEXPECTED'}")
     rc, txt, _ = run([], base=["-method", "pbe", "-qm.ri", "jk"] + HF + LK)
     good = rc == 0 and "has no effect" in txt
     ok = ok and good

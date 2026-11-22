@@ -262,6 +262,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(ri_k_blocks, String, "group",
           "AO row blocks of the selection and of the kernel of -qm.ri_k_local (Claude Generated, Nov 21 2026; AI-generated, machine-tested only; docs/QM_RI_LOCALK_2026-11.md section 10): group (default; a heavy atom with its hydrogens, the behaviour before this switch) | atom (single atoms: a finer selection, 9-26 % fewer rank-update flops, but the smaller BLAS calls run at half the rate: measured SLOWER than group on (H2O)40, C32H66 and C64H130 with every ri_k_loc; kept for reproduction and further kernel work, not recommended; the functions of an atom are then stored together inside their group). The fit rows stay in atom groups. No effect without -qm.ri_k_local true.",
           "DensityFitting", {})
+    PARAM(ri_k_polish, Bool, false,
+          "Dense polish of -qm.ri_k_local (Claude Generated, Nov 22 2026; AI-generated, machine-tested only; docs/QM_RI_LOCALK_2026-11.md section 11): false (default) = the SCF ends on the truncated exchange, as before | true = when the SCF with the local builds meets its convergence test, the builds become dense (the unchanged RI-JK kernel) and the SCF continues until the same test holds with them; convergence is never accepted on a local build. Energy, density, orbitals and gradient are then those of the dense RI-JK to within the SCF convergence (no approximation left in the result; the local builds only shorten the way), the energy surface has no steps from the selection, and -gradient / -opt are allowed with any ri_k_tau. Cost: the dense builds of the polish (measured numbers in the doc). No effect without -qm.ri_k_local true.",
+          "DensityFitting", {})
     PARAM(ri_qcomp_threshold, Double, 0.0,
           "EXPERIMENTAL, measured not beneficial, see docs/QM_RI_QCOMP_2026-11.md; kept for transparency and reproduction only (INACTIVE, Nov 2026, Claude Generated). Q-index compression of the RI-JK tensor, an APPROXIMATION: 0 = off (default, bitwise unchanged) | t > 0 = the stored fitted tensor B is projected onto the eigenvectors of its Gram matrix B W B^T with eigenvalue > t (k < naux rows, positive semidefinite fit in a subspace). Measured with def2-universal-JKFIT: at an extra error of ~1e-7 Eh only 0-3 % of the rows are dropped, and the Gram matrix plus projection cost 4-7x the dense setup. Needs -qm.ri jk, the Cholesky metric and the stored FP64 tensor; refused: open shell, an RI gradient, -qm.ri_mixed_precision, -qm.ri_fit_radius, -qm.ri_sparse_threshold, -qm.ri_occ_threshold; RI-MP2/LMP2 build their own uncompressed tensor; CPU builds only (-gpu: counted fallback qm_ri).",
           "DensityFitting", {})
@@ -848,6 +851,21 @@ private:
     std::string m_ri_k_loc = "pm";            ///< -qm.ri_k_loc (pm | pm_mulliken | boys | cholesky)
     std::string m_ri_k_blocks = "group";      ///< -qm.ri_k_blocks (group | atom)
     mutable bool m_ri_lk_grad_noted = false;  ///< the note about the gradient with -qm.ri_k_local was printed for this RI setup
+    // Dense polish (Claude Generated, Nov 22 2026; -qm.ri_k_polish, doc section 11)
+    bool m_ri_k_polish = false;               ///< -qm.ri_k_polish
+    mutable bool m_ri_lk_polish_now = false;  ///< this RI setup (geometry) has left the local builds: every build is dense
+    mutable int m_ri_lk_polish_iter = 0;      ///< SCF iteration after which the polish began (report)
+    mutable long m_ri_lk_polish_builds = 0;   ///< dense builds since then (report)
+    /// -qm.ri_k_polish: true while the last J/K build used the truncated exchange and a polish is still due (the SCF
+    /// must not accept convergence; its Fock matrix is tagged like an incremental one in the DIIS store).
+    bool riLocalKApprox() const;
+    /// -qm.ri_k_polish: call when the SCF met its convergence test. True when that test was met on a local build: the
+    /// builds are dense from now on and the caller continues the loop (and drops what belongs to the local builds).
+    bool riLocalKStartPolish(int iteration) const;
+    /// -qm.ri_k_polish: the SCF is accepted (on a dense build): later builds of this geometry stay dense.
+    void riLocalKAccepted() const;
+    /// Suffix of the CURCUMA_QM_SCF_TRACE line with -qm.ri_k_local ("" without it): -opt silences the method.
+    std::string riLocalKTrace() const;
     /// -qm.ri_k_local: false with an error message when the option cannot apply to this calculation (method, mode);
     /// true otherwise (also when the option is off). Called before the SCF loop.
     bool riLocalKValidate() const;
