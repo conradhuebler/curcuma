@@ -47,6 +47,9 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 
 namespace qmri {
 
@@ -593,6 +596,198 @@ void transformAxis3(std::vector<double>& blk, std::vector<double>& tmp, int d[3]
     d[k] = nout;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// 3-centre kernel with tables (Claude Generated, Nov 22 2026; -qm.ri_3c_kernel tables, docs/QM_RI_SETUP_2026-11.md
+// section 7). The same McMurchie-Davidson formula as pairBlock for a ket that is one auxiliary shell,
+//   (ab|P) = sum_prim 2 pi^(5/2) / (p q sqrt(p+q))  sum_{tuv} E^ab_{tuv}  sum_{k} (-1)^|k| E^P_k R_{tuv + k},
+// with everything that does not depend on the partner taken out of the block loop:
+//   * bra (Bra3c, once per orbital shell pair, reused for every auxiliary shell): the product of the contraction
+//     coefficients and the three Hermite factors per component pair, on the simplex t+u+v <= LA+LB, already
+//     transformed to the output (spherical) orbital functions. pairBlock gathered these factors again for every block.
+//   * ket (Aux3c, once per auxiliary shell): the Hermite coefficients of each OUTPUT (spherical) auxiliary function as a
+//     list of non-zero terms. A real solid harmonic times a Gaussian has only terms of order L, the lower orders cancel
+//     in the transformation (2zz-xx-yy has no s part), so the list is short; pairBlock built all (L+1)(L+2)/2 cartesian
+//     components and transformed the block afterwards.
+// A block is then one gather G_m(tuv) per auxiliary function and term, and one axpy over the orbital pairs per (auxiliary
+// function, Hermite index).
+// No threshold is involved: only terms that are exactly zero are left out. The summation order differs from pairBlock,
+// so the integrals agree to rounding (relative 1e-15), not bit for bit.
+struct Bra3c {
+    int LAB = 0, ntuv = 0, nab = 0;
+    std::vector<int> t, u, v;     ///< the simplex t+u+v <= LAB
+    std::vector<double> E;        ///< [primitive pair][tuv][ab (output functions)]
+    std::vector<double> cart, tmp;  // scratch
+    Bra3c();
+    ~Bra3c();
+};
+Bra3c::Bra3c() = default;
+Bra3c::~Bra3c() = default;
+
+struct Aux3c {
+    struct Prim {
+        std::vector<int> start;       ///< nm + 1 offsets into the term lists
+        std::vector<int> k1, k2, k3;  ///< Hermite order of the term
+        std::vector<double> coef;     ///< contraction x transformation x (-1)^|k| x E^P_k
+        Prim();
+        Prim(Prim&&) noexcept;
+        ~Prim();
+    };
+    int nm = 0;  ///< output functions of the shell
+    std::vector<Prim> prims;  ///< in the order of the ket pair's primitives
+    Aux3c();
+    Aux3c(Aux3c&&) noexcept;
+    ~Aux3c();
+};
+Aux3c::Prim::Prim() = default;
+Aux3c::Prim::Prim(Prim&&) noexcept = default;
+Aux3c::Prim::~Prim() = default;
+Aux3c::Aux3c() = default;
+Aux3c::Aux3c(Aux3c&&) noexcept = default;
+Aux3c::~Aux3c() = default;
+
+/// Ket tables of one auxiliary shell (ket = makePair(shell, unit s shell)); T: cartesian -> output functions, empty = identity.
+Aux3c makeAux3c(const Pair& ket, const Eigen::MatrixXd& T)
+{
+    const Shell& C = *ket.A;
+    const Shell& D = *ket.B;
+    const int nC = (int)C.lmn.size(), s1 = C.L + 1, sCD_t = (C.L + 1) * (D.L + 1), sCD_i = D.L + 1;
+    Aux3c ax;
+    ax.nm = T.size() ? (int)T.cols() : nC;
+    std::vector<double> dense((size_t)ax.nm * s1 * s1 * s1);
+    for (const PrimPair& pk : ket.prims) {
+        std::fill(dense.begin(), dense.end(), 0.0);
+        for (int cc = 0; cc < nC; ++cc) {
+            const auto& lc = C.lmn[cc];
+            const double wc = C.coef[cc][pk.ia] * D.coef[0][pk.ib];
+            for (int a1 = 0; a1 <= lc[0]; ++a1)
+                for (int a2 = 0; a2 <= lc[1]; ++a2)
+                    for (int a3 = 0; a3 <= lc[2]; ++a3) {
+                        const double e = (((a1 + a2 + a3) & 1) ? -1.0 : 1.0) * pk.Ex[a1 * sCD_t + lc[0] * sCD_i] * pk.Ey[a2 * sCD_t + lc[1] * sCD_i] *
+                                         pk.Ez[a3 * sCD_t + lc[2] * sCD_i];
+                        const size_t at = ((size_t)a1 * s1 + a2) * s1 + a3;
+                        if (T.size()) {
+                            for (int m = 0; m < ax.nm; ++m) dense[(size_t)m * s1 * s1 * s1 + at] += T(cc, m) * (wc * e);
+                        } else
+                            dense[(size_t)cc * s1 * s1 * s1 + at] += wc * e;
+                    }
+        }
+        Aux3c::Prim pr;
+        pr.start.push_back(0);
+        for (int m = 0; m < ax.nm; ++m) {
+            for (int a1 = 0; a1 < s1; ++a1)
+                for (int a2 = 0; a2 < s1; ++a2)
+                    for (int a3 = 0; a3 < s1; ++a3) {
+                        const double c = dense[(size_t)m * s1 * s1 * s1 + ((size_t)a1 * s1 + a2) * s1 + a3];
+                        if (c == 0.0) continue;
+                        pr.k1.push_back(a1);
+                        pr.k2.push_back(a2);
+                        pr.k3.push_back(a3);
+                        pr.coef.push_back(c);
+                    }
+            pr.start.push_back((int)pr.coef.size());
+        }
+        ax.prims.push_back(std::move(pr));
+    }
+    return ax;
+}
+
+/// Bra tables of one orbital shell pair; TA, TB: cartesian -> output functions of the two shells, empty = identity.
+void makeBra3c(const Pair& bra, const Eigen::MatrixXd& TA, const Eigen::MatrixXd& TB, Bra3c& bt)
+{
+    const Shell& A = *bra.A;
+    const Shell& B = *bra.B;
+    const int nA = (int)A.lmn.size(), nB = (int)B.lmn.size();
+    const int sAB_t = (A.L + 1) * (B.L + 1), sAB_i = B.L + 1;
+    bt.LAB = A.L + B.L;
+    bt.t.clear();
+    bt.u.clear();
+    bt.v.clear();
+    for (int t = 0; t <= bt.LAB; ++t)
+        for (int u = 0; u <= bt.LAB - t; ++u)
+            for (int v = 0; v <= bt.LAB - t - u; ++v) {
+                bt.t.push_back(t);
+                bt.u.push_back(u);
+                bt.v.push_back(v);
+            }
+    bt.ntuv = (int)bt.t.size();
+    const int dA = TA.size() ? (int)TA.cols() : nA, dB = TB.size() ? (int)TB.cols() : nB;
+    bt.nab = dA * dB;
+    bt.E.resize(bra.prims.size() * (size_t)bt.nab * bt.ntuv);
+    size_t ip = 0;
+    for (const PrimPair& pb : bra.prims) {
+        bt.cart.assign((size_t)nA * nB * bt.ntuv, 0.0);
+        for (int ca = 0; ca < nA; ++ca) {
+            const auto& la = A.lmn[ca];
+            for (int cb = 0; cb < nB; ++cb) {
+                const auto& lb = B.lmn[cb];
+                const double c_ab = A.coef[ca][pb.ia] * B.coef[cb][pb.ib];
+                if (c_ab == 0.0) continue;
+                const int tx = la[0] + lb[0], ty = la[1] + lb[1], tz = la[2] + lb[2];
+                double* o = &bt.cart[((size_t)ca * nB + cb) * bt.ntuv];
+                for (int i = 0; i < bt.ntuv; ++i) {
+                    const int t = bt.t[i], u = bt.u[i], v = bt.v[i];
+                    if (t > tx || u > ty || v > tz) continue;
+                    o[i] = c_ab * (pb.Ex[t * sAB_t + la[0] * sAB_i + lb[0]] * pb.Ey[u * sAB_t + la[1] * sAB_i + lb[1]] *
+                                   pb.Ez[v * sAB_t + la[2] * sAB_i + lb[2]]);
+                }
+            }
+        }
+        int dm[3] = { nA, nB, bt.ntuv };
+        if (TA.size()) transformAxis3(bt.cart, bt.tmp, dm, 0, TA);
+        if (TB.size()) transformAxis3(bt.cart, bt.tmp, dm, 1, TB);
+        double* Ep = &bt.E[ip * (size_t)bt.nab * bt.ntuv];  // stored [tuv][ab]: the contraction is an axpy over ab
+        for (int ab = 0; ab < bt.nab; ++ab)
+            for (int i = 0; i < bt.ntuv; ++i) Ep[(size_t)i * bt.nab + ab] = bt.cart[(size_t)ab * bt.ntuv + i];
+        ++ip;
+    }
+}
+
+/// (ab|P) for the output functions of the orbital pair and of the auxiliary shell: out[m * nab + ab] (auxiliary function
+/// first; pairBlock after its three transformAxis3 calls has out[ab * nm + m]).
+void block3c(const Bra3c& bt, const Pair& bra, const Pair& ket, const Aux3c& ax, std::vector<double>& out)
+{
+    const int s = bt.LAB + ket.A->L + ket.B->L + 1, Ltot = s - 1, ntuv = bt.ntuv, nm = ax.nm, nab = bt.nab;
+    thread_local std::vector<double> F, R, lvl, G;
+    thread_local std::vector<int> roff;
+    roff.resize((size_t)ntuv);
+    for (int i = 0; i < ntuv; ++i) roff[(size_t)i] = (bt.t[(size_t)i] * s + bt.u[(size_t)i]) * s + bt.v[(size_t)i];
+    out.assign((size_t)nab * nm, 0.0);
+    G.resize((size_t)nm * ntuv);
+    const int* ro = roff.data();
+    size_t ip = 0;
+    for (const PrimPair& pb : bra.prims) {
+        std::fill(G.begin(), G.end(), 0.0);
+        size_t ik = 0;
+        for (const PrimPair& pk : ket.prims) {
+            const double p = pb.p, q = pk.p, rho = p * q / (p + q);
+            const double Wx = pb.Px - pk.Px, Wy = pb.Py - pk.Py, Wz = pb.Pz - pk.Pz;
+            qmint::boysFunction(Ltot, rho * (Wx * Wx + Wy * Wy + Wz * Wz), F);
+            coulombR0(Ltot, Wx, Wy, Wz, rho, F, R, lvl);
+            const double pref = 2.0 * std::pow(PI, 2.5) / (p * q * std::sqrt(p + q));
+            const Aux3c::Prim& ap = ax.prims[ik++];
+            for (int m = 0; m < nm; ++m) {
+                double* g = &G[(size_t)m * ntuv];
+                for (int j = ap.start[(size_t)m]; j < ap.start[(size_t)m + 1]; ++j) {
+                    const double c = pref * ap.coef[(size_t)j];
+                    const double* Rj = R.data() + ((size_t)ap.k1[(size_t)j] * s + ap.k2[(size_t)j]) * s + ap.k3[(size_t)j];
+                    for (int i = 0; i < ntuv; ++i) g[i] += c * Rj[ro[i]];
+                }
+            }
+        }
+        const double* E = &bt.E[ip * (size_t)nab * ntuv];
+        ++ip;
+        for (int m = 0; m < nm; ++m) {
+            const double* g = &G[(size_t)m * ntuv];
+            double* o = &out[(size_t)m * nab];
+            for (int i = 0; i < ntuv; ++i) {
+                const double gi = g[i];
+                const double* e = E + (size_t)i * nab;
+                for (int ab = 0; ab < nab; ++ab) o[ab] += gi * e[ab];
+            }
+        }
+    }
+}
+
 // Dense kernels on the row-major tensor (N rows of length ncol = n^2). Each thread owns a range of
 // columns for all rows and runs ONE level-3 call on it (Eigen; with -DUSE_BLAS Eigen hands it to the
 // linked BLAS, which is single-threaded MKL in the release build, so the threading is ours). The
@@ -602,6 +797,71 @@ void transformAxis3(std::vector<double>& blk, std::vector<double>& tmp, int d[3]
 // Claude Generated (Oct 2026).
 constexpr Eigen::Index kRowChunk = 256;
 using StridedMap = Eigen::Map<Eigen::MatrixXd, 0, Eigen::OuterStride<>>;
+
+/// User + system CPU seconds of the process (all threads), for the CURCUMA_QM_RI_PROFILE lines. Claude Generated (Nov 22 2026).
+double cpuSeconds()
+{
+#ifndef _WIN32
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;
+    return (double)ru.ru_utime.tv_sec + 1.0e-6 * (double)ru.ru_utime.tv_usec + (double)ru.ru_stime.tv_sec + 1.0e-6 * (double)ru.ru_stime.tv_usec;
+#else
+    return 0.0;
+#endif
+}
+
+/// Cholesky factorisation of the RI metric on one extra thread (Claude Generated, Nov 22 2026; docs/QM_RI_SETUP_2026-11.md
+/// section 7). The metric (P|Q) and the 3-index integrals (P|mn) are independent, so L can be formed while the OpenMP
+/// team computes the integrals. start() runs the same Eigen::LLT call the setup ran afterwards before (same input, same
+/// thread-count setting, so the same bits of L); join() waits and rethrows. The destructor joins, so an early return or
+/// an exception in the setup cannot leave the thread behind. The referenced matrix must outlive the object.
+struct BackgroundLLT {
+    std::unique_ptr<Eigen::LLT<Eigen::MatrixXd>> llt;
+    double ms = 0.0;  ///< wall time of the factorisation itself
+    std::thread worker;
+    std::exception_ptr error;
+
+    BackgroundLLT() = default;
+    BackgroundLLT(const BackgroundLLT&) = delete;
+    BackgroundLLT& operator=(const BackgroundLLT&) = delete;
+    bool concurrent = false;  ///< false: factorised in start() on the calling thread (one thread requested)
+    void start(const Eigen::MatrixXd& metric, int threads)
+    {
+        auto work = [this, &metric] {
+            const auto tc = std::chrono::steady_clock::now();
+            llt = std::make_unique<Eigen::LLT<Eigen::MatrixXd>>(metric);
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc).count();
+        };
+        if (threads <= 1) {  // -threads 1 stays on one core
+            work();
+            return;
+        }
+        concurrent = true;
+        worker = std::thread([this, work, threads] {
+            try {
+#ifdef _OPENMP
+                omp_set_num_threads(threads);  // a new thread starts with the default; mirror the caller's setting
+#endif
+                work();
+            } catch (...) {
+                error = std::current_exception();
+            }
+        });
+    }
+    void join()
+    {
+        if (worker.joinable()) worker.join();
+        if (error) {
+            std::exception_ptr e = error;
+            error = nullptr;
+            std::rethrow_exception(e);
+        }
+    }
+    ~BackgroundLLT()
+    {
+        if (worker.joinable()) worker.join();
+    }
+};
 
 /// Which columns of T the setup solve touches (Claude Generated, Nov 2026; -qm.ri_fit_solve, docs/QM_RI_SETUP_2026-11.md).
 /// A column of the raw 3-index tensor whose orbital shell pair fails the Schwarz screen for every auxiliary shell is
@@ -865,6 +1125,9 @@ struct RIJK::Direct {
     /// is exactly zero (never written by fillRows). Claude Generated (Nov 2026, -qm.ri_fit_solve).
     std::vector<unsigned char> colnz;
     FitSolve fit_solve = FitSolve::Compact;
+    /// Ket tables of the 3-centre kernel per auxiliary shell (Claude Generated, Nov 22 2026, -qm.ri_3c_kernel tables); empty =
+    /// the reference kernel pairBlock.
+    std::vector<Aux3c> aux3c;
 };
 
 // ---------------------------------------------------------------------------------
@@ -1126,34 +1389,50 @@ void RIJK::fillRows(const std::vector<int>* pairs, int c0, int c1, double* out, 
     const int row0 = d.ao.first[c0];
     const double scr = m_opt.screening;
     long bl = 0, sk = 0;
+    const bool tables = !d.aux3c.empty();  // -qm.ri_3c_kernel tables (Nov 22 2026)
 #pragma omp parallel for schedule(dynamic) num_threads(threads) reduction(+ : bl, sk)
     for (int kk = 0; kk < nk; ++kk) {
         const int k = pairs ? (*pairs)[kk] : kk;
         const int A = d.oidx[k].first, B = d.oidx[k].second;
         thread_local std::vector<double> buf, tmp;
+        thread_local Bra3c bra;
+        bool bra_ready = false;  // built at the first block of the pair that passes the screen
         for (int c = c0; c < c1; ++c) {
             if (d.opairs[k].schwarz * d.apairs[c].schwarz < scr) {
                 ++sk;
                 continue;
             }
             ++bl;
-            pairBlock(d.opairs[k], d.apairs[c], buf);
             int dm[3] = { (int)d.osh[A].lmn.size(), (int)d.osh[B].lmn.size(), (int)m_aux[c].lmn.size() };
-            if (d.oo.T[A].size()) transformAxis3(buf, tmp, dm, 0, d.oo.T[A]);
-            if (d.oo.T[B].size()) transformAxis3(buf, tmp, dm, 1, d.oo.T[B]);
-            if (d.ao.T[c].size()) transformAxis3(buf, tmp, dm, 2, d.ao.T[c]);
+            if (tables) {
+                if (!bra_ready) {
+                    makeBra3c(d.opairs[k], d.oo.T[A], d.oo.T[B], bra);
+                    bra_ready = true;
+                }
+                block3c(bra, d.opairs[k], d.apairs[c], d.aux3c[(size_t)c], buf);
+                dm[0] = d.oo.width[A];
+                dm[1] = d.oo.width[B];
+                dm[2] = d.ao.width[c];
+            } else {
+                pairBlock(d.opairs[k], d.apairs[c], buf);
+                if (d.oo.T[A].size()) transformAxis3(buf, tmp, dm, 0, d.oo.T[A]);
+                if (d.oo.T[B].size()) transformAxis3(buf, tmp, dm, 1, d.oo.T[B]);
+                if (d.ao.T[c].size()) transformAxis3(buf, tmp, dm, 2, d.ao.T[c]);
+            }
             for (int a = 0; a < dm[0]; ++a)
                 for (int b = 0; b < dm[1]; ++b) {
                     const int m = d.oo.first[A] + a, nn = d.oo.first[B] + b;
                     if (A == B && m < nn) continue;
-                    const double* v = &buf[((size_t)a * dm[1] + b) * dm[2]];
+                    // value of auxiliary function p: v[p * vs]; the table kernel returns [p][ab], pairBlock [ab][p]
+                    const size_t ab = (size_t)a * dm[1] + b, vs = tables ? (size_t)dm[0] * dm[1] : 1;
+                    const double* v = tables ? &buf[ab] : &buf[ab * dm[2]];
                     const Eigen::Index col = colmap ? colmap[pairIndex(m, nn)] : pairIndex(m, nn) - col0;
                     double* o = out + (size_t)(d.ao.first[c] - row0) * ld + col;
                     if (scale) {  // Nov 2026: the Coulomb normalisation as the value is written (one product, as row *= dn)
                         const double* sc = scale + d.ao.first[c];
-                        for (int p = 0; p < dm[2]; ++p) o[(size_t)p * ld] = v[p] * sc[p];
+                        for (int p = 0; p < dm[2]; ++p) o[(size_t)p * ld] = v[(size_t)p * vs] * sc[p];
                     } else
-                        for (int p = 0; p < dm[2]; ++p) o[(size_t)p * ld] = v[p];
+                        for (int p = 0; p < dm[2]; ++p) o[(size_t)p * ld] = v[(size_t)p * vs];
                 }
         }
     }
@@ -1303,6 +1582,35 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
             return false;
         }
     }
+    // Metric (raw) and the Coulomb normalisation: every aux function scaled to (P|P) = 1. The fit is invariant to
+    // it; it only puts the metric eigenvalues on a common scale for the eigen cutoff and the report.
+    const auto t2 = std::chrono::steady_clock::now();
+    Matrix Jraw = coulombMetric(aux, opt.spherical_aux, threads);
+    const double t_2c = msSince(t2);
+    Eigen::VectorXd dn(N);
+    for (int P = 0; P < N; ++P) {
+        if (!(Jraw(P, P) > 0.0)) {
+            why = fmt::format("auxiliary function {} has (P|P) = {:.3e}", P, Jraw(P, P));
+            return false;
+        }
+        dn(P) = 1.0 / std::sqrt(Jraw(P, P));
+    }
+    m_dn = dn;
+    // Normalised metric and its Cholesky factorisation BEFORE the Schwarz factors and the 3-index integrals (Claude
+    // Generated, Nov 22 2026, lever 2 of "RI-JK beyond N^4", docs/QM_RI_SETUP_2026-11.md section 7): the factorisation
+    // needs only the metric, so it runs on one extra thread while the OpenMP team computes the integrals. It is the same
+    // Eigen::LLT call on the same matrix as before (the bits of L do not change); only its wall time disappears behind
+    // the integrals. Declared after Jn: the destructor joins before Jn goes away, also on the early returns below.
+    const char* dump_env = std::getenv("CURCUMA_QM_RI_DUMP");
+    const bool raw_dump = dump_env && dump_env[0] != '\0';
+    Matrix Jraw_dump;  // CURCUMA_QM_RI_DUMP: the raw metric, kept when the stored setup is taken
+    if (raw_dump) Jraw_dump = Jraw;
+    Eigen::MatrixXd Jn = dn.asDiagonal() * Eigen::MatrixXd(Jraw) * dn.asDiagonal();
+    Matrix().swap(Jraw);
+    BackgroundLLT bg_llt;
+    if (opt.metric == "cholesky") bg_llt.start(Jn, threads);
+    const double t_metric_block = msSince(t2);
+
     // Pairs and Schwarz factors
     std::vector<Pair> opairs;
     std::vector<std::pair<int, int>> oidx;
@@ -1316,6 +1624,15 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     std::vector<Pair>& apairs = dd->apairs;
     apairs.reserve(aux.size());
     for (size_t c = 0; c < aux.size(); ++c) apairs.push_back(makePair(m_aux[c], dd->units[c]));  // m_aux: kept with the object
+    // -qm.ri_3c_kernel (Claude Generated, Nov 22 2026): ket tables of the table kernel; without them fillRows runs pairBlock
+    if (opt.kernel3c != "tables" && opt.kernel3c != "reference") {
+        why = "unknown -qm.ri_3c_kernel '" + opt.kernel3c + "' (use tables|reference)";
+        return false;
+    }
+    if (opt.kernel3c == "tables") {
+        dd->aux3c.reserve(aux.size());
+        for (size_t c = 0; c < aux.size(); ++c) dd->aux3c.push_back(makeAux3c(apairs[c], ao.T[c]));
+    }
     const int npairs = (int)opairs.size();
 #pragma omp parallel for schedule(dynamic) num_threads(threads)
     for (int k = 0; k < npairs; ++k) opairs[k].schwarz = schwarzOf(opairs[k]);
@@ -1356,12 +1673,10 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
                 dd->colnz[(size_t)pairIndex(m, nn)] = 1;
             }
     m_dd = dd;
-    const double t_schwarz = msSince(t0);
+    const double t_schwarz = msSince(t0) - t_metric_block;
 
     // -qm.ri_colcompact (Claude Generated, Nov 19 2026; section 4f): store only the non-zero packed columns. Decided
     // here, after the Schwarz screen (the column count) and before the memory test, which then uses the compact size.
-    const char* dump_env = std::getenv("CURCUMA_QM_RI_DUMP");
-    const bool raw_dump = dump_env && dump_env[0] != '\0';
     Eigen::Index nnz = 0;
     for (unsigned char c : dd->colnz) nnz += c;
     std::vector<int> lk_group_of;  // -qm.ri_k_local: atom -> group
@@ -1496,25 +1811,15 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         return false;
     }
 
-    // Metric (raw) and the Coulomb normalisation: every aux function scaled to (P|P) = 1. The fit is invariant to
-    // it; it only puts the metric eigenvalues on a common scale for the eigen cutoff and the report.
-    const auto t2 = std::chrono::steady_clock::now();
-    Matrix Jraw = coulombMetric(aux, opt.spherical_aux, threads);
-    const double t_2c = msSince(t2);
-    Eigen::VectorXd dn(N);
-    for (int P = 0; P < N; ++P) {
-        if (!(Jraw(P, P) > 0.0)) {
-            why = fmt::format("auxiliary function {} has (P|P) = {:.3e}", P, Jraw(P, P));
-            return false;
-        }
-        dn(P) = 1.0 / std::sqrt(Jraw(P, P));
-    }
-    m_dn = dn;
-
     // 3-index tensor T(P, pairIndex(m, nn)) = (P|m nn) in the active orbital basis, lower triangle only. In a
     // diagonal shell block (A == B) both (a,b) and (b,a) are computed; the one with m >= nn is kept, which is
     // the value the full n^2 layout kept for both entries (last write in loop order), so the packed tensor
     // holds the same numbers. Stored storage only; batched / FP32 compute the rows later (fillRows).
+    if (!batched && !fp32 && !sparse && raw_dump) m_raw_metric.swap(Jraw_dump);
+
+    const char* prof_env = std::getenv("CURCUMA_QM_RI_PROFILE");
+    const bool ri_profile = prof_env && prof_env[0] == '1';
+    const double cpu_t1 = cpuSeconds();
     const auto t1 = std::chrono::steady_clock::now();
     Matrix T3;
     long blocks = 0, skipped = pre_skipped;
@@ -1548,16 +1853,55 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         fillRows(nullptr, 0, naux_sh, T3.data(), ncols, 0, blocks, skipped, raw_dump ? nullptr : dn.data(), cc ? colmap.data() : nullptr);
     }
     double t_3c = msSince(t1) - t_zero;
+    // CURCUMA_QM_RI_PROFILE=1 (Claude Generated, Nov 22 2026; docs/QM_RI_SETUP_2026-11.md section 7): where the exact zeros of
+    // the kept columns are. A block is zero when sqrt((mn|mn)) sqrt((P|P)) is below the screen, so the non-zero rows of a
+    // column are a suffix when the aux shells are sorted by ascending Schwarz factor; the forward substitution could skip
+    // the leading zero rows exactly. The line reports how many flops that would save (measured: 3 to 10 %, not built).
+    const double cpu_fill = cpuSeconds() - cpu_t1;
+    if (ri_profile) {
+        const std::vector<Pair>& kp = dd->opairs;
+        double amin = 1e300;
+        for (int c = 0; c < naux_sh; ++c) amin = std::min(amin, apairs[c].schwarz);
+        // ascending aux Schwarz order: the non-zero rows of a column are a suffix
+        std::vector<int> ord(naux_sh);
+        for (int c = 0; c < naux_sh; ++c) ord[c] = c;
+        std::sort(ord.begin(), ord.end(), [&](int a, int b) { return apairs[a].schwarz < apairs[b].schwarz; });
+        std::vector<double> sasc(naux_sh);
+        std::vector<long> pre(naux_sh + 1, 0);
+        for (int i = 0; i < naux_sh; ++i) {
+            sasc[i] = apairs[ord[i]].schwarz;
+            pre[i + 1] = pre[i] + ao.width[ord[i]];
+        }
+        double cols = 0, fl_sorted = 0, fl_cur = 0, nzrows = 0, partial_cols = 0;
+        for (size_t k = 0; k < kp.size(); ++k) {
+            const int A = dd->oidx[k].first, B = dd->oidx[k].second;
+            const double w = A == B ? 0.5 * oo.width[A] * (oo.width[A] + 1) : (double)oo.width[A] * oo.width[B];
+            const double lim = opt.screening / kp[k].schwarz;
+            const int i0 = (int)(std::lower_bound(sasc.begin(), sasc.end(), lim) - sasc.begin());
+            const double rs = (double)pre[i0];  // leading zero rows in the sorted order
+            int cfirst = 0;
+            while (cfirst < naux_sh && kp[k].schwarz * apairs[cfirst].schwarz < opt.screening) ++cfirst;
+            const double rc = cfirst < naux_sh ? (double)ao.first[cfirst] : (double)N;
+            cols += w;
+            if (i0 > 0) partial_cols += w;
+            nzrows += w * (N - rs);
+            fl_sorted += w * (N - rs) * (N - rs);
+            fl_cur += w * (N - rc) * (N - rc);
+        }
+        CurcumaLogger::result(fmt::format(
+            "QM RI setup profile: kept shell pairs {}, aux shells {}, aux Schwarz {:.3e} .. {:.3e}; columns with screened aux blocks {:.2f} %, "
+            "non-zero elements {:.2f} % of the kept columns; solve flops with leading-zero skip: {:.2f} % (current aux order), {:.2f} % "
+            "(aux sorted by ascending Schwarz factor) of naux^2 per kept column",
+            kp.size(), naux_sh, amin, amax, 100.0 * partial_cols / cols, 100.0 * nzrows / (cols * N), 100.0 * fl_cur / (cols * (double)N * N),
+            100.0 * fl_sorted / (cols * (double)N * N)));
+    }
     if (!batched && !fp32 && !sparse) {
         if (raw_dump) {
-            m_raw_metric = Jraw;
             m_raw_T3.resize(N, (Eigen::Index)n * n);  // full n^2 columns for the dump (diagnostic)
             for (int P = 0; P < N; ++P) unpackSymmetric(T3.data() + (size_t)P * np, n, m_raw_T3.data() + (size_t)P * n * n);
             for (int P = 0; P < N; ++P) T3.row(P) *= dn(P);
         }
     }
-    Eigen::MatrixXd Jn = dn.asDiagonal() * Eigen::MatrixXd(Jraw) * dn.asDiagonal();
-    Matrix().swap(Jraw);
     m_Jn.resize(0, 0);
     m_dom_cache.clear();
     if (opt.fit_radius > 0.0 && jk) {
@@ -1591,7 +1935,8 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
     Eigen::MatrixXd Ffit;  // eigen + (batched or FP32): w^-1/2 U^T
     std::string qcomp_info;  // -qm.ri_qcomp_threshold (Nov 2026)
     if (metric == "cholesky") {
-        Eigen::LLT<Eigen::MatrixXd> llt(Jn);
+        bg_llt.join();  // rethrows what the factorisation threw
+        const Eigen::LLT<Eigen::MatrixXd>& llt = *bg_llt.llt;
         if (llt.info() != Eigen::Success && qcomp) {
             why = "-qm.ri_qcomp_threshold needs the Cholesky metric, and the Cholesky factorisation of the RI metric failed";
             return false;
@@ -1625,7 +1970,8 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         } else {
             m_L = llt.matrixL();
             m_gL = m_L;  // gradient: F^T = L^-T in both modes
-            t_chol = msSince(t3);
+            bg_llt.llt.reset();
+            t_chol = bg_llt.ms;  // its own wall time; it ran beside the 3-index integrals
             // CURCUMA_QM_RI_KERNEL_HASH=1 (Nov 19 2026): the inputs of the fit solve, to locate a thread-count dependence
             if (const char* hs = std::getenv("CURCUMA_QM_RI_KERNEL_HASH"); hs && hs[0] == '1') {
                 auto fnvb = [](const void* d, size_t bytes) {
@@ -1655,8 +2001,17 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
                     const auto ts = std::chrono::steady_clock::now();
                     // column-compact: every stored column is non-zero, chunks of 256 consecutive stored columns (the
                     // chunks FitSolve::Compact gathers from the packed tensor)
+                    const double cpu_s0 = cpuSeconds();
                     cols_solved = cc ? lowerSolveRows(m_L, T3, threads) : lowerSolveRows(m_L, T3, threads, dd->colnz.data(), fit_solve);
                     t_solve = msSince(ts);
+                    if (ri_profile && t_solve > 0.0 && t_3c + t_zero > 0.0)  // flops: naux^2 per solved column
+                        CurcumaLogger::result(fmt::format(
+                            "QM RI setup profile: zero-fill + 3-index integrals {:.1f} ms wall, {:.1f} thread-s ({:.1f} threads busy, "
+                            "includes the metric factorisation thread); solve {:.1f} ms wall, {:.1f} thread-s ({:.1f} threads busy), "
+                            "{:.3e} flops, {:.0f} GF/s",
+                            t_3c + t_zero, cpu_fill, cpu_fill / ((t_3c + t_zero) * 1.0e-3), t_solve, cpuSeconds() - cpu_s0,
+                            (cpuSeconds() - cpu_s0) / (t_solve * 1.0e-3), (double)N * N * (double)cols_solved,
+                            (double)N * N * (double)cols_solved / (t_solve * 1.0e-3) / 1.0e9));
                 }
             }
             if (opt.mode == "jk") m_L.resize(0, 0);
@@ -1728,6 +2083,7 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         }
     }
     double t_fac = msSince(t3) - (sparse ? t_3c : 0.0);  // sparse: the chunked setup runs inside, integrals counted in t_3c
+    if (!bg_llt.concurrent) t_fac += t_chol;  // one thread: factorised before the integrals, counted here as before
 
     // Batched rows (also prepared for FP32, whose final SCF iterations run batched): aux shell batches of at most
     // batch_mb, and the memory check of the batched builds (Claude Generated, Oct 2026).
@@ -1843,10 +2199,11 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
                       dropped ? fmt::format(", {} dropped below {:.1e}", dropped, opt.metric_cutoff) : std::string());
     m_stats = fmt::format(
         "naux {} (fit rows {}), n {}, tensor {:.1f} MB; metric {} ({}); setup: Schwarz {:.1f} ms, 3-index {:.1f} ms ({} of {} shell "
-        "blocks){}, metric {:.1f} ms, factor/B {:.1f} ms{}; storage {}",
-        N, m_nfit, n, tensorMB(), m_metric_used, cond, t_schwarz, t_3c, blocks, blocks + skipped,
+        "blocks, kernel {}){}, metric {:.1f} ms, factor/B {:.1f} ms{}; storage {}",
+        N, m_nfit, n, tensorMB(), m_metric_used, cond, t_schwarz, t_3c, blocks, blocks + skipped, opt.kernel3c,
         t_zero > 0.0 ? fmt::format(", tensor zero-fill {:.1f} ms", t_zero) : std::string(), t_2c, t_fac,
-        t_chol > 0.0 ? fmt::format(" (Cholesky {:.1f} ms, solve {}{})", t_chol, solve_where,
+        t_chol > 0.0 ? fmt::format(" (Cholesky {:.1f} ms{}, solve {}{})", t_chol,
+                                   bg_llt.concurrent ? " on one thread beside the 3-index integrals" : "", solve_where,
                                    cols_solved >= 0 ? fmt::format(" {:.1f} ms, -qm.ri_fit_solve {}: {} of {} columns", t_solve,
                                                                   m_cc ? std::string("compact") : opt.fit_solve, (long)cols_solved, (long)np)
                                                     : std::string())
@@ -5841,6 +6198,7 @@ void QMEngine::readRIConfig(const json& config)
     m_ri_kernel = lowerStr(optString(config, "ri_kernel", m_ri_kernel));  // Claude Generated (Nov 2026)
     m_ri_schedule = lowerStr(optString(config, "ri_schedule", m_ri_schedule));  // Claude Generated (Nov 8 2026)
     m_ri_fit_solve = lowerStr(optString(config, "ri_fit_solve", m_ri_fit_solve));  // Claude Generated (Nov 2026)
+    m_ri_3c_kernel = lowerStr(optString(config, "ri_3c_kernel", m_ri_3c_kernel));  // Claude Generated (Nov 22 2026)
     m_ri_colcompact = lowerStr(optString(config, "ri_colcompact", m_ri_colcompact));  // Claude Generated (Nov 19 2026)
     if (m_ri_colcompact == "on" || m_ri_colcompact == "yes" || m_ri_colcompact == "1") m_ri_colcompact = "true";  // CLI spelling of true/false
     if (m_ri_colcompact == "off" || m_ri_colcompact == "no" || m_ri_colcompact == "0") m_ri_colcompact = "false";
@@ -6139,6 +6497,7 @@ bool QMEngine::riGradientForDensity(const Matrix& P, double kx, Matrix& g2, std:
             opt.spherical_aux = !m_cartesian_d;
             opt.threads = m_threads;
             opt.storage = "stored";
+            opt.kernel3c = m_ri_3c_kernel;  // Nov 22 2026
             auto r = std::make_shared<qmri::RIJK>();
             if (r->setup(m_gto_basis, m_Q.size() != 0 ? &m_Q : nullptr, riAuxShells(m_ri_file, m_atoms, m_geometry), opt, why)) ri = r;
         } catch (const std::exception& e) {
@@ -6346,6 +6705,7 @@ bool QMEngine::ensureRI() const
         opt.kernel = m_ri_kernel;
         opt.schedule = m_ri_schedule;
         opt.fit_solve = m_ri_fit_solve;
+        opt.kernel3c = m_ri_3c_kernel;
         opt.colcompact = m_ri_colcompact;  // Claude Generated (Nov 19 2026)
         opt.rank_tile = m_ri_rank_tile;    // Claude Generated (Nov 20 2026)
         opt.row_blocks = m_ri_row_blocks;

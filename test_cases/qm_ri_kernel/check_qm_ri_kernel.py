@@ -47,6 +47,14 @@ Both kernels form the same J and K from the stored packed FP64 tensor in a diffe
             reported; -qm.ri_schedule static with tiles |dE| <= --tol. On --mol with -qm.ri_rank_tile 32 (several
             tiles on the packed and, forced, the compact tensor) vs 0: HF, B3LYP and UHF (-spin 2) |dE| <= --tol,
             max|dg| <= --tol-grad; -qm.ri_rank_tile -1 and -qm.ri_row_blocks foo fail loud.
+  kernel3c  -qm.ri_3c_kernel tables|reference (kernel of the 3-index integrals (P|mn), docs/QM_RI_SETUP_2026-11.md section 7;
+            Claude Generated, Nov 22 2026). On --mol in def2-SVP, def2-TZVP and def2-SVP with cartesian d functions
+            (-qm.cartesian_d: cartesian auxiliary functions, the identity transformation): the raw tensor of both kernels
+            (CURCUMA_QM_RI_DUMP) element by element, max|d| <= 1e-13 (absolute, values O(1); measured 4e-15), |dE| <= --tol; the default
+            reports "kernel tables" and gives the SCF lines of tables; in def2-SVP also max|dg| <= --tol-grad, batched storage
+            (-qm.ri_storage batched) |dE| <= --tol, ri-mp2 and lmp2 (their own RI setup) |dE| <= --tol (lmp2 10 x). On the
+            He120 chain (screened blocks, pairs whose first block is skipped): |dE| <= --tol and the same block count.
+            -qm.ri_3c_kernel foo fails loud.
 Plain python3 (no numpy).
 """
 import argparse, json, os, re, subprocess, sys, tempfile
@@ -190,6 +198,94 @@ if a.check == "fitsolve":
           f"({d_name}) {d_cols} of {total} ({'ok' if fewer else 'WRONG'}); E compact - all {dc:+.2e} (tol {a.tol:.0e}); {a.mol}: "
           f"skip vs all and default vs compact SCF lines {'identical' if mol_same else 'DIFFER'}, E compact - all {mol_dc:+.2e}; "
           f"unknown name {'fails loud' if loud else 'NOT REJECTED'}  {'ok' if ok else 'FAIL'}")
+    sys.exit(0 if ok else 1)
+
+if a.check == "kernel3c":
+    # Claude Generated (Nov 22 2026)
+    K3 = "-qm.ri_3c_kernel"
+    msgs, ok = [], True
+
+    def read3c(path):
+        with open(path) as f:
+            f.readline()
+            return [float(x) for line in f for x in line.split()]
+
+    def blocks(txt):
+        m = re.search(r"3-index [\d.]+ ms \((\d+) of (\d+) shell blocks, kernel (\w+)\)", txt)
+        if not m:
+            print(txt[-3000:])
+            sys.exit("no 3-index statistics with the kernel name in the RI setup line")
+        return int(m.group(1)), int(m.group(2)), m.group(3)
+
+    for label, extra in (("def2-SVP", []), ("def2-TZVP", ["-qm.basis", "def2-TZVP"]), ("def2-SVP cartesian", ["-qm.cartesian_d", "true"])):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = {}
+            for k in ("tables", "reference"):
+                rc, txt = run(extra + [K3, k], env={"CURCUMA_QM_RI_DUMP": os.path.join(tmp, k)}, cwd=tmp)
+                need(rc, txt, f"{label}, {k}")
+                res[k] = (read3c(os.path.join(tmp, k + "_3c.txt")), energy(txt), blocks(txt))
+            rc, txt = run(extra, cwd=tmp)
+            need(rc, txt, f"{label}, default")
+            rct, txtt = run(extra + [K3, "tables"], cwd=tmp)
+            need(rct, txtt, f"{label}, tables")
+        t, r = res["tables"][0], res["reference"][0]
+        dmax = max(abs(x - y) for x, y in zip(t, r)) if len(t) == len(r) and t else float("inf")
+        vmax = max(abs(x) for x in r)
+        de = res["tables"][1] - res["reference"][1]
+        dflt = blocks(txt)[2] == "tables" and scf_lines(txt) == scf_lines(txtt) and len(scf_lines(txt)) > 2
+        names = res["tables"][2][2] == "tables" and res["reference"][2][2] == "reference" and res["tables"][2][:2] == res["reference"][2][:2]
+        good = dmax <= 1e-13 and abs(de) <= a.tol and dflt and names
+        ok = ok and good
+        msgs.append(f"{label}: {len(r)} elements, max|(P|mn) tables - reference| {dmax:.2e} (largest element {vmax:.2e}, tol 1e-13), "
+                    f"E tables - reference {de:+.2e} (tol {a.tol:.0e}), default {'is tables' if dflt else 'IS NOT tables'}"
+                    f"{'' if names else ', kernel name or block count WRONG'}")
+    # gradient, batched storage and the correlation RI setup (def2-SVP)
+    et, gt, _, _ = gradient([K3, "tables"])
+    er, gr, _, _ = gradient([K3, "reference"])
+    dg = max(abs(x - y) for x, y in zip(gt, gr))
+    ok = ok and dg <= a.tol_grad and abs(et - er) <= a.tol
+    msgs.append(f"gradient tables vs reference max|dg| {dg:.2e} Eh/Bohr (tol {a.tol_grad:.0e})")
+    eb = {}
+    for k in ("tables", "reference"):
+        rc, txt = run([K3, k, "-qm.ri_storage", "batched"])
+        need(rc, txt, f"batched, {k}")
+        if "batched" not in txt:
+            ok = False
+            msgs.append("batched storage NOT reported")
+        eb[k] = energy(txt)
+    ok = ok and abs(eb["tables"] - eb["reference"]) <= a.tol and abs(eb["tables"] - et) <= a.tol
+    msgs.append(f"batched storage E tables - reference {eb['tables'] - eb['reference']:+.2e}, batched - stored {eb['tables'] - et:+.2e}")
+    for method, tol in (("ri-mp2", a.tol), ("lmp2", 10 * a.tol)):
+        ec = {}
+        for k in ("tables", "reference"):
+            rc, txt = run([K3, k] + (["-qm.lmp2_fit", "global"] if method == "lmp2" else []), method=method)
+            need(rc, txt, f"{method}, {k}")
+            ec[k] = total_energy(txt, method)
+        d = ec["tables"] - ec["reference"]
+        ok = ok and abs(d) <= tol
+        msgs.append(f"{method} E tables - reference {d:+.2e} (tol {tol:.0e})")
+    # screened blocks: the bra tables are built at the first block of a pair that passes the screen
+    with tempfile.TemporaryDirectory() as tmp:
+        chain = os.path.join(tmp, "he120.xyz")
+        with open(chain, "w") as f:
+            f.write("120\nHe chain, 10 Angstrom spacing (generated by check_qm_ri_kernel.py)\n")
+            for i in range(120):
+                f.write(f"He {10.0 * i:.6f} 0.0 0.0\n")
+        ch = {}
+        for k in ("tables", "reference"):
+            rc, txt = run([K3, k], geom=chain, cwd=tmp)
+            need(rc, txt, f"He chain, {k}")
+            ch[k] = (energy(txt), blocks(txt))
+    dch = ch["tables"][0] - ch["reference"][0]
+    same_blocks = ch["tables"][1][:2] == ch["reference"][1][:2] and 0 < ch["tables"][1][0] < ch["tables"][1][1]
+    ok = ok and abs(dch) <= a.tol and same_blocks
+    msgs.append(f"He120 chain ({ch['tables'][1][0]} of {ch['tables'][1][1]} blocks{'' if same_blocks else ', block counts WRONG'}): "
+                f"E tables - reference {dch:+.2e}")
+    rc2, t2 = run([K3, "foo"])
+    loud = rc2 != 0 and "unknown -qm.ri_3c_kernel" in t2
+    ok = ok and loud
+    msgs.append(f"unknown name {'fails loud' if loud else 'NOT REJECTED'}")
+    print(f"{a.mol}: " + "; ".join(msgs) + f"  {'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
 
 if a.check == "colcompact":

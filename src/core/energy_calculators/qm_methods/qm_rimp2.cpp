@@ -218,6 +218,7 @@ std::shared_ptr<qmri::RIJK> QMEngine::correlationRI(const std::string& file, std
         if (CurcumaLogger::get_verbosity() >= 2) CurcumaLogger::info("QM: correlation RI host memory limit " + riMemoryLimitInfo());
         ro.spherical_aux = !m_cartesian_d;
         ro.threads = m_threads;
+        ro.kernel3c = m_ri_3c_kernel;  // Nov 22 2026
         auto r = std::make_shared<qmri::RIJK>();
         if (r->setup(m_gto_basis, m_Q.size() != 0 ? &m_Q : nullptr, sh, ro, why)) ri = r;
     } catch (const std::exception& e) {

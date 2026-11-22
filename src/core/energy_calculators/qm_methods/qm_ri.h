@@ -184,6 +184,11 @@ struct RIOptions {
     /// grid, all-zero chunks left out (the solved chunks are the same calls on the same data: B keeps the bits of all) |
     /// all = every chunk (the code up to Nov 2026).
     std::string fit_solve = "compact";
+    /// Kernel of the 3-index integrals (P|mn) in RIJK::fillRows (Claude Generated, Nov 22 2026; docs/QM_RI_SETUP_2026-11.md
+    /// section 7): tables = Hermite tables per orbital shell pair and per auxiliary shell, directly in the output
+    /// (spherical) functions (default) | reference = pairBlock + transformAxis3 per block (the code up to Nov 2026). The
+    /// same formula in another summation order: the integrals agree to rounding, not bit for bit.
+    std::string kernel3c = "tables";
     /// Column-compact storage of the fitted RI-JK tensor (Claude Generated, Nov 19 2026; docs/QM_RI_COLCOMPACT_2026-11.md),
     /// exact: only the packed columns that are not identically zero (orbital shell pairs that pass the Schwarz screen for
     /// at least one auxiliary shell) are stored and streamed by the CPU J/K build. auto (default) = when at most 85 %
