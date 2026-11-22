@@ -40,6 +40,13 @@
 #                                    without the polish), Boys, 2 coordinates, limit 1e-6 Eh/Angstrom
 #   qm_ri_localk_repeat_polish_peo8  4 threads twice with the polish: SCF lines identical
 #   (qm_ri_localk_invalid also covers: gradient at tau 1e-5 returned with the polish, -qm.ri_k_polish without the switch warns)
+# Kernel work (Nov 22 2026, doc section 12): tile order of the compact columns, staging split by triangle, J summed in the
+# batches, in-place pair kernel. The keepall/select cases above check K and (new) J = sum_Q g_Q B^Q of the first local build.
+#   qm_ri_localk_select_uw           urea3-water8 (3D cluster: the common orbitals of a block pair are rarely one run, so
+#                                    the in-place pair kernel runs), tau 1e-5, blocks dropped: kernel vs the reference
+#                                    <= 1e-12, J vs the plain sum <= 1e-10
+#   qm_ri_localk_select_t3_peo8      PEO8, tau 1e-3 (far beyond any useful value; 11 % of the (aux group, AO block) pairs
+#                                    then keep no orbital at all): the J of blocks that are not staged, same limits
 # Not tested here (doc): timings, larger systems, other elements than H, C, N, O.
 # Run:  ctest -L qm_ri_localk --output-on-failure
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -56,6 +63,8 @@ if(Python3_Interpreter_FOUND)
         list(APPEND _rl_tests qm_ri_localk_default_${_case} qm_ri_localk_keepall_${_case})
     endforeach()
     add_test(NAME qm_ri_localk_select_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check select --tau 1e-4 --need-drop)
+    add_test(NAME qm_ri_localk_select_uw COMMAND ${_RL} --xyz ${_rl_uw} --check select --tau 1e-5 --need-drop)
+    add_test(NAME qm_ri_localk_select_t3_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check select --tau 1e-3 --need-drop)
     add_test(NAME qm_ri_localk_energy_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check energy --tau 1e-6)
     add_test(NAME qm_ri_localk_energy_t5_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check energy --tau 1e-5 --need-drop)
     add_test(NAME qm_ri_localk_b3lyp_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check energy --tau 1e-5 --method b3lyp)
@@ -81,7 +90,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME qm_ri_localk_repeat_polish_peo8 COMMAND ${_RL} --xyz ${_rl_peo8} --check repeat --tau 1e-5 --polish)
     list(APPEND _rl_tests qm_ri_localk_polish_peo8 qm_ri_localk_polish_pm_uw qm_ri_localk_polish_b3lyp_peo8 qm_ri_localk_fd_polish_uw
         qm_ri_localk_repeat_polish_peo8)
-    list(APPEND _rl_tests qm_ri_localk_select_peo8 qm_ri_localk_energy_peo8 qm_ri_localk_energy_t5_peo8 qm_ri_localk_b3lyp_peo8
+    list(APPEND _rl_tests qm_ri_localk_select_uw qm_ri_localk_select_t3_peo8 qm_ri_localk_select_peo8 qm_ri_localk_energy_peo8 qm_ri_localk_energy_t5_peo8 qm_ri_localk_b3lyp_peo8
         qm_ri_localk_tzvp_glc qm_ri_localk_cluster_uw qm_ri_localk_fd_uw qm_ri_localk_repeat_peo8 qm_ri_localk_threads_peo8 qm_ri_localk_invalid)
     set_tests_properties(${_rl_tests} PROPERTIES TIMEOUT 1800 LABELS "qm_ri_localk")
 endif()

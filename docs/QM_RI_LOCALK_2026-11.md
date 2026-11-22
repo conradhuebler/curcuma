@@ -61,6 +61,11 @@ scratchpad `.../scratchpad/p3/logs` (not durable).
 - **Nov 22, 2026, later (section 12)**: the default of `-qm.ri_k_loc` is `boys` (was `pm`); `-qm.ri_k_local` and
   `-qm.ri_k_polish` stay `false`. Sections 1-11 describe the code of their day: where they say "default `pm`" or run
   `-qm.ri_k_local true` without `-qm.ri_k_loc`, the orbitals were coefficient Pipek-Mezey.
+- **Nov 22, 2026, kernel work (section 12.2 onwards)**: exact changes of the local kernel (tile order of the stored
+  columns, one gather of L per block, J summed in the batches, in-place pair kernel): local build 1941 -> 1597 ms on
+  (H2O)40 and 1627 -> 1468 ms on C64H130; whole runs R = 0.798 on (H2O)40 (at the K1 limit, not clearly below it) and
+  0.552 on C64H130; same energies. The layout description of section 1 and the breakdown of 10.7 are superseded by
+  12.3-12.5; three statements of 10.1/10.7 about what limits the kernel were wrong (12.9).
 
 ## 1. What was built
 
@@ -1118,3 +1123,253 @@ Decision of the operator after section 10: Boys orbitals are the default of `-qm
   takes 82.9 s against 56.4 s unpolished and 116.0 s dense. The unpolished energy error at tau 1e-6 is <= 7.0e-10 Eh
   per atom (10.4) and the unpolished gradient within 1.0e-7 Eh/Angstrom of the dense one (11.2), inside K4 and K5.
   The polish is for gradients above tau 1e-6 or when the dense result itself is wanted.
+
+### 12.2 Step 1: kernel work on the local build, result in short
+
+- **(H2O)40 at tau 1e-6: R = 0.798 (31.7 s against 39.7 s exact, medians of n = 3 interleaved), from 0.884 with the code
+  of `b523a342` in the same rounds. That is at the K1 limit of 0.8, not clearly below it**: the walls are measured to
+  0.1 s, the three rounds give 0.789, 0.804 and 0.798. C64H130: R = 0.552 (55.0 s against 99.6 s; `b523a342` 0.566),
+  not slower. A local build takes 1597 ms instead of 1941 ms on (H2O)40 (-17.7 %) and 1468 instead of 1627 ms on
+  C64H130 (-9.8 %).
+- **Every change is exact**: the kept blocks, the sums they enter and the printed energies are those of `b523a342`
+  ((H2O)40 -10567.0531082999 Eh; C64H130 -8830.4646906673 / ...74 Eh, the last digit moves with the summation order);
+  the selection, tau and K6 are untouched. +0 iterations and |dE| <= 7.0e-10 Eh per atom against the dense RI-JK on
+  (H2O)40, C32H66, C64H130 and aaa-bglc.conf76; the finite-difference gate at tau 1e-6 holds on urea3-water8
+  (1.9e-8 Eh/Angstrom) and PEO8 (3.4e-8), limit 1e-6 (12.7).
+- **What paid** (12.4): the compact columns in tile order (the upper half of a block is then read in short contiguous
+  pieces), L gathered once per block instead of once per sub-block, J summed while the rows are staged (the J pass over
+  the whole tensor was 141 ms of a 1.92 s build), an in-place kernel for the block pairs whose common orbitals are not
+  one run (the copy in front of the GEMM was 5.8 of 15.0 thread-s), tiles of J in the pair loop, a lower cost per
+  sub-block. **What did not**: a staged copy (17 GB), panels of several groups (1.46 times the flops), prefetching, J
+  right after the dot product, other batch and chunk sizes.
+- **Memory**: peak RSS +0.21 to +0.31 GB on (H2O)40 (8.73-8.83 against 8.52 GB), +0.16 GB on C64H130 (13.91 against
+  13.75 GB), +0.27 GB on aaa-bglc.conf76 (15.43 against 15.16 GB): 64 J slots on the stored columns, and the K and J
+  slots now stay allocated between the builds of a selection.
+- **Corrections of lever 1** (12.3, 12.9): the rank update was limited by the copy of the common columns, not by its
+  24 x 24 result blocks; the staging cost of the upper triangle came from the storage ORDER, not from storing one
+  triangle; 141 of the "150 ms for slot sum, J pass and output" were the J pass.
+- **Not built** (12.9): aux atoms instead of aux groups (idea d); the two dense builds of a run with the switch
+  (2 x 3.0-3.1 s on (H2O)40, in the group order with 2.34 staged elements per stored one against 1.96 in the default
+  order) through the new X step.
+
+### 12.3 Where the time of a local build went, and what the profile of lever 1 had wrong
+
+Baseline = `b523a342` with `-qm.ri_k_loc boys`, (H2O)40, `CURCUMA_QM_RI_PROFILE=1`, thread seconds of the last local
+build summed over 24 threads (n = 1 per row; the first run after a pause is 5-8 % faster in every phase, see 12.9):
+g 1.54, staging 6.35, gather of L 4.60, X GEMM 13.08, copy into Z 1.03, rank update 15.04;
+batch region 1775 ms of wall time, then 148 ms for the slot sum, the J pass and the output.
+
+Three statements of section 10 were tested and do not hold as written (items 1-3); a fourth number is resolved (item 4):
+
+1. **"Copying the common columns is not what limits the rank update" (10.1): wrong.** With a timer around the copies:
+   5.8 of the 15.0 thread-s are the gather of the common columns of the two operands, the SYRK and GEMM calls themselves
+   run at 886 GF/s. A micro benchmark of MKL `dgemm` on 24 x 24 results with k = 360 gives 1100 GF/s with all 24 threads
+   busy: the small result blocks were never the problem, the copy in front of them was. (10.1 had replaced an
+   element-wise copy by a run-wise one, saw 531 -> 539 GF/s and concluded that the copy does not matter; it only showed
+   that the two copies cost the same.)
+2. **"Staging the upper triangle reads rows that have left the cache; larger batches make it worse" (10.2, 10.7):
+   half right.** The upper part is the expensive one (4.9 of 7.0 thread-s after the split of 12.4, lower part 1.8, zero
+   fill 0.3), but a batch of one fit row (the row then fits the L2 cache of a P core) still needs 4.5 thread-s, and a
+   software prefetch 4-32 pieces ahead brought 6.5 -> 6.1 only. With the sources replaced by a cache-resident dummy
+   (a timing probe with wrong numbers) the upper part takes 0.7 thread-s: the cost is the position of the data, one
+   short piece per later row at the distance of a whole row (46 000 pieces per fit row), not the copy and not the
+   batch size.
+3. **"The rank update is limited by its 24 x 24 result blocks" (10.7): not supported.** See item 1; tiling the pair loop
+   so that both operands stay in the L2 cache changed nothing while the gather was there (540-570 GF/s with tiles of
+   0.2-0.8 MB and without).
+4. **"0.15 s for the slot sum, the J pass and the output" (2, 10.7) is nearly all J pass**: slot sum 5.9 ms, J pass
+   140.8 ms, output 3.5 ms, plus 21.5 ms for allocating and zeroing the 64 K slots inside the batch region. The J pass
+   reads the whole tensor (7.1 GB) once more at 50 GB/s.
+
+### 12.4 What was built (one change per run, kept or dropped)
+
+Thread seconds of one local build of (H2O)40 (24 threads, n = 1 per row unless stated, profile runs); "kept" = in the
+committed code. Every kept change was checked against the plain reference of section 2 (`CURCUMA_QM_RI_LOCALK_CHECK=1`:
+max|K~ - K_ref| <= 1.4e-14 on PEO8 with group and atom blocks, tau 0 and 1e-4) and leaves the printed energy of
+(H2O)40 at -10567.0531082999 Eh.
+
+| idea (task letter) | what | measured | kept |
+|---|---|---|---|
+| (a) staged copy of the selected part | not built: on (H2O)40 every (aux group, AO block) pair has a kept orbital (1.000 of the pairs, 119 orbitals each on average), so the copy would be the whole tensor with both triangles and the staging zeros: 2 x 1.20 x 7.08 GB = 17 GB | K6 allows 0.5 GB | no |
+| (a') L gathered once per block instead of once per sub-block | the staged columns of the sub-blocks of a block are ordered so that every sub-block uses a prefix (sub-blocks sorted by column count, each takes the union of the ones before it); staging split into a lower part (stored runs) and a transposed upper part, two GEMMs per sub-block | gather of L 4.60 -> 2.75; staging 6.35 -> 6.95 (the split alone does not help, item 2 of 12.3); 1.20 staged per stored element as before | yes |
+| (d) X flops: cost of a sub-block in the cut | 0.5 n -> 0.1 n (a sub-block no longer costs a gather): 131 -> 195 sub-blocks | X flops 5.19e11 -> 5.05e11, X GEMM 13.2 -> 12.4; 0.02 n the same; minimum of 2 rows per sub-block: GEMM rate 977 -> 879 GF/s, slower | 0.1 n |
+| (d) aux atoms instead of aux groups | **not built, not measured** | - | - |
+| upper pieces grouped by shell, loop over the fit rows inside | constant copy length per group | staging 6.98 -> 6.25 (the second run on a cooler machine: its X GEMM rate was 1055 instead of 976 GF/s, so part of this is the machine) | yes |
+| software prefetch of the upper pieces | 4, 12, 32 pieces ahead (old layout) | staging 6.5 -> 6.1, dropped when the layout changed | no |
+| **tile order of the compact columns** | the stored elements of a pair of atom groups are contiguous (`makeColCompactTables`, only for a setup with the switch); all sub-blocks of a block staged before its GEMMs | staging 6.25 -> 5.2 (upper part 3.87 -> 2.3, lower 2.1 -> 2.45, zero fill 0.27 -> 0.46); the dense builds of the run are unchanged (selection build 3003 against 3011 ms, C64H130 8518 against 8478 ms) | yes |
+| (c) tiles of the pair loop, with the gather | tiles of 0.2 / 0.4 / 0.8 MB of kept X | rank update 543 / 546 / 560 GF/s against 539-570 without: nothing | no |
+| (b) panels of several groups with padded orbital sets | not built: counted on the selection of (H2O)40, panels of 2 / 3 / 4 neighbouring groups execute 1.46 / 1.73 / 1.95 times the rank flops and still copy 0.71 / 0.56 / 0.45 of the columns | flops alone cost more than the copy saves | no |
+| **(b') in-place pair kernel `lkPairUpdate`** | K[I, J] += Z_I[:, common] Z_J[:, common]^T from the columns as they lie: 12 x 4 tiles of the result in registers (AVX2 + FMA), common columns in slices of 64 | all pairs: rank update 15.0 -> 13.6 on (H2O)40, but 13.2 -> 14.0 on C64H130. Rule kept: the kernel only for pairs whose common orbitals are not one run in both lists (they would need the copy); (H2O)40 13.6, C64H130 13.2 | yes |
+| (c) tiles of J in the pair loop, with the in-place kernel | none / 0.2 / 0.5 / 1 MB | 13.8 / 13.3 / 12.9 / 12.7 on (H2O)40; C64H130 13.0-13.2 with and without | 1 MB |
+| J inside the batches, after the dot product | g_q, then J_slot += g_q B^q on the row just read | J pass 141 -> 2 ms, but g 1.35 -> 3.84 and rank update 13.3 -> 14.7 thread-s: slower in total | no |
+| **J inside the lower staging loop** | every stored element is copied there exactly once; the K/J slot of a batch is taken at its start; blocks without a kept orbital add their rows directly | J pass 141 -> 2 ms of wall time; lower staging 2.45 -> 3.0-3.35 | yes |
+| slots kept between builds, only the lower triangle zeroed | 64 K slots and 64 J slots allocated once per selection | slot zero 21.5-24.6 -> 9.7 ms ((H2O)40), 45 -> 21 ms (C64H130) | yes |
+| (e) fit rows per X batch | 4 / 6 / 8 with the tile order; 2 against 4 before it | 4 / 6 / 8: gather of L 2.9 / 1.9 / 1.7, staging 5.2 / 5.7 / 6.7, local build 1758 / 1764 / 1853 ms; 2 against 4 (before the tile order): gather 3.9 against 2.9, staging 6.7 against 7.0, local build 1857 against 1757 ms | 4 |
+| (e) chunk of the rank update | 1 / 2 / 3 / 4 fit rows (1, 2, 3, 4 MB of kept X) | rank update 18.1 / 15.1 / 13.6 / 14.5 | 3 MB |
+
+Not a change of the kernel but of its report: the profile line now splits the staging (zero fill, lower part with J,
+upper part) and names the slot zeroing.
+
+### 12.5 The local build before and after
+
+`CURCUMA_QM_RI_PROFILE=1`, last local build of a run, thread seconds summed over 24 threads, wall in ms; n = 1 per row
+(the baseline row of (H2O)40 reproduces 10.7; the final rows were run after the campaign of 12.6). "tail" = slot sums,
+J pass (baseline only) and output.
+
+| system | binary | g | staging (zero fill / lower / upper) | gather L | X GEMM (flops, GF/s) | copy | rank update (GF/s) | slot zero ms | batch region ms | tail ms | kernel ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| (H2O)40 | `b523a342` | 1.54 | 6.35 | 4.60 | 13.08 (5.19e11, 953) | 1.03 | 15.04 (539), of it 5.8 copy | 21.5 | 1775 | 148 | 1922 |
+| (H2O)40 | final | 1.53 | 6.09 (0.47 / 3.24 with J / 2.38) | 2.92 | 13.07 (5.05e11, 927) | 0.92 | 12.75 (636) | 9.7 | 1577 | 12 | 1589 |
+| C64H130 | `b523a342` | 3.42 | 6.62 | 1.13 | 7.32 (3.14e11, 1030) | 0.91 | 12.16 (445) | not measured | 1368 | 234 | 1602 |
+| C64H130 | final | 3.68 (with the J of the unstaged blocks) | 7.11 (0.38 / 3.36 with J / 3.37) | 0.97 | 7.32 (3.03e11, 992) | 0.99 | 13.16 (411) | 21.3 | 1416 | 24 | 1440 |
+
+(The slot zero of the (H2O)40 baseline row and the 5.8 thread-s of the copy are from separate runs with extra timers;
+the copy timer of the baseline is not in the committed code.)
+
+- (H2O)40: 344 ms less per kernel call: 136 ms in the tail (J pass), the rest in the batch region (gather of L -1.7,
+  rank update -2.3, staging -0.3 thread-s although it now carries J; the two GEMMs of a sub-block run 3 % below the
+  rate of the single one).
+- C64H130: the batch region is 48 ms SLOWER (rank update +1.0 thread-s, staging +0.5 with J in it), the tail 210 ms
+  shorter: the gain on the chain is the J pass alone. The rank update does not gain there: with the copy and a GEMM for
+  every pair it took 12.9-13.2 thread-s in the new layout (2.6 of it copy), with the in-place kernel for every pair
+  14.0, with the kept rule 13.2; why all three are above the 12.2 of `b523a342` was not traced.
+- **Remaining thread seconds of a (H2O)40 build** (37.3 in total): X GEMM 13.1 (35 %), rank update 12.7 (34 %), staging
+  6.1 (16 %), gather of L 2.9, g 1.5, copy 0.9. The X GEMMs run at the dgemm rate; the rank update at 636 GF/s against
+  the 1100 GF/s of an isolated 24 x 24 x 360 dgemm with all threads busy.
+
+### 12.6 Wall time, interleaved (K1)
+
+Whole `curcuma -sp` runs, HF/def2-SVP, `-threads 24`, no `CURCUMA_*` variable, rounds of exact (final binary) / dense
+RI-JK (final binary) / local with the binary of `b523a342` built in the same tree (`-qm.ri_k_loc boys`) / local with the
+final binary (default = `boys`); n = 3, medians, R = wall / wall(exact). The busiest process at the start of every round
+was below 2 % CPU; "load" = 1-minute average at the start (the tail of the run before).
+
+| system | variant | wall s (three rounds) | load at start | median s | R | iterations | builds: average ms | local build ms | kept blocks / X / rank % | dE Eh (per atom) | peak RSS GB |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| (H2O)40 | exact | 40.2, 39.7, 39.7 | 8.2, 20.0, 21.0 | 39.7 | 1.000 | 12 | - | - | - | - | 1.2-1.3 |
+| | dense RI-JK | 42.8, 42.7, 42.7 | 16.6, 18.7, 22.5 | 42.7 | 1.076 | 11 | 2788, 2781, 2785 | - | - | 0 | 8.34-8.36 |
+| | local, `b523a342` | 35.0, 35.1, 35.1 | 19.0, 19.8, 22.4 | 35.1 | 0.884 | 11 | 2153, 2154, 2153 | 1940, 1943, 1941 | 59.6 / 32.7 / 40.5 | -2.60e-08 (2.2e-10) | 8.52 |
+| | **local, final** | 31.7, 31.9, 31.7 | 19.7, 20.5, 21.8 | 31.7 | **0.798** | 11 | 1868, 1874, 1870 | 1594, 1600, 1598 | 59.6 / 31.8 / 40.5 | -2.60e-08 (2.2e-10) | 8.73-8.83 |
+| C64H130 | exact | 98.7, 99.7, 99.6 | 17.8, 18.8, 21.2 | 99.6 | 1.000 | 10 | - | - | - | - | 2.4-2.5 |
+| | dense RI-JK | 116.0, 116.1, 116.4 | 21.3, 22.9, 20.4 | 116.1 | 1.166 | 10 | 8332, 8329, 8338 | - | - | 0 | 13.65 |
+| | local, `b523a342` | 56.5, 56.1, 56.4 | 22.1, 22.3, 23.6 | 56.4 | 0.566 | 10 | 2888, 2880, 2884 | 1632, 1624, 1627 | 20.2 / 16.0 / 5.1 | -1.52e-08 (7.8e-11) | 13.75 |
+| | **local, final** | 55.0, 55.0, 55.3 | 20.2, 20.7, 22.7 | 55.0 | **0.552** | 10 | 2760, 2756, 2763 | 1469, 1466, 1469 | 20.2 / 15.4 / 5.1 | -1.53e-08 (7.9e-11) | 13.91 |
+
+- **(H2O)40: R = 0.798.** The limit of K1 is 0.8; with walls to 0.1 s the ratio is known to about +-0.004 and the
+  three rounds give 0.789 (the first exact run started on a machine at load 8 and took 40.2 s), 0.804 and 0.798. The
+  statement is "at the limit", not "below it". Against the dense RI-JK the run takes 0.74 of the time.
+- **C64H130: R = 0.552**, 1.4 s faster than before (0.566). The exact and dense numbers reproduce the earlier
+  campaigns (39.9 / 99.8 s exact in 10.3, 42.5 / 116.0 s dense in 11.5).
+- The X flops fall from 32.7 to 31.8 % ((H2O)40) and from 16.0 to 15.4 % (C64H130) by the lower sub-block cost; blocks,
+  rank flops and energies are unchanged.
+- Peak RSS: +0.21 to +0.31 GB and +0.16 GB against the local run before (K6: within 0.5 GB), +0.4 to +0.5 GB and
+  +0.26 GB against the dense RI-JK.
+- **Options that were NOT taken** (each would be a separate decision): tau 1e-5 gives 0.76 before this work (10.3) but
+  its gradient is refused without the polish; `-qm.ri_k_select_iter 1` gave 0.88 against 0.92 on (H2O)40 and loses on
+  C64H130 (10.3); K6 was not relaxed.
+
+### 12.7 Accuracy, iterations and the finite-difference gate
+
+Final binary, 24 threads, default `boys`, tau 1e-6, n = 1 per row ((H2O)40 and C64H130: the three rounds of 12.6
+print the same digits). "dense" = the same binary without the switch.
+
+| system | atoms | iterations (dense) | E - E(dense) Eh | per atom | blocks kept / X / rank % | local build ms (`b523a342`) | wall s local / dense |
+|---|---|---|---|---|---|---|---|
+| (H2O)40 | 120 | 11 (11) | -2.60e-08 | 2.2e-10 | 59.6 / 31.8 / 40.5 | 1597 (1941) | 31.7 / 42.7 |
+| C32H66 | 98 | 10 (10) | -1.18e-08 | 1.2e-10 | 44.0 / 34.1 / 22.2 | 332 (402 in 10.4, not re-run) | 8.2 / 11.1 |
+| C64H130 | 194 | 10 (10) | -1.53e-08 | 7.9e-11 | 20.2 / 15.4 / 5.1 | 1468 (1627) | 55.0 / 116.1 |
+| aaa-bglc.conf76 | 117 | 14 (14) | +8.23e-08 | 7.0e-10 | 71.0 / 46.1 / 54.1 | 3785 (4079) | 79.6 / 83.6 |
+
+- K3: +0 iterations on the four systems. K4: |dE| <= 7.0e-10 Eh per atom (limit 5e-7). The energy differences are those
+  of lever 1 with Boys (10.3, 10.4) to the printed digit, as they must be for exact changes of the kernel; C64H130 moves
+  by 1e-10 Eh in the last digit (-1.52e-08 before).
+- aaa-bglc.conf76: the "not worth it" rule runs local builds, as with Boys before (its constants were not changed);
+  the run with the `b523a342` binary took 83.3 s in the same session, the dense RI-JK 83.6 s, the final binary 79.6 s:
+  the compact host-guest complex now gains 5 % against the dense RI-JK (n = 1).
+- **Finite-difference gate (K5)**, the protocol of section 5 (`-dump_gradient` against the four-point difference of the
+  energies of displaced gradient runs, h = 1e-3 Angstrom, each displaced run with its own selection,
+  `CURCUMA_QM_RI_LOCALK_FORCE=1`), 24 threads, six coordinates each, tau 1e-6, `boys`:
+
+  | system | blocks kept % | max \|analytic - FD\| Eh/Angstrom | lever 1 (10.5) | limit 1e-6 |
+  |---|---|---|---|---|
+  | urea3-water8 (48 atoms) | 88.9 | 1.93e-08 | 1.66e-08 | met |
+  | PEO8 (58 atoms) | 89.9 | 3.37e-08 | 2.76e-08 | met |
+
+  The deviations are of the size of lever 1; the six values per system are not identical to the earlier ones because
+  the sums of the kernel are formed in another order (rounding at 1e-14 in K) and the difference quotient amplifies
+  energy differences of 1e-11 Eh by 1e3.
+
+### 12.8 Verification
+
+- **Default unchanged**: the printed SCF lines and `E_elec` of `-method hf -qm.ri jk` without the switch on (H2O)20,
+  C16H34 and C8H18 have the same md5 in the final binary and in the build of `b523a342` (`b4d112ee...`, `584ac14e...`,
+  `98b38aaa...`, as in 12.1). The tile order is taken only when `makeColCompactTables` is called with the atom groups,
+  which `setup()` does only with `-qm.ri_k_local true`; the default call builds the same tables as before (the
+  unchanged loop, now in the `!shell_unit` branch).
+- **Kernel against the plain reference** (`CURCUMA_QM_RI_LOCALK_CHECK=1`, section 2: dense X of every fit row, unselected
+  blocks set to zero, X X^T summed; an implementation independent of the kernel): PEO8, group and atom blocks, tau 0
+  and 1e-4: max|K~ - K_ref| 1.2e-14 .. 1.4e-14 (max|K| 9.8), max|g - g_dense| 7.3e-14. New in the check: J on the stored
+  columns against sum_Q g_Q B^Q in one plain loop: max|J - J_ref| 2.3e-13 at max|J| 45.6 (PEO8, tau 1e-4, 56 % of the
+  blocks dropped). The J of blocks that are not staged (no kept orbital for the aux group) needs a selection in which
+  such blocks exist: at tau 1e-6 neither (H2O)40 nor C32H66 has one (every (aux group, AO block) pair keeps an orbital;
+  counted on the block maxima), PEO8 has 0.2 % at tau 1e-4 and 11 % at 1e-3, C32H66 29 % at 1e-3. Checked there:
+  C32H66 at tau 1e-3 max|J - J_ref| 1.8e-13 (max|J| 32.1), max|K~ - K_ref| 1.3e-14.
+- **ctest**: `qm_ri_localk` has 28 cases: the 26 of 12.1, `qm_ri_localk_select_uw` (urea3-water8, tau 1e-5: a 3D
+  cluster, where the in-place pair kernel runs) and `qm_ri_localk_select_t3_peo8` (tau 1e-3, for the J of blocks that
+  are not staged; added after the full run below and run on its own: passed); `keepall` and `select` cases now also require max|J - J_ref| <= 1e-10.
+  The existing `repeat` (two runs at 4 threads print identical SCF lines) and `threads` cases (1, 3, 8 against 4 threads,
+  |dE| <= 1e-9 Eh) cover the new slot order. Full `ctest -j8` on the final code (CPU-only build in a directory named
+  `release`, python of `~/.venvs/qmref`; 1657 tests run, 3 disabled): 4 failed, none of them a QM test and all four
+  known: `xtb_cpscf`, `gfnff_charge_groups`, `cli_deltaml_04_label_consistency` and `cli_confsearch_05_seed_cold_bias`
+  (fails in CPU-only builds, sections 7, 10.6, 11.8). `cli_gfnff_06_eeq_solver_control` and
+  `cli_gfnff_09_farfield_shortcut` passed; `hbond_energies_cuda` is not part of this build. Within that run the subset
+  `qm_ri|qm_uhf|qm_hf|method_catalog`: 231 of 231 passed (27 `qm_ri_localk`).
+- The binary of the timing campaign is the binary of the test run (same md5); the committed code differs from it in one
+  comment of `qm_ri.cpp` (the batch-size numbers), after which the tree was rebuilt and `ctest -L qm_ri_localk` repeated
+  (27 of 27 passed, then the 28th case alone).
+
+### 12.9 Contradictions, not tested, raw data
+
+Contradictions with earlier sections and with the task text of this step:
+
+1. **10.1: "this copy is not what limits the rate" (rank update).** Wrong: 5.8 of 15.0 thread-s were the copy (12.3).
+2. **10.7, table row "rank-update rate: result blocks of 24 x 24 with 200-column operands".** Not the cause: MKL runs
+   that shape at 1100 GF/s. The remaining distance to that rate (636 GF/s now) was not traced.
+3. **10.7: "staging + gather are the price of the layout that K6 asked for" and "caching the gathered L would cost 70
+   MB per thread".** The gather is halved without any cache (one gather per block, prefix-ordered columns), and the
+   cost of the upper triangle came from the order of the stored columns, not from storing one triangle: tile order
+   removes most of it at no memory.
+4. **10.7: "R = 0.8 needs a local build of 1.46 s".** With the setup of lever 2 (1.6 s shorter) R = 0.798 is reached at
+   1.60 s per local build.
+5. **10.7: "No single item closes the gap ... kernel work whose rate is not known".** The sum of the items of 12.4 did,
+   to the limit and not beyond it.
+6. **Sections 2 and 10.7: "0.15 s in the slot sum, the J pass and the output, as the dense build does".** 141 ms of it
+   were the J pass; the dense kernel still has that pass (not changed here: default path).
+7. **Task text, idea (b): "atom-level flops with group-size panels".** Counted on the selection of (H2O)40: padding the
+   orbital sets of 2-4 neighbouring groups to a common panel costs 1.46-1.95 times the rank flops (the orbital sets of
+   neighbouring molecules differ more than the model assumed). What paid instead is dropping the copy.
+8. **Task text, idea (a): "the selected fraction is ~33 % of X flops, a staged copy of the kept blocks may fit".** The
+   staged rows do not depend on the orbital selection: every (aux group, AO block) pair of (H2O)40 has a kept orbital.
+9. **10.4: aaa-bglc.conf76 "gains nothing against the dense RI-JK (86.6 against 86.8 s)".** Now 79.6 against 83.6 s (n = 1).
+
+Not tested:
+
+- **The plain-loop variant of `lkPairUpdate`** (builds without AVX2 and FMA): compiled out on this machine, never run.
+- Any CPU, BLAS or thread count other than this machine at 24 threads for the timings. The constants (sub-block cost
+  0.1 n, slices of 64 columns, tiles of 1 MB, 3 MB chunks, batches of 4 rows) were chosen on (H2O)40 and checked on
+  C64H130 only; the two factors of the "not worth it" rule (0.55 and 0.63, section 1) were NOT re-measured although
+  the kernel rates changed (the X step now reaches 527 GF/s all-in against 497, the rank update 636 against 539 on
+  (H2O)40): the rule is now conservative, it may send a system to the dense kernel that would gain.
+- def2-TZVP and any basis with larger groups (the in-place kernel was run on blocks of 5, 14, 24 and 29 functions).
+- Aux atoms instead of aux groups (idea d): not built. The dense builds of a run with the switch through the new X
+  step: not built (estimate from the flop counts, not a measurement: 0.3 s per dense build on (H2O)40).
+- b3lyp timings; `pm`, `pm_mulliken`, `cholesky` and atom blocks were only run in ctest (correctness), not timed.
+- Timings n = 3 for the two systems of 12.6, n = 1 for every row of 12.4, 12.5 and 12.7. The first run after a pause is
+  5-8 % faster in every phase (frequency), which is as large as several of the single steps of 12.4: the steps were
+  judged by their phase (thread seconds of the changed phase against the unchanged ones of the same run), the sum by
+  the interleaved campaign of 12.6.
+- Gradient and optimisation behaviour beyond the finite-difference gate of 12.7 (the gradient code is unchanged; it
+  reads the tensor through `tensorRows()`/`unpackRow()`, which do not depend on the column order).
+
+Raw data: session scratchpad `.../scratchpad/k1/` (`camp_w40.out`, `camp_c64.out`, `post.out`, `fd_uw.out`, `fd_peo8.out`,
+`ident.out`, `ident_final.out`, `logs/`), not durable.

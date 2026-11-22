@@ -32,7 +32,11 @@
 
 #include <algorithm>
 #include <array>
+#if defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
 #include <atomic>
+#include <numeric>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -1207,19 +1211,30 @@ struct RIJK::ColCompact {
 // I = the functions of one atom group (the unit of the selection). The stored columns are sparse INSIDE a pair of
 // blocks (tight functions pair with few others; on (H2O)40 every pair of molecules has a stored column, but only
 // 42 % of the columns are stored), so the X step works on row sub-blocks s of a block (rows with similar column
-// sets): R(s) = one kernel range per column block that covers the partners of the rows of s, kc = their total length.
-// Orbitals are sorted by their centroid in kernel order. Per batch = up to kBatchRows fit rows of ONE aux group G:
-//   per (I, s):  Lg = L[R(s), O_GI]  gathered once for the batch (kc x |O_GI|)
-//                S1 (kc x c w_s): column (q, i) = the FULL row B^q(row i of s, R(s)) for c fit rows at a time: the lower
-//                half from the stored runs, the upper half in short pieces from the rows below (index tables), so
-//                the single stored triangle serves both and no transposed second product is needed
-//                T ((q, i) x O_GI) = S1^T Lg   (one GEMM), copied into Z
+// sets). Orbitals are sorted by their centroid in kernel order. The kernel as of Nov 22 2026 (doc section 12):
+//   compact columns   in TILE order (makeColCompactTables): the stored elements (rows of group U, columns of group
+//                     V <= U) are contiguous. A stored element (k, m), k > m, is needed twice per build: in the row
+//                     of k (lower part of its block) and in the row of m (upper part of that block); in tile order
+//                     both are short contiguous reads.
+//   per batch = up to kBatchRows fit rows of ONE aux group G, and per block I with a kept orbital:
+//     Llo, Lup    the rows of L of the staged columns of I, gathered ONCE per block, columns O_GI: lower part
+//                 (kappa in a block J <= I) and upper part (J > I), each ordered so that every sub-block of I uses a
+//                 PREFIX (the sub-blocks sorted by their column count, each takes the union of the ones before it)
+//     per c fit rows, all sub-blocks s of I staged at once:
+//       Slo (kcLo x c w_s): column (q, i) = the lower part of row i of B^q, copied from its stored runs; the same
+//                 loop adds g_q B^q to the J slot of the batch (every stored element passes here exactly once)
+//       Sup (c w_s x kcUp): the upper part, TRANSPOSED: the stored elements (kappa, rows of s) of a later row kappa are
+//                 contiguous along the rows of s, so both parts are filled by plain copies
+//       T ((q, i) x O_GI) = Slo^T Llo[0 : kcLo] + Sup Lup[0 : kcUp]   (two GEMMs), copied into Z
 // Z is kept per chunk of cnt fit rows (kept X of a chunk about 3 MB). Z_I of a chunk holds the kept X of block I: element
 // (i; o, q) at (o cnt + q) w + i, the (w x |O| cnt) operand of the rank update:
-//   K[I, I] += Z_I Z_I^T (SYRK),   K[I, J] += Z_I[:, common] Z_J[:, common]^T (GEMM)   for J < I, common = O_GI n O_GJ
-// written straight into the K slot of the batch (the 64 fixed slots of buildStoredBlocked: K is independent of the
-// thread count for equal inputs). No per-(G, i) result is scattered into an n x n accumulator (the P2 harness lost
-// half its rate there): each K tile receives |common| cnt products per touch, as in the dense tiled update.
+//   K[I, I] += Z_I Z_I^T (SYRK),   K[I, J] += Z_I[:, common] Z_J[:, common]^T   for J < I, common = O_GI n O_GJ
+// The common orbitals are a run in both lists (one GEMM on the columns as they lie; the usual case on a chain) or not
+// (a 3D cluster: 14 runs per pair on (H2O)40); then lkPairUpdate forms the product from the columns in place, a BLAS
+// call would need a copy of both operands (measured: 58 % on top of the GEMM time). The pairs are visited by tiles of J.
+// Everything of a batch goes into the K and J slot of the batch (the 64 fixed slots of buildStoredBlocked, taken
+// at the start of the batch in a fixed order per slot: K and J are independent of the thread count for equal inputs).
+// No per-(G, i) result is scattered into an n x n accumulator (the P2 harness lost half its rate there).
 //
 // Lever 1 (Claude Generated, Nov 21 2026; doc section 10): how tight the selection is.
 //   -qm.ri_k_loc     the rotation of the Cholesky factor in the selection build: boys (default since Nov 22 2026) |
@@ -1247,24 +1262,37 @@ struct RIJK::LocalK {
     int ns = 0;
     std::vector<int> sb0, sub_block; ///< ns + 1 first kernel rows; block of each sub-block
     std::vector<int> bsub;           ///< nb + 1: sub-blocks of each block
-    std::vector<int> skc;            ///< staged columns of each sub-block
-    /// Staging tables: the full row of B^q is staged from the single stored triangle. Per kernel row: its stored
-    /// lower-triangle runs, cut at the block boundaries (dst position in the staged column, source column in the compact
-    /// row, length).
+    std::vector<int> skc;            ///< staged columns of each sub-block (skcLo + skcUp)
+    /// Staging (Nov 22 2026, doc section 12: split by triangle, the factor gathered once per block). The staged
+    /// columns of the sub-blocks of a block I are ORDERED so that every sub-block uses a prefix: the sub-blocks are
+    /// sorted by their column count and each takes the union of the column ranges of the ones before it (tiers). The
+    /// rows of L are gathered once per batch and block in that order, in two parts:
+    ///   lower part  kappa < b0[I + 1] (column blocks J <= I): the stored runs of the rows of the sub-block (contiguous
+    ///               along kappa) plus, inside the diagonal block, the mirrored elements of later rows
+    ///   upper part  kappa >= b0[I + 1]: the stored elements (kappa, rows of the sub-block), which are contiguous
+    ///               along the ROWS of the sub-block; staged transposed, so that both parts are filled by plain copies
+    /// skcLo/skcUp: prefix lengths of the sub-block; bkcLo/bkcUp: rows of the gathered factor of a block.
+    std::vector<int> skcLo, skcUp, bkcLo, bkcUp;
+    std::vector<Eigen::Index> bstage;  ///< per block: staged doubles of all its sub-blocks for one fit row
+    /// per kernel row: its stored lower-triangle runs, cut where the position in the lower part is not consecutive
+    /// (position in the lower part, source column in the compact row, length)
     std::vector<int> segptr, seg_dst, seg_len;
     std::vector<Eigen::Index> seg_src;
-    /// per sub-block s: upper pieces, one per run of a later row k that covers rows [sb0[s] + i0, .. + len) of s: the len
-    /// consecutive stored elements (k, row) go to staged position dst of the columns i0 .. i0 + len (ascending in k, so
-    /// the compact row is read front to back)
+    /// per sub-block s: pieces of later rows k. dg (k in the same block): the len stored elements (k, row) go to the
+    /// lower part, position dst of the staged rows i0 .. i0 + len (one element per staged row). us (k in a later
+    /// block): the same elements go to the upper part, column dst, rows i0 .. i0 + len (one copy). Ascending in k.
+    std::vector<int> dgptr, dg_dst, dg_i0, dg_len;
+    std::vector<Eigen::Index> dg_src;
     std::vector<int> usptr, us_dst, us_i0, us_len;
     std::vector<Eigen::Index> us_src;
-    /// CSR over s: the staged ranges as (first kernel row, length), one per column block with a partner, in staged
-    /// order (their lengths sum to skc[s]): the gather list of L, copied range by range (Nov 21 2026, lever 1: gather
-    /// 5.3 -> 4.6 thread-s per build on (H2O)40 against the element-wise index gather; same values)
-    std::vector<int> sxptr, sx_lo, sx_len;
+    /// us pieces of consecutive later rows with the same (i0, len) and consecutive columns form a group (the rows of
+    /// one shell): ugptr CSR over s, ug_first = first piece, ug_n = pieces. The copy loop then has a constant length.
+    std::vector<int> ugptr, ug_first, ug_n;
+    /// CSR over the blocks: the rows of L of the lower and of the upper part as (first kernel row, length), in the
+    /// order of the staged positions
+    std::vector<int> glptr, gl_lo, gl_len, guptr, gu_lo, gu_len;
     double staged_per_stored = 0.0;  ///< staged elements / stored elements (both triangles)
-    Eigen::Index max_stage = 0;      ///< largest kc w
-    int max_kc = 0, max_w = 0;
+    int max_kcLo = 0, max_kcUp = 0, max_w = 0;
     std::vector<std::vector<int>> grows;    ///< fit rows of each aux group
     std::vector<int> row_group;             ///< fit row -> group
     std::vector<std::vector<int>> atom_aos; ///< active functions per atom (localisation)
@@ -1280,13 +1308,18 @@ struct RIJK::LocalK {
         std::vector<int> pptr;              ///< nb + 1: pairs (I, J < I) with a common orbital, per I
         std::vector<Pair> pairs;
         std::vector<int> posI, posJ;
-        int max_common = 0, max_o = 0;
+        int max_o = 0;
+        std::vector<int> tile;              ///< tiles of J in the rank update: blocks [tile[t], tile[t + 1]) (Nov 22 2026)
     };
     std::vector<Group> groups;
     std::vector<std::array<int, 3>> batches;  ///< (group, first index into grows[group], rows)
     std::vector<std::vector<float>> rec;      ///< selection build: per thread, w[(G nb + M) r + i]
+    /// Accumulator slots of the local builds (64 fixed slots: K n x n, J on the stored columns), kept between the builds
+    /// of a selection so that they are allocated once (Nov 22 2026)
+    std::vector<Eigen::MatrixXd> Kt;
+    std::vector<double> Jt;
     Eigen::Index max_z = 0;                   ///< largest Z arena of a batch (doubles)
-    int max_cnt = 1, max_common = 0, max_o = 0, max_batch = 1;
+    int max_o = 0, max_batch = 1;
     // statistics of the selection and counters since the last takeLocalKStats()
     double f_blocks = 0, f_x = 0, f_rank = 0, x_flops = 0, rank_flops = 0, table_mb = 0;
     double f_elem = 0;               ///< kept elements of X / all elements (comparable between group and atom blocks)
@@ -2327,15 +2360,22 @@ std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pa
     // 2. Kernel order of the functions; row blocks = runs of whole shells with at least kBlockRows functions
     cc->perm.assign((size_t)n, -1);
     cc->iperm.assign((size_t)n, -1);
+    int cc_last_shell = 0;
     std::vector<int> bstart{ 0 };
+    // row_unit (local RI-K only): rank of the unit of each kernel row; the units are contiguous in kernel order
+    std::vector<int> row_unit(shell_unit ? (size_t)n : 0), unit_row0;
     int mu = 0;
     for (int A : order) {
+        if (shell_unit && (unit_row0.empty() || (*shell_unit)[(size_t)A] != (*shell_unit)[(size_t)cc_last_shell])) unit_row0.push_back(mu);
+        cc_last_shell = A;
         for (int a = 0; a < width[A]; ++a) {
+            if (shell_unit) row_unit[(size_t)mu] = (int)unit_row0.size() - 1;
             cc->perm[first[A] + a] = mu;
             cc->iperm[mu++] = first[A] + a;
         }
         if (mu - bstart.back() >= kBlockRows) bstart.push_back(mu);
     }
+    unit_row0.push_back(n);
     bool covered = mu == n;
     for (int m = 0; m < n && covered; ++m) covered = cc->perm[m] >= 0;
     if (!covered) throw std::logic_error("RI column-compact: the orbital shells do not cover the active basis");
@@ -2346,26 +2386,70 @@ std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pa
         for (int k = 0; k <= m; ++k)
             if (colnz[(size_t)m * (m + 1) / 2 + k]) nzk[(size_t)pairIndex(cc->perm[m], cc->perm[k])] = 1;
     cc->runptr.assign((size_t)n + 1, 0);
-    for (int row = 0; row < n; ++row) {
-        const unsigned char* nz = nzk.data() + (size_t)row * (row + 1) / 2;
-        for (int k = 0; k <= row;) {
-            if (!nz[k]) {
-                ++k;
-                continue;
+    if (!shell_unit) {
+        for (int row = 0; row < n; ++row) {
+            const unsigned char* nz = nzk.data() + (size_t)row * (row + 1) / 2;
+            for (int k = 0; k <= row;) {
+                if (!nz[k]) {
+                    ++k;
+                    continue;
+                }
+                const int k0 = k;
+                while (k <= row && nz[k]) {
+                    const int a = cc->iperm[row], b = cc->iperm[k];
+                    cc->cm.push_back(std::max(a, b));
+                    cc->ck.push_back(std::min(a, b));
+                    ++k;
+                }
+                cc->run_k.push_back(k0);
+                cc->run_len.push_back(k - k0);
+                cc->run_src.push_back(cc->nnz);
+                cc->nnz += k - k0;
             }
-            const int k0 = k;
-            while (k <= row && nz[k]) {
-                const int a = cc->iperm[row], b = cc->iperm[k];
-                cc->cm.push_back(std::max(a, b));
-                cc->ck.push_back(std::min(a, b));
-                ++k;
-            }
-            cc->run_k.push_back(k0);
-            cc->run_len.push_back(k - k0);
-            cc->run_src.push_back(cc->nnz);
-            cc->nnz += k - k0;
+            cc->runptr[(size_t)row + 1] = (int)cc->run_k.size();
         }
-        cc->runptr[(size_t)row + 1] = (int)cc->run_k.size();
+    } else {
+        // Local RI-K (Claude Generated, Nov 22 2026; docs/QM_RI_LOCALK_2026-11.md section 12): the same runs, cut at the
+        // unit boundaries, and the compact columns in TILE order: all stored elements (rows of unit U, columns of unit
+        // V <= U) are contiguous, row by row, U ascending, then V ascending. The local kernel reads the elements of a
+        // tile twice (as the lower part of the rows of U and as the upper part of the rows of V); in tile order both
+        // are short contiguous reads instead of one piece per row at the distance of a whole row. Every consumer
+        // reads through run_src or (cm, ck), so the order is free; the values of the tensor are the same.
+        for (int row = 0; row < n; ++row) {
+            const unsigned char* nz = nzk.data() + (size_t)row * (row + 1) / 2;
+            for (int k = 0; k <= row;) {
+                if (!nz[k]) {
+                    ++k;
+                    continue;
+                }
+                const int k0 = k;
+                while (k <= row && nz[k] && row_unit[(size_t)k] == row_unit[(size_t)k0]) ++k;
+                cc->run_k.push_back(k0);
+                cc->run_len.push_back(k - k0);
+                cc->run_src.push_back(0);
+            }
+            cc->runptr[(size_t)row + 1] = (int)cc->run_k.size();
+        }
+        std::vector<int> cur((size_t)n);
+        for (int U = 0; U + 1 < (int)unit_row0.size(); ++U) {
+            const int u0 = unit_row0[(size_t)U], u1 = unit_row0[(size_t)U + 1];
+            for (int row = u0; row < u1; ++row) cur[(size_t)row] = cc->runptr[(size_t)row];
+            for (int V = 0; V <= U; ++V)
+                for (int row = u0; row < u1; ++row)
+                    for (int& t = cur[(size_t)row]; t < cc->runptr[(size_t)row + 1] && row_unit[(size_t)cc->run_k[(size_t)t]] == V; ++t) {
+                        cc->run_src[(size_t)t] = cc->nnz;
+                        cc->nnz += cc->run_len[(size_t)t];
+                    }
+        }
+        cc->cm.resize((size_t)cc->nnz);
+        cc->ck.resize((size_t)cc->nnz);
+        for (int row = 0; row < n; ++row)
+            for (int t = cc->runptr[(size_t)row]; t < cc->runptr[(size_t)row + 1]; ++t)
+                for (int j = 0; j < cc->run_len[(size_t)t]; ++j) {
+                    const int a = cc->iperm[(size_t)row], b = cc->iperm[(size_t)(cc->run_k[(size_t)t] + j)];
+                    cc->cm[(size_t)(cc->run_src[(size_t)t] + j)] = std::max(a, b);
+                    cc->ck[(size_t)(cc->run_src[(size_t)t] + j)] = std::min(a, b);
+                }
     }
     // 3b. -qm.ri_row_blocks band (Claude Generated, Nov 20 2026; docs/QM_RI_RANKUPDATE_2026-11.md): the fixed blocks mix rows
     //     with a short band (tight shells) and rows with a long one (diffuse shells); the block is staged from the
@@ -4018,12 +4102,12 @@ void RIJK::setupLocalK(const std::vector<int>& ao_atom, const std::vector<int>& 
                 touch(k, m);
             }
     // Row sub-blocks: the rows of a block are sorted by reach; cuts by dynamic programming, minimising the staged
-    // elements  sum_s w_s kc_s + kSubCost per sub-block (the per-sub-block overhead: one gather of L, one GEMM call)
-    // (measured on (H2O)40 and C64H130/def2-SVP, 24 threads: 0.1 n .. 2 n within 5 % of each other; smaller sub-blocks
-    // stage fewer zeros and gather L more often)
-    // Lever 1 (Nov 21 2026, n = 1 per point, Boys orbitals): 0.1 n saves 3.6 % of the X flops and 1-2 % of a local build on
-    // both systems (not adopted: inside the scatter of single runs); sub-blocks of 1 or 2 rows are slower (small GEMMs).
-    const double kSubCost = 0.5 * n;
+    // elements  sum_s w_s kc_s + kSubCost per sub-block (the per-sub-block overhead: two GEMM calls)
+    // (kc_s here = the columns of the sub-block alone; the staged prefix of a sub-block can be longer, see below).
+    // P3 (L gathered per sub-block): 0.1 n .. 2 n within 5 % of each other, 0.5 n. Since Nov 22 2026 L is gathered once
+    // per block, a sub-block costs less: 0.1 n instead of 0.5 n saves 4 % of the X flops (X GEMM 13.2 -> 12.4 thread-s
+    // on (H2O)40, n = 1); 0.02 n the same; sub-blocks of 2 rows are slower (GEMM rate 879 instead of 977 GF/s).
+    const double kSubCost = 0.1 * n;
     constexpr int kSubMin = 4;
     lk->sb0.clear();
     lk->bsub.assign((size_t)nb + 1, 0);
@@ -4062,84 +4146,164 @@ void RIJK::setupLocalK(const std::vector<int>& ao_atom, const std::vector<int>& 
     }
     lk->ns = (int)lk->sb0.size();
     lk->sb0.push_back(n);
-    // staged ranges and staging tables
+    // Staged columns and staging tables (Nov 22 2026, doc section 12; the layout is described at the fields).
     lk->skc.assign((size_t)lk->ns, 0);
+    lk->skcLo.assign((size_t)lk->ns, 0);
+    lk->skcUp.assign((size_t)lk->ns, 0);
+    lk->bkcLo.assign((size_t)nb, 0);
+    lk->bkcUp.assign((size_t)nb, 0);
+    lk->bstage.assign((size_t)nb, 0);
     lk->segptr.assign((size_t)n + 1, 0);
+    lk->dgptr.assign((size_t)lk->ns + 1, 0);
     lk->usptr.assign((size_t)lk->ns + 1, 0);
-    lk->sxptr.assign((size_t)lk->ns + 1, 0);
+    lk->glptr.assign((size_t)nb + 1, 0);
+    lk->guptr.assign((size_t)nb + 1, 0);
     double staged = 0.0;
-    std::vector<int> spos((size_t)lk->ns * nb, -1), slo((size_t)lk->ns * nb, 0);  // staged offset and first row of block J in R(s)
+    std::vector<int> pos((size_t)nb * n, -1);  // block I, kernel row kappa -> position in the lower or upper part of I
     std::vector<int> row_sub((size_t)n);
-    for (int sidx = 0; sidx < lk->ns; ++sidx) {
-        const int r0 = lk->sb0[sidx], r1 = lk->sb0[sidx + 1], w = r1 - r0;
-        int* pos = spos.data() + (size_t)sidx * nb;
-        int* rlo = slo.data() + (size_t)sidx * nb;
-        int kc = 0;
-        for (int J = 0; J < nb; ++J) {
-            int l = n, h = -1;
-            for (int m = r0; m < r1; ++m) {
-                l = std::min(l, plo[(size_t)m * nb + J]);
-                h = std::max(h, phi[(size_t)m * nb + J]);
+    {
+        std::vector<int> tier((size_t)n), cl((size_t)nb), ch((size_t)nb), order;
+        for (int I = 0; I < nb; ++I) {
+            const int s0 = lk->bsub[(size_t)I], s1 = lk->bsub[(size_t)I + 1], up0 = lk->b0[I + 1];
+            int* pI = pos.data() + (size_t)I * n;
+            // own column ranges of each sub-block per column block, and the order of the tiers
+            const int nsI = s1 - s0;
+            std::vector<int> ol((size_t)nsI * nb, n), oh((size_t)nsI * nb, -1), kown((size_t)nsI, 0);
+            for (int sidx = s0; sidx < s1; ++sidx)
+                for (int J = 0; J < nb; ++J) {
+                    int l = n, h = -1;
+                    for (int m = lk->sb0[sidx]; m < lk->sb0[sidx + 1]; ++m) {
+                        l = std::min(l, plo[(size_t)m * nb + J]);
+                        h = std::max(h, phi[(size_t)m * nb + J]);
+                    }
+                    ol[(size_t)(sidx - s0) * nb + J] = l;
+                    oh[(size_t)(sidx - s0) * nb + J] = h;
+                    if (h >= l) kown[(size_t)(sidx - s0)] += h - l + 1;
+                }
+            order.resize((size_t)nsI);
+            std::iota(order.begin(), order.end(), 0);
+            std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return kown[(size_t)a] < kown[(size_t)b]; });
+            std::fill(tier.begin(), tier.end(), -1);
+            std::fill(cl.begin(), cl.end(), n);
+            std::fill(ch.begin(), ch.end(), -1);
+            std::vector<int> nlo((size_t)nsI, 0), nup((size_t)nsI, 0);
+            int clo = 0, cup = 0;
+            for (int t = 0; t < nsI; ++t) {
+                const int so = order[(size_t)t];
+                for (int J = 0; J < nb; ++J) {
+                    const int l = ol[(size_t)so * nb + J], h = oh[(size_t)so * nb + J];
+                    if (h < l) continue;
+                    const int nl = std::min(cl[(size_t)J], l), nh = std::max(ch[(size_t)J], h);
+                    for (int k = nl; k <= nh; ++k)
+                        if (tier[(size_t)k] < 0) {
+                            tier[(size_t)k] = t;
+                            ++(k < up0 ? clo : cup);
+                        }
+                    cl[(size_t)J] = nl;
+                    ch[(size_t)J] = nh;
+                }
+                nlo[(size_t)so] = clo;
+                nup[(size_t)so] = cup;
             }
-            if (h < l) continue;
-            pos[J] = kc;
-            rlo[J] = l;
-            if ((int)lk->sx_lo.size() > lk->sxptr[(size_t)sidx] && lk->sx_lo.back() + lk->sx_len.back() == l)
-                lk->sx_len.back() += h - l + 1;  // adjacent to the range before: one copy
-            else {
-                lk->sx_lo.push_back(l);
-                lk->sx_len.push_back(h - l + 1);
-            }
-            kc += h - l + 1;
-        }
-        lk->sxptr[(size_t)sidx + 1] = (int)lk->sx_lo.size();
-        lk->skc[(size_t)sidx] = kc;
-        staged += (double)kc * w;
-        lk->max_stage = std::max(lk->max_stage, (Eigen::Index)kc * w);
-        lk->max_kc = std::max(lk->max_kc, kc);
-        lk->max_w = std::max(lk->max_w, lk->b0[lk->sub_block[(size_t)sidx] + 1] - lk->b0[lk->sub_block[(size_t)sidx]]);
-        for (int m = r0; m < r1; ++m) {
-            row_sub[(size_t)m] = sidx;
-            for (int t = cc.runptr[m]; t < cc.runptr[m + 1]; ++t) {  // lower runs, cut at the block boundaries
-                int k = cc.run_k[(size_t)t];
-                const int kend = k + cc.run_len[(size_t)t];
-                while (k < kend) {
-                    const int J = lk->row_block[(size_t)k], len = std::min(kend, lk->b0[J + 1]) - k;
-                    lk->seg_dst.push_back(pos[J] + (k - rlo[J]));
-                    lk->seg_src.push_back(cc.run_src[(size_t)t] + (k - cc.run_k[(size_t)t]));
-                    lk->seg_len.push_back(len);
-                    k += len;
+            // positions: by tier, then by kernel row; the gather lists of L follow the positions
+            int plow = 0, pupp = 0;
+            for (int t = 0; t < nsI; ++t)
+                for (int k = 0; k < n; ++k) {
+                    if (tier[(size_t)k] != t) continue;
+                    const bool low = k < up0;
+                    std::vector<int>& glo = low ? lk->gl_lo : lk->gu_lo;
+                    std::vector<int>& gln = low ? lk->gl_len : lk->gu_len;
+                    const int first = low ? lk->glptr[(size_t)I] : lk->guptr[(size_t)I];
+                    if ((int)glo.size() > first && glo.back() + gln.back() == k && pI[k - 1] == (low ? plow : pupp) - 1)
+                        ++gln.back();
+                    else {
+                        glo.push_back(k);
+                        gln.push_back(1);
+                    }
+                    pI[k] = low ? plow++ : pupp++;
+                }
+            lk->glptr[(size_t)I + 1] = (int)lk->gl_lo.size();
+            lk->guptr[(size_t)I + 1] = (int)lk->gu_lo.size();
+            lk->bkcLo[(size_t)I] = plow;
+            lk->bkcUp[(size_t)I] = pupp;
+            lk->max_kcLo = std::max(lk->max_kcLo, plow);
+            lk->max_kcUp = std::max(lk->max_kcUp, pupp);
+            lk->max_w = std::max(lk->max_w, lk->b0[I + 1] - lk->b0[I]);
+            for (int sidx = s0; sidx < s1; ++sidx) {
+                const int r0 = lk->sb0[sidx], r1 = lk->sb0[sidx + 1], w = r1 - r0;
+                const int kl = nlo[(size_t)(sidx - s0)], ku = nup[(size_t)(sidx - s0)];
+                lk->skcLo[(size_t)sidx] = kl;
+                lk->skcUp[(size_t)sidx] = ku;
+                lk->skc[(size_t)sidx] = kl + ku;
+                staged += (double)(kl + ku) * w;
+                lk->bstage[(size_t)I] += (Eigen::Index)(kl + ku) * w;
+                for (int m = r0; m < r1; ++m) {
+                    row_sub[(size_t)m] = sidx;
+                    for (int t = cc.runptr[m]; t < cc.runptr[m + 1]; ++t) {  // lower runs, cut where the positions jump
+                        int k = cc.run_k[(size_t)t];
+                        const int kend = k + cc.run_len[(size_t)t];
+                        while (k < kend) {
+                            int e = k + 1;
+                            while (e < kend && pI[e] == pI[e - 1] + 1) ++e;
+                            lk->seg_dst.push_back(pI[k]);
+                            lk->seg_src.push_back(cc.run_src[(size_t)t] + (k - cc.run_k[(size_t)t]));
+                            lk->seg_len.push_back(e - k);
+                            k = e;
+                        }
+                    }
+                    lk->segptr[(size_t)m + 1] = (int)lk->seg_dst.size();
                 }
             }
-            lk->segptr[(size_t)m + 1] = (int)lk->seg_dst.size();
         }
     }
-    // upper pieces: the run [k0, k0 + len) of row m, cut at the sub-block boundaries, minus the diagonal element, is
-    // the upper part (column m) of the rows k0 .. of the sub-blocks it crosses. Rows m ascending = sources ascending.
+    // pieces of later rows: the run [k0, k0 + len) of row m, cut at the sub-block boundaries, minus the diagonal
+    // element, is column m of the rows k0 .. of the sub-blocks it crosses: in the lower part (m in the same block,
+    // one element per staged row) or in the upper part (m in a later block, one copy). Rows m ascending = sources ascending.
     {
-        std::vector<std::vector<std::array<int, 3>>> pc((size_t)lk->ns);
-        std::vector<std::vector<Eigen::Index>> ps((size_t)lk->ns);
+        std::vector<std::vector<std::array<int, 3>>> pd((size_t)lk->ns), pu((size_t)lk->ns);
+        std::vector<std::vector<Eigen::Index>> sd((size_t)lk->ns), su((size_t)lk->ns);
         for (int m = 0; m < n; ++m) {
             const int Jm = lk->row_block[(size_t)m];
             for (int t = cc.runptr[m]; t < cc.runptr[m + 1]; ++t) {
                 int k = cc.run_k[(size_t)t];
                 const int kend = std::min(m, k + cc.run_len[(size_t)t]);  // k < m only
                 while (k < kend) {
-                    const int sb = row_sub[(size_t)k], len = std::min(kend, lk->sb0[sb + 1]) - k;
-                    pc[(size_t)sb].push_back({ spos[(size_t)sb * nb + Jm] + (m - slo[(size_t)sb * nb + Jm]), k - lk->sb0[sb], len });
-                    ps[(size_t)sb].push_back(cc.run_src[(size_t)t] + (k - cc.run_k[(size_t)t]));
+                    const int sb = row_sub[(size_t)k], len = std::min(kend, lk->sb0[sb + 1]) - k, Ib = lk->sub_block[(size_t)sb];
+                    const std::array<int, 3> e{ pos[(size_t)Ib * n + m], k - lk->sb0[sb], len };
+                    (Ib == Jm ? pd : pu)[(size_t)sb].push_back(e);
+                    (Ib == Jm ? sd : su)[(size_t)sb].push_back(cc.run_src[(size_t)t] + (k - cc.run_k[(size_t)t]));
                     k += len;
                 }
             }
         }
         for (int sb = 0; sb < lk->ns; ++sb) {
-            for (size_t e = 0; e < pc[(size_t)sb].size(); ++e) {
-                lk->us_dst.push_back(pc[(size_t)sb][e][0]);
-                lk->us_i0.push_back(pc[(size_t)sb][e][1]);
-                lk->us_len.push_back(pc[(size_t)sb][e][2]);
-                lk->us_src.push_back(ps[(size_t)sb][e]);
+            for (size_t e = 0; e < pd[(size_t)sb].size(); ++e) {
+                lk->dg_dst.push_back(pd[(size_t)sb][e][0]);
+                lk->dg_i0.push_back(pd[(size_t)sb][e][1]);
+                lk->dg_len.push_back(pd[(size_t)sb][e][2]);
+                lk->dg_src.push_back(sd[(size_t)sb][e]);
+            }
+            lk->dgptr[(size_t)sb + 1] = (int)lk->dg_dst.size();
+            for (size_t e = 0; e < pu[(size_t)sb].size(); ++e) {
+                lk->us_dst.push_back(pu[(size_t)sb][e][0]);
+                lk->us_i0.push_back(pu[(size_t)sb][e][1]);
+                lk->us_len.push_back(pu[(size_t)sb][e][2]);
+                lk->us_src.push_back(su[(size_t)sb][e]);
             }
             lk->usptr[(size_t)sb + 1] = (int)lk->us_dst.size();
+        }
+        lk->ugptr.assign((size_t)lk->ns + 1, 0);
+        for (int sb = 0; sb < lk->ns; ++sb) {
+            for (int t = lk->usptr[(size_t)sb]; t < lk->usptr[(size_t)sb + 1]; ++t) {
+                if (t > lk->usptr[(size_t)sb] && lk->us_i0[(size_t)t] == lk->us_i0[(size_t)t - 1] && lk->us_len[(size_t)t] == lk->us_len[(size_t)t - 1]
+                    && lk->us_dst[(size_t)t] == lk->us_dst[(size_t)t - 1] + 1)
+                    ++lk->ug_n.back();
+                else {
+                    lk->ug_first.push_back(t);
+                    lk->ug_n.push_back(1);
+                }
+            }
+            lk->ugptr[(size_t)sb + 1] = (int)lk->ug_first.size();
         }
     }
     lk->staged_per_stored = staged / (2.0 * (double)cc.nnz - n);
@@ -4175,16 +4339,21 @@ void RIJK::localKSelect() const
     // step = 4 rows ((H2O)40: 1 row 16.8, 2 rows 12.5, 4 rows 12.5, 8 rows 13.0, 32 rows 11.4 thread-s in staging + gather,
     // with too few batches for 24 threads at 32).
     constexpr double kZBytes = 3.0e6;
+    // Nov 22 2026 (doc section 12; with the in-place pair kernel, (H2O)40, n = 1 each): chunk of 1 / 2 / 3 / 4 fit rows
+    // 18.1 / 15.1 / 13.6 / 14.5 thread-s in the rank update, 6 rows per X batch 16.9: 3 MB stays. Tiles of J of the pair
+    // loop: none 13.8, 0.2 MB 13.3, 0.5 MB 12.9, 1 MB 12.7 thread-s; C64H130 13.0-13.2 with and without.
+    constexpr double kTileBytes = 1.0e6;
     // Lever 1 (Nov 21 2026, re-measured with Boys orbitals, n = 1): per local build 1953 ms at 4 rows, 1971 at 2, 2063 at 8,
     // 2248 at 16, 2437 at 32 on (H2O)40; C64H130 1622 / 1689 / 1912 ms at 4 / 8 / 16: larger batches gather L less often
     // but the staging of the upper triangle then reads rows that have left the cache.
+    // Nov 22 2026 (L gathered once per block, tile order; (H2O)40, n = 1): 4 / 6 / 8 rows: gather of L 2.9 / 1.9 / 1.7,
+    // staging 5.2 / 5.7 / 6.7 thread-s, local build 1758 / 1764 / 1853 ms; 2 rows (before the tile order) slower. 4 stays.
     constexpr int kMaxCnt = 8, kBatchRows = 4;
     const float tau = (float)lk.tau;
     double kept = 0.0, xf = 0.0, rf = 0.0, tab = 0.0, kel = 0.0;
     lk.max_z = 0;
     lk.max_batch = 1;
-    lk.max_cnt = 1;
-    lk.max_common = lk.max_o = 0;
+    lk.max_o = 0;
 #pragma omp parallel for schedule(dynamic) num_threads(lk.threads) reduction(+ : kept, xf, rf, tab, kel)
     for (int g = 0; g < ng; ++g) {
         LocalK::Group& G = lk.groups[(size_t)g];
@@ -4203,6 +4372,9 @@ void RIJK::localKSelect() const
         kel += (double)G.zoff[(size_t)nb] * (double)lk.grows[(size_t)g].size();
         const double zb = 8.0 * (double)G.zoff[(size_t)nb];
         G.cnt = zb > 0.0 ? std::clamp((int)(kZBytes / zb), 1, kMaxCnt) : kMaxCnt;
+        G.tile.assign(1, 0);
+        for (int M = 0; M < nb; ++M)
+            if (8.0 * G.cnt * (double)(G.zoff[(size_t)M + 1] - G.zoff[(size_t)G.tile.back()]) >= kTileBytes || M == nb - 1) G.tile.push_back(M + 1);
         // pairs (I, J < I) with common orbitals
         G.pptr.assign((size_t)nb + 1, 0);
         const double nG = (double)lk.grows[(size_t)g].size();
@@ -4239,8 +4411,7 @@ void RIJK::localKSelect() const
                     if (runI && runJ) {
                         G.posI.resize((size_t)p.ptr);  // a run on both sides needs no position list
                         G.posJ.resize((size_t)p.ptr);
-                    } else
-                        G.max_common = std::max(G.max_common, p.len);
+                    }
                     rf += nG * 2.0 * wI * (lk.b0[J + 1] - lk.b0[J]) * p.len;
                     G.pairs.push_back(p);
                 }
@@ -4255,8 +4426,6 @@ void RIJK::localKSelect() const
         for (int q0 = 0; q0 < R; q0 += nqb) lk.batches.push_back({ g, q0, std::min(nqb, R - q0) });
         lk.max_z = std::max(lk.max_z, (Eigen::Index)nqb * G.zoff[(size_t)nb]);
         lk.max_batch = std::max(lk.max_batch, nqb);
-        lk.max_cnt = std::max(lk.max_cnt, G.cnt);
-        lk.max_common = std::max(lk.max_common, G.max_common);
         lk.max_o = std::max(lk.max_o, G.max_o);
     }
     // dense kernel of this setup for the fractions (the flop formulas of the CURCUMA_QM_RI_PROFILE line)
@@ -4285,6 +4454,108 @@ void RIJK::localKSelect() const
     lk.sel_ms = msSince(t0);
 }
 
+namespace {
+/// Rank update of one block pair of the local RI-K whose common orbitals are NOT one run in both column lists (Claude
+/// Generated, Nov 22 2026; docs/QM_RI_LOCALK_2026-11.md section 12):
+///   C (w x wJ, leading dimension ldc) += sum over the common columns of a_col b_col^T.
+/// zi (w rows) and zj (wJ rows) are the kept X of the two blocks as they lie in the chunk, cnt consecutive columns per
+/// orbital; the common orbitals are the len positions posI[] / posJ[] of the two column lists (cI / cJ >= 0: a run that
+/// starts there). The columns are read in place. A BLAS call needs both operands as contiguous matrices; the copy
+/// of the common columns for it took 5.4 of the 15.0 thread seconds of the rank update on (H2O)40.
+/// Kernel: the common columns in slices of about kSlice (the operands of a slice stay in the L1 cache); per slice
+/// the 12 x 4 tiles of C are held in registers, one pass over the slice per tile (AVX2 + FMA; plain loops with the
+/// same sums otherwise). Rows are read four at a time: up to 3 doubles behind a column of zi are read and dropped, the
+/// caller's buffer has that slack.
+void lkPairUpdate(const double* zi, int w, const double* zj, int wJ, int cnt, int len, const int* posI, const int* posJ, int cI, int cJ,
+                  double* C, Eigen::Index ldc)
+{
+    constexpr int kSlice = 64;
+    const size_t sa = (size_t)cnt * w, sb = (size_t)cnt * wJ;
+    const int ko = std::max(1, kSlice / cnt);
+    for (int cb = 0; cb < len; cb += ko) {
+        const int ce = std::min(len, cb + ko);
+        for (int i0 = 0; i0 < w; i0 += 12) {
+            const int nr = std::min(12, w - i0);
+            for (int j0 = 0; j0 < wJ; j0 += 4) {
+                const int nc = std::min(4, wJ - j0);
+                alignas(32) double acc[4][12];
+#if defined(__AVX2__) && defined(__FMA__)
+                const int nv = (nr + 3) / 4;  // row vectors of the tile
+                if (nc == 4 && nv == 3) {
+                    __m256d c00 = _mm256_setzero_pd(), c01 = c00, c02 = c00, c10 = c00, c11 = c00, c12 = c00, c20 = c00, c21 = c00, c22 = c00,
+                            c30 = c00, c31 = c00, c32 = c00;
+                    for (int c = cb; c < ce; ++c) {
+                        const double* pa = zi + (size_t)(cI >= 0 ? cI + c : posI[c]) * sa + i0;
+                        const double* pb = zj + (size_t)(cJ >= 0 ? cJ + c : posJ[c]) * sb + j0;
+                        for (int q = 0; q < cnt; ++q, pa += w, pb += wJ) {
+                            const __m256d a0 = _mm256_loadu_pd(pa), a1 = _mm256_loadu_pd(pa + 4), a2 = _mm256_loadu_pd(pa + 8);
+                            __m256d b = _mm256_broadcast_sd(pb);
+                            c00 = _mm256_fmadd_pd(a0, b, c00);
+                            c01 = _mm256_fmadd_pd(a1, b, c01);
+                            c02 = _mm256_fmadd_pd(a2, b, c02);
+                            b = _mm256_broadcast_sd(pb + 1);
+                            c10 = _mm256_fmadd_pd(a0, b, c10);
+                            c11 = _mm256_fmadd_pd(a1, b, c11);
+                            c12 = _mm256_fmadd_pd(a2, b, c12);
+                            b = _mm256_broadcast_sd(pb + 2);
+                            c20 = _mm256_fmadd_pd(a0, b, c20);
+                            c21 = _mm256_fmadd_pd(a1, b, c21);
+                            c22 = _mm256_fmadd_pd(a2, b, c22);
+                            b = _mm256_broadcast_sd(pb + 3);
+                            c30 = _mm256_fmadd_pd(a0, b, c30);
+                            c31 = _mm256_fmadd_pd(a1, b, c31);
+                            c32 = _mm256_fmadd_pd(a2, b, c32);
+                        }
+                    }
+                    _mm256_store_pd(acc[0], c00);
+                    _mm256_store_pd(acc[0] + 4, c01);
+                    _mm256_store_pd(acc[0] + 8, c02);
+                    _mm256_store_pd(acc[1], c10);
+                    _mm256_store_pd(acc[1] + 4, c11);
+                    _mm256_store_pd(acc[1] + 8, c12);
+                    _mm256_store_pd(acc[2], c20);
+                    _mm256_store_pd(acc[2] + 4, c21);
+                    _mm256_store_pd(acc[2] + 8, c22);
+                    _mm256_store_pd(acc[3], c30);
+                    _mm256_store_pd(acc[3] + 4, c31);
+                    _mm256_store_pd(acc[3] + 8, c32);
+                } else {  // edge tiles: fewer than 4 columns or at most 8 rows
+                    __m256d cv[4][3];
+                    for (int j = 0; j < 4; ++j)
+                        for (int v = 0; v < 3; ++v) cv[j][v] = _mm256_setzero_pd();
+                    for (int c = cb; c < ce; ++c) {
+                        const double* pa = zi + (size_t)(cI >= 0 ? cI + c : posI[c]) * sa + i0;
+                        const double* pb = zj + (size_t)(cJ >= 0 ? cJ + c : posJ[c]) * sb + j0;
+                        for (int q = 0; q < cnt; ++q, pa += w, pb += wJ)
+                            for (int j = 0; j < nc; ++j) {
+                                const __m256d b = _mm256_broadcast_sd(pb + j);
+                                for (int v = 0; v < nv; ++v) cv[j][v] = _mm256_fmadd_pd(_mm256_loadu_pd(pa + 4 * v), b, cv[j][v]);
+                            }
+                    }
+                    for (int j = 0; j < nc; ++j)
+                        for (int v = 0; v < nv; ++v) _mm256_store_pd(acc[j] + 4 * v, cv[j][v]);
+                }
+#else
+                for (int j = 0; j < nc; ++j)
+                    for (int i = 0; i < nr; ++i) acc[j][i] = 0.0;
+                for (int c = cb; c < ce; ++c) {
+                    const double* pa = zi + (size_t)(cI >= 0 ? cI + c : posI[c]) * sa + i0;
+                    const double* pb = zj + (size_t)(cJ >= 0 ? cJ + c : posJ[c]) * sb + j0;
+                    for (int q = 0; q < cnt; ++q, pa += w, pb += wJ)
+                        for (int j = 0; j < nc; ++j)
+                            for (int i = 0; i < nr; ++i) acc[j][i] += pa[i] * pb[j];
+                }
+#endif
+                for (int j = 0; j < nc; ++j) {
+                    double* cj = C + (size_t)(j0 + j) * ldc + i0;
+                    for (int i = 0; i < nr; ++i) cj[i] += acc[j][i];
+                }
+            }
+        }
+    }
+}
+}  // namespace
+
 /// One local build: J (dense fit) and K~ from the kept blocks. Lk: the tracked factor in kernel order (rows) and in
 /// the orbital order of the selection (columns). Claude Generated (Nov 21 2026); the layout is in the section header.
 void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, Matrix& K) const
@@ -4307,7 +4578,13 @@ void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, M
     }
     const int nbatch = (int)lk.batches.size();
     const int nslot = std::min(kSlots, std::max(1, nbatch));
-    std::vector<Eigen::MatrixXd> Kt((size_t)nslot);
+    // K and J slots (J on the stored columns): kept between the builds of a selection, zeroed in parallel below
+    const bool slots_new = (int)lk.Kt.size() != nslot || (Eigen::Index)lk.Jt.size() != (Eigen::Index)nslot * nnz;
+    if (slots_new) {
+        lk.Kt.assign((size_t)nslot, Eigen::MatrixXd());
+        std::vector<double>().swap(lk.Jt);
+        lk.Jt.resize((size_t)nslot * nnz);
+    }
     std::vector<double> g((size_t)std::max(1, m_nfit), 0.0);
     std::vector<std::atomic<int>> absorbed((size_t)nslot);
     for (auto& a : absorbed) a.store(0, std::memory_order_relaxed);
@@ -4316,8 +4593,9 @@ void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, M
         const char* e = std::getenv("CURCUMA_QM_RI_PROFILE");
         return e && e[0] == '1';
     }();
-    std::vector<std::array<double, 7>> pt(profile ? (size_t)threads : 0, std::array<double, 7>{});  // g, stage, gather L, GEMM, copy, wait, rank
+    std::vector<std::array<double, 10>> pt(profile ? (size_t)threads : 0, std::array<double, 10>{});  // g, upper staging, gather L, GEMM, copy, wait, rank update, unused, zero fill, lower staging with J
     const double tw0 = profSeconds();
+    double tzero = 0.0;
 #pragma omp parallel num_threads(threads)
     {
 #ifdef _OPENMP
@@ -4326,11 +4604,18 @@ void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, M
         const int tid = 0;
 #endif
 #pragma omp for schedule(static)
-        for (int s = 0; s < nslot; ++s) Kt[(size_t)s] = Eigen::MatrixXd::Zero(n, n);
+        for (int s = 0; s < nslot; ++s) {
+            if (slots_new) lk.Kt[(size_t)s].resize(n, n);
+            for (int q = 0; q < n; ++q) std::fill_n(lk.Kt[(size_t)s].data() + (size_t)q * n + q, (size_t)(n - q), 0.0);  // only the lower triangle is used
+            std::fill_n(lk.Jt.data() + (size_t)s * nnz, (size_t)nnz, 0.0);
+        }
+#pragma omp single
+        tzero = profSeconds() - tw0;
         constexpr size_t kStageDoubles = 125000;  // staging buffer of one GEMM (1 MB)
-        std::vector<double> S1(std::max(kStageDoubles, (size_t)lk.max_stage)), Lg((size_t)lk.max_kc * std::max(1, lk.max_o)),
-            Tb((size_t)lk.max_batch * lk.max_w * std::max(1, lk.max_o)), Z((size_t)std::max<Eigen::Index>(1, lk.max_z)),
-            G1((size_t)lk.max_w * std::max(1, lk.max_common) * lk.max_cnt), G2((size_t)lk.max_w * std::max(1, lk.max_common) * lk.max_cnt);
+        std::vector<double> S1(std::max(kStageDoubles, (size_t)*std::max_element(lk.bstage.begin(), lk.bstage.end()))), Lgl((size_t)std::max(1, lk.max_kcLo) * std::max(1, lk.max_o)),
+            Lgu((size_t)std::max(1, lk.max_kcUp) * std::max(1, lk.max_o)),
+            Tb((size_t)lk.max_batch * lk.max_w * std::max(1, lk.max_o)), Z((size_t)std::max<Eigen::Index>(1, lk.max_z) + 8);  // + 8: lkPairUpdate reads up to 3 doubles behind a column
+        std::vector<int> pcur((size_t)nb, 0);
         double* pr = profile ? pt[(size_t)tid].data() : nullptr;
         double tp = 0.0;
         auto lap = [&](int i) {
@@ -4348,51 +4633,135 @@ void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, M
             const int cnt = G.cnt;
             const size_t zs = (size_t)G.zoff[(size_t)nb];  // doubles of the kept X of one fit row
             if (pr) tp = profSeconds();
+            // The slot of the batch is taken BEFORE the work on it (Nov 22 2026, doc section 12): J is summed into the
+            // slot while the fit rows are in the cache (below), which needs the fixed order per slot already here. A
+            // batch waits for the batch nslot before it; with fewer threads than slots that one is long finished.
+            const int s = b % nslot, kq = b / nslot;
+            while (absorbed[(size_t)s].load(std::memory_order_acquire) != kq) std::this_thread::yield();
+            lap(5);
+            // g_q = B^q . w. J_slot += g_q B^q is added where the lower part of a block is staged (every stored element
+            // is copied there exactly once), so that the separate J pass over the whole tensor (J = sum_Q g_Q B^Q, 141 ms
+            // of wall time per build on (H2O)40) is not needed; blocks without a kept orbital add their rows directly.
+            double* Js = lk.Jt.data() + (size_t)s * nnz;
             for (int q = 0; q < nq; ++q)
                 g[(size_t)rows[q]] = Eigen::Map<const Eigen::VectorXd>(Tc + (size_t)rows[q] * nnz, nnz).dot(Eigen::Map<const Eigen::VectorXd>(wc.data(), nnz));
             lap(0);
-            // X step: per block I and row sub-block s one GEMM per c fit rows, the result copied into the chunks of Z
+            // X step (Nov 22 2026, doc section 12): per block I the rows of L are gathered once (lower and upper part, in
+            // the order of the staged positions); per row sub-block s and c fit rows two GEMMs on prefixes of them,
+            //   T = Slo^T Llo[0 : kcLo] + Sup Lup[0 : kcUp],
+            // Slo (kcLo x c ws) filled from the stored runs of the rows of s, Sup (c ws x kcUp) from the stored elements of
+            // later rows; the result is copied into the chunks of Z.
             for (int I = 0; I < nb; ++I) {
                 const int nO = G.optr[(size_t)I + 1] - G.optr[(size_t)I];
-                if (nO == 0) continue;
-                const int mI = lk.b0[I], wI = lk.b0[I + 1] - mI;
-                const int* oi = G.oidx.data() + G.optr[(size_t)I];
-                for (int sb = lk.bsub[(size_t)I]; sb < lk.bsub[(size_t)I + 1]; ++sb) {
-                    const int r0 = lk.sb0[sb], ws = lk.sb0[sb + 1] - r0, kc = lk.skc[(size_t)sb], soff = r0 - mI;
-                    if (kc == 0) continue;
-                    const int x0 = lk.sxptr[(size_t)sb], x1 = lk.sxptr[(size_t)sb + 1];
-                    for (int o = 0; o < nO; ++o) {
-                        const double* lc = Lk.data() + (size_t)oi[o] * n;
-                        double* lg = Lg.data() + (size_t)o * kc;
-                        for (int x = x0; x < x1; ++x) {
-                            const int len = lk.sx_len[(size_t)x];
-                            std::memcpy(lg, lc + lk.sx_lo[(size_t)x], sizeof(double) * (size_t)len);
-                            lg += len;
+                if (nO == 0) {  // nothing staged for this block: its part of J directly
+                    for (int q = 0; q < nq; ++q) {
+                        const double* tq = Tc + (size_t)rows[q] * nnz;
+                        const double gq = g[(size_t)rows[q]];
+                        for (int t = lk.segptr[(size_t)lk.b0[I]]; t < lk.segptr[(size_t)lk.b0[I + 1]]; ++t) {
+                            const double* src = tq + lk.seg_src[(size_t)t];
+                            double* js = Js + lk.seg_src[(size_t)t];
+                            for (int j2 = 0; j2 < lk.seg_len[(size_t)t]; ++j2) js[j2] += gq * src[j2];
                         }
                     }
-                    lap(2);
-                    CMap Lm(Lg.data(), kc, nO, OStride(kc));
-                    const int cs = std::clamp((int)(kStageDoubles / ((size_t)kc * ws)), 1, nq);
-                    for (int qa = 0; qa < nq; qa += cs) {
-                        const int c = std::min(cs, nq - qa);
-                        std::fill_n(S1.data(), (size_t)kc * ws * c, 0.0);
+                    lap(0);
+                    continue;
+                }
+                const int mI = lk.b0[I], wI = lk.b0[I + 1] - mI;
+                const int* oi = G.oidx.data() + G.optr[(size_t)I];
+                const int bl = lk.bkcLo[(size_t)I], bu = lk.bkcUp[(size_t)I];
+                for (int o = 0; o < nO; ++o) {
+                    const double* lc = Lk.data() + (size_t)oi[o] * n;
+                    double* lg = Lgl.data() + (size_t)o * bl;
+                    for (int x = lk.glptr[(size_t)I]; x < lk.glptr[(size_t)I + 1]; ++x) {
+                        const int len = lk.gl_len[(size_t)x];
+                        std::memcpy(lg, lc + lk.gl_lo[(size_t)x], sizeof(double) * (size_t)len);
+                        lg += len;
+                    }
+                    lg = Lgu.data() + (size_t)o * bu;
+                    for (int x = lk.guptr[(size_t)I]; x < lk.guptr[(size_t)I + 1]; ++x) {
+                        const int len = lk.gu_len[(size_t)x];
+                        std::memcpy(lg, lc + lk.gu_lo[(size_t)x], sizeof(double) * (size_t)len);
+                        lg += len;
+                    }
+                }
+                lap(2);
+                // c fit rows at a time: all sub-blocks of the block are staged (lower parts, then upper parts: the upper
+                // parts of the sub-blocks read the same tiles of the later rows), then one pair of GEMMs per sub-block
+                const int sb0I = lk.bsub[(size_t)I], sb1I = lk.bsub[(size_t)I + 1];
+                const int cs = std::clamp((int)(kStageDoubles / (size_t)std::max<Eigen::Index>(1, lk.bstage[(size_t)I])), 1, nq);
+                for (int qa = 0; qa < nq; qa += cs) {
+                    const int c = std::min(cs, nq - qa);
+                    std::fill_n(S1.data(), (size_t)lk.bstage[(size_t)I] * c, 0.0);
+                    lap(8);
+                    size_t off = 0;
+                    for (int sb = sb0I; sb < sb1I; ++sb) {
+                        const int r0 = lk.sb0[sb], ws = lk.sb0[sb + 1] - r0, kcl = lk.skcLo[(size_t)sb], kcu = lk.skcUp[(size_t)sb];
+                        double* Sl = S1.data() + off;
+                        off += (size_t)(kcl + kcu) * ws * c;
                         for (int ql = 0; ql < c; ++ql) {
                             const double* tq = Tc + (size_t)rows[qa + ql] * nnz;
-                            double* Aq = S1.data() + (size_t)ql * ws * kc;
+                            const double gq = g[(size_t)rows[qa + ql]];
+                            double* Aq = Sl + (size_t)ql * ws * kcl;
                             double* ai = Aq;
-                            for (int m = r0; m < r0 + ws; ++m, ai += kc)
-                                for (int t = lk.segptr[(size_t)m]; t < lk.segptr[(size_t)m + 1]; ++t)
-                                    std::memcpy(ai + lk.seg_dst[(size_t)t], tq + lk.seg_src[(size_t)t], sizeof(double) * (size_t)lk.seg_len[(size_t)t]);
-                            for (int t = lk.usptr[(size_t)sb]; t < lk.usptr[(size_t)sb + 1]; ++t) {
-                                const double* src = tq + lk.us_src[(size_t)t];
-                                double* d = Aq + (size_t)lk.us_i0[(size_t)t] * kc + lk.us_dst[(size_t)t];
-                                for (int j2 = 0; j2 < lk.us_len[(size_t)t]; ++j2) d[(size_t)j2 * kc] = src[j2];
+                            for (int m = r0; m < r0 + ws; ++m, ai += kcl)
+                                for (int t = lk.segptr[(size_t)m]; t < lk.segptr[(size_t)m + 1]; ++t) {
+                                    const double* src = tq + lk.seg_src[(size_t)t];
+                                    double* d = ai + lk.seg_dst[(size_t)t];
+                                    double* js = Js + lk.seg_src[(size_t)t];
+                                    for (int j2 = 0; j2 < lk.seg_len[(size_t)t]; ++j2) {
+                                        d[j2] = src[j2];
+                                        js[j2] += gq * src[j2];
+                                    }
+                                }
+                            for (int t = lk.dgptr[(size_t)sb]; t < lk.dgptr[(size_t)sb + 1]; ++t) {
+                                const double* src = tq + lk.dg_src[(size_t)t];
+                                double* d = Aq + (size_t)lk.dg_i0[(size_t)t] * kcl + lk.dg_dst[(size_t)t];
+                                for (int j2 = 0; j2 < lk.dg_len[(size_t)t]; ++j2) d[(size_t)j2 * kcl] = src[j2];
                             }
                         }
-                        lap(1);
-                        CMap A(S1.data(), kc, (Eigen::Index)c * ws, OStride(kc));
-                        MMap Tm(Tb.data(), (Eigen::Index)c * ws, nO, OStride((Eigen::Index)c * ws));
-                        Tm.noalias() = A.transpose() * Lm;
+                    }
+                    lap(9);
+                    off = 0;
+                    for (int sb = sb0I; sb < sb1I; ++sb) {
+                        const int ws = lk.sb0[sb + 1] - lk.sb0[sb], kcl = lk.skcLo[(size_t)sb], kcu = lk.skcUp[(size_t)sb];
+                        const Eigen::Index cw = (Eigen::Index)c * ws;
+                        double* Su = S1.data() + off + (size_t)kcl * cw;
+                        off += (size_t)(kcl + kcu) * cw;
+                        for (int ug = lk.ugptr[(size_t)sb]; ug < lk.ugptr[(size_t)sb + 1]; ++ug) {
+                            const int t0 = lk.ug_first[(size_t)ug], nk = lk.ug_n[(size_t)ug], len = lk.us_len[(size_t)t0];
+                            const Eigen::Index* srcs = lk.us_src.data() + t0;
+                            double* d0 = Su + (size_t)lk.us_dst[(size_t)t0] * cw + lk.us_i0[(size_t)t0];
+                            for (int ql = 0; ql < c; ++ql) {
+                                const double* tq = Tc + (size_t)rows[qa + ql] * nnz;
+                                double* d = d0 + (size_t)ql * ws;
+                                for (int kk = 0; kk < nk; ++kk, d += cw) {
+                                    const double* src = tq + srcs[kk];
+                                    for (int j2 = 0; j2 < len; ++j2) d[j2] = src[j2];
+                                }
+                            }
+                        }
+                    }
+                    lap(1);
+                    off = 0;
+                    for (int sb = sb0I; sb < sb1I; ++sb) {
+                        const int r0 = lk.sb0[sb], ws = lk.sb0[sb + 1] - r0, kcl = lk.skcLo[(size_t)sb], kcu = lk.skcUp[(size_t)sb], soff = r0 - mI;
+                        const Eigen::Index cw = (Eigen::Index)c * ws;
+                        const double* Sl = S1.data() + off;
+                        const double* Su = Sl + (size_t)kcl * cw;
+                        off += (size_t)(kcl + kcu) * cw;
+                        if (kcl + kcu == 0) continue;
+                        MMap Tm(Tb.data(), cw, nO, OStride(cw));
+                        if (kcl > 0) {
+                            CMap A(Sl, kcl, cw, OStride(kcl));
+                            CMap Ll(Lgl.data(), kcl, nO, OStride(bl));
+                            Tm.noalias() = A.transpose() * Ll;
+                        } else
+                            Tm.setZero();
+                        if (kcu > 0) {
+                            CMap A(Su, cw, kcu, OStride(cw));
+                            CMap Lu(Lgu.data(), kcu, nO, OStride(std::max(1, bu)));
+                            Tm.noalias() += A * Lu;
+                        }
                         lap(3);
                         for (int ql = 0; ql < c; ++ql) {
                             const int q = qa + ql, ch = q / cnt, qq = q % cnt, cc_ = std::min(cnt, nq - ch * cnt);
@@ -4406,52 +4775,45 @@ void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, M
                 }
             }
             // rank update into the slot of the batch (fixed order per slot, as buildStoredBlocked), chunk by chunk
-            const int s = b % nslot, kq = b / nslot;
-            while (absorbed[(size_t)s].load(std::memory_order_acquire) != kq) std::this_thread::yield();
-            lap(5);
-            Eigen::MatrixXd& Kl = Kt[(size_t)s];
+            Eigen::MatrixXd& Kl = lk.Kt[(size_t)s];
             for (int ch = 0; ch * cnt < nq; ++ch) {
                 const int cc_ = std::min(cnt, nq - ch * cnt);
                 const double* zc = Z.data() + (size_t)ch * cnt * zs;
-                for (int I = 0; I < nb; ++I) {
-                    const int nO = G.optr[(size_t)I + 1] - G.optr[(size_t)I];
-                    if (nO == 0) continue;
-                    const int m0 = lk.b0[I], w = lk.b0[I + 1] - m0;
-                    const double* zi = zc + (size_t)cc_ * G.zoff[(size_t)I];
-                    CMap Zi(zi, w, (Eigen::Index)nO * cc_, OStride(w));
-                    Kl.block(m0, m0, w, w).selfadjointView<Eigen::Lower>().rankUpdate(Zi, 1.0);
-                    for (int p = G.pptr[(size_t)I]; p < G.pptr[(size_t)I + 1]; ++p) {
-                        const LocalK::Pair& pp = G.pairs[(size_t)p];
-                        const int j0 = lk.b0[pp.J], wJ = lk.b0[pp.J + 1] - j0;
-                        const double* zj = zc + (size_t)cc_ * G.zoff[(size_t)pp.J];
-                        const Eigen::Index kk = (Eigen::Index)pp.len * cc_;
-                        const double* pa = zi + (size_t)std::max(0, pp.cI) * cc_ * w;
-                        const double* pb = zj + (size_t)std::max(0, pp.cJ) * cc_ * wJ;
-                        if (pp.cI < 0) {  // the common columns of Z_I are not one run: gathered
-                            // consecutive positions are copied as one piece (lever 1, Nov 21 2026; same values. Measured:
-                            // rank update 531 -> 539 GF/s on (H2O)40, so this copy is not what limits the rate)
-                            const int* pi = G.posI.data() + pp.ptr;
-                            for (int c = 0; c < pp.len;) {
-                                int e = c + 1;
-                                while (e < pp.len && pi[e] == pi[e - 1] + 1) ++e;
-                                std::memcpy(G1.data() + (size_t)c * cc_ * w, zi + (size_t)pi[c] * cc_ * w, sizeof(double) * (size_t)(e - c) * cc_ * w);
-                                c = e;
-                            }
-                            pa = G1.data();
+                // The pairs (I, J < I) are visited by tiles of J (G.tile: consecutive blocks whose kept X of a chunk is
+                // about 1 MB): the Z_J of a tile stay in the cache while every I passes over them. Each K[I, J] block
+                // still receives one product per chunk, so the sums do not depend on the tiles.
+                const int ntile = (int)G.tile.size() - 1;
+                for (int I = 0; I < nb; ++I) pcur[(size_t)I] = G.pptr[(size_t)I];
+                for (int Jt = 0; Jt < ntile; ++Jt) {
+                    const int jend = G.tile[(size_t)Jt + 1];
+                    for (int I = G.tile[(size_t)Jt]; I < nb; ++I) {
+                        const int nO = G.optr[(size_t)I + 1] - G.optr[(size_t)I];
+                        if (nO == 0) continue;
+                        const int m0 = lk.b0[I], w = lk.b0[I + 1] - m0;
+                        const double* zi = zc + (size_t)cc_ * G.zoff[(size_t)I];
+                        if (I < jend) {
+                            CMap Zi(zi, w, (Eigen::Index)nO * cc_, OStride(w));
+                            Kl.block(m0, m0, w, w).selfadjointView<Eigen::Lower>().rankUpdate(Zi, 1.0);
                         }
-                        if (pp.cJ < 0) {
-                            const int* pj = G.posJ.data() + pp.ptr;
-                            for (int c = 0; c < pp.len;) {
-                                int e = c + 1;
-                                while (e < pp.len && pj[e] == pj[e - 1] + 1) ++e;
-                                std::memcpy(G2.data() + (size_t)c * cc_ * wJ, zj + (size_t)pj[c] * cc_ * wJ, sizeof(double) * (size_t)(e - c) * cc_ * wJ);
-                                c = e;
+                        int& p = pcur[(size_t)I];
+                        for (; p < G.pptr[(size_t)I + 1] && G.pairs[(size_t)p].J < jend; ++p) {
+                            const LocalK::Pair& pp = G.pairs[(size_t)p];
+                            const int j0 = lk.b0[pp.J], wJ = lk.b0[pp.J + 1] - j0;
+                            const double* zj = zc + (size_t)cc_ * G.zoff[(size_t)pp.J];
+                            if (pp.cI < 0 || pp.cJ < 0) {
+                                // the common orbitals are not one run in both column lists: no contiguous operands
+                                // for a BLAS call; the in-place kernel instead of a copy of the columns
+                                lkPairUpdate(zi, w, zj, wJ, cc_, pp.len, G.posI.data() + pp.ptr, G.posJ.data() + pp.ptr, pp.cI, pp.cJ,
+                                             Kl.data() + (size_t)j0 * n + m0, n);
+                                continue;
                             }
-                            pb = G2.data();
+                            const Eigen::Index kk = (Eigen::Index)pp.len * cc_;
+                            const double* pa = zi + (size_t)pp.cI * cc_ * w;
+                            const double* pb = zj + (size_t)pp.cJ * cc_ * wJ;
+                            CMap A(pa, w, kk, OStride(w));
+                            CMap B(pb, wJ, kk, OStride(wJ));
+                            Kl.block(m0, j0, w, wJ).noalias() += A * B.transpose();
                         }
-                        CMap A(pa, w, kk, OStride(w));
-                        CMap B(pb, wJ, kk, OStride(wJ));
-                        Kl.block(m0, j0, w, wJ).noalias() += A * B.transpose();
                     }
                 }
             }
@@ -4460,25 +4822,28 @@ void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, M
         }
     }
     const double tw1 = profSeconds();
-    // K = sum over the slots in slot order, J = B^T g over the stored columns, both back to the caller's order: the
-    // tail of buildStoredBlocked (column-compact branch), kept as a copy so that the dense path stays untouched.
+    // K and J = their slots summed in slot order (J on the stored columns), both back to the caller's order.
     Eigen::MatrixXd Ks = Eigen::MatrixXd::Zero(n, n);
 #pragma omp parallel for schedule(static) num_threads(threads)
     for (int q = 0; q < n; ++q)
         for (int s = 0; s < nslot; ++s)
-            for (int m = q; m < n; ++m) Ks(m, q) += Kt[(size_t)s](m, q);
+            for (int m = q; m < n; ++m) Ks(m, q) += lk.Kt[(size_t)s](m, q);
+    // J on the stored columns = the slots summed in slot order (column chunks in parallel)
     std::vector<double> Jp((size_t)nnz, 0.0);
     const Eigen::Index chunk = 1024, nchunks = (nnz + chunk - 1) / chunk;
 #pragma omp parallel for schedule(static) num_threads(threads)
     for (Eigen::Index c = 0; c < nchunks; ++c) {
         const Eigen::Index c0 = c * chunk, cw = std::min(chunk, nnz - c0);
         double* out = Jp.data() + c0;
-        for (int Q = 0; Q < m_nfit; ++Q) {
-            const double gQ = g[(size_t)Q];
-            const double* t = Tc + (size_t)Q * nnz + c0;
-            for (Eigen::Index k = 0; k < cw; ++k) out[k] += gQ * t[k];
+        for (int s = 0; s < nslot; ++s) {
+            const double* js = lk.Jt.data() + (size_t)s * nnz + c0;
+            for (Eigen::Index k = 0; k < cw; ++k) out[k] += js[k];
         }
     }
+    const char* chk = std::getenv("CURCUMA_QM_RI_LOCALK_CHECK");
+    const bool check = chk && chk[0] == '1' && !lk.checked;
+    std::vector<double> Jc;  // J on the stored columns, for the check only
+    if (check) Jc = Jp;
     {
         std::vector<double> Jfull((size_t)np, 0.0);
         cc.scatterRow(Jp.data(), Jfull.data());
@@ -4496,23 +4861,25 @@ void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, M
     unpackSymmetric(Jp.data(), n, J.data());
     const double tw2 = profSeconds();
     if (profile) {
-        std::array<double, 7> sum{};
-        for (const std::array<double, 7>& t : pt)
-            for (int i = 0; i < 7; ++i) sum[(size_t)i] += t[(size_t)i];
-        fmt::print("RI local-K profile: n {} nfit {} r {} blocks {} sub-blocks {} groups {} batches {} | wall ms: batch region {:.1f}, slot sum, J pass "
-                   "and output {:.1f}, total {:.1f} | thread s (sum of {}): g {:.3f}, staging {:.3f}, gather L {:.3f}, X GEMM {:.3f}, copy {:.3f}, slot "
-                   "wait {:.3f}, rank update {:.3f} | flops: X {:.3e}, rank update {:.3e} | GF/s (flops x threads / thread s): X GEMM {:.0f}, X all "
-                   "{:.0f}, rank update {:.0f}\n",
-                   n, m_nfit, lk.r, nb, lk.ns, lk.ng, nbatch, (tw1 - tw0) * 1e3, (tw2 - tw1) * 1e3, (tw2 - tw0) * 1e3, threads, sum[0], sum[1],
-                   sum[2], sum[3], sum[4], sum[5], sum[6], lk.x_flops, lk.rank_flops, lk.x_flops * threads / sum[3] / 1e9,
-                   lk.x_flops * threads / (sum[1] + sum[2] + sum[3] + sum[4]) / 1e9, lk.rank_flops * threads / sum[6] / 1e9);
+        std::array<double, 10> sum{};
+        for (const std::array<double, 10>& t : pt)
+            for (int i = 0; i < 10; ++i) sum[(size_t)i] += t[(size_t)i];
+        const double stage = sum[1] + sum[8] + sum[9], rank = sum[6], xall = stage + sum[2] + sum[3] + sum[4];
+        fmt::print("RI local-K profile: n {} nfit {} r {} blocks {} sub-blocks {} groups {} batches {} | wall ms: slot zero {:.1f}, batch region "
+                   "{:.1f}, slot sums and output {:.1f}, total {:.1f} | thread s (sum of {}): g and J of unstaged blocks {:.3f}, staging {:.3f} "
+                   "(zero fill {:.3f}, lower part with J {:.3f}, upper part {:.3f}), gather L {:.3f}, X GEMM {:.3f}, copy {:.3f}, slot wait {:.3f}, "
+                   "rank update {:.3f} | flops: X {:.3e}, rank update {:.3e} | GF/s (flops x threads / "
+                   "thread s): X GEMM {:.0f}, X all {:.0f}, rank update {:.0f}\n",
+                   n, m_nfit, lk.r, nb, lk.ns, lk.ng, nbatch, tzero * 1e3, (tw1 - tw0) * 1e3, (tw2 - tw1) * 1e3, (tw2 - tw0) * 1e3, threads, sum[0],
+                   stage, sum[8], sum[9], sum[1], sum[2], sum[3], sum[4], sum[5], rank, lk.x_flops, lk.rank_flops,
+                   lk.x_flops * threads / sum[3] / 1e9, lk.x_flops * threads / xall / 1e9, lk.rank_flops * threads / rank / 1e9);
     }
     // CURCUMA_QM_RI_LOCALK_CHECK=1: once per selection, the kernel against a plain reference on the same factor: the dense
     // X of every fit row (stageBatchCompact), K_ref = sum of X X^T with the unselected blocks set to zero, K_dense
     // without the mask, g from the dense X. Prints max |K~ - K_ref| (kernel error), max |K~ - K_dense| (what the
-    // selection drops) and max |g - g_dense|. Diagnostic only, no result depends on it.
-    const char* chk = std::getenv("CURCUMA_QM_RI_LOCALK_CHECK");
-    if (chk && chk[0] == '1' && !lk.checked) {
+    // selection drops), max |g - g_dense| and max |J - J_ref| on the stored columns (J_ref = sum_Q g_Q B^Q in one plain
+    // loop with the g of the dense X; Nov 22 2026: J is summed inside the batches). Diagnostic only, no result depends on it.
+    if (check) {
         lk.checked = true;
         const int r = lk.r;
         std::vector<Eigen::MatrixXd> Kr((size_t)threads), Kd((size_t)threads);
@@ -4556,9 +4923,17 @@ void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, M
                 kmax = std::max(kmax, std::abs(b));
             }
         for (int Q = 0; Q < m_nfit; ++Q) dg = std::max(dg, std::abs(g[(size_t)Q] - gd[(size_t)Q]));
+        double dj = 0.0, jmax = 0.0;
+#pragma omp parallel for schedule(static) num_threads(threads) reduction(max : dj, jmax)
+        for (Eigen::Index c = 0; c < nnz; ++c) {
+            double jr = 0.0;
+            for (int Q = 0; Q < m_nfit; ++Q) jr += gd[(size_t)Q] * Tc[(size_t)Q * nnz + c];
+            dj = std::max(dj, std::abs(Jc[(size_t)c] - jr));
+            jmax = std::max(jmax, std::abs(jr));
+        }
         CurcumaLogger::result(fmt::format("QM RI local-K check: n={} nfit={} r={} tau={:.1e} blocks_kept={:.4f} max|K~-Kref|={:.3e} "
-                                          "max|K~-Kdense|={:.3e} max|K|={:.3e} max|dg|={:.3e}",
-                                          n, m_nfit, r, lk.tau, lk.f_blocks, dref, ddense, kmax, dg));
+                                          "max|K~-Kdense|={:.3e} max|K|={:.3e} max|dg|={:.3e} max|J-Jref|={:.3e} max|J|={:.3e}",
+                                          n, m_nfit, r, lk.tau, lk.f_blocks, dref, ddense, kmax, dg, dj, jmax));
     }
 }
 

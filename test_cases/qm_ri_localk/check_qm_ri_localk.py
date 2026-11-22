@@ -5,7 +5,7 @@ Claude Generated (Nov 21 2026; AI-generated, machine-tested only). Code: qm_ri.c
 Modes (--check), all at -qm.ri jk, HF unless stated, -qm.scf_threshold --scf-threshold (1e-10), 4 threads:
   default    no flag vs -qm.ri_k_local false: every printed SCF line identical, the local path is not named in the log.
   keepall    -qm.ri_k_tau 0 (every block kept): the kernel check line of the first local build
-             (CURCUMA_QM_RI_LOCALK_CHECK=1) reports max|K~ - Kref| and max|K~ - Kdense| <= --tol-k (1e-12), max|dg| <=
+             (CURCUMA_QM_RI_LOCALK_CHECK=1) reports max|K~ - Kref| and max|K~ - Kdense| <= --tol-k (1e-12), max|J - Jref| <= --tol-j, max|dg| <=
              --tol-k; |E - E(dense RI-JK)| <= --tol (1e-10 Eh); iterations equal.
   select     -qm.ri_k_tau --tau: the same check line with a real selection (blocks_kept < 1 required with --need-drop):
              max|K~ - Kref| <= --tol-k, where Kref is the plain sum of X X^T with the unselected blocks set to zero.
@@ -44,6 +44,7 @@ ap.add_argument("--method", default="hf")
 ap.add_argument("--tau", default="1e-6")
 ap.add_argument("--tol", type=float, default=1e-10)
 ap.add_argument("--tol-k", type=float, default=1e-12)
+ap.add_argument("--tol-j", type=float, default=1e-10)  # J of the local kernel (summed inside the batches since Nov 22 2026) vs sum_Q g_Q B^Q
 ap.add_argument("--tol-atom", type=float, default=5e-7)
 ap.add_argument("--tol-fd", type=float, default=1e-6)
 ap.add_argument("--h", type=float, default=1e-3)
@@ -127,11 +128,12 @@ def stats(txt):
 
 
 def checkline(txt):
-    m = re.search(r"QM RI local-K check: .*blocks_kept=([0-9.]+) max\|K~-Kref\|=(\S+) max\|K~-Kdense\|=(\S+) max\|K\|=(\S+) max\|dg\|=(\S+)", txt)
+    m = re.search(r"QM RI local-K check: .*blocks_kept=([0-9.]+) max\|K~-Kref\|=(\S+) max\|K~-Kdense\|=(\S+) max\|K\|=(\S+) max\|dg\|=(\S+) "
+                  r"max\|J-Jref\|=(\S+)", txt)
     if not m:
         print(txt[-3000:])
         sys.exit("no 'QM RI local-K check' line (CURCUMA_QM_RI_LOCALK_CHECK=1)")
-    return tuple(float(m.group(i)) for i in range(1, 6))
+    return tuple(float(m.group(i)) for i in range(1, 7))
 
 
 natoms = int(open(a.xyz).readline().split()[0])
@@ -155,15 +157,15 @@ if a.check in ("keepall", "select"):
     rc1, t1, _ = run(LK + ["-qm.ri_k_tau", tau], env={"CURCUMA_QM_RI_LOCALK_CHECK": "1"})
     need(rc1, t1, "local run")
     nloc, kept = stats(t1)
-    fk, dref, ddense, kmax, dg = checkline(t1)
+    fk, dref, ddense, kmax, dg, dj = checkline(t1)
     d = energy(t1) - energy(t0)
-    ok = dref <= a.tol_k and dg <= a.tol_k
+    ok = dref <= a.tol_k and dg <= a.tol_k and dj <= a.tol_j
     if a.check == "keepall":
         ok = ok and ddense <= a.tol_k and abs(d) <= a.tol and iters(t1) == iters(t0)
     elif a.need_drop:
         ok = ok and fk < 1.0
     print(f"{NAME}: tau {tau}: blocks kept {100 * fk:.2f} %, {nloc} local builds, max|K~-Kref| {dref:.2e}, max|K~-Kdense| {ddense:.2e}, "
-          f"max|dg| {dg:.2e} (tol {a.tol_k:.0e}), E - E(dense) {d:+.3e} Eh, iterations {iters(t1)} ({iters(t0)})  {'ok' if ok else 'FAIL'}")
+          f"max|dg| {dg:.2e} (tol {a.tol_k:.0e}), max|J-Jref| {dj:.2e} (tol {a.tol_j:.0e}), E - E(dense) {d:+.3e} Eh, iterations {iters(t1)} ({iters(t0)})  {'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
 
 if a.check == "energy":
