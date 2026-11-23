@@ -48,6 +48,8 @@ The orbital factor sqrt(2) C is handed to the first RI-JK build (`riOccFactor`),
 Psi4 does the same by default (`sad_frac_occ false`: the SAD density is reduced to n_alpha columns). The SCF fixed
 point is unchanged, only the path (section 4). Not applied to warm starts, extrapolated densities, the `h0` guess and
 the UHF/UKS loop (`qm_uscf.cpp`, own guess; its first per-spin build still factorises the spin density).
+Since Nov 23 2026 `auto` also skips Kohn-Sham: on polar systems the projected density is ionic and b3lyp converged
+slowly or not at all ([QM_B3LYP_RI_CONVERGENCE_2026-11.md](QM_B3LYP_RI_CONVERGENCE_2026-11.md)).
 
 ## 2. C32H66/def2-SVP (n 778, naux 3588, n_occ 129), 24 threads
 

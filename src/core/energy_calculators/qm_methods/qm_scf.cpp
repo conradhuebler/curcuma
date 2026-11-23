@@ -1231,13 +1231,20 @@ Matrix QMEngine::projectIdempotent(const Matrix& P, int n_occ, Eigen::MatrixXd& 
 // idempotent: its eigen-factor has 2-2.3 times n_occ columns, and an RI-JK exchange build costs in proportion to that
 // rank (the first build cost 2.2 steady-state builds at C32H66/def2-SVP, 2.6 at C64H130). Projected onto its n_occ
 // most occupied natural orbitals the first build takes the orbital factor like every later one. The SCF fixed point
-// is the same; only the path changes. auto = RI-JK exchange only; true = every path; false = off.
+// is the same; only the path changes. auto = RI-JK exchange of Hartree-Fock only; true = every path; false = off.
+// Kohn-Sham is excluded from auto (Claude Generated, Nov 23 2026; docs/QM_B3LYP_RI_CONVERGENCE_2026-11.md): the
+// n_occ most occupied natural orbitals of a superposed atomic density are an ionic density (urea3-water8: Mulliken
+// charge C +1.4, O -0.9; the cut falls between occupations 0.55 and 0.44 on aaa-bglc.conf76), and the first B3LYP
+// Fock matrix of it has a HOMO-LUMO gap of 0.01-0.04 Eh (0.14-0.30 Eh from the unprojected density). b3lyp with
+// -qm.ri jk then needed 15 instead of 12 (urea3-water8) and 25 instead of 14 (aaa-bglc.conf76) iterations and did
+// not converge in 100 on urea-water-cluster197 (25 without the projection). The exact and the RI-J path show the
+// same iteration counts with `true`, so this is the start density, not the fit.
 bool QMEngine::wantIdempotentGuess() const
 {
     if (m_scf_guess_idempotent == "false") return false;
     if (m_scf_guess == "h0") return false;  // zero density, nothing to project
     if (m_scf_guess_idempotent == "true") return true;
-    return riActive() && m_ri_mode == "jk";
+    return riActive() && m_ri_mode == "jk" && !isKohnSham();
 }
 
 Matrix QMEngine::buildInitialGuess() const
