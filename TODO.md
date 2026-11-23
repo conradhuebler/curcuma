@@ -282,6 +282,7 @@ Stand.
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
+- `-qm.scf_guess_idempotent auto` (2026-11-23): seit dem Fix nur HF mit RI-JK; Kohn-Sham ausgeschlossen (b3lyp RI-JK aaa-bglc 25 -> 14 Iterationen, cluster197 ohne Konvergenz -> 25). Offen, nicht entschieden: HF verliert auf cluster197 ebenfalls (22 statt 16 Iterationen, +21 % Wand), gewinnt auf aaa-bglc 8 %; `auto` fuer HF behalten, abschalten oder an die Besetzungsluecke am Schnitt koppeln? Umgehung: `-qm.scf_guess_idempotent false`. [docs/QM_B3LYP_RI_CONVERGENCE_2026-11.md](docs/QM_B3LYP_RI_CONVERGENCE_2026-11.md)
 - `USE_BLAS` ist in `CMakeLists.txt` per Default OFF (2026-11-19): ein Build nur mit `BLA_VENDOR`/`MKLROOT` linkt MKL, Eigen ruft es aber nie auf (RI-JK C32H66 2240 statt 1150 ms/Aufbau, J/K-Bits hängen von der Threadzahl ab). Default ON, wenn BLAS gefunden wird, oder Warnung beim Konfigurieren? [docs/QM_RI_COLCOMPACT_2026-11.md](docs/QM_RI_COLCOMPACT_2026-11.md)
 - `-scf_precond_guard`: Vorgabe `g2:4:best` kostet auf dem unrelaxierten 599-Atom-Cluster bei 8 Threads 4 Iterationen gegen `none` (Kriterium war <= 3);
   über 5 Threadzahlen liegt frag (55-62) unter none (58-138). Varianten streuen 58-109, eine konvergiert nicht. Vorgabe behalten? [docs/SCF_PRECOND.md](docs/SCF_PRECOND.md)
