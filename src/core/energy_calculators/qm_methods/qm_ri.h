@@ -470,6 +470,9 @@ private:
     bool buildLocalK(const Matrix& P, const Eigen::MatrixXd& Vocc, Matrix& J, Matrix& K) const;
     void localKSelect() const;
     void localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, Matrix& K) const;
+    /// Dense J and K of a setup with -qm.ri_k_local through the staged X step of the local kernel (Nov 23 2026); exact.
+    void localKDense(const Matrix& P, const Eigen::MatrixXd& V, int npos, Matrix& J, Matrix& K, LocalK* rec) const;
+    bool localKDenseUsed() const;
     // Local fit (Claude Generated, Oct 2026)
     Eigen::MatrixXd m_Jn;                            ///< local fit: Coulomb-normalised metric (domain blocks)
     std::vector<int> m_ao_atom;                      ///< atom of each active orbital function

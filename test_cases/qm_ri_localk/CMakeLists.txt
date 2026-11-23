@@ -3,6 +3,8 @@
 #   qm_ri_localk_default_<mol>     no flag == -qm.ri_k_local false, every printed SCF line identical, local path not run
 #   qm_ri_localk_keepall_<mol>     tau 0 (every block kept): kernel vs the plain reference and vs the dense K <= 1e-12
 #                                  (CURCUMA_QM_RI_LOCALK_CHECK=1), |dE| vs dense RI-JK <= 1e-10 Eh, same iterations
+#                                  keepall and select (Nov 23 2026): the staged dense build (localKDense) vs
+#                                  buildStoredBlocked, also for a made-up factor with negative columns, K <= 1e-12, J <= 1e-10
 #   qm_ri_localk_select_peo8       tau 1e-4 (blocks dropped, required): kernel vs the reference with the same blocks
 #                                  set to zero <= 1e-12
 #   qm_ri_localk_energy_peo8       tau 1e-6: |dE| <= 5e-7 Eh/atom vs dense RI-JK, iterations <= dense + 1

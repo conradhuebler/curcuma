@@ -9,6 +9,8 @@ Modes (--check), all at -qm.ri jk, HF unless stated, -qm.scf_threshold --scf-thr
              --tol-k; |E - E(dense RI-JK)| <= --tol (1e-10 Eh); iterations equal.
   select     -qm.ri_k_tau --tau: the same check line with a real selection (blocks_kept < 1 required with --need-drop):
              max|K~ - Kref| <= --tol-k, where Kref is the plain sum of X X^T with the unselected blocks set to zero.
+             keepall and select also read the 'dense check' line (Nov 23 2026): the first dense build of the run through
+             the staged X step (localKDense) against buildStoredBlocked, max|dK| <= --tol-k, max|dJ| <= --tol-j.
   energy     -qm.ri_k_tau --tau vs dense: |dE| <= --tol-atom Eh per atom (5e-7, the K4 limit of the project),
              iterations <= dense + 1, a local build was run; with --need-drop the selection must drop blocks.
              --method b3lyp runs the hybrid functional instead of HF.
@@ -136,6 +138,18 @@ def checkline(txt):
     return tuple(float(m.group(i)) for i in range(1, 7))
 
 
+def denseline(txt):
+    """max|K - Kblocked|, max|J - Jblocked| of the staged dense build (Nov 23 2026: the dense builds of a run with the
+    switch take the X step of the local kernel; the line compares the first one with buildStoredBlocked)."""
+    m = re.search(r"QM RI local-K dense check: .*max\|K-Kblocked\|=(\S+) max\|K\|=\S+ max\|J-Jblocked\|=(\S+)", txt)
+    # the same comparison for a factor with negative columns, which the check makes up (no SCF of these tests has one)
+    ms = re.search(r"QM RI local-K dense check, signed factor: .*max\|K-Kblocked\|=(\S+) max\|K\|=\S+ max\|J-Jblocked\|=(\S+)", txt)
+    if not m or not ms:
+        print(txt[-3000:])
+        sys.exit("no 'QM RI local-K dense check' lines (CURCUMA_QM_RI_LOCALK_CHECK=1)")
+    return max(float(m.group(1)), float(ms.group(1))), max(float(m.group(2)), float(ms.group(2)))
+
+
 natoms = int(open(a.xyz).readline().split()[0])
 
 if a.check == "default":
@@ -158,14 +172,15 @@ if a.check in ("keepall", "select"):
     need(rc1, t1, "local run")
     nloc, kept = stats(t1)
     fk, dref, ddense, kmax, dg, dj = checkline(t1)
+    dkd, djd = denseline(t1)
     d = energy(t1) - energy(t0)
-    ok = dref <= a.tol_k and dg <= a.tol_k and dj <= a.tol_j
+    ok = dref <= a.tol_k and dg <= a.tol_k and dj <= a.tol_j and dkd <= a.tol_k and djd <= a.tol_j
     if a.check == "keepall":
         ok = ok and ddense <= a.tol_k and abs(d) <= a.tol and iters(t1) == iters(t0)
     elif a.need_drop:
         ok = ok and fk < 1.0
     print(f"{NAME}: tau {tau}: blocks kept {100 * fk:.2f} %, {nloc} local builds, max|K~-Kref| {dref:.2e}, max|K~-Kdense| {ddense:.2e}, "
-          f"max|dg| {dg:.2e} (tol {a.tol_k:.0e}), max|J-Jref| {dj:.2e} (tol {a.tol_j:.0e}), E - E(dense) {d:+.3e} Eh, iterations {iters(t1)} ({iters(t0)})  {'ok' if ok else 'FAIL'}")
+          f"max|dg| {dg:.2e} (tol {a.tol_k:.0e}), max|J-Jref| {dj:.2e} (tol {a.tol_j:.0e}), staged dense build vs blocked max|dK| {dkd:.2e} max|dJ| {djd:.2e}, E - E(dense) {d:+.3e} Eh, iterations {iters(t1)} ({iters(t0)})  {'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
 
 if a.check == "energy":

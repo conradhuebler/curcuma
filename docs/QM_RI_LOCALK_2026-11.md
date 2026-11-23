@@ -66,6 +66,10 @@ scratchpad `.../scratchpad/p3/logs` (not durable).
   (H2O)40 and 1627 -> 1468 ms on C64H130; whole runs R = 0.798 on (H2O)40 (at the K1 limit, not clearly below it) and
   0.552 on C64H130; same energies. The layout description of section 1 and the breakdown of 10.7 are superseded by
   12.3-12.5; three statements of 10.1/10.7 about what limits the kernel were wrong (12.9).
+- **Nov 23, 2026 (section 13)**: the dense builds of a run with the switch (two per run) take the X step of the local
+  kernel with every orbital kept (`localKDense`, exact): 3100 -> 2537 ms per dense build on (H2O)40, 8321 -> 8140 ms on
+  C64H130; whole runs R = 0.766 on (H2O)40 (30.5 s against 39.8 s exact) and 0.547 on C64H130; same energies, default
+  path bitwise unchanged. The "not worth it" rule was not adapted to the faster dense build (13.5).
 
 ## 1. What was built
 
@@ -1373,3 +1377,220 @@ Not tested:
 
 Raw data: session scratchpad `.../scratchpad/k1/` (`camp_w40.out`, `camp_c64.out`, `post.out`, `fd_uw.out`, `fd_peo8.out`,
 `ident.out`, `ident_final.out`, `logs/`), not durable.
+
+## 13. The dense builds of a run with the switch through the staged X step (Nov 23, 2026)
+
+> 🤖 AI-generated code and measurements, ⚙️ machine-tested (`ctest -L qm_ri_localk`). Nothing here is ✅ TESTED. Same
+> machine and build options as above, branch `feature/qm-ri-k2` on `b30ef623`, `-threads 24` in every timed run, one
+> heavy job at a time. Human production testing is pending.
+
+### 13.1 Result in short
+
+- **What**: a run with `-qm.ri_k_local true` makes two dense builds (iteration 1 and the selection build of iteration
+  2). They ran `buildStoredBlocked` on a tensor stored in the group order. They now run `RIJK::localKDense`: the X step
+  of the local kernel (row sub-blocks, tile order, J summed while the rows are staged) with every orbital kept, and the
+  unchanged dense rank update (`rankUpdateBlocked`). Exact: nothing is selected. The same function serves every other
+  dense build of such a setup (`-qm.ri_k_polish`, the "not worth it" rule, builds without an orbital factor).
+- **Gain per dense build** (same binary, `CURCUMA_QM_RI_LOCALK_DENSE=blocked` against default, n = 1 per row, 13.3):
+  (H2O)40 3100 -> 2537 ms (-0.56 s), aaa-bglc.conf76 4837 -> 4305 ms (-0.53 s), C64H130 8321 -> 8140 ms (-0.18 s). The
+  estimate of 12.9 was 0.3 s on (H2O)40.
+- **Whole runs, interleaved n = 3 (13.4)**: (H2O)40 31.6 -> 30.5 s (R = 0.794 -> **0.766** against 39.8 s exact);
+  C64H130 54.9 -> 54.5 s (R = 0.551 -> **0.547** against 99.7 s). The gain on the chain is 0.4 s of 55 s: real in all
+  three rounds (0.5, 0.3, 0.3 s) and small.
+- **Why the chain gains little**: two thirds of its dense build are rank update (n (n + 1) r flops per fit row, untouched
+  here), and the band kernel was already near its stored elements there (1.39 executed per useful flop against 2.25 on
+  (H2O)40).
+- **Unchanged**: selection, kept blocks, tau, the local kernel's sums (its staging loops moved into one function,
+  `LocalK::stageBlock`, shared with the dense build; local build 1592 against 1594 ms on (H2O)40, medians of the
+  campaign). Printed energies of the four systems as in 12.7. Without the switch nothing changes (13.6).
+- **Memory**: peak RSS (H2O)40 8.66-8.69 GB (before 8.66-8.70), C64H130 14.05 GB (before 13.90, +0.15 GB: Y of four
+  instead of two fit rows per thread), aaa-bglc.conf76 15.31 GB (before 15.40, n = 1). K6 (+0.5 GB) holds; against
+  `b523a342` (12.2) C64H130 is now at +0.30 GB.
+- **Not changed, and now off its stated meaning**: the "not worth it" rule still compares the local build with the
+  band kernel (13.5).
+
+### 13.2 What was built
+
+`RIJK::localKDense(P, V, npos, J, K, rec)` in `qm_ri.cpp` section 4g; `RIJK::localKDenseUsed()` decides: a setup with the
+switch, the column-compact tensor, `-qm.ri_schedule dynamic` (default). `-qm.ri_schedule static` and
+`CURCUMA_QM_RI_LOCALK_DENSE=blocked` (diagnostic) keep `buildStoredBlocked`.
+
+    per batch of nq fit rows (nq = max(4, rule of buildStoredBlocked)), slot b mod 64 taken at its start:
+      g_q = B^q . w                       on the stored columns (w from P, as the local kernel)
+      per AO row block I, c fit rows at a time:
+        LocalK::stageBlock                lower parts (with J_slot += g_q B^q) and upper parts of all sub-blocks of I
+        per sub-block s:  T = Slo^T Vlo[0 : kcLo] + Sup Vup[0 : kcUp]      (two GEMMs, all r orbitals)
+        T -> rows of Y (cnt n x r)
+      [selection build: LocalK::record on Y]
+      rankUpdateBlocked(Y) into the K slot  (SYRK + GEMM panels, -qm.ri_rank_tile, signs by npos as before)
+    K, J = slots summed in slot order
+
+- **V in staged order once per build.** The rows of V that a block multiplies (lower and upper part, in the order of
+  the staged positions) do not depend on the batch. They are gathered once per build into one array shared by the
+  threads (at most nb n r doubles; 7 ms on (H2O)40); a part that is one run of kernel rows is read from V in place.
+- **Slots**: the 64 K slots and 64 J slots of the local builds (`LocalK::Kt`, `Jt`), so the dense build allocates no
+  K slots of its own. K and J do not depend on the thread count for equal inputs (as both kernels before).
+- **g**: from the stored columns and P; `buildStoredBlocked` takes it from X and V. Both are Tr(B^Q P).
+- **Not bitwise `buildStoredBlocked`**: other summation order in X and J. With `CURCUMA_QM_RI_LOCALK_CHECK=1` the first
+  staged build of a setup is compared with `buildStoredBlocked` on the same factor (line `QM RI local-K dense check`),
+  and once more with the second half of the columns taken as negative, P' = V+ V+^T - V- V-^T (line `..., signed
+  factor`): no SCF of the tests makes a build with negative columns, so the check makes one up.
+- **Statistics line** (verbosity 2): "`N dense build(s) through the staged X step, T ms each`".
+
+### 13.3 One dense build before and after, and the steps
+
+`CURCUMA_QM_RI_PROFILE=1`, thread seconds summed over 24 threads, wall of one build in ms, n = 1 per row. "blocked" =
+the final binary with `CURCUMA_QM_RI_LOCALK_DENSE=blocked` (the kernel of `b30ef623`), "staged" = default.
+
+| system (n, r) | kernel | staging | X GEMM (GF/s) | copy T -> Y | g | rank update (GF/s) | J pass + output ms | build ms |
+|---|---|---|---|---|---|---|---|---|
+| (H2O)40 (960, 200) | blocked | 2.36 | 43.72 (872 executed, 388 useful) | - | 0.33 | 23.53 (851) | 145 | 3100 |
+| | staged | 6.61 (zero 0.48, lower with J 3.45, upper 2.68) | 22.28 (883) | 2.44 | 1.93 | 25.86 (774) | 13 | 2537 |
+| aaa-bglc.conf76 (1080, 205) | blocked | 5.57 | 64.53 (860 executed, 509 useful) | - | 0.81 | 37.65 (803) | 264 | 4837 |
+| | staged | 14.49 | 41.14 (863) | 3.64 | 3.85 | 37.71 (802) | 17 | 4305 |
+| C64H130 (1546, 257) | blocked | 3.39 | 56.26 (838 executed, 603 useful) | - | 3.45 | 128.92 (817) | 222 | 8321 |
+| | staged | 8.10 | 41.79 (850) | 7.49 | 3.02 | 132.23 (797) | 30 | 8140 |
+
+- The X GEMMs execute 0.52 ((H2O)40), 0.64 (bglc) and 0.75 (C64H130) of the flops of the band kernel at the same
+  rate; staging costs 2.4-2.8 times as much (it carries J and fills two triangles), the result is copied once more
+  where several fit rows are staged at a time, and the J pass over the tensor is gone.
+- **The rank update is 0-10 % slower in the staged build** ((H2O)40 25.9 against 23.5 thread-s, C64H130 132.2 against
+  128.9, bglc equal), on the same Y and the same routine. Not traced. Fresh K slots per build instead of the kept ones
+  change nothing (25.8, 25.6 against 24.8, 25.9 thread-s on (H2O)40, n = 2 each).
+
+Steps, (H2O)40 unless stated, wall of one dense build (the blocked kernel in the same runs: 3100 ms; C64H130 8321 ms):
+
+| step | what | measured | kept |
+|---|---|---|---|
+| 1 | port: X step of the local kernel with all orbitals, V gathered per batch and block, batches of 2 fit rows (the rule of `buildStoredBlocked`), `rankUpdateBlocked` | 2717 ms; thread-s: gather V 7.48, X GEMM 19.85, staging 7.45, copy 1.92, rank update 25.47 | superseded |
+| 2 | V gathered once per build, shared | 2686 ms: gather 7.48 -> 0 thread-s (7 ms of wall), but X GEMM 19.85 -> 24.55 (the GEMM now reads V from memory that the thread did not just write) | yes |
+| 3 | fit rows per batch | (H2O)40: 2 rows 2723 / 2727 ms, 4 rows 2485 / 2522, 6 rows 2548, 8 rows 2619; C64H130: 2 rows 8748 / 8702 ms (SLOWER than blocked), 4 rows 8131 / 8085 | 4 |
+| - | fresh K slots per build (probe for the slower rank update) | no effect, see above | no |
+| - | one GEMM per fit row straight into Y (no copy of T) | not built | - |
+
+### 13.4 Wall time, interleaved
+
+Whole `curcuma -sp` runs, HF/def2-SVP, `-threads 24`, no `CURCUMA_*` variable; rounds of exact (final binary) / dense
+RI-JK (final binary) / local with the binary of `b30ef623` built in the same tree / local with the final binary;
+n = 3, medians, R = wall / wall(exact). The busiest process at the start of every round was below 2 % CPU; "load" =
+1-minute average at the start (the tail of the run before; the first exact run of (H2O)40 started at 15.0).
+
+| system | variant | wall s (three rounds) | load at start | median s | R | iterations | builds: average ms | dense builds ms | local build ms | dE Eh (per atom) | peak RSS GB |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| (H2O)40 | exact | 39.5, 39.9, 39.8 | 15.0, 20.2, 20.5 | 39.8 | 1.000 | 12 | - | - | - | - | 1.2-1.3 |
+| | dense RI-JK | 42.8, 42.6, 42.7 | 19.4, 22.1, 22.1 | 42.7 | 1.073 | 11 | 2791, 2782, 2783 | - | - | 0 | 8.35-8.40 |
+| | local, `b30ef623` | 31.6, 31.7, 31.6 | 21.7, 21.2, 22.8 | 31.6 | 0.794 | 11 | 1867, 1876, 1868 | selection build 3146 (round 1) | 1592, 1603, 1594 | -2.60e-08 (2.2e-10) | 8.66-8.70 |
+| | **local, final** | 30.5, 30.4, 30.6 | 22.6, 21.1, 21.8 | 30.5 | **0.766** | 11 | 1768, 1770, 1774 | 2554 each, selection build 2603 (round 1) | 1590, 1592, 1597 | -2.60e-08 (2.2e-10) | 8.66-8.69 |
+| C64H130 | exact | 99.9, 99.7, 99.6 | 21.4, 21.8, 21.8 | 99.7 | 1.000 | 10 | - | - | - | - | 2.4 |
+| | dense RI-JK | 115.8, 115.9, 116.0 | 21.2, 21.8, 21.7 | 115.9 | 1.162 | 10 | 8297, 8317, 8303 | - | - | 0 | 13.65 |
+| | local, `b30ef623` | 54.9, 55.0, 54.8 | 23.1, 23.5, 22.4 | 54.9 | 0.551 | 10 | 2753, 2754, 2754 | selection build 8490 (round 1) | 1459, 1465, 1464 | -1.53e-08 (7.9e-11) | 13.90-13.91 |
+| | **local, final** | 54.4, 54.7, 54.5 | 22.3, 22.3, 22.1 | 54.5 | **0.547** | 10 | 2719, 2730, 2725 | 8260 each, selection build 8399 (round 1) | 1453, 1453, 1453 | -1.53e-08 (7.9e-11) | 14.05 |
+
+("selection build" = the dense build plus the recording of the block maxima; "builds: average" over all J/K builds of
+the run, 12 on (H2O)40 and 11 on C64H130, two of them dense.)
+
+- (H2O)40: -1.1 s per run, the three rounds give 1.1, 1.3 and 1.0 s; R = 0.766 is below the K1 limit of 0.8 by more
+  than the resolution (12.6 had 0.798; the `b30ef623` binary gives 0.794 in this session).
+- C64H130: -0.4 s per run (0.5, 0.3, 0.3 s), 0.7 % of the run.
+- The exact and dense numbers reproduce 12.6 (39.7 / 99.6 s exact, 42.7 / 116.1 s dense).
+
+### 13.5 Accuracy, iterations, the finite-difference gate, the "not worth it" rule
+
+Final binary, 24 threads, default `boys`, tau 1e-6, n = 1 per row ((H2O)40 and C64H130: the three rounds of 13.4 print
+the same digits). "dense" = the same binary without the switch.
+
+| system | atoms | iterations (dense) | E - E(dense) Eh | per atom | blocks kept / X / rank % | dense build ms staged (selection build before) | local build ms | wall s local / dense |
+|---|---|---|---|---|---|---|---|---|
+| (H2O)40 | 120 | 11 (11) | -2.60e-08 | 2.2e-10 | 59.6 / 31.8 / 40.5 | 2554 (3146) | 1592 | 30.5 / 42.7 |
+| C32H66 | 98 | 10 (10) | -1.18e-08 | 1.2e-10 | 44.0 / 34.1 / 22.2 | 742 (not measured) | 329 | 8.2 / 11.1 |
+| C64H130 | 194 | 10 (10) | -1.53e-08 | 7.9e-11 | 20.2 / 15.4 / 5.1 | 8260 (8490) | 1453 | 54.5 / 115.9 |
+| aaa-bglc.conf76 | 117 | 14 (14) | +8.24e-08 | 7.0e-10 | 71.0 / 46.1 / 54.1 | 4393 (4870) | 3789 | 78.8 / 83.7 |
+
+- +0 iterations on the four systems; |dE| <= 7.0e-10 Eh per atom (the task limit of this step: 1e-9; K4: 5e-7). The
+  differences are those of 12.7 to the printed digit except aaa-bglc.conf76 (+8.24e-08 against +8.23e-08: the
+  `b30ef623` binary prints -11323.1670594968, the final one ...4967 Eh).
+- aaa-bglc.conf76 with the `b30ef623` binary in the same session: 79.8 s; final 78.8 s (n = 1).
+- **Finite-difference gate** (protocol of section 5 and 12.7, 24 threads, six coordinates each, tau 1e-6, `boys`,
+  `CURCUMA_QM_RI_LOCALK_FORCE=1`):
+
+  | system | blocks kept % | max \|analytic - FD\| Eh/Angstrom | 12.7 | limit 1e-6 |
+  |---|---|---|---|---|
+  | urea3-water8 (48 atoms) | 88.9 | 1.81e-08 | 1.93e-08 | met |
+  | PEO8 (58 atoms) | 89.9 | 3.32e-08 | 3.37e-08 | met |
+
+- **The "not worth it" rule was NOT changed and no longer means what it says.** It sends a system to the dense kernel
+  when (X flops / 0.55 + rank flops / 0.63) is not below 90 % of the flops of the BAND kernel. A run with the switch no
+  longer executes the band kernel: its dense build takes 0.82 ((H2O)40), 0.89 (aaa-bglc.conf76) and 0.98 (C64H130) of
+  the band kernel's time. aaa-bglc.conf76 is the system nearest to the limit that was run: local build 3789 ms against
+  4393 ms for the staged dense build (0.86; against the band kernel 0.78). A system exactly at the limit of the rule
+  would now run local builds that are about as slow as the dense ones, with the truncation and without a gain.
+  Counted with the flop numbers of the three profiles, a rule against the staged dense build (staged X flops / 0.75 +
+  rank flops, which reproduces the three measured ratios to 0.04) with the old factors 0.55 and 0.63 would send
+  aaa-bglc.conf76 to the dense kernel although its local build is measurably faster: the two factors differ too much
+  between systems (X 0.51-0.67, rank update 0.48-0.75 of the band kernel's rates in the three profiles) for a rule
+  that tight. Changing which systems are truncated is a decision of the operator; nothing was changed.
+
+### 13.6 Verification
+
+- **Default unchanged**: the printed SCF lines and `E_elec` of `-method hf -qm.ri jk` without the switch on (H2O)20,
+  C16H34 and C8H18 have the same md5 in the final binary and in the build of `b30ef623` (`b4d112ee...`, `584ac14e...`,
+  `98b38aaa...`, pattern `SCF iter|E_elec|SCF converged`, the hashes of 12.1 and 12.8; E_elec -3840.3398907391,
+  -1642.7307197502, -691.8834000592 Eh). `localKDense` is reached only with `m_lk`, which exists only in a setup with
+  `-qm.ri_k_local true`; `buildStoredBlocked` itself was not edited.
+- **Staged dense build against `buildStoredBlocked`** (`QM RI local-K dense check`, first dense build of the run):
+  max|dK| 8.9e-16 (benzene) .. 1.4e-14 (PEO8, urea3-water8; max|K| 9.8), max|dJ| 2.8e-14 .. 3.1e-13 (max|J| 45.6). The
+  `keepall` and `select` cases of `ctest -L qm_ri_localk` (7 cases: benzene, PEO8 group and atom blocks, urea3-water8)
+  now require max|dK| <= 1e-12 and max|dJ| <= 1e-10 on that line and on the line of the signed factor (PEO8, r = 97,
+  48 columns positive: max|dK| 1.1e-14 at max|K| 9.5, max|dJ| 3.0e-14 at max|J| 7.9).
+- **Local kernel after the move of its staging loops**: `QM RI local-K check` on the same cases as 12.8 (max|K~ - K_ref|
+  1.2e-14 on PEO8 at tau 1e-4), the printed energies of 13.5 and the local build times of 13.4.
+- **Dense builds beyond the first two**: `-qm.ri_k_polish true -gradient` on urea3-water8 (tau 1e-5): 7 staged dense
+  builds; ctest `polish` cases (energy within 1e-9 Eh and gradient within 2e-7 Eh/Angstrom of the dense RI-JK run, which
+  uses `buildStoredBlocked`). `-qm.scf_mode plain` on PEO8 (densities without an orbital factor, 35 staged dense builds
+  on the eigen-factor of the damped density, no local build): converged in 34 iterations to E_elec -3714.6770228354 Eh
+  with the staged and with the blocked kernel.
+- **ctest**: `ctest -L qm_ri_localk` 28 of 28 passed (the 28 cases of 12.8; no new case, 7 of them extended). Full
+  `ctest -j8` on the final code (CPU-only build in a directory named `release`, python of `~/.venvs/qmref`; 1658 tests
+  run, 3 disabled, GPU cases skipped): 4 failed, none of them a QM test and all four known: `xtb_cpscf`,
+  `gfnff_charge_groups`, `cli_deltaml_04_label_consistency`, `cli_confsearch_05_seed_cold_bias` (12.8). Within that
+  run the subset `qm_ri|qm_uhf|qm_hf|method_catalog`: 232 of 232 passed (28 `qm_ri_localk`); of the 1114 `qm_*` cases
+  952 passed and 162 (GPU) were skipped.
+- The binary of the timing campaign and of 13.5 differs from the committed code in comments of `qm_ri.cpp` and in the
+  check block of `localKDense` (the signed-factor comparison was added after the campaign; it runs only with
+  `CURCUMA_QM_RI_LOCALK_CHECK=1`). The tree was rebuilt for the ctest run; one (H2O)40 run of the rebuilt binary:
+  30.2 s, -10567.0531082999 Eh, dense builds 2513 ms, local build 1573 ms (n = 1, load 7 at its start).
+
+### 13.7 Contradictions, not tested, raw data
+
+Contradictions with earlier sections and with the task text of this step:
+
+1. **12.9 / task text: "0.3 s per dense build on (H2O)40 (estimate)".** Measured 0.55-0.56 s there, 0.53 s on
+   aaa-bglc.conf76, 0.18-0.23 s on C64H130.
+2. **12.2: "2.34 staged elements per stored one in the group order" for the dense builds.** That is the band kernel:
+   2.25 executed per useful flop in this session's profile (872 / 388 GF/s). The sub-blocks stage 1.16 ((H2O)40), 1.08
+   (aaa-bglc.conf76) and 1.05 (C64H130) per stored element; 12.4 gave 1.20 for (H2O)40 before the lower sub-block cost.
+3. **Section 1: "The dense builds of such a run execute more zeros inside the band and are slower than in a default
+   run (3.1-3.3 s against 2.8-2.9 s)".** No longer: 2.55 s on (H2O)40, below the 2.78 s of the default run's dense
+   build; on C64H130 8.26 s against 8.30 s.
+4. **Task text: "route them through the new X step, lkPairUpdate etc.".** Only the X step and the J summation are
+   used. The rank update of a dense build has no selection to exploit (every pair of blocks shares every orbital), so
+   `rankUpdateBlocked` on the dense Y stays; `lkPairUpdate` has nothing to do there.
+5. **12.9: the two factors of the "not worth it" rule "make it conservative".** With the faster dense build the rule is
+   permissive at its limit instead (13.5).
+
+Not tested:
+
+- **A density factor with negative columns** (npos < r) in `localKDense` inside a real calculation: no run of this
+  step produced one (HF and b3lyp SCF, polish, gradient, plain mode). The path is covered only by the made-up factor
+  of the check (13.6).
+- `-qm.scf_mode plain` was compared by its printed energy only (staged against blocked kernel, one molecule).
+- Any CPU, BLAS or thread count other than this machine at 24 threads for the timings; batch sizes other than 2, 4, 6,
+  8 rows on (H2O)40 and 2, 4 on C64H130; def2-TZVP and larger bases (timing; ctest `qm_ri_localk_tzvp_glc` covers
+  correctness on one molecule); atom blocks (`-qm.ri_k_blocks atom`) only in ctest, not timed.
+- The slower rank update of the staged build (13.3) was not traced.
+- The "not worth it" rule against the staged dense build (13.5): counted, not built.
+- b3lyp timings. The scalar fallback of `lkPairUpdate` (12.9) is still untested.
+- Timings n = 3 for 13.4, n = 1 or 2 for every row of 13.3 and 13.5.
+
+Raw data: session scratchpad `.../scratchpad/k2/` (`camp_w40.out`, `camp_c64.out`, `post.out`, `fd_uw.out`,
+`fd_peo8.out`, `ident.out`, `bglc.out`, `logs/`), not durable.
