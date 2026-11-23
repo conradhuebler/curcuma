@@ -57,6 +57,9 @@ fusing the Coulomb pass into the exchange batches was measured and dropped. None
   `archive/ri-experiments` on top of 7beb1487: one commit each, occ-RI-K prototype (cherry-pick of b084efae) and
   Q-index compression probe (cherry-pick of fadeb141). Not for merging, not built or tested after the cherry-pick.
   The older branches `feature/qm-ri-occk-prototype` and `feature/qm-ri-qcomp-prototype` carry the same two commits.
+  The original commits `b084efae` and `fadeb141` are also kept as the local tags `archive/ri-occk-prototype` and
+  `archive/ri-qcomp-prototype` (2026-11-23), so the two branches can be deleted without losing them. They are not merged
+  into `feature/qm`: the commit messages say "not for merging", and the productive INACTIVE versions are already there.
 - #1: never written. The method is described in the benchmark document above; the probe was a throwaway in
   `QMEngine::buildJK` at base commit 8ccbf3c8.
 - Also measured earlier and documented in the benchmark document: FP32 CPU RI-JK (slower than FP64), thread scaling
