@@ -196,3 +196,7 @@ chaotisch, keine Signifikanzpruefung):**
 - **Verschlechterung durch den Default belegt: keine** (NaN/Kollaps 0, neu über 5T bei altem nicht: 0). Verbesserung belegt: 4 Läufe materiell kühler (n = 1 je Paar).
 - **Weiter katastrophal heiß unter beiden Defaults:** ahb21-fluoride-water q-1 (4 Atome; 6/6 über 5T, Tmax bis 693422 K), water27-ohm-h2o6 q-1 2000 K (Tmax ~59950 K), acoh2 2000 K (über 5T). Ursache nicht untersucht.
 - Nicht gemessen: M2 bei neuen Systemen, dt < 0,25 bei neuen Systemen, ohne Wand, andere Seeds, > 20 ps, Vergleich mit gfnff/Referenz (Heiz-/Kollapsstatistik, keine Physik).
+
+## Messregel: dE_jump mit `-gfnff.disp_c6_fused false` (24.11.2026)
+
+react-MD-Statistiken der Rebuild-Sprünge (`dE_jump`, Summe und Summe der Beträge) werden ab sofort mit `-gfnff.disp_c6_fused false` gemessen (gleiche Trajektorie, md5-identisch in 5 ps, 20 ps Seeds 1 und 2, 8 Guard-Seeds, n = 11 Läufe). Grund: Die Diagnose liest die Energie unmittelbar nach dem Rebuild, solange die fusionierte D4-Sicht abgelöst ist; der Dispersionsanteil der Sprünge ist ein Messartefakt (Pt-Fall: Summe +866/-6694 kJ/mol mit fused, -54/+5 ohne). Frühere dE_jump-Summen (Szenarien-Bericht -18731/-20858 kJ/mol, ggf. die Fading-Wells-Messungen) sind nachzuprüfen; Sprünge aus der Epot-Spalte der MD sind nicht betroffen. [docs/REV_GFNFF_PT_STORM.md](REV_GFNFF_PT_STORM.md)
