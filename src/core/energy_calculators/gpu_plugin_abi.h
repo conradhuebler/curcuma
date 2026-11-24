@@ -67,7 +67,10 @@
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 20
+// 21 = Nov 24, 2026, react_frag_max_variants / react_frag_variant_limit (GFNFF gained m_react_frag_max_variants,
+//     m_react_frag_variant_limit, m_frag_step, m_frag_variants_released, m_frag_warned_variants; FragVariant last_used,
+//     in_use; Claude Generated).
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 21
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

@@ -748,6 +748,9 @@ GFNFF::GFNFF(const json& parameters)
         m_react_frag_ensemble = m_parameters.value("react_frag_charge_ensemble", false);
         m_react_frag_proton = m_parameters.value("react_frag_proton_assign", false);              // fallback == PARAM default
         m_react_frag_proton_width = std::max(1e-3, m_parameters.value("react_frag_proton_width", 0.25)); // fallback == PARAM default
+        // react_frag_max_variants / react_frag_variant_limit (Claude Generated, Nov 24, 2026; fallbacks == PARAM defaults in gfnff.h)
+        m_react_frag_max_variants = std::max(0, m_parameters.value("react_frag_max_variants", 0));
+        m_react_frag_variant_limit = std::max(0, m_parameters.value("react_frag_variant_limit", 256));
         if (m_frag_ensemble && m_topology_mode == "react" && !m_react_frag_ensemble) {
             CurcumaLogger::warn("GFNFF: frag_charge_model ensemble is not available in react topology mode - using the reference rule");
             m_frag_ensemble = false;

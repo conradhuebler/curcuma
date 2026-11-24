@@ -59,11 +59,14 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <map>
 #include <numeric>
 #include <set>
+#include <stdexcept>
 
 #include <fmt/format.h>
 
@@ -1042,10 +1045,13 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
     const Matrix geom_ang = m_geometry_bohr * BOHR_TO_ANGSTROM;
     struct VariantEvent { int variant; ReactEvent ev; };
     std::vector<VariantEvent> variant_events;
+    ++m_frag_step;   // LRU clock of react_frag_max_variants (Nov 24, 2026); read by nothing numerical
     for (size_t v = 0; v < m_frag_variants.size(); ++v) {
+        m_frag_variants[v].in_use = needed[v] != 0;
         if (!needed[v])
             continue;
         FragVariant& fv = m_frag_variants[v];
+        fv.last_used = m_frag_step;
         if (!fv.ff) {   // the master itself (see master_idx)
             fv.energy = e_master;
             fv.ok = std::isfinite(e_master) && !m_eeq_solve_failed;
@@ -1076,6 +1082,24 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
             fv.comp = fv.ff->m_workspace->energyComponents();
         fv.csr_offset = fv.ff->m_csr_offset;   // rev_charge_state_ref: inside fv.energy (Nov 21, 2026)
         fv.csr_feat = fv.ff->m_csr_feat;
+    }
+    // CURCUMA_FRAGENS_TRACE=N (Claude Generated, Nov 24, 2026): every N-th blend step one FRAGTRACE line on stderr with the
+    // variant bookkeeping (entries, held instances, in use, distinct groupings, base fragments, released so far).
+    // Diagnostics only, nothing numerical reads it (docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md, "Memory").
+    {
+        static const long trace_every = [] { const char* s = std::getenv("CURCUMA_FRAGENS_TRACE"); return s ? std::atol(s) : 0L; }();
+        if (trace_every > 0 && m_frag_step % trace_every == 0) {
+            int held = 0, nneed = 0;
+            std::set<std::string> groupings;
+            for (size_t v = 0; v < m_frag_variants.size(); ++v) {
+                if (m_frag_variants[v].ff) ++held;
+                if (needed[v]) ++nneed;
+                const std::string& kk = m_frag_variants[v].key;
+                groupings.insert(kk.substr(0, kk.find('|')));
+            }
+            std::fprintf(stderr, "FRAGTRACE step %ld entries %zu held %d needed %d groupings %zu F %d k %d released %ld\n",
+                m_frag_step, m_frag_variants.size(), held, nneed, groupings.size(), F, k, m_frag_variants_released);
+        }
     }
 
     // ---- blend ---------------------------------------------------------------------------
@@ -1231,6 +1255,7 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
                     e = e_master;
                 else if (idx >= 0 && m_frag_variants[idx].ff) {
                     FragQuiet quiet(0);
+                    m_frag_variants[idx].last_used = m_frag_step;
                     m_frag_variants[idx].ff->UpdateMolecule(geom_ang);
                     e = m_frag_variants[idx].ff->Calculation(false);
                     m_frag_variants[idx].ff->consumeReactEvents();
@@ -1310,7 +1335,66 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
                                         "HB charge-assisted {:+.10f}, HB cooperativity {:+.10f}, ion-pair Q2 {:+.10f} Eh",
             comp.coulomb, comp.hbond, comp.hbq, comp.hbcoop, comp.ionq2));
     }
+    if (react_ens)
+        fragReleaseReactVariants();   // after every use of the variant indices of this step
     return E;
+}
+
+void GFNFF::fragReleaseReactVariants()
+{
+    // Claude Generated (Nov 24, 2026), react_frag_max_variants / react_frag_variant_limit.
+    // In react mode the variants survive the master's topology events (each keeps its react history), and nothing else
+    // released them below the frag_charge_variant_memory_mb budget, whose 72 N^2 estimate misses the fixed size of a
+    // GFNFF instance (~10 MB at 96 atoms against 0.63 MB estimated: 12945 variants allowed). A water cluster whose base
+    // fragmentation keeps changing built up to 6 new variants per new fragmentation and held 1028 of them (10 GB, 1 ps,
+    // sn2_w30 1200 K) while 6 carried weight (docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md, "Memory").
+    // Released here: only variants NOT in use in this step (no corner of the current plan; energy weight a = 0 and
+    // gradient weight b = 0), so E and dE/dx of this step are untouched. The previous-plan keys of the next step are the
+    // keys with a > 0 now, all in use, so the dE_jump measurement of the next plan change always finds them. A released
+    // key that is needed again is rebuilt as a fresh react instance; its re-entry is always a plan change (measured).
+    int held = 0;
+    for (const auto& v : m_frag_variants)
+        if (v.ff) ++held;
+    if (m_react_frag_max_variants > 0 && held > m_react_frag_max_variants) {
+        std::vector<size_t> cand;   // releasable: held, not in use; oldest first, ties by position (creation order)
+        for (size_t v = 0; v < m_frag_variants.size(); ++v)
+            if (m_frag_variants[v].ff && !m_frag_variants[v].in_use) cand.push_back(v);
+        std::stable_sort(cand.begin(), cand.end(), [&](size_t x, size_t y) { return m_frag_variants[x].last_used < m_frag_variants[y].last_used; });
+        const size_t n_rel = std::min(cand.size(), static_cast<size_t>(held - m_react_frag_max_variants));
+        if (n_rel > 0) {
+            std::vector<char> drop(m_frag_variants.size(), 0);
+            for (size_t r = 0; r < n_rel; ++r) drop[cand[r]] = 1;
+            size_t w = 0;
+            for (size_t v = 0; v < m_frag_variants.size(); ++v)
+                if (!drop[v]) {
+                    if (w != v) m_frag_variants[w] = std::move(m_frag_variants[v]);
+                    ++w;
+                }
+            m_frag_variants.resize(w);
+            held -= static_cast<int>(n_rel);
+            m_frag_variants_released += static_cast<long>(n_rel);
+        }
+    }
+    if (m_react_frag_variant_limit > 0) {
+        if (held > m_react_frag_variant_limit) {
+            int in_use = 0;
+            for (const auto& v : m_frag_variants)
+                if (v.ff && v.in_use) ++in_use;
+            const std::string msg = fmt::format("GFNFF react_frag_charge_ensemble: {} charge variants held ({} in use in this step, {} atoms, "
+                                                "each a full react GFN-FF instance, ~10 MB at 96 atoms) exceed react_frag_variant_limit = {}; "
+                                                "stopping instead of growing memory. Set -gfnff.react_frag_max_variants (e.g. 32) to release unused "
+                                                "variants, or raise/disable the limit (0) deliberately.",
+                held, in_use, m_atomcount, m_react_frag_variant_limit);
+            CurcumaLogger::error(msg);
+            throw std::runtime_error(msg);
+        }
+        if (!m_frag_warned_variants && 4 * held > m_react_frag_variant_limit) {
+            CurcumaLogger::warn(fmt::format("GFNFF react_frag_charge_ensemble: {} charge variants held ({} atoms, ~10 MB each at 96 atoms); "
+                                            "the run stops at react_frag_variant_limit = {}. -gfnff.react_frag_max_variants caps them.",
+                held, m_atomcount, m_react_frag_variant_limit));
+            m_frag_warned_variants = true;
+        }
+    }
 }
 
 void GFNFF::warnReferenceChargePlacement(const TopologyInfo& topo_info, const EEQSolver::TopologyInput& eeq_topology_input,

@@ -160,6 +160,10 @@ set_tests_properties(cli_gfnff_16_rev_hbq_bounds PROPERTIES TIMEOUT 300 LABELS "
 # shift = c[-,F], gfnff ignores it, react proton window: offset between c[-,O] and c[-,F], FD gate of the assembled surface.
 add_cli_test(gfnff 17_rev_charge_state_ref)
 set_tests_properties(cli_gfnff_17_rev_charge_state_ref PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
+# Claude Generated (Nov 24, 2026): react_frag_max_variants never releases an in-use variant (bitwise -sp/-md),
+# react_frag_variant_limit stops the run with an error (docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md "Memory").
+add_cli_test(gfnff 18_react_frag_variant_cap)
+set_tests_properties(cli_gfnff_18_react_frag_variant_cap PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

@@ -66,8 +66,85 @@ experimental proton affinities give +19 kcal/mol. Of the -0.234 Eh, the Coulomb/
 corners) releases this offset as heat. Not fixed here: it needs a charge-state energy reference (per-element anion offset
 or fragment proton-affinity calibration), a parametrisation task of its own.
 
+## Memory: unbounded variant growth, cap and guard (Nov 24, 2026)
+
+**Warning**: `react_frag_charge_ensemble` alone (without `react_frag_proton_assign`) can hold an unbounded number of
+charge variants. On the 96-atom water clusters of the S8 matrix it grew to 10 GB in 1 ps; 13 of 17 E runs were killed
+at 12 GB, one probably at 41 GB by the kernel OOM killer. Since Nov 24, 2026 such a run stops at
+`react_frag_variant_limit` (256 variants) with an ERROR; `react_frag_max_variants` caps the held variants.
+
+**Mechanism** (CPU, 1 thread; trace `CURCUMA_FRAGENS_TRACE=N`: one `FRAGTRACE` line on stderr every N blend steps):
+- A variant key is (base fragmentation, integer charge placement). Base fragments in the plain ensemble are the react
+  bonds a pass-1 perception would still bond; in hot water this fragmentation changes all the time (sn2_w30 1200 K,
+  seed 42: F 32 -> 62 base fragments and 65 -> 33 master react bonds in 1 ps, 3147 react events against 82 without the
+  ensemble). Every new fragmentation builds up to `frag_charge_max_placements` (6) new variants.
+- React variants are not discarded at topology events (by design: their react history), and the only release was the
+  `frag_charge_variant_memory_mb` budget, whose estimate 72 N^2 bytes (0.63 MB at 96 atoms) misses the fixed size of
+  a GFNFF instance: measured RSS / held variants = 10.4 MB (383 variants) and 9.85 MB (1028 variants) at 96 atoms, i.e.
+  the budget allowed 12945 variants (~130 GB).
+- Hypotheses checked: variant COUNT is the cause (1028 held, 6 in use; RSS linear in the count); size per instance
+  constant (same MB per variant at 383 and 1028, so no growth of an old instance from topology history, fading wells
+  or caches); no duplicates (keys use canonical labels by first atom, and `fragVariant()` reuses an existing key:
+  1028 keys = 137 distinct fragmentations x up to 6 placements, plus later reselections). ~6 MB of the ~10 MB are
+  allocated by construction + `InitialiseMolecule`, the rest at the first evaluation; not decomposed further.
+- EP (with `react_frag_proton_assign`) does not grow: hydrogens join the closest heavy atom geometrically, so the
+  fragmentation only changes with a proton hop and returns to known keys (held max 2-6; RESULTS table below).
+
+**Switches** (both `react_frag_charge_ensemble` only):
+
+| PARAM | Default | Meaning |
+|---|---|---|
+| `react_frag_max_variants` | 0 (off) | LRU cap: above it, at the end of a step, the least recently used variants NOT in use in this step are released |
+| `react_frag_variant_limit` | 256 | guard: more held variants than this (after the cap) = ERROR and stop; WARN once above a quarter; 0 = off |
+
+- Exactness: a released variant has energy and gradient weight 0 in that step (it is in no corner of the plan), so E and
+  dE/dx of the step are unchanged; the variants of the previous plan are all in use, so the next plan change still
+  measures its dE_jump. A released key that comes back is built as a fresh react instance; that is always a plan change
+  (measured, logged). The trajectory then differs from the uncapped one (fresh instead of stale history).
+- The guard counts the in-use variants too: a limit below the variants of one plan (up to 2^k corners x 6) stops at
+  once (ctest `cli_gfnff_18_react_frag_variant_cap`, Cl2-, limit 1). In MD the error ends the run as
+  "Simulation got unstable, exiting!" with exit code 0 (SimpleMD's handling of a method error); `-sp` exits with 1.
+- Freed instances do not return all memory to the OS (glibc heap): cap 32 at 96 atoms peaks at ~0.78 GB, not 0.45 GB.
+
+**Measured** (binary md5 577a03c7ae6d unless noted; protocol of the S8 matrix: react, csvr 10 fs, seed 42, dt 0.25 fs,
+`-md.rev_dt_cap 0`, harmonic wall, 1200 K, one 1e-5 A perturbation per replicate; RSS sampled every 1 s, kill at the
+stated limit; "before" = cap 0 and guard off, i.e. the old behaviour, 1 ps; "cap 32" = `react_frag_max_variants 32`, 3 ps):
+
+| Cell | before: held at end / peak RSS | cap 32: held max / peak RSS / released |
+|---|---|---|
+| sn2_w30 E rep 0 | 612 at 0.64 ps, killed at 6 GB (10.2 GB / 1028 at 1.0 ps with a 10 GB limit) | 38 / 0.78 GB / 1540 |
+| sn2_w30 E rep 1 | 6 / 0.28 GB | 38 / 0.47 GB / 69 |
+| sn2_w30 E rep 2 | 24 / 0.35 GB | 32 / 0.66 GB / 92 |
+| oh_w30 E rep 0 | 221 / 2.17 GB | 38 / 0.70 GB / 732 |
+| oh_w30 E rep 1 | 1 / 0.17 GB | 1 / 0.17 GB / 0 |
+| oh_w30 E rep 2 | 4 / 0.18 GB | 4 / 0.17 GB / 0 |
+| sn2_w30 EP rep 0, 1, 2 (1 ps) | 6, 3, 1 / 0.18, 0.25, 0.12 GB | - |
+| f_w30 EP rep 0 (2.1 ps) | 2 / 0.12 GB | - |
+
+"held max" is sampled before the release of the step (in use + new), hence 38 > 32. All 6 cap runs reached 3 ps; f_w30 E
+rep 0 (n = 1) heats to 3e6 K at 1.5-2.06 ps with or without growth (224 variants, 2.3 GB at the end; the heating is
+the known E-arm plan-jump problem, not memory). Growth needs a changing base fragmentation: in the growing runs the
+master's react set shrinks (sn2 rep 0 65 -> 18 bonds over 3 ps), in the flat ones it stays (61-65).
+
+- Guard (default 256): sn2_w30 E rep 0 stops at 0.32 ps with 261 held (2.6 GB), status lines up to the stop identical
+  to the run without guard (n = 1, intermediate build a19ac2b5 with the same code path); WARN once, first at 70 held.
+- Exactness of the release: status lines of cap 32 vs uncapped identical until the first re-entry of a released key
+  (row 939 of 4012, t = 0.235 ps, first release before row 760), which is a plan change with its own measured dE_jump
+  (+64.5 vs -22.4 kJ/mol, n = 1 run).
+- Bitwise against the reference binary 6e69a78b (switch absent, or cap not reached): `-sp -dump_gradient` md5 over 24
+  structures (9 S7 clusters, 15 library structures incl. 6 charged) x {gfnff, revgfnff, revgfnff react + E, + EP, + E
+  with cap 1}: 120/120 identical except Cl2- with cap 1 AND limit 1, which stops by design. MD status lines (minus the two
+  timing columns) identical in 7/7 runs of 250-300 fs (sn2 E default and cap 1000 with 130 held, f EP cap 4, oh EP,
+  h3o M1, cl E with 127 held, h3o E cap 64).
+- FD gate of the assembled `-sp` surface (h = 1e-4 A, central differences) on 5 frames of sn2_w30 E rep 0 with 5-6
+  variants of weight > 0, 30 coordinates each (15 largest |g|, 15 random): max |g - g_fd| 1.3e-6 Eh/A (|g| up to 0.52).
+  A fresh single point never releases (one step), so the FD gate covers the blend, not the release.
+
 ## Not tested
 
-GPU, periodic cells, metals, other thermostats, NVE, `frag_charge_s_max` > 1 with react (window), charged systems with
+Variant cap and guard (Nov 24, 2026): GPU, periodic cells, systems > 200 atoms (per-variant size measured only at 96
+atoms), other temperatures than 1200 K, release under `frag_charge_s_max` > 1 (window corners), heavy release over
+long runs (> 3 ps); the in-MD release is checked by trajectory comparison (n = 1), not by an FD gate.
+Ensemble: GPU, periodic cells, metals, other thermostats, NVE, `frag_charge_s_max` > 1 with react (window), charged systems with
 core-core fragment changes (SN2, heavy-atom bond formation: still discrete plan changes), large systems (variant cost:
 X MD wall ~2x N for w27), three-partner hydrogens (warned, only the two closest blended).
