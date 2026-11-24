@@ -332,6 +332,9 @@ Stand.
 
 ## 3. Tests und Validierung
 
+- **GPU-MD meldet den Geräte-EEQ-Pfad nicht** (2026-11-24, Merge devel/methods): in `-md -gpu cuda -verbosity 1` fehlt die Zeile
+  "EEQ solver (final charges) ... [GPU CUDA" (MD-Rechner eine Stufe leiser, revgfnff #44), daher scheitern `cli_gfnff_06` (GPU MD lu/ldlt/sytrf),
+  `eeq_sytrf_cuda`, `gfnff_gpu_charge_groups` (letzterer auch mit 77d29ace) am Meldetext; Ladungen GPU = CPU, `-gpu_strict` rc 0.
 - **rev-gfnff NVE (`cli_simplemd_18`, 2026-10-17)**: im aufgelösten Bereich (dt ≤ 0,03 fs, 7000-8000 K) bleibt eine dt-unabhängige Drift von ~1e-4 Eh/ps (~3e-7 Eh je Rebuild, n=6-8), nicht erklärt;
   bei 0,25 fs (`rev_dt_cap`) heizt das H2-Bad bei 7000 K bis zur Dissoziation (2,7e-2 Eh/ps, n=6). `cli_simplemd_20`: der Default-Arm verletzt 150 kJ/mol in 2/12 Temperatur-Replikaten, T = 2000 K besteht.
 - **`-xtb.gpu_eigen_strategy auto` ungemessen ausser RTX 5080** (2026-11-21, WP-PERIODIC-XTB A1r): Rechenzentrums-GPU (H200/A100: erwartet fp64_direct) und
@@ -406,6 +409,10 @@ Stand.
 ## 6. Entscheidungen und Fragen
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
+
+- **`inversion_sort_xtb` und Rotation** (2026-11-24): mit dem devel-Default true dreht `structinv_formic_acid_water_proton_transfer_ts_gfnff`
+  den Gradienten um 3,7e-8 Eh/A (Grenze 1e-8; false: 2,3e-12, Energie 1,3e-13 in beiden), auch das devel-Binary; Grenze in
+  `struct_test_policy.json` lockern (known_deviations) oder die Sortierung an Fast-Gleichständen stabilisieren?
 
 - Branch `feature/nebmd-path-sampling` nach master mergen? (enthält überwiegend Master-Arbeit; `/pre-merge-check` fällig.) NEB-MD-Status: Vault `Projekte/curcuma NEB-MD Pfad-Sampling`.
 - `-scf_pseudo_diag` als Standard einschalten? (Messungen sprechen dafür, Abschnitt 2.)
