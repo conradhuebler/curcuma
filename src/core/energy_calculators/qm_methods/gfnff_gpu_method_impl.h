@@ -19,6 +19,7 @@
  *       static constexpr bool has_localinv_upload   = true;   // host-built localinv upload (ROCm too, Oct 2026)
  *       static constexpr bool has_localinv_device_build = true; // device-built localinv (ROCm too, Oct 2026)
  *       static constexpr bool has_cn_pair_skin      = true;   // K1 CN pair-list skin (ROCm too, Oct 2026)
+ *       static constexpr bool has_cn_cutoff         = true;   // A16 CPU CN range on the device (false on ROCm)
  *       static constexpr bool has_stream_overlap    = true;   // false on ROCm (K2/K3, Oct 2026)
  *       static constexpr bool has_charge_groups_cn_guard = true; // false on ROCm: CPU fallback (Oct 2026)
  *       static constexpr int  default_eeq_cpu_fragment_threshold = 0;   // 16 on ROCm
@@ -66,6 +67,7 @@
 #include "src/core/citation_registry.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"
 #include "src/core/energy_calculators/ff_methods/cuda/gpu_utils.h"  // backend-neutral
+#include "src/core/energy_calculators/ff_methods/cuda/gfnff_virial_slots.h"  // A1 (Nov 2026): device virial layout
 #include "src/core/energy_calculators/ff_methods/cn_calculator.h"
 #include "src/core/energy_calculators/ff_methods/forcefield.h"
 #include "src/core/energy_calculators/ff_methods/ff_terms.h"
@@ -270,11 +272,23 @@ private:
     int                    m_frag_plan_changes = 0;        ///< re-plans whose result differed from the placement run
     Matrix           m_host_ewald_grad;      ///< N x 3, Eh/Bohr (the device gradient unit); pre-allocated
     // gpu_box S1 (Nov 2026): virial of the periodic hybrid and the cell-change bookkeeping of NPT
-    Eigen::Matrix3d  m_host_ewald_virial = Eigen::Matrix3d::Zero();   ///< Ewald pair term at fixed charges (Eh)
-    FFVirialComponents m_host_rev_virial;    ///< host rev part (bonded, share, E_over, hbcoop/hbq, cation terms)
+    // merge of devel/methods (Nov 24, 2026): the virial parts of the host side of a periodic hybrid step, kept apart
+    // because the rev host part (FFWorkspace::calculate on the same workspace) overwrites the workspace virial
+    FFVirialComponents m_host_ewald_vc;      ///< virialComponents() right after evaluateEwaldCoulomb (coulomb, coulomb_bg)
+    FFVirialComponents m_host_rev_virial;    ///< host rev part (bonded, share, E_over, hbcoop/hbq on the host, cation terms)
     bool             m_host_ewald_virial_ok = false, m_host_rev_virial_ok = false;
-    int              m_seen_cell_updates = 0;   ///< GFNFF::cellUpdateCount() at the last device cell refresh
     curcuma::ewald::EwaldEnergyTerms m_host_ewald_terms;
+    /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3): device Ewald (pair list, kernel, phase table, operator
+    /// of the periodic pcg, energy/gradient/virial at fixed charges), handed to the host GFNFF (setEwaldDeviceOps);
+    /// nullptr = host Ewald (S2), also with -gfnff.gpu_ewald_device false.
+    std::unique_ptr<curcuma::ewald::EwaldDeviceOps> m_ewald_device;
+    double m_eeq_route_cn_ms = 0.0;           ///< STEPPHASE_EEQ diagnostics: CN download of the host EEQ route
+    GFNFF::PrepTiming m_eeq_route_timing;     ///< STEPPHASE_EEQ diagnostics: prepareCNAndEEQ split
+public:
+    /// True when the periodic hybrid evaluates its Ewald sum on the device (A2/S3).
+    bool deviceEwaldActive() const { return m_ewald_device != nullptr; }
+    const curcuma::ewald::EwaldDeviceOps* deviceEwald() const { return m_ewald_device.get(); }
+private:
 
     // Claude Generated (Sep 2026): GPU-path per-phase wall-clock breakdown, so
     // getLastPrepTiming() reports real numbers instead of the CPU PrepTiming's zeros
@@ -349,7 +363,9 @@ private:
     // PCG          → WP7-C (nfrag>1)                   — iterative O(k·N²), warm-started.
     // LU           → dense LU of the augmented system (CUDA only, Oct 2026).
     // LDLT         → Bunch-Kaufman LDL^T of A_nn + Schur (CUDA only, Oct 2026).
-    // Auto         → EEQSolver::resolveMethod (ppcg above the size thresholds, else cholesky).
+    // Sytrf        → sytrf/sytrs (upper) of the augmented system, the reference solve (CUDA and ROCm, Nov 2026;
+    //                ROCm: device dsytrf + host dsytrs; CUDA: run on an RTX 5080 Nov 17, 2026, eeq_sytrf_cuda).
+    // Auto        → EEQSolver::resolveMethod (ppcg above the size thresholds, else cholesky).
     EEQSolveMethod m_eeq_strategy = EEQSolveMethod::Auto;
     /// Claude Generated (Oct 2026): energy criterion of the batched solver on the GPU path. Rebuilds
     /// the residual r = A q_b - x of the full EEQ system on the host (one O(N^2) pass, once per
@@ -481,16 +497,17 @@ private:
     /// current CN + Gaussian weights (factored out of initGPUWorkspace() so the skin-triggered
     /// rebuild of GFNFF::updateDispersionPairsIfNeeded() can repeat it).
     void buildDispersionPairsOnDevice();
-    void configureDeviceDispersionTail();   ///< gpu_box S1: (re)upload the device D4 tail (set-up, cell change, freeze)
-    /// gpu_box S2a: upload the host k list to the device reciprocal Ewald sum and install the host hooks (set-up, cell change)
-    void configureDeviceEwaldRecip();
-    bool m_ewald_recip_requested = false;   ///< gpu_box S2a: PARAM gpu_ewald_recip
-    bool m_ewald_recip_on = false;          ///< gpu_box S2a: k list on the device matches the host sums, hooks installed
-    /// gpu_box S1 (Nov 2026): virial of the periodic hybrid (device terms + host Ewald + host rev part + D4 tail), stored
-    /// in the host workspace (FFWorkspace::setHybridVirial) so that GFNFF::virialValid()/virial() serve SimpleMD.
-    void assembleHybridVirial();
     /// Claude Generated (Nov 2026, S1): cell (or the "no cell" state) into the device constant memory.
     void uploadCellToDevice();
+    /// Claude Generated (Nov 2026, S1; A1 helper): tables, radius and volume of the device D4 tail from the host set-up.
+    void uploadDispersionTailToDevice();
+    /// Claude Generated (Nov 2026, A1): after a cell change (GFNFF::updateCell, barostat) or the radius freeze: device
+    /// tail (1/V, r_c), CN pair list and graphs; the host decisions rebuild the D4/repulsion/HB lists (pending flag).
+    void followHostCellChanges();
+    /// Claude Generated (Nov 2026, A1): device virial + host Ewald virial -> FFWorkspace::setHybridVirial.
+    void assembleHybridVirial();
+    int    m_seen_cell_updates = 0;     ///< A1: GFNFF::cellUpdateCount() the device state belongs to
+    double m_seen_tail_rc = -1.0;       ///< A1: D4 evaluation radius of the device tail tables
     /// Claude Generated (Oct 2026): compare the device H-bond list with detectHydrogenBondsNative() (sets, case 1
     /// with A < B); prints a summary to stderr and warns on a difference (-gfnff.gpu_hb_detect_verify).
     void verifyDeviceHBList(const std::vector<int>& di, const std::vector<int>& dj, const std::vector<int>& dk,
@@ -544,6 +561,7 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
     //   "pcg"                         → WP7-C iterative PCG (warm-started).
     //   "auto"                        → EEQSolver::resolveMethod (ppcg by eeq_ppcg_min_atoms/min_nfrag, else cholesky).
     //   "lu" / "ldlt"                 → device LU / LDL^T (CUDA only; other backends reject them, EEQSolver::gpuSupports).
+    //   "sytrf"                       → augmented reference solve (CUDA and ROCm, Nov 2026).
     // WP7-E: reuses the CPU EEQSolver's ppcg PARAMs (eeq_solver.h) for both the iteration
     // cap and the Auto-strategy nfrag/atom thresholds, so CPU and GPU agree on when to
     // prefer projected PCG. Note m_eeq_ppcg_tolerance is an ABSOLUTE tolerance on |r| (GPU
@@ -634,6 +652,10 @@ GFNFFGpuMethodImpl<Backend>::~GFNFFGpuMethodImpl()
     // GFNFF that outlives the wrapper (CURCUMA_GFNFF_GPU_LEAK) never calls into a destroyed one.
     if (m_gfnff)
         m_gfnff->setHBondEnergySource({}, {});
+    if (m_gfnff)
+        m_gfnff->setEwaldDeviceOps(nullptr);   // A2/S3: the device Ewald is freed below, on the right device
+    bindDevice();
+    m_ewald_device.reset();
 
     // Destroy GPU workspace first (holds CUDA resources) - on the device that owns them.
     bindDevice();
@@ -830,13 +852,22 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
             }
             m_gpu_workspace->setCoulombPairOnDevice(false);
             m_host_ewald_grad = Matrix::Zero(static_cast<int>(m_atom_types.size()), 3);
-            // gpu_box S2a (Nov 2026): PARAM gpu_ewald_recip (default false) - reciprocal Ewald sum on the device
-            bool ew_dev = m_parameters.value("gpu_ewald_recip", false);
-            if (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object())
-                ew_dev = m_parameters["gfnff"].value("gpu_ewald_recip", ew_dev);
-            m_ewald_recip_requested = ew_dev;
-            if (ew_dev)
-                configureDeviceEwaldRecip();
+            // A2/S3 (Nov 2026): Ewald pair terms and the periodic pcg operator on the device unless switched off
+            // (-gfnff.gpu_ewald_device false = the S2 host Ewald, same binary). Fallbacks inside are counted.
+            m_gfnff->setEwaldDeviceOps(nullptr);
+            m_ewald_device.reset();
+            bool want_dev = true;   // == PARAM default of gpu_ewald_device (gfnff.h)
+            if (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object()
+                && m_parameters["gfnff"].contains("gpu_ewald_device"))
+                want_dev = m_parameters["gfnff"].value("gpu_ewald_device", want_dev);
+            else
+                want_dev = m_parameters.value("gpu_ewald_device", want_dev);
+            if (want_dev) {
+                m_ewald_device = Backend::createEwaldDevice();
+                if (!m_ewald_device)
+                    curcuma::reportGpuFallback("gfnff_periodic_ewald_device", "device Ewald not available on this backend; host Ewald");
+            }
+            m_gfnff->setEwaldDeviceOps(m_ewald_device.get());
         }
     }
 
@@ -1224,6 +1255,21 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         m_cn_pair_regen_every   = cfg_get_int("gpu_cn_pair_regen_every", 0);
         m_cn_pair_cutoff_factor = cfg_get_dbl("gpu_cn_pair_cutoff_factor", 2.5);
         m_gpu_workspace->setCNPairCutoffFactor(m_cn_pair_cutoff_factor);
+        // A16 (Nov 2026, Claude Generated): the device CN, its chain rule and its virial use the CN
+        // range of the CPU (GFNFF::cnDerivativeRangeBohr): cn_cutoff_bohr > 0 is the strict test
+        // r^2 < rc^2 of CNCalculator::calculateGFNFFCNWithNeighbors, i.e. r^2 <= nextafter(rc^2, 0);
+        // cn_cutoff_bohr = 0 the test r^2 <= cnthr(cn_accuracy) of CNCalculator::calculateGFNFFCN.
+        // Same lookup as GFNFF (the gfnff scope wins over the flat key), same fallbacks (10.0, 1.0).
+        if constexpr (Backend::has_cn_cutoff) {
+            const double cn_cut = cfg_get_dbl("cn_cutoff_bohr", 10.0);
+            const double r2_max = cn_cut > 0.0
+                ? std::nextafter(cn_cut * cn_cut, 0.0)
+                : CNCalculator::gfnffAccuracyThresholdSqBohr(cfg_get_dbl("cn_accuracy", 1.0));
+            m_gpu_workspace->setCNCutoffR2Max(r2_max);
+        }
+        // L1 (Nov 2026, Claude Generated): faster list rebuilds with a cell, identical lists (gfnff list_fast_rebuild)
+        if constexpr (Backend::has_cn_cutoff)
+            m_gpu_workspace->setListFastRebuild(cfg_get_bool("list_fast_rebuild", true));
         // K1 (Oct 2026, Claude Generated): CN pair list as a Verlet list with skin s.
         // The list holds every pair with r < f*rs + 2s (rs = rcov_i + rcov_j, 4/3-scaled D3 radii,
         // f = gpu_cn_pair_cutoff_factor). A pair NOT in the list had r_build >= f*rs + 2s; after every
@@ -1309,7 +1355,7 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
             // Claude Generated (Nov 2026, S1): homogeneous D4 tail (A3c) on the device, with the radii and zeta of the
             // host set-up (one source: GFNFF::dispersionRadiiBohr(), D4ParameterGenerator::atomZeta()).
             if constexpr (Backend::has_periodic_local_terms)
-                configureDeviceDispersionTail();
+                uploadDispersionTailToDevice();   // A1 (Nov 2026): also after a cell change or a radius freeze
         }
 
         // Claude Generated (March 2026): GPU EEQ solver (cuSOLVER/rocSOLVER Cholesky)
@@ -1504,6 +1550,15 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // Claude Generated (April 2026): Upload PBC unit cell to GPU constant memory (S1: every step, also the
     // "no cell" state, because the symbols are process-wide per device; unchanged values are not re-copied)
     uploadCellToDevice();
+    if (m_periodic_hybrid) {
+        followHostCellChanges();   // A1 (Nov 2026): barostat cell changes and the radius freeze
+        if constexpr (Backend::has_periodic_local_terms) {
+            m_gpu_workspace->setWantVirial(m_gfnff->wantVirial());
+            double thr1 = 0.0, thr2 = 0.0;   // HB-X (Nov 2026): the host's thresholds and PARAMs
+            m_gfnff->hbSearchThresholds(thr1, thr2);
+            m_gpu_workspace->setHBCrossing(m_gfnff->pressureHBCrossing(), m_gfnff->pressureCrossingShell(), thr1, thr2, thr2);
+        }
+    }
 
     // --- Step 0: GPU topology displacement check (Claude Generated March 2026) ---
     // Runs on GPU where coords already live. Result fed to GFNFF::needsFullTopologyUpdate()
@@ -1531,33 +1586,6 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         m_eeq_has_ref_geom = false;
     }
     gap_lap("after_setgeometry_react");
-
-    // Claude Generated (Nov 2026, gpu_box S1): cell change of an NPT run (EnergyCalculator::setUnitCell ->
-    // GFNFF::updateCell on the host instance: Ewald lattice, periodic EEQ, host caches, m_lists_rebuild_pending) or a
-    // cutoff freeze (freezeCutoffsForCellChanges). The cell symbols were uploaded above (uploadCellToDevice reads the
-    // host cell); here the device state that depends on the cell: the D4 tail (volume, frozen evaluation radius), the
-    // CN pair list, the captured graphs, the EEQ reference geometry. The device D4/repulsion pair lists and the HB/XB
-    // detection follow the host request below (updateDispersionPairsIfNeeded / updateNonbondedRepulsionIfNeeded /
-    // hbxbRefreshDue all rebuild while it is pending); the request is cleared after the list refreshes of this step,
-    // since this path never runs GFNFF::Calculation(), which clears it on the CPU.
-    bool cell_refresh_step = false;
-    if constexpr (Backend::has_periodic_local_terms) {
-        if (m_periodic_hybrid && (m_gfnff->cellUpdateCount() != m_seen_cell_updates || m_gfnff->listsRebuildPending())) {
-            m_seen_cell_updates = m_gfnff->cellUpdateCount();
-            cell_refresh_step = true;
-            configureDeviceDispersionTail();
-            if (m_ewald_recip_requested)
-                configureDeviceEwaldRecip();   // gpu_box S2a: the k vectors and weights follow the cell
-            if (m_cn_pairs_generated)
-                m_gpu_workspace->generateCNPairListOnGPU();
-            m_gpu_workspace->invalidateGraph();
-            m_eeq_has_ref_geom = false;
-            if (CurcumaLogger::get_verbosity() >= 3)
-                CurcumaLogger::info(fmt::format("GFN-FF GPU: device cell state refreshed (cell update {})", m_seen_cell_updates));
-        }
-        // the device virial follows the request on the host instance (SimpleMD: gfnffInstance()->setWantVirial)
-        m_gpu_workspace->setWantVirial(m_periodic_hybrid && m_gfnff->wantVirial());
-    }
 
     // K1 (Oct 2026, Claude Generated): true when the CN pair list is a Verlet list with its own
     // reference geometry (see initGPUWorkspace() for the threshold derivation).
@@ -1653,14 +1681,20 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         if (m_hb_detect_on_device) {
             hb_on_device = true;
             if (m_gfnff->hbxbRefreshDue()) {
+                hb_lap("refresh_due");
                 const Vector& topo_q = m_gfnff->getTopologyInfo().topology_charges;
                 const auto in = m_gfnff->prepareHBDetectInputs(topo_q);
+                hb_lap("prepare_inputs");
                 std::vector<int> dev_case, dev_parent;
                 const int n_hb = m_gpu_workspace->detectHBondsOnDevice(in, dev_hb_i, dev_hb_j, dev_hb_k,
                     m_hb_detect_verify ? &dev_case : nullptr, m_hb_detect_verify ? &dev_parent : nullptr);
+                hb_lap("device_detect");
                 if (m_hb_detect_verify)
                     verifyDeviceHBList(dev_hb_i, dev_hb_j, dev_hb_k, dev_case, dev_parent);
-                m_gfnff->commitHBXBDeviceUpdate(n_hb, m_gfnff->detectXBForDevice());
+                auto xb = m_gfnff->detectXBForDevice();
+                hb_lap("xb_detect");
+                m_gfnff->commitHBXBDeviceUpdate(n_hb, std::move(xb));
+                hb_lap("commit");
                 hbxb_updated = m_gfnff->consumeHBXBUpdate();
             }
         }
@@ -1800,8 +1834,9 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     }
     m_last_gpu_prep_timing.coul_update = std::chrono::duration<double, std::milli>(
         std::chrono::high_resolution_clock::now() - t_coul_start).count();
-    if (cell_refresh_step)
-        m_gfnff->clearListsRebuildPending();   // gpu_box S1: every list above was rebuilt for the current cell
+    // A1 (Nov 2026): every host list decision of this step has seen the cell-change flag (HB/XB refresh, repulsion,
+    // D4, Coulomb lists above); the CPU path clears it at the same point of GFNFF::Calculation.
+    m_gfnff->acknowledgeListsRebuilt();
 
     // HB/XB pair list consistency: CPU vs GPU (verbosity >= 3)
     if (CurcumaLogger::get_verbosity() >= 3 && !hb_on_device) {
@@ -1970,8 +2005,10 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // high fragment counts where the device has no usable solve. The normal device path leaves CN
     // GPU-resident (WP5-D), so m_gpu_cn_final is synced to the current geometry first.
     auto eeqCpuFragmentRoute = [&]() {
+        const auto tr0 = std::chrono::high_resolution_clock::now();
         m_gpu_workspace->finalizeCNForCPU(m_gpu_cn_final);
-        m_gfnff->prepareCNAndEEQ(gradient, /*gpu_only=*/true, &m_gpu_cn_final, /*skip_eeq=*/false);
+        m_eeq_route_cn_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - tr0).count();
+        m_gfnff->prepareCNAndEEQ(gradient, /*gpu_only=*/true, &m_gpu_cn_final, /*skip_eeq=*/false, &m_eeq_route_timing);
         charges = m_gfnff->getLastCharges();
         m_gpu_workspace->setEEQCharges(charges);
     };
@@ -2021,7 +2058,9 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // aspc warm start, eeq_ewald_tol) with the CN of the device, exactly the CPU path; uploaded like the
         // many-fragment CPU route. The same charges feed the host Ewald pair term below.
         if (CurcumaLogger::get_verbosity() >= 2)
-            CurcumaLogger::info("EEQ GPU Phase 2: periodic hybrid - host periodic EEQ (Ewald matrix) with the device CN");
+            CurcumaLogger::info(m_ewald_device ? "EEQ GPU Phase 2: periodic hybrid - host pcg with the device Ewald operator and the device CN"
+                                               : "EEQ GPU Phase 2: periodic hybrid - host periodic EEQ (Ewald matrix) with the device CN");
+        m_gfnff->setEwaldDeviceOps(m_ewald_device.get());   // A2/S3: also after a workspace rebuild
         eeqCpuFragmentRoute();
     } else if (many_frag_cpu_route && !many_frag_device_ppcg) {
         // Deliverable 3 (Jun 2026), ROCm only (threshold 0 on CUDA): high fragment count
@@ -2101,9 +2140,13 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         if (CurcumaLogger::get_verbosity() >= 1) {
             const char* path = "CPU-fallback";
             if (gpu_eeq_applicable) {
-                if constexpr (!Backend::has_device_schur) {
-                    // ROCm: no device pcg/batched/Schur/lu/ldlt (EEQSolver::gpuSupports allows auto, cholesky
-                    // and ppcg). Oct 2026: projected PCG with the diagonal Jacobi or the host-built local
+                if (resolved_method == EEQSolveMethod::Sytrf) {
+                    // Claude Generated (Nov 2026): same path name on both backends apart from where sytrs runs.
+                    path = Backend::has_device_schur ? "augmented sytrf/sytrs (upper)"
+                                                     : "augmented sytrf (upper), host dsytrs, reference path";
+                } else if constexpr (!Backend::has_device_schur) {
+                    // ROCm: no device pcg/batched/Schur/lu/ldlt (EEQSolver::gpuSupports allows auto, cholesky,
+                    // ppcg and sytrf). Oct 2026: projected PCG with the diagonal Jacobi or the host-built local
                     // inverse (eeq_ppcg_precond); every other solve is the dense device Cholesky of WP2
                     // plus the host Schur step.
                     if (resolved_method == EEQSolveMethod::ProjectedPCG && m_eeq_gpu->isFragmentTopoValid()) {
@@ -2135,9 +2178,10 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                 }
             }
             // Once per run (and again if the path changes), not every MD/opt step.
-            // On ROCm only ppcg and the dense Cholesky run on the device; anything else is shown as cholesky.
+            // On ROCm only ppcg, sytrf and the dense Cholesky run on the device; anything else is shown as cholesky.
             const EEQSolveMethod shown_method = (Backend::has_device_schur
-                                                 || resolved_method == EEQSolveMethod::ProjectedPCG)
+                                                 || resolved_method == EEQSolveMethod::ProjectedPCG
+                                                 || resolved_method == EEQSolveMethod::Sytrf)
                 ? resolved_method : EEQSolveMethod::SchurCholesky;
             const std::string line = fmt::format("EEQ solver (final charges): {}{} [GPU {}, {}], N={}, nfrag={}",
                 EEQSolver::methodName(shown_method),
@@ -2179,6 +2223,29 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             bool used_gpu_schur = false;
 
             if (use_device_rhs) {
+                // Claude Generated (Nov 2026): solve_method sytrf -> the reference solve (dsytrf + dsytrs,
+                // uplo upper) of the augmented (N+nfrag) system, any nfrag, CUDA and ROCm. ROCm factorises on
+                // the device and solves on the host with EEQSolver::hostSytrsUpper (rocSOLVER has no sytrs).
+                // On failure: a counted GPU fallback and the dense Cholesky path below for this step.
+                if (resolved_method == EEQSolveMethod::Sytrf && m_eeq_gpu->isFragmentTopoValid()) {
+                    eeq_ok = m_eeq_gpu->solveWithDeviceRHSAndAugmentedSytrf(
+                        N, m_eeq_nfrag,
+                        m_gpu_workspace->getDeviceXPtr(),
+                        m_gpu_workspace->getDeviceYPtr(),
+                        m_gpu_workspace->getDeviceZPtr(),
+                        m_gpu_workspace->getDeviceAlphaPtr(),
+                        m_gpu_workspace->getDeviceGamPtr(),
+                        m_gpu_workspace->getDeviceRHSPtr(),
+                        m_eeq_rhs_constraints,
+                        eeq_cutoff_sq,
+                        &EEQSolver::hostSytrsUpper);
+                    if (eeq_ok) {
+                        used_gpu_schur = true;
+                    } else {
+                        CurcumaLogger::warn("EEQ GPU: augmented sytrf failed, using the dense Cholesky path for this step");
+                        curcuma::reportGpuFallback("GFN-FF EEQ: sytrf failed, dense Cholesky step");
+                    }
+                }
                 // Claude Generated (Oct 2026): solve_method lu -> dense LU of the augmented
                 // (N+nfrag) system on the device, any nfrag (same semantics as the CPU lu).
                 // Only the CUDA backend has it (EEQSolver::gpuSupports rejects lu elsewhere);
@@ -2689,12 +2756,13 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     m_host_ewald_virial_ok = false;
     if (m_periodic_hybrid) {
         FFWorkspace* ws = m_gfnff->getWorkspace();
-        // gpu_box S1: with the virial requested also its Ewald part at the same fixed charges (Hellmann-Feynman, B3)
-        const bool want_v = gradient && m_gfnff->wantVirial();
         m_host_ewald_energy = ws->evaluateEwaldCoulomb(geom_bohr, charges, gradient,
-                                                       gradient ? &m_host_ewald_grad : nullptr, &m_host_ewald_terms,
-                                                       want_v ? &m_host_ewald_virial : nullptr);
-        m_host_ewald_virial_ok = want_v;
+                                                       gradient ? &m_host_ewald_grad : nullptr, &m_host_ewald_terms);
+        // A1: evaluateEwaldCoulomb filled coulomb / coulomb_bg of the workspace virial (with the request on); kept
+        // here because the rev host part below runs FFWorkspace::calculate on the same workspace (merge Nov 24, 2026)
+        m_host_ewald_virial_ok = gradient && m_gfnff->wantVirial();
+        if (m_host_ewald_virial_ok)
+            m_host_ewald_vc = ws->virialComponents();
     }
     auto t_ewald_end = std::chrono::high_resolution_clock::now();
 
@@ -2750,8 +2818,8 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             geom_bohr, gradient, gradient ? &m_host_cation_grad : nullptr, &m_host_cation_ind, &m_host_cation_wall);
         m_last_energy += m_host_cation_energy;
     }
-    if (gradient && m_periodic_hybrid && m_gfnff->wantVirial())
-        assembleHybridVirial();   // gpu_box S1
+    if (m_periodic_hybrid && gradient && m_gfnff->wantVirial())
+        assembleHybridVirial();   // A1 (Nov 2026)
 
     // Claude Generated (Sep 2026): say once which parts of the multi-GPU split ran (or why not).
     if constexpr (Backend::has_multi_gpu_split) {
@@ -2811,19 +2879,16 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             fmt::print(stderr, "STEPPHASE {} grad={} cn={:.2f} dlogdcn={:.2f} hb_cn={:.2f} hbxb={:.2f}{} launch={:.2f} eeq={:.2f} ewald={:.2f} coul={:.2f} host_rev={:.2f} host_cnwait={:.2f} host_calc={:.2f} total={:.2f}\n",
                        m_calc_count, gradient ? 1 : 0, T.cn, T.dlogdcn, T.hb_cn, T.hbxb, hbxb_updated ? "[F]" : "",
                        T.launch, T.eeq_solve, T.host_ewald, T.coulomb_postprocess, t_host_rev_ms, t_host_cnwait_ms, t_host_calc_ms, T.total);
-            // gpu_box S0b (Nov 2026): split of the host periodic EEQ (EEQSolver::lastPeriodicProfile, matrix-free pcg only;
-            // zeros on the dense path) and of the host Ewald pair term (setup = geometry cache lookup or build)
+            // A2/S3 (Nov 2026): split of the periodic pcg (operator set-up, preconditioner, operator calls) in the hybrid
             if (m_periodic_hybrid && m_gfnff->eeqSolver()) {
                 const EEQSolver* es = m_gfnff->eeqSolver();
                 const auto& pr = es->lastPeriodicProfile();
-                const FFWorkspace* ws = m_gfnff->getWorkspace();
-                double dev_recip = 0.0;
-                if constexpr (Backend::has_periodic_local_terms)
-                    dev_recip = m_gpu_workspace ? m_gpu_workspace->ewaldReciprocalMs(true) : 0.0;
-                fmt::print(stderr, "EEQPHASE {} pcg_it={} solve={:.2f} setup={:.2f} applies={} apply_wall={:.2f} real_cpu={:.2f} recip_cpu={:.2f} precond={:.2f} ewald_setup={:.2f} ewald_real_cpu={:.2f} ewald_recip_cpu={:.2f} dev_recip={:.2f}\n",
-                           m_calc_count, es->lastPeriodicIterations(), es->lastPeriodicSolveMs(), pr.setup_ms, pr.applies,
-                           pr.apply_wall_ms, pr.real_cpu_ms, pr.recip_cpu_ms, pr.precond_ms,
-                           ws ? ws->ewaldSetupMs() : 0.0, ws ? ws->ewaldRealMs() : 0.0, ws ? ws->ewaldRecipMs() : 0.0, dev_recip);
+                const auto& rt = m_eeq_route_timing;
+                fmt::print(stderr, "STEPPHASE_EEQ {} path={}{} it={} solve={:.2f} setup={:.2f} precond={:.2f} apply={:.2f} applies={} "
+                    "cn_down={:.2f} prep_total={:.2f} prep_cn={:.2f} topo={:.2f} cnf={:.2f} eeq_solve={:.2f} dist={:.2f}\n",
+                    m_calc_count, es->lastPeriodicPath(), es->lastPeriodicOnDevice() ? "[dev]" : "", es->lastPeriodicIterations(),
+                    es->lastPeriodicSolveMs(), pr.setup_ms, pr.precond_ms, pr.apply_wall_ms, pr.applies, m_eeq_route_cn_ms, rt.total,
+                    rt.cn, rt.eeq_topo, rt.cnf, rt.eeq_solve, rt.charge_dist);
             }
         }
     }
@@ -3414,133 +3479,8 @@ void GFNFFGpuMethodImpl<Backend>::buildDispersionPairsOnDevice()
         m_gpu_workspace->generateDispersionPairListOnGPU(gw_flat, sqrtzr4r2, topo_q, 0.58, 4.80, rad.build);
 }
 
-// Claude Generated (Nov 2026, gpu_box S1): the atomic virial of the periodic hybrid, assembled from its parts like the CPU
-// workspace sums them (FFVirialComponents, N1):
-//   device terms (FFWorkspaceGPU::deviceVirial(): local terms + the whole CN chain rule; the host bond dE/dCN of the rev
-//   hybrid joins the device CN chain rule, so its CN part is in there too),
-//   + Ewald pair term at the fixed charges (real + reciprocal + backgrounds, FFWorkspace::evaluateEwaldCoulomb),
-//   + D4 tail: E_tail I (fixed r_c) and, with pressure_lrc, (3 E6 + 5 E8)/3 I (V-LRC; E8 from the device),
-//   + rev hybrid: the host workspace terms (bonded, share, E_over, hbcoop/hbq, cation terms; no backgrounds/tail/CN).
-// The Coulomb self term (TERM 2+3) has no strain dependence; TERM 1b enters through the CN chain rule. Stored in the host
-// workspace, so GFNFF::virialValid()/virial() report it. Left invalid (SimpleMD stops with "no atomic virial") when a
-// part is missing: device kernels without virial (mixed precision), the plain-gfnff cation host terms (no virial path).
 template <class Backend>
-void GFNFFGpuMethodImpl<Backend>::assembleHybridVirial()
-{
-    if constexpr (Backend::has_periodic_local_terms) {
-        FFWorkspace* ws = m_gfnff->getWorkspace();
-        if (!ws || !m_gpu_workspace->virialValid() || !m_host_ewald_virial_ok || m_cation_hybrid
-            || (m_rev_hybrid && !m_host_rev_virial_ok))
-            return;
-        FFVirialComponents v = m_gpu_workspace->deviceVirial();
-        // Ewald: the pair part (real + reciprocal) as coulomb, the backgrounds as coulomb_bg (CPU split)
-        const Eigen::Matrix3d bg = curcuma::ewald::EwaldSum::backgroundVirial(m_host_ewald_terms);
-        v.coulomb += m_host_ewald_virial - bg;
-        v.coulomb_bg += bg;
-        const FFEnergyComponents& comp = m_gpu_workspace->energyComponents();
-        const double e_tail = comp.disp_tail;
-        if (e_tail != 0.0) {
-            v.disp_tail += e_tail * Eigen::Matrix3d::Identity();
-            if (m_gfnff->pressureLrc()) {
-                const double e8 = m_gpu_workspace->dispersionTailE8();
-                const double e6 = e_tail - e8;
-                v.tail_lrc += ((3.0 * e6 + 5.0 * e8) / 3.0) * Eigen::Matrix3d::Identity();
-            }
-        }
-        if (m_rev_hybrid)
-            v += m_host_rev_virial;
-        ws->setHybridVirial(v);
-    }
-}
-
-// Claude Generated (Nov 2026, gpu_box S2a): device reciprocal Ewald sum (PARAM gpu_ewald_recip). The host keeps both Ewald
-// sums (the EEQ solver's and the workspace's, built from the same cell and parameters); their k lists are compared entry
-// by entry, the workspace's is uploaded, and the two host hooks call the device for the reciprocal potentials of the pcg
-// operator (EEQSolver::setReciprocalPotentialHook) and for the reciprocal energy/gradient/virial of the Ewald pair term
-// (FFWorkspace::setEwaldReciprocalHook). Any mismatch or device failure: hooks removed, counted fallback, host sum.
-template <class Backend>
-void GFNFFGpuMethodImpl<Backend>::configureDeviceEwaldRecip()
-{
-    if constexpr (Backend::has_periodic_local_terms) {
-        FFWorkspace* ws = m_gfnff->getWorkspace();
-        EEQSolver* es = m_gfnff->eeqSolverForHooks();
-        const curcuma::ewald::EwaldSum* ew = ws ? ws->ewald() : nullptr;
-        const curcuma::ewald::EwaldSum* ewq = es ? es->periodicEwald() : nullptr;
-        m_ewald_recip_on = false;
-        auto off = [&](const std::string& why) {
-            if (es) es->setReciprocalPotentialHook(nullptr);
-            if (ws) ws->setEwaldReciprocalHook(nullptr);
-            if (m_gpu_workspace) m_gpu_workspace->clearEwaldReciprocal();
-            curcuma::reportGpuFallback("GFN-FF gpu_ewald_recip: host reciprocal Ewald sum", why);
-            CurcumaLogger::warn("GFN-FF GPU: gpu_ewald_recip not used (" + why + "); the reciprocal Ewald sum stays on the host");
-        };
-        if (!m_periodic_hybrid || !ew || !ewq || !m_gpu_workspace) {
-            off("no periodic hybrid with both host Ewald sums");
-            return;
-        }
-        const auto& kv = ew->kvectors();
-        const auto& kq = ewq->kvectors();
-        bool same = kv.size() == kq.size() && ew->parameters().alpha == ewq->parameters().alpha;
-        for (size_t k = 0; same && k < kv.size(); ++k)
-            same = kv[k].n[0] == kq[k].n[0] && kv[k].n[1] == kq[k].n[1] && kv[k].n[2] == kq[k].n[2] && kv[k].weight == kq[k].weight;
-        for (int a = 0; same && a < 3; ++a)
-            same = ew->nmax(a) == ewq->nmax(a) && ew->cell().inv_L[a] == ewq->cell().inv_L[a];
-        if (!same) {
-            off("the EEQ and the Coulomb Ewald sums have different k lists");
-            return;
-        }
-        const int nk = static_cast<int>(kv.size());
-        std::vector<int> kn(3 * nk);
-        std::vector<double> kk(3 * nk), kw(nk);
-        for (int k = 0; k < nk; ++k) {
-            for (int a = 0; a < 3; ++a) { kn[3 * k + a] = kv[k].n[a]; kk[3 * k + a] = kv[k].k[a]; }
-            kw[k] = kv[k].weight;
-        }
-        const int nmax[3] = { ew->nmax(0), ew->nmax(1), ew->nmax(2) };
-        const double inv_L[3] = { ew->cell().inv_L[0], ew->cell().inv_L[1], ew->cell().inv_L[2] };
-        if (!m_gpu_workspace->setEwaldReciprocal(kn, kk, kw, nmax, inv_L, ew->parameters().alpha)) {
-            off("device set-up failed");
-            return;
-        }
-        es->setReciprocalPotentialHook([this](int phase, const Vector& x, Vector& pot) {
-            if (!m_ewald_recip_on || !m_gpu_workspace)
-                return false;
-            if (phase == 0)
-                return m_gpu_workspace->ewaldReciprocalPotentialsLaunch(x.data(), static_cast<int>(x.size()));
-            return m_gpu_workspace->ewaldReciprocalPotentialsFetch(pot.data(), static_cast<int>(pot.size()));
-        });
-        ws->setEwaldReciprocalHook([this](const Vector& q, bool g, double& e, Matrix* gadd, Eigen::Matrix3d* vadd) {
-            if (!m_ewald_recip_on || !m_gpu_workspace)
-                return false;
-            const int n = static_cast<int>(q.size());
-            std::vector<double> gbuf;
-            if (g && gadd)
-                gbuf.assign(3 * static_cast<size_t>(n), 0.0);
-            double v9[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-            if (!m_gpu_workspace->ewaldReciprocalEnergy(q.data(), n, g, e, (g && gadd) ? gbuf.data() : nullptr,
-                                                        vadd ? v9 : nullptr))
-                return false;
-            if (g && gadd)
-                for (int i = 0; i < n; ++i)
-                    for (int a = 0; a < 3; ++a)
-                        (*gadd)(i, a) += gbuf[3 * static_cast<size_t>(i) + a];
-            if (vadd)
-                for (int a = 0; a < 3; ++a)
-                    for (int b = 0; b < 3; ++b)
-                        (*vadd)(a, b) += v9[3 * a + b];
-            return true;
-        });
-        m_ewald_recip_on = true;
-        if (CurcumaLogger::get_verbosity() >= 1)
-            CurcumaLogger::info(fmt::format("GFN-FF GPU (gpu_ewald_recip): reciprocal Ewald sum on the device, {} k vectors", nk));
-    }
-}
-
-// Claude Generated (Nov 2026, S1; gpu_box S1 moved here from initGPUWorkspace): homogeneous D4 tail (A3c) on the device,
-// with the radii and zeta of the host set-up (one source: GFNFF::dispersionRadiiBohr(), D4ParameterGenerator::atomZeta()).
-// Called at the set-up and again after every cell change (volume) or cutoff freeze (evaluation radius) of an NPT run.
-template <class Backend>
-void GFNFFGpuMethodImpl<Backend>::configureDeviceDispersionTail()
+void GFNFFGpuMethodImpl<Backend>::uploadDispersionTailToDevice()
 {
     if constexpr (Backend::has_periodic_local_terms) {
         D4ParameterGenerator* d4 = m_gfnff->getD4Generator();
@@ -3560,9 +3500,93 @@ void GFNFFGpuMethodImpl<Backend>::configureDeviceDispersionTail()
         for (int z = 1; z <= 118; ++z) sqz[z - 1] = d4->getSqrtZr4r2(z);
         const Eigen::Matrix3d cell = m_gfnff->getUnitCellBohr();
         const double V = tail ? cell(0, 0) * cell(1, 1) * cell(2, 2) : 0.0;
-        m_gpu_workspace->setDispersionTail(tail, m_gfnff->dispersionRadiiBohr().eval, V, zeta, m_atom_types,
-                                           sqz, d4->getRefN());
+        m_seen_tail_rc = m_gfnff->dispersionRadiiBohr().eval;
+        m_gpu_workspace->setDispersionTail(tail, m_seen_tail_rc, V, zeta, m_atom_types, sqz, d4->getRefN());
     }
+}
+
+// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A1): the host GFNFF changed its cell (updateCell, N2) or froze its
+// radii (freezeCutoffsForCellChanges); both set the host's list-rebuild flag, which the host decisions of this step
+// (HB/XB refresh, repulsion and D4 list updates) obey and the device rebuilds follow. Here: the device tail (its
+// prefactors carry 1/V and r_c), the CN-derivative pair list (built for the old lattice) and the graphs. The cell
+// symbols themselves were just uploaded by uploadCellToDevice().
+template <class Backend>
+void GFNFFGpuMethodImpl<Backend>::followHostCellChanges()
+{
+    const int cu = m_gfnff->cellUpdateCount();
+    const double rc = m_gfnff->dispersionRadiiBohr().eval;
+    if (cu == m_seen_cell_updates && rc == m_seen_tail_rc)
+        return;
+    m_seen_cell_updates = cu;
+    uploadDispersionTailToDevice();
+    m_cn_pairs_generated = false;
+    m_eeq_has_ref_geom = false;
+    m_gpu_workspace->invalidateGraph();
+}
+
+// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A1): atomic virial of the hybrid step, the N1 definition
+// (FFVirialComponents). Device: every local term and both chain rules (gfnff_kernels.cuh slots); the CN chain rule
+// comes as one tensor and is stored in cn_bond (cn_dispersion and cn_coulomb stay zero: the device has one dE/dCN).
+// Host: the Ewald real/reciprocal pair virial and the background terms (evaluateEwaldCoulomb of this step). D4 tail
+// at fixed r_c: E_tail * I; V-LRC: (3 E6 + 5 E8)/3 * I with E8 from the C8-only tail pass.
+// revgfnff (gpu_box S1 of the revgfnff branch, carried over by the merge of Nov 24, 2026): the device E_over slot
+// (VIR_OVER), the device hbcoop/hbq block (revHBVirial) and the host rev part (FFWorkspace::calculate of the host
+// hybrid: bonded terms, share, host-side E_over / hbcoop / hbq; no backgrounds, tail or CN chain rule) are added.
+// Left invalid (SimpleMD stops with "no atomic virial") without the host parts and with the plain-gfnff cation host
+// terms, which have no virial path.
+template <class Backend>
+void GFNFFGpuMethodImpl<Backend>::assembleHybridVirial()
+{
+  if constexpr (Backend::has_periodic_local_terms) {   // CUDA only (ROCm refuses a cell)
+    FFWorkspace* ws = m_gfnff->getWorkspace();
+    std::vector<double> buf;
+    if (!ws || !m_host_ewald_virial_ok || m_cation_hybrid || (m_rev_hybrid && !m_host_rev_virial_ok)
+        || !m_gpu_workspace->downloadVirial(buf))
+        return;   // virialValid() stays false: SimpleMD reports it
+    FFVirialComponents vc = m_host_ewald_vc;   // coulomb, coulomb_bg from the host Ewald part (evaluateEwaldCoulomb)
+    auto T = [&](int slot) {
+        Eigen::Matrix3d m;
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b)
+                m(a, b) = buf[9 * slot + 3 * a + b];
+        return m;
+    };
+    vc.bond = T(VIR_BOND);
+    vc.angle = T(VIR_ANGLE);
+    vc.dihedral = T(VIR_DIHED);
+    vc.inversion = T(VIR_INV);
+    vc.stors = T(VIR_STORS);
+    vc.dispersion = T(VIR_DISP);
+    vc.repulsion = T(VIR_REP);
+    vc.hbond = T(VIR_HBOND);
+    vc.xbond = T(VIR_XBOND);
+    vc.batm = T(VIR_BATM);
+    vc.atm.setZero();
+    vc.cn_bond = T(VIR_CN);
+    vc.hb_crossing = m_gfnff->pressureHBCrossing() ? T(VIR_HB_CROSS) : Eigen::Matrix3d::Zero();   // HB-X
+    vc.xb_crossing = m_gfnff->pressureHBCrossing() ? T(VIR_XB_CROSS) : Eigen::Matrix3d::Zero();
+    vc.cn_dispersion.setZero();
+    vc.cn_coulomb.setZero();
+    const double e_tail = m_gpu_workspace->energyComponents().disp_tail;
+    const double e8 = buf[GFNFF_VIR_TAIL_E8];
+    vc.disp_tail = e_tail * Eigen::Matrix3d::Identity();
+    vc.tail_lrc.setZero();
+    if (m_gfnff->pressureLrc() && e_tail != 0.0)
+        vc.tail_lrc = ((3.0 * (e_tail - e8) + 5.0 * e8) / 3.0) * Eigen::Matrix3d::Identity();
+    if (m_rev_hybrid) {   // merge Nov 24, 2026 (revgfnff gpu_box S1): device rev terms, then the host rev part
+        if (m_gpu_workspace->overCoordOnDevice())
+            vc.over_coord = T(VIR_OVER);
+        double c9[9], q9[9];
+        if (m_gpu_workspace->revHBVirial(c9, q9))
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) {
+                    vc.hbcoop(a, b) = c9[3 * a + b];
+                    vc.hbq(a, b) = q9[3 * a + b];
+                }
+        vc += m_host_rev_virial;
+    }
+    ws->setHybridVirial(vc);
+  }
 }
 
 template <class Backend>

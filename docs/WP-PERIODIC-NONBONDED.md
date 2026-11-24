@@ -7,7 +7,9 @@ atomic virial / instantaneous pressure** (N1, `-md -compute_pressure true`). Wit
 described below **stays** for everything that has no periodic energy: no cell, the spherical container, every other
 method (gfn1/gfn2, external xtb/tblite/Ulysses, UFF, QMDFF, CG) and GFN-FF with `coulomb_ewald false`; for those a
 cell is not wrapped and the COM removal is the vacuum one (A6b, matrix there). Open: GPU paths with a cell (S2 hybrid
-opt-in, no virial there), triclinic cells, the barostat (N2).
+opt-in, no virial there), triclinic cells, the barostat (N2). **Since Nov 14, 2026 the native gfn1/gfn2 with an
+orthorhombic cell are periodic energies too (energy and gradient, no virial): [WP-PERIODIC-XTB.md](WP-PERIODIC-XTB.md);
+the A6b lists naming gfn1/gfn2 as non-periodic are superseded there.**
 
 ## What exists today
 
@@ -1874,3 +1876,439 @@ the 9 known errors only.
   Datei schlaegt CLI"); a RATTLE restart takes its constraint list from the file; `dump_frequency 0` and the other step
   moduli are not guarded. Not tested: Nose-Hoover after a restart, remove_com_mode 2/3 after a restart, GPU MD. Human
   production testing pending.
+
+## A1-GPU atomic virial and NPT of the CUDA periodic hybrid (2026-11-23, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+On `feature/gfnff-gpu-virial` (base `94303824`, devel/methods). Item A1 of [GPU_PERIODIC_GAPS.md](GPU_PERIODIC_GAPS.md):
+`-md -compute_pressure true` and `-barostat berendsen|crescale` run with `-gpu cuda -gfnff.gpu_periodic true` (S2
+hybrid). The virial is the N1 one (atomic, fixed fractional coordinates, every term).
+
+### Where each part comes from
+
+| part (FFVirialComponents) | evaluated by |
+|---|---|
+| bond (incl. the HB-CN modulation of the X-H bonds), D4 pair, bonded and non-bonded repulsion | separate device kernels `k_bonds_virial`, `k_hb_alpha_virial`, `k_dispersion_virial`, `k_repulsion_virial` (pair vector and dE/dr formed as in the energy kernels, which are untouched) |
+| angle, dihedral (incl. extra torsions), inversion, sTors, HB (frame on H, every gradient row with its frame position: A, B, neighbours of B, C, D, LP neighbours), XB (frame on X), BATM (plain positions, as the energy) | VIR instantiation of the kernel body: `k_*_body<PBC, VIR>` is a `__forceinline__` device function, `k_*<PBC>` (former signature) calls it with VIR false, `k_*_vir` with VIR true |
+| CN chain rule (bond dr0/dCN, dC6/dCN incl. the D4 tail, TERM 1b chi(CN)) | `k_cn_chainrule_virial` with the final device dE/dCN: one tensor, stored in `cn_bond` (`cn_dispersion`, `cn_coulomb` zero; the device keeps one dE/dCN vector) |
+| Coulomb Ewald real + reciprocal pair part, background terms | host, `FFWorkspace::evaluateEwaldCoulomb` (the CPU passes `realSpaceVirialRange`, `reciprocalVirialRange`, `backgroundVirial`) |
+| D4 tail `E_tail I`, V-LRC `(3 E6 + 5 E8)/3 I` | device tail energy; E8 from a second `k_d4_tail_atoms` launch with pref6 = 0 (no dE/dCN) |
+
+Reduction: per thread nine doubles, rounded to 2^-48 Eh and summed as integers (warp, block, one atomic per block and
+component; `blockReduceAddVirial`), so the result does not depend on thread order (docs/GPU_REPRODUCIBILITY.md). Slot
+layout `cuda/gfnff_virial_slots.h`. Assembly: `GFNFFGpuMethodImpl::assembleHybridVirial()` ->
+`FFWorkspace::setHybridVirial()`, read through `GFNFF::virial()` as on the CPU. With the virial on, the CUDA graphs are
+not used; with it off every launch is the former one.
+
+Cell changes: `EnergyCalculator::setUnitCell` -> `GFNFF::updateCell` on the host instance (N2). The wrapper
+(`followHostCellChanges()`) sees the changed `cellUpdateCount()` or frozen D4 radius at the next call: device tail
+tables (1/V, r_c), CN-derivative pair list, graphs; the cell symbols are uploaded every step anyway; the host list
+decisions (HB/XB refresh, repulsion, D4) see the rebuild flag and the device rebuilds follow; the wrapper clears the
+flag after them (`GFNFF::acknowledgeListsRebuilt()`, the CPU does it in `Calculation`). `SimpleMD::setupBarostat` accepts
+`-gpu` when the method is GFN-FF with a periodic energy (the hybrid); `coulomb_ewald false` (S1, not periodic) stays
+refused. Plugin ABI 25 -> 26.
+
+### Finding on the way: an added kernel parameter changes the last bits
+
+A first version added the virial pointer as a last parameter of the six templated kernels. Without a cell the GPU
+gradients then differed from the base build in the last digits on 5 of 6 structures (energy 1e-14 Eh). The SASS of the
+`false` instantiations had another instruction mix (k_dihedrals DADD 96 -> 75, k_hbonds DMUL 717 -> 714,
+k_storsions DFMA 202 -> 200) although no statement of that path changed. Now the kernels keep their former signature and
+call a shared body: `cuobjdump -sass` of the plugin, all 305 functions of the base plugin instruction-for-instruction
+identical (12 new functions).
+
+### Acceptance (thresholds fixed beforehand)
+
+| check | result |
+|---|---|
+| ctest `gfnff_gpu_pbc_virial` (a): GPU vs CPU per term (14 parts + total + pressure virial) and tensor component; 20 / 60 H2O, H3O+(H2O)2 + 18 H2O (Q +1), caffeine, acetic dimer + F-I...pyridine (XB) in L 44 Bohr | worst 5.0e-13 Eh (limit 1e-7) |
+| same, W1 frames and boxes (4 threads, production settings): 432 H2O (equilibrated frame and `box432_s1`), 864, 1728 H2O, urea400 + water1000 with an assigned cell L = 42 A (not relaxed) | 3.6e-12 / 4.2e-12 / 3.4e-12 / 2.7e-11 / 2.8e-11 Eh; total and pressure virial <= 4.8e-11 Eh; dE <= 2.7e-11 Eh, dG <= 8.7e-14 Eh/A |
+| (b) FD gate of the hybrid energy, fresh GPU instance per strain, eps 1e-5 / 2e-5 Richardson, isotropic and axial eps_xx, eps_yy, eps_zz; 20 H2O and the XB composite | <= 5.6e-9 Eh (limit 1e-7) |
+| (c) second GPU instance (60 H2O, 4 threads): energy, gradient, every tensor; energy and gradient with the virial request vs without | bit for bit (both) |
+| (d) `updateCell` (x1.001) on the GPU instance vs a fresh GPU instance on the scaled box | energy, gradient and virial: difference 0 (limits 1e-10 Eh, 1e-10 Eh/A, 1e-9 Eh) |
+| (e) SimpleMD Berendsen 20 steps, 60 atoms, CPU vs `-gpu cuda` (no fallback counted) | 10 couplings each, cell edge equal to 1e-9 A, P 647.0860 bar both |
+| CLI NPT 432 H2O (W1 frame, 20 steps, CSVR 300 K, Berendsen every 2 steps, 4 threads) | 21 status lines: Epot (6 decimals), P (2), V (3), rho (5), L (5) identical CPU vs GPU |
+| no cell, 6 structures x gfnff/gfn1/gfn2 x 1/4 threads + 2 MD, `-sp -dump_gradient` against `merge-devel` builds of the same options | CPU 38/38 lines identical; CUDA 38/38 identical |
+
+Note on the reference builds: the first comparison failed for every method including gfn2, because the build
+directories of this branch had been configured with the options as one quoted string (zsh does not split `$OPTS`),
+i.e. without MKL/AVX/march native. With the options as separate words the comparison above is clean.
+
+### Time per NPT step (ms; CLI, 4 host threads, Berendsen every 2 steps, difference of 60- and 20-step runs, n = 3; RTX 5080)
+
+| box (W1 frame) | CPU | GPU hybrid | gain |
+|---|---|---|---|
+| 432 H2O (1296 atoms) | 48.0 / 44.9 / 48.0 | 26.3 / 28.2 / 30.6 | 1.7x |
+| 864 H2O (2592) | 117.9 / 119.5 / 119.7 | 69.2 / 71.1 / 67.8 | 1.7x |
+| 1728 H2O (5184) | 316.2 / 317.1 / 319.2 | 189.2 / 188.5 / 186.5 | 1.7x |
+
+216 H2O (`water216-box.sc-s1`, L 18.63 A = 35.2 Bohr) cannot be run with a cell: the HB/XB search radius needs L > 42.43
+Bohr (refused by the cell check, CPU and GPU alike). The host EEQ and Ewald (S3/S4, item A2) remain the main cost.
+
+### Not done / not tested
+
+- ROCm (B3; the wrapper code is guarded by `has_periodic_local_terms`, not compiled here), multi-GPU (off with a
+  cell), FP32 mixed precision with the virial (BATM takes the FP64 kernel, repulsion keeps its FP32 gradient but an FP64
+  virial), the CN chain-rule split per term on the device, `topology_mode react` with the virial, charged boxes under
+  the ensemble charge model (CPU fallback), a long NPT run on the GPU (only 20 steps here), C-rescale on the GPU (shares
+  the code path, not run). Human production testing pending.
+
+## A3-P pressure terms of the sharp GFN-FF radii, measured (2026-11-23, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+Item A3 of [GPU_PERIODIC_GAPS.md](GPU_PERIODIC_GAPS.md); CPU path (the GPU hybrid has the same virial, A1-GPU). Tool:
+`test_pbc_pressure_cutoffs --xyz FRAME --strain --hb f1,f2,...` (ctest `pbc_pressure_cutoffs` checks only the per-term
+split). Frames: W1 cutoff-scan frames (`03_auswertung/cutoff_scan/runs/frames_*`, equilibrated Berendsen NPT, 300 K),
+D4 radius frozen as an NPT run freezes it, production settings otherwise, 2 threads.
+
+**Method.** The N1 virial is -dE/d(eps) with every pair and triple list fixed. A list with a sharp radius gains or loses
+members under a strain; a member whose energy at the radius is not zero then adds an impulsive term to the pressure of
+the truncated model (V-LRC derives it for the D4 radius). Measured per term: `P_thermo = -(dE_t/d eps)/(3V)` from a
+least-squares quadratic fit of E_t over 9 isotropic strains eps = 0, +-1, 2, 4, 8 x 1e-4, a fresh instance (lists
+re-derived) at every strain, against `P_vir = tr Xi_t/(3V)` at eps = 0; crossing = P_thermo - P_vir. Fit residuals
+<= 1.8e-6 Eh, i.e. a slope uncertainty below 1 bar.
+
+| frame | HB crossing | D4 crossing | V-LRC (in the reported P) | repulsion | bond (CN) | Coulomb (CN) | total crossing |
+|---|---|---|---|---|---|---|---|
+| 432 H2O, t 3.9 ps | -37.7 | -71.0 | -71.2 | +1.31 | -0.29 | -0.17 | -107.9 |
+| 432 H2O, t 11.9 ps | -31.2 | -70.3 | -71.0 | +1.30 | -0.28 | -0.17 | -100.6 |
+| 432 H2O, t 19.9 ps | -30.9 | -68.0 | -66.3 | +1.28 | -0.27 | -0.17 | -98.0 |
+| 864 H2O, t 19.9 ps | -30.5 | -33.2 | -33.6 | +1.29 | -0.28 | -0.17 | -62.8 |
+
+(bar; n = 4 frames, 2 box sizes.) The same 432 frame with the |E_HB| candidate filter off (`hb_min_pair_energy_eh 0`,
+933 431 instead of 152 135 triples): HB crossing -30.8 bar, HB virial pressure -0.2 bar, so the filter's own crossing
+term is about 0.1 bar.
+
+**HB search radii (thr1, thr2 scaled together, fixed-list virial pressure relative to the default, 1728 H2O frame
+t 19.9 ps, L 69.8 Bohr):** x0.8 +87.0, x1.2 -29.5, x1.5 -44.9, x2.0 -50.7, x2.5 -51.1 bar (P1 measured +87 / -29 on
+other frames); E_HB changes by -2.3e-6 Eh per atom from x1 to x2.5: the radius is part of the model (reference
+value hb_accuracy 0.1), not a numerical parameter. 432 frame: x0.8 +81.1, x1.05 -9.2 bar (larger factors exceed L/2).
+
+**Findings.**
+- V-LRC is confirmed by an independent measurement: the measured D4 crossing term equals the V-LRC estimate to
+  0.4-1.7 bar (3 % at most).
+- The HB search radius has a crossing term of -31 to -38 bar that the reported pressure does not contain: the barostat
+  sees a pressure about 31 bar too high for the model it simulates; NPT densities are then too low by about 0.2 %
+  (linear estimate with kappa_T ~ 6e-5 /bar, a rough number, not the measured compressibility of GFN-FF).
+- Against the converged search radius (x2 and beyond) the default-radius pressure is 51 bar too high (density
+  about -0.3 % by the same rough estimate); the crossing term covers 60 % of that. Which of the two is wanted is a
+  model decision: the crossing term makes the pressure consistent with the reference model as it is (its truncated
+  HB energy), the radius limit changes the model.
+- Repulsion (+1.3 bar), CN-dependent bond and Coulomb parts (-0.45 bar together) are negligible.
+
+**Not changed (operator decision).** A per-step HB crossing estimator would need the energy density of the triples at
+two different sharp surfaces (r_AB^2 < hbthr1; case 1 also r_AB^2 + r_AH^2 + r_BH^2 < hbthr2) plus the energy filter,
+estimated from one side of the surface each step, and the device-detected HB lists on the GPU; it is not a cheap,
+exact term like V-LRC (whose g(r) = 1 tail is analytic). Enlarging the radii only for the pressure would make the
+pressure inconsistent with the forces and roughly triple the HB work (1728 H2O: 0.41 / 0.89 / 2.0 million triples at
+x0.8 / x1.2 / x2; the default lies between, about 0.6 million by the 432 count of 152 135 per 432 waters).
+Options for the operator: (a) leave as is and correct NPT densities by about +0.2 % in the analysis, (b) a statistical
+HB crossing estimator in the virial (CPU and GPU), (c) a larger hb_accuracy-derived radius as a deliberate model
+deviation (switch, port fidelity stays the default). **Option (b) implemented Nov 23, 2026: section HB-X below.** Not measured: other liquids, XB (no halogen in the frames),
+charged boxes, the GPU-detected lists (the CPU lists are used here).
+
+## S3 device Ewald of the CUDA periodic hybrid: Ewald sum and pcg operator on the device (2026-11-23, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+On `feature/gfnff-gpu-ewald` (base `f7229704`, A1). Item A2 of [GPU_PERIODIC_GAPS.md](GPU_PERIODIC_GAPS.md), stages S3a
+(Ewald pair sum at given charges) and S3b (operator of the periodic pcg), built and gated together. Default in the hybrid
+(`-gpu cuda -gfnff.gpu_periodic true`, `coulomb_ewald` true); `-gfnff.gpu_ewald_device false` restores the S2/A1 host Ewald
+in the same binary.
+
+### What runs where
+
+| part | where |
+|---|---|
+| pair list (full list per atom, ascending j), kernel K_ij = erfc(a r)/r - erfc(g_ij r)/r and dK/dr, phase table | device, once per geometry (`GfnffEwaldGPU::prepare`, key: positions, alp, cell, parameters bit for bit) |
+| operator of the periodic pcg: real-space gather + reciprocal (structure factors, per-atom pass) | device (`potentials`), one call per CG iteration |
+| Ewald pair energy, gradient (Eh/Bohr), virial (real + reciprocal) at the final charges | device (`evaluate`) inside `FFWorkspace::evaluateEwaldCoulomb` |
+| self, background, Gaussian background (O(N)), diag_local; CG loop (start vector, aspc, block preconditioner, projection, dots, stopping rule) | host, the CPU code unchanged (`calculateFinalChargesPeriodic`) |
+| dense EEQ path (N <= `eeq_ewald_dense_max_atoms`, 1000) | host, as before; the Ewald energy then still runs on the device |
+
+Interface: `curcuma::ewald::EwaldDeviceOps` (ewald.h, pure virtual), implemented by `GfnffEwaldGPU`
+(`cuda/ewald_gpu.cu`), owned by the wrapper, handed over by `GFNFF::setEwaldDeviceOps` to `EEQSolver` and `FFWorkspace`
+(not owned there). Every sum has a fixed order (warp shuffles, block trees, slices summed in order, one-block final sums):
+no atomic additions. A device failure (any call returns false) is a counted fallback (`reportGpuFallback`,
+`gfnff_periodic_ewald_device`; `-gpu_strict` stops): the pcg restarts on the host cache, the Ewald energy takes the host
+partitions. Fault injection `CURCUMA_GFNFF_EWALD_DEVICE_FAIL=prepare|potentials|evaluate`; profile lines
+`CURCUMA_GFNFF_EWALD_PROFILE=1` (EWALDPROF) and `CURCUMA_GFNFF_STEPPHASE=1` (STEPPHASE_EEQ: pcg split). Plugin ABI 26 -> 27.
+Multi-GPU with a cell stays off (unchanged); ROCm has no device Ewald (`createEwaldDevice()` returns nullptr, the cell is
+refused there anyway).
+
+### Acceptance (thresholds fixed beforehand; ctest `gfnff_gpu_pbc_ewald`, CUDA only, 77 without CUDA)
+
+| check | result |
+|---|---|
+| (a) device Ewald vs CPU and vs the host-Ewald GPU hybrid, input geometry and every atom moved by <= 0.005 A (per-step solve); 20 H2O (FD settings), 60 H2O, H3O+(H2O)2 + 18 H2O (Q = +1), 970 H2O L 58 (pcg), 4 threads | charges <= 3.8e-15 e, energy <= 5.2e-14 Eh, gradient <= 7.9e-15 Eh/A, model virial <= 9.2e-14 Eh (limits 1e-9 e, 1e-9 Eh, 1e-9 Eh/A, 1e-7 Eh); device used (7 operator calls per solve at 2910 atoms), no fallback counted |
+| (a) W1 boxes 432 / 864 / 1728 H2O (`box*_s1`, 4 threads, production settings) | vs CPU: charges <= 7.7e-15 e, energy <= 7.7e-12 Eh, gradient <= 4.2e-14 Eh/A, virial <= 6.5e-11 Eh; vs host-Ewald GPU: energy <= 9.1e-13, gradient <= 1.0e-15, virial <= 9.3e-13 |
+| (a) ionic mixture Na2Cl2 + 380 H2O, L 48 Bohr (1144 atoms, pcg) | vs host-Ewald GPU: energy 4.3e-14 Eh, gradient 1.1e-15 Eh/A, virial 5.7e-14 Eh; vs CPU 3.4e-9 Eh / 3.5e-8 Eh/A / 1.1e-7 Eh (charges 5e-11 e): **pre-existing**, the same numbers with the A1 base build (D4 pair term 3.5e-9 Eh; cause found Nov 23, 2026: the CUDA CN ignores `cn_cutoff_bohr` 10, GPU_PERIODIC_GAPS.md A16; not Ewald), test limit there 1e-8 / 1e-7 / 2e-7 until A16 fixed it (below: 2.4e-12 Eh, 8.2e-14 Eh/A, 3.1e-12 Eh, strict limits) |
+| (b) FD gate, device Ewald: gradient vs Richardson FD of the total energy (h 2e-4 / 1e-4 A, 6 atoms near a face) and virial vs FD under isotropic and axial strain; 20 H2O and Q = +1, dense EEQ and forced pcg (`eeq_ewald_dense_max_atoms 0`, 423 / 558 device operator calls) | gradient <= 9.4e-10 Eh/A (limit 1e-8), virial <= 6.3e-9 Eh (limit 1e-7) |
+| (c) second GPU instance, 970 H2O, two steps, 4 threads | energy, gradient, charges, virial bit for bit |
+| (d) fault injection prepare / potentials / evaluate | energy equal to the host-Ewald hybrid within 0 / 2.8e-13 / 1.4e-13 Eh, fallback counted 2 / 1 / 1 times |
+| no cell, 6 structures x gfnff/gfn1/gfn2 x 1/4 threads + 2 MD, `-sp -dump_gradient` against the A1 build (`gfnff-gpu-virial`, same options) | CPU 38/38 lines identical, CUDA 38/38 identical; SASS (`cuobjdump -sass`) of every function of the base plugin identical (names in anonymous namespaces carry the source path hash; the cub scan kernels now have a second instantiation) |
+| CPU with a cell, 432 / 864 H2O `-sp` (pcg inside the set-up), new vs A1 build | energy and gradient md5 identical (the restructured CPU pcg is bitwise the old one) |
+| CLI NPT 432 H2O (`box432_s1`, 20 steps, CSVR 300 K, Berendsen every 2 steps, 4 threads): CPU, A1 hybrid, new | 15 status lines: Epot (6 decimals), P (2), V (3), rho (5), L (5) identical in all three |
+| existing ctests `gfnff_gpu_pbc_hybrid`, `gfnff_gpu_pbc_virial` (now on the device Ewald by default) | pass |
+| full `ctest -j1` | `release/` 494 of 496 run, `release_cuda/` 778 of 780; the two failures in both are the known `cli_confsearch_05_seed_cold_bias`, `cli_deltaml_04_label_consistency` (red in the base build too) |
+
+### Time per NPT step (ms; CLI, 4 host threads, CSVR, Berendsen every 2 steps, difference of 60- and 20-step runs, n = 3, median; RTX 5080; load average 0.6-3.3 from the runs themselves, nothing else running)
+
+| box (`box*_s1`) | atoms | CPU | A1 hybrid (host EEQ + Ewald) | S3 (device Ewald + operator) | S3 vs A1 | S3 vs CPU |
+|---|---|---|---|---|---|---|
+| 432 H2O | 1296 | 47.0 (45.9-49.2) | 23.6 (21.4-23.7) | 12.6 (12.4-12.8) | 1.9x | 3.7x |
+| 864 H2O | 2592 | 119.6 (118.0-123.8) | 63.0 (61.3-64.2) | 32.6 (32.5-32.7) | 1.9x | 3.7x |
+| 1728 H2O | 5184 | 308.8 (308.1-309.1) | 175.8 (170.5-176.1) | 93.4 (93.2-93.4) | 1.9x | 3.3x |
+| 3456 H2O | 10368 | 871.0 (870.0-871.5) | 514.2 (512.4-520.4) | 278.4 (278.1-279.4) | 1.8x | 3.1x |
+
+Split at 3456 H2O (STEPPHASE, step without a barostat event): energy call 96 ms, of it EEQ 73 ms = device pair build 17 ms
+(4.6 ms alone, the rest is contention with the device terms on other streams) + 7 operator calls 48 ms (6.8 ms each: structure
+factors 3.1, per-atom pass 3.5, real space 0.16; FP64-bound, about half the FP64 peak of the card) + CN download 5.7 ms;
+Ewald energy/gradient/virial 9 ms; the host share of the CG is about 1 ms. A step with a barostat event costs 396 ms: the
+forced list rebuilds after the cell change (HB/XB 101 ms, other host lists ~200 ms; A1/N2 behaviour, unchanged here) are now
+the largest item of an NPT step (about half of the 278 ms average).
+
+### S4 (device-resident pcg): not done, by measurement
+
+The CG loop itself (vectors, projection, block preconditioner, dots) costs about 1 ms of the 66 ms solve at 10368 atoms
+(0.2 ms at 5184); moving it to the device would save that and seven 80 KB round trips. The solve is the device operator.
+Levers that remain, each measured or estimated above: (1) the forced list rebuilds on barostat steps (~150 ms per step
+averaged at 3456 H2O); (2) a larger real-space radius moves work out of the FP64-bound reciprocal sum (the device real space
+costs 0.16 ms for 11 million entries): `-gfnff.ewald_r_cut` up to L/2 changes the energy at the 1e-7 Eh level (ewald_tolerance
+is per term) and must be set for CPU comparisons too; at L/2 instead of 17.5 sqrt(L/40) the k-vector count falls by about
+3.5x at 3456 H2O (estimate, not run); (3) a pair list with a skin instead of the per-step rebuild (4.6 ms alone).
+
+### Not done / not tested
+
+- ROCm (no device Ewald; B2/B3), multi-GPU with a cell, triclinic cells, energy-only MD on the device path (covered only
+  by the FD energies), `ewald_kernel_cache_mb` (the device keeps every entry; memory 20 bytes per entry, 225 MB at
+  10368 atoms), more than 10368 atoms, heavy elements near the r_g < L/2 limit, charged boxes under the ensemble charge
+  model (CPU fallback as before), a long NPT run (20 steps here), C-rescale (same code path). Human production testing
+  pending.
+
+## A16 CN range of the CUDA CN = CPU CN range (2026-11-23, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+**Change.** The CUDA CN used a fixed 30 Bohr in the O(N^2) kernel and no distance cutoff in the CN pair list (reach
+2.5 (rcov_i + rcov_j) + 2 skin, 17 Bohr for Na-Cl); the CPU, validated against pprcht/gfnff, uses `cn_cutoff_bohr`
+(10 Bohr, strict r^2 < rc^2) or with `cn_cutoff_bohr` 0 the cnthr of `cn_accuracy`. Now `k_cn_compute_pairs`,
+`k_cn_chainrule` and `k_cn_chainrule_virial` skip r^2 > `r2_max` and `k_cn_compute` gets `r2_max` as its threshold;
+`r2_max` = nextafter(rc^2, 0) (the strict test) or cnthr, set by `GFNFFGpuMethodImpl::initGPUWorkspace` with the GFNFF
+lookup (gfnff scope before the flat key, fallbacks 10.0 / 1.0). ROCm unchanged (trait `has_cn_cutoff` false, GPU_PERIODIC_GAPS B10).
+Plugin ABI 27 unchanged (no shared layout or entry point changed).
+
+**Why the energies of light-atom systems cannot move.** A pair beyond 1.79 (rcov_i + rcov_j) contributes exactly 0 to
+the CN (erf(kn x) rounds to -1 for kn x < -5.9); beyond 10 Bohr that holds for every pair with rcov_i + rcov_j < 5.6 Bohr
+(all H/C/N/O/F/S/Cl pairs). Their chain-rule terms are below 1e-50 Eh/Bohr and vanish in the fixed-point gradient.
+
+| check (thresholds fixed beforehand) | result |
+|---|---|
+| SASS, `cuobjdump -sass` of the plugin vs the reference build `af140bb4` | 330 of 333 kernels identical; the 3 changed are the 3 CN pair kernels |
+| no cell, 6 structures x gfnff/gfn1/gfn2 x 1/4 threads + 2 MD, `-dump_gradient` md5 (16-digit energy in the file) vs reference build | CPU 38/38, CUDA 38/38 identical; second CUDA run 38/38 identical |
+| no cell, heavy-atom sample, gfnff 4 threads, GPU new vs GPU reference | Pt7, F-I...pyridine, Cl2-, pdmaema + 2 Cl- + 24 H2O (182 atoms): md5 identical; `na2cl2-isolated-ions`: E moves by -1.12e-10 Eh, gradient by 1.7e-9 Eh/A, now = CPU (dE 0, dG 2.7e-16 Eh/A; before 1.1e-10 / 1.7e-9) |
+| ion box Na2Cl2 + 380 H2O, L 48 Bohr (ctest `gfnff_gpu_pbc_ewald`, two geometries) | GPU vs CPU energy <= 2.4e-12 Eh (was 3.4e-9), gradient <= 8.2e-14 Eh/A (was 3.5e-8), virial <= 3.1e-12 Eh (was 1.1e-7), charges <= 2.7e-15 e; limits back to 1e-9 / 1e-9 / 1e-7 |
+| `gfnff_gpu_pbc_*` (refuse, terms, hybrid, virial, ewald) | 5/5 passed |
+| FD gate, GPU, no cell, `-dump_gradient` vs Richardson central differences of `-sp` (h 1e-3 / 5e-4 A, all components) | `na2cl2-isolated-ions` 2.8e-12 Eh/A |
+
+Finding on the way (not from A16, not investigated): `pt-cluster-7` fails the same FD gate by 2.0e-2 Eh/A on the CPU, the
+reference GPU build and the new GPU build alike (smooth: FD with h and h/2 agree to 1e-6, so the analytic gradient misses
+a term, or the per-geometry topology derivation of each `-sp` run moves parameters); TODO.md.
+
+## L1 list rebuilds after a barostat step: same lists, faster builds (2026-11-24, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+**Question.** Every barostat step (`GFNFF::updateCell`) forces the HB/XB, D4, repulsion and Coulomb lists to be rebuilt
+(N2). Can that cost drop without changing a list entry? Reusing a list across the cell change is not possible under that
+condition: a skin-reused list differs in content from the rebuild (the energies could stay equal, the lists would not).
+So L1 keeps every rebuild and makes each build faster; every new route produces the former list bit for bit.
+
+**Profile before L1** (`CURCUMA_GFNFF_STEPPHASE=1`, `CURCUMA_MD_STEPPHASE=1`, CSVR 300 K, Berendsen every 2 steps, 4 threads,
+RTX 5080; ms of the energy call on a barostat step against a step without one; n = 8 to 10 barostat steps, spread < 3 %):
+
+| part (barostat step) | GPU 864 H2O | GPU 3456 H2O | CPU 3456 H2O |
+|---|---|---|---|
+| energy call, step without / with barostat | 13.3 / 48.1 | 96 / 396 | 508 / 1223 |
+| HB/XB detection (device kernel `k_hb_detect`; CPU: `detectHB`) | 14.5 | 97 (detect kernel 90) | 80-103 |
+| HB/XB host follow-up (bond HB data, alpha pairs, workspace) | 1.3 | 3.8 | 20-40 |
+| D4 generator on the host: O(N^2) CN at 40 Bohr | 12.2 | 101 | 101 |
+| D4 pair list: GPU count/build/key sort; CPU pair passes | 4.6 | 70 (16/24/25) | 470 (pass 1 41, list value-initialisation 270, pass 2 140) |
+| repulsion list (device build; CPU host build) | 1.0 | 12.6 | 39-49 |
+
+**What changed** (all behind `-gfnff.list_fast_rebuild`, default true; false runs the former code; only with a cell):
+- D4 generator CN with a cell: `CNCalculator::calculateGFNFFCNPeriodicLocal` visits only pairs within 2 max(rcov_i + rcov_j)
+  (cell list) and sums each row in ascending j with the statements of the full pass. Every skipped pair has kn dr <= -7.5,
+  where erf returns -1 exactly (fdlibm/glibc and `portable_erf`: |x| >= 6 gives +-(1 - tiny)), so its term is +0.0 and the
+  row sum does not change. CPU and GPU (the host generator feeds the device D4 build). 101 -> 2.7 ms at 3456 H2O.
+- CPU D4 list with a cell: built into the storage of the former list (`GenerateDispersionPairsNative(..., storage)`,
+  `FFWorkspace::releaseD4DispersionStorage`); pass 2 writes every field of every element, so no value-initialisation and
+  no first touch of 0.46 GB per rebuild (270 -> 0 ms).
+- CUDA D4 list with a cell: `k_disp_rows_count/build`, one block per row, block prefix sum; the list comes out in (i, j)
+  order without the key sort; a float minimum-image band filter (r^2 outside cutoff^2 (1 +- 1e-4) decided in float, inside
+  by the former double test); per-atom zeta (`k_disp_atom_zeta`, the same function per atom). 70 -> 10 ms.
+- CUDA repulsion list with a cell: `k_rep_rows_count/build` (same scheme); the former build placed a row in atomic arrival
+  order (the fixed-point sums are order-independent), the new one in (i, j) order. 12.6 -> 2.4 ms.
+- CUDA HB detection with a cell: `k_hb_detect_pbc` (body template `hb_detect_body<PBCF>`, `k_hb_detect` = `<false>` with an
+  unchanged SASS) walks, per AB pair, only the hydrogens near the donor (`k_hb_hnb`: float minimum image, kept when
+  r^2 <= thr2 (1 + 1e-4) or NaN), with a float minimum-image pre-filter of the two distance tests and the float case-1
+  strength decision on minimum-image displacements (`d_hb_strength_decision_fv`, 1 % band, double path inside it; the
+  former code had no float path with a cell). Error bound of the float values: double differences rounded once, |d| <= 2 L
+  (else NaN, the double test decides), L <= 400 Bohr, off-diagonal lattice entries < 1e-9 Bohr (they are 5e-15, rounding of
+  the cell conversion): <= 5e-3 Bohr^2 against a margin of 0.045 Bohr^2. 97 -> 22 ms (kernel 90 -> 8.7).
+- Diagnostics (no numerical effect): `CURCUMA_GFNFF_STEPPHASE=1` adds `HBDEV`, `DISPBUILD`, `D4GEN` timers;
+  `CURCUMA_GFNFF_LISTHASH=1` prints FNV-1a hashes of the D4 CN, the device D4 list, the device HB triples, the device
+  repulsion list (as a sorted set) and the host D4 list at every build.
+
+**After L1** (same profile): GPU 864 H2O barostat step 22.5-23.9 ms (n = 3, was 48.1), 3456 H2O 156-164 ms (n = 4, step
+without barostat 96-104; was 396): HB detection
+22, D4 device build 15.6, D4 host CN 3, repulsion 2.4, HB host follow-up 7. CPU 3456 H2O 970 ms (was 1223): the D4 list
+build (311 ms: pass 2 118, pass 1 43, about 150 ms outside the generator, not split up), host HB detection 79-104 and its
+workspace updates 19-41, repulsion 39-48 are left; L1 changed only the D4 CN and the list storage on the CPU.
+
+**Gates** (thresholds fixed beforehand: equality):
+
+| check | result |
+|---|---|
+| new vs old path (`list_fast_rebuild false`), NPT 432 H2O 200 steps, GPU: list hashes (101 D4 CN, 101 D4 lists, 105 HB lists, 100 repulsion lists) | 407/407 identical; trajectory md5 and status lines (Epot ... virial correction) identical |
+| same, 3456 H2O 50 steps, GPU | 103/103 hashes identical; trajectory and status lines identical |
+| same, CPU, 432 H2O 200 steps / 3456 H2O 50 steps (D4 CN and host D4 list hashes) | 186/186 and 47/47 identical; trajectory and status lines identical (also equal to the GPU trajectory) |
+| no cell: 6 structures x gfnff/gfn1/gfn2 x 1/4 threads + 2 MD vs reference build `af140bb4` | CPU 38/38, CUDA 38/38 identical; second CUDA run 38/38 |
+| SASS of the 333 kernels of the A16 plugin | 333 identical, 7 new kernels |
+| NPT 432 H2O 20 steps CPU vs GPU; second GPU run | status lines and cell identical; trajectory md5 identical |
+
+**Time per NPT step** (ms; CLI, 4 host threads, CSVR 300 K, Berendsen every 2 steps, difference of 60- and 20-step runs,
+n = 3, median (range); RTX 5080; old = the same binary with `-gfnff.list_fast_rebuild false`; load average 0.7-2.6 at
+432 H2O, 4.6-9.1 from 864 H2O on: another agent's runs shared the machine, so the CPU columns carry that noise):
+
+| box | atoms | GPU old | GPU new | gain | CPU old | CPU new | gain |
+|---|---|---|---|---|---|---|---|
+| 432 H2O | 1296 | 12.2 (9.4-12.6) | 5.8 (5.4-6.5) | 2.1x | 49.1 (47.6-51.5) | 45.4 (45.4-45.6) | 1.08x |
+| 864 H2O | 2592 | 31.8 (28.1-31.8) | 18.1 (16.0-18.5) | 1.8x | 131.7 (128.9-134.7) | 118.0 (116.8-123.0) | 1.12x |
+| 1728 H2O | 5184 | 93.4 (89.2-93.5) | 47.5 (47.5-47.8) | 2.0x | 343.2 (337.1-357.2) | 304.3 (291.4-310.6) | 1.13x |
+| 3456 H2O | 10368 | 271.4 (243.9-274.4) | 137.1 (131.8-146.2) | 2.0x | 1003 (897-1282) | 789 (714-806) | 1.27x |
+
+**Not done / not tested.** CPU host HB detection and repulsion list with a cell (same float-filter ideas would apply, not
+done); the remaining 150 ms of the CPU D4 rebuild outside the generator (not split up); ROCm (none of the new kernels exist
+there); non-orthorhombic cells (the float filters switch off; GFN-FF refuses them anyway); boxes above L = 400 Bohr (filters
+off). Every gate ran on water boxes only (plus the no-cell set); other periodic systems are not tested. Human production
+testing pending.
+
+## Moved from TODO.md (Nov 23, 2026)
+
+Verbatim TODO.md entries (German) shortened there to <= 600 characters; status as of the date in each entry.
+
+- **Periodisches GFN-FF, Stand `feature/bulk` (2026-11-01):** Zelle, CN, D4-Paarterm und -Schwanz, Abstossung, Bindungsterme (A4a), HB/XB (A4b), Topologie-Erzeugung, reaktive Topologie und Ladungs-Ensemble-Fenster (A4c; zerrissene Molekuele werden fuer den Aufbau zusammengesetzt, ein an sein eigenes Bild gebundenes Molekuel wird abgelehnt) sind CPU-periodisch; Coulomb-Paarterm per Ewald hinter `-gfnff.coulomb_ewald` (B2, Standard aus, weil die EEQ-Ladungen noch nicht periodisch sind) ([docs/WP-PERIODIC-NONBONDED.md](docs/WP-PERIODIC-NONBONDED.md)); offen: EEQ-Matrix und -Gradient mit Ewald (B3; dann `coulomb_ewald` Standard true bei Zelle), `topology_mode auto` mit Zelle, Pass-2-Bindung ueber die Zelle zwischen getrennt platzierten Fragmenten (nur Warnung), GPU-Portierung (S0-S2 auf CUDA hinter `gpu_periodic`, s. u.; sonst CPU-Fallback bei Zelle), Barostat/NPT (N2; der atomare Virial samt Ewald- und D4-Schwanz-Anteil ist seit N1 da, s. naechster Eintrag).
+- **Druck-Fernkorrektur (V-LRC, 2026-11-09):** `pressure_lrc` (Standard true) korrigiert nur den D4-Schwanz (g(r) = 1, Grossabstandsform der Daempfung; bei 15 Bohr Rest -3,5 bar an Wasser); fuer die anderen scharfen Radien fehlt der Kreuzungsterm im Druck: gemessen (A3, 2026-11-23) HB -31 bis -38 bar, Abstossung +1,3, CN -0,45 bar; D4-Kreuzung = V-LRC auf 3 %; HB-Radius x2 konvergiert bei -51 bar (Modellaenderung); Entscheidung (a) belassen, (b) statistischer HB-Kreuzungsterm, (c) groesserer Radius als Schalter offen ([docs/WP-PERIODIC-NONBONDED.md](docs/WP-PERIODIC-NONBONDED.md) A3-P). Laeufe vor V-LRC (W1-Matrix, P1, P7, P8, P2, P10) mit altem Druck, NPT-Dichten 0,04-0,32 % zu niedrig ([docs/NPT.md](docs/NPT.md)); CUDA-Plugin auf ABI 6 neu bauen.
+- **Periodisches GFN-FF auf CUDA, Stand S2** (2026-11-04, Opt-in `-gfnff.gpu_periodic true`): S1 lokale Terme, Paarbauer, HB-Erkennung, D4-Schwanz mit MIC auf dem Geraet (ctest `gfnff_gpu_pbc_terms`); S2 Hybrid mit `coulomb_ewald` (Standard): periodische EEQ und Ewald-Coulomb auf dem Host, `hasPeriodicEnergy()` true (ctest `gfnff_gpu_pbc_hybrid`), Gewinn gegen CPU nur 1,35-1,46x (MD-Schritt 114 -> 78 ms bei 2910, 324 -> 241 ms bei 5748 Atomen), weil die Host-EEQ (42 / 107 ms je Aufruf) den Schritt traegt (der SimpleMD-Aufwand ausserhalb des Energieaufrufs, 31 / 120 ms, war die Fragmentsuche des Zellwraps, seit M1 1,2 / 2,3 ms; Hybrid jetzt 54 / 135 ms je Schritt); S3 (2026-11-23): Ewald-Summe und pcg-Operator auf dem Geraet, NPT-Schritt 1,8-1,9x schneller als A1 (WP S3); offen: Verlet-Trigger der CN-Paarliste (`cnPairListStale`) nur ueber den MIC-Kernel, nicht einzeln getestet, ROCm-Spiegel (S6, `has_periodic_local_terms` false), BATM/ATM ohne MIC (wie CPU), Mehr-GPU-Split mit Zelle gesperrt. [docs/WP-PERIODIC-NONBONDED.md](docs/WP-PERIODIC-NONBONDED.md) S1/S2.
+- **RATTLE, Befunde M1** (2026-11-05, [docs/WP-PERIODIC-NONBONDED.md](docs/WP-PERIODIC-NONBONDED.md) M1): (a) die 1-3-Liste in `InitConstrainedBonds()` findet nur Ketten i > j > k (`for (int k = 0; k < j; ++k)`), H-O-H mit O zuerst bekommt 0 Winkel-Constraints, `-rattle_13 true` wirkt auf die Wasserboxen nicht (Fix aendert jeden `rattle_13`-Lauf); (b) Bindungen, die in der Eingabe ueber eine Zellflaeche reichen, bleiben unconstrained (nur Warnung; Abhilfe: Eingabe auspacken oder Liste/Schleifen mit MIC); (c) Standard `rattle_tol_13` 1e-3 A^2 kostet starres Wasser 100x Energieerhaltung gegen 1e-7 (n = 1); (d) `DistanceMatrix()` beim Aufbau: 2 dichte NxN-Matrizen (2 x 264 MB bei 5748 Atomen).
+- **Ewald-Coulomb/EEQ (B2/B3/P1) offen** (2026-11-03): nach P1 2910 Atome 70 ms je `Calculation(true)` (ohne Zelle 46), groesster Posten Kernel-Aufbau je Geometrie (erfc, 56 ms bei 5748 Atomen) und SimpleMD mit Zelle (~37 ms je Schritt mehr als `Calculation`, nicht lokalisiert); GPU mit Zelle -> CPU-Fallback ohne `gpu_periodic`, mit Opt-in der S2-Hybrid (EEQ/Ewald weiter auf dem Host); Virial/NPT fehlt; `GAUSSIAN_CORRECTION_XMAX` 6 erzwingt r_g < L/2 (Cl/Br/I 17-18 Bohr, Ne 25); dxi liest bei 2-fach koordiniertem C einen Rohgeometrie-Winkel. [docs/WP-PERIODIC-NONBONDED.md](docs/WP-PERIODIC-NONBONDED.md) P1.
+
+## HB-X crossing term of the HB/XB search radii in the pressure (2026-11-23, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+On `feature/gfnff-pressure-crossing` (base `724802bf`, devel/methods). Option (b) of A3-P (operator decision): a
+statistical estimator of the term that A3-P measured as missing, carried as its own virial component like V-LRC.
+**Behaviour change**: with the default `pressure_hb_crossing true` the reported pressure of a water box is about
+**31 bar lower** than with earlier binaries (NPT runs of Nov 2026 and before do not contain it).
+
+### What the detection tests (read from `detectHydrogenBondsNative` / `detectHalogenBondsNative` before the change)
+
+- HB, all distances in Bohr, minimum image: every listed triple has `r_AB^2 < hbthr1` (250 Bohr^2 at hb_accuracy 0.1);
+  case 1 (H bonded to neither) also `r_AB^2 + r_AH^2 + r_BH^2 < hbthr2` (450 Bohr^2); cases 2-4 (H bonded to the donor)
+  only the first. The energy filter `hb_min_pair_energy_eh` (1e-9 Eh, case 1) is not a geometric surface (A3-P: its
+  crossing term about 0.1 bar) and is not treated. The out-of-line cut `expo > 15` is scale-invariant (ratio of
+  distances), so an isotropic strain does not move it.
+- XB: list `r_AB^2 < hbthr2` (A bonded to X), kernel `r_XB <= r_cut` (20 Bohr, per triple).
+
+### Derivation (code comment at `crossingShellAdd`, ff_workspace_gfnff.cpp)
+
+1. Normalised criterion per triple: `h = max(r_AB^2/thr1, s/thr2)` (HB case 1, `s` the sum of squares), `r_AB^2/thr1`
+   (HB cases 2-4), `max(r_AB^2/hbthr2, r_XB^2/r_cut^2)` (XB). The triple is listed iff `h < 1`; `h` is homogeneous of
+   degree 2 in the positions: under the affine strain `x -> (1 + eps) x`, `dh/d(eps_ab) = 2 sum_d d_a d_b / thr` over the
+   vectors `d` of the active criterion (trace `2h`).
+2. Truncated energy `E = sum_t E_t Theta(1 - h_t)`. Its strain derivative has, besides the fixed-list part (N1 virial),
+   the impulsive part `Xi_cross,ab = -dE/d(eps_ab) = sum_t E_t delta(h_t - 1) dh_t/d(eps_ab)`.
+3. Isotropic part: `tr Xi_cross = 2 f(1)`, `f(h) = sum_t E_t delta(h_t - h)`, the energy density of the triples in `h`.
+   `f(1)` is not observable from triples beyond the radius (not evaluated), so it is estimated from the shell inside:
+   `h0 <= h < 1`, `h0 = (1 - shell)^2` (`shell` relative to the radius), `u = (h - h0)/(1 - h0)`. A flat average
+   `sum_shell E_t / (1 - h0)` estimates `f` at the shell middle, biased by `f'`; the weight `w(u) = -2 + 6u` (normalised:
+   `int_0^1 w = 1`, `int_0^1 w (u - 1) = 0`) extrapolates a linear `f` exactly to `u = 1` (variance factor 4 of the flat
+   weight at the same shell).
+4. Tensor: `dh/d(eps)` taken on the surface (the triple scaled radially onto `h = 1`, both sides homogeneous of degree
+   2): `2 M_t`, `M_t = sum d d^T / sum |d|^2` (trace 1). Result
+   **`Xi_cross = 2/(1 - h0) sum_shell (-2 + 6 u_t) E_t M_t`**; `P_cross = tr Xi_cross/(3V)`. E_HB < 0, so `P_cross < 0`.
+5. Assumptions: smooth `f` near the radius (no structure at r_AB = 15.8 / sqrt(s) = 21.2 Bohr in a liquid), the
+   list fresh (MD between HB refreshes: triples with `h >= 1` add nothing, triples that entered since are missing).
+
+### Implementation
+
+- `FFVirialComponents::hb_crossing`, `xb_crossing`; `pressureTotal() = total() + tail_lrc + hb_crossing + xb_crossing`
+  (`total()` stays the model derivative, FD gate `pbc_virial`). CPU: separate passes `FFWorkspace::calcHBCrossing` /
+  `calcXBCrossing` per partition after the HB/XB kernels, frame as in the kernels; HB energies from the per-triple
+  record (switched on with the estimator, so `hb_scale` reaches it), XB energy re-evaluated with the kernel's energy
+  statements. `FFWorkspace::setHBCrossing()` from `GFNFF` (thresholds `GFNFF::hbSearchThresholds()`, the formula of
+  the detection).
+- **Finding on the way (CPU, the S1/A1 trap once more)**: a first version put the estimator inside
+  `if constexpr (VIRIAL)` of the HB/XB kernels. With `pressure_hb_crossing false` (estimator not executed) the NPT run
+  of a 432 box then differed from the base binary in the last bits (final `average_P` 32.04622155123545 vs
+  32.04622155122361 bar, 20 steps): the added code changed the contraction of the VIRIAL instantiation. With the
+  `if` compiled out the run was byte-identical again; hence the separate passes, which leave every kernel unchanged.
+- PARAMs (module gfnff, category HB/XB): `pressure_hb_crossing` (Bool, default true; false = pressure before this
+  change, bitwise), `pressure_crossing_shell` (Double, default 0.03, allowed (0, 0.5)); constructor fallbacks equal.
+  Plugin ABI 27 -> 28 (class layouts).
+
+### Validation against the re-derived-list strain slope (A3-P method, `test_pbc_pressure_cutoffs --strain --crossing`)
+
+Reference per frame: HB crossing = `P_thermo,HB - P_vir,HB` (9 strains, fresh instance each). Frames: W1 cutoff-scan
+frames (`03_auswertung/cutoff_scan/runs/frames_*`, equilibrated Berendsen NPT 300 K, 4 ps apart), 5 each of 432, 864
+and 1728 H2O, n = 15; 8 threads, production settings (D4 radius frozen as in NPT).
+
+| shell (relative to the radius) | 0.005 | 0.01 | 0.02 | 0.03 | 0.05 | 0.075 | 0.1 |
+|---|---|---|---|---|---|---|---|
+| flat weight: mean (estimate - reference), bar | -0.91 | -2.00 | -3.80 | -5.52 | -9.95 | -16.83 | -25.25 |
+| linear weight (implemented): mean (estimate - reference), bar | +0.57 | +0.40 | -0.04 | -0.15 | +0.82 | +2.92 | +6.09 |
+
+(standard error of each mean 0.7-1.2 bar, n = 15.) Default 0.03: **residual -0.15 +- 0.79 bar** (mean estimate -30.58,
+mean reference -30.43 bar); the in-kernel component equals the offline estimator of the tool (same numbers).
+Scatter per frame: residual sd 3.05 bar, dominated by the reference (a 9-strain fit sees only the triples crossing within
++-8e-4); the estimator's own counting error is 1.1 / 0.76 / 0.55 bar per frame (432 / 864 / 1728 H2O), it averages over
+MD steps.
+- Non-water: urea400 + water1000 (structure library) with an **assigned cell L = 42 A, not relaxed**, one frame:
+  estimate -30.51 +- 0.62 bar, reference -31.76 bar.
+- Halogen bonds: 20 random boxes of 35-36 fi-pyridine (structure library) in a **constructed cell L = 24 A** (random
+  orientations, d_min 2.8 A, not relaxed): XB estimate -0.039, reference -0.047 bar, residual +0.008 +- 0.007 bar; HB
+  (weak C-H...N/F triples) -1.36 vs -1.52, residual +0.16 +- 0.09 bar. With the radius reduced to `hb_thr2_bohr2 120`
+  (contacts at the radius) the reference becomes heavy-tailed (single boxes -112 bar HB, -0.74 bar XB) and n = 20 does
+  not decide (XB estimate -0.20 to -0.24 bar for shells 0.01-0.1, reference -0.064 +- 0.043; HB -6.3 vs -9.6 +- 5.7):
+  not conclusive, the XB estimator is validated only at the default radius, where the XB term is below 0.1 bar.
+- Density: the barostat saw P about 30.6 bar too high; with the term the NPT density of water rises by about
+  6e-5/bar x 30.6 bar = **+0.18 %** (rough linear estimate, kappa_T ~6e-5 /bar is not the measured compressibility of
+  GFN-FF; no NPT rerun made).
+
+### CUDA hybrid (stage 2)
+
+- Kernels `k_hb_crossing` (reads the per-triple record `e_triple` of `k_hbonds_vir`, which is switched on with the
+  estimator: a kernel argument, not kernel code) and `k_xb_crossing` (re-evaluates E_XB with the energy statements of
+  `k_xbonds_body`), launched on stream C after the terms, only with the virial and a cell; slots `VIR_HB_CROSS`,
+  `VIR_XB_CROSS` (`cuda/gfnff_virial_slots.h`), fixed-point block sums (`blockReduceAddVirial`, A1); assembled in
+  `GFNFFGpuMethodImpl::assembleHybridVirial()`; `FFWorkspaceGPU::setHBCrossing()` from the host's PARAMs and thresholds.
+- `cuobjdump -sass` of the plugin: all 333 functions of the base plugin (`724802bf`) instruction-for-instruction
+  identical, 2 new (the crossing kernels).
+- ctest `gfnff_gpu_pbc_virial` (now with both crossing components): GPU vs CPU per component <= 1.3e-14 Eh (5 test
+  systems); `--xyz` on 432 / 864 / 1728 H2O, urea400 + water1000 (L 42 A, assigned) and two fi-pyridine boxes (XB
+  crossing non-zero): HB crossing <= 7.9e-13 Eh, XB crossing <= 1.7e-14 Eh (limit of the work order 1e-9 Eh); second GPU
+  instance bitwise. (The fi-pyridine boxes show a GPU-CPU difference of 1e-8 Eh in the CN chain rule, a pre-existing
+  part, not the crossing term; unrelaxed random packing.)
+- CLI, 432 H2O frame, 20 steps of 0.5 fs, CSVR 300 K, Berendsen every 2 steps, 4 threads: CPU vs `-gpu cuda
+  -gfnff.gpu_periodic true` with the crossing term: all 21 status lines equal in every column except the timing
+  columns (Epot 6 decimals, P 2, V, rho, L); a second GPU run gives a byte-identical restart file. `pressure_hb_crossing
+  false`: restart file byte-identical to the base binary on CPU and GPU; last P 517.80 vs 490.02 bar, <P> 32.05 vs
+  4.82 bar (off / on, 20 steps).
+
+### Acceptance (stage 3) and not done
+
+- Without a cell: `-sp -dump_gradient` 6 structures x gfnff/gfn1/gfn2 x 1/4 threads + 2 MD against the base build
+  (`724802bf`, same options): CPU 38/38 and CUDA 38/38 lines identical. With a cell (432 frame): `-sp` energy and
+  gradient md5, `-md` 20 steps without pressure: identical to the base build on CPU and GPU.
+- `ctest -j1`: release/ 493 of 496 (`cli_confsearch_05_seed_cold_bias`, `cli_deltaml_04_label_consistency` known;
+  `pbc_virial_lrc` asserted `virial() = total() + tail_lrc` and now sets `pressure_hb_crossing false`, then passes);
+  release_cuda/ 484 of 486 without GPU label (the two known) and 294 of 294 with it (5 skipped by their own
+  conditions). `pbc_pressure_cutoffs` gained the HB-X checks (switch off bitwise, estimator = recomputed). Plugin ABI
+  28. `scripts/check_docs.py`: the 9 known errors.
+- **Not done / not tested**: the |E_HB| candidate filter crossing (about 0.1 bar, A3-P), repulsion and CN crossing parts
+  (< 1.5 bar together), anisotropic use of the tensor (only its trace is validated; the barostats are isotropic),
+  stale lists between HB refreshes in MD (estimator from the current list), liquids other than water and the
+  urea/water frame, charged boxes, ROCm (no cell), an NPT production run with the term (the density shift is the
+  linear estimate), XB beyond the default radius (inconclusive above). Human production testing pending.

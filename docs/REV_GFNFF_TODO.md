@@ -356,15 +356,16 @@ carries the spread (curcuma default, spread = max − min over the four orders):
 |---|---|---:|---:|---|
 | charged | Coulomb | 89 | 237 | net charge goes to the fragment that contains atom 1 (Known Issue #13: the both-placements trial is dead code in the reference) |
 | charged | bond | 5 | 64 | not traced |
-| neutral | Coulomb | 492 | 1.3 | not traced; most likely the index-cutoff `piadr` in the dgam amide rule (Known Issue #11), unverified |
-| neutral | inversion | 106 | 9.9 | not traced; the out-of-plane term is evaluated for one neighbour ordering per centre, not symmetrised (hypothesis) |
+| neutral | Coulomb | 492 | 1.3 | nitrogen dgam tests the compact pi list `piadr(i)` (index cutoff), pprcht and xtb; verified on caffeine/complex (Nov 2026), switch `dgam_pi_membership` |
+| neutral | inversion | 106 | 9.9 | pprcht's `ssort` stops early, so the distance sort of the three neighbours fails for some orders; xtb's sort is correct; **fixed by default since Nov 24, 2026** (`inversion_sort_xtb` true, `false` = pprcht) |
 | neutral | bond | 2 | 19.6 | MB16-43 only, not traced |
 
 Examples: `ICONF/N3P3H12_1` 7.8, `RSE43/P25` 4.3, `BHPERI/04ts` 2.4 kcal/mol, all inversion.
 **What a fix needs**: each mechanism has to be made order-independent, and for most of them the
 choice of the invariant value is not free — symmetrising the inversion term or placing the
 charge by a physical rule changes energies in the ORIGINAL order too, i.e. against what the
-parameters were fitted on. That needs an external verdict (r²SCAN-3c on the affected
+parameters were fitted on. Nov 2026: mechanisms, source comparison and the two opt-in switches in
+[GFNFF_ORDER_DEPENDENCE.md](GFNFF_ORDER_DEPENDENCE.md). That needs an external verdict (r²SCAN-3c on the affected
 structures) before it can become a default. The charge placement is the largest and the
 clearest: which fragment carries an ion's charge must follow the chemistry, not the input
 file. Status: **open, measured, mechanisms partly identified.**
@@ -373,6 +374,13 @@ to the last bits of the coordinates — `ICONF/N3P3H12_1` 7.84 kcal/mol is real)
 `-gfnff.inversion_role_rule sorted|orbit`, with an r2SCAN-3c comparison on 25 reactions: `sorted`
 leans weakly closer, `orbit` neutral and the only smooth one. Default unchanged, operator's call —
 [GFNFF_INVERSION_ROLE_RULE.md](GFNFF_INVERSION_ROLE_RULE.md), `test_cases/revgfnff/_log/INVERSION_ORDER_STATUS.md`.
+file. **Nov 24, 2026 (operator decision)**: `inversion_sort_xtb` defaults to true (xtb; the pprcht
+`ssort` is a method error of the reference implementation, Known Issue #34 d); verdict: GMTKN55 MAD
+-0.022 kcal/mol (95 % interval -0.058 .. +0.005, n = 1505 reactions), r2SCAN-3c at the GFN-FF optima
+-1.44 +- 0.79 kcal/mol (n = 16, carried by 3 structures), no energy jumps at distance ties
+([GFNFF_ORDER_DEPENDENCE.md](GFNFF_ORDER_DEPENDENCE.md)). `dgam_pi_membership` stays false (both
+references, no measurable accuracy effect). Status: **inversion part closed; neutral Coulomb (dgam),
+charged multi-fragment Coulomb and the MB16-43 / WATER27 bond spreads open.**
 
 ### 13. Three-body (ATM) dispersion is absent from GFN-FF
 GFN-FF's dispersion is pairwise (`gfnff_gdisp0.f90` `d3_gradient`); D4 proper carries an
@@ -926,6 +934,7 @@ NPT identical to the CPU in the printed digits. Opt-in `-gfnff.gpu_ewald_recip t
 EEQ on the device (pair list, erfc kernel, real-space gather, pcg loop; plan `gpu_box/plan.md` option (a), ~1500
 lines), whether `gpu_ewald_recip` becomes the default (operator), the FP64 rate of the RTX 5080 (1/64) caps the
 device reciprocal sum. Details: [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 8.
+Nov 24, 2026 (merge of devel/methods): superseded by devel's A1 device virial and A2/S3 `gpu_ewald_device`; `gpu_ewald_recip` removed (REV_GFNFF_GPU.md section 8).
 
 ### 42. `-export_run` / `-import_config` replays a revgfnff run as plain gfnff (Nov 16, 2026, defect found, no change)
 
@@ -942,6 +951,12 @@ default flip (conflicts: ISO34 +0.20, SCONF 2.32 against 2.24, sugar test Spearm
 reads `getCachedTopology()` (imetal_of) while the topology is being built; heap-dependent SIGSEGV for metal-metal bonds
 (ALK8 li2, 36 structures of ALK8/AL2X6/MB16-43 under one flag combination, also `-gfnff.rev_well_form gauss
 -gfnff.rev_well_table v3` on li2). Details: [REV_GFNFF_STAGE3A.md](REV_GFNFF_STAGE3A.md) section 2.7.
+
+- Term sensitivity of the liquid (Nov 9, 2026; box of 432 H2O, NPT 298 K 1 bar, 2 to 3 runs per setting, `repulsion_scale`, `dispersion_scale`, `coulomb_scale`): density per unit
+  scale factor -0.5 (repulsion), +0.32 (dispersion), +0.19 (Coulomb), +0.09 (H-bond, entry 19). The first g_OO maximum follows the density (2.886 / 2.945 A at repulsion 0.9 / 1.1, density
+  1.087 / 0.983), not the individual term; dispersion and Coulomb leave the position at 2.91 to 2.93 A. The coordination number to the first minimum (6.7 to 8.9) follows the density, the
+  minimum stays at 3.7 to 3.9 A (experiment 3.3 A, memory): the missing gap between first and second shell is not a matter of one energy scale. n is small, the scatter of the baseline
+  (0.012 g/cm^3 between three runs) is large, no orientational order parameter was computed: candidate evidence for missing angular (tetrahedral) coupling, not a result.
 
 ## How to add to this list
 

@@ -160,6 +160,8 @@ struct FFVirialComponents {
     Eigen::Matrix3d dispersion;   ///< D4 (and D3) pair kernel
     Eigen::Matrix3d disp_tail;    ///< homogeneous tail: E_tail * I (fixed r_c, E_tail ~ 1/V)
     Eigen::Matrix3d tail_lrc;     ///< V-LRC: (3 E6_tail + 5 E8_tail)/3 * I, crossing-pair correction (not a model derivative)
+    Eigen::Matrix3d hb_crossing;  ///< HB-X (Nov 2026): HB triples crossing the sharp search radii, shell estimator (not a model derivative)
+    Eigen::Matrix3d xb_crossing;  ///< HB-X: the same for the XB triples (A-B list radius, X-B kernel radius)
     Eigen::Matrix3d repulsion;    ///< bonded + non-bonded repulsion
     Eigen::Matrix3d coulomb;      ///< Coulomb pair term (plain, or Ewald real + reciprocal)
     Eigen::Matrix3d coulomb_bg;   ///< Ewald neutralising and Gaussian background: (E_bg + E_gbg) * I
@@ -176,14 +178,15 @@ struct FFVirialComponents {
     void reset()
     {
         for (Eigen::Matrix3d* m : { &bond, &angle, &dihedral, &inversion, &stors, &dispersion, &disp_tail, &tail_lrc,
-                 &repulsion, &coulomb, &coulomb_bg, &hbond, &xbond, &batm, &atm, &cn_bond, &cn_dispersion, &cn_coulomb,
-                 &share, &over_coord, &hbcoop, &hbq, &ionq2 })
+                 &hb_crossing, &xb_crossing, &repulsion, &coulomb, &coulomb_bg, &hbond, &xbond, &batm, &atm, &cn_bond,
+                 &cn_dispersion, &cn_coulomb, &share, &over_coord, &hbcoop, &hbq, &ionq2 })
             m->setZero();
     }
     FFVirialComponents& operator+=(const FFVirialComponents& o)
     {
         bond += o.bond; angle += o.angle; dihedral += o.dihedral; inversion += o.inversion; stors += o.stors;
         dispersion += o.dispersion; disp_tail += o.disp_tail; tail_lrc += o.tail_lrc; repulsion += o.repulsion;
+        hb_crossing += o.hb_crossing; xb_crossing += o.xb_crossing;
         coulomb += o.coulomb; coulomb_bg += o.coulomb_bg; hbond += o.hbond; xbond += o.xbond;
         batm += o.batm; atm += o.atm; cn_bond += o.cn_bond; cn_dispersion += o.cn_dispersion; cn_coulomb += o.cn_coulomb;
         share += o.share; over_coord += o.over_coord;
@@ -203,8 +206,9 @@ struct FFVirialComponents {
         return bondTotal() + angle + dihedral + inversion + stors + dispersionTotal() + repulsion + coulombTotal()
             + hbond + xbond + batm + atm + over_coord + hbcoop + hbq + ionq2;
     }
-    /// V-LRC: the virial of the reported pressure, total() + tail_lrc (bitwise total() when tail_lrc is zero)
-    Eigen::Matrix3d pressureTotal() const { return total() + tail_lrc; }
+    /// V-LRC: the virial of the reported pressure, total() + tail_lrc (bitwise total() when tail_lrc is zero);
+    /// HB-X (Nov 2026): plus the HB/XB crossing estimators (zero with pressure_hb_crossing false: + 0.0 leaves it bitwise)
+    Eigen::Matrix3d pressureTotal() const { return total() + tail_lrc + hb_crossing + xb_crossing; }
 };
 
 /**
@@ -979,6 +983,15 @@ public:
     const GeoGradMatrix& gradient() const { return m_result_gradient; }
     const FFEnergyComponents& energyComponents() const { return m_result_energy; }
     const FFTermTimings& termTimings() const { return m_result_timings; }
+    /// Wall ms of the last calculate() on the calling thread: kernel partitions (incl. the pool join), reduce,
+    /// postProcess. Measured at verbosity >= 2 or with CURCUMA_GFNFF_PHASE=1, else -1 (timing only, no numerical
+    /// effect). Static, thread-local storage in ff_workspace.cpp: no change of the class layout (plugin ABI).
+    /// Claude Generated (Nov 2026)
+    static double lastExecuteMs();
+    static double lastReduceMs();
+    static double lastPostMs();
+    /// CURCUMA_GFNFF_PHASE=1 (read once): one GFNFFPHASE line per GFNFF::Calculation on stderr (CPU path)
+    static bool phaseTraceEnabled();
     int threadCount() const { return m_num_threads; }
     const Vector& dEdcnTotal() const { return m_dEdcn_total; }
     const Vector& dEdcnBondTotal() const { return m_dEdcn_bond_total; }
@@ -1021,7 +1034,6 @@ public:
     /// (setInteractionLists / setCoulombSelfEnergyParams); throws without a cell. The charges stay the
     /// ones last set by setEEQCharges(); the GFN-FF self-energy (TERM 2+3) is unchanged.
     void setEwald(const curcuma::ewald::EwaldParameters& p);
-    void clearEwald() { m_ewald.reset(); m_coulomb_ewald = false; }
     /// P1 (Nov 2026): geometry data shared with the EEQ solver (built by whoever sees a geometry first) and the cap
     /// of its stored kernel arrays in bytes (above it the kernel is evaluated per call, as before P1).
     void setEwaldGeometryCache(std::shared_ptr<curcuma::ewald::EwaldGeometryCache> cache, size_t kernel_cap_bytes)
@@ -1030,6 +1042,9 @@ public:
         m_ewald_kernel_cap_bytes = kernel_cap_bytes;
     }
     const curcuma::ewald::EwaldGeometryCache* ewaldGeometryCache() const { return m_ewald_cache.get(); }
+    /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3a): device back end of evaluateEwaldCoulomb() (CUDA hybrid;
+    /// not owned, nullptr = CPU). calculate() never uses it.
+    void setEwaldDeviceOps(curcuma::ewald::EwaldDeviceOps* dev) { m_ewald_device = dev; }
     bool ewaldActive() const { return m_coulomb_ewald && m_ewald != nullptr; }
     const curcuma::ewald::EwaldSum* ewald() const { return m_ewald.get(); }
     /// Also accumulate dE_pair/dq_i (periodic Coulomb pair energy only, for the periodic EEQ, B3).
@@ -1054,35 +1069,19 @@ public:
      * \param geometry_bohr N x 3 positions (Bohr); \param charges EEQ charges (e); \param gradient also dE/dr
      * \param gradient_out receives N x 3 Eh/Bohr when gradient is set (resized); \param terms_out the split (may be null)
      * \return E_pair (Eh). Throws without setEwald() or without per-atom alp.
-     * gpu_box S1 (Nov 2026): \param virial_out (may be null) receives the virial of the same pair energy at fixed charges
-     * (Hellmann-Feynman, as on the CPU path): Ewald real + reciprocal passes (EwaldSum::realSpaceVirialRange /
-     * reciprocalVirialRange) plus the neutralising and Gaussian backgrounds (EwaldSum::backgroundVirial); the self term
-     * is strain-independent. Computed only for a gradient call with a non-null pointer; else the former code. */
+     */
     double evaluateEwaldCoulomb(const Matrix& geometry_bohr, const Vector& charges, bool gradient,
-                                Matrix* gradient_out, curcuma::ewald::EwaldEnergyTerms* terms_out,
-                                Eigen::Matrix3d* virial_out = nullptr);
-    /// gpu_box S1 (Nov 2026): the GPU hybrid stores the virial it assembled (device terms + host Ewald + host rev part)
-    /// here, so GFNFF::virialValid()/virial()/virialComponents() report it as for the CPU path. Valid until the next
-    /// calculate() or evaluateEwaldCoulomb(), which clear it.
-    void setHybridVirial(const FFVirialComponents& v)
-    {
-        m_result_virial = v;
-        m_virial_valid = true;
-    }
-    /// gpu_box S2a (Nov 2026, Claude Generated): external (device) reciprocal part of evaluateEwaldCoulomb() for the GPU
-    /// periodic hybrid (PARAM gfnff.gpu_ewald_recip). Called once per evaluateEwaldCoulomb() with the charges; it sets
-    /// e_rec (Eh) and ADDS dE_rec/dr (Eh/Bohr, N x 3) to grad_add and the reciprocal virial (Eh) to virial_add when these
-    /// are non-null, and returns true; false = the host reciprocal pass runs (counted GPU fallback). Unset (default) and
-    /// in calculate(): the host pass, the former code.
-    using EwaldReciprocalHook = std::function<bool(const Vector& q, bool gradient, double& e_rec, Matrix* grad_add,
-                                                   Eigen::Matrix3d* virial_add)>;
-    void setEwaldReciprocalHook(EwaldReciprocalHook h) { m_ewald_recip_hook = std::move(h); }
+                                Matrix* gradient_out, curcuma::ewald::EwaldEnergyTerms* terms_out);
     // === Atomic virial (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED N1) ===
     /// Request the virial tensor Xi_ab = -dE/d(eps_ab) (Eh) with every gradient evaluation. Off (default): every
     /// kernel runs its non-virial instantiation and nothing here costs anything. Meaningful only for GFN-FF with a
     /// periodic cell (the minimum-image frames define the atomic virial); without a cell the sum is the plain
     /// -sum_a x_a . G_a of the cluster, which is reported but not used.
-    void setWantVirial(bool v) { m_want_virial = v; }
+    void setWantVirial(bool v)
+    {
+        m_want_virial = v;
+        setRecordHBondEnergies(m_user_record_hb);   // HB-X: per-triple energies follow the crossing estimator
+    }
     bool wantVirial() const { return m_want_virial; }
     /// True after calculate(true) with the virial requested; evaluateEwaldCoulomb() (GPU hybrid) clears it.
     bool virialValid() const { return m_virial_valid; }
@@ -1092,6 +1091,9 @@ public:
     /// -dE/d(eps) of the model energy alone (FFVirialComponents::total), the quantity the FD gate checks
     Eigen::Matrix3d modelVirial() const { return m_result_virial.total(); }
     const FFVirialComponents& virialComponents() const { return m_result_virial; }
+    /// A1 (Nov 2026): the GPU hybrid stores the virial it assembled (device terms + the host Ewald part that
+    /// evaluateEwaldCoulomb() left in virialComponents().coulomb / coulomb_bg) so that GFNFF::virial() returns it.
+    void setHybridVirial(const FFVirialComponents& v);
 
     /// Per-atom Coulomb self-energy inputs (setCoulombSelfEnergyParams order): tests copy them between instances.
     const Vector& coulombChiBase() const { return m_coul_chi_base; }
@@ -1156,6 +1158,10 @@ public:
      */
     void updateD4Dispersions(std::vector<GFNFFDispersion>&& pairs);
 
+    /// L1 (Nov 2026, Claude Generated): hand the D4 pair list out as storage for the next build
+    /// (GenerateDispersionPairsNative with storage); the workspace holds no pairs until updateD4Dispersions().
+    std::vector<GFNFFDispersion> releaseD4DispersionStorage();
+
     /// Current D4 pair list (read-only; GPU re-upload source after a rebuild)
     const std::vector<GFNFFDispersion>& d4Dispersions() const { return m_d4_dispersions; }
     /// Claude Generated (Nov 2026, A4a): current non-bonded repulsion pair list (read-only; tests)
@@ -1214,7 +1220,31 @@ public:
     /// 1.0 (default, the reference) runs the unchanged kernel; any other value goes through
     /// calcHydrogenBondsScaled() and deviates from the reference parametrisation.
     void setHBScale(double s) { m_hb_scale = s; }
-    double hbScale() const { return m_hb_scale; }
+
+    /**
+     * @brief HB/XB crossing estimator of the pressure (PARAMs gfnff.pressure_hb_crossing, pressure_crossing_shell;
+     * Claude Generated Nov 2026, derivation in docs/WP-PERIODIC-NONBONDED.md section HB-X)
+     *
+     * A triple t is in the list when its normalised search criterion h_t < 1 (HB case 1: h = max(r_AB^2/thr1,
+     * (r_AB^2 + r_AH^2 + r_BH^2)/thr2); case 2-4: r_AB^2/thr1; XB: max(r_AB^2/xb_thr2, r_XB^2/r_cut^2)). h is
+     * homogeneous of degree 2 in the positions, so under a strain triples cross h = 1 and the truncated energy jumps
+     * by E_t; the fixed-list virial misses Xi_cross = sum_t E_t delta(h_t - 1) dh_t/d(eps). Estimated from the
+     * triples inside the shell h in [h0, 1), h0 = (1 - shell)^2, linearly extrapolated to h = 1: Xi_cross =
+     * 2/(1 - h0) sum_shell (-2 + 6 u_t) E_t M_t, u_t = (h_t - h0)/(1 - h0), M_t = (sum d d^T)/(sum d^2) over the
+     * vectors of the active criterion (trace 1). Filled only with the virial, by calcHBCrossing / calcXBCrossing
+     * after the HB/XB kernels (which are not changed), into FFVirialComponents::hb_crossing / xb_crossing; the HB
+     * per-triple energy record is switched on for it. Energies and forces are not touched.
+     */
+    void setHBCrossing(bool on, double shell, double hb_thr1, double hb_thr2, double xb_thr2)
+    {
+        m_hb_cross_on = on && shell > 0.0 && shell < 1.0;
+        m_hb_cross_h0 = (1.0 - shell) * (1.0 - shell);
+        m_hb_cross_thr1 = hb_thr1;
+        m_hb_cross_thr2 = hb_thr2;
+        m_xb_cross_thr2 = xb_thr2;
+        setRecordHBondEnergies(m_user_record_hb);   // the crossing pass reads the per-triple HB energies
+    }
+    bool hbCrossingOn() const { return m_hb_cross_on; }
 
     /// Cooperative hydrogen bonds (PARAMs gfnff.hb_cooperativity c and gfnff.hb_anticooperativity a, Claude Generated
     /// Nov 2026, rev-gfnff candidate, docs/REV_GFNFF_HB_COOPERATIVITY.md). Every donor-bonded triple t = A-H...B
@@ -1389,9 +1419,6 @@ public:
     void setRepulsionScale(double s) { m_repulsion_scale = s; }
     void setDispersionScale(double s) { m_dispersion_scale = s; }
     void setCoulombScale(double s) { m_coulomb_scale = s; }
-    double repulsionScale() const { return m_repulsion_scale; }
-    double dispersionScale() const { return m_dispersion_scale; }
-    double coulombScale() const { return m_coulomb_scale; }
 
     /// Energy of each triple of the list from the last evaluation, in list order. Empty unless
     /// recording was on before that evaluation and the list has not changed since.
@@ -1487,13 +1514,12 @@ private:
     PBCUtils::OrthoCell m_cell_bohr;
     /// Claude Generated (Nov 2026, B2): Ewald sum of the GFN-FF Coulomb term, see setEwald().
     std::unique_ptr<curcuma::ewald::EwaldSum> m_ewald;
-    EwaldReciprocalHook m_ewald_recip_hook;   ///< gpu_box S2a: device reciprocal part of evaluateEwaldCoulomb (unset = host)
-    bool m_skip_ewald_recip = false;          ///< gpu_box S2a: true only inside evaluateEwaldCoulomb() with the hook set
     bool m_coulomb_ewald = false;
     bool m_want_coulomb_potentials = false;
     /// P1 (Nov 2026): pair list, real-space kernel values and phase table of the current geometry, shared with the
     /// periodic EEQ solver when GFNFF hands both the same object (setEwaldGeometryCache); else private.
     std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache;
+    curcuma::ewald::EwaldDeviceOps* m_ewald_device = nullptr;  ///< A2/S3a: device Ewald of evaluateEwaldCoulomb (not owned)
     size_t m_ewald_kernel_cap_bytes = size_t(1024) << 20; ///< P1: memory cap of the stored kernel (ewald_kernel_cache_mb)
     curcuma::ewald::EwaldEnergyTerms m_ewald_terms;   ///< result split of the last calculate()
     Vector m_result_coulomb_potentials;
@@ -1579,6 +1605,9 @@ private:
     void computeIonQ2Counts();            ///< main thread, once per evaluation: N_AB of the current geometry (needed by S'(N))
     void calcIonQ2(int p);
     template <bool VIRIAL> void calcIonQ2Impl(int p);
+    bool m_hb_cross_on = false;               ///< HB-X: setHBCrossing (plugin ABI 28)
+    bool m_user_record_hb = false;            ///< HB-X: recording requested by setRecordHBondEnergies (m_record_hb_energies may be forced on)
+    double m_hb_cross_h0 = 1.0, m_hb_cross_thr1 = 0.0, m_hb_cross_thr2 = 0.0, m_xb_cross_thr2 = 0.0;
     double m_repulsion_scale = 1.0;           ///< term-scale diagnostic factors (setRepulsionScale, ...); 1.0 = reference, plugin ABI 7
     double m_dispersion_scale = 1.0;
     double m_coulomb_scale = 1.0;
@@ -1889,6 +1918,8 @@ private:
     void calcCoulombEwald(int p);
     void calcHydrogenBonds(int p);
     void calcHalogenBonds(int p);
+    void calcHBCrossing(int p);   ///< HB-X: crossing estimator of the HB search radii (virial only)
+    void calcXBCrossing(int p);   ///< HB-X: the same for the XB radii
     void calcATM(int p);
     void calcATMGradient(int p);
     void calcBATM(int p);

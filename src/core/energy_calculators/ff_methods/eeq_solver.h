@@ -85,6 +85,7 @@ enum class EEQSolveMethod {
     Batched,        ///< Per-fragment Cholesky (GPU only); CPU falls back to SchurCholesky
     PCG,            ///< Preconditioned Conjugate Gradient with warm start
     ProjectedPCG,   ///< Constraint-projected PCG on A_nn: ONE iterative solve for any number of fragments
+    Sytrf,          ///< Solve of the Fortran reference: LAPACK dsytrf + dsytrs (uplo 'U') on the full augmented (N+nfrag) matrix, one RHS (Claude Generated, Nov 2026)
     Auto            ///< Threshold rule: ProjectedPCG for N >= eeq_ppcg_min_atoms and nfrag >= eeq_ppcg_min_nfrag, else SchurCholesky. Resolved by EEQSolver::resolveMethod (CPU and GPU share it).
 };
 
@@ -699,7 +700,7 @@ public:
      * @brief Parse solve method string to enum (public so GPU dispatch can reuse).
      * Claude Generated - March 2026; moved to public for WP7-B (May 2026).
      *
-     * Canonical names: auto, cholesky, ldlt, lu, pcg, ppcg, batched. Aliases: schur_cholesky
+     * Canonical names: auto, cholesky, ldlt, lu, sytrf, pcg, ppcg, batched. Aliases: schur_cholesky
      * (= cholesky), projected_pcg (= ppcg). Oct 2026: an unknown name throws
      * std::invalid_argument listing the valid names (it used to fall back to auto silently).
      */
@@ -718,12 +719,25 @@ public:
     /// True when the GPU back-end (`cuda`, `rocm`, `vulkan`) has a device implementation of the method
     /// (auto resolves to a supported one). Oct 2026: lu (dense augmented LU, cuSOLVER getrf) and ldlt
     /// (cusolverDnDsytrf + Xsytrs on A_nn, Schur) run on CUDA only - requesting an unsupported one with
-    /// -gpu is an error, not a silent substitute. ROCm: only auto and cholesky (no device ppcg/pcg/batched).
+    /// -gpu is an error, not a silent substitute. ROCm: auto, cholesky, ppcg and sytrf (no device
+    /// pcg/batched/lu/ldlt). sytrf (Nov 2026, augmented reference solve) runs with CUDA and ROCm.
     /// Vulkan: GFN-FF runs on the CPU, so every name is accepted.
     static bool gpuSupports(EEQSolveMethod m, const std::string& backend = "cuda");
 
     /// Comma separated names a back-end can run (for the error message). Claude Generated (Oct 2026).
     static std::string gpuMethodNames(const std::string& backend);
+
+    /**
+     * @brief LAPACK dsytrs with uplo 'U' and one right-hand side on a factor made elsewhere.
+     * Claude Generated (Nov 2026), AI-generated.
+     *
+     * Solves A x = b in place (b overwritten with x) from the Bunch-Kaufman factor A = U D U^T in the
+     * LAPACK dsytrf format: column-major n x n `factor` (leading dimension n) and the 1-based `ipiv` of
+     * dsytrf. Used by the ROCm sytrf path, which factorises on the device (rocsolver_dsytrf) but has no
+     * device sytrs; the plugin resolves this core symbol against the curcuma executable at dlopen time.
+     * @return false when the core was built without LAPACK (USE_BLAS off) or dsytrs reports info != 0.
+     */
+    static bool hostSytrsUpper(int n, const double* factor, const int* ipiv, double* rhs);
 
     /**
      * @brief Energy error of the batched solve, estimated to second order. Claude Generated (Oct 2026).
@@ -840,17 +854,11 @@ public:
         m_ewald_kernel_cap = kernel_cap_bytes;
     }
     bool periodicEwaldActive() const { return m_ewald != nullptr; }
-    /// gpu_box S2a (Nov 2026): the Ewald sum of the periodic EEQ (nullptr without setPeriodicEwald()), read-only.
-    const curcuma::ewald::EwaldSum* periodicEwald() const { return m_ewald.get(); }
-    /// gpu_box S2a (Nov 2026, Claude Generated): external reciprocal Ewald potentials for the matrix-free periodic pcg
-    /// (the GPU periodic hybrid, PARAM gfnff.gpu_ewald_recip). Called twice per operator application: phase 0 with the
-    /// iterate x starts the device sum (asynchronous; pot unused) before the host real-space pass, phase 1 after it ADDS
-    /// phi_rec(x) = sum_k 2 w_k Re(conj(e_ik) S(k)) into pot (size N). A false return (either phase) leaves pot untouched
-    /// and the host reciprocal pass runs for that call. Unset (default): the host pass, the former code. The dense path
-    /// (N <= eeq_ewald_dense_max_atoms) never calls it.
-    using ReciprocalPotentialHook = std::function<bool(int phase, const Vector& x, Vector& pot)>;
-    void setReciprocalPotentialHook(ReciprocalPotentialHook h) { m_recip_hook = std::move(h); }
-    bool hasReciprocalPotentialHook() const { return static_cast<bool>(m_recip_hook); }
+    /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3b): device back end of the matrix-free periodic pcg operator
+    /// (CUDA hybrid; not owned, nullptr = CPU gathers). The CG stays here; a device failure is a counted fallback.
+    void setEwaldDeviceOps(curcuma::ewald::EwaldDeviceOps* dev) { m_ewald_device = dev; }
+    /// True when the last matrix-free periodic solve ran its operator on the device.
+    bool lastPeriodicOnDevice() const { return m_periodic_last_on_device; }
     /// Diagnostics of the last periodic Phase-2 solve: CG iterations (0 on the dense path), solve time, path name.
     int lastPeriodicIterations() const { return m_periodic_iters; }
     double lastPeriodicSolveMs() const { return m_periodic_solve_ms; }
@@ -992,7 +1000,8 @@ private:
         const Vector& charges,
         const std::vector<int>& hybridization,
         const std::vector<bool>& is_pi_atom = {},
-        const std::vector<bool>& is_amide = {}
+        const std::vector<bool>& is_amide = {},
+        const std::optional<TopologyInput>& topology = std::nullopt
     );
 
     // NOTE: calculateDalpha() removed - alpha now calculated inline with charge-dependent formula
@@ -1394,6 +1403,7 @@ private:
     bool   m_farfield_shortcut = true;  ///< from farfield_shortcut (default true), see eeq_solver.cpp
     std::vector<std::pair<int, int>> m_scaled_pairs;  ///< coulomb_14_oo_scale pairs (setScaledPairs), empty = reference
     double m_scaled_pair_factor = 1.0;                ///< their factor in the Phase-2 matrix
+    bool   m_dgam_pi_membership = false; ///< from dgam_pi_membership (default false = reference index cutoff)
     bool   m_ppcg_localinv = false;     ///< set from eeq_ppcg_precond in the constructor (default localinv)
     double m_localinv_radius = 8.0;     ///< eeq_localinv_radius_bohr (kept entries per row)
     double m_localinv_ext = 10.0;       ///< eeq_localinv_ext_bohr (block that is inverted)
@@ -1542,7 +1552,6 @@ private:
 
     // ===== Periodic EEQ (B3, Nov 2026), see setPeriodicEwald() =====
     std::unique_ptr<curcuma::ewald::EwaldSum> m_ewald;  ///< Ewald sum of the cell; nullptr = non-periodic matrix
-    ReciprocalPotentialHook m_recip_hook;               ///< gpu_box S2a: device reciprocal potentials (unset = host)
     PBCUtils::OrthoCell m_ewald_cell;                   ///< the cell m_ewald was built for
     int    m_ewald_dense_max = 1000;                    ///< `auto`: dense up to this many atoms, matrix-free CG above
     bool   m_periodic_ppcg_warned = false;              ///< the ppcg -> pcg redirection is reported once
@@ -1552,6 +1561,8 @@ private:
     std::string m_periodic_path;                        ///< "dense cholesky", "matrix-free pcg", ...
     PeriodicSolveProfile m_periodic_profile;            ///< P1: time split of the last matrix-free solve
     std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache; ///< P1: shared with the workspace (else private)
+    curcuma::ewald::EwaldDeviceOps* m_ewald_device = nullptr; ///< A2/S3b: device operator (CUDA hybrid), not owned
+    bool m_periodic_last_on_device = false;             ///< A2/S3b: the last pcg solve used m_ewald_device
     size_t m_ewald_kernel_cap = size_t(1024) << 20;     ///< P1: cap of the stored real-space kernel (bytes)
     std::string m_ewald_precond = "block";              ///< P1: eeq_ewald_precond (block | jacobi)
     int    m_ewald_precond_block = 32;                  ///< P1: eeq_ewald_precond_block, largest dense block (atoms)

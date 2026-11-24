@@ -1157,6 +1157,16 @@ bool SimpleMD::Initialise()
         ec_config["output_dir"] = OutputDir();
     }
 
+    // Claude Generated (Nov 2026): SCC extrapolation (ASPC) is the default for MD with native GFN1/GFN2, as it
+    // already is for ConfSearch children (confsearch.cpp). An MD is a smooth geometry series: ASPC takes the
+    // iterations per step from about 9.9 to 7.8 on `complex` (231 atoms) and leaves the converged fixpoint
+    // unchanged; docs/SQM_SCF_EXTRAPOLATION.md has the NVE drift check. The global default stays 'none' (-sp has no
+    // history). An explicit -scf_extrapolation / -xtb.scf_extrapolation (also 'none') wins.
+    if ((m_method == "gfn2" || m_method == "gfn1")
+        && !ec_config.contains("scf_extrapolation")
+        && !(ec_config.contains("xtb") && ec_config["xtb"].is_object() && ec_config["xtb"].contains("scf_extrapolation")))
+        ec_config["xtb"]["scf_extrapolation"] = "aspc";
+
     // RATTLE builds its constraint list once at initialisation and cannot follow a
     // bond topology that changes during the run: refuse the combination with the
     // GFN-FF react topology mode instead of constraining bonds that no longer exist.
@@ -1306,13 +1316,13 @@ bool SimpleMD::Initialise()
             CurcumaLogger::error(fmt::format("{}: not available with cleanenergy (per-step energy calculator)", pressure_user));
             return false;
         }
-        GFNFF* gfnff = m_interface->Interface() ? m_interface->Interface()->gfnffInstance() : nullptr;
-        if (!m_periodic_energy || !gfnff) {
-            CurcumaLogger::error(fmt::format("{}: needs the periodic native CPU GFN-FF energy (method gfnff with a unit cell and coulomb_ewald)", pressure_user));
+        // N1: GFN-FF; WP-PERIODIC-XTB P4: native gfn1/gfn2 with a cell (EnergyCalculator::setWantVirial dispatches)
+        if (!m_periodic_energy || !m_interface->Interface()) {
+            CurcumaLogger::error(fmt::format("{}: needs a periodic native CPU energy (gfnff with a unit cell and coulomb_ewald, or gfn1/gfn2 with a unit cell)", pressure_user));
             return false;
         }
         try {
-            gfnff->setWantVirial(true);
+            m_interface->setWantVirial(true);
         } catch (const std::exception& e) {
             CurcumaLogger::error(fmt::format("{}: {}", pressure_user, e.what()));
             return false;
@@ -1324,7 +1334,7 @@ bool SimpleMD::Initialise()
         for (int i = 0; i < m_natoms; ++i)
             m_total_mass_amu += Elements::AtomicMass[m_atomtype[i]];
         if (m_verbosity >= 1)
-            CurcumaLogger::info(fmt::format("compute_pressure: atomic virial of the periodic GFN-FF energy; V = {:.3f} A^3, mass {:.3f} amu, density {:.4f} g/cm^3",
+            CurcumaLogger::info(fmt::format("compute_pressure: atomic virial of the periodic energy; V = {:.3f} A^3, mass {:.3f} amu, density {:.4f} g/cm^3",
                 m_cell_volume_ang3, m_total_mass_amu,
                 CurcumaUnit::Pressure::amu_per_angstrom3_to_gcm3(m_total_mass_amu, m_cell_volume_ang3)));
     }
@@ -6601,12 +6611,17 @@ void SimpleMD::AverageQuantities()
 // is on and the virial request accepted by now).
 bool SimpleMD::setupBarostat()
 {
-    // gpu_box S1 (Nov 2026): the CUDA periodic GPU hybrid (-gfnff.gpu_periodic true) carries the atomic virial and follows a
-    // cell change (GFNFFGpuMethodImpl: device virial kernels, device cell refresh); its energy is periodic
-    // (hasPeriodicEnergy). Any other -gpu path has no periodic energy and is refused, as before.
-    if ((m_defaults.value("gpu", std::string("none")) != "none" || m_config.get<std::string>("gpu", "none") != "none")
-        && !m_periodic_energy) {
-        CurcumaLogger::error("barostat: with -gpu only the periodic GPU hybrid (-gfnff.gpu_periodic true, coulomb_ewald) carries an atomic virial and a cell update; run on the CPU");
+    // WP-PERIODIC-XTB G1: the native gfn1/gfn2 on CUDA compute virial and cell update on the host (xtbInstance()), so
+    // only the GFN-FF GPU hybrid is refused here.
+    // GPU_PERIODIC_GAPS A1 (Nov 2026): the GFN-FF CUDA hybrid (gpu_periodic, coulomb_ewald) carries the atomic virial
+    // (device terms + host Ewald) and follows GFNFF::updateCell on its host instance, so it is accepted like the CPU
+    // method; a GPU GFN-FF without a periodic energy (S1 with coulomb_ewald false) stays refused below.
+    const bool gpu_requested = m_defaults.value("gpu", std::string("none")) != "none" || m_config.get<std::string>("gpu", "none") != "none";
+    const bool native_xtb = m_interface && m_interface->Interface() && m_interface->Interface()->xtbInstance();
+    const bool gfnff_periodic = m_interface && m_interface->Interface() && m_interface->Interface()->gfnffInstance()
+        && m_interface->hasPeriodicEnergy();
+    if (gpu_requested && !native_xtb && !gfnff_periodic) {
+        CurcumaLogger::error("barostat: not available with -gpu for this method (no periodic energy with an atomic virial); run on the CPU");
         return false;
     }
     if (m_wall_type != 0) {
@@ -6617,16 +6632,20 @@ bool SimpleMD::setupBarostat()
         CurcumaLogger::error("barostat: tau_p and compressibility must be positive");
         return false;
     }
+    // N2: GFN-FF freezes its evaluation radii for the cell changes; WP-PERIODIC-XTB P4: the native gfn1/gfn2 rebuild
+    // their image lists and Ewald parameters from the cell at every call (nothing to freeze, no cutoff limit).
     GFNFF* gfnff = m_interface->Interface() ? m_interface->Interface()->gfnffInstance() : nullptr;
-    if (!gfnff) {
-        CurcumaLogger::error("barostat: needs the periodic native CPU GFN-FF energy");
+    if (!m_periodic_energy || !m_interface->Interface()) {
+        CurcumaLogger::error("barostat: needs a periodic native CPU energy (gfnff with a unit cell and coulomb_ewald, or gfn1/gfn2 with a unit cell)");
         return false;
     }
-    try {
-        gfnff->freezeCutoffsForCellChanges(0.15);
-    } catch (const std::exception& e) {
-        CurcumaLogger::error(std::string("barostat: ") + e.what());
-        return false;
+    if (gfnff) {
+        try {
+            gfnff->freezeCutoffsForCellChanges(0.15);
+        } catch (const std::exception& e) {
+            CurcumaLogger::error(std::string("barostat: ") + e.what());
+            return false;
+        }
     }
     if (m_barostat_type == BarostatType::CRescale) {
         CitationRegistry::cite("crescale");
@@ -6638,7 +6657,7 @@ bool SimpleMD::setupBarostat()
         CitationRegistry::cite("berendsen");
     }
     if (m_verbosity >= 1) {
-        const auto big = gfnff->largestActiveCutoffBohr();
+        const auto big = m_interface->largestActiveCutoffBohr();
         CurcumaLogger::info(fmt::format("barostat {}: P0 {:.5f} bar, tau_p {:.1f} fs, compressibility {:.3e} 1/bar, every {} steps "
                                         "(coupling time step {:.2f} fs); cell edge {:.4f} A, limit L_min > {:.4f} A ({})",
             m_barostat_type == BarostatType::CRescale ? "crescale" : "berendsen", m_pressure0_bar, m_tau_p, m_compressibility,
@@ -6726,8 +6745,7 @@ bool SimpleMD::applyBarostat()
         m_eigen_geometry /= mu;
         m_molecule.setGeometry(m_eigen_geometry);
         const double l_new = std::min({ new_cell.row(0).norm(), new_cell.row(1).norm(), new_cell.row(2).norm() }) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
-        GFNFF* gfnff = m_interface->Interface() ? m_interface->Interface()->gfnffInstance() : nullptr;
-        const auto big = gfnff ? gfnff->largestActiveCutoffBohr() : std::pair<std::string, double>{ "", 0.0 };
+        const auto big = m_interface ? m_interface->largestActiveCutoffBohr() : std::pair<std::string, double>{ "", 0.0 };
         const std::string restart_name = snapshotPath(Basename() + ".npt_limit.json");
         {
             std::ofstream restart_file(restart_name);
@@ -6771,16 +6789,19 @@ std::string SimpleMD::trajectoryComment() const
 // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N1)
 void SimpleMD::readVirial()
 {
-    GFNFF* gfnff = (m_interface && m_interface->Interface()) ? m_interface->Interface()->gfnffInstance() : nullptr;
-    if (!gfnff || !gfnff->virialValid())
-        throw std::runtime_error("compute_pressure: the energy of this step carries no atomic virial (neither the CPU GFN-FF "
-                                 "workspace nor the periodic GPU hybrid produced one, e.g. a GPU path without -gfnff.gpu_periodic, "
-                                 "mixed precision or plain-gfnff cation terms on the GPU); run without -gpu or without compute_pressure");
-    m_virial_trace_eh = gfnff->virial().trace();
-    // gpu_box S1 (Nov 2026): CURCUMA_GFNFF_VIRIAL_DUMP=1 prints the tensor and its per-term traces (Eh, full precision) on
-    // stderr at every read, for CPU/GPU comparisons; diagnostics only, no effect on the run.
+    // N1 (GFN-FF) and WP-PERIODIC-XTB P4 (native gfn1/gfn2) through EnergyCalculator
+    EnergyCalculator* ec = m_interface;
+    if (!ec || !ec->virialValid())
+        throw std::runtime_error("compute_pressure: the energy of this step carries no atomic virial (not a periodic energy "
+                                 "with a virial: CPU gfnff/gfn1/gfn2 with a cell, or the GFN-FF CUDA hybrid -gfnff.gpu_periodic true); "
+                                 "run without compute_pressure");
+    m_virial_trace_eh = ec->virial().trace();
+    // gpu_box S1 (revgfnff, Nov 2026; merge Nov 24, 2026: GFN-FF only): CURCUMA_GFNFF_VIRIAL_DUMP=1 prints the
+    // tensor and its per-term traces (Eh, full precision) on stderr at every read, for CPU/GPU comparisons;
+    // diagnostics only, no effect on the run.
     static const bool dump = [] { const char* e = std::getenv("CURCUMA_GFNFF_VIRIAL_DUMP"); return e && *e && std::string(e) != "0"; }();
-    if (dump) {
+    GFNFF* gfnff = (dump && ec->Interface()) ? ec->Interface()->gfnffInstance() : nullptr;
+    if (gfnff && gfnff->virialValid()) {
         const Eigen::Matrix3d x = gfnff->virial();
         const FFVirialComponents* c = gfnff->virialComponents();
         fmt::print(stderr, "VIRIAL step={} xx={:.15e} xy={:.15e} xz={:.15e} yx={:.15e} yy={:.15e} yz={:.15e} zx={:.15e} zy={:.15e} zz={:.15e}\n",

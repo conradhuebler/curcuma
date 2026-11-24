@@ -54,6 +54,8 @@ struct GFNFFCudaBackend {
     static constexpr bool has_multi_gpu_split = true;
     /// K1 (Oct 2026): CN pair list as a Verlet list with skin (cnPairListStale(), setCNPairSkin()).
     static constexpr bool has_cn_pair_skin = true;
+    /// A16 (Nov 2026): the device CN uses the CPU CN range (setCNCutoffR2Max: cn_cutoff_bohr / cnthr).
+    static constexpr bool has_cn_cutoff = true;
     /// K2/K3 (Oct 2026): dispersion and the device EEQ solve overlap dc6dcn on own streams
     /// (recordEEQInputsReady(), launchDispersionGradientEarly(), EEQ setInputReadyEvent()).
     static constexpr bool has_stream_overlap = true;
@@ -74,6 +76,9 @@ struct GFNFFCudaBackend {
     /// Nov 2026 (S1): every local GFN-FF term, the device pair builders, the device H-bond detection and the D4
     /// tail apply the minimum image of an orthorhombic cell (-gfnff.gpu_periodic; S1 with coulomb_ewald false, S2 hybrid with it).
     static constexpr bool has_periodic_local_terms = true;
+    /// Nov 2026 (GPU_PERIODIC_GAPS A2/S3): device Ewald sum of the periodic hybrid (GfnffEwaldGPU, cuda/ewald_gpu.cu);
+    /// defined in gfnff_gpu_method.cpp. nullptr on a device failure (the hybrid then keeps the host Ewald).
+    static std::unique_ptr<curcuma::ewald::EwaldDeviceOps> createEwaldDevice();
 
     /// 0 = never route the EEQ to the CPU PCG; the device Schur paths handle nfrag>1.
     static constexpr int default_eeq_cpu_fragment_threshold = 0;

@@ -62,6 +62,9 @@ struct GFNFFRocmBackend {
     /// K1 (Oct 2026, Claude Generated): CN pair list as a Verlet list with skin
     /// (gpu_cn_pair_skin_bohr), rebuilt on its own displacement test (cnPairListStale()).
     static constexpr bool has_cn_pair_skin = true;
+    /// A16 (Nov 2026): NOT on ROCm: the HIP CN keeps 30 Bohr (O(N^2)) and no cutoff in the pair list,
+    /// so it ignores cn_cutoff_bohr (GPU_PERIODIC_GAPS.md B10).
+    static constexpr bool has_cn_cutoff = false;
     /// K2/K3 (Oct 2026): dispersion and the device EEQ solve overlap dc6dcn on own streams
     /// (recordEEQInputsReady(), launchDispersionGradientEarly(), EEQ setInputReadyEvent()).
     /// Claude Generated (Oct 2026): on ROCm only K2, and only in the single-stream mode (below 500 atoms):
@@ -92,6 +95,8 @@ struct GFNFFRocmBackend {
     /// Nov 2026 (S1): the HIP kernels have not been given the minimum-image frames of S1 (stage S6); a periodic
     /// cell is refused by the wrapper also with -gfnff.gpu_periodic true.
     static constexpr bool has_periodic_local_terms = false;
+    /// Nov 2026 (GPU_PERIODIC_GAPS A2/S3): no device Ewald on ROCm (the cell is refused anyway): nullptr.
+    static std::unique_ptr<curcuma::ewald::EwaldDeviceOps> createEwaldDevice() { return nullptr; }
 
     /// Deliverable 3 (Jun 2026): from 16 fragments on, the dense device Cholesky (O(N^3) plus a
     /// host Schur step over nfrag+1 columns) is not used. Oct 2026: there the device projected PCG

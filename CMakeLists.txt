@@ -585,6 +585,7 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/eht_parameters.cpp
         src/core/energy_calculators/qm_methods/xtb_native.cpp
         src/core/energy_calculators/qm_methods/xtb_h0.cpp
+        src/core/energy_calculators/qm_methods/xtb_periodic.cpp
         src/core/energy_calculators/qm_methods/xtb_coulomb.cpp
         src/core/energy_calculators/qm_methods/xtb_thirdorder.cpp
         src/core/energy_calculators/qm_methods/xtb_scf.cpp
@@ -608,6 +609,10 @@ set(curcuma_core_SRC
         src/core/energy_calculators/ff_methods/ff_workspace_uff.cpp
         src/core/energy_calculators/ff_methods/ff_workspace_cg.cpp
         src/core/energy_calculators/ff_methods/alpb_solvation.cpp
+        src/core/solvation/ddcosmo.cpp
+        src/core/solvation/cpcmx_data.cpp
+        src/core/solvation/cpcmx_crs.cpp
+        src/core/solvation/cpcmx_smd.cpp
         src/core/energy_calculators/ff_methods/eeq_solver.cpp
         src/core/energy_calculators/ff_methods/gfnff_param_tables.cpp
         src/core/energy_calculators/ff_methods/ewald.cpp
@@ -629,7 +634,6 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/dispersion_method.cpp
         src/core/energy_calculators/ff_methods/forcefield_method.cpp
         src/core/energycalculator.cpp
-        src/core/solvation/gbsa.cpp
         src/core/molecule.cpp
         src/core/xyz_comment_parser.cpp
         src/core/fileiterator.cpp
@@ -1149,6 +1153,7 @@ if(USE_CUDA)
         src/core/energy_calculators/ff_methods/cuda/gfnff_kernels.cu
         src/core/energy_calculators/ff_methods/cuda/ff_workspace_gpu.cu
         src/core/energy_calculators/ff_methods/cuda/eeq_solver_gpu.cu
+        src/core/energy_calculators/ff_methods/cuda/ewald_gpu.cu
         src/core/energy_calculators/ff_methods/cuda/gpu_utils.cpp
         src/core/energy_calculators/qm_methods/gfnff_gpu_method.cpp
         # Claude Generated (2026-06): native xTB GPU kernels (compiled by nvcc).

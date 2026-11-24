@@ -88,12 +88,14 @@
 
 #pragma once
 
+#include "src/tools/pbc_gather.h"
 #include "src/tools/pbc_utils.h"
 
 #include <Eigen/Dense>
 
 #include <complex>
 #include <functional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -230,7 +232,12 @@ public:
     /// Dense Ewald matrix A (N x N, symmetric), A q = phi. O(N^2 N_k) flops (reciprocal part as rank-k updates
     /// in blocks of k vectors, B3): the dense EEQ matrix of a periodic cell up to ~1000 atoms, and tests.
     /// With gaussian_alp: A_ij -= erfc(g_ij r)/r (pairs, g r < XMAX) and A_ij += (pi/V)(alp_i + alp_j) (all i, j).
-    Eigen::MatrixXd matrix(const Eigen::MatrixXd& positions, const Eigen::VectorXd* gaussian_alp = nullptr) const;
+    /// run (Claude Generated, Nov 2026, CPU stage 2 of WP-PERIODIC-XTB): optional thread runner for the real-space
+    /// pair kernels (every element written once, same bits with and without it). The phase blocks stay serial (a
+    /// threaded fill changed the FMA choices of the complex products), the rank-k updates are BLAS calls whose
+    /// threads follow the caller's BLAS setting.
+    Eigen::MatrixXd matrix(const Eigen::MatrixXd& positions, const Eigen::VectorXd* gaussian_alp = nullptr,
+        const PBCGather::StripeRunner* run = nullptr) const;
     /// Reciprocal-space diagonal A_ii = sum_{k != 0} (4 pi/V) exp(-k^2/(4a^2))/k^2, the same for every atom
     /// (|e^{ik r}|^2 = 1); with the self and background terms it gives the diagonal of A for a Jacobi
     /// preconditioner without the matrix (B3, Claude Generated Nov 2026).
@@ -292,27 +299,77 @@ public:
 
     const EwaldParameters& parameters() const { return m_par; }
     int numberOfKVectors() const { return static_cast<int>(m_kvectors.size()); }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G2): the half-space k vectors as kx ky kz weight (4 per k, the
+    /// weight already doubled for the -k partner), for a device build of matrix().
+    std::vector<double> kVectorTable() const
+    {
+        std::vector<double> t;
+        t.reserve(4 * m_kvectors.size());
+        for (const KVector& kv : m_kvectors) {
+            t.push_back(kv.k[0]);
+            t.push_back(kv.k[1]);
+            t.push_back(kv.k[2]);
+            t.push_back(kv.weight);
+        }
+        return t;
+    }
     double volume() const { return m_volume; }
+    /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3): the cell, the integer indices n of the half-space k
+    /// vectors (3 per k, the order of kVectorTable()) and the largest |n_a| per axis, for the device Ewald.
+    const PBCUtils::OrthoCell& cell() const { return m_cell; }
+    std::vector<int> kVectorIndices() const
+    {
+        std::vector<int> t;
+        t.reserve(3 * m_kvectors.size());
+        for (const KVector& kv : m_kvectors) {
+            t.push_back(kv.n[0]);
+            t.push_back(kv.n[1]);
+            t.push_back(kv.n[2]);
+        }
+        return t;
+    }
+    int nmax(int axis) const { return m_nmax[axis]; }
 
+private:
     /// One reciprocal vector of the half space (n and -n give the same term; only one is stored).
     struct KVector {
         int n[3];      ///< integer indices
         double k[3];   ///< 2 pi n_a / L_a (1/Bohr)
         double weight; ///< (4 pi / V) exp(-k^2/(4 a^2)) / k^2; already doubled for the -k partner
     };
-    /// gpu_box S2a (Nov 2026): the stored k list, per-axis n_max and the cell, for a device copy of the reciprocal sum
-    /// (FFWorkspaceGPU::setEwaldReciprocal); read-only, same order as reciprocalRange() walks it.
-    const std::vector<KVector>& kvectors() const { return m_kvectors; }
-    int nmax(int axis) const { return m_nmax[axis]; }
-    const PBCUtils::OrthoCell& cell() const { return m_cell; }
-
-private:
 
     PBCUtils::OrthoCell m_cell;
     EwaldParameters m_par;
     double m_volume = 0.0;
     int m_nmax[3] = { 0, 0, 0 };
     std::vector<KVector> m_kvectors;
+};
+
+/*! \brief Device back end of the Ewald pair terms of Gaussian charges - Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2, S3)
+ *
+ * Implemented in the CUDA plugin (cuda/ewald_gpu.cu, GfnffEwaldGPU), called by the CPU code that owns the algorithm:
+ * EEQSolver::calculateFinalChargesPeriodic (matrix-free pcg: one potentials() per operator call) and
+ * FFWorkspace::evaluateEwaldCoulomb (energy, gradient, virial at fixed charges). The device computes exactly the parts
+ * EwaldSum::realSpaceRangeCached + reciprocalRange (+ realSpaceVirialRange + reciprocalVirialRange) compute on the CPU:
+ * the real-space pairs (i != j, minimum image, r < r_cut, kernel erfc(a r)/r - erfc(g_ij r)/r) and the k != 0 sum.
+ * Self, background and Gaussian background (O(N)) stay with the caller (EwaldSum::selfAndBackground).
+ * Every call returns false on a device failure (message in lastError()); the caller then takes the CPU path and
+ * reports a counted GPU fallback. Results are deterministic (fixed-order reductions, no atomic additions).
+ */
+class EwaldDeviceOps {
+public:
+    virtual ~EwaldDeviceOps() = default;
+    /// Make the device hold pair list, kernel values and phase table of (ew, positions, alp); a no-op when it already
+    /// holds them (bitwise key on positions, alp, cell and parameters, as EwaldSum::cacheValidFor).
+    virtual bool prepare(const EwaldSum& ew, const Eigen::MatrixXd& positions, const Eigen::VectorXd& alp) = 0;
+    /// y = (A_real + A_recip) x of the prepared geometry (the potentials of realSpaceRangeCached + reciprocalRange).
+    virtual bool potentials(const Eigen::VectorXd& x, Eigen::VectorXd& y) = 0;
+    /// Pair energy terms.real / .reciprocal of charges q (other fields untouched); gradient N x 3 (Eh/Bohr, resized)
+    /// when grad != nullptr; virial (real + reciprocal pair part, Eh) when virial != nullptr.
+    virtual bool evaluate(const Eigen::VectorXd& q, EwaldEnergyTerms& terms, Eigen::MatrixXd* grad, Eigen::Matrix3d* virial) = 0;
+    virtual std::string lastError() const = 0;
+    /// Milliseconds of the last prepare() that rebuilt the device data (0 on a key hit), for the step profile.
+    virtual double lastPrepareMs() const = 0;
 };
 
 } // namespace ewald

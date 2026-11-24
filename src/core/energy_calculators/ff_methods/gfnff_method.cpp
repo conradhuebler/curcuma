@@ -696,6 +696,12 @@ GFNFF::GFNFF(const json& parameters)
     m_dispersion_tail = m_parameters.value("dispersion_tail", true);
     // Nov 2026 (V-LRC): fallback == PARAM default of pressure_lrc (gfnff.h); only the reported pressure changes
     m_pressure_lrc = m_parameters.value("pressure_lrc", true);
+    // Nov 2026 (HB-X): fallbacks == PARAM defaults of pressure_hb_crossing, pressure_crossing_shell (gfnff.h);
+    // only the reported pressure changes (virial component hb_crossing / xb_crossing)
+    m_pressure_hb_crossing = m_parameters.value("pressure_hb_crossing", true);
+    m_pressure_crossing_shell = m_parameters.value("pressure_crossing_shell", 0.03);
+    if (!(m_pressure_crossing_shell > 0.0 && m_pressure_crossing_shell < 0.5))
+        throw std::runtime_error("GFN-FF: pressure_crossing_shell must lie in (0, 0.5)");
     // Nov 2026 (B2): fallbacks == PARAM defaults of coulomb_ewald, ewald_tolerance, ewald_r_cut, ewald_alpha
     // (gfnff.h); no effect without a cell
     m_coulomb_ewald = m_parameters.value("coulomb_ewald", true);   // B3: default true (periodic EEQ + Coulomb)
@@ -884,6 +890,9 @@ void GFNFF::forwardEEQSolverParams(json& eeq_params) {
     // one switch for the energy loop (FFWorkspace) and the EEQ matrix.
     if (m_parameters.contains("farfield_shortcut") && !eeq.contains("farfield_shortcut"))
         eeq["farfield_shortcut"] = m_parameters["farfield_shortcut"];
+    // Claude Generated (Nov 2026): atom-order switch of the nitrogen dgam rule (EEQSolver::calculateDgam).
+    if (m_parameters.contains("dgam_pi_membership") && !eeq.contains("dgam_pi_membership"))
+        eeq["dgam_pi_membership"] = m_parameters["dgam_pi_membership"];
 }
 
 // WP-S3 (May 2026): apply eeq_distance_cutoff_auto heuristic after Phase-1.
@@ -1153,7 +1162,7 @@ bool GFNFF::InitialiseMolecule()
     if (m_parameters.contains("solvent")) {
         m_solvent = m_parameters["solvent"].get<std::string>();
     }
-    if (m_solvent != "none" && !m_solvent.empty()) {
+    if (!curcuma::solvation::isGasPhase(m_solvent)) {
         m_solvation = std::make_unique<ALPBSolvation>();
         // GFN-FF has NO separate GBSA model: the reference (gfnff_alpb.F90:23-24,66)
         // ALWAYS uses the improved ALPB model (alpb=.true., P16 kernel), even when GBSA
@@ -1165,8 +1174,15 @@ bool GFNFF::InitialiseMolecule()
         const bool requested_gbsa = (sm == "gbsa" || sm == "gb" || sm == "2" || sm == "2.0");
         m_solvation->setUseAlpb(true);          // GFN-FF: always ALPB (P16 kernel)
         m_solvent_model_label = "ALPB";
+        // Reference state (Nov 2026): gsolv (default), bar1M, reference; MethodFactory has validated the name.
+        curcuma::solvation::SolutionState solv_state = curcuma::solvation::SolutionState::GSolv;
+        if (!curcuma::solvation::parseSolutionState(m_parameters.value("solvent_state", std::string("gsolv")), solv_state))
+            CurcumaLogger::error("GFN-FF solvation: unknown solvent_state '" + m_parameters.value("solvent_state", std::string())
+                                 + "' (gsolv, bar1M or reference), using gsolv");
+        m_solvation->setSolutionState(solv_state);
         if (!m_solvation->init(m_atoms, m_solvent)) {
-            CurcumaLogger::warn("ALPB solvation initialization failed for solvent '" + m_solvent + "', continuing gas-phase");
+            // MethodFactory rejects unknown solvents before the force field is built; this is the direct-use path.
+            CurcumaLogger::error("ALPB solvation initialization failed for solvent '" + m_solvent + "', continuing gas-phase");
             m_solvation.reset();
         } else {
             if (requested_gbsa) {
@@ -1361,7 +1377,6 @@ std::vector<std::pair<int,int>> GFNFF::perceiveGeometricBonds() const
     // This replaces the older heuristic `1.3*(rcov_i+rcov_j)*fat_i*fat_j`, which
     // agreed with Fortran on 94/95 MOR41 structures but over-bonded agostic
     // contacts to heavy metals (ED07: an extra C-H...W pair).
-    using GFNFFParameters::metal_type;
     using GFNFFParameters::normcn;
 
     constexpr double rthr = 1.25;    // gen%rthr    (gfnff_param.f90:718)
@@ -1376,7 +1391,7 @@ std::vector<std::pair<int,int>> GFNFF::perceiveGeometricBonds() const
     for (int i = 0; i < m_atomcount; ++i) {
         const int z = m_atoms[i];
         fat_val[i] = fat[z];
-        const int mt = (z >= 1 && z <= 86) ? metal_type[z - 1] : 0;
+        const int mt = PeriodicTable::getMetalType(z);   // Nov 24, 2026: one metal table (devel/methods 99c44bb2)
         // f1 = fq, doubled for metals (gfnff_ini2.f90:115/119)
         const double f1 = rqshrink * (mt > 0 ? 2.0 : 1.0);
         qshift[i] = have_qa ? m_bond_qa[i] * f1 : 0.0;
@@ -1507,13 +1522,12 @@ bool GFNFF::revX2PairExtendable(int i, int j) const
 
 double GFNFF::getnbThresholdPass1(int i, int j) const
 {
-    using GFNFFParameters::metal_type;
     using GFNFFParameters::normcn;
     const int zi = m_atoms[i], zj = m_atoms[j];
     const double ncn_i = (zi >= 1 && zi <= 86) ? static_cast<double>(normcn[zi - 1]) : 4.0;
     const double ncn_j = (zj >= 1 && zj <= 86) ? static_cast<double>(normcn[zj - 1]) : 4.0;
     auto fm = [&](int z) {
-        const int mt = (z >= 1 && z <= 86) ? metal_type[z - 1] : 0;
+        const int mt = PeriodicTable::getMetalType(z);   // Nov 24, 2026: one metal table (devel/methods 99c44bb2)
         return mt == 2 ? 1.0 : (mt == 1 ? 1.025 : 1.0);
     };
     const double rco = GFNFFParameters::computeRabEstimate(zi, zj, ncn_i, ncn_j) * fat[zi] * fat[zj];
@@ -1707,7 +1721,8 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
 {
     // WP-P1 (May 2026): also collect timings when forcePhaseTiming() is set, so MD
     // diagnostics get non-zero values without requiring CurcumaLogger verbosity 2.
-    const bool do_timing = (CurcumaLogger::get_verbosity() >= 2) || m_force_phase_timing;
+    // Nov 2026 (stage 4): CURCUMA_GFNFF_PHASE=1 also fills the sub-phase stamps (timing only)
+    const bool do_timing = (CurcumaLogger::get_verbosity() >= 2) || m_force_phase_timing || FFWorkspace::phaseTraceEnabled();
     auto t_prep_total = std::chrono::high_resolution_clock::now();  // always measure, negligible overhead
     double t_cn = 0.0, t_eeq_topo = 0.0, t_cnf = 0.0, t_dcn = 0.0, t_d4_gw = 0.0, t_eeq_solve = 0.0, t_charge_dist = 0.0;
     bool c6_current_from_gradient_path = false;  // see the gradient-path D4 block (Oct 2026)
@@ -2925,11 +2940,32 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
     std::vector<GFNFFDispersion> pairs;
     {
         curcuma::ScopedBlasThreads rebuild_omp_threads(rebuild_threads);
+        // L1 (Nov 2026, Claude Generated): with a cell, build into the storage of the former list (same list)
+        std::vector<GFNFFDispersion> storage;
+        const bool reuse = m_workspace && !m_skip_host_disp_pairs && m_cell_bohr_ortho.active
+                           && m_parameters.value("list_fast_rebuild", true);
+        if (reuse)
+            storage = m_workspace->releaseD4DispersionStorage();
         pairs = m_d4_generator->GenerateDispersionPairsNative(m_atoms, m_geometry_bohr,
-                                                               threadPool(), rebuild_threads);
+                                                               threadPool(), rebuild_threads,
+                                                               reuse ? &storage : nullptr);
     }
     applyDispersionCutoff(pairs, false);
     const int new_count = static_cast<int>(pairs.size());
+    {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the host D4 pair list (L1 gate), Claude Generated (Nov 2026)
+        static const bool hash_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+        if (hash_log && !pairs.empty()) {
+            std::uint64_t h = 1469598103934665603ull;
+            auto mix = [&](const void* p, size_t bytes) {
+                const unsigned char* c = static_cast<const unsigned char*>(p);
+                for (size_t k = 0; k < bytes; ++k) { h ^= c[k]; h *= 1099511628211ull; }
+            };
+            for (const auto& d : pairs) {
+                mix(&d.i, 4); mix(&d.j, 4); mix(&d.C6, 8); mix(&d.r4r2ij, 8); mix(&d.r0_squared, 8); mix(&d.r_cut, 8); mix(&d.zetac6, 8);
+            }
+            fmt::print(stderr, "LISTHASH d4pairs_host {} {:016x}\n", pairs.size(), h);
+        }
+    }
 
     if (!m_skip_host_disp_pairs) {
         if (extra_ws)
@@ -4043,6 +4079,9 @@ double GFNFF::calculationSingle(bool gradient)
 
     // Claude Generated (Mar 2026): Timing infrastructure for sequential sections
     double t_cn = 0, t_threads = 0, t_hbxb_update = 0;
+    // Nov 2026 (CPU threading pass stage 4): stamps of the host phases for CURCUMA_GFNFF_PHASE=1 (timing only)
+    using phclk = std::chrono::steady_clock;
+    const auto ph0 = phclk::now();
 
     // WP-FF-DistMatrix-Sharing (May 2026): compute packed sqrab/srab ONCE for this
     // energy/gradient call BEFORE any consumer reads m_shared_srab. Mirrors XTB
@@ -4055,6 +4094,7 @@ double GFNFF::calculationSingle(bool gradient)
     // and rebuild all bonded terms BEFORE distances/CN/EEQ/HB-XB, so every consumer in
     // this step sees the new topology.
     updateReactiveTopologyIfNeeded();
+    const auto ph_react = phclk::now();
 
     // Nov 2026 (B3): the periodic EEQ reads no distance buffer (Ewald pairs and k vectors instead)
     if (periodicEEQActive()) {
@@ -4099,7 +4139,9 @@ double GFNFF::calculationSingle(bool gradient)
     // D4 pair-list skin check (Claude Generated, Sep 2026): must precede prepareCNAndEEQ(),
     // whose Gaussian-weight / dC6dCN / C6 refresh then already runs over the new pair list.
     // See updateDispersionPairsIfNeeded() for the bug this closes.
+    const auto ph_srab = phclk::now();
     updateDispersionPairsIfNeeded(nullptr);
+    const auto ph_d4list = phclk::now();
 
     // Phase A: CN + EEQ calculation (delegated to extracted helper)
     PrepTiming prep_timing{};  // zero-initialize so unused fields are 0.0
@@ -4129,12 +4171,14 @@ double GFNFF::calculationSingle(bool gradient)
     // Periodic non-bonded repulsion pair-list refresh (Claude Generated, Sep 2026): the
     // list is otherwise built once from a hard 20 Bohr cutoff and never revisited — see
     // updateNonbondedRepulsionIfNeeded() for the bug this closes.
+    const auto ph_hbxb = phclk::now();
     updateNonbondedRepulsionIfNeeded(nullptr);
 
     // Same refresh for the explicit Coulomb list, which exists only with eeq_distance_cutoff > 0
     // (Claude Generated, Sep 2026) — see updateCoulombPairsIfNeeded().
     updateCoulombPairsIfNeeded(nullptr);
     m_lists_rebuild_pending = false;  // N2: every list above was rebuilt for the current cell
+    const auto ph_lists = phclk::now();
 
     // Claude Generated (Feb 21, 2026): Enable per-component gradient storage for invariance diagnosis
     // Apr 2026: enabled unconditionally when gradient is requested so the NaN trap below
@@ -4152,6 +4196,7 @@ double GFNFF::calculationSingle(bool gradient)
 
     // Nov 2026 (A3c): homogeneous D4 tail from the CN weights prepareCNAndEEQ() just set (no cell: cleared)
     updateDispersionTail(gradient);
+    const auto ph_tail = phclk::now();
     energy_hartree = m_workspace->calculate(gradient);
     // rev-gfnff stage 2, soft mu q0 rule (Sep 24, 2026): the workspace evaluated placement 0;
     // the other placements enter as sum_p w_p E_p - E_0 (0 unless placements are near-tied)
@@ -4192,7 +4237,8 @@ double GFNFF::calculationSingle(bool gradient)
         if (CurcumaLogger::get_verbosity() >= 2 && o != 0.0)
             CurcumaLogger::info(fmt::format("rev_charge_state_ref: offset {:+.10f} Eh", o));
     }
-    t_threads =std::chrono::duration<double, std::milli>(
+    const auto ph_ws = phclk::now();
+    t_threads = std::chrono::duration<double, std::milli>(
         std::chrono::high_resolution_clock::now() - t_ff_start).count();
 
     if (CurcumaLogger::get_verbosity() >= 3) {
@@ -4362,6 +4408,27 @@ double GFNFF::calculationSingle(bool gradient)
 
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::param("energy_hartree", fmt::format("{:.10f}", energy_hartree));
+    }
+
+    if (FFWorkspace::phaseTraceEnabled()) {
+        // Claude Generated (Nov 2026, stage 4): one line per call, host phases and the workspace split (ms); the
+        // per-term values are CPU sums over the partitions (wall = sum / threads only for a balanced split)
+        auto ms = [](phclk::time_point a, phclk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        const FFTermTimings& tt = m_workspace->termTimings();
+        auto pos = [](double v) { return v < 0 ? 0.0 : v; };
+        fmt::print(stderr,
+            "GFNFFPHASE react={:.3f} srab={:.3f} d4list={:.3f} prep={:.3f} cn={:.3f} eeq_topo={:.3f} cnf={:.3f} dcn={:.3f} "
+            "d4gw={:.3f} eeq={:.3f} qdist={:.3f} hbxb={:.3f} lists={:.3f} tail={:.3f} ws={:.3f} ws_exec={:.3f} "
+            "ws_reduce={:.3f} ws_post={:.3f} bonds={:.3f} angles={:.3f} dihedrals={:.3f} inversions={:.3f} stors={:.3f} "
+            "disp={:.3f} brep={:.3f} nbrep={:.3f} coul={:.3f} hb={:.3f} xb={:.3f} atm={:.3f} batm={:.3f} after={:.3f} "
+            "total={:.3f} threads={}\n",
+            ms(ph0, ph_react), ms(ph_react, ph_srab), ms(ph_srab, ph_d4list), prep_timing.total, prep_timing.cn,
+            prep_timing.eeq_topo, prep_timing.cnf, prep_timing.dcn, prep_timing.d4_gw, prep_timing.eeq_solve,
+            prep_timing.charge_dist, t_hbxb_update, ms(ph_hbxb, ph_lists), ms(ph_lists, ph_tail), ms(ph_tail, ph_ws),
+            m_workspace->lastExecuteMs(), m_workspace->lastReduceMs(), m_workspace->lastPostMs(), pos(tt.bonds),
+            pos(tt.angles), pos(tt.dihedrals), pos(tt.inversions), pos(tt.stors), pos(tt.dispersion), pos(tt.bonded_rep),
+            pos(tt.nonbonded_rep), pos(tt.coulomb), pos(tt.hbond), pos(tt.xbond), pos(tt.atm), pos(tt.batm),
+            ms(ph_ws, phclk::now()), ms(ph0, phclk::now()), m_workspace->threadCount());
     }
 
     // Claude Generated (February 2026): Total GFN-FF calculation timing at verbosity 1+
@@ -4843,6 +4910,12 @@ std::string GFNFF::computeTopologyFingerprint() const
     // geometry) is thus never reused without it, nor with another cell, and vice versa.
     if (m_cell_bohr_ortho.active)
         data += fmt::format("|cell={:.12e},{:.12e},{:.12e}", m_cell_bohr_ortho.L[0], m_cell_bohr_ortho.L[1], m_cell_bohr_ortho.L[2]);
+    // Claude Generated (Nov 2026): the atom-order switches change cached topology content
+    // (inversion neighbour order, EEQ dgam); appended only when on. Since Nov 24, 2026 inversion_sort_xtb
+    // defaults to true, so a default-run key now carries "|invsort=xtb" and a .topo.json written under the
+    // old default (pprcht sort, no suffix) is not reused; -gfnff.inversion_sort_xtb false keeps the old key.
+    if (m_parameters.value("inversion_sort_xtb", true)) data += "|invsort=xtb";
+    if (m_parameters.value("dgam_pi_membership", false)) data += "|dgampi=1";
     // Use std::hash for a fast, non-cryptographic fingerprint
     size_t hash = std::hash<std::string>{}(data);
     return std::to_string(hash);
@@ -6183,6 +6256,14 @@ bool GFNFF::initializeForceField()
             m_workspace->setCationInduction(cp);
         }
         {
+            // HB-X (Claude Generated, Nov 2026): crossing estimator of the HB/XB search radii in the virial (cell only;
+            // read only by the VIRIAL kernels). Same thresholds as detectHydrogenBondsNative / detectHalogenBondsNative.
+            double thr1 = 0.0, thr2 = 0.0;
+            hbSearchThresholds(thr1, thr2);
+            m_workspace->setHBCrossing(m_pressure_hb_crossing && m_cell_bohr_ortho.active, m_pressure_crossing_shell,
+                thr1, thr2, thr2);
+        }
+        {
             // term-scale switches (Claude Generated, Nov 2026): diagnostic factors on the repulsion, the D4 dispersion
             // (pair term and tail) and the whole Coulomb component (FFWorkspace::setRepulsionScale, ...); fallbacks
             // 1.0 = PARAM defaults = reference. The EEQ charges are not changed by coulomb_scale (same minimum).
@@ -6805,7 +6886,7 @@ int GFNFF::classifyBondType(int atom_i, int atom_j, int hyb_i, int hyb_j,
     auto imetal_of = [&](int a) -> int {
         const int z = m_atoms[a];
         if (z < 1 || z > 86) return 0;
-        int im = GFNFFParameters::metal_type[z - 1];
+        int im = PeriodicTable::getMetalType(z);
         const int grp = GFNFFParameters::periodic_group[z - 1];
         // Nov 17, 2026: the neighbour counts come from the topology that is being built (passed in), not from
         // getCachedTopology(), which is called while that topology is still under construction (empty or stale
@@ -7143,7 +7224,7 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
     // every HEAVY28 complex inherits, doubling where the motif appears twice.
     auto imetal_bond = [&](int z, int a) -> int {
         if (z < 1 || z > 86) return 0;
-        int im = metal_type[z - 1];
+        int im = PeriodicTable::getMetalType(z);
         if (im == 0) return 0;
         const int grp = GFNFFParameters::periodic_group[z - 1];
         if (grp <= 3) return im;
@@ -7762,8 +7843,8 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
     }
 
     // Get metal types for both atoms
-    int imetal1 = (z1 >= 1 && z1 <= 86) ? metal_type[z1 - 1] : 0;
-    int imetal2 = (z2 >= 1 && z2 <= 86) ? metal_type[z2 - 1] : 0;
+    int imetal1 = (z1 >= 1 && z1 <= 86) ? PeriodicTable::getMetalType(z1) : 0;
+    int imetal2 = (z2 >= 1 && z2 <= 86) ? PeriodicTable::getMetalType(z2) : 0;
     int group1 = (z1 >= 1 && z1 <= 86) ? periodic_group[z1 - 1] : 0;
     int group2 = (z2 >= 1 && z2 <= 86) ? periodic_group[z2 - 1] : 0;
     // CORRECTED (Sep 2026): imetal is not param%metal(Z) raw - gfnff_ini.f90:273-274 demotes a
@@ -8249,7 +8330,7 @@ GFNFF::GFNFFAngleParams GFNFF::getGFNFFAngleParameters(int atom_i, int atom_j, i
         auto imetal_of = [&](int a) -> int {
             const int z = (a >= 0 && a < m_atomcount) ? m_atoms[a] : 0;
             if (z < 1 || z > 86) return 0;
-            int im = GFNFFParameters::metal_type[z - 1];
+            int im = PeriodicTable::getMetalType(z);
             const int grp = GFNFFParameters::periodic_group[z - 1];
             const int nb_a = (a < static_cast<int>(topo_info.neighbor_lists.size()))
                                  ? static_cast<int>(topo_info.neighbor_lists[a].size()) : 0;
@@ -8380,7 +8461,7 @@ GFNFF::GFNFFAngleParams GFNFF::getGFNFFAngleParameters(int atom_i, int atom_j, i
 
     // Check if central atom is a transition metal (metal_type==2)
     // Note: z_center already declared above at line 1689
-    bool is_tm_center = (z_center >= 1 && z_center <= 86) && (metal_type[z_center - 1] == 2);
+    bool is_tm_center = (z_center >= 1 && z_center <= 86) && (PeriodicTable::getMetalType(z_center) == 2);
 
     if (is_tm_center) {
         // η-coordination of the OUTER atoms (Fortran itag==-1), NOT hybridization.
@@ -8565,11 +8646,11 @@ GFNFF::GFNFFAngleParams GFNFF::getGFNFFAngleParameters(int atom_i, int atom_j, i
             bool has_tm_neighbor = false;
             if (!topo_info.is_metal.empty()) {
                 if (atom_i < topo_info.is_metal.size() && topo_info.is_metal[atom_i]) {
-                    int metal_type_i = (m_atoms[atom_i] >= 1 && m_atoms[atom_i] <= 86) ? metal_type[m_atoms[atom_i]-1] : 0;
+                    int metal_type_i = (m_atoms[atom_i] >= 1 && m_atoms[atom_i] <= 86) ? PeriodicTable::getMetalType(m_atoms[atom_i]) : 0;
                     if (metal_type_i == 2) has_tm_neighbor = true;
                 }
                 if (atom_k < topo_info.is_metal.size() && topo_info.is_metal[atom_k]) {
-                    int metal_type_k = (m_atoms[atom_k] >= 1 && m_atoms[atom_k] <= 86) ? metal_type[m_atoms[atom_k]-1] : 0;
+                    int metal_type_k = (m_atoms[atom_k] >= 1 && m_atoms[atom_k] <= 86) ? PeriodicTable::getMetalType(m_atoms[atom_k]) : 0;
                     if (metal_type_k == 2) has_tm_neighbor = true;
                 }
             }
@@ -8804,8 +8885,8 @@ GFNFF::GFNFFAngleParams GFNFF::getGFNFFAngleParameters(int atom_i, int atom_j, i
         // Reference: gfnff_ini.f90:1664-1677
         int atj_z = m_atoms[atom_i];  // Fortran atj = neighbor
         int atk_z = m_atoms[atom_k];  // Fortran atk = neighbor
-        int imetal_i = (atj_z >= 1 && atj_z <= 86) ? GFNFFParameters::metal_type[atj_z - 1] : 0;
-        int imetal_k = (atk_z >= 1 && atk_z <= 86) ? GFNFFParameters::metal_type[atk_z - 1] : 0;
+        int imetal_i = (atj_z >= 1 && atj_z <= 86) ? PeriodicTable::getMetalType(atj_z) : 0;
+        int imetal_k = (atk_z >= 1 && atk_z <= 86) ? PeriodicTable::getMetalType(atk_z) : 0;
         double current_angle_deg = current_angle * 180.0 / M_PI;
         const double linear_threshold = 160.0;
 
@@ -8885,7 +8966,7 @@ GFNFF::GFNFFAngleParams GFNFF::getGFNFFAngleParameters(int atom_i, int atom_j, i
     // the 90 deg cis L-M-L angles), and the linear GEODEP override (phi>linthr) flattens the
     // 180 deg trans angles to r0=180. Without this branch the metal used r0~100/109.5 -> a
     // spurious +0.02..0.03 Eh angle energy for Cr(CO)6, Mn(CO)5H, etc.
-    int imetal_ctr = (z_center >= 1 && z_center <= 86) ? metal_type[z_center - 1] : 0;
+    int imetal_ctr = (z_center >= 1 && z_center <= 86) ? PeriodicTable::getMetalType(z_center) : 0;
     // Fortran gfnff_ini.f90:274 — Sn/Pb/Bi (main-group metals) with small CN are non-metals
     if (imetal_ctr == 1 && group_center > 3 && nn_center <= 4) imetal_ctr = 0;
     if (imetal_ctr > 0) {
@@ -9760,7 +9841,7 @@ std::vector<int> GFNFF::determineHybridization(const std::vector<std::vector<int
         // (nni>=6) stays hyb=0 -> r0=90 in the metal angle branch, matching the 90 deg
         // cis L-M-L angles. Without it the TM fell to hyb=3 -> r0~100 -> spurious angle
         // energy (Cr(CO)6 / Mn(CO)5H off by +0.02..0.03 Eh). Overrides the geometry rules.
-        if (z >= 1 && z <= 86 && GFNFFParameters::metal_type[z - 1] == 2) {  // transition metal
+        if (z >= 1 && z <= 86 && PeriodicTable::getMetalType(z) == 2) {  // transition metal
             int grp = GFNFFParameters::periodic_group[z - 1];  // negative for TMs (Sc=-3 ... Zn=-12)
             int nh_metal = 0;
             for (int j : neighbors) if (m_atoms[j] == 1) nh_metal++;
@@ -10349,8 +10430,8 @@ Vector GFNFF::calculateEEQCharges(const Vector& cn, const std::vector<int>& hyb,
             ff = -0.07;  // Iodine (line 686)
         }
         // Note: Metal corrections (lines 687-688) not needed for CH3OH test
-        // if (metal_type[Z-1] == 1) ff = -0.08;  // M main
-        // if (metal_type[Z-1] == 2) ff = -0.9;   // M TM
+        // if (PeriodicTable::getMetalType(Z) == 1) ff = -0.08;  // M main
+        // if (PeriodicTable::getMetalType(Z) == 2) ff = -0.9;   // M TM
 
         // Update diagonal for this charge correction
         // NOTE: This updates the gamma value retroactively - ideally should re-solve with corrected gammas
@@ -10380,7 +10461,7 @@ Vector GFNFF::calculateEEQCharges(const Vector& cn, const std::vector<int>& hyb,
                     "atom", "Z", "CN", "sp-hybrid", "im", "q(est)");
         for (int i = 0; i < n; ++i) {
             int z = m_atoms[i];
-            int im = (z >= 1 && z <= 86 && metal_type[z - 1] > 0) ? 1 : 0;
+            int im = (z >= 1 && z <= 86 && PeriodicTable::getMetalType(z) > 0) ? 1 : 0;
             int hybridization = (i < hyb.size()) ? hyb[i] : 0;
 
             fmt::print("{:>5d}  {:<3}  {:>8.2f}  {:>10d}  {:>2d}  {:>7.3f}\n",
@@ -10497,11 +10578,10 @@ Vector GFNFF::calculateDgam(const Vector& qa_charges,
 std::vector<int> GFNFF::computeEtaCoordination(const std::vector<std::vector<int>>& neighbor_lists,
                                                const std::vector<std::vector<int>>& nbm) const
 {
-    using GFNFFParameters::metal_type;
     std::vector<int> itag(m_atomcount, 0);
 
     auto is_metal = [](int z) -> bool {
-        return (z >= 1 && z <= 86) && (metal_type[z - 1] != 0);
+        return (z >= 1 && z <= 86) && (PeriodicTable::getMetalType(z) != 0);
     };
 
     for (int i = 0; i < m_atomcount; ++i) {
@@ -10572,13 +10652,12 @@ int GFNFF::nnNearestNoM(int ii, const std::vector<std::vector<int>>& nb) const
      * Nov 2026 (A4c): bonded-pair distance formed here (plain; the topology geometry holds
      * intact molecules, see TopologyGeometryScope) instead of the dense N x N matrix.
      */
-    using GFNFFParameters::metal_type;
 
     double rmin = 1.0e42;
     int jmin = -1;
     for (int jj : nb[ii]) {
         const int z = m_atoms[jj];
-        if (z >= 1 && z <= 86 && metal_type[z - 1] != 0) continue;  // skip metals
+        if (z >= 1 && z <= 86 && PeriodicTable::getMetalType(z) != 0) continue;  // skip metals
         const double r = (m_geometry_bohr.row(ii) - m_geometry_bohr.row(jj)).norm();
         if (r < rmin) {
             rmin = r;
@@ -10611,7 +10690,6 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
      *
      * hyb codes: 0 = none/octahedral, 1 = sp, 2 = sp2, 3 = sp3, 5 = hypervalent.
      */
-    using GFNFFParameters::metal_type;
     using GFNFFParameters::periodic_group;
 
     // gen%linthr (gfnff_param.f90:713): "when is an angle close to linear"
@@ -10621,7 +10699,7 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
         return (z >= 1 && z <= 86) ? periodic_group[z - 1] : 0;
     };
     auto is_metal = [](int z) -> bool {
-        return (z >= 1 && z <= 86) && (metal_type[z - 1] != 0);
+        return (z >= 1 && z <= 86) && (PeriodicTable::getMetalType(z) != 0);
     };
     // Angle at vertex j between i and k (gfnff_helpers.f90:587 bangl), in degrees
     auto bangl_deg = [&](int i, int j, int k) -> double {
@@ -10859,7 +10937,7 @@ std::vector<double> GFNFF::computeMetallicCharacter() const
      * from GFNFFParameters::gfnff_cn_rcov_bohr() since Sep 2026 - this site used to apply
      * the CODATA-2018 constant while CNCalculator used the CODATA-1986 one (1.8897259886).
      */
-    using GFNFFParameters::gfnff_en;
+    using GFNFFParameters::en_gfnff;
 
     constexpr double kn = -7.5;
     constexpr double cnmax = 4.4;
@@ -10912,7 +10990,7 @@ std::vector<double> GFNFF::computeMetallicCharacter() const
 
         const double dum2 = (dlogdcn_i * self_sum).norm() + offdiag_norm_sum;
 
-        const double en = gfnff_en[zi - 1];
+        const double en = en_gfnff[zi - 1];
         const double en2 = en * en;
         const double en4 = en2 * en2;
         const double en8 = en4 * en4;
@@ -10933,12 +11011,11 @@ void GFNFF::buildNeighborListSet(GFNFFTopology& topo, std::vector<std::vector<in
      * MOR41 structures (the exception, ED07, is an agostic C-H...W contact that native
      * bonds and Fortran does not; the HC and metal filters below absorb it).
      */
-    using GFNFFParameters::metal_type;
     using GFNFFParameters::normcn;
     using GFNFFParameters::periodic_group;
 
     auto is_metal = [](int z) -> bool {
-        return (z >= 1 && z <= 86) && (metal_type[z - 1] != 0);
+        return (z >= 1 && z <= 86) && (PeriodicTable::getMetalType(z) != 0);
     };
     // gfnff_ini2.f90:387-392. periodic_group is NEGATIVE for the d-block, so every
     // transition metal lands in the "group <= 2" branch and gets hc_crit = 4.
@@ -10986,7 +11063,7 @@ void GFNFF::buildNeighborListSet(GFNFFTopology& topo, std::vector<std::vector<in
         const bool have_qa = (static_cast<int>(m_bond_qa.size()) == m_atomcount);
         auto qshift_of = [&](int a) {
             const int z = m_atoms[a];
-            const int mt = (z >= 1 && z <= 86) ? metal_type[z - 1] : 0;
+            const int mt = PeriodicTable::getMetalType(z);
             return have_qa ? m_bond_qa[a] * rqshrink * (mt > 0 ? 2.0 : 1.0) : 0.0;
         };
         const double ncn_i = (zi >= 1 && zi <= 86) ? static_cast<double>(normcn[zi - 1]) : 4.0;
@@ -11455,7 +11532,7 @@ static void revTMLigandDepth(std::vector<Bond>& bonds, const std::vector<int>& Z
 {
     auto tm = [&](int a) {
         const int z = (a >= 0 && a < static_cast<int>(Z.size())) ? Z[a] : 0;
-        return z >= 1 && z <= 86 && GFNFFParameters::metal_type[z - 1] == 2;
+        return z >= 1 && z <= 86 && PeriodicTable::getMetalType(z) == 2;   // Nov 24, 2026: one metal table (devel/methods 99c44bb2)
     };
     auto valid = [&](const Bond& b) { return b.i >= 0 && b.j >= 0 && b.i < natoms && b.j < natoms; };
     std::vector<int> par(natoms);
@@ -11688,7 +11765,7 @@ std::vector<Angle> GFNFF::generateAnglesNative(const TopologyInfo& topo_info) co
                     if (angle_params.force_constant < 1e-10) continue;
 
                     int z_center = m_atoms[center];
-                    if (z_center >= 1 && z_center <= 86 && GFNFFParameters::metal_type[z_center - 1] > 0) {
+                    if (z_center >= 1 && z_center <= 86 && PeriodicTable::getMetalType(z_center) > 0) {
                         if (current_angle * 180.0 / M_PI < 60.0) continue;
                     }
 
@@ -13268,7 +13345,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
     for (int i = 0; i < m_atomcount; ++i) {
         int z = m_atoms[i];
         if (z >= 1 && z <= 86) {
-            topo_info.is_metal[i] = (GFNFFParameters::metal_type[z - 1] > 0);
+            topo_info.is_metal[i] = (PeriodicTable::getMetalType(z) > 0);
         }
     }
 
@@ -14218,7 +14295,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         auto imetal_nonzero = [&](int a) -> bool {
             const int z = m_atoms[a];
             if (z < 1 || z > 86) return false;
-            if (GFNFFParameters::metal_type[z - 1] == 0) return false;
+            if (PeriodicTable::getMetalType(z) == 0) return false;
             const int grp = GFNFFParameters::periodic_group[z - 1];
             if (grp > 3 && a < static_cast<int>(topo_info.adjacency_list.size())
                 && static_cast<int>(topo_info.adjacency_list[a].size()) <= 4)
@@ -15015,6 +15092,8 @@ std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GF
         d4_input["d4_s9"] = 1.00;
         // Lever 3 Opt B: plumb the user-facing gfnff flag down to the generator.
         d4_input["d4_disp_half_contraction"] = m_parameters.value("disp_half_contraction", true);
+        // L1 (Nov 2026, Claude Generated): periodic cell-list CN of the generator, bitwise equal to the full pass.
+        d4_input["d4_cn_periodic_local"] = m_parameters.value("list_fast_rebuild", true);
         // Claude Generated (Sep 2026, Known Issue #35): with the per-step C6 refresh (dispersion_c6_update) the
         // Gaussian weights feed the ENERGY, not only dC6/dCN. The generator's CN-change cache
         // (d4_cn_cache_threshold, default 0.01) then lets C6 lag the geometry and jump when it
@@ -15426,6 +15505,15 @@ void GFNFF::configurePeriodicCell()
 }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED B3)
+// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3): see gfnff.h
+void GFNFF::setEwaldDeviceOps(curcuma::ewald::EwaldDeviceOps* dev)
+{
+    if (m_eeq_solver)
+        m_eeq_solver->setEwaldDeviceOps(dev);
+    if (m_workspace)
+        m_workspace->setEwaldDeviceOps(dev);
+}
+
 bool GFNFF::periodicEEQActive() const
 {
     return coulombEwaldActive() && m_eeq_solver && m_eeq_solver->periodicEwaldActive();
@@ -15452,6 +15540,17 @@ std::string GFNFF::virialUnavailableReason() const
 bool GFNFF::m_atm_enabled_for_virial_check() const
 {
     return m_parameters.value("dispersion_atm", false);
+}
+
+/// HB/XB search thresholds (Bohr^2) as the detection derives them: hbthr1, hbthr2 from hb_accuracy (gfnff_param.f90:553-554)
+/// or the direct overrides; the XB A-B list radius is hbthr2. Claude Generated (Nov 2026, HB-X).
+void GFNFF::hbSearchThresholds(double& thr1, double& thr2) const
+{
+    const double hb_acc = m_parameters.value("hb_accuracy", 0.1);
+    const double thr1_override = m_parameters.value("hb_thr1_bohr2", 0.0);
+    const double thr2_override = m_parameters.value("hb_thr2_bohr2", 0.0);
+    thr1 = (thr1_override > 0.0) ? thr1_override : (200.0 - std::log10(hb_acc) * 50.0);
+    thr2 = (thr2_override > 0.0) ? thr2_override : (400.0 - std::log10(hb_acc) * 50.0);
 }
 
 void GFNFF::setWantVirial(bool v)
@@ -16217,7 +16316,11 @@ bool GFNFF::calculateAlpeeq(TopologyInfo& topo_info) const
                 ff = 0.50;
             } else if (topo_info.is_metal[i]) {
                 // Metal elements
-                int imetal_val = GFNFFParameters::metal_type[z_i - 1];
+                int imetal_val = PeriodicTable::getMetalType(z_i);
+                // gfnff_ini.f90:234-235: Sn/Pb/Bi with CN <= 4 count as non-metals
+                if (i < static_cast<int>(topo_info.neighbor_lists.size())
+                    && static_cast<int>(topo_info.neighbor_lists[i].size()) <= 4 && group > 3)
+                    imetal_val = 0;
                 if (imetal_val == 2) {
                     // Transition metals
                     ff = -0.1;
@@ -17767,7 +17870,7 @@ bool GFNFF::fragSoftPairCounts(int i, int j) const
     for (int k : { i, j }) {
         const int z = m_atoms[k];
         if (z == 1) return false;
-        if (z >= 1 && z <= 86 && GFNFFParameters::metal_type[z - 1] != 0) return false;
+        if (z >= 1 && z <= 86 && PeriodicTable::getMetalType(z) != 0) return false;   // Nov 24, 2026: one metal table (devel/methods 99c44bb2)
     }
     return true;
 }

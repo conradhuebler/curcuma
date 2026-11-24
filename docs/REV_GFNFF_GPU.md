@@ -309,6 +309,8 @@ tested. Worktree `feature/gpu-cell-minimum-image` on d2f70edb; scripts, logs and
 
 ## 8. Box MD on the GPU: virial, NPT and the reciprocal Ewald sum (Nov 16, 2026)
 
+**Merge of Nov 24, 2026 (origin/devel/methods into revgfnff):** the device virial and the device Ewald of this section were replaced by the parallel devel/methods implementation (GPU_PERIODIC_GAPS A1 device virial, A2/S3 `-gfnff.gpu_ewald_device`, default true, which also covers the reciprocal sum); `-gfnff.gpu_ewald_recip` and its `k_ewald_*` kernels and host hooks are removed. The revgfnff device terms keep their virial inside the A1 framework (slot `VIR_OVER`, in-kernel virial of `k_repulsion_blend`, hbcoop/hbq slot block, host rev part). The numbers below were measured with the removed S1/S2a code; see docs/MERGE_DEVEL_METHODS_2026-11-24.md.
+
 🤖 AI-generated, ⚙️ machine-tested (CUDA, RTX 5080 shared with another job at 0-100 % load, machine load 3-8), not human
 production tested. Worktree `feature/gpu-box-md` on d56ea24e; scripts, logs and raw tables in the session scratchpad
 `gpu_box/` (`vircmp.py`, `fdvir.py`, `nptcmp.py`, `s2md.py`, `stepphase.py`, `mdtime.py`, `stufe_0.md` ... `BERICHT.md`).

@@ -356,6 +356,8 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
 
     const auto& topo_info = getCachedTopology();
     using namespace GFNFFParameters;
+    const bool inversion_sort_xtb = m_parameters.value("inversion_sort_xtb", true);
+    const bool inversion_debug = std::getenv("CURCUMA_GFNFF_INVDBG") != nullptr;
 
     // Claude Generated (Oct 2026): role assignment of the three neighbours, see the
     // PARAM inversion_role_rule in gfnff.h. "reference" (default) keeps the verbatim
@@ -421,6 +423,14 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
             });
         } else if (role_rule == RoleRule::Reference) {
             // Sort neighbors using exact Fortran ssort algorithm (gfnff_helpers.f90:267-289)
+            // Claude Generated (Nov 2026, docs/GFNFF_ORDER_DEPENDENCE.md): pprcht's ssort is a
+            // translation of xtb's goto version (gfnff_ini2.F90:1609) in which both
+            // `go to 120` / `go to 140` (= next iteration) became `exit`: the inner scan stops at
+            // the first larger distance and the outer loop stops as soon as one position needs
+            // no swap. Input (r1,r3,r2) therefore stays unsorted, so which neighbour becomes the
+            // apex j and which the out-of-plane atom l depends on the atom numbering. Default
+            // (since Nov 24, 2026) is xtb's selection sort (continue instead of break), which only
+            // depends on the order for exact ties; -gfnff.inversion_sort_xtb false reproduces pprcht.
             const int n = static_cast<int>(nb_list.size());
             std::vector<double> sdum(n);
             for (int m = 0; m < n; ++m) {
@@ -431,11 +441,17 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
                 int k = idx;
                 double pp = sdum[idx];
                 for (int j = ii; j < n; ++j) {
-                    if (sdum[j] > pp) break;
+                    if (sdum[j] > pp) {
+                        if (inversion_sort_xtb) continue;
+                        break;
+                    }
                     k = j;
                     pp = sdum[j];
                 }
-                if (k == idx) break;
+                if (k == idx) {
+                    if (inversion_sort_xtb) continue;
+                    break;
+                }
                 sdum[k] = sdum[idx];
                 sdum[idx] = pp;
                 std::swap(nb_list[idx], nb_list[k]);
@@ -500,6 +516,12 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
             inv.potential_type = 0;
         }
 
+        // Diagnostic (env CURCUMA_GFNFF_INVDBG, print only): one line per term, 1-based
+        // indices in the layout of the instrumented pprcht 'PPINV' line (centre, j, k, l).
+        if (inversion_debug) {
+            fmt::print("CURINV {:6d}{:6d}{:6d}{:6d}{:20.12f}{:20.12f}\n", i + 1, jj + 1, kk + 1, ll + 1,
+                       inv.omega0, inv.fc);
+        }
         if (role_rule == RoleRule::Orbit) {
             // Claude Generated (Oct 2026), option (b): the orbit average over all six role
             // assignments (jj, kk, ll) of the three neighbours. fc, omega0 and the potential

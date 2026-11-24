@@ -280,7 +280,7 @@ endif()
 add_test(NAME gfnff_frag_charge_selection COMMAND test_frag_charge_selection 20000)
 set_tests_properties(gfnff_frag_charge_selection PROPERTIES TIMEOUT 300 LABELS "gfnff;frag_charge")
 
-# Claude Generated (Oct 2026): -gpu backend vs EEQ solver names (rocm: auto/cholesky only; vulkan: all) - name logic, no device.
+# Claude Generated (Oct 2026): -gpu backend vs EEQ solver names (rocm: auto/cholesky/ppcg/sytrf; vulkan: all) - name logic, no device.
 add_executable(test_eeq_gpu_supports unit/test_eeq_gpu_supports.cpp)
 target_link_libraries(test_eeq_gpu_supports curcuma_core)
 if(USE_PCH)
@@ -649,6 +649,34 @@ endif()
 add_test(NAME gfnff_gpu_pbc_hybrid COMMAND test_gfnff_gpu_pbc_hybrid WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_pbc_hybrid PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
 
+# Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A1): atomic virial of the CUDA hybrid against the CPU per term, FD gate
+# under cell scaling, bitwise repeat, cell update, NPT smoke test (SimpleMD Berendsen CPU vs GPU). 77 without CUDA.
+add_executable(test_gfnff_gpu_pbc_virial unit/test_gfnff_gpu_pbc_virial.cpp)
+target_link_libraries(test_gfnff_gpu_pbc_virial curcuma_core test_molecule_registry)
+if(USE_CUDA)
+    target_link_libraries(test_gfnff_gpu_pbc_virial curcuma_cuda CUDA::cudart)
+    target_compile_definitions(test_gfnff_gpu_pbc_virial PRIVATE USE_CUDA)
+endif()
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_gpu_pbc_virial REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_gpu_pbc_virial COMMAND test_gfnff_gpu_pbc_virial WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_virial PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd" SKIP_RETURN_CODE 77)
+
+# Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3): device Ewald of the CUDA hybrid against the CPU and the host-Ewald
+# hybrid (charges, energy, gradient, virial), FD gates, bitwise repeat, fault-injected fallbacks. 77 without CUDA.
+add_executable(test_gfnff_gpu_pbc_ewald unit/test_gfnff_gpu_pbc_ewald.cpp)
+target_link_libraries(test_gfnff_gpu_pbc_ewald curcuma_core test_molecule_registry)
+if(USE_CUDA)
+    target_link_libraries(test_gfnff_gpu_pbc_ewald curcuma_cuda CUDA::cudart)
+    target_compile_definitions(test_gfnff_gpu_pbc_ewald PRIVATE USE_CUDA)
+endif()
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_gpu_pbc_ewald REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_gpu_pbc_ewald COMMAND test_gfnff_gpu_pbc_ewald WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_ewald PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+
 if(USE_CUDA)
 
     # Claude Generated (March 2026): GPU analytical vs numerical gradient test
@@ -791,6 +819,86 @@ if(USE_PCH)
 endif()
 add_test(NAME pbc_foundation COMMAND test_pbc_foundation WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_foundation PROPERTIES TIMEOUT 120 LABELS "pbc;gfnff")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-XTB P1): periodic classical terms of the native GFN1/GFN2
+# (CN, repulsion, halogen bond, D3/D4 image sums): vacuum limit, supercell, lattice shift, brute force,
+# dispersion gradient FD (docs/WP-PERIODIC-XTB.md)
+add_executable(test_pbc_xtb_classical unit/test_pbc_xtb_classical.cpp)
+target_link_libraries(test_pbc_xtb_classical curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_xtb_classical REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_xtb_classical COMMAND test_pbc_xtb_classical WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_xtb_classical PROPERTIES TIMEOUT 300 LABELS "pbc;xtb;sqm")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-XTB P2a): periodic native GFN1 energy against tblite 0.4.0
+# (water dimer in 8/10/12 A cubes, charges, refusals of gfn2 + cell and gradient + cell)
+add_executable(test_pbc_xtb_tblite unit/test_pbc_xtb_tblite.cpp)
+target_link_libraries(test_pbc_xtb_tblite curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_xtb_tblite REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_xtb_tblite COMMAND test_pbc_xtb_tblite WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_xtb_tblite PROPERTIES TIMEOUT 300 LABELS "pbc;xtb;sqm")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-XTB P3): finite-difference gate of the periodic gfn1/gfn2 gradient
+# (water dimer in 8 and 12 A cubes, Angstrom steps), force sum, GFN1 forces against tblite
+add_executable(test_pbc_xtb_gradient unit/test_pbc_xtb_gradient.cpp)
+target_link_libraries(test_pbc_xtb_gradient curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_xtb_gradient REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_xtb_gradient COMMAND test_pbc_xtb_gradient WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_xtb_gradient PROPERTIES TIMEOUT 600 LABELS "pbc;xtb;sqm")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-XTB P4): atomic virial of the periodic gfn1/gfn2 against central
+# differences of the energy under diagonal cell strains; gfn1 against tblite's sigma
+add_executable(test_pbc_xtb_virial unit/test_pbc_xtb_virial.cpp)
+target_link_libraries(test_pbc_xtb_virial curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_xtb_virial REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_xtb_virial COMMAND test_pbc_xtb_virial WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_xtb_virial PROPERTIES TIMEOUT 900 LABELS "pbc;xtb;sqm")
+
+# Claude Generated (Nov 2026, WP-PERIODIC-XTB G1): CPU vs -gpu cuda energy/gradient/virial of the periodic gfn1/gfn2
+# (host-built periodic matrices, device-resident SCF) and CUDA run-to-run bitwise; the plugin is loaded at run time
+# from CURCUMA_PLUGIN_DIR (build root); without plugin or device the test exits 77 (ctest SKIP, Nov 23, 2026)
+add_executable(test_pbc_xtb_gpu_parity unit/test_pbc_xtb_gpu_parity.cpp)
+target_link_libraries(test_pbc_xtb_gpu_parity curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_xtb_gpu_parity REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_xtb_gpu_parity COMMAND test_pbc_xtb_gpu_parity WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_xtb_gpu_parity PROPERTIES TIMEOUT 900 LABELS "pbc;xtb;sqm;gpu" RESOURCE_LOCK "gpu"
+    SKIP_RETURN_CODE 77 ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR}")
+
+# Claude Generated (Nov 23, 2026, GPU_PERIODIC_GAPS A4/A7): fault injection into every periodic CUDA device stage of
+# gfn1/gfn2 (CURCUMA_PBC_GPU_FAIL): the host fallback is counted (gpu_fallback, -gpu_strict exit 3) and gives the host
+# variant's energy/gradient/virial; exit 77 = SKIP without plugin or device
+add_executable(test_pbc_xtb_gpu_fallback unit/test_pbc_xtb_gpu_fallback.cpp)
+target_link_libraries(test_pbc_xtb_gpu_fallback curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_xtb_gpu_fallback REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_xtb_gpu_fallback COMMAND test_pbc_xtb_gpu_fallback WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_xtb_gpu_fallback PROPERTIES TIMEOUT 900 LABELS "pbc;xtb;sqm;gpu" RESOURCE_LOCK "gpu"
+    SKIP_RETURN_CODE 77 ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR}")
+
+# Claude Generated (Nov 23, 2026, GPU_PERIODIC_GAPS A6/A9): combinations with a cell. pbc_xtb_cell_refusals (any build):
+# spin polarisation, solvation, CPCM-X refused on CPU and -gpu cuda; -gpu rocm/vulkan + cell = error or counted CPU
+# fallback. pbc_xtb_gpu_combinations (CUDA): open shell and charged cell CPU vs CUDA, multi-GPU split refused; 77 = SKIP
+add_executable(test_pbc_xtb_combinations unit/test_pbc_xtb_combinations.cpp)
+target_link_libraries(test_pbc_xtb_combinations curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_xtb_combinations REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_xtb_cell_refusals COMMAND test_pbc_xtb_combinations refusals WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_xtb_cell_refusals PROPERTIES TIMEOUT 300 LABELS "pbc;xtb;sqm" RESOURCE_LOCK "gpu"
+    ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR};CURCUMA_TEST_CPCMX_DB=${CMAKE_CURRENT_SOURCE_DIR}/cli/sqm/21_cpcmx_solvation/cpcmx_db")
+add_test(NAME pbc_xtb_gpu_combinations COMMAND test_pbc_xtb_combinations cuda WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_xtb_gpu_combinations PROPERTIES TIMEOUT 900 LABELS "pbc;xtb;sqm;gpu" RESOURCE_LOCK "gpu"
+    SKIP_RETURN_CODE 77 ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR}")
 
 # Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A2): periodic coordination number (value and
 # derivative), periodic SpatialCellList. Tests the CN only; the energy terms have no minimum image yet.
@@ -960,6 +1068,16 @@ if(USE_PCH)
 endif()
 add_test(NAME pbc_npt_cell_update COMMAND test_pbc_npt WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_npt_cell_update PROPERTIES TIMEOUT 600 LABELS "pbc;simplemd;gfnff;ewald")
+
+# Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A3): pressure terms of the sharp GFN-FF radii (HB/XB, D4, repulsion):
+# per-term consistency in ctest; with --xyz FRAME --strain --hb f1,f2 the crossing-term and radius analysis.
+add_executable(test_pbc_pressure_cutoffs unit/test_pbc_pressure_cutoffs.cpp)
+target_link_libraries(test_pbc_pressure_cutoffs curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_pressure_cutoffs REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_pressure_cutoffs COMMAND test_pbc_pressure_cutoffs WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_pressure_cutoffs PROPERTIES TIMEOUT 600 LABELS "pbc;gfnff;ewald")
 # N2: NPT ideal gas (64 Ne, CSVR 300 K): crescale <V> = (N+1) kT/P0 with relative variance 1/(N+1), berendsen
 # <V> = (dof/3) kT/P0 with suppressed fluctuations; 200 ps each (~60 s), block statistics
 add_executable(test_pbc_npt_idealgas unit/test_pbc_npt_idealgas.cpp)
@@ -1047,7 +1165,7 @@ if(USE_PCH)
     target_precompile_headers(test_pbc_gpu_guard REUSE_FROM curcuma_core)
 endif()
 add_test(NAME pbc_gpu_guard COMMAND test_pbc_gpu_guard WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-set_tests_properties(pbc_gpu_guard PROPERTIES TIMEOUT 120 LABELS "pbc;gfnff;gpu")
+set_tests_properties(pbc_gpu_guard PROPERTIES TIMEOUT 120 LABELS "pbc;gfnff;gpu" RESOURCE_LOCK "gpu")
 
 # GPU plugin ABI version check (S0, gpu_plugin_abi.h) - Claude Generated (Nov 2026). Runs without a GPU: stand-in
 # plugins (no GPU code) without the version symbol, with a wrong and with the right version, and with a wrong Eigen
@@ -1359,6 +1477,15 @@ if(Python3_Interpreter_FOUND)
                      $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR})
     set_tests_properties(gfnff_xb_gradient_fd PROPERTIES TIMEOUT 300 LABELS "gfnff")
 
+    # Claude Generated (Nov 2026): GFN-FF terms under atom renumbering; default (xtb inversion sort since
+    # Nov 24, 2026) keeps only the Coulomb spread (dgam piadr index cutoff, both references),
+    # -gfnff.inversion_sort_xtb false must still show the pprcht inversion spread; docs/GFNFF_ORDER_DEPENDENCE.md.
+    add_test(NAME gfnff_order_invariance
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_order_invariance.py
+                     $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR})
+    set_tests_properties(gfnff_order_invariance PROPERTIES TIMEOUT 300 LABELS "gfnff")
+
     # Claude Generated (Oct 2026): fused D4 pair C6 (-gfnff.disp_c6_fused, default on) is bit-identical to the
     # stored per-pair path: -sp gradient files and 20-step MD (also with d4_cn_cache_threshold); docs/GFNFF_STATUS.md.
     add_test(NAME gfnff_d4_fused_c6
@@ -1373,6 +1500,33 @@ if(Python3_Interpreter_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_ppcg_guards.py
                      $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR})
     set_tests_properties(gfnff_eeq_ppcg_guards PROPERTIES TIMEOUT 600 LABELS "gfnff;eeq")
+    # Claude Generated (Nov 2026): EEQ solver sytrf (dsytrf + dsytrs on the augmented matrix, the solve of the Fortran
+    # reference) against cholesky on the CPU: energy 1e-10 Eh, Phase-1/Phase-2 and MD charges 1e-10 e; docs/EEQ_SOLVER_CONTROL.md.
+    add_test(NAME eeq_sytrf_cpu
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_sytrf.py
+                     $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR} cpu)
+    set_tests_properties(eeq_sytrf_cpu PROPERTIES TIMEOUT 600 LABELS "gfnff;eeq")
+    if(USE_CUDA)
+        # CUDA sytrf (cusolverDnDsytrf + Xsytrs) against the CPU sytrf: MD charges 1e-9 e, no GPU fallback.
+        # Skipped (77) without the plugin or a CUDA device.
+        add_test(NAME eeq_sytrf_cuda
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_sytrf.py
+                         $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR} cuda)
+        set_tests_properties(eeq_sytrf_cuda
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff;eeq;gpu;cuda" SKIP_RETURN_CODE 77)
+    endif()
+    if(USE_ROCM)
+        # ROCm sytrf (device rocsolver_dsytrf, host dsytrs) against the CPU sytrf: MD charges 1e-9 e, no GPU fallback.
+        # Skipped (77) without the plugin or a HIP device.
+        add_test(NAME eeq_sytrf_rocm
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_sytrf.py
+                         $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR} rocm)
+        set_tests_properties(eeq_sytrf_rocm
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff;eeq;gpu;rocm" SKIP_RETURN_CODE 77)
+    endif()
 
     # Claude Generated (Oct 2026): -lbfgs_max_atom_step (per-atom step cap of the lbfgspp optimiser);
     # default off = bit-identical; docs/LBFGS_ATOM_STEP_CAP.md.

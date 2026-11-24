@@ -41,6 +41,8 @@
 // 5 = Nov 2026, S-HB (FFWorkspace gained m_hb_scale, the diagnostic hb_scale factor);
 // 6 = Nov 2026, V-LRC (FFVirialComponents gained tail_lrc; FFWorkspace gained m_disp_tail_e6/e8/lrc; GFNFF m_pressure_lrc);
 // 7 = Nov 2026, T-SCALE (FFWorkspace gained m_repulsion_scale, m_dispersion_scale, m_coulomb_scale, the term-scale factors);
+// Numbers 8 to 21 were used on branch revgfnff and 8 to 28 on devel/methods in parallel; both histories are kept below.
+// revgfnff branch:
 // 8 = Nov 2026, HB-COOP (FFWorkspace gained m_hb_coop and the hb_cooperativity count lists; FFEnergyComponents hbond_coop);
 // 9 = Nov 2026, gpu_box S1 (FFWorkspace::evaluateEwaldCoulomb gained the virial output, FFWorkspace::setHybridVirial; the
 //     GPU hybrid now feeds the host virial that SimpleMD reads, and SimpleMD lets the barostat run on that path).
@@ -64,13 +66,48 @@
 //     rev_frag_soft_charge and react_frag_charge_ensemble of Nov 20 changed sizeof(GFNFF) without a raise; Claude Generated).
 // 20 = Nov 21, 2026, rev_metal_form_guard (GFNFF gained m_rev_metal_form_guard, m_rev_metal_form_order,
 //     m_rev_metal_revert_order, m_react_scan_suspended, m_react_fd_done; Claude Generated).
+// devel/methods branch:
+// 8 = Nov 2026, WP-PERIODIC-XTB P4/G1 (ComputationalMethod gained the virtual xtbInstance(); XTB gained m_pbc_device_scf,
+//     m_want_virial, m_virial_valid, m_virial, m_disp_virial, m_pbc_mp_tblite_factors; XTB is shared with the xTB GPU
+//     wrappers compiled into the plugins).
+// 9 = Nov 2026, WP-PERIODIC-XTB G4a (GpuScfBackend gained the virtual dispersionATMPeriodic; the backend vtable is
+//     called by XTB in the executable and implemented in the plugin).
+// 10 = Nov 2026, WP-PERIODIC-XTB G3 (GpuScfBackend gained the virtual multipoleMatricesPeriodic).
+// 11 = Nov 2026, WP-PERIODIC-XTB G5a (GpuScfBackend gained the virtual multipoleGradientPeriodic).
+// 12 = Nov 2026, WP-PERIODIC-XTB G4b (GpuScfBackend gained beginDispersionImages/dispersionDedqPeriodic; XTB gained
+//      m_pbc_d4_dev_ready).
+// 13 = Nov 2026, WP-PERIODIC-XTB G2/G5b/G5c/G5d (GpuScfBackend gained the virtuals ewaldGammaPeriodic,
+//      energyWeightedDensity, cnChainGradientPeriodic and repulsionPeriodic; XTB gained m_pbc_dev_wfn).
+// 14 = Nov 2026, WP-PERIODIC-XTB G1b (GpuScfBackend::beginComputedPeriodic; XTB gained m_pbc_sx_deferred).
+// 15 = Nov 2026, WP-PERIODIC-XTB G1c (GpuScfBackend::setHostLoopPseudo).
+// 16 = Nov 2026, WP-PERIODIC-XTB E1 (GpuScfBackend::setHostLoopDensityComplement).
+// 17 = Nov 2026, WP-PERIODIC-XTB C1 (GpuScfBackend::d4CnFoldPeriodic).
+// 18 = Nov 2026, WP-PERIODIC-XTB H1 (GpuScfBackend::h0PulayGradientPeriodic).
+// 19 = Nov 2026, WP-PERIODIC-XTB H2/H3 (GpuScfBackend::ewaldGradientPeriodic, koGradientPeriodic, cnPeriodic).
+// 20 = Nov 2026, WP-PERIODIC-XTB H4 (GpuScfBackend::d3DispersionPeriodic).
+// 21 = Nov 2026, WP-PERIODIC-XTB H5 (GpuScfBackend::d4PairsPeriodic).
+// 22 = Nov 2026, WP-PERIODIC-XTB R2-R4 (GpuScfBackend::beginPotentialPeriodic, downloadConvergedPotentials).
+// 23 = Nov 2026, WP-PERIODIC-XTB R5 (GpuScfBackend::periodicGammaResident).
+// 24 = Nov 2026, WP-PERIODIC-XTB A1r/B1 (GpuScfBackend::setEigenRefinement, d4CovalentCnPeriodic).
+// 25 = Nov 2026, merge of spin polarisation on CUDA (GpuScfBackend spin loop, finalizeSpin) and the EEQ sytrf solver
+//      (Core symbol EEQSolver::hostSytrsUpper, EEQSolveMethod::Sytrf before Auto).
+// 26 = Nov 2026, GPU_PERIODIC_GAPS A1: GFN-FF device virial (core symbol FFWorkspace::setHybridVirial;
+//      FFWorkspace::evaluateEwaldCoulomb now also fills the Ewald virial; GFNFFGpuMethodImpl gained members).
+// 27 = Nov 2026, GPU_PERIODIC_GAPS A2/S3: device Ewald of the GFN-FF hybrid (new interface curcuma::ewald::EwaldDeviceOps
+//      implemented in the plugin and called by the core; EEQSolver and FFWorkspace gained m_ewald_device; core symbol
+//      GFNFF::setEwaldDeviceOps; GFNFFGpuMethodImpl gained m_ewald_device).
+// 28 = Nov 2026, HB-X (branch feature/gfnff-pressure-crossing): HB/XB crossing estimator of the pressure
+//      (FFVirialComponents gained hb_crossing, xb_crossing; FFWorkspace and FFWorkspaceGPU gained m_hb_cross_*;
+//      GFNFF gained m_pressure_hb_crossing, m_pressure_crossing_shell; core symbol GFNFF::hbSearchThresholds).
+// 29 = Nov 24, 2026, merge of devel/methods (ABI 28) into revgfnff (ABI 21): the struct and vtable changes of both
+//      lines above meet in one binary, so the number is raised past both (Claude Generated).
 
 #pragma once
 
 // 21 = Nov 24, 2026, react_frag_max_variants / react_frag_variant_limit (GFNFF gained m_react_frag_max_variants,
 //     m_react_frag_variant_limit, m_frag_step, m_frag_variants_released, m_frag_warned_variants; FragVariant last_used,
 //     in_use; Claude Generated).
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 21
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 29
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

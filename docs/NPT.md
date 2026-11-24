@@ -7,7 +7,8 @@ Work-package record with every measurement: [WP-PERIODIC-NONBONDED.md](WP-PERIOD
 
 `-md` with a unit cell (`unitcell a b c [alpha beta gamma]` in the XYZ comment line; angles 90 when omitted) and the
 periodic native CPU GFN-FF energy (`-method gfnff`, `coulomb_ewald` default) can couple the volume to a target
-pressure. Every `pcoupl_interval` steps the cell edges and **every atom position** are scaled by the same factor mu
+pressure (since Nov 23, 2026 also the GFN-FF CUDA hybrid, `-gpu cuda -gfnff.gpu_periodic true`; WP-PERIODIC-NONBONDED
+A1-GPU). Every `pcoupl_interval` steps the cell edges and **every atom position** are scaled by the same factor mu
 (atomic scaling, consistent with the atomic virial of N1); the pressure used is the full instantaneous pressure of the
 step just finished, `P = (2 Ekin + tr Xi) / (3 V)`. Isotropic only; cubic and orthorhombic cells (scaled uniformly).
 
@@ -19,6 +20,8 @@ step just finished, `P = (2 Ekin + tr Xi) / (3 V)`. Isotropic only; cubic and or
 | `compressibility` | 4.5e-5 1/bar | isothermal compressibility beta (water at 300 K); sets the coupling strength, not the result |
 | `pcoupl_interval` | 10 | the barostat acts every N steps with the time step N dt |
 | `gfnff.pressure_lrc` | true | add the long-range correction of the D4 pairs crossing the evaluation radius to the pressure (below) |
+| `gfnff.pressure_hb_crossing` | true | add the crossing term of the HB/XB search radii to the pressure (below; false: pressure before Nov 23, 2026) |
+| `gfnff.pressure_crossing_shell` | 0.03 | shell width (relative to the radius) of its estimator |
 
 A barostat switches `compute_pressure` on: the status line gains `P`, `<P>` (bar), `V` (A^3), `rho` (g/cm^3) and `L`
 (shortest cell edge, A); the restart files carry `cell` (9 numbers, A), the barostat parameters, the step counter of
@@ -46,6 +49,18 @@ tests: [WP-PERIODIC-NONBONDED.md](WP-PERIODIC-NONBONDED.md) section V-LRC.
 the old estimator: their pressure is too high by the amounts above, and their NPT densities are too low by about
 0.32 / 0.15 / 0.07 / 0.04 % (432 / 864 / 1728 / 3456 waters; linear estimate with kappa_T = 4.5e-5 /bar from the cutoff
 scan, not an NPT rerun). Droplet runs without a cell are not affected.
+
+## Pressure: crossing term of the HB/XB search radii (HB-X, Nov 23, 2026)
+
+A3-P measured the term of the H-bond triples that cross the sharp search radii under a volume change (-31 to -38 bar
+on water, missing from the fixed-list virial). With `pressure_hb_crossing true` (default) `P`, `<P>` and the barostat
+contain a statistical estimate of it (virial components `hb_crossing`, `xb_crossing`: triples in a shell inside the
+radius, energy density extrapolated linearly to the radius); `false` gives the earlier pressure bitwise. Energies and
+forces are not affected; CPU and the CUDA hybrid. Water, n = 15 frames: estimate -30.6 bar, residual against the
+re-derived-list strain slope -0.15 +- 0.79 bar. **Behaviour change**: the reported P of a water box is about 31 bar
+lower than with earlier binaries; NPT runs made before (all of Nov 2026) have densities about 0.2 % too low (rough
+linear estimate, kappa_T ~6e-5 /bar, no NPT rerun). Derivation and tests: [WP-PERIODIC-NONBONDED.md](WP-PERIODIC-NONBONDED.md)
+section HB-X. Still not in P: repulsion and CN crossing parts (below 1.5 bar), the |E_HB| candidate filter (about 0.1 bar).
 
 ## Equations (`SimpleMD::applyBarostat`, the code comment carries the derivation)
 
@@ -95,9 +110,10 @@ and limits in [REV_GFNFF_GPU.md](REV_GFNFF_GPU.md) section 8. Any other `-gpu` p
 
 ## Refused
 
-RATTLE (constraint virial not implemented), `cleanenergy`, `-gpu` outside the periodic GPU hybrid (no periodic
-energy), FP32 mixed-precision GPU kernels and plain-gfnff cation terms on the GPU (no device virial: the first pressure
-read stops with "no atomic virial"), wall potentials (they do not scale), a non-periodic energy or no cell, `frag_charge_model ensemble`
+RATTLE (constraint virial not implemented), `cleanenergy`, `-gpu` except the GFN-FF CUDA hybrid (`-gpu cuda
+-gfnff.gpu_periodic true`, gfnff and revgfnff, accepted since Nov 23, 2026, WP-PERIODIC-NONBONDED A1-GPU) and native
+gfn1/gfn2 on CUDA, plain-gfnff cation terms on the GPU (no device virial: the first pressure read stops with "no atomic
+virial"), wall potentials (they do not scale), a non-periodic energy or no cell, `frag_charge_model ensemble`
 with a net charge, an implicit solvent, `dispersion_atm`. `crescale` without a thermostat runs with a warning (NVE +
 barostat is not an ensemble).
 
@@ -107,3 +123,9 @@ Real production NPT of a liquid (only 2 ps on the 432-water box, started from a 
 is not equilibrated), anisotropic cells under strain (uniform scaling only), the reactive topology mode with a
 barostat (the scan is forced at every cell change, not run), charged boxes, restart files with RATTLE, more than 1296
 atoms with a barostat. Human production testing pending.
+
+## Moved from TODO.md (Nov 23, 2026)
+
+Verbatim TODO.md entries (German) shortened there to <= 600 characters; status as of the date in each entry.
+
+- **Barostat / NPT (N2, 2026-11-05) und Virial (N1):** `-barostat berendsen|crescale` mit `GFNFF::updateCell` (CPU, isotrop) ist da (ctests `pbc_npt_*`, [docs/NPT.md](docs/NPT.md)); offen: (a) C-rescale-Gleichungen gegen den Originaltext pruefen (aus Auftrag/Gedaechtnis, eine Websuche ohne Treffer; Idealgas-Test stimmt mit N_eff = dof/3 + 1), (b) Virial der RATTLE-Zwangskraefte (mit `-rattle` abgelehnt; NPT-Produktion laeuft daher ohne Constraints), (c) Virial/Zellupdate im CUDA-Hybrid seit A1 (2026-11-23), keiner fuer `frag_charge_model ensemble`, ALPB, ATM, (d) molekularer Virial (COM-Korrektur) nicht berechnet, (e) Plugin-ABI 4: CUDA-Plugin muss neu gebaut werden (hier nicht gebaut), (f) Zelle in der Trajektorien-Kommentarzeile nur mit Barostat (ohne Barostat bleibt die Trajektorie md5-gleich zu N1; Entscheidung des Betreibers, ob jede periodische MD sie schreiben soll), (g) Paarlisten werden bei jeder Zellaenderung neu gebaut (kein Verlet-Argument fuer ein geaendertes Gitter; Mehraufwand gemessen in N2), (h) anisotrope/semi-isotrope Kopplung nicht implementiert. [docs/WP-PERIODIC-NONBONDED.md](docs/WP-PERIODIC-NONBONDED.md) N1/N2.

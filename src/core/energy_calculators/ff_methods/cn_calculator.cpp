@@ -6,6 +6,7 @@
  */
 
 #include "src/core/units.h"
+#include "src/core/element_tables.h"
 #include "cn_calculator.h"
 #include "gfnff_par.h"  // gfnff_cn_rcov_bohr: the one CN radius source (Sep 2026)
 #include "src/core/curcuma_logger.h"
@@ -26,22 +27,8 @@
 // Reference: gfnff_param.f90:381-405 (covalentRadD3 base values before *aatoau*4/3 scaling)
 // Used for D3 CN calculation (with 4/3 scaling applied in calculateGFNFFCN)
 // Claude Generated (Feb 16, 2026): Extended from 18 to 86 elements to fix Z>18 CN=0 bug
-const std::vector<double> CNCalculator::COVALENT_RADII = {
-    0.32, 0.46,                                                 // H, He
-    1.20, 0.94, 0.77, 0.75, 0.71, 0.63, 0.64, 0.67,           // Li-Ne
-    1.40, 1.25, 1.13, 1.04, 1.10, 1.02, 0.99, 0.96,           // Na-Ar
-    1.76, 1.54,                                                 // K, Ca
-    1.33, 1.22, 1.21, 1.10, 1.07, 1.04, 1.00, 0.99, 1.01, 1.09, // Sc-Zn
-    1.12, 1.09, 1.15, 1.10, 1.14, 1.17,                        // Ga-Kr
-    1.89, 1.67,                                                 // Rb, Sr
-    1.47, 1.39, 1.32, 1.24, 1.15, 1.13, 1.13, 1.08, 1.15, 1.23, // Y-Cd
-    1.28, 1.26, 1.26, 1.23, 1.32, 1.31,                        // In-Xe
-    2.09, 1.76,                                                 // Cs, Ba
-    1.62, 1.47, 1.58, 1.57, 1.56, 1.55, 1.51,                  // La-Eu
-    1.52, 1.51, 1.50, 1.49, 1.49, 1.48, 1.53,                  // Gd-Yb
-    1.46, 1.37, 1.31, 1.23, 1.18, 1.16, 1.11, 1.12, 1.13, 1.32, // Lu-Hg
-    1.30, 1.30, 1.36, 1.31, 1.38, 1.42                         // Tl-Rn
-};
+const std::vector<double> CNCalculator::COVALENT_RADII(std::begin(CurcumaElements::COVALENT_RAD_2009_ANGSTROM),
+                                                          std::end(CurcumaElements::COVALENT_RAD_2009_ANGSTROM));
 
 std::vector<double> CNCalculator::calculateD3CN(
     const std::vector<int>& atoms,
@@ -185,6 +172,69 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
     }
 
     return cn_values;
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED L1): see the header. The statements inside the
+// row loop are those of calculateGFNFFCN above (periodic branch), in the same order.
+bool CNCalculator::calculateGFNFFCNPeriodicLocal(
+    const std::vector<int>& atoms,
+    const Eigen::MatrixXd& geometry_bohr,
+    double threshold,
+    double kn,
+    double cnmax,
+    const PBCUtils::OrthoCell& cell,
+    std::vector<double>& cn_values)
+{
+    if (!cell.active)
+        return false;
+    // Skipped pairs have dr = (r - rc)/rc >= 1 (r >= 2 rc, up to rounding: dr > 0.99), so
+    // kn*dr <= -6 needs kn <= -6/0.99; GFN-FF uses kn = -7.5.
+    if (!(kn <= -6.1))
+        return false;
+    const int natoms = static_cast<int>(atoms.size());
+    std::vector<double> rcov_bohr(natoms, 0.0);
+    double rcov_max = 0.0;
+    for (int i = 0; i < natoms; ++i) {
+        rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(atoms[i]);
+        rcov_max = std::max(rcov_max, rcov_bohr[i]);
+    }
+    const double visit = 2.0 * (2.0 * rcov_max);   // 2 x largest rcov_i + rcov_j
+    if (natoms == 0 || !(visit > 0.0) || visit * visit >= threshold || 2.0 * visit >= cell.minLength())
+        return false;
+
+    SpatialCellList cells;
+    cells.build(geometry_bohr, visit, cell);
+    const double visit_sq = visit * visit;
+    cn_values.assign(natoms, 0.0);
+
+    #pragma omp parallel for schedule(dynamic, 32)
+    for (int i = 0; i < natoms; ++i) {
+        if (rcov_bohr[i] == 0.0) continue;  // Skip unknown elements (as the full pass)
+        std::vector<int> nb;
+        cells.forEachNeighbor(i, visit_sq, [&](int j, double) { nb.push_back(j); });
+        std::sort(nb.begin(), nb.end());
+        nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+
+        double cn_raw = 0.0;
+        Eigen::Vector3d pos_i = geometry_bohr.row(i);
+        for (int j : nb) {
+            if (i == j) continue;
+            if (rcov_bohr[j] == 0.0) continue;
+            double dx = pos_i(0) - geometry_bohr(j, 0);
+            double dy = pos_i(1) - geometry_bohr(j, 1);
+            double dz = pos_i(2) - geometry_bohr(j, 2);
+            PBCUtils::applyMinimumImageOrtho(cell, dx, dy, dz);
+            double distance_sq = dx * dx + dy * dy + dz * dz;
+            if (distance_sq > threshold) continue;
+
+            double distance = std::sqrt(distance_sq);
+            double rcov_ij = rcov_bohr[i] + rcov_bohr[j];
+            double dr = (distance - rcov_ij) / rcov_ij;
+            cn_raw += 0.5 * (1.0 + curcuma_erf(kn * dr));
+        }
+        cn_values[i] = curcuma_log(1.0 + curcuma_exp(cnmax)) - curcuma_log(1.0 + curcuma_exp(cnmax - cn_raw));
+    }
+    return true;
 }
 
 double CNCalculator::getCovalentRadius(int atomic_number)

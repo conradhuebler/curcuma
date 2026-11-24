@@ -644,6 +644,7 @@ struct HBDetectDev {
     int ab_cap = 0;
     CudaBuffer<long long> key;
     int cap = 0;
+    CudaBuffer<int>    hnb_cnt, hnb_off, hnb_idx;   ///< L1 (Nov 2026): hydrogens near each AB atom (k_hb_hnb)
 };
 
 struct FFWorkspaceGPUImpl {
@@ -677,15 +678,6 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<double> d_charges;   ///< [N] EEQ charges
     CudaBuffer<double> d_cn;        ///< [N] D3 coordination numbers
     CudaBuffer<double> d_topo_charges; ///< [N] topology charges (for BATM)
-    CudaBuffer<double> d_grad;      ///< [N*3] gradient output (atomicAdd)
-    CudaBuffer<double> d_dEdcn;     ///< [N] bond dE/dCN (atomicAdd)
-    CudaBuffer<double> d_host_dEdcn; ///< [N] Nov 2026: dE/dCN of the host bond term (revgfnff hybrid, setHostDEdcn), doubles
-    CudaBuffer<double> d_rev_rcov, d_rev_fat; ///< [N] Nov 2026 (M3): RevSettings::rcov / fat for k_repulsion_blend (setRepulsionBlend)
-    // Nov 17, 2026 (M2): rev-gfnff E_over on the device (setOverCoordination / setOverCoordValence, k_rev_over_*), [N] each
-    CudaBuffer<double> d_over_p, d_over_val;          ///< per-atom prefactor p_Z (Eh) and valence val_i
-    CudaBuffer<double> d_over_sum, d_over_s;          ///< bo_sum_i and (partner weight) s_i: fixed point, then doubles
-    CudaBuffer<double> d_over_g, d_over_dg;           ///< partner weight g_i, dg_i/dbo_sum_i (rev_over_partner_weight)
-    CudaBuffer<double> d_over_dEdsum, d_over_A;       ///< dE/ds_i; A_m (partner weight): fixed point, then doubles
     // Nov 17, 2026 (M4): hbcoop/hbq candidates (FFWorkspace::exportRevHBCandidates), per-step bond factors of the
     // triple kernel, CSR by donor A / acceptor B over the candidates, and an own fixed-point slot block:
     // [0] E_hbcoop, [1] E_hbq, [2..10] virial hbcoop, [11..19] virial hbq (zeroed, converted and downloaded with the step)
@@ -701,6 +693,15 @@ struct FFWorkspaceGPUImpl {
     static constexpr int REVHB_SLOTS = 20;
     CudaBuffer<double> d_revhb_slots;
     double*            h_revhb_slots = nullptr;   ///< pinned [REVHB_SLOTS]
+    CudaBuffer<double> d_grad;      ///< [N*3] gradient output (atomicAdd)
+    CudaBuffer<double> d_dEdcn;     ///< [N] bond dE/dCN (atomicAdd)
+    CudaBuffer<double> d_host_dEdcn; ///< [N] Nov 2026: dE/dCN of the host bond term (revgfnff hybrid, setHostDEdcn), doubles
+    CudaBuffer<double> d_rev_rcov, d_rev_fat; ///< [N] Nov 2026 (M3): RevSettings::rcov / fat for k_repulsion_blend (setRepulsionBlend)
+    // Nov 17, 2026 (M2): rev-gfnff E_over on the device (setOverCoordination / setOverCoordValence, k_rev_over_*), [N] each
+    CudaBuffer<double> d_over_p, d_over_val;          ///< per-atom prefactor p_Z (Eh) and valence val_i
+    CudaBuffer<double> d_over_sum, d_over_s;          ///< bo_sum_i and (partner weight) s_i: fixed point, then doubles
+    CudaBuffer<double> d_over_g, d_over_dg;           ///< partner weight g_i, dg_i/dbo_sum_i (rev_over_partner_weight)
+    CudaBuffer<double> d_over_dEdsum, d_over_A;       ///< dE/ds_i; A_m (partner weight): fixed point, then doubles
     CudaBuffer<double> d_dlogdcn;  ///< [N] logistic squashing factor for CN chain-rule
     CudaBuffer<double> d_energy;    ///< [1] total GPU energy (atomicAdd)
 
@@ -836,6 +837,7 @@ struct FFWorkspaceGPUImpl {
     RefCoordSoA ref_coords;  ///< Reference geometry SoA (rx[N], ry[N], rz[N]) — Phase 10, March 2026
     CudaBuffer<int>    d_disp_flag;       ///< [1] exceeded flag for displacement check
     RefCoordSoA        cn_ref_coords;     ///< K1 (Oct 2026): geometry of the last CN pair-list build
+    CudaBuffer<double> d_disp_zeta_atom;  ///< L1 (Nov 2026): [N] per-atom D4 charge scaling (k_disp_atom_zeta)
     CudaBuffer<int>    d_cn_disp_flag;    ///< K1 (Oct 2026): [1] flag for cnPairListStale()
 
     // GPU CN computation buffers (Phase 1: GPU migration)
@@ -860,27 +862,11 @@ struct FFWorkspaceGPUImpl {
         E_ANGLE = 5, E_DIHED = 6, E_INV = 7, E_STORS = 8, E_BATM = 9,
         E_ATM = 10, E_XBOND = 11, E_HBOND = 12, E_COUL_SELF = 13,
         E_DISP_TAIL = 14,   ///< Nov 2026 (S1): homogeneous D4 tail (periodic cell only)
-        E_DISP_TAIL8 = 15,  ///< gpu_box S1 (Nov 2026): its C8 part alone, only while the virial is requested
-        // gpu_box S1 (Nov 2026): atomic virial, 9 fixed-point slots (row-major Xi_ab) per group below, from VIR_BASE.
-        // Zeroed, converted (GFNFF_FIX_ENERGY) and downloaded with the energy slots, so no extra transfer or kernel.
-        VIR_BASE = 16,
-        // Nov 17, 2026 (M2): rev-gfnff E_over (k_rev_over_atoms) after the 13 virial blocks (VG_OVER is the 13th)
-        E_OVER = 16 + 9 * 13,
-        N_ENERGY_SLOTS = 16 + 9 * 13 + 1
+        E_OVER = 15,        ///< Nov 17, 2026 (revgfnff M2): rev-gfnff E_over (k_rev_over_atoms)
+        N_ENERGY_SLOTS = 16
     };
-    enum VirialGroup {   ///< gpu_box S1: one 9-slot block per device term (FFWorkspaceGPU::deviceVirial())
-        VG_BOND = 0, VG_HBALPHA = 1, VG_ANGLE = 2, VG_DIHED = 3, VG_INV = 4, VG_STORS = 5,
-        VG_DISP = 6, VG_REP = 7, VG_HBOND = 8, VG_XBOND = 9, VG_BATM = 10, VG_CN = 11,
-        VG_OVER = 12,    ///< Nov 17, 2026 (M2): rev-gfnff E_over pair gradient
-        N_VG = 13
-    };
-    bool virial_step = false;   ///< gpu_box S1: the VIRIAL kernels run in this call (set in prepareAndLaunchChargeIndependent)
-    // gpu_box S2a (Nov 2026): device reciprocal Ewald sum (FFWorkspaceGPU::setEwaldReciprocal), own stream
-    cudaStream_t       ew_stream = nullptr;
-    cudaEvent_t        ew_geom_ev = nullptr;
-    CudaBuffer<int>    d_ew_kn;
-    CudaBuffer<double> d_ew_kk, d_ew_kw, d_ew_tab, d_ew_S, d_ew_part, d_ew_out, d_ew_q, d_ew_red;
     CudaBuffer<double> d_energies;      ///< [N_ENERGY_SLOTS] all per-term energies
+    CudaBuffer<double> d_virial;        ///< A1 (Nov 2026): [GFNFF_VIR_BUFFER] fixed-point virial slots (gfnff_kernels.cuh)
 
     // Nov 2026 (S1): homogeneous D4 tail (setDispersionTail): per-atom element slot, per-slot tables, W[K*MAX_REF]
     bool               tail_active = false;
@@ -1484,6 +1470,7 @@ FFWorkspaceGPU::FFWorkspaceGPU(const GFNFFParameterSet& params,
 
     // Per-term energy accumulators — single contiguous buffer
     m_impl->d_energies.alloc(FFWorkspaceGPUImpl::N_ENERGY_SLOTS);
+    m_impl->d_virial.alloc(GFNFF_VIR_BUFFER);   // A1: 81 + 1 doubles, used only with setWantVirial(true)
 
     // dEdcn snapshot — always needed: dEdcnTotal() is public API (Coulomb chain-rule)
     m_impl->d_dEdcn_snapshot.alloc(natoms);
@@ -1653,8 +1640,6 @@ FFWorkspaceGPU::~FFWorkspaceGPU()
         if (m_impl->h_revhb_dbuf)  cudaFreeHost(m_impl->h_revhb_dbuf);
         if (m_impl->h_revhb_slots) cudaFreeHost(m_impl->h_revhb_slots);
 
-        if (m_impl->ew_geom_ev)      cudaEventDestroy(m_impl->ew_geom_ev);   // gpu_box S2a
-        if (m_impl->ew_stream)       cudaStreamDestroy(m_impl->ew_stream);
         if (m_impl->stream)          cudaStreamDestroy(m_impl->stream);
         if (m_impl->stream_pairwise) cudaStreamDestroy(m_impl->stream_pairwise);
         if (m_impl->stream_bonded)   cudaStreamDestroy(m_impl->stream_bonded);
@@ -2038,7 +2023,7 @@ void FFWorkspaceGPU::launchDispSplitHelpers(bool gradient)
                 n, P.idx_i.ptr, P.idx_j.ptr, P.atom_types.ptr, P.gw.ptr, P.dgw.ptr, P.c6flat.ptr,
                 P.dc6ij.ptr, P.dc6ji.ptr, m_disp_c6_update ? P.C6.ptr : nullptr);
         }
-        launch_k_dispersion(nullptr, cfg.gridSize, cfg.blockSize, P.stream, 
+        k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, P.stream>>>(
             n, P.idx_i.ptr, P.idx_j.ptr, P.C6.ptr, P.r4r2ij.ptr, P.r0_sq.ptr, P.zetac6.ptr, P.r_cut.ptr,
             gradient ? P.dc6ij.ptr : nullptr, gradient ? P.dc6ji.ptr : nullptr,
             P.x.ptr, P.y.ptr, P.z.ptr, P.dEdcn.ptr, P.grad.ptr, P.E.ptr);
@@ -2335,6 +2320,16 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     HBondSoA& soa = impl.hbonds;
     const int N = m_natoms;
     auto pol = thrust::cuda::par.on(impl.stream);
+    // CURCUMA_GFNFF_STEPPHASE=1: phase times on stderr (timing only), Claude Generated (Nov 2026)
+    static const bool hd_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    auto hd_t = std::chrono::steady_clock::now();
+    auto hd_lap = [&](const char* what) {
+        if (!hd_log) return;
+        checkCuda(cudaStreamSynchronize(impl.stream), "hb detect lap");
+        const auto now = std::chrono::steady_clock::now();
+        fmt::print(stderr, "HBDEV {} {:.2f}\n", what, std::chrono::duration<double, std::milli>(now - hd_t).count());
+        hd_t = now;
+    };
 
     // inputs (a few arrays of N and the CSR lists: well below 1 MB on urea400-water1000)
     D.bas.upload(in.basicity.data(), N);
@@ -2354,6 +2349,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         D.repz.upload(repz86.data(), 86);
     }
     if (!D.counter.ptr) D.counter.alloc(1);
+    hd_lap("upload");
 
     // pass 1: AB pairs (compacted), pass 2: one warp per AB pair; both write into buffers of a capacity that grows
     // when the counter shows an overflow (the kernels count past the end and the pass is rerun larger)
@@ -2384,7 +2380,32 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         ab_cap = n_ab + n_ab / 4;
     }
     D.ab_cap = std::max(D.ab_cap, ab_cap);
+    if (hd_log) fmt::print(stderr, "HBDEV n_ab {}\n", n_ab);
+    hd_lap("ab_pairs");
     if (n_ab > ab_cap) throw std::runtime_error("GPU H-bond detection: AB pair count exceeds the buffer after reruns");
+
+    // L1 (Nov 2026, Claude Generated): with a cell, the hydrogens near each AB atom for k_hb_detect_pbc
+    const bool hb_fast = impl.pbc_active && m_list_fast_rebuild;
+    if (hb_fast && n_ab > 0) {
+        const int n_hyd = static_cast<int>(in.hb_hyd_list.size());
+        D.hnb_cnt.ensure(N); D.hnb_off.ensure(N + 1);
+        k_hb_hnb<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, D.hnb_cnt.ptr, nullptr, nullptr);
+        exclusive_scan_int(D.hnb_cnt.ptr, D.hnb_off.ptr, N, impl.stream);
+        int last[2] = { 0, 0 };
+        checkCuda(cudaMemcpyAsync(&last[0], D.hnb_off.ptr + (N - 1), sizeof(int), cudaMemcpyDeviceToHost, impl.stream), "hnb off");
+        checkCuda(cudaMemcpyAsync(&last[1], D.hnb_cnt.ptr + (N - 1), sizeof(int), cudaMemcpyDeviceToHost, impl.stream), "hnb cnt");
+        checkCuda(cudaStreamSynchronize(impl.stream), "hnb count sync");
+        const int total = last[0] + last[1];
+        checkCuda(cudaMemcpyAsync(D.hnb_off.ptr + N, &total, sizeof(int), cudaMemcpyHostToDevice, impl.stream), "hnb end");
+        D.hnb_idx.ensure(std::max(total, 1));
+        k_hb_hnb<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+        checkCuda(cudaGetLastError(), "k_hb_hnb launch");
+        checkCuda(cudaStreamSynchronize(impl.stream), "hnb write sync");
+        if (hd_log) fmt::print(stderr, "HBDEV hnb_total {}\n", total);
+        hd_lap("h_neighbours");
+    }
 
     int cap = std::max(D.cap, 1 << 20);
     int count = 0;
@@ -2394,6 +2415,16 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         D.counter.upload(&zero, 1);
         const int threads = 128;   // 4 warps per block, one warp per AB pair
         const long long blocks = (static_cast<long long>(n_ab) * 32 + threads - 1) / threads;
+        // L1 (Nov 2026): with a cell the float minimum-image pre-filter (same entries, setListFastRebuild(false) = former kernel)
+        if (hb_fast)
+            k_hb_detect_pbc<<<static_cast<unsigned>(blocks), threads, 0, impl.stream>>>(
+                n_ab, D.ab_i.ptr, D.ab_j.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.fx.ptr, D.fy.ptr, D.fz.ptr, N, impl.d_atom_types.ptr, D.bas.ptr, D.aci.ptr, D.q.ptr,
+                D.hyd_list.ptr, static_cast<int>(in.hb_hyd_list.size()),
+                D.bond_off.ptr, D.bond_idx.ptr, D.hyd_off.ptr, D.hyd_idx.ptr, D.nbr_off.ptr, D.nbr_idx.ptr,
+                in.hbthr1, in.hbthr2, in.min_pair_energy, cap, D.counter.ptr, D.key.ptr, D.ct.ptr, D.par.ptr,
+                D.hnb_off.ptr, D.hnb_idx.ptr);
+        else
         k_hb_detect<<<static_cast<unsigned>(blocks), threads, 0, impl.stream>>>(
             n_ab, D.ab_i.ptr, D.ab_j.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.fx.ptr, D.fy.ptr, D.fz.ptr, N, impl.d_atom_types.ptr, D.bas.ptr, D.aci.ptr, D.q.ptr,
@@ -2408,6 +2439,8 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         cap = count + count / 4;
     }
     D.cap = std::max(D.cap, cap);
+    if (hd_log) fmt::print(stderr, "HBDEV n_entries {}\n", count);
+    hd_lap("detect");
     if (count > cap) throw std::runtime_error("GPU H-bond detection: entry count exceeds the buffer after reruns");
 
     const int n = count;
@@ -2423,6 +2456,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     thrust::device_ptr<long long> pk(D.key.ptr);
     thrust::sequence(pol, pp, pp + n);
     thrust::sort_by_key(pol, pk, pk + n, pp);
+    hd_lap("sort");
 
     CudaBuffer<int>* icols[] = { &soa.idx_i, &soa.idx_j, &soa.idx_k, &soa.elem_A, &soa.elem_B, &soa.case_type,
                                  &soa.nb_B_offset, &soa.nb_B_count, &soa.acceptor_parent, &soa.nb_C_offset,
@@ -2460,6 +2494,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
             soa.nb_B_offset.ptr, soa.nb_C_offset.ptr, soa.nb_B_flat.ptr, soa.nb_C_flat.ptr);
         checkCuda(cudaStreamSynchronize(impl.stream), "k_hb_fill_neighbors sync");
     }
+    hd_lap("fill");
 
     hb_i.resize(n); hb_j.resize(n); hb_k.resize(n);
     soa.idx_i.download(hb_i.data(), n, impl.stream);
@@ -2468,6 +2503,17 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (hb_case) { hb_case->resize(n); soa.case_type.download(hb_case->data(), n, impl.stream); }
     if (hb_parent) { hb_parent->resize(n); soa.acceptor_parent.download(hb_parent->data(), n, impl.stream); }
     checkCuda(cudaStreamSynchronize(impl.stream), "hb triple download sync");
+    hd_lap("download");
+    {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the (A, H, B) triples (L1 gate), Claude Generated (Nov 2026)
+        static const bool hash_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+        if (hash_log) {
+            std::uint64_t h = 1469598103934665603ull;
+            for (const auto* v : { &hb_i, &hb_j, &hb_k })
+                for (int x : *v)
+                    for (int k = 0; k < 4; ++k) { h ^= (static_cast<unsigned>(x) >> (8 * k)) & 0xffu; h *= 1099511628211ull; }
+            fmt::print(stderr, "LISTHASH hbtriples {} {:016x}\n", n, h);
+        }
+    }
     m_last_hbonds.clear();
     return n;
 }
@@ -2648,7 +2694,7 @@ void FFWorkspaceGPU::setOverCoordValence(const std::vector<double>& val_i)
 // Claude Generated (Nov 17, 2026, M2): the E_over kernel chain on one stream, after the repulsion kernels of phase 1.
 // Order of FFWorkspace::calcOverCoordination: sums -> (partner weight: g, s) -> per-atom softplus -> (A) -> gradient.
 // Every accumulator is zeroed here, so a replayed phase-1 graph repeats the whole chain.
-void FFWorkspaceGPU::launchOverCoordination(bool gradient, void* stream_v)
+void FFWorkspaceGPU::launchOverCoordination(bool gradient, void* stream_v, double* vir_over)
 {
     auto& impl = *m_impl;
     cudaStream_t s = static_cast<cudaStream_t>(stream_v);
@@ -2685,7 +2731,7 @@ void FFWorkspaceGPU::launchOverCoordination(bool gradient, void* stream_v)
     for (RepulsionSoA* L : lists) {
         if (!L->has_blend || L->n <= 0) continue;
         LaunchConfig cfg = getLaunchConfig(L->n, m_block_size);
-        launch_k_rev_over_grad(virialSlot(FFWorkspaceGPUImpl::VG_OVER), cfg.gridSize, cfg.blockSize, s, L->n,
+        launch_k_rev_over_grad(vir_over, cfg.gridSize, cfg.blockSize, s, L->n,
                                L->idx_i.ptr, L->idx_j.ptr, L->blend.ptr, L->bo_mult.ptr, impl.d_rev_rcov.ptr,
                                impl.d_rev_fat.ptr, m_over_center, m_over_width, far_c,
                                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_over_dEdsum.ptr,
@@ -2819,160 +2865,6 @@ void FFWorkspaceGPU::setUnitCell(const double* cell_bohr_9, const double* cell_b
         }
     }
     m_impl->pbc_active = has_pbc;   // the Coulomb split runs without PBC only (helpers have no cell)
-}
-
-// ============================================================================
-// gpu_box S2a (Nov 2026, Claude Generated): reciprocal Ewald sum on the device (contract in ff_workspace_gpu.h, kernels
-// and formulas in gfnff_kernels.cu). Own stream; the phase table of a geometry is built once, after the coordinate upload
-// on the main stream (event), and reused by every operator call of the EEQ pcg and by the energy call of the step.
-// ============================================================================
-bool FFWorkspaceGPU::setEwaldReciprocal(const std::vector<int>& kn, const std::vector<double>& kk, const std::vector<double>& kw,
-                                        const int nmax[3], const double inv_L[3], double alpha)
-{
-    auto& impl = *m_impl;
-    const int nk = static_cast<int>(kw.size());
-    m_ew_nk = 0;
-    if (nk <= 0 || static_cast<int>(kn.size()) != 3 * nk || static_cast<int>(kk.size()) != 3 * nk || m_natoms <= 0)
-        return false;
-    try {
-        if (!impl.ew_stream) checkCuda(cudaStreamCreate(&impl.ew_stream), "cudaStreamCreate ewald");
-        if (!impl.ew_geom_ev) checkCuda(cudaEventCreateWithFlags(&impl.ew_geom_ev, cudaEventDisableTiming), "event ewald");
-        impl.d_ew_kn.upload(kn);
-        impl.d_ew_kk.upload(kk);
-        impl.d_ew_kw.upload(kw);
-        const int N = m_natoms;
-        const size_t ntab = static_cast<size_t>(2) * N * ((nmax[0] + 1) + (nmax[1] + 1) + (nmax[2] + 1));
-        impl.d_ew_tab.ensure(static_cast<int>(ntab));
-        impl.d_ew_S.ensure(2 * nk);
-        impl.d_ew_part.ensure(3 * m_ew_kc * N);
-        impl.d_ew_out.ensure(3 * N);
-        impl.d_ew_q.ensure(N);
-        impl.d_ew_red.ensure(10);
-    } catch (const std::exception& e) {
-        CurcumaLogger::warn(std::string("GFN-FF GPU: device reciprocal Ewald sum not set up: ") + e.what());
-        return false;
-    }
-    for (int a = 0; a < 3; ++a) { m_ew_nmax[a] = nmax[a]; m_ew_inv_L[a] = inv_L[a]; }
-    m_ew_alpha = alpha;
-    m_ew_nk = nk;
-    m_ew_phase_version = -1;
-    m_ew_h_in.assign(m_natoms, 0.0);
-    m_ew_h_out.assign(3 * m_natoms + 10, 0.0);
-    return true;
-}
-
-bool FFWorkspaceGPU::ensureEwaldPhase()
-{
-    auto& impl = *m_impl;
-    if (m_ew_phase_version == m_geom_version)
-        return true;
-    // the coordinates of this geometry were enqueued on the main stream (setGeometry)
-    cudaEventRecord(impl.ew_geom_ev, impl.stream);
-    cudaStreamWaitEvent(impl.ew_stream, impl.ew_geom_ev, 0);
-    ewaldRecipPhase(impl.ew_stream, m_natoms, m_ew_nmax, m_ew_inv_L, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
-                    impl.coords.d_z.ptr, impl.d_ew_tab.ptr);
-    if (cudaGetLastError() != cudaSuccess)
-        return false;
-    m_ew_phase_version = m_geom_version;
-    return true;
-}
-
-bool FFWorkspaceGPU::ewaldReciprocalPotentialsLaunch(const double* q, int n)
-{
-    auto& impl = *m_impl;
-    m_ew_pending = false;
-    if (m_ew_nk <= 0 || n != m_natoms)
-        return false;
-    const auto t0 = std::chrono::steady_clock::now();
-    if (!ensureEwaldPhase())
-        return false;
-    const int N = m_natoms;
-    std::copy(q, q + N, m_ew_h_in.begin());
-    cudaMemcpyAsync(impl.d_ew_q.ptr, m_ew_h_in.data(), N * sizeof(double), cudaMemcpyHostToDevice, impl.ew_stream);
-    ewaldRecipStructureFactor(impl.ew_stream, m_ew_nk, N, impl.d_ew_kn.ptr, impl.d_ew_tab.ptr, m_ew_nmax, impl.d_ew_q.ptr,
-                              impl.d_ew_S.ptr);
-    ewaldRecipAtoms(impl.ew_stream, m_ew_nk, N, m_ew_kc, 0, impl.d_ew_kn.ptr, impl.d_ew_kk.ptr, impl.d_ew_kw.ptr,
-                    impl.d_ew_tab.ptr, m_ew_nmax, impl.d_ew_q.ptr, impl.d_ew_S.ptr, impl.d_ew_part.ptr, impl.d_ew_out.ptr);
-    cudaMemcpyAsync(m_ew_h_out.data(), impl.d_ew_out.ptr, N * sizeof(double), cudaMemcpyDeviceToHost, impl.ew_stream);
-    m_ew_pending = true;
-    m_ew_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    return true;
-}
-
-bool FFWorkspaceGPU::ewaldReciprocalPotentialsFetch(double* pot, int n)
-{
-    auto& impl = *m_impl;
-    if (!m_ew_pending || n != m_natoms)
-        return false;
-    m_ew_pending = false;
-    const auto t0 = std::chrono::steady_clock::now();
-    if (cudaStreamSynchronize(impl.ew_stream) != cudaSuccess || cudaGetLastError() != cudaSuccess)
-        return false;
-    for (int i = 0; i < n; ++i)
-        pot[i] += m_ew_h_out[i];
-    m_ew_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    return true;
-}
-
-bool FFWorkspaceGPU::ewaldReciprocalPotentials(const double* q, int n, double* pot)
-{
-    return ewaldReciprocalPotentialsLaunch(q, n) && ewaldReciprocalPotentialsFetch(pot, n);
-}
-
-bool FFWorkspaceGPU::ewaldReciprocalEnergy(const double* q, int n, bool gradient, double& e_rec, double* grad_add,
-                                           double* virial_add)
-{
-    auto& impl = *m_impl;
-    if (m_ew_nk <= 0 || n != m_natoms)
-        return false;
-    const auto t0 = std::chrono::steady_clock::now();
-    if (!ensureEwaldPhase())
-        return false;
-    const int N = m_natoms;
-    std::copy(q, q + N, m_ew_h_in.begin());
-    cudaMemcpyAsync(impl.d_ew_q.ptr, m_ew_h_in.data(), N * sizeof(double), cudaMemcpyHostToDevice, impl.ew_stream);
-    ewaldRecipStructureFactor(impl.ew_stream, m_ew_nk, N, impl.d_ew_kn.ptr, impl.d_ew_tab.ptr, m_ew_nmax, impl.d_ew_q.ptr,
-                              impl.d_ew_S.ptr);
-    ewaldRecipEnergyVirial(impl.ew_stream, m_ew_nk, impl.d_ew_kk.ptr, impl.d_ew_kw.ptr, impl.d_ew_S.ptr, m_ew_alpha,
-                           impl.d_ew_red.ptr);
-    const bool want_g = gradient && grad_add;
-    if (want_g)
-        ewaldRecipAtoms(impl.ew_stream, m_ew_nk, N, m_ew_kc, 1, impl.d_ew_kn.ptr, impl.d_ew_kk.ptr, impl.d_ew_kw.ptr,
-                        impl.d_ew_tab.ptr, m_ew_nmax, impl.d_ew_q.ptr, impl.d_ew_S.ptr, impl.d_ew_part.ptr, impl.d_ew_out.ptr);
-    cudaMemcpyAsync(m_ew_h_out.data() + 3 * N, impl.d_ew_red.ptr, 10 * sizeof(double), cudaMemcpyDeviceToHost, impl.ew_stream);
-    if (want_g)
-        cudaMemcpyAsync(m_ew_h_out.data(), impl.d_ew_out.ptr, 3 * N * sizeof(double), cudaMemcpyDeviceToHost, impl.ew_stream);
-    if (cudaStreamSynchronize(impl.ew_stream) != cudaSuccess || cudaGetLastError() != cudaSuccess)
-        return false;
-    e_rec = m_ew_h_out[3 * N];
-    if (want_g)
-        for (int j = 0; j < 3 * N; ++j)
-            grad_add[j] += m_ew_h_out[j];
-    if (virial_add)
-        for (int c = 0; c < 9; ++c)
-            virial_add[c] += m_ew_h_out[3 * N + 1 + c];
-    m_ew_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    return true;
-}
-
-// gpu_box S1 (Nov 2026): atomic virial of the device terms (declarations and contract in ff_workspace_gpu.h)
-void FFWorkspaceGPU::setWantVirial(bool v)
-{
-    if (v != m_want_virial)
-        invalidateGraph();
-    m_want_virial = v;
-    if (!v) {
-        m_virial_valid = false;
-        m_disp_tail_e8 = 0.0;
-    }
-}
-
-double* FFWorkspaceGPU::virialSlot(int g) const
-{
-    auto& impl = *m_impl;
-    if (!impl.virial_step || g < 0 || g >= FFWorkspaceGPUImpl::N_VG)
-        return nullptr;
-    return impl.d_energies.ptr + FFWorkspaceGPUImpl::VIR_BASE + 9 * g;
 }
 
 void FFWorkspaceGPU::setDispersionTail(bool active, double rc_bohr, double volume_bohr3,
@@ -3155,6 +3047,30 @@ struct DispPairKey {
     __host__ __device__ long long operator()(int a, int b) const { return static_cast<long long>(a) * N + b; }
 };
 
+// CURCUMA_GFNFF_LISTHASH=1 (Claude Generated, Nov 2026, L1 gate): FNV-1a hash of the device D4 pair list (indices and
+// the five per-pair columns) after a build, on stderr; diagnostics only (downloads the list).
+static void listHashDisp(FFWorkspaceGPUImpl& impl, int n)
+{
+    static const bool on = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+    if (!on || n <= 0) return;
+    std::uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const void* p, size_t bytes) {
+        const unsigned char* c = static_cast<const unsigned char*>(p);
+        for (size_t k = 0; k < bytes; ++k) { h ^= c[k]; h *= 1099511628211ull; }
+    };
+    std::vector<int> vi(n);
+    std::vector<double> vd(n);
+    for (int* col : { impl.disp.idx_i.ptr, impl.disp.idx_j.ptr }) {
+        checkCuda(cudaMemcpy(vi.data(), col, sizeof(int) * n, cudaMemcpyDeviceToHost), "listhash");
+        mix(vi.data(), sizeof(int) * n);
+    }
+    for (double* col : { impl.disp.C6.ptr, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr, impl.disp.zetac6.ptr, impl.disp.r_cut.ptr }) {
+        checkCuda(cudaMemcpy(vd.data(), col, sizeof(double) * n, cudaMemcpyDeviceToHost), "listhash");
+        mix(vd.data(), sizeof(double) * n);
+    }
+    fmt::print(stderr, "LISTHASH d4pairs {} {:016x}\n", n, h);
+}
+
 void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     const std::vector<double>& gw_flat,
     const std::vector<double>& sqrtzr4r2,
@@ -3165,6 +3081,16 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     ++impl.disp_gen;
     const int N = m_natoms;
     if (N <= 0) return;
+    // CURCUMA_GFNFF_STEPPHASE=1: phase times of the build on stderr (timing only), Claude Generated (Nov 2026)
+    static const bool db_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    auto db_t = std::chrono::steady_clock::now();
+    auto db_lap = [&](const char* what) {
+        if (!db_log) return;
+        checkCuda(cudaStreamSynchronize(impl.stream), "disp build lap");
+        const auto now = std::chrono::steady_clock::now();
+        fmt::print(stderr, "DISPBUILD {} {:.2f}\n", what, std::chrono::duration<double, std::milli>(now - db_t).count());
+        db_t = now;
+    };
     if (!impl.dc6dcn_gpu_ready) {
         if (CurcumaLogger::get_verbosity() >= 1)
             CurcumaLogger::warn("GPU disp pair build skipped: C6 reference table not uploaded");
@@ -3197,15 +3123,26 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     if (impl.d_disp_pair_counter.n < N) impl.d_disp_pair_counter.alloc(N);       // row counts, then row fill counters
     if (impl.d_disp_row_off.n < N + 1) impl.d_disp_row_off.alloc(N + 1);
 
+    db_lap("upload");
     const double cutoff_sq = cutoff_bohr * cutoff_bohr;
     const int n_total = N * (N - 1) / 2;
     auto cfg = getLaunchConfig(n_total, m_block_size);
 
+    // L1 (Nov 2026, Claude Generated): with a cell the ordered row-block build (k_disp_rows_*): same pairs, values
+    // and (i, j) order as the two-pass build plus key sort below; setListFastRebuild(false) keeps the former path.
+    const bool rows_build = impl.pbc_active && m_list_fast_rebuild;
+
     // Pass 1: count surviving pairs per row i.
+    if (rows_build) {
+        k_disp_rows_count<<<N, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, cutoff_sq, impl.d_disp_pair_counter.ptr);
+        checkCuda(cudaGetLastError(), "k_disp_rows_count launch");
+    } else {
     cudaMemsetAsync(impl.d_disp_pair_counter.ptr, 0, sizeof(int) * N, impl.stream);
     k_disp_pairs_count<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
         impl.d_atom_types.ptr, cutoff_sq, impl.d_disp_pair_counter.ptr);
+    }
     exclusive_scan_int(impl.d_disp_pair_counter.ptr, impl.d_disp_row_off.ptr, N, impl.stream);
     int h_last[2] = { 0, 0 };   // row_off[N-1] + count[N-1] = total
     checkCuda(cudaMemcpyAsync(&h_last[0], impl.d_disp_row_off.ptr + (N - 1), sizeof(int),
@@ -3214,6 +3151,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
                               cudaMemcpyDeviceToHost, impl.stream), "disp count last");
     checkCuda(cudaStreamSynchronize(impl.stream), "k_disp_pairs_count sync");
     const int h_count = h_last[0] + h_last[1];
+    db_lap("count");
 
     // (Re)allocate the DispersionSoA to the device-counted pair count.
     impl.disp.n = h_count;
@@ -3228,6 +3166,25 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     impl.disp.dc6dcn_ji.alloc(h_count);
 
     if (h_count == 0) {
+        impl.disp_built_on_gpu = true;
+        return;
+    }
+
+    db_lap("alloc");
+    if (rows_build) {
+        impl.d_disp_zeta_atom.ensure(N);
+        k_disp_atom_zeta<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, impl.d_atom_types.ptr, impl.d_topo_q.ptr,
+            impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr, impl.d_disp_zeta_atom.ptr);
+        k_disp_rows_build<<<N, 256, 0, impl.stream>>>(
+            N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_atom_types.ptr, cutoff_sq,
+            impl.d_gw.ptr, impl.d_c6_flat.ptr, impl.d_sqrtzr4r2.ptr, impl.d_disp_zeta_atom.ptr,
+            a1, a2, r_cut_eval_bohr, impl.d_disp_row_off.ptr,
+            impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.disp.C6.ptr, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr,
+            impl.disp.zetac6.ptr, impl.disp.r_cut.ptr);
+        checkCuda(cudaGetLastError(), "k_disp_rows_build launch");
+        checkCuda(cudaStreamSynchronize(impl.stream), "k_disp_rows_build sync");
+        db_lap("rows_build");
+        listHashDisp(impl, h_count);
         impl.disp_built_on_gpu = true;
         return;
     }
@@ -3247,6 +3204,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
         impl.disp.C6.ptr, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr,
         impl.disp.zetac6.ptr, impl.disp.r_cut.ptr);
     checkCuda(cudaStreamSynchronize(impl.stream), "k_disp_pairs_build sync");
+    db_lap("build");
 
     // Claude Generated (Oct 2026): put the pairs in the host's serial (i, j) order. k_disp_pairs_build
     // takes its slot from a global atomic counter, so the order depended on which warp arrived first:
@@ -3297,6 +3255,8 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
         }
     }
 
+    db_lap("sort");
+    listHashDisp(impl, h_count);
     impl.disp_built_on_gpu = true;
 
     if (CurcumaLogger::get_verbosity() >= 2)
@@ -3309,6 +3269,32 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
 // generateRepulsionPairsNative() (26 ms per rebuild on polymer_2x with 16 threads) plus the
 // 6 ms upload. Same two-pass scheme as the D4 list above.
 // ============================================================================
+// CURCUMA_GFNFF_LISTHASH=1 (Claude Generated, Nov 2026, L1 gate): hash of the device repulsion list as a set (entries
+// sorted by (i, j) on the host first, because the two-pass build places a row in atomic arrival order).
+static void listHashRep(FFWorkspaceGPUImpl& impl, int n)
+{
+    static const bool on = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+    if (!on || n <= 0) return;
+    auto& nb = impl.nonbonded_rep;
+    std::vector<int> vi(n), vj(n);
+    std::vector<double> va(n), vr(n), vc(n);
+    checkCuda(cudaMemcpy(vi.data(), nb.idx_i.ptr, sizeof(int) * n, cudaMemcpyDeviceToHost), "listhash");
+    checkCuda(cudaMemcpy(vj.data(), nb.idx_j.ptr, sizeof(int) * n, cudaMemcpyDeviceToHost), "listhash");
+    checkCuda(cudaMemcpy(va.data(), nb.alpha.ptr, sizeof(double) * n, cudaMemcpyDeviceToHost), "listhash");
+    checkCuda(cudaMemcpy(vr.data(), nb.repab.ptr, sizeof(double) * n, cudaMemcpyDeviceToHost), "listhash");
+    checkCuda(cudaMemcpy(vc.data(), nb.r_cut.ptr, sizeof(double) * n, cudaMemcpyDeviceToHost), "listhash");
+    std::vector<int> perm(n);
+    for (int k = 0; k < n; ++k) perm[k] = k;
+    std::sort(perm.begin(), perm.end(), [&](int a, int b) { return vi[a] != vi[b] ? vi[a] < vi[b] : vj[a] < vj[b]; });
+    std::uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const void* p, size_t bytes) {
+        const unsigned char* c = static_cast<const unsigned char*>(p);
+        for (size_t k = 0; k < bytes; ++k) { h ^= c[k]; h *= 1099511628211ull; }
+    };
+    for (int k : perm) { mix(&vi[k], 4); mix(&vj[k], 4); mix(&va[k], 8); mix(&vr[k], 8); mix(&vc[k], 8); }
+    fmt::print(stderr, "LISTHASH reppairs {} {:016x}\n", n, h);
+}
+
 void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDeviceInputs& in)
 {
     auto& impl = *m_impl;
@@ -3338,9 +3324,17 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
     const double cutoff_sq = in.build_radius_bohr * in.build_radius_bohr;
     auto cfg = getLaunchConfig(N * (N - 1) / 2, m_block_size);
 
+    // L1 (Nov 2026, Claude Generated): with a cell the ordered row-block build (same pair set and values, (i, j) order)
+    const bool rows_build = impl.pbc_active && m_list_fast_rebuild;
+    if (rows_build) {
+        k_rep_rows_count<<<N, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            cutoff_sq, t, impl.d_rep_counter.ptr);
+        checkCuda(cudaGetLastError(), "k_rep_rows_count launch");
+    } else {
     cudaMemsetAsync(impl.d_rep_counter.ptr, 0, sizeof(int) * N, impl.stream);
     k_rep_pairs_count<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cutoff_sq, t, impl.d_rep_counter.ptr);
+    }
     exclusive_scan_int(impl.d_rep_counter.ptr, impl.d_rep_row_off.ptr, N, impl.stream);
     int h_last[2] = { 0, 0 };
     checkCuda(cudaMemcpyAsync(&h_last[0], impl.d_rep_row_off.ptr + (N - 1), sizeof(int),
@@ -3359,12 +3353,22 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
     }
     if (h_count == 0) return;
 
+    if (rows_build) {
+        k_rep_rows_build<<<N, 256, 0, impl.stream>>>(
+            N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_atom_types.ptr,
+            cutoff_sq, t, impl.d_rep_row_off.ptr, nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr, nb.r_cut.ptr);
+        checkCuda(cudaGetLastError(), "k_rep_rows_build launch");
+        checkCuda(cudaStreamSynchronize(impl.stream), "k_rep_rows_build sync");
+        listHashRep(impl, h_count);
+        return;
+    }
     cudaMemsetAsync(impl.d_rep_counter.ptr, 0, sizeof(int) * N, impl.stream);
     k_rep_pairs_build<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_atom_types.ptr,
         cutoff_sq, t, impl.d_rep_row_off.ptr, impl.d_rep_counter.ptr,
         nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr, nb.r_cut.ptr);
     checkCuda(cudaStreamSynchronize(impl.stream), "k_rep_pairs_build sync");
+    listHashRep(impl, h_count);
     if (CurcumaLogger::get_verbosity() >= 3)
         CurcumaLogger::info(fmt::format("  GPU non-bonded repulsion list: {} pairs built on GPU", h_count));
 }
@@ -3591,7 +3595,7 @@ bool FFWorkspaceGPU::launchDispersionGradientEarly()
     const int nd_own = m_disp_helpers_launched ? impl.disp_own_n : impl.disp.n;
     LaunchConfig cfg = getLaunchConfig(nd_own, m_block_size);
     if (m_sm_count > 0) cfg.gridSize = std::min(cfg.gridSize, m_sm_count);
-    launch_k_dispersion(virialSlot(FFWorkspaceGPUImpl::VG_DISP), cfg.gridSize, cfg.blockSize, impl.stream_pairwise, 
+    k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, impl.stream_pairwise>>>(
         nd_own,
         impl.disp.idx_i.ptr,  impl.disp.idx_j.ptr,
         impl.disp.C6.ptr,     impl.disp.r4r2ij.ptr,
@@ -3640,15 +3644,6 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     // Claude Generated (Oct 2026): this launch (or graph replay; a toggle or reallocation invalidates the
     // graph) writes the per-triple HB energies of the current list when recording is on.
     m_hb_energy_valid = m_hbond_enabled && hbTripleEnergyTarget(impl, m_record_hb_energies) != nullptr;
-    // gpu_box S1 (Nov 2026): the VIRIAL kernel instantiations run in this call only for a gradient call with a cell and
-    // the request on; the FP32 mixed-precision variants (repulsion, BATM, XB) carry no virial. A change of this state
-    // changes which kernels a captured graph would replay, so it invalidates the graphs.
-    {
-        const bool vs = m_want_virial && gradient && impl.pbc_active && !impl.use_mixed_precision;
-        if (vs != impl.virial_step)
-            invalidateGraph();
-        impl.virial_step = vs;
-    }
 
     // =========================================================================
     // Phase 8: CUDA Graph fast path (Claude Generated March 2026)
@@ -3666,7 +3661,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     // Claude Generated (May 2026): m_record_kernel_timings disables graph replay so
     // per-stream events get recorded each step (graph-replay events don't update times).
     if (impl.m_graph_phase1_valid && !need_snapshots && !force_single_stream
-        && !m_record_kernel_timings) {
+        && !m_record_kernel_timings && !m_want_virial) {
         cudaGraphLaunch(impl.m_graph_exec_phase1, stream);
         return;  // GPU executes the graph asynchronously; CPU proceeds to EEQ
     }
@@ -3674,7 +3669,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     // === CAPTURE START: on the first topology-stable step, record this execution ===
     bool capturing = false;
     if (!impl.m_graph_phase1_valid && !need_snapshots && !force_single_stream
-        && !m_record_kernel_timings) {
+        && !m_record_kernel_timings && !m_want_virial) {
         cudaError_t cap_err = cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal);
         capturing = (cap_err == cudaSuccess);
     }
@@ -3687,8 +3682,11 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     cudaMemsetAsync(impl.d_dEdcn.ptr,  0, N*sizeof(double),       stream);
     cudaMemsetAsync(impl.d_energies.ptr, 0,
                     FFWorkspaceGPUImpl::N_ENERGY_SLOTS * sizeof(double), stream);
-    if (m_rev_hb_on)   // Nov 17, 2026 (M4): own fixed-point slots of hbcoop/hbq
-        cudaMemsetAsync(impl.d_revhb_slots.ptr, 0, FFWorkspaceGPUImpl::REVHB_SLOTS * sizeof(double), stream);
+    // A1 (Nov 2026): virial slots of this step (only on request; the kernels write them only then)
+    const bool want_vir = m_want_virial && gradient && impl.pbc_active;
+    if (want_vir)
+        cudaMemsetAsync(impl.d_virial.ptr, 0, GFNFF_VIR_BUFFER * sizeof(double), stream);
+    auto vir_slot = [&](int s) -> double* { return want_vir ? impl.d_virial.ptr + 9 * s : nullptr; };
 
     // =========================================================================
     // 2. Upload CN (NOT EEQ charges — those come later)
@@ -3735,6 +3733,8 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     // Ensure all uploads on main stream are visible to worker streams
     if (!force_single_stream) {
         cudaEventRecord(impl.event_upload, stream);
+    if (m_rev_hb_on)   // Nov 17, 2026 (M4): own fixed-point slots of hbcoop/hbq
+        cudaMemsetAsync(impl.d_revhb_slots.ptr, 0, FFWorkspaceGPUImpl::REVHB_SLOTS * sizeof(double), stream);
         cudaStreamWaitEvent(sA, impl.event_upload, 0);
         cudaStreamWaitEvent(sB, impl.event_upload, 0);
         cudaStreamWaitEvent(sC, impl.event_upload, 0);
@@ -3759,7 +3759,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
         m_disp_helpers_launched = false;
         const int nd_own = split ? impl.disp_own_n : impl.disp.n;
         LaunchConfig cfg = getLaunchConfig(nd_own, m_block_size);
-        launch_k_dispersion(nullptr, cfg.gridSize, cfg.blockSize, sA, 
+        k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
             nd_own,
             impl.disp.idx_i.ptr,  impl.disp.idx_j.ptr,
             impl.disp.C6.ptr,     impl.disp.r4r2ij.ptr,
@@ -3780,7 +3780,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
         LaunchConfig cfg = getLaunchConfig(impl.bonded_rep.n, m_block_size);
         if (m_rep_blend_on && impl.bonded_rep.has_blend) {
             // M3 (Nov 2026): rev-gfnff blend pairs (FP64 always; the mixed-precision variant has no blend)
-            launch_k_repulsion_blend(virialSlot(FFWorkspaceGPUImpl::VG_REP), cfg.gridSize, cfg.blockSize, sA, 
+            launch_k_repulsion_blend(vir_slot(VIR_REP), cfg.gridSize, cfg.blockSize, sA,   // merge Nov 24: virial in-kernel
                 impl.bonded_rep.n,
                 impl.bonded_rep.idx_i.ptr,  impl.bonded_rep.idx_j.ptr,
                 impl.bonded_rep.alpha.ptr,  impl.bonded_rep.repab.ptr,
@@ -3805,7 +3805,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
                 impl.d_grad.ptr,
                 &impl.d_energies.ptr[impl.E_BREP]);
         } else {
-            launch_k_repulsion(virialSlot(FFWorkspaceGPUImpl::VG_REP), cfg.gridSize, cfg.blockSize, sA, 
+            k_repulsion<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
                 impl.bonded_rep.n,
                 impl.bonded_rep.idx_i.ptr,  impl.bonded_rep.idx_j.ptr,
                 impl.bonded_rep.alpha.ptr,  impl.bonded_rep.repab.ptr,
@@ -3822,7 +3822,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
         LaunchConfig cfg = getLaunchConfig(impl.nonbonded_rep.n, m_block_size);
         if (m_rep_blend_on && impl.nonbonded_rep.has_blend) {
             // M3 (Nov 2026): rev-gfnff blend pairs (FP64 always; the mixed-precision variant has no blend)
-            launch_k_repulsion_blend(virialSlot(FFWorkspaceGPUImpl::VG_REP), cfg.gridSize, cfg.blockSize, sA, 
+            launch_k_repulsion_blend(vir_slot(VIR_REP), cfg.gridSize, cfg.blockSize, sA,   // merge Nov 24: virial in-kernel
                 impl.nonbonded_rep.n,
                 impl.nonbonded_rep.idx_i.ptr,  impl.nonbonded_rep.idx_j.ptr,
                 impl.nonbonded_rep.alpha.ptr,  impl.nonbonded_rep.repab.ptr,
@@ -3847,7 +3847,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
                 impl.d_grad.ptr,
                 &impl.d_energies.ptr[impl.E_NBREP]);
         } else {
-            launch_k_repulsion(virialSlot(FFWorkspaceGPUImpl::VG_REP), cfg.gridSize, cfg.blockSize, sA, 
+            k_repulsion<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
                 impl.nonbonded_rep.n,
                 impl.nonbonded_rep.idx_i.ptr,  impl.nonbonded_rep.idx_j.ptr,
                 impl.nonbonded_rep.alpha.ptr,  impl.nonbonded_rep.repab.ptr,
@@ -3861,7 +3861,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     }
     // M2 (Nov 17, 2026): rev-gfnff E_over on the device (coordinates and the repulsion lists only, no charges, no CN)
     if (m_over_on)
-        launchOverCoordination(gradient, sA);
+        launchOverCoordination(gradient, sA, vir_slot(VIR_OVER));
     // NOTE: k_coulomb is NOT launched here — it needs EEQ charges
     // Per-kernel snapshot: after stream A repulsion (Claude Generated April 2026)
     if (gradient && impl.d_grad_after_sA.ptr) {
@@ -3881,7 +3881,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     }
     {
         LaunchConfig cfg = getLaunchConfig(impl.bonds.n, m_block_size);
-        launch_k_bonds(virialSlot(FFWorkspaceGPUImpl::VG_BOND), cfg.gridSize, cfg.blockSize, sB, 
+        k_bonds<<<cfg.gridSize, cfg.blockSize, 0, sB>>>(
             impl.bonds.n,
             impl.bonds.idx_i.ptr,     impl.bonds.idx_j.ptr,
             impl.bonds.r0.ptr,
@@ -3920,7 +3920,8 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
             impl.coords.d_z.ptr,
             (double*)nullptr,
             impl.d_grad.ptr,
-            &impl.d_energies.ptr[impl.E_ANGLE], virialSlot(FFWorkspaceGPUImpl::VG_ANGLE));
+            &impl.d_energies.ptr[impl.E_ANGLE],
+            vir_slot(VIR_ANGLE));
     }
     // Per-kernel snapshot: after k_angles (Claude Generated April 2026)
     if (gradient && impl.d_grad_after_angles.ptr) {
@@ -3944,7 +3945,8 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
             impl.coords.d_z.ptr,
             (double*)nullptr,
             impl.d_grad.ptr,
-            &impl.d_energies.ptr[impl.E_DIHED], virialSlot(FFWorkspaceGPUImpl::VG_DIHED));
+            &impl.d_energies.ptr[impl.E_DIHED],
+            vir_slot(VIR_DIHED));
     }
     {
         // Phase 8: n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
@@ -3962,7 +3964,8 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
             impl.coords.d_y.ptr,
             impl.coords.d_z.ptr,
             impl.d_grad.ptr,
-            &impl.d_energies.ptr[impl.E_INV], virialSlot(FFWorkspaceGPUImpl::VG_INV));
+            &impl.d_energies.ptr[impl.E_INV],
+            vir_slot(VIR_INV));
     }
     {
         // Phase 8: n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
@@ -3976,14 +3979,15 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
             impl.coords.d_y.ptr,
             impl.coords.d_z.ptr,
             impl.d_grad.ptr,
-            &impl.d_energies.ptr[impl.E_STORS], virialSlot(FFWorkspaceGPUImpl::VG_STORS));
+            &impl.d_energies.ptr[impl.E_STORS],
+            vir_slot(VIR_STORS));
     }
     if (gradient && impl.hb_alpha.n > 0 && impl.d_zz_hb.ptr) {
         constexpr double hb_kn = 27.5;
         // zz_hb is a fixed-point accumulator (k_bonds): convert before the chain rule reads it
         k_fix_to_double<<<(N + 255) / 256, 256, 0, sB>>>(N, impl.d_zz_hb.ptr, 1.0 / GFNFF_FIX_FORCE);
         LaunchConfig cfg = getLaunchConfig(impl.hb_alpha.n, m_block_size);
-        launch_k_hb_alpha_chainrule(virialSlot(FFWorkspaceGPUImpl::VG_HBALPHA), cfg.gridSize, cfg.blockSize, sB, 
+        k_hb_alpha_chainrule<<<cfg.gridSize, cfg.blockSize, 0, sB>>>(
             impl.hb_alpha.n,
             impl.hb_alpha.idx_H.ptr,
             impl.hb_alpha.idx_B.ptr,
@@ -4009,7 +4013,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     {
         // Phase 8: n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
         LaunchConfig cfg = getLaunchConfig(impl.batm.n, m_block_size);
-        if (impl.use_mixed_precision) {
+        if (impl.use_mixed_precision && !want_vir) {   // A1: the virial takes the FP64 kernel
             k_batm_mixed<<<cfg.gridSize, cfg.blockSize, 0, sC>>>(
                 impl.batm.n,
                 impl.batm.idx_i.ptr, impl.batm.idx_j.ptr, impl.batm.idx_k.ptr,
@@ -4021,7 +4025,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
                 impl.d_grad.ptr,
                 &impl.d_energies.ptr[impl.E_BATM]);
         } else {
-            launch_k_batm(virialSlot(FFWorkspaceGPUImpl::VG_BATM), cfg.gridSize, cfg.blockSize, sC, 
+            launch_k_batm(vir_slot(VIR_BATM), cfg.gridSize, cfg.blockSize, sC,
                 impl.batm.n,
                 impl.batm.idx_i.ptr, impl.batm.idx_j.ptr, impl.batm.idx_k.ptr,
                 impl.batm.zb3atm_i.ptr, impl.batm.zb3atm_j.ptr, impl.batm.zb3atm_k.ptr,
@@ -4078,12 +4082,25 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
                 impl.coords.d_y.ptr,
                 impl.coords.d_z.ptr,
                 impl.d_grad.ptr,
-                &impl.d_energies.ptr[impl.E_XBOND], virialSlot(FFWorkspaceGPUImpl::VG_XBOND));
+                &impl.d_energies.ptr[impl.E_XBOND],
+                vir_slot(VIR_XBOND));
+            if (want_vir && m_hb_cross_on)   // HB-X (Nov 2026): crossing estimator, own kernel after the term
+                launch_k_xb_crossing(cfg.gridSize, cfg.blockSize, sC, impl.xbonds.n,
+                    impl.xbonds.idx_i.ptr, impl.xbonds.idx_j.ptr, impl.xbonds.idx_k.ptr,
+                    impl.xbonds.elem_A.ptr, impl.xbonds.elem_B.ptr,
+                    impl.xbonds.q_X.ptr, impl.xbonds.q_B.ptr, impl.xbonds.acidity_X.ptr, impl.xbonds.r_cut.ptr,
+                    impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                    m_hb_cross_h0, m_xb_cross_thr2, vir_slot(VIR_XB_CROSS));
         }
     }
     if (m_hbond_enabled) {
         // Phase 8: hbonds.n > 0 guard removed — n=0 → 1-block no-op, graph-capture safe
         LaunchConfig cfg = getLaunchConfig(impl.hbonds.n, m_block_size);
+        // HB-X (Nov 2026): the crossing kernel reads the per-triple energies, so they are recorded with it (the
+        // kernel argument changes from nullptr to the array; the kernel itself is unchanged; no graphs with the virial)
+        const bool want_cross = want_vir && m_hb_cross_on;
+        if (want_cross)
+            ensureHBTripleEnergyBuffer(impl, *this);
         launch_k_hbonds(impl.pbc_active, cfg.gridSize, cfg.blockSize, sC,
             impl.hbonds.n,
             impl.hbonds.idx_i.ptr, impl.hbonds.idx_j.ptr, impl.hbonds.idx_k.ptr,
@@ -4104,7 +4121,13 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
             impl.coords.d_z.ptr,
             impl.d_grad.ptr,
             &impl.d_energies.ptr[impl.E_HBOND],
-            hbTripleEnergyTarget(impl, m_record_hb_energies), virialSlot(FFWorkspaceGPUImpl::VG_HBOND));   // Oct 2026: nullptr unless recording
+            hbTripleEnergyTarget(impl, m_record_hb_energies || want_cross),   // Oct 2026: nullptr unless recording
+            vir_slot(VIR_HBOND));
+        if (want_cross && impl.hbonds.n > 0)
+            launch_k_hb_crossing(cfg.gridSize, cfg.blockSize, sC, impl.hbonds.n,
+                impl.hbonds.idx_i.ptr, impl.hbonds.idx_j.ptr, impl.hbonds.idx_k.ptr, impl.hbonds.case_type.ptr,
+                impl.hb_triple_energy.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                m_hb_cross_h0, m_hb_cross_thr1, m_hb_cross_thr2, vir_slot(VIR_HB_CROSS));
     }
     // Nov 17, 2026 (M4): hb_qassist and hb_coop_term of the rev hybrid (own slot block, zeroed in step 1 above)
     if (m_rev_hb_on && m_hbond_enabled && impl.revhb_n > 0) {
@@ -4116,12 +4139,12 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
         const int* don_off = I + 5 * cap;
         const int* acc_off = don_off + (N + 1);
         LaunchConfig cfg = getLaunchConfig(n, m_block_size);
-        launch_k_rev_hb_triples(impl.virial_step ? sl + 11 : nullptr, cfg.gridSize, cfg.blockSize, sC, n,
+        launch_k_rev_hb_triples(want_vir ? sl + 11 : nullptr, cfg.gridSize, cfg.blockSize, sC, n,
             I, I + cap, I + 2 * cap, D, D + 3 * cap,
             impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.revhb_par,
             Wb, Wb + 2 * cap, Wb + cap, Wb + 5 * cap, Wb + 8 * cap, impl.d_grad.ptr, sl + 1);
         if (impl.revhb_par.coop_on)
-            launch_k_rev_hbcoop_pairs(impl.virial_step ? sl + 2 : nullptr, cfg.gridSize, cfg.blockSize, sC, n,
+            launch_k_rev_hbcoop_pairs(want_vir ? sl + 2 : nullptr, cfg.gridSize, cfg.blockSize, sC, n,
                 I, I + cap, I + 2 * cap, D + cap, D + 2 * cap,
                 Wb, Wb + 2 * cap, Wb + cap, Wb + 5 * cap, Wb + 8 * cap,
                 don_off, I + 3 * cap, acc_off, I + 4 * cap,
@@ -4235,7 +4258,7 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     // skipped → energy = 0. Disable Phase-2 capture whenever Phase-1 is graph-active.
     // Claude Generated (May 2026): m_record_kernel_timings disables graph for accurate per-step events.
     const bool p2_capture_disabled    = p2_need_snapshots || p2_force_single_stream || p1_was_graph
-                                          || m_record_kernel_timings;
+                                          || m_record_kernel_timings || m_want_virial;   // A1: no graph with the virial
     bool&            p2_valid = gradient ? impl.m_graph_phase2_grad_valid
                                          : impl.m_graph_phase2_energy_valid;
     cudaGraph_t&     p2_graph = gradient ? impl.m_graph_phase2_grad
@@ -4283,7 +4306,7 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     if (m_dispersion_enabled && gradient && !disp_launched_early) {
         const int nd_own = m_disp_helpers_launched ? impl.disp_own_n : impl.disp.n;
         LaunchConfig cfg = getLaunchConfig(nd_own, m_block_size);
-        launch_k_dispersion(virialSlot(FFWorkspaceGPUImpl::VG_DISP), cfg.gridSize, cfg.blockSize, impl.stream_pairwise, 
+        k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, impl.stream_pairwise>>>(
             nd_own,
             impl.disp.idx_i.ptr,  impl.disp.idx_j.ptr,
             impl.disp.C6.ptr,     impl.disp.r4r2ij.ptr,
@@ -4379,13 +4402,14 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     // (fixed point into d_dEdcn, before the conversion). Reads the Gaussian weights of this step (d_gw / d_dgw,
     // computeGaussianWeightsOnGPU on this stream), so it runs here on the main stream. With frozen CN the weights
     // are those of the last CN update, like the pair term.
-    if (impl.tail_active && m_dispersion_enabled && impl.dc6dcn_gpu_ready && impl.d_gw.ptr && impl.d_dgw.ptr) {
+    const bool tail_ran = impl.tail_active && m_dispersion_enabled && impl.dc6dcn_gpu_ready && impl.d_gw.ptr && impl.d_dgw.ptr;
+    if (tail_ran) {
         LaunchConfig cfg_w = getLaunchConfigLight(impl.tail_K * D4_MAX_REF, m_block_size);
         k_d4_tail_W<<<cfg_w.gridSize, cfg_w.blockSize, 0, stream>>>(
             N, impl.tail_K, impl.d_tail_slot_of_atom.ptr, impl.d_tail_nref.ptr, impl.d_tail_zeta.ptr,
             impl.d_gw.ptr, impl.d_tail_W.ptr);
         LaunchConfig cfg_a = getLaunchConfigLight(N, m_block_size);
-        launch_k_d4_tail_atoms((impl.virial_step ? &impl.d_energies.ptr[impl.E_DISP_TAIL8] : nullptr), cfg_a.gridSize, cfg_a.blockSize, stream, 
+        k_d4_tail_atoms<<<cfg_a.gridSize, cfg_a.blockSize, 0, stream>>>(
             N, impl.tail_K, impl.d_tail_slot_of_atom.ptr, impl.d_tail_slot_elem.ptr, impl.d_tail_nref.ptr,
             impl.d_tail_sqz.ptr, impl.d_tail_zeta.ptr, impl.d_gw.ptr, impl.d_dgw.ptr, impl.d_c6_flat.ptr,
             impl.d_tail_W.ptr, impl.tail_pref6, impl.tail_pref8, gradient ? 1 : 0,
@@ -4450,7 +4474,7 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
         }
 
         LaunchConfig cfg_cn = getLaunchConfig(impl.n_cn_pairs, m_block_size);
-        launch_k_cn_chainrule(virialSlot(FFWorkspaceGPUImpl::VG_CN), cfg_cn.gridSize, cfg_cn.blockSize, stream, 
+        k_cn_chainrule<<<cfg_cn.gridSize, cfg_cn.blockSize, 0, stream>>>(
             impl.n_cn_pairs,
             impl.d_cn_idx_i.ptr,
             impl.d_cn_idx_j.ptr,
@@ -4461,7 +4485,8 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
             impl.d_dEdcn.ptr,
             impl.d_dlogdcn.ptr,
             impl.d_grad.ptr,
-            m_kn);
+            m_kn,
+            m_cn_r2_max);
         checkCuda(cudaGetLastError(), "k_cn_chainrule launch");
     }
 
@@ -4480,6 +4505,66 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     }
 
     convert_dEdcn();   // no-op unless neither the Coulomb postprocess nor the chain rule ran
+
+    // A1 (Nov 2026, GPU_PERIODIC_GAPS): virial of the pair terms and of the two chain rules, by separate kernels on
+    // the main stream after every producer of d_dEdcn / d_zz_hb / hb_cn_H is done (fences above); the multi-atom
+    // terms wrote their slots in Phase 1 (VIR instantiations). The gradient kernels are not touched.
+    m_virial_ready = false;
+    if (gradient && m_want_virial && impl.pbc_active) {
+        double* V = impl.d_virial.ptr;
+        if (m_bonded_on_device) {   // merge Nov 24, 2026: the revgfnff hybrid evaluates bonds and HB-alpha on the host
+            LaunchConfig c = getLaunchConfig(impl.bonds.n, m_block_size);
+            k_bonds_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.bonds.n, impl.bonds.idx_i.ptr, impl.bonds.idx_j.ptr,
+                impl.bonds.r0.ptr, impl.bonds.r0_base_i.ptr, impl.bonds.r0_base_j.ptr, impl.bonds.cnfak_i.ptr,
+                impl.bonds.cnfak_j.ptr, impl.bonds.rabshift.ptr, impl.bonds.ff.ptr, impl.bonds.fc.ptr, impl.bonds.alpha.ptr,
+                impl.bonds.nr_hb.ptr, impl.bonds.hb_cn_H.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_cn.ptr, V + 9 * VIR_BOND);
+        }
+        if (m_bonded_on_device && impl.hb_alpha.n > 0 && impl.d_zz_hb.ptr) {   // zz_hb converted to doubles on stream B (k_hb_alpha_chainrule)
+            LaunchConfig c = getLaunchConfig(impl.hb_alpha.n, m_block_size);
+            k_hb_alpha_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.hb_alpha.n, impl.hb_alpha.idx_H.ptr,
+                impl.hb_alpha.idx_B.ptr, impl.hb_alpha.rcov_sum.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, impl.d_zz_hb.ptr, 27.5, V + 9 * VIR_BOND);
+        }
+        if (m_dispersion_enabled && impl.disp.n > 0) {
+            LaunchConfig c = getLaunchConfig(impl.disp.n, m_block_size);
+            k_dispersion_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.disp.n, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+                impl.disp.C6.ptr, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr, impl.disp.zetac6.ptr, impl.disp.r_cut.ptr,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, V + 9 * VIR_DISP);
+        }
+        if (m_repulsion_enabled) {
+            // merge Nov 24, 2026: a list evaluated by k_repulsion_blend (revgfnff M3) wrote its virial in that kernel
+            if (impl.bonded_rep.n > 0 && !(m_rep_blend_on && impl.bonded_rep.has_blend)) {
+                LaunchConfig c = getLaunchConfig(impl.bonded_rep.n, m_block_size);
+                k_repulsion_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.bonded_rep.n, impl.bonded_rep.idx_i.ptr,
+                    impl.bonded_rep.idx_j.ptr, impl.bonded_rep.alpha.ptr, impl.bonded_rep.repab.ptr, impl.bonded_rep.r_cut.ptr,
+                    impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, V + 9 * VIR_REP);
+            }
+            if (impl.nonbonded_rep.n > 0 && !(m_rep_blend_on && impl.nonbonded_rep.has_blend)) {
+                LaunchConfig c = getLaunchConfig(impl.nonbonded_rep.n, m_block_size);
+                k_repulsion_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.nonbonded_rep.n, impl.nonbonded_rep.idx_i.ptr,
+                    impl.nonbonded_rep.idx_j.ptr, impl.nonbonded_rep.alpha.ptr, impl.nonbonded_rep.repab.ptr,
+                    impl.nonbonded_rep.r_cut.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, V + 9 * VIR_REP);
+            }
+        }
+        if (m_cn_pairs_on_gpu && impl.n_cn_pairs > 0 && impl.d_dlogdcn.ptr && !m_frozen_cn) {
+            LaunchConfig c = getLaunchConfig(impl.n_cn_pairs, m_block_size);
+            k_cn_chainrule_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.n_cn_pairs, impl.d_cn_idx_i.ptr,
+                impl.d_cn_idx_j.ptr, impl.d_cn_rcov_sum.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_dEdcn.ptr, impl.d_dlogdcn.ptr, m_kn, m_cn_r2_max, V + 9 * VIR_CN);
+        }
+        if (tail_ran) {   // C8 part of the tail alone (pref6 = 0, no dE/dCN) for the pressure correction E6/E8
+            LaunchConfig cfg_a = getLaunchConfigLight(N, m_block_size);
+            k_d4_tail_atoms<<<cfg_a.gridSize, cfg_a.blockSize, 0, stream>>>(
+                N, impl.tail_K, impl.d_tail_slot_of_atom.ptr, impl.d_tail_slot_elem.ptr, impl.d_tail_nref.ptr,
+                impl.d_tail_sqz.ptr, impl.d_tail_zeta.ptr, impl.d_gw.ptr, impl.d_dgw.ptr, impl.d_c6_flat.ptr,
+                impl.d_tail_W.ptr, 0.0, impl.tail_pref8, 0, impl.d_dEdcn.ptr, V + GFNFF_VIR_TAIL_E8);
+        }
+        k_fix_to_double<<<1, 128, 0, stream>>>(GFNFF_VIR_BUFFER, V, 1.0 / GFNFF_FIX_ENERGY);
+        checkCuda(cudaGetLastError(), "virial kernels launch");
+        m_virial_ready = true;
+    }
+
     if (gradient)      // last accumulation is done: fixed-point -> double before the download
         k_fix_to_double<<<(3*N + 255) / 256, 256, 0, stream>>>(3*N, impl.d_grad.ptr, 1.0 / GFNFF_FIX_FORCE);
     // energy slots are fixed-point accumulators too (blockReduceAddEnergy, k_coulomb_postprocess, k_add_*_parts)
@@ -4776,47 +4861,11 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     m_result_energy.xbond         = e_xbond;
     m_result_energy.hbond         = e_hbond;
     m_result_energy.disp_tail     = e_disp_tail;
-    m_result_energy.over_coord    = m_over_on ? m_h_energies[impl.E_OVER] : 0.0;   // M2 (Nov 17, 2026)
     if (m_rev_hb_on) {   // Nov 17, 2026 (M4): device hbcoop/hbq (0 slots without candidates)
         m_result_energy.hbcoop    = impl.h_revhb_slots[0];
         m_result_energy.hbq       = impl.h_revhb_slots[1];
     }
-
-    // gpu_box S1 (Nov 2026): device virial blocks (converted and downloaded with the energy slots)
-    m_virial_valid = impl.virial_step && gradient;
-    m_disp_tail_e8 = 0.0;
-    if (m_virial_valid) {
-        auto block = [&](int g) {
-            Eigen::Matrix3d m;
-            const double* v = m_h_energies + FFWorkspaceGPUImpl::VIR_BASE + 9 * g;
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b)
-                    m(a, b) = v[3 * a + b];
-            return m;
-        };
-        m_result_virial.reset();
-        m_result_virial.bond       = block(FFWorkspaceGPUImpl::VG_BOND) + block(FFWorkspaceGPUImpl::VG_HBALPHA);
-        m_result_virial.angle      = block(FFWorkspaceGPUImpl::VG_ANGLE);
-        m_result_virial.dihedral   = block(FFWorkspaceGPUImpl::VG_DIHED);
-        m_result_virial.inversion  = block(FFWorkspaceGPUImpl::VG_INV);
-        m_result_virial.stors      = block(FFWorkspaceGPUImpl::VG_STORS);
-        m_result_virial.dispersion = block(FFWorkspaceGPUImpl::VG_DISP);
-        m_result_virial.repulsion  = block(FFWorkspaceGPUImpl::VG_REP);
-        m_result_virial.hbond      = block(FFWorkspaceGPUImpl::VG_HBOND);
-        m_result_virial.xbond      = block(FFWorkspaceGPUImpl::VG_XBOND);
-        m_result_virial.batm       = block(FFWorkspaceGPUImpl::VG_BATM);
-        m_result_virial.cn_bond    = block(FFWorkspaceGPUImpl::VG_CN);   // the whole CN chain rule (see the header)
-        if (m_over_on)
-            m_result_virial.over_coord = block(FFWorkspaceGPUImpl::VG_OVER);   // M2 (Nov 17, 2026)
-        if (m_rev_hb_on) {   // Nov 17, 2026 (M4): own slot block, row-major Xi_ab
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b) {
-                    m_result_virial.hbcoop(a, b) = impl.h_revhb_slots[2 + 3 * a + b];
-                    m_result_virial.hbq(a, b)    = impl.h_revhb_slots[11 + 3 * a + b];
-                }
-        }
-        m_disp_tail_e8 = m_h_energies[FFWorkspaceGPUImpl::E_DISP_TAIL8];
-    }
+    m_result_energy.over_coord    = m_over_on ? m_h_energies[impl.E_OVER] : 0.0;   // M2 (Nov 17, 2026)
 
     // GPU ENERGY TERMS (verbosity >= 3)
     if (m_verbosity >= 3) {
@@ -4882,7 +4931,6 @@ void FFWorkspaceGPU::setGeometry(const GeoGradMatrix& geom)
         m_h_z[i] = geom(i, 2);
     }
     if (impl.coords.empty()) impl.coords.alloc(N);
-    ++m_geom_version;   // gpu_box S2a: the device Ewald phase table belongs to a geometry version
     cudaMemcpyAsync(impl.coords.d_x.ptr, m_h_x, N*sizeof(double),
                     cudaMemcpyHostToDevice, impl.stream);
     cudaMemcpyAsync(impl.coords.d_y.ptr, m_h_y, N*sizeof(double),
@@ -4920,10 +4968,10 @@ void FFWorkspaceGPU::computeCN(const std::vector<int>& atom_types)
     // Reference: gfnff_cn.f90:66-126, cn_calculator.cpp:99-155
     constexpr double kn = -7.5;          // CN decay constant
     constexpr double cnmax = 4.4;       // Squashing limit
-    // Distance cutoff of the O(N^2) CN sum: 30 Bohr. Sep 2026: the dead rcov-based estimate
-    // that was computed and then overwritten here (with a CODATA-1986 Angstrom->Bohr factor
-    // applied to radii already in Bohr) is removed - Claude Generated.
-    const double threshold_sq = 900.0;
+    // A16 (Nov 2026, Claude Generated): the CN range of the CPU reference (cn_cutoff_bohr, or
+    // cnthr(cn_accuracy) with cn_cutoff_bohr = 0), set by setCNCutoffR2Max(); it was a fixed
+    // 30 Bohr here and no cutoff in the pair-list path. k_cn_compute skips r^2 > threshold_sq.
+    const double threshold_sq = m_cn_r2_max;
 
     // Ensure CN buffers are allocated
     if (impl.d_cn_raw.n < N) impl.d_cn_raw.alloc(N);
@@ -4951,7 +4999,8 @@ void FFWorkspaceGPU::computeCN(const std::vector<int>& atom_types)
             impl.coords.d_y.ptr,
             impl.coords.d_z.ptr,
             impl.d_cn_raw.ptr,
-            kn);
+            kn,
+            m_cn_r2_max);
         // fixed-point accumulator -> double (order-independent CN, docs/GPU_REPRODUCIBILITY.md)
         k_fix_to_double<<<cfg_zero.gridSize, cfg_zero.blockSize, 0, impl.stream>>>(
             N, impl.d_cn_raw.ptr, 1.0 / GFNFF_FIX_CN);
@@ -5232,3 +5281,36 @@ void FFWorkspaceGPU::updateReferenceGeometry()
               "updateReferenceGeometry: D2D copy z");
 }
 
+
+// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A1): see ff_workspace_gpu.h
+void FFWorkspaceGPU::setWantVirial(bool v)
+{
+    if (v == m_want_virial)
+        return;
+    m_want_virial = v;
+    m_virial_ready = false;
+    invalidateGraph();   // the captured graphs hold the non-virial launches
+}
+
+// Claude Generated (merge Nov 24, 2026): see ff_workspace_gpu.h
+bool FFWorkspaceGPU::revHBVirial(double* hbcoop9, double* hbq9) const
+{
+    if (!m_impl || !m_rev_hb_on || !m_impl->h_revhb_slots)
+        return false;
+    for (int c = 0; c < 9; ++c) {
+        hbcoop9[c] = m_impl->h_revhb_slots[2 + c];
+        hbq9[c] = m_impl->h_revhb_slots[11 + c];
+    }
+    return true;
+}
+
+bool FFWorkspaceGPU::downloadVirial(std::vector<double>& out)
+{
+    if (!m_virial_ready || !m_impl)
+        return false;
+    out.assign(GFNFF_VIR_BUFFER, 0.0);
+    checkCuda(cudaMemcpyAsync(out.data(), m_impl->d_virial.ptr, GFNFF_VIR_BUFFER * sizeof(double),
+                              cudaMemcpyDeviceToHost, m_impl->stream), "downloadVirial");
+    checkCuda(cudaStreamSynchronize(m_impl->stream), "downloadVirial sync");
+    return true;
+}

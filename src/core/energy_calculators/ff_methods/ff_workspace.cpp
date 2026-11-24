@@ -19,7 +19,7 @@
  */
 
 #include "ff_workspace.h"
-#include "src/core/gpu_fallback.h"  // gpu_box S2a
+#include "src/core/gpu_fallback.h"
 #include "cn_calculator.h"
 #include "gfnff_par.h"  // GFNFFParameters::gfnff_cn_rcov_bohr: the one CN radius source (Sep 2026)
 #include "src/core/curcuma_logger.h"
@@ -29,6 +29,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 
 FFWorkspace::FFWorkspace(int num_threads)
@@ -235,6 +236,8 @@ void FFWorkspace::rebuildInteractionLists(GFNFFParameterSet&& params)
 
 void FFWorkspace::setRecordHBondEnergies(bool on)
 {
+    m_user_record_hb = on;
+    on = on || (m_hb_cross_on && m_want_virial);   // HB-X: the crossing pass reads the per-triple energies
     m_record_hb_energies = on;
     m_hb_triple_energy.clear();
     if (on)
@@ -244,7 +247,7 @@ void FFWorkspace::setRecordHBondEnergies(bool on)
 std::vector<GFNFFHBondEnergy> FFWorkspace::hydrogenBondEnergies() const
 {
     std::vector<GFNFFHBondEnergy> out;
-    if (!m_record_hb_energies || m_hb_triple_energy.size() != m_hbonds.size())
+    if (!m_user_record_hb || !m_record_hb_energies || m_hb_triple_energy.size() != m_hbonds.size())
         return out;
     out.reserve(m_hbonds.size());
     for (std::size_t i = 0; i < m_hbonds.size(); ++i)
@@ -297,6 +300,15 @@ void FFWorkspace::updateD4Dispersions(std::vector<GFNFFDispersion>&& pairs)
         m_partitions[t].d4_dispersions = linearRange(m_d4_dispersions.size(), t, T);
 }
 
+std::vector<GFNFFDispersion> FFWorkspace::releaseD4DispersionStorage()
+{
+    std::vector<GFNFFDispersion> out;
+    out.swap(m_d4_dispersions);
+    for (int t = 0; t < m_num_threads; ++t)
+        m_partitions[t].d4_dispersions = linearRange(0, t, m_num_threads);
+    return out;
+}
+
 void FFWorkspace::updateCoulombPairs(std::vector<GFNFFCoulomb>&& pairs)
 {
     // Claude Generated (Sep 2026): same swap + re-partition pattern as updateRepulsion().
@@ -338,8 +350,7 @@ void FFWorkspace::setEwald(const curcuma::ewald::EwaldParameters& p)
 
 // Claude Generated (Nov 2026, S2): the Ewald pair part alone, for the GPU hybrid (see ff_workspace.h)
 double FFWorkspace::evaluateEwaldCoulomb(const Matrix& geometry_bohr, const Vector& charges, bool gradient,
-                                         Matrix* gradient_out, curcuma::ewald::EwaldEnergyTerms* terms_out,
-                                         Eigen::Matrix3d* virial_out)
+                                         Matrix* gradient_out, curcuma::ewald::EwaldEnergyTerms* terms_out)
 {
     if (!ewaldActive() || m_method_type != FFMethodType::GFN_FF)
         throw std::runtime_error("FFWorkspace::evaluateEwaldCoulomb: Ewald sum not set up (setEwald)");
@@ -350,36 +361,63 @@ double FFWorkspace::evaluateEwaldCoulomb(const Matrix& geometry_bohr, const Vect
     m_do_gradient = gradient;
     m_ewald_terms = curcuma::ewald::EwaldEnergyTerms();
     m_ewald_setup_ms = 0.0;
-    {
-        // the same build (or lookup, when the periodic EEQ solve of this step built it) as in calculate()
-        auto t0 = std::chrono::high_resolution_clock::now();
-        if (!m_ewald_cache)
-            m_ewald_cache = std::make_shared<curcuma::ewald::EwaldGeometryCache>();
+    const bool want_virial = m_want_virial && gradient;
+    m_virial_valid = false;  // N1: the hybrid result holds no atomic virial of the local terms (setHybridVirial)
+    m_result_virial.reset();
+    double e_pair = 0.0;
+    bool on_device = false;
+    // A2/S3a (Nov 2026, Claude Generated): the CUDA hybrid evaluates the real-space and reciprocal pair part on the
+    // device (EwaldDeviceOps, prepared by the EEQ solve of the same step or here); self and background below as on
+    // the CPU. A device failure is a counted fallback to the CPU code in the else branch.
+    if (m_ewald_device) {
+        const auto t0 = std::chrono::high_resolution_clock::now();
         const Eigen::MatrixXd pos = m_geometry;
-        auto run = [this](int T, const std::function<void(int)>& f) {
-            std::vector<std::future<void>> futures;
-            futures.reserve(T - 1);
-            for (int t = 1; t < T; ++t)
-                futures.push_back(m_pool->enqueue([&f, t]() { f(t); }));
-            f(0);
-            for (auto& fu : futures)
-                fu.get();
-        };
-        const int T = (m_pool && m_num_threads > 1) ? m_num_threads : 1;
-        m_ewald->buildGeometryCache(pos, &m_coul_alp, *m_ewald_cache, m_ewald_kernel_cap_bytes, T,
-            T > 1 ? curcuma::ewald::EwaldParallelFor(run) : curcuma::ewald::EwaldParallelFor());
-        m_ewald_setup_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
+        Eigen::MatrixXd g;
+        Eigen::Matrix3d vir = Eigen::Matrix3d::Zero();
+        curcuma::ewald::EwaldEnergyTerms t;
+        on_device = m_ewald_device->prepare(*m_ewald, pos, m_coul_alp)
+            && m_ewald_device->evaluate(m_eeq_charges, t, gradient ? &g : nullptr, want_virial ? &vir : nullptr);
+        m_ewald_setup_ms = m_ewald_device->lastPrepareMs();
+        if (on_device) {
+            m_ewald_terms.real = t.real;
+            m_ewald_terms.reciprocal = t.reciprocal;
+            e_pair = t.real + t.reciprocal;
+            if (gradient && gradient_out)
+                *gradient_out = g;  // N x 3 Eh/Bohr (column- to row-major copy)
+            if (want_virial)
+                m_result_virial.coulomb = vir;
+            m_ewald_real_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
+            m_ewald_recip_ms = 0.0;
+        } else {
+            curcuma::reportGpuFallback("gfnff_periodic_ewald_device", "Ewald Coulomb: " + m_ewald_device->lastError());
+        }
     }
-    // gpu_box S1 (Nov 2026): the virial passes of calcCoulombEwaldImpl<true> run only when the caller asks for the
-    // virial (gradient call, virial_out set); calcCoulombEwald() reads m_want_virial, so it is set for these calls only.
-    const bool want_v = gradient && virial_out != nullptr;
-    const bool saved_want_virial = m_want_virial;
-    m_want_virial = want_v;
-    for (int t = 0; t < m_num_threads; ++t)
-        m_accumulators[t].reset(m_natoms, gradient, /*store_components=*/false, /*want_potentials=*/false, want_v);
-    m_virial_valid = false;  // N1: the hybrid result holds no atomic virial of the local terms
-    m_skip_ewald_recip = static_cast<bool>(m_ewald_recip_hook);   // gpu_box S2a: reciprocal part below, on the device
-    try {
+    if (!on_device) {
+        {
+            // the same build (or lookup, when the periodic EEQ solve of this step built it) as in calculate()
+            auto t0 = std::chrono::high_resolution_clock::now();
+            if (!m_ewald_cache)
+                m_ewald_cache = std::make_shared<curcuma::ewald::EwaldGeometryCache>();
+            const Eigen::MatrixXd pos = m_geometry;
+            auto run = [this](int T, const std::function<void(int)>& f) {
+                std::vector<std::future<void>> futures;
+                futures.reserve(T - 1);
+                for (int t = 1; t < T; ++t)
+                    futures.push_back(m_pool->enqueue([&f, t]() { f(t); }));
+                f(0);
+                for (auto& fu : futures)
+                    fu.get();
+            };
+            const int T = (m_pool && m_num_threads > 1) ? m_num_threads : 1;
+            m_ewald->buildGeometryCache(pos, &m_coul_alp, *m_ewald_cache, m_ewald_kernel_cap_bytes, T,
+                T > 1 ? curcuma::ewald::EwaldParallelFor(run) : curcuma::ewald::EwaldParallelFor());
+            m_ewald_setup_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
+        }
+        // A1 (Nov 2026): with the virial requested the Ewald kernels run their VIRIAL instantiation (calcCoulombEwald
+        // dispatches on m_want_virial), so the accumulators' virial is reset as well; the result goes to
+        // m_result_virial.coulomb / coulomb_bg below and the GPU wrapper completes it (setHybridVirial).
+        for (int t = 0; t < m_num_threads; ++t)
+            m_accumulators[t].reset(m_natoms, gradient, /*store_components=*/false, /*want_potentials=*/false, want_virial);
         if (m_num_threads == 1 || !m_pool) {
             calcCoulombEwald(0);
         } else {
@@ -391,51 +429,24 @@ double FFWorkspace::evaluateEwaldCoulomb(const Matrix& geometry_bohr, const Vect
             for (auto& f : futures)
                 f.get();
         }
-    } catch (...) {
-        m_want_virial = saved_want_virial;
-        m_skip_ewald_recip = false;
-        throw;
-    }
-    m_want_virial = saved_want_virial;
-    m_skip_ewald_recip = false;
-    // partition order, as reduce()
-    double e_pair = 0.0;
-    m_ewald_real_ms = m_ewald_recip_ms = 0.0;
-    if (gradient && gradient_out) {
-        if (gradient_out->rows() != m_natoms || gradient_out->cols() != 3)
-            gradient_out->resize(m_natoms, 3);
-        gradient_out->setZero();
-    }
-    for (int t = 0; t < m_num_threads; ++t) {
-        const auto& acc = m_accumulators[t];
-        e_pair += acc.energy.coulomb;
-        m_ewald_terms.real += acc.ewald_real;
-        m_ewald_terms.reciprocal += acc.ewald_recip;
-        m_ewald_real_ms += acc.ewald_real_ms;
-        m_ewald_recip_ms += acc.ewald_recip_ms;
-        if (gradient && gradient_out)
-            *gradient_out += acc.gradient;
-    }
-    // gpu_box S2a: the reciprocal part from the device hook (energy, gradient, virial); a refusal runs the host pass
-    Eigen::Matrix3d xi_rec = Eigen::Matrix3d::Zero();
-    if (m_ewald_recip_hook) {
-        double e_rec = 0.0;
-        Matrix* gadd = (gradient && gradient_out) ? gradient_out : nullptr;
-        if (m_ewald_recip_hook(m_eeq_charges, gradient, e_rec, gadd, want_v ? &xi_rec : nullptr)) {
-            e_pair += e_rec;
-            m_ewald_terms.reciprocal = e_rec;
-        } else {
-            curcuma::reportGpuFallback("GFN-FF periodic Ewald: device reciprocal sum refused, host pass");
-            curcuma::ewald::EwaldResult r;
-            if (gradient)
-                r.gradient = Eigen::MatrixXd::Zero(m_natoms, 3);
-            m_ewald->reciprocalRange(m_ewald_cache->table, m_eeq_charges, 0, m_ewald->numberOfKVectors(), gradient, false, r);
-            if (want_v)
-                m_ewald->reciprocalVirialRange(m_ewald_cache->table, m_eeq_charges, 0, m_ewald->numberOfKVectors(), xi_rec);
-            e_pair += r.terms.reciprocal;
-            m_ewald_terms.reciprocal = r.terms.reciprocal;
-            if (gadd)
-                *gadd += r.gradient;
+        // partition order, as reduce()
+        m_ewald_real_ms = m_ewald_recip_ms = 0.0;
+        if (gradient && gradient_out) {
+            if (gradient_out->rows() != m_natoms || gradient_out->cols() != 3)
+                gradient_out->resize(m_natoms, 3);
+            gradient_out->setZero();
+        }
+        for (int t = 0; t < m_num_threads; ++t) {
+            const auto& acc = m_accumulators[t];
+            if (want_virial)
+                m_result_virial.coulomb += acc.virial.coulomb;  // partition order, as reduce()
+            e_pair += acc.energy.coulomb;
+            m_ewald_terms.real += acc.ewald_real;
+            m_ewald_terms.reciprocal += acc.ewald_recip;
+            m_ewald_real_ms += acc.ewald_real_ms;
+            m_ewald_recip_ms += acc.ewald_recip_ms;
+            if (gradient && gradient_out)
+                *gradient_out += acc.gradient;
         }
     }
     curcuma::ewald::EwaldResult tail;
@@ -444,22 +455,36 @@ double FFWorkspace::evaluateEwaldCoulomb(const Matrix& geometry_bohr, const Vect
     m_ewald_terms.background = tail.terms.background;
     m_ewald_terms.gaussian_background = tail.terms.gaussian_background;
     e_pair += tail.terms.self + tail.terms.background + tail.terms.gaussian_background;
+    if (want_virial)
+        m_result_virial.coulomb_bg += curcuma::ewald::EwaldSum::backgroundVirial(m_ewald_terms);  // as postProcessVirial
     if (terms_out)
         *terms_out = m_ewald_terms;
-    if (want_v) {   // partition order, as the energy; background as postProcessVirial()
-        Eigen::Matrix3d xi = Eigen::Matrix3d::Zero();
-        for (int t = 0; t < m_num_threads; ++t)
-            xi += m_accumulators[t].virial.coulomb;
-        xi += xi_rec;   // gpu_box S2a: zero without the device hook (the partitions summed the host reciprocal virial)
-        xi += curcuma::ewald::EwaldSum::backgroundVirial(m_ewald_terms);
-        *virial_out = xi;
-    }
     return e_pair;
 }
 
+// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A1): see ff_workspace.h
+void FFWorkspace::setHybridVirial(const FFVirialComponents& v)
+{
+    m_result_virial = v;
+    m_virial_valid = true;
+}
+
+// Claude Generated (Nov 2026, CPU threading pass stage 4): phase trace switch and split, timing only
+namespace {
+thread_local double tl_ws_execute_ms = -1.0, tl_ws_reduce_ms = -1.0, tl_ws_post_ms = -1.0;
+}
+bool FFWorkspace::phaseTraceEnabled()
+{
+    static const bool on = std::getenv("CURCUMA_GFNFF_PHASE") != nullptr;
+    return on;
+}
+double FFWorkspace::lastExecuteMs() { return tl_ws_execute_ms; }
+double FFWorkspace::lastReduceMs() { return tl_ws_reduce_ms; }
+double FFWorkspace::lastPostMs() { return tl_ws_post_ms; }
+
 double FFWorkspace::calculateSingle(bool gradient)
 {
-    const bool do_timing = (CurcumaLogger::get_verbosity() >= 2);
+    const bool do_timing = (CurcumaLogger::get_verbosity() >= 2) || phaseTraceEnabled();
     auto t_calc_start = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     double t_execute = 0.0, t_reduce = 0.0, t_post = 0.0;
 
@@ -623,15 +648,15 @@ double FFWorkspace::calculateSingle(bool gradient)
         for (auto& f : futures)
             f.get();
 
-        // Nov 15, 2026: t_reduce was taken before t_execute was set and so printed the whole pool phase
-        const auto t_red0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
+        // Nov 2026: the reduce has its own stamp (t_reduce was taken before t_execute existed, i.e. it held both)
+        const auto t_join = do_timing ? std::chrono::high_resolution_clock::now() : t0;
         reduce();
         if (do_timing) {
-            t_reduce = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_red0).count();
+            t_reduce = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_join).count();
         }
     }
     if (do_timing) {
-        t_execute = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
+        t_execute = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count() - t_reduce;
     }
 
     // rev-gfnff stage 1 (Sep 2026): the over-coordination energy needs the complete
@@ -676,6 +701,9 @@ double FFWorkspace::calculateSingle(bool gradient)
     // no virial; claiming a valid virial here gave a wrong pressure (-77187 bar against 917 bar on the CPU, 432 H2O box).
     if (m_host_hybrid)
         m_virial_valid = false;
+    tl_ws_execute_ms = do_timing ? t_execute : -1.0;
+    tl_ws_reduce_ms = do_timing ? t_reduce : -1.0;
+    tl_ws_post_ms = do_timing ? t_post : -1.0;
 
     // CPU ENERGY TERMS (verbosity >= 3)
     if (CurcumaLogger::get_verbosity() >= 3) {
@@ -750,6 +778,8 @@ void FFWorkspace::executeGFNFF(int p)
     if (m_hbond_enabled && !m_host_hybrid) {
         t = tic(); calcHydrogenBonds(p); timings.hbond = toc(t);
         t = tic(); calcHalogenBonds(p);  timings.xbond = toc(t);
+        calcHBCrossing(p);   // HB-X (Nov 2026): pressure crossing estimator, virial only (separate pass, kernels untouched)
+        calcXBCrossing(p);
     }
 
     // Three-body dispersion

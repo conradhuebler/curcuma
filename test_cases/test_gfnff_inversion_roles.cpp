@@ -13,7 +13,8 @@
  * to "orbit" by default in method_factory.cpp's createNativeGfnff(), not tested here.
  *
  *   1. the default equals an explicit "reference" (no behaviour change without the flag);
- *   2. "sorted" and "orbit" are invariant under atom permutations (the reference is not -
+ *   2. "sorted", "orbit" and, since the xtb sort default of Nov 24, 2026, "reference" are invariant
+ *      under atom permutations (the reference with the pprcht ssort, inversion_sort_xtb false, is not -
  *      RSE43/P25 and BHPERI/04ts spread by 3-4 / 2.4 kcal/mol, which the test also checks so
  *      that it would notice if the input no longer exercised the bug);
  *   3. the analytic gradient of "sorted" and "orbit" matches the full finite difference
@@ -40,9 +41,12 @@ using json = nlohmann::json;
 
 static constexpr double H2K = 627.5094740631;
 
-static double energyOf(const Mol& mol, const std::string& rule, Matrix* grad = nullptr, Matrix* numgrad = nullptr)
+static double energyOf(const Mol& mol, const std::string& rule, Matrix* grad = nullptr, Matrix* numgrad = nullptr,
+                       int sort_xtb = -1)
 {
     json config = json::object();
+    if (sort_xtb >= 0)   // Nov 24, 2026 (merge of devel/methods): inversion_sort_xtb, -1 = PARAM default (true)
+        config["inversion_sort_xtb"] = (sort_xtb == 1);
     config["verbosity"] = 0;
     config["threads"] = 1;
     config["cache_topology"] = false;
@@ -111,15 +115,20 @@ int main(int argc, char* argv[])
             std::shuffle(p.begin(), p.end(), rng);
             perms.push_back(p);
         }
-        for (const std::string rule : { "reference", "sorted", "orbit" }) {
+        // Since Nov 24, 2026 (devel/methods, inversion_sort_xtb default true) the "reference" rule sorts with the
+        // xtb selection sort and is order-independent up to the neutral-Coulomb part; the numbering defect of the
+        // pprcht ssort is checked as "pprcht" (reference + inversion_sort_xtb false), so the test still notices
+        // when the input stops exercising it.
+        for (const std::string rule : { "pprcht", "reference", "sorted", "orbit" }) {
             double emin = 1e30, emax = -1e30;
             for (const auto& p : perms) {
-                const double e = energyOf(permuted(mol, p), rule);
+                const double e = (rule == "pprcht") ? energyOf(permuted(mol, p), "reference", nullptr, nullptr, 0)
+                                                    : energyOf(permuted(mol, p), rule);
                 emin = std::min(emin, e);
                 emax = std::max(emax, e);
             }
             const double spread = emax - emin;
-            bool ok = (rule == "reference") ? (spread > min_ref_spread) : (spread < tol_invariant);
+            bool ok = (rule == "pprcht") ? (spread > min_ref_spread) : (spread < tol_invariant);
             std::cout << "  " << std::setw(9) << rule << " spread over " << perms.size()
                       << " orders: " << std::scientific << std::setprecision(3) << spread << " Eh ("
                       << std::fixed << std::setprecision(4) << spread * H2K << " kcal/mol)"

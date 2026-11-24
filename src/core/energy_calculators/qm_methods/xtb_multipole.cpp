@@ -67,6 +67,7 @@ void XTB::ensureHostMultipoleIntegrals()
  * ------------------------------------------------------------------ */
 void XTB::buildMultipoleInteractionMatrices() const
 {
+    if (m_pbc) { buildMultipoleInteractionMatricesPeriodic(); return; }   // WP-PERIODIC-XTB P2b (xtb_periodic.cpp)
     const int nat = m_atomcount;
     using namespace curcuma::xtb::gfn2_params;
     std::vector<double> xyz_bohr(3 * nat);
@@ -131,7 +132,10 @@ void XTB::buildMultipoleInteractionMatrices() const
 
 void XTB::ensureHostMultipoleMatrices() const
 {
-    if (m_mp_amat_deferred && m_mp_initialized) buildMultipoleInteractionMatrices();
+    if (m_mp_amat_deferred && m_mp_initialized) {
+        if (m_pbc) buildMultipoleInteractionMatricesPeriodic(/*host_copy=*/true);   // R4: device-only matrices
+        else buildMultipoleInteractionMatrices();
+    }
 }
 
 void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
@@ -140,6 +144,7 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
     const int nao = m_basis.nao;
 
     if (nat == 0 || nao == 0) return;
+    if (m_pbc) { setupMultipolePeriodic(integrals_on_device); return; }   // G1b: true = AO ints on the device   // WP-PERIODIC-XTB P2b (xtb_periodic.cpp), CPU only
 
     // Geometry in bohr
     std::vector<double> xyz_bohr(3 * nat);
