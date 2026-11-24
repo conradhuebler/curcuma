@@ -739,7 +739,7 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
     }
     if (gpu != "none" && !cpu_only_scale.empty()) {
         CurcumaLogger::warn("GFN-FF: " + cpu_only_scale + " is implemented on the CPU only; using CPU");
-        curcuma::reportGpuFallback("GFN-FF: a CPU-only setting (" + cpu_only_scale + ") is not applied by the GPU path, calculation on the CPU", gpu);
+        curcuma::reportGpuFallback("GFN-FF: a CPU-only setting or term-scale factor (" + cpu_only_scale + ") is not applied by the GPU path, calculation on the CPU", gpu);   // "term-scale": category key read by pbc_xtb_gpu_combinations (devel A11)
     } else if (gpu != "none") {
         CurcumaLogger::info("GFN-FF: using GPU acceleration (" + gpu + ")");
         if (auto m = gpu_plugin::createGfnff(gpu, gfnff_config))
