@@ -51,21 +51,26 @@ The gate lives in tracked curcuma code, not the vendored `CxxThreadPool` header.
 | GFN2 multipole integrals | `xtb_multipole.cpp` `setupMultipole` | stripe over AOs / source atoms |
 | Gradient (dominant: overlap & multipole integral derivatives) | `xtb_gradient.cpp` | stripe over atoms, thread-local grad/dEdcn + reduce |
 | Fock build | `xtb_scf.cpp` `buildFock` | stripe over AO rows (disjoint) |
-| Eigensolve (dsygst/dsyevd/dtrsm) | `xtb_scf.cpp` `solveEigen` | MKL threads (`MklThreadScope`), not the pool — **capped at 8**, see below |
+| Eigensolve (dsygst/dsyevd/dtrsm) | `xtb_scf.cpp` `solveEigen` | MKL threads (`MklThreadScope`), not the pool; `-threads N`, at most the physical cores (see below) |
+| Overlap Cholesky (orthonormalizer) | `xtb_scf.cpp` `buildOrthonormalizer` | MKL threads (`MklThreadScope`), with and without a cell (Nov 2026) |
+| Energy-weighted density W (gradient) | `xtb_gradient.cpp`, `xtb_periodic.cpp` | fixed row blocks (count from nao only), one serial GEMM per block on the pool: same bits for every `-threads` (Nov 2026) |
 
 `buildFock`–`solveEigen` are the *only* regions threaded inside the SCF loop (others
 are too small to amortise a per-iteration dispatch). The pool is persistent (workers
 reused across iterations and geometry steps).
 
-## Eigensolve thread cap (2026-07)
+## Eigensolve thread count (current rule, Nov 2026)
 
-The per-iteration MKL eigensolve is capped at `min(intra_threads, 8)`. The D&C
-`dsyevd` is memory-bandwidth-bound and **regresses** past ~8 threads (complex/231:
-215 ms @8 vs 290 ms @16 on a 16-core Ryzen), while the hand-threaded
-Fock/gradient/setup regions still use the full `-threads N`. Override with
-`-eigensolver_max_threads N` (the environment variable `CURCUMA_EIG_MAX_THREADS`
-still works and still wins). Runs at ≤8 threads are byte-unchanged; at
-`-threads 16` vs gxtb cold-start the ratio went gfn1 1.18→0.86×, gfn2 1.75→1.54×.
+The per-iteration MKL eigensolve uses the `-threads N` budget, but **never more threads
+than physical cores** (SMT siblings skipped), with and without a cell; an explicit
+`-eigensolver_max_threads N` (or `CURCUMA_EIG_MAX_THREADS`, which wins) replaces this rule.
+The verbosity-3 line `Eigensolve BLAS/LAPACK threads: ...` names the count and its origin.
+
+History: from 2026-07 the eigensolve was capped at `min(threads, 8)`; that cap was removed
+in Sep 2026 (operator decision, the optimum is machine-dependent, see the comment in
+`xtb_native.cpp`). The physical-core cap came for periodic runs on Nov 22, 2026 and for
+molecules on Nov 26, 2026 (peo201, 1410 atoms: `-threads 32` 12.7 s -> 10.0 s, see below).
+On this 16-core Ryzen a cap of 8 at `-threads 16` is slower (peo201: 12.6 s vs 12.0 s, n = 3).
 
 ## Performance (complex, 231 atoms, nao=558, single-point E+grad)
 
@@ -221,7 +226,7 @@ the declared type before reasoning about strides.
 
 ### Where this leaves it
 
-`min(intra, 8)` for the eigensolve, `dsygst` for the reduction, and serial
+(The `min(intra, 8)` cap of this 2026-07 section is gone, see above.) `dsygst` for the reduction, and serial
 `populations` / `energy/mix` / `potential build` are all measured-optimal for this
 code on this machine. The remaining ~139 ms of poorly-scaling t16 work is L3-
 bandwidth-bound streaming over the nao² arrays with already-contiguous access —
@@ -246,6 +251,31 @@ Total min-of-5 scaling, complex/231 (after WP1+WP2+WP2b — threaded MKL + D4 ca
 
 **Single-core unchanged** (taskset -c 0, default, no `-threads`): gfn1 1160 ms,
 gfn2 1336 ms (≈ the pre-WP1 1200/1362; slightly faster from the `W`-as-gemm).
+
+## Scaling on a 1410-atom chain (peo201, Nov 2026)
+
+Measured Nov 26, 2026 on the Ryzen 9 9950X3D (16 cores / 32 threads, CCD0 = CPUs 0-7 with the
+96 MB V-cache), `-sp -method gfn2 -dump_gradient`, wall clock, median of 3 runs after a discarded
+warm-up, `taskset -c 0-31`; xtb 6.7.1 with `-P N` on the same mask. Campaign, raw data and phase
+tables: `/m2scratch/conrad/Projekte/2026/Skalierung-1.4k/` (BERICHT.md).
+
+| N | curcuma before (s) | curcuma after (s) | xtb 6.7.1 (s) |
+|---|---:|---:|---:|
+| 1 | 55.0 | 55.1 | 77.7 |
+| 4 | 18.4 | 17.9 | 28.8 |
+| 8 | 12.8 | 12.3 | 17.6 |
+| 16 | 10.8 | 10.3 | 13.5 |
+| 32 | 12.7 | 10.0 | 13.6 |
+
+- Amdahl fit T = a + b/N (N <= 16): curcuma a = 7.1 s before, 6.4 s after; xtb a = 10.0 s. xtb's
+  larger speedup (5.8 against 5.1-5.4 at N = 16) comes from its larger parallel part (b = 69 s
+  against 48 s), not from a smaller serial part.
+- The SCF loop stops scaling at 8 threads (9.4 s at N = 8, 9.1 s at N = 16, `dsyevd` 4.4 s -> 4.7 s);
+  serial per-iteration work: populations ~0.45 s, energy/mix ~0.12 s in total.
+- Fixed (Nov 26, 2026): W GEMM in the gradient (480 ms serial -> 64 ms at N = 16), overlap Cholesky
+  (225 -> 59 ms), eigensolve skips SMT siblings (N = 32 eigensolve 8.7 -> 6.7 s).
+- Placement matters: 8 threads on one CCD (`taskset -c 0-7`) 11.6 s, on 0-15 12.9 s; 16 threads on
+  mask 0-15 12.0 s but on 0-31 10.8 s (n = 3, cause not found).
 
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 

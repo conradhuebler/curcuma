@@ -1385,11 +1385,12 @@ double XTB::Calculation(bool gradient)
     }
     const int eig_intra = effectiveIntraThreads(m_basis.nao);
     int eig_threads = eig_cap > 0 ? std::min(eig_intra, eig_cap) : eig_intra;
-    // CPU threading pass stage 3 (Claude Generated, Nov 2026): with a cell and no explicit cap the eigensolve does not
-    // use SMT siblings. Measured (gfn2 432 H2O -sp, 16 cores / 32 threads, n = 3): -threads 32 eigensolve 4.83 s with 32
-    // MKL threads, 3.51 s capped at 16; -threads 16 unchanged. The cell-free path keeps the -threads rule (no change).
+    // CPU threading pass stage 3 (Claude Generated, Nov 2026): without an explicit cap the eigensolve does not use SMT
+    // siblings. Measured (gfn2 432 H2O -sp, 16 cores / 32 threads, n = 3): -threads 32 eigensolve 4.83 s with 32 MKL
+    // threads, 3.51 s capped at 16. Thread-scaling fix (Nov 26, 2026): also without a cell; peo201 (1410 atoms, nao
+    // 3222) -threads 32 -sp 12.69 s with 32 eigensolve threads, 10.79 s capped at 16 (n = 3 each); -threads <= 16 unchanged.
     bool eig_core_cap = false;
-    if (m_pbc && eig_cap <= 0) {
+    if (eig_cap <= 0) {
         const int cores = physicalCoreCount();
         if (cores > 0 && eig_threads > cores) {
             eig_threads = cores;
@@ -1399,7 +1400,7 @@ double XTB::Calculation(bool gradient)
     if (verb >= 3 && eig_threads > 1)
         CurcumaLogger::info_fmt("Eigensolve BLAS/LAPACK threads: {}{}", eig_threads,
                                 eig_cap > 0 ? " (eigensolver_max_threads cap)"
-                                            : (eig_core_cap ? " (physical cores, periodic)" : " (from -threads)"));
+                                            : (eig_core_cap ? " (physical cores)" : " (from -threads)"));
 
     pre_mark("thread budgets, eigensolver settings");
     // Device-resident SCF (Claude Generated, GPU port Stage 2). Enabled with the
