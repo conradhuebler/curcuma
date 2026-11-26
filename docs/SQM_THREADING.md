@@ -277,6 +277,37 @@ tables: `/m2scratch/conrad/Projekte/2026/Skalierung-1.4k/` (BERICHT.md).
 - Placement matters: 8 threads on one CCD (`taskset -c 0-7`) 11.6 s, on 0-15 12.9 s; 16 threads on
   mask 0-15 12.0 s but on 0-31 10.8 s (n = 3, cause not found).
 
+### Second pass: phases against xtb in absolute time (Nov 26, 2026, AI-generated, machine-tested)
+
+Same machine and protocol (mask 0-31, n = 3 per point, `-verbosity 3` / xtb `--verbose`). Wall and phases in ms,
+before (9ab68f01) / after; xtb 6.7.1 for comparison. Setup = setup + pre-SCF (xtb: SCC setup + integral evaluation +
+classical contributions); post-SCF = D4 ATM and the rest after the loop (xtb: Dispersion).
+
+| Phase | N=1 | xtb | N=8 | xtb | N=16 | xtb | N=32 | xtb |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Setup | 3274 / 3086 | 1232 | 937 / 666 | 363 | 799 / 524 | 297 | 779 / 446 | 316 |
+| SCF per iteration | 3913 / 3910 | 5634 | 877 / 863 | 1198 | 742 / 730 | 892 | 761 / 736 | 934 |
+| post-SCF | 1872 / 1424 | 152 | 590 / 286 | 128 | 572 / 226 | 167 | 378 / 200 | 269 |
+| Gradient | 6787 / 6786 | 17631 | 1104 / 1094 | 5284 | 677 / 669 | 3184 | 621 / 618 | 2515 |
+| Wall | 55039 / 54370 | 77611 | 12365 / 11582 | 18861 | 10332 / 9479 | 13572 | 10247 / 9430 | 13628 |
+
+- xtb is faster in absolute time only in the setup and after the SCF; per iteration and in the gradient curcuma is
+  faster at every N, also single-threaded.
+- **False sharing** was the ATM limit: per-thread partials allocated back to back by the caller plus the energy in
+  `E_part[tid]` (one cache line for all threads) let the triple loop scale 4.6x from 1 to 16 threads. The workers now own
+  their accumulators (`computeATM`, and the same in the D4 pair loop `computeEnergyAndGradient`); ATM 456 -> 104 ms at
+  N = 16. Also `pow` once per triple, distance tests first, C6 only for neighbour pairs.
+- Multipole setup without nine serial nao x nao zero fills, origin shift in place, loops along the columns of the
+  column-major matrices (382 -> 226 ms); Coulomb gamma and shell Mulliken populations parallel (bit-identical); P_old copy
+  skipped under Broyden; overlap Cholesky at most one thread per physical core.
+- All of it is bit-identical to 9ab68f01 at N = 1, 8, 16 (N = 32: Cholesky on 16 instead of 32 threads, gradient 3e-14).
+- Tried and dropped: 32x32 tiles for the Fock build and the GFN2 moments (not bit-identical, slower at N = 1);
+  computing S/dp/qp once per unordered shell pair (setup 524 -> 376 ms at N = 16, 3086 -> 1972 ms at N = 1, but the
+  gradient moves by 3-6e-7 Eh/A, the size of the SCF convergence noise: any rounding change before the SCF does that).
+- Still open: setup 1.4-2.5x xtb (all nsh^2 ordered shell pairs, no distance screening), ATM single-threaded 1.2 s
+  (`std::pow`), memory-bound moments/populations (strided P and S reads), eigensolve beyond 8 threads.
+- Not tested: other systems than peo201, other machines, GFN1 timing (GFN1 shares the D4-free parts only).
+
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 
 Originally the per-iteration eigensolve did **not** thread (dsyevd unchanged t1→t8 at

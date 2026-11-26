@@ -260,7 +260,11 @@ void XTB::buildOrthonormalizer()
     // (peo201, nao 3222: 225 ms at every -threads).
     std::optional<MklThreadScope> llt_blas;
     static const bool serial_blas = std::getenv("CURCUMA_PBC_SERIAL_BLAS") != nullptr;   // diagnostic, see xtb_periodic
-    llt_blas.emplace(serial_blas ? 1 : effectiveIntraThreads(m_atomcount));
+    // Nov 26, 2026: at most one thread per physical core, as the eigensolve (peo201, -threads 32: 114 ms on 32
+    // threads, 66 ms on 16 at -threads 16; n = 3).
+    int llt_threads = serial_blas ? 1 : effectiveIntraThreads(m_atomcount);
+    if (const int cores = physicalCoreCount(); cores > 0 && llt_threads > cores) llt_threads = cores;
+    llt_blas.emplace(llt_threads);
     Eigen::LLT<Matrix> llt(m_S);
     if (llt.info() != Eigen::Success) {
         // S not positive definite (near-linear-dependent basis): fall back to the
@@ -976,19 +980,27 @@ void XTB::updatePopulations(const Matrix& S)
     ensureHostMultipoleIntegrals();
     const int nao = m_basis.nao;
     const int nsh = m_basis.nsh;
+    const auto t_pop0 = std::chrono::steady_clock::now();   // verbosity-3 timers (Nov 2026)
 
     // Shell populations via Mulliken: n_sh = sum_{μ∈sh, ν} P_μν * S_νμ
     // (Serial: ~1.3 ms/it — too small to amortise a per-iteration pool dispatch.)
+    // Claude Generated (Nov 26, 2026): parallel over the shells. Each n_sh(s) is still one accumulator summed
+    // in the serial order (mu, then nu), so the result is bit-identical for every thread count. Serial this
+    // was 1.3 ms/it on complex/231 but 20-25 ms/it on peo201 (nao 3222, strided S reads).
     Vector n_sh = Vector::Zero(nsh);
-    for (int s = 0; s < nsh; ++s) {
+    parallelStripes(effectiveIntraThreads(nsh), [&](int tid, int nth) {
+    for (int s = tid; s < nsh; s += nth) {
         const int ao_start = m_basis.iao_sh[s];
         const int ao_nao   = m_basis.nao_sh[s];
+        double acc = 0.0;
         for (int mu = ao_start; mu < ao_start + ao_nao; ++mu) {
             for (int nu = 0; nu < nao; ++nu) {
-                n_sh(s) += m_wfn.P(mu, nu) * S(nu, mu);
+                acc += m_wfn.P(mu, nu) * S(nu, mu);
             }
         }
+        n_sh(s) = acc;
     }
+    });
 
     // Compute shell charges relative to reference
     m_wfn.q_sh = m_wfn.n0_sh - n_sh;
@@ -1021,6 +1033,8 @@ void XTB::updatePopulations(const Matrix& S)
         m_wfn.q_at(i) = m_wfn.n0_at(i) - m_wfn.n_at(i);
     }
 
+    const auto t_pop1 = std::chrono::steady_clock::now();
+    m_t_pop_nsh += std::chrono::duration<double, std::milli>(t_pop1 - t_pop0).count();
     // GFN2 atomic multipoles via Mulliken on tblite-convention integrals
     if (m_method == MethodType::GFN2 && m_mp_initialized) {
         // Claude Generated (Sep 2026): parallel over the AO mu. Each mu contributes to the atom
@@ -1075,6 +1089,7 @@ void XTB::updatePopulations(const Matrix& S)
             if (qp_part[t].size()) m_wfn.qp_at += qp_part[t];
         }
     }
+    m_t_pop_mp += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pop1).count();
 }
 
 /* ------------------------------------------------------------------ *

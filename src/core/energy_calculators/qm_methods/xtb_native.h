@@ -1890,6 +1890,7 @@ private:
      * Mirrors the gfnff cn_worker idiom. Defined in xtb_native.cpp. */
     static constexpr int kMinWorkPerThread = 24;
     int  effectiveIntraThreads(int work_units) const;                        // xtb_native.cpp
+    static int physicalCoreCount();   ///< physical cores from /sys (0 = unknown); xtb_native.cpp
     void ensurePool(int n_threads) const;                                    // xtb_native.cpp
     void parallelStripes(int n_threads,
                          const std::function<void(int, int)>& worker) const; // xtb_native.cpp
@@ -2062,6 +2063,7 @@ private:
     mutable double m_t_diag = 0.0;  // dsyevd standard eigensolve
     mutable double m_t_back = 0.0;  // back-transform C = X·C~ (one GEMM)
     mutable double m_t_dens = 0.0;  // density P = C·occ·Cᵀ
+    mutable double m_t_pop_nsh = 0.0, m_t_pop_mp = 0.0;  // updatePopulations: shell Mulliken / GFN2 moments (Nov 2026)
 
     // SCF convergence strategy (Claude Generated). Default is Broyden charge
     // mixing (tblite-style) — robust on stiff systems and energy-identical to

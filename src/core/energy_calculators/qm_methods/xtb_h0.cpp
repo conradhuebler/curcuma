@@ -204,8 +204,10 @@ void XTB::getHamiltonianH0(const Vector& se,
         xyz_bohr[3 * i + 2] = m_geometry(i, 2) * AA_TO_AU;
     }
 
-    S  = Matrix::Zero(nao, nao);
-    H0 = Matrix::Zero(nao, nao);
+    // Claude Generated (Nov 26, 2026): allocated here, zeroed row block by row block inside the parallel shell
+    // stripes below (same zeros, first touch on the worker that writes the rows, no serial 2 x nao^2 fill).
+    S.resize(nao, nao);
+    H0.resize(nao, nao);
 
     // Valence flags: first shell of each ℓ is "valence" (GFN1 rule)
     std::vector<bool> valence(nsh, false);
@@ -246,6 +248,8 @@ void XTB::getHamiltonianH0(const Vector& se,
         const int ia_start = m_basis.iao_sh[ish_a];
         const int ia_nao   = m_basis.nao_sh[ish_a];
         const CGTO::Shell& sh_a = shells[ish_a];
+        S.middleRows(ia_start, ia_nao).setZero();
+        H0.middleRows(ia_start, ia_nao).setZero();
 
         // Local shell index within atom (for parameter lookup)
         const int local_a = ish_a - m_basis.ish_at[iat];

@@ -175,10 +175,14 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
         shells[ish] = as_cgto_shell(m_basis.cgto[ish]);
 
     // ---- 1. Global-origin raw dipole + raw-Cartesian quadrupole ----
+    // Claude Generated (Nov 26, 2026): the nine nao x nao buffers are allocated without the serial zero fill
+    // (1410 atoms: 9 x 83 MB written and page-faulted by one thread). Every element is written below: the
+    // s/p loop covers each shell pair with both l < 2, the d block every pair with an l >= 2 shell, each
+    // shell's full AO range. The first touch thus happens in the parallel stripes.
     std::array<Eigen::MatrixXd, 3> dp_global;
     std::array<Eigen::MatrixXd, 6> qp_global_raw;
-    for (int k = 0; k < 3; ++k) dp_global[k]     = Eigen::MatrixXd::Zero(nao, nao);
-    for (int k = 0; k < 6; ++k) qp_global_raw[k] = Eigen::MatrixXd::Zero(nao, nao);
+    for (int k = 0; k < 3; ++k) dp_global[k].resize(nao, nao);
+    for (int k = 0; k < 6; ++k) qp_global_raw[k].resize(nao, nao);
     // Claude Generated (Nov 2026): diagonal overlap <mu|mu> of the SAME CGTO evaluation as the
     // global-origin moments. m_S holds 1.0 on that diagonal (H0 builder forces orthonormal AOs),
     // while the contracted STO-nG functions give <mu|mu> = 1 - delta. Shifting with 1.0 left an
@@ -196,22 +200,25 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
     // still written exactly once with a decomposition-independent value.
     const int nsh_ao = m_basis.nsh;
     const int mp_threads = effectiveIntraThreads(nsh_ao);
+    // Nov 26, 2026: stripes over the column shell ish_b, ish_a inner, so the column-major outputs are written
+    // down their columns (and first-touched by the stripe that owns them). Same block call per shell pair, so
+    // the same values; each element still has exactly one writer.
     parallelStripes(mp_threads, [&](int tid, int nth) {
-    for (int ish_a = tid; ish_a < nsh_ao; ish_a += nth) {
-        const int ang_a = m_basis.ang_sh[ish_a];
-        if (ang_a >= 2) continue;   // d-touching pairs: handled by the block below
-        const int iat = m_basis.sh2at[ish_a];
-        const int ia0 = m_basis.iao_sh[ish_a];
-        const int nca = m_basis.nao_sh[ish_a];
-        const CGTO::Shell& sh_a = shells[ish_a];
+    for (int ish_b = tid; ish_b < nsh_ao; ish_b += nth) {
+        const int ang_b = m_basis.ang_sh[ish_b];
+        if (ang_b >= 2) continue;   // d-touching pairs: handled by the block below
+        const int jat = m_basis.sh2at[ish_b];
+        const int jb0 = m_basis.iao_sh[ish_b];
+        const int ncb = m_basis.nao_sh[ish_b];
+        const CGTO::Shell& sh_b = shells[ish_b];
 
-        for (int ish_b = 0; ish_b < nsh_ao; ++ish_b) {
-            const int ang_b = m_basis.ang_sh[ish_b];
-            if (ang_b >= 2) continue;
-            const int jat = m_basis.sh2at[ish_b];
-            const int jb0 = m_basis.iao_sh[ish_b];
-            const int ncb = m_basis.nao_sh[ish_b];
-            const CGTO::Shell& sh_b = shells[ish_b];
+        for (int ish_a = 0; ish_a < nsh_ao; ++ish_a) {
+            const int ang_a = m_basis.ang_sh[ish_a];
+            if (ang_a >= 2) continue;
+            const int iat = m_basis.sh2at[ish_a];
+            const int ia0 = m_basis.iao_sh[ish_a];
+            const int nca = m_basis.nao_sh[ish_a];
+            const CGTO::Shell& sh_a = shells[ish_a];
 
             double bS[9], bD[9 * 3], bQ[9 * 6];
             MI::cgto_multipole_block(sh_a, ang_a, sh_b, ang_b,
@@ -231,7 +238,7 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
             }
         }
     }
-    });  // parallelStripes over ish_a
+    });  // parallelStripes over ish_b
     tmp_ao = mp_clock::now();
 
 
@@ -277,32 +284,39 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
 
     // ---- 2. Shift to "origin at atom(column)" (tblite convention) ----
     //       and traceless quadrupole transform.
-    for (int k = 0; k < 3; ++k) m_dp_int[k] = Eigen::MatrixXd::Zero(nao, nao);
-    for (int k = 0; k < 6; ++k) m_qp_int[k] = Eigen::MatrixXd::Zero(nao, nao);
+    // Claude Generated (Nov 26, 2026): in place. The global-origin buffers become m_dp_int/m_qp_int (move, no
+    // copy), and each element is read into locals before it is overwritten, so the arithmetic is the one of
+    // the former separate output matrices, without nine more zero-filled nao x nao matrices.
+    for (int k = 0; k < 3; ++k) m_dp_int[k] = std::move(dp_global[k]);
+    for (int k = 0; k < 6; ++k) m_qp_int[k] = std::move(qp_global_raw[k]);
 
+    // Nov 26, 2026: stripes over the column nu, mu inner: the nine column-major matrices are read and written
+    // along their columns (was: across, stride nao); only m_S (row-major) is now read with a stride.
     parallelStripes(mp_threads, [&](int tid, int nth) {
-    for (int mu = tid; mu < nao; mu += nth) {
-        for (int nu = 0; nu < nao; ++nu) {
+    for (int nu = tid; nu < nao; nu += nth) {
+        for (int mu = 0; mu < nao; ++mu) {
             const int iat = m_basis.ao2at[nu];   // column atom
             const double Rx = xyz_bohr[3*iat+0];
             const double Ry = xyz_bohr[3*iat+1];
             const double Rz = xyz_bohr[3*iat+2];
             const double Smn = (mu == nu) ? s_diag_mp[mu] : m_S(mu, nu);
-            const double dx = dp_global[0](mu, nu);
-            const double dy = dp_global[1](mu, nu);
-            const double dz = dp_global[2](mu, nu);
+            const double dx = m_dp_int[0](mu, nu);
+            const double dy = m_dp_int[1](mu, nu);
+            const double dz = m_dp_int[2](mu, nu);
+            const double r_xx = m_qp_int[0](mu, nu), r_xy = m_qp_int[1](mu, nu), r_yy = m_qp_int[2](mu, nu);
+            const double r_xz = m_qp_int[3](mu, nu), r_yz = m_qp_int[4](mu, nu), r_zz = m_qp_int[5](mu, nu);
 
             m_dp_int[0](mu, nu) = dx - Rx * Smn;
             m_dp_int[1](mu, nu) = dy - Ry * Smn;
             m_dp_int[2](mu, nu) = dz - Rz * Smn;
 
             // Raw shifted quadrupole ⟨μ|(r-R)(r-R)|ν⟩
-            const double qxx = qp_global_raw[0](mu, nu) - 2*Rx*dx + Rx*Rx*Smn;
-            const double qxy = qp_global_raw[1](mu, nu) - Rx*dy - Ry*dx + Rx*Ry*Smn;
-            const double qyy = qp_global_raw[2](mu, nu) - 2*Ry*dy + Ry*Ry*Smn;
-            const double qxz = qp_global_raw[3](mu, nu) - Rx*dz - Rz*dx + Rx*Rz*Smn;
-            const double qyz = qp_global_raw[4](mu, nu) - Ry*dz - Rz*dy + Ry*Rz*Smn;
-            const double qzz = qp_global_raw[5](mu, nu) - 2*Rz*dz + Rz*Rz*Smn;
+            const double qxx = r_xx - 2*Rx*dx + Rx*Rx*Smn;
+            const double qxy = r_xy - Rx*dy - Ry*dx + Rx*Ry*Smn;
+            const double qyy = r_yy - 2*Ry*dy + Ry*Ry*Smn;
+            const double qxz = r_xz - Rx*dz - Rz*dx + Rx*Rz*Smn;
+            const double qyz = r_yz - Ry*dz - Rz*dy + Ry*Rz*Smn;
+            const double qzz = r_zz - 2*Rz*dz + Rz*Rz*Smn;
 
             // Traceless transform (tblite convention): Q_ab = 1.5·Q_raw_ab - 0.5·tr·δ_ab
             const double tr = 0.5 * (qxx + qyy + qzz);
@@ -314,7 +328,7 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
             m_qp_int[5](mu, nu) = 1.5 * qzz - tr;
         }
     }
-    });  // parallelStripes over mu
+    });  // parallelStripes over nu
     }  // if (!integrals_on_device) — steps 1-2 (AO multipole integral build)
     tmp_shift = mp_clock::now();
 
