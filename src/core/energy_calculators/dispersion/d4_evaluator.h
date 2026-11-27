@@ -92,6 +92,10 @@ public:
     // up to floating-point reassociation. Per-pair reads of the generator (weightedC6Gfn2,
     // dc6dcn) are const and thread-safe.
     void setThreads(int n) { m_threads = (n < 1) ? 1 : n; }
+    /// Opt-in (native GFN2 -xtb.fast_cpu lever atm, Claude Generated Nov 27, 2026): the molecular ATM damping power
+    /// (r0/r)^(alpha/3) as the product of three per-pair powers (one std::pow per neighbour pair, not per triple).
+    /// Not bit-identical (rounding level).
+    void setFastPow(bool on) { m_fast_pow = on; }
 
     // ---------- per-pair (ForceFieldThread style) ----------
     //
@@ -243,6 +247,7 @@ private:
     // WP2-extension intra-evaluator parallelism (Claude Generated). m_pool is created
     // lazily for m_threads>1; reused across SCF iterations and geometry steps.
     int m_threads = 1;
+    bool m_fast_pow = false;   // setFastPow(): ATM damping power from a per-pair table (opt-in)
     std::unique_ptr<CxxThreadPool> m_pool;
     double m_last_atm_setup_ms = 0.0;
 };

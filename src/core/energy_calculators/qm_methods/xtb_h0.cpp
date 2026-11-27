@@ -242,20 +242,36 @@ void XTB::getHamiltonianH0(const Vector& se,
         shells[ish] = as_cgto_shell(m_basis.cgto[ish]);
 
     const int n_threads = effectiveIntraThreads(nsh);
+    // -xtb.fast_cpu lever ints (opt-in, Claude Generated Nov 27, 2026): every unordered shell pair (ish_b <= ish_a)
+    // once, the transposed block mirrored into the rows of shell b. S and H0 become exactly symmetric; the default
+    // computes the (nu, mu) block separately, which differs at rounding level (primitive sums in the other order).
+    // The mirror writes reach rows of other stripes, so the zero fill runs as its own pass first.
+    const bool sym = m_fast_ints;
+    if (sym) {
+        parallelStripes(n_threads, [&](int tid, int nth) {
+            for (int ish = tid; ish < nsh; ish += nth) {
+                S.middleRows(m_basis.iao_sh[ish], m_basis.nao_sh[ish]).setZero();
+                H0.middleRows(m_basis.iao_sh[ish], m_basis.nao_sh[ish]).setZero();
+            }
+        });
+    }
     parallelStripes(n_threads, [&](int tid, int nth) {
     for (int ish_a = tid; ish_a < nsh; ish_a += nth) {
         const int iat  = m_basis.sh2at[ish_a];
         const int ia_start = m_basis.iao_sh[ish_a];
         const int ia_nao   = m_basis.nao_sh[ish_a];
         const CGTO::Shell& sh_a = shells[ish_a];
-        S.middleRows(ia_start, ia_nao).setZero();
-        H0.middleRows(ia_start, ia_nao).setZero();
+        if (!sym) {
+            S.middleRows(ia_start, ia_nao).setZero();
+            H0.middleRows(ia_start, ia_nao).setZero();
+        }
+        const int ish_b_end = sym ? ish_a + 1 : nsh;
 
         // Local shell index within atom (for parameter lookup)
         const int local_a = ish_a - m_basis.ish_at[iat];
         const double zeta_a = m_basis.cgto[ish_a].slater_exp;
 
-        for (int ish_b = 0; ish_b < nsh; ++ish_b) {
+        for (int ish_b = 0; ish_b < ish_b_end; ++ish_b) {
             const int jat  = m_basis.sh2at[ish_b];
             const int jb_start = m_basis.iao_sh[ish_b];
             const int jb_nao   = m_basis.nao_sh[ish_b];
@@ -339,6 +355,7 @@ void XTB::getHamiltonianH0(const Vector& se,
 
                         S(mu, nu) = s_ab;
                         H0(mu, nu) = avg_eps * h_factor * s_ab;
+                        if (sym && ish_b != ish_a) { S(nu, mu) = s_ab; H0(nu, mu) = H0(mu, nu); }
                     }
                 }
             } else {
@@ -363,6 +380,7 @@ void XTB::getHamiltonianH0(const Vector& se,
                             s_ab = 1.0;  // exact on-atom diagonal (orthonormal AOs)
                         S(mu, nu) = s_ab;
                         H0(mu, nu) = avg_eps * h_factor * s_ab;
+                        if (sym && ish_b != ish_a) { S(nu, mu) = s_ab; H0(nu, mu) = H0(mu, nu); }
                     }
                 }
             }

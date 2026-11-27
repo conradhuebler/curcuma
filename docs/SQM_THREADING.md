@@ -308,6 +308,55 @@ classical contributions); post-SCF = D4 ATM and the rest after the loop (xtb: Di
   (`std::pow`), memory-bound moments/populations (strided P and S reads), eigensolve beyond 8 threads.
 - Not tested: other systems than peo201, other machines, GFN1 timing (GFN1 shares the D4-free parts only).
 
+## Opt-in `-xtb.fast_cpu` (Nov 27, 2026, AI-generated, machine-tested)
+
+**Opt-in, default off, NOT bit-identical to the default.** With the switch off the code takes the old path (peo201 at
+N = 1/8/16/32 and the 36 bit3 runs byte-identical to a3432ae1). Tested only on peo201 (1410 atoms, nao 3222), the seven
+small gate molecules below and the tblite reference suite, on one machine (Ryzen 9 9950X3D); deeper tests are pending.
+`-xtb.fast_cpu_levers all|eig,ints,atm,reduce` picks the levers:
+
+- **eig**: the eigensolve runs on the physical cores of the largest-L3 domain of the process mask (`L3PinScope`,
+  `xtb_scf.cpp`). With at most that many eigensolve threads the unchanged dsyevd runs pinned there (same thread count,
+  same bits); with more, only dsytrd runs pinned and dstedc/dormtr use all eigensolve threads. Reason (offline,
+  `eig_bench.c` on the peo201 F/S dump): dsytrd takes ~360 ms at 8 and 16 threads spread over both CCDs, 238 ms on the
+  eight cores of the 96 MB V-cache CCD (the 83 MB matrix fits there). Needs MKL + OpenMP + Linux and two or more L3
+  domains, else no-op. It sets thread affinities: two such jobs on one machine land on the same cores.
+- **reduce**: `scf_reduce auto` keeps dsygst at every thread count (default switches to two dtrsm at 8 threads).
+- **ints**: S/H0 and the GFN2 global-origin multipole integrals once per unordered shell pair, mirrored (S exactly
+  symmetric; the default evaluates the transposed block separately).
+- **atm**: the D4 ATM damping power as the product of three per-pair powers (one `pow` per neighbour pair, not per
+  triple); the `cbrt` form x^5 cbrt(x) was tried and was slower (1184 -> 1259 ms at N = 1).
+
+peo201 gfn2 `-sp` with gradient, mask 0-31 unless noted, wall in ms, median of n = 3 (1 warm-up discarded):
+
+| N | default | fast_cpu all | eig | reduce | ints | atm | xtb 6.7.1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 54547 | 52744 | - | - | 53198 | 53961 | 77611 |
+| 8 | 11554 | 9651 | 10410 | 11050 | - | - | 18861 |
+| 16 | 9394 | 8851 | 9068 | 9357 | 9371 | 9355 | 13572 |
+| 32 | 9554 | 8789 | 9110 | 9097 | - | - | 13628 |
+| 8, mask 0-7 | 10286 | 9521 | 10272 | - | - | - | 16321 |
+| 16, mask 0-15 | 10600 | 10530 | - | - | - | - | - |
+
+- Phases at N = 1: setup 3082 -> 1953 ms (ints), ATM 1197 -> 736 ms (atm). On mask 0-15 the gain vanishes (cause not
+  found); on mask 0-7 eig is a no-op by design (one L3 domain).
+- Gates against the default at the same N: peo201 |dE| <= 3.1e-11 Eh, max |dG| <= 6.5e-7 Eh/A (ints/reduce; eig and atm
+  <= 2.4e-14); this is the SCF convergence noise any rounding change before the SCF causes (default N = 1 against
+  N = 16: 4.3e-7). Every fast point three times byte-identical. gfn1/gfn2 on methanol, benzene, HCN, ammonia, caffeine,
+  butane, complex (231 atoms) at -threads 1/4: |dE| <= 5.7e-14 Eh, |dG| <= 1.8e-14 Eh/A, repeat byte-identical.
+- FD of the assembled surface with the switch on, central differences in Angstrom: caffeine gfn2 (h 1e-3: 2.9e-6 Eh/A,
+  h^2-limited, 1.8e-7 at h 2.5e-4), caffeine gfn1 -threads 4 (7.3e-7 at h 5e-4), complex gfn2 -threads 16 with the
+  dsytrd split active (1.6e-7 at h 5e-4, 15 components); the default gives the same numbers.
+- tblite reference suite (gfn1/gfn2_validation molecules) with the switch on: 29 of 32 within 1e-8 Eh, the three
+  others are the known expected failures (gfn1 He2, complex; gfn2 complex).
+- Measured and dropped: MKL with Intel OpenMP instead of GNU OpenMP (dsytrd 345-370 ms, same as GNU), dsyevr for all
+  eigenpairs (1186 against 560 ms), dsyevr/dsyevx for nocc + 64 eigenpairs (2650 ms), dsyevd_2stage (MKL refuses
+  JOBZ = V), the dsytrd split in the FP32 iterations (no gain, n = 1), 16 SMT threads on the V-cache CCD for dsytrd
+  (276 ms), `-scf_pseudo_diag_cpu` (8.54 s at N = 16 but gradient 1.2e-6 Eh/A off), a distance cutoff for the integrals
+  (peo201 is compact: 5 % of the atom pairs beyond 32 A).
+- Open: dsytrd itself (memory-bound, ~240-265 ms per FP64 iteration), setup still 1.6x xtb at N = 1, ATM 736 ms against
+  xtb's 152 ms dispersion, 11 against 10 SCF iterations, the mask 0-15 result.
+
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 
 Originally the per-iteration eigensolve did **not** thread (dsyevd unchanged t1→t8 at

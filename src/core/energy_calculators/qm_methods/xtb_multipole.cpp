@@ -212,7 +212,10 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
         const int ncb = m_basis.nao_sh[ish_b];
         const CGTO::Shell& sh_b = shells[ish_b];
 
-        for (int ish_a = 0; ish_a < nsh_ao; ++ish_a) {
+        // -xtb.fast_cpu lever ints (opt-in, Nov 27, 2026): ish_a <= ish_b only, the transposed block mirrored
+        // (<mu|r|nu> = <nu|r|mu> at the global origin; every element still has exactly one writer).
+        const int ish_a_end = m_fast_ints ? ish_b + 1 : nsh_ao;
+        for (int ish_a = 0; ish_a < ish_a_end; ++ish_a) {
             const int ang_a = m_basis.ang_sh[ish_a];
             if (ang_a >= 2) continue;
             const int iat = m_basis.sh2at[ish_a];
@@ -233,6 +236,10 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
                     const int c  = ia * ncb + jb;
                     for (int k = 0; k < 3; ++k) dp_global[k](mu, nu)     = bD[c * 3 + k];
                     for (int k = 0; k < 6; ++k) qp_global_raw[k](mu, nu) = bQ[c * 6 + k];
+                    if (m_fast_ints && ish_a != ish_b) {
+                        for (int k = 0; k < 3; ++k) dp_global[k](nu, mu)     = bD[c * 3 + k];
+                        for (int k = 0; k < 6; ++k) qp_global_raw[k](nu, mu) = bQ[c * 6 + k];
+                    }
                     if (mu == nu) s_diag_mp[mu] = bS[c];   // Nov 2026: consistent shift
                 }
             }
@@ -251,7 +258,8 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
         const int iat   = m_basis.sh2at[ish_a];
         const int ia0   = m_basis.iao_sh[ish_a];
         const CGTO::Shell& sh_a = shells[ish_a];
-        for (int ish_b = 0; ish_b < nsh_mp; ++ish_b) {
+        const int ish_b_end = m_fast_ints ? ish_a + 1 : nsh_mp;   // fast_cpu ints: unordered pairs, mirrored
+        for (int ish_b = 0; ish_b < ish_b_end; ++ish_b) {
             const int ang_b = m_basis.ang_sh[ish_b];
             if (ang_a < 2 && ang_b < 2) continue;  // s/p handled by the loop above
             const int jat = m_basis.sh2at[ish_b];
@@ -269,6 +277,10 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
                     const int o  = ia * 5 + jb;
                     for (int k = 0; k < 3; ++k) dp_global[k](mu, nu)     = Db[o*3+k];
                     for (int k = 0; k < 6; ++k) qp_global_raw[k](mu, nu) = Qb[o*6+k];
+                    if (m_fast_ints && ish_a != ish_b) {
+                        for (int k = 0; k < 3; ++k) dp_global[k](nu, mu)     = Db[o*3+k];
+                        for (int k = 0; k < 6; ++k) qp_global_raw[k](nu, mu) = Qb[o*6+k];
+                    }
                 }
             if (ish_a == ish_b) {   // Nov 2026: <mu|mu> of the d shell, same CGTO evaluation
                 double Sb[6 * 6];

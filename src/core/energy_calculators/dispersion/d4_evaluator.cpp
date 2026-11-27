@@ -526,6 +526,13 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     // effect of its own (n = 1); kept because the measured build contains it. Candidate for removal.
     Matrix dc6dcnT;
     if (with_gradient) { dc6dcn = Matrix::Zero(nat, nat); dc6dcnT = Matrix::Zero(nat, nat); }
+    // Opt-in (setFastPow, -xtb.fast_cpu lever atm, Claude Generated Nov 27, 2026): the damping power factorises,
+    // (r0/r)^(alpha/3) = prod over the three pairs of (r0_ab/r_ab)^(alpha/3), with r0 = r0ij r0ik r0jk and
+    // r = rij rik rjk. One std::pow per neighbour pair (pw_pair) instead of one per triple; the product of three
+    // table entries differs from the direct pow at rounding level.
+    const bool fast_pow = m_fast_pow;
+    Matrix pw_pair;
+    if (fast_pow) pw_pair = Matrix::Zero(nat, nat);
     std::vector<D4ParameterGenerator::RefW> refw0(nat);
     for (int a = 0; a < nat; ++a)
         refw0[a] = m_data->buildAtomRefW(atoms[a], static_cast<size_t>(a),
@@ -570,6 +577,13 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     // peo201 (1410 atoms, 25 Bohr): 340k of 994k pairs.
     auto fillC6 = [&](int a) {
         for (const int b : nb[a]) {
+            if (fast_pow) {
+                const double rab = (geometry_bohr.row(a) - geometry_bohr.row(b)).norm();
+                const double r0ab = a1 * std::sqrt(3.0 * m_data->getSqrtZr4r2(atoms[a]) * m_data->getSqrtZr4r2(atoms[b])) + a2;
+                const double p = std::pow(r0ab / rab, alp / 3.0);
+                pw_pair(a, b) = p;
+                pw_pair(b, a) = p;
+            }
             const D4ParameterGenerator::C6Gfn2 g = m_data->contractC6Gfn2(
                 refw0[a], refw0[b], atoms[a], atoms[b], with_gradient, false);
             c6(a, b) = g.c6;
@@ -641,7 +655,9 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
                 const double r3 = r2 * r1;
                 const double r5 = r3 * r2;
 
-                const double pw = std::pow(r0 / r1, alp / 3.0);   // once: energy and gradient (same value)
+                // once: energy and gradient (same value); fast_pow: product of the per-pair table (see pw_pair)
+                const double pw = fast_pow ? pw_pair(iat, jat) * pw_pair(iat, kat) * pw_pair(jat, kat)
+                                           : std::pow(r0 / r1, alp / 3.0);
                 const double fdmp = 1.0 / (1.0 + 6.0 * pw);
                 const double ang = 0.375 * (r2ij + r2jk - r2ik) * (r2ij - r2jk + r2ik)
                                        * (-r2ij + r2jk + r2ik) / r5

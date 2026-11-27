@@ -34,6 +34,7 @@
 #include "json.hpp"
 
 #include <stdexcept>
+#include <sstream>
 #include <Eigen/Dense>
 #include <array>
 #include <cctype>
@@ -1444,6 +1445,10 @@ public:
     // Performance knobs, all with their measured defaults (see the PARAM help in
     // native_xtb_method.h). Claude Generated (Sep 2026).
     void setEigensolverMaxThreads(int n)    { m_eig_max_threads = std::max(0, n); }
+    /// -xtb.fast_cpu / fast_cpu_levers (Claude Generated, Nov 27, 2026): opt-in levers, not bit-identical.
+    void setFastCpu(bool eig, bool ints, bool atm, bool reduce)
+    { m_fast_eig = eig; m_fast_ints = ints; m_fast_atm = atm; m_fast_reduce = reduce; }
+    bool fastCpuAtm() const { return m_fast_atm; }
     void setScfReduce(const std::string& r) { m_scf_reduce = r; }
     void setScfReduceThreads(int n)         { m_scf_reduce_threads = std::max(1, n); }
     void setFp32StallPatience(int n)        { m_fp32_stall_patience = std::max(0, n); }
@@ -2112,6 +2117,11 @@ private:
     // Tunables that were environment variables / hard-coded heuristics until Sep 2026.
     // Defaults reproduce the previous behaviour exactly. Claude Generated.
     int         m_eig_max_threads     = 0;       // 0 = follow -threads (CURCUMA_EIG_MAX_THREADS overrides)
+    // Opt-in levers of -xtb.fast_cpu (Nov 27, 2026), all false by default = default path unchanged.
+    bool        m_fast_eig            = false;   // dsytrd on the largest-L3 domain, rest of the eigensolve on all threads
+    bool        m_fast_ints           = false;   // S/H0 and multipole integrals once per unordered shell pair, mirrored
+    bool        m_fast_atm            = false;   // D4 ATM damping power from a per-pair table
+    bool        m_fast_reduce         = false;   // scf_reduce auto takes dsygst at every thread count
     std::string m_scf_reduce          = "auto";  // auto | sygst | trsm
     int         m_scf_reduce_threads  = 8;       // 'auto' takes trsm from this thread count up
     int         m_fp32_stall_patience = 3;       // FP32 iterations without progress before FP64 (0 = off)
@@ -2370,6 +2380,29 @@ inline void applyXtbScfConfig(XTB& xtb, const json& cfg)
     // Performance knobs (Claude Generated, Sep 2026). Defaults are the measured ones;
     // these exist so a machine can be tuned without a rebuild (scripts/tuning_sweep.py).
     lookup("eigensolver_max_threads", [&](const json& v){ if (v.is_number()) xtb.setEigensolverMaxThreads(static_cast<int>(v.get<double>())); });
+    {   // -xtb.fast_cpu (Claude Generated, Nov 27, 2026): opt-in, not bit-identical levers; unknown lever names are an error.
+        bool on = false;
+        std::string levers = "all";
+        lookup("fast_cpu", [&](const json& v){ if (v.is_boolean()) on = v.get<bool>(); else if (v.is_number()) on = v.get<double>() != 0.0; });
+        lookup("fast_cpu_levers", [&](const json& v){ if (v.is_string()) levers = v.get<std::string>(); });
+        bool eig = false, ints = false, atm = false, reduce = false;
+        if (on) {
+            std::stringstream ss(levers);
+            std::string tok;
+            while (std::getline(ss, tok, ',')) {
+                tok.erase(0, tok.find_first_not_of(" \t"));
+                tok.erase(tok.find_last_not_of(" \t") + 1);
+                if (tok == "all") eig = ints = atm = reduce = true;
+                else if (tok == "eig") eig = true;
+                else if (tok == "ints") ints = true;
+                else if (tok == "atm") atm = true;
+                else if (tok == "reduce") reduce = true;
+                else if (!tok.empty())
+                    throw std::invalid_argument("fast_cpu_levers: unknown lever '" + tok + "' (all, eig, ints, atm, reduce)");
+            }
+        }
+        xtb.setFastCpu(eig, ints, atm, reduce);
+    }
     lookup("scf_reduce",              [&](const json& v){ if (v.is_string()) xtb.setScfReduce(v.get<std::string>()); });
     lookup("scf_reduce_threads",      [&](const json& v){ if (v.is_number()) xtb.setScfReduceThreads(static_cast<int>(v.get<double>())); });
     lookup("scf_fp32_stall_patience", [&](const json& v){ if (v.is_number()) xtb.setFp32StallPatience(static_cast<int>(v.get<double>())); });
