@@ -1322,6 +1322,1190 @@ const std::unordered_map<std::string, CitationData>& database()
             "  doi = {10.1103/PhysRevLett.100.123004}\n"
             "}"
         }},
+
+        // Native QM effective core potentials (Nov 2026, Claude Generated; DOIs checked against Crossref).
+        { "ecp_stuttgart_4d5d", {
+            "Stuttgart energy-adjusted pseudopotentials of the 4d/5d transition elements (part of def2-ECP)",
+            "Andrae, D.; Haeussermann, U.; Dolg, M.; Stoll, H.; Preuss, H. Theor. Chim. Acta 1990, 77, 123-141 (DOI: 10.1007/BF01114537)",
+            "andrae1990ecp",
+            "@article{andrae1990ecp,\n"
+            "  author = {Andrae, D. and H{\\\"a}u{\\ss}ermann, U. and Dolg, M. and Stoll, H. and Preu{\\ss}, H.},\n"
+            "  title = {Energy-adjusted ab initio pseudopotentials for the second and third row transition elements},\n"
+            "  journal = {Theor. Chim. Acta},\n"
+            "  year = {1990},\n"
+            "  volume = {77},\n"
+            "  pages = {123--141},\n"
+            "  doi = {10.1007/BF01114537}\n"
+            "}"
+        }},
+        { "ecp_stuttgart_postd", {
+            "Stuttgart small-core pseudopotentials of the post-d main-group elements (part of def2-ECP)",
+            "Metz, B.; Stoll, H.; Dolg, M. J. Chem. Phys. 2000, 113, 2563-2569 (DOI: 10.1063/1.1305880)",
+            "metz2000ecp",
+            "@article{metz2000ecp,\n"
+            "  author = {Metz, Bernhard and Stoll, Hermann and Dolg, Michael},\n"
+            "  title = {Small-core multiconfiguration-{D}irac-{H}artree-{F}ock-adjusted pseudopotentials for post-d main group elements: Application to {PbH} and {PbO}},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2000},\n"
+            "  volume = {113},\n"
+            "  pages = {2563--2569},\n"
+            "  doi = {10.1063/1.1305880}\n"
+            "}"
+        }},
+        { "ecp_stuttgart_large_core", {
+            "Stuttgart large-core pseudopotentials of groups 13-17 (MINIX-ECP of HF-3c for In-Xe, Tl-At, as in ORCA)",
+            "Bergner, A.; Dolg, M.; Kuechle, W.; Stoll, H.; Preuss, H. Mol. Phys. 1993, 80, 1431-1441 (DOI: 10.1080/00268979300103121)",
+            "bergner1993ecp",
+            "@article{bergner1993ecp,\n"
+            "  author = {Bergner, A. and Dolg, M. and K{\\\"u}chle, W. and Stoll, H. and Preu{\\ss}, H.},\n"
+            "  title = {Ab initio energy-adjusted pseudopotentials for elements of groups 13--17},\n"
+            "  journal = {Mol. Phys.},\n"
+            "  year = {1993},\n"
+            "  volume = {80},\n"
+            "  pages = {1431--1441},\n"
+            "  doi = {10.1080/00268979300103121}\n"
+            "}"
+        }},
+        { "ecp_half_numerical", {
+            "Half-numerical evaluation of semi-local pseudopotential integrals (scheme of the native ECP code)",
+            "Flores-Moreno, R.; Alvarez-Mendez, R. J.; Vela, A.; Koester, A. M. J. Comput. Chem. 2006, 27, 1009-1019 (DOI: 10.1002/jcc.20410)",
+            "floresmoreno2006ecp",
+            "@article{floresmoreno2006ecp,\n"
+            "  author = {Flores-Moreno, Roberto and Alvarez-Mendez, Rodrigo J. and Vela, Alberto and K{\\\"o}ster, Andreas M.},\n"
+            "  title = {Half-numerical evaluation of pseudopotential integrals},\n"
+            "  journal = {J. Comput. Chem.},\n"
+            "  year = {2006},\n"
+            "  volume = {27},\n"
+            "  pages = {1009--1019},\n"
+            "  doi = {10.1002/jcc.20410}\n"
+            "}"
+        }},
+
+        // Native ab-initio QM: basis sets and auxiliary basis sets (Oct 2026, Claude Generated; DOIs checked against Crossref).
+        { "def2_basis", {
+            "def2 orbital basis sets (def2-SV(P), def2-SVP, ...; Weigend & Ahlrichs 2005)",
+            "Weigend, F.; Ahlrichs, R. Phys. Chem. Chem. Phys. 2005, 7, 3297-3305 (DOI: 10.1039/B508541A)",
+            "weigend2005def2",
+            "@article{weigend2005def2,\n"
+            "  author = {Weigend, Florian and Ahlrichs, Reinhart},\n"
+            "  title = {Balanced basis sets of split valence, triple zeta valence and quadruple zeta valence quality for {H} to {Rn}: Design and assessment of accuracy},\n"
+            "  journal = {Phys. Chem. Chem. Phys.},\n"
+            "  year = {2005},\n"
+            "  volume = {7},\n"
+            "  pages = {3297--3305},\n"
+            "  doi = {10.1039/B508541A}\n"
+            "}"
+        }},
+
+        { "def2_sv_1992", {
+            "Split-valence basis sets underlying def2-SV(P)/def2-SVP (Schaefer, Horn, Ahlrichs 1992)",
+            "Schaefer, A.; Horn, H.; Ahlrichs, R. J. Chem. Phys. 1992, 97, 2571-2577 (DOI: 10.1063/1.463096)",
+            "schaefer1992sv",
+            "@article{schaefer1992sv,\n"
+            "  author = {Sch{\\\"a}fer, Ansgar and Horn, Hans and Ahlrichs, Reinhart},\n"
+            "  title = {Fully optimized contracted {G}aussian basis sets for atoms {Li} to {Kr}},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1992},\n"
+            "  volume = {97},\n"
+            "  pages = {2571--2577},\n"
+            "  doi = {10.1063/1.463096}\n"
+            "}"
+        }},
+
+        { "def2_jfit", {
+            "def2/J Coulomb fitting basis (def2-universal-JFIT; Weigend 2006), used for RI-J",
+            "Weigend, F. Phys. Chem. Chem. Phys. 2006, 8, 1057-1065 (DOI: 10.1039/B515623H)",
+            "weigend2006coulombfit",
+            "@article{weigend2006coulombfit,\n"
+            "  author = {Weigend, Florian},\n"
+            "  title = {Accurate {C}oulomb-fitting basis sets for {H} to {Rn}},\n"
+            "  journal = {Phys. Chem. Chem. Phys.},\n"
+            "  year = {2006},\n"
+            "  volume = {8},\n"
+            "  pages = {1057--1065},\n"
+            "  doi = {10.1039/B515623H}\n"
+            "}"
+        }},
+
+        // Claude Generated (Nov 2026): seminumerical exchange (-qm.exchange_method cosx)
+        { "cosx_neese2009", {
+            "Chain-of-spheres seminumerical exchange (COSX / RIJCOSX; Neese, Wennmohs, Hansen, Becker 2009), -qm.exchange_method cosx",
+            "Neese, F.; Wennmohs, F.; Hansen, A.; Becker, U. Chem. Phys. 2009, 356, 98-109 (DOI: 10.1016/j.chemphys.2008.10.036)",
+            "neese2009cosx",
+            "@article{neese2009cosx,\n"
+            "  author = {Neese, Frank and Wennmohs, Frank and Hansen, Andreas and Becker, Ute},\n"
+            "  title = {Efficient, approximate and parallel {H}artree--{F}ock and hybrid {DFT} calculations. {A} 'chain-of-spheres' algorithm for the {H}artree--{F}ock exchange},\n"
+            "  journal = {Chem. Phys.},\n"
+            "  year = {2009},\n"
+            "  volume = {356},\n"
+            "  pages = {98--109},\n"
+            "  doi = {10.1016/j.chemphys.2008.10.036}\n"
+            "}"
+        }},
+
+        { "def2_jkfit", {
+            "def2/JK exchange fitting basis (def2-universal-JKFIT; Weigend 2008), used for RI-JK and as RI-MP2 fitting basis",
+            "Weigend, F. J. Comput. Chem. 2008, 29, 167-175 (DOI: 10.1002/jcc.20702)",
+            "weigend2008jkfit",
+            "@article{weigend2008jkfit,\n"
+            "  author = {Weigend, Florian},\n"
+            "  title = {Hartree--{F}ock exchange fitting basis sets for {H} to {Rn}},\n"
+            "  journal = {J. Comput. Chem.},\n"
+            "  year = {2008},\n"
+            "  volume = {29},\n"
+            "  pages = {167--175},\n"
+            "  doi = {10.1002/jcc.20702}\n"
+            "}"
+        }},
+
+        // Built-in def2 sets of stage 2 (Nov 2026, Claude Generated): references as listed by the Basis Set Exchange
+        // components of these sets (REFERENCES.json at commit 4adaf13), DOIs checked against Crossref.
+        { "def2_qzvp_2003", {
+            "def2-QZVP/-QZVPP quadruple-zeta basis sets for H-Kr (Weigend, Furche, Ahlrichs 2003)",
+            "Weigend, F.; Furche, F.; Ahlrichs, R. J. Chem. Phys. 2003, 119, 12753-12762 (DOI: 10.1063/1.1627293)",
+            "weigend2003qzvp",
+            "@article{weigend2003qzvp,\n"
+            "  author = {Weigend, Florian and Furche, Filipp and Ahlrichs, Reinhart},\n"
+            "  title = {Gaussian basis sets of quadruple zeta valence quality for atoms {H}--{Kr}},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2003},\n"
+            "  volume = {119},\n"
+            "  pages = {12753--12762},\n"
+            "  doi = {10.1063/1.1627293}\n"
+            "}"
+        }},
+
+        { "def2_diffuse", {
+            "Diffuse def2 basis sets def2-SVPD, -TZVPD, -TZVPPD, -QZVPD, -QZVPPD (Rappoport & Furche 2010)",
+            "Rappoport, D.; Furche, F. J. Chem. Phys. 2010, 133, 134105 (DOI: 10.1063/1.3484283)",
+            "rappoport2010diffuse",
+            "@article{rappoport2010diffuse,\n"
+            "  author = {Rappoport, Dmitrij and Furche, Filipp},\n"
+            "  title = {Property-optimized {G}aussian basis sets for molecular response calculations},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2010},\n"
+            "  volume = {133},\n"
+            "  pages = {134105},\n"
+            "  doi = {10.1063/1.3484283}\n"
+            "}"
+        }},
+
+        { "def2_mtzvp", {
+            "def2-mTZVP basis set of B97-3c (Brandenburg, Bannwarth, Hansen, Grimme 2018)",
+            "Brandenburg, J. G.; Bannwarth, C.; Hansen, A.; Grimme, S. J. Chem. Phys. 2018, 148, 064104 (DOI: 10.1063/1.5012601)",
+            "brandenburg2018b973c",
+            "@article{brandenburg2018b973c,\n"
+            "  author = {Brandenburg, Jan Gerit and Bannwarth, Christoph and Hansen, Andreas and Grimme, Stefan},\n"
+            "  title = {{B97-3c}: A revised low-cost variant of the {B97-D} density functional method},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2018},\n"
+            "  volume = {148},\n"
+            "  pages = {064104},\n"
+            "  doi = {10.1063/1.5012601}\n"
+            "}"
+        }},
+
+        { "def2_mtzvpp", {
+            "def2-mTZVPP basis set and its RI-J set def2-mTZVPP-RIJ of r2SCAN-3c (Grimme, Hansen, Ehlert, Mewes 2021)",
+            "Grimme, S.; Hansen, A.; Ehlert, S.; Mewes, J.-M. J. Chem. Phys. 2021, 154, 064103 (DOI: 10.1063/5.0040021)",
+            "grimme2021r2scan3c",
+            "@article{grimme2021r2scan3c,\n"
+            "  author = {Grimme, Stefan and Hansen, Andreas and Ehlert, Sebastian and Mewes, Jan-Michael},\n"
+            "  title = {{r$^2$SCAN-3c}: A ``{S}wiss army knife'' composite electronic-structure method},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2021},\n"
+            "  volume = {154},\n"
+            "  pages = {064103},\n"
+            "  doi = {10.1063/5.0040021}\n"
+            "}"
+        }},
+
+        { "def2_rifit_1998", {
+            "RI-MP2 auxiliary basis sets def2-*-RIFIT (= def2-*/C; Weigend, Haeser, Patzelt, Ahlrichs 1998)",
+            "Weigend, F.; Haeser, M.; Patzelt, H.; Ahlrichs, R. Chem. Phys. Lett. 1998, 294, 143-152 (DOI: 10.1016/S0009-2614(98)00862-8)",
+            "weigend1998rimp2aux",
+            "@article{weigend1998rimp2aux,\n"
+            "  author = {Weigend, Florian and H{\\\"a}ser, Marco and Patzelt, Holger and Ahlrichs, Reinhart},\n"
+            "  title = {{RI-MP2}: optimized auxiliary basis sets and demonstration of efficiency},\n"
+            "  journal = {Chem. Phys. Lett.},\n"
+            "  year = {1998},\n"
+            "  volume = {294},\n"
+            "  pages = {143--152},\n"
+            "  doi = {10.1016/S0009-2614(98)00862-8}\n"
+            "}"
+        }},
+
+        { "def2_rifit_2005", {
+            "RI-MP2 auxiliary basis sets for QZVPP (def2-QZVPP-RIFIT; Haettig 2005)",
+            "Haettig, C. Phys. Chem. Chem. Phys. 2005, 7, 59-66 (DOI: 10.1039/B415208E)",
+            "hattig2005rifit",
+            "@article{hattig2005rifit,\n"
+            "  author = {H{\\\"a}ttig, Christof},\n"
+            "  title = {Optimization of auxiliary basis sets for {RI-MP2} and {RI-CC2} calculations: Core--valence and quintuple-$\\zeta$ basis sets for {H} to {Ar} and {QZVPP} basis sets for {Li} to {Kr}},\n"
+            "  journal = {Phys. Chem. Chem. Phys.},\n"
+            "  year = {2005},\n"
+            "  volume = {7},\n"
+            "  pages = {59--66},\n"
+            "  doi = {10.1039/B415208E}\n"
+            "}"
+        }},
+
+        { "def2_rifit_2007", {
+            "RI-MP2 auxiliary basis sets for Rb-Rn (def2-*-RIFIT; Hellweg, Haettig, Hoefener, Klopper 2007)",
+            "Hellweg, A.; Haettig, C.; Hoefener, S.; Klopper, W. Theor. Chem. Acc. 2007, 117, 587-597 (DOI: 10.1007/s00214-007-0250-5)",
+            "hellweg2007rifit",
+            "@article{hellweg2007rifit,\n"
+            "  author = {Hellweg, Arnim and H{\\\"a}ttig, Christof and H{\\\"o}fener, Sebastian and Klopper, Wim},\n"
+            "  title = {Optimized accurate auxiliary basis sets for {RI-MP2} and {RI-CC2} calculations for the atoms {Rb} to {Rn}},\n"
+            "  journal = {Theor. Chem. Acc.},\n"
+            "  year = {2007},\n"
+            "  volume = {117},\n"
+            "  pages = {587--597},\n"
+            "  doi = {10.1007/s00214-007-0250-5}\n"
+            "}"
+        }},
+
+        { "def2_rifit_diffuse", {
+            "RI-MP2 auxiliary basis sets of the diffuse def2 sets (def2-SVPD/TZVPD/TZVPPD/QZVPPD-RIFIT; Hellweg & Rappoport 2015)",
+            "Hellweg, A.; Rappoport, D. Phys. Chem. Chem. Phys. 2015, 17, 1010-1017 (DOI: 10.1039/C4CP04286G)",
+            "hellweg2015rifitd",
+            "@article{hellweg2015rifitd,\n"
+            "  author = {Hellweg, Arnim and Rappoport, Dmitrij},\n"
+            "  title = {Development of new auxiliary basis functions of the {K}arlsruhe segmented contracted basis sets including diffuse basis functions (def2-{SVPD}, def2-{TZVPPD}, and def2-{QVPPD}) for {RI-MP2} and {RI-CC} calculations},\n"
+            "  journal = {Phys. Chem. Chem. Phys.},\n"
+            "  year = {2015},\n"
+            "  volume = {17},\n"
+            "  pages = {1010--1017},\n"
+            "  doi = {10.1039/C4CP04286G}\n"
+            "}"
+        }},
+
+        { "ri_hf", {
+            "RI-J/RI-JK Hartree-Fock with auxiliary basis (Weigend 2002)",
+            "Weigend, F. Phys. Chem. Chem. Phys. 2002, 4, 4285-4291 (DOI: 10.1039/B204199P)",
+            "weigend2002rihf",
+            "@article{weigend2002rihf,\n"
+            "  author = {Weigend, Florian},\n"
+            "  title = {A fully direct {RI-HF} algorithm: Implementation, optimised auxiliary basis sets, demonstration of accuracy and efficiency},\n"
+            "  journal = {Phys. Chem. Chem. Phys.},\n"
+            "  year = {2002},\n"
+            "  volume = {4},\n"
+            "  pages = {4285--4291},\n"
+            "  doi = {10.1039/B204199P}\n"
+            "}"
+        }},
+
+        { "hf3c", {
+            "HF-3c: HF/MINIX with D3(BJ), gCP and short-range basis correction (Sure & Grimme 2013); MINIX basis set",
+            "Sure, R.; Grimme, S. J. Comput. Chem. 2013, 34, 1672-1685 (DOI: 10.1002/jcc.23317)",
+            "sure2013hf3c",
+            "@article{sure2013hf3c,\n"
+            "  author = {Sure, Rebecca and Grimme, Stefan},\n"
+            "  title = {Corrected small basis set {H}artree--{F}ock method for large systems},\n"
+            "  journal = {J. Comput. Chem.},\n"
+            "  year = {2013},\n"
+            "  volume = {34},\n"
+            "  pages = {1672--1685},\n"
+            "  doi = {10.1002/jcc.23317}\n"
+            "}"
+        }},
+
+        { "gcp", {
+            "Geometrical counterpoise correction gCP (Kruse & Grimme 2012)",
+            "Kruse, H.; Grimme, S. J. Chem. Phys. 2012, 136, 154101 (DOI: 10.1063/1.3700154)",
+            "kruse2012gcp",
+            "@article{kruse2012gcp,\n"
+            "  author = {Kruse, Holger and Grimme, Stefan},\n"
+            "  title = {A geometrical correction for the inter- and intra-molecular basis set superposition error in {H}artree--{F}ock and density functional theory calculations for large systems},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2012},\n"
+            "  volume = {136},\n"
+            "  pages = {154101},\n"
+            "  doi = {10.1063/1.3700154}\n"
+            "}"
+        }},
+
+        { "bse_2019", {
+            "Basis Set Exchange (the shipped basis set files are BSE downloads; Pritchard et al. 2019)",
+            "Pritchard, B. P.; Altarawy, D.; Didier, B.; Gibson, T. D.; Windus, T. L. J. Chem. Inf. Model. 2019, 59, 4814-4820 (DOI: 10.1021/acs.jcim.9b00725)",
+            "pritchard2019bse",
+            "@article{pritchard2019bse,\n"
+            "  author = {Pritchard, Benjamin P. and Altarawy, Doaa and Didier, Brett and Gibson, Tara D. and Windus, Theresa L.},\n"
+            "  title = {New {B}asis {S}et {E}xchange: An open, up-to-date resource for the molecular sciences community},\n"
+            "  journal = {J. Chem. Inf. Model.},\n"
+            "  year = {2019},\n"
+            "  volume = {59},\n"
+            "  pages = {4814--4820},\n"
+            "  doi = {10.1021/acs.jcim.9b00725}\n"
+            "}"
+        }},
+
+        { "bse_2007", {
+            "Basis Set Exchange (Schuchardt et al. 2007)",
+            "Schuchardt, K. L.; Didier, B. T.; Elsethagen, T.; Sun, L.; Gurumoorthi, V.; Chase, J.; Li, J.; Windus, T. L. J. Chem. Inf. Model. 2007, 47, 1045-1052 (DOI: 10.1021/ci600510j)",
+            "schuchardt2007bse",
+            "@article{schuchardt2007bse,\n"
+            "  author = {Schuchardt, Karen L. and Didier, Brett T. and Elsethagen, Todd and Sun, Lisong and Gurumoorthi, Vidhya and Chase, Jared and Li, Jun and Windus, Theresa L.},\n"
+            "  title = {Basis {S}et {E}xchange: A community database for computational sciences},\n"
+            "  journal = {J. Chem. Inf. Model.},\n"
+            "  year = {2007},\n"
+            "  volume = {47},\n"
+            "  pages = {1045--1052},\n"
+            "  doi = {10.1021/ci600510j}\n"
+            "}"
+        }},
+
+        { "bse_1996", {
+            "Basis Set Exchange / EMSL basis set library (Feller 1996)",
+            "Feller, D. J. Comput. Chem. 1996, 17, 1571-1586 (DOI: 10.1002/(SICI)1096-987X(199610)17:13<1571::AID-JCC9>3.0.CO;2-P)",
+            "feller1996basisdb",
+            "@article{feller1996basisdb,\n"
+            "  author = {Feller, David},\n"
+            "  title = {The role of databases in support of computational chemistry calculations},\n"
+            "  journal = {J. Comput. Chem.},\n"
+            "  year = {1996},\n"
+            "  volume = {17},\n"
+            "  pages = {1571--1586},\n"
+            "  doi = {10.1002/(SICI)1096-987X(199610)17:13<1571::AID-JCC9>3.0.CO;2-P}\n"
+            "}"
+        }},
+
+        // Native ab-initio QM: method literature (Oct 2026, Claude Generated; DOIs checked against Crossref).
+        { "roothaan", {
+            "Roothaan-Hall self-consistent-field equations (Roothaan 1951)",
+            "Roothaan, C. C. J. Rev. Mod. Phys. 1951, 23, 69-89 (DOI: 10.1103/RevModPhys.23.69)",
+            "roothaan1951",
+            "@article{roothaan1951,\n"
+            "  author = {Roothaan, C. C. J.},\n"
+            "  title = {New developments in molecular orbital theory},\n"
+            "  journal = {Rev. Mod. Phys.},\n"
+            "  year = {1951},\n"
+            "  volume = {23},\n"
+            "  pages = {69--89},\n"
+            "  doi = {10.1103/RevModPhys.23.69}\n"
+            "}"
+        }},
+
+        // Claude Generated (Nov 2026, stage 5b): unrestricted HF / KS of the native QM engine
+        { "pople_nesbet", {
+            "Unrestricted Hartree-Fock (Pople-Nesbet equations, 1954)",
+            "Pople, J. A.; Nesbet, R. K. J. Chem. Phys. 1954, 22, 571-572 (DOI: 10.1063/1.1740120)",
+            "pople1954",
+            "@article{pople1954,\n"
+            "  author = {Pople, J. A. and Nesbet, R. K.},\n"
+            "  title = {Self-consistent orbitals for radicals},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1954},\n"
+            "  volume = {22},\n"
+            "  pages = {571--572},\n"
+            "  doi = {10.1063/1.1740120}\n"
+            "}"
+        }},
+
+        { "uks_finite_basis", {
+            "Unrestricted Kohn-Sham in a finite basis (Pople, Gill, Johnson 1992)",
+            "Pople, J. A.; Gill, P. M. W.; Johnson, B. G. Chem. Phys. Lett. 1992, 199, 557-560 (DOI: 10.1016/0009-2614(92)85009-Y)",
+            "pople1992",
+            "@article{pople1992,\n"
+            "  author = {Pople, J. A. and Gill, P. M. W. and Johnson, B. G.},\n"
+            "  title = {Kohn-Sham density-functional theory within a finite basis set},\n"
+            "  journal = {Chem. Phys. Lett.},\n"
+            "  year = {1992},\n"
+            "  volume = {199},\n"
+            "  pages = {557--560},\n"
+            "  doi = {10.1016/0009-2614(92)85009-Y}\n"
+            "}"
+        }},
+
+        { "md_integrals", {
+            "McMurchie-Davidson scheme for Gaussian integrals (1978)",
+            "McMurchie, L. E.; Davidson, E. R. J. Comput. Phys. 1978, 26, 218-231 (DOI: 10.1016/0021-9991(78)90092-X)",
+            "mcmurchie1978integrals",
+            "@article{mcmurchie1978integrals,\n"
+            "  author = {McMurchie, Larry E. and Davidson, Ernest R.},\n"
+            "  title = {One- and two-electron integrals over {C}artesian {G}aussian functions},\n"
+            "  journal = {J. Comput. Phys.},\n"
+            "  year = {1978},\n"
+            "  volume = {26},\n"
+            "  pages = {218--231},\n"
+            "  doi = {10.1016/0021-9991(78)90092-X}\n"
+            "}"
+        }},
+
+        { "direct_scf", {
+            "Integral-direct SCF (Almloef, Faegri, Korsell 1982)",
+            "Almloef, J.; Faegri, K.; Korsell, K. J. Comput. Chem. 1982, 3, 385-399 (DOI: 10.1002/jcc.540030314)",
+            "almlof1982directscf",
+            "@article{almlof1982directscf,\n"
+            "  author = {Alml{\\\"o}f, Jan and Faegri, Knut and Korsell, Kenneth},\n"
+            "  title = {Principles for a direct {SCF} approach to {LCAO-MO} {ab-initio} calculations},\n"
+            "  journal = {J. Comput. Chem.},\n"
+            "  year = {1982},\n"
+            "  volume = {3},\n"
+            "  pages = {385--399},\n"
+            "  doi = {10.1002/jcc.540030314}\n"
+            "}"
+        }},
+
+        // Native Kohn-Sham DFT, WP5 (Oct 2026, Claude Generated; DOIs checked against Crossref).
+        { "kohn_sham", {
+            "Kohn-Sham density functional theory (Kohn & Sham 1965)",
+            "Kohn, W.; Sham, L. J. Phys. Rev. 1965, 140, A1133-A1138 (DOI: 10.1103/PhysRev.140.A1133)",
+            "kohn1965",
+            "@article{kohn1965,\n"
+            "  author = {Kohn, W. and Sham, L. J.},\n"
+            "  title = {Self-Consistent Equations Including Exchange and Correlation Effects},\n"
+            "  journal = {Phys. Rev.},\n"
+            "  year = {1965},\n"
+            "  volume = {140},\n"
+            "  pages = {A1133--A1138},\n"
+            "  doi = {10.1103/PhysRev.140.A1133}\n"
+            "}"
+        }},
+
+        { "dirac_exchange", {
+            "Exchange energy of the uniform electron gas (Dirac 1930)",
+            "Dirac, P. A. M. Math. Proc. Cambridge Philos. Soc. 1930, 26, 376-385 (DOI: 10.1017/S0305004100016108)",
+            "dirac1930",
+            "@article{dirac1930,\n"
+            "  author = {Dirac, P. A. M.},\n"
+            "  title = {Note on Exchange Phenomena in the Thomas Atom},\n"
+            "  journal = {Math. Proc. Cambridge Philos. Soc.},\n"
+            "  year = {1930},\n"
+            "  volume = {26},\n"
+            "  pages = {376--385},\n"
+            "  doi = {10.1017/S0305004100016108}\n"
+            "}"
+        }},
+
+        { "slater_exchange", {
+            "Local exchange potential (Slater 1951)",
+            "Slater, J. C. Phys. Rev. 1951, 81, 385-390 (DOI: 10.1103/PhysRev.81.385)",
+            "slater1951",
+            "@article{slater1951,\n"
+            "  author = {Slater, J. C.},\n"
+            "  title = {A Simplification of the Hartree-Fock Method},\n"
+            "  journal = {Phys. Rev.},\n"
+            "  year = {1951},\n"
+            "  volume = {81},\n"
+            "  pages = {385--390},\n"
+            "  doi = {10.1103/PhysRev.81.385}\n"
+            "}"
+        }},
+
+        { "vwn", {
+            "VWN local correlation (Vosko, Wilk & Nusair 1980)",
+            "Vosko, S. H.; Wilk, L.; Nusair, M. Can. J. Phys. 1980, 58, 1200-1211 (DOI: 10.1139/p80-159)",
+            "vosko1980",
+            "@article{vosko1980,\n"
+            "  author = {Vosko, S. H. and Wilk, L. and Nusair, M.},\n"
+            "  title = {Accurate spin-dependent electron liquid correlation energies for local spin density calculations: a critical analysis},\n"
+            "  journal = {Can. J. Phys.},\n"
+            "  year = {1980},\n"
+            "  volume = {58},\n"
+            "  pages = {1200--1211},\n"
+            "  doi = {10.1139/p80-159}\n"
+            "}"
+        }},
+
+        // Native Kohn-Sham DFT, WP6 (Oct 2026, Claude Generated; DOIs checked against Crossref).
+        { "pbe", {
+            "PBE generalized gradient approximation (Perdew, Burke & Ernzerhof 1996)",
+            "Perdew, J. P.; Burke, K.; Ernzerhof, M. Phys. Rev. Lett. 1996, 77, 3865-3868 (DOI: 10.1103/PhysRevLett.77.3865)",
+            "perdew1996pbe",
+            "@article{perdew1996pbe,\n"
+            "  author = {Perdew, John P. and Burke, Kieron and Ernzerhof, Matthias},\n"
+            "  title = {Generalized Gradient Approximation Made Simple},\n"
+            "  journal = {Phys. Rev. Lett.},\n"
+            "  year = {1996},\n"
+            "  volume = {77},\n"
+            "  pages = {3865--3868},\n"
+            "  doi = {10.1103/PhysRevLett.77.3865}\n"
+            "}"
+        }},
+
+        { "pw92", {
+            "PW92 local correlation (Perdew & Wang 1992)",
+            "Perdew, J. P.; Wang, Y. Phys. Rev. B 1992, 45, 13244-13249 (DOI: 10.1103/PhysRevB.45.13244)",
+            "perdew1992pw92",
+            "@article{perdew1992pw92,\n"
+            "  author = {Perdew, John P. and Wang, Yue},\n"
+            "  title = {Accurate and simple analytic representation of the electron-gas correlation energy},\n"
+            "  journal = {Phys. Rev. B},\n"
+            "  year = {1992},\n"
+            "  volume = {45},\n"
+            "  pages = {13244--13249},\n"
+            "  doi = {10.1103/PhysRevB.45.13244}\n"
+            "}"
+        }},
+
+        // Native Kohn-Sham DFT, WP7 B3LYP (Oct 2026, Claude Generated; DOIs checked against Crossref).
+        { "b88", {
+            "B88 gradient-corrected exchange (Becke 1988)",
+            "Becke, A. D. Phys. Rev. A 1988, 38, 3098-3100 (DOI: 10.1103/PhysRevA.38.3098)",
+            "becke1988b88",
+            "@article{becke1988b88,\n"
+            "  author = {Becke, A. D.},\n"
+            "  title = {Density-functional exchange-energy approximation with correct asymptotic behavior},\n"
+            "  journal = {Phys. Rev. A},\n"
+            "  year = {1988},\n"
+            "  volume = {38},\n"
+            "  pages = {3098--3100},\n"
+            "  doi = {10.1103/PhysRevA.38.3098}\n"
+            "}"
+        }},
+
+        { "lyp", {
+            "LYP correlation (Lee, Yang & Parr 1988)",
+            "Lee, C.; Yang, W.; Parr, R. G. Phys. Rev. B 1988, 37, 785-789 (DOI: 10.1103/PhysRevB.37.785)",
+            "lee1988lyp",
+            "@article{lee1988lyp,\n"
+            "  author = {Lee, Chengteh and Yang, Weitao and Parr, Robert G.},\n"
+            "  title = {Development of the Colle-Salvetti correlation-energy formula into a functional of the electron density},\n"
+            "  journal = {Phys. Rev. B},\n"
+            "  year = {1988},\n"
+            "  volume = {37},\n"
+            "  pages = {785--789},\n"
+            "  doi = {10.1103/PhysRevB.37.785}\n"
+            "}"
+        }},
+
+        { "lyp_miehlich", {
+            "LYP without Laplacian (Miehlich, Savin, Stoll & Preuss 1989)",
+            "Miehlich, B.; Savin, A.; Stoll, H.; Preuss, H. Chem. Phys. Lett. 1989, 157, 200-206 (DOI: 10.1016/0009-2614(89)87234-3)",
+            "miehlich1989",
+            "@article{miehlich1989,\n"
+            "  author = {Miehlich, Burkhard and Savin, Andreas and Stoll, Hermann and Preuss, Heinzwerner},\n"
+            "  title = {Results obtained with the correlation energy density functionals of Becke and Lee, Yang and Parr},\n"
+            "  journal = {Chem. Phys. Lett.},\n"
+            "  year = {1989},\n"
+            "  volume = {157},\n"
+            "  pages = {200--206},\n"
+            "  doi = {10.1016/0009-2614(89)87234-3}\n"
+            "}"
+        }},
+
+        { "becke1993", {
+            "Three-parameter hybrid functional with exact exchange (Becke 1993)",
+            "Becke, A. D. J. Chem. Phys. 1993, 98, 5648-5652 (DOI: 10.1063/1.464913)",
+            "becke1993",
+            "@article{becke1993,\n"
+            "  author = {Becke, Axel D.},\n"
+            "  title = {Density-functional thermochemistry. III. The role of exact exchange},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1993},\n"
+            "  volume = {98},\n"
+            "  pages = {5648--5652},\n"
+            "  doi = {10.1063/1.464913}\n"
+            "}"
+        }},
+
+        { "b3lyp", {
+            "B3LYP (Stephens, Devlin, Chabalowski & Frisch 1994)",
+            "Stephens, P. J.; Devlin, F. J.; Chabalowski, C. F.; Frisch, M. J. J. Phys. Chem. 1994, 98, 11623-11627 (DOI: 10.1021/j100096a001)",
+            "stephens1994",
+            "@article{stephens1994,\n"
+            "  author = {Stephens, P. J. and Devlin, F. J. and Chabalowski, C. F. and Frisch, M. J.},\n"
+            "  title = {Ab Initio Calculation of Vibrational Absorption and Circular Dichroism Spectra Using Density Functional Force Fields},\n"
+            "  journal = {J. Phys. Chem.},\n"
+            "  year = {1994},\n"
+            "  volume = {98},\n"
+            "  pages = {11623--11627},\n"
+            "  doi = {10.1021/j100096a001}\n"
+            "}"
+        }},
+
+        { "becke_grid", {
+            "Multicentre numerical integration, fuzzy cells (Becke 1988)",
+            "Becke, A. D. J. Chem. Phys. 1988, 88, 2547-2553 (DOI: 10.1063/1.454033)",
+            "becke1988grid",
+            "@article{becke1988grid,\n"
+            "  author = {Becke, A. D.},\n"
+            "  title = {A multicenter numerical integration scheme for polyatomic molecules},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1988},\n"
+            "  volume = {88},\n"
+            "  pages = {2547--2553},\n"
+            "  doi = {10.1063/1.454033}\n"
+            "}"
+        }},
+
+        // WP11 (Claude Generated, Oct 2026): meta-GGA functionals TPSS and SCAN.
+        // DOIs checked against Crossref (api.crossref.org) on Oct 30 2026.
+        { "tpss", {
+            "TPSS meta-GGA (Tao, Perdew, Staroverov & Scuseria 2003)",
+            "Tao, J.; Perdew, J. P.; Staroverov, V. N.; Scuseria, G. E. Phys. Rev. Lett. 2003, 91, 146401 (DOI: 10.1103/PhysRevLett.91.146401)",
+            "tao2003",
+            "@article{tao2003,\n"
+            "  author = {Tao, Jianmin and Perdew, John P. and Staroverov, Viktor N. and Scuseria, Gustavo E.},\n"
+            "  title = {Climbing the Density Functional Ladder: Nonempirical Meta-Generalized Gradient Approximation Designed for Molecules and Solids},\n"
+            "  journal = {Phys. Rev. Lett.},\n"
+            "  year = {2003},\n"
+            "  volume = {91},\n"
+            "  pages = {146401},\n"
+            "  doi = {10.1103/PhysRevLett.91.146401}\n"
+            "}"
+        }},
+
+        { "scan", {
+            "SCAN meta-GGA (Sun, Ruzsinszky & Perdew 2015)",
+            "Sun, J.; Ruzsinszky, A.; Perdew, J. P. Phys. Rev. Lett. 2015, 115, 036402 (DOI: 10.1103/PhysRevLett.115.036402)",
+            "sun2015",
+            "@article{sun2015,\n"
+            "  author = {Sun, Jianwei and Ruzsinszky, Adrienn and Perdew, John P.},\n"
+            "  title = {Strongly Constrained and Appropriately Normed Semilocal Density Functional},\n"
+            "  journal = {Phys. Rev. Lett.},\n"
+            "  year = {2015},\n"
+            "  volume = {115},\n"
+            "  pages = {036402},\n"
+            "  doi = {10.1103/PhysRevLett.115.036402}\n"
+            "}"
+        }},
+
+        // WP12 stage 1 (Claude Generated, Oct 2026): double hybrids, P86, PZ81, B95.
+        // DOIs checked against Crossref (api.crossref.org) on Oct 31 2026.
+        { "p86", {
+            "P86 gradient correction to the correlation energy (Perdew 1986)",
+            "Perdew, J. P. Phys. Rev. B 1986, 33, 8822-8824 (DOI: 10.1103/PhysRevB.33.8822)",
+            "perdew1986",
+            "@article{perdew1986,\n"
+            "  author = {Perdew, John P.},\n"
+            "  title = {Density-functional approximation for the correlation energy of the inhomogeneous electron gas},\n"
+            "  journal = {Phys. Rev. B},\n"
+            "  year = {1986},\n"
+            "  volume = {33},\n"
+            "  pages = {8822--8824},\n"
+            "  doi = {10.1103/PhysRevB.33.8822}\n"
+            "}"
+        }},
+
+        { "pz81", {
+            "PZ81 local correlation (Perdew & Zunger 1981)",
+            "Perdew, J. P.; Zunger, A. Phys. Rev. B 1981, 23, 5048-5079 (DOI: 10.1103/PhysRevB.23.5048)",
+            "perdew1981",
+            "@article{perdew1981,\n"
+            "  author = {Perdew, John P. and Zunger, Alex},\n"
+            "  title = {Self-interaction correction to density-functional approximations for many-electron systems},\n"
+            "  journal = {Phys. Rev. B},\n"
+            "  year = {1981},\n"
+            "  volume = {23},\n"
+            "  pages = {5048--5079},\n"
+            "  doi = {10.1103/PhysRevB.23.5048}\n"
+            "}"
+        }},
+
+        { "b95", {
+            "B95 correlation (Becke 1996)",
+            "Becke, A. D. J. Chem. Phys. 1996, 104, 1040-1046 (DOI: 10.1063/1.470829)",
+            "becke1996",
+            "@article{becke1996,\n"
+            "  author = {Becke, Axel D.},\n"
+            "  title = {Density-functional thermochemistry. IV. A new dynamical correlation functional and implications for exact-exchange mixing},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1996},\n"
+            "  volume = {104},\n"
+            "  pages = {1040--1046},\n"
+            "  doi = {10.1063/1.470829}\n"
+            "}"
+        }},
+
+        { "b2plyp", {
+            "B2PLYP double hybrid (Grimme 2006)",
+            "Grimme, S. J. Chem. Phys. 2006, 124, 034108 (DOI: 10.1063/1.2148954)",
+            "grimme2006b2plyp",
+            "@article{grimme2006b2plyp,\n"
+            "  author = {Grimme, Stefan},\n"
+            "  title = {Semiempirical hybrid density functional with perturbative second-order correlation},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2006},\n"
+            "  volume = {124},\n"
+            "  pages = {034108},\n"
+            "  doi = {10.1063/1.2148954}\n"
+            "}"
+        }},
+
+        { "b2gpplyp", {
+            "B2GP-PLYP double hybrid (Karton et al. 2008)",
+            "Karton, A.; Tarnopolsky, A.; Lamere, J.-F.; Schatz, G. C.; Martin, J. M. L. J. Phys. Chem. A 2008, 112, 12868-12886 (DOI: 10.1021/jp801805p)",
+            "karton2008",
+            "@article{karton2008,\n"
+            "  author = {Karton, Amir and Tarnopolsky, Alex and Lamere, Jean-Francois and Schatz, George C. and Martin, Jan M. L.},\n"
+            "  title = {Highly Accurate First-Principles Benchmark Data Sets for the Parametrization and Validation of Density Functional and Other Approximate Methods. Derivation of a Robust, Generally Applicable, Double-Hybrid Functional for Thermochemistry and Thermochemical Kinetics},\n"
+            "  journal = {J. Phys. Chem. A},\n"
+            "  year = {2008},\n"
+            "  volume = {112},\n"
+            "  pages = {12868--12886},\n"
+            "  doi = {10.1021/jp801805p}\n"
+            "}"
+        }},
+
+        { "dsd_blyp_2010", {
+            "DSD-BLYP spin-component-scaled double hybrid (Kozuch, Gruzman & Martin 2010)",
+            "Kozuch, S.; Gruzman, D.; Martin, J. M. L. J. Phys. Chem. C 2010, 114, 20801-20808 (DOI: 10.1021/jp1070852)",
+            "kozuch2010",
+            "@article{kozuch2010,\n"
+            "  author = {Kozuch, Sebastian and Gruzman, David and Martin, Jan M. L.},\n"
+            "  title = {DSD-BLYP: A General Purpose Double Hybrid Density Functional Including Spin Component Scaling and Dispersion Correction},\n"
+            "  journal = {J. Phys. Chem. C},\n"
+            "  year = {2010},\n"
+            "  volume = {114},\n"
+            "  pages = {20801--20808},\n"
+            "  doi = {10.1021/jp1070852}\n"
+            "}"
+        }},
+
+        { "dsd_pbep86_2011", {
+            "DSD-PBEP86 (Kozuch & Martin 2011)",
+            "Kozuch, S.; Martin, J. M. L. Phys. Chem. Chem. Phys. 2011, 13, 20104 (DOI: 10.1039/c1cp22592h)",
+            "kozuch2011",
+            "@article{kozuch2011,\n"
+            "  author = {Kozuch, Sebastian and Martin, Jan M. L.},\n"
+            "  title = {DSD-PBEP86: in search of the best double-hybrid DFT with spin-component scaled MP2 and dispersion corrections},\n"
+            "  journal = {Phys. Chem. Chem. Phys.},\n"
+            "  year = {2011},\n"
+            "  volume = {13},\n"
+            "  pages = {20104},\n"
+            "  doi = {10.1039/c1cp22592h}\n"
+            "}"
+        }},
+
+        { "dsd_2013", {
+            "DSD double hybrids, parameter sets with and without dispersion (Kozuch & Martin 2013)",
+            "Kozuch, S.; Martin, J. M. L. J. Comput. Chem. 2013, 34, 2327-2344 (DOI: 10.1002/jcc.23391)",
+            "kozuch2013",
+            "@article{kozuch2013,\n"
+            "  author = {Kozuch, Sebastian and Martin, Jan M. L.},\n"
+            "  title = {Spin-component-scaled double hybrids: An extensive search for the best fifth-rung functionals blending DFT and perturbation theory},\n"
+            "  journal = {J. Comput. Chem.},\n"
+            "  year = {2013},\n"
+            "  volume = {34},\n"
+            "  pages = {2327--2344},\n"
+            "  doi = {10.1002/jcc.23391}\n"
+            "}"
+        }},
+
+        { "revdsd_2019", {
+            "revDSD-PBEP86-D4 (Santra, Sylvetsky & Martin 2019)",
+            "Santra, G.; Sylvetsky, N.; Martin, J. M. L. J. Phys. Chem. A 2019, 123, 5129-5143 (DOI: 10.1021/acs.jpca.9b03157)",
+            "santra2019",
+            "@article{santra2019,\n"
+            "  author = {Santra, Golokesh and Sylvetsky, Nitai and Martin, Jan M. L.},\n"
+            "  title = {Minimally Empirical Double-Hybrid Functionals Trained against the GMTKN55 Database: revDSD-PBEP86-D4, revDOD-PBE-D4, and DOD-SCAN-D4},\n"
+            "  journal = {J. Phys. Chem. A},\n"
+            "  year = {2019},\n"
+            "  volume = {123},\n"
+            "  pages = {5129--5143},\n"
+            "  doi = {10.1021/acs.jpca.9b03157}\n"
+            "}"
+        }},
+
+        { "revdsd_pz81_2023", {
+            "revDSD-PBEP86 parameters for PZ81 and VWN5 local correlation (Mehta, Santra & Martin 2023)",
+            "Mehta, N.; Santra, G.; Martin, J. M. L. Can. J. Chem. 2023, 101, 656-663 (DOI: 10.1139/cjc-2022-0277)",
+            "mehta2023",
+            "@article{mehta2023,\n"
+            "  author = {Mehta, Nisha and Santra, Golokesh and Martin, Jan M. L.},\n"
+            "  title = {Is explicitly correlated double-hybrid density functional theory advantageous for vibrational frequencies?},\n"
+            "  journal = {Can. J. Chem.},\n"
+            "  year = {2023},\n"
+            "  volume = {101},\n"
+            "  pages = {656--663},\n"
+            "  doi = {10.1139/cjc-2022-0277}\n"
+            "}"
+        }},
+
+        { "goerigk_grimme_2011", {
+            "D3(BJ) parameters of the double hybrids (Goerigk & Grimme 2011)",
+            "Goerigk, L.; Grimme, S. Phys. Chem. Chem. Phys. 2011, 13, 6670 (DOI: 10.1039/c0cp02984j)",
+            "goerigk2011",
+            "@article{goerigk2011,\n"
+            "  author = {Goerigk, Lars and Grimme, Stefan},\n"
+            "  title = {A thorough benchmark of density functional methods for general main group thermochemistry, kinetics, and noncovalent interactions},\n"
+            "  journal = {Phys. Chem. Chem. Phys.},\n"
+            "  year = {2011},\n"
+            "  volume = {13},\n"
+            "  pages = {6670},\n"
+            "  doi = {10.1039/c0cp02984j}\n"
+            "}"
+        }},
+
+        // WP8 (Claude Generated, Oct 2026): Kohn-Sham nuclear gradient and its grid weight derivative.
+        // DOIs checked against Crossref (api.crossref.org) on Oct 30 2026.
+        { "ks_gradient_jgp", {
+            "Kohn-Sham gradient with grid weight derivatives (Johnson, Gill & Pople 1993)",
+            "Johnson, B. G.; Gill, P. M. W.; Pople, J. A. J. Chem. Phys. 1993, 98, 5612-5626 (DOI: 10.1063/1.464906)",
+            "johnson1993",
+            "@article{johnson1993,\n"
+            "  author = {Johnson, B. G. and Gill, P. M. W. and Pople, J. A.},\n"
+            "  title = {The performance of a family of density functional methods},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1993},\n"
+            "  volume = {98},\n"
+            "  pages = {5612--5626},\n"
+            "  doi = {10.1063/1.464906}\n"
+            "}"
+        }},
+
+        { "ks_gradient_gjpf", {
+            "B-LYP gradients with the Becke grid (Gill, Johnson, Pople & Frisch 1992)",
+            "Gill, P. M. W.; Johnson, B. G.; Pople, J. A.; Frisch, M. J. Chem. Phys. Lett. 1992, 197, 499-505 (DOI: 10.1016/0009-2614(92)85807-M)",
+            "gill1992",
+            "@article{gill1992,\n"
+            "  author = {Gill, P. M. W. and Johnson, B. G. and Pople, J. A. and Frisch, M. J.},\n"
+            "  title = {The performance of the {Becke-Lee-Yang-Parr} ({B-LYP}) density functional theory with various basis sets},\n"
+            "  journal = {Chem. Phys. Lett.},\n"
+            "  year = {1992},\n"
+            "  volume = {197},\n"
+            "  pages = {499--505},\n"
+            "  doi = {10.1016/0009-2614(92)85807-M}\n"
+            "}"
+        }},
+
+        { "treutler_grid", {
+            "Radial quadrature M4 (Treutler & Ahlrichs 1995)",
+            "Treutler, O.; Ahlrichs, R. J. Chem. Phys. 1995, 102, 346-354 (DOI: 10.1063/1.469408)",
+            "treutler1995",
+            "@article{treutler1995,\n"
+            "  author = {Treutler, O. and Ahlrichs, R.},\n"
+            "  title = {Efficient molecular numerical integration schemes},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1995},\n"
+            "  volume = {102},\n"
+            "  pages = {346--354},\n"
+            "  doi = {10.1063/1.469408}\n"
+            "}"
+        }},
+
+        { "schwarz_screening", {
+            "Cauchy-Schwarz and density-weighted integral screening in direct SCF (Haeser & Ahlrichs 1989)",
+            "Haeser, M.; Ahlrichs, R. J. Comput. Chem. 1989, 10, 104-111 (DOI: 10.1002/jcc.540100111)",
+            "haser1989directscf",
+            "@article{haser1989directscf,\n"
+            "  author = {H{\\\"a}ser, Marco and Ahlrichs, Reinhart},\n"
+            "  title = {Improvements on the direct {SCF} method},\n"
+            "  journal = {J. Comput. Chem.},\n"
+            "  year = {1989},\n"
+            "  volume = {10},\n"
+            "  pages = {104--111},\n"
+            "  doi = {10.1002/jcc.540100111}\n"
+            "}"
+        }},
+
+        { "adiis", {
+            "ADIIS (augmented Roothaan-Hall energy function) SCF acceleration (Hu & Yang 2010)",
+            "Hu, X.; Yang, W. J. Chem. Phys. 2010, 132, 054109 (DOI: 10.1063/1.3304922)",
+            "hu2010adiis",
+            "@article{hu2010adiis,\n"
+            "  author = {Hu, Xiangqian and Yang, Weitao},\n"
+            "  title = {Accelerating self-consistent field convergence with the augmented {R}oothaan--{H}all energy function},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2010},\n"
+            "  volume = {132},\n"
+            "  pages = {054109},\n"
+            "  doi = {10.1063/1.3304922}\n"
+            "}"
+        }},
+
+        { "mp2", {
+            "Second-order Moeller-Plesset perturbation theory (1934)",
+            "Moeller, C.; Plesset, M. S. Phys. Rev. 1934, 46, 618-622 (DOI: 10.1103/PhysRev.46.618)",
+            "moller1934mp2",
+            "@article{moller1934mp2,\n"
+            "  author = {M{\\\"o}ller, Chr. and Plesset, M. S.},\n"
+            "  title = {Note on an approximation treatment for many-electron systems},\n"
+            "  journal = {Phys. Rev.},\n"
+            "  year = {1934},\n"
+            "  volume = {46},\n"
+            "  pages = {618--622},\n"
+            "  doi = {10.1103/PhysRev.46.618}\n"
+            "}"
+        }},
+
+        { "scs_mp2", {
+            "Spin-component-scaled MP2 (Grimme 2003)",
+            "Grimme, S. J. Chem. Phys. 2003, 118, 9095-9102 (DOI: 10.1063/1.1569242)",
+            "grimme2003scsmp2",
+            "@article{grimme2003scsmp2,\n"
+            "  author = {Grimme, Stefan},\n"
+            "  title = {Improved second-order {M}{\\o}ller--{P}lesset perturbation theory by separate scaling of parallel- and antiparallel-spin pair correlation energies},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2003},\n"
+            "  volume = {118},\n"
+            "  pages = {9095--9102},\n"
+            "  doi = {10.1063/1.1569242}\n"
+            "}"
+        }},
+
+        { "sos_mp2", {
+            "Scaled opposite-spin MP2 (Jung et al. 2004)",
+            "Jung, Y.; Lochan, R. C.; Dutoi, A. D.; Head-Gordon, M. J. Chem. Phys. 2004, 121, 9793-9802 (DOI: 10.1063/1.1809602)",
+            "jung2004sosmp2",
+            "@article{jung2004sosmp2,\n"
+            "  author = {Jung, Yousung and Lochan, Rohini C. and Dutoi, Anthony D. and Head-Gordon, Martin},\n"
+            "  title = {Scaled opposite-spin second order {M}{\\o}ller--{P}lesset correlation energy: An economical electronic structure method},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2004},\n"
+            "  volume = {121},\n"
+            "  pages = {9793--9802},\n"
+            "  doi = {10.1063/1.1809602}\n"
+            "}"
+        }},
+
+        { "zvector", {
+            "Z-vector method for analytic derivatives of correlated wave functions (Handy & Schaefer 1984)",
+            "Handy, N. C.; Schaefer, H. F. J. Chem. Phys. 1984, 81, 5031-5033 (DOI: 10.1063/1.447489)",
+            "handy1984zvector",
+            "@article{handy1984zvector,\n"
+            "  author = {Handy, Nicholas C. and Schaefer, Henry F.},\n"
+            "  title = {On the evaluation of analytic energy derivatives for correlated wave functions},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1984},\n"
+            "  volume = {81},\n"
+            "  pages = {5031--5033},\n"
+            "  doi = {10.1063/1.447489}\n"
+            "}"
+        }},
+
+        // WP12 stage 2 (Claude Generated, Oct 2026): DOI checked against Crossref (Oct 31 2026)
+        { "dh_gradient", {
+            "Analytic gradient of double-hybrid functionals (Neese, Schwabe, Grimme 2007)",
+            "Neese, F.; Schwabe, T.; Grimme, S. J. Chem. Phys. 2007, 126, 124115 (DOI: 10.1063/1.2712433)",
+            "neese2007dhgradient",
+            "@article{neese2007dhgradient,\n"
+            "  author = {Neese, Frank and Schwabe, Tobias and Grimme, Stefan},\n"
+            "  title = {Analytic derivatives for perturbatively corrected ``double hybrid'' density functionals: Theory, implementation, and applications},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2007},\n"
+            "  volume = {126},\n"
+            "  pages = {124115},\n"
+            "  doi = {10.1063/1.2712433}\n"
+            "}"
+        }},
+
+        { "ri_mp2_feyereisen", {
+            "RI-MP2: resolution of the identity for MP2 (Feyereisen et al. 1993)",
+            "Feyereisen, M.; Fitzgerald, G.; Komornicki, A. Chem. Phys. Lett. 1993, 208, 359-363 (DOI: 10.1016/0009-2614(93)87156-W)",
+            "feyereisen1993rimp2",
+            "@article{feyereisen1993rimp2,\n"
+            "  author = {Feyereisen, Martin and Fitzgerald, George and Komornicki, Andrew},\n"
+            "  title = {Use of approximate integrals in ab initio theory. An application in {MP2} energy calculations},\n"
+            "  journal = {Chem. Phys. Lett.},\n"
+            "  year = {1993},\n"
+            "  volume = {208},\n"
+            "  pages = {359--363},\n"
+            "  doi = {10.1016/0009-2614(93)87156-W}\n"
+            "}"
+        }},
+
+        { "ri_vahtras", {
+            "Integral approximations for LCAO-SCF calculations (Vahtras et al. 1993)",
+            "Vahtras, O.; Almloef, J.; Feyereisen, M. W. Chem. Phys. Lett. 1993, 213, 514-518 (DOI: 10.1016/0009-2614(93)89151-7)",
+            "vahtras1993ri",
+            "@article{vahtras1993ri,\n"
+            "  author = {Vahtras, Olav and Alml{\\\"o}f, Jan and Feyereisen, M. W.},\n"
+            "  title = {Integral approximations for {LCAO-SCF} calculations},\n"
+            "  journal = {Chem. Phys. Lett.},\n"
+            "  year = {1993},\n"
+            "  volume = {213},\n"
+            "  pages = {514--518},\n"
+            "  doi = {10.1016/0009-2614(93)89151-7}\n"
+            "}"
+        }},
+
+        { "ri_mp2_weigend", {
+            "RI-MP2: first derivatives and global consistency (Weigend & Haeser 1997)",
+            "Weigend, F.; Haeser, M. Theor. Chem. Acc. 1997, 97, 331-340 (DOI: 10.1007/s002140050269)",
+            "weigend1997rimp2",
+            "@article{weigend1997rimp2,\n"
+            "  author = {Weigend, Florian and H{\\\"a}ser, Marco},\n"
+            "  title = {{RI-MP2}: first derivatives and global consistency},\n"
+            "  journal = {Theor. Chem. Acc.},\n"
+            "  year = {1997},\n"
+            "  volume = {97},\n"
+            "  pages = {331--340},\n"
+            "  doi = {10.1007/s002140050269}\n"
+            "}"
+        }},
+
+        { "ccsd_purvis", {
+            "Coupled-cluster singles and doubles model (Purvis & Bartlett 1982)",
+            "Purvis, G. D.; Bartlett, R. J. J. Chem. Phys. 1982, 76, 1910-1918 (DOI: 10.1063/1.443164)",
+            "purvis1982ccsd",
+            "@article{purvis1982ccsd,\n"
+            "  author = {Purvis, George D. and Bartlett, Rodney J.},\n"
+            "  title = {A full coupled-cluster singles and doubles model: The inclusion of disconnected triples},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1982},\n"
+            "  volume = {76},\n"
+            "  pages = {1910--1918},\n"
+            "  doi = {10.1063/1.443164}\n"
+            "}"
+        }},
+
+        { "ccsd_scuseria", {
+            "Closed-shell CCSD reformulation (Scuseria, Janssen, Schaefer 1988)",
+            "Scuseria, G. E.; Janssen, C. L.; Schaefer, H. F. J. Chem. Phys. 1988, 89, 7382-7387 (DOI: 10.1063/1.455269)",
+            "scuseria1988ccsd",
+            "@article{scuseria1988ccsd,\n"
+            "  author = {Scuseria, Gustavo E. and Janssen, Curtis L. and Schaefer, Henry F.},\n"
+            "  title = {An efficient reformulation of the closed-shell coupled cluster single and double excitation ({CCSD}) equations},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1988},\n"
+            "  volume = {89},\n"
+            "  pages = {7382--7387},\n"
+            "  doi = {10.1063/1.455269}\n"
+            "}"
+        }},
+
+        { "ccsd_stanton", {
+            "Spin-adapted CCSD residual (Stanton, Gauss, Watts, Bartlett 1991)",
+            "Stanton, J. F.; Gauss, J.; Watts, J. D.; Bartlett, R. J. J. Chem. Phys. 1991, 94, 4334-4345 (DOI: 10.1063/1.460620)",
+            "stanton1991ccsd",
+            "@article{stanton1991ccsd,\n"
+            "  author = {Stanton, John F. and Gauss, J{\\\"u}rgen and Watts, John D. and Bartlett, Rodney J.},\n"
+            "  title = {A direct product decomposition approach for symmetry exploitation in many-body methods. {I}. {E}nergy calculations},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1991},\n"
+            "  volume = {94},\n"
+            "  pages = {4334--4345},\n"
+            "  doi = {10.1063/1.460620}\n"
+            "}"
+        }},
+
+        { "lmp2_pulay", {
+            "Local correlation (Pulay 1983)",
+            "Pulay, P. Chem. Phys. Lett. 1983, 100, 151-154 (DOI: 10.1016/0009-2614(83)80703-9)",
+            "pulay1983local",
+            "@article{pulay1983local,\n"
+            "  author = {Pulay, Peter},\n"
+            "  title = {Localizability of dynamic electron correlation},\n"
+            "  journal = {Chem. Phys. Lett.},\n"
+            "  year = {1983},\n"
+            "  volume = {100},\n"
+            "  pages = {151--154},\n"
+            "  doi = {10.1016/0009-2614(83)80703-9}\n"
+            "}"
+        }},
+
+        { "lmp2_saebo", {
+            "Local configuration interaction / local MP2 (Saebo & Pulay 1985)",
+            "Saebo, S.; Pulay, P. Chem. Phys. Lett. 1985, 113, 13-18 (DOI: 10.1016/0009-2614(85)85003-X)",
+            "saebo1985local",
+            "@article{saebo1985local,\n"
+            "  author = {S{\\ae}b{\\o}, Svein and Pulay, Peter},\n"
+            "  title = {Local configuration interaction: An efficient approach for larger molecules},\n"
+            "  journal = {Chem. Phys. Lett.},\n"
+            "  year = {1985},\n"
+            "  volume = {113},\n"
+            "  pages = {13--18},\n"
+            "  doi = {10.1016/0009-2614(85)85003-X}\n"
+            "}"
+        }},
+
+        { "boughton_pulay", {
+            "Boughton-Pulay orbital domains from projected atomic orbitals (1993)",
+            "Boughton, J. W.; Pulay, P. J. Comput. Chem. 1993, 14, 736-740 (DOI: 10.1002/jcc.540140615)",
+            "boughton1993domains",
+            "@article{boughton1993domains,\n"
+            "  author = {Boughton, James W. and Pulay, Peter},\n"
+            "  title = {Comparison of the {B}oys and {P}ipek--{M}ezey localizations in the local correlation approach and automatic virtual basis selection},\n"
+            "  journal = {J. Comput. Chem.},\n"
+            "  year = {1993},\n"
+            "  volume = {14},\n"
+            "  pages = {736--740},\n"
+            "  doi = {10.1002/jcc.540140615}\n"
+            "}"
+        }},
+
+        { "pipek_mezey", {
+            "Pipek-Mezey orbital localisation (1989)",
+            "Pipek, J.; Mezey, P. G. J. Chem. Phys. 1989, 90, 4916-4926 (DOI: 10.1063/1.456588)",
+            "pipek1989localization",
+            "@article{pipek1989localization,\n"
+            "  author = {Pipek, J{\\'a}nos and Mezey, Paul G.},\n"
+            "  title = {A fast intrinsic localization procedure applicable for ab initio and semiempirical linear combination of atomic orbital wave functions},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1989},\n"
+            "  volume = {90},\n"
+            "  pages = {4916--4926},\n"
+            "  doi = {10.1063/1.456588}\n"
+            "}"
+        }},
+
+        { "foster_boys", {
+            "Foster-Boys orbital localisation (1960)",
+            "Foster, J. M.; Boys, S. F. Rev. Mod. Phys. 1960, 32, 300-302 (DOI: 10.1103/RevModPhys.32.300)",
+            "foster1960boys",
+            "@article{foster1960boys,\n"
+            "  author = {Foster, J. M. and Boys, S. F.},\n"
+            "  title = {Canonical configurational interaction procedure},\n"
+            "  journal = {Rev. Mod. Phys.},\n"
+            "  year = {1960},\n"
+            "  volume = {32},\n"
+            "  pages = {300--302},\n"
+            "  doi = {10.1103/RevModPhys.32.300}\n"
+            "}"
+        }},
+
+        { "pno_edmiston", {
+            "Pseudonatural orbitals (Edmiston & Krauss 1966)",
+            "Edmiston, C.; Krauss, M. J. Chem. Phys. 1966, 45, 1833-1839 (DOI: 10.1063/1.1727841)",
+            "edmiston1966pno",
+            "@article{edmiston1966pno,\n"
+            "  author = {Edmiston, Clyde and Krauss, Morris},\n"
+            "  title = {Pseudonatural orbitals as a basis for the superposition of configurations. {I}. {He$_2^+$}},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1966},\n"
+            "  volume = {45},\n"
+            "  pages = {1833--1839},\n"
+            "  doi = {10.1063/1.1727841}\n"
+            "}"
+        }},
+
+        { "pno_meyer", {
+            "PNO-CI: pair natural orbitals (Meyer 1973)",
+            "Meyer, W. J. Chem. Phys. 1973, 58, 1017-1035 (DOI: 10.1063/1.1679283)",
+            "meyer1973pno",
+            "@article{meyer1973pno,\n"
+            "  author = {Meyer, Wilfried},\n"
+            "  title = {{PNO}--{CI} studies of electron correlation effects. {I}. {C}onfiguration expansion by means of nonorthogonal orbitals, and application to the ground state and ionized states of methane},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1973},\n"
+            "  volume = {58},\n"
+            "  pages = {1017--1035},\n"
+            "  doi = {10.1063/1.1679283}\n"
+            "}"
+        }},
+
+        { "pno_neese", {
+            "Local PNO coupled-cluster approximations (Neese, Hansen, Liakos 2009)",
+            "Neese, F.; Hansen, A.; Liakos, D. G. J. Chem. Phys. 2009, 131, 064103 (DOI: 10.1063/1.3173827)",
+            "neese2009pno",
+            "@article{neese2009pno,\n"
+            "  author = {Neese, Frank and Hansen, Andreas and Liakos, Dimitrios G.},\n"
+            "  title = {Efficient and accurate approximations to the local coupled cluster singles doubles method using a truncated pair natural orbital basis},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2009},\n"
+            "  volume = {131},\n"
+            "  pages = {064103},\n"
+            "  doi = {10.1063/1.3173827}\n"
+            "}"
+        }},
+
+        { "dlpno_mp2", {
+            "Local PNO-MP2 with sparse maps (Pinski et al. 2015)",
+            "Pinski, P.; Riplinger, C.; Valeev, E. F.; Neese, F. J. Chem. Phys. 2015, 143, 034108 (DOI: 10.1063/1.4926879)",
+            "pinski2015dlpnomp2",
+            "@article{pinski2015dlpnomp2,\n"
+            "  author = {Pinski, Peter and Riplinger, Christoph and Valeev, Edward F. and Neese, Frank},\n"
+            "  title = {Sparse maps---{A} systematic infrastructure for reduced-scaling electronic structure methods. {I}. {A}n efficient and simple linear scaling local {MP2} method that uses an intermediate basis of pair natural orbitals},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2015},\n"
+            "  volume = {143},\n"
+            "  pages = {034108},\n"
+            "  doi = {10.1063/1.4926879}\n"
+            "}"
+        }},
     };
     return db;
 }
