@@ -363,7 +363,7 @@ before committing, or enable the hook with `git config core.hooksPath scripts/gi
 - **Review before committing**: Always check `git diff` and `git status` to avoid accidental commits
 - **Build before commit**: Ensure `make -j4` succeeds and no compiler warnings/errors exist
 - **Commit message format**: Start with action verb (Fix, Add, Improve, Refactor), follow with brief description
-- **Include Co-Author info**: All commits include Claude contribution notes with proper attribution
+- **Include Co-Author info**: All commits include Claude contribution notes with proper attribution. The `Co-Authored-By` trailer names the model that did the work (an Opus agent that implements signs as Opus; an agent that only merges does not take the credit). A wrong model in an unpushed or pushed commit is not worth a rewrite.
 - **Test artifacts stay local**: Build outputs and temporary test files are ignored by .gitignore
 - **Branch names**: `feature/<topic>` for new capabilities, `fix/<topic>` for bug fixes; `<topic>` is 2-4 lowercase ASCII words in kebab-case naming the subject, no dates or issue numbers (e.g. `feature/gfnff-solvation`, `fix/bmt-dir-collision`)
 - **Why the scheme matters**: `.github/workflows/ccpp.yml` builds `feature/**` and `fix/**` automatically and publishes each as its own `ci-<branch>` prerelease — a branch outside the scheme has to be added to the workflow by hand
