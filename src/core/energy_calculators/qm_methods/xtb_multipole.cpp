@@ -183,6 +183,24 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
     std::array<Eigen::MatrixXd, 6> qp_global_raw;
     for (int k = 0; k < 3; ++k) dp_global[k].resize(nao, nao);
     for (int k = 0; k < 6; ++k) qp_global_raw[k].resize(nao, nao);
+    // -xtb.fast_cpu lever icut (opt-in, Claude Generated Nov 27, 2026): pairs beyond the integral cutoff are not
+    // written below, so the buffers are zero-filled first (column stripes); m_S is zero there as well, so the
+    // origin shift of step 2 keeps them zero. Off: no fill, the default path is unchanged.
+    const double icut2 = m_fast_icut ? molecularIntegralCutoffBohr() * molecularIntegralCutoffBohr() : 0.0;
+    auto pairBeyond = [&](int a, int b) {
+        const double ex = xyz_bohr[3 * a + 0] - xyz_bohr[3 * b + 0];
+        const double ey = xyz_bohr[3 * a + 1] - xyz_bohr[3 * b + 1];
+        const double ez = xyz_bohr[3 * a + 2] - xyz_bohr[3 * b + 2];
+        return ex * ex + ey * ey + ez * ez > icut2;
+    };
+    if (m_fast_icut) {
+        parallelStripes(effectiveIntraThreads(m_basis.nsh), [&](int tid, int nth) {
+            for (int ish = tid; ish < m_basis.nsh; ish += nth) {
+                for (int k = 0; k < 3; ++k) dp_global[k].middleCols(m_basis.iao_sh[ish], m_basis.nao_sh[ish]).setZero();
+                for (int k = 0; k < 6; ++k) qp_global_raw[k].middleCols(m_basis.iao_sh[ish], m_basis.nao_sh[ish]).setZero();
+            }
+        });
+    }
     // Claude Generated (Nov 2026): diagonal overlap <mu|mu> of the SAME CGTO evaluation as the
     // global-origin moments. m_S holds 1.0 on that diagonal (H0 builder forces orthonormal AOs),
     // while the contracted STO-nG functions give <mu|mu> = 1 - delta. Shifting with 1.0 left an
@@ -219,6 +237,7 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
             const int ang_a = m_basis.ang_sh[ish_a];
             if (ang_a >= 2) continue;
             const int iat = m_basis.sh2at[ish_a];
+            if (m_fast_icut && iat != jat && pairBeyond(iat, jat)) continue;   // lever icut: block stays zero
             const int ia0 = m_basis.iao_sh[ish_a];
             const int nca = m_basis.nao_sh[ish_a];
             const CGTO::Shell& sh_a = shells[ish_a];
@@ -263,6 +282,7 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
             const int ang_b = m_basis.ang_sh[ish_b];
             if (ang_a < 2 && ang_b < 2) continue;  // s/p handled by the loop above
             const int jat = m_basis.sh2at[ish_b];
+            if (m_fast_icut && iat != jat && pairBeyond(iat, jat)) continue;   // lever icut: block stays zero
             const int jb0 = m_basis.iao_sh[ish_b];
             const CGTO::Shell& sh_b = shells[ish_b];
             double Db[5 * 5 * 3], Qb[5 * 5 * 6];

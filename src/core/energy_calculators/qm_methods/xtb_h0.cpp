@@ -242,6 +242,21 @@ void XTB::getHamiltonianH0(const Vector& se,
         shells[ish] = as_cgto_shell(m_basis.cgto[ish]);
 
     const int n_threads = effectiveIntraThreads(nsh);
+    // -xtb.fast_cpu lever icut (opt-in, Claude Generated Nov 27, 2026): atom pairs beyond the integral cutoff keep
+    // S = H0 = 0, as in tblite's molecular neighbour list (basis/type.f90 get_cutoff). Off: cut2 = infinity.
+    const double icut_bohr = m_fast_icut ? molecularIntegralCutoffBohr() : 0.0;
+    const double icut2 = m_fast_icut ? icut_bohr * icut_bohr : std::numeric_limits<double>::infinity();
+    if (m_fast_icut && CurcumaLogger::get_verbosity() >= 3) {
+        long inside = 0;
+        for (int a = 0; a < nat; ++a)
+            for (int b = a + 1; b < nat; ++b) {
+                const double ex = xyz_bohr[3 * a] - xyz_bohr[3 * b], ey = xyz_bohr[3 * a + 1] - xyz_bohr[3 * b + 1],
+                             ez = xyz_bohr[3 * a + 2] - xyz_bohr[3 * b + 2];
+                inside += (ex * ex + ey * ey + ez * ez <= icut2) ? 1 : 0;
+            }
+        CurcumaLogger::info_fmt("fast_cpu icut: integral cutoff {:.2f} Bohr, {} of {} atom pairs inside", icut_bohr, inside,
+                                static_cast<long>(nat) * (nat - 1) / 2);
+    }
     // -xtb.fast_cpu lever ints (opt-in, Claude Generated Nov 27, 2026): every unordered shell pair (ish_b <= ish_a)
     // once, the transposed block mirrored into the rows of shell b. S and H0 become exactly symmetric; the default
     // computes the (nu, mu) block separately, which differs at rounding level (primitive sums in the other order).
@@ -278,6 +293,12 @@ void XTB::getHamiltonianH0(const Vector& se,
             const CGTO::Shell& sh_b = shells[ish_b];
 
             const int local_b = ish_b - m_basis.ish_at[jat];
+            if (m_fast_icut && iat != jat) {   // lever icut: the zero-filled block stays zero
+                const double ex = xyz_bohr[3 * iat + 0] - xyz_bohr[3 * jat + 0];
+                const double ey = xyz_bohr[3 * iat + 1] - xyz_bohr[3 * jat + 1];
+                const double ez = xyz_bohr[3 * iat + 2] - xyz_bohr[3 * jat + 2];
+                if (ex * ex + ey * ey + ez * ez > icut2) continue;
+            }
 
             // H0 element
             const double avg_eps = 0.5 * (se(ish_a) + se(ish_b));
@@ -387,6 +408,24 @@ void XTB::getHamiltonianH0(const Vector& se,
         }
     }
     });  // parallelStripes over ish_a
+}
+
+/* ------------------------------------------------------------------ *
+ *  molecularIntegralCutoffBohr()  (Claude Generated, Nov 27, 2026)    *
+ *  Cutoff of the opt-in fast_cpu lever icut: integral_cutoff_bohr if  *
+ *  given, else tblite's rule (basis/type.f90 get_cutoff, intcut = 25  *
+ *  at accuracy 1): min(sqrt(2 intcut / min_alpha), 40) bohr, the same *
+ *  formula as pbcIntegralCutoffBohr() of the periodic path.           *
+ * ------------------------------------------------------------------ */
+double XTB::molecularIntegralCutoffBohr() const
+{
+    if (m_icut_bohr > 0.0) return m_icut_bohr;
+    double min_alpha = std::numeric_limits<double>::max();
+    for (const auto& sh : m_basis.cgto)
+        for (double a : sh.alpha)
+            if (a > 0.0 && a < min_alpha) min_alpha = a;
+    if (!(min_alpha < std::numeric_limits<double>::max())) return 40.0;
+    return std::min(std::sqrt(2.0 * 25.0 / min_alpha), 40.0);
 }
 
 /* ------------------------------------------------------------------ *

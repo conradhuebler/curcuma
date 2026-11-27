@@ -1449,6 +1449,11 @@ public:
     void setFastCpu(bool eig, bool ints, bool atm, bool reduce)
     { m_fast_eig = eig; m_fast_ints = ints; m_fast_atm = atm; m_fast_reduce = reduce; }
     bool fastCpuAtm() const { return m_fast_atm; }
+    /// -xtb.fast_cpu lever icut (Claude Generated, Nov 27, 2026): skip the S/H0 and multipole integrals of atom
+    /// pairs farther apart than the cutoff (bohr; 0 = tblite rule, see molecularIntegralCutoffBohr()). Molecules only.
+    void setFastIntegralCutoff(bool on, double bohr) { m_fast_icut = on; m_icut_bohr = bohr; }
+    void setFastPlace(bool on) { m_fast_place = on; }   // -xtb.fast_cpu lever place (Nov 27, 2026)
+    double molecularIntegralCutoffBohr() const;
     void setScfReduce(const std::string& r) { m_scf_reduce = r; }
     void setScfReduceThreads(int n)         { m_scf_reduce_threads = std::max(1, n); }
     void setFp32StallPatience(int n)        { m_fp32_stall_patience = std::max(0, n); }
@@ -2122,6 +2127,9 @@ private:
     bool        m_fast_ints           = false;   // S/H0 and multipole integrals once per unordered shell pair, mirrored
     bool        m_fast_atm            = false;   // D4 ATM damping power from a per-pair table
     bool        m_fast_reduce         = false;   // scf_reduce auto takes dsygst at every thread count
+    bool        m_fast_place          = false;   // eigensolve threads pinned one per CPU of the mask (lever place)
+    bool        m_fast_icut           = false;   // molecular S/H0/multipole integrals skipped beyond the cutoff (lever icut)
+    double      m_icut_bohr           = 0.0;     // its cutoff in bohr, 0 = tblite rule
     std::string m_scf_reduce          = "auto";  // auto | sygst | trsm
     int         m_scf_reduce_threads  = 8;       // 'auto' takes trsm from this thread count up
     int         m_fp32_stall_patience = 3;       // FP32 iterations without progress before FP64 (0 = off)
@@ -2385,7 +2393,7 @@ inline void applyXtbScfConfig(XTB& xtb, const json& cfg)
         std::string levers = "all";
         lookup("fast_cpu", [&](const json& v){ if (v.is_boolean()) on = v.get<bool>(); else if (v.is_number()) on = v.get<double>() != 0.0; });
         lookup("fast_cpu_levers", [&](const json& v){ if (v.is_string()) levers = v.get<std::string>(); });
-        bool eig = false, ints = false, atm = false, reduce = false;
+        bool eig = false, ints = false, atm = false, reduce = false, pdiag = false, icut = false, place = false;
         if (on) {
             std::stringstream ss(levers);
             std::string tok;
@@ -2397,11 +2405,22 @@ inline void applyXtbScfConfig(XTB& xtb, const json& cfg)
                 else if (tok == "ints") ints = true;
                 else if (tok == "atm") atm = true;
                 else if (tok == "reduce") reduce = true;
+                else if (tok == "pdiag") pdiag = true;   // Nov 27, 2026: not part of 'all'
+                else if (tok == "icut") icut = true;     // Nov 27, 2026: not part of 'all'
+                else if (tok == "place") place = true;   // Nov 27, 2026: not part of 'all'
                 else if (!tok.empty())
-                    throw std::invalid_argument("fast_cpu_levers: unknown lever '" + tok + "' (all, eig, ints, atm, reduce)");
+                    throw std::invalid_argument("fast_cpu_levers: unknown lever '" + tok + "' (all, eig, ints, atm, reduce, pdiag, icut, place)");
             }
         }
         xtb.setFastCpu(eig, ints, atm, reduce);
+        // Lever pdiag = scf_pseudo_diag_cpu (its max_dq/max_steps/min_nao knobs keep their values); lever icut =
+        // molecular integral cutoff (integral_cutoff_bohr, 0 = tblite rule). Claude Generated, Nov 27, 2026.
+        if (pdiag) xtb.setPseudoDiagCpu(true, 0.0, 0, -1);
+        xtb.setFastPlace(place);
+        double icut_bohr = 0.0;
+        lookup("integral_cutoff_bohr", [&](const json& v){ if (v.is_number()) icut_bohr = v.get<double>(); });
+        if (!(icut_bohr >= 0.0)) throw std::invalid_argument("integral_cutoff_bohr must be >= 0 (0 = tblite rule)");
+        xtb.setFastIntegralCutoff(icut, icut_bohr);
     }
     lookup("scf_reduce",              [&](const json& v){ if (v.is_string()) xtb.setScfReduce(v.get<std::string>()); });
     lookup("scf_reduce_threads",      [&](const json& v){ if (v.is_number()) xtb.setScfReduceThreads(static_cast<int>(v.get<double>())); });

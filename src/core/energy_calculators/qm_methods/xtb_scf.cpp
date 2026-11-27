@@ -202,6 +202,47 @@ void pinEigensolveIfFits(std::optional<L3PinScope>& pin)
     pin.emplace(nthr, dom, nthr);
 }
 
+/* ------------------------------------------------------------------ *
+ *  fast_cpu lever "place" (Claude Generated, Nov 27, 2026; opt-in)   *
+ *  peo201, N = 16: the eigensolve took 0.8 s longer on mask 0-15     *
+ *  than on 0-31. Thread sampling (thread_sampler.py, Skalierung-1.4k *
+ *  folder): on 0-15 two runnable OpenMP threads shared one CPU in    *
+ *  255 of 468 samples (0-31: 5 of 433) and the 16 OpenMP threads had *
+ *  3.1x the involuntary context switches; offline (eig_bench, no     *
+ *  pool threads) the masks differ by 3 % only. With as many threads  *
+ *  as CPUs the scheduler stacks two barrier-synchronised threads on  *
+ *  one CPU. The lever pins eigensolve thread t to the t-th CPU of     *
+ *  the process mask, one CPU per physical core first, then the SMT    *
+ *  siblings. Same thread count, so the same bits as the default.      *
+ * ------------------------------------------------------------------ */
+const std::vector<int>& maskCpusPhysicalFirst()
+{
+    static const std::vector<int> cpus = []() {
+        std::vector<int> first, second;
+        cpu_set_t mask;
+        if (sched_getaffinity(0, sizeof(mask), &mask) != 0) return first;
+        std::set<std::string> seen_cores;
+        for (int c = 0; c < CPU_SETSIZE; ++c) {
+            if (!CPU_ISSET(c, &mask)) continue;
+            std::ifstream ft("/sys/devices/system/cpu/cpu" + std::to_string(c) + "/topology/thread_siblings_list");
+            std::string sib;
+            if (!(ft >> sib)) sib = std::to_string(c);
+            (seen_cores.insert(sib).second ? first : second).push_back(c);
+        }
+        first.insert(first.end(), second.begin(), second.end());
+        return first;
+    }();
+    return cpus;
+}
+
+void pinEigensolveAllCpus(std::optional<L3PinScope>& pin)
+{
+    const std::vector<int>& cpus = maskCpusPhysicalFirst();
+    const int nthr = omp_get_max_threads();
+    if (nthr < 2 || nthr > static_cast<int>(cpus.size())) return;   // more threads than CPUs: nothing to place
+    pin.emplace(nthr, cpus, nthr);
+}
+
 // The eigensolve of the MKL path with the lever on. A holds the reduced matrix (lower triangle) on entry and the
 // eigenvectors on exit, as dsyevd. The split is FP64 only: in the FP32 (ssyevd) iterations of the mixed-precision
 // SCF it gave no gain on peo201 (n = 1); those only take the pinned form (pinEigensolveIfFits). Returns false when the lever does not apply (caller runs dsyevd);
@@ -647,6 +688,9 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         // only dsytrd. Released at the end of this block.
         std::optional<L3PinScope> eig_pin;
         if (m_fast_eig) pinEigensolveIfFits(eig_pin);
+        // -xtb.fast_cpu lever place (opt-in, Nov 27, 2026): one eigensolve thread per CPU of the mask, physical cores
+        // first; with eig the dsytrd split of fastEigensolve() re-pins its first threads inside this scope.
+        if (m_fast_place && !eig_pin) pinEigensolveAllCpus(eig_pin);
 #endif
 #ifdef CURCUMA_XTB_HAVE_LAPACK_SYEVD
         // m_X holds the lower Cholesky factor L of S (S = L·Lᵀ). Reduce F to the
