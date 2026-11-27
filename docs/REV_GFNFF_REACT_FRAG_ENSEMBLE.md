@@ -148,3 +148,23 @@ long runs (> 3 ps); the in-MD release is checked by trajectory comparison (n = 1
 Ensemble: GPU, periodic cells, metals, other thermostats, NVE, `frag_charge_s_max` > 1 with react (window), charged systems with
 core-core fragment changes (SN2, heavy-atom bond formation: still discrete plan changes), large systems (variant cost:
 X MD wall ~2x N for w27), three-partner hydrogens (warned, only the two closest blended).
+
+## Single-switch arms on large charged water clusters (S8, 24.11.2026)
+
+🤖 ⚙️, no reference. Systems: F-, OH-, Cl-, CH3Cl+Cl-, H3O+ in 30 H2O (`s7_large`), react MD, cap off (`-md.rev_dt_cap 0`), dt 0.25 fs, 20 ps, 1200 and 2000 K, 3 replicas (1e-5 A) per cell. Arms: M1 = revgfnff; E = `react_frag_charge_ensemble`; P0 = `react_frag_proton_assign` alone; S = `rev_frag_soft_charge` alone; EP = E + proton; XS = E + soft; XC = EP + `rev_charge_state_ref` + soft. M1 and XC from S7, E and EP and the first 58 runs with the binary before the variant cap (md5 `6e69a78b`), S, XS, P0 and three M1 control cells with the binary after it; M1 control equals S7 M1 in 3/3 runs (same signature: Tmax, rows, H switches, formations, breaks, final species). Raw data: `_agent_artifacts_2026-11-18/s8_switches/` (`summ8_out.txt`).
+
+| Arm | n | runs Tmax > 5 T0 | ended early | frames > 1.5 T0 | runs with proton transfer | H switches (median) | excess charge on the ion |
+|---|---|---|---|---|---|---|---|
+| M1 | 30 | 5 | 2 | 1.59 % | 29 | 353 | 96 % (n = 28) |
+| XC | 30 | 0 | 0 | 0.00 % | 6 | 0 | 92 % (n = 30) |
+| EP | 30 | 3 (F- only) | 1 | 0.19 % | 20 | 1 | 39 % (n = 29) |
+| E | 5 valid, 23 killed by memory (see above) | 3 | 3 | 6.18 % | 5 | 84 | 8 % (n = 4) |
+| S | 10 | 1 | 0 | 0.09 % | 10 | 374 | 97 % (n = 10) |
+| P0 | 10 | 1 | 0 | 0.09 % | 10 | 374 | 97 % (n = 10) |
+| XS | 10 | 1 | 10 | 2.46 % | 10 | 100 | 40 % (n = 2) |
+
+- **S and P0 are bitwise M1** in 10/10 runs each (same signature and first energy): the soft fragment charge does nothing in react mode (as the code says, `buildFragSoftCoupling` returns false), and the proton assignment does nothing without the ensemble.
+- **Proton transfer is suppressed by E + proton, not by the ensemble alone** (E: 84 H switches, EP: 1, XC: 0, M1: 353; n = 5 valid E runs, so only a hint). Whether the suppression is physical (real H3O+/OH- in water hop) is not known; GFN-FF has no reference here.
+- **EP vs XC differ in 27 of 30 pairs.** The only difference besides the inactive soft switch is `rev_charge_state_ref`. In EP the F- cells show H on F in 0.93 of the frames (spurious HF + OH-) and 3 of 30 runs heat (37149, 348165, 87701 K); in XC H on F is 0.0 and no run heats. The excess charge sits on the ion in 39 % of the EP frames but 92 % of the XC frames. This agrees with the design of the offset (it penalises the HF + OH- charge state), but the arm "EP + offset without soft" was not run, so the attribution is by elimination (n = 30 pairs).
+- **XS ended early in 10 of 10 runs** (wall 62 s median), E in 3 of 5. Both use the ensemble without the proton mode; most likely the `react_frag_variant_limit` guard (default 256) stops them (MD exit code 0). Not verified per run.
+- Not measured: cap on, other temperatures, 10 and 60 waters for Cl- and H3O+, the arm EP + offset alone, a reference for proton transfer.
