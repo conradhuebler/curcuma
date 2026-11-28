@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Periodic native HF (QM_PERIODIC P2) vs PySCF: curcuma -sp -method hf on a cell vs reference.json.
+
+reference.json comes from scripts/qm_periodic_pyscf_reference.py (PySCF Gamma-point RHF/def2-SVP, GDF with curcuma's
+def2-universal-JKFIT, exxdiv ewald). The total energy is E_elec + E_nn (verbosity 2, 10 decimals).
+  --case <name>        one entry of reference.json, |E - E_pyscf| <= --tol (default 1e-8 Eh)
+  --extra=...          extra curcuma flags (e.g. -qm.pbc_omega 1.0)
+Claude Generated (Nov 2026). Plain python3 (no numpy).
+"""
+import argparse, json, os, re, subprocess, sys, tempfile
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--curcuma", required=True)
+ap.add_argument("--ref", required=True)
+ap.add_argument("--case", required=True)
+ap.add_argument("--tol", type=float, default=1e-8)
+ap.add_argument("--extra", default="")
+a = ap.parse_args()
+
+ref = json.load(open(a.ref))[a.case]
+tmp = tempfile.mkdtemp(prefix="qm_pbc_")
+xyz = os.path.join(tmp, a.case + ".xyz")
+with open(xyz, "w") as f:
+    f.write("%d\nunitcell %.10f %.10f %.10f\n" % (len(ref["atoms"]), *ref["edges"]))
+    for s, (x, y, z) in ref["atoms"]:
+        f.write("%s %.10f %.10f %.10f\n" % (s, x, y, z))
+cmd = [a.curcuma, "-sp", xyz, "-method", "hf", "-no_bmt", "-verbosity", "2", "-qm.scf_threshold", "1e-9",
+       "-qm.scf_energy_threshold", "1e-11", "-qm.scf_gradient_threshold", "1e-7"] + (["-qm.cartesian_d", "true"] if ref.get("cartesian") else []) + a.extra.split()
+out = subprocess.run(cmd, capture_output=True, text=True, timeout=3000, cwd=tmp)
+txt = re.sub(r"\x1b\[[0-9;]*m", "", out.stdout + out.stderr)
+ee = re.findall(r"E_elec\s*[:=]?\s*(-?[0-9.]+) Eh", txt)
+en = re.findall(r"E_nn\s*[:=]?\s*(-?[0-9.]+) Eh", txt)
+if out.returncode != 0 or not ee or not en or "periodic Gamma" not in txt:
+    print(txt[-3000:])
+    print("FAIL: no periodic energy (exit %d)" % out.returncode)
+    sys.exit(1)
+e = float(ee[-1]) + float(en[-1])
+d = e - ref["energy"]
+print("%s: E(curcuma) = %.10f  E(PySCF) = %.10f  diff = %.2e  E_nn %s (PySCF %.10f)" % (a.case, e, ref["energy"], d, en[-1], ref["e_nuc"]))
+sys.exit(0 if abs(d) <= a.tol else 1)

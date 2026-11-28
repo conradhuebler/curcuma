@@ -54,6 +54,9 @@ class RIJK;  // qm_ri.h (WP10 density fitting)
 namespace qmcosx {
 class SeminumericalExchange;  // qm_cosx.h (COSX, Nov 2026)
 }
+namespace qmpbc {
+struct System;  // qm_periodic.h (Gamma-point periodic RHF, Nov 2026)
+}
 namespace qmint {
 class QMGpuRI;  // qm_gpu_ri_backend.h
 struct MP2Options;  // WP11, qm_mp2.h
@@ -380,6 +383,13 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(cartesian_d, Bool, false,
           "Use cartesian functions (true: 6d, 10f, 15g) instead of spherical ones (false: 5d, 7f, 9g, the ORCA/PySCF def2 default).",
           "Basis", {})
+    // Claude Generated (Nov 2026, QM_PERIODIC P2): Gamma-point periodic RHF, implementation in qm_periodic.cpp
+    PARAM(pbc_omega, Double, 0.0,
+          "Periodic cell (unitcell in the input), hf only: Ewald split omega (Bohr^-1) of the periodic Coulomb kernel (real-space erfc lattice sums + reciprocal erf part, G = 0 removed). 0 = automatic, 1.7 (n_aux/V^2)^(1/6) clamped to [0.1, 1]. Only a speed knob: the energy does not depend on it (checked to 1e-10 Eh for 0.2..1.0); larger = shorter real-space sums, more G vectors.",
+          "Periodic", {})
+    PARAM(pbc_precision, Double, 1.0e-14,
+          "Periodic cell, hf only: cutoff of every lattice and reciprocal sum (Gaussian factors below it are dropped). 1e-14 changes the energy by < 1e-11 Eh against 1e-16 on the tested cells.",
+          "Periodic", {})
 END_PARAMETER_DEFINITION
 
 /**
@@ -411,6 +421,15 @@ public:
     /// orbitals). Call before InitialiseMolecule(Mol) when the object is reused for a
     /// DIFFERENT molecule -- InitialiseMolecule() alone keeps cached integrals.
     void resetForNewMolecule();
+    /// QM_PERIODIC P2 (Claude Generated, Nov 2026): orthorhombic cell, edge lengths in Angstrom: the next
+    /// InitialiseMolecule builds the Gamma-point periodic integrals (qm_periodic.cpp; closed-shell HF, RI-JK with the
+    /// JKFIT aux, exxdiv ewald). clearPeriodicCell(): molecular (default). Call before InitialiseMolecule(Mol).
+    void setPeriodicCell(const double edges_angstrom[3]);
+    void clearPeriodicCell();
+    bool isPeriodic() const { return m_pbc; }
+    /// True when the last Calculation() refused or failed the periodic setup (the message in periodicError()).
+    bool periodicFailed() const { return m_pbc_failed; }
+    const std::string& periodicError() const { return m_pbc_error; }
     /// True if the last SCF started from the previous geometry's orbitals.
     bool lastScfWarmStarted() const { return m_last_warm_start; }
     /// Correlated methods (Claude Generated, Oct 25 2026): every SCF of this engine converges with
@@ -420,7 +439,8 @@ public:
     /// Analytic nuclear gradient: closed-shell HF (WP8, Sep 2026) and Kohn-Sham lda/pbe/b3lyp (WP8 DFT, Oct 2026:
     /// HF-like terms with a_x-weighted exchange + XC basis part + optional grid response, -qm.grid_response).
     /// HF and every Kohn-Sham functional incl. the meta-GGAs tpss/scan (WP11 stage 2, Oct 2026).
-    bool hasGradient() const override { return m_functional == QMFunctional::HF || isKohnSham(); }
+    // QM_PERIODIC P2 (Nov 2026): no analytic gradient with a cell yet
+    bool hasGradient() const override { return !m_pbc && (m_functional == QMFunctional::HF || isKohnSham()); }
     /// True for a Kohn-Sham functional (WP5: lda, WP6: pbe, WP7: b3lyp). Claude Generated (Oct 2026).
     bool isKohnSham() const { return m_xc.hasXC(); }
     /// The XC functional of this engine (a_x = 1 and no density functional for HF).
@@ -801,6 +821,21 @@ private:
     std::string m_gpu_ri = "auto";
     mutable std::string m_ri_file;
     mutable std::shared_ptr<qmri::RIJK> m_ri;
+    // QM_PERIODIC P2 (Claude Generated, Nov 2026), qm_periodic.cpp
+    bool m_pbc = false;                          ///< a cell was set (setPeriodicCell)
+    double m_pbc_edges[3] = { 0.0, 0.0, 0.0 };   ///< Bohr
+    double m_pbc_omega = 0.0;                    ///< -qm.pbc_omega (0 = automatic)
+    double m_pbc_precision = 1.0e-14;            ///< -qm.pbc_precision
+    std::shared_ptr<qmpbc::System> m_pbc_sys;    ///< periodic integrals of the current geometry
+    mutable bool m_pbc_failed = false;
+    mutable std::string m_pbc_error;
+    mutable long m_pbc_builds = 0;
+    mutable double m_pbc_build_ms = 0.0;
+    void readPeriodicConfig(const json& config);
+    bool setupPeriodic();                                              ///< InitialiseMolecule with a cell
+    bool periodicRefusal(bool gradient);                               ///< Calculation: what the periodic path cannot do
+    void periodicBuildJK(const Matrix& P, Matrix& J, Matrix& K) const;
+    double periodicNuclearRepulsion() const;                           ///< Ewald E_nn of the cell
     mutable bool m_ri_failed = false;
     mutable double m_ri_build_ms = 0.0;
     mutable long m_ri_builds = 0;

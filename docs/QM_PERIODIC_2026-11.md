@@ -103,7 +103,7 @@ conventions IS PySCF's GDF, and the result does not depend on omega.
 
 | formulation | exact vs PySCF? | effort | decision |
 |---|---|---|---|
-| (a) image-summed 1e integrals + Ewald E_nn + range-separated periodic 3c/2c Coulomb (G = 0 removed) + RI-JK, exxdiv ewald | yes: prototype 1e-13 | new Hermite kernels with erfc attenuation, lattice-image loops, reciprocal sum over AO-pair Fourier transforms; SCF unchanged | **chosen for P2** |
+| (a) image-summed 1e integrals + Ewald E_nn + range-separated periodic 3c/2c Coulomb (G = 0 removed) + RI-JK, exxdiv ewald | yes: prototype 1e-13 | new Hermite kernels with erfc attenuation, lattice-image loops, reciprocal sum over AO-pair Fourier transforms; SCF unchanged | **implemented (P2)** |
 | (b) supercell / cluster with vacuum engine and boundary correction | no: a cluster has a surface; the Gamma-point energy is a different quantity | small | oracle only (supercell convergence test) |
 | (c) real-space image sum with the molecular code, short-range parts only | only for the erfc part; the long-range part and G = 0 conventions are still needed, i.e. (a) | | part of (a) |
 | exact 4-index periodic HF (no DF) | PySCF has no all-electron exact reference: FFTDF needs a plane-wave mesh for 1s core functions (see below) | very large | not done |
@@ -121,3 +121,76 @@ error against exact periodic HF (about 3.4e-5 Eh here), the Gamma-point finite-s
 supercell series), and the CODATA difference of the Bohr radius (PySCF 0.52917721092, curcuma 0.529177210903;
 2e-11 relative).
 
+## P2 periodic HF energy (2026-11-28, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+`-sp -method hf` on an XYZ with `unitcell a b c` (orthorhombic) runs the Gamma-point closed-shell RHF of P1 (a).
+
+- **Code**: `qm_methods/qm_periodic.{h,cpp}` (namespace `qmpbc`): own Hermite-Gaussian kernels (overlap, kinetic,
+  Coulomb with erfc attenuation, point charges, Fourier transform of a Hermite distribution), orbital shell pairs over
+  lattice images, aux and nuclear images within the erfc reach, reciprocal half space, G = 0 terms, spherical
+  transforms, Cholesky fit (eigen fallback, 1e-10), Ewald `ewaldEnergy`, `madelungConstant`, `buildJK` (fixed chunks
+  over the aux index). Engine glue in the same file: `setPeriodicCell`, `setupPeriodic` (after the molecular 1e
+  integrals, replaces S, T, V, H), `periodicRefusal`, `periodicBuildJK` (first branch of `QMEngine::buildJK`),
+  `periodicNuclearRepulsion` (first branch of `calculateCoreRepulsionEnergy`); `runSCF` treats the cell like RI-JK
+  (no exact tensor, no device loop), `riActive()` is false with a cell. `QMMethod::setMolecule` passes the diagonal of
+  an orthorhombic `Mol::m_unit_cell` (hf without D4 only); every other wrapper keeps the P0 refusal.
+- **Parameters** (`qm` module, catalog group `qm_pbc`): `-qm.pbc_omega` (0 = automatic, 1.7 (n_aux/V^2)^(1/6) in
+  [0.1, 1]; speed only), `-qm.pbc_precision` (1e-14). The aux basis is `-qm.ri_aux` (auto = def2-universal-JKFIT);
+  `-qm.ri off|jk` give the same periodic RI-JK, `-qm.ri j` is refused.
+- **Refused with a cell** (error, no energy): Kohn-Sham and every functional other than hf, hf-3c, the correlated
+  methods and double hybrids (P0), UHF (`-spin > 0`), a charged cell, the gradient (so `-opt`, `-md`, `-hessian`),
+  ECP atoms, `-qm.ri j`, `-qm.exchange_method cosx`, `-qm.scf_stability`, triclinic cells. `-gpu cuda` runs on the CPU
+  (counted fallback `qm_pbc`).
+
+### Agreement with PySCF (ctest -L qm_periodic, reference.json from scripts/qm_periodic_pyscf_reference.py)
+
+| case | cell (A) | n_bf | E curcuma (Eh) | E PySCF GDF (Eh) | difference |
+|---|---|---|---|---|---|
+| water_c6 | 6 cubic | 24 | -75.9783425587 | -75.978342558658 | -4.2e-11 |
+| water_c8 | 8 cubic | 24 | -75.9684032264 | -75.968403226395 | -5.1e-12 |
+| water_c12 | 12 cubic | 24 | -75.9631699053 | -75.963169905328 | 2.8e-11 |
+| water_c8_cart (`-qm.cartesian_d true`) | 8 cubic | 25 | -75.9696588623 | -75.969658862359 | 5.9e-11 |
+| water_dimer_ortho | 5.0 x 5.5 x 6.0 | 48 | -151.9674226458 | -151.967422645728 | -7.2e-11 |
+| ammonia_ortho | 5.5 x 6.0 x 6.5 | 29 | -56.1700506051 | -56.170050605115 | 1.5e-11 |
+| water_c6_super2 (2x2x2 of water_c6) | 12 cubic | 192 | -607.7104366080 | -607.710436607915 | -8.5e-11 |
+| water_dimer_ortho, `-qm.pbc_omega 0.3` / `1.0` | | | same 10 digits | | -7.2e-11 |
+
+Curcuma's total is E_elec + E_nn as printed with 10 decimals; the E_nn differ from PySCF by up to 8e-10 Eh (24
+atoms: the Bohr constants, P1), the totals by <= 8.5e-11 Eh. Gate (1e-8 Eh) passed.
+
+Kernel test `qm_periodic_kernels` (`test_qm_periodic.cpp`): vacuum S, T, V, (P|Q) of the own kernels vs qmint/qmri
+<= 1.4e-14; Ewald E_nn and Madelung constant vs PySCF <= 6e-12; V, (P|Q), (P|ij) for omega 0.3/0.5/1.0 equal to
+<= 7.8e-14; precision 1e-16 vs 1e-14 <= 7.3e-14; 1 vs 4 threads bitwise.
+
+### Supercell convergence (physics, not an implementation check)
+
+Water in the 6 A cell: E(1x1x1) = -75.978342558658, E(2x2x2)/8 = -75.963804575989 Eh (PySCF and curcuma agree on both,
+table above): 1.45e-2 Eh per molecule. The Gamma-point energy of a 6 A cell is far from the k-converged limit (exchange
+finite-size error with exxdiv ewald, Bloch dispersion); a 3x3x3 supercell was not run (curcuma's dense tensors would
+need about 25 GB). Gamma-point results of small cells are therefore model numbers, not crystal energies.
+
+### Cost (one machine, 8 threads, shared with another campaign: indicative only)
+
+Setup (integrals + fit) with automatic omega: water 8 A 0.16 s, water dimer 5 x 5.5 x 6 A 2.2 s, water 2x2x2
+supercell (192 functions, 904 aux) 11.3 s (98.5 s at omega 0.5: the reciprocal part grows with omega^3, the real-space
+part with 1/omega^3). The SCF is cheap (supercell: 1 s for 10 J/K builds). Memory is dense: naux x n^2 for B plus
+the cartesian j3c (n_cart^2 x n_aux_cart) during the setup, so the path is for small cells only.
+
+### Bitwise gate (no cell)
+
+`-sp` of water, methanol, ethene with hf and b3lyp, `-qm.ri off` and `jk`, 4 threads: the SCF iteration lines,
+E_elec, E_nn and the energy are identical to the 2b93eb36 binary (12/12); `-dump_gradient` files of water and
+methanol (hf, b3lyp; off, jk) md5-identical (8/8).
+
+### Not implemented / not tested
+
+- Not implemented: Kohn-Sham (needs the periodic XC grid), UHF, charged cells, the gradient and the virial, ECP atoms,
+  triclinic cells, k-point sampling, exxdiv None/vcut, exact (non-DF) periodic J/K, GPU, MP2 and other correlated
+  methods, D3/D4 dispersion with a cell, screening of the dense tensors (memory naux x n^2).
+- Not tested: elements other than H, N, O; bases other than def2-SVP (diffuse sets may make S(k=0) singular: no
+  canonical orthogonalisation is done beyond the engine's Loewdin step); cells smaller than 5 A edges or with atoms
+  outside [0, L) (the lattice sums do not need wrapping, untested); more than 24 atoms; SCF convergence on metallic or
+  small-gap cells; thread counts other than 1, 4 and 8.
+- Known side issue (pre-existing, not fixed here): `-md` continues and exits 0 when the energy calculator reports an
+  error (here: the refused periodic gradient); `-opt` stops with exit 1.
+- Human production testing pending.

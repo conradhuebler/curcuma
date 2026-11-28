@@ -13,6 +13,7 @@
 #include "src/core/energy_calculators/method_factory.h"
 #include "src/core/parameter_registry.h"
 #include "src/core/units.h"
+#include "src/tools/pbc_utils.h"
 #include "src/core/energy_calculators/dispersion/d4_dft.h"
 #include "qm_citations.h"
 
@@ -106,8 +107,9 @@ bool QMMethod::refusePeriodicCell(const Mol& mol, const std::string& method, std
 {
     if (!mol.m_has_pbc) return false;
     why = method + ": the input has a periodic cell (unitcell/lattice), but the native ab-initio QM engine has no "
-                   "lattice sums; refused instead of returning the vacuum energy of the cell contents. Remove the cell "
-                   "for a molecular calculation, or use gfn1/gfn2/gfnff for a periodic one (docs/QM_PERIODIC_2026-11.md)";
+                   "lattice sums for this method (only closed-shell hf has the Gamma-point periodic path); refused instead of "
+                   "returning the vacuum energy of the cell contents. Remove the cell for a molecular calculation, or use "
+                   "hf or gfn1/gfn2/gfnff for a periodic one (docs/QM_PERIODIC_2026-11.md)";
     CurcumaLogger::error(why);
     return true;
 }
@@ -119,12 +121,28 @@ bool QMMethod::setMolecule(const Mol& mol)
     // QM_PERIODIC P0 (Claude Generated, Nov 2026): a cell is an error, never a silent vacuum energy
     m_has_error = false;
     m_error_message.clear();
-    if (refusePeriodicCell(mol, m_method_name, m_error_message)) {
+    // QM_PERIODIC P2 (Nov 2026): closed-shell hf (no D4) runs the Gamma-point periodic RHF with an orthorhombic cell;
+    // every other functional and a triclinic cell keep the P0 refusal.
+    const bool periodic_hf = mol.m_has_pbc && m_engine->getFunctional() == QMFunctional::HF && !m_d4;
+    if (!periodic_hf && refusePeriodicCell(mol, m_method_name, m_error_message)) {
+        m_has_error = true;
+        return false;
+    }
+    if (periodic_hf && !PBCUtils::isOrthorhombic(mol.m_unit_cell)) {
+        m_error_message = m_method_name + ": periodic cell is not orthorhombic; only orthorhombic cells are implemented "
+                                          "(docs/QM_PERIODIC_2026-11.md)";
+        CurcumaLogger::error(m_error_message);
         m_has_error = true;
         return false;
     }
 
     m_engine->resetForNewMolecule();  // a reused object must not keep the old molecule
+    if (periodic_hf) {
+        const double edges[3] = { mol.m_unit_cell(0, 0), mol.m_unit_cell(1, 1), mol.m_unit_cell(2, 2) };
+        m_engine->setPeriodicCell(edges);
+    } else {
+        m_engine->clearPeriodicCell();
+    }
     return m_engine->QMInterface::InitialiseMolecule(mol);
 }
 
@@ -143,7 +161,11 @@ double QMMethod::calculateEnergy(bool gradient)
     m_error_message.clear();
     m_last_energy = m_engine->Calculation(gradient);
     m_calculation_done = true;
-    if (m_engine->spinStateRejected()) {
+    if (m_engine->periodicFailed()) {
+        // QM_PERIODIC P2 (Nov 2026): periodic setup failed or the request is not implemented with a cell
+        m_has_error = true;
+        m_error_message = m_engine->periodicError();
+    } else if (m_engine->spinStateRejected()) {
         // stage 5b (Nov 2026): electrons/-spin/-qm.reference contradict, or no open-shell variant exists
         m_has_error = true;
         m_error_message = m_engine->spinError();

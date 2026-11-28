@@ -371,7 +371,8 @@ bool QMEngine::runSCF()
     if (riActive() && !ensureRI()) return false;
     // COSX (Nov 2026): RIJCOSX needs no 4-index quantity; COSX with exact J keeps the CPU tensor / direct path for J
     const bool cosx = cosxActive();
-    const bool no_exact = ri_jk || (cosx && riActive());
+    // QM_PERIODIC P2 (Nov 2026): the periodic path has its own fitted J/K (buildJK -> periodicBuildJK), no exact tensor
+    const bool no_exact = ri_jk || (cosx && riActive()) || m_pbc;
     if (cosx && !ensureCosx()) return false;
     // WP5: Kohn-Sham functional -> grid of this geometry (built once, cached until the geometry changes)
     if (isKohnSham()) {
@@ -427,7 +428,7 @@ bool QMEngine::runSCF()
     // KS (WP5): the device loop needs V_xc on the device (GPU KS-DFT, Oct 2026: -qm.gpu_xc); without it the host
     // loop runs (J/K and V_xc may still come from the device).
     // Level shift (Nov 2026): host loop only; the device loop is skipped and counted (as its other fallbacks)
-    const bool device_loop_wanted = !riActive() && !cosx && gpuRequested() && m_gpu_scf != "off" && m_gpu_scf != "false"
+    const bool device_loop_wanted = !riActive() && !cosx && !m_pbc && gpuRequested() && m_gpu_scf != "off" && m_gpu_scf != "false"
         && !m_gpu_scf_failed;
     if (device_loop_wanted && m_scf_level_shift > 0.0)
         curcuma::reportGpuFallback("qm_scf", "-qm.scf_level_shift runs in the host SCF loop only");
