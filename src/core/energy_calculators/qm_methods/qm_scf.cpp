@@ -1315,11 +1315,12 @@ bool QMEngine::ensureXCGrid() const
         CurcumaLogger::error("QM: DFT grid could not be built: " + why);
         return false;
     }
-    m_xc_ao = qmgrid::AOEvaluator(m_gto_basis, m_Q);  // AO values in the active basis (basis centres of this geometry)
+    // QM_PERIODIC K1 (Nov 2026): with a cell the Bloch sums of the AOs (image shells mapped onto the home functions)
+    m_xc_ao = m_pbc ? periodicAOEvaluator() : qmgrid::AOEvaluator(m_gto_basis, m_Q);  // active basis, this geometry
     // AO screening (Claude Generated, Oct 2026, -qm.xc_ao_threshold): points of every atom sorted into compact
     // blocks of <= 128 points, kept shells per block; CPU XC and the device object use the same grid and lists.
     m_xc_screen = qmgrid::BlockScreen();
-    if (m_xc_ao_threshold > 0.0) {
+    if (m_xc_ao_threshold > 0.0 && !m_pbc) {  // the Bloch evaluator maps several shells onto one function: no screen
         const auto ts = std::chrono::steady_clock::now();
         std::vector<int> begin, count;
         qmgrid::sortGridBlocks(m_xc_grid, 128, begin, count);
@@ -1348,7 +1349,7 @@ bool QMEngine::ensureXCGrid() const
 // functions of the CPU path.
 bool QMEngine::ensureGpuXC() const
 {
-    if (!isKohnSham() || !gpuRequested() || m_gpu_xc_failed) return false;
+    if (!isKohnSham() || !gpuRequested() || m_gpu_xc_failed || m_pbc) return false;  // K1: no device path with a cell
     if (m_gpu_xc == "off" || m_gpu_xc == "false") return false;
     if (m_gpu_xc != "auto" && m_gpu_xc != "on" && m_gpu_xc != "true") {
         static bool warned = false;
@@ -1544,8 +1545,10 @@ bool QMEngine::xcGradient(Matrix& g_basis, Matrix& g_response, std::string& why)
         }
         const auto t0 = std::chrono::steady_clock::now();
         Matrix gw = Matrix::Zero(m_atomcount, 3);
-        if (!qmgrid::gridWeightGradient(m_atoms, atomPositionsBohr(), m_grid_options, m_xc_grid, xg.edens, gw, why,
-                                        m_threads))
+        if (m_pbc) {  // QM_PERIODIC K2: weights of the periodic grid (images fold onto their home atoms)
+            if (!periodicGridWeightGradient(xg.edens, gw, why)) return false;
+        } else if (!qmgrid::gridWeightGradient(m_atoms, atomPositionsBohr(), m_grid_options, m_xc_grid, xg.edens, gw, why,
+                                               m_threads))
             return false;
         g_response = xg.points + gw;
         wms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -1634,6 +1637,11 @@ double QMEngine::scfEnergy(const Matrix& P, const Matrix& F) const
 
 void QMEngine::buildJKForSCF(const Matrix& P, Matrix& J, Matrix& K) const
 {
+    if (m_pbc && isKohnSham() && m_xc.exact_exchange == 0.0) {  // QM_PERIODIC K1: periodic J, no exchange
+        buildJK(P, J, K);
+        K = Matrix::Zero(m_nbf, m_nbf);
+        return;
+    }
     if (!isKohnSham() || m_xc.exact_exchange != 0.0) {
         buildJK(P, J, K);
         return;

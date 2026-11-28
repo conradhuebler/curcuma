@@ -7,7 +7,7 @@
 # contents with exit code 0 (docs/QM_PERIODIC_2026-11.md, P0). Each method below must now
 #   (a) exit non-zero, (b) print the refusal ("no lattice sums"), (c) print no energy;
 # (d) the same molecule without a cell still gives an energy (exit 0);
-# since P2 hf has the periodic path: (e) hf -sp with the cell gives the periodic energy, (f) hf with a triclinic cell
+# since P2 hf (K1: lda, pbe, b3lyp) has the periodic path: (e) hf -sp with the cell gives the periodic energy, (f) hf with a triclinic cell
 # is an error without an energy; since G1 hf -opt with the cell runs; -md with a failing energy exits non-zero.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,7 +24,7 @@ main() {
     cleanup_test_artifacts
     { head -1 water.xyz; echo "unitcell 8.0 8.0 8.0"; tail -n +3 water.xyz; } > water_cell.xyz
 
-    for METHOD in b3lyp lda mp2 ri-mp2 lmp2 ccsd hf-3c b2plyp; do
+    for METHOD in tpss pbe-d4 mp2 ri-mp2 lmp2 ccsd hf-3c b2plyp; do
         $CURCUMA -sp water_cell.xyz -method "$METHOD" -threads 1 -no_bmt > "cell_${METHOD}.log" 2>&1
         local RC=$?
         TESTS_RUN=$((TESTS_RUN + 1))

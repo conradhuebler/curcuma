@@ -919,7 +919,7 @@ double QMEngine::Calculation(bool gradient)
             : std::string();
         if (isKohnSham())
             CurcumaLogger::result(fmt::format("native QM -- {}{} {}/{}{} grid {} SCF {} ({} iterations){}",
-                m_open_shell ? "U" : "", scfLabel(m_functional), m_xc.label(), m_basis_name, std::string(ri_label) + cosx_label, m_grid_options.level,
+                m_open_shell ? "U" : "", scfLabel(m_functional), m_xc.label(), m_basis_name, std::string(ri_label) + cosx_label + pbc_label, m_grid_options.level,
                 m_scf_converged ? "converged" : "NOT converged", m_scf_iterations, spin_label));
         else
             CurcumaLogger::result(fmt::format("native QM -- {}HF/{}{} SCF {} ({} iterations){}",
@@ -952,7 +952,9 @@ Matrix QMEngine::atomPositionsBohr() const
 bool QMEngine::buildGrid(qmgrid::MolecularGrid& grid, std::string& why) const
 {
     const auto t0 = std::chrono::steady_clock::now();
-    if (!qmgrid::buildMolecularGrid(m_atoms, atomPositionsBohr(), m_grid_options, grid, why, m_threads)) return false;
+    if (m_pbc) {  // QM_PERIODIC K1 (Nov 2026): atomic grids of the home atoms, local fuzzy cells over the images
+        if (!periodicGrid(grid, why)) return false;
+    } else if (!qmgrid::buildMolecularGrid(m_atoms, atomPositionsBohr(), m_grid_options, grid, why, m_threads)) return false;
     if (CurcumaLogger::get_verbosity() >= 2) {
         CurcumaLogger::info(fmt::format("QM: DFT grid {} ({} radial x {} angular per atom, {} partition, radii {}): "
                                         "{} points in {:.1f} ms",

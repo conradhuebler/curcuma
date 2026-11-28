@@ -113,7 +113,7 @@ const std::vector<MethodParamGroup> kGroups = {
                                                           "gpu_ri_chunk_mb", "ri_mixed_precision", "ri_fp32_switch", "ri_fit_radius", "ri_sparse_threshold",
                                                           "ri_occ_threshold", "ri_qcomp_threshold", "ri_k_local", "ri_k_tau", "ri_k_select_iter", "ri_k_loc", "ri_k_blocks", "ri_k_polish" }, {},
       "-qm.ri off (default) is the exact reference; j/jk is a method variant with a fitting error." },
-    { "qm_pbc", "Periodic cell (hf only)", "qm", { "pbc_omega", "pbc_precision" }, {},
+    { "qm_pbc", "Periodic cell (hf, lda, pbe, b3lyp)", "qm", { "pbc_omega", "pbc_precision" }, {},
       "With a unitcell: Gamma-point closed-shell RHF, RI-JK with -qm.ri_aux, exxdiv ewald, energy and gradient, no virial (docs/QM_PERIODIC_2026-11.md)." },
     { "qm_cosx", "Seminumerical exchange (COSX / RIJCOSX)", "qm", { "exchange_method", "cosx_grid", "cosx_fit_overlap", "cosx_threshold" }, {},
       "-qm.exchange_method exact (default) is the reference; cosx is an approximation with a grid error (docs/QM_COSX.md); energy only, closed shell, CPU." },
@@ -175,6 +175,8 @@ const std::string kQmRestr = "closed shell only (open-shell input, -spin > 0, is
 // stage 5b (Nov 2026): hf, hf-3c, lda, pbe, b3lyp also run unrestricted
 const std::string kQmRestrOpenNoCellText = "open shell (UHF/UKS) via -spin (unpaired electrons) or -qm.reference uhf, no ROHF; -gpu cuda: J/K, V_xc and gradient on the device, SCF loop on the host (counted fallback qm_uhf_scf, -qm.gpu_scf off avoids it), no AO screening on the UKS path; elements H-Rn (built-in def2 sets, def2-ECP for Rb-Rn via -qm.ecp; ECP matrix and gradient on -gpu cuda on the device, -qm.gpu_ecp); s-g shells, on -gpu cuda also f/g in the ERI, J/K and gradient kernels (Nov 2026)";
 const std::string kQmRestrOpen = kQmRestrOpenNoCellText + kQmNoCell;
+// K1 (Nov 2026): lda, pbe, b3lyp with a cell (the -d4 names still refuse it)
+const std::string kQmKsCell = "; an orthorhombic periodic cell gives the closed-shell Gamma-point RKS energy and gradient on curcuma's periodic grid (RI-J/K, exxdiv ewald for the exact exchange; the -d4 names refuse a cell; docs/QM_PERIODIC_2026-11.md)";
 
 const std::vector<std::string> kUlyssesOnly = { "ugfn2", "mndod", "rm1", "pm3pddg", "mndopddg", "pm3bp",
     "pm6-d3h4x", "am1-d3h4x", "pm3-d3h4x", "mndo-d3h4x", "mndod-d3h4x", "rm1-d3h4x", "pm3pddg-d3h4x", "mndopddg-d3h4x", "pm3bp-d3h4x",
@@ -216,14 +218,14 @@ const std::vector<MethodCatalogEntry> kCatalog = {
       { { "hf-3c", "HF/MINIX + D3(BJ) + gCP + SRB" }, { "orca-hf-3c", "ORCA's HF-3c (external)" } } },
     { { "lda" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kAI, "analytic", "cuda",
       "Kohn-Sham LDA (RKS, or UKS for -spin > 0): Slater exchange + VWN correlation (-qm.vwn_variant).",
-      kQmRestrOpen, "docs/DFT_ROADMAP/WP5_lda_vwn5.md", "qm", plus(kKsBase, { "qm_vwn", "qm_dispersion" }), {} },
+      kQmRestrOpenNoCellText + kQmKsCell, "docs/DFT_ROADMAP/WP5_lda_vwn5.md", "qm", plus(kKsBase, { "qm_vwn", "qm_dispersion", "qm_pbc" }), {} },
     { { "pbe", "pbe-d4" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kAI, "analytic", "cuda (D4 term on the CPU)",
       "Kohn-Sham PBE GGA (RKS, or UKS for -spin > 0); pbe-d4 adds native DFT-D4 (EEQ charges, ATM).",
-      kQmRestrOpen, "docs/DFT_ROADMAP/WP6_pbe_gga.md", "qm", plus(kKsBase, { "qm_dispersion" }),
+      kQmRestrOpenNoCellText + kQmKsCell, "docs/DFT_ROADMAP/WP6_pbe_gga.md", "qm", plus(kKsBase, { "qm_dispersion", "qm_pbc" }),
       { { "pbe-d4", "+ native D4 (also -qm.dispersion d4)" } } },
     { { "b3lyp", "b3lyp-d4" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kAI, "analytic", "cuda (D4 term on the CPU)",
       "Kohn-Sham B3LYP hybrid (RKS, or UKS for -spin > 0; VWN per -qm.vwn_variant, default vwn5 as ORCA); b3lyp-d4 adds native DFT-D4.",
-      kQmRestrOpen, "docs/DFT_ROADMAP/WP7_b3lyp_hybrid.md", "qm", plus(kKsBase, { "qm_vwn", "qm_dispersion", "qm_cosx" }),
+      kQmRestrOpenNoCellText + kQmKsCell, "docs/DFT_ROADMAP/WP7_b3lyp_hybrid.md", "qm", plus(kKsBase, { "qm_vwn", "qm_dispersion", "qm_cosx", "qm_pbc" }),
       { { "b3lyp-d4", "+ native D4" } } },
     { { "tpss", "scan", "tpss-d4", "scan-d4" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kAI, "analytic",
       "cuda (D4 term on the CPU)",

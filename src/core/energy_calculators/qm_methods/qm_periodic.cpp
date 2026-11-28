@@ -30,6 +30,7 @@
 
 #include "qm_engine.h"
 #include "qm_integrals.hpp"  // qmint::boysFunction
+#include "qm_xc_kernels.h"   // qmgrid::kern::beckeIterate
 #include "src/core/curcuma_logger.h"
 #include "src/core/gpu_fallback.h"
 #include "src/core/units.h"
@@ -42,6 +43,8 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <cstdio>
+#include <map>
 
 namespace qmpbc {
 
@@ -1069,7 +1072,7 @@ Matrix ewaldGradient(const std::vector<double>& q, const Matrix& pos, const Cell
 
 bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const std::vector<qmri::Shell>& aux,
                    const std::vector<int>& Z, const Matrix& pos, const Cell& cell, const Options& opt, const System& sys,
-                   const Matrix& Dact, const Matrix& Fact, Matrix& grad, std::string& why)
+                   const Matrix& Dact, const Matrix& Fact, Matrix& grad, std::string& why, double kx)
 {
     const auto t0 = std::chrono::steady_clock::now();
     const int natoms = (int)Z.size();
@@ -1098,8 +1101,8 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
         const RowMat z = Dact * CP * Dact;
         Eigen::Map<RowMat>(Zk.row(P).data(), n, n) = z;
     }
-    Matrix Gam = cP * dvec.transpose() - 0.5 * Zk;                     // Gamma_P (naux x n^2)
-    Matrix Mm = 0.5 * cP * cP.transpose() - 0.25 * Cfit * Zk.transpose();
+    Matrix Gam = cP * dvec.transpose() - (0.5 * kx) * Zk;              // Gamma_P (naux x n^2)
+    Matrix Mm = 0.5 * cP * cP.transpose() - (0.25 * kx) * Cfit * Zk.transpose();
     Mm = 0.5 * (Mm + Matrix(Mm.transpose()));
     const Matrix Wact = 0.5 * Dact * Fact * Dact;
     const Matrix DSD = Dact * sys.S * Dact;
@@ -1131,7 +1134,7 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     for (int z : Z) ztot += z;
     const double g0 = kPi / (w * w * V);
     const Eigen::VectorXd gq = G3 * qa;           // sum_P Gamma_P,ij q_P (cartesian pairs)
-    Matrix Ws = -(Qo * Wact * Qo.transpose()) - 0.5 * sys.madelung * (Qo * DSD * Qo.transpose()) + g0 * ztot * Dc;
+    Matrix Ws = -(Qo * Wact * Qo.transpose()) - (0.5 * kx) * sys.madelung * (Qo * DSD * Qo.transpose()) + g0 * ztot * Dc;
     for (int i = 0; i < nc; ++i)
         for (int j = 0; j < nc; ++j) Ws(i, j) -= g0 * gq((Eigen::Index)i * nc + j);
 
@@ -1381,6 +1384,335 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     return true;
 }
 
+// =================================================================================================================
+// Periodic DFT grid and Bloch AO values (Claude Generated, Nov 2026, QM_PERIODIC K1)
+// =================================================================================================================
+
+namespace {
+
+/// quintic switch 1 -> 0 between R1 and R2 and its derivative d g / d d
+inline void atomSwitch(double d, double R1, double R2, double& g, double& dg)
+{
+    if (d <= R1) {
+        g = 1.0;
+        dg = 0.0;
+        return;
+    }
+    if (d >= R2) {
+        g = 0.0;
+        dg = 0.0;
+        return;
+    }
+    const double w = R2 - R1, t = (d - R1) / w;
+    g = 1.0 - t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
+    dg = -30.0 * t * t * (1.0 - t) * (1.0 - t) / w;
+}
+
+/// Local partition data of one point: cluster atoms within R2, their distances, unit vectors and the pair factors.
+struct PointPartition {
+    std::vector<int> L;             ///< cluster atom indices
+    std::vector<double> d, g, dg;   ///< distance, switch and its derivative
+    std::vector<double> u;          ///< (r - R_X)/d_X, 3 per atom
+    std::vector<double> s, f;       ///< s_AB, f_AB = 1 - g_B (1 - s_AB), row-major n x n
+    std::vector<double> P;          ///< P_A
+    double Zs = 0.0;
+};
+
+void pointPartition(const double r[3], const PeriodicGridInfo& info, PointPartition& pp)
+{
+    const int ncl = (int)info.Z.size();
+    pp.L.clear();
+    pp.d.clear();
+    pp.u.clear();
+    for (int X = 0; X < ncl; ++X) {
+        const double dx = r[0] - info.pos(X, 0), dy = r[1] - info.pos(X, 1), dz = r[2] - info.pos(X, 2);
+        const double dd = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (dd >= info.R2) continue;
+        pp.L.push_back(X);
+        pp.d.push_back(dd);
+        const double inv = dd > 0.0 ? 1.0 / dd : 0.0;
+        pp.u.insert(pp.u.end(), { dx * inv, dy * inv, dz * inv });
+    }
+    const int n = (int)pp.L.size();
+    pp.g.resize(n);
+    pp.dg.resize(n);
+    for (int i = 0; i < n; ++i) atomSwitch(pp.d[i], info.R1, info.R2, pp.g[i], pp.dg[i]);
+    pp.s.assign((size_t)n * n, 1.0);
+    pp.f.assign((size_t)n * n, 1.0);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            if (i == j) continue;
+            const int A = pp.L[i], B = pp.L[j];
+            const double R = (info.pos.row(A) - info.pos.row(B)).norm();
+            const double mu = (pp.d[i] - pp.d[j]) / R;
+            const double nu = mu + info.a(A, B) * (1.0 - mu * mu);
+            const double sAB = 0.5 * (1.0 - qmgrid::kern::beckeIterate(nu));
+            pp.s[(size_t)i * n + j] = sAB;
+            pp.f[(size_t)i * n + j] = 1.0 - pp.g[j] * (1.0 - sAB);
+        }
+    pp.P.assign(n, 0.0);
+    pp.Zs = 0.0;
+    for (int i = 0; i < n; ++i) {
+        double p = pp.g[i];
+        for (int j = 0; j < n; ++j)
+            if (j != i) p *= pp.f[(size_t)i * n + j];
+        pp.P[i] = p;
+        pp.Zs += p;
+    }
+}
+
+}  // namespace
+
+bool buildPeriodicGrid(const std::vector<int>& Z, const Matrix& pos, const Cell& cell, const qmgrid::GridOptions& opt,
+                       qmgrid::MolecularGrid& grid, PeriodicGridInfo& info, std::string& why, int threads)
+{
+    const int natoms = (int)Z.size();
+    int nr = 0, na = 0;
+    if (!qmgrid::parseGridLevel(opt.level, nr, na, why)) return false;
+    std::string part = opt.partition;
+    std::transform(part.begin(), part.end(), part.begin(), ::tolower);
+    if (part != "becke") {
+        why = "periodic grid: only -qm.grid_partition becke is implemented";
+        return false;
+    }
+    Matrix ang;
+    Vector angw;
+    if (!qmgrid::lebedevGrid(na, ang, angw)) {
+        why = "periodic grid: no Lebedev grid with " + std::to_string(na) + " points";
+        return false;
+    }
+    info = PeriodicGridInfo();
+    info.R1 = 14.0;
+    info.R2 = 18.0;
+    // radial grids of the home atoms and the largest radius
+    std::vector<std::vector<double>> rr(natoms), wr(natoms);
+    for (int A = 0; A < natoms; ++A)
+        if (!qmgrid::radialGrid(opt.radial, nr, Z[A], rr[A], wr[A], why)) return false;
+    // cluster: home atoms first, then every image within R2 + (cell diagonal) of a home atom (all points kept lie
+    // within R2 of their owner; an atom farther than R2 from a point does not enter it)
+    double span = 0.0;  // largest distance between two home atoms
+    for (int A = 0; A < natoms; ++A)
+        for (int B = 0; B < natoms; ++B) span = std::max(span, (pos.row(A) - pos.row(B)).norm());
+    const double Rcl = 2.0 * info.R2 + span + 1e-9;
+    std::vector<std::array<double, 4>> cl;  // x y z home
+    for (int A = 0; A < natoms; ++A) cl.push_back({ pos(A, 0), pos(A, 1), pos(A, 2), (double)A });
+    for (int A = 0; A < natoms; ++A) {
+        const double D[3] = { 0.0, 0.0, 0.0 };
+        for (const auto& T : images(cell, D, Rcl)) {
+            if (T[0] == 0.0 && T[1] == 0.0 && T[2] == 0.0) continue;
+            cl.push_back({ pos(A, 0) + T[0], pos(A, 1) + T[1], pos(A, 2) + T[2], (double)A });
+        }
+    }
+    const int ncl = (int)cl.size();
+    info.pos.resize(ncl, 3);
+    info.Z.resize(ncl);
+    info.home.resize(ncl);
+    for (int X = 0; X < ncl; ++X) {
+        for (int k = 0; k < 3; ++k) info.pos(X, k) = cl[X][k];
+        info.home[X] = (int)cl[X][3];
+        info.Z[X] = Z[info.home[X]];
+    }
+    // size adjustment per element pair (qmgrid::partitionTables of two atoms, the molecular rule)
+    info.a = Matrix::Zero(ncl, ncl);
+    {
+        std::map<std::pair<int, int>, double> apair;
+        for (int A = 0; A < natoms; ++A)
+            for (int B = 0; B < natoms; ++B) {
+                const auto key = std::make_pair(Z[A], Z[B]);
+                if (apair.count(key)) continue;
+                Matrix p2 = Matrix::Zero(2, 3);
+                p2(1, 0) = 1.0;
+                Matrix invd, a2;
+                bool strat = false;
+                if (!qmgrid::partitionTables({ Z[A], Z[B] }, p2, opt, invd, a2, strat, why)) return false;
+                apair[key] = a2(0, 1);
+            }
+        for (int X = 0; X < ncl; ++X)
+            for (int Y = 0; Y < ncl; ++Y)
+                if (X != Y) info.a(X, Y) = apair[std::make_pair(info.Z[X], info.Z[Y])];
+    }
+    info.valid = true;
+    // points and weights
+    std::vector<std::vector<double>> pts(natoms), qw(natoms), ww(natoms);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::max(1, threads))
+    for (int A = 0; A < natoms; ++A) {
+        PointPartition pp;
+        for (int i = 0; i < nr; ++i) {
+            if (rr[A][i] >= info.R2) continue;
+            for (int j = 0; j < na; ++j) {
+                const double r[3] = { pos(A, 0) + ang(j, 0) * rr[A][i], pos(A, 1) + ang(j, 1) * rr[A][i],
+                                      pos(A, 2) + ang(j, 2) * rr[A][i] };
+                pointPartition(r, info, pp);
+                int io = -1;
+                for (size_t k = 0; k < pp.L.size(); ++k)
+                    if (pp.L[k] == A) io = (int)k;
+                if (io < 0 || !(pp.Zs > 0.0)) continue;
+                const double W = wr[A][i] * angw(j);
+                pts[A].insert(pts[A].end(), { r[0], r[1], r[2] });
+                qw[A].push_back(W);
+                ww[A].push_back(W * pp.P[io] / pp.Zs);
+            }
+        }
+    }
+    long npts = 0;
+    for (int A = 0; A < natoms; ++A) npts += (long)qw[A].size();
+    grid = qmgrid::MolecularGrid();
+    grid.n_radial = nr;
+    grid.n_angular = na;
+    grid.points.resize(npts, 3);
+    grid.weights.resize(npts);
+    grid.quadrature_weights.resize(npts);
+    grid.atom.assign(npts, 0);
+    grid.atom_offset.assign(natoms + 1, 0);
+    long p = 0;
+    for (int A = 0; A < natoms; ++A) {
+        grid.atom_offset[A] = (int)p;
+        for (size_t k = 0; k < qw[A].size(); ++k, ++p) {
+            for (int c = 0; c < 3; ++c) grid.points(p, c) = pts[A][3 * k + c];
+            grid.weights(p) = ww[A][k];
+            grid.quadrature_weights(p) = qw[A][k];
+            grid.atom[p] = A;
+        }
+    }
+    grid.atom_offset[natoms] = (int)npts;
+    return true;
+}
+
+bool periodicWeightGradient(const qmgrid::MolecularGrid& grid, const PeriodicGridInfo& info, int natoms, const Vector& f,
+                            Matrix& grad, std::string& why, int threads)
+{
+    const int npts = grid.size();
+    if (!info.valid || f.size() != npts) {
+        why = "periodic grid weight gradient: no partition data or sizes do not match";
+        return false;
+    }
+    grad = Matrix::Zero(natoms, 3);
+    const int nchunks = std::max(1, std::min(64, npts / 256));
+    std::vector<Matrix> gc(nchunks, Matrix::Zero(natoms, 3));
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::max(1, threads))
+    for (int c = 0; c < nchunks; ++c) {
+        const int p0 = (int)((long long)npts * c / nchunks), p1 = (int)((long long)npts * (c + 1) / nchunks);
+        Matrix& g = gc[c];
+        PointPartition pp;
+        std::vector<double> excl, dsdm, dPsum, dPO;
+        for (int p = p0; p < p1; ++p) {
+            if (f(p) == 0.0) continue;
+            const double r[3] = { grid.points(p, 0), grid.points(p, 1), grid.points(p, 2) };
+            pointPartition(r, info, pp);
+            const int n = (int)pp.L.size(), O = grid.atom[p];
+            int io = -1;
+            for (int k = 0; k < n; ++k)
+                if (pp.L[k] == O) io = k;
+            if (io < 0 || !(pp.Zs > 0.0)) continue;
+            // excl(i, j) = g_i prod_{k != i, j} f_ik  (prefix/suffix products, no division)
+            excl.assign((size_t)n * n, 0.0);
+            std::vector<double> pre(n + 1), suf(n + 1);
+            for (int i = 0; i < n; ++i) {
+                pre[0] = 1.0;
+                for (int j = 0; j < n; ++j) pre[j + 1] = pre[j] * (j == i ? 1.0 : pp.f[(size_t)i * n + j]);
+                suf[n] = 1.0;
+                for (int j = n - 1; j >= 0; --j) suf[j] = suf[j + 1] * (j == i ? 1.0 : pp.f[(size_t)i * n + j]);
+                for (int j = 0; j < n; ++j) excl[(size_t)i * n + j] = (j == i) ? 0.0 : pp.g[i] * pre[j] * suf[j + 1];
+            }
+            // d s_ij / d mu_ij
+            dsdm.assign((size_t)n * n, 0.0);
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j) {
+                    if (i == j) continue;
+                    const int A = pp.L[i], B = pp.L[j];
+                    const double R = (info.pos.row(A) - info.pos.row(B)).norm();
+                    const double mu = (pp.d[i] - pp.d[j]) / R;
+                    const double nu = mu + info.a(A, B) * (1.0 - mu * mu);
+                    dsdm[(size_t)i * n + j] = -0.5 * qmgrid::kern::beckeIterateDerivative(nu) * (1.0 - 2.0 * info.a(A, B) * mu);
+                }
+            const double W = grid.quadrature_weights(p), invZ = 1.0 / pp.Zs, PO = pp.P[io];
+            const double fw = f(p) * W;
+            double tot[3] = { 0.0, 0.0, 0.0 };
+            for (int x = 0; x < n; ++x) {
+                const int X = pp.L[x];
+                double dPX[3] = { 0, 0, 0 }, sumC[3] = { 0, 0, 0 }, dO[3] = { 0, 0, 0 };
+                const double* uX = &pp.u[3 * x];
+                // P_X: g_X' (-u_X) prod f + g_X sum_B excl_X(B)/g_X ... = sum_B excl(x,b) g_B ds_xb/dR_X
+                double prodX = 1.0;
+                for (int b = 0; b < n; ++b)
+                    if (b != x) prodX *= pp.f[(size_t)x * n + b];
+                for (int k = 0; k < 3; ++k) dPX[k] = pp.dg[x] * (-uX[k]) * prodX;
+                for (int b = 0; b < n; ++b) {
+                    if (b == x) continue;
+                    const int B = pp.L[b];
+                    const double R = (info.pos.row(X) - info.pos.row(B)).norm();
+                    const double mu = (pp.d[x] - pp.d[b]) / R;
+                    for (int k = 0; k < 3; ++k) {
+                        const double dmu = -uX[k] / R - mu * (info.pos(X, k) - info.pos(B, k)) / (R * R);
+                        dPX[k] += excl[(size_t)x * n + b] * pp.g[b] * dsdm[(size_t)x * n + b] * dmu;
+                    }
+                }
+                for (int k = 0; k < 3; ++k) sumC[k] = dPX[k];
+                if (x == io)
+                    for (int k = 0; k < 3; ++k) dO[k] = dPX[k];
+                // P_C, C != X: g_C excl_C(X) d f_CX / d R_X,  d f_CX = g_X' u_X (1 - s_CX) + g_X ds_CX/dmu dmu_CX/dR_X
+                for (int cc = 0; cc < n; ++cc) {
+                    if (cc == x) continue;
+                    const int C = pp.L[cc];
+                    const double R = (info.pos.row(C) - info.pos.row(X)).norm();
+                    const double mu = (pp.d[cc] - pp.d[x]) / R;
+                    const double e = excl[(size_t)cc * n + x];
+                    if (e == 0.0) continue;
+                    for (int k = 0; k < 3; ++k) {
+                        const double dmu = uX[k] / R + mu * (info.pos(C, k) - info.pos(X, k)) / (R * R);
+                        const double df = pp.dg[x] * uX[k] * (1.0 - pp.s[(size_t)cc * n + x]) + pp.g[x] * dsdm[(size_t)cc * n + x] * dmu;
+                        sumC[k] += e * df;
+                        if (cc == io) dO[k] += e * df;
+                    }
+                }
+                for (int k = 0; k < 3; ++k) {
+                    const double dw = fw * (dO[k] * invZ - PO * invZ * invZ * sumC[k]);
+                    g(info.home[X], k) += dw;
+                    tot[k] += dw;
+                }
+            }
+            for (int k = 0; k < 3; ++k) g(O, k) -= tot[k];  // the point moves with its owner: dw/dr = -sum_X dw/dR_X
+        }
+    }
+    for (int c = 0; c < nchunks; ++c) grad += gc[c];
+    return true;
+}
+
+qmgrid::AOEvaluator blochEvaluator(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const Matrix& pos,
+                                   const Cell& cell, double reach, long* nimages)
+{
+    const std::vector<qmri::Shell> osh = qmri::orbitalShells(basis);
+    const int nc = (int)basis.size(), natoms = (int)pos.rows();
+    const Matrix Qo = Q.size() != 0 ? Q : Matrix(Matrix::Identity(nc, nc));
+    std::vector<GTO::Orbital> ext;
+    std::vector<int> src;  // home cartesian index of every ext orbital
+    long nimg = 0;
+    for (const qmri::Shell& s : osh) {
+        const double amin = minExp(s);
+        const double R = std::sqrt(80.0 / amin) + reach;
+        std::map<std::array<long, 3>, std::array<double, 3>> tset;
+        for (int A = 0; A < natoms; ++A) {
+            const double D[3] = { pos(A, 0) - s.x, pos(A, 1) - s.y, pos(A, 2) - s.z };
+            for (const auto& T : images(cell, D, R))
+                tset[{ std::lround(T[0] / cell.L[0]), std::lround(T[1] / cell.L[1]), std::lround(T[2] / cell.L[2]) }] = T;
+        }
+        nimg += (long)tset.size();
+        for (const auto& [key, T] : tset)
+            for (int c = 0; c < (int)s.lmn.size(); ++c) {
+                GTO::Orbital o = basis[s.first + c];
+                o.x += T[0];
+                o.y += T[1];
+                o.z += T[2];
+                ext.push_back(o);
+                src.push_back(s.first + c);
+            }
+    }
+    Matrix Qe = Matrix::Zero((Eigen::Index)ext.size(), Qo.cols());
+    for (size_t i = 0; i < ext.size(); ++i) Qe.row((Eigen::Index)i) = Qo.row(src[i]);
+    if (nimages) *nimages = nimg;
+    return qmgrid::AOEvaluator(ext, Qe);
+}
+
 }  // namespace qmpbc
 
 // =================================================================================================================
@@ -1473,8 +1805,10 @@ bool QMEngine::periodicRefusal(bool gradient)
         if (m_pbc_failed) return false;  // setupPeriodic reported it
         return refuse("periodic integrals were not built");
     }
-    if (m_functional != QMFunctional::HF) return refuse("only closed-shell hf is implemented with a cell (no Kohn-Sham)");
-    if (m_open_shell) return refuse("only closed-shell RHF is implemented with a cell (no UHF, -spin 0)");
+    if (m_functional != QMFunctional::HF && m_functional != QMFunctional::LDA && m_functional != QMFunctional::PBE
+        && m_functional != QMFunctional::B3LYP)
+        return refuse("only hf, lda, pbe and b3lyp are implemented with a cell (no meta-GGA, no double hybrid)");
+    if (m_open_shell) return refuse("only closed-shell RHF/RKS is implemented with a cell (no UHF/UKS, -spin 0)");
     if (std::lround(m_charge) != 0) return refuse("only a neutral cell is implemented");
     (void)gradient;  // G1 (Nov 2026): the periodic RHF gradient exists (periodicGradient)
     if (m_ri_mode == "j") return refuse("-qm.ri j is not available with a cell (the periodic path fits J and K, use off or jk)");
@@ -1521,14 +1855,70 @@ void QMEngine::periodicGradient()
     opt.threads = std::max(1, m_threads);
     Matrix g;
     if (!m_pbc_sys || !why.empty()
-        || !qmpbc::buildGradient(m_gto_basis, m_Q, aux, m_core_charges, pos, cell, opt, *m_pbc_sys, m_density, m_fock, g, why)) {
+        || !qmpbc::buildGradient(m_gto_basis, m_Q, aux, m_core_charges, pos, cell, opt, *m_pbc_sys, m_density, m_fock, g, why,
+                                 isKohnSham() ? m_xc.exact_exchange : 1.0)) {
         m_gradient = Matrix::Zero(m_atomcount, 3);
         m_gradient_failed = true;
         m_gradient_error = "periodic QM gradient: " + (why.empty() ? std::string("no periodic system") : why);
         CurcumaLogger::error(m_gradient_error);
         return;
     }
+    if (isKohnSham()) {  // K2 (Nov 2026): basis + point parts on the Bloch AOs, weights of the periodic grid
+        Matrix gb, gr;
+        if (!xcGradient(gb, gr, why)) {
+            m_gradient = Matrix::Zero(m_atomcount, 3);
+            m_gradient_failed = true;
+            m_gradient_error = "periodic QM gradient (XC): " + why;
+            CurcumaLogger::error(m_gradient_error);
+            return;
+        }
+        g += gb + gr;
+    }
     m_gradient = g;
     if (CurcumaLogger::get_verbosity() >= 2)
         CurcumaLogger::info(fmt::format("QM: periodic analytic gradient |g| = {:.6e} Eh/Bohr", g.norm()));
+}
+
+bool QMEngine::periodicGrid(qmgrid::MolecularGrid& grid, std::string& why) const
+{
+    qmpbc::Cell cell;
+    for (int k = 0; k < 3; ++k) cell.L[k] = m_pbc_edges[k];
+    auto info = std::make_shared<qmpbc::PeriodicGridInfo>();
+    if (!qmpbc::buildPeriodicGrid(m_atoms, atomPositionsBohr(), cell, m_grid_options, grid, *info, why, m_threads)) return false;
+    m_pbc_grid = info;
+    if (const char* dump = std::getenv("CURCUMA_QM_PBC_GRID_DUMP"); dump && dump[0] != '\0') {
+        // x y z w (Bohr) per line, for the PySCF same-grid comparison (scripts/qm_periodic_pyscf_reference.py)
+        FILE* fp = std::fopen(dump, "w");
+        if (fp) {
+            for (int p = 0; p < grid.size(); ++p)
+                std::fprintf(fp, "%.17e %.17e %.17e %.17e\n", grid.points(p, 0), grid.points(p, 1), grid.points(p, 2), grid.weights(p));
+            std::fclose(fp);
+        }
+    }
+    if (CurcumaLogger::get_verbosity() >= 2)
+        CurcumaLogger::info(fmt::format("QM periodic grid: {} points, {} partition atoms (home + images), sum w = {:.10f} "
+                                        "(cell volume {:.10f} Bohr^3)", grid.size(), info->Z.size(), grid.weights.sum(),
+                                        cell.volume()));
+    return true;
+}
+
+qmgrid::AOEvaluator QMEngine::periodicAOEvaluator() const
+{
+    qmpbc::Cell cell;
+    for (int k = 0; k < 3; ++k) cell.L[k] = m_pbc_edges[k];
+    long nimg = 0;
+    const double reach = m_pbc_grid ? m_pbc_grid->R2 : 18.0;
+    qmgrid::AOEvaluator ev = qmpbc::blochEvaluator(m_gto_basis, m_Q, atomPositionsBohr(), cell, reach, &nimg);
+    if (CurcumaLogger::get_verbosity() >= 2)
+        CurcumaLogger::info(fmt::format("QM periodic: Bloch AO evaluator with {} shell images", nimg));
+    return ev;
+}
+
+bool QMEngine::periodicGridWeightGradient(const Vector& edens, Matrix& g, std::string& why) const
+{
+    if (!m_pbc_grid) {
+        why = "periodic grid weight gradient: no grid";
+        return false;
+    }
+    return qmpbc::periodicWeightGradient(m_xc_grid, *m_pbc_grid, m_atomcount, edens, g, why, m_threads);
 }

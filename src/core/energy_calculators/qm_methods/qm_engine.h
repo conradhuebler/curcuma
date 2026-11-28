@@ -56,6 +56,7 @@ class SeminumericalExchange;  // qm_cosx.h (COSX, Nov 2026)
 }
 namespace qmpbc {
 struct System;  // qm_periodic.h (Gamma-point periodic RHF, Nov 2026)
+struct PeriodicGridInfo;
 }
 namespace qmint {
 class QMGpuRI;  // qm_gpu_ri_backend.h
@@ -385,10 +386,10 @@ BEGIN_PARAMETER_DEFINITION(qm)
           "Basis", {})
     // Claude Generated (Nov 2026, QM_PERIODIC P2): Gamma-point periodic RHF, implementation in qm_periodic.cpp
     PARAM(pbc_omega, Double, 0.0,
-          "Periodic cell (unitcell in the input), hf only: Ewald split omega (Bohr^-1) of the periodic Coulomb kernel (real-space erfc lattice sums + reciprocal erf part, G = 0 removed). 0 = automatic, 1.7 (n_aux/V^2)^(1/6) clamped to [0.1, 1]. Only a speed knob: the energy does not depend on it (checked to 1e-10 Eh for 0.2..1.0); larger = shorter real-space sums, more G vectors.",
+          "Periodic cell (unitcell in the input; hf, lda, pbe, b3lyp): Ewald split omega (Bohr^-1) of the periodic Coulomb kernel (real-space erfc lattice sums + reciprocal erf part, G = 0 removed). 0 = automatic, 1.7 (n_aux/V^2)^(1/6) clamped to [0.1, 1]. Only a speed knob: the energy does not depend on it (checked to 1e-10 Eh for 0.2..1.0); larger = shorter real-space sums, more G vectors.",
           "Periodic", {})
     PARAM(pbc_precision, Double, 1.0e-14,
-          "Periodic cell, hf only: cutoff of every lattice and reciprocal sum (Gaussian factors below it are dropped). 1e-14 changes the energy by < 1e-11 Eh against 1e-16 on the tested cells.",
+          "Periodic cell: cutoff of every lattice and reciprocal sum (Gaussian factors below it are dropped). 1e-14 changes the energy by < 1e-11 Eh against 1e-16 on the tested cells.",
           "Periodic", {})
 END_PARAMETER_DEFINITION
 
@@ -440,7 +441,7 @@ public:
     /// HF-like terms with a_x-weighted exchange + XC basis part + optional grid response, -qm.grid_response).
     /// HF and every Kohn-Sham functional incl. the meta-GGAs tpss/scan (WP11 stage 2, Oct 2026).
     // QM_PERIODIC G1 (Nov 2026): with a cell the periodic RHF gradient (hf only)
-    bool hasGradient() const override { return m_pbc ? m_functional == QMFunctional::HF : (m_functional == QMFunctional::HF || isKohnSham()); }
+    bool hasGradient() const override { return m_functional == QMFunctional::HF || isKohnSham(); }
     /// True for a Kohn-Sham functional (WP5: lda, WP6: pbe, WP7: b3lyp). Claude Generated (Oct 2026).
     bool isKohnSham() const { return m_xc.hasXC(); }
     /// The XC functional of this engine (a_x = 1 and no density functional for HF).
@@ -827,6 +828,7 @@ private:
     double m_pbc_omega = 0.0;                    ///< -qm.pbc_omega (0 = automatic)
     double m_pbc_precision = 1.0e-14;            ///< -qm.pbc_precision
     std::shared_ptr<qmpbc::System> m_pbc_sys;    ///< periodic integrals of the current geometry
+    mutable std::shared_ptr<qmpbc::PeriodicGridInfo> m_pbc_grid;  ///< K1: partition data of the periodic DFT grid
     mutable bool m_pbc_failed = false;
     mutable std::string m_pbc_error;
     mutable long m_pbc_builds = 0;
@@ -837,6 +839,9 @@ private:
     void periodicBuildJK(const Matrix& P, Matrix& J, Matrix& K) const;
     double periodicNuclearRepulsion() const;                           ///< Ewald E_nn of the cell
     void periodicGradient();                                           ///< m_gradient (Eh/Bohr) of the periodic RHF
+    bool periodicGrid(qmgrid::MolecularGrid& grid, std::string& why) const;          ///< K1 periodic DFT grid
+    qmgrid::AOEvaluator periodicAOEvaluator() const;                                  ///< K1 Bloch AO values
+    bool periodicGridWeightGradient(const Vector& edens, Matrix& g, std::string& why) const;  ///< K2
     mutable bool m_ri_failed = false;
     mutable double m_ri_build_ms = 0.0;
     mutable long m_ri_builds = 0;

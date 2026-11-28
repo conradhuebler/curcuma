@@ -47,6 +47,7 @@
 #include "src/core/global.h"
 
 #include "GTOIntegrals.hpp"
+#include "qm_grid.h"  // qmgrid::MolecularGrid, AOEvaluator
 #include "qm_ri.h"  // qmri::Shell
 
 #include <string>
@@ -109,13 +110,51 @@ void buildJK(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int threa
  *
  * Claude Generated (Nov 2026, QM_PERIODIC G1). Converged density D and Fock matrix F (active basis, the F of the SCF
  * incl. the Madelung term). dE/dR = sum Gamma (ij|P)' - sum M (P|Q)' + D (T' + V') - W S' - m/2 (DSD) S' + E_nn',
- * W = D F D / 2, Gamma_P = c_P D - (D C^P D)/2, M = c c^T/2 - <C^P, D C^Q D>/4, c = (P|Q)^-1 (P|D), C^P = (P|Q)^-1 (Q|.);
+ * W = D F D / 2, Gamma_P = c_P D - kx (D C^P D)/2, M = c c^T/2 - kx <C^P, D C^Q D>/4 (kx = exact-exchange share,
+ * 1 for HF; the Madelung term is scaled alike; K2: the XC part is added by the engine), c = (P|Q)^-1 (P|D), C^P = (P|Q)^-1 (Q|.);
  * every lattice-summed integral is invariant under a common translation, so the aux / nuclear centre derivatives of the
  * real-space blocks are minus those of the orbital centres; the reciprocal parts move by their phase (-iG).
  */
 bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const std::vector<qmri::Shell>& aux,
                    const std::vector<int>& Z, const Matrix& posBohr, const Cell& cell, const Options& opt, const System& sys,
-                   const Matrix& D, const Matrix& F, Matrix& grad, std::string& why);
+                   const Matrix& D, const Matrix& F, Matrix& grad, std::string& why, double kx = 1.0);
+
+// =====================================================================================================================
+// Periodic DFT grid (Claude Generated, Nov 2026, QM_PERIODIC K1)
+// =====================================================================================================================
+
+/// Atom images that take part in the partition of the periodic grid.
+struct PeriodicGridInfo {
+    Matrix pos;               ///< cluster atom positions (Bohr): the home atoms first (index = home index), then images
+    std::vector<int> Z, home; ///< element and home atom of every cluster atom
+    Matrix a;                 ///< size-adjustment a_ij per cluster pair (Becke / Treutler, as qmgrid)
+    double R1 = 0.0, R2 = 0.0;///< smooth atom switch g(d): 1 below R1, 0 above R2 (Bohr)
+    bool valid = false;
+};
+
+/**
+ * @brief Periodic quadrature grid: the atomic grids of the home atoms (radial x Lebedev, as qmgrid::buildMolecularGrid)
+ * with a smooth local fuzzy-cell partition over all atom images,
+ *   P_A(r) = g(|r - R_A|) prod_{B != A} [1 - g(|r - R_B|) (1 - s_AB(r))],  w_p = W_p P_owner(r_p) / sum_C P_C(r_p),
+ * s_AB the Becke cell function with the size adjustment of opt.radii_adjust and g a quintic switch between R1 and R2.
+ * sum_A over the home atoms of int w_A f = int_cell f for every lattice-periodic f (the partition is a partition of unity
+ * at every point and covariant under lattice translations). Points with g(owner) = 0 are dropped. Atoms beyond R2 of a
+ * point do not enter it, so the cost per point is set by the atoms within R2. Not PySCF's BeckeGrids (which folds the
+ * atomic grids of image atoms into the cell): the PySCF comparison feeds this grid to PySCF.
+ */
+bool buildPeriodicGrid(const std::vector<int>& Z, const Matrix& posBohr, const Cell& cell, const qmgrid::GridOptions& opt,
+                       qmgrid::MolecularGrid& grid, PeriodicGridInfo& info, std::string& why, int threads = 1);
+
+/// @brief Derivative of sum_p f_p w_p with respect to the home atoms (Eh/Bohr, natoms x 3) for the grid of
+/// buildPeriodicGrid: points move with their owner, every image moves with its home atom.
+bool periodicWeightGradient(const qmgrid::MolecularGrid& grid, const PeriodicGridInfo& info, int natoms, const Vector& f,
+                            Matrix& grad, std::string& why, int threads = 1);
+
+/// @brief AO evaluator of the Gamma-point Bloch sums phi_m(r) = sum_T phi_m(r - T) in the active basis (Q, empty =
+/// cartesian): the images of every shell that reach a point within R2 of a home atom (AOEvaluator's own cut
+/// a_min r^2 > 80), mapped onto the home function by a stacked transform.
+qmgrid::AOEvaluator blochEvaluator(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const Matrix& posBohr,
+                                   const Cell& cell, double reach, long* nimages = nullptr);
 
 /// @brief Gradient (Eh/Bohr) of ewaldEnergy.
 Matrix ewaldGradient(const std::vector<double>& q, const Matrix& posBohr, const Cell& cell, double precision);

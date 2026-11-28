@@ -243,3 +243,56 @@ Gate (1e-6 Eh/A) passed.
 Elements other than H, N, O; more than 6 atoms in the FD gate (the 24-atom supercell gradient was not FD-checked);
 the eigen-fallback metric; geometry optimisation to a tight minimum against an external reference (none exists);
 MD energy drift.
+
+## K1/K2 periodic Kohn-Sham: lda, pbe, b3lyp energy and gradient (2026-11-28, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+- **Grid** (`qmpbc::buildPeriodicGrid`): the atomic grids of the home atoms (radial x Lebedev of `-qm.grid`, as the
+  molecular grid, no pruning) with a smooth local fuzzy-cell partition over all atom images:
+  P_A(r) = g(|r - R_A|) prod_{B != A} [1 - g(|r - R_B|)(1 - s_AB)], s_AB Becke's cell function with the
+  `-qm.grid_radii_adjust` size adjustment, g a quintic switch from 1 (14 Bohr) to 0 (18 Bohr). It is a partition of unity
+  at every point and covariant under lattice translations, so summing the home-atom grids integrates a periodic function
+  over one cell; points beyond 18 Bohr of their atom are dropped. It is NOT PySCF's `BeckeGrids` (PySCF folds the
+  atomic grids of image atoms into the cell and partitions over the atoms that have points there); the switch makes
+  the weights smooth, so the grid response is exact. Only `-qm.grid_partition becke`.
+- **AO values**: `qmpbc::blochEvaluator` builds an `AOEvaluator` over the image shells that reach a point (the
+  evaluator's own cut a_min r^2 > 80) with a stacked transform, so every active function is its Gamma-point Bloch sum;
+  the existing `qmxc::buildVxc`, `buildXCGradient` and the KS SCF run unchanged on it (AO screening and the device XC
+  are off with a cell). J (and K for B3LYP, scaled by a_x, Madelung term included) from the periodic RI of P2.
+- **Gradient**: `buildGradient` with the exchange share kx = a_x, plus the XC basis and point parts of
+  `qmxc::buildXCGradient` on the Bloch AOs and `qmpbc::periodicWeightGradient` (derivative of the switched partition,
+  every image moves with its home atom, points with their owner).
+- `CURCUMA_QM_PBC_GRID_DUMP=<file>` writes the grid (x y z w, Bohr) for the PySCF comparison.
+
+### Agreement with PySCF on the same grid (ctest qm_periodic_ks_*, reference_ks.json, scripts/qm_periodic_ks_pyscf_reference.py)
+
+PySCF `pbc.dft.RKS(...).density_fit()` with curcuma's JKFIT, exxdiv ewald, and curcuma's grid points/weights set into
+a `BeckeGrids` object (PySCF rebuilds a grid object inside `kernel()` unless its `build`/`reset` are disabled; the
+script does that). xc strings as the molecular tests (LDA_X,LDA_C_VWN; GGA_X_PBE,GGA_C_PBE; HYB_GGA_XC_B3LYP5), grid sg1.
+
+| case | points | E curcuma (Eh) | E PySCF (Eh) | difference |
+|---|---|---|---|---|
+| water 8 A, lda | 29100 | -75.7955038272 | -75.795503827253 | 5.3e-11 |
+| water 8 A, pbe | 29100 | -76.2722956156 | -76.272295615684 | 8.4e-11 |
+| water 8 A, b3lyp | 29100 | -76.3227293043 | -76.322729304320 | 2.0e-11 |
+| ammonia 5.5 x 6.0 x 6.5 A, pbe | 38800 | -56.4315237550 | -56.431523755000 | -2.8e-14 |
+| water dimer 5.0 x 5.5 x 6.0 A, b3lyp | 58200 | -152.6550983022 | -152.655098302150 | -5.0e-11 |
+
+The grid integrates 9.9999974 electrons for water (sg1): its accuracy is that of a molecular sg1 grid; grid
+convergence of the periodic energies was not studied.
+
+### FD gate of the KS gradient (grid response on, 2.5e-4 A)
+
+| case | max abs(analytic - FD) (Eh/A) |
+|---|---|
+| water 8 A, pbe | 5.9e-8 |
+| water 8 A, b3lyp | 5.8e-8 |
+| ammonia, lda | 9.5e-8 |
+| water dimer, b3lyp | 5.9e-8 |
+
+Same h^2-limited level as the HF gate (G1). Gate passed.
+
+### Not implemented / not tested (K)
+
+Meta-GGAs (tpss, scan) and the `-d4` names refuse a cell; `-qm.grid_partition stratmann`; the device XC; AO
+screening; grid convergence; elements other than H, N, O; `-qm.grid_response false` (then the gradient is not the
+derivative of the energy, as in vacuum).

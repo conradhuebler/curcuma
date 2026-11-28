@@ -1,0 +1,253 @@
+{
+ "_comment": [
+  "PySCF same-grid references for the periodic native Kohn-Sham (QM_PERIODIC K1, docs/QM_PERIODIC_2026-11.md).",
+  "PySCF 2.14.0 pbc.dft.RKS, Gamma, GDF aux = curcuma def2-universal-JKFIT, exxdiv ewald, grid = curcuma's periodic grid (dumped), cell.precision 1e-12, conv_tol 1e-12"
+ ],
+ "water_c8_lda": {
+  "geometry": "water_c8",
+  "atoms": [
+   [
+    "O",
+    [
+     0.0,
+     0.0,
+     0.0
+    ]
+   ],
+   [
+    "H",
+    [
+     0.757,
+     0.586,
+     0.0
+    ]
+   ],
+   [
+    "H",
+    [
+     -0.757,
+     0.586,
+     0.0
+    ]
+   ]
+  ],
+  "edges": [
+   8.0,
+   8.0,
+   8.0
+  ],
+  "method": "lda",
+  "grid": "sg1",
+  "spin": 0,
+  "charge": 0,
+  "energy": -75.79550382725272,
+  "npoints": 29100,
+  "sum_w": 3469.346453024423,
+  "nelec_grid": 9.999997475456443,
+  "s2": 0.0
+ },
+ "water_c8_pbe": {
+  "geometry": "water_c8",
+  "atoms": [
+   [
+    "O",
+    [
+     0.0,
+     0.0,
+     0.0
+    ]
+   ],
+   [
+    "H",
+    [
+     0.757,
+     0.586,
+     0.0
+    ]
+   ],
+   [
+    "H",
+    [
+     -0.757,
+     0.586,
+     0.0
+    ]
+   ]
+  ],
+  "edges": [
+   8.0,
+   8.0,
+   8.0
+  ],
+  "method": "pbe",
+  "grid": "sg1",
+  "spin": 0,
+  "charge": 0,
+  "energy": -76.27229561568373,
+  "npoints": 29100,
+  "sum_w": 3469.346453024423,
+  "nelec_grid": 9.999997403072076,
+  "s2": 0.0
+ },
+ "water_c8_b3lyp": {
+  "geometry": "water_c8",
+  "atoms": [
+   [
+    "O",
+    [
+     0.0,
+     0.0,
+     0.0
+    ]
+   ],
+   [
+    "H",
+    [
+     0.757,
+     0.586,
+     0.0
+    ]
+   ],
+   [
+    "H",
+    [
+     -0.757,
+     0.586,
+     0.0
+    ]
+   ]
+  ],
+  "edges": [
+   8.0,
+   8.0,
+   8.0
+  ],
+  "method": "b3lyp",
+  "grid": "sg1",
+  "spin": 0,
+  "charge": 0,
+  "energy": -76.32272930431968,
+  "npoints": 29100,
+  "sum_w": 3469.346453024423,
+  "nelec_grid": 9.999997381902837,
+  "s2": 0.0
+ },
+ "ammonia_ortho_pbe": {
+  "geometry": "ammonia_ortho",
+  "atoms": [
+   [
+    "N",
+    [
+     0.0,
+     0.0,
+     0.1173
+    ]
+   ],
+   [
+    "H",
+    [
+     0.0,
+     0.9377,
+     -0.2737
+    ]
+   ],
+   [
+    "H",
+    [
+     0.8121,
+     -0.4689,
+     -0.2737
+    ]
+   ],
+   [
+    "H",
+    [
+     -0.8121,
+     -0.4689,
+     -0.2737
+    ]
+   ]
+  ],
+  "edges": [
+   5.5,
+   6.0,
+   6.5
+  ],
+  "method": "pbe",
+  "grid": "sg1",
+  "spin": 0,
+  "charge": 0,
+  "energy": -56.431523755000015,
+  "npoints": 38800,
+  "sum_w": 1445.538136809379,
+  "nelec_grid": 9.999981245824072,
+  "s2": 0.0
+ },
+ "water_dimer_ortho_b3lyp": {
+  "geometry": "water_dimer_ortho",
+  "atoms": [
+   [
+    "O",
+    [
+     0.0,
+     0.0,
+     0.0
+    ]
+   ],
+   [
+    "H",
+    [
+     0.757,
+     0.586,
+     0.0
+    ]
+   ],
+   [
+    "H",
+    [
+     -0.757,
+     0.586,
+     0.0
+    ]
+   ],
+   [
+    "O",
+    [
+     0.0,
+     2.9,
+     0.3
+    ]
+   ],
+   [
+    "H",
+    [
+     0.757,
+     3.486,
+     0.3
+    ]
+   ],
+   [
+    "H",
+    [
+     -0.757,
+     3.486,
+     0.3
+    ]
+   ]
+  ],
+  "edges": [
+   5.0,
+   5.5,
+   6.0
+  ],
+  "method": "b3lyp",
+  "grid": "sg1",
+  "spin": 0,
+  "charge": 0,
+  "energy": -152.65509830215055,
+  "npoints": 58200,
+  "sum_w": 1110.0432478730045,
+  "nelec_grid": 20.00000467750429,
+  "s2": 0.0
+ }
+}
