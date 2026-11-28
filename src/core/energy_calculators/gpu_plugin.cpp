@@ -470,9 +470,30 @@ std::unique_ptr<qmint::QMGpuRI> createQmRI(const std::string& backend, const dou
     return std::unique_ptr<qmint::QMGpuRI>(static_cast<qmint::QMGpuRI*>(p));
 }
 
+// Claude Generated (Nov 2026): second RI entry point (FP64 emulation, column-compact tensor).
+std::unique_ptr<qmint::QMGpuRI> createQmRIv2(const std::string& backend, const qmint::QMGpuRISetup& setup, int device,
+                                             std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmint::QMGpuRISetup*, int, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_ri_v2");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_ri_v2";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&setup, (int)sizeof(qmint::QMGpuRISetup), device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuRI>(static_cast<qmint::QMGpuRI*>(p));
+}
+
 // Claude Generated (Oct 2026, WP10 scaling): RI-JK metric solve T := L^-1 T on the device.
 bool qmRiLowerSolve(const std::string& backend, double* T, int N, long ncol, const double* L, int device, int host_threads,
-                    bool& touched, std::string& why)
+                    bool& touched, std::string& why, int emulation)
 {
     touched = false;
     void* handle = pluginHandle(backend, /*quiet=*/true);
@@ -480,14 +501,26 @@ bool qmRiLowerSolve(const std::string& backend, double* T, int N, long ncol, con
         why = "plugin libcurcuma_" + backend + ".so not loadable";
         return false;
     }
+    char buf[512] = { 0 };
+    int t = 0;
+    if (emulation != 0) {  // Claude Generated (Nov 2026): -qm.gpu_ri_emulation on|auto
+        using fn2_t = int (*)(double*, int, long, const double*, int, int, int, int*, char*, int);
+        fn2_t fn2 = resolveSymbol<fn2_t>(handle, "curcuma_" + backend + "_qm_ri_lower_solve_v2");
+        if (!fn2) {
+            why = "plugin has no entry point curcuma_" + backend + "_qm_ri_lower_solve_v2";
+            return false;
+        }
+        const int ok = fn2(T, N, ncol, L, device, host_threads, emulation, &t, buf, (int)sizeof buf);
+        touched = t != 0;
+        if (!ok) why = buf;
+        return ok != 0;
+    }
     using fn_t = int (*)(double*, int, long, const double*, int, int, int*, char*, int);
     fn_t fn = resolveSymbol<fn_t>(handle, "curcuma_" + backend + "_qm_ri_lower_solve");
     if (!fn) {
         why = "plugin has no entry point curcuma_" + backend + "_qm_ri_lower_solve";
         return false;
     }
-    char buf[512] = { 0 };
-    int t = 0;
     const int ok = fn(T, N, ncol, L, device, host_threads, &t, buf, (int)sizeof buf);
     touched = t != 0;
     if (!ok) why = buf;

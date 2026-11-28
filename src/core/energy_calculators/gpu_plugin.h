@@ -153,12 +153,22 @@ std::unique_ptr<qmint::QMGpuRI> createQmRI(const std::string& backend, const dou
                                            std::string& why);
 
 /**
+ * Second RI entry point (Nov 2026, docs/QM_RI_GPU_2026-11.md): packed tensor with options (FP64 emulation) or the
+ * column-compact tensor of RIJK (qmint::QMGpuRISetup). Entry point curcuma_<backend>_create_qm_ri_v2. nullptr with a
+ * reason. Claude Generated (Nov 2026).
+ */
+std::unique_ptr<qmint::QMGpuRI> createQmRIv2(const std::string& backend, const qmint::QMGpuRISetup& setup, int device,
+                                             std::string& why);
+
+/**
  * RI-JK metric solve on the device (WP10 scaling): T := L^-1 T in place (T: N x ncol row-major host
  * array, L: N x N lower triangular, column-major), cublasDtrsm on streamed column chunks. False with a
- * reason; `touched` then says whether T was partly overwritten. Claude Generated (Oct 2026).
+ * reason; `touched` then says whether T was partly overwritten. Claude Generated (Oct 2026). emulation (Nov 2026,
+ * -qm.gpu_ri_emulation): 0 = the DTRSM of Oct 2026 (entry curcuma_<backend>_qm_ri_lower_solve), 1 on / 2 auto = the
+ * blocked solve with emulated GEMMs (entry curcuma_<backend>_qm_ri_lower_solve_v2).
  */
 bool qmRiLowerSolve(const std::string& backend, double* T, int N, long ncol, const double* L, int device, int host_threads,
-                    bool& touched, std::string& why);
+                    bool& touched, std::string& why, int emulation = 0);
 
 /**
  * Resource-saving RI contractions (WP10, Oct 2026): the fitted tensor T (nfit x n(n+1)/2 packed rows, host array of

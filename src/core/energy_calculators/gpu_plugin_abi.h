@@ -79,10 +79,12 @@
 //      curcuma_cuda_create_qm_* / *_device_info and the qm_gpu_*_backend.h interfaces implemented in the CUDA plugin
 //      and called by QMEngine in the executable. Raised by the merge itself (rule "new C entry points"); the merged
 //      CUDA plugin was built and run on one RTX 5090 in that session, the ROCm plugin was not built.
+// 31 = Nov 28 2026, feature/qm-gpu-rijk: new C entry point curcuma_cuda_create_qm_ri_v2 taking qmint::QMGpuRISetup
+//      (column-compact RI-JK tensor, FP64 emulation of the exchange GEMMs; docs/QM_RI_GPU_2026-11.md).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 30
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 31
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

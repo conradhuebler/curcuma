@@ -155,6 +155,9 @@ struct RIOptions {
     /// Returns 1 = done, 0 = failed with T untouched (host solve follows), -1 = failed with T partly
     /// overwritten (setup then fails with `why` starting "device metric solve"). Claude Generated (Oct 2026).
     std::function<int(const Eigen::MatrixXd& L, Matrix& T, std::string& why)> device_lower_solve;
+    /// The device solve may take the column-compact tensor (-qm.gpu_ri_kernel compact, Claude Generated, Nov 2026): it
+    /// solves whatever columns T holds. false = a device solve keeps the packed tensor (the Oct 2026 rule).
+    bool device_solve_compact = false;
     // Resource-saving storage (Claude Generated, Oct 2026; docs WP10 "RI-JK ressourcensparend").
     /// stored: tensor kept (error above max_memory_mb) | batched: no tensor, 3-index integrals recomputed per build
     /// | auto: stored if it fits max_memory_mb, else batched. Default stored (RI-MP2 / gradient setups need the tensor).
@@ -288,6 +291,16 @@ public:
     bool colCompact() const { return (bool)m_cc; }
     double colCompactFraction() const;
     const std::string& colCompactNote() const { return m_cc_note; }
+    /// Column-compact tensor for the device upload (-qm.gpu_ri_kernel compact; Claude Generated, Nov 2026): the stored
+    /// columns (nfit x nnz row-major; nullptr without colCompact()), never expanded by this call.
+    const Matrix* compactTensor() const { return m_cc ? &m_Tc : nullptr; }
+    /// Per stored column the orbital pair in KERNEL order (col_mu >= col_kappa) and perm[m] = kernel position of caller
+    /// function m. false without colCompact().
+    bool compactLayout(std::vector<int>& col_mu, std::vector<int>& col_kappa, std::vector<int>& perm) const;
+    /// Contraction weights of P on the stored columns (P_mm, P_mk + P_km: packContractionWeights restricted to them).
+    void compactWeights(const Matrix& P, std::vector<double>& w) const;
+    /// J (n x n, caller order) from its values on the stored columns; every other element 0 (those columns are zero).
+    void compactUnpackSymmetric(const double* Jc, Matrix& J) const;
     /// mode j: J^-1 g applied on the host (exposed for the device path)
     Eigen::VectorXd fitCoefficients(const Eigen::VectorXd& g) const;
     /// RI-MP2 (Claude Generated, Oct 2026): X has one row per row of tensor() and was obtained from

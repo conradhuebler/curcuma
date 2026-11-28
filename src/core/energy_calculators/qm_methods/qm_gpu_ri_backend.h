@@ -34,4 +34,26 @@ public:
     virtual bool exchange(const double* V, int r, int npos, double* K) = 0;
 };
 
+/// Setup of the second RI entry point curcuma_<backend>_create_qm_ri_v2 (Claude Generated, Nov 2026;
+/// docs/QM_RI_GPU_2026-11.md). Passed with its sizeof, so a plugin of another layout refuses it.
+///   packed tensor (col_mu == nullptr): T as for create_qm_ri_packed (ncols = n(n+1)/2); only the options differ.
+///   column-compact tensor (-qm.gpu_ri_kernel compact): T = the stored columns of RIJK's column-compact tensor
+///     (nfit x ncols row-major); column c is the pair (col_mu[c], col_kappa[c]) in KERNEL order (mu >= kappa), perm[m]
+///     = kernel position of caller function m. contract()/coulomb() then take and return ncols values (the stored
+///     columns), exchange() takes V and returns K in the CALLER order like the packed object; the device works in
+///     kernel order on the band of each row block (only the X step shrinks; the rank update stays dense).
+/// emulation: 0 = native FP64 GEMM/SYRK (the create_qm_ri_packed arithmetic), 1 = the exchange GEMMs with the cuBLAS
+///   FP64 fixed-point emulation (integer tensor cores; FP64 accuracy, not bitwise) and the rank update K += X X^T as
+///   such a GEMM (cuBLAS does not emulate SYRK), 2 = auto (1 on a device with a low FP64 rate and emulation support).
+struct QMGpuRISetup {
+    const double* T = nullptr;
+    int nfit = 0, n = 0;
+    long long ncols = 0;
+    const int* col_mu = nullptr;
+    const int* col_kappa = nullptr;
+    const int* perm = nullptr;
+    int emulation = 0;
+    int block_rows = 0;  ///< compact: rows per band block (0 = 16)
+};
+
 } // namespace qmint
