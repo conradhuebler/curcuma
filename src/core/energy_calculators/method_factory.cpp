@@ -604,6 +604,12 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
                 gfnff_config["rev_react_p1_definite"] = true;
             if (!cfgHas("rev_fading_remove_in_place"))
                 gfnff_config["rev_fading_remove_in_place"] = true;
+            // Claude Generated (Nov 28, 2026, operator decision, docs/REV_GFNFF_PT_STORM.md, docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md):
+            // `rev_metal_form_guard` only touches pairs with a metal end, so it is a no-op for metal-free systems (360/360
+            // neutral react runs bitwise equal to the same arm without it) and cuts the rebuild storm of metal clusters about
+            // 100x (Pt4, n = 8). `rev_window_c2` is NOT part of the preset (it changes the window of every pair).
+            if (!cfgHas("rev_metal_form_guard"))
+                gfnff_config["rev_metal_form_guard"] = true;
         }
         // Claude Generated (Nov 2026, revgfnff GPU hybrid, docs/REV_GFNFF_GPU.md): with rev_gpu_hybrid (default true) a
         // requested -gpu reaches the plugin, which runs the device/host hybrid or takes the counted CPU fallback (ROCm,

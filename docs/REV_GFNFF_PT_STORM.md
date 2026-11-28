@@ -193,3 +193,7 @@ stay in flight); hence the default 0.02.
 - The physics of metal contacts is unchanged and not validated: H2 on Pt4 is still uphill (scenarios document 2.3);
   0.7 / 0.02 reuse existing thresholds and the 1.3x bond-detection factor, they are not fitted to metal data.
 - The root cause of the dispersion artifact inside the corner/fused-view bookkeeping (section 3).
+
+## Preset (operator decision, Nov 28, 2026)
+
+The revgfnff preset sets `rev_metal_form_guard true` together with `-gfnff.topology_mode react` (an explicit flag wins; PARAM default stays false); `rev_window_c2` is not part of the preset because it changes the formation window of every pair. Basis: S10 (docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md): on 10 metal-free neutral systems x 3 T x 12 replicas (360 pairs) B1s + guard is bitwise equal to B1s; Pt4 (n = 8 seeds) rebuilds 112838 -> 1131 (median), wall 962 -> 248 s. Check on the Nov 28 build (`release_m`): water dimer react 500 fs, default vs explicit false: trajectories identical (n = 1); Pt7 react 500 fs, 1500 K: 3 rebuilds with the preset, 5457 with `-gfnff.rev_metal_form_guard false` (n = 1 each). Not tested: Fe4/Pt7 with the preset on the Ammonia scenarios, charged metal systems, GPU.
