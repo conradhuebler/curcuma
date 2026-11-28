@@ -138,7 +138,7 @@ supercell series), and the CODATA difference of the Bohr radius (PySCF 0.5291772
   [0.1, 1]; speed only), `-qm.pbc_precision` (1e-14). The aux basis is `-qm.ri_aux` (auto = def2-universal-JKFIT);
   `-qm.ri off|jk` give the same periodic RI-JK, `-qm.ri j` is refused.
 - **Refused with a cell** (error, no energy): Kohn-Sham and every functional other than hf, hf-3c, the correlated
-  methods and double hybrids (P0), UHF (`-spin > 0`), a charged cell, the gradient (so `-opt`, `-md`, `-hessian`),
+  methods and double hybrids (P0), UHF (`-spin > 0`), a charged cell, the gradient (until G1, see below),
   ECP atoms, `-qm.ri j`, `-qm.exchange_method cosx`, `-qm.scf_stability`, triclinic cells. `-gpu cuda` runs on the CPU
   (counted fallback `qm_pbc`).
 
@@ -184,13 +184,62 @@ methanol (hf, b3lyp; off, jk) md5-identical (8/8).
 
 ### Not implemented / not tested
 
-- Not implemented: Kohn-Sham (needs the periodic XC grid), UHF, charged cells, the gradient and the virial, ECP atoms,
+- Not implemented: Kohn-Sham (needs the periodic XC grid), UHF, charged cells, the virial (gradient: G1), ECP atoms,
   triclinic cells, k-point sampling, exxdiv None/vcut, exact (non-DF) periodic J/K, GPU, MP2 and other correlated
   methods, D3/D4 dispersion with a cell, screening of the dense tensors (memory naux x n^2).
 - Not tested: elements other than H, N, O; bases other than def2-SVP (diffuse sets may make S(k=0) singular: no
   canonical orthogonalisation is done beyond the engine's Loewdin step); cells smaller than 5 A edges or with atoms
   outside [0, L) (the lattice sums do not need wrapping, untested); more than 24 atoms; SCF convergence on metallic or
   small-gap cells; thread counts other than 1, 4 and 8.
-- Known side issue (pre-existing, not fixed here): `-md` continues and exits 0 when the energy calculator reports an
-  error (here: the refused periodic gradient); `-opt` stops with exit 1.
+- Known side issue (pre-existing, fixed in G1): `-md` exited 0 after a calculator error.
 - Human production testing pending.
+
+## G1 periodic RHF gradient (2026-11-28, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+`qmpbc::buildGradient` (`qm_periodic.cpp`, called by `QMEngine::periodicGradient` from `Calculation(true)`): the
+analytic derivative of the P2 energy, Eh/Bohr internally, Eh/Angstrom at `getGradient()`.
+
+- dE/dR = sum Gamma (ij|P)' - sum M (P|Q)' + D (T' + V') - W S' - (m/2) (D S D) S' + E_nn', with W = D F D / 2 (F the
+  SCF Fock matrix incl. the Madelung term), Gamma_P = c_P D - (D C^P D)/2, M = c c^T / 2 - <C^P, D C^Q D> / 4,
+  c = (P|Q)^-1 (P|D), C^P = (P|Q)^-1 (Q|.) (from the stored fit matrix: (P|Q)^-1 = fit^T fit, exact for the Cholesky
+  metric; with the eigen fallback it is the derivative of the truncated fit only if no eigenvalue is near the cut).
+- Integral derivatives: derivative Hermite distributions (d/dA x_A^i = 2a x_A^(i+1) - i x_A^(i-1)) through the same
+  erfc real-space kernels and Fourier transforms; every lattice-summed integral is invariant under a common
+  translation, so the aux / nuclear centre derivative of each real-space block is minus the orbital-centre part, and
+  in reciprocal space the aux and nuclear centres move by their phase factor (-iG); the G = 0 terms enter through S'.
+  `ewaldGradient` for E_nn. Same image and G-vector sets as the energy; fixed per-shell accumulators (1 and 4 threads
+  give the same `-dump_gradient` md5 on water 8 A).
+- PySCF 2.14 has no reference: `pbc.scf.RHF(...).density_fit().nuc_grad_method()` raises "pbc-RHF must be computed
+  with MultiGridNumInt2", the KRHF gradient with GDF raises NotImplementedError in `get_hcore`. The gate is the FD
+  check of the assembled surface only.
+
+### FD gate (ctest qm_periodic_fd_*, test_cases/qm_periodic/fd_qm_periodic.py)
+
+`-sp -dump_gradient` against central differences of `-sp` energies (17 digits from the dump header), every Cartesian
+coordinate, Angstrom displacements, cell fixed, SCF energy threshold 1e-12:
+
+| case | h (A) | max abs(analytic - FD) (Eh/A) | sum of the gradient |
+|---|---|---|---|
+| water 8 A | 1e-3 / 5e-4 / 2.5e-4 | 9.6e-7 / 2.4e-7 / 6.0e-8 | 2e-15 |
+| water 8 A, cartesian d | 2.5e-4 | 6.0e-8 | 2e-15 |
+| ammonia 5.5 x 6.0 x 6.5 A | 2.5e-4 | 9.4e-8 | 1e-14 |
+| water dimer 5.0 x 5.5 x 6.0 A | 2.5e-4 | 6.0e-8 | 2e-14 |
+
+The deviation falls with h^2 (factor 4 per halving): it is the FD truncation, the analytic gradient is below it.
+Gate (1e-6 Eh/A) passed.
+
+### What it enables
+
+- `-opt` with a cell (hf): water in the 8 A cell, 5 steps to -75.968662 Eh (registry geometry; default optimiser).
+- `-md` with a cell: `QMMethod::hasPeriodicEnergy()` is true for periodic hf, so SimpleMD wraps molecules and drops 3
+  DOF; 20 fs NVE water run without error (energy conservation not evaluated).
+- Not available: the virial / cell gradient (`-compute_pressure`, barostats are refused: "no atomic virial for method
+  hf"); `-hessian` analytic (the numerical Hessian from the periodic gradient was not tried).
+- SimpleMD fix: a run stopped as unstable (calculator error or NaN) now ends with exit code 1 ("MD aborted ...",
+  `executeSimpleMD` in `src/main.cpp`); before it printed "Simulation got unstable" and returned 0.
+
+### Not tested (G1)
+
+Elements other than H, N, O; more than 6 atoms in the FD gate (the 24-atom supercell gradient was not FD-checked);
+the eigen-fallback metric; geometry optimisation to a tight minimum against an external reference (none exists);
+MD energy drift.

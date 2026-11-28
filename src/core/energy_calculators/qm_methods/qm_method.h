@@ -53,6 +53,8 @@ public:
     json getParameters() const override { return json{}; }
     /// WP10: -qm.ri j|jk has an RI gradient since Oct 2026; a gradient that cannot be formed is an error.
     bool hasError() const override { return m_has_error; }
+    /// QM_PERIODIC G1 (Nov 2026): true with a cell (Gamma-point periodic hf); SimpleMD then wraps and drops 3 DOF.
+    bool hasPeriodicEnergy() const override { return m_engine->isPeriodic(); }
     std::string getErrorMessage() const override { return m_error_message; }
 
     json getEnergyDecomposition() const override;

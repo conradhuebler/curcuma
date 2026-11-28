@@ -8,7 +8,7 @@
 #   (a) exit non-zero, (b) print the refusal ("no lattice sums"), (c) print no energy;
 # (d) the same molecule without a cell still gives an energy (exit 0);
 # since P2 hf has the periodic path: (e) hf -sp with the cell gives the periodic energy, (f) hf with a triclinic cell
-# and hf -opt (no periodic gradient) are errors without an energy.
+# is an error without an energy; since G1 hf -opt with the cell runs; -md with a failing energy exits non-zero.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../../test_utils.sh"
@@ -74,11 +74,22 @@ main() {
     $CURCUMA -opt water_cell.xyz -method hf -threads 1 -no_bmt > opt_hf.log 2>&1
     local RC=$?
     TESTS_RUN=$((TESTS_RUN + 1))
-    if [ $RC -ne 0 ] && strip opt_hf.log | grep -q "no analytic gradient with a cell"; then
-        echo -e "${GREEN}PASS${NC}: hf -opt with a cell is refused (no periodic gradient)"
+    if [ $RC -eq 0 ] && ! strip opt_hf.log | grep -q "ERROR"; then
+        echo -e "${GREEN}PASS${NC}: hf -opt with a cell runs (periodic gradient, G1)"
         TESTS_PASSED=$((TESTS_PASSED + 1))
     else
         echo -e "${RED}FAIL${NC}: hf -opt with a cell: exit $RC"
+        TESTS_FAILED=$((TESTS_FAILED + 1))
+    fi
+    # -md whose energy calculation fails must end with a non-zero exit code (before G1: "unstable", exit 0)
+    $CURCUMA -md water.xyz -method hf -qm.scf_max_iterations 2 -md.max_time 2 -threads 1 -no_bmt > md_fail.log 2>&1
+    local RC=$?
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if [ $RC -ne 0 ] && strip md_fail.log | grep -q "MD aborted"; then
+        echo -e "${GREEN}PASS${NC}: -md with a failing energy exits non-zero"
+        TESTS_PASSED=$((TESTS_PASSED + 1))
+    else
+        echo -e "${RED}FAIL${NC}: -md with a failing energy: exit $RC"
         TESTS_FAILED=$((TESTS_FAILED + 1))
     fi
 

@@ -423,7 +423,7 @@ public:
     void resetForNewMolecule();
     /// QM_PERIODIC P2 (Claude Generated, Nov 2026): orthorhombic cell, edge lengths in Angstrom: the next
     /// InitialiseMolecule builds the Gamma-point periodic integrals (qm_periodic.cpp; closed-shell HF, RI-JK with the
-    /// JKFIT aux, exxdiv ewald). clearPeriodicCell(): molecular (default). Call before InitialiseMolecule(Mol).
+    /// JKFIT aux, exxdiv ewald; gradient since G1). clearPeriodicCell(): molecular (default). Call before InitialiseMolecule(Mol).
     void setPeriodicCell(const double edges_angstrom[3]);
     void clearPeriodicCell();
     bool isPeriodic() const { return m_pbc; }
@@ -439,8 +439,8 @@ public:
     /// Analytic nuclear gradient: closed-shell HF (WP8, Sep 2026) and Kohn-Sham lda/pbe/b3lyp (WP8 DFT, Oct 2026:
     /// HF-like terms with a_x-weighted exchange + XC basis part + optional grid response, -qm.grid_response).
     /// HF and every Kohn-Sham functional incl. the meta-GGAs tpss/scan (WP11 stage 2, Oct 2026).
-    // QM_PERIODIC P2 (Nov 2026): no analytic gradient with a cell yet
-    bool hasGradient() const override { return !m_pbc && (m_functional == QMFunctional::HF || isKohnSham()); }
+    // QM_PERIODIC G1 (Nov 2026): with a cell the periodic RHF gradient (hf only)
+    bool hasGradient() const override { return m_pbc ? m_functional == QMFunctional::HF : (m_functional == QMFunctional::HF || isKohnSham()); }
     /// True for a Kohn-Sham functional (WP5: lda, WP6: pbe, WP7: b3lyp). Claude Generated (Oct 2026).
     bool isKohnSham() const { return m_xc.hasXC(); }
     /// The XC functional of this engine (a_x = 1 and no density functional for HF).
@@ -836,6 +836,7 @@ private:
     bool periodicRefusal(bool gradient);                               ///< Calculation: what the periodic path cannot do
     void periodicBuildJK(const Matrix& P, Matrix& J, Matrix& K) const;
     double periodicNuclearRepulsion() const;                           ///< Ewald E_nn of the cell
+    void periodicGradient();                                           ///< m_gradient (Eh/Bohr) of the periodic RHF
     mutable bool m_ri_failed = false;
     mutable double m_ri_build_ms = 0.0;
     mutable long m_ri_builds = 0;

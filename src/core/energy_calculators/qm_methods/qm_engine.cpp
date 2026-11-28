@@ -882,7 +882,9 @@ double QMEngine::Calculation(bool gradient)
             m_gradient_failed = true;
             m_gradient_error = "QM: DFT grid could not be built -- no analytic gradient";
         } else if (m_scf_converged) {
-            if (m_open_shell)
+            if (m_pbc)
+                periodicGradient();  // QM_PERIODIC G1 (Nov 2026, qm_periodic.cpp)
+            else if (m_open_shell)
                 computeGradientUHF();  // stage 5b
             else
                 computeGradient();

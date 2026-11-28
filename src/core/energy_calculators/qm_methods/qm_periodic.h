@@ -75,6 +75,8 @@ struct System {
     double e_nn = 0.0;           ///< Ewald nuclear repulsion
     double madelung = 0.0;       ///< probe-charge Madelung constant (exchange G = 0 correction)
     double omega = 0.0;          ///< Ewald split actually used (Bohr^-1)
+    Matrix fit;                  ///< B = fit * (P|ij): L^-1 (Cholesky) or Lambda^-1/2 V^T (eigen); (P|Q)^-1 = fit^T fit
+    Matrix Qaux;                 ///< cartesian -> active aux transform (n_aux_cart x naux)
     int n = 0, naux = 0;
     bool metric_eigen = false;   ///< metric was not positive definite: eigen decomposition with lindep
     int metric_dropped = 0;
@@ -101,6 +103,22 @@ bool buildSystem(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const 
 /// @brief J and K of a density P (spin summed): J = sum_Q B^Q (B^Q . P), K = sum_Q B^Q P B^Q + m S P S.
 /// Fixed chunks over Q, so the result does not depend on the thread count.
 void buildJK(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int threads);
+
+/**
+ * @brief Analytic nuclear gradient (Eh/Bohr, natoms x 3) of the Gamma-point RHF energy of buildSystem/buildJK.
+ *
+ * Claude Generated (Nov 2026, QM_PERIODIC G1). Converged density D and Fock matrix F (active basis, the F of the SCF
+ * incl. the Madelung term). dE/dR = sum Gamma (ij|P)' - sum M (P|Q)' + D (T' + V') - W S' - m/2 (DSD) S' + E_nn',
+ * W = D F D / 2, Gamma_P = c_P D - (D C^P D)/2, M = c c^T/2 - <C^P, D C^Q D>/4, c = (P|Q)^-1 (P|D), C^P = (P|Q)^-1 (Q|.);
+ * every lattice-summed integral is invariant under a common translation, so the aux / nuclear centre derivatives of the
+ * real-space blocks are minus those of the orbital centres; the reciprocal parts move by their phase (-iG).
+ */
+bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const std::vector<qmri::Shell>& aux,
+                   const std::vector<int>& Z, const Matrix& posBohr, const Cell& cell, const Options& opt, const System& sys,
+                   const Matrix& D, const Matrix& F, Matrix& grad, std::string& why);
+
+/// @brief Gradient (Eh/Bohr) of ewaldEnergy.
+Matrix ewaldGradient(const std::vector<double>& q, const Matrix& posBohr, const Cell& cell, double precision);
 
 /// @brief Ewald energy 1/2 sum'_{ijT} q_i q_j / |r_ij + T| of point charges (Bohr), with the G = 0 (background)
 /// convention of PySCF's Cell.ewald() (term -pi Q^2 / (2 eta^2 V) for a charged cell).
