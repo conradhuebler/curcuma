@@ -167,9 +167,11 @@ const std::map<std::string, std::set<std::string>> kLegacyKeys = {
 // ---------------------------------------------------------------------------------------------
 const std::string kAI = "native, AI-generated, machine-tested (not TESTED)";
 const std::string kExt = "external library; curcuma wrapper AI-generated";
-const std::string kQmRestr = "closed shell only (open-shell input, -spin > 0, is an error); elements H-Rn (built-in def2 sets, def2-ECP for Rb-Rn via -qm.ecp; ECP matrix and gradient on -gpu cuda on the device, -qm.gpu_ecp); s-g shells, on -gpu cuda also f/g in the ERI, J/K and gradient kernels (Nov 2026)";
+// QM_PERIODIC P0 (Claude Generated, Nov 2026): every native QM wrapper refuses a unit cell (QMMethod::refusePeriodicCell)
+const std::string kQmNoCell = "; a periodic cell (unitcell/lattice in the input) is an error, no lattice sums (docs/QM_PERIODIC_2026-11.md)";
+const std::string kQmRestr = "closed shell only (open-shell input, -spin > 0, is an error); elements H-Rn (built-in def2 sets, def2-ECP for Rb-Rn via -qm.ecp; ECP matrix and gradient on -gpu cuda on the device, -qm.gpu_ecp); s-g shells, on -gpu cuda also f/g in the ERI, J/K and gradient kernels (Nov 2026)" + kQmNoCell;
 // stage 5b (Nov 2026): hf, hf-3c, lda, pbe, b3lyp also run unrestricted
-const std::string kQmRestrOpen = "open shell (UHF/UKS) via -spin (unpaired electrons) or -qm.reference uhf, no ROHF; -gpu cuda: J/K, V_xc and gradient on the device, SCF loop on the host (counted fallback qm_uhf_scf, -qm.gpu_scf off avoids it), no AO screening on the UKS path; elements H-Rn (built-in def2 sets, def2-ECP for Rb-Rn via -qm.ecp; ECP matrix and gradient on -gpu cuda on the device, -qm.gpu_ecp); s-g shells, on -gpu cuda also f/g in the ERI, J/K and gradient kernels (Nov 2026)";
+const std::string kQmRestrOpen = "open shell (UHF/UKS) via -spin (unpaired electrons) or -qm.reference uhf, no ROHF; -gpu cuda: J/K, V_xc and gradient on the device, SCF loop on the host (counted fallback qm_uhf_scf, -qm.gpu_scf off avoids it), no AO screening on the UKS path; elements H-Rn (built-in def2 sets, def2-ECP for Rb-Rn via -qm.ecp; ECP matrix and gradient on -gpu cuda on the device, -qm.gpu_ecp); s-g shells, on -gpu cuda also f/g in the ERI, J/K and gradient kernels (Nov 2026)" + kQmNoCell;
 
 const std::vector<std::string> kUlyssesOnly = { "ugfn2", "mndod", "rm1", "pm3pddg", "mndopddg", "pm3bp",
     "pm6-d3h4x", "am1-d3h4x", "pm3-d3h4x", "mndo-d3h4x", "mndod-d3h4x", "rm1-d3h4x", "pm3pddg-d3h4x", "mndopddg-d3h4x", "pm3bp-d3h4x",
@@ -229,7 +231,7 @@ const std::vector<MethodCatalogEntry> kCatalog = {
       "HF-3c composite: HF/MINIX + D3(BJ) + gCP + short-range basis correction (Sure, Grimme 2013).",
       "closed shell, or open shell with UHF/MINIX (-spin > 0, -gpu cuda as hf: SCF loop on the host; D3, gCP, SRB spin independent); elements H-Rn (MINIX and MINIX-ECP as ORCA 6.1 composes them, gCP/SRB via effective atomic numbers; "
       "compared with ORCA on 21 molecules up to Pb and Ce, see the doc); basis fixed to MINIX, -qm.ecp to MINIX-ECP, "
-      "-qm.ri ignored (all warn)",
+      "-qm.ri ignored (all warn)" + kQmNoCell,
       "docs/NATIVE_QM_IMPLEMENTATION.md", "qm", { "qm_scf", "qm_cpu", "qm_gpu", "scf_all" },
       { { "orca-hf-3c", "ORCA's HF-3c (external)" } } },
     { { "mp2", "scs-mp2", "sos-mp2" }, "native ab-initio QM", "native (MP2Method on QMEngine)", kAI, "analytic (exact-integral SCF only)", "cuda",

@@ -68,6 +68,16 @@ public:
     /// The native engine (Claude Generated, Nov 2026): the -hessian capability calls QMEngine::computeHessian on it.
     QMEngine* engine() const { return m_engine.get(); }
 
+    /**
+     * @brief Refusal of a periodic cell (Claude Generated, Nov 2026, QM_PERIODIC stage P0).
+     *
+     * The native ab-initio engine has no lattice sums: a Mol with a unit cell (m_has_pbc) would silently give the
+     * vacuum energy of the cell contents. Every native QM wrapper (hf, lda/pbe/b3lyp/tpss/scan, hf-3c, mp2/ri-mp2,
+     * lmp2, ccsd, double hybrids) calls this first in setMolecule().
+     * @return true (and the error text in `why`, also logged) when the molecule carries a cell
+     */
+    static bool refusePeriodicCell(const Mol& mol, const std::string& method, std::string& why);
+
 private:
     std::unique_ptr<QMEngine> m_engine;
     Mol m_molecule;

@@ -102,10 +102,27 @@ QMMethod::QMMethod(QMFunctional functional, const json& config, bool with_d4_nam
 
 QMMethod::~QMMethod() = default;
 
+bool QMMethod::refusePeriodicCell(const Mol& mol, const std::string& method, std::string& why)
+{
+    if (!mol.m_has_pbc) return false;
+    why = method + ": the input has a periodic cell (unitcell/lattice), but the native ab-initio QM engine has no "
+                   "lattice sums; refused instead of returning the vacuum energy of the cell contents. Remove the cell "
+                   "for a molecular calculation, or use gfn1/gfn2/gfnff for a periodic one (docs/QM_PERIODIC_2026-11.md)";
+    CurcumaLogger::error(why);
+    return true;
+}
+
 bool QMMethod::setMolecule(const Mol& mol)
 {
     m_molecule = mol;
     m_calculation_done = false;
+    // QM_PERIODIC P0 (Claude Generated, Nov 2026): a cell is an error, never a silent vacuum energy
+    m_has_error = false;
+    m_error_message.clear();
+    if (refusePeriodicCell(mol, m_method_name, m_error_message)) {
+        m_has_error = true;
+        return false;
+    }
 
     m_engine->resetForNewMolecule();  // a reused object must not keep the old molecule
     return m_engine->QMInterface::InitialiseMolecule(mol);
