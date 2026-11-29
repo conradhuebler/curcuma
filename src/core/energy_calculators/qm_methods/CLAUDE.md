@@ -20,7 +20,6 @@ Quantum-mechanical and semi-empirical method implementations and the `Computatio
 Methods are created by `MethodFactory` (`../method_factory.cpp`, table-driven, see `../CLAUDE.md`); `gfn1`/`gfn2` map to `NativeXtbMethod`, `xtb-*`/`tblite-*`/`ipea1`/`ugfn*` to the external providers. Which parameters each method reads: `../method_catalog.cpp` (`curcuma -help <method>`, [docs/METHODS_OVERVIEW.md](../../../../docs/METHODS_OVERVIEW.md)).
 
 ## Status per method (what was compared with what)
-
 | Method | Compared with | Result |
 |---|---|---|
 | `gfn1`, `gfn2` native | tblite, xtb 6.7.1 | root `CLAUDE.md` "Current Capabilities", [docs/SQM_VALIDATION.md](../../../../docs/SQM_VALIDATION.md), [docs/GMTKN55_VALIDATION.md](../../../../docs/GMTKN55_VALIDATION.md), [docs/MOR41_VALIDATION.md](../../../../docs/MOR41_VALIDATION.md) |
