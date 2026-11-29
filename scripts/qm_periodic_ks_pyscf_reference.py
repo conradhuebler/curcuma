@@ -13,11 +13,18 @@ Run (ALWAYS with a hard memory cap; an uncapped run of this script filled 245 GB
       ~/.venvs/qmref/bin/python scripts/qm_periodic_ks_pyscf_reference.py --curcuma release/curcuma [--only case,...]
 Claude Generated (Nov 2026).
 """
-import argparse, json, os, subprocess, sys, tempfile
+import argparse, json, os, resource, subprocess, sys, tempfile
 
 import numpy as np
 from pyscf import lib
 from pyscf.pbc import gto as pgto, dft as pdft, scf as pscf
+import pyscf.pbc.scf.hf as _pbc_hf
+
+# PySCF's SCF._finalize calls makov_payne_correction for every charged cell: a printed analysis (not part of the
+# energy) that evaluates the density on a uniform grid with the plane-wave cutoff of the all-electron basis. For the
+# charged H3O+ cell (8 A, def2-SVP) that filled 245 GB and the kernel OOM killer took the whole session (Nov 28, 2026);
+# at 6 A it still exceeded an 8 GB cap. Disabled here.
+_pbc_hf.makov_payne_correction = lambda mf: 0.0
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -105,7 +112,7 @@ def main():
             ref[name] = {"geometry": gname, "atoms": geo["atoms"], "edges": geo["edges"], "method": method, "grid": None,
                          "spin": spin, "charge": charge, "energy": float(e),
                          "s2": float(mf.spin_square()[0]) if spin else 0.0}
-            print("%-24s E = %.12f" % (name, e), flush=True)
+            print("%-24s E = %.12f  (peak RSS %.1f GB)" % (name, e, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6), flush=True)
             continue
         coords, weights = grid_of(os.path.abspath(args.curcuma), geo, method, level, tmp, spin, charge)
         mf = (pdft.UKS if spin else pdft.RKS)(c, xc=XC[method], exxdiv="ewald").density_fit(auxbasis=aux)
@@ -126,7 +133,8 @@ def main():
         ref[name] = {"geometry": gname, "atoms": geo["atoms"], "edges": geo["edges"], "method": method, "grid": level,
                      "spin": spin, "charge": charge, "energy": float(e), "npoints": int(len(weights)),
                      "sum_w": float(weights.sum()), "nelec_grid": n, "s2": float(mf.spin_square()[0]) if spin else 0.0}
-        print("%-24s E = %.12f  points %d  N(grid) %.8f" % (name, e, len(weights), n), flush=True)
+        print("%-24s E = %.12f  points %d  N(grid) %.8f  (peak RSS %.1f GB)" % (name, e, len(weights), n,
+              resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6), flush=True)
     with open(OUT, "w") as f:
         json.dump(ref, f, indent=1)
     print("wrote", OUT)
