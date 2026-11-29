@@ -114,7 +114,7 @@ const std::vector<MethodParamGroup> kGroups = {
                                                           "ri_occ_threshold", "ri_qcomp_threshold", "ri_k_local", "ri_k_tau", "ri_k_select_iter", "ri_k_loc", "ri_k_blocks", "ri_k_polish" }, {},
       "-qm.ri off (default) is the exact reference; j/jk is a method variant with a fitting error." },
     { "qm_pbc", "Periodic cell (hf, lda, pbe, b3lyp)", "qm", { "pbc_omega", "pbc_precision", "pbc_charged" }, {},
-      "With a unitcell: Gamma-point closed-shell RHF, RI-JK with -qm.ri_aux, exxdiv ewald, energy and gradient, no virial (docs/QM_PERIODIC_2026-11.md)." },
+      "With a unitcell: Gamma-point RHF/UHF and RKS/UKS (lda, pbe, b3lyp), RI-JK with -qm.ri_aux, exxdiv ewald, energy and gradient, no virial (docs/QM_PERIODIC_2026-11.md)." },
     { "qm_cosx", "Seminumerical exchange (COSX / RIJCOSX)", "qm", { "exchange_method", "cosx_grid", "cosx_fit_overlap", "cosx_threshold" }, {},
       "-qm.exchange_method exact (default) is the reference; cosx is an approximation with a grid error (docs/QM_COSX.md); energy only, closed shell, CPU." },
     { "qm_grid", "Grid / DFT", "qm", { "grid", "grid_radial", "grid_partition", "grid_radii_adjust" }, {}, "" },
@@ -176,7 +176,7 @@ const std::string kQmRestr = "closed shell only (open-shell input, -spin > 0, is
 const std::string kQmRestrOpenNoCellText = "open shell (UHF/UKS) via -spin (unpaired electrons) or -qm.reference uhf, no ROHF; -gpu cuda: J/K, V_xc and gradient on the device, SCF loop on the host (counted fallback qm_uhf_scf, -qm.gpu_scf off avoids it), no AO screening on the UKS path; elements H-Rn (built-in def2 sets, def2-ECP for Rb-Rn via -qm.ecp; ECP matrix and gradient on -gpu cuda on the device, -qm.gpu_ecp); s-g shells, on -gpu cuda also f/g in the ERI, J/K and gradient kernels (Nov 2026)";
 const std::string kQmRestrOpen = kQmRestrOpenNoCellText + kQmNoCell;
 // K1 (Nov 2026): lda, pbe, b3lyp with a cell (the -d4 names still refuse it)
-const std::string kQmKsCell = "; an orthorhombic periodic cell gives the closed-shell Gamma-point RKS energy and gradient on curcuma's periodic grid (RI-J/K, exxdiv ewald for the exact exchange; the -d4 names refuse a cell; docs/QM_PERIODIC_2026-11.md)";
+const std::string kQmKsCell = "; an orthorhombic periodic cell gives the Gamma-point RKS/UKS energy and gradient on curcuma's periodic grid (RI-J/K, exxdiv ewald for the exact exchange; the -d4 names refuse a cell; docs/QM_PERIODIC_2026-11.md)";
 
 const std::vector<std::string> kUlyssesOnly = { "ugfn2", "mndod", "rm1", "pm3pddg", "mndopddg", "pm3bp",
     "pm6-d3h4x", "am1-d3h4x", "pm3-d3h4x", "mndo-d3h4x", "mndod-d3h4x", "rm1-d3h4x", "pm3pddg-d3h4x", "mndopddg-d3h4x", "pm3bp-d3h4x",
@@ -213,7 +213,7 @@ const std::vector<MethodCatalogEntry> kCatalog = {
       { { "am1", "AM1 parameters" }, { "mndo", "MNDO parameters" }, { "pm6", "PM6 parameters, no reference test" } } },
     { { "hf" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kAI, "analytic", "cuda",
       "Restricted (closed shell) or unrestricted (open shell, -spin > 0) Hartree-Fock in a Gaussian basis (default def2-SVP).",
-      kQmRestrOpenNoCellText + "; an orthorhombic periodic cell gives the closed-shell Gamma-point RHF energy and gradient (RI-JK, exxdiv ewald, no virial, docs/QM_PERIODIC_2026-11.md)",
+      kQmRestrOpenNoCellText + "; an orthorhombic periodic cell gives the Gamma-point RHF/UHF energy and gradient (RI-JK, exxdiv ewald, charged cells with -qm.pbc_charged background, no virial, docs/QM_PERIODIC_2026-11.md)",
       "docs/NATIVE_QM_IMPLEMENTATION.md", "qm", plus(kQmBase, { "qm_dispersion", "qm_cosx", "qm_pbc" }),
       { { "hf-3c", "HF/MINIX + D3(BJ) + gCP + SRB" }, { "orca-hf-3c", "ORCA's HF-3c (external)" } } },
     { { "lda" }, "native ab-initio QM", "native (QMEngine, QMMethod)", kAI, "analytic", "cuda",

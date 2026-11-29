@@ -46,5 +46,11 @@ if out.returncode != 0 or not ee or not en or "periodic Gamma" not in txt:
     sys.exit(1)
 e = float(ee[-1]) + float(en[-1])
 d = e - ref["energy"]
+s2ok = True
+if a.ks and kref.get("spin"):
+    m = re.findall(r"<S\^2> (-?[0-9.]+)", txt)
+    s2 = float(m[-1]) if m else float("nan")
+    s2ok = abs(s2 - kref["s2"]) <= 1e-6
+    print("%s: <S^2> curcuma %.6f PySCF %.6f" % (a.case, s2, kref["s2"]))
 print("%s: E(curcuma) = %.10f  E(PySCF) = %.10f  diff = %.2e  E_nn %s (PySCF %.10f)" % (a.case, e, ref["energy"], d, en[-1], ref.get("e_nuc", float("nan"))))
-sys.exit(0 if abs(d) <= a.tol else 1)
+sys.exit(0 if abs(d) <= a.tol and s2ok else 1)

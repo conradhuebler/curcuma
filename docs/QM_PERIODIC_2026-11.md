@@ -296,3 +296,62 @@ Same h^2-limited level as the HF gate (G1). Gate passed.
 Meta-GGAs (tpss, scan) and the `-d4` names refuse a cell; `-qm.grid_partition stratmann`; the device XC; AO
 screening; grid convergence; elements other than H, N, O; `-qm.grid_response false` (then the gradient is not the
 derivative of the energy, as in vacuum).
+
+## U1 periodic open shell (UHF/UKS) and charged cells (2026-11-29, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+- `buildJKSpin` with a cell: periodic RI J of Pa + Pb, K per spin from `periodicBuildJK` (each with its Madelung
+  term, as PySCF adds `madelung S P_s S` per spin); `runUSCF` keeps full builds (no incremental direct path).
+- Gradient: `buildGradient` with the spin densities, exchange terms through X(A) = sum_s Ds A Ds (closed shell:
+  D A D / 2), W = sum_s sum_occ eps c c^T; UKS adds `qmxc::buildXCGradientSpin` on the Bloch AOs and the periodic
+  weight derivative of the total energy density.
+- Charged cells: `-qm.pbc_charged refuse` (default, error) | `background`: the convention already in every Coulomb term
+  (G = 0 dropped = uniform neutralising background; Ewald E_nn with -pi Q^2 / (2 eta^2 V)), as PySCF. No Makov-Payne or
+  other finite-size correction: the energy of a charged cell converges slowly with the cell size.
+
+### Agreement with PySCF (ctest qm_periodic_ks_amidogen_*, qm_periodic_ks_hydronium_*)
+
+| case | E curcuma (Eh) | E PySCF (Eh) | difference | <S^2> curcuma / PySCF |
+|---|---|---|---|---|
+| NH2 (-spin 1) 8 A, UHF | -55.5256484293 | -55.525648429335 | 3.5e-11 | 0.757742 / 0.757742 |
+| NH2 8 A, UKS-PBE (same grid) | -55.7559752887 | -55.755975288687 | -1.3e-11 | |
+| NH2 8 A, UKS-B3LYP (same grid) | -55.7997558301 | -55.799755830092 | -7.7e-12 | 0.752725 / 0.752725 |
+| H3O+ 8 A, RHF, background | -76.3518166727 | -76.351816672732 | 3.2e-11 | |
+
+OH (2Pi) was tried first and dropped: PySCF's UHF drifts along the degenerate pi pair (|g| 1.3e-6 after 300
+cycles, energy still moving by 9e-13 per cycle), so it is no reference.
+
+### FD gate (2.5e-4 A, ctest qm_periodic_fd_amidogen_*, qm_periodic_fd_hydronium_*)
+
+| case | max abs(analytic - FD) (Eh/A) | sum of the gradient |
+|---|---|---|
+| NH2 8 A, UHF | 4.2e-8 | 2e-15 |
+| NH2 8 A, UKS-PBE | 4.1e-8 | 4e-15 |
+| NH2 8 A, UKS-B3LYP | 4.1e-8 | 1e-14 |
+| H3O+ 8 A, RHF, background | 1.2e-7 | 1e-14 |
+
+Gate (1e-6 Eh/A) passed; ctest runs the UHF, UKS-PBE and H3O+ gates (B3LYP once by hand).
+
+### Memory incident (Nov 28, 2026): PySCF reference for the charged cell
+
+The first uncapped run of `scripts/qm_periodic_ks_pyscf_reference.py` with the charged H3O+ cell (8 A, def2-SVP,
+all electron) reached a 245 GB resident set and the kernel OOM killer ended the whole tmux session, including other
+agents. Cause, located afterwards under a cap: the SCF itself converges (H3O+ at 6 A: 0.8 s); the memory goes into
+PySCF's `SCF._finalize -> makov_payne_correction`, which PySCF runs for every charged cell and which evaluates the
+density on a uniform grid with the plane-wave cutoff of the all-electron basis (O 1s exponent 2266 Bohr^-2). At 6 A it
+still exceeded an 8 GB cap. The script now disables that post-analysis (it is printed only, not part of the energy;
+peak 0.4 GB afterwards) and every run of it is wrapped in
+`systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0`. Rule for further references: cap every PySCF or
+large curcuma run, estimate the dense tensors first (curcuma: naux x n^2 x 8 B for B plus n_cart^2 x n_aux_cart x 8 B
+during the setup), small cells first.
+
+### Bitwise gate (no cell, U1)
+
+Against the 2b93eb36 binary: closed-shell hf/b3lyp SCF lines 12/12 and `-dump_gradient` 8/8 identical (as before);
+open-shell molecular runs (NH2 and CH3 radical, `-spin 1`, hf/pbe/b3lyp, `-qm.ri off|jk`): `-dump_gradient` (energy to 17
+digits and gradient) md5-identical 12/12.
+
+### Not implemented / not tested (U1)
+
+ROHF; open-shell meta-GGA and double hybrids (refused as without a cell); charged cells with Kohn-Sham were not
+compared with PySCF (only charged RHF); spin contamination beyond comparing <S^2>; charged-cell convergence with the
+cell size; open-shell -opt/-md runs (only the FD gate).
