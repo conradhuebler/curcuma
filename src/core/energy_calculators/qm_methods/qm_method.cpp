@@ -114,6 +114,18 @@ bool QMMethod::refusePeriodicCell(const Mol& mol, const std::string& method, std
     return true;
 }
 
+bool QMMethod::updateCell(const Eigen::Matrix3d& cell_angstrom, std::string& why)
+{
+    if (!PBCUtils::isOrthorhombic(cell_angstrom)) {
+        why = "the periodic native QM accepts orthorhombic cells only";
+        return false;
+    }
+    const double edges[3] = { cell_angstrom(0, 0), cell_angstrom(1, 1), cell_angstrom(2, 2) };
+    if (!m_engine->updateCell(edges, why)) return false;
+    m_molecule.m_unit_cell = cell_angstrom;
+    return true;
+}
+
 bool QMMethod::setMolecule(const Mol& mol)
 {
     m_molecule = mol;

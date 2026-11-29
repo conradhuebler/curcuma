@@ -391,6 +391,12 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(pbc_charged, String, "refuse",
           "Periodic cell with a net charge (-charge != 0): refuse (default, error) | background (uniform neutralising background: the G = 0 term of every Coulomb interaction is dropped and the Ewald nuclear energy carries -pi Q^2/(2 eta^2 V), the convention of PySCF; the energy of a charged cell then converges slowly with the cell size and has no Makov-Payne correction).",
           "Periodic", {})
+    PARAM(pbc_virial, Bool, false,
+          "Periodic cell: compute and print the atomic virial Xi = -dE/d(eps) (diagonal of the orthorhombic strain, Eh) after the SCF (-compute_pressure and the barostats request it themselves). Semi-numerical: central differences of the integrals at the converged density (step pbc_virial_step) plus the analytic orbital term -Tr(W dS/d eps); 6 extra integral builds per call.",
+          "Periodic", {})
+    PARAM(pbc_virial_step, Double, 1.0e-4,
+          "Periodic cell: relative strain step of the semi-numerical virial (central difference; error ~ step^2).",
+          "Periodic", {})
     PARAM(pbc_precision, Double, 1.0e-14,
           "Periodic cell: cutoff of every lattice and reciprocal sum (Gaussian factors below it are dropped). 1e-14 changes the energy by < 1e-11 Eh against 1e-16 on the tested cells.",
           "Periodic", {})
@@ -431,6 +437,13 @@ public:
     void setPeriodicCell(const double edges_angstrom[3]);
     void clearPeriodicCell();
     bool isPeriodic() const { return m_pbc; }
+    /// V1 (Claude Generated, Nov 2026): atomic virial Xi = -dE/d(eps) of the periodic energy (Eh; diagonal of the
+    /// orthorhombic strain, off-diagonal elements 0 = not computed). setWantVirial(true): every Calculation() of a
+    /// converged periodic SCF computes it. updateCell: new edges (Angstrom), the next Calculation() rebuilds everything.
+    void setWantVirial(bool want) { m_pbc_want_virial = want; }
+    bool virialValid() const { return m_pbc && m_pbc_virial_valid; }
+    const Eigen::Matrix3d& virial() const { return m_pbc_virial; }
+    bool updateCell(const double edges_angstrom[3], std::string& why);
     /// True when the last Calculation() refused or failed the periodic setup (the message in periodicError()).
     bool periodicFailed() const { return m_pbc_failed; }
     const std::string& periodicError() const { return m_pbc_error; }
@@ -831,6 +844,13 @@ private:
     double m_pbc_omega = 0.0;                    ///< -qm.pbc_omega (0 = automatic)
     double m_pbc_precision = 1.0e-14;            ///< -qm.pbc_precision
     std::string m_pbc_charged = "refuse";        ///< -qm.pbc_charged refuse | background
+    bool m_pbc_virial_print = false;             ///< -qm.pbc_virial
+    double m_pbc_virial_step = 1.0e-4;           ///< -qm.pbc_virial_step
+    bool m_pbc_want_virial = false;              ///< V1: requested by EnergyCalculator::setWantVirial (pressure, barostat)
+    bool m_pbc_virial_valid = false;
+    Eigen::Matrix3d m_pbc_virial = Eigen::Matrix3d::Zero();
+    bool periodicVirial();                       ///< V1: Xi = -dE/d eps (diagonal) of the converged state
+    Matrix periodicEnergyWeightedDensity() const;
     std::shared_ptr<qmpbc::System> m_pbc_sys;    ///< periodic integrals of the current geometry
     mutable std::shared_ptr<qmpbc::PeriodicGridInfo> m_pbc_grid;  ///< K1: partition data of the periodic DFT grid
     mutable bool m_pbc_failed = false;

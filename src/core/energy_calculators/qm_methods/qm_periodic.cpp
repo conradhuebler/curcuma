@@ -1729,6 +1729,9 @@ void QMEngine::readPeriodicConfig(const json& config)
     if (config.contains("pbc_omega") && config["pbc_omega"].is_number()) m_pbc_omega = config["pbc_omega"].get<double>();
     if (config.contains("pbc_precision") && config["pbc_precision"].is_number())
         m_pbc_precision = config["pbc_precision"].get<double>();
+    if (config.contains("pbc_virial") && config["pbc_virial"].is_boolean()) m_pbc_virial_print = config["pbc_virial"].get<bool>();
+    if (config.contains("pbc_virial_step") && config["pbc_virial_step"].is_number())
+        m_pbc_virial_step = config["pbc_virial_step"].get<double>();
     if (config.contains("pbc_charged") && config["pbc_charged"].is_string()) {
         m_pbc_charged = config["pbc_charged"].get<std::string>();
         std::transform(m_pbc_charged.begin(), m_pbc_charged.end(), m_pbc_charged.begin(), ::tolower);
@@ -1866,15 +1869,7 @@ void QMEngine::periodicGradient()
     opt.precision = m_pbc_precision;
     opt.threads = std::max(1, m_threads);
     Matrix g;
-    // energy-weighted density: RHF D F D / 2, UHF/UKS sum_s sum_occ eps c c^T (U1, Nov 2026)
-    Matrix Wp;
-    if (m_open_shell) {
-        Wp = Matrix::Zero(m_nbf, m_nbf);
-        for (int i = 0; i < m_nalpha; ++i) Wp += m_energies(i) * (m_mo.col(i) * m_mo.col(i).transpose());
-        for (int i = 0; i < m_nbeta; ++i) Wp += m_energies_b(i) * (m_mo_b.col(i) * m_mo_b.col(i).transpose());
-    } else {
-        Wp = 0.5 * m_density * m_fock * m_density;
-    }
+    const Matrix Wp = periodicEnergyWeightedDensity();
     if (!m_pbc_sys || !why.empty()
         || !qmpbc::buildGradient(m_gto_basis, m_Q, aux, m_core_charges, pos, cell, opt, *m_pbc_sys, m_density, Wp, g, why,
                                  isKohnSham() ? m_xc.exact_exchange : 1.0, m_open_shell ? &m_density_a : nullptr,
@@ -1956,4 +1951,137 @@ bool QMEngine::periodicGridWeightGradient(const Vector& edens, Matrix& g, std::s
         return false;
     }
     return qmpbc::periodicWeightGradient(m_xc_grid, *m_pbc_grid, m_atomcount, edens, g, why, m_threads);
+}
+
+// energy-weighted density: RHF D F D / 2, UHF/UKS sum_s sum_occ eps c c^T (U1, Nov 2026)
+Matrix QMEngine::periodicEnergyWeightedDensity() const
+{
+    if (!m_open_shell) return 0.5 * m_density * m_fock * m_density;
+    Matrix W = Matrix::Zero(m_nbf, m_nbf);
+    for (int i = 0; i < m_nalpha; ++i) W += m_energies(i) * (m_mo.col(i) * m_mo.col(i).transpose());
+    for (int i = 0; i < m_nbeta; ++i) W += m_energies_b(i) * (m_mo_b.col(i) * m_mo_b.col(i).transpose());
+    return W;
+}
+
+bool QMEngine::updateCell(const double edges_angstrom[3], std::string& why)
+{
+    if (!m_pbc) {
+        why = "updateCell: no periodic cell";
+        return false;
+    }
+    for (int k = 0; k < 3; ++k) {
+        if (!(edges_angstrom[k] > 0.0)) {
+            why = "updateCell: edge lengths must be positive";
+            return false;
+        }
+        m_pbc_edges[k] = edges_angstrom[k] * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+    }
+    // everything that depends on the cell is rebuilt by the next InitialiseMolecule (integrals, grid, Bloch AOs);
+    // the converged density stays as the warm start of the next SCF
+    m_pbc_sys.reset();
+    m_integrals_ready = false;
+    m_scf_ready = false;
+    m_scf_converged = false;
+    m_pbc_virial_valid = false;
+    invalidateXC();
+    return true;
+}
+
+// V1 (Claude Generated, Nov 2026): atomic virial Xi_kk = -dE/d eps_kk of the converged periodic state.
+// Homogeneous strain of axis k: every coordinate x_k (atoms, basis centres, aux centres, the cell edge L_k) is scaled by
+// (1 + eps). The SCF energy is stationary in the orbitals under the orthonormality constraint, so
+//   dE/d eps = dE/d eps |_(D fixed in the AO basis)  -  Tr(W dS/d eps),
+// and the first term (every integral: S, T, V, the RI tensor with its metric, E_nn, Madelung constant, the XC grid with
+// its images and the Bloch AO values) is the central difference of E[D] at eps = +-h with the integrals rebuilt.
+// Semi-numerical on purpose: the analytic strain derivative of the erfc / reciprocal / fit / grid terms would be a
+// second copy of buildGradient with lattice-vector derivatives; this uses buildSystem as it stands (error ~ h^2).
+bool QMEngine::periodicVirial()
+{
+    m_pbc_virial_valid = false;
+    m_pbc_virial = Eigen::Matrix3d::Zero();
+    if (!m_pbc_sys) {
+        m_pbc_error = "no periodic system";
+        return false;
+    }
+    if (isKohnSham() && m_xc.needsTau()) {
+        m_pbc_error = "no virial for meta-GGAs";
+        return false;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const double h = m_pbc_virial_step;
+    const double kx = isKohnSham() ? m_xc.exact_exchange : 1.0;
+    const Matrix W = periodicEnergyWeightedDensity();
+    const Matrix pos0 = atomPositionsBohr();
+    qmpbc::Options opt;
+    opt.omega = m_pbc_sys->omega;
+    opt.precision = m_pbc_precision;
+    opt.threads = std::max(1, m_threads);
+    auto energyAt = [&](int axis, double s, double& E, Matrix& S, std::string& why) -> bool {
+        const double f = 1.0 + s;
+        Matrix pos = pos0;
+        pos.col(axis) *= f;
+        std::vector<GTO::Orbital> basis = m_gto_basis;
+        for (auto& o : basis) (axis == 0 ? o.x : axis == 1 ? o.y : o.z) *= f;
+        qmpbc::Cell cell;
+        for (int k = 0; k < 3; ++k) cell.L[k] = m_pbc_edges[k];
+        cell.L[axis] *= f;
+        std::vector<qmri::Shell> aux;
+        try {
+            aux = qmri::auxiliaryShells(qmri::parseTurbomoleBasis(qmri::resolveAuxBasisFile(m_ri_aux, "jk"), qmbasis::parseMaxZ(m_atoms)),
+                                        m_atoms, pos);
+        } catch (const std::exception& e) {
+            why = e.what();
+            return false;
+        }
+        qmpbc::System sys;
+        if (!qmpbc::buildSystem(basis, m_Q, aux, !m_cartesian_d, m_core_charges, pos, cell, opt, sys, why)) return false;
+        const Matrix H = sys.T + sys.V;
+        double e = sys.e_nn + m_density.cwiseProduct(H).sum();
+        if (m_open_shell) {
+            Matrix Ja, Ka, Jb, Kb;
+            qmpbc::buildJK(sys, m_density_a, Ja, Ka, opt.threads);
+            qmpbc::buildJK(sys, m_density_b, Jb, Kb, opt.threads);
+            e += 0.5 * m_density.cwiseProduct(Ja + Jb).sum()
+                - 0.5 * kx * (m_density_a.cwiseProduct(Ka).sum() + m_density_b.cwiseProduct(Kb).sum());
+        } else {
+            Matrix J, K;
+            qmpbc::buildJK(sys, m_density, J, K, opt.threads);
+            e += 0.5 * m_density.cwiseProduct(J).sum() - 0.25 * kx * m_density.cwiseProduct(K).sum();
+        }
+        if (isKohnSham()) {
+            qmgrid::MolecularGrid grid;
+            qmpbc::PeriodicGridInfo info;
+            if (!qmpbc::buildPeriodicGrid(m_atoms, pos, cell, m_grid_options, grid, info, why, opt.threads)) return false;
+            const qmgrid::AOEvaluator ao = qmpbc::blochEvaluator(basis, m_Q, pos, cell, info.R2);
+            if (m_open_shell) {
+                qmxc::XCResultSpin xs;
+                qmxc::buildVxcSpin(grid, ao, m_density_a, m_density_b, m_xc, m_xc_rho_threshold, opt.threads, xs);
+                e += xs.exc;
+            } else {
+                qmxc::XCResult xr;
+                qmxc::buildVxc(grid, ao, m_density, m_xc, m_xc_rho_threshold, opt.threads, xr);
+                e += xr.exc;
+            }
+        }
+        E = e;
+        S = sys.S;
+        return true;
+    };
+    for (int axis = 0; axis < 3; ++axis) {
+        double Ep, Em;
+        Matrix Sp, Sm;
+        std::string why;
+        if (!energyAt(axis, h, Ep, Sp, why) || !energyAt(axis, -h, Em, Sm, why)) {
+            m_pbc_error = "virial: " + why;
+            return false;
+        }
+        const double dEde = (Ep - Em) / (2.0 * h) - W.cwiseProduct(Sp - Sm).sum() / (2.0 * h);
+        m_pbc_virial(axis, axis) = -dEde;
+    }
+    m_pbc_virial_valid = true;
+    if (m_pbc_virial_print || CurcumaLogger::get_verbosity() >= 2)
+        CurcumaLogger::result(fmt::format("QM periodic virial Xi = -dE/d eps (Eh): xx {:.12e} yy {:.12e} zz {:.12e} "
+                                          "(strain step {:g}, {:.0f} ms)", m_pbc_virial(0, 0), m_pbc_virial(1, 1), m_pbc_virial(2, 2), h,
+                                          qmpbc::msSince(t0)));
+    return true;
 }

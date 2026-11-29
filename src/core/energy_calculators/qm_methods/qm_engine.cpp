@@ -897,6 +897,10 @@ double QMEngine::Calculation(bool gradient)
         }
     }
 
+    // QM_PERIODIC V1 (Nov 2026): virial of the converged periodic state (pressure, barostat, -qm.pbc_virial)
+    m_pbc_virial_valid = false;
+    if (m_pbc && m_scf_converged && (m_pbc_want_virial || m_pbc_virial_print) && !periodicVirial())
+        CurcumaLogger::error("QM periodic: virial failed: " + m_pbc_error);
     if (CurcumaLogger::get_verbosity() >= 1) {
         // RI label (WP7): a pure density functional only fits J (jk = J with the JKFIT aux); a hybrid with ri j fits
         // J and keeps the exact exchange; ri jk fits both, as HF.

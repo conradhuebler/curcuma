@@ -69,6 +69,8 @@ public:
 
     /// The native engine (Claude Generated, Nov 2026): the -hessian capability calls QMEngine::computeHessian on it.
     QMEngine* engine() const { return m_engine.get(); }
+    /// QM_PERIODIC V1 (Claude Generated, Nov 2026): new orthorhombic cell (Angstrom) for the barostat.
+    bool updateCell(const Eigen::Matrix3d& cell_angstrom, std::string& why);
 
     /**
      * @brief Refusal of a periodic cell (Claude Generated, Nov 2026, QM_PERIODIC stage P0).
