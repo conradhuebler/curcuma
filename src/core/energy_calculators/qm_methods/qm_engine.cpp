@@ -395,6 +395,7 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
         m_eri_max_memory_mb = config["eri_max_memory_mb"].get<double>();
     readRIConfig(config);  // WP10 -qm.ri* (qm_ri.cpp)
     readCosxConfig(config);  // Nov 2026 -qm.exchange_method / -qm.cosx_* (qm_cosx.cpp)
+    readPeriodicConfig(config);  // Nov 2026 -qm.pbc_* (qm_periodic.cpp)
     // stage 5b (Claude Generated, Nov 2026): open-shell reference
     if (config.contains("reference") && config["reference"].is_string()) {
         m_reference = config["reference"].get<std::string>();
@@ -532,6 +533,9 @@ bool QMEngine::InitialiseMolecule()
         CurcumaLogger::error(std::string("QM: one-electron integrals failed: ") + e.what());
         return false;
     }
+    // QM_PERIODIC P2 (Nov 2026): with a cell, S/T/V, E_nn and the fitted 3-index tensor are the Gamma-point
+    // periodic ones (qm_periodic.cpp); a failed setup is an error, never the molecular matrices.
+    if (m_pbc && !setupPeriodic()) return false;
     m_integrals_ready = true;
 
     if (CurcumaLogger::get_verbosity() >= 2) {
@@ -761,6 +765,9 @@ void QMEngine::resetForNewMolecule()
     m_scf_converged = false;
     invalidateXC();
     m_gpu_scf_state.reset();
+    m_pbc_sys.reset();  // QM_PERIODIC P2: the cell itself is set again by the wrapper (setPeriodicCell / clearPeriodicCell)
+    m_pbc_failed = false;
+    m_pbc_error.clear();
     m_warm_C = Matrix();
     m_warm_Ca = Matrix();  // stage 5b
     m_warm_Cb = Matrix();
@@ -819,6 +826,18 @@ double QMEngine::Calculation(bool gradient)
     }
     // -qm.scf_stability follow (Nov 2026): a geometry whose RHF -> UHF instability was followed stays unrestricted
     if (!m_open_shell && m_broken_symmetry_serial == m_geom_serial && m_reference == "auto") m_open_shell = true;
+    // QM_PERIODIC P2 (Nov 2026): the periodic path is closed-shell HF energy only; everything else is an error
+    if (m_pbc && !periodicRefusal(gradient)) {
+        m_total_energy = std::numeric_limits<double>::quiet_NaN();
+        m_scf_converged = false;
+        m_scf_ready = false;
+        if (gradient) {
+            m_gradient = Matrix::Zero(m_atomcount, 3);
+            m_gradient_failed = true;
+            m_gradient_error = m_pbc_error;
+        }
+        return m_total_energy;
+    }
 
     // --- HF: real closed-shell SCF (WP3) ---
     // Claude Generated (Oct 25 2026): an analytic gradient (or a correlated method, setTightOrbitals) needs the
@@ -863,7 +882,9 @@ double QMEngine::Calculation(bool gradient)
             m_gradient_failed = true;
             m_gradient_error = "QM: DFT grid could not be built -- no analytic gradient";
         } else if (m_scf_converged) {
-            if (m_open_shell)
+            if (m_pbc)
+                periodicGradient();  // QM_PERIODIC G1 (Nov 2026, qm_periodic.cpp)
+            else if (m_open_shell)
                 computeGradientUHF();  // stage 5b
             else
                 computeGradient();
@@ -876,6 +897,10 @@ double QMEngine::Calculation(bool gradient)
         }
     }
 
+    // QM_PERIODIC V1 (Nov 2026): virial of the converged periodic state (pressure, barostat, -qm.pbc_virial)
+    m_pbc_virial_valid = false;
+    if (m_pbc && m_scf_converged && (m_pbc_want_virial || m_pbc_virial_print) && !periodicVirial())
+        CurcumaLogger::error("QM periodic: virial failed: " + m_pbc_error);
     if (CurcumaLogger::get_verbosity() >= 1) {
         // RI label (WP7): a pure density functional only fits J (jk = J with the JKFIT aux); a hybrid with ri j fits
         // J and keeps the exact exchange; ri jk fits both, as HF.
@@ -886,6 +911,11 @@ double QMEngine::Calculation(bool gradient)
                                            : " RI-JK";
         // COSX (Nov 2026): the exchange of hf/hybrids comes from the seminumerical grid
         const std::string cosx_label = cosxActive() ? std::string(" COSX(") + m_cosx_opt.grid + (m_cosx_opt.fit_overlap ? ", fit)" : ", no fit)") : std::string();
+        // QM_PERIODIC P2 (Nov 2026): Gamma-point periodic RHF with density-fitted J/K (qm_periodic.cpp)
+        const std::string pbc_label = m_pbc ? fmt::format(" periodic Gamma RI-JK {:.4f} x {:.4f} x {:.4f} A (exxdiv ewald)",
+                                                          m_pbc_edges[0] / Length::ANGSTROM_TO_BOHR, m_pbc_edges[1] / Length::ANGSTROM_TO_BOHR,
+                                                          m_pbc_edges[2] / Length::ANGSTROM_TO_BOHR)
+                                            : std::string();
         // stage 5b: open shell names the reference and the spin occupation
         const std::string spin_label = m_open_shell
             ? fmt::format(" (unrestricted, n_alpha {}, n_beta {}{})", m_nalpha, m_nbeta,
@@ -893,11 +923,11 @@ double QMEngine::Calculation(bool gradient)
             : std::string();
         if (isKohnSham())
             CurcumaLogger::result(fmt::format("native QM -- {}{} {}/{}{} grid {} SCF {} ({} iterations){}",
-                m_open_shell ? "U" : "", scfLabel(m_functional), m_xc.label(), m_basis_name, std::string(ri_label) + cosx_label, m_grid_options.level,
+                m_open_shell ? "U" : "", scfLabel(m_functional), m_xc.label(), m_basis_name, std::string(ri_label) + cosx_label + pbc_label, m_grid_options.level,
                 m_scf_converged ? "converged" : "NOT converged", m_scf_iterations, spin_label));
         else
             CurcumaLogger::result(fmt::format("native QM -- {}HF/{}{} SCF {} ({} iterations){}",
-                m_open_shell ? "U" : "", m_basis_name, std::string(ri_label) + cosx_label, m_scf_converged ? "converged" : "NOT converged",
+                m_open_shell ? "U" : "", m_basis_name, std::string(ri_label) + cosx_label + pbc_label, m_scf_converged ? "converged" : "NOT converged",
                 m_scf_iterations, spin_label));
         if (m_scf_converged && CurcumaLogger::get_verbosity() >= 2) {
             CurcumaLogger::param("E_elec", fmt::format("{:.10f} Eh", m_e_elec));
@@ -926,7 +956,9 @@ Matrix QMEngine::atomPositionsBohr() const
 bool QMEngine::buildGrid(qmgrid::MolecularGrid& grid, std::string& why) const
 {
     const auto t0 = std::chrono::steady_clock::now();
-    if (!qmgrid::buildMolecularGrid(m_atoms, atomPositionsBohr(), m_grid_options, grid, why, m_threads)) return false;
+    if (m_pbc) {  // QM_PERIODIC K1 (Nov 2026): atomic grids of the home atoms, local fuzzy cells over the images
+        if (!periodicGrid(grid, why)) return false;
+    } else if (!qmgrid::buildMolecularGrid(m_atoms, atomPositionsBohr(), m_grid_options, grid, why, m_threads)) return false;
     if (CurcumaLogger::get_verbosity() >= 2) {
         CurcumaLogger::info(fmt::format("QM: DFT grid {} ({} radial x {} angular per atom, {} partition, radii {}): "
                                         "{} points in {:.1f} ms",
@@ -1382,6 +1414,7 @@ bool QMEngine::gpuGradientOneElectron(const qmint::EriGpuTables* tables, const s
 
 double QMEngine::calculateCoreRepulsionEnergy() const
 {
+    if (m_pbc && m_pbc_sys) return periodicNuclearRepulsion();  // QM_PERIODIC P2: Ewald sum (qm_periodic.cpp)
     // E_nn = sum_{i<j} Z_i * Z_j / R_ij  in atomic units (Hartree).
     // m_core_charges: Z, or Z - n_core for an atom with an ECP (Nov 2026); m_geometry is in Angstrom.
     double e_nn = 0.0;

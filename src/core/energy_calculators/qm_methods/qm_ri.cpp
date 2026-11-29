@@ -7547,7 +7547,8 @@ void QMEngine::riReport() const
     m_ri_builds = 0;
 }
 
-bool QMEngine::riActive() const { return m_ri_mode == "j" || m_ri_mode == "jk"; }
+// QM_PERIODIC P2 (Nov 2026): with a cell the periodic path does its own fit (periodicBuildJK); no molecular RI setup
+bool QMEngine::riActive() const { return !m_pbc && (m_ri_mode == "j" || m_ri_mode == "jk"); }
 
 // Mixed precision (Claude Generated, Oct 2026). Stage 1: FP32 tensor, FP32 GEMM/SYRK (fast, noisy: ||dP|| stalls near
 // 1e-5 for benzene). Stage 2: the same FP32 tensor with FP64 arithmetic (a smooth map) plus the correction
@@ -7789,6 +7790,10 @@ void QMEngine::riDump(const std::string& prefix) const
 // no time for HF; it is the Coulomb part a pure functional would need). RI-JK: both from the fit.
 void QMEngine::buildJK(const Matrix& P, Matrix& J, Matrix& K) const
 {
+    if (m_pbc) {  // QM_PERIODIC P2 (Nov 2026): Gamma-point periodic RI-JK (qm_periodic.cpp)
+        periodicBuildJK(P, J, K);
+        return;
+    }
     if (cosxActive()) {  // Nov 2026: seminumerical exchange, J from RI-J or the exact CPU path (qm_cosx.cpp)
         buildJKCosx(P, J, K, true);
         return;

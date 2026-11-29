@@ -53,6 +53,8 @@ public:
     json getParameters() const override { return json{}; }
     /// WP10: -qm.ri j|jk has an RI gradient since Oct 2026; a gradient that cannot be formed is an error.
     bool hasError() const override { return m_has_error; }
+    /// QM_PERIODIC G1 (Nov 2026): true with a cell (Gamma-point periodic hf); SimpleMD then wraps and drops 3 DOF.
+    bool hasPeriodicEnergy() const override { return m_engine->isPeriodic(); }
     std::string getErrorMessage() const override { return m_error_message; }
 
     json getEnergyDecomposition() const override;
@@ -67,6 +69,18 @@ public:
 
     /// The native engine (Claude Generated, Nov 2026): the -hessian capability calls QMEngine::computeHessian on it.
     QMEngine* engine() const { return m_engine.get(); }
+    /// QM_PERIODIC V1 (Claude Generated, Nov 2026): new orthorhombic cell (Angstrom) for the barostat.
+    bool updateCell(const Eigen::Matrix3d& cell_angstrom, std::string& why);
+
+    /**
+     * @brief Refusal of a periodic cell (Claude Generated, Nov 2026, QM_PERIODIC stage P0).
+     *
+     * The native ab-initio engine has no lattice sums: a Mol with a unit cell (m_has_pbc) would silently give the
+     * vacuum energy of the cell contents. Every native QM wrapper (hf, lda/pbe/b3lyp/tpss/scan, hf-3c, mp2/ri-mp2,
+     * lmp2, ccsd, double hybrids) calls this first in setMolecule().
+     * @return true (and the error text in `why`, also logged) when the molecule carries a cell
+     */
+    static bool refusePeriodicCell(const Mol& mol, const std::string& method, std::string& why);
 
 private:
     std::unique_ptr<QMEngine> m_engine;

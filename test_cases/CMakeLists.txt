@@ -1347,6 +1347,7 @@ add_subdirectory(qm_hessian)
 add_subdirectory(qm_gpu)
 # Native HF with density fitting (RI-J / RI-JK, WP10) vs PySCF + ORCA. Oct 2026.
 add_subdirectory(qm_ri)
+add_subdirectory(qm_periodic)  # Claude Generated (Nov 2026): Gamma-point periodic HF vs PySCF (QM_PERIODIC P2)
 add_subdirectory(qm_ri_kernel)  # Claude Generated (Nov 2026): -qm.ri_kernel blocked vs classic (CPU RI-JK J/K loop order)
 add_subdirectory(qm_ri_sparse)  # Claude Generated (Nov 2026): -qm.ri_sparse_threshold, sparse fitted RI-JK tensor vs dense
 add_subdirectory(qm_ri_occk)  # Claude Generated (Nov 2026): -qm.ri_occ_threshold, occ-RI-K (INACTIVE experiment, default off)

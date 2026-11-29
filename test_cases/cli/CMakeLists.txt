@@ -359,6 +359,7 @@ add_cli_test(errors 03_permission_denied)
 add_cli_test(errors 04_typo_method)
 add_cli_test(errors 05_method_not_compiled)
 add_cli_test(errors 06_list_methods)
+add_cli_test(errors 07_qm_periodic_refused)     # native QM + unitcell = error, never the vacuum energy (Nov 2026)
 
 # =============================================================================
 # SQM Method Validation Tests

@@ -54,6 +54,10 @@ class RIJK;  // qm_ri.h (WP10 density fitting)
 namespace qmcosx {
 class SeminumericalExchange;  // qm_cosx.h (COSX, Nov 2026)
 }
+namespace qmpbc {
+struct System;  // qm_periodic.h (Gamma-point periodic RHF, Nov 2026)
+struct PeriodicGridInfo;
+}
 namespace qmint {
 class QMGpuRI;  // qm_gpu_ri_backend.h
 struct MP2Options;  // WP11, qm_mp2.h
@@ -386,6 +390,25 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(cartesian_d, Bool, false,
           "Use cartesian functions (true: 6d, 10f, 15g) instead of spherical ones (false: 5d, 7f, 9g, the ORCA/PySCF def2 default).",
           "Basis", {})
+    // Claude Generated (Nov 2026, QM_PERIODIC P2): Gamma-point periodic RHF, implementation in qm_periodic.cpp
+    PARAM(pbc_omega, Double, 0.0,
+          "Periodic cell (unitcell in the input; hf, lda, pbe, b3lyp): Ewald split omega (Bohr^-1) of the periodic Coulomb kernel (real-space erfc lattice sums + reciprocal erf part, G = 0 removed). 0 = automatic, 1.7 (n_aux/V^2)^(1/6) clamped to [0.1, 1]. Only a speed knob: the energy does not depend on it (checked to 1e-10 Eh for 0.2..1.0); larger = shorter real-space sums, more G vectors.",
+          "Periodic", {})
+    PARAM(pbc_charged, String, "refuse",
+          "Periodic cell with a net charge (-charge != 0): refuse (default, error) | background (uniform neutralising background: the G = 0 term of every Coulomb interaction is dropped and the Ewald nuclear energy carries -pi Q^2/(2 eta^2 V), the convention of PySCF; the energy of a charged cell then converges slowly with the cell size and has no Makov-Payne correction).",
+          "Periodic", {})
+    PARAM(pbc_storage, String, "auto",
+          "Periodic cell: storage of the fitted 3-index tensor. dense (naux x n^2, plus the cartesian setup tensors) | packed (block-built packed lower triangle, about half of B and none of the setup tensors; exact, same quantities) | auto (dense when the estimated dense peak fits below -qm.ri_max_memory_mb, else packed).",
+          "Periodic", {})
+    PARAM(pbc_virial, Bool, false,
+          "Periodic cell: compute and print the atomic virial Xi = -dE/d(eps) (diagonal of the orthorhombic strain, Eh) after the SCF (-compute_pressure and the barostats request it themselves). Semi-numerical: central differences of the integrals at the converged density (step pbc_virial_step) plus the analytic orbital term -Tr(W dS/d eps); 6 extra integral builds per call.",
+          "Periodic", {})
+    PARAM(pbc_virial_step, Double, 1.0e-4,
+          "Periodic cell: relative strain step of the semi-numerical virial (central difference; error ~ step^2).",
+          "Periodic", {})
+    PARAM(pbc_precision, Double, 1.0e-14,
+          "Periodic cell: cutoff of every lattice and reciprocal sum (Gaussian factors below it are dropped). 1e-14 changes the energy by < 1e-11 Eh against 1e-16 on the tested cells.",
+          "Periodic", {})
 END_PARAMETER_DEFINITION
 
 /**
@@ -417,6 +440,22 @@ public:
     /// orbitals). Call before InitialiseMolecule(Mol) when the object is reused for a
     /// DIFFERENT molecule -- InitialiseMolecule() alone keeps cached integrals.
     void resetForNewMolecule();
+    /// QM_PERIODIC P2 (Claude Generated, Nov 2026): orthorhombic cell, edge lengths in Angstrom: the next
+    /// InitialiseMolecule builds the Gamma-point periodic integrals (qm_periodic.cpp; closed-shell HF, RI-JK with the
+    /// JKFIT aux, exxdiv ewald; gradient since G1). clearPeriodicCell(): molecular (default). Call before InitialiseMolecule(Mol).
+    void setPeriodicCell(const double edges_angstrom[3]);
+    void clearPeriodicCell();
+    bool isPeriodic() const { return m_pbc; }
+    /// V1 (Claude Generated, Nov 2026): atomic virial Xi = -dE/d(eps) of the periodic energy (Eh; diagonal of the
+    /// orthorhombic strain, off-diagonal elements 0 = not computed). setWantVirial(true): every Calculation() of a
+    /// converged periodic SCF computes it. updateCell: new edges (Angstrom), the next Calculation() rebuilds everything.
+    void setWantVirial(bool want) { m_pbc_want_virial = want; }
+    bool virialValid() const { return m_pbc && m_pbc_virial_valid; }
+    const Eigen::Matrix3d& virial() const { return m_pbc_virial; }
+    bool updateCell(const double edges_angstrom[3], std::string& why);
+    /// True when the last Calculation() refused or failed the periodic setup (the message in periodicError()).
+    bool periodicFailed() const { return m_pbc_failed; }
+    const std::string& periodicError() const { return m_pbc_error; }
     /// True if the last SCF started from the previous geometry's orbitals.
     bool lastScfWarmStarted() const { return m_last_warm_start; }
     /// Correlated methods (Claude Generated, Oct 25 2026): every SCF of this engine converges with
@@ -426,6 +465,7 @@ public:
     /// Analytic nuclear gradient: closed-shell HF (WP8, Sep 2026) and Kohn-Sham lda/pbe/b3lyp (WP8 DFT, Oct 2026:
     /// HF-like terms with a_x-weighted exchange + XC basis part + optional grid response, -qm.grid_response).
     /// HF and every Kohn-Sham functional incl. the meta-GGAs tpss/scan (WP11 stage 2, Oct 2026).
+    // QM_PERIODIC G1 (Nov 2026): with a cell the periodic RHF gradient (hf only)
     bool hasGradient() const override { return m_functional == QMFunctional::HF || isKohnSham(); }
     /// True for a Kohn-Sham functional (WP5: lda, WP6: pbe, WP7: b3lyp). Claude Generated (Oct 2026).
     bool isKohnSham() const { return m_xc.hasXC(); }
@@ -807,6 +847,36 @@ private:
     std::string m_gpu_ri = "auto";
     mutable std::string m_ri_file;
     mutable std::shared_ptr<qmri::RIJK> m_ri;
+    // QM_PERIODIC P2 (Claude Generated, Nov 2026), qm_periodic.cpp
+    bool m_pbc = false;                          ///< a cell was set (setPeriodicCell)
+    double m_pbc_edges[3] = { 0.0, 0.0, 0.0 };   ///< Bohr
+    double m_pbc_omega = 0.0;                    ///< -qm.pbc_omega (0 = automatic)
+    double m_pbc_precision = 1.0e-14;            ///< -qm.pbc_precision
+    std::string m_pbc_charged = "refuse";        ///< -qm.pbc_charged refuse | background
+    bool m_pbc_virial_print = false;             ///< -qm.pbc_virial
+    std::string m_pbc_storage = "auto";          ///< -qm.pbc_storage auto|dense|packed
+    bool m_pbc_packed = false;                   ///< T1: the current periodic system is packed
+    double m_pbc_virial_step = 1.0e-4;           ///< -qm.pbc_virial_step
+    bool m_pbc_want_virial = false;              ///< V1: requested by EnergyCalculator::setWantVirial (pressure, barostat)
+    bool m_pbc_virial_valid = false;
+    Eigen::Matrix3d m_pbc_virial = Eigen::Matrix3d::Zero();
+    bool periodicVirial();                       ///< V1: Xi = -dE/d eps (diagonal) of the converged state
+    Matrix periodicEnergyWeightedDensity() const;
+    std::shared_ptr<qmpbc::System> m_pbc_sys;    ///< periodic integrals of the current geometry
+    mutable std::shared_ptr<qmpbc::PeriodicGridInfo> m_pbc_grid;  ///< K1: partition data of the periodic DFT grid
+    mutable bool m_pbc_failed = false;
+    mutable std::string m_pbc_error;
+    mutable long m_pbc_builds = 0;
+    mutable double m_pbc_build_ms = 0.0;
+    void readPeriodicConfig(const json& config);
+    bool setupPeriodic();                                              ///< InitialiseMolecule with a cell
+    bool periodicRefusal(bool gradient);                               ///< Calculation: what the periodic path cannot do
+    void periodicBuildJK(const Matrix& P, Matrix& J, Matrix& K) const;
+    double periodicNuclearRepulsion() const;                           ///< Ewald E_nn of the cell
+    void periodicGradient();                                           ///< m_gradient (Eh/Bohr) of the periodic RHF
+    bool periodicGrid(qmgrid::MolecularGrid& grid, std::string& why) const;          ///< K1 periodic DFT grid
+    qmgrid::AOEvaluator periodicAOEvaluator() const;                                  ///< K1 Bloch AO values
+    bool periodicGridWeightGradient(const Vector& edens, Matrix& g, std::string& why) const;  ///< K2
     mutable bool m_ri_failed = false;
     mutable double m_ri_build_ms = 0.0;
     mutable long m_ri_builds = 0;

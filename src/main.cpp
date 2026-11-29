@@ -1870,7 +1870,14 @@ int executeSimpleMD(const json& controller, int argc, char** argv) {
     }
     md->start();
     md->processBakFiles();
+    // Claude Generated (Nov 2026, QM_PERIODIC G1): a run stopped by a failed energy/gradient (EnergyCalculator error,
+    // NaN/Inf) printed "Simulation got unstable" and still ended with exit code 0.
+    const bool unstable = md->stopReason() == SimpleMD::StopReason::Unstable;
     delete md;
+    if (unstable) {
+        CurcumaLogger::error("MD aborted: the energy calculation failed or the simulation became unstable (see above)");
+        return 1;
+    }
     return 0;
 }
 

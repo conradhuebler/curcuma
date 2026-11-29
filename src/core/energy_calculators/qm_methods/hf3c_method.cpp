@@ -65,6 +65,10 @@ bool HF3CMethod::setMolecule(const Mol& mol)
     m_molecule = mol;
     m_calculation_done = false;
     m_error = false;
+    if (QMMethod::refusePeriodicCell(mol, "hf-3c", m_run_message)) {  // QM_PERIODIC P0 (Nov 2026)
+        m_error = true;
+        return false;
+    }
     if (!gcp::supports(mol.m_atoms)) {
         CurcumaLogger::error("hf-3c: only H-Rn (Z <= 86) are supported (MINIX basis, MINIX-ECP, gCP/SRB tables); "
                              "closed shell only");
