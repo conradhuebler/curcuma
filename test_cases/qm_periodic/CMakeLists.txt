@@ -10,6 +10,7 @@
 #   U1: amidogen_c8_* (NH2, -spin 1: UHF, UKS-PBE, UKS-B3LYP, also <S^2>) and hydronium_c8_hf_charged
 #       (H3O+, -qm.pbc_charged background) in qm_periodic_ks_* and qm_periodic_fd_*
 #   qm_periodic_virial_*     V1: cell-scaling FD of the virial (fd_virial_qm_periodic.py), 1e-6 Eh
+#   qm_periodic_npt_smoke_*  V1: 2 fs Berendsen NPT of water in the 8 A cell (hf, b3lyp): runs, pressure, volume moves
 #   qm_periodic_fd_<case>    G1: -dump_gradient vs central differences of -sp energies (2.5e-4 A), 1e-6 Eh/A (fd_qm_periodic.py)
 # Run:  ctest -L qm_periodic --output-on-failure
 add_executable(test_qm_periodic test_qm_periodic.cpp)
@@ -58,6 +59,11 @@ if(Python3_Interpreter_FOUND)
         --case amidogen_c8_uhf "--extra=-threads 4")
     set_tests_properties(qm_periodic_virial_water_c8_hf qm_periodic_virial_ammonia_pbe qm_periodic_virial_amidogen_uhf
         PROPERTIES TIMEOUT 3000 LABELS "qm_periodic")
+    foreach(_m hf b3lyp)
+        add_test(NAME qm_periodic_npt_smoke_${_m} COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/npt_smoke_qm_periodic.py
+            --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json --method ${_m})
+        set_tests_properties(qm_periodic_npt_smoke_${_m} PROPERTIES TIMEOUT 3000 LABELS "qm_periodic")
+    endforeach()
     foreach(_case water_c8 ammonia_ortho water_dimer_ortho)
         add_test(NAME qm_periodic_fd_${_case} COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fd_qm_periodic.py
             --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json --case ${_case} "--extra=-threads 4")

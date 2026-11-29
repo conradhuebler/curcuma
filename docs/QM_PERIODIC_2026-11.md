@@ -355,3 +355,54 @@ digits and gradient) md5-identical 12/12.
 ROHF; open-shell meta-GGA and double hybrids (refused as without a cell); charged cells with Kohn-Sham were not
 compared with PySCF (only charged RHF); spin contamination beyond comparing <S^2>; charged-cell convergence with the
 cell size; open-shell -opt/-md runs (only the FD gate).
+
+## V1 virial, pressure and barostats (2026-11-29, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+`QMEngine::periodicVirial` gives Xi = -dE/d eps for the diagonal strains of the orthorhombic cell (the off-diagonal
+elements are 0 = not computed: a shear makes the cell triclinic, which the integrals refuse). Method, **semi-numerical**:
+the SCF energy is stationary in the orbitals under the orthonormality constraint, so
+dE/d eps = dE/d eps|_(D fixed in the AO basis) - Tr(W dS/d eps); the first term is the central difference of E[D] with
+every integral rebuilt at eps = +-h (`-qm.pbc_virial_step`, default 1e-4): S, T, V, the RI tensor and metric, E_nn,
+the Madelung constant, the periodic XC grid with its images and the Bloch AO values; W as in the gradient. Six extra
+integral builds per call (water dimer cell: about 13 s of the 20 s of an NPT step at 8 threads). An analytic strain
+derivative was not written: it would be a second copy of `buildGradient` with lattice-vector derivatives of every
+kernel; the semi-numerical form uses `buildSystem` as it is and its error falls with h^2.
+
+- `-qm.pbc_virial true` computes and prints it after the SCF; `-compute_pressure` and `-barostat berendsen|crescale`
+  ask for it through `EnergyCalculator::setWantVirial` and change the cell through `setUnitCell` -> `QMMethod::updateCell`
+  (dynamic_cast on the core class `QMMethod`, the plugin ABI is unchanged). Meta-GGAs have no virial (refused).
+
+### Cell-scaling FD gate (test_cases/qm_periodic/fd_virial_qm_periodic.py, ctest qm_periodic_virial_*)
+
+Each axis strained by (1 +- 2e-4) (cell edge and every coordinate of that axis), SCF energies at 17 digits, and the
+isotropic strain (all axes, compared with -trace(Xi)):
+
+| case | max abs(FD + Xi) (Eh) | of which isotropic |
+|---|---|---|
+| water 8 A, HF | 1.6e-7 | 1.6e-7 (axes <= 3.6e-8) |
+| water dimer 5.0 x 5.5 x 6.0 A, HF | 3.9e-7 | 3.9e-7 |
+| water 8 A, B3LYP | 1.6e-7 | 1.6e-7 |
+| ammonia, PBE | 2.2e-7 | 2.2e-7 |
+| NH2, UHF | 1.5e-7 | 1.5e-7 |
+| NH2, UKS-B3LYP | 1.5e-7 | 1.5e-7 |
+| H3O+, RHF, background | 2.2e-7 | 2.2e-7 |
+
+Gate (1e-6 Eh) passed. The isotropic difference is the largest because the isotropic FD carries the cross terms of
+all three axes at O(h^2) (FD side; the per-axis differences are 4e-8 and less on water).
+
+### NPT smoke runs (Berendsen, tau_p 50 fs, pcoupl every 10 steps, dt 0.5 fs, 5 fs, water dimer cell, 8 threads)
+
+| method | wall | P range (bar) | V 0 -> 5 fs (A^3) |
+|---|---|---|---|
+| HF | 209 s | -6170 .. 16074 | 165.000 -> 164.141 |
+| B3LYP | 547 s | 2783 .. 19443 | 165.000 -> 167.066 |
+
+Runs without error; two molecules in 165 A^3 give the large instantaneous pressures of a tiny cell, no physics is
+claimed. ctest `qm_periodic_npt_smoke_{hf,b3lyp}`: 2 fs of water in the 8 A cell with pcoupl every step, exit 0 and a
+moving volume.
+
+### Not tested (V1)
+
+Off-diagonal virial (not computed); crescale beyond the smoke test; NPT equilibration or density of a real water box
+(cost: about 7 integral builds per step); the virial of a charged cell carries no finite-size correction; the
+virial-step error above h = 1e-4 was not mapped.
