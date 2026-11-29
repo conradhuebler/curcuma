@@ -166,8 +166,8 @@ Kernel test `qm_periodic_kernels` (`test_qm_periodic.cpp`): vacuum S, T, V, (P|Q
 
 Water in the 6 A cell: E(1x1x1) = -75.978342558658, E(2x2x2)/8 = -75.963804575989 Eh (PySCF and curcuma agree on both,
 table above): 1.45e-2 Eh per molecule. The Gamma-point energy of a 6 A cell is far from the k-converged limit (exchange
-finite-size error with exxdiv ewald, Bloch dispersion); a 3x3x3 supercell was not run (curcuma's dense tensors would
-need about 25 GB). Gamma-point results of small cells are therefore model numbers, not crystal energies.
+finite-size error with exxdiv ewald, Bloch dispersion). Gamma-point results of small cells are therefore model
+numbers, not crystal energies; 3x3x3 (T1) and the k-mesh convergence with extrapolation are in section K.
 
 ### Cost (one machine, 8 threads, shared with another campaign: indicative only)
 
@@ -469,3 +469,94 @@ lifted (closed shell only, as without a cell; the -d4 names still refuse a cell)
 
 PySCF xc `MGGA_X_TPSS,MGGA_C_TPSS` / `MGGA_X_SCAN,MGGA_C_SCAN`. Not tested: open-shell meta-GGA (refused), SCAN on
 coarse grids (SCAN needs fine grids, molecular WP11), tau of image functions far outside the cell beyond these cells.
+
+## K physical numbers: grid and k-point convergence (2026-11-29, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+A study, no new code. Scripts in the session scratchpad (not in the repository): curcuma runs with
+`-qm.scf_threshold 1e-9`, PySCF 2.14.0 `KRHF`/`KRKS` with GDF (curcuma's def2-universal-JKFIT), exxdiv ewald, def2-SVP,
+every PySCF run under `systemd-run --user --scope -p MemoryMax=32G -p MemorySwapMax=0` (peak RSS <= 3.9 GB).
+
+### (a) Grid convergence of the periodic KS energy
+
+Energy error per atom (Eh) against 150 x 974 (unpruned, Becke partition, Treutler radial grid), the periodic cell
+(water 8 A, ammonia orthorhombic cell of `reference_ks.json`) next to the same geometry without a cell:
+
+| system | method | sg0 | sg1 | sg2 | sg3 | 99x974 | E(150x974) (Eh) |
+|---|---|---|---|---|---|---|---|
+| water 8 A, cell | pbe | -1.9e-04 | 8.3e-07 | -5.5e-08 | -4.3e-09 | 6.7e-11 | -76.2722981070 |
+| water, no cell | pbe | -1.9e-04 | 8.3e-07 | -5.5e-08 | -4.3e-09 | 6.7e-11 | -76.2719707008 |
+| water 8 A, cell | b3lyp | -5.9e-05 | 6.7e-07 | -5.9e-08 | -2.6e-09 | -1.0e-10 | -76.3227313210 |
+| water, no cell | b3lyp | -5.9e-05 | 6.7e-07 | -6.0e-08 | -2.4e-09 | 1.0e-10 | -76.3209754280 |
+| water 8 A, cell | scan | 1.7e-03 | -7.0e-04 | 2.9e-04 | 5.6e-06 | 6.0e-06 | -76.3276998053 |
+| water, no cell | scan | 1.7e-03 | -7.0e-04 | 2.9e-04 | 5.5e-06 | 5.9e-06 | -76.3273507691 |
+| ammonia, cell | pbe | 9.6e-05 | 1.1e-06 | 8.3e-09 | 4.0e-10 | 1.0e-09 | -56.4315282690 |
+| ammonia, no cell | pbe | 9.5e-05 | 1.1e-06 | 1.8e-09 | -1.1e-09 | 2.5e-11 | -56.4325773020 |
+| ammonia, cell | b3lyp | 1.9e-05 | 8.6e-07 | 2.2e-08 | 4.5e-09 | 6.5e-09 | -56.4762198498 |
+| ammonia, no cell | b3lyp | 1.9e-05 | 8.5e-07 | 1.2e-08 | -8.8e-10 | 0.0 | -56.4728062918 |
+| ammonia, cell | scan | -1.2e-03 | -2.8e-04 | -1.6e-04 | 2.0e-05 | 2.1e-05 | -56.4783663241 |
+| ammonia, no cell | scan | -1.2e-03 | -2.8e-04 | -1.6e-04 | 2.0e-05 | 2.1e-05 | -56.4792903529 |
+
+Points (water / ammonia cell): sg0 11730 / 15640, sg1 29100 / 38800, sg2 67950 / 90600, sg3 175230 / 233640,
+99x974 289278 / 385704, 150x974 438300 / 584400. Findings:
+
+- The periodic partition (home grids, quintic switch over images) adds no grid error of its own: the cell and no-cell
+  errors agree to 1e-8 Eh/atom for pbe/b3lyp on every grid. The cell minus no-cell difference (-3.3e-4 Eh for water
+  pbe) is the physical image interaction, constant from sg1 on.
+- pbe/b3lyp: sg1 gives about 1e-6 Eh/atom, sg2 1e-7, sg3 1e-8 (energy). SCAN: not converged below sg3 (2e-5 Eh/atom
+  even between 99x974 and 150x974, radial), as for molecules (WP11); use at least sg3 and quote the radial grid.
+- Sum of weights minus cell volume (water): 87.8 (sg0), 14.2 (sg1), 11.0 (sg2), 1.4 (sg3), -0.01 (99x974), 0.12
+  (150x974) Bohr^3 of 3455 Bohr^3; it integrates the volume, not the density, and does not show in the energy.
+- Euler-Maclaurin radial grid (water pbe, cell): sg1 8.4e-7, sg2 -6.6e-8, sg3 -5.8e-9 Eh/atom against its own
+  150x974 (-76.2722981068, 2e-10 from Treutler); same convergence.
+- `-qm.grid_partition stratmann` is refused with a cell (only becke is implemented for the periodic grid).
+
+### (b) k-point convergence: Gamma supercells and k-meshes
+
+Bloch equivalence (a Gamma-centred n x n x n k-mesh of the cell equals the Gamma point of the n x n x n supercell)
+was checked between curcuma supercells and PySCF k-meshes: water 6 A n = 2, 3 (<= 1e-10 Eh, T1) and methane 5 A
+n = 2 (-40.17495851083 vs -40.1749585108) and n = 3 (curcuma 135 atoms packed, -40.1709479794 vs -40.1709479793,
+7e-11 Eh; 1224 s on 8 threads, 9.25 GB peak). So the k-mesh numbers below are also curcuma's supercell numbers.
+
+Cells: water in a 6 A cube (0.14 g/cm3), methane in a 5 A cube (C-H 1.0896 A, 0.21 g/cm3), one molecule per cell;
+model cells for convergence, not crystal structures. E per molecule (Eh):
+
+| cell, method | n = 1 | n = 2 | n = 3 | n = 4 | E(inf) | error n = 1 / 2 / 3 / 4 |
+|---|---|---|---|---|---|---|
+| water, HF | -75.9783425587 | -75.9638045759 | -75.9623288080 | -75.9619696353 | -75.9617075 | -1.7e-2 / -2.1e-3 / -6.2e-4 / -2.6e-4 |
+| methane, HF | -40.2055494228 | -40.1749585108 | -40.1709479793 | -40.1699583705 | -40.169236 (2e-5) | -3.6e-2 / -5.7e-3 / -1.7e-3 / -7.2e-4 |
+| water, B3LYP | -76.3619741026 | -76.3592134856 | -76.3589156782 | -76.3588431495 | -76.3587902 | -3.2e-3 / -4.2e-4 / -1.3e-4 / -5.3e-5 |
+| water, PBE | -76.2724205117 | -76.2726271982 | -76.2726273445 | -76.2726273451 | -76.2726273451 | 2.1e-4 / 1.5e-7 / 6e-10 / 0 |
+| methane, PBE | -40.4062432979 | -40.4149181737 | -40.4149848646 | -40.4149854596 | -40.414985460 | 8.6e-3 / 6.7e-5 / 6e-7 / 0 |
+
+(KS rows: PySCF's own Becke grid level 3, so the KS energies are not curcuma's grid; only the k dependence is used.)
+
+- Semilocal DFT converges exponentially with n (density matrix of an insulator): n = 2 to 1e-4 Eh, n = 3 to 1e-6 Eh.
+- With exact exchange (exxdiv ewald) the residual is algebraic, E(n) - E(inf) = A / n^3 = A / N_k: the ratio
+  (E2 - E3)/(E3 - E4) is 4.108 for water HF (n^-3 gives 4.108), 4.053 for methane HF, 4.106 for water B3LYP. The
+  B3LYP error is 0.19 of the HF error: the exchange share (0.20). Gamma energies lie below the limit.
+- Extrapolation E(inf) = E3 + (E3 - E2) * 27^-1/(8^-1 - 27^-1) from n = 2 and 3 alone reproduces the 3-4 extrapolation
+  to 1e-7 Eh (water HF), 6e-8 (water B3LYP) and 2.3e-5 Eh (methane HF; a free exponent fit gives p = 2.96 and moves
+  E(inf) by 1.4e-5). Error estimate of E(inf) per molecule: 1e-7 (water) to 2e-5 Eh (methane).
+
+### Feasibility of true k-point sampling and recommendation (not implemented)
+
+What it would take on top of the Gamma code: complex Bloch sums of S, T, V and the 3-index tensor per k pair (phase
+e^{ik.T} on the existing image sums, G -> G + k - k' in the reciprocal part, one fit metric per q = k - k'), a
+complex SCF loop per k (Hermitian eigenproblems, DIIS, shared occupation; insulators only, metals need smearing), the
+exxdiv term unchanged, complex Bloch AOs on the grid for KS (cost x N_k), and then the complex gradient and virial.
+None of the real-matrix SCF code (`qm_scf.cpp`, `qm_uscf.cpp`) carries over; it is a separate loop like the UHF one.
+Rough size: energy HF+KS comparable to P2 + K1 together, the gradient about as much again. Exact gate available:
+own k-mesh vs own Gamma supercell to 1e-10 Eh, plus PySCF KRHF/KRKS.
+
+Cost per SCF for N_k = n^3: k-points need N_k^2 naux n_bf^2 complex numbers and N_k^2 naux n_bf^3 for K; the Gamma
+supercell needs (packed, column compaction) about N_k^2 naux n_bf^2 real numbers but N_k^4 naux n_bf^3 for the
+unscreened K. Measured at n = 3: curcuma packed supercell 133 s / 2.65 GB (water, 16 threads), 1224 s / 9.25 GB
+(methane, 8 threads), PySCF KRHF 35 s / 1.2 GB and 54 s / 1.5 GB (8 threads, other loads possible).
+
+Recommendation (for the operator to decide): do not implement k-points now. For the systems this code targets
+(molecular crystals and liquid boxes, insulators) semilocal DFT is converged at n = 2-3 supercells and HF/hybrids
+are extrapolated from n = 2, 3 to 1e-7-2e-5 Eh per molecule with the A/N_k law shown above; a molecular-crystal unit
+cell of 10-15 A with Z = 4 is already near n = 2-3 of these model cells. The next cost limit is the unscreened K build
+of large supercells (N_k^4), so screening the exchange (T1 "not tested") gives more per effort. k-points pay off for
+small dense cells (covalent solids, few atoms per cell), band structures and metals; if those become a goal,
+implement energy-only KRHF/KRKS for insulators first, with the supercell-equivalence gate.
