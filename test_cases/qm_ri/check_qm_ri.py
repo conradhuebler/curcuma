@@ -23,7 +23,10 @@ Modes (--check):
                   E vs PySCF <= 1e-8, every --expect text in the variant's output; --gpu: -gpu cuda, no fallback, exit 77
                   without plugin/device.
   gpu             -gpu cuda with CURCUMA_QM_GPU_RI_CHECK=1: device J/K of the first build vs the CPU contraction
-                  (<= 1e-10), energy vs PySCF, no fallback. Exit 77 (ctest SKIP) without plugin/device.
+                  (<= 1e-10), energy vs PySCF, no fallback, every --expect text. Exit 77 (ctest SKIP) without plugin/device.
+  gpu_cpu         (Nov 2026) the device variant (--extra) against the CPU RI run of the same binary on --xyz: check line
+                  <= 1e-10, |dE| <= --tol per atom, same iterations, --expect texts, no fallback. Exit 77 without device.
+  gpu_localk      (Nov 2026) -qm.ri_k_local with -gpu cuda: counted fallback to the CPU builds; -gpu_strict true stops.
 Plain python3 (no numpy): parses E_elec and E_nn (verbosity 2, 10 decimals).
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
@@ -42,6 +45,8 @@ ap.add_argument("--dump", default="", help="dump_qm_gradient binary (--check fd)
 ap.add_argument("--tol-grad", type=float, default=5e-10)
 ap.add_argument("--expect", default="", help="--check storage: text that must appear in the variant's output (one or more, '|'-separated)")
 ap.add_argument("--gpu", action="store_true", help="--check storage: the variant runs with -gpu cuda (exit 77 without device)")
+ap.add_argument("--xyz", default="", help="--check gpu_cpu: structure file (default: the --mol structure)")
+ap.add_argument("--base-extra", default="", help="--check gpu_cpu: flags of both runs (one string, use --base-extra=...)")
 a = ap.parse_args()
 
 ref = json.load(open(a.ref))[a.mol]
@@ -222,6 +227,10 @@ if a.check == "gpu":
     if "GPU fallbacks during this run" in txt:
         print(txt[-3000:])
         sys.exit("the run reported a GPU fallback")
+    missing = [x for x in a.expect.split("|") if x and x not in txt]  # Claude Generated (Nov 2026)
+    if missing:
+        print(txt[-4000:])
+        sys.exit(f"expected text missing in the device output: {missing}")
     if "gpu_ri_fit on" in a.extra and "solve device" not in txt:  # -qm.gpu_ri_fit (Claude Generated, Oct 2026)
         print(txt[-3000:])
         sys.exit("-qm.gpu_ri_fit on, but the metric solve did not run on the device")
@@ -262,5 +271,65 @@ if a.check == "storage":
     print(f"{a.mol} ri={a.ri} [{a.extra}] E={e:.10f} stored={e0:.10f} diff={d:+.2e} (tol {a.tol:.0e}), PySCF diff={dp:+.2e}  "
           f"{'ok' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
+
+if a.check == "gpu_cpu":
+    # Claude Generated (Nov 2026, docs/QM_RI_GPU_2026-11.md): device RI-JK variant (--extra) against the CPU RI-JK run of the
+    # same binary on any structure (--xyz, no PySCF reference): the J/K check line of the first device build (<= 1e-10),
+    # |dE| <= --tol Eh per atom, the same iteration count, every --expect text, no GPU fallback. Exit 77 without device.
+    xyz_c = a.xyz if a.xyz else xyz
+    nat = int(open(xyz_c).readline().split()[0])
+    def runx(args, env=None):
+        cmd = [a.curcuma, "-sp", xyz_c, "-no_bmt"] + args
+        e = dict(os.environ)
+        if env:
+            e.update(env)
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=3000, env=e)
+        return out.returncode, re.sub(r"\x1b\[[0-9;]*m", "", out.stdout + out.stderr)
+    base = hf + ["-qm.ri", a.ri, "-qm.threads", "4"] + a.base_extra.split()
+    rc0, t0 = runx(base)
+    if rc0 != 0:
+        print(t0[-3000:])
+        sys.exit("CPU reference run failed")
+    rc, txt = runx(base + ["-gpu", "cuda"] + a.extra.split(), env={"CURCUMA_QM_GPU_RI_CHECK": "1"})
+    if "no GPU plugin" in txt or "not loadable" in txt or "cudaSetDevice failed" in txt:
+        print("no usable CUDA device/plugin: skipped")
+        sys.exit(77)
+    m = re.search(r"QM GPU RI check: n=(\d+) naux=(\d+) max\|dJ\|=(\S+) max\|dK\|=(\S+)", txt)
+    if rc != 0 or not m:
+        print(txt[-3000:])
+        sys.exit("device RI path did not run (no check line)")
+    if "GPU fallbacks during this run" in txt:
+        print(txt[-3000:])
+        sys.exit("the run reported a GPU fallback")
+    missing = [x for x in a.expect.split("|") if x and x not in txt]
+    if missing:
+        print(txt[-4000:])
+        sys.exit(f"expected text missing in the device output: {missing}")
+    dJ, dK = float(m.group(3)), float(m.group(4))
+    e0, e = energy(t0), energy(txt)
+    i0, i1 = t0.count("SCF iter"), txt.count("SCF iter")
+    ok = dJ <= 1e-10 and dK <= 1e-10 and abs(e - e0) <= a.tol * nat and i0 == i1
+    print(f"{os.path.basename(xyz_c)} ri={a.ri} [{a.extra}] device vs CPU: max|dJ|={dJ:.2e} max|dK|={dK:.2e}; E={e:.10f} "
+          f"CPU={e0:.10f} diff={e - e0:+.2e} (tol {a.tol:.0e}/atom x {nat}), iterations {i1}/{i0}  {'ok' if ok else 'FAIL'}")
+    sys.exit(0 if ok else 1)
+
+if a.check == "gpu_localk":
+    # Claude Generated (Nov 2026, docs/QM_RI_GPU_2026-11.md): -qm.ri_k_local has no device path. With -gpu cuda the RI
+    # builds run on the CPU and the fallback is counted (never a silent device run); -gpu_strict true stops with an error.
+    flags = hf + ["-qm.ri", "jk", "-qm.threads", "4", "-qm.ri_k_local", "true", "-gpu", "cuda"]
+    rc1, t1 = run(flags)
+    if "no GPU plugin" in t1 or "not loadable" in t1 or "cudaSetDevice failed" in t1:
+        print("no usable CUDA device/plugin: skipped")
+        sys.exit(77)
+    rc2, t2 = run(flags + ["-gpu_strict", "true"])
+    msg = "local RI-K has no device path"
+    ok1 = rc1 == 0 and msg in t1 and "GPU fallbacks during this run" in t1
+    ok2 = rc2 != 0 and msg in t2 and "-gpu_strict" in t2
+    print(f"-qm.ri_k_local with -gpu cuda: rc {rc1}, counted fallback {'yes' if ok1 else 'no'}; with -gpu_strict true: rc {rc2}, "
+          f"stopped {'yes' if ok2 else 'no'}  {'ok' if ok1 and ok2 else 'FAIL'}")
+    if not (ok1 and ok2):
+        print(t1[-2000:])
+        print(t2[-2000:])
+    sys.exit(0 if ok1 and ok2 else 1)
 
 sys.exit("unknown --check " + a.check)

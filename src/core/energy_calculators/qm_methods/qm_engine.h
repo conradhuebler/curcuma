@@ -232,6 +232,12 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(gpu_ri_chunk_mb, Double, 0.0,
           "gpu_ri_stream: size (MB) of one streamed tensor chunk (two are in flight; 0 = auto, 512 MB or less if the device is short of memory).",
           "DensityFitting", {})
+    PARAM(gpu_ri_kernel, String, "packed",
+          "Device RI-JK tensor layout with -gpu cuda and -qm.ri jk (Claude Generated, Nov 2026; AI-generated, machine-tested on one RTX 5090 only; docs/QM_RI_GPU_2026-11.md): packed (default) = the packed tensor of Oct 2026, every column uploaded and multiplied | compact = the column-compact tensor of the CPU (-qm.ri_colcompact, used whenever it applies unless -qm.ri_colcompact false): only the non-zero columns are uploaded (C64H130/def2-SVP 16 % of the packed tensor, so it fits the card instead of being streamed), the X step of the exchange runs on the band of each row block of the kernel order; exact, not bitwise the packed result. With -qm.gpu_ri_fit on the device setup solve runs on the compact tensor too. Falls back to the packed device path (a warning) when the setup holds no compact tensor (FP32, batched, sparse, mode j) or it does not fit the device.",
+          "DensityFitting", {})
+    PARAM(gpu_ri_emulation, String, "off",
+          "Device RI-JK exchange GEMMs with the cuBLAS FP64 fixed-point emulation (Claude Generated, Nov 2026; AI-generated, machine-tested on one RTX 5090 only; docs/QM_RI_GPU_2026-11.md): off (default) = native FP64 GEMM and SYRK | on = the GEMMs of the exchange emulated on the integer tensor cores and the rank update K += X X^T as one emulated GEMM (cuBLAS emulates GEMM, not SYRK); FP64 accuracy but not bitwise (measured |dE| against the CPU in the doc) | auto = on when the device has a low FP64 rate (FP32:FP64 > 4) and compute capability >= 12. With -qm.gpu_ri_fit on also the setup solve B = L^-1 T (blocked: native TRSM on 512-row diagonal blocks, emulated GEMM updates; cuBLAS does not emulate TRSM). Needs cuBLAS 13; otherwise native FP64 (the RI line says which). Applies to the stored tensor on the device (packed or compact), not to the streamed/FP32/batched paths (warned).",
+          "DensityFitting", {})
     PARAM(ri_mixed_precision, String, "false",
           "RI-JK mixed precision (semantics of the GFN2 -scf_mixed_precision: FP32 far from convergence, FP64 near it): true = the stored tensor B is kept in FP32 (half the memory, host and device; on the device FP32 GEMM/SYRK with FP64 accumulation of the chunk results) for the early SCF iterations; once the density change ||dP|| drops below ri_fp32_switch or stalls, the same FP32 tensor is used with FP64 arithmetic plus the correction (exact - FP32-tensor) J/K from an exact FP64 build in ri_storage batched mode (recomputed integrals), refreshed when the corrected SCF converges; convergence is only accepted on an exact build and the final J/K build is exact, so the convergence test and the final energy are FP64. Memory: FP32 tensor plus the batched buffers. false (default) = FP64 throughout. auto = true only when the FP64 tensor does not fit (host limit, or the device with -gpu) but the FP32 tensor does.",
           "DensityFitting", {})
@@ -813,6 +819,7 @@ private:
     void riReport() const;                   ///< verbosity 2: RI build count/time of the last SCF
     mutable std::shared_ptr<qmint::QMGpuRI> m_gpu_ri_dev;
     mutable bool m_gpu_ri_failed = false, m_gpu_ri_checked = false;
+    mutable bool m_gpu_ri_dev_compact = false;  ///< m_gpu_ri_dev holds the column-compact tensor (Nov 2026)
     void readRIConfig(const json& config);
     void resetRI();                          ///< new geometry / molecule
     bool ensureRI() const;                   ///< setup once per geometry; false = error reported
@@ -837,6 +844,8 @@ private:
     std::string m_scf_guess_idempotent = "auto";  ///< auto | true | false (idempotent start density, Nov 8 2026)
     double m_ri_batch_mb = 0.0;
     std::string m_gpu_ri_stream = "auto";     ///< auto | on | off
+    std::string m_gpu_ri_kernel = "packed";   ///< packed | compact (Claude Generated, Nov 2026)
+    std::string m_gpu_ri_emulation = "off";   ///< off | on | auto (Claude Generated, Nov 2026)
     double m_gpu_ri_chunk_mb = 0.0;
     std::string m_ri_mixed_precision = "false";  ///< true | false | auto
     double m_ri_fp32_switch = 1.0e-3;

@@ -16,6 +16,9 @@
 #   qm_ri_hf3c_ignored      hf-3c ignores -qm.ri with a warning
 #   qm_gpu_ri_benzene_jk    device contractions (cuBLAS) vs the CPU, exit 77 without device
 #   qm_gpu_ri_grad_benzene_* device 3-index RI gradient (cuda/qm_gpu_ri_grad.cu) vs the CPU (1e-10), exit 77 without device
+#   qm_gpu_ri_compact_*, qm_gpu_ri_emulation_* (Nov 2026, docs/QM_RI_GPU_2026-11.md) -qm.gpu_ri_kernel compact and
+#                           -qm.gpu_ri_emulation on: device J/K vs the CPU (1e-10), E vs PySCF or the CPU run (1e-9 Eh/atom)
+#   qm_gpu_ri_localk_refused -qm.ri_k_local with -gpu cuda: counted CPU fallback, -gpu_strict true stops
 #
 # Run:  ctest -L qm_ri --output-on-failure
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -105,4 +108,26 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME qm_gpu_ri_grad_benzene_${_ri} COMMAND ${_RI_CHECK} --mol benzene --ri ${_ri} --check gpu_grad)
         set_tests_properties(qm_gpu_ri_grad_benzene_${_ri} PROPERTIES TIMEOUT 900 LABELS "qm_ri;qm_gpu;gpu" SKIP_RETURN_CODE 77)
     endforeach()
+    # Device RI-JK layout and FP64 emulation (Claude Generated, Nov 2026; docs/QM_RI_GPU_2026-11.md): device vs CPU on
+    # the J/K of the first build (<= 1e-10), energy vs PySCF (benzene) or vs the CPU RI-JK run (PEO8, urea3-water8;
+    # 1e-9 Eh per atom, same iterations), no fallback
+    add_test(NAME qm_gpu_ri_compact_benzene_jk COMMAND ${_RI_CHECK} --mol benzene --ri jk --check gpu
+        "--extra=-qm.gpu_ri_kernel compact" "--expect=column-compact")
+    add_test(NAME qm_gpu_ri_emulation_benzene_jk COMMAND ${_RI_CHECK} --mol benzene --ri jk --check gpu
+        "--extra=-qm.gpu_ri_emulation on" "--expect=FP64 emulation")
+    curcuma_structure_path(peo8-chain.h-capped _ri_peo8)
+    curcuma_structure_path(urea3-water8.gfn2-relaxed _ri_uw)
+    add_test(NAME qm_gpu_ri_compact_peo8_jk COMMAND ${_RI_CHECK} --mol benzene --ri jk --check gpu_cpu --xyz ${_ri_peo8} --tol 1e-9
+        "--extra=-qm.gpu_ri_kernel compact" "--expect=column-compact")
+    add_test(NAME qm_gpu_ri_compact_emulation_peo8_jk COMMAND ${_RI_CHECK} --mol benzene --ri jk --check gpu_cpu --xyz ${_ri_peo8} --tol 1e-9
+        "--extra=-qm.gpu_ri_kernel compact -qm.gpu_ri_emulation on" "--expect=column-compact|FP64 emulation")
+    add_test(NAME qm_gpu_ri_compact_b3lyp_uw_jk COMMAND ${_RI_CHECK} --mol benzene --ri jk --check gpu_cpu --xyz ${_ri_uw} --tol 1e-9
+        "--base-extra=-method b3lyp" "--extra=-qm.gpu_ri_kernel compact -qm.gpu_ri_emulation on" "--expect=column-compact|FP64 emulation")
+    add_test(NAME qm_gpu_ri_fit_compact_emulation_peo8_jk COMMAND ${_RI_CHECK} --mol benzene --ri jk --check gpu_cpu --xyz ${_ri_peo8}
+        --tol 1e-9 "--extra=-qm.gpu_ri_kernel compact -qm.gpu_ri_emulation on -qm.gpu_ri_fit on"
+        "--expect=column-compact|FP64 emulation|solve device")
+    add_test(NAME qm_gpu_ri_localk_refused COMMAND ${_RI_CHECK} --mol benzene --ri jk --check gpu_localk)
+    set_tests_properties(qm_gpu_ri_compact_benzene_jk qm_gpu_ri_emulation_benzene_jk qm_gpu_ri_compact_peo8_jk
+        qm_gpu_ri_compact_emulation_peo8_jk qm_gpu_ri_compact_b3lyp_uw_jk qm_gpu_ri_fit_compact_emulation_peo8_jk qm_gpu_ri_localk_refused
+        PROPERTIES TIMEOUT 900 LABELS "qm_ri;qm_gpu;gpu" SKIP_RETURN_CODE 77)
 endif()

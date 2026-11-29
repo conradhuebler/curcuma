@@ -1800,7 +1800,8 @@ bool RIJK::setup(const std::vector<GTO::Orbital>& basis, const Matrix* Q, const 
         else if (qcomp) m_cc_note = "does not combine with -qm.ri_qcomp_threshold";
         else if (want_fp32 && !opt.fp32_auto) m_cc_note = "the FP32 tensor (-qm.ri_mixed_precision) is used";
         else if (opt.kernel != "blocked") m_cc_note = "needs -qm.ri_kernel blocked";
-        else if (opt.device_lower_solve) m_cc_note = "the device fit solve and device contractions (-gpu) take the packed tensor";
+        else if (opt.device_lower_solve && !opt.device_solve_compact)
+            m_cc_note = "the device fit solve and device contractions (-gpu) take the packed tensor";
         else if (raw_dump) m_cc_note = "CURCUMA_QM_RI_DUMP needs the packed tensor";
         else if (nnz == 0) m_cc_note = "no non-zero column";
         else if (ccopt == "auto" && fit_solve != FitSolve::Compact)
@@ -2523,6 +2524,44 @@ std::shared_ptr<RIJK::ColCompact> makeColCompactTables(const std::vector<std::pa
 }  // namespace
 
 double RIJK::colCompactFraction() const { return m_cc ? (double)m_cc->nnz / (double)m_cc->np : 1.0; }
+
+// Device upload of the column-compact tensor (Claude Generated, Nov 2026, -qm.gpu_ri_kernel compact;
+// docs/QM_RI_GPU_2026-11.md): the tables the CUDA band kernel needs, read from ColCompact without touching m_Tc.
+bool RIJK::compactLayout(std::vector<int>& col_mu, std::vector<int>& col_kappa, std::vector<int>& perm) const
+{
+    if (!m_cc) return false;
+    const ColCompact& cc = *m_cc;
+    col_mu.resize((size_t)cc.nnz);
+    col_kappa.resize((size_t)cc.nnz);
+    for (Eigen::Index c = 0; c < cc.nnz; ++c) {
+        const int a = cc.perm[cc.cm[c]], b = cc.perm[cc.ck[c]];
+        col_mu[(size_t)c] = std::max(a, b);
+        col_kappa[(size_t)c] = std::min(a, b);
+    }
+    perm = cc.perm;
+    return true;
+}
+
+void RIJK::compactWeights(const Matrix& P, std::vector<double>& w) const
+{
+    const ColCompact& cc = *m_cc;
+    w.resize((size_t)cc.nnz);
+    for (Eigen::Index c = 0; c < cc.nnz; ++c) {
+        const int m = cc.cm[c], k = cc.ck[c];
+        w[(size_t)c] = m == k ? P(m, m) : P(m, k) + P(k, m);
+    }
+}
+
+void RIJK::compactUnpackSymmetric(const double* Jc, Matrix& J) const
+{
+    const ColCompact& cc = *m_cc;
+    J = Matrix::Zero(m_n, m_n);
+    for (Eigen::Index c = 0; c < cc.nnz; ++c) {
+        const int m = cc.cm[c], k = cc.ck[c];
+        J(m, k) = Jc[c];
+        J(k, m) = Jc[c];
+    }
+}
 
 void RIJK::unpackRow(int Q, double* full) const
 {
@@ -6999,6 +7038,15 @@ void QMEngine::readRIConfig(const json& config)
     if (config.contains("ri_rank_tile") && config["ri_rank_tile"].is_number()) m_ri_rank_tile = (int)config["ri_rank_tile"].get<double>();
     m_ri_row_blocks = lowerStr(optString(config, "ri_row_blocks", m_ri_row_blocks));
     m_gpu_ri_stream = lowerStr(optString(config, "gpu_ri_stream", m_gpu_ri_stream));
+    // Claude Generated (Nov 2026, docs/QM_RI_GPU_2026-11.md): device tensor layout and FP64 emulation; unknown = error
+    m_gpu_ri_kernel = lowerStr(optString(config, "gpu_ri_kernel", m_gpu_ri_kernel));
+    if (m_gpu_ri_kernel != "packed" && m_gpu_ri_kernel != "compact")
+        throw std::invalid_argument(fmt::format("gpu_ri_kernel '{}' is unknown; use packed or compact", m_gpu_ri_kernel));
+    m_gpu_ri_emulation = lowerStr(optString(config, "gpu_ri_emulation", m_gpu_ri_emulation));
+    if (m_gpu_ri_emulation == "true") m_gpu_ri_emulation = "on";
+    if (m_gpu_ri_emulation == "false") m_gpu_ri_emulation = "off";
+    if (m_gpu_ri_emulation != "off" && m_gpu_ri_emulation != "on" && m_gpu_ri_emulation != "auto")
+        throw std::invalid_argument(fmt::format("gpu_ri_emulation '{}' is unknown; use off, on or auto", m_gpu_ri_emulation));
     m_ri_mixed_precision = lowerStr(optString(config, "ri_mixed_precision", m_ri_mixed_precision));
     if (m_ri_mixed_precision == "on") m_ri_mixed_precision = "true";
     if (m_ri_mixed_precision == "off") m_ri_mixed_precision = "false";
@@ -7089,6 +7137,7 @@ void QMEngine::resetRI()
     m_ri.reset();
     m_ri_failed = false;
     m_gpu_ri_dev.reset();
+    m_gpu_ri_dev_compact = false;
     m_gpu_ri_checked = false;
     m_ri_occ_factor.resize(0, 0);
     m_ri_occ_density.resize(0, 0);
@@ -7583,8 +7632,13 @@ bool QMEngine::ensureRI() const
             m_gpu_ri_failed = true;
             curcuma::reportGpuFallback("qm_ri", "-qm.ri_k_local: the local RI-K has no device path, CPU RI builds");
         }
-        const bool cc_dev = gpuRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed;
+        // -qm.gpu_ri_kernel compact (Claude Generated, Nov 2026): the device takes the column-compact tensor as the CPU
+        // builds it, so the setup stores it whenever it applies (as -qm.ri_colcompact true) unless it was switched off
+        const bool ri_dev = gpuRequested() && m_gpu_ri != "off" && m_gpu_ri != "false" && !m_gpu_ri_failed;
+        const bool cc_on_dev = ri_dev && m_gpu_ri_kernel == "compact" && m_ri_mode == "jk";
+        const bool cc_dev = ri_dev && !cc_on_dev;
         if (cc_dev && m_ri_colcompact != "false") opt.colcompact = "false";
+        if (cc_on_dev && m_ri_colcompact == "auto") opt.colcompact = "true";
         opt.batch_mb = m_ri_batch_mb;
         opt.fit_radius = m_ri_fit_radius;
         opt.sparse_threshold = m_ri_mode == "jk" ? m_ri_sparse_threshold : 0.0;  // Claude Generated (Nov 2026)
@@ -7631,10 +7685,14 @@ bool QMEngine::ensureRI() const
         }
         if (!fit_backend.empty()) {
             const int device = m_gpu_device, host_threads = std::max(1, m_threads);
-            opt.device_lower_solve = [fit_backend, device, host_threads](const Eigen::MatrixXd& L, Matrix& T, std::string& w) {
+            // -qm.gpu_ri_emulation / -qm.gpu_ri_kernel compact (Claude Generated, Nov 2026): emulated blocked solve, and the
+            // solve may run on the column-compact tensor that the compact device kernel takes
+            const int emu = m_gpu_ri_emulation == "on" ? 1 : m_gpu_ri_emulation == "auto" ? 2 : 0;
+            opt.device_solve_compact = cc_on_dev;
+            opt.device_lower_solve = [fit_backend, device, host_threads, emu](const Eigen::MatrixXd& L, Matrix& T, std::string& w) {
                 bool touched = false;
                 if (gpu_plugin::qmRiLowerSolve(fit_backend, T.data(), (int)T.rows(), (long)T.cols(), L.data(), device, host_threads,
-                                               touched, w))
+                                               touched, w, emu))
                     return 1;
                 return touched ? -1 : 0;
             };
@@ -7808,6 +7866,7 @@ bool QMEngine::gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::Ma
     auto fail = [&](const std::string& what) {
         m_gpu_ri_failed = true;
         m_gpu_ri_dev.reset();
+        m_gpu_ri_dev_compact = false;
         curcuma::reportGpuFallback("qm_ri", what);
         return false;
     };
@@ -7821,16 +7880,58 @@ bool QMEngine::gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::Ma
                                                                                     : 0;
         const bool fp32 = m_ri->fp32();
         const bool capped = m_gpu_max_memory_mb > 0.0 && m_ri->tensorMB() > m_gpu_max_memory_mb;
-        const int rows = fp32 ? m_ri->nfit() : (int)m_ri->tensor().rows();
-        const void* T = fp32 ? (const void*)m_ri->tensor32().data() : (const void*)m_ri->tensor().data();
-        if (fp32 || stream == 1 || (capped && stream == 0)) {
+        // -qm.gpu_ri_emulation / -qm.gpu_ri_kernel compact (Claude Generated, Nov 2026; docs/QM_RI_GPU_2026-11.md)
+        const int emu = m_gpu_ri_emulation == "on" ? 1 : m_gpu_ri_emulation == "auto" ? 2 : 0;
+        m_gpu_ri_dev_compact = false;
+        if (m_gpu_ri_kernel == "compact" && m_ri_mode == "jk") {
+            std::string cwhy;
+            if (!m_ri->compactTensor())
+                cwhy = "the RI setup holds no column-compact tensor (" + std::string(m_ri->colCompactNote().empty() ? m_ri->storageUsed() : m_ri->colCompactNote()) + ")";
+            else if (stream == 1)
+                cwhy = "-qm.gpu_ri_stream on streams the packed tensor";
+            else if (capped)
+                cwhy = fmt::format("RI tensor {:.1f} MB above -qm.gpu_max_memory_mb {:g}", m_ri->tensorMB(), m_gpu_max_memory_mb);
+            else {
+                std::vector<int> cmu, cka, perm;
+                m_ri->compactLayout(cmu, cka, perm);
+                const Matrix& Tc = *m_ri->compactTensor();
+                qmint::QMGpuRISetup s;
+                s.T = Tc.data();
+                s.nfit = (int)Tc.rows();
+                s.n = m_ri->n();
+                s.ncols = (long long)Tc.cols();
+                s.col_mu = cmu.data();
+                s.col_kappa = cka.data();
+                s.perm = perm.data();
+                s.emulation = emu;
+                m_gpu_ri_dev = gpu_plugin::createQmRIv2(backend, s, m_gpu_device, cwhy);
+                m_gpu_ri_dev_compact = (bool)m_gpu_ri_dev;
+            }
+            if (!m_gpu_ri_dev_compact)
+                CurcumaLogger::warn("QM: -qm.gpu_ri_kernel compact not used: " + cwhy + "; the packed device path runs");
+        }
+        const int rows = m_gpu_ri_dev ? 0 : fp32 ? m_ri->nfit() : (int)m_ri->tensor().rows();
+        const void* T = m_gpu_ri_dev ? nullptr : fp32 ? (const void*)m_ri->tensor32().data() : (const void*)m_ri->tensor().data();
+        if (m_gpu_ri_dev) {
+            // column-compact device tensor created above
+        } else if (fp32 || stream == 1 || (capped && stream == 0)) {
             m_gpu_ri_dev = gpu_plugin::createQmRILowMem(backend, T, fp32, rows, m_ri->n(), m_gpu_device, stream, m_gpu_max_memory_mb,
                                                         m_gpu_ri_chunk_mb, m_threads, why);
         } else if (capped && stream == 2) {
             why = fmt::format("RI tensor {:.1f} MB above -qm.gpu_max_memory_mb {:g} and -qm.gpu_ri_stream off", m_ri->tensorMB(),
                               m_gpu_max_memory_mb);
         } else {
-            m_gpu_ri_dev = gpu_plugin::createQmRI(backend, m_ri->tensor().data(), rows, m_ri->n(), m_gpu_device, why);
+            if (emu == 0) {
+                m_gpu_ri_dev = gpu_plugin::createQmRI(backend, m_ri->tensor().data(), rows, m_ri->n(), m_gpu_device, why);
+            } else {  // -qm.gpu_ri_emulation on|auto: the same packed object through the v2 entry (Nov 2026)
+                qmint::QMGpuRISetup s;
+                s.T = m_ri->tensor().data();
+                s.nfit = rows;
+                s.n = m_ri->n();
+                s.ncols = (long long)m_ri->npair();
+                s.emulation = emu;
+                m_gpu_ri_dev = gpu_plugin::createQmRIv2(backend, s, m_gpu_device, why);
+            }
             if (!m_gpu_ri_dev && stream == 0 && why.find("does not fit") != std::string::npos) {
                 std::string why2;
                 m_gpu_ri_dev = gpu_plugin::createQmRILowMem(backend, T, false, rows, m_ri->n(), m_gpu_device, 1, m_gpu_max_memory_mb,
@@ -7839,10 +7940,13 @@ bool QMEngine::gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::Ma
             }
         }
         if (!m_gpu_ri_dev) return fail("device RI setup not possible: " + why);
+        if (emu != 0 && dynamic_cast<qmint::QMGpuRILowMem*>(m_gpu_ri_dev.get()))  // Claude Generated (Nov 2026)
+            CurcumaLogger::warn("QM: -qm.gpu_ri_emulation applies to the tensor resident on the device; the streamed/FP32 path runs "
+                                "native arithmetic (-qm.gpu_ri_kernel compact keeps a column-compact tensor resident)");
         if (CurcumaLogger::get_verbosity() >= 2) {
             auto* lm = dynamic_cast<qmint::QMGpuRILowMem*>(m_gpu_ri_dev.get());
             CurcumaLogger::info(fmt::format("QM: RI contractions on {} ({:.1f} MB {}tensor {} in {:.1f} ms)", m_gpu_ri_dev->name(),
-                                            m_ri->tensorMB(), fp32 ? "FP32 " : "",
+                                            m_ri->tensorMB(), fp32 ? "FP32 " : m_gpu_ri_dev_compact ? "column-compact " : "",
                                             lm && lm->streamed() ? "kept in pinned host memory, streamed per build" : "uploaded",
                                             msGlue(t0)));
         }
@@ -7881,6 +7985,16 @@ bool QMEngine::gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::Ma
         return true;
     }
     J = Matrix::Zero(n, n);
+    if (m_gpu_ri_dev_compact) {
+        // column-compact device tensor (Claude Generated, Nov 2026): the same contractions on the stored columns only
+        std::vector<double> Pw;
+        m_ri->compactWeights(P, Pw);
+        std::vector<double> g((size_t)m_ri->nfit()), Jc(Pw.size());
+        if (!m_gpu_ri_dev->contract(Pw.data(), g.data())) return fail("device g = T w(P) failed (column-compact)");
+        Eigen::VectorXd c = m_ri->fitCoefficients(Eigen::Map<const Eigen::VectorXd>(g.data(), (Eigen::Index)g.size()));
+        if (!m_gpu_ri_dev->coulomb(c.data(), Jc.data())) return fail("device J = T^T c failed (column-compact)");
+        m_ri->compactUnpackSymmetric(Jc.data(), J);
+    } else {
     // Coulomb on the packed tensor: g = T . w (w = packed contraction weights of P) on the device; mode j needs
     // c = J^-1 g on the host (N^2), then J_p = T^T c, unpacked on the host
     std::vector<double> Pw, Jp((size_t)m_ri->npair());
@@ -7890,6 +8004,7 @@ bool QMEngine::gpuRIBuild(const Matrix& P, Matrix& J, Matrix* K, const Eigen::Ma
     Eigen::VectorXd c = m_ri->fitCoefficients(Eigen::Map<const Eigen::VectorXd>(g.data(), (Eigen::Index)g.size()));
     if (!m_gpu_ri_dev->coulomb(c.data(), Jp.data())) return fail("device J = T^T c failed");
     qmri::unpackSymmetric(Jp.data(), n, J.data());
+    }
     if (!K) return true;
     Eigen::MatrixXd Vown;
     const Eigen::MatrixXd* Vp = Vocc;
