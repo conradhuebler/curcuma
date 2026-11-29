@@ -46,11 +46,12 @@ if(Python3_Interpreter_FOUND)
         set_tests_properties(qm_periodic_omega_${_om} PROPERTIES TIMEOUT 1800 LABELS "qm_periodic")
     endforeach()
     foreach(_case water_c8_lda water_c8_pbe water_c8_b3lyp ammonia_ortho_pbe water_dimer_ortho_b3lyp
-                  amidogen_c8_uhf amidogen_c8_upbe amidogen_c8_ub3lyp hydronium_c8_hf_charged)
+                  amidogen_c8_uhf amidogen_c8_upbe amidogen_c8_ub3lyp hydronium_c8_hf_charged
+                  water_c8_tpss water_c8_scan ammonia_ortho_tpss)
         add_test(NAME qm_periodic_ks_${_case} COMMAND ${_PBC_CHECK} --ks ${CMAKE_CURRENT_SOURCE_DIR}/reference_ks.json --case ${_case} "--extra=-threads 4")
         set_tests_properties(qm_periodic_ks_${_case} PROPERTIES TIMEOUT 1800 LABELS "qm_periodic")
     endforeach()
-    foreach(_cm "water_c8;pbe" "water_c8;b3lyp" "ammonia_ortho;lda")
+    foreach(_cm "water_c8;pbe" "water_c8;b3lyp" "ammonia_ortho;lda" "water_c8;tpss")
         list(GET _cm 0 _c)
         list(GET _cm 1 _m)
         add_test(NAME qm_periodic_fd_ks_${_c}_${_m} COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fd_qm_periodic.py
@@ -67,6 +68,9 @@ if(Python3_Interpreter_FOUND)
         --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json --case water_c8 "--extra=-threads 4")
     add_test(NAME qm_periodic_virial_ammonia_pbe COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fd_virial_qm_periodic.py
         --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json --case ammonia_ortho --method pbe "--extra=-threads 4")
+    add_test(NAME qm_periodic_virial_water_c8_tpss COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fd_virial_qm_periodic.py
+        --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json --case water_c8 --method tpss "--extra=-threads 4")
+    set_tests_properties(qm_periodic_virial_water_c8_tpss PROPERTIES TIMEOUT 3000 LABELS "qm_periodic")
     add_test(NAME qm_periodic_virial_amidogen_uhf COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fd_virial_qm_periodic.py
         --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json --ks ${CMAKE_CURRENT_SOURCE_DIR}/reference_ks.json
         --case amidogen_c8_uhf "--extra=-threads 4")

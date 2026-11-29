@@ -453,3 +453,19 @@ packed 3x3x3 supercell -75.96232880815 per molecule: agreement to 1e-10 Eh (also
 Packed with cartesian d (`-qm.cartesian_d true`), with the eigen-fallback metric, with f/g shells; packed virial beyond
 the code path (the virial builds packed systems when the SCF system is packed); systems above 81 atoms; the K build per
 SCF iteration is still naux x n^3 (no screening of the exchange): the next cost limit.
+
+## M1 periodic meta-GGAs tpss, scan (2026-11-29, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+No new kernel: the molecular meta-GGA paths (`buildVxcMeta`, `buildXCGradientMeta`, AO derivatives to order 2 for tau
+and its gradient) run unchanged on the periodic grid and the Bloch AO evaluator; tau is a sum over the same Bloch sums,
+so the image sum of the AO derivatives is already inside the evaluator. The refusals of tpss/scan with a cell were
+lifted (closed shell only, as without a cell; the -d4 names still refuse a cell).
+
+| case | grid | E curcuma (Eh) | E PySCF same grid (Eh) | difference | gradient FD (Eh/A) | virial FD (Eh) |
+|---|---|---|---|---|---|---|
+| water 8 A, TPSS | sg1 | -76.3603283382 | -76.360328338287 | 8.7e-11 | 5.8e-8 | 1.6e-7 |
+| water 8 A, SCAN | 75x302 | -76.3268212710 | -76.326821271083 | 8.3e-11 | 5.4e-8 | 1.5e-7 |
+| ammonia, TPSS | sg1 | -56.5112599154 | -56.511259915319 | -8.1e-11 | 9.3e-8 | 2.2e-7 |
+
+PySCF xc `MGGA_X_TPSS,MGGA_C_TPSS` / `MGGA_X_SCAN,MGGA_C_SCAN`. Not tested: open-shell meta-GGA (refused), SCAN on
+coarse grids (SCAN needs fine grids, molecular WP11), tau of image functions far outside the cell beyond these cells.

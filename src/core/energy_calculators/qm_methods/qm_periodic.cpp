@@ -2276,8 +2276,8 @@ bool QMEngine::periodicRefusal(bool gradient)
         return refuse("periodic integrals were not built");
     }
     if (m_functional != QMFunctional::HF && m_functional != QMFunctional::LDA && m_functional != QMFunctional::PBE
-        && m_functional != QMFunctional::B3LYP)
-        return refuse("only hf, lda, pbe and b3lyp are implemented with a cell (no meta-GGA, no double hybrid)");
+        && m_functional != QMFunctional::B3LYP && m_functional != QMFunctional::TPSS && m_functional != QMFunctional::SCAN)
+        return refuse("only hf, lda, pbe, b3lyp, tpss and scan are implemented with a cell (no double hybrid)");
     // U1 (Nov 2026): UHF/UKS with a cell (periodic J and per-spin K, spin XC on the periodic grid)
     if (m_pbc_charged != "refuse" && m_pbc_charged != "background")
         return refuse("-qm.pbc_charged '" + m_pbc_charged + "' (use refuse|background)");
@@ -2459,10 +2459,6 @@ bool QMEngine::periodicVirial()
     m_pbc_virial = Eigen::Matrix3d::Zero();
     if (!m_pbc_sys) {
         m_pbc_error = "no periodic system";
-        return false;
-    }
-    if (isKohnSham() && m_xc.needsTau()) {
-        m_pbc_error = "no virial for meta-GGAs";
         return false;
     }
     const auto t0 = std::chrono::steady_clock::now();

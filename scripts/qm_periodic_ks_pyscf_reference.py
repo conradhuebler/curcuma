@@ -53,6 +53,9 @@ CASES = {  # name: (geometry, method, grid, unpaired electrons, charge)
     "amidogen_c8_upbe": ("amidogen_c8", "pbe", "sg1", 1, 0),
     "amidogen_c8_ub3lyp": ("amidogen_c8", "b3lyp", "sg1", 1, 0),
     "hydronium_c8_hf_charged": ("hydronium_c8", "hf", None, 0, 1),
+    "water_c8_tpss": ("water_c8", "tpss", "sg1", 0, 0),          # M1: meta-GGAs
+    "water_c8_scan": ("water_c8", "scan", "75x302", 0, 0),
+    "ammonia_ortho_tpss": ("ammonia_ortho", "tpss", "sg1", 0, 0),
 }
 
 

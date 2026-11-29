@@ -107,7 +107,7 @@ bool QMMethod::refusePeriodicCell(const Mol& mol, const std::string& method, std
 {
     if (!mol.m_has_pbc) return false;
     why = method + ": the input has a periodic cell (unitcell/lattice), but the native ab-initio QM engine has no "
-                   "lattice sums for this method (only hf, lda, pbe and b3lyp have the Gamma-point periodic path); refused instead of "
+                   "lattice sums for this method (only hf, lda, pbe, b3lyp, tpss and scan have the Gamma-point periodic path); refused instead of "
                    "returning the vacuum energy of the cell contents. Remove the cell for a molecular calculation, or use "
                    "hf or gfn1/gfn2/gfnff for a periodic one (docs/QM_PERIODIC_2026-11.md)";
     CurcumaLogger::error(why);
@@ -138,7 +138,8 @@ bool QMMethod::setMolecule(const Mol& mol)
     // K1 (Nov 2026): also lda, pbe, b3lyp (periodic XC grid); tpss/scan and D4 keep the refusal
     const QMFunctional fn = m_engine->getFunctional();
     const bool periodic_hf = mol.m_has_pbc && !m_d4
-        && (fn == QMFunctional::HF || fn == QMFunctional::LDA || fn == QMFunctional::PBE || fn == QMFunctional::B3LYP);
+        && (fn == QMFunctional::HF || fn == QMFunctional::LDA || fn == QMFunctional::PBE || fn == QMFunctional::B3LYP
+            || fn == QMFunctional::TPSS || fn == QMFunctional::SCAN);  // M1 (Nov 2026): meta-GGAs
     if (!periodic_hf && refusePeriodicCell(mol, m_method_name, m_error_message)) {
         m_has_error = true;
         return false;
