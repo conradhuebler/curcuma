@@ -19,9 +19,17 @@ ap.add_argument("--h", type=float, default=2.5e-4)
 ap.add_argument("--tol", type=float, default=1e-6)
 ap.add_argument("--method", default="hf")
 ap.add_argument("--extra", default="")
+ap.add_argument("--ks", default="", help="reference_ks.json: take geometry, method, spin and charge of --case from it (U1)")
 a = ap.parse_args()
 
-ref = json.load(open(a.ref))[a.case]
+if a.ks:
+    kref = json.load(open(a.ks))[a.case]
+    ref = {"atoms": kref["atoms"], "edges": kref["edges"]}
+    a.method = kref["method"]
+    if kref.get("spin") or kref.get("charge"):
+        a.extra += " -spin %d -charge %d -qm.pbc_charged background" % (kref.get("spin", 0), kref.get("charge", 0))
+else:
+    ref = json.load(open(a.ref))[a.case]
 tmp = tempfile.mkdtemp(prefix="qm_pbc_fd_")
 TIGHT = ["-qm.scf_threshold", "1e-9", "-qm.scf_energy_threshold", "1e-12", "-qm.scf_gradient_threshold", "1e-8",
          "-qm.scf_gradient_threshold_tight", "1e-8"]

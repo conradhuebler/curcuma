@@ -8,7 +8,9 @@ def2-universal-JKFIT, exxdiv ewald for the hybrid) and writes the total energies
 test_cases/qm_periodic/reference_ks.json. xc strings as the molecular references (scripts/qm_lda/pbe/b3lyp_*):
 lda = LDA_X,LDA_C_VWN (VWN5), pbe = GGA_X_PBE,GGA_C_PBE, b3lyp = HYB_GGA_XC_B3LYP5.
 
-Run: ~/.venvs/qmref/bin/python scripts/qm_periodic_ks_pyscf_reference.py --curcuma release/curcuma
+Run (ALWAYS with a hard memory cap; an uncapped run of this script filled 245 GB on Nov 28, 2026, see the doc):
+  systemd-run --user --scope -p MemoryMax=32G -p MemorySwapMax=0 -- \
+      ~/.venvs/qmref/bin/python scripts/qm_periodic_ks_pyscf_reference.py --curcuma release/curcuma [--only case,...]
 Claude Generated (Nov 2026).
 """
 import argparse, json, os, subprocess, sys, tempfile
@@ -27,7 +29,9 @@ AUX = parse_turbomole(os.path.join(QMDIR, "def2-universal-JKFIT.turbomole"))
 XC = {"lda": "LDA_X,LDA_C_VWN", "pbe": "GGA_X_PBE,GGA_C_PBE", "b3lyp": "HYB_GGA_XC_B3LYP5"}
 # U1 (open shell) and charged-cell geometries (Angstrom), not in reference.json
 EXTRA = {
-    "hydroxyl_c8": {"atoms": [["O", [0.0, 0.0, 0.0]], ["H", [0.0, 0.0, 0.97]]], "edges": [8.0, 8.0, 8.0]},
+    # NH2 (2B1, non-degenerate; OH 2Pi was tried first: PySCF's UHF drifts at |g| 1e-6 along the degenerate pi pair)
+    "amidogen_c8": {"atoms": [["N", [0.0, 0.0, 0.0]], ["H", [0.8037, 0.6347, 0.0]], ["H", [-0.8037, 0.6347, 0.0]]],
+                    "edges": [8.0, 8.0, 8.0]},
     "hydronium_c8": {"atoms": [["O", [0.0, 0.0, 0.1]], ["H", [0.0, 0.94, -0.18]], ["H", [0.814, -0.47, -0.18]],
                                 ["H", [-0.814, -0.47, -0.18]]], "edges": [8.0, 8.0, 8.0]},
 }
@@ -37,6 +41,10 @@ CASES = {  # name: (geometry, method, grid, unpaired electrons, charge)
     "water_c8_b3lyp": ("water_c8", "b3lyp", "sg1", 0, 0),
     "ammonia_ortho_pbe": ("ammonia_ortho", "pbe", "sg1", 0, 0),
     "water_dimer_ortho_b3lyp": ("water_dimer_ortho", "b3lyp", "sg1", 0, 0),
+    "amidogen_c8_uhf": ("amidogen_c8", "hf", None, 1, 0),
+    "amidogen_c8_upbe": ("amidogen_c8", "pbe", "sg1", 1, 0),
+    "amidogen_c8_ub3lyp": ("amidogen_c8", "b3lyp", "sg1", 1, 0),
+    "hydronium_c8_hf_charged": ("hydronium_c8", "hf", None, 0, 1),
 }
 
 
@@ -60,6 +68,7 @@ def grid_of(curcuma, geo, method, level, tmp, spin, charge):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--curcuma", required=True)
+    ap.add_argument("--only", default="", help="comma-separated case names; merged into the existing reference_ks.json")
     args = ap.parse_args()
     lib.num_threads(int(os.environ.get("OMP_NUM_THREADS", "8")))
     geos = json.load(open(GEOM))
@@ -67,7 +76,15 @@ def main():
                         "PySCF %s pbc.dft.RKS, Gamma, GDF aux = curcuma def2-universal-JKFIT, exxdiv ewald, grid = curcuma's "
                         "periodic grid (dumped), cell.precision 1e-12, conv_tol 1e-12" % __import__("pyscf").__version__]}
     tmp = tempfile.mkdtemp(prefix="qm_pbc_ks_")
+    only = [x for x in args.only.split(",") if x]
+    if only and os.path.exists(OUT):
+        old = json.load(open(OUT))
+        for k, v in old.items():
+            if k != "_comment":
+                ref[k] = v
     for name, (gname, method, level, spin, charge) in CASES.items():
+        if only and name not in only:
+            continue
         geo = geos[gname] if gname in geos else EXTRA[gname]
         c = pgto.Cell()
         c.atom = [[s, x] for s, x in geo["atoms"]]
@@ -82,6 +99,7 @@ def main():
         if method == "hf":
             mf = (pscf.UHF(c, exxdiv="ewald") if spin else pscf.RHF(c, exxdiv="ewald")).density_fit(auxbasis=aux)
             mf.conv_tol = 1e-12
+            mf.max_cycle = 300
             e = mf.kernel()
             assert mf.converged
             ref[name] = {"geometry": gname, "atoms": geo["atoms"], "edges": geo["edges"], "method": method, "grid": None,
@@ -100,6 +118,7 @@ def main():
         g.build = lambda *a, **k: g
         g.reset = lambda *a, **k: g
         mf.conv_tol = 1e-12
+        mf.max_cycle = 300
         e = mf.kernel()
         assert mf.converged
         dm = mf.make_rdm1()

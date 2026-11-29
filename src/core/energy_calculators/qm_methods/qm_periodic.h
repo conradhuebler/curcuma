@@ -108,8 +108,9 @@ void buildJK(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int threa
 /**
  * @brief Analytic nuclear gradient (Eh/Bohr, natoms x 3) of the Gamma-point RHF energy of buildSystem/buildJK.
  *
- * Claude Generated (Nov 2026, QM_PERIODIC G1). Converged density D and Fock matrix F (active basis, the F of the SCF
- * incl. the Madelung term). dE/dR = sum Gamma (ij|P)' - sum M (P|Q)' + D (T' + V') - W S' - m/2 (DSD) S' + E_nn',
+ * Claude Generated (Nov 2026, QM_PERIODIC G1; U1 open shell). Converged total density D and energy-weighted density W
+ * (RHF: D F D / 2 with the SCF Fock matrix incl. the Madelung term; UHF/UKS: sum_s sum_occ eps c c^T); Da, Db the spin
+ * densities of an open-shell reference (null: closed shell). Exchange terms use X(A) = sum_s Ds A Ds (closed: D A D / 2). dE/dR = sum Gamma (ij|P)' - sum M (P|Q)' + D (T' + V') - W S' - m/2 (DSD) S' + E_nn',
  * W = D F D / 2, Gamma_P = c_P D - kx (D C^P D)/2, M = c c^T/2 - kx <C^P, D C^Q D>/4 (kx = exact-exchange share,
  * 1 for HF; the Madelung term is scaled alike; K2: the XC part is added by the engine), c = (P|Q)^-1 (P|D), C^P = (P|Q)^-1 (Q|.);
  * every lattice-summed integral is invariant under a common translation, so the aux / nuclear centre derivatives of the
@@ -117,7 +118,8 @@ void buildJK(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int threa
  */
 bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const std::vector<qmri::Shell>& aux,
                    const std::vector<int>& Z, const Matrix& posBohr, const Cell& cell, const Options& opt, const System& sys,
-                   const Matrix& D, const Matrix& F, Matrix& grad, std::string& why, double kx = 1.0);
+                   const Matrix& D, const Matrix& W, Matrix& grad, std::string& why, double kx = 1.0,
+                   const Matrix* Da = nullptr, const Matrix* Db = nullptr);
 
 // =====================================================================================================================
 // Periodic DFT grid (Claude Generated, Nov 2026, QM_PERIODIC K1)

@@ -1072,7 +1072,8 @@ Matrix ewaldGradient(const std::vector<double>& q, const Matrix& pos, const Cell
 
 bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const std::vector<qmri::Shell>& aux,
                    const std::vector<int>& Z, const Matrix& pos, const Cell& cell, const Options& opt, const System& sys,
-                   const Matrix& Dact, const Matrix& Fact, Matrix& grad, std::string& why, double kx)
+                   const Matrix& Dact, const Matrix& Wact, Matrix& grad, std::string& why, double kx, const Matrix* Da,
+                   const Matrix* Db)
 {
     const auto t0 = std::chrono::steady_clock::now();
     const int natoms = (int)Z.size();
@@ -1083,7 +1084,7 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     const int nc = cartesianOffsets(osh, oo), nac = cartesianOffsets(aux, ao);
     const int nsh = (int)osh.size(), nash = (int)aux.size();
     const int n = sys.n, naux = sys.naux;
-    if (Dact.rows() != n || Fact.rows() != n || sys.fit.cols() != naux || sys.Qaux.rows() != nac) {
+    if (Dact.rows() != n || Wact.rows() != n || sys.fit.cols() != naux || sys.Qaux.rows() != nac || (Da && !Db)) {
         why = "periodic gradient: dimensions of the density / fit do not match the system";
         return false;
     }
@@ -1094,18 +1095,22 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     Eigen::Map<const Eigen::VectorXd> dvec(Dact.data(), (Eigen::Index)n * n);
     const Matrix Cfit = sys.fit.transpose() * sys.B;                    // C^P = (P|Q)^-1 (Q|.)  naux x n^2
     const Eigen::VectorXd cP = sys.fit.transpose() * (sys.B * dvec);    // c = (P|Q)^-1 (P|D)
-    Matrix Zk(naux, (Eigen::Index)n * n);                                // Z^P = D C^P D
+    // X(A) = sum_s Ds A Ds (closed shell: D A D / 2): the exchange-type contraction of both spins
+    auto Xop = [&](const RowMat& A) -> RowMat {
+        if (Da) return RowMat(*Da * A * *Da + *Db * A * *Db);
+        return RowMat(0.5 * Dact * A * Dact);
+    };
+    Matrix Zk(naux, (Eigen::Index)n * n);                                // Z^P = X(C^P)
 #pragma omp parallel for schedule(static) num_threads(threads)
     for (int P = 0; P < naux; ++P) {
         Eigen::Map<const RowMat> CP(Cfit.row(P).data(), n, n);
-        const RowMat z = Dact * CP * Dact;
+        const RowMat z = Xop(RowMat(CP));
         Eigen::Map<RowMat>(Zk.row(P).data(), n, n) = z;
     }
-    Matrix Gam = cP * dvec.transpose() - (0.5 * kx) * Zk;              // Gamma_P (naux x n^2)
-    Matrix Mm = 0.5 * cP * cP.transpose() - (0.25 * kx) * Cfit * Zk.transpose();
+    Matrix Gam = cP * dvec.transpose() - kx * Zk;                      // Gamma_P (naux x n^2)
+    Matrix Mm = 0.5 * cP * cP.transpose() - (0.5 * kx) * Cfit * Zk.transpose();
     Mm = 0.5 * (Mm + Matrix(Mm.transpose()));
-    const Matrix Wact = 0.5 * Dact * Fact * Dact;
-    const Matrix DSD = Dact * sys.S * Dact;
+    const Matrix XS = Xop(RowMat(sys.S));
 
     // ---- 2. to cartesian orbitals and aux ----
     Matrix Gorb(naux, (Eigen::Index)nc * nc);
@@ -1134,7 +1139,7 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     for (int z : Z) ztot += z;
     const double g0 = kPi / (w * w * V);
     const Eigen::VectorXd gq = G3 * qa;           // sum_P Gamma_P,ij q_P (cartesian pairs)
-    Matrix Ws = -(Qo * Wact * Qo.transpose()) - (0.5 * kx) * sys.madelung * (Qo * DSD * Qo.transpose()) + g0 * ztot * Dc;
+    Matrix Ws = -(Qo * Wact * Qo.transpose()) - kx * sys.madelung * (Qo * XS * Qo.transpose()) + g0 * ztot * Dc;
     for (int i = 0; i < nc; ++i)
         for (int j = 0; j < nc; ++j) Ws(i, j) -= g0 * gq((Eigen::Index)i * nc + j);
 
@@ -1724,6 +1729,10 @@ void QMEngine::readPeriodicConfig(const json& config)
     if (config.contains("pbc_omega") && config["pbc_omega"].is_number()) m_pbc_omega = config["pbc_omega"].get<double>();
     if (config.contains("pbc_precision") && config["pbc_precision"].is_number())
         m_pbc_precision = config["pbc_precision"].get<double>();
+    if (config.contains("pbc_charged") && config["pbc_charged"].is_string()) {
+        m_pbc_charged = config["pbc_charged"].get<std::string>();
+        std::transform(m_pbc_charged.begin(), m_pbc_charged.end(), m_pbc_charged.begin(), ::tolower);
+    }
 }
 
 void QMEngine::setPeriodicCell(const double edges_angstrom[3])
@@ -1808,8 +1817,11 @@ bool QMEngine::periodicRefusal(bool gradient)
     if (m_functional != QMFunctional::HF && m_functional != QMFunctional::LDA && m_functional != QMFunctional::PBE
         && m_functional != QMFunctional::B3LYP)
         return refuse("only hf, lda, pbe and b3lyp are implemented with a cell (no meta-GGA, no double hybrid)");
-    if (m_open_shell) return refuse("only closed-shell RHF/RKS is implemented with a cell (no UHF/UKS, -spin 0)");
-    if (std::lround(m_charge) != 0) return refuse("only a neutral cell is implemented");
+    // U1 (Nov 2026): UHF/UKS with a cell (periodic J and per-spin K, spin XC on the periodic grid)
+    if (m_pbc_charged != "refuse" && m_pbc_charged != "background")
+        return refuse("-qm.pbc_charged '" + m_pbc_charged + "' (use refuse|background)");
+    if (std::lround(m_charge) != 0 && m_pbc_charged != "background")
+        return refuse("a charged cell needs -qm.pbc_charged background (uniform neutralising background, PySCF's convention)");
     (void)gradient;  // G1 (Nov 2026): the periodic RHF gradient exists (periodicGradient)
     if (m_ri_mode == "j") return refuse("-qm.ri j is not available with a cell (the periodic path fits J and K, use off or jk)");
     if (m_exchange_method != "exact") return refuse("-qm.exchange_method cosx is not available with a cell");
@@ -1854,16 +1866,39 @@ void QMEngine::periodicGradient()
     opt.precision = m_pbc_precision;
     opt.threads = std::max(1, m_threads);
     Matrix g;
+    // energy-weighted density: RHF D F D / 2, UHF/UKS sum_s sum_occ eps c c^T (U1, Nov 2026)
+    Matrix Wp;
+    if (m_open_shell) {
+        Wp = Matrix::Zero(m_nbf, m_nbf);
+        for (int i = 0; i < m_nalpha; ++i) Wp += m_energies(i) * (m_mo.col(i) * m_mo.col(i).transpose());
+        for (int i = 0; i < m_nbeta; ++i) Wp += m_energies_b(i) * (m_mo_b.col(i) * m_mo_b.col(i).transpose());
+    } else {
+        Wp = 0.5 * m_density * m_fock * m_density;
+    }
     if (!m_pbc_sys || !why.empty()
-        || !qmpbc::buildGradient(m_gto_basis, m_Q, aux, m_core_charges, pos, cell, opt, *m_pbc_sys, m_density, m_fock, g, why,
-                                 isKohnSham() ? m_xc.exact_exchange : 1.0)) {
+        || !qmpbc::buildGradient(m_gto_basis, m_Q, aux, m_core_charges, pos, cell, opt, *m_pbc_sys, m_density, Wp, g, why,
+                                 isKohnSham() ? m_xc.exact_exchange : 1.0, m_open_shell ? &m_density_a : nullptr,
+                                 m_open_shell ? &m_density_b : nullptr)) {
         m_gradient = Matrix::Zero(m_atomcount, 3);
         m_gradient_failed = true;
         m_gradient_error = "periodic QM gradient: " + (why.empty() ? std::string("no periodic system") : why);
         CurcumaLogger::error(m_gradient_error);
         return;
     }
-    if (isKohnSham()) {  // K2 (Nov 2026): basis + point parts on the Bloch AOs, weights of the periodic grid
+    if (isKohnSham() && m_open_shell) {  // U1: spin XC gradient on the Bloch AOs + periodic weight derivative
+        qmxc::XCGradient xg;
+        qmxc::buildXCGradientSpin(m_xc_grid, m_xc_ao, m_density_a, m_density_b, m_xc, m_xc_rho_threshold, m_threads,
+                                  activeFunctionAtoms(), m_atomcount, xg);
+        Matrix gw = Matrix::Zero(m_atomcount, 3);
+        if (m_grid_response && !periodicGridWeightGradient(xg.edens, gw, why)) {
+            m_gradient = Matrix::Zero(m_atomcount, 3);
+            m_gradient_failed = true;
+            m_gradient_error = "periodic QM gradient (UKS XC): " + why;
+            CurcumaLogger::error(m_gradient_error);
+            return;
+        }
+        g += xg.basis + (m_grid_response ? Matrix(xg.points + gw) : Matrix(Matrix::Zero(m_atomcount, 3)));
+    } else if (isKohnSham()) {  // K2 (Nov 2026): basis + point parts on the Bloch AOs, weights of the periodic grid
         Matrix gb, gr;
         if (!xcGradient(gb, gr, why)) {
             m_gradient = Matrix::Zero(m_atomcount, 3);

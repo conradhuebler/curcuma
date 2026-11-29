@@ -388,6 +388,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(pbc_omega, Double, 0.0,
           "Periodic cell (unitcell in the input; hf, lda, pbe, b3lyp): Ewald split omega (Bohr^-1) of the periodic Coulomb kernel (real-space erfc lattice sums + reciprocal erf part, G = 0 removed). 0 = automatic, 1.7 (n_aux/V^2)^(1/6) clamped to [0.1, 1]. Only a speed knob: the energy does not depend on it (checked to 1e-10 Eh for 0.2..1.0); larger = shorter real-space sums, more G vectors.",
           "Periodic", {})
+    PARAM(pbc_charged, String, "refuse",
+          "Periodic cell with a net charge (-charge != 0): refuse (default, error) | background (uniform neutralising background: the G = 0 term of every Coulomb interaction is dropped and the Ewald nuclear energy carries -pi Q^2/(2 eta^2 V), the convention of PySCF; the energy of a charged cell then converges slowly with the cell size and has no Makov-Payne correction).",
+          "Periodic", {})
     PARAM(pbc_precision, Double, 1.0e-14,
           "Periodic cell: cutoff of every lattice and reciprocal sum (Gaussian factors below it are dropped). 1e-14 changes the energy by < 1e-11 Eh against 1e-16 on the tested cells.",
           "Periodic", {})
@@ -827,6 +830,7 @@ private:
     double m_pbc_edges[3] = { 0.0, 0.0, 0.0 };   ///< Bohr
     double m_pbc_omega = 0.0;                    ///< -qm.pbc_omega (0 = automatic)
     double m_pbc_precision = 1.0e-14;            ///< -qm.pbc_precision
+    std::string m_pbc_charged = "refuse";        ///< -qm.pbc_charged refuse | background
     std::shared_ptr<qmpbc::System> m_pbc_sys;    ///< periodic integrals of the current geometry
     mutable std::shared_ptr<qmpbc::PeriodicGridInfo> m_pbc_grid;  ///< K1: partition data of the periodic DFT grid
     mutable bool m_pbc_failed = false;

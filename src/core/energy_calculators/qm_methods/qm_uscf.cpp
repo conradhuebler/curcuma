@@ -191,6 +191,17 @@ bool QMEngine::resolveSpinState()
 
 void QMEngine::buildJKSpin(const Matrix& Pa, const Matrix& Pb, Matrix& J, Matrix& Ka, Matrix& Kb) const
 {
+    if (m_pbc) {  // QM_PERIODIC U1 (Nov 2026): periodic RI J of Pa + Pb, K per spin (each with its Madelung term)
+        Matrix Ja, Jb;
+        periodicBuildJK(Pa, Ja, Ka);
+        periodicBuildJK(Pb, Jb, Kb);
+        J = Ja + Jb;
+        if (isKohnSham() && m_xc.exact_exchange == 0.0) {
+            Ka = Matrix::Zero(m_nbf, m_nbf);
+            Kb = Ka;
+        }
+        return;
+    }
     if (isKohnSham() && m_xc.exact_exchange == 0.0) {
         buildCoulombOnly(Pa + Pb, J);
         Ka = Matrix::Zero(m_nbf, m_nbf);
@@ -360,7 +371,7 @@ bool QMEngine::runUSCF()
     }
     qmcite::uhf(ks);
     const bool ri_jk = riActive() && m_ri_mode == "jk";
-    const bool direct = !ri_jk && useDirectSCF();
+    const bool direct = !ri_jk && !m_pbc && useDirectSCF();  // QM_PERIODIC U1: the periodic J/K are full builds
     if (direct) qmcite::directScf();
     if (m_scf_mode == "adiis") CitationRegistry::cite("adiis");
     // stage 6a: J/K, V_xc and the gradient parts run on the device, the SCF loop itself (DIIS, diagonalisation,
