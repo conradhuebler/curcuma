@@ -1400,6 +1400,14 @@ public:
             && static_cast<int>(m_cation_ind.rwall.size()) == m_natoms;
     }
     bool cationTermsOn() const { return cationInductionOn() || cationWallOn(); }
+    /// Claude Generated (Nov 29, 2026, GPU parity): coulomb_14_oo_scale has listed pairs in this workspace
+    bool coulombPairScaleActive() const { return !m_coul_pair_scale.empty(); }
+    /// Claude Generated (Nov 29, 2026, GPU parity, coulomb_14_oo_scale): (s - 1) times the Coulomb pair kernel of every
+    /// scaled pair at the charges q (Eh); with gradient the pair gradient (Eh/Bohr) is ADDED to *grad_out. A device that
+    /// sums the unscaled kernel over all pairs plus this term gives the scaled CPU functional. Implicit-pair formula
+    /// (alpeeq widths, far-field shortcut, implicit cutoff) of calcCoulombImpl.
+    double evaluateCoulombPairScaleCorrection(const GeoGradMatrix& geometry_bohr, const Vector& q, bool gradient,
+                                              GeoGradMatrix* grad_out) const;
     /// GPU hybrid: both cation terms on the host at geometry_bohr (Eh; gradient Eh/Bohr into grad_out, no virial).
     double evaluateCationTermsHost(const GeoGradMatrix& geometry_bohr, bool gradient, GeoGradMatrix* grad_out,
                                    double* e_ind, double* e_wall) const;

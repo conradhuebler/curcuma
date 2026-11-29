@@ -461,3 +461,92 @@ human production tested. Worktree on revgfnff 9d5c85eb; scripts, logs and raw ta
   1296 atoms (46k candidates); before the packed upload a first version lost 0.36 ms per step at 197 atoms (n = 5).
 - Not done / not tested: ROCm/Vulkan (counted fallback as before), multi-GPU, the host H-bond detection and the X-H
   H-bond CN (still host), the serial export loop, MD longer than 125 fs with the device terms, an unshared GPU.
+
+## 10. Parity matrix of the revgfnff switches on CUDA; C14, SOFT, CSR in the hybrid (Nov 29, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested (CUDA, RTX 5080, one device), not human production tested. Branch `agent/gpu-parity`
+on 6567e579; reference = a CUDA build of 6567e579 (same flags, sm_120). Scripts in the session scratchpad `par/`
+(`parity.py`, `analyze.py`, `combined.py`, `bitwise.py`, `fd.py`, `mdcmp.py`, structure lists `structs.txt`, `ext.txt`,
+`ext2.txt`). Switch list: [REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md](REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md) sections 3 and 5.
+
+- **Method**: per structure one `-sp -batch -batch_reuse_topology` run with two frames, frame 0 = input, frame 1 =
+  displaced by +-0.02 A. Trap found on the way: in frame 0 (and in every plain `-sp`) the GPU wrapper reuses the host
+  set-up charges ("geometry unchanged"), so a single point never runs the device EEQ; frame 1 does. CPU, `-gpu cuda
+  -gpu_strict false` and `-gpu_strict true`, 1 thread, `-method revgfnff` (`G_` rows: `-method gfnff`). n = 44 structures
+  (19 neutral incl. sugars, PEO, peptide 309, polystyrene 325, urea/water 197, Mn and Pt7 complexes; 25 charged incl. SN2
+  frames, AHB21, CHB6 Li+, WATER27 H3O+/OH-, IL16 pairs) for every row; C14/SOFT/CSR rows also on 37 + 17 more
+  (sugar frames, PArel sugar cations, BUT14DIOL, BH76 anion complexes, Cl- + CH3Cl frames, 7 constructed ion + sugar
+  complexes): n = 98. "acts" = the switch changes the CPU energy (> 1e-10 Eh) or gradient (> 1e-9 Eh/A) against the
+  same command without it; a row with 0 there shows nothing about the GPU.
+- **Paths**: (a) device kernel, (b) host part of the hybrid (the CPU `FFWorkspace` code), (c) counted CPU fallback,
+  (d) silently ignored. CPU-GPU differences are over both frames, structures with a counted fallback excluded.
+
+| switch (arm) | path | acts (charged) / n | max abs dE, dG CPU-GPU (Eh, Eh/A) | fallback counted |
+|---|---|---:|---|---|
+| default revgfnff (B0) | hybrid | - / 98 | 3.6e-13, 3.8e-13 | 4/98: frag ensemble with 2-3 variants (as without switches) |
+| WELL (`rev_well_form strength` + ionic 8 + ring 7) | (b) bonded terms | 39 (19) / 44 | 3.6e-13, 3.8e-13 | as B0 |
+| K2 (`rev_share_halogen_donor`, `rev_over_exclude_halogen_pairs`) | (b) share; exclusion = `bo_mult` 0 of the host lists, read by (a) E_over | 2 (0) / 44 | 1.6e-14, 4.0e-14 | as B0 |
+| PT (`rev_share_h_first`, `rev_share_halonium_rule`, `rev_x_bridge_share`) | (b) share, val_i uploaded to (a) | 5 (2) / 44 | 1.5e-13, 2.7e-13 | as B0 |
+| B1s bundle (WELL + K2 + PT + SOFT) | (a)+(b) | 93 (58) / 98 | 3.6e-13, 3.8e-13; before: 1.4e-1, 6.0e-1 | as B0 |
+| SOFT `rev_frag_soft_charge` (scope charged) | before: **(d)**; now (b) host EEQ route | 19 (19) / 98 | 1.8e-14, 1.7e-13; before: 1.4e-1 Eh (sn2_5), 6.0e-1 Eh/A, no fallback | as B0 |
+| SOFT, `_scope all _pairs all` | as above | 38 (29) / 98 | 2.5e-13, 2.6e-13; before 1.4e-1, 6.0e-1 | as B0 |
+| C14 `coulomb_14_oo_scale 0.9`, revgfnff | before (c) MethodFactory (61/61); now (b) host EEQ route + pair correction | 27 (11) / 98 | 3.6e-13, 1.0e-13 | as B0 |
+| C14, plain gfnff | as above | 27 (11) / 98 | 4.1e-13, 9.4e-14 | as B0 |
+| CSR `rev_charge_state_ref` (+ `_values` override) | before (c) on charged (40/61); now (b) host offset | 52 (52) / 98; with override 55 (55) | 2.3e-13, 3.8e-13 | as B0 |
+| C14 + SOFT + CSR | (b) | 72 (56) / 98 | 3.6e-13, 3.8e-13 | as B0 |
+| PW `rev_over_partner_weight` | (a) E_over kernel | 19 (11) / 44 | 3.7e-13, 3.8e-13 | as B0 |
+| TM `rev_tm_x_depth 46.5` | (b) bond term | 1 (0) / 44 | 2.9e-14, 3.1e-14 | as B0 |
+| LG `rev_linear_guard` | (b) torsion/inversion (host since M1) | 0 / 44 | - (no near-linear dihedral in the set; code read only) | as B0 |
+| `hb_qassist off`, `hb_qassist_bounded`, `hb_qassist_kcap 0`, `hb_coop_term off`, `hb_coop_k_dd_q 0` | (a) M4 kernels; kcap in the host export `exportRevHBCandidates` | 6 / 3 / 0 / 14 / 2 of 44 | <= 3.6e-13, 3.8e-13 | as B0 |
+| `rev_metal_form_guard`, `rev_window_c2`, `react_frag_charge_ensemble` + `_proton_assign` | react only: no effect in constant topology (0/44 on the CPU) | 0 / 44 | - | react = (c) |
+| `topology_mode react` | (c) | 0 / 44 (no reaction at frame 1) | - | 44/44, strict exit 3 |
+| `cn_zero_guard false` (preset true) | (a) `k_coulomb_postprocess` | 0 / 44 | - | as B0 |
+| `inversion_role_rule reference` (preset orbit) | (b) host topology, bonded terms | 17 (5) / 44 | 3.6e-13, 2.5e-13 | as B0 |
+| `charge_groups auto` / `ionpairs` | (a) device EEQ constraint rows | 3 (3) / 4 (2) of 44 | 2.1e-13 / 3.1e-14, 2.6e-13 | as B0 |
+| `frag_charge_model reference` | (a) | 11 (11) / 44 | 1.4e-13, 1.3e-13 | 0/44 |
+| `charge_source file` (external charges) | (c) MethodFactory | 43 / 44 (uniform test charges q/N) | - | 44/44, strict exit 3 |
+
+- **The one (d) case**: `rev_frag_soft_charge` acts in `GFNFF::prepareCNAndEEQ` (dense KKT with the contact Laplacian)
+  and in `calculationSingle` (transfer energy, explicit gradient); the GPU wrapper calls neither and the device EEQ has
+  the integer constraint. No other switch of the list was found ignored, but LG, kcap, `cn_zero_guard` and the
+  react-only switches do not act on any of the 44 structures, so for them the statement rests on reading the code.
+- **Change (CUDA)**: `GFNFFGpuMethodImpl` decides after the host set-up: C14 with listed pairs (`FFWorkspace::coulombPairScaleActive`)
+  or SOFT that can act (`GFNFF::fragSoftMayAct`: charged or scope all, >= 2 constraint groups, no cell, not react) take
+  the host EEQ route of the periodic hybrid (`eeqCpuFragmentRoute`, the CPU solver with the scaled pairs / soft
+  Laplacian at the device CN, placed before the "charges current" shortcut); the host adds (s - 1) times the Coulomb
+  pair kernel of the listed pairs (`FFWorkspace::evaluateCoulombPairScaleCorrection`, statements of the implicit CPU
+  loop), the soft transfer energy and gradient (`fragSoftTransferEnergy/Gradient`) and the CSR offset
+  (`GFNFF::chargeStateRefHybridOffset`, topology constant, no gradient). Why not a device change: C14 also scales the
+  Phase-2 matrix (15 build sites in `eeq_solver_gpu.cu`, FP32 copies, multi-GPU column blocks), and a pure host energy
+  correction at the unscaled charges is not exact; the host route is exact and costs a host EEQ per call (dense below
+  `eeq_ppcg_min_atoms`). Without these switches nothing changes (bitwise below). ROCm (`has_rev_hybrid` false), a
+  periodic cell and a missing host workspace: counted CPU fallback naming the switch. `coulomb_14_oo_scale` left the
+  MethodFactory CPU-only list. Plugin ABI 30 (an older plugin would compute C14 unscaled and SOFT integer-constrained
+  without a message).
+- **Acceptance**:
+  - CPU = GPU: table above, all <= 4.1e-13 Eh and 3.8e-13 Eh/A (gate 1e-10 / 1e-9); `-gpu_strict true` exits only for
+    the 4 frag-ensemble structures (every arm, also without switches), react and external charges.
+  - FD of the assembled surface (Richardson, h 1e-3 A, 3 atoms x 3 components, `-gpu_strict true`): BH76 fch3clts SOFT,
+    SN2 frame SOFT + CSR, methyl glucoside C14, glucoside + Cl- C14 + SOFT + CSR, trisaccharide C14, aaa-bglc + Na+
+    C14 + SOFT (all) + CSR: GPU <= 5.6e-11 Eh/A, CPU <= 2.4e-11 (n = 6 structures).
+  - Bitwise against the 6567e579 build (md5 of the batch output, energies, gradients and charges at full precision,
+    n = 1 run each): CPU path 0/1188 (27 arms x 44); GPU path for every arm without C14/SOFT/CSR 0/924 (21 x 44).
+  - NVE MD 1 ps (2000 steps, dt 0.5 fs, seed 42, 1 thread, `-gpu_strict true`, 2001 GPU calls each): aaa-bglc
+    (117 atoms) default and B1s + C14 + CSR, aaa-bglc + Na+ (118 atoms, +1) default and C14 + SOFT (all) + CSR: Epot
+    (41 rows, 6 printed decimals) and 42 trajectory frames (6 decimals) identical CPU vs GPU in all 4 pairs.
+  - ctest `-R 'gpu|cuda'` (338 tests, `-j1`, `CURCUMA` set): 334 pass, 2 skip, 2 fail: `gfnff_gpu_charge_groups` ("device EEQ
+    path reported (no solver line)", 4 cases) and `eeq_sytrf_cuda` ("CUDA MD runs the device sytrf path", 3 cases), both report-line
+    checks, the failures the operator listed as pre-existing; `cli_gfnff_06_eeq_solver_control` fails at the same report line
+    ("GPU MD: lu/ldlt/sytrf runs on the device"). The compiled tests take the build's binary, so they were not re-run with the
+    reference build. New `cli_gfnff_gpu_09_revgfnff_gpu_charge_terms` passes and fails with the 6567e579 binary (C14 and
+    SOFT + CSR exit 3 under `-gpu_strict`, both parity gates missed). Plugin ABI 30: the new executable refuses the ABI-29
+    plugin (counted fallback, strict exit 3). `scripts/gpu_parity_check.py`: the 2 unexplained traits of the merge
+    (`has_cn_cutoff`, `has_rev_hybrid`), unchanged.
+  - ctest `-L 'gfnff|rev|react' -E 'gpu|cuda'` (176): 171 pass, 5 fail, all five in the pre-existing list of
+    MERGE_DEVEL_METHODS_2026-11-24.md (structinv formic acid TS, `eeq_sytrf_cpu`, `cli_gfnff_06`, `cli_simplemd_18`,
+    `cli_confsearch_05`); the CPU path is bitwise unchanged (above).
+- **Not checked**: react mode on the GPU (counted fallback, unchanged), CSR/SOFT/C14 with a cell (fallback; C14 and
+  SOFT are refused or inactive with a cell on the CPU too), the frag-ensemble blend with several variants (fallback),
+  multi-GPU, ROCm and Vulkan (not built; the shared header compiles the fallback branch there, untested), Windows,
+  SOFT on systems > 200 atoms (host dense LU per call; time not measured), MD longer than 1 ps, an MD in which a SOFT
+  contact opens or closes (the transfer gradient was FD-checked only at fixed contact state).

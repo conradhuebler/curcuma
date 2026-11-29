@@ -246,6 +246,17 @@ private:
     bool             m_cation_hybrid = false;
     double           m_host_cation_energy = 0.0, m_host_cation_ind = 0.0, m_host_cation_wall = 0.0;
     GeoGradMatrix    m_host_cation_grad;     ///< N x 3, Eh/Bohr; pre-allocated before the device init
+    // Claude Generated (Nov 29, 2026, GPU parity, docs/REV_GFNFF_GPU.md section 10): switches that change the Phase-2
+    // charges themselves. coulomb_14_oo_scale (scaled pairs in the EEQ matrix and the Coulomb kernel) and
+    // rev_frag_soft_charge (soft fragment constraint, dense KKT with the contact Laplacian) take the host EEQ route
+    // (eeqCpuFragmentRoute: the CPU solver with the same pairs / Laplacian); the host adds the (s - 1) pair correction of
+    // the Coulomb kernel, the soft transfer energy and its gradient, and the rev_charge_state_ref offset.
+    bool             m_host_eeq_route = false;    ///< C14 or SOFT: Phase-2 EEQ on the host every call
+    bool             m_c14_host = false;          ///< coulomb_14_oo_scale with listed pairs
+    bool             m_soft_host = false;         ///< rev_frag_soft_charge can act on this system
+    bool             m_csr_host = false;          ///< rev_charge_state_ref acts on this system
+    double           m_host_charge_terms_energy = 0.0, m_host_c14_energy = 0.0;
+    GeoGradMatrix    m_host_charge_terms_grad;    ///< N x 3, Eh/Bohr; pre-allocated before the device init
     // Claude Generated (Nov 2026, revgfnff GPU hybrid, docs/REV_GFNFF_GPU.md): the rev family on the GPU. The device runs
     // the plain-gfnff kernels of CN, EEQ, Coulomb, dispersion, H/X-bonds and BATM; the host FFWorkspace of m_gfnff
     // (setHostHybridTerms) evaluates the rev-modified terms - bonded terms with the continuous bond order, well forms and
@@ -915,11 +926,50 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         m_cpu_fallback_requested = true;
         m_cpu_fallback_reason = "GFN-FF: implicit solvent (ALPB) is not applied by the GPU path, calculation on the CPU (-gfnff.solvent none keeps the GPU)";
     }
-    // Claude Generated (Nov 21, 2026): rev_charge_state_ref adds its offset in GFNFF::calculationSingle(), which this
-    // wrapper never calls; a charged system (or charge groups) with the switch on runs on the CPU method (counted).
-    if (m_gfnff->chargeStateRefActive()) {
-        m_cpu_fallback_requested = true;
-        m_cpu_fallback_reason = "GFN-FF: rev_charge_state_ref is not applied by the GPU path, calculation on the CPU";
+    // Claude Generated (Nov 21, 2026; Nov 29, 2026 GPU parity, docs/REV_GFNFF_GPU.md section 10): three switches act
+    // outside the workspace terms. rev_charge_state_ref adds its offset in GFNFF::calculationSingle(), which this wrapper
+    // never calls (until Nov 29: counted CPU fallback); coulomb_14_oo_scale scales listed pairs in the Phase-2 EEQ matrix
+    // and in the Coulomb kernel (until Nov 29: counted fallback in MethodFactory); rev_frag_soft_charge replaces the
+    // integer fragment constraint of the Phase-2 solve (until Nov 29 silently ignored here: BH76 fch3clts GPU = switch
+    // off, 0.129 Eh from the CPU). On a backend with the tested hybrid seam (CUDA) the Phase-2 charges of C14 and SOFT
+    // come from the host EEQ route (the CPU solver with the same pairs / Laplacian), the host adds the C14 pair
+    // correction, the soft transfer energy and gradient and the CSR offset; elsewhere a counted CPU fallback.
+    {
+        FFWorkspace* ws0 = m_gfnff->getWorkspace();
+        m_c14_host = ws0 && ws0->coulombPairScaleActive();
+        m_soft_host = m_gfnff->fragSoftMayAct();
+        m_csr_host = m_gfnff->chargeStateRefActive();
+        m_host_eeq_route = false;
+        double s14 = 1.0;   // == PARAM default of coulomb_14_oo_scale (gfnff.h)
+        if (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object() && m_parameters["gfnff"].contains("coulomb_14_oo_scale")
+            && m_parameters["gfnff"]["coulomb_14_oo_scale"].is_number())
+            s14 = m_parameters["gfnff"]["coulomb_14_oo_scale"].get<double>();
+        else if (m_parameters.contains("coulomb_14_oo_scale") && m_parameters["coulomb_14_oo_scale"].is_number())
+            s14 = m_parameters["coulomb_14_oo_scale"].get<double>();
+        if (s14 != 1.0 && !ws0) {   // pairs cannot be checked without the host workspace: never a silent unscaled result
+            m_cpu_fallback_requested = true;
+            m_cpu_fallback_reason = "GFN-FF: coulomb_14_oo_scale without a host workspace on the GPU path, calculation on the CPU";
+        }
+        if (m_c14_host || m_soft_host || m_csr_host) {
+            if (!Backend::has_rev_hybrid || m_periodic_hybrid) {
+                m_cpu_fallback_requested = true;
+                m_cpu_fallback_reason = std::string("GFN-FF: ")
+                    + (m_c14_host ? "coulomb_14_oo_scale" : m_soft_host ? "rev_frag_soft_charge" : "rev_charge_state_ref")
+                    + " is not applied by the " + Backend::name + (m_periodic_hybrid ? " periodic" : "")
+                    + " GPU path, calculation on the CPU";
+                m_c14_host = m_soft_host = m_csr_host = false;
+            } else {
+                m_host_eeq_route = m_c14_host || m_soft_host;
+                m_host_charge_terms_grad = GeoGradMatrix::Zero(static_cast<int>(m_atom_types.size()), 3);
+                if (CurcumaLogger::get_verbosity() >= 1) {
+                    std::string what;
+                    if (m_c14_host) what += "coulomb_14_oo_scale (host EEQ route, pair correction)";
+                    if (m_soft_host) what += std::string(what.empty() ? "" : ", ") + "rev_frag_soft_charge (host EEQ route, transfer term)";
+                    if (m_csr_host) what += std::string(what.empty() ? "" : ", ") + "rev_charge_state_ref (offset)";
+                    CurcumaLogger::result("GFN-FF GPU: " + what + " on the host next to the device terms");
+                }
+            }
+        }
     }
     // Claude Generated (Nov 2026, TODO #35 GPU addendum, docs/REV_GFNFF_ANION_HB.md section 13): rev_cation_nonbonded.
     // The topology part (no cation bond, cation charge group) comes from the host topology like every other term; the
@@ -2038,6 +2088,14 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         }
         m_gfnff->prepareCNAndEEQ(gradient, /*gpu_only=*/true, &m_gpu_cn_final, /*skip_eeq=*/false);
         charges = m_gfnff->getLastCharges();
+    } else if (m_host_eeq_route) {
+        // Claude Generated (Nov 29, 2026, GPU parity): coulomb_14_oo_scale / rev_frag_soft_charge change the Phase-2
+        // functional; the host solver (prepareCNAndEEQ at the device CN) carries the scaled pairs and the soft
+        // Laplacian and decides itself whether the set-up charges are still current (soft: re-solve with a contact),
+        // exactly as GFNFF::calculationSingle() does. Placed before the "charges current" shortcut on purpose.
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info("EEQ GPU Phase 2: host EEQ route (coulomb_14_oo_scale / rev_frag_soft_charge) with the device CN");
+        eeqCpuFragmentRoute();
     } else if (m_gfnff->areEEQChargesCurrent(m_gfnff->getGeometryBohr())) {
         // Step A (Claude Generated, May 2026): Geometry unchanged since last EEQ solve.
         // Reuse the CPU charges (which the topology-stage CPU EEQ already computed,
@@ -2818,6 +2876,32 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             geom_bohr, gradient, gradient ? &m_host_cation_grad : nullptr, &m_host_cation_ind, &m_host_cation_wall);
         m_last_energy += m_host_cation_energy;
     }
+    // Claude Generated (Nov 29, 2026, GPU parity, docs/REV_GFNFF_GPU.md section 10): host terms of C14, SOFT and CSR at
+    // the Phase-2 charges of this step (the host EEQ route above produced them for C14/SOFT). Eh and Eh/Bohr.
+    m_host_charge_terms_energy = m_host_c14_energy = 0.0;
+    if (m_c14_host || m_soft_host || m_csr_host) {
+        if (gradient)
+            m_host_charge_terms_grad.setZero();
+        if (m_c14_host) {
+            FFWorkspace* ws = m_gfnff->getWorkspace();
+            m_host_c14_energy = ws->evaluateCoulombPairScaleCorrection(geom_bohr, m_gfnff->getLastCharges(), gradient,
+                                                                       gradient ? &m_host_charge_terms_grad : nullptr);
+            m_host_charge_terms_energy += m_host_c14_energy;
+        }
+        if (m_soft_host) {
+            m_host_charge_terms_energy += m_gfnff->fragSoftTransferEnergy();
+            if (gradient) {
+                const Matrix gs = m_gfnff->fragSoftTransferGradient();
+                if (gs.rows() == m_host_charge_terms_grad.rows())
+                    for (int i = 0; i < gs.rows(); ++i)
+                        for (int d = 0; d < 3; ++d)
+                            m_host_charge_terms_grad(i, d) += gs(i, d);
+            }
+        }
+        if (m_csr_host)
+            m_host_charge_terms_energy += m_gfnff->chargeStateRefHybridOffset();
+        m_last_energy += m_host_charge_terms_energy;
+    }
     if (m_periodic_hybrid && gradient && m_gfnff->wantVirial())
         assembleHybridVirial();   // A1 (Nov 2026)
 
@@ -2957,7 +3041,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         rep.dispersion    = comp.dispersion;
         rep.bonded_rep    = comp.bonded_rep + (rh ? hc.bonded_rep : 0.0);
         rep.nonbonded_rep = comp.nonbonded_rep + m_host_cation_wall + (rh ? hc.nonbonded_rep : 0.0);   // TODO #35: host Born-Mayer wall, as on the CPU
-        rep.coulomb       = comp.coulomb + m_host_ewald_energy + m_host_cation_ind + (rh ? hc.coulomb : 0.0);   // S2: device self term + host Ewald pair term; TODO #35: host induction
+        rep.coulomb       = comp.coulomb + m_host_ewald_energy + m_host_cation_ind + m_host_c14_energy + (rh ? hc.coulomb : 0.0);   // S2: device self term + host Ewald pair term; TODO #35: host induction
         rep.cation_ind    = m_host_cation_ind + (rh ? hc.cation_ind : 0.0);
         rep.cation_wall   = m_host_cation_wall + (rh ? hc.cation_wall : 0.0);
         if (rh) {
@@ -3037,6 +3121,9 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // revgfnff GPU hybrid (Nov 2026): host bonded/repulsion/rev-term gradient (Eh/Bohr)
         if (m_rev_hybrid && m_host_rev_grad.rows() == m_cached_gradient.rows())
             m_cached_gradient += m_host_rev_grad;
+        // Nov 29, 2026 (GPU parity): C14 pair correction + soft transfer gradient (Eh/Bohr)
+        if ((m_c14_host || m_soft_host) && m_host_charge_terms_grad.rows() == m_cached_gradient.rows())
+            m_cached_gradient += m_host_charge_terms_grad;
     }
 
     return m_last_energy;

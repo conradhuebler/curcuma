@@ -669,7 +669,9 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         rd("rev_gpu_hybrid", hybrid);
         rev_host = rev && hybrid;
     }
-    for (const char* key : { "hb_scale", "repulsion_scale", "dispersion_scale", "coulomb_scale", "coulomb_14_oo_scale" })
+    // Nov 29, 2026 (GPU parity, docs/REV_GFNFF_GPU.md section 10): coulomb_14_oo_scale is no longer in this list; the
+    // GPU wrapper applies it (host EEQ route + host pair correction, CUDA) or takes a counted fallback (other backends).
+    for (const char* key : { "hb_scale", "repulsion_scale", "dispersion_scale", "coulomb_scale" })
         if (scaleFactor(key) != 1.0)
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("{} = {}", key, scaleFactor(key));
     // hb_cooperativity / hb_anticooperativity (Claude Generated, Nov 2026): same CPU-only rule, neutral value 0

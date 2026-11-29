@@ -1628,3 +1628,20 @@ double GFNFF::chargeStateOffset()
     m_csr_offset = off;
     return off;
 }
+
+// Claude Generated (Nov 29, 2026, GPU parity, docs/REV_GFNFF_GPU.md section 10): the GPU wrappers never call
+// calculationSingle(), whose rev_charge_state_ref block adds this offset. Constant topology only (react mode is a
+// counted CPU fallback on the GPU): the same offset and the same bookkeeping as that block without the react event.
+double GFNFF::chargeStateRefHybridOffset()
+{
+    if (!m_csr)
+        return 0.0;
+    const double o = chargeStateOffset();
+    m_csr_prev = o;
+    m_csr_have_prev = true;
+    m_csr_offset_total = o;
+    m_csr_feat_total = m_csr_feat;
+    if (CurcumaLogger::get_verbosity() >= 2 && o != 0.0)
+        CurcumaLogger::info(fmt::format("rev_charge_state_ref: offset {:+.10f} Eh (GPU hybrid, host)", o));
+    return o;
+}

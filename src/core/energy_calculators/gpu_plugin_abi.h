@@ -101,13 +101,18 @@
 //      GFNFF gained m_pressure_hb_crossing, m_pressure_crossing_shell; core symbol GFNFF::hbSearchThresholds).
 // 29 = Nov 24, 2026, merge of devel/methods (ABI 28) into revgfnff (ABI 21): the struct and vtable changes of both
 //      lines above meet in one binary, so the number is raised past both (Claude Generated).
+// 30 = Nov 29, 2026, revgfnff GPU parity (docs/REV_GFNFF_GPU.md section 10): coulomb_14_oo_scale no longer takes the
+//      MethodFactory CPU fallback, the plugin applies it (and rev_frag_soft_charge, rev_charge_state_ref) through new core
+//      symbols (FFWorkspace::evaluateCoulombPairScaleCorrection, GFNFF::chargeStateRefHybridOffset); an older plugin
+//      would compute the unscaled C14 / integer-constrained SOFT result without a message, so it must be refused. No
+//      class layout shared with the executable changed (Claude Generated).
 
 #pragma once
 
 // 21 = Nov 24, 2026, react_frag_max_variants / react_frag_variant_limit (GFNFF gained m_react_frag_max_variants,
 //     m_react_frag_variant_limit, m_frag_step, m_frag_variants_released, m_frag_warned_variants; FragVariant last_used,
 //     in_use; Claude Generated).
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 29
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 30
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

@@ -4786,6 +4786,49 @@ void FFWorkspace::calcCoulomb(int p)
     else
         m_coul_pair_scale.empty() ? calcCoulombImpl<false, false>(p) : calcCoulombImpl<false, true>(p);
 }
+// Claude Generated (Nov 29, 2026, GPU parity, docs/REV_GFNFF_GPU.md section 10): coulomb_14_oo_scale on the GPU path.
+// The device sums the unscaled pair kernel q_i q_j erf(g r)/r over every pair; the CPU kernel multiplies the listed
+// 1,4 O..O pairs by s. The difference is (s - 1) times the pair kernel of the listed pairs, evaluated here with the
+// statements of the implicit loop of calcCoulombImpl (charges fixed: the Phase-2 charges minimise the scaled functional,
+// they come from the host EEQ solver, which carries the same pairs in its matrix). No cell (refused with C14).
+double FFWorkspace::evaluateCoulombPairScaleCorrection(const GeoGradMatrix& geometry_bohr, const Vector& q, bool gradient,
+                                                       GeoGradMatrix* grad_out) const
+{
+    double e = 0.0;
+    if (m_coul_pair_scale.empty() || q.size() != m_natoms || m_coul_alp.size() != m_natoms
+        || geometry_bohr.rows() != m_natoms)
+        return 0.0;
+    const double sqrt_pi = 1.772453850905516;
+    for (const auto& [key, s] : m_coul_pair_scale) {
+        const int i = static_cast<int>(key / m_natoms);
+        const int j = static_cast<int>(key % m_natoms);
+        const double qi = q(i), qj = q(j);
+        const double alp_i = m_coul_alp(i), alp_j = m_coul_alp(j);
+        if (std::isnan(qi) || std::isnan(qj) || alp_i <= 0.0 || alp_j <= 0.0) continue;
+        const double f = s - 1.0;
+        const Eigen::Vector3d rij_vec = geometry_bohr.row(i).transpose() - geometry_bohr.row(j).transpose();
+        const double r2 = rij_vec.squaredNorm();
+        const double alp_sum = alp_i + alp_j;
+        const double rij = std::sqrt(r2);
+        if (rij > m_coulomb_implicit_rcut || rij < 1e-10) continue;
+        double erf_term = 1.0, derf_dr = 0.0;
+        if (!(m_farfield_shortcut && r2 >= COULOMB_FARFIELD_X2 * alp_sum)) {
+            const double gamma_ij = 1.0 / std::sqrt(alp_sum);
+            const double gamma_r = gamma_ij * rij;
+            erf_term = curcuma_erf(gamma_r);
+            derf_dr = gamma_ij * std::exp(-gamma_r * gamma_r) * (2.0 / sqrt_pi);
+        }
+        e += f * qi * qj * erf_term / rij;
+        if (gradient && grad_out) {
+            const double dEdr_pair = f * qi * qj * (derf_dr / rij - erf_term / (rij * rij));
+            const Eigen::Vector3d g = dEdr_pair * rij_vec / rij;
+            grad_out->row(i) += g.transpose();
+            grad_out->row(j) -= g.transpose();
+        }
+    }
+    return e;
+}
+
 void FFWorkspace::calcCoulombEwald(int p)
 {
     if (m_coulomb_scale != 1.0) {  // term-scale diagnostic (Nov 2026): the 1.0 path below stays the former code
