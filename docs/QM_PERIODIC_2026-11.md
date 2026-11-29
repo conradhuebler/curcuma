@@ -406,3 +406,50 @@ moving volume.
 Off-diagonal virial (not computed); crescale beyond the smoke test; NPT equilibration or density of a real water box
 (cost: about 7 integral builds per step); the virial of a charged cell carries no finite-size correction; the
 virial-step error above h = 1e-4 was not mapped.
+
+## T1 packed, block-built tensors (2026-11-29, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+`-qm.pbc_storage auto|dense|packed` (`qmpbc::buildSystemPacked`, `buildJKPacked`, packed branch of `buildGradient`):
+
+- The 3-index tensor is built per shell pair (a >= b): real-space erfc part over that pair's images, reciprocal part
+  from the aux Fourier transforms cached for all G, G = 0 term; then active basis, aux transform and fit, scattered
+  into the packed lower triangle. The cartesian j3c, its active copy and the dense B of the old path never exist; the
+  pair distributions are built per block (not stored).
+- Column compaction: columns of shell pairs that have no lattice image within the overlap reach are not stored
+  (`System::col`, -1 = zero); exact, the screen is the one the pair loop already used.
+- Gradient: C^P, Z^P, Gamma and the aux-index Gamma in the packed layout, Gamma rows of one home shell rebuilt per shell
+  (`gammaRows`), all G at once; the dense path runs the same restructured loop (one parallel loop per home shell: S/T',
+  real space and reciprocal space; the pair images are built there, not stored).
+- `auto` keeps dense when the estimated dense setup peak (8 (n_cart^2 n_aux_cart + n_aux_cart n^2 + 2 n_aux n^2) B)
+  is below `-qm.ri_max_memory_mb` (default: MemAvailable minus max(8 GB, 15 %)), else packed. NOTE: this limit is
+  the machine's, not a cgroup cap; under `systemd-run -p MemoryMax` pass `-qm.pbc_storage packed` or a matching
+  `-qm.ri_max_memory_mb`.
+
+### Exactness against the dense path
+
+| case | dE packed - dense (Eh) | max abs(dgrad) (Eh/A) |
+|---|---|---|
+| water dimer 5.0 x 5.5 x 6.0 A, HF | -4.8e-13 | 7.2e-13 |
+| water dimer, B3LYP | -3.7e-13 | 6.3e-13 |
+| 2x2x2 water supercell (24 atoms), HF | 8.0e-13 | 8.3e-13 |
+
+Well below the 1e-8 Eh/atom target; packed also matches PySCF and the FD gate (ctest `qm_periodic_packed_*`).
+
+### Size and memory (16 threads, `systemd-run -p MemoryMax=48G`; other agents' jobs possible, times indicative)
+
+| system | n | naux | dense estimate | packed B | peak RSS | wall (energy) | wall (energy + gradient) |
+|---|---|---|---|---|---|---|---|
+| 2x2x2 water (24 atoms, 12 A) | 192 | 904 | 1.2 GB | 58 MB (1944 of 4656 blocks without an image) | 1.73 GB | | 8.8 s (dense: 20.7 s, 1.97 GB) |
+| 3x3x3 water (81 atoms, 18 A) | 648 | 3051 | 45.7 GB | 1.35 GB (31698 of 52650 blocks not stored) | 2.65 GB / 11.6 GB with gradient | 133 s (setup 83 s) | 315 s (gradient 167 s) |
+
+3x3x3 water, HF/def2-SVP: E = -2050.98287782 Eh (-75.96232881 per molecule). The dense path was not run for 3x3x3
+(estimate 46 GB plus the gradient copies, over the 48 GB cap). Reference by Bloch equivalence: PySCF `KRHF` of the 6 A
+cell on a Gamma-centred 3x3x3 k-mesh (GDF, same aux, exxdiv ewald; 30 s, 1.2 GB) gives -75.9623288080 Eh per cell, the
+packed 3x3x3 supercell -75.96232880815 per molecule: agreement to 1e-10 Eh (also 2x2x2: KRHF -75.9638045759, supercell
+-75.963804575989).
+
+### Not tested (T1)
+
+Packed with cartesian d (`-qm.cartesian_d true`), with the eigen-fallback metric, with f/g shells; packed virial beyond
+the code path (the virial builds packed systems when the SCF system is packed); systems above 81 atoms; the K build per
+SCF iteration is still naux x n^3 (no screening of the exchange): the next cost limit.

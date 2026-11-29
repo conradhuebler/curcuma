@@ -113,7 +113,7 @@ const std::vector<MethodParamGroup> kGroups = {
                                                           "gpu_ri_chunk_mb", "ri_mixed_precision", "ri_fp32_switch", "ri_fit_radius", "ri_sparse_threshold",
                                                           "ri_occ_threshold", "ri_qcomp_threshold", "ri_k_local", "ri_k_tau", "ri_k_select_iter", "ri_k_loc", "ri_k_blocks", "ri_k_polish" }, {},
       "-qm.ri off (default) is the exact reference; j/jk is a method variant with a fitting error." },
-    { "qm_pbc", "Periodic cell (hf, lda, pbe, b3lyp)", "qm", { "pbc_omega", "pbc_precision", "pbc_charged", "pbc_virial", "pbc_virial_step" }, {},
+    { "qm_pbc", "Periodic cell (hf, lda, pbe, b3lyp)", "qm", { "pbc_omega", "pbc_precision", "pbc_charged", "pbc_virial", "pbc_virial_step", "pbc_storage" }, {},
       "With a unitcell: Gamma-point RHF/UHF and RKS/UKS (lda, pbe, b3lyp), RI-JK with -qm.ri_aux, exxdiv ewald, energy, gradient and virial (docs/QM_PERIODIC_2026-11.md)." },
     { "qm_cosx", "Seminumerical exchange (COSX / RIJCOSX)", "qm", { "exchange_method", "cosx_grid", "cosx_fit_overlap", "cosx_threshold" }, {},
       "-qm.exchange_method exact (default) is the reference; cosx is an approximation with a grid error (docs/QM_COSX.md); energy only, closed shell, CPU." },

@@ -33,7 +33,8 @@ from rimp2_reference import parse_turbomole, ROOT, QMDIR  # noqa: E402
 OUT = os.path.join(ROOT, "test_cases/qm_periodic/reference_ks.json")
 GEOM = os.path.join(ROOT, "test_cases/qm_periodic/reference.json")
 AUX = parse_turbomole(os.path.join(QMDIR, "def2-universal-JKFIT.turbomole"))
-XC = {"lda": "LDA_X,LDA_C_VWN", "pbe": "GGA_X_PBE,GGA_C_PBE", "b3lyp": "HYB_GGA_XC_B3LYP5"}
+XC = {"lda": "LDA_X,LDA_C_VWN", "pbe": "GGA_X_PBE,GGA_C_PBE", "b3lyp": "HYB_GGA_XC_B3LYP5",
+      "tpss": "MGGA_X_TPSS,MGGA_C_TPSS", "scan": "MGGA_X_SCAN,MGGA_C_SCAN"}
 # U1 (open shell) and charged-cell geometries (Angstrom), not in reference.json
 EXTRA = {
     # NH2 (2B1, non-degenerate; OH 2Pi was tried first: PySCF's UHF drifts at |g| 1e-6 along the degenerate pi pair)

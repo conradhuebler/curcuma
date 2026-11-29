@@ -67,6 +67,7 @@ struct Options {
     double precision = 1e-14;  ///< cutoff of every lattice / reciprocal sum (Gaussian factor below this is dropped)
     double lindep = 1e-10;     ///< eigenvalue threshold of the metric if its Cholesky decomposition fails (PySCF)
     int threads = 1;
+    bool packed = false;       ///< T1: block-built packed lower-triangle tensor (exact, less memory) instead of dense n^2
 };
 
 /// Everything the Gamma-point SCF needs, in the active basis (spherical if Q is not empty).
@@ -77,6 +78,9 @@ struct System {
     double madelung = 0.0;       ///< probe-charge Madelung constant (exchange G = 0 correction)
     double omega = 0.0;          ///< Ewald split actually used (Bohr^-1)
     Matrix fit;                  ///< B = fit * (P|ij): L^-1 (Cholesky) or Lambda^-1/2 V^T (eigen); (P|Q)^-1 = fit^T fit
+    bool packed = false;         ///< T1: B (and j3c) hold the packed lower triangle, column i(i+1)/2 + j for i >= j
+    long zero_pair_blocks = 0;   ///< T1: shell-pair blocks without any significant image (their columns are not stored)
+    std::vector<Eigen::Index> col;  ///< T1: packed pair index -> stored column of B, -1 = zero (column compaction)
     Matrix Qaux;                 ///< cartesian -> active aux transform (n_aux_cart x naux)
     int n = 0, naux = 0;
     bool metric_eigen = false;   ///< metric was not positive definite: eigen decomposition with lindep
@@ -100,6 +104,12 @@ struct System {
 bool buildSystem(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const std::vector<qmri::Shell>& aux,
                  bool spherical_aux, const std::vector<int>& Z, const Matrix& posBohr, const Cell& cell,
                  const Options& opt, System& out, std::string& why, bool keep_raw = false);
+
+/// @brief T1 (Claude Generated, Nov 2026): buildSystem with opt.packed: block-built packed lower-triangle tensor.
+bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const std::vector<qmri::Shell>& aux,
+                       bool spherical_aux, const std::vector<int>& Z, const Matrix& posBohr, const Cell& cell,
+                       const Options& opt, System& out, std::string& why, bool keep_raw = false);
+void buildJKPacked(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int threads);
 
 /// @brief J and K of a density P (spin summed): J = sum_Q B^Q (B^Q . P), K = sum_Q B^Q P B^Q + m S P S.
 /// Fixed chunks over Q, so the result does not depend on the thread count.

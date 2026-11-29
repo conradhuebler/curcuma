@@ -391,6 +391,9 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(pbc_charged, String, "refuse",
           "Periodic cell with a net charge (-charge != 0): refuse (default, error) | background (uniform neutralising background: the G = 0 term of every Coulomb interaction is dropped and the Ewald nuclear energy carries -pi Q^2/(2 eta^2 V), the convention of PySCF; the energy of a charged cell then converges slowly with the cell size and has no Makov-Payne correction).",
           "Periodic", {})
+    PARAM(pbc_storage, String, "auto",
+          "Periodic cell: storage of the fitted 3-index tensor. dense (naux x n^2, plus the cartesian setup tensors) | packed (block-built packed lower triangle, about half of B and none of the setup tensors; exact, same quantities) | auto (dense when the estimated dense peak fits below -qm.ri_max_memory_mb, else packed).",
+          "Periodic", {})
     PARAM(pbc_virial, Bool, false,
           "Periodic cell: compute and print the atomic virial Xi = -dE/d(eps) (diagonal of the orthorhombic strain, Eh) after the SCF (-compute_pressure and the barostats request it themselves). Semi-numerical: central differences of the integrals at the converged density (step pbc_virial_step) plus the analytic orbital term -Tr(W dS/d eps); 6 extra integral builds per call.",
           "Periodic", {})
@@ -845,6 +848,8 @@ private:
     double m_pbc_precision = 1.0e-14;            ///< -qm.pbc_precision
     std::string m_pbc_charged = "refuse";        ///< -qm.pbc_charged refuse | background
     bool m_pbc_virial_print = false;             ///< -qm.pbc_virial
+    std::string m_pbc_storage = "auto";          ///< -qm.pbc_storage auto|dense|packed
+    bool m_pbc_packed = false;                   ///< T1: the current periodic system is packed
     double m_pbc_virial_step = 1.0e-4;           ///< -qm.pbc_virial_step
     bool m_pbc_want_virial = false;              ///< V1: requested by EnergyCalculator::setWantVirial (pressure, barostat)
     bool m_pbc_virial_valid = false;

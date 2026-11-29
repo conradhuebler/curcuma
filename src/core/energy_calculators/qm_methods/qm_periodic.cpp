@@ -551,6 +551,7 @@ bool buildSystem(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const 
         why = "periodic QM: precision must be in (0, 1e-4)";
         return false;
     }
+    if (opt.packed) return buildSystemPacked(basis, Q, aux, spherical_aux, Z, pos, cell, opt, out, why, keep_raw);  // T1
     const std::vector<qmri::Shell> osh = qmri::orbitalShells(basis);
     std::vector<int> oo, ao;
     const int nc = cartesianOffsets(osh, oo), nac = cartesianOffsets(aux, ao);
@@ -846,11 +847,398 @@ bool buildSystem(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const 
 }
 
 // =================================================================================================================
+// T1 (Claude Generated, Nov 2026): packed, block-built periodic system
+// =================================================================================================================
+// Same integrals as buildSystem, but the 3-index tensor is never held dense: the shell pairs (a >= b) are processed
+// one block at a time (real-space erfc part over their images, reciprocal part from the cached aux Fourier transforms,
+// G = 0 term), transformed to the active basis, fitted (B = fit (P|ij)) and scattered into the packed lower triangle
+// (column i(i+1)/2 + j, i >= j). Peak memory: B (naux x n(n+1)/2) plus the aux transforms (n_aux_cart x 2 N_G).
+// Exact: the same quantities as the dense path, only the (ij)/(ji) symmetrisation is replaced by taking each pair once.
+
+namespace {
+
+inline Eigen::Index packIdx(int i, int j) { return i >= j ? (Eigen::Index)i * (i + 1) / 2 + j : (Eigen::Index)j * (j + 1) / 2 + i; }
+
+/// Active-function range of every orbital shell (the transform must be shell local, as the engine's Q is).
+bool activeShellRanges(const std::vector<qmri::Shell>& osh, const std::vector<int>& oo, const Matrix& Qo,
+                       std::vector<int>& first, std::vector<int>& count, std::string& why)
+{
+    const int nsh = (int)osh.size();
+    first.assign(nsh, -1);
+    count.assign(nsh, 0);
+    std::vector<int> owner(Qo.cols(), -1);
+    for (int s = 0; s < nsh; ++s)
+        for (int c = oo[s]; c < oo[s] + (int)osh[s].lmn.size(); ++c)
+            for (int a = 0; a < Qo.cols(); ++a)
+                if (Qo(c, a) != 0.0) {
+                    if (owner[a] >= 0 && owner[a] != s) {
+                        why = "packed periodic storage: the spherical transform mixes shells";
+                        return false;
+                    }
+                    owner[a] = s;
+                }
+    for (int a = 0; a < (int)Qo.cols(); ++a) {
+        const int s = owner[a];
+        if (s < 0) {
+            why = "packed periodic storage: an active function without a shell";
+            return false;
+        }
+        if (first[s] < 0) first[s] = a;
+        if (a != first[s] + count[s]) {
+            why = "packed periodic storage: active functions of a shell are not contiguous";
+            return false;
+        }
+        ++count[s];
+    }
+    return true;
+}
+
+}  // namespace
+
+bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const std::vector<qmri::Shell>& aux,
+                       bool spherical_aux, const std::vector<int>& Z, const Matrix& pos, const Cell& cell, const Options& opt,
+                       System& out, std::string& why, bool keep_raw)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    out = System();
+    const double V = cell.volume(), thr = opt.precision, lnp = std::log(1.0 / thr);
+    const std::vector<qmri::Shell> osh = qmri::orbitalShells(basis);
+    std::vector<int> oo, ao;
+    const int nc = cartesianOffsets(osh, oo), nac = cartesianOffsets(aux, ao);
+    const double w = opt.omega > 0.0 ? opt.omega : std::clamp(1.7 * std::pow((double)nac / (V * V), 1.0 / 6.0), 0.1, 1.0);
+    out.omega = w;
+    const int nsh = (int)osh.size(), nash = (int)aux.size();
+    const int threads = std::max(1, opt.threads);
+    const Matrix Qo = Q.size() != 0 ? Q : Matrix(Matrix::Identity(nc, nc));
+    const int n = (int)Qo.cols();
+    std::vector<int> act0, actn;
+    if (!activeShellRanges(osh, oo, Qo, act0, actn, why)) return false;
+    const Eigen::Index npk = (Eigen::Index)n * (n + 1) / 2;
+
+    // ---- 1. S and T over the lattice; the pair distributions are built per block below (not stored) ----
+    Matrix Sc = Matrix::Zero(nc, nc), Tc = Matrix::Zero(nc, nc);
+    auto pairImages = [&](int a, int b) {
+        const qmri::Shell& A = osh[a];
+        const qmri::Shell& B = osh[b];
+        const double amn = minExp(A), bmn = minExp(B), mu = amn * bmn / (amn + bmn);
+        const double D[3] = { A.x - B.x, A.y - B.y, A.z - B.z };
+        return images(cell, D, std::sqrt((lnp + 8.0) / mu));
+    };
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+    for (int a = 0; a < nsh; ++a)
+        for (int b = 0; b < nsh; ++b)
+            for (const auto& T : pairImages(a, b)) overlapKinetic(osh[a], osh[b], T.data(), oo[a], oo[b], thr, Sc, Tc);
+    std::vector<std::vector<Dist>> adist(nash);
+    std::vector<double> amin(nash);
+    for (int c = 0; c < nash; ++c) {
+        adist[c] = auxDists(aux[c]);
+        amin[c] = minExp(aux[c]);
+    }
+    const double w2inv = 1.0 / (w * w);
+
+    // ---- 2. aux Fourier transforms at every G (cached), (P|Q) ----
+    const double Gmax = 2.0 * w * std::sqrt(lnp + 4.0);
+    const std::vector<std::array<double, 3>> Gv = halfSpaceG(cell, Gmax);
+    const int ng = (int)Gv.size();
+    out.gvectors = ng;
+    std::vector<double> wt(ng);
+    Matrix rn = Matrix::Zero(1, 2 * ng);
+    for (int g = 0; g < ng; ++g) {
+        const auto& G = Gv[g];
+        const double G2 = G[0] * G[0] + G[1] * G[1] + G[2] * G[2];
+        wt[g] = 2.0 * 4.0 * kPi / (V * G2) * std::exp(-G2 / (4.0 * w * w));
+        for (int A = 0; A < (int)Z.size(); ++A) {
+            const double ph = -(G[0] * pos(A, 0) + G[1] * pos(A, 1) + G[2] * pos(A, 2));
+            rn(0, g) += Z[A] * std::cos(ph);
+            rn(0, ng + g) += Z[A] * std::sin(ph);
+        }
+    }
+    Matrix ra = Matrix::Zero(nac, 2 * ng);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+    for (int c = 0; c < nash; ++c)
+        for (const Dist& y : adist[c])
+            for (int g = 0; g < ng; ++g) distFT(y, Gv[g].data(), &ra(ao[c], g), &ra(ao[c], ng + g), 2 * ng);
+    Matrix raw = ra;
+    for (int g = 0; g < ng; ++g) {
+        raw.col(g) *= wt[g];
+        raw.col(ng + g) *= wt[g];
+    }
+    Matrix j2c = raw * ra.transpose();
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+    for (int c = 0; c < nash; ++c) {
+        KWork kw;
+        std::vector<double> buf;
+        for (int e = 0; e < nash; ++e) {
+            const double aw = 1.0 / (1.0 / amin[c] + 1.0 / amin[e] + w2inv);
+            const double Rc = std::sqrt((lnp + 8.0) / aw);
+            const double D[3] = { aux[c].x - aux[e].x, aux[c].y - aux[e].y, aux[c].z - aux[e].z };
+            for (const auto& Tk : images(cell, D, Rc))
+                for (const Dist& x : adist[c])
+                    for (const Dist& y : adist[e]) {
+                        buf.assign((size_t)x.nc * y.nc, 0.0);
+                        distDist(Kernel::Erfc, w, x, y, Tk.data(), buf.data(), kw);
+                        for (int i = 0; i < x.nc; ++i)
+                            for (int k = 0; k < y.nc; ++k) j2c(ao[c] + i, ao[e] + k) += buf[(size_t)i * y.nc + k];
+                    }
+        }
+    }
+    Eigen::VectorXd qa = Eigen::VectorXd::Zero(nac);
+    for (int c = 0; c < nash; ++c)
+        for (const Dist& y : adist[c]) {
+            const int nh = (int)simplex(y.L).tuv.size();
+            for (int i = 0; i < y.nc; ++i) qa(ao[c] + i) += std::pow(kPi / y.p, 1.5) * y.h[(size_t)i * nh];
+        }
+    double ztot = 0.0;
+    for (int z : Z) ztot += z;
+    const double g0 = kPi / (w * w * V);
+    j2c -= g0 * qa * qa.transpose();
+
+    // ---- 3. aux transform and the fit matrix ----
+    Matrix Qa = Matrix::Zero(nac, nac);
+    int naux = 0;
+    for (int c = 0; c < nash; ++c) {
+        if (spherical_aux && aux[c].L >= 2) {
+            const Eigen::MatrixXd H = qmri::harmonicTransform(aux[c].L);
+            for (int i = 0; i < H.rows(); ++i)
+                for (int k = 0; k < H.cols(); ++k) Qa(ao[c] + i, naux + k) = H(i, k);
+            naux += (int)H.cols();
+        } else {
+            for (int i = 0; i < (int)aux[c].lmn.size(); ++i) Qa(ao[c] + i, naux + i) = 1.0;
+            naux += (int)aux[c].lmn.size();
+        }
+    }
+    Qa.conservativeResize(nac, naux);
+    Matrix J2 = Qa.transpose() * j2c * Qa;
+    J2 = 0.5 * (J2 + Matrix(J2.transpose()));
+    Eigen::MatrixXd J2c = J2;
+    Eigen::LLT<Eigen::MatrixXd> llt(J2c);
+    if (llt.info() == Eigen::Success) {
+        Eigen::MatrixXd Li = Eigen::MatrixXd::Identity(naux, naux);
+        llt.matrixL().solveInPlace(Li);
+        out.fit = Li;
+    } else {
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(J2c);
+        const Eigen::VectorXd ev = es.eigenvalues();
+        std::vector<int> keep;
+        for (int i = 0; i < ev.size(); ++i)
+            if (ev(i) > opt.lindep) keep.push_back(i);
+        Eigen::MatrixXd Wm((int)keep.size(), naux);
+        for (size_t k = 0; k < keep.size(); ++k) Wm.row(k) = es.eigenvectors().col(keep[k]).transpose() / std::sqrt(ev(keep[k]));
+        out.fit = Wm;
+        out.metric_eigen = true;
+        out.metric_dropped = naux - (int)keep.size();
+    }
+    const Matrix QaT = Qa.transpose();
+    const int nkept = (int)out.fit.rows();
+    // column compaction: only pairs of shell blocks with a significant lattice image are stored
+    out.col.assign(npk, -1);
+    Eigen::Index ncols = 0;
+    long zero_blocks = 0, pair_count = 0;
+    for (int a = 0; a < nsh; ++a)
+        for (int b = 0; b <= a; ++b) {
+            if (pairImages(a, b).empty()) {
+                ++zero_blocks;
+                continue;
+            }
+            for (int i = 0; i < actn[a]; ++i)
+                for (int j = 0; j < actn[b]; ++j) {
+                    const int gi = act0[a] + i, gj = act0[b] + j;
+                    if (a == b && gj > gi) continue;
+                    out.col[packIdx(gi, gj)] = ncols++;
+                }
+        }
+    out.B = Matrix::Zero(nkept, ncols);
+    if (keep_raw) out.j3c = Matrix::Zero(naux, ncols);
+    const double t_setup2 = msSince(t0);
+
+    // ---- 4. 3-index blocks per shell pair (a >= b) and the nuclear attraction ----
+    Matrix Vc = Matrix::Zero(nc, nc);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) reduction(+ : pair_count)
+    for (int a = 0; a < nsh; ++a) {
+        KWork kw;
+        std::vector<double> buf, re, im;
+        const int nA = (int)osh[a].lmn.size();
+        for (int b = 0; b <= a; ++b) {
+            const int nB = (int)osh[b].lmn.size();
+            const int nab = nA * nB;
+            Matrix C = Matrix::Zero(nab, nac);
+            Matrix rp = Matrix::Zero(nab, 2 * ng);
+            Eigen::VectorXd vb = Eigen::VectorXd::Zero(nab);
+            bool any = false;
+            for (const auto& T : pairImages(a, b)) {
+                ShellPairImage sp;
+                sp.a = a;
+                sp.b = b;
+                pairDists(osh[a], osh[b], T.data(), thr, sp.d);
+                if (sp.d.empty()) continue;
+                const double Bp[3] = { osh[b].x + T[0], osh[b].y + T[1], osh[b].z + T[2] }, Ap[3] = { osh[a].x, osh[a].y, osh[a].z };
+                double h2 = 0.0;
+                for (int k = 0; k < 3; ++k) {
+                    sp.M[k] = 0.5 * (Ap[k] + Bp[k]);
+                    h2 += 0.25 * (Ap[k] - Bp[k]) * (Ap[k] - Bp[k]);
+                }
+                sp.half = std::sqrt(h2);
+                sp.pmin = 1e300;
+                for (const Dist& d : sp.d) sp.pmin = std::min(sp.pmin, d.p);
+                ++pair_count;
+                any = true;
+                for (int c = 0; c < nash; ++c) {
+                    const double aw = 1.0 / (1.0 / sp.pmin + 1.0 / amin[c] + w2inv);
+                    const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
+                    const double D[3] = { sp.M[0] - aux[c].x, sp.M[1] - aux[c].y, sp.M[2] - aux[c].z };
+                    for (const auto& Tk : images(cell, D, Rc))
+                        for (const Dist& x : sp.d)
+                            for (const Dist& y : adist[c]) {
+                                buf.assign((size_t)x.nc * y.nc, 0.0);
+                                distDist(Kernel::Erfc, w, x, y, Tk.data(), buf.data(), kw);
+                                for (int r = 0; r < nab; ++r) {
+                                    double* row = &C(r, ao[c]);
+                                    const double* src = &buf[(size_t)r * y.nc];
+                                    for (int cc = 0; cc < y.nc; ++cc) row[cc] += src[cc];
+                                }
+                            }
+                }
+                for (int A = 0; A < (int)Z.size(); ++A) {
+                    if (Z[A] == 0) continue;
+                    const double aw = 1.0 / (1.0 / sp.pmin + w2inv);
+                    const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
+                    const double D[3] = { sp.M[0] - pos(A, 0), sp.M[1] - pos(A, 1), sp.M[2] - pos(A, 2) };
+                    for (const auto& Tk : images(cell, D, Rc)) {
+                        const double Cn[3] = { pos(A, 0) + Tk[0], pos(A, 1) + Tk[1], pos(A, 2) + Tk[2] };
+                        for (const Dist& x : sp.d) {
+                            buf.assign(x.nc, 0.0);
+                            distPoint(Kernel::Erfc, w, x, Cn, buf.data(), kw);
+                            for (int r = 0; r < nab; ++r) vb(r) -= Z[A] * buf[r];
+                        }
+                    }
+                }
+                for (const Dist& x : sp.d)
+                    for (int g = 0; g < ng; ++g) {
+                        re.assign(x.nc, 0.0);
+                        im.assign(x.nc, 0.0);
+                        distFT(x, Gv[g].data(), re.data(), im.data(), 1);
+                        for (int r = 0; r < nab; ++r) {
+                            rp(r, g) += re[r];
+                            rp(r, ng + g) += im[r];
+                        }
+                    }
+            }
+            if (!any) continue;  // images within the overlap reach but every primitive pair below the threshold
+            Matrix rpw = rp;
+            for (int g = 0; g < ng; ++g) {
+                rpw.col(g) *= wt[g];
+                rpw.col(ng + g) *= wt[g];
+            }
+            C.noalias() += rpw * ra.transpose();
+            vb -= rpw * rn.transpose();
+            for (int ca = 0; ca < nA; ++ca)
+                for (int cb = 0; cb < nB; ++cb) {
+                    const int r = ca * nB + cb;
+                    const double s = Sc(oo[a] + ca, oo[b] + cb);
+                    C.row(r) -= g0 * s * qa.transpose();
+                    vb(r) += g0 * ztot * s;
+                    Vc(oo[a] + ca, oo[b] + cb) = vb(r);
+                    Vc(oo[b] + cb, oo[a] + ca) = vb(r);  // the transposed block belongs to this (a, b) only
+                }
+            // active orbitals, aux transform, fit
+            const Matrix Qa_ = Qo.block(oo[a], act0[a], nA, actn[a]);
+            const Matrix Qb_ = Qo.block(oo[b], act0[b], nB, actn[b]);
+            const int ma = actn[a], mb = actn[b];
+            Matrix Cact(nac, (Eigen::Index)ma * mb);
+            for (int P = 0; P < nac; ++P) {
+                Matrix M(nA, nB);
+                for (int ca = 0; ca < nA; ++ca)
+                    for (int cb = 0; cb < nB; ++cb) M(ca, cb) = C(ca * nB + cb, P);
+                const Matrix Ma = Qa_.transpose() * M * Qb_;
+                for (int i = 0; i < ma; ++i)
+                    for (int j = 0; j < mb; ++j) Cact(P, (Eigen::Index)i * mb + j) = Ma(i, j);
+            }
+            const Matrix J3b = QaT * Cact;    // naux x ma*mb
+            const Matrix Bb = out.fit * J3b;  // nkept x ma*mb
+            for (int i = 0; i < ma; ++i)
+                for (int j = 0; j < mb; ++j) {
+                    const int gi = act0[a] + i, gj = act0[b] + j;
+                    if (a == b && gj > gi) continue;
+                    const Eigen::Index p = out.col[packIdx(gi, gj)];
+                    out.B.col(p) = Bb.col((Eigen::Index)i * mb + j);
+                    if (keep_raw) out.j3c.col(p) = J3b.col((Eigen::Index)i * mb + j);
+                }
+        }
+    }
+    out.zero_pair_blocks = zero_blocks;
+    out.pair_images = pair_count;
+    out.n = n;
+    out.naux = naux;
+    out.packed = true;
+    out.Qaux = Qa;
+    out.S = Qo.transpose() * Sc * Qo;
+    out.T = Qo.transpose() * Tc * Qo;
+    out.V = Qo.transpose() * Vc * Qo;
+    out.S = 0.5 * (out.S + Matrix(out.S.transpose()));
+    out.T = 0.5 * (out.T + Matrix(out.T.transpose()));
+    out.V = 0.5 * (out.V + Matrix(out.V.transpose()));
+    if (keep_raw) out.j2c = J2;
+    std::vector<double> qz(Z.begin(), Z.end());
+    out.e_nn = ewaldEnergy(qz, pos, cell, thr);
+    out.madelung = madelungConstant(cell, thr);
+    out.setup_ms = msSince(t0);
+    if (CurcumaLogger::get_verbosity() >= 2)
+        CurcumaLogger::info(fmt::format("QM periodic (packed): {} shell pairs a >= b incl. images, {} G vectors, omega {:.3f}, "
+                                        "aux/metric {:.0f} ms, total {:.0f} ms; B {:.1f} MB ({} of {} shell-pair blocks without an image, not stored)",
+                                        out.pair_images, ng, w, t_setup2, out.setup_ms,
+                                        8.0 * out.B.size() / 1e6, zero_blocks, (long)nsh * (nsh + 1) / 2));
+    return true;
+}
+
+void buildJKPacked(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int threads)
+{
+    using RowMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    const int n = sys.n, naux = (int)sys.B.rows();
+    Eigen::VectorXd wv = Eigen::VectorXd::Zero(sys.B.cols()), jv;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j <= i; ++j)
+            if (const Eigen::Index c = sys.col[packIdx(i, j)]; c >= 0) wv(c) = i == j ? P(i, i) : P(i, j) + P(j, i);
+    const Eigen::VectorXd g = sys.B * wv;
+    jv = sys.B.transpose() * g;
+    J = Matrix(n, n);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j <= i; ++j) {
+            const Eigen::Index c = sys.col[packIdx(i, j)];
+            J(i, j) = J(j, i) = c >= 0 ? jv(c) : 0.0;
+        }
+    constexpr int kChunk = 32;
+    const int nchunk = (naux + kChunk - 1) / kChunk;
+    std::vector<RowMat> part(nchunk);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::max(1, threads))
+    for (int c = 0; c < nchunk; ++c) {
+        RowMat acc = RowMat::Zero(n, n), Bq(n, n);
+        for (int q = c * kChunk; q < std::min(naux, (c + 1) * kChunk); ++q) {
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j <= i; ++j) {
+                    const Eigen::Index c = sys.col[packIdx(i, j)];
+                    Bq(i, j) = Bq(j, i) = c >= 0 ? sys.B(q, c) : 0.0;
+                }
+            const RowMat X = Bq * P;
+            acc.noalias() += X * Bq;
+        }
+        part[c] = std::move(acc);
+    }
+    K = Matrix::Zero(n, n);
+    for (int c = 0; c < nchunk; ++c) K += part[c];
+    K += sys.madelung * (sys.S * P * sys.S);
+    K = 0.5 * (K + Matrix(K.transpose()));
+}
+
+// =================================================================================================================
 // J and K
 // =================================================================================================================
 
 void buildJK(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int threads)
 {
+    if (sys.packed) {  // T1
+        buildJKPacked(sys, P, J, K, threads);
+        return;
+    }
     const int n = sys.n, naux = (int)sys.B.rows();
     using RowMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
     Eigen::Map<const Eigen::VectorXd> p(P.data(), (Eigen::Index)n * n);  // P row-major, symmetric
@@ -1091,37 +1479,66 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     using RowMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
     const Matrix Qo = Q.size() != 0 ? Q : Matrix(Matrix::Identity(nc, nc));
 
-    // ---- 1. densities in the active basis ----
-    Eigen::Map<const Eigen::VectorXd> dvec(Dact.data(), (Eigen::Index)n * n);
-    const Matrix Cfit = sys.fit.transpose() * sys.B;                    // C^P = (P|Q)^-1 (Q|.)  naux x n^2
-    const Eigen::VectorXd cP = sys.fit.transpose() * (sys.B * dvec);    // c = (P|Q)^-1 (P|D)
+    // ---- 1. densities in the active basis (dense: naux x n^2; T1 packed: naux x n(n+1)/2) ----
     // X(A) = sum_s Ds A Ds (closed shell: D A D / 2): the exchange-type contraction of both spins
     auto Xop = [&](const RowMat& A) -> RowMat {
         if (Da) return RowMat(*Da * A * *Da + *Db * A * *Db);
         return RowMat(0.5 * Dact * A * Dact);
     };
-    Matrix Zk(naux, (Eigen::Index)n * n);                                // Z^P = X(C^P)
+    const bool pk = sys.packed;
+    const Eigen::Index ncol = sys.B.cols();
+    // stored column of the active pair (i, j), -1 = not stored (zero); dense: i n + j
+    auto colOf = [&](int i, int j) -> Eigen::Index { return pk ? sys.col[packIdx(i, j)] : (Eigen::Index)i * n + j; };
+    auto unpack = [&](const double* row, RowMat& M) {
+        if (!pk) {
+            M = Eigen::Map<const RowMat>(row, n, n);
+            return;
+        }
+        M.resize(n, n);
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j <= i; ++j) {
+                const Eigen::Index c = colOf(i, j);
+                M(i, j) = M(j, i) = c >= 0 ? row[c] : 0.0;
+            }
+    };
+    auto pack = [&](const RowMat& M, double* row) {
+        if (!pk) {
+            Eigen::Map<RowMat>(row, n, n) = M;
+            return;
+        }
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j <= i; ++j)
+                if (const Eigen::Index c = colOf(i, j); c >= 0) row[c] = M(i, j);
+    };
+    // contraction weights of a symmetric matrix in the column layout (packed: 2 off the diagonal) and its values
+    Eigen::VectorXd dw = Eigen::VectorXd::Zero(ncol), dval = Eigen::VectorXd::Zero(ncol), fw = Eigen::VectorXd::Zero(ncol);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            if (pk && j > i) continue;
+            const Eigen::Index p = colOf(i, j);
+            if (p < 0) continue;
+            dval(p) = Dact(i, j);
+            dw(p) = (pk && i != j) ? 2.0 * Dact(i, j) : Dact(i, j);
+            fw(p) = (pk && i != j) ? 2.0 : 1.0;
+        }
+    Matrix Cfit = sys.fit.transpose() * sys.B;                          // C^P = (P|Q)^-1 (Q|.)
+    const Eigen::VectorXd cP = sys.fit.transpose() * (sys.B * dw);      // c = (P|Q)^-1 (P|D)
+    Matrix Zk(naux, ncol);                                              // Z^P = X(C^P)
 #pragma omp parallel for schedule(static) num_threads(threads)
     for (int P = 0; P < naux; ++P) {
-        Eigen::Map<const RowMat> CP(Cfit.row(P).data(), n, n);
-        const RowMat z = Xop(RowMat(CP));
-        Eigen::Map<RowMat>(Zk.row(P).data(), n, n) = z;
+        RowMat CP;
+        unpack(Cfit.row(P).data(), CP);
+        pack(Xop(CP), Zk.row(P).data());
     }
-    Matrix Gam = cP * dvec.transpose() - kx * Zk;                      // Gamma_P (naux x n^2)
-    Matrix Mm = 0.5 * cP * cP.transpose() - (0.5 * kx) * Cfit * Zk.transpose();
+    Matrix Mm = 0.5 * cP * cP.transpose() - (0.5 * kx) * (Cfit * fw.asDiagonal()) * Zk.transpose();
     Mm = 0.5 * (Mm + Matrix(Mm.transpose()));
+    Cfit.resize(0, 0);
+    Zk = cP * dval.transpose() - kx * Zk;                               // Gamma_P, in place of Z
     const Matrix XS = Xop(RowMat(sys.S));
 
-    // ---- 2. to cartesian orbitals and aux ----
-    Matrix Gorb(naux, (Eigen::Index)nc * nc);
-#pragma omp parallel for schedule(static) num_threads(threads)
-    for (int P = 0; P < naux; ++P) {
-        Eigen::Map<const RowMat> g(Gam.row(P).data(), n, n);
-        const RowMat gc = Qo * g * Qo.transpose();
-        Eigen::Map<RowMat>(Gorb.row(P).data(), nc, nc) = gc;
-    }
-    const Matrix Gc = sys.Qaux * Gorb;            // nac x nc^2
-    const Matrix G3 = Gc.transpose();             // nc^2 x nac (row i*nc+j)
+    // ---- 2. aux side: Gamma with cartesian aux index, M, and the G = 0 / S' weights ----
+    const Matrix GamC = sys.Qaux * Zk;            // nac x ncol (active orbital pairs)
+    Zk.resize(0, 0);
     const Matrix Mc = sys.Qaux * Mm * sys.Qaux.transpose();
     const Matrix Dc = Qo * Dact * Qo.transpose();
     Eigen::VectorXd qa = Eigen::VectorXd::Zero(nac);
@@ -1138,33 +1555,95 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     double ztot = 0.0;
     for (int z : Z) ztot += z;
     const double g0 = kPi / (w * w * V);
-    const Eigen::VectorXd gq = G3 * qa;           // sum_P Gamma_P,ij q_P (cartesian pairs)
-    Matrix Ws = -(Qo * Wact * Qo.transpose()) - kx * sys.madelung * (Qo * XS * Qo.transpose()) + g0 * ztot * Dc;
-    for (int i = 0; i < nc; ++i)
-        for (int j = 0; j < nc; ++j) Ws(i, j) -= g0 * gq((Eigen::Index)i * nc + j);
+    // sum_P Gamma_P,ij q_P in the cartesian orbital basis
+    RowMat gqa;
+    {
+        const Eigen::VectorXd v = GamC.transpose() * qa;
+        unpack(v.data(), gqa);
+    }
+    const Matrix gq = Qo * gqa * Qo.transpose();
+    const Matrix Ws = -(Qo * Wact * Qo.transpose()) - kx * sys.madelung * (Qo * XS * Qo.transpose()) + g0 * ztot * Dc - g0 * gq;
+    // Gamma rows of home shell a: Ga((ca) * nc + j, Pc) = [Q Gamma^Pc Q^T]_(oo[a]+ca, j)
+    std::vector<int> act0, actn;
+    if (!activeShellRanges(osh, oo, Qo, act0, actn, why)) return false;
+    auto gammaRows = [&](int a, Matrix& Ga) {
+        const int nA = (int)osh[a].lmn.size();
+        Ga = Matrix::Zero((Eigen::Index)nA * nc, nac);
+        const Matrix Qa_ = Qo.block(oo[a], act0[a], nA, actn[a]);
+        for (int b = 0; b < nsh; ++b) {
+            const int nB = (int)osh[b].lmn.size(), ma = actn[a], mb = actn[b];
+            const Matrix Qb_ = Qo.block(oo[b], act0[b], nB, mb);
+            Matrix g(ma, mb);
+            for (int P = 0; P < nac; ++P) {
+                const double* row = GamC.row(P).data();
+                for (int i = 0; i < ma; ++i)
+                    for (int j = 0; j < mb; ++j) {
+                        const Eigen::Index c = colOf(act0[a] + i, act0[b] + j);
+                        g(i, j) = c >= 0 ? row[c] : 0.0;
+                    }
+                const Matrix gc = Qa_ * g * Qb_.transpose();
+                for (int ca = 0; ca < nA; ++ca)
+                    for (int cb = 0; cb < nB; ++cb) Ga((Eigen::Index)ca * nc + oo[b] + cb, P) = gc(ca, cb);
+            }
+        }
+    };
+    const double w2inv = 1.0 / (w * w);
 
-    // ---- 3. orbital pair images (same rule as buildSystem) ----
-    std::vector<std::vector<GradPair>> pairs(nsh);
+    // ---- 3. reciprocal-space tables (all G at once): aux transforms, nuclear phases, weights ----
+    const double Gmax = 2.0 * w * std::sqrt(lnp + 4.0);
+    const std::vector<std::array<double, 3>> Gv = halfSpaceG(cell, Gmax);
+    const int ng = (int)Gv.size();
+    Matrix ra = Matrix::Zero(nac, 2 * ng), rnA = Matrix::Zero(natoms, 2 * ng);
+    std::vector<double> wt(ng);
+    for (int g = 0; g < ng; ++g) {
+        const auto& G = Gv[g];
+        const double G2 = G[0] * G[0] + G[1] * G[1] + G[2] * G[2];
+        wt[g] = 2.0 * 4.0 * kPi / (V * G2) * std::exp(-G2 / (4.0 * w * w));
+        for (int A = 0; A < natoms; ++A) {
+            const double ph = -(G[0] * pos(A, 0) + G[1] * pos(A, 1) + G[2] * pos(A, 2));
+            rnA(A, g) = std::cos(ph);
+            rnA(A, ng + g) = std::sin(ph);
+        }
+    }
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+    for (int c = 0; c < nash; ++c)
+        for (const Dist& y : adist[c])
+            for (int g = 0; g < ng; ++g) distFT(y, Gv[g].data(), &ra(ao[c], g), &ra(ao[c], ng + g), 2 * ng);
+    Eigen::VectorXd zv(natoms);
+    for (int A = 0; A < natoms; ++A) zv(A) = Z[A];
+    const Matrix rn = zv.transpose() * rnA;  // 1 x 2ng, sum_A Z_A e^{-iGR_A}
+
+    // ---- 4. per home shell a: pair images (built here, not stored), S/T', real space, reciprocal space ----
     std::vector<Matrix> gloc(nsh, Matrix::Zero(natoms, 3));
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
     for (int a = 0; a < nsh; ++a) {
+        KWork kw;
+        std::vector<double> buf, re, im;
+        Matrix& g = gloc[a];
         const qmri::Shell& A = osh[a];
+        const int nA = (int)A.lmn.size(), atA = A.atom;
+        Matrix Ga;
+        gammaRows(a, Ga);
+        Matrix Fp = Ga * ra;  // field on the pairs (i in a, j): sum_P Gamma rho_P - D rho_N
+        for (int ca = 0; ca < nA; ++ca)
+            for (int j = 0; j < nc; ++j) Fp.row((Eigen::Index)ca * nc + j) -= Dc(oo[a] + ca, j) * rn;
+        Matrix rp = Matrix::Zero((Eigen::Index)nA * nc, 2 * ng);
         for (int b = 0; b < nsh; ++b) {
             const qmri::Shell& B = osh[b];
+            const int nB = (int)B.lmn.size(), atB = B.atom;
             const double amn = minExp(A), bmn = minExp(B), mu = amn * bmn / (amn + bmn);
             const double Rp = std::sqrt((lnp + 8.0) / mu);
-            const double D[3] = { A.x - B.x, A.y - B.y, A.z - B.z };
-            for (const auto& T : images(cell, D, Rp)) {
+            const double Dab[3] = { A.x - B.x, A.y - B.y, A.z - B.z };
+            for (const auto& T : images(cell, Dab, Rp)) {
                 double gA[3] = { 0, 0, 0 };
                 overlapKineticDeriv(A, B, T.data(), oo[a], oo[b], thr, Ws, Dc, gA);
                 for (int k = 0; k < 3; ++k) {
-                    gloc[a](A.atom, k) += gA[k];
-                    gloc[a](B.atom, k) -= gA[k];
+                    g(atA, k) += gA[k];
+                    g(atB, k) -= gA[k];
                 }
                 GradPair sp;
                 sp.a = a;
                 sp.b = b;
-                for (int k = 0; k < 3; ++k) sp.T[k] = T[k];
                 pairDists(A, B, T.data(), thr, sp.d);
                 if (sp.d.empty()) continue;
                 pairDistsDeriv(A, B, T.data(), thr, sp.dd);
@@ -1177,79 +1656,116 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
                 sp.half = std::sqrt(h2);
                 sp.pmin = 1e300;
                 for (const Dist& d : sp.d) sp.pmin = std::min(sp.pmin, d.p);
-                pairs[a].push_back(std::move(sp));
-            }
-        }
-    }
-    const double w2inv = 1.0 / (w * w);
-
-    // ---- 4. real space: 3-centre, nuclear attraction (orbital centres; aux / nucleus = minus their sum) ----
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
-    for (int a = 0; a < nsh; ++a) {
-        KWork kw;
-        std::vector<double> buf;
-        Matrix& g = gloc[a];
-        const int nA = (int)osh[a].lmn.size(), atA = osh[a].atom;
-        for (const GradPair& sp : pairs[a]) {
-            const int nB = (int)osh[sp.b].lmn.size(), atB = osh[sp.b].atom;
-            for (int c = 0; c < nash; ++c) {
-                const double aw = 1.0 / (1.0 / sp.pmin + 1.0 / amin[c] + w2inv);
-                const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
-                const double D[3] = { sp.M[0] - aux[c].x, sp.M[1] - aux[c].y, sp.M[2] - aux[c].z };
-                const auto imgs = images(cell, D, Rc);
-                if (imgs.empty()) continue;
-                const int ncc = (int)aux[c].lmn.size();
-                double gA[3] = { 0, 0, 0 }, gB[3] = { 0, 0, 0 };
-                for (const auto& Tk : imgs)
-                    for (const Dist& x : sp.dd)
-                        for (const Dist& y : adist[c]) {
-                            buf.assign((size_t)x.nc * y.nc, 0.0);
-                            distDist(Kernel::Erfc, w, x, y, Tk.data(), buf.data(), kw);
+                // real space: 3-centre (aux centre = minus the orbital centres) and nuclear attraction
+                for (int c = 0; c < nash; ++c) {
+                    const double aw = 1.0 / (1.0 / sp.pmin + 1.0 / amin[c] + w2inv);
+                    const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
+                    const double D[3] = { sp.M[0] - aux[c].x, sp.M[1] - aux[c].y, sp.M[2] - aux[c].z };
+                    const auto imgs = images(cell, D, Rc);
+                    if (imgs.empty()) continue;
+                    const int ncc = (int)aux[c].lmn.size();
+                    double sA[3] = { 0, 0, 0 }, sB[3] = { 0, 0, 0 };
+                    for (const auto& Tk : imgs)
+                        for (const Dist& x : sp.dd)
+                            for (const Dist& y : adist[c]) {
+                                buf.assign((size_t)x.nc * y.nc, 0.0);
+                                distDist(Kernel::Erfc, w, x, y, Tk.data(), buf.data(), kw);
+                                for (int ca = 0; ca < nA; ++ca)
+                                    for (int cb = 0; cb < nB; ++cb) {
+                                        const double* gw = &Ga((Eigen::Index)ca * nc + oo[b] + cb, ao[c]);
+                                        for (int d6 = 0; d6 < 6; ++d6) {
+                                            const double* v = &buf[(size_t)((ca * nB + cb) * 6 + d6) * y.nc];
+                                            double s3 = 0.0;
+                                            for (int cc = 0; cc < ncc; ++cc) s3 += gw[cc] * v[cc];
+                                            if (d6 < 3) sA[d6] += s3;
+                                            else sB[d6 - 3] += s3;
+                                        }
+                                    }
+                            }
+                    for (int k = 0; k < 3; ++k) {
+                        g(atA, k) += sA[k];
+                        g(atB, k) += sB[k];
+                        g(aux[c].atom, k) -= sA[k] + sB[k];
+                    }
+                }
+                for (int C = 0; C < natoms; ++C) {
+                    if (Z[C] == 0) continue;
+                    const double aw = 1.0 / (1.0 / sp.pmin + w2inv);
+                    const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
+                    const double D[3] = { sp.M[0] - pos(C, 0), sp.M[1] - pos(C, 1), sp.M[2] - pos(C, 2) };
+                    double sA[3] = { 0, 0, 0 }, sB[3] = { 0, 0, 0 };
+                    for (const auto& Tk : images(cell, D, Rc)) {
+                        const double Cp[3] = { pos(C, 0) + Tk[0], pos(C, 1) + Tk[1], pos(C, 2) + Tk[2] };
+                        for (const Dist& x : sp.dd) {
+                            buf.assign(x.nc, 0.0);
+                            distPoint(Kernel::Erfc, w, x, Cp, buf.data(), kw);
                             for (int ca = 0; ca < nA; ++ca)
                                 for (int cb = 0; cb < nB; ++cb) {
-                                    const double* gw = &G3((Eigen::Index)(oo[a] + ca) * nc + oo[sp.b] + cb, ao[c]);
+                                    const double dd = -Z[C] * Dc(oo[a] + ca, oo[b] + cb);
                                     for (int d6 = 0; d6 < 6; ++d6) {
-                                        const double* v = &buf[(size_t)((ca * nB + cb) * 6 + d6) * y.nc];
-                                        double s = 0.0;
-                                        for (int cc = 0; cc < ncc; ++cc) s += gw[cc] * v[cc];
-                                        if (d6 < 3) gA[d6] += s;
-                                        else gB[d6 - 3] += s;
+                                        const double s3 = dd * buf[(ca * nB + cb) * 6 + d6];
+                                        if (d6 < 3) sA[d6] += s3;
+                                        else sB[d6 - 3] += s3;
                                     }
                                 }
                         }
-                for (int k = 0; k < 3; ++k) {
-                    g(atA, k) += gA[k];
-                    g(atB, k) += gB[k];
-                    g(aux[c].atom, k) -= gA[k] + gB[k];
+                    }
+                    for (int k = 0; k < 3; ++k) {
+                        g(atA, k) += sA[k];
+                        g(atB, k) += sB[k];
+                        g(C, k) -= sA[k] + sB[k];
+                    }
                 }
-            }
-            for (int C = 0; C < natoms; ++C) {
-                if (Z[C] == 0) continue;
-                const double aw = 1.0 / (1.0 / sp.pmin + w2inv);
-                const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
-                const double D[3] = { sp.M[0] - pos(C, 0), sp.M[1] - pos(C, 1), sp.M[2] - pos(C, 2) };
-                double gA[3] = { 0, 0, 0 }, gB[3] = { 0, 0, 0 };
-                for (const auto& Tk : images(cell, D, Rc)) {
-                    const double Cp[3] = { pos(C, 0) + Tk[0], pos(C, 1) + Tk[1], pos(C, 2) + Tk[2] };
-                    for (const Dist& x : sp.dd) {
-                        buf.assign(x.nc, 0.0);
-                        distPoint(Kernel::Erfc, w, x, Cp, buf.data(), kw);
+                // reciprocal space: pair densities (for the aux / nuclear phases) and their derivatives
+                for (int gg = 0; gg < ng; ++gg) {
+                    for (const Dist& x : sp.d) {
+                        re.assign(x.nc, 0.0);
+                        im.assign(x.nc, 0.0);
+                        distFT(x, Gv[gg].data(), re.data(), im.data(), 1);
                         for (int ca = 0; ca < nA; ++ca)
                             for (int cb = 0; cb < nB; ++cb) {
-                                const double dw = -Z[C] * Dc(oo[a] + ca, oo[sp.b] + cb);
+                                const Eigen::Index r = (Eigen::Index)ca * nc + oo[b] + cb;
+                                rp(r, gg) += re[ca * nB + cb];
+                                rp(r, ng + gg) += im[ca * nB + cb];
+                            }
+                    }
+                    for (const Dist& x : sp.dd) {
+                        re.assign(x.nc, 0.0);
+                        im.assign(x.nc, 0.0);
+                        distFT(x, Gv[gg].data(), re.data(), im.data(), 1);
+                        for (int ca = 0; ca < nA; ++ca)
+                            for (int cb = 0; cb < nB; ++cb) {
+                                const Eigen::Index r = (Eigen::Index)ca * nc + oo[b] + cb;
+                                const double fr = Fp(r, gg), fi = Fp(r, ng + gg);
                                 for (int d6 = 0; d6 < 6; ++d6) {
-                                    const double s = dw * buf[(ca * nB + cb) * 6 + d6];
-                                    if (d6 < 3) gA[d6] += s;
-                                    else gB[d6 - 3] += s;
+                                    const int q = (ca * nB + cb) * 6 + d6;
+                                    const double s3 = wt[gg] * (re[q] * fr + im[q] * fi);
+                                    if (d6 < 3) g(atA, d6) += s3;
+                                    else g(atB, d6 - 3) += s3;
                                 }
                             }
                     }
                 }
-                for (int k = 0; k < 3; ++k) {
-                    g(atA, k) += gA[k];
-                    g(atB, k) += gB[k];
-                    g(C, k) -= gA[k] + gB[k];
+            }
+        }
+        // aux phases: R_P = sum_(i in a, j) Gamma_ij,P rho_ij;  dE/dC = -sum_G w G (R_im rho_re - R_re rho_im)
+        const Matrix R = Ga.transpose() * rp;  // nac x 2ng
+        // nuclei: S_D = sum_(i in a, j) D_ij rho_ij;  dE/dR_A = Z_A sum_G w G (S_im n_re - S_re n_im)
+        Eigen::VectorXd dcv((Eigen::Index)nA * nc);
+        for (int ca = 0; ca < nA; ++ca)
+            for (int j = 0; j < nc; ++j) dcv((Eigen::Index)ca * nc + j) = Dc(oo[a] + ca, j);
+        const Eigen::VectorXd SD = rp.transpose() * dcv;
+        for (int gg = 0; gg < ng; ++gg) {
+            const auto& G = Gv[gg];
+            for (int c = 0; c < nash; ++c)
+                for (int i = 0; i < (int)aux[c].lmn.size(); ++i) {
+                    const int P = ao[c] + i;
+                    const double f3 = -wt[gg] * (R(P, ng + gg) * ra(P, gg) - R(P, gg) * ra(P, ng + gg));
+                    for (int k = 0; k < 3; ++k) g(aux[c].atom, k) += f3 * G[k];
                 }
+            for (int C = 0; C < natoms; ++C) {
+                const double fn = Z[C] * wt[gg] * (SD(ng + gg) * rnA(C, gg) - SD(gg) * rnA(C, ng + gg));
+                for (int k = 0; k < 3; ++k) g(C, k) += fn * G[k];
             }
         }
     }
@@ -1280,101 +1796,22 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
             }
         }
     }
-    const double t_real = msSince(t0);
-
-    // ---- 5. reciprocal space ----
-    const double Gmax = 2.0 * w * std::sqrt(lnp + 4.0);
-    const std::vector<std::array<double, 3>> Gv = halfSpaceG(cell, Gmax);
-    const long npair = (long)nc * nc;
-    const int nblk = (int)std::clamp<long>(200000000L / std::max(1L, npair * 32L), 16L, 512L);
+    // 2-centre reciprocal: U_P = sum_Q M_PQ rho_Q;  dE/dC_a = -2 sum_{P in a} sum_G w G (rho_im U_re - rho_re U_im)
     Matrix grec = Matrix::Zero(natoms, 3);
-    for (size_t gs = 0; gs < Gv.size(); gs += nblk) {
-        const int ng = (int)std::min<size_t>(nblk, Gv.size() - gs);
-        Matrix ra = Matrix::Zero(nac, 2 * ng), rnA = Matrix::Zero(natoms, 2 * ng);
-        std::vector<double> wt(ng);
-        for (int g = 0; g < ng; ++g) {
-            const auto& G = Gv[gs + g];
-            const double G2 = G[0] * G[0] + G[1] * G[1] + G[2] * G[2];
-            wt[g] = 2.0 * 4.0 * kPi / (V * G2) * std::exp(-G2 / (4.0 * w * w));
-            for (int A = 0; A < natoms; ++A) {
-                const double ph = -(G[0] * pos(A, 0) + G[1] * pos(A, 1) + G[2] * pos(A, 2));
-                rnA(A, g) = std::cos(ph);
-                rnA(A, ng + g) = std::sin(ph);
-            }
-        }
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
-        for (int c = 0; c < nash; ++c)
-            for (const Dist& y : adist[c])
-                for (int g = 0; g < ng; ++g) distFT(y, Gv[gs + g].data(), &ra(ao[c], g), &ra(ao[c], ng + g), 2 * ng);
-        Eigen::VectorXd zv(natoms);
-        for (int A = 0; A < natoms; ++A) zv(A) = Z[A];
-        const Matrix rn = zv.transpose() * rnA;  // 1 x 2ng, sum_A Z_A e^{-iGR_A}
-        // field on each orbital pair: F_ij(G) = sum_P Gamma_ij,P rho_P(G) - D_ij rho_N(G)
-        Matrix Fp = G3 * ra;
-        for (int i = 0; i < nc; ++i)
-            for (int j = 0; j < nc; ++j) Fp.row((Eigen::Index)i * nc + j) -= Dc(i, j) * rn;
-        Matrix rp = Matrix::Zero(npair, 2 * ng);
-        std::vector<Matrix> gblk(nsh, Matrix::Zero(natoms, 3));
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
-        for (int a = 0; a < nsh; ++a) {
-            const int nA = (int)osh[a].lmn.size(), atA = osh[a].atom;
-            std::vector<double> re, im;
-            for (const GradPair& sp : pairs[a]) {
-                const int nB = (int)osh[sp.b].lmn.size(), atB = osh[sp.b].atom;
-                for (int g = 0; g < ng; ++g) {
-                    for (const Dist& x : sp.d) {
-                        re.assign(x.nc, 0.0);
-                        im.assign(x.nc, 0.0);
-                        distFT(x, Gv[gs + g].data(), re.data(), im.data(), 1);
-                        for (int ca = 0; ca < nA; ++ca)
-                            for (int cb = 0; cb < nB; ++cb) {
-                                const Eigen::Index r = (Eigen::Index)(oo[a] + ca) * nc + oo[sp.b] + cb;
-                                rp(r, g) += re[ca * nB + cb];
-                                rp(r, ng + g) += im[ca * nB + cb];
-                            }
-                    }
-                    for (const Dist& x : sp.dd) {
-                        re.assign(x.nc, 0.0);
-                        im.assign(x.nc, 0.0);
-                        distFT(x, Gv[gs + g].data(), re.data(), im.data(), 1);
-                        for (int ca = 0; ca < nA; ++ca)
-                            for (int cb = 0; cb < nB; ++cb) {
-                                const Eigen::Index r = (Eigen::Index)(oo[a] + ca) * nc + oo[sp.b] + cb;
-                                const double fr = Fp(r, g), fi = Fp(r, ng + g);
-                                for (int d6 = 0; d6 < 6; ++d6) {
-                                    const int q = (ca * nB + cb) * 6 + d6;
-                                    const double s = wt[g] * (re[q] * fr + im[q] * fi);
-                                    if (d6 < 3) gblk[a](atA, d6) += s;
-                                    else gblk[a](atB, d6 - 3) += s;
-                                }
-                            }
-                    }
-                }
-            }
-        }
-        for (int a = 0; a < nsh; ++a) grec += gblk[a];
-        // aux phases: R_P = sum_ij Gamma_ij,P rho_ij;  dE/dC = -sum_G w G (R_im rho_re - R_re rho_im)
-        const Matrix R = G3.transpose() * rp;  // nac x 2ng
-        // 2-centre: U_P = sum_Q M_PQ rho_Q;  dE/dC_a = -2 sum_{P in a} sum_G w G (rho_im U_re - rho_re U_im)
+    {
         const Matrix U = Mc * ra;
-        // nuclei: S_D = sum_ij D_ij rho_ij;  dE/dR_A = Z_A sum_G w G (S_im n_re - S_re n_im)
-        Eigen::Map<const Eigen::VectorXd> dcv(Dc.data(), npair);
-        const Eigen::VectorXd SD = rp.transpose() * dcv;  // 2ng
-        for (int g = 0; g < ng; ++g) {
-            const auto& G = Gv[gs + g];
+        for (int gg = 0; gg < ng; ++gg) {
+            const auto& G = Gv[gg];
             for (int c = 0; c < nash; ++c)
                 for (int i = 0; i < (int)aux[c].lmn.size(); ++i) {
                     const int P = ao[c] + i;
-                    const double f3 = -wt[g] * (R(P, ng + g) * ra(P, g) - R(P, g) * ra(P, ng + g));
-                    const double f2 = -2.0 * wt[g] * (ra(P, ng + g) * U(P, g) - ra(P, g) * U(P, ng + g));
-                    for (int k = 0; k < 3; ++k) grec(aux[c].atom, k) += (f3 + f2) * G[k];
+                    const double f2 = -2.0 * wt[gg] * (ra(P, ng + gg) * U(P, gg) - ra(P, gg) * U(P, ng + gg));
+                    for (int k = 0; k < 3; ++k) grec(aux[c].atom, k) += f2 * G[k];
                 }
-            for (int A = 0; A < natoms; ++A) {
-                const double fn = Z[A] * wt[g] * (SD(ng + g) * rnA(A, g) - SD(g) * rnA(A, ng + g));
-                for (int k = 0; k < 3; ++k) grec(A, k) += fn * G[k];
-            }
         }
     }
+    const double t_real = msSince(t0);
+    (void)t_real;
 
     // ---- 6. sum in a fixed order, nuclear repulsion ----
     grad = Matrix::Zero(natoms, 3);
@@ -1730,6 +2167,10 @@ void QMEngine::readPeriodicConfig(const json& config)
     if (config.contains("pbc_precision") && config["pbc_precision"].is_number())
         m_pbc_precision = config["pbc_precision"].get<double>();
     if (config.contains("pbc_virial") && config["pbc_virial"].is_boolean()) m_pbc_virial_print = config["pbc_virial"].get<bool>();
+    if (config.contains("pbc_storage") && config["pbc_storage"].is_string()) {
+        m_pbc_storage = config["pbc_storage"].get<std::string>();
+        std::transform(m_pbc_storage.begin(), m_pbc_storage.end(), m_pbc_storage.begin(), ::tolower);
+    }
     if (config.contains("pbc_virial_step") && config["pbc_virial_step"].is_number())
         m_pbc_virial_step = config["pbc_virial_step"].get<double>();
     if (config.contains("pbc_charged") && config["pbc_charged"].is_string()) {
@@ -1788,6 +2229,23 @@ bool QMEngine::setupPeriodic()
     opt.omega = m_pbc_omega;
     opt.precision = m_pbc_precision;
     opt.threads = std::max(1, m_threads);
+    // T1 (Nov 2026): dense unless it does not fit (estimate: cartesian j3c and two active copies of the setup, B)
+    if (m_pbc_storage != "auto" && m_pbc_storage != "dense" && m_pbc_storage != "packed")
+        return fail("-qm.pbc_storage '" + m_pbc_storage + "' (use auto|dense|packed)");
+    {
+        long ncart = (long)m_gto_basis.size(), nac = 0, naux = 0;
+        for (const auto& s : aux) {
+            nac += (long)s.lmn.size();
+            naux += (!m_cartesian_d && s.L >= 2) ? 2 * s.L + 1 : (long)s.lmn.size();
+        }
+        const double n2 = (double)m_nbf * m_nbf;
+        const double dense_mb = 8.0 * ((double)ncart * ncart * nac + (double)nac * n2 + 2.0 * naux * n2) / 1e6;
+        m_pbc_packed = m_pbc_storage == "packed" || (m_pbc_storage == "auto" && dense_mb > riMemoryLimitMB());
+        opt.packed = m_pbc_packed;
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info(fmt::format("QM periodic: storage {} (dense setup estimate {:.0f} MB, limit {:.0f} MB)",
+                                            m_pbc_packed ? "packed" : "dense", dense_mb, riMemoryLimitMB()));
+    }
     auto sys = std::make_shared<qmpbc::System>();
     std::string why;
     if (!qmpbc::buildSystem(m_gto_basis, m_Q, aux, !m_cartesian_d, m_core_charges, pos, cell, opt, *sys, why)) return fail(why);
@@ -2016,6 +2474,7 @@ bool QMEngine::periodicVirial()
     opt.omega = m_pbc_sys->omega;
     opt.precision = m_pbc_precision;
     opt.threads = std::max(1, m_threads);
+    opt.packed = m_pbc_sys->packed;
     auto energyAt = [&](int axis, double s, double& E, Matrix& S, std::string& why) -> bool {
         const double f = 1.0 + s;
         Matrix pos = pos0;
