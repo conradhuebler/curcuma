@@ -40,9 +40,18 @@ the one of xtb and physically implausible in both (Si = -5.55 e, 4.6 Eh below GF
 programs (curcuma: SCF oscillates, Known Issue #9), `CARBHB12/1N` without an xtb value. Energies: `test_cases/GMTKN55-testset/_run/energies.json`
 (keys `<subset>/<name>|cur|<method>` and `|xtb|`); the state of Sep 8, 2026 is kept in `_run_2026-09-08/`.
 
+The remaining deviations are the two documented splits (measured Nov 30, 2026, binary of commit `f0a662bf`, one switch changed, all structures with an xtb value):
+
+| Run | n | MAD | max |
+|---|---|---|---|
+| gfn2 default | 2458 | 0.00004 | 0.0167 (ISOL24/i4p) |
+| gfn2 `-xtb.d4_atm_cutoff 40.0` (xtb cutoff) | 2458 | 0.00001 | 0.0001 |
+| gfn1 default | 2462 | 0.00008 | 0.0106 (HAL59/BrBr_pyr) |
+| gfn1 `-xtb.sto6g_legacy_4sp true` (xtb table) | 2462 | 0.00001 | 0.0005 |
+
 ## Limits
 
 - Reference is xtb (and pprcht), not the GMTKN55 reference energies; no WTMAD-2.
 - pprcht and curcuma share the port source: agreement shows port fidelity, not which program is right.
-- GFN1/GFN2 against xtb 6.7.1, not tblite (`USE_TBLITE=OFF`); `CLAUDE.md` attributes the gfn2 deviations up to 0.017 to the D4 ATM cutoff split; not re-measured here.
+- GFN1/GFN2 against xtb 6.7.1, not tblite (`USE_TBLITE=OFF`).
 - Total energies only; no gradients.
