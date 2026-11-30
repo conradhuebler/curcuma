@@ -52,6 +52,16 @@ in 10 species (-14 to -155). The bond lists are equal in all 22 (pairs, type, R0
 ED29 and PR15 differ only in the repulsion. Not investigated: why xtb does not assign the ring, the repulsion difference, and which
 program is physically right. Bond type 6 is not stored (`classifyBondType`, Known Issues Open Items).
 
+Repulsion difference (Nov 30, 2026, 🤖, ⚙️): in the 10 eta species where the repulsion differs (ED10, ED26, ED29, PR04, PR10, PR15, PR26,
+PR27, PR28, PR36) the excess of xtb equals, to 0.06 mEh (PR10: 1.5 mEh), the repulsion that a subset of the metal-ligand bonds of
+type 5 (not eta) would have if they were counted a second time in the non-bonded form (`E = repz_i repz_j repscaln exp(-alphanb r^1.5)/r`,
+`gfnff_engrad.F90:256`; tables of `gfnff_param.f90`), e.g. ED29: 119.681 mEh measured, 119.693 mEh for the two Pt-C pairs. In all
+species with a difference but one (PR27: one of three Ru-P pairs) every type-5 pair is counted twice; in 7 species with type-5 pairs
+(ED32, ED33, ED37, EDPR41, PR12, PR14, PR32) none is. Bond lengths relative to R0 and the ligand element do not separate the two
+groups (Rh-O, Rh(6): not in ED32, Rh-C in ED10). Which program lists the bond in the non-bonded loop (`bpair != 1`) is not known from the
+output; the atom tables (neighbours, CN, mchar, hybridisation, imet, pi, qa) of pprcht and xtb are equal for ED29 and ED04.
+Script and numbers: vault `_artefacts/2026-11-30_curcuma_fac5c212_devel-methods_mor41_eta_repulsion_pairs.py`.
+
 ## Limits
 
 - pprcht and curcuma share the port source: agreement shows port fidelity, not which of pprcht and xtb is right.
