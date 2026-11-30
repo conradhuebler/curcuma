@@ -85,6 +85,7 @@ bool hlDensityComplement(int n, int ncol) {
 /// Eigensolve of one host-driven step (resSolve, resSolveMP, resSolveMPResident): with G1c the WP7 gate
 /// (eigensolveStep), else the plain full solve exactly as before.
 bool hlEigensolve(int n, bool fp32) {
+    profStart();   // Claude Generated (Nov 30, 2026): the eigensolve marks its own variant (CURCUMA_GPU_PROFILE)
     if (hl_pseudo && hl_pseudo_n == n && ps_enabled && !ps_disabled) return eigensolveStep(n, fp32) == nullptr;
     return fp32 ? eigensolveFp32(n) : eigensolveFp64(n);
 }

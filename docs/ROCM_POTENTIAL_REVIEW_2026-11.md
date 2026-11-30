@@ -249,5 +249,5 @@ hinaus. Aussagen über deren Kosten fehlen bewusst.
 |---|---|---|
 | P1 | erledigt 2026-11-30 | G2-13 geschlossen (Code `native_xtb_method.cpp:445`, `xtb_native.h:2361`; ein Lauf caffeine gfn2: mit `-scf_mixed_precision false` alle 12 Iterationen 4,5 bis 4,6 ms, mit `true` Iterationen 3 bis 7 als Pseudo-Schritte mit 1,2 ms, Energiespuren verschieden); Pseudo-Diagonalisierung, `-gpu auto`, `GPU_TUNING.md`, `ROCM_HOST_PARTS`, zwei Quellkommentare korrigiert. F-17 bleibt bis P8 offen. |
 | P0b | erledigt 2026-11-30 | [ROCM_RESOURCE_REPORT_2026-11.md](ROCM_RESOURCE_REPORT_2026-11.md), `scripts/rocm_resource_report.py`. Folgen: P6 verkleinert, P10 beginnt bei `k_multipole_ints*` und `k_grad_h0_pulay*`. |
-| P0a | offen | |
+| P0a | erledigt 2026-11-30 | `CURCUMA_GPU_PROFILE` auf ROCm (GFN1/GFN2), Phasentabelle im CUDA-Format. Profil aus: `-dump_gradient`-md5 gleich zur Basis in 4 von 4 Fällen (caffeine und peo201-chain, gfn1 und gfn2); Phasensumme gegen Wandzeit -0,05 % (caffeine) und -0,7 % (peo201-chain), je ein Lauf. Host-getriebener Loop und Periodik nur mit der Eigenlöser-Marke, ohne Profil-Lauf. |
 | P0c | offen | |

@@ -83,6 +83,10 @@ public:
     /// Selected HIP device id, or -1 if none.
     int deviceId() const;
 
+    /// Per-phase device timings of CURCUMA_GPU_PROFILE as a table, "" when disabled or empty.
+    /// Claude Generated (Nov 30, 2026).
+    std::string profileReport() const;
+
     /// Make this context's device current on the calling thread (per-thread in HIP, as in
     /// CUDA). Claude Generated (Sep 2026, multi-GPU).
     bool bindDevice() const;

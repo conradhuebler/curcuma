@@ -63,6 +63,10 @@ public:
         return m_ctx->downloadCholesky(L_out.data());
     }
 
+    /// Phase table of CURCUMA_GPU_PROFILE (printed by XTB::Calculation at the end of a run).
+    /// Claude Generated (Nov 30, 2026).
+    std::string profileReport() const override { return m_ctx ? m_ctx->profileReport() : std::string(); }
+
     // ---- BACKEND-SPECIFIC 2: d shells ------------------------------------
     // X-I1 B6: the HIP integral/SCF/gradient kernels handle d shells (cartesian->spherical
     // dtrafo in rocm/xtb_hip_integrals.hiph + the dpair branch in k_overlap_h0 /
