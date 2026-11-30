@@ -1422,6 +1422,193 @@ void k_coulomb_tiles_hip(
     blockReduceAddEnergy(local_E, energy);
 }
 
+/// Claude Generated (Nov 30, 2026): k_coulomb_tiles_hip with a cheaper far field, opt-in CURCUMA_ROCM_COUL_FAST=1.
+/// Pair energy of the erf-damped Coulomb term: E_ij = q_i q_j erf(gamma_ij r) / r, gamma_ij = 1 / sqrt(alp_i + alp_j).
+/// In the far field gamma_ij r >= GFNFF_COUL_FARFIELD_GAMMA_R (r^2 >= 36 (alp_i + alp_j)) erf is 1.0 in FP64 and
+/// the pair is E = q_i q_j / r, dE/dx = -q_i q_j dx / r^3. Without a cutoff (r_cut infinite, the default) this
+/// kernel evaluates it as ri = rsqrt(r^2), e = q_i q_j ri, fac = -e ri ri (CUDA k_coulomb_tiles): on gfx1200
+/// rsqrt(double) is v_rsq_f64 plus one FP64 refinement step, against an expanded sqrt and three FP64 divisions
+/// (v_div_scale/v_rcp/v_div_fmas/v_div_fixup each) in the former form. r^2 >= 36 asum > 0, so the r >= 1e-10 guard
+/// cannot apply there. Near field and finite cutoffs keep the statements of k_coulomb_tiles_hip. Separate kernel
+/// (not a branch inside the former one), so the default kernel keeps its gfx1200 code and its bits
+/// (ff_methods/CLAUDE.md traps ROCm B2/L1 and A1-GPU). Results differ from the default in the last bits only.
+template <int TI, int TJ>
+__global__ __launch_bounds__(TI)
+void k_coulomb_tiles_fast_hip(
+    int N,
+    const double* __restrict__ alpha,    // per-atom charge-corrected EEQ alpha (== gamma source)
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const double* __restrict__ charges,
+    double r_cut,
+    double*                    grad,
+    double*                    energy)
+{
+    static_assert((TJ & (TJ - 1)) == 0 && TJ <= TI && TI % 32 == 0, "tile shapes: TJ power of two <= TI, TI wave multiple");
+    const int bj = blockIdx.x;
+    const int bi = blockIdx.y;
+    if (bj * TJ + TJ - 1 <= bi * TI) return;   // block-uniform: no pair with j > i in this block
+
+    __shared__ double sx[TJ], sy[TJ], sz[TJ], sq[TJ], sa[TJ];
+    __shared__ double sgx[TJ], sgy[TJ], sgz[TJ];
+    const int t  = threadIdx.x;
+    const int i  = bi * TI + t;
+
+    if (t < TJ) {
+        const int jl = bj * TJ + t;
+        if (jl < N) { sx[t] = cx[jl]; sy[t] = cy[jl]; sz[t] = cz[jl]; sq[t] = charges[jl]; sa[t] = alpha[jl]; }
+        else        { sx[t] = sy[t] = sz[t] = 0.0; sq[t] = 0.0; sa[t] = 1.0; }
+        sgx[t] = 0.0; sgy[t] = 0.0; sgz[t] = 0.0;
+    }
+    __syncthreads();
+
+    const bool active = (i < N) && !isnan(charges[i]);
+    double xi = 0, yi = 0, zi = 0, qi = 0, ai = 0;
+    if (active) { xi = cx[i]; yi = cy[i]; zi = cz[i]; qi = charges[i]; ai = alpha[i]; }
+    const double inv_sqrt_pi = 0.5641895835477563;
+    const double far_x2 = GFNFF_COUL_FARFIELD_GAMMA_R * GFNFF_COUL_FARFIELD_GAMMA_R;   // 36
+    const bool no_cut = isinf(r_cut);
+    double gx = 0.0, gy = 0.0, gz = 0.0, local_E = 0.0;
+    const bool fixmode = (d_gfnff_fix != 0);
+    const bool lockstep = fixmode && (TI == TJ);
+
+    if (lockstep) {
+        for (int k = 0; k < TJ; ++k) {
+            const int jj = (t + k) & (TJ - 1);
+            const int j  = bj * TJ + jj;
+            double fx = 0.0, fy = 0.0, fz = 0.0;
+            bool hit = false;
+            if (active && j < N && j > i) {
+                double dx = xi - sx[jj];
+                double dy = yi - sy[jj];
+                double dz = zi - sz[jj];
+                applyMIC(dx, dy, dz);
+                const double r2 = dx*dx + dy*dy + dz*dz;
+                const double qj = sq[jj];
+                const double asum = ai + sa[jj];
+                if (no_cut && r2 >= far_x2 * asum) {
+                    if (!isnan(qj)) {
+                        const double ri = rsqrt(r2);
+                        const double e  = qi * qj * ri;
+                        local_E += e;
+                        const double fac = -e * ri * ri;
+                        fx = fac*dx; fy = fac*dy; fz = fac*dz;
+                        gx += fx; gy += fy; gz += fz;
+                        hit = true;
+                    }
+                } else {
+                    const double rij = sqrt(r2);
+                    if ((rij <= r_cut && rij >= 1e-10) && !isnan(qj)) {
+                        double erf_v, dEdr;
+                        if (r2 >= 36.0 * asum) {
+                            erf_v = 1.0;
+                            dEdr  = qi * qj * (-1.0 / (rij * rij));
+                        } else {
+                            double g       = 1.0 / sqrt(asum);
+                            double gamma_r = g * rij;
+                            erf_v = erf(gamma_r);
+                            double exp_v = exp(-gamma_r * gamma_r);
+                            double derf  = g * exp_v * (2.0 * inv_sqrt_pi);
+                            dEdr = qi * qj * (derf / rij - erf_v / (rij * rij));
+                        }
+                        local_E += qi * qj * erf_v / rij;
+                        const double fac = dEdr / rij;
+                        fx = fac*dx; fy = fac*dy; fz = fac*dz;
+                        gx += fx; gy += fy; gz += fz;
+                        hit = true;
+                    }
+                }
+            }
+            if (hit) { sgx[jj] -= fx; sgy[jj] -= fy; sgz[jj] -= fz; }   // slot jj belongs to this thread at this k
+            __syncthreads();
+        }
+        if (active) add_grad(grad, i, gx, gy, gz);
+    } else if (active) {
+        for (int k = 0; k < TJ; ++k) {
+            const int jj = (t + k) & (TJ - 1);
+            const int j  = bj * TJ + jj;
+            if (j >= N || j <= i) continue;
+            double dx = xi - sx[jj];
+            double dy = yi - sy[jj];
+            double dz = zi - sz[jj];
+            applyMIC(dx, dy, dz);
+            const double r2 = dx*dx + dy*dy + dz*dz;
+            const double qj = sq[jj];
+            if (isnan(qj)) continue;
+            const double asum = ai + sa[jj];
+            double fx, fy, fz;
+            if (no_cut && r2 >= far_x2 * asum) {
+                const double ri = rsqrt(r2);
+                const double e  = qi * qj * ri;
+                local_E += e;
+                const double fac = -e * ri * ri;
+                fx = fac*dx; fy = fac*dy; fz = fac*dz;
+            } else {
+                const double rij = sqrt(r2);
+                if (!(rij <= r_cut && rij >= 1e-10)) continue;
+                double erf_v, dEdr;
+                if (r2 >= 36.0 * asum) {
+                    erf_v = 1.0;
+                    dEdr  = qi * qj * (-1.0 / (rij * rij));
+                } else {
+                    double g       = 1.0 / sqrt(asum);
+                    double gamma_r = g * rij;
+                    erf_v = erf(gamma_r);
+                    double exp_v = exp(-gamma_r * gamma_r);
+                    double derf  = g * exp_v * (2.0 * inv_sqrt_pi);
+                    dEdr = qi * qj * (derf / rij - erf_v / (rij * rij));
+                }
+                local_E += qi * qj * erf_v / rij;
+                const double fac = dEdr / rij;
+                fx = fac*dx; fy = fac*dy; fz = fac*dz;
+            }
+            gx += fx; gy += fy; gz += fz;
+            if (fixmode) {
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgx[jj]), -fx, GFNFF_FIX_FORCE);
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgy[jj]), -fy, GFNFF_FIX_FORCE);
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgz[jj]), -fz, GFNFF_FIX_FORCE);
+            } else {
+                atomicAdd(&sgx[jj], -fx);
+                atomicAdd(&sgy[jj], -fy);
+                atomicAdd(&sgz[jj], -fz);
+            }
+        }
+        if (gx != 0.0 || gy != 0.0 || gz != 0.0 || TI == TJ)
+            add_grad(grad, i, gx, gy, gz);
+    }
+    __syncthreads();
+    if (t < TJ) {
+        const int jl = bj * TJ + t;
+        if (fixmode && !lockstep) {
+            const unsigned long long* ux = reinterpret_cast<const unsigned long long*>(&sgx[t]);
+            const unsigned long long* uy = reinterpret_cast<const unsigned long long*>(&sgy[t]);
+            const unsigned long long* uz = reinterpret_cast<const unsigned long long*>(&sgz[t]);
+            if (jl < N && (*ux != 0ull || *uy != 0ull || *uz != 0ull)) {
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl]),   *ux);
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl+1]), *uy);
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl+2]), *uz);
+            }
+        } else if (jl < N && (sgx[t] != 0.0 || sgy[t] != 0.0 || sgz[t] != 0.0)) {
+            add_grad(grad, jl, sgx[t], sgy[t], sgz[t]);
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy);
+}
+
+/// Claude Generated (Nov 30, 2026): the Coulomb tile launches use k_coulomb_tiles_fast_hip (far field by rsqrt) unless
+/// CURCUMA_ROCM_COUL_FAST=0 selects the former k_coulomb_tiles_hip. Default on (operator decision after measurement:
+/// docs/ROCM_COULOMB_FAST_2026-11-30.md). Read once per process.
+static bool coulombFastFarFieldHip()
+{
+    static const bool on = [] {
+        const char* e = std::getenv("CURCUMA_ROCM_COUL_FAST");
+        return !(e && *e && std::string(e) == "0");
+    }();
+    return on;
+}
+
 /// Claude Generated (Oct 2026): tile shape of k_coulomb_tiles_hip for N atoms. From 2000 atoms on the
 /// former 128 x 128 kernel runs unchanged (bit-identical results; at 2910 atoms 32 x 16 was within 5 %,
 /// at 6200 atoms slower). Below, j tiles of 16 / 8 / 4 atoms spread the pairs over more workgroups.
@@ -1461,7 +1648,11 @@ static void launchCoulombTilesHip(int N, const double* alpha, const double* cx, 
     int ti = GFNFF_COUL_TILE_HIP, tj = GFNFF_COUL_TILE_HIP;
     coulombTileShapeHip(N, ti, tj);
     const dim3 grid((N + tj - 1) / tj, (N + ti - 1) / ti);
-#define COUL_TILES_LAUNCH(A, B) k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy)
+    const bool fast = coulombFastFarFieldHip();   // Claude Generated (Nov 30, 2026): CURCUMA_ROCM_COUL_FAST=1
+#define COUL_TILES_LAUNCH(A, B) do { \
+        if (fast) k_coulomb_tiles_fast_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+        else      k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+    } while (0)
     if      (ti == 128) COUL_TILES_LAUNCH(128, 128);
     else if (ti == 64)  COUL_TILES_LAUNCH(64, 64);
     else if (tj == 32)  COUL_TILES_LAUNCH(32, 32);
@@ -11801,7 +11992,11 @@ static void launchCoulombTilesRowsHip(int N, int ti, int tj, int r0, int r1, con
     const int Nloc = N - off;
     const dim3 grid((Nloc + tj - 1) / tj, r1 - r0);
     alpha += off; cx += off; cy += off; cz += off; charges += off; grad += 3 * static_cast<size_t>(off);
-#define COUL_ROWS_LAUNCH(A, B) k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy)
+    const bool fast = coulombFastFarFieldHip();   // Claude Generated (Nov 30, 2026): CURCUMA_ROCM_COUL_FAST=1
+#define COUL_ROWS_LAUNCH(A, B) do { \
+        if (fast) k_coulomb_tiles_fast_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+        else      k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+    } while (0)
     if      (ti == 128) COUL_ROWS_LAUNCH(128, 128);
     else if (ti == 64)  COUL_ROWS_LAUNCH(64, 64);
     else if (tj == 32)  COUL_ROWS_LAUNCH(32, 32);
