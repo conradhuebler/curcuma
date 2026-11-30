@@ -95,7 +95,7 @@ Stand.
 
 - **GFN-FF `cn_accuracy`: Abweichung von der Referenz** (2026-11-01): Standard 1 gibt 10 Bohr, die Referenz 0,1 = 12,25 Bohr (`gfnff_interface.f90:256`); Topologie-CN fest 40 Bohr statt `cnthr`; Hilfetext "10 matches the reference" und Kommentar bei `mchar` (accuracy 1) stimmen nicht. Keine messbare Energiewirkung (erf-Terme jenseits 10 Bohr exakt 0).
 - **Frag-Ladungs-Ensemble auf der GPU**: geladene Mehrfragment-Systeme laufen seit 14. Okt. 2026 auf der CPU-Methode (GPU-Rueckfall, gezaehlt); das Ensemble selbst (`GFNFF::fragEnsembleBlend`) laeuft nur dort. Auf der GPU abbilden waere die Alternative, [docs/FRAG_CHARGE_MODEL.md](docs/FRAG_CHARGE_MODEL.md).
-- **ROCm**: GFN1/GFN2 ignorieren `-scf_mixed_precision false` (G2-13); Energiesummen nehmen wave32 an (F-17). Dokumentiert in
+- **ROCm**: Energiesummen nehmen wave32 an (F-17). Dokumentiert in
   [docs/MULTI_GPU_GAPS.md](docs/MULTI_GPU_GAPS.md). Leistung (EEQ auf der CPU, rocSOLVER-Eigenloeser):
   [docs/ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md](docs/ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md).
 - **Exitcode bei fehlgeschlagenem Setup**: `-md` gibt seit `a2b7c5f0` 1 zurück; prüfen, ob dasselbe für `-opt` und `-sp` gilt (nicht geprüft).
@@ -168,6 +168,9 @@ Stand.
   Topologie ohne Bindungsterme neu, Gruppen bleiben ungeprueft (Codelesen). Entscheidung offen. [docs/POLYMERBUILD_CHARGE.md](docs/POLYMERBUILD_CHARGE.md)
 
 ## 2. Leistung
+- **ROCm-Potential, Arbeitspakete P0 bis P12** (2026-11-30, gelesen, nichts gemessen): GFN-FF-EEQ als Gerätebarriere, SQM-Umschaltpunkt FP32/FP64 und FP64-Pseudo-Diagonalisierung, nie auf gfx1200 abgestimmte Kernels, Kleinsystem-Batch.
+  Reihenfolge: P0 Messbasis und P1 Doku-Schulden, dann P2/P3, P4, P5/P6; alle Zahlen sind Schätzungen bis zur Messung am HEAD.
+  Pakete, Abnahme, Betreiberentscheidungen: [docs/ROCM_POTENTIAL_REVIEW_2026-11.md](docs/ROCM_POTENTIAL_REVIEW_2026-11.md); Befunde: [docs/ROCM_POTENTIAL_FINDINGS_2026-11.md](docs/ROCM_POTENTIAL_FINDINGS_2026-11.md).
 - **GFN-FF-CUDA-NPT: erzwungene Listen-Neuaufbauten nach jedem Barostatschritt** (2026-11-23, WP-PERIODIC-NONBONDED S3): bei 3456 H2O kostet ein Schritt mit Zellskalierung 396 statt 96 ms (HB/XB 101 ms, weitere Host-Listen ~200 ms), im Mittel die Hälfte des 278-ms-Schritts; groesster Hebel nach S3. Danach: reziproke Ewald-Summe FP64-gebunden (6,8 ms je pcg-Operator), groesseres `ewald_r_cut` verschiebt Arbeit in den billigen Realraum (aendert Energien ~1e-7 Eh).
 - **Periodische CPU-Pfade nach dem Threading-Durchgang** (2026-11-22, WP-PERIODIC-XTB): seriell bleiben Ewald-Punktladungsgradient/-virial und KO-Gradient (~100 ms bei 432 H2O), schlecht skaliert der periodische D3-Paarterm (gfn1 216 H2O 276 -> 179 ms bei 1 -> 8 Threads: Replay, `computeDC6DCN`); der Eigenlöser trägt 38 % des Schritts bei t = 8. Details: [docs/WP-PERIODIC-XTB.md](docs/WP-PERIODIC-XTB.md) "CPU threading pass".
 - **GFN-FF-CPU: periodische EEQ ist die Hälfte des Aufrufs** (2026-11-22, `CURCUMA_GFNFF_PHASE`): 432 H2O t = 8 8,1 von 20,2 ms (S8 4,6), 3456 H2O 161 von 315 ms (S8 5,5); der matrixfreie PCG ist nicht weiter zerlegt; Workspace-Vorlauf (HB-CN, Ewald-Aufbau) ~2 / 16-22 ms seriell. Erst zerlegen, dann entscheiden.

@@ -67,7 +67,8 @@ struct GFNFFRocmBackend {
     /// (gpu_cn_pair_skin_bohr), rebuilt on its own displacement test (cnPairListStale()).
     static constexpr bool has_cn_pair_skin = true;
     /// A16/B10 (Nov 2026): the HIP CN kernels (k_cn_compute, k_cn_compute_pairs, k_cn_chainrule) skip pairs beyond
-    /// the CPU CN range (cn_cutoff_bohr, setCNCutoffR2Max); no CN virial kernel on ROCm (cells are refused).
+    /// the CPU CN range (cn_cutoff_bohr, setCNCutoffR2Max); the CN chain-rule virial of the periodic hybrid is
+    /// k_cn_chainrule_virial (has_periodic_virial).
     static constexpr bool has_cn_cutoff = true;
     /// K2/K3 (Oct 2026): dispersion and the device EEQ solve overlap dc6dcn on own streams
     /// (recordEEQInputsReady(), launchDispersionGradientEarly(), EEQ setInputReadyEvent()).

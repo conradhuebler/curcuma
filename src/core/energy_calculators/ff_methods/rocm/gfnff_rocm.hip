@@ -13439,8 +13439,8 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
     // after graph replay → Phase-2 must NOT wait on them in that case.
     const bool p1_was_graph = impl.m_graph_phase1_valid;
 
-    // WP5-A fix: d_grad_snapshot is only allocated at verbosity >= 3 now.
-    // p2_snapshot_guard is false in normal mode → capture guard is pure verbosity check.
+    // d_grad_snapshot is always allocated (see the setup near its alloc and the Phase-1 comment), so
+    // p2_snapshot_guard is true in every mode and graph capture stays disabled.
     const bool p2_snapshot_guard      = impl.d_dEdcn_snapshot.ptr && impl.d_grad_snapshot.ptr;
     const bool p2_need_snapshots      = (m_verbosity >= 3) || p2_snapshot_guard;
     const bool p2_force_single_stream = (gradient && impl.d_grad_after_bonds.ptr);

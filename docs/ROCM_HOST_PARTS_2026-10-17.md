@@ -35,8 +35,8 @@ CUDA has device versions of most host rows (`cuda/xtb_gpu_context.cu`): `k_multi
 ## GFN-FF (`-gpu rocm`)
 
 All energy terms run as kernels (bond, angle, torsion, inversion, repulsion, D4 dispersion with ATM, HB/XB, Coulomb, EEQ
-with projected PCG). The wrapper never calls `GFNFF::Calculation()`. Host work: topology and parameters (setup, again after a
-displacement over 0.5 Bohr), list rebuilds (repulsion list about 10.5 of 15.1 ms, D4 CN and weights 16 of 47 ms, XB
+with projected PCG). The wrapper never calls `GFNFF::Calculation()`. Host work: topology and parameters (setup; with `-gfnff.topology_mode auto` again after a
+displacement over 0.5 Bohr, never in the default `constant`), list rebuilds (repulsion list about 10.5 of 15.1 ms, D4 CN and weights 16 of 47 ms, XB
 detection and the bond-HB cross reference), the MD integrator and thermostat (3N doubles per step each way), the host
 Schur step of the dense Cholesky EEQ path.
 
