@@ -29,9 +29,11 @@
 
 #include "src/core/global.h"
 #include "src/core/solvation/implicit_solvation.h"
+#include "src/tools/pbc_utils.h"   // OrthoCell, lattice images (WP-PERIODIC-XTB)
 #include "interface/abstract_interface.h"
 #include "json.hpp"
 
+#include <stdexcept>
 #include <Eigen/Dense>
 #include <array>
 #include <cctype>
@@ -311,6 +313,13 @@ struct Wavefunction {
     // gradient uses it directly. Claude Generated.
     Matrix  W;
     bool    W_valid = false;
+
+    // Spin polarisation (spin_polarization, Claude Generated Nov 2026): Pm = P_alpha - P_beta
+    // (AO basis, nao x nao) and the shell magnetisation m_sh(l) = sum_{mu in l, nu} Pm_{mu nu} S_{nu mu}
+    // (alpha minus beta shell population; Broyden mixes it together with q_sh). Empty / zero unless
+    // XTB::spinPolActive().
+    Matrix  Pm;
+    Vector  m_sh;
     Vector  n_at;     // atomic populations, length nat
     Vector  n_sh;     // shell populations, length nsh
     Vector  q_at;     // atomic charges (= z_eff - n_at), length nat
@@ -381,6 +390,16 @@ struct GpuPrecondFlat {
 /// *store_best when x_n/F_n are to be kept as the "best" pair; returns true to drop M.
 using GpuBroydenGuardFn = std::function<bool(int n, double fnorm, bool* store_best)>;
 
+/// G2-G6 (Nov 2026, xtb_periodic.cpp): true when env CURCUMA_PBC_GPU_HOST names the periodic device stage (or all).
+bool pbcGpuStageOnHost(const char* token);
+/// Fault injection (Claude Generated, Nov 23, 2026; GPU_PERIODIC_GAPS A4/A7): true when env CURCUMA_PBC_GPU_FAIL names
+/// the periodic device stage (exact token or all); the stage then skips its device call and takes the failure path.
+/// Test/diagnostic only.
+bool pbcGpuStageInjectFail(const char* token);
+/// Count a host fallback of a periodic device stage through curcuma::reportGpuFallback (-gpu_strict ends the run).
+/// Category "xTB periodic device stage <token>"; reason = the backend's last error. Claude Generated (Nov 23, 2026).
+void pbcGpuStageFallback(const char* token, const std::string& reason);
+
 struct GpuScfBackend {
     virtual ~GpuScfBackend() = default;
     virtual bool begin(const Matrix& H0, const Matrix& S,
@@ -420,6 +439,25 @@ struct GpuScfBackend {
      * them returns false and the caller falls back to the begin() upload path. */
     virtual bool beginBasis(const GpuBasisFlat& basis, const GpuH0Flat& h0) { (void)basis; (void)h0; return false; }
     virtual bool beginComputed(const std::vector<double>& xyz_bohr) { (void)xyz_bohr; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G1b): the periodic twin of beginComputed (after beginBasis): S/H0
+    /// image sums with the host self-energies se[nsh], for GFN2 with multipole the AO dipole/quadrupole image sums,
+    /// L = chol(S) and the resident buffers, all on the device. cell_L[3], trans[3 ntrans] (T = 0 first, the
+    /// LatticeImageList of the integral cutoff) and cut2 in Bohr. Default false -> host build + upload.
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G1c): allow the device pseudo-diagonalisation (-scf_pseudo_diag) in
+    /// the next solve of the host-driven loop: closed shell, n_elec electrons in nocc_pairs orbitals, Tele (K),
+    /// last_dq = max|dq| of the previous step. on = false switches it off again. Default: no-op.
+    virtual void setHostLoopPseudo(bool on, int n, double n_elec, int nocc_pairs, double Tele, double last_dq)
+    { (void)on; (void)n; (void)n_elec; (void)nocc_pairs; (void)Tele; (void)last_dq; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB E1): closed-shell density of the host-driven loop as
+    /// P = 2 (S^-1 - C_v C_v^T) when every occupied orbital carries occ = 2 exactly (else the GEMM). Default: no-op.
+    virtual void setHostLoopDensityComplement(bool on) { (void)on; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB A1r): full FP64 solves of the SCF as an FP32 solve plus FP64
+    /// iterative refinement (emulated FP64 GEMMs); a refinement that misses the FP64 acceptance runs the full solve.
+    /// Default: no-op.
+    virtual void setEigenRefinement(bool on) { (void)on; }
+    virtual bool beginComputedPeriodic(const std::vector<double>& xyz_bohr, const double* se, const double* cell_L,
+                                       int ntrans, const double* trans, double cut2, bool multipole)
+    { (void)xyz_bohr; (void)se; (void)cell_L; (void)ntrans; (void)trans; (void)cut2; (void)multipole; return false; }
     /// Fetch the device-computed Coulomb γ matrix (nsh×nsh) so the host
     /// potential build (v_sh += γ·q_sh) uses the device-built γ. Returns false if
     /// unavailable (caller keeps its own CPU γ). Claude Generated (Stage 3c).
@@ -618,6 +656,9 @@ struct GpuScfBackend {
                                  double& e_third, double& e_multipole)
     { (void)fp32; (void)dq; (void)e_band; (void)e_coulomb; (void)e_third; (void)e_multipole;
       return false; }
+    /// Claude Generated (Nov 2026): sum over the SCC vector of (x_out - x_in)^2 of the LAST residentScfStep, for
+    /// scf_criterion xtb (RMS = sqrt(sum / nat)). Negative = the backend does not provide it (default rule runs).
+    virtual double residentLastDqSumSq() const { return -1.0; }
     virtual bool residentLoopCharges(Vector& q_sh, Vector& q_at, Eigen::MatrixXd& dp_at,
                                      Eigen::MatrixXd& qp_at, Vector& eps)
     { (void)q_sh; (void)q_at; (void)dp_at; (void)qp_at; (void)eps; return false; }
@@ -665,6 +706,165 @@ struct GpuScfBackend {
                                double* e_atom_out, double* grad_out, double* dEdcn_out)
     { (void)nat; (void)c6; (void)dc6dcn; (void)s9; (void)a1; (void)a2; (void)alp; (void)cutoff;
       (void)e_atom_out; (void)grad_out; (void)dEdcn_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G4a): periodic D4 ATM on the device, self-contained (needs no
+    /// earlier begin*). Orthorhombic cell L[3] (Bohr), translations trans[3 ntrans] (T = 0 first, the
+    /// PBCUtils::LatticeImageList of the ATM cutoff), xyz_bohr [3 nat], r4r2 = sqrt(Z r4r2) per atom, c6/dc6dcn
+    /// nat x nat (buildAtmC6Flat). Per-atom gather over the image neighbours of each atom: e_atom (E = 1/3 sum),
+    /// grad [3 nat] and dEdcn [nat] (full, not 1/3), vir6 [6 nat] (xx xy xz yy yz zz; Xi += 1/3 sum) when
+    /// want_virial. Deterministic (warp per atom, fixed lane order). Default false -> host computeATMPeriodic.
+    virtual bool dispersionATMPeriodic(int nat, const double* xyz_bohr, const double* r4r2, const double* c6,
+                                       const double* dc6dcn, const double* cell_L, int ntrans, const double* trans,
+                                       double cutoff2, double s9, double a1, double a2, double alp, bool want_virial,
+                                       double* e_atom_out, double* grad_out, double* dEdcn_out, double* vir6_out)
+    { (void)nat; (void)xyz_bohr; (void)r4r2; (void)c6; (void)dc6dcn; (void)cell_L; (void)ntrans; (void)trans;
+      (void)cutoff2; (void)s9; (void)a1; (void)a2; (void)alp; (void)want_virial; (void)e_atom_out; (void)grad_out;
+      (void)dEdcn_out; (void)vir6_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G3): the periodic GFN2 multipole interaction matrices (Ewald:
+    /// reciprocal k list with weights kexp and the P2b factors sd_f/sq_f, direct box translations dtrans) on the
+    /// device, self-contained. out18 = 18 host column-major nat x nat blocks (sd 0-2, dd 3-11 as a*3+b, sq 12-17),
+    /// written completely except the diagonal self terms, which the host adds. Default false -> host loop.
+    virtual bool multipoleMatricesPeriodic(int nat, const double* xyz_bohr, const double* mrad, const double* cell_L,
+                                           int ndtrans, const double* dtrans, int nrtrans, const double* rtrans,
+                                           const double* kexp, double alpha, double dmp3, double dmp5, double sd_f,
+                                           double sq_f, double fac, double* const* out18)
+    { (void)nat; (void)xyz_bohr; (void)mrad; (void)cell_L; (void)ndtrans; (void)dtrans; (void)nrtrans; (void)rtrans;
+      (void)kexp; (void)alpha; (void)dmp3; (void)dmp5; (void)sd_f; (void)sq_f; (void)fac; (void)out18; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G5a): the pair loop of the periodic GFN2 multipole gradient
+    /// (XTB::addMultipoleGradientPeriodic) on the device, self-contained. Moments atom-major (dp [3 nat], qp [6 nat]).
+    /// Outputs grad [3 nat] (Eh/Bohr), dE/d(mrad) [nat], vir9 (Xi_ab, row-major, only with want_virial); fixed-point
+    /// accumulation (order independent). Default false -> host blocks.
+    virtual bool multipoleGradientPeriodic(int nat, const double* xyz_bohr, const double* mrad, const double* q_at,
+                                           const double* dp_at, const double* qp_at, const double* cell_L, int ndtrans,
+                                           const double* dtrans, int nrtrans, const double* rtrans, const double* kexp,
+                                           double alpha, double fac, double sd_f, double sq_f, double dmp3, double dmp5,
+                                           bool want_virial, double* grad_out, double* dEdr_out, double* vir9_out)
+    { (void)nat; (void)xyz_bohr; (void)mrad; (void)q_at; (void)dp_at; (void)qp_at; (void)cell_L; (void)ndtrans;
+      (void)dtrans; (void)nrtrans; (void)rtrans; (void)kexp; (void)alpha; (void)fac; (void)sd_f; (void)sq_f;
+      (void)dmp3; (void)dmp5; (void)want_virial; (void)grad_out; (void)dEdr_out; (void)vir9_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G4b): after beginDispersion, build the image-summed BJ factor
+    /// D(i, j) of the periodic in-SCF D4 dE/dq once per geometry (cell L[3] in Bohr, translations trans[3 ntrans]
+    /// with T = 0 first, squared pair cutoff). Default false -> host loop.
+    virtual bool beginDispersionImages(int nat, const double* cell_L, int ntrans, const double* trans, double cut2)
+    { (void)nat; (void)cell_L; (void)ntrans; (void)trans; (void)cut2; return false; }
+    /// Per SCF iteration: dE_D4/dq with the D(i, j) of beginDispersionImages; W/dWq as dispersionDedq.
+    virtual bool dispersionDedqPeriodic(int nat, const double* W, const double* dWq, double* dEdq_out)
+    { (void)nat; (void)W; (void)dWq; (void)dEdq_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G2): the periodic shell gamma of XTB::buildGammaMatrixPeriodic on
+    /// the device, self-contained. Point-charge Ewald matrix A of the atoms (real erfc(a r)/r under the minimum image
+    /// for r < r_cut, reciprocal sum over the nk half-space vectors ktab[4 nk] = kx ky kz w as a rank update
+    /// (cuBLAS dsyrk), self -2a/sqrt(pi), background -pi/(a^2 V)), then per shell pair A(iat, jat) + the Klopman-Ohno
+    /// remainder over the images ko_trans[3 nko] (T = 0 first) within ko_cut + the on-atom hardness. hardness[nsh]
+    /// per shell, harmonic = GFN1 average (else arithmetic, GFN2). gamma_out nsh x nsh (symmetric). Default false.
+    virtual bool ewaldGammaPeriodic(int nat, const double* xyz_bohr, const double* cell_L, double alpha, double volume,
+                                    double r_cut, int nk, const double* ktab, int nsh, const int* sh2at,
+                                    const double* hardness, bool harmonic, double gexp, int nko,
+                                    const double* ko_trans, double ko_cut, double* gamma_out)
+    { (void)nat; (void)xyz_bohr; (void)cell_L; (void)alpha; (void)volume; (void)r_cut; (void)nk; (void)ktab;
+      (void)nsh; (void)sh2at; (void)hardness; (void)harmonic; (void)gexp; (void)nko; (void)ko_trans; (void)ko_cut;
+      (void)gamma_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G5b): energy-weighted density W = C diag(w) C^T (n x n,
+    /// column-major) from the eigenvectors left on the device by the resident SCF (finalize), w[ncol] = focc * eps of
+    /// the first ncol orbitals (cuBLAS dgemm). Default false -> host GEMM.
+    virtual bool energyWeightedDensity(const double* w, int ncol, int n, double* W_colmajor)
+    { (void)w; (void)ncol; (void)n; (void)W_colmajor; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G5c): CN chain rule of the periodic H0 coordination number
+    /// (section 4 of XTB::calculateGradientPeriodic) on the device, self-contained: pairs j < i (j <= i with the
+    /// virial) over the images trans[3 ntrans] (T = 0 first) within cut2, rcov [nat] (Bohr), dEdcn [nat]. Outputs
+    /// grad [3 nat] (Eh/Bohr, to be added) and vir9 (Xi_ab contribution, row-major, want_virial only); fixed-point
+    /// accumulation. gfn1: the single erf-free exponential CN of GFN1, else the GFN2 double exponential.
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB G5d): periodic xTB repulsion over the images trans[3 ntrans]
+    /// (T = 0 first) within cut2 on the device, self-contained; per atom alpha, zeff and kexp (the pair uses kexp_i
+    /// only when both atoms carry the light exponent: kexp_pair = light_i && light_j ? kexp_light : kexp). Energy
+    /// mode (gradient false): *energy_out = sum over j <= i (self images weight 1/2), rows summed in atom order.
+    /// Gradient mode: grad [3 nat] (Eh/Bohr, to be added) for j < i and, with want_virial, vir9 (incl. the self
+    /// images with weight 1/2); fixed-point accumulation. Default false -> host loops.
+    virtual bool repulsionPeriodic(int nat, const double* xyz_bohr, const double* alpha, const double* zeff,
+                                   const int* light, double kexp, double kexp_light, double rexp,
+                                   const double* cell_L, int ntrans, const double* trans, double cut2, bool gradient,
+                                   bool want_virial, double* energy_out, double* grad_out, double* vir9_out)
+    { (void)nat; (void)xyz_bohr; (void)alpha; (void)zeff; (void)light; (void)kexp; (void)kexp_light; (void)rexp;
+      (void)cell_L; (void)ntrans; (void)trans; (void)cut2; (void)gradient; (void)want_virial; (void)energy_out;
+      (void)grad_out; (void)vir9_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB H2): point-charge Ewald gradient and real + reciprocal strain
+    /// derivative at q_at (ktab = EwaldSum::kVectorTable), and the Klopman-Ohno remainder gradient + virial over the
+    /// images of the switch radius. Contributions only (grad 3 nat, vir9). Default false -> host loops.
+    virtual bool ewaldGradientPeriodic(int nat, const double* xyz_bohr, const double* q_at, const double* cell_L,
+                                       double alpha, double r_cut, int nk, const double* ktab, bool want_virial,
+                                       double* grad_out, double* vir9_out)
+    { (void)nat; (void)xyz_bohr; (void)q_at; (void)cell_L; (void)alpha; (void)r_cut; (void)nk; (void)ktab;
+      (void)want_virial; (void)grad_out; (void)vir9_out; return false; }
+    virtual bool koGradientPeriodic(int nat, const double* xyz_bohr, int nsh, const int* sh2at, const double* hardness,
+                                    bool harmonic, double gexp, const double* q_sh, const double* cell_L, int ntrans,
+                                    const double* trans, double cut2, double rcut, bool want_virial, double* grad_out,
+                                    double* vir9_out)
+    { (void)nat; (void)xyz_bohr; (void)nsh; (void)sh2at; (void)hardness; (void)harmonic; (void)gexp; (void)q_sh;
+      (void)cell_L; (void)ntrans; (void)trans; (void)cut2; (void)rcut; (void)want_virial; (void)grad_out;
+      (void)vir9_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB H5): periodic D4 pair term (D4Evaluator::computeEnergyAndGradient-
+    /// Periodic) on the device: W/dWq/dWc = D4ParameterGenerator::buildRefWFlat at the zeta charges, nref per atom,
+    /// the reference C6 cache of beginDispersion. Outputs the full pair contribution. Default false -> host.
+    virtual bool d4PairsPeriodic(int nat, const int* Z, const int* nref, const double* sq_r4r2, const double* xyz_bohr,
+                         const double* W, const double* dWq, const double* dWc, double s6, double s8, double a1,
+                         double a2, const double* cell_L, int ntrans, const double* trans, double cut2,
+                         bool want_virial, double* energy_out, double* grad_out, double* dEdcn_out, double* dEdq_out,
+                         double* vir9_out)
+    { (void)nat; (void)Z; (void)nref; (void)sq_r4r2; (void)xyz_bohr; (void)W; (void)dWq; (void)dWc; (void)s6; (void)s8;
+      (void)a1; (void)a2; (void)cell_L; (void)ntrans; (void)trans; (void)cut2; (void)want_virial; (void)energy_out;
+      (void)grad_out; (void)dEdcn_out; (void)dEdq_out; (void)vir9_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB H4): periodic GFN1 D3(BJ) (D3 CN over the CN images, weights,
+    /// pair sum over the pair images, CN chain rule) on the device; tables of D3ParameterGenerator::buildDeviceTables,
+    /// xyz in Bohr, rcov_ang the D3 radii (A). grad_out[3 nat] / vir9_out are the full D3 contributions. Default false.
+    virtual bool d3DispersionPeriodic(int nat, const int* Z, const double* xyz_bohr, int nt, const int* atom_type,
+                              const double* c6tab, const double* r6tab, const int* nref_tab, const double* refcn_tab,
+                              const double* rcov_ang, int nrcov, double s6, double s8, double a1, double a2,
+                              double aa_to_au, const double* cell_L, int ncn, const double* cn_trans, double cn_cut2,
+                              int npair, const double* pair_trans, double pair_cut2, bool need_gradient,
+                              bool want_virial, double* energy_out, double* grad_out, double* vir9_out)
+    { (void)nat; (void)Z; (void)xyz_bohr; (void)nt; (void)atom_type; (void)c6tab; (void)r6tab; (void)nref_tab;
+      (void)refcn_tab; (void)rcov_ang; (void)nrcov; (void)s6; (void)s8; (void)a1; (void)a2; (void)aa_to_au; (void)cell_L;
+      (void)ncn; (void)cn_trans; (void)cn_cut2; (void)npair; (void)pair_trans; (void)pair_cut2; (void)need_gradient;
+      (void)want_virial; (void)energy_out; (void)grad_out; (void)vir9_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB H3): periodic coordination number over the images of cut2,
+    /// rc = rcov_i + rcov_j; mode 0 GFN2 counting, 1 GFN1 (k = 16). Default false -> host loop.
+    virtual bool cnPeriodic(int nat, const double* xyz_bohr, const double* rcov, const double* cell_L, int ntrans,
+                            const double* trans, double cut2, int mode, double* cn_out)
+    { (void)nat; (void)xyz_bohr; (void)rcov; (void)cell_L; (void)ntrans; (void)trans; (void)cut2; (void)mode;
+      (void)cn_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB B1): dftd4 EN-weighted covalent CN over the images of cut2
+    /// (computeD4CovalentCNPeriodic): rad/en are the 119-entry tables of d4CovalentCNTables. Default false -> host.
+    virtual bool d4CovalentCnPeriodic(int nat, const int* Z, const double* xyz_bohr, const double* rad, const double* en,
+                                      double kn, double k4, double k5, double k6, const double* cell_L, int ntrans,
+                                      const double* trans, double cut2, double* cn_out)
+    { (void)nat; (void)Z; (void)xyz_bohr; (void)rad; (void)en; (void)kn; (void)k4; (void)k5; (void)k6; (void)cell_L;
+      (void)ntrans; (void)trans; (void)cut2; (void)cn_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB H1): H0/Pulay gradient over the images (section 2b of
+    /// calculateGradientPeriodic) on the device from the resident P and C of this SCF: se[nsh] self-energies,
+    /// v_ao[nao] = v_sh + v_at, v_dp[3 nat] / v_qp[6 nat] (atom-major, GFN2 only, multipole), we[ncol] = focc eps
+    /// (W built on the device). Outputs are the contributions of 2b (grad 3 nat, dEdcn nat, vir9). Default false.
+    virtual bool h0PulayGradientPeriodic(int nat, const double* xyz_bohr, const double* se, const double* v_ao,
+                                         const double* v_dp, const double* v_qp, const double* we, int ncol,
+                                         const double* cell_L, int ntrans, const double* trans, double cut2,
+                                         bool multipole, bool want_virial, double* grad_out, double* dEdcn_out,
+                                         double* vir9_out)
+    { (void)nat; (void)xyz_bohr; (void)se; (void)v_ao; (void)v_dp; (void)v_qp; (void)we; (void)ncol; (void)cell_L;
+      (void)ntrans; (void)trans; (void)cut2; (void)multipole; (void)want_virial; (void)grad_out; (void)dEdcn_out;
+      (void)vir9_out; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB C1): dE/dCN chain rule of the periodic D4 covalent CN
+    /// (addD4CovalentCNGradientPeriodic) on the device: rcov[i] = rad[Z_i] (0 skips the atom), en[i] = EN[Z_i], the
+    /// d4CovalentCNTables constants, images of the D4 CN cutoff. Adds nothing itself: grad_out[3 nat] and vir9_out
+    /// are the contributions. Default false -> host loop.
+    virtual bool d4CnFoldPeriodic(int nat, const double* xyz_bohr, const double* rcov, const double* en,
+                                  const double* dEdcn, double kn, double k4, double k5, double k6, const double* cell_L,
+                                  int ntrans, const double* trans, double cut2, bool want_virial, double* grad_out,
+                                  double* vir9_out)
+    { (void)nat; (void)xyz_bohr; (void)rcov; (void)en; (void)dEdcn; (void)kn; (void)k4; (void)k5; (void)k6;
+      (void)cell_L; (void)ntrans; (void)trans; (void)cut2; (void)want_virial; (void)grad_out; (void)vir9_out;
+      return false; }
+    virtual bool cnChainGradientPeriodic(int nat, const double* xyz_bohr, const double* rcov, const double* dEdcn,
+                                         const double* cell_L, int ntrans, const double* trans, double cut2,
+                                         bool gfn1, bool want_virial, double* grad_out, double* vir9_out)
+    { (void)nat; (void)xyz_bohr; (void)rcov; (void)dEdcn; (void)cell_L; (void)ntrans; (void)trans; (void)cut2;
+      (void)gfn1; (void)want_virial; (void)grad_out; (void)vir9_out; return false; }
     /// Claude Generated (Oct 2026): potentials of the gradient at the converged charges of the resident loop built on the
     /// device (XtbGpuContext::convergedPotentials) and the gradient that reads them (no host potential, no upload).
     virtual bool prepareConvergedPotentials(bool gfn2) { (void)gfn2; return false; }
@@ -761,6 +961,26 @@ struct GpuScfBackend {
                                       const double* gamma3)
     { (void)nat; (void)nsh; (void)xyz_bohr; (void)mrad; (void)dmp3; (void)dmp5; (void)dkernel; (void)qkernel;
       (void)gamma3; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB R2): periodic GFN2 device potential from the periodic gamma and
+    /// multipole matrices that ewaldGammaPeriodic / multipoleMatricesPeriodic left on the device for this geometry and
+    /// the periodic D4 images of beginDispersionImages (the dE/dq gather of dispersionDedqPeriodic); uploads only the
+    /// on-site kernels and the shell third-order hardness. Default false -> host potential.
+    virtual bool beginPotentialPeriodic(int nat, int nsh, const double* dkernel, const double* qkernel,
+                                        const double* gamma3)
+    { (void)nat; (void)nsh; (void)dkernel; (void)qkernel; (void)gamma3; return false; }
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB R4): the converged potentials of the resident loop (device
+    /// convergedPotentials: gamma q_sh + third order, multipole, D4 dE/dq at the output charges/moments) downloaded
+    /// into v_sh (nsh), v_at (nat), v_dp (3 x nat), v_qp (6 x nat). Default false -> host rebuild.
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB R5): the periodic gamma (nsh x nsh) of this geometry is resident
+    /// (ewaldGammaPeriodic kept its device copy). Default false.
+    virtual bool periodicGammaResident(int nsh) const { (void)nsh; return false; }
+    /// Claude Generated (Nov 24, 2026, ROCm parity A3): false for a periodic device stage (token of the stage table in
+    /// docs/WP-PERIODIC-XTB.md "Stage tokens") that this backend does not implement by design (ROCm: ints,
+    /// devpot). The host path of that stage then runs without a GPU fallback count, as every host-only part of the
+    /// periodic path does; a device call that fails is still counted. Default true (CUDA implements every stage).
+    virtual bool periodicStageOnDevice(const char* token) const { (void)token; return true; }
+    virtual bool downloadConvergedPotentials(Vector& v_sh, Vector& v_at, Eigen::MatrixXd& v_dp, Eigen::MatrixXd& v_qp)
+    { (void)v_sh; (void)v_at; (void)v_dp; (void)v_qp; return false; }
     virtual bool beginPotentialOnTheFly(int nat, int nsh, const double* xyz_bohr,
                                         const double* mrad, double dmp3, double dmp5,
                                         const double* dkernel, const double* qkernel,
@@ -795,6 +1015,31 @@ struct GpuScfBackend {
     virtual bool supportsDeviceSolvationGfn1() const { return false; }
     virtual bool beginSolvationGfn1(int nat, const double* born_mat, const double* v_shift)
     { (void)nat; (void)born_mat; (void)v_shift; return false; }
+
+    /* ----- Spin polarisation on the host-driven device loop (Nov 2026) --------------------- *
+     * Claude Generated (docs/SPIN_POLARISATION.md, section GPU). -xtb.spin_polarization with
+     * -spin N > 0: the host builds the charge potential v_ao and the spin potential u_ao
+     * (u_l = sum_l' W_ll' m_l', expanded to AOs); the device solves the alpha Fock matrix
+     * (potential v - u) and the beta one (v + u), keeps both orbital sets, and builds P = Pa + Pb
+     * and Pm = Pa - Pb from the host Fermi fillings of the two channels. A backend without it
+     * (ROCm, Vulkan) keeps false and XTB::Calculation stops with an error. */
+    virtual bool supportsSpinPolarization() const { return false; }
+    /// Both eigensolves. v_dp/v_qp: GFN2 multipole potentials (nullptr for GFN1). eps_a/eps_b ascending.
+    virtual bool solveSpin(const Eigen::VectorXd& v_ao, const Eigen::VectorXd& u_ao,
+                           const Eigen::MatrixXd* v_dp, const Eigen::MatrixXd* v_qp,
+                           Vector& eps_a, Vector& eps_b, bool fp32)
+    { (void)v_ao; (void)u_ao; (void)v_dp; (void)v_qp; (void)eps_a; (void)eps_b; (void)fp32; return false; }
+    /// Densities of both channels; pop_ao from P, spop_ao(mu) = sum_nu Pm_mu,nu S_mu,nu, band = Tr(P H0).
+    virtual bool densitySpin(const Eigen::VectorXd& occ_a, int ncol_a, const Eigen::VectorXd& occ_b, int ncol_b,
+                             Eigen::VectorXd& pop_ao, Eigen::VectorXd& spop_ao, double& band)
+    { (void)occ_a; (void)ncol_a; (void)occ_b; (void)ncol_b; (void)pop_ao; (void)spop_ao; (void)band; return false; }
+    /// Converged P, Pm and both orbital sets to the host.
+    virtual bool finalizeSpin(Matrix& P, Matrix& Pm, Matrix& Ca, Matrix& Cb)
+    { (void)P; (void)Pm; (void)Ca; (void)Cb; return false; }
+    /// Device W for the next gradient(): sum_s C_s diag(we_s) C_s^T - 1/2 Pm o (u_mu + u_nu), we_s = f_s eps_s.
+    virtual bool spinWeightedDensity(const Vector& we_a, int ncol_a, const Vector& we_b, int ncol_b,
+                                     const Vector& u_ao)
+    { (void)we_a; (void)ncol_a; (void)we_b; (void)ncol_b; (void)u_ao; return false; }
 };
 
 /* ------------------------------------------------------------------------- *
@@ -809,7 +1054,7 @@ struct GpuScfBackend {
  *  matching tblite's module split.
  * ------------------------------------------------------------------------- */
 
-// Map a solvation-model name to the internal code (0=none, 1=CPCM, 2=GBSA, 3=ALPB).
+// Map a solvation-model name to the internal code (0=none, 1=CPCM, 2=GBSA, 3=ALPB, 4=COSMO).
 // Accepts descriptive names (preferred, case-insensitive) and the legacy numeric
 // codes for backward compatibility. Returns -1 for an unrecognised value.
 // Claude Generated (June 2026).
@@ -822,6 +1067,8 @@ inline int solventModelCode(const std::string& s)
     if (t == "cpcm" || t == "1")                                return 1;
     if (t == "gbsa" || t == "gb" || t == "2")                   return 2;
     if (t == "alpb" || t == "3")                                return 3;
+    if (t == "cosmo" || t == "ddcosmo")                         return 4;   // native ddCOSMO (Nov 2026), xtb --cosmo
+    if (t == "cpcmx" || t == "cpcm-x" || t == "5")              return 5;   // CPCM-X (Nov 2026), xtb --cpcmx: conductor COSMO SCF here, post-SCF in NativeXtbMethod
     return -1;
 }
 
@@ -841,6 +1088,8 @@ public:
 
     Vector  getCharges() const { return m_wfn.q_at; }
     Vector  getShellCharges() const { return m_wfn.q_sh; }
+    Matrix  dipoleMoments() const { return m_wfn.dp_at; }       // GFN2 atomic dipoles, 3 x nat (P4 probes)
+    Matrix  quadrupoleMoments() const { return m_wfn.qp_at; }   // GFN2 atomic quadrupoles, 6 x nat, traceless
     // GFN2 component audit (Claude Generated): reference shell occupations
     // n0_sh (length nsh). Built in buildReferenceOccupations() from the gfn1_
     // / gfn2_params reference_occ tables. Exposing this lets diagnostics
@@ -914,7 +1163,66 @@ public:
 
     // API compatibility for the NativeXtbMethod wrapper
     Vector getPartialCharges() const { return getCharges(); }
+    /// The active implicit-solvation model (nullptr in the gas phase). Claude Generated (Nov 2026, CPCM-X segments).
+    const ImplicitSolvationModel* solvationModel() const { return m_solvation.get(); }
     Vector getCoordinationNumbers() const { return m_coordination_numbers; }
+
+    /* ----- periodic cell (WP-PERIODIC-XTB, Claude Generated Nov 2026; xtb_periodic.cpp) -----
+     * setPeriodicCell: orthorhombic lattice matrix in Angstrom (Mol::m_unit_cell); a non-orthorhombic
+     * cell is refused (false, message in `error`), the previous state is kept. clearPeriodicCell()
+     * returns to the vacuum path. Stage P1: only the classical terms (CN, repulsion, halogen bond,
+     * D3/D4) read the cell; the electronic part follows in P2 (docs/WP-PERIODIC-XTB.md). */
+    bool setPeriodicCell(const Eigen::Matrix3d& cell_angstrom, std::string& error);
+    void clearPeriodicCell() { m_pbc = false; m_cell_bohr = PBCUtils::OrthoCell{}; m_cn_cache_valid = false; }
+    bool hasPeriodicCell() const { return m_pbc; }
+    const PBCUtils::OrthoCell& periodicCellBohr() const { return m_cell_bohr; }
+    // P4 of the gap closure (Claude Generated, Nov 23, 2026): an invalid pbc_* value is an error (std::invalid_argument,
+    // like scf_criterion), no longer silently replaced by the default.
+    void setPbcIntegralCutoff(double bohr) {
+        if (!(bohr >= 0.0)) throw std::invalid_argument("pbc_integral_cutoff_bohr must be >= 0 (0 = tblite rule), got " + std::to_string(bohr));
+        m_pbc_integral_cutoff = bohr;
+    }
+    void setPbcEwaldTolerance(double eps) {
+        if (!(eps > 0.0 && eps < 1.0)) throw std::invalid_argument("pbc_ewald_tolerance must lie in (0, 1), got " + std::to_string(eps));
+        m_pbc_ewald_tolerance = eps;
+    }
+    void setPbcEwaldRCut(double bohr) {
+        if (!(bohr >= 0.0)) throw std::invalid_argument("pbc_ewald_r_cut_bohr must be >= 0 (0 = L_min/2), got " + std::to_string(bohr));
+        m_pbc_ewald_r_cut = bohr;
+    }
+    void setPbcCoulombSwitch(double bohr) {
+        if (!(bohr > 1.0)) throw std::invalid_argument("pbc_coulomb_switch_bohr must be > 1 Bohr (the quintic switch spans the last Bohr), got " + std::to_string(bohr));
+        m_pbc_coulomb_switch = bohr;
+    }
+    void setPbcMultipoleTbliteFactors(bool on) { m_pbc_mp_tblite_factors = on; }   // P2b/P4: -xtb.pbc_multipole_tblite_factors
+    double pbcEwaldAlphaUsed() const { return m_pbc_ewald_alpha_used; }
+    int pbcEwaldKVectorsUsed() const { return m_pbc_ewald_nk_used; }
+    /* P4 (Claude Generated, Nov 2026): atomic virial Xi_ab = -dE/d(eps_ab) at fixed fractional coordinates (Eh),
+     * of the complete periodic energy (every image sum, Ewald real/reciprocal/background, Pulay terms through the
+     * strain derivative of the image integrals). Computed with the gradient when setWantVirial(true) and a cell
+     * is set; virialValid() is false otherwise. Pressure: P = (2 K + tr Xi) / (3 V). */
+    void setWantVirial(bool v) { m_want_virial = v; }
+    bool virialValid() const { return m_virial_valid; }
+    const Eigen::Matrix3d& virial() const { return m_virial; }
+    /// New orthorhombic cell between two calls (barostat); image lists, Ewald parameters and cutoff boxes are
+    /// rebuilt from the cell at every Calculation(), nothing is frozen (docs/WP-PERIODIC-XTB.md P4).
+    bool updateCell(const Eigen::Matrix3d& cell_angstrom, std::string& error) { return setPeriodicCell(cell_angstrom, error); }
+    // Test hooks (P1, Claude Generated): the classical terms at the current geometry and cell, so the
+    // periodic image sums can be checked term by term (supercell scaling, vacuum limit, brute force)
+    // before the SCF is periodic. dispersionEnergyNow() evaluates D3 (GFN1) or D4 (GFN2) at the given
+    // atomic charges (D4 zeta weighting; ignored by D3) and leaves the gradient in dispersionGradientNow().
+    double repulsionEnergyNow() const { return calcRepulsionEnergy(); }
+    double halogenBondEnergyNow() const { return calcHalogenBondEnergy(); }
+    Vector coordinationNumbersNow() const { m_cn_cache_valid = false; return computeCoordinationNumbers(); }
+    double dispersionEnergyNow(const Vector& q_at, bool gradient);
+    const Matrix& dispersionGradientNow() const { return m_disp_gradient; }
+    const Eigen::Matrix3d& dispersionVirialNow() const { return m_disp_virial; }   // P4 probe (with gradient = true)
+    // P4 probes of the GFN2 multipole electrostatics at given atomic moments (q, dipoles 3 x nat, quadrupoles
+    // 6 x nat): energy at a (strained) cell and geometry with the current damping radii and the current Ewald
+    // parameters (matrices rebuilt), and the analytic virial of the same term. Needs a converged Calculation first.
+    double multipoleEnergyProbe(const Eigen::Matrix3d& cell_angstrom, const Matrix& geometry_angstrom,
+                                const Vector& q, const Matrix& dp, const Matrix& qp);
+    Eigen::Matrix3d multipoleVirialProbe(const Vector& q, const Matrix& dp, const Matrix& qp);
 
     // --- CPSCF / Z-vector public API (Phase 3b) ---
 
@@ -980,6 +1288,7 @@ public:
 
     // Implicit-solvation config (set by the wrapper from the `xtb` scope).
     void setSolvent(const std::string& s) { m_solvent = s; }
+    const std::string& solventName() const { return m_solvent; }
     void setSolventModel(int m) { m_solvent_model = m; }
     // Name-based overload (preferred): "none"/"cpcm"/"gbsa"/"alpb" (case-insensitive),
     // numeric codes still accepted. An unrecognised name is ignored (keeps current).
@@ -988,9 +1297,25 @@ public:
         if (c >= 0) m_solvent_model = c;
     }
     void setSolventEpsilon(double e) { m_solvent_epsilon = e; }
+    /// ddCOSMO discretisation (solvent_model cosmo): surface grid points, lmax, solver threshold, switch width.
+    /// Claude Generated (Nov 2026).
+    void setCosmoSettings(int nang, int lmax, double conv, double eta)
+    {
+        if (nang > 0) m_cosmo_nang = nang;
+        if (lmax > 0) m_cosmo_lmax = lmax;
+        if (conv > 0.0) m_cosmo_conv = conv;
+        if (eta > 0.0) m_cosmo_eta = eta;
+    }
+    /// Reference state of the solvation free energy (gsolv, bar1M, reference); validated in InitialiseMolecule. Claude Generated (Nov 2026).
+    void setSolventState(const std::string& s) { m_solvent_state = s; }
 
     // Tighten the SCF convergence threshold (for FD charge-response validation).
     void setScfThreshold(double t) { m_scf_threshold = t; }
+    double scfThreshold() const { return m_scf_threshold; }   // Claude Generated (Nov 2026)
+    /// Claude Generated (Nov 2026): the convergence limit the SCF test works at: scf_threshold for the default rule,
+    /// the RMS limit (1e-4*acc GFN2, 2e-5*acc GFN1) for scf_criterion xtb. The GPU FP32 switch point must not lie below it.
+    double scfConvergenceLimit() const
+    { return m_scf_criterion_xtb ? (m_method == MethodType::GFN2 ? 1.0e-4 : 2.0e-5) * m_scf_accuracy : m_scf_threshold; }
 
     /* ----- SCF convergence controls (Claude Generated) -------------------- *
      * Set by the GFN1/GFN2 wrappers from the `xtb` config scope. Defaults
@@ -998,6 +1323,14 @@ public:
     void setScfMode(ScfMode m)            { m_scf_mode = m; }
     void setScfMode(const std::string& s) { m_scf_mode = parseScfMode(s); }
     void setScfDamping(double d)          { m_scf_damping = d; }
+    // Claude Generated (Nov 2026): opt-in xtb convergence rule (scf_criterion xtb), see the SCF loop.
+    void setScfCriterion(const std::string& s) {
+        if (s == "default")  m_scf_criterion_xtb = false;
+        else if (s == "xtb") m_scf_criterion_xtb = true;
+        else throw std::invalid_argument("scf_criterion must be 'default' or 'xtb', got '" + s + "'");
+    }
+    void setScfAccuracy(double a)         { if (a > 0.0) m_scf_accuracy = a; }
+    bool scfCriterionXtb() const          { return m_scf_criterion_xtb; }
     void setScfMaxIter(int n)             { if (n > 0) m_scf_max_iter = n; }
     void setDiisStart(int n)              { if (n >= 0) m_diis_start = n; }
     void setDiisSubspace(int n)           { if (n >= 2) m_diis_subspace = n; }
@@ -1007,10 +1340,22 @@ public:
     // Opt-in: build the 4s/4p shells from xtb's older STO-6G tables instead of
     // tblite's (K, Ca, Ge-Kr only). See STO_CGTO.hpp pAlpha6_legacy_4s.
     void setSto6gLegacy4sp(bool b)        { m_sto6g_legacy_4sp = b; }
-    // D4 three-body (ATM) real-space cutoff in Bohr. tblite uses 25.0 (the default,
-    // since tblite is curcuma's reference for GFN1/GFN2), xtb passes 40.0. Set 40.0
-    // to reproduce the xtb binary on molecules extending past ~25 Bohr.
-    void setD4AtmCutoff(double c)         { m_d4_atm_cutoff = c; }
+    // D4 three-body (ATM) real-space cutoff in Bohr; <= 0 = automatic (d4AtmCutoffEffective).
+    // tblite uses 25.0 (the default, since tblite is curcuma's reference for GFN1/GFN2), xtb
+    // passes 40.0. Set 40.0 to reproduce the xtb binary on molecules extending past ~25 Bohr.
+    void setD4AtmCutoff(double c)         { m_d4_atm_cutoff = c > 0.0 ? c : 0.0; }
+    // D4 two-body real-space cutoff in Bohr (non-periodic); <= 0 = automatic. 50.0 = tblite;
+    // the xtb 6.7.1 GFN2 energy uses 72.0 (build_wdispmat), its gradient 60.0. Claude Generated (Nov 2026).
+    void setD4PairCutoff(double c)        { m_d4_pair_cutoff = c > 0.0 ? c : 0.0; }
+    /// Claude Generated (Nov 2026, Known Issue #47): the D4 cutoffs in use. An explicit value wins;
+    /// otherwise tblite's 25 (ATM) / 50 (pair) Bohr, or xtb 6.7.1's 40 / 72 Bohr when the xtb-compatible
+    /// convergence rule (scf_criterion xtb) is on and no cell is set. Energy, gradient and the in-SCF
+    /// dE/dq all read the same value, so the surface stays consistent (xtb itself takes its pair
+    /// gradient at 60 Bohr; curcuma uses 72 for both and stays FD-consistent).
+    double d4AtmCutoffEffective() const
+    { return m_d4_atm_cutoff > 0.0 ? m_d4_atm_cutoff : ((m_scf_criterion_xtb && !m_pbc) ? 40.0 : 25.0); }
+    double d4PairCutoffEffective() const
+    { return m_d4_pair_cutoff > 0.0 ? m_d4_pair_cutoff : ((m_scf_criterion_xtb && !m_pbc) ? 72.0 : 50.0); }
     ScfMode scfMode() const               { return m_scf_mode; }
 
     // Electronic temperature in Kelvin (0 → integer occupation, no Fermi smearing).
@@ -1018,6 +1363,10 @@ public:
     // both the dense solveEigen() path and the per-block sub-block diagonaliser in
     // large_system_mode=dc.
     void setElectronicTemperature(double K) { if (K >= 0.0) m_electronic_temp = K; }
+    /// Spin polarisation (alpha/beta Fock matrices, tblite spin-polarization); acts only with -spin N > 0.
+    void setSpinPolarization(bool on, double scale) { m_spin_pol = on; m_spin_pol_scale = scale; }
+    bool spinPolarization() const { return m_spin_pol; }
+    double spinEnergy() const { return m_E_spin; }
     /// Electronic temperature in Kelvin (Stage-6 GPU occupation validation).
     double electronicTemperature() const { return m_electronic_temp; }
     /// Public diagnostic accessor (Stage-6 GPU validation, Claude Generated):
@@ -1064,6 +1413,12 @@ public:
     // caller (the GPU wrapper) and must outlive every Calculation(). Unset
     // (default) → unchanged CPU SCF. begin() returning false → CPU fallback.
     void setGpuScfBackend(GpuScfBackend* b) { m_gpu_scf = b; }
+    /** WP-PERIODIC-XTB G1 (Claude Generated, Nov 2026): allow a periodic cell together with the device backend.
+     *  Only the CUDA wrapper sets this: with a cell the host builds the periodic S/H0/L, gamma and multipole
+     *  integrals/matrices and uploads them (begin/beginMultipole), the device runs Fock/eigensolve/density/moments,
+     *  the potential, the dispersion and the gradient/virial stay on the host. ROCm/Vulkan keep the CPU fallback. */
+    void setPeriodicDeviceScf(bool on) { m_pbc_device_scf = on; }
+    bool periodicDeviceScf() const { return m_pbc_device_scf; }
     bool hasGpuScfBackend() const { return m_gpu_scf != nullptr; }
 
     // Export a flattened, CUDA-free snapshot of the built basis (m_basis) and H0
@@ -1078,6 +1433,11 @@ public:
     // is FP64. Default off. Claude Generated.
     void setMixedPrecision(bool b)      { m_scf_mixed_precision = b; }
     void setFp32Threshold(double t)     { if (t > 0.0) m_scf_fp32_threshold = t; }
+    /// Claude Generated (Nov 2026): FP32->FP64 switch point used only while the SCF runs on the device-resident
+    /// loop (CUDA sets max(1e-5, convergence limit)). A host SCF loop - also the CPU fallback of a failed device
+    /// integral build - keeps m_scf_fp32_threshold (1e-3 or the user's value): with the device switch point the
+    /// 7320-atom fallback switched to FP64 only at max|dq| 1.7e-5 and its gradient differed from the CPU by 3.2e-4 Eh/A.
+    void setFp32ThresholdDevice(double t) { if (t > 0.0) m_scf_fp32_threshold_device = t; }
     void setGpuPartialDiag(bool b)      { m_gpu_partial_diag = b; }
     void setGpuGfn1Resident(bool b)     { m_gpu_gfn1_resident = b; }
     // CPU pseudo-diagonalisation (opt-in, Claude Generated Oct 2026): replace the eigensolve of the
@@ -1123,6 +1483,7 @@ public:
         m_warmstart_q_sh.resize(0);
         m_warmstart_dp_at.resize(0, 0);
         m_warmstart_qp_at.resize(0, 0);
+        m_warmstart_m_sh.resize(0);
         m_scf_history.clear();
         // Clearing the saved guess is not enough: UpdateMolecule() PROMOTES the live
         // wavefunction into the warm-start slot (`m_warmstart_q_sh = m_wfn.q_sh`) whenever the
@@ -1342,6 +1703,25 @@ private:
     void buildOrthonormalizer();
     // Diagonalise F in S metric, update wavefunction populations.
     bool solveEigen(const Matrix& F, const Matrix& S);                   // xtb_scf.cpp
+
+    // ---- Spin polarisation (spin_polarization; Claude Generated, Nov 2026; docs/SPIN_POLARISATION.md) ----
+    // True when the SCF runs two Fock matrices (alpha, beta): option on AND -spin N > 0.
+    bool spinPolActive() const { return m_spin_pol && openShell(); }
+    /// W_{ll'}(shell a, shell b) of one atom [Eh]: spin_constants[Z][lidx[l_a][l_b]] * spin_polarization_scale.
+    double spinConstant(int z, int l_a, int l_b) const;
+    /// u_l = sum_{l' on the same atom} W_{ll'} m_{l'}  (spin potential per shell)
+    void   spinPotential(const Vector& m_sh, Vector& u_sh) const;
+    /// E_spin = 1/2 sum_A sum_{l,l' on A} W_{ll'} m_l m_l'  for the shell magnetisation of m_wfn
+    double energySpin() const;
+    /// F^alpha = F + 1/2 S (u_mu + u_nu), F^beta = F - 1/2 S (u_mu + u_nu)
+    void   buildSpinFocks(const Matrix& F, const Matrix& S, const Vector& u_sh, Matrix& Fa, Matrix& Fb) const;
+    /// Diagonalise F C = S C eps with the cached Cholesky factor (dsygst + dsyevd), FP64, ascending eps.
+    bool   diagonalizeFock(const Matrix& F, const Matrix& S, Matrix& C, Vector& eps) const;
+    /// Two-Fock-matrix eigensolve: Pa, Pb, P = Pa + Pb, Pm = Pa - Pb, W (both spins), entropy m_ts_uhf.
+    bool   solveEigenUhf(const Matrix& Fa, const Matrix& Fb, const Matrix& S);
+    /// W = sum_s sum_i f^s_i eps^s_i C^s_i C^s_i^T from the orbitals of the CUDA spin loop
+    /// (m_wfn.C/eps = alpha, m_gpu_spin_Cb/eb = beta); sets m_wfn.W_valid. Host gradient fallback only.
+    void   spinHostEnergyWeightedDensity();
     bool pseudoDiagStepCpu(const Matrix& F);                            // xtb_scf.cpp (Oct 2026)
     void updatePopulations(const Matrix& S);                             // xtb_scf.cpp
 
@@ -1418,6 +1798,68 @@ private:
     // Repulsion + (GFN1) halogen-bond energies.
     double calcRepulsionEnergy() const;                                  // xtb_native.cpp
     double calcHalogenBondEnergy() const;                                // xtb_h0.cpp
+
+    /* ----- periodic cell (WP-PERIODIC-XTB, Claude Generated Nov 2026; xtb_periodic.cpp) ------
+     * Orthorhombic cell in Bohr. Every periodic kernel is a separate function chosen by
+     * `if (m_pbc)` at its call site, so the cell-free path keeps its statements verbatim.
+     * Image sums: lattice translations T with |x_i - x_j - T| < cutoff (PBCUtils::forEachImage),
+     * self images (i, i, T != 0) included; cutoffs follow tblite 0.4.0 (docs/WP-PERIODIC-XTB.md). */
+    PBCUtils::OrthoCell m_cell_bohr;          ///< active only with a cell
+    bool m_pbc = false;                       ///< a cell is set and valid
+    static constexpr double kPbcCnCutoffBohr        = 25.0;  ///< H0 coordination number (tblite cn_cutoff)
+    static constexpr double kPbcRepulsionCutoffBohr = 25.0;  ///< repulsion (tblite new_repulsion default)
+    static constexpr double kPbcHalogenCutoffBohr   = 20.0;  ///< GFN1 halogen bond (tblite default)
+    static constexpr double kPbcD3CnCutoffBohr      = 25.0;  ///< D3 coordination number (tblite disp/d3.f90)
+    static constexpr double kPbcD3PairCutoffBohr    = 50.0;  ///< D3 pair sum
+    static constexpr double kPbcD4CnCutoffBohr      = 30.0;  ///< D4 EN-weighted covalent CN (dftd4 default)
+    static constexpr double kPbcD4PairCutoffBohr    = 50.0;  ///< D4 pair sum (tblite disp/d4.f90)
+    Vector computeCoordinationNumbersPeriodic() const;                   // xtb_periodic.cpp
+    double calcRepulsionEnergyPeriodic() const;                          // xtb_periodic.cpp
+    double calcHalogenBondEnergyPeriodic() const;                        // xtb_periodic.cpp
+    /// GFN1 D3 with image sums (energy, direct gradient, CN chain rule), the periodic branch of calcDispersionEnergy
+    double calcD3DispersionPeriodic(bool need_gradient) const;           // xtb_periodic.cpp
+    /// GFN2 D4 with image sums (pairs, ATM, CN chain rule); charges from m_wfn.q_at; the q-response is variational
+    double calcD4DispersionPeriodic(bool need_gradient) const;           // xtb_periodic.cpp
+    /// Periodic D4 covalent CN pushed into the generator before GenerateParameters() (replaces its plain CN)
+    void primeD4CnPeriodic(const Matrix& geom_bohr) const;               // xtb_periodic.cpp
+    /* P2a (electronic part, Gamma point): S(Gamma) = sum_T S(T), H0 likewise, every shell pair over the lattice
+     * images within the integral cutoff (self images with the off-site formula, the T = 0 on-atom block as in the
+     * vacuum kernel); gamma = point-charge Ewald matrix (EwaldSum::matrix) + Klopman-Ohno remainder
+     * fcut (KO - 1/r) over images within pbc_coulomb_switch (tblite effective.f90 get_amat_3d). */
+    void getHamiltonianH0Periodic(const Vector& se, Matrix& S, Matrix& H0) const;   // xtb_periodic.cpp
+    void buildGammaMatrixPeriodic();                                                 // xtb_periodic.cpp
+    /* P2b (GFN2 anisotropic electrostatics): AO dipole/quadrupole integrals as image sums with the origin at the
+     * image of the column atom; interaction matrices by Ewald summation with tblite's alpha search, box-shaped
+     * translation lists and conv = 100 eps (coulomb/multipole.f90 get_multipole_matrix_3d, coulomb/ewald.f90). */
+    void setupMultipolePeriodic(bool ao_ints_on_device = false);                                                   // xtb_periodic.cpp
+    /// R4 (Nov 2026): host_copy = false leaves the matrices on the device only (resident periodic loop); the host
+    /// copies are then deferred (m_mp_amat_deferred) and ensureHostMultipoleMatrices() rebuilds them with a copy.
+    void buildMultipoleInteractionMatricesPeriodic(bool host_copy = true) const;     // xtb_periodic.cpp
+    bool m_pbc_mp_device_only = false;             ///< R4: this geometry's periodic multipole matrices stay on the device
+    mutable double m_mp_pbc_alpha = 0.0;                              ///< Ewald alpha of the last periodic multipole build
+    mutable std::vector<std::array<double, 3>> m_mp_pbc_dtrans;       ///< its direct translation box
+    mutable std::vector<std::array<double, 3>> m_mp_pbc_rtrans;       ///< its reciprocal box (k vectors, no origin)
+    /* P3 (gradient with a cell): the sections of calculateGradient() over the lattice images (repulsion, XB, H0/Pulay
+     * incl. multipole integral Pulay and the CN terms of the self images, Klopman-Ohno remainder), the point-charge
+     * Ewald gradient (EwaldSum::gradient at q_at), the periodic multipole gradient (tblite get_multipole_gradient_3d
+     * with the P2b reciprocal factors), the cached periodic dispersion gradient and the CN chain rule over images. */
+    void calculateGradientPeriodic();                                                // xtb_periodic.cpp
+    void addHalogenBondGradientPeriodic(Matrix& gradient, Eigen::Matrix3d* virial = nullptr) const;   // xtb_periodic.cpp
+    void addMultipoleGradientPeriodic(Matrix& gradient, Vector& dEdcn, Eigen::Matrix3d* virial = nullptr) const;   // xtb_periodic.cpp
+    /// tblite basis get_cutoff: min(sqrt(2 intcut / min_alpha), 40) Bohr with intcut 25 (accuracy 1); 0 = this rule
+    double pbcIntegralCutoffBohr() const;                                            // xtb_periodic.cpp
+    double m_pbc_integral_cutoff = 0.0;    ///< -xtb.pbc_integral_cutoff_bohr (0 = tblite rule)
+    double m_pbc_ewald_tolerance = 1.0e-10; ///< -xtb.pbc_ewald_tolerance (chooseEwaldParameters eps)
+    double m_pbc_ewald_r_cut = 0.0;        ///< -xtb.pbc_ewald_r_cut_bohr (0 = L_min/2)
+    double m_pbc_coulomb_switch = 10.0;    ///< -xtb.pbc_coulomb_switch_bohr (tblite rcut, fsmooth over the last Bohr)
+    bool m_pbc_mp_tblite_factors = false;  ///< -xtb.pbc_multipole_tblite_factors: reciprocal sd 2 / sq +1 (tblite 0.4.0) instead of 1 / -1/3
+    mutable double m_pbc_ewald_alpha_used = 0.0;   ///< reporting: alpha of the last gamma build
+    mutable int m_pbc_ewald_nk_used = 0;           ///< reporting: k vectors of the last gamma build
+    bool m_pbc_device_scf = false;                 ///< G1: cell + device backend allowed (CUDA wrapper only)
+    bool m_want_virial = false;                    ///< P4: accumulate Xi in calculateGradientPeriodic()
+    bool m_virial_valid = false;
+    Eigen::Matrix3d m_virial = Eigen::Matrix3d::Zero();
+    mutable Eigen::Matrix3d m_disp_virial = Eigen::Matrix3d::Zero();   ///< D3/D4 part, filled by calcD{3,4}DispersionPeriodic
     // Analytic gradient of the GFN1 halogen-bond correction; adds into `gradient`
     // (nat×3, Eh/Bohr). No-op for GFN2. Claude Generated.
     void   addHalogenBondGradient(Matrix& gradient) const;               // xtb_h0.cpp
@@ -1526,6 +1968,11 @@ private:
     void ensureHostIntegrals(const char* who = nullptr) const;
     void ensureHostIntegralsImpl(const char* who);
     mutable bool m_host_ints_deferred = false;
+    /// G1b (Nov 2026): with a cell the device built S/H0/L; the host copies of these three (not gamma, which the
+    /// host keeps) are fetched by the first consumer. ensureHostGamma() is the check of the gamma-only consumers.
+    mutable bool m_pbc_sx_deferred = false;
+    void ensureHostGamma(const char* who = nullptr) const
+    { if (m_host_ints_deferred) const_cast<XTB*>(this)->ensureHostIntegralsImpl(who); }
     /// Oct 2026: hand the D4 generator the device-computed covalent CN (no host O(nat^2) loop in GenerateParameters).
     void primeD4CnFromDevice(const Matrix& geom_bohr) const;
     bool m_dev_potentials = false;     // Oct 2026: the gradient reads the potentials the device built (no host m_pot)
@@ -1574,10 +2021,22 @@ private:
     // into the electronic container to match tblite/xtb, which report the free
     // energy A = E - T*S. Claude Generated.
     double m_E_entropy       = 0.0;
+    // Spin-polarisation energy 1/2 sum W m m (included in m_E_electronic); 0 unless spinPolActive().
+    double m_E_spin          = 0.0;
+    bool   m_spin_pol        = false;   ///< -xtb.spin_polarization
+    double m_spin_pol_scale  = 1.0;     ///< -xtb.spin_polarization_scale (tblite wscale)
+    // Spin polarisation on the CUDA device loop (Claude Generated, Nov 2026): the last iteration's
+    // beta orbitals and both Fermi fillings, kept for the device W (spinWeightedDensity) and for
+    // the host gradient fallback, which rebuilds m_wfn.W from them (spinHostEnergyWeightedDensity).
+    bool   m_gpu_spin_loop   = false;   ///< this SCF ran spin-polarised on the device loop
+    Matrix m_gpu_spin_Cb;               ///< beta eigenvectors (host copy after finalizeSpin)
+    Vector m_gpu_spin_eb, m_gpu_spin_fa, m_gpu_spin_fb;   ///< beta eps; alpha / beta occupations [0,1]
 
     // SCF config / state
     int    m_scf_max_iter    = 150;
-    double m_scf_threshold   = 1.0e-5;  // max|dq_shell|; energy bit-identical to 1e-6
+    bool   m_scf_criterion_xtb = false;  // true: xtb rule (RMS dq/sqrt(nat), |dE|, one extra iteration), scf_accuracy scales it
+    double m_scf_accuracy      = 1.0;    // xtb 'acc': qconv = 1e-4*acc (GFN2) / 2e-5*acc (GFN1), econv = 1e-6*acc; xtb MD uses 2.0
+    double m_scf_threshold   = 2.0e-5;  // max|dq_shell|; 2e-5 since Nov 2026 (was 1e-5), docs/SCF_THRESHOLD_2026-11.md
     double m_scf_damping     = 0.4;
     double m_electronic_temp = 300.0;  // K; 0 → integer occupation
     bool   m_scf_converged   = false;
@@ -1625,7 +2084,9 @@ private:
     // D4 ATM cutoff (Bohr). 25.0 = tblite (default), 40.0 = xtb. Carries the ENTIRE
     // GFN2 energy deviation against xtb on molecules extending past ~25 Bohr, and
     // ~45 % of the gfn2 runtime on a 231-atom system. Claude Generated (Sep 2026).
-    double      m_d4_atm_cutoff = 25.0;
+    // Nov 2026: 0 = automatic (25 tblite, 40 with scf_criterion xtb), read via d4AtmCutoffEffective().
+    double      m_d4_atm_cutoff = 0.0;
+    double      m_d4_pair_cutoff = 0.0;  // D4 two-body cutoff (Bohr); 0 = automatic (50 tblite disp2, 72 xtb); Nov 2026
     // Runaway-solution recovery (Claude Generated, Sep 2026). The GFN third-order term
     // scales as q^3 and is unbounded below, so an SCF started far from the ground state
     // can converge to a spurious stationary point with absurd charges. Observed on
@@ -1648,6 +2109,7 @@ private:
     // turns this back OFF — it is measured net-negative there (see xtb_vulkan_method.cpp).
     bool        m_scf_mixed_precision = true;
     double      m_scf_fp32_threshold  = 1.0e-3;  // switch FP32→FP64 once max|dq| < this
+    double      m_scf_fp32_threshold_device = 0.0;  // device-resident loop only; 0 = m_scf_fp32_threshold (Nov 2026)
     bool        m_gpu_gfn1_resident   = true;    // Oct 2026: GFN1 on the fully device-resident loop (scf_gpu_gfn1_resident)
     bool        m_gpu_partial_diag    = false;   // opt-in GPU partial diagonalisation (AP1; net-neutral, see PARAM)
     // Tunables that were environment variables / hard-coded heuristics until Sep 2026.
@@ -1706,6 +2168,8 @@ private:
     // GenerateParameters of the current geometry so per-SCF addDispersionPotential()
     // only refreshes the charges instead of regenerating the full reference set.
     mutable bool   m_d4_prepared = false;
+    bool           m_pbc_dev_wfn = false;        ///< G5b: the device eigenvectors are m_wfn.C of this SCF (finalize)
+    mutable bool   m_pbc_d4_dev_ready = false;   ///< G4b: device D(i, j) of this geometry built (reset with m_d4_prepared)
     mutable int    m_d4_genparams_calls = 0;  // diagnostic: GenerateParameters calls (verbosity>=3)
     // GFN2 component audit (Claude Generated): when set, calcDispersionEnergy
     // skips the Mulliken CPSCF charge-response fold. The diagnostic injects a
@@ -1727,8 +2191,13 @@ private:
     // Eh/Bohr before the final unit conversion. See docs/SQM_SOLVATION_WP.md.
     std::unique_ptr<ImplicitSolvationModel> m_solvation;
     std::string m_solvent = "none";   ///< solvent name; "none" disables solvation
-    int    m_solvent_model = 0;        ///< 0=none, 1=CPCM, 2=GBSA, 3=ALPB
-    double m_solvent_epsilon = -1.0;   ///< explicit dielectric (CPCM); -1 = from name
+    int    m_solvent_model = 0;        ///< 0=none, 1=CPCM, 2=GBSA, 3=ALPB, 4=COSMO (ddCOSMO)
+    double m_solvent_epsilon = -1.0;   ///< explicit dielectric (COSMO); -1 = from name
+    int    m_cosmo_nang = 230;         ///< COSMO surface grid; cavity grid nearest to half of it (xtb)
+    int    m_cosmo_lmax = 6;           ///< COSMO spherical-harmonics order (xtb)
+    double m_cosmo_conv = 1.0e-8;      ///< COSMO linear-solver threshold (xtb)
+    double m_cosmo_eta = 0.2;          ///< COSMO switching-region width (xtb)
+    std::string m_solvent_state = "gsolv";   ///< reference state: gsolv | bar1M | reference
     double m_E_solvation = 0.0;        ///< last solvation free energy (Eh)
 
     // Warm-start and iterative-mode state (Claude Generated).
@@ -1749,6 +2218,7 @@ private:
     // GFN1-like few-iteration tail. Claude Generated (opt/md warm-start).
     Eigen::MatrixXd m_warmstart_dp_at; ///< Converged 3×nat atomic dipoles (GFN2)
     Eigen::MatrixXd m_warmstart_qp_at; ///< Converged 6×nat atomic quadrupoles (GFN2)
+    Vector m_warmstart_m_sh;           ///< Converged shell magnetisation (spin_polarization)
     bool   m_keep_diis      = false;  ///< preserve DIIS/Broyden history across steps
     bool   m_is_iterative   = false;
 
@@ -1863,9 +2333,18 @@ inline void applyXtbScfConfig(XTB& xtb, const json& cfg)
     lookup("scf_allow_unconverged", [&](const json& v){ if (v.is_boolean()) xtb.setScfAllowUnconverged(v.get<bool>()); else if (v.is_number()) xtb.setScfAllowUnconverged(v.get<double>() != 0.0); });
     lookup("sto6g_legacy_4sp", [&](const json& v){ if (v.is_boolean()) xtb.setSto6gLegacy4sp(v.get<bool>()); });
     lookup("d4_atm_cutoff", [&](const json& v){ if (v.is_number()) xtb.setD4AtmCutoff(v.get<double>()); });
+    lookup("d4_pair_cutoff", [&](const json& v){ if (v.is_number()) xtb.setD4PairCutoff(v.get<double>()); });
+    // Periodic cell (WP-PERIODIC-XTB P2a, Claude Generated Nov 2026); no effect without a cell.
+    lookup("pbc_integral_cutoff_bohr", [&](const json& v){ if (v.is_number()) xtb.setPbcIntegralCutoff(v.get<double>()); });
+    lookup("pbc_ewald_tolerance",      [&](const json& v){ if (v.is_number()) xtb.setPbcEwaldTolerance(v.get<double>()); });
+    lookup("pbc_ewald_r_cut_bohr",     [&](const json& v){ if (v.is_number()) xtb.setPbcEwaldRCut(v.get<double>()); });
+    lookup("pbc_coulomb_switch_bohr",  [&](const json& v){ if (v.is_number()) xtb.setPbcCoulombSwitch(v.get<double>()); });
+    lookup("pbc_multipole_tblite_factors", [&](const json& v){ if (v.is_boolean()) xtb.setPbcMultipoleTbliteFactors(v.get<bool>()); });
     lookup("eigensolver",  [&](const json& v){ if (v.is_string()) xtb.setEigensolver(v.get<std::string>()); });
     lookup("scf_damping",  [&](const json& v){ if (v.is_number()) xtb.setScfDamping(v.get<double>()); });
     lookup("scf_threshold",[&](const json& v){ if (v.is_number()) xtb.setScfThreshold(v.get<double>()); });
+    lookup("scf_criterion",[&](const json& v){ if (v.is_string()) xtb.setScfCriterion(v.get<std::string>()); });
+    lookup("scf_accuracy", [&](const json& v){ if (v.is_number()) xtb.setScfAccuracy(v.get<double>()); });
     // scf_diis_start / scf_diis_subspace (the scf_ prefix keeps them apart from the optimiser's -diis_start); the old
     // spellings -xtb.diis_start / -xtb.diis_subspace stay valid in the xtb scope (Oct 26, 2026).
     lookup("scf_diis_start",   [&](const json& v){ if (v.is_number()) xtb.setDiisStart(static_cast<int>(std::lround(v.get<double>()))); });   // CLI numbers arrive as double
@@ -1914,15 +2393,36 @@ inline void applyXtbScfConfig(XTB& xtb, const json& cfg)
     lookup("scf_extrapolation_apply",[&](const json& v){ if (v.is_string())          xtb.setScfExtrapolationApply(v.get<std::string>()); });
     lookup("scf_xlbomd_correctors",  [&](const json& v){ if (v.is_number())  xtb.setScfXlbomdCorrectors(static_cast<int>(std::lround(v.get<double>()))); });
     lookup("electronic_temperature", [&](const json& v){ if (v.is_number()) xtb.setElectronicTemperature(v.get<double>()); });
+    // Spin polarisation (Claude Generated, Nov 2026); fallback literals equal the PARAM defaults in native_xtb_method.h.
+    {
+        bool sp = false; double sps = 1.0;
+        lookup("spin_polarization",       [&](const json& v){ if (v.is_boolean()) sp = v.get<bool>(); else if (v.is_number()) sp = v.get<double>() != 0.0; });
+        lookup("spin_polarization_scale", [&](const json& v){ if (v.is_number()) sps = v.get<double>(); });
+        xtb.setSpinPolarization(sp, sps);
+    }
     // Implicit solvation (Claude Generated, June 2026). solvent_model is a
     // descriptive name ("none"/"cpcm"/"gbsa"/"alpb"); legacy numeric codes (0..3) are
     // still accepted. The number branch also covers CLI flat-flags, which arrive as a
     // float (2.0) — an is_number_integer()-only check would silently drop them.
-    lookup("solvent",         [&](const json& v){ if (v.is_string()) xtb.setSolvent(v.get<std::string>()); });
+    // A plain number (-xtb.solvent 78.4) is a dielectric constant for COSMO, as in xtb --cosmo 78.4; the CLI
+    // parser hands it over as a JSON number. Claude Generated (Nov 2026).
+    lookup("solvent",         [&](const json& v){
+        if (v.is_string()) xtb.setSolvent(v.get<std::string>());
+        else if (v.is_number()) xtb.setSolvent(v.dump());
+    });
     lookup("solvent_model",   [&](const json& v){
         if (v.is_string())      xtb.setSolventModel(v.get<std::string>());        // name or numeric string
         else if (v.is_number()) xtb.setSolventModel(static_cast<int>(std::lround(v.get<double>())));
     });
+    lookup("solvent_state",   [&](const json& v){ if (v.is_string()) xtb.setSolventState(v.get<std::string>()); });
+    {   // ddCOSMO discretisation (Claude Generated, Nov 2026); CLI numbers arrive as double
+        int nang = 0, lmax = 0; double conv = 0.0, eta = 0.0;
+        lookup("cosmo_grid",  [&](const json& v){ if (v.is_number()) nang = static_cast<int>(std::lround(v.get<double>())); });
+        lookup("cosmo_lmax",  [&](const json& v){ if (v.is_number()) lmax = static_cast<int>(std::lround(v.get<double>())); });
+        lookup("cosmo_conv",  [&](const json& v){ if (v.is_number()) conv = v.get<double>(); });
+        lookup("cosmo_eta",   [&](const json& v){ if (v.is_number()) eta = v.get<double>(); });
+        xtb.setCosmoSettings(nang, lmax, conv, eta);
+    }
     lookup("solvent_epsilon", [&](const json& v){
         if (v.is_number()) xtb.setSolventEpsilon(v.get<double>());
         else if (v.is_string()) { try { xtb.setSolventEpsilon(std::stod(v.get<std::string>())); } catch (...) {} }

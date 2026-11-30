@@ -271,7 +271,8 @@ public:
         Unstable,    ///< NaN/Inf in gradient, velocities or energy
         EpotAbort,   ///< epot_abort: the mean potential energy left its window
         TempAbort,   ///< temp_abort: the mean temperature ran away from the target
-        TopoCheck    ///< topo_check: the molecule broke into more fragments than it started with
+        TopoCheck,   ///< topo_check: the molecule broke into more fragments than it started with
+        CellLimit    ///< N2: the barostat shrank the cell below the frozen cutoff limit (restart written)
     };
 
     /// Why the run ended. Meaningful once step() has returned false.
@@ -345,6 +346,33 @@ public:
      */
     double density() const;
 
+    /// Claude Generated (Nov 2026, A6): wrap bookkeeping (docs/WP-PERIODIC-NONBONDED.md A6). Cell wraps count
+    /// fragments moved by a lattice vector, container wraps/refusals/reflections the clearance fallback of
+    /// wall_potential pbc; wallWrapByCell() is true when the container wrap is the pure cell wrap.
+    long cellWrapCount() const { return m_cell_wraps; }
+    /// Claude Generated (Nov 2026, N2): barostat state for tests and callers (values of the last step)
+    double cellVolumeAng3() const { return m_cell_volume_ang3; }
+    double pressureBar() const { return m_pressure_bar; }
+    double virialTraceEh() const { return m_virial_trace_eh; }
+    double densityGcm3() const { return m_density_gcm3; }
+    Eigen::Matrix3d unitCell() const { return m_molecule.getUnitCell(); }
+    long barostatEvents() const { return m_pcoupl_events; }
+    double lastCellScale() const { return m_last_cell_scale; }
+    /// The restart state (what the restart files hold under "MD"), for tests and embedding callers.
+    nlohmann::json restartState() { return WriteRestartInformation(); }
+    long containerWrapCount() const { return m_container_wraps; }
+    long containerRefusedCount() const { return m_container_refused; }
+    long containerReflectionCount() const { return m_container_reflections; }
+    bool wallWrapByCell() const { return m_wall_wrap_by_cell; }
+    /// A6b: cell set and periodic energy; only then does applyPeriodicBoundaryConditions() wrap.
+    bool periodicEnergy() const { return m_periodic_energy; }
+    /// D1/A6b: degrees of freedom used for the temperature (after RATTLE and COM/rotation removal).
+    int degreesOfFreedom() const { return m_dof; }
+    /// M1 (Nov 2026): RATTLE bookkeeping for tests: 1-2 and 1-3 constraints, input bonds across a cell face
+    /// (bonded by minimum image only, left unconstrained, see InitConstrainedBonds()).
+    int rattleBondConstraints() const { return static_cast<int>(m_bond_constrained.size()); }
+    int rattleAngleConstraints() const { return static_cast<int>(m_bond_13_constrained.size()); }
+    int rattleCrossingBonds() const { return m_rattle_crossing_bonds; }
     double potentialEnergy() const { return m_Epot; }
     double kineticEnergy() const { return m_Ekin; }
     double currentTemperature() const { return m_T; }
@@ -492,8 +520,6 @@ public:
      *  step as trueGradient(), so trueGradient() - extraPotentialGradient() = d(E + walls)/dR.
      *  Empty (0 rows) when no extra potential is set or it has not been evaluated yet. */
     const Geometry& extraPotentialGradient() const { return m_extra_gradient; }
-    /** Claude Generated 2026: number of degrees of freedom used for T and the thermostat. */
-    int degreesOfFreedom() const { return m_dof; }
 
 private:
     std::function<void(void)> ThermostatFunction;
@@ -543,13 +569,26 @@ private:
      * geometry is in place. */
     void seedRandomEngine();
 
+    /* Claude Generated (Nov 2026, F-MD): true when the status line of step m_step is due. print_frequency is a
+     * time in fs. Integer frequencies keep the old test int(step*dt) % freq == 0 (with dt < 1 fs two steps share
+     * a truncated time and both print, left as is); fractional ones print when floor(step*dt / freq) changes;
+     * a value <= 0 prints every step (before: modulus by 0, SIGFPE). */
+    bool printDue() const;
+
+    /* Claude Generated (Nov 2026, F-MD): the DOF bookkeeping of InitConstrainedBonds() (RATTLE constraints,
+     * COM/rotation removal per the D1/A6b matrix), split off so that a restarted run counts with the same
+     * rules as a fresh one. Starts from 3N; reads m_bond_constrained/m_bond_13_constrained as they are. */
+    void countDegreesOfFreedom(int total_bonds);
+
     double FastEnergy();
     double CleanEnergy();
 
     void PrintMatrix(const double* matrix) const;
 
     bool WriteGeometry();
-    void applyPeriodicBoundaryConditions();  // Claude Generated (Oct 2025): PBC wrapping
+    /// Claude Generated (Oct 2025): PBC wrapping. A6b (Nov 2026): a no-op unless m_periodic_energy (cell AND a
+    /// method whose energy reads the cell); a translation-invariant energy gains nothing from the wrap.
+    void applyPeriodicBoundaryConditions();
 
     /**
      * @brief Re-enter molecules that left the wall container on the opposite side.
@@ -569,13 +608,18 @@ private:
      * cannot tile space, so a fragment leaving at r is placed at the antipodal point
      * the same distance inside the boundary; that is a container rule, not a lattice.
      *
-     * INCOMPLETE, and knowingly so: the GFN-FF energy has no minimum-image
-     * convention, so a wrapped fragment does not continue its interactions across
-     * the boundary and its destination can be genuinely occupied (measured: a wrap
-     * to 0.024 A, NaN one step later). Until the non-bonded terms are periodic this
-     * refuses a wrap into occupied space and reflects the fragment elastically
-     * instead. Contained and free of heating, but not periodic. The real fix is
-     * docs/WP-PERIODIC-NONBONDED.md.
+     * Two cases (Nov 2026, WP-PERIODIC-NONBONDED A6):
+     * - Box, unit cell set, and a periodic energy (EnergyCalculator::hasPeriodicEnergy(): native
+     *   CPU GFN-FF with coulomb_ewald): m_wall_wrap_by_cell, this function does nothing. The wrap
+     *   is the cell wrap of applyPeriodicBoundaryConditions() (fragment COM into [0,1) by a
+     *   lattice vector), with no clearance test and no reflection: the destination was already
+     *   a neighbour through its periodic image. The cell, not the container bounds, defines it.
+     * - Every other case (no cell, a sphere, or a method whose energy ignores the cell): the
+     *   energy has no minimum image, so a wrapped fragment does not continue its interactions
+     *   across the boundary and its destination can be genuinely occupied (measured: a wrap to
+     *   0.024 A, NaN one step later). The stopgap stays: a wrap into occupied space
+     *   (kWrapClearance) is refused and the fragment reflected elastically. Contained and free of
+     *   heating, but not periodic. A warning at verbosity 1 says so once per run.
      */
     void wrapIntoContainer();
     /*! \brief Claude Generated (Sep 2026): run one integration step, with optional step
@@ -706,7 +750,9 @@ private:
     void ApplyExtraPotential();              // adds dW/dR to m_eigen_gradient (Claude Generated 2026)
     double m_scalar_target = 0.0, m_scalar_tol = 1e-8;
     int m_scalar_iters = 0;
-    int m_spin = 0, m_charge = 0, m_print = 100;
+    int m_spin = 0, m_charge = 0;
+    double m_print = 100; ///< print_frequency in fs (F-MD, Nov 2026: was an int, 0.5 became 0 and a divisor -> SIGFPE)
+
     double m_T0 = 298.15, m_aver_Temp = 0, m_aver_rattle_Temp = 0, m_rmsd = 1.5;
     // Claude Generated (Jun 2026): initial velocity sampling temperature. Set to
     // -1 in the constructor and resolved against m_T0 in performMolecularDynamics
@@ -785,6 +831,18 @@ private:
     bool m_run_prepared = false;         // true after prepareRun(), false after finalizeRun()
     bool m_run_aborted = false;          // mirrors former local `aborted` flag in start()
     bool m_wall_wrap = false;            ///< wall_potential=pbc: wrap instead of push (wrapIntoContainer)
+    /// Claude Generated (Nov 2026, A6): wall_potential=pbc in a box with a cell and a periodic energy
+    /// (EnergyCalculator::hasPeriodicEnergy()): the wrap is the cell wrap of applyPeriodicBoundaryConditions(),
+    /// wrapIntoContainer() does nothing (no clearance test, no reflection).
+    bool m_wall_wrap_by_cell = false;
+    long m_container_wraps = 0;          ///< A6: fragments wrapped by wrapIntoContainer() (fallback path)
+    long m_container_refused = 0;        ///< A6: wraps refused by the clearance test (fallback path)
+    long m_container_reflections = 0;    ///< A6: refused wraps answered with an elastic reflection
+    long m_cell_wraps = 0;               ///< A6: fragments moved by a lattice vector in applyPeriodicBoundaryConditions()
+    /// Claude Generated (Nov 2026, A6b): unit cell set AND EnergyCalculator::hasPeriodicEnergy(), asked once
+    /// after setMolecule() (GPU-to-CPU swap done). Gates the cell wrap and the D1 translation-only COM removal
+    /// (-3 DOF); false with a cell and a non-periodic method: no cell wrap, vacuum removal (-6 DOF).
+    bool m_periodic_energy = false;
     StopReason m_stop_reason = StopReason::Running;  ///< see stopReason()
     std::vector<json> m_run_states;      // rescue states carried across step() calls
     json m_last_dump_state;              // K6 (Oct 2026): state of the last WriteGeometry() dump, -rescue only
@@ -847,6 +905,35 @@ private:
     double m_wall_spheric_radius = 6, m_wall_temp = 298.15, m_wall_beta = 6;
     double m_wall_x_min = 0, m_wall_x_max = 0, m_wall_y_min = 0, m_wall_y_max = 0, m_wall_z_min = 0, m_wall_z_max = 0;
     double m_wall_potential = 0, m_average_wall_potential = 0;
+    /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N1): instantaneous pressure from the atomic virial (compute_pressure)
+    bool m_compute_pressure = false;
+    double m_virial_trace_eh = 0.0;      ///< tr Xi of the last energy call (Eh)
+    double m_cell_volume_ang3 = 0.0;     ///< orthorhombic cell volume (A^3), set in Initialise()
+    double m_total_mass_amu = 0.0;       ///< sum of the atom masses (amu), set in Initialise()
+    double m_pressure_bar = 0.0, m_aver_pressure_bar = 0.0;
+    double m_density_gcm3 = 0.0;
+    /// Read tr Xi from the GFN-FF instance after an energy call; throws when no virial was produced (GPU path).
+    void readVirial();
+    /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): isotropic barostat (Berendsen / stochastic cell rescaling)
+    enum class BarostatType { None, Berendsen, CRescale };
+    BarostatType m_barostat_type = BarostatType::None;
+    std::string m_barostat = "none";
+    double m_pressure0_bar = 1.01325;    ///< target pressure (bar)
+    double m_tau_p = 1000.0;             ///< coupling time (fs)
+    double m_compressibility = 4.5e-5;   ///< isothermal compressibility (1/bar)
+    int m_pcoupl_interval = 10;          ///< the barostat acts every N steps with the time step N dt
+    long m_pcoupl_calls = 0;             ///< steps counted towards the interval (restart-persistent)
+    long m_pcoupl_events = 0;            ///< cell changes applied
+    double m_last_cell_scale = 1.0;      ///< mu of the last cell change
+    double m_cell_edge_ang = 0.0;        ///< shortest cell edge (A), status line
+    std::normal_distribution<double> m_baro_norm{ 0.0, 1.0 };  ///< crescale noise, drawn from m_rng (seeded, reproducible)
+    /// One pressure-coupling step at the end of an MD step: scales cell and positions (crescale: velocities too) and
+    /// updates the energy calculator; false when the cell shrank below the cutoff limit (restart written, run aborted).
+    bool applyBarostat();
+    /// Checks of the barostat set-up after setMolecule(); false with the error printed.
+    bool setupBarostat();
+    /// Comment line of a trajectory frame with the cell (`unitcell a b c 90.0 90.0 90.0`) when a barostat runs.
+    std::string trajectoryComment() const;
     // Claude Generated (Sep 2026): Gyrationsradius-Bias, siehe ApplyGyrationBias()
     bool m_gyration_bias = false, m_gyration_one_sided = true, m_gyration_heavy_only = true;
     double m_gyration_target = -1.0, m_gyration_force = 0.1, m_gyration_potential = 0.0;
@@ -930,6 +1017,7 @@ private:
     double m_rattle_max_err_12 = 0;  // worst 1-2 constraint error this interval
     double m_rattle_max_err_13 = 0;  // worst 1-3 constraint error this interval
     int m_rattle_constrained_atoms = 0; // atoms involved in constraints
+    int m_rattle_crossing_bonds = 0; // M1: input bonds across a cell face, not constrained
     std::vector<double> m_collected_dipole;
     Matrix m_topo_initial;
     std::vector<Molecule*> m_unique_structures;
@@ -984,8 +1072,30 @@ private:
     double m_last_hbxb_ms = 0.0;   ///< placeholder; HBXB-update lives inside Calculation() and is hard to isolate
     double m_last_integrator_ms = 0.0;  ///< wall-clock of last Integrator() call in step()
 
+    /* M1 (Nov 2026, Claude Generated): per-step phase profile of SimpleMD::step(), switched on by the
+     * environment variable CURCUMA_MD_STEPPHASE=1 (read once in Initialise()); one "MDPHASE" line per step
+     * on stderr, ms per item. Off: one bool test per item, no clock read. Never changes a number. */
+    bool m_stepphase = false;
+    struct StepPhaseTimes {
+        double com = 0, kick1 = 0, geom = 0, energy = 0, grad = 0, bias = 0, kick2 = 0, thermo = 0,
+               wrap = 0, frag = 0, container = 0, after = 0, total = 0;
+    } m_phase;
+    std::chrono::steady_clock::time_point m_phase_mark;
+    /// Adds the wall time since the last mark to \p slot and sets a new mark (no-op unless m_stepphase).
+    void phaseLap(double& slot)
+    {
+        if (!m_stepphase)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        slot += std::chrono::duration<double, std::milli>(now - m_phase_mark).count();
+        m_phase_mark = now;
+    }
+
     int m_mtd_dT = -1;
     int m_seed = -1;
+    /// Claude Generated (Nov 2026, F-MD): -seed was given by the caller (controller simplemd/global/flat key);
+    /// then it wins over the seed stored in a restart file. Set in the constructor.
+    bool m_seed_user_set = false;
     /* Claude Generated (Sep 2026): THE random source of this MD instance. Before, every
      * stochastic site held its own function-local `static` engine: InitVelocities and Andersen
      * used a default-constructed (i.e. fixed-seed) engine, CSVR a random_device-seeded one, and
@@ -1064,7 +1174,7 @@ private:
         "tier=primary")
     PARAM(spin, Int, 0, "Number of unpaired electrons (multiplicity - 1): 0 closed shell, 1 doublet, 2 triplet.", "Basic", {"Spin"},
         "tier=primary")
-    PARAM(seed, Int, -1, "Random seed (-1: time, 0: auto).", "Basic", {})
+    PARAM(seed, Int, -1, "Random seed (-1: time in seconds, 0: from atom count and T0). The generator is seeded from the seed and the start geometry. After a restart (-restart_file or curcuma_restart*.json) an explicit -seed wins over the seed stored in the file; without -seed the stored one is used (docs/WP-PERIODIC-NONBONDED.md F-MD).", "Basic", {})
     PARAM(threads, Int, 1, "Number of parallel threads.", "Basic", {},
         "min=1")
 
@@ -1101,12 +1211,24 @@ private:
 
     // --- Output & Restart ---
     PARAM(dump_frequency, Int, 50, "Save coordinates every N steps.", "Output", {"dump"})
-    PARAM(print_frequency, Int, 1000, "Print status every N steps.", "Output", {"print"})
+    PARAM(print_frequency, Double, 1000.0, "Print the status line every N fs of simulated time (not steps; fractional values such as 0.5 are allowed). At most one line per step; with dt < 1 fs and an integer value every step whose truncated time is a multiple prints (dt 0.5: two rows per grid time). A value <= 0 prints every step.", "Output", {"print"})
     PARAM(write_xyz, Bool, true, "Write trajectory to XYZ file.", "Output", {"writeXYZ"})
     PARAM(write_initial_state, Bool, false, "Write initial conditions to a .init.json file.", "Output", {"writeinit"})
     PARAM(restart_file, String, "none", "Restart file to load initial state from.", "Restart", {"initfile"})
     PARAM(write_restart_frequency, Int, 1000, "Write restart file every N steps.", "Restart", {"writerestart"})
     PARAM(no_restart, Bool, false, "Disable automatic loading from restart files.", "Restart", {"norestart"})
+    PARAM(compute_pressure, Bool, false, "With a unit cell and the periodic CPU GFN-FF energy (coulomb_ewald): compute the atomic virial Xi = -dE/d(strain) with every step and print the instantaneous pressure P = (2 Ekin + tr Xi)/(3 V) in bar, the cell volume (A^3) and the mass density (g/cm^3) as extra columns. No effect without a cell. Refused with RATTLE (constraint virial not implemented), with a GPU-evaluated energy, the ensemble charge model or an implicit solvent. See docs/WP-PERIODIC-NONBONDED.md N1.", "Output", {})
+
+    // --- Barostat (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED N2) ---
+    PARAM(barostat, String, "none", "Isotropic barostat for a unit cell with the periodic CPU GFN-FF energy (method gfnff, coulomb_ewald): none | berendsen (Berendsen et al. 1984: weak coupling, mu^3 = 1 - (N dt/tau_p) beta (P0 - P), suppresses the volume fluctuations) | crescale (stochastic cell rescaling, Bernetti and Bussi 2020: Berendsen drift plus the noise sqrt(2 kB T beta N dt/(V tau_p)) dW on ln V, samples the NPT volume distribution; meant for use with a thermostat). Every pcoupl_interval steps the cell and all atom positions are scaled by mu (crescale also the velocities by 1/mu), using the full instantaneous pressure P = (2 Ekin + tr Xi)/(3 V) of that step (compute_pressure is switched on). The evaluation radii of the force field are frozen at absolute values when the run starts (D4 radius chosen so that the density may rise by 15 percent); when the cell shrinks below one of them the run stops with a restart file of the last valid state. Refused with RATTLE, cleanenergy, a GPU energy, walls, a non-periodic energy or without a cell. Pressure, volume, density and cell edge are printed, the restart file carries cell and barostat state, the trajectory comment line carries `unitcell a b c 90.0 90.0 90.0`. See docs/NPT.md.", "Barostat", {})
+    PARAM(pressure, Double, 1.01325, "Target pressure of the barostat in bar (1 atm = 1.01325 bar).", "Barostat", {},
+        "unit=bar")
+    PARAM(tau_p, Double, 1000.0, "Pressure coupling time constant in fs: the relaxation time of the volume (Berendsen) or of the cell-rescaling process (crescale).", "Barostat", {},
+        "unit=fs; min=0")
+    PARAM(compressibility, Double, 4.5e-5, "Isothermal compressibility beta used by the barostat, in 1/bar (liquid water at 300 K: 4.5e-5; it sets the strength of the coupling, not the result).", "Barostat", {},
+        "unit=1/bar; min=0")
+    PARAM(pcoupl_interval, Int, 10, "Apply the barostat every N MD steps; the coupling time step is N x dt (the pair lists and HB/XB lists of the force field are rebuilt at every cell change).", "Barostat", {},
+        "min=1")
 
     // --- RATTLE Constraints ---
     PARAM(rattle, Int, 0, "RATTLE constraint algorithm (0:off, 1:on, 2:H-only). Not available with gfnff topology_mode=react (constraints are frozen at initialisation).", "RATTLE", {})
@@ -1119,7 +1241,7 @@ private:
     // --- Wall Potentials ---
     PARAM(wall_type, String, "none", "Wall type: none|spheric|rect.", "Walls", {"wall"},
         "enum=none|spheric|rect")
-    PARAM(wall_potential, String, "harmonic", "Wall behaviour: logfermi|harmonic push escaping atoms back (and do work on them); pbc exerts no force and instead moves a whole molecule that left the container back in on the opposite side. pbc is a container, not a periodic cell: the energy has no minimum image, so interactions are not continued across the boundary and a molecule whose destination is occupied is reflected instead (see docs/WP-PERIODIC-NONBONDED.md).", "Walls", {},
+    PARAM(wall_potential, String, "harmonic", "Wall behaviour: logfermi|harmonic push escaping atoms back (and do work on them); pbc exerts no force and instead moves a whole molecule that left the container back in on the opposite side. Without a periodic energy pbc is a container, not a periodic cell: interactions are not continued across the boundary and a molecule whose destination is occupied is reflected instead. With a unit cell, a box and native CPU GFN-FF (coulomb_ewald) the energy is periodic and pbc is the plain cell wrap (no clearance test, no reflection; the cell, not the wall bounds, defines it). See docs/WP-PERIODIC-NONBONDED.md A6.", "Walls", {},
         "enum=logfermi|harmonic|pbc; requires=wall_type!=none")
     PARAM(wall_radius, Double, 0.0, "Radius for spherical wall (Angstrom). Auto-sized if 0.", "Walls", {"wall_spheric_radius"},
         "unit=A; min=0; requires=wall_type=spheric")

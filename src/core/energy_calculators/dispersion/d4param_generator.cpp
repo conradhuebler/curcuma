@@ -7,6 +7,7 @@
  */
 
 #include "src/tools/bmt_utils.h"
+#include "src/core/element_tables.h"
 #include "src/core/units.h"
 #include "d4param_generator.h"
 #include "d4_pair_c6.h"
@@ -153,31 +154,7 @@ void D4ParameterGenerator::initializeReferenceData()
     // heavier was silently filled with a placeholder 10.0, which made native D4
     // dispersion wrong for I and all 4d/5d elements (too-large R0 -> underbinding).
     // The full array below fixes heavy elements without touching Z<=36.
-    m_r4_over_r2 = {
-        8.0589, 3.4698,  // H-He
-        29.0974, 14.8517, 11.8799, 7.8715, 5.5588, 4.7566, 3.8025, 3.1036,  // Li-Ne
-        26.1552, 17.2304, 17.7210, 12.7442, 9.5361, 8.1652, 6.7463, 5.6004,  // Na-Ar
-        29.2012, 22.3934, // K-Ca
-        19.0598, 16.8590, 15.4023, 12.5589, 13.4788, // Sc-Mn
-        12.2309, 11.2809, 10.5569, 10.1428, 9.4907,  // Fe-Zn
-        13.4606, 10.8544, 8.9386, 8.1350, 7.1251, 6.1971, // Ga-Kr
-        30.0162, 24.4103, // Rb-Sr
-        20.3537, 17.4780, 13.5528, 11.8451, 11.0355, // Y-Tc
-        10.1997, 9.5414, 9.0061, 8.6417, 8.9975,     // Ru-Cd
-        14.0834, 11.8333, 10.0179, 9.3844, 8.4110, 7.5152, // In-Xe
-        32.7622, 27.5708, // Cs-Ba
-        23.1671, 21.6003, 20.9615, 20.4562, 20.1010, 19.7475, 19.4828, // La-Eu
-        15.6013, 19.2362, 17.4717, 17.8321, 17.4237, 17.1954, 17.1631, // Gd-Yb
-        14.5716, 15.8758, 13.8989, 12.4834, 11.4421, // Lu-Re
-        10.2671, 8.3549, 7.8496, 7.3278, 7.4820,     // Os-Hg
-        13.5124, 11.6554, 10.0959, 9.7340, 8.8584, 8.0125, // Tl-Rn
-        29.8135, 26.3157, // Fr-Ra
-        19.1885, 15.8542, 16.1305, 15.6161, 15.1226, 16.1576, 0.0000, // Ac-Am
-        0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, // Cm-No
-        0.0000, 0.0000, 0.0000, 0.0000, 0.0000, // Lr-Bh
-        0.0000, 0.0000, 0.0000, 0.0000, 5.4929, // Hs-Cn
-        6.7286, 6.5144, 10.9169, 10.3600, 9.4723, 8.6641 // Nh-Og
-    };
+    m_r4_over_r2.assign(std::begin(CurcumaElements::R4_OVER_R2), std::end(CurcumaElements::R4_OVER_R2));
     if (m_r4_over_r2.size() < MAX_ELEM) m_r4_over_r2.resize(MAX_ELEM, 10.0);
 
     for (int i = 0; i < MAX_ELEM; ++i) {
@@ -192,96 +169,6 @@ void D4ParameterGenerator::initializeReferenceData()
     // Initialize frequency-dependent polarizabilities (simplified - real data extraction pending)
     m_alpha_iw.resize(MAX_ELEM, std::vector<std::vector<double>>(MAX_REF, std::vector<double>(N_FREQ, 0.0)));
     m_integrated_alpha.resize(MAX_ELEM, std::vector<double>(MAX_REF, 0.0));
-}
-
-void D4ParameterGenerator::calculateFrequencyDependentPolarizabilities()
-{
-    // Phase 2.1 (December 2025): Frequency-dependent polarizability calculation
-    // Implements Casimir-Polder integration over 23-point frequency grid
-    // Reference: Caldeweyher et al., J. Chem. Phys. 150, 154122 (2019)
-
-    if (CurcumaLogger::get_verbosity() >= 3) {
-        CurcumaLogger::info("=== D4: Calculating frequency-dependent polarizabilities ===");
-    }
-
-    // 23-point imaginary frequency grid (from GFN-FF Fortran dftd4param.f90)
-    // Used for Casimir-Polder integration: α_static = (3/2π) ∫ α(iω) dω
-    const std::vector<double> frequency_grid = {
-        0.000001, 0.050000, 0.100000, 0.200000, 0.300000, 0.400000,
-        0.500000, 0.600000, 0.700000, 0.800000, 0.900000, 1.000000,
-        1.200000, 1.400000, 1.600000, 1.800000, 2.000000, 2.500000,
-        3.000000, 4.000000, 5.000000, 7.500000, 10.000000
-    };
-
-    // Initialize 3D array: m_alpha_iw[element][reference][frequency]
-    m_alpha_iw.resize(MAX_ELEM, std::vector<std::vector<double>>(MAX_REF, std::vector<double>(N_FREQ, 0.0)));
-    m_integrated_alpha.resize(MAX_ELEM, std::vector<double>(MAX_REF, 0.0));
-
-    // Simplified approach for Phase 2.1: Use approximate alpha_iw for key elements
-    // Full extraction from Fortran dftd4param.f90 deferred to Phase 2.2
-
-    // Hydrogen (Z=1) - 2 reference states (from Fortran secaiw data for H2)
-    if (m_refn.size() > 0 && m_refn[0] >= 2) {
-        std::vector<double> h_alpha = {
-            5.4415160, 5.3912720, 5.2466780, 4.7462570, 4.1122050, 3.4827990,
-            2.9256260, 2.4586020, 2.0763900, 1.7660350, 1.5138980, 1.3080740,
-            0.9987770, 0.7833600, 0.6286810, 0.5145050, 0.4281480, 0.2867670,
-            0.2047270, 0.1187560, 0.0772270, 0.0349350, 0.0197880
-        };
-        for (int ref = 0; ref < m_refn[0] && ref < MAX_REF; ++ref) {
-            for (int iw = 0; iw < N_FREQ; ++iw) {
-                m_alpha_iw[0][ref][iw] = h_alpha[iw];
-            }
-        }
-    }
-
-    // Carbon (Z=6) - 7 reference states (from Fortran secaiw data for C6H6)
-    if (m_refn.size() > 5 && m_refn[5] >= 6) {
-        std::vector<double> c_alpha = {
-            68.5832590, 67.5115260, 64.6123080, 56.1286650, 47.4318310, 39.9459190,
-            33.7814890, 28.7553020, 24.6561470, 21.2992860, 18.5340330, 16.2406480,
-            12.7133690, 10.1832050, 8.3194640, 6.9133790, 5.8298100, 4.0106600,
-            2.9230920, 1.7494800, 1.1654830, 0.5523060, 0.3242020
-        };
-        for (int ref = 0; ref < m_refn[5] && ref < MAX_REF; ++ref) {
-            for (int iw = 0; iw < N_FREQ; ++iw) {
-                m_alpha_iw[5][ref][iw] = c_alpha[iw];
-            }
-        }
-    }
-
-    // Integrate α(iω) over frequency grid using trapezoidal rule
-    // Static polarizability: α_0 = (3/2π) ∫ α(iω) dω
-    const double prefactor = THREE_OVER_PI;  // 3/(2π) with extra 1/2 absorbed
-
-    for (int elem = 0; elem < MAX_ELEM; ++elem) {
-        for (int ref = 0; ref < MAX_REF; ++ref) {
-            double integral = 0.0;
-
-            // Trapezoidal integration
-            for (int iw = 0; iw < N_FREQ - 1; ++iw) {
-                double dw = frequency_grid[iw + 1] - frequency_grid[iw];
-                double avg_alpha = 0.5 * (m_alpha_iw[elem][ref][iw] + m_alpha_iw[elem][ref][iw + 1]);
-                integral += avg_alpha * dw;
-            }
-
-            m_integrated_alpha[elem][ref] = prefactor * integral;
-        }
-    }
-
-    if (CurcumaLogger::get_verbosity() >= 3) {
-        CurcumaLogger::success("D4: Frequency-dependent polarizabilities calculated");
-
-        // Print validation for H and C
-        if (m_refn.size() > 0) {
-            CurcumaLogger::result(fmt::format("  H (Z=1) " SYM_ALPHA "_0[0] = {:.4f}", m_integrated_alpha[0][0]));
-        }
-        if (m_refn.size() > 5) {
-            CurcumaLogger::result(fmt::format("  C (Z=6) " SYM_ALPHA "_0[0] = {:.4f}", m_integrated_alpha[5][0]));
-        }
-
-        CurcumaLogger::warn("D4: Using simplified alpha_iw for H and C only (Phase 2.2: full extraction)");
-    }
 }
 
 void D4ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, const Matrix& geometry_bohr)
@@ -706,16 +593,8 @@ void D4ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, con
 
         // Covalent radii in Angstrom (from GFN-FF method) for bond detection
         const double ANGSTROM_TO_BOHR = CurcumaUnit::Length::angstrom_to_bohr_or_legacy(1.8897261246257702);
-        static const std::vector<double> rcov_angstrom = {
-            0.32, 0.37, 1.30, 0.99, 0.84, 0.75, 0.71, 0.64, 0.60, 0.62, // H-Ne
-            1.60, 1.40, 1.24, 1.14, 1.09, 1.04, 1.00, 1.01, // Na-Ar
-            2.00, 1.74, 1.59, 1.48, 1.44, 1.30, 1.29, 1.24, 1.18, 1.17, 1.22, 1.20, // K-Zn
-            1.23, 1.20, 1.20, 1.18, 1.17, 1.16, 2.15, 1.90, 1.76, 1.64, 1.56, 1.46, // Rb-Tc
-            1.38, 1.36, 1.34, 1.30, 1.36, 1.40, 1.42, 1.40, 1.40, 1.37, 1.36, 1.36, // Ru-Xe
-            2.38, 2.06, 1.94, 1.84, 1.90, 1.88, 1.86, 1.85, 1.83, 1.82, 1.81, 1.80, // Cs-Er
-            1.79, 1.77, 1.77, 1.78, 1.74, 1.64, 1.58, 1.50, 1.41, 1.36, 1.32, 1.30, // Tm-Au
-            1.30, 1.32, 1.44, 1.45, 1.50, 1.42, 1.48, 1.46 // Hg-Rn
-        };
+        // atomic radii (CRC/Mantina, Angstrom) = first 86 entries of the shared table; Z >= 86 falls back to 1.5 as before
+        static const std::vector<double> rcov_angstrom(std::begin(CurcumaElements::ATOMIC_RAD_ANGSTROM), std::end(CurcumaElements::ATOMIC_RAD_ANGSTROM));
 
         for (int i = 0; i < n_atoms; ++i) {
             int Zi = m_atoms[i];
@@ -832,43 +711,6 @@ void D4ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, con
     }
 }
 
-double D4ParameterGenerator::getEffectiveC6(int atom_i, int atom_j) const
-{
-    // Convert to 0-based for internal arrays
-    int elem_i = atom_i - 1;
-    int elem_j = atom_j - 1;
-
-    if (elem_i < 0 || elem_i >= MAX_ELEM || elem_j < 0 || elem_j >= MAX_ELEM || !m_data_initialized) {
-        return 0.0;
-    }
-
-    // Use integrated polarizabilities for more accurate C6 estimation
-    // This mimics the D4 approach with charge-state dependence
-    double alpha_i = (elem_i < static_cast<int>(m_integrated_alpha.size())) ?
-                     m_integrated_alpha[elem_i][0] : 1.0;
-    double alpha_j = (elem_j < static_cast<int>(m_integrated_alpha.size())) ?
-                     m_integrated_alpha[elem_j][0] : 1.0;
-
-    // Weighted geometric mean accounting for atomic number differences
-    double z_i = atom_i;
-    double z_j = atom_j;
-    double weight_factor = 2.0 * std::sqrt(z_i * z_j) / (z_i + z_j);
-
-    // Simplified London dispersion formula
-    double c6 = weight_factor * 1.5 * alpha_i * alpha_j;
-
-    return c6;
-}
-
-double D4ParameterGenerator::getR4OverR2(int atom) const
-{
-    --atom; // Convert to 0-based
-    if (atom >= 0 && atom < MAX_ELEM && atom < static_cast<int>(m_r4_over_r2.size())) {
-        return m_r4_over_r2[atom];
-    }
-    return 10.0; // Default fallback
-}
-
 double D4ParameterGenerator::getSqrtZr4r2(int atom) const
 {
     --atom; // Convert to 0-based
@@ -889,17 +731,6 @@ double D4ParameterGenerator::getZeta(int Z, double q) const
 double D4ParameterGenerator::getZetaDerivative(int Z, double q) const
 {
     return GFNFFParameters::zetaChargeScaleDerivative(Z, q);
-}
-
-double D4ParameterGenerator::getAtomicPolarizability(int atom, int frequency_index) const
-{
-    --atom; // Convert to 0-based
-    if (atom >= 0 && atom < MAX_ELEM && atom < static_cast<int>(m_alpha_iw.size()) &&
-        frequency_index >= 0 && frequency_index < N_FREQ &&
-        frequency_index < static_cast<int>(m_alpha_iw[atom][0].size())) {
-        return m_alpha_iw[atom][0][frequency_index];
-    }
-    return 1.0; // Default value
 }
 
 // Claude Generated (Jul 2026): true iff the C6 reference cache already covers every element in
@@ -2141,6 +1972,133 @@ void D4ParameterGenerator::fusedBuildView()
     }
 }
 
+// ============================================================================
+// Homogeneous long-range tail of the GFN-FF D4 pair term (WP-PERIODIC-NONBONDED A3c)
+// Claude Generated (Nov 2026)
+// ============================================================================
+//
+// Pair term (FFWorkspace::calcD4Dispersion, s6 = 1 and s8 = 2 hard-coded there):
+//   e_ij(r) = -zeta_i zeta_j C6_ij [ 1/(r^6 + R0^6) + 2 r4r2ij/(r^8 + R0^8) ]
+// The full lattice energy is (1/2) sum_i sum_j sum_n' e_ij(|r_ij + n L|), n' excluding the
+// term i = j, n = 0. The kernel counts exactly the images with |r| <= r_c (r_c < L_min/2: at most
+// the minimum image of j, never a self image of i). Beyond r_c assume g(r) = 1: the images of a
+// fixed atom j fill space with density 1/V, independent of where j sits in the cell, so
+//   E_tail = (1/2) sum_i sum_j (1/V) int_{r_c}^inf 4 pi r^2 e_ij(r) dr,
+// with the sum over ALL j of the cell including j = i (the self images of i are lattice partners
+// beyond r_c like any other; for N atoms the double sum has N^2 terms, the usual N rho/2 tail).
+// Large-r form 1/(r^6+R0^6) -> r^-6, 1/(r^8+R0^8) -> r^-8:
+//   int r^2 r^-6 = 1/(3 r_c^3),  int r^2 r^-8 = 1/(5 r_c^5)
+//   E_tail = -(2 pi / V) [ S6/(3 r_c^3) + 2 S8/(5 r_c^5) ]
+//   S6 = sum_ij zeta_i zeta_j C6_ij,  S8 = sum_ij zeta_i zeta_j r4r2ij C6_ij.
+// Damping error bound: 1/(r^6+R0^6) >= r^-6 (1 - (R0/r)^6), so the large-r form over-binds the C6
+// part by at most int r^-4 (R0/r)^6 / int r^-4 = (1/3)(R0/r_c)^6 relative, the C8 part by
+// (5/13)(R0/r_c)^8. R0 = 0.58 sqrt(r4r2ij) + 4.80 (same table as the pair list); O-O 7.4 Bohr:
+// 3.0e-5 at r_c 35, 1.6e-3 at r_c 18, 0.21 at r_c 8 Bohr (C6 part; relative to the tail itself).
+// Factorisation: C6_ij = sum_a sum_b w_i[a] w_j[b] C6ref(Z_i,a; Z_j,b) and r4r2ij = 3 sqZ_i sqZ_j
+// (sqZ per element). With W[Z][b] = sum_{j in Z} zeta_j w_j[b] (all atoms of element Z):
+//   C_iZ = sum_a w_i[a] sum_b C6ref(Z_i,a; Z,b) W[Z][b]  =  sum_{j in Z} zeta_j C6_ij
+//   S6 = sum_i zeta_i sum_Z C_iZ,  S8 = sum_i zeta_i 3 sqZ_i sum_Z sqZ_Z C_iZ.
+// Gradient: S = sum_ij f_ij C6(CN_i, CN_j) with f symmetric, C6 symmetric, so
+//   dS/dCN_k = 2 sum_j f_kj dC6_kj/dCN_k  (also right for j = k: both arguments of C6_kk move,
+//   and the two partial derivatives are equal because C6ref(Z,a;Z,b) = C6ref(Z,b;Z,a)),
+//   dC6_kj/dCN_k = sum_a dw_k[a] sum_b C6ref(Z_k,a; Z_j,b) w_j[b]  ->  D_kZ like C_kZ with dw_k.
+// zeta is fixed (topology charges), so there is no dq term. The volume derivative (virial, NPT)
+// is dE_tail/dV = -E_tail/V at fixed r_c (virial: FFWorkspace::postProcessVirial, N1; the pressure adds the
+// crossing-pair correction 3 E6 + 5 E8 there, V-LRC).
+double D4ParameterGenerator::homogeneousTailFromSums(double s6, double s8, double rc_bohr, double volume_bohr3)
+{
+    const double pi = 3.14159265358979323846;
+    const double rc3 = rc_bohr * rc_bohr * rc_bohr;
+    const double rc5 = rc3 * rc_bohr * rc_bohr;
+    return -(2.0 * pi / volume_bohr3) * (s6 / (3.0 * rc3) + 2.0 * s8 / (5.0 * rc5));
+}
+
+double D4ParameterGenerator::homogeneousDispersionTail(double rc_bohr, double volume_bohr3, Vector* dEdcn,
+                                                       double* s6_out, double* s8_out) const
+{
+    const int N = static_cast<int>(m_atoms.size());
+    if (s6_out) *s6_out = 0.0;
+    if (s8_out) *s8_out = 0.0;
+    if (N == 0 || !(rc_bohr > 0.0) || !(volume_bohr3 > 0.0)) return 0.0;
+    if (static_cast<int>(m_zeta_atom.size()) != N || static_cast<int>(m_gaussian_weights.size()) != N
+        || m_c6_flat_cache.empty())
+        return 0.0;
+    const bool want_grad = (dEdcn != nullptr);
+    if (want_grad && (dEdcn->size() != N || static_cast<int>(m_gaussian_weight_derivatives.size()) != N))
+        return 0.0;
+
+    // element slots of the elements present, references per element
+    std::vector<int> elems;
+    std::array<int, MAX_ELEM + 1> slot;
+    slot.fill(-1);
+    for (int Z : m_atoms) {
+        if (Z < 1 || Z > MAX_ELEM) return 0.0;  // the pair list skips such atoms; keep the tail consistent: off
+        if (slot[Z] < 0) {
+            slot[Z] = static_cast<int>(elems.size());
+            elems.push_back(Z);
+        }
+    }
+    const int K = static_cast<int>(elems.size());
+    std::vector<int> nref(K);
+    std::vector<double> sqz(K);
+    for (int s = 0; s < K; ++s) {
+        const int e = elems[s] - 1;
+        nref[s] = std::min<int>(e < static_cast<int>(m_refn.size()) ? m_refn[e] : 0, MAX_REF);
+        sqz[s] = getSqrtZr4r2(elems[s]);
+    }
+    // W[Z][b] = sum_{j in Z} zeta_j w_j[b]
+    std::vector<double> W(static_cast<size_t>(K) * MAX_REF, 0.0);
+    for (int j = 0; j < N; ++j) {
+        const int s = slot[m_atoms[j]];
+        const auto& wj = m_gaussian_weights[j];
+        const int nb = std::min<int>(std::min<int>(wj.size(), MAX_REF), nref[s]);
+        for (int b = 0; b < nb; ++b) W[static_cast<size_t>(s) * MAX_REF + b] += m_zeta_atom[j] * wj[b];
+    }
+
+    const double pi = 3.14159265358979323846;
+    const double rc3 = rc_bohr * rc_bohr * rc_bohr;
+    const double rc5 = rc3 * rc_bohr * rc_bohr;
+    const double pref6 = -(2.0 * pi / volume_bohr3) / (3.0 * rc3);        // dE/dS6
+    const double pref8 = -(2.0 * pi / volume_bohr3) * 2.0 / (5.0 * rc5);  // dE/dS8
+
+    double S6 = 0.0, S8 = 0.0;
+    for (int i = 0; i < N; ++i) {
+        const int si = slot[m_atoms[i]];
+        const int ei = m_atoms[i] - 1;
+        const auto& wi = m_gaussian_weights[i];
+        const int na = std::min<int>(std::min<int>(wi.size(), MAX_REF), nref[si]);
+        const std::vector<double>* dwi = want_grad ? &m_gaussian_weight_derivatives[i] : nullptr;
+        const int nda = dwi ? std::min<int>(static_cast<int>(dwi->size()), na) : 0;
+        double c6sum = 0.0, c8sum = 0.0, d6sum = 0.0, d8sum = 0.0;
+        for (int s = 0; s < K; ++s) {
+            const size_t base = static_cast<size_t>(ei) * MAX_ELEM * MAX_REF * MAX_REF
+                              + static_cast<size_t>(elems[s] - 1) * MAX_REF * MAX_REF;
+            const double* Ws = &W[static_cast<size_t>(s) * MAX_REF];
+            double c = 0.0, d = 0.0;
+            for (int a = 0; a < na; ++a) {
+                double h = 0.0;  // sum_b C6ref(Z_i,a; Z,b) W[Z][b]
+                const double* row = &m_c6_flat_cache[base + static_cast<size_t>(a) * MAX_REF];
+                for (int b = 0; b < nref[s]; ++b) h += row[b] * Ws[b];
+                c += wi[a] * h;
+                if (a < nda) d += (*dwi)[a] * h;
+            }
+            c6sum += c;
+            c8sum += sqz[s] * c;
+            d6sum += d;
+            d8sum += sqz[s] * d;
+        }
+        const double zi = m_zeta_atom[i];
+        const double r4 = 3.0 * sqz[si];
+        S6 += zi * c6sum;
+        S8 += zi * r4 * c8sum;
+        if (want_grad)
+            (*dEdcn)(i) += 2.0 * zi * (pref6 * d6sum + pref8 * r4 * d8sum);
+    }
+    if (s6_out) *s6_out = S6;
+    if (s8_out) *s8_out = S8;
+    return pref6 * S6 + pref8 * S8;
+}
+
 // Claude Generated (Apr 2026): P1a — CN-change threshold check for Gaussian weight caching
 bool D4ParameterGenerator::canSkipGaussianWeightsUpdate(const std::vector<double>& new_cn) const
 {
@@ -2156,19 +2114,28 @@ bool D4ParameterGenerator::canSkipGaussianWeightsUpdate(const std::vector<double
     return max_change < threshold;
 }
 
-// Claude Generated (Apr 2026): P1a — Record CN values for next step's threshold check
-void D4ParameterGenerator::recordCNValues(const std::vector<double>& cn)
-{
-    m_prev_cn_values = cn;
-    m_cn_cached = true;
-}
-
 // Claude Generated (March 2026): Native dispersion pair generation — bypasses JSON entirely
 // For 1410 atoms (993345 pairs), JSON overhead was ~10 seconds. Native: ~1 second.
 std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative(
     const std::vector<int>& atoms, const Matrix& geometry_bohr, CxxThreadPool* pool, int num_threads)
 {
+    return GenerateDispersionPairsNative(atoms, geometry_bohr, pool, num_threads, nullptr);
+}
+
+std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative(
+    const std::vector<int>& atoms, const Matrix& geometry_bohr, CxxThreadPool* pool, int num_threads,
+    std::vector<GFNFFDispersion>* storage)
+{
     m_atoms = atoms;
+    // CURCUMA_GFNFF_STEPPHASE=1: phase times of a list build on stderr (timing only), Claude Generated (Nov 2026)
+    static const bool gen_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    auto gen_t = std::chrono::steady_clock::now();
+    auto gen_lap = [&](const char* what) {
+        if (!gen_log) return;
+        const auto now = std::chrono::steady_clock::now();
+        fmt::print(stderr, "D4GEN {} {:.2f}\n", what, std::chrono::duration<double, std::milli>(now - gen_t).count());
+        gen_t = now;
+    };
 
     // Step 1: CN calculation
     if (m_use_d4_covalent_cn) {
@@ -2176,9 +2143,29 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
         // weightedC6Gfn2 reads, so it is the authoritative one for the GFN2 C6.
         m_cn_values = curcuma::dispersion::computeD4CovalentCN(m_atoms, geometry_bohr);
     } else {
-        m_cn_values = CNCalculator::calculateGFNFFCN(m_atoms, geometry_bohr);
+        // Nov 2026 (A3b): minimum image with a periodic cell (nullptr: non-periodic, unchanged)
+        // L1 (Nov 2026, Claude Generated): with a cell the same CN from a cell list (bitwise, see
+        // CNCalculator::calculateGFNFFCNPeriodicLocal); it declines (false) where it does not apply.
+        const bool local = m_cell.active && m_config.get<bool>("d4_cn_periodic_local", true)
+            && CNCalculator::calculateGFNFFCNPeriodicLocal(m_atoms, geometry_bohr, 1600.0, -7.5, 4.4, m_cell, m_cn_values);
+        if (!local)
+            m_cn_values = CNCalculator::calculateGFNFFCN(m_atoms, geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
+                m_cell.active ? &m_cell : nullptr);
     }
 
+    gen_lap("cn");
+    {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the CN bits of each list build (stderr), Claude Generated (Nov 2026, L1 gate)
+        static const bool hash_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+        if (hash_log) {
+            std::uint64_t h = 1469598103934665603ull;
+            for (double v : m_cn_values) {
+                std::uint64_t b;
+                std::memcpy(&b, &v, sizeof b);
+                for (int k = 0; k < 8; ++k) { h ^= (b >> (8 * k)) & 0xffu; h *= 1099511628211ull; }
+            }
+            fmt::print(stderr, "LISTHASH d4cn {} {:016x}\n", m_cn_values.size(), h);
+        }
+    }
     // Step 2: Reuse topology charges or compute fresh
     if (m_topology_charges.size() != static_cast<Eigen::Index>(m_atoms.size())) {
         Vector cn_eigen = Eigen::Map<const Vector>(m_cn_values.data(), m_cn_values.size());
@@ -2191,6 +2178,7 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     if (!m_data_initialized) initializeReferenceData();
     if (!c6CacheCoversAtoms()) precomputeC6ReferenceMatrix();
     precomputeGaussianWeights(pool, num_threads);
+    gen_lap("charges_c6ref_weights");
 
     // WP-A (Jun 2026): with gpu_disp_pairs_on_device the GPU builds the pair list +
     // dc6dcn on the device, reusing only the CN + Gaussian weights computed above.
@@ -2207,6 +2195,7 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     // after the loop (it depends only on CN, always ran unconditionally).
     computeGaussianWeightDerivatives(pool, num_threads);
     precomputeC6HalfContraction(pool, num_threads);
+    gen_lap("derivatives_halfcontraction");
 
     // Step 4: Generate pairs as native structs (no JSON!)
     double a1 = m_config.get<double>("d4_a1", 0.58);
@@ -2215,6 +2204,8 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     double s8 = m_config.get<double>("d4_s8", 2.0);
 
     std::vector<GFNFFDispersion> all_pairs;
+    if (storage)
+        all_pairs.swap(*storage);   // L1: reuse the elements of the former list (every field is rewritten in pass 2)
 
     // Claude Generated (Apr 2026): Hard distance cutoff of 60 Bohr for dispersion pairs.
     // BJ-damped dispersion is negligible beyond this range; skipping saves N²/2 pairs.
@@ -2224,8 +2215,9 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     // (Curcuma-vs-XTB diff: +0.92969 Eh @ cutoff=60.0  →  +0.92993 Eh @ cutoff=38.73).
     // Fortran's dispthr appears to apply only to D3, not D4 — D4's effective cutoff is larger.
     // 60 Bohr stays as the empirical Curcuma D4 default.
-    constexpr double disp_cutoff_bohr = PAIR_BUILD_CUTOFF_BOHR;  // 60.0 (header constant, Sep 2026)
-    constexpr double disp_cutoff_sq = disp_cutoff_bohr * disp_cutoff_bohr;
+    // Nov 2026: max(60, setPairEvalCutoffBohr) - 60.0 unless a larger two-body cutoff is requested.
+    const double disp_cutoff_bohr = m_pair_build_cutoff_nonpbc_bohr;
+    const double disp_cutoff_sq = disp_cutoff_bohr * disp_cutoff_bohr;
 
     // Claude Generated (Sep 2026): pairs are emitted in the serial (i, j) order for every thread
     // count and every run. Before, thread-local lists were appended in thread-ARRIVAL order under
@@ -2241,9 +2233,24 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     // (zeta) or on the element pair (r4r2ij, R0^2) are taken from tables filled with the
     // identical expressions, in the same (i-element, j-element) operand order.
     const int n_at = static_cast<int>(m_atoms.size());
+    // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A3b): with a periodic cell every pair is
+    // tested once, at its minimum-image distance, against the caller's build radius
+    // (GFNFF::dispersionRadiiBohr()). The list holds pairs, not images: the kernel forms the
+    // minimum image again from the current coordinates at every evaluation. Without a cell the
+    // former expression and the 60 Bohr constant, bit for bit.
+    const bool periodic = m_cell.active;
+    const double build_sq_pbc = m_pair_build_cutoff_bohr * m_pair_build_cutoff_bohr;
     auto pair_in_list = [&](int i, int j) -> bool {
-        const double r2 = (geometry_bohr.row(i) - geometry_bohr.row(j)).squaredNorm();
-        if (r2 > disp_cutoff_sq) return false;
+        if (periodic) {
+            double dx = geometry_bohr(i, 0) - geometry_bohr(j, 0);
+            double dy = geometry_bohr(i, 1) - geometry_bohr(j, 1);
+            double dz = geometry_bohr(i, 2) - geometry_bohr(j, 2);
+            PBCUtils::applyMinimumImageOrtho(m_cell, dx, dy, dz);
+            if (dx * dx + dy * dy + dz * dz > build_sq_pbc) return false;
+        } else {
+            const double r2 = (geometry_bohr.row(i) - geometry_bohr.row(j)).squaredNorm();
+            if (r2 > disp_cutoff_sq) return false;
+        }
         const int atom_i = m_atoms[i];
         const int atom_j = m_atoms[j];
         return !(atom_i < 1 || atom_i > MAX_ELEM || atom_j < 1 || atom_j > MAX_ELEM);
@@ -2259,6 +2266,7 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
             q_i = (i < static_cast<int>(m_eeq_charges.size())) ? m_eeq_charges(i) : 0.0;
         zeta_atom[i] = GFNFFParameters::zetaChargeScale(m_atoms[i], q_i);
     }
+    m_zeta_atom = zeta_atom;  // Nov 2026 (A3c): the same factors for homogeneousDispersionTail()
     // r4r2ij and R0^2 per ordered element pair of the elements present (slot = index in elems)
     std::vector<int> elems;
     std::vector<int> elem_slot(MAX_ELEM + 1, -1);
@@ -2289,6 +2297,7 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
             row_offset[i + 1] = c;
         }
     }
+    gen_lap("pass1_count");
     for (int i = 0; i < n_at; ++i) row_offset[i + 1] += row_offset[i];
     all_pairs.resize(row_offset[n_at]);
     // Lever 3 Opt A (Jun 2026): the in-cutoff pair list is captured for computeDC6DCN, which
@@ -2296,6 +2305,7 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     // the 60 Bohr cutoff, (i, j) order as D4DC6DCNPairs::lookup() requires);
     // updateCNValuesForGradient reuses it. Oct 2026: written in the same pass as the list.
     m_dc6dcn.pairs.resize(all_pairs.size());
+    gen_lap("resize");
 
     // Pass 2: fill each row at its offset
     {
@@ -2320,7 +2330,12 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
                 // with 60 instead of 50 the worst GMTKN55 gfn2 deviation moves 0.01667 ->
                 // 0.01666 kcal/mol. The whole deviation is the THREE-body cutoff instead
                 // (-xtb.d4_atm_cutoff). Measured Sep 2026; Claude Generated.
-                d.r_cut = PAIR_EVAL_CUTOFF_BOHR;  // 50.0 (header constant, Sep 2026)
+                // Nov 2026: xtb 6.7.1 does NOT use 60 for the GFN2 two-body energy: the SCC
+                // dispersion energy comes from the dispersion matrix of build_wdispmat
+                // (dftd4.F90, rthr = 72 Bohr); only its gradient (d4_gradient) uses 60.
+                // On 1000+ atom systems extending past 50 Bohr the 50-72 Bohr shell is
+                // measurable (GFN2-Vergleich-7k); -xtb.d4_pair_cutoff 72 reproduces xtb.
+                d.r_cut = m_pair_eval_cutoff_bohr;  // 50.0 default (PAIR_EVAL_CUTOFF_BOHR)
                 d.zetac6 = zeta_atom[i] * zeta_atom[j];
                 // P1c (Apr 2026): Legacy D3 fields removed from GFNFFDispersion
             }
@@ -2328,11 +2343,13 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     }
 
     m_dc6dcn_pairs_valid = true;
+    gen_lap("pass2_fill");
 
     // dc6dcn for the gradient (derivatives + half-contraction already built above).
     // Claude Generated (Oct 2026): not stored in the fused mode, see requestFusedPairC6().
     if (!fusedTakeDerivativeRebuild())
         computeDC6DCN(pool, num_threads);
+    gen_lap("dc6dcn");
 
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::result_fmt("D4 native dispersion: {} pairs generated", all_pairs.size());

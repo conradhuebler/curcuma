@@ -280,6 +280,27 @@ public:
     /// Number of detected halogen bonds (GFN-FF only); 0 elsewhere.
     int XBCount() const;
 
+    /// Claude Generated (Nov 2026, A6): the energy of the current molecule is periodic in its cell
+    /// (ComputationalMethod::hasPeriodicEnergy(); only native CPU GFN-FF with cell and coulomb_ewald).
+    bool hasPeriodicEnergy() const;
+
+    /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): change the unit cell (Angstrom, lattice vectors as
+    /// rows/columns as in Mol::m_unit_cell) of the current molecule between two energy calls; the caller scales the
+    /// positions itself (barostat). Only the periodic native CPU GFN-FF energy supports it (GFNFF::updateCell, which
+    /// keeps the Ewald sums, pair lists and caches consistent); throws std::runtime_error otherwise, and when the
+    /// new cell is too small for a cutoff (the instance is then unchanged).
+    void setUnitCell(const Eigen::Matrix3d& cell_angstrom);
+
+    /// Claude Generated (Nov 2026, WP-PERIODIC-XTB P4): atomic virial Xi = -dE/d(eps) of a periodic energy, method
+    /// independent (GFN-FF via GFNFF::virial, native gfn1/gfn2 via NativeXtbMethod::virial). setWantVirial(true)
+    /// asks the method to accumulate it with the gradient; virialValid() is false when the last call carried none.
+    void setWantVirial(bool want);
+    bool virialValid() const;
+    Eigen::Matrix3d virial() const;
+    /// Largest cutoff radius (Bohr) that must stay below L_min/2 under cell changes, with its name; (none, 0) when the
+    /// method has no such limit (native xTB: image sums adapt to the cell). Used by the barostat cell-limit check.
+    std::pair<std::string, double> largestActiveCutoffBohr() const;
+
     /// WP-P1 (May 2026): per-phase CPU timing JSON from the last calculation.
     json LastPrepTiming() const;
 
@@ -460,6 +481,7 @@ private:
     json m_parameter;                                 ///< Method-specific parameters
     
     std::string m_method_name;                        ///< Method name
+    std::string m_requested_method_name;              ///< Name passed to createMethod() (gfnff-fast stays gfnff-fast on a CPU fallback)
     std::string m_geometry_file;                      ///< Geometry file for caching
     std::string m_basename;                           ///< Base name for parameter files
     

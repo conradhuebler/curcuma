@@ -24,6 +24,9 @@
 
 class ConfigManager;  // Forward declaration — avoids circular include
 class CxxThreadPool;  // Forward declaration for the row-parallel CN pass
+namespace PBCUtils {
+struct OrthoCell;     // src/tools/pbc_utils.h; periodic CN (WP-PERIODIC-NONBONDED A2)
+}
 
 /**
  * @brief Coordination Number Calculator
@@ -66,6 +69,10 @@ public:
      * @param threshold Distance cutoff in Bohr² (default: 1600.0 = 40²)
      * @param kn Steepness parameter (default: -7.5)
      * @param cnmax Max CN for log compression (default: 4.4)
+     * @param cell Orthorhombic periodic cell in Bohr (Nov 2026, A2); nullptr or inactive: no
+     *        periodicity, numbers bit for bit those of the non-periodic code. Active: every pair
+     *        distance is the minimum image (PBCUtils::minimumImageOrtho), so each pair counts
+     *        once, with its nearest image, also when the threshold exceeds L/2.
      * @return Vector of coordination numbers (one per atom, max 4.4)
      */
     static std::vector<double> calculateGFNFFCN(
@@ -74,8 +81,32 @@ public:
         double threshold = 1600.0,
         double kn = -7.5,
         double cnmax = 4.4,
-        std::vector<double>* out_cn_raw = nullptr  ///< WP-D (May 2026): optional raw CN output for reuse in dcn calculation
+        std::vector<double>* out_cn_raw = nullptr,  ///< WP-D (May 2026): optional raw CN output for reuse in dcn calculation
+        const PBCUtils::OrthoCell* cell = nullptr
     );
+
+    /**
+     * @brief The threshold-mode CN of calculateGFNFFCN(atoms, geometry, threshold, kn, cnmax, raw, cell)
+     *        for an active periodic cell, bit for bit, from a cell list instead of all N^2 pairs.
+     *        Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED L1).
+     *
+     * A pair with r >= 2 (rcov_i + rcov_j) has kn*dr <= -7.5 < -6, where erf returns -1 exactly
+     * (fdlibm/glibc and CurcumaMath::portable_erf: |x| >= 6 -> +-(1 - tiny)), so its term
+     * 0.5 (1 + erf) is +0.0 and adding it leaves the row sum unchanged. Only pairs within
+     * 2 max(rcov_i + rcov_j) are visited; each row sums its partners in ascending j with the
+     * statements of the reference loop, so CN and raw CN equal the full pass. Returns false
+     * (outputs untouched) when the shortcut does not apply: no active cell, kn > -6.1 (the skipped
+     * pairs need kn*dr <= -6), visit radius not below sqrt(threshold), or twice the visit radius not
+     * below L_min (the caller then runs the full pass).
+     */
+    static bool calculateGFNFFCNPeriodicLocal(
+        const std::vector<int>& atoms,
+        const Eigen::MatrixXd& geometry_bohr,
+        double threshold,
+        double kn,
+        double cnmax,
+        const PBCUtils::OrthoCell& cell,
+        std::vector<double>& cn_values);
 
     /**
      * Calculate GFN-FF coordination numbers with configurable cutoff mode (P2b)
@@ -92,6 +123,7 @@ public:
      * @param cn_accuracy Accuracy for threshold mode (only used when cn_cutoff_bohr = 0)
      * @param kn Steepness parameter (default: -7.5)
      * @param cnmax Max CN for log compression (default: 4.4)
+     * @param cell Periodic cell in Bohr or nullptr, as in the overload above (Nov 2026, A2)
      * @return Vector of coordination numbers (one per atom)
      */
     static std::vector<double> calculateGFNFFCN(
@@ -100,8 +132,15 @@ public:
         double cn_cutoff_bohr,
         double cn_accuracy,
         double kn,
-        double cnmax
+        double cnmax,
+        const PBCUtils::OrthoCell* cell = nullptr
     );
+
+    /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A2): squared CN pair threshold in Bohr^2
+    /// of the reference for cn_cutoff_bohr = 0: cnthr = 100 - 50 log10(acc) (gfnff_param.f90:551,
+    /// applied as r > sqrt(cnthr) in gfnff_cn.f90:77/84); acc <= 0 gives 1e30 (all pairs).
+    /// The only place of this formula; every cn_cutoff_bohr = 0 CN call goes through it.
+    static double gfnffAccuracyThresholdSqBohr(double cn_accuracy);
 
     /// WP-D Stage C (May 2026): CN + cn_raw + symmetric neighbor list in one pass.
     /// Returns all three so dcn can skip its own N²-erf loop AND its O(N²) pair scan.
@@ -116,6 +155,11 @@ public:
     /// Oct 2026: with pool and threads > 1 the pair scan (i < j) and the CN sums are split over
     /// the pool by rows; results are bitwise those of the serial pass for any thread count
     /// (same pair test, same neighbor order, same per-atom summation order).
+    /// Nov 2026 (A2): with an active periodic @p cell (Bohr) the neighbours are found by a
+    /// periodic SpatialCellList and every distance is the minimum image; neighbors[i] is sorted
+    /// ascending (as in the non-periodic list), so the result does not depend on the thread count.
+    /// The caller guarantees cn_cutoff_bohr < L_min/2 (GFNFF::configurePeriodicCell checks it).
+    /// Without a cell (nullptr or inactive) the code path and the numbers are unchanged.
     static CNResult calculateGFNFFCNWithNeighbors(
         const std::vector<int>& atoms,
         const Eigen::MatrixXd& geometry_bohr,
@@ -123,7 +167,8 @@ public:
         double kn = -7.5,
         double cnmax = 4.4,
         CxxThreadPool* pool = nullptr,
-        int threads = 1
+        int threads = 1,
+        const PBCUtils::OrthoCell* cell = nullptr
     );
 
     /**
@@ -166,6 +211,17 @@ public:
     static const std::vector<double>& covalentRadiiD3() { return COVALENT_RADII; }
 
 private:
+    /// Claude Generated (Nov 2026, A2): periodic pass of calculateGFNFFCNWithNeighbors().
+    static CNResult calculateGFNFFCNWithNeighborsPeriodic(
+        const std::vector<int>& atoms,
+        const Eigen::MatrixXd& geometry_bohr,
+        double cn_cutoff_bohr,
+        double kn,
+        double cnmax,
+        CxxThreadPool* pool,
+        int threads,
+        const PBCUtils::OrthoCell& cell);
+
     // Covalent radii from simple-dftd3 (Angstrom)
     // Data source: s-dftd3 atomic radii - 86 elements (H through Rn)
     static const std::vector<double> COVALENT_RADII;

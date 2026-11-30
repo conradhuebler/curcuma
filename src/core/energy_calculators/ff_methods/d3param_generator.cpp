@@ -19,6 +19,7 @@
  */
 
 #include "src/core/units.h"
+#include "src/core/element_tables.h"
 #include "d3param_generator.h"
 #include "cn_calculator.h"
 #include "../../curcuma_logger.h"
@@ -215,6 +216,117 @@ void D3ParameterGenerator::prepareForEnergyGradient(const std::vector<int>& atom
     // returns early on its m_dc6dcn_computed guard, which is never reset → stale
     // CN-chain gradient across -opt/-md steps).
     m_dc6dcn_computed = false;
+}
+
+void D3ParameterGenerator::prepareForEnergyGradientWithCN(const std::vector<int>& atoms,
+                                                          const Eigen::MatrixXd& geometry,
+                                                          const std::vector<double>& coordination_numbers)
+{
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB P1): prepareForEnergyGradient with an external CN.
+    m_atoms = atoms;
+    m_geometry = geometry;
+    precomputeGaussianWeights(atoms, coordination_numbers);
+    m_dc6dcn_computed = false;
+}
+
+double D3ParameterGenerator::getEnergyAndGradientPeriodic(bool need_gradient,
+                                                          Matrix& gradient_out,
+                                                          Vector& dEdcn_out,
+                                                          const PBCUtils::LatticeImageList& images,
+                                                          Eigen::Matrix3d* virial_out,
+                                                          const PBCGather::StripeRunner* run) const
+{
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB P1). Reference: s-dftd3 damping/rational.f90
+    // get_dispersion_energy / get_dispersion_derivs with lattice translations: jat <= iat, every
+    // image, dE * 0.5 to iat and (iat /= jat) to jat. The pair formulas are those of
+    // getEnergyAndGradient above.
+    if (!m_data_initialized || !m_weights_cached || m_atoms.empty())
+        return 0.0;
+
+    const double au = CurcumaUnit::Length::angstrom_to_bohr_or_legacy(1.88972612546);
+    const size_t n = m_atoms.size();
+    const double a1 = m_config.get<double>("d3_a1", 0.4);
+    const double a2 = m_config.get<double>("d3_a2", 4.0);
+    const double s6 = m_config.get<double>("d3_s6", 1.0);
+    const double s8 = m_config.get<double>("d3_s8", 1.0);
+
+    if (need_gradient) {
+        computeDC6DCN();
+        if (gradient_out.rows() != static_cast<int>(n) || gradient_out.cols() != 3)
+            gradient_out = Eigen::MatrixXd::Zero(n, 3);
+        if (dEdcn_out.size() != static_cast<int>(n))
+            dEdcn_out = Eigen::VectorXd::Zero(n);
+    }
+
+    std::vector<double> xyz_bohr(3 * n);
+    for (size_t i = 0; i < n; ++i)
+        for (int k = 0; k < 3; ++k)
+            xyz_bohr[3 * i + k] = m_geometry(static_cast<Eigen::Index>(i), k) * au;
+
+    // CPU stage 2 (Claude Generated, Nov 2026): gather form (src/tools/pbc_gather.h), see the header.
+    const int N = static_cast<int>(n);
+    PBCGather::RowRecords<2> erec(N);                          // (w, term): energy += w * term
+    PBCGather::RowRecords<4> vrec(N, virial_out != nullptr);   // (gw, dx, dy, dz)
+    PBCGather::gatherSymmetricPairs(run, N, true, [&](int, int ii, int jj, PBCGather::Side side) {
+            const size_t i = static_cast<size_t>(ii), j = static_cast<size_t>(jj);
+            const int elem_i = m_atoms[i];
+            if (elem_i < 1 || elem_i > MAX_ELEM) return;
+            const int elem_j = m_atoms[j];
+            if (elem_j < 1 || elem_j > MAX_ELEM) return;
+            const double c6 = interpolateC6(elem_i, elem_j, i, j);
+            if (c6 <= 0.0) return;
+            const double r6_ratio = getR6(elem_i, elem_j);
+            const double c8 = c6 * r6_ratio;
+            const double r0 = a1 * std::sqrt(r6_ratio) + a2;
+            const double r6_0 = std::pow(r0, 6);
+            const double r8_0 = std::pow(r0, 8);
+            const bool same = (i == j);
+            const double w = same ? 0.5 : 1.0;   // self image: half per translation (T and -T both visited)
+
+            PBCUtils::forEachImage(images, &xyz_bohr[3 * i], &xyz_bohr[3 * j], same,
+                [&](double dx, double dy, double dz, double r2) {
+                    const double r = std::sqrt(r2);
+                    const double t6 = 1.0 / (std::pow(r, 6) + r6_0);
+                    const double t8 = 1.0 / (std::pow(r, 8) + r8_0);
+                    if (side != PBCGather::Side::Column) erec.push(ii, { w, -s6 * c6 * t6 - s8 * c8 * t8 });
+                    if (!need_gradient) return;
+                    const double d6 = -6.0 * r2 * r2 * t6 * t6;
+                    const double d8 = -8.0 * r2 * r2 * r2 * t8 * t8;
+                    const double gdisp = s6 * d6 + s8 * r6_ratio * d8;
+                    // d = x_i - (x_j + T); dE/dx_i = -c6 * gdisp * d (Eh/Bohr), the image of j gets the negative
+                    if (!same) {
+                        // the statements of the serial loop verbatim, the row that is not atom a goes to a scratch
+                        // row: the same expressions give the compiler the same FMA choices (bitwise; a branch per
+                        // update changed them by 1e-19)
+                        double scratch[3] = { 0.0, 0.0, 0.0 };
+                        double* gi = side != PBCGather::Side::Column ? &gradient_out(i, 0) : scratch;
+                        double* gj = side != PBCGather::Side::Row ? &gradient_out(j, 0) : scratch;
+                        const double gx = -c6 * gdisp * dx, gy = -c6 * gdisp * dy, gz = -c6 * gdisp * dz;
+                        gi[0] += gx; gj[0] -= gx;
+                        gi[1] += gy; gj[1] -= gy;
+                        gi[2] += gz; gj[2] -= gz;
+                    }
+                    if (virial_out && side != PBCGather::Side::Column)   // P4: Xi_ab -= w (dE/dd_a) d_b, self images 1/2
+                        vrec.push(ii, { -c6 * gdisp * w, dx, dy, dz });
+                    // (i, i, T): the two ends move together, so the direct gradient of a self image is zero
+                    const double edisp = s6 * t6 + s8 * r6_ratio * t8;
+                    double dscr = 0.0;
+                    double* di = side != PBCGather::Side::Column ? &dEdcn_out(i) : &dscr;
+                    double* dj = (side == PBCGather::Side::Row && !same) ? &dscr : &dEdcn_out(j);
+                    *di -= w * m_dc6dcn(i, j) * edisp;
+                    *dj -= w * m_dc6dcn(j, i) * edisp;
+                });
+    });
+    double energy = 0.0;
+    erec.replay([&](const std::array<double, 2>& r) { energy += r[0] * r[1]; });
+    if (virial_out)
+        vrec.replay([&](const std::array<double, 4>& r) {
+            const double gw = r[0];
+            const double d[3] = { r[1], r[2], r[3] };
+            for (int p = 0; p < 3; ++p)
+                for (int q = 0; q < 3; ++q) (*virial_out)(p, q) -= gw * d[p] * d[q];
+        });
+    return energy;
 }
 
 void D3ParameterGenerator::GenerateParameters(const std::vector<int>& atoms, const Eigen::MatrixXd& geometry)
@@ -534,29 +646,8 @@ double D3ParameterGenerator::getR6(int atom_i, int atom_j) const
     // Earlier code used an empirical "10.72 * r4r2" fit with a non-standard table
     // that was ~0.06% high on every pair — a size-extensive dispersion bias vs
     // tblite/s-dftd3. This reproduces s-dftd3's C8/C6 (and BJ R0) exactly.
-    static const double raw_r4_over_r2[] = {
-        8.0589,  3.4698,                                                                  // H,He
-        29.0974, 14.8517, 11.8799, 7.8715, 5.5588, 4.7566, 3.8025, 3.1036,               // Li-Ne
-        26.1552, 17.2304, 17.7210, 12.7442, 9.5361, 8.1652, 6.7463, 5.6004,              // Na-Ar
-        29.2012, 22.3934,                                                                // K,Ca
-        19.0598, 16.8590, 15.4023, 12.5589, 13.4788,                                     // Sc-Mn
-        12.2309, 11.2809, 10.5569, 10.1428, 9.4907,                                      // Fe-Zn
-        13.4606, 10.8544, 8.9386, 8.1350, 7.1251, 6.1971,                                // Ga-Kr
-        30.0162, 24.4103,                                                                // Rb,Sr
-        20.3537, 17.4780, 13.5528, 11.8451, 11.0355, 10.1997, 9.5414, 9.0061, 8.6417, 8.9975, // Y-Cd
-        14.0834, 11.8333, 10.0179, 9.3844, 8.4110, 7.5152,                               // In-Xe
-        32.7622, 27.5708,                                                                // Cs,Ba
-        23.1671, 21.6003, 20.9615, 20.4562, 20.1010, 19.7475, 19.4828,                   // La-Eu
-        15.6013, 19.2362, 17.4717, 17.8321, 17.4237, 17.1954, 17.1631,                   // Gd-Yb
-        14.5716, 15.8758, 13.8989, 12.4834, 11.4421, 10.2671, 8.3549, 7.8496, 7.3278, 7.4820, // Lu-Hg
-        13.5124, 11.6554, 10.0959, 9.7340, 8.8584, 8.0125,                               // Tl-Rn
-        29.8135, 26.3157,                                                                // Fr,Ra
-        19.1885, 15.8542, 16.1305, 15.6161, 15.1226, 16.1576, 14.6510,                   // Ac-Am
-        14.7178, 13.9108, 13.5623, 13.2326, 12.9189, 12.6133, 12.3142,                   // Cm-No
-        14.8326, 12.3771, 10.6378, 9.3638, 8.2297, 7.5667, 6.9456, 6.3946, 5.9159, 5.4929, // Lr-Cn
-        6.7286, 6.5144, 10.9169, 10.3600, 9.4723, 8.6641                                 // Nh-Og
-    };
-    static const int n_r4r2 = static_cast<int>(sizeof(raw_r4_over_r2) / sizeof(double));
+    static const double* const raw_r4_over_r2 = CurcumaElements::R4_OVER_R2;
+    static const int n_r4r2 = static_cast<int>(sizeof(CurcumaElements::R4_OVER_R2) / sizeof(double));
 
     // Elements from Molecule are 1-based (H=1, C=6, ...) - convert to 0-based for array indexing
     const int elem_i = atom_i - 1;
@@ -1044,9 +1135,11 @@ void D3ParameterGenerator::computeDC6DCN() const
         }
     }
 
-    // Now build dc6dcn using the weight derivatives
+    // Now build dc6dcn using the weight derivatives. The diagonal (j == i, dC6_ii/dCN_i with
+    // respect to the first argument) is only read by the periodic self-image sum
+    // (getEnergyAndGradientPeriodic, WP-PERIODIC-XTB P1); the cell-free loops use i < j only.
     for (size_t i = 0; i < n; ++i) {
-        for (size_t j = i + 1; j < n; ++j) {
+        for (size_t j = i; j < n; ++j) {
             int elem_i = m_atoms[i];
             int elem_j = m_atoms[j];
 

@@ -58,6 +58,7 @@
  */
 
 #include "gfnff.h"
+#include "src/core/periodic_table.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"
 #include "src/core/curcuma_logger.h"
 
@@ -157,6 +158,7 @@ void addScaled(FFEnergyComponents& a, const FFEnergyComponents& b, double w)
     a.bonded_rep += w * b.bonded_rep; a.nonbonded_rep += w * b.nonbonded_rep;
     a.coulomb += w * b.coulomb; a.hbond += w * b.hbond; a.xbond += w * b.xbond;
     a.atm += w * b.atm; a.batm += w * b.batm; a.stors += w * b.stors;
+    a.disp_tail += w * b.disp_tail;  // Nov 2026 (A3c)
     a.hbond_case1 += w * b.hbond_case1; a.hbond_case2 += w * b.hbond_case2;
     a.hbond_case3 += w * b.hbond_case3; a.hbond_case4 += w * b.hbond_case4;
 }
@@ -176,7 +178,6 @@ double GFNFF::fragPass1Threshold(int i, int j) const
 {
     // Identical to perceiveGeometricBonds() at qa = 0 (pass 1 of the q-loop, gfnff_ini2.f90:111-126
     // + getnb icase 1): threshold = fm_i fm_j rthr rab(Z_i,Z_j,normcn) fat_i fat_j.
-    using GFNFFParameters::metal_type;
     using GFNFFParameters::normcn;
     constexpr double rthr = 1.25;
     constexpr double rthr2 = 1.00;
@@ -184,7 +185,7 @@ double GFNFF::fragPass1Threshold(int i, int j) const
     const double ncn_i = (zi >= 1 && zi <= 86) ? static_cast<double>(normcn[zi - 1]) : 4.0;
     const double ncn_j = (zj >= 1 && zj <= 86) ? static_cast<double>(normcn[zj - 1]) : 4.0;
     auto fm = [&](int z) {
-        const int mt = (z >= 1 && z <= 86) ? metal_type[z - 1] : 0;
+        const int mt = PeriodicTable::getMetalType(z);
         return mt == 2 ? rthr2 : (mt == 1 ? rthr2 + 0.025 : 1.0);
     };
     double rco = GFNFFParameters::computeRabEstimate(zi, zj, ncn_i, ncn_j);
@@ -192,7 +193,7 @@ double GFNFF::fragPass1Threshold(int i, int j) const
     // anchor the window at THAT threshold, with the pass-1 charges it was built from.
     if (m_frag_split_pass == 2 && static_cast<int>(m_bond_qa.size()) == m_atomcount) {
         constexpr double rqshrink = 0.23;
-        auto fq = [&](int z) { const int mt = (z >= 1 && z <= 86) ? metal_type[z - 1] : 0; return rqshrink * (mt > 0 ? 2.0 : 1.0); };
+        auto fq = [&](int z) { const int mt = PeriodicTable::getMetalType(z); return rqshrink * (mt > 0 ? 2.0 : 1.0); };
         rco -= m_bond_qa[i] * fq(zi) + m_bond_qa[j] * fq(zj);
     }
     rco *= fat[zi] * fat[zj];
@@ -202,25 +203,33 @@ double GFNFF::fragPass1Threshold(int i, int j) const
 std::vector<GFNFF::FragEdge> GFNFF::fragWindowEdges(const std::vector<int>& fraglist, int nfrag) const
 {
     std::map<std::pair<int, int>, FragEdge> edges;
-    for (int i = 0; i < m_atomcount; ++i) {
-        const int fi = fraglist[i] - 1;
-        for (int j = i + 1; j < m_atomcount; ++j) {
-            const int fj = fraglist[j] - 1;
-            if (fi == fj || fi < 0 || fj < 0 || fi >= nfrag || fj >= nfrag)
-                continue;
-            const double r = (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm();
-            const double thr = fragPass1Threshold(i, j);
-            if (thr <= 0.0 || r >= m_frag_s_max * thr)
-                continue;
-            double L, dL;
-            fragWindowL(r / thr, m_frag_s_max, L, dL);
-            const auto key = std::make_pair(std::min(fi, fj), std::max(fi, fj));
-            FragEdge& e = edges[key];
-            e.f = key.first;
-            e.g = key.second;
-            e.contacts.push_back({ i, j, thr, L, dL });
+    // Nov 2026 (A4c): with a periodic cell the contact distance is the minimum image, so fragments
+    // touching across a cell face enter the window like any other pair (functor chosen once per call).
+    auto collect = [&](auto&& pair_distance) {
+        for (int i = 0; i < m_atomcount; ++i) {
+            const int fi = fraglist[i] - 1;
+            for (int j = i + 1; j < m_atomcount; ++j) {
+                const int fj = fraglist[j] - 1;
+                if (fi == fj || fi < 0 || fj < 0 || fi >= nfrag || fj >= nfrag)
+                    continue;
+                const double r = pair_distance(i, j);
+                const double thr = fragPass1Threshold(i, j);
+                if (thr <= 0.0 || r >= m_frag_s_max * thr)
+                    continue;
+                double L, dL;
+                fragWindowL(r / thr, m_frag_s_max, L, dL);
+                const auto key = std::make_pair(std::min(fi, fj), std::max(fi, fj));
+                FragEdge& e = edges[key];
+                e.f = key.first;
+                e.g = key.second;
+                e.contacts.push_back({ i, j, thr, L, dL });
+            }
         }
-    }
+    };
+    if (m_cell_bohr_ortho.active)
+        collect([&](int i, int j) { return pairVectorBohr(i, j).norm(); });
+    else
+        collect([&](int i, int j) { return (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm(); });
     std::vector<FragEdge> out;
     for (auto& kv : edges) {
         FragEdge e = std::move(kv.second);
@@ -464,7 +473,7 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master)
         for (int i = 0; i < m_atomcount; ++i)
             for (int j : topo.nb_full[i]) {
                 if (j <= i || j >= m_atomcount) continue;
-                const double r = (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm();
+                const double r = pairVectorBohr(i, j).norm();  // Nov 2026 (A4c): minimum image with a cell
                 if (r <= fragPass1Threshold(i, j))
                     parent[root(i)] = root(j);
             }
@@ -921,7 +930,7 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master)
                 for (size_t m2 = 0; m2 < cs.size(); ++m2)
                     if (m2 != m) dlam *= cs[m2].L;
                 if (dlam == 0.0) continue;
-                const Eigen::RowVector3d rij = m_geometry_bohr.row(cs[m].i) - m_geometry_bohr.row(cs[m].j);
+                const Eigen::RowVector3d rij = pairVectorBohr(cs[m].i, cs[m].j);  // Nov 2026 (A4c): minimum image with a cell
                 const double r = rij.norm();
                 const Eigen::RowVector3d ds = rij / (r * cs[m].thr);
                 g.row(cs[m].i) += coef * dlam * ds;

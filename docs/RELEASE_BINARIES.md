@@ -16,9 +16,14 @@ Built by `.github/workflows/ccpp.yml` (AutomaticBuild), which calls `linux-gpu.y
 
 ## Using the GPU plugins
 
-1. Download the AppImage and the plugin archive of the **same level**. The loader compares the Eigen alignment (`curcuma_<backend>_eigen_align()`) and refuses a plugin of the other level with a warning, then runs on the CPU.
+1. Download the AppImage and the plugin archive of the **same level and the same release or CI run**. The loader compares the Eigen alignment (`curcuma_<backend>_eigen_align()`) and the plugin ABI version (`curcuma_<backend>_abi_version()`, Nov 2026) and refuses a plugin of another level or source state with a warning, then runs on the CPU. A plugin and an executable from different commits are not supported even when the version matches: build both from the same source tree ([GPU_PLUGIN_STARTUP.md](GPU_PLUGIN_STARTUP.md)).
 2. Unpack the plugin archive next to the AppImage: `tar -xzf curcuma-<v>-plugin-cuda-<level>.tar.gz --strip-components=1` (the archives have the top directory `curcuma-<level>/`; with the executable archive, unpack everything into one directory without the option).
 3. Run `./curcuma-<v>-<level>-x86_64.AppImage -sp mol.xyz -method gfn2 -gpu cuda` (or `-gpu rocm`).
+
+**Release-notes item (periodic work, Nov 2026):** the plugin ABI version is 27 (`gpu_plugin_abi.h`; master has no ABI
+symbol at all, the periodic GFN-FF and xTB stages raised it step by step). Every CUDA, ROCm and Vulkan plugin archive
+built from master or an older state is refused (warning, CPU run); the ROCm plugin must be rebuilt as well although it
+has no periodic stages (the `GpuScfBackend` vtable grew).
 
 Plugin search order: `$CURCUMA_PLUGIN_DIR`, the executable's directory, the directory of the `.AppImage` file, `~/.local/share/curcuma/plugins`, then the system library path. Details: [GPU_PLUGIN_STARTUP.md](GPU_PLUGIN_STARTUP.md).
 

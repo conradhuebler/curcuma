@@ -33,10 +33,40 @@ The thresholds are arguments: `-gfnff.eeq_ppcg_min_atoms`, `-gfnff.eeq_ppcg_min_
 `ldlt` equals `cholesky` for an SPD A_nn (every gas-phase system). It is not a fallback: for an indefinite A_nn (implicit-solvation reaction
 field) the robust path is the augmented-LU fallback of `cholesky`, which `ldlt` does not reproduce.
 
+## Periodic cell (coulomb_ewald, B3, Nov 2026)
+
+Claude Generated — 🤖 AI-generated, ⚙️ machine-tested (`pbc_eeq_ewald`); human production testing pending. With a cell and
+`coulomb_ewald` (default true) the Phase-2 Coulomb block is the Ewald matrix of the Gaussian charges
+(`docs/WP-PERIODIC-NONBONDED.md`, B3), with the same parameters as the Coulomb energy. Phase 1 (topological distances) is
+unchanged. The names then mean:
+
+| name | with a cell |
+|---|---|
+| `auto` | dense `cholesky` up to `eeq_ewald_dense_max_atoms` (1000) atoms, matrix-free `pcg` above |
+| `cholesky`, `lu`, `ldlt` | dense Ewald matrix (`EwaldSum::matrix`, O(N^2 N_k)), then the direct solve as without a cell |
+| `pcg` | matrix-free projected conjugate gradient: A x by `EwaldSum` (stored real-space kernel gathered over the pair list, vectorised reciprocal pass, both split over the pool; geometry data built once per geometry and shared with the Coulomb energy, P1), preconditioner `eeq_ewald_precond` (`block`, default: per-fragment inverse of the non-periodic Gaussian EEQ block, chunks of at most `eeq_ewald_precond_block` = 32 atoms; `jacobi`: the B3 diagonal), start vector `eeq_ewald_extrapolation` (`aspc`, order `eeq_ewald_extrapolation_order` 1; `gauss`; `none` = previous charges), stop at `eeq_ewald_tol` (relative, default 1e-9 since P1; before P1 `eeq_ppcg_tol` 1e-12, which now only the non-periodic ppcg reads), cap `eeq_ppcg_max_iter`; no convergence falls back to the dense solve for N <= 4 x `eeq_ewald_dense_max_atoms`, else error |
+| `ppcg` | redirected to the matrix-free `pcg` with one warning (the local-inverse preconditioner has no periodic matrix) |
+| `batched` | error (drops the inter-fragment Coulomb) |
+
+Not available with a cell and `coulomb_ewald`: `eeq_distance_cutoff`, `coulomb_r_cut`, implicit solvent, `use_iterative_refinement`,
+`eeq_matrix_rebuild_eps_bohr` (ignored: the matrix is rebuilt at every solve), the cached Cholesky factor (`eeq_refactor_eps_bohr`,
+ignored on the periodic path). `coulomb_ewald false` restores the plain-distance EEQ and Coulomb (not periodic, emergency exit).
+Verbosity 1 prints `EEQ solver (final charges): pcg [CPU, periodic Ewald matrix-free, N iterations]` or `cholesky [CPU, periodic Ewald dense]`.
+`-gpu cuda` with a cell and `-gfnff.gpu_periodic true` (S2 hybrid, Nov 2026): the same host solver runs with the CN computed on the
+device; every option of this section applies unchanged, the device EEQ solvers (`gpu_eeq_*`) are not used with a cell
+([WP-PERIODIC-NONBONDED.md](WP-PERIODIC-NONBONDED.md), section S2). Since S3 (Nov 23, 2026) the operator A x of the `pcg` runs on
+the device (`-gfnff.gpu_ewald_device`, default true; CG loop, preconditioner and stopping rule stay on the host, solver line
+`pcg [CPU CG, device operator, ...]`); the dense path below `eeq_ewald_dense_max_atoms` stays on the host; `ewald_kernel_cache_mb`
+does not cap the device list (section S3).
+`ewald_kernel_cache_mb` (1024) caps the stored real-space kernel (16 bytes per pair; above it the kernel is evaluated per
+matrix-vector product, same numbers bit for bit). Measurements, tolerance table and the choice of 1e-9:
+[WP-PERIODIC-NONBONDED.md](WP-PERIODIC-NONBONDED.md), section P1. Measured there: the matrix-free pcg is ~12x faster than the
+dense solve at 900 atoms (7 vs 84 ms); the `auto` threshold `eeq_ewald_dense_max_atoms` 1000 was left unchanged (decision open, TODO.md).
+
 ## sytrf: the linear solve of the Fortran reference (Nov 2026)
 
 Claude Generated (Nov 2026): 🤖 AI-generated, ⚙️ machine-tested (`eeq_sytrf_cpu`, `eeq_sytrf_rocm`, `eeq_gpu_supports`, `cli_gfnff_06_eeq_solver_control`) on
-the CPU and on one Radeon 890M (gfx1150); the CUDA path was compiled but has never run. Human production testing pending.
+the CPU and on one Radeon 890M (gfx1150); the CUDA path ran once on one RTX 5080 (Nov 17, 2026: `eeq_sytrf_cuda`, GPU = CPU charges <= 7.2e-14 e on 3 structures, 5 MD steps, against the LU fallback because that build had no LAPACK path; Nov 18, 2026 after the MKL fix: against the real CPU `dsytrf`, <= 4.4e-14 e). Human production testing pending.
 
 **Reference.** Both EEQ phases of xtb and pprcht/gfnff (xtb `gfnff_ini2.f90` `goedeckera` and `gfnff_eg.f90` `goed_gfnff`; pprcht
 `gfnff_ini2.f90` and `gfnff_engrad.F90`) build the dense augmented matrix of order m = N + nfrag: A(i,i) = gam_i + sqrt(2/pi)/sqrt(alpha_i),
@@ -49,7 +79,7 @@ the single-precision `ssytrf` only for `accuracy > 1` and for the asymptote call
 (`EEQSolver::dispatchSolve` -> `solveAugmentedSytrfUpper`, `eeq_solver.cpp`): a column-major copy of the matrix, `dsytrf_` with uplo `'U'` after a
 workspace query, `dsytrs_` with uplo `'U'` and one right-hand side (`EEQSolver::hostSytrsUpper`). Always FP64; the single-precision branch of the
 reference is not reproduced. It uses `dsytrs`, not the `dsytrs2` of `ldlt`, and no Schur complement. `auto` never selects it; an explicit
-`sytrf` is never overridden by a size threshold. On `info != 0`, or in a build without LAPACK (`USE_BLAS` off), the solve warns and falls back
+`sytrf` is never overridden by a size threshold. On `info != 0`, or in a build without LAPACK (neither `USE_BLAS` nor `USE_MKL`), the solve warns and falls back
 to the augmented LU for that call. Cost: one dense factorisation of order N + nfrag per solve, no factor reuse.
 
 | backend | factorisation | solve | status |
@@ -91,7 +121,7 @@ solvers: the runs carry no fixed seed, and the time-based seed differs once runs
 **Not tested:** a comparison against the Fortran programs themselves (only against curcuma's `cholesky` and between CPU and ROCm); the LU
 fallback (`info != 0` never occurred) and a build without LAPACK; ALPB solvation (Born matrix added to A), `eeq_distance_cutoff > 0`,
 `-gfnff.charge_groups`, transition metals, periodic systems, systems above 1410 atoms; ROCm with 16 or more fragments (CPU route), other AMD
-cards, multi-GPU; bitwise reproducibility; the whole CUDA path (never run). Pivot choices of `rocsolver_dsytrf` and LAPACK `dsytrf` were not
+cards, multi-GPU; bitwise reproducibility; the CUDA path beyond one RTX 5080 and the three test structures. Pivot choices of `rocsolver_dsytrf` and LAPACK `dsytrf` were not
 compared directly, only the solutions.
 
 ## Parameters (module `gfnff`, category EEQ)

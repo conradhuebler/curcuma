@@ -92,6 +92,51 @@ public:
         return true;
     }
 
+    // ---- Spin polarisation (Claude Generated, Nov 2026; docs/SPIN_POLARISATION.md) -------
+    // Alpha: Fock with v - u, then its eigenvectors are kept in dCa; beta: Fock with v + u (dC).
+    bool supportsSpinPolarization() const override { return true; }
+
+    bool solveSpin(const Eigen::VectorXd& v_ao, const Eigen::VectorXd& u_ao,
+                   const Eigen::MatrixXd* v_dp, const Eigen::MatrixXd* v_qp,
+                   Vector& eps_a, Vector& eps_b, bool fp32) override
+    {
+        if (!m_ctx || static_cast<int>(v_ao.size()) != m_n || static_cast<int>(u_ao.size()) != m_n) return false;
+        const bool mp = v_dp && v_qp;
+        auto one = [&](const Eigen::VectorXd& v, Vector& eps) {
+            return mp ? solveMultipole(v, *v_dp, *v_qp, eps, fp32, 0) : solve(v, eps, fp32, 0);
+        };
+        const Eigen::VectorXd va = v_ao - u_ao, vb = v_ao + u_ao;
+        return one(va, eps_a) && m_ctx->residentSpinKeepAlpha(m_n) && one(vb, eps_b);
+    }
+
+    bool densitySpin(const Eigen::VectorXd& occ_a, int ncol_a, const Eigen::VectorXd& occ_b, int ncol_b,
+                     Eigen::VectorXd& pop_ao, Eigen::VectorXd& spop_ao, double& band) override
+    {
+        if (!m_ctx || ncol_a < 0 || ncol_a > m_n || ncol_b < 0 || ncol_b > m_n) return false;
+        pop_ao.resize(m_n);
+        spop_ao.resize(m_n);
+        band = 0.0;
+        return m_ctx->residentDensitySpin(occ_a.data(), ncol_a, occ_b.data(), ncol_b, m_n,
+                                          pop_ao.data(), spop_ao.data(), &band);
+    }
+
+    bool finalizeSpin(Matrix& P, Matrix& Pm, Matrix& Ca, Matrix& Cb) override
+    {
+        if (!m_ctx || m_n <= 0) return false;
+        Eigen::MatrixXd Pcm(m_n, m_n), Pmcm(m_n, m_n), Cacm(m_n, m_n), Cbcm(m_n, m_n);
+        if (!m_ctx->residentFinalizeSpin(Pcm.data(), Pmcm.data(), Cacm.data(), Cbcm.data(), m_n)) return false;
+        reportDistributedEigensolver();
+        P = Pcm; Pm = Pmcm; Ca = Cacm; Cb = Cbcm;   // column-major -> project Matrix, values preserved
+        return true;
+    }
+
+    bool spinWeightedDensity(const Vector& we_a, int ncol_a, const Vector& we_b, int ncol_b,
+                             const Vector& u_ao) override
+    {
+        if (!m_ctx || static_cast<int>(u_ao.size()) != m_n) return false;
+        return m_ctx->spinWeightedDensity(we_a.data(), ncol_a, we_b.data(), ncol_b, u_ao.data(), m_n);
+    }
+
     // ---- GFN2 multipole (Stage 2b) ----------------------------------------
     bool supportsMultipole() const override { return true; }
 
@@ -248,6 +293,29 @@ public:
         return m_ctx && m_n > 0 && m_ctx->downloadH0(H0_colmajor);
     }
 
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G1c): pseudo-diagonalisation in the host-driven loop.
+    void setHostLoopPseudo(bool on, int n, double n_elec, int nocc_pairs, double Tele, double last_dq) override
+    {
+        if (m_ctx) m_ctx->setHostLoopPseudo(on, n, n_elec, nocc_pairs, Tele, last_dq);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB E1): complement density in the host-driven loop.
+    void setHostLoopDensityComplement(bool on) override
+    {
+        if (m_ctx) m_ctx->setHostLoopDensityComplement(on);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB A1r): FP32 solve + FP64 refinement for the full FP64 solves.
+    void setEigenRefinement(bool on) override
+    {
+        if (m_ctx) m_ctx->setEigenRefinement(on);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G1b): periodic integrals on the device, see GpuScfBackend.
+    bool beginComputedPeriodic(const std::vector<double>& xyz_bohr, const double* se, const double* cell_L,
+                               int ntrans, const double* trans, double cut2, bool multipole) override
+    {
+        if (!m_ctx || m_n <= 0) return false;
+        return m_ctx->computeIntegralsPeriodic(xyz_bohr.data(), se, cell_L, ntrans, trans, cut2, multipole)
+            && m_ctx->residentBeginComputed();
+    }
     bool beginMultipoleComputed() override
     {
         if (!m_ctx || m_nat <= 0) return false;
@@ -399,6 +467,162 @@ public:
         return m_ctx->dispersionATM(nat, c6, dc6dcn, s9, a1, a2, alp, cutoff,
                                     e_atom_out, grad_out, dEdcn_out);
     }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G4a): periodic ATM, see GpuScfBackend.
+    bool dispersionATMPeriodic(int nat, const double* xyz_bohr, const double* r4r2, const double* c6,
+                               const double* dc6dcn, const double* cell_L, int ntrans, const double* trans,
+                               double cutoff2, double s9, double a1, double a2, double alp, bool want_virial,
+                               double* e_atom_out, double* grad_out, double* dEdcn_out, double* vir6_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->dispersionATMPeriodic(nat, xyz_bohr, r4r2, c6, dc6dcn, cell_L, ntrans, trans, cutoff2, s9, a1,
+                                            a2, alp, want_virial, e_atom_out, grad_out, dEdcn_out, vir6_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G3): periodic multipole interaction matrices, see GpuScfBackend.
+    bool multipoleMatricesPeriodic(int nat, const double* xyz_bohr, const double* mrad, const double* cell_L,
+                                   int ndtrans, const double* dtrans, int nrtrans, const double* rtrans,
+                                   const double* kexp, double alpha, double dmp3, double dmp5, double sd_f,
+                                   double sq_f, double fac, double* const* out18) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->multipoleMatricesPeriodic(nat, xyz_bohr, mrad, cell_L, ndtrans, dtrans, nrtrans, rtrans, kexp,
+                                                alpha, dmp3, dmp5, sd_f, sq_f, fac, out18);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G5a): periodic multipole gradient, see GpuScfBackend.
+    bool multipoleGradientPeriodic(int nat, const double* xyz_bohr, const double* mrad, const double* q_at,
+                                           const double* dp_at, const double* qp_at, const double* cell_L, int ndtrans,
+                                           const double* dtrans, int nrtrans, const double* rtrans, const double* kexp,
+                                           double alpha, double fac, double sd_f, double sq_f, double dmp3, double dmp5,
+                                           bool want_virial, double* grad_out, double* dEdr_out, double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->multipoleGradientPeriodic(nat, xyz_bohr, mrad, q_at, dp_at, qp_at, cell_L, ndtrans, dtrans,
+                                                nrtrans, rtrans, kexp, alpha, fac, sd_f, sq_f, dmp3, dmp5,
+                                                want_virial, grad_out, dEdr_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G2): periodic shell gamma (Ewald + KO remainder), see GpuScfBackend.
+    bool ewaldGammaPeriodic(int nat, const double* xyz_bohr, const double* cell_L, double alpha, double volume,
+                            double r_cut, int nk, const double* ktab, int nsh, const int* sh2at,
+                            const double* hardness, bool harmonic, double gexp, int nko, const double* ko_trans,
+                            double ko_cut, double* gamma_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->ewaldGammaPeriodic(nat, xyz_bohr, cell_L, alpha, volume, r_cut, nk, ktab, nsh, sh2at, hardness,
+                                         harmonic, gexp, nko, ko_trans, ko_cut, gamma_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G5b): W = C diag(w) C^T from the resident eigenvectors.
+    bool energyWeightedDensity(const double* w, int ncol, int n, double* W_colmajor) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->residentEnergyWeightedDensity(w, ncol, n, W_colmajor);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G5d): periodic repulsion, see GpuScfBackend.
+    bool repulsionPeriodic(int nat, const double* xyz_bohr, const double* alpha, const double* zeff, const int* light,
+                           double kexp, double kexp_light, double rexp, const double* cell_L, int ntrans,
+                           const double* trans, double cut2, bool gradient, bool want_virial, double* energy_out,
+                           double* grad_out, double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->repulsionPeriodic(nat, xyz_bohr, alpha, zeff, light, kexp, kexp_light, rexp, cell_L, ntrans,
+                                        trans, cut2, gradient, want_virial, energy_out, grad_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB H2): periodic Ewald / Klopman-Ohno gradient, see GpuScfBackend.
+    bool ewaldGradientPeriodic(int nat, const double* xyz_bohr, const double* q_at, const double* cell_L, double alpha,
+                               double r_cut, int nk, const double* ktab, bool want_virial, double* grad_out,
+                               double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->ewaldGradientPeriodic(nat, xyz_bohr, q_at, cell_L, alpha, r_cut, nk, ktab, want_virial, grad_out,
+                                            vir9_out);
+    }
+    bool koGradientPeriodic(int nat, const double* xyz_bohr, int nsh, const int* sh2at, const double* hardness,
+                            bool harmonic, double gexp, const double* q_sh, const double* cell_L, int ntrans,
+                            const double* trans, double cut2, double rcut, bool want_virial, double* grad_out,
+                            double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->koGradientPeriodic(nat, xyz_bohr, nsh, sh2at, hardness, harmonic, gexp, q_sh, cell_L, ntrans, trans,
+                                         cut2, rcut, want_virial, grad_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB H5): periodic D4 pair term, see GpuScfBackend.
+    bool d4PairsPeriodic(int nat, const int* Z, const int* nref, const double* sq_r4r2, const double* xyz_bohr,
+                         const double* W, const double* dWq, const double* dWc, double s6, double s8, double a1,
+                         double a2, const double* cell_L, int ntrans, const double* trans, double cut2,
+                         bool want_virial, double* energy_out, double* grad_out, double* dEdcn_out, double* dEdq_out,
+                         double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->d4PairsPeriodic(nat, Z, nref, sq_r4r2, xyz_bohr, W, dWq, dWc, s6, s8, a1, a2, cell_L, ntrans, trans,
+                                      cut2, want_virial, energy_out, grad_out, dEdcn_out, dEdq_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB H4): periodic GFN1 D3, see GpuScfBackend.
+    bool d3DispersionPeriodic(int nat, const int* Z, const double* xyz_bohr, int nt, const int* atom_type,
+                              const double* c6tab, const double* r6tab, const int* nref_tab, const double* refcn_tab,
+                              const double* rcov_ang, int nrcov, double s6, double s8, double a1, double a2,
+                              double aa_to_au, const double* cell_L, int ncn, const double* cn_trans, double cn_cut2,
+                              int npair, const double* pair_trans, double pair_cut2, bool need_gradient,
+                              bool want_virial, double* energy_out, double* grad_out, double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->d3DispersionPeriodic(nat, Z, xyz_bohr, nt, atom_type, c6tab, r6tab, nref_tab, refcn_tab, rcov_ang,
+                                           nrcov, s6, s8, a1, a2, aa_to_au, cell_L, ncn, cn_trans, cn_cut2, npair,
+                                           pair_trans, pair_cut2, need_gradient, want_virial, energy_out, grad_out,
+                                           vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB H3): periodic coordination number, see GpuScfBackend.
+    bool cnPeriodic(int nat, const double* xyz_bohr, const double* rcov, const double* cell_L, int ntrans,
+                    const double* trans, double cut2, int mode, double* cn_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->cnPeriodic(nat, xyz_bohr, rcov, cell_L, ntrans, trans, cut2, mode, cn_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB B1): periodic D4 covalent CN, see GpuScfBackend.
+    bool d4CovalentCnPeriodic(int nat, const int* Z, const double* xyz_bohr, const double* rad, const double* en,
+                              double kn, double k4, double k5, double k6, const double* cell_L, int ntrans,
+                              const double* trans, double cut2, double* cn_out) override
+    {
+        return m_ctx && m_ctx->d4CovalentCnPeriodic(nat, Z, xyz_bohr, rad, en, kn, k4, k5, k6, cell_L, ntrans, trans,
+                                                    cut2, cn_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB H1): periodic H0/Pulay gradient, see GpuScfBackend.
+    bool h0PulayGradientPeriodic(int nat, const double* xyz_bohr, const double* se, const double* v_ao,
+                                 const double* v_dp, const double* v_qp, const double* we, int ncol,
+                                 const double* cell_L, int ntrans, const double* trans, double cut2, bool multipole,
+                                 bool want_virial, double* grad_out, double* dEdcn_out, double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->h0PulayGradientPeriodic(nat, xyz_bohr, se, v_ao, v_dp, v_qp, we, ncol, cell_L, ntrans, trans,
+                                              cut2, multipole, want_virial, grad_out, dEdcn_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB C1): periodic D4 CN chain rule, see GpuScfBackend.
+    bool d4CnFoldPeriodic(int nat, const double* xyz_bohr, const double* rcov, const double* en, const double* dEdcn,
+                          double kn, double k4, double k5, double k6, const double* cell_L, int ntrans,
+                          const double* trans, double cut2, bool want_virial, double* grad_out,
+                          double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->d4CnFoldPeriodic(nat, xyz_bohr, rcov, en, dEdcn, kn, k4, k5, k6, cell_L, ntrans, trans, cut2,
+                                       want_virial, grad_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G5c): periodic CN chain rule, see GpuScfBackend.
+    bool cnChainGradientPeriodic(int nat, const double* xyz_bohr, const double* rcov, const double* dEdcn,
+                                 const double* cell_L, int ntrans, const double* trans, double cut2, bool gfn1,
+                                 bool want_virial, double* grad_out, double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->cnChainGradientPeriodic(nat, xyz_bohr, rcov, dEdcn, cell_L, ntrans, trans, cut2, gfn1,
+                                              want_virial, grad_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G4b): periodic in-SCF D4 dE/dq, see GpuScfBackend.
+    bool beginDispersionImages(int nat, const double* cell_L, int ntrans, const double* trans, double cut2) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->beginDispersionImages(nat, cell_L, ntrans, trans, cut2);
+    }
+    bool dispersionDedqPeriodic(int nat, const double* W, const double* dWq, double* dEdq_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->dispersionDedqPeriodic(nat, W, dWq, dEdq_out);
+    }
 
     bool gradientTailDevice(int nat, bool is_gfn2, bool with_mp, const double* xyz_bohr, const double* dEdcn,
                             const double* rcov_au, const double* q_at, const double* dp_at, const double* qp_at,
@@ -506,6 +730,7 @@ public:
         if (!m_ctx) return false;
         return m_ctx->residentScfStep(fp32, &dq, &e_band, &e_coulomb, &e_third, &e_multipole);
     }
+    double residentLastDqSumSq() const override { return m_ctx ? m_ctx->lastDqSumSq() : -1.0; }
 
     // ---- Broyden seed preconditioner in the resident loop (Claude Generated, Oct 2026) ----
     bool supportsResidentPreconditioner() const override { return true; }
@@ -606,6 +831,20 @@ public:
         return m_ctx->beginPotentialStored(nat, nsh, xyz_bohr, mrad, dmp3, dmp5, dkernel, qkernel, gamma3);
     }
     std::string lastError() const override { return m_ctx ? m_ctx->lastError() : std::string(); }
+    bool periodicGammaResident(int nsh) const override { return m_ctx && m_ctx->periodicGammaResident(nsh); }
+    bool downloadConvergedPotentials(Vector& v_sh, Vector& v_at, Eigen::MatrixXd& v_dp, Eigen::MatrixXd& v_qp) override
+    {
+        // sized by the caller (nsh, nat); the context checks them against its loop dimensions
+        if (!m_ctx || v_sh.size() <= 0 || v_at.size() <= 0 || v_dp.rows() != 3 || v_qp.rows() != 6
+            || v_dp.cols() != v_at.size() || v_qp.cols() != v_at.size()) return false;
+        if (!m_ctx->residentLoopDims(static_cast<int>(v_sh.size()), static_cast<int>(v_at.size()))) return false;
+        return m_ctx->downloadConvergedPotentials(v_sh.data(), v_at.data(), v_dp.data(), v_qp.data());
+    }
+    bool beginPotentialPeriodic(int nat, int nsh, const double* dkernel, const double* qkernel,
+                                const double* gamma3) override
+    {
+        return m_ctx && m_ctx->beginPotentialPeriodic(nat, nsh, dkernel, qkernel, gamma3);
+    }
     bool beginPotentialOnTheFly(int nat, int nsh, const double* xyz_bohr, const double* mrad,
                                 double dmp3, double dmp5, const double* dkernel,
                                 const double* qkernel, const double* gamma3) override
@@ -736,6 +975,8 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
             const std::string x = v.get<std::string>();
             return !x.empty() && x != "none" && x != "off";
         };
+        m_split_explicit = leased < 0 && (split_requested("gpu_eigensolver_devices") || split_requested("gpu_density_devices"));
+        m_split_implicit = several_devices && !m_split_explicit;
         for (const char* key : { "gpu_eigensolver_devices", "gpu_density_devices" }) {
             if (leased >= 0 && split_requested(key)) {
                 CurcumaLogger::warn(fmt::format("-{} ignored: this calculation is a batch worker on "
@@ -819,6 +1060,28 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
                                           static_cast<int>(scfnum("scf_pseudo_diag_max_steps", 12)), pseudo64);
         }
 
+        // Claude Generated (Nov 2026, WP-PERIODIC-XTB A1r): strategy of the full FP64 eigensolves of the periodic SCF
+        // (-xtb.gpu_eigen_strategy auto|fp64_direct|fp32_refine|emulated; CURCUMA_GPU_EIGEN_STRATEGY overrides it for
+        // tests). Chosen from the device attributes only; acts only while XTB enables it (SCF with a unit cell).
+        {
+            std::string req = "auto";
+            const json* x = (config.contains("xtb") && config["xtb"].is_object() && config["xtb"].contains("gpu_eigen_strategy"))
+                ? &config["xtb"]["gpu_eigen_strategy"]
+                : (config.contains("gpu_eigen_strategy") ? &config["gpu_eigen_strategy"] : nullptr);
+            if (x && x->is_string()) req = x->get<std::string>();
+            if (const char* e = std::getenv("CURCUMA_GPU_EIGEN_STRATEGY"); e && *e) req = e;
+            std::string why;
+            int code = ctx->selectEigenStrategy(req, &why);
+            if (code < 0) {
+                CurcumaLogger::warn(fmt::format("{}: unknown gpu_eigen_strategy '{}' (auto|fp64_direct|fp32_refine|emulated), using auto",
+                                                getMethodName(), req));
+                code = ctx->selectEigenStrategy("auto", &why);
+            }
+            static const char* names[] = { "fp64_direct", "fp32_refine", "emulated" };
+            if (code >= 0 && CurcumaLogger::get_verbosity() >= 2)
+                CurcumaLogger::info(fmt::format("{}: periodic FP64 eigensolve strategy {} - {}", getMethodName(), names[code], why));
+        }
+
         // Claude Generated (Sep 2026, multi-GPU): `-gpu_density_devices all|0,1,..|solver|none`
         // splits the screened-pattern density of the resident SCF over several GPUs (exact, see
         // XtbGpuContext::densityPatternDistributed). "solver" reuses the eigensolver's devices.
@@ -899,6 +1162,11 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
         // Stage-1 eigensolver hook above.
         m_scf_backend = std::make_unique<XtbGpuScfBackend>(ctx);
         xtb->setGpuScfBackend(m_scf_backend.get());
+        // WP-PERIODIC-XTB G1 (Claude Generated, Nov 2026): with a unit cell the host builds the periodic
+        // S/H0/L, gamma and multipole integrals and uploads them through begin()/beginMultipole(); the device
+        // runs the resident Fock/eigensolve/density/moments, the potential, dispersion, gradient and virial stay
+        // on the host (XTB::Calculation gates every image-free device kernel with !m_pbc). CUDA only.
+        xtb->setPeriodicDeviceScf(true);
         // CUDA-SPECIFIC: FP64 is ~1/64 of FP32 on consumer GPUs, so the per-iteration
         // FP64 eigensolve is the bottleneck. Default mixed precision ON for the GPU
         // path: far-from-convergence iterations solve in FP32, reverting to
@@ -931,8 +1199,12 @@ XtbGpuComputationalMethod::XtbGpuComputationalMethod(MethodType method, const js
         // FP64 eigensolves 4 -> 1, SCF 6.7 -> 4.5 s, energy identical to 1e-12 Eh, gradient vs
         // CPU 2.6e-6 -> 7.0e-6 Eh/A (within the loose default scf_threshold). An explicit
         // -scf_fp32_threshold (or its alias fp32_threshold) wins. See docs/MULTI_GPU.md.
+        // Claude Generated (Nov 2026): never below scf_threshold. Convergence is not accepted on an
+        // FP32 step, so a switch point under scf_threshold (1e-5 against the 2e-5 default) makes
+        // the SCF converge at the switch point and wastes the looser threshold.
         if (!cfg_has("scf_fp32_threshold") && !cfg_has("fp32_threshold"))
-            xtb->setFp32Threshold(1.0e-5);
+            xtb->setFp32ThresholdDevice(std::max(1.0e-5, xtb->scfConvergenceLimit()));   // Nov 2026: device loop only
+
         if (CurcumaLogger::get_verbosity() >= 2)
             CurcumaLogger::info(fmt::format(
                 "{}: GPU device-resident SCF backend active (Broyden; "
@@ -948,6 +1220,32 @@ XtbGpuComputationalMethod::~XtbGpuComputationalMethod() = default;
 
 // ---- CUDA-SPECIFIC override: host-thread default --------------------------
 // Everything else in the ComputationalMethod interface is forwarded by XtbGpuAdapter.
+// GPU_PERIODIC_GAPS A6 (Claude Generated, Nov 23, 2026): multi-GPU split with a unit cell. The periodic device stages
+// and the FP32-refinement solve (refineEigenFP64) were built and measured for one device; the distributed eigensolver
+// and the density split never ran with a cell. Explicit request: refused. Implicit default split: off for the cell.
+bool XtbGpuComputationalMethod::setMolecule(const Mol& mol)
+{
+    if (mol.m_has_pbc && m_split_explicit) {
+        const std::string msg = "native GFN with a unit cell on CUDA: the multi-GPU split (-gpu_eigensolver_devices / "
+                                "-gpu_density_devices) was never run with a cell; use one device "
+                                "(-gpu_eigensolver_devices none -gpu_density_devices none)";
+        CurcumaLogger::error(msg);
+        m_split_refused = true;
+        m_split_message = msg;
+        return false;
+    }
+    m_split_refused = false;
+    if (mol.m_has_pbc && m_split_implicit && !m_split_disabled_for_cell && context() && context()->ok()) {
+        context()->setDistributedEigensolver({}, "auto", 128, 4000, true, true);
+        context()->setDensityDevices({});
+        m_split_disabled_for_cell = true;
+        if (CurcumaLogger::get_verbosity() >= 1)
+            CurcumaLogger::info("CUDA: unit cell - the default multi-GPU eigensolver/density split is off (one device; "
+                                "never run with a cell, docs/GPU_PERIODIC_GAPS.md A6)");
+    }
+    return XtbGpuAdapter<XtbGpuContext>::setMolecule(mol);
+}
+
 void XtbGpuComputationalMethod::setThreadCount(int threads)
 {
     // On the GPU path the eigensolve + gradient run on the device, but the host

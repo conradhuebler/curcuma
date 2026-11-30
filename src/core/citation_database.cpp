@@ -564,6 +564,32 @@ const std::unordered_map<std::string, CitationData>& database()
             "}"
         }},
 
+        { "ddcosmo", {
+            "Domain-decomposition COSMO (Cances, Maday, Stamm 2013; Lipparini et al. 2013)",
+            "Cances, E.; Maday, Y.; Stamm, B. J. Chem. Phys. 2013, 139, 054111 (DOI: 10.1063/1.4816767); "
+            "Lipparini, F.; Stamm, B.; Cances, E.; Maday, Y.; Mennucci, B. J. Chem. Theory Comput. 2013, 9, 3637-3648 "
+            "(DOI: 10.1021/ct400280b)",
+            "cances2013ddcosmo",
+            "@article{cances2013ddcosmo,\n"
+            "  author = {Canc{\\`e}s, Eric and Maday, Yvon and Stamm, Benjamin},\n"
+            "  title = {Domain decomposition for implicit solvation models},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2013},\n"
+            "  volume = {139},\n"
+            "  pages = {054111},\n"
+            "  doi = {10.1063/1.4816767}\n"
+            "}\n"
+            "@article{lipparini2013ddcosmo,\n"
+            "  author = {Lipparini, Filippo and Stamm, Benjamin and Canc{\\`e}s, Eric and Maday, Yvon and Mennucci, Benedetta},\n"
+            "  title = {Fast Domain Decomposition Algorithm for Continuum Solvation Models: Energy and First Derivatives},\n"
+            "  journal = {J. Chem. Theory Comput.},\n"
+            "  year = {2013},\n"
+            "  volume = {9},\n"
+            "  pages = {3637--3648},\n"
+            "  doi = {10.1021/ct400280b}\n"
+            "}"
+        }},
+
         { "cpcm_x", {
             "CPCM-X / ddCOSMO Implicit Solvation (Stahn, Ehlert, Grimme 2023)",
             "Stahn, M.; Ehlert, S.; Grimme, S. J. Phys. Chem. A 2023, 127, 7036-7043 (DOI: 10.1021/acs.jpca.3c04382)",
@@ -1043,6 +1069,24 @@ const std::unordered_map<std::string, CitationData>& database()
             "  volume = {140},\n"
             "  pages = {214106},\n"
             "  doi = {10.1063/1.4878664}\n"
+            "}"
+        }},
+
+        // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2): stochastic cell rescaling barostat. Journal, volume,
+        // article number and arXiv id from the one web search of that work; the DOI is the standard JCP form of the
+        // article number and was not opened.
+        { "crescale", {
+            "Stochastic cell rescaling barostat (Bernetti and Bussi 2020)",
+            "Bernetti, M.; Bussi, G., J. Chem. Phys. 2020, 153, 114107 (DOI: 10.1063/5.0020514; arXiv:2006.09250)",
+            "bernetti2020crescale",
+            "@article{bernetti2020crescale,\n"
+            "  author = {Bernetti, Mattia and Bussi, Giovanni},\n"
+            "  title = {Pressure control using stochastic cell rescaling},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2020},\n"
+            "  volume = {153},\n"
+            "  pages = {114107},\n"
+            "  doi = {10.1063/5.0020514}\n"
             "}"
         }},
 

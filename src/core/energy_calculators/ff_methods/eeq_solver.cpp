@@ -35,6 +35,7 @@
 
 #include "src/tools/bmt_utils.h"
 #include "eeq_solver.h"
+#include "src/core/periodic_table.h"
 #include "gfnff_par.h"  // EEQ parameters (chi_eeq, gam_eeq, alpha_eeq, cnf_eeq)
 #include "cn_calculator.h"  // Shared CN calculation utility
 
@@ -66,6 +67,7 @@
 #if defined(__x86_64__) && defined(__SSE2__)
 #include <immintrin.h>  // _mm_stream_si64 / _mm_sfence (non-temporal stores in the Phase-2 matrix build)
 #include "src/core/output_symbols.h"
+#include "src/core/gpu_fallback.h"
 #endif
 
 using namespace GFNFFParameters;  // Access to chi_eeq, gam_eeq, alpha_eeq, cnf_eeq
@@ -131,6 +133,21 @@ extern "C" {
     void dsytrs2_(const char* uplo, const int* n, const int* nrhs, double* a,
                   const int* lda, const int* ipiv, double* b, const int* ldb, double* work, int* info);
 }
+#endif
+// Claude Generated (Nov 2026): the sytrf solver (dsytrf + dsytrs, as xtb and pprcht/gfnff) needs LAPACK. An MKL build
+// (USE_MKL, USE_BLAS off) links MKL's LAPACK as well, so it declares just these two routines and runs the solver;
+// the rest of this file keeps its USE_BLAS gating, so the numerical paths of every other solver in an MKL build stay
+// as they were (Eigen LLT, not dpotrf).
+#if defined(USE_MKL) && !defined(USE_BLAS)
+extern "C" {
+    void dsytrf_(const char* uplo, const int* n, double* a, const int* lda, int* ipiv,
+                 double* work, const int* lwork, int* info);
+    void dsytrs_(const char* uplo, const int* n, const int* nrhs, const double* a,
+                 const int* lda, const int* ipiv, double* b, const int* ldb, int* info);
+}
+#endif
+#if defined(USE_BLAS) || defined(USE_MKL)
+#define CURCUMA_EEQ_SYTRF_LAPACK 1
 #endif
 using ColMatrix = Eigen::MatrixXd;  // column-major (LAPACK layout)
 
@@ -230,10 +247,10 @@ inline void eeqLDLTSolve(const ColMatrix& Afac, const std::vector<int>& ipiv, Ei
 /// and right-hand side curcuma's Phase 1 / Phase 2 assemble (`A`, `x` of dispatchSolve). The
 /// single-precision branch of the reference (xtb accuracy > 1, asymptote call) is not reproduced.
 /// Returns the first natoms entries of [q; lambda]; empty on dsytrf/dsytrs info != 0 or without
-/// LAPACK (USE_BLAS off), the caller then falls back to the augmented LU.
+/// LAPACK (neither USE_BLAS nor USE_MKL), the caller then falls back to the augmented LU.
 inline Vector solveAugmentedSytrfUpper(const Matrix& A, const Vector& x, int natoms)
 {
-#ifdef USE_BLAS
+#ifdef CURCUMA_EEQ_SYTRF_LAPACK
     // curcuma's Matrix is row-major; the copy into a column-major buffer keeps A(i,j), so dsytrf
     // reads the same upper triangle (i <= j) the Fortran column-major array holds.
     ColMatrix Af = A;
@@ -954,7 +971,7 @@ std::string EEQSolver::validMethodNames() {
 // the solve step of the CPU sytrf. See eeq_solver.h.
 bool EEQSolver::hostSytrsUpper(int n, const double* factor, const int* ipiv, double* rhs)
 {
-#ifdef USE_BLAS
+#ifdef CURCUMA_EEQ_SYTRF_LAPACK
     if (n < 1 || !factor || !ipiv || !rhs) return false;
     const char uplo = 'U';
     int nn = n, nrhs = 1, lda = n, ldb = n, info = 0;
@@ -1061,12 +1078,23 @@ EEQSolver::EEQSolver(const ConfigManager& config)
         CurcumaLogger::info(fmt::format("EEQ solver config: solve_method={}, ppcg auto at nfrag>={} & N>={}, tol={:.0e}, max_iter={}",
             m_config.get<std::string>("solve_method", "auto"), m_ppcg_min_nfrag, m_ppcg_min_atoms, m_ppcg_tol, m_ppcg_max_iter));
     m_farfield_shortcut    = m_config.get<bool>("farfield_shortcut", true);
+    // Claude Generated (Nov 2026): -gfnff.dgam_pi_membership, docs/GFNFF_ORDER_DEPENDENCE.md
+    m_dgam_pi_membership   = m_config.get<bool>("dgam_pi_membership", false);
     m_refactor_eps         = m_config.get<double>("eeq_refactor_eps_bohr", 0.0);
     m_refactor_force_every = m_config.get<int>("eeq_refactor_force_every", 0);
     m_refine_iters         = m_config.get<int>("eeq_refine_iters", 1);
     m_matrix_rebuild_eps   = m_config.get<double>("eeq_matrix_rebuild_eps_bohr", 0.0);
     m_eeq_extrapolation    = m_config.get<std::string>("eeq_extrapolation", "none");
     m_eeq_extrap_order     = m_config.get<int>("eeq_extrapolation_order", 3);
+    m_ewald_precond        = m_config.get<std::string>("eeq_ewald_precond", "block");      // P1 (Nov 2026)
+    m_ewald_precond_block  = m_config.get<int>("eeq_ewald_precond_block", 32);
+    m_ewald_tol            = m_config.get<double>("eeq_ewald_tol", 1e-9);
+    m_ewald_extrapolation  = m_config.get<std::string>("eeq_ewald_extrapolation", "aspc");
+    m_ewald_extrap_order   = static_cast<int>(m_config.get<double>("eeq_ewald_extrapolation_order", 1.0));
+    if (m_ewald_extrapolation != "none" && m_ewald_extrapolation != "aspc" && m_ewald_extrapolation != "gauss")
+        throw std::runtime_error("EEQ: eeq_ewald_extrapolation must be none, aspc or gauss, not '" + m_ewald_extrapolation + "'");
+    if (m_ewald_precond != "block" && m_ewald_precond != "jacobi")
+        throw std::runtime_error("EEQ: eeq_ewald_precond must be 'block' or 'jacobi', not '" + m_ewald_precond + "'");
 
     // Initialize EEQ caching system
 
@@ -1268,8 +1296,8 @@ Vector EEQSolver::calculateCharges(
 
         // Claude Generated (January 17, 2026): Detect pi-system and amide nitrogens for dgam refinements
         std::vector<bool> is_pi_atom = detectPiSystem(atoms, hybridization, topology);
-        std::vector<bool> is_amide = detectAmideNitrogens(atoms, hybridization, is_pi_atom, topology, cn);
-        Vector dgam = calculateDgam(atoms, topology_charges, hybridization, is_pi_atom, is_amide);
+        std::vector<bool> is_amide = detectAmideNitrogens(atoms, hybridization, is_pi_atom, topology, cn, m_dgam_pi_membership);
+        Vector dgam = calculateDgam(atoms, topology_charges, hybridization, is_pi_atom, is_amide, topology);
 
         // Diagnostic output for comparison with Fortran goed_gfnff debug output
         // Matches format: gfnff_engrad.F90:1581-1594
@@ -1448,7 +1476,11 @@ Matrix EEQSolver::buildCorrectedEEQMatrix(
                 ff = 0.50;  // Halogens (F, Cl, Br, I, At)
             } else {
                 // Metal elements
-                int imetal_val = metal_type[z_i - 1];
+                int imetal_val = PeriodicTable::getMetalType(z_i);
+                // gfnff_ini.f90:234-235: Sn/Pb/Bi with CN <= 4 count as non-metals (imetal, not param%metal)
+                if (topology.has_value() && i < static_cast<int>(topology->neighbor_lists.size())
+                    && static_cast<int>(topology->neighbor_lists[i].size()) <= 4 && group > 3)
+                    imetal_val = 0;
                 if (imetal_val == 1) {
                     ff = 0.3;  // Main group metals (Li, Be, Na, Mg, etc.)
                 } else if (imetal_val == 2) {
@@ -1616,11 +1648,13 @@ Vector EEQSolver::dispatchSolve(
     // Oct 2026: ONE resolution rule shared with the GPU path (resolveMethod). An explicit method
     // runs as requested; auto picks projected PCG / Cholesky by the size thresholds and never
     // selects the inexact batched solver.
-    EEQSolveMethod method_to_use = resolveMethod(m_solve_method, natoms, nfrag, m_ppcg_min_atoms, m_ppcg_min_nfrag);
+    // Nov 2026 (B3): the periodic dense path fixes the direct method itself (m_method_override).
+    EEQSolveMethod method_to_use = m_method_override ? *m_method_override
+        : resolveMethod(m_solve_method, natoms, nfrag, m_ppcg_min_atoms, m_ppcg_min_nfrag);
     if (CurcumaLogger::get_verbosity() >= 1) {
-        const std::string line = fmt::format("EEQ solver ({}): {}{} [CPU], N={}, nfrag={}",
+        const std::string line = fmt::format("EEQ solver ({}): {}{} [CPU{}], N={}, nfrag={}",
             (phase && *phase) ? phase : "charges", methodName(method_to_use),
-            m_solve_method == EEQSolveMethod::Auto ? " (auto)" : "", natoms, nfrag);
+            m_solve_method == EEQSolveMethod::Auto ? " (auto)" : "", m_solver_line_suffix, natoms, nfrag);
         reportSolverLine(line);
     }
 
@@ -1774,10 +1808,10 @@ Vector EEQSolver::dispatchSolve(
         if (charges.size() == natoms)
             goto end_dispatch;
         CurcumaLogger::warn(
-#ifdef USE_BLAS
+#ifdef CURCUMA_EEQ_SYTRF_LAPACK
             "EEQ: sytrf (dsytrf/dsytrs) reported info != 0, falling back to the augmented LU"
 #else
-            "EEQ: sytrf needs LAPACK (build with -DUSE_BLAS=ON), falling back to the augmented LU"
+            "EEQ: sytrf needs LAPACK (build with -DUSE_BLAS=ON or -DUSE_MKL=ON), falling back to the augmented LU"
 #endif
         );
         goto lu_solve;
@@ -3382,11 +3416,11 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
         // metal, which better reflects the polarity used for guessing bond/angle parameters.
         // imetal==2 (metal_type==2) are the d-block TMs; all have periodic group <=2 or negative, so
         // the Fortran line-274 caveat (nb<=4 & group>3 → imetal=0) can never clear a "2", making the
-        // metal_type[z-1]==2 test faithful. Phase 2 overwrites chieeq WITHOUT this shift
+        // PeriodicTable::getMetalType(z)==2 test faithful. Phase 2 overwrites chieeq WITHOUT this shift
         // (gfnff_ini.f90:715), so this is deliberately Phase-1 only. Missing here caused metal
         // complexes (e.g. RhCl(CO)2) to put too little topology charge on the metal → wrong fqq bond
         // factor + Coulomb (ED39 native gfnff 12.9 mEh above xtb --gfnff).
-        if (z_i >= 1 && z_i <= 86 && metal_type[z_i - 1] == 2) {
+        if (z_i >= 1 && z_i <= 86 && PeriodicTable::getMetalType(z_i) == 2) {
             constexpr double MCHISHIFT = -0.09;  // gfnff_param.f90:756
             chi(i) -= MCHISHIFT;  // effectively += 0.09
         }
@@ -3894,7 +3928,7 @@ Vector EEQSolver::calculateFinalCharges(
 
     // Claude Generated (January 17, 2026): Detect pi-system and amide nitrogens for dgam
     std::vector<bool> is_pi_atom = use_corrections ? detectPiSystem(atoms, hybridization, topology) : std::vector<bool>(natoms, false);
-    std::vector<bool> is_amide = use_corrections ? detectAmideNitrogens(atoms, hybridization, is_pi_atom, topology, cn) : std::vector<bool>(natoms, false);
+    std::vector<bool> is_amide = use_corrections ? detectAmideNitrogens(atoms, hybridization, is_pi_atom, topology, cn, m_dgam_pi_membership) : std::vector<bool>(natoms, false);
     // Claude Generated (February 2026): Proper amideH detection for Phase 2 chi correction
     // Reference: Fortran gfnff_ini.f90:717 uses amideH() function from gfnff_ini2.f90:1575
     // Requires: H with 1 neighbor, that neighbor is amide N, amide N has exactly 1 sp3 C
@@ -3910,7 +3944,7 @@ Vector EEQSolver::calculateFinalCharges(
         : std::vector<bool>(natoms, false);
     std::vector<bool> is_amide_h = use_corrections ? detectAmideHydrogens(atoms, hybridization, is_amide_for_h, topology) : std::vector<bool>(natoms, false);
 
-    Vector dgam = use_corrections ? calculateDgam(atoms, topology_charges, hybridization, is_pi_atom, is_amide) : Vector::Zero(natoms);
+    Vector dgam = use_corrections ? calculateDgam(atoms, topology_charges, hybridization, is_pi_atom, is_amide, topology) : Vector::Zero(natoms);
 
     // DEBUG: Print topology charges used for dgam
     if (m_verbosity >= 3) {
@@ -3968,6 +4002,29 @@ Vector EEQSolver::calculateFinalCharges(
     if (m_refactor_eps > 0.0) {
         m_pending_geometry = geometry_bohr;
         m_pending_cn       = cn;
+    }
+
+    // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED B3): with a periodic cell and coulomb_ewald the
+    // Coulomb block is the Ewald matrix; no distance buffer, no tile build, no matrix cache (own function).
+    if (m_ewald) {
+        if (m_reaction_field)
+            throw std::runtime_error("EEQSolver: the periodic (Ewald) EEQ cannot be combined with an implicit-solvation reaction field");
+        if (m_config.get<bool>("use_iterative_refinement", false))
+            throw std::runtime_error("EEQSolver: use_iterative_refinement is not available with the periodic (Ewald) EEQ");
+        Vector alpha_corrected(natoms);
+        if (alpeeq.has_value() && alpeeq->size() == natoms) {
+            alpha_corrected = *alpeeq;
+        } else {
+            for (int i = 0; i < natoms; ++i) {   // same fallback as the non-periodic loop below (base alpha^2)
+                const int z_i = atoms[i];
+                double alpha_base = (z_i >= 1 && z_i <= 86) ? alpha_eeq[z_i - 1] : 0.903430;
+                if (z_i == 6) alpha_base = 0.906988;
+                else if (z_i == 8) alpha_base = 0.915779;
+                alpha_corrected(i) = alpha_base * alpha_base;
+            }
+        }
+        return calculateFinalChargesPeriodic(atoms, geometry_bohr, total_charge, topology_charges, cn, topology,
+            chi_corrected, gam_corrected, alpha_corrected, is_amide_h, pool, num_threads);
     }
 
     // Claude Generated (Mar 2026): Pre-allocated distance buffer — avoids 13 MB alloc per step (N=1280)
@@ -4818,30 +4875,10 @@ Vector EEQSolver::calculateDxi(
 {
     // Claude Generated (December 2025, Session 13): FULL dxi calculation
     // Reference: XTB gfnff_ini.f90:358-403
-    // Phase 2.5-2.7: Added pi-system detection and neighbor EN averaging
+    // Phase 2.5-2.7: Added pi-system detection (the unused neighbor EN average and its table were removed Nov 2026)
 
     const int natoms = atoms.size();
     Vector dxi = Vector::Zero(natoms);
-
-    // Pauling electronegativities for neighbor averaging (indices 0-86)
-    // Reference: Standard Pauling scale
-    static const std::array<double, 87> pauling_en = {
-        0.0,  // 0: dummy
-        2.20, 0.0,  // 1-2: H, He
-        0.98, 1.57, 2.04, 2.55, 3.04, 3.44, 3.98, 0.0,  // 3-10: Li-Ne
-        0.93, 1.31, 1.61, 1.90, 2.19, 2.58, 3.16, 0.0,  // 11-18: Na-Ar
-        0.82, 1.00,  // 19-20: K, Ca
-        1.36, 1.54, 1.63, 1.66, 1.55, 1.83, 1.88, 1.91, 1.90, 1.65,  // 21-30: Sc-Zn
-        1.81, 2.01, 2.18, 2.55, 2.96, 3.00, 0.0,  // 31-37: Ga-Kr (Kr noble gas)
-        0.82, 0.95,  // 38-39: Rb, Sr (Note: index mismatch fixed below)
-        1.22, 1.33, 1.60, 2.16, 1.90, 2.20, 2.28, 2.20, 1.93, 1.69,  // 40-49: Y-Cd
-        1.78, 1.96, 2.05, 2.10, 2.66, 2.60, 0.0,  // 50-56: In-Xe (Xe noble gas)
-        0.79, 0.89,  // 57-58: Cs, Ba
-        1.10, 1.12, 1.13, 1.14, 1.13, 1.17, 1.20,  // 59-65: La-Eu
-        1.20, 1.20, 1.22, 1.23, 1.24, 1.25, 1.10,  // 66-72: Gd-Yb
-        1.27, 1.30, 1.50, 2.36, 1.90, 2.20, 2.20, 2.28, 2.54, 2.00,  // 73-82: Lu-Hg
-        1.62, 2.33, 2.02, 2.00  // 83-86: Tl-Rn
-    };
 
     // Estimate hybridization from CN (approximation)
     // Reference: CN-based heuristic (hyb: 1=sp, 2=sp2, 3=sp3)
@@ -4860,7 +4897,7 @@ Vector EEQSolver::calculateDxi(
     if (m_verbosity >= 3) {
         CurcumaLogger::info("\n=== Dxi Calculation (FULL - Phase 2.7) ===");
         CurcumaLogger::info("Reference: XTB gfnff_ini.f90:358-403 + pi-system + neighbor EN");
-        CurcumaLogger::info("Atom |  Z | CN  | Hyb | Pi | EN_avg | dxi_total | Components");
+        CurcumaLogger::info("Atom |  Z | CN  | Hyb | Pi | dxi_total | Components");
         CurcumaLogger::info("-----+----+-----+-----+----+--------+-----------+-----------");
     }
 
@@ -4873,7 +4910,6 @@ Vector EEQSolver::calculateDxi(
         int nh = 0;  // Number of H neighbors
         int nn = 0;  // Total number of neighbors
         int nm = 0;  // Number of metal neighbors
-        double en_avg = 0.0;  // Average neighbor electronegativity
         std::string env_desc = "";
 
         if (topology.has_value()) {
@@ -4892,19 +4928,12 @@ Vector EEQSolver::calculateDxi(
                 // chieeq that inverted their topology charge (-0.261 vs the reference
                 // +0.158) and, through fqq, cost 52 kcal/mol in the bond term.
                 if (Z_j >= 1 && Z_j <= 86) {
-                    int imetal_j = metal_type[Z_j - 1];
+                    int imetal_j = PeriodicTable::getMetalType(Z_j);
                     const int group_j = periodic_group[Z_j - 1];
                     const int nb_j = static_cast<int>(topology->neighbor_lists[j].size());
                     if (nb_j <= 4 && group_j > 3) imetal_j = 0;
                     if (imetal_j != 0) nm++;
                 }
-                // Sum electronegativities for averaging
-                if (Z_j < static_cast<int>(pauling_en.size())) {
-                    en_avg += pauling_en[Z_j];
-                }
-            }
-            if (nn > 0) {
-                en_avg /= nn;  // Average neighbor EN
             }
         }
 
@@ -5065,8 +5094,8 @@ Vector EEQSolver::calculateDxi(
             if (components.empty()) components = "none";
             std::string hyb_str = (hyb[i] == 1) ? "sp" : (hyb[i] == 2) ? "sp2" : "sp3";
             std::string pi_str = is_pi_atom[i] ? "Y" : "N";
-            CurcumaLogger::info(fmt::format("  {:2d} | {:2d} | {:3.1f} | {:3s} | {:2s} | {:6.2f} | {:+9.5f} | {}",
-                                    i, ati, cn(i), hyb_str, pi_str, en_avg, dxi_total, components));
+            CurcumaLogger::info(fmt::format("  {:2d} | {:2d} | {:3.1f} | {:3s} | {:2s} | {:+9.5f} | {}",
+                                    i, ati, cn(i), hyb_str, pi_str, dxi_total, components));
         }
     }
 
@@ -5082,7 +5111,8 @@ Vector EEQSolver::calculateDgam(
     const Vector& charges,
     const std::vector<int>& hybridization,
     const std::vector<bool>& is_pi_atom,
-    const std::vector<bool>& is_amide)
+    const std::vector<bool>& is_amide,
+    const std::optional<TopologyInput>& topology)
 {
     const int natoms = atoms.size();
     Vector dgam = Vector::Zero(natoms);
@@ -5121,8 +5151,12 @@ Vector EEQSolver::calculateDgam(
         } else if (Z == 7) {  // N
             ff = -0.13;  // Base N
             // Fortran piadr bug: piadr(i)!=0 iff i_fortran <= npiall
-            // In 0-based C++: i < npiall
-            if (i < npiall) {
+            // In 0-based C++: i < npiall. -gfnff.dgam_pi_membership true tests the atom's
+            // own pi membership instead (piadr2), which makes dgam independent of the order.
+            const bool n_is_pi = m_dgam_pi_membership
+                ? (i < static_cast<int>(is_pi_atom.size()) && is_pi_atom[i])
+                : (i < npiall);
+            if (n_is_pi) {
                 ff = -0.14;  // "pi-system" N (Fortran piadr compatibility)
             }
             if (!is_amide.empty() && i < is_amide.size() && is_amide[i]) {
@@ -5153,7 +5187,11 @@ Vector EEQSolver::calculateDgam(
         // qa*(-0.08), a 25-200 kcal/mol self-energy error found via GMTKN55
         // (DIPCS10/G21IP/ALK8 single-ion structures; Na+/Mg2+, Z>10, were unaffected).
         if (Z >= 1 && Z <= 86) {
-            int imetal_val = metal_type[Z - 1];
+            int imetal_val = PeriodicTable::getMetalType(Z);
+            // gfnff_ini.f90:234-235: Sn/Pb/Bi with CN <= 4 count as non-metals
+            if (topology.has_value() && i < static_cast<int>(topology->neighbor_lists.size())
+                && static_cast<int>(topology->neighbor_lists[i].size()) <= 4 && periodic_group[Z - 1] > 3)
+                imetal_val = 0;
             if (imetal_val == 1) ff = -0.08;   // Main group metals
             if (imetal_val == 2) ff = -0.9;    // Transition metals (XTB comment: "too large")
 
@@ -5177,8 +5215,8 @@ Vector EEQSolver::calculateDgamFull(
     const std::optional<TopologyInput>& topology)
 {
     auto is_pi = detectPiSystem(atoms, hybridization, topology);
-    auto is_amide = detectAmideNitrogens(atoms, hybridization, is_pi, topology, cn);
-    return calculateDgam(atoms, topology_charges, hybridization, is_pi, is_amide);
+    auto is_amide = detectAmideNitrogens(atoms, hybridization, is_pi, topology, cn, m_dgam_pi_membership);
+    return calculateDgam(atoms, topology_charges, hybridization, is_pi, is_amide, topology);
 }
 
 // Claude Generated (March 2026): Public interface for dxi with full environment corrections
@@ -5422,3 +5460,587 @@ std::vector<bool> EEQSolver::detectAmideHydrogens(
     return is_amide_h;
 }
 
+
+// =====================================================================================================
+// Periodic EEQ with the Ewald matrix (WP-PERIODIC-NONBONDED B3, Claude Generated Nov 2026)
+// =====================================================================================================
+//
+// Energy minimised by the Phase-2 charges (gfnff_engrad.F90 goed_gfnff, with the pair sum over all images):
+//
+//   E(q) = sum_i [ -chi_i(CN) q_i + 1/2 (gam_i + sqrt(2/pi)/sqrt(alp_i)) q_i^2 ] + E_pair(q),
+//   E_pair(q) = 1/2 sum'_{(i,j,n)} q_i q_j erf(g_ij |r_ij + n|)/|r_ij + n| = 1/2 q^T A_ew q      (ewald.h, B2)
+//
+// so the EEQ system is (A_ew + D) q + C^T lambda = chi, C q = q_frag, with D the local diagonal above and A_ew the
+// Gaussian-charge Ewald matrix (real space erfc(a r)/r - erfc(g_ij r)/r, reciprocal sum, -2a/sqrt(pi) delta_ij,
+// -pi/(a^2 V), (pi/V)(alp_i + alp_j)). The background terms of a charged cell are part of A_ew as a quadratic
+// form, 1/2 q^T [(pi/V)(alp_i + alp_j)] q = (pi Q/V) sum_i q_i alp_i: with Q fixed by the constraints the
+// linear form "chi_i -> chi_i - pi Q alp_i/V" gives the same charges (the two differ by (pi/V)(sum_j q_j alp_j)
+// times the all-ones vector, which the Lagrange multipliers absorb), and the symmetric form is what
+// EwaldSum::matrix() / potentials() already compute. Because q minimises the same E(q) the workspace evaluates
+// (FFWorkspace::calcCoulombEwald with the same EwaldSum parameters), dE/dr = dE/dr|_q (Hellmann-Feynman):
+// the fixed-charge Ewald gradient of B2 plus the chi(CN) chain rule (TERM 1b) is the full gradient, no dq/dr.
+//
+// Matrix-free product: A x = EwaldSum potentials of the "charges" x (real-space pairs and k vectors split
+// linearly over the pool, reduced in order, so the result is reproducible at a fixed thread count) plus D x.
+namespace {
+
+std::pair<int, int> periodicRange(int total, int t, int T)
+{
+    return { static_cast<int>(static_cast<long long>(total) * t / T), static_cast<int>(static_cast<long long>(total) * (t + 1) / T) };
+}
+
+/// A2/S3b (Nov 2026, Claude Generated): a device operator call failed; the periodic pcg restarts on the CPU path.
+struct EwaldDeviceFailure : std::runtime_error {
+    explicit EwaldDeviceFailure(const std::string& m) : std::runtime_error(m) {}
+};
+
+struct PeriodicEEQOperator {
+    // P1 (Nov 2026): the geometry data (pair list, kernel K_ij per pair, phase table) live in an
+    // EwaldGeometryCache built once per geometry and shared with the workspace Coulomb; apply() is a gather over
+    // the stored kernel plus the reciprocal pass, no transcendental function per iteration.
+    const curcuma::ewald::EwaldSum& ew;
+    const curcuma::ewald::EwaldGeometryCache& cache;
+    const Vector& alp;                            ///< alpeeq_i (Bohr^2)
+    Vector diag_local;                            ///< gam_i + sqrt(2/pi)/sqrt(alp_i)
+    CxxThreadPool* pool;
+    int T;
+    int N;
+    mutable std::vector<double> t_real, t_recip;  // P1 profile, per worker CPU time
+    mutable double apply_wall = 0.0;
+    mutable int applies = 0;
+
+    /// A2/S3b (Nov 2026): when set, the real-space and reciprocal potentials come from the device (prepared by the
+    /// caller for this geometry); self, background and diag_local stay here. nullptr = the CPU gathers below.
+    curcuma::ewald::EwaldDeviceOps* dev = nullptr;
+
+    PeriodicEEQOperator(const curcuma::ewald::EwaldSum& e, const curcuma::ewald::EwaldGeometryCache& c, const Vector& alp_in,
+        const Vector& diag_in, CxxThreadPool* p, int threads, curcuma::ewald::EwaldDeviceOps* device = nullptr)
+        : ew(e), cache(c), alp(alp_in), diag_local(diag_in), pool(p), N(static_cast<int>(alp_in.size())), dev(device)
+    {
+        T = (p && threads > 1) ? threads : 1;
+        t_real.assign(T, 0.0);
+        t_recip.assign(T, 0.0);
+    }
+
+    /// A x, with A = Ewald matrix of the Gaussian charges + diag_local
+    Vector apply(const Vector& x) const
+    {
+        if (dev) {
+            const auto tw = std::chrono::steady_clock::now();
+            Eigen::VectorXd y(N);
+            if (!dev->potentials(x, y))
+                throw EwaldDeviceFailure(dev->lastError());
+            curcuma::ewald::EwaldResult tail;
+            tail.potentials = Vector::Zero(N);
+            ew.selfAndBackground(x, &alp, true, tail);
+            Vector out = y;
+            out += tail.potentials;
+            out += diag_local.cwiseProduct(x);
+            apply_wall += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
+            ++applies;
+            return out;
+        }
+        std::vector<curcuma::ewald::EwaldResult> acc(T);
+        const auto tw = std::chrono::steady_clock::now();
+        auto worker = [&](int t) {
+            acc[t].potentials = Vector::Zero(N);
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto [b, e] = periodicRange(static_cast<int>(cache.pairs.size()), t, T);
+            ew.realSpaceRangeCached(cache, x, b, e, false, true, acc[t]);
+            const auto t1 = std::chrono::steady_clock::now();
+            const auto [kb, ke] = periodicRange(ew.numberOfKVectors(), t, T);
+            ew.reciprocalRange(cache.table, x, kb, ke, false, true, acc[t]);
+            const auto t2 = std::chrono::steady_clock::now();
+            t_real[t] += std::chrono::duration<double, std::milli>(t1 - t0).count();
+            t_recip[t] += std::chrono::duration<double, std::milli>(t2 - t1).count();
+        };
+        if (T > 1) {
+            std::vector<std::future<void>> futures;
+            futures.reserve(T - 1);
+            for (int t = 1; t < T; ++t)
+                futures.push_back(pool->enqueue(worker, t));
+            worker(0);
+            for (auto& f : futures)
+                f.get();
+        } else {
+            worker(0);
+        }
+        Vector y = acc[0].potentials;
+        for (int t = 1; t < T; ++t)
+            y += acc[t].potentials;
+        curcuma::ewald::EwaldResult tail;
+        tail.potentials = Vector::Zero(N);
+        ew.selfAndBackground(x, &alp, true, tail);
+        y += tail.potentials;
+        y += diag_local.cwiseProduct(x);
+        apply_wall += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
+        ++applies;
+        return y;
+    }
+
+    Vector diagonal() const { return ew.diagonal(N, &alp) + diag_local; }
+};
+
+/*! \brief Block preconditioner of the periodic EEQ (P1, Claude Generated Nov 2026)
+ *
+ * M = block diagonal, one block per fragment (fragments above `max_block` atoms are cut into consecutive chunks of
+ * their atom list). Block entries are the non-periodic Gaussian EEQ matrix of the block's atoms at minimum-image
+ * distance, M_ij = erf(r/sqrt(alp_i + alp_j))/r, M_ii = gam_i + sqrt(2/pi)/sqrt(alp_i). Why this approximates the
+ * Ewald matrix: A_ew,ij = sum_n erf(g|r_ij+n|)/|r_ij+n| (regularised) = erf(g r)/r + Phi(r_ij) with Phi the smooth
+ * potential of the images and of the background, Phi(r) = Phi(0) + O(r^2/L^2) for r << L, and the diagonal carries
+ * the same constant Phi(0). A constant c 1 1^T inside a fragment block vanishes on the constraint space
+ * (sum_{i in f} v_i = 0), so for whole-fragment blocks M differs from the corresponding block of A only by
+ * O(r^2/L^2) terms. Blocks that are not positive definite (LLT fails) fall back to Jacobi with the exact diagonal.
+ * The constraint preconditioner of the CG, z = M^-1 r - M^-1 C^T (C M^-1 C^T)^-1 C M^-1 r, needs u = M^-1 1_f per
+ * fragment; since every block lies inside one fragment, C M^-1 C^T is diagonal (s_f = sum_{i in f} u_i).
+ * mode "jacobi" gives the B3 preconditioner (exact diagonal of A), bitwise.
+ */
+struct PeriodicBlockPreconditioner {
+    std::vector<int> block_start;   ///< offsets into atoms_of_block, size nblocks + 1
+    std::vector<int> atoms_of_block;
+    std::vector<int> inv_offset;    ///< offset of each block's inverse in inv
+    std::vector<double> inv;        ///< row-major b x b inverses
+    Vector u;                       ///< M^-1 1 restricted to each fragment
+    std::vector<double> sM;         ///< s_f = sum_{i in f} u_i
+    int jacobi_blocks = 0;          ///< blocks that fell back to the diagonal
+
+    PeriodicBlockPreconditioner(const std::string& mode, int max_block, const Matrix& geometry_bohr, const PBCUtils::OrthoCell& cell,
+        const Vector& alp, const Vector& diag_local, const Vector& diag_exact, const std::vector<int>& atom_frag, int nfrag)
+    {
+        const int N = static_cast<int>(alp.size());
+        // atoms grouped by fragment in index order, then cut into chunks
+        std::vector<std::vector<int>> frag_atoms(nfrag);
+        std::vector<int> lone;  // atoms without a fragment: own 1x1 block
+        for (int i = 0; i < N; ++i) {
+            if (atom_frag[i] >= 0)
+                frag_atoms[atom_frag[i]].push_back(i);
+            else
+                lone.push_back(i);
+        }
+        const int B = (mode == "jacobi") ? 1 : std::max(1, max_block);
+        block_start.push_back(0);
+        auto addBlock = [&](const std::vector<int>& list, size_t b, size_t e) {
+            for (size_t k = b; k < e; ++k)
+                atoms_of_block.push_back(list[k]);
+            block_start.push_back(static_cast<int>(atoms_of_block.size()));
+        };
+        for (const auto& list : frag_atoms) {
+            // equal chunks of at most B atoms
+            const size_t n = list.size();
+            if (n == 0)
+                continue;
+            const size_t nchunks = (n + B - 1) / B;
+            for (size_t c = 0; c < nchunks; ++c)
+                addBlock(list, n * c / nchunks, n * (c + 1) / nchunks);
+        }
+        for (int i : lone)
+            addBlock(std::vector<int>{ i }, 0, 1);
+
+        const int nb = static_cast<int>(block_start.size()) - 1;
+        inv_offset.resize(nb);
+        size_t total = 0;
+        for (int b = 0; b < nb; ++b) {
+            inv_offset[b] = static_cast<int>(total);
+            const size_t m = block_start[b + 1] - block_start[b];
+            total += m * m;
+        }
+        inv.assign(total, 0.0);
+        for (int b = 0; b < nb; ++b) {
+            const int m = block_start[b + 1] - block_start[b];
+            const int* at = &atoms_of_block[block_start[b]];
+            double* Binv = &inv[inv_offset[b]];
+            if (m == 1) {
+                Binv[0] = 1.0 / diag_exact(at[0]);
+                continue;
+            }
+            Eigen::MatrixXd Mb(m, m);
+            for (int a = 0; a < m; ++a) {
+                Mb(a, a) = diag_local(at[a]);
+                for (int c = 0; c < a; ++c) {
+                    const int i = at[a], j = at[c];
+                    double dx = geometry_bohr(j, 0) - geometry_bohr(i, 0), dy = geometry_bohr(j, 1) - geometry_bohr(i, 1),
+                           dz = geometry_bohr(j, 2) - geometry_bohr(i, 2);
+                    PBCUtils::applyMinimumImageOrtho(cell, dx, dy, dz);
+                    const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    Mb(a, c) = Mb(c, a) = std::erf(r / std::sqrt(alp(i) + alp(j))) / r;
+                }
+            }
+            Eigen::LLT<Eigen::MatrixXd> llt(Mb);
+            if (llt.info() != Eigen::Success) {
+                ++jacobi_blocks;
+                for (int a = 0; a < m; ++a)
+                    for (int c = 0; c < m; ++c)
+                        Binv[a * m + c] = (a == c) ? 1.0 / diag_exact(at[a]) : 0.0;
+                continue;
+            }
+            const Eigen::MatrixXd Mi = llt.solve(Eigen::MatrixXd::Identity(m, m));
+            for (int a = 0; a < m; ++a)
+                for (int c = 0; c < m; ++c)
+                    Binv[a * m + c] = 0.5 * (Mi(a, c) + Mi(c, a));
+        }
+        u = applyInverse(Vector::Ones(N));
+        sM.assign(nfrag, 0.0);
+        for (int i = 0; i < N; ++i)
+            if (atom_frag[i] >= 0)
+                sM[atom_frag[i]] += u(i);
+    }
+
+    /// M^-1 r (block by block)
+    Vector applyInverse(const Vector& r) const
+    {
+        Vector z(r.size());
+        const int nb = static_cast<int>(block_start.size()) - 1;
+        for (int b = 0; b < nb; ++b) {
+            const int m = block_start[b + 1] - block_start[b];
+            const int* at = &atoms_of_block[block_start[b]];
+            const double* Binv = &inv[inv_offset[b]];
+            for (int a = 0; a < m; ++a) {
+                double v = 0.0;
+                for (int c = 0; c < m; ++c)
+                    v += Binv[a * m + c] * r(at[c]);
+                z(at[a]) = v;
+            }
+        }
+        return z;
+    }
+};
+
+} // namespace
+
+void EEQSolver::setPeriodicEwald(const PBCUtils::OrthoCell& cell, const curcuma::ewald::EwaldParameters& p, int dense_max_atoms)
+{
+    m_ewald = std::make_unique<curcuma::ewald::EwaldSum>(cell, p);  // throws for r_cut > L_min/2
+    m_ewald_cell = cell;
+    m_ewald_dense_max = dense_max_atoms;
+    m_periodic_last_q.resize(0);
+    m_periodic_q_hist.clear();
+    if (m_ewald_cache)
+        m_ewald_cache->valid = false;  // P1: new parameters, new kernel values
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2)
+void EEQSolver::updatePeriodicCell(const PBCUtils::OrthoCell& cell)
+{
+    if (!m_ewald)
+        throw std::runtime_error("EEQSolver::updatePeriodicCell: no periodic Ewald matrix set (setPeriodicEwald)");
+    m_ewald = std::make_unique<curcuma::ewald::EwaldSum>(cell, m_ewald->parameters());  // throws for r_cut > L_min/2
+    m_ewald_cell = cell;
+    if (m_ewald_cache)
+        m_ewald_cache->valid = false;  // P1: the pair list, kernel and phase table belong to the old lattice
+}
+
+Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, const Matrix& geometry_bohr, int total_charge,
+    const Vector& topology_charges, const Vector& cn, const std::optional<TopologyInput>& topology,
+    const Vector& chi_corrected, const Vector& gam_corrected, const Vector& alpha_corrected,
+    const std::vector<bool>& is_amide_h, CxxThreadPool* pool, int num_threads)
+{
+    const int natoms = static_cast<int>(atoms.size());
+    const double TSQRT2PI = 0.797884560802866;  // sqrt(2/pi)
+    const int nfrag = topology.has_value() ? topology->nfrag : 1;
+    const auto t_start = std::chrono::high_resolution_clock::now();
+
+    // Right-hand side (as the non-periodic path): x_i = chieeq_i + cnf_i sqrt(CN_i), amide H shift -0.02
+    Vector rhs(natoms);
+    for (int i = 0; i < natoms; ++i) {
+        const EEQParameters params_i = getParameters(atoms[i], cn(i));
+        double chi = chi_corrected(i);
+        if (atoms[i] == 1 && is_amide_h[i])
+            chi -= 0.02;
+        rhs(i) = chi + params_i.cnf * std::sqrt(cn(i));
+    }
+    // Fragment membership and target charges (as the non-periodic path)
+    std::vector<int> atom_frag(natoms, -1);
+    std::vector<double> nfrag_atoms(nfrag, 0.0), qfrag(nfrag, 0.0);
+    for (int j = 0; j < natoms; ++j) {
+        int f = -1;
+        if (topology.has_value() && j < static_cast<int>(topology->fraglist.size()))
+            f = topology->fraglist[j] - 1;
+        else if (nfrag > 0)
+            f = 0;
+        if (f < 0 || f >= nfrag) f = -1;
+        atom_frag[j] = f;
+        if (f >= 0) nfrag_atoms[f] += 1.0;
+    }
+    for (int f = 0; f < nfrag; ++f)
+        qfrag[f] = (topology.has_value() && f < static_cast<int>(topology->qfrag.size())) ? topology->qfrag[f]
+                                                                                         : (f == 0 ? static_cast<double>(total_charge) : 0.0);
+    Vector diag_local(natoms);
+    for (int i = 0; i < natoms; ++i)
+        diag_local(i) = gam_corrected(i) + TSQRT2PI / std::sqrt(alpha_corrected(i));
+
+    // Which path: dense direct solve (cholesky, lu, ldlt; auto below dense_max) or matrix-free CG (pcg; auto above).
+    EEQSolveMethod method = m_solve_method;
+    if (method == EEQSolveMethod::Auto)
+        method = (natoms <= m_ewald_dense_max) ? EEQSolveMethod::SchurCholesky : EEQSolveMethod::PCG;
+    if (method == EEQSolveMethod::ProjectedPCG) {
+        if (!m_periodic_ppcg_warned && CurcumaLogger::get_verbosity() >= 1)
+            CurcumaLogger::warn("EEQ solver ppcg (local-inverse preconditioner) has no periodic Ewald matrix; using the matrix-free pcg instead");
+        m_periodic_ppcg_warned = true;
+        method = EEQSolveMethod::PCG;
+    }
+    if (method == EEQSolveMethod::Batched)
+        throw std::runtime_error("EEQ solver 'batched' drops the inter-fragment Coulomb and is not available with a periodic cell; use auto, cholesky, lu, ldlt or pcg");
+    for (int f = 0; f < nfrag; ++f)
+        if (nfrag_atoms[f] == 0.0 && method == EEQSolveMethod::PCG)
+            throw std::runtime_error(fmt::format("EEQ periodic pcg: fragment {} has no atoms", f + 1));
+
+    const int T = (pool && num_threads > 1) ? num_threads : 1;
+    Vector new_charges;
+    m_periodic_iters = 0;
+
+    if (method == EEQSolveMethod::PCG) {
+        // ---- matrix-free projected conjugate gradient on the constraint null space ----
+        m_periodic_path = "matrix-free pcg";
+        // A2/S3b (Nov 2026): with a device back end (CUDA hybrid) the pair list, kernel and phase table live on the
+        // device and every operator call runs there; the CG itself (start vector, preconditioner, projection, scalars,
+        // stopping rule) is this code in both cases. A device failure restarts the solve on the CPU path, counted.
+        bool use_device = m_ewald_device != nullptr;
+        double setup_ms = 0.0;
+        const auto t_setup = std::chrono::steady_clock::now();
+        if (use_device && !m_ewald_device->prepare(*m_ewald, geometry_bohr, alpha_corrected)) {
+            curcuma::reportGpuFallback("gfnff_periodic_ewald_device", "EEQ operator set-up: " + m_ewald_device->lastError());
+            use_device = false;
+        }
+        auto buildHostCache = [&]() {
+            // P1 (Nov 2026): geometry data once per geometry, shared with the workspace Coulomb of the same step
+            if (!m_ewald_cache)
+                m_ewald_cache = std::make_shared<curcuma::ewald::EwaldGeometryCache>();
+            auto run = [pool](int nt, const std::function<void(int)>& f) {
+                std::vector<std::future<void>> futures;
+                futures.reserve(nt - 1);
+                for (int t = 1; t < nt; ++t)
+                    futures.push_back(pool->enqueue([&f, t]() { f(t); }));
+                f(0);
+                for (auto& fu : futures)
+                    fu.get();
+            };
+            const Eigen::MatrixXd pos = geometry_bohr;
+            m_ewald->buildGeometryCache(pos, &alpha_corrected, *m_ewald_cache, m_ewald_kernel_cap, T,
+                T > 1 ? curcuma::ewald::EwaldParallelFor(run) : curcuma::ewald::EwaldParallelFor());
+        };
+        if (!use_device)
+            buildHostCache();
+        setup_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_setup).count();
+        static const curcuma::ewald::EwaldGeometryCache empty_cache;
+        const auto t_pc = std::chrono::steady_clock::now();
+        const Vector diag_exact = m_ewald->diagonal(natoms, &alpha_corrected) + diag_local;
+        const PeriodicBlockPreconditioner pc(m_ewald_precond, m_ewald_precond_block, geometry_bohr, m_ewald_cell,
+            alpha_corrected, diag_local, diag_exact, atom_frag, nfrag);
+        double precond_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pc).count();
+        // P v = v - sum_f (1_f . v / n_f) 1_f: orthogonal projection onto {C v = 0}
+        auto project = [&](Vector& v) {
+            std::vector<double> s(nfrag, 0.0);
+            for (int i = 0; i < natoms; ++i)
+                if (atom_frag[i] >= 0) s[atom_frag[i]] += v(i);
+            for (int i = 0; i < natoms; ++i)
+                if (atom_frag[i] >= 0) v(i) -= s[atom_frag[i]] / nfrag_atoms[atom_frag[i]];
+        };
+        // Constraint preconditioner z = M^-1 r - M^-1 C^T (C M^-1 C^T)^-1 C M^-1 r (C z = 0 exactly);
+        // M block diagonal inside fragments (PeriodicBlockPreconditioner), u = M^-1 1
+        auto precondition = [&](const Vector& r) {
+            const auto tp = std::chrono::steady_clock::now();
+            Vector z = pc.applyInverse(r);
+            std::vector<double> s(nfrag, 0.0);
+            for (int i = 0; i < natoms; ++i)
+                if (atom_frag[i] >= 0) s[atom_frag[i]] += z(i);
+            for (int i = 0; i < natoms; ++i)
+                if (atom_frag[i] >= 0) z(i) -= pc.u(i) * s[atom_frag[i]] / pc.sM[atom_frag[i]];
+            precond_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp).count();
+            return z;
+        };
+        // Start vector: the previous charges when they belong to this system (P1: or their extrapolation over the
+        // last steps, eeq_extrapolation aspc | gauss, weights summing to 1), else uniform per fragment; in every
+        // case the constraints are enforced exactly before the iteration starts.
+        Vector q0 = (m_periodic_last_q.size() == natoms) ? m_periodic_last_q : Vector::Zero(natoms);
+        if (m_ewald_extrapolation != "none" && static_cast<int>(m_periodic_q_hist.size()) >= 2) {
+            const Eigen::VectorXd w = curcuma::extrapolation::weights(m_ewald_extrapolation, m_ewald_extrap_order,
+                static_cast<int>(m_periodic_q_hist.size()));
+            if (w.size() >= 2) {
+                Vector qe = Vector::Zero(natoms);
+                for (int j = 0; j < w.size(); ++j)
+                    qe += w(j) * m_periodic_q_hist[j];
+                if (qe.allFinite())
+                    q0 = qe;
+            }
+        }
+        {
+            std::vector<double> s(nfrag, 0.0);
+            for (int i = 0; i < natoms; ++i)
+                if (atom_frag[i] >= 0) s[atom_frag[i]] += q0(i);
+            for (int i = 0; i < natoms; ++i)
+                if (atom_frag[i] >= 0) q0(i) += (qfrag[atom_frag[i]] - s[atom_frag[i]]) / nfrag_atoms[atom_frag[i]];
+        }
+        const double tol = m_ewald_tol * (rhs.norm() + 1.0);  // P1: own tolerance (eeq_ewald_tol)
+        bool converged = false, breakdown = false;
+        int it = 0;
+        Vector q, r;
+        std::unique_ptr<PeriodicEEQOperator> op_ptr;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            op_ptr = std::make_unique<PeriodicEEQOperator>(*m_ewald, use_device ? empty_cache : *m_ewald_cache,
+                alpha_corrected, diag_local, pool, T, use_device ? m_ewald_device : nullptr);
+            const PeriodicEEQOperator& op = *op_ptr;
+            try {
+                q = q0;
+                r = rhs - op.apply(q);
+                project(r);
+                Vector z = precondition(r);
+                Vector p = z;
+                double rz = r.dot(z);
+                converged = breakdown = false;
+                it = 0;
+                for (; it < m_ppcg_max_iter; ++it) {
+                    if (r.norm() <= tol) { converged = true; break; }
+                    Vector Ap = op.apply(p);
+                    const double pAp = p.dot(Ap);
+                    if (!(pAp > 0.0)) { breakdown = true; break; }
+                    const double a = rz / pAp;
+                    q += a * p;
+                    r -= a * Ap;
+                    project(r);
+                    z = precondition(r);
+                    const double rz_new = r.dot(z);
+                    if (!(rz_new > 0.0) && r.norm() > tol) { breakdown = true; break; }
+                    p = z + (rz_new / rz) * p;
+                    rz = rz_new;
+                }
+                break;
+            } catch (const EwaldDeviceFailure& e) {
+                if (!use_device)
+                    throw;
+                curcuma::reportGpuFallback("gfnff_periodic_ewald_device", std::string("EEQ operator call: ") + e.what());
+                use_device = false;
+                const auto t_re = std::chrono::steady_clock::now();
+                buildHostCache();
+                setup_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_re).count();
+            }
+        }
+        m_periodic_last_on_device = use_device;
+        const PeriodicEEQOperator& op = *op_ptr;
+        if (r.norm() <= tol) converged = true;
+        m_periodic_iters = it;
+        m_periodic_profile = PeriodicSolveProfile();
+        m_periodic_profile.setup_ms = setup_ms;
+        m_periodic_profile.precond_ms = precond_ms;
+        for (double v : op.t_real) m_periodic_profile.real_cpu_ms += v;
+        for (double v : op.t_recip) m_periodic_profile.recip_cpu_ms += v;
+        m_periodic_profile.apply_wall_ms = op.apply_wall;
+        m_periodic_profile.applies = op.applies;
+        if (!converged) {
+            const std::string why = breakdown ? "breakdown (A not positive definite on the constraint space)" : "no convergence";
+            if (natoms <= 4 * m_ewald_dense_max) {
+                CurcumaLogger::warn(fmt::format("EEQ periodic pcg: {} after {} iterations (|r| {:.2e}, tol {:.2e}); using the dense cholesky solve for this step",
+                    why, it, r.norm(), tol));
+                method = EEQSolveMethod::SchurCholesky;
+            } else {
+                throw std::runtime_error(fmt::format("EEQ periodic pcg: {} after {} iterations (|r| {:.2e}, tol {:.2e})", why, it, r.norm(), tol));
+            }
+        } else {
+            new_charges = q;
+            if (CurcumaLogger::get_verbosity() >= 1)
+                reportSolverLine(fmt::format("EEQ solver (final charges): pcg{} [{}, periodic Ewald matrix-free, {} iterations], N={}, nfrag={}",
+                    m_solve_method == EEQSolveMethod::Auto ? " (auto)" : "", use_device ? "CPU CG, device operator" : "CPU", it, natoms, nfrag));
+        }
+    }
+
+    if (method != EEQSolveMethod::PCG) {
+        // ---- dense Ewald matrix, direct solve through dispatchSolve (cholesky / lu / ldlt) ----
+        m_periodic_path = std::string("dense ") + methodName(method);
+        ensurePhase2Buffers(natoms, nfrag);
+        Matrix& A = m_phase2_A;
+        Vector& x = m_phase2_rhs;
+        {
+            curcuma::ScopedBlasThreads _blas_threads(T);
+            A.topLeftCorner(natoms, natoms) = m_ewald->matrix(geometry_bohr, &alpha_corrected);
+        }
+        A.diagonal().head(natoms) += diag_local;
+        if (nfrag > 0) {
+            A.bottomRows(nfrag).setZero();
+            A.rightCols(nfrag).setZero();
+        }
+        for (int j = 0; j < natoms; ++j)
+            if (atom_frag[j] >= 0) {
+                A(natoms + atom_frag[j], j) = 1.0;
+                A(j, natoms + atom_frag[j]) = 1.0;
+            }
+        x.head(natoms) = rhs;
+        for (int f = 0; f < nfrag; ++f)
+            x(natoms + f) = qfrag[f];
+        curcuma::ScopedBlasThreads _blas_threads(T);
+        m_method_override = method;
+        m_solver_line_suffix = ", periodic Ewald dense";
+        m_ppcg_geometry = &geometry_bohr;
+        m_ppcg_atom_frag = &atom_frag;
+        m_ppcg_pool = pool;
+        m_ppcg_threads = T;
+        try {
+            new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "final charges");
+        } catch (...) {
+            m_method_override.reset();
+            m_solver_line_suffix.clear();
+            m_ppcg_geometry = nullptr;
+            m_ppcg_atom_frag = nullptr;
+            m_ppcg_pool = nullptr;
+            throw;
+        }
+        m_method_override.reset();
+        m_solver_line_suffix.clear();
+        m_ppcg_geometry = nullptr;
+        m_ppcg_atom_frag = nullptr;
+        m_ppcg_pool = nullptr;
+    }
+    m_periodic_solve_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t_start).count();
+
+    if (new_charges.size() != natoms || !new_charges.allFinite()) {
+        if (isValidChargeCache(m_last_successful_charges, natoms, total_charge)) {
+            CurcumaLogger::warn(fmt::format("EEQ Phase 2 (periodic): solve failed for N={}, using last successful charges as fallback", natoms));
+            return m_last_successful_charges;
+        }
+        CurcumaLogger::warn(fmt::format("EEQ Phase 2 (periodic): solve failed for N={}, no valid prior charges - using Phase 1 topology charges", natoms));
+        m_phase2_historically_implausible = true;
+        m_phase2_implausible_natoms = natoms;
+        return topology_charges;
+    }
+
+    // Plausibility (as the non-periodic path): max |q| against Phase 1. The Coulomb-energy ratio test of
+    // the non-periodic path needs q^T A q of both charge sets; with the periodic operator that is two more
+    // products, done only at verbosity >= 2 where the value is printed.
+    const double max_q_p2 = new_charges.cwiseAbs().maxCoeff();
+    const double max_q_p1 = topology_charges.cwiseAbs().maxCoeff();
+    if (max_q_p2 > std::max(10.0, 5.0 * max_q_p1)) {
+        CurcumaLogger::warn(fmt::format("EEQ Phase 2 (periodic): implausible charges (max |q| = {:.2f}, Phase 1 max = {:.2f}), using Phase 1",
+            max_q_p2, max_q_p1));
+        m_phase2_historically_implausible = true;
+        m_phase2_implausible_natoms = natoms;
+        return topology_charges;
+    }
+    if (CurcumaLogger::get_verbosity() >= 2) {
+        Vector Aq;
+        if (method == EEQSolveMethod::PCG) {
+            static const curcuma::ewald::EwaldGeometryCache empty_cache;
+            const PeriodicEEQOperator op(*m_ewald, m_periodic_last_on_device ? empty_cache : *m_ewald_cache, alpha_corrected,
+                diag_local, pool, T, m_periodic_last_on_device ? m_ewald_device : nullptr);
+            try {
+                Aq = op.apply(new_charges);
+            } catch (const EwaldDeviceFailure&) {
+                Aq = Vector::Zero(natoms);  // diagnostic print only; the charges are already accepted
+            }
+        } else {
+            Aq = m_phase2_A.topLeftCorner(natoms, natoms) * new_charges;
+        }
+        CurcumaLogger::info(fmt::format("[EEQ] Phase 2 (periodic, {}): E_EEQ = {:+.10f} Eh, {} ms, max |q| {:.4f}",
+            m_periodic_path, 0.5 * new_charges.dot(Aq) - new_charges.dot(rhs), m_periodic_solve_ms, max_q_p2));
+    }
+    m_phase2_historically_implausible = false;
+    m_last_successful_charges = new_charges;
+    m_periodic_last_q = new_charges;
+    if (m_ewald_extrapolation != "none") {  // P1: history of the warm-start extrapolation
+        if (!m_periodic_q_hist.empty() && m_periodic_q_hist.front().size() != natoms)
+            m_periodic_q_hist.clear();
+        m_periodic_q_hist.push_front(new_charges);
+        const int maxlen = (m_ewald_extrapolation == "aspc") ? std::max(m_ewald_extrap_order + 2, 2)
+                                                              : std::min(2 * m_ewald_extrap_order + 2, 10);
+        while (static_cast<int>(m_periodic_q_hist.size()) > maxlen)
+            m_periodic_q_hist.pop_back();
+    }
+    return new_charges;
+}

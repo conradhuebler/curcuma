@@ -356,18 +356,25 @@ carries the spread (curcuma default, spread = max − min over the four orders):
 |---|---|---:|---:|---|
 | charged | Coulomb | 89 | 237 | net charge goes to the fragment that contains atom 1 (Known Issue #13: the both-placements trial is dead code in the reference) |
 | charged | bond | 5 | 64 | not traced |
-| neutral | Coulomb | 492 | 1.3 | not traced; most likely the index-cutoff `piadr` in the dgam amide rule (Known Issue #11), unverified |
-| neutral | inversion | 106 | 9.9 | not traced; the out-of-plane term is evaluated for one neighbour ordering per centre, not symmetrised (hypothesis) |
+| neutral | Coulomb | 492 | 1.3 | nitrogen dgam tests the compact pi list `piadr(i)` (index cutoff), pprcht and xtb; verified on caffeine/complex (Nov 2026), switch `dgam_pi_membership` |
+| neutral | inversion | 106 | 9.9 | pprcht's `ssort` stops early, so the distance sort of the three neighbours fails for some orders; xtb's sort is correct; **fixed by default since Nov 24, 2026** (`inversion_sort_xtb` true, `false` = pprcht) |
 | neutral | bond | 2 | 19.6 | MB16-43 only, not traced |
 
 Examples: `ICONF/N3P3H12_1` 7.8, `RSE43/P25` 4.3, `BHPERI/04ts` 2.4 kcal/mol, all inversion.
 **What a fix needs**: each mechanism has to be made order-independent, and for most of them the
 choice of the invariant value is not free — symmetrising the inversion term or placing the
 charge by a physical rule changes energies in the ORIGINAL order too, i.e. against what the
-parameters were fitted on. That needs an external verdict (r²SCAN-3c on the affected
+parameters were fitted on. Nov 2026: mechanisms, source comparison and the two opt-in switches in
+[GFNFF_ORDER_DEPENDENCE.md](GFNFF_ORDER_DEPENDENCE.md). That needs an external verdict (r²SCAN-3c on the affected
 structures) before it can become a default. The charge placement is the largest and the
 clearest: which fragment carries an ion's charge must follow the chemistry, not the input
-file. Status: **open, measured, mechanisms partly identified.**
+file. **Nov 24, 2026 (operator decision)**: `inversion_sort_xtb` defaults to true (xtb; the pprcht
+`ssort` is a method error of the reference implementation, Known Issue #34 d); verdict: GMTKN55 MAD
+-0.022 kcal/mol (95 % interval -0.058 .. +0.005, n = 1505 reactions), r2SCAN-3c at the GFN-FF optima
+-1.44 +- 0.79 kcal/mol (n = 16, carried by 3 structures), no energy jumps at distance ties
+([GFNFF_ORDER_DEPENDENCE.md](GFNFF_ORDER_DEPENDENCE.md)). `dgam_pi_membership` stays false (both
+references, no measurable accuracy effect). Status: **inversion part closed; neutral Coulomb (dgam),
+charged multi-fragment Coulomb and the MB16-43 / WATER27 bond spreads open.**
 
 ### 13. Three-body (ATM) dispersion is absent from GFN-FF
 GFN-FF's dispersion is pairwise (`gfnff_gdisp0.f90` `d3_gradient`); D4 proper carries an
@@ -458,6 +465,117 @@ GFN2-xTB or higher for the target reactions. The current target is ammonia synth
 Until such a set exists, the react mode demonstrates machinery rather than energetics, and
 the documentation says so in those words. Producing that set is the prerequisite for every
 entry above, because none of them can be shown to have improved anything without it.
+
+## Diagnostic switches (no deviation by default)
+
+### 19. `hb_scale` (diagnostic switch)
+
+`-gfnff.hb_scale s` (PARAM, default 1.0 = reference; added Nov 8, 2026, 🤖 AI-generated, ⚙️ machine-tested) multiplies the
+hydrogen-bond term by `s`: E_HB of all four cases and its per-case split, the HB gradient rows, the HB virial component
+and the recorded per-triple energies (`FFWorkspace::calcHydrogenBondsScaled`: the unchanged kernel runs, then its
+contribution to the partition accumulator is multiplied). **Not scaled**: the HB detection (same triples, the
+`hb_min_pair_energy_eh` filter sees the unscaled E_HB), the HB-CN modulation of the X-H bond strength (`calcBonds`, part
+of the bond energy: 3.4e-4 Eh in a water dimer, i.e. 0.21 kcal/mol of 'H-bond strength' that `hb_scale` does not touch),
+halogen bonds. The EEQ charges do not depend on the HB term (bitwise equal for every `s`, ctest `gfnff_hb_scale`).
+Purpose: sensitivity of the periodic water density on the H-bond strength; it is not a reparametrisation.
+- `s = 1.0` runs the former kernel (no changed expression): -sp energy and `-dump_gradient` md5 bitwise on 7 structures x 1/4 threads.
+- CPU only: with `-gpu` and `s != 1` the run falls back to the CPU (counted, `-gpu_strict` stops; `createNativeGfnff`).
+  The branch is not run-tested: no plugin of ABI version 5 was built (the ABI rose to 5 with `FFWorkspace::m_hb_scale`).
+- ctest `gfnff_hb_scale`: E_HB(s) = s E_HB(1) to 1e-12 (s = 0, 0.5, 1.5, 2; dimer, 20-water cluster, sparse box, cluster
+  in a cell), other terms and charges bitwise unchanged, FD gradient (Richardson, 1e-6) and FD virial (1e-6) at s = 1.5.
+- `hb_scale 0` vs `hbond false`: equal except the bond term (the HB-CN modulation stays with `hb_scale 0`) and XB
+  (`hbond false` also drops halogen bonds).
+- Gas-phase cost (water dimer, both partners optimised with the same `s`; monomer unaffected): E_bind = -5.74 / -6.36 /
+  -6.67 / -7.14 / -7.92 / -9.50 kcal/mol for s = 0.8 / 1.0 / 1.1 / 1.25 / 1.5 / 2.0 (R_OO 2.942 -> 2.927 A). The
+  reference binding energy of the water dimer (about -5 kcal/mol, from memory) is still to be sourced.
+
+**Term-scale diagnostic switches** (Nov 9, 2026, 🤖 AI-generated, ⚙️ machine-tested; same scheme as `hb_scale`): `-gfnff.repulsion_scale s`
+(bonded and non-bonded repulsion), `-gfnff.dispersion_scale s` (D4/D3 pair term with its dC6/dCN force and, with a cell, the
+homogeneous tail: E6 and E8, its dE/dCN, `virial.disp_tail` and the `pressure_lrc` component `tail_lrc`; works without a cell too;
+ATM and BATM are **not** scaled) and `-gfnff.coulomb_scale s` (the whole electrostatic component, i.e. the functional the EEQ
+minimises: pair term or Ewald real/reciprocal, self term -q chi + q^2/2 (gam + sqrt(2/pi)/sqrt(alp)), Ewald self, background and
+Gaussian background, TERM 1b chi(CN) chain rule, their virial parts). Default 1.0 = reference; `FFWorkspace::calcTermScaled` runs
+the unchanged kernel and multiplies its accumulator contribution (energy, gradient rows, gradient component, dE/dCN, virial);
+the tail is scaled in `setDispersionTail`, the Coulomb self/background/TERM 1b in `postProcess`. Purpose: which term sets the
+first shell of the liquid (entry 20; `hb_scale` does not move the g_OO position or the coordination number).
+- EEQ charges: unchanged by `coulomb_scale` (bitwise, ctest): s E_EEQ(q) has the same constrained minimum, so the fixed-charge
+  gradient times s is still the full gradient (Hellmann-Feynman). Checked: FD of the total energy with charges solved anew at
+  s = 1.5 agrees with the analytic gradient to 1.4e-11 / 1.6e-10 / 1.1e-10 Eh/A (dimer, 20-water cluster, cluster in a cell);
+  the charge response plays no role. Refused with an implicit solvent (the charges then minimise E_coul + E_Born).
+- `s = 1.0` runs the former code (dispatch `if (s != 1.0)` before it, no changed expression): -sp energy (16 digits) and
+  `-dump_gradient` md5 identical to the V-LRC binary on 7 structures x 1/4 threads (14/14, also with the three flags given as 1.0);
+  100-step NPT MD of the 432-water box identical (restart JSON md5, trajectory coordinates and table).
+- ctest `gfnff_term_scale` (195 checks, 18 s): E_term(s) = s E_term(1) to 1e-12 (s = 0, 0.5, 1.5; dimer, 20-water cluster, cluster
+  in a cell with Ewald), dispersion pair/tail/E6/E8 and bonded/non-bonded repulsion separately, other terms and charges bitwise;
+  FD gradient (Richardson <= 1e-8 Eh/A, measured <= 1.6e-10) at s = 1.5; virial Xi_term(1.5) = 1.5 Xi_term(1) (1e-12), FD gate of
+  term and model total (1e-6, measured <= 1.6e-8), `dispersion_scale` with `pressure_lrc` true and false (tail_lrc scales, model
+  components bitwise equal). The other virial components agree to <= 2.3e-13 relative, not bitwise: the HB kernel (after the
+  scaled ones) extracts its virial from differences of the accumulated gradient rows, whose base value changes (energies and
+  gradients of the other terms stay bitwise).
+- CPU only: with `-gpu` and any factor != 1 the run falls back to the CPU (counted; `createNativeGfnff`); not run-tested (no
+  plugin of ABI 7 built). `FFWorkspace::evaluateEwaldCoulomb` (GPU hybrid seam) does not apply `coulomb_scale`.
+
+### 20. Liquid water: density +2.5 % to +2.8 %, weakly tetrahedral structure, gas-phase dimer overbound (candidate, reference values still to be sourced)
+
+Source: the water-density experiment of Nov 2026 (`/m2scratch/conrad/Projekte/2026/GFN-FF-Wasser/`, plan, criteria and all
+runs there; curcuma `feature/bulk` 1fd0ba15, 🤖 AI-generated, ⚙️ machine-tested, **not** human production tested). This is
+a **candidate** entry: the experimental and high-level reference numbers below are from memory and must be sourced before
+this counts as "reference demonstrably wrong".
+- NPT (Berendsen and C-rescale, 298 K, 1 bar, periodic boxes of 432 to 3456 H2O, Ewald, 13 matrix runs): density 1.0215 to
+  1.0247 g/cm^3 depending on the analysis window (scatter between runs 0.003), i.e. +2.5 % to +2.8 % against 0.997 (memory).
+  No run satisfies the strict equilibrium criterion K7 reliably (3 of 20 in the 40 ps window): about 1 % systematic uncertainty.
+- Structure (boxes): g_OO first maximum 2.92 A, height 2.97 (experiment about 2.8 A, 2.75 to 2.8), first minimum 3.83 to
+  3.93 A (experiment about 3.3 to 3.4 A), coordination number to the minimum 7.6 to 8.0 (about 4.5), 3.63 H-bonds per molecule
+  (criterion O...O < 3.5 A, angle < 30 deg). Reading: a denser, less tetrahedral liquid (hypothesis, not tested by an order parameter).
+- Gas phase: water dimer E_bind = -6.36 kcal/mol, R_OO = 2.938 A (reference about -5 kcal/mol and 2.91 A, memory): already
+  overbound at `hb_scale 1`. Scaling the H-bond term (entry 19) therefore worsens the gas phase for s > 1; the liquid sensitivity
+  series (s = 0.8 to 2.0) is running and will be added here.
+- Ruled out as the cause of the 2.8 %: cutoffs (D4 radii frozen per box 21 to 42 Bohr: at most 0.3 %), the HB/XB list refresh
+  interval (entry 21: +0.16 %, 1.3 sigma), box size in the first window, barostat type.
+- Droplets (no periodic boundary, soft wall): central density 1.055 to 1.08 g/cm^3, consistent with the Laplace pressure of a
+  real water droplet (700 to 1200 bar for R = 19 to 12 A, gamma = 72 mN/m from memory) on top of the box density; **not** an
+  extra defect. Pressure series of the box (P10): kappa_T(GFN-FF) = 6.3e-5 +- 0.4e-5 1/bar (water about 4.5e-5, memory), curve not smooth; Laplace inversion of the 12
+  droplet runs gives gamma = 54 +- 10 mN/m (water 72, memory; 512 and 1024 H2O: 56, equal within 1.3 %; 256 H2O: 42 +- 17; the pre-registered 20 % agreement over all three sizes is not met).
+  Do not compare droplet and box densities directly.
+
+### 21. HB/XB candidate lists make the potential-energy surface discontinuous at liquid density (candidate)
+
+NVE energy drift of 432 H2O at liquid density with the default list handling (forced rebuild every 10 calls,
+`hb_min_pair_energy_eh` 1e-9): -6.9e-4 Eh/ps (6 runs, all between -7.4e-4 and -6.4e-4); with a rebuild every call and no
+energy filter (`-hb_update_force_every 1 -hb_min_pair_energy_eh 0`): -2.6e-5 Eh/ps (4 runs, -1.25e-4 to +2.2e-5): a factor
+of about 25. The thermostat/barostat hide the sink; density (+0.16 %, 1.3 sigma) and structure did not change measurably.
+The reference also rebuilds its lists only by a displacement trigger (a known flaw: the trigger is off by sqrt(natoms),
+`shouldUpdateHBXB`), so the same discontinuity is expected there. A smooth H-bond term without a candidate-list threshold
+(or a list that is exact by construction) would remove it; the extra cost per step of the exact list is not quantified here.
+Detail: `docs/WP-PERIODIC-NONBONDED.md` D1 and the plan of the experiment folder (P7).
+
+- Liquid sensitivity (Nov 8, 2026, box of 432 H2O, NPT 298 K 1 bar, 2 runs per s, 6 runs at s = 1): density 1.003 / 1.022 / 1.031 / 1.028 / 1.066 / 1.053 g/cm^3 for
+  s = 0.8 / 1.0 / 1.1 / 1.25 / 1.5 / 2.0 (scatter between runs 0.002 to 0.005): the density **rises** with the H-bond strength (about +0.1 per unit s),
+  the direct attraction outweighs the opening of the network. First g_OO maximum height 2.79 / 2.99 / 3.07 / 3.22 / 3.38 / 3.85 (experiment
+  2.75 to 2.8, memory); its position (2.89 to 2.93 A) and the coordination number (6.6 to 7.6) hardly change. s = 0.8 gives the density
+  closest to the experiment (0.997, memory) and, in the gas phase, the dimer closest to the reference (-5.74 against about -5 kcal/mol): both point to s < 1.
+  Not tested: any other observable (WATER27, S66 H-bond subset, ion-water clusters); the HB parameters of GFN-FF were fitted
+  against broad sets, so s < 1 may cost accuracy elsewhere. Linear extrapolation of the density crosses 0.997 near s = 0.74 (an extrapolation).
+
+- Reference data test of `hb_scale` (Nov 9, 2026; GMTKN55 geometries and reference energies from the local ORCA 6 dataset files, 14 subsets, 402 reactions,
+  s = 1.1 / 1.0 / 0.9 / 0.8 / 0.7, single points on the data-set geometries; WTMAD-2 not computed, weights not in the files; `05_referenztest/` of the
+  experiment folder): controls without H-bonds (ADIM6, RG18, ACONF, DARC) are bitwise equal for every s. MAD in kcal/mol, s = 1.0 -> 0.8: WATER27 21.4 -> 25.8,
+  AHB21 10.3 -> 10.7, CARBHB12 3.30 -> 3.49, BUT14DIOL 1.15 -> 1.39, S66 0.81 -> 0.85, HEAVY28 0.77 -> 0.81, IL16 71.6 -> 71.7; better only SCONF
+  2.24 -> 1.93 and Amino20x4 1.59 -> 1.54. All sets except WATER27 pooled (n = 375): 9.634 -> 9.688. Neutral water clusters, GFN-FF-relaxed
+  (14 clusters, MAD): s = 1.0 3.85, s = 0.8 11.56, s = 1.1 2.24 (best); dimer overbound (+1.39 at s = 1, +0.77 at s = 0.8), from the trimer
+  on **underbound** (20-mers -2.5 to -13.7 at s = 1, -21.1 to -32.1 at s = 0.8; single points on the data-set geometries -24 to -33 at s = 1). Ion clusters: 10
+  of 11 with H3O+ or OH- get 1.0 to 4.5 kcal/mol worse at s = 0.8. Reading: the better liquid density and dimer at s = 0.8 are not
+  better physics but a compensation; the pattern "dimer overbound, larger clusters underbound" points to **missing cooperativity** (hypothesis,
+  not tested) rather than a wrong global H-bond strength. The liquid wants s < 1 (density, peak height), the gas-phase clusters want s > 1: a single factor cannot fix both.
+- Side finding: the default `frag_charge_model` changed since Sep 2026; H3O+(H2O)2 binding energy -42.2 kcal/mol with the default (ensemble) and +63.5 with
+  `-gfnff.frag_charge_model reference` (reproduces the magnitude of the September WATER27 run); the charged WATER27 rows of `reactions_cur_gfnff.csv` (Sep) are
+  reference-model values.
+
+- Term sensitivity of the liquid (Nov 9, 2026; box of 432 H2O, NPT 298 K 1 bar, 2 to 3 runs per setting, `repulsion_scale`, `dispersion_scale`, `coulomb_scale`): density per unit
+  scale factor -0.5 (repulsion), +0.32 (dispersion), +0.19 (Coulomb), +0.09 (H-bond, entry 19). The first g_OO maximum follows the density (2.886 / 2.945 A at repulsion 0.9 / 1.1, density
+  1.087 / 0.983), not the individual term; dispersion and Coulomb leave the position at 2.91 to 2.93 A. The coordination number to the first minimum (6.7 to 8.9) follows the density, the
+  minimum stays at 3.7 to 3.9 A (experiment 3.3 A, memory): the missing gap between first and second shell is not a matter of one energy scale. n is small, the scatter of the baseline
+  (0.012 g/cm^3 between three runs) is large, no orientational order parameter was computed: candidate evidence for missing angular (tetrahedral) coupling, not a result.
 
 ## How to add to this list
 

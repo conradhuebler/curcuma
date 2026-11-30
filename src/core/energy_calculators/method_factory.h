@@ -125,6 +125,22 @@ public:
      */
     static void applySharedScfScope(json& config, const std::string& method_name);
 
+    /**
+     * @brief True if `method` is a GFN-FF method from a GPU plugin (CUDA/ROCm/Vulkan). Claude Generated (Nov 2026).
+     * The plugin wrappers derive from ComputationalMethod directly and expose their GFNFF object through
+     * gfnffInstance(); the CPU class GFNFFComputationalMethod is the only other method that does.
+     */
+    static bool isGpuGfnffMethod(const ComputationalMethod& method);
+    /**
+     * @brief Periodic cell on a GPU GFN-FF method: warn, count the GPU fallback, return true. Claude Generated (Nov 2026).
+     * Without -gfnff.gpu_periodic true the device paths are not used with a cell (CUDA has the opt-in periodic hybrid,
+     * S1-S3/A1, docs/WP-PERIODIC-NONBONDED.md; ROCm refuses a cell in its setMolecule()), so the caller must replace
+     * the method by the CPU one before its setMolecule(). Under -gpu_strict the counted fallback ends the run (exit 3).
+     * False, with no output, without a cell, with gpu_periodic, or for any other method. Native gfn1/gfn2 with a cell
+     * on ROCm/Vulkan are handled in EnergyCalculator::setMolecule().
+     */
+    static bool periodicCellNeedsCpu(const Mol& mol, const ComputationalMethod& method);
+
     // Provider availability (compile flags + runtime probes); public so table rows can use them.
     static bool hasOrca();
     static bool hasTBLite();

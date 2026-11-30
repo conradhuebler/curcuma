@@ -268,6 +268,24 @@
    "description": "comment line: ammonia C3v, r(NH)=1.012 A, ang(HNH)=106.7 deg"
   },
   {
+   "id": "ammonium.ideal-td",
+   "class": "small",
+   "file": "small/ammonium.ideal-td.xyz",
+   "format": "xyz",
+   "formula": "H4N",
+   "natoms": 5,
+   "frames": 1,
+   "charge": 1,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 228,
+   "sha256": "8ac4abd426788d5577423141305a52a0af19dc679871166f8ec8da2fb39720e0",
+   "provenance": {
+    "kind": "constructed",
+    "description": "Ammonium cation NH4+, ideal Td with r(NH)=1.03 A (H at (+-a,+-a,+-a), a=1.03/sqrt(3)); built by hand for the native COSMO test (cli/sqm/19), not optimised"
+   }
+  },
+  {
    "id": "benzene",
    "class": "small",
    "file": "small/benzene.xyz",
@@ -781,6 +799,24 @@
     "version": "0.0.209-2-g7e38f75",
     "description": "N2, N-N 1.0983 A (experiment 1.0977 A); former test_cases/molecules/dimers/NN.xyz; method of the Curcuma run not recorded",
     "energy_eh": -5.763935
+   }
+  },
+  {
+   "id": "dioxygen.bent-triplet",
+   "class": "small",
+   "file": "small/dioxygen.bent-triplet.xyz",
+   "format": "xyz",
+   "formula": "O2",
+   "natoms": 2,
+   "frames": 1,
+   "charge": 0,
+   "spin": 2,
+   "role": "non-equilibrium",
+   "size_bytes": 95,
+   "sha256": "f5db3552b695140a1f4de7c50a4e7bbad09c2189a0f013ec0d91f922587fcf54",
+   "provenance": {
+    "kind": "constructed",
+    "description": "O2 with a deliberately tilted bond (r = 1.2506 A, not an energy minimum), so that the gradient has all three components; used by cli_sqm_16 (spin polarisation against tblite 0.8.0)"
    }
   },
   {
@@ -2091,6 +2127,28 @@
    "notes": "Built to test -scf_precond segmentation on a molecule with aromatic rings. GFN2 SCF: 12 iterations without M."
   },
   {
+   "id": "pt-cluster-7",
+   "class": "metals",
+   "file": "metals/pt-cluster-7.xyz",
+   "format": "xyz",
+   "formula": "Pt7",
+   "natoms": 7,
+   "frames": 1,
+   "charge": 0,
+   "spin": 8,
+   "role": "equilibrium",
+   "size_bytes": 383,
+   "sha256": "83bd1587c71ae6996257c5f4cf9e886bd53ea9ea7869c41b5e32ff0e2c79ce3a",
+   "provenance": {
+    "kind": "optimized",
+    "program": "curcuma",
+    "method": "GFN2 native, 300 K, frozen frame of the H2+Pt_n scan",
+    "convergence": "-opt, one start motif, no global search",
+    "description": "Pt7 capped octahedron, GFN2 -opt, lowest spin 8 with spin polarisation"
+   },
+   "notes": "Differs from the pentagonal bipyramid of reactions-doebereiner-pt7; from docs/H2_PT_BARRIERS.md."
+  },
+  {
    "id": "silane.d-shell-validation",
    "class": "small",
    "file": "small/silane.d-shell-validation.xyz",
@@ -2438,6 +2496,25 @@
    "description": "comment line: water C2v, r(OH)=0.9572 A"
   },
   {
+   "id": "water216-box.sc-s1",
+   "class": "bulk",
+   "file": "bulk/water216-box.sc-s1.xyz",
+   "format": "xyz",
+   "formula": "H432O216",
+   "natoms": 648,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 31494,
+   "sha256": "8624effb86dcd3a62aa0aa037a55d9938670186962f1274b6f7cf8fa4a0cdd41",
+   "provenance": {
+    "kind": "constructed",
+    "description": "Cubic periodic water box, 216 H2O on a simple-cubic 6x6x6 lattice, L = 18.625793445945 A (rho 1.0 g/cm3), rigid TIP3P-like monomers (rOH 0.9572 A, HOH 104.52 deg), random orientations seed 1; built Nov 2026 with build_waterbox.py --n 216 --seed 1 of the operator project GFN-FF-Wasser; not relaxed. The comment line carries the unitcell."
+   },
+   "notes": "Periodic GPU parity cell of pbc_xtb_gpu_parity (WP-PERIODIC-XTB G2-G6)"
+  },
+  {
    "id": "water8-cluster",
    "class": "clusters",
    "file": "clusters/water8-cluster.xyz",
@@ -2458,6 +2535,25 @@
    "aliases": [
     "water8_cluster"
    ]
+  },
+  {
+   "id": "water8-cluster.far-water-40a",
+   "class": "clusters",
+   "file": "clusters/water8-cluster.far-water-40a.xyz",
+   "format": "xyz",
+   "formula": "H18O9",
+   "natoms": 27,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 809,
+   "sha256": "76db7a3898ac928a64b4b9660450e64591bb784e1a48a837077b9d75eaaf2cef",
+   "provenance": {
+    "kind": "constructed",
+    "description": "water8-cluster plus a copy of its first water shifted by +40 A in x: pair distances 60-79 Bohr to the cube, triples inside 25-40 Bohr in the cube; exercises the D4 pair (50/72 Bohr) and ATM (25/40 Bohr) cutoffs"
+   },
+   "derived_from": "water8-cluster"
   }
  ],
  "sets": [

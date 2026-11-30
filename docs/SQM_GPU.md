@@ -224,7 +224,22 @@ FP32→FP64 decision) — only then does the latency region actually shrink.
 
 ## Notes / limits
 
-- **`-scf_precond frag` (Oct 2026, AI-generated, machine-tested only)**: the fully device-resident GFN2 loop applies the fragment Broyden seed M on the device (one CUDA block per fragment block, guard on ||F||_2); ROCm, Vulkan, the host-driven CUDA loop and a multi-GPU SCF split ignore the switch with a warning. Measurements: [SCF_PRECOND.md](SCF_PRECOND.md#gpu-cuda-resident-loop).
+- **Periodic cell (Nov 2026)**: native gfn1/gfn2 with a cell run on CUDA (device stages, resident loop for closed-shell
+  neutral cells) and since Nov 24, 2026 on ROCm (host-driven device loop with the CUDA stage kernels; since Nov 25, 2026 device
+  integrals G1b, resident GFN2 loop R2-R4 for closed-shell neutral cells, E1, and G1c (`-scf_pseudo_diag`, ROCm default on since Nov 25, 2026); A1r
+  not ported; GFN1 with many lattice images builds its integrals slower on the device than on the host, 216 H2O setup
+  484 -> 687 ms, n = 3), [WP-PERIODIC-XTB.md](WP-PERIODIC-XTB.md), [ROCM_PARITY_A3.md](ROCM_PARITY_A3.md),
+  [ROCM_PARITY_G1B.md](ROCM_PARITY_G1B.md), [ROCM_PARITY_R25.md](ROCM_PARITY_R25.md), [ROCM_PARITY_SPE.md](ROCM_PARITY_SPE.md).
+  GFN-FF with a cell runs on the CPU unless `-gfnff.gpu_periodic true` is given; then CUDA and ROCm compute the local
+  terms with the minimum image and, with the default `coulomb_ewald`, the hybrid with the device Ewald sum (S2/S3,
+  [WP-PERIODIC-NONBONDED.md](WP-PERIODIC-NONBONDED.md); ROCm [ROCM_PARITY_B1.md](ROCM_PARITY_B1.md)).
+
+- **`-scf_precond frag` (Oct 2026, AI-generated, machine-tested only)**: the fully device-resident GFN2 loop applies the fragment Broyden seed M on the device (one CUDA block per fragment block, guard on ||F||_2); the ROCm resident GFN1/GFN2 loop does the same (`-xtb.rocm_resident_precond`); Vulkan, the host-driven CUDA and ROCm loops and a multi-GPU SCF split ignore the switch with a warning. Measurements: [SCF_PRECOND.md](SCF_PRECOND.md#gpu-cuda-resident-loop).
+- **Spin polarisation (`-xtb.spin_polarization true`, `-spin N > 0`; Nov 22, 2026, AI-generated, machine-tested on one RTX 5080)**: runs on the host-driven
+  device loop with two eigensolves per iteration (alpha Fock = Fock with v - u, beta with v + u); the GFN2 device potential and the resident loops are not
+  used then; FP64 and mixed precision; device gradient with W' = Wa + Wb - 1/2 Pm o (u_mu + u_nu). GPU = CPU to <= 1.7e-14 Eh, gradient <= 5.7e-12 Eh/A
+  (FP64). ROCm since Nov 24, 2026 on the same host-driven loop (one RX 9060 XT, GPU = CPU <= 2.5e-14 Eh, 1.4e-12 Eh/A in FP64, 10 cases; [ROCM_PARITY_A4.md](ROCM_PARITY_A4.md)); Vulkan: hard error. Numbers and limits: [SPIN_POLARISATION.md](SPIN_POLARISATION.md#gpu-cuda--gpu-cuda). The interface gained five
+  `GpuScfBackend` virtuals at its end: rebuild the plugins with the executable.
 - Plugin rebuild (Oct 2026): the `GpuScfBackend` interface gained virtual methods (`supportsResidentPreconditioner`, `residentSetPreconditioner`, ...) inserted before `residentScfStep`; the plugin loader checks no ABI version, so rebuild `libcurcuma_cuda`/`_rocm`/`_vulkan` together with the executable.
 - **Implicit solvation (ALPB/GBSA) on GPU (WP4a+WP4b, 2026-06-07)**: `-xtb.solvent`
   works on `-gpu cuda` for both GFN1 and GFN2, matching the CPU/tblite refs to 1e-8
@@ -247,8 +262,19 @@ FP32→FP64 decision) — only then does the latency region actually shrink.
   519→278 ms, TOTAL ~515 ms — **~8% faster than CPU `-threads 8`** (~554 ms). gfn1
   is on par (both bounded by the host D3 finite-difference dispersion gradient).
   Use `-threads N` so the host setup/potential build parallelise alongside the GPU.
+- **CPU fallback of large systems (Nov 2026)**: if neither the device integral build nor the upload fits
+  (7320 atoms: 15.7 GB on a 16 GB card), the whole calculation runs on the host (counted, `-gpu_strict true`
+  exits). Since Nov 25, 2026 that host SCF uses the CPU FP32 switch point (1e-3), not the device one (2e-5);
+  before, its gradient differed from the CPU by 3.2e-4 Eh/A (GPU_PERIODIC_GAPS A18). Device-resident results
+  on 4002 atoms equal the CPU to 1.5e-8 Eh/A at `-scf_threshold 1e-8`; at the default threshold the gradient
+  error against a tight reference is ~1.6e-5 Eh/A (mixed, and CPU) or 2.4e-6 (FP64), a convergence effect.
 - Memory headroom (16 GB): `complex` (231 atoms) is ~tens of MB; the dense path's
   practical ceiling is ~`polymer` (1410 atoms, ~3–4 GB). Larger → large-system
   modes (CPU-orchestrated; the GPU dense kernel is the per-block solver).
 - Large-system modes (`-large_system_mode fragments|dc|sparse`) are **not** wired
-  to `-gpu` yet; with `-gpu` GFN1/Broyden they run the CPU fragment/DC driver.
+  to `-gpu`; with `-gpu` they run the CPU fragment/DC driver, since Nov 24, 2026 with one warning and a counted GPU
+  fallback (`-gpu_strict true` exits 3; [ROCM_PARITY_A5.md](ROCM_PARITY_A5.md), run on ROCm only).
+- Screened integral storage (`-gpu_sparse_integrals off|auto|on`): CUDA default `auto`; ROCm since Nov 24, 2026 with the
+  same thresholds but default dense, screened only with `auto` or `on` (4848-atom GFN2 system that does not fit dense on
+  16 GB runs screened; [ROCM_PARITY_A7.md](ROCM_PARITY_A7.md)); with spin polarisation since Nov 25, 2026 P, Pm and W
+  on the screened pattern (CUDA: dense), checked on three systems, n = 1 each ([ROCM_PARITY_SPE.md](ROCM_PARITY_SPE.md)).

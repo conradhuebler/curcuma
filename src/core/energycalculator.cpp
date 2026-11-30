@@ -21,6 +21,8 @@
 #include "energycalculator.h"
 #include "src/core/gpu_fallback.h"
 #include "energy_calculators/ff_methods/forcefield_method.h"
+#include "energy_calculators/ff_methods/gfnff.h"  // N2: GFNFF::updateCell in setUnitCell()
+#include "energy_calculators/qm_methods/native_xtb_method.h"  // WP-PERIODIC-XTB P4: virial and cell update of gfn1/gfn2
 #include "gpu_device_pool.h"
 #include "energy_calculators/gpu_plugin.h"
 #include "src/tools/general.h"
@@ -183,6 +185,7 @@ void EnergyCalculator::initializeCommon(const json& controller) {
 bool EnergyCalculator::createMethod(const std::string& method_name, const json& config) {
     CurcumaLogger::info("Creating computational method");
     CurcumaLogger::param("requested_method", method_name);
+    m_requested_method_name = method_name;
     
     try {
         // Prepare configuration for method creation
@@ -294,6 +297,38 @@ void EnergyCalculator::setMolecule(const Mol& mol) {
             CurcumaLogger::info("Calling computational method setMolecule...");
         }
         
+        // Claude Generated (Nov 2026, A3b): the GPU GFN-FF paths (CUDA, ROCm, Vulkan) have no minimum image
+        // (device pair builders, EEQ matrix), so a periodic cell would give a wrong energy without a message.
+        // Swap to the CPU method BEFORE the device setup; counted GPU fallback, -gpu_strict true stops here.
+        bool periodic_cpu_swap = MethodFactory::periodicCellNeedsCpu(mol, *m_method);
+        // Claude Generated (Nov 2026, WP-PERIODIC-XTB P5): the native gfn1/gfn2 device paths (CUDA, ROCm, Vulkan)
+        // build S/H0, gamma and the multipoles without lattice images, so a cell on the GPU would be the vacuum
+        // energy without a message. Same pattern as the GFN-FF guard: counted fallback to the CPU method.
+        if (!periodic_cpu_swap && mol.m_has_pbc) {
+            std::string gpu = m_controller.is_object() ? m_controller.value("gpu", std::string("none")) : std::string("none");
+            std::string name = m_requested_method_name;
+            std::transform(gpu.begin(), gpu.end(), gpu.begin(), ::tolower);
+            std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+            // WP-PERIODIC-XTB G1: CUDA keeps its backend (host-built periodic matrices, device-resident SCF,
+            // XtbGpuComputationalMethod sets XTB::setPeriodicDeviceScf); ROCm too since Nov 24, 2026 (ROCm parity A3,
+            // XtbHipComputationalMethod); Vulkan is not ported and swaps.
+            if (gpu != "none" && gpu != "cuda" && gpu != "rocm" && !gpu.empty() && (name == "gfn1" || name == "gfn2")) {
+                CurcumaLogger::warn("periodic cell set: the native " + name + " " + gpu + " path has no lattice images, using the CPU");
+                curcuma::reportGpuFallback("native xTB: periodic cell set, " + gpu + " path has no lattice images, calculation on the CPU",
+                                           fmt::format("{} atoms", mol.m_number_atoms));
+                periodic_cpu_swap = true;
+            }
+        }
+        if (periodic_cpu_swap) {
+            json cpu_config = m_controller;
+            cpu_config["gpu"] = "none";
+            if (!createMethod(m_requested_method_name, cpu_config)) {
+                CurcumaLogger::error("Failed to create the CPU method after the GPU fallback (periodic cell)");
+                handleMethodError("createMethod for CPU method after GPU fallback (periodic cell)");
+                return;
+            }
+        }
+
         // Set molecule in computational method
         if (!m_method->setMolecule(mol)) {
             CurcumaLogger::error("Failed to set molecule in computational method");
@@ -316,7 +351,7 @@ void EnergyCalculator::setMolecule(const Mol& mol) {
                                        !why.empty() ? fmt::format("{} atoms; -gfnff.solvent none keeps the GPU", mol.m_number_atoms)
                                                     : fmt::format("{} atoms, charge {}; -gfnff.frag_charge_model reference keeps the GPU",
                                                                   mol.m_number_atoms, mol.m_charge));
-            if (!createMethod(m_method_name, cpu_config) || !m_method->setMolecule(mol)) {
+            if (!createMethod(m_requested_method_name, cpu_config) || !m_method->setMolecule(mol)) {
                 CurcumaLogger::error("Failed to set molecule in the CPU method after the GPU fallback");
                 handleMethodError("setMolecule in CPU method after GPU fallback");
                 return;
@@ -975,6 +1010,71 @@ int EnergyCalculator::HBCount() const
 int EnergyCalculator::XBCount() const
 {
     return m_method ? m_method->getXBCount() : 0;
+}
+
+// Claude Generated (Nov 2026, A6): asked after setMolecule(), so a GPU GFN-FF with a cell has already been
+// replaced by the CPU method (periodicCellNeedsCpu) and answers through it.
+bool EnergyCalculator::hasPeriodicEnergy() const
+{
+    return m_method && m_method->hasPeriodicEnergy();
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2; WP-PERIODIC-XTB P4 for gfn1/gfn2)
+void EnergyCalculator::setUnitCell(const Eigen::Matrix3d& cell_angstrom)
+{
+    GFNFF* ff = m_method ? m_method->gfnffInstance() : nullptr;
+    if (ff && hasPeriodicEnergy()) {
+        ff->updateCell(cell_angstrom);  // throws (instance unchanged) when a cutoff no longer fits below L_min/2
+        m_mol.m_unit_cell = cell_angstrom;
+        return;
+    }
+    // G1: through the virtual xtbInstance() (CPU wrapper and the GPU adapters in the plugins), not a dynamic_cast
+    if (auto* xtb = m_method ? m_method->xtbInstance() : nullptr; xtb && hasPeriodicEnergy()) {
+        std::string err;
+        if (!xtb->updateCell(cell_angstrom, err))
+            throw std::runtime_error("EnergyCalculator::setUnitCell: " + err);
+        m_mol.m_unit_cell = cell_angstrom;
+        return;
+    }
+    throw std::runtime_error("EnergyCalculator::setUnitCell: only a periodic native CPU energy (gfnff with a unit cell "
+                             "and coulomb_ewald, or gfn1/gfn2 with a unit cell) can change its cell");
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-XTB P4)
+void EnergyCalculator::setWantVirial(bool want)
+{
+    if (GFNFF* ff = m_method ? m_method->gfnffInstance() : nullptr) {
+        ff->setWantVirial(want);   // throws when the GFN-FF set-up has no virial (ATM, ALPB, ...)
+        return;
+    }
+    if (auto* xtb = m_method ? m_method->xtbInstance() : nullptr) {
+        if (want && !hasPeriodicEnergy())
+            throw std::runtime_error("virial: the native " + m_requested_method_name + " has no cell, no atomic virial");
+        xtb->setWantVirial(want);
+        return;
+    }
+    if (want)
+        throw std::runtime_error("virial: no atomic virial for method " + m_requested_method_name);
+}
+
+bool EnergyCalculator::virialValid() const
+{
+    if (const GFNFF* ff = m_method ? m_method->gfnffInstance() : nullptr) return ff->virialValid();
+    if (const auto* xtb = m_method ? m_method->xtbInstance() : nullptr) return xtb->virialValid();
+    return false;
+}
+
+Eigen::Matrix3d EnergyCalculator::virial() const
+{
+    if (const GFNFF* ff = m_method ? m_method->gfnffInstance() : nullptr) return ff->virial();
+    if (const auto* xtb = m_method ? m_method->xtbInstance() : nullptr) return xtb->virial();
+    return Eigen::Matrix3d::Zero();
+}
+
+std::pair<std::string, double> EnergyCalculator::largestActiveCutoffBohr() const
+{
+    if (const GFNFF* ff = m_method ? m_method->gfnffInstance() : nullptr) return ff->largestActiveCutoffBohr();
+    return { std::string("none"), 0.0 };
 }
 
 // WP-P1 (May 2026): per-phase timing forwarders for MDDiagnosticsWriter

@@ -192,6 +192,9 @@ json GFNFFComputationalMethod::getEnergyDecomposition() const {
     energy_json["Torsion"] = m_gfnff->DihedralEnergy();
     energy_json["Inversion"] = m_gfnff->InversionEnergy();
     energy_json["Dispersion"] = m_gfnff->DispersionEnergy();
+    // Nov 2026 (A3c): homogeneous long-range D4 tail, a separate key and only with a periodic cell
+    if (m_gfnff->DispersionTailEnergy() != 0.0)
+        energy_json["DispersionTail"] = m_gfnff->DispersionTailEnergy();
     energy_json["Coulomb"] = m_gfnff->CoulombEnergy();
     // Claude Generated (Jul 2026): the repulsion term was missing from the decomposition although
     // the accessor exists. For GFN-FF it is one of the largest contributions (+1.06 Eh = 2781 kJ/mol
@@ -220,6 +223,14 @@ int GFNFFComputationalMethod::getHBCount() const
 int GFNFFComputationalMethod::getXBCount() const
 {
     return m_gfnff ? static_cast<int>(m_gfnff->getLastXBonds().size()) : 0;
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A6): with a cell, D4, CN, repulsion, bonded terms and HB/XB use
+// minimum-image distances (A2-A4); Coulomb and EEQ are periodic only with coulomb_ewald (B2/B3). periodicEEQActive()
+// implies the cell and coulomb_ewald. coulomb_ewald false (plain distances in Coulomb/EEQ) is not periodic.
+bool GFNFFComputationalMethod::hasPeriodicEnergy() const
+{
+    return m_gfnff && m_gfnff->hasPBC() && m_gfnff->periodicEEQActive();
 }
 
 // WP-P1 (May 2026): expose the cached PrepTiming as JSON for MDDiagnosticsWriter

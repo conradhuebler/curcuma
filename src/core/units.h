@@ -35,6 +35,21 @@ namespace Constants {
     constexpr double BOLTZMANN_HARTREE_K = 3.1668115634556e-6; // Eh/K
     constexpr double BOLTZMANN_SI = 1.380649e-23; // J/K
     constexpr double BOLTZMANN_EV_K = 8.617333262e-5; // eV/K
+    // Gas constant, kJ/(mol K) (CODATA 2018: N_A kB)
+    constexpr double GAS_CONSTANT_KJ_MOL_K = 8.314462618e-3;
+    // kB in Eh/K as written in xtb and tblite (3.166808578545117e-6 there; the SCF smearing of the native
+    // GFN1/GFN2 uses the 7-digit value 3.166808e-6 so that energies stay at the 1e-8 Eh level of tblite).
+    // A reference-matching value, deliberately NOT CODATA 2018 (3.1668115634556e-6): do not replace it.
+    constexpr double BOLTZMANN_HARTREE_K_XTB = 3.166808e-6; // Eh/K
+    // CODATA 2018 kB in Eh/K, or `legacy` in a USE_LEGACY_UNIT_CONSTANTS build (Claude Generated, Nov 2026).
+    inline constexpr double boltzmann_hartree_or_legacy([[maybe_unused]] double legacy)
+    {
+#ifdef CURCUMA_LEGACY_UNIT_CONSTANTS
+        return legacy;
+#else
+        return BOLTZMANN_HARTREE_K;
+#endif
+    }
 
     // Avogadro's number
     constexpr double AVOGADRO = 6.02214076e23; // mol^-1
@@ -154,6 +169,7 @@ namespace Length {
     }
     constexpr double BOHR_TO_METER = 5.29177210903e-11;
     constexpr double ANGSTROM_TO_METER = 1.0e-10;
+    constexpr double BOHR3_TO_ANGSTROM3 = BOHR_TO_ANGSTROM * BOHR_TO_ANGSTROM * BOHR_TO_ANGSTROM;
 
     // Length conversions
     inline constexpr double bohr_to_angstrom(double bohr) { return bohr * BOHR_TO_ANGSTROM; }
@@ -162,6 +178,21 @@ namespace Length {
     inline constexpr double angstrom_to_meter(double ang) { return ang * ANGSTROM_TO_METER; }
     inline constexpr double bohr_to_nm(double bohr) { return bohr * BOHR_TO_ANGSTROM * 0.1; }
     inline constexpr double angstrom_to_nm(double ang) { return ang * 0.1; }
+}
+
+// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N1): pressure of a periodic cell, atomic units Eh/Bohr^3
+namespace Pressure {
+    constexpr double HARTREE_TO_JOULE = 4.3597447222071e-18;  // CODATA 2018
+    /// 1 Eh/Bohr^3 = 4.3597447222071e-18 J / (5.29177210903e-11 m)^3 = 2.9421016e13 Pa
+    constexpr double HARTREE_PER_BOHR3_TO_PASCAL = HARTREE_TO_JOULE
+        / (Length::BOHR_TO_METER * Length::BOHR_TO_METER * Length::BOHR_TO_METER);
+    constexpr double HARTREE_PER_BOHR3_TO_BAR = HARTREE_PER_BOHR3_TO_PASCAL * 1.0e-5;  // 2.9421016e8 bar
+    inline constexpr double au_to_bar(double p_au) { return p_au * HARTREE_PER_BOHR3_TO_BAR; }
+    /// Mass density from a total mass in amu and a volume in Angstrom^3: amu / A^3 -> g/cm^3 (1 amu = 1.66053906660e-24 g, 1 A^3 = 1e-24 cm^3)
+    inline constexpr double amu_per_angstrom3_to_gcm3(double m_amu, double v_ang3)
+    {
+        return m_amu * (Constants::ATOMIC_MASS_UNIT * 1.0e3) / (v_ang3 * 1.0e-24);
+    }
 }
 
 namespace Time {

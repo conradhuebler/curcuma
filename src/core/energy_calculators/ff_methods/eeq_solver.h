@@ -31,6 +31,8 @@
 #include "src/core/config_manager.h"
 #include "src/core/parameter_macros.h"
 #include "src/core/charge_extrapolation.h"
+#include "ewald.h"              // periodic EEQ matrix (B3, Nov 2026): EwaldSum, EwaldParameters
+#include "src/tools/pbc_utils.h"
 
 #include <Eigen/Dense>
 #include <deque>
@@ -548,6 +550,54 @@ public:
     /// (GFNFF holds the ALPBSolvation that owns the matrix). Claude Generated.
     void setReactionField(const Eigen::MatrixXd* born_matrix) { m_reaction_field = born_matrix; }
 
+    /*! \brief Periodic EEQ (WP-PERIODIC-NONBONDED B3, Claude Generated Nov 2026).
+     *
+     * With a cell and coulomb_ewald the Phase-2 Coulomb block A_ij = erf(g_ij r)/r is replaced by the
+     * Ewald matrix of the Gaussian charges (ewald.h: point-charge Ewald sum, real-space correction
+     * -erfc(g_ij r)/r, self and background terms, Gaussian background (pi/V)(alp_i + alp_j)), plus the
+     * unchanged local diagonal gam_i + sqrt(2/pi)/sqrt(alp_i). The right-hand side chi_i(CN) and the
+     * fragment-charge constraints are the same as without a cell. Two paths (calculateFinalChargesPeriodic):
+     * dense (EwaldSum::matrix, then cholesky / lu / ldlt through dispatchSolve) for N <= dense_max_atoms
+     * under `auto`, else a matrix-free projected conjugate gradient (A x = EwaldSum potentials of x,
+     * Jacobi preconditioner, warm start from the previous charges, tolerance eeq_ppcg_tol); `ppcg` is
+     * redirected to it with a warning, `batched` is refused. The same parameters p must be used by the
+     * energy (FFWorkspace::setEwald) so that the charges minimise the evaluated functional.
+     * Phase 1 is untouched (topological distances, no geometry between fragments).
+     */
+    void setPeriodicEwald(const PBCUtils::OrthoCell& cell, const curcuma::ewald::EwaldParameters& p, int dense_max_atoms);
+    void clearPeriodicEwald() { m_ewald.reset(); m_periodic_last_q.resize(0); m_periodic_q_hist.clear(); }
+    /// Claude Generated (Nov 2026, N2): new cell at the same alpha, r_cut and k_max (barostat); the warm-start history
+    /// (start values only) is kept, the shared geometry data are invalidated. Throws unless setPeriodicEwald() was called.
+    void updatePeriodicCell(const PBCUtils::OrthoCell& cell);
+    /// P1 (Nov 2026, Claude Generated): geometry data (pair list, kernel values, phase table) shared with the
+    /// workspace Coulomb (FFWorkspace::setEwaldGeometryCache), and the memory cap of the stored kernel in bytes.
+    void setEwaldGeometryCache(std::shared_ptr<curcuma::ewald::EwaldGeometryCache> cache, size_t kernel_cap_bytes)
+    {
+        m_ewald_cache = std::move(cache);
+        m_ewald_kernel_cap = kernel_cap_bytes;
+    }
+    bool periodicEwaldActive() const { return m_ewald != nullptr; }
+    /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3b): device back end of the matrix-free periodic pcg operator
+    /// (CUDA hybrid; not owned, nullptr = CPU gathers). The CG stays here; a device failure is a counted fallback.
+    void setEwaldDeviceOps(curcuma::ewald::EwaldDeviceOps* dev) { m_ewald_device = dev; }
+    /// True when the last matrix-free periodic solve ran its operator on the device.
+    bool lastPeriodicOnDevice() const { return m_periodic_last_on_device; }
+    /// Diagnostics of the last periodic Phase-2 solve: CG iterations (0 on the dense path), solve time, path name.
+    int lastPeriodicIterations() const { return m_periodic_iters; }
+    double lastPeriodicSolveMs() const { return m_periodic_solve_ms; }
+    const std::string& lastPeriodicPath() const { return m_periodic_path; }
+    /// P1 (Nov 2026, Claude Generated): time split of the last matrix-free periodic solve (always recorded,
+    /// a few clock reads per operator call; printed at verbosity 3). CPU sums are over the pool workers.
+    struct PeriodicSolveProfile {
+        double setup_ms = 0.0;        ///< wall: geometry data (pair list, kernel values, phase table) or 0 on a cache hit
+        double real_cpu_ms = 0.0;     ///< CPU sum of the real-space gathers over all operator calls
+        double recip_cpu_ms = 0.0;    ///< CPU sum of the reciprocal-space passes over all operator calls
+        double apply_wall_ms = 0.0;   ///< wall of all operator calls
+        double precond_ms = 0.0;      ///< wall: preconditioner set-up and applications
+        int applies = 0;              ///< operator calls (iterations + start residual)
+    };
+    const PeriodicSolveProfile& lastPeriodicProfile() const { return m_periodic_profile; }
+
     /// WP-S3 (May 2026): effective Coulomb-matrix cutoff used by the
     /// sparsification (override wins, otherwise the ConfigManager value).
     double getEEQDistanceCutoffEffective() const {
@@ -628,7 +678,8 @@ private:
         const Vector& charges,
         const std::vector<int>& hybridization,
         const std::vector<bool>& is_pi_atom = {},
-        const std::vector<bool>& is_amide = {}
+        const std::vector<bool>& is_amide = {},
+        const std::optional<TopologyInput>& topology = std::nullopt
     );
 
     // NOTE: calculateDalpha() removed - alpha now calculated inline with charge-dependent formula
@@ -1027,6 +1078,7 @@ private:
     // Local-inverse preconditioner of the projected PCG (Claude Generated, Oct 2026), see
     // LocalInversePreconditioner. On by default (eeq_ppcg_precond = localinv), diag restores Jacobi.
     bool   m_farfield_shortcut = true;  ///< from farfield_shortcut (default true), see eeq_solver.cpp
+    bool   m_dgam_pi_membership = false; ///< from dgam_pi_membership (default false = reference index cutoff)
     bool   m_ppcg_localinv = false;     ///< set from eeq_ppcg_precond in the constructor (default localinv)
     double m_localinv_radius = 8.0;     ///< eeq_localinv_radius_bohr (kept entries per row)
     double m_localinv_ext = 10.0;       ///< eeq_localinv_ext_bohr (block that is inverted)
@@ -1172,6 +1224,35 @@ private:
     /// Column-major to match ALPBSolvation::bornMatrix(); symmetric, so the storage
     /// order vs the row-major augmented EEQ matrix is irrelevant.
     const Eigen::MatrixXd* m_reaction_field = nullptr;
+
+    // ===== Periodic EEQ (B3, Nov 2026), see setPeriodicEwald() =====
+    std::unique_ptr<curcuma::ewald::EwaldSum> m_ewald;  ///< Ewald sum of the cell; nullptr = non-periodic matrix
+    PBCUtils::OrthoCell m_ewald_cell;                   ///< the cell m_ewald was built for
+    int    m_ewald_dense_max = 1000;                    ///< `auto`: dense up to this many atoms, matrix-free CG above
+    bool   m_periodic_ppcg_warned = false;              ///< the ppcg -> pcg redirection is reported once
+    Vector m_periodic_last_q;                           ///< warm start of the matrix-free CG
+    int    m_periodic_iters = 0;                        ///< CG iterations of the last periodic solve (0 = dense)
+    double m_periodic_solve_ms = 0.0;                   ///< wall time of the last periodic solve (matrix/operator build + solve)
+    std::string m_periodic_path;                        ///< "dense cholesky", "matrix-free pcg", ...
+    PeriodicSolveProfile m_periodic_profile;            ///< P1: time split of the last matrix-free solve
+    std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache; ///< P1: shared with the workspace (else private)
+    curcuma::ewald::EwaldDeviceOps* m_ewald_device = nullptr; ///< A2/S3b: device operator (CUDA hybrid), not owned
+    bool m_periodic_last_on_device = false;             ///< A2/S3b: the last pcg solve used m_ewald_device
+    size_t m_ewald_kernel_cap = size_t(1024) << 20;     ///< P1: cap of the stored real-space kernel (bytes)
+    std::string m_ewald_precond = "block";              ///< P1: eeq_ewald_precond (block | jacobi)
+    int    m_ewald_precond_block = 32;                  ///< P1: eeq_ewald_precond_block, largest dense block (atoms)
+    std::deque<Vector> m_periodic_q_hist;               ///< P1: converged periodic charges, newest first (eeq_ewald_extrapolation)
+    double m_ewald_tol = 1e-9;                          ///< P1: eeq_ewald_tol (relative residual of the periodic pcg)
+    std::string m_ewald_extrapolation = "aspc";         ///< P1: eeq_ewald_extrapolation (none | aspc | gauss)
+    int    m_ewald_extrap_order = 1;                    ///< P1: eeq_ewald_extrapolation_order
+    std::optional<EEQSolveMethod> m_method_override;    ///< dispatchSolve uses this instead of resolveMethod() when set
+    std::string m_solver_line_suffix;                   ///< appended to the verbosity-1 solver line (periodic path)
+    /// Phase-2 solve with the periodic Ewald matrix (dense or matrix-free); the arguments are the Phase-2
+    /// inputs calculateFinalCharges prepared (chi without the CNF term, gam, alpeeq, amide-H flags).
+    Vector calculateFinalChargesPeriodic(const std::vector<int>& atoms, const Matrix& geometry_bohr, int total_charge,
+        const Vector& topology_charges, const Vector& cn, const std::optional<TopologyInput>& topology,
+        const Vector& chi_corrected, const Vector& gam_corrected, const Vector& alpha_corrected,
+        const std::vector<bool>& is_amide_h, CxxThreadPool* pool, int num_threads);
 
     /// Last truly successful charges (Phase 2 if available, otherwise Phase 1).
     /// Initialized from topology_charges on first call, then overwritten with the Phase 2

@@ -577,6 +577,7 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/eht_parameters.cpp
         src/core/energy_calculators/qm_methods/xtb_native.cpp
         src/core/energy_calculators/qm_methods/xtb_h0.cpp
+        src/core/energy_calculators/qm_methods/xtb_periodic.cpp
         src/core/energy_calculators/qm_methods/xtb_coulomb.cpp
         src/core/energy_calculators/qm_methods/xtb_thirdorder.cpp
         src/core/energy_calculators/qm_methods/xtb_scf.cpp
@@ -598,7 +599,12 @@ set(curcuma_core_SRC
         src/core/energy_calculators/ff_methods/ff_workspace_uff.cpp
         src/core/energy_calculators/ff_methods/ff_workspace_cg.cpp
         src/core/energy_calculators/ff_methods/alpb_solvation.cpp
+        src/core/solvation/ddcosmo.cpp
+        src/core/solvation/cpcmx_data.cpp
+        src/core/solvation/cpcmx_crs.cpp
+        src/core/solvation/cpcmx_smd.cpp
         src/core/energy_calculators/ff_methods/eeq_solver.cpp
+        src/core/energy_calculators/ff_methods/ewald.cpp
         src/core/energy_calculators/ff_methods/huckel_solver.cpp
         src/core/energy_calculators/qm_methods/qm_driver.cpp
         src/core/energy_calculators/qm_methods/ulyssesinterface.cpp
@@ -617,7 +623,6 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/dispersion_method.cpp
         src/core/energy_calculators/ff_methods/forcefield_method.cpp
         src/core/energycalculator.cpp
-        src/core/solvation/gbsa.cpp
         src/core/molecule.cpp
         src/core/xyz_comment_parser.cpp
         src/core/fileiterator.cpp
@@ -652,6 +657,7 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/orca_method.cpp
         src/tools/trajectory_writer.cpp
         src/tools/bmt_utils.cpp
+        src/tools/pbc_utils.cpp
         src/core/imagewriter.cpp
         src/core/parameter_registry.cpp
         src/core/config_manager.cpp
@@ -1136,6 +1142,7 @@ if(USE_CUDA)
         src/core/energy_calculators/ff_methods/cuda/gfnff_kernels.cu
         src/core/energy_calculators/ff_methods/cuda/ff_workspace_gpu.cu
         src/core/energy_calculators/ff_methods/cuda/eeq_solver_gpu.cu
+        src/core/energy_calculators/ff_methods/cuda/ewald_gpu.cu
         src/core/energy_calculators/ff_methods/cuda/gpu_utils.cpp
         src/core/energy_calculators/qm_methods/gfnff_gpu_method.cpp
         # Claude Generated (2026-06): native xTB GPU kernels (compiled by nvcc).
@@ -1410,6 +1417,12 @@ if(USE_ROCM)
     set(_hip_ctx_hdrs
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_context.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_integrals.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_periodic_kernels.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_periodic_host.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_sparse.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_sparse_impl.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_hostloop.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_hostloop_impl.hiph
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/parameters/xtb_params_extra.hpp)
     set(_hip_ctx_obj ${CMAKE_CURRENT_BINARY_DIR}/xtb_hip_context.hip.o)
     add_custom_command(
@@ -1450,6 +1463,26 @@ if(USE_ROCM)
     add_custom_target(curcuma_hip_gfnff DEPENDS ${_hip_ff_obj})
     set_source_files_properties(${_hip_ff_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
+    # ---- GFN-FF device Ewald TU (Claude Generated, Nov 24, 2026, ROCm parity B1): HIP port of cuda/ewald_gpu.cu,
+    # its own translation unit so the GFN-FF kernels above are not recompiled with it. Same DEPENDS rule.
+    set(_hip_ew_src ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/ewald_hip.hip)
+    set(_hip_ew_hdrs
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/ewald_hip.h
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/ewald.h
+        ${PROJECT_SOURCE_DIR}/src/tools/pbc_utils.h
+        ${PROJECT_SOURCE_DIR}/src/tools/pbc_gather.h)
+    set(_hip_ew_obj ${CMAKE_CURRENT_BINARY_DIR}/ewald_hip.hip.o)
+    add_custom_command(
+        OUTPUT  ${_hip_ew_obj}
+        COMMAND ${HIPCC_EXECUTABLE} -c -fPIC -O2 -std=c++17 ${_rocm_offload_flags}
+                ${_hipcc_defs} ${_hipcc_incs}
+                ${_hip_ew_src} -o ${_hip_ew_obj}
+        DEPENDS ${_hip_ew_src} ${_hip_ew_hdrs}
+        COMMENT "Compiling HIP GFN-FF device Ewald with hipcc (arch ${ROCM_GPU_ARCH})"
+        VERBATIM)
+    add_custom_target(curcuma_hip_ewald DEPENDS ${_hip_ew_obj})
+    set_source_files_properties(${_hip_ew_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+
     # ---- the loadable plugin: g++ host wrappers + C entry points + the two hipcc objects
     # Undefined core symbols (XTB, FFWorkspace, CurcumaLogger, ...) resolve against the
     # -rdynamic curcuma executable at dlopen time, exactly like libcurcuma_cuda.so.
@@ -1458,8 +1491,9 @@ if(USE_ROCM)
         src/core/energy_calculators/qm_methods/gfnff_hip_method.cpp
         src/core/energy_calculators/qm_methods/rocm/gpu_plugin_entry_rocm.cpp
         ${_hip_ctx_obj}
-        ${_hip_ff_obj})
-    add_dependencies(curcuma_rocm curcuma_hip_ctx curcuma_hip_gfnff)
+        ${_hip_ff_obj}
+        ${_hip_ew_obj})
+    add_dependencies(curcuma_rocm curcuma_hip_ctx curcuma_hip_gfnff curcuma_hip_ewald)
     target_include_directories(curcuma_rocm PRIVATE ${PROJECT_SOURCE_DIR} /opt/rocm/include)
     target_link_libraries(curcuma_rocm PRIVATE ${ROCM_HIP_RT} ${ROCM_ROCSOLVER} ${ROCM_ROCBLAS})
     # __HIP_PLATFORM_AMD__: the g++-compiled wrappers include <hip/hip_runtime.h> (host-side

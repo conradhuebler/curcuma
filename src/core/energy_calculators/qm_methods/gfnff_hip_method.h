@@ -57,20 +57,30 @@ struct GFNFFRocmBackend {
     /// Claude Generated (Oct 2026): device build of the local inverse (requestLocalInverseDeviceBuild,
     /// localInverseDeviceStats); the default, CURCUMA_LOCALINV_HOST_BUILD=1 selects the host build.
     static constexpr bool has_localinv_device_build = true;
-    /// No multi-GPU split on ROCm (CUDA only, Sep 2026).
+    /// No released multi-GPU split on ROCm: the split path has never run with more than one device.
     static constexpr bool has_multi_gpu_split = false;
+    /// Claude Generated (Nov 2026, ROCM_PARITY_A6): the projected-PCG EEQ split is compiled in (EEQSolverHip::
+    /// setSplitDevices, port of the CUDA split) but runs only with -gfnff.rocm_multi_gpu_split true, with a warning;
+    /// checked on one GPU only (CURCUMA_ROCM_SPLIT_SAME_DEVICE=1). Coulomb-tile and D4 split: ROCM_PARITY_SPL.
+    static constexpr bool has_multi_gpu_split_opt_in = true;
     /// K1 (Oct 2026, Claude Generated): CN pair list as a Verlet list with skin
     /// (gpu_cn_pair_skin_bohr), rebuilt on its own displacement test (cnPairListStale()).
     static constexpr bool has_cn_pair_skin = true;
+    /// A16/B10 (Nov 2026): the HIP CN kernels (k_cn_compute, k_cn_compute_pairs, k_cn_chainrule) skip pairs beyond
+    /// the CPU CN range (cn_cutoff_bohr, setCNCutoffR2Max); no CN virial kernel on ROCm (cells are refused).
+    static constexpr bool has_cn_cutoff = true;
     /// K2/K3 (Oct 2026): dispersion and the device EEQ solve overlap dc6dcn on own streams
     /// (recordEEQInputsReady(), launchDispersionGradientEarly(), EEQ setInputReadyEvent()).
     /// Claude Generated (Oct 2026): on ROCm only K2, and only in the single-stream mode (below 500 atoms):
     /// the dispersion gather is enqueued right after the Gaussian weights, so the GPU works on it while the
     /// host solves the EEQ. K3 is a no-op here (no input event, setStreamPriorityHigh() returns false).
     static constexpr bool has_stream_overlap = true;
-    /// Claude Generated (Oct 2026): false on ROCm - the cn_zero_guard flag of k_coulomb_postprocess is compiled but
-    /// never run on ROCm hardware (untested), so charge groups and cn_zero_guard keep the CPU fallback here.
-    static constexpr bool has_charge_groups_cn_guard = false;
+    /// Claude Generated (Oct 2026, Nov 24, 2026): -gfnff.charge_groups and -gfnff.cn_zero_guard run on the ROCm device:
+    /// the groups reach the device EEQ through prepareEEQParametersForGPU (fraglist -> uploadFragmentTopology, qfrag ->
+    /// rhs_constraints; small one-workgroup solve, dense Cholesky + host Schur, projected PCG), the guard through
+    /// k_coulomb_postprocess (same exact CN == 0.0 test as FFWorkspace::postProcess and the CUDA kernel, commit
+    /// 9e8a609c). Measured on one RX 9060 XT (gfx1200), docs/ROCM_PARITY_A1.md; until Nov 2026 false (CPU fallback).
+    static constexpr bool has_charge_groups_cn_guard = true;
     /// Claude Generated (Oct 2026): -gfnff.gpu_staged_list_upload reaches the ROCm workspace; there it selects the
     /// pinned staged upload of the repulsion lists only (FFWorkspaceHip::updateRepulsion). The D4 list is built on
     /// the device, the HB list is packed by -threads host threads regardless of the switch.
@@ -86,6 +96,25 @@ struct GFNFFRocmBackend {
     /// (FFWorkspaceHip::generateNonbondedRepulsionOnGPU, ordered row build with the gather CSR on the device);
     /// false keeps the staged host build (FFWorkspaceHip::updateRepulsion).
     static constexpr bool has_device_repulsion_build = true;
+    /// A2 (Nov 24, 2026, Claude Generated; port of the CUDA S1, ROCM_PARITY_A2.md): the local term kernels (angle,
+    /// dihedral, inversion, sTors, HB, XB) are templates on PBC with the CPU image frame, the device D4/repulsion pair
+    /// builders, the device H-bond detection, k_check_displacement(_pair) and the host displacement tests apply the
+    /// minimum image, the D4 tail runs as k_d4_tail_W/k_d4_tail_atoms. Released with -gfnff.gpu_periodic true and
+    /// coulomb_ewald false (S1 mode: minimum-image Coulomb, non-periodic EEQ).
+    static constexpr bool has_periodic_local_terms = true;
+    /// B1 (Nov 24, 2026, Claude Generated; port of the CUDA S2/S3, docs/ROCM_PARITY_B1.md): the periodic hybrid with
+    /// coulomb_ewald true: local terms on the device, charges from the host periodic EEQ (device CN), the device pair
+    /// Coulomb off (FFWorkspaceHip::setCoulombPairOnDevice(false); self term and TERM 1b stay), the Ewald pair term from
+    /// FFWorkspace::evaluateEwaldCoulomb (device Ewald below, or the host with -gfnff.gpu_ewald_device false).
+    static constexpr bool has_periodic_hybrid = true;
+    /// B2 (Nov 24, 2026, Claude Generated; port of the CUDA A1-GPU and HB-X, docs/ROCM_PARITY_B2.md): device virial of
+    /// the periodic hybrid (FFWorkspaceHip::setWantVirial/downloadVirial, *_vir kernels, *_virial pair kernels, HB/XB
+    /// crossing kernels), assembled by the shared assembleHybridVirial(); -compute_pressure and the barostat run.
+    static constexpr bool has_periodic_virial = true;
+    /// B1 (Nov 2026): device Ewald sum of the periodic hybrid (GfnffEwaldHip, rocm/ewald_hip.hip; HIP port of
+    /// GfnffEwaldGPU); defined in gfnff_hip_method.cpp. nullptr when no HIP stream could be created (the hybrid then
+    /// keeps the host Ewald, counted fallback).
+    static std::unique_ptr<curcuma::ewald::EwaldDeviceOps> createEwaldDevice();
 
     /// Deliverable 3 (Jun 2026): from 16 fragments on, the dense device Cholesky (O(N^3) plus a
     /// host Schur step over nfrag+1 columns) is not used. Oct 2026: there the device projected PCG
