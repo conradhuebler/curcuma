@@ -31,6 +31,27 @@ Rh, Ru; only Co occurs exclusively among them (ED04, PR04). The cause of the xtb
   third value for `PR40` from this run.
   Quoted MAD and RMSD of the reaction energies (1051 and 6731 kcal/mol) come from this one species.
 
+## eta and TM-TM species (Nov 30, 2026, 🤖 ⚙️)
+
+22 of the 95 species have a metal-eta bond (`METAL_BOND ... bbtyp=6`, `-verbosity 3`), 3 a TM-TM bond (ED22, PR22, PR39).
+Switches `-gfnff.eta_bond_promotion` and `-gfnff.tmtm_mchar_attenuation` (default true, only in
+`getGFNFFBondParameters`), run with `-gfnff.inversion_sort_xtb false` against the pprcht energy of the table above:
+
+| Switch off | species changed | change | species > 0.1 kcal/mol from pprcht |
+|---|---|---|---|
+| `eta_bond_promotion` | exactly the 22 eta species | up to 45.1 (ED13) | 22 (default: 0) |
+| `tmtm_mchar_attenuation` | exactly the 3 TM-TM species | 0.109, 0.139, 0.142 | 3 |
+
+The other 70 species are bitwise unchanged; defaults are bitwise identical to the runs before the switches.
+The agreement with pprcht thus depends strongly on the eta rule (n = 22) and weakly on the `mchar` factor (n = 3).
+
+pprcht minus xtb on the 22 eta species (term sums, pprcht and xtb 6.7.1 `--gfnff`): Coulomb, dispersion and H-bond terms are
+equal; bond and angle differ in 12 species by -14.4 and -9.0 to -9.5 kcal/mol (two Cp rings: -28.9 and -18.5), repulsion
+in 10 species (-14 to -155). The bond lists are equal in all 22 (pairs, type, R0, fqq, alp); in the 12 species the 5 (ED36, PR36:
+10) C-C bonds of the Cp ring differ in `kbond(tot)` (ED04: pprcht -0.239, xtb -0.234) and in the column `in ring` (5 and 0).
+ED29 and PR15 differ only in the repulsion. Not investigated: why xtb does not assign the ring, the repulsion difference, and which
+program is physically right. Bond type 6 is not stored (`classifyBondType`, Known Issues Open Items).
+
 ## Limits
 
 - pprcht and curcuma share the port source: agreement shows port fidelity, not which of pprcht and xtb is right.

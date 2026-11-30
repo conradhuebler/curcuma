@@ -79,7 +79,7 @@ statement is as old as its entry and may have been closed by a later one.
 |---|---|---|
 | Verbosity cannot be scoped across `CxxThreadPool` workers (only a `thread_local` level would) | #3 | CONFSEARCH_ROADMAP.md #1 |
 | ConfSearch: intra-run wide-hill MTD blow-up | #4 | CONFSEARCH_ROADMAP.md |
-| GFN-FF transition metals: `btyp=6` (eta) promotion unwired, TM-TM `mchar` attenuation omitted (stated Jul 16, not re-checked after #6) | #5 | GFNFF_METAL_BOND_ANALYSIS.md (pre-fix) |
+| GFN-FF: `classifyBondType` never returns `btyp=6`, the stored `bond_types` hold no eta bond (0 of 95 MOR41 species), so the torsion skip `btyp == 3 \|\| 6` does not fire for eta bonds; effect not measured. The eta promotion and the TM-TM `mchar` attenuation themselves are wired (Jul 2026; Nov 30, 2026: 22 eta and 3 TM-TM species, switches below) | #6 | GFNFF_THREEWAY_MOR41.md |
 | `-DUSE_PORTABLE_MATH=ON` not confirmed on a real Windows machine | #7 | PORTABLE_ERF.md |
 | `DC13/c20bowl`: -6.29 kcal/mol, Coulomb only, charges ~6x the reference's | #14 | not tracked elsewhere |
 | gfn1/gfn2 analytic gradient vs xtb differs where atoms share an exact Cartesian coordinate; xtb side, scope = five structures | #28 | GRADIENT_VALIDATION.md |
@@ -113,6 +113,8 @@ the CLI section of `CLAUDE.md`).
 | `-gfnff.dispersion_atm true` | off | bonded-triple D4 ATM term (not in the reference) | #34 |
 | `-gfnff.hh_repulsion_bpair false` | on | BFS distance for H...H repulsion | #34 |
 | `-gfnff.inversion_sort_xtb false` | on (since Nov 24, 2026; off before) | pprcht's early-exit `ssort` for the neighbours of inversion centres (reference method error, order dependent); bit-compatible with the pprcht port before Nov 2026 | #34 |
+| `-gfnff.eta_bond_promotion false` | on | metal-eta bonds stay M-X (`bstren(5)`, no eta r0 shift) instead of `bstren(6)` = 0.78; diagnostic, changes exactly the 22 MOR41 eta species (up to 45.1 kcal/mol) | #6 |
+| `-gfnff.tmtm_mchar_attenuation false` | on | omits `bstrength *= 1 - min(2 mchar_i + 2 mchar_j, 0.5)` of TM-TM bonds; diagnostic, changes exactly the 3 MOR41 TM-TM species (0.11 to 0.14 kcal/mol) | #6 |
 | `-gfnff.dgam_pi_membership true` | off (= pprcht and xtb) | nitrogen dgam from true pi membership instead of the `piadr` index cutoff (order independent) | #34 |
 | `-gfnff.dispersion_c6_update false` | on | D4 C6 frozen at setup | #32 #33 |
 | `-gfnff.hb_scale s` | 1.0 | diagnostic factor on the HB term (energy, gradient, virial; not the HB-CN bond modulation), CPU only | REV_GFNFF_TODO #19 |

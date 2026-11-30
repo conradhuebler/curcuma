@@ -10,6 +10,9 @@ gehört in `AIChangelog.md` bzw. das Archiv, Fehlerberichte in [docs/KNOWN_ISSUE
 Stand.
 
 ## 1. Korrektheit (offen)
+- **GFN1 `-sp` scheitert für SiH3- (`GMTKN55/G21EA/EA_16`, Ladung -1, geschlossenschalig)** (gefunden 2026-11-30, n = 1 von 2462, Ursache nicht untersucht): Abbruch `native SCF converged to an implausible charge distribution
+  (max |q| = 5.55 e > 5.00)` auch aus dem H0-Start (`xtb_native.cpp:3146`/`3160`); xtb 6.7.1 gibt -7,928 Eh, mit `-spin 1` rechnet curcuma einen anderen Zustand (-3,367 Eh). GFN2 derselben Struktur hat einen Wert.
+  Messung: [docs/GFNFF_THREEWAY_GMTKN55.md](docs/GFNFF_THREEWAY_GMTKN55.md).
 - **GFN2-Multipol-Ursprungsverschiebung auf Vulkan** (#47): `vulkan/shaders/multipole_ints.comp` verschiebt mit dem residenten S (Diagonale 1,0); `Smn = (mu == nu) ? Sx : S[mn]` wie CUDA und ROCm. Vulkan wird nicht gebaut. [docs/GPU_PERIODIC_GAPS.md](docs/GPU_PERIODIC_GAPS.md) B11.
 - **GFN-FF-Gradient Pt7 (`pt-cluster-7`) verfehlt das FD-Gate um 2,0e-2 Eh/A** (gefunden 2026-11-23, CPU und CUDA gleich, glatt in h): fehlender Gradiententerm oder Topologie-Neuableitung je `-sp`; nicht untersucht. [docs/WP-PERIODIC-NONBONDED.md](docs/WP-PERIODIC-NONBONDED.md) A16.
 
