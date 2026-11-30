@@ -46,7 +46,7 @@ Methods are created by `MethodFactory` (`../method_factory.cpp`, table-driven, s
 ## Invariants and traps
 
 - The gradient contract of every method is Eh/Angstrom; native xTB converts with `m_gradient /= au` (`xtb_native.cpp`) (Known Issue #28).
-- A NaN, unconverged or implausible SCF must be an error, never a result (`-scf_allow_unconverged true` opts out); the convergence test covers everything the mixer mixes, including the GFN2 multipole part (#9, #29).
+- A NaN or unconverged SCF must be an error, never a result (`-scf_allow_unconverged true` opts out); the convergence test covers everything the mixer mixes, including the GFN2 multipole part (#9, #29). A converged SCF with max |q| > 4 e + |charge| is redone from the bare-H0 guess; if that start ends on the same kind of charges the result is kept with a warning (SiH3-, GFN1: Si = -5.55 e is also the xtb solution), no error (Nov 30, 2026; `W4-11/so3` leaves its 13.9 e runaway through the retry).
 - Generic SCF knobs live in registry module `scf` (`scf_parameters.h`, defaults are "method default" markers); per-method defaults and precedence (`-xtb.*` > `scf` > default): [docs/SCF_MODES.md](../../../../docs/SCF_MODES.md). NDDO keeps its inline DIIS (DIISAccelerator moved energies by 1.8e-7 Eh).
 - The tblite reference is the target for gfn1/gfn2; the documented places where xtb differs are opt-in switches (`-xtb.sto6g_legacy_4sp`, `-xtb.d4_atm_cutoff`, `-xtb.d4_pair_cutoff`) (#27, #30, #47).
 - `-scf_criterion xtb` is the xtb-compatible mode: it also selects D4 cutoffs 40/72 Bohr unless given; read them only through `d4AtmCutoffEffective()`/`d4PairCutoffEffective()` (members 0 = automatic) (#47).

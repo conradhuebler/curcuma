@@ -29,12 +29,14 @@ WATER27 11): 20 are the deliberate defaults (with `cur_ref` curcuma equals xtb),
 
 | Method | n | MAD | max | RMSD |
 |---|---|---|---|---|
-| gfn1 | 2461 | 0.000 | 0.011 | 0.001 |
+| gfn1 | 2462 | 0.000 | 0.011 | 0.001 |
 | gfn2 | 2458 | 0.000 | 0.017 | 0.001 |
 
-Gaps: gfn1 `G21EA/EA_16` (SiH3-, charge -1): curcuma stops with `native SCF converged to an implausible charge
-distribution (max |q| = 5.55 e > 5.00)`, xtb gives -7.928 Eh (n = 1, not investigated). gfn2: `G21IP/b+`, `be+`, `c+`
-without a value in both programs, `CARBHB12/1N` without an xtb value. Energies: `test_cases/GMTKN55-testset/_run/energies.json`
+`G21EA/EA_16` (SiH3-, charge -1, gfn1) has a value since the SCF retry no longer ends in an error: the SCF reaches -7.928181688 Eh
+(xtb -7.928181693 Eh, both with Si = -5.55 e) from the EEQ and from the bare-H0 start; the plausibility check of the charges now repeats
+from H0 and keeps the result with a warning if H0 ends on the same kind of charges (`xtb_native.cpp`, Known Issue #9). The solution is
+the one of xtb and physically implausible in both (Si = -5.55 e, 4.6 Eh below GFN2). gfn2: `G21IP/b+`, `be+`, `c+` without a value in both
+programs (SCF oscillates), `CARBHB12/1N` without an xtb value. Energies: `test_cases/GMTKN55-testset/_run/energies.json`
 (keys `<subset>/<name>|cur|<method>` and `|xtb|`); the state of Sep 8, 2026 is kept in `_run_2026-09-08/`.
 
 ## Limits

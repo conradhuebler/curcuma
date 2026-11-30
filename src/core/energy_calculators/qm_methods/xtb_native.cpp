@@ -3152,14 +3152,20 @@ double XTB::Calculation(bool gradient)
             const double e_retry = Calculation(gradient);
             m_in_scf_retry = false;
             m_force_h0_guess = false;
-            // Claude Generated (Sep 2026): if the bare-H0 retry lands on an impossible charge
-            // distribution too, the result is not usable - it used to be returned anyway.
+            // Claude Generated (Nov 30, 2026): when the bare-H0 retry ends on the same kind of charge
+            // distribution, both independent starts agree, and the solution is the one xtb finds too
+            // (GMTKN55 G21EA/EA_16, SiH3-, GFN1: Si = -5.55 e, E = -7.928181688 Eh against xtb
+            // -7.928181693 Eh; the runaway of W4-11/so3 had 13.9 e and is left by the retry). It is
+            // returned with a warning; the hard error of Sep 2026 made a correct result unusable.
+            // Only NaN charges stay an error.
             if (!hasError() && m_wfn.q_at.size() == m_atomcount) {
                 const double q_retry = m_wfn.q_at.cwiseAbs().maxCoeff();
-                if (!(q_retry <= q_bound))   // also catches NaN
-                    setHardError(fmt::format("native SCF converged to an implausible charge distribution "
-                                             "(max |q| = {:.2f} e > {:.2f}) also from the bare-H0 guess",
-                                             q_retry, q_bound));
+                if (std::isnan(q_retry))
+                    setHardError("native SCF returned NaN charges also from the bare-H0 guess");
+                else if (q_retry > q_bound)
+                    CurcumaLogger::warn_fmt("SCF from the bare-H0 guess also ends on max |q| = {:.2f} e > {:.2f}: "
+                                            "result kept (both starts agree on this kind of solution)",
+                                            q_retry, q_bound);
             }
             return e_retry;
         }
