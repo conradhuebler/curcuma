@@ -4317,7 +4317,10 @@ struct XtbHipContext::Impl {
             }
             if (rc < 0) { if (const char* e = on_failure(rc, "FP32")) return e; }
             else { ++ps_rejected; if (psTrace()) fprintf(stderr, "PSTRACE rejected (gate failed): full solve follows\n"); }
-        } else if (pseudo_ok && !fp32 && ps_fp64 && !host_step && (cprev64_valid || cprev_valid) && ps_consecutive64 < ps_max_steps) {
+        } else if (pseudo_ok && !fp32 && ps_fp64 && !(pot_pbc || pbc.gamma_pbc_resident) && !host_step && (cprev64_valid || cprev_valid) && ps_consecutive64 < ps_max_steps) {
+            // Claude Generated (Nov 30, 2026): not with a cell (pot_pbc: GFN2, pbc.gamma_pbc_resident: GFN1 and GFN2). The periodic gradient builds W from the
+            // eigenpairs of the last solve, which a FP64 pseudo step only approximates; ROCm default -scf_pseudo_diag_fp64
+            // true gave dG 2e-4 (gfn1) and 4e-3 Eh/A (gfn2) on a water dimer in an 8 A cell (ctest pbc_xtb_gpu_parity_rocm).
             const int rc = pseudoDiagStep64(n);
             if (rc == 1) {
                 ++ps_consecutive64; ++ps_taken;
@@ -4351,7 +4354,7 @@ struct XtbHipContext::Impl {
                 cprev_valid = hipGetLastError() == hipSuccess;
                 ps_consecutive = 0;
                 cprev64_valid = false;
-                if (ps_fp64 && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
+                if (ps_fp64 && !(pot_pbc || pbc.gamma_pbc_resident) && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
                     cprev64_valid = psEnsure(dCprev64, cap_cprev64, nn)
                         && hipMemcpyAsync(dCprev64, dF, sizeof(double) * nn, hipMemcpyDeviceToDevice, stream) == hipSuccess;
                     ps_consecutive64 = 0;

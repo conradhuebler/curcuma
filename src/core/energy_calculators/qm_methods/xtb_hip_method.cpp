@@ -1211,8 +1211,12 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
                 return def;
             };
             constexpr bool kRocmPseudoDiagDefault = true;
+            // Claude Generated (Nov 30, 2026, operator decision, WP P2): the FP64 pseudo step is on by default on
+            // ROCm (the PARAM default false is the CUDA value). Measured on gfx1200 (n = 3, one machine):
+            // docs/ROCM_SCF_CONTROL_2026-11-30.md. -scf_pseudo_diag_fp64 false restores the former behaviour.
+            constexpr bool kRocmPseudoDiagFp64Default = true;
             const bool pseudo = cfgBool("scf_pseudo_diag", kRocmPseudoDiagDefault);
-            const bool pseudo64 = cfgBool("scf_pseudo_diag_fp64", false);
+            const bool pseudo64 = cfgBool("scf_pseudo_diag_fp64", kRocmPseudoDiagFp64Default);
             const double pdq = cfgNum("scf_pseudo_diag_max_dq", 0.3);
             const int pst = static_cast<int>(std::lround(cfgNum("scf_pseudo_diag_max_steps", 12)));
             ctx->setPseudoDiagonalisation(pseudo, pdq, pst, pseudo64);
@@ -1294,6 +1298,18 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
     // once max|dq| < scf_fp32_threshold so the converged fixed point and energy stay FP64.
     // Matches the CUDA backend (X-AP3); Vulkan deliberately opts out.
     xtb->setMixedPrecision(true);
+
+    // Claude Generated (Nov 30, 2026, operator decision, WP P2): the device-resident loop switches from FP32 to FP64
+    // at max(1e-5, scf_threshold) as on CUDA (xtb_gpu_method.cpp), not at the host value 1e-3; an explicit
+    // -scf_fp32_threshold (or fp32_threshold) wins. Measured on gfx1200: docs/ROCM_SCF_CONTROL_2026-11-30.md.
+    {
+        auto cfg_has = [&config](const char* key) {
+            return config.contains(key)
+                || (config.contains("xtb") && config["xtb"].is_object() && config["xtb"].contains(key));
+        };
+        if (!cfg_has("scf_fp32_threshold") && !cfg_has("fp32_threshold"))
+            xtb->setFp32ThresholdDevice(std::max(1.0e-5, xtb->scfConvergenceLimit()));
+    }
 
     if (CurcumaLogger::get_verbosity() >= 2) {
         // The format string must be a compile-time constant (fmt >= 9 checks it in a

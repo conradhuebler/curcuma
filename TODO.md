@@ -168,6 +168,8 @@ Stand.
   Topologie ohne Bindungsterme neu, Gruppen bleiben ungeprueft (Codelesen). Entscheidung offen. [docs/POLYMERBUILD_CHARGE.md](docs/POLYMERBUILD_CHARGE.md)
 
 ## 2. Leistung
+- **ROCm: FP64-Pseudo-Diagonalisierung mit Zelle verfälscht den Gradienten** (2026-11-30, gemessen am Wasserdimer, 8 A Zelle, n = 1): dG 2e-4 (gfn1) und 4e-3 Eh/A (gfn2) gegen CPU, Energie exakt; deshalb mit Zelle aus (`xtb_hip_context.hip`, `pot_pbc`, `pbc.gamma_pbc_resident`).
+  Ursache nicht untersucht (der periodische Gradient baut W aus den Eigenpaaren); Logzeile nennt trotzdem "FP32 and FP64 steps". [docs/ROCM_SCF_CONTROL_2026-11-30.md](docs/ROCM_SCF_CONTROL_2026-11-30.md)
 - **ROCm-Potential, Arbeitspakete P0 bis P12** (2026-11-30, gelesen, nichts gemessen): GFN-FF-EEQ als Gerätebarriere, SQM-Umschaltpunkt FP32/FP64 und FP64-Pseudo-Diagonalisierung, nie auf gfx1200 abgestimmte Kernels, Kleinsystem-Batch.
   Reihenfolge: P0 Messbasis und P1 Doku-Schulden, dann P2/P3, P4, P5/P6; alle Zahlen sind Schätzungen bis zur Messung am HEAD.
   Pakete, Abnahme, Betreiberentscheidungen: [docs/ROCM_POTENTIAL_REVIEW_2026-11.md](docs/ROCM_POTENTIAL_REVIEW_2026-11.md); Befunde: [docs/ROCM_POTENTIAL_FINDINGS_2026-11.md](docs/ROCM_POTENTIAL_FINDINGS_2026-11.md).
