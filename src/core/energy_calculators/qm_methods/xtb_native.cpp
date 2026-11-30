@@ -104,7 +104,7 @@ XTB::~XTB() = default;
  * ------------------------------------------------------------------------- */
 // CPU threading pass stage 3 (Claude Generated, Nov 2026): number of physical cores (distinct package/core ids in
 // /sys/devices/system/cpu), 0 when unknown (non-Linux or unreadable); read once.
-static int physicalCoreCount()
+int XTB::physicalCoreCount()
 {
     static const int count = []() {
         std::set<std::pair<int, int>> ids;
@@ -875,8 +875,8 @@ double XTB::Calculation(bool gradient)
         // Full host integral build (CPU path, or device build unavailable).
         ensure_host_cn();
         getHamiltonianH0(se, S, H0);
-        m_S  = S;
-        m_H0 = H0;
+        m_S  = std::move(S);    // Nov 26, 2026: move, the locals are not read again (was two nao x nao copies)
+        m_H0 = std::move(H0);
         // Claude Generated (Aug 2026): catch a corrupt integral build where it happens, not three
         // steps later in the eigensolver. S is pure geometry, H0 additionally carries the
         // coordination numbers and self-energies, so this separates "bad geometry" from "bad CN/se".
@@ -1367,6 +1367,7 @@ double XTB::Calculation(bool gradient)
     double acc_e_coul = 0.0, acc_e_third = 0.0, acc_e_mp = 0.0, acc_e_band = 0.0;
     double acc_disp = 0.0;   // D4 in-SCF potential subset of acc_pot (GFN2), verbosity 3
     m_t_xfx = m_t_diag = m_t_back = m_t_dens = m_t_xfx_copy = 0.0;
+    m_t_pop_nsh = m_t_pop_mp = 0.0;
     m_eig_calls_native = m_eig_calls_fp32 = m_eig_calls_lapack = 0;
 
     // Intra-molecule thread count for the per-iteration eigensolve. The eigensolve
@@ -1389,11 +1390,12 @@ double XTB::Calculation(bool gradient)
     }
     const int eig_intra = effectiveIntraThreads(m_basis.nao);
     int eig_threads = eig_cap > 0 ? std::min(eig_intra, eig_cap) : eig_intra;
-    // CPU threading pass stage 3 (Claude Generated, Nov 2026): with a cell and no explicit cap the eigensolve does not
-    // use SMT siblings. Measured (gfn2 432 H2O -sp, 16 cores / 32 threads, n = 3): -threads 32 eigensolve 4.83 s with 32
-    // MKL threads, 3.51 s capped at 16; -threads 16 unchanged. The cell-free path keeps the -threads rule (no change).
+    // CPU threading pass stage 3 (Claude Generated, Nov 2026): without an explicit cap the eigensolve does not use SMT
+    // siblings. Measured (gfn2 432 H2O -sp, 16 cores / 32 threads, n = 3): -threads 32 eigensolve 4.83 s with 32 MKL
+    // threads, 3.51 s capped at 16. Thread-scaling fix (Nov 26, 2026): also without a cell; peo201 (1410 atoms, nao
+    // 3222) -threads 32 -sp 12.69 s with 32 eigensolve threads, 10.79 s capped at 16 (n = 3 each); -threads <= 16 unchanged.
     bool eig_core_cap = false;
-    if (m_pbc && eig_cap <= 0) {
+    if (eig_cap <= 0) {
         const int cores = physicalCoreCount();
         if (cores > 0 && eig_threads > cores) {
             eig_threads = cores;
@@ -1403,7 +1405,7 @@ double XTB::Calculation(bool gradient)
     if (verb >= 3 && eig_threads > 1)
         CurcumaLogger::info_fmt("Eigensolve BLAS/LAPACK threads: {}{}", eig_threads,
                                 eig_cap > 0 ? " (eigensolver_max_threads cap)"
-                                            : (eig_core_cap ? " (physical cores, periodic)" : " (from -threads)"));
+                                            : (eig_core_cap ? " (physical cores)" : " (from -threads)"));
 
     pre_mark("thread budgets, eigensolver settings");
     // Device-resident SCF (Claude Generated, GPU port Stage 2). Enabled with the
@@ -2434,7 +2436,9 @@ double XTB::Calculation(bool gradient)
             if (iter > 0 && mix) {
                 m_wfn.P = damp * m_wfn.P + (1.0 - damp) * P_old;
             }
-            P_old = m_wfn.P;
+            // Claude Generated (Nov 26, 2026): P_old is read only by the density mixing (not Broyden) and the
+            // level shift; the Broyden loop skipped an nao x nao copy per iteration (1410 atoms: 83 MB).
+            if (mode != ScfMode::Broyden) P_old = m_wfn.P;
 
             // Update populations
             updatePopulations(m_S);
@@ -3126,6 +3130,8 @@ double XTB::Calculation(bool gradient)
         CurcumaLogger::info_fmt("    (solve detail sum = {:.2f} ms, untimed = {:.2f} ms)",
                                 solve_sum, acc_solve - solve_sum);
         CurcumaLogger::info_fmt("  populations     : {:8.2f} ms ({:5.2f}/it)", acc_mull,   acc_mull / it);
+        CurcumaLogger::info_fmt("    - shell Mulliken {:.2f}/it, GFN2 moments {:.2f}/it, rest (P copy) {:.2f}/it",
+                                m_t_pop_nsh / it, m_t_pop_mp / it, (acc_mull - m_t_pop_nsh - m_t_pop_mp) / it);
         CurcumaLogger::info_fmt("  energy/mix      : {:8.2f} ms ({:5.2f}/it)", acc_energy, acc_energy / it);
         CurcumaLogger::info_fmt("    - coulomb {:.2f}/it, third order {:.2f}/it, multipole {:.2f}/it, "
                                 "band Tr(P H0) {:.2f}/it, rest (mixing) {:.2f}/it",
@@ -4234,6 +4240,7 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
         }
     }
     if (!atm_device) {
+        m_d4_evaluator->setFastPow(m_fast_atm);   // -xtb.fast_cpu lever atm (on by default since Nov 30, 2026)
         E += m_d4_evaluator->computeATM(
             m_atoms, geom_bohr, /*with_gradient=*/true, m_disp_gradient, m_disp_dEdcn,
             d4AtmCutoffEffective());

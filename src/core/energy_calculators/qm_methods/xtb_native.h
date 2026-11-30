@@ -34,6 +34,7 @@
 #include "json.hpp"
 
 #include <stdexcept>
+#include <sstream>
 #include <Eigen/Dense>
 #include <array>
 #include <cctype>
@@ -1449,6 +1450,16 @@ public:
     // Performance knobs, all with their measured defaults (see the PARAM help in
     // native_xtb_method.h). Claude Generated (Sep 2026).
     void setEigensolverMaxThreads(int n)    { m_eig_max_threads = std::max(0, n); }
+    /// -xtb.fast_cpu / fast_cpu_levers (Claude Generated, Nov 27, 2026): levers, not bit-identical to the old path
+    /// (eig, ints, atm, reduce on by default through applyXtbScfConfig since Nov 30, 2026).
+    void setFastCpu(bool eig, bool ints, bool atm, bool reduce)
+    { m_fast_eig = eig; m_fast_ints = ints; m_fast_atm = atm; m_fast_reduce = reduce; }
+    bool fastCpuAtm() const { return m_fast_atm; }
+    /// -xtb.fast_cpu lever icut (Claude Generated, Nov 27, 2026): skip the S/H0 and multipole integrals of atom
+    /// pairs farther apart than the cutoff (bohr; 0 = tblite rule, see molecularIntegralCutoffBohr()). Molecules only.
+    void setFastIntegralCutoff(bool on, double bohr) { m_fast_icut = on; m_icut_bohr = bohr; }
+    void setFastPlace(bool on) { m_fast_place = on; }   // -xtb.fast_cpu lever place (Nov 27, 2026)
+    double molecularIntegralCutoffBohr() const;
     void setScfReduce(const std::string& r) { m_scf_reduce = r; }
     void setScfReduceThreads(int n)         { m_scf_reduce_threads = std::max(1, n); }
     void setFp32StallPatience(int n)        { m_fp32_stall_patience = std::max(0, n); }
@@ -1895,6 +1906,7 @@ private:
      * Mirrors the gfnff cn_worker idiom. Defined in xtb_native.cpp. */
     static constexpr int kMinWorkPerThread = 24;
     int  effectiveIntraThreads(int work_units) const;                        // xtb_native.cpp
+    static int physicalCoreCount();   ///< physical cores from /sys (0 = unknown); xtb_native.cpp
     void ensurePool(int n_threads) const;                                    // xtb_native.cpp
     void parallelStripes(int n_threads,
                          const std::function<void(int, int)>& worker) const; // xtb_native.cpp
@@ -2067,6 +2079,7 @@ private:
     mutable double m_t_diag = 0.0;  // dsyevd standard eigensolve
     mutable double m_t_back = 0.0;  // back-transform C = X·C~ (one GEMM)
     mutable double m_t_dens = 0.0;  // density P = C·occ·Cᵀ
+    mutable double m_t_pop_nsh = 0.0, m_t_pop_mp = 0.0;  // updatePopulations: shell Mulliken / GFN2 moments (Nov 2026)
 
     // SCF convergence strategy (Claude Generated). Default is Broyden charge
     // mixing (tblite-style) — robust on stiff systems and energy-identical to
@@ -2115,6 +2128,16 @@ private:
     // Tunables that were environment variables / hard-coded heuristics until Sep 2026.
     // Defaults reproduce the previous behaviour exactly. Claude Generated.
     int         m_eig_max_threads     = 0;       // 0 = follow -threads (CURCUMA_EIG_MAX_THREADS overrides)
+    // Levers of -xtb.fast_cpu (Nov 27, 2026). False here = the old path for an XTB object nobody configures (internal
+    // fragment guess solvers, unit tests); every NativeXtbMethod runs applyXtbScfConfig(), which since Nov 30, 2026
+    // switches eig, ints, atm and reduce on by default.
+    bool        m_fast_eig            = false;   // dsytrd on the largest-L3 domain, rest of the eigensolve on all threads
+    bool        m_fast_ints           = false;   // S/H0 and multipole integrals once per unordered shell pair, mirrored
+    bool        m_fast_atm            = false;   // D4 ATM damping power from a per-pair table
+    bool        m_fast_reduce         = false;   // scf_reduce auto takes dsygst at every thread count
+    bool        m_fast_place          = false;   // eigensolve threads pinned one per CPU of the mask (lever place)
+    bool        m_fast_icut           = false;   // molecular S/H0/multipole integrals skipped beyond the cutoff (lever icut)
+    double      m_icut_bohr           = 0.0;     // its cutoff in bohr, 0 = tblite rule
     std::string m_scf_reduce          = "auto";  // auto | sygst | trsm
     int         m_scf_reduce_threads  = 8;       // 'auto' takes trsm from this thread count up
     int         m_fp32_stall_patience = 3;       // FP32 iterations without progress before FP64 (0 = off)
@@ -2373,6 +2396,44 @@ inline void applyXtbScfConfig(XTB& xtb, const json& cfg)
     // Performance knobs (Claude Generated, Sep 2026). Defaults are the measured ones;
     // these exist so a machine can be tuned without a rebuild (scripts/tuning_sweep.py).
     lookup("eigensolver_max_threads", [&](const json& v){ if (v.is_number()) xtb.setEigensolverMaxThreads(static_cast<int>(v.get<double>())); });
+    {   // -xtb.fast_cpu (Claude Generated, Nov 27, 2026): levers that are not bit-identical to the old path; unknown lever
+        // names are an error. Default ON since Nov 30, 2026 (operator decision, docs/SQM_THREADING.md "fast_cpu"):
+        // fast_cpu true + levers "all"; -xtb.fast_cpu false or -xtb.fast_cpu_levers none restores the old path.
+        // This literal is the runtime default (PARAM fast_cpu and NativeXtbMethod::getDefaultConfig() say the same).
+        bool on = true;
+        std::string levers = "all";
+        lookup("fast_cpu", [&](const json& v){ if (v.is_boolean()) on = v.get<bool>(); else if (v.is_number()) on = v.get<double>() != 0.0; });
+        lookup("fast_cpu_levers", [&](const json& v){ if (v.is_string()) levers = v.get<std::string>(); });
+        bool eig = false, ints = false, atm = false, reduce = false, pdiag = false, icut = false, place = false;
+        if (on) {
+            std::stringstream ss(levers);
+            std::string tok;
+            while (std::getline(ss, tok, ',')) {
+                tok.erase(0, tok.find_first_not_of(" \t"));
+                tok.erase(tok.find_last_not_of(" \t") + 1);
+                if (tok == "all") eig = ints = atm = reduce = true;
+                else if (tok == "none") {}                // Nov 30, 2026: no lever = the old bit-identical path
+                else if (tok == "eig") eig = true;
+                else if (tok == "ints") ints = true;
+                else if (tok == "atm") atm = true;
+                else if (tok == "reduce") reduce = true;
+                else if (tok == "pdiag") pdiag = true;   // Nov 27, 2026: not part of 'all'
+                else if (tok == "icut") icut = true;     // Nov 27, 2026: not part of 'all'
+                else if (tok == "place") place = true;   // Nov 27, 2026: not part of 'all'
+                else if (!tok.empty())
+                    throw std::invalid_argument("fast_cpu_levers: unknown lever '" + tok + "' (all, none, eig, ints, atm, reduce, pdiag, icut, place)");
+            }
+        }
+        xtb.setFastCpu(eig, ints, atm, reduce);
+        // Lever pdiag = scf_pseudo_diag_cpu (its max_dq/max_steps/min_nao knobs keep their values); lever icut =
+        // molecular integral cutoff (integral_cutoff_bohr, 0 = tblite rule). Claude Generated, Nov 27, 2026.
+        if (pdiag) xtb.setPseudoDiagCpu(true, 0.0, 0, -1);
+        xtb.setFastPlace(place);
+        double icut_bohr = 0.0;
+        lookup("integral_cutoff_bohr", [&](const json& v){ if (v.is_number()) icut_bohr = v.get<double>(); });
+        if (!(icut_bohr >= 0.0)) throw std::invalid_argument("integral_cutoff_bohr must be >= 0 (0 = tblite rule)");
+        xtb.setFastIntegralCutoff(icut, icut_bohr);
+    }
     lookup("scf_reduce",              [&](const json& v){ if (v.is_string()) xtb.setScfReduce(v.get<std::string>()); });
     lookup("scf_reduce_threads",      [&](const json& v){ if (v.is_number()) xtb.setScfReduceThreads(static_cast<int>(v.get<double>())); });
     lookup("scf_fp32_stall_patience", [&](const json& v){ if (v.is_number()) xtb.setFp32StallPatience(static_cast<int>(v.get<double>())); });

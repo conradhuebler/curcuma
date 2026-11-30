@@ -51,21 +51,26 @@ The gate lives in tracked curcuma code, not the vendored `CxxThreadPool` header.
 | GFN2 multipole integrals | `xtb_multipole.cpp` `setupMultipole` | stripe over AOs / source atoms |
 | Gradient (dominant: overlap & multipole integral derivatives) | `xtb_gradient.cpp` | stripe over atoms, thread-local grad/dEdcn + reduce |
 | Fock build | `xtb_scf.cpp` `buildFock` | stripe over AO rows (disjoint) |
-| Eigensolve (dsygst/dsyevd/dtrsm) | `xtb_scf.cpp` `solveEigen` | MKL threads (`MklThreadScope`), not the pool — **capped at 8**, see below |
+| Eigensolve (dsygst/dsyevd/dtrsm) | `xtb_scf.cpp` `solveEigen` | MKL threads (`MklThreadScope`), not the pool; `-threads N`, at most the physical cores (see below) |
+| Overlap Cholesky (orthonormalizer) | `xtb_scf.cpp` `buildOrthonormalizer` | MKL threads (`MklThreadScope`), with and without a cell (Nov 2026) |
+| Energy-weighted density W (gradient) | `xtb_gradient.cpp`, `xtb_periodic.cpp` | fixed row blocks (count from nao only), one serial GEMM per block on the pool: same bits for every `-threads` (Nov 2026) |
 
 `buildFock`–`solveEigen` are the *only* regions threaded inside the SCF loop (others
 are too small to amortise a per-iteration dispatch). The pool is persistent (workers
 reused across iterations and geometry steps).
 
-## Eigensolve thread cap (2026-07)
+## Eigensolve thread count (current rule, Nov 2026)
 
-The per-iteration MKL eigensolve is capped at `min(intra_threads, 8)`. The D&C
-`dsyevd` is memory-bandwidth-bound and **regresses** past ~8 threads (complex/231:
-215 ms @8 vs 290 ms @16 on a 16-core Ryzen), while the hand-threaded
-Fock/gradient/setup regions still use the full `-threads N`. Override with
-`-eigensolver_max_threads N` (the environment variable `CURCUMA_EIG_MAX_THREADS`
-still works and still wins). Runs at ≤8 threads are byte-unchanged; at
-`-threads 16` vs gxtb cold-start the ratio went gfn1 1.18→0.86×, gfn2 1.75→1.54×.
+The per-iteration MKL eigensolve uses the `-threads N` budget, but **never more threads
+than physical cores** (SMT siblings skipped), with and without a cell; an explicit
+`-eigensolver_max_threads N` (or `CURCUMA_EIG_MAX_THREADS`, which wins) replaces this rule.
+The verbosity-3 line `Eigensolve BLAS/LAPACK threads: ...` names the count and its origin.
+
+History: from 2026-07 the eigensolve was capped at `min(threads, 8)`; that cap was removed
+in Sep 2026 (operator decision, the optimum is machine-dependent, see the comment in
+`xtb_native.cpp`). The physical-core cap came for periodic runs on Nov 22, 2026 and for
+molecules on Nov 26, 2026 (peo201, 1410 atoms: `-threads 32` 12.7 s -> 10.0 s, see below).
+On this 16-core Ryzen a cap of 8 at `-threads 16` is slower (peo201: 12.6 s vs 12.0 s, n = 3).
 
 ## Performance (complex, 231 atoms, nao=558, single-point E+grad)
 
@@ -221,7 +226,7 @@ the declared type before reasoning about strides.
 
 ### Where this leaves it
 
-`min(intra, 8)` for the eigensolve, `dsygst` for the reduction, and serial
+(The `min(intra, 8)` cap of this 2026-07 section is gone, see above.) `dsygst` for the reduction, and serial
 `populations` / `energy/mix` / `potential build` are all measured-optimal for this
 code on this machine. The remaining ~139 ms of poorly-scaling t16 work is L3-
 bandwidth-bound streaming over the nao² arrays with already-contiguous access —
@@ -246,6 +251,190 @@ Total min-of-5 scaling, complex/231 (after WP1+WP2+WP2b — threaded MKL + D4 ca
 
 **Single-core unchanged** (taskset -c 0, default, no `-threads`): gfn1 1160 ms,
 gfn2 1336 ms (≈ the pre-WP1 1200/1362; slightly faster from the `W`-as-gemm).
+
+## Scaling on a 1410-atom chain (peo201, Nov 2026)
+
+Measured Nov 26, 2026 on the Ryzen 9 9950X3D (16 cores / 32 threads, CCD0 = CPUs 0-7 with the
+96 MB V-cache), `-sp -method gfn2 -dump_gradient`, wall clock, median of 3 runs after a discarded
+warm-up, `taskset -c 0-31`; xtb 6.7.1 with `-P N` on the same mask. Campaign, raw data and phase
+tables: `/m2scratch/conrad/Projekte/2026/Skalierung-1.4k/` (BERICHT.md).
+
+| N | curcuma before (s) | curcuma after (s) | xtb 6.7.1 (s) |
+|---|---:|---:|---:|
+| 1 | 55.0 | 55.1 | 77.7 |
+| 4 | 18.4 | 17.9 | 28.8 |
+| 8 | 12.8 | 12.3 | 17.6 |
+| 16 | 10.8 | 10.3 | 13.5 |
+| 32 | 12.7 | 10.0 | 13.6 |
+
+- Amdahl fit T = a + b/N (N <= 16): curcuma a = 7.1 s before, 6.4 s after; xtb a = 10.0 s. xtb's
+  larger speedup (5.8 against 5.1-5.4 at N = 16) comes from its larger parallel part (b = 69 s
+  against 48 s), not from a smaller serial part.
+- The SCF loop stops scaling at 8 threads (9.4 s at N = 8, 9.1 s at N = 16, `dsyevd` 4.4 s -> 4.7 s);
+  serial per-iteration work: populations ~0.45 s, energy/mix ~0.12 s in total.
+- Fixed (Nov 26, 2026): W GEMM in the gradient (480 ms serial -> 64 ms at N = 16), overlap Cholesky
+  (225 -> 59 ms), eigensolve skips SMT siblings (N = 32 eigensolve 8.7 -> 6.7 s).
+- Placement matters: 8 threads on one CCD (`taskset -c 0-7`) 11.6 s, on 0-15 12.9 s; 16 threads on
+  mask 0-15 12.0 s but on 0-31 10.8 s (n = 3, cause not found).
+
+### Second pass: phases against xtb in absolute time (Nov 26, 2026, AI-generated, machine-tested)
+
+Same machine and protocol (mask 0-31, n = 3 per point, `-verbosity 3` / xtb `--verbose`). Wall and phases in ms,
+before (9ab68f01) / after; xtb 6.7.1 for comparison. Setup = setup + pre-SCF (xtb: SCC setup + integral evaluation +
+classical contributions); post-SCF = D4 ATM and the rest after the loop (xtb: Dispersion).
+
+| Phase | N=1 | xtb | N=8 | xtb | N=16 | xtb | N=32 | xtb |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Setup | 3274 / 3086 | 1232 | 937 / 666 | 363 | 799 / 524 | 297 | 779 / 446 | 316 |
+| SCF per iteration | 3913 / 3910 | 5634 | 877 / 863 | 1198 | 742 / 730 | 892 | 761 / 736 | 934 |
+| post-SCF | 1872 / 1424 | 152 | 590 / 286 | 128 | 572 / 226 | 167 | 378 / 200 | 269 |
+| Gradient | 6787 / 6786 | 17631 | 1104 / 1094 | 5284 | 677 / 669 | 3184 | 621 / 618 | 2515 |
+| Wall | 55039 / 54370 | 77611 | 12365 / 11582 | 18861 | 10332 / 9479 | 13572 | 10247 / 9430 | 13628 |
+
+- xtb is faster in absolute time only in the setup and after the SCF; per iteration and in the gradient curcuma is
+  faster at every N, also single-threaded.
+- **False sharing** was the ATM limit: per-thread partials allocated back to back by the caller plus the energy in
+  `E_part[tid]` (one cache line for all threads) let the triple loop scale 4.6x from 1 to 16 threads. The workers now own
+  their accumulators (`computeATM`, and the same in the D4 pair loop `computeEnergyAndGradient`); ATM 456 -> 104 ms at
+  N = 16. Also `pow` once per triple, distance tests first, C6 only for neighbour pairs.
+- Multipole setup without nine serial nao x nao zero fills, origin shift in place, loops along the columns of the
+  column-major matrices (382 -> 226 ms); Coulomb gamma and shell Mulliken populations parallel (bit-identical); P_old copy
+  skipped under Broyden; overlap Cholesky at most one thread per physical core.
+- All of it is bit-identical to 9ab68f01 at N = 1, 8, 16 (N = 32: Cholesky on 16 instead of 32 threads, gradient 3e-14).
+- Tried and dropped: 32x32 tiles for the Fock build and the GFN2 moments (not bit-identical, slower at N = 1);
+  computing S/dp/qp once per unordered shell pair (setup 524 -> 376 ms at N = 16, 3086 -> 1972 ms at N = 1, but the
+  gradient moves by 3-6e-7 Eh/A, the size of the SCF convergence noise: any rounding change before the SCF does that).
+- Still open: setup 1.4-2.5x xtb (all nsh^2 ordered shell pairs, no distance screening), ATM single-threaded 1.2 s
+  (`std::pow`), memory-bound moments/populations (strided P and S reads), eigensolve beyond 8 threads.
+- Not tested: other systems than peo201, other machines, GFN1 timing (GFN1 shares the D4-free parts only).
+
+## `-xtb.fast_cpu` (Nov 27, 2026; default on since Nov 30, 2026; AI-generated, machine-tested)
+
+### Default since Nov 30, 2026
+
+**Default on (operator decision, Nov 30, 2026): `fast_cpu true`, `fast_cpu_levers all` (= eig, ints, atm, reduce).
+pdiag, place and icut stay opt-in.** The default is no longer bit-identical to the path before Nov 30, 2026;
+`-xtb.fast_cpu false` or `-xtb.fast_cpu_levers none` restores that path byte for byte. A lever list without `all`
+keeps only the levers it names (`-xtb.fast_cpu_levers all,pdiag` = default plus pdiag; `pdiag` alone = pdiag only).
+
+- Reason (Skalierung-1.4k report, sections 9-11): GFN2 NVE MD, 5 ps, dt 0.5 fs, n = 4 seeds per cell, 173 and 325
+  atoms: drift, sigma E_tot and T of `all` inside the seed spread of the old default; force of `all` against the old
+  default on 20 MD frames per system RMS 2e-15 Eh/A (one frame max 1.2e-7), while the convergence error of the old
+  default itself (scf_threshold 2e-5 against 1e-8) is RMS 6e-7, max 5.5e-6 Eh/A.
+- Gate for a lever to enter `all`: max |dG| <= 2e-6 Eh/A and RMS <= 3e-7 Eh/A against the default at the same thread
+  count, |dE| at SCF-noise level, NVE drift inside the seed spread.
+- Check of the switch (Nov 30, 2026, `default_equiv.sh`/`default_peo.sh` in the report folder): new default = old
+  binary with `-xtb.fast_cpu true` and new `-xtb.fast_cpu false` = `fast_cpu_levers none` = old default, byte for byte
+  (gfn1/gfn2 x 7 molecules x -threads 1/4/16, 42/42; peo201 N = 1/8/16/32). New against old default: small molecules
+  |dE| <= 5.7e-14 Eh, |dG| <= 2.3e-14 Eh/A; peo201 |dE| <= 3.1e-11 Eh, max |dG| <= 6.4e-7 Eh/A. Repeat at the same N
+  byte-identical (peo201 4 runs per N); N = 1 against 16: 5.2e-7 Eh/A (old default 4.3e-7).
+- peo201 gfn2 `-sp` + gradient, mask 0-31, median (min-max) of n = 3 interleaved pairs, ms: N = 1 54264 -> 52731
+  (-2.8 %), N = 8 11563 -> 9668 (-16.4 %), N = 16 9485 -> 8906 (-6.1 %), N = 32 9552 -> 8764 (-8.2 %).
+- Concurrency: inside one process only one calculation pins at a time (`g_pin_slot_taken` in `xtb_scf.cpp`); a
+  second concurrent one runs the same thread counts unpinned (same bits expected: pinning alone is cmp-identical, lever place; the concurrent case was not run). Two processes with the same CPU mask still
+  pin onto the same cores. With one eigensolve thread (-threads 1, CPU batch workers) eig does nothing.
+- Limits of the evidence: GFN2 only, two MD systems (neutral, closed shell), 5 ps NVE, n = 4 seeds, one machine
+  (Ryzen 9 9950X3D). Not measured: GFN1 MD, NVT/NPT, charged or open-shell systems, MD beyond 5 ps, ROCm/Vulkan.
+- CUDA (RTX 5080): `-gpu cuda -gpu_strict true` gives cmp-identical gradient files with and without the levers (gfn1/gfn2
+  on caffeine, complex, peo201, -threads 16), so the molecular CUDA path does not see them; its CPU fallback is the CPU
+  path above. `ctest -L gpu` in release_cuda 296/296, 5 skipped; the 4 skipped CLI tests pick release/curcuma (no plugin) and pass with `CURCUMA` set to the CUDA binary (GPU CLI tests 6/6).
+
+### Levers (measured Nov 27, 2026, when the switch was opt-in)
+
+In this subsection and the next, "default" means the old default (`-xtb.fast_cpu false`). With the switch off the code takes the old path (peo201 at
+N = 1/8/16/32 and the 36 bit3 runs byte-identical to a3432ae1). Tested only on peo201 (1410 atoms, nao 3222), the seven
+small gate molecules below and the tblite reference suite, on one machine (Ryzen 9 9950X3D); deeper tests are pending.
+`-xtb.fast_cpu_levers all|eig,ints,atm,reduce` picks the levers:
+
+- **eig**: the eigensolve runs on the physical cores of the largest-L3 domain of the process mask (`L3PinScope`,
+  `xtb_scf.cpp`). With at most that many eigensolve threads the unchanged dsyevd runs pinned there (same thread count,
+  same bits); with more, only dsytrd runs pinned and dstedc/dormtr use all eigensolve threads. Reason (offline,
+  `eig_bench.c` on the peo201 F/S dump): dsytrd takes ~360 ms at 8 and 16 threads spread over both CCDs, 238 ms on the
+  eight cores of the 96 MB V-cache CCD (the 83 MB matrix fits there). Needs MKL + OpenMP + Linux and two or more L3
+  domains, else no-op. It sets thread affinities: two such jobs on one machine land on the same cores.
+- **reduce**: `scf_reduce auto` keeps dsygst at every thread count (default switches to two dtrsm at 8 threads).
+- **ints**: S/H0 and the GFN2 global-origin multipole integrals once per unordered shell pair, mirrored (S exactly
+  symmetric; the default evaluates the transposed block separately).
+- **atm**: the D4 ATM damping power as the product of three per-pair powers (one `pow` per neighbour pair, not per
+  triple); the `cbrt` form x^5 cbrt(x) was tried and was slower (1184 -> 1259 ms at N = 1).
+
+peo201 gfn2 `-sp` with gradient, mask 0-31 unless noted, wall in ms, median of n = 3 (1 warm-up discarded):
+
+| N | default | fast_cpu all | eig | reduce | ints | atm | xtb 6.7.1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 54547 | 52744 | - | - | 53198 | 53961 | 77611 |
+| 8 | 11554 | 9651 | 10410 | 11050 | - | - | 18861 |
+| 16 | 9394 | 8851 | 9068 | 9357 | 9371 | 9355 | 13572 |
+| 32 | 9554 | 8789 | 9110 | 9097 | - | - | 13628 |
+| 8, mask 0-7 | 10286 | 9521 | 10272 | - | - | - | 16321 |
+| 16, mask 0-15 | 10600 | 10530 | - | - | - | - | - |
+
+- Phases at N = 1: setup 3082 -> 1953 ms (ints), ATM 1197 -> 736 ms (atm). On mask 0-15 the gain vanishes (cause not
+  found); on mask 0-7 eig is a no-op by design (one L3 domain).
+- Gates against the default at the same N: peo201 |dE| <= 3.1e-11 Eh, max |dG| <= 6.5e-7 Eh/A (ints/reduce; eig and atm
+  <= 2.4e-14); this is the SCF convergence noise any rounding change before the SCF causes (default N = 1 against
+  N = 16: 4.3e-7). Every fast point three times byte-identical. gfn1/gfn2 on methanol, benzene, HCN, ammonia, caffeine,
+  butane, complex (231 atoms) at -threads 1/4: |dE| <= 5.7e-14 Eh, |dG| <= 1.8e-14 Eh/A, repeat byte-identical.
+- FD of the assembled surface with the switch on, central differences in Angstrom: caffeine gfn2 (h 1e-3: 2.9e-6 Eh/A,
+  h^2-limited, 1.8e-7 at h 2.5e-4), caffeine gfn1 -threads 4 (7.3e-7 at h 5e-4), complex gfn2 -threads 16 with the
+  dsytrd split active (1.6e-7 at h 5e-4, 15 components); the default gives the same numbers.
+- tblite reference suite (gfn1/gfn2_validation molecules) with the switch on: 29 of 32 within 1e-8 Eh, the three
+  others are the known expected failures (gfn1 He2, complex; gfn2 complex).
+- Measured and dropped: MKL with Intel OpenMP instead of GNU OpenMP (dsytrd 345-370 ms, same as GNU), dsyevr for all
+  eigenpairs (1186 against 560 ms), dsyevr/dsyevx for nocc + 64 eigenpairs (2650 ms), dsyevd_2stage (MKL refuses
+  JOBZ = V), the dsytrd split in the FP32 iterations (no gain, n = 1), 16 SMT threads on the V-cache CCD for dsytrd
+  (276 ms), `-scf_pseudo_diag_cpu` (8.54 s at N = 16 but gradient 1.2e-6 Eh/A off), a distance cutoff for the integrals
+  (peo201 is compact: 5 % of the atom pairs beyond 32 A).
+- Open: dsytrd itself (memory-bound, ~240-265 ms per FP64 iteration), setup still 1.6x xtb at N = 1, ATM 736 ms against
+  xtb's 152 ms dispersion, 11 against 10 SCF iterations, the mask 0-15 result.
+
+### Levers pdiag, place, icut (Nov 27, 2026, AI-generated, machine-tested; opt-in also after Nov 30, 2026)
+
+Not part of `all`; select them by name (`-xtb.fast_cpu_levers all,pdiag,place`). With the switch off the default path
+is byte-identical to c671b7e5 (peo201 N = 1/8/16/32 `cmp`, bit3 36/36). Plugin ABI 29 -> 30 (new `XTB` members).
+
+- **pdiag** = `scf_pseudo_diag_cpu` (`pseudoDiagStepCpu`, `xtb_scf.cpp`): middle SCF iterations rotate the previous
+  orbitals instead of a full eigensolve; only from `scf_pseudo_diag_cpu_min_nao` (1500) basis functions, closed shell;
+  a step that fails a gate (gap, rotation angle >= 0.1, Cholesky) falls back to the full solve and is counted
+  ("taken / rejected or gated" at verbosity 2); convergence is never accepted on a rotation step.
+- **place**: the eigensolve threads are pinned one per CPU of the process mask, one CPU per physical core first, then
+  the SMT siblings (`maskCpusPhysicalFirst`). Same thread count, so the same bits as the default. Cause it removes
+  (peo201, N = 16): on mask 0-15 two runnable OpenMP threads shared one CPU in 255 of 468 samples of
+  `/proc/<pid>/task` (mask 0-31: 5 of 433), the 16 OpenMP threads had 3.1x the involuntary context switches (n = 1),
+  dsyevd took 0.8 s longer; offline without curcuma's pool threads the masks differ by 3 % only. Pins threads: two
+  such jobs with the same mask land on the same CPUs.
+- **icut**: overlap, H0 and multipole integrals of atom pairs farther apart than `integral_cutoff_bohr` are skipped
+  (left zero; `molecularIntegralCutoffBohr`, `xtb_h0.cpp`). 0 = tblite's rule min(sqrt(50/min_alpha), 40) Bohr, the
+  formula of `pbcIntegralCutoffBohr()` of the periodic path, which is unchanged. tblite applies the same cutoff to
+  molecules as well (`xtb/singlepoint.f90`: `get_cutoff` + `new_adjacency_list`), the default curcuma path computes all
+  pairs. curcuma's gradient still runs over all pairs (tblite's is cut as well); the FD gate below covers the mismatch.
+  Molecules on the CPU only.
+- peo201 gfn2 `-sp` with gradient, wall in ms, median (min-max) of n runs, 1 warm-up discarded, runs with > 0.5 foreign
+  cores dropped; N = 1/32 and N = 8 on mask 0-15 not measured (machine shared from 13:00 on):
+
+| point | default | pdiag | place | icut | all | all,pdiag,place |
+|---|---:|---:|---:|---:|---:|---:|
+| N = 16, mask 0-31 | 9322 (9261-9611) n=3 | 8715 (8409-8779) n=3 | 8762 (8714-8788) n=3 | 9375 (9200-9475) n=3 | 8898 (8704-8973) n=3 | 7947 (7896-8009) n=3 |
+| N = 16, mask 0-15 | 10995 (10735-11315) n=3 | 9526 (9476-9863) n=3 | 9211 (9207-9377) n=3 | 10362 (9854-12132) n=3 | 11093 (10427-11759) n=2 | 8771 n=1 |
+| N = 8, mask 0-31 | 11631 n=1 | 11141 (11077-11167) n=3 | 10394 (10384-10405) n=2 | - | - | - |
+
+- Gates against the default at the same N: pdiag |dE| <= 5.0e-12 Eh, max |dG| <= 1.3e-6 Eh/A (peo201; small molecules
+  with `scf_pseudo_diag_cpu_min_nao 0`: 1.4e-6); place `cmp`-identical; icut peo201 4.6e-13 Eh / 4.3e-7 Eh/A, peo201 + 500
+  waters (2910 atoms, 5 % of the atom pairs inside 17.35 Bohr) 3.1e-11 Eh / 4.7e-7 Eh/A with overlap + H0 2375 -> 368 ms
+  and multipole setup 3955 -> 1095 ms (4 threads, shared machine, n = 1). FD of the assembled surface with the levers on
+  (caffeine gfn1/gfn2, complex gfn2): same numbers as the default (7.3e-7, 1.5e-7 Eh/A). tblite suite 29/32, the three
+  known expected failures. place under foreign load not measured: pinned threads cannot move away from other jobs.
+- MD (GFN2 NVE, 1 ps, dt 0.5 fs, 173 and 325 atoms, 2 seeds each, details in the Skalierung-1.4k report section 10):
+  drift, sigma E_tot and T of `all` and `all,pdiag` at N = 8 lie inside the seed spread of the default at N = 1/8/16. On
+  20 frames per system the force difference to the default is ~1e-15 (all) and RMS 0.4-2.1e-7, max 1.0e-6 Eh/A (pdiag),
+  against RMS 6e-7, max 5e-6 Eh/A between the default (scf_threshold 2e-5) and a converged SCF (1e-8).
+- Not done: **moments** (GFN2 Mulliken moments, 21-22 ms per iteration at N = 8/16): the same access pattern alone
+  (`bw_bench.c`, ten column-major 83 MB matrices) takes 18.6 ms (44.6 GB/s), so the loop runs at 85-91 % of the read
+  bandwidth; at most ~35 ms per peo201 run to gain.
+- **11 against 10 SCF iterations** (peo201, `CURCUMA_SCF_TRACE`): the stopping rule, not the mixer. The RMS residual per
+  atom falls as in xtb (both ~1.2e-5 after 10 diagonalisations); the default needs max|dq| < 2e-5, which iteration 9
+  misses (3.2e-5). FP32 off: still 11; `-scf_guess h0`: 12. Under `-scf_criterion xtb` the |dE| < 1e-6 test costs the
+  extra iterations: curcuma's iteration energy changes linearly with the residual, xtb's quadratically. Not changed.
 
 ## The eigensolve — was the wall, now threads (WP1, fixed)
 

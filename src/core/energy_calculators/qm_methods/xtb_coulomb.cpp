@@ -35,9 +35,12 @@ void XTB::buildGammaMatrix()
     const auto meth = (m_method == MethodType::GFN1)
         ? coulomb::Method::GFN1 : coulomb::Method::GFN2;
 
+    // Nov 26, 2026: rows on the intra pool (bit-identical; 1410 atoms: 107 ms serial)
+    const int nthr = effectiveIntraThreads(m_basis.nsh);
     m_gamma = coulomb::build_gamma_matrix(
         meth, z_atoms, xyz_bohr,
-        m_basis.sh2at, m_basis.ang_sh);
+        m_basis.sh2at, m_basis.ang_sh,
+        [&](const std::function<void(int, int)>& f) { parallelStripes(nthr, f); });
 }
 
 /* ------------------------------------------------------------------ *
