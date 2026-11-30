@@ -1526,8 +1526,11 @@ if(Python3_Interpreter_FOUND)
                          $<TARGET_FILE:curcuma>
                          ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer_2x.xyz
                          ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer.xyz)
+        # CURCUMA_ROCM_DISP_HALF=0: the half D4 gather (default since Nov 30, 2026) is not used by the split helpers,
+        # so the single-device reference runs the full-row kernel the split compares against bitwise.
         set_tests_properties(gfnff_rocm_split_one_device
-            PROPERTIES TIMEOUT 1200 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm" SKIP_RETURN_CODE 77)
+            PROPERTIES TIMEOUT 1200 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm" SKIP_RETURN_CODE 77
+                       ENVIRONMENT "CURCUMA_ROCM_DISP_HALF=0")
         # Native GFN2 on ROCm: -gpu_eigensolver_devices / -gpu_density_devices with two devices are refused with a
         # counted fallback (-gpu_strict exit 3), no multi-GPU eigensolver on ROCm.
         add_test(NAME xtb_rocm_multi_gpu_refusal

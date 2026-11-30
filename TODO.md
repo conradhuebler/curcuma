@@ -168,6 +168,8 @@ Stand.
   Topologie ohne Bindungsterme neu, Gruppen bleiben ungeprueft (Codelesen). Entscheidung offen. [docs/POLYMERBUILD_CHARGE.md](docs/POLYMERBUILD_CHARGE.md)
 
 ## 2. Leistung
+- **ROCm D4 Stufe 2 (`CURCUMA_ROCM_DISP_TAB`) ist inaktiv und ohne Nutzen** (2026-11-30, n = 5 MD-Schritte, Kernel 5,53 gegen 5,46 ms): Löschkandidat samt `k_disp_tab_verify`, `buildDispTablesHip` und `k_dispersion_halfgather_tab` in `gfnff_rocm.hip`.
+  Die Halbliste (Stufe 1) ist Standard; der Multi-GPU-Split nutzt weiter den Voll-Zeilen-Kernel. [docs/ROCM_D4_HALF_2026-11-30.md](docs/ROCM_D4_HALF_2026-11-30.md)
 - **ROCm: rocSOLVER liefert bei mehreren Streams falsche Ergebnisse, auch in einem Prozess** (2026-11-30, gemessen n = 3 x 12000 Aufrufe je Routine): 4 Threads 33/30/99 falsche von 36000 (`dpotrf`/`dsygvd`/`ssygvd`, bis 9e-4), 1 Thread 0; Batch-Worker einer sichtbaren Karte ohne Pool-Flags teilen sie ohne Lease (`gpu_device_pool.cpp`).
   Später, optional (Betreiber 2026-11-30): prozessweiter Mutex um die rocSOLVER-Aufrufe oder Lease auch ohne Flags; Warnung bei `-gpu_workers_per_device > 1` ist da. Dichter EEQ-Pfad (129-499 Atome) prüft `dpotrf` nur auf NaN/Inf. [docs/ROCM_RELIABILITY_2026-11-30.md](docs/ROCM_RELIABILITY_2026-11-30.md)
 - **ROCm: FP64-Pseudo-Diagonalisierung mit Zelle verfälscht den Gradienten** (2026-11-30, gemessen am Wasserdimer, 8 A Zelle, n = 1): dG 2e-4 (gfn1) und 4e-3 Eh/A (gfn2) gegen CPU, Energie exakt; deshalb mit Zelle aus (`xtb_hip_context.hip`, `pot_pbc`, `pbc.gamma_pbc_resident`).
