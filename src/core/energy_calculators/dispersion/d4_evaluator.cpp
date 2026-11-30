@@ -526,7 +526,7 @@ double D4Evaluator::computeATM(const std::vector<int>& atoms,
     // effect of its own (n = 1); kept because the measured build contains it. Candidate for removal.
     Matrix dc6dcnT;
     if (with_gradient) { dc6dcn = Matrix::Zero(nat, nat); dc6dcnT = Matrix::Zero(nat, nat); }
-    // Opt-in (setFastPow, -xtb.fast_cpu lever atm, Claude Generated Nov 27, 2026): the damping power factorises,
+    // setFastPow, -xtb.fast_cpu lever atm (Claude Generated Nov 27, 2026; GFN2 default since Nov 30, 2026): the damping power factorises,
     // (r0/r)^(alpha/3) = prod over the three pairs of (r0_ab/r_ab)^(alpha/3), with r0 = r0ij r0ik r0jk and
     // r = rij rik rjk. One std::pow per neighbour pair (pw_pair) instead of one per triple; the product of three
     // table entries differs from the direct pow at rounding level.

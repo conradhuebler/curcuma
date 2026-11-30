@@ -230,7 +230,7 @@ void XTB::setupMultipole(bool integrals_on_device, bool defer_amat)
         const int ncb = m_basis.nao_sh[ish_b];
         const CGTO::Shell& sh_b = shells[ish_b];
 
-        // -xtb.fast_cpu lever ints (opt-in, Nov 27, 2026): ish_a <= ish_b only, the transposed block mirrored
+        // -xtb.fast_cpu lever ints (Nov 27, 2026; default since Nov 30, 2026): ish_a <= ish_b only, the transposed block mirrored
         // (<mu|r|nu> = <nu|r|mu> at the global origin; every element still has exactly one writer).
         const int ish_a_end = m_fast_ints ? ish_b + 1 : nsh_ao;
         for (int ish_a = 0; ish_a < ish_a_end; ++ish_a) {

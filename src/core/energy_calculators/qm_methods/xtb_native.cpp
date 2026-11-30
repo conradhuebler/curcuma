@@ -4235,7 +4235,7 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
         }
     }
     if (!atm_device) {
-        m_d4_evaluator->setFastPow(m_fast_atm);   // -xtb.fast_cpu lever atm (opt-in, default false)
+        m_d4_evaluator->setFastPow(m_fast_atm);   // -xtb.fast_cpu lever atm (on by default since Nov 30, 2026)
         E += m_d4_evaluator->computeATM(
             m_atoms, geom_bohr, /*with_gradient=*/true, m_disp_gradient, m_disp_dEdcn,
             d4AtmCutoffEffective());

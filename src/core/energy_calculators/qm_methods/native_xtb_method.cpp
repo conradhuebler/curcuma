@@ -79,8 +79,8 @@ json NativeXtbMethod::getDefaultConfig(MethodType method)
                                          // The two references disagree here and nowhere
                                          // else; tblite's fit the exact Slater function
                                          // better. See STO_CGTO.hpp.
-        { "fast_cpu", false },           // opt-in, not bit-identical CPU levers (Nov 27, 2026; PARAM fast_cpu)
-        { "fast_cpu_levers", "all" },    // all | comma list of eig, ints, atm, reduce, pdiag, icut
+        { "fast_cpu", true },            // CPU levers, not bit-identical to the old path; default on since Nov 30, 2026
+        { "fast_cpu_levers", "all" },    // all | none | comma list of eig, ints, atm, reduce, pdiag, place, icut
         { "integral_cutoff_bohr", 0.0 }, // fast_cpu lever icut: 0 = tblite rule (Nov 27, 2026)
         { "eigensolver", "mkl" },        // Eigensolve backend: mkl(default, dsyevd) | native/dnc
                                          // (self-contained Householder+QL, no LAPACK; WP4)

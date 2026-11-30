@@ -257,7 +257,7 @@ void XTB::getHamiltonianH0(const Vector& se,
         CurcumaLogger::info_fmt("fast_cpu icut: integral cutoff {:.2f} Bohr, {} of {} atom pairs inside", icut_bohr, inside,
                                 static_cast<long>(nat) * (nat - 1) / 2);
     }
-    // -xtb.fast_cpu lever ints (opt-in, Claude Generated Nov 27, 2026): every unordered shell pair (ish_b <= ish_a)
+    // -xtb.fast_cpu lever ints (Claude Generated Nov 27, 2026; default since Nov 30, 2026): every unordered shell pair (ish_b <= ish_a)
     // once, the transposed block mirrored into the rows of shell b. S and H0 become exactly symmetric; the default
     // computes the (nu, mu) block separately, which differs at rounding level (primitive sums in the other order).
     // The mirror writes reach rows of other stripes, so the zero fill runs as its own pass first.

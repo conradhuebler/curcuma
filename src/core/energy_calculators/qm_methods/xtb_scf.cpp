@@ -69,7 +69,7 @@ extern "C" void ssyevd_(const char* jobz, const char* uplo, const int* n,
                         float* a, const int* lda, float* w,
                         float* work, const int* lwork,
                         int* iwork, const int* liwork, int* info);
-// The three stages of dsyevd, called one by one by the opt-in fast_cpu lever "eig" (Nov 27, 2026).
+// The three stages of dsyevd, called one by one by the fast_cpu lever "eig" (Nov 27, 2026; default since Nov 30).
 extern "C" void dsytrd_(const char* uplo, const int* n, double* a, const int* lda, double* d, double* e,
                         double* tau, double* work, const int* lwork, int* info);
 extern "C" void dstedc_(const char* compz, const int* n, double* d, double* e, double* z, const int* ldz,
@@ -81,6 +81,7 @@ extern "C" void dormtr_(const char* side, const char* uplo, const char* trans, c
 
 #if defined(CURCUMA_XTB_HAVE_LAPACK_SYEVD) && defined(USE_MKL) && defined(_OPENMP) && defined(__linux__)
 #  define CURCUMA_XTB_FAST_EIG 1
+#  include <atomic>
 #  include <pthread.h>
 #  include <sched.h>
 #  include <fstream>
@@ -100,7 +101,8 @@ namespace curcuma::xtb {
 namespace {
 #ifdef CURCUMA_XTB_FAST_EIG
 /* ------------------------------------------------------------------ *
- *  fast_cpu lever "eig" (Claude Generated, Nov 27, 2026; opt-in)     *
+ *  fast_cpu lever "eig" (Claude Generated, Nov 27, 2026; default on  *
+ *  since Nov 30, 2026, -xtb.fast_cpu false restores dsyevd)          *
  *                                                                    *
  *  dsyevd = dsytrd (Householder tridiagonalisation, half its flops   *
  *  in the memory-bound dsymv) + dstedc (divide and conquer) +        *
@@ -150,14 +152,27 @@ const std::vector<int>& largestL3DomainCores()
     return cores;
 }
 
+// Process-wide pin slot (Claude Generated, Nov 30, 2026, when eig became a default lever): only one calculation of
+// the process pins at a time. A second, concurrent calculation (another std::thread with its own OpenMP team, e.g. a
+// GPU batch worker on its CPU fallback) would otherwise be pinned onto the same cores. It gets the same thread counts
+// without pinning, so its bits are unchanged (placement does not change MKL's result, cf. lever place); nested scopes
+// of the owning thread (lever place + eig) re-pin as before.
+std::atomic<bool> g_pin_slot_taken{ false };
+thread_local int t_pin_depth = 0;
+
 // RAII: pins the first k OpenMP pool threads one each to cores[0..k) and sets the MKL/OpenMP thread count to k;
 // the destructor restores every pool thread's own mask and the thread count. The libgomp pool threads keep their team
 // index between consecutive non-nested regions, so the k threads MKL starts inside the scope are the pinned ones.
+// Without the pin slot (see g_pin_slot_taken) only the thread count is set.
 class L3PinScope {
 public:
     L3PinScope(int k, const std::vector<int>& cores, int nmax)
         : m_nmax(std::max(nmax, k)), m_saved(static_cast<size_t>(m_nmax)), m_have(static_cast<size_t>(m_nmax), 0)
     {
+        bool expected = false;
+        m_pinned = t_pin_depth > 0 || g_pin_slot_taken.compare_exchange_strong(expected, true);
+        if (m_pinned) ++t_pin_depth;
+        if (!m_pinned) { m_threads.emplace(k); return; }
 #pragma omp parallel num_threads(m_nmax)
         {
             const int t = omp_get_thread_num();
@@ -176,16 +191,19 @@ public:
     ~L3PinScope()
     {
         m_threads.reset();
+        if (!m_pinned) return;
 #pragma omp parallel num_threads(m_nmax)
         {
             const int t = omp_get_thread_num();
             if (m_have[t]) pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &m_saved[t]);
         }
+        if (--t_pin_depth == 0) g_pin_slot_taken.store(false);
     }
     L3PinScope(const L3PinScope&) = delete;
     L3PinScope& operator=(const L3PinScope&) = delete;
 
 private:
+    bool m_pinned = false;
     int m_nmax;
     std::vector<cpu_set_t> m_saved;
     std::vector<char> m_have;
@@ -425,7 +443,7 @@ void XTB::reduceToStandardForm(Eigen::MatrixXd& A, int n, int threads, bool& ok)
     ok = true;
     // -scf_reduce auto|sygst|trsm, -scf_reduce_threads N (Claude Generated, Sep 2026).
     // 'auto' with the default threshold of 8 is what this function did before.
-    // -xtb.fast_cpu lever reduce (opt-in, Nov 27, 2026): 'auto' keeps dsygst at every thread count (peo201,
+    // -xtb.fast_cpu lever reduce (Nov 27, 2026; default since Nov 30, 2026): 'auto' keeps dsygst at every thread count (peo201,
     // -threads 16: reduction timer 1354 -> 1216 ms, n = 1; trsm and sygst agree to rounding).
     const bool use_trsm = (m_scf_reduce == "trsm")
         || (m_scf_reduce != "sygst" && !(m_fast_reduce && m_scf_reduce == "auto") && threads >= m_scf_reduce_threads);
@@ -683,7 +701,7 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
         }
         if (!external_done && !pseudo_done) {
 #ifdef CURCUMA_XTB_FAST_EIG
-        // -xtb.fast_cpu lever eig (opt-in, Nov 27, 2026): with at most as many eigensolve threads as the largest-L3
+        // -xtb.fast_cpu lever eig (Nov 27, 2026; default since Nov 30, 2026): with at most as many eigensolve threads as the largest-L3
         // domain has cores, the whole eigensolve below runs pinned there (same bits); above, fastEigensolve() pins
         // only dsytrd. Released at the end of this block.
         std::optional<L3PinScope> eig_pin;
@@ -862,7 +880,7 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
             const char jobz = 'V';
             bool fast_done = false;
 #ifdef CURCUMA_XTB_FAST_EIG
-            // -xtb.fast_cpu lever eig (opt-in, Nov 27, 2026): see fastEigensolve() above.
+            // -xtb.fast_cpu lever eig (default since Nov 30, 2026): see fastEigensolve() above.
             if (m_fast_eig)
                 fast_done = fastEigensolve(A, eps, n, m_lapack_work, m_lapack_iwork, info);
 #endif

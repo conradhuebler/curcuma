@@ -308,9 +308,40 @@ classical contributions); post-SCF = D4 ATM and the rest after the loop (xtb: Di
   (`std::pow`), memory-bound moments/populations (strided P and S reads), eigensolve beyond 8 threads.
 - Not tested: other systems than peo201, other machines, GFN1 timing (GFN1 shares the D4-free parts only).
 
-## Opt-in `-xtb.fast_cpu` (Nov 27, 2026, AI-generated, machine-tested)
+## `-xtb.fast_cpu` (Nov 27, 2026; default on since Nov 30, 2026; AI-generated, machine-tested)
 
-**Opt-in, default off, NOT bit-identical to the default.** With the switch off the code takes the old path (peo201 at
+### Default since Nov 30, 2026
+
+**Default on (operator decision, Nov 30, 2026): `fast_cpu true`, `fast_cpu_levers all` (= eig, ints, atm, reduce).
+pdiag, place and icut stay opt-in.** The default is no longer bit-identical to the path before Nov 30, 2026;
+`-xtb.fast_cpu false` or `-xtb.fast_cpu_levers none` restores that path byte for byte. A lever list without `all`
+keeps only the levers it names (`-xtb.fast_cpu_levers all,pdiag` = default plus pdiag; `pdiag` alone = pdiag only).
+
+- Reason (Skalierung-1.4k report, sections 9-11): GFN2 NVE MD, 5 ps, dt 0.5 fs, n = 4 seeds per cell, 173 and 325
+  atoms: drift, sigma E_tot and T of `all` inside the seed spread of the old default; force of `all` against the old
+  default on 20 MD frames per system RMS 2e-15 Eh/A (one frame max 1.2e-7), while the convergence error of the old
+  default itself (scf_threshold 2e-5 against 1e-8) is RMS 6e-7, max 5.5e-6 Eh/A.
+- Gate for a lever to enter `all`: max |dG| <= 2e-6 Eh/A and RMS <= 3e-7 Eh/A against the default at the same thread
+  count, |dE| at SCF-noise level, NVE drift inside the seed spread.
+- Check of the switch (Nov 30, 2026, `default_equiv.sh`/`default_peo.sh` in the report folder): new default = old
+  binary with `-xtb.fast_cpu true` and new `-xtb.fast_cpu false` = `fast_cpu_levers none` = old default, byte for byte
+  (gfn1/gfn2 x 7 molecules x -threads 1/4/16, 42/42; peo201 N = 1/8/16/32). New against old default: small molecules
+  |dE| <= 5.7e-14 Eh, |dG| <= 2.3e-14 Eh/A; peo201 |dE| <= 3.1e-11 Eh, max |dG| <= 6.4e-7 Eh/A. Repeat at the same N
+  byte-identical (peo201 4 runs per N); N = 1 against 16: 5.2e-7 Eh/A (old default 4.3e-7).
+- peo201 gfn2 `-sp` + gradient, mask 0-31, median (min-max) of n = 3 interleaved pairs, ms: N = 1 54264 -> 52731
+  (-2.8 %), N = 8 11563 -> 9668 (-16.4 %), N = 16 9485 -> 8906 (-6.1 %), N = 32 9552 -> 8764 (-8.2 %).
+- Concurrency: inside one process only one calculation pins at a time (`g_pin_slot_taken` in `xtb_scf.cpp`); a
+  second concurrent one runs the same thread counts unpinned (same bits expected: pinning alone is cmp-identical, lever place; the concurrent case was not run). Two processes with the same CPU mask still
+  pin onto the same cores. With one eigensolve thread (-threads 1, CPU batch workers) eig does nothing.
+- Limits of the evidence: GFN2 only, two MD systems (neutral, closed shell), 5 ps NVE, n = 4 seeds, one machine
+  (Ryzen 9 9950X3D). Not measured: GFN1 MD, NVT/NPT, charged or open-shell systems, MD beyond 5 ps, ROCm/Vulkan.
+- CUDA (RTX 5080): `-gpu cuda -gpu_strict true` gives cmp-identical gradient files with and without the levers (gfn1/gfn2
+  on caffeine, complex, peo201, -threads 16), so the molecular CUDA path does not see them; its CPU fallback is the CPU
+  path above. `ctest -L gpu` in release_cuda 296/296, 5 skipped; the 4 skipped CLI tests pick release/curcuma (no plugin) and pass with `CURCUMA` set to the CUDA binary (GPU CLI tests 6/6).
+
+### Levers (measured Nov 27, 2026, when the switch was opt-in)
+
+In this subsection and the next, "default" means the old default (`-xtb.fast_cpu false`). With the switch off the code takes the old path (peo201 at
 N = 1/8/16/32 and the 36 bit3 runs byte-identical to a3432ae1). Tested only on peo201 (1410 atoms, nao 3222), the seven
 small gate molecules below and the tblite reference suite, on one machine (Ryzen 9 9950X3D); deeper tests are pending.
 `-xtb.fast_cpu_levers all|eig,ints,atm,reduce` picks the levers:
@@ -357,7 +388,7 @@ peo201 gfn2 `-sp` with gradient, mask 0-31 unless noted, wall in ms, median of n
 - Open: dsytrd itself (memory-bound, ~240-265 ms per FP64 iteration), setup still 1.6x xtb at N = 1, ATM 736 ms against
   xtb's 152 ms dispersion, 11 against 10 SCF iterations, the mask 0-15 result.
 
-### Levers pdiag, place, icut (Nov 27, 2026, AI-generated, machine-tested)
+### Levers pdiag, place, icut (Nov 27, 2026, AI-generated, machine-tested; opt-in also after Nov 30, 2026)
 
 Not part of `all`; select them by name (`-xtb.fast_cpu_levers all,pdiag,place`). With the switch off the default path
 is byte-identical to c671b7e5 (peo201 N = 1/8/16/32 `cmp`, bit3 36/36). Plugin ABI 29 -> 30 (new `XTB` members).
