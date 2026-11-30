@@ -1136,8 +1136,9 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
         // Claude Generated (Nov 24, 2026, ROCm parity A7): -gpu_sparse_integrals off|auto|on, screened pair storage
         // of S, H0 and the GFN2 multipole integrals (XtbHipContext::setSparseIntegrals, rocm/xtb_hip_sparse_impl.hiph;
         // CUDA XtbGpuContext::buildScreenedPairs). Same values and thresholds as CUDA (auto: < 50 % of the AO pairs
-        // survive, integrals < 1e-20 dropped); only the default differs: without the key ROCm stores dense (CUDA: auto).
-        // The global PARAM default "auto" is documentation only and does not reach this config.
+        // survive, integrals < 1e-20 dropped). Since Nov 30, 2026 (operator decision after measurement,
+        // docs/ROCM_SPARSE_2026-11-30.md) ROCm uses auto without the key as CUDA does; -gpu_sparse_integrals off stores
+        // dense. The global PARAM default "auto" is documentation only and does not reach this config.
         if (config.contains("gpu_sparse_integrals")) {
             const auto& v = config["gpu_sparse_integrals"];
             const std::string m = v.is_string() ? v.get<std::string>() : (v.is_boolean() ? (v.get<bool>() ? "on" : "off") : "auto");
@@ -1145,6 +1146,8 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
             // ROCm parity SPE (Nov 24, 2026): spin polarisation runs with screened storage too (P, Pm and W' on the
             // pattern, rocm/xtb_hip_sparse_impl.hiph *Sp twins of the A4 spin functions; CUDA keeps them dense).
             ctx->setSparseIntegrals(mode);
+        } else {
+            ctx->setSparseIntegrals(1);   // auto
         }
         // WP10 (Claude Generated, Oct 2026): -xtb.rocm_fixed_point, order-independent gradient accumulation.
         ctx->setFixedPoint(cfgBool("rocm_fixed_point", kRocmFixedPointDefault));
