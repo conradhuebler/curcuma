@@ -1128,7 +1128,9 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
             return def;
         };
         const bool cached_chol  = cfgBool("rocm_cached_cholesky", false);
-        const bool density_syrk = cfgBool("rocm_density_syrk", false);
+        // Claude Generated (Nov 30, 2026, operator decision, docs/ROCM_DENSITY_2026-11-30.md): the density is built with
+        // dsyrk by default (-xtb.rocm_density_syrk false restores the GEMM); the PARAM default stays false (CUDA).
+        const bool density_syrk = cfgBool("rocm_density_syrk", true);
         const bool explicit_linv = cfgBool("rocm_explicit_linv", false);    // Claude Generated (Oct 2026), default false since Oct 17
         ctx->setSolverOptions(cached_chol, density_syrk, explicit_linv);
         // Claude Generated (Nov 24, 2026, ROCm parity A7): -gpu_sparse_integrals off|auto|on, screened pair storage

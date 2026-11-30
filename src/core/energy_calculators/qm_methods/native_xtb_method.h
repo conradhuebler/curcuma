@@ -89,7 +89,7 @@ BEGIN_PARAMETER_DEFINITION(xtb)
     PARAM(gpu_multipole_otf, String, "auto", "GPU GFN2: 'auto' stores the multipole interaction matrices up to ~1 GB (~2700 atoms; ROCm ~5770) and rebuilds them on the fly above; 'on' always rebuilds, 'off' always stores. Energies are identical.", "GPU", {})
     // ROCm resident-SCF solver switches (Claude Generated, Oct 2026), read by xtb_hip_method.cpp.
     PARAM(rocm_cached_cholesky, Bool, false, "ROCm SCF: factor the overlap once per geometry and solve each step by sygst/syevd/trsm instead of sygvd. Each factor is checked; on failure the step uses sygvd.", "GPU", {})
-    PARAM(rocm_density_syrk, Bool, false, "ROCm SCF: build the density with a symmetric rank-k update (dsyrk) instead of a GEMM.", "GPU", {})
+    PARAM(rocm_density_syrk, Bool, false, "ROCm SCF: build the density with a symmetric rank-k update (dsyrk) instead of a GEMM. The ROCm wrapper uses true unless this key is set (default false is the CUDA value); results differ from the GEMM in the last bits.", "GPU", {})
     PARAM(rocm_explicit_linv, Bool, false, "ROCm SCF with rocm_cached_cholesky: form L^-1 once per geometry and transform each step with trmm. Falls back to sygst/trsm if this fails.", "GPU", {})
     // Claude Generated (Oct 2026)
     PARAM(rocm_device_multipole, Bool, false, "ROCm GFN2, host-driven loop: compute the multipole potential and energy on the device, up to ~5770 atoms. No effect while rocm_device_potential is on.", "GPU", {})

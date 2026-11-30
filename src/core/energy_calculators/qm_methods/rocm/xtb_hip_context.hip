@@ -4881,6 +4881,45 @@ struct XtbHipContext::Impl {
         if (hipGetLastError() != hipSuccess) return "Broyden kernel launch failed";
         return nullptr;
     }
+    /// CURCUMA_ROCM_DENSITY_FP32=1: density of FP32 SCF steps in FP32 (densityFp32Step). Read once per process.
+    /// Claude Generated (Nov 30, 2026).
+    static bool densityFp32Enabled() {
+        static const bool on = [] { const char* e = std::getenv("CURCUMA_ROCM_DENSITY_FP32"); return e && std::string(e) == "1"; }();
+        return on;
+    }
+    /**
+     * @brief Density P = Cw C^T (or Cw Cw^T with syrk) of an FP32 SCF step in single precision, into dP (FP64).
+     *        C in dF is the FP64 copy of an FP32 eigensolve or FP32 pseudo step (k_f2d of the FP32 vectors), so its
+     *        k_d2f conversion returns those FP32 vectors exactly, whichever FP32 path produced them. Only the first
+     *        ncol columns are converted: C32 -> dF32, Cw32 -> dS32 (both scratch after the eigensolve); the FP32
+     *        product is written into dCw (n^2 doubles hold 2 n^2 floats; dCw is no longer read in this step), then
+     *        widened to dP. syrk: lower triangle by ssyrk, mirrored in FP64. Rounding: FP32 accumulation over ncol
+     *        terms, relative error of P about 1e-7 to 1e-6; the fixed point is set by the FP64 steps that follow.
+     * @return nullptr on success, else a short reason. Claude Generated (Nov 30, 2026).
+     */
+    const char* densityFp32Step(int n, int ncol, bool syrk) {
+        if (!ensureFp32(n)) return "FP32 density buffers could not be allocated";
+        const size_t nc = static_cast<size_t>(n) * ncol, nn = static_cast<size_t>(n) * n;
+        const int b = 256, gnc = static_cast<int>((nc + b - 1) / b), gnn = static_cast<int>((nn + b - 1) / b);
+        float* P32 = reinterpret_cast<float*>(dCw);
+        hipLaunchKernelGGL(k_d2f, dim3(gnc), dim3(b), 0, stream, dCw, dS32, nc);   // Cw(:, :ncol) -> FP32
+        if (!syrk) hipLaunchKernelGGL(k_d2f, dim3(gnc), dim3(b), 0, stream, dF, dF32, nc);   // C(:, :ncol) -> FP32
+        if (hipGetLastError() != hipSuccess) return "FP32 density conversion failed";
+        const float onef = 1.0f, zerof = 0.0f;
+        if (syrk) {
+            if (rocblas_ssyrk(handle, rocblas_fill_lower, rocblas_operation_none, n, ncol,
+                              &onef, dS32, n, &zerof, P32, n) != rocblas_status_success) return "density ssyrk failed";
+        } else if (rocblas_sgemm(handle, rocblas_operation_none, rocblas_operation_transpose,
+                                 n, n, ncol, &onef, dS32, n, dF32, n, &zerof, P32, n) != rocblas_status_success)
+            return "density sgemm failed";
+        hipLaunchKernelGGL(k_f2d, dim3(gnn), dim3(b), 0, stream, P32, dP, nn);   // P -> FP64
+        if (syrk) {
+            dim3 blk2(16, 16), grd2((n + 15) / 16, (n + 15) / 16);
+            hipLaunchKernelGGL(k_mirror_lower, grd2, blk2, 0, stream, dP, n);
+        }
+        if (hipGetLastError() != hipSuccess) return "FP32 density kernel failed";
+        return nullptr;
+    }
     /// One fused SCF iteration on the device (see the block comment above). Outputs: max|dq|, band energy
     /// Tr(P H0), Coulomb, third-order and multipole energies of the output charges.
     bool resStep(bool fp32, double* dq, double* e_band, double* e_coul, double* e_third, double* e_mp) {
@@ -4950,7 +4989,11 @@ struct XtbHipContext::Impl {
         dim3 blk2(16, 16), grd2((n + 15) / 16, (n + 15) / 16);
         hipLaunchKernelGGL(k_scale_cols, grd2, blk2, 0, stream, dF, dResTmp, dCw, n);
         const double one = 1.0, zero = 0.0;
-        if (sp_on) {   // A7: P on the pattern only
+        // Claude Generated (Nov 30, 2026), opt-in CURCUMA_ROCM_DENSITY_FP32=1: FP32 steps build P in FP32
+        const bool dens32 = fp32 && densityFp32Enabled() && ncol > 0 && !sp_on;
+        if (dens32) {
+            if (const char* e = densityFp32Step(n, ncol, syrk)) return fail(e);
+        } else if (sp_on) {   // A7: P on the pattern only
             if (!spDensity(dCw, dF, ncol, dSpP)) return fail("screened density kernel failed");
         } else if (syrk) {
             if (rocblas_dsyrk(handle, rocblas_fill_lower, rocblas_operation_none, n, ncol,
@@ -4965,7 +5008,7 @@ struct XtbHipContext::Impl {
         if (sp_on) spPopBand(); else   // A7
         hipLaunchKernelGGL(k_popband, dim3((n + 63) / 64), dim3(64), 0, stream, dP, dS0, dH0, dPB, n);
         hipLaunchKernelGGL(k_res_seqsum, dim3(1), dim3(1), 0, stream, n, dPB + n, nullptr, 0, dResScal + 1);
-        profMark("scf: density P + populations");
+        profMark(dens32 ? "scf: density P (FP32) + populations" : "scf: density P + populations");
         // 6. output charges and moments (fixed-order gathers)
         hipLaunchKernelGGL(k_res_qsh, dim3(gsh), dim3(b), 0, stream, nsh, dPB, diao_sh, dnao_sh, dResN0sh,
                            dResNsh, dResQsh);
