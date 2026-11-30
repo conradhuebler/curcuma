@@ -257,6 +257,130 @@ __global__ void k_overlap_h0(
     }
 }
 
+/* ---------------------------------------------------------------------------------------------- *
+ *  Claude Generated (Nov 30, 2026, P10 / S16): screened S + H0 build, CURCUMA_ROCM_INT_SCREEN=1.   *
+ *  Same arithmetic per element as k_overlap_h0 above (statements copied), with two changes:        *
+ *  (1) atom pairs farther apart than the element-kind cutoff Rc (intScreenRadius, host) are not    *
+ *      computed; the caller zeroes S and H0 first, so they stay 0.                                 *
+ *  (2) TRI = true: only shell pairs a <= b are computed and every element is written to (mu, nu)   *
+ *      and (nu, mu). k_overlap_h0 computes both triangles separately, whose primitive sums run in  *
+ *      a different order, so the mirrored elements differ from it in the last bits.                *
+ *  Bound behind Rc (|S_mu nu| < eps for every AO pair of the two atoms, R = |A - B| in Bohr):      *
+ *    primitive Cartesian overlap s = c_i c_j (pi/g)^1.5 exp(-mu R^2) prod_k M_k, g = a_i + a_j,    *
+ *    mu = a_i a_j / g, M_k = E[(t + PA_k)^la_k (t + PB_k)^lb_k], t ~ N(0, s2), s2 = 1/(2g), with    *
+ *    |PA|, |PB| <= R. |t| + R <= (1 + |t|)(1 + R) and Lyapunov (E X^p <= (E X^L)^(p/L), X >= 1)     *
+ *    give |prod_k M_k| <= (1 + R)^L E[(1 + |t|)^L], L = l_max(A) + l_max(B). mu, g grow and s2       *
+ *    falls with every exponent, so the smallest exponents a_min of the two atoms bound every       *
+ *    primitive pair. With n_p primitives per shell, |c| <= c_max and the sum of |cart-to-spherical  *
+ *    coefficients| T (1 for s and p, 2 for d):                                                     *
+ *    |S| <= T_A T_B n_pA n_pB c_maxA c_maxB (pi/g)^1.5 E[(1 + |t|)^L] (1 + R)^L exp(-mu R^2)         *
+ *    at g = a_minA + a_minB. The right side falls for R beyond R_peak = (sqrt(1 + 2L/mu) - 1)/2;     *
+ *    Rc is the bisection root of bound = eps on [R_peak, inf). |H0_mu nu| = |avg_eps h_factor S|.   *
+ * ---------------------------------------------------------------------------------------------- */
+/// Screened twin of k_overlap_h0: skips atom pairs beyond cut2[kind_i nk + kind_j] (S, H0 pre-zeroed). Claude Generated.
+template <bool TRI>
+__global__ void k_overlap_h0_scr(
+    int nsh, int nao, int is_gfn2,
+    const int* __restrict__ sh2at, const int* __restrict__ ang_sh,
+    const int* __restrict__ iao_sh, const int* __restrict__ nao_sh,
+    const int* __restrict__ sh_nprim, const int* __restrict__ sh_prim_off,
+    const double* __restrict__ prim_alpha, const double* __restrict__ prim_coeff,
+    const double* __restrict__ sh_zeta, const double* __restrict__ shpoly,
+    const double* __restrict__ se, const int* __restrict__ z,
+    const int* __restrict__ valence, const double* __restrict__ xyz,
+    const double* __restrict__ atomic_rad, const double* __restrict__ pauling,
+    const int* __restrict__ at_kind, const double* __restrict__ cut2, int nk,
+    double* __restrict__ S, double* __restrict__ H0)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    const int b = blockIdx.y * blockDim.y + threadIdx.y;
+    if (a >= nsh || b >= nsh) return;
+    if (TRI && b < a) return;   // written by the mirror of (b, a)
+
+    const int iat = sh2at[a], jat = sh2at[b];
+    const int la = ang_sh[a], lb = ang_sh[b];
+    const double xa = xyz[3 * iat + 0], ya = xyz[3 * iat + 1], za = xyz[3 * iat + 2];
+    const double xb = xyz[3 * jat + 0], yb = xyz[3 * jat + 1], zb = xyz[3 * jat + 2];
+    if (iat != jat) {
+        const double sx = xa - xb, sy = ya - yb, sz = za - zb;
+        if (sx * sx + sy * sy + sz * sz > cut2[at_kind[iat] * nk + at_kind[jat]]) return;   // |S| < eps
+    }
+    const double avg_eps = 0.5 * (se[a] + se[b]);
+
+    double h_factor;
+    if (iat == jat) {
+        h_factor = 1.0;
+    } else {
+        const int zi = z[iat], zj = z[jat];
+        const double dx = xa - xb, dy = ya - yb, dz = za - zb;
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        const double rr = sqrt(sqrt(r2) / (atomic_rad[zi - 1] + atomic_rad[zj - 1]));
+        const double pi_ij = (1.0 + shpoly[a] * rr) * (1.0 + shpoly[b] * rr);
+        double hs;
+        if (is_gfn2 == 0) {
+            const bool vi = valence[a] != 0, vj = valence[b] != 0;
+            if (vi && vj) {
+                double den = pauling[zi - 1] - pauling[zj - 1]; den *= den;
+                hs = d_kpair_gfn1(zi, zj) * d_kshell_gfn1(la, lb) * (1.0 + (-7.0e-3) * den);
+            } else if (vi && !vj) {
+                hs = 0.5 * (d_kshell_gfn1(la, la) + 2.85);
+            } else if (!vi && vj) {
+                hs = 0.5 * (d_kshell_gfn1(lb, lb) + 2.85);
+            } else {
+                hs = 2.85;
+            }
+        } else {
+            double den = pauling[zi - 1] - pauling[zj - 1]; den *= den;
+            const double enp = 1.0 + 2.0e-2 * den;
+            const double km  = d_kshell_gfn2(la, lb) * enp;
+            const double za_ = sh_zeta[a], zb_ = sh_zeta[b];
+            const double zij = pow(2.0 * sqrt(za_ * zb_) / (za_ + zb_), 0.5);
+            hs = zij * km;
+        }
+        h_factor = hs * pi_ij;
+    }
+
+    const int ia_start = iao_sh[a], ia_nao = nao_sh[a];
+    const int jb_start = iao_sh[b], jb_nao = nao_sh[b];
+    const double* pa_alpha = prim_alpha + sh_prim_off[a];
+    const double* pa_coeff = prim_coeff + sh_prim_off[a];
+    const int npa = sh_nprim[a];
+    const double* pb_alpha = prim_alpha + sh_prim_off[b];
+    const double* pb_coeff = prim_coeff + sh_prim_off[b];
+    const int npb = sh_nprim[b];
+
+    const bool dpair = (la >= 2 || lb >= 2);
+    for (int ia = 0; ia < ia_nao; ++ia) {
+        const int mu = ia_start + ia;
+        for (int jb = 0; jb < jb_nao; ++jb) {
+            const int nu = jb_start + jb;
+            double s_ab;
+            if (!dpair) {
+                const int ta = d_ao_to_type(la, ia);
+                const int tb = d_ao_to_type(lb, jb);
+                if (ta < 0 || tb < 0) continue;
+                s_ab = (iat == jat && a == b && ta == tb)
+                    ? 1.0
+                    : d_cgto_overlap(pa_alpha, pa_coeff, npa, pb_alpha, pb_coeff, npb,
+                                     xa, ya, za, xb, yb, zb, ta, tb);
+            } else {
+                s_ab = d_overlap_elem(la, ia, lb, jb, pa_alpha, pa_coeff, npa,
+                                      pb_alpha, pb_coeff, npb, xa, ya, za, xb, yb, zb);
+                if (iat == jat && a == b && ia == jb) s_ab = 1.0;
+            }
+            const double h_ab = avg_eps * h_factor * s_ab;
+            const size_t idx = static_cast<size_t>(mu) + static_cast<size_t>(nu) * nao;
+            S[idx]  = s_ab;
+            H0[idx] = h_ab;
+            if (TRI && a != b) {
+                const size_t idt = static_cast<size_t>(nu) + static_cast<size_t>(mu) * nao;
+                S[idt]  = s_ab;
+                H0[idt] = h_ab;
+            }
+        }
+    }
+}
+
 // Coulomb γ matrix: one thread per shell-pair (gexp=2; per-shell hardness g host-built).
 __global__ void k_gamma(int nsh, int is_gfn2, const int* __restrict__ sh2at,
                         const double* __restrict__ g, const double* __restrict__ xyz,
@@ -2069,6 +2193,127 @@ __global__ void k_d4_atm_nl_b(int nat, const double* __restrict__ xyz, const dou
     dEdcn[a] = sred[4*nt];
 }
 
+/* ---------------------------------------------------------------------------------------------- *
+ *  Claude Generated (Nov 30, 2026, P10 / S18): ATM with per-entry factors, CURCUMA_ROCM_ATM_FAST=1. *
+ *  k_d4_atm_nl_b evaluates per triple (a, x, y) three sqrt (r0_ay, r0_xy, r1), sqrt|C6 C6 C6|,      *
+ *  pow(r0/r1, alp/3) and five FP64 divisions. Every factor that belongs to a pair (a, x) of the      *
+ *  neighbour list of a is formed once per entry (k_d4_atm_fac), the C6 matrix is replaced by         *
+ *  sqrt|C6| in place (k_d4_atm_sqrt_abs; k_d4_atm_c6mat rebuilds it before every ATM launch), and    *
+ *  the triple kernel k_d4_atm_nl_bf uses, with r = (r_ax r_ay r_xy):                                 *
+ *    C9 = -s9 sqrt|C6_ax| sqrt|C6_ay| sqrt|C6_xy|,  r0 = r0_ax r0_ay (a1 sqrt3 sqrt(r4r2_x)          *
+ *    sqrt(r4r2_y) + a2),  1/r = (1/r_ax)(1/r_ay) rsqrt(r_xy^2),  (r0/r)^(16/3) = q^5 cbrt(q),         *
+ *    /r^5 and /r^3 as products, /r_ax^2 and /r_ay^2 from the entries, dC6/dCN / C6 from the entries.  *
+ *  One FP64 division (fdmp), one rsqrt and one cbrt remain per triple (the form of the periodic     *
+ *  k_d4_atm_pbc_u). Loop structure, gather per atom and the block reduction are those of            *
+ *  k_d4_atm_nl_b, so only the rounding of the factors differs.                                      *
+ *  Entry layout (kAtmFacStride doubles): v_ax (3), r_ax^2, 1/r_ax, 1/r_ax^2, r0_ax, sqrt|C6_ax|,     *
+ *  dC6_ax/dCN_a / C6_ax, sqrt(r4r2_x).                                                              *
+ * ---------------------------------------------------------------------------------------------- */
+constexpr int kAtmFacStride = 10;
+/// Per-entry ATM factors of the neighbour list of atom a = blockIdx.x (layout above). Claude Generated.
+__global__ void k_d4_atm_fac(int nat, const double* __restrict__ xyz, const double* __restrict__ r4r2,
+                             const double* __restrict__ c6, const double* __restrict__ dc6dcn,
+                             const int* __restrict__ nbptr, const int* __restrict__ nb,
+                             double a1, double a2, double* __restrict__ fac)
+{
+    const int a = blockIdx.x;
+    if (a >= nat) return;
+    const double xa = xyz[3*a+0], ya = xyz[3*a+1], za = xyz[3*a+2];
+    const double r4r2a = r4r2[a];
+    const size_t nat_s = static_cast<size_t>(nat);
+    for (int ix = nbptr[a] + threadIdx.x; ix < nbptr[a + 1]; ix += blockDim.x) {
+        const int x = nb[ix];
+        const double vx = xyz[3*x+0]-xa, vy = xyz[3*x+1]-ya, vz = xyz[3*x+2]-za;
+        const double r2 = vx*vx + vy*vy + vz*vz;
+        const double c6ax = c6[a*nat_s + x];
+        double* e = fac + static_cast<size_t>(kAtmFacStride) * ix;
+        e[0] = vx; e[1] = vy; e[2] = vz; e[3] = r2;
+        e[4] = 1.0 / sqrt(r2);
+        e[5] = 1.0 / r2;
+        e[6] = a1*sqrt(3.0*r4r2a*r4r2[x]) + a2;
+        e[7] = sqrt(fabs(c6ax));
+        e[8] = dc6dcn[a*nat_s + x] / c6ax;
+        e[9] = sqrt(r4r2[x]);
+    }
+}
+/// In place v[i] = sqrt(|v[i]|) (C6 -> sqrt|C6| for k_d4_atm_nl_bf). Claude Generated.
+__global__ void k_d4_atm_sqrt_abs(size_t n, double* __restrict__ v)
+{
+    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n) v[i] = sqrt(fabs(v[i]));
+}
+/// k_d4_atm_nl_b on the per-entry factors (header above); sc6 = sqrt|C6| matrix. Claude Generated.
+__global__ void k_d4_atm_nl_bf(int nat, const double* __restrict__ xyz, const double* __restrict__ sc6,
+                               const double* __restrict__ fac,
+                               const int* __restrict__ nbptr, const int* __restrict__ nb,
+                               double s9, double a1sq3, double a2, double alp, double cut2,
+                               double* __restrict__ e_atom, double* __restrict__ grad,
+                               double* __restrict__ dEdcn)
+{
+    extern __shared__ double sred[];
+    const int a = blockIdx.x;
+    const int tid = threadIdx.x, nt = blockDim.x;
+    if (a >= nat) return;   // uniform per block
+    const double eps = 2.220446049250313e-16;
+    const bool alp16 = (alp == 16.0);
+    const size_t nat_s = static_cast<size_t>(nat);
+    double eacc = 0.0, gx = 0.0, gy = 0.0, gz = 0.0, cnacc = 0.0;
+    for (int ix = nbptr[a] + tid; ix < nbptr[a + 1]; ix += nt) {
+        const double* ex = fac + static_cast<size_t>(kAtmFacStride) * ix;
+        const double r2ax = ex[3];
+        if (r2ax > cut2 || r2ax < eps) continue;
+        const int x = nb[ix];
+        const double vaxx = ex[0], vaxy = ex[1], vaxz = ex[2];
+        const double irax = ex[4], ir2ax = ex[5], r0ax = ex[6], sc6ax = ex[7], ratax = ex[8], srx = ex[9];
+        const double xx = xyz[3*x+0], xy = xyz[3*x+1], xz = xyz[3*x+2];
+        for (int iy = nbptr[a]; iy < ix; ++iy) {
+            const double* ey = fac + static_cast<size_t>(kAtmFacStride) * iy;
+            const double r2ay = ey[3];
+            if (r2ay > cut2 || r2ay < eps) continue;
+            const int y = nb[iy];
+            const double dxyx = xyz[3*y+0]-xx, dxyy = xyz[3*y+1]-xy, dxyz_ = xyz[3*y+2]-xz;
+            const double r2xy = dxyx*dxyx + dxyy*dxyy + dxyz_*dxyz_;
+            if (r2xy > cut2 || r2xy < eps) continue;
+            const double vayx = ey[0], vayy = ey[1], vayz = ey[2];
+            const double c9 = -s9 * (sc6ax * ey[7] * sc6[x*nat_s + y]);
+            const double r0 = r0ax * ey[6] * (a1sq3 * srx * ey[9] + a2);
+            const double ir1 = irax * ey[4] * rsqrt(r2xy);
+            const double ir2 = ir1 * ir1;
+            const double ir3 = ir2 * ir1;
+            const double ir5 = ir3 * ir2;
+            const double q = r0 * ir1;
+            const double pw = alp16 ? (q*q*q*q*q) * cbrt(q) : pow(q, alp/3.0);
+            const double fdmp = 1.0/(1.0 + 6.0*pw);
+            const double ang = 0.375*(r2ax + r2xy - r2ay)*(r2ax - r2xy + r2ay)*(-r2ax + r2xy + r2ay)*ir5 + ir3;
+            const double dE = ang*fdmp*c9;
+            eacc += -dE;
+            const double dfdmp = -2.0*alp*pw*fdmp*fdmp;
+            const double dang_ax = -0.375*(r2ax*r2ax*r2ax + r2ax*r2ax*(r2xy+r2ay)
+                          + r2ax*(3.0*r2xy*r2xy + 2.0*r2xy*r2ay + 3.0*r2ay*r2ay)
+                          - 5.0*(r2xy-r2ay)*(r2xy-r2ay)*(r2xy+r2ay))*ir5;
+            const double gcax = c9*(-dang_ax*fdmp + ang*dfdmp)*ir2ax;
+            gx += -gcax*vaxx; gy += -gcax*vaxy; gz += -gcax*vaxz;
+            const double dang_ay = -0.375*(r2ay*r2ay*r2ay + r2ay*r2ay*(r2xy+r2ax)
+                          + r2ay*(3.0*r2xy*r2xy + 2.0*r2xy*r2ax + 3.0*r2ax*r2ax)
+                          - 5.0*(r2xy-r2ax)*(r2xy-r2ax)*(r2xy+r2ax))*ir5;
+            const double gcay = c9*(-dang_ay*fdmp + ang*dfdmp)*ey[5];
+            gx += -gcay*vayx; gy += -gcay*vayy; gz += -gcay*vayz;
+            cnacc += -dE*0.5*(ratax + ey[8]);
+        }
+    }
+    sred[tid] = eacc; sred[nt + tid] = gx; sred[2*nt + tid] = gy; sred[3*nt + tid] = gz; sred[4*nt + tid] = cnacc;
+    __syncthreads();
+    for (int s = nt / 2; s > 0; s >>= 1) {
+        if (tid < s)
+            for (int k = 0; k < 5; ++k) sred[k*nt + tid] += sred[k*nt + tid + s];
+        __syncthreads();
+    }
+    if (tid != 0) return;
+    e_atom[a] = sred[0];
+    grad[3*a+0] = sred[nt]; grad[3*a+1] = sred[2*nt]; grad[3*a+2] = sred[3*nt];
+    dEdcn[a] = sred[4*nt];
+}
+
 /// out[i] = a[i] + b[i]
 __global__ void k_d4_add2(int n, const double* __restrict__ a, const double* __restrict__ b, double* __restrict__ out)
 {
@@ -3361,6 +3606,85 @@ struct XtbHipContext::Impl {
         return hipMemcpy(dptr, host, count * sizeof(T), hipMemcpyHostToDevice) == hipSuccess;
     }
 
+    // ----- P10 / S16 (Claude Generated, Nov 30, 2026): distance screen of the S/H0 build ------------------
+    /// CURCUMA_ROCM_INT_SCREEN: 0 off (former kernel), 1 screened + upper triangle mirrored (default since Nov 30, 2026,
+    /// operator decision after measurement: docs/ROCM_INTEGRALS_2026-11-30.md), 2 screened, both triangles.
+    /// Read once per process.
+    static int intScreenMode() {
+        static const int m = [] { const char* e = std::getenv("CURCUMA_ROCM_INT_SCREEN");
+                                  if (!e || !*e) return 1;
+                                  return (e[0] == '0' || e[0] == '1' || e[0] == '2') && e[1] == '\0' ? e[0] - '0' : 1; }();
+        return m;
+    }
+    static constexpr double kIntScreenEps = 1.0e-14;   ///< bound on every dropped |S_mu nu|
+    struct IntScreenKind { double amin, cmax; int np, lmax; };
+    /// Radius (Bohr) beyond which the bound above k_overlap_h0_scr is below eps for two atom kinds.
+    static double intScreenRadius(const IntScreenKind& A, const IntScreenKind& B, double eps) {
+        const double g = A.amin + B.amin, mu = A.amin * B.amin / g, s2 = 1.0 / (2.0 * g);
+        const int L = A.lmax + B.lmax;
+        // E|t|^k of t ~ N(0, s2): 1, sqrt(2 s2/pi), s2, 2 sqrt(2/pi) s2^1.5, 3 s2^2
+        const double m[5] = { 1.0, std::sqrt(2.0 * s2 / M_PI), s2, 2.0 * std::sqrt(2.0 / M_PI) * std::pow(s2, 1.5),
+                              3.0 * s2 * s2 };
+        const double binom[5][5] = { {1,0,0,0,0}, {1,1,0,0,0}, {1,2,1,0,0}, {1,3,3,1,0}, {1,4,6,4,1} };
+        double EL = 0.0;
+        for (int k = 0; k <= L; ++k) EL += binom[L][k] * m[k];   // E[(1 + |t|)^L], L <= 4
+        auto tsum = [](int l) { return l >= 2 ? 2.0 : 1.0; };   // max sum |d_sph_cart_coeff| per spherical AO
+        const double logp = std::log(tsum(A.lmax) * tsum(B.lmax) * A.np * B.np * A.cmax * B.cmax
+                                     * std::pow(M_PI / g, 1.5) * EL);
+        const double target = std::log(eps);
+        auto logb = [&](double R) { return logp + L * std::log1p(R) - mu * R * R; };
+        const double rpk = 0.5 * (std::sqrt(1.0 + 2.0 * L / mu) - 1.0);   // maximum of (1+R)^L exp(-mu R^2)
+        if (logb(rpk) < target) return rpk;
+        double lo = rpk, hi = std::max(8.0, 2.0 * rpk);
+        while (logb(hi) >= target && hi < 1.0e6) hi *= 2.0;
+        for (int it = 0; it < 100; ++it) { const double mid = 0.5 * (lo + hi); (logb(mid) >= target ? lo : hi) = mid; }
+        return hi;   // logb(hi) < target and logb falls beyond rpk
+    }
+    int*    dIntKind = nullptr;   ///< nat, kind index per atom (screen on)
+    double* dIntCut2 = nullptr;   ///< nk x nk squared cutoffs (Bohr^2)
+    int     int_nk = 0;
+    /// Per-atom kinds (smallest exponent, largest |coefficient|, max primitives per shell, max l) and the
+    /// kind-pair cutoff table, geometry independent; uploaded at begBasis when the screen is on. Claude Generated.
+    bool intScreenBuild(const XtbHipBasisData& b) {
+        int_nk = 0;
+        if (intScreenMode() == 0) return true;
+        std::vector<IntScreenKind> at(b.nat, IntScreenKind{1.0e300, 0.0, 0, 0});
+        for (int ish = 0; ish < b.nsh; ++ish) {
+            IntScreenKind& k = at[b.sh2at[ish]];
+            k.np = std::max(k.np, b.sh_nprim[ish]);
+            k.lmax = std::max(k.lmax, b.ang_sh[ish]);
+            for (int p = 0; p < b.sh_nprim[ish]; ++p) {
+                const int ip = b.sh_prim_off[ish] + p;
+                k.amin = std::min(k.amin, b.prim_alpha[ip]);
+                k.cmax = std::max(k.cmax, std::fabs(b.prim_coeff[ip]));
+            }
+        }
+        std::vector<IntScreenKind> kinds;
+        std::vector<int> kind(b.nat);
+        for (int a = 0; a < b.nat; ++a) {
+            int f = -1;
+            for (size_t k = 0; k < kinds.size() && f < 0; ++k)
+                if (kinds[k].amin == at[a].amin && kinds[k].cmax == at[a].cmax && kinds[k].np == at[a].np
+                    && kinds[k].lmax == at[a].lmax) f = static_cast<int>(k);
+            if (f < 0) { f = static_cast<int>(kinds.size()); kinds.push_back(at[a]); }
+            kind[a] = f;
+        }
+        const int nk = static_cast<int>(kinds.size());
+        std::vector<double> cut2(static_cast<size_t>(nk) * nk);
+        double rmax = 0.0;
+        for (int i = 0; i < nk; ++i)
+            for (int j = 0; j < nk; ++j) {
+                const double r = intScreenRadius(kinds[i], kinds[j], kIntScreenEps);
+                cut2[static_cast<size_t>(i) * nk + j] = r * r;
+                rmax = std::max(rmax, r);
+            }
+        if (!up(dIntKind, kind.data(), b.nat) || !up(dIntCut2, cut2.data(), cut2.size())) return false;
+        int_nk = nk;
+        if (prof) fprintf(stderr, "ROCm integral screen: mode %d, %d atom kinds, eps %.0e, largest cutoff %.2f Bohr\n",
+                          intScreenMode(), nk, kIntScreenEps, rmax);
+        return true;
+    }
+
     bool begBasis(const XtbHipBasisData& bd) {
         if (!ok || bd.nao <= 0 || !ensureResident(bd.nao)) return false;  // allocates dH0/dS0/...
         bnat = bd.nat; bnsh = bd.nsh; bnao = bd.nao; bnprim = bd.nprim_total; bis_gfn2 = bd.is_gfn2;
@@ -3427,6 +3751,7 @@ struct XtbHipContext::Impl {
         }
         basis_ready = g;
         if (g) spCaptureBasis(bd);   // A7: per-atom screening data (no-op while sp_mode == 0)
+        if (g) g = intScreenBuild(bd);   // P10 / S16: no-op unless CURCUMA_ROCM_INT_SCREEN
         return g;
     }
 
@@ -3563,6 +3888,25 @@ struct XtbHipContext::Impl {
         { dim3 b(64), gr((bnsh + 63) / 64);
           hipLaunchKernelGGL(k_self_energy, gr, b, 0, stream, bnsh, dselfenergy, dkcn, dsh2at, dcn, dse); }
         profMark("integrals: CN + self-energies");
+        const bool int_scr = int_nk > 0 && dIntKind && dIntCut2;   // P10 / S16: CURCUMA_ROCM_INT_SCREEN
+        if (int_scr) {   // screened twin: S and H0 zeroed, pairs beyond the cutoff skipped
+            double* const dHdst = sp_on ? dCw : dH0;
+            const size_t nnb = static_cast<size_t>(bnao) * bnao * sizeof(double);
+            if (hipMemsetAsync(dS0, 0, nnb, stream) != hipSuccess || hipMemsetAsync(dHdst, 0, nnb, stream) != hipSuccess)
+                return false;
+            dim3 b(16, 16), gr((bnsh + 15) / 16, (bnsh + 15) / 16);
+            if (intScreenMode() == 1)
+                hipLaunchKernelGGL(k_overlap_h0_scr<true>, gr, b, 0, stream, bnsh, bnao, bis_gfn2,
+                                   dsh2at, dang_sh, diao_sh, dnao_sh, dsh_nprim, dsh_prim_off,
+                                   dprim_alpha, dprim_coeff, dsh_zeta, dshpoly, dse, dz, dvalence, dxyz,
+                                   darad, dpauling, dIntKind, dIntCut2, int_nk, dS0, dHdst);
+            else
+                hipLaunchKernelGGL(k_overlap_h0_scr<false>, gr, b, 0, stream, bnsh, bnao, bis_gfn2,
+                                   dsh2at, dang_sh, diao_sh, dnao_sh, dsh_nprim, dsh_prim_off,
+                                   dprim_alpha, dprim_coeff, dsh_zeta, dshpoly, dse, dz, dvalence, dxyz,
+                                   darad, dpauling, dIntKind, dIntCut2, int_nk, dS0, dHdst);
+            if (hipGetLastError() != hipSuccess) return false;
+        } else
         { dim3 b(16, 16), gr((bnsh + 15) / 16, (bnsh + 15) / 16);
           hipLaunchKernelGGL(k_overlap_h0, gr, b, 0, stream, bnsh, bnao, bis_gfn2,
                              dsh2at, dang_sh, diao_sh, dnao_sh, dsh_nprim, dsh_prim_off,
@@ -3573,7 +3917,7 @@ struct XtbHipContext::Impl {
             hipLaunchKernelGGL(k_sp_gather, g1, b1, 0, stream, dS0, dSpRow, dSpCol, bnao, sp_nnz, dSpS);
             hipLaunchKernelGGL(k_sp_gather, g1, b1, 0, stream, dCw, dSpRow, dSpCol, bnao, sp_nnz, dSpH0);
         }
-        profMark("integrals: overlap + H0");
+        profMark(int_scr ? "integrals: overlap + H0 (screened)" : "integrals: overlap + H0");
         { dim3 b(16, 16), gr((bnsh + 15) / 16, (bnsh + 15) / 16);
           hipLaunchKernelGGL(k_gamma, gr, b, 0, stream, bnsh, bis_gfn2, dsh2at, dghard, dxyz, dgamma); }
         profMark("integrals: gamma");
@@ -5212,6 +5556,8 @@ struct XtbHipContext::Impl {
     std::string pst_error;             ///< why the last post-SCF call failed or declined
     bool pst_unavailable = false;      ///< the last call declined (precondition), not a device failure
     double pst_atm_ms = 0.0;           ///< ATM kernel time of the last d4PostScf (hipEvent), -1 if not run
+    bool   pst_atm_fast = false;       ///< P10 / S18: the last ATM ran k_d4_atm_nl_bf (CURCUMA_ROCM_ATM_FAST=1)
+    DBuf<double> psAtmFac;            ///< P10 / S18: per-entry ATM factors (kAtmFacStride per neighbour entry)
     DBuf<double> psQ, psQ0, psRad, psEn, psW0, psdWq0, psdWc0, psAtmEat, psAtmGrad, psAtmDcn, psGtot, psDtot;
     DBuf<int> psNbCnt, psNbPtr, psNb;
     DBuf<int> cnZ; DBuf<double> cnXyz, cnOut;
@@ -5288,7 +5634,26 @@ struct XtbHipContext::Impl {
             // Block per atom (default) or thread per atom (CURCUMA_ROCM_ATM_THREAD=1: the summation order of the
             // host loop and of k_d4_atm, slower on gfx1200 by divergence of the per-lane neighbour lists).
             static const bool atm_thread = [] { const char* e = std::getenv("CURCUMA_ROCM_ATM_THREAD"); return e && e[0] == '1'; }();
-            if (atm_thread) {
+            // P10 / S18 (Claude Generated, Nov 30, 2026): per-entry factors (k_d4_atm_nl_bf), default on since Nov 30, 2026
+            // (operator decision, docs/ROCM_INTEGRALS_2026-11-30.md); CURCUMA_ROCM_ATM_FAST=0 selects the former kernel
+            static const bool atm_fast = [] { const char* e = std::getenv("CURCUMA_ROCM_ATM_FAST"); return !(e && std::string(e) == "0"); }();
+            pst_atm_fast = atm_fast && !atm_thread;
+            if (pst_atm_fast) {
+                const size_t nnb = static_cast<size_t>(std::max(1, ptr[un]));
+                if (!psAtmFac.ensure(static_cast<size_t>(kAtmFacStride) * nnb)) {
+                    if (e0) (void)hipEventDestroy(e0);
+                    if (e1) (void)hipEventDestroy(e1);
+                    return pstFail("device allocation for the ATM entry factors failed");
+                }
+                const int bb = 64;
+                hipLaunchKernelGGL(k_d4_atm_fac, dim3(nat), dim3(bb), 0, stream, nat, dD4Xyz, dD4Sqrt, dD4c6, dD4dc6,
+                                   psNbPtr.p, psNb.p, a1, a2, psAtmFac.p);
+                hipLaunchKernelGGL(k_d4_atm_sqrt_abs, dim3(static_cast<unsigned>((nn + 255) / 256)), dim3(256), 0,
+                                   stream, static_cast<size_t>(nn), dD4c6);   // dD4c6 <- sqrt|C6| (rebuilt next call)
+                hipLaunchKernelGGL(k_d4_atm_nl_bf, dim3(nat), dim3(bb), 5 * bb * sizeof(double), stream, nat, dD4Xyz,
+                                   dD4c6, psAtmFac.p, psNbPtr.p, psNb.p, s9, a1 * std::sqrt(3.0), a2, alp, atm_cut2,
+                                   psAtmEat.p, psAtmGrad.p, psAtmDcn.p);
+            } else if (atm_thread) {
                 const int bt = 64;
                 hipLaunchKernelGGL(k_d4_atm_nl, dim3((nat + bt - 1) / bt), dim3(bt), 0, stream, nat, dD4Xyz, dD4Sqrt,
                                    dD4c6, dD4dc6, psNbPtr.p, psNb.p, s9, a1, a2, alp, atm_cut2,
@@ -5577,6 +5942,7 @@ struct XtbHipContext::Impl {
                          &d3C6, &d3R6, &d3Refcn, &d3Rcov })
             b->release();
         for (auto* b : { &psNbCnt, &psNbPtr, &psNb, &cnZ, &d3Z, &d3Type, &d3Nref }) b->release();
+        psAtmFac.release();   // P10 / S18
     }
     void freeDispersion() {
         for (void* p : { (void*)dD4Z, (void*)dD4Nref, (void*)dD4Sqrt, (void*)dD4Xyz,
@@ -5668,6 +6034,9 @@ struct XtbHipContext::Impl {
     }
 
     void freeBasis() {
+        if (dIntKind) (void)hipFree(dIntKind);   // P10 / S16 screen tables
+        if (dIntCut2) (void)hipFree(dIntCut2);
+        dIntKind = nullptr; dIntCut2 = nullptr; int_nk = 0;
         for (void* p : { (void*)dz,(void*)dsh2at,(void*)dang_sh,(void*)diao_sh,(void*)dnao_sh,
                          (void*)dsh_nprim,(void*)dsh_prim_off,(void*)dvalence,(void*)dprim_alpha,
                          (void*)dprim_coeff,(void*)dsh_zeta,(void*)dselfenergy,(void*)dkcn,
@@ -6491,7 +6860,7 @@ bool XtbHipContext::d4PostScfDevice(int nat, const double* q_at, bool with_atm, 
                                         k5, k6, energy_out, grad_out, dEdq_out);
     m_impl->profMark("post-SCF: D4 (pairs, ATM)");
     if (m_impl->prof && m_impl->pst_atm_ms >= 0.0)   // sub-phase, already inside the row above (hipEvent time)
-        m_impl->profAdd("  post-SCF: ATM kernel", m_impl->pst_atm_ms);
+        m_impl->profAdd(m_impl->pst_atm_fast ? "  post-SCF: ATM kernel (fast)" : "  post-SCF: ATM kernel", m_impl->pst_atm_ms);
     return done;
 #endif
 }
