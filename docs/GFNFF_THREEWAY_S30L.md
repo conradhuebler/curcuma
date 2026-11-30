@@ -40,5 +40,5 @@ Reproduce: `scripts/gfnff_threeway_compare.py test_cases/s30l_test_set --work DI
 
 - Reference is xtb (and pprcht), not the experimental or DLPNO values of `reference_s30l`/`reference_s30lci`.
 - pprcht and curcuma share the port source; agreement shows port fidelity, not which program is right.
-- GFN-FF only; no GFN1/GFN2, no gradients, closed shells (no `-spin`), single geometry per structure.
+- GFN-FF only; no GFN1/GFN2, no gradients, no spin input (GFN-FF has no spin state), single geometry per structure.
 - Atom counts of the converted xyz were checked against `number_of_atoms` where a file declares it (2 files).

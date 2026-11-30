@@ -168,7 +168,7 @@ def main():
         names = [n for n in names if n in set(args.only)]
     if not names:
         sys.exit("no structure found in " + args.set_dir)
-    print("layout: %s, structures: %d, charged: %d" % (layout, len(names), sum(items[n][1] != 0 for n in names)) + ", open shell (.UHF): %d" % sum(items[n][2] > 0 for n in names))
+    print("layout: %s, structures: %d, charged: %d" % (layout, len(names), sum(items[n][1] != 0 for n in names)) + ", with .UHF (radicals): %d" % sum(items[n][2] > 0 for n in names))
 
     def one(n):
         src, charge, uhf = items[n]
@@ -203,7 +203,7 @@ def main():
     report(ok, "structures", lambda n: ok[n])
     openshell = {n: r for n, r in ok.items() if r["uhf"] > 0}
     if openshell:
-        print("--- open-shell structures (.UHF), reported separately: n=%d" % len(openshell))
+        print("--- structures with .UHF (radicals; GFN-FF has no spin state), reported separately: n=%d" % len(openshell))
         for a, b in pairs:
             print("%-11s vs %-7s %s" % (a, b, stats(openshell, a, b)))
 
