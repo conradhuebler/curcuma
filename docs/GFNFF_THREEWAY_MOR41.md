@@ -49,8 +49,14 @@ pprcht minus xtb on the 22 eta species (term sums, pprcht and xtb 6.7.1 `--gfnff
 equal; bond and angle differ in 12 species by -14.4 and -9.0 to -9.5 kcal/mol (two Cp rings: -28.9 and -18.5), repulsion
 in 10 species (-14 to -155). The bond lists are equal in all 22 (pairs, type, R0, fqq, alp); in the 12 species the 5 (ED36, PR36:
 10) C-C bonds of the Cp ring differ in `kbond(tot)` (ED04: pprcht -0.239, xtb -0.234) and in the column `in ring` (5 and 0).
-ED29 and PR15 differ only in the repulsion. Not investigated: why xtb does not assign the ring, the repulsion difference, and which
-program is physically right. Bond type 6 is not stored (`classifyBondType`, Known Issues Open Items).
+ED29 and PR15 differ only in the repulsion. Not investigated: why xtb does not assign the ring, and which program is physically right.
+`classifyBondType` never returns bond type 6, so the stored bond types hold no eta bond and the torsion skip `btyp == 3 || 6`
+(`gfnff_torsions.cpp`) does not fire for them; curcuma equals pprcht to 0.0000 kcal/mol on all 22 eta species, so the omission has no
+measurable effect on MOR41 (not measured elsewhere).
+
+**Decision (operator, Nov 30, 2026):** GFN-FF follows pprcht/gfnff; the differences to xtb 6.7.1 on transition-metal complexes (Cp ring
+bond strength and ring flag, repulsion of the type-5 metal bonds) are properties of the references and are not pursued further. The
+paper states that the agreement is with the standalone code and gives the deliberate deviations (inversion sort, fragment charge model).
 
 Repulsion difference (Nov 30, 2026, 🤖, ⚙️): in the 10 eta species where the repulsion differs (ED10, ED26, ED29, PR04, PR10, PR15, PR26,
 PR27, PR28, PR36) the excess of xtb equals, to 0.06 mEh (PR10: 1.5 mEh), the repulsion that a subset of the metal-ligand bonds of
