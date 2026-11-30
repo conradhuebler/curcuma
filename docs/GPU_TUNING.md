@@ -275,6 +275,14 @@ What is deliberately NOT a flag, and why:
 | `CURCUMA_GPU_EIG_MG_REUSE=1` | Restores a known-wrong behaviour (cusolverMg returns bad eigenvectors on a reused descriptor) for testing. Making it a documented flag would advertise a setting nobody should use. |
 | `CURCUMA_GFNFF_GPU_RESIDENT_HBQ=1` | A deliberate deviation from the reference (live instead of frozen H-bond charges), i.e. a physics experiment, not a performance knob. |
 
+## 4b. Many short ROCm jobs: start one process, not many
+
+On an AMD card (measured on an RX 9060 XT, gfx1200, ROCm 7.2.4) a process that starts right after another GPU process
+has exited waits about 1.04 s in `open("/dev/kfd")` (kernel driver, outside curcuma); a pause between the runs does
+not help (the sum of pause and wait is constant up to 1 s, and after 5 s idle the card needs 0.37 s to resume).
+A script that calls `curcuma -sp` once per structure pays this per call; `-sp` on a multi-structure file runs in one
+process ([docs/ROCM_SMALL_SYSTEMS_2026-11-30.md](ROCM_SMALL_SYSTEMS_2026-11-30.md)).
+
 ## 5. Measuring it on your own machine
 
 `scripts/tuning_sweep.py` scans these knobs on the hardware it runs on and prints a command

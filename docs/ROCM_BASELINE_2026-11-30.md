@@ -193,3 +193,9 @@ At 7320 atoms the summed kernel time per evaluation (37.20 ms) is close to the s
 - A2 and B2 used n = 3 as planned; the spread of the A2 phase sum is below 1 percent in every cell, B2 below 1 percent except peo201-chain (up to 56 percent between runs, kernel times below 1.3 ms; 1410 atoms).
 - B1: no ROCm run with the profiler active, B2 step times were not taken from the profiled runs.
 - Raw logs and per-run records are in the scratchpad of the session (not a permanent record); the tables above are the record.
+
+Cause of the first-run effect described above (found later, docs/ROCM_SMALL_SYSTEMS_2026-11-30.md): after a process that
+used the GPU exits, the next process blocks in `open("/dev/kfd")` until about 1.04 s after that exit. Runs that follow
+each other immediately pay up to that second; the first run after a pause does not (it pays about 0.37 s when the card
+has runtime-suspended after 5 s of idle). The `ms per step` values of B1 contain this second in the t20 and t120 runs
+alike, so their difference is not affected, except where the first repetition after a pause is part of the series.
