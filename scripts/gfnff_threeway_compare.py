@@ -4,19 +4,28 @@
 """
 Three-way GFN-FF single-point comparison: curcuma, pprcht/gfnff and xtb.
 
-For every sub-directory of SET_DIR that holds a `mol.xyz` (MOR41 layout) the total GFN-FF energy is computed with
+Two set layouts are recognised (--layout auto):
+  mor41  every sub-directory of SET_DIR holds a `mol.xyz` (charge 0)
+  s30l   SET_DIR/<n>/{A,B,AB}/coord in Turbomole format (Bohr) with an optional `.CHRG` (S30L, S30L-CI); the
+         coordinates are converted once to xyz (Angstrom) and the same file goes to all programs; association
+         energies E(AB) - E(A) - E(B) are compared in addition to the total energies
+For every structure the total GFN-FF energy is computed with
   cur         curcuma, default (inversion neighbour sort as in xtb)
   cur_nosort  curcuma with -gfnff.inversion_sort_xtb false (the sort of the port source pprcht)
+  cur_ref     curcuma with both reference switches: -gfnff.inversion_sort_xtb false and
+              -gfnff.frag_charge_model reference (net charge on the fragment of atom 1, as pprcht and xtb);
+              only differs from cur_nosort for charged multi-fragment systems
   pprcht      pprcht/gfnff app (external/gfnff, cmake -Dbuild_exe=ON)
   xtb         xtb --gfnff --sp
 Every run gets its own fresh directory (GFN-FF writes a topology cache next to the input) and one thread.
-The verdict rule of docs/GFNFF_THREEWAY_MOR41.md: cur == pprcht != xtb is a reference split, cur != pprcht is a
-curcuma bug.
+The verdict rule: cur_ref == pprcht != xtb is a reference split, cur_ref != pprcht is a curcuma deviation to look at.
+(cur differs from cur_ref by the deliberate defaults inversion_sort_xtb true and frag_charge_model ensemble.)
 
 Usage:
   scripts/gfnff_threeway_compare.py test_cases/MOR41-testset --work /tmp/tw --pprcht /path/to/gfnff [--xtb xtb]
+  scripts/gfnff_threeway_compare.py test_cases/s30l_test_set --work /tmp/tw_s30l --pprcht /path/to/gfnff
 Writes WORK/threeway.json (energies in Eh) and prints the summary table (kcal/mol).
-Only structures with a mol.xyz are handled; Turbomole `coord` sets (S30L) are not.
+Charges: curcuma -charge N, pprcht -c N, xtb --chrg N. All structures are run as closed shells (no -spin).
 """
 import argparse
 import json
@@ -39,15 +48,69 @@ def run(cmd, wdir, pattern, timeout):
     return float(m[-1]) if m else None
 
 
-def programs(args):
-    cur = [args.curcuma, "-sp", "mol.xyz", "-method", "gfnff", "-threads", "1", "-verbosity", "1"]
+def programs(args, charge):
+    cur = [args.curcuma, "-sp", "mol.xyz", "-method", "gfnff", "-threads", "1", "-verbosity", "1",
+           "-charge", str(charge)]
     cur_pat = r"Final Energy:\s*(-?\d+\.\d+)"
     return [
         ("cur", cur, cur_pat),
         ("cur_nosort", cur + ["-gfnff.inversion_sort_xtb", "false"], cur_pat),
-        ("pprcht", [args.pprcht, "mol.xyz"], r"total energy\s+(-?\d+\.\d+)"),
-        ("xtb", [args.xtb, "mol.xyz", "--gfnff", "--sp", "--norestart"], r"TOTAL ENERGY\s+(-?\d+\.\d+)"),
+        ("cur_ref", cur + ["-gfnff.inversion_sort_xtb", "false", "-gfnff.frag_charge_model", "reference"], cur_pat),
+        ("pprcht", [args.pprcht, "mol.xyz", "-c", str(charge)], r"total energy\s+(-?\d+\.\d+)"),
+        ("xtb", [args.xtb, "mol.xyz", "--gfnff", "--sp", "--norestart", "--chrg", str(charge)], r"TOTAL ENERGY\s+(-?\d+\.\d+)"),
     ]
+
+
+BOHR = 0.529177210903  # Bohr -> Angstrom (CODATA 2018, as src/core/units.h)
+
+
+def coord_to_xyz(coord, xyz):
+    """Turbomole $coord section (Bohr) -> xyz (Angstrom). Later sections ($redundant, ...) are ignored."""
+    atoms, in_coord = [], False
+    for line in open(coord):
+        t = line.split()
+        if line.startswith("$"):
+            if in_coord:
+                break  # next section ends the coordinates
+            in_coord = line.split()[0] == "$coord"
+            continue
+        if not in_coord or len(t) < 4 or line.startswith("#"):
+            continue
+        atoms.append((t[3].capitalize(), *(float(v) * BOHR for v in t[:3])))
+    declared = [int(l.split()[1]) for l in open(coord) if l.split()[:1] == ["number_of_atoms"]]
+    if declared and declared[0] != len(atoms):
+        sys.exit("%s: %d atoms read, number_of_atoms says %d" % (coord, len(atoms), declared[0]))
+    with open(xyz, "w") as f:
+        f.write("%d\n%s\n" % (len(atoms), coord))
+        for el, x, y, z in atoms:
+            f.write("%s %.10f %.10f %.10f\n" % (el, x, y, z))
+
+
+def read_charge(folder):
+    f = os.path.join(folder, ".CHRG")
+    return int(open(f).read().split()[0]) if os.path.isfile(f) else 0
+
+
+def collect(set_dir, work, layout):
+    """Return (layout, {name: (xyz_path, charge)}); s30l names are '<n>_<A|B|AB>'."""
+    subs = sorted(os.listdir(set_dir))
+    if layout == "auto":
+        layout = "s30l" if os.path.isfile(os.path.join(set_dir, "1", "AB", "coord")) else "mor41"
+    items = {}
+    if layout == "mor41":
+        for n in subs:
+            if os.path.isfile(os.path.join(set_dir, n, "mol.xyz")):
+                items[n] = (os.path.join(set_dir, n, "mol.xyz"), 0)
+    else:
+        os.makedirs(os.path.join(work, "_xyz"), exist_ok=True)
+        for n in subs:
+            for part in ("A", "B", "AB"):
+                d = os.path.join(set_dir, n, part)
+                if os.path.isfile(os.path.join(d, "coord")):
+                    xyz = os.path.join(work, "_xyz", "%s_%s.xyz" % (n, part))
+                    coord_to_xyz(os.path.join(d, "coord"), xyz)
+                    items["%s_%s" % (n, part)] = (xyz, read_charge(d))
+    return layout, items
 
 
 def stats(ok, a, b):
@@ -58,29 +121,34 @@ def stats(ok, a, b):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("set_dir", help="directory with one sub-directory per structure, each holding mol.xyz")
+    ap.add_argument("set_dir", help="test set directory (layouts: see above)")
     ap.add_argument("--work", required=True, help="scratch directory (one fresh sub-directory per run)")
     ap.add_argument("--pprcht", required=True, help="pprcht/gfnff executable")
     ap.add_argument("--xtb", default=shutil.which("xtb") or "xtb")
     ap.add_argument("--curcuma", default=os.path.join(REPO, "release", "curcuma"))
+    ap.add_argument("--layout", choices=["auto", "mor41", "s30l"], default="auto")
     ap.add_argument("--timeout", type=int, default=600)
-    ap.add_argument("--only", nargs="*", help="structure names to run (default all)")
+    ap.add_argument("--only", nargs="*", help="structure names to run (default all); s30l: '<n>_<A|B|AB>'")
     args = ap.parse_args()
 
-    names = sorted(n for n in os.listdir(args.set_dir) if os.path.isfile(os.path.join(args.set_dir, n, "mol.xyz")))
+    os.makedirs(args.work, exist_ok=True)
+    layout, items = collect(args.set_dir, args.work, args.layout)
+    names = sorted(items, key=lambda n: [int(t) if t.isdigit() else t for t in re.split(r"_", n)])
     if args.only:
         names = [n for n in names if n in set(args.only)]
     if not names:
-        sys.exit("no structure with mol.xyz in " + args.set_dir)
+        sys.exit("no structure found in " + args.set_dir)
+    print("layout: %s, structures: %d, charged: %d" % (layout, len(names), sum(items[n][1] != 0 for n in names)))
 
     out = {}
     for n in names:
-        out[n] = {}
-        for tag, cmd, pat in programs(args):
+        src, charge = items[n]
+        out[n] = {"charge": charge}
+        for tag, cmd, pat in programs(args, charge):
             d = os.path.join(args.work, n + "_" + tag)
             shutil.rmtree(d, ignore_errors=True)
             os.makedirs(d)
-            shutil.copy(os.path.join(args.set_dir, n, "mol.xyz"), d)
+            shutil.copy(src, os.path.join(d, "mol.xyz"))
             try:
                 out[n][tag] = run(cmd, d, pat, args.timeout)
             except subprocess.TimeoutExpired:
@@ -88,18 +156,47 @@ def main():
     with open(os.path.join(args.work, "threeway.json"), "w") as f:
         json.dump(out, f, indent=0)
 
-    missing = {n: [t for t, v in r.items() if v is None] for n, r in out.items() if None in r.values()}
-    ok = {n: r for n, r in out.items() if None not in r.values()}
-    print("structures: %d, complete: %d, missing energies: %s" % (len(out), len(ok), missing or "none"))
+    tags = ["cur", "cur_nosort", "cur_ref", "pprcht", "xtb"]
+    missing = {n: [t for t in tags if r[t] is None] for n, r in out.items() if any(r[t] is None for t in tags)}
+    ok = {n: r for n, r in out.items() if n not in missing}
+    print("complete: %d, missing energies: %s" % (len(ok), missing or "none"))
     if not ok:
         sys.exit(1)
-    for a, b in [("cur", "pprcht"), ("cur_nosort", "pprcht"), ("cur", "xtb"), ("pprcht", "xtb")]:
+    pairs = [("cur", "pprcht"), ("cur_nosort", "pprcht"), ("cur_ref", "pprcht"), ("cur", "xtb"), ("cur_ref", "xtb"),
+             ("pprcht", "xtb")]
+    print("--- total energies per structure")
+    for a, b in pairs:
         print("%-11s vs %-7s %s" % (a, b, stats(ok, a, b)))
-    differ = [n for n, r in ok.items() if abs(r["cur"] - r["xtb"]) * KCAL > THRESHOLD]
-    split = [n for n in differ if abs(ok[n]["cur_nosort"] - ok[n]["pprcht"]) * KCAL <= THRESHOLD]
-    print("cur != xtb: %d; of these cur == pprcht (reference split): %d; cur != pprcht: %s"
-          % (len(differ), len(split), sorted(set(differ) - set(split)) or "none"))
-    print("structures with cur != xtb:", " ".join(sorted(differ)))
+    report(ok, "structures", lambda n: ok[n])
+
+    if layout == "s30l":  # association energies of complete A/B/AB triples
+        de = {}
+        for n in sorted({k.split("_")[0] for k in ok}, key=int):
+            if all("%s_%s" % (n, p) in ok for p in ("A", "B", "AB")):
+                de[n] = {t: ok[n + "_AB"][t] - ok[n + "_A"][t] - ok[n + "_B"][t] for t in tags}
+        with open(os.path.join(args.work, "association.json"), "w") as f:
+            json.dump(de, f, indent=0)
+        print("--- association energies E(AB)-E(A)-E(B), complete triples: %d" % len(de))
+        for a, b in pairs:
+            print("%-11s vs %-7s %s" % (a, b, stats(de, a, b)))
+        report(de, "complexes", lambda n: de[n])
+
+
+def report(d, what, get):
+    """Classify the entries where curcuma (defaults) and xtb differ."""
+    key = lambda n: [int(t) if t.isdigit() else t for t in n.split("_")]
+    differ = [n for n in d if abs(get(n)["cur"] - get(n)["xtb"]) * KCAL > THRESHOLD]
+    # cur_ref == xtb: only the deliberate curcuma defaults differ from the reference
+    by_default = [n for n in differ if abs(get(n)["cur_ref"] - get(n)["xtb"]) * KCAL <= THRESHOLD]
+    # cur_ref == pprcht != xtb: reference split between pprcht and xtb
+    split = [n for n in differ if n not in by_default
+             and abs(get(n)["cur_ref"] - get(n)["pprcht"]) * KCAL <= THRESHOLD]
+    other = [n for n in differ if n not in by_default and n not in split]
+    print("%s with cur != xtb: %d" % (what, len(differ)))
+    for label, lst in (("deliberate defaults (cur_ref == xtb)", by_default),
+                       ("reference split (cur_ref == pprcht != xtb)", split),
+                       ("unexplained (cur_ref != pprcht, != xtb)", other)):
+        print("  %-45s %d  %s" % (label, len(lst), " ".join(sorted(lst, key=key))))
 
 
 if __name__ == "__main__":
