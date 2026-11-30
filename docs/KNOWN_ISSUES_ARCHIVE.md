@@ -22,6 +22,12 @@ Status: **fixed** = defect removed; **split** = curcuma and the reference differ
 references disagree, a switch reproduces the other behaviour; **partial** = fixed with a remainder named
 in the open-items table below; **info** = no defect.
 
+Port error or difference between references (rule, pprcht/gfnff as third opinion; measured per structure, energies and terms):
+`curcuma != pprcht == xtb` is a port error of curcuma; `curcuma == pprcht != xtb` is a difference between the references
+(status **split**, curcuma follows pprcht); `curcuma == xtb != pprcht` means the port source is the odd one (e.g. #34 d, the inversion
+sort, where curcuma follows xtb by default); all three different: compare the energy terms before a theory (root `CLAUDE.md`,
+"Validation Method and Traps"). `scripts/gfnff_threeway_compare.py` runs the three programs, [GFNFF_THREEWAY_MOR41.md](GFNFF_THREEWAY_MOR41.md).
+
 | # | Area | Subject | Status |
 |--:|---|---|---|
 | 1 | GFN-FF | pointer to GFNFF_STATUS | info |
@@ -37,7 +43,7 @@ in the open-items table below; **info** = no defect.
 | 11 | GFN-FF | amide-H chi, piadr vs piadr2 | fixed |
 | 12 | GFN-FF | nitro N pi electrons, sTors reference loop, N-outer fkl, X-bond cutoff, H hybridisation | fixed / split (sTors) |
 | 13 | GFN-FF | two-fragment charge placement was dead reference code; `nh_linear_fix` guard | fixed |
-| 14 | GFN-FF | aryne rule, carbene `itag` in dxi (c20bowl) | partial |
+| 14 | GFN-FF | aryne rule, carbene `itag` in dxi (c20bowl) | fixed (residual of -6.29 kcal/mol gone, measured Nov 30, 2026) |
 | 15 | GFN-FF | main-group metals in `nm`, TM-TM, GEODEP sp2 to sp3 | fixed |
 | 16 | GFN-FF | oxirane angle order, PbH4 imetal demotion, duplicate metal angle block | fixed |
 | 17 | GFN-FF | q-loop pass 2 re-detected fragments | fixed |
@@ -65,10 +71,12 @@ in the open-items table below; **info** = no defect.
 | 39 | GFN1/GFN2 GPU | open shells: GFN2 resident loop filled orbitals closed-shell (energy up to 49 kcal/mol), device gradient of GFN1 and GFN2 used closed-shell W | fixed (Oct 16, 2026) |
 | 40 | GFN1/GFN2 GPU | device gradient used integer occupations: wrong for fractional (Fermi) occupations, up to 0.033 Eh/A on GMTKN55 | fixed (Oct 16, 2026) |
 | 41 | GFN2 GPU | resident SCF loop converged on the shell charges alone, ignoring the multipole moments (#29 on the CPU): H2, H2+ stopped after 2 iterations, gradient 0.002 against 0.0098 Eh/A | fixed (Oct 16, 2026) |
-| 42 | GFN-FF | inversion energy has a kink at exactly the ideal C3v ammonia geometry; analytic and finite-difference gradient differ by 6e-5 Eh/A there | open (found by the generated structure tests, Oct 25, 2026) |
+| 42 | GFN-FF | inversion energy has a kink at exactly the ideal C3v ammonia geometry; analytic and finite-difference gradient differ by 6e-5 Eh/A there | open: cause found, property of both references (kink stays; found by the generated structure tests, Oct 25, 2026) |
 | 43 | GFN-FF | Coulomb TERM 1b chain rule at CN = 0 (isolated ion) gives a spurious force | split (`-gfnff.cn_zero_guard`) |
-| 47 | GFN2 | energy depended on the absolute position (multipole origin shift with S_mumu = 1); D4 two-body cutoff 50 (tblite) vs 72 Bohr (xtb energy) | fixed CPU (CUDA/ROCm/Vulkan open); split (`-xtb.d4_pair_cutoff`) |
-| 46 | GFN-FF | halogen-bond gradient: derivatives of the short- and long-range damping wrong (energy correct), 1.2e-4 Eh/A on F-I ... pyridine | fixed CPU + CUDA; ROCm open (Nov 1, 2026) |
+| 44 | geometry restraints | gradient unit bug made `-hold_polar_h` optimisations fail | fixed (Oct 9, 2026) |
+| 45 | tests | `gfnff_d4_fused_c6` is a bitwise test and the build flags decide it; energy unaffected | open |
+| 47 | GFN2 | energy depended on the absolute position (multipole origin shift with S_mumu = 1); D4 two-body cutoff 50 (tblite) vs 72 Bohr (xtb energy) | fixed CPU, CUDA and ROCm (Nov 25, 2026), Vulkan open; split (`-xtb.d4_pair_cutoff`) |
+| 46 | GFN-FF | halogen-bond gradient: derivatives of the short- and long-range damping wrong (energy correct), 1.2e-4 Eh/A on F-I ... pyridine | fixed CPU, CUDA and ROCm (ROCm Nov 24, 2026) |
 
 ## Open items
 
@@ -80,7 +88,6 @@ statement is as old as its entry and may have been closed by a later one.
 | Verbosity cannot be scoped across `CxxThreadPool` workers (only a `thread_local` level would) | #3 | CONFSEARCH_ROADMAP.md #1 |
 | ConfSearch: intra-run wide-hill MTD blow-up | #4 | CONFSEARCH_ROADMAP.md |
 | `-DUSE_PORTABLE_MATH=ON` not confirmed on a real Windows machine | #7 | PORTABLE_ERF.md |
-| `DC13/c20bowl`: -6.29 kcal/mol, Coulomb only, charges ~6x the reference's | #14 | not tracked elsewhere |
 | gfn1/gfn2 analytic gradient vs xtb differs where atoms share an exact Cartesian coordinate; xtb side, scope = five structures | #28 | GRADIENT_VALIDATION.md |
 | Charge placement not tested for: periodic systems, GPU runtime, long MD with `frag_charge_s_max` > 1, many fragments in contact | #31 | FRAG_CHARGE_MODEL.md |
 | Re-run `cli_simplemd_08/09` against the merged MD clock fix; reused instance re-detects the H-bond list only on an RMSD gate (~3e-7 Eh) | #32 | TODO.md |
@@ -90,7 +97,8 @@ statement is as old as its entry and may have been closed by a later one.
 | Bit-identical results only at a fixed CPU thread count; GPU `atomicAdd` order; CPU vs GPU | #36 | TODO.md "Bitgleichheit" |
 | ROCm: wave32 reductions (F-17) | #37 | MULTI_GPU_GAPS.md |
 | Method limits, not bugs: GFN-FF is 60-70 kcal/mol from DLPNO on MOR41 reactions (#6), Cl2- delocalisation (#17), CH2- bend (#18), F-C-H bend softness (#19), conformer sets (#20) | #6 #17 #18 #19 #20 | REV_GFNFF_TODO.md |
-| `MB16-43` and `AL2X6/al2me6`: xtb and pprcht disagree; curcuma follows pprcht | #21-#23 | GMTKN55_VALIDATION.md |
+| `MB16-43`, `AL2X6/al2me6` and `DC13/ch2n2` (-1.66 kcal/mol, Nov 30, 2026): xtb and pprcht disagree; curcuma follows pprcht | #21-#23 | GMTKN55_VALIDATION.md |
+| `gfnff_d4_fused_c6`: bitwise test depends on the build flags (energy unaffected) | #45 | the entry |
 
 ## Switches that reproduce a reference or restore an old behaviour
 
@@ -212,7 +220,7 @@ after #12, GMTKN55 gfnff still had 184/2458 structures above 1 kcal/mol. Rather 
 `DC13/c20bowl` was GMTKN55's single worst structure (+500 kcal/mol, the global max since the set was first run) and its term fingerprint put +564 kcal in the **bond** term alone. Cause: the Hückel π-electron count came out **10 instead of 20** for the 20-carbon bowl, because every 2-coordinate rim carbon carried `itag=1` ("carbene", contributes no π electron). The reference tags them too — but then **clears the tags again**: `gfnff_ini2.f90:341-351` runs after `topo%nb = nbdum` and, for two BONDED carbons that are both tagged, resets both ("the very special situation of two carbene C bonded which is an arine"). Along a cage rim every tagged carbon has a tagged neighbour, so all 10 tags disappear. Ported with the reference's in-place semantics (both ends cleared as the scan proceeds), so chains of three or more adjacent carbene carbons resolve identically. Bond term +564 → **exact**; π electrons 10 → 20 = reference.
 - **Second half of the same bug.** With the tags now correct the structure was still −46.6 kcal off, all of it Coulomb (−0.1017 vs the reference's −0.000295 Eh — essentially zero, as it must be for a neutral homoatomic cage). `EEQSolver::calculateDxi()` did not read `itag` at all: it re-derived "is this a carbene" from the bond angle, which reproduces only the first half of `gfnff_ini2.f90:244-253` and misses both later corrections the reference applies to that array — the `qa < -0.4` override and the aryne rule above. Every rim carbon therefore kept a spurious `dxi = -0.15`, driving the EEQ charges ~18x too large. `TopologyInput` now carries the real `itag` and `calculateDxi()` tests it (falling back to the old heuristic when the caller supplies none). **c20bowl total: +500.0 → −6.29 kcal/mol.**
 - **Result**: GMTKN55 gfnff MAD **1.445 → 1.244**, RMSD 12.83 → **7.92**, and the set-wide maximum **500.0 → 151.5** — the first time the global max has moved since the set was introduced. `DC13` max 500.0 → 6.29 and it drops out of the worst-subset list. MOR41 and S30L-CI bit-identical; `ctest` unchanged.
-- **Residual on c20bowl** (−6.29 kcal, Coulomb only): charges still ~6x the reference's tiny ones. dxi is now 0 for every atom (pure carbon reaches no other dxi rule), so the remainder is in the CN or the Phase-1/Phase-2 coupling, not in the tagging. Not root-caused.
+- **Residual on c20bowl** (−6.29 kcal, Coulomb only): charges still ~6x the reference's tiny ones. dxi is now 0 for every atom (pure carbon reaches no other dxi rule), so the remainder is in the CN or the Phase-1/Phase-2 coupling, not in the tagging. Not root-caused. **Closed (measured Nov 30, 2026)**: curcuma -5.06744779 Eh, xtb -5.06744779 Eh (GMTKN55 recompute -0.0000 kcal/mol; pprcht -5.067456, 0.005 kcal from both): a later fix removed the residual, no entry names which.
 
 ## #15 GFN-FF: three metal/perception rules — main-group metals miscounted, TM-TM over-assigned, GEODEP sp2->sp3 missing — FIXED (Sep 2026, AI/machine-tested)
 
@@ -524,6 +532,8 @@ Found comparing curcuma with xtb 6.7.1 on a 7320-atom PEO/water system and its s
 - **CUDA on the 7k system (Nov 25, 2026)**: the CPU/CUDA difference of the charges (1.7e-5) and gradient (3.2e-4 Eh/A) was not the multipole shift (it remains after the CUDA fix) but the CPU fallback SCF running with the device FP32 switch point; fixed (GPU_PERIODIC_GAPS A18).
 - **Residual** vs xtb after both switches: -0.6 to -1.1 uEh per 1000 atoms, linear in N, in the electronic part; curcuma equals tblite to 2-3e-9 Eh on the same structures, so it is an xtb/tblite split, not localised.
 
+**Update (Nov 30, 2026)**: CUDA and ROCm are fixed too (CUDA, ROCm Nov 25, 2026: AIChangelog.md); Vulkan stays open (`TODO.md`).
+
 ## #46 GFN-FF: halogen-bond gradient had wrong damping derivatives - FIXED on CPU and CUDA, ROCm open (Nov 1, 2026, AI/machine-tested)
 
 - **Cause**: `FFWorkspace::calcHalogenBonds` (and the same code in `cuda/gfnff_kernels.cu`, `k_xbonds` and `k_xbonds_mixed`) differentiated `damp_s = 1/(1+t)`, `t = (xbscut*rvdw/r^2)^alp` with the wrong sign, and `damp_l = 1/(1+u)`, `u = (r^2/longcut_xb)^alp` with `r/longcut` in place of `1/r`. Correct, and identical to pprcht `gfnff_engrad.F90` `rbxgfnff_eg` (`gi = rdamp*(-2a*ratio1/(1+ratio1) + 2a*ratio3/(1+ratio3) - 3)/rbx2`): `d damp_s/dr = +2a*damp_s*t/(r(1+t))`, `d damp_l/dr = -2a*damp_l*u/(r(1+u))`. The HB kernel (`calcHydrogenBonds`, `ddamp`) already had the reference form. Energy unaffected.
@@ -536,3 +546,5 @@ Found comparing curcuma with xtb 6.7.1 on a 7320-atom PEO/water system and its s
 Verbatim TODO.md entries (German) shortened there to <= 600 characters; status as of the date in each entry.
 
 - **Zwei ctests scheitern reproduzierbar** (am 2026-10-01 auf `master` und auf `fix/remove-dead-code` gleich, `confscan_dtemplate` 3 von 3 Läufen auf `master`): `xtb_cpscf` (Gate (C), Antwort Mulliken gegen EEQ: H2 8.2e-5 gegen 1e-6, H2O und HCN je über 1.5e-4), `test_orca_interface` ("O2 triplet mult=3" in `methodToOrcaKeyword`), `confscan_dtemplate` (bis 2026-10-09 erwartet 17/2/1/305, tatsächlich 14/5/1/237 unabhängig von `CurcumaThreads` 1/4/24; die Zähler sind jetzt die aktuellen des Binaries und gleich denen von `confscan_free`/`confscan_subspace`; ob `dtemplate` tatsächlich wie `subspace` rechnet oder die alten Werte vor 2026-08 anders zustande kamen, ist nicht geklärt). Die Einordnung "flaky" für `confscan_dtemplate` in älteren Notizen trifft nicht zu.
+
+**Update (Nov 24, 2026)**: ROCm fixed as well (HIP XB damping derivatives as CPU and CUDA, gfx1200, one structure: AIChangelog.md, ROCm GFN-FF XB gradient).
