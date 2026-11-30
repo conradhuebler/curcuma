@@ -73,12 +73,17 @@
 // 28 = Nov 2026, HB-X (branch feature/gfnff-pressure-crossing): HB/XB crossing estimator of the pressure
 //      (FFVirialComponents gained hb_crossing, xb_crossing; FFWorkspace and FFWorkspaceGPU gained m_hb_cross_*;
 //      GFNFF gained m_pressure_hb_crossing, m_pressure_crossing_shell; core symbol GFNFF::hbSearchThresholds).
+// 29 = Nov 2026, ROCm parity (feature/rocm-parity, A3): GpuScfBackend::periodicStageOnDevice (new virtual in the
+//      shared SCF backend interface, used by the periodic ROCm stages).
 // 29 = Nov 27, 2026, -xtb.fast_cpu (XTB gained m_fast_eig, m_fast_ints, m_fast_atm, m_fast_reduce; D4Evaluator gained m_fast_pow).
+//      Raised independently of the ROCm 29 above on another branch; the two 29s are different layouts.
 // 30 = Nov 27, 2026, -xtb.fast_cpu levers place/icut (XTB gained m_fast_place, m_fast_icut, m_icut_bohr).
+// 31 = Nov 30, 2026, merge of origin/devel/methods: ROCm 29 (periodicStageOnDevice) together with the local 29/30
+//      (XTB and D4Evaluator members); a plugin of either 29 or of 30 does not match this core.
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 30
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 31
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

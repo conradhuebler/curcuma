@@ -52,6 +52,8 @@ struct GFNFFCudaBackend {
     static constexpr bool has_localinv_device_build = true;
     /// Multi-GPU split of one molecule (Coulomb tiles + EEQ PCG). Claude Generated (Sep 2026).
     static constexpr bool has_multi_gpu_split = true;
+    /// Claude Generated (Nov 2026, ROCM_PARITY_A6): false = the split above is a released path (no opt-in switch).
+    static constexpr bool has_multi_gpu_split_opt_in = false;
     /// K1 (Oct 2026): CN pair list as a Verlet list with skin (cnPairListStale(), setCNPairSkin()).
     static constexpr bool has_cn_pair_skin = true;
     /// A16 (Nov 2026): the device CN uses the CPU CN range (setCNCutoffR2Max: cn_cutoff_bohr / cnthr).
@@ -73,6 +75,13 @@ struct GFNFFCudaBackend {
     /// Nov 2026 (S1): every local GFN-FF term, the device pair builders, the device H-bond detection and the D4
     /// tail apply the minimum image of an orthorhombic cell (-gfnff.gpu_periodic, coulomb_ewald false only).
     static constexpr bool has_periodic_local_terms = true;
+    /// Nov 2026 (S2/S3, A1-GPU, HB-X): the periodic hybrid (coulomb_ewald true): host periodic EEQ + Ewald Coulomb, device
+    /// Ewald operator, device virial and HB/XB crossing terms. Split from has_periodic_local_terms (A2, ROCm parity), the
+    /// CUDA code paths are the same as before the split.
+    static constexpr bool has_periodic_hybrid = true;
+    /// A1-GPU/HB-X (Nov 2026): device virial and HB/XB crossing kernels of the hybrid. Split from has_periodic_hybrid
+    /// (B1, ROCm parity, Nov 24, 2026: ROCm has the hybrid without the virial); the CUDA code paths are unchanged.
+    static constexpr bool has_periodic_virial = true;
     /// Nov 2026 (GPU_PERIODIC_GAPS A2/S3): device Ewald sum of the periodic hybrid (GfnffEwaldGPU, cuda/ewald_gpu.cu);
     /// defined in gfnff_gpu_method.cpp. nullptr on a device failure (the hybrid then keeps the host Ewald).
     static std::unique_ptr<curcuma::ewald::EwaldDeviceOps> createEwaldDevice();

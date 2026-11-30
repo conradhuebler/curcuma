@@ -581,6 +581,18 @@ if(USE_CUDA)
     add_test(NAME gfnff_gpu_pbc_refuse COMMAND test_gfnff_gpu_pbc_refuse WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(gfnff_gpu_pbc_refuse PROPERTIES TIMEOUT 120 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc")
 endif()
+# Claude Generated (Nov 24, 2026, ROCm parity B1): the same refusal/opt-in checks on the ROCm wrapper (hybrid accepted
+# since B1). Needs a HIP device.
+if(USE_ROCM)
+    add_executable(test_gfnff_rocm_pbc_refuse unit/test_gfnff_gpu_pbc_refuse.cpp)
+    target_link_libraries(test_gfnff_rocm_pbc_refuse curcuma_core curcuma_rocm test_molecule_registry)
+    target_compile_definitions(test_gfnff_rocm_pbc_refuse PRIVATE USE_ROCM GFNFF_PBC_REFUSE_ROCM)
+    if(USE_PCH)
+        target_precompile_headers(test_gfnff_rocm_pbc_refuse REUSE_FROM curcuma_core)
+    endif()
+    add_test(NAME gfnff_rocm_pbc_refuse COMMAND test_gfnff_rocm_pbc_refuse WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_pbc_refuse PROPERTIES TIMEOUT 120 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm")
+endif()
 
 # Claude Generated (Nov 2026, S1): local GFN-FF terms with a cell on the CUDA device against the CPU, term by term
 # (pbc_* structures, invariance, supercell, FD, Verlet wrap, bitwise). Built in every configuration; without CUDA
@@ -596,6 +608,19 @@ if(USE_PCH)
 endif()
 add_test(NAME gfnff_gpu_pbc_terms COMMAND test_gfnff_gpu_pbc_terms WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_pbc_terms PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+# Claude Generated (Nov 2026, ROCm parity A2): the same checks on the ROCm device (HIP method class linked from the
+# plugin, same structures and thresholds); 77 when no HIP device answers. docs/ROCM_PARITY_A2.md.
+if(USE_ROCM)
+    add_executable(test_gfnff_rocm_pbc_terms unit/test_gfnff_gpu_pbc_terms.cpp)
+    target_link_libraries(test_gfnff_rocm_pbc_terms curcuma_core test_molecule_registry curcuma_rocm)
+    target_compile_definitions(test_gfnff_rocm_pbc_terms PRIVATE USE_ROCM GFNFF_PBC_TERMS_ROCM)
+    if(USE_PCH)
+        target_precompile_headers(test_gfnff_rocm_pbc_terms REUSE_FROM curcuma_core)
+    endif()
+    add_test(NAME gfnff_rocm_pbc_terms COMMAND test_gfnff_rocm_pbc_terms WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_pbc_terms PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm"
+                         SKIP_RETURN_CODE 77)
+endif()
 
 # Claude Generated (Nov 2026, S2): the CUDA periodic hybrid (local terms on the device, periodic EEQ + Ewald Coulomb on
 # the host) against the CPU periodic path: charges, energy, gradient, FD gate, invariances, bitwise. 77 without CUDA.
@@ -610,6 +635,19 @@ if(USE_PCH)
 endif()
 add_test(NAME gfnff_gpu_pbc_hybrid COMMAND test_gfnff_gpu_pbc_hybrid WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_pbc_hybrid PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+# Claude Generated (Nov 24, 2026, ROCm parity B1): the same checks on the ROCm hybrid (HIP method class from the plugin,
+# same boxes and thresholds); 77 when no HIP device answers. docs/ROCM_PARITY_B1.md.
+if(USE_ROCM)
+    add_executable(test_gfnff_rocm_pbc_hybrid unit/test_gfnff_gpu_pbc_hybrid.cpp)
+    target_link_libraries(test_gfnff_rocm_pbc_hybrid curcuma_core test_molecule_registry curcuma_rocm)
+    target_compile_definitions(test_gfnff_rocm_pbc_hybrid PRIVATE USE_ROCM GFNFF_PBC_HYBRID_ROCM)
+    if(USE_PCH)
+        target_precompile_headers(test_gfnff_rocm_pbc_hybrid REUSE_FROM curcuma_core)
+    endif()
+    add_test(NAME gfnff_rocm_pbc_hybrid COMMAND test_gfnff_rocm_pbc_hybrid WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_pbc_hybrid PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm"
+                         SKIP_RETURN_CODE 77)
+endif()
 
 # Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A1): atomic virial of the CUDA hybrid against the CPU per term, FD gate
 # under cell scaling, bitwise repeat, cell update, NPT smoke test (SimpleMD Berendsen CPU vs GPU). 77 without CUDA.
@@ -624,6 +662,18 @@ if(USE_PCH)
 endif()
 add_test(NAME gfnff_gpu_pbc_virial COMMAND test_gfnff_gpu_pbc_virial WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_pbc_virial PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd" SKIP_RETURN_CODE 77)
+# Claude Generated (Nov 24, 2026, ROCm parity B2): the same test on the ROCm hybrid (HIP method class, -gpu rocm in (e)).
+if(USE_ROCM)
+    add_executable(test_gfnff_rocm_pbc_virial unit/test_gfnff_gpu_pbc_virial.cpp)
+    target_link_libraries(test_gfnff_rocm_pbc_virial curcuma_core test_molecule_registry curcuma_rocm)
+    target_compile_definitions(test_gfnff_rocm_pbc_virial PRIVATE USE_ROCM GFNFF_PBC_VIRIAL_ROCM)
+    if(USE_PCH)
+        target_precompile_headers(test_gfnff_rocm_pbc_virial REUSE_FROM curcuma_core)
+    endif()
+    add_test(NAME gfnff_rocm_pbc_virial COMMAND test_gfnff_rocm_pbc_virial WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_pbc_virial PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd;rocm"
+                         SKIP_RETURN_CODE 77)
+endif()
 
 # Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3): device Ewald of the CUDA hybrid against the CPU and the host-Ewald
 # hybrid (charges, energy, gradient, virial), FD gates, bitwise repeat, fault-injected fallbacks. 77 without CUDA.
@@ -638,6 +688,19 @@ if(USE_PCH)
 endif()
 add_test(NAME gfnff_gpu_pbc_ewald COMMAND test_gfnff_gpu_pbc_ewald WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_pbc_ewald PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+# Claude Generated (Nov 24, 2026, ROCm parity B1): device Ewald of the ROCm hybrid (GfnffEwaldHip), checks (a)-(d) without
+# the hybrid virial (B2) plus (e) the device Ewald object vs the CPU EwaldSum incl. its pair virial; 77 without a HIP device.
+if(USE_ROCM)
+    add_executable(test_gfnff_rocm_pbc_ewald unit/test_gfnff_gpu_pbc_ewald.cpp)
+    target_link_libraries(test_gfnff_rocm_pbc_ewald curcuma_core test_molecule_registry curcuma_rocm)
+    target_compile_definitions(test_gfnff_rocm_pbc_ewald PRIVATE USE_ROCM GFNFF_PBC_EWALD_ROCM)
+    if(USE_PCH)
+        target_precompile_headers(test_gfnff_rocm_pbc_ewald REUSE_FROM curcuma_core)
+    endif()
+    add_test(NAME gfnff_rocm_pbc_ewald COMMAND test_gfnff_rocm_pbc_ewald WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_pbc_ewald PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm"
+                         SKIP_RETURN_CODE 77)
+endif()
 
 if(USE_CUDA)
 
@@ -861,6 +924,20 @@ set_tests_properties(pbc_xtb_cell_refusals PROPERTIES TIMEOUT 300 LABELS "pbc;xt
 add_test(NAME pbc_xtb_gpu_combinations COMMAND test_pbc_xtb_combinations cuda WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_xtb_gpu_combinations PROPERTIES TIMEOUT 900 LABELS "pbc;xtb;sqm;gpu" RESOURCE_LOCK "gpu"
     SKIP_RETURN_CODE 77 ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR}")
+
+# Claude Generated (Nov 24, 2026, ROCm parity A3): the same parity and combination gates on the ROCm plugin
+# (periodic native gfn1/gfn2 with -gpu rocm, docs/ROCM_PARITY_A3.md); 77 = SKIP without plugin or device
+if(USE_ROCM)
+    add_test(NAME pbc_xtb_gpu_parity_rocm COMMAND test_pbc_xtb_gpu_parity rocm WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(pbc_xtb_gpu_parity_rocm PROPERTIES TIMEOUT 1800 LABELS "pbc;xtb;sqm;gpu;rocm" RESOURCE_LOCK "gpu"
+        SKIP_RETURN_CODE 77 ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR}")
+    add_test(NAME pbc_xtb_gpu_fallback_rocm COMMAND test_pbc_xtb_gpu_fallback rocm WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(pbc_xtb_gpu_fallback_rocm PROPERTIES TIMEOUT 900 LABELS "pbc;xtb;sqm;gpu;rocm" RESOURCE_LOCK "gpu"
+        SKIP_RETURN_CODE 77 ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR}")
+    add_test(NAME pbc_xtb_gpu_combinations_rocm COMMAND test_pbc_xtb_combinations rocm WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(pbc_xtb_gpu_combinations_rocm PROPERTIES TIMEOUT 900 LABELS "pbc;xtb;sqm;gpu;rocm" RESOURCE_LOCK "gpu"
+        SKIP_RETURN_CODE 77 ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR}")
+endif()
 
 # Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A2): periodic coordination number (value and
 # derivative), periodic SpatialCellList. Tests the CN only; the energy terms have no minimum image yet.
@@ -1428,6 +1505,38 @@ if(Python3_Interpreter_FOUND)
                          $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR} rocm)
         set_tests_properties(eeq_sytrf_rocm
             PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff;eeq;gpu;rocm" SKIP_RETURN_CODE 77)
+
+        # Claude Generated (Nov 2026, ROCm parity A1): -gfnff.charge_groups and -gfnff.cn_zero_guard on the ROCm
+        # device (trait has_charge_groups_cn_guard true), same checks as gfnff_gpu_charge_groups (CUDA) with
+        # -gpu rocm -gpu_strict true. Skipped (77) without the plugin or a HIP device.
+        add_test(NAME gfnff_rocm_charge_groups
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gpu_charge_groups.py
+                         $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR} rocm)
+        set_tests_properties(gfnff_rocm_charge_groups
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm;charge" SKIP_RETURN_CODE 77)
+
+        # Claude Generated (Nov 2026, docs/ROCM_PARITY_A6.md, ROCM_PARITY_SPL.md): the opt-in ROCm GFN-FF EEQ,
+        # Coulomb-tile and D4 split on ONE device
+        # (CURCUMA_ROCM_SPLIT_SAME_DEVICE=1, 2 and 3 participants) against the single-device run, and its refusal
+        # without -gfnff.rocm_multi_gpu_split. No real multi-device run. Skipped (77) without plugin or device.
+        add_test(NAME gfnff_rocm_split_one_device
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_rocm_split.py
+                         $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer_2x.xyz
+                         ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer.xyz)
+        set_tests_properties(gfnff_rocm_split_one_device
+            PROPERTIES TIMEOUT 1200 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm" SKIP_RETURN_CODE 77)
+        # Native GFN2 on ROCm: -gpu_eigensolver_devices / -gpu_density_devices with two devices are refused with a
+        # counted fallback (-gpu_strict exit 3), no multi-GPU eigensolver on ROCm.
+        add_test(NAME xtb_rocm_multi_gpu_refusal
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_rocm_multi_gpu_refusal.py
+                         $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/caffeine.xyz)
+        set_tests_properties(xtb_rocm_multi_gpu_refusal
+            PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "gpu;rocm;native_xtb" SKIP_RETURN_CODE 77)
     endif()
 
     # Claude Generated (Oct 2026): -lbfgs_max_atom_step (per-atom step cap of the lbfgspp optimiser);

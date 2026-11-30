@@ -21,7 +21,7 @@
  *       static constexpr bool has_cn_pair_skin      = true;   // K1 CN pair-list skin (ROCm too, Oct 2026)
  *       static constexpr bool has_cn_cutoff         = true;   // A16 CPU CN range on the device (false on ROCm)
  *       static constexpr bool has_stream_overlap    = true;   // false on ROCm (K2/K3, Oct 2026)
- *       static constexpr bool has_charge_groups_cn_guard = true; // false on ROCm: CPU fallback (Oct 2026)
+ *       static constexpr bool has_charge_groups_cn_guard = true; // ROCm too since Nov 24, 2026 (false = CPU fallback)
  *       static constexpr int  default_eeq_cpu_fragment_threshold = 0;   // 16 on ROCm
  *       static void downloadDoubles(double* host, const double* device, int n);
  *   };
@@ -226,6 +226,7 @@ private:
     // pcg, warm start) through eeqCpuFragmentRoute() and FFWorkspace::evaluateEwaldCoulomb() gives the Ewald pair
     // energy and gradient at those charges (Eh, Eh/Bohr), added to the device result here.
     bool             m_periodic_hybrid = false;
+    bool             m_virial_refusal_reported = false;   ///< B1: the no-virial error is printed once per instance
     double           m_host_ewald_energy = 0.0;
     Matrix           m_host_ewald_grad;      ///< N x 3, Eh/Bohr (the device gradient unit); pre-allocated
     curcuma::ewald::EwaldEnergyTerms m_host_ewald_terms;
@@ -646,15 +647,22 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     if (mol.m_has_pbc) {
         const bool opt_in = m_gfnff->gpuPeriodicRequested();
         const bool ewald = m_gfnff->coulombEwaldRequested();
-        if (!opt_in || !Backend::has_periodic_local_terms) {
+        // A2 (Nov 2026): a backend with the local terms but without the hybrid runs only the S1 mode (coulomb_ewald
+        // false); the default coulomb_ewald true is refused there. B1 (Nov 24, 2026): ROCm has the hybrid.
+        if (!opt_in || !Backend::has_periodic_local_terms || (ewald && !Backend::has_periodic_hybrid)) {
             m_has_error = true;
             if (!opt_in)
                 m_error_message = "GFNFFGPUMethod: periodic cell set, but the GPU GFN-FF path is released only with "
-                                  "-gfnff.gpu_periodic true (CUDA: local terms on the device, periodic EEQ and Ewald Coulomb "
-                                  "on the host); use the CPU method (omit -gpu) for periodic systems";
-            else
-                m_error_message = std::string("GFNFFGPUMethod: gpu_periodic is available on CUDA only (S1/S2), not on ")
+                                  "-gfnff.gpu_periodic true (CUDA, ROCm: local terms on the device, periodic EEQ and Ewald "
+                                  "Coulomb on the host); use the CPU method (omit -gpu) for periodic systems";
+            else if (!Backend::has_periodic_local_terms)
+                m_error_message = std::string("GFNFFGPUMethod: gpu_periodic is available on CUDA and ROCm only (S1/S2), not on ")
                                   + Backend::name + "; use the CPU method (omit -gpu) for periodic systems";
+            else
+                m_error_message = std::string("GFNFFGPUMethod: the periodic hybrid (periodic EEQ, Ewald Coulomb; "
+                                  "coulomb_ewald true) is available on CUDA and ROCm only, not on ") + Backend::name
+                                  + "; use the CPU method (omit -gpu), or -gfnff.coulomb_ewald false for the local terms "
+                                    "with a minimum-image Coulomb and a non-periodic EEQ on the device";
             CurcumaLogger::error(m_error_message);
             return false;
         }
@@ -720,7 +728,7 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     // Claude Generated (Nov 2026, S2): the periodic hybrid needs the host Ewald set-up (EEQ solver with the Ewald
     // matrix, FFWorkspace::setEwald with the same parameters, built in InitialiseMolecule as on the CPU); the device
     // then skips its pair Coulomb. Both are checked here rather than assumed.
-    if constexpr (Backend::has_periodic_local_terms) {
+    if constexpr (Backend::has_periodic_hybrid) {
         if (m_periodic_hybrid) {
             FFWorkspace* ws = m_gfnff->getWorkspace();
             if (!m_gfnff->periodicEEQActive() || !ws || !ws->ewaldActive()) {
@@ -747,6 +755,10 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
                     curcuma::reportGpuFallback("gfnff_periodic_ewald_device", "device Ewald not available on this backend; host Ewald");
             }
             m_gfnff->setEwaldDeviceOps(m_ewald_device.get());
+            // B1 (Nov 24, 2026): no device virial on this backend (ROCm, item B2): setWantVirial(true) refuses
+            if constexpr (!Backend::has_periodic_virial)
+                m_gfnff->setBackendVirialUnavailable(std::string("the GPU periodic hybrid on ") + Backend::name
+                                                     + " has no device virial (pressure, barostat); use the CPU method or CUDA");
         }
     }
 
@@ -781,8 +793,8 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     // qfrag, prepareEEQParametersForGPU hands exactly these to the device EEQ (fraglist -> uploadFragmentTopology,
     // qfrag -> rhs_constraints, one Lagrange row per group), and -gfnff.cn_zero_guard runs in k_coulomb_postprocess.
     // A charged system with groups still takes the ensemble fallback above unless frag_charge_model is reference.
-    // ROCm (has_charge_groups_cn_guard = false): the same code is compiled but untested on hardware, the CPU
-    // fallback stays there.
+    // ROCm runs the same path since Nov 24, 2026 (trait true, docs/ROCM_PARITY_A1.md); a backend with the trait
+    // false asks for the CPU method.
     if constexpr (!Backend::has_charge_groups_cn_guard) {
         if (m_gfnff->hasUserChargeGroups() || m_gfnff->cnZeroGuardRequested())
             m_cpu_fallback_requested = true;
@@ -1061,7 +1073,9 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // gpu_split_devices: auto (default) = the -gpu_devices pool, else every visible device,
         // unless this is a leased batch worker or the run is pinned with an explicit -gpu_device;
         // a comma list; none/off. Used from gpu_split_min_atoms on.
-        if constexpr (Backend::has_multi_gpu_split) {
+        // Nov 2026 (ROCM_PARITY_A6): a backend with has_multi_gpu_split_opt_in (ROCm) compiles the same block, but the
+        // split runs only with -gfnff.rocm_multi_gpu_split true (never run with more than one device).
+        if constexpr (Backend::has_multi_gpu_split || Backend::has_multi_gpu_split_opt_in) {
             std::string spec = "auto";
             for (const json* scope : { &gfnff_cfg, &m_parameters })
                 if (scope->contains("gpu_split_devices") && (*scope)["gpu_split_devices"].is_string()) {
@@ -1098,6 +1112,27 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
             if (devs.size() > 1 && m_gfnff->hasPBC()) {
                 CurcumaLogger::warn("gpu_split_devices: ignored with a periodic cell (the split EEQ/Coulomb is not periodic)");
                 devs.clear();
+            }
+            // Claude Generated (Nov 2026, ROCM_PARITY_A6): opt-in gate of an unreleased split (ROCm). Without the switch
+            // an explicit request (a device list or "all") is refused with a counted fallback; "auto" stays silent, as
+            // before the port. With the switch the EEQ split runs and the run says that it is unverified.
+            if constexpr (!Backend::has_multi_gpu_split) {
+                if (devs.size() > 1) {
+                    const bool explicit_request = spec != "auto";
+                    if (!cfg_get_bool("rocm_multi_gpu_split", false)) {
+                        if (explicit_request) {
+                            const std::string msg = std::string("gpu_split_devices: the ") + Backend::name
+                                + " multi-GPU split (EEQ, Coulomb tiles, D4) has never run with more than one device and is off; "
+                                  "-gfnff.rocm_multi_gpu_split true enables it. This calculation uses one device.";
+                            CurcumaLogger::warn(msg);
+                            curcuma::reportGpuFallback("GFN-FF multi-GPU split not enabled on " + std::string(Backend::name),
+                                                       "-gfnff.rocm_multi_gpu_split false");
+                        }
+                        devs.clear();
+                    }
+                    // With the switch: the warning that the path is unverified comes with the first split report
+                    // after the first calculation (the set-up can run at verbosity 0, e.g. inside -md).
+                }
             }
             if (devs.size() > 1) {
                 m_gpu_workspace->setCoulombSplitDevices(devs, min_atoms);
@@ -1154,7 +1189,7 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // Claude Generated (Nov 2026, S2): set here, not only in setMolecule(), because a react-topology rebuild
         // (calculateEnergy) constructs a fresh workspace through this function; without it the device pair Coulomb
         // would run next to the host Ewald term (double count). m_periodic_hybrid is fixed before InitialiseMolecule().
-        if constexpr (Backend::has_periodic_local_terms) {
+        if constexpr (Backend::has_periodic_hybrid) {
             if (m_periodic_hybrid)
                 m_gpu_workspace->setCoulombPairOnDevice(false);
         }
@@ -1244,7 +1279,16 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     uploadCellToDevice();
     if (m_periodic_hybrid) {
         followHostCellChanges();   // A1 (Nov 2026): barostat cell changes and the radius freeze
-        if constexpr (Backend::has_periodic_local_terms) {
+        if constexpr (Backend::has_periodic_hybrid && !Backend::has_periodic_virial) {
+            // B1 (Nov 24, 2026, ROCm parity): the hybrid without a device virial (ROCm, item B2 open). The host would
+            // assemble only its Ewald part; refuse instead, virialValid() stays false (SimpleMD stops with its message).
+            if (m_gfnff->wantVirial() && !m_virial_refusal_reported) {
+                m_virial_refusal_reported = true;
+                CurcumaLogger::error(std::string("GFN-FF GPU periodic hybrid on ") + Backend::name
+                                     + ": no device virial (pressure, barostat) on this backend; use the CPU method or CUDA");
+            }
+        }
+        if constexpr (Backend::has_periodic_virial) {
             m_gpu_workspace->setWantVirial(m_gfnff->wantVirial());
             double thr1 = 0.0, thr2 = 0.0;   // HB-X (Nov 2026): the host's thresholds and PARAMs
             m_gfnff->hbSearchThresholds(thr1, thr2);
@@ -2429,15 +2473,22 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     if (m_periodic_hybrid)
         m_last_energy += m_host_ewald_energy;
     if (m_periodic_hybrid && gradient && m_gfnff->wantVirial())
-        assembleHybridVirial();   // A1 (Nov 2026)
+        assembleHybridVirial();   // A1 (Nov 2026); a no-op on a backend without the device virial (B1)
 
     // Claude Generated (Sep 2026): say once which parts of the multi-GPU split ran (or why not).
-    if constexpr (Backend::has_multi_gpu_split) {
+    if constexpr (Backend::has_multi_gpu_split || Backend::has_multi_gpu_split_opt_in) {
         if (m_split_configured && !m_split_reported && m_calc_count >= 1) {
             m_split_reported = true;
+            if constexpr (!Backend::has_multi_gpu_split)   // Nov 2026 (ROCM_PARITY_A6): the opt-in path
+                CurcumaLogger::warn(std::string("GFN-FF multi-GPU split on ") + Backend::name
+                                    + " (-gfnff.rocm_multi_gpu_split true): unverified, never run with more than one "
+                                      "device (EEQ, Coulomb tiles and D4 dispersion)");
             const std::string c = m_gpu_workspace->coulombSplitStatus();
             const std::string e = m_eeq_gpu ? m_eeq_gpu->splitStatus() : std::string();
-            for (const std::string& st : { c, e }) {
+            // Nov 2026 (ROCM_PARITY_SPL): the opt-in backend also reports its D4 split (CUDA output unchanged).
+            std::string d;
+            if constexpr (!Backend::has_multi_gpu_split) d = m_gpu_workspace->dispSplitStatus();
+            for (const std::string& st : { c, e, d }) {
                 if (st.rfind("unavailable", 0) == 0) {
                     CurcumaLogger::warn("GFN-FF multi-GPU: " + st);
                     curcuma::reportGpuFallback("GFN-FF multi-GPU split unavailable", st);
@@ -3121,7 +3172,7 @@ void GFNFFGpuMethodImpl<Backend>::followHostCellChanges()
 template <class Backend>
 void GFNFFGpuMethodImpl<Backend>::assembleHybridVirial()
 {
-  if constexpr (Backend::has_periodic_local_terms) {   // CUDA only (ROCm refuses a cell)
+  if constexpr (Backend::has_periodic_virial) {   // CUDA only (ROCm: hybrid without the device virial, B1/B2)
     FFWorkspace* ws = m_gfnff->getWorkspace();
     std::vector<double> buf;
     if (!ws || !m_gpu_workspace->downloadVirial(buf))
