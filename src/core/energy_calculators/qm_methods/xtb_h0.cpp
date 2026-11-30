@@ -204,8 +204,10 @@ void XTB::getHamiltonianH0(const Vector& se,
         xyz_bohr[3 * i + 2] = m_geometry(i, 2) * AA_TO_AU;
     }
 
-    S  = Matrix::Zero(nao, nao);
-    H0 = Matrix::Zero(nao, nao);
+    // Claude Generated (Nov 26, 2026): allocated here, zeroed row block by row block inside the parallel shell
+    // stripes below (same zeros, first touch on the worker that writes the rows, no serial 2 x nao^2 fill).
+    S.resize(nao, nao);
+    H0.resize(nao, nao);
 
     // Valence flags: first shell of each ℓ is "valence" (GFN1 rule)
     std::vector<bool> valence(nsh, false);
@@ -240,24 +242,63 @@ void XTB::getHamiltonianH0(const Vector& se,
         shells[ish] = as_cgto_shell(m_basis.cgto[ish]);
 
     const int n_threads = effectiveIntraThreads(nsh);
+    // -xtb.fast_cpu lever icut (opt-in, Claude Generated Nov 27, 2026): atom pairs beyond the integral cutoff keep
+    // S = H0 = 0, as in tblite's molecular neighbour list (basis/type.f90 get_cutoff). Off: cut2 = infinity.
+    const double icut_bohr = m_fast_icut ? molecularIntegralCutoffBohr() : 0.0;
+    const double icut2 = m_fast_icut ? icut_bohr * icut_bohr : std::numeric_limits<double>::infinity();
+    if (m_fast_icut && CurcumaLogger::get_verbosity() >= 3) {
+        long inside = 0;
+        for (int a = 0; a < nat; ++a)
+            for (int b = a + 1; b < nat; ++b) {
+                const double ex = xyz_bohr[3 * a] - xyz_bohr[3 * b], ey = xyz_bohr[3 * a + 1] - xyz_bohr[3 * b + 1],
+                             ez = xyz_bohr[3 * a + 2] - xyz_bohr[3 * b + 2];
+                inside += (ex * ex + ey * ey + ez * ez <= icut2) ? 1 : 0;
+            }
+        CurcumaLogger::info_fmt("fast_cpu icut: integral cutoff {:.2f} Bohr, {} of {} atom pairs inside", icut_bohr, inside,
+                                static_cast<long>(nat) * (nat - 1) / 2);
+    }
+    // -xtb.fast_cpu lever ints (Claude Generated Nov 27, 2026; default since Nov 30, 2026): every unordered shell pair (ish_b <= ish_a)
+    // once, the transposed block mirrored into the rows of shell b. S and H0 become exactly symmetric; the default
+    // computes the (nu, mu) block separately, which differs at rounding level (primitive sums in the other order).
+    // The mirror writes reach rows of other stripes, so the zero fill runs as its own pass first.
+    const bool sym = m_fast_ints;
+    if (sym) {
+        parallelStripes(n_threads, [&](int tid, int nth) {
+            for (int ish = tid; ish < nsh; ish += nth) {
+                S.middleRows(m_basis.iao_sh[ish], m_basis.nao_sh[ish]).setZero();
+                H0.middleRows(m_basis.iao_sh[ish], m_basis.nao_sh[ish]).setZero();
+            }
+        });
+    }
     parallelStripes(n_threads, [&](int tid, int nth) {
     for (int ish_a = tid; ish_a < nsh; ish_a += nth) {
         const int iat  = m_basis.sh2at[ish_a];
         const int ia_start = m_basis.iao_sh[ish_a];
         const int ia_nao   = m_basis.nao_sh[ish_a];
         const CGTO::Shell& sh_a = shells[ish_a];
+        if (!sym) {
+            S.middleRows(ia_start, ia_nao).setZero();
+            H0.middleRows(ia_start, ia_nao).setZero();
+        }
+        const int ish_b_end = sym ? ish_a + 1 : nsh;
 
         // Local shell index within atom (for parameter lookup)
         const int local_a = ish_a - m_basis.ish_at[iat];
         const double zeta_a = m_basis.cgto[ish_a].slater_exp;
 
-        for (int ish_b = 0; ish_b < nsh; ++ish_b) {
+        for (int ish_b = 0; ish_b < ish_b_end; ++ish_b) {
             const int jat  = m_basis.sh2at[ish_b];
             const int jb_start = m_basis.iao_sh[ish_b];
             const int jb_nao   = m_basis.nao_sh[ish_b];
             const CGTO::Shell& sh_b = shells[ish_b];
 
             const int local_b = ish_b - m_basis.ish_at[jat];
+            if (m_fast_icut && iat != jat) {   // lever icut: the zero-filled block stays zero
+                const double ex = xyz_bohr[3 * iat + 0] - xyz_bohr[3 * jat + 0];
+                const double ey = xyz_bohr[3 * iat + 1] - xyz_bohr[3 * jat + 1];
+                const double ez = xyz_bohr[3 * iat + 2] - xyz_bohr[3 * jat + 2];
+                if (ex * ex + ey * ey + ez * ez > icut2) continue;
+            }
 
             // H0 element
             const double avg_eps = 0.5 * (se(ish_a) + se(ish_b));
@@ -335,6 +376,7 @@ void XTB::getHamiltonianH0(const Vector& se,
 
                         S(mu, nu) = s_ab;
                         H0(mu, nu) = avg_eps * h_factor * s_ab;
+                        if (sym && ish_b != ish_a) { S(nu, mu) = s_ab; H0(nu, mu) = H0(mu, nu); }
                     }
                 }
             } else {
@@ -359,12 +401,31 @@ void XTB::getHamiltonianH0(const Vector& se,
                             s_ab = 1.0;  // exact on-atom diagonal (orthonormal AOs)
                         S(mu, nu) = s_ab;
                         H0(mu, nu) = avg_eps * h_factor * s_ab;
+                        if (sym && ish_b != ish_a) { S(nu, mu) = s_ab; H0(nu, mu) = H0(mu, nu); }
                     }
                 }
             }
         }
     }
     });  // parallelStripes over ish_a
+}
+
+/* ------------------------------------------------------------------ *
+ *  molecularIntegralCutoffBohr()  (Claude Generated, Nov 27, 2026)    *
+ *  Cutoff of the opt-in fast_cpu lever icut: integral_cutoff_bohr if  *
+ *  given, else tblite's rule (basis/type.f90 get_cutoff, intcut = 25  *
+ *  at accuracy 1): min(sqrt(2 intcut / min_alpha), 40) bohr, the same *
+ *  formula as pbcIntegralCutoffBohr() of the periodic path.           *
+ * ------------------------------------------------------------------ */
+double XTB::molecularIntegralCutoffBohr() const
+{
+    if (m_icut_bohr > 0.0) return m_icut_bohr;
+    double min_alpha = std::numeric_limits<double>::max();
+    for (const auto& sh : m_basis.cgto)
+        for (double a : sh.alpha)
+            if (a > 0.0 && a < min_alpha) min_alpha = a;
+    if (!(min_alpha < std::numeric_limits<double>::max())) return 40.0;
+    return std::min(std::sqrt(2.0 * 25.0 / min_alpha), 40.0);
 }
 
 /* ------------------------------------------------------------------ *

@@ -559,7 +559,7 @@ double XTB::calcD4DispersionPeriodic(bool need_gradient) const
     }
 
     const PBCUtils::LatticeImageList pair_images = PBCUtils::makeLatticeImageList(m_cell_bohr, kPbcD4PairCutoffBohr);
-    const PBCUtils::LatticeImageList atm_images = PBCUtils::makeLatticeImageList(m_cell_bohr, m_d4_atm_cutoff);
+    const PBCUtils::LatticeImageList atm_images = PBCUtils::makeLatticeImageList(m_cell_bohr, d4AtmCutoffEffective());
     const PBCUtils::LatticeImageList cn_images = PBCUtils::makeLatticeImageList(m_cell_bohr, kPbcD4CnCutoffBohr);
 
     // Stage T: the periodic pair and ATM loops run on fixed blocks over the gated intra-thread budget
@@ -1751,6 +1751,7 @@ void XTB::calculateGradientPeriodic()
     int h0_ncol = 0;
     Eigen::VectorXd h0_we;
     const bool h0_device_try = m_gpu_scf && m_pbc_device_scf && m_pbc_dev_wfn && !pbcGpuStageOnHost("h0grad")
+        && m_gpu_scf->periodicStageOnDevice("h0grad")   // ROCm A3: a backend without the stage skips it uncounted
         && !(m_wfn.W_valid && m_wfn.W.rows() == nao && m_wfn.W.cols() == nao)
         && m_wfn.focc.size() == nao && m_wfn.C.cols() == nao;
     if (h0_device_try) {

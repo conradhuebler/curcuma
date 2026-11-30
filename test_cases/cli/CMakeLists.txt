@@ -504,6 +504,7 @@ add_cli_test(sqm 18_solvent_names_states)           # solvent names (case, xtb a
 add_cli_test(sqm 19_cosmo_solvation)                # native ddCOSMO vs xtb 6.7.1 --cosmo, FD gradient, errors (Nov 2026)
 add_cli_test(sqm 20_cpcm_solvation)                 # native CPCM vs tblite 0.4.0 --cpcm, FD gradient, errors (Nov 2026)
 add_cli_test(sqm 21_cpcmx_solvation)                # native CPCM-X vs xtb 6.7.1 --cpcmx and CPCM-X 1.1.0, errors (Nov 2026)
+add_cli_test(sqm 23_d4_cutoffs_xtb_mode)             # -scf_criterion xtb sets the GFN2 D4 cutoffs 40/72 Bohr unless given (Nov 2026, #47)
 add_cli_test(sqm 16_spin_polarization)             # -xtb.spin_polarization: triplet O2 energy/gradient against tblite 0.8.0, excluded modes error (Nov 2026)
 # -scf_precond frag on the device-resident CUDA loop (Oct 2026); exit 77 (skip) without a usable CUDA device.
 if(USE_CUDA)
@@ -518,6 +519,23 @@ if(USE_CUDA)
     add_cli_test(sqm 22_spin_polarization_cuda)
     set_tests_properties(cli_sqm_22_spin_polarization_cuda
         PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "sqm;gpu;cli" SKIP_RETURN_CODE 77)
+endif()
+# Spin polarisation on the ROCm path against the CPU (A4, Nov 2026): twin of cli_sqm_22, plus -large_system_mode refused.
+if(USE_ROCM)
+    add_cli_test(sqm 23_spin_polarization_rocm)
+    set_tests_properties(cli_sqm_23_spin_polarization_rocm
+        PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "sqm;gpu;rocm;cli" SKIP_RETURN_CODE 77)
+endif()
+
+# -scf_precond frag on the device-resident ROCm loop, GFN1/GFN2 (ROCm counterpart of cli_sqm_13, Nov 2026); exit 77 without a ROCm device.
+if(USE_ROCM)
+    add_cli_test(sqm 23_gfn2_scf_precond_rocm)
+    set_tests_properties(cli_sqm_23_gfn2_scf_precond_rocm
+        PROPERTIES TIMEOUT 300 RESOURCE_LOCK "gpu" LABELS "sqm;gpu;rocm;cli" SKIP_RETURN_CODE 77)
+    # Screened (sparse) integral storage on ROCm, GFN1/GFN2 against the dense run (A7, Nov 24, 2026); exit 77 without a device.
+    add_cli_test(sqm 24_gfn2_sparse_integrals_rocm)
+    set_tests_properties(cli_sqm_24_gfn2_sparse_integrals_rocm
+        PROPERTIES TIMEOUT 300 RESOURCE_LOCK "gpu" LABELS "sqm;gpu;rocm;cli" SKIP_RETURN_CODE 77)
 endif()
 
 # cli_sqm_04..07 are enabled since 2026-10-09: the native gfn1/gfn2 match the TBLite references (4e-9 Eh, OH radical 8e-4 Eh).

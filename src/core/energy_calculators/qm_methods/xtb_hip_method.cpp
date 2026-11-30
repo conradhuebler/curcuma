@@ -20,6 +20,9 @@
 
 #include "xtb_hip_method.h"
 
+#include <algorithm>
+#include <sstream>
+
 namespace {
 using curcuma::xtb::MethodType;
 using curcuma::xtb::gpu::XtbHipContext;
@@ -66,6 +69,62 @@ public:
     // k_multipole_ints / k_grad_h0_pulay). The Vulkan GLSL shaders do not yet, so they
     // keep the base false (d systems route to the CPU path). Claude Generated.
     bool supportsDshell() const override { return true; }
+
+    // ---- BACKEND-SPECIFIC 2b: spin polarisation on the host-driven loop (A4) ----------
+    // Claude Generated (Nov 2026), port of the CUDA overrides (xtb_gpu_method.cpp, XtbGpuScfBackend;
+    // docs/SPIN_POLARISATION.md section GPU). Alpha: Fock with v - u, its eigenvectors are kept apart
+    // (residentSpinKeepAlpha); beta: Fock with v + u. The core (xtb_native.cpp) keeps the device potential
+    // build and both resident loops off with spin polarisation, so only these calls run. Vulkan has no
+    // such kernels, so this is not in the shared template.
+    bool supportsSpinPolarization() const override { return true; }
+    bool solveSpin(const Eigen::VectorXd& v_ao, const Eigen::VectorXd& u_ao,
+                   const Eigen::MatrixXd* v_dp, const Eigen::MatrixXd* v_qp,
+                   Vector& eps_a, Vector& eps_b, bool fp32) override
+    {
+        if (!m_ctx || static_cast<int>(v_ao.size()) != m_n || static_cast<int>(u_ao.size()) != m_n) return false;
+        const bool mp = v_dp && v_qp;
+        auto one = [&](const Eigen::VectorXd& v, Vector& eps) {
+            return mp ? solveMultipole(v, *v_dp, *v_qp, eps, fp32, 0) : solve(v, eps, fp32, 0);
+        };
+        const Eigen::VectorXd va = v_ao - u_ao, vb = v_ao + u_ao;
+        return one(va, eps_a) && m_ctx->residentSpinKeepAlpha() && one(vb, eps_b);
+    }
+    bool densitySpin(const Eigen::VectorXd& occ_a, int ncol_a, const Eigen::VectorXd& occ_b, int ncol_b,
+                     Eigen::VectorXd& pop_ao, Eigen::VectorXd& spop_ao, double& band) override
+    {
+        if (!m_ctx || ncol_a < 0 || ncol_a > m_n || ncol_b < 0 || ncol_b > m_n) return false;
+        pop_ao.resize(m_n);
+        spop_ao.resize(m_n);
+        band = 0.0;
+        return m_ctx->residentDensitySpin(occ_a.data(), ncol_a, occ_b.data(), ncol_b,
+                                          pop_ao.data(), spop_ao.data(), &band);
+    }
+    bool finalizeSpin(Matrix& P, Matrix& Pm, Matrix& Ca, Matrix& Cb) override
+    {
+        if (!m_ctx || m_n <= 0) return false;
+        Eigen::MatrixXd Pcm(m_n, m_n), Pmcm(m_n, m_n), Cacm(m_n, m_n), Cbcm(m_n, m_n);
+        if (!m_ctx->residentFinalizeSpin(Pcm.data(), Pmcm.data(), Cacm.data(), Cbcm.data())) return false;
+        P = Pcm; Pm = Pmcm; Ca = Cacm; Cb = Cbcm;   // column-major -> project Matrix, values preserved
+        return true;
+    }
+    bool spinWeightedDensity(const Vector& we_a, int ncol_a, const Vector& we_b, int ncol_b,
+                             const Vector& u_ao) override
+    {
+        if (!m_ctx || static_cast<int>(u_ao.size()) != m_n) return false;
+        return m_ctx->spinWeightedDensity(we_a.data(), ncol_a, we_b.data(), ncol_b, u_ao.data());
+    }
+
+    // ---- BACKEND-SPECIFIC 2c: host-driven loop with a unit cell (ROCm parity SPE) -----------
+    // Claude Generated (Nov 24, 2026). CUDA reference: XtbGpuScfBackend::setHostLoopPseudo /
+    // setHostLoopDensityComplement (xtb_gpu_method.cpp). xtb_native.cpp calls both only with a cell.
+    void setHostLoopPseudo(bool on, int n, double n_elec, int nocc_pairs, double Tele, double last_dq) override
+    {
+        if (m_ctx) m_ctx->setHostLoopPseudo(on, n, n_elec, nocc_pairs, Tele, last_dq);
+    }
+    void setHostLoopDensityComplement(bool on) override
+    {
+        if (m_ctx) m_ctx->setHostLoopDensityComplement(on);
+    }
 
     // ---- BACKEND-SPECIFIC 3: multipole potential of the host-driven loop --------------
     // Claude Generated (Oct 2026), -xtb.rocm_device_multipole (default false). The GFN2
@@ -155,7 +214,40 @@ public:
     bool beginBasis(const curcuma::xtb::GpuBasisFlat& bf, const curcuma::xtb::GpuH0Flat& hf) override
     {
         m_sh2at = bf.sh2at;   // host copy for q_at = sum of q_sh per atom in solvePotential
-        return XtbGpuResidentBackend::beginBasis(bf, hf);
+        const bool ok = XtbGpuResidentBackend::beginBasis(bf, hf);
+        if (!ok) warnDeviceFallback("basis setup", fmt::format("nao {}, dense device buffers of {:.2f} GB each", bf.nao,
+                                                                8.0 * bf.nao * bf.nao / 1.0e9));
+        return ok;
+    }
+    // Claude Generated (Nov 2026, ROCm parity A5): mirror of the CUDA backend (xtb_gpu_method.cpp beginComputed,
+    // warnDeviceFallback). A failed device integral build (e.g. the dense nao^2 buffers do not fit into device
+    // memory) leaves the whole SCF on the CPU; before, that was a verbosity-2 info line and -gpu_strict did not stop.
+    bool beginComputed(const std::vector<double>& xyz_bohr) override
+    {
+        const bool ok = XtbGpuResidentBackend::beginComputed(xyz_bohr);
+        if (!ok) warnDeviceFallback("integral build", m_ctx ? m_ctx->sparseError() : std::string());
+        else if (m_ctx && !m_storage_reported && CurcumaLogger::get_verbosity() >= 2
+                 && (m_ctx->sparseIntegrals() || m_ctx->sparseFraction() < 1.0)) {
+            // A7 (Claude Generated, Nov 24, 2026): CUDA wording (xtb_gpu_method.cpp beginComputed); only printed when
+            // -gpu_sparse_integrals auto|on asked for the screen (the dense default computes no fraction)
+            m_storage_reported = true;
+            CurcumaLogger::info(m_ctx->sparseIntegrals()
+                ? fmt::format("GPU integrals: screened pair storage, {:.1f} % of AO pairs (largest cutoff {:.1f} Bohr)",
+                              100.0 * m_ctx->sparseFraction(), m_ctx->sparseCutoffBohr())
+                : fmt::format("GPU integrals: dense storage ({:.1f} % of AO pairs within the screening cutoff)",
+                              100.0 * m_ctx->sparseFraction()));
+        }
+        return ok;
+    }
+    /// One warning at the default verbosity and one counted GPU fallback per backend object (CUDA wording).
+    void warnDeviceFallback(const char* stage, const std::string& detail)
+    {
+        if (m_fallback_warned) return;
+        m_fallback_warned = true;
+        CurcumaLogger::warn(fmt::format("ROCm {} failed{}; this calculation runs on the CPU", stage,
+                                        detail.empty() ? std::string() : " (" + detail + ")"));
+        curcuma::reportGpuFallback(fmt::format("native xTB: ROCm {} failed, calculation on the CPU", stage),
+                                   detail.empty() ? std::string("ROCm device") : detail);
     }
     bool beginPotential(int nat, int nsh, const double* amat_sd, const double* amat_dd,
                         const double* amat_sq, const double* dkernel, const double* qkernel,
@@ -501,6 +593,235 @@ public:
     /// First failure of a post-SCF device path ("" = none); the caller prints it once.
     const std::string& postScfFallbackReason(int kind) const { return m_ps_fallback[kind]; }
 
+    // ---- BACKEND-SPECIFIC 12: periodic device stages (WP-PERIODIC-XTB on ROCm, GPU_PERIODIC_GAPS B4) --------------
+    // Claude Generated (Nov 24, 2026, ROCm parity A3): the CUDA overrides of xtb_gpu_method.cpp verbatim, forwarded to
+    // the HIP ports in rocm/xtb_hip_periodic_host.hiph. xtb_periodic.cpp calls them only with a cell
+    // (XTB::setPeriodicDeviceScf, set by the constructor below) and runs its host loop, counted as a GPU fallback, on
+    // false. beginComputedPeriodic (G1b, ROCm parity G1B) and beginPotentialPeriodic with the resident periodic loop
+    // (R2-R5, ROCm parity R25) are ported, see periodicStageOnDevice below.
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G4a): periodic ATM, see GpuScfBackend.
+    bool dispersionATMPeriodic(int nat, const double* xyz_bohr, const double* r4r2, const double* c6,
+                               const double* dc6dcn, const double* cell_L, int ntrans, const double* trans,
+                               double cutoff2, double s9, double a1, double a2, double alp, bool want_virial,
+                               double* e_atom_out, double* grad_out, double* dEdcn_out, double* vir6_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->dispersionATMPeriodic(nat, xyz_bohr, r4r2, c6, dc6dcn, cell_L, ntrans, trans, cutoff2, s9, a1,
+                                            a2, alp, want_virial, e_atom_out, grad_out, dEdcn_out, vir6_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G3): periodic multipole interaction matrices, see GpuScfBackend.
+    bool multipoleMatricesPeriodic(int nat, const double* xyz_bohr, const double* mrad, const double* cell_L,
+                                   int ndtrans, const double* dtrans, int nrtrans, const double* rtrans,
+                                   const double* kexp, double alpha, double dmp3, double dmp5, double sd_f,
+                                   double sq_f, double fac, double* const* out18) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->multipoleMatricesPeriodic(nat, xyz_bohr, mrad, cell_L, ndtrans, dtrans, nrtrans, rtrans, kexp,
+                                                alpha, dmp3, dmp5, sd_f, sq_f, fac, out18);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G5a): periodic multipole gradient, see GpuScfBackend.
+    bool multipoleGradientPeriodic(int nat, const double* xyz_bohr, const double* mrad, const double* q_at,
+                                           const double* dp_at, const double* qp_at, const double* cell_L, int ndtrans,
+                                           const double* dtrans, int nrtrans, const double* rtrans, const double* kexp,
+                                           double alpha, double fac, double sd_f, double sq_f, double dmp3, double dmp5,
+                                           bool want_virial, double* grad_out, double* dEdr_out, double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->multipoleGradientPeriodic(nat, xyz_bohr, mrad, q_at, dp_at, qp_at, cell_L, ndtrans, dtrans,
+                                                nrtrans, rtrans, kexp, alpha, fac, sd_f, sq_f, dmp3, dmp5,
+                                                want_virial, grad_out, dEdr_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G2): periodic shell gamma (Ewald + KO remainder), see GpuScfBackend.
+    bool ewaldGammaPeriodic(int nat, const double* xyz_bohr, const double* cell_L, double alpha, double volume,
+                            double r_cut, int nk, const double* ktab, int nsh, const int* sh2at,
+                            const double* hardness, bool harmonic, double gexp, int nko, const double* ko_trans,
+                            double ko_cut, double* gamma_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->ewaldGammaPeriodic(nat, xyz_bohr, cell_L, alpha, volume, r_cut, nk, ktab, nsh, sh2at, hardness,
+                                         harmonic, gexp, nko, ko_trans, ko_cut, gamma_out);
+    }
+    // Claude Generated (Nov 24, 2026, ROCm A3; CUDA: XtbGpuScfBackend::beginMultipole): the host-built GFN2 AO multipole
+    // integrals into the resident multipole SCF. With a cell the host builds the periodic dp/qp integrals (image sums)
+    // and the device has no periodic integral kernel (G1b), so without this upload GFN2 + cell ran the CPU SCF. The
+    // shared template returns false here (Vulkan keeps that). Without a cell it is reached only when the device
+    // integral build failed (beginMultipoleComputed is the default path), which before ran the CPU SCF as well.
+    bool beginMultipole(const std::array<Eigen::MatrixXd, 3>& dp_int, const std::array<Eigen::MatrixXd, 6>& qp_int,
+                        const std::vector<int>& ao2at) override
+    {
+        (void)ao2at;   // the device has ao2at from beginBasis
+        if (!m_ctx || m_n <= 0) return false;
+        for (const auto& m : dp_int) if (m.rows() != m_n || m.cols() != m_n) return false;
+        for (const auto& m : qp_int) if (m.rows() != m_n || m.cols() != m_n) return false;
+        const size_t nn = static_cast<size_t>(m_n) * static_cast<size_t>(m_n);
+        std::vector<double> dp(3 * nn), qp(6 * nn);
+        for (int k = 0; k < 3; ++k) std::memcpy(dp.data() + k * nn, dp_int[k].data(), nn * sizeof(double));
+        for (int k = 0; k < 6; ++k) std::memcpy(qp.data() + k * nn, qp_int[k].data(), nn * sizeof(double));
+        return m_ctx->uploadMultipoleInts(dp.data(), qp.data(), m_n) && m_ctx->beginMultipoleComputed();
+    }
+    // Claude Generated (Nov 24, 2026, ROCm A3, G1B, R25): every periodic stage has a HIP port now (ints: G1b,
+    // devpot and the resident loop: CUDA R2-R5), as on CUDA.
+    bool periodicStageOnDevice(const char* token) const override
+    {
+        (void)token;
+        return true;
+    }
+    // Claude Generated (Nov 24, 2026, ROCm parity G1B): periodic integrals on the device, the CUDA override of
+    // xtb_gpu_method.cpp (computeIntegralsPeriodic + residentBeginComputed). On ROCm the resident buffers are those of
+    // beginBasis, so the context call alone leaves them ready (as beginComputed). A false return makes xtb_native.cpp
+    // run the host build and upload and count the fallback (token ints, -gpu_strict); the reason is lastError().
+    bool beginComputedPeriodic(const std::vector<double>& xyz_bohr, const double* se, const double* cell_L,
+                               int ntrans, const double* trans, double cut2, bool multipole) override
+    {
+        m_res_error.clear();
+        if (!m_ctx || m_n <= 0) return false;
+        const bool ok = m_ctx->computeIntegralsPeriodic(xyz_bohr.data(), se, cell_L, ntrans, trans, cut2, multipole);
+        if (!ok) {
+            const std::string err = m_ctx->periodicIntegralError();
+            m_res_error = err.empty() ? std::string("periodic device integral build failed") : err;
+        }
+        return ok;
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB H1): periodic H0/Pulay gradient, see GpuScfBackend.
+    bool h0PulayGradientPeriodic(int nat, const double* xyz_bohr, const double* se, const double* v_ao,
+                                 const double* v_dp, const double* v_qp, const double* we, int ncol,
+                                 const double* cell_L, int ntrans, const double* trans, double cut2, bool multipole,
+                                 bool want_virial, double* grad_out, double* dEdcn_out, double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->h0PulayGradientPeriodic(nat, xyz_bohr, se, v_ao, v_dp, v_qp, we, ncol, cell_L, ntrans, trans,
+                                              cut2, multipole, want_virial, grad_out, dEdcn_out, vir9_out);
+    }
+    // Claude Generated (Nov 24, 2026, ROCm A3; CUDA G5b): W = C diag(w) C^T from the resident eigenvectors.
+    bool energyWeightedDensity(const double* w, int ncol, int n, double* W_colmajor) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->residentEnergyWeightedDensity(w, ncol, n, W_colmajor);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G5d): periodic repulsion, see GpuScfBackend.
+    bool repulsionPeriodic(int nat, const double* xyz_bohr, const double* alpha, const double* zeff, const int* light,
+                           double kexp, double kexp_light, double rexp, const double* cell_L, int ntrans,
+                           const double* trans, double cut2, bool gradient, bool want_virial, double* energy_out,
+                           double* grad_out, double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->repulsionPeriodic(nat, xyz_bohr, alpha, zeff, light, kexp, kexp_light, rexp, cell_L, ntrans,
+                                        trans, cut2, gradient, want_virial, energy_out, grad_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB H2): periodic Ewald / Klopman-Ohno gradient, see GpuScfBackend.
+    bool ewaldGradientPeriodic(int nat, const double* xyz_bohr, const double* q_at, const double* cell_L, double alpha,
+                               double r_cut, int nk, const double* ktab, bool want_virial, double* grad_out,
+                               double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->ewaldGradientPeriodic(nat, xyz_bohr, q_at, cell_L, alpha, r_cut, nk, ktab, want_virial, grad_out,
+                                            vir9_out);
+    }
+    bool koGradientPeriodic(int nat, const double* xyz_bohr, int nsh, const int* sh2at, const double* hardness,
+                            bool harmonic, double gexp, const double* q_sh, const double* cell_L, int ntrans,
+                            const double* trans, double cut2, double rcut, bool want_virial, double* grad_out,
+                            double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->koGradientPeriodic(nat, xyz_bohr, nsh, sh2at, hardness, harmonic, gexp, q_sh, cell_L, ntrans, trans,
+                                         cut2, rcut, want_virial, grad_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB H5): periodic D4 pair term, see GpuScfBackend.
+    bool d4PairsPeriodic(int nat, const int* Z, const int* nref, const double* sq_r4r2, const double* xyz_bohr,
+                         const double* W, const double* dWq, const double* dWc, double s6, double s8, double a1,
+                         double a2, const double* cell_L, int ntrans, const double* trans, double cut2,
+                         bool want_virial, double* energy_out, double* grad_out, double* dEdcn_out, double* dEdq_out,
+                         double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->d4PairsPeriodic(nat, Z, nref, sq_r4r2, xyz_bohr, W, dWq, dWc, s6, s8, a1, a2, cell_L, ntrans, trans,
+                                      cut2, want_virial, energy_out, grad_out, dEdcn_out, dEdq_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB H4): periodic GFN1 D3, see GpuScfBackend.
+    bool d3DispersionPeriodic(int nat, const int* Z, const double* xyz_bohr, int nt, const int* atom_type,
+                              const double* c6tab, const double* r6tab, const int* nref_tab, const double* refcn_tab,
+                              const double* rcov_ang, int nrcov, double s6, double s8, double a1, double a2,
+                              double aa_to_au, const double* cell_L, int ncn, const double* cn_trans, double cn_cut2,
+                              int npair, const double* pair_trans, double pair_cut2, bool need_gradient,
+                              bool want_virial, double* energy_out, double* grad_out, double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->d3DispersionPeriodic(nat, Z, xyz_bohr, nt, atom_type, c6tab, r6tab, nref_tab, refcn_tab, rcov_ang,
+                                           nrcov, s6, s8, a1, a2, aa_to_au, cell_L, ncn, cn_trans, cn_cut2, npair,
+                                           pair_trans, pair_cut2, need_gradient, want_virial, energy_out, grad_out,
+                                           vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB H3): periodic coordination number, see GpuScfBackend.
+    bool cnPeriodic(int nat, const double* xyz_bohr, const double* rcov, const double* cell_L, int ntrans,
+                    const double* trans, double cut2, int mode, double* cn_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->cnPeriodic(nat, xyz_bohr, rcov, cell_L, ntrans, trans, cut2, mode, cn_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB B1): periodic D4 covalent CN, see GpuScfBackend.
+    bool d4CovalentCnPeriodic(int nat, const int* Z, const double* xyz_bohr, const double* rad, const double* en,
+                              double kn, double k4, double k5, double k6, const double* cell_L, int ntrans,
+                              const double* trans, double cut2, double* cn_out) override
+    {
+        return m_ctx && m_ctx->d4CovalentCnPeriodic(nat, Z, xyz_bohr, rad, en, kn, k4, k5, k6, cell_L, ntrans, trans,
+                                                    cut2, cn_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB C1): periodic D4 CN chain rule, see GpuScfBackend.
+    bool d4CnFoldPeriodic(int nat, const double* xyz_bohr, const double* rcov, const double* en, const double* dEdcn,
+                          double kn, double k4, double k5, double k6, const double* cell_L, int ntrans,
+                          const double* trans, double cut2, bool want_virial, double* grad_out,
+                          double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->d4CnFoldPeriodic(nat, xyz_bohr, rcov, en, dEdcn, kn, k4, k5, k6, cell_L, ntrans, trans, cut2,
+                                       want_virial, grad_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G5c): periodic CN chain rule, see GpuScfBackend.
+    bool cnChainGradientPeriodic(int nat, const double* xyz_bohr, const double* rcov, const double* dEdcn,
+                                 const double* cell_L, int ntrans, const double* trans, double cut2, bool gfn1,
+                                 bool want_virial, double* grad_out, double* vir9_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->cnChainGradientPeriodic(nat, xyz_bohr, rcov, dEdcn, cell_L, ntrans, trans, cut2, gfn1,
+                                              want_virial, grad_out, vir9_out);
+    }
+    // Claude Generated (Nov 2026, WP-PERIODIC-XTB G4b): periodic in-SCF D4 dE/dq, see GpuScfBackend.
+    bool beginDispersionImages(int nat, const double* cell_L, int ntrans, const double* trans, double cut2) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->beginDispersionImages(nat, cell_L, ntrans, trans, cut2);
+    }
+    bool dispersionDedqPeriodic(int nat, const double* W, const double* dWq, double* dEdq_out) override
+    {
+        if (!m_ctx) return false;
+        return m_ctx->dispersionDedqPeriodic(nat, W, dWq, dEdq_out);
+    }
+
+    // ---- BACKEND-SPECIFIC 13: resident periodic potential and SCF loop (CUDA WP-PERIODIC-XTB R2-R5) ---------------
+    // Claude Generated (Nov 24, 2026, ROCm parity R25): the CUDA overrides of xtb_gpu_method.cpp, forwarded to
+    // rocm/xtb_hip_periodic_resident.hiph. A failure returns false with lastError() (pot_error); the host keeps the
+    // host potential / host-driven loop / host potential rebuild and counts the stage fallback (devpot, resloop,
+    // potdl). Not routed through notePotentialBegin: a periodic failure does not switch off the cell-free device
+    // potential of later calculations (as on CUDA).
+    bool beginPotentialPeriodic(int nat, int nsh, const double* dkernel, const double* qkernel,
+                                const double* gamma3) override
+    {
+        m_res_error.clear();
+        if (!m_ctx || !supportsDevicePotential()) return false;
+        return m_ctx->beginPotentialPeriodic(nat, nsh, dkernel, qkernel, gamma3);
+    }
+    bool periodicGammaResident(int nsh) const override { return m_ctx && m_ctx->periodicGammaResident(nsh); }
+    bool downloadConvergedPotentials(Vector& v_sh, Vector& v_at, Eigen::MatrixXd& v_dp, Eigen::MatrixXd& v_qp) override
+    {
+        // sized by the caller (nsh, nat); the context checks them against its loop dimensions
+        m_res_error.clear();
+        if (!m_ctx || v_sh.size() <= 0 || v_at.size() <= 0 || v_dp.rows() != 3 || v_qp.rows() != 6
+            || v_dp.cols() != v_at.size() || v_qp.cols() != v_at.size()) return false;
+        if (!m_ctx->residentLoopDims(static_cast<int>(v_sh.size()), static_cast<int>(v_at.size()))) return false;
+        return m_ctx->downloadConvergedPotentials(v_sh.data(), v_at.data(), v_dp.data(), v_qp.data());
+    }
+
+
     // ---- BACKEND-SPECIFIC 11: gradient path and lazy host copies (WP8b) ------------------------------------
     // Claude Generated (Oct 2026). Port of the CUDA overrides prepareConvergedPotentials / gradientResident (switch
     // -xtb.rocm_grad_resident), gradientTailDevice / repulsionEnergyDevice (-xtb.rocm_grad_tail_device), plus the lazy
@@ -674,6 +995,8 @@ private:
     bool        m_res_open = false;        ///< WP4: open shell on the resident loop allowed
     bool        m_res_pc = false;          ///< WP5: Broyden seed preconditioner on the resident loop allowed
     std::string m_res_error;         ///< reason of the last failed resident-loop call (lastError)
+    bool m_fallback_warned = false;  ///< basis/integral build fallback reported once (A5, Claude Generated)
+    bool m_storage_reported = false; ///< A7: screened/dense storage line printed once
     std::string m_res_begin_failed;   ///< error of the last failed begin of the current calculation
     std::string m_res_fallback;       ///< first permanent resident-loop fallback ("" = none)
 
@@ -690,10 +1013,52 @@ private:
 #endif // HAVE_ROCSOLVER
 }  // namespace
 
+// Claude Generated (Nov 2026, ROCM_PARITY_A6): CUDA spreads the eigensolve (cuSOLVERMp / cusolverMg,
+// libcurcuma_cuda_mgpu.so) and the pattern density of one molecule over several GPUs (-gpu_eigensolver_devices,
+// -gpu_density_devices, xtb_gpu_method.cpp). ROCm has no counterpart: rocSOLVER and hipSOLVER offer only single-device
+// (and batched) eigensolvers, rocBLAS has no multi-device BLAS, and no distributed solver (ScaLAPACK/SLATE/ELPA/MAGMA
+// multi-GPU) is part of the build (assessment: docs/ROCM_PARITY_A6.md). Before Nov 2026 the two keys were ignored here
+// without a message. A request for more than one device (a list naming two or more devices, or "all"/"auto" with more
+// than one visible device) is now refused: warning plus counted GPU fallback, so -gpu_strict true stops the run.
+// Without the keys nothing changes (one device, as before; CUDA would split by default above 4000 basis functions).
+void XtbHipComputationalMethod::refuseMultiGpuSplit(const json& config)
+{
+    for (const char* key : { "gpu_eigensolver_devices", "gpu_density_devices" }) {
+        if (!config.contains(key)) continue;
+        const json& v = config[key];
+        std::vector<int> devs;
+        bool all = false;
+        if (v.is_array()) {
+            for (const auto& d : v) if (d.is_number()) devs.push_back(static_cast<int>(d.get<double>()));
+        } else if (v.is_string()) {
+            const std::string s = v.get<std::string>();
+            if (s == "all" || s == "auto") all = true;
+            else if (s != "none" && s != "off" && s != "solver" && !s.empty()) {
+                std::stringstream ss(s);
+                for (std::string tok; std::getline(ss, tok, ',');) {
+                    try { devs.push_back(std::stoi(tok)); } catch (...) {}
+                }
+            }
+        } else if (v.is_number()) {
+            devs.push_back(static_cast<int>(v.get<double>()));
+        }
+        std::sort(devs.begin(), devs.end());
+        devs.erase(std::unique(devs.begin(), devs.end()), devs.end());
+        const bool several = all ? XtbHipContext::deviceCount() > 1 : devs.size() > 1;
+        if (!several) continue;
+        CurcumaLogger::warn(fmt::format("-{}: a multi-GPU {} of one molecule is not available on ROCm (no multi-device "
+                                        "eigensolver in rocSOLVER); this calculation uses one device", key,
+                                        std::string(key) == "gpu_eigensolver_devices" ? "eigensolve" : "density"));
+        curcuma::reportGpuFallback(std::string("-") + key + " not available on ROCm", "one device used");
+    }
+}
+
 XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const json& config)
     : XtbGpuAdapter(method, config, "ROCm", "ROCm/HIP device")
 {
     if (!gpuActive()) return;   // the adapter already warned; the CPU path stands
+
+    refuseMultiGpuSplit(config);   // Claude Generated (Nov 2026, ROCM_PARITY_A6)
 
 #ifdef HAVE_ROCSOLVER
     curcuma::xtb::XTB* xtb = cpuSolver();
@@ -762,6 +1127,19 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
         const bool density_syrk = cfgBool("rocm_density_syrk", false);
         const bool explicit_linv = cfgBool("rocm_explicit_linv", false);    // Claude Generated (Oct 2026), default false since Oct 17
         ctx->setSolverOptions(cached_chol, density_syrk, explicit_linv);
+        // Claude Generated (Nov 24, 2026, ROCm parity A7): -gpu_sparse_integrals off|auto|on, screened pair storage
+        // of S, H0 and the GFN2 multipole integrals (XtbHipContext::setSparseIntegrals, rocm/xtb_hip_sparse_impl.hiph;
+        // CUDA XtbGpuContext::buildScreenedPairs). Same values and thresholds as CUDA (auto: < 50 % of the AO pairs
+        // survive, integrals < 1e-20 dropped); only the default differs: without the key ROCm stores dense (CUDA: auto).
+        // The global PARAM default "auto" is documentation only and does not reach this config.
+        if (config.contains("gpu_sparse_integrals")) {
+            const auto& v = config["gpu_sparse_integrals"];
+            const std::string m = v.is_string() ? v.get<std::string>() : (v.is_boolean() ? (v.get<bool>() ? "on" : "off") : "auto");
+            int mode = m == "on" || m == "true" || m == "sparse" ? 2 : (m == "off" || m == "false" || m == "dense") ? 0 : 1;
+            // ROCm parity SPE (Nov 24, 2026): spin polarisation runs with screened storage too (P, Pm and W' on the
+            // pattern, rocm/xtb_hip_sparse_impl.hiph *Sp twins of the A4 spin functions; CUDA keeps them dense).
+            ctx->setSparseIntegrals(mode);
+        }
         // WP10 (Claude Generated, Oct 2026): -xtb.rocm_fixed_point, order-independent gradient accumulation.
         ctx->setFixedPoint(cfgBool("rocm_fixed_point", kRocmFixedPointDefault));
         // Claude Generated (Oct 2026): -xtb.rocm_device_multipole, default false (PARAM default
@@ -813,8 +1191,9 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
                 ps_d3 ? "on" : "off", ps_cn ? "on" : "off"));
         // Claude Generated (Oct 2026, WP7): the generic -scf_pseudo_diag / _max_dq / _max_steps / _fp64 on the
         // ROCm resident loop (XtbHipContext::setPseudoDiagonalisation, port of the CUDA pseudo step). The PARAM
-        // default true is the CUDA default; on ROCm the switch is off unless -scf_pseudo_diag is given (this
-        // fallback is the ROCm default, docs/ROCM_RESIDENT_LOOP_WP.md WP7). The gates use the PARAM defaults.
+        // default true is the CUDA default; since Nov 25, 2026 the ROCm fallback is on as well (operator
+        // decision, measured SCF time -37 % at 216 H2O and -11 % at 432 H2O periodic, n=3; docs/ROCM_PARITY_SPE.md).
+        // -scf_pseudo_diag false switches it off. The gates use the PARAM defaults.
         {
             auto cfgNum = [&config](const char* key, double def) -> double {
                 const json* x = nullptr;
@@ -827,7 +1206,7 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
                 if (x->is_string()) { try { return std::stod(x->get<std::string>()); } catch (...) {} }
                 return def;
             };
-            constexpr bool kRocmPseudoDiagDefault = false;
+            constexpr bool kRocmPseudoDiagDefault = true;
             const bool pseudo = cfgBool("scf_pseudo_diag", kRocmPseudoDiagDefault);
             const bool pseudo64 = cfgBool("scf_pseudo_diag_fp64", false);
             const double pdq = cfgNum("scf_pseudo_diag_max_dq", 0.3);
@@ -898,6 +1277,12 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
         m_scf_backend = std::move(backend);
     }
     xtb->setGpuScfBackend(m_scf_backend.get());
+    // ROCm parity A3 (Claude Generated, Nov 24, 2026; CUDA: WP-PERIODIC-XTB G1): with a unit cell the host builds the
+    // periodic S/H0/L, gamma and multipole integrals and uploads them through begin()/beginMultipole(); the device
+    // runs the Fock/eigensolve/density/moments of the host-driven SCF loop and the self-contained periodic stages of
+    // BACKEND-SPECIFIC 12 (CN, D3, D4 pairs/ATM/dE/dq/CN, repulsion, Ewald/KO/multipole gradient and virial).
+    // Every image-free device kernel stays gated with !m_pbc in XTB::Calculation.
+    xtb->setPeriodicDeviceScf(true);
 
     // ROCm-SPECIFIC: FP64 is ~1/16 of FP32 on this iGPU and the per-iteration eigensolve
     // dominates the resident SCF, so default mixed precision ON for the GPU path:
@@ -978,6 +1363,12 @@ double XtbHipComputationalMethod::calculateEnergy(bool gradient)
             CurcumaLogger::info(fmt::format("{}: ROCm pseudo-diagonalisation (last resident SCF): {} steps taken, "
                                             "{} rejected by the gate", getMethodName(), taken, rejected));
         }
+    }
+    // SPE E1 (Claude Generated, Nov 24, 2026): densities built as 2 (S^-1 - C_v C_v^T) (periodic host loop only).
+    if (CurcumaLogger::get_verbosity() >= 2) {
+        if (XtbHipContext* ctx = context(); ctx && ctx->hostLoopDensityComplementCount() > 0)
+            CurcumaLogger::info(fmt::format("{}: ROCm density complement (E1): {} densities so far", getMethodName(),
+                                            ctx->hostLoopDensityComplementCount()));
     }
     return e;
 }

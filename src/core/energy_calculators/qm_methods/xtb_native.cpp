@@ -104,7 +104,7 @@ XTB::~XTB() = default;
  * ------------------------------------------------------------------------- */
 // CPU threading pass stage 3 (Claude Generated, Nov 2026): number of physical cores (distinct package/core ids in
 // /sys/devices/system/cpu), 0 when unknown (non-Linux or unreadable); read once.
-static int physicalCoreCount()
+int XTB::physicalCoreCount()
 {
     static const int count = []() {
         std::set<std::pair<int, int>> ids;
@@ -652,15 +652,16 @@ double XTB::Calculation(bool gradient)
     // Every other SCF path works on one Fock matrix or one density and would silently drop the
     // alpha/beta split, so it is a hard error instead of a fallback.
     // Nov 22, 2026: CUDA runs it on the host-driven device loop (GpuScfBackend::supportsSpinPolarization,
-    // see the spin branch of the SCF loop); ROCm and Vulkan have no such backend and stay a hard error.
+    // see the spin branch of the SCF loop); Nov 24, 2026 (A4): ROCm the same (HipScfBackend). Vulkan has no
+    // such backend and stays a hard error.
     m_gpu_spin_loop = false;
     if (spinPolActive()) {
         std::string why;
         const bool gpu = m_gpu_scf || m_external_eigensolver;
         if (gpu && !(m_gpu_scf && m_gpu_scf->supportsSpinPolarization()))
-            why = "this GPU backend (-gpu rocm|vulkan) has no spin-polarised SCF; -gpu cuda or the CPU support it";
+            why = "this GPU backend (-gpu vulkan) has no spin-polarised SCF; -gpu cuda, -gpu rocm or the CPU support it";
         else if (gpu && m_gpu_partial_diag)
-            why = "-scf_gpu_partial_diag is not supported with -gpu cuda (both spin channels need the full spectrum)";
+            why = "-scf_gpu_partial_diag is not supported on the GPU (both spin channels need the full spectrum)";
         else if (m_scf_mode != ScfMode::Broyden)
             why = fmt::format("-scf_mode {} is not supported (Broyden only)", scfModeName(m_scf_mode));
         else if (m_scf_precond != "none" && !m_scf_precond.empty())
@@ -671,7 +672,7 @@ double XTB::Calculation(bool gradient)
             why = "-scf_extrapolation_apply xlbomd is not supported";
         if (!why.empty()) {
             setHardError("spin_polarization (-xtb.spin_polarization true, -spin " + std::to_string(static_cast<int>(std::lround(nUhf())))
-                         + ") is implemented for the Broyden SCF on the CPU and on -gpu cuda only: " + why);
+                         + ") is implemented for the Broyden SCF on the CPU, -gpu cuda and -gpu rocm only: " + why);
             m_scf_converged = false;
             return m_E_total;
         }
@@ -751,7 +752,7 @@ double XTB::Calculation(bool gradient)
     // CURCUMA_PBC_GPU_HOST=ints keeps the host build and upload.
     bool pbc_dev_ints = false;
     if (m_gpu_scf && m_pbc && m_pbc_device_scf && !m_gpu_basis_dirty && m_scf_mode == ScfMode::Broyden
-        && !m_has_dshell && !pbcGpuStageOnHost("ints")) {
+        && !m_has_dshell && !pbcGpuStageOnHost("ints") && m_gpu_scf->periodicStageOnDevice("ints")) {
         ensure_host_cn();
         std::vector<double> xyz_b(3 * static_cast<size_t>(m_atomcount));
         for (int i = 0; i < m_atomcount; ++i)
@@ -874,8 +875,8 @@ double XTB::Calculation(bool gradient)
         // Full host integral build (CPU path, or device build unavailable).
         ensure_host_cn();
         getHamiltonianH0(se, S, H0);
-        m_S  = S;
-        m_H0 = H0;
+        m_S  = std::move(S);    // Nov 26, 2026: move, the locals are not read again (was two nao x nao copies)
+        m_H0 = std::move(H0);
         // Claude Generated (Aug 2026): catch a corrupt integral build where it happens, not three
         // steps later in the eigensolver. S is pure geometry, H0 additionally carries the
         // coordination numbers and self-energies, so this separates "bad geometry" from "bad CN/se".
@@ -998,7 +999,10 @@ double XTB::Calculation(bool gradient)
         // CURCUMA_PBC_GPU_HOST=mpdl keeps the download.
         m_pbc_mp_device_only = pbc_dev_ints && m_pbc_device_scf && !m_solvation && !openShell() && m_charge == 0
             && !pbcGpuStageOnHost("devpot") && !pbcGpuStageOnHost("resloop") && !pbcGpuStageOnHost("mpdl")
-            && m_d4_charge_source != "cpscf";
+            && m_d4_charge_source != "cpscf"
+            // ROCm parity G1B (Claude Generated, Nov 24, 2026): a backend without the resident periodic loop
+            // needs the host matrices (ROCm has it since R25, Nov 24, 2026)
+            && m_gpu_scf->periodicStageOnDevice("devpot");
         setupMultipole(mp_on_device || defer || pbc_dev_ints, defer_amat);   // G1b: periodic AO ints on the device
         m_mp_ints_deferred = defer || pbc_dev_ints;
         if (defer && verb >= 2)
@@ -1251,9 +1255,12 @@ double XTB::Calculation(bool gradient)
     const bool  scf_jac_active = scf_jac_dump || m_scf_jac_capture;
     Vector scf_jac_x_star, scf_jac_g_star;   // converged input x* and its output G(x*) (CPU loop)
     double scf_jac_e_scc = 0.0;
+    // Nov 2026: the device switch point applies only on the device-resident loop (set below, after
+    // use_gpu_resident is known); a host loop, including the CPU fallback of a GPU run, keeps the host one.
+    double fp32_threshold_eff = m_scf_fp32_threshold;
     auto fp32_wanted = [&](double dq_last) {
         return !scf_jac_active && m_scf_mixed_precision && !fp32_exhausted
-               && (dq_last > m_scf_fp32_threshold);
+               && (dq_last > fp32_threshold_eff);
     };
     // Claude Generated (Sep 2026, measured on H200): the FP32 phase can converge to a fixed point
     // that is not the FP64 one. polymer_2x, nao 15444: FP32 reported max|dq| = 7.1e-6 at an energy
@@ -1287,7 +1294,7 @@ double XTB::Calculation(bool gradient)
             if (CurcumaLogger::get_verbosity() >= 2)
                 CurcumaLogger::info_fmt("SCF: FP32 phase stalled at max|dq| = {:.2e} "
                                         "(>= scf_fp32_threshold {:.1e}); continuing in FP64",
-                                        dq_now, m_scf_fp32_threshold);
+                                        dq_now, fp32_threshold_eff);
         }
     };
 
@@ -1360,6 +1367,7 @@ double XTB::Calculation(bool gradient)
     double acc_e_coul = 0.0, acc_e_third = 0.0, acc_e_mp = 0.0, acc_e_band = 0.0;
     double acc_disp = 0.0;   // D4 in-SCF potential subset of acc_pot (GFN2), verbosity 3
     m_t_xfx = m_t_diag = m_t_back = m_t_dens = m_t_xfx_copy = 0.0;
+    m_t_pop_nsh = m_t_pop_mp = 0.0;
     m_eig_calls_native = m_eig_calls_fp32 = m_eig_calls_lapack = 0;
 
     // Intra-molecule thread count for the per-iteration eigensolve. The eigensolve
@@ -1382,11 +1390,12 @@ double XTB::Calculation(bool gradient)
     }
     const int eig_intra = effectiveIntraThreads(m_basis.nao);
     int eig_threads = eig_cap > 0 ? std::min(eig_intra, eig_cap) : eig_intra;
-    // CPU threading pass stage 3 (Claude Generated, Nov 2026): with a cell and no explicit cap the eigensolve does not
-    // use SMT siblings. Measured (gfn2 432 H2O -sp, 16 cores / 32 threads, n = 3): -threads 32 eigensolve 4.83 s with 32
-    // MKL threads, 3.51 s capped at 16; -threads 16 unchanged. The cell-free path keeps the -threads rule (no change).
+    // CPU threading pass stage 3 (Claude Generated, Nov 2026): without an explicit cap the eigensolve does not use SMT
+    // siblings. Measured (gfn2 432 H2O -sp, 16 cores / 32 threads, n = 3): -threads 32 eigensolve 4.83 s with 32 MKL
+    // threads, 3.51 s capped at 16. Thread-scaling fix (Nov 26, 2026): also without a cell; peo201 (1410 atoms, nao
+    // 3222) -threads 32 -sp 12.69 s with 32 eigensolve threads, 10.79 s capped at 16 (n = 3 each); -threads <= 16 unchanged.
     bool eig_core_cap = false;
-    if (m_pbc && eig_cap <= 0) {
+    if (eig_cap <= 0) {
         const int cores = physicalCoreCount();
         if (cores > 0 && eig_threads > cores) {
             eig_threads = cores;
@@ -1396,7 +1405,7 @@ double XTB::Calculation(bool gradient)
     if (verb >= 3 && eig_threads > 1)
         CurcumaLogger::info_fmt("Eigensolve BLAS/LAPACK threads: {}{}", eig_threads,
                                 eig_cap > 0 ? " (eigensolver_max_threads cap)"
-                                            : (eig_core_cap ? " (physical cores, periodic)" : " (from -threads)"));
+                                            : (eig_core_cap ? " (physical cores)" : " (from -threads)"));
 
     pre_mark("thread budgets, eigensolver settings");
     // Device-resident SCF (Claude Generated, GPU port Stage 2). Enabled with the
@@ -1448,6 +1457,8 @@ double XTB::Calculation(bool gradient)
                         ? "SCF: device-resident GFN2 path (CN/S/H0/L on GPU; multipole integrals uploaded)"
                         : "SCF: device-resident GFN2 path (H0/S/L + multipole integrals uploaded)"));
         }
+        if (use_gpu_resident && m_scf_fp32_threshold_device > 0.0)
+            fp32_threshold_eff = m_scf_fp32_threshold_device;   // Nov 2026, see setFp32ThresholdDevice
         // Stage 3c: when the device built the integrals, use its Coulomb γ for the
         // host potential (v_sh += γ·q_sh). γ is nsh² (cheap to download once per
         // geometry) and matches the CPU build to ~1e-13; the gemv stays on the
@@ -1470,7 +1481,7 @@ double XTB::Calculation(bool gradient)
     if (spin_pol && m_gpu_scf) {
         if (!use_gpu_resident) {
             m_scf_converged = false; m_scf_iterations = 0;
-            setHardError("spin_polarization with -gpu cuda needs the device-resident SCF (device integrals and "
+            setHardError("spin_polarization with -gpu cuda|rocm needs the device-resident SCF (device integrals and "
                          "Cholesky factor); its setup failed for this geometry");
             return m_E_total;
         }
@@ -1613,6 +1624,7 @@ double XTB::Calculation(bool gradient)
     const bool pbc_neutral_closed = m_pbc && !openShell() && std::fabs(m_wfn.n0_at.sum() - m_wfn.nocc) < 1.0e-9;
     if (use_gpu_resident && gpu_multipole && m_method == MethodType::GFN2 && m_mp_initialized && m_pbc
         && m_pbc_device_scf && pbc_neutral_closed && !m_solvation && !pbcGpuStageOnHost("devpot")
+        && m_gpu_scf->periodicStageOnDevice("devpot")   // ROCm A3: not ported there
         && m_gpu_scf->supportsDeviceDispersion() && m_gpu_scf->supportsDevicePotential()) {
         Vector warm_dedq;
         computeD4PotentialDedq(m_wfn.q_at, warm_dedq);   // primes beginDispersion + beginDispersionImages
@@ -2424,7 +2436,9 @@ double XTB::Calculation(bool gradient)
             if (iter > 0 && mix) {
                 m_wfn.P = damp * m_wfn.P + (1.0 - damp) * P_old;
             }
-            P_old = m_wfn.P;
+            // Claude Generated (Nov 26, 2026): P_old is read only by the density mixing (not Broyden) and the
+            // level shift; the Broyden loop skipped an nao x nao copy per iteration (1410 atoms: 83 MB).
+            if (mode != ScfMode::Broyden) P_old = m_wfn.P;
 
             // Update populations
             updatePopulations(m_S);
@@ -3116,6 +3130,8 @@ double XTB::Calculation(bool gradient)
         CurcumaLogger::info_fmt("    (solve detail sum = {:.2f} ms, untimed = {:.2f} ms)",
                                 solve_sum, acc_solve - solve_sum);
         CurcumaLogger::info_fmt("  populations     : {:8.2f} ms ({:5.2f}/it)", acc_mull,   acc_mull / it);
+        CurcumaLogger::info_fmt("    - shell Mulliken {:.2f}/it, GFN2 moments {:.2f}/it, rest (P copy) {:.2f}/it",
+                                m_t_pop_nsh / it, m_t_pop_mp / it, (acc_mull - m_t_pop_nsh - m_t_pop_mp) / it);
         CurcumaLogger::info_fmt("  energy/mix      : {:8.2f} ms ({:5.2f}/it)", acc_energy, acc_energy / it);
         CurcumaLogger::info_fmt("    - coulomb {:.2f}/it, third order {:.2f}/it, multipole {:.2f}/it, "
                                 "band Tr(P H0) {:.2f}/it, rest (mixing) {:.2f}/it",
@@ -4057,6 +4073,11 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
         // Native GFN2 consumes the C6 reference cache through D4Evaluator, not the
         // JSON pair list — skip building it (json-per-pair + OpenMP every geometry).
         m_d4_generator->setBuildPairLists(false);
+        m_d4_generator->setPairEvalCutoffBohr(d4PairCutoffEffective());  // Nov 2026, default 50 = unchanged
+        if (CurcumaLogger::get_verbosity() >= 3)   // Nov 2026: which D4 cutoffs run (tblite or xtb-compatible)
+            CurcumaLogger::info(fmt::format("D4 cutoffs: pair {:.1f} Bohr, ATM {:.1f} Bohr ({})", d4PairCutoffEffective(),
+                d4AtmCutoffEffective(), (m_d4_atm_cutoff > 0.0 || m_d4_pair_cutoff > 0.0) ? "explicit -xtb.d4_*_cutoff"
+                                        : (m_scf_criterion_xtb && !m_pbc ? "xtb-compatible, scf_criterion xtb" : "tblite default")));
     }
     if (!m_d4_evaluator) {
         curcuma::dispersion::D4Params p;
@@ -4126,7 +4147,7 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
             for (int a = 0; a < nat; ++a) qv[a] = (a < m_wfn.q_at.size()) ? m_wfn.q_at(a) : 0.0;
             double e_dev = 0.0;
             if (m_gpu_scf->d4PostScfDevice(nat, qv.data(), /*with_atm=*/true, 5.0, 0.52, 5.0, 16.0,
-                                           m_d4_atm_cutoff, /*cn_cutoff=*/30.0, tab.rad, tab.en,
+                                           d4AtmCutoffEffective(), /*cn_cutoff=*/30.0, tab.rad, tab.en,
                                            tab.kn, tab.k4, tab.k5, tab.k6, &e_dev, gflat.data(), dq.data())) {
                 m_disp_gradient = Matrix::Zero(nat, 3);
                 m_disp_dEdq = Vector::Zero(nat);
@@ -4203,7 +4224,7 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
         std::vector<double> e_at(nat, 0.0), g_at(3 * nat, 0.0), dcn_at(nat, 0.0);
         if (m_gpu_scf->dispersionATM(nat, c6f.data(), dc6f.data(),
                                      /*s9=*/5.0, /*a1=*/0.52, /*a2=*/5.0, /*alp=*/16.0,
-                                     /*cutoff=*/m_d4_atm_cutoff, e_at.data(), g_at.data(), dcn_at.data())) {
+                                     /*cutoff=*/d4AtmCutoffEffective(), e_at.data(), g_at.data(), dcn_at.data())) {
             double esum = 0.0;
             for (int a = 0; a < nat; ++a) {
                 esum += e_at[a];
@@ -4219,9 +4240,10 @@ double XTB::calcDispersionEnergy(bool need_gradient) const
         }
     }
     if (!atm_device) {
+        m_d4_evaluator->setFastPow(m_fast_atm);   // -xtb.fast_cpu lever atm (on by default since Nov 30, 2026)
         E += m_d4_evaluator->computeATM(
             m_atoms, geom_bohr, /*with_gradient=*/true, m_disp_gradient, m_disp_dEdcn,
-            m_d4_atm_cutoff);
+            d4AtmCutoffEffective());
     }
     const auto td2 = d4clk::now();
 
@@ -4340,6 +4362,11 @@ bool XTB::computeD4PotentialDedq(const Vector& q_at, Vector& dEdq) const
         // Native GFN2 consumes the C6 reference cache through D4Evaluator, not the
         // JSON pair list — skip building it (json-per-pair + OpenMP every geometry).
         m_d4_generator->setBuildPairLists(false);
+        m_d4_generator->setPairEvalCutoffBohr(d4PairCutoffEffective());  // Nov 2026, default 50 = unchanged
+        if (CurcumaLogger::get_verbosity() >= 3)   // Nov 2026: which D4 cutoffs run (tblite or xtb-compatible)
+            CurcumaLogger::info(fmt::format("D4 cutoffs: pair {:.1f} Bohr, ATM {:.1f} Bohr ({})", d4PairCutoffEffective(),
+                d4AtmCutoffEffective(), (m_d4_atm_cutoff > 0.0 || m_d4_pair_cutoff > 0.0) ? "explicit -xtb.d4_*_cutoff"
+                                        : (m_scf_criterion_xtb && !m_pbc ? "xtb-compatible, scf_criterion xtb" : "tblite default")));
     }
     if (!m_d4_evaluator) {
         curcuma::dispersion::D4Params p;
@@ -4399,7 +4426,7 @@ bool XTB::computeD4PotentialDedq(const Vector& q_at, Vector& dEdq) const
         if (use_device_disp || use_device_disp_pbc) {
             // Upload the geometry-fixed D4 reference data once per geometry. The
             // BJ params (1, 2.7, 0.52, 5.0) match the evaluator init above; the
-            // effective pair cutoff is 50 Bohr (GFNFFDispersion::r_cut).
+            // pair cutoff is the CPU one (d4PairCutoffEffective, 50 by default).
             const int nat = m_atomcount;
             const std::vector<int>& refn = m_d4_generator->getRefN();
             std::vector<int> Zv(nat), nrefv(nat);
@@ -4417,7 +4444,10 @@ bool XTB::computeD4PotentialDedq(const Vector& q_at, Vector& dEdq) const
             m_gpu_scf->beginDispersion(nat, Zv.data(), sqrtv.data(), nrefv.data(),
                                        xyzv.data(), c6.data(),
                                        static_cast<int>(c6.size()),
-                                       1.0, 2.7, 0.52, 5.0, 50.0);
+                                       1.0, 2.7, 0.52, 5.0,
+                                       // Nov 2026: the CPU pair cutoff (50 tblite, 72 with scf_criterion xtb or
+                                       // -xtb.d4_pair_cutoff); a cell keeps 50 (kPbcD4PairCutoffBohr, own images)
+                                       m_pbc ? kPbcD4PairCutoffBohr : d4PairCutoffEffective());
             if (use_device_disp_pbc) {
                 const PBCUtils::LatticeImageList im = PBCUtils::makeLatticeImageList(m_cell_bohr, kPbcD4PairCutoffBohr);
                 std::vector<double> tr(3 * im.trans.size());

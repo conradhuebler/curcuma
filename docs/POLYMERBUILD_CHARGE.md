@@ -211,8 +211,8 @@ largest with an H at about 3.1-3.4 A. In the 182-atom check above the Cl- have n
 override): on the stored `pdmaema-ab2-h2-water24-cl2.grad-defect` (Cl- 180 with its nearest H at 3.18 A, CN = 0.0 exactly, q = -1
 from the groups) the analytic gradient was (0.928, -0.049, -1.025) against FD (-0.009, -0.009, 0.021) Eh/A, now within 3.7e-6
 Eh/A, energy unchanged; the ctest `gfnff_charge_groups` checks this structure. `-gfnff.cn_zero_guard true` only still matters for
-the reference charge model (no groups): gradient only, energy unchanged; CUDA applies it on the device, ROCm falls back to the CPU
-method. (AB)3 + Cl- with groups +3/-1: FD error 3.86e-3 -> 1.9e-6 Eh/A; NVE Cl- + 2 H2O: Etot max-min 3.1e-3 -> 2.6e-5 Eh (n=1 each).
+the reference charge model (no groups): gradient only, energy unchanged; CUDA and ROCm (since Nov 24, 2026) apply it on the
+device. (AB)3 + Cl- with groups +3/-1: FD error 3.86e-3 -> 1.9e-6 Eh/A; NVE Cl- + 2 H2O: Etot max-min 3.1e-3 -> 2.6e-5 Eh (n=1 each).
 
 ## Validation on a microsolvated unit (Oct 2026)
 

@@ -99,6 +99,7 @@
 // 28 = Nov 2026, HB-X (branch feature/gfnff-pressure-crossing): HB/XB crossing estimator of the pressure
 //      (FFVirialComponents gained hb_crossing, xb_crossing; FFWorkspace and FFWorkspaceGPU gained m_hb_cross_*;
 //      GFNFF gained m_pressure_hb_crossing, m_pressure_crossing_shell; core symbol GFNFF::hbSearchThresholds).
+// revgfnff branch, after its Nov 24 merge of devel/methods:
 // 29 = Nov 24, 2026, merge of devel/methods (ABI 28) into revgfnff (ABI 21): the struct and vtable changes of both
 //      lines above meet in one binary, so the number is raised past both (Claude Generated).
 // 30 = Nov 29, 2026, revgfnff GPU parity (docs/REV_GFNFF_GPU.md section 10): coulomb_14_oo_scale no longer takes the
@@ -106,13 +107,23 @@
 //      symbols (FFWorkspace::evaluateCoulombPairScaleCorrection, GFNFF::chargeStateRefHybridOffset); an older plugin
 //      would compute the unscaled C14 / integer-constrained SOFT result without a message, so it must be refused. No
 //      class layout shared with the executable changed (Claude Generated).
+// 21 = Nov 24, 2026 (revgfnff numbering, before its merge 29), react_frag_max_variants / react_frag_variant_limit (GFNFF
+//     gained m_react_frag_max_variants, m_react_frag_variant_limit, m_frag_step, m_frag_variants_released,
+//     m_frag_warned_variants; FragVariant last_used, in_use; Claude Generated).
+// devel/methods branch, after d4dbdfc5:
+// 29 = Nov 2026, ROCm parity (feature/rocm-parity, A3): GpuScfBackend::periodicStageOnDevice (new virtual in the
+//      shared SCF backend interface, used by the periodic ROCm stages).
+// 29 = Nov 27, 2026, -xtb.fast_cpu (XTB gained m_fast_eig, m_fast_ints, m_fast_atm, m_fast_reduce; D4Evaluator gained m_fast_pow).
+//      Raised independently of the ROCm 29 above on another branch; the two 29s are different layouts.
+// 30 = Nov 27, 2026, -xtb.fast_cpu levers place/icut (XTB gained m_fast_place, m_fast_icut, m_icut_bohr).
+// 31 = Nov 30, 2026, merge of origin/devel/methods: ROCm 29 (periodicStageOnDevice) together with the local 29/30
+//      (XTB and D4Evaluator members); a plugin of either 29 or of 30 does not match this core.
+// 32 = Nov 30, 2026, merge of devel/methods (ABI 31) into revgfnff (ABI 30): both lines used 29 and 30 for different
+//      layouts, so the number is raised past both (Claude Generated).
 
 #pragma once
 
-// 21 = Nov 24, 2026, react_frag_max_variants / react_frag_variant_limit (GFNFF gained m_react_frag_max_variants,
-//     m_react_frag_variant_limit, m_frag_step, m_frag_variants_released, m_frag_warned_variants; FragVariant last_used,
-//     in_use; Claude Generated).
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 30
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 32
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

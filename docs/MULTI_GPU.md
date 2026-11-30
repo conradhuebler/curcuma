@@ -79,7 +79,7 @@ Tool: `scripts/gpu_bench/bench_syevd_mg.cpp` (standalone, build line in its head
 - `curcuma -methods` lists the devices each plugin sees.
 - Verified on 4x A4500: gfn2 `complex` on device 3 and GFN-FF `polymer` on device 2 (nvidia-smi PCI bus), energies bit-identical to device 0.
 - The xTB `__constant__` tables are now uploaded per device (was once per process -> uninitialised tables on any second device).
-- ROCm and Vulkan changes are compile-unverified (no SDK on the dev box).
+- ROCm: compiled in the gfx1200 builds since Oct 2026, never run with more than one device (one GPU on that machine). Vulkan: compile-unverified.
 
 ## H200 report (operator, Sep 17, 2026)
 - GFN2 on the ~7k-atom molecule: **110 s on one H200** (so it did run on the GPU; the missing sm_90 architecture was NOT the problem there).
@@ -125,7 +125,7 @@ polymer_2x GFN2 profile on one A4500 (11 iterations, 4 in FP64):
 ### Pattern-only density, deferred host integrals, GPU FP32 threshold 1e-5 (Sep 17, 2026)
 - **`k_density_sp`**: with screened storage the SCF loop computes P only at stored pairs (populations, moments and band energy read nothing else); dense P is rebuilt on demand for the gradient and the host download. complex/polymer: energies identical to 12 digits, gradients <= 1e-15. polymer density+populations 1357 -> 744 ms (41 % pattern).
 - **Deferred host multipole integrals**: for nao above ~5000 (> 2 GB of integrals) on the CUDA resident path the host no longer builds the 9 dense nao^2 dipole/quadrupole matrices, nor the post-SCF host Fock matrix (only read by debug dumps; `getFock()` is empty then). Host fallbacks (host SCF loop, host gradient) build them on demand; deferral is off for `d4_charge_source=cpscf`.
-- **GPU default `scf_fp32_threshold` = 1e-5** (operator decision; CPU stays 1e-3; an explicit value wins).
+- **GPU default `scf_fp32_threshold` = 1e-5** (operator decision; CPU stays 1e-3; an explicit value wins); since Nov 2026 max(1e-5, convergence limit) and only on the device-resident loop, a CPU fallback SCF keeps 1e-3, GPU_PERIODIC_GAPS A18).
 
 polymer_2x GFN2, one A4500, before -> after these three:
 
@@ -269,6 +269,13 @@ Energies unchanged at the printed precision (complex -329.52714784, polymer -208
 - polymer_2x GFN2: density 46.9 -> 10.2 s, wall 242 -> **194 s** (single GPU 419 s), energy identical; complex at `-scf_threshold 1e-9` agrees with the single-GPU run to 1.2e-9; `ctest -L gpu` 200/200.
 - Not worth it below ~3000 basis functions (polymer, nao 2975: 50 -> 55 ms per step).
 - Trap found here: `cudaDeviceEnablePeerAccess` leaves `cudaErrorPeerAccessAlreadyEnabled` pending, and the next `cudaGetLastError()` reported it as a kernel-launch failure - the peer calls now consume it.
+
+## ROCm (Nov 24, 2026, AI-generated, machine-tested on one RX 9060 XT only)
+
+- **GFN-FF EEQ split**: the projected-PCG split of `eeq_solver_gpu.cu` is ported (`rocm/eeq_solver_hip.hiph`, HIP peer copies, no RCCL) behind `-gfnff.rocm_multi_gpu_split` (default false). Without it an explicit `-gpu_split_devices` list with more than one device is a warning and a counted GPU fallback; `auto` stays silent. Checked only with two and three participants on the same device (`CURCUMA_ROCM_SPLIT_SAME_DEVICE=1`): polymer_2x split vs single 1.6e-11 e, 8.0e-13 Eh; split(2) == split(3) bitwise; ctest `gfnff_rocm_split_one_device` ([ROCM_PARITY_A6.md](ROCM_PARITY_A6.md)).
+- **GFN-FF Coulomb-tile and D4 split** (Nov 25, 2026, behind the same switch): tile rows of `k_coulomb_tiles_hip` in ranges of equal pair count, the D4 gradient gather in atom ranges of equal edge count, energy-only D4 in pair ranges; with fixed point bitwise equal to one device for 2, 4 and 8 participants on one GPU (polymer_2x MD), FP64 atomics within 3.4e-13 Eh per term. Same-device helpers run in sequence on the calling stream: with separate helper streams (`CURCUMA_ROCM_SPLIT_SAME_DEVICE=streams`) 4 participants stalled one MD step to 58.6 s (cause open); whether helper streams on a real second device stall the same way is untested ([ROCM_PARITY_SPL.md](ROCM_PARITY_SPL.md)).
+- Not ported: the CUDA defect-correction scheme (`gpu_eeq_mixed_rho` is stored, not used), the D4 cost scan, the split of the unfused/tabulated D4 path; no memory relief on the calculation device. Never run: two physical GPUs, peer access, devices without peer access, wave64; no timing claim.
+- **GFN1/GFN2 eigensolver and density split**: refused. rocSOLVER has no multi-device eigensolver (no cusolverMg/cuSOLVERMp counterpart); `-gpu_eigensolver_devices` or `-gpu_density_devices` naming more than one device (or `all`/`auto` with more than one visible) gives a warning and a counted GPU fallback, ctest `xtb_rocm_multi_gpu_refusal`. The CUDA default split above 4000 basis functions has no ROCm counterpart.
 
 ## Defaults (operator decision, Sep 17, 2026)
 
