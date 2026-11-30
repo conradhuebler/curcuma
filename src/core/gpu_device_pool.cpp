@@ -133,6 +133,15 @@ void GpuDevicePool::configure(const nlohmann::json& controller)
         CurcumaLogger::info(fmt::format("GPU batch pool: backend {}, devices [{}], {} worker(s) per device",
                                         m_backend, list, m_per_device));
     }
+    // Claude Generated (Nov 30, 2026): rocSOLVER on the tested ROCm card (gfx1200, ROCm 7.2.4) returns wrong
+    // dpotrf/dsygvd/ssygvd results now and then while another stream is busy, also from threads of ONE process
+    // (36000 calls each: 4 threads 33/30/99 wrong, one thread 0; docs/ROCM_RELIABILITY_2026-11-30.md).
+    if (m_backend == "rocm" && m_per_device > 1)
+        CurcumaLogger::warn(fmt::format(
+            "ROCm: {} workers share one device; rocSOLVER can return wrong factors and eigenvectors while "
+            "several streams are busy (measured on gfx1200 with 4 threads: 1 in 360 to 1 in 1200 calls, errors up to 1e-3). "
+            "Use -gpu_workers_per_device 1 for results you rely on (docs/ROCM_RELIABILITY_2026-11-30.md).",
+            m_per_device));
 }
 
 bool GpuDevicePool::active() const
