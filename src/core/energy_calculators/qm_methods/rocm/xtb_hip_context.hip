@@ -27,6 +27,10 @@
 #include <rocsolver/rocsolver.h>
 #include "xtb_hip_integrals.hiph"                 // CN/overlap/H0/gamma device helpers
 #include "../parameters/xtb_params_extra.hpp"     // covalent_rad_d3_au / pauling_en / atomic_rad_au
+#include "src/core/curcuma_logger.h"               // FP64 GEMM emulation notices (xtb_hip_ozaki.hiph)
+#ifdef HAVE_HIPBLASLT
+#include <hipblaslt/hipblaslt.h>                   // int8 GEMMs of the FP64 GEMM emulation (Claude Generated, Dec 1, 2026)
+#endif
 #endif
 
 #include <algorithm>
@@ -2812,6 +2816,7 @@ __global__ void k_spin_w_shift(double* __restrict__ W, const double* __restrict_
 #include "xtb_hip_periodic_kernels.hiph"
 #include "xtb_hip_sparse.hiph"   // A7 (Claude Generated, Nov 24, 2026): screened AO-pair storage kernels
 #include "xtb_hip_hostloop.hiph" // SPE (Claude Generated, Nov 24, 2026): E1 density complement kernel
+#include "xtb_hip_ozaki.hiph"    // Claude Generated (Dec 1, 2026): FP64 GEMM emulation by int8 slices (CURCUMA_ROCM_OZAKI)
 } // namespace
 #endif // HAVE_ROCSOLVER
 
@@ -3782,6 +3787,7 @@ struct XtbHipContext::Impl {
         }
         const double one = 1.0, zero = 0.0;
         // Claude Generated (Oct 2026): inner dimension = number of weighted columns (rest are zero).
+        ozPhaseReset();   // Claude Generated (Dec 1, 2026): selects the "(ozaki)" profile row of W
         int kocc = std::min(nocc_orbs, nao);
         // A4 spin polarisation (Claude Generated, Nov 2026; as CUDA w_spin_override): spinW already wrote the W of
         // both spins with the spin term folded in; it is used as it is, once.
@@ -3806,6 +3812,16 @@ struct XtbHipContext::Impl {
             if (bis_gfn2 && !sp_on)
                 hipLaunchKernelGGL(k_add_fock_multipole, gr, b, 0, stream, dS, dDpInt, dQpInt, dVdp, dVqp, dao2at, nao);
             double* const dT = sp_on ? dCw : dW;   // A7: no dense dW when screened; dCw is overwritten last
+            if (ozOn()) {   // Claude Generated (Dec 1, 2026): the same three products through ozDgemm (CURCUMA_ROCM_OZAKI)
+                if (hipGetLastError() != hipSuccess
+                    || ozDgemm(rocblas_operation_none, rocblas_operation_none, nao, no, nao, &one, dS, nao, dF, nao,
+                               &zero, dT, nao) != rocblas_status_success
+                    || ozDgemm(rocblas_operation_transpose, rocblas_operation_none, no, no, nao, &one, dF, nao, dT, nao,
+                               &zero, dS, no) != rocblas_status_success
+                    || ozDgemm(rocblas_operation_none, rocblas_operation_none, nao, no, no, &two, dF, nao, dS, no,
+                               &zero, dCw, nao) != rocblas_status_success)
+                    return false;
+            } else
             if (hipGetLastError() != hipSuccess
                 || rocblas_dgemm(handle, rocblas_operation_none, rocblas_operation_none, nao, no, nao, &one, dS, nao,
                                  dF, nao, &zero, dT, nao) != rocblas_status_success           // T = F C_o (dW scratch)
@@ -3825,13 +3841,15 @@ struct XtbHipContext::Impl {
         }
         if (w_spin) {
             // W is in place (dW)
+        } else if (ozGradW(nao, kocc)) {
+            // Claude Generated (Dec 1, 2026): W by the FP64 GEMM emulation (dW, or dSpW when screened)
         } else if (sp_on) {
             if (!spDensity(dCw, dF, kocc, dSpW)) return false;   // A7: W on the pattern only (CUDA spP path)
         } else if (kocc > 0) {
             if (rocblas_dgemm(handle, rocblas_operation_none, rocblas_operation_transpose,
                               nao, nao, kocc, &one, dCw, nao, dF, nao, &zero, dW, nao) != rocblas_status_success) return false;
         } else if (hipMemsetAsync(dW, 0, static_cast<size_t>(nao) * nao * sizeof(double), stream) != hipSuccess) return false;
-        profMark("grad: W (energy-weighted density)");
+        profMark(oz_phase_used ? "grad: W (energy-weighted density) (ozaki)" : "grad: W (energy-weighted density)");
         if (hipMemsetAsync(dGrad, 0, 3 * nat * sizeof(double), stream) != hipSuccess) return false;
         if (hipMemsetAsync(dEdcn_buf, 0, nat * sizeof(double), stream) != hipSuccess) return false;
         const double kexp = 1.5, rexp = 1.0, kexp_light = bis_gfn2 ? 1.0 : 1.5;
@@ -4609,7 +4627,10 @@ struct XtbHipContext::Impl {
             cprev64_valid = true;
         }
         // Tb = dS (work copy of the sygvd branch), M = dCw (density scratch, written later in the step).
-        const int rc = pseudoRotateOrthonormalise<double>(n, no, dF, L, dCprev64, dS, dPsGov64, dCw);
+        // Claude Generated (Dec 1, 2026): CURCUMA_ROCM_OZAKI runs the copy with emulated products
+        ozPhaseReset();
+        const int rc = ozOn() ? pseudoRotateOrthonormaliseOz(n, no, dF, L, dCprev64, dS, dPsGov64, dCw)
+                              : pseudoRotateOrthonormalise<double>(n, no, dF, L, dCprev64, dS, dPsGov64, dCw);
         if (rc < 0) { cprev64_valid = false; return -1; }
         if (rc != 1) return 0;
         if (hipMemcpyAsync(dF, dCprev64, sizeof(double) * nn, hipMemcpyDeviceToDevice, stream) != hipSuccess
@@ -4669,7 +4690,7 @@ struct XtbHipContext::Impl {
             if (rc == 1) {
                 ++ps_consecutive64; ++ps_taken;
                 const bool synced = hipStreamSynchronize(stream) == hipSuccess;
-                profMark("eig FP64: pseudo step");   // Claude Generated (Nov 30, 2026)
+                profMark(oz_phase_used ? "eig FP64: pseudo step (ozaki)" : "eig FP64: pseudo step");   // Claude Generated (Nov 30, 2026)
                 return synced ? nullptr : "FP64 pseudo step failed";
             }
             if (rc < 0) { if (const char* e = on_failure(rc, "FP64")) return e; }
@@ -5328,14 +5349,21 @@ struct XtbHipContext::Impl {
         if (ncol < 0 || ncol > n) ncol = n;
         profMark("scf: occupations");
         // 5. density P = C diag(occ) C^T over the occupied columns (as resDensity), populations, band
+        // Claude Generated (Dec 1, 2026): CURCUMA_ROCM_OZAKI builds P by the FP64 GEMM emulation (ozResDensity,
+        // xtb_hip_ozaki_impl.hiph); when it does not apply or is refused, the code below runs as before.
+        const bool ozd = ozResDensity(n, ncol, fp32 && densityFp32Enabled() && !sp_on);
         const bool syrk = opt_density_syrk && ncol > 0 && !sp_on;   // A7: pattern density takes C diag(occ)
-        hipLaunchKernelGGL(k_res_occ_scale, dim3(gao), dim3(b), 0, stream, n, dOcc, syrk ? 1 : 0, dResTmp);
         dim3 blk2(16, 16), grd2((n + 15) / 16, (n + 15) / 16);
+        if (!ozd) {
+        hipLaunchKernelGGL(k_res_occ_scale, dim3(gao), dim3(b), 0, stream, n, dOcc, syrk ? 1 : 0, dResTmp);
         hipLaunchKernelGGL(k_scale_cols, grd2, blk2, 0, stream, dF, dResTmp, dCw, n);
+        }
         const double one = 1.0, zero = 0.0;
         // Claude Generated (Nov 30, 2026), opt-in CURCUMA_ROCM_DENSITY_FP32=1: FP32 steps build P in FP32
-        const bool dens32 = fp32 && densityFp32Enabled() && ncol > 0 && !sp_on;
-        if (dens32) {
+        const bool dens32 = !ozd && fp32 && densityFp32Enabled() && ncol > 0 && !sp_on;
+        if (ozd) {
+            // P in dP, or on the pattern in dSpP
+        } else if (dens32) {
             if (const char* e = densityFp32Step(n, ncol, syrk)) return fail(e);
         } else if (sp_on) {   // A7: P on the pattern only
             if (!spDensity(dCw, dF, ncol, dSpP)) return fail("screened density kernel failed");
@@ -5352,7 +5380,8 @@ struct XtbHipContext::Impl {
         if (sp_on) spPopBand(); else   // A7
         hipLaunchKernelGGL(k_popband, dim3((n + 63) / 64), dim3(64), 0, stream, dP, dS0, dH0, dPB, n);
         hipLaunchKernelGGL(k_res_seqsum, dim3(1), dim3(1), 0, stream, n, dPB + n, nullptr, 0, dResScal + 1);
-        profMark(dens32 ? "scf: density P (FP32) + populations" : "scf: density P + populations");
+        profMark(ozd ? "scf: density P + populations (ozaki)"
+                     : dens32 ? "scf: density P (FP32) + populations" : "scf: density P + populations");
         // 6. output charges and moments (fixed-order gathers)
         hipLaunchKernelGGL(k_res_qsh, dim3(gsh), dim3(b), 0, stream, nsh, dPB, diao_sh, dnao_sh, dResN0sh,
                            dResNsh, dResQsh);
@@ -6059,6 +6088,8 @@ struct XtbHipContext::Impl {
 #include "xtb_hip_sparse_impl.hiph"
     // SPE (Claude Generated, Nov 24, 2026): E1 density complement and G1c gate of the host-driven loop with a cell
 #include "xtb_hip_hostloop_impl.hiph"
+    // Claude Generated (Dec 1, 2026): FP64 GEMM emulation call sites (CURCUMA_ROCM_OZAKI)
+#include "xtb_hip_ozaki_impl.hiph"
 #endif // HAVE_ROCSOLVER
 };
 
@@ -6101,6 +6132,7 @@ XtbHipContext::~XtbHipContext()
     m_impl->freeBasis();
     m_impl->freeResident();
     m_impl->freeSolver();
+    m_impl->ozFree();      // Claude Generated (Dec 1, 2026): emulation buffers and hipBLASLt handle
     if (m_impl->handle_ok) rocblas_destroy_handle(m_impl->handle);
 #endif
     if (m_impl->stream)

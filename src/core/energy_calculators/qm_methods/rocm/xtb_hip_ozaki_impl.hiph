@@ -1,0 +1,180 @@
+/*
+ * <ROCm FP64 GEMM emulation (Ozaki scheme): call sites, XtbHipContext::Impl part>
+ * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+// Claude Generated (Dec 1, 2026). Included INSIDE struct XtbHipContext::Impl (rocm/xtb_hip_context.hip); kernels and
+// the driver OzakiGemm in xtb_hip_ozaki.hiph. Three call sites, each branched at its caller so that the former code
+// stays as it was: the resident density (resStep), the FP64 pseudo-diagonalisation step (pseudoDiagStep64) and the
+// energy-weighted density of the gradient. Vacuum only: with a cell (pot_pbc, pbc.gamma_pbc_resident) the former
+// calls run. A refused emulation runs the rocBLAS call of the same product on the GPU (not a CPU fallback, so no
+// reportGpuFallback and no -gpu_strict error); OzakiGemm::noteFallback warns once and counts.
+
+OzakiGemm oz;
+bool      oz_init = false;
+int       oz_phase_used = 0;   ///< emulated products since the last ozPhaseReset (selects the "(ozaki)" profile row)
+
+/// Switch on (CURCUMA_ROCM_OZAKI in 4..9, hipBLASLt built) and the geometry has no cell.
+bool ozOn()
+{
+    if (!oz_init) { oz.init(); oz_init = true; }
+    return oz.s > 0 && !(pot_pbc || pbc.gamma_pbc_resident);
+}
+void ozPhaseReset() { oz_phase_used = 0; }
+void ozFree()
+{
+#ifdef HAVE_HIPBLASLT
+    oz.release();
+#endif
+}
+
+/// rocblas_dgemm through the emulation when the switch and the size rule allow it, else (or when it is refused) the
+/// rocBLAS call with the same arguments. Claude Generated (Dec 1, 2026).
+rocblas_status ozDgemm(rocblas_operation ta, rocblas_operation tb, int m, int n, int k, const double* al,
+                       const double* A, int lda, const double* B, int ldb, const double* be, double* C, int ldc)
+{
+    if (ozOn() && oz.wants(m, n, k)) {
+#ifdef HAVE_HIPBLASLT
+        if (oz.run(stream, ta == rocblas_operation_transpose, tb == rocblas_operation_transpose, m, n, k, *al, A, lda,
+                   B, ldb, *be, C, ldc, false)) {
+            ++oz_phase_used;
+            return rocblas_status_success;
+        }
+#endif
+        oz.noteFallback(m, n, k);
+    }
+    return rocblas_dgemm(handle, ta, tb, m, n, k, al, A, lda, B, ldb, be, C, ldc);
+}
+
+/// M = B^T B (n x n, upper triangle as rocblas_dsyrk upper/transpose; the emulation fills both triangles, bitwise
+/// symmetric). The syrk of the FP64 pseudo step. Claude Generated (Dec 1, 2026).
+rocblas_status ozDsyrkUpperT(int n, const double* B, double* M)
+{
+    if (ozOn() && oz.wants(n, n, n)) {
+#ifdef HAVE_HIPBLASLT
+        if (oz.run(stream, true, false, n, n, n, 1.0, B, n, B, n, 0.0, M, n, true)) { ++oz_phase_used; return rocblas_status_success; }
+#endif
+        oz.noteFallback(n, n, n);
+    }
+    const double one = 1.0, zero = 0.0;
+    return rocblas_dsyrk(handle, rocblas_fill_upper, rocblas_operation_transpose, n, n, &one, B, n, &zero, M, n);
+}
+
+/**
+ * @brief Resident density by the emulation: Cw = C diag(sqrt(occ)), P = Cw Cw^T (bitwise symmetric, both triangles)
+ *        into dP (dense) or into the dense scratch dS and gathered onto the pattern dSpP (screened storage).
+ *        Claude Generated (Dec 1, 2026).
+ * @return true when P was built; false leaves the former density code of resStep to run (it rebuilds dCw)
+ */
+bool ozResDensity(int n, int ncol, bool fp32_density)
+{
+    if (!ozOn() || ncol <= 0 || fp32_density || !oz.wants(n, n, ncol)) return false;
+    double* out = sp_on ? dS : dP;
+    if (!out || (sp_on && solver_n != n)) return false;
+    const int b = 256;
+    hipLaunchKernelGGL(k_res_occ_scale, dim3((n + b - 1) / b), dim3(b), 0, stream, n, dOcc, 1, dResTmp);
+    dim3 blk2(16, 16), grd2((n + 15) / 16, (n + 15) / 16);
+    hipLaunchKernelGGL(k_scale_cols, grd2, blk2, 0, stream, dF, dResTmp, dCw, n);
+#ifdef HAVE_HIPBLASLT
+    if (!oz.run(stream, false, true, n, n, ncol, 1.0, dCw, n, dCw, n, 0.0, out, n, true))
+#endif
+    { oz.noteFallback(n, n, ncol); return false; }
+    if (sp_on)
+        hipLaunchKernelGGL(k_oz_gather_sp, dim3((sp_nnz + b - 1) / b), dim3(b), 0, stream, dS, n, sp_nnz, dSpRow,
+                           dSpCol, dSpP);
+    ++oz_phase_used;
+    return hipGetLastError() == hipSuccess;
+}
+
+/**
+ * @brief W = Cw C^T (nao x nao x kocc) by the emulation into dW (dense) or the dense scratch dS gathered onto dSpW
+ *        (screened). Cw is C diag(2 eps) or C_o 2 G_oo, so not the symmetric form. Claude Generated (Dec 1, 2026).
+ * @return true when W was built; false leaves the former product to run
+ */
+bool ozGradW(int nao, int kocc)
+{
+    if (!ozOn() || kocc <= 0 || !oz.wants(nao, nao, kocc)) return false;
+    double* out = sp_on ? dS : dW;
+    if (!out || (sp_on && solver_n != nao)) return false;
+#ifdef HAVE_HIPBLASLT
+    if (!oz.run(stream, false, true, nao, nao, kocc, 1.0, dCw, nao, dF, nao, 0.0, out, nao, false))
+#endif
+    { oz.noteFallback(nao, nao, kocc); return false; }
+    if (sp_on) {
+        const int b = 256;
+        hipLaunchKernelGGL(k_oz_gather_sp, dim3((sp_nnz + b - 1) / b), dim3(b), 0, stream, dS, nao, sp_nnz, dSpRow,
+                           dSpCol, dSpW);
+    }
+    ++oz_phase_used;
+    return hipGetLastError() == hipSuccess;
+}
+
+/**
+ * @brief FP64 pseudo step with the emulated products: copy of pseudoRotateOrthonormalise<double> in which the four
+ *        GEMMs and the syrk go through ozDgemm/ozDsyrkUpperT (each falls back to its rocBLAS call); trmm, potrf and
+ *        trsm are unchanged. Claude Generated (Dec 1, 2026).
+ * @return as pseudoRotateOrthonormalise
+ */
+int pseudoRotateOrthonormaliseOz(int n, int no, const double* F, const double* L, double* C, double* Tb, double* Gov,
+                                 double* M)
+{
+    namespace pb = pseudo_blas;
+    const int nv = n - no;
+    const int b = 256;
+    const double one = 1, zero = 0, mone = -1;
+    double* Cv = C + static_cast<size_t>(no) * n;
+    double* g = dPsG;
+    double* stats = dPsG + n;
+    // 1. T = F C, g = diag(C^T F C), G_ov = C_v^T (F C_o)
+    if (ozDgemm(rocblas_operation_none, rocblas_operation_none, n, n, n, &one, F, n, C, n, &zero, Tb, n)
+        != rocblas_status_success) return 0;
+    hipLaunchKernelGGL(k_pseudo_coldot<double>, dim3(n), dim3(b), b * sizeof(double), stream, C, Tb, n, g);
+    if (ozDgemm(rocblas_operation_transpose, rocblas_operation_none, nv, no, n, &one, Cv, n, Tb, n, &zero, Gov, nv)
+        != rocblas_status_success) return 0;
+    // 2. gate: occupied/virtual gap large against kT, every rotation angle small
+    hipLaunchKernelGGL(k_pseudo_gap, dim3(1), dim3(b), 2 * b * sizeof(double), stream, g, no, n, stats);
+    if (hipMemsetAsync(dPsMax, 0, sizeof(unsigned int), stream) != hipSuccess) return 0;
+    hipLaunchKernelGGL(k_pseudo_theta<double>, dim3(1024), dim3(b), 0, stream, Gov, g, no, nv, dPsMax);
+    if (hipGetLastError() != hipSuccess) return 0;
+    double st[2] = {0.0, 0.0};
+    unsigned int maxbits = 0u;
+    if (hipMemcpyAsync(st, stats, 2 * sizeof(double), hipMemcpyDeviceToHost, stream) != hipSuccess
+        || hipMemcpyAsync(&maxbits, dPsMax, sizeof(unsigned int), hipMemcpyDeviceToHost, stream) != hipSuccess
+        || hipStreamSynchronize(stream) != hipSuccess) return 0;
+    float max_theta = 0.0f;
+    std::memcpy(&max_theta, &maxbits, sizeof(float));
+    const double kT = loop_Tele * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB;
+    if (!(st[1] - st[0] > std::max(30.0 * kT, 1.0e-3)) || !(max_theta < 0.1f)) return 0;
+    // 3. rotate: old C_v into Tb, C_v -= C_o theta^T, C_o += C_v(old) theta
+    if (hipMemcpyAsync(Tb, Cv, sizeof(double) * static_cast<size_t>(n) * nv, hipMemcpyDeviceToDevice, stream) != hipSuccess
+        || ozDgemm(rocblas_operation_none, rocblas_operation_transpose, n, nv, no, &mone, C, n, Gov, nv, &one, Cv, n)
+               != rocblas_status_success
+        || ozDgemm(rocblas_operation_none, rocblas_operation_none, n, no, nv, &one, Tb, n, Gov, nv, &one, C, n)
+               != rocblas_status_success)
+        return -1;
+    if (psFailMode() == "step" && ++ps_inject_calls >= 3) return -1;   // diagnostic fault injection
+    // 4. S-orthonormalise: B = L^T C (Tb), M = B^T B (diagonal re-summed in FP64), M = R^T R, C <- C R^-1
+    if (pb::trmm(handle, n, &one, L, C, Tb) != rocblas_status_success) return -1;
+    if (ozDsyrkUpperT(n, Tb, M) != rocblas_status_success) return -1;
+    hipLaunchKernelGGL(k_pseudo_gram_diag<double>, dim3(n), dim3(b), b * sizeof(double), stream, Tb, n, M);
+    if (hipGetLastError() != hipSuccess) return -1;
+    if (pb::potrf(handle, n, M, dInfo) != rocblas_status_success) return -1;
+    rocblas_int info = 0;
+    if (hipMemcpyAsync(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream) != hipSuccess
+        || hipStreamSynchronize(stream) != hipSuccess || info != 0) return -1;
+    if (pb::trsm(handle, n, &one, M, C) != rocblas_status_success) return -1;
+    return 1;
+}
