@@ -611,6 +611,40 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
             if (!cfgHas("rev_metal_form_guard"))
                 gfnff_config["rev_metal_form_guard"] = true;
         }
+        // Claude Generated (Dec 1, 2026, operator decision, docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md section 0/5):
+        // preset bundle B1s = the state above (B0, commit 7160a2e3) + WELL + K2 + PT + SOFT. Every flag is set only when
+        // the user did not give it (flat or under "gfnff"), so an explicit -gfnff.rev_well_form mg3 etc. wins.
+        // The two WELL sub-parameters are read by the well forms mixed/sigmapi/strength; they are set only when the
+        // resolved well form is 'strength' (preset or explicit), so an explicit mg3/mixed/sigmapi keeps its own state
+        // (ionic 8 would only warn under mg3, min_ring 7 would change mixed/sigmapi). rev_frag_soft_charge acts only
+        // with a net charge, no cell, eeq charges and constant topology (GFNFF::buildFragSoftCoupling()).
+        // -gfnff.rev_preset b0 restores B0 bit for bit (none of the lines below). Known gap (TODO.md #42): an
+        // -export_run file lists every PARAM default explicitly, so its -import_config replay overrides the preset.
+        {
+            std::string preset = cfgStr("rev_preset");
+            std::transform(preset.begin(), preset.end(), preset.begin(), [](unsigned char c) { return std::tolower(c); });
+            if (preset.empty())
+                preset = "b1s";
+            if (preset != "b1s" && preset != "b0")
+                throw MethodCreationException("revgfnff: rev_preset must be b1s (default since Dec 1, 2026) or b0 (the "
+                                              "preset of Nov 28, 2026), got '" + preset + "'");
+            if (preset == "b1s") {
+                // WELL
+                if (!cfgHas("rev_well_form"))
+                    gfnff_config["rev_well_form"] = "strength";
+                if (cfgStr("rev_well_form") == "strength") {
+                    if (!cfgHas("rev_well_strength_ionic"))
+                        gfnff_config["rev_well_strength_ionic"] = 8.0;
+                    if (!cfgHas("rev_well_mixed_hb_min_ring"))
+                        gfnff_config["rev_well_mixed_hb_min_ring"] = 7;
+                }
+                // K2, PT, SOFT
+                for (const char* key : { "rev_share_halogen_donor", "rev_over_exclude_halogen_pairs", "rev_share_h_first",
+                         "rev_share_halonium_rule", "rev_x_bridge_share", "rev_frag_soft_charge" })
+                    if (!cfgHas(key))
+                        gfnff_config[key] = true;
+            }
+        }
         // Claude Generated (Nov 2026, revgfnff GPU hybrid, docs/REV_GFNFF_GPU.md): with rev_gpu_hybrid (default true) a
         // requested -gpu reaches the plugin, which runs the device/host hybrid or takes the counted CPU fallback (ROCm,
         // cell, react, sqe). rev_gpu_hybrid false restores the old rule: revgfnff ignores -gpu.

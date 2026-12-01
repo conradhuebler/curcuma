@@ -1,4 +1,5 @@
 #!/bin/bash
+# Dec 1, 2026: pinned to -gfnff.rev_preset b0 (preset of 7160a2e3); this test checks single switches and values recorded on that basis
 
 # Test: -gfnff.rev_pair_validity - the rev-gfnff pair-validity gate
 #       (test_cases/revgfnff/_log/FABLE_BOND_STATE_2.md sec 2.1-rev,
@@ -71,7 +72,7 @@ def batch(frames, charge, extra):
     with open(os.path.join(d, "s.xyz"), "w") as f:
         for fr in frames:
             f.write(f"{len(fr)}\n\n" + "".join(f"{a[0]} {a[1]:.10f} {a[2]:.10f} {a[3]:.10f}\n" for a in fr))
-    cmd = [B, "-sp", "s.xyz", "-method", "revgfnff", "-batch", "true", "-batch_out", "o.jsonl",
+    cmd = [B, "-sp", "s.xyz", "-method", "revgfnff", "-gfnff.rev_preset", "b0", "-batch", "true", "-batch_out", "o.jsonl",
            "-gfnff.cache_topology", "false", "-charge", str(charge), "-threads", "1", "-verbosity", "0",
            "-no_bmt", "-gradient", "true", "-batch_reuse_topology", "false"]
     r = subprocess.run(cmd + extra, cwd=d, capture_output=True, text=True, timeout=600)

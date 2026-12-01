@@ -1,0 +1,4 @@
+# Structures from test_cases/structures (id, optionally 'as <file name>'); see structures/README.md
+nh3-brf.hal59
+hf3-ts.px13
+methyl-a-d-glucopyranoside

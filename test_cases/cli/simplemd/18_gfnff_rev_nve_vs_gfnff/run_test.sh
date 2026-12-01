@@ -263,8 +263,13 @@ run_test() {
     cleanup_bmt_dirs
     local rc=0
     run_one gfnff_dt gfnff    static "$DT_FS"      || rc=$?
+    # Dec 1, 2026 (preset B1s became the revgfnff default): the gated arm is pinned to -gfnff.rev_preset b0, the
+    # preset this calibration was made on. Measured on this bath with B1s (n = 1 each, CPU, Claude Generated): dt 0.015625
+    # slope 2.86e-3 Eh/ps, 1227 rebuilds (B0: 6.85e-4, 286); dt 0.0078125 1.87e-4, 1351 rebuilds. The change comes from
+    # the strength well alone (b0 + WELL = B1s bitwise in slope; K2 and PT leave this H2 bath unchanged) and falls 15x at
+    # half the step, i.e. integration error of a 4x more reactive bath. Recalibrating for B1s is the operator's call.
     # shellcheck disable=SC2086
-    run_one rev_dt   revgfnff react  "$REV_DT" $REV_EXTRA || rc=$?
+    run_one rev_dt   revgfnff react  "$REV_DT" -gfnff.rev_preset b0 $REV_EXTRA || rc=$?
     run_one rev_info revgfnff react  "$INFO_DT_FS" || rc=$?
     return $rc
 }

@@ -43,6 +43,7 @@ static json revConfig(const std::string& charge_model, double kappa, bool react 
 {
     json g;
     g["rev_enabled"] = true;
+    g["rev_preset"] = "b0"; // Dec 1, 2026: SQE fixtures and limits belong to the preset of 7160a2e3 (mg3 well, no soft fragment charges)
     g["rev_charge_model"] = charge_model;
     for (const char* k : { "rev_sqe_kappa_H", "rev_sqe_kappa_C", "rev_sqe_kappa_N",
              "rev_sqe_kappa_O", "rev_sqe_kappa_F", "rev_sqe_kappa_Cl" })
@@ -290,6 +291,7 @@ int main(int argc, char* argv[])
                          const std::string& q0rule, const std::string& form, double expn) {
             json g;
             g["rev_enabled"] = true;
+            g["rev_preset"] = "b0"; // Dec 1, 2026: SQE fixtures and limits belong to the preset of 7160a2e3 (mg3 well, no soft fragment charges)
             g["rev_charge_model"] = charge_model;
             for (const char* k : { "rev_sqe_kappa_H", "rev_sqe_kappa_C", "rev_sqe_kappa_N",
                      "rev_sqe_kappa_O", "rev_sqe_kappa_F" })
@@ -525,6 +527,7 @@ int main(int argc, char* argv[])
         auto cfgP = [](double kappa, bool p1, bool xs) {
             json g;
             g["rev_enabled"] = true;
+            g["rev_preset"] = "b0"; // Dec 1, 2026: SQE fixtures and limits belong to the preset of 7160a2e3 (mg3 well, no soft fragment charges)
             g["rev_charge_model"] = "sqe";
             for (const char* k : { "rev_sqe_kappa_H", "rev_sqe_kappa_C", "rev_sqe_kappa_N",
                      "rev_sqe_kappa_O", "rev_sqe_kappa_F", "rev_sqe_kappa_Cl" })
@@ -1035,6 +1038,7 @@ int main(int argc, char* argv[])
         auto cfgMu = [](double tau) {
             json g;
             g["rev_enabled"] = true;
+            g["rev_preset"] = "b0"; // Dec 1, 2026: SQE fixtures and limits belong to the preset of 7160a2e3 (mg3 well, no soft fragment charges)
             g["rev_charge_model"] = "sqe";
             for (const char* k : { "rev_sqe_kappa_H", "rev_sqe_kappa_C", "rev_sqe_kappa_O" })
                 g[k] = 0.5;
@@ -1161,6 +1165,7 @@ int main(int argc, char* argv[])
         auto cfgR = [](const std::vector<std::pair<const char*, double>>& kap, bool keep) {
             json g;
             g["rev_enabled"] = true;
+            g["rev_preset"] = "b0"; // Dec 1, 2026: SQE fixtures and limits belong to the preset of 7160a2e3 (mg3 well, no soft fragment charges)
             g["rev_charge_model"] = "sqe";
             for (const auto& [k, v] : kap)
                 g[k] = v;

@@ -1,4 +1,5 @@
 #!/bin/bash
+# Dec 1, 2026: pinned to -gfnff.rev_preset b0 (preset of 7160a2e3); this test checks single switches and values recorded on that basis
 
 # Test: revgfnff transition-metal ligand depth prototype (rev_tm_x_depth, rev_tm_l_depth; opt-in)
 # docs/REV_GFNFF_STAGE3A.md section 2.11
@@ -40,7 +41,7 @@ def sp(xyz, method, extra, grad=False, coords=None):
     else:
         with open(os.path.join(d, "s.xyz"), "w") as f:
             f.write(f"{len(coords)}\n\n" + "".join(f"{e} {x:.10f} {y:.10f} {z:.10f}\n" for e, (x, y, z) in coords))
-    cmd = [B, "-sp", "s.xyz", "-method", method, "-gfnff.cache_topology", "false", "-threads", "1",
+    cmd = [B, "-sp", "s.xyz", "-method", method, "-gfnff.rev_preset", "b0", "-gfnff.cache_topology", "false", "-threads", "1",
            "-verbosity", "1", "-no_bmt"] + extra + (["-dump_gradient", "g.txt"] if grad else [])
     r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=300)
     m = re.search(r"Single Point Energy\s*=\s*(-?\d+\.\d+)\s*Eh", r.stdout)
@@ -100,7 +101,7 @@ def batch(extra):
     with open(os.path.join(d, "f.xyz"), "w") as f:
         for fr in frames:
             f.write(f"{n}\n\n" + "".join(f"{e} {x:.10f} {y:.10f} {z:.10f}\n" for e, (x, y, z) in fr))
-    cmd = [B, "-sp", "f.xyz", "-method", "revgfnff", "-threads", "1", "-verbosity", "0", "-no_bmt", "-batch", "true",
+    cmd = [B, "-sp", "f.xyz", "-method", "revgfnff", "-gfnff.rev_preset", "b0", "-threads", "1", "-verbosity", "0", "-no_bmt", "-batch", "true",
            "-gradient", "true", "-batch_reuse_topology", "true", "-gfnff.reuse_topology_check", "false",
            "-gfnff.cache_topology", "false", "-batch_out", "o.jsonl"] + extra
     subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=300)

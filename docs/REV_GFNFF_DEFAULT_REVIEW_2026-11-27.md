@@ -16,6 +16,12 @@ ABL = [REV_GFNFF_ABLATION_2026-11-16.md](REV_GFNFF_ABLATION_2026-11-16.md), ORD 
 OXO = [REV_GFNFF_OXONIUM.md](REV_GFNFF_OXONIUM.md), S6 / S7 = `_agent_artifacts_2026-11-18/s6_dtcap/report.md` /
 `s7_large/report.md` (not versioned), M27 = the measurement of section 2 of this document.
 
+**Decision (operator, Dec 1, 2026): bundle B1s is the default of `-method revgfnff`** (preset `rev_preset b1s` in
+`method_factory.cpp:createNativeGfnff`; `-gfnff.rev_preset b0` restores the earlier preset bit for bit; C14, CSR, PW, TM,
+LG, `rev_window_c2`, `react_frag_*` stay opt-in). Gates run before the decision (🤖 ⚙️): FD gate, NVE, neutral react MD
+0/360 runs > 5 T0, charged react clusters without a shown deterioration (one new collapse, h3o_w30 2000 K r0, not
+explained, TODO.md), GPU parity. Open after the decision: sugar train Spearman -0.005 without C14 (F2), archive list (F7).
+
 ## 0. Briefing (recommendation first)
 
 - **Recommended next default step: bundle B1s** = today's standard + WELL + K2 + PT + `rev_frag_soft_charge`, after two

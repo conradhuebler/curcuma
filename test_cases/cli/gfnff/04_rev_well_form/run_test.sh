@@ -1,4 +1,5 @@
 #!/bin/bash
+# Dec 1, 2026: pinned to -gfnff.rev_preset b0 (preset of 7160a2e3); this test checks single switches and values recorded on that basis
 
 # Test: rev-gfnff stage 3a(iii) bond-well forms - identity of the default, liveness of the flag
 # Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
@@ -63,7 +64,7 @@ sp() {   # method topology extra... -> energy on stdout, 12+ digits
     local d
     d=$(mktemp -d)
     cp input.xyz "$d/s.xyz"
-    ( cd "$d" && timeout 300 $CURCUMA -sp s.xyz -method "$method" -gfnff.topology_mode "$topo" \
+    ( cd "$d" && timeout 300 $CURCUMA -sp s.xyz -method "$method" -gfnff.rev_preset b0 -gfnff.topology_mode "$topo" \
         -gfnff.cache_topology false -no_bmt -threads 1 -verbosity 1 \
         -batch true -batch_out o.jsonl "$@" > o.log 2>&1 )
     python3 -c "import json,sys; print('%.12f' % json.loads(open('$d/o.jsonl').read().splitlines()[0])['energy_eh'])"

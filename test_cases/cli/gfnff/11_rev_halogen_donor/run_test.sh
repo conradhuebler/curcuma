@@ -1,4 +1,5 @@
 #!/bin/bash
+# Dec 1, 2026: pinned to -gfnff.rev_preset b0 (preset of 7160a2e3); this test checks single switches and values recorded on that basis
 
 # Test: revgfnff prototype K2 = -gfnff.rev_share_halogen_donor (K1) + -gfnff.rev_over_exclude_halogen_pairs
 # Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
@@ -36,7 +37,7 @@ fails = 0
 def sp(method, extra):
     d = tempfile.mkdtemp()
     shutil.copy(XYZ, os.path.join(d, "s.xyz"))
-    cmd = [B, "-sp", "s.xyz", "-method", method, "-gfnff.cache_topology", "false", "-threads", "1",
+    cmd = [B, "-sp", "s.xyz", "-method", method, "-gfnff.rev_preset", "b0", "-gfnff.cache_topology", "false", "-threads", "1",
            "-verbosity", "1", "-no_bmt"] + extra
     r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=300)
     shutil.rmtree(d, ignore_errors=True)

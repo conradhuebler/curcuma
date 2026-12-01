@@ -22,6 +22,9 @@ Stand.
 - **revgfnff GPU-Paritaet, offene Reste (🤖/⚙️, 2026-11-29)**: C14/SOFT/CSR laufen im CUDA-Hybrid (Host-EEQ-Route); offen: react-Modus und Frag-Ensemble mit mehreren Varianten (gezaehlter Fallback),
   C14/SOFT/CSR mit Zelle und auf ROCm (Fallback, ungebaut), SOFT-Zeitbedarf ueber 200 Atome, MD mit oeffnendem SOFT-Kontakt; LG/kcap/cn_zero_guard wirken im Testsatz nicht (nur Codelesung).
   [docs/REV_GFNFF_GPU.md](docs/REV_GFNFF_GPU.md) Abschnitt 10.
+- **revgfnff-Preset B1s (🤖/⚙️, 2026-12-01), offene Befunde**: neuer Kollaps h3o_w30 2000 K r0 (react, geladen, n = 1) ungeklärt;
+  `-export_run`/`-import_config`-Replay überschreibt auch die B1s-Zeilen (TODO #42, s. react-MD-Eintrag unten); ROCm, Windows, GPU-MD
+  und ein GMTKN55-Gesamtlauf mit dem Preset-Binary nicht gelaufen. [docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md](docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md)
 - **react_frag_charge_ensemble ohne Protonenzuordnung: Fragmentierung zerfällt (🤖/⚙️, 2026-11-24)**: im Arm E verliert der Master-react-Satz Bindungen (sn2_w30 1200 K: 65 -> 18 in 3 ps, F 32 -> 78), jede neue Fragmentierung baut neue Varianten; Speicher jetzt durch `react_frag_variant_limit`/`react_frag_max_variants` begrenzt, Ursache des Zerfalls (Planwechsel-Sprünge?) offen. Offen auch: Budget `frag_charge_variant_memory_mb` schätzt 72 N^2 statt ~10 MB fest je Instanz (96 Atome), Größe nicht zerlegt; Exit-Code 0 bei Abbruch in MD; Cap-Default 0 (Betreiberentscheidung). [docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md](docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md)
 - **revgfnff Ladungszustands-Referenz, vollstaendige Parametrisierung (🤖/⚙️, 2026-11-21)**: Teilmenge als Opt-in `rev_charge_state_ref` umgesetzt (Anionen F Cl O N C S, PA26-Kationen; ahb21 XC > 5T 18/36, Rest kanonische Fluktuation; IL16 Regel B +1,7; Kationen-Offsets ohne Hold-out-Nutzen; Proton geht in XC nie zu F, F- + H2O -> HF + OH- +17,6 zu endotherm). Offen: Referenzdaten (DLPNO-CCSD(T)/CBS an r2SCAN-3c, relaxiert) fuer Alkoxide, Phenolat, Carboxylate, Thiolate, Amid-Anionen, Br-, I-, Amine/Pyridinium/Imidazolium/Guanidinium, mikrosolvatisierte PT-Scans (F-(H2O)n, OH-(H2O)n, HCl/NH3, Zundel); dann Element-/Hybridisierungstabelle, glatter Gruppenladungsterm fuer PT innerhalb eines Fragments, GPU-Pfad. [docs/REV_GFNFF_CHARGE_STATE_REF.md](docs/REV_GFNFF_CHARGE_STATE_REF.md)
 - **rev-gfnff Ziele (Betreiber, 2026-11-16)**: G0 alles, was schlechter als `gfnff` wurde (PX13 360,7 gegen 143,0, PArel 40,7 gegen 22,6, ISO34 35,2 gegen 21,3, HAL59 7,61 gegen 4,01 u. a., Inventur [docs/REV_GFNFF_INVENTORY_2026-11-16.md](docs/REV_GFNFF_INVENTORY_2026-11-16.md)), wieder besser; G1 Reaktivität
@@ -334,6 +337,10 @@ Stand.
 
 ## 3. Tests und Validierung
 
+- **Tests auf `rev_preset b0` fixiert (2026-12-01, B1s-Default)**: `cli_gfnff_04/07/08/11/12/13/14(2)/15`, `gfnff_sqe` und der Gate-Arm von
+  `cli_simplemd_18` prüfen Einzelschalter mit B0-Werten. simplemd_18 mit B1s: H2-Bad 4x reaktiver (1227 statt 286 Rebuilds, nur die
+  strength-Mulde), Steigung 2,86e-3 > 9e-4 Eh/ps bei dt 0,0156, 1,87e-4 bei dt 0,0078 (n = 1): neu kalibrieren? `gfnff_sqe` X2--Gitter (sqe) mit B1s rms 29-66 statt <= 3,5 kcal/mol (Schalter nicht getrennt).
+
 - **GPU-MD meldet den Geräte-EEQ-Pfad nicht** (2026-11-24, Merge devel/methods): in `-md -gpu cuda -verbosity 1` fehlt die Zeile
   "EEQ solver (final charges) ... [GPU CUDA" (MD-Rechner eine Stufe leiser, revgfnff #44), daher scheitern `cli_gfnff_06` (GPU MD lu/ldlt/sytrf),
   `eeq_sytrf_cuda`, `gfnff_gpu_charge_groups` (letzterer auch mit 77d29ace) am Meldetext; Ladungen GPU = CPU, `-gpu_strict` rc 0.
@@ -416,6 +423,10 @@ Stand.
 ## 6. Entscheidungen und Fragen
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
+
+- **Nach B1s (2026-12-01)**: Zuckerregel verletzt (Train-Spearman 0,691 -> 0,686, n = 174) - C14 `coulomb_14_oo_scale 0,9` (UPU23 +0,19)
+  oder der regelreine Hebel "keine 1,4-O...O-Repulsion" ([LEVER_SEARCH](docs/REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md) L2) ins Preset?
+  Archivliste F7 (neun Schalter INACTIVE markieren)? [docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md](docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md) Abschnitt 8.
 
 - **`inversion_sort_xtb` und Rotation** (2026-11-24): mit dem devel-Default true dreht `structinv_formic_acid_water_proton_transfer_ts_gfnff`
   den Gradienten um 3,7e-8 Eh/A (Grenze 1e-8; false: 2,3e-12, Energie 1,3e-13 in beiden), auch das devel-Binary; Grenze in

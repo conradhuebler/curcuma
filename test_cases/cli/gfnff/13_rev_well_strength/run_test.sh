@@ -1,4 +1,5 @@
 #!/bin/bash
+# Dec 1, 2026: pinned to -gfnff.rev_preset b0 (preset of 7160a2e3); this test checks single switches and values recorded on that basis
 
 # Test: revgfnff well form 'strength' (G0 fourth design, opt-in) - registry wiring and the physical statements
 # Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
@@ -34,7 +35,7 @@ fails = 0
 def sp(xyz, method, extra, grad=False):
     d = tempfile.mkdtemp()
     shutil.copy(os.path.abspath(xyz), os.path.join(d, "s.xyz"))
-    cmd = [B, "-sp", "s.xyz", "-method", method, "-gfnff.cache_topology", "false", "-threads", "1",
+    cmd = [B, "-sp", "s.xyz", "-method", method, "-gfnff.rev_preset", "b0", "-gfnff.cache_topology", "false", "-threads", "1",
            "-verbosity", "1", "-no_bmt"] + extra + (["-dump_gradient", "g.txt"] if grad else [])
     r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=300)
     m = re.search(r"Single Point Energy\s*=\s*(-?\d+\.\d+)\s*Eh", r.stdout)

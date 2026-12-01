@@ -1,4 +1,5 @@
 #!/bin/bash
+# Dec 1, 2026: pinned to -gfnff.rev_preset b0 (preset of 7160a2e3); this test checks single switches and values recorded on that basis
 
 # Test: -gfnff.rev_h_scope - the rev-gfnff Q5 hydrogen-perception rule set (H1/H2/R1/P1)
 #       (test_cases/revgfnff/_log/FABLE_BOND_STATE_2.md sec 7/7.6,
@@ -59,7 +60,7 @@ def sp(atoms, charge, spin, extra, grad=False):
             f.write(f"{len(atoms)}\n\n")
             for a in atoms:
                 f.write(f"{a[0]} {a[1]:.10f} {a[2]:.10f} {a[3]:.10f}\n")
-        cmd = [B, "-sp", xyz, "-method", "revgfnff", "-threads", "1", "-no_bmt", "-verbosity", "0"]
+        cmd = [B, "-sp", xyz, "-method", "revgfnff", "-gfnff.rev_preset", "b0", "-threads", "1", "-no_bmt", "-verbosity", "0"]
         if charge:
             cmd += ["-charge", str(charge)]
         if spin:
