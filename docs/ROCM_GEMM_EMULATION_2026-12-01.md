@@ -10,7 +10,8 @@ findings L5 and L7). Measurement only, in stand-alone programs.
 - Programs: `scripts/rocm_gemm_rates.cpp` (Part 1, and Part 3 with `--eig`), `scripts/rocm_ozaki_int8.cpp` (Part 2);
   build line and call in the file heads (`hipcc -O2 --offload-arch=gfx1200 ... -lrocblas -lrocsolver`).
 - GPU times are hipEvent intervals; GEMM: median of 10 after 3 warm-up calls; eigensolvers: median of 5 after 1.
-- hipBLASLt is not installed (`/opt/rocm/include/hipblaslt` and the library are absent); all GEMMs are rocBLAS.
+- Parts 1 and 2 use rocBLAS only (hipBLASLt was not installed when they were measured); the section hipBLASLt below
+  repeats the rates and the Ozaki timings through hipBLASLt.
 
 ## Part 1: rocBLAS rates (TFLOPS, int8 in TOPS), square n x n x n, column major
 
@@ -100,13 +101,14 @@ ordering is the same: dsygvd 68 ms, dsygvdx 104 ms, dsygvx 283 ms.
 
 ## Conclusion
 
-At the accuracy of dgemm the emulation needs s = 8 (uniform, rowscale) to s = 9 (density-like matrices) and is then
-1.4x to 1.9x slower than dgemm at n = 3222 and 6222 and 3.0x to 3.8x slower than the `dsyrk` used for the density, so it
-does not pay for the pseudo step or the density at any measured size, and it fails componentwise for the decay class at
-any s <= 9. It would match dgemm from an int8 rate of about 16 to 20 TOPS and `dsyrk` from about 36 to 50 TOPS, against
-the 10.2 to 10.6 TOPS rocBLAS reaches on this card. The partial-spectrum solvers of rocSOLVER 7.2.4 take 6.7x (dsygvdx)
-to 14.6x (dsygvx) the time of the full dsygvd and 14.7x to 36.8x that of ssygvd for the lowest 31 % of the eigenpairs
-at n = 3222, at equal accuracy, so they save no time.
+With rocBLAS the emulation needs s = 8 (uniform, rowscale) to s = 9 (density-like matrices) for dgemm accuracy and is
+then 1.4x to 1.9x slower than dgemm and 3.0x to 3.8x slower than `dsyrk`, because rocBLAS reaches only about 10 TOPS on
+int8; with hipBLASLt int8 (126 TOPS, section hipBLASLt) the same scheme, bitwise the same results, is 3.8x to 5.0x faster
+than dgemm at n = 3222 and 6222 and 1.7x to 2.1x faster than `dsyrk` for the density shape at n = 6222, while at
+n = 3222 the density gain is only 1.1x to 1.3x. For matrices with entries far below their row and column maxima (decay
+class) the emulation fails componentwise at any s <= 9, whatever the backend. The partial-spectrum solvers of
+rocSOLVER 7.2.4 take 6.7x (dsygvdx) to 14.6x (dsygvx) the time of the full dsygvd and 14.7x to 36.8x that of ssygvd for
+the lowest 31 % of the eigenpairs at n = 3222, at equal accuracy, so they save no time.
 
 ## Observation outside the plan
 
@@ -114,5 +116,49 @@ With fewer slices the emulation is faster than `rocblas_dgemm` at a lower accura
 timing series, `time.log`): s = 4 68 ms at a normwise error of 1.6e-8, s = 5 101 ms at 1.4e-10, s = 6 140 ms at 1.3e-12,
 s = 7 185 ms at 1.1e-14, against 168 ms for dgemm. These are not FP64-equivalent (the bar of this document is s = 8, at
 which the emulation is slower than dgemm), and the decaying matrix class fails componentwise at every s up to 9. Whether
-a GEMM of 1e-8 to 1e-10 normwise accuracy is enough for any step of the SCF was not examined. hipBLASLt is not installed
-on this machine, so an int8 path through it was not measured.
+a GEMM of 1e-8 to 1e-10 normwise accuracy is enough for any step of the SCF was not examined. The int8 path through
+hipBLASLt is measured in the section hipBLASLt.
+
+## hipBLASLt
+
+hipBLASLt 1.2.2 (ROCm 7.2.4, gfx1200 Tensile kernels in `/opt/rocm/lib/hipblaslt/library`), measured after the parts
+above on the same machine and with the same rules. `rocm_gemm_rates --lt` and `rocm_ozaki_int8 ... lt`, both built with
+`-DUSE_HIPBLASLT -lhipblaslt` (without the define both programs build and run on rocBLAS only).
+Algorithm choice: `hipblasLtMatmulAlgoGetHeuristic` asked for 32 algorithms with a 64 MiB workspace limit; it returned
+32 for every supported case, all 32 ran, the fastest (median of 3) was timed (3 warm-up, median of 10). Every chosen
+algorithm, and every returned one, needs workspace 0. Inputs are constant (int8 1, f16/bf16 0x3030, e4m3 1.0).
+
+### Rates (TFLOPS, int8 and fp8 in TOPS), square n, output f32 (int8: int32, compute 32I)
+
+| n | int8 TN | int8 NT | int8 TT | int8 NN | f16 TN | f16 NN | bf16 TN | bf16 NN | e4m3 TN | e4m3 NN |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1024 | 73.2 | 57.7 | 36.8 | 32.5 | 48.7 | 48.0 | 50.4 | 48.1 | 73.7 | 29.2 |
+| 2048 | 128.2 | 111.4 | 58.2 | 41.5 | 80.3 | 76.2 | 80.3 | 76.1 | 141.0 | 42.5 |
+| 3222 | 126.0 | 89.9 | 58.7 | 42.6 | 69.2 | 70.2 | 69.8 | 70.0 | 127.7 | 44.0 |
+| 4096 | 138.1 | 135.2 | 48.1 | 44.7 | 56.2 | 75.7 | 55.9 | 76.3 | 139.6 | 45.1 |
+| 6222 | 126.2 | 87.9 | 47.9 | 41.2 | 67.7 | 75.6 | 67.8 | 75.9 | 126.0 | 41.1 |
+
+`HIP_R_8F_E4M3_FNUZ` is not served (heuristic returns 0 algorithms, status success) at every n; OCP `HIP_R_8F_E4M3`
+is. int8 TN is 11x to 13x the rocBLAS int8 TN rate and 290x to 310x the dgemm rate at n = 3222 and 6222.
+
+### Ozaki scheme with hipBLASLt int8 TN (ms, median of 10, uniform matrices)
+
+Accuracy run (`acc lt`): all 42 emulation rows and the dgemm rows are identical to the rocBLAS run in every printed digit
+(the int8 products are exact on both backends), so s* is unchanged: 8 (uniform; rowscale n = 3222), 9 (rowscale
+n = 512, density), decay componentwise never.
+
+| n, k | dgemm | dsyrk | s | total | split | int8 GEMMs | FP64 accumulation | vs dgemm | vs dsyrk |
+|---|---|---|---|---|---|---|---|---|---|
+| 3222, 3222 | 168.0 | | 8 | 36.6 | 5.3 | 26.0 | 5.1 | 4.6x faster | |
+| 3222, 3222 | | | 9 | 44.3 | 5.7 | 32.6 | 5.8 | 3.8x faster | |
+| 6222, 6222 | 1116.9 | | 8 | 222.2 | 17.2 | 185.6 | 19.2 | 5.0x faster | |
+| 6222, 6222 | | | 9 | 271.2 | 18.8 | 230.4 | 21.7 | 4.1x faster | |
+| 3222, 1074 | 57.6 | 28.0 | 8 | 21.2 | 1.7 | 13.9 | 5.4 | 2.7x faster | 1.3x faster |
+| 3222, 1074 | | | 9 | 25.2 | 1.8 | 17.0 | 6.2 | 2.3x faster | 1.1x faster |
+| 6222, 2074 | 379.7 | 188.3 | 8 | 89.1 | 5.9 | 63.8 | 19.2 | 4.3x faster | 2.1x faster |
+| 6222, 2074 | | | 9 | 108.6 | 6.4 | 80.3 | 21.7 | 3.5x faster | 1.7x faster |
+
+dsyrk times from Part 1 (same machine, same day). Extra memory as in Part 2 (s = 8: 198 MB at n = 3222, 738 MB at
+n = 6222, 345 MB for the density shape at n = 6222). Inside the scheme the int8 GEMMs run at 90 to 93 TOPS (n = 3222
+square, n = 6222 both shapes) and 58 TOPS (n = 3222, k = 1074), below the single-GEMM rates of the table above; split
+and FP64 accumulation are 16 to 34 % of the total at s = 8.

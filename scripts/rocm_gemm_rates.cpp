@@ -5,6 +5,8 @@
 // Build: /opt/rocm/bin/hipcc -O2 --offload-arch=gfx1200 rocm_gemm_rates.cpp -o rocm_gemm_rates -lrocblas -lrocsolver
 // Run:   ./rocm_gemm_rates [n1 n2 ...]       (default n = 1024 2048 3222 4096 6222)
 //        ./rocm_gemm_rates --eig n1 [n2 ...]  (generalized eigensolver comparison, see below)
+//        ./rocm_gemm_rates --lt [n1 ...]      (hipBLASLt rates; needs the build with hipBLASLt below)
+// Build with hipBLASLt: add -DUSE_HIPBLASLT -lhipblaslt to the line above.
 //
 // Square n x n x n products, column major, no transposition (NN). Per kernel: 3 warm-up calls,
 // then 10 timed calls, each timed with hipEvents; the median is reported.
@@ -18,6 +20,11 @@
 // lowest nocc = 0.31 n (range = index, sygvx and sygvdx), FP64 and FP32. F_ii = -1 + 2 i/n + u, F_ij = u/sqrt(n),
 // S = I + 0.1 R^T R / n (u, R uniform in [-1, 1]). Median of 5 after 1 warm-up, input copy not timed.
 // dE = max |e - e_dsygvd| over the nocc lowest; res = max |F v - e S v| in FP64 with the FP64 F, S.
+//
+// Mode --lt (only with -DUSE_HIPBLASLT): hipblasLtMatmul, square n, column major. For every type and transposition
+// pair the heuristic is asked for up to 32 algorithms (workspace limit 64 MiB); each returned algorithm is timed
+// (1 warm-up, median of 3), the fastest is then timed as above (3 warm-up, median of 10). An unsupported combination
+// prints the hipblasStatus of the failing call (or "no algorithm" when the heuristic returns 0).
 #include <hip/hip_runtime.h>
 #include <rocblas/rocblas.h>
 #include <rocsolver/rocsolver.h>
@@ -203,8 +210,126 @@ static void eig_case(rocblas_handle h, int n)
                     (void*)sA, (void*)sB, (void*)sW, (void*)sE, (void*)sZ, (void*)dinfo, (void*)dnev, (void*)difail}) hipFree(p);
 }
 
+// ---------------- --lt mode (hipBLASLt) ----------------
+#if defined(USE_HIPBLASLT) && __has_include(<hipblaslt/hipblaslt.h>)
+#include <hipblaslt/hipblaslt.h>
+#define HAVE_LT 1
+
+struct LtType { const char* name; hipDataType ab, cd; hipblasComputeType_t comp; hipDataType scale; int abBytes; unsigned char fill; };
+
+static void lt_case(hipblasLtHandle_t lt, int n, const LtType& ty, hipblasOperation_t ta, hipblasOperation_t tb,
+                    void* A, void* B, void* C, void* ws, size_t wsBytes)
+{
+    char label[64];
+    std::snprintf(label, sizeof label, "lt_%s_%s%s", ty.name, ta == HIPBLAS_OP_T ? "T" : "N", tb == HIPBLAS_OP_T ? "T" : "N");
+    hipblasLtMatmulDesc_t desc = nullptr;
+    hipblasLtMatrixLayout_t la = nullptr, lb = nullptr, lc = nullptr;
+    hipblasLtMatmulPreference_t pref = nullptr;
+    hipblasStatus_t st;
+    auto fail = [&](const char* where) {
+        std::printf("%-16s n=%5d  FAILED %s hipblasStatus=%d\n", label, n, where, (int)st);
+        std::fflush(stdout);
+    };
+    HIPCHECK(hipMemset(A, ty.fill, (size_t)n * n * ty.abBytes));
+    HIPCHECK(hipMemset(B, ty.fill, (size_t)n * n * ty.abBytes));
+    if ((st = hipblasLtMatmulDescCreate(&desc, ty.comp, ty.scale)) != HIPBLAS_STATUS_SUCCESS) { fail("MatmulDescCreate"); return; }
+    int32_t opa = ta, opb = tb;
+    hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opa, sizeof opa);
+    hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opb, sizeof opb);
+    // square: stored dims equal n x n for every transposition
+    if ((st = hipblasLtMatrixLayoutCreate(&la, ty.ab, n, n, n)) != HIPBLAS_STATUS_SUCCESS) { fail("LayoutCreate A"); return; }
+    if ((st = hipblasLtMatrixLayoutCreate(&lb, ty.ab, n, n, n)) != HIPBLAS_STATUS_SUCCESS) { fail("LayoutCreate B"); return; }
+    if ((st = hipblasLtMatrixLayoutCreate(&lc, ty.cd, n, n, n)) != HIPBLAS_STATUS_SUCCESS) { fail("LayoutCreate C"); return; }
+    hipblasLtMatmulPreferenceCreate(&pref);
+    uint64_t wsl = wsBytes;
+    hipblasLtMatmulPreferenceSetAttribute(pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsl, sizeof wsl);
+    const int req = 32;
+    hipblasLtMatmulHeuristicResult_t res[req];
+    int got = 0;
+    st = hipblasLtMatmulAlgoGetHeuristic(lt, desc, la, lb, lc, lc, pref, req, res, &got);
+    if (st != HIPBLAS_STATUS_SUCCESS || got == 0) {
+        if (st == HIPBLAS_STATUS_SUCCESS) std::printf("%-16s n=%5d  FAILED no algorithm (heuristic returned 0)\n", label, n);
+        else fail("AlgoGetHeuristic");
+    } else {
+        int32_t ai = 1, bi = 0; float af = 1.f, bf = 0.f;
+        const void* alpha = ty.scale == HIP_R_32I ? (const void*)&ai : (const void*)&af;
+        const void* beta = ty.scale == HIP_R_32I ? (const void*)&bi : (const void*)&bf;
+        int best = -1; double bestms = 1e30; size_t maxws = 0; int nok = 0;
+        hipblasStatus_t lastst = HIPBLAS_STATUS_SUCCESS;
+        for (int a = 0; a < got; ++a) {
+            if (res[a].state != HIPBLAS_STATUS_SUCCESS || res[a].workspaceSize > wsBytes) continue;
+            maxws = std::max(maxws, res[a].workspaceSize);
+            auto call = [&] {
+                hipblasStatus_t s2 = hipblasLtMatmul(lt, desc, alpha, A, la, B, lb, beta, C, lc, C, lc, &res[a].algo, ws, wsBytes, 0);
+                lastst = s2;
+                return s2 == HIPBLAS_STATUS_SUCCESS ? rocblas_status_success : rocblas_status_internal_error;
+            };
+            double ms = time_median(call, 1, 3);
+            if (ms < 0) continue;
+            ++nok;
+            if (ms < bestms) { bestms = ms; best = a; }
+        }
+        if (best < 0) { st = lastst; fail("Matmul (all algorithms)"); }
+        else {
+            auto call = [&] {
+                return hipblasLtMatmul(lt, desc, alpha, A, la, B, lb, beta, C, lc, C, lc, &res[best].algo, ws, wsBytes, 0) == HIPBLAS_STATUS_SUCCESS
+                           ? rocblas_status_success : rocblas_status_internal_error;
+            };
+            double ms = time_median(call, 3, 10);
+            std::printf("%-16s n=%5d  t_ms=%9.3f  rate=%8.3f T(FL)OPS  heuristics=%2d ran=%2d best=%2d ws_best=%zu ws_max=%zu\n", label, n, ms,
+                        2.0 * n * (double)n * n / (ms * 1e-3) / 1e12, got, nok, best, res[best].workspaceSize, maxws);
+            std::fflush(stdout);
+        }
+    }
+    hipblasLtMatmulPreferenceDestroy(pref);
+    hipblasLtMatrixLayoutDestroy(la); hipblasLtMatrixLayoutDestroy(lb); hipblasLtMatrixLayoutDestroy(lc);
+    hipblasLtMatmulDescDestroy(desc);
+}
+
+static void lt_mode(const std::vector<int>& sizes)
+{
+    hipblasLtHandle_t lt;
+    if (hipblasLtCreate(&lt) != HIPBLAS_STATUS_SUCCESS) { std::printf("hipblasLtCreate failed\n"); return; }
+    std::printf("hipBLASLt %d.%d.%d\n", HIPBLASLT_VERSION_MAJOR, HIPBLASLT_VERSION_MINOR, HIPBLASLT_VERSION_PATCH);
+    const size_t wsBytes = 64ull << 20;
+    void* ws; HIPCHECK(hipMalloc(&ws, wsBytes));
+    // fills: 0x01 int8 = 1; 0x3030 finite in f16 / bf16; 0x38 = 1.0 in OCP E4M3, 0.5 in E4M3 FNUZ
+    const LtType types[] = {
+        {"i8_i32", HIP_R_8I, HIP_R_32I, HIPBLAS_COMPUTE_32I, HIP_R_32I, 1, 0x01},
+        {"f16_f32", HIP_R_16F, HIP_R_32F, HIPBLAS_COMPUTE_32F, HIP_R_32F, 2, 0x30},
+        {"bf16_f32", HIP_R_16BF, HIP_R_32F, HIPBLAS_COMPUTE_32F, HIP_R_32F, 2, 0x30},
+        {"e4m3_f32", HIP_R_8F_E4M3, HIP_R_32F, HIPBLAS_COMPUTE_32F, HIP_R_32F, 1, 0x38},
+        {"e4m3fnuz_f32", HIP_R_8F_E4M3_FNUZ, HIP_R_32F, HIPBLAS_COMPUTE_32F, HIP_R_32F, 1, 0x38},
+    };
+    const hipblasOperation_t T = HIPBLAS_OP_T, N = HIPBLAS_OP_N;
+    const hipblasOperation_t ops[4][2] = {{T, N}, {N, N}, {N, T}, {T, T}};
+    for (int n : sizes) {
+        void *A, *B, *C;
+        size_t nn = (size_t)n * n;
+        HIPCHECK(hipMalloc(&A, nn * 2)); HIPCHECK(hipMalloc(&B, nn * 2)); HIPCHECK(hipMalloc(&C, nn * 4));
+        for (int t = 0; t < 5; ++t) {
+            int nops = (t == 0) ? 4 : 2; // int8: all four; others TN and NN
+            for (int o = 0; o < nops; ++o) lt_case(lt, n, types[t], ops[o][0], ops[o][1], A, B, C, ws, wsBytes);
+        }
+        hipFree(A); hipFree(B); hipFree(C);
+    }
+    hipFree(ws);
+    hipblasLtDestroy(lt);
+}
+#endif
+
 int main(int argc, char** argv)
 {
+    if (argc > 1 && std::string(argv[1]) == "--lt") {
+#ifdef HAVE_LT
+        std::vector<int> sz = {1024, 2048, 3222, 4096, 6222};
+        if (argc > 2) { sz.clear(); for (int i = 2; i < argc; ++i) sz.push_back(std::atoi(argv[i])); }
+        lt_mode(sz);
+#else
+        std::printf("built without hipBLASLt (-DUSE_HIPBLASLT -lhipblaslt)\n");
+#endif
+        return 0;
+    }
     if (argc > 1 && std::string(argv[1]) == "--eig") {
         rocblas_handle h;
         rocblas_create_handle(&h);

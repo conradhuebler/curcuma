@@ -6,6 +6,9 @@
 // Run:   ./rocm_ozaki_int8 acc        accuracy, s = 3..9, four matrix classes (n = 512 full reference,
 //                                     SCF class n = 1024 full reference, n = 3222 sampled reference)
 //        ./rocm_ozaki_int8 time N K   time of C(N x N) = A(N x K) B(K x N), s = 3..9, against rocblas_dgemm
+//        a trailing argument "lt" runs the int8 GEMMs through hipBLASLt instead of rocblas_gemm_ex; needs the build
+//        with -DUSE_HIPBLASLT -lhipblaslt. hipBLASLt: TN int8 -> int32, heuristic asked for 32 algorithms (workspace
+//        limit 64 MiB), the fastest on this shape (median of 3, beta = 0) is used for all products.
 //
 // Scheme. Row i of A is scaled by 2^-e_i, column j of B by 2^-f_j (e_i, f_j from frexp of the row/column
 // maximum, so every scaled entry lies in (-1, 1)). Each scaled entry a is split into s signed 7-bit digits:
@@ -103,6 +106,68 @@ __global__ void accumulate(double* C, const int32_t* Ci, int m, int n, const int
     C[idx] = first ? v : C[idx] + v;
 }
 
+// ---------------- optional hipBLASLt int8 GEMM ----------------
+static bool g_use_lt = false;
+#if defined(USE_HIPBLASLT) && __has_include(<hipblaslt/hipblaslt.h>)
+#include <hipblaslt/hipblaslt.h>
+#define HAVE_LT 1
+#define LTCHECK(x) do { hipblasStatus_t s_ = (x); if (s_ != HIPBLAS_STATUS_SUCCESS) { \
+    std::fprintf(stderr, "hipBLASLt error %d at %s:%d\n", (int)s_, __FILE__, __LINE__); std::exit(1);} } while (0)
+static hipblasLtHandle_t g_lt = nullptr;
+static void* g_ws = nullptr;
+static const size_t g_wsBytes = 64ull << 20;
+// C(m x n, int32) = beta C + A^T B, A stored k x m, B stored k x n (int8)
+struct LtGemm {
+    hipblasLtMatmulDesc_t desc = nullptr;
+    hipblasLtMatrixLayout_t la = nullptr, lb = nullptr, lc = nullptr;
+    hipblasLtMatmulAlgo_t algo;
+    int m, n, k, nalgo = 0, best = -1;
+    LtGemm(int m_, int n_, int k_, const int8_t* A, const int8_t* B, int32_t* C) : m(m_), n(n_), k(k_)
+    {
+        if (!g_lt) { LTCHECK(hipblasLtCreate(&g_lt)); HIPCHECK(hipMalloc(&g_ws, g_wsBytes)); }
+        LTCHECK(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32I, HIP_R_32I));
+        int32_t opa = HIPBLAS_OP_T, opb = HIPBLAS_OP_N;
+        LTCHECK(hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opa, sizeof opa));
+        LTCHECK(hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opb, sizeof opb));
+        LTCHECK(hipblasLtMatrixLayoutCreate(&la, HIP_R_8I, k, m, k));
+        LTCHECK(hipblasLtMatrixLayoutCreate(&lb, HIP_R_8I, k, n, k));
+        LTCHECK(hipblasLtMatrixLayoutCreate(&lc, HIP_R_32I, m, n, m));
+        hipblasLtMatmulPreference_t pref;
+        LTCHECK(hipblasLtMatmulPreferenceCreate(&pref));
+        uint64_t wsl = g_wsBytes;
+        LTCHECK(hipblasLtMatmulPreferenceSetAttribute(pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsl, sizeof wsl));
+        hipblasLtMatmulHeuristicResult_t res[32];
+        LTCHECK(hipblasLtMatmulAlgoGetHeuristic(g_lt, desc, la, lb, lc, lc, pref, 32, res, &nalgo));
+        hipblasLtMatmulPreferenceDestroy(pref);
+        if (nalgo == 0) { std::fprintf(stderr, "hipBLASLt: no int8 algorithm\n"); std::exit(1); }
+        hipEvent_t a, b; HIPCHECK(hipEventCreate(&a)); HIPCHECK(hipEventCreate(&b));
+        double bestms = 1e30;
+        int32_t al = 1, be = 0;
+        for (int i = 0; i < nalgo; ++i) {
+            if (res[i].state != HIPBLAS_STATUS_SUCCESS || res[i].workspaceSize > g_wsBytes) continue;
+            if (hipblasLtMatmul(g_lt, desc, &al, A, la, B, lb, &be, C, lc, C, lc, &res[i].algo, g_ws, g_wsBytes, 0) != HIPBLAS_STATUS_SUCCESS) continue;
+            std::vector<float> t;
+            for (int r = 0; r < 3; ++r) {
+                HIPCHECK(hipEventRecord(a));
+                hipblasLtMatmul(g_lt, desc, &al, A, la, B, lb, &be, C, lc, C, lc, &res[i].algo, g_ws, g_wsBytes, 0);
+                HIPCHECK(hipEventRecord(b)); HIPCHECK(hipEventSynchronize(b));
+                float ms; HIPCHECK(hipEventElapsedTime(&ms, a, b)); t.push_back(ms);
+            }
+            std::sort(t.begin(), t.end());
+            if (t[1] < bestms) { bestms = t[1]; best = i; algo = res[i].algo; }
+        }
+        hipEventDestroy(a); hipEventDestroy(b);
+        if (best < 0) { std::fprintf(stderr, "hipBLASLt: no int8 algorithm ran\n"); std::exit(1); }
+    }
+    ~LtGemm() { hipblasLtMatrixLayoutDestroy(la); hipblasLtMatrixLayoutDestroy(lb); hipblasLtMatrixLayoutDestroy(lc); hipblasLtMatmulDescDestroy(desc); }
+    void run(const int8_t* A, const int8_t* B, int32_t* C, int32_t beta)
+    {
+        int32_t al = 1;
+        LTCHECK(hipblasLtMatmul(g_lt, desc, &al, A, la, B, lb, &beta, C, lc, C, lc, &algo, g_ws, g_wsBytes, 0));
+    }
+};
+#endif
+
 // ---------------- emulated GEMM ----------------
 struct Ozaki {
     int m, n, k, s;
@@ -110,6 +175,9 @@ struct Ozaki {
     int8_t *As = nullptr, *Bs = nullptr;
     int32_t* Ci = nullptr;
     size_t bytes = 0;
+#ifdef HAVE_LT
+    LtGemm* lt = nullptr;
+#endif
     Ozaki(int m_, int n_, int k_, int s_) : m(m_), n(n_), k(k_), s(s_)
     {
         HIPCHECK(hipMalloc(&e, m * sizeof(int)));
@@ -118,8 +186,15 @@ struct Ozaki {
         HIPCHECK(hipMalloc(&Bs, (size_t)s * k * n));
         HIPCHECK(hipMalloc(&Ci, (size_t)m * n * 4));
         bytes = (size_t)s * ((size_t)m * k + (size_t)k * n) + (size_t)m * n * 4 + (m + n) * sizeof(int);
+#ifdef HAVE_LT
+        if (g_use_lt) { HIPCHECK(hipMemset(As, 1, (size_t)m * k)); HIPCHECK(hipMemset(Bs, 1, (size_t)k * n)); lt = new LtGemm(m, n, k, As, Bs, Ci); }
+#endif
     }
-    ~Ozaki() { hipFree(e); hipFree(f); hipFree(As); hipFree(Bs); hipFree(Ci); }
+    ~Ozaki() {
+#ifdef HAVE_LT
+        delete lt;
+#endif
+        hipFree(e); hipFree(f); hipFree(As); hipFree(Bs); hipFree(Ci); }
     // times (ms) of split, int8 GEMMs, FP64 accumulation, if ev != nullptr
     void run(rocblas_handle h, const double* A, const double* B, double* C, double* tms = nullptr)
     {
@@ -140,6 +215,9 @@ struct Ozaki {
             for (int t = 1; t <= g - 1; ++t) {
                 int u = g - t;
                 int32_t al = 1, be = (t == 1) ? 0 : 1;
+#ifdef HAVE_LT
+                if (lt) { lt->run(As + (size_t)(t - 1) * mk, Bs + (size_t)(u - 1) * kn, Ci, be); continue; }
+#endif
                 RBCHECK(rocblas_gemm_ex(h, rocblas_operation_transpose, rocblas_operation_none, m, n, k, &al,
                                         As + (size_t)(t - 1) * mk, rocblas_datatype_i8_r, k,
                                         Bs + (size_t)(u - 1) * kn, rocblas_datatype_i8_r, k, &be,
@@ -329,6 +407,15 @@ int main(int argc, char** argv)
     rocblas_handle h;
     rocblas_create_handle(&h);
     std::string mode = argv[1];
+    if (std::string(argv[argc - 1]) == "lt") {
+#ifdef HAVE_LT
+        g_use_lt = true;
+        std::printf("int8 GEMM backend: hipBLASLt %d.%d.%d\n", HIPBLASLT_VERSION_MAJOR, HIPBLASLT_VERSION_MINOR, HIPBLASLT_VERSION_PATCH);
+#else
+        std::fprintf(stderr, "built without hipBLASLt (-DUSE_HIPBLASLT -lhipblaslt)\n");
+        return 1;
+#endif
+    }
     if (mode == "acc") {
         for (const char* c : {"uniform", "decay", "rowscale"}) accuracy_case(h, c, 512, 0);
         accuracy_case(h, "density", 1024, 0);
