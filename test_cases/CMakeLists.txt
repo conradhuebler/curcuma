@@ -592,6 +592,17 @@ if(USE_ROCM)
     endif()
     add_test(NAME gfnff_rocm_pbc_refuse COMMAND test_gfnff_rocm_pbc_refuse WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(gfnff_rocm_pbc_refuse PROPERTIES TIMEOUT 120 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm")
+
+    # Claude Generated (Dec 2026, docs/ROCM_EEQ_DENSE_2026-12-02.md, F9/F10): the ROCm EEQ solver allocates the N^2
+    # matrix only on first use; CudaBuffer counts above INT_MAX and EEQSolverHip(46341) dense solves are refused
+    # before any allocation (hipMemGetInfo). Skipped (77) without a HIP device.
+    add_executable(test_eeq_rocm_dense_alloc unit/test_eeq_rocm_dense_alloc.cpp)
+    target_link_libraries(test_eeq_rocm_dense_alloc curcuma_rocm curcuma_core test_molecule_registry ${ROCM_HIP_RT})
+    target_include_directories(test_eeq_rocm_dense_alloc PRIVATE ${PROJECT_SOURCE_DIR} /opt/rocm/include)
+    target_compile_definitions(test_eeq_rocm_dense_alloc PRIVATE USE_ROCM __HIP_PLATFORM_AMD__)
+    add_test(NAME eeq_rocm_dense_alloc COMMAND test_eeq_rocm_dense_alloc WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(eeq_rocm_dense_alloc
+        PROPERTIES TIMEOUT 120 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm;eeq" SKIP_RETURN_CODE 77)
 endif()
 
 # Claude Generated (Nov 2026, S1): local GFN-FF terms with a cell on the CUDA device against the CPU, term by term

@@ -533,7 +533,14 @@ EEQSolverGPU::EEQSolverGPU(int max_natoms)
     // Pre-allocate device buffers for max atom count
     m_impl->d_alpha.alloc(max_natoms);
     m_impl->d_gam.alloc(max_natoms);
-    m_impl->d_A.alloc(max_natoms * max_natoms);
+    // F10 (Claude Generated, Dec 2026): the count is formed in size_t. max_natoms * max_natoms in int
+    // overflowed for max_natoms > 46340 and alloc() returned without memory and without an error. Above that
+    // size d_A stays empty (as the overflow left it, so the periodic hybrid, which never reads d_A, still
+    // runs); the dense paths refuse an empty d_A (denseMatrixFits). Not compiled or run on this machine.
+    {
+        const size_t n2 = static_cast<size_t>(max_natoms) * static_cast<size_t>(max_natoms);
+        if (n2 <= static_cast<size_t>(std::numeric_limits<int>::max())) m_impl->d_A.alloc(n2);
+    }
     m_impl->d_info.alloc(1);
 
     // Pre-allocate d_rhs and h_result for up to MAX_NFRAG fragments.
@@ -693,6 +700,13 @@ void EEQSolverGPU::mixedSolveRefine(int N, int nrhs)
                                  cudaMemcpyDeviceToDevice, m_impl->stream), "copy x->d_rhs");
 }
 
+/// F10 (Claude Generated, Dec 2026): the dense matrix d_A exists and holds N x N doubles. False for N > 46340
+/// (d_A is not allocated, see the constructor); the dense entry points then return false (wrapper fallback).
+static bool denseMatrixFits(const EEQSolverGPUImpl& impl, int N)
+{
+    return !impl.d_A.empty() && static_cast<long long>(N) * N <= static_cast<long long>(impl.d_A.n);
+}
+
 bool EEQSolverGPU::solve(
     int natoms, int nfrag,
     const double* cx, const double* cy, const double* cz,
@@ -706,6 +720,7 @@ bool EEQSolverGPU::solve(
     double cutoff_sq,
     bool force_refactor)
 {
+    if (!denseMatrixFits(*m_impl, natoms)) return false;   // F10
     const int N = natoms;
     const int nrhs = nfrag + 1;  // b_atoms + nfrag constraint columns
 
@@ -867,6 +882,7 @@ bool EEQSolverGPU::solveWithDeviceRHS(
     double cutoff_sq,
     bool force_refactor)
 {
+    if (!denseMatrixFits(*m_impl, natoms)) return false;   // F10
     const int N = natoms;
     const int nrhs = nfrag + 1;
 
@@ -1008,6 +1024,7 @@ bool EEQSolverGPU::solveAndComputeCharges(
     double* out_charges,
     double cutoff_sq)
 {
+    if (!denseMatrixFits(*m_impl, natoms)) return false;   // F10
     const int N = natoms;
     const int nrhs = nfrag + 1;
 
@@ -1153,6 +1170,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchur(
     double cutoff_sq,
     bool force_refactor)
 {
+    if (!denseMatrixFits(*m_impl, natoms)) return false;   // F10
     // Only nfrag == 1 supported; multi-fragment needs batched Cholesky (future work)
     if (nfrag != 1) return false;
 
@@ -1368,6 +1386,9 @@ bool EEQSolverGPU::isUsingLUFallback() const
     return m_impl->m_using_lu;
 }
 
+/// F8 (Claude Generated, Dec 2026): the dense residual check is ROCm-only; nothing is ever rejected here.
+bool EEQSolverGPU::consumeDenseResidualRejection() { return false; }
+
 int EEQSolverGPU::getLastCholInfo() const
 {
     return m_impl->m_last_chol_info;
@@ -1492,6 +1513,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurGeneral(
     double cutoff_sq,
     bool force_refactor)
 {
+    if (!denseMatrixFits(*m_impl, natoms)) return false;   // F10
     auto& impl = *m_impl;
     if (nfrag < 1) {
         CurcumaLogger::warn("EEQ WP7-A: nfrag < 1, aborting");
@@ -1943,6 +1965,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUPCG(
     int    block_jacobi_max_frag_atoms,
     int    block_jacobi_max_nfrag)
 {
+    if (!denseMatrixFits(*m_impl, natoms)) return false;   // F10
     auto& impl = *m_impl;
     if (nfrag < 1) return false;
     if (!impl.m_frag_topo_valid) return false;
@@ -3132,7 +3155,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
             // a host build of the local inverse cost ~70 ms per rebuild on polymer_2x.
             impl.m_li_valid = false;
             try {
-                impl.d_A.ensure(N * N);
+                impl.d_A.ensure(static_cast<size_t>(N) * N);   // F10: throws above INT_MAX elements (caught below)
                 const int n_lower = N * (N + 1) / 2;
                 k_eeq_build_matrix<<<(n_lower + 255) / 256, 256, 0, impl.stream>>>(
                     N, cx, cy, cz, d_alpha_corrected, d_gam_corrected, impl.d_A.ptr, cutoff_sq);

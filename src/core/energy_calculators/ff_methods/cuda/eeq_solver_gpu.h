@@ -217,6 +217,11 @@ public:
     /// the most recent Cholesky attempt failed. 0 if Cholesky succeeded.
     int getLastCholInfo() const;
 
+    /// F8 (Claude Generated, Dec 2026): true once after a dense solve failed the FP64 residual check
+    /// |b - A q|/|b| (ROCm, CURCUMA_ROCM_EEQ_DENSE_CHECK); clears the flag. The wrapper then takes the CPU EEQ
+    /// for this step. CUDA has no such check and always returns false.
+    bool consumeDenseResidualRejection();
+
     /**
      * @brief WP7-A: General Schur for nfrag > 1 (May 2026), full GPU-resident path.
      *
