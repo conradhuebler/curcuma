@@ -102,7 +102,6 @@ Each item was a real defect; evidence in [docs/KNOWN_ISSUES_ARCHIVE.md](../../..
 - A shared CN utility exists (`cn_calculator.h`); `D3ParameterGenerator` and `EEQSolver` still have their own CN routines.
 
 ## Open items
-
 - Not implemented relative to the reference (notes of Apr 2026, not re-checked): hyperconjugation torsion modulation, metal-specific C6.
 - EEQ on GPU: FMM matrix-vector product (O(N log N)) is open; ROCm runs the device projected PCG (Jacobi or `localinv`, built on the device), many-fragment systems use the exact CPU EEQ only when it stalls or `eeq_rocm_cpu_fragment_threshold` is given explicitly.
 - ROCm GFN-FF correctness gaps and GFN-FF open items: root `CLAUDE.md` "Open Items", [docs/MULTI_GPU_GAPS.md](../../../../docs/MULTI_GPU_GAPS.md), [docs/REV_GFNFF_TODO.md](../../../../docs/REV_GFNFF_TODO.md).

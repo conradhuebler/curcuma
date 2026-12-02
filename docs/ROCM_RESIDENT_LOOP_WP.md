@@ -271,7 +271,7 @@ Notes per package are appended below by whoever works on it (what was tested, wh
 - Switches: the generic `-scf_pseudo_diag`, `-scf_pseudo_diag_max_dq` (0.3), `-scf_pseudo_diag_max_steps` (12),
   `-scf_pseudo_diag_fp64` (false), read in `xtb_hip_method.cpp` and passed to `XtbHipContext::setPseudoDiagonalisation`.
   **ROCm default: on** (`kRocmPseudoDiagDefault = true`, `xtb_hip_method.cpp`; it was off from Oct 24 to Nov 25, 2026;
-  `-scf_pseudo_diag_fp64` stays false), see the acceptance below. Verbosity 2 names the path and prints the counts of the last resident SCF (`steps taken`, `rejected
+  `-scf_pseudo_diag_fp64` was false then, true since Nov 30, 2026), see the acceptance below. Verbosity 2 names the path and prints the counts of the last resident SCF (`steps taken`, `rejected
   by the gate`). Trace `CURCUMA_PSEUDO_TRACE=1`, fault injection `CURCUMA_ROCM_FAIL_PSEUDO=begin|step`.
 - Context (`rocm/xtb_hip_context.hip`): kernels `k_pseudo_coldot`, `k_pseudo_gap`, `k_pseudo_theta`, `k_pseudo_gram_diag`
   (block trees, no warp-size assumption), `pseudo_blas` overloads, `Impl::pseudoRotateOrthonormalise`, `pseudoDiagStep`
