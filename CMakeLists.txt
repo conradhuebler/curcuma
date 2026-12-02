@@ -1440,6 +1440,7 @@ if(USE_ROCM)
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_hostloop_impl.hiph
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_ozaki.hiph
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_ozaki_impl.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h
         ${PROJECT_SOURCE_DIR}/src/core/curcuma_logger.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/parameters/xtb_params_extra.hpp)
     set(_hip_ctx_obj ${CMAKE_CURRENT_BINARY_DIR}/xtb_hip_context.hip.o)
@@ -1469,6 +1470,7 @@ if(USE_ROCM)
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/gfnff_soa_hip.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/gfnff_kernels_hip.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/gpu_utils_hip.h
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/gfnff_parameters.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/ff_terms.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/gfnff_par.h

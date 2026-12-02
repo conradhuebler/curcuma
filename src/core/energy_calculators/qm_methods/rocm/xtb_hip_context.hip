@@ -28,6 +28,7 @@
 #include "xtb_hip_integrals.hiph"                 // CN/overlap/H0/gamma device helpers
 #include "../parameters/xtb_params_extra.hpp"     // covalent_rad_d3_au / pauling_en / atomic_rad_au
 #include "src/core/curcuma_logger.h"               // FP64 GEMM emulation notices (xtb_hip_ozaki.hiph)
+#include "rocm_solver_guard.h"                     // Claude Generated (Dec 2, 2026): CURCUMA_ROCM_STREAM_SYNC / _SOLVER_LOCK
 #ifdef HAVE_HIPBLASLT
 #include <hipblaslt/hipblaslt.h>                   // int8 GEMMs of the FP64 GEMM emulation (Claude Generated, Dec 1, 2026)
 #endif
@@ -39,6 +40,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>     // CURCUMA_ROCM_EIG_CHECK statistics (Claude Generated, Dec 2, 2026)
 #include <climits>
 #include <map>       // A7 screened storage (xtb_hip_sparse_impl.hiph)
 #include <thread>    // A7 screened storage (xtb_hip_sparse_impl.hiph)
@@ -2970,7 +2972,73 @@ struct XtbHipContext::Impl {
         return mode;
     }
 
+    // Claude Generated (Dec 2, 2026, P3 S6/S7): CURCUMA_ROCM_EIG_CHECK=1 is a diagnostic residual check of the
+    // sygvd/ssygvd eigensolve (the default branch only): r = max_ij |(F C)_ij - eps_j (S C)_ij| / max(1, max|F|)
+    // after every call, binned per process and printed to stderr at exit (counts above 1e-12 ... 1e-2). It adds two
+    // dsymm and a download per call; F is copied before the solve, so the SCF result is unchanged.
+    static bool eigCheckOn() {
+        static const bool on = [] { const char* e = std::getenv("CURCUMA_ROCM_EIG_CHECK"); return e && e[0] == '1'; }();
+        return on;
+    }
+    struct EigCheckStats {
+        std::mutex m; long calls[2] = { 0, 0 }; long bin[2][6] = {}; double maxr[2] = { 0, 0 };
+        ~EigCheckStats() {
+            for (int k = 0; k < 2; ++k)
+                if (calls[k])
+                    std::fprintf(stderr, "ROCm eig check %s: calls %ld max %.3e above 1e-12/1e-10/1e-8/1e-6/1e-4/1e-2: %ld %ld %ld %ld %ld %ld\n",
+                                 k ? "fp32 ssygvd" : "fp64 sygvd", calls[k], maxr[k], bin[k][0], bin[k][1], bin[k][2], bin[k][3],
+                                 bin[k][4], bin[k][5]);
+        }
+    };
+    static EigCheckStats& eigStats() { static EigCheckStats st; return st; }
+    double* dEigChkF = nullptr; double* dEigChkT = nullptr; int eig_chk_n = 0; bool eig_chk_armed = false;
+    void eigCheckSave(int n) {
+        eig_chk_armed = false;
+        if (!eigCheckOn()) return;
+        const size_t nn = static_cast<size_t>(n) * n;
+        if (eig_chk_n != n) {
+            if (dEigChkF) (void)hipFree(dEigChkF);
+            if (dEigChkT) (void)hipFree(dEigChkT);
+            dEigChkF = dEigChkT = nullptr; eig_chk_n = 0;
+            if (hipMalloc(&dEigChkF, nn * sizeof(double)) != hipSuccess || hipMalloc(&dEigChkT, 2 * nn * sizeof(double)) != hipSuccess) {
+                (void)hipGetLastError(); return;
+            }
+            eig_chk_n = n;
+        }
+        if (hipMemcpyAsync(dEigChkF, dF, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) == hipSuccess) eig_chk_armed = true;
+    }
+    void eigCheckEval(int n, int kind) {
+        if (!eig_chk_armed) return;
+        eig_chk_armed = false;
+        const size_t nn = static_cast<size_t>(n) * n;
+        const double one = 1.0, zero = 0.0;
+        double* T1 = dEigChkT; double* T2 = dEigChkT + nn;
+        if (rocblas_dsymm(handle, rocblas_side_left, rocblas_fill_lower, n, n, &one, dEigChkF, n, dF, n, &zero, T1, n) != rocblas_status_success
+            || rocblas_dsymm(handle, rocblas_side_left, rocblas_fill_lower, n, n, &one, dS0, n, dF, n, &zero, T2, n) != rocblas_status_success)
+            return;
+        std::vector<double> h(2 * nn), f(nn), e(n);
+        if (hipMemcpyAsync(h.data(), dEigChkT, 2 * nn * sizeof(double), hipMemcpyDeviceToHost, stream) != hipSuccess
+            || hipMemcpyAsync(f.data(), dEigChkF, nn * sizeof(double), hipMemcpyDeviceToHost, stream) != hipSuccess
+            || hipMemcpyAsync(e.data(), dEps, n * sizeof(double), hipMemcpyDeviceToHost, stream) != hipSuccess
+            || hipStreamSynchronize(stream) != hipSuccess) return;
+        double sc = 1.0, r = 0.0;
+        for (int j = 0; j < n; ++j) for (int i = j; i < n; ++i) sc = std::max(sc, std::fabs(f[i + static_cast<size_t>(j) * n]));
+        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {
+            const size_t ij = i + static_cast<size_t>(j) * n;
+            r = std::max(r, std::fabs(h[ij] - e[j] * h[nn + ij]));
+        }
+        r /= sc;
+        EigCheckStats& st = eigStats();
+        std::lock_guard<std::mutex> g(st.m);
+        ++st.calls[kind]; st.maxr[kind] = std::max(st.maxr[kind], r);
+        const double lim[6] = { 1e-12, 1e-10, 1e-8, 1e-6, 1e-4, 1e-2 };
+        for (int b = 0; b < 6; ++b) if (r > lim[b]) ++st.bin[kind][b];
+    }
+
     void freeCholCache() {
+        if (dEigChkF) (void)hipFree(dEigChkF);   // CURCUMA_ROCM_EIG_CHECK buffers (Claude Generated, Dec 2, 2026)
+        if (dEigChkT) (void)hipFree(dEigChkT);
+        dEigChkF = dEigChkT = nullptr; eig_chk_n = 0;
         if (dChk) (void)hipFree(dChk);
         dChk = nullptr; chk_n = 0; chol_chk_ver = 0;
         if (dLc) (void)hipFree(dLc);
@@ -3031,6 +3099,7 @@ struct XtbHipContext::Impl {
     bool factorDLc(int n) {
         const size_t nn = static_cast<size_t>(n) * n;
         if (hipMemcpyAsync(dLc, dS0, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess) return false;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (rocsolver_dpotrf(handle, rocblas_fill_lower, n, dLc, n, dInfo) != rocblas_status_success) return false;
         if (hipStreamSynchronize(stream) != hipSuccess) return false;
         rocblas_int info = 0;
@@ -3069,6 +3138,7 @@ struct XtbHipContext::Impl {
         }
         rocblas_int info = 0;
         if (hipMemcpyAsync(dLc, dS0, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess) return nullptr;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (rocsolver_dpotrf(handle, rocblas_fill_lower, n, dLc, n, dInfo) != rocblas_status_success) return nullptr;
         if (hipStreamSynchronize(stream) != hipSuccess) return nullptr;
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return nullptr;
@@ -3133,6 +3203,7 @@ struct XtbHipContext::Impl {
         }
         for (int attempt = 0;; ++attempt) {   // Linv = trtri(L), probed by L (Linv v) = v; one recompute
             if (hipMemcpyAsync(dLinv, L, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess) return nullptr;
+            curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
             if (rocsolver_dtrtri(handle, rocblas_fill_lower, rocblas_diagonal_non_unit, n, dLinv, n, dInfo)
                 != rocblas_status_success) {
                 linv_bad_ver = s_version; fallback_events |= XtbHipContext::kFallbackLinvTrtri; return nullptr;
@@ -3184,7 +3255,9 @@ struct XtbHipContext::Impl {
      */
     bool eigensolveFp64(int n) {
         c_exact = true;   // WP7: dF is overwritten by exact eigenvectors (or the step fails)
+        eig_chk_armed = false;   // CURCUMA_ROCM_EIG_CHECK: armed only by this call
         const size_t nn = static_cast<size_t>(n) * n;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         const double* Li = linvFp64(n);
         const double* L = Li ? nullptr : cholFp64(n);
         if (Li) {
@@ -3213,17 +3286,21 @@ struct XtbHipContext::Impl {
             if (rocblas_dtrsm(handle, rocblas_side_left, rocblas_fill_lower, rocblas_operation_transpose,
                               rocblas_diagonal_non_unit, n, n, &one, Lw, n, dF, n) != rocblas_status_success) return false;
         } else {
+            eigCheckSave(n);   // CURCUMA_ROCM_EIG_CHECK (diagnostic, Claude Generated, Dec 2, 2026)
             if (hipMemcpyAsync(dS, dS0, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess) return false;
             if (hipStreamSynchronize(stream) != hipSuccess) return false;
             // F C = S C eps on the device; dF <- eigenvectors (ascending), dS destroyed.
             if (rocsolver_dsygvd(handle, rocblas_eform_ax, rocblas_evect_original, rocblas_fill_lower,
                                  n, dF, n, dS, n, dEps, dE, dInfo) != rocblas_status_success) return false;
         }
-        if (hipDeviceSynchronize() != hipSuccess) return false;
+        // Claude Generated (Dec 2, 2026, P3 S6/S7): stream or device wait (CURCUMA_ROCM_STREAM_SYNC)
+        if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;
         rocblas_int info = 0;
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;
         profMark(Li ? "eig FP64: explicit Linv (trmm+syevd+trmm)" : L ? "eig FP64: cached factor (sygst+syevd+trsm)"
                     : "eig FP64: sygvd");   // Claude Generated (Nov 30, 2026)
+        if (info == 0) eigCheckEval(n, 0);   // CURCUMA_ROCM_EIG_CHECK
+        else eig_chk_armed = false;
         return info == 0;
     }
 
@@ -3233,9 +3310,11 @@ struct XtbHipContext::Impl {
     // of the FP64 factor instead of ssygvd (which would refactor the FP32-rounded S).
     bool eigensolveFp32(int n) {
         c_exact = true;   // WP7: dF is overwritten by exact eigenvectors (or the step fails)
+        eig_chk_armed = false;   // CURCUMA_ROCM_EIG_CHECK: armed only by this call
         if (!ensureFp32(n)) return false;
         const size_t nn = static_cast<size_t>(n) * n;
         const int blk = 256; const int g = static_cast<int>((nn + blk - 1) / blk);
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         const float* Li32 = linvFp32(n);
         const float* L32 = Li32 ? nullptr : cholFp32(n);
         bool c_in_s32 = false;   // explicit-Linv path leaves C in dS32
@@ -3267,20 +3346,24 @@ struct XtbHipContext::Impl {
             if (rocblas_strsm(handle, rocblas_side_left, rocblas_fill_lower, rocblas_operation_transpose,
                               rocblas_diagonal_non_unit, n, n, &onef, Lw, n, dF32, n) != rocblas_status_success) return false;
         } else {
+            eigCheckSave(n);   // CURCUMA_ROCM_EIG_CHECK (diagnostic, Claude Generated, Dec 2, 2026)
             hipLaunchKernelGGL(k_d2f, dim3(g), dim3(blk), 0, stream, dS0, dS32, nn);   // S → FP32 (work)
             if (rocsolver_ssygvd(handle, rocblas_eform_ax, rocblas_evect_original, rocblas_fill_lower,
                                  n, dF32, n, dS32, n, dEps32, dE32, dInfo) != rocblas_status_success) return false;
         }
-        if (hipDeviceSynchronize() != hipSuccess) return false;
+        // Claude Generated (Dec 2, 2026, P3 S6/S7): stream or device wait (CURCUMA_ROCM_STREAM_SYNC)
+        if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;
         rocblas_int info = 0;
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;
-        if (info != 0) return false;
+        if (info != 0) { eig_chk_armed = false; return false; }
         const int gn = static_cast<int>((nn + blk - 1) / blk), gn1 = (n + blk - 1) / blk;
         hipLaunchKernelGGL(k_f2d, dim3(gn), dim3(blk), 0, stream, c_in_s32 ? dS32 : dF32, dF, nn);   // C → FP64 (dF)
         hipLaunchKernelGGL(k_f2d, dim3(gn1), dim3(blk), 0, stream, dEps32, dEps, n); // eps → FP64
         const bool synced = hipStreamSynchronize(stream) == hipSuccess;
         profMark(Li32 ? "eig FP32: explicit Linv (trmm+ssyevd+trmm)" : L32 ? "eig FP32: cached factor (ssygst+ssyevd+strsm)"
                       : "eig FP32: ssygvd");   // Claude Generated (Nov 30, 2026)
+        if (synced) eigCheckEval(n, 1);   // CURCUMA_ROCM_EIG_CHECK
+        else eig_chk_armed = false;
         return synced;
     }
 
@@ -3945,9 +4028,12 @@ struct XtbHipContext::Impl {
         if (hipMemcpyAsync(dLw, dS0, static_cast<size_t>(bnao) * bnao * sizeof(double),
                            hipMemcpyDeviceToDevice, stream) != hipSuccess) return false;
         if (hipStreamSynchronize(stream) != hipSuccess) return false;
-        if (rocsolver_dpotrf(handle, rocblas_fill_lower, bnao, dLw, bnao, dInfo) != rocblas_status_success) return false;
-        if (hipDeviceSynchronize() != hipSuccess) return false;
         rocblas_int info = 0;
+        {   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock, stream or device wait
+            curcuma_rocm::RocmSolverLock solver_lock(stream);
+            if (rocsolver_dpotrf(handle, rocblas_fill_lower, bnao, dLw, bnao, dInfo) != rocblas_status_success) return false;
+            if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;   // CURCUMA_ROCM_STREAM_SYNC
+        }
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;
         if (info != 0) return false;   // dS0/dH0 are now the device-built integrals (resident)
         if (!sp_on) dL_ver = s_version;   // dL = chol(dS0): reused by the cached-Cholesky solve
@@ -4580,6 +4666,7 @@ struct XtbHipContext::Impl {
         if (pb::syrk(handle, n, &one, Tb, &zero, M) != rocblas_status_success) return -1;
         hipLaunchKernelGGL(k_pseudo_gram_diag<R>, dim3(n), dim3(b), b * sizeof(double), stream, Tb, n, M);
         if (hipGetLastError() != hipSuccess) return -1;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (pb::potrf(handle, n, M, dInfo) != rocblas_status_success) return -1;
         rocblas_int info = 0;
         if (hipMemcpyAsync(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream) != hipSuccess
@@ -6036,6 +6123,7 @@ struct XtbHipContext::Impl {
         hipLaunchKernelGGL(k_d4eeq_build, grd, blk, 0, stream, N, dEeqXyz, dEeqAlp, dEeqGam, dEeqM);
         hipLaunchKernelGGL(k_d4eeq_rhs, dim3((m + 127) / 128), dim3(128), 0, stream, N, dEeqChi, dEeqCnf, dEeqCn, total_charge, dEeqRhs);
         if (hipGetLastError() != hipSuccess) return false;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (rocsolver_dgetrf(handle, m, m, dEeqM, m, dEeqIpiv, dInfo) != rocblas_status_success) return false;
         if (rocsolver_dgetrs(handle, rocblas_operation_none, m, 1, dEeqM, m, dEeqIpiv, dEeqRhs, m) != rocblas_status_success) return false;
         if (hipMemcpyAsync(dEeqQ, dEeqRhs, N * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess) return false;
@@ -6054,6 +6142,7 @@ struct XtbHipContext::Impl {
         if (hipMemcpy(dEeqDedq, dEdq, N * sizeof(double), hipMemcpyHostToDevice) != hipSuccess) return false;
         hipLaunchKernelGGL(k_d4eeq_adjoint_rhs, dim3((m + 127) / 128), dim3(128), 0, stream, N, dEeqDedq, dEeqAdjRhs);
         if (hipGetLastError() != hipSuccess) return false;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (rocsolver_dgetrs(handle, rocblas_operation_none, m, 1, dEeqM, m, dEeqIpiv, dEeqAdjRhs, m) != rocblas_status_success) return false;
         hipLaunchKernelGGL(k_d4eeq_u, dim3((N + 127) / 128), dim3(128), 0, stream, N, dEeqAdjRhs, dEeqCnf, dEeqCn, dEeqCnRaw, dEeqU);
         hipLaunchKernelGGL(k_d4eeq_response, dim3((N + 127) / 128), dim3(128), 0, stream, N, dEeqXyz, dEeqAlp, dEeqRcov, dEeqQ, dEeqAdjRhs, dEeqU, dEeqGrad);
@@ -6208,11 +6297,12 @@ bool XtbHipContext::solveGeneralized(const double* F, const double* S, int n,
     if (hipMemcpy(d.dF, F, nn * sizeof(double), hipMemcpyHostToDevice) != hipSuccess) return false;
     if (hipMemcpy(d.dS, S, nn * sizeof(double), hipMemcpyHostToDevice) != hipSuccess) return false;
 
+    curcuma_rocm::RocmSolverLock solver_lock(d.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
     const rocblas_status st = rocsolver_dsygvd(
         d.handle, rocblas_eform_ax, rocblas_evect_original, rocblas_fill_lower,
         n, d.dF, n, d.dS, n, d.dEps, d.dE, d.dInfo);
     if (st != rocblas_status_success) return false;
-    if (hipDeviceSynchronize() != hipSuccess) return false;
+    if (curcuma_rocm::rocmSolverSync(d.stream) != hipSuccess) return false;   // CURCUMA_ROCM_STREAM_SYNC
 
     rocblas_int info = 0;
     if (hipMemcpy(&info, d.dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;

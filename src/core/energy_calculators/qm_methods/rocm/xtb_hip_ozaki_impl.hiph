@@ -171,6 +171,7 @@ int pseudoRotateOrthonormaliseOz(int n, int no, const double* F, const double* L
     if (ozDsyrkUpperT(n, Tb, M) != rocblas_status_success) return -1;
     hipLaunchKernelGGL(k_pseudo_gram_diag<double>, dim3(n), dim3(b), b * sizeof(double), stream, Tb, n, M);
     if (hipGetLastError() != hipSuccess) return -1;
+    curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
     if (pb::potrf(handle, n, M, dInfo) != rocblas_status_success) return -1;
     rocblas_int info = 0;
     if (hipMemcpyAsync(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream) != hipSuccess

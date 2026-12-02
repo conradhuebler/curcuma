@@ -133,14 +133,17 @@ void GpuDevicePool::configure(const nlohmann::json& controller)
         CurcumaLogger::info(fmt::format("GPU batch pool: backend {}, devices [{}], {} worker(s) per device",
                                         m_backend, list, m_per_device));
     }
-    // Claude Generated (Nov 30, 2026): rocSOLVER on the tested ROCm card (gfx1200, ROCm 7.2.4) returns wrong
-    // dpotrf/dsygvd/ssygvd results now and then while another stream is busy, also from threads of ONE process
-    // (36000 calls each: 4 threads 33/30/99 wrong, one thread 0; docs/ROCM_RELIABILITY_2026-11-30.md).
+    // Claude Generated (Nov 30, 2026; updated Dec 2, 2026): rocSOLVER on the tested ROCm card (gfx1200, ROCm 7.2.4)
+    // returns wrong dpotrf/dsygvd/ssygvd results now and then while other streams run kernels, also threads of ONE
+    // process, and also when those kernels are rocBLAS GEMMs only (no second rocSOLVER call). Inside curcuma with
+    // 4 workers about 1 in 300 FP32 eigensolves failed a residual check, with CURCUMA_ROCM_SOLVER_LOCK=1 as well
+    // (docs/ROCM_RELIABILITY_2026-11-30.md, docs/ROCM_STREAM_SYNC_2026-12-02.md).
     if (m_backend == "rocm" && m_per_device > 1)
         CurcumaLogger::warn(fmt::format(
-            "ROCm: {} workers share one device; rocSOLVER can return wrong factors and eigenvectors while "
-            "several streams are busy (measured on gfx1200 with 4 threads: 1 in 360 to 1 in 1200 calls, errors up to 1e-3). "
-            "Use -gpu_workers_per_device 1 for results you rely on (docs/ROCM_RELIABILITY_2026-11-30.md).",
+            "ROCm: {} workers share one device; rocSOLVER can return wrong factors and eigenvectors while other "
+            "streams of the process run kernels (measured on gfx1200 with 4 workers: about 1 in 300 eigensolves, "
+            "also with CURCUMA_ROCM_SOLVER_LOCK=1); the SCF usually repairs this, but unconverged SCF runs were seen. "
+            "Use -gpu_workers_per_device 1 for results you rely on (docs/ROCM_STREAM_SYNC_2026-12-02.md).",
             m_per_device));
 }
 

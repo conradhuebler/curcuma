@@ -62,6 +62,7 @@ bool hlDensityComplement(int n, int ncol) {
     if (hl_sinv_ver != s_version) {
         if (hipMemcpyAsync(dHlSinv, dS0, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess
             || hipStreamSynchronize(stream) != hipSuccess) return false;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (rocsolver_dpotrf(handle, rocblas_fill_lower, n, dHlSinv, n, dInfo) != rocblas_status_success) return false;
         rocblas_int info = 1;
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess || info != 0) return false;

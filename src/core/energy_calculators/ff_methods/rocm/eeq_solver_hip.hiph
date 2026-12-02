@@ -26,6 +26,7 @@
 #include "eeq_solver_hip.h"
 #include <rocblas/rocblas.h>
 #include <rocsolver/rocsolver.h>
+#include "src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h"   // Claude Generated (Dec 2, 2026): CURCUMA_ROCM_SOLVER_LOCK
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -654,6 +655,7 @@ static int mixedFactorHip(EEQSolverHipImpl& impl, int N)
     impl.m_fp32_A_valid = false;   // d_A_f32 now holds the WP-B factor, not the PPCG matrix
 
     // rocSOLVER manages the spotrf workspace internally (no buffer-size query, unlike cuSOLVER).
+    curcuma_rocm::RocmSolverLock solver_lock(impl.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
     if (rocsolver_spotrf(impl.handle, rocblas_fill_lower, N, impl.d_A_f32.ptr, N,
                          impl.d_info.ptr) != rocblas_status_success)
         return -1;
@@ -675,6 +677,7 @@ static void mixedSolveRefineHip(EEQSolverHipImpl& impl, int N, int nrhs)
     if (impl.d_r_ref.n   < sz) impl.d_r_ref.alloc(sz);
 
     const int block = 256, grid = (sz + block - 1) / block;
+    curcuma_rocm::RocmSolverLock solver_lock(impl.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
 
     // Preserve the FP64 RHS B (d_rhs is overwritten with x at the end).
     hipMemcpyAsync(impl.d_b_ref.ptr, impl.d_rhs.ptr, sz * sizeof(double),
@@ -854,6 +857,7 @@ static bool eeqBuildFactorSolveDevice(
 
         if (!mixed_done) {
             impl.m_cached_factor_mixed = false;
+            curcuma_rocm::RocmSolverLock solver_lock(impl.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
             // Cholesky
             if (rocsolver_dpotrf(impl.handle, rocblas_fill_lower, N, impl.d_A.ptr, N,
                                  impl.d_info.ptr) != rocblas_status_success) return false;
@@ -919,6 +923,7 @@ static bool eeqBuildFactorSolveDevice(
     if (impl.m_cached_factor_mixed) {
         mixedSolveRefineHip(impl, N, nrhs);
     } else {
+        curcuma_rocm::RocmSolverLock solver_lock(impl.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         rocblas_status st = impl.m_using_lu
             ? rocsolver_dgetrs(impl.handle, rocblas_operation_none, N, nrhs,
                                impl.d_A.ptr, N, impl.d_lu_pivots.ptr, impl.d_rhs.ptr, N)
@@ -3029,6 +3034,7 @@ bool EEQSolverHip::solveWithDeviceRHSAndAugmentedSytrf(
     }
 
     // 2. Bunch-Kaufman LDL^T (U D U^T), upper triangle, as LAPACK dsytrf with uplo 'U'.
+    curcuma_rocm::RocmSolverLock solver_lock(impl.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
     if (rocsolver_dsytrf(impl.handle, rocblas_fill_upper, M, impl.d_aug_A.ptr, M, impl.d_aug_piv.ptr,
                          impl.d_info.ptr) != rocblas_status_success)
         return false;
