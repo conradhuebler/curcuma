@@ -635,3 +635,58 @@ Threads: 2x2x2 water, t = 1e-10, 1 / 4 / 8 threads: SCF iteration lines and -dum
 Supercells above 135 atoms; KS hybrids other than B3LYP and UHF/UKS on supercells (only the small-cell gates);
 densities from damping or level shifts (fallback on an indefinite
 P is implemented, never triggered in the tests); `-opt`/`-md` with the screening.
+
+## S2 faster packed tensor setup (2026-12-02, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+Packed path only (`buildSystemPacked`, used with `-qm.pbc_storage packed`, by `auto` for large cells and by
+`-qm.pbc_k_screen`); the dense path is unchanged. Profile hook: `CURCUMA_QM_PBC_PROFILE=1` at verbosity >= 2 prints
+the wall time of the setup phases and the thread-summed time of the parts of the block loop (timers only).
+
+### Profile before the change (3x3x3, HF/def2-SVP, packed, 16 threads)
+
+| phase (wall ms) | water 81 atoms | methane 135 atoms |
+|---|---|---|
+| (P\|Q) metric integrals | 3236 | 5826 |
+| metric Cholesky + L^-1 | 2617 | 5511 |
+| 3-index blocks | 79471 | 573370 |
+| setup total | 85685 | 586031 |
+
+| block loop part (thread-summed) | water | methane |
+|---|---|---|
+| reciprocal GEMM C += (w rp) ra^T + G=0 | 56.9 % | 53.9 % |
+| cartesian -> active and aux transform | 20.1 % | 21.6 % |
+| fit B = L^-1 J3 | 16.1 % | 18.1 % |
+| real-space (ij\|P) erfc | 4.8 % | 4.7 % |
+| pair Fourier transforms | 1.9 % | 1.5 % |
+| nuclear erfc, pair images, store | < 0.4 % | < 0.4 % |
+
+Per block (shell pair a >= b) the aux-sized matrices (ra: n_aux,cart x 2 n_G, L^-1) were streamed for a few rows each.
+
+### Change
+
+- Reciprocal part and G = 0 term directly in the fitted aux basis: A_rec = L^-1 Qa^T ra and f_0 = L^-1 Qa^T q once,
+  then B_rec = A_rec (T rp_w)^T and B_0 = -g0 f_0 (T s)^T, T the cartesian -> active transform of the pair.
+- Real-space part: J3 = Qa^T (T C)^T per aux shell (block diagonal Qa), fit with L^-1 as a lower-triangular factor.
+- The blocks of one shell row are collected in batches of 512 active pair columns; per batch two GEMMs
+  (B = A_rec RP^T + L^-1 J3 - g0 f_0 s^T). The batch layout depends only on the basis, not on the thread count.
+- (P|Q) GEMM, L^-1 (triangular solve) and A_rec in fixed 128-column chunks on the OpenMP threads.
+- A first version (fitted reciprocal part per block, real-space aux columns gathered per block) was slower (water setup
+  313 s) and was replaced; an Ewald-omega scan was not completed (rebuilt binary during the scan) and not used.
+
+### Result (energy + gradient, `-qm.pbc_k_screen 1e-10`, 16 threads, no foreign load, `timeout`, MemoryMax 48G)
+
+| | water old (0bef66b8) | water new | methane old | methane new |
+|---|---|---|---|---|
+| setup | 83.4 s | 12.7 s | 584.2 s | 68.6 s |
+| run wall | 257.3 s | 186.3 s | 1269.6 s | 751.5 s |
+| peak RSS | 11.36 GB | 11.76 GB | 28.48 GB | 28.58 GB |
+| dE new - old | | -1.8e-12 Eh | | 4.5e-13 Eh |
+| max dgradient | | 6.3e-11 Eh/A | | 3.2e-11 Eh/A |
+
+Setup 6.6x (water) and 8.5x (methane) faster. New profile: water blocks 8.9 s, metric 2.3 s (Cholesky, sequential),
+(P|Q) 0.65 s; inside the blocks real-space erfc 36 %, reciprocal GEMM 35 %, pair Fourier transforms 15 %, fit 6 %,
+store 5 % (methane: store 19 %). The gradient (153 s water, 630 s methane) now dominates a run with forces; it was not
+changed. Peak memory +0.4 GB (water: batch buffers, A_rec n_aux x 2 n_G).
+
+Gates and the no-cell md5 gate: see the changelog line; not tested: cartesian d, f/g shells and the eigen-fallback
+metric (general GEMM instead of the triangular one) in the new packed setup; systems above 135 atoms.
