@@ -43,6 +43,7 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <functional>
 #include <cstdio>
 #include <map>
 
@@ -294,6 +295,47 @@ void distDist(Kernel k, double omega, const Dist& db, const Dist& dk, const doub
             if (x == 0.0) continue;
             const double* m = &w.M[(size_t)ib * dk.nc];
             for (int ck = 0; ck < dk.nc; ++ck) out[(size_t)cb * dk.nc + ck] += x * m[ck];
+        }
+    }
+}
+
+/// G2 (Claude Generated, Dec 2026): sum_ck gw_r[ck] (db_{r,d} | kernel | dk_ck) for every pair row r (nrow rows of six
+/// derivative components d, db.nc = 6 nrow) without forming the full block: v_r[ib] = sum_ck M[ib][ck] gw_r[ck] first.
+/// gw(r) points to the aux weights of row r (dk.nc entries); sAB[r * 6 + d] receives the sums.
+void distDistContract(Kernel k, double omega, const Dist& db, const Dist& dk, const double Tk[3], int nrow,
+                      const std::function<const double*(int)>& gw, double* sAB, KWork& w)
+{
+    const double PQ[3] = { db.P[0] - dk.P[0] - Tk[0], db.P[1] - dk.P[1] - Tk[1], db.P[2] - dk.P[2] - Tk[2] };
+    const int L = db.L + dk.L;
+    std::vector<double> R;
+    kernelTable(k, omega, db.p, dk.p, PQ, L, w, R);
+    const auto& sb = simplex(db.L).tuv;
+    const auto& sk = simplex(dk.L).tuv;
+    const int nb = (int)sb.size(), nk = (int)sk.size();
+    w.M.assign((size_t)nb * dk.nc, 0.0);
+    for (int ib = 0; ib < nb; ++ib) {
+        const auto& eb = sb[ib];
+        for (int ik = 0; ik < nk; ++ik) {
+            const auto& ek = sk[ik];
+            const double r = ((ek[0] + ek[1] + ek[2]) & 1 ? -1.0 : 1.0) * R[cube(L, eb[0] + ek[0], eb[1] + ek[1], eb[2] + ek[2])];
+            if (r == 0.0) continue;
+            for (int ck = 0; ck < dk.nc; ++ck) w.M[(size_t)ib * dk.nc + ck] += r * dk.h[(size_t)ck * nk + ik];
+        }
+    }
+    std::vector<double> v(nb);
+    for (int r = 0; r < nrow; ++r) {
+        const double* g = gw(r);
+        for (int ib = 0; ib < nb; ++ib) {
+            const double* m = &w.M[(size_t)ib * dk.nc];
+            double t = 0.0;
+            for (int ck = 0; ck < dk.nc; ++ck) t += m[ck] * g[ck];
+            v[ib] = t;
+        }
+        for (int d = 0; d < 6; ++d) {
+            const double* hb = &db.h[(size_t)(r * 6 + d) * nb];
+            double t = 0.0;
+            for (int ib = 0; ib < nb; ++ib) t += hb[ib] * v[ib];
+            sAB[r * 6 + d] += t;
         }
     }
 }
@@ -905,6 +947,19 @@ Matrix parallelProduct(const Matrix& A, const Matrix& B, int threads)
     for (Eigen::Index k = 0; k < nb; ++k) {
         const Eigen::Index c0 = k * 128, nc = std::min<Eigen::Index>(128, B.cols() - c0);
         C.middleCols(c0, nc).noalias() = A * B.middleCols(c0, nc);
+    }
+    return C;
+}
+
+/// G2 (Claude Generated, Dec 2026): C = A * B^T, the rows of B (columns of C) in fixed chunks of 128 on OpenMP threads.
+Matrix parallelProductT(const Matrix& A, const Matrix& B, int threads)
+{
+    Matrix C(A.rows(), B.rows());
+    const Eigen::Index nb = (B.rows() + 127) / 128;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::max(1, threads))
+    for (Eigen::Index k = 0; k < nb; ++k) {
+        const Eigen::Index c0 = k * 128, nc = std::min<Eigen::Index>(128, B.rows() - c0);
+        C.middleCols(c0, nc).noalias() = A * B.middleRows(c0, nc).transpose();
     }
     return C;
 }
@@ -1782,7 +1837,7 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
             dw(p) = (pk && i != j) ? 2.0 * Dact(i, j) : Dact(i, j);
             fw(p) = (pk && i != j) ? 2.0 : 1.0;
         }
-    Matrix Cfit = sys.fit.transpose() * sys.B;                          // C^P = (P|Q)^-1 (Q|.)
+    Matrix Cfit = parallelProduct(Matrix(sys.fit.transpose()), sys.B, threads);  // C^P = (P|Q)^-1 (Q|.); G2: threaded
     const Eigen::VectorXd cP = sys.fit.transpose() * (sys.B * dw);      // c = (P|Q)^-1 (P|D)
     Matrix Zk(naux, ncol);                                              // Z^P = X(C^P)
     Matrix Mm;
@@ -1793,7 +1848,7 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
             unpack(Cfit.row(P).data(), CP);
             pack(Xop(CP), Zk.row(P).data());
         }
-        Mm = 0.5 * cP * cP.transpose() - (0.5 * kx) * (Cfit * fw.asDiagonal()) * Zk.transpose();
+        Mm = 0.5 * cP * cP.transpose() - (0.5 * kx) * parallelProductT(Matrix(Cfit * fw.asDiagonal()), Zk, threads);
         Mm = 0.5 * (Mm + Matrix(Mm.transpose()));
         Cfit.resize(0, 0);
         Zk = cP * dval.transpose() - kx * Zk;                           // Gamma_P, in place of Z
@@ -1817,7 +1872,7 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
             pack(X, Zk.row(P).data());
         }
         Cfit.resize(0, 0);
-        Mm = 0.5 * cP * cP.transpose() - (0.5 * kx) * Wm * Wm.transpose();
+        Mm = 0.5 * cP * cP.transpose() - (0.5 * kx) * parallelProductT(Wm, Wm, threads);
         Mm = 0.5 * (Mm + Matrix(Mm.transpose()));
         Zk *= -kx;                                                      // Gamma_P = c_P D - kx Z^P, in place
         Zk.noalias() += cP * dval.transpose();
@@ -1826,7 +1881,7 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     const double t_dens = msSince(t0);  // S1: densities, Gamma and M (the exchange-type contractions)
 
     // ---- 2. aux side: Gamma with cartesian aux index, M, and the G = 0 / S' weights ----
-    const Matrix GamC = sys.Qaux * Zk;            // nac x ncol (active orbital pairs)
+    const Matrix GamC = parallelProduct(sys.Qaux, Zk, threads);  // nac x ncol (active orbital pairs); G2: threaded
     Zk.resize(0, 0);
     const Matrix Mc = sys.Qaux * Mm * sys.Qaux.transpose();
     const Matrix Dc = Qo * Dact * Qo.transpose();
@@ -1855,11 +1910,29 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     // Gamma rows of home shell a: Ga((ca) * nc + j, Pc) = [Q Gamma^Pc Q^T]_(oo[a]+ca, j)
     std::vector<int> act0, actn;
     if (!activeShellRanges(osh, oo, Qo, act0, actn, why)) return false;
-    auto gammaRows = [&](int a, Matrix& Ga) {
-        const int nA = (int)osh[a].lmn.size();
-        Ga = Matrix::Zero((Eigen::Index)nA * nc, nac);
-        const Matrix Qa_ = Qo.block(oo[a], act0[a], nA, actn[a]);
+    // G2 (Dec 2026): only the rows (i in a, j in a partner shell b) are built; jpos maps a cartesian j to its compact
+    // index (-1 = no partner), nj the number of partner functions. A shell b is a partner when (a, b) has a lattice
+    // image within the overlap reach (the same test as the pair loop below), so the dropped rows are exactly zero.
+    auto partnerRows = [&](int a, std::vector<int>& bl, std::vector<int>& jpos) {
+        bl.clear();
+        jpos.assign(nc, -1);
+        int nj = 0;
+        const qmri::Shell& A = osh[a];
         for (int b = 0; b < nsh; ++b) {
+            const qmri::Shell& B = osh[b];
+            const double amn = minExp(A), bmn = minExp(B), mu = amn * bmn / (amn + bmn);
+            const double Dab[3] = { A.x - B.x, A.y - B.y, A.z - B.z };
+            if (images(cell, Dab, std::sqrt((lnp + 8.0) / mu)).empty()) continue;
+            bl.push_back(b);
+            for (int cb = 0; cb < (int)B.lmn.size(); ++cb) jpos[oo[b] + cb] = nj++;
+        }
+        return nj;
+    };
+    auto gammaRows = [&](int a, const std::vector<int>& bl, const std::vector<int>& jpos, int nj, Matrix& Ga) {
+        const int nA = (int)osh[a].lmn.size();
+        Ga = Matrix::Zero((Eigen::Index)nA * nj, nac);
+        const Matrix Qa_ = Qo.block(oo[a], act0[a], nA, actn[a]);
+        for (int b : bl) {
             const int nB = (int)osh[b].lmn.size(), ma = actn[a], mb = actn[b];
             const Matrix Qb_ = Qo.block(oo[b], act0[b], nB, mb);
             Matrix g(ma, mb);
@@ -1872,7 +1945,7 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
                     }
                 const Matrix gc = Qa_ * g * Qb_.transpose();
                 for (int ca = 0; ca < nA; ++ca)
-                    for (int cb = 0; cb < nB; ++cb) Ga((Eigen::Index)ca * nc + oo[b] + cb, P) = gc(ca, cb);
+                    for (int cb = 0; cb < nB; ++cb) Ga((Eigen::Index)ca * nj + jpos[oo[b] + cb], P) = gc(ca, cb);
             }
         }
     };
@@ -1904,7 +1977,12 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
 
     // ---- 4. per home shell a: pair images (built here, not stored), S/T', real space, reciprocal space ----
     std::vector<Matrix> gloc(nsh, Matrix::Zero(natoms, 3));
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+    // G2 profile (Claude Generated, Dec 2026): thread-summed ms of the parts, printed with CURCUMA_QM_PBC_PROFILE=1
+    using GClock = std::chrono::steady_clock;
+    auto gsince = [](GClock::time_point t) { return std::chrono::duration<double, std::milli>(GClock::now() - t).count(); };
+    double q_gamma = 0, q_fp = 0, q_st = 0, q_pairs = 0, q_real = 0, q_nuc = 0, q_ft = 0, q_rphase = 0, q_2c = 0, q_2crec = 0;
+    const double t_pre4 = msSince(t0);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) reduction(+ : q_gamma, q_fp, q_st, q_pairs, q_real, q_nuc, q_ft, q_rphase)
     for (int a = 0; a < nsh; ++a) {
         KWork kw;
         std::vector<double> buf, re, im;
@@ -1912,12 +1990,19 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
         const qmri::Shell& A = osh[a];
         const int nA = (int)A.lmn.size(), atA = A.atom;
         Matrix Ga;
-        gammaRows(a, Ga);
+        auto tq = GClock::now();
+        std::vector<int> bl, jpos;
+        const int nj = partnerRows(a, bl, jpos);
+        gammaRows(a, bl, jpos, nj, Ga);
+        q_gamma += gsince(tq);
+        tq = GClock::now();
         Matrix Fp = Ga * ra;  // field on the pairs (i in a, j): sum_P Gamma rho_P - D rho_N
         for (int ca = 0; ca < nA; ++ca)
-            for (int j = 0; j < nc; ++j) Fp.row((Eigen::Index)ca * nc + j) -= Dc(oo[a] + ca, j) * rn;
-        Matrix rp = Matrix::Zero((Eigen::Index)nA * nc, 2 * ng);
-        for (int b = 0; b < nsh; ++b) {
+            for (int j = 0; j < nc; ++j)
+                if (jpos[j] >= 0) Fp.row((Eigen::Index)ca * nj + jpos[j]) -= Dc(oo[a] + ca, j) * rn;
+        q_fp += gsince(tq);
+        Matrix rp = Matrix::Zero((Eigen::Index)nA * nj, 2 * ng);
+        for (int b : bl) {
             const qmri::Shell& B = osh[b];
             const int nB = (int)B.lmn.size(), atB = B.atom;
             const double amn = minExp(A), bmn = minExp(B), mu = amn * bmn / (amn + bmn);
@@ -1925,7 +2010,10 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
             const double Dab[3] = { A.x - B.x, A.y - B.y, A.z - B.z };
             for (const auto& T : images(cell, Dab, Rp)) {
                 double gA[3] = { 0, 0, 0 };
+                tq = GClock::now();
                 overlapKineticDeriv(A, B, T.data(), oo[a], oo[b], thr, Ws, Dc, gA);
+                q_st += gsince(tq);
+                tq = GClock::now();
                 for (int k = 0; k < 3; ++k) {
                     g(atA, k) += gA[k];
                     g(atB, k) -= gA[k];
@@ -1945,6 +2033,8 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
                 sp.half = std::sqrt(h2);
                 sp.pmin = 1e300;
                 for (const Dist& d : sp.d) sp.pmin = std::min(sp.pmin, d.p);
+                q_pairs += gsince(tq);
+                tq = GClock::now();
                 // real space: 3-centre (aux centre = minus the orbital centres) and nuclear attraction
                 for (int c = 0; c < nash; ++c) {
                     const double aw = 1.0 / (1.0 / sp.pmin + 1.0 / amin[c] + w2inv);
@@ -1954,29 +2044,27 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
                     if (imgs.empty()) continue;
                     const int ncc = (int)aux[c].lmn.size();
                     double sA[3] = { 0, 0, 0 }, sB[3] = { 0, 0, 0 };
+                    (void)ncc;
+                    buf.assign((size_t)nA * nB * 6, 0.0);
+                    const std::function<const double*(int)> gwRow = [&](int r) {
+                        return &Ga((Eigen::Index)(r / nB) * nj + jpos[oo[b] + r % nB], ao[c]);
+                    };
                     for (const auto& Tk : imgs)
                         for (const Dist& x : sp.dd)
-                            for (const Dist& y : adist[c]) {
-                                buf.assign((size_t)x.nc * y.nc, 0.0);
-                                distDist(Kernel::Erfc, w, x, y, Tk.data(), buf.data(), kw);
-                                for (int ca = 0; ca < nA; ++ca)
-                                    for (int cb = 0; cb < nB; ++cb) {
-                                        const double* gw = &Ga((Eigen::Index)ca * nc + oo[b] + cb, ao[c]);
-                                        for (int d6 = 0; d6 < 6; ++d6) {
-                                            const double* v = &buf[(size_t)((ca * nB + cb) * 6 + d6) * y.nc];
-                                            double s3 = 0.0;
-                                            for (int cc = 0; cc < ncc; ++cc) s3 += gw[cc] * v[cc];
-                                            if (d6 < 3) sA[d6] += s3;
-                                            else sB[d6 - 3] += s3;
-                                        }
-                                    }
-                            }
+                            for (const Dist& y : adist[c]) distDistContract(Kernel::Erfc, w, x, y, Tk.data(), nA * nB, gwRow, buf.data(), kw);
+                    for (int r = 0; r < nA * nB; ++r)
+                        for (int d6 = 0; d6 < 6; ++d6) {
+                            if (d6 < 3) sA[d6] += buf[(size_t)r * 6 + d6];
+                            else sB[d6 - 3] += buf[(size_t)r * 6 + d6];
+                        }
                     for (int k = 0; k < 3; ++k) {
                         g(atA, k) += sA[k];
                         g(atB, k) += sB[k];
                         g(aux[c].atom, k) -= sA[k] + sB[k];
                     }
                 }
+                q_real += gsince(tq);
+                tq = GClock::now();
                 for (int C = 0; C < natoms; ++C) {
                     if (Z[C] == 0) continue;
                     const double aw = 1.0 / (1.0 / sp.pmin + w2inv);
@@ -2005,6 +2093,8 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
                         g(C, k) -= sA[k] + sB[k];
                     }
                 }
+                q_nuc += gsince(tq);
+                tq = GClock::now();
                 // reciprocal space: pair densities (for the aux / nuclear phases) and their derivatives
                 for (int gg = 0; gg < ng; ++gg) {
                     for (const Dist& x : sp.d) {
@@ -2013,7 +2103,7 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
                         distFT(x, Gv[gg].data(), re.data(), im.data(), 1);
                         for (int ca = 0; ca < nA; ++ca)
                             for (int cb = 0; cb < nB; ++cb) {
-                                const Eigen::Index r = (Eigen::Index)ca * nc + oo[b] + cb;
+                                const Eigen::Index r = (Eigen::Index)ca * nj + jpos[oo[b] + cb];
                                 rp(r, gg) += re[ca * nB + cb];
                                 rp(r, ng + gg) += im[ca * nB + cb];
                             }
@@ -2024,7 +2114,7 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
                         distFT(x, Gv[gg].data(), re.data(), im.data(), 1);
                         for (int ca = 0; ca < nA; ++ca)
                             for (int cb = 0; cb < nB; ++cb) {
-                                const Eigen::Index r = (Eigen::Index)ca * nc + oo[b] + cb;
+                                const Eigen::Index r = (Eigen::Index)ca * nj + jpos[oo[b] + cb];
                                 const double fr = Fp(r, gg), fi = Fp(r, ng + gg);
                                 for (int d6 = 0; d6 < 6; ++d6) {
                                     const int q = (ca * nB + cb) * 6 + d6;
@@ -2035,14 +2125,17 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
                             }
                     }
                 }
+                q_ft += gsince(tq);
             }
         }
         // aux phases: R_P = sum_(i in a, j) Gamma_ij,P rho_ij;  dE/dC = -sum_G w G (R_im rho_re - R_re rho_im)
+        tq = GClock::now();
         const Matrix R = Ga.transpose() * rp;  // nac x 2ng
         // nuclei: S_D = sum_(i in a, j) D_ij rho_ij;  dE/dR_A = Z_A sum_G w G (S_im n_re - S_re n_im)
-        Eigen::VectorXd dcv((Eigen::Index)nA * nc);
+        Eigen::VectorXd dcv((Eigen::Index)nA * nj);
         for (int ca = 0; ca < nA; ++ca)
-            for (int j = 0; j < nc; ++j) dcv((Eigen::Index)ca * nc + j) = Dc(oo[a] + ca, j);
+            for (int j = 0; j < nc; ++j)
+                if (jpos[j] >= 0) dcv((Eigen::Index)ca * nj + jpos[j]) = Dc(oo[a] + ca, j);
         const Eigen::VectorXd SD = rp.transpose() * dcv;
         for (int gg = 0; gg < ng; ++gg) {
             const auto& G = Gv[gg];
@@ -2057,7 +2150,9 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
                 for (int k = 0; k < 3; ++k) g(C, k) += fn * G[k];
             }
         }
+        q_rphase += gsince(tq);
     }
+    auto tq2 = GClock::now();
     // 2-centre real space: E_2 = -sum_PQ M_PQ (P|Q); slot-1 derivative to atom(P), minus it to atom(Q)
     std::vector<Matrix> gaux(nash, Matrix::Zero(natoms, 3));
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
@@ -2085,10 +2180,12 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
             }
         }
     }
+    q_2c = gsince(tq2);
+    tq2 = GClock::now();
     // 2-centre reciprocal: U_P = sum_Q M_PQ rho_Q;  dE/dC_a = -2 sum_{P in a} sum_G w G (rho_im U_re - rho_re U_im)
     Matrix grec = Matrix::Zero(natoms, 3);
     {
-        const Matrix U = Mc * ra;
+        const Matrix U = parallelProduct(Mc, ra, threads);
         for (int gg = 0; gg < ng; ++gg) {
             const auto& G = Gv[gg];
             for (int c = 0; c < nash; ++c)
@@ -2098,6 +2195,19 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
                     for (int k = 0; k < 3; ++k) grec(aux[c].atom, k) += f2 * G[k];
                 }
         }
+    }
+    q_2crec = gsince(tq2);
+    if (const char* pf = std::getenv("CURCUMA_QM_PBC_PROFILE"); pf && pf[0] == '1' && CurcumaLogger::get_verbosity() >= 2) {
+        const double tot = q_gamma + q_fp + q_st + q_pairs + q_real + q_nuc + q_ft + q_rphase;
+        auto pc = [&](double x) { return tot > 0 ? 100.0 * x / tot : 0.0; };
+        CurcumaLogger::info(fmt::format("QM periodic gradient profile: before the shell loop (densities, Gamma, M, tables) {:.0f} ms wall; "
+                                        "shell loop {:.0f} ms wall; 2-centre real {:.0f} ms, 2-centre reciprocal {:.0f} ms wall",
+                                        t_pre4, msSince(t0) - t_pre4 - q_2c - q_2crec, q_2c, q_2crec));
+        CurcumaLogger::info(fmt::format("QM periodic gradient shell loop (thread-summed ms, %): gamma rows {:.0f} ({:.1f}), field Ga ra {:.0f} ({:.1f}), "
+                                        "S/T' {:.0f} ({:.1f}), pair dists {:.0f} ({:.1f}), real-space 3c' {:.0f} ({:.1f}), nuclear' {:.0f} ({:.1f}), "
+                                        "pair FT + contraction {:.0f} ({:.1f}), aux/nuclear phases (Ga^T rp) {:.0f} ({:.1f})",
+                                        q_gamma, pc(q_gamma), q_fp, pc(q_fp), q_st, pc(q_st), q_pairs, pc(q_pairs), q_real, pc(q_real),
+                                        q_nuc, pc(q_nuc), q_ft, pc(q_ft), q_rphase, pc(q_rphase)));
     }
     const double t_real = msSince(t0);
     (void)t_real;
