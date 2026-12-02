@@ -560,3 +560,78 @@ cell of 10-15 A with Z = 4 is already near n = 2-3 of these model cells. The nex
 of large supercells (N_k^4), so screening the exchange (T1 "not tested") gives more per effort. k-points pay off for
 small dense cells (covalent solids, few atoms per cell), band structures and metals; if those become a goal,
 implement energy-only KRHF/KRKS for insulators first, with the supercell-equivalence gate.
+
+## S1 factorised, screened exchange for large supercells (2026-11-30, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+`-qm.pbc_k_screen <t>` (default 0 = off, the previous per-aux-function loop unchanged): `qmpbc::buildKFactorised`.
+
+- P = L L^T by a pivoted Cholesky decomposition (`qmpbc::pivotedCholesky`, stop at 1e-14 max P_ii, check
+  max|P - L L^T| <= 1e-10 max P_ii; an indefinite P falls back to the old loop with a warning). An SCF density has rank
+  n_occ (per spin), so K = sum_Q (B^Q L)(B^Q L)^T costs about 3 n^2 n_occ per aux function instead of 2 n^3.
+- Y(mu, Q, k) = sum_nu B^Q_{mu nu} L_{nu k} is built from the stored packed columns only (column compaction of T1) for
+  a chunk of aux functions (Y about 32 MB), then K += Y Y^T in fixed 64-row blocks (thread-count independent sums).
+- Screening with t: L entries below t are set to zero, a shell block (a, b) is skipped when max_Q|B_ab| max|L_b| < t
+  (`System::bmax`, computed once after the tensor build).
+- Gradient: the exchange contractions Z^P = X(C^P) use the same factorisation, W_s^P = L_s^T C^P L_s, and the exchange
+  part of M becomes Wm Wm^T (naux^2 sum r_s^2 instead of naux^2 n_col, no scaled copy of C); Gamma is formed in place.
+  No screening in the gradient (only the factorisation). The virial rebuilds with the same setting.
+- `-qm.pbc_k_screen > 0` selects the packed storage (with `-qm.pbc_storage dense` it is an error).
+
+### Accuracy (HF/def2-SVP, 16 threads, `systemd-run -p MemoryMax=48G`; raw logs in the session scratchpad `s1/camp`)
+
+Against the unscreened packed build of the same binary:
+
+| system | t | E (Eh) | dE (Eh) | max dgrad (Eh/A) | SCF iterations |
+|---|---|---|---|---|---|
+| 3x3x3 water (81 atoms) | 0 | -2050.9828778235 | | | 15 |
+| | 1e-12 | -2050.9828778235 | < 1e-10 | | 15 |
+| | 1e-10 | -2050.9828778235 | -4.5e-13 | 8.5e-11 | 15 |
+| | 1e-8 | -2050.9828778240 | -5e-10 | | 77 |
+| | 1e-6 | not converged (100) | | | |
+| | 1e-4 | -2050.9828667895 | 1.1e-5 (1.4e-7/atom) | | 17 |
+| 3x3x3 methane (135 atoms) | 0 | -1084.6155954430 | | | 13 |
+| | 1e-10 | -1084.6155954430 | -6.6e-12 | 3.4e-11 | 12 |
+| | 1e-8 | -1084.6155954396 | 3.4e-9 | | 17 |
+| | 1e-6 | not converged (100) | | | |
+| 2x2x2 water (24 atoms, 8 threads, load from other jobs) | 1e-12, 1e-10 | -607.7104366080 | < 1e-10 | | 14 |
+| | 1e-8 | -607.7104366081 | -1e-10 | | 14 |
+| | 1e-6 | -607.7104364617 | 1.5e-7 | | 14 |
+| | 1e-4 | -607.7104334288 | 3.2e-6 | | 15 |
+
+The truncation of L and the block skip make K a discontinuous function of P: from t = 1e-8 on the SCF needs many more
+iterations or does not converge. Use t = 1e-10: the energy and gradient equal the unscreened build to 1e-10 Eh and
+1e-10 Eh/A; the gain at this size comes from the factorisation, not from the screening.
+
+Gates with t = 1e-10 (ctest `qm_periodic_kscreen_*`): 2x2x2 water vs PySCF -8.5e-11 Eh; amidogen UB3LYP vs PySCF
+-7.7e-12 Eh (<S^2> 0.752725 = PySCF); gradient FD water dimer 6.2e-8, water B3LYP 5.8e-8, amidogen UHF 4.2e-8 Eh/A
+(gate 1e-6); virial FD water HF 1.6e-7, amidogen UHF 1.5e-7 Eh (gate 1e-6).
+
+### Time and memory (runs without overlapping foreign load, sampler every 5 s; one machine, n = 1 per entry)
+
+| system | quantity | t = 0 | t = 1e-10 |
+|---|---|---|---|
+| 3x3x3 water (n 648, naux 3051, r 135) | J/K, 16 builds | 79.8 s | 19.2 s |
+| | energy wall (setup 82 s) | 163.2 s | 104.3 s |
+| | energy + gradient wall | 329.8 s | 257.3 s |
+| | gradient (of which densities/Gamma/M) | 166.6 s (33.6 s) | 153.5 s (20.6 s) |
+| | peak RSS energy / energy + gradient | 2.64 / 11.74 GB | 2.64 / 11.48 GB |
+| 3x3x3 methane (n 918, naux 3969, r 135) | J/K, 13 / 12-13 builds | 239.5 s | 49.6 s |
+| | energy wall (setup 568-586 s) | 828.2 s | 620.4 s |
+| | energy + gradient wall | 1586.2 s | 1269.6 s |
+| | gradient (of which densities/Gamma/M) | 737.8 s (220.6 s) | 633.4 s (113.9 s) |
+| | peak RSS energy / energy + gradient | 9.31 / 29.98 GB | 9.32 / 28.48 GB |
+
+The exchange build is 4.2x (water) and 4.8x (methane) faster; the whole run 1.3-1.6x, because the tensor setup
+(per-block aux fit, `out.fit * J3b`, naux^2 per stored block) and the real/reciprocal-space part of the gradient now
+dominate. Memory is unchanged: B and the gradient's Cfit/Gamma copies set the peak, not K. K still scales as
+naux n^2 r (cubic in the supercell size): a local exchange (localised L and sparse Y) would need cells larger than
+3x3x3 of these model cells, where the overlap reach is a small part of the cell; at 18-15 A the support of B^Q L
+covers most of the cell.
+
+Threads: 2x2x2 water, t = 1e-10, 1 / 4 / 8 threads: SCF iteration lines and -dump_gradient file md5-identical.
+
+### Not tested (S1)
+
+Supercells above 135 atoms; KS hybrids other than B3LYP and UHF/UKS on supercells (only the small-cell gates);
+densities from damping or level shifts (fallback on an indefinite
+P is implemented, never triggered in the tests); `-opt`/`-md` with the screening.
