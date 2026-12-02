@@ -14,7 +14,7 @@ HEAD `fa760e1f`, `release/` build; "old" = that build, "new" = the same tree wit
   that reads it (dense Cholesky/LU, one-workgroup small solve, projected PCG), not in the constructor. The periodic hybrid
   (host charges), the CPU many-fragment route and the augmented sytrf path never allocate it. `EEQSolverHip(46341)`
   constructs; its dense solves return false (wrapper fallback, counted) with a warning.
-- **F8** same file: opt-in FP64 residual check of the dense solve, `CURCUMA_ROCM_EEQ_DENSE_CHECK` (0 off = default, 1 on,
+- **F8** same file: FP64 residual check of the dense solve, `CURCUMA_ROCM_EEQ_DENSE_CHECK` (0 off, 1 on = default since Dec 2, 2026,
   2 on and every check rejects, test hook). The unfactored lower triangle is copied before `dpotrf` (N^2 doubles extra,
   only with the check on), the right-hand sides before `dpotrs`/`dgetrs`; then R = B - A X (`rocblas_dsymm`) and
   max over columns of |R_c|/|B_c| is compared with 1e-9. A rejected solve is a counted GPU fallback
@@ -71,9 +71,9 @@ trajectory equals the plain GPU run (md5).
 
 ## Decision and limits
 
-- The check stays off by default: its cost (4-6 % per MD step) is above the 1 % condition for switching it on. Most of the
-  cost is one extra stream synchronisation, a D2D copy of the matrix and one `dsymm`; a cheaper form (ratio read back with
-  the existing synchronisation) was not tried.
+- The form measured here (extra synchronisation, `dsymm`) cost 4-6 % per MD step and stayed off. It was replaced on
+  Dec 2, 2026 by a cheaper form (two kernels, ratio read at the existing synchronisation) that is on by default:
+  [ROCM_EEQ_CHECK_CHEAP_2026-12-02.md](ROCM_EEQ_CHECK_CHEAP_2026-12-02.md). The cost table above is that of the former form.
 - Not tested: CUDA side (not compiled), LU path under load (never taken here), systems below 129 atoms that fall back from
   the small solve to the dense path, the device Schur step `-gfnff.rocm_device_schur true` with the check, more than 3 load
   processes, other GPUs.

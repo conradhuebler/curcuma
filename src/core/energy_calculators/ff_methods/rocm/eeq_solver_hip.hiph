@@ -144,14 +144,21 @@ struct EEQSolverHipImpl {
     // F8 (Claude Generated, Dec 2026): FP64 residual check of the dense solve (CURCUMA_ROCM_EEQ_DENSE_CHECK).
     // dpotrf of rocSOLVER can return a wrong factor while another process uses rocSOLVER on the GPU
     // (ROCM_PARITY_N.md). d_chk_A keeps a copy of the unfactored lower triangle, d_chk_b the right-hand
-    // sides; after dpotrs/dgetrs R = B - A X is formed with dsymm and max_c |R_c|/|B_c| is compared with
-    // kDenseResidualLimit. A rejected solve sets dense_rejected_pending; the dense entry points then return
-    // false until the wrapper consumes the flag and takes the CPU EEQ for this step.
+    // sides; after dpotrs/dgetrs two kernels (k_dense_residual_rows_hip, _final_hip) form R = B - A X and
+    // max_c |R_c|^2/|B_c|^2 on the device, and the value is copied asynchronously into pinned memory.
+    // Dec 2, 2026 (cheap form): the host reads it only after the synchronisation that already follows the
+    // solve (charge download, Schur sum download; denseResidualFinalizeHip), so the check adds no host round trip.
+    // A rejected solve sets dense_rejected_pending; the dense entry points then return false until the wrapper
+    // consumes the flag and takes the CPU EEQ for this step.
     CudaBuffer<double> d_chk_A;          ///< [N*N] unfactored matrix (lower triangle) of the last refactor
     CudaBuffer<double> d_chk_b;          ///< [N*nrhs] right-hand sides of the current solve
-    CudaBuffer<double> d_chk_r;          ///< [N*nrhs] residual
-    CudaBuffer<double> d_chk_ratio;      ///< [nrhs] |R_c|^2 / |B_c|^2
-    std::vector<double> h_chk_ratio;
+    CudaBuffer<double> d_chk_part;       ///< [2*N*nrhs] r_ic^2 | b_ic^2 per row and column
+    CudaBuffer<double> d_chk_out;        ///< [1] max_c |R_c|^2 / |B_c|^2
+    double* h_chk_out = nullptr;         ///< pinned [1], written by the async copy of d_chk_out
+    bool   chk_pending = false;          ///< a check was enqueued and not yet evaluated
+    bool   chk_launch_ok = false;        ///< its launch and copy were accepted by the runtime
+    bool   chk_refactor = false;         ///< (log only) the checked solve refactored the matrix
+    int    chk_N = 0, chk_nrhs = 0;      ///< (log only) size of the checked solve
     bool   chk_A_valid = false;          ///< d_chk_A holds the matrix of the cached factor
     bool   dense_rejected_pending = false;
     long   dense_checks = 0;             ///< checked dense solves
@@ -568,6 +575,7 @@ EEQSolverHip::~EEQSolverHip()
         if (g_rocm_eeq_host_copy.host == m_impl->h_result) g_rocm_eeq_host_copy = RocmEEQHostCopy{};
         if (m_impl->h_result) hipHostFree(m_impl->h_result);
         if (m_impl->h_info)   hipHostFree(m_impl->h_info);
+        if (m_impl->h_chk_out) (void)hipHostFree(m_impl->h_chk_out);
         if (m_impl->h_ppcg_back) hipHostFree(m_impl->h_ppcg_back);
         if (m_impl->h_small_q) (void)hipHostFree(m_impl->h_small_q);
         if (g_rocm_eeq_host_copy.host == m_impl->h_small_q) g_rocm_eeq_host_copy = RocmEEQHostCopy{};
@@ -714,14 +722,15 @@ static void mixedSolveRefineHip(EEQSolverHipImpl& impl, int N, int nrhs)
 // F8 (Claude Generated, Dec 2026): FP64 residual check of the dense EEQ solve.
 // rocSOLVER dpotrf can return a wrong factor while a second process uses rocSOLVER on the same GPU
 // (ROCM_PARITY_N.md: 39 of 20000 calls, max 7e-4); the dense path checked only NaN/Inf/|q| > 50.
-// Switch CURCUMA_ROCM_EEQ_DENSE_CHECK: 0 off, 1 on, 2 on and every check rejects (test hook).
+// Switch CURCUMA_ROCM_EEQ_DENSE_CHECK: 0 off, 1 on (default), 2 on and every check rejects (test hook).
 // Criterion: max over the right-hand-side columns c of |B_c - A X_c|_2 / |B_c|_2 <= kDenseResidualLimit.
 // A backward-stable Cholesky solve gives |r| <= c N eps |A| |x| (about 1e-13 at N = 500 for this
 // well-conditioned matrix); a factor with one entry wrong by 1e-6 or more gives a residual of that order.
 // The limit 1e-9 sits between the two; measured values in docs/ROCM_EEQ_DENSE_2026-12-02.md.
 // =============================================================================================
 constexpr double kDenseResidualLimit = 1e-9;
-constexpr int    kRocmEeqDenseCheckDefault = 0;
+// Default on since Dec 2, 2026 (cheap form, docs/ROCM_EEQ_CHECK_CHEAP_2026-12-02.md); 0 switches it off.
+constexpr int    kRocmEeqDenseCheckDefault = 1;
 
 static int denseCheckModeHip()
 {
@@ -734,50 +743,139 @@ static int denseCheckModeHip()
     return mode;
 }
 
-/// ratio_sq[c] = |r_c|^2 / |b_c|^2 for column c (one block per column, fixed-order tree reduction).
-__global__ __launch_bounds__(256)
-void k_dense_residual_ratio_hip(int N, const double* __restrict__ R, const double* __restrict__ B,
-                                double* __restrict__ ratio_sq)
+/// Claude Generated (Dec 2, 2026, F8 cheap form): residual check of the dense solve, part 1 of 2.
+/// Workgroup i forms row i of R = B - A X for up to kChkCols right-hand-side columns per pass over the row (A
+/// symmetric, only its lower triangle stored column-major: A_ij = A[i + j N] for j <= i, A[j + i N] for j > i)
+/// and stores r_ic^2 in part[c N + i] and b_ic^2 in part[nrhs N + c N + i]. Fixed-order tree reduction.
+/// Launch: grid N, block kChkThreads. (A one-launch form with a last-block reduction measured 30-44 us at N = 482,
+/// this pair 18-24 us, micro benchmark on the RX 9060 XT.)
+constexpr int kChkThreads = 64;
+constexpr int kChkCols = 4;
+__global__ __launch_bounds__(kChkThreads)
+void k_dense_residual_rows_hip(int N, int nrhs, const double* __restrict__ A, const double* __restrict__ X,
+                               const double* __restrict__ B, double* __restrict__ part)
 {
-    __shared__ double sr[256], sb[256];
-    const int c = blockIdx.x;
-    const double* r = R + static_cast<size_t>(c) * N;
-    const double* b = B + static_cast<size_t>(c) * N;
-    double ar = 0.0, ab = 0.0;
-    for (int i = threadIdx.x; i < N; i += 256) { ar += r[i] * r[i]; ab += b[i] * b[i]; }
-    sr[threadIdx.x] = ar; sb[threadIdx.x] = ab;
-    __syncthreads();
-    for (int w = 128; w > 0; w >>= 1) {
-        if (threadIdx.x < w) { sr[threadIdx.x] += sr[threadIdx.x + w]; sb[threadIdx.x] += sb[threadIdx.x + w]; }
+    __shared__ double s[kChkThreads][kChkCols];
+    const int i = blockIdx.x, t = threadIdx.x;
+    const size_t nn = static_cast<size_t>(N) * nrhs;
+    for (int c0 = 0; c0 < nrhs; c0 += kChkCols) {
+        const int nc = min(kChkCols, nrhs - c0);
+        double acc[kChkCols] = { 0.0, 0.0, 0.0, 0.0 };
+#pragma unroll 4
+        for (int j = t; j < N; j += kChkThreads) {
+            const double a = (j <= i) ? A[i + static_cast<size_t>(j) * N] : A[j + static_cast<size_t>(i) * N];
+#pragma unroll
+            for (int c = 0; c < kChkCols; ++c)
+                if (c < nc) acc[c] += a * X[static_cast<size_t>(c0 + c) * N + j];
+        }
+#pragma unroll
+        for (int c = 0; c < kChkCols; ++c) s[t][c] = acc[c];
+        __syncthreads();
+        for (int w = kChkThreads / 2; w > 0; w >>= 1) {
+            if (t < w) {
+#pragma unroll
+                for (int c = 0; c < kChkCols; ++c) s[t][c] += s[t + w][c];
+            }
+            __syncthreads();
+        }
+        if (t < nc) {
+            const size_t k = static_cast<size_t>(c0 + t) * N + i;
+            const double b = B[k];
+            const double r = b - s[0][t];
+            part[k] = r * r;
+            part[nn + k] = b * b;
+        }
         __syncthreads();
     }
-    if (threadIdx.x == 0) ratio_sq[c] = (sb[0] > 0.0) ? sr[0] / sb[0] : sr[0];
 }
 
-/// R = B - A X with A = d_chk_A (unfactored lower triangle), B = d_chk_b, X = d_rhs; returns false when the
-/// largest column ratio exceeds kDenseResidualLimit (or on a launch/transfer failure). Reads only; d_rhs is kept.
-static bool denseResidualAcceptHip(EEQSolverHipImpl& impl, int N, int nrhs, double& max_ratio)
+/// Claude Generated (Dec 2, 2026, F8 cheap form): part 2 of 2, one workgroup of 256 threads: sums the squares
+/// of k_dense_residual_rows_hip per column in a fixed order and writes max_c |r_c|^2 / |b_c|^2 to out[0]
+/// (a non-finite column gives +inf).
+__global__ __launch_bounds__(256)
+void k_dense_residual_final_hip(int N, int nrhs, const double* __restrict__ part, double* __restrict__ out)
 {
-    max_ratio = std::numeric_limits<double>::infinity();
-    const size_t sz = static_cast<size_t>(N) * nrhs;
-    impl.d_chk_r.ensure(sz);
-    impl.d_chk_ratio.ensure(nrhs);
-    if (hipMemcpyAsync(impl.d_chk_r.ptr, impl.d_chk_b.ptr, sz * sizeof(double), hipMemcpyDeviceToDevice,
-                       impl.stream) != hipSuccess) return false;
-    const double one = 1.0, mone = -1.0;
-    rocblas_set_pointer_mode(impl.handle, rocblas_pointer_mode_host);
-    if (rocblas_dsymm(impl.handle, rocblas_side_left, rocblas_fill_lower, N, nrhs, &mone, impl.d_chk_A.ptr, N,
-                      impl.d_rhs.ptr, N, &one, impl.d_chk_r.ptr, N) != rocblas_status_success) return false;
-    k_dense_residual_ratio_hip<<<nrhs, 256, 0, impl.stream>>>(N, impl.d_chk_r.ptr, impl.d_chk_b.ptr,
-                                                              impl.d_chk_ratio.ptr);
-    if (hipGetLastError() != hipSuccess) return false;
-    impl.h_chk_ratio.assign(nrhs, 0.0);
-    if (hipMemcpyAsync(impl.h_chk_ratio.data(), impl.d_chk_ratio.ptr, nrhs * sizeof(double), hipMemcpyDeviceToHost,
-                       impl.stream) != hipSuccess || hipStreamSynchronize(impl.stream) != hipSuccess) return false;
-    double m = 0.0;
-    for (double v : impl.h_chk_ratio) m = std::max(m, std::isfinite(v) ? v : std::numeric_limits<double>::infinity());
-    max_ratio = std::sqrt(m);
-    return max_ratio <= kDenseResidualLimit;
+    __shared__ double sr[256], sb[256];
+    const int t = threadIdx.x;
+    const size_t nn = static_cast<size_t>(N) * nrhs;
+    double worst = 0.0;
+    for (int c = 0; c < nrhs; ++c) {
+        double ar = 0.0, ab = 0.0;
+        for (int k = t; k < N; k += 256) {
+            ar += part[static_cast<size_t>(c) * N + k];
+            ab += part[nn + static_cast<size_t>(c) * N + k];
+        }
+        sr[t] = ar; sb[t] = ab;
+        __syncthreads();
+        for (int w = 128; w > 0; w >>= 1) {
+            if (t < w) { sr[t] += sr[t + w]; sb[t] += sb[t + w]; }
+            __syncthreads();
+        }
+        if (t == 0) {
+            const double q = (sb[0] > 0.0) ? sr[0] / sb[0] : sr[0];
+            worst = (q == q && q <= 1.0e308) ? fmax(worst, q) : HUGE_VAL;   // NaN / inf -> inf
+        }
+        __syncthreads();
+    }
+    if (t == 0) out[0] = worst;
+}
+
+/// Claude Generated (Dec 2, 2026, F8 cheap form): enqueues the residual check of the solve in d_rhs on
+/// impl.stream (A = d_chk_A, B = d_chk_b) and the asynchronous copy of the result into pinned h_chk_out.
+/// No synchronisation; denseResidualFinalizeHip() evaluates it after the caller's next stream synchronisation.
+static void denseResidualEnqueueHip(EEQSolverHipImpl& impl, int N, int nrhs, bool refactor)
+{
+    impl.chk_pending = true;
+    impl.chk_launch_ok = false;
+    impl.chk_N = N; impl.chk_nrhs = nrhs; impl.chk_refactor = refactor;
+    if (!impl.h_chk_out && hipHostMalloc(&impl.h_chk_out, sizeof(double)) != hipSuccess) {
+        impl.h_chk_out = nullptr;
+        return;
+    }
+    impl.d_chk_part.ensure(2 * static_cast<size_t>(N) * nrhs);
+    impl.d_chk_out.ensure(1);
+    *impl.h_chk_out = HUGE_VAL;
+    k_dense_residual_rows_hip<<<N, kChkThreads, 0, impl.stream>>>(N, nrhs, impl.d_chk_A.ptr, impl.d_rhs.ptr,
+                                                                 impl.d_chk_b.ptr, impl.d_chk_part.ptr);
+    k_dense_residual_final_hip<<<1, 256, 0, impl.stream>>>(N, nrhs, impl.d_chk_part.ptr, impl.d_chk_out.ptr);
+    if (hipGetLastError() != hipSuccess) return;
+    if (hipMemcpyAsync(impl.h_chk_out, impl.d_chk_out.ptr, sizeof(double), hipMemcpyDeviceToHost,
+                       impl.stream) != hipSuccess) return;
+    impl.chk_launch_ok = true;
+}
+
+/// Claude Generated (Dec 2, 2026, F8 cheap form): evaluates an enqueued check; call only after impl.stream was
+/// synchronised. Returns true when no check is pending or max_c |R_c|/|B_c| <= kDenseResidualLimit. On
+/// rejection (also a failed launch or copy, or hook mode 2) the cached factor is dropped, dense_rejected_pending
+/// is set and the GPU fallback is counted; the caller then returns false (CPU EEQ for this step).
+static bool denseResidualFinalizeHip(EEQSolverHipImpl& impl)
+{
+    if (!impl.chk_pending) return true;
+    impl.chk_pending = false;
+    const double ratio = (impl.chk_launch_ok && impl.h_chk_out) ? std::sqrt(*impl.h_chk_out)
+                                                               : std::numeric_limits<double>::infinity();
+    bool accept = std::isfinite(ratio) && ratio <= kDenseResidualLimit;
+    if (denseCheckModeHip() == 2) accept = false;   // test hook
+    ++impl.dense_checks;
+    static const bool log_ratio = [] {
+        const char* e = std::getenv("CURCUMA_ROCM_EEQ_DENSE_CHECK_LOG");
+        return e && *e && *e != '0';
+    }();
+    if (log_ratio) fprintf(stderr, "EEQDENSECHECK N=%d nrhs=%d refactor=%d lu=%d ratio=%.3e\n", impl.chk_N,
+                           impl.chk_nrhs, impl.chk_refactor ? 1 : 0, impl.m_using_lu ? 1 : 0, ratio);
+    if (!accept) {
+        ++impl.dense_rejections;
+        impl.m_has_cached_factor = false;   // never reuse this factor
+        impl.dense_rejected_pending = true;
+        g_rocm_eeq_host_copy = RocmEEQHostCopy{};
+        CurcumaLogger::warn(fmt::format("EEQ ROCm: dense solve rejected, |b - A q|/|b| = {:.3e} > {:.0e} "
+                                        "(N={}); CPU EEQ for this step", ratio, kDenseResidualLimit, impl.chk_N));
+        curcuma::reportGpuFallback("GFN-FF EEQ: ROCm dense residual check failed, CPU EEQ step",
+                                   fmt::format("|b - A q|/|b| = {:.3e}, N = {}", ratio, impl.chk_N));
+        return false;
+    }
+    impl.dense_max_ratio = std::max(impl.dense_max_ratio, ratio);
+    return true;
 }
 
 // Shared core: build A from device alpha/gam, Cholesky (LU fallback), build RHS, solve; the solution
@@ -796,6 +894,7 @@ static bool eeqBuildFactorSolveDevice(
     // F8: after a rejected residual check the dense path stays off until the wrapper consumed the flag
     // (CPU EEQ for this step); F9: d_A is allocated here on first use.
     if (impl.dense_rejected_pending) return false;
+    impl.chk_pending = false;   // F8: a check of an earlier, aborted call is void
     if (!ensureDenseMatrixHip(impl)) return false;
     const int check_mode = denseCheckModeHip();
     // Claude Generated (Oct 2026, found in WP9): the matrix build below runs on the solver's own (blocking)
@@ -931,29 +1030,8 @@ static bool eeqBuildFactorSolveDevice(
                                impl.d_A.ptr, N, impl.d_rhs.ptr, N);
         if (st != rocblas_status_success) return false;
     }
-    if (do_check) {
-        double ratio = 0.0;
-        bool accept = denseResidualAcceptHip(impl, N, nrhs, ratio);
-        if (check_mode == 2) accept = false;   // test hook
-        ++impl.dense_checks;
-        static const bool log_ratio = [] {
-            const char* e = std::getenv("CURCUMA_ROCM_EEQ_DENSE_CHECK_LOG");
-            return e && *e && *e != '0';
-        }();
-        if (log_ratio) fprintf(stderr, "EEQDENSECHECK N=%d nrhs=%d refactor=%d lu=%d ratio=%.3e\n", N, nrhs,
-                               do_refactor ? 1 : 0, impl.m_using_lu ? 1 : 0, ratio);
-        if (!accept) {
-            ++impl.dense_rejections;
-            impl.m_has_cached_factor = false;   // never reuse this factor
-            impl.dense_rejected_pending = true;
-            CurcumaLogger::warn(fmt::format("EEQ ROCm: dense solve rejected, |b - A q|/|b| = {:.3e} > {:.0e} "
-                                            "(N={}); CPU EEQ for this step", ratio, kDenseResidualLimit, N));
-            curcuma::reportGpuFallback("GFN-FF EEQ: ROCm dense residual check failed, CPU EEQ step",
-                                       fmt::format("|b - A q|/|b| = {:.3e}, N = {}", ratio, N));
-            return false;
-        }
-        impl.dense_max_ratio = std::max(impl.dense_max_ratio, ratio);
-    }
+    // F8 (Dec 2, 2026): enqueued only; evaluated after the caller's stream synchronisation.
+    if (do_check) denseResidualEnqueueHip(impl, N, nrhs, do_refactor);
     return true;
 }
 
@@ -975,6 +1053,7 @@ static bool eeqBuildFactorSolve(
     if (hipMemcpyAsync(impl.h_result, impl.d_rhs.ptr, rhs_size * sizeof(double),
                        hipMemcpyDeviceToHost, impl.stream) != hipSuccess) return false;
     if (hipStreamSynchronize(impl.stream) != hipSuccess) return false;
+    if (!denseResidualFinalizeHip(impl)) return false;   // F8: the check ran before this synchronisation
 
     std::memcpy(out_z1, impl.h_result, N * sizeof(double));
     if (nfrag > 0) std::memcpy(out_Z2, impl.h_result + N, N * nfrag * sizeof(double));
@@ -1463,6 +1542,7 @@ static bool eeqDenseSchurHip(EEQSolverHipImpl& impl, int& last_N, int N, int nfr
     if (hipMemcpyAsync(impl.h_result, impl.d_schur_sums.ptr, nsum * sizeof(double), hipMemcpyDeviceToHost,
                        impl.stream) != hipSuccess || hipStreamSynchronize(impl.stream) != hipSuccess)
         return fail("sum download");
+    if (!denseResidualFinalizeHip(impl)) return false;   // F8: rejected; reported, the device Schur step stays on
     std::vector<double> lam;
     eeqSchurLambdaHost(nfrag, impl.h_result, qfrag, lam);
     if (hipMemcpyAsync(impl.d_schur_lambda.ptr, lam.data(), nfrag * sizeof(double), hipMemcpyHostToDevice,

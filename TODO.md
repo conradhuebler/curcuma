@@ -169,8 +169,6 @@ Stand.
 
 ## 2. Leistung
 - INACTIVE (2026-12-02): `CURCUMA_ROCM_HB_WAVES8=1` (`k_hbonds` waves_per_eu 8, Kernel -6 %, MD-Schritt nicht aufgeloest); Entscheidung: loeschen oder bei groesserer HB-Last neu messen, [docs/ROCM_OCCUPANCY_2026-12-02.md](docs/ROCM_OCCUPANCY_2026-12-02.md)
-- ROCm dichter EEQ: Rest-Check (`CURCUMA_ROCM_EEQ_DENSE_CHECK`) kostet 4-6 % je MD-Schritt und ist aus; billigere Form (Verhaeltnis am vorhandenen Sync zurueckgelesen) und CUDA-Seite (F10/F8-Stub) offen, [docs/ROCM_EEQ_DENSE_2026-12-02.md](docs/ROCM_EEQ_DENSE_2026-12-02.md)
-- **ROCm D4 Stufe 2 (`CURCUMA_ROCM_DISP_TAB`) ist inaktiv und ohne Nutzen** (2026-11-30, n = 5 MD-Schritte, Kernel 5,53 gegen 5,46 ms): Löschkandidat samt `k_disp_tab_verify`, `buildDispTablesHip` und `k_dispersion_halfgather_tab` in `gfnff_rocm.hip`.
   Die Halbliste (Stufe 1) ist Standard; der Multi-GPU-Split nutzt weiter den Voll-Zeilen-Kernel. [docs/ROCM_D4_HALF_2026-11-30.md](docs/ROCM_D4_HALF_2026-11-30.md)
 - **ROCm: rocSOLVER liefert bei mehreren Streams falsche Ergebnisse, auch in einem Prozess** (2026-11-30, gemessen n = 3 x 12000 Aufrufe je Routine): 4 Threads 33/30/99 falsche von 36000 (`dpotrf`/`dsygvd`/`ssygvd`, bis 9e-4), 1 Thread 0; Batch-Worker einer sichtbaren Karte ohne Pool-Flags teilen sie ohne Lease (`gpu_device_pool.cpp`).
   Stand 2026-12-02: `CURCUMA_ROCM_SOLVER_LOCK=1` beseitigt den Fehler rocSOLVER gegen rocSOLVER (0 von 36000 je Routine), aber auch ein Strom mit nur `rocblas_dgemm` und Kopien loest ihn aus (1/5/75 von 18000); `-threads N` ohne Pool-Flags startet N Worker auf einer Karte ohne Warnung. Mehr Worker je Karte bleiben unsicher, [docs/ROCM_STREAM_SYNC_2026-12-02.md](docs/ROCM_STREAM_SYNC_2026-12-02.md)
