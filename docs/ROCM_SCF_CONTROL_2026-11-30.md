@@ -274,6 +274,6 @@ The two remaining failures do not depend on the change: `gfnff_rocm_charge_group
 machine, `ModuleNotFoundError`) and `cli_sqm_16_scf_criterion_xtb` (CPU test, message "gfn1: tight accuracy iterations 7,
 normal 7", the same failure as in `ROCM_PARITY_A5.md`).
 
-Not examined: why the FP64 pseudo step breaks the periodic gradient (dG 2e-4 Eh/Angstrom gfn1 and 4e-3 gfn2 on the water
+Superseded (Dec 2, 2026): the cause was found and fixed, see [ROCM_PBC_PSEUDO_2026-12-02.md](ROCM_PBC_PSEUDO_2026-12-02.md); the FP64 step is on with a cell again. Earlier text: not examined why the FP64 pseudo step breaks the periodic gradient (dG 2e-4 Eh/Angstrom gfn1 and 4e-3 gfn2 on the water
 dimer in an 8 A cell, dE below 1e-14 Eh). The verbosity-2 line of the pseudo-diagonalisation still names "FP32 and FP64
 steps" with a cell, although the FP64 steps are skipped there.

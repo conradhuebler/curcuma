@@ -4557,6 +4557,74 @@ struct XtbHipContext::Impl {
         return m;
     }
     static bool psTrace() { static const bool t = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr; return t; }
+    /// Claude Generated (Dec 2, 2026): FP64 pseudo step with a cell, CURCUMA_ROCM_PBC_PSEUDO_FP64=off|raw|ritz (read
+    /// once per process). off: no FP64 pseudo step with a cell (the gate of Nov 30, 2026); raw: the step as without a
+    /// cell (diagnostic, wrong periodic gradient); ritz: the step plus a Rayleigh-Ritz rotation of the occupied block,
+    /// so that C_o diagonalises C_o^T F C_o and W = C diag(f eps) C^T of the periodic gradient is exact
+    /// (docs/ROCM_PBC_PSEUDO_2026-12-02.md). Without a cell the variable has no effect.
+    enum { kPbcPseudoOff = 0, kPbcPseudoRaw = 1, kPbcPseudoRitz = 2 };
+    static int pbcPseudoMode() {
+        static const int m = [] {
+            const char* e = std::getenv("CURCUMA_ROCM_PBC_PSEUDO_FP64");
+            const std::string s = e ? e : "";
+            if (s == "off" || s == "0") return static_cast<int>(kPbcPseudoOff);
+            if (s == "raw") return static_cast<int>(kPbcPseudoRaw);
+            return static_cast<int>(kPbcPseudoRitz);   // default (also "ritz", "1", unset)
+        }();
+        return m;
+    }
+    /// Claude Generated (Dec 2, 2026): periodic geometry (pot_pbc: GFN2, pbc.gamma_pbc_resident: GFN1 and GFN2).
+    bool psCell() const { return pot_pbc || pbc.gamma_pbc_resident; }
+    /// Claude Generated (Dec 2, 2026): FP64 pseudo steps allowed for this geometry.
+    bool psFp64CellOk() const { return !psCell() || pbcPseudoMode() != kPbcPseudoOff; }
+    /**
+     * @brief Rayleigh-Ritz rotation of the occupied block after a FP64 pseudo step (Claude Generated, Dec 2, 2026).
+     * The pseudo step rotates occupied against virtual vectors and S-orthonormalises by a Cholesky factor, which mixes
+     * the occupied columns among themselves: C_o spans the occupied space, but G_oo = C_o^T F C_o is not diagonal and
+     * dEps holds the Rayleigh quotients of the vectors before the rotation. The density C_o C_o^T is invariant under
+     * an occupied rotation, W = C_o diag(2 eps) C_o^T is not. Here G_oo = U diag(e) U^T (syevd), C_o <- C_o U and the
+     * occupied entries of the Rayleigh quotients <- e, so C_o diag(2 e) C_o^T = C_o 2 G_oo C_o^T (the W of the
+     * cell-free w_from_goo branch). Virtual vectors and their quotients are left as they are.
+     * In: F (AO Fock), C (rotated, S-orthonormal), scratch T (n x no) and G (no x no). Out: C_o, g[0..no).
+     * @return true on success (C may be modified on failure: the caller treats false as failed after the rotation)
+     */
+    bool psRitzOccupied(int n, int no, const double* F, double* C, double* T, double* G, bool apply = true) {
+        const double one = 1.0, zero = 0.0;
+        if (rocblas_dgemm(handle, rocblas_operation_none, rocblas_operation_none, n, no, n, &one, F, n, C, n, &zero, T, n)
+                != rocblas_status_success
+            || rocblas_dgemm(handle, rocblas_operation_transpose, rocblas_operation_none, no, no, n, &one, C, n, T, n,
+                             &zero, G, no) != rocblas_status_success)
+            return false;
+        if (psTrace()) {   // diagnostic: size of the occupied off-diagonal block before the rotation
+            std::vector<double> h(static_cast<size_t>(no) * no);
+            if (hipMemcpy(h.data(), G, sizeof(double) * h.size(), hipMemcpyDeviceToHost) == hipSuccess) {
+                double off = 0.0, dmin = 1e300, dmax = -1e300;
+                for (int j = 0; j < no; ++j)
+                    for (int i = 0; i < no; ++i) {
+                        const double v = h[static_cast<size_t>(j) * no + i];
+                        if (i == j) { dmin = std::min(dmin, v); dmax = std::max(dmax, v); }
+                        else off = std::max(off, std::fabs(v));
+                    }
+                fprintf(stderr, "PSTRACE ritz: no %d max|G_oo offdiag| %.6e diag [%.10f, %.10f]%s\n", no, off, dmin, dmax,
+                        apply ? "" : " (raw: not rotated)");
+            }
+        }
+        if (!apply) return true;   // CURCUMA_ROCM_PBC_PSEUDO_FP64=raw with CURCUMA_PSEUDO_TRACE: report only
+        {
+            curcuma_rocm::RocmSolverLock solver_lock(stream);
+            if (rocsolver_dsyevd(handle, rocblas_evect_original, rocblas_fill_lower, no, G, no, dPsG, dE, dInfo)
+                != rocblas_status_success) return false;
+            rocblas_int info = 0;
+            if (hipMemcpyAsync(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream) != hipSuccess
+                || hipStreamSynchronize(stream) != hipSuccess || info != 0) return false;
+        }
+        if (rocblas_dgemm(handle, rocblas_operation_none, rocblas_operation_none, n, no, no, &one, C, n, G, no, &zero, T, n)
+                != rocblas_status_success
+            || hipMemcpyAsync(C, T, sizeof(double) * static_cast<size_t>(n) * no, hipMemcpyDeviceToDevice, stream)
+                != hipSuccess)
+            return false;
+        return true;
+    }
     /// Keep a device buffer of at least n elements (reallocated only when it grows).
     template <class T> bool psEnsure(T*& p, size_t& cap, size_t n) {
         if (p && cap >= n) return true;
@@ -4720,6 +4788,14 @@ struct XtbHipContext::Impl {
                               : pseudoRotateOrthonormalise<double>(n, no, dF, L, dCprev64, dS, dPsGov64, dCw);
         if (rc < 0) { cprev64_valid = false; return -1; }
         if (rc != 1) return 0;
+        // Claude Generated (Dec 2, 2026): with a cell the occupied block is Ritz-rotated (F still in dF; dS and dCw
+        // are free scratch here), see psRitzOccupied. Without a cell nothing changes (the gradient uses w_from_goo).
+        if (psCell() && pbcPseudoMode() == kPbcPseudoRitz && !psRitzOccupied(n, no, dF, dCprev64, dS, dCw)) {
+            cprev64_valid = false;
+            return -1;
+        }
+        if (psCell() && pbcPseudoMode() == kPbcPseudoRaw && psTrace())
+            (void)psRitzOccupied(n, no, dF, dCprev64, dS, dCw, false);   // diagnostic: G_oo of the unrotated C
         if (hipMemcpyAsync(dF, dCprev64, sizeof(double) * nn, hipMemcpyDeviceToDevice, stream) != hipSuccess
             || hipMemcpyAsync(dEps, dPsG, sizeof(double) * n, hipMemcpyDeviceToDevice, stream) != hipSuccess)
             return -3;
@@ -4769,10 +4845,11 @@ struct XtbHipContext::Impl {
             }
             if (rc < 0) { if (const char* e = on_failure(rc, "FP32")) return e; }
             else { ++ps_rejected; if (psTrace()) fprintf(stderr, "PSTRACE rejected (gate failed): full solve follows\n"); }
-        } else if (pseudo_ok && !fp32 && ps_fp64 && !(pot_pbc || pbc.gamma_pbc_resident) && !host_step && (cprev64_valid || cprev_valid) && ps_consecutive64 < ps_max_steps) {
-            // Claude Generated (Nov 30, 2026): not with a cell (pot_pbc: GFN2, pbc.gamma_pbc_resident: GFN1 and GFN2). The periodic gradient builds W from the
-            // eigenpairs of the last solve, which a FP64 pseudo step only approximates; ROCm default -scf_pseudo_diag_fp64
-            // true gave dG 2e-4 (gfn1) and 4e-3 Eh/A (gfn2) on a water dimer in an 8 A cell (ctest pbc_xtb_gpu_parity_rocm).
+        } else if (pseudo_ok && !fp32 && ps_fp64 && psFp64CellOk() && !host_step && (cprev64_valid || cprev_valid) && ps_consecutive64 < ps_max_steps) {
+            // Claude Generated (Nov 30, 2026; Dec 2, 2026): with a cell the periodic gradient builds W = C diag(f eps) C^T
+            // from the resident C and dEps, which after a plain pseudo step do not diagonalise C_o^T F C_o (dG 2e-4 gfn1,
+            // 4e-3 Eh/A gfn2, water dimer in an 8 A cell); pseudoDiagStep64 therefore Ritz-rotates the occupied block with
+            // a cell (CURCUMA_ROCM_PBC_PSEUDO_FP64, psFp64CellOk / psRitzOccupied).
             const int rc = pseudoDiagStep64(n);
             if (rc == 1) {
                 ++ps_consecutive64; ++ps_taken;
@@ -4806,7 +4883,7 @@ struct XtbHipContext::Impl {
                 cprev_valid = hipGetLastError() == hipSuccess;
                 ps_consecutive = 0;
                 cprev64_valid = false;
-                if (ps_fp64 && !(pot_pbc || pbc.gamma_pbc_resident) && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
+                if (ps_fp64 && psFp64CellOk() && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
                     cprev64_valid = psEnsure(dCprev64, cap_cprev64, nn)
                         && hipMemcpyAsync(dCprev64, dF, sizeof(double) * nn, hipMemcpyDeviceToDevice, stream) == hipSuccess;
                     ps_consecutive64 = 0;
