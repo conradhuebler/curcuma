@@ -1275,6 +1275,233 @@ __global__ void k_slot_gather(
 }
 
 // ============================================================================
+// Claude Generated (Dec 2, 2026, P6 / K5 of ROCM_POTENTIAL_FINDINGS_2026-11): 64-lane gathers with a wave-shuffle
+// reduction. The kernels above reserve 256 doubles of LDS per reduced value but run with 64 lanes; on gfx1200
+// (64 KB LDS per workgroup processor as reported by HIP) 8.5 KB of LDS allow 7 resident workgroups of 64 lanes,
+// against 16 waves per SIMD from the VGPR count (docs/ROCM_OCCUPANCY_2026-12-02.md). The copies below keep the
+// pair loops of their originals statement for statement and replace the LDS tree by gatherTreeReduce64: the same
+// binary tree (lane l adds lane l + stride, stride 32, 16, ..., 1), the cross-wave step through a 32-entry LDS
+// buffer per value, the in-wave steps with __shfl_down_sync. Same additions in the same order, so the sums are
+// bitwise those of the LDS tree. Launch with exactly 64 lanes. Default; CURCUMA_ROCM_GATHER_SHFL=0 selects the originals.
+// ============================================================================
+
+/// Tree sum over the 64 lanes of a workgroup; lane 0 ends with v[k] = sum of v[k] over all lanes, in the order of
+/// the 64-lane LDS tree of k_repulsion_gather / k_slot_gather / k_dispersion_halfgather_uv. Other lanes: partial sums.
+template <int NV>
+__device__ __forceinline__ void gatherTreeReduce64(double (&v)[NV])
+{
+    const int lane = threadIdx.x;
+    const int ws = warpSize;
+    int stride = 32;
+    if (ws < 64) {                                   // wave32: stride 32 crosses the two waves
+        __shared__ double s_hi[NV][32];
+        if (lane >= 32) {
+#pragma unroll
+            for (int k = 0; k < NV; ++k) s_hi[k][lane - 32] = v[k];
+        }
+        __syncthreads();
+        if (lane < 32) {
+#pragma unroll
+            for (int k = 0; k < NV; ++k) v[k] += s_hi[k][lane];
+        }
+        stride = 16;
+    }
+    for (; stride > 0; stride >>= 1) {
+#pragma unroll
+        for (int k = 0; k < NV; ++k) v[k] += __shfl_down_sync(0xFFFFFFFFFFFFFFFFull, v[k], stride);
+    }
+}
+
+/// k_repulsion_gather with gatherTreeReduce64 (64 lanes). Parameters as k_repulsion_gather.
+__global__ __launch_bounds__(64) void k_repulsion_gather_shfl(
+    int N,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const double* __restrict__ alpha,
+    const double* __restrict__ repab,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            const int k = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            double rij = sqrt(r2);
+            if (rij <= r_cut[k] && rij >= 1e-8) {
+                const double sr    = sqrt(rij);
+                const double alp   = alpha[k];
+                const double rep   = repab[k];
+                const double alp_r = alp * (rij * sr);
+                if (!isnan(alp_r) && !isnan(rep) && alp_r <= 700.0) {
+                    const double inv_r  = 1.0 / rij;
+                    const double base_E = rep * exp(-alp_r) * inv_r;
+                    local_E += 0.5 * base_E;
+                    // dE/dr = -E/r - 1.5 alpha sqrt(r) E; fac = (dE/dr) / r
+                    const double fac = -(base_E * inv_r + 1.5 * alp * sr * base_E) * inv_r;
+                    gx += fac * dx; gy += fac * dy; gz += fac * dz;
+                }
+            }
+        }
+    }
+
+    double g[3] = {gx, gy, gz};
+    gatherTreeReduce64<3>(g);
+    if (lane == 0 && a < N)
+        add_grad(grad, a, g[0], g[1], g[2]);
+
+    blockReduceAddEnergy(local_E, energy);
+}
+
+/// k_slot_gather with gatherTreeReduce64 (64 lanes). Parameters as k_slot_gather.
+__global__ __launch_bounds__(64) void k_slot_gather_shfl(
+    int N,
+    const int*    __restrict__ atom_off,
+    const int*    __restrict__ atom_slots,
+    const double* __restrict__ slot_g,
+    double*                    grad)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double gx = 0.0, gy = 0.0, gz = 0.0;
+    int s = 0, e = 0;
+    if (a < N) { s = atom_off[a]; e = atom_off[a + 1]; }
+    for (int t = s + lane; t < e; t += nlanes) {
+        const int sl = atom_slots[t];
+        gx += slot_g[3*sl];
+        gy += slot_g[3*sl + 1];
+        gz += slot_g[3*sl + 2];
+    }
+    double g[3] = {gx, gy, gz};
+    gatherTreeReduce64<3>(g);
+    if (lane == 0 && a < N && e > s)
+        add_grad(grad, a, g[0], g[1], g[2]);
+}
+
+/// k_dispersion_halfgather_uv with gatherTreeReduce64 (64 lanes). Parameters as k_dispersion_halfgather_uv.
+__global__ __launch_bounds__(64) void k_dispersion_halfgather_uv_shfl(
+    int N, int ntypes,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ r4r2ij,
+    const double* __restrict__ r0_sq,
+    const double* __restrict__ zetac6,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0, dEdcn_a = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const bool has_dcn = (dEdcn != nullptr);
+        const double* uv_a = uv + (size_t)a * ntypes * (2 * D4_MAX_REF);
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            if (p <= a) continue;                       // lower half: evaluated by workgroup p
+            const int tid = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            const double rc = r_cut[tid];
+            if (r2 <= rc * rc && r2 >= 1e-20) {
+                const double* u  = uv_a + atom_ctype[p] * (2 * D4_MAX_REF);
+                const double* v  = u + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                const double* dp = dgw + p * D4_MAX_REF;
+                double c6 = 0.0, dc6 = 0.0, dc6p = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r) {
+                    const double g = gp[r];
+                    c6   += v[r] * g;
+                    dc6  += u[r] * g;
+                    dc6p += v[r] * dp[r];
+                }
+                double r4   = r2 * r2;
+                double r6   = r4 * r2;
+                double r0s  = r0_sq[tid];
+                double r0_6 = r0s * r0s * r0s;
+                double r8   = r6 * r2;
+                double r0_8 = r0_6 * r0s;
+                double den6 = r6 + r0_6;
+                double den8 = r8 + r0_8;
+                double inv  = 1.0 / (den6 * den8);
+                double t6   = den8 * inv;
+                double t8   = den6 * inv;
+                double rr   = r4r2ij[tid];
+                double zc   = zetac6[tid];
+                double disp_sum = t6 + 2.0 * rr * t8;
+                local_E += -c6 * disp_sum * zc;
+                double d6   = -6.0 * r4 * t6 * t6;
+                double d8   = -8.0 * r4 * r2 * t8 * t8;
+                double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);   // gradient on a = fac*(ra - rp), on p the negative
+                gx += fac*dx; gy += fac*dy; gz += fac*dz;
+                fix_add(&grad[3*p],   -fac*dx, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+1], -fac*dy, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+2], -fac*dz, GFNFF_FIX_FORCE);
+                if (has_dcn) {
+                    const double dv = disp_sum * zc;
+                    dEdcn_a += -dc6 * dv;
+                    fix_add(&dEdcn[p], -dc6p * dv, GFNFF_FIX_FORCE);
+                }
+            }
+        }
+    }
+
+    double g[4] = {gx, gy, gz, dEdcn_a};
+    gatherTreeReduce64<4>(g);
+    if (lane == 0 && a < N) {
+        add_grad(grad, a, g[0], g[1], g[2]);
+        if (dEdcn != nullptr) fix_add(&dEdcn[a], g[3], GFNFF_FIX_FORCE);
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
+}
+
+/// Claude Generated (Dec 2, 2026, P6 / K5): the *_shfl gathers above for the non-bonded repulsion, the HB slot sum
+/// and the half-list D4 gradient, default on since Dec 2, 2026 (same gradient dumps, shorter kernels on gfx1200);
+/// CURCUMA_ROCM_GATHER_SHFL=0 restores the LDS-tree kernels (read once per process).
+static bool gatherShflHip()
+{
+    static const bool on = [] {
+        const char* e = std::getenv("CURCUMA_ROCM_GATHER_SHFL");
+        return !(e && *e && std::string(e) == "0");
+    }();
+    return on;
+}
+
+// ============================================================================
 // Kernel 2b: Repulsion with FP32 intermediates (mixed precision)
 // Claude Generated (March 2026): Halves register pressure for intermediates.
 // Same formula as k_repulsion, but distances/exp computed in float.
@@ -2001,8 +2228,9 @@ __constant__ double d_rcov_d3[87];   // uploaded once at init
 // Claude Generated (March 2026): Phase 8 optimization — constant memory broadcast
 // d_refcn_const: 118 × 7 doubles = 6.6 KB  (fits well within 64 KB limit)
 // d_refn_const:  118 ints        = 0.5 KB
-// Access pattern: all threads with the same element read identical addresses
-// → GPU broadcasts from constant cache instead of global memory load
+// On AMD a read with a lane-dependent index (element of the thread's atom) is a vector global_load through the
+// L0/L1 cache, not a broadcast: on gfx1200 k_gaussian_weights reads both tables with global_load (Dec 2, 2026, P6 /
+// K13, docs/ROCM_OCCUPANCY_2026-12-02.md); only wave-uniform indices become scalar s_load.
 // ============================================================================
 __constant__ double d_refcn_const[D4_MAX_ELEM * D4_MAX_REF];
 __constant__ int    d_refn_const[D4_MAX_ELEM];
@@ -5103,8 +5331,8 @@ __device__ __forceinline__ void k_hbonds_body(
     if constexpr (VIR) blockReduceAddVirial(vacc.v, vir);
 }
 
-template <bool PBC>
-__global__ void k_hbonds(
+template <bool PBC, int WPE>
+__global__ __attribute__((amdgpu_flat_work_group_size(1, 512), amdgpu_waves_per_eu(WPE))) void k_hbonds(
     int n,
     const int*    __restrict__ idx_i,
     const int*    __restrict__ idx_j,
@@ -12630,6 +12858,24 @@ void FFWorkspaceHip::setDispersionTail(bool active, double rc_bohr, double volum
         else GFNFF_HIP_PBC_LAUNCH(kern, pbc, grid, block, strm, __VA_ARGS__);         \
     } while (0)
 
+/// P6 (Dec 2, 2026, Claude Generated): w8 launches k_hbonds<false, 8> (no cell), else GFNFF_HIP_PBC_VIR_LAUNCH unchanged.
+#define GFNFF_HIP_HB_LAUNCH(w8, pbc, vir, grid, block, strm, ...)                       \
+    do {                                                                             \
+        if (w8) k_hbonds<false, 8><<<(grid), (block), 0, (strm)>>>(__VA_ARGS__);       \
+        else GFNFF_HIP_PBC_VIR_LAUNCH(k_hbonds, pbc, vir, grid, block, strm, __VA_ARGS__); \
+    } while (0)
+
+/// P6 (Dec 2, 2026, Claude Generated): CURCUMA_ROCM_HB_WAVES8=1 selects k_hbonds<false, 8> (read once per process).
+/// INACTIVE (Dec 2, 2026): kernel 5-7 % shorter, MD step change below the run-to-run spread; switch CURCUMA_ROCM_HB_WAVES8=1.
+static bool hbWaves8Hip()
+{
+    static const bool on = [] {
+        const char* e = std::getenv("CURCUMA_ROCM_HB_WAVES8");
+        return e && *e && std::string(e) == "1";
+    }();
+    return on;
+}
+
 // ============================================================================
 // GPU-only CN chain-rule setters (Claude Generated March 2026)
 // ============================================================================
@@ -13531,7 +13777,9 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
         } else if (impl.rep_gather_enabled && impl.nb_rep_csr.N == N) {
             // Claude Generated (Oct 2026): per-atom gather, one workgroup of 64 lanes per atom (power of two
             // for the tree reduction); no per-pair atomicAdd (a CAS loop on gfx1200).
-            k_repulsion_gather<<<std::max(1, N), 64, 0, sA>>>(
+            // Dec 2, 2026 (P6/K5): wave-shuffle copy (same sums, less LDS); CURCUMA_ROCM_GATHER_SHFL=0 the original.
+            auto* rep_gather = gatherShflHip() ? k_repulsion_gather_shfl : k_repulsion_gather;
+            rep_gather<<<std::max(1, N), 64, 0, sA>>>(
                 impl.nb_rep_csr.N,
                 impl.nb_rep_csr.off.ptr, impl.nb_rep_csr.partner.ptr, impl.nb_rep_csr.pairidx.ptr,
                 impl.nonbonded_rep.alpha.ptr, impl.nonbonded_rep.repab.ptr,
@@ -13798,7 +14046,9 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
         const bool want_cross = want_vir && m_hb_cross_on;
         if (want_cross)
             ensureHBTripleEnergyBuffer(impl, *this);
-        GFNFF_HIP_PBC_VIR_LAUNCH(k_hbonds, impl.pbc_active, vir_slot(VIR_HBOND), cfg.gridSize, cfg.blockSize, sC,
+        // P6 (Dec 2, 2026): CURCUMA_ROCM_HB_WAVES8=1 launches the cell-less kernel with waves_per_eu 8.
+        const bool hb_w8 = !impl.pbc_active && hbWaves8Hip();
+        GFNFF_HIP_HB_LAUNCH(hb_w8, impl.pbc_active, vir_slot(VIR_HBOND), cfg.gridSize, cfg.blockSize, sC,
             impl.hbonds.n,
             impl.hbonds.idx_i.ptr, impl.hbonds.idx_j.ptr, impl.hbonds.idx_k.ptr,
             impl.hbonds.elem_A.ptr, impl.hbonds.elem_B.ptr,
@@ -13825,7 +14075,8 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
             &impl.d_energies.ptr[impl.E_HBOND],
             hbTripleEnergyTarget(impl, m_record_hb_energies || want_cross));   // Oct 2026: nullptr unless recording
         if (hb_slots) {
-            k_slot_gather<<<std::max(1, N), 64, 0, sC>>>(
+            auto* slot_gather = gatherShflHip() ? k_slot_gather_shfl : k_slot_gather;   // Dec 2, 2026 (P6/K5)
+            slot_gather<<<std::max(1, N), 64, 0, sC>>>(
                 impl.hb_slots.N, impl.hb_slots.atom_off.ptr, impl.hb_slots.atom_slots.ptr,
                 impl.hb_slots.slot_g.ptr, impl.d_grad.ptr);
         }
@@ -13943,7 +14194,8 @@ static void launchDispersionGatherHip(FFWorkspaceHipImpl& impl, hipStream_t sP)
                 impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
             else if (grid > 0 && half)
-            k_dispersion_halfgather_uv<<<grid, disp_block, 0, sP>>>(
+            (gatherShflHip() ? k_dispersion_halfgather_uv_shfl : k_dispersion_halfgather_uv)   // Dec 2, 2026 (P6/K5)
+            <<<grid, disp_block, 0, sP>>>(
                 impl.disp.csr_N, impl.disp_ntypes,
                 impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr,
                 impl.d_atom_ctype.ptr, impl.d_disp_uv.ptr, impl.d_gw.ptr, impl.d_dgw.ptr,

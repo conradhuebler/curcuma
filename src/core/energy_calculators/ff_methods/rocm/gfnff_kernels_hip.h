@@ -21,13 +21,15 @@
 #include "gfnff_soa_hip.h"
 
 // ============================================================================
-// Launch bounds for optimal GPU occupancy (Phase 6: March 2026)
+// Launch bounds (Phase 6: March 2026; HIP semantics corrected Dec 2, 2026, P6 / K6)
 //
-// GFNFF_KERNEL_BOUNDS: 512 threads, min 2 blocks/SM for good occupancy
-// - Targets compute capability 6.0+ (Pascal and newer)
-// - Balance between register pressure and occupancy
-// - Allows dynamic block sizing via getLaunchConfig() for better throughput
-// - 512 threads gives better occupancy on modern GPUs (RTX 3080, A100, etc.)
+// HIP translates __launch_bounds__(T, M) into amdgpu_flat_work_group_size(1, T) plus amdgpu_waves_per_eu(M)
+// (/opt/rocm/include/hip/amd_detail/amd_hip_runtime.h, ROCm 7.2.4): M is a minimum number of waves per SIMD,
+// not CUDA's "minimum blocks per SM". GFNFF_KERNEL_BOUNDS therefore means at most 512 threads per workgroup
+// and at least 2 waves per SIMD, which allows up to 256 VGPRs per lane on gfx1200 (k_hbonds uses 205 to 217).
+// The bounds were taken over from CUDA and were not tuned for AMD. A kernel without bounds gets a maximum
+// workgroup size of 1024 threads; for the 64-lane gathers __launch_bounds__(64) left the gfx1200 ISA unchanged
+// apart from three equivalent address instructions (docs/ROCM_OCCUPANCY_2026-12-02.md).
 // ============================================================================
 #define GFNFF_KERNEL_BOUNDS __launch_bounds__(512, 2)
 // Light kernel bound for simple element-wise kernels (k_build_eeq_rhs, k_zero, etc.)
@@ -359,8 +361,12 @@ __global__ void k_gather_hb_charges(
 
 /// Hydrogen bonds (3-body A-H...B): multi-case with neighbor damping
 /// Reference: ff_workspace_gfnff.cpp:calcHydrogenBonds, Fortran abhgfnff_eg*
-template <bool PBC>   // A2 (Nov 2026): false = former kernel, true = image frame of the cell (CUDA S1)
-__global__ GFNFF_KERNEL_BOUNDS void k_hbonds(
+// P6 (Dec 2, 2026, Claude Generated): WPE = amdgpu_waves_per_eu of the launch bounds; 2 (= GFNFF_KERNEL_BOUNDS) is
+// the former kernel, k_hbonds<false, 8> caps the VGPRs at 192 (4 spilled) for occupancy 8 instead of 7
+// (CURCUMA_ROCM_HB_WAVES8, docs/ROCM_OCCUPANCY_2026-12-02.md). Written as the attributes __launch_bounds__(512, WPE)
+// expands to: the macro form with a template argument crashed hipcc (ROCm 7.2.4); both declarations carry them.
+template <bool PBC, int WPE = 2>   // A2 (Nov 2026): false = former kernel, true = image frame of the cell (CUDA S1)
+__global__ __attribute__((amdgpu_flat_work_group_size(1, 512), amdgpu_waves_per_eu(WPE))) void k_hbonds(
     int n,
     const int*    __restrict__ idx_i,     ///< donor A
     const int*    __restrict__ idx_j,     ///< hydrogen H

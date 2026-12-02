@@ -168,6 +168,7 @@ Stand.
   Topologie ohne Bindungsterme neu, Gruppen bleiben ungeprueft (Codelesen). Entscheidung offen. [docs/POLYMERBUILD_CHARGE.md](docs/POLYMERBUILD_CHARGE.md)
 
 ## 2. Leistung
+- INACTIVE (2026-12-02): `CURCUMA_ROCM_HB_WAVES8=1` (`k_hbonds` waves_per_eu 8, Kernel -6 %, MD-Schritt nicht aufgeloest); Entscheidung: loeschen oder bei groesserer HB-Last neu messen, [docs/ROCM_OCCUPANCY_2026-12-02.md](docs/ROCM_OCCUPANCY_2026-12-02.md)
 - ROCm dichter EEQ: Rest-Check (`CURCUMA_ROCM_EEQ_DENSE_CHECK`) kostet 4-6 % je MD-Schritt und ist aus; billigere Form (Verhaeltnis am vorhandenen Sync zurueckgelesen) und CUDA-Seite (F10/F8-Stub) offen, [docs/ROCM_EEQ_DENSE_2026-12-02.md](docs/ROCM_EEQ_DENSE_2026-12-02.md)
 - **ROCm D4 Stufe 2 (`CURCUMA_ROCM_DISP_TAB`) ist inaktiv und ohne Nutzen** (2026-11-30, n = 5 MD-Schritte, Kernel 5,53 gegen 5,46 ms): Löschkandidat samt `k_disp_tab_verify`, `buildDispTablesHip` und `k_dispersion_halfgather_tab` in `gfnff_rocm.hip`.
   Die Halbliste (Stufe 1) ist Standard; der Multi-GPU-Split nutzt weiter den Voll-Zeilen-Kernel. [docs/ROCM_D4_HALF_2026-11-30.md](docs/ROCM_D4_HALF_2026-11-30.md)
