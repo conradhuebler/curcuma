@@ -400,6 +400,10 @@ BEGIN_PARAMETER_DEFINITION(qm)
     PARAM(pbc_storage, String, "auto",
           "Periodic cell: storage of the fitted 3-index tensor. dense (naux x n^2, plus the cartesian setup tensors) | packed (block-built packed lower triangle, about half of B and none of the setup tensors; exact, same quantities) | auto (dense when the estimated dense peak fits below -qm.ri_max_memory_mb, else packed).",
           "Periodic", {})
+    // S1 (Claude Generated, Nov 2026): factorised, screened periodic exchange, qmpbc::buildKFactorised
+    PARAM(pbc_k_screen, Double, 0.0,
+          "Periodic cell: exchange build. 0 (default) = K = sum_Q B^Q P B^Q per aux function (2 n^3 each). > 0 = factorised exchange K = sum_Q (B^Q L)(B^Q L)^T with P = L L^T (pivoted Cholesky, rank = occupied count), in the SCF, the gradient and the virial; packed storage is used. The value is a screening threshold: Cholesky entries below it are dropped and shell blocks of B^Q L with max|B| max|L| below it are skipped. Use 1e-10 (energy and gradient equal to the unscreened build to 1e-10 Eh on the tested cells); 1e-8 and above made the SCF slow or fail to converge (docs/QM_PERIODIC_2026-11.md S1).",
+          "Periodic", {})
     PARAM(pbc_virial, Bool, false,
           "Periodic cell: compute and print the atomic virial Xi = -dE/d(eps) (diagonal of the orthorhombic strain, Eh) after the SCF (-compute_pressure and the barostats request it themselves). Semi-numerical: central differences of the integrals at the converged density (step pbc_virial_step) plus the analytic orbital term -Tr(W dS/d eps); 6 extra integral builds per call.",
           "Periodic", {})
@@ -857,6 +861,7 @@ private:
     std::string m_pbc_storage = "auto";          ///< -qm.pbc_storage auto|dense|packed
     bool m_pbc_packed = false;                   ///< T1: the current periodic system is packed
     double m_pbc_virial_step = 1.0e-4;           ///< -qm.pbc_virial_step
+    double m_pbc_k_screen = 0.0;                 ///< -qm.pbc_k_screen (S1, 0 = off)
     bool m_pbc_want_virial = false;              ///< V1: requested by EnergyCalculator::setWantVirial (pressure, barostat)
     bool m_pbc_virial_valid = false;
     Eigen::Matrix3d m_pbc_virial = Eigen::Matrix3d::Zero();

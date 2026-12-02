@@ -932,6 +932,10 @@ double QMEngine::Calculation(bool gradient)
         if (m_scf_converged && CurcumaLogger::get_verbosity() >= 2) {
             CurcumaLogger::param("E_elec", fmt::format("{:.10f} Eh", m_e_elec));
             CurcumaLogger::param("E_nn  ", fmt::format("{:.10f} Eh", e_nn));
+            if (m_pbc)  // S1 (Nov 2026): cost of the periodic J/K builds of this SCF
+                CurcumaLogger::info(fmt::format("QM periodic: {} J/K builds, {:.0f} ms, exchange {}", m_pbc_builds, m_pbc_build_ms,
+                                                m_pbc_k_screen > 0.0 ? fmt::format("factorised (P = L L^T), screening {:g}", m_pbc_k_screen)
+                                                                     : std::string("per aux function (B P B)")));
             if (isKohnSham()) {
                 CurcumaLogger::param("E_xc  ", fmt::format("{:.10f} Eh (E_x {:.10f}, E_c {:.10f})", m_exc, m_exc_x, m_exc_c));
                 CurcumaLogger::param("N_grid", fmt::format("{:.8f} (electrons on the grid, {} exact)", m_exc_nelec,
