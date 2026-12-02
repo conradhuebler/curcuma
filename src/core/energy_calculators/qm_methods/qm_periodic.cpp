@@ -895,6 +895,20 @@ bool activeShellRanges(const std::vector<qmri::Shell>& osh, const std::vector<in
 
 }  // namespace
 
+/// S2 (Claude Generated, Dec 2026): C = A * B with the columns of B in fixed chunks of 128 on OpenMP threads (sequential
+/// BLAS inside); the chunks do not depend on the thread count, so neither does the result.
+Matrix parallelProduct(const Matrix& A, const Matrix& B, int threads)
+{
+    Matrix C(A.rows(), B.cols());
+    const Eigen::Index nb = (B.cols() + 127) / 128;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::max(1, threads))
+    for (Eigen::Index k = 0; k < nb; ++k) {
+        const Eigen::Index c0 = k * 128, nc = std::min<Eigen::Index>(128, B.cols() - c0);
+        C.middleCols(c0, nc).noalias() = A * B.middleCols(c0, nc);
+    }
+    return C;
+}
+
 bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, const std::vector<qmri::Shell>& aux,
                        bool spherical_aux, const std::vector<int>& Z, const Matrix& pos, const Cell& cell, const Options& opt,
                        System& out, std::string& why, bool keep_raw)
@@ -915,6 +929,13 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
     if (!activeShellRanges(osh, oo, Qo, act0, actn, why)) return false;
     const Eigen::Index npk = (Eigen::Index)n * (n + 1) / 2;
 
+    // S2 profile (Claude Generated, Dec 2026): wall time of the setup phases, and the thread-summed time of the
+    // parts of the block loop; printed with CURCUMA_QM_PBC_PROFILE=1 (verbosity >= 2), no effect on the numbers
+    using PClock = std::chrono::steady_clock;
+    auto since = [](PClock::time_point t) { return std::chrono::duration<double, std::milli>(PClock::now() - t).count(); };
+    double ph_st = 0, ph_auxft = 0, ph_j2c = 0, ph_metric = 0, ph_blocks = 0;
+    double pb_pairs = 0, pb_real = 0, pb_nuc = 0, pb_ft = 0, pb_gemm = 0, pb_trans = 0, pb_fit = 0, pb_store = 0;
+    auto tph = PClock::now();
     // ---- 1. S and T over the lattice; the pair distributions are built per block below (not stored) ----
     Matrix Sc = Matrix::Zero(nc, nc), Tc = Matrix::Zero(nc, nc);
     auto pairImages = [&](int a, int b) {
@@ -935,6 +956,8 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
         amin[c] = minExp(aux[c]);
     }
     const double w2inv = 1.0 / (w * w);
+    ph_st = since(tph);
+    tph = PClock::now();
 
     // ---- 2. aux Fourier transforms at every G (cached), (P|Q) ----
     const double Gmax = 2.0 * w * std::sqrt(lnp + 4.0);
@@ -958,12 +981,14 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
     for (int c = 0; c < nash; ++c)
         for (const Dist& y : adist[c])
             for (int g = 0; g < ng; ++g) distFT(y, Gv[g].data(), &ra(ao[c], g), &ra(ao[c], ng + g), 2 * ng);
+    ph_auxft = since(tph);
+    tph = PClock::now();
     Matrix raw = ra;
     for (int g = 0; g < ng; ++g) {
         raw.col(g) *= wt[g];
         raw.col(ng + g) *= wt[g];
     }
-    Matrix j2c = raw * ra.transpose();
+    Matrix j2c = parallelProduct(raw, Matrix(ra.transpose()), threads);  // S2: was one sequential GEMM
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
     for (int c = 0; c < nash; ++c) {
         KWork kw;
@@ -993,6 +1018,8 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
     const double g0 = kPi / (w * w * V);
     j2c -= g0 * qa * qa.transpose();
 
+    ph_j2c = since(tph);
+    tph = PClock::now();
     // ---- 3. aux transform and the fit matrix ----
     Matrix Qa = Matrix::Zero(nac, nac);
     int naux = 0;
@@ -1014,7 +1041,15 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
     Eigen::LLT<Eigen::MatrixXd> llt(J2c);
     if (llt.info() == Eigen::Success) {
         Eigen::MatrixXd Li = Eigen::MatrixXd::Identity(naux, naux);
-        llt.matrixL().solveInPlace(Li);
+        {  // S2: L^-1 by column chunks of the identity on OpenMP threads (same triangular solve per column)
+            const Eigen::Index nb = (naux + 127) / 128;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+            for (Eigen::Index k = 0; k < nb; ++k) {
+                const Eigen::Index c0 = k * 128, ncl = std::min<Eigen::Index>(128, naux - c0);
+                auto blk = Li.middleCols(c0, ncl);
+                llt.matrixL().solveInPlace(blk);
+            }
+        }
         out.fit = Li;
     } else {
         Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(J2c);
@@ -1030,6 +1065,7 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
     }
     const Matrix QaT = Qa.transpose();
     const int nkept = (int)out.fit.rows();
+    ph_metric = since(tph);
     // column compaction: only pairs of shell blocks with a significant lattice image are stored
     out.col.assign(npk, -1);
     Eigen::Index ncols = 0;
@@ -1052,20 +1088,63 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
     const double t_setup2 = msSince(t0);
 
     // ---- 4. 3-index blocks per shell pair (a >= b) and the nuclear attraction ----
+    // S2: fitted reciprocal aux transforms and G = 0 charges (see the block loop); active aux offsets per shell
+    const bool fit_lower = !out.metric_eigen;              // Cholesky: L^-1 is lower triangular
+    const Matrix QRa = parallelProduct(QaT, ra, threads);  // naux x 2ng
+    const Matrix Arec = parallelProduct(out.fit, QRa, threads);  // nkept x 2ng
+    const Eigen::VectorXd qs = QaT * qa, f0 = out.fit * qs;
+    std::vector<int> aoff(nash), asz(nash);
+    for (int c = 0, o = 0; c < nash; ++c) {
+        asz[c] = (spherical_aux && aux[c].L >= 2) ? 2 * aux[c].L + 1 : (int)aux[c].lmn.size();
+        aoff[c] = o;
+        o += asz[c];
+    }
     Matrix Vc = Matrix::Zero(nc, nc);
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) reduction(+ : pair_count)
+    tph = PClock::now();
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) reduction(+ : pair_count, pb_pairs, pb_real, pb_nuc, pb_ft, pb_gemm, pb_trans, pb_fit, pb_store)
     for (int a = 0; a < nsh; ++a) {
         KWork kw;
         std::vector<double> buf, re, im;
         const int nA = (int)osh[a].lmn.size();
+        // S2 (Dec 2026): the blocks (a, b) of this shell row are collected in batches of up to kBatch active pair
+        // columns, then fitted with two GEMMs (B = A_rec RP^T + L^-1 J3 - g0 f0 s^T): the aux-sized matrices are
+        // streamed once per batch instead of once per block. The batch layout depends only on the basis (no thread
+        // count), so the result is thread-count independent.
+        constexpr int kBatch = 512;
+        Matrix RPb(2 * ng, kBatch), J3batch(naux, kBatch);
+        Eigen::VectorXd Sbatch(kBatch);
+        std::vector<Eigen::Index> dest;
+        int ncolb = 0;
+        auto flush = [&]() {
+            if (ncolb == 0) return;
+            auto tf = PClock::now();
+            Matrix Bc = Arec * RPb.leftCols(ncolb);
+            Bc.noalias() -= (g0 * f0) * Sbatch.head(ncolb).transpose();
+            pb_gemm += since(tf);
+            tf = PClock::now();
+            if (fit_lower) Bc.noalias() += out.fit.triangularView<Eigen::Lower>() * J3batch.leftCols(ncolb);
+            else Bc.noalias() += out.fit * J3batch.leftCols(ncolb);
+            pb_fit += since(tf);
+            tf = PClock::now();
+            for (int k = 0; k < ncolb; ++k) {
+                out.B.col(dest[k]) = Bc.col(k);
+                if (keep_raw)
+                    out.j3c.col(dest[k]) = QRa * RPb.col(k) - (g0 * Sbatch(k)) * qs + J3batch.col(k);
+            }
+            pb_store += since(tf);
+            ncolb = 0;
+            dest.clear();
+        };
         for (int b = 0; b <= a; ++b) {
             const int nB = (int)osh[b].lmn.size();
             const int nab = nA * nB;
-            Matrix C = Matrix::Zero(nab, nac);
+            Matrix C = Matrix::Zero(nab, nac);  // S2: real-space part only (reciprocal and G = 0 go in fitted form)
             Matrix rp = Matrix::Zero(nab, 2 * ng);
             Eigen::VectorXd vb = Eigen::VectorXd::Zero(nab);
             bool any = false;
+            auto tb = PClock::now();
             for (const auto& T : pairImages(a, b)) {
+                tb = PClock::now();
                 ShellPairImage sp;
                 sp.a = a;
                 sp.b = b;
@@ -1082,6 +1161,8 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
                 for (const Dist& d : sp.d) sp.pmin = std::min(sp.pmin, d.p);
                 ++pair_count;
                 any = true;
+                pb_pairs += since(tb);
+                tb = PClock::now();
                 for (int c = 0; c < nash; ++c) {
                     const double aw = 1.0 / (1.0 / sp.pmin + 1.0 / amin[c] + w2inv);
                     const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
@@ -1098,6 +1179,8 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
                                 }
                             }
                 }
+                pb_real += since(tb);
+                tb = PClock::now();
                 for (int A = 0; A < (int)Z.size(); ++A) {
                     if (Z[A] == 0) continue;
                     const double aw = 1.0 / (1.0 / sp.pmin + w2inv);
@@ -1112,6 +1195,8 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
                         }
                     }
                 }
+                pb_nuc += since(tb);
+                tb = PClock::now();
                 for (const Dist& x : sp.d)
                     for (int g = 0; g < ng; ++g) {
                         re.assign(x.nc, 0.0);
@@ -1122,54 +1207,91 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
                             rp(r, ng + g) += im[r];
                         }
                     }
+                pb_ft += since(tb);
             }
             if (!any) continue;  // images within the overlap reach but every primitive pair below the threshold
+            tb = PClock::now();
             Matrix rpw = rp;
             for (int g = 0; g < ng; ++g) {
                 rpw.col(g) *= wt[g];
                 rpw.col(ng + g) *= wt[g];
             }
-            C.noalias() += rpw * ra.transpose();
             vb -= rpw * rn.transpose();
+            Eigen::VectorXd sb(nab);
             for (int ca = 0; ca < nA; ++ca)
                 for (int cb = 0; cb < nB; ++cb) {
                     const int r = ca * nB + cb;
                     const double s = Sc(oo[a] + ca, oo[b] + cb);
-                    C.row(r) -= g0 * s * qa.transpose();
+                    sb(r) = s;
                     vb(r) += g0 * ztot * s;
                     Vc(oo[a] + ca, oo[b] + cb) = vb(r);
                     Vc(oo[b] + cb, oo[a] + ca) = vb(r);  // the transposed block belongs to this (a, b) only
                 }
-            // active orbitals, aux transform, fit
+            // S2: reciprocal part and G = 0 term in the fitted aux basis, B_rec = A_rec (T rp_w)^T, B_0 = -g0 f_0 (T s)^T,
+            // A_rec = L^-1 Qa^T ra, f_0 = L^-1 Qa^T q, T the cartesian -> active transform of the pair
+            // (T(i mb + j, ca nB + cb) = Qa(ca, i) Qb(cb, j)); real-space part: J3 = Qa^T (T C)^T per aux shell
             const Matrix Qa_ = Qo.block(oo[a], act0[a], nA, actn[a]);
             const Matrix Qb_ = Qo.block(oo[b], act0[b], nB, actn[b]);
-            const int ma = actn[a], mb = actn[b];
-            Matrix Cact(nac, (Eigen::Index)ma * mb);
-            for (int P = 0; P < nac; ++P) {
-                Matrix M(nA, nB);
-                for (int ca = 0; ca < nA; ++ca)
-                    for (int cb = 0; cb < nB; ++cb) M(ca, cb) = C(ca * nB + cb, P);
-                const Matrix Ma = Qa_.transpose() * M * Qb_;
-                for (int i = 0; i < ma; ++i)
-                    for (int j = 0; j < mb; ++j) Cact(P, (Eigen::Index)i * mb + j) = Ma(i, j);
+            const int ma = actn[a], mb = actn[b], mab = ma * mb;
+            Matrix Tp(mab, nab);
+            for (int i = 0; i < ma; ++i)
+                for (int j = 0; j < mb; ++j)
+                    for (int ca = 0; ca < nA; ++ca)
+                        for (int cb = 0; cb < nB; ++cb) Tp(i * mb + j, ca * nB + cb) = Qa_(ca, i) * Qb_(cb, j);
+            const Matrix rpaT = rpw.transpose() * Tp.transpose();  // 2ng x mab
+            const Eigen::VectorXd sact = Tp * sb;
+            pb_gemm += since(tb);
+            tb = PClock::now();
+            const Matrix CaT = C.transpose() * Tp.transpose();     // nac x mab (cartesian aux)
+            Matrix J3r(naux, mab);
+            for (int c = 0; c < nash; ++c) {
+                const int nca = (int)aux[c].lmn.size();
+                if (asz[c] == nca) J3r.middleRows(aoff[c], nca) = CaT.middleRows(ao[c], nca);
+                else J3r.middleRows(aoff[c], asz[c]).noalias() = QaT.block(aoff[c], ao[c], asz[c], nca) * CaT.middleRows(ao[c], nca);
             }
-            const Matrix J3b = QaT * Cact;    // naux x ma*mb
-            const Matrix Bb = out.fit * J3b;  // nkept x ma*mb
+            pb_trans += since(tb);
+            tb = PClock::now();
             for (int i = 0; i < ma; ++i)
                 for (int j = 0; j < mb; ++j) {
                     const int gi = act0[a] + i, gj = act0[b] + j;
                     if (a == b && gj > gi) continue;
-                    const Eigen::Index p = out.col[packIdx(gi, gj)];
-                    out.B.col(p) = Bb.col((Eigen::Index)i * mb + j);
-                    if (keep_raw) out.j3c.col(p) = J3b.col((Eigen::Index)i * mb + j);
+                    if (ncolb == kBatch) flush();
+                    const int k = i * mb + j;
+                    RPb.col(ncolb) = rpaT.col(k);
+                    J3batch.col(ncolb) = J3r.col(k);
+                    Sbatch(ncolb) = sact(k);
+                    dest.push_back(out.col[packIdx(gi, gj)]);
+                    ++ncolb;
                 }
+            pb_store += since(tb);
         }
+        flush();
     }
+    ph_blocks = since(tph);
     out.zero_pair_blocks = zero_blocks;
     out.pair_images = pair_count;
     out.n = n;
     out.naux = naux;
     out.packed = true;
+    out.sh0 = act0;
+    out.shn = actn;
+    out.k_screen = opt.k_screen;
+    if (opt.k_screen > 0.0) {  // S1: block maxima of B over all aux functions, for the screening of buildKFactorised
+        out.bmax.assign((size_t)nsh * (nsh + 1) / 2, 0.0);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+        for (int a = 0; a < nsh; ++a)
+            for (int b = 0; b <= a; ++b) {
+                double m = 0.0;
+                for (int i = 0; i < actn[a]; ++i)
+                    for (int j = 0; j < actn[b]; ++j) {
+                        const int gi = act0[a] + i, gj = act0[b] + j;
+                        if (a == b && gj > gi) continue;
+                        const Eigen::Index c = out.col[packIdx(gi, gj)];
+                        if (c >= 0) m = std::max(m, out.B.col(c).cwiseAbs().maxCoeff());
+                    }
+                out.bmax[(size_t)a * (a + 1) / 2 + b] = m;
+            }
+    }
     out.Qaux = Qa;
     out.S = Qo.transpose() * Sc * Qo;
     out.T = Qo.transpose() * Tc * Qo;
@@ -1187,6 +1309,18 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
                                         "aux/metric {:.0f} ms, total {:.0f} ms; B {:.1f} MB ({} of {} shell-pair blocks without an image, not stored)",
                                         out.pair_images, ng, w, t_setup2, out.setup_ms,
                                         8.0 * out.B.size() / 1e6, zero_blocks, (long)nsh * (nsh + 1) / 2));
+    if (const char* pf = std::getenv("CURCUMA_QM_PBC_PROFILE"); pf && pf[0] == '1' && CurcumaLogger::get_verbosity() >= 2) {
+        CurcumaLogger::info(fmt::format("QM periodic setup profile (wall ms): S/T {:.0f}, aux FT {:.0f}, (P|Q) {:.0f}, metric/fit matrix {:.0f}, "
+                                        "3-index blocks {:.0f}, rest {:.0f}", ph_st, ph_auxft, ph_j2c, ph_metric, ph_blocks,
+                                        out.setup_ms - ph_st - ph_auxft - ph_j2c - ph_metric - ph_blocks));
+        const double tot = pb_pairs + pb_real + pb_nuc + pb_ft + pb_gemm + pb_trans + pb_fit + pb_store;
+        auto pc = [&](double x) { return tot > 0 ? 100.0 * x / tot : 0.0; };
+        CurcumaLogger::info(fmt::format("QM periodic block loop (thread-summed ms, %): pair images {:.0f} ({:.1f}), real-space (ij|P) erfc {:.0f} ({:.1f}), "
+                                        "nuclear erfc {:.0f} ({:.1f}), pair Fourier transforms {:.0f} ({:.1f}), reciprocal GEMM + G=0 {:.0f} ({:.1f}), "
+                                        "cart->active + aux transform {:.0f} ({:.1f}), fit L^-1 {:.0f} ({:.1f}), store {:.0f} ({:.1f})",
+                                        pb_pairs, pc(pb_pairs), pb_real, pc(pb_real), pb_nuc, pc(pb_nuc), pb_ft, pc(pb_ft), pb_gemm, pc(pb_gemm),
+                                        pb_trans, pc(pb_trans), pb_fit, pc(pb_fit), pb_store, pc(pb_store)));
+    }
     return true;
 }
 
@@ -1206,6 +1340,14 @@ void buildJKPacked(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int
             const Eigen::Index c = sys.col[packIdx(i, j)];
             J(i, j) = J(j, i) = c >= 0 ? jv(c) : 0.0;
         }
+    if (sys.k_screen > 0.0) {  // S1: factorised, screened exchange; an indefinite P falls back to the loop below
+        if (buildKFactorised(sys, P, K, threads)) return;
+        static bool warned = false;
+        if (!warned) {
+            warned = true;
+            CurcumaLogger::warn("QM periodic: density not positive semidefinite, unfactorised exchange for this build (-qm.pbc_k_screen)");
+        }
+    }
     constexpr int kChunk = 32;
     const int nchunk = (naux + kChunk - 1) / kChunk;
     std::vector<RowMat> part(nchunk);
@@ -1227,6 +1369,95 @@ void buildJKPacked(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int
     for (int c = 0; c < nchunk; ++c) K += part[c];
     K += sys.madelung * (sys.S * P * sys.S);
     K = 0.5 * (K + Matrix(K.transpose()));
+}
+
+// =================================================================================================================
+// S1 (Claude Generated, Nov 2026): factorised, screened exchange
+// =================================================================================================================
+
+bool pivotedCholesky(const Matrix& P, double tol, double check, Matrix& L)
+{
+    const int n = (int)P.rows();
+    Eigen::VectorXd d = P.diagonal();
+    Matrix Lw = Matrix::Zero(n, std::min(n, 64));
+    int r = 0;
+    while (r < n) {
+        Eigen::Index p;
+        const double dmax = d.maxCoeff(&p);
+        if (dmax <= tol) break;
+        if (r == Lw.cols()) Lw.conservativeResize(n, std::min<Eigen::Index>(n, 2 * Lw.cols()));
+        Eigen::VectorXd c = P.col(p);
+        if (r > 0) c.noalias() -= Lw.leftCols(r) * Lw.row(p).head(r).transpose();
+        c /= std::sqrt(dmax);
+        for (int i = 0; i < n; ++i) d(i) -= c(i) * c(i);
+        d(p) = 0.0;
+        Lw.col(r) = c;
+        ++r;
+    }
+    L = Lw.leftCols(r);
+    // a positive semidefinite residual is bounded by its diagonal (<= tol); anything larger means P is indefinite
+    return (P - L * L.transpose()).cwiseAbs().maxCoeff() <= check;
+}
+
+bool buildKFactorised(const System& sys, const Matrix& P, Matrix& K, int threads, int* rank)
+{
+    using RowMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    if (!sys.packed || sys.sh0.empty() || sys.bmax.empty()) return false;
+    const int n = sys.n, naux = (int)sys.B.rows(), nsh = (int)sys.sh0.size();
+    const double t = sys.k_screen;
+    // 1. P = L L^T; an SCF density has rank n_occ (per spin) and eigenvalues 0 and 1 or 2
+    Matrix Lc;
+    const double pmax = std::max(1.0, P.diagonal().cwiseAbs().maxCoeff());
+    if (!pivotedCholesky(P, 1e-14 * pmax, 1e-10 * pmax, Lc)) return false;
+    const int r = (int)Lc.cols();
+    if (rank) *rank = r;
+    K = Matrix::Zero(n, n);
+    if (r > 0) {
+        RowMat L = Lc;
+        std::vector<double> lmax(nsh, 0.0);  // screening: entries below t dropped, max |L| per shell
+        for (int a = 0; a < nsh; ++a)
+            for (int i = sys.sh0[a]; i < sys.sh0[a] + sys.shn[a]; ++i)
+                for (int k = 0; k < r; ++k) {
+                    if (std::abs(L(i, k)) < t) L(i, k) = 0.0;
+                    lmax[a] = std::max(lmax[a], std::abs(L(i, k)));
+                }
+        auto bm = [&](int a, int b) { return a >= b ? sys.bmax[(size_t)a * (a + 1) / 2 + b] : sys.bmax[(size_t)b * (b + 1) / 2 + a]; };
+        // significant partner shells b of every shell a: block stored and max|B_ab| max|L_b| >= t
+        std::vector<std::vector<int>> partners(nsh);
+        for (int a = 0; a < nsh; ++a)
+            for (int b = 0; b < nsh; ++b) {
+                const Eigen::Index c = sys.col[packIdx(sys.sh0[a], sys.sh0[b])];
+                if (c >= 0 && lmax[b] > 0.0 && bm(a, b) * lmax[b] >= t) partners[a].push_back(b);
+            }
+        // 2. per chunk of aux functions: Y(mu, q r + k) = sum_nu B^q_{mu nu} L_{nu k}; K += Y Y^T
+        const int qc = std::max(1, std::min(naux, (int)(32e6 / ((double)n * r * 8.0)) + 1));  // Y about 32 MB
+        constexpr int kRows = 64;
+        const int nrb = (n + kRows - 1) / kRows;
+        RowMat Y;
+        for (int q0 = 0; q0 < naux; q0 += qc) {
+            const int nq = std::min(qc, naux - q0);
+            Y = RowMat::Zero(n, (Eigen::Index)nq * r);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::max(1, threads))
+            for (int a = 0; a < nsh; ++a)
+                for (int i = sys.sh0[a]; i < sys.sh0[a] + sys.shn[a]; ++i) {
+                    Eigen::Map<RowMat> Yi(Y.row(i).data(), nq, r);
+                    for (int b : partners[a])
+                        for (int j = sys.sh0[b]; j < sys.sh0[b] + sys.shn[b]; ++j) {
+                            const Eigen::Index c = sys.col[packIdx(i, j)];
+                            if (c < 0) continue;
+                            Yi.noalias() += sys.B.col(c).segment(q0, nq) * L.row(j);
+                        }
+                }
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::max(1, threads))
+            for (int rb = 0; rb < nrb; ++rb) {
+                const int r0 = rb * kRows, nr = std::min(kRows, n - r0);
+                K.middleRows(r0, nr).noalias() += Y.middleRows(r0, nr) * Y.transpose();
+            }
+        }
+    }
+    K += sys.madelung * (sys.S * P * sys.S);
+    K = 0.5 * (K + Matrix(K.transpose()));
+    return true;
 }
 
 // =================================================================================================================
@@ -1481,7 +1712,37 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
 
     // ---- 1. densities in the active basis (dense: naux x n^2; T1 packed: naux x n(n+1)/2) ----
     // X(A) = sum_s Ds A Ds (closed shell: D A D / 2): the exchange-type contraction of both spins
+    // S1 (-qm.pbc_k_screen > 0): Ds = L_s L_s^T (pivoted Cholesky), X(A) = sum_s L_s (L_s^T A L_s) L_s^T, 4 n^2 r instead
+    // of 4 n^3 per call; exact to the Cholesky residual (no screening here)
+    std::vector<Matrix> Lf;
+    double xs = 1.0;
+    if (sys.k_screen > 0.0) {
+        std::vector<const Matrix*> ds;
+        if (Da) ds = { Da, Db };
+        else {
+            ds = { &Dact };
+            xs = 0.5;
+        }
+        for (const Matrix* d : ds) {
+            Matrix L;
+            const double pmax = std::max(1.0, d->diagonal().cwiseAbs().maxCoeff());
+            if (!pivotedCholesky(*d, 1e-14 * pmax, 1e-10 * pmax, L)) {
+                Lf.clear();
+                break;
+            }
+            Lf.push_back(L);
+        }
+    }
     auto Xop = [&](const RowMat& A) -> RowMat {
+        if (!Lf.empty()) {
+            RowMat out = RowMat::Zero(n, n);
+            for (const Matrix& L : Lf) {
+                const Matrix AL = A * L;
+                const Matrix LM = L * (L.transpose() * AL);
+                out.noalias() += xs * LM * L.transpose();
+            }
+            return out;
+        }
         if (Da) return RowMat(*Da * A * *Da + *Db * A * *Db);
         return RowMat(0.5 * Dact * A * Dact);
     };
@@ -1524,17 +1785,45 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     Matrix Cfit = sys.fit.transpose() * sys.B;                          // C^P = (P|Q)^-1 (Q|.)
     const Eigen::VectorXd cP = sys.fit.transpose() * (sys.B * dw);      // c = (P|Q)^-1 (P|D)
     Matrix Zk(naux, ncol);                                              // Z^P = X(C^P)
+    Matrix Mm;
+    if (Lf.empty()) {
 #pragma omp parallel for schedule(static) num_threads(threads)
-    for (int P = 0; P < naux; ++P) {
-        RowMat CP;
-        unpack(Cfit.row(P).data(), CP);
-        pack(Xop(CP), Zk.row(P).data());
+        for (int P = 0; P < naux; ++P) {
+            RowMat CP;
+            unpack(Cfit.row(P).data(), CP);
+            pack(Xop(CP), Zk.row(P).data());
+        }
+        Mm = 0.5 * cP * cP.transpose() - (0.5 * kx) * (Cfit * fw.asDiagonal()) * Zk.transpose();
+        Mm = 0.5 * (Mm + Matrix(Mm.transpose()));
+        Cfit.resize(0, 0);
+        Zk = cP * dval.transpose() - kx * Zk;                           // Gamma_P, in place of Z
+    } else {
+        // S1: W_s^P = L_s^T C^P L_s (r_s x r_s); Z^P = xs sum_s L_s W_s^P L_s^T and <C^P, X(C^Q)> = xs sum_s <W_s^P, W_s^Q>,
+        // so M needs naux^2 sum r_s^2 instead of naux^2 n_col and no scaled copy of C; Gamma is formed in place
+        std::vector<Eigen::Index> woff(Lf.size() + 1, 0);
+        for (size_t f = 0; f < Lf.size(); ++f) woff[f + 1] = woff[f] + Lf[f].cols() * Lf[f].cols();
+        Matrix Wm(naux, woff.back());
+        const double sx = std::sqrt(xs);
+#pragma omp parallel for schedule(static) num_threads(threads)
+        for (int P = 0; P < naux; ++P) {
+            RowMat CP, X = RowMat::Zero(n, n);
+            unpack(Cfit.row(P).data(), CP);
+            for (size_t f = 0; f < Lf.size(); ++f) {
+                const Matrix& L = Lf[f];
+                const Matrix W = L.transpose() * (CP * L);
+                for (Eigen::Index k = 0; k < W.size(); ++k) Wm(P, woff[f] + k) = sx * W.data()[k];
+                X.noalias() += xs * (L * W) * L.transpose();
+            }
+            pack(X, Zk.row(P).data());
+        }
+        Cfit.resize(0, 0);
+        Mm = 0.5 * cP * cP.transpose() - (0.5 * kx) * Wm * Wm.transpose();
+        Mm = 0.5 * (Mm + Matrix(Mm.transpose()));
+        Zk *= -kx;                                                      // Gamma_P = c_P D - kx Z^P, in place
+        Zk.noalias() += cP * dval.transpose();
     }
-    Matrix Mm = 0.5 * cP * cP.transpose() - (0.5 * kx) * (Cfit * fw.asDiagonal()) * Zk.transpose();
-    Mm = 0.5 * (Mm + Matrix(Mm.transpose()));
-    Cfit.resize(0, 0);
-    Zk = cP * dval.transpose() - kx * Zk;                               // Gamma_P, in place of Z
     const Matrix XS = Xop(RowMat(sys.S));
+    const double t_dens = msSince(t0);  // S1: densities, Gamma and M (the exchange-type contractions)
 
     // ---- 2. aux side: Gamma with cartesian aux index, M, and the G = 0 / S' weights ----
     const Matrix GamC = sys.Qaux * Zk;            // nac x ncol (active orbital pairs)
@@ -1821,8 +2110,8 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     std::vector<double> qz(Z.begin(), Z.end());
     grad += ewaldGradient(qz, pos, cell, thr);
     if (CurcumaLogger::get_verbosity() >= 2)
-        CurcumaLogger::info(fmt::format("QM periodic gradient: real {:.0f} ms, total {:.0f} ms, {} G vectors", t_real, msSince(t0),
-                                        Gv.size()));
+        CurcumaLogger::info(fmt::format("QM periodic gradient: densities/Gamma/M {:.0f} ms{}, real {:.0f} ms, total {:.0f} ms, {} G vectors",
+                                        t_dens, Lf.empty() ? "" : " (factorised exchange)", t_real, msSince(t0), Gv.size()));
     return true;
 }
 
@@ -2171,6 +2460,7 @@ void QMEngine::readPeriodicConfig(const json& config)
         m_pbc_storage = config["pbc_storage"].get<std::string>();
         std::transform(m_pbc_storage.begin(), m_pbc_storage.end(), m_pbc_storage.begin(), ::tolower);
     }
+    if (config.contains("pbc_k_screen") && config["pbc_k_screen"].is_number()) m_pbc_k_screen = config["pbc_k_screen"].get<double>();
     if (config.contains("pbc_virial_step") && config["pbc_virial_step"].is_number())
         m_pbc_virial_step = config["pbc_virial_step"].get<double>();
     if (config.contains("pbc_charged") && config["pbc_charged"].is_string()) {
@@ -2229,6 +2519,7 @@ bool QMEngine::setupPeriodic()
     opt.omega = m_pbc_omega;
     opt.precision = m_pbc_precision;
     opt.threads = std::max(1, m_threads);
+    opt.k_screen = m_pbc_k_screen;  // S1
     // T1 (Nov 2026): dense unless it does not fit (estimate: cartesian j3c and two active copies of the setup, B)
     if (m_pbc_storage != "auto" && m_pbc_storage != "dense" && m_pbc_storage != "packed")
         return fail("-qm.pbc_storage '" + m_pbc_storage + "' (use auto|dense|packed)");
@@ -2240,7 +2531,10 @@ bool QMEngine::setupPeriodic()
         }
         const double n2 = (double)m_nbf * m_nbf;
         const double dense_mb = 8.0 * ((double)ncart * ncart * nac + (double)nac * n2 + 2.0 * naux * n2) / 1e6;
-        m_pbc_packed = m_pbc_storage == "packed" || (m_pbc_storage == "auto" && dense_mb > riMemoryLimitMB());
+        if (m_pbc_k_screen < 0.0) return fail("-qm.pbc_k_screen must be >= 0 (0 = off)");
+        if (m_pbc_k_screen > 0.0 && m_pbc_storage == "dense")
+            return fail("-qm.pbc_k_screen needs the packed storage (-qm.pbc_storage auto or packed)");
+        m_pbc_packed = m_pbc_storage == "packed" || m_pbc_k_screen > 0.0 || (m_pbc_storage == "auto" && dense_mb > riMemoryLimitMB());
         opt.packed = m_pbc_packed;
         if (CurcumaLogger::get_verbosity() >= 2)
             CurcumaLogger::info(fmt::format("QM periodic: storage {} (dense setup estimate {:.0f} MB, limit {:.0f} MB)",
@@ -2471,6 +2765,7 @@ bool QMEngine::periodicVirial()
     opt.precision = m_pbc_precision;
     opt.threads = std::max(1, m_threads);
     opt.packed = m_pbc_sys->packed;
+    opt.k_screen = m_pbc_sys->k_screen;  // S1: the same exchange as the SCF
     auto energyAt = [&](int axis, double s, double& E, Matrix& S, std::string& why) -> bool {
         const double f = 1.0 + s;
         Matrix pos = pos0;

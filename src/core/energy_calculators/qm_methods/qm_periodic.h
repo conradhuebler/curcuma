@@ -68,6 +68,7 @@ struct Options {
     double lindep = 1e-10;     ///< eigenvalue threshold of the metric if its Cholesky decomposition fails (PySCF)
     int threads = 1;
     bool packed = false;       ///< T1: block-built packed lower-triangle tensor (exact, less memory) instead of dense n^2
+    double k_screen = 0.0;     ///< S1: > 0 = factorised, screened exchange (buildKFactorised; needs packed), 0 = per-Q n^3 loop
 };
 
 /// Everything the Gamma-point SCF needs, in the active basis (spherical if Q is not empty).
@@ -81,6 +82,9 @@ struct System {
     bool packed = false;         ///< T1: B (and j3c) hold the packed lower triangle, column i(i+1)/2 + j for i >= j
     long zero_pair_blocks = 0;   ///< T1: shell-pair blocks without any significant image (their columns are not stored)
     std::vector<Eigen::Index> col;  ///< T1: packed pair index -> stored column of B, -1 = zero (column compaction)
+    std::vector<int> sh0, shn;   ///< T1/S1 (packed): first active function and count of every orbital shell
+    double k_screen = 0.0;       ///< S1: copy of Options::k_screen (buildJK dispatches on it)
+    std::vector<double> bmax;    ///< S1: max_Q |B| of shell block (a >= b), index a(a+1)/2 + b, 0 = not stored
     Matrix Qaux;                 ///< cartesian -> active aux transform (n_aux_cart x naux)
     int n = 0, naux = 0;
     bool metric_eigen = false;   ///< metric was not positive definite: eigen decomposition with lindep
@@ -110,6 +114,23 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
                        bool spherical_aux, const std::vector<int>& Z, const Matrix& posBohr, const Cell& cell,
                        const Options& opt, System& out, std::string& why, bool keep_raw = false);
 void buildJKPacked(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int threads);
+
+/**
+ * @brief S1 (Claude Generated, Nov 2026): factorised, screened exchange K = sum_Q (B^Q L)(B^Q L)^T + m S P S.
+ *
+ * P = L L^T by a pivoted Cholesky decomposition (Cholesky "orbitals", H. Koch, A. Sanchez de Meras, T. B. Pedersen,
+ * J. Chem. Phys. 118, 9481 (2003); F. Aquilante, T. B. Pedersen, R. Lindh, J. Chem. Phys. 126, 194106 (2007)): the
+ * rank r is the occupied count of an SCF density, so the cost per aux function drops from 2 n^3 to about 3 n^2 r.
+ * Screening with t = sys.k_screen: L entries below t are dropped, a shell block (a, b) of B^Q L is skipped when
+ * max_Q|B_ab| max|L_b| < t. Packed storage only. Returns false (K untouched) when P is not positive semidefinite
+ * to 1e-10 (P - L L^T checked); the caller then uses the unfactorised loop.
+ * Fixed row blocks and chunk order: the result does not depend on the thread count.
+ */
+bool buildKFactorised(const System& sys, const Matrix& P, Matrix& K, int threads, int* rank = nullptr);
+
+/// @brief Pivoted Cholesky P ~ L L^T (stops when the largest residual diagonal is <= tol); false if P - L L^T has an
+/// element above check (P not positive semidefinite). Claude Generated (Nov 2026, S1).
+bool pivotedCholesky(const Matrix& P, double tol, double check, Matrix& L);
 
 /// @brief J and K of a density P (spin summed): J = sum_Q B^Q (B^Q . P), K = sum_Q B^Q P B^Q + m S P S.
 /// Fixed chunks over Q, so the result does not depend on the thread count.
