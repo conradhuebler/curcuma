@@ -690,3 +690,66 @@ changed. Peak memory +0.4 GB (water: batch buffers, A_rec n_aux x 2 n_G).
 
 Gates and the no-cell md5 gate: see the changelog line; not tested: cartesian d, f/g shells and the eigen-fallback
 metric (general GEMM instead of the triangular one) in the new packed setup; systems above 135 atoms.
+
+## G2 faster periodic gradient (2026-12-02, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+`buildGradient`, dense and packed storage. Profile hook as S2 (`CURCUMA_QM_PBC_PROFILE=1`, verbosity >= 2).
+
+### Profile before the change (3x3x3, HF/def2-SVP, packed, `-qm.pbc_k_screen 1e-10`, 16 threads)
+
+| part (wall) | water 81 atoms | methane 135 atoms |
+|---|---|---|
+| before the shell loop (densities/Gamma/M 21 / 114 s, Qaux Zk, tables) | 40.6 s | 232.8 s |
+| shell loop | 114.4 s | 393.6 s |
+| 2-centre real / reciprocal | 0.3 / 3.3 s | 0.4 / 5.9 s |
+| gradient total | 158.5 s | 632.8 s |
+
+| shell loop part (thread-summed) | water | methane |
+|---|---|---|
+| aux/nuclear phases R = Ga^T rp | 40.0 % | 28.7 % |
+| field Fp = Ga ra | 35.4 % | 25.4 % |
+| real-space 3-centre derivatives | 14.8 % | 30.8 % |
+| pair Fourier transforms + contraction | 7.6 % | 12.1 % |
+| gamma rows, nuclear, S/T', pair dists | 2.3 % | 3.0 % |
+
+(The water profile run overlapped another job; shares indicative. Methane without foreign load.)
+
+### Changes
+
+- The large GEMMs before the shell loop (C = L^-T B, M = Wm Wm^T or C Zk^T, GamC = Qaux Zk, U = Mc ra) run in fixed
+  128-column chunks on the threads (they were single sequential BLAS calls).
+- Ga, rp and Fp of a home shell a hold only the rows (i in a, j in a partner shell b): b with a lattice image within
+  the overlap reach, the same test as the pair loop, so the dropped rows were exactly zero. Smaller GEMMs and less
+  memory per thread.
+- Real-space 3-centre derivatives: the Gamma weights of the aux shell are contracted inside the kernel
+  (`distDistContract`), not after forming the full (6 nA nB x n_aux,shell) block.
+- Removed again (no gain, 58.2 vs 58.1 s): reusing the kernel scratch vectors instead of allocating per call.
+- Ewald omega (parameter only, no code change): larger is slower (more G vectors); smaller is 5-10 % faster on these
+  cells. The automatic rule was not changed.
+
+### Result (energy + gradient, no foreign load, `timeout`, MemoryMax 48G; old = e05cc32b, MKL sequential both)
+
+| | water old | water new | methane old | methane new |
+|---|---|---|---|---|
+| gradient | 158.5 s | 56.9 s | 632.8 s | 324.9 s |
+| run wall | 186.1 s | 90.2 s | 754.2 s | 447.4 s |
+| peak RSS | 12.17 GB | 7.84 GB | 27.91 GB | 24.59 GB |
+| dE / max dgradient vs old | | 0 / 2.8e-15 Eh/A | | 0 / 6.5e-15 Eh/A |
+
+Methane "old" is the profiling binary (old code plus timers). New shell-loop shares (methane): real space 37 %,
+Ga^T rp 24 %, Ga ra 20 %, pair FT 16 %. Omega scan with the new binary:
+
+| | omega | G vectors | setup | gradient | run wall | peak RSS |
+|---|---|---|---|---|---|---|
+| water | 0.15 | 1943 | 12.7 s | 51.8 s | 84.7 s | 5.92 GB |
+| water | 0.196 (auto) | 4354 | 12.9 s | 56.9 s | 90.2 s | 7.84 GB |
+| water | 0.25 | 9018 | 18.4 s | 87.3 s | 126.1 s | 13.39 GB |
+| water | 0.30 | 15719 | 28.6 s | 151.2 s | 200.0 s | 20.04 GB |
+| methane | 0.20 | 2724 | 69.4 s | 303.4 s | 425.5 s | 24.29 GB |
+| methane | 0.244 (auto) | 4885 | 69.3 s | 324.9 s | 447.4 s | 24.59 GB |
+| methane | 0.30 | 9018 | 89.1 s | 429.7 s | 578.7 s | 30.03 GB |
+
+Energies and gradients independent of omega to <= 4.4e-11 Eh / 1.3e-10 Eh/A.
+
+Not tested: cartesian d, f/g shells, open shell and KS on supercells with the new gradient (only the small-cell FD
+gates); systems above 135 atoms; whether a smaller automatic omega is faster on small cells too.
