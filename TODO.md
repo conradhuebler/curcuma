@@ -168,7 +168,6 @@ Stand.
   Topologie ohne Bindungsterme neu, Gruppen bleiben ungeprueft (Codelesen). Entscheidung offen. [docs/POLYMERBUILD_CHARGE.md](docs/POLYMERBUILD_CHARGE.md)
 
 ## 2. Leistung
-- ROCm Ozaki: hipBLASLt ist harte Abhaengigkeit des Plugins (DT_NEEDED), CMake-Option `CURCUMA_ROCM_HIPBLASLT` deshalb Voreinstellung AUS; per `dlopen` zur Laufzeit laden, dann kann sie AN sein und Release-Archive bleiben lauffaehig, [docs/ROCM_OZAKI_SCF_2026-12-01.md](docs/ROCM_OZAKI_SCF_2026-12-01.md)
 - ROCm vor dem Merge: CUDA-Seite nie kompiliert (`cuda/gfnff_soa.h` CudaBuffer-Template, `cuda/eeq_solver_gpu.{h,cu}` size_t/denseMatrixFits): bauen und `ctest -L "gfnff|eeq"` auf der CUDA-Maschine; CUDA mit Zelle und `-scf_pseudo_diag_fp64 true` ungeprüft (W-Aufbau wie ROCm vor dem Ritz-Fix), [docs/ROCM_PBC_PSEUDO_2026-12-02.md](docs/ROCM_PBC_PSEUDO_2026-12-02.md)
 - INACTIVE (2026-12-02): `CURCUMA_ROCM_HB_WAVES8=1` (`k_hbonds` waves_per_eu 8, Kernel -6 %, MD-Schritt nicht aufgeloest); Entscheidung: loeschen oder bei groesserer HB-Last neu messen, [docs/ROCM_OCCUPANCY_2026-12-02.md](docs/ROCM_OCCUPANCY_2026-12-02.md)
 - **ROCm: rocSOLVER liefert bei mehreren Streams falsche Ergebnisse, auch in einem Prozess** (2026-11-30, gemessen n = 3 x 12000 Aufrufe je Routine): 4 Threads 33/30/99 falsche von 36000 (`dpotrf`/`dsygvd`/`ssygvd`, bis 9e-4), 1 Thread 0; Batch-Worker einer sichtbaren Karte ohne Pool-Flags teilen sie ohne Lease (`gpu_device_pool.cpp`).

@@ -187,6 +187,68 @@ __global__ void k_oz_gather_sp(const double* __restrict__ P, int n, int nnz, con
     out[t] = P[static_cast<size_t>(row[t]) + static_cast<size_t>(col[t]) * n];
 }
 
+#ifdef HAVE_HIPBLASLT
+/**
+ * @brief hipBLASLt entry points resolved by dlopen at the first use (Claude Generated, Dec 3, 2026). The plugin has no
+ *        DT_NEEDED entry for libhipblaslt: without the library the emulation is refused (ok = false) and the rest of
+ *        the plugin loads and runs. The header is needed at compile time only (types, signatures through decltype).
+ */
+struct LtApi {
+    bool ok = false;
+    std::string err;
+    decltype(&hipblasLtCreate) Create = nullptr;
+    decltype(&hipblasLtDestroy) Destroy = nullptr;
+    decltype(&hipblasLtMatmulDescCreate) MatmulDescCreate = nullptr;
+    decltype(&hipblasLtMatmulDescDestroy) MatmulDescDestroy = nullptr;
+    decltype(&hipblasLtMatmulDescSetAttribute) MatmulDescSetAttribute = nullptr;
+    decltype(&hipblasLtMatrixLayoutCreate) MatrixLayoutCreate = nullptr;
+    decltype(&hipblasLtMatrixLayoutDestroy) MatrixLayoutDestroy = nullptr;
+    decltype(&hipblasLtMatmulPreferenceCreate) MatmulPreferenceCreate = nullptr;
+    decltype(&hipblasLtMatmulPreferenceDestroy) MatmulPreferenceDestroy = nullptr;
+    decltype(&hipblasLtMatmulPreferenceSetAttribute) MatmulPreferenceSetAttribute = nullptr;
+    decltype(&hipblasLtMatmulAlgoGetHeuristic) MatmulAlgoGetHeuristic = nullptr;
+    decltype(&hipblasLtMatmul) Matmul = nullptr;
+    static LtApi& get()
+    {
+        static LtApi a = [] {
+            LtApi x;
+            void* h = dlopen("libhipblaslt.so", RTLD_NOW | RTLD_LOCAL);
+            if (!h) h = dlopen("libhipblaslt.so.0", RTLD_NOW | RTLD_LOCAL);
+            if (!h) { x.err = "libhipblaslt not found"; return x; }
+            bool all = true;
+            x.Create = reinterpret_cast<decltype(x.Create)>(dlsym(h, "hipblasLtCreate"));
+            all = all && x.Create;
+            x.Destroy = reinterpret_cast<decltype(x.Destroy)>(dlsym(h, "hipblasLtDestroy"));
+            all = all && x.Destroy;
+            x.MatmulDescCreate = reinterpret_cast<decltype(x.MatmulDescCreate)>(dlsym(h, "hipblasLtMatmulDescCreate"));
+            all = all && x.MatmulDescCreate;
+            x.MatmulDescDestroy = reinterpret_cast<decltype(x.MatmulDescDestroy)>(dlsym(h, "hipblasLtMatmulDescDestroy"));
+            all = all && x.MatmulDescDestroy;
+            x.MatmulDescSetAttribute = reinterpret_cast<decltype(x.MatmulDescSetAttribute)>(dlsym(h, "hipblasLtMatmulDescSetAttribute"));
+            all = all && x.MatmulDescSetAttribute;
+            x.MatrixLayoutCreate = reinterpret_cast<decltype(x.MatrixLayoutCreate)>(dlsym(h, "hipblasLtMatrixLayoutCreate"));
+            all = all && x.MatrixLayoutCreate;
+            x.MatrixLayoutDestroy = reinterpret_cast<decltype(x.MatrixLayoutDestroy)>(dlsym(h, "hipblasLtMatrixLayoutDestroy"));
+            all = all && x.MatrixLayoutDestroy;
+            x.MatmulPreferenceCreate = reinterpret_cast<decltype(x.MatmulPreferenceCreate)>(dlsym(h, "hipblasLtMatmulPreferenceCreate"));
+            all = all && x.MatmulPreferenceCreate;
+            x.MatmulPreferenceDestroy = reinterpret_cast<decltype(x.MatmulPreferenceDestroy)>(dlsym(h, "hipblasLtMatmulPreferenceDestroy"));
+            all = all && x.MatmulPreferenceDestroy;
+            x.MatmulPreferenceSetAttribute = reinterpret_cast<decltype(x.MatmulPreferenceSetAttribute)>(dlsym(h, "hipblasLtMatmulPreferenceSetAttribute"));
+            all = all && x.MatmulPreferenceSetAttribute;
+            x.MatmulAlgoGetHeuristic = reinterpret_cast<decltype(x.MatmulAlgoGetHeuristic)>(dlsym(h, "hipblasLtMatmulAlgoGetHeuristic"));
+            all = all && x.MatmulAlgoGetHeuristic;
+            x.Matmul = reinterpret_cast<decltype(x.Matmul)>(dlsym(h, "hipblasLtMatmul"));
+            all = all && x.Matmul;
+            x.ok = all;
+            if (!all) x.err = "libhipblaslt lacks a required symbol";
+            return x;
+        }();
+        return a;
+    }
+};
+#endif
+
 /**
  * @brief Host driver of the emulated FP64 GEMM (one per XtbHipContext::Impl, so per device and thread).
  *        Claude Generated (Dec 1, 2026).
@@ -222,9 +284,14 @@ struct OzakiGemm {
                 o.reserve = static_cast<size_t>(std::max(0L, std::atol(v))) << 20;
 #ifndef HAVE_HIPBLASLT
             if (o.s > 0)
-                CurcumaLogger::warn("CURCUMA_ROCM_OZAKI ignored: the ROCm plugin was built without hipBLASLt");
+                CurcumaLogger::warn("CURCUMA_ROCM_OZAKI ignored: the ROCm plugin was built without the hipBLASLt header");
             o.s = 0;
 #else
+            if (o.s > 0 && !LtApi::get().ok)
+            {
+                CurcumaLogger::warn("CURCUMA_ROCM_OZAKI ignored: " + LtApi::get().err);
+                o.s = 0;
+            }
             if (o.s > 0)
                 CurcumaLogger::info("ROCm FP64 GEMM emulation: " + std::to_string(o.s)
                                     + " int8 slices (hipBLASLt), for m n k >= " + std::to_string(o.min_n) + "^3");
@@ -286,17 +353,17 @@ struct OzakiGemm {
     void release()
     {
         for (auto& p : plans) {
-            if (p.la) hipblasLtMatrixLayoutDestroy(p.la);
-            if (p.lb) hipblasLtMatrixLayoutDestroy(p.lb);
-            if (p.lc) hipblasLtMatrixLayoutDestroy(p.lc);
-            if (p.desc) hipblasLtMatmulDescDestroy(p.desc);
+            if (p.la) LtApi::get().MatrixLayoutDestroy(p.la);
+            if (p.lb) LtApi::get().MatrixLayoutDestroy(p.lb);
+            if (p.lc) LtApi::get().MatrixLayoutDestroy(p.lc);
+            if (p.desc) LtApi::get().MatmulDescDestroy(p.desc);
         }
         plans.clear();
         for (void* p : { (void*)dAs, (void*)dBs, (void*)dCi, (void*)dAcc, (void*)dEx, (void*)dBad, dWs })
             if (p) (void)hipFree(p);
         dAs = dBs = nullptr; dCi = nullptr; dAcc = nullptr; dEx = dBad = nullptr; dWs = nullptr;
         capAs = capBs = capCi = capAcc = capEx = capWs = 0;
-        if (lt) hipblasLtDestroy(lt);
+        if (lt) LtApi::get().Destroy(lt);
         lt = nullptr;
     }
     /// Plan (descriptor, layouts, heuristic algorithm) of the int8 TN product m x n x k, made once per shape.
@@ -304,24 +371,24 @@ struct OzakiGemm {
     {
         for (const auto& p : plans) if (p.m == m && p.n == n && p.k == k) return p.ok ? &p : nullptr;
         Plan p; p.m = m; p.n = n; p.k = k;
-        bool ok = hipblasLtMatmulDescCreate(&p.desc, HIPBLAS_COMPUTE_32I, HIP_R_32I) == HIPBLAS_STATUS_SUCCESS;
+        bool ok = LtApi::get().MatmulDescCreate(&p.desc, HIPBLAS_COMPUTE_32I, HIP_R_32I) == HIPBLAS_STATUS_SUCCESS;
         const int32_t opa = HIPBLAS_OP_T, opb = HIPBLAS_OP_N;
-        ok = ok && hipblasLtMatmulDescSetAttribute(p.desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opa, sizeof opa) == HIPBLAS_STATUS_SUCCESS;
-        ok = ok && hipblasLtMatmulDescSetAttribute(p.desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opb, sizeof opb) == HIPBLAS_STATUS_SUCCESS;
-        ok = ok && hipblasLtMatrixLayoutCreate(&p.la, HIP_R_8I, k, m, k) == HIPBLAS_STATUS_SUCCESS;
-        ok = ok && hipblasLtMatrixLayoutCreate(&p.lb, HIP_R_8I, k, n, k) == HIPBLAS_STATUS_SUCCESS;
-        ok = ok && hipblasLtMatrixLayoutCreate(&p.lc, HIP_R_32I, m, n, m) == HIPBLAS_STATUS_SUCCESS;
+        ok = ok && LtApi::get().MatmulDescSetAttribute(p.desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opa, sizeof opa) == HIPBLAS_STATUS_SUCCESS;
+        ok = ok && LtApi::get().MatmulDescSetAttribute(p.desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opb, sizeof opb) == HIPBLAS_STATUS_SUCCESS;
+        ok = ok && LtApi::get().MatrixLayoutCreate(&p.la, HIP_R_8I, k, m, k) == HIPBLAS_STATUS_SUCCESS;
+        ok = ok && LtApi::get().MatrixLayoutCreate(&p.lb, HIP_R_8I, k, n, k) == HIPBLAS_STATUS_SUCCESS;
+        ok = ok && LtApi::get().MatrixLayoutCreate(&p.lc, HIP_R_32I, m, n, m) == HIPBLAS_STATUS_SUCCESS;
         if (ok) {
             hipblasLtMatmulPreference_t pref = nullptr;
-            ok = hipblasLtMatmulPreferenceCreate(&pref) == HIPBLAS_STATUS_SUCCESS;
+            ok = LtApi::get().MatmulPreferenceCreate(&pref) == HIPBLAS_STATUS_SUCCESS;
             uint64_t wsl = kMaxWs;
-            ok = ok && hipblasLtMatmulPreferenceSetAttribute(pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsl,
+            ok = ok && LtApi::get().MatmulPreferenceSetAttribute(pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsl,
                                                              sizeof wsl) == HIPBLAS_STATUS_SUCCESS;
             hipblasLtMatmulHeuristicResult_t res[8];
             int nalgo = 0;
-            ok = ok && hipblasLtMatmulAlgoGetHeuristic(lt, p.desc, p.la, p.lb, p.lc, p.lc, pref, 8, res, &nalgo)
+            ok = ok && LtApi::get().MatmulAlgoGetHeuristic(lt, p.desc, p.la, p.lb, p.lc, p.lc, pref, 8, res, &nalgo)
                            == HIPBLAS_STATUS_SUCCESS;
-            if (pref) hipblasLtMatmulPreferenceDestroy(pref);
+            if (pref) LtApi::get().MatmulPreferenceDestroy(pref);
             for (int i = 0; ok && i < nalgo; ++i) {   // usable heuristic results; the fastest is chosen in tune()
                 if (res[i].state != HIPBLAS_STATUS_SUCCESS || res[i].workspaceSize > kMaxWs) continue;
                 p.cand.push_back(res[i].algo); p.cand_ws.push_back(res[i].workspaceSize);
@@ -357,10 +424,10 @@ struct OzakiGemm {
         const int32_t al = 1, be = 0;
         float best = 1e30f;
         size_t besti = 0;
-        (void)hipblasLtMatmul(lt, p.desc, &al, As, p.la, Bs, p.lb, &be, dCi, p.lc, dCi, p.lc, &p.cand[0], dWs, p.ws, st);
+        (void)LtApi::get().Matmul(lt, p.desc, &al, As, p.la, Bs, p.lb, &be, dCi, p.lc, dCi, p.lc, &p.cand[0], dWs, p.ws, st);
         for (size_t i = 0; i < p.cand.size(); ++i) {
             (void)hipEventRecord(a, st);
-            const bool okm = hipblasLtMatmul(lt, p.desc, &al, As, p.la, Bs, p.lb, &be, dCi, p.lc, dCi, p.lc, &p.cand[i],
+            const bool okm = LtApi::get().Matmul(lt, p.desc, &al, As, p.la, Bs, p.lb, &be, dCi, p.lc, dCi, p.lc, &p.cand[i],
                                              dWs, p.ws, st) == HIPBLAS_STATUS_SUCCESS;
             (void)hipEventRecord(b, st);
             float ms = 0.0f;
@@ -396,7 +463,7 @@ struct OzakiGemm {
         const auto wall0 = std::chrono::steady_clock::now();
         if (static_cast<double>(s) * k * 16129.0 >= 2147483648.0) { why = "k outside the exact int32 range"; return false; }
         if (!lt) {
-            if (hipblasLtCreate(&lt) != HIPBLAS_STATUS_SUCCESS) { lt = nullptr; lt_broken = true; why = "hipblasLtCreate failed"; return false; }
+            if (LtApi::get().Create(&lt) != HIPBLAS_STATUS_SUCCESS) { lt = nullptr; lt_broken = true; why = "hipblasLtCreate failed"; return false; }
         }
         Plan* p = const_cast<Plan*>(plan(m, n, k));
         if (!p) { why = "no hipBLASLt int8 algorithm for this shape"; return false; }
@@ -437,7 +504,7 @@ struct OzakiGemm {
                     const int u = g - t;
                     const int32_t al = (t == u) ? 1 : 2, be = firstp ? 0 : 1;
                     firstp = false;
-                    if (hipblasLtMatmul(lt, p->desc, &al, dAs + static_cast<size_t>(t - 1) * mk, p->la,
+                    if (LtApi::get().Matmul(lt, p->desc, &al, dAs + static_cast<size_t>(t - 1) * mk, p->la,
                                         dAs + static_cast<size_t>(u - 1) * mk, p->lb, &be, dCi, p->lc, dCi, p->lc,
                                         &p->algo, dWs, p->ws, st) != HIPBLAS_STATUS_SUCCESS) {
                         why = "hipblasLtMatmul failed";
@@ -452,7 +519,7 @@ struct OzakiGemm {
             for (int t = 1; t <= g - 1; ++t) {
                 const int u = g - t;
                 const int32_t al = 1, be = (t == 1) ? 0 : 1;
-                if (hipblasLtMatmul(lt, p->desc, &al, dAs + static_cast<size_t>(t - 1) * mk, p->la,
+                if (LtApi::get().Matmul(lt, p->desc, &al, dAs + static_cast<size_t>(t - 1) * mk, p->la,
                                     Bs + static_cast<size_t>(u - 1) * kn, p->lb, &be, dCi, p->lc, dCi, p->lc,
                                     &p->algo, dWs, p->ws, st) != HIPBLAS_STATUS_SUCCESS) {
                     why = "hipblasLtMatmul failed";

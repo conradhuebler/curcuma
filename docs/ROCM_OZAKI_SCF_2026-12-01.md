@@ -26,10 +26,13 @@ FP64 products of the vacuum resident GFN1/GFN2 path computed from int8 slices on
   256, free memory that must remain after growing the buffers), `CURCUMA_ROCM_OZAKI_TRACE` (shape and time per product).
 - Refusal (hipBLASLt error, no algorithm, k range, non-finite input, memory) runs the rocBLAS call of the same product
   on the GPU: one `CurcumaLogger::warn` per process, then up to 20 info lines (verbosity 2); no `reportGpuFallback`.
-- Profile rows "(ozaki)" for the three phases. Build: `CURCUMA_ROCM_HIPBLASLT` (default OFF since Dec 2, 2026, because the plugin then needs libhipblaslt to load at all; ON for the measurements here) detects `hipblaslt/hipblaslt.h` and
-  `libhipblaslt`, defines `HAVE_HIPBLASLT` for the xTB device object only and links the plugin to libhipblaslt, which it
-  then needs at run time (not in the plugin archives of RELEASE_BINARIES.md). Without hipBLASLt the switch warns and is
-  ignored; the device object compiles without the define (checked with hipcc, the full no-hipBLASLt link was not run).
+- Profile rows "(ozaki)" for the three phases. Build: `CURCUMA_ROCM_HIPBLASLT` (default ON since Dec 3, 2026) detects the header
+  `hipblaslt/hipblaslt.h` and defines `HAVE_HIPBLASLT` for the xTB device object only. The library is not linked: `LtApi`
+  (`rocm/xtb_hip_ozaki.hiph`) loads `libhipblaslt.so` by `dlopen` at the first read of the switch and resolves the 12 entry
+  points by `dlsym`, so the plugin has no `DT_NEEDED` entry for it (`readelf -d`, 0 hits) and loads without the library.
+  Missing library or symbol, or a plugin built without the header: the switch warns and is ignored.
+  Checked: build exit 0; GFN2 `-sp` peo201-water500 with `CURCUMA_ROCM_OZAKI=9` runs the emulation and gives the energy of the
+  switch-off run (-4624.26913051 Eh, n = 1 each). Not run: the missing-library path (libhipblaslt could not be hidden on this machine).
 - Plugin ABI unchanged (31): new members of the private `Impl` and file-local kernels only, no change to
   `xtb_hip_context.h`, `ComputationalMethod` or the C entry points.
 

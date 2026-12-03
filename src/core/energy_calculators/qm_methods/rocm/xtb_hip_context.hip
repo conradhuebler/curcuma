@@ -30,6 +30,7 @@
 #include "src/core/curcuma_logger.h"               // FP64 GEMM emulation notices (xtb_hip_ozaki.hiph)
 #include "rocm_solver_guard.h"                     // Claude Generated (Dec 2, 2026): CURCUMA_ROCM_STREAM_SYNC / _SOLVER_LOCK
 #ifdef HAVE_HIPBLASLT
+#include <dlfcn.h>                                 // libhipblaslt is loaded by dlopen (LtApi, xtb_hip_ozaki.hiph)
 #include <hipblaslt/hipblaslt.h>                   // int8 GEMMs of the FP64 GEMM emulation (Claude Generated, Dec 1, 2026)
 #endif
 #endif

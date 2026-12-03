@@ -1329,20 +1329,19 @@ if(USE_ROCM)
     find_library(ROCM_ROCSOLVER rocsolver REQUIRED PATHS /opt/rocm/lib /opt/rocm/lib64 /usr/lib /usr/lib64)
     find_library(ROCM_ROCBLAS   rocblas   REQUIRED PATHS /opt/rocm/lib /opt/rocm/lib64 /usr/lib /usr/lib64)
     find_program(HIPCC_EXECUTABLE hipcc REQUIRED PATHS /opt/rocm/bin)
-    # Claude Generated (Dec 1, 2026): hipBLASLt is optional. With header and library found the xTB context is compiled
-    # with HAVE_HIPBLASLT (int8 GEMMs of the FP64 GEMM emulation, CURCUMA_ROCM_OZAKI, rocm/xtb_hip_ozaki.hiph) and the
-    # plugin links libhipblaslt (DT_NEEDED), which it then needs at run time: without that library the whole ROCm plugin
-    # fails to load. Default OFF (Dec 2, 2026) so that release archives do not depend on it; -DCURCUMA_ROCM_HIPBLASLT=ON enables it.
-    option(CURCUMA_ROCM_HIPBLASLT "Use hipBLASLt for the ROCm FP64 GEMM emulation when it is installed" OFF)
+    # Claude Generated (Dec 1, 2026): hipBLASLt is optional. With its header found the xTB context is compiled with
+    # HAVE_HIPBLASLT (int8 GEMMs of the FP64 GEMM emulation, CURCUMA_ROCM_OZAKI, rocm/xtb_hip_ozaki.hiph). Since Dec 3, 2026
+    # the library is loaded by dlopen at the first use (no DT_NEEDED): without libhipblaslt at run time the emulation is
+    # refused and the plugin loads as before. Only the header is needed to build.
+    option(CURCUMA_ROCM_HIPBLASLT "Build the ROCm FP64 GEMM emulation when the hipBLASLt header is installed" ON)
     set(ROCM_HIPBLASLT_FOUND FALSE)
     if(CURCUMA_ROCM_HIPBLASLT)
         find_path(ROCM_HIPBLASLT_INCLUDE hipblaslt/hipblaslt.h PATHS /opt/rocm/include /usr/include)
-        find_library(ROCM_HIPBLASLT hipblaslt PATHS /opt/rocm/lib /opt/rocm/lib64 /usr/lib /usr/lib64)
-        if(ROCM_HIPBLASLT_INCLUDE AND ROCM_HIPBLASLT)
+        if(ROCM_HIPBLASLT_INCLUDE)
             set(ROCM_HIPBLASLT_FOUND TRUE)
-            message(STATUS "ROCm: hipBLASLt found (${ROCM_HIPBLASLT}), FP64 GEMM emulation available")
+            message(STATUS "ROCm: hipBLASLt header found (${ROCM_HIPBLASLT_INCLUDE}), FP64 GEMM emulation built, library loaded at run time")
         else()
-            message(STATUS "ROCm: hipBLASLt not found, FP64 GEMM emulation not built")
+            message(STATUS "ROCm: hipBLASLt header not found, FP64 GEMM emulation not built")
         endif()
     endif()
 
@@ -1521,9 +1520,6 @@ if(USE_ROCM)
     add_dependencies(curcuma_rocm curcuma_hip_ctx curcuma_hip_gfnff curcuma_hip_ewald)
     target_include_directories(curcuma_rocm PRIVATE ${PROJECT_SOURCE_DIR} /opt/rocm/include)
     target_link_libraries(curcuma_rocm PRIVATE ${ROCM_HIP_RT} ${ROCM_ROCSOLVER} ${ROCM_ROCBLAS})
-    if(ROCM_HIPBLASLT_FOUND)
-        target_link_libraries(curcuma_rocm PRIVATE ${ROCM_HIPBLASLT})   # Claude Generated (Dec 1, 2026)
-    endif()
     # __HIP_PLATFORM_AMD__: the g++-compiled wrappers include <hip/hip_runtime.h> (host-side
     # hipMemcpy for the GPU-Schur charge download). Mirror curcuma_core's definitions for
     # a single ABI across the dlopen boundary (see the CUDA plugin).
