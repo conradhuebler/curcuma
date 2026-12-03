@@ -9,7 +9,7 @@ Status: AI-generated, machine-tested on one AMD Radeon RX 9060 XT (gfx1200); hum
 - Default (unchanged): `resStep` in `rocm/xtb_hip_context.hip` forms Cw = C diag(occ) and P = Cw C^T by `rocblas_dgemm`
   with inner dimension ncol, in every step. `-xtb.rocm_density_syrk true` (existing) forms Cw = C diag(sqrt(occ)) and
   P = Cw Cw^T by `rocblas_dsyrk` (lower triangle, mirrored).
-- New, `CURCUMA_ROCM_DENSITY_FP32=1` (read once per process, `densityFp32Enabled()`): in FP32 SCF steps
+- New, `-xtb.rocm_density_fp32 true` (per context, `densityFp32Enabled()`; an environment variable until Dec 3, 2026): in FP32 SCF steps
   (`resStep(fp32 = true)`) `densityFp32Step` converts the first ncol columns of C (dF) and Cw (dCw) to FP32, forms P by
   `rocblas_sgemm` (with the syrk switch: `rocblas_ssyrk`) and widens P to FP64 (dP). FP64 steps are unchanged.
 - C source: in an FP32 step dF holds the FP64 copy (`k_f2d`) of the FP32 vectors of `eigensolveFp32` or of the FP32
@@ -112,7 +112,7 @@ The residual is the truncation error of the difference quotient (`ROCM_SCF_CONTR
 
 ## 8. ctest `-R "rocm|xtb|sqm|scf" -j1 --timeout 1800`
 
-Without the variable and with `CURCUMA_ROCM_DENSITY_FP32=1`: 309 run, 307 pass in both (skipped CUDA-only tests
+Without the switch and with `-xtb.rocm_density_fp32 true`: 309 run, 307 pass in both (skipped CUDA-only tests
 counted as passed, disabled tests not run). The two failures are the same in both runs and do not depend on the
 change: `gfnff_rocm_charge_groups` (Python module numpy missing) and `cli_sqm_16_scf_criterion_xtb` (CPU test).
 
@@ -133,6 +133,6 @@ iterations (for example while max|dq| > 1e-3).
 - dsyrk is the default on ROCm since Nov 30, 2026 (operator-permitted last-bit change; `-xtb.rocm_density_syrk false`
   restores the GEMM and gives back the gradient of before bit for bit: peo201-chain gfn2, md5 identical to series cell 6).
   With the default the density phase of peo201-chain gfn2 is 621 ms in 12 calls against 1178 ms with `false` (one run each).
-- The FP32 density stays off (`CURCUMA_ROCM_DENSITY_FP32=1`): it fails the accuracy limit at the default SCF threshold.
+- The FP32 density stays off (`-xtb.rocm_density_fp32 true`): it fails the accuracy limit at the default SCF threshold.
 - Open shell, charged and periodic systems were not examined by the measurement series; the ctest groups
   `rocm|xtb|sqm|scf` with the new default are listed in `AIChangelog.md`.

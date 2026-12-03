@@ -1330,7 +1330,7 @@ if(USE_ROCM)
     find_library(ROCM_ROCBLAS   rocblas   REQUIRED PATHS /opt/rocm/lib /opt/rocm/lib64 /usr/lib /usr/lib64)
     find_program(HIPCC_EXECUTABLE hipcc REQUIRED PATHS /opt/rocm/bin)
     # Claude Generated (Dec 1, 2026): hipBLASLt is optional. With its header found the xTB context is compiled with
-    # HAVE_HIPBLASLT (int8 GEMMs of the FP64 GEMM emulation, CURCUMA_ROCM_OZAKI, rocm/xtb_hip_ozaki.hiph). Since Dec 3, 2026
+    # HAVE_HIPBLASLT (int8 GEMMs of the FP64 GEMM emulation, -xtb.rocm_ozaki_slices, rocm/xtb_hip_ozaki.hiph). Since Dec 3, 2026
     # the library is loaded by dlopen at the first use (no DT_NEEDED): without libhipblaslt at run time the emulation is
     # refused and the plugin loads as before. Only the header is needed to build.
     option(CURCUMA_ROCM_HIPBLASLT "Build the ROCm FP64 GEMM emulation when the hipBLASLt header is installed" ON)

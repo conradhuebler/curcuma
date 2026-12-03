@@ -14,8 +14,8 @@ Status: AI-generated, machine-tested on one AMD Radeon RX 9060 XT (gfx1200); hum
 - On gfx1200 `rsqrt(double)` compiles to `v_rsq_f64` plus one FP64 refinement (`v_fma_f64` x3, `v_mul_f64` x2);
   `sqrt(double)` is 18 VALU instructions, `1.0/x` 12 (`v_div_scale`, `v_rcp`, `v_div_fmas`, `v_div_fixup`).
 - Selection: the fast kernel is the default since Nov 30, 2026 (operator decision after this measurement);
-  `CURCUMA_ROCM_COUL_FAST=0` selects the former kernel. Read once per process in `coulombFastFarFieldHip()`;
-  `launchCoulombTilesHip` and the multi-GPU row launch `launchCoulombTilesRowsHip` pick the kernel. The source of the
+  `-gfnff.rocm_coul_fast false` selects the former kernel. Per workspace since Dec 3, 2026
+  (`FFWorkspaceHipImpl::coul_fast`; environment variable before); `launchCoulombTilesHip` and the multi-GPU row launch `launchCoulombTilesRowsHip` pick the kernel. The source of the
   former kernel is unchanged, so its output is bit-identical to the binary before this change (md5 on four systems).
   The measurements below were made with the switch as an opt-in (`=1` against the default of that time).
 - Plugin ABI unchanged (29): new device kernel and static host function inside the plugin only; no change to
@@ -68,7 +68,7 @@ Coulomb kernel and was not examined further.
 ## 4. ctest
 
 `ctest -R "gfnff.*rocm|rocm.*gfnff" -j1`, 28 tests: before the change 27 passed, 1 failed; after the change without
-the variable 27/1; after the change with `CURCUMA_ROCM_COUL_FAST=1` 27/1. The failure is `gfnff_rocm_charge_groups`
+the switch 27/1; after the change with `-gfnff.rocm_coul_fast true` 27/1. The failure is `gfnff_rocm_charge_groups`
 in all three runs (`No module named 'numpy'`).
 
 ## 5. Time

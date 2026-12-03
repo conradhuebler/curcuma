@@ -14,7 +14,7 @@ HEAD `fa760e1f`, `release/` build; "old" = that build, "new" = the same tree wit
   that reads it (dense Cholesky/LU, one-workgroup small solve, projected PCG), not in the constructor. The periodic hybrid
   (host charges), the CPU many-fragment route and the augmented sytrf path never allocate it. `EEQSolverHip(46341)`
   constructs; its dense solves return false (wrapper fallback, counted) with a warning.
-- **F8** same file: FP64 residual check of the dense solve, `CURCUMA_ROCM_EEQ_DENSE_CHECK` (0 off, 1 on = default since Dec 2, 2026,
+- **F8** same file: FP64 residual check of the dense solve, `-gfnff.rocm_eeq_dense_check` (0 off, 1 on = default since Dec 2, 2026,
   2 on and every check rejects, test hook). The unfactored lower triangle is copied before `dpotrf` (N^2 doubles extra,
   only with the check on), the right-hand sides before `dpotrs`/`dgetrs`; then R = B - A X (`rocblas_dsymm`) and
   max over columns of |R_c|/|B_c| is compared with 1e-9. A rejected solve is a counted GPU fallback

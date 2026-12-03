@@ -35,6 +35,14 @@ struct RocmGfnffOptions {
     bool dc6dcn_tables = false;   ///< -gfnff.rocm_dc6dcn_tables: tabulated dc6dcn (k_d4_partner_tables)
     bool device_schur  = true;    ///< -gfnff.rocm_device_schur: Schur step of the dense EEQ on the device
     bool fixed_point   = true;    ///< -gfnff.rocm_fixed_point: order-independent fixed-point accumulation (WP10)
+    // Claude Generated (Dec 3, 2026): kernel switches that were environment variables until Dec 3, 2026. The member
+    // defaults equal the PARAM defaults in ff_methods/gfnff.h.
+    bool coul_fast     = true;    ///< -gfnff.rocm_coul_fast: k_coulomb_tiles_fast_hip (rsqrt far field)
+    bool disp_half     = true;    ///< -gfnff.rocm_disp_half: half-list D4 gather (fixed point, no split)
+    bool gather_shfl   = true;    ///< -gfnff.rocm_gather_shfl: wave-shuffle repulsion/HB slot/half D4 gathers
+    bool hb_waves8     = false;   ///< -gfnff.rocm_hb_waves8: k_hbonds<false, 8> (INACTIVE path, see gfnff_rocm.hip)
+    int  eeq_dense_check = 1;     ///< -gfnff.rocm_eeq_dense_check: 0 off, 1 on, 2 on and every check rejects (test)
+    bool solver_lock   = false;   ///< -gfnff.rocm_solver_lock: process-wide, OR (qm_methods/rocm/rocm_solver_guard.h)
 };
 
 /// Claude Generated (Oct 2026): thread-local slot of the options above (nullptr: member defaults).

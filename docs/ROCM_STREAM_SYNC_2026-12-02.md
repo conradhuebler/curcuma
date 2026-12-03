@@ -11,14 +11,14 @@ except inside the concurrency programs themselves; nothing else used the GPU.
 
 - The device-wide waits after rocSOLVER calls are not needed for correctness; a stream wait gives bit-identical
   results (md5 of `-dump_gradient`, 5 cases). It saves no wall time, neither with one worker nor with four
-  (sections 5, 6). Switch `CURCUMA_ROCM_STREAM_SYNC=1`, default off.
+  (sections 5, 6). Switch `-xtb.rocm_stream_sync true`, default off (environment variables until Dec 3, 2026, both switches process-wide).
 - rocSOLVER on this card returns wrong results also when the competing work contains no rocSOLVER call at all: one
   solver thread next to three threads that only run `rocblas_dgemm` and copies gave 75 wrong `ssygvd` of 18000 calls.
 - Inside curcuma, with 4 workers on the card, 1 in 270 to 1 in 435 FP32 eigensolves fail a residual check (10 to 16 of
   4350 per configuration), with device wait, stream wait and solver lock alike; one worker: 0 of 870. The SCF repairs it in
   most runs (0 of 2175 caffeine energies changed per configuration), but 4 of 144 PR24 structures did not converge
   with 4 workers, 0 of 48 with one.
-- A process-wide lock around the rocSOLVER calls (`CURCUMA_ROCM_SOLVER_LOCK=1`) removes the fault between rocSOLVER
+- A process-wide lock around the rocSOLVER calls (`-xtb.rocm_solver_lock true`) removes the fault between rocSOLVER
   calls (0 of 36000 calls per routine in the library test), not the one caused by other kernels, so it does not make
   `-gpu_workers_per_device > 1` safe. Default off, no automatic switch-on.
 - Four workers on one card were slower than one worker for both test sets (section 6).
@@ -44,7 +44,7 @@ Classification: caution, not needed for correctness.
 
 Counted with `CURCUMA_ROCM_EIG_CHECK=1` (section 4): caffeine gfn2 `-sp` makes 2 full FP32 eigensolves and 0 full FP64
 eigensolves (the FP64 steps are pseudo steps), so it had 3 device-wide waits per SCF. The GFN-FF step has no device-wide
-wait in the default path; `CURCUMA_ROCM_STREAM_SYNC` does not touch GFN-FF.
+wait in the default path; `-xtb.rocm_stream_sync` does not touch GFN-FF.
 
 rocSOLVER call sites now inside `RocmSolverLock` regions: `factorDLc`, `cholFp64` (dpotrf), `linvFp64` (dtrtri),
 `eigensolveFp64` (dsygvd or dsygst/dsyevd), `eigensolveFp32` (ssygvd or ssygst/ssyevd), `computeIntegrals` (dpotrf), the
@@ -54,12 +54,12 @@ dgetrs), `solveGeneralized` (dsygvd), `xtb_hip_hostloop_impl.hiph` (dpotrf/dpotr
 `mixedSolveRefineHip` (spotrs), dense factor (dpotrf, LU fallback dgetrf), dense solve (dpotrs/dgetrs), `sytrf` path
 (dsytrf). A region ends with `hipStreamSynchronize(stream)` before the mutex is released.
 
-## 2. Switches (all environment variables, read once per process)
+## 2. Switches (environment variables until Dec 3, 2026, now PARAMs; the EIG_CHECK diagnostic stays an environment variable)
 
-| Variable | Effect | Default |
+| Switch | Effect | Default |
 |---|---|---|
-| `CURCUMA_ROCM_STREAM_SYNC=1` | `hipStreamSynchronize(stream)` instead of `hipDeviceSynchronize()` at the five SQM places of section 1 | off |
-| `CURCUMA_ROCM_SOLVER_LOCK=1` | process-wide recursive mutex around every rocSOLVER region (SQM and GFN-FF EEQ) | off |
+| `-xtb.rocm_stream_sync true` | `hipStreamSynchronize(stream)` instead of `hipDeviceSynchronize()` at the five SQM places of section 1 | off |
+| `-xtb.rocm_solver_lock true` or `-gfnff.rocm_solver_lock true` | process-wide recursive mutex around every rocSOLVER region (SQM and GFN-FF EEQ) | off |
 | `CURCUMA_ROCM_EIG_CHECK=1` | diagnostic: residual max_ij abs((F C)_ij - eps_j (S C)_ij) / max(1, max abs(F)) after every default-branch `sygvd`/`ssygvd`, binned per process, printed to stderr at exit | off |
 
 Code: `src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h` (shared by the xTB context and the EEQ
@@ -71,7 +71,7 @@ Program: `scripts/rocsolver_concurrency_check_mt.cpp` extended by four modes (th
 `rocsolver_concurrency_check_mt2.cpp` in `scripts/`, same matrices n = 66, `srand(7)`, same criteria: `dpotrf`
 max abs(L L^T - B) > 1e-10, `dsygvd` residual > 1e-8, `ssygvd` residual > 1e-5). `pin`: host buffers from
 `hipHostMalloc` instead of pageable memory. `lock`: a mutex around [rocSOLVER call + `hipStreamSynchronize`], as
-`CURCUMA_ROCM_SOLVER_LOCK`. `bg`: thread 0 runs the solver loop alone, threads 1 to 3 run only `rocblas_dgemm`
+`-xtb.rocm_solver_lock`. `bg`: thread 0 runs the solver loop alone, threads 1 to 3 run only `rocblas_dgemm`
 (n = 256, 4 per loop) plus host-device copies on their own streams until thread 0 ends. Every iteration also reads the
 uploaded B back and compares it bitwise (copy check).
 

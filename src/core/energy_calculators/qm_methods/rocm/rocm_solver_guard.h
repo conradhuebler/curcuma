@@ -18,14 +18,21 @@
 // Shared by the ROCm xTB context (xtb_hip_context.hip) and the GFN-FF EEQ solver (eeq_solver_hip.hiph); both are
 // linked into libcurcuma_rocm.so, so the inline function-local mutex below is one object per process.
 //
+// Switches (Dec 3, 2026, Claude Generated: PARAMs instead of the environment variables CURCUMA_ROCM_STREAM_SYNC and
+// CURCUMA_ROCM_SOLVER_LOCK): -xtb.rocm_stream_sync (only the xTB context waits through rocmSolverSync) and
+// -xtb.rocm_solver_lock / -gfnff.rocm_solver_lock (xTB context and GFN-FF EEQ). Both are process-wide: an xTB context
+// (setRocmSwitches) and a GFN-FF workspace or EEQ solver (constructor) pass their value to rocmRequestStreamSync /
+// rocmRequestSolverLock, and a true from any of them switches the behaviour on for the rest of the process (OR across
+// methods; a false never switches it off again).
+//
 // rocmSolverSync(stream): the wait after a rocSOLVER eigensolve/factorisation before the host reads `info`.
-//   CURCUMA_ROCM_STREAM_SYNC=1 waits for the calling context's stream only (hipStreamSynchronize), =0 for the
+//   rocm_stream_sync true waits for the calling context's stream only (hipStreamSynchronize), false for the
 //   whole device (hipDeviceSynchronize, the former behaviour). Every rocSOLVER/rocBLAS call of an xTB context runs
 //   on that context's stream (rocblas_set_stream), so the stream wait covers everything the host then reads; the
 //   device-wide wait additionally waits for the streams of other workers in the same process. Bit-identical either
 //   way; no wall-time effect measured with one or four workers, hence off by default.
 //
-// RocmSolverLock(stream): CURCUMA_ROCM_SOLVER_LOCK=1 makes the rocSOLVER calls of all workers of the process
+// RocmSolverLock(stream): rocm_solver_lock true makes the rocSOLVER calls of all workers of the process
 //   mutually exclusive. The lock is taken before the first call of a factorisation/eigensolve and released after
 //   hipStreamSynchronize(stream), so the kernels of one locked region have finished before another worker's
 //   rocSOLVER call starts. Kernels outside the locked regions (integrals, Fock build, GFN-FF terms) still overlap.
@@ -37,20 +44,26 @@
 
 #include <hip/hip_runtime.h>
 
-#include <cstdlib>
-#include <cstring>
+#include <atomic>
 #include <mutex>
 
 namespace curcuma_rocm {
 
-/// true: hipStreamSynchronize after rocSOLVER calls; false: hipDeviceSynchronize. Read once per process.
+/// Process-wide flag of rocm_stream_sync (default false: device wait, the former behaviour). Claude Generated (Dec 3, 2026).
+inline std::atomic<bool>& rocmStreamSyncFlag()
+{
+    static std::atomic<bool> on{ false };
+    return on;
+}
+/// OR the value of one method's rocm_stream_sync into the process-wide flag. Claude Generated (Dec 3, 2026).
+inline void rocmRequestStreamSync(bool on)
+{
+    if (on) rocmStreamSyncFlag().store(true);
+}
+/// true: hipStreamSynchronize after rocSOLVER calls; false: hipDeviceSynchronize.
 inline bool rocmStreamSyncEnabled()
 {
-    static const bool on = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_STREAM_SYNC");
-        return e ? std::strcmp(e, "0") != 0 : false;   // default: device wait (former behaviour)
-    }();
-    return on;
+    return rocmStreamSyncFlag().load(std::memory_order_relaxed);
 }
 
 /// Wait for the rocSOLVER work of one context before the host reads its results.
@@ -59,14 +72,21 @@ inline hipError_t rocmSolverSync(hipStream_t stream)
     return rocmStreamSyncEnabled() ? hipStreamSynchronize(stream) : hipDeviceSynchronize();
 }
 
-/// true: rocSOLVER regions of all threads of the process are serialised (CURCUMA_ROCM_SOLVER_LOCK=1).
+/// Process-wide flag of rocm_solver_lock (default false). Claude Generated (Dec 3, 2026).
+inline std::atomic<bool>& rocmSolverLockFlag()
+{
+    static std::atomic<bool> on{ false };
+    return on;
+}
+/// OR the value of one method's rocm_solver_lock into the process-wide flag. Claude Generated (Dec 3, 2026).
+inline void rocmRequestSolverLock(bool on)
+{
+    if (on) rocmSolverLockFlag().store(true);
+}
+/// true: rocSOLVER regions of all threads of the process are serialised (rocm_solver_lock).
 inline bool rocmSolverLockEnabled()
 {
-    static const bool on = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_SOLVER_LOCK");
-        return e && std::strcmp(e, "1") == 0;
-    }();
-    return on;
+    return rocmSolverLockFlag().load(std::memory_order_relaxed);
 }
 
 inline std::recursive_mutex& rocmSolverMutex()
@@ -75,7 +95,7 @@ inline std::recursive_mutex& rocmSolverMutex()
     return m;
 }
 
-/// Scoped lock around a rocSOLVER region; no-op unless CURCUMA_ROCM_SOLVER_LOCK=1.
+/// Scoped lock around a rocSOLVER region; no-op unless rocm_solver_lock is on.
 class RocmSolverLock {
 public:
     explicit RocmSolverLock(hipStream_t stream)

@@ -2,22 +2,22 @@
 
 Two opt-in kernels of the ROCm GFN1/GFN2 path (work package P10, findings S16 and S18 of
 `docs/ROCM_POTENTIAL_FINDINGS_2026-11.md`). Status: AI-generated, machine-tested on one AMD Radeon RX 9060 XT
-(gfx1200); human production testing pending. Both stages are the default since Nov 30, 2026 (operator decision after this measurement; `CURCUMA_ROCM_INT_SCREEN=0` and `CURCUMA_ROCM_ATM_FAST=0` restore the former kernels, giving back the gradient of before bit for bit, peo201-chain gfn2 md5 925805345aa5).
+(gfx1200); human production testing pending. Both stages are the default since Nov 30, 2026 (operator decision after this measurement; `-xtb.rocm_int_screen 0` and `-xtb.rocm_atm_fast false` restore the former kernels, giving back the gradient of before bit for bit, peo201-chain gfn2 md5 925805345aa5).
 
 ## Implementation
 
-- Stage 1, `CURCUMA_ROCM_INT_SCREEN=1` (`k_overlap_h0_scr<true>` in `rocm/xtb_hip_context.hip`): S and H0 are zeroed
+- Stage 1, `-xtb.rocm_int_screen 1` (`k_overlap_h0_scr<true>` in `rocm/xtb_hip_context.hip`): S and H0 are zeroed
   (`hipMemsetAsync`), atom pairs farther apart than a kind-pair cutoff Rc are skipped, only shell pairs a <= b are
   computed and written to both triangles. `=2` (`k_overlap_h0_scr<false>`) screens but computes both triangles.
 - Rc (`intScreenRadius`, derivation in the comment above the kernel): |S_mu nu| <= T_A T_B n_pA n_pB c_maxA c_maxB
   (pi/g)^1.5 E[(1+|t|)^L] (1+R)^L exp(-mu R^2), g = a_minA + a_minB, mu = a_minA a_minB / g, t ~ N(0, 1/(2g)),
   L = l_maxA + l_maxB, T = 1 (s, p) or 2 (d); Rc is the root of bound = 1e-14 beyond the maximum of the right side.
   Kinds are atoms with equal (a_min, c_max, n_p, l_max); table built once per basis (`intScreenBuild`).
-- Stage 2, `CURCUMA_ROCM_ATM_FAST=1` (`k_d4_atm_fac`, `k_d4_atm_sqrt_abs`, `k_d4_atm_nl_bf`): per neighbour entry
+- Stage 2, `-xtb.rocm_atm_fast true` (`k_d4_atm_fac`, `k_d4_atm_sqrt_abs`, `k_d4_atm_nl_bf`): per neighbour entry
   (a, x) v, r^2, 1/r, 1/r^2, r0_ax, sqrt|C6_ax|, dC6/dCN / C6, sqrt(r4r2_x); the C6 matrix becomes sqrt|C6| in place
   (rebuilt by `k_d4_atm_c6mat` before every ATM launch). Per triple one rsqrt, one cbrt ((r0/r)^(16/3) = q^5 cbrt(q))
   and one division remain, as in the periodic `k_d4_atm_pbc_u`. Gather per atom and the block tree are unchanged.
-- Both read once per process. Evidence: profiler rows `integrals: overlap + H0 (screened)` and
+- Both per context since Dec 3, 2026 (environment variables read once per process before). Evidence: profiler rows `integrals: overlap + H0 (screened)` and
   `post-SCF: ATM kernel (fast)`; with `CURCUMA_GPU_PROFILE=1` stage 1 prints the kind count and largest Rc.
 - Cell: neither stage runs. `xtb_native.cpp` reaches `beginComputed` (computeIntegrals) and `d4PostScfDevice` only with
   `!m_pbc`; the periodic path uses `k_overlap_h0_pbc*` and `k_d4_atm_pbc_*`. GFN1 has no D4, so stage 2 is GFN2 only.
@@ -117,7 +117,7 @@ The residual is the truncation error of the difference quotient (`ROCM_SCF_CONTR
 
 ## 6. ctest `-R "rocm|xtb|sqm|scf" -j1 --timeout 1800`
 
-Without the variables and with `CURCUMA_ROCM_INT_SCREEN=1 CURCUMA_ROCM_ATM_FAST=1`: 309 run, 307 pass in both
+Without the switches and with `-xtb.rocm_int_screen 1 -xtb.rocm_atm_fast true`: 309 run, 307 pass in both
 (skipped CUDA-only tests counted as passed, disabled tests not run). The two failures are the same in both runs and
 do not depend on the change: `gfnff_rocm_charge_groups` (Python module numpy missing) and
 `cli_sqm_16_scf_criterion_xtb` (CPU test). The periodic tests `pbc_xtb_gpu_parity_rocm`, `pbc_xtb_gpu_fallback_rocm`

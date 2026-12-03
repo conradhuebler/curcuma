@@ -21,8 +21,8 @@ FP64 products of the vacuum resident GFN1/GFN2 path computed from int8 slices on
   dense P into the work buffer dS, then gathered onto the pattern), FP64 pseudo step (`pseudoRotateOrthonormaliseOz`,
   a copy with the four GEMMs and the syrk emulated; trmm, potrf, trsm unchanged), gradient W (the three G_oo products
   and W = Cw C^T). Not with a cell (`pot_pbc || pbc.gamma_pbc_resident`), not for the FP32 density opt-in.
-- Switches (environment): `CURCUMA_ROCM_OZAKI=<s>` (unset or 0: off, 4 to 9 allowed, other values warn and stay off),
-  `CURCUMA_ROCM_OZAKI_MIN_N` (default 1500: emulated when m n k >= MIN_N^3), `CURCUMA_ROCM_OZAKI_RESERVE_MB` (default
+- Switches (PARAMs since Dec 3, 2026, environment variables before): `-xtb.rocm_ozaki_slices <s>` (0: off, 4 to 9 allowed, other values warn and stay off),
+  `-xtb.rocm_ozaki_min_n` (default 1500: emulated when m n k >= min_n^3), `-xtb.rocm_ozaki_reserve_mb` (default
   256, free memory that must remain after growing the buffers), `CURCUMA_ROCM_OZAKI_TRACE` (shape and time per product).
 - Refusal (hipBLASLt error, no algorithm, k range, non-finite input, memory) runs the rocBLAS call of the same product
   on the GPU: one `CurcumaLogger::warn` per process, then up to 20 info lines (verbosity 2); no `reportGpuFallback`.
@@ -31,7 +31,7 @@ FP64 products of the vacuum resident GFN1/GFN2 path computed from int8 slices on
   (`rocm/xtb_hip_ozaki.hiph`) loads `libhipblaslt.so` by `dlopen` at the first read of the switch and resolves the 12 entry
   points by `dlsym`, so the plugin has no `DT_NEEDED` entry for it (`readelf -d`, 0 hits) and loads without the library.
   Missing library or symbol, or a plugin built without the header: the switch warns and is ignored.
-  Checked: build exit 0; GFN2 `-sp` peo201-water500 with `CURCUMA_ROCM_OZAKI=9` runs the emulation and gives the energy of the
+  Checked: build exit 0; GFN2 `-sp` peo201-water500 with `-xtb.rocm_ozaki_slices 9` runs the emulation and gives the energy of the
   switch-off run (-4624.26913051 Eh, n = 1 each). Not run: the missing-library path (libhipblaslt could not be hidden on this machine).
 - Plugin ABI unchanged (31): new members of the private `Impl` and file-local kernels only, no change to
   `xtb_hip_context.h`, `ComputationalMethod` or the C entry points.
@@ -126,7 +126,7 @@ noise was not separated (one h only).
 
 ## 7. ctest `-R "rocm|xtb|sqm|scf" -j1`
 
-Without the switch and with `CURCUMA_ROCM_OZAKI=9`: 307 of 309 pass in both (755 s and 754 s); the two failures are the
+Without the switch and with `-xtb.rocm_ozaki_slices 9`: 307 of 309 pass in both (755 s and 754 s); the two failures are the
 known ones (`gfnff_rocm_charge_groups`: numpy missing; `cli_sqm_16_scf_criterion_xtb`: CPU test). The `pbc_xtb_*_rocm`
 tests pass in both runs. With MIN_N = 1500 the ctest systems lie below the size rule (and the cell tests outside the
 vacuum path), so this run checks that the switch does no harm, not the emulated products.
@@ -134,7 +134,7 @@ vacuum path), so this run checks that the switch does no harm, not the emulated 
 ## 8. Memory and refusal
 
 Peak VRAM (sysfs, 0.2 s), water500 gfn2: Alt 5.76 GB, s9 6.91 GB (+1.15 GB). Refusal forced with
-`CURCUMA_ROCM_OZAKI_RESERVE_MB=100000`: water500 gfn2 one warning, 20 info lines (verbosity 2), Alt profile rows, wall
+`-xtb.rocm_ozaki_reserve_mb 100000`: water500 gfn2 one warning, 20 info lines (verbosity 2), Alt profile rows, wall
 17.79 s, exit 0 with `-gpu_strict true`, gradient md5 equal to Alt (a6de6d5e); chain gfn2 likewise (md5 4c411596).
 A natural shortage on a larger system was not provoked.
 

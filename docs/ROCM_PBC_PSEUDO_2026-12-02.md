@@ -35,9 +35,9 @@ right, so no `pot_pbc` potential term is missing from the F that the step uses.
   (two GEMMs), diagonalises it (`rocsolver_dsyevd`, no x no), sets C_o <- C_o U and the occupied entries of the
   Rayleigh quotients to the eigenvalues of G_oo. Then C_o diag(2 e) C_o^T = C_o 2 G_oo C_o^T, the W of `w_from_goo`,
   and the density is unchanged. Virtual vectors are not touched.
-- Switch `CURCUMA_ROCM_PBC_PSEUDO_FP64=off|raw|ritz`, read once per process, default `ritz`. `off` restores the gate of
+- Switch `-xtb.rocm_pbc_pseudo_fp64 off|raw|ritz` (per context; an environment variable until Dec 3, 2026), default `ritz`. `off` restores the gate of
   Nov 30, 2026 (no FP64 pseudo step with a cell); `raw` runs the step without the rotation (diagnostic, wrong periodic
-  gradient; with `CURCUMA_PSEUDO_TRACE` it prints G_oo of the unrotated C). Without a cell the variable has no effect and
+  gradient; with `CURCUMA_PSEUDO_TRACE` it prints G_oo of the unrotated C). Without a cell the switch has no effect and
   the code path is the former one.
 - A failure in the rotation (BLAS, syevd, info != 0) is a failed pseudo step after the rotation (return -1): the full
   FP64 solve of the step runs and pseudo steps are switched off for the run, as for the other pseudo-step failures.
@@ -78,7 +78,7 @@ The three gradient files of each mode are byte-identical. The difference between
 default SCF threshold. On the water dimer (`-scf_threshold 1e-9`) gfn2 took 16 iterations with `ritz` against 15 with
 `off` (n = 1), gfn1 12 and 12.
 
-Former path: with `CURCUMA_ROCM_PBC_PSEUDO_FP64=off` the `-dump_gradient` files equal those of the plugin built
+Former path: with `-xtb.rocm_pbc_pseudo_fp64 off` the `-dump_gradient` files equal those of the plugin built
 before the change (same host binary) byte for byte in 8 of 8 cases (caffeine and water dimer without a cell, water
 dimer 8 A and caffeine 14 A, gfn1 and gfn2); without a cell the default gives the same bytes (caffeine, 2 of 2).
 

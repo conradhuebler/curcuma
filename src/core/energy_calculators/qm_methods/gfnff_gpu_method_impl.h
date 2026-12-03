@@ -2253,7 +2253,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             }
 
             // F8 (Claude Generated, Dec 2026): a dense device solve that failed its FP64 residual check (ROCm,
-            // CURCUMA_ROCM_EEQ_DENSE_CHECK; reported as a GPU fallback there) is replaced by the exact CPU EEQ.
+            // -gfnff.rocm_eeq_dense_check; reported as a GPU fallback there) is replaced by the exact CPU EEQ.
             if (m_eeq_gpu->consumeDenseResidualRejection() && !eeq_ok)
                 cpu_route_after_device = true;
 

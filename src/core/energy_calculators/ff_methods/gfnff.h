@@ -453,6 +453,14 @@ PARAM(gpu_eeq_mixed_rho, Double, 1e-5, "gpu_eeq_mixed_precision: each FP32 round
 PARAM(rocm_dc6dcn_tables, Bool, false, "ROCm: per-pair C6 and dC6/dCN from per-atom partner tables (the CUDA scheme) instead of the fused gather, which is faster. CURCUMA_DC6DCN_TABLES=0|1 overrides it.", "GPU", {})
 PARAM(rocm_device_schur, Bool, true, "ROCm: do the Schur step of the dense EEQ solve on the device, so only nfrag + nfrag^2 numbers reach the host. false does it on the host.", "GPU", {})
 PARAM(rocm_fixed_point, Bool, true, "ROCm: sum forces, dE/dCN, energies and CN in 64-bit fixed point, so repeated runs are bitwise identical. false uses FP64 atomics.", "GPU", {})
+// Claude Generated (Dec 3, 2026): ROCm kernel switches, environment variables until Dec 3, 2026. Read by
+// GFNFFHipComputationalMethod::readRocmOptions (qm_methods/gfnff_hip_method.h); fallbacks = RocmGfnffOptions members.
+PARAM(rocm_coul_fast, Bool, true, "ROCm: Coulomb tiles with the rsqrt far field (CUDA form). false runs the former tile kernel (different last bits).", "GPU", {})
+PARAM(rocm_disp_half, Bool, true, "ROCm with rocm_fixed_point: D4 gradient gather over each pair once, partner terms by fixed-point atomics. false runs the full-row gather (the kernel the multi-GPU D4 split compares against).", "GPU", {})
+PARAM(rocm_gather_shfl, Bool, true, "ROCm: wave-shuffle reductions in the repulsion, H-bond slot and half-list D4 gathers (same sums as the LDS tree). false runs the LDS-tree kernels.", "GPU", {})
+PARAM(rocm_hb_waves8, Bool, false, "ROCm, no cell: launch the H-bond kernel with waves_per_eu 8. Inactive by measurement (no gain in an MD step); kept for tests.", "GPU", {})
+PARAM(rocm_eeq_dense_check, Int, 1, "ROCm: FP64 residual check of the dense device EEQ solve; a solve with |b - Aq|/|b| > 1e-9 is replaced by the CPU EEQ (counted fallback). 0 = off, 1 = on, 2 = on and every check rejects (test hook).", "GPU", {})
+PARAM(rocm_solver_lock, Bool, false, "ROCm: serialise the rocSOLVER calls of all workers of the process. Process-wide: true from any ROCm method (gfnff or xtb scope) switches it on until the process ends. Does not make several workers per device safe.", "GPU", {})
 PARAM(rocm_multi_gpu_split, Bool, false, "ROCm: allow -gpu_split_devices to split the projected-PCG EEQ, the Coulomb tiles and the D4 dispersion of one molecule over several GPUs. Unverified: never run with more than one device. false = one device; an explicit device list is then refused with a counted fallback.", "GPU", {})
 PARAM(eeq_rocm_cpu_fragment_threshold, Int, 16, "ROCm: from this fragment count on, a stalled device EEQ falls back to the CPU; giving the key explicitly forces the exact CPU EEQ there. 0 = always the device.", "GPU", {})
 PARAM(dispersion, Bool, true, "Include the D4 dispersion term (GFN-FF uses D4, Spicher & Grimme 2020). false switches it off.", "Terms", {})

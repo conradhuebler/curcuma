@@ -1151,6 +1151,54 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
         }
         // WP10 (Claude Generated, Oct 2026): -xtb.rocm_fixed_point, order-independent gradient accumulation.
         ctx->setFixedPoint(cfgBool("rocm_fixed_point", kRocmFixedPointDefault));
+        // Claude Generated (Dec 3, 2026): kernel and precision switches that were environment variables
+        // (CURCUMA_ROCM_OZAKI*, _DENSITY_FP32, _PBC_PSEUDO_FP64, _INT_SCREEN, _ATM_FAST, _SOLVER_LOCK, _STREAM_SYNC).
+        // The fallbacks are the members of XtbHipContext::RocmSwitches, which equal the PARAM defaults in
+        // native_xtb_method.h. Same lookup order as cfgBool: xtb scope, then the top level.
+        {
+            auto cfgValue = [&config](const char* key) -> const json* {
+                if (config.contains("xtb") && config["xtb"].is_object() && config["xtb"].contains(key))
+                    return &config["xtb"][key];
+                if (config.contains(key)) return &config[key];
+                return nullptr;
+            };
+            auto cfgInt = [&](const char* key, long def) -> long {
+                const json* x = cfgValue(key);
+                if (!x) return def;
+                if (x->is_number()) return static_cast<long>(x->get<double>());
+                if (x->is_string()) {
+                    try { return std::stol(x->get<std::string>()); } catch (...) { }
+                }
+                CurcumaLogger::warn(fmt::format("-xtb.{}: not an integer, using {}", key, def));
+                return def;
+            };
+            XtbHipContext::RocmSwitches sw;
+            const long slices = cfgInt("rocm_ozaki_slices", sw.ozaki_slices);
+            if (slices == 0 || (slices >= 4 && slices <= 9))
+                sw.ozaki_slices = static_cast<int>(slices);
+            else
+                CurcumaLogger::warn(fmt::format("-xtb.rocm_ozaki_slices {} ignored: allowed are 0 (off) and 4 to 9 "
+                                                "slices", slices));
+            sw.ozaki_min_n = std::max(1L, cfgInt("rocm_ozaki_min_n", sw.ozaki_min_n));
+            sw.ozaki_reserve_mb = std::max(0L, cfgInt("rocm_ozaki_reserve_mb", sw.ozaki_reserve_mb));
+            sw.density_fp32 = cfgBool("rocm_density_fp32", sw.density_fp32);
+            if (const json* x = cfgValue("rocm_pbc_pseudo_fp64")) {
+                const std::string m = x->is_string() ? x->get<std::string>() : x->dump();
+                if (m == "off" || m == "0" || m == "false") sw.pbc_pseudo_fp64 = 0;
+                else if (m == "raw") sw.pbc_pseudo_fp64 = 1;
+                else if (m == "ritz" || m == "1" || m == "true") sw.pbc_pseudo_fp64 = 2;
+                else CurcumaLogger::warn("-xtb.rocm_pbc_pseudo_fp64 " + m + " ignored: allowed are off, raw, ritz");
+            }
+            const long scr = cfgInt("rocm_int_screen", sw.int_screen);
+            if (scr >= 0 && scr <= 2)
+                sw.int_screen = static_cast<int>(scr);
+            else
+                CurcumaLogger::warn(fmt::format("-xtb.rocm_int_screen {} ignored: allowed are 0, 1, 2", scr));
+            sw.atm_fast = cfgBool("rocm_atm_fast", sw.atm_fast);
+            sw.solver_lock = cfgBool("rocm_solver_lock", sw.solver_lock);
+            sw.stream_sync = cfgBool("rocm_stream_sync", sw.stream_sync);
+            ctx->setRocmSwitches(sw);
+        }
         // Claude Generated (Oct 2026): -xtb.rocm_device_multipole, default false (PARAM default
         // in native_xtb_method.h; this fallback is what takes effect without the key).
         device_multipole = cfgBool("rocm_device_multipole", false);

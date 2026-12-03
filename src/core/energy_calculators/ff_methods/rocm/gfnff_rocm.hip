@@ -745,7 +745,7 @@ __global__ void k_dispersion_gather_uv(
 //   C6(a,p)     = sum_r v(a,Zp,r) gw(p,r),   dC6/dCN_a = sum_r u(a,Zp,r) gw(p,r),
 //   dC6/dCN_p   = sum_r v(a,Zp,r) dgw(p,r)   (dc6_ji of k_dc6dcn_per_pair_uv; the full gather forms it from p's row),
 //   E = -C6 zeta (t6 + 2 rr t8),  dE/dr_a = fac (r_a - r_p),  dE/dr_p = -fac (r_a - r_p).
-// Selected by CURCUMA_ROCM_DISP_HALF=1 (dispHalfGatherHip); not used by the multi-GPU D4 split.
+// Selected by -gfnff.rocm_disp_half (FFWorkspaceHipImpl::disp_half); not used by the multi-GPU D4 split.
 /// @param dgw [N * D4_MAX_REF] CN derivatives of the Gaussian weights k_disp_uv was built from
 __global__ void k_dispersion_halfgather_uv(
     int N, int ntypes,
@@ -1165,7 +1165,7 @@ __global__ void k_slot_gather(
 // pair loops of their originals statement for statement and replace the LDS tree by gatherTreeReduce64: the same
 // binary tree (lane l adds lane l + stride, stride 32, 16, ..., 1), the cross-wave step through a 32-entry LDS
 // buffer per value, the in-wave steps with __shfl_down_sync. Same additions in the same order, so the sums are
-// bitwise those of the LDS tree. Launch with exactly 64 lanes. Default; CURCUMA_ROCM_GATHER_SHFL=0 selects the originals.
+// bitwise those of the LDS tree. Launch with exactly 64 lanes. Default; -gfnff.rocm_gather_shfl false selects the originals.
 // ============================================================================
 
 /// Tree sum over the 64 lanes of a workgroup; lane 0 ends with v[k] = sum of v[k] over all lanes, in the order of
@@ -1374,15 +1374,7 @@ __global__ __launch_bounds__(64) void k_dispersion_halfgather_uv_shfl(
 
 /// Claude Generated (Dec 2, 2026, P6 / K5): the *_shfl gathers above for the non-bonded repulsion, the HB slot sum
 /// and the half-list D4 gradient, default on since Dec 2, 2026 (same gradient dumps, shorter kernels on gfx1200);
-/// CURCUMA_ROCM_GATHER_SHFL=0 restores the LDS-tree kernels (read once per process).
-static bool gatherShflHip()
-{
-    static const bool on = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_GATHER_SHFL");
-        return !(e && *e && std::string(e) == "0");
-    }();
-    return on;
-}
+/// -gfnff.rocm_gather_shfl false restores the LDS-tree kernels (FFWorkspaceHipImpl::gather_shfl, Dec 3, 2026).
 
 // ============================================================================
 // Kernel 2b: Repulsion with FP32 intermediates (mixed precision)
@@ -1763,7 +1755,7 @@ void k_coulomb_tiles_hip(
     blockReduceAddEnergy(local_E, energy);
 }
 
-/// Claude Generated (Nov 30, 2026): k_coulomb_tiles_hip with a cheaper far field, opt-in CURCUMA_ROCM_COUL_FAST=1.
+/// Claude Generated (Nov 30, 2026): k_coulomb_tiles_hip with a cheaper far field (-gfnff.rocm_coul_fast, default on).
 /// Pair energy of the erf-damped Coulomb term: E_ij = q_i q_j erf(gamma_ij r) / r, gamma_ij = 1 / sqrt(alp_i + alp_j).
 /// In the far field gamma_ij r >= GFNFF_COUL_FARFIELD_GAMMA_R (r^2 >= 36 (alp_i + alp_j)) erf is 1.0 in FP64 and
 /// the pair is E = q_i q_j / r, dE/dx = -q_i q_j dx / r^3. Without a cutoff (r_cut infinite, the default) this
@@ -1939,16 +1931,8 @@ void k_coulomb_tiles_fast_hip(
 }
 
 /// Claude Generated (Nov 30, 2026): the Coulomb tile launches use k_coulomb_tiles_fast_hip (far field by rsqrt) unless
-/// CURCUMA_ROCM_COUL_FAST=0 selects the former k_coulomb_tiles_hip. Default on (operator decision after measurement:
-/// docs/ROCM_COULOMB_FAST_2026-11-30.md). Read once per process.
-static bool coulombFastFarFieldHip()
-{
-    static const bool on = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_COUL_FAST");
-        return !(e && *e && std::string(e) == "0");
-    }();
-    return on;
-}
+/// -gfnff.rocm_coul_fast false selects the former k_coulomb_tiles_hip (argument `fast` of the launchers, Dec 3, 2026).
+/// Default on (operator decision after measurement: docs/ROCM_COULOMB_FAST_2026-11-30.md).
 
 /// Claude Generated (Oct 2026): tile shape of k_coulomb_tiles_hip for N atoms. From 2000 atoms on the
 /// former 128 x 128 kernel runs unchanged (bit-identical results; at 2910 atoms 32 x 16 was within 5 %,
@@ -1984,12 +1968,12 @@ static void coulombTileShapeHip(int N, int& ti, int& tj)
 
 /// Claude Generated (Oct 2026): launch k_coulomb_tiles_hip with the shape of coulombTileShapeHip().
 static void launchCoulombTilesHip(int N, const double* alpha, const double* cx, const double* cy, const double* cz,
-                                  const double* charges, double r_cut, double* grad, double* energy, hipStream_t stream)
+                                  const double* charges, double r_cut, double* grad, double* energy, hipStream_t stream,
+                                  bool fast)
 {
     int ti = GFNFF_COUL_TILE_HIP, tj = GFNFF_COUL_TILE_HIP;
     coulombTileShapeHip(N, ti, tj);
     const dim3 grid((N + tj - 1) / tj, (N + ti - 1) / ti);
-    const bool fast = coulombFastFarFieldHip();   // Claude Generated (Nov 30, 2026): CURCUMA_ROCM_COUL_FAST=1
 #define COUL_TILES_LAUNCH(A, B) do { \
         if (fast) k_coulomb_tiles_fast_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
         else      k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
@@ -9068,6 +9052,7 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_gather_rhs_fragments(
 #include <algorithm>
 #include <cstdio>
 #include "src/core/gpu_fallback.h"   // WP9: counted fallbacks of the device repulsion rebuild
+#include "src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h"   // Dec 3, 2026: process-wide rocm_solver_lock
 
 /// Claude Generated (Oct 2026, WP9): thread-local slot of the ROCm GFN-FF switches (ff_workspace_hip.h).
 const RocmGfnffOptions*& rocmGfnffOptionsSlot()
@@ -10065,6 +10050,12 @@ struct FFWorkspaceHipImpl {
     /// WP10 (Claude Generated, Oct 2026): fixed-point step accumulators (-gfnff.rocm_fixed_point, see fix_add);
     /// d_grad, d_dEdcn, d_energies, d_zz_hb, d_cn_raw and d_hb_cn_per_atom hold integers until k_fix_to_double.
     bool fixed_point = false;
+    /// Claude Generated (Dec 3, 2026): kernel switches from RocmGfnffOptions (-gfnff.rocm_coul_fast, _disp_half,
+    /// _gather_shfl, _hb_waves8), copied in the constructor; environment variables CURCUMA_ROCM_* until Dec 3, 2026.
+    bool coul_fast = true;
+    bool disp_half = true;
+    bool gather_shfl = true;
+    bool hb_waves8 = false;
     int* h_fix_bad = nullptr;        ///< pinned read-back of d_gfnff_fix_bad (fixed_point only)
     long fix_bad_steps = 0;          ///< steps whose fixed-point accumulation saw a non-finite / out-of-range value
 
@@ -10750,6 +10741,13 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
     {   // WP10 (Claude Generated, Oct 2026): fixed-point step accumulators, -gfnff.rocm_fixed_point (method options)
         const RocmGfnffOptions* opt = rocmGfnffOptionsSlot();
         m_impl->fixed_point = opt ? opt->fixed_point : RocmGfnffOptions{}.fixed_point;
+        // Claude Generated (Dec 3, 2026): the kernel switches of the same options
+        const RocmGfnffOptions o = opt ? *opt : RocmGfnffOptions{};
+        m_impl->coul_fast = o.coul_fast;
+        m_impl->disp_half = o.disp_half;
+        m_impl->gather_shfl = o.gather_shfl;
+        m_impl->hb_waves8 = o.hb_waves8;
+        curcuma_rocm::rocmRequestSolverLock(o.solver_lock);   // process-wide, OR (rocm_solver_guard.h)
         setGfnffFixModeHip(m_impl->fixed_point);
         if (m_impl->fixed_point) {
             checkCuda(hipHostMalloc(reinterpret_cast<void**>(&m_impl->h_fix_bad), sizeof(int)), "pinned alloc h_fix_bad");
@@ -12327,14 +12325,13 @@ bool FFWorkspaceHip::prepareCoulombSplit()
 /// are the blocks (bj + off / TJ, bi + r0) of the full launch with the same pairs in the same order.
 static void launchCoulombTilesRowsHip(int N, int ti, int tj, int r0, int r1, const double* alpha, const double* cx,
                                       const double* cy, const double* cz, const double* charges, double r_cut,
-                                      double* grad, double* energy, hipStream_t stream)
+                                      double* grad, double* energy, hipStream_t stream, bool fast)
 {
     if (r1 <= r0) return;
     const int off = r0 * ti;
     const int Nloc = N - off;
     const dim3 grid((Nloc + tj - 1) / tj, r1 - r0);
     alpha += off; cx += off; cy += off; cz += off; charges += off; grad += 3 * static_cast<size_t>(off);
-    const bool fast = coulombFastFarFieldHip();   // Claude Generated (Nov 30, 2026): CURCUMA_ROCM_COUL_FAST=1
 #define COUL_ROWS_LAUNCH(A, B) do { \
         if (fast) k_coulomb_tiles_fast_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
         else      k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
@@ -12369,7 +12366,7 @@ static void launchCoulombSplitHip(FFWorkspaceHipImpl& impl, int N, hipStream_t s
         ok = ok && hipMemsetAsync(P.grad.ptr, 0, 3 * b1, ps) == hipSuccess;
         ok = ok && hipMemsetAsync(P.E.ptr, 0, sizeof(double), ps) == hipSuccess;
         launchCoulombTilesRowsHip(N, impl.coul_split_ti, impl.coul_split_tj, P.r0, P.r1, P.alp.ptr, P.x.ptr, P.y.ptr,
-                                  P.z.ptr, P.q.ptr, impl.coulomb_rcut, P.grad.ptr, P.E.ptr, ps);
+                                  P.z.ptr, P.q.ptr, impl.coulomb_rcut, P.grad.ptr, P.E.ptr, ps, impl.coul_fast);
         ok = ok && hipGetLastError() == hipSuccess;
         ok = ok && ffSplitCopyHip(impl.d_coul_part_grad.ptr + static_cast<size_t>(h) * 3 * N, impl.own_device,
                                   P.grad.ptr, P.dev, 3 * b1, ps) == hipSuccess;
@@ -12382,7 +12379,7 @@ static void launchCoulombSplitHip(FFWorkspaceHipImpl& impl, int N, hipStream_t s
     }
     launchCoulombTilesRowsHip(N, impl.coul_split_ti, impl.coul_split_tj, 0, impl.coul_own_rows, impl.d_coul_alp.ptr,
                               impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_charges.ptr,
-                              impl.coulomb_rcut, impl.d_grad.ptr, E_slot, sP);
+                              impl.coulomb_rcut, impl.d_grad.ptr, E_slot, sP, impl.coul_fast);
     for (auto& pp : impl.coul_parts)
         if (pp->done) checkCuda(hipStreamWaitEvent(sP, pp->done, 0), "Coulomb split: wait");
     const int nh = static_cast<int>(impl.coul_parts.size());
@@ -12686,16 +12683,9 @@ void FFWorkspaceHip::setDispersionTail(bool active, double rc_bohr, double volum
         else GFNFF_HIP_PBC_VIR_LAUNCH(k_hbonds, pbc, vir, grid, block, strm, __VA_ARGS__); \
     } while (0)
 
-/// P6 (Dec 2, 2026, Claude Generated): CURCUMA_ROCM_HB_WAVES8=1 selects k_hbonds<false, 8> (read once per process).
-/// INACTIVE (Dec 2, 2026): kernel 5-7 % shorter, MD step change below the run-to-run spread; switch CURCUMA_ROCM_HB_WAVES8=1.
-static bool hbWaves8Hip()
-{
-    static const bool on = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_HB_WAVES8");
-        return e && *e && std::string(e) == "1";
-    }();
-    return on;
-}
+/// P6 (Dec 2, 2026, Claude Generated): -gfnff.rocm_hb_waves8 true selects k_hbonds<false, 8> (FFWorkspaceHipImpl::hb_waves8,
+/// Dec 3, 2026). INACTIVE (Dec 2, 2026): kernel 5-7 % shorter, MD step change below the run-to-run spread; switch
+/// -gfnff.rocm_hb_waves8 true.
 
 // ============================================================================
 // GPU-only CN chain-rule setters (Claude Generated March 2026)
@@ -13548,8 +13538,8 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
         } else if (impl.rep_gather_enabled && impl.nb_rep_csr.N == N) {
             // Claude Generated (Oct 2026): per-atom gather, one workgroup of 64 lanes per atom (power of two
             // for the tree reduction); no per-pair atomicAdd (a CAS loop on gfx1200).
-            // Dec 2, 2026 (P6/K5): wave-shuffle copy (same sums, less LDS); CURCUMA_ROCM_GATHER_SHFL=0 the original.
-            auto* rep_gather = gatherShflHip() ? k_repulsion_gather_shfl : k_repulsion_gather;
+            // Dec 2, 2026 (P6/K5): wave-shuffle copy (same sums, less LDS); -gfnff.rocm_gather_shfl false the original.
+            auto* rep_gather = impl.gather_shfl ? k_repulsion_gather_shfl : k_repulsion_gather;
             rep_gather<<<std::max(1, N), 64, 0, sA>>>(
                 impl.nb_rep_csr.N,
                 impl.nb_rep_csr.off.ptr, impl.nb_rep_csr.partner.ptr, impl.nb_rep_csr.pairidx.ptr,
@@ -13817,8 +13807,8 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
         const bool want_cross = want_vir && m_hb_cross_on;
         if (want_cross)
             ensureHBTripleEnergyBuffer(impl, *this);
-        // P6 (Dec 2, 2026): CURCUMA_ROCM_HB_WAVES8=1 launches the cell-less kernel with waves_per_eu 8.
-        const bool hb_w8 = !impl.pbc_active && hbWaves8Hip();
+        // P6 (Dec 2, 2026): -gfnff.rocm_hb_waves8 true launches the cell-less kernel with waves_per_eu 8.
+        const bool hb_w8 = !impl.pbc_active && impl.hb_waves8;
         GFNFF_HIP_HB_LAUNCH(hb_w8, impl.pbc_active, vir_slot(VIR_HBOND), cfg.gridSize, cfg.blockSize, sC,
             impl.hbonds.n,
             impl.hbonds.idx_i.ptr, impl.hbonds.idx_j.ptr, impl.hbonds.idx_k.ptr,
@@ -13846,7 +13836,7 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
             &impl.d_energies.ptr[impl.E_HBOND],
             hbTripleEnergyTarget(impl, m_record_hb_energies || want_cross));   // Oct 2026: nullptr unless recording
         if (hb_slots) {
-            auto* slot_gather = gatherShflHip() ? k_slot_gather_shfl : k_slot_gather;   // Dec 2, 2026 (P6/K5)
+            auto* slot_gather = impl.gather_shfl ? k_slot_gather_shfl : k_slot_gather;   // Dec 2, 2026 (P6/K5)
             slot_gather<<<std::max(1, N), 64, 0, sC>>>(
                 impl.hb_slots.N, impl.hb_slots.atom_off.ptr, impl.hb_slots.atom_slots.ptr,
                 impl.hb_slots.slot_g.ptr, impl.d_grad.ptr);
@@ -13920,17 +13910,9 @@ void FFWorkspaceHip::refreshHBChargesFromDevice()
 }
 
 /// Claude Generated (Nov 30, 2026, K3): k_dispersion_halfgather_uv (each D4 pair once, partner terms by fixed-point
-/// atomics) is used for the fused gather in fixed-point mode unless CURCUMA_ROCM_DISP_HALF=0 selects the former
-/// full-row kernel. Default on (operator decision after measurement: docs/ROCM_D4_HALF_2026-11-30.md). Read once per
-/// process.
-static bool dispHalfGatherHip()
-{
-    static const bool on = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_DISP_HALF");
-        return !(e && *e && std::string(e) == "0");
-    }();
-    return on;
-}
+/// atomics) is used for the fused gather in fixed-point mode unless -gfnff.rocm_disp_half false selects the former
+/// full-row kernel (FFWorkspaceHipImpl::disp_half, Dec 3, 2026). Default on (operator decision after measurement:
+/// docs/ROCM_D4_HALF_2026-11-30.md).
 
 /// Claude Generated (Oct 2026): the gradient-mode dispersion gather of Phase 2 (former inline block of
 /// launchChargeDependentAndFinish), also launched early by launchDispersionGradientEarly().
@@ -13955,9 +13937,9 @@ static void launchDispersionGatherHip(FFWorkspaceHipImpl& impl, hipStream_t sP)
             }
             // Claude Generated (Oct 2026): C6 and dC6/dCN formed per edge from d_disp_uv (fused path).
             // Nov 30, 2026 (K3): half list with fixed-point partner atomics, opt-in, not with the multi-GPU split.
-            const bool half = impl.fixed_point && !split_cfg && dispHalfGatherHip();
+            const bool half = impl.fixed_point && !split_cfg && impl.disp_half;
             if (grid > 0 && half)
-            (gatherShflHip() ? k_dispersion_halfgather_uv_shfl : k_dispersion_halfgather_uv)   // Dec 2, 2026 (P6/K5)
+            (impl.gather_shfl ? k_dispersion_halfgather_uv_shfl : k_dispersion_halfgather_uv)   // Dec 2, 2026 (P6/K5)
             <<<grid, disp_block, 0, sP>>>(
                 impl.disp.csr_N, impl.disp_ntypes,
                 impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr,
@@ -14110,7 +14092,7 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
             impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             impl.d_charges.ptr, impl.coulomb_rcut,
             impl.d_grad.ptr,
-            &impl.d_energies.ptr[impl.E_COUL], sP);
+            &impl.d_energies.ptr[impl.E_COUL], sP, impl.coul_fast);
         }
         checkCuda(hipGetLastError(), "k_coulomb_tiles_hip (implicit) launch");
     } else if (m_coulomb_enabled && m_coulomb_pair_on_device && impl.coulomb.n > 0) {
@@ -14133,7 +14115,7 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
                 impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 impl.d_charges.ptr, impl.coulomb.r_cut_scalar,
                 impl.d_grad.ptr,
-                &impl.d_energies.ptr[impl.E_COUL], sP);
+                &impl.d_energies.ptr[impl.E_COUL], sP, impl.coul_fast);
             checkCuda(hipGetLastError(), "k_coulomb_tiles_hip launch");
         } else {
             k_coulomb_gather<<<impl.coulomb.csr_N, coul_block, 0, sP>>>(

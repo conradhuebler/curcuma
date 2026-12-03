@@ -27,10 +27,10 @@ OzakiGemm oz;
 bool      oz_init = false;
 int       oz_phase_used = 0;   ///< emulated products since the last ozPhaseReset (selects the "(ozaki)" profile row)
 
-/// Switch on (CURCUMA_ROCM_OZAKI in 4..9, hipBLASLt built) and the geometry has no cell.
+/// Switch on (-xtb.rocm_ozaki_slices in 4..9, hipBLASLt built) and the geometry has no cell.
 bool ozOn()
 {
-    if (!oz_init) { oz.init(); oz_init = true; }
+    if (!oz_init) { oz.init(sw.ozaki_slices, sw.ozaki_min_n, sw.ozaki_reserve_mb); oz_init = true; }
     return oz.s > 0 && !(pot_pbc || pbc.gamma_pbc_resident);
 }
 void ozPhaseReset() { oz_phase_used = 0; }

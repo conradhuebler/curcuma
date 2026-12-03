@@ -194,6 +194,25 @@ public:
         o.dc6dcn_tables = get("rocm_dc6dcn_tables", o.dc6dcn_tables);
         o.device_schur  = get("rocm_device_schur", o.device_schur);
         o.fixed_point   = get("rocm_fixed_point", o.fixed_point);
+        // Claude Generated (Dec 3, 2026): former environment variables CURCUMA_ROCM_COUL_FAST, _DISP_HALF,
+        // _GATHER_SHFL, _HB_WAVES8, _EEQ_DENSE_CHECK, _SOLVER_LOCK; PARAMs in ff_methods/gfnff.h.
+        o.coul_fast     = get("rocm_coul_fast", o.coul_fast);
+        o.disp_half     = get("rocm_disp_half", o.disp_half);
+        o.gather_shfl   = get("rocm_gather_shfl", o.gather_shfl);
+        o.hb_waves8     = get("rocm_hb_waves8", o.hb_waves8);
+        o.solver_lock   = get("rocm_solver_lock", o.solver_lock);
+        {
+            const json* x = (g && g->contains("rocm_eeq_dense_check")) ? &(*g)["rocm_eeq_dense_check"]
+                : (config.contains("rocm_eeq_dense_check") ? &config["rocm_eeq_dense_check"] : nullptr);
+            // The CLI may deliver 2 as 2.0, so any number with an integral value 0..2 is accepted.
+            const double v = (x && x->is_number()) ? x->get<double>() : -1.0;
+            if (x && x->is_number() && (v == 0.0 || v == 1.0 || v == 2.0))
+                o.eeq_dense_check = static_cast<int>(v);
+            else if (x && x->is_boolean())
+                o.eeq_dense_check = x->get<bool>() ? 1 : 0;
+            else if (x)
+                CurcumaLogger::warn("-gfnff.rocm_eeq_dense_check " + x->dump() + " ignored: allowed are 0, 1, 2");
+        }
         return o;
     }
 

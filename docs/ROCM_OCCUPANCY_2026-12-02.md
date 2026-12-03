@@ -51,7 +51,7 @@ Result in one line per item:
   of the originals statement for statement; the reduction `gatherTreeReduce64` keeps the binary tree of the LDS version
   (lane l adds lane l + stride, stride 32 to 1): the step that crosses the two waves goes through a 32-entry LDS buffer per
   value, the in-wave steps through `__shfl_down_sync`. The additions are the same in the same order.
-- Default on; `CURCUMA_ROCM_GATHER_SHFL=0` restores the originals (read once per process). The other gathers
+- Default on; `-gfnff.rocm_gather_shfl false` restores the originals (an environment variable until Dec 3, 2026). The other gathers
   (`k_dispersion_gather_uv` without fixed point, `_uv_rows` of the split, `_tab`, `k_coulomb_gather`) are unchanged.
 - Resources: LDS per block 8704 -> 1536 B (D4), 6656 -> 1280 B (repulsion), 6144 -> 768 B (slot); VGPR 107, 43, 21
   (slot +3). All 157 kernels of the former file have identical instruction streams after the change.
@@ -126,7 +126,7 @@ series C. At 1410 the sign changes between series (+4, -4, +5 %), the cell is no
   `k_hbonds<true>` at W = 8 spills 14. Only W = 8 was built.
 - `k_hbonds` got a second template argument `WPE` (default 2); the attributes are written out because the macro form with
   a template argument crashed hipcc 7.2.4. `k_hbonds<false, 2>` and `<true, 2>` have the instruction streams of the former
-  `k_hbonds<false>` and `<true>`. `CURCUMA_ROCM_HB_WAVES8=1` launches `k_hbonds<false, 8>` without a cell.
+  `k_hbonds<false>` and `<true>`. `-gfnff.rocm_hb_waves8 true` launches `k_hbonds<false, 8>` without a cell.
 - Gradient md5 equal on all 9 structures. Kernel time (n = 5): 6200 2.924 [2.914..2.965] -> 2.748 [2.723..2.798] ms
   (-6.0 %; scratch build: -7.2 %), 7320 0.271 -> 0.257 ms.
 - MD step, series C (n = 5): 7320 31.26 -> 30.48 [30.04..31.05], 6200 31.33 -> 31.29 [30.97..31.72], 1410 4.78 -> 5.08
@@ -136,7 +136,7 @@ series C. At 1410 the sign changes between series (+4, -4, +5 %), the cell is no
 
 ## Checks of the adopted default (shuffle gathers)
 
-- Bits after the default change: gradient md5 of the baseline plugin, the new default and `CURCUMA_ROCM_GATHER_SHFL=0`
+- Bits after the default change: gradient md5 of the baseline plugin, the new default and `-gfnff.rocm_gather_shfl false`
   equal on all 9 structures. Because the dumps are identical, max |dE| and max |dG| against the former path are 0 and
   the deviation from the CPU is that of the former path (`docs/ROCM_D4_HALF_2026-11-30.md`, section 2).
 - Run-to-run, new default: 3 of 3 dumps identical on 7320, 1410 and 6200 atoms.

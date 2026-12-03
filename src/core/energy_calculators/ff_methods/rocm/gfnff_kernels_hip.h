@@ -363,7 +363,7 @@ __global__ void k_gather_hb_charges(
 /// Reference: ff_workspace_gfnff.cpp:calcHydrogenBonds, Fortran abhgfnff_eg*
 // P6 (Dec 2, 2026, Claude Generated): WPE = amdgpu_waves_per_eu of the launch bounds; 2 (= GFNFF_KERNEL_BOUNDS) is
 // the former kernel, k_hbonds<false, 8> caps the VGPRs at 192 (4 spilled) for occupancy 8 instead of 7
-// (CURCUMA_ROCM_HB_WAVES8, docs/ROCM_OCCUPANCY_2026-12-02.md). Written as the attributes __launch_bounds__(512, WPE)
+// (-gfnff.rocm_hb_waves8, docs/ROCM_OCCUPANCY_2026-12-02.md). Written as the attributes __launch_bounds__(512, WPE)
 // expands to: the macro form with a template argument crashed hipcc (ROCm 7.2.4); both declarations carry them.
 template <bool PBC, int WPE = 2>   // A2 (Nov 2026): false = former kernel, true = image frame of the cell (CUDA S1)
 __global__ __attribute__((amdgpu_flat_work_group_size(1, 512), amdgpu_waves_per_eu(WPE))) void k_hbonds(

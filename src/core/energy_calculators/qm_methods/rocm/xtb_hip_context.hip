@@ -28,7 +28,7 @@
 #include "xtb_hip_integrals.hiph"                 // CN/overlap/H0/gamma device helpers
 #include "../parameters/xtb_params_extra.hpp"     // covalent_rad_d3_au / pauling_en / atomic_rad_au
 #include "src/core/curcuma_logger.h"               // FP64 GEMM emulation notices (xtb_hip_ozaki.hiph)
-#include "rocm_solver_guard.h"                     // Claude Generated (Dec 2, 2026): CURCUMA_ROCM_STREAM_SYNC / _SOLVER_LOCK
+#include "rocm_solver_guard.h"                     // Claude Generated (Dec 2, 2026): -xtb.rocm_stream_sync / rocm_solver_lock
 #ifdef HAVE_HIPBLASLT
 #include <dlfcn.h>                                 // libhipblaslt is loaded by dlopen (LtApi, xtb_hip_ozaki.hiph)
 #include <hipblaslt/hipblaslt.h>                   // int8 GEMMs of the FP64 GEMM emulation (Claude Generated, Dec 1, 2026)
@@ -265,7 +265,7 @@ __global__ void k_overlap_h0(
 }
 
 /* ---------------------------------------------------------------------------------------------- *
- *  Claude Generated (Nov 30, 2026, P10 / S16): screened S + H0 build, CURCUMA_ROCM_INT_SCREEN=1.   *
+ *  Claude Generated (Nov 30, 2026, P10 / S16): screened S + H0 build, -xtb.rocm_int_screen 1.   *
  *  Same arithmetic per element as k_overlap_h0 above (statements copied), with two changes:        *
  *  (1) atom pairs farther apart than the element-kind cutoff Rc (intScreenRadius, host) are not    *
  *      computed; the caller zeroes S and H0 first, so they stay 0.                                 *
@@ -2201,7 +2201,7 @@ __global__ void k_d4_atm_nl_b(int nat, const double* __restrict__ xyz, const dou
 }
 
 /* ---------------------------------------------------------------------------------------------- *
- *  Claude Generated (Nov 30, 2026, P10 / S18): ATM with per-entry factors, CURCUMA_ROCM_ATM_FAST=1. *
+ *  Claude Generated (Nov 30, 2026, P10 / S18): ATM with per-entry factors, -xtb.rocm_atm_fast. *
  *  k_d4_atm_nl_b evaluates per triple (a, x, y) three sqrt (r0_ay, r0_xy, r1), sqrt|C6 C6 C6|,      *
  *  pow(r0/r1, alp/3) and five FP64 divisions. Every factor that belongs to a pair (a, x) of the      *
  *  neighbour list of a is formed once per entry (k_d4_atm_fac), the C6 matrix is replaced by         *
@@ -2819,7 +2819,7 @@ __global__ void k_spin_w_shift(double* __restrict__ W, const double* __restrict_
 #include "xtb_hip_periodic_kernels.hiph"
 #include "xtb_hip_sparse.hiph"   // A7 (Claude Generated, Nov 24, 2026): screened AO-pair storage kernels
 #include "xtb_hip_hostloop.hiph" // SPE (Claude Generated, Nov 24, 2026): E1 density complement kernel
-#include "xtb_hip_ozaki.hiph"    // Claude Generated (Dec 1, 2026): FP64 GEMM emulation by int8 slices (CURCUMA_ROCM_OZAKI)
+#include "xtb_hip_ozaki.hiph"    // Claude Generated (Dec 1, 2026): FP64 GEMM emulation by int8 slices (-xtb.rocm_ozaki_slices)
 } // namespace
 #endif // HAVE_ROCSOLVER
 
@@ -3294,7 +3294,7 @@ struct XtbHipContext::Impl {
             if (rocsolver_dsygvd(handle, rocblas_eform_ax, rocblas_evect_original, rocblas_fill_lower,
                                  n, dF, n, dS, n, dEps, dE, dInfo) != rocblas_status_success) return false;
         }
-        // Claude Generated (Dec 2, 2026, P3 S6/S7): stream or device wait (CURCUMA_ROCM_STREAM_SYNC)
+        // Claude Generated (Dec 2, 2026, P3 S6/S7): stream or device wait (-xtb.rocm_stream_sync)
         if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;
         rocblas_int info = 0;
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;
@@ -3352,7 +3352,7 @@ struct XtbHipContext::Impl {
             if (rocsolver_ssygvd(handle, rocblas_eform_ax, rocblas_evect_original, rocblas_fill_lower,
                                  n, dF32, n, dS32, n, dEps32, dE32, dInfo) != rocblas_status_success) return false;
         }
-        // Claude Generated (Dec 2, 2026, P3 S6/S7): stream or device wait (CURCUMA_ROCM_STREAM_SYNC)
+        // Claude Generated (Dec 2, 2026, P3 S6/S7): stream or device wait (-xtb.rocm_stream_sync)
         if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;
         rocblas_int info = 0;
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;
@@ -3696,15 +3696,10 @@ struct XtbHipContext::Impl {
     }
 
     // ----- P10 / S16 (Claude Generated, Nov 30, 2026): distance screen of the S/H0 build ------------------
-    /// CURCUMA_ROCM_INT_SCREEN: 0 off (former kernel), 1 screened + upper triangle mirrored (default since Nov 30, 2026,
+    /// -xtb.rocm_int_screen: 0 off (former kernel), 1 screened + upper triangle mirrored (default since Nov 30, 2026,
     /// operator decision after measurement: docs/ROCM_INTEGRALS_2026-11-30.md), 2 screened, both triangles.
-    /// Read once per process.
-    static int intScreenMode() {
-        static const int m = [] { const char* e = std::getenv("CURCUMA_ROCM_INT_SCREEN");
-                                  if (!e || !*e) return 1;
-                                  return (e[0] == '0' || e[0] == '1' || e[0] == '2') && e[1] == '\0' ? e[0] - '0' : 1; }();
-        return m;
-    }
+    /// Per context since Dec 3, 2026 (was CURCUMA_ROCM_INT_SCREEN, read once per process).
+    int intScreenMode() const { return sw.int_screen; }
     static constexpr double kIntScreenEps = 1.0e-14;   ///< bound on every dropped |S_mu nu|
     struct IntScreenKind { double amin, cmax; int np, lmax; };
     /// Radius (Bohr) beyond which the bound above k_overlap_h0_scr is below eps for two atom kinds.
@@ -3840,7 +3835,7 @@ struct XtbHipContext::Impl {
         }
         basis_ready = g;
         if (g) spCaptureBasis(bd);   // A7: per-atom screening data (no-op while sp_mode == 0)
-        if (g) g = intScreenBuild(bd);   // P10 / S16: no-op unless CURCUMA_ROCM_INT_SCREEN
+        if (g) g = intScreenBuild(bd);   // P10 / S16: no-op with -xtb.rocm_int_screen 0
         return g;
     }
 
@@ -3896,7 +3891,7 @@ struct XtbHipContext::Impl {
             if (bis_gfn2 && !sp_on)
                 hipLaunchKernelGGL(k_add_fock_multipole, gr, b, 0, stream, dS, dDpInt, dQpInt, dVdp, dVqp, dao2at, nao);
             double* const dT = sp_on ? dCw : dW;   // A7: no dense dW when screened; dCw is overwritten last
-            if (ozOn()) {   // Claude Generated (Dec 1, 2026): the same three products through ozDgemm (CURCUMA_ROCM_OZAKI)
+            if (ozOn()) {   // Claude Generated (Dec 1, 2026): the same three products through ozDgemm (-xtb.rocm_ozaki_slices)
                 if (hipGetLastError() != hipSuccess
                     || ozDgemm(rocblas_operation_none, rocblas_operation_none, nao, no, nao, &one, dS, nao, dF, nao,
                                &zero, dT, nao) != rocblas_status_success
@@ -3990,7 +3985,7 @@ struct XtbHipContext::Impl {
         { dim3 b(64), gr((bnsh + 63) / 64);
           hipLaunchKernelGGL(k_self_energy, gr, b, 0, stream, bnsh, dselfenergy, dkcn, dsh2at, dcn, dse); }
         profMark("integrals: CN + self-energies");
-        const bool int_scr = int_nk > 0 && dIntKind && dIntCut2;   // P10 / S16: CURCUMA_ROCM_INT_SCREEN
+        const bool int_scr = int_nk > 0 && dIntKind && dIntCut2;   // P10 / S16: -xtb.rocm_int_screen
         if (int_scr) {   // screened twin: S and H0 zeroed, pairs beyond the cutoff skipped
             double* const dHdst = sp_on ? dCw : dH0;
             const size_t nnb = static_cast<size_t>(bnao) * bnao * sizeof(double);
@@ -4033,7 +4028,7 @@ struct XtbHipContext::Impl {
         {   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock, stream or device wait
             curcuma_rocm::RocmSolverLock solver_lock(stream);
             if (rocsolver_dpotrf(handle, rocblas_fill_lower, bnao, dLw, bnao, dInfo) != rocblas_status_success) return false;
-            if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;   // CURCUMA_ROCM_STREAM_SYNC
+            if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;   // -xtb.rocm_stream_sync
         }
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;
         if (info != 0) return false;   // dS0/dH0 are now the device-built integrals (resident)
@@ -4558,22 +4553,13 @@ struct XtbHipContext::Impl {
         return m;
     }
     static bool psTrace() { static const bool t = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr; return t; }
-    /// Claude Generated (Dec 2, 2026): FP64 pseudo step with a cell, CURCUMA_ROCM_PBC_PSEUDO_FP64=off|raw|ritz (read
-    /// once per process). off: no FP64 pseudo step with a cell (the gate of Nov 30, 2026); raw: the step as without a
-    /// cell (diagnostic, wrong periodic gradient); ritz: the step plus a Rayleigh-Ritz rotation of the occupied block,
-    /// so that C_o diagonalises C_o^T F C_o and W = C diag(f eps) C^T of the periodic gradient is exact
-    /// (docs/ROCM_PBC_PSEUDO_2026-12-02.md). Without a cell the variable has no effect.
+    /// Claude Generated (Dec 2, 2026): FP64 pseudo step with a cell, -xtb.rocm_pbc_pseudo_fp64 off|raw|ritz (per
+    /// context since Dec 3, 2026; was CURCUMA_ROCM_PBC_PSEUDO_FP64). off: no FP64 pseudo step with a cell (the gate
+    /// of Nov 30, 2026); raw: the step as without a cell (diagnostic, wrong periodic gradient); ritz: the step plus a
+    /// Rayleigh-Ritz rotation of the occupied block, so that C_o diagonalises C_o^T F C_o and W = C diag(f eps) C^T of the periodic gradient is exact
+    /// (docs/ROCM_PBC_PSEUDO_2026-12-02.md). Without a cell the switch has no effect.
     enum { kPbcPseudoOff = 0, kPbcPseudoRaw = 1, kPbcPseudoRitz = 2 };
-    static int pbcPseudoMode() {
-        static const int m = [] {
-            const char* e = std::getenv("CURCUMA_ROCM_PBC_PSEUDO_FP64");
-            const std::string s = e ? e : "";
-            if (s == "off" || s == "0") return static_cast<int>(kPbcPseudoOff);
-            if (s == "raw") return static_cast<int>(kPbcPseudoRaw);
-            return static_cast<int>(kPbcPseudoRitz);   // default (also "ritz", "1", unset)
-        }();
-        return m;
-    }
+    int pbcPseudoMode() const { return sw.pbc_pseudo_fp64; }
     /// Claude Generated (Dec 2, 2026): periodic geometry (pot_pbc: GFN2, pbc.gamma_pbc_resident: GFN1 and GFN2).
     bool psCell() const { return pot_pbc || pbc.gamma_pbc_resident; }
     /// Claude Generated (Dec 2, 2026): FP64 pseudo steps allowed for this geometry.
@@ -4610,7 +4596,7 @@ struct XtbHipContext::Impl {
                         apply ? "" : " (raw: not rotated)");
             }
         }
-        if (!apply) return true;   // CURCUMA_ROCM_PBC_PSEUDO_FP64=raw with CURCUMA_PSEUDO_TRACE: report only
+        if (!apply) return true;   // -xtb.rocm_pbc_pseudo_fp64 raw with CURCUMA_PSEUDO_TRACE: report only
         {
             curcuma_rocm::RocmSolverLock solver_lock(stream);
             if (rocsolver_dsyevd(handle, rocblas_evect_original, rocblas_fill_lower, no, G, no, dPsG, dE, dInfo)
@@ -4783,7 +4769,7 @@ struct XtbHipContext::Impl {
             cprev64_valid = true;
         }
         // Tb = dS (work copy of the sygvd branch), M = dCw (density scratch, written later in the step).
-        // Claude Generated (Dec 1, 2026): CURCUMA_ROCM_OZAKI runs the copy with emulated products
+        // Claude Generated (Dec 1, 2026): -xtb.rocm_ozaki_slices runs the copy with emulated products
         ozPhaseReset();
         const int rc = ozOn() ? pseudoRotateOrthonormaliseOz(n, no, dF, L, dCprev64, dS, dPsGov64, dCw)
                               : pseudoRotateOrthonormalise<double>(n, no, dF, L, dCprev64, dS, dPsGov64, dCw);
@@ -4850,7 +4836,7 @@ struct XtbHipContext::Impl {
             // Claude Generated (Nov 30, 2026; Dec 2, 2026): with a cell the periodic gradient builds W = C diag(f eps) C^T
             // from the resident C and dEps, which after a plain pseudo step do not diagonalise C_o^T F C_o (dG 2e-4 gfn1,
             // 4e-3 Eh/A gfn2, water dimer in an 8 A cell); pseudoDiagStep64 therefore Ritz-rotates the occupied block with
-            // a cell (CURCUMA_ROCM_PBC_PSEUDO_FP64, psFp64CellOk / psRitzOccupied).
+            // a cell (-xtb.rocm_pbc_pseudo_fp64, psFp64CellOk / psRitzOccupied).
             const int rc = pseudoDiagStep64(n);
             if (rc == 1) {
                 ++ps_consecutive64; ++ps_taken;
@@ -5411,12 +5397,9 @@ struct XtbHipContext::Impl {
         if (hipGetLastError() != hipSuccess) return "Broyden kernel launch failed";
         return nullptr;
     }
-    /// CURCUMA_ROCM_DENSITY_FP32=1: density of FP32 SCF steps in FP32 (densityFp32Step). Read once per process.
-    /// Claude Generated (Nov 30, 2026).
-    static bool densityFp32Enabled() {
-        static const bool on = [] { const char* e = std::getenv("CURCUMA_ROCM_DENSITY_FP32"); return e && std::string(e) == "1"; }();
-        return on;
-    }
+    /// -xtb.rocm_density_fp32 true: density of FP32 SCF steps in FP32 (densityFp32Step). Claude Generated (Nov 30,
+    /// 2026); per context since Dec 3, 2026 (was CURCUMA_ROCM_DENSITY_FP32, read once per process).
+    bool densityFp32Enabled() const { return sw.density_fp32; }
     /**
      * @brief Density P = Cw C^T (or Cw Cw^T with syrk) of an FP32 SCF step in single precision, into dP (FP64).
      *        C in dF is the FP64 copy of an FP32 eigensolve or FP32 pseudo step (k_f2d of the FP32 vectors), so its
@@ -5514,7 +5497,7 @@ struct XtbHipContext::Impl {
         if (ncol < 0 || ncol > n) ncol = n;
         profMark("scf: occupations");
         // 5. density P = C diag(occ) C^T over the occupied columns (as resDensity), populations, band
-        // Claude Generated (Dec 1, 2026): CURCUMA_ROCM_OZAKI builds P by the FP64 GEMM emulation (ozResDensity,
+        // Claude Generated (Dec 1, 2026): -xtb.rocm_ozaki_slices builds P by the FP64 GEMM emulation (ozResDensity,
         // xtb_hip_ozaki_impl.hiph); when it does not apply or is refused, the code below runs as before.
         const bool ozd = ozResDensity(n, ncol, fp32 && densityFp32Enabled() && !sp_on);
         const bool syrk = opt_density_syrk && ncol > 0 && !sp_on;   // A7: pattern density takes C diag(occ)
@@ -5524,7 +5507,7 @@ struct XtbHipContext::Impl {
         hipLaunchKernelGGL(k_scale_cols, grd2, blk2, 0, stream, dF, dResTmp, dCw, n);
         }
         const double one = 1.0, zero = 0.0;
-        // Claude Generated (Nov 30, 2026), opt-in CURCUMA_ROCM_DENSITY_FP32=1: FP32 steps build P in FP32
+        // Claude Generated (Nov 30, 2026), opt-in -xtb.rocm_density_fp32 true: FP32 steps build P in FP32
         const bool dens32 = !ozd && fp32 && densityFp32Enabled() && ncol > 0 && !sp_on;
         if (ozd) {
             // P in dP, or on the pattern in dSpP
@@ -5750,7 +5733,7 @@ struct XtbHipContext::Impl {
     std::string pst_error;             ///< why the last post-SCF call failed or declined
     bool pst_unavailable = false;      ///< the last call declined (precondition), not a device failure
     double pst_atm_ms = 0.0;           ///< ATM kernel time of the last d4PostScf (hipEvent), -1 if not run
-    bool   pst_atm_fast = false;       ///< P10 / S18: the last ATM ran k_d4_atm_nl_bf (CURCUMA_ROCM_ATM_FAST=1)
+    bool   pst_atm_fast = false;       ///< P10 / S18: the last ATM ran k_d4_atm_nl_bf (-xtb.rocm_atm_fast)
     DBuf<double> psAtmFac;            ///< P10 / S18: per-entry ATM factors (kAtmFacStride per neighbour entry)
     DBuf<double> psQ, psQ0, psRad, psEn, psW0, psdWq0, psdWc0, psAtmEat, psAtmGrad, psAtmDcn, psGtot, psDtot;
     DBuf<int> psNbCnt, psNbPtr, psNb;
@@ -5829,8 +5812,8 @@ struct XtbHipContext::Impl {
             // host loop and of k_d4_atm, slower on gfx1200 by divergence of the per-lane neighbour lists).
             static const bool atm_thread = [] { const char* e = std::getenv("CURCUMA_ROCM_ATM_THREAD"); return e && e[0] == '1'; }();
             // P10 / S18 (Claude Generated, Nov 30, 2026): per-entry factors (k_d4_atm_nl_bf), default on since Nov 30, 2026
-            // (operator decision, docs/ROCM_INTEGRALS_2026-11-30.md); CURCUMA_ROCM_ATM_FAST=0 selects the former kernel
-            static const bool atm_fast = [] { const char* e = std::getenv("CURCUMA_ROCM_ATM_FAST"); return !(e && std::string(e) == "0"); }();
+            // (operator decision, docs/ROCM_INTEGRALS_2026-11-30.md); -xtb.rocm_atm_fast false selects the former kernel
+            const bool atm_fast = sw.atm_fast;
             pst_atm_fast = atm_fast && !atm_thread;
             if (pst_atm_fast) {
                 const size_t nnb = static_cast<size_t>(std::max(1, ptr[un]));
@@ -6001,6 +5984,9 @@ struct XtbHipContext::Impl {
     /// WP10 (Claude Generated, Oct 2026): -xtb.rocm_fixed_point, order-independent fixed-point accumulation in
     /// k_grad_repulsion, k_grad_cn_onsite, k_grad_h0_pulay, k_grad_coulomb and k_multipole_moments (xfix_add).
     bool fixed_point = false;
+    /// Claude Generated (Dec 3, 2026): -xtb.rocm_* kernel and precision switches (setRocmSwitches; former environment
+    /// variables CURCUMA_ROCM_OZAKI*, _DENSITY_FP32, _PBC_PSEUDO_FP64, _INT_SCREEN, _ATM_FAST). Per context.
+    XtbHipContext::RocmSwitches sw;
     /// Reads and resets xfix_bad after a synchronised fixed-point accumulation; false (with grad_error) when a
     /// contribution was outside the fixed-point range or not finite, so the caller fails over as for any device error.
     bool fixFlagClear(const char* what) {
@@ -6255,7 +6241,7 @@ struct XtbHipContext::Impl {
 #include "xtb_hip_sparse_impl.hiph"
     // SPE (Claude Generated, Nov 24, 2026): E1 density complement and G1c gate of the host-driven loop with a cell
 #include "xtb_hip_hostloop_impl.hiph"
-    // Claude Generated (Dec 1, 2026): FP64 GEMM emulation call sites (CURCUMA_ROCM_OZAKI)
+    // Claude Generated (Dec 1, 2026): FP64 GEMM emulation call sites (-xtb.rocm_ozaki_slices)
 #include "xtb_hip_ozaki_impl.hiph"
 #endif // HAVE_ROCSOLVER
 };
@@ -6380,7 +6366,7 @@ bool XtbHipContext::solveGeneralized(const double* F, const double* S, int n,
         d.handle, rocblas_eform_ax, rocblas_evect_original, rocblas_fill_lower,
         n, d.dF, n, d.dS, n, d.dEps, d.dE, d.dInfo);
     if (st != rocblas_status_success) return false;
-    if (curcuma_rocm::rocmSolverSync(d.stream) != hipSuccess) return false;   // CURCUMA_ROCM_STREAM_SYNC
+    if (curcuma_rocm::rocmSolverSync(d.stream) != hipSuccess) return false;   // -xtb.rocm_stream_sync
 
     rocblas_int info = 0;
     if (hipMemcpy(&info, d.dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;
@@ -6455,6 +6441,19 @@ void XtbHipContext::setFixedPoint(bool on)
     (void)on;
 #else
     if (m_impl) m_impl->fixed_point = on;
+#endif
+}
+
+// Claude Generated (Dec 3, 2026): -xtb.rocm_* kernel and precision switches, see the header. The Ozaki driver reads
+// them on its first use (ozOn), so a later call does not re-configure an emulation that already ran.
+void XtbHipContext::setRocmSwitches(const RocmSwitches& s)
+{
+#ifndef HAVE_ROCSOLVER
+    (void)s;
+#else
+    curcuma_rocm::rocmRequestSolverLock(s.solver_lock);    // process-wide, OR across methods
+    curcuma_rocm::rocmRequestStreamSync(s.stream_sync);
+    if (m_impl) m_impl->sw = s;
 #endif
 }
 

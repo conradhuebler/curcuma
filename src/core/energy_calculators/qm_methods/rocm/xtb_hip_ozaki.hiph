@@ -18,7 +18,8 @@
 
 // Claude Generated (Dec 1, 2026). Included at file scope of rocm/xtb_hip_context.hip (device kernels and the host
 // class OzakiGemm); the call sites live in xtb_hip_ozaki_impl.hiph inside XtbHipContext::Impl.
-// Switch: CURCUMA_ROCM_OZAKI=<s> (0 or unset: off, 4..9 slices), CURCUMA_ROCM_OZAKI_MIN_N (default 1500), see
+// Switch: -xtb.rocm_ozaki_slices <s> (0: off, 4..9 slices), -xtb.rocm_ozaki_min_n (default 1500),
+// -xtb.rocm_ozaki_reserve_mb (default 256), per context (XtbHipContext::setRocmSwitches), see
 // docs/ROCM_OZAKI_SCF_2026-12-01.md. Built only with hipBLASLt (HAVE_HIPBLASLT, CMakeLists.txt ROCm section).
 //
 // Scheme (Ozaki, Ogita, Oishi, Rump, Numer. Algorithms 59 (2012) 95; int8 form: Ootomo, Ozaki, Yokota,
@@ -267,46 +268,33 @@ struct OzakiGemm {
     int    info_lines = 0;
     std::string why;                      ///< reason of the last refusal
 
-    /// Read the switches once per process (environment).
-    static const OzakiGemm& config()
-    {
-        static const OzakiGemm c = [] {
-            OzakiGemm o;
-            if (const char* v = std::getenv("CURCUMA_ROCM_OZAKI")) {
-                const int x = std::atoi(v);
-                if (x >= 4 && x <= 9) o.s = x;
-                else if (x != 0)
-                    CurcumaLogger::warn("CURCUMA_ROCM_OZAKI=" + std::string(v)
-                                        + " ignored: allowed are 0 (off) and 4 to 9 slices");
-            }
-            if (const char* v = std::getenv("CURCUMA_ROCM_OZAKI_MIN_N")) o.min_n = std::max(1L, std::atol(v));
-            if (const char* v = std::getenv("CURCUMA_ROCM_OZAKI_RESERVE_MB"))
-                o.reserve = static_cast<size_t>(std::max(0L, std::atol(v))) << 20;
-#ifndef HAVE_HIPBLASLT
-            if (o.s > 0)
-                CurcumaLogger::warn("CURCUMA_ROCM_OZAKI ignored: the ROCm plugin was built without the hipBLASLt header");
-            o.s = 0;
-#else
-            if (o.s > 0 && !LtApi::get().ok)
-            {
-                CurcumaLogger::warn("CURCUMA_ROCM_OZAKI ignored: " + LtApi::get().err);
-                o.s = 0;
-            }
-            if (o.s > 0)
-                CurcumaLogger::info("ROCm FP64 GEMM emulation: " + std::to_string(o.s)
-                                    + " int8 slices (hipBLASLt), for m n k >= " + std::to_string(o.min_n) + "^3");
-#endif
-            return o;
-        }();
-        return c;
-    }
     OzakiGemm()
     {
     }
-    void init()
+    /**
+     * @brief Take the switches of one context (-xtb.rocm_ozaki_slices, _min_n, _reserve_mb). Claude Generated (Dec 3,
+     *        2026); replaces the once-per-process read of CURCUMA_ROCM_OZAKI*. An out-of-range slice count was
+     *        refused with a warning in XtbHipComputationalMethod already; here it is clamped to off again.
+     */
+    void init(int slices, long min_n_in, long reserve_mb)
     {
-        const OzakiGemm& c = config();
-        s = c.s; min_n = c.min_n; reserve = c.reserve;
+        s = (slices >= 4 && slices <= 9) ? slices : 0;
+        min_n = std::max(1L, min_n_in);
+        reserve = static_cast<size_t>(std::max(0L, reserve_mb)) << 20;
+#ifndef HAVE_HIPBLASLT
+        if (s > 0)
+            CurcumaLogger::warn("-xtb.rocm_ozaki_slices ignored: the ROCm plugin was built without the hipBLASLt header");
+        s = 0;
+#else
+        if (s > 0 && !LtApi::get().ok)
+        {
+            CurcumaLogger::warn("-xtb.rocm_ozaki_slices ignored: " + LtApi::get().err);
+            s = 0;
+        }
+        if (s > 0)
+            CurcumaLogger::info("ROCm FP64 GEMM emulation: " + std::to_string(s)
+                                + " int8 slices (hipBLASLt), for m n k >= " + std::to_string(min_n) + "^3");
+#endif
     }
     /// Whether a product of this size is emulated (the size rule only; gemm() may still refuse).
     bool wants(int m, int n, int k) const

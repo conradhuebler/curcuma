@@ -326,7 +326,7 @@ bool spDownloadCholesky(double* L) {
     if (hipStreamSynchronize(stream) != hipSuccess) return false;
     curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
     if (rocsolver_dpotrf(handle, rocblas_fill_lower, bnao, dS, bnao, dInfo) != rocblas_status_success) return false;
-    if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;   // CURCUMA_ROCM_STREAM_SYNC
+    if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;   // -xtb.rocm_stream_sync
     rocblas_int info = 0;
     if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess || info != 0) return false;
     return hipMemcpy(L, dS, nn * sizeof(double), hipMemcpyDeviceToHost) == hipSuccess;

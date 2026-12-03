@@ -26,7 +26,7 @@
 #include "eeq_solver_hip.h"
 #include <rocblas/rocblas.h>
 #include <rocsolver/rocsolver.h>
-#include "src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h"   // Claude Generated (Dec 2, 2026): CURCUMA_ROCM_SOLVER_LOCK
+#include "src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h"   // Claude Generated (Dec 2, 2026): -gfnff.rocm_solver_lock
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -141,7 +141,7 @@ struct EEQSolverHipImpl {
     int  dense_max_natoms = 0;           ///< F9 (Dec 2026): d_A is sized max_natoms^2 when a path first needs it
     bool dense_alloc_failed = false;     ///< F9/F10: d_A could not be allocated; every dense path returns false
 
-    // F8 (Claude Generated, Dec 2026): FP64 residual check of the dense solve (CURCUMA_ROCM_EEQ_DENSE_CHECK).
+    // F8 (Claude Generated, Dec 2026): FP64 residual check of the dense solve (-gfnff.rocm_eeq_dense_check).
     // dpotrf of rocSOLVER can return a wrong factor while another process uses rocSOLVER on the GPU
     // (ROCM_PARITY_N.md). d_chk_A keeps a copy of the unfactored lower triangle, d_chk_b the right-hand
     // sides; after dpotrs/dgetrs two kernels (k_dense_residual_rows_hip, _final_hip) form R = B - A X and
@@ -262,6 +262,7 @@ struct EEQSolverHipImpl {
 
     // WP9-C (Claude Generated, Oct 2026): Schur step of the dense EEQ on the device (-gfnff.rocm_device_schur).
     bool                m_device_schur = false;        ///< switch, copied from RocmGfnffOptions at construction
+    int                 m_dense_check = 1;             ///< -gfnff.rocm_eeq_dense_check, copied at construction (Dec 3, 2026)
     bool                m_device_schur_failed = false; ///< a failure turned the path off for the rest of the run
     bool                m_device_schur_reported = false; ///< verbosity-2 path line printed once
     long                m_device_schur_calls = 0;      ///< solves that took the device Schur step
@@ -526,6 +527,11 @@ EEQSolverHip::EEQSolverHip(int max_natoms)
     {   // WP9-C (Claude Generated, Oct 2026): method options published by GFNFFHipComputationalMethod
         const RocmGfnffOptions* opt = rocmGfnffOptionsSlot();
         m_impl->m_device_schur = opt ? opt->device_schur : RocmGfnffOptions{}.device_schur;
+        // Claude Generated (Dec 3, 2026): -gfnff.rocm_eeq_dense_check; rocm_solver_lock is process-wide (OR across
+        // methods, rocm_solver_guard.h).
+        const RocmGfnffOptions o = opt ? *opt : RocmGfnffOptions{};
+        m_impl->m_dense_check = o.eeq_dense_check;
+        curcuma_rocm::rocmRequestSolverLock(o.solver_lock);
     }
     if (rocblas_create_handle(&m_impl->handle) != rocblas_status_success)
         throw std::runtime_error("EEQSolverHip: rocblas_create_handle failed");
@@ -722,7 +728,8 @@ static void mixedSolveRefineHip(EEQSolverHipImpl& impl, int N, int nrhs)
 // F8 (Claude Generated, Dec 2026): FP64 residual check of the dense EEQ solve.
 // rocSOLVER dpotrf can return a wrong factor while a second process uses rocSOLVER on the same GPU
 // (ROCM_PARITY_N.md: 39 of 20000 calls, max 7e-4); the dense path checked only NaN/Inf/|q| > 50.
-// Switch CURCUMA_ROCM_EEQ_DENSE_CHECK: 0 off, 1 on (default), 2 on and every check rejects (test hook).
+// Switch -gfnff.rocm_eeq_dense_check (RocmGfnffOptions::eeq_dense_check, per solver since Dec 3, 2026; was the
+// environment variable CURCUMA_ROCM_EEQ_DENSE_CHECK): 0 off, 1 on (default), 2 on and every check rejects (test hook).
 // Criterion: max over the right-hand-side columns c of |B_c - A X_c|_2 / |B_c|_2 <= kDenseResidualLimit.
 // A backward-stable Cholesky solve gives |r| <= c N eps |A| |x| (about 1e-13 at N = 500 for this
 // well-conditioned matrix); a factor with one entry wrong by 1e-6 or more gives a residual of that order.
@@ -730,17 +737,11 @@ static void mixedSolveRefineHip(EEQSolverHipImpl& impl, int N, int nrhs)
 // =============================================================================================
 constexpr double kDenseResidualLimit = 1e-9;
 // Default on since Dec 2, 2026 (cheap form, docs/ROCM_EEQ_CHECK_CHEAP_2026-12-02.md); 0 switches it off.
-constexpr int    kRocmEeqDenseCheckDefault = 1;
+// The default itself is RocmGfnffOptions::eeq_dense_check (= PARAM default in gfnff.h).
 
-static int denseCheckModeHip()
+static int denseCheckModeHip(const EEQSolverHipImpl& impl)
 {
-    static const int mode = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_EEQ_DENSE_CHECK");
-        if (!(e && *e)) return kRocmEeqDenseCheckDefault;
-        const int v = std::atoi(e);
-        return (v >= 0 && v <= 2) ? v : kRocmEeqDenseCheckDefault;
-    }();
-    return mode;
+    return impl.m_dense_check;
 }
 
 /// Claude Generated (Dec 2, 2026, F8 cheap form): residual check of the dense solve, part 1 of 2.
@@ -855,7 +856,7 @@ static bool denseResidualFinalizeHip(EEQSolverHipImpl& impl)
     const double ratio = (impl.chk_launch_ok && impl.h_chk_out) ? std::sqrt(*impl.h_chk_out)
                                                                : std::numeric_limits<double>::infinity();
     bool accept = std::isfinite(ratio) && ratio <= kDenseResidualLimit;
-    if (denseCheckModeHip() == 2) accept = false;   // test hook
+    if (denseCheckModeHip(impl) == 2) accept = false;   // test hook
     ++impl.dense_checks;
     static const bool log_ratio = [] {
         const char* e = std::getenv("CURCUMA_ROCM_EEQ_DENSE_CHECK_LOG");
@@ -896,7 +897,7 @@ static bool eeqBuildFactorSolveDevice(
     if (impl.dense_rejected_pending) return false;
     impl.chk_pending = false;   // F8: a check of an earlier, aborted call is void
     if (!ensureDenseMatrixHip(impl)) return false;
-    const int check_mode = denseCheckModeHip();
+    const int check_mode = denseCheckModeHip(impl);
     // Claude Generated (Oct 2026, found in WP9): the matrix build below runs on the solver's own (blocking)
     // stream and reads the coordinates the workspace uploads asynchronously on its streams; blocking streams
     // are not ordered against each other, only against the null stream. Without this wait the build could read

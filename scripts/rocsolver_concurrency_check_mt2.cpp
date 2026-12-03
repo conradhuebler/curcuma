@@ -1,6 +1,6 @@
 // Variant of scripts/rocsolver_concurrency_check_mt.cpp (same matrices n = 66, srand 7, same criteria) with modes:
 //   pin=1   host buffers pinned (hipHostMalloc) instead of pageable std::vector
-//   lock=1  process-wide mutex around [rocSOLVER call + hipStreamSynchronize] (as CURCUMA_ROCM_SOLVER_LOCK)
+//   lock=1  process-wide mutex around [rocSOLVER call + hipStreamSynchronize] (as -xtb.rocm_solver_lock)
 //   bg=1    thread 0 runs the solver checks, threads 1..T-1 run only rocblas_dgemm + memcpy on their own streams
 //   copy check: after each upload of B, it is read back (D2H) and compared bitwise (copy_bad)
 // usage: check_mt2 <iters per solver thread> <threads> <pin> <lock> <bg>

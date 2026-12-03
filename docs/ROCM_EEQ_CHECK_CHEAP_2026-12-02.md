@@ -7,7 +7,7 @@ with the change below and the deletion of the D4 type-table stage (K4). Plugin A
 
 ## Change
 
-`rocm/eeq_solver_hip.hiph`, `CURCUMA_ROCM_EEQ_DENSE_CHECK=1`:
+`rocm/eeq_solver_hip.hiph`, `-gfnff.rocm_eeq_dense_check 1`:
 
 - Before: after `dpotrs`/`dgetrs` a D2D copy of B, `rocblas_dsymm` (R = B - A X), a ratio kernel per column, a D2H copy
   and an extra `hipStreamSynchronize`, then the host decided.
@@ -20,7 +20,7 @@ with the change below and the deletion of the D4 type-table stage (K4). Plugin A
 - Unchanged: limit 1e-9 on max_c |B_c - A X_c| / |B_c|, the unfactored lower triangle copied before `dpotrf`, the
   mixed-precision factor not checked, a rejected solve drops the cached factor and is a counted GPU fallback with the
   CPU EEQ for that step (`-gpu_strict true` exits with 3), hook mode 2 and `CURCUMA_ROCM_EEQ_DENSE_CHECK_LOG=1`.
-- Default: `CURCUMA_ROCM_EEQ_DENSE_CHECK` is 1 (on) since this change; `0` switches it off.
+- Default: `-gfnff.rocm_eeq_dense_check` is 1 (on) since this change; `0` switches it off.
 
 Structures as in ROCM_EEQ_DENSE_2026-12-02.md: `m231` (231 atoms), `p309` (309), `c482` (482). MD: NVT, csvr 300 K,
 seed 42, dt 0.5 fs, `-gpu rocm -threads 4 -no_bmt`.

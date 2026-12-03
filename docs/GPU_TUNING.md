@@ -283,6 +283,33 @@ not help (the sum of pause and wait is constant up to 1 s, and after 5 s idle th
 A script that calls `curcuma -sp` once per structure pays this per call; `-sp` on a multi-structure file runs in one
 process ([docs/ROCM_SMALL_SYSTEMS_2026-11-30.md](ROCM_SMALL_SYSTEMS_2026-11-30.md)).
 
+## 4c. ROCm kernel and precision switches (PARAMs)
+
+Environment variables `CURCUMA_ROCM_<NAME>` until Dec 3, 2026; the variables have no effect any more. As PARAMs they
+are recorded by `-export_run`. Per method instance, except `rocm_solver_lock` and `rocm_stream_sync`: these are
+process-wide, and `true` from any ROCm method switches them on until the process ends. Measurements: the linked records.
+
+| Switch (xtb scope, native GFN1/GFN2 `-gpu rocm`) | Default | Effect |
+|---|---|---|
+| `-xtb.rocm_ozaki_slices N` (Int) | 0 (off) | FP64 GEMM emulation by N = 4..9 int8 slices on hipBLASLt for the resident density, the FP64 pseudo step and the gradient W, gas phase only; other values warn and stay off ([ROCM_OZAKI_SCF_2026-12-01.md](ROCM_OZAKI_SCF_2026-12-01.md)) |
+| `-xtb.rocm_ozaki_min_n N` (Int) | 1500 | emulate a product only when m n k >= N^3 |
+| `-xtb.rocm_ozaki_reserve_mb N` (Int) | 256 | device memory that must stay free when the emulation buffers grow, else rocBLAS |
+| `-xtb.rocm_density_fp32 true\|false` | false | FP32 density in FP32 SCF steps ([ROCM_DENSITY_2026-11-30.md](ROCM_DENSITY_2026-11-30.md)) |
+| `-xtb.rocm_pbc_pseudo_fp64 off\|raw\|ritz` (String) | ritz | FP64 pseudo-diagonalisation step with a cell; `raw` is diagnostic ([ROCM_PBC_PSEUDO_2026-12-02.md](ROCM_PBC_PSEUDO_2026-12-02.md)) |
+| `-xtb.rocm_int_screen 0\|1\|2` (Int) | 1 | screened S/H0 build (1 mirrored, 2 both triangles, 0 former kernel) ([ROCM_INTEGRALS_2026-11-30.md](ROCM_INTEGRALS_2026-11-30.md)) |
+| `-xtb.rocm_atm_fast true\|false` | true | ATM kernel with per-entry factors (false: former kernel) |
+| `-xtb.rocm_solver_lock true\|false` | false | process-wide lock around rocSOLVER regions ([ROCM_STREAM_SYNC_2026-12-02.md](ROCM_STREAM_SYNC_2026-12-02.md)) |
+| `-xtb.rocm_stream_sync true\|false` | false | stream instead of device wait after rocSOLVER calls (xTB only), process-wide |
+
+| Switch (gfnff scope, GFN-FF `-gpu rocm`) | Default | Effect |
+|---|---|---|
+| `-gfnff.rocm_coul_fast true\|false` | true | Coulomb tiles with the rsqrt far field ([ROCM_COULOMB_FAST_2026-11-30.md](ROCM_COULOMB_FAST_2026-11-30.md)) |
+| `-gfnff.rocm_disp_half true\|false` | true | half-list D4 gather in fixed point, no split ([ROCM_D4_HALF_2026-11-30.md](ROCM_D4_HALF_2026-11-30.md)) |
+| `-gfnff.rocm_gather_shfl true\|false` | true | wave-shuffle gathers ([ROCM_OCCUPANCY_2026-12-02.md](ROCM_OCCUPANCY_2026-12-02.md)) |
+| `-gfnff.rocm_hb_waves8 true\|false` | false | `k_hbonds<false, 8>`, INACTIVE path (TODO.md) |
+| `-gfnff.rocm_eeq_dense_check 0\|1\|2` (Int) | 1 | FP64 residual check of the dense EEQ; 2 rejects every check (test hook) ([ROCM_EEQ_CHECK_CHEAP_2026-12-02.md](ROCM_EEQ_CHECK_CHEAP_2026-12-02.md)) |
+| `-gfnff.rocm_solver_lock true\|false` | false | the same process-wide lock as `-xtb.rocm_solver_lock` (EEQ rocSOLVER calls) |
+
 ## 5. Measuring it on your own machine
 
 `scripts/tuning_sweep.py` scans these knobs on the hardware it runs on and prints a command
