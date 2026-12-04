@@ -251,6 +251,7 @@ Stand.
 - **Idee: SCF-Vorkonditionierer `-scf_precond frag` auf `complex` messen** (2026-11-17): additive Schwarz-Blöcke je Fragment (204 + 27 Atome), `docs/SCF_PRECOND.md` hat keinen `complex`-Eintrag; Ziel Iterationen je MD-Schritt (aktuell 9,9).
 
 - **Fehlschlagende Tests im Build `USE_MKL=ON, USE_BLAS=OFF` (CUDA, RTX 5080, 2026-11-18, 2 von 709 in `ctest -j8`)**: `cli_confsearch_05_seed_cold_bias` (stabil 2/2), `cli_deltaml_04_label_consistency` (Hilfsskript compare_labels.py fehlt, nicht getrackt). Ursachen nicht untersucht.
+- **Fehlschlagende Tests auch auf `origin/devel/methods` (2026-12-04, je n = 3, Build `USE_ROCM=OFF`)**: `test_string_path` (nur mit `USE_MARCH_NATIVE`, `USE_AVX2`, `USE_GFNFF_FAST_EXP` an; mit Standardschaltern besteht er) und `cli_sqm_16_scf_criterion_xtb` ("gfn1: tight accuracy iterations 7, normal 7"); Ursachen nicht untersucht, nicht vom Zweig `feature/rocm-potential`.
 
 - **D4-Gradient der Pfade `-d4_charge_source eeq` und `cpscf` ist etwa 1e-4 Eh/A neben FD** (2026-11-18, n = 3 kleine Moleküle, nur CPU; Diagnose eines Agenten, Codestellen von mir nicht nachgelesen): H2 8,2e-5 obwohl die Antwort dort 0 ist; der Standardpfad `mulliken` liegt bei 1e-8. Vermutete Ursache: das D4-Potential steckt im SCF und in W, fehlt aber im Gradienten-Charge-Pulay dieser Pfade (`xtb_native.cpp:2550-2551`, `xtb_gradient.cpp:385`). Entscheidung: als genähert dokumentieren oder entfernen; Details `docs/BROKEN_TESTS_2026-10-14.md`.
 
