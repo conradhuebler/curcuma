@@ -3948,6 +3948,31 @@ static std::atomic<long long> s_phase2_ratio_reject_count{0};
 long long EEQSolver::phase2ImplausibleCount() { return s_phase2_implausible_count.load(std::memory_order_relaxed); }
 long long EEQSolver::phase2RatioRejectCount() { return s_phase2_ratio_reject_count.load(std::memory_order_relaxed); }
 
+void EEQSolver::phase2ChiGam(const std::vector<int>& atoms, const Matrix& geometry_bohr, const Vector& topology_charges,
+    const Vector& cn, const std::vector<int>& hybridization, const std::optional<TopologyInput>& topology,
+    std::vector<double>& chi_static, std::vector<double>& gam)
+{
+    // Claude Generated (Dec 4, 2026): the statements of calculateFinalCharges() (use_corrections true) up to the RHS
+    const int natoms = atoms.size();
+    Vector dxi = calculateDxi(atoms, geometry_bohr, cn, topology);
+    std::vector<bool> is_pi_atom = detectPiSystem(atoms, hybridization, topology);
+    std::vector<bool> is_amide = detectAmideNitrogens(atoms, hybridization, is_pi_atom, topology, cn, m_dgam_pi_membership);
+    std::vector<bool> is_amide_for_h = detectAmideNitrogens(atoms, hybridization, is_pi_atom, topology, cn, /*exact_pi_membership=*/true);
+    std::vector<bool> is_amide_h = detectAmideHydrogens(atoms, hybridization, is_amide_for_h, topology);
+    Vector dgam = calculateDgam(atoms, topology_charges, hybridization, is_pi_atom, is_amide, topology);
+    chi_static.resize(natoms);
+    gam.resize(natoms);
+    for (int i = 0; i < natoms; ++i) {
+        const int z_i = atoms[i];
+        EEQParameters params_i = getParameters(z_i, cn(i));
+        double chi_corrected = -params_i.chi + dxi(i);
+        if (z_i == 1 && is_amide_h[i])
+            chi_corrected -= 0.02;
+        chi_static[i] = chi_corrected;
+        gam[i] = params_i.gam + dgam(i);
+    }
+}
+
 Vector EEQSolver::calculateFinalCharges(
     const std::vector<int>& atoms,
     const Matrix& geometry_bohr,

@@ -18922,6 +18922,25 @@ void GFNFF::syncReactSlotEEQ()
     if (m_topology_mode != "react")
         return;
     m_react_slot_eeq = captureCornerEEQ(false);
+    // Claude Generated (Dec 4, 2026, react on the GPU hybrid, docs/REV_GFNFF_REACT_GPU.md): the device EEQ inputs of the
+    // same slot, from the same getCachedTopology() (only with the GPU wrapper's request; O(N), no numerical effect here)
+    if (m_capture_slot_gpu_eeq)
+        m_react_slot_gpu_eeq = prepareEEQParametersForGPU(Vector::Zero(m_atomcount));
+}
+
+// Claude Generated (Dec 4, 2026, react on the GPU hybrid): the inputs of the slot_sync branch of prepareCNAndEEQ()
+// (same condition), handed to the statements of calculateFinalCharges() that build chi and gam.
+bool GFNFF::reactSlotPhase2ChiGam(const Vector& cn, std::vector<double>& chi_static, std::vector<double>& gam) const
+{
+    const bool slot_sync = m_rev_react_eeq_sync && m_topology_mode == "react" && !m_rev_sqe && m_eeq_solver
+        && m_react_slot_eeq && m_react_slot_eeq->topology_charges.size() == m_atomcount
+        && static_cast<int>(m_react_slot_eeq->hybridization.size()) == m_atomcount && m_react_slot_eeq->topo
+        && cn.size() == m_atomcount;
+    if (!slot_sync)
+        return false;
+    m_eeq_solver->phase2ChiGam(m_atoms, m_geometry_bohr, m_react_slot_eeq->topology_charges, cn,
+        m_react_slot_eeq->hybridization, m_react_slot_eeq->topo, chi_static, gam);
+    return true;
 }
 
 void GFNFF::installCornerPrepare()

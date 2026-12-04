@@ -39,6 +39,7 @@ FFWorkspace::FFWorkspace(int num_threads)
 
 void FFWorkspace::setInteractionLists(GFNFFParameterSet&& params)
 {
+    ++m_topology_generation;  // Dec 4, 2026 (react on the GPU hybrid)
     // Move all interaction lists from parameter set (zero-copy)
     m_bonds = std::move(params.bonds);
     m_angles = std::move(params.angles);
@@ -1456,6 +1457,7 @@ void FFWorkspace::beginTransition(RevTransition tr, std::vector<GFNFFParameterSe
     }
     m_corners = std::move(corners);
     tr.active = true;
+    ++m_topology_generation;  // Dec 4, 2026 (react on the GPU hybrid)
     m_transitions.push_back(tr);
     m_slot_mask = (1 << (k + 1)) - 1;
     swapState(m_corners[m_slot_mask]);
@@ -1478,6 +1480,7 @@ void FFWorkspace::endTransition(int t, bool keep_new)
     }
     m_corners = std::move(kept);
     m_transitions.erase(m_transitions.begin() + t);
+    ++m_topology_generation;  // Dec 4, 2026 (react on the GPU hybrid)
     m_slot_mask = (1 << (k - 1)) - 1;
     swapState(m_corners[m_slot_mask]);
     if (m_transitions.empty()) {

@@ -470,6 +470,18 @@ public:
      *               Reference: Fortran gfnff_ini.f90:718-725
      * @return Vector of final EEQ charges
      */
+    /**
+     * @brief Per-atom Phase-2 constants of the corrected calculateFinalCharges() solve (use_corrections true)
+     *
+     * Claude Generated (Dec 4, 2026, docs/REV_GFNFF_REACT_GPU.md): chi_static(i) = -chi + dxi (- 0.02 for an amide H)
+     * and gam(i) = gam + dgam, with the same statements as calculateFinalCharges(). dxi depends on the geometry and the
+     * CN (hybridisation perceived from the geometry), so it changes during a react MD between topology updates; the GPU
+     * hybrid of rev_gpu_react takes the device EEQ inputs from here in every call.
+     */
+    void phase2ChiGam(const std::vector<int>& atoms, const Matrix& geometry_bohr, const Vector& topology_charges,
+        const Vector& cn, const std::vector<int>& hybridization, const std::optional<TopologyInput>& topology,
+        std::vector<double>& chi_static, std::vector<double>& gam);
+
     Vector calculateFinalCharges(
         const std::vector<int>& atoms,
         const Matrix& geometry_bohr,

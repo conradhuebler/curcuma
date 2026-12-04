@@ -968,6 +968,10 @@ public:
     /// Counter raised whenever m_hbonds is replaced (setInteractionLists, updateHBonds, react corner swap); the GPU
     /// hybrid re-uploads its device copy of the rev H-bond candidates when it changes (Claude Generated, Nov 17, 2026).
     unsigned long hbListVersion() const { return m_hb_list_version; }
+    /// Claude Generated (Dec 4, 2026, react on the GPU hybrid): raised whenever the slot's interaction lists are replaced
+    /// as a whole (setInteractionLists, beginTransition, endTransition); the GPU wrapper rebuilds its device workspace
+    /// when it changed. Not raised by the per-step list refreshes or the in-place fading-well removal (bonds, host only).
+    unsigned long topologyGeneration() const { return m_topology_generation; }
     /// Donor-bonded candidates (cases 2-4) of m_hbonds with the per-triple constants of hb_coop_term and hb_qassist,
     /// in list order (Claude Generated, Nov 17, 2026, M4). Same statements as buildHBCoopPairs/buildHBQAssistTriples:
     /// rc = 1.78 * 4/3 (r_D3(H) + r_D3(B)) (Bohr), s = clamped strength weight (1 with strength_power 0), qM = q_frag_A
@@ -1177,6 +1181,8 @@ public:
     const std::vector<GFNFFDispersion>& d4Dispersions() const { return m_d4_dispersions; }
     /// Claude Generated (Nov 2026, A4a): current non-bonded repulsion pair list (read-only; tests)
     const std::vector<GFNFFRepulsion>& nonbondedRepulsions() const { return m_nonbonded_reps; }
+    /// Claude Generated (Dec 4, 2026): current bonded repulsion list of the slot (GPU re-upload after a react device rebuild)
+    const std::vector<GFNFFRepulsion>& bondedRepulsions() const { return m_bonded_reps; }
 
     /**
      * @brief Replace the explicit Coulomb pair list and re-partition.
@@ -1560,6 +1566,7 @@ private:
     bool m_host_skip_repulsion = false;   ///< Nov 2026 (M3): repulsion on the device in the hybrid (setHostSkipRepulsion)
     bool m_host_skip_over = false;        ///< Nov 17, 2026 (M2): E_over on the device in the hybrid (setHostSkipOverCoordination)
     bool m_host_skip_hb_terms = false;    ///< Nov 17, 2026 (M4): hbcoop/hbq on the device in the hybrid (setHostSkipHBTerms)
+    unsigned long m_topology_generation = 0;  ///< Dec 4, 2026: see topologyGeneration()
     unsigned long m_hb_list_version = 0;  ///< Nov 17, 2026 (M4): raised whenever m_hbonds is replaced (hbListVersion)
 
     // === Method type (set by setInteractionLists) ===

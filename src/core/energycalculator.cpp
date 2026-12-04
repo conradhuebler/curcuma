@@ -548,7 +548,21 @@ double EnergyCalculator::CalculateEnergy(bool gradient)
         if (gradient) {
             m_method->copyGradientTo(m_gradient);
         }
-        
+        // Claude Generated (Dec 4, 2026, docs/REV_GFNFF_REACT_GPU.md): CURCUMA_ENERGY_TRACE=1 prints the energy and the
+        // largest gradient component of every call at full precision on stderr (CPU/GPU trajectory comparison; the MD
+        // status line and CSV carry 6 decimals). Output only, read once.
+        {
+            static const bool etrace = [] { const char* e = std::getenv("CURCUMA_ENERGY_TRACE"); return e && *e && *e != '0'; }();
+            if (etrace) {
+                double gmax = 0.0;
+                if (gradient && m_gradient.size() > 0)
+                    gmax = m_gradient.cwiseAbs().maxCoeff();
+                fmt::print(stderr, "ETRACE {:.15e} {:.15e}\n", m_energy, gmax);
+                if (std::getenv("CURCUMA_ENERGY_TRACE")[0] == '2')   // per-term split as well (one JSON line)
+                    fmt::print(stderr, "ETERMS {}\n", m_method->getEnergyDecomposition().dump());
+            }
+        }
+
         // Check for NaN/Inf values.
         // Claude Generated (Jul 2026, F1): distinguish energy-NaN (fatal — return 0.0)
         // from gradient-only-NaN (energy is still valid). Previously ANY NaN in energy OR

@@ -273,6 +273,26 @@ private:
     // (PARAM rev_gpu_hb); the candidates follow the host H-bond list (FFWorkspace::hbListVersion()).
     bool             m_rev_hb_device = false;
     unsigned long    m_revhb_version = ~0ul;
+    // Claude Generated (Dec 4, 2026, docs/REV_GFNFF_REACT_GPU.md): topology_mode react on the hybrid (PARAM rev_gpu_react).
+    // A step without a stage-1b transition in flight runs the hybrid on the slot topology; the device workspace follows
+    // the slot (FFWorkspace::topologyGeneration()). A step with a transition in flight is evaluated by the host CPU code.
+    bool             m_rev_react = false;
+    unsigned long    m_react_dev_gen = ~0ul;       ///< slot generation the device workspace was built for
+    long             m_react_host_steps = 0;       ///< energy calls evaluated on the host (transition in flight)
+    long             m_react_dev_steps = 0;        ///< energy calls on the hybrid
+    long             m_react_dev_rebuilds = 0;     ///< device workspace rebuilds after a slot change
+    double           m_react_rebuild_ms = 0.0, m_react_host_ms = 0.0;
+    bool             m_react_force_list_upload = false;   ///< upload the host HB/XB lists after a device rebuild
+    bool             m_react_last_host = false;           ///< the last call was evaluated on the host
+    std::vector<double> m_react_eeq_chi, m_react_eeq_gam; ///< Phase-2 chi/gam on the device (empty = the slot snapshot's)
+    long             m_react_eeq_uploads = 0;             ///< per-call chi/gam uploads (changed values)
+    void configureRevHybridDevice(bool announce);   ///< device side of the rev hybrid (set-up and after a react rebuild)
+    bool rebuildReactDevice(const GeoGradMatrix& geom_bohr);
+    double reactHostStep(bool gradient);
+    void reportReactSummary() const;
+    /// topology-constant device EEQ inputs: the react slot's captured set with rev_gpu_react (the CPU solve uses the slot's
+    /// inputs, rev_react_eeq_sync), else prepareEEQParametersForGPU() of the cached topology as before
+    GFNFF::EEQGPUParams deviceEEQTopologyParams(int natoms) const;
     // Claude Generated (Nov 2026, GPU frag-charge placement, docs/FRAG_CHARGE_MODEL.md "GPU"): a charged
     // multi-fragment system whose frag_charge_model ensemble plan is ONE variant of weight 1 runs on the device with
     // that variant's fragment override (the ensemble energy is then exactly the variant's); the reference-rule
@@ -660,6 +680,7 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
 template <class Backend>
 GFNFFGpuMethodImpl<Backend>::~GFNFFGpuMethodImpl()
 {
+    reportReactSummary();   // Dec 4, 2026 (rev_gpu_react): one line at verbosity >= 1, nothing otherwise
     // Claude Generated (Oct 2026): the HB energy source captures this object; unregister it first, so a
     // GFNFF that outlives the wrapper (CURCUMA_GFNFF_GPU_LEAK) never calls into a destroyed one.
     if (m_gfnff)
@@ -759,9 +780,16 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         // coulomb_ewald): the host rev part is the CPU FFWorkspace, whose terms already apply the minimum image of the
         // cell; the device part is the S1/S2 periodic gfnff path. The S1 path (coulomb_ewald false) stays a fallback.
         // Decided here (needs mol) before the host instance is configured: configureHostInstance reads m_rev_hybrid.
+        // Dec 4, 2026 (docs/REV_GFNFF_REACT_GPU.md): react joins the hybrid behind rev_gpu_react (default false, the
+        // counted fallback as before); never with a cell (refused on the CPU too).
+        const bool react = m_gfnff->topologyMode() == "react";
+        m_rev_react = react && m_gfnff->revEnabled() && m_gfnff->revGpuReactRequested() && Backend::has_rev_hybrid
+            && !mol.m_has_pbc;
         m_rev_hybrid = m_gfnff->revEnabled() && m_gfnff->revGpuHybridRequested()
             && Backend::has_rev_hybrid && (!mol.m_has_pbc || m_periodic_hybrid)
-            && m_gfnff->topologyMode() != "react" && !m_gfnff->revSqeActive();
+            && (!react || m_rev_react) && !m_gfnff->revSqeActive();
+        if (!m_rev_hybrid)
+            m_rev_react = false;
         configureHostInstance(*m_gfnff);
     }
 
@@ -1028,8 +1056,10 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         else if (m_gfnff->hasPBC())
             m_cpu_fallback_reason = "GFN-FF: revgfnff with a periodic cell runs on the GPU only in the periodic hybrid (-gfnff.gpu_periodic true "
                                     "with coulomb_ewald true), calculation on the CPU";
-        else if (m_gfnff->topologyMode() == "react")
-            m_cpu_fallback_reason = "GFN-FF: revgfnff react topology mode is not implemented on the GPU path, calculation on the CPU";
+        else if (m_gfnff->topologyMode() == "react" && !(m_gfnff->revGpuReactRequested() && m_gfnff->revSqeActive()))
+            m_cpu_fallback_reason = m_gfnff->revGpuReactRequested()
+                ? "GFN-FF: revgfnff react on the GPU hybrid (rev_gpu_react) is not available here, calculation on the CPU"
+                : "GFN-FF: revgfnff react topology mode is not implemented on the GPU path (opt-in -gfnff.rev_gpu_react true), calculation on the CPU";
         else
             m_cpu_fallback_reason = "GFN-FF: revgfnff rev_charge_model sqe is not implemented on the GPU path, calculation on the CPU";
     }
@@ -1039,7 +1069,55 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
             m_cpu_fallback_requested = true;
             m_cpu_fallback_reason = "GFN-FF: revgfnff hybrid without a host workspace, calculation on the CPU";
             m_rev_hybrid = false;
+            m_rev_react = false;
         } else {
+            configureRevHybridDevice(true);
+        }
+    }
+    // Claude Generated (Dec 4, 2026, docs/REV_GFNFF_REACT_GPU.md): react on the hybrid covers the plain slot topology and
+    // the host-evaluated transitions; the switches that act outside the workspace terms or change the charge model of the
+    // react instance stay a counted CPU fallback (not ported, not tested): C14 and CSR (host EEQ route / offset booking
+    // on react events), the react frag-charge ensemble and the single-variant override, charge groups with a charge.
+    if (m_rev_react && !m_cpu_fallback_requested) {
+        std::string why;
+        if (m_c14_host || m_host_eeq_route)
+            why = "coulomb_14_oo_scale";
+        else if (m_csr_host)
+            why = "rev_charge_state_ref";
+        else if ((m_parameters.is_object() && m_parameters.value("react_frag_charge_ensemble", false))
+                 || (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object()
+                     && m_parameters["gfnff"].value("react_frag_charge_ensemble", false))
+                 || m_frag_override_active)
+            why = "react_frag_charge_ensemble";
+        if (!why.empty()) {
+            m_cpu_fallback_requested = true;
+            m_cpu_fallback_reason = "GFN-FF: revgfnff react with " + why + " is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU";
+            m_rev_react = false;
+        }
+    }
+    if (m_rev_react && !m_cpu_fallback_requested) {
+        m_react_dev_gen = m_gfnff->getWorkspace()->topologyGeneration();
+        m_react_host_steps = m_react_dev_steps = m_react_dev_rebuilds = 0;
+        m_react_rebuild_ms = m_react_host_ms = 0.0;
+        CurcumaLogger::result("rev-gfnff react on the GPU hybrid (rev_gpu_react): slot topology on the hybrid, the device workspace "
+                              "follows every slot change; steps with a stage-1b transition in flight run on the host CPU code "
+                              "(docs/REV_GFNFF_REACT_GPU.md)");
+    }
+
+    CitationRegistry::cite("gfnff");
+    CitationRegistry::cite("d4", "gfnff");
+
+    return true;
+}
+
+// Claude Generated (Dec 4, 2026; statements moved unchanged out of setMolecule() so a react device rebuild can repeat
+// them, docs/REV_GFNFF_REACT_GPU.md): the device side of the revgfnff hybrid and the matching host skips.
+template <class Backend>
+void GFNFFGpuMethodImpl<Backend>::configureRevHybridDevice(bool announce)
+{
+    FFWorkspace* ws = m_gfnff->getWorkspace();
+    {
+        {
             ws->setHostHybridTerms(true);
             // Claude Generated (Nov 2026, M3, docs/REV_GFNFF_GPU.md section 6): both repulsion lists with the blend on the
             // device (k_repulsion_blend; PARAM rev_gpu_repulsion, default true). The host keeps the lists (E_over, share)
@@ -1092,6 +1170,8 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
             }
             m_host_rev_grad = GeoGradMatrix::Zero(static_cast<int>(m_atom_types.size()), 3);
             // result(), not info(): visible at verbosity 1, where the cli test greps for it
+            if (!announce)
+                return;
             if (m_rev_over_on_device)
                 CurcumaLogger::result("rev-gfnff GPU hybrid: CN, EEQ, Coulomb, dispersion, repulsion blend, over-coordination, H/X-bonds and BATM on the device; "
                                         "bonded terms and the rev H-bond terms on the host (docs/REV_GFNFF_GPU.md)");
@@ -1105,11 +1185,116 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
                 CurcumaLogger::result("rev-gfnff GPU hybrid: hb_coop_term and hb_qassist on the device (rev_gpu_hb)");
         }
     }
+}
 
-    CitationRegistry::cite("gfnff");
-    CitationRegistry::cite("d4", "gfnff");
+template <class Backend>
+GFNFF::EEQGPUParams GFNFFGpuMethodImpl<Backend>::deviceEEQTopologyParams(int natoms) const
+{
+    if (m_rev_react && m_gfnff->reactSlotGPUEEQ()) {
+        GFNFF::EEQGPUParams p = *m_gfnff->reactSlotGPUEEQ();
+        // the per-call chi/gam of the CPU solve (dxi follows the geometry), once computed in this slot
+        if (static_cast<int>(m_react_eeq_chi.size()) == natoms && static_cast<int>(m_react_eeq_gam.size()) == natoms) {
+            p.chi_corrected_static = m_react_eeq_chi;
+            p.gam_corrected = m_react_eeq_gam;
+        }
+        return p;
+    }
+    Vector dummy_cn = Vector::Zero(natoms);
+    return m_gfnff->prepareEEQParametersForGPU(dummy_cn);
+}
 
+// Claude Generated (Dec 4, 2026, rev_gpu_react, docs/REV_GFNFF_REACT_GPU.md): the slot of the host workspace changed
+// (react event, end of a stage-1b transition, fading-well regeneration). The device workspace is rebuilt from the slot's
+// parameter set (GFNFF::m_cached_parameter_set, refreshed at every slot generation) exactly as plain gfnff react does,
+// the hybrid configuration is applied again, and the lists the host refreshed since that generation (repulsion now,
+// H/X-bonds in the HB step of this call) are uploaded.
+template <class Backend>
+bool GFNFFGpuMethodImpl<Backend>::rebuildReactDevice(const GeoGradMatrix& geom_bohr)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    m_react_eeq_chi.clear();   // the new workspace starts from the slot snapshot; the call re-uploads the current values
+    m_react_eeq_gam.clear();
+    m_gpu_workspace.reset();
+    m_eeq_gpu.reset();
+    if (!initGPUWorkspace()) {
+        m_has_error = true;
+        m_error_message = "rev_gpu_react: GPU workspace reconstruction after a slot change failed";
+        CurcumaLogger::error(m_error_message);
+        return false;
+    }
+    m_gpu_workspace->setGeometry(geom_bohr);
+    m_cn_pairs_generated = false;
+    m_eeq_has_ref_geom = false;
+    configureRevHybridDevice(false);
+    FFWorkspace* ws = m_gfnff->getWorkspace();
+    m_gpu_workspace->updateRepulsion(ws->bondedRepulsions(), ws->nonbondedRepulsions());
+    m_gpu_workspace->invalidateGraph();
+    m_react_force_list_upload = true;
+    m_react_dev_gen = ws->topologyGeneration();
+    ++m_react_dev_rebuilds;
+    m_react_rebuild_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return true;
+}
+
+// Claude Generated (Dec 4, 2026, rev_gpu_react): one energy call with a stage-1b transition in flight, evaluated by the
+// CPU code (GFNFF::Calculation on the host instance; FFWorkspace::calculate blends the corners) with every host skip of
+// the hybrid lifted for the call. The react scan of this call already ran (calculateEnergy), so it is suspended here.
+// The device workspace is left as it is; the end of the transition changes the slot generation and rebuilds it.
+template <class Backend>
+double GFNFFGpuMethodImpl<Backend>::reactHostStep(bool gradient)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    FFWorkspace* ws = m_gfnff->getWorkspace();
+    const bool hh = ws->hostHybridTerms(), sr = ws->hostSkipRepulsion(), so = ws->hostSkipOverCoordination(),
+               shb = ws->hostSkipHBTerms();
+    auto restore = [&]() {
+        ws->setHostHybridTerms(hh);
+        ws->setHostSkipRepulsion(sr);
+        ws->setHostSkipOverCoordination(so);
+        ws->setHostSkipHBTerms(shb);
+        m_gfnff->setReactScanSuspended(false);
+    };
+    ws->setHostHybridTerms(false);
+    ws->setHostSkipRepulsion(false);
+    ws->setHostSkipOverCoordination(false);
+    ws->setHostSkipHBTerms(false);
+    m_gfnff->setReactScanSuspended(true);
+    double e = 0.0;
+    try {
+        e = m_gfnff->Calculation(gradient);
+    } catch (...) {
+        restore();
+        throw;
+    }
+    restore();
+    m_last_energy = e;
+    if (gradient) {
+        const auto& g = m_gfnff->Gradient();   // Eh/Bohr, like the device gradient (accessors convert)
+        if (g.rows() == m_cached_gradient.rows() && g.cols() == m_cached_gradient.cols())
+            for (int i = 0; i < g.rows(); ++i)
+                for (int d = 0; d < 3; ++d)
+                    m_cached_gradient(i, d) = g(i, d);
+    }
+    ++m_react_host_steps;
+    m_react_last_host = true;
+    m_react_host_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return e;
+}
+
+template <class Backend>
+void GFNFFGpuMethodImpl<Backend>::reportReactSummary() const
+{
+    if (!m_rev_react || (m_react_host_steps + m_react_dev_steps) == 0)
+        return;
+    static const bool env = [] { const char* e = std::getenv("CURCUMA_REACT_GPU_SUMMARY"); return e && *e && *e != '0'; }();
+    if (CurcumaLogger::get_verbosity() < 1 && !env)
+        return;
+    const long n = m_react_host_steps + m_react_dev_steps;
+    fmt::print("react hybrid summary (rev_gpu_react): {} calls, {} on the hybrid, {} on the host ({:.1f} %, transition in flight), "
+               "{} device rebuilds ({:.2f} ms each), host calls {:.3f} ms each, {} chi/gam uploads\n",
+        n, m_react_dev_steps, m_react_host_steps, 100.0 * m_react_host_steps / n, m_react_dev_rebuilds,
+        m_react_dev_rebuilds > 0 ? m_react_rebuild_ms / m_react_dev_rebuilds : 0.0,
+        m_react_host_steps > 0 ? m_react_host_ms / m_react_host_steps : 0.0, m_react_eeq_uploads);
 }
 
 template <class Backend>
@@ -1140,6 +1325,13 @@ void GFNFFGpuMethodImpl<Backend>::configureHostInstance(GFNFF& ff)
     // Claude Generated (Oct 2026): the repulsion lists of the wrapper come from getLast*Repulsions();
     // the CPU workspace never runs, so a refresh need not copy them into it (every backend).
     ff.setSkipHostRepulsionWorkspaceUpdate(!m_rev_hybrid);
+    // Claude Generated (Dec 4, 2026, rev_gpu_react): a step with a stage-1b transition in flight runs GFNFF::Calculation()
+    // on this host instance, which needs the host D4 pair list (the device keeps building its own), and a device
+    // workspace built after such a stretch needs the EEQ inputs of the slot generation (syncReactSlotEEQ).
+    if (m_rev_react) {
+        ff.setSkipHostDispPairs(false);
+        ff.setCaptureSlotGPUEEQ(true);
+    }
 }
 
 template <class Backend>
@@ -1225,6 +1417,8 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // metadata, making any malloc/new crash. All per-step buffers must be allocated NOW.
         {
             int nfrag_actual = m_gfnff->getTopologyInfo().nfrag;
+            if (m_rev_react && m_gfnff->reactSlotGPUEEQ())   // Dec 4, 2026: the device runs the slot's fragments
+                nfrag_actual = std::max(nfrag_actual, m_gfnff->reactSlotGPUEEQ()->nfrag);
             int nf = std::max(nfrag_actual, 1);
             m_eeq_z1.resize(natoms, 0.0);
             m_eeq_Z2.resize(natoms * nf, 0.0);
@@ -1529,8 +1723,7 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // WP2: Upload topology-constant EEQ parameters to GPU.
         // cn=Zero because chi_corrected_static and cnf are CN-independent.
         {
-            Vector dummy_cn = Vector::Zero(natoms);
-            GFNFF::EEQGPUParams topo_params = m_gfnff->prepareEEQParametersForGPU(dummy_cn);
+            GFNFF::EEQGPUParams topo_params = deviceEEQTopologyParams(natoms);
             m_gpu_workspace->uploadEEQTopologyParams(topo_params);
             m_eeq_fraglist         = topo_params.fraglist;
             m_eeq_rhs_constraints  = topo_params.rhs_constraints;
@@ -1673,7 +1866,26 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // it from the refreshed cached parameter set by re-running initGPUWorkspace().
     // (Since Sep 2026 the previous parameter set is freed here; it used to be leaked, F-16.)
     m_gfnff->updateReactiveTopologyIfNeeded();
-    if (m_gfnff->consumeReactRebuild()) {
+    if (m_rev_react) {
+        // Claude Generated (Dec 4, 2026, rev_gpu_react, docs/REV_GFNFF_REACT_GPU.md): the slot generation decides, not the
+        // rebuild flag (an end of a transition and a fading-well regeneration change the slot without it). A transition in
+        // flight blends 2^k complete corners (own EEQ charges, own pair lists, dE/ds of the full corner energies): the
+        // device evaluates one topology, so such a call runs the CPU code on the host instance (scan already done).
+        (void)m_gfnff->consumeReactRebuild();
+        FFWorkspace* ws = m_gfnff->getWorkspace();
+        if (ws && ws->transitionActive())
+            return reactHostStep(gradient);
+        if (ws && ws->topologyGeneration() != m_react_dev_gen) {
+            if (!rebuildReactDevice(geom_bohr))
+                return 0.0;
+        }
+        // The CPU path asks for the cached topology in every call (prepareCNAndEEQ), which takes the 0.5-Bohr full
+        // topology decision against the host reference geometry; a hybrid call must take it in the same calls, or the
+        // re-derived topology (hybridisation, Phase-1 charges) that the next host call and slot generation read differs.
+        (void)m_gfnff->getTopologyInfo();
+        ++m_react_dev_steps;
+        m_react_last_host = false;
+    } else if (m_gfnff->consumeReactRebuild()) {
         m_gpu_workspace.reset();
         m_eeq_gpu.reset();
         if (!initGPUWorkspace()) {
@@ -1696,7 +1908,11 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
 
     {
         bool needs_topo_update = m_gpu_workspace->checkDisplacement(0.5);
-        m_gfnff->setExternalTopologyDecision(needs_topo_update);
+        // Dec 4, 2026 (rev_gpu_react): the host decides the full topology update by its own 0.5-Bohr rule, as on the CPU.
+        // In react mode the re-derived cached topology feeds the next slot generation, and the device reference
+        // geometry (reset by every device rebuild) differs from the host's, so the device decision would differ.
+        if (!m_rev_react)
+            m_gfnff->setExternalTopologyDecision(needs_topo_update);
         if (needs_topo_update && !m_frag_placement_key.empty())
             recheckFragPlacement();   // Nov 2026: ensemble placement re-plan (counted fallback on a change)
         if (needs_topo_update && !cn_pair_skin_mode) {
@@ -1803,6 +2019,12 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     if (!hb_on_device) {
         m_gfnff->updateHBXBIfNeeded(nullptr);
         hbxb_updated = m_gfnff->consumeHBXBUpdate();
+    }
+    // Dec 4, 2026 (rev_gpu_react): a device workspace rebuilt from the slot parameter set carries the H/X-bond lists of
+    // that set's generation; the host lists may have been refreshed since (host-evaluated transition steps)
+    if (m_react_force_list_upload && !hb_on_device) {
+        hbxb_updated = true;
+        m_react_force_list_upload = false;
     }
     const auto t_hb_det_end = std::chrono::high_resolution_clock::now();
     m_last_gpu_prep_timing.hb_detect = std::chrono::duration<double, std::milli>(t_hb_det_end - t_hbxb_start).count();
@@ -2020,6 +2242,22 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             }
         }
     }
+    // Claude Generated (Dec 4, 2026, rev_gpu_react): the CPU react solve rebuilds chi (dxi from the geometry-perceived
+    // hybridisation and the CN) and gam in every call from the slot inputs; the device kept the values of the slot
+    // generation (measured: 5.8e-6 Eh Coulomb on urea/water 197 at 1500 K, one call after a device rebuild). Same
+    // statements on the host at the device CN, uploaded when a value changed.
+    if (m_rev_react) {
+        m_gpu_workspace->finalizeCNForCPU(m_gpu_cn_final);
+        std::vector<double> chi, gam;
+        if (m_gfnff->reactSlotPhase2ChiGam(m_gpu_cn_final, chi, gam) && (chi != m_react_eeq_chi || gam != m_react_eeq_gam)) {
+            m_react_eeq_chi = std::move(chi);
+            m_react_eeq_gam = std::move(gam);
+            GFNFF::EEQGPUParams p = deviceEEQTopologyParams(N);
+            m_gpu_workspace->uploadEEQTopologyParams(p);
+            m_eeq_has_ref_geom = false;
+            ++m_react_eeq_uploads;
+        }
+    }
     m_gpu_workspace->prepareAndLaunchChargeIndependent(gradient);
 
     // K3 (Oct 2026, Claude Generated): mark the main-stream point where coords + rhs_atoms are
@@ -2071,8 +2309,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         m_eeq_has_ref_geom = false;
 
         // WP2: Topology-constant EEQ parameters changed — re-upload to GPU
-        Vector dummy_cn = Vector::Zero(N);
-        GFNFF::EEQGPUParams topo_params = m_gfnff->prepareEEQParametersForGPU(dummy_cn);
+        GFNFF::EEQGPUParams topo_params = deviceEEQTopologyParams(N);
         m_gpu_workspace->uploadEEQTopologyParams(topo_params);
         m_eeq_fraglist        = topo_params.fraglist;
         m_eeq_rhs_constraints = topo_params.rhs_constraints;
@@ -3467,6 +3704,42 @@ json GFNFFGpuMethodImpl<Backend>::getEnergyDecomposition() const
 {
     json energy_json;
     energy_json["GPU_Total"]  = m_last_energy;
+    // Claude Generated (Dec 4, 2026, rev_gpu_react): the per-term split of a react run (same keys as the CPU method).
+    // A host-evaluated call reads the host instance; a hybrid call adds device and host components as the
+    // verbosity-2 report does (the device part of the split is the fixed-point sum per term).
+    if (m_rev_react && m_gfnff) {
+        if (m_react_last_host) {
+            energy_json["Bond"] = m_gfnff->BondEnergy();
+            energy_json["Angle"] = m_gfnff->AngleEnergy();
+            energy_json["Torsion"] = m_gfnff->DihedralEnergy();
+            energy_json["Inversion"] = m_gfnff->InversionEnergy();
+            energy_json["Dispersion"] = m_gfnff->DispersionEnergy();
+            energy_json["Coulomb"] = m_gfnff->CoulombEnergy();
+            energy_json["HBond"] = m_gfnff->HydrogenBondEnergy();
+            energy_json["XBond"] = m_gfnff->HalogenBondEnergy();
+            energy_json["BATM"] = m_gfnff->BatmEnergy();
+            energy_json["RepulsionBonded"] = m_gfnff->BondedRepulsionEnergy();
+            energy_json["RepulsionNonbonded"] = m_gfnff->NonbondedRepulsionEnergy();
+            energy_json["OverCoord"] = m_gfnff->OverCoordEnergy();
+            energy_json["react_call"] = "host";
+        } else if (m_gpu_workspace) {
+            const auto& c = m_gpu_workspace->energyComponents();
+            const FFEnergyComponents& h = m_host_rev_comp;
+            energy_json["Bond"] = c.bond + h.bond;
+            energy_json["Angle"] = c.angle + h.angle;
+            energy_json["Torsion"] = c.dihedral + h.dihedral;
+            energy_json["Inversion"] = c.inversion + h.inversion;
+            energy_json["Dispersion"] = c.dispersion;
+            energy_json["Coulomb"] = c.coulomb + h.coulomb;
+            energy_json["HBond"] = c.hbond;
+            energy_json["XBond"] = c.xbond;
+            energy_json["BATM"] = c.batm;
+            energy_json["RepulsionBonded"] = c.bonded_rep + h.bonded_rep;
+            energy_json["RepulsionNonbonded"] = c.nonbonded_rep + h.nonbonded_rep;
+            energy_json["OverCoord"] = c.over_coord + h.over_coord;
+            energy_json["react_call"] = "device";
+        }
+    }
     if (m_periodic_hybrid) {   // S2: the host Ewald pair term inside GPU_Total
         energy_json["Coulomb_host_ewald"] = m_host_ewald_energy;
         energy_json["Coulomb_host_ewald_real"] = m_host_ewald_terms.real;

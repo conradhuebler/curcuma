@@ -497,6 +497,7 @@ PARAM(rev_gpu_hybrid, Bool, true, "rev-gfnff on the GPU (Nov 2026, CUDA only, AI
 PARAM(rev_gpu_repulsion, Bool, true, "rev-gfnff GPU hybrid (Nov 2026, M3, CUDA only, AI-generated, machine-tested): both repulsion lists with the rev blend b E_bonded + (1-b) E_nonbonded run on the device (k_repulsion_blend) instead of the host; the host keeps the lists for the over-coordination energy. false = the M1 hybrid (repulsion on the host). No effect without -gpu cuda (docs/REV_GFNFF_GPU.md section 6).", "Reactive", {})
 PARAM(rev_gpu_over, Bool, true, "rev-gfnff GPU hybrid (Nov 17, 2026, M2, CUDA only, AI-generated, machine-tested): the over-coordination energy E_over (bond-order sums over both repulsion lists, softplus penalty, pair gradient, virial; also with rev_over_partner_weight) runs on the device (k_rev_over_*) instead of the host. Needs rev_gpu_repulsion true (the device lists with the blend flags). false = E_over on the host as in M3. No effect without -gpu cuda (docs/REV_GFNFF_GPU.md section 9).", "Reactive", {})
 PARAM(rev_gpu_hb, Bool, true, "rev-gfnff GPU hybrid (Nov 17, 2026, M4, CUDA only, AI-generated, machine-tested): hb_coop_term and hb_qassist (incl. hb_coop_k_dd_q) run on the device (k_rev_hb_triples, k_rev_hbcoop_pairs) instead of the host part; the host keeps the H-bond detection and uploads the donor-bonded candidates at every list refresh. false = the M3 hybrid (both terms on the host). No effect without -gpu cuda (docs/REV_GFNFF_GPU.md section 9).", "Reactive", {})
+PARAM(rev_gpu_react, Bool, false, "rev-gfnff GPU hybrid (Dec 4, 2026, opt-in, CUDA only, AI-generated, machine-tested, human testing pending): topology_mode react runs on the hybrid instead of the counted CPU fallback. Steps without a stage-1b transition in flight run the hybrid on the slot topology; the device workspace is rebuilt from the slot parameter set whenever the slot changes (event, end of a transition, fading-well removal). Steps with a transition in flight (2^k corners, each with its own EEQ charges and pair lists) are evaluated on the host by the CPU code itself (counted per run, not a fallback). Still a counted CPU fallback: rev_charge_model sqe, eeq_phase2_reg, react_frag_charge_ensemble, coulomb_14_oo_scale, rev_charge_state_ref, a periodic cell, ROCm. false = the counted CPU fallback as before. docs/REV_GFNFF_REACT_GPU.md", "Reactive", {})
 PARAM(rev_over_partner_weight, Bool, false, "rev-gfnff (Oct 2026, opt-in): weight each partner j in the over-coordination sum of atom i by the partner's own share factor on the b2 bond order, g_j = min(1, Val_j / bo_sum_j) (C1 smooth min of the conserving share). A hydrogen that is shared between two heavy atoms (H-transfer transition state, 3c2e bridge) then counts ~0.55 at each end instead of 1, and the H itself sees ~1.1 instead of 2 partners, so the penalty no longer double-counts what the conserving share already removes from the wells. A terminal hydrogen on an over-coordinated atom (artificial radical adduct, the term's purpose) still counts 1. false (default) = the plain sum. See test_cases/revgfnff_share_onium/REPORT_ts.md.", "Reactive", {})
 PARAM(rev_fading_well_weight, Bool, true, "rev-gfnff react (Oct 2026, test_cases/revgfnff_pw_md/5c): a fading well (the frozen well of a broken bond, carried until its term weight w < rev_bo_break) is multiplied by w also when it uses a new well form (mg3 is otherwise unweighted and still -270 kJ/mol at H-H 1.6 A where the scan drops it), and a dropped fading well is removed from the slot bond list at the next scan without a transition in flight (before, it stayed there until the next unrelated rebuild). false = legacy behaviour, bit-identical.", "Reactive", {})
 PARAM(rev_fading_remove_in_place, Bool, false, "rev-gfnff react MD (Nov 19, 2026, AI-generated, machine-tested; this PARAM default is false, but -method revgfnff sets it to true with topology_mode react since Nov 20, 2026 (preset in method_factory.cpp, an explicit flag wins); needs rev_fading_well_weight): a fading well the scan has dropped (term weight w < rev_bo_break) is erased from the slot bond list in place; every other term keeps its parameters. false (default) = the slot parameter set is regenerated from scratch at the current geometry, which re-perceives geometry-dependent topology (hybridisation of 2-coordinate C/N from the bond angle) and re-parametrises unchanged neighbour bonds without a react event (fa2 2000 K: +362 kJ/mol in one step at w = 0). docs/REV_GFNFF_FADING_REMOVAL_2026-11-19.md", "Reactive", {})
@@ -1218,6 +1219,15 @@ public:
     bool revGpuOverRequested() const { return m_parameters.value("rev_gpu_over", true); }
     /// PARAM rev_gpu_hb (Nov 17, 2026, M4): the hybrid evaluates hb_coop_term / hb_qassist on the device
     bool revGpuHBRequested() const { return m_parameters.value("rev_gpu_hb", true); }
+    /// PARAM rev_gpu_react (Dec 4, 2026, opt-in): revgfnff topology_mode react on the CUDA hybrid (docs/REV_GFNFF_REACT_GPU.md)
+    bool revGpuReactRequested() const { return m_parameters.value("rev_gpu_react", false); }
+    /// Claude Generated (Dec 4, 2026, react on the GPU hybrid): the wrapper has already run the react scan of this
+    /// energy call and evaluates the call on the host (stage-1b transition in flight); Calculation() must not scan again.
+    void setReactScanSuspended(bool s) { m_react_scan_suspended = s; }
+    /// Claude Generated (Dec 4, 2026): keep the device EEQ inputs of every react slot generation (syncReactSlotEEQ), so a
+    /// device workspace built later (after a host-evaluated transition) gets the slot's inputs, not those of a
+    /// getCachedTopology() re-derived at a 0.5-Bohr update in between. Off = nothing captured (CPU path unchanged).
+    void setCaptureSlotGPUEEQ(bool on) { m_capture_slot_gpu_eeq = on; }
     /// Claude Generated (Oct 2026): GPU wrappers read the repulsion lists from getLast*Repulsions() and never run the CPU workspace; skips the 1.5 M-entry copy into it per rebuild.
     void setSkipHostRepulsionWorkspaceUpdate(bool v) { m_skip_host_rep_workspace = v; }
 
@@ -1359,6 +1369,12 @@ public:
         std::vector<double> cnf;                  ///< [N] cnf_eeq per atom
     };
     EEQGPUParams prepareEEQParametersForGPU(const Vector& cn) const;
+    /// Claude Generated (Dec 4, 2026): device EEQ inputs captured at the last react slot generation (setCaptureSlotGPUEEQ),
+    /// null before the first capture or with the capture off
+    const EEQGPUParams* reactSlotGPUEEQ() const { return m_react_slot_gpu_eeq ? &*m_react_slot_gpu_eeq : nullptr; }
+    /// Claude Generated (Dec 4, 2026): chi_static/gam of the Phase-2 solve the CPU react path runs at this geometry and
+    /// `cn` (slot inputs, EEQSolver::phase2ChiGam); false when the CPU would not use the slot inputs (then nothing set)
+    bool reactSlotPhase2ChiGam(const Vector& cn, std::vector<double>& chi_static, std::vector<double>& gam) const;
 
     /**
      * @brief Forward gfnff-level solver parameters to eeq_solver sub-config.
@@ -3316,6 +3332,10 @@ private:
     /// (Phase-1 charges, hybridisation, alpeeq, fragments), captured whenever the slot parameter set is
     /// generated. Read by prepareCNAndEEQ() under -gfnff.rev_react_eeq_sync in topology_mode react.
     std::optional<CornerEEQ> m_react_slot_eeq;
+    /// Claude Generated (Dec 4, 2026, react on the GPU hybrid): prepareEEQParametersForGPU() of the slot, taken in
+    /// syncReactSlotEEQ() when m_capture_slot_gpu_eeq is set (GPU wrapper with rev_gpu_react only)
+    std::optional<EEQGPUParams> m_react_slot_gpu_eeq;
+    bool m_capture_slot_gpu_eeq = false;
     bool m_rev_react_eeq_sync = true; ///< see m_react_slot_eeq; false = legacy (EEQ inputs from getCachedTopology())
     void syncReactSlotEEQ();          ///< capture m_react_slot_eeq (react mode only)
     std::vector<std::pair<int, int>> m_rev_base_bonds; ///< topology before the first transition of a set
