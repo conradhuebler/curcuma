@@ -1,0 +1,218 @@
+# revgfnff reactivity: work packages (Dec 5, 2026)
+
+AI-generated plan (🤖), operator request of Dec 5, 2026: formulate and document the open reactivity items as work packages
+(WP), then work them off. Status of every number is the one of its source document; nothing here is TESTED. Goal G1 of
+[REV_GFNFF_ROADMAP.md](REV_GFNFF_ROADMAP.md) ("reactivity is a goal"), standing rules: `gfnff` stays bitwise, rule A
+(MAD <= gfnff + 0.05, n >= 10), rule B (<= previous revgfnff + 0.05, may be violated where A holds), sugar ranking must
+not get worse, every number with n, defaults only by the operator, out-of-sample check mandatory (the sigma-depth table
+failed leave-one-set-out), `dE_jump` statistics only with `-gfnff.disp_c6_fused false`, the 5 T0 criterion does not
+work below 10 atoms, a GFN2 pattern is not a reference.
+
+## 0. Where we stand (sources in brackets)
+
+- Static barriers, B1s against gfnff (MAD kcal/mol, n = reactions): SN2 (16) 7.2 against 17.9, H transfer (36) 9.1
+  against 18.3, proton-transfer barriers PX13 + WCPT18 (31) 128.7 against 174.8, pericyclic (38) 61.9 against 77.3
+  [REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md]. Rest of the error: half of the SN2 barrier sits in Phase-1 dependent
+  bond (+36) and angle (+27.5) terms at the TS [REV_GFNFF_REACT_PATHS_2026-11-19.md]; Diels-Alder reaction energy
+  +34.9 against -63.7 and N2 + H -124.4 against -4 (bond term) [same, S2 addendum]; radical H transfer barriers 25-50
+  too high, position of the maximum right [same].
+- React MD: neutral systems stable (0 of 360 runs above 5 T0, B1s), charged water clusters collapse in 3 of 49 (B1s),
+  6 of 49 (B0) runs, 0 of 50 with `eeq_phase2_reg` (now in the react preset) [REV_GFNFF_H3O_COLLAPSE_2026-12-01.md,
+  REV_GFNFF_EEQ_PHASE2_REG.md]. Metal clusters: `rev_metal_form_guard` in the react preset removes the rebuild storm
+  (Pt4 112838 -> 1131 rebuilds, n = 8) [REV_GFNFF_PT_STORM.md].
+- Scenario comparison with the GFN2 pattern (no reference): event pattern equal in 1 of 11 inputs, partly in 3, different
+  in 7 [REV_GFNFF_AMMONIA_SCENARIOS.md in the agent branch]; the lever search showed that missing attraction before bond
+  perception is NOT the cause of Haber 0/6 N-H and the inert soup, the cause is open [REV_GFNFF_LEVER_SEARCH_REACT_2026-11-28.md].
+- Share of the static error a parameter cannot reach (disjoint, 52 closed-shell sets): MB16-43 20.2 %, open-shell
+  reactions (no spin) 17.0 %, metal 12.0 %, charged 11.3 %, closed-shell neutral without metal 39.4 % [static lever search].
+
+## 1. Work packages
+
+Each WP: goal, starting point, questions, method, acceptance, dependencies, data the operator would have to supply,
+effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: P1 do first, P2 next, P3 later.
+
+### RWP0 - measurement basis and metrics (P1, S/M, Sonnet then Opus)
+- **Goal:** one repeatable harness that scores reaction quality (barrier error, reaction-energy error, path-shape rms,
+  event pattern, `dE_jump` with `disp_c6_fused false`) per arm, so that every later WP is measured the same way.
+- **Starting point:** react path benchmark of Nov 19 (n = 1 path per reaction, GFN2 CI-NEB as stand-in, 8 of 40 open-shell
+  paths do not converge), scripts under `_agent_artifacts_2026-11-18/react_paths/`, `s2_paths/`; the `dE_jump` sums of
+  earlier documents (scenario report -18731/-20858 kJ/mol, fading-well test) are suspect: they were taken with the fused D4
+  view detached (artefact in the Pt storm).
+- **Questions:** which earlier `dE_jump` statements survive with `disp_c6_fused false`? Which path set is usable without new
+  references (BH76 radical H transfer 18 paths, 6 NEB bands, PX13 paths)? What is the noise level of one replica?
+- **Method:** re-run the fading-well, `rev_react_p1_definite`, Pt-storm and scenario dE_jump measurements on one
+  replica set; write `scripts/react_quality.py` (inputs: arm flags, path set; outputs: table with n); fix the path set and
+  the arms (B0, B1s, B1s + candidate lever) in a manifest.
+- **Acceptance:** one table "arm x path class" with n for B0 and B1s reproducible by one command; list of earlier
+  `dE_jump` statements with verdict (holds / artefact / not re-measured).
+- **Data needed:** none (GFN2 stays a diagnostic); better references are WP-Data (section 3).
+
+### RWP1 - radical valence and radical pairs (P1, M, Opus)
+- **Goal:** a rule for atoms with free valence (OH, NH, CH, CH2, CH3, isoformyl C of COH) that fixes the COH sink and the
+  radical H-transfer barriers without breaking rule B.
+- **Starting point:** prototype `rev_radical_hyb` (diff `rev_radical_hyb_prototype.diff` in the archive, not applied):
+  COH sink CO + H2O -> COH + OH -47.3 -> +144.2 (GFN2 +134.4, n = 1), stepwise X-H energies mean |error| 43.7 -> 19.6 (n = 10, ATcT
+  values quoted from memory, to be checked), CO2 forms in 3 of 3 WGS runs instead of 1; costs: rule B on 10 sets (WCPT18 +9.5,
+  YBDE18 +2.2, BHDIV10 +2.6, PA26 +2.6, RC21 +1.6, G2RC +1.4), closed-shell OH- +39.4, HOCO deeper, WGS hotter; variant `_xh_only` rejected.
+- **Questions:** can the rule be limited to atoms that are really radical in the fragment (free valence on both atoms of a
+  forming pair, neutral fragments), so that closed-shell OH-, TS centres and ions are untouched? Radical-pair window
+  (lever 2: barrier <= 3 kcal/mol on 7 pairs, but pulls H bonds into the window: w8 12 -> 608 rebuilds/ps) with a free-valence restriction and a
+  window placed by the well-tail energy for H-H (forms at 1.0-1.3 A)? Linear against bent HCO (C-O row switch)?
+- **Method:** class-resolved scan of the rule on the 10 sets it breaks; restriction by perceived radical state;
+  emulation with the exact linear model, then flag test; FD gate; react campaign (RWP0 harness).
+- **Acceptance:** rule A not worse than B1s on any n >= 10 set, rule B violations <= 2 sets with a stated reason, COH sink
+  within 30 kcal/mol of the reference, WGS CO2 in >= 2 of 3 seeds, no hotter than B1s (fraction above 2 T0, n = 12 pairs).
+- **Data needed (operator):** ATcT stepwise bond energies (O, N, C hydrides, HCO, COH, HOCO), COH-HCO gap (CCSD(T)),
+  recombination curves H + CH3, CH3 + CH3, OH + H, NH2 + H (CCSD(T)/MRCI), Morse/RKR curves OH, NH, CH, H2.
+- **Depends on:** RWP0.
+
+### RWP2 - bond-forming reaction energetics: Diels-Alder, cycloaddition, N2 + H (P1, M, Opus)
+- **Goal:** the reaction energies of bond-order-changing reactions have the right sign and size.
+- **Starting point:** DA reaction energy +34.9 against -63.7 (B0), DARC (14) 53.1 against 132.4 (gfnff), N2 + H -124.4
+  against -4 (reference uncertain: GFN2 itself 33.9 off); of 18 switches only `strength` lowers the DA error (-10.8);
+  error sits in the bond term (repulsion +14.2 and torsion +7.7 identical in all arms). The mg3/strength depth by bond order
+  fixes DARC/DC13/MB16-43 but breaks isomerisations (ISO34): one well cannot do both (Nov 17 finding).
+- **Questions:** what exactly is wrong per bond class in the DA endpoint (C=C -> C-C, new sigma bonds), is it the depth of the
+  sp2/sp3 transition (hybridisation change along the path), the pi-bond term, or the neighbour terms (angle/torsion/inversion
+  of the new ring)? Does the result persist with the exact-emulation model (reaction energy linear in per-class depth changes)?
+- **Method:** per-class decomposition of DA, DARC, DC13, MB16-43, ISO34 (bond dumps + term tables), linear emulation with
+  leave-one-set-out; candidate levers: pi-bond depth vs bond order, hybridisation-change term; one prototype if the
+  emulation is out-of-sample positive.
+- **Acceptance:** DA reaction energy within 40 kcal/mol (n = 1 path, GFN2 comparison only) or a clear statement that no
+  parameter lever exists; DARC not worse than gfnff; ISO34 and rule A/B unchanged.
+- **Data needed:** r2SCAN-3c or DLPNO for DA/cycloaddition endpoints (ethene + butadiene, retro-DA, cyclobutene opening).
+- **Depends on:** RWP0.
+
+### RWP3 - charge-dependent transition states: SN2 and ion-molecule reactions (P1, M, Opus)
+- **Goal:** halve the remaining SN2 barrier error and replace the in-sample choice c0 = 1.
+- **Starting point:** soft fragment charge (`rev_frag_soft_charge`, c0 = 1) takes BH76 anionic SN2 (n = 16) 70.9 -> 34.2,
+  Cl path barrier error +90.5 -> +53.4 (n = 1 path), G21EA Cl2- +43.8 (n = 1); c0 chosen on the same 16 reactions (no
+  hold-out); the rest sits in Phase-1 dependent bond (+36) and angle (+27.5) terms and in the discrete fragment detection (C-Cl at
+  2.205 A is just outside the 1.25 x radius sum); soft charge is inactive in react mode.
+- **Questions:** which Phase-1 quantity (CN-dependent charges feeding bond/angle parameters) is wrong at the TS? A smooth
+  fragment merge in Phase 1 (rejected: breaks the FD gate because of the missing dq/dx term) could be possible with the adjoint EEQ solve; a
+  react-mode analogue of soft (ensemble variants + soft contact)? How do the SN2 paths behave in react MD after the endpoint
+  artefact is removed (+107 jump exists only in the react replay)?
+- **Method:** hold-out set of anionic SN2 reactions (more nucleophiles/leaving groups, F-, Cl-, Br-, OH-, CN-; locally available
+  sets first, e.g. BH76 SN2 subsets, S2 paths), then c0 scan out-of-sample; Phase-1 term attribution with the oracle charges
+  (done for Cl: Coulomb 21.0 -> -66.9); adjoint-EEQ design note.
+- **Acceptance:** hold-out MAD for SN2 barriers <= B1s + 0 on the training sets and improvement on the hold-out; FD gate
+  of the full surface; G21EA Cl2- handled (X2- exception or rule).
+- **Data needed:** a high-level anionic SN2 path set (barriers and ion-molecule complexes, DLPNO-CCSD(T)/CBS) as hold-out.
+- **Depends on:** RWP0 (path metric).
+
+### RWP4 - proton transfer and charge state (P2, M/L, Opus)
+- **Goal:** physically meaningful proton transfer in charged clusters (Grotthuss, HF + OH- against F- + H2O) and a charge-state
+  reference that covers more elements.
+- **Starting point:** the F- + H2O -> HF + OH- energy was -141.5 (B0) against +20.8 (CSR: +17.6, n = 1); CSR offsets only for
+  F, Cl, O, N, C, S and anions (cations fit PA26 only, no hold-out gain); CSR makes ion pairs without halide worse (48 -> 182, n = 19)
+  and IL16 worse (+1.81, n = 16); in react the ensemble + proton assignment + CSR (EPC) suppresses H exchange (6 of 42 runs with
+  transfer against 40 of 42 for B0, 0 H switches in H3O+ at 1200 K against 503) and is 2.7x slower; the physical status
+  of the suppression is unknown.
+- **Questions:** is H exchange in water clusters suppressed correctly (reference: ab-initio MD or QM energies of proton-hopping
+  profiles), is the offset the right model (continuous in the transferring proton), can the offset be assigned per charged group instead
+  of per fragment charge, and what replaces the ensemble variants that hit the variant guard (XC on B1sC: 8 early ends)?
+- **Method:** F-/OH-/H3O+ micro-solvated transfer profiles (n = 1..6 waters) with local GFN2 as diagnostic; offset on the continuous
+  proton position; extension to Br, I, P with measurable local data only; ion-pair handling (IL16); decide the fate of EP/XC for the default.
+- **Acceptance:** transfer profiles within a stated factor of the reference barrier, no run hotter than B1s, IL16 and WATER27
+  not worse than B1s, XC variant count bounded.
+- **Data needed:** micro-solvated proton-transfer scans and PA/PT energies for the list in REV_GFNFF_TODO (Br-, I-, alkoxides,
+  carboxylates, thiolates, amide anions, amines, pyridinium, imidazolium, guanidinium, Zundel/Eigen).
+- **Depends on:** RWP0, RWP8 (variant limit).
+
+### RWP5 - metals and catalysis (P2, L, Opus + operator data)
+- **Goal:** H2 dissociation on Pt clusters and N2/H2 on Fe have the right thermochemical direction; metal events are cheap and smooth.
+- **Starting point:** Pt4 + H2 dissociation +110.0 against -10.7 (GFN2, n = 1); with `rev_well_form sigmapi` + `rev_tm_x_depth 46.5` -5.1;
+  WELL (`strength`) speeds H2 splitting on Pt4 (H2 intact at the end 1 of 8 against 6 of 8) with positive `dE_jump` sums that
+  the metal guard does not remove (+917 kJ/mol median, n = 8, WELL is the cause in n = 4 seeds); Fe4: N-H in 1 of 12 runs; remaining
+  guard problems: late begin +236.7 kJ/mol (n = 1), parameter rebuild when a formation is undone, C1 window start.
+- **Questions:** what is the metal reference (GFN2 only; DLPNO/PBE0 cluster energies?), does a metal-ligand well depth fix
+  the adsorption/dissociation direction, can `rev_window_c2` be adopted for metal pairs only?
+- **Method:** Pt_n-H and Pt_n-H2 binding curves (rigid, GFN2 diagnostic) -> depth per element pair; guard follow-ups; Fe4/Pt7 with
+  the Haber and Doebereiner inputs; consider the TM schalter outside MOR41.
+- **Acceptance:** dissociation energy sign and size within 30 kcal/mol of the reference on Pt4/Pt7, guard keeps sum
+  |dE_jump| per ps below B0, no regression on the neutral campaign.
+- **Data needed:** Pt_n-H/H2/O/OH binding energies and H2 dissociation energies (n = 4, 7 at least), Fe_n-N/NH_x/N2.
+- **Depends on:** RWP0.
+
+### RWP6 - open-shell chemistry without spin (P2, L, design first, Fable/Opus)
+- **Goal:** decide how revgfnff can represent triplet versus singlet chemistry (O2, carbenes, radicals) or how it must refuse.
+- **Starting point:** no spin variable; open-shell reactions are 17.0 % of the static error and the triplet-O2 control is
+  bitwise the singlet (n = 8); the radical hybridisation rule (RWP1) is a closed-shell workaround; spin is only a closed-shell flag in the code.
+- **Questions:** a spin-dependent bond-order correction term, a pairing penalty that depends on the number of unpaired electrons
+  per fragment (analogous to the charge-state offset), or a warning/refusal for `-spin > 0` in react? What does the reference
+  set (G2RC, radical sets) allow to fit?
+- **Method:** design document with the minimal model (fragment-level multiplicity offset), emulation on open-shell sets, no code
+  before the emulation is out-of-sample positive.
+- **Acceptance:** documented decision (implement / refuse with message) and, for implement, the emulated gain with leave-one-set-out.
+- **Data needed:** reference energies of singlet/triplet pairs (O2, CH2, NH, OH recombination) and a radical reaction set with spin states.
+
+### RWP7 - scenario closure: Haber-Bosch, soup, WGS, Doebereiner (P2, M, Sonnet then Opus)
+- **Goal:** explain the open scenario differences and decide which are model limits.
+- **Starting point:** Haber forced 0 of 6 N-H and Fe4 N-H 1 of 12; soup without C-C/C-N/C-O in 3 of 3; WGS CO2 in 1 of 3 (COH sink,
+  RWP1); N + H2 -> NH + H exothermic in revgfnff (-40.9 against ATcT-based +24.3) with a lower rigid barrier than GFN2 (+12.0
+  against +30.2); the true cause of the Haber failure is open.
+- **Questions:** why does N + H2 / N + H not lead to N-H in MD (drift, valence cap, the cooldown, the pair-validity gate, the
+  `rev_bo*` windows)? Is N2 + H2 on the surface (not N + H) the relevant step?
+- **Method:** event tracing (`CURCUMA_REACT_EVENTLOG`) for N, H2 and N2 + 3 H2 in gas with the pull potential, per-step term
+  tables at the closest N...H approach, windows and gates switched off one at a time.
+- **Acceptance:** a causal statement per scenario (evidence), at least one scenario (Haber gas) reaching NH3 in >= 2 of 3 seeds
+  or a documented reason why not.
+- **Depends on:** RWP0, RWP1.
+
+### RWP8 - react dynamics robustness (P2, M, Opus)
+- **Goal:** react MD does not collapse, drift or heat for reasons of the potential.
+- **Starting point:** `eeq_phase2_reg` removes the Phase-2 pole (charged clusters 6 of 50 -> 0 of 50) but the rejected-solve counter
+  is a weak early warning (1 of 6 collapses had a rejected solve); f_w10 2000 K r2 collapsed without charge divergence (missing short-range
+  H-H wall); B1s worsens NVE energy conservation in the reactive H2 bath (slope 2.86e-3 against <= 9e-4 Eh/ps at dt 0.0156, strength well;
+  `cli_simplemd_18` gate arm pinned to b0); the harmonic wall makes Etot drift (nh3_3 3e-7 -> 7.9e-3 Eh/ps); the ensemble
+  (arm E) is memory-unbounded without proton mode (guard at 256 variants, MD exit code 0); react with a cell, with SQE refused.
+- **Questions:** dt cap for B1s (smaller shipped cap or recalibrated gate); H-H/O-H short-range wall (lever b of the collapse
+  report); detection of the missing-wall case; exit code of the variant guard.
+- **Method:** NVE sweeps (dt, wall off) on the H2 bath, the water clusters and the neutral campaign; wall prototype
+  (opt-in) tested on f_w10 2000 K; fix exit code.
+- **Acceptance:** B1s gate arm of `cli_simplemd_18` passes with a stated dt; collapse rate (charged, n >= 50) 0 with CI upper bound <= 0.07;
+  guard stops with a non-zero exit code.
+- **Depends on:** RWP0.
+
+### RWP9 - react performance and GPU (P3, L)
+- **Goal:** react at 300-1300+ atoms is useful on the GPU.
+- **Starting point:** stages R1 (react in the CUDA hybrid, opt-in `rev_gpu_react`, GPU 1.0-1.3x CPU 8 threads for 309-1296 atoms,
+  1.03-1.26x with events) and R2 (scan over a Verlet cell list, scan 0.298 -> 0.089 ms at 117 atoms, 23.4 -> 0.57 ms at 1296, whole-run gain
+  only 1-7 % with events) are in; R5 (local rebuild of the corner parameter sets; 122 of 176 ms per call in an event storm) is being
+  designed (agent branch `agent/react-r5`); R3 (incremental device update, 1-2 days), R4 (corner blend on the device, 1-2 weeks, high risk), device path for
+  `eeq_phase2_reg` (needed so that the react preset and `rev_gpu_react` can coexist).
+- **Acceptance:** per stage as in `docs/REV_GFNFF_REACT_GPU.md`.
+
+### RWP10 - path quality and tooling (P3, M, Sonnet/Opus)
+- **Goal:** the tools to evaluate and use reaction paths exist.
+- **Starting point:** FF-NEB seems to use the topology of image 0 (endpoint +133 kcal/mol against the single point, n = 1 run, not confirmed in code);
+  the react replay SN2 endpoint jump +107 exists only in the replay; no steered MD, RATTLE not with react, `-opt` has no distance constraints;
+  path-shape rms 24.4 (B0) against the roadmap target 6; spurious maxima on paths without a reference maximum (8 of 8).
+- **Method:** confirm the NEB topology handling in code; constraint-based paths (scan with react topology per frame), path
+  benchmark in the RWP0 harness.
+- **Acceptance:** NEB with per-image topology (or a documented refusal), path-shape rms reported per class.
+- **Depends on:** RWP0.
+
+## 2. Order of work
+
+1. **RWP0** first (all others measure with it); in parallel the analysis halves of **RWP2** and **RWP3** (they need no new binary).
+2. **RWP1** (prototype exists), then **RWP8** (robustness items that block defaults), then **RWP7** (needs RWP1).
+3. **RWP4**, **RWP5**, **RWP6** need reference data or design decisions: start with the data list below.
+4. **RWP9**, **RWP10** in the background.
+
+## 3. Reference data the operator would have to provide (grouped)
+
+| for WP | data | level |
+|---|---|---|
+| RWP1, RWP7 | ATcT stepwise X-H bond energies, HCO/COH/HOCO, recombination curves H + CH3, CH3 + CH3, OH + H, NH2 + H, Morse/RKR OH, NH, CH, H2, N + H2 -> NH + H | ATcT, CCSD(T), MRCI |
+| RWP2 | DA / cycloaddition endpoints and barriers (ethene + butadiene, cyclobutene opening) | r2SCAN-3c or DLPNO |
+| RWP3 | anionic SN2 path set (nucleophiles F-, Cl-, Br-, OH-, CN-) as hold-out | DLPNO-CCSD(T)/CBS |
+| RWP4 | micro-solvated proton-transfer scans, PA/PT list (Br-, I-, alkoxides, carboxylates, thiolates, amide anions, amines, pyridinium, imidazolium, guanidinium, Zundel/Eigen) | DLPNO |
+| RWP5 | Pt_n/Fe_n binding and dissociation energies (H, H2, O, OH, N, NH_x, N2) | PBE0/DLPNO cluster |
+| RWP6 | singlet/triplet pairs (O2, CH2, NH, OH recombination), radical set with spin states | CCSD(T) |
+
+## 4. Not covered here
+
+Static accuracy outside reactivity (sugar ranking, IL16, ATM three-body dispersion G3, atom-order independence G4): see the
+roadmap goals and [REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md](REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md).
