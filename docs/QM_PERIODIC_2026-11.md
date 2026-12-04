@@ -874,3 +874,20 @@ not built); f/g orbital shells (refused: counted fallback), cartesian d, the eig
 run); open shell and KS on supercells (only the small-cell gates); `-qm.pbc_k_screen 0` timings; `-opt`/`-md`/virial
 with `-gpu cuda` (the virial rebuilds its systems on the CPU); systems above 135 atoms; whether the 0.4 share suits
 other cells (water: the device is the bottleneck, 0.25 was not faster). Human production testing pending.
+
+### Repeat on a free card (2026-12-04, Claude Generated; unexplained difference)
+
+Same machine, branch at 1040bc17, no other compute process on the RTX 5090, 3x3x3 HF/def2-SVP, 3 runs each (median):
+
+| | wall | setup | J/K builds | peak device memory |
+|---|---|---|---|---|
+| water, other process holding 28.6 GB (above) | 42.5 s | 10.6 s | 9.6 s | 3.56 GB |
+| water, free card | 46.7 s | 10.3 s | 14.1 s | 6.95 GB |
+| methane, other process holding 28.6 GB (above) | 158.4 s | 48.3 s | 15.9 s | 3.54 GB |
+| methane, free card | 175.6 s | 48.5 s | 30.2 s | 25.6 GB |
+
+The J/K builds are 1.5x (water) and 1.9x (methane) slower on the free card; setup and wall remainder are unchanged within
+a few seconds. Checked (n = 1 each): not the tensor placement (`-qm.gpu_max_memory_mb 3200` streams methane's tensor
+and takes 30.4 s too), not the binary (the binary measured above gives 14.2 s for water), no reboot or driver update in
+between. Cause unknown; GPU power or clock state with the other process loaded is a guess that was not tested. Do not
+quote the J/K times above as reproducible. `ctest -L qm_periodic` 59/59 on this state.
