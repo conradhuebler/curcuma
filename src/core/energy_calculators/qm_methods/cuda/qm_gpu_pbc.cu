@@ -498,7 +498,9 @@ class QmGpuPbcRecipCuda final : public qmpbc::QMGpuPbcRecip {
 public:
     ~QmGpuPbcRecipCuda() override
     {
-        if (std::getenv("CURCUMA_QM_PBC_GPU_TIMING")) std::fprintf(stderr, "QM periodic GPU timing: real3c %.1f ms, %.3g tasks\n", m_real_ms, m_real_tasks);
+        if (m_timing)
+            std::fprintf(stderr, "QM periodic GPU timing: upload %.1f, field GEMM %.1f, Fourier kernels %.1f, phase GEMM %.1f, phase kernels %.1f ms; real3c %.1f ms, %.3g tasks\n",
+                         m_phase_ms[0], m_phase_ms[1], m_phase_ms[2], m_phase_ms[4], m_phase_ms[3], m_real_ms, m_real_tasks);
         if (m_stream) cudaStreamSynchronize(m_stream);
         for (void* p : { (void*)m_ra, (void*)m_rnA, (void*)m_Z, (void*)m_Gv, (void*)m_wt, (void*)m_Ga, (void*)m_Fp, (void*)m_rp,
                          (void*)m_R, (void*)m_part, (void*)m_gb6, (void*)m_faux, (void*)m_fnuc, (void*)m_bint, (void*)m_dist,
@@ -703,6 +705,17 @@ private:
         }
         const double one = 1.0, zero = 0.0;
         const int lra = m_nac + 1;
+        // CURCUMA_QM_PBC_GPU_TIMING: phase walls (upload, field GEMM, Fourier kernels, phase GEMM + kernels); syncs only then
+        const bool timing = m_timing;
+        auto tmark = std::chrono::steady_clock::now();
+        auto mark = [&](int ph) {
+            if (!timing) return;
+            cudaStreamSynchronize(m_stream);
+            const auto t = std::chrono::steady_clock::now();
+            m_phase_ms[ph] += std::chrono::duration<double, std::milli>(t - tmark).count();
+            tmark = t;
+        };
+        mark(0);
         for (int c = 0; c < nchunk && ok; ++c) {
             const int g0 = c * m_gc, gcount = std::min(m_gc, m_ng - g0), w2 = 2 * gcount;
             // FpT (2gc x m) = ra'_chunk^T GaT
@@ -712,6 +725,7 @@ private:
                 why = "periodic GPU gradient: field GEMM failed";
                 break;
             }
+            mark(1);
             const dim3 grid((gcount + kThreads - 1) / kThreads, nb);
             ftRows<<<grid, kThreads, 0, m_stream>>>(g0, gcount, m_Gv, j.nA, j.nj, d_row0, d_nB, d_doff, m_dist, m_h, m_rp);
             ftDeriv<<<grid, kThreads, 0, m_stream>>>(g0, gcount, c * nblk_chunk, nb, m_Gv, m_wt, j.nA, j.nj, d_row0, d_nB, d_ddoff,
@@ -723,12 +737,15 @@ private:
             if (gcount < m_gc && grid.x < (unsigned)nblk_chunk)  // unused block slots of the last chunk stay zero
                 cudaMemsetAsync(m_part + ((size_t)c * nblk_chunk + grid.x) * nb * 6, 0,
                                 sizeof(double) * (size_t)(nblk_chunk - grid.x) * nb * 6, m_stream);
-            // R ((nac+1) x 2gc) = GaT rp, rp = rpT^T
+            mark(2);
+            // R ((nac+1) x 2gc) = GaT rp, rp = rpT^T. Inner dimension m only, so the emulated GEMM is output bound: about twice
+            // the time of the field GEMM of the same flops on the RTX 5090 (an NN form with a column-major rp was not faster)
             ok = cublasDgemm(m_blas, CUBLAS_OP_N, CUBLAS_OP_T, lra, w2, m, &one, m_Ga, lra, m_rp, w2, &zero, m_R, lra) == CUBLAS_STATUS_SUCCESS;
             if (!ok) {
                 why = "periodic GPU gradient: phase GEMM failed";
                 break;
             }
+            mark(4);
             phases<<<(m_nac + kThreads - 1) / kThreads, kThreads, 0, m_stream>>>(g0, gcount, m_nac, m_Gv, m_wt, m_R, m_ra, m_faux);
             nucPhases<<<(m_natoms + kThreads - 1) / kThreads, kThreads, 0, m_stream>>>(g0, gcount, m_nac, m_natoms, m_Gv, m_wt, m_R, m_rnA,
                                                                                       m_Z, m_fnuc);
@@ -736,6 +753,7 @@ private:
                 why = std::string("periodic GPU gradient: phase kernels: ") + cudaGetErrorString(e);
                 return false;
             }
+            mark(3);
         }
         if (!ok) return false;
         sumParts<<<(6 * nb + kThreads - 1) / kThreads, kThreads, 0, m_stream>>>(nblk_total, 6 * nb, m_part, m_gb6);
@@ -787,7 +805,7 @@ private:
         constexpr int kWarps = kRealThreads / 32;
         const unsigned nblk = (unsigned)((j.ntask + kWarps - 1) / kWarps);
         cudaEvent_t e0 = nullptr, e1 = nullptr;
-        const bool timing = std::getenv("CURCUMA_QM_PBC_GPU_TIMING") != nullptr;
+        const bool timing = m_timing;
         if (timing) {
             cudaEventCreate(&e0);
             cudaEventCreate(&e1);
@@ -818,6 +836,8 @@ private:
     std::mutex m_mutex;
     int m_nash = 0, m_slot = 0, m_nR = 0, m_nM = 0, m_nU = 0;
     double m_real_ms = 0.0, m_real_tasks = 0.0;  // CURCUMA_QM_PBC_GPU_TIMING
+    bool m_timing = std::getenv("CURCUMA_QM_PBC_GPU_TIMING") != nullptr;
+    double m_phase_ms[5] = { 0, 0, 0, 0, 0 };
     double m_cell[3] = { 0, 0, 0 }, m_omega = 0.0, m_lnp = 0.0;
     qmpbc::GpuPbcAuxShell* m_aux = nullptr;
     qmpbc::GpuPbcDist* m_aux_d = nullptr;
@@ -870,7 +890,7 @@ public:
             if (m_blas[k]) cublasDestroy(m_blas[k]);
             if (m_s[k]) cudaStreamDestroy(m_s[k]);
         }
-        for (void* p : { (void*)m_ci, (void*)m_cj, (void*)m_L, (void*)m_w })
+        for (void* p : { (void*)m_ci, (void*)m_cj, (void*)m_L, (void*)m_w, (void*)m_Bres })
             if (p) cudaFree(p);
         if (m_pinned) cudaHostUnregister(const_cast<double*>(m_B));
     }
@@ -930,17 +950,37 @@ public:
             why = "periodic GPU exchange: column map upload failed";
             return false;
         }
-        // pin the host tensor for asynchronous chunk uploads (pageable copies when that is refused)
+        // the tensor resident on the device when it fits beside the plan (no transfer per build); otherwise the host tensor
+        // is pinned for asynchronous chunk uploads (pageable copies when that is refused)
         const size_t bbytes = sizeof(double) * (size_t)m_naux * m_ncol;
-        m_pinned = cudaHostRegister(const_cast<double*>(m_B), bbytes, cudaHostRegisterReadOnly) == cudaSuccess;
-        if (!m_pinned) {
+        size_t free2 = 0, total2 = 0;
+        cudaMemGetInfo(&free2, &total2);
+        double free2_mb = free2 / 1e6;
+        if (s.max_device_mb > 0.0) free2_mb = std::min(free2_mb, s.max_device_mb - m_plan_mb);
+        if (bbytes / 1e6 + reserve_mb < free2_mb && cudaMalloc(&m_Bres, bbytes) == cudaSuccess) {
+            if (cudaMemcpy(m_Bres, m_B, bbytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+                why = "periodic GPU exchange: tensor upload failed";
+                return false;
+            }
+            m_plan_mb += bbytes / 1e6;
+            for (int k = 0; k < 2; ++k) {  // the chunk buffers are not needed
+                cudaFree(m_Bc[k]);
+                m_Bc[k] = nullptr;
+                m_plan_mb -= 8.0 * m_nq * (double)m_ncol / 1e6;
+            }
+        } else {
             cudaGetLastError();
-            m_pinned = cudaHostRegister(const_cast<double*>(m_B), bbytes, cudaHostRegisterDefault) == cudaSuccess;
-            if (!m_pinned) cudaGetLastError();
+            m_Bres = nullptr;
+            m_pinned = cudaHostRegister(const_cast<double*>(m_B), bbytes, cudaHostRegisterReadOnly) == cudaSuccess;
+            if (!m_pinned) {
+                cudaGetLastError();
+                m_pinned = cudaHostRegister(const_cast<double*>(m_B), bbytes, cudaHostRegisterDefault) == cudaSuccess;
+                if (!m_pinned) cudaGetLastError();
+            }
         }
         char b[256];
         std::snprintf(b, sizeof b, "%s GEMMs, %d aux functions per chunk, tensor %s, device plan %.0f MB", m_emu_note.c_str(), m_nq,
-                      m_pinned ? "pinned" : "pageable", m_plan_mb);
+                      m_Bres ? "resident" : m_pinned ? "streamed (pinned)" : "streamed (pageable)", m_plan_mb);
         m_note = b;
         return true;
     }
@@ -970,16 +1010,19 @@ public:
         for (int c = 0; c < nchunk && ok; ++c) {
             const int k = c & 1, q0 = c * m_nq, nq = std::min(m_nq, m_naux - q0);
             cudaStream_t s = m_s[k];
-            ok = cudaMemcpyAsync(m_Bc[k], m_B + (size_t)q0 * m_ncol, sizeof(double) * (size_t)nq * m_ncol, cudaMemcpyHostToDevice, s) == cudaSuccess
+            const double* Bk = m_Bres ? m_Bres + (size_t)q0 * m_ncol : m_Bc[k];
+            ok = (m_Bres
+                  || cudaMemcpyAsync(m_Bc[k], m_B + (size_t)q0 * m_ncol, sizeof(double) * (size_t)nq * m_ncol, cudaMemcpyHostToDevice, s)
+                      == cudaSuccess)
                 && cudaMemsetAsync(m_U[k], 0, sizeof(double) * (size_t)nq * n2, s) == cudaSuccess;
             if (!ok) break;
             // Coulomb: g = B_c w, jv += B_c^T g (B_c row-major nq x ncol = column-major ncol x nq; native FP64 GEMV)
-            ok = cublasDgemv(m_blas[k], CUBLAS_OP_T, (int)m_ncol, nq, &one, m_Bc[k], (int)m_ncol, m_w, 1, &zero, m_g[k], 1) == CUBLAS_STATUS_SUCCESS
-                && cublasDgemv(m_blas[k], CUBLAS_OP_N, (int)m_ncol, nq, &one, m_Bc[k], (int)m_ncol, m_g[k], 1, &one, m_jv[k], 1)
+            ok = cublasDgemv(m_blas[k], CUBLAS_OP_T, (int)m_ncol, nq, &one, Bk, (int)m_ncol, m_w, 1, &zero, m_g[k], 1) == CUBLAS_STATUS_SUCCESS
+                && cublasDgemv(m_blas[k], CUBLAS_OP_N, (int)m_ncol, nq, &one, Bk, (int)m_ncol, m_g[k], 1, &one, m_jv[k], 1)
                     == CUBLAS_STATUS_SUCCESS;
             if (!ok || r == 0) continue;
             const dim3 grid((unsigned)((m_ncol + 255) / 256), nq);
-            unpackStack<<<grid, 256, 0, s>>>(nq, n, m_ncol, m_ci, m_cj, m_Bc[k], m_U[k]);
+            unpackStack<<<grid, 256, 0, s>>>(nq, n, m_ncol, m_ci, m_cj, Bk, m_U[k]);
             if (cudaGetLastError() != cudaSuccess) {
                 ok = false;
                 break;
@@ -1018,7 +1061,7 @@ private:
     cublasHandle_t m_blas[2] = { nullptr, nullptr };
     double *m_Bc[2] = { nullptr, nullptr }, *m_U[2] = { nullptr, nullptr }, *m_X[2] = { nullptr, nullptr }, *m_K[2] = { nullptr, nullptr };
     int *m_ci = nullptr, *m_cj = nullptr;
-    double *m_L = nullptr, *m_w = nullptr;
+    double *m_L = nullptr, *m_w = nullptr, *m_Bres = nullptr;  // m_Bres: the tensor resident on the device when it fits
     double *m_jv[2] = { nullptr, nullptr }, *m_g[2] = { nullptr, nullptr };
 };
 

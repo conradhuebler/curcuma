@@ -753,3 +753,124 @@ Energies and gradients independent of omega to <= 4.4e-11 Eh / 1.3e-10 Eh/A.
 
 Not tested: cartesian d, f/g shells, open shell and KS on supercells with the new gradient (only the small-cell FD
 gates); systems above 135 atoms; whether a smaller automatic omega is faster on small cells too.
+
+## GPU periodic HF/DFT on CUDA (2026-12-04, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested on one RTX 5090)
+
+Branch `feature/qm-periodic-gpu` (from `feature/qm-periodic-gradient` 2eeed069). `-gpu cuda` with a cell now uses the
+device; without `-gpu` nothing changed (md5 gate below). Code: `qm_gpu_pbc_backend.h` (seam), `cuda/qm_gpu_pbc.cu`
+(plugin entries `curcuma_cuda_create_qm_pbc_recip`, `_create_qm_pbc_exchange`, `_create_qm_pbc_fit`,
+`_qm_pbc_densities`; plugin ABI 32), the `-gpu` branches of `buildSystemPacked`, `buildJKPacked` and `buildGradient`.
+Machine: Core Ultra 9 285K, MKL sequential, `-threads 16`, RTX 5090 (sm_120, FP32:FP64 64:1). **A foreign LLM server held
+28.6 of the 32.6 GB device memory during all runs, so about 3.2 GB were free**; every device object sizes its chunks
+from the free memory, the numbers below are for that state (a free card keeps the SCF tensor B resident, not measured
+for methane). HF/def2-SVP, packed, `-qm.pbc_k_screen 1e-10`, energy + gradient, `timeout`, MemoryMax 48G, one run at a
+time; raw logs in the session scratchpad `gpu/`.
+
+### Profile before (2eeed069, CPU, 3x3x3 methane, 135 atoms, n 918, naux 3969, 4885 G vectors)
+
+run 448.6 s = setup 69.0 + SCF 48.4 (J/K 46.8, 13 builds) + gradient 326.9 (before the shell loop 35.7, shell loop 289.7,
+2-centre 1.3). Shell loop (thread-summed): real-space 3-centre derivatives 36.7 %, Ga^T rp 24.0 %, Ga ra 19.4 %, pair FT
++ contraction 16.1 %. Setup blocks (thread-summed): real-space (ij|P) 35 %, reciprocal GEMM 27.5 %, store 19 %, pair FT
+11 %, fit 5.6 %.
+
+GEMM micro benchmark at the gradient shapes (scratchpad `gpu/gemmbench.cu`): native FP64 DGEMM 1.6-1.7 TF/s, cuBLAS
+FP64 emulation 10-15 TF/s at 2048 result columns (max deviation from native 8e-13 of 146); at 9770 columns with 1.4 GB
+free the emulation ran at the native rate (workspace), hence the chunking. FP64 kernels (Hermite integrals, Fourier
+transforms) run at the native FP64 rate of this card, about the rate of 16 CPU threads.
+
+### Plan by expected gain (estimated before, measured after)
+
+| candidate | estimate | measured |
+|---|---|---|
+| gradient reciprocal part: Ga ra, Ga^T rp (GEMMs), pair FTs + derivative contraction, phases | ~170 s | gradient 326.9 -> 154.8 s |
+| gradient real-space 3-centre derivatives (FP64 kernel) | 0-90 s (FP64 bound) | all on the device: no gain (106 s device = 104 s CPU); shared with the CPU: shell loop 123 -> 72-75 s |
+| SCF factorised J/K (B streamed) | ~35 s | SCF 48.4 -> 16.9 s |
+| setup batch fit (A_rec RP^T + fit J3 on the device, stored by row runs) | ~20 s | setup 69.0 -> 44.3-48.5 s |
+| gradient densities (Cfit = fit^T B, W, Z per aux function) | ~25 s | before the loop 35.7 -> 14.7 s |
+
+### What runs where with `-gpu cuda`
+
+| part | device | CPU |
+|---|---|---|
+| setup | batch fit B = A_rec RP^T + fit J3 - g0 f0 s^T (emulated GEMMs) | S/T, aux FT, metric, block integrals (real-space erfc, pair FTs) |
+| SCF (`-qm.pbc_k_screen > 0`) | J and K of every build (B streamed per build, or resident when it fits) | Cholesky factor, eigensolve, XC (KS) |
+| gradient | Cfit, W_s^P, Z^P; per home shell: Ga ra, pair FTs, derivative contraction, Ga^T rp, phases; real-space 3c' of a fixed share of shells | M, Gamma, S/T', nuclear erfc', real-space 3c' of the other shells, 2-centre |
+
+- Real-space share `-qm.gpu_pbc_real_share` (default 0.4): fixed assignment of home shells by a cost estimate (images x
+  primitive pairs x functions x Hermite terms), greedy in shell order: independent of threads and timing. The device
+  kernel (one warp per pair image and aux shell, combined erfc Hermite recursion in place, M = sign R, V = M U) mirrors
+  `distDistContract`. The shell loop runs 4 extra OpenMP threads while threads wait for the device.
+- `-qm.gpu_pbc_emulation off|on|auto` (default auto = emulated GEMMs on this card); kernels are FP64.
+- Counted fallbacks (`-gpu_strict true` stops): `qm_pbc_setup`, `qm_pbc_jk` (also when `-qm.pbc_k_screen` is 0, the
+  device J/K needs the factorisation), `qm_pbc_grad`, `qm_pbc_grad_dens`, `qm_pbc_xc` (KS grid on the CPU), `qm_pbc`
+  (rocm/vulkan: no periodic port). A device error inside a running loop is an error of that step, never a partial result.
+- Device memory: every object plans its buffers from `cudaMemGetInfo` (cap `-qm.gpu_max_memory_mb`) with 512 MB reserve
+  and halves its chunk until it fits, else the counted fallback; peak device use 3.5 GB in all runs here.
+- Diagnostics: `CURCUMA_QM_PBC_GPU_CHECK=1` compares the device reciprocal job of the first shells with host loops;
+  `CURCUMA_QM_PBC_GPU_TIMING=1` prints device phase times (with syncs).
+
+### Steps (methane 3x3x3, n = 1 each unless noted)
+
+| step | run | setup | SCF | gradient |
+|---|---|---|---|---|
+| base (CPU) | 448.6 s | 69.0 s | 48.4 s | 326.9 s |
+| + gradient reciprocal part | 277.4 s | 70.9 s | 47.5 s | 154.8 s |
+| + SCF J/K on the device | 248.8 s | 69.2 s | 17.0 s | 160.6 s (build overlapped) |
+| + real-space 3c' all on the device | 246.2 s | 67.7 s | 17.0 s | 159.6 s |
+| real-space share 0.5 | 212.1 s | 70.4 s | 17.0 s | 122.9 s |
+| + setup fit on the device, share 0.3 | 190.3 s | 44.9 s | 16.8 s | 126.7 s |
+| + gradient densities on the device, share 0.4 | 162.9 s | 46.2 s | 16.8 s | 98.0 s |
+| + 4 waiting threads | 151.4 s | 44.3 s | 16.9 s | 88.3 s |
+| final binary (CPU loop split off, resident-B option; median of 3) | 158.4 s | 48.3 s | 16.8 s | 91.4 s |
+
+### Result (before = 2eeed069 CPU; after = branch with `-gpu cuda`; after: median of n = 3)
+
+| | methane before | methane after | water before | water after |
+|---|---|---|---|---|
+| setup | 69.0 s | 48.3 s | 12.8 s | 10.6 s |
+| SCF (J/K) | 48.4 s (46.8) | 16.8 s (15.0) | 18.9 s (18.1) | 9.95 s (9.10) |
+| gradient | 326.9 s | 91.4 s (before the loop 14.7, shell loop 75.2) | 57.9 s | 21.0 s (5.7, 14.4) |
+| run wall | 448.6 s | 158.4 s (155.5-158.6; 2.83x) | 91.0 s | 42.5 s (42.4-42.5; 2.14x) |
+| peak RSS | 24.25 GB | 24.61 GB | 8.11 GB | 5.92 GB |
+| peak device memory (incl. context) | - | 3.54 GB | - | 3.56 GB |
+
+Water 3x3x3 (81 atoms, n 648, naux 3051, 4354 G vectors; B 1.35 GB resident on the device). Before: n = 1 each (G2
+measured 447.4 s and 90.2 s for the same runs). The step run at 151.4 s was not reproduced by the final binary (3 runs
+155.5-158.6 s; shell loop 72 vs 75 s); not resolved. Water with share 0.25: 43.1 s (device-bound; the reciprocal jobs
+dominate there: emulated phase GEMM 6.2 s, field GEMM 3.2 s, Fourier kernels 1.1 s, real3c 4.2 s of 16 s device).
+
+### Accuracy
+
+- Device vs CPU of the same binary (ctest `qm_periodic_gpu_*`, `gpu_cpu_qm_periodic.py`, limit 1e-9 Eh and Eh/A):
+  2x2x2 water HF (k_screen) dE 1.0e-12 Eh, max dgrad 5.6e-13 Eh/A; water dimer HF packed / dense (J/K on the CPU)
+  0 / 1.9e-13 and 0 / 9.7e-14; water b3lyp (8 A) 0 / 1.9e-14; amidogen UHF 2.1e-14 / 5.0e-14; memory cap
+  (`-qm.gpu_max_memory_mb 1`): the four fallbacks counted, result = CPU; `-gpu_strict true` with the cap: exit 3.
+- 3x3x3 against the base binary: methane dE -9.6e-12 Eh, max dgrad 4.9e-11 Eh/A (max |g| 3.7e-4; SCF 13 instead of 12
+  iterations: the device J/K uses every stored column, the CPU skips blocks below the screen); water dE -4.5e-12 Eh,
+  max dgrad 6.3e-11 Eh/A.
+- FD gate of the assembled surface with `-gpu cuda -qm.pbc_k_screen 1e-10` (fd_qm_periodic.py, 2.5e-4 A): water dimer
+  HF 6.1e-8 Eh/A, amidogen UHF 4.2e-8 Eh/A (limit 1e-6; the CPU gates give the same values).
+- CPU path unchanged: md5 of `-dump_gradient` and of the SCF lines, base vs branch, `-threads 4`, no `-gpu`: water
+  without cell (hf, b3lyp), water dimer cell hf dense and packed, 2x2x2 water hf k_screen, water b3lyp k_screen,
+  amidogen UHF k_screen: 7 of 7 equal. (A first version shared the CPU shell loop with the device branches: same code,
+  other code generation, last-bit differences in the gradient; the CPU loop is now the unchanged G2 loop.)
+- `ctest -L qm_periodic` (59 tests incl. the 9 new, -j4): 59 passed on commit 10a0942e; after the later plugin changes
+  (resident B, timing marks) `ctest -L qm_periodic_gpu`: 9 of 9 passed; `method_catalog_consistency` passed.
+
+### Dropped or without gain
+
+- Real-space 3c' entirely on the device: 106 s device vs 104 s CPU (FP64 bound); kept only as the shared part.
+- First real-space kernel (one thread per task, private arrays): device 7.0 s against 3.2 s for the warp kernel on the
+  2x2x2 water; replaced.
+  Simplex tables in shared instead of constant memory and a host-screened task list: no measurable change, kept (the
+  task list removes empty tasks on larger cells).
+- Phase GEMM as NN with a column-major rp instead of NT: not faster (inner dimension m: the emulated GEMM is output
+  bound, about 2x the field GEMM of equal flops); reverted to NT.
+
+### Not tested
+
+Other GPUs (one RTX 5090, with 3.2 GB free); a free card (B resident for methane, larger chunks); ROCm/Vulkan (no port,
+not built); f/g orbital shells (refused: counted fallback), cartesian d, the eigen-fallback metric (general GEMM, not
+run); open shell and KS on supercells (only the small-cell gates); `-qm.pbc_k_screen 0` timings; `-opt`/`-md`/virial
+with `-gpu cuda` (the virial rebuilds its systems on the CPU); systems above 135 atoms; whether the 0.4 share suits
+other cells (water: the device is the bottleneck, 0.25 was not faster). Human production testing pending.

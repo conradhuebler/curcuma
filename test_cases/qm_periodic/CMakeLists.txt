@@ -13,6 +13,7 @@
 #   qm_periodic_npt_smoke_*  V1: 2 fs Berendsen NPT of water in the 8 A cell (hf, b3lyp): runs, pressure, volume moves
 #   qm_periodic_packed_*     T1: -qm.pbc_storage packed (block-built packed tensor) vs the same references and FD
 #   qm_periodic_fd_<case>    G1: -dump_gradient vs central differences of -sp energies (2.5e-4 A), 1e-6 Eh/A (fd_qm_periodic.py)
+#   qm_periodic_gpu_*        GPU (Dec 2026): -gpu cuda vs the CPU run (gpu_cpu_qm_periodic.py, 1e-9), memory cap, -gpu_strict, FD with -gpu
 # Run:  ctest -L qm_periodic --output-on-failure
 add_executable(test_qm_periodic test_qm_periodic.cpp)
 target_link_libraries(test_qm_periodic PRIVATE curcuma_core)
