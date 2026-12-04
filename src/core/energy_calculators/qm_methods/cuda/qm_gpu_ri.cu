@@ -74,6 +74,8 @@ public:
     {
         std::string note;
         m_emu = decideEmulation(request, m_device, m_cublas, note);
+        m_select = m_emu && request == 2;  // auto: per-call selection (Dec 2026)
+        if (m_select) note += ", per call";
         m_name += ", " + note;
     }
     ~QmGpuRiCuda() override
@@ -151,6 +153,9 @@ public:
         const int maxcols = std::max(1, std::max(npos, r - npos));
         const int chunk = (int)std::max<size_t>(
             1, std::min({ (size_t)m_nfit, m_xbuf_b / sizeof(double) / ((size_t)n * maxcols), m_ubuf_b / sizeof(double) / n2 }));
+        // auto: decided once, before the first emulated GEMM; free memory read later is lower by what the run and
+        // cuBLAS hold by then and would reject the emulation wrongly (Claude Generated, Dec 2026)
+        if (m_select && m_rank_emu < 0) m_rank_emu = qmgpu_emu::selectRankUpdate(n, chunk * maxcols) ? 1 : 0;
         for (int Q0 = 0; Q0 < m_nfit; Q0 += chunk) {
             const int nq = std::min(chunk, m_nfit - Q0);
             const long long total = (long long)nq * (long long)n2;
@@ -165,12 +170,15 @@ public:
                 const double alpha = pass == 0 ? 1.0 : -1.0;
                 // Y = U^T V (nq n x cols), U = [T_Q0, ...] (n x nq n, column-major, blocks symmetric): row block q
                 // of Y is X_q = T_q V. Read as column-major n x (nq cols) the same memory is X = [.. (X_q)_{:,k} ..].
+                if (m_select && !emulate(qmgpu_emu::selectExchangeGemm(cols, n))) return false;
                 if (cublasDgemm(m_cublas, CUBLAS_OP_T, CUBLAS_OP_N, nq * n, cols, n, &one, m_U, n, Vp, n, &zero, m_X, nq * n)
                     != CUBLAS_STATUS_SUCCESS)
                     return false;
                 // K += alpha X X^T, X (n x nq*cols): SYRK, or with the FP64 emulation one GEMM (cuBLAS emulates GEMM only;
                 // the GEMM fills both triangles, the lower one is read below)
-                if (!rankUpdate(m_cublas, m_emu, n, nq * cols, alpha, m_X, m_K)) return false;
+                const bool emuK = m_select ? m_rank_emu == 1 : m_emu;
+                if (m_select && !emulate(emuK)) return false;
+                if (!rankUpdate(m_cublas, emuK, n, nq * cols, alpha, m_X, m_K)) return false;
             }
         }
         if (m_emu) cublasSetMathMode(m_cublas, CUBLAS_DEFAULT_MATH);
@@ -198,6 +206,9 @@ private:
 
     int m_nfit = 0, m_n = 0, m_device = 0;
     bool m_emu = false;  ///< -qm.gpu_ri_emulation: exchange GEMMs and the rank update emulated (Nov 2026)
+    bool m_select = false;  ///< auto: emulation chosen per call (Dec 2026)
+    int m_rank_emu = -1;    ///< auto: rank update emulated (1) or SYRK (0), -1 undecided
+    bool emulate(bool on) { return on ? setEmulation(m_cublas) : cublasSetMathMode(m_cublas, CUBLAS_DEFAULT_MATH) == CUBLAS_STATUS_SUCCESS; }
     long long m_np = 0;
     size_t m_xbuf_b = 0, m_ubuf_b = 0;
     cublasHandle_t m_cublas = nullptr;
@@ -333,6 +344,8 @@ public:
         }
         std::string note;
         m_emu = decideEmulation(s.emulation, device, m_cublas, note);
+        m_select = m_emu && s.emulation == 2;  // auto: per-call selection (Dec 2026)
+        if (m_select) note += ", per call";
         char b[256];
         std::snprintf(b, sizeof b, "cuda:%d (cuBLAS, column-compact %.1f %% of the pairs, band %.1f %% of n^2 in %zu blocks of %d rows, %s)",
                       device, 100.0 * (double)m_nnz / ((double)n * (n + 1) / 2.0), 100.0 * m_band, m_blocks.size(), w, note.c_str());
@@ -382,6 +395,9 @@ public:
         const double one = 1.0, zero = 0.0;
         if (m_emu && !setEmulation(m_cublas)) return false;
         bool ok = true;
+        // auto: decided once, before the first emulated GEMM; free memory read later is lower by what the run and
+        // cuBLAS hold by then and would reject the emulation wrongly (Claude Generated, Dec 2026)
+        if (m_select && m_rank_emu < 0) m_rank_emu = qmgpu_emu::selectRankUpdate(n, chunk * maxcols) ? 1 : 0;
         for (int Q0 = 0; ok && Q0 < m_nfit; Q0 += chunk) {
             const int nq = std::min(chunk, m_nfit - Q0);
             const double* Tq = m_T + (size_t)Q0 * (size_t)m_nnz;
@@ -397,13 +413,16 @@ public:
                     const long long tot = (long long)nq * b.w * b.k;
                     stageBand<<<gridFor(tot), 256>>>(Tq, m_nnz, m_map, n, b.m0, b.w, b.lo, b.k, nq, A);
                     if (cudaGetLastError() != cudaSuccess) { ok = false; break; }
+                    if (m_select && !emulate(qmgpu_emu::selectExchangeGemm(cols, b.k))) { ok = false; break; }
                     if (cublasDgemm(m_cublas, CUBLAS_OP_T, CUBLAS_OP_N, nq * b.w, cols, b.k, &one, A, b.k, Vp + b.lo, n, &zero, Y, nq * b.w)
                         != CUBLAS_STATUS_SUCCESS) { ok = false; break; }
                     const long long tot2 = (long long)nq * b.w * cols;
                     scatterBand<<<gridFor(tot2), 256>>>(Y, X, n, b.m0, b.w, nq, cols);
                     if (cudaGetLastError() != cudaSuccess) ok = false;
                 }
-                if (ok) ok = rankUpdate(m_cublas, m_emu, n, nq * cols, alpha, X, m_K);
+                const bool emuK = m_select ? m_rank_emu == 1 : m_emu;
+                if (ok && m_select) ok = emulate(emuK);
+                if (ok) ok = rankUpdate(m_cublas, emuK, n, nq * cols, alpha, X, m_K);
             }
         }
         if (m_emu) cublasSetMathMode(m_cublas, CUBLAS_DEFAULT_MATH);
@@ -437,6 +456,9 @@ private:
     int m_nfit = 0, m_n = 0, m_device = 0, m_max_w = 1;
     long long m_nnz = 0, m_max_wk = 1;
     bool m_emu = false, m_has_empty = false;
+    bool m_select = false;  ///< auto: emulation chosen per call (Dec 2026)
+    int m_rank_emu = -1;    ///< auto: rank update emulated (1) or SYRK (0), -1 undecided
+    bool emulate(bool on) { return on ? setEmulation(m_cublas) : cublasSetMathMode(m_cublas, CUBLAS_DEFAULT_MATH) == CUBLAS_STATUS_SUCCESS; }
     double m_band = 0.0;
     size_t m_work_b = 0;
     std::vector<Block> m_blocks;

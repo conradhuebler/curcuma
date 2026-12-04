@@ -250,3 +250,42 @@ branch binary (`build_feat`, commit `a6fea559`). "load" = 1-minute average at th
 - Systems whose compact tensor does not fit the card (falls back to the packed path with a warning; not run).
 - `-qm.ri j` with the compact kernel (mode j keeps the packed path by design).
 - Timings: n = 3 for section 4, n = 1 for every step of section 3.
+
+## Per-call selection (`-qm.gpu_ri_emulation auto`, 2026-12-04)
+
+AI-generated, machine-tested on one RTX 5090 (cuBLAS 13.4) only; not tested on other GPUs. `on` still emulates every
+call, `off` stays the default.
+
+**Rules** (`qm_gpu_emulation.cuh`):
+- Exchange GEMM `Y = A^T V` (inner dimension k, nocc columns): emulate if nocc >= 200 and k >= 512. From a grid benchmark
+  (m = 1024-65536) and synchronised per-call timings of 13 molecule/kernel cases. Below these shapes the emulated GEMM
+  alone is up to 50x slower. The grid also favours nocc >= 384 with k >= 256; not used (no real case measured).
+- Rank update `K += X X^T`: one emulated GEMM only if min(10 x operand + 64 MiB, 7.5 GiB) device memory is free before
+  the first emulated GEMM, else native SYRK.
+
+**Cause of the memory dependence** (stand-alone benchmark): without enough free memory for its workspace cuBLAS runs the
+emulated GEMM as a native GEMM without an error. For the rank update that is twice the flops of the SYRK. The need
+measured 6.5-10x the operand size for small operands and at most 6.4 GiB for the large ones. This is probably also what
+made emulated calls of the periodic path depend on free memory (not re-measured there). Free memory must be read before
+the first build: during a run it drops (aaa-bglc: 13.3 -> 6.5 GiB) while the emulation keeps working.
+
+**J/K time of all builds** (HF, def2-SVP, `-qm.gpu_ri_fit on`, ms, n = 1; ballast = memory held by a second process):
+
+| case | kernel | ballast MiB | off | on | auto |
+|---|---|---|---|---|---|
+| (H2O)20 | compact | 0 | 1977 | 1205 | 1290 |
+| (H2O)40 | compact | 0 | 23151 | 10300 | 10425 |
+| (H2O)40 | packed | 0 | 25584 | 12043 | 12063 |
+| C32H66 | compact | 0 | 6785 | 5320 | 3840 |
+| C64H130 | compact | 0 | 52608 | 32198 | 30014 |
+| aaa-bglc | compact | 0 | 40030 | 17977 | 18173 |
+| (H2O)40 | compact | 20000 | 22481 | 24783 | 16300 |
+| (H2O)40 | compact | 22000 | 24448 | 24938 | 16515 |
+| (H2O)40 | packed | 14000 | 25506 | 18212 | 18212 |
+| C32H66 | compact | 22000 | 6791 | 8279 | 6797 |
+
+- Energies equal between off / on / auto to <= 3e-10 Eh; (H2O)20 gradient vs off <= 5.5e-11 (largest component).
+- `auto` is up to 7 % behind `on` for (H2O)20. The synchronised per-call timings predicted a larger gain of native Y than
+  the unsynchronised runs show (reason not investigated); the thresholds rest on those timings and the table above.
+- Not tested: TZVP in the final build, open shell, KS, nocc > 257, other GPUs; the streamed, FP32 and batched paths do
+  not use the emulation.

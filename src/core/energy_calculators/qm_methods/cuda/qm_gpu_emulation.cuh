@@ -14,6 +14,7 @@
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
+#include <cstddef>
 #include <cstdio>
 #include <string>
 
@@ -53,6 +54,24 @@ private:
     cublasHandle_t m_h;
     bool m_emu;
 };
+
+/// -qm.gpu_ri_emulation auto, exchange GEMM Y = A^T V (inner dimension k, cols columns): emulate only large shapes.
+/// Claude Generated (Dec 2026), RTX 5090 only; table in docs/QM_RI_GPU_2026-11.md, "Per-call selection". A fallback of
+/// cuBLAS for lack of workspace is the native GEMM, so this needs no memory test.
+inline bool selectExchangeGemm(int cols, int k) { return cols >= 200 && k >= 512; }
+
+/// auto, rank update K += X X^T (X n x K): without free device memory for its workspace cuBLAS silently runs a native
+/// GEMM, twice the flops of the SYRK it replaced. Emulate only if min(10 operand + 64 MiB, 7.5 GiB) is free (bound
+/// of the thresholds measured on an RTX 5090, cuBLAS 13).
+/// To be called before the first emulated GEMM of the handle. Claude Generated (Dec 2026).
+inline bool selectRankUpdate(int n, int K)
+{
+    size_t free_b = 0, total_b = 0;
+    if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) return false;
+    const size_t operand = sizeof(double) * (size_t)n * (size_t)K;
+    const size_t need = 10 * operand + ((size_t)64 << 20), cap = (size_t)7680 << 20;
+    return free_b >= (need < cap ? need : cap);
+}
 
 /// request 0 off / 1 on / 2 auto -> used or not, with the reason. auto = FP32:FP64 rate above 4 and compute capability
 /// >= 12 (the device class it was measured on).
