@@ -1,7 +1,7 @@
 {
  "_command": "md",
  "_input": "test_cases/structures/clusters/reactions-doebereiner-pt7-control.xyz",
- "_comment": "free: the gas of reactions-doebereiner-pt7 without Pt, 2000 K, spin 2 (O2 triplet) with native spin polarisation (xtb.spin_polarization, CPU only), same wall schedule (control, docs/REACTION_MD_EXAMPLES.md)",
+ "_comment": "free: the gas of reactions-doebereiner-pt7 without Pt, 2000 K, spin 2 (O2 triplet) with native spin polarisation (xtb.spin_polarization; CPU, CUDA and ROCm), same wall schedule (control, docs/REACTION_MD_EXAMPLES.md)",
  "simplemd": {
   "method": "gfn2",
   "charge": 0,

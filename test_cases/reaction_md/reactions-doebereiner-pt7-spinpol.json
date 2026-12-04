@@ -1,7 +1,7 @@
 {
  "_command": "md",
  "_input": "test_cases/structures/metals/reactions-doebereiner-pt7.xyz",
- "_comment": "free: 2 H2 + O2 on a cold Pt7 (Pt region 500 K, gas region 2000 K), spin 8 (lowest spin of the start geometries) with native spin polarisation (xtb.spin_polarization, CPU only), wall R 8 -> 5.5 A in 6000 steps; expect H2 split and O2 stretched on Pt, no free H2O (docs/REACTION_MD_EXAMPLES.md, 16 seeds). Spin 2 with spin polarisation aborts on the SCF in 15/16 runs",
+ "_comment": "free: 2 H2 + O2 on a cold Pt7 (Pt region 500 K, gas region 2000 K), spin 8 (lowest spin of the start geometries) with native spin polarisation (xtb.spin_polarization; CPU, CUDA and ROCm), wall R 8 -> 5.5 A in 6000 steps; expect H2 split and O2 stretched on Pt, no free H2O (docs/REACTION_MD_EXAMPLES.md, 16 seeds). Spin 2 with spin polarisation aborts on the SCF in 15/16 runs",
  "simplemd": {
   "method": "gfn2",
   "charge": 0,
