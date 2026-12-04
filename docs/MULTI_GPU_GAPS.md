@@ -50,9 +50,6 @@ on the optimised geometry a constant ~30 s against 249 s single-GPU [D: lab jour
 
 **Correctness / wrong settings**
 
-- **G2-13 ROCm forces mixed precision on** *(open, documentation only - operator decision Sep 28)* and overrides a user's `-scf_mixed_precision false`:
-  `qm_methods/xtb_hip_method.cpp:109` calls `setMixedPrecision(true)` unconditionally [R]. The CUDA
-  wrapper had the same bug and fixed it for itself (`xtb_gpu_method.cpp:695-705`) [C].
 - **G2-17 (suspected, refuted on one molecule)**: GFN1 with screened storage might read an unfilled
   pattern density in the gradient. Caffeine, `-gpu_sparse_integrals on` (screened storage active,
   100 % of pairs), gradient identical to the dense GPU run; both differ from the CPU by 1.9e-6
@@ -416,7 +413,7 @@ Ordered by risk first, then by what limits scaling. No numbers here are promises
 its own measurement.
 
 1. **Correctness on the GPU path**: F-1 (ROCm Coulomb), F-2 (rejected charges), F-11 (stale C6 in
-   energy-only calls), G2-13 (ROCm overrides the user's precision), F-13 (CPU EEQ reachable in a CUDA
+   energy-only calls), F-13 (CPU EEQ reachable in a CUDA
    process). Each is small and local.
 2. **Visibility and device ownership**: a `gpu_strict` / loud-fallback mode (G2-7, G2-11, F-19,
    G2-15); the split respects `-gpu_devices`/`-gpu_device` and the lease (G2-2, G2-3); ConfSearch

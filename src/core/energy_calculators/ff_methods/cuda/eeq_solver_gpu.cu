@@ -2631,6 +2631,10 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
 //   * no global definiteness check (the host's sparse Cholesky of G, 17 of 47 ms): every local
 //     pivot must be > 0 (a cheap necessary condition), the rest is checked by the CG itself
 //     (rz > 0, pAp > 0) and by a true residual after convergence (solveWithDeviceRHSAndGPUProjectedPCG);
+// TODO(paper, eeq/eeq_solver_comm.tex): the CPU applies the constraint preconditioner P_G = G - G C^T S^-1 C G, the device
+// applies z = P G r (below). Measure the CG iteration counts of the device variant on peo201-chain, peo201-water500,
+// urea400-water1000 and peo201x2-water1500 and state them in the paper; check what happens after a failed device
+// projected CG when A itself is indefinite (the caller of solveWithDeviceRHSAndGPUProjectedPCG, not read yet).
 //   * applied as z = P G r (orthogonal fragment projection) instead of G - H S^-1 H^T: no
 //     S = C G C^T, whose dense factorisation costs 4.2 ms (potrf) + 9.4 ms (potri) for nfrag = 1502
 //     on an RTX 5080. On the CPU this variant needs 0-2 more iterations (SP: polymer_2x 17 vs 16,
