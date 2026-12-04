@@ -35,6 +35,7 @@
 #include "rev_bond_order.h"      // Claude Generated (Sep 2026): rev-gfnff stage 1 switching functions
 #include "src/tools/pbc_utils.h"  // PBCUtils::OrthoCell (Nov 2026, A1)
 #include "ewald.h"                // curcuma::ewald::EwaldSum, periodic GFN-FF Coulomb (Nov 2026, B2)
+#include "eeq_phase2_reg.h"       // eeq_phase2_reg (Dec 4, 2026)
 
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
 
@@ -83,6 +84,9 @@ struct FFEnergyComponents {
     /// Claude Generated (Nov 2026, TODO #35, rev_cation_wall born): the Born-Mayer cation-ligand wall, contained in
     /// nonbonded_rep, NOT added by total(). 0 with the switch off.
     double cation_wall = 0;
+    /// Claude Generated (Dec 4, 2026, eeq_phase2_reg): the Phase-2 EEQ short-contact regularisation, contained in
+    /// coulomb, NOT added by total(). 0 with the switch off.
+    double eeq_reg = 0;
 
     void reset() {
         bond = angle = dihedral = inversion = 0;
@@ -102,6 +106,7 @@ struct FFEnergyComponents {
         hbond_coop = 0;
         cation_ind = 0;
         cation_wall = 0;
+        eeq_reg = 0;
     }
 
     FFEnergyComponents& operator+=(const FFEnergyComponents& o) {
@@ -127,6 +132,7 @@ struct FFEnergyComponents {
         hbond_coop += o.hbond_coop;
         cation_ind += o.cation_ind;
         cation_wall += o.cation_wall;
+        eeq_reg += o.eeq_reg;
         return *this;
     }
 
@@ -1020,6 +1026,11 @@ public:
     void setFarfieldShortcut(bool v) { m_farfield_shortcut = v; }
     /// Claude Generated (Oct 2026): TERM 1b chain-rule term set to 0 at CN_i <= 0 (gfnff.cn_zero_guard, see postProcess).
     void setCnZeroGuard(bool v) { m_cn_zero_guard = v; }
+    /// Claude Generated (Dec 4, 2026): eeq_phase2_reg energy term 1/2 lambda_ij(r) (q_i - q_j)^2 in postProcess, the
+    /// partner of EEQSolver::setPhase2Regularization (eeq_phase2_reg.h). Skipped with a cell and in the GPU hybrid.
+    void setEEQPhase2Reg(const EEQPhase2Reg::Settings& s) { m_eeq_p2reg = s; }
+    /// Regularised pairs of the last postProcess (diagnostics).
+    int eeqPhase2RegPairs() const { return m_eeq_p2reg_npairs; }
     /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): orthorhombic cell in Bohr. Stored only;
     /// no energy term applies the minimum image yet (A2). Inactive by default = non-periodic path.
     void setPeriodicCell(const PBCUtils::OrthoCell& cell_bohr) { m_cell_bohr = cell_bohr; }
@@ -1518,6 +1529,8 @@ private:
     bool   m_farfield_shortcut = true;
     /// Claude Generated (Oct 2026): opt-in, default false = reference formula (gfnff.cn_zero_guard).
     bool   m_cn_zero_guard = false;
+    EEQPhase2Reg::Settings m_eeq_p2reg;   ///< eeq_phase2_reg (Dec 4, 2026), disabled = reference
+    int    m_eeq_p2reg_npairs = 0;
     /// Claude Generated (Nov 2026, A1): periodic orthorhombic cell in Bohr (inactive = no PBC).
     PBCUtils::OrthoCell m_cell_bohr;
     /// Claude Generated (Nov 2026, B2): Ewald sum of the GFN-FF Coulomb term, see setEwald().

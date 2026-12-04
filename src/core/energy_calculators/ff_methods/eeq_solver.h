@@ -33,6 +33,7 @@
 #include "src/core/charge_extrapolation.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_param_tables.h"  // Claude Generated (Sep 2026): runtime EEQ tables
 #include "ewald.h"              // periodic EEQ matrix (B3, Nov 2026): EwaldSum, EwaldParameters
+#include "eeq_phase2_reg.h"     // eeq_phase2_reg (Dec 4, 2026): short-contact regularisation of the Phase-2 matrix
 #include "src/tools/pbc_utils.h"
 
 #include <Eigen/Dense>
@@ -819,6 +820,19 @@ public:
         m_scaled_pair_factor = scale;
     }
 
+    /// Claude Generated (Dec 4, 2026, eeq_phase2_reg): short-contact regularisation of the non-periodic Phase-2
+    /// matrix, +lambda_ij on A_ii/A_jj and -lambda_ij on A_ij (eeq_phase2_reg.h). FFWorkspace::postProcess adds the
+    /// same pair term to the energy. Disabled = reference path, bit-identical. The periodic (Ewald) solve ignores it.
+    void setPhase2Regularization(const EEQPhase2Reg::Settings& s) { m_p2reg = s; }
+    /// Number of regularised pairs in the last Phase-2 solve (diagnostics, 0 when disabled).
+    int phase2RegularizedPairs() const { return m_p2reg_npairs; }
+
+    /// Claude Generated (Dec 4, 2026): process-wide count of rejected Phase-2 solves since program start, split into
+    /// the "implausible charges" rule (max |q| > max(10, 5 max |q_P1|)) and the Coulomb-energy-ratio rule. Counter
+    /// only, no effect on any result; SimpleMD prints the difference over a run (early warning of the EEQ pole).
+    static long long phase2ImplausibleCount();
+    static long long phase2RatioRejectCount();
+
     /// WP5 (June 2026): self-consistent implicit-solvation reaction field. When set,
     /// calculateFinalCharges adds this symmetric nat×nat Born matrix B into the
     /// top-left block of the augmented EEQ matrix before the linear solve, so the
@@ -1403,6 +1417,8 @@ private:
     bool   m_farfield_shortcut = true;  ///< from farfield_shortcut (default true), see eeq_solver.cpp
     std::vector<std::pair<int, int>> m_scaled_pairs;  ///< coulomb_14_oo_scale pairs (setScaledPairs), empty = reference
     double m_scaled_pair_factor = 1.0;                ///< their factor in the Phase-2 matrix
+    EEQPhase2Reg::Settings m_p2reg;                   ///< eeq_phase2_reg (Dec 4, 2026), disabled = reference
+    int m_p2reg_npairs = 0;                           ///< regularised pairs of the last Phase-2 solve
     bool   m_dgam_pi_membership = false; ///< from dgam_pi_membership (default false = reference index cutoff)
     bool   m_ppcg_localinv = false;     ///< set from eeq_ppcg_precond in the constructor (default localinv)
     double m_localinv_radius = 8.0;     ///< eeq_localinv_radius_bohr (kept entries per row)

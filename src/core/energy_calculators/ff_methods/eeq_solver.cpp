@@ -3942,6 +3942,12 @@ void EEQSolver::resetConvergenceStats() {
     m_pcg_worst_residual = 0.0;
 }
 
+// Claude Generated (Dec 4, 2026): process-wide counters of rejected Phase-2 solves (see eeq_solver.h). Counters only.
+static std::atomic<long long> s_phase2_implausible_count{0};
+static std::atomic<long long> s_phase2_ratio_reject_count{0};
+long long EEQSolver::phase2ImplausibleCount() { return s_phase2_implausible_count.load(std::memory_order_relaxed); }
+long long EEQSolver::phase2RatioRejectCount() { return s_phase2_ratio_reject_count.load(std::memory_order_relaxed); }
+
 Vector EEQSolver::calculateFinalCharges(
     const std::vector<int>& atoms,
     const Matrix& geometry_bohr,
@@ -4639,6 +4645,32 @@ Vector EEQSolver::calculateFinalCharges(
             A.topLeftCorner(natoms, natoms) += *m_reaction_field;
         }
 
+        // eeq_phase2_reg (Claude Generated, Dec 4, 2026; eeq_phase2_reg.h, docs/REV_GFNFF_EEQ_PHASE2_REG.md): smooth floor
+        // on the charge-transfer curvature of short-contact pairs, +lambda on A_ii/A_jj, -lambda on A_ij. lambda is
+        // built from gam, alp and r alone (no reaction field, no 1,4 scale), exactly as FFWorkspace::postProcess builds
+        // the energy term, so the charges minimise the evaluated functional. Off = this block is skipped (reference).
+        m_p2reg_npairs = 0;
+        if (m_p2reg.enabled) {
+            Vector Ad(natoms);
+            for (int i = 0; i < natoms; ++i)
+                Ad(i) = EEQPhase2Reg::diagonal(gam_corrected(i), alpha_corrected(i));
+            for (int i = 1; i < natoms; ++i) {
+                const double* row = srab + static_cast<size_t>(i) * (i + 1) / 2;
+                for (int j = 0; j < i; ++j) {
+                    double lam, dlam;
+                    if (!EEQPhase2Reg::pairLambda(m_p2reg, Ad(i), Ad(j), alpha_corrected(i), alpha_corrected(j), row[j], lam, dlam))
+                        continue;
+                    A(i, i) += lam;
+                    A(j, j) += lam;
+                    A(i, j) -= lam;
+                    A(j, i) -= lam;
+                    ++m_p2reg_npairs;
+                    if (m_verbosity >= 3)
+                        CurcumaLogger::info(fmt::format("EEQ Phase 2 regularisation: pair {}-{} r = {:.6f} Bohr lambda = {:.12e}", i + 1, j + 1, row[j], lam));
+                }
+            }
+        }
+
         // 6. Solve system — unified dispatch (March 2026)
         // Claude Generated (WP2, May 2026): forward pool/num_threads to dispatchSolve so the
         // Stage-4 batched per-fragment LU loop (eeq_solver.cpp:1294-1387) runs in parallel.
@@ -4884,6 +4916,7 @@ Vector EEQSolver::calculateFinalCharges(
                 CurcumaLogger::warn(fmt::format(
                     "EEQ Phase 2: implausible charges (max |q| = {:.2f}, Phase 1 max = {:.2f}), using Phase 1",
                     max_q_p2, max_q_p1));
+                s_phase2_implausible_count.fetch_add(1, std::memory_order_relaxed);  // Dec 4, 2026: counter only
                 current_charges = topology_charges;
                 // Do NOT overwrite m_last_successful_charges — the Phase 2 result was
                 // garbage, but the cache still holds a good result from a previous step.
@@ -4901,6 +4934,7 @@ Vector EEQSolver::calculateFinalCharges(
                 CurcumaLogger::warn(fmt::format(
                     "EEQ Phase 2: Coulomb energy ratio {:.1f} (P2={:.2e}, P1={:.2e}), using Phase 1",
                     e_diff_ratio, e_coul_p2, e_coul_p1));
+                s_phase2_ratio_reject_count.fetch_add(1, std::memory_order_relaxed);  // Dec 4, 2026: counter only
                 current_charges = topology_charges;
                 // Per-step fallback only; keep the cache intact. The flag is a transient hint
                 // (drives the Auto many-fragment Batched route) and is reset on the next

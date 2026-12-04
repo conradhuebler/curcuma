@@ -168,6 +168,9 @@ set_tests_properties(cli_gfnff_18_react_frag_variant_cap PROPERTIES TIMEOUT 300 
 # flag wins, gfnff ignores it, unknown name refused (docs/REV_GFNFF_RULES_OVERVIEW.md).
 add_cli_test(gfnff 19_rev_preset_b1s)
 set_tests_properties(cli_gfnff_19_rev_preset_b1s PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
+# eeq_phase2_reg (Dec 4, 2026): Phase-2 EEQ short-contact regularisation, switch on/off, FD gate at an H...H pole
+add_cli_test(gfnff 20_eeq_phase2_reg)
+set_tests_properties(cli_gfnff_20_eeq_phase2_reg PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

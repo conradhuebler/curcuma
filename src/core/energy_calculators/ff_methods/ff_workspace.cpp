@@ -1114,6 +1114,51 @@ void FFWorkspace::postProcess(bool gradient)
             CurcumaLogger::info(fmt::format("  Coulomb self-energy (workspace): EN={:+.12f}, Self={:+.12f} Eh", E_en, E_self));
         }
     }
+    // eeq_phase2_reg (Claude Generated, Dec 4, 2026; eeq_phase2_reg.h): E_reg = 1/2 lambda_ij(r) (q_i - q_j)^2 over the
+    // short-contact pairs, lambda from the same per-atom gam/alp as the self term above and the same helper the
+    // Phase-2 solve uses, so the charges minimise the evaluated functional and dE/dr at fixed q is the full gradient.
+    // O(N^2) distance scan, only with the switch on; off = this block is skipped (reference, bit-identical).
+    m_eeq_p2reg_npairs = 0;
+    if (m_eeq_p2reg.enabled && m_coulomb_enabled && !m_host_hybrid && !m_cell_bohr.active && m_method_type == FFMethodType::GFN_FF
+        && m_coul_gam.size() == m_natoms && m_coul_alp.size() == m_natoms && m_eeq_charges.size() == m_natoms
+        && m_geometry.rows() == m_natoms) {
+        Vector Ad(m_natoms);
+        for (int i = 0; i < m_natoms; ++i)
+            Ad(i) = m_coul_alp(i) > 0.0 ? EEQPhase2Reg::diagonal(m_coul_gam(i), m_coul_alp(i)) : 0.0;
+        const bool store = m_store_components && m_result_grad_coulomb.rows() == m_natoms;
+        double E_reg = 0.0;
+        for (int i = 1; i < m_natoms; ++i) {
+            if (m_coul_alp(i) <= 0.0) continue;
+            for (int j = 0; j < i; ++j) {
+                if (m_coul_alp(j) <= 0.0) continue;
+                const double dx = m_geometry(i, 0) - m_geometry(j, 0);
+                const double dy = m_geometry(i, 1) - m_geometry(j, 1);
+                const double dz = m_geometry(i, 2) - m_geometry(j, 2);
+                const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+                double lam, dlam;
+                if (!EEQPhase2Reg::pairLambda(m_eeq_p2reg, Ad(i), Ad(j), m_coul_alp(i), m_coul_alp(j), r, lam, dlam))
+                    continue;
+                ++m_eeq_p2reg_npairs;
+                const double dq = m_eeq_charges(i) - m_eeq_charges(j);
+                E_reg += 0.5 * lam * dq * dq;
+                if (gradient) {
+                    const double f = 0.5 * dq * dq * dlam / r;   // dE/dr / r
+                    const double gx = f * dx, gy = f * dy, gz = f * dz;
+                    m_result_gradient(i, 0) += gx; m_result_gradient(i, 1) += gy; m_result_gradient(i, 2) += gz;
+                    m_result_gradient(j, 0) -= gx; m_result_gradient(j, 1) -= gy; m_result_gradient(j, 2) -= gz;
+                    if (store) {
+                        m_result_grad_coulomb(i, 0) += gx; m_result_grad_coulomb(i, 1) += gy; m_result_grad_coulomb(i, 2) += gz;
+                        m_result_grad_coulomb(j, 0) -= gx; m_result_grad_coulomb(j, 1) -= gy; m_result_grad_coulomb(j, 2) -= gz;
+                    }
+                }
+                if (CurcumaLogger::get_verbosity() >= 3)
+                    CurcumaLogger::info(fmt::format("  EEQ Phase-2 regularisation pair {}-{}: r = {:.6f} Bohr, lambda = {:.12e}, dq = {:+.6f}, E = {:+.12e} Eh",
+                                                    i + 1, j + 1, r, lam, dq, 0.5 * lam * dq * dq));
+            }
+        }
+        m_result_energy.coulomb += E_reg;
+        m_result_energy.eeq_reg += E_reg;
+    }
     // Cation-ligand induction and Born-Mayer wall (Claude Generated, Nov 2026, TODO #35, opt-in; see CationIndParams).
     // The pair loops are cationInductionTerm() / cationWallTerm() below, shared with the GPU hybrid
     // (evaluateCationTermsHost); the order of the gradient updates is that of the earlier inline loops.

@@ -2652,6 +2652,8 @@ void SimpleMD::prepareRun()
     m_run_aborted = false;
     m_stop_reason = StopReason::Running;
     m_run_states.clear();
+    m_eeq_p2_implausible0 = EEQSolver::phase2ImplausibleCount();   // Dec 4, 2026: baseline of the EEQ reject counters
+    m_eeq_p2_ratio0 = EEQSolver::phase2RatioRejectCount();
 
     auto unix_timestamp = std::chrono::seconds(std::time(nullptr));
     m_unix_started = std::chrono::milliseconds(unix_timestamp).count();
@@ -3664,6 +3666,7 @@ bool SimpleMD::step()
         PrintStatus();
         if (m_verbosity >= 1)
             fmt::print(fg(fmt::color::salmon) | fmt::emphasis::bold, "Simulation got unstable, exiting!\n");
+        reportEEQPhase2Rejections();
 
         // Per-instance filename (Basename() carries the ConfSearch ".t<id>" suffix) so concurrent
         // MD workers do not clobber each other's crash dump during simultaneous instability cleanup.
@@ -3741,6 +3744,22 @@ bool SimpleMD::step()
     return true;
 }
 
+/* Claude Generated (Dec 4, 2026): one line with the number of Phase-2 EEQ solves rejected during this run (the
+ * "EEQ Phase 2: implausible charges" fallback to Phase-1 charges, and the Coulomb-energy-ratio fallback). Counter only;
+ * GFN-FF family only (the counters stay 0 for every other method). Precursor of the short-contact EEQ pole
+ * (docs/REV_GFNFF_H3O_COLLAPSE_2026-12-01.md). Process-wide counters: concurrent runs in one process add up. */
+void SimpleMD::reportEEQPhase2Rejections() const
+{
+    if (m_verbosity < 1)
+        return;
+    const GFNFF* g = (m_interface && m_interface->Interface()) ? m_interface->Interface()->gfnffInstance() : nullptr;
+    if (!g)
+        return;
+    const long long ni = EEQSolver::phase2ImplausibleCount() - m_eeq_p2_implausible0;
+    const long long nr = EEQSolver::phase2RatioRejectCount() - m_eeq_p2_ratio0;
+    CurcumaLogger::result(fmt::format("EEQ Phase-2 rejected solves: {} (implausible charges {}, Coulomb ratio {})", ni + nr, ni, nr));
+}
+
 /* Claude Generated 2026 - Post-loop cleanup. Writes final trajectory frame,
  * prints summary, finalises plumed/RMSD-metadynamics, writes curcuma_final.json.
  * Skipped by start() when step() triggered an early abort (unstable dynamics).
@@ -3776,6 +3795,7 @@ void SimpleMD::finalizeRun()
             m_react_dejump_unavailable > 0 ? fmt::format(", {} n/a", m_react_dejump_unavailable) : std::string(),
             median, j.empty() ? 0.0 : j.front(), j.empty() ? 0.0 : j.back(), sum));
     }
+    reportEEQPhase2Rejections();
     if (m_thermostat == "csvr" && m_verbosity >= 1)
         CurcumaLogger::raw("Exchange with heat bath ", m_Ekin_exchange, "Eh");
     // Claude Generated (Sep 2026): report how often the adaptive integrator had to act

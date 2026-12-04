@@ -120,10 +120,11 @@
 //      (XTB and D4Evaluator members); a plugin of either 29 or of 30 does not match this core.
 // 32 = Nov 30, 2026, merge of devel/methods (ABI 31) into revgfnff (ABI 30): both lines used 29 and 30 for different
 //      layouts, so the number is raised past both (Claude Generated).
+// 33 = Dec 4, 2026, eeq_phase2_reg: new members in GFNFF, EEQSolver, FFWorkspace and FFEnergyComponents (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 32
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 33
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

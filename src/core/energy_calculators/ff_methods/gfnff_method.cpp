@@ -201,6 +201,8 @@ void printGFNFFEnergyReport(const GFNFFEnergyReport& r)
     row("Coulomb",             r.coulomb,      r.t_coulomb);
     if (r.cation_ind != 0.0)  // rev_cation_induction_k (Nov 2026): the induction part, contained in Coulomb
         CurcumaLogger::result(fmt::format("    of which cation-ligand induction (rev_cation_induction_k): {:>+16.10f} Eh", r.cation_ind));
+    if (r.eeq_reg != 0.0)  // eeq_phase2_reg (Dec 4, 2026): the short-contact regularisation, contained in Coulomb
+        CurcumaLogger::result(fmt::format("    of which EEQ Phase-2 regularisation (eeq_phase2_reg): {:>+16.10f} Eh", r.eeq_reg));
     CurcumaLogger::result("  Non-covalent:");
     row("H-bonds",             r.hbond,        r.t_hbond);
     if (r.hbond_coop != 0.0)  // hb_cooperativity (Nov 2026): the cooperative part, contained in H-bonds
@@ -4532,6 +4534,7 @@ double GFNFF::calculationSingle(bool gradient)
             rep.ionq2         = comp.ionq2;       // ion_q2_k (Nov 12, 2026)
             rep.cation_ind    = comp.cation_ind;  // rev_cation_induction_k (Nov 2026), contained in coulomb
             rep.cation_wall   = comp.cation_wall; // rev_cation_wall born (Nov 2026), contained in nonbonded_rep
+            rep.eeq_reg       = comp.eeq_reg;     // eeq_phase2_reg (Dec 4, 2026), contained in coulomb
             // Claude Generated (May 2026, HB-investigation): per-case split for Fortran comparison
             rep.hbond_case1   = comp.hbond_case1;
             rep.hbond_case2   = comp.hbond_case2;
@@ -6052,6 +6055,13 @@ bool GFNFF::initializeForceField()
                 CurcumaLogger::error("GFN-FF: cannot write dump_params file '" + dump + "'");
         }
         m_workspace->setCnZeroGuard(cnZeroGuardEffective());                               // Oct 2026; PARAM (fallback false = reference) or a fragment-charge override (Oct 31, 2026)
+        // eeq_phase2_reg (Claude Generated, Dec 4, 2026): energy part of the Phase-2 regularisation (eeq_phase2_reg.h)
+        if (m_eeq_p2reg.enabled && m_cell_bohr_ortho.active && CurcumaLogger::get_verbosity() >= 1)
+            CurcumaLogger::warn("GFN-FF: eeq_phase2_reg is not applied with a periodic cell (the Ewald EEQ has no pair term)");
+        m_workspace->setEEQPhase2Reg(m_eeq_p2reg);
+        if (m_eeq_p2reg.enabled && !m_cell_bohr_ortho.active && CurcumaLogger::get_verbosity() >= 1)
+            CurcumaLogger::warn(fmt::format("GFN-FF: eeq_phase2_reg on: Phase-2 EEQ pair curvature floored at {:.3f} (w = {:.3f}) Eh/e^2 "
+                                            "(deviates from the reference at short contact)", m_eeq_p2reg.c_on, m_eeq_p2reg.width));
         // rev-gfnff with a periodic cell (Claude Generated, Nov 2026): the static topology (topology_mode constant/auto)
         // runs with minimum-image rev distances and the rev virial (FFWorkspace: bonded kernels, revPairVector, the
         // share / over_coord virial components; docs/REV_GFNFF_STAGE3A.md). Two parts stay refused:
@@ -13723,6 +13733,9 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
             else
                 m_eeq_solver->setScaledPairs({}, 1.0);
         }
+        // eeq_phase2_reg (Claude Generated, Dec 4, 2026): before the first Phase-2 solve, like the scaled pairs above.
+        // The periodic solve never reads it; FFWorkspace skips the energy term with a cell.
+        m_eeq_solver->setPhase2Regularization(m_eeq_p2reg);
         if (!topology_from_cache) {
         // ===== PHASE 1: Topology Charges (topo%qa) =====
         // Compute topology charges using Dijkstra topological distances
@@ -17039,6 +17052,21 @@ void GFNFF::setupRevSettings()
         // rev_frag_soft_charge (Claude Generated, Nov 20, 2026): soft fragment constraint of the Phase-2 EEQ. Gated on
         // rev_enabled (plain gfnff bit-identical) and on the eeq charge model; cell and react mode are tested at use.
         m_frag_soft = m_parameters.value("rev_frag_soft_charge", false) && rv.enabled && !m_rev_sqe;
+        // eeq_phase2_reg (Claude Generated, Dec 4, 2026; fallbacks == PARAM defaults in gfnff.h). Gated on rev_enabled
+        // (plain gfnff bit-identical whatever is passed) and on the eeq charge model (the SQE solve differentiates the
+        // plain matrix). The cell test is made at use (eeqPhase2RegActive(), workspace set-up).
+        {
+            const bool want = m_parameters.value("eeq_phase2_reg", false);
+            m_eeq_p2reg.c_on = m_parameters.value("eeq_phase2_reg_floor", 0.30);
+            m_eeq_p2reg.width = m_parameters.value("eeq_phase2_reg_width", 0.10);
+            if (want && !(std::isfinite(m_eeq_p2reg.c_on) && std::isfinite(m_eeq_p2reg.width) && m_eeq_p2reg.width > 0.0))
+                throw std::runtime_error("GFN-FF: eeq_phase2_reg needs a finite eeq_phase2_reg_floor and eeq_phase2_reg_width > 0");
+            m_eeq_p2reg.enabled = want && rv.enabled && !m_rev_sqe;
+            if (want && !rv.enabled && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn("GFN-FF: eeq_phase2_reg acts only with -method revgfnff, ignored for plain gfnff");
+            if (want && rv.enabled && m_rev_sqe && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn("GFN-FF: eeq_phase2_reg ignored with rev_charge_model sqe");
+        }
         m_frag_soft_c0 = m_parameters.value("rev_frag_soft_c0", 1.0);
         m_frag_soft_blo = m_parameters.value("rev_frag_soft_b_lo", 0.05);
         m_frag_soft_bhi = m_parameters.value("rev_frag_soft_b_hi", 0.5);

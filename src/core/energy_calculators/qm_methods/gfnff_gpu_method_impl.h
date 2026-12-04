@@ -938,6 +938,13 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         m_cpu_fallback_requested = true;
         m_cpu_fallback_reason = "GFN-FF: implicit solvent (ALPB) is not applied by the GPU path, calculation on the CPU (-gfnff.solvent none keeps the GPU)";
     }
+    // Claude Generated (Dec 4, 2026, docs/REV_GFNFF_EEQ_PHASE2_REG.md): eeq_phase2_reg changes the Phase-2 EEQ matrix and
+    // adds a pair term in FFWorkspace::postProcess; neither the device EEQ nor the device Coulomb has it. Counted CPU
+    // fallback (-gpu_strict true aborts), never a silent unregularised result.
+    if (m_gfnff->eeqPhase2RegActive()) {
+        m_cpu_fallback_requested = true;
+        m_cpu_fallback_reason = "GFN-FF: eeq_phase2_reg is not implemented on the GPU path, calculation on the CPU";
+    }
     // Claude Generated (Nov 21, 2026; Nov 29, 2026 GPU parity, docs/REV_GFNFF_GPU.md section 10): three switches act
     // outside the workspace terms. rev_charge_state_ref adds its offset in GFNFF::calculationSingle(), which this wrapper
     // never calls (until Nov 29: counted CPU fallback); coulomb_14_oo_scale scales listed pairs in the Phase-2 EEQ matrix

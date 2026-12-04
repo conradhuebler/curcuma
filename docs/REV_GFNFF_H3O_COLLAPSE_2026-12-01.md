@@ -185,3 +185,7 @@ Clopper-Pearson 95 %):
 - Why the react topology lets one H bond to three O and two H share one O...O pair (valence cap is off in react).
 - GPU, ROCm, other thermostats, other seeds than 42, temperatures other than 2000 K for the replicate set.
 - dt, rev_linear_guard and hb_qassist_bounded are single trajectories (n = 1): they say nothing about rates.
+
+## 9. Follow-up (Dec 4, 2026)
+
+Lever (a) is implemented as opt-in `-gfnff.eeq_phase2_reg` and measured at `b43cc5ac`: charged clusters 6/50 -> 0/50 collapses; at that HEAD the r0 run above no longer collapses and only 1 of 6 collapses is preceded by a rejected solve. [REV_GFNFF_EEQ_PHASE2_REG.md](REV_GFNFF_EEQ_PHASE2_REG.md)
