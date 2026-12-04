@@ -37,6 +37,8 @@ Detailed architecture: `QM_ARCHITECTURE.md` in this directory and [docs/SQM_VALI
 
 Methods are created by `MethodFactory` (`../method_factory.cpp`, table-driven, see `../CLAUDE.md`); `gfn1`/`gfn2` map to `NativeXtbMethod`, `xtb-*`/`tblite-*`/`ipea1`/`ugfn*` to the external providers.
 
+- Wavefunction / SCF state file (`xtb_wavefunction_io.cpp`, format `src/core/wavefunction_file.h`; `wf_save`, `wf_restart`): dense CPU SCF only, GPU is refused; AI-generated, machine-tested: [docs/WAVEFUNCTION_IO.md](../../../../docs/WAVEFUNCTION_IO.md).
+
 ## Status per method (what was compared with what)
 
 | Method | Compared with | Result |

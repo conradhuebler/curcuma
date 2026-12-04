@@ -32,6 +32,7 @@
 #include "src/core/citation_registry.h"
 #include "src/core/config_manager.h"
 #include "src/core/charge_extrapolation.h"
+#include <filesystem>
 #include "src/core/intra_parallel_context.h"
 #include "src/core/energy_calculators/dispersion/d4_evaluator.h"
 #include "src/core/energy_calculators/dispersion/d4param_generator.h"
@@ -691,6 +692,16 @@ double XTB::Calculation(bool gradient)
         return m_E_total;
     }
 
+    // Wavefunction I/O (Claude Generated): host SCF loop only. Refuse rather than ignore the request.
+    if (!m_wf_save.empty() || !m_wf_restart.empty()) {
+        if (m_gpu_scf || m_external_eigensolver || m_solvent_model == 5) {
+            setHardError("wf_save / wf_restart is implemented for the dense CPU SCF only (no -gpu, "
+                         "or cpcmx yet)");
+            m_scf_converged = false;
+            return m_E_total;
+        }
+    }
+
     // 1. Coordination numbers + 2. self-energies. Claude Generated (Oct 2026): on the device-integral path the
     // device computes both itself (beginComputed) and the CN is downloaded from there, so the host O(nat^2) loop
     // is only run when the host builds the integrals (ensure_host_cn) or a host consumer needs it later.
@@ -1103,10 +1114,30 @@ double XTB::Calculation(bool gradient)
     Vector q_sh_old = Vector::Zero(nsh);
     bool guess_set = false;
 
+    // Restart file (Claude Generated): first Calculation only, and never for the bare-H0 runaway retry.
+    bool        wf_exact = false;
+    WfLoopState wf_loop;
+    BroydenMixer::State wf_mixer;
+    m_wf_iter_offset = 0;
+    if (!m_wf_restart.empty() && !m_wf_restart_used && !m_force_h0_guess) {
+        m_wf_restart_used = true;
+        if (!readWavefunction(wf_exact, wf_loop, wf_mixer)) {
+            m_scf_converged = false;
+            return m_E_total;
+        }
+        q_sh_old  = m_wfn.q_sh;
+        guess_set = true;
+        if (verb >= scf_min)
+            CurcumaLogger::result_fmt("SCF initial guess: {} from {}",
+                                      wf_exact ? "continuing the SCF" : "charges and moments", m_wf_restart);
+    }
+
     // XL-BOMD corrector step: seed the SCF from the time-reversibly propagated
     // auxiliary density, then converge normally below. Takes precedence over the
     // guess-mode extrapolation. Claude Generated (Phase 2).
-    if (xlbomd_corrector_step) {
+    if (guess_set) {
+        // restart file
+    } else if (xlbomd_corrector_step) {
         unpackSccState(xlbomd_Pn);
         q_sh_old  = m_wfn.q_sh;
         guess_set = true;
@@ -1933,6 +1964,32 @@ double XTB::Calculation(bool gradient)
     // G1b: the host-driven device loop with a cell reads no host S/H0/L (only its CPU branch, which a failure
     // reaches through the restart below, which ensures them).
     if (!use_resident_loop && !(m_pbc_sx_deferred && use_gpu_resident)) ensureHostIntegrals();   // the host-driven loops read m_S / m_H0 / m_X
+    // Wavefunction I/O (Claude Generated): restore an unfinished SCF, and collect its state for saving. The
+    // history of a preconditioned mixer depends on the hook, so it is not restored there.
+    const bool wf_resumed = wf_exact && mode == ScfMode::Broyden && !broyden.hasStepHook();
+    if (wf_resumed) {
+        broyden.setState(wf_mixer);
+        e_total_old = wf_loop.e_old;
+        dq_prev = wf_loop.dq_prev;
+        dq_best_fp32 = wf_loop.dq_best_fp32;
+        dq_fp32_last = wf_loop.dq_fp32_last;
+        fp32_stall = wf_loop.fp32_stall;
+        fp32_exhausted = wf_loop.fp32_exhausted;
+        xtb_lastdiag = wf_loop.xtb_lastdiag;
+        xtb_converged_once = wf_loop.xtb_converged_once;
+    } else {
+        m_wf_iter_offset = 0;
+    }
+    auto wf_write = [&](int iterations, bool converged) {
+        if (converged) { writeWavefunction(iterations, true, nullptr, nullptr); return; }
+        const WfLoopState st{ e_total_old, dq_prev, dq_best_fp32, dq_fp32_last,
+                              fp32_stall, fp32_exhausted, xtb_lastdiag, xtb_converged_once };
+        const BroydenMixer::State mix = broyden.state();
+        const bool with_mixer = mode == ScfMode::Broyden && !broyden.hasStepHook();
+        writeWavefunction(iterations, false, with_mixer ? &st : nullptr, with_mixer ? &mix : nullptr);
+    };
+    bool wf_stopped = false;
+
     for (iter = 0; iter < max_iter; ++iter) {
         const auto t_iter0 = clock::now();
 
@@ -2534,11 +2591,11 @@ double XTB::Calculation(bool gradient)
         }
         note_fp32_progress(dq);
         dq_prev = dq;   // drives the LevelShift fade-out on the next iteration
-        const double de = (iter > 0) ? std::fabs(e_scc - e_total_old) : 0.0;
+        const double de = (iter > 0 || wf_resumed) ? std::fabs(e_scc - e_total_old) : 0.0;
         const double t_iter_ms = ms(t_iter0, clock::now());
         if (verb >= scf_min) {
             std::string line = fmt::format("  {:4d}   {:18.10f}   {:10.2e}   {:10.2e}   {:6.1f}",
-                                           iter, e_scc, de, dq, t_iter_ms);
+                                           iter + m_wf_iter_offset, e_scc, de, dq, t_iter_ms);
             if (verb >= 3)
                 line += fmt::format("   [DIIS n={} err={:.2e}]", diis.size(), diis.lastErrorNorm());
             CurcumaLogger::result(line);
@@ -2556,7 +2613,7 @@ double XTB::Calculation(bool gradient)
         // XL-BOMD corrector: optionally require a minimum number of corrector SCF
         // cycles (scf_xlbomd_correctors) before accepting convergence, polishing the
         // density beyond the loose threshold. Default 1 = no effect. Claude Generated.
-        if (iter > 0 && !m_eig_fp32 && !m_pseudo_used
+        if ((iter > 0 || wf_resumed) && !m_eig_fp32 && !m_pseudo_used
             && (!xlbomd_corrector_step || iter + 1 >= m_scf_xlbomd_correctors)) {
             // dq is the full-SCC-vector residual computed above (shell charges for
             // GFN1, + atomic multipole moments for GFN2), matching what the mixer
@@ -2629,6 +2686,25 @@ double XTB::Calculation(bool gradient)
 
         q_sh_old = m_wfn.q_sh;
         e_total_old = e_scc;
+
+        // Wavefunction I/O: here m_wfn holds the input of the next iteration. Only with wf_save does the SCF
+        // look for the 'stop' file (written by Ctrl-C).
+        if (!m_wf_save.empty()) {
+            if (std::filesystem::exists("stop")) {
+                wf_stopped = true;
+                wf_write(m_wf_iter_offset + iter + 1, false);
+                break;
+            }
+            if (m_wf_interval > 0 && (iter + 1) % m_wf_interval == 0 && iter + 1 < max_iter)
+                wf_write(m_wf_iter_offset + iter + 1, false);
+        }
+    }
+    if (wf_stopped) {
+        m_scf_converged = false;
+        m_scf_iterations = iter + 1;
+        setHardError(fmt::format("native SCF stopped on request after {} iterations; continue with -wf_restart {}",
+                                 m_wf_iter_offset + iter + 1, m_wf_save));
+        return m_E_total;
     }
 
     // scf_criterion xtb: like xtb (`converged` stays set), a run that satisfied the test once but ran out of
@@ -2636,6 +2712,9 @@ double XTB::Calculation(bool gradient)
     if (m_scf_criterion_xtb && xtb_converged_once && !m_scf_converged) m_scf_converged = true;
     m_scf_iterations = iter + 1;
     const auto t_scf_end = clock::now();
+    // Converged state (with orbitals), or the state at the iteration limit so that it can be continued.
+    if (!m_wf_save.empty())
+        wf_write(m_wf_iter_offset + std::min(iter + 1, max_iter), m_scf_converged);
 
     // XL-BOMD (Phase 2): advance / seed the auxiliary SCC trajectory from the CONVERGED
     // density D[P_n] (= current m_wfn). Claude Generated.
@@ -3170,6 +3249,11 @@ double XTB::Calculation(bool gradient)
             return e_retry;
         }
     }
+
+    // Wavefunction file of a converged SCF again, now with the energy (the write after the SCF keeps the state
+    // if a later step fails).
+    if (!m_wf_save.empty() && m_scf_converged && !hasError())
+        writeWavefunction(m_wf_iter_offset + m_scf_iterations, true, nullptr, nullptr, true);
 
     {   // Claude Generated (Nov 2026): CURCUMA_XTB_ETRACE=1 prints every returned energy at full precision (diagnostic,
         // e.g. per MD step; the MD status line has 6 decimals)

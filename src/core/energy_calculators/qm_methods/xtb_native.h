@@ -1526,6 +1526,11 @@ public:
     // output. Set by MD/opt capabilities to avoid flooding output at default
     // verbosity while still allowing inspection with explicit -verbosity 2.
     // Claude Generated.
+    /// Wavefunction / SCF state file (xtb_wavefunction_io.cpp, docs/WAVEFUNCTION_IO.md). CPU SCF only.
+    void setWavefunctionSave(const std::string& path, int interval, bool orbitals)
+    { m_wf_save = path; m_wf_interval = std::max(0, interval); m_wf_orbitals = orbitals; }
+    void setWavefunctionRestart(const std::string& path) { m_wf_restart = path; m_wf_restart_used = false; }
+
     void setIterativeMode(bool on) { m_is_iterative = on; }
     bool isIterativeMode() const   { return m_is_iterative; }
 
@@ -1938,6 +1943,28 @@ private:
     Wavefunction m_wfn;
     Potential    m_pot;
 
+    // Wavefunction I/O (Claude Generated; xtb_wavefunction_io.cpp)
+    std::string m_wf_save;              ///< output path, empty = off
+    std::string m_wf_restart;           ///< input path, empty = off; read by the first Calculation only
+    int  m_wf_interval = 0;             ///< write every N iterations, 0 = only at stop / end
+    bool m_wf_orbitals = true;          ///< orbitals and basis in the file of a converged SCF
+    bool m_wf_restart_used = false;
+    int  m_wf_iter_offset = 0;          ///< iterations done before this run (exact resume)
+
+    /// Scalars of the SCF loop that an exact resume needs besides the SCC vector and the mixer.
+    struct WfLoopState {
+        double e_old = 0.0, dq_prev = 1.0e30, dq_best_fp32 = 1.0e30, dq_fp32_last = -1.0;
+        int  fp32_stall = 0;
+        bool fp32_exhausted = false, xtb_lastdiag = false, xtb_converged_once = false;
+    };
+    nlohmann::json wavefunctionHeader() const;
+    /// Write the state. loop/mixer null: SCC vector only. false: warning already printed.
+    bool writeWavefunction(int iterations, bool converged, const WfLoopState* loop, const BroydenMixer::State* mixer,
+                           bool with_energy = false) const;
+    /// Load SCC vector into m_wfn. exact: loop and mixer filled, the SCF continues where it stopped.
+    /// false: file unusable for this system (error set).
+    bool readWavefunction(bool& exact, WfLoopState& loop, BroydenMixer::State& mixer);
+
     // Cached matrices
     Matrix m_S;                 // overlap
     Matrix m_H0;                // bare Hamiltonian (updated each SCC)
@@ -2349,6 +2376,18 @@ inline void applyXtbScfConfig(XTB& xtb, const json& cfg)
             n = &cfg["scf_max_iterations"];
         if (n && n->is_number())
             xtb.setScfMaxIter(static_cast<int>(std::lround(n->get<double>())));   // CLI numbers arrive as double
+    }
+
+    {
+        std::string save, restart;
+        int interval = 0;
+        bool orbitals = true;
+        lookup("wf_save",          [&](const json& v){ if (v.is_string()) save = v.get<std::string>(); });
+        lookup("wf_restart",       [&](const json& v){ if (v.is_string()) restart = v.get<std::string>(); });
+        lookup("wf_save_interval", [&](const json& v){ if (v.is_number()) interval = static_cast<int>(std::lround(v.get<double>())); });
+        lookup("wf_orbitals",      [&](const json& v){ if (v.is_boolean()) orbitals = v.get<bool>(); else if (v.is_number()) orbitals = v.get<double>() != 0.0; });
+        xtb.setWavefunctionSave(save, interval, orbitals);
+        xtb.setWavefunctionRestart(restart);
     }
 
     lookup("scf_mode",     [&](const json& v){ if (v.is_string()) xtb.setScfMode(v.get<std::string>()); });

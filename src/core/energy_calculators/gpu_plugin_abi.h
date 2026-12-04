@@ -80,10 +80,11 @@
 // 30 = Nov 27, 2026, -xtb.fast_cpu levers place/icut (XTB gained m_fast_place, m_fast_icut, m_icut_bohr).
 // 31 = Nov 30, 2026, merge of origin/devel/methods: ROCm 29 (periodicStageOnDevice) together with the local 29/30
 //      (XTB and D4Evaluator members); a plugin of either 29 or of 30 does not match this core.
+// 32 = Dec 3, 2026, wavefunction / SCF state file (XTB gained m_wf_* members).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 31
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 32
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \
