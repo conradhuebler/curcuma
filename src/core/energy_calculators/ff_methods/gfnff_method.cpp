@@ -28,6 +28,7 @@
 
 #include <array>
 #include <cstdlib>
+#include <atomic>
 #include <mutex>
 
 // Claude Generated (Sep 2026, large systems): CURCUMA_GFNFF_PROFILE=1 accumulates the wall time
@@ -680,6 +681,9 @@ GFNFF::GFNFF(const json& parameters)
     m_react_break_factor = m_parameters.value("react_bond_break_factor", 2.6);
     m_react_check_every = m_parameters.value("react_check_every", 5);
     m_react_check_disp = m_parameters.value("react_check_disp_bohr", 0.25);
+    // stage R2 (Dec 4, 2026): fallbacks == PARAM defaults (root CLAUDE.md, Known Issue #31)
+    m_react_scan_nl = m_parameters.value("react_scan_neighbor_list", true);
+    m_react_scan_skin = m_parameters.value("react_scan_skin_bohr", 2.0);
     m_react_refractory_scans = m_parameters.value("react_refractory_scans", 10);
     m_react_valence_cap = m_parameters.value("react_valence_cap", true);
     m_react_exchange_scans = m_parameters.value("react_exchange_scans", 20);
@@ -2503,6 +2507,31 @@ static const double s_react_fd_h = std::getenv("CURCUMA_REACT_FD_H") ? std::atof
 static const long s_react_fd_every = std::getenv("CURCUMA_REACT_FD_EVERY") ? std::atol(std::getenv("CURCUMA_REACT_FD_EVERY")) : 4000;
 // CURCUMA_REACT_FD_FORM=1: only at calls with a FORMING metal-pair transition on the tight switch (rev_metal_form_guard)
 static const bool s_react_fd_form = std::getenv("CURCUMA_REACT_FD_FORM") != nullptr;
+// Claude Generated (Dec 4, 2026, stage R2, docs/REV_GFNFF_REACT_GPU.md section 8): CURCUMA_REACT_SCAN_CHECK=1 runs the
+// neighbour-list scan AND the O(N^2) loop in every react scan, compares their outputs bit for bit and aborts on the first
+// difference; at exit one line "REACT_SCAN_CHECK scans ... mismatches 0" on stderr. Diagnostic: the run keeps the full
+// loop's result, so a checked trajectory is the unchecked one (the comparison has no side effect).
+static const bool s_react_scan_check = [] {
+    const char* v = std::getenv("CURCUMA_REACT_SCAN_CHECK");
+    return v != nullptr && std::string(v) != "0";
+}();
+static std::atomic<long> s_react_scan_check_count { 0 };
+static std::atomic<long> s_react_scan_check_list_pairs { 0 };
+static std::atomic<long> s_react_scan_check_all_pairs { 0 };
+static void reactScanCheckRecord(size_t list_pairs, size_t all_pairs)
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::atexit([] {
+            fmt::print(stderr, "REACT_SCAN_CHECK scans {} mismatches 0 visited pairs {} of {} ({:.2f} %)\n",
+                s_react_scan_check_count.load(), s_react_scan_check_list_pairs.load(), s_react_scan_check_all_pairs.load(),
+                s_react_scan_check_all_pairs.load() > 0 ? 100.0 * s_react_scan_check_list_pairs.load() / s_react_scan_check_all_pairs.load() : 0.0);
+        });
+    });
+    ++s_react_scan_check_count;
+    s_react_scan_check_list_pairs += static_cast<long>(list_pairs);
+    s_react_scan_check_all_pairs += static_cast<long>(all_pairs);
+}
 static void printReactEventTerms(const FFEnergyComponents& a, const FFEnergyComponents& b, double de_eh)
 {
     const double k = CurcumaUnit::Energy::HARTREE_TO_KJMOL;
@@ -3044,6 +3073,146 @@ void GFNFF::updateCoulombPairsIfNeeded(FFWorkspace* extra_ws)
     }
 }
 
+// ---------------------------------------------------------------------------
+// React scan neighbour list (stage R2) - Claude Generated (Dec 4, 2026), docs/REV_GFNFF_REACT_GPU.md section 8
+// ---------------------------------------------------------------------------
+
+double GFNFF::reactScanReachFactor() const
+{
+    // Largest f = r / thr at which the switch b(f) = 1/2 (1 + erf(k (f - c) / c)), k < 0, still exceeds t (the scan
+    // evaluates the same function with R = c thr). b falls monotonically with f, so a bisection brackets the crossing;
+    // the result is widened by 1 % + 0.01 against the rounding of the scan's own evaluation. -1 = no bound exists.
+    auto reach = [](double c, double k, double t) -> double {
+        if (!std::isfinite(c) || !std::isfinite(k) || !std::isfinite(t) || !(c > 0.0) || !(k < 0.0))
+            return -1.0;
+        if (t >= 1.0)
+            return 0.0; // b <= 1: never passes
+        if (!(t > 0.0))
+            return -1.0; // b > t <= 0 holds out to any distance
+        auto b = [&](double f) { return 0.5 * (1.0 + std::erf(k * (f - c) / c)); };
+        double hi = c * (1.0 + 40.0 / -k); // erf(-40) = -1 in double: b = 0 <= t
+        if (b(hi) > t)
+            return -1.0;
+        double lo = 0.0;
+        if (!(b(lo) > t))
+            return 0.0;
+        for (int it = 0; it < 200; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            if (b(mid) > t)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        return hi * 1.01 + 0.01;
+    };
+    if (!m_rev_settings.enabled) {
+        // plain react: a pair forms at r < react_bond_form_factor * thr
+        if (!std::isfinite(m_react_form_factor))
+            return -1.0;
+        return std::max(0.0, m_react_form_factor) * 1.01 + 0.01;
+    }
+    // rev: a 1,3 pair forms on the bond-order switch above bo13_form, every other non-fading pair on the order switch
+    // above rev_bo2_form (rev_form_switch order) or on the weight switch above rev_bo_form (weight); the metal guard,
+    // the free-valence gate and the transition exclusion only remove candidates. Fading wells are visited explicitly.
+    const double bo13_form = m_rev_bo13_guard ? m_rev_bo13_form_guard : m_rev_bo13_form;
+    const double f13 = reach(m_rev_settings.bo2_center, m_rev_settings.bo2_width, bo13_form);
+    const double ford = m_rev_form_order ? reach(m_rev_settings.bo2_center, m_rev_settings.bo2_width, m_rev_bo2_form)
+                                         : reach(m_rev_settings.bo_center, m_rev_settings.bo_width, m_rev_bo_form);
+    if (f13 < 0.0 || ford < 0.0)
+        return -1.0;
+    return std::max(f13, ford);
+}
+
+bool GFNFF::updateReactScanNeighborList(const std::vector<double>& rcov, const std::vector<double>& fat_val)
+{
+    const double f = reactScanReachFactor();
+    const double skin = m_react_scan_skin;
+    if (!(f >= 0.0) || !std::isfinite(skin) || !(skin > 0.0))
+        return false;
+    const int n = m_atomcount;
+    if (n < 2 || static_cast<int>(rcov.size()) != n || static_cast<int>(fat_val.size()) != n)
+        return false;
+    bool rebuild = m_react_nl_ref_geometry.rows() != n || m_react_nl_factor != f || m_react_nl_atoms != m_atoms;
+    // a pair outside the list had r0 >= f thr + skin; with every atom moved by <= skin/2 since, r >= f thr: no candidate
+    if (!rebuild)
+        rebuild = !(maxAtomDisplacement(m_geometry_bohr, m_react_nl_ref_geometry) <= 0.5 * skin);
+    if (!rebuild)
+        return true;
+
+    // cell list: thr_ij = (rcov_i + rcov_j) fat_i fat_j <= 2 max(rcov fat) max(fat), so no listed pair is farther apart
+    // than one cell edge h >= f * that + skin
+    double max_rf = 0.0, max_fat = 0.0;
+    for (int i = 0; i < n; ++i) {
+        max_rf = std::max(max_rf, rcov[i] * fat_val[i]);
+        max_fat = std::max(max_fat, fat_val[i]);
+    }
+    const double cutoff = f * 2.0 * max_rf * max_fat + skin;
+    if (!std::isfinite(cutoff) || !(cutoff > 0.0))
+        return false;
+    Eigen::RowVector3d lo = m_geometry_bohr.colwise().minCoeff(), hi = m_geometry_bohr.colwise().maxCoeff();
+    double h = cutoff;
+    long nc[3];
+    // atoms that flew far apart would ask for a huge, almost empty grid: widen the cells instead (still exact)
+    const double max_cells = 4.0 * n + 64.0;
+    for (int pass = 0; pass < 64; ++pass) {
+        double prod = 1.0;
+        for (int d = 0; d < 3; ++d)
+            prod *= std::floor((hi(d) - lo(d)) / h) + 1.0;
+        if (prod <= max_cells)
+            break;
+        h *= std::max(1.01, std::cbrt(prod / max_cells));
+    }
+    for (int d = 0; d < 3; ++d)
+        nc[d] = static_cast<long>(std::floor((hi(d) - lo(d)) / h)) + 1;
+    const long ncell = nc[0] * nc[1] * nc[2];
+    std::vector<long> cell_of(n);
+    std::vector<int> head(ncell + 1, 0), order(n);
+    for (int i = 0; i < n; ++i) {
+        long c[3];
+        for (int d = 0; d < 3; ++d)
+            c[d] = std::min(nc[d] - 1, static_cast<long>(std::floor((m_geometry_bohr(i, d) - lo(d)) / h)));
+        cell_of[i] = (c[0] * nc[1] + c[1]) * nc[2] + c[2];
+        ++head[cell_of[i] + 1];
+    }
+    for (long c = 0; c < ncell; ++c)
+        head[c + 1] += head[c];
+    {
+        std::vector<int> fill(head.begin(), head.end() - 1);
+        for (int i = 0; i < n; ++i)
+            order[fill[cell_of[i]]++] = i;
+    }
+    std::vector<std::pair<int, int>> pairs;
+    pairs.reserve(static_cast<size_t>(n) * 8);
+    for (int i = 0; i < n; ++i) {
+        const long ci = cell_of[i];
+        const long cx = ci / (nc[1] * nc[2]), cy = (ci / nc[2]) % nc[1], cz = ci % nc[2];
+        for (long x = std::max(0L, cx - 1); x <= std::min(nc[0] - 1, cx + 1); ++x)
+            for (long y = std::max(0L, cy - 1); y <= std::min(nc[1] - 1, cy + 1); ++y)
+                for (long z = std::max(0L, cz - 1); z <= std::min(nc[2] - 1, cz + 1); ++z) {
+                    const long c = (x * nc[1] + y) * nc[2] + z;
+                    for (int k = head[c]; k < head[c + 1]; ++k) {
+                        const int j = order[k];
+                        if (j <= i)
+                            continue;
+                        const double r = (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm();
+                        const double thr = (rcov[i] + rcov[j]) * fat_val[i] * fat_val[j];
+                        if (r < f * thr + skin)
+                            pairs.emplace_back(i, j);
+                    }
+                }
+    }
+    std::sort(pairs.begin(), pairs.end());
+    m_react_nl_pairs = std::move(pairs);
+    m_react_nl_ref_geometry = m_geometry_bohr;
+    m_react_nl_atoms = m_atoms;
+    m_react_nl_factor = f;
+    ++m_react_nl_builds;
+    if (CurcumaLogger::get_verbosity() >= 3)
+        CurcumaLogger::info(fmt::format("REACT scan neighbour list #{}: {} pairs of {}, f {:.4f}, skin {:.2f} Bohr, cell {:.2f} Bohr",
+            m_react_nl_builds, m_react_nl_pairs.size(), static_cast<long>(n) * (n - 1) / 2, f, skin, h));
+    return true;
+}
+
 bool GFNFF::detectReactiveBondChanges()
 {
     const std::set<std::pair<int, int>> current(m_react_bonds.begin(), m_react_bonds.end());
@@ -3254,9 +3423,11 @@ bool GFNFF::detectReactiveBondChanges()
     // forms or breaks across a cell face exactly as in the cell centre (the list stores atom
     // pairs; FFWorkspace images each bond at every call, A4a). Functor chosen once per call.
     // Merge (Nov 2026): the loop body is the rev-gfnff scan, only the distance comes from the functor.
-    auto scan = [&](auto&& pair_distance) {
-        for (int i = 0; i < m_atomcount; ++i) {
-            for (int j = i + 1; j < m_atomcount; ++j) {
+    // Stage R2 (Claude Generated, Dec 4, 2026): the loop body is visit(i, j, pair_distance); the full loop calls it for
+    // every i < j, the neighbour-list path for the sorted union of list pairs, bonds and fading wells (same order).
+    auto visit = [&](int i, int j, auto&& pair_distance) {
+        {
+            {
                 double r = pair_distance(i, j);
                 double thr = (rcov[i] + rcov[j]) * fat_val[i] * fat_val[j];
                 // rev-gfnff stage 1 (Sep 2026): the scan decides on the term WEIGHT of the pair, so a
@@ -3318,6 +3489,9 @@ bool GFNFF::detectReactiveBondChanges()
                            m_react_calls, i + 1, j + 1, r / thr, o_ij, free_val[i], free_val[j], valence_allows(i, j) ? "allow" : "block")), false)) {
                 } else if (rev ? (!in_transition && (one_three ? (o_ij > bo13_form && valence_allows(i, j)) : fading ? (c_ij > m_rev_tr_begin)
                                                                                                   : (m_rev_form_order ? (o_ij > m_rev_bo2_form) : (b_ij > m_rev_bo_form)))
+                                     // Stage R2 (Dec 4, 2026): a formation test for non-fading pairs that reaches farther
+                                     // than these switches must be added to reactScanReachFactor(), or the neighbour list
+                                     // misses it (CURCUMA_REACT_SCAN_CHECK=1 aborts on such a miss)
                                      // Nov 21, 2026 (rev_metal_form_guard): a metal-end pair waits for 1.31x, also a fading
                                      // or 1,3 one (a fading 1,3 Pt-Pt pair re-formed at 1.60x and reverted at once otherwise)
                                      && (!metal_guarded || o_ij > m_rev_metal_form_order))
@@ -3333,14 +3507,92 @@ bool GFNFF::detectReactiveBondChanges()
             }
         }
     };
+    auto scan = [&](auto&& pair_distance) {
+        for (int i = 0; i < m_atomcount; ++i)
+            for (int j = i + 1; j < m_atomcount; ++j)
+                visit(i, j, pair_distance);
+    };
+    auto plain_distance = [&](int i, int j) { return (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm(); };
+    // Stage R2: pairs the scan must see (docs/REV_GFNFF_REACT_GPU.md section 8). A topology bond (break test, bond
+    // bookkeeping) and a fading well (re-formation, drop at any distance) are visited whatever their distance; every
+    // other pair matters only as a formation candidate, i.e. at r < f thr, and that set lies inside the Verlet list.
+    // The full loop stays for a periodic cell (minimum image, not built here) and for the CURCUMA_REACTSCAN trace
+    // (it prints pairs the list does not hold).
+    const bool use_nl = m_react_scan_nl && !m_cell_bohr_ortho.active && !s_react_scan_trace
+        && updateReactScanNeighborList(rcov, fat_val);
     if (m_cell_bohr_ortho.active) {
         scan([&](int i, int j) {
             Eigen::RowVector3d d = m_geometry_bohr.row(i) - m_geometry_bohr.row(j);
             PBCUtils::applyMinimumImageOrtho(m_cell_bohr_ortho, d(0), d(1), d(2));
             return d.norm();
         });
+    } else if (!use_nl) {
+        scan(plain_distance);
     } else {
-        scan([&](int i, int j) { return (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).norm(); });
+        // sorted union: list pairs, bonds (only i < j entries: the full loop never matches a reversed one), fading wells
+        std::vector<std::pair<int, int>> extra;
+        extra.reserve(current.size() + fading_set.size());
+        for (const auto& b : current)
+            if (b.first >= 0 && b.first < b.second && b.second < m_atomcount)
+                extra.push_back(b);
+        for (const auto& f : fading_set)
+            if (f.first >= 0 && f.first < f.second && f.second < m_atomcount)
+                extra.push_back(f);
+        std::sort(extra.begin(), extra.end());
+        std::vector<std::pair<int, int>> pairs;
+        pairs.reserve(m_react_nl_pairs.size() + extra.size());
+        std::set_union(m_react_nl_pairs.begin(), m_react_nl_pairs.end(), extra.begin(), extra.end(), std::back_inserter(pairs));
+        pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+        auto scan_list = [&]() {
+            for (const auto& p : pairs)
+                visit(p.first, p.second, plain_distance);
+        };
+        if (!s_react_scan_check) {
+            scan_list();
+        } else {
+            // CURCUMA_REACT_SCAN_CHECK=1: run the list scan and the full loop from the same state, compare every output
+            // of the loop bit for bit, abort on the first difference (the full loop's result is kept)
+            const auto s_next = next, s_broken = broken;
+            const auto s_val = valence_used;
+            const auto s_same = same_el_neighbors, s_h = h_neighbors, s_sigma = sigma_count;
+            const auto s_pre = pre_breaks, s_cand = candidates;
+            const auto s_13 = one_three_cand;
+            const auto s_drop = fading_drop;
+            scan_list();
+            const auto l_next = next, l_broken = broken;
+            const auto l_val = valence_used;
+            const auto l_same = same_el_neighbors, l_h = h_neighbors, l_sigma = sigma_count;
+            const auto l_pre = pre_breaks, l_cand = candidates;
+            const auto l_13 = one_three_cand;
+            const auto l_drop = fading_drop;
+            next = s_next; broken = s_broken; valence_used = s_val;
+            same_el_neighbors = s_same; h_neighbors = s_h; sigma_count = s_sigma;
+            pre_breaks = s_pre; candidates = s_cand; one_three_cand = s_13; fading_drop = s_drop;
+            scan(plain_distance);
+            auto bits_equal = [](const auto& a, const auto& b) {
+                return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) == 0);
+            };
+            std::string bad;
+            if (next != l_next) bad += " next";
+            if (broken != l_broken) bad += " broken";
+            if (!bits_equal(valence_used, l_val)) bad += " valence_used";
+            if (same_el_neighbors != l_same || h_neighbors != l_h || sigma_count != l_sigma) bad += " counts";
+            if (pre_breaks.size() != l_pre.size()) bad += " pre_breaks";
+            else for (size_t k = 0; k < l_pre.size(); ++k)
+                if (std::memcmp(&pre_breaks[k].first, &l_pre[k].first, sizeof(double)) != 0 || pre_breaks[k].second != l_pre[k].second) { bad += " pre_breaks"; break; }
+            if (candidates.size() != l_cand.size()) bad += " candidates";
+            else for (size_t k = 0; k < l_cand.size(); ++k)
+                if (std::memcmp(&candidates[k].first, &l_cand[k].first, sizeof(double)) != 0 || candidates[k].second != l_cand[k].second) { bad += " candidates"; break; }
+            if (one_three_cand != l_13) bad += " one_three";
+            if (fading_drop != l_drop) bad += " fading_drop";
+            reactScanCheckRecord(pairs.size(), static_cast<size_t>(m_atomcount) * (m_atomcount - 1) / 2);
+            if (!bad.empty()) {
+                fmt::print(stderr, "REACT_SCAN_CHECK MISMATCH at call {} ({} atoms, {} list pairs, factor {:.6f}):{}\n",
+                    m_react_calls, m_atomcount, pairs.size(), m_react_nl_factor, bad);
+                std::fflush(stderr);
+                std::abort();
+            }
+        }
     }
 
     // rev-gfnff stage 1b: one transition at a time. A breaking bond (weight below the

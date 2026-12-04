@@ -123,10 +123,12 @@
 // 33 = Dec 4, 2026, eeq_phase2_reg: new members in GFNFF, EEQSolver, FFWorkspace and FFEnergyComponents (Claude Generated).
 // 34 = Dec 4, 2026, rev_gpu_react: new members in GFNFF (slot device EEQ capture) and FFWorkspace (topology
 //      generation counter) (Claude Generated).
+// 35 = Dec 4, 2026, react scan neighbour list (stage R2): new members in GFNFF (m_react_scan_nl, m_react_nl_*)
+//      (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 34
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 35
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

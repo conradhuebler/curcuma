@@ -130,7 +130,7 @@ CPU phase split (`CURCUMA_GFNFF_PHASE=1`, 1 thread, median per call, ms; 300 K r
 | stage | content | effort | risk | expected gain |
 |---|---|---|---|---|
 | R1 (built) | slot on the hybrid, host calls in transitions, device rebuild per slot change, per-call chi/gam | done | low (host calls are the CPU code) | only when f is small and N large |
-| R2 | react scan on a cell/Verlet list (host, CPU and GPU path alike) or on the device | 1 day | low (bitwise-checkable against the O(N^2) scan) | removes t_scan (22 ms at 1296 atoms) |
+| R2 (built, section 8) | react scan on a cell/Verlet list (host, CPU and GPU path alike) | done | low (bitwise-checkable against the O(N^2) scan) | scan 23.4 -> 0.57 ms at 1296 atoms |
 | R3 | incremental device update per slot change (re-upload only the changed lists, keep allocations, EEQ solver, CN list) | 1-2 days | medium (stale device tables) | 16 ms -> ~1 ms per slot change |
 | R4 | corners on the device: per corner its EEQ charges and the lists that differ (repulsion partition, H/X-bonds, Coulomb parameters of the changed atoms) as corner-indexed device tables; dE/ds from the per-corner sums | 1-2 weeks | high (2^k device evaluations, per-corner Phase-2 solves, memory 16 x) | f -> 0 for the force part; corners still cost 2^k x |
 | R5 | react bookkeeping: local (incremental) regeneration of a corner parameter set instead of the full O(N^3) topology | 1-2 weeks, CPU code | high (bitwise equality with the full regeneration must be shown) | the storm limit (69 % of the CPU call at 197 atoms) |
@@ -146,4 +146,88 @@ CPU phase split (`CURCUMA_GFNFF_PHASE=1`, 1 thread, median per call, ms; 300 K r
   CPU rebuilds it per call): by code reading an existing CPU/GPU difference of the static hybrid whenever a
   geometry-perceived hybridisation flips; not measured there and not changed here (bitwise rule).
 - The device rebuild per slot change is a full reconstruction (16-30 ms); R3 is not built. The scan is not on the
-  device (R2 not built). `CURCUMA_ENERGY_TRACE` (diagnostic, `EnergyCalculator`) has no test.
+  device (R2, section 8, moves it onto a neighbour list on the host). `CURCUMA_ENERGY_TRACE` (diagnostic, `EnergyCalculator`) has no test.
+
+## 8. Stage R2: react scan on a Verlet list (built, Dec 4, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested (CPU Release build, `USE_CUDA=OFF`), not human production tested. Branch
+`agent/react-scan-r2` on 06d6ceca. PARAMs `-gfnff.react_scan_neighbor_list` (default `true`; `false` = the O(N^2)
+loop) and `-gfnff.react_scan_skin_bohr` (2.0, speed only); fallbacks in the constructor equal the PARAM defaults.
+Plugin ABI 35 (new `GFNFF` members). The GPU wrapper calls the same `updateReactiveTopologyIfNeeded()`, so the
+hybrid uses the list as well (not run on a GPU here).
+
+**Which pairs the scan must see** (`detectReactiveBondChanges()`, read Dec 4, 2026):
+
+- *Topology bonds* (`m_react_bonds`), at any distance: break test (`b < rev_bo_break`, plain react `r > 2.6x`),
+  pre-break (`c < rev_tr_prebreak`) and the valence/neighbour bookkeeping (`valence_used` is a floating sum in visit order).
+- *Fading wells* (`m_rev_fading`), at any distance: re-formation at `c > rev_tr_begin` and the silent drop at
+  `b < rev_bo_break`; the drop happens at LARGE distance, so a fading well is never filtered by distance.
+- *Every other pair* matters only as a formation candidate: 1,3 pair `o > bo13_form` (0.1 -> 1.611x; guard 0.7 ->
+  1.31x), ordinary pair `o > rev_bo2_form` (form switch `order`, 1.611x) or `b > rev_bo_form` (`weight`, 2.310x),
+  plain react `r < 1.6x`; the metal guard (1.31x), the valence gate, the cooldown and the transition exclusion only
+  remove candidates. The revert thresholds (1.74x `rev_tr_begin` on the order switch, `rev_metal_revert_order`,
+  `rev_tr_revert`) act on transitions in flight and are read from the transition list, not from the pair loop; no
+  non-bonded pair becomes relevant only at a large distance.
+- Hence f = max over the formation tests of the largest r/thr that passes (`reactScanReachFactor()`, bisection on the
+  same erf switch, widened by 1 % + 0.01; default 1.638), and the list holds every pair with r < f thr_ij + skin at its
+  build geometry (cell list, O(N)). Rebuild when an atom moved more than skin/2 since the build, when f or the
+  element list changes, or when no list exists. Visited per scan: sorted union of list pairs, bonds (i < j entries
+  only, as the full loop) and fading wells, i.e. the same pairs that can act, in the same order as the double loop.
+- The full loop stays for a periodic cell (minimum image not built for the list), for the `CURCUMA_REACTSCAN` trace
+  and when the switch parameters allow no bound (k >= 0, threshold <= 0).
+- `CURCUMA_REACT_SCAN_CHECK=1`: every scan runs list and full loop from the same state, compares all outputs of the
+  loop bit for bit (next/broken lists, valence sums, counts, pre-breaks, candidates with r, 1,3 set, fading drops),
+  aborts on a difference and keeps the full loop's result; at exit one line `REACT_SCAN_CHECK scans N mismatches 0`.
+
+**(a) Bitwise MD** (csvr 10 fs, seed 42, dt 0.25 fs, `rev_dt_cap 0`, `disp_c6_fused false`, 1 thread; arms: list on,
+list off, list on + check, pre-change binary 06d6ceca; compared: trajectory md5 (every 4 steps), md5 of the
+`CURCUMA_ENERGY_TRACE` lines (energy and max gradient of every call, 16 digits), CSV without wall columns, event lines):
+
+| system | N | T (K) | time | calls | events | list vs off vs 06d6ceca | checked scans, mismatches | pairs visited |
+|---|---:|---:|---:|---:|---:|---|---|---:|
+| aaa-bglc | 117 | 1500 | 1 ps | 4001 | 787 | identical | 3950, 0 | 7.1 % |
+| aaa-bglc | 117 | 1500 | 5 ps | 20001 | 15978 | identical (no base arm) | 19898, 0 | 6.9 % |
+| pep20 | 309 | 1500 | 1 ps | 4001 | 2809 | identical | 3942, 0 | 2.8 % |
+| water216 | 648 | 800 | 1 ps | 4001 | 195 | identical | 3920, 0 | 0.56 % |
+| urea/water | 197 | 1500 | 1 ps | 4001 | 734 | identical | 3809, 0 | 2.5 % |
+| f_w30 (q = -1) | 91 | 1200 | 1 ps | 4001 | 345 | identical | 3857, 0 | 3.4 % |
+| fa2 | 12 | 2000 | 1 ps / 5 ps | 4001 / 20001 | 2 / 2 | identical | 4000 / 20000, 0 | 38 % |
+| meoh2 | 12 | 2000 | 1 ps | 4001 | 0 | identical | 4001, 0 | 37 % |
+| Pt4 + 2 H2 + O2, no wall | 10 | 2000 | 0.78 ps (torn apart, 79 A, MD abort) | 3126 | 88 | identical | 3103, 0 | 41 % |
+| Pt4, logfermi wall 4.5 A | 10 | 2000 | 1 ps | 4001 | 165 | identical (no base arm) | 3963, 0 | 57 % |
+
+  The Pt4 input is a constructed one (tetrahedron 2.7 A, 2 H2 and O2 at ~3.2 A), not
+  `reactions-doebereiner-pt4.json` (not in this checkout).
+- **Stress** (list on vs off, plus check): Pt4 with the wall and `rev_metal_form_guard false` (storm): 944 events, identical,
+  3970 scans 0 mismatches; meoh2 at 4000 K without a wall (fragments fly apart, MD abort after 2214 calls): identical,
+  2212 scans 0; urea/water 1500 K with skin 0.3 Bohr (rebuild almost every scan) and 8.0 Bohr: identical to the
+  full loop, check 3809 scans 0. Variants: `rev_form_switch weight` (f = 2.34) and `rev_bo13_guard true` with
+  `rev_bo13_valence false`, 300 fs each (urea/water resp. aaa-bglc, 1500 K): 1865 resp. 63 events, identical, 1165
+  resp. 1173 checked scans, 0 mismatches. Plain `-method gfnff` react (form factor path): Pt4 with
+  wall 1 ps (33 events), f_w30 2500 K, aaa-bglc 3000 K 300 fs, urea/water 1500 K 500 fs: identical, 0 mismatches.
+- **(b) Static**: `-sp -dump_gradient` on 40 structures (`test_cases/structures` clusters, medium, metals, pep20):
+  revgfnff react list on = off = 06d6ceca (md5 of the gradient file and of the energy trace, 40/40; 7 events at the
+  input geometries; the checked arm 40 scans, 0 mismatches); plain gfnff react and plain gfnff 40/40 = 06d6ceca.
+
+**(c) Time** (`CURCUMA_GFNFF_PHASE=1`, median ms per `GFNFF::Calculation` over calls 6-101 of a 25 fs run, 1 thread,
+two runs in parallel on a shared machine, n = 1 per cell; the old and new run follow the same trajectory):
+
+| system | N | react scan old -> new, 300 K | total old -> new, 300 K | react scan old -> new, 1500 K | total old -> new, 1500 K |
+|---|---:|---|---|---|---|
+| aaa-bglc | 117 | 0.298 -> 0.089 | 1.62 -> 1.44 | 0.306 -> 0.092 | 2.69 -> 2.45 |
+| pep20 | 309 | 1.78 -> 0.227 | 7.36 -> 5.71 | 1.77 -> 0.225 | 7.46 -> 5.83 |
+| water216 | 648 | 5.79 -> 0.305 | 24.7 -> 19.2 | 5.86 -> 0.298 | 25.0 -> 19.5 |
+| water432 | 1296 | 23.4 -> 0.571 | 72.4 -> 49.3 | 23.5 -> 0.552 | 131 -> 107 |
+
+- The remaining 0.09-0.57 ms is linear in N (bond set, settled adjacency, free valence, list union). In 25 fs at
+  1500 K only 0-4 events occur; in event-heavy runs the scan was never the bottleneck: the 1 ps wall times above
+  (list on vs off, same machine load) are 54.7 -> 53.7 s (bglc), 658 -> 650 s (pep20), 128.5 -> 127.6 s (urea/water),
+  362 -> 338 s (water216, 800 K): the rebuilds and the corner loop dominate (sections 4, 6: R4/R5).
+- At 300 K (no events) the CPU call gets 1.13x (117) to 1.47x (1296) faster; for the R1 GPU hybrid the host scan of
+  22 ms at 1296 atoms drops to ~0.6 ms (not measured on a GPU).
+
+**Not checked**: periodic cells (full loop kept, not timed); GPU runs of any kind; `-opt` with react; MD longer than
+5 ps and more than one seed per system; systems above 1296 atoms; thread counts other than 1 (the scan is serial, the
+list build too); the real Doebereiner json input; timing on an unloaded machine (n = 1, two jobs in parallel).
+The safety argument (no candidate outside the list) rests on `reactScanReachFactor()` covering every formation test
+of the loop: a new formation criterion that reaches farther must extend it; `CURCUMA_REACT_SCAN_CHECK=1` detects a miss.

@@ -396,6 +396,8 @@ PARAM(static_all, Bool, false, "Shorthand for static_charges and static_cn toget
 PARAM(react_bond_form_factor, Double, 1.6, "react: a pair becomes bonded when r < factor * covalent-radius sum (element-scaled). Must stay below react_bond_break_factor.", "Reactive", {})
 PARAM(react_bond_break_factor, Double, 2.6, "react: a bond breaks when r > factor * covalent-radius sum (element-scaled); the gap to react_bond_form_factor is the hysteresis against flicker.", "Reactive", {})
 PARAM(react_check_every, Int, 5, "react: run the O(N^2) bond scan every N energy calls; 0 = on displacement only.", "Reactive", {})
+PARAM(react_scan_neighbor_list, Bool, true, "react: the bond scan visits only the bonds, the fading wells and the pairs of a Verlet neighbour list (r < f thr + skin, f = the largest r/thr at which the formation test can pass) instead of all N^2/2 pairs; same pairs in the same order, so the result is bit-identical (stage R2, Dec 4, 2026, AI-generated, machine-tested; checked against the full loop in every scan with CURCUMA_REACT_SCAN_CHECK=1). The full loop still runs with a periodic cell, with CURCUMA_REACTSCAN tracing and when the switch parameters allow no distance bound. false = always the full O(N^2) loop.", "Reactive", {})
+PARAM(react_scan_skin_bohr, Double, 2.0, "react: skin (Bohr) of the react_scan_neighbor_list Verlet list; the list is rebuilt once an atom moved more than half of it since the last build. Speed only, no effect on results.", "Reactive", {})
 PARAM(react_check_disp_bohr, Double, 0.25, "react: also scan when an atom moved more than this (Bohr) since the last scan; 0 disables this trigger.", "Reactive", {})
 PARAM(react_refractory_scans, Int, 10, "react: a pair whose bond just broke may not re-form for this many scans, which stops form/break cycles. 0 disables.", "Reactive", {})
 PARAM(react_valence_cap, Bool, true, "react: refuse a new bond while an atom uses its valence plus one exchange slot, counting bond orders. false allows unconstrained formation.", "Reactive", {})
@@ -3704,6 +3706,25 @@ private:
      * @return true if the bond set changed
      */
     bool detectReactiveBondChanges();
+
+    // React scan neighbour list (stage R2, Claude Generated Dec 4, 2026; docs/REV_GFNFF_REACT_GPU.md section 8).
+    // Only a non-bonded, non-fading pair needs a distance bound in the scan (bonds and fading wells are visited
+    // explicitly): it can become a formation candidate only at r < f * thr_ij, f from reactScanReachFactor().
+    // The list holds every pair with r < f * thr_ij + skin at its build geometry and is rebuilt once an atom moved
+    // more than skin/2 since then, so it is a superset of the candidates at every scan; the visit order (i < j,
+    // lexicographic) is the one of the O(N^2) loop, so the scan result is bit-identical.
+    bool m_react_scan_nl = true;              ///< PARAM react_scan_neighbor_list (false = O(N^2) loop)
+    double m_react_scan_skin = 2.0;           ///< PARAM react_scan_skin_bohr
+    std::vector<std::pair<int, int>> m_react_nl_pairs; ///< sorted (i < j) candidate pairs of the last build
+    Eigen::MatrixXd m_react_nl_ref_geometry;  ///< geometry (Bohr) of the last list build
+    std::vector<int> m_react_nl_atoms;        ///< element list of the last build (a new molecule invalidates it)
+    double m_react_nl_factor = -1.0;          ///< f of the last build (< 0: no build yet / unbounded)
+    long m_react_nl_builds = 0;               ///< list builds so far (diagnostic)
+    /// Largest r / thr at which a non-bonded, non-fading pair can pass the formation test of the scan, with a safety
+    /// margin; < 0 when the switch parameters allow no bound (then the O(N^2) loop runs). Claude Generated (Dec 4, 2026).
+    double reactScanReachFactor() const;
+    /// Rebuild m_react_nl_pairs when needed; false = the list cannot be used for this scan. Claude Generated (Dec 4, 2026).
+    bool updateReactScanNeighborList(const std::vector<double>& rcov, const std::vector<double>& fat_val);
 
     /**
      * @brief React mode: regenerate ALL bonded terms, the repulsion partition, Coulomb

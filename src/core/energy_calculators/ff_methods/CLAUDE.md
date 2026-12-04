@@ -122,7 +122,7 @@ Each item was a real defect; evidence in [docs/KNOWN_ISSUES_ARCHIVE.md](../../..
 ## Reactive topology mode (`-gfnff.react`)
 
 Detail: [docs/GFNFF_REACT_TOPOLOGY.md](../../../../docs/GFNFF_REACT_TOPOLOGY.md). Not re-checked after the merge of master (Oct 2026).
-- NVT-only (dE_jump at rebuild events, logged); rebuild == fresh-init bit-identical (ctest `gfnff_react_fd_gradient`, `cli_simplemd_13/14/15`, `gfnff_react_filters`).
+- NVT-only (dE_jump at rebuild events, logged); rebuild == fresh-init bit-identical (ctest `gfnff_react_fd_gradient`, `cli_simplemd_13/14/15`, `gfnff_react_filters`). 🤖⚙️ Scan on a Verlet list (stage R2, `react_scan_neighbor_list` true, `react_scan_skin_bohr` 2.0): bonds, fading wells and list pairs in the old order = bitwise; `CURCUMA_REACT_SCAN_CHECK=1` compares with the full loop per scan; full loop with a cell; trap: a new formation test must extend `reactScanReachFactor()` ([docs](../../../../docs/REV_GFNFF_REACT_GPU.md) section 8).
 - Public topology/event API on `GFNFF`: `reactiveBonds()`, `reactiveBondOrders()`, `reactiveRebuildCount()`, `consumeReactEvents()`; reached through `ComputationalMethod::gfnffInstance()` (a vtable hook, because the GPU method lives in a dlopen plugin).
 - The react set owns the bond list even when empty (no silent geometric re-detection); refractory blocks N scans; exchange resolution decrements sigma counts and skips same-scan formations. `rattle` is refused with react (constraints are frozen at initialisation).
 
