@@ -39,12 +39,16 @@ Notes
 
 ## Lesart
 
-- Groesstes Verhaeltnis NEU/ALT in der Runde: GFN2 `-sp` Caffein 1,027 (1,357 s gegen 1,394 s, n = 12). Nachmessung am selben Tag
-  (abwechselnd, Reihenfolge je Paar getauscht, n = 15 je Seite): ALT 1,354 s, NEU 1,343 s, Verhaeltnis 0,991; ein Lauf mit vertauschten Plugins
-  (n = 6): alt/alt 1,344, neu/neu 1,335, altes Binary + neues Plugin 1,344, neues Binary + altes Plugin 1,358 s. Der Zuschlag von 0,04 s ist
-  damit nicht reproduziert, seine Ursache nicht gefunden (die Runde lief mit anderem Maschinenzustand). Der Wandzeit von 1,35 s gehoeren etwa 0,95 s dem
-  ersten `hipGetDeviceCount` (HIP-Laufzeit-Start, rocprofv3 `--hip-trace`, n = 3 je Seite: 948 bis 992 ms auf beiden Seiten); ohne ihn 365 bis 377 ms (NEU) gegen 374 bis 377 ms (ALT).
-  Der Start ist zweimodal: gelegentlich (3 von 36 Laeufen, auch ALT) dauert er 6 ms und der Lauf 0,36 bis 0,76 s. NEU startet 1826 statt 3823 Kernel (SCF-Teil).
+- Groesstes Verhaeltnis NEU/ALT in der Runde: GFN2 `-sp` Caffein 1,027 (ALT 1,357 s, NEU 1,394 s, n = 12). Eine volle Wiederholung der Runde
+  (gleiche Workloads, Reihenfolge, Alternation) gab wieder 1,027 (ALT 1,357, NEU 1,394 s, n = 12), alle anderen 16 Verhaeltnisse
+  wichen um hoechstens 0,007 ab. Ursache: Platzierung auf den CPU-Kernen, nicht der Code. Dieselben Binaries
+  (n = 10 je Seite, abwechselnd, `taskset`): Kern 3 ALT 1,349 s, NEU 1,342 s (0,995); Kern 9 ALT 1,406 s, NEU 1,397 s (0,993). Ohne
+  Festlegung je nach Kern 1,33 bis 1,42 s fuer beide Binaries (5 Kerne, n = 4 je Seite), bei strikter Alternation mit gleicher Startreihenfolge
+  landete NEU in der Runde jeweils auf dem langsameren Muster (ungeklaert, warum). Ohne Festlegung und mit getauschter
+  Startreihenfolge: ALT 1,356 / NEU 1,390 s, mit der anderen Reihenfolge ALT 1,354 / NEU 1,342 s (n = 12). Mit getauschten Plugins (n = 6) kein Unterschied.
+  Caffein-Laufzeiten sind also auf etwa 0,05 s nur mit festem Kern vergleichbar. Etwa 0,95 s der 1,35 s gehoeren dem ersten `hipGetDeviceCount`
+  (HIP-Laufzeit-Start, rocprofv3, n = 3 je Seite: 948 bis 992 ms auf beiden Seiten); ohne ihn 365 bis 377 ms (NEU) gegen 374 bis 377 ms (ALT).
+  Der Start ist zweimodal: gelegentlich (4 von etwa 60 Laeufen, auch ALT) dauert er 6 ms und der Lauf 0,36 bis 0,76 s (Ursache unbekannt).
 - GFN-FF `-sp` und MD: NEU/ALT 0,99 bis 1,005, ausser peo201-chain MD (0,93 bis 0,97, n = 3). MD-Schrittzeit aus (2000 - 200 Schritte)/1800: pep20 2,80 gegen 2,82 ms, peo201-chain 5,03 gegen 4,64 ms.
 - Die grossen xTB-Gewinne (water500 GFN2 0,35, GFN1 0,45) kommen aus den geaenderten Voreinstellungen des Zweigs (dsyrk-Dichte, FP64-Pseudo, FP32-Umschaltpunkt, auto-Sparse), nicht aus Ozaki; Ozaki (`-xtb.rocm_ozaki_slices 9`) bringt gegenueber NEU-Standard weitere 0,77 (GFN2) und 0,70 (GFN1).
 - Zahlen sind NICHT bitgleich zu ALT auf dem xTB-Pfad: Energien 1e-11 bis 4e-10 Eh, Gradienten bis 1,9e-5 Eh/A (GFN2 urea197, max |g| 0,31), 5-Schritt-`-opt` nach Schritt 5 um 1e-6 Eh. GFN-FF-Gradienten stimmen auf 2,6e-14 ueberein. Innerhalb einer Seite sind die md5 gleich.
