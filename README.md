@@ -28,24 +28,45 @@ them in research. The labels used in this README and in the developer documentat
 
 | Method | Kind | Use | What it was compared with |
 |---|---|---|---|
-| `gfnff` | GFN-FF force field, native | **default of every capability**; fast (milliseconds per gradient) | pprcht/gfnff (the port source), every structure of MOR41 and GMTKN55: max 0.07 kcal/mol; S30L-CI: max 0.58, caused by one deliberate difference in the triple-bond torsion (0.05 with `-gfnff.storsion_reference_loop_bug true`). Against xtb it differs where xtb and the port source differ. The pprcht numbers hold with `-gfnff.inversion_sort_xtb false`: since Nov 24, 2026 the inversion term sorts the neighbours as xtb does (pprcht's sort is a translation bug), which changes 332 of 2462 GMTKN55 structures by up to 9.9 kcal/mol. Atom-order dependence: [docs/GFNFF_ORDER_DEPENDENCE.md](docs/GFNFF_ORDER_DEPENDENCE.md). |
-| `gfn2` | GFN2-xTB, native | the accurate choice, about 100x slower than `gfnff` | tblite and xtb 6.7.1: 11 of 12 reference molecules within 1e-8 Eh, GMTKN55 within 0.017 kcal/mol |
-| `gfn1` | GFN1-xTB, native | as `gfn2` | tblite: 14 of 16 reference molecules within 1e-8 Eh; GMTKN55 max 0.011 kcal/mol |
+| `gfnff` | GFN-FF force field, native | **default of every capability**; fast (milliseconds per gradient) | pprcht/gfnff (the port source) and xtb 6.7.1, see the test sets below |
+| `gfn2` | GFN2-xTB, native | the accurate choice, about 100x slower than `gfnff` | tblite and xtb 6.7.1; 15 of 16 small reference molecules within 1e-8 Eh of tblite |
+| `gfn1` | GFN1-xTB, native | as `gfn2` | tblite and xtb 6.7.1; 14 of 16 small reference molecules within 1e-8 Eh of tblite |
 | `pm3`, `am1`, `mndo`, `pm6` | NDDO, native | semi-empirical | PM3/AM1/MNDO: 21 of 21 tests against Ulysses |
 | `eht`, `uff`, `qmdff` | Hückel, force fields | | machine-tested only |
 | `xtb-*`, `tblite-*`, `ugfn2`, `ipea1` | external backends | need `USE_XTB`, `USE_TBLITE`, `USE_ULYSSES` | production-quality interfaces |
 
+**Test sets.** Largest deviation from the reference program, in kcal/mol (total energies; S30L: association energies).
+
+| Set | GFN1 / GFN2 | GFN-FF, reference mode, against pprcht/gfnff | GFN-FF, reference mode, against xtb |
+|---|---|---|---|
+| MOR41 (95 structures, metal organic reactions) | tblite: below 1e-6 Eh | 0.061 (default settings) | 178.3 (default settings; pprcht/gfnff differs from xtb likewise) |
+| GMTKN55 (about 2460 structures) | xtb: 0.011 / 0.017 | 0.044 | 84.5 |
+| S30L (30 host-guest complexes) | not compared | 0.43 | 5.4 |
+
+Where xtb and pprcht/gfnff differ from each other, curcuma follows pprcht/gfnff. The GFN-FF defaults deviate from both on purpose, see below.
+
 Use `gfnff` to explore and `gfn2` to decide. Details per method and per data set:
 [docs/GFNFF_STATUS.md](docs/GFNFF_STATUS.md), [docs/SQM_VALIDATION.md](docs/SQM_VALIDATION.md),
-[docs/GMTKN55_VALIDATION.md](docs/GMTKN55_VALIDATION.md), [docs/MOR41_VALIDATION.md](docs/MOR41_VALIDATION.md).
-The figures above are from September 2026 and are not updated automatically; the scripts in `scripts/`
-re-measure them.
+[docs/GFNFF_THREEWAY_GMTKN55.md](docs/GFNFF_THREEWAY_GMTKN55.md), [docs/GFNFF_THREEWAY_MOR41.md](docs/GFNFF_THREEWAY_MOR41.md),
+[docs/GFNFF_THREEWAY_S30L.md](docs/GFNFF_THREEWAY_S30L.md).
+The figures are not updated automatically; the scripts in `scripts/` re-measure them.
+
+**Where GFN-FF deviates from xtb and pprcht/gfnff by default.**
+
+| Rule | curcuma default | Switch to the reference behaviour |
+|---|---|---|
+| Net charge of a charged system of several fragments (CPU) | chosen by chemistry, independent of the atom order; changes S30L association energies of charged complexes by up to 187 kcal/mol against xtb ([docs/FRAG_CHARGE_MODEL.md](docs/FRAG_CHARGE_MODEL.md)) | `-gfnff.frag_charge_model reference` |
+| Two-coordinate N-H nitrogen with an angle above 160 degrees | not turned into an sp centre by the angle alone | `-gfnff.nh_linear_fix false` |
+| Triple-bond torsions | all are summed | `-gfnff.storsion_reference_loop_bug true` |
+| Neighbour sort of the inversion term (differs from pprcht/gfnff only) | as in xtb ([docs/GFNFF_ORDER_DEPENDENCE.md](docs/GFNFF_ORDER_DEPENDENCE.md)) | `-gfnff.inversion_sort_xtb false` |
+
+In the test set table, "reference mode" means `-gfnff.frag_charge_model reference -gfnff.inversion_sort_xtb false`.
 
 **Limits you should know.**
 - GFN-FF is a force field. On the 41 MOR41 reactions it is 60 to 70 kcal/mol away from DLPNO-CCSD(T) in mean absolute deviation (GFN2: about 12). Port fidelity to the reference is high; the reference itself is not accurate for reaction energies of metal complexes.
 - GFN-FF periodic boundary conditions (orthorhombic cell from a `unitcell a b c 90 90 90` comment line, CPU; `-gpu cuda` only as an opt-in hybrid with `-gfnff.gpu_periodic true`, which also computes the virial for pressure and barostats) with Ewald electrostatics, pressure and Berendsen/C-rescale barostats (`-barostat`): 🤖 AI-implemented, machine-tested only, not human-tested; see [docs/WP-PERIODIC-NONBONDED.md](docs/WP-PERIODIC-NONBONDED.md) and [docs/NPT.md](docs/NPT.md). Native `gfn1`/`gfn2` with a unit cell give the periodic Gamma-point energy and gradient (image sums, Ewald Coulomb and multipoles; atomic virial, `-compute_pressure` and `-barostat` MD; 🤖 AI-implemented, machine-tested on a water dimer and water lattices only: gfn1 agrees with tblite, gfn2 deliberately deviates from tblite 0.4.0's alpha-dependent multipole Ewald; `-gpu cuda` runs the SCF eigensolve on the device with host-built periodic matrices, ROCm/Vulkan fall back to the CPU); see [docs/WP-PERIODIC-XTB.md](docs/WP-PERIODIC-XTB.md). Other methods ignore a unit cell.
 - Open-shell systems work for `gfn1`/`gfn2` (`-spin N`, N = number of unpaired electrons). `-spin N` alone fills one orbital set with two Fermi fillings; `-xtb.spin_polarization true` adds the tblite spin polarisation (two Fock matrices, CPU and Broyden only, AI-implemented, machine-tested): [docs/SPIN_POLARISATION.md](docs/SPIN_POLARISATION.md).
-- GPU backends (`-gpu cuda|rocm|vulkan`) are optional and off by default. CUDA has been run on an NVIDIA H200, RTX 5090, RTX 5080, RTX A4500 and GTX 1660; ROCm on a Radeon 890M (gfx1150) only, so the ROCm plugin build is unverified on other setups; Vulkan is opt-in and brings no speed-up. A GPU run that falls back to the CPU says so after the run (`-gpu_strict true` stops instead).
+- GPU backends (`-gpu cuda|rocm|vulkan`) are optional and off by default. CUDA has been run on an NVIDIA H200, RTX 5090, RTX 5080, RTX A4500 and GTX 1660; ROCm on a Radeon 890M (gfx1150) and a Radeon RX 9060 XT (gfx1200); Vulkan is opt-in and brings no speed-up. A GPU run that falls back to the CPU says so after the run (`-gpu_strict true` stops instead).
 - Results of the native methods can differ in the last digits from tblite/xtb in documented places (`-xtb.sto6g_legacy_4sp`, `-xtb.d4_atm_cutoff 40.0` reproduce xtb's choices).
 - Molecular dynamics times recorded with versions before the fix of 2026-09 (`ef462fcf`) run 1.9516 times too long; multiply them by that factor.
 - GFN-FF writes its perceived topology to `<basename>.topo.json` next to the input and reads it again. Delete the file after changing the geometry file in a way that alters bonding.
@@ -59,15 +80,13 @@ RMSD with atom reordering `-rmsd`, docking `-dock`, interaction energies `-inter
 ## Download and requirements
 
 Prebuilt binaries are on the [Releases page](https://github.com/conradhuebler/curcuma/releases): Linux x86_64 AppImages
-for AVX2 and AVX512 CPUs and a Windows x86_64 archive. GPU support (CUDA, ROCm) is a separate plugin download of the same CPU level
-that is unpacked next to the AppImage; plugins are part of manually started runs only. Every release is marked as a
-pre-release and is built by the CI from one commit; the releases named `Curcuma CI (feature/...)` are builds of development
-branches. File names, plugin setup and requirements: [docs/RELEASE_BINARIES.md](docs/RELEASE_BINARIES.md).
+for AVX2 and AVX512 CPUs and a Windows x86_64 archive. Every release is marked as a pre-release and is built by the CI
+from one commit; the releases named `Curcuma CI (feature/...)` are builds of development branches.
 
 **GPU plugins (CUDA, ROCm).** The AppImages and the executable archives run on the CPU only. The GPU code is in two
 separate archives per CPU level, `curcuma-<v>-plugin-cuda-<level>.tar.gz` (about 1.1 GB) and
 `curcuma-<v>-plugin-rocm-<level>.tar.gz` (about 1.0 GB). They are built only by a manually started CI run
-(Actions > AutomaticBuild > Run workflow), so a normal release may contain none; a plugin release is marked by these files.
+(Actions > AutomaticBuild > Run workflow), so a release may contain none.
 
 1. Pick `<level>`: `avx512` if `grep -c avx512f /proc/cpuinfo` is above 0, otherwise `avx2`. AppImage and plugin must have the same level; a plugin of the other level is refused with a warning and the run continues on the CPU.
 2. Unpack the plugin archive next to the AppImage: `tar -xzf curcuma-<v>-plugin-cuda-<level>.tar.gz --strip-components=1`.
@@ -146,7 +165,7 @@ curcuma -rmsd a.xyz b.xyz                   # RMSD (reorders atoms if needed)
 curcuma -confsearch mol.xyz -md_method gfnff -opt_method gfn2
 ```
 
-ConfSearch options added in 2026 (convergence presets, ConfGen, diverse seeding, per-cycle output, polar-H release pass, Rg flooding, route move) are described in [docs/USAGE_TOOLS.md](docs/USAGE_TOOLS.md#confsearch-additions-jul-sep-2026).
+Further ConfSearch options (convergence presets, ConfGen, diverse seeding, per-cycle output, polar-H release pass, Rg flooding, route move) are described in [docs/USAGE_TOOLS.md](docs/USAGE_TOOLS.md#confsearch-additions-jul-sep-2026).
 **Container walls**: `-md.wall_potential harmonic|logfermi|pbc`. The first two push an
 escaping atom back and do work on it; the harmonic force constant is `wall_temp * kB`, far
 too soft at its 298 K default to hold a hot gas. `pbc` exerts no force and instead moves a
@@ -178,11 +197,10 @@ Diagnostic GFN-FF switches: `-gfnff.hb_scale s` multiplies the hydrogen-bond ter
 `-gfnff.dispersion_scale` and `-gfnff.coulomb_scale` the repulsion, D4 dispersion and electrostatic terms (default 1.0 = the
 reference; CPU only), [docs/REV_GFNFF_TODO.md](docs/REV_GFNFF_TODO.md) #19.
 Periodic GFN-FF pressure (`-md -compute_pressure true`, barostats): `-gfnff.pressure_lrc` (default true) adds the
-long-range correction of the D4 pairs crossing the evaluation radius, `-gfnff.pressure_hb_crossing` (default true,
-Nov 23, 2026: the reported pressure of water about 31 bar lower than before) the crossing term of the HB/XB search
-radii; `false` restores the earlier pressure, [docs/NPT.md](docs/NPT.md).
+long-range correction of the D4 pairs crossing the evaluation radius, `-gfnff.pressure_hb_crossing` (default true)
+the crossing term of the HB/XB search radii, [docs/NPT.md](docs/NPT.md).
 `-export-config <module>` prints a module's defaults as JSON to the standard output (the program banner
-precedes the JSON in the build checked on 2026-10-01, so remove the lines before the first `{` when saving it).
+may precede the JSON; remove the lines before the first `{` when saving it).
 
 A complete run, with the resolved parameters, can be captured and replayed
 ([docs/CLI_ROUND_TRIP.md](docs/CLI_ROUND_TRIP.md)):
@@ -216,8 +234,7 @@ GFN-FF (1.8x to 2.8x against r2SCAN-3c), conformer minima also from unseen basin
 well as GFN-FF (n=1 per molecule) and samples at the GFN2 energy level. Not shown: that the lowest conformer is found more reliably,
 that a pre-optimisation before GFN2 beats a GFN-FF pre-optimisation, that MD torsion populations are closer to GFN2, or that the
 model energy at its own optimum can be trusted. Not tested: reactions or topology changes, charged and open-shell systems, other
-molecules, transfer between molecules. Cost 10 to 20 times GFN-FF per step (3 to 5 per cent of a GFN2 step; two molecules, measured under load). Results made with the internal labelling before the
-gradient-unit and base-energy repairs (bc7742e6, 373b1c13, 43786e04) are void. The fit also writes an energy-only model
+molecules, transfer between molecules. Cost 10 to 20 times GFN-FF per step (3 to 5 per cent of a GFN2 step; two molecules, measured under load). The fit also writes an energy-only model
 (`.deltaml.energy.json`, for `-sp` energies, not for `-opt`/`-md`).
 
 ```sh
@@ -239,8 +256,7 @@ solvation ([docs/SOLVATION.md](docs/SOLVATION.md)), temperature ramps
 ([docs/MD_LARGE_SYSTEMS.md](docs/MD_LARGE_SYSTEMS.md)), the per-step MD CSV file ([docs/MD_CSV_OUTPUT.md](docs/MD_CSV_OUTPUT.md)), PLUMED ([docs/PLUMED_HELP.md](docs/PLUMED_HELP.md)),
 reactive GFN-FF MD ([docs/GFNFF_REACT_TOPOLOGY.md](docs/GFNFF_REACT_TOPOLOGY.md), experimental), NEB-MD free-energy
 barriers and rates (`-nebmd.pipeline`, [docs/NEB_MD.md](docs/NEB_MD.md), AI-generated, machine-tested, validated on ethane only), benchmark
-sets ([docs/TESTSET_RETRIEVAL.md](docs/TESTSET_RETRIEVAL.md)). Method status paragraphs that used to stand in
-this README are in [docs/README_METHOD_NOTES_2026.md](docs/README_METHOD_NOTES_2026.md).
+sets ([docs/TESTSET_RETRIEVAL.md](docs/TESTSET_RETRIEVAL.md)).
 
 ## For developers
 
@@ -275,6 +291,6 @@ Curcuma prints the references for the methods used in a run and writes them to `
 
 ## Funding
 
-The development of curcuma is funded by 2026 Stiftung Innovation in der Hochschullehre.
+The development of curcuma is funded by the Stiftung Innovation in der Hochschullehre.
 
 ![STIL Logo](https://github.com/conradhuebler/curcuma/raw/master/STIL_Funding.jpg)
