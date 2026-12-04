@@ -169,3 +169,7 @@ one process (ConfSearch workers) add up.
 - Not implemented: the term on the GPU; a short-range H-H/O-H repulsion wall (lever (b) of the diagnosis) is a separate
   question - with the regularisation no collapse remained in 50 charged runs, so lever (b) was not needed here
   (n = 50, upper CI 0.071).
+
+## Preset (operator decision, Dec 5, 2026)
+
+The revgfnff preset sets `eeq_phase2_reg true` together with `-gfnff.topology_mode react` (an explicit flag wins; the PARAM default stays false). Basis: charged react clusters collapsed in 6 of 50 runs without and 0 of 50 with the switch (Fisher p = 0.027); neutral systems 55 of 60 run pairs bitwise equal; static GMTKN55 changes only at two structures outside the rule sets. Not in the preset outside react because the term has no device path: on the GPU it takes the counted CPU fallback (react already does). With `-gfnff.rev_gpu_react` the term forces the counted fallback as well, so set `-gfnff.eeq_phase2_reg false` there until a device implementation exists.

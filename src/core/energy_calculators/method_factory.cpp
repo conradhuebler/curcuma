@@ -610,6 +610,12 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
             // 100x (Pt4, n = 8). `rev_window_c2` is NOT part of the preset (it changes the window of every pair).
             if (!cfgHas("rev_metal_form_guard"))
                 gfnff_config["rev_metal_form_guard"] = true;
+            // Claude Generated (Dec 5, 2026, operator decision, docs/REV_GFNFF_EEQ_PHASE2_REG.md): `eeq_phase2_reg` smooths the
+            // Phase-2 EEQ at a short contact (pole at H...H ~0.6 A); charged react clusters collapsed in 6/50 runs without and
+            // 0/50 with it (Fisher p = 0.027); it acts only where two atoms of unlike charge come closer than the floor.
+            // Only with react: on the GPU the term has no device path and takes the counted CPU fallback (react already does).
+            if (!cfgHas("eeq_phase2_reg"))
+                gfnff_config["eeq_phase2_reg"] = true;
         }
         // Claude Generated (Dec 1, 2026, operator decision, docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md section 0/5):
         // preset bundle B1s = the state above (B0, commit 7160a2e3) + WELL + K2 + PT + SOFT. Every flag is set only when
