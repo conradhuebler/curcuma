@@ -491,6 +491,89 @@ std::unique_ptr<qmint::QMGpuRI> createQmRIv2(const std::string& backend, const q
     return std::unique_ptr<qmint::QMGpuRI>(static_cast<qmint::QMGpuRI*>(p));
 }
 
+// Claude Generated (Dec 2026, QM_PERIODIC GPU): reciprocal-space part of the periodic gradient.
+std::unique_ptr<qmpbc::QMGpuPbcRecip> createQmPbcRecip(const std::string& backend, const qmpbc::GpuPbcRecipSetup& setup, int device,
+                                                       std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmpbc::GpuPbcRecipSetup*, int, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_pbc_recip");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_pbc_recip";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&setup, (int)sizeof(qmpbc::GpuPbcRecipSetup), device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmpbc::QMGpuPbcRecip>(static_cast<qmpbc::QMGpuPbcRecip*>(p));
+}
+
+// Claude Generated (Dec 2026, QM_PERIODIC GPU): factorised periodic SCF exchange.
+std::unique_ptr<qmpbc::QMGpuPbcExchange> createQmPbcExchange(const std::string& backend, const qmpbc::GpuPbcExchangeSetup& setup,
+                                                             int device, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmpbc::GpuPbcExchangeSetup*, int, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_pbc_exchange");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_pbc_exchange";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&setup, (int)sizeof(qmpbc::GpuPbcExchangeSetup), device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmpbc::QMGpuPbcExchange>(static_cast<qmpbc::QMGpuPbcExchange*>(p));
+}
+
+// Claude Generated (Dec 2026, QM_PERIODIC GPU): batch fit of the packed periodic setup.
+std::unique_ptr<qmpbc::QMGpuPbcFit> createQmPbcFit(const std::string& backend, const qmpbc::GpuPbcFitSetup& setup, int device,
+                                                   std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmpbc::GpuPbcFitSetup*, int, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_pbc_fit");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_pbc_fit";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&setup, (int)sizeof(qmpbc::GpuPbcFitSetup), device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmpbc::QMGpuPbcFit>(static_cast<qmpbc::QMGpuPbcFit*>(p));
+}
+
+// Claude Generated (Dec 2026, QM_PERIODIC GPU): densities of the factorised periodic gradient.
+bool qmPbcDensities(const std::string& backend, const qmpbc::GpuPbcDensityJob& job, int device, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return false;
+    }
+    using fn_t = int (*)(const qmpbc::GpuPbcDensityJob*, int, int, char*, int);
+    fn_t fn = resolveSymbol<fn_t>(handle, "curcuma_" + backend + "_qm_pbc_densities");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_qm_pbc_densities";
+        return false;
+    }
+    char buf[512] = { 0 };
+    const int ok = fn(&job, (int)sizeof(qmpbc::GpuPbcDensityJob), device, buf, (int)sizeof buf);
+    if (!ok) why = buf;
+    return ok != 0;
+}
+
 // Claude Generated (Oct 2026, WP10 scaling): RI-JK metric solve T := L^-1 T on the device.
 bool qmRiLowerSolve(const std::string& backend, double* T, int N, long ncol, const double* L, int device, int host_threads,
                     bool& touched, std::string& why, int emulation)

@@ -56,6 +56,7 @@ class SeminumericalExchange;  // qm_cosx.h (COSX, Nov 2026)
 }
 namespace qmpbc {
 struct System;  // qm_periodic.h (Gamma-point periodic RHF, Nov 2026)
+struct Options;  // qm_periodic.h (QM_PERIODIC GPU: setPeriodicGpuOptions)
 struct PeriodicGridInfo;
 }
 namespace qmint {
@@ -409,6 +410,13 @@ BEGIN_PARAMETER_DEFINITION(qm)
           "Periodic", {})
     PARAM(pbc_virial_step, Double, 1.0e-4,
           "Periodic cell: relative strain step of the semi-numerical virial (central difference; error ~ step^2).",
+          "Periodic", {})
+    // QM_PERIODIC GPU (Claude Generated, Dec 2026): device offload of the periodic path with -gpu cuda
+    PARAM(gpu_pbc_emulation, String, "auto",
+          "Periodic cell with -gpu cuda (Claude Generated, Dec 2026; AI-generated, machine-tested on one RTX 5090 only; docs/QM_PERIODIC_2026-11.md section GPU): arithmetic of the device GEMMs of the periodic path. off = native FP64 | on = cuBLAS FP64 fixed-point emulation on the integer tensor cores (FP64 accuracy, not bitwise) | auto (default) = on when the device has a low FP64 rate (FP32:FP64 > 4) and compute capability >= 12. The kernels (Fourier transforms, phases) are FP64 in every mode.",
+          "Periodic", {})
+    PARAM(gpu_pbc_real_share, Double, 0.4,
+          "Periodic cell with -gpu cuda (Claude Generated, Dec 2026; docs/QM_PERIODIC_2026-11.md section GPU): share (0..1) of the real-space 3-centre derivatives of the gradient computed on the device while the CPU threads compute the rest. The device FP64 kernel was about as fast as 16 CPU threads on one RTX 5090 but also runs the reciprocal part, so 0.4 (default; 0.3 and 0.5 measured, 0.4 interpolated) balances the two on the 3x3x3 methane cell; 0 = all on the CPU, 1 = all on the device. The assignment of home shells is fixed by a cost estimate, not by timing, so the result is reproducible; it does change the last bits of the gradient.",
           "Periodic", {})
     PARAM(pbc_precision, Double, 1.0e-14,
           "Periodic cell: cutoff of every lattice and reciprocal sum (Gaussian factors below it are dropped). 1e-14 changes the energy by < 1e-11 Eh against 1e-16 on the tested cells.",
@@ -862,6 +870,8 @@ private:
     bool m_pbc_packed = false;                   ///< T1: the current periodic system is packed
     double m_pbc_virial_step = 1.0e-4;           ///< -qm.pbc_virial_step
     double m_pbc_k_screen = 0.0;                 ///< -qm.pbc_k_screen (S1, 0 = off)
+    std::string m_gpu_pbc_emulation = "auto";    ///< -qm.gpu_pbc_emulation off|on|auto (QM_PERIODIC GPU, Dec 2026)
+    double m_gpu_pbc_real_share = 0.4;           ///< -qm.gpu_pbc_real_share (QM_PERIODIC GPU, Dec 2026)
     bool m_pbc_want_virial = false;              ///< V1: requested by EnergyCalculator::setWantVirial (pressure, barostat)
     bool m_pbc_virial_valid = false;
     Eigen::Matrix3d m_pbc_virial = Eigen::Matrix3d::Zero();
@@ -879,6 +889,7 @@ private:
     void periodicBuildJK(const Matrix& P, Matrix& J, Matrix& K) const;
     double periodicNuclearRepulsion() const;                           ///< Ewald E_nn of the cell
     void periodicGradient();                                           ///< m_gradient (Eh/Bohr) of the periodic RHF
+    void setPeriodicGpuOptions(qmpbc::Options& opt) const;           ///< QM_PERIODIC GPU: device backend of the periodic path (-gpu cuda)
     bool periodicGrid(qmgrid::MolecularGrid& grid, std::string& why) const;          ///< K1 periodic DFT grid
     qmgrid::AOEvaluator periodicAOEvaluator() const;                                  ///< K1 Bloch AO values
     bool periodicGridWeightGradient(const Vector& edens, Matrix& g, std::string& why) const;  ///< K2

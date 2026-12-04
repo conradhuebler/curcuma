@@ -1,6 +1,6 @@
 # CLAUDE.md - qm_methods/cuda (CUDA plugin sources)
 
-Rules of the CUDA backend of native gfn1/gfn2 with a periodic cell and of its SCF seams (moved verbatim from `../CLAUDE.md` in Nov 2026 for its line budget). The native-QM device rules (`qm_gpu_*.cu`) and the shared xTB rules stay in `../CLAUDE.md`. All of it is 🤖 AI-generated, ⚙️ machine-tested on the named devices only.
+Rules of the CUDA backend of native gfn1/gfn2 with a periodic cell and of its SCF seams (moved verbatim from `../CLAUDE.md` in Nov 2026 for its line budget). The native-QM device rules (`qm_gpu_*.cu`) and the shared xTB rules stay in `../CLAUDE.md`, except periodic native HF/DFT (`qm_gpu_pbc.cu`, last bullet; `../CLAUDE.md` is at its line budget). All of it is 🤖 AI-generated, ⚙️ machine-tested on the named devices only.
 
 ## Invariants and traps
 
@@ -13,3 +13,4 @@ Rules of the CUDA backend of native gfn1/gfn2 with a periodic cell and of its SC
 - Periodic cell on CUDA (R2-R5): GFN2 and GFN1 (R5, `periodicGammaResident`) SCF fully device-resident with a cell (`beginPotentialPeriodic`: resident periodic gamma/multipole matrices, periodic D4 gather; cell-free resident loop with the complement density; matrices without host copy; gradient potentials by `downloadConvergedPotentials`); closed shell + neutral only, else host-driven loop; tokens `devpot`, `resloop`, `mpdl`, `potdl`.
 - The CUDA FP32 switch point (`setFp32ThresholdDevice`, 2e-5) applies only on the device-resident loop; a host SCF, including the CPU fallback of `-gpu cuda`, keeps `scf_fp32_threshold` (1e-3) (GPU_PERIODIC_GAPS A18).
 - The device copy of M (resident CUDA loop, `XtbGpuContext::broydenSetPreconditioner`) uses the device packing of the SCC vector (moments atom-major, the host `packSCC` is component-major); `xtb_native.cpp` remaps the indices before the upload. Without M the device Broyden runs its unchanged kernels (AI-generated, machine-tested).
+- Periodic native HF/DFT on CUDA (Dec 2026, `qm_gpu_pbc.cu`, seam `../qm_gpu_pbc_backend.h`, ABI 32): setup batch fit, factorised J/K (`-qm.pbc_k_screen > 0`), gradient reciprocal part, densities and a fixed share of the real-space 3c' (`real3c` = `distDistContract`, `-qm.gpu_pbc_real_share`); the CPU loops of `buildGradient` stay separate (a shared loop changed CPU bits), change kernel and CPU twin together; ctest `qm_periodic_gpu_*` ([doc](../../../../../docs/QM_PERIODIC_2026-11.md) section GPU; RTX 5090 only).

@@ -1221,6 +1221,8 @@ if(USE_CUDA)
         src/core/energy_calculators/qm_methods/cuda/qm_gpu_xc.cu
         # Claude Generated (Nov 2026): ECP matrix and ECP gradient on the device (kernels of qm_ecp_kernels.h)
         src/core/energy_calculators/qm_methods/cuda/qm_gpu_ecp.cu
+        # Claude Generated (Dec 2026, QM_PERIODIC GPU): reciprocal-space part of the periodic native QM gradient
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_pbc.cu
     )
     set_property(SOURCE ${CUDA_SOURCES} PROPERTY LANGUAGE CUDA)
     set_property(SOURCE ${CUDA_SOURCES} PROPERTY CUDA_SEPARABLE_COMPILATION ON)
