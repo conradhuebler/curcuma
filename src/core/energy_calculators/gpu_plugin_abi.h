@@ -81,10 +81,11 @@
 // 31 = Nov 30, 2026, merge of origin/devel/methods: ROCm 29 (periodicStageOnDevice) together with the local 29/30
 //      (XTB and D4Evaluator members); a plugin of either 29 or of 30 does not match this core.
 // 32 = Dec 3, 2026, wavefunction / SCF state file (XTB gained m_wf_* members).
+// 33 = Dec 4, 2026, SCF state file on CUDA (GpuScfBackend::supportsScfState, residentGetState, residentSetMixer).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 32
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 33
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

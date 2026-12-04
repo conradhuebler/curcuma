@@ -324,7 +324,7 @@ Stand.
 - **Nicht verifiziert nach dem Debt-Branch** (2026-11-14): Builds mit `USE_TBLITE`, `USE_D3`, `USE_GFNFF`, `USE_XTB`, `USE_ULYSSES`, CUDA, ROCm, Vulkan; gfn1/gfn2-Regression (MOR41 nur `uff` und `gfnff`); `ctest` mit `-DCURCUMA_UNICODE_OUTPUT=ON`; Casino hat keinen Test.
 
 - **NEB-MD nach PR #16** (2026-11-14): Nicht geprüft: PLUMED-Korrektur (Vorzeichen, `kB*T`) im Build, GPU, ROCm; NEB-MD nur auf Ethan mit GFN-FF validiert; `nebmd.cpp` hat Funktionen bis 465 Zeilen und `CoutSuppress` (tauscht `std::cout.rdbuf`).
-- **Wellenfunktions-Datei, Rest** (docs/WAVEFUNCTION_IO.md): GPU (CUDA, ROCm), Molden/wfn-Export mit Prüfung C^T S C, ctest, NDDO/EHT,
+- **Wellenfunktions-Datei, Rest** (docs/WAVEFUNCTION_IO.md): ROCm, Molden/wfn-Export mit Prüfung C^T S C, ctest, NDDO/EHT,
   Beta-Orbitale, Einlesen in qurcuma, Schutz gegen gleichzeitiges Schreiben (Batch, Hessian).
 
 ## 6. Entscheidungen und Fragen

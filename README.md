@@ -232,7 +232,7 @@ AI-generated, machine-tested; human production testing pending. Start with [docs
 ### More
 
 [docs/](docs/) holds one document per feature: the SCF modes ([docs/SCF_MODES.md](docs/SCF_MODES.md)),
-spin polarisation of native GFN1/GFN2 ([docs/SPIN_POLARISATION.md](docs/SPIN_POLARISATION.md)), saving and restarting the native GFN1/GFN2 SCF state (`-wf_save`, `-wf_restart`, CPU, machine-tested only, [docs/WAVEFUNCTION_IO.md](docs/WAVEFUNCTION_IO.md)), the opt-in GFN1/GFN2 SCF preconditioner `-scf_precond frag`, with segmentation of large molecules ([docs/SCF_PRECOND.md](docs/SCF_PRECOND.md), experimental),
+spin polarisation of native GFN1/GFN2 ([docs/SPIN_POLARISATION.md](docs/SPIN_POLARISATION.md)), saving and restarting the native GFN1/GFN2 SCF state (`-wf_save`, `-wf_restart`, CPU and CUDA, machine-tested only, [docs/WAVEFUNCTION_IO.md](docs/WAVEFUNCTION_IO.md)), the opt-in GFN1/GFN2 SCF preconditioner `-scf_precond frag`, with segmentation of large molecules ([docs/SCF_PRECOND.md](docs/SCF_PRECOND.md), experimental),
 the CPU speed levers `-xtb.fast_cpu` of native GFN1/GFN2 (on by default since Nov 30, 2026, not bit-identical to the old path that `-xtb.fast_cpu false` restores; pdiag, place and icut opt-in; tested on few systems, [docs/SQM_THREADING.md](docs/SQM_THREADING.md)),
 solvation ([docs/SOLVATION.md](docs/SOLVATION.md)), temperature ramps
 ([docs/TEMPERATURE_RAMP.md](docs/TEMPERATURE_RAMP.md)), large-system MD

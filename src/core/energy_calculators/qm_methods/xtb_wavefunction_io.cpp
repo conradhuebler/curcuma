@@ -107,6 +107,8 @@ bool XTB::writeWavefunction(int iterations, bool converged, const WfLoopState* l
                         { "dq_best_fp32", loop->dq_best_fp32 }, { "dq_fp32_last", loop->dq_fp32_last },
                         { "fp32_stall", loop->fp32_stall }, { "fp32_exhausted", loop->fp32_exhausted },
                         { "xtb_lastdiag", loop->xtb_lastdiag }, { "xtb_converged_once", loop->xtb_converged_once } };
+    if (loop && loop->resident_q_at.size() == m_atomcount)
+        doc["loop"]["resident_atomic_charges"] = toStd(loop->resident_q_at);
     if (mixer) {
         json dF = json::array(), u = json::array();
         for (const auto& v : mixer->dF) dF.push_back(toStd(v));
@@ -181,6 +183,10 @@ bool XTB::readWavefunction(bool& exact, WfLoopState& loop, BroydenMixer::State& 
             loop.dq_best_fp32 = l.at("dq_best_fp32"); loop.dq_fp32_last = l.at("dq_fp32_last");
             loop.fp32_stall = l.at("fp32_stall"); loop.fp32_exhausted = l.at("fp32_exhausted");
             loop.xtb_lastdiag = l.at("xtb_lastdiag"); loop.xtb_converged_once = l.at("xtb_converged_once");
+            if (l.contains("resident_atomic_charges")) {
+                loop.resident_q_at = toEigen(l["resident_atomic_charges"]);
+                if (loop.resident_q_at.size() != nat) throw std::runtime_error("wrong resident_atomic_charges length");
+            }
             const json& m = doc["mixer"];
             mixer.iter = m.at("iter");
             mixer.vin_last = toEigen(m.at("x_last"));

@@ -694,9 +694,10 @@ double XTB::Calculation(bool gradient)
 
     // Wavefunction I/O (Claude Generated): host SCF loop only. Refuse rather than ignore the request.
     if (!m_wf_save.empty() || !m_wf_restart.empty()) {
-        if (m_gpu_scf || m_external_eigensolver || m_solvent_model == 5) {
-            setHardError("wf_save / wf_restart is implemented for the dense CPU SCF only (no -gpu, "
-                         "or cpcmx yet)");
+        if ((m_gpu_scf && !m_gpu_scf->supportsScfState()) || (!m_gpu_scf && m_external_eigensolver)
+            || m_solvent_model == 5) {
+            setHardError("wf_save / wf_restart is implemented for the dense SCF on the CPU or -gpu cuda only (not rocm, vulkan "
+                         "or cpcmx)");
             m_scf_converged = false;
             return m_E_total;
         }
@@ -1722,6 +1723,8 @@ double XTB::Calculation(bool gradient)
         exportD4RefWDeviceData(rcn, rgi, rzeff, rrefcn, rrefcovcn, rrefq, rnref);
         const int nocc_pairs = static_cast<int>(std::floor(m_wfn.nocc / 2.0));
         const int b_maxhist = (m_diis_subspace > 2) ? 20 : m_diis_subspace;
+        // Restart: the device D4 weights of the first step need the saved output charges (see WfLoopState).
+        if (wf_exact && wf_loop.resident_q_at.size() == m_atomcount) m_wfn.q_at = wf_loop.resident_q_at;
         use_resident_loop = !(m_pbc && pbcGpuStageInjectFail("resloop")) && !rcn.empty()
             && m_gpu_scf->beginDispersionWeights(rcn, rgi, rzeff, rrefcn, rrefcovcn, rrefq, rnref)
             && m_gpu_scf->beginResidentLoop(m_wfn.q_sh, m_wfn.dp_at, m_wfn.qp_at, m_wfn.q_at,
@@ -1965,8 +1968,35 @@ double XTB::Calculation(bool gradient)
     // reaches through the restart below, which ensures them).
     if (!use_resident_loop && !(m_pbc_sx_deferred && use_gpu_resident)) ensureHostIntegrals();   // the host-driven loops read m_S / m_H0 / m_X
     // Wavefunction I/O (Claude Generated): restore an unfinished SCF, and collect its state for saving. The
-    // history of a preconditioned mixer depends on the hook, so it is not restored there.
-    const bool wf_resumed = wf_exact && mode == ScfMode::Broyden && !broyden.hasStepHook();
+    // history of a preconditioned mixer depends on the hook, so it is neither saved nor restored then. The file
+    // keeps the host packing (packSCC); the resident CUDA loop packs the GFN2 moments atom-major.
+    const bool wf_precond = broyden.hasStepHook() || (m_scf_precond != "none" && !m_scf_precond.empty());
+    auto wf_repack = [&](const BroydenMixer::State& in, bool to_device) {
+        BroydenMixer::State out = in;
+        if (m_method != MethodType::GFN2) return out;
+        auto dev = [nsh, nat](int j) {
+            if (j < nsh) return j;
+            if (j < nsh + 3 * nat) { const int r = j - nsh; return nsh + 3 * (r % nat) + r / nat; }
+            const int r = j - nsh - 3 * nat;
+            return nsh + 3 * nat + 6 * (r % nat) + r / nat;
+        };
+        auto vec = [&](Vector& v, const Vector& src) {
+            for (int j = 0; j < static_cast<int>(src.size()); ++j) {
+                if (to_device) v(dev(j)) = src(j);
+                else v(j) = src(dev(j));
+            }
+        };
+        vec(out.vin_last, in.vin_last);
+        vec(out.F_last, in.F_last);
+        for (size_t k = 0; k < in.dF.size(); ++k) { vec(out.dF[k], in.dF[k]); vec(out.u[k], in.u[k]); }
+        return out;
+    };
+    bool wf_resumed = wf_exact && mode == ScfMode::Broyden && !wf_precond;
+    if (wf_resumed && static_cast<int>(wf_mixer.vin_last.size()) != packed_len) wf_resumed = false;
+    if (wf_resumed && use_resident_loop && !m_gpu_scf->residentSetMixer(wf_repack(wf_mixer, true))) {
+        CurcumaLogger::warn("wf_restart: the device mixer history could not be restored; initial guess only");
+        wf_resumed = false;
+    }
     if (wf_resumed) {
         broyden.setState(wf_mixer);
         e_total_old = wf_loop.e_old;
@@ -1981,12 +2011,38 @@ double XTB::Calculation(bool gradient)
         m_wf_iter_offset = 0;
     }
     auto wf_write = [&](int iterations, bool converged) {
-        if (converged) { writeWavefunction(iterations, true, nullptr, nullptr); return; }
         const WfLoopState st{ e_total_old, dq_prev, dq_best_fp32, dq_fp32_last,
                               fp32_stall, fp32_exhausted, xtb_lastdiag, xtb_converged_once };
-        const BroydenMixer::State mix = broyden.state();
-        const bool with_mixer = mode == ScfMode::Broyden && !broyden.hasStepHook();
-        writeWavefunction(iterations, false, with_mixer ? &st : nullptr, with_mixer ? &mix : nullptr);
+        const bool with_mixer = !converged && mode == ScfMode::Broyden && !wf_precond;
+        if (!use_resident_loop) {
+            const BroydenMixer::State mix = broyden.state();
+            writeWavefunction(iterations, converged, with_mixer ? &st : nullptr, with_mixer ? &mix : nullptr);
+            return;
+        }
+        // Resident loop: fetch the input of the next step and the history; m_wfn is put back afterwards.
+        const Vector q_sh = m_wfn.q_sh, q_at = m_wfn.q_at;
+        const auto dp = m_wfn.dp_at;
+        const auto qp = m_wfn.qp_at;
+        BroydenMixer::State mix;
+        m_wfn.q_sh.resize(nsh);
+        m_wfn.q_at.resize(nat);
+        if (m_method == MethodType::GFN2) {
+            m_wfn.dp_at = Eigen::MatrixXd::Zero(3, nat);
+            m_wfn.qp_at = Eigen::MatrixXd::Zero(6, nat);
+        }
+        if (m_gpu_scf->residentGetState(m_wfn.q_sh, m_wfn.q_at, m_wfn.dp_at, m_wfn.qp_at, mix)) {
+            const BroydenMixer::State host = wf_repack(mix, false);
+            WfLoopState rst = st;
+            if (m_method == MethodType::GFN2) {   // keep the output charges, then q_at of the mixed input as in the host loop
+                rst.resident_q_at = m_wfn.q_at;
+                m_wfn.q_at.setZero();
+                for (int sh = 0; sh < nsh; ++sh) m_wfn.q_at(m_basis.sh2at[sh]) += m_wfn.q_sh(sh);
+            }
+            writeWavefunction(iterations, false, with_mixer ? &rst : nullptr, with_mixer ? &host : nullptr);
+        } else {
+            CurcumaLogger::warn("Wavefunction file not written: the device SCF state could not be read");
+        }
+        m_wfn.q_sh = q_sh; m_wfn.q_at = q_at; m_wfn.dp_at = dp; m_wfn.qp_at = qp;
     };
     bool wf_stopped = false;
 
@@ -2013,6 +2069,7 @@ double XTB::Calculation(bool gradient)
                 if (m_pbc || m_gpu_scf->residentLoopFallback("SCF step " + std::to_string(iter)
                                                     + (why.empty() ? std::string() : " (" + why + ")"))) {
                     use_resident_loop = false;
+                    wf_resumed = false; m_wf_iter_offset = 0;
                     if (!m_pbc) {
                         ensureHostMultipoleIntegrals();
                         ensureHostIntegrals();
@@ -2047,7 +2104,7 @@ double XTB::Calculation(bool gradient)
             resident_band = eb; resident_ecoul = ecoul; resident_ethird = ethird; resident_emp = emp;
             m_E_third_order = ethird; m_E_multipole = emp;
             const double e_scc = eb + ecoul + ethird + emp;
-            const double de = (iter > 0) ? std::fabs(e_scc - e_total_old) : 0.0;
+            const double de = (iter > 0 || wf_resumed) ? std::fabs(e_scc - e_total_old) : 0.0;
             // A non-finite SCC state is a failure, never convergence (Sep 2026, see the CPU loop).
             if (!std::isfinite(dq) || !std::isfinite(e_scc)) {
                 CurcumaLogger::warn_fmt("XTB::Calculation: SCF produced non-finite values at iteration {} "
@@ -2061,13 +2118,13 @@ double XTB::Calculation(bool gradient)
             if (verb >= scf_min) {
                 const double t_iter_ms = ms(t_iter0, clock::now());
                 CurcumaLogger::result(fmt::format("  {:4d}   {:18.10f}   {:10.2e}   {:10.2e}   {:6.1f}",
-                                                  iter, e_scc, de, dq, t_iter_ms));
+                                                  iter + m_wf_iter_offset, e_scc, de, dq, t_iter_ms));
             }
             // Claude Generated (Nov 2026): scf_criterion xtb on the device loop, same rule as the CPU loop
             // (RMS of the SCC residual / sqrt(nat), |dE|, one extra iteration). The backend returns the sum of
             // squares of the last step; one without it (ROCm) keeps the default rule and says so once.
             bool gpu_conv = false;
-            if (iter > 0 && !m_eig_fp32 && (!xlbomd_corrector_step || iter + 1 >= m_scf_xlbomd_correctors)) {
+            if ((iter > 0 || wf_resumed) && !m_eig_fp32 && (!xlbomd_corrector_step || iter + 1 >= m_scf_xlbomd_correctors)) {
                 const double sumsq = m_scf_criterion_xtb ? m_gpu_scf->residentLastDqSumSq() : -1.0;
                 if (m_scf_criterion_xtb && sumsq < 0.0) {
                     static std::atomic<bool> warned{false};
@@ -2105,6 +2162,16 @@ double XTB::Calculation(bool gradient)
                     fmt::print(stderr, "SCFTRACE_GUARD iter {} rule {} device\n", iter, g.name);
             }
             e_total_old = e_scc;
+            // Wavefunction I/O: the device step has already mixed, its input buffers hold the next iteration.
+            if (!m_wf_save.empty()) {
+                if (std::filesystem::exists("stop")) {
+                    wf_stopped = true;
+                    wf_write(m_wf_iter_offset + iter + 1, false);
+                    break;
+                }
+                if (m_wf_interval > 0 && (iter + 1) % m_wf_interval == 0 && iter + 1 < max_iter)
+                    wf_write(m_wf_iter_offset + iter + 1, false);
+            }
             continue;
         }
 
@@ -2713,7 +2780,8 @@ double XTB::Calculation(bool gradient)
     m_scf_iterations = iter + 1;
     const auto t_scf_end = clock::now();
     // Converged state (with orbitals), or the state at the iteration limit so that it can be continued.
-    if (!m_wf_save.empty())
+    // On a GPU path the converged P/C are not on the host yet: that file is written at the end of Calculation.
+    if (!m_wf_save.empty() && !(m_scf_converged && m_gpu_scf))
         wf_write(m_wf_iter_offset + std::min(iter + 1, max_iter), m_scf_converged);
 
     // XL-BOMD (Phase 2): advance / seed the auxiliary SCC trajectory from the CONVERGED
@@ -2912,7 +2980,8 @@ double XTB::Calculation(bool gradient)
         // filled. The multipole integrals themselves are deferred for every size (see above), which does not
         // need P/C on the host.
         const bool big_wfn = 9.0 * static_cast<double>(m_basis.nao) * m_basis.nao * sizeof(double) > 2.0e9;
-        if (use_resident_loop && big_wfn && (m_mp_ints_deferred || gfn1_resident) && (!gradient || device_grad_will_run))
+        if (use_resident_loop && big_wfn && (m_mp_ints_deferred || gfn1_resident) && (!gradient || device_grad_will_run)
+            && (m_wf_save.empty() || !m_wf_orbitals))   // the wavefunction file needs the host C
             m_wfn_on_device = true;
         else if (m_gpu_spin_loop) {
             // Spin polarisation: P, Pm and both orbital sets (C/eps keep the alpha set, as solveEigenUhf).

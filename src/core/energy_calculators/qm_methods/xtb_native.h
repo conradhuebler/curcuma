@@ -600,6 +600,15 @@ struct GpuScfBackend {
      * converged charges once at the end (finalize() still downloads P/C). Default
      * false → the per-iteration host-driven loop. GFN2 device-potential path. */
     virtual bool supportsResidentLoop() const { return false; }
+    /* Wavefunction / SCF state file (Claude Generated): a backend returning true serves wf_save / wf_restart.
+     * Host-driven loops need nothing else. Resident loop: get returns the input of the NEXT step (q_sh, and for
+     * GFN2 dp/qp atom-major, plus q_at) and the device Broyden history (oldest first, device packing); set
+     * restores the history after beginResidentLoop*. */
+    virtual bool supportsScfState() const { return false; }
+    virtual bool residentGetState(Vector& q_sh, Vector& q_at, Eigen::MatrixXd& dp_at, Eigen::MatrixXd& qp_at,
+                                  BroydenMixer::State& mixer)
+    { (void)q_sh; (void)q_at; (void)dp_at; (void)qp_at; (void)mixer; return false; }
+    virtual bool residentSetMixer(const BroydenMixer::State& mixer) { (void)mixer; return false; }
     /// Claude Generated (Oct 2026): the fully device-resident loop for GFN1 (shell charges only; atom-resolved
     /// third order with Gamma_A per atom). Backends without it keep the host-driven GFN1 device loop.
     virtual bool supportsResidentLoopGfn1() const { return false; }
@@ -1956,6 +1965,9 @@ private:
         double e_old = 0.0, dq_prev = 1.0e30, dq_best_fp32 = 1.0e30, dq_fp32_last = -1.0;
         int  fp32_stall = 0;
         bool fp32_exhausted = false, xtb_lastdiag = false, xtb_converged_once = false;
+        /// GFN2 resident GPU loop only: atomic charges of the last output, which weight D4 in the next step (the
+        /// host loops use the charges of the mixed input instead). Empty = not saved by a resident loop.
+        Vector resident_q_at;
     };
     nlohmann::json wavefunctionHeader() const;
     /// Write the state. loop/mixer null: SCC vector only. false: warning already printed.
