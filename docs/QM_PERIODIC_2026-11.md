@@ -886,8 +886,38 @@ Same machine, branch at 1040bc17, no other compute process on the RTX 5090, 3x3x
 | methane, other process holding 28.6 GB (above) | 158.4 s | 48.3 s | 15.9 s | 3.54 GB |
 | methane, free card | 175.6 s | 48.5 s | 30.2 s | 25.6 GB |
 
-The J/K builds are 1.5x (water) and 1.9x (methane) slower on the free card; setup and wall remainder are unchanged within
-a few seconds. Checked (n = 1 each): not the tensor placement (`-qm.gpu_max_memory_mb 3200` streams methane's tensor
-and takes 30.4 s too), not the binary (the binary measured above gives 14.2 s for water), no reboot or driver update in
-between. Cause unknown; GPU power or clock state with the other process loaded is a guess that was not tested. Do not
-quote the J/K times above as reproducible. `ctest -L qm_periodic` 59/59 on this state.
+The J/K builds were 1.5x (water) and 1.9x (methane) slower on the free card. Cause found afterwards, see the next
+subsection (the guess of a power or clock state was wrong: sampled clocks were the same). `ctest -L qm_periodic` 59/59.
+
+### Which calls stay native (2026-12-04, Claude Generated; 🤖 AI-generated, ⚙️ machine-tested)
+
+cuBLAS FP64 fixed-point emulation is not a gain for every call, and the time of some emulated calls depends on the free
+device memory (why is unknown). Water J/K by free memory (ballast process holding memory, n = 1): 31.5 to 8.5 GB free
+14.1 s, 5.5 GB 15.2 s, 4.0 to 2.9 GB 11.3 s, 2.5 GB 9.55 s. Per call site, summed ms, synchronised, free card, water /
+methane 3x3x3 (n = 1):
+
+| call | emulated | native | choice |
+|---|---|---|---|
+| J/K Coulomb GEMVs | 7057 / 31493 | 35 / 159 | native |
+| J/K X = U L | 10086 / 21792 | 4325 / 10360 | native |
+| J/K K += Y Y^T | 5923 / 5384 | 5769 / 9838 | emulated |
+| setup batch fit | 4273 / 19416 | 2622 / 14041 | native |
+| density GEMV | 44 / 193 | 1 / 6 | native |
+| density factor GEMMs (four) | 1361 / 2507 | 622 / 1439 | native |
+| density fit^T B | 639 / 1779 | 625 / 4350 | emulated |
+| gradient reciprocal GEMMs (two) | 9196 / 16147 | 9733 / 55028 | emulated |
+
+Result (`NativeScope` in `cuda/qm_gpu_emulation.cuh`; free card median of 3, "full" = 29 GB held, n = 1):
+
+| 3x3x3 | J/K before, free | J/K free / full | wall before, free | wall free / full |
+|---|---|---|---|---|
+| water | 14.1 s | 9.77 / 9.57 s | 46.7 s | 41.4 / 41.2 s |
+| methane | 30.2 s | 16.2 / 16.1 s | 175.6 s | 157.9 / 160.7 s |
+
+Energies unchanged to the printed 1e-10 Eh, gradient against the previous binary <= 5.8e-11 Eh/A, no GPU fallback,
+`ctest -L qm_periodic` 59/59.
+
+GPU RI-JK (`qm_gpu_ri.cu`, measured, not changed): its GEMVs already run native. The exchange product U^T V has no
+uniform answer (free card, summed ms, emulated / native): (H2O)40 compact 12076 / 13346, packed 13168 / 15047; C64H130
+compact 30081 / 18131. Not tested: other GPUs, other cells and bases, open shell, KS.
+

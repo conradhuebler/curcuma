@@ -1011,25 +1011,30 @@ public:
             const int k = c & 1, q0 = c * m_nq, nq = std::min(m_nq, m_naux - q0);
             cudaStream_t s = m_s[k];
             const double* Bk = m_Bres ? m_Bres + (size_t)q0 * m_ncol : m_Bc[k];
+            const int ldu = nq * n;
             ok = (m_Bres
                   || cudaMemcpyAsync(m_Bc[k], m_B + (size_t)q0 * m_ncol, sizeof(double) * (size_t)nq * m_ncol, cudaMemcpyHostToDevice, s)
                       == cudaSuccess)
                 && cudaMemsetAsync(m_U[k], 0, sizeof(double) * (size_t)nq * n2, s) == cudaSuccess;
             if (!ok) break;
-            // Coulomb: g = B_c w, jv += B_c^T g (B_c row-major nq x ncol = column-major ncol x nq; native FP64 GEMV)
-            ok = cublasDgemv(m_blas[k], CUBLAS_OP_T, (int)m_ncol, nq, &one, Bk, (int)m_ncol, m_w, 1, &zero, m_g[k], 1) == CUBLAS_STATUS_SUCCESS
-                && cublasDgemv(m_blas[k], CUBLAS_OP_N, (int)m_ncol, nq, &one, Bk, (int)m_ncol, m_g[k], 1, &one, m_jv[k], 1)
-                    == CUBLAS_STATUS_SUCCESS;
-            if (!ok || r == 0) continue;
-            const dim3 grid((unsigned)((m_ncol + 255) / 256), nq);
-            unpackStack<<<grid, 256, 0, s>>>(nq, n, m_ncol, m_ci, m_cj, Bk, m_U[k]);
-            if (cudaGetLastError() != cudaSuccess) {
-                ok = false;
-                break;
+            {  // Coulomb GEMVs and X = U L in native FP64 (qmgpu_emu::NativeScope)
+                qmgpu_emu::NativeScope native(m_blas[k], m_emu);
+                // Coulomb: g = B_c w, jv += B_c^T g (B_c row-major nq x ncol = column-major ncol x nq; native FP64 GEMV)
+                ok = cublasDgemv(m_blas[k], CUBLAS_OP_T, (int)m_ncol, nq, &one, Bk, (int)m_ncol, m_w, 1, &zero, m_g[k], 1) == CUBLAS_STATUS_SUCCESS
+                    && cublasDgemv(m_blas[k], CUBLAS_OP_N, (int)m_ncol, nq, &one, Bk, (int)m_ncol, m_g[k], 1, &one, m_jv[k], 1)
+                        == CUBLAS_STATUS_SUCCESS;
+                if (!ok || r == 0) continue;
+                const dim3 grid((unsigned)((m_ncol + 255) / 256), nq);
+                unpackStack<<<grid, 256, 0, s>>>(nq, n, m_ncol, m_ci, m_cj, Bk, m_U[k]);
+                if (cudaGetLastError() != cudaSuccess) {
+                    ok = false;
+                    break;
+                }
+                // X (nq n x r) = U L
+                ok = cublasDgemm(m_blas[k], CUBLAS_OP_N, CUBLAS_OP_T, ldu, r, n, &one, m_U[k], ldu, m_L, r, &zero, m_X[k], ldu) == CUBLAS_STATUS_SUCCESS;
             }
-            const int ldu = nq * n;
-            // X (nq n x r) = U L ;  Y = X as n x (nq r) (ld n);  K += Y Y^T
-            ok = cublasDgemm(m_blas[k], CUBLAS_OP_N, CUBLAS_OP_T, ldu, r, n, &one, m_U[k], ldu, m_L, r, &zero, m_X[k], ldu) == CUBLAS_STATUS_SUCCESS
+            // Y = X as n x (nq r) (ld n);  K += Y Y^T (emulated when m_emu)
+            ok = ok
                 && cublasDgemm(m_blas[k], CUBLAS_OP_N, CUBLAS_OP_T, n, n, nq * r, &one, m_X[k], n, m_X[k], n, &one, m_K[k], n)
                     == CUBLAS_STATUS_SUCCESS;
         }
@@ -1094,8 +1099,6 @@ public:
             why = "periodic GPU setup: stream/cuBLAS creation failed";
             return false;
         }
-        m_emu = qmgpu_emu::decideEmulation(s.emulation, device, m_blas, m_emu_note);
-        if (m_emu && !qmgpu_emu::setEmulation(m_blas)) m_emu = false;
         size_t free_b = 0, total_b = 0;
         if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) {
             why = "periodic GPU setup: cudaMemGetInfo failed";
@@ -1125,7 +1128,8 @@ public:
             return false;
         }
         char b[256];
-        std::snprintf(b, sizeof b, "%s GEMMs, batches of %d columns, device plan %.0f MB", m_emu_note.c_str(), m_max, m_plan_mb);
+        // native FP64 for every call, whatever -qm.gpu_pbc_emulation says: emulated these GEMMs were slower (Dec 2026)
+        std::snprintf(b, sizeof b, "native FP64 GEMMs, batches of %d columns, device plan %.0f MB", m_max, m_plan_mb);
         m_note = b;
         return true;
     }
@@ -1164,8 +1168,7 @@ public:
 private:
     std::mutex m_mutex;
     int m_device = 0, m_nkept = 0, m_naux = 0, m_ng2 = 0, m_max = 0;
-    bool m_emu = false;
-    std::string m_emu_note, m_note;
+    std::string m_note;
     double m_plan_mb = 0.0, m_ms = 0.0;
     cudaStream_t m_stream = nullptr;
     cublasHandle_t m_blas = nullptr;
@@ -1284,8 +1287,12 @@ int densitiesImpl(const qmpbc::GpuPbcDensityJob& J, int device, std::string& why
         const long long wc = std::min(w, ncol - c0);
         ok = cudaMemcpy2DAsync(dB, sizeof(double) * wc, J.B + c0, sizeof(double) * ncol, sizeof(double) * wc, (size_t)nkept,
                                cudaMemcpyHostToDevice, s) == cudaSuccess
-            && cublasDgemm(h, CUBLAS_OP_N, CUBLAS_OP_T, (int)wc, naux, nkept, &one, dB, (int)wc, dF, naux, &zero, dC, (int)wc) == CUBLAS_STATUS_SUCCESS
-            && cublasDgemv(h, CUBLAS_OP_T, (int)wc, nkept, &one, dB, (int)wc, dw + c0, 1, &one, dg, 1) == CUBLAS_STATUS_SUCCESS
+            && cublasDgemm(h, CUBLAS_OP_N, CUBLAS_OP_T, (int)wc, naux, nkept, &one, dB, (int)wc, dF, naux, &zero, dC, (int)wc) == CUBLAS_STATUS_SUCCESS;
+        {
+            qmgpu_emu::NativeScope native(h, emu);
+            ok = ok && cublasDgemv(h, CUBLAS_OP_T, (int)wc, nkept, &one, dB, (int)wc, dw + c0, 1, &one, dg, 1) == CUBLAS_STATUS_SUCCESS;
+        }
+        ok = ok
             && cudaMemcpy2DAsync(J.Cfit + c0, sizeof(double) * ncol, dC, sizeof(double) * wc, sizeof(double) * wc, (size_t)naux,
                                  cudaMemcpyDeviceToHost, s) == cudaSuccess;
     }
@@ -1298,6 +1305,7 @@ int densitiesImpl(const qmpbc::GpuPbcDensityJob& J, int device, std::string& why
         if (!ok) break;
         unpackStack<<<dim3((unsigned)((ncol + 255) / 256), nqc), 256, 0, s>>>(nqc, n, ncol, dci, dcj, dRow, dU);
         int woff = 0;
+        qmgpu_emu::NativeScope native(h, emu);  // the factor products: one small dimension (r)
         for (int f = 0; f < J.nfac && ok; ++f) {
             const int r = J.r[f];
             if (r == 0) continue;

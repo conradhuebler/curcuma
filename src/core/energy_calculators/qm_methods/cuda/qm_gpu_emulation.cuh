@@ -33,6 +33,27 @@ inline bool setEmulation(cublasHandle_t h)
 #endif
 }
 
+/// Native FP64 for the calls in this scope on a handle that otherwise runs emulated (no-op when emu is false). Claude
+/// Generated (Dec 2026): in the periodic code some calls are slower emulated (GEMV; GEMMs with one small dimension),
+/// and with much free device memory far slower (docs/QM_PERIODIC_2026-11.md, "Which calls stay native").
+class NativeScope {
+public:
+    NativeScope(cublasHandle_t h, bool emu) : m_h(h), m_emu(emu)
+    {
+        if (m_emu) cublasSetMathMode(m_h, CUBLAS_DEFAULT_MATH);
+    }
+    ~NativeScope()
+    {
+        if (m_emu) setEmulation(m_h);
+    }
+    NativeScope(const NativeScope&) = delete;
+    NativeScope& operator=(const NativeScope&) = delete;
+
+private:
+    cublasHandle_t m_h;
+    bool m_emu;
+};
+
 /// request 0 off / 1 on / 2 auto -> used or not, with the reason. auto = FP32:FP64 rate above 4 and compute capability
 /// >= 12 (the device class it was measured on).
 inline bool decideEmulation(int request, int device, cublasHandle_t h, std::string& note)
