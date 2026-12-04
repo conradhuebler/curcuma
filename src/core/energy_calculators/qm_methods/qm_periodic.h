@@ -50,10 +50,13 @@
 #include "qm_grid.h"  // qmgrid::MolecularGrid, AOEvaluator
 #include "qm_ri.h"  // qmri::Shell
 
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace qmpbc {
+
+class QMGpuPbcExchange;  // qm_gpu_pbc_backend.h (QM_PERIODIC GPU, Dec 2026)
 
 /// Orthorhombic cell, edge lengths in Bohr.
 struct Cell {
@@ -69,6 +72,12 @@ struct Options {
     int threads = 1;
     bool packed = false;       ///< T1: block-built packed lower-triangle tensor (exact, less memory) instead of dense n^2
     double k_screen = 0.0;     ///< S1: > 0 = factorised, screened exchange (buildKFactorised; needs packed), 0 = per-Q n^3 loop
+    // QM_PERIODIC GPU (Claude Generated, Dec 2026): device offload, empty backend = CPU only
+    std::string gpu_backend;   ///< "cuda" with -gpu cuda (the plugin entry points of qm_gpu_pbc_backend.h)
+    int gpu_device = 0;
+    int gpu_emulation = 2;     ///< -qm.gpu_pbc_emulation: 0 off, 1 on, 2 auto (cuBLAS FP64 emulation of the GEMMs)
+    double gpu_max_mb = 0.0;   ///< -qm.gpu_max_memory_mb (> 0: assume at most this much free device memory)
+    double gpu_real_share = 0.4;  ///< -qm.gpu_pbc_real_share: share of the gradient real-space 3-centre work on the device
 };
 
 /// Everything the Gamma-point SCF needs, in the active basis (spherical if Q is not empty).
@@ -84,6 +93,13 @@ struct System {
     std::vector<Eigen::Index> col;  ///< T1: packed pair index -> stored column of B, -1 = zero (column compaction)
     std::vector<int> sh0, shn;   ///< T1/S1 (packed): first active function and count of every orbital shell
     double k_screen = 0.0;       ///< S1: copy of Options::k_screen (buildJK dispatches on it)
+    // QM_PERIODIC GPU (Claude Generated, Dec 2026): device of the factorised exchange (copy of the Options fields; the
+    // device object is created at the first build and lives with the system, which owns the host tensor B it streams)
+    std::string gpu_backend;
+    int gpu_device = 0, gpu_emulation = 2;
+    double gpu_max_mb = 0.0;
+    mutable std::shared_ptr<QMGpuPbcExchange> gpu_k;
+    mutable bool gpu_k_failed = false;
     std::vector<double> bmax;    ///< S1: max_Q |B| of shell block (a >= b), index a(a+1)/2 + b, 0 = not stored
     Matrix Qaux;                 ///< cartesian -> active aux transform (n_aux_cart x naux)
     int n = 0, naux = 0;

@@ -45,6 +45,7 @@
 #include "qm_methods/qm_gpu_mp2_backend.h"  // qmint::QMGpuMP2Input/Output (WP11)
 #include "qm_methods/qm_gpu_rimp2_backend.h"  // qmint::QMGpuRIMP2Input/Output (RI-MP2)
 #include "qm_methods/qm_gpu_ri_grad_backend.h"  // qmint::QMGpuRIGradInput/Output (RI gradient)
+#include "qm_methods/qm_gpu_pbc_backend.h"  // qmpbc::QMGpuPbcRecip (periodic gradient, Dec 2026)
 
 namespace gpu_plugin {
 
@@ -264,5 +265,27 @@ json deviceInfo(const std::string& backend, int index);
  * Empty when the plugin does not export the symbol. Claude Generated (Sep 2026).
  */
 std::string mgpuBackends(const std::string& backend);
+
+/**
+ * Reciprocal-space part of the periodic native QM gradient on the device (QM_PERIODIC GPU, Dec 2026,
+ * docs/QM_PERIODIC_2026-11.md): entry point curcuma_<backend>_create_qm_pbc_recip. nullptr with a reason (device
+ * memory, angular momentum above f, missing entry). Claude Generated (Dec 2026).
+ */
+std::unique_ptr<qmpbc::QMGpuPbcRecip> createQmPbcRecip(const std::string& backend, const qmpbc::GpuPbcRecipSetup& setup, int device,
+                                                       std::string& why);
+
+/// Factorised periodic SCF exchange on the device (QM_PERIODIC GPU, Dec 2026): entry point
+/// curcuma_<backend>_create_qm_pbc_exchange. nullptr with a reason. Claude Generated (Dec 2026).
+std::unique_ptr<qmpbc::QMGpuPbcExchange> createQmPbcExchange(const std::string& backend, const qmpbc::GpuPbcExchangeSetup& setup,
+                                                             int device, std::string& why);
+
+/// Batch fit of the packed periodic setup on the device (QM_PERIODIC GPU, Dec 2026): entry point
+/// curcuma_<backend>_create_qm_pbc_fit. nullptr with a reason. Claude Generated (Dec 2026).
+std::unique_ptr<qmpbc::QMGpuPbcFit> createQmPbcFit(const std::string& backend, const qmpbc::GpuPbcFitSetup& setup, int device,
+                                                   std::string& why);
+
+/// Densities of the factorised periodic gradient on the device (QM_PERIODIC GPU, Dec 2026): entry point
+/// curcuma_<backend>_qm_pbc_densities. False with a reason. Claude Generated (Dec 2026).
+bool qmPbcDensities(const std::string& backend, const qmpbc::GpuPbcDensityJob& job, int device, std::string& why);
 
 } // namespace gpu_plugin

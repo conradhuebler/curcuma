@@ -33,6 +33,7 @@
 #include "qm_xc_kernels.h"   // qmgrid::kern::beckeIterate
 #include "src/core/curcuma_logger.h"
 #include "src/core/gpu_fallback.h"
+#include "src/core/energy_calculators/gpu_plugin.h"  // QM_PERIODIC GPU: createQmPbcRecip
 #include "src/core/units.h"
 #include "src/core/energy_calculators/qm_methods/qm_basis_embedded.h"
 
@@ -45,6 +46,7 @@
 #include <complex>
 #include <functional>
 #include <cstdio>
+#include <cstring>
 #include <map>
 
 namespace qmpbc {
@@ -1155,6 +1157,30 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
         o += asz[c];
     }
     Matrix Vc = Matrix::Zero(nc, nc);
+    // QM_PERIODIC GPU (Claude Generated, Dec 2026): the batch fit B = A_rec RP^T + fit J3 - g0 f0 s^T on the device
+    // (A_rec and fit resident), stored by row segments; the block integrals stay on the CPU. Creation failure = counted
+    // fallback; a failure during the loop is an error of the setup (no partial tensor).
+    std::unique_ptr<QMGpuPbcFit> dfit;
+    std::string dfit_err;
+    if (!opt.gpu_backend.empty() && !keep_raw) {
+        const Eigen::VectorXd gf0 = g0 * f0;
+        GpuPbcFitSetup st;
+        st.nkept = nkept;
+        st.naux = naux;
+        st.ng2 = 2 * ng;
+        st.Arec = Arec.data();
+        st.fit = out.fit.data();
+        st.f0 = gf0.data();
+        st.max_cols = 512;
+        st.emulation = opt.gpu_emulation;
+        st.max_device_mb = opt.gpu_max_mb;
+        std::string why_dev;
+        dfit = gpu_plugin::createQmPbcFit(opt.gpu_backend, st, opt.gpu_device, why_dev);
+        if (!dfit)
+            curcuma::reportGpuFallback("qm_pbc_setup", "periodic setup fit on the CPU (" + why_dev + ")");
+        else if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info("QM periodic setup fit on the device: " + dfit->note());
+    }
     tph = PClock::now();
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) reduction(+ : pair_count, pb_pairs, pb_real, pb_nuc, pb_ft, pb_gemm, pb_trans, pb_fit, pb_store)
     for (int a = 0; a < nsh; ++a) {
@@ -1170,9 +1196,30 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
         Eigen::VectorXd Sbatch(kBatch);
         std::vector<Eigen::Index> dest;
         int ncolb = 0;
+        std::vector<double> Bt;
         auto flush = [&]() {
             if (ncolb == 0) return;
             auto tf = PClock::now();
+            if (dfit) {  // QM_PERIODIC GPU: device fit, stored by contiguous runs of destination columns per aux row
+                Bt.resize((size_t)nkept * ncolb);
+                std::string err;
+                if (!dfit->flush(RPb.data(), J3batch.data(), kBatch, Sbatch.data(), ncolb, Bt.data(), err)) {
+#pragma omp critical(qm_pbc_fit_err)
+                    if (dfit_err.empty()) dfit_err = err;
+                } else {
+                    for (int k0 = 0; k0 < ncolb;) {
+                        int k1 = k0 + 1;
+                        while (k1 < ncolb && dest[k1] == dest[k1 - 1] + 1) ++k1;
+                        for (int q = 0; q < nkept; ++q)
+                            std::memcpy(&out.B(q, dest[k0]), &Bt[(size_t)q * ncolb + k0], sizeof(double) * (size_t)(k1 - k0));
+                        k0 = k1;
+                    }
+                }
+                pb_fit += since(tf);
+                ncolb = 0;
+                dest.clear();
+                return;
+            }
             Matrix Bc = Arec * RPb.leftCols(ncolb);
             Bc.noalias() -= (g0 * f0) * Sbatch.head(ncolb).transpose();
             pb_gemm += since(tf);
@@ -1323,6 +1370,10 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
         flush();
     }
     ph_blocks = since(tph);
+    if (!dfit_err.empty()) {  // QM_PERIODIC GPU: a failed device batch leaves the tensor incomplete
+        why = "periodic setup on the device: " + dfit_err;
+        return false;
+    }
     out.zero_pair_blocks = zero_blocks;
     out.pair_images = pair_count;
     out.n = n;
@@ -1331,6 +1382,10 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
     out.sh0 = act0;
     out.shn = actn;
     out.k_screen = opt.k_screen;
+    out.gpu_backend = opt.gpu_backend;  // QM_PERIODIC GPU: device of the factorised exchange (buildKFactorised)
+    out.gpu_device = opt.gpu_device;
+    out.gpu_emulation = opt.gpu_emulation;
+    out.gpu_max_mb = opt.gpu_max_mb;
     if (opt.k_screen > 0.0) {  // S1: block maxima of B over all aux functions, for the screening of buildKFactorised
         out.bmax.assign((size_t)nsh * (nsh + 1) / 2, 0.0);
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
@@ -1379,6 +1434,75 @@ bool buildSystemPacked(const std::vector<GTO::Orbital>& basis, const Matrix& Q, 
     return true;
 }
 
+namespace {
+
+/// QM_PERIODIC GPU (Claude Generated, Dec 2026): J and the factorised K of one build on the device, the tensor B
+/// streamed once: per chunk of aux rows g = B_c w, jv += B_c^T g (J) and K += (B^Q L)(B^Q L)^T with the truncated
+/// Cholesky factor of buildKFactorised (every stored column, no block skip). False = not available or failed (the caller
+/// runs the CPU build; a failure is counted once and the device is not tried again for this system).
+bool buildJKDevice(const System& sys, const Matrix& P, const Eigen::VectorXd& wv, Matrix& J, Matrix& K)
+{
+    using RowMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    if (sys.gpu_backend.empty() || sys.gpu_k_failed || !sys.packed || sys.sh0.empty()) return false;
+    const int n = sys.n, naux = (int)sys.B.rows(), nsh = (int)sys.sh0.size();
+    std::string why;
+    if (!sys.gpu_k) {
+        std::vector<int> ci(sys.B.cols(), 0), cj(sys.B.cols(), 0);
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j <= i; ++j)
+                if (const Eigen::Index c = sys.col[packIdx(i, j)]; c >= 0) {
+                    ci[c] = i;
+                    cj[c] = j;
+                }
+        GpuPbcExchangeSetup st;
+        st.n = n;
+        st.naux = naux;
+        st.ncol = (long long)sys.B.cols();
+        st.col_i = ci.data();
+        st.col_j = cj.data();
+        st.B = sys.B.data();
+        st.emulation = sys.gpu_emulation;
+        st.max_device_mb = sys.gpu_max_mb;
+        std::unique_ptr<QMGpuPbcExchange> p = gpu_plugin::createQmPbcExchange(sys.gpu_backend, st, sys.gpu_device, why);
+        if (!p) {
+            sys.gpu_k_failed = true;
+            curcuma::reportGpuFallback("qm_pbc_jk", "periodic J/K on the CPU (" + why + ")");
+            return false;
+        }
+        sys.gpu_k = std::move(p);
+        if (CurcumaLogger::get_verbosity() >= 2) CurcumaLogger::info("QM periodic J/K on the device: " + sys.gpu_k->note());
+    }
+    // the factor of buildKFactorised: pivoted Cholesky, entries below k_screen dropped
+    Matrix Lc;
+    const double pmax = std::max(1.0, P.diagonal().cwiseAbs().maxCoeff());
+    if (!pivotedCholesky(P, 1e-14 * pmax, 1e-10 * pmax, Lc)) return false;  // indefinite: the CPU path decides
+    const int r = (int)Lc.cols();
+    RowMat L = Lc;
+    for (int a = 0; a < nsh; ++a)
+        for (int i = sys.sh0[a]; i < sys.sh0[a] + sys.shn[a]; ++i)
+            for (int k = 0; k < r; ++k)
+                if (std::abs(L(i, k)) < sys.k_screen) L(i, k) = 0.0;
+    Eigen::VectorXd jv(sys.B.cols());
+    Matrix Kd(n, n);
+    if (!sys.gpu_k->build(wv.data(), L.data(), r, jv.data(), Kd.data(), why)) {
+        sys.gpu_k_failed = true;
+        curcuma::reportGpuFallback("qm_pbc_jk", "periodic J/K on the CPU (" + why + ")");
+        return false;
+    }
+    J = Matrix(n, n);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j <= i; ++j) {
+            const Eigen::Index c = sys.col[packIdx(i, j)];
+            J(i, j) = J(j, i) = c >= 0 ? jv(c) : 0.0;
+        }
+    K = Kd;
+    K += sys.madelung * (sys.S * P * sys.S);
+    K = 0.5 * (K + Matrix(K.transpose()));
+    return true;
+}
+
+}  // namespace
+
 void buildJKPacked(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int threads)
 {
     using RowMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
@@ -1387,6 +1511,7 @@ void buildJKPacked(const System& sys, const Matrix& P, Matrix& J, Matrix& K, int
     for (int i = 0; i < n; ++i)
         for (int j = 0; j <= i; ++j)
             if (const Eigen::Index c = sys.col[packIdx(i, j)]; c >= 0) wv(c) = i == j ? P(i, i) : P(i, j) + P(j, i);
+    if (sys.k_screen > 0.0 && buildJKDevice(sys, P, wv, J, K)) return;  // QM_PERIODIC GPU (-gpu cuda), else unchanged
     const Eigen::VectorXd g = sys.B * wv;
     jv = sys.B.transpose() * g;
     J = Matrix(n, n);
@@ -1837,10 +1962,61 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
             dw(p) = (pk && i != j) ? 2.0 * Dact(i, j) : Dact(i, j);
             fw(p) = (pk && i != j) ? 2.0 : 1.0;
         }
-    Matrix Cfit = parallelProduct(Matrix(sys.fit.transpose()), sys.B, threads);  // C^P = (P|Q)^-1 (Q|.); G2: threaded
-    const Eigen::VectorXd cP = sys.fit.transpose() * (sys.B * dw);      // c = (P|Q)^-1 (P|D)
     Matrix Zk(naux, ncol);                                              // Z^P = X(C^P)
     Matrix Mm;
+    // QM_PERIODIC GPU (Claude Generated, Dec 2026): factorised densities on the device (Cfit, W_s^P, Z^P; qmPbcDensities),
+    // the rest (M, Gamma in place) as below; failure = counted fallback to the CPU loop
+    bool dens_dev = false;
+    if (!opt.gpu_backend.empty() && pk && !Lf.empty()) {
+        std::vector<int> ci(ncol, 0), cj(ncol, 0);
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j <= i; ++j)
+                if (const Eigen::Index c = colOf(i, j); c >= 0) {
+                    ci[c] = i;
+                    cj[c] = j;
+                }
+        std::vector<Eigen::Index> woff(Lf.size() + 1, 0);
+        for (size_t f = 0; f < Lf.size(); ++f) woff[f + 1] = woff[f] + Lf[f].cols() * Lf[f].cols();
+        Matrix Cfit(naux, ncol), Wm(naux, woff.back());
+        Eigen::VectorXd gB(sys.fit.rows());
+        GpuPbcDensityJob job;
+        job.n = n;
+        job.naux = naux;
+        job.nkept = (int)sys.fit.rows();
+        job.ncol = (long long)ncol;
+        job.col_i = ci.data();
+        job.col_j = cj.data();
+        job.B = sys.B.data();
+        job.fit = sys.fit.data();
+        job.w = dw.data();
+        job.nfac = (int)Lf.size();
+        for (size_t f = 0; f < Lf.size(); ++f) {
+            job.L[f] = Lf[f].data();
+            job.r[f] = (int)Lf[f].cols();
+        }
+        job.xs = xs;
+        job.sx = std::sqrt(xs);
+        job.g = gB.data();
+        job.Cfit = Cfit.data();
+        job.Zk = Zk.data();
+        job.Wm = Wm.data();
+        job.emulation = opt.gpu_emulation;
+        job.max_device_mb = opt.gpu_max_mb;
+        std::string why_dev;
+        if (gpu_plugin::qmPbcDensities(opt.gpu_backend, job, opt.gpu_device, why_dev)) {
+            Cfit.resize(0, 0);
+            const Eigen::VectorXd cP = sys.fit.transpose() * gB;
+            Mm = 0.5 * cP * cP.transpose() - (0.5 * kx) * parallelProductT(Wm, Wm, threads);
+            Mm = 0.5 * (Mm + Matrix(Mm.transpose()));
+            Zk *= -kx;
+            Zk.noalias() += cP * dval.transpose();
+            dens_dev = true;
+        } else
+            curcuma::reportGpuFallback("qm_pbc_grad_dens", "periodic gradient densities on the CPU (" + why_dev + ")");
+    }
+    if (!dens_dev) {
+    Matrix Cfit = parallelProduct(Matrix(sys.fit.transpose()), sys.B, threads);  // C^P = (P|Q)^-1 (Q|.); G2: threaded
+    const Eigen::VectorXd cP = sys.fit.transpose() * (sys.B * dw);      // c = (P|Q)^-1 (P|D)
     if (Lf.empty()) {
 #pragma omp parallel for schedule(static) num_threads(threads)
         for (int P = 0; P < naux; ++P) {
@@ -1877,11 +2053,35 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
         Zk *= -kx;                                                      // Gamma_P = c_P D - kx Z^P, in place
         Zk.noalias() += cP * dval.transpose();
     }
+    }  // CPU densities
     const Matrix XS = Xop(RowMat(sys.S));
     const double t_dens = msSince(t0);  // S1: densities, Gamma and M (the exchange-type contractions)
 
     // ---- 2. aux side: Gamma with cartesian aux index, M, and the G = 0 / S' weights ----
-    const Matrix GamC = parallelProduct(sys.Qaux, Zk, threads);  // nac x ncol (active orbital pairs); G2: threaded
+    auto gammaCartSparse = [&]() {
+        Matrix GamC;
+        // QM_PERIODIC GPU: Qaux is block diagonal (one cartesian -> active block per aux shell), so only those blocks
+        GamC = Matrix(nac, ncol);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+        for (int c = 0; c < nash; ++c) {
+            const int nca = (int)aux[c].lmn.size();
+            int a0 = naux, a1 = -1;
+            for (int i = 0; i < nca; ++i)
+                for (int P = 0; P < naux; ++P)
+                    if (sys.Qaux(ao[c] + i, P) != 0.0) {
+                        a0 = std::min(a0, P);
+                        a1 = std::max(a1, P);
+                    }
+            if (a1 < a0) {
+                GamC.middleRows(ao[c], nca).setZero();
+                continue;
+            }
+            GamC.middleRows(ao[c], nca).noalias() = sys.Qaux.block(ao[c], a0, nca, a1 - a0 + 1) * Zk.middleRows(a0, a1 - a0 + 1);
+        }
+        return GamC;
+    };
+    // nac x ncol (active orbital pairs); G2: threaded; QM_PERIODIC GPU: block-diagonal Qaux applied by blocks
+    const Matrix GamC = dens_dev ? gammaCartSparse() : parallelProduct(sys.Qaux, Zk, threads);
     Zk.resize(0, 0);
     const Matrix Mc = sys.Qaux * Mm * sys.Qaux.transpose();
     const Matrix Dc = Qo * Dact * Qo.transpose();
@@ -1975,6 +2175,113 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     for (int A = 0; A < natoms; ++A) zv(A) = Z[A];
     const Matrix rn = zv.transpose() * rnA;  // 1 x 2ng, sum_A Z_A e^{-iGR_A}
 
+    // ---- QM_PERIODIC GPU (Claude Generated, Dec 2026): the reciprocal-space part of the shell loop on the device ----
+    // (field Fp = Ga ra, pair FTs and their derivative contraction, aux and nuclear phases; qm_gpu_pbc_backend.h). The
+    // CPU keeps S/T', the real-space and nuclear erfc derivatives. Failure to create the object = counted fallback.
+    std::unique_ptr<QMGpuPbcRecip> dev;
+    std::string dev_err;
+    if (!opt.gpu_backend.empty()) {
+        int max_rows = 0, max_l = 0;
+        std::vector<int> bl0, jpos0;
+        for (int a = 0; a < nsh; ++a) {
+            max_rows = std::max(max_rows, (int)osh[a].lmn.size() * partnerRows(a, bl0, jpos0));
+            max_l = std::max(max_l, 2 * osh[a].L + 1);
+        }
+        GpuPbcRecipSetup st;
+        st.nac = nac;
+        st.ng = ng;
+        st.natoms = natoms;
+        st.ra = ra.data();
+        st.rn = rn.data();
+        st.rnA = rnA.data();
+        st.Z = zv.data();
+        std::vector<double> gflat((size_t)3 * ng);
+        for (int g = 0; g < ng; ++g)
+            for (int k = 0; k < 3; ++k) gflat[(size_t)3 * g + k] = Gv[g][k];
+        st.Gv = gflat.data();
+        st.wt = wt.data();
+        st.max_rows = max_rows;
+        st.max_l = max_l;
+        st.emulation = opt.gpu_emulation;
+        st.max_device_mb = opt.gpu_max_mb;
+        // real-space 3-centre derivatives: aux shells and their primitive distributions (adist)
+        std::vector<GpuPbcAuxShell> gaux_sh(nash);
+        std::vector<GpuPbcDist> gaux_d;
+        std::vector<double> gaux_h;
+        for (int c = 0; c < nash; ++c) {
+            GpuPbcAuxShell& sh = gaux_sh[c];
+            sh.x = aux[c].x;
+            sh.y = aux[c].y;
+            sh.z = aux[c].z;
+            sh.amin = amin[c];
+            sh.L = aux[c].L;
+            sh.nc = (int)aux[c].lmn.size();
+            sh.ao = ao[c];
+            sh.atom = aux[c].atom;
+            sh.d0 = (int)gaux_d.size();
+            for (const Dist& y : adist[c]) {
+                GpuPbcDist g;
+                g.p = y.p;
+                for (int k = 0; k < 3; ++k) g.P[k] = y.P[k];
+                g.L = y.L;
+                g.nc = y.nc;
+                g.hoff = (long long)gaux_h.size();
+                gaux_h.insert(gaux_h.end(), y.h.begin(), y.h.end());
+                gaux_d.push_back(g);
+            }
+            sh.d1 = (int)gaux_d.size();
+        }
+        st.nash = nash;
+        st.aux = gaux_sh.data();
+        st.naux_d = (int)gaux_d.size();
+        st.aux_d = gaux_d.data();
+        st.aux_h = gaux_h.data();
+        st.aux_nh = (long long)gaux_h.size();
+        for (int k = 0; k < 3; ++k) st.cell[k] = cell.L[k];
+        st.omega = w;
+        st.lnp = lnp;
+        std::string why_dev;
+        dev = gpu_plugin::createQmPbcRecip(opt.gpu_backend, st, opt.gpu_device, why_dev);
+        if (!dev)
+            curcuma::reportGpuFallback("qm_pbc_grad", "periodic gradient: reciprocal part on the CPU (" + why_dev + ")");
+        else if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info("QM periodic gradient on the device: " + dev->note());
+    }
+    const bool gpu = dev != nullptr;
+    double q_dev = 0;  // thread-summed wall of the device calls
+    // QM_PERIODIC GPU: the real-space 3-centre derivatives of a share of the home shells run on the device, the rest on
+    // the CPU threads at the same time (the device kernel is FP64 bound and about as fast as the 16-thread CPU loop on
+    // one RTX 5090). Fixed assignment from a cost estimate (images x primitive pairs x functions x Hermite terms per
+    // partner shell), greedy in shell order: it does not depend on threads or timing, so the result is reproducible.
+    std::vector<char> real_dev(nsh, 0);
+    if (gpu && opt.gpu_real_share > 0.0) {
+        std::vector<int> bl0, jpos0;
+        double tot = 0.0, on_dev = 0.0;
+        for (int a = 0; a < nsh; ++a) {
+            partnerRows(a, bl0, jpos0);
+            const qmri::Shell& A = osh[a];
+            double ca = 0.0;
+            for (int b : bl0) {
+                const qmri::Shell& B = osh[b];
+                const double amn = minExp(A), bmn = minExp(B), mu = amn * bmn / (amn + bmn);
+                const double Dab[3] = { A.x - B.x, A.y - B.y, A.z - B.z };
+                const int L = A.L + B.L + 1;
+                ca += (double)images(cell, Dab, std::sqrt((lnp + 8.0) / mu)).size() * A.exps.size() * B.exps.size() * A.lmn.size()
+                    * B.lmn.size() * (L + 1) * (L + 2) * (L + 3) / 6.0;
+            }
+            tot += ca;
+            if (on_dev + ca <= opt.gpu_real_share * tot + 1e-12 * tot) {
+                real_dev[a] = 1;
+                on_dev += ca;
+            }
+        }
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info(fmt::format("QM periodic gradient: real-space 3-centre part of {} of {} home shells on the device "
+                                            "(estimated share {:.2f}, -qm.gpu_pbc_real_share {:g})",
+                                            std::count(real_dev.begin(), real_dev.end(), 1), nsh, tot > 0 ? on_dev / tot : 0.0,
+                                            opt.gpu_real_share));
+    }
+
     // ---- 4. per home shell a: pair images (built here, not stored), S/T', real space, reciprocal space ----
     std::vector<Matrix> gloc(nsh, Matrix::Zero(natoms, 3));
     // G2 profile (Claude Generated, Dec 2026): thread-summed ms of the parts, printed with CURCUMA_QM_PBC_PROFILE=1
@@ -1982,175 +2289,489 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
     auto gsince = [](GClock::time_point t) { return std::chrono::duration<double, std::milli>(GClock::now() - t).count(); };
     double q_gamma = 0, q_fp = 0, q_st = 0, q_pairs = 0, q_real = 0, q_nuc = 0, q_ft = 0, q_rphase = 0, q_2c = 0, q_2crec = 0;
     const double t_pre4 = msSince(t0);
+    if (!gpu) {  // the CPU loop of G2 (unchanged; the device loop below is separate so the CPU code generation stays the same)
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) reduction(+ : q_gamma, q_fp, q_st, q_pairs, q_real, q_nuc, q_ft, q_rphase)
-    for (int a = 0; a < nsh; ++a) {
-        KWork kw;
-        std::vector<double> buf, re, im;
-        Matrix& g = gloc[a];
-        const qmri::Shell& A = osh[a];
-        const int nA = (int)A.lmn.size(), atA = A.atom;
-        Matrix Ga;
-        auto tq = GClock::now();
-        std::vector<int> bl, jpos;
-        const int nj = partnerRows(a, bl, jpos);
-        gammaRows(a, bl, jpos, nj, Ga);
-        q_gamma += gsince(tq);
-        tq = GClock::now();
-        Matrix Fp = Ga * ra;  // field on the pairs (i in a, j): sum_P Gamma rho_P - D rho_N
-        for (int ca = 0; ca < nA; ++ca)
-            for (int j = 0; j < nc; ++j)
-                if (jpos[j] >= 0) Fp.row((Eigen::Index)ca * nj + jpos[j]) -= Dc(oo[a] + ca, j) * rn;
-        q_fp += gsince(tq);
-        Matrix rp = Matrix::Zero((Eigen::Index)nA * nj, 2 * ng);
-        for (int b : bl) {
-            const qmri::Shell& B = osh[b];
-            const int nB = (int)B.lmn.size(), atB = B.atom;
-            const double amn = minExp(A), bmn = minExp(B), mu = amn * bmn / (amn + bmn);
-            const double Rp = std::sqrt((lnp + 8.0) / mu);
-            const double Dab[3] = { A.x - B.x, A.y - B.y, A.z - B.z };
-            for (const auto& T : images(cell, Dab, Rp)) {
-                double gA[3] = { 0, 0, 0 };
-                tq = GClock::now();
-                overlapKineticDeriv(A, B, T.data(), oo[a], oo[b], thr, Ws, Dc, gA);
-                q_st += gsince(tq);
-                tq = GClock::now();
-                for (int k = 0; k < 3; ++k) {
-                    g(atA, k) += gA[k];
-                    g(atB, k) -= gA[k];
-                }
-                GradPair sp;
-                sp.a = a;
-                sp.b = b;
-                pairDists(A, B, T.data(), thr, sp.d);
-                if (sp.d.empty()) continue;
-                pairDistsDeriv(A, B, T.data(), thr, sp.dd);
-                double h2 = 0.0;
-                const double Bp[3] = { B.x + T[0], B.y + T[1], B.z + T[2] }, Ap[3] = { A.x, A.y, A.z };
-                for (int k = 0; k < 3; ++k) {
-                    sp.M[k] = 0.5 * (Ap[k] + Bp[k]);
-                    h2 += 0.25 * (Ap[k] - Bp[k]) * (Ap[k] - Bp[k]);
-                }
-                sp.half = std::sqrt(h2);
-                sp.pmin = 1e300;
-                for (const Dist& d : sp.d) sp.pmin = std::min(sp.pmin, d.p);
-                q_pairs += gsince(tq);
-                tq = GClock::now();
-                // real space: 3-centre (aux centre = minus the orbital centres) and nuclear attraction
-                for (int c = 0; c < nash; ++c) {
-                    const double aw = 1.0 / (1.0 / sp.pmin + 1.0 / amin[c] + w2inv);
-                    const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
-                    const double D[3] = { sp.M[0] - aux[c].x, sp.M[1] - aux[c].y, sp.M[2] - aux[c].z };
-                    const auto imgs = images(cell, D, Rc);
-                    if (imgs.empty()) continue;
-                    const int ncc = (int)aux[c].lmn.size();
-                    double sA[3] = { 0, 0, 0 }, sB[3] = { 0, 0, 0 };
-                    (void)ncc;
-                    buf.assign((size_t)nA * nB * 6, 0.0);
-                    const std::function<const double*(int)> gwRow = [&](int r) {
-                        return &Ga((Eigen::Index)(r / nB) * nj + jpos[oo[b] + r % nB], ao[c]);
-                    };
-                    for (const auto& Tk : imgs)
-                        for (const Dist& x : sp.dd)
-                            for (const Dist& y : adist[c]) distDistContract(Kernel::Erfc, w, x, y, Tk.data(), nA * nB, gwRow, buf.data(), kw);
-                    for (int r = 0; r < nA * nB; ++r)
-                        for (int d6 = 0; d6 < 6; ++d6) {
-                            if (d6 < 3) sA[d6] += buf[(size_t)r * 6 + d6];
-                            else sB[d6 - 3] += buf[(size_t)r * 6 + d6];
-                        }
+        for (int a = 0; a < nsh; ++a) {
+            KWork kw;
+            std::vector<double> buf, re, im;
+            Matrix& g = gloc[a];
+            const qmri::Shell& A = osh[a];
+            const int nA = (int)A.lmn.size(), atA = A.atom;
+            Matrix Ga;
+            auto tq = GClock::now();
+            std::vector<int> bl, jpos;
+            const int nj = partnerRows(a, bl, jpos);
+            gammaRows(a, bl, jpos, nj, Ga);
+            q_gamma += gsince(tq);
+            tq = GClock::now();
+            Matrix Fp = Ga * ra;  // field on the pairs (i in a, j): sum_P Gamma rho_P - D rho_N
+            for (int ca = 0; ca < nA; ++ca)
+                for (int j = 0; j < nc; ++j)
+                    if (jpos[j] >= 0) Fp.row((Eigen::Index)ca * nj + jpos[j]) -= Dc(oo[a] + ca, j) * rn;
+            q_fp += gsince(tq);
+            Matrix rp = Matrix::Zero((Eigen::Index)nA * nj, 2 * ng);
+            for (int b : bl) {
+                const qmri::Shell& B = osh[b];
+                const int nB = (int)B.lmn.size(), atB = B.atom;
+                const double amn = minExp(A), bmn = minExp(B), mu = amn * bmn / (amn + bmn);
+                const double Rp = std::sqrt((lnp + 8.0) / mu);
+                const double Dab[3] = { A.x - B.x, A.y - B.y, A.z - B.z };
+                for (const auto& T : images(cell, Dab, Rp)) {
+                    double gA[3] = { 0, 0, 0 };
+                    tq = GClock::now();
+                    overlapKineticDeriv(A, B, T.data(), oo[a], oo[b], thr, Ws, Dc, gA);
+                    q_st += gsince(tq);
+                    tq = GClock::now();
                     for (int k = 0; k < 3; ++k) {
-                        g(atA, k) += sA[k];
-                        g(atB, k) += sB[k];
-                        g(aux[c].atom, k) -= sA[k] + sB[k];
+                        g(atA, k) += gA[k];
+                        g(atB, k) -= gA[k];
                     }
-                }
-                q_real += gsince(tq);
-                tq = GClock::now();
-                for (int C = 0; C < natoms; ++C) {
-                    if (Z[C] == 0) continue;
-                    const double aw = 1.0 / (1.0 / sp.pmin + w2inv);
-                    const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
-                    const double D[3] = { sp.M[0] - pos(C, 0), sp.M[1] - pos(C, 1), sp.M[2] - pos(C, 2) };
-                    double sA[3] = { 0, 0, 0 }, sB[3] = { 0, 0, 0 };
-                    for (const auto& Tk : images(cell, D, Rc)) {
-                        const double Cp[3] = { pos(C, 0) + Tk[0], pos(C, 1) + Tk[1], pos(C, 2) + Tk[2] };
-                        for (const Dist& x : sp.dd) {
-                            buf.assign(x.nc, 0.0);
-                            distPoint(Kernel::Erfc, w, x, Cp, buf.data(), kw);
+                    GradPair sp;
+                    sp.a = a;
+                    sp.b = b;
+                    pairDists(A, B, T.data(), thr, sp.d);
+                    if (sp.d.empty()) continue;
+                    pairDistsDeriv(A, B, T.data(), thr, sp.dd);
+                    double h2 = 0.0;
+                    const double Bp[3] = { B.x + T[0], B.y + T[1], B.z + T[2] }, Ap[3] = { A.x, A.y, A.z };
+                    for (int k = 0; k < 3; ++k) {
+                        sp.M[k] = 0.5 * (Ap[k] + Bp[k]);
+                        h2 += 0.25 * (Ap[k] - Bp[k]) * (Ap[k] - Bp[k]);
+                    }
+                    sp.half = std::sqrt(h2);
+                    sp.pmin = 1e300;
+                    for (const Dist& d : sp.d) sp.pmin = std::min(sp.pmin, d.p);
+                    q_pairs += gsince(tq);
+                    tq = GClock::now();
+                    // real space: 3-centre (aux centre = minus the orbital centres) and nuclear attraction
+                    for (int c = 0; c < nash; ++c) {
+                        const double aw = 1.0 / (1.0 / sp.pmin + 1.0 / amin[c] + w2inv);
+                        const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
+                        const double D[3] = { sp.M[0] - aux[c].x, sp.M[1] - aux[c].y, sp.M[2] - aux[c].z };
+                        const auto imgs = images(cell, D, Rc);
+                        if (imgs.empty()) continue;
+                        const int ncc = (int)aux[c].lmn.size();
+                        double sA[3] = { 0, 0, 0 }, sB[3] = { 0, 0, 0 };
+                        (void)ncc;
+                        buf.assign((size_t)nA * nB * 6, 0.0);
+                        const std::function<const double*(int)> gwRow = [&](int r) {
+                            return &Ga((Eigen::Index)(r / nB) * nj + jpos[oo[b] + r % nB], ao[c]);
+                        };
+                        for (const auto& Tk : imgs)
+                            for (const Dist& x : sp.dd)
+                                for (const Dist& y : adist[c]) distDistContract(Kernel::Erfc, w, x, y, Tk.data(), nA * nB, gwRow, buf.data(), kw);
+                        for (int r = 0; r < nA * nB; ++r)
+                            for (int d6 = 0; d6 < 6; ++d6) {
+                                if (d6 < 3) sA[d6] += buf[(size_t)r * 6 + d6];
+                                else sB[d6 - 3] += buf[(size_t)r * 6 + d6];
+                            }
+                        for (int k = 0; k < 3; ++k) {
+                            g(atA, k) += sA[k];
+                            g(atB, k) += sB[k];
+                            g(aux[c].atom, k) -= sA[k] + sB[k];
+                        }
+                    }
+                    q_real += gsince(tq);
+                    tq = GClock::now();
+                    for (int C = 0; C < natoms; ++C) {
+                        if (Z[C] == 0) continue;
+                        const double aw = 1.0 / (1.0 / sp.pmin + w2inv);
+                        const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
+                        const double D[3] = { sp.M[0] - pos(C, 0), sp.M[1] - pos(C, 1), sp.M[2] - pos(C, 2) };
+                        double sA[3] = { 0, 0, 0 }, sB[3] = { 0, 0, 0 };
+                        for (const auto& Tk : images(cell, D, Rc)) {
+                            const double Cp[3] = { pos(C, 0) + Tk[0], pos(C, 1) + Tk[1], pos(C, 2) + Tk[2] };
+                            for (const Dist& x : sp.dd) {
+                                buf.assign(x.nc, 0.0);
+                                distPoint(Kernel::Erfc, w, x, Cp, buf.data(), kw);
+                                for (int ca = 0; ca < nA; ++ca)
+                                    for (int cb = 0; cb < nB; ++cb) {
+                                        const double dd = -Z[C] * Dc(oo[a] + ca, oo[b] + cb);
+                                        for (int d6 = 0; d6 < 6; ++d6) {
+                                            const double s3 = dd * buf[(ca * nB + cb) * 6 + d6];
+                                            if (d6 < 3) sA[d6] += s3;
+                                            else sB[d6 - 3] += s3;
+                                        }
+                                    }
+                            }
+                        }
+                        for (int k = 0; k < 3; ++k) {
+                            g(atA, k) += sA[k];
+                            g(atB, k) += sB[k];
+                            g(C, k) -= sA[k] + sB[k];
+                        }
+                    }
+                    q_nuc += gsince(tq);
+                    tq = GClock::now();
+                    // reciprocal space: pair densities (for the aux / nuclear phases) and their derivatives
+                    for (int gg = 0; gg < ng; ++gg) {
+                        for (const Dist& x : sp.d) {
+                            re.assign(x.nc, 0.0);
+                            im.assign(x.nc, 0.0);
+                            distFT(x, Gv[gg].data(), re.data(), im.data(), 1);
                             for (int ca = 0; ca < nA; ++ca)
                                 for (int cb = 0; cb < nB; ++cb) {
-                                    const double dd = -Z[C] * Dc(oo[a] + ca, oo[b] + cb);
+                                    const Eigen::Index r = (Eigen::Index)ca * nj + jpos[oo[b] + cb];
+                                    rp(r, gg) += re[ca * nB + cb];
+                                    rp(r, ng + gg) += im[ca * nB + cb];
+                                }
+                        }
+                        for (const Dist& x : sp.dd) {
+                            re.assign(x.nc, 0.0);
+                            im.assign(x.nc, 0.0);
+                            distFT(x, Gv[gg].data(), re.data(), im.data(), 1);
+                            for (int ca = 0; ca < nA; ++ca)
+                                for (int cb = 0; cb < nB; ++cb) {
+                                    const Eigen::Index r = (Eigen::Index)ca * nj + jpos[oo[b] + cb];
+                                    const double fr = Fp(r, gg), fi = Fp(r, ng + gg);
                                     for (int d6 = 0; d6 < 6; ++d6) {
-                                        const double s3 = dd * buf[(ca * nB + cb) * 6 + d6];
-                                        if (d6 < 3) sA[d6] += s3;
-                                        else sB[d6 - 3] += s3;
+                                        const int q = (ca * nB + cb) * 6 + d6;
+                                        const double s3 = wt[gg] * (re[q] * fr + im[q] * fi);
+                                        if (d6 < 3) g(atA, d6) += s3;
+                                        else g(atB, d6 - 3) += s3;
                                     }
                                 }
                         }
                     }
-                    for (int k = 0; k < 3; ++k) {
-                        g(atA, k) += sA[k];
-                        g(atB, k) += sB[k];
-                        g(C, k) -= sA[k] + sB[k];
-                    }
+                    q_ft += gsince(tq);
                 }
-                q_nuc += gsince(tq);
-                tq = GClock::now();
-                // reciprocal space: pair densities (for the aux / nuclear phases) and their derivatives
-                for (int gg = 0; gg < ng; ++gg) {
-                    for (const Dist& x : sp.d) {
-                        re.assign(x.nc, 0.0);
-                        im.assign(x.nc, 0.0);
-                        distFT(x, Gv[gg].data(), re.data(), im.data(), 1);
-                        for (int ca = 0; ca < nA; ++ca)
-                            for (int cb = 0; cb < nB; ++cb) {
-                                const Eigen::Index r = (Eigen::Index)ca * nj + jpos[oo[b] + cb];
-                                rp(r, gg) += re[ca * nB + cb];
-                                rp(r, ng + gg) += im[ca * nB + cb];
-                            }
+            }
+            // aux phases: R_P = sum_(i in a, j) Gamma_ij,P rho_ij;  dE/dC = -sum_G w G (R_im rho_re - R_re rho_im)
+            tq = GClock::now();
+            const Matrix R = Ga.transpose() * rp;  // nac x 2ng
+            // nuclei: S_D = sum_(i in a, j) D_ij rho_ij;  dE/dR_A = Z_A sum_G w G (S_im n_re - S_re n_im)
+            Eigen::VectorXd dcv((Eigen::Index)nA * nj);
+            for (int ca = 0; ca < nA; ++ca)
+                for (int j = 0; j < nc; ++j)
+                    if (jpos[j] >= 0) dcv((Eigen::Index)ca * nj + jpos[j]) = Dc(oo[a] + ca, j);
+            const Eigen::VectorXd SD = rp.transpose() * dcv;
+            for (int gg = 0; gg < ng; ++gg) {
+                const auto& G = Gv[gg];
+                for (int c = 0; c < nash; ++c)
+                    for (int i = 0; i < (int)aux[c].lmn.size(); ++i) {
+                        const int P = ao[c] + i;
+                        const double f3 = -wt[gg] * (R(P, ng + gg) * ra(P, gg) - R(P, gg) * ra(P, ng + gg));
+                        for (int k = 0; k < 3; ++k) g(aux[c].atom, k) += f3 * G[k];
                     }
-                    for (const Dist& x : sp.dd) {
-                        re.assign(x.nc, 0.0);
-                        im.assign(x.nc, 0.0);
-                        distFT(x, Gv[gg].data(), re.data(), im.data(), 1);
-                        for (int ca = 0; ca < nA; ++ca)
-                            for (int cb = 0; cb < nB; ++cb) {
-                                const Eigen::Index r = (Eigen::Index)ca * nj + jpos[oo[b] + cb];
-                                const double fr = Fp(r, gg), fi = Fp(r, ng + gg);
-                                for (int d6 = 0; d6 < 6; ++d6) {
-                                    const int q = (ca * nB + cb) * 6 + d6;
-                                    const double s3 = wt[gg] * (re[q] * fr + im[q] * fi);
-                                    if (d6 < 3) g(atA, d6) += s3;
-                                    else g(atB, d6 - 3) += s3;
+                for (int C = 0; C < natoms; ++C) {
+                    const double fn = Z[C] * wt[gg] * (SD(ng + gg) * rnA(C, gg) - SD(gg) * rnA(C, ng + gg));
+                    for (int k = 0; k < 3; ++k) g(C, k) += fn * G[k];
+                }
+            }
+            q_rphase += gsince(tq);
+        }
+    } else {  // QM_PERIODIC GPU
+        // QM_PERIODIC GPU: a thread that waits for its device job leaves its core idle; a few extra threads keep the cores busy
+        // (each shell is computed by one thread, so the result does not depend on the thread count)
+        constexpr int kGpuWaitThreads = 4;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads + kGpuWaitThreads) reduction(+ : q_gamma, q_st, q_pairs, q_real, q_nuc, q_dev)
+        for (int a = 0; a < nsh; ++a) {
+            KWork kw;
+            std::vector<double> buf;
+            Matrix& g = gloc[a];
+            const qmri::Shell& A = osh[a];
+            const int nA = (int)A.lmn.size(), atA = A.atom;
+            Matrix Ga;
+            auto tq = GClock::now();
+            std::vector<int> bl, jpos;
+            const int nj = partnerRows(a, bl, jpos);
+            gammaRows(a, bl, jpos, nj, Ga);
+            q_gamma += gsince(tq);
+            tq = GClock::now();
+            // QM_PERIODIC GPU: distributions of every partner block (all images) collected for the device job
+            std::vector<GpuPbcDist> jd, jdd;
+            std::vector<double> jh;
+            std::vector<int> jrow0, jnB, jdoff, jddoff, jatB;
+            std::vector<GpuPbcPairImage> jsp;
+            std::vector<int> jtask;  // (pair image, aux shell) pairs of the real-space part
+            auto collect = [&](const std::vector<Dist>& src, std::vector<GpuPbcDist>& dst) {
+                for (const Dist& x : src) {
+                    GpuPbcDist y;
+                    y.p = x.p;
+                    for (int k = 0; k < 3; ++k) y.P[k] = x.P[k];
+                    y.L = x.L;
+                    y.nc = x.nc;
+                    y.hoff = (long long)jh.size();
+                    jh.insert(jh.end(), x.h.begin(), x.h.end());
+                    dst.push_back(y);
+                }
+            };
+            for (int b : bl) {
+                const qmri::Shell& B = osh[b];
+                const int nB = (int)B.lmn.size(), atB = B.atom;
+                jrow0.push_back(jpos[oo[b]]);
+                jnB.push_back(nB);
+                jatB.push_back(atB);
+                jdoff.push_back((int)jd.size());
+                jddoff.push_back((int)jdd.size());
+                const double amn = minExp(A), bmn = minExp(B), mu = amn * bmn / (amn + bmn);
+                const double Rp = std::sqrt((lnp + 8.0) / mu);
+                const double Dab[3] = { A.x - B.x, A.y - B.y, A.z - B.z };
+                for (const auto& T : images(cell, Dab, Rp)) {
+                    double gA[3] = { 0, 0, 0 };
+                    tq = GClock::now();
+                    overlapKineticDeriv(A, B, T.data(), oo[a], oo[b], thr, Ws, Dc, gA);
+                    q_st += gsince(tq);
+                    tq = GClock::now();
+                    for (int k = 0; k < 3; ++k) {
+                        g(atA, k) += gA[k];
+                        g(atB, k) -= gA[k];
+                    }
+                    GradPair sp;
+                    sp.a = a;
+                    sp.b = b;
+                    pairDists(A, B, T.data(), thr, sp.d);
+                    if (sp.d.empty()) continue;
+                    pairDistsDeriv(A, B, T.data(), thr, sp.dd);
+                    double h2 = 0.0;
+                    const double Bp[3] = { B.x + T[0], B.y + T[1], B.z + T[2] }, Ap[3] = { A.x, A.y, A.z };
+                    for (int k = 0; k < 3; ++k) {
+                        sp.M[k] = 0.5 * (Ap[k] + Bp[k]);
+                        h2 += 0.25 * (Ap[k] - Bp[k]) * (Ap[k] - Bp[k]);
+                    }
+                    sp.half = std::sqrt(h2);
+                    sp.pmin = 1e300;
+                    for (const Dist& d : sp.d) sp.pmin = std::min(sp.pmin, d.p);
+                    q_pairs += gsince(tq);
+                    tq = GClock::now();
+                    if (real_dev[a]) {  // the real-space 3-centre part of this image runs in the device job
+                        GpuPbcPairImage pi;
+                        for (int k = 0; k < 3; ++k) pi.M[k] = sp.M[k];
+                        pi.half = sp.half;
+                        pi.pmin = sp.pmin;
+                        pi.b = (int)jrow0.size() - 1;
+                        pi.dd0 = (int)jdd.size();
+                        pi.dd1 = pi.dd0 + (int)sp.dd.size();
+                        // tasks: aux shells with an image within the reach of the CPU loop below (same test as images())
+                        for (int c = 0; c < nash; ++c) {
+                            const double aw = 1.0 / (1.0 / sp.pmin + 1.0 / amin[c] + w2inv);
+                            const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
+                            const double D[3] = { sp.M[0] - aux[c].x, sp.M[1] - aux[c].y, sp.M[2] - aux[c].z };
+                            bool any = false;
+                            int lo[3], hi[3];
+                            for (int k = 0; k < 3; ++k) {
+                                lo[k] = (int)std::ceil((D[k] - Rc) / cell.L[k]);
+                                hi[k] = (int)std::floor((D[k] + Rc) / cell.L[k]);
+                            }
+                            for (int nx = lo[0]; nx <= hi[0] && !any; ++nx)
+                                for (int ny = lo[1]; ny <= hi[1] && !any; ++ny)
+                                    for (int nz = lo[2]; nz <= hi[2] && !any; ++nz) {
+                                        const double dx = D[0] - nx * cell.L[0], dy = D[1] - ny * cell.L[1], dz = D[2] - nz * cell.L[2];
+                                        any = dx * dx + dy * dy + dz * dz <= Rc * Rc;
+                                    }
+                            if (any) {
+                                jtask.push_back((int)jsp.size());
+                                jtask.push_back(c);
+                            }
+                        }
+                        jsp.push_back(pi);
+                    }
+                    // real space: 3-centre (aux centre = minus the orbital centres) and nuclear attraction
+                    for (int c = 0; c < nash && !real_dev[a]; ++c) {
+                        const double aw = 1.0 / (1.0 / sp.pmin + 1.0 / amin[c] + w2inv);
+                        const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
+                        const double D[3] = { sp.M[0] - aux[c].x, sp.M[1] - aux[c].y, sp.M[2] - aux[c].z };
+                        const auto imgs = images(cell, D, Rc);
+                        if (imgs.empty()) continue;
+                        const int ncc = (int)aux[c].lmn.size();
+                        double sA[3] = { 0, 0, 0 }, sB[3] = { 0, 0, 0 };
+                        (void)ncc;
+                        buf.assign((size_t)nA * nB * 6, 0.0);
+                        const std::function<const double*(int)> gwRow = [&](int r) {
+                            return &Ga((Eigen::Index)(r / nB) * nj + jpos[oo[b] + r % nB], ao[c]);
+                        };
+                        for (const auto& Tk : imgs)
+                            for (const Dist& x : sp.dd)
+                                for (const Dist& y : adist[c]) distDistContract(Kernel::Erfc, w, x, y, Tk.data(), nA * nB, gwRow, buf.data(), kw);
+                        for (int r = 0; r < nA * nB; ++r)
+                            for (int d6 = 0; d6 < 6; ++d6) {
+                                if (d6 < 3) sA[d6] += buf[(size_t)r * 6 + d6];
+                                else sB[d6 - 3] += buf[(size_t)r * 6 + d6];
+                            }
+                        for (int k = 0; k < 3; ++k) {
+                            g(atA, k) += sA[k];
+                            g(atB, k) += sB[k];
+                            g(aux[c].atom, k) -= sA[k] + sB[k];
+                        }
+                    }
+                    q_real += gsince(tq);
+                    tq = GClock::now();
+                    for (int C = 0; C < natoms; ++C) {
+                        if (Z[C] == 0) continue;
+                        const double aw = 1.0 / (1.0 / sp.pmin + w2inv);
+                        const double Rc = std::sqrt((lnp + 8.0) / aw) + sp.half;
+                        const double D[3] = { sp.M[0] - pos(C, 0), sp.M[1] - pos(C, 1), sp.M[2] - pos(C, 2) };
+                        double sA[3] = { 0, 0, 0 }, sB[3] = { 0, 0, 0 };
+                        for (const auto& Tk : images(cell, D, Rc)) {
+                            const double Cp[3] = { pos(C, 0) + Tk[0], pos(C, 1) + Tk[1], pos(C, 2) + Tk[2] };
+                            for (const Dist& x : sp.dd) {
+                                buf.assign(x.nc, 0.0);
+                                distPoint(Kernel::Erfc, w, x, Cp, buf.data(), kw);
+                                for (int ca = 0; ca < nA; ++ca)
+                                    for (int cb = 0; cb < nB; ++cb) {
+                                        const double dd = -Z[C] * Dc(oo[a] + ca, oo[b] + cb);
+                                        for (int d6 = 0; d6 < 6; ++d6) {
+                                            const double s3 = dd * buf[(ca * nB + cb) * 6 + d6];
+                                            if (d6 < 3) sA[d6] += s3;
+                                            else sB[d6 - 3] += s3;
+                                        }
+                                    }
+                            }
+                        }
+                        for (int k = 0; k < 3; ++k) {
+                            g(atA, k) += sA[k];
+                            g(atB, k) += sB[k];
+                            g(C, k) -= sA[k] + sB[k];
+                        }
+                    }
+                    q_nuc += gsince(tq);
+                    tq = GClock::now();
+                    // the reciprocal part of this image runs in the device job below
+                    collect(sp.d, jd);
+                    collect(sp.dd, jdd);
+                    q_pairs += gsince(tq);
+                }
+            }
+            {  // one device job for this home shell
+                tq = GClock::now();
+                jdoff.push_back((int)jd.size());
+                jddoff.push_back((int)jdd.size());
+                const int m = nA * nj, nbj = (int)jrow0.size();
+                Eigen::VectorXd dcv(m);
+                for (int ca = 0; ca < nA; ++ca)
+                    for (int j = 0; j < nc; ++j)
+                        if (jpos[j] >= 0) dcv((Eigen::Index)ca * nj + jpos[j]) = Dc(oo[a] + ca, j);
+                std::vector<double> gb6((size_t)6 * nbj), faux((size_t)3 * nac), fnuc((size_t)3 * natoms);
+                GpuPbcShellJob job;
+                job.m = m;
+                job.nj = nj;
+                job.nA = nA;
+                job.Ga = Ga.data();
+                job.dcv = dcv.data();
+                job.nb = nbj;
+                job.b_row0 = jrow0.data();
+                job.b_nB = jnB.data();
+                job.d_off = jdoff.data();
+                job.dd_off = jddoff.data();
+                job.nd = (int)jd.size();
+                job.ndd = (int)jdd.size();
+                job.d = jd.data();
+                job.dd = jdd.data();
+                job.h = jh.data();
+                job.nh = (long long)jh.size();
+                job.gb6 = gb6.data();
+                job.faux = faux.data();
+                job.fnuc = fnuc.data();
+                std::vector<double> gtask(jtask.size() * 3);
+                job.nsp = (int)jsp.size();
+                job.sp = jsp.data();
+                job.ntask = (int)(jtask.size() / 2);
+                job.task = jtask.data();
+                job.gtask = gtask.data();
+                std::string err;
+                const bool ok_dev = dev->run(job, err);
+                static const bool check = [] {
+                    const char* e = std::getenv("CURCUMA_QM_PBC_GPU_CHECK");
+                    return e && e[0] == '1';
+                }();
+                if (ok_dev && check && a < 4) {
+                    // diagnostic (CURCUMA_QM_PBC_GPU_CHECK=1, first shells): the same three quantities from the collected
+                    // distributions with the host kernels, printed against the device values
+                    Matrix Fh = Ga * ra - dcv * rn, rph = Matrix::Zero(m, 2 * ng);
+                    std::vector<double> g6h((size_t)6 * nbj, 0.0);
+                    std::vector<double> rre, rim;
+                    for (int ib = 0; ib < nbj; ++ib) {
+                        const int nB = jnB[ib];
+                        auto toDist = [&](const GpuPbcDist& y) {
+                            Dist x;
+                            x.p = y.p;
+                            for (int k = 0; k < 3; ++k) x.P[k] = y.P[k];
+                            x.L = y.L;
+                            x.nc = y.nc;
+                            const size_t nh = simplex(y.L).tuv.size();
+                            x.h.assign(jh.begin() + y.hoff, jh.begin() + y.hoff + (long long)y.nc * nh);
+                            return x;
+                        };
+                        for (int gg = 0; gg < ng; ++gg) {
+                            for (int di = jdoff[ib]; di < jdoff[ib + 1]; ++di) {
+                                const Dist x = toDist(jd[di]);
+                                rre.assign(x.nc, 0.0);
+                                rim.assign(x.nc, 0.0);
+                                distFT(x, Gv[gg].data(), rre.data(), rim.data(), 1);
+                                for (int c = 0; c < x.nc; ++c) {
+                                    const Eigen::Index r = (Eigen::Index)(c / nB) * nj + jrow0[ib] + c % nB;
+                                    rph(r, gg) += rre[c];
+                                    rph(r, ng + gg) += rim[c];
                                 }
                             }
+                            for (int di = jddoff[ib]; di < jddoff[ib + 1]; ++di) {
+                                const Dist x = toDist(jdd[di]);
+                                rre.assign(x.nc, 0.0);
+                                rim.assign(x.nc, 0.0);
+                                distFT(x, Gv[gg].data(), rre.data(), rim.data(), 1);
+                                for (int q = 0; q < x.nc; ++q) {
+                                    const Eigen::Index r = (Eigen::Index)(q / 6 / nB) * nj + jrow0[ib] + (q / 6) % nB;
+                                    g6h[(size_t)6 * ib + q % 6] += wt[gg] * (rre[q] * Fh(r, gg) + rim[q] * Fh(r, ng + gg));
+                                }
+                            }
+                        }
+                    }
+                    const Matrix Rh = Ga.transpose() * rph;
+                    const Eigen::VectorXd SDh = rph.transpose() * dcv;
+                    double d6 = 0, m6 = 0, da = 0, ma = 0, dn = 0, mn = 0;
+                    for (size_t i = 0; i < g6h.size(); ++i) {
+                        d6 = std::max(d6, std::abs(g6h[i] - gb6[i]));
+                        m6 = std::max(m6, std::abs(g6h[i]));
+                    }
+                    for (int P = 0; P < nac; ++P)
+                        for (int k = 0; k < 3; ++k) {
+                            double s = 0.0;
+                            for (int gg = 0; gg < ng; ++gg) s += -wt[gg] * (Rh(P, ng + gg) * ra(P, gg) - Rh(P, gg) * ra(P, ng + gg)) * Gv[gg][k];
+                            da = std::max(da, std::abs(s - faux[(size_t)3 * P + k]));
+                            ma = std::max(ma, std::abs(s));
+                        }
+                    for (int C = 0; C < natoms; ++C)
+                        for (int k = 0; k < 3; ++k) {
+                            double s = 0.0;
+                            for (int gg = 0; gg < ng; ++gg) s += Z[C] * wt[gg] * (SDh(ng + gg) * rnA(C, gg) - SDh(gg) * rnA(C, ng + gg)) * Gv[gg][k];
+                            dn = std::max(dn, std::abs(s - fnuc[(size_t)3 * C + k]));
+                            mn = std::max(mn, std::abs(s));
+                        }
+#pragma omp critical(qm_pbc_dev_err)
+                    CurcumaLogger::info(fmt::format("QM periodic GPU check shell {}: gb6 max|d| {:.3e} (max {:.3e}), aux phases {:.3e} ({:.3e}), "
+                                                    "nuclear phases {:.3e} ({:.3e})", a, d6, m6, da, ma, dn, mn));
+                }
+                if (!ok_dev) {
+#pragma omp critical(qm_pbc_dev_err)
+                    if (dev_err.empty()) dev_err = err;
+                } else {
+                    for (int ib = 0; ib < nbj; ++ib)
+                        for (int k = 0; k < 3; ++k) {
+                            g(atA, k) += gb6[(size_t)6 * ib + k];
+                            g(jatB[ib], k) += gb6[(size_t)6 * ib + 3 + k];
+                        }
+                    for (int c = 0; c < nash; ++c)
+                        for (int i = 0; i < (int)aux[c].lmn.size(); ++i)
+                            for (int k = 0; k < 3; ++k) g(aux[c].atom, k) += faux[(size_t)3 * (ao[c] + i) + k];
+                    for (int C = 0; C < natoms; ++C)
+                        for (int k = 0; k < 3; ++k) g(C, k) += fnuc[(size_t)3 * C + k];
+                    for (size_t t = 0; t < jtask.size() / 2; ++t) {  // real-space 3-centre part, task order
+                        const int s = jtask[2 * t], c = jtask[2 * t + 1];
+                        for (int k = 0; k < 3; ++k) {
+                            const double sA = gtask[6 * t + k], sB = gtask[6 * t + 3 + k];
+                            g(atA, k) += sA;
+                            g(jatB[jsp[s].b], k) += sB;
+                            g(aux[c].atom, k) -= sA + sB;
+                        }
                     }
                 }
-                q_ft += gsince(tq);
+                q_dev += gsince(tq);
             }
         }
-        // aux phases: R_P = sum_(i in a, j) Gamma_ij,P rho_ij;  dE/dC = -sum_G w G (R_im rho_re - R_re rho_im)
-        tq = GClock::now();
-        const Matrix R = Ga.transpose() * rp;  // nac x 2ng
-        // nuclei: S_D = sum_(i in a, j) D_ij rho_ij;  dE/dR_A = Z_A sum_G w G (S_im n_re - S_re n_im)
-        Eigen::VectorXd dcv((Eigen::Index)nA * nj);
-        for (int ca = 0; ca < nA; ++ca)
-            for (int j = 0; j < nc; ++j)
-                if (jpos[j] >= 0) dcv((Eigen::Index)ca * nj + jpos[j]) = Dc(oo[a] + ca, j);
-        const Eigen::VectorXd SD = rp.transpose() * dcv;
-        for (int gg = 0; gg < ng; ++gg) {
-            const auto& G = Gv[gg];
-            for (int c = 0; c < nash; ++c)
-                for (int i = 0; i < (int)aux[c].lmn.size(); ++i) {
-                    const int P = ao[c] + i;
-                    const double f3 = -wt[gg] * (R(P, ng + gg) * ra(P, gg) - R(P, gg) * ra(P, ng + gg));
-                    for (int k = 0; k < 3; ++k) g(aux[c].atom, k) += f3 * G[k];
-                }
-            for (int C = 0; C < natoms; ++C) {
-                const double fn = Z[C] * wt[gg] * (SD(ng + gg) * rnA(C, gg) - SD(gg) * rnA(C, ng + gg));
-                for (int k = 0; k < 3; ++k) g(C, k) += fn * G[k];
-            }
-        }
-        q_rphase += gsince(tq);
+    }
+    if (!dev_err.empty()) {  // QM_PERIODIC GPU: a device error during the loop is an error, never a partial gradient
+        why = "periodic gradient on the device: " + dev_err;
+        return false;
     }
     auto tq2 = GClock::now();
     // 2-centre real space: E_2 = -sum_PQ M_PQ (P|Q); slot-1 derivative to atom(P), minus it to atom(Q)
@@ -2208,6 +2829,9 @@ bool buildGradient(const std::vector<GTO::Orbital>& basis, const Matrix& Q, cons
                                         "pair FT + contraction {:.0f} ({:.1f}), aux/nuclear phases (Ga^T rp) {:.0f} ({:.1f})",
                                         q_gamma, pc(q_gamma), q_fp, pc(q_fp), q_st, pc(q_st), q_pairs, pc(q_pairs), q_real, pc(q_real),
                                         q_nuc, pc(q_nuc), q_ft, pc(q_ft), q_rphase, pc(q_rphase)));
+        if (gpu)
+            CurcumaLogger::info(fmt::format("QM periodic gradient device jobs: {:.0f} ms thread-summed wait, {:.0f} ms device (serialised)",
+                                            q_dev, dev->deviceMs()));
     }
     const double t_real = msSince(t0);
     (void)t_real;
@@ -2571,6 +3195,12 @@ void QMEngine::readPeriodicConfig(const json& config)
         std::transform(m_pbc_storage.begin(), m_pbc_storage.end(), m_pbc_storage.begin(), ::tolower);
     }
     if (config.contains("pbc_k_screen") && config["pbc_k_screen"].is_number()) m_pbc_k_screen = config["pbc_k_screen"].get<double>();
+    if (config.contains("gpu_pbc_real_share") && config["gpu_pbc_real_share"].is_number())
+        m_gpu_pbc_real_share = std::clamp(config["gpu_pbc_real_share"].get<double>(), 0.0, 1.0);
+    if (config.contains("gpu_pbc_emulation") && config["gpu_pbc_emulation"].is_string()) {
+        m_gpu_pbc_emulation = config["gpu_pbc_emulation"].get<std::string>();
+        std::transform(m_gpu_pbc_emulation.begin(), m_gpu_pbc_emulation.end(), m_gpu_pbc_emulation.begin(), ::tolower);
+    }
     if (config.contains("pbc_virial_step") && config["pbc_virial_step"].is_number())
         m_pbc_virial_step = config["pbc_virial_step"].get<double>();
     if (config.contains("pbc_charged") && config["pbc_charged"].is_string()) {
@@ -2630,6 +3260,7 @@ bool QMEngine::setupPeriodic()
     opt.precision = m_pbc_precision;
     opt.threads = std::max(1, m_threads);
     opt.k_screen = m_pbc_k_screen;  // S1
+    setPeriodicGpuOptions(opt);     // QM_PERIODIC GPU (-gpu cuda)
     // T1 (Nov 2026): dense unless it does not fit (estimate: cartesian j3c and two active copies of the setup, B)
     if (m_pbc_storage != "auto" && m_pbc_storage != "dense" && m_pbc_storage != "packed")
         return fail("-qm.pbc_storage '" + m_pbc_storage + "' (use auto|dense|packed)");
@@ -2691,14 +3322,39 @@ bool QMEngine::periodicRefusal(bool gradient)
     if (m_ri_mode == "j") return refuse("-qm.ri j is not available with a cell (the periodic path fits J and K, use off or jk)");
     if (m_exchange_method != "exact") return refuse("-qm.exchange_method cosx is not available with a cell");
     if (m_scf_stability != "off") return refuse("-qm.scf_stability is not available with a cell");
+    if (m_gpu_pbc_emulation != "off" && m_gpu_pbc_emulation != "on" && m_gpu_pbc_emulation != "auto")
+        return refuse("-qm.gpu_pbc_emulation '" + m_gpu_pbc_emulation + "' (use off|on|auto)");
     if (gpuRequested()) {
+        // QM_PERIODIC GPU (Dec 2026): with -gpu cuda the device runs the setup fit, the factorised J/K (-qm.pbc_k_screen > 0)
+        // and the gradient (reciprocal part, part of the real-space part, factorised densities); what stays on the CPU is
+        // counted once per category
         static bool reported = false;
         if (!reported) {
             reported = true;
-            curcuma::reportGpuFallback("qm_pbc", "periodic cell: Gamma-point integrals and J/K run on the CPU");
+            if (m_gpu != "cuda")
+                curcuma::reportGpuFallback("qm_pbc", "periodic cell: no " + m_gpu + " device path, everything on the CPU");
+            else {
+                if (m_pbc_k_screen <= 0.0)
+                    curcuma::reportGpuFallback("qm_pbc_jk", "periodic J/K and gradient densities on the CPU (the device path needs "
+                                                            "-qm.pbc_k_screen > 0)");
+                if (isKohnSham()) curcuma::reportGpuFallback("qm_pbc_xc", "periodic exchange-correlation (grid) on the CPU");
+            }
         }
     }
     return true;
+}
+
+// QM_PERIODIC GPU (Claude Generated, Dec 2026): -gpu cuda hands the device to the periodic path; other backends have
+// no periodic port (their fallback is counted in periodicRefusal).
+void QMEngine::setPeriodicGpuOptions(qmpbc::Options& opt) const
+{
+    opt.gpu_backend.clear();
+    if (!gpuRequested() || m_gpu != "cuda") return;
+    opt.gpu_backend = m_gpu;
+    opt.gpu_device = m_gpu_device;
+    opt.gpu_emulation = m_gpu_pbc_emulation == "off" ? 0 : m_gpu_pbc_emulation == "on" ? 1 : 2;
+    opt.gpu_max_mb = m_gpu_max_memory_mb;
+    opt.gpu_real_share = m_gpu_pbc_real_share;
 }
 
 void QMEngine::periodicBuildJK(const Matrix& P, Matrix& J, Matrix& K) const
@@ -2730,6 +3386,8 @@ void QMEngine::periodicGradient()
     opt.omega = m_pbc_sys ? m_pbc_sys->omega : m_pbc_omega;
     opt.precision = m_pbc_precision;
     opt.threads = std::max(1, m_threads);
+    setPeriodicGpuOptions(opt);  // QM_PERIODIC GPU: empty backend without -gpu cuda
+    if (m_pbc_sys) m_pbc_sys->gpu_k.reset();  // QM_PERIODIC GPU: free the SCF J/K device buffers for the gradient
     Matrix g;
     const Matrix Wp = periodicEnergyWeightedDensity();
     if (!m_pbc_sys || !why.empty()

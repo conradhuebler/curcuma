@@ -81,10 +81,14 @@
 //      CUDA plugin was built and run on one RTX 5090 in that session, the ROCm plugin was not built.
 // 31 = Nov 28 2026, feature/qm-gpu-rijk: new C entry point curcuma_cuda_create_qm_ri_v2 taking qmint::QMGpuRISetup
 //      (column-compact RI-JK tensor, FP64 emulation of the exchange GEMMs; docs/QM_RI_GPU_2026-11.md).
+// 32 = Dec 4 2026, feature/qm-periodic-gpu: new C entry point curcuma_cuda_create_qm_pbc_recip taking
+//      qmpbc::GpuPbcRecipSetup, curcuma_cuda_create_qm_pbc_exchange taking qmpbc::GpuPbcExchangeSetup and
+//      curcuma_cuda_create_qm_pbc_fit taking qmpbc::GpuPbcFitSetup (periodic native
+//      QM on CUDA; docs/QM_PERIODIC_2026-11.md section GPU).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 31
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 32
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

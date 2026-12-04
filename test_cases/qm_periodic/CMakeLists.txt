@@ -106,4 +106,29 @@ if(Python3_Interpreter_FOUND)
             --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json --case ${_case} "--extra=-threads 4")
         set_tests_properties(qm_periodic_fd_${_case} PROPERTIES TIMEOUT 3000 LABELS "qm_periodic")
     endforeach()
+    # QM_PERIODIC GPU (Dec 2026, docs/QM_PERIODIC_2026-11.md section GPU): -gpu cuda against the CPU run of the same binary
+    # (energy and gradient <= 1e-9, expected fallback categories only), device memory cap (counted fallbacks, CPU result),
+    # -gpu_strict, and the FD gate of the assembled surface with -gpu cuda. Exit 77 (SKIP) without plugin or device.
+    set(_GPU ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gpu_cpu_qm_periodic.py --curcuma $<TARGET_FILE:curcuma>
+        --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json)
+    set(_KSF --ks ${CMAKE_CURRENT_SOURCE_DIR}/reference_ks.json)
+    add_test(NAME qm_periodic_gpu_super2_hf COMMAND ${_GPU} --case water_c6_super2 "--extra=-threads 4 -qm.pbc_k_screen 1e-10")
+    add_test(NAME qm_periodic_gpu_dimer_packed COMMAND ${_GPU} --case water_dimer_ortho "--extra=-threads 4 -qm.pbc_storage packed"
+        --expect-fallback qm_pbc_jk)
+    add_test(NAME qm_periodic_gpu_dimer_dense COMMAND ${_GPU} --case water_dimer_ortho "--extra=-threads 4 -qm.pbc_storage dense"
+        --expect-fallback qm_pbc_jk)
+    add_test(NAME qm_periodic_gpu_ks_water_c8_b3lyp COMMAND ${_GPU} ${_KSF} --case water_c8_b3lyp "--extra=-threads 4 -qm.pbc_k_screen 1e-10")
+    add_test(NAME qm_periodic_gpu_ks_amidogen_c8_uhf COMMAND ${_GPU} ${_KSF} --case amidogen_c8_uhf "--extra=-threads 4 -qm.pbc_k_screen 1e-10")
+    add_test(NAME qm_periodic_gpu_memcap COMMAND ${_GPU} --case water_dimer_ortho
+        "--extra=-threads 4 -qm.pbc_k_screen 1e-10 -qm.gpu_max_memory_mb 1" --expect-fallback qm_pbc_setup,qm_pbc_jk,qm_pbc_grad,qm_pbc_grad_dens)
+    add_test(NAME qm_periodic_gpu_strict COMMAND ${_GPU} --case water_dimer_ortho "--extra=-threads 4 -qm.pbc_k_screen 1e-10 -qm.gpu_max_memory_mb 1" --strict)
+    add_test(NAME qm_periodic_gpu_fd_water_dimer_ortho COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fd_qm_periodic.py
+        --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json --case water_dimer_ortho
+        "--extra=-threads 4 -gpu cuda -qm.pbc_k_screen 1e-10")
+    add_test(NAME qm_periodic_gpu_fd_amidogen_c8_uhf COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fd_qm_periodic.py
+        --curcuma $<TARGET_FILE:curcuma> --ref ${CMAKE_CURRENT_SOURCE_DIR}/reference.json ${_KSF} --case amidogen_c8_uhf
+        "--extra=-threads 4 -gpu cuda -qm.pbc_k_screen 1e-10")
+    set_tests_properties(qm_periodic_gpu_super2_hf qm_periodic_gpu_dimer_packed qm_periodic_gpu_dimer_dense qm_periodic_gpu_ks_water_c8_b3lyp
+        qm_periodic_gpu_ks_amidogen_c8_uhf qm_periodic_gpu_memcap qm_periodic_gpu_strict qm_periodic_gpu_fd_water_dimer_ortho
+        qm_periodic_gpu_fd_amidogen_c8_uhf PROPERTIES TIMEOUT 3000 LABELS "qm_periodic;qm_periodic_gpu;qm_gpu;gpu" SKIP_RETURN_CODE 77)
 endif()
