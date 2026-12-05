@@ -130,10 +130,12 @@
 // 37 = Dec 5, 2026, stage R5 spike: RevSettings::skip_zero_weight_corners (FFWorkspace layout) (Claude Generated).
 // 38 = Dec 5, 2026, RWP-Q Q2b stage 1: rev_vb_diabat, new members in GFNFF (m_vb_diabat, m_vb_atoms_spec, m_vb_c,
 //      m_vb_nu, m_vb_x) (Claude Generated).
+// 39 = Dec 5, 2026, RWP-Q Q2b stage 1b: rev_vb_contact_rep / rev_vb_bond_dissoc, new members in GFNFF (m_vb_contact_rep,
+//      m_vb_rep_*, m_vb_bond_dissoc) (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 38
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 39
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

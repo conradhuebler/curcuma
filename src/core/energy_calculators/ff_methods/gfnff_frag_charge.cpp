@@ -1760,9 +1760,64 @@ void GFNFF::setupVBDiabat()
     m_bond_force_off = { std::make_pair(std::min(c, open), std::max(c, open)) };
     // a re-initialised instance derives its placement again from the new topology
     m_frag_override = FragOverride();
+    // stage 1b R2 (Claude Generated, Dec 5, 2026): amplitude D_Z and contact distance r_Z of the charged partner's element.
+    // Built-in entries: the C-Z well energy of the model itself (revgfnff b2, CURCUMA_WELLDUMP, release_m Dec 5, 2026) in
+    // CH3-Z at the r2SCAN-3c geometry of the Q0 species A1_mol_CH3{F,Cl,Br,I,OH,SH,CN}, and that C-Z distance. No reference
+    // energy enters: a closed-shell anion at the distance of the bond it cannot form pays that bond's depth (Born-Mayer
+    // wall, decay rho), and the wall falls off with the Born-Mayer universal rho = 0.345 A.
+    if (m_vb_contact_rep) {
+        std::map<int, std::pair<double, double>> tab = {
+            { 9, { 0.15212, 1.3927 } }, { 17, { 0.08600, 1.8091 } }, { 35, { 0.10366, 1.9626 } }, { 53, { 0.08291, 2.1652 } },
+            { 8, { 0.14276, 1.4260 } }, { 16, { 0.10552, 1.8386 } }, { 6, { 0.19565, 1.4503 } } };
+        if (!m_vb_rep_table.empty()) {
+            std::string spec = m_vb_rep_table;
+            std::replace(spec.begin(), spec.end(), ';', ' ');
+            std::istringstream in(spec);
+            std::string tok;
+            while (in >> tok) {
+                int z = 0;
+                double d = 0.0, re = 0.0;
+                if (std::sscanf(tok.c_str(), "%d:%lf,%lf", &z, &d, &re) != 3 || z <= 0 || !(re > 0.0))
+                    throw std::runtime_error("GFN-FF: rev_vb_contact_rep_table entry '" + tok + "' is not 'Z:D_Eh,r_A' with r_A > 0");
+                tab[z] = { d, re };
+            }
+        }
+        auto it = tab.find(m_atoms[open]);
+        if (it == tab.end())
+            throw std::runtime_error(fmt::format("GFN-FF: rev_vb_contact_rep has no entry for element Z = {} (charged partner {}); "
+                                                 "give -gfnff.rev_vb_contact_rep_table", m_atoms[open], open));
+        m_vb_rep_D = it->second.first;
+        m_vb_rep_re_bohr = it->second.second * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+    }
     if (CurcumaLogger::get_verbosity() >= 1)
         CurcumaLogger::result(fmt::format("rev_vb_diabat {}: methyl C {}, bonded partner {} (Z {}), charged partner {} (Z {}), charge {}",
             m_vb_diabat == 1 ? "A" : "B", c, bonded, m_atoms[bonded], open, m_atoms[open], m_charge));
+}
+
+/**
+ * @brief rev_vb_contact_rep (stage 1b R2, Claude Generated, Dec 5, 2026): Born-Mayer exchange wall of the diabat's
+ * charged, non-bonded partner Y against the methyl carbon C, E = D_Z exp(-(r - r_Z)/rho), r = |x_Y - x_C| (Bohr).
+ * In the VB picture of SN2 (Shaik and Pross) the state Nu- ... H3C-X at a short C...Nu distance carries the Pauli
+ * repulsion of the Nu lone pair against the C-X bond; the force field has no such term for a pair outside the bond list.
+ * Gradient dE/dx_Y = -(E/rho) (x_Y - x_C)/r into *grad (Eh/Bohr) when given. AI-generated, machine-tested only.
+ */
+double GFNFF::vbContactRepulsion(GeoGradMatrix* grad) const
+{
+    const int open = (m_vb_diabat == 1) ? m_vb_nu : m_vb_x;
+    if (m_vb_diabat == 0 || open < 0 || m_vb_c < 0 || !(m_vb_rep_rho_bohr > 0.0)) {
+        m_vb_rep_e = 0.0;
+        return 0.0;
+    }
+    const Eigen::Vector3d d = (m_geometry_bohr.row(open) - m_geometry_bohr.row(m_vb_c)).transpose();
+    const double r = d.norm();
+    const double e = m_vb_rep_D * std::exp(-(r - m_vb_rep_re_bohr) / m_vb_rep_rho_bohr);
+    m_vb_rep_e = e;
+    if (grad && r > 1e-12) {
+        const Eigen::Vector3d g = (-e / m_vb_rep_rho_bohr / r) * d;
+        grad->row(open) += g.transpose();
+        grad->row(m_vb_c) -= g.transpose();
+    }
+    return e;
 }
 
 void GFNFF::applyVBDiabatGroups(const std::vector<std::vector<int>>& nb) const

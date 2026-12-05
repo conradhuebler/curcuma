@@ -797,6 +797,15 @@ GFNFF::GFNFF(const json& parameters)
         else if (!d.empty())
             throw std::runtime_error("GFN-FF: rev_vb_diabat must be '', 'A' or 'B', got '" + d + "'");
         m_vb_atoms_spec = m_parameters.value("rev_vb_atoms", std::string(""));
+        // stage 1b repairs (Claude Generated, Dec 5, 2026; fallbacks == PARAM defaults in gfnff.h): read only with a diabat
+        if (m_vb_diabat != 0) {
+            m_vb_contact_rep = m_parameters.value("rev_vb_contact_rep", false);
+            m_vb_rep_rho_bohr = m_parameters.value("rev_vb_contact_rep_rho", 0.345) / CurcumaUnit::Length::BOHR_TO_ANGSTROM;
+            m_vb_rep_table = m_parameters.value("rev_vb_contact_rep_table", std::string(""));
+            m_vb_bond_dissoc = m_parameters.value("rev_vb_bond_dissoc", false);
+            if (m_vb_contact_rep && !(m_vb_rep_rho_bohr > 0.0))
+                throw std::runtime_error("GFN-FF: rev_vb_contact_rep_rho must be > 0");
+        }
         if (m_vb_diabat != 0) {
             if (m_topology_mode == "react")
                 throw std::runtime_error("GFN-FF: rev_vb_diabat needs a fixed topology (topology_mode constant or auto), not react");
@@ -5056,6 +5065,12 @@ double GFNFF::calculationSingle(bool gradient)
     }
     // rev_frag_soft_charge (Claude Generated, Nov 20, 2026): the workspace evaluated E_EEQ(q) at the soft charges;
     // the transfer energy sum_AB t_AB^2 / (2 c_AB) completes the functional the charges minimise
+    // rev_vb_contact_rep (stage 1b R2, Claude Generated, Dec 5, 2026): contact repulsion of the diabat's charged partner
+    if (m_vb_diabat != 0 && m_vb_contact_rep) {
+        energy_hartree += vbContactRepulsion(nullptr);
+        if (CurcumaLogger::get_verbosity() >= 2)
+            CurcumaLogger::info(fmt::format("rev_vb_contact_rep: {:+.10f} Eh", m_vb_rep_e));
+    }
     if (m_frag_soft && !m_frag_soft_edges.empty()) {
         energy_hartree += m_frag_soft_de;
         if (CurcumaLogger::get_verbosity() >= 2)
@@ -5136,6 +5151,8 @@ double GFNFF::calculationSingle(bool gradient)
             m_gradient += revSqeQ0BlendGradient();
         if (m_frag_soft && !m_frag_soft_edges.empty())
             m_gradient += fragSoftGradient();
+        if (m_vb_diabat != 0 && m_vb_contact_rep)
+            vbContactRepulsion(&m_gradient);
 
         // Claude Generated (Mar 2026): Add ALPB solvation gradient
         // WP-G (May 2026): ALPB takes ColumnMajor Matrix; convert at the boundary.
@@ -7320,6 +7337,12 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
     // Phase 1: Bonds (native — no JSON)
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     params.bonds = generateBondsNative(topo_info);
+    // rev_vb_bond_dissoc (stage 1b R3, Claude Generated, Dec 5, 2026): the diabat's forced bond is a fading well, i.e. its
+    // whole well (Morse tail included) carries the term weight w(r) as a breaking bond of the react mode does
+    if (m_vb_diabat != 0 && m_vb_bond_dissoc)
+        for (auto& b : params.bonds)
+            if (m_bond_force_on.count({ std::min(b.i, b.j), std::max(b.i, b.j) }))
+                b.rev_fading = true;
     if (do_timing) t_bonds = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
 
     // Phase 2: Angles (native — no JSON)
@@ -17955,8 +17978,10 @@ void GFNFF::setupRevSettings()
         m_rev_sqe = (cm == "sqe") && rv.enabled;
         // rev_frag_soft_charge (Claude Generated, Nov 20, 2026): soft fragment constraint of the Phase-2 EEQ. Gated on
         // rev_enabled (plain gfnff bit-identical) and on the eeq charge model; cell and react mode are tested at use.
-        // rev_vb_diabat (Dec 5, 2026): a valence-bond diabat has integer group charges, SOFT is off for that instance
-        m_frag_soft = m_parameters.value("rev_frag_soft_charge", false) && rv.enabled && !m_rev_sqe && m_vb_diabat == 0;
+        // rev_vb_diabat (Dec 5, 2026; corrected in stage 1b): the former gate '&& m_vb_diabat == 0' was read here before
+        // the constructor parsed rev_vb_diabat, so it acted only when setParameters() re-ran this function (path-dependent).
+        // SOFT now follows rev_frag_soft_charge in a diabat as everywhere; -gfnff.rev_frag_soft_charge false turns it off.
+        m_frag_soft = m_parameters.value("rev_frag_soft_charge", false) && rv.enabled && !m_rev_sqe;
         // eeq_phase2_reg (Claude Generated, Dec 4, 2026; fallbacks == PARAM defaults in gfnff.h). Gated on rev_enabled
         // (plain gfnff bit-identical whatever is passed) and on the eeq charge model (the SQE solve differentiates the
         // plain matrix). The cell test is made at use (eeqPhase2RegActive(), workspace set-up).

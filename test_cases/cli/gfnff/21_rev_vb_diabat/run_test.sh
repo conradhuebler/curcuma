@@ -15,6 +15,12 @@
 #   4. explicit rev_vb_atoms equal to the automatic choice gives the same energy (bitwise)
 #   5. topology_mode react is refused (error, no energy)
 #   6. FD gate of the assembled surface, diabat A at the TS: max |g - g_fd| < 1e-5 Eh/A, h = 1e-4 A
+# Stage 1b (Dec 5, 2026; docs/REV_GFNFF_Q2B_VB_DIABATS_2026-12-05.md "Stage 1b"):
+#   7. rev_vb_contact_rep / rev_vb_bond_dissoc without rev_vb_diabat: bitwise the default (energy and gradient)
+#   8. complex with rev_frag_soft_charge false (R0) + R2 + R3: physical diabat B below A by > 20 kcal/mol (measured Dec 5, 2026: +64.9)
+#   9. R2 acts only in the diabat: A at the complex rises by > 5 kcal/mol (measured +47.9; the charged Cl at 1.85 A from C); R3 leaves the
+#      physical diabat B (forced C-Cl bond at its bond length) bitwise unchanged
+#  10. FD gate of the assembled surface with R0 + R2 + R3: diabat A at the TS, diabats A and B at the complex
 
 set -e
 
@@ -81,24 +87,50 @@ check("explicit rev_vb_atoms 1,0,5 == automatic (bitwise)", E["ts_Ax"] == E["ts_
 er = sp(TS, A + ["-gfnff.topology_mode", "react"])
 check("topology_mode react refused", er[0] is None and "rev_vb_diabat needs a fixed topology" in er[2], "")
 
-# FD gate of the assembled surface, diabat A at the TS
-lines = open(TS).read().split("\n"); n = int(lines[0])
-atoms = [(l.split()[0], [float(x) for x in l.split()[1:4]]) for l in lines[2:2 + n]]
-def write(geom):
-    f = tempfile.NamedTemporaryFile("w", suffix=".xyz", delete=False)
-    f.write(f"{n}\n\n" + "".join(f"{e} {c[0]:.12f} {c[1]:.12f} {c[2]:.12f}\n" for e, c in geom)); f.close()
-    return f.name
-h = 1e-4
-G = R["ts_A"][1]
-dev = 0.0
-for k in range(n):
-    for c in range(3):
-        e = []
-        for s in (1, -1):
-            g = [(a, list(x)) for a, x in atoms]; g[k][1][c] += s * h
-            p = write(g); e.append(sp(p, A + ["-gfnff.rev_vb_atoms", "1,0,5"])[0]); os.unlink(p)
-        dev = max(dev, abs((e[0] - e[1]) / (2 * h) - G[3 * k + c]))
+# FD gate of the assembled surface
+def fd(xyz, extra, G, h=1e-4):
+    lines = open(xyz).read().split("\n"); n = int(lines[0])
+    atoms = [(l.split()[0], [float(x) for x in l.split()[1:4]]) for l in lines[2:2 + n]]
+    def write(geom):
+        f = tempfile.NamedTemporaryFile("w", suffix=".xyz", delete=False)
+        f.write(f"{n}\n\n" + "".join(f"{e} {c[0]:.12f} {c[1]:.12f} {c[2]:.12f}\n" for e, c in geom)); f.close()
+        return f.name
+    dev = 0.0
+    for k in range(n):
+        for c in range(3):
+            e = []
+            for s in (1, -1):
+                g = [(a, list(x)) for a, x in atoms]; g[k][1][c] += s * h
+                p = write(g); e.append(sp(p, extra)[0]); os.unlink(p)
+            dev = max(dev, abs((e[0] - e[1]) / (2 * h) - G[3 * k + c]))
+    return dev
+dev = fd(TS, A + ["-gfnff.rev_vb_atoms", "1,0,5"], R["ts_A"][1])
 check("FD gate TS, diabat A (max |g - g_fd| < 1e-5 Eh/A, h = 1e-4 A)", dev < 1e-5, f"{dev:.2e} Eh/A")
+
+# ---- stage 1b: R0 (SOFT off, existing switch), R2 contact repulsion, R3 dissociative forced bond ----
+R2 = ["-gfnff.rev_vb_contact_rep", "true"]
+R3 = ["-gfnff.rev_vb_bond_dissoc", "true"]
+S0 = ["-gfnff.rev_frag_soft_charge", "false"]
+R1b = {"ts_sw": sp(TS, R2 + R3), "cp_A_R2": sp(CP, A + CSR + R2), "cp_B_R3": sp(CP, Bd + CSR + R3),
+       "cp_A_all": sp(CP, A + CSR + S0 + R2 + R3), "cp_B_all": sp(CP, Bd + CSR + S0 + R2 + R3),
+       "ts_A_all": sp(TS, A + S0 + R2 + R3)}
+if any(v[0] is None for v in R1b.values()):
+    check("all stage-1b single points ran", False, str({k: v[0] for k, v in R1b.items()}))
+    sys.exit(1)
+E1 = {k: v[0] for k, v in R1b.items()}
+check("R2/R3 switches without a diabat == default (energy, bitwise)", E1["ts_sw"] == E["ts_def"], f"{E1['ts_sw']!r} vs {E['ts_def']!r}")
+check("R2/R3 switches without a diabat == default (gradient, bitwise)", R1b["ts_sw"][1] == R["ts_def"][1], "")
+d_all = (E1["cp_A_all"] - E1["cp_B_all"]) * K
+check("complex, R0+R2+R3: physical B below A by > 20 kcal/mol", d_all > 20.0, f"E_A - E_B = {d_all:+.2f} kcal/mol")
+d_r2 = (E1["cp_A_R2"] - E["cp_A"]) * K
+check("R2 raises diabat A at the complex by > 5 kcal/mol", d_r2 > 5.0, f"{d_r2:+.2f} kcal/mol")
+check("R3 leaves the physical diabat B bitwise unchanged", E1["cp_B_R3"] == E["cp_B"], f"{E1['cp_B_R3']!r} vs {E['cp_B']!r}")
+ALL = S0 + R2 + R3
+for name, xyz, ex, key in (("TS, diabat A", TS, A + ALL + ["-gfnff.rev_vb_atoms", "1,0,5"], "ts_A_all"),
+                           ("complex, diabat A", CP, A + CSR + ALL, "cp_A_all"),
+                           ("complex, diabat B", CP, Bd + CSR + ALL, "cp_B_all")):
+    dev = fd(xyz, ex, R1b[key][1])
+    check(f"FD gate {name}, R0+R2+R3 (max |g - g_fd| < 1e-5 Eh/A)", dev < 1e-5, f"{dev:.2e} Eh/A")
 sys.exit(1 if fails else 0)
 PYEOF
     local rc=$?
