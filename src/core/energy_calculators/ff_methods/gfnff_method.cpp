@@ -28,8 +28,10 @@
 
 #include <array>
 #include <cstdlib>
+#include <cstring>
 #include <atomic>
 #include <mutex>
+#include "react_r5_profile.h"
 
 // Claude Generated (Sep 2026, large systems): CURCUMA_GFNFF_PROFILE=1 accumulates the wall time
 // of every setup phase over BOTH q-loop topology passes and prints it once per molecule set-up
@@ -41,6 +43,12 @@ struct GfnffSetupProfile {
     std::vector<std::pair<std::string, double>> acc;
     void add(const char* name, double ms)
     {
+        // Dec 5, 2026 (stage R5): CURCUMA_REACT_R5_PROF also collects the set-up phases (topology, parameter
+        // generation), so the react rebuilds of a run are split by the same names (timing only)
+        if (curcuma::react_r5::profiling()) {
+            const std::string tagged = std::string("S ") + name;
+            curcuma::react_r5::Profile::instance().add(tagged.c_str(), ms);
+        }
         if (!on) return;
         std::lock_guard<std::mutex> lock(mtx);
         for (auto& e : acc)
@@ -1213,6 +1221,7 @@ bool GFNFF::InitialiseMolecule()
     setupProfile().add("TOTAL InitialiseMolecule", std::chrono::duration<double, std::milli>(
                                                      std::chrono::high_resolution_clock::now() - init_t0).count());
     setupProfile().report();
+    curcuma::react_r5::Profile::instance().reset(); // stage R5 profile: the run alone, without the set-up
 
     return true;
 }
@@ -4030,10 +4039,430 @@ bool GFNFF::rebuildForceFieldForCurrentGeometry()
     return true;
 }
 
+// Claude Generated (Dec 5, 2026, stage R5 spike, docs/REV_GFNFF_REACT_R5.md): CURCUMA_REACT_R5_DIFF=1 compares two
+// GFN-FF parameter sets term by term, bit for bit, and reports how far (in bonds) from the event pair the differences
+// reach. Diagnostic only (one stderr line per react event), no numerical path reads it.
+namespace r5diff {
+
+// profile counter only: the call of the last finishTransition (B1 after F3 in the same call evaluates the same state)
+inline const void* s_last_finish_obj = nullptr;
+inline long s_last_finish_call = -1;
+
+inline bool sameD(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
+inline bool sameV(const Eigen::VectorXd& a, const Eigen::VectorXd& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (Eigen::Index k = 0; k < a.size(); ++k)
+        if (!sameD(a[k], b[k]))
+            return false;
+    return true;
+}
+
+bool same(const Bond& a, const Bond& b)
+{
+    return a.type == b.type && a.i == b.i && a.j == b.j && a.k == b.k && sameD(a.distance, b.distance) && sameD(a.fc, b.fc)
+        && sameD(a.exponent, b.exponent) && sameD(a.r0_ij, b.r0_ij) && sameD(a.r0_ik, b.r0_ik) && sameD(a.rabshift, b.rabshift)
+        && sameD(a.fqq, b.fqq) && a.z_i == b.z_i && a.z_j == b.z_j && sameD(a.r0_base_i, b.r0_base_i) && sameD(a.r0_base_j, b.r0_base_j)
+        && sameD(a.cnfak_i, b.cnfak_i) && sameD(a.cnfak_j, b.cnfak_j) && sameD(a.ff, b.ff) && a.nr_hb == b.nr_hb
+        && sameD(a.hb_cn_H, b.hb_cn_H) && sameD(a.rev_order, b.rev_order) && sameD(a.rev_pi_excess, b.rev_pi_excess)
+        && sameD(a.rev_depth_scale, b.rev_depth_scale) && a.rev_fading == b.rev_fading;
+}
+bool same(const Angle& a, const Angle& b)
+{
+    return a.type == b.type && a.i == b.i && a.j == b.j && a.k == b.k && sameD(a.fc, b.fc) && sameD(a.r0_ij, b.r0_ij)
+        && sameD(a.r0_ik, b.r0_ik) && sameD(a.theta0_ijk, b.theta0_ijk) && sameD(a.C0, b.C0) && sameD(a.C1, b.C1) && sameD(a.C2, b.C2);
+}
+bool same(const Dihedral& a, const Dihedral& b)
+{
+    return a.type == b.type && a.i == b.i && a.j == b.j && a.k == b.k && a.l == b.l && sameD(a.V, b.V) && sameD(a.n, b.n)
+        && sameD(a.phi0, b.phi0) && a.is_extra == b.is_extra && a.is_nci == b.is_nci;
+}
+bool same(const Inversion& a, const Inversion& b)
+{
+    return a.type == b.type && a.i == b.i && a.j == b.j && a.k == b.k && a.l == b.l && sameD(a.fc, b.fc) && sameD(a.C0, b.C0)
+        && sameD(a.C1, b.C1) && sameD(a.C2, b.C2) && a.potential_type == b.potential_type && sameD(a.omega0, b.omega0);
+}
+bool same(const GFNFFSTorsion& a, const GFNFFSTorsion& b)
+{
+    return a.i == b.i && a.j == b.j && a.k == b.k && a.l == b.l && sameD(a.erefhalf, b.erefhalf);
+}
+bool same(const GFNFFDispersion& a, const GFNFFDispersion& b)
+{
+    return a.i == b.i && a.j == b.j && sameD(a.C6, b.C6) && sameD(a.r4r2ij, b.r4r2ij) && sameD(a.r0_squared, b.r0_squared)
+        && sameD(a.r_cut, b.r_cut) && sameD(a.zetac6, b.zetac6);
+}
+bool same(const GFNFFRepulsion& a, const GFNFFRepulsion& b)
+{
+    return a.i == b.i && a.j == b.j && sameD(a.alpha, b.alpha) && sameD(a.repab, b.repab) && sameD(a.r_cut, b.r_cut)
+        && a.blend == b.blend && sameD(a.alpha_b, b.alpha_b) && sameD(a.repab_b, b.repab_b) && sameD(a.alpha_n, b.alpha_n)
+        && sameD(a.repab_n, b.repab_n) && sameD(a.bo_mult, b.bo_mult);
+}
+bool same(const GFNFFCoulomb& a, const GFNFFCoulomb& b)
+{
+    return a.i == b.i && a.j == b.j && sameD(a.q_i, b.q_i) && sameD(a.q_j, b.q_j) && sameD(a.gamma_ij, b.gamma_ij)
+        && sameD(a.chi_i, b.chi_i) && sameD(a.chi_j, b.chi_j) && sameD(a.chi_base_i, b.chi_base_i) && sameD(a.chi_base_j, b.chi_base_j)
+        && sameD(a.cnf_i, b.cnf_i) && sameD(a.cnf_j, b.cnf_j) && sameD(a.gam_i, b.gam_i) && sameD(a.gam_j, b.gam_j)
+        && sameD(a.alp_i, b.alp_i) && sameD(a.alp_j, b.alp_j) && sameD(a.r_cut, b.r_cut);
+}
+bool same(const GFNFFHydrogenBond& a, const GFNFFHydrogenBond& b)
+{
+    return a.i == b.i && a.j == b.j && a.k == b.k && sameD(a.basicity_A, b.basicity_A) && sameD(a.basicity_B, b.basicity_B)
+        && sameD(a.acidity_A, b.acidity_A) && sameD(a.acidity_B, b.acidity_B) && sameD(a.q_H, b.q_H) && sameD(a.q_A, b.q_A)
+        && sameD(a.q_B, b.q_B) && sameD(a.q_frag_A, b.q_frag_A) && sameD(a.r_cut, b.r_cut) && a.case_type == b.case_type
+        && a.neighbors_A == b.neighbors_A && a.neighbors_B == b.neighbors_B && a.acceptor_parent_index == b.acceptor_parent_index
+        && a.neighbors_C == b.neighbors_C && sameD(a.strength, b.strength) && sameD(a.sigmoid_width, b.sigmoid_width);
+}
+bool same(const GFNFFHalogenBond& a, const GFNFFHalogenBond& b)
+{
+    return a.i == b.i && a.j == b.j && a.k == b.k && sameD(a.basicity_B, b.basicity_B) && sameD(a.acidity_X, b.acidity_X)
+        && sameD(a.q_X, b.q_X) && sameD(a.q_B, b.q_B) && sameD(a.r_cut, b.r_cut) && sameD(a.strength, b.strength)
+        && sameD(a.sigmoid_width, b.sigmoid_width);
+}
+bool same(const ATMTriple& a, const ATMTriple& b)
+{
+    return a.i == b.i && a.j == b.j && a.k == b.k && sameD(a.C6_ij, b.C6_ij) && sameD(a.C6_ik, b.C6_ik) && sameD(a.C6_jk, b.C6_jk)
+        && sameD(a.s9, b.s9) && sameD(a.a1, b.a1) && sameD(a.a2, b.a2) && sameD(a.alp, b.alp) && a.atm_method == b.atm_method
+        && sameD(a.triple_scale, b.triple_scale);
+}
+bool same(const GFNFFBatmTriple& a, const GFNFFBatmTriple& b)
+{
+    return a.i == b.i && a.j == b.j && a.k == b.k && sameD(a.zb3atm_i, b.zb3atm_i) && sameD(a.zb3atm_j, b.zb3atm_j)
+        && sameD(a.zb3atm_k, b.zb3atm_k);
+}
+bool same(const BondHBEntry& a, const BondHBEntry& b) { return a.A == b.A && a.H == b.H && a.B_atoms == b.B_atoms; }
+bool same(const vdW& a, const vdW& b)
+{
+    return a.type == b.type && a.i == b.i && a.j == b.j && sameD(a.C_ij, b.C_ij) && sameD(a.r0_ij, b.r0_ij);
+}
+
+// names of the fields that differ (the categories the R5 design needs: which parameters move with the geometry)
+#define R5F(f) if (!sameD(static_cast<double>(a.f), static_cast<double>(b.f))) out.push_back(#f)
+std::vector<const char*> fields(const Bond& a, const Bond& b)
+{
+    std::vector<const char*> out;
+    R5F(distance); R5F(fc); R5F(exponent); R5F(r0_ij); R5F(r0_ik); R5F(rabshift); R5F(fqq); R5F(r0_base_i); R5F(r0_base_j);
+    R5F(cnfak_i); R5F(cnfak_j); R5F(ff); R5F(nr_hb); R5F(hb_cn_H); R5F(rev_order); R5F(rev_pi_excess); R5F(rev_depth_scale);
+    return out;
+}
+std::vector<const char*> fields(const Angle& a, const Angle& b)
+{
+    std::vector<const char*> out;
+    R5F(fc); R5F(r0_ij); R5F(r0_ik); R5F(theta0_ijk); R5F(C0); R5F(C1); R5F(C2);
+    return out;
+}
+std::vector<const char*> fields(const Dihedral& a, const Dihedral& b)
+{
+    std::vector<const char*> out;
+    R5F(V); R5F(n); R5F(phi0); R5F(is_extra); R5F(is_nci);
+    return out;
+}
+std::vector<const char*> fields(const Inversion& a, const Inversion& b)
+{
+    std::vector<const char*> out;
+    R5F(fc); R5F(C0); R5F(C1); R5F(C2); R5F(potential_type); R5F(omega0);
+    return out;
+}
+std::vector<const char*> fields(const GFNFFHydrogenBond& a, const GFNFFHydrogenBond& b)
+{
+    std::vector<const char*> out;
+    R5F(basicity_A); R5F(basicity_B); R5F(acidity_A); R5F(acidity_B); R5F(q_H); R5F(q_A); R5F(q_B); R5F(q_frag_A); R5F(r_cut);
+    R5F(case_type); R5F(strength); R5F(acceptor_parent_index);
+    if (a.neighbors_A != b.neighbors_A || a.neighbors_B != b.neighbors_B || a.neighbors_C != b.neighbors_C) out.push_back("neighbors");
+    return out;
+}
+std::vector<const char*> fields(const GFNFFDispersion& a, const GFNFFDispersion& b)
+{
+    std::vector<const char*> out;
+    R5F(C6); R5F(r4r2ij); R5F(r0_squared); R5F(r_cut); R5F(zetac6);
+    return out;
+}
+std::vector<const char*> fields(const GFNFFRepulsion& a, const GFNFFRepulsion& b)
+{
+    std::vector<const char*> out;
+    R5F(alpha); R5F(repab); R5F(r_cut); R5F(blend); R5F(alpha_b); R5F(repab_b); R5F(alpha_n); R5F(repab_n); R5F(bo_mult);
+    return out;
+}
+#undef R5F
+template <class T> std::vector<const char*> fields(const T&, const T&) { return { "*" }; }
+
+using Key = std::array<int, 5>;
+Key key(const Bond& t) { return { t.i, t.j, t.k, t.rev_fading ? 1 : 0, 0 }; }
+Key key(const Angle& t) { return { t.i, t.j, t.k, 0, 0 }; }
+Key key(const Dihedral& t) { return { t.i, t.j, t.k, t.l, static_cast<int>(std::lround(t.n * 16.0)) }; }
+Key key(const Inversion& t) { return { t.i, t.j, t.k, t.l, t.potential_type }; }
+Key key(const GFNFFSTorsion& t) { return { t.i, t.j, t.k, t.l, 0 }; }
+Key key(const GFNFFDispersion& t) { return { t.i, t.j, 0, 0, 0 }; }
+Key key(const GFNFFRepulsion& t) { return { t.i, t.j, 0, 0, 0 }; }
+Key key(const GFNFFCoulomb& t) { return { t.i, t.j, 0, 0, 0 }; }
+Key key(const GFNFFHydrogenBond& t) { return { t.i, t.j, t.k, 0, 0 }; }
+Key key(const GFNFFHalogenBond& t) { return { t.i, t.j, t.k, 0, 0 }; }
+Key key(const ATMTriple& t) { return { t.i, t.j, t.k, 0, 0 }; }
+Key key(const GFNFFBatmTriple& t) { return { t.i, t.j, t.k, 0, 0 }; }
+Key key(const BondHBEntry& t) { return { t.A, t.H, 0, 0, 0 }; }
+Key key(const vdW& t) { return { t.i, t.j, 0, 0, 0 }; }
+int natoms(const Bond&) { return 2; }
+int natoms(const Angle&) { return 3; }
+int natoms(const Dihedral&) { return 4; }
+int natoms(const Inversion&) { return 4; }
+int natoms(const GFNFFSTorsion&) { return 4; }
+int natoms(const GFNFFHydrogenBond&) { return 3; }
+int natoms(const GFNFFHalogenBond&) { return 3; }
+int natoms(const ATMTriple&) { return 3; }
+int natoms(const GFNFFBatmTriple&) { return 3; }
+template <class T> int natoms(const T&) { return 2; }
+
+/// distances in bonds from the event atoms (-1 = not connected)
+struct Dist {
+    std::vector<int> d;
+    int of(const Key& k, int n) const
+    {
+        int best = -1;
+        for (int a = 0; a < n; ++a) {
+            const int x = (k[a] >= 0 && k[a] < static_cast<int>(d.size())) ? d[k[a]] : -1;
+            if (x >= 0 && (best < 0 || x < best))
+                best = x;
+        }
+        return best;
+    }
+};
+
+struct Stat {
+    int n_old = 0, n_new = 0, added = 0, removed = 0, changed = 0, maxd = -1, far = 0, near2 = 0;
+    bool order_same = true;
+    std::map<std::string, int> field_count;
+    void touch(int d)
+    {
+        if (d < 0)
+            ++far;
+        else {
+            maxd = std::max(maxd, d);
+            if (d <= 2)
+                ++near2;
+        }
+    }
+    std::string str() const
+    {
+        std::string f;
+        for (const auto& [name, c] : field_count)
+            f += fmt::format("{}{}:{}", f.empty() ? "[" : ",", name, c);
+        if (!f.empty())
+            f += "]";
+        return fmt::format("{},{},{},{},{},{},{},{},{}{}", n_old, n_new, added, removed, changed, maxd, near2, far, order_same ? 1 : 0, f);
+    }
+};
+
+template <class T>
+Stat diff(const std::vector<T>& a, const std::vector<T>& b, const Dist& dist)
+{
+    Stat s;
+    s.n_old = static_cast<int>(a.size());
+    s.n_new = static_cast<int>(b.size());
+    // key + occurrence number (duplicate keys are matched in list order)
+    auto keyed = [](const std::vector<T>& v) {
+        std::map<Key, int> occ;
+        std::vector<std::pair<Key, int>> out;
+        out.reserve(v.size());
+        for (const T& t : v) {
+            const Key k = key(t);
+            out.emplace_back(k, occ[k]++);
+        }
+        return out;
+    };
+    const auto ka = keyed(a), kb = keyed(b);
+    std::map<std::pair<Key, int>, int> ia;
+    for (int x = 0; x < static_cast<int>(ka.size()); ++x)
+        ia[ka[x]] = x;
+    std::vector<char> matched(a.size(), 0);
+    std::vector<int> common_a_order; // indices into a, in b's order
+    for (int y = 0; y < static_cast<int>(kb.size()); ++y) {
+        auto it = ia.find(kb[y]);
+        const int na = natoms(b[y]);
+        if (it == ia.end()) {
+            ++s.added;
+            s.touch(dist.of(kb[y].first, na));
+            continue;
+        }
+        matched[it->second] = 1;
+        common_a_order.push_back(it->second);
+        if (!same(a[it->second], b[y])) {
+            ++s.changed;
+            s.touch(dist.of(kb[y].first, na));
+            for (const char* f : fields(a[it->second], b[y]))
+                ++s.field_count[f];
+        }
+    }
+    for (int x = 0; x < static_cast<int>(ka.size()); ++x)
+        if (!matched[x]) {
+            ++s.removed;
+            s.touch(dist.of(ka[x].first, natoms(a[x])));
+        }
+    for (size_t q = 1; q < common_a_order.size(); ++q)
+        if (common_a_order[q] < common_a_order[q - 1]) {
+            s.order_same = false;
+            break;
+        }
+    return s;
+}
+
+/// per-atom vector: changed count, max distance, changed within 2 bonds, changed in unconnected atoms
+std::string atomDiff(const Eigen::VectorXd& a, const Eigen::VectorXd& b, const Dist& dist)
+{
+    if (a.size() != b.size())
+        return fmt::format("size{}->{}", a.size(), b.size());
+    Stat s;
+    s.n_old = s.n_new = static_cast<int>(a.size());
+    double dmax_near = 0.0, dmax_far = 0.0, dmax_4 = 0.0; // largest |change| within 2 bonds / not connected / >= 4 bonds
+    for (Eigen::Index k = 0; k < a.size(); ++k)
+        if (!sameD(a[k], b[k])) {
+            ++s.changed;
+            s.touch(dist.d[k]);
+            const double dv = std::abs(a[k] - b[k]);
+            if (dist.d[k] < 0)
+                dmax_far = std::max(dmax_far, dv);
+            else if (dist.d[k] <= 2)
+                dmax_near = std::max(dmax_near, dv);
+            else if (dist.d[k] >= 4)
+                dmax_4 = std::max(dmax_4, dv);
+        }
+    return fmt::format("{},{},{},{},{:.2e},{:.2e},{:.2e}", s.changed, s.maxd, s.near2, s.far, dmax_near, dmax_far, dmax_4);
+}
+std::string atomDiff(const std::vector<int>& a, const std::vector<int>& b, const Dist& dist)
+{
+    if (a.size() != b.size())
+        return fmt::format("size{}->{}", a.size(), b.size());
+    Stat s;
+    for (size_t k = 0; k < a.size(); ++k)
+        if (a[k] != b[k]) {
+            ++s.changed;
+            s.touch(dist.d[k]);
+        }
+    return fmt::format("{},{},{},{}", s.changed, s.maxd, s.near2, s.far);
+}
+
+/// BFS distances (in bonds) from the event atoms over the union of two bond lists
+Dist distances(int n, const std::vector<std::pair<int, int>>& b1, const std::vector<std::pair<int, int>>& b2, const std::vector<int>& seeds)
+{
+    std::vector<std::vector<int>> adj(n);
+    for (const auto* bl : { &b1, &b2 })
+        for (const auto& [i, j] : *bl)
+            if (i >= 0 && j >= 0 && i < n && j < n) {
+                adj[i].push_back(j);
+                adj[j].push_back(i);
+            }
+    Dist D;
+    D.d.assign(n, -1);
+    std::vector<int> q;
+    for (int s : seeds)
+        if (s >= 0 && s < n && D.d[s] < 0) {
+            D.d[s] = 0;
+            q.push_back(s);
+        }
+    for (size_t h = 0; h < q.size(); ++h)
+        for (int nb : adj[q[h]])
+            if (D.d[nb] < 0) {
+                D.d[nb] = D.d[q[h]] + 1;
+                q.push_back(nb);
+            }
+    return D;
+}
+
+std::string paramSetDiff(const GFNFFParameterSet& a, const GFNFFParameterSet& b, const Dist& D)
+{
+    std::string s;
+    s += " bonds=" + diff(a.bonds, b.bonds, D).str();
+    s += " angles=" + diff(a.angles, b.angles, D).str();
+    s += " dih=" + diff(a.dihedrals, b.dihedrals, D).str();
+    s += " xdih=" + diff(a.extra_dihedrals, b.extra_dihedrals, D).str();
+    s += " inv=" + diff(a.inversions, b.inversions, D).str();
+    s += " stors=" + diff(a.storsions, b.storsions, D).str();
+    s += " disp=" + diff(a.dispersions, b.dispersions, D).str();
+    s += " brep=" + diff(a.bonded_repulsions, b.bonded_repulsions, D).str();
+    s += " nbrep=" + diff(a.nonbonded_repulsions, b.nonbonded_repulsions, D).str();
+    s += " coul=" + diff(a.coulombs, b.coulombs, D).str();
+    s += " hb=" + diff(a.hbonds, b.hbonds, D).str();
+    s += " xb=" + diff(a.xbonds, b.xbonds, D).str();
+    s += " atm=" + diff(a.atm_triples, b.atm_triples, D).str();
+    s += " batm=" + diff(a.batm_triples, b.batm_triples, D).str();
+    s += " bhb=" + diff(a.bond_hb_data, b.bond_hb_data, D).str();
+    s += " qa=" + atomDiff(a.topology_charges, b.topology_charges, D);
+    s += " q=" + atomDiff(a.eeq_charges, b.eeq_charges, D);
+    s += " chi=" + atomDiff(a.coul_self_chi_base, b.coul_self_chi_base, D);
+    s += " gam=" + atomDiff(a.coul_self_gam, b.coul_self_gam, D);
+    s += " alp=" + atomDiff(a.coul_self_alp, b.coul_self_alp, D);
+    s += " cnf=" + atomDiff(a.coul_self_cnf, b.coul_self_cnf, D);
+    s += " chis=" + atomDiff(a.coul_self_chi_static, b.coul_self_chi_static, D);
+    return s;
+}
+
+/// empty when the two sets are equal bit for bit (every list in the same order, every field, the per-atom vectors and
+/// the scalars), else the names of the parts that differ. The comparison a future local update must pass against the
+/// full regeneration (CURCUMA_REACT_R5_CHECK).
+std::string mismatch(const GFNFFParameterSet& a, const GFNFFParameterSet& b)
+{
+    std::string bad;
+    auto list = [&](const char* name, const auto& x, const auto& y) {
+        bool eq = x.size() == y.size();
+        for (size_t q = 0; eq && q < x.size(); ++q)
+            eq = same(x[q], y[q]);
+        if (!eq)
+            bad += std::string(" ") + name;
+    };
+    list("bonds", a.bonds, b.bonds);
+    list("angles", a.angles, b.angles);
+    list("dihedrals", a.dihedrals, b.dihedrals);
+    list("extra_dihedrals", a.extra_dihedrals, b.extra_dihedrals);
+    list("inversions", a.inversions, b.inversions);
+    list("storsions", a.storsions, b.storsions);
+    list("dispersions", a.dispersions, b.dispersions);
+    list("bonded_repulsions", a.bonded_repulsions, b.bonded_repulsions);
+    list("nonbonded_repulsions", a.nonbonded_repulsions, b.nonbonded_repulsions);
+    list("coulombs", a.coulombs, b.coulombs);
+    list("hbonds", a.hbonds, b.hbonds);
+    list("xbonds", a.xbonds, b.xbonds);
+    list("atm_triples", a.atm_triples, b.atm_triples);
+    list("batm_triples", a.batm_triples, b.batm_triples);
+    list("bond_hb_data", a.bond_hb_data, b.bond_hb_data);
+    list("vdws", a.vdws, b.vdws);
+    auto vec = [&](const char* name, const Eigen::VectorXd& x, const Eigen::VectorXd& y) {
+        if (!sameV(x, y))
+            bad += std::string(" ") + name;
+    };
+    vec("coul_self_chi_base", a.coul_self_chi_base, b.coul_self_chi_base);
+    vec("coul_self_gam", a.coul_self_gam, b.coul_self_gam);
+    vec("coul_self_alp", a.coul_self_alp, b.coul_self_alp);
+    vec("coul_self_cnf", a.coul_self_cnf, b.coul_self_cnf);
+    vec("coul_self_chi_static", a.coul_self_chi_static, b.coul_self_chi_static);
+    vec("eeq_charges", a.eeq_charges, b.eeq_charges);
+    vec("topology_charges", a.topology_charges, b.topology_charges);
+    if (a.coulomb_implicit != b.coulomb_implicit || !sameD(a.coulomb_implicit_rcut, b.coulomb_implicit_rcut)
+        || a.coulomb_scaled_pairs != b.coulomb_scaled_pairs || !sameD(a.coulomb_pair_scale, b.coulomb_pair_scale)
+        || a.dispersion_method != b.dispersion_method || !sameD(a.e0, b.e0) || a.method_type != b.method_type
+        || a.dispersion_enabled != b.dispersion_enabled || a.hbond_enabled != b.hbond_enabled
+        || a.repulsion_enabled != b.repulsion_enabled || a.coulomb_enabled != b.coulomb_enabled)
+        bad += " scalars";
+    return bad;
+}
+
+inline std::atomic<long> s_check_sets { 0 };
+inline const bool s_check = [] {
+    const char* e = std::getenv("CURCUMA_REACT_R5_CHECK");
+    const bool on = e && e[0] == '1';
+    if (on)
+        std::atexit([] {
+            fmt::print(stderr, "REACT_R5_CHECK sets {} mismatches 0\n", s_check_sets.load());
+            std::fflush(stderr);
+        });
+    return on;
+}();
+
+} // namespace r5diff
+
 void GFNFF::updateReactiveTopologyIfNeeded()
 {
     if (m_topology_mode != "react" || !m_initialized || m_react_scan_suspended)
         return;
+    curcuma::react_r5::Scope r5_total("R  react bookkeeping per call (total)");
 
     ++m_react_calls;
 
@@ -4049,13 +4478,21 @@ void GFNFF::updateReactiveTopologyIfNeeded()
     if (!scan)
         return;
 
-    bool changed = detectReactiveBondChanges();
+    bool changed;
+    {
+        curcuma::react_r5::Scope r5("R1 scan incl. finish/snap (detectReactiveBondChanges)");
+        changed = detectReactiveBondChanges();
+    }
     m_react_ref_geometry = m_geometry_bohr;
-    if (changed)
+    if (changed) {
+        curcuma::react_r5::Scope r5("R2 rebuildReactiveTopology (begin/swap)");
         rebuildReactiveTopology();
+    }
     // 5c (Oct 17, 2026): a fading well the scan dropped must also leave the force field
-    if (m_rev_fading_well_weight && m_rev_settings.enabled && m_rev_settings.blend)
+    if (m_rev_fading_well_weight && m_rev_settings.enabled && m_rev_settings.blend) {
+        curcuma::react_r5::Scope r5("R3 removeOrphanFadingWells");
         removeOrphanFadingWells();
+    }
 }
 
 bool GFNFF::rebuildReactiveTopology()
@@ -4078,17 +4515,57 @@ bool GFNFF::rebuildReactiveTopology()
     bool have_before = false;
     FFEnergyComponents comp_before;
     if (diag) {
+        curcuma::react_r5::Scope r5("B1 diag dE_jump: energy before (all corners)");
+        if (curcuma::react_r5::profiling() && r5diff::s_last_finish_obj == this && r5diff::s_last_finish_call == m_react_calls)
+            curcuma::react_r5::Profile::instance().add("B1 of them in the call of a finishTransition", 0.0);
         m_workspace->setGeometry(m_geometry_bohr);
         e_before = m_workspace->calculate(false);
         comp_before = m_workspace->energyComponents();
         have_before = std::isfinite(e_before);
     }
+    if (curcuma::react_r5::profiling() && m_workspace)
+        curcuma::react_r5::Profile::instance().add(
+            fmt::format("B0 events with k = {} in flight before", m_workspace->transitions().size()).c_str(), 0.0);
 
     // Snapshot for rollback: if parameter generation throws, the engines keep their
     // old interaction lists, so the bond bookkeeping must return to the old set too;
     // otherwise the next getCachedTopology() would rebuild from a bond list the force
     // field never adopted. The dropped change is re-detected at the next scan.
     const std::vector<std::pair<int, int>> old_bonds = m_forced_bonds;
+
+    // Claude Generated (Dec 5, 2026, stage R5 spike): CURCUMA_REACT_R5_DIFF=1 measures how far a react event's
+    // parameter change reaches. Three sets: the old slot as installed (generated at an earlier geometry), the old
+    // bond list regenerated NOW (an extra generation, before the corners, like one more corner) and the new slot. The
+    // geometry part (old then -> old now) and the topology part (old now -> new now) are printed as two lines.
+    static const bool s_r5_diff = [] { const char* e = std::getenv("CURCUMA_REACT_R5_DIFF"); return e && e[0] == '1'; }();
+    std::unique_ptr<GFNFFParameterSet> r5_old_then, r5_old_now;
+    std::vector<int> r5_hyb_then, r5_hyb_now;
+    std::vector<double> r5_pi_now;
+    if (s_r5_diff && m_cached_parameter_set) {
+        r5_old_then = std::make_unique<GFNFFParameterSet>(*m_cached_parameter_set);
+        if (m_cached_topology)
+            r5_hyb_then = m_cached_topology->hybridization;
+        m_forced_bonds = old_bonds;
+        m_react_owns_bonds = true;
+        m_cached_bond_list.reset();
+        m_geometry_tracker.reset();
+        m_static_topology_valid = false;
+        try {
+            if (m_eeq_solver)
+                m_eeq_solver->resetPhase1Definiteness();
+            r5_old_now = std::make_unique<GFNFFParameterSet>(generateGFNFFParameterSet());
+            appendFadingWells(*r5_old_now);
+            if (m_cached_topology) {
+                r5_hyb_now = m_cached_topology->hybridization;
+                r5_pi_now = m_cached_topology->pi_bond_orders;
+            }
+        } catch (const std::exception&) {
+            r5_old_now.reset();
+        }
+        m_cached_bond_list.reset();
+        m_geometry_tracker.reset();
+        m_static_topology_valid = false;
+    }
 
     m_forced_bonds = m_react_bonds;
     m_react_owns_bonds = true;
@@ -4103,7 +4580,12 @@ bool GFNFF::rebuildReactiveTopology()
     // stage 1b: the other new corners of a pending transition are generated first, the
     // all-ones corner (= m_react_bonds) last by the normal flow so that the caches describe it
     std::vector<GFNFFParameterSet> rev_corner_params;
-    if (m_rev_pending && !prepareTransitionCorners(rev_corner_params)) {
+    bool corners_ok = true;
+    if (m_rev_pending) {
+        curcuma::react_r5::Scope r5("B2 prepareTransitionCorners (2^k - 1 new corners)");
+        corners_ok = prepareTransitionCorners(rev_corner_params);
+    }
+    if (m_rev_pending && !corners_ok) {
         m_rev_pending = false;
         m_forced_bonds = old_bonds;
         m_react_bonds = old_bonds;
@@ -4142,7 +4624,25 @@ bool GFNFF::rebuildReactiveTopology()
     if (m_eeq_solver)
         m_eeq_solver->resetPhase1Definiteness();  // rev_react_p1_definite: judge only this set's solves
     try {
+        curcuma::react_r5::Scope r5("B3 slot corner generateGFNFFParameterSet");
         ff_params = generateGFNFFParameterSet();
+        if (r5diff::s_check) {
+            // Claude Generated (Dec 5, 2026, stage R5): CURCUMA_REACT_R5_CHECK=1 regenerates the slot set from the
+            // same bond list at the same geometry and demands bitwise equality (the reproducibility a reused or
+            // locally updated set relies on; a future local update is compared here). Aborts on a difference.
+            m_cached_bond_list.reset();
+            m_geometry_tracker.reset();
+            m_static_topology_valid = false;
+            if (m_eeq_solver)
+                m_eeq_solver->resetPhase1Definiteness();
+            const GFNFFParameterSet again = generateGFNFFParameterSet();
+            ++r5diff::s_check_sets;
+            if (const std::string bad = r5diff::mismatch(ff_params, again); !bad.empty()) {
+                fmt::print(stderr, "REACT_R5_CHECK MISMATCH at call {} ({} atoms):{}\n", m_react_calls, m_atomcount, bad);
+                std::fflush(stderr);
+                std::abort();
+            }
+        }
     } catch (const std::exception& e) {
         CurcumaLogger::error(std::string("REACT rebuild: parameter generation failed, keeping the previous topology: ") + e.what());
         rollback();
@@ -4162,12 +4662,60 @@ bool GFNFF::rebuildReactiveTopology()
     // Refresh the heap copy for external consumers (GPU rebuild path reads a clone).
     // stage 1b: wells of broken bonds keep their frozen parameters in the bond list (weighted by
     // the wide w) until the pair is far enough for the weight to be ~0 (rev_bo_break)
-    appendFadingWells(ff_params);
-    m_cached_parameter_set = makeParameterSetCache(ff_params);
+    {
+        curcuma::react_r5::Scope r5("B4 appendFadingWells + makeParameterSetCache");
+        appendFadingWells(ff_params);
+        m_cached_parameter_set = makeParameterSetCache(ff_params);
+    }
+    if (s_r5_diff && r5_old_then && r5_old_now && m_cached_parameter_set) {
+        // event atoms: the pair(s) of this event (the last record), distances over the union of both bond graphs
+        std::vector<int> seeds;
+        std::string evs;
+        if (!m_react_events.empty()) {
+            for (const auto& pr : m_react_events.back().formed) {
+                seeds.push_back(pr.first);
+                seeds.push_back(pr.second);
+                evs += fmt::format("+{}-{}", pr.first + 1, pr.second + 1);
+            }
+            for (const auto& pr : m_react_events.back().broken) {
+                seeds.push_back(pr.first);
+                seeds.push_back(pr.second);
+                evs += fmt::format("-{}-{}", pr.first + 1, pr.second + 1);
+            }
+        }
+        const r5diff::Dist D = r5diff::distances(m_atomcount, old_bonds, m_react_bonds, seeds);
+        const int k_tr = m_workspace ? static_cast<int>(m_workspace->transitions().size()) : 0;
+        const std::string hyb_geo = r5diff::atomDiff(r5_hyb_then, r5_hyb_now, D);
+        const std::string hyb_top = m_cached_topology ? r5diff::atomDiff(r5_hyb_now, m_cached_topology->hybridization, D) : std::string("n/a");
+        // pi bond orders (triangular lin(i,j)): changed entries, distance of the nearer atom
+        std::string pi_top = "n/a";
+        if (m_cached_topology && m_cached_topology->pi_bond_orders.size() == r5_pi_now.size()) {
+            r5diff::Stat st;
+            const auto& pn = m_cached_topology->pi_bond_orders;
+            for (int i = 0; i < m_atomcount; ++i)
+                for (int j = 0; j <= i; ++j) {
+                    const int idx = lin(i, j);
+                    if (idx >= 0 && idx < static_cast<int>(pn.size()) && !r5diff::sameD(pn[idx], r5_pi_now[idx])) {
+                        ++st.changed;
+                        const int di = D.d[i], dj = D.d[j];
+                        st.touch((di < 0) ? dj : (dj < 0 ? di : std::min(di, dj)));
+                    }
+                }
+            pi_top = fmt::format("{},{},{},{}", st.changed, st.maxd, st.near2, st.far);
+        }
+        int n_conn = 0;
+        for (int x : D.d)
+            n_conn += (x >= 0);
+        fmt::print(stderr, "REACT_R5_DIFF geo call={} ev={} k={} N={} conn={} hyb={}{}\n", m_react_calls, evs, k_tr, m_atomcount,
+            n_conn, hyb_geo, r5diff::paramSetDiff(*r5_old_then, *r5_old_now, D));
+        fmt::print(stderr, "REACT_R5_DIFF top call={} ev={} k={} N={} conn={} hyb={} pi={}{}\n", m_react_calls, evs, k_tr, m_atomcount,
+            n_conn, hyb_top, pi_top, r5diff::paramSetDiff(*r5_old_now, ff_params, D));
+    }
 
     // Active engine: full interaction-list swap + re-partition. Atom types, thread
     // pool and partition count survive inside the workspace.
     if (m_workspace) {
+        curcuma::react_r5::Scope r5("B5 workspace install (beginTransition/rebuild) + syncReactSlotEEQ");
         if (m_rev_pending) { // stage 1b: the new corners join the transition set; ff_params is the all-ones corner
             rev_corner_params.back() = std::move(ff_params);
             m_rev_corner_eeq.back() = captureCornerEEQ();
@@ -4187,6 +4735,7 @@ bool GFNFF::rebuildReactiveTopology()
     m_hbxb_updated = true; // HB/XB lists were rebuilt inside parameter generation
 
     if (diag) {
+        curcuma::react_r5::Scope r5("B6 diag dE_jump: energy after (all corners)");
         const double e_after = m_workspace->calculate(false);
         const bool have = have_before && std::isfinite(e_after);
         const double de = have ? (e_after - e_before) : std::numeric_limits<double>::quiet_NaN();
@@ -4701,6 +5250,17 @@ double GFNFF::calculationSingle(bool gradient)
             pos(tt.angles), pos(tt.dihedrals), pos(tt.inversions), pos(tt.stors), pos(tt.dispersion), pos(tt.bonded_rep),
             pos(tt.nonbonded_rep), pos(tt.coulomb), pos(tt.hbond), pos(tt.xbond), pos(tt.atm), pos(tt.batm),
             ms(ph_ws, phclk::now()), ms(ph0, phclk::now()), m_workspace->threadCount());
+    }
+
+    if (curcuma::react_r5::profiling()) {
+        // Dec 5, 2026 (stage R5): per-call split by the number of transitions in flight (timing only)
+        auto ms = [](phclk::time_point a, phclk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        auto& P = curcuma::react_r5::Profile::instance();
+        const int k_now = static_cast<int>(m_workspace->transitions().size());
+        P.add(fmt::format("P  call total, k = {} after the scan", k_now).c_str(), ms(ph0, phclk::now()));
+        P.add(fmt::format("P1 call react bookkeeping, k = {}", k_now).c_str(), ms(ph0, ph_react));
+        P.add(fmt::format("P2 call prepareCNAndEEQ (slot), k = {}", k_now).c_str(), prep_timing.total);
+        P.add(fmt::format("P3 call workspace (all corners), k = {}", k_now).c_str(), ms(ph_tail, ph_ws));
     }
 
     // Claude Generated (February 2026): Total GFN-FF calculation timing at verbosity 1+
@@ -6673,7 +7233,8 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
     const int gen_threads = curcuma::intraParallelSuppressed() ? curcuma::intraThreadBudget() : m_threads;
     curcuma::ScopedBlasThreads gen_omp_threads(gen_threads);
     auto start_time = std::chrono::high_resolution_clock::now();
-    const bool do_timing = (CurcumaLogger::get_verbosity() >= 2);
+    // Dec 5, 2026 (stage R5): the sub-phase stamps also run for CURCUMA_REACT_R5_PROF (timing only)
+    const bool do_timing = (CurcumaLogger::get_verbosity() >= 2) || curcuma::react_r5::profiling();
     double t_bonds = 0.0, t_angles = 0.0, t_torsions = 0.0, t_inversions = 0.0,
            t_storsions = 0.0, t_coulomb = 0.0, t_repulsion = 0.0, t_dispersion = 0.0,
            t_batm = 0.0, t_hbxb = 0.0, t_crossref = 0.0;
@@ -6686,7 +7247,11 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
     // reassembled geometry (intact molecules); restored when this scope ends. No-op without a cell.
     TopologyGeometryScope topology_geometry(*this);
 
+    const auto r5_topo_t0 = std::chrono::steady_clock::now();
     const TopologyInfo& topo_info = getCachedTopology();
+    if (curcuma::react_r5::profiling())
+        curcuma::react_r5::Profile::instance().add("G0 getCachedTopology inside parameter generation",
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r5_topo_t0).count());
 
     // Reused-topology invalidation (Claude Generated Sep 2026): remember the bond graph the
     // interaction lists built below belong to, so Calculation() can tell whether a
@@ -17225,6 +17790,8 @@ void GFNFF::setupRevSettings()
     m_rev_react_eeq_sync = m_parameters.value("rev_react_eeq_sync", true);
     // Claude Generated (Oct 18, 2026, c2): see RevSettings::window_c2. Hardcoded fallback = default.
     rv.window_c2 = m_parameters.value("rev_window_c2", false);
+    // Claude Generated (Dec 5, 2026, stage R5): see RevSettings::skip_zero_weight_corners. Hardcoded fallback = default.
+    rv.skip_zero_weight_corners = m_parameters.value("react_skip_zero_weight_corners", false);
     m_rev_fading_well_weight = rv.fading_well_weight;
     // Claude Generated (Sep 12, 2026): built-in over-coordination parameter sets, selected by
     // -gfnff.rev_over_preset (docs/REV_GFNFF_ROADMAP.md WP3, test_cases/revgfnff/params/).
@@ -19199,6 +19766,7 @@ bool GFNFF::prepareTransitionCorners(std::vector<GFNFFParameterSet>& out)
         if (m_eeq_solver)
             m_eeq_solver->resetPhase1Definiteness();  // rev_react_p1_definite: judge only this corner's solves
         try {
+            curcuma::react_r5::Scope r5("C1 corner generateGFNFFParameterSet");
             out[mk] = generateGFNFFParameterSet();
         } catch (const std::exception& e) {
             CurcumaLogger::error(std::string("REACT stage 1b: corner parameter generation failed: ") + e.what());
@@ -19214,6 +19782,7 @@ bool GFNFF::prepareTransitionCorners(std::vector<GFNFFParameterSet>& out)
             return false;
         }
         appendFadingWells(out[mk]);
+        curcuma::react_r5::Scope r5c("C2 corner captureCornerEEQ");
         new_eeq[mk] = captureCornerEEQ();
     }
     for (int mk = 0; mk < n_old; ++mk) {
@@ -19414,9 +19983,13 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
     if (s_react_event_log)
         fmt::print("REACT_EV {}_{}_{} {} {} {} {} {:.4f} {:.4f}\n", why, tr.forming ? "form" : "break", keep_new ? "kept" : "undone",
             tr.i + 1, tr.j + 1, m_atoms[tr.i], m_atoms[tr.j], tr.s, tr.c);
+    curcuma::react_r5::Scope r5f(keep_new ? "F  finishTransition keep (total)" : "F  finishTransition undo (total)");
+    r5diff::s_last_finish_obj = this;
+    r5diff::s_last_finish_call = m_react_calls;
     double e0 = 0.0;
     FFEnergyComponents c0;
     if (diag) {
+        curcuma::react_r5::Scope r5("F1 diag dE_jump: energy before (all corners)");
         m_workspace->setGeometry(m_geometry_bohr);
         e0 = m_workspace->calculate(false);
         c0 = m_workspace->energyComponents();
@@ -19453,6 +20026,7 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
         m_geometry_tracker.reset();
         m_static_topology_valid = false;
         try {
+            curcuma::react_r5::Scope r5("F2 undo: slot regeneration + install");
             GFNFFParameterSet p = generateGFNFFParameterSet();
             p.dispersion_enabled = m_parameters.value("dispersion", true);
             p.hbond_enabled = m_parameters.value("hbond", true);
@@ -19495,6 +20069,7 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
     m_hbxb_updated = true;
     double de = std::numeric_limits<double>::quiet_NaN();
     if (diag) {
+        curcuma::react_r5::Scope r5("F3 diag dE_jump: energy after (all corners)");
         const double e1 = m_workspace->calculate(false);
         if (std::isfinite(e0) && std::isfinite(e1)) // not measurable before the first full step
             de = e1 - e0;

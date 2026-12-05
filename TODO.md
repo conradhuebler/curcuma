@@ -24,6 +24,8 @@ Stand.
   [docs/REV_GFNFF_GPU.md](docs/REV_GFNFF_GPU.md) Abschnitt 10.
 - **react auf der GPU, Stufen R3-R5 offen (🤖/⚙️, 2026-12-04)**: R1 (Hybrid, Opt-in) und R2 (Scan auf Verlet-Liste, Default an, bitgleich) gebaut; offen R3 (inkrementeller Geräte-Rebuild), R4 (Ecken auf dem Gerät), R5 (lokale Neuparametrisierung, Engpass im Ereignissturm).
   R2 offen: Liste mit Zelle (voller Scan bleibt), Messung auf der GPU, Zeitmessung n = 1 unter Last. [docs/REV_GFNFF_REACT_GPU.md](docs/REV_GFNFF_REACT_GPU.md) Abschnitte 6, 8.
+- **react R5 (🤖/⚙️, 2026-12-05)**: lokale Neuparametrisierung nicht bitgleich machbar (q_a global, geometrieabhängige Parameter); Spike `react_skip_zero_weight_corners` (Opt-in) gebaut. Offen: Betreiberentscheidung Default;
+  nächste Schritte dE_jump-Diagnostik (Wiederverwendung im selben Aufruf, Opt-out), Ereignis-Cache für D4/HB-Geometrie, Prüfung auch der Ecken-Sätze. [docs/REV_GFNFF_REACT_R5.md](docs/REV_GFNFF_REACT_R5.md) Abschnitte 6, 7.
 - **revgfnff-Preset B1s (🤖/⚙️, 2026-12-01), offene Befunde**: neuer Kollaps h3o_w30 2000 K r0 (react, geladen, n = 1) ungeklärt;
   `-export_run`/`-import_config`-Replay überschreibt auch die B1s-Zeilen (TODO #42, s. react-MD-Eintrag unten); ROCm, Windows, GPU-MD
   und ein GMTKN55-Gesamtlauf mit dem Preset-Binary nicht gelaufen. [docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md](docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md)

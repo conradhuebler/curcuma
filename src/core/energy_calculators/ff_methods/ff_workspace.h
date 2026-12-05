@@ -693,6 +693,10 @@ struct RevSettings {
     /// 6 D (du/dx)^2 at every window entry). Window widths unchanged. Opt-in (default false = cubic, bit-identical);
     /// operator decision Oct 18, 2026, measurements in docs/REV_GFNFF_STAGE1.md "C2 blend window".
     bool window_c2 = false;
+    /// rev-gfnff react (Claude Generated, Dec 5, 2026, stage R5 spike, docs/REV_GFNFF_REACT_R5.md): FFWorkspace::calculate
+    /// skips the non-slot corners whose blend weight is exactly zero (a transition at s = 0 or 1 with ds/dw = 0).
+    /// Opt-in PARAM react_skip_zero_weight_corners (default false = every corner evaluated, as before).
+    bool skip_zero_weight_corners = false;
     std::vector<double> rcov;     ///< per atom, Bohr (GFNFF covalent radius, as the react scan uses it)
     std::vector<double> fat;      ///< per atom, element scaling of the react scan threshold
     std::vector<double> over_p;   ///< per atom, penalty prefactor p_Z (Eh)

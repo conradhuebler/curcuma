@@ -134,6 +134,7 @@ CPU phase split (`CURCUMA_GFNFF_PHASE=1`, 1 thread, median per call, ms; 300 K r
 | R3 | incremental device update per slot change (re-upload only the changed lists, keep allocations, EEQ solver, CN list) | 1-2 days | medium (stale device tables) | 16 ms -> ~1 ms per slot change |
 | R4 | corners on the device: per corner its EEQ charges and the lists that differ (repulsion partition, H/X-bonds, Coulomb parameters of the changed atoms) as corner-indexed device tables; dE/ds from the per-corner sums | 1-2 weeks | high (2^k device evaluations, per-corner Phase-2 solves, memory 16 x) | f -> 0 for the force part; corners still cost 2^k x |
 | R5 | react bookkeeping: local (incremental) regeneration of a corner parameter set instead of the full O(N^3) topology | 1-2 weeks, CPU code | high (bitwise equality with the full regeneration must be shown) | the storm limit (69 % of the CPU call at 197 atoms) |
+| R5 (Dec 5, 2026, [REV_GFNFF_REACT_R5.md](REV_GFNFF_REACT_R5.md)) | profiled: local regeneration is not bitwise (q_a global, geometry-dependent parameters); spike `react_skip_zero_weight_corners` (opt-in) built; dE_jump diagnostics and a per-event geometry cache are the next levers | spike done | - | see that document |
 
 ## 7. Not tested / not done
 

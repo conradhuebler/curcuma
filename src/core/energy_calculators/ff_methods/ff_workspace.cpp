@@ -19,6 +19,7 @@
  */
 
 #include "ff_workspace.h"
+#include "react_r5_profile.h"
 #include "src/core/gpu_fallback.h"
 #include "cn_calculator.h"
 #include "gfnff_par.h"  // GFNFFParameters::gfnff_cn_rcov_bohr: the one CN radius source (Sep 2026)
@@ -1518,12 +1519,45 @@ double FFWorkspace::calculate(bool gradient)
     m_corner_gradient.resize(n);
     m_corner_components.assign(n, FFEnergyComponents {});
     std::vector<Vector> dcn(n), dcnb(n);
+    // Claude Generated (Dec 5, 2026, stage R5 spike, docs/REV_GFNFF_REACT_R5.md): a non-slot corner whose blend weight
+    // is EXACTLY zero because some transition t sits at s_t = 0 (corner has bit t) or s_t = 1 (corner lacks bit t)
+    // with ds_t/dw = 0 enters E, G, dE/dCN and every dE/ds_t' (t' != t; t itself has ds/dw = 0) only through a product
+    // with that zero factor. -gfnff.react_skip_zero_weight_corners (opt-in) does not evaluate such corners; their
+    // products are left out instead of being added as +-0 (identical unless a sum is exactly -0.0 or a skipped corner
+    // energy would have been non-finite). The slot corner is always evaluated.
+    std::vector<char> zero_w(n, 0);
+    int n_zero = 0;
     for (int mask = 0; mask < n; ++mask) {
+        if (mask == m_slot_mask)
+            continue;
+        for (int t = 0; t < k; ++t) {
+            const RevTransition& tr = m_transitions[t];
+            const bool bit = (mask >> t) & 1;
+            if (tr.dsdw == 0.0 && ((bit && tr.s == 0.0) || (!bit && tr.s == 1.0))) {
+                zero_w[mask] = 1;
+                ++n_zero;
+                break;
+            }
+        }
+    }
+    const bool skip_zero = m_rev.skip_zero_weight_corners;
+    if (curcuma::react_r5::profiling()) {
+        auto& P = curcuma::react_r5::Profile::instance();
+        P.add("W0 corners in blended calls", 0.0, n);
+        P.add("W0 of them non-slot with exact zero weight", 0.0, n_zero);
+    }
+    for (int mask = 0; mask < n; ++mask) {
+        if (skip_zero && zero_w[mask])
+            continue; // m_corner_energy[mask] stays 0.0, never read with a non-zero weight
         const bool swap_in = (mask != m_slot_mask);
         if (swap_in)
             swapState(m_corners[mask]);
-        if (m_corner_prepare)
+        if (m_corner_prepare) {
+            // Dec 5, 2026 (stage R5): timing only (CURCUMA_REACT_R5_PROF)
+            curcuma::react_r5::Scope r5(swap_in ? "W1 corner prepare (own Phase-2 EEQ solve)" : "W1s corner prepare, slot (no solve)");
             m_corner_prepare(mask);
+        }
+        curcuma::react_r5::Scope r5k("W2 corner calculateSingle (kernels)");
         m_corner_energy[mask] = calculateSingle(gradient);
         m_corner_components[mask] = m_result_energy;
         if (gradient) {
@@ -1549,10 +1583,16 @@ double FFWorkspace::calculate(bool gradient)
     Vector dcn_tot, dcnb_tot;
     if (gradient) {
         G = GeoGradMatrix::Zero(m_natoms, 3);
-        if (dcn[0].size() > 0) dcn_tot = Vector::Zero(dcn[0].size());
-        if (dcnb[0].size() > 0) dcnb_tot = Vector::Zero(dcnb[0].size());
+        // the first evaluated corner fixes the sizes (mask 0 unless it was skipped: identical without the switch)
+        int m0 = 0;
+        while (skip_zero && m0 < n - 1 && zero_w[m0])
+            ++m0;
+        if (dcn[m0].size() > 0) dcn_tot = Vector::Zero(dcn[m0].size());
+        if (dcnb[m0].size() > 0) dcnb_tot = Vector::Zero(dcnb[m0].size());
     }
     for (int mask = 0; mask < n; ++mask) {
+        if (skip_zero && zero_w[mask])
+            continue;
         const double W = weight(mask, -1);
         E += W * m_corner_energy[mask];
         addScaledComponents(comp, m_corner_components[mask], W);
