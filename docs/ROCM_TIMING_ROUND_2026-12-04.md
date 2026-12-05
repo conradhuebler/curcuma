@@ -46,7 +46,7 @@ Notes
   Festlegung je nach Kern 1,33 bis 1,42 s fuer beide Binaries (5 Kerne, n = 4 je Seite), bei strikter Alternation mit gleicher Startreihenfolge
   landete NEU in der Runde jeweils auf dem langsameren Muster (ungeklaert, warum). Ohne Festlegung und mit getauschter
   Startreihenfolge: ALT 1,356 / NEU 1,390 s, mit der anderen Reihenfolge ALT 1,354 / NEU 1,342 s (n = 12). Mit getauschten Plugins (n = 6) kein Unterschied.
-  Caffein-Laufzeiten sind also auf etwa 0,05 s nur mit festem Kern vergleichbar. Etwa 0,95 s der 1,35 s gehoeren dem ersten `hipGetDeviceCount`
+  Die Kerne takten verschieden (Intel Core Ultra 5 225, `cpuinfo_max_freq`: cpu0 und cpu3 5,0 GHz, cpu6 und cpu9 4,5 GHz; Kerntyp nicht ausgelesen), und die Zeiten folgen dem (Kern 0 und 3 1,34 bis 1,35 s, Kern 6 und 9 1,39 bis 1,41 s). Caffein-Laufzeiten sind also auf etwa 0,05 s nur mit festem Kern vergleichbar. Etwa 0,95 s der 1,35 s gehoeren dem ersten `hipGetDeviceCount`
   (HIP-Laufzeit-Start, rocprofv3, n = 3 je Seite: 948 bis 992 ms auf beiden Seiten); ohne ihn 365 bis 377 ms (NEU) gegen 374 bis 377 ms (ALT).
   Der Start ist zweimodal: gelegentlich (4 von etwa 60 Laeufen, auch ALT) dauert er 6 ms und der Lauf 0,36 bis 0,76 s (Ursache unbekannt).
 - GFN-FF `-sp` und MD: NEU/ALT 0,99 bis 1,005, ausser peo201-chain MD (0,93 bis 0,97, n = 3). MD-Schrittzeit aus (2000 - 200 Schritte)/1800: pep20 2,80 gegen 2,82 ms, peo201-chain 5,03 gegen 4,64 ms.
