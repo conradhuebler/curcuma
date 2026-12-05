@@ -47,6 +47,8 @@ effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: 
   `dE_jump` statements with verdict (holds / artefact / not re-measured).
 - **Data needed:** none (GFN2 stays a diagnostic); better references are WP-Data (section 3).
 
+- **Status (Dec 5, 2026, done, [REV_GFNFF_REACT_QUALITY_HARNESS.md](REV_GFNFF_REACT_QUALITY_HARNESS.md), `scripts/react_quality.py`):** 40 local paths, 280 runs in 20 s; the Nov 19 table is reproduced (ALL = B1s react 43.4 / 32.0 / 20.9); B1s improves the NEB-TS barrier 43.5 -> 13.6 (n = 6) and PX13 142 -> 53 (n = 3) in the per-frame static path, but the react replay is worse for B1s (PX13 192 against 53, SN2 reaction energy 78 against 34); `disp_c6_fused` changes only sums, not trajectories (48 of 48 pairs md5-equal) and not medians; the STAGE1 statement "maximum 4-9 kJ/mol" does not hold any more (4 of 6 runs have an event of 85-328 kJ/mol, same with false); FADING_REMOVAL:72 (sum 4526.9 -> 728.2) is contradicted (fa2, 20 ps, n = 3: sums with the react default switches on +431/+809/+2457, off +46/-3/+159 kJ/mol; open, belongs to RWP8); noise: events per run sd/mean 72 % / 29 % / 53 % (n = 6), a change below about 2 sd is no finding at n = 6.
+
 ### RWP1 - radical valence and radical pairs (P1, M, Opus)
 - **Goal:** a rule for atoms with free valence (OH, NH, CH, CH2, CH3, isoformyl C of COH) that fixes the COH sink and the
   radical H-transfer barriers without breaking rule B.
