@@ -63,6 +63,10 @@ public:
         return m_ctx->downloadCholesky(L_out.data());
     }
 
+    /// Phase table of CURCUMA_GPU_PROFILE (printed by XTB::Calculation at the end of a run).
+    /// Claude Generated (Nov 30, 2026).
+    std::string profileReport() const override { return m_ctx ? m_ctx->profileReport() : std::string(); }
+
     // ---- BACKEND-SPECIFIC 2: d shells ------------------------------------
     // X-I1 B6: the HIP integral/SCF/gradient kernels handle d shells (cartesian->spherical
     // dtrafo in rocm/xtb_hip_integrals.hiph + the dpair branch in k_overlap_h0 /
@@ -1124,14 +1128,17 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
             return def;
         };
         const bool cached_chol  = cfgBool("rocm_cached_cholesky", false);
-        const bool density_syrk = cfgBool("rocm_density_syrk", false);
+        // Claude Generated (Nov 30, 2026, operator decision, docs/ROCM_DENSITY_2026-11-30.md): the density is built with
+        // dsyrk by default (-xtb.rocm_density_syrk false restores the GEMM); the PARAM default stays false (CUDA).
+        const bool density_syrk = cfgBool("rocm_density_syrk", true);
         const bool explicit_linv = cfgBool("rocm_explicit_linv", false);    // Claude Generated (Oct 2026), default false since Oct 17
         ctx->setSolverOptions(cached_chol, density_syrk, explicit_linv);
         // Claude Generated (Nov 24, 2026, ROCm parity A7): -gpu_sparse_integrals off|auto|on, screened pair storage
         // of S, H0 and the GFN2 multipole integrals (XtbHipContext::setSparseIntegrals, rocm/xtb_hip_sparse_impl.hiph;
         // CUDA XtbGpuContext::buildScreenedPairs). Same values and thresholds as CUDA (auto: < 50 % of the AO pairs
-        // survive, integrals < 1e-20 dropped); only the default differs: without the key ROCm stores dense (CUDA: auto).
-        // The global PARAM default "auto" is documentation only and does not reach this config.
+        // survive, integrals < 1e-20 dropped). Since Nov 30, 2026 (operator decision after measurement,
+        // docs/ROCM_SPARSE_2026-11-30.md) ROCm uses auto without the key as CUDA does; -gpu_sparse_integrals off stores
+        // dense. The global PARAM default "auto" is documentation only and does not reach this config.
         if (config.contains("gpu_sparse_integrals")) {
             const auto& v = config["gpu_sparse_integrals"];
             const std::string m = v.is_string() ? v.get<std::string>() : (v.is_boolean() ? (v.get<bool>() ? "on" : "off") : "auto");
@@ -1139,9 +1146,59 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
             // ROCm parity SPE (Nov 24, 2026): spin polarisation runs with screened storage too (P, Pm and W' on the
             // pattern, rocm/xtb_hip_sparse_impl.hiph *Sp twins of the A4 spin functions; CUDA keeps them dense).
             ctx->setSparseIntegrals(mode);
+        } else {
+            ctx->setSparseIntegrals(1);   // auto
         }
         // WP10 (Claude Generated, Oct 2026): -xtb.rocm_fixed_point, order-independent gradient accumulation.
         ctx->setFixedPoint(cfgBool("rocm_fixed_point", kRocmFixedPointDefault));
+        // Claude Generated (Dec 3, 2026): kernel and precision switches that were environment variables
+        // (CURCUMA_ROCM_OZAKI*, _DENSITY_FP32, _PBC_PSEUDO_FP64, _INT_SCREEN, _ATM_FAST, _SOLVER_LOCK, _STREAM_SYNC).
+        // The fallbacks are the members of XtbHipContext::RocmSwitches, which equal the PARAM defaults in
+        // native_xtb_method.h. Same lookup order as cfgBool: xtb scope, then the top level.
+        {
+            auto cfgValue = [&config](const char* key) -> const json* {
+                if (config.contains("xtb") && config["xtb"].is_object() && config["xtb"].contains(key))
+                    return &config["xtb"][key];
+                if (config.contains(key)) return &config[key];
+                return nullptr;
+            };
+            auto cfgInt = [&](const char* key, long def) -> long {
+                const json* x = cfgValue(key);
+                if (!x) return def;
+                if (x->is_number()) return static_cast<long>(x->get<double>());
+                if (x->is_string()) {
+                    try { return std::stol(x->get<std::string>()); } catch (...) { }
+                }
+                CurcumaLogger::warn(fmt::format("-xtb.{}: not an integer, using {}", key, def));
+                return def;
+            };
+            XtbHipContext::RocmSwitches sw;
+            const long slices = cfgInt("rocm_ozaki_slices", sw.ozaki_slices);
+            if (slices == 0 || (slices >= 4 && slices <= 9))
+                sw.ozaki_slices = static_cast<int>(slices);
+            else
+                CurcumaLogger::warn(fmt::format("-xtb.rocm_ozaki_slices {} ignored: allowed are 0 (off) and 4 to 9 "
+                                                "slices", slices));
+            sw.ozaki_min_n = std::max(1L, cfgInt("rocm_ozaki_min_n", sw.ozaki_min_n));
+            sw.ozaki_reserve_mb = std::max(0L, cfgInt("rocm_ozaki_reserve_mb", sw.ozaki_reserve_mb));
+            sw.density_fp32 = cfgBool("rocm_density_fp32", sw.density_fp32);
+            if (const json* x = cfgValue("rocm_pbc_pseudo_fp64")) {
+                const std::string m = x->is_string() ? x->get<std::string>() : x->dump();
+                if (m == "off" || m == "0" || m == "false") sw.pbc_pseudo_fp64 = 0;
+                else if (m == "raw") sw.pbc_pseudo_fp64 = 1;
+                else if (m == "ritz" || m == "1" || m == "true") sw.pbc_pseudo_fp64 = 2;
+                else CurcumaLogger::warn("-xtb.rocm_pbc_pseudo_fp64 " + m + " ignored: allowed are off, raw, ritz");
+            }
+            const long scr = cfgInt("rocm_int_screen", sw.int_screen);
+            if (scr >= 0 && scr <= 2)
+                sw.int_screen = static_cast<int>(scr);
+            else
+                CurcumaLogger::warn(fmt::format("-xtb.rocm_int_screen {} ignored: allowed are 0, 1, 2", scr));
+            sw.atm_fast = cfgBool("rocm_atm_fast", sw.atm_fast);
+            sw.solver_lock = cfgBool("rocm_solver_lock", sw.solver_lock);
+            sw.stream_sync = cfgBool("rocm_stream_sync", sw.stream_sync);
+            ctx->setRocmSwitches(sw);
+        }
         // Claude Generated (Oct 2026): -xtb.rocm_device_multipole, default false (PARAM default
         // in native_xtb_method.h; this fallback is what takes effect without the key).
         device_multipole = cfgBool("rocm_device_multipole", false);
@@ -1207,8 +1264,12 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
                 return def;
             };
             constexpr bool kRocmPseudoDiagDefault = true;
+            // Claude Generated (Nov 30, 2026, operator decision, WP P2): the FP64 pseudo step is on by default on
+            // ROCm (the PARAM default false is the CUDA value). Measured on gfx1200 (n = 3, one machine):
+            // docs/ROCM_SCF_CONTROL_2026-11-30.md. -scf_pseudo_diag_fp64 false restores the former behaviour.
+            constexpr bool kRocmPseudoDiagFp64Default = true;
             const bool pseudo = cfgBool("scf_pseudo_diag", kRocmPseudoDiagDefault);
-            const bool pseudo64 = cfgBool("scf_pseudo_diag_fp64", false);
+            const bool pseudo64 = cfgBool("scf_pseudo_diag_fp64", kRocmPseudoDiagFp64Default);
             const double pdq = cfgNum("scf_pseudo_diag_max_dq", 0.3);
             const int pst = static_cast<int>(std::lround(cfgNum("scf_pseudo_diag_max_steps", 12)));
             ctx->setPseudoDiagonalisation(pseudo, pdq, pst, pseudo64);
@@ -1290,6 +1351,18 @@ XtbHipComputationalMethod::XtbHipComputationalMethod(MethodType method, const js
     // once max|dq| < scf_fp32_threshold so the converged fixed point and energy stay FP64.
     // Matches the CUDA backend (X-AP3); Vulkan deliberately opts out.
     xtb->setMixedPrecision(true);
+
+    // Claude Generated (Nov 30, 2026, operator decision, WP P2): the device-resident loop switches from FP32 to FP64
+    // at max(1e-5, scf_threshold) as on CUDA (xtb_gpu_method.cpp), not at the host value 1e-3; an explicit
+    // -scf_fp32_threshold (or fp32_threshold) wins. Measured on gfx1200: docs/ROCM_SCF_CONTROL_2026-11-30.md.
+    {
+        auto cfg_has = [&config](const char* key) {
+            return config.contains(key)
+                || (config.contains("xtb") && config["xtb"].is_object() && config["xtb"].contains(key));
+        };
+        if (!cfg_has("scf_fp32_threshold") && !cfg_has("fp32_threshold"))
+            xtb->setFp32ThresholdDevice(std::max(1.0e-5, xtb->scfConvergenceLimit()));
+    }
 
     if (CurcumaLogger::get_verbosity() >= 2) {
         // The format string must be a compile-time constant (fmt >= 9 checks it in a

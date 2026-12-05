@@ -737,6 +737,120 @@ __global__ void k_dispersion_gather_uv(
     blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
 }
 
+// Claude Generated (Nov 30, 2026, K3 of ROCM_POTENTIAL_FINDINGS_2026-11): k_dispersion_gather_uv on the upper half of
+// the gather CSR. Workgroup a takes only the edges (a, p > a), so every pair is evaluated once: the energy term enters
+// in full, the gradient and dE/dCN of a are summed in registers (tree reduction as in k_dispersion_gather_uv), those
+// of the partner p go to the fixed-point accumulators with fix_add (native 64-bit integer atomics). Fixed-point mode
+// only (d_gfnff_fix = 1); the host keeps k_dispersion_gather_uv otherwise. Pair term as in k_dispersion_gather_uv:
+//   C6(a,p)     = sum_r v(a,Zp,r) gw(p,r),   dC6/dCN_a = sum_r u(a,Zp,r) gw(p,r),
+//   dC6/dCN_p   = sum_r v(a,Zp,r) dgw(p,r)   (dc6_ji of k_dc6dcn_per_pair_uv; the full gather forms it from p's row),
+//   E = -C6 zeta (t6 + 2 rr t8),  dE/dr_a = fac (r_a - r_p),  dE/dr_p = -fac (r_a - r_p).
+// Selected by -gfnff.rocm_disp_half (FFWorkspaceHipImpl::disp_half); not used by the multi-GPU D4 split.
+/// @param dgw [N * D4_MAX_REF] CN derivatives of the Gaussian weights k_disp_uv was built from
+__global__ void k_dispersion_halfgather_uv(
+    int N, int ntypes,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ r4r2ij,
+    const double* __restrict__ r0_sq,
+    const double* __restrict__ zetac6,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0, dEdcn_a = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const bool has_dcn = (dEdcn != nullptr);
+        const double* uv_a = uv + (size_t)a * ntypes * (2 * D4_MAX_REF);
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            if (p <= a) continue;                       // lower half: evaluated by workgroup p
+            const int tid = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            const double rc = r_cut[tid];
+            if (r2 <= rc * rc && r2 >= 1e-20) {
+                const double* u  = uv_a + atom_ctype[p] * (2 * D4_MAX_REF);
+                const double* v  = u + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                const double* dp = dgw + p * D4_MAX_REF;
+                double c6 = 0.0, dc6 = 0.0, dc6p = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r) {
+                    const double g = gp[r];
+                    c6   += v[r] * g;
+                    dc6  += u[r] * g;
+                    dc6p += v[r] * dp[r];
+                }
+                double r4   = r2 * r2;
+                double r6   = r4 * r2;
+                double r0s  = r0_sq[tid];
+                double r0_6 = r0s * r0s * r0s;
+                double r8   = r6 * r2;
+                double r0_8 = r0_6 * r0s;
+                double den6 = r6 + r0_6;
+                double den8 = r8 + r0_8;
+                double inv  = 1.0 / (den6 * den8);
+                double t6   = den8 * inv;
+                double t8   = den6 * inv;
+                double rr   = r4r2ij[tid];
+                double zc   = zetac6[tid];
+                double disp_sum = t6 + 2.0 * rr * t8;
+                local_E += -c6 * disp_sum * zc;
+                double d6   = -6.0 * r4 * t6 * t6;
+                double d8   = -8.0 * r4 * r2 * t8 * t8;
+                double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);   // gradient on a = fac*(ra - rp), on p the negative
+                gx += fac*dx; gy += fac*dy; gz += fac*dz;
+                fix_add(&grad[3*p],   -fac*dx, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+1], -fac*dy, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+2], -fac*dz, GFNFF_FIX_FORCE);
+                if (has_dcn) {
+                    const double dv = disp_sum * zc;
+                    dEdcn_a += -dc6 * dv;
+                    fix_add(&dEdcn[p], -dc6p * dv, GFNFF_FIX_FORCE);
+                }
+            }
+        }
+    }
+
+    __shared__ double sgx[256], sgy[256], sgz[256], sdc[256];
+    sgx[lane] = gx; sgy[lane] = gy; sgz[lane] = gz; sdc[lane] = dEdcn_a;
+    __syncthreads();
+    for (int stride = nlanes >> 1; stride > 0; stride >>= 1) {
+        if (lane < stride) {
+            sgx[lane] += sgx[lane + stride];
+            sgy[lane] += sgy[lane + stride];
+            sgz[lane] += sgz[lane + stride];
+            sdc[lane] += sdc[lane + stride];
+        }
+        __syncthreads();
+    }
+    if (lane == 0 && a < N) {
+        add_grad(grad, a, sgx[0], sgy[0], sgz[0]);
+        if (dEdcn != nullptr) fix_add(&dEdcn[a], sdc[0], GFNFF_FIX_FORCE);
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
+}
+
 // Claude Generated (Nov 2026, ROCM_PARITY_SPL): k_dispersion_gather_uv on the gather rows a in [a0, a0 + nrows) of a
 // helper device of the multi-GPU D4 split (CUDA reference: the helper k_dispersion of launchDispSplitHelpers in
 // cuda/ff_workspace_gpu.cu). Separate copy (ISA trap of ROCM_PARITY_L1: the former kernel stays untouched); the
@@ -1044,7 +1158,228 @@ __global__ void k_slot_gather(
 }
 
 // ============================================================================
+// Claude Generated (Dec 2, 2026, P6 / K5 of ROCM_POTENTIAL_FINDINGS_2026-11): 64-lane gathers with a wave-shuffle
+// reduction. The kernels above reserve 256 doubles of LDS per reduced value but run with 64 lanes; on gfx1200
+// (64 KB LDS per workgroup processor as reported by HIP) 8.5 KB of LDS allow 7 resident workgroups of 64 lanes,
+// against 16 waves per SIMD from the VGPR count (docs/ROCM_OCCUPANCY_2026-12-02.md). The copies below keep the
+// pair loops of their originals statement for statement and replace the LDS tree by gatherTreeReduce64: the same
+// binary tree (lane l adds lane l + stride, stride 32, 16, ..., 1), the cross-wave step through a 32-entry LDS
+// buffer per value, the in-wave steps with __shfl_down_sync. Same additions in the same order, so the sums are
+// bitwise those of the LDS tree. Launch with exactly 64 lanes. Default; -gfnff.rocm_gather_shfl false selects the originals.
+// ============================================================================
+
+/// Tree sum over the 64 lanes of a workgroup; lane 0 ends with v[k] = sum of v[k] over all lanes, in the order of
+/// the 64-lane LDS tree of k_repulsion_gather / k_slot_gather / k_dispersion_halfgather_uv. Other lanes: partial sums.
+template <int NV>
+__device__ __forceinline__ void gatherTreeReduce64(double (&v)[NV])
+{
+    const int lane = threadIdx.x;
+    const int ws = warpSize;
+    int stride = 32;
+    if (ws < 64) {                                   // wave32: stride 32 crosses the two waves
+        __shared__ double s_hi[NV][32];
+        if (lane >= 32) {
+#pragma unroll
+            for (int k = 0; k < NV; ++k) s_hi[k][lane - 32] = v[k];
+        }
+        __syncthreads();
+        if (lane < 32) {
+#pragma unroll
+            for (int k = 0; k < NV; ++k) v[k] += s_hi[k][lane];
+        }
+        stride = 16;
+    }
+    for (; stride > 0; stride >>= 1) {
+#pragma unroll
+        for (int k = 0; k < NV; ++k) v[k] += __shfl_down_sync(0xFFFFFFFFFFFFFFFFull, v[k], stride);
+    }
+}
+
+/// k_repulsion_gather with gatherTreeReduce64 (64 lanes). Parameters as k_repulsion_gather.
+__global__ __launch_bounds__(64) void k_repulsion_gather_shfl(
+    int N,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const double* __restrict__ alpha,
+    const double* __restrict__ repab,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            const int k = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            double rij = sqrt(r2);
+            if (rij <= r_cut[k] && rij >= 1e-8) {
+                const double sr    = sqrt(rij);
+                const double alp   = alpha[k];
+                const double rep   = repab[k];
+                const double alp_r = alp * (rij * sr);
+                if (!isnan(alp_r) && !isnan(rep) && alp_r <= 700.0) {
+                    const double inv_r  = 1.0 / rij;
+                    const double base_E = rep * exp(-alp_r) * inv_r;
+                    local_E += 0.5 * base_E;
+                    // dE/dr = -E/r - 1.5 alpha sqrt(r) E; fac = (dE/dr) / r
+                    const double fac = -(base_E * inv_r + 1.5 * alp * sr * base_E) * inv_r;
+                    gx += fac * dx; gy += fac * dy; gz += fac * dz;
+                }
+            }
+        }
+    }
+
+    double g[3] = {gx, gy, gz};
+    gatherTreeReduce64<3>(g);
+    if (lane == 0 && a < N)
+        add_grad(grad, a, g[0], g[1], g[2]);
+
+    blockReduceAddEnergy(local_E, energy);
+}
+
+/// k_slot_gather with gatherTreeReduce64 (64 lanes). Parameters as k_slot_gather.
+__global__ __launch_bounds__(64) void k_slot_gather_shfl(
+    int N,
+    const int*    __restrict__ atom_off,
+    const int*    __restrict__ atom_slots,
+    const double* __restrict__ slot_g,
+    double*                    grad)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double gx = 0.0, gy = 0.0, gz = 0.0;
+    int s = 0, e = 0;
+    if (a < N) { s = atom_off[a]; e = atom_off[a + 1]; }
+    for (int t = s + lane; t < e; t += nlanes) {
+        const int sl = atom_slots[t];
+        gx += slot_g[3*sl];
+        gy += slot_g[3*sl + 1];
+        gz += slot_g[3*sl + 2];
+    }
+    double g[3] = {gx, gy, gz};
+    gatherTreeReduce64<3>(g);
+    if (lane == 0 && a < N && e > s)
+        add_grad(grad, a, g[0], g[1], g[2]);
+}
+
+/// k_dispersion_halfgather_uv with gatherTreeReduce64 (64 lanes). Parameters as k_dispersion_halfgather_uv.
+__global__ __launch_bounds__(64) void k_dispersion_halfgather_uv_shfl(
+    int N, int ntypes,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ r4r2ij,
+    const double* __restrict__ r0_sq,
+    const double* __restrict__ zetac6,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0, dEdcn_a = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const bool has_dcn = (dEdcn != nullptr);
+        const double* uv_a = uv + (size_t)a * ntypes * (2 * D4_MAX_REF);
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            if (p <= a) continue;                       // lower half: evaluated by workgroup p
+            const int tid = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            const double rc = r_cut[tid];
+            if (r2 <= rc * rc && r2 >= 1e-20) {
+                const double* u  = uv_a + atom_ctype[p] * (2 * D4_MAX_REF);
+                const double* v  = u + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                const double* dp = dgw + p * D4_MAX_REF;
+                double c6 = 0.0, dc6 = 0.0, dc6p = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r) {
+                    const double g = gp[r];
+                    c6   += v[r] * g;
+                    dc6  += u[r] * g;
+                    dc6p += v[r] * dp[r];
+                }
+                double r4   = r2 * r2;
+                double r6   = r4 * r2;
+                double r0s  = r0_sq[tid];
+                double r0_6 = r0s * r0s * r0s;
+                double r8   = r6 * r2;
+                double r0_8 = r0_6 * r0s;
+                double den6 = r6 + r0_6;
+                double den8 = r8 + r0_8;
+                double inv  = 1.0 / (den6 * den8);
+                double t6   = den8 * inv;
+                double t8   = den6 * inv;
+                double rr   = r4r2ij[tid];
+                double zc   = zetac6[tid];
+                double disp_sum = t6 + 2.0 * rr * t8;
+                local_E += -c6 * disp_sum * zc;
+                double d6   = -6.0 * r4 * t6 * t6;
+                double d8   = -8.0 * r4 * r2 * t8 * t8;
+                double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);   // gradient on a = fac*(ra - rp), on p the negative
+                gx += fac*dx; gy += fac*dy; gz += fac*dz;
+                fix_add(&grad[3*p],   -fac*dx, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+1], -fac*dy, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+2], -fac*dz, GFNFF_FIX_FORCE);
+                if (has_dcn) {
+                    const double dv = disp_sum * zc;
+                    dEdcn_a += -dc6 * dv;
+                    fix_add(&dEdcn[p], -dc6p * dv, GFNFF_FIX_FORCE);
+                }
+            }
+        }
+    }
+
+    double g[4] = {gx, gy, gz, dEdcn_a};
+    gatherTreeReduce64<4>(g);
+    if (lane == 0 && a < N) {
+        add_grad(grad, a, g[0], g[1], g[2]);
+        if (dEdcn != nullptr) fix_add(&dEdcn[a], g[3], GFNFF_FIX_FORCE);
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
+}
+
+/// Claude Generated (Dec 2, 2026, P6 / K5): the *_shfl gathers above for the non-bonded repulsion, the HB slot sum
+/// and the half-list D4 gradient, default on since Dec 2, 2026 (same gradient dumps, shorter kernels on gfx1200);
+/// -gfnff.rocm_gather_shfl false restores the LDS-tree kernels (FFWorkspaceHipImpl::gather_shfl, Dec 3, 2026).
+
+// ============================================================================
 // Kernel 2b: Repulsion with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): Halves register pressure for intermediates.
 // Same formula as k_repulsion, but distances/exp computed in float.
 // FP64 accumulation boundaries at add_grad() and blockReduceAddEnergy().
@@ -1422,6 +1757,185 @@ void k_coulomb_tiles_hip(
     blockReduceAddEnergy(local_E, energy);
 }
 
+/// Claude Generated (Nov 30, 2026): k_coulomb_tiles_hip with a cheaper far field (-gfnff.rocm_coul_fast, default on).
+/// Pair energy of the erf-damped Coulomb term: E_ij = q_i q_j erf(gamma_ij r) / r, gamma_ij = 1 / sqrt(alp_i + alp_j).
+/// In the far field gamma_ij r >= GFNFF_COUL_FARFIELD_GAMMA_R (r^2 >= 36 (alp_i + alp_j)) erf is 1.0 in FP64 and
+/// the pair is E = q_i q_j / r, dE/dx = -q_i q_j dx / r^3. Without a cutoff (r_cut infinite, the default) this
+/// kernel evaluates it as ri = rsqrt(r^2), e = q_i q_j ri, fac = -e ri ri (CUDA k_coulomb_tiles): on gfx1200
+/// rsqrt(double) is v_rsq_f64 plus one FP64 refinement step, against an expanded sqrt and three FP64 divisions
+/// (v_div_scale/v_rcp/v_div_fmas/v_div_fixup each) in the former form. r^2 >= 36 asum > 0, so the r >= 1e-10 guard
+/// cannot apply there. Near field and finite cutoffs keep the statements of k_coulomb_tiles_hip. Separate kernel
+/// (not a branch inside the former one), so the default kernel keeps its gfx1200 code and its bits
+/// (ff_methods/CLAUDE.md traps ROCm B2/L1 and A1-GPU). Results differ from the default in the last bits only.
+template <int TI, int TJ>
+__global__ __launch_bounds__(TI)
+void k_coulomb_tiles_fast_hip(
+    int N,
+    const double* __restrict__ alpha,    // per-atom charge-corrected EEQ alpha (== gamma source)
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const double* __restrict__ charges,
+    double r_cut,
+    double*                    grad,
+    double*                    energy)
+{
+    static_assert((TJ & (TJ - 1)) == 0 && TJ <= TI && TI % 32 == 0, "tile shapes: TJ power of two <= TI, TI wave multiple");
+    const int bj = blockIdx.x;
+    const int bi = blockIdx.y;
+    if (bj * TJ + TJ - 1 <= bi * TI) return;   // block-uniform: no pair with j > i in this block
+
+    __shared__ double sx[TJ], sy[TJ], sz[TJ], sq[TJ], sa[TJ];
+    __shared__ double sgx[TJ], sgy[TJ], sgz[TJ];
+    const int t  = threadIdx.x;
+    const int i  = bi * TI + t;
+
+    if (t < TJ) {
+        const int jl = bj * TJ + t;
+        if (jl < N) { sx[t] = cx[jl]; sy[t] = cy[jl]; sz[t] = cz[jl]; sq[t] = charges[jl]; sa[t] = alpha[jl]; }
+        else        { sx[t] = sy[t] = sz[t] = 0.0; sq[t] = 0.0; sa[t] = 1.0; }
+        sgx[t] = 0.0; sgy[t] = 0.0; sgz[t] = 0.0;
+    }
+    __syncthreads();
+
+    const bool active = (i < N) && !isnan(charges[i]);
+    double xi = 0, yi = 0, zi = 0, qi = 0, ai = 0;
+    if (active) { xi = cx[i]; yi = cy[i]; zi = cz[i]; qi = charges[i]; ai = alpha[i]; }
+    const double inv_sqrt_pi = 0.5641895835477563;
+    const double far_x2 = GFNFF_COUL_FARFIELD_GAMMA_R * GFNFF_COUL_FARFIELD_GAMMA_R;   // 36
+    const bool no_cut = isinf(r_cut);
+    double gx = 0.0, gy = 0.0, gz = 0.0, local_E = 0.0;
+    const bool fixmode = (d_gfnff_fix != 0);
+    const bool lockstep = fixmode && (TI == TJ);
+
+    if (lockstep) {
+        for (int k = 0; k < TJ; ++k) {
+            const int jj = (t + k) & (TJ - 1);
+            const int j  = bj * TJ + jj;
+            double fx = 0.0, fy = 0.0, fz = 0.0;
+            bool hit = false;
+            if (active && j < N && j > i) {
+                double dx = xi - sx[jj];
+                double dy = yi - sy[jj];
+                double dz = zi - sz[jj];
+                applyMIC(dx, dy, dz);
+                const double r2 = dx*dx + dy*dy + dz*dz;
+                const double qj = sq[jj];
+                const double asum = ai + sa[jj];
+                if (no_cut && r2 >= far_x2 * asum) {
+                    if (!isnan(qj)) {
+                        const double ri = rsqrt(r2);
+                        const double e  = qi * qj * ri;
+                        local_E += e;
+                        const double fac = -e * ri * ri;
+                        fx = fac*dx; fy = fac*dy; fz = fac*dz;
+                        gx += fx; gy += fy; gz += fz;
+                        hit = true;
+                    }
+                } else {
+                    const double rij = sqrt(r2);
+                    if ((rij <= r_cut && rij >= 1e-10) && !isnan(qj)) {
+                        double erf_v, dEdr;
+                        if (r2 >= 36.0 * asum) {
+                            erf_v = 1.0;
+                            dEdr  = qi * qj * (-1.0 / (rij * rij));
+                        } else {
+                            double g       = 1.0 / sqrt(asum);
+                            double gamma_r = g * rij;
+                            erf_v = erf(gamma_r);
+                            double exp_v = exp(-gamma_r * gamma_r);
+                            double derf  = g * exp_v * (2.0 * inv_sqrt_pi);
+                            dEdr = qi * qj * (derf / rij - erf_v / (rij * rij));
+                        }
+                        local_E += qi * qj * erf_v / rij;
+                        const double fac = dEdr / rij;
+                        fx = fac*dx; fy = fac*dy; fz = fac*dz;
+                        gx += fx; gy += fy; gz += fz;
+                        hit = true;
+                    }
+                }
+            }
+            if (hit) { sgx[jj] -= fx; sgy[jj] -= fy; sgz[jj] -= fz; }   // slot jj belongs to this thread at this k
+            __syncthreads();
+        }
+        if (active) add_grad(grad, i, gx, gy, gz);
+    } else if (active) {
+        for (int k = 0; k < TJ; ++k) {
+            const int jj = (t + k) & (TJ - 1);
+            const int j  = bj * TJ + jj;
+            if (j >= N || j <= i) continue;
+            double dx = xi - sx[jj];
+            double dy = yi - sy[jj];
+            double dz = zi - sz[jj];
+            applyMIC(dx, dy, dz);
+            const double r2 = dx*dx + dy*dy + dz*dz;
+            const double qj = sq[jj];
+            if (isnan(qj)) continue;
+            const double asum = ai + sa[jj];
+            double fx, fy, fz;
+            if (no_cut && r2 >= far_x2 * asum) {
+                const double ri = rsqrt(r2);
+                const double e  = qi * qj * ri;
+                local_E += e;
+                const double fac = -e * ri * ri;
+                fx = fac*dx; fy = fac*dy; fz = fac*dz;
+            } else {
+                const double rij = sqrt(r2);
+                if (!(rij <= r_cut && rij >= 1e-10)) continue;
+                double erf_v, dEdr;
+                if (r2 >= 36.0 * asum) {
+                    erf_v = 1.0;
+                    dEdr  = qi * qj * (-1.0 / (rij * rij));
+                } else {
+                    double g       = 1.0 / sqrt(asum);
+                    double gamma_r = g * rij;
+                    erf_v = erf(gamma_r);
+                    double exp_v = exp(-gamma_r * gamma_r);
+                    double derf  = g * exp_v * (2.0 * inv_sqrt_pi);
+                    dEdr = qi * qj * (derf / rij - erf_v / (rij * rij));
+                }
+                local_E += qi * qj * erf_v / rij;
+                const double fac = dEdr / rij;
+                fx = fac*dx; fy = fac*dy; fz = fac*dz;
+            }
+            gx += fx; gy += fy; gz += fz;
+            if (fixmode) {
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgx[jj]), -fx, GFNFF_FIX_FORCE);
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgy[jj]), -fy, GFNFF_FIX_FORCE);
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgz[jj]), -fz, GFNFF_FIX_FORCE);
+            } else {
+                atomicAdd(&sgx[jj], -fx);
+                atomicAdd(&sgy[jj], -fy);
+                atomicAdd(&sgz[jj], -fz);
+            }
+        }
+        if (gx != 0.0 || gy != 0.0 || gz != 0.0 || TI == TJ)
+            add_grad(grad, i, gx, gy, gz);
+    }
+    __syncthreads();
+    if (t < TJ) {
+        const int jl = bj * TJ + t;
+        if (fixmode && !lockstep) {
+            const unsigned long long* ux = reinterpret_cast<const unsigned long long*>(&sgx[t]);
+            const unsigned long long* uy = reinterpret_cast<const unsigned long long*>(&sgy[t]);
+            const unsigned long long* uz = reinterpret_cast<const unsigned long long*>(&sgz[t]);
+            if (jl < N && (*ux != 0ull || *uy != 0ull || *uz != 0ull)) {
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl]),   *ux);
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl+1]), *uy);
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl+2]), *uz);
+            }
+        } else if (jl < N && (sgx[t] != 0.0 || sgy[t] != 0.0 || sgz[t] != 0.0)) {
+            add_grad(grad, jl, sgx[t], sgy[t], sgz[t]);
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy);
+}
+
+/// Claude Generated (Nov 30, 2026): the Coulomb tile launches use k_coulomb_tiles_fast_hip (far field by rsqrt) unless
+/// -gfnff.rocm_coul_fast false selects the former k_coulomb_tiles_hip (argument `fast` of the launchers, Dec 3, 2026).
+/// Default on (operator decision after measurement: docs/ROCM_COULOMB_FAST_2026-11-30.md).
+
 /// Claude Generated (Oct 2026): tile shape of k_coulomb_tiles_hip for N atoms. From 2000 atoms on the
 /// former 128 x 128 kernel runs unchanged (bit-identical results; at 2910 atoms 32 x 16 was within 5 %,
 /// at 6200 atoms slower). Below, j tiles of 16 / 8 / 4 atoms spread the pairs over more workgroups.
@@ -1456,12 +1970,16 @@ static void coulombTileShapeHip(int N, int& ti, int& tj)
 
 /// Claude Generated (Oct 2026): launch k_coulomb_tiles_hip with the shape of coulombTileShapeHip().
 static void launchCoulombTilesHip(int N, const double* alpha, const double* cx, const double* cy, const double* cz,
-                                  const double* charges, double r_cut, double* grad, double* energy, hipStream_t stream)
+                                  const double* charges, double r_cut, double* grad, double* energy, hipStream_t stream,
+                                  bool fast)
 {
     int ti = GFNFF_COUL_TILE_HIP, tj = GFNFF_COUL_TILE_HIP;
     coulombTileShapeHip(N, ti, tj);
     const dim3 grid((N + tj - 1) / tj, (N + ti - 1) / ti);
-#define COUL_TILES_LAUNCH(A, B) k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy)
+#define COUL_TILES_LAUNCH(A, B) do { \
+        if (fast) k_coulomb_tiles_fast_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+        else      k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+    } while (0)
     if      (ti == 128) COUL_TILES_LAUNCH(128, 128);
     else if (ti == 64)  COUL_TILES_LAUNCH(64, 64);
     else if (tj == 32)  COUL_TILES_LAUNCH(32, 32);
@@ -1579,8 +2097,9 @@ __constant__ double d_rcov_d3[87];   // uploaded once at init
 // Claude Generated (March 2026): Phase 8 optimization — constant memory broadcast
 // d_refcn_const: 118 × 7 doubles = 6.6 KB  (fits well within 64 KB limit)
 // d_refn_const:  118 ints        = 0.5 KB
-// Access pattern: all threads with the same element read identical addresses
-// → GPU broadcasts from constant cache instead of global memory load
+// On AMD a read with a lane-dependent index (element of the thread's atom) is a vector global_load through the
+// L0/L1 cache, not a broadcast: on gfx1200 k_gaussian_weights reads both tables with global_load (Dec 2, 2026, P6 /
+// K13, docs/ROCM_OCCUPANCY_2026-12-02.md); only wave-uniform indices become scalar s_load.
 // ============================================================================
 __constant__ double d_refcn_const[D4_MAX_ELEM * D4_MAX_REF];
 __constant__ int    d_refn_const[D4_MAX_ELEM];
@@ -3309,6 +3828,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_batm_vir(
 
 // ============================================================================
 // Kernel 9b: Bonded ATM with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): Saves ~35 registers on distance/angle intermediates.
 // Same formula as k_batm, FP64 accumulation at add_grad()/blockReduceAddEnergy().
 // ============================================================================
@@ -3807,6 +4328,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_xbonds_vir(
 
 // ============================================================================
 // Kernel 11b: Halogen Bonds with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): FP32 for distance/damping intermediates.
 // Same formula as k_xbonds, FP64 at add_grad()/blockReduceAddEnergy().
 // ============================================================================
@@ -4681,8 +5204,8 @@ __device__ __forceinline__ void k_hbonds_body(
     if constexpr (VIR) blockReduceAddVirial(vacc.v, vir);
 }
 
-template <bool PBC>
-__global__ void k_hbonds(
+template <bool PBC, int WPE>
+__global__ __attribute__((amdgpu_flat_work_group_size(1, 512), amdgpu_waves_per_eu(WPE))) void k_hbonds(
     int n,
     const int*    __restrict__ idx_i,
     const int*    __restrict__ idx_j,
@@ -8535,6 +9058,7 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_gather_rhs_fragments(
 #include <algorithm>
 #include <cstdio>
 #include "src/core/gpu_fallback.h"   // WP9: counted fallbacks of the device repulsion rebuild
+#include "src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h"   // Dec 3, 2026: process-wide rocm_solver_lock
 
 /// Claude Generated (Oct 2026, WP9): thread-local slot of the ROCm GFN-FF switches (ff_workspace_hip.h).
 const RocmGfnffOptions*& rocmGfnffOptionsSlot()
@@ -9532,6 +10056,20 @@ struct FFWorkspaceHipImpl {
     /// WP10 (Claude Generated, Oct 2026): fixed-point step accumulators (-gfnff.rocm_fixed_point, see fix_add);
     /// d_grad, d_dEdcn, d_energies, d_zz_hb, d_cn_raw and d_hb_cn_per_atom hold integers until k_fix_to_double.
     bool fixed_point = false;
+    /// Claude Generated (Dec 3, 2026): kernel switches from RocmGfnffOptions (-gfnff.rocm_coul_fast, _disp_half,
+    /// _gather_shfl, _hb_waves8), copied in the constructor; environment variables CURCUMA_ROCM_* until Dec 3, 2026.
+    bool coul_fast = true;
+    bool disp_half = true;
+    bool gather_shfl = true;
+    bool hb_waves8 = false;
+    /// Claude Generated (Dec 2026, P4 F1): -gfnff.rocm_eeq_event_order; event_eeq_inputs is recorded on the main stream
+    /// after k_build_eeq_rhs (recordEEQInputsReady) and the device PPCG waits on it instead of the null stream.
+    bool eeq_event_order = false;
+    hipEvent_t event_eeq_inputs = nullptr;
+    /// Claude Generated (Dec 2026, P4 F2): -gfnff.rocm_disp_early; event_disp_ready orders the early D4 gather on
+    /// stream_pairwise after the Gaussian weights / u,v vectors on the main stream.
+    bool disp_early = false;
+    hipEvent_t event_disp_ready = nullptr;
     int* h_fix_bad = nullptr;        ///< pinned read-back of d_gfnff_fix_bad (fixed_point only)
     long fix_bad_steps = 0;          ///< steps whose fixed-point accumulation saw a non-finite / out-of-range value
 
@@ -9564,7 +10102,8 @@ struct FFWorkspaceHipImpl {
     CudaBuffer<double> d_coul_gam;      ///< [N]
     CudaBuffer<double> d_coul_alp;      ///< [N]
     bool               coul_self_on_gpu = false;
-    bool               use_mixed_precision = false;  ///< TODO: Restore to true after GPU gradient debugging complete
+    bool               use_mixed_precision = false;  ///< INACTIVE (2026-12-05): no caller sets it, so the *_mixed
+                                                     ///< kernels never run; switch: none (K15, TODO.md section 7)
 
     // GPU topology displacement check buffers (Claude Generated March 2026)
     RefCoordSoA ref_coords;  ///< Reference geometry SoA (rx[N], ry[N], rz[N]) — Phase 10, March 2026
@@ -9774,6 +10313,9 @@ struct FFWorkspaceHipImpl {
     hipEvent_t timing_sC_start = nullptr, timing_sC_end = nullptr;  ///< 3-body (4 kernels)
     hipEvent_t timing_p2_start = nullptr, timing_p2_end = nullptr;  ///< Phase 2 (Coulomb + post)
 
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // === CUDA Graph Capture — Phase 8 (Claude Generated March 2026) ===
     // For topology-stable MD steps, the entire charge-independent kernel sequence is
     // captured once into m_graph_phase1 and replayed via hipGraphLaunch() — near-zero
@@ -10068,6 +10610,8 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
     checkCuda(hipStreamCreate(&m_impl->stream_threebody), "hipStreamCreate threebody");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_cn_ready, hipEventDisableTiming), "hipEventCreate cn_ready");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_eeq_order, hipEventDisableTiming), "hipEventCreate eeq_order");
+    checkCuda(hipEventCreateWithFlags(&m_impl->event_eeq_inputs, hipEventDisableTiming), "hipEventCreate eeq_inputs");
+    checkCuda(hipEventCreateWithFlags(&m_impl->event_disp_ready, hipEventDisableTiming), "hipEventCreate disp_ready");
     checkCuda(hipHostMalloc(reinterpret_cast<void**>(&m_impl->h_charges_stage), std::max(1, natoms) * sizeof(double)),
               "pinned alloc h_charges_stage");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_pairwise, hipEventDisableTiming), "hipEventCreate pairwise");
@@ -10217,6 +10761,15 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
     {   // WP10 (Claude Generated, Oct 2026): fixed-point step accumulators, -gfnff.rocm_fixed_point (method options)
         const RocmGfnffOptions* opt = rocmGfnffOptionsSlot();
         m_impl->fixed_point = opt ? opt->fixed_point : RocmGfnffOptions{}.fixed_point;
+        // Claude Generated (Dec 3, 2026): the kernel switches of the same options
+        const RocmGfnffOptions o = opt ? *opt : RocmGfnffOptions{};
+        m_impl->coul_fast = o.coul_fast;
+        m_impl->disp_half = o.disp_half;
+        m_impl->gather_shfl = o.gather_shfl;
+        m_impl->hb_waves8 = o.hb_waves8;
+        m_impl->eeq_event_order = o.eeq_event_order;   // Dec 2026 (P4 F1)
+        m_impl->disp_early = o.disp_early;             // Dec 2026 (P4 F2)
+        curcuma_rocm::rocmRequestSolverLock(o.solver_lock);   // process-wide, OR (rocm_solver_guard.h)
         setGfnffFixModeHip(m_impl->fixed_point);
         if (m_impl->fixed_point) {
             checkCuda(hipHostMalloc(reinterpret_cast<void**>(&m_impl->h_fix_bad), sizeof(int)), "pinned alloc h_fix_bad");
@@ -10280,6 +10833,9 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
 
     // dEdcn snapshot — always needed: dEdcnTotal() is public API (Coulomb chain-rule)
     m_impl->d_dEdcn_snapshot.alloc(natoms);
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // grad snapshot — always allocated to keep need_snapshots=true, which disables
     // Phase-1 CUDA graph capture. Graph capture fails on RTX 5080 (Blackwell): the
     // hipStreamBeginCapture path captures kernels without executing them; if
@@ -10502,6 +11058,8 @@ FFWorkspaceHip::~FFWorkspaceHip()
         if (m_impl->stream_threebody)hipStreamDestroy(m_impl->stream_threebody);
         if (m_impl->event_cn_ready)  (void)hipEventDestroy(m_impl->event_cn_ready);
         if (m_impl->event_eeq_order) (void)hipEventDestroy(m_impl->event_eeq_order);
+        if (m_impl->event_eeq_inputs) (void)hipEventDestroy(m_impl->event_eeq_inputs);
+        if (m_impl->event_disp_ready) (void)hipEventDestroy(m_impl->event_disp_ready);
         if (m_impl->h_charges_stage) (void)hipHostFree(m_impl->h_charges_stage);
 
         // Phase 8: destroy phase-1 graph objects
@@ -10537,6 +11095,8 @@ FFWorkspaceHip::~FFWorkspaceHip()
 
 // ============================================================================
 // Phase 8: CUDA Graph invalidation (Claude Generated March 2026)
+// INACTIVE (2026-12-05): no graph is ever captured (F6), so this only resets null handles; it stays
+// because the shared wrapper calls it on every topology change. Switch: none.
 // ============================================================================
 
 void FFWorkspaceHip::invalidateGraph()
@@ -11794,14 +12354,17 @@ bool FFWorkspaceHip::prepareCoulombSplit()
 /// are the blocks (bj + off / TJ, bi + r0) of the full launch with the same pairs in the same order.
 static void launchCoulombTilesRowsHip(int N, int ti, int tj, int r0, int r1, const double* alpha, const double* cx,
                                       const double* cy, const double* cz, const double* charges, double r_cut,
-                                      double* grad, double* energy, hipStream_t stream)
+                                      double* grad, double* energy, hipStream_t stream, bool fast)
 {
     if (r1 <= r0) return;
     const int off = r0 * ti;
     const int Nloc = N - off;
     const dim3 grid((Nloc + tj - 1) / tj, r1 - r0);
     alpha += off; cx += off; cy += off; cz += off; charges += off; grad += 3 * static_cast<size_t>(off);
-#define COUL_ROWS_LAUNCH(A, B) k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy)
+#define COUL_ROWS_LAUNCH(A, B) do { \
+        if (fast) k_coulomb_tiles_fast_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+        else      k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+    } while (0)
     if      (ti == 128) COUL_ROWS_LAUNCH(128, 128);
     else if (ti == 64)  COUL_ROWS_LAUNCH(64, 64);
     else if (tj == 32)  COUL_ROWS_LAUNCH(32, 32);
@@ -11832,7 +12395,7 @@ static void launchCoulombSplitHip(FFWorkspaceHipImpl& impl, int N, hipStream_t s
         ok = ok && hipMemsetAsync(P.grad.ptr, 0, 3 * b1, ps) == hipSuccess;
         ok = ok && hipMemsetAsync(P.E.ptr, 0, sizeof(double), ps) == hipSuccess;
         launchCoulombTilesRowsHip(N, impl.coul_split_ti, impl.coul_split_tj, P.r0, P.r1, P.alp.ptr, P.x.ptr, P.y.ptr,
-                                  P.z.ptr, P.q.ptr, impl.coulomb_rcut, P.grad.ptr, P.E.ptr, ps);
+                                  P.z.ptr, P.q.ptr, impl.coulomb_rcut, P.grad.ptr, P.E.ptr, ps, impl.coul_fast);
         ok = ok && hipGetLastError() == hipSuccess;
         ok = ok && ffSplitCopyHip(impl.d_coul_part_grad.ptr + static_cast<size_t>(h) * 3 * N, impl.own_device,
                                   P.grad.ptr, P.dev, 3 * b1, ps) == hipSuccess;
@@ -11845,7 +12408,7 @@ static void launchCoulombSplitHip(FFWorkspaceHipImpl& impl, int N, hipStream_t s
     }
     launchCoulombTilesRowsHip(N, impl.coul_split_ti, impl.coul_split_tj, 0, impl.coul_own_rows, impl.d_coul_alp.ptr,
                               impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_charges.ptr,
-                              impl.coulomb_rcut, impl.d_grad.ptr, E_slot, sP);
+                              impl.coulomb_rcut, impl.d_grad.ptr, E_slot, sP, impl.coul_fast);
     for (auto& pp : impl.coul_parts)
         if (pp->done) checkCuda(hipStreamWaitEvent(sP, pp->done, 0), "Coulomb split: wait");
     const int nh = static_cast<int>(impl.coul_parts.size());
@@ -12141,6 +12704,17 @@ void FFWorkspaceHip::setDispersionTail(bool active, double rc_bohr, double volum
         if ((pbc) && (vir)) kern##_vir<<<(grid), (block), 0, (strm)>>>(__VA_ARGS__, (vir)); \
         else GFNFF_HIP_PBC_LAUNCH(kern, pbc, grid, block, strm, __VA_ARGS__);         \
     } while (0)
+
+/// P6 (Dec 2, 2026, Claude Generated): w8 launches k_hbonds<false, 8> (no cell), else GFNFF_HIP_PBC_VIR_LAUNCH unchanged.
+#define GFNFF_HIP_HB_LAUNCH(w8, pbc, vir, grid, block, strm, ...)                       \
+    do {                                                                             \
+        if (w8) k_hbonds<false, 8><<<(grid), (block), 0, (strm)>>>(__VA_ARGS__);       \
+        else GFNFF_HIP_PBC_VIR_LAUNCH(k_hbonds, pbc, vir, grid, block, strm, __VA_ARGS__); \
+    } while (0)
+
+/// P6 (Dec 2, 2026, Claude Generated): -gfnff.rocm_hb_waves8 true selects k_hbonds<false, 8> (FFWorkspaceHipImpl::hb_waves8,
+/// Dec 3, 2026). INACTIVE (Dec 2, 2026): kernel 5-7 % shorter, MD step change below the run-to-run spread; switch
+/// -gfnff.rocm_hb_waves8 true.
 
 // ============================================================================
 // GPU-only CN chain-rule setters (Claude Generated March 2026)
@@ -12806,6 +13380,9 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     g_rocm_small_eeq_event = impl.single_stream ? impl.event_eeq_order : nullptr;
 
     // =========================================================================
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // Phase 8: CUDA Graph fast path (Claude Generated March 2026)
     // For topology-stable MD steps, the entire charge-independent kernel sequence
     // was captured on the first call and is replayed here via hipGraphLaunch().
@@ -12952,6 +13529,8 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     if (m_repulsion_enabled) {
         // Phase 8: n > 0 guard removed — n=0 produces a 1-block no-op (graph-capture safe)
         LaunchConfig cfg = getLaunchConfig(impl.bonded_rep.n, m_block_size);
+        // INACTIVE (2026-12-05): use_mixed_precision is always false; the *_mixed branches here and in the
+        // BATM/XB launches are dead code (K15, TODO.md section 7); switch: none
         if (impl.use_mixed_precision) {
             k_repulsion_mixed<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
                 impl.bonded_rep.n,
@@ -12993,7 +13572,9 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
         } else if (impl.rep_gather_enabled && impl.nb_rep_csr.N == N) {
             // Claude Generated (Oct 2026): per-atom gather, one workgroup of 64 lanes per atom (power of two
             // for the tree reduction); no per-pair atomicAdd (a CAS loop on gfx1200).
-            k_repulsion_gather<<<std::max(1, N), 64, 0, sA>>>(
+            // Dec 2, 2026 (P6/K5): wave-shuffle copy (same sums, less LDS); -gfnff.rocm_gather_shfl false the original.
+            auto* rep_gather = impl.gather_shfl ? k_repulsion_gather_shfl : k_repulsion_gather;
+            rep_gather<<<std::max(1, N), 64, 0, sA>>>(
                 impl.nb_rep_csr.N,
                 impl.nb_rep_csr.off.ptr, impl.nb_rep_csr.partner.ptr, impl.nb_rep_csr.pairidx.ptr,
                 impl.nonbonded_rep.alpha.ptr, impl.nonbonded_rep.repab.ptr,
@@ -13260,7 +13841,9 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
         const bool want_cross = want_vir && m_hb_cross_on;
         if (want_cross)
             ensureHBTripleEnergyBuffer(impl, *this);
-        GFNFF_HIP_PBC_VIR_LAUNCH(k_hbonds, impl.pbc_active, vir_slot(VIR_HBOND), cfg.gridSize, cfg.blockSize, sC,
+        // P6 (Dec 2, 2026): -gfnff.rocm_hb_waves8 true launches the cell-less kernel with waves_per_eu 8.
+        const bool hb_w8 = !impl.pbc_active && impl.hb_waves8;
+        GFNFF_HIP_HB_LAUNCH(hb_w8, impl.pbc_active, vir_slot(VIR_HBOND), cfg.gridSize, cfg.blockSize, sC,
             impl.hbonds.n,
             impl.hbonds.idx_i.ptr, impl.hbonds.idx_j.ptr, impl.hbonds.idx_k.ptr,
             impl.hbonds.elem_A.ptr, impl.hbonds.elem_B.ptr,
@@ -13287,7 +13870,8 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
             &impl.d_energies.ptr[impl.E_HBOND],
             hbTripleEnergyTarget(impl, m_record_hb_energies || want_cross));   // Oct 2026: nullptr unless recording
         if (hb_slots) {
-            k_slot_gather<<<std::max(1, N), 64, 0, sC>>>(
+            auto* slot_gather = impl.gather_shfl ? k_slot_gather_shfl : k_slot_gather;   // Dec 2, 2026 (P6/K5)
+            slot_gather<<<std::max(1, N), 64, 0, sC>>>(
                 impl.hb_slots.N, impl.hb_slots.atom_off.ptr, impl.hb_slots.atom_slots.ptr,
                 impl.hb_slots.slot_g.ptr, impl.d_grad.ptr);
         }
@@ -13359,6 +13943,11 @@ void FFWorkspaceHip::refreshHBChargesFromDevice()
     hipStreamSynchronize(impl.stream);
 }
 
+/// Claude Generated (Nov 30, 2026, K3): k_dispersion_halfgather_uv (each D4 pair once, partner terms by fixed-point
+/// atomics) is used for the fused gather in fixed-point mode unless -gfnff.rocm_disp_half false selects the former
+/// full-row kernel (FFWorkspaceHipImpl::disp_half, Dec 3, 2026). Default on (operator decision after measurement:
+/// docs/ROCM_D4_HALF_2026-11-30.md).
+
 /// Claude Generated (Oct 2026): the gradient-mode dispersion gather of Phase 2 (former inline block of
 /// launchChargeDependentAndFinish), also launched early by launchDispersionGradientEarly().
 static void launchDispersionGatherHip(FFWorkspaceHipImpl& impl, hipStream_t sP)
@@ -13381,7 +13970,18 @@ static void launchDispersionGatherHip(FFWorkspaceHipImpl& impl, hipStream_t sP)
                 grid = impl.disp_own_rows;
             }
             // Claude Generated (Oct 2026): C6 and dC6/dCN formed per edge from d_disp_uv (fused path).
-            if (grid > 0)
+            // Nov 30, 2026 (K3): half list with fixed-point partner atomics, opt-in, not with the multi-GPU split.
+            const bool half = impl.fixed_point && !split_cfg && impl.disp_half;
+            if (grid > 0 && half)
+            (impl.gather_shfl ? k_dispersion_halfgather_uv_shfl : k_dispersion_halfgather_uv)   // Dec 2, 2026 (P6/K5)
+            <<<grid, disp_block, 0, sP>>>(
+                impl.disp.csr_N, impl.disp_ntypes,
+                impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr,
+                impl.d_atom_ctype.ptr, impl.d_disp_uv.ptr, impl.d_gw.ptr, impl.d_dgw.ptr,
+                impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr, impl.disp.zetac6.ptr, impl.disp.r_cut.ptr,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+            else if (grid > 0)
             k_dispersion_gather_uv<<<grid, disp_block, 0, sP>>>(
                 impl.disp.csr_N, impl.disp_ntypes,
                 impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr,
@@ -13437,10 +14037,13 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
     // are fully synchronized to the main stream before Phase-2 entries execute.
     // Phase-1-internal events (event_bonded, event_threebody) are NOT externally signaled
     // after graph replay → Phase-2 must NOT wait on them in that case.
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     const bool p1_was_graph = impl.m_graph_phase1_valid;
 
-    // WP5-A fix: d_grad_snapshot is only allocated at verbosity >= 3 now.
-    // p2_snapshot_guard is false in normal mode → capture guard is pure verbosity check.
+    // d_grad_snapshot is always allocated (see the setup near its alloc and the Phase-1 comment), so
+    // p2_snapshot_guard is true in every mode and graph capture stays disabled.
     const bool p2_snapshot_guard      = impl.d_dEdcn_snapshot.ptr && impl.d_grad_snapshot.ptr;
     const bool p2_need_snapshots      = (m_verbosity >= 3) || p2_snapshot_guard;
     const bool p2_force_single_stream = (gradient && impl.d_grad_after_bonds.ptr);
@@ -13526,7 +14129,7 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
             impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             impl.d_charges.ptr, impl.coulomb_rcut,
             impl.d_grad.ptr,
-            &impl.d_energies.ptr[impl.E_COUL], sP);
+            &impl.d_energies.ptr[impl.E_COUL], sP, impl.coul_fast);
         }
         checkCuda(hipGetLastError(), "k_coulomb_tiles_hip (implicit) launch");
     } else if (m_coulomb_enabled && m_coulomb_pair_on_device && impl.coulomb.n > 0) {
@@ -13549,7 +14152,7 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
                 impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 impl.d_charges.ptr, impl.coulomb.r_cut_scalar,
                 impl.d_grad.ptr,
-                &impl.d_energies.ptr[impl.E_COUL], sP);
+                &impl.d_energies.ptr[impl.E_COUL], sP, impl.coul_fast);
             checkCuda(hipGetLastError(), "k_coulomb_tiles_hip launch");
         } else {
             k_coulomb_gather<<<impl.coulomb.csr_N, coul_block, 0, sP>>>(
@@ -14360,21 +14963,46 @@ void FFWorkspaceHip::synchronizeMainStream()
         checkCuda(hipStreamSynchronize(m_impl->stream), "synchronizeMainStream");
 }
 
-/// K3 is not used on ROCm (Claude Generated, Oct 2026): running the device EEQ on its own stream behind an
-/// input event was measured slower (hardware-queue switches); no event, the solve keeps its null-stream order.
-void FFWorkspaceHip::recordEEQInputsReady() {}
-void* FFWorkspaceHip::eeqInputsReadyEvent() const { return nullptr; }
+/// K3 on ROCm (Claude Generated, Dec 2026, P4 F1), -gfnff.rocm_eeq_event_order (default true): everything the device
+/// projected PCG reads that changes per step is written on the main stream before this point (coordinates by
+/// setGeometry(), rhs_atoms by k_build_eeq_rhs in Phase 1; alpha/gam are topology uploads). The solver stream then
+/// waits on this event instead of a blocking null-stream copy, which waited for every blocking stream (Phase-1
+/// workers, dc6dcn). false: no event, the solve keeps its null-stream order (in Oct 2026 an EEQ on its own stream
+/// overlapping Phase 1 was measured slower at 66 atoms, hardware-queue switches; the PPCG runs from 500 atoms).
+void FFWorkspaceHip::recordEEQInputsReady()
+{
+    if (m_impl && m_impl->eeq_event_order && m_impl->event_eeq_inputs)
+        checkCuda(hipEventRecord(m_impl->event_eeq_inputs, m_impl->stream), "recordEEQInputsReady");
+}
+void* FFWorkspaceHip::eeqInputsReadyEvent() const
+{
+    return (m_impl && m_impl->eeq_event_order) ? static_cast<void*>(m_impl->event_eeq_inputs) : nullptr;
+}
 
 /// K2 on ROCm (Claude Generated, Oct 2026), single-stream mode only: the gradient-mode dispersion gather
 /// reads geometry, dc6dcn / d_disp_uv and the Phase-1 topology charges, never the EEQ charges, so it is
 /// enqueued right after the Gaussian weights; while the host solves the EEQ (many-fragment route) the GPU
 /// works on it. Same stream, same order relative to the other gradient writers as in Phase 2, so the
 /// result is unchanged. Returns false (Phase 2 launches it) with worker streams or without dispersion.
+/// Claude Generated (Dec 2026, P4 F2), -gfnff.rocm_disp_early (default true): also with worker streams, on stream_pairwise
+/// behind an event after the Gaussian weights / u,v vectors (main stream), parallel to the EEQ solve. Phase 2 then
+/// queues Coulomb behind it on the same stream, and event_p2_pairwise covers both before the postprocess. With
+/// rocm_fixed_point the gradient sums are integers, so the changed interleaving with the other writers leaves the
+/// bits unchanged; with FP64 atomics the last bits may differ. Not in the per-kernel snapshot mode.
 bool FFWorkspaceHip::launchDispersionGradientEarly()
 {
-    if (!m_impl || !m_impl->single_stream || !m_dispersion_enabled) return false;
-    launchDispersionGatherHip(*m_impl, m_impl->stream);
-    m_impl->disp_launched_early = true;
+    if (!m_impl || !m_dispersion_enabled) return false;
+    auto& impl = *m_impl;
+    if (impl.single_stream) {
+        launchDispersionGatherHip(impl, impl.stream);
+        impl.disp_launched_early = true;
+        return true;
+    }
+    if (!impl.disp_early || impl.d_grad_after_bonds.ptr || !impl.event_disp_ready) return false;
+    checkCuda(hipEventRecord(impl.event_disp_ready, impl.stream), "launchDispersionGradientEarly: record");
+    checkCuda(hipStreamWaitEvent(impl.stream_pairwise, impl.event_disp_ready, 0), "launchDispersionGradientEarly: wait");
+    launchDispersionGatherHip(impl, impl.stream_pairwise);
+    impl.disp_launched_early = true;
     return true;
 }
 
@@ -14434,6 +15062,7 @@ const double* FFWorkspaceHip::getDeviceGamPtr() const
 
 // ---------------------------------------------------------------------------
 // setMixedPrecision — enable/disable FP32 intermediates for repulsion/batm/xbonds
+// INACTIVE (2026-12-05): no caller in src/; switch: none (K15, TODO.md section 7)
 // Claude Generated (March 2026)
 // ---------------------------------------------------------------------------
 void FFWorkspaceHip::setMixedPrecision(bool enable)
@@ -14453,6 +15082,8 @@ bool FFWorkspaceHip::checkDisplacement(double threshold)
 
     // Claude Generated (Oct 2026): lean path - one launch for this test and, when cnPairListStale() has
     // been used before, its test against the CN pair-list reference; one pinned read-back.
+    // Dec 2026 (P4 F5): the host test with worker streams too was measured neutral at 600 to 7320 atoms
+    // (ROCM_STREAM_OVERLAP_2026-12-05), so the device test stays there.
     if (impl.lean_step && impl.single_stream && impl.h_ref_ok && impl.h_geom_ok) {
         // Claude Generated (Oct 2026): host test against the host mirrors, no device round trip.
         const bool want_cn = impl.cn_stale_thr >= 0.0 && !impl.cn_ref_coords.empty() && impl.h_cnref_ok;

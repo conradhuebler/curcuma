@@ -26,7 +26,7 @@ Rules for every package:
 | 4 | Open shell on the resident loop (`k_occupations_uhf`, `setResidentOpenShell`) | done Oct 24 (AI, machine-tested; see notes) |
 | 5 | Resident Broyden preconditioner hook (`supportsResidentPreconditioner`) | done Oct 24 (AI, machine-tested; GFN1 and GFN2, see notes) |
 | 6 | Device solvation (`supportsDeviceSolvation`) | done Oct 24 (AI, machine-tested; GFN1 and GFN2, see notes) |
-| 7 | Pseudo-diagonalisation on the device (`k_pseudo_*`; the eigensolve is 905 of 1200 ms per iteration on peo201-chain) | done Oct 24 (AI, machine-tested; ROCm default off, see notes) |
+| 7 | Pseudo-diagonalisation on the device (`k_pseudo_*`; the eigensolve is 905 of 1200 ms per iteration on peo201-chain) | done Oct 24 (AI, machine-tested; ROCm default on since Nov 25, 2026, see notes) |
 | 8a | Post-SCF on the device: GFN2 D4 (weights, 2-body, ATM, CN fold), GFN1 D3(BJ), D4 covalent CN, Hamiltonian CN download (`d4PostScfDevice`, `d3DispersionDevice`, `d4CovalentCnDevice`, `downloadCn`) | done Oct 24 (AI, machine-tested; see notes) |
 | 8b | Gradient tail on the device, `convergedPotentials`/`prepareConvergedPotentials`/`gradientResident`, skipped host build of the multipole interaction matrices (`defer_amat`), repulsion energy on the device | done Oct 25 (AI, machine-tested; see notes) |
 | 9 | GFN-FF: (A) device rebuild of the non-bonded repulsion list, (B) tabulated dc6dcn, (C) device Schur step of the dense EEQ with several fragments | done Oct 25 (AI, machine-tested; B default off by measurement; see notes) |
@@ -270,8 +270,8 @@ Notes per package are appended below by whoever works on it (what was tested, wh
 
 - Switches: the generic `-scf_pseudo_diag`, `-scf_pseudo_diag_max_dq` (0.3), `-scf_pseudo_diag_max_steps` (12),
   `-scf_pseudo_diag_fp64` (false), read in `xtb_hip_method.cpp` and passed to `XtbHipContext::setPseudoDiagonalisation`.
-  **ROCm default: off** (fallback `kRocmPseudoDiagDefault = false`; the PARAM default true is the CUDA one), see the
-  acceptance below. Verbosity 2 names the path and prints the counts of the last resident SCF (`steps taken`, `rejected
+  **ROCm default: on** (`kRocmPseudoDiagDefault = true`, `xtb_hip_method.cpp`; it was off from Oct 24 to Nov 25, 2026;
+  `-scf_pseudo_diag_fp64` was false then, true since Nov 30, 2026), see the acceptance below. Verbosity 2 names the path and prints the counts of the last resident SCF (`steps taken`, `rejected
   by the gate`). Trace `CURCUMA_PSEUDO_TRACE=1`, fault injection `CURCUMA_ROCM_FAIL_PSEUDO=begin|step`.
 - Context (`rocm/xtb_hip_context.hip`): kernels `k_pseudo_coldot`, `k_pseudo_gap`, `k_pseudo_theta`, `k_pseudo_gram_diag`
   (block trees, no warp-size assumption), `pseudo_blas` overloads, `Impl::pseudoRotateOrthonormalise`, `pseudoDiagStep`

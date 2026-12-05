@@ -494,8 +494,8 @@ public:
     /// Set verbosity for diagnostic snapshot downloads (only >= 3 triggers snapshot D2H)
     void setVerbosity(int v) { m_verbosity = v; }
 
-    /// Enable/disable FP32 mixed precision for repulsion, BATM, and XBonds kernels.
-    /// Default: enabled. FP64 fallback available for validation.
+    /// Enable/disable FP32 mixed precision for repulsion, BATM, and XBonds kernels. Default: off (FP64).
+    /// INACTIVE (2026-12-05): no caller in src/, the *_mixed kernels never run; switch: none (K15, TODO.md section 7).
     void setMixedPrecision(bool enable);
 
     /// G3a (Apr 2026): Set fixed GPU kernel block size (0 = adaptive default).
@@ -716,6 +716,7 @@ public:
     /// (full topology recalculation, HB/XB re-detection, or any n-value change).
     /// The next prepareAndLaunchChargeIndependent() call will re-capture the graph.
     /// Claude Generated (Phase 8, March 2026).
+    /// INACTIVE (2026-12-05): capture is gated off on both backends (F6), so this only resets null handles.
     void invalidateGraph();
 
     /// WP5-C (May 2026): Return the GPU-side dc6dcn skip flag from the previous step.

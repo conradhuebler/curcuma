@@ -67,13 +67,15 @@ struct GFNFFRocmBackend {
     /// (gpu_cn_pair_skin_bohr), rebuilt on its own displacement test (cnPairListStale()).
     static constexpr bool has_cn_pair_skin = true;
     /// A16/B10 (Nov 2026): the HIP CN kernels (k_cn_compute, k_cn_compute_pairs, k_cn_chainrule) skip pairs beyond
-    /// the CPU CN range (cn_cutoff_bohr, setCNCutoffR2Max); no CN virial kernel on ROCm (cells are refused).
+    /// the CPU CN range (cn_cutoff_bohr, setCNCutoffR2Max); the CN chain-rule virial of the periodic hybrid is
+    /// k_cn_chainrule_virial (has_periodic_virial).
     static constexpr bool has_cn_cutoff = true;
     /// K2/K3 (Oct 2026): dispersion and the device EEQ solve overlap dc6dcn on own streams
     /// (recordEEQInputsReady(), launchDispersionGradientEarly(), EEQ setInputReadyEvent()).
-    /// Claude Generated (Oct 2026): on ROCm only K2, and only in the single-stream mode (below 500 atoms):
-    /// the dispersion gather is enqueued right after the Gaussian weights, so the GPU works on it while the
-    /// host solves the EEQ. K3 is a no-op here (no input event, setStreamPriorityHigh() returns false).
+    /// Claude Generated (Oct 2026): on ROCm K2 in the single-stream mode (below 500 atoms): the dispersion gather is
+    /// enqueued right after the Gaussian weights, so the GPU works on it while the host solves the EEQ.
+    /// Dec 2026 (P4): with worker streams K2 behind -gfnff.rocm_disp_early and K3 (input event of the device
+    /// projected PCG) behind -gfnff.rocm_eeq_event_order, both default true; setStreamPriorityHigh() returns false.
     static constexpr bool has_stream_overlap = true;
     /// Claude Generated (Oct 2026, Nov 24, 2026): -gfnff.charge_groups and -gfnff.cn_zero_guard run on the ROCm device:
     /// the groups reach the device EEQ through prepareEEQParametersForGPU (fraglist -> uploadFragmentTopology, qfrag ->
@@ -193,6 +195,28 @@ public:
         o.dc6dcn_tables = get("rocm_dc6dcn_tables", o.dc6dcn_tables);
         o.device_schur  = get("rocm_device_schur", o.device_schur);
         o.fixed_point   = get("rocm_fixed_point", o.fixed_point);
+        // Claude Generated (Dec 3, 2026): former environment variables CURCUMA_ROCM_COUL_FAST, _DISP_HALF,
+        // _GATHER_SHFL, _HB_WAVES8, _EEQ_DENSE_CHECK, _SOLVER_LOCK; PARAMs in ff_methods/gfnff.h.
+        o.coul_fast     = get("rocm_coul_fast", o.coul_fast);
+        o.disp_half     = get("rocm_disp_half", o.disp_half);
+        o.gather_shfl   = get("rocm_gather_shfl", o.gather_shfl);
+        o.hb_waves8     = get("rocm_hb_waves8", o.hb_waves8);
+        o.solver_lock   = get("rocm_solver_lock", o.solver_lock);
+        o.eeq_event_order = get("rocm_eeq_event_order", o.eeq_event_order);   // Dec 2026 (P4 F1)
+        o.disp_early      = get("rocm_disp_early", o.disp_early);               // Dec 2026 (P4 F2)
+        o.eeq_matfree     = get("rocm_eeq_matfree", o.eeq_matfree);             // Dec 5, 2026 (P12 K9)
+        {
+            const json* x = (g && g->contains("rocm_eeq_dense_check")) ? &(*g)["rocm_eeq_dense_check"]
+                : (config.contains("rocm_eeq_dense_check") ? &config["rocm_eeq_dense_check"] : nullptr);
+            // The CLI may deliver 2 as 2.0, so any number with an integral value 0..2 is accepted.
+            const double v = (x && x->is_number()) ? x->get<double>() : -1.0;
+            if (x && x->is_number() && (v == 0.0 || v == 1.0 || v == 2.0))
+                o.eeq_dense_check = static_cast<int>(v);
+            else if (x && x->is_boolean())
+                o.eeq_dense_check = x->get<bool>() ? 1 : 0;
+            else if (x)
+                CurcumaLogger::warn("-gfnff.rocm_eeq_dense_check " + x->dump() + " ignored: allowed are 0, 1, 2");
+        }
         return o;
     }
 

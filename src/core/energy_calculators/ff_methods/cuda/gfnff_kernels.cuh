@@ -81,6 +81,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_repulsion(
 );
 
 /// Mixed-precision variant: FP32 intermediates, FP64 accumulation
+/// INACTIVE (2026-12-05): never launched (setMixedPrecision has no caller); switch: none. Deletion candidate K15.
 __global__ GFNFF_KERNEL_BOUNDS void k_repulsion_mixed(
     int n,
     const int*    __restrict__ idx_i,
@@ -331,6 +332,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_batm(
 );
 
 /// Mixed-precision variant of k_batm: FP32 intermediates, FP64 accumulation
+/// INACTIVE (2026-12-05): never launched (setMixedPrecision has no caller); switch: none. Deletion candidate K15.
 __global__ GFNFF_KERNEL_BOUNDS void k_batm_mixed(
     int n,
     const int*    __restrict__ idx_i,
@@ -348,6 +350,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_batm_mixed(
 );
 
 /// Mixed-precision variant of k_xbonds: FP32 intermediates, FP64 accumulation
+/// INACTIVE (2026-12-05): never launched (setMixedPrecision has no caller); switch: none. Deletion candidate K15.
 __global__ GFNFF_KERNEL_BOUNDS void k_xbonds_mixed(
     int n,
     const int*    __restrict__ idx_i,

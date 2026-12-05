@@ -99,6 +99,24 @@ public:
      * pairs need kn*dr <= -6), visit radius not below sqrt(threshold), or twice the visit radius not
      * below L_min (the caller then runs the full pass).
      */
+    /**
+     * @brief The same shortcut without a cell: the threshold-mode CN of calculateGFNFFCN(atoms, geometry,
+     *        threshold, kn, cnmax, nullptr, nullptr) bit for bit, from a non-periodic cell list.
+     *        Claude Generated (Dec 5, 2026, P12 F14 of ROCM_POTENTIAL_REVIEW_2026-11).
+     *
+     * Argument as for calculateGFNFFCNPeriodicLocal: skipped pairs add +0.0, visited partners are summed
+     * in ascending j with the statements of the non-periodic branch of the reference loop (Eigen
+     * squaredNorm). Returns false (outputs untouched) for kn > -6.1 or a visit radius not below
+     * sqrt(threshold). At 6200 atoms the full pass costs 128 ms per D4 list rebuild on one core.
+     */
+    static bool calculateGFNFFCNLocal(
+        const std::vector<int>& atoms,
+        const Eigen::MatrixXd& geometry_bohr,
+        double threshold,
+        double kn,
+        double cnmax,
+        std::vector<double>& cn_values);
+
     static bool calculateGFNFFCNPeriodicLocal(
         const std::vector<int>& atoms,
         const Eigen::MatrixXd& geometry_bohr,

@@ -1406,6 +1406,21 @@ if(USE_ROCM)
     find_library(ROCM_ROCSOLVER rocsolver REQUIRED PATHS /opt/rocm/lib /opt/rocm/lib64 /usr/lib /usr/lib64)
     find_library(ROCM_ROCBLAS   rocblas   REQUIRED PATHS /opt/rocm/lib /opt/rocm/lib64 /usr/lib /usr/lib64)
     find_program(HIPCC_EXECUTABLE hipcc REQUIRED PATHS /opt/rocm/bin)
+    # Claude Generated (Dec 1, 2026): hipBLASLt is optional. With its header found the xTB context is compiled with
+    # HAVE_HIPBLASLT (int8 GEMMs of the FP64 GEMM emulation, -xtb.rocm_ozaki_slices, rocm/xtb_hip_ozaki.hiph). Since Dec 3, 2026
+    # the library is loaded by dlopen at the first use (no DT_NEEDED): without libhipblaslt at run time the emulation is
+    # refused and the plugin loads as before. Only the header is needed to build.
+    option(CURCUMA_ROCM_HIPBLASLT "Build the ROCm FP64 GEMM emulation when the hipBLASLt header is installed" ON)
+    set(ROCM_HIPBLASLT_FOUND FALSE)
+    if(CURCUMA_ROCM_HIPBLASLT)
+        find_path(ROCM_HIPBLASLT_INCLUDE hipblaslt/hipblaslt.h PATHS /opt/rocm/include /usr/include)
+        if(ROCM_HIPBLASLT_INCLUDE)
+            set(ROCM_HIPBLASLT_FOUND TRUE)
+            message(STATUS "ROCm: hipBLASLt header found (${ROCM_HIPBLASLT_INCLUDE}), FP64 GEMM emulation built, library loaded at run time")
+        else()
+            message(STATUS "ROCm: hipBLASLt header not found, FP64 GEMM emulation not built")
+        endif()
+    endif()
 
     # Auto-detect the HIP offload arch from rocminfo so the compiled code object
     # matches the installed GPU. A wrong arch (--offload-arch=gfx1150 on a gfx1101
@@ -1500,12 +1515,20 @@ if(USE_ROCM)
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_sparse_impl.hiph
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_hostloop.hiph
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_hostloop_impl.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_ozaki.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_ozaki_impl.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h
+        ${PROJECT_SOURCE_DIR}/src/core/curcuma_logger.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/parameters/xtb_params_extra.hpp)
     set(_hip_ctx_obj ${CMAKE_CURRENT_BINARY_DIR}/xtb_hip_context.hip.o)
+    set(_hip_ctx_defs ${_hipcc_defs})
+    if(ROCM_HIPBLASLT_FOUND)
+        list(APPEND _hip_ctx_defs -DHAVE_HIPBLASLT)
+    endif()
     add_custom_command(
         OUTPUT  ${_hip_ctx_obj}
         COMMAND ${HIPCC_EXECUTABLE} -c -fPIC -O2 -std=c++17 ${_rocm_offload_flags}
-                ${_hipcc_defs} ${_hipcc_incs}
+                ${_hip_ctx_defs} ${_hipcc_incs}
                 ${_hip_ctx_src} -o ${_hip_ctx_obj}
         DEPENDS ${_hip_ctx_src} ${_hip_ctx_hdrs}
         COMMENT "Compiling HIP xTB context with hipcc (arch ${ROCM_GPU_ARCH})"
@@ -1524,6 +1547,7 @@ if(USE_ROCM)
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/gfnff_soa_hip.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/gfnff_kernels_hip.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/gpu_utils_hip.h
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/gfnff_parameters.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/ff_terms.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/gfnff_par.h
