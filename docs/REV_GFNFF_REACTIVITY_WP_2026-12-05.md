@@ -85,6 +85,8 @@ effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: 
 - **Data needed:** r2SCAN-3c or DLPNO for DA/cycloaddition endpoints (ethene + butadiene, retro-DA, cyclobutene opening).
 - **Depends on:** RWP0.
 
+- **Status (Dec 5, 2026, phase 1 done, [REV_GFNFF_RWP2_BOND_FORMING_2026-12-05.md](REV_GFNFF_RWP2_BOND_FORMING_2026-12-05.md)):** the pi bond is priced too deep (drop from bond order 2 to 1), not the C-H hybridisation premium and not the neighbour terms; opt-in prototype `rev_well_strength_ring4` (default 0, 4-ring depth); bundle `-gfnff.rev_well_strength_pi 0.555 -gfnff.rev_well_strength_ring4 0.074` on B1s: DARC (14) 53.15 -> 24.73, FH51 (51) 29.99 -> 25.61, BHDIV10 (10) 31.23 -> 24.23, sum of set MAD gains without the ion sets +48.4 (leave-one-set-out emulation +46.2 out of sample), cost PArel +3.20 (rule A already violated), rule-B list ISOL24 +0.42, YBDE18 +0.41, BH76RC +0.36, RC21 +0.30, MB16-43 +0.18; sugar identical; DA path +24.1 -> -4.95 (GFN2 -63.7; against the DARC CCSD(T) reference -45.4 the error falls from +63.9 to +34.8, n = 1); not yet measured in react MD.
+
 ### RWP3 - charge-dependent transition states: SN2 and ion-molecule reactions (P1, M, Opus)
 - **Goal:** halve the remaining SN2 barrier error and replace the in-sample choice c0 = 1.
 - **Starting point:** soft fragment charge (`rev_frag_soft_charge`, c0 = 1) takes BH76 anionic SN2 (n = 16) 70.9 -> 34.2,

@@ -11715,7 +11715,8 @@ static double revPaulingNonMetalEN(int z)
 }
 
 static void revStrengthDepthScale(std::vector<Bond>& bonds, const std::vector<int>& hybridization, int natoms,
-    double p_pi, double p_ring3, double p_ionic_kcal = 0.0, bool ionic_h = false)
+    double p_pi, double p_ring3, double p_ionic_kcal = 0.0, bool ionic_h = false, double p_ring4 = 0.0,
+    const std::vector<char>* ring4_bond = nullptr)
 {
     auto order = [](const Bond& b) { return std::min(3.0, std::max(1.0, b.rev_order)); };
     std::vector<double> V(natoms, 0.0);
@@ -11756,6 +11757,14 @@ static void revStrengthDepthScale(std::vector<Bond>& bonds, const std::vector<in
             }
             if (ring3)
                 g -= p_ring3;
+        }
+        // (b') 4-rings (Claude Generated, Dec 5, 2026, RWP2 prototype, opt-in): the same argument for gfnff's 4-ring
+        // factor ringf = 1.08. ring4_bond[p] marks exactly the bonds whose smallest ring is 4 (the ring size that sets
+        // ringf, any elements); p_ring4 == 0 or no flags skips this, so g is bitwise unchanged.
+        if (p_ring4 != 0.0 && ring4_bond) {
+            const size_t p = static_cast<size_t>(&b - bonds.data());
+            if (p < ring4_bond->size() && (*ring4_bond)[p])
+                g -= p_ring4;
         }
         b.rev_depth_scale = std::max(0.1, g);   // guard: a depth must stay positive for any user value of the two p
         // (c) ionic resonance depth, as a factor on |k_b| (k_b in Eh, P in kcal/mol). p_ionic_kcal == 0 skips it, so
@@ -11950,10 +11959,34 @@ std::vector<Bond> GFNFF::generateBondsNative(const TopologyInfo& topo_info) cons
 
     // rev-gfnff G0 fourth design (Claude Generated, Nov 18, 2026): the bond-strength factor of rev_well_form strength.
     // Only this form reads Bond::rev_depth_scale; fallbacks = the PARAM defaults (registry caveat, root CLAUDE.md).
+    // RWP2 prototype (Claude Generated, Dec 5, 2026): bonds whose smallest ring is 4, from the same ring list as ringf
+    // (areAtomsInSameRing reads the cached topology; here topo_info is read directly). Built only when p_ring4 != 0.
+    std::vector<char> ring4_bond;
+    const double p_ring4 = m_parameters.value("rev_well_strength_ring4", 0.0);
+    if (p_ring4 != 0.0) {
+        ring4_bond.assign(bonds.size(), 0);
+        for (size_t p = 0; p < bonds.size(); ++p) {
+            const int bi = bonds[p].i, bj = bonds[p].j;
+            if (bi < 0 || bj < 0 || static_cast<size_t>(bi) >= topo_info.atom_to_rings.size()
+                || static_cast<size_t>(bj) >= topo_info.atom_to_rings.size())
+                continue;
+            int smallest = 0;
+            for (int rid : topo_info.atom_to_rings[bi]) {
+                const auto& ring = topo_info.rings[rid];
+                if (std::find(ring.begin(), ring.end(), bj) != ring.end()) {
+                    const int sz = static_cast<int>(ring.size());
+                    if (smallest == 0 || sz < smallest)
+                        smallest = sz;
+                }
+            }
+            ring4_bond[p] = (smallest == 4) ? 1 : 0;
+        }
+    }
     if (m_parameters.value("rev_well_form", std::string("mg3")) == "strength")
         revStrengthDepthScale(bonds, topo_info.hybridization, m_atomcount,
             m_parameters.value("rev_well_strength_pi", 0.40), m_parameters.value("rev_well_strength_ring3", 0.12),
-            m_parameters.value("rev_well_strength_ionic", 0.0), m_parameters.value("rev_well_strength_ionic_h", false));
+            m_parameters.value("rev_well_strength_ionic", 0.0), m_parameters.value("rev_well_strength_ionic_h", false),
+            p_ring4, p_ring4 != 0.0 ? &ring4_bond : nullptr);
 
     // rev-gfnff transition-metal ligand depth prototype (Claude Generated, Nov 18, 2026; opt-in, revgfnff only). Fallbacks =
     // the PARAM defaults (registry caveat, root CLAUDE.md); 0/0 leaves every Bond::rev_depth_scale untouched (bitwise).
@@ -17025,6 +17058,9 @@ void GFNFF::setupRevSettings()
             if (!(rv.well_switch_end > rv.well_switch_begin) || rv.well_switch_begin < 0.0)
                 throw std::runtime_error(fmt::format("rev_well_form strength: need 0 <= rev_well_switch_begin ({}) < "
                                                      "rev_well_switch_end ({})", rv.well_switch_begin, rv.well_switch_end));
+            const double pr4 = m_parameters.value("rev_well_strength_ring4", 0.0);   // RWP2 prototype, Dec 5, 2026
+            if (pr4 < 0.0 || pr4 >= 0.5)
+                throw std::runtime_error(fmt::format("rev_well_form strength: need 0 <= rev_well_strength_ring4 ({}) < 0.5", pr4));
             if (ppi < 0.0 || ppi >= 1.0 || pr3 < 0.0 || pr3 >= 0.5)
                 throw std::runtime_error(fmt::format("rev_well_form strength: need 0 <= rev_well_strength_pi ({}) < 1 and "
                                                      "0 <= rev_well_strength_ring3 ({}) < 0.5", ppi, pr3));
