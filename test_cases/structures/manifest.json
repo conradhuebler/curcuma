@@ -719,6 +719,26 @@
    "description": "GMTKN55 G21EA/EA_25, the dichlorine radical anion (docs/KNOWN_ISSUES_ARCHIVE.md #17); charge -1 per that entry, not in the file"
   },
   {
+   "id": "cyclobutene.bhperi",
+   "class": "small",
+   "file": "small/cyclobutene.bhperi.xyz",
+   "format": "xyz",
+   "formula": "C4H6",
+   "natoms": 10,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 983,
+   "sha256": "6aa0769278abf6a62b7581bb1a4a1b290bfa6fe8829952b1754a752aa450c7fc",
+   "provenance": {
+    "kind": "database",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset BHPERI, structure Cyclobutene",
+    "description": "cyclobutene (10 atoms, q 0): one C=C pi bond inside a four-membered ring; probe of the revgfnff b2 preset levers rev_well_strength_pi and rev_well_strength_ring4 (test cli_gfnff_19)"
+   },
+   "notes": "Coordinates copied unchanged from test_cases/GMTKN55-testset/BHPERI/Cyclobutene/struc.xyz (scripts/fetch_testset.py fetch gmtkn55)"
+  },
+  {
    "id": "dihydrogen.r0.47",
    "class": "small",
    "file": "small/dihydrogen.r0.47.xyz",

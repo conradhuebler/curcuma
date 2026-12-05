@@ -29,7 +29,15 @@
         "gfn2",
         "gfnff"
       ],
-      "tests": "translate,rotate,permute,sumforce,torque,fd,repeat,threads"
+      "tests": "translate,rotate,permute,sumforce,torque,fd,repeat,threads",
+      "exclude": {
+        "hydronium-water.hh0.60": {
+          "methods": [
+            "gfnff"
+          ],
+          "why": "plain gfnff has the Phase-2 EEQ pole at an H...H contact of 0.60 A (H negative hardness; also xtb, Known Issue in TODO.md, docs/REV_GFNFF_EEQ_PHASE2_REG.md): the energy jumps by -0.049 Eh within 0.005 A, so the finite-difference test gives 5.0 Eh/A against the analytic gradient (checked with the Dec 4 binary: same value); the structure exists for revgfnff eeq_phase2_reg (test cli_gfnff_20), only plain gfnff is excluded"
+        }
+      }
     },
     "compressed": {
       "max_atoms": 16,

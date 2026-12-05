@@ -164,8 +164,9 @@ set_tests_properties(cli_gfnff_17_rev_charge_state_ref PROPERTIES TIMEOUT 300 LA
 # react_frag_variant_limit stops the run with an error (docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md "Memory").
 add_cli_test(gfnff 18_react_frag_variant_cap)
 set_tests_properties(cli_gfnff_18_react_frag_variant_cap PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
-# Claude Generated (Dec 1, 2026): revgfnff preset rev_preset b1s (default) / b0: default == b0 + explicit B1s flags, explicit
-# flag wins, gfnff ignores it, unknown name refused (docs/REV_GFNFF_RULES_OVERVIEW.md).
+# Claude Generated (Dec 1, 2026; Dec 6, 2026: b2): revgfnff preset rev_preset b2 (default since Dec 6) / b1s / b0: default ==
+# b0 + explicit B1s flags + pi 0.555 + ring4 0.074, b1s == b0 + B1s flags, explicit flag wins, gfnff ignores it, unknown
+# name refused (docs/REV_GFNFF_RULES_OVERVIEW.md). The directory keeps its Dec 1 name.
 add_cli_test(gfnff 19_rev_preset_b1s)
 set_tests_properties(cli_gfnff_19_rev_preset_b1s PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
 # eeq_phase2_reg (Dec 4, 2026): Phase-2 EEQ short-contact regularisation, switch on/off, FD gate at an H...H pole

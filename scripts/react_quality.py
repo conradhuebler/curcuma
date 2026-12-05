@@ -12,7 +12,7 @@ Subcommands (details and measured numbers: docs/REV_GFNFF_REACT_QUALITY_HARNESS.
         Energy of every reference frame per arm via `-sp -batch`. pf = topology per frame (-cache_topology false,
         -batch_reuse_topology false); react = replay of the frames in order in topology_mode react.
         Writes DIR/static.json (metrics per path and arm) and DIR/static.md (tables with n per class).
-  md       --xyz F --charge Q --temperature K --maxtime FS --out DIR [--preset b1s] [--replicas 6] [--perturb 1e-5]
+  md       --xyz F --charge Q --temperature K --maxtime FS --out DIR [--preset b2] [--replicas 6] [--perturb 1e-5]
         react MD replicas (csvr 10 fs, seed 42, dt 0.25, rev_dt_cap 0, wall = max distance from centroid + 2 A, harmonic
         3000 K, `-gfnff.disp_c6_fused false` ALWAYS: the fused D4 view makes dE_jump a measurement artefact, docs/REV_GFNFF_PT_STORM.md).
         Writes DIR/md.json: per replica event count, event times, Tmax, dE_jump sum / sum|.| / median|.| / max|.| (n), and the
@@ -29,7 +29,8 @@ import numpy as np
 KC = 627.5095  # kcal/mol per Eh
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 DEFAULT_BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "release", "curcuma")
-PRESETS = {"b0": ("B0", "revgfnff", ["-gfnff.rev_preset", "b0"]), "b1s": ("B1s", "revgfnff", ["-gfnff.rev_preset", "b1s"])}
+PRESETS = {"b0": ("B0", "revgfnff", ["-gfnff.rev_preset", "b0"]), "b1s": ("B1s", "revgfnff", ["-gfnff.rev_preset", "b1s"]),
+           "b2": ("B2", "revgfnff", ["-gfnff.rev_preset", "b2"])}   # b2 = revgfnff default since Dec 6, 2026
 # class by folder name prefix (first match); "N2+H" is also a NEB-TS band and carries the tag
 CLASS_RULES = [("P_", "BH76-radHT"), ("B_px13", "PX13"), ("B_n2_h_n2h", "NEB-TS"), ("B_", "NEB-TS"), ("G_sncl", "SN2"), ("G_sn2", "SN2"),
                ("G_da", "DA"), ("G_cbu", "cyclobutene"), ("K5_", "scan"), ("A_", "scan")]
@@ -277,7 +278,7 @@ def run_one_md(job):
 
 
 def cmd_md(a):
-    os.makedirs(a.out, exist_ok=True); arm = parse_arms(a)[0] if (a.preset or a.arm) else PRESETS["b1s"]
+    os.makedirs(a.out, exist_ok=True); arm = parse_arms(a)[0] if (a.preset or a.arm) else PRESETS["b2"]
     L = open(a.xyz).read().splitlines(); n = int(L[0].split()[0])
     atoms = [(l.split()[0], *map(float, l.split()[1:4])) for l in L[2:2 + n]]
     reps = list(range(0 if a.with_unperturbed else 1, a.replicas + 1))
@@ -296,7 +297,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     def common(p):
         p.add_argument("--bin", default=DEFAULT_BIN); p.add_argument("--out", required=True)
-        p.add_argument("--preset", nargs="*", help="b0 and/or b1s (-gfnff.rev_preset)"); p.add_argument("--arm", action="append", help='"NAME=METHOD FLAGS"')
+        p.add_argument("--preset", nargs="*", help="b0, b1s and/or b2 (-gfnff.rev_preset; default static b0 b1s, md b2 = the revgfnff default since Dec 6, 2026)"); p.add_argument("--arm", action="append", help='"NAME=METHOD FLAGS"')
         p.add_argument("--workers", type=int, default=3); p.add_argument("--scope", action="store_true", help="wrap every run in systemd-run --user --scope")
     p = sub.add_parser("make-manifest"); p.add_argument("--paths-dir", required=True); p.add_argument("--out", required=True); p.set_defaults(f=cmd_make_manifest)
     p = sub.add_parser("static"); common(p); p.add_argument("--manifest", required=True); p.add_argument("--modes", default="pf,react"); p.set_defaults(f=cmd_static)

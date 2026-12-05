@@ -29,6 +29,9 @@ Stand.
 - **revgfnff-Preset B1s (🤖/⚙️, 2026-12-01), offene Befunde**: neuer Kollaps h3o_w30 2000 K r0 (react, geladen, n = 1) ungeklärt;
   `-export_run`/`-import_config`-Replay überschreibt auch die B1s-Zeilen (TODO #42, s. react-MD-Eintrag unten); ROCm, Windows, GPU-MD
   und ein GMTKN55-Gesamtlauf mit dem Preset-Binary nicht gelaufen. [docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md](docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md)
+- **Preset B2 (2026-12-06, Kosten bewusst angenommen), verbessern**: PArel 27,81 -> 31,01 (Regel A, n = 20); Regel B ISOL24 +0,42, YBDE18 +0,41,
+  BH76RC +0,36, RC21 +0,30, MB16-43 +0,18; Cyclobuten-Pfad schlechter (n = 1); DA-Endpunkt weiter 40+ kcal/mol daneben; 4-Ring-Datenbasis
+  n = 20 (ohne MB16-43). Nicht gelaufen: MOR41, S30L-CI, GMTKN55 gesamt, GPU. [docs/REV_GFNFF_RWP2_BOND_FORMING_2026-12-05.md](docs/REV_GFNFF_RWP2_BOND_FORMING_2026-12-05.md)
 - **react_frag_charge_ensemble ohne Protonenzuordnung: Fragmentierung zerfällt (🤖/⚙️, 2026-11-24)**: im Arm E verliert der Master-react-Satz Bindungen (sn2_w30 1200 K: 65 -> 18 in 3 ps, F 32 -> 78), jede neue Fragmentierung baut neue Varianten; Speicher jetzt durch `react_frag_variant_limit`/`react_frag_max_variants` begrenzt, Ursache des Zerfalls (Planwechsel-Sprünge?) offen. Offen auch: Budget `frag_charge_variant_memory_mb` schätzt 72 N^2 statt ~10 MB fest je Instanz (96 Atome), Größe nicht zerlegt; Exit-Code 0 bei Abbruch in MD; Cap-Default 0 (Betreiberentscheidung). [docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md](docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md)
 - **revgfnff Ladungszustands-Referenz, vollstaendige Parametrisierung (🤖/⚙️, 2026-11-21)**: Teilmenge als Opt-in `rev_charge_state_ref` umgesetzt (Anionen F Cl O N C S, PA26-Kationen; ahb21 XC > 5T 18/36, Rest kanonische Fluktuation; IL16 Regel B +1,7; Kationen-Offsets ohne Hold-out-Nutzen; Proton geht in XC nie zu F, F- + H2O -> HF + OH- +17,6 zu endotherm). Offen: Referenzdaten (DLPNO-CCSD(T)/CBS an r2SCAN-3c, relaxiert) fuer Alkoxide, Phenolat, Carboxylate, Thiolate, Amid-Anionen, Br-, I-, Amine/Pyridinium/Imidazolium/Guanidinium, mikrosolvatisierte PT-Scans (F-(H2O)n, OH-(H2O)n, HCl/NH3, Zundel); dann Element-/Hybridisierungstabelle, glatter Gruppenladungsterm fuer PT innerhalb eines Fragments, GPU-Pfad. [docs/REV_GFNFF_CHARGE_STATE_REF.md](docs/REV_GFNFF_CHARGE_STATE_REF.md)
 - **rev-gfnff Ziele (Betreiber, 2026-11-16)**: G0 alles, was schlechter als `gfnff` wurde (PX13 360,7 gegen 143,0, PArel 40,7 gegen 22,6, ISO34 35,2 gegen 21,3, HAL59 7,61 gegen 4,01 u. a., Inventur [docs/REV_GFNFF_INVENTORY_2026-11-16.md](docs/REV_GFNFF_INVENTORY_2026-11-16.md)), wieder besser; G1 Reaktivität
@@ -347,7 +350,7 @@ Stand.
 
 - **Tests auf `rev_preset b0` fixiert (2026-12-01, B1s-Default)**: `cli_gfnff_04/07/08/11/12/13/14(2)/15`, `gfnff_sqe` und der Gate-Arm von
   `cli_simplemd_18` prüfen Einzelschalter mit B0-Werten. simplemd_18 mit B1s: H2-Bad 4x reaktiver (1227 statt 286 Rebuilds, nur die
-  strength-Mulde), Steigung 2,86e-3 > 9e-4 Eh/ps bei dt 0,0156, 1,87e-4 bei dt 0,0078 (n = 1): neu kalibrieren? `gfnff_sqe` X2--Gitter (sqe) mit B1s rms 29-66 statt <= 3,5 kcal/mol (Schalter nicht getrennt).
+  strength-Mulde), Steigung 2,86e-3 > 9e-4 Eh/ps bei dt 0,0156, 1,87e-4 bei dt 0,0078 (n = 1): neu kalibrieren? B2 (2026-12-06) = B1s auf diesem H2-Bad (bitgleich, n = 1). `gfnff_sqe` X2--Gitter (sqe) mit B1s rms 29-66 statt <= 3,5 kcal/mol (Schalter nicht getrennt).
 
 - **GPU-MD meldet den Geräte-EEQ-Pfad nicht** (2026-11-24, Merge devel/methods): in `-md -gpu cuda -verbosity 1` fehlt die Zeile
   "EEQ solver (final charges) ... [GPU CUDA" (MD-Rechner eine Stufe leiser, revgfnff #44), daher scheitern `cli_gfnff_06` (GPU MD lu/ldlt/sytrf),

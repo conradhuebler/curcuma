@@ -268,6 +268,9 @@ run_test() {
     # slope 2.86e-3 Eh/ps, 1227 rebuilds (B0: 6.85e-4, 286); dt 0.0078125 1.87e-4, 1351 rebuilds. The change comes from
     # the strength well alone (b0 + WELL = B1s bitwise in slope; K2 and PT leave this H2 bath unchanged) and falls 15x at
     # half the step, i.e. integration error of a 4x more reactive bath. Recalibrating for B1s is the operator's call.
+    # Dec 6, 2026 (preset B2 became the default): this pure-H2 bath has no pi bond and no 4-ring, so B2 == B1s here
+    # (energy columns of the table bitwise, 1227 rebuilds each, n = 1, Claude Generated); the b0 pin stays as it is and the
+    # B1s finding above holds for B2 unchanged.
     # shellcheck disable=SC2086
     run_one rev_dt   revgfnff react  "$REV_DT" -gfnff.rev_preset b0 $REV_EXTRA || rc=$?
     run_one rev_info revgfnff react  "$INFO_DT_FS" || rc=$?

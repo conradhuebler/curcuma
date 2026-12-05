@@ -22,6 +22,19 @@ LG, `rev_window_c2`, `react_frag_*` stay opt-in). Gates run before the decision 
 0/360 runs > 5 T0, charged react clusters without a shown deterioration (one new collapse, h3o_w30 2000 K r0, not
 explained, TODO.md), GPU parity. Open after the decision: sugar train Spearman -0.005 without C14 (F2), archive list (F7).
 
+**Decision (operator, Dec 6, 2026): preset B2 is the default of `-method revgfnff`** (`rev_preset b2` = B1s +
+`rev_well_strength_pi 0.555` + `rev_well_strength_ring4 0.074`, both only when the well form resolves to `strength`;
+`-gfnff.rev_preset b1s` restores the Dec 1 default and `b0` the earlier preset, each bit for bit). Measurement basis:
+[REV_GFNFF_RWP2_BOND_FORMING_2026-12-05.md](REV_GFNFF_RWP2_BOND_FORMING_2026-12-05.md) (LOSO over 29 sets +46.2 kcal/mol
+sum of set MADs, DARC 53.15 -> 24.7, ISO34 15.97 -> 14.0, CDIE20 2.71 -> 2.37; FD gate max 4.2e-8 Eh/A) and the S12 report
+(`/tmp/claude-1000/-home-conrad-src-curcuma-branches-revgfnff-curcuma/s12/report.md`, not versioned: 12 GMTKN55 sets sum
+-42.0; neutral react MD 0/360 runs > 5 T0 in both arms, charged clusters 0/42 collapses in both arms, sn2_w30 hotter with
+B2, n = 3 per cell). Costs accepted by the operator, to be improved later (TODO.md): PArel 27.81 -> 31.01 (+3.20, n = 20,
+rule A), rule-B excesses ISOL24 +0.42, YBDE18 +0.41, BH76RC +0.36, RC21 +0.30, MB16-43 +0.18, cyclobutene path worse
+(reaction error 4.0 -> 22.6 pf, n = 1, GFN2 stand-in); the Diels-Alder endpoint stays 40+ kcal/mol off; the 4-ring
+evidence rests on n = 20 reactions outside MB16-43. Not measured for B2: MOR41, S30L-CI, the full GMTKN55 beyond the 29
+affected sets of RWP2, GPU parity (no current CUDA plugin), metals with the wall schedule. 🤖 ⚙️, not TESTED.
+
 ## 0. Briefing (recommendation first)
 
 - **Recommended next default step: bundle B1s** = today's standard + WELL + K2 + PT + `rev_frag_soft_charge`, after two

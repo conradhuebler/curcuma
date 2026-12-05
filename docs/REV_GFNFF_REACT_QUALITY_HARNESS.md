@@ -10,10 +10,10 @@
 |---|---|
 | `react_quality.py make-manifest --paths-dir D --out M.json` | manifest of reference paths (`D/<name>/frames.xyz` + `ref.json` with `e_ref_eh`, charge, mult, `ref_method`, optional `half_path`); class from the folder name; subset `core11` = the 11 reactions of the Nov 19 table |
 | `react_quality.py static --manifest M.json --out O [--preset b0 b1s] [--arm "NAME=METHOD FLAGS"] [--modes pf,react]` | one `-sp -batch` per path, arm and mode; `pf` = topology per frame, `react` = replay in `topology_mode react`; writes `O/static.json` and `O/static.md` (tables with n per class) |
-| `react_quality.py md --xyz F --temperature K --maxtime FS --out O [--preset b1s] [--replicas 6] [--with-unperturbed]` | react-MD replicas (1e-5 A random displacement, csvr 10 fs, seed 42, dt 0.25, cap off, harmonic wall 2 A beyond the centroid radius), always `-gfnff.disp_c6_fused false`; events, event times, Tmax, `dE_jump` sum / sum abs / max (n) and the spread |
+| `react_quality.py md --xyz F --temperature K --maxtime FS --out O [--preset b2] [--replicas 6] [--with-unperturbed]` | react-MD replicas (1e-5 A random displacement, csvr 10 fs, seed 42, dt 0.25, cap off, harmonic wall 2 A beyond the centroid radius), always `-gfnff.disp_c6_fused false`; events, event times, Tmax, `dE_jump` sum / sum abs / max (n) and the spread |
 | `react_quality.py jumps LOG...` | `dE_jump` statistics of existing logs |
 
-`--preset b0|b1s` = `-gfnff.rev_preset b0|b1s` (B1s is the default of `-method revgfnff`). Resume: finished runs are skipped.
+`--preset b0|b1s|b2` = `-gfnff.rev_preset b0|b1s|b2` (B2 is the default of `-method revgfnff` since Dec 6, 2026, B1s was it from Dec 1; the md subcommand defaults to b2 since then, the static subcommand still to b0 b1s; the tables below were measured with B0/B1s). Resume: finished runs are skipped.
 Metrics per path: reaction-energy error, barrier error (only with an interior reference maximum), arc-length and frame-index
 deviation of the maximum, rms of the path shape after subtracting the linear end-point error, spurious interior maxima
 (paths without a reference maximum), extra extrema, number of frame steps off by more than 10 kcal/mol. A reference whose

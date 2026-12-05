@@ -626,15 +626,20 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         // with a net charge, no cell, eeq charges and constant topology (GFNFF::buildFragSoftCoupling()).
         // -gfnff.rev_preset b0 restores B0 bit for bit (none of the lines below). Known gap (TODO.md #42): an
         // -export_run file lists every PARAM default explicitly, so its -import_config replay overrides the preset.
+        // Claude Generated (Dec 6, 2026, operator decision, docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md section 0,
+        // docs/REV_GFNFF_RWP2_BOND_FORMING_2026-12-05.md): preset B2 = B1s + rev_well_strength_pi 0.555 +
+        // rev_well_strength_ring4 0.074 is the default; b1s (Dec 1, 2026) stays selectable. Both depth parameters are read
+        // only by the well form strength (gfnff_method.cpp generateBondsNative/prepareWellForms), so they are set only when
+        // the form resolves to strength, like ionic/min_ring above.
         {
             std::string preset = cfgStr("rev_preset");
             std::transform(preset.begin(), preset.end(), preset.begin(), [](unsigned char c) { return std::tolower(c); });
             if (preset.empty())
-                preset = "b1s";
-            if (preset != "b1s" && preset != "b0")
-                throw MethodCreationException("revgfnff: rev_preset must be b1s (default since Dec 1, 2026) or b0 (the "
-                                              "preset of Nov 28, 2026), got '" + preset + "'");
-            if (preset == "b1s") {
+                preset = "b2";
+            if (preset != "b2" && preset != "b1s" && preset != "b0")
+                throw MethodCreationException("revgfnff: rev_preset must be b2 (default since Dec 6, 2026), b1s (the "
+                                              "default of Dec 1, 2026) or b0 (the preset of Nov 28, 2026), got '" + preset + "'");
+            if (preset == "b1s" || preset == "b2") {
                 // WELL
                 if (!cfgHas("rev_well_form"))
                     gfnff_config["rev_well_form"] = "strength";
@@ -643,6 +648,13 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
                         gfnff_config["rev_well_strength_ionic"] = 8.0;
                     if (!cfgHas("rev_well_mixed_hb_min_ring"))
                         gfnff_config["rev_well_mixed_hb_min_ring"] = 7;
+                    // B2 (Dec 6, 2026): the two RWP2 levers
+                    if (preset == "b2") {
+                        if (!cfgHas("rev_well_strength_pi"))
+                            gfnff_config["rev_well_strength_pi"] = 0.555;
+                        if (!cfgHas("rev_well_strength_ring4"))
+                            gfnff_config["rev_well_strength_ring4"] = 0.074;
+                    }
                 }
                 // K2, PT, SOFT
                 for (const char* key : { "rev_share_halogen_donor", "rev_over_exclude_halogen_pairs", "rev_share_h_first",
