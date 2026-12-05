@@ -10,6 +10,9 @@ gehört in `AIChangelog.md` bzw. das Archiv, Fehlerberichte in [docs/KNOWN_ISSUE
 Stand.
 
 ## 1. Korrektheit (offen)
+- **Testsuite nach dem Merge** (2026-12-05, CPU+CUDA, 2265 Tests): `structcomp_{germane,aluminium_trichloride,methyl_pyramidal,sulfur_dioxide}_gfn1`, `structcomp_aluminium_trichloride_gfn2` scheitern, weil seit f0a662bf der gestauchte Ausgangspunkt ein Ergebnis liefert, ausgelenkte Punkte aber nicht (vorher SKIP);
+  `structcomp_gpu_aluminium_trichloride_gfn2`: CPU und CUDA dort um 1.2e-2 Eh verschieden (Verdacht: CUDA ohne Bare-H0-Wiederholung, nicht geprüft). Schon vor dem Merge rot: `cli_simplemd_08_cg_spheres`, `cli_confsearch_05_seed_cold_bias`, `cli_sqm_16_scf_criterion_xtb`,
+  `cli_deltaml_04_label_consistency` (`compare_labels.py` durch `.gitignore` `compare_*.py` nie eingecheckt). `gfnff_*`-Skripttests brauchen `numpy`. ROCm mit Plugin-ABI 33 nicht gebaut.
 - **GFN2-Multipol-Ursprungsverschiebung auf Vulkan** (#47): `vulkan/shaders/multipole_ints.comp` verschiebt mit dem residenten S (Diagonale 1,0); `Smn = (mu == nu) ? Sx : S[mn]` wie CUDA und ROCm. Vulkan wird nicht gebaut. [docs/GPU_PERIODIC_GAPS.md](docs/GPU_PERIODIC_GAPS.md) B11.
 - **GFN-FF-Gradient Pt7 (`pt-cluster-7`) verfehlt das FD-Gate um 2,0e-2 Eh/A** (gefunden 2026-11-23, CPU und CUDA gleich, glatt in h): fehlender Gradiententerm oder Topologie-Neuableitung je `-sp`; nicht untersucht. [docs/WP-PERIODIC-NONBONDED.md](docs/WP-PERIODIC-NONBONDED.md) A16.
 
