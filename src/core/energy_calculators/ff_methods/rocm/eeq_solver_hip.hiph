@@ -121,6 +121,77 @@ __global__ void k_cast_f2d_hip(const float* __restrict__ in, double* __restrict_
     if (i < n) out[i] = static_cast<double>(in[i]);
 }
 
+// K9 (Claude Generated, Dec 5, 2026, P12 of ROCM_POTENTIAL_REVIEW_2026-11): matrix-free FP32 CG matvec of the
+// projected PCG, -gfnff.rocm_eeq_matfree (default false). Instead of rocblas_ssymv on the stored FP32 lower triangle
+// each product forms the off-diagonal entries on the fly in FP32 from coordinates relative to atom 0 and the corrected
+// alpha (expressions of k_eeq_build_matrix_hip with use_rsqrt: far field 1/r, near field erf(r/sqrt(a_i+a_j))/r,
+// zero beyond the cutoff); the diagonal is the FP64 diagonal of d_A rounded to FP32. Entries and summation order
+// differ from ssymv in the last FP32 bits; the true FP64 residual still decides convergence. Standalone benchmark
+// (RX 9060 XT, n = 5): 0.21 instead of 0.43 ms per product at 7320 atoms. kMatfreeSplit column chunks per row
+// block, summed in a fixed order by k_eeq_matfree_reduce.
+constexpr int kMatfreeBlock = 256;
+constexpr int kMatfreeSplit = 16;
+
+/// pa[4i..4i+3] = (x_i - x_0, y_i - y_0, z_i - z_0, alpha_i) in FP32, diag[i] = (float) A_ii (FP64 lower triangle).
+__global__ void k_eeq_matfree_prepare(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+                                      const double* __restrict__ cz, const double* __restrict__ alpha,
+                                      const double* __restrict__ A, float* __restrict__ pa, float* __restrict__ diag)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    pa[4 * i + 0] = static_cast<float>(cx[i] - cx[0]);
+    pa[4 * i + 1] = static_cast<float>(cy[i] - cy[0]);
+    pa[4 * i + 2] = static_cast<float>(cz[i] - cz[0]);
+    pa[4 * i + 3] = static_cast<float>(alpha[i]);
+    diag[i] = static_cast<float>(A[static_cast<size_t>(i) * N + i]);
+}
+
+/// Partial products: block (b, s) sums the columns of chunk s for the rows of block b. x is rounded to FP32 on load
+/// (as k_cast_d2f_hip). cut_sq <= 0: no cutoff.
+__global__ __launch_bounds__(kMatfreeBlock)
+void k_eeq_matfree_partial(int N, const float4* __restrict__ pa, const float* __restrict__ diag,
+                           const double* __restrict__ x, float cut_sq, float* __restrict__ part)
+{
+    __shared__ float4 tp[kMatfreeBlock];
+    __shared__ float tx[kMatfreeBlock];
+    const int i = blockIdx.x * kMatfreeBlock + threadIdx.x;
+    const int s = blockIdx.y;
+    const int chunk = ((N + kMatfreeSplit - 1) / kMatfreeSplit + kMatfreeBlock - 1) / kMatfreeBlock * kMatfreeBlock;
+    const int j0 = s * chunk, j1 = min(N, j0 + chunk);
+    const float4 pi = (i < N) ? pa[i] : make_float4(0.f, 0.f, 0.f, 1.f);
+    float acc = 0.f;
+    for (int jt = j0; jt < j1; jt += kMatfreeBlock) {
+        const int j = jt + threadIdx.x;
+        tp[threadIdx.x] = (j < j1) ? pa[j] : make_float4(1e30f, 1e30f, 1e30f, 1.f);
+        tx[threadIdx.x] = (j < j1) ? static_cast<float>(x[j]) : 0.f;
+        __syncthreads();
+        const int kend = min(kMatfreeBlock, j1 - jt);
+        for (int k = 0; k < kend; ++k) {
+            const float4 pj = tp[k];
+            const float dx = pi.x - pj.x, dy = pi.y - pj.y, dz = pi.z - pj.z;
+            const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
+            const float as = pi.w + pj.w;
+            const float ir = rsqrtf(r2);
+            float v = ir;                                                  // far field: erf == 1
+            if (r2 < 36.f * as) v = erff(r2 * ir * rsqrtf(as)) * ir;      // near field
+            if (jt + k == i || (cut_sq > 0.f && r2 > cut_sq)) v = 0.f;    // diagonal added below; cutoff
+            acc = fmaf(v, tx[k], acc);
+        }
+        __syncthreads();
+    }
+    if (i < N) part[static_cast<size_t>(s) * N + i] = acc + ((s == 0) ? diag[i] * static_cast<float>(x[i]) : 0.f);
+}
+
+/// y[i] = sum over the kMatfreeSplit partials in chunk order, widened to FP64 (as k_cast_f2d_hip).
+__global__ void k_eeq_matfree_reduce(int N, const float* __restrict__ part, double* __restrict__ y)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    float a = 0.f;
+    for (int s = 0; s < kMatfreeSplit; ++s) a += part[static_cast<size_t>(s) * N + i];
+    y[i] = static_cast<double>(a);
+}
+
 // x += (double)dx — accumulate the FP32 correction into the FP64 running solution.
 __global__ void k_axpy_f2d_hip(double* __restrict__ x, const float* __restrict__ dx, int n)
 {
@@ -226,6 +297,11 @@ struct EEQSolverHipImpl {
     double              m_fp32_delta = 1e-4;     ///< reliable-update factor (|r| < delta max|r| -> true residual)
     double              m_ppcg_last_true_sq = -1.0;  ///< true |P(b-Aq)|^2 of the last converged FP32 solve
     CudaBuffer<float>   d_pcg_p32, d_pcg_Ap32;   ///< [N] FP32 matvec in/out
+    // K9 (Claude Generated, Dec 5, 2026): matrix-free FP32 matvec (-gfnff.rocm_eeq_matfree). With it the build skips
+    // the FP32 copy d_A_f32 and m_fp32_A_valid means "d_mf_pa/d_mf_diag hold the operator of the last build".
+    bool                m_matfree = false;       ///< switch, copied from RocmGfnffOptions at construction
+    float               m_mf_cut_sq = 0.f;       ///< cutoff_sq of the last build (<= 0: none)
+    CudaBuffer<float>   d_mf_pa, d_mf_diag, d_mf_part;   ///< [4N], [N], [kMatfreeSplit N]
     long                m_ppcg_total_mv64 = 0, m_ppcg_total_mv32 = 0;
 
     // Local-inverse preconditioner, host build (Claude Generated, Oct 2026): port of the CUDA
@@ -532,6 +608,7 @@ EEQSolverHip::EEQSolverHip(int max_natoms)
         // methods, rocm_solver_guard.h).
         const RocmGfnffOptions o = opt ? *opt : RocmGfnffOptions{};
         m_impl->m_dense_check = o.eeq_dense_check;
+        m_impl->m_matfree = o.eeq_matfree;   // K9 (Dec 5, 2026)
         curcuma_rocm::rocmRequestSolverLock(o.solver_lock);
     }
     if (rocblas_create_handle(&m_impl->handle) != rocblas_status_success)
@@ -1956,6 +2033,14 @@ static bool eeqMatvecHip(EEQSolverHipImpl& impl, int N, const double* x, double*
 static bool eeqMatvecF32Hip(EEQSolverHipImpl& impl, int N, const double* x, double* y)
 {
     if (splitOnHip(impl, N)) return splitMatvecF32Hip(impl, N, x, y);   // Nov 2026 (A6)
+    if (impl.m_matfree) {   // K9 (Dec 5, 2026): entries on the fly, see k_eeq_matfree_partial
+        const dim3 grid((N + kMatfreeBlock - 1) / kMatfreeBlock, kMatfreeSplit);
+        k_eeq_matfree_partial<<<grid, kMatfreeBlock, 0, impl.stream>>>(
+            N, reinterpret_cast<const float4*>(impl.d_mf_pa.ptr), impl.d_mf_diag.ptr, x, impl.m_mf_cut_sq,
+            impl.d_mf_part.ptr);
+        k_eeq_matfree_reduce<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, impl.d_mf_part.ptr, y);
+        return hipGetLastError() == hipSuccess;
+    }
     const float one = 1.0f, zero = 0.0f;
     const int blk = 256, grd = (N + blk - 1) / blk;
     k_cast_d2f_hip<<<grd, blk, 0, impl.stream>>>(x, impl.d_pcg_p32.ptr, N);
@@ -2718,7 +2803,11 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
     // The FP32 copy needs N*N floats (CudaBuffer counts in int); a failed allocation is not retried.
     bool want_fp32 = !use_split && fp32_env && !impl.m_fp32_alloc_failed
                      && static_cast<long long>(N) * N <= std::numeric_limits<int>::max();
-    if (want_fp32) {
+    if (want_fp32 && impl.m_matfree) {   // K9 (Dec 5, 2026): no FP32 copy, O(N) operator buffers
+        impl.d_mf_pa.ensure(4 * N);
+        impl.d_mf_diag.ensure(N);
+        impl.d_mf_part.ensure(kMatfreeSplit * N);
+    } else if (want_fp32) {
         try {
             const int n2 = N * N;
             if (impl.d_A_f32.n < n2) impl.d_A_f32.alloc(n2);
@@ -2756,7 +2845,12 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
         // with want_fp32 the same kernel also writes the FP32 lower triangle into d_A_f32.
         k_eeq_build_matrix_hip<<<N, 256, 0, impl.stream>>>(
             N, cx, cy, cz, d_alpha_corrected, d_gam_corrected, impl.d_A.ptr, cutoff_sq, false,
-            want_fp32 ? impl.d_A_f32.ptr : nullptr, want_fp32);
+            (want_fp32 && !impl.m_matfree) ? impl.d_A_f32.ptr : nullptr, want_fp32);
+        if (want_fp32 && impl.m_matfree) {   // K9 (Dec 5, 2026): operator of the matrix-free FP32 matvec
+            k_eeq_matfree_prepare<<<(N + 255) / 256, 256, 0, impl.stream>>>(
+                N, cx, cy, cz, d_alpha_corrected, impl.d_A.ptr, impl.d_mf_pa.ptr, impl.d_mf_diag.ptr);
+            impl.m_mf_cut_sq = static_cast<float>(cutoff_sq);
+        }
         impl.m_fp32_A_valid = want_fp32;
         // d_A now holds the matrix, not a factor: the dense path must refactor next time.
         impl.m_has_cached_factor = false;

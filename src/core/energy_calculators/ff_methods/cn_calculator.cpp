@@ -236,6 +236,60 @@ bool CNCalculator::calculateGFNFFCNPeriodicLocal(
     return true;
 }
 
+// Claude Generated (Dec 5, 2026, P12 F14): see the header. The statements inside the row loop are those
+// of calculateGFNFFCN above (non-periodic branch), in the same order.
+bool CNCalculator::calculateGFNFFCNLocal(
+    const std::vector<int>& atoms,
+    const Eigen::MatrixXd& geometry_bohr,
+    double threshold,
+    double kn,
+    double cnmax,
+    std::vector<double>& cn_values)
+{
+    if (!(kn <= -6.1))
+        return false;
+    const int natoms = static_cast<int>(atoms.size());
+    std::vector<double> rcov_bohr(natoms, 0.0);
+    double rcov_max = 0.0;
+    for (int i = 0; i < natoms; ++i) {
+        rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(atoms[i]);
+        rcov_max = std::max(rcov_max, rcov_bohr[i]);
+    }
+    const double visit = 2.0 * (2.0 * rcov_max);   // 2 x largest rcov_i + rcov_j
+    if (natoms == 0 || !(visit > 0.0) || visit * visit >= threshold)
+        return false;
+
+    SpatialCellList cells;
+    cells.build(geometry_bohr, visit);
+    const double visit_sq = visit * visit;
+    cn_values.assign(natoms, 0.0);
+
+    #pragma omp parallel for schedule(dynamic, 32)
+    for (int i = 0; i < natoms; ++i) {
+        if (rcov_bohr[i] == 0.0) continue;  // Skip unknown elements (as the full pass)
+        std::vector<int> nb;
+        cells.forEachNeighbor(i, visit_sq, [&](int j, double) { nb.push_back(j); });
+        std::sort(nb.begin(), nb.end());
+        nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+
+        double cn_raw = 0.0;
+        Eigen::Vector3d pos_i = geometry_bohr.row(i);
+        for (int j : nb) {
+            if (i == j) continue;
+            if (rcov_bohr[j] == 0.0) continue;
+            double distance_sq = (pos_i - geometry_bohr.row(j).transpose()).squaredNorm();
+            if (distance_sq > threshold) continue;
+
+            double distance = std::sqrt(distance_sq);
+            double rcov_ij = rcov_bohr[i] + rcov_bohr[j];
+            double dr = (distance - rcov_ij) / rcov_ij;
+            cn_raw += 0.5 * (1.0 + curcuma_erf(kn * dr));
+        }
+        cn_values[i] = curcuma_log(1.0 + curcuma_exp(cnmax)) - curcuma_log(1.0 + curcuma_exp(cnmax - cn_raw));
+    }
+    return true;
+}
+
 double CNCalculator::getCovalentRadius(int atomic_number)
 {
     int idx = atomic_number - 1;  // Convert to 0-based

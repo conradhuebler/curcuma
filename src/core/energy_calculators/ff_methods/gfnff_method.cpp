@@ -12861,6 +12861,8 @@ std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GF
         d4_input["d4_disp_half_contraction"] = m_parameters.value("disp_half_contraction", true);
         // L1 (Nov 2026, Claude Generated): periodic cell-list CN of the generator, bitwise equal to the full pass.
         d4_input["d4_cn_periodic_local"] = m_parameters.value("list_fast_rebuild", true);
+        // P12 F14 (Dec 5, 2026, Claude Generated): the same cell-list CN without a cell, bitwise equal to the full pass.
+        d4_input["d4_cn_local"] = m_parameters.value("d4_cn_cell_list", true);
         // Claude Generated (Sep 2026, Known Issue #32): with the per-step C6 refresh
         // (dispersion_c6_update, "stale-CN fix B" in prepareCNAndEEQ) the Gaussian weights feed
         // the ENERGY, not only dC6/dCN. The generator's CN-change cache (d4_cn_cache_threshold,

@@ -1378,6 +1378,8 @@ __global__ __launch_bounds__(64) void k_dispersion_halfgather_uv_shfl(
 
 // ============================================================================
 // Kernel 2b: Repulsion with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): Halves register pressure for intermediates.
 // Same formula as k_repulsion, but distances/exp computed in float.
 // FP64 accumulation boundaries at add_grad() and blockReduceAddEnergy().
@@ -3826,6 +3828,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_batm_vir(
 
 // ============================================================================
 // Kernel 9b: Bonded ATM with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): Saves ~35 registers on distance/angle intermediates.
 // Same formula as k_batm, FP64 accumulation at add_grad()/blockReduceAddEnergy().
 // ============================================================================
@@ -4324,6 +4328,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_xbonds_vir(
 
 // ============================================================================
 // Kernel 11b: Halogen Bonds with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): FP32 for distance/damping intermediates.
 // Same formula as k_xbonds, FP64 at add_grad()/blockReduceAddEnergy().
 // ============================================================================
@@ -10096,7 +10102,8 @@ struct FFWorkspaceHipImpl {
     CudaBuffer<double> d_coul_gam;      ///< [N]
     CudaBuffer<double> d_coul_alp;      ///< [N]
     bool               coul_self_on_gpu = false;
-    bool               use_mixed_precision = false;  ///< TODO: Restore to true after GPU gradient debugging complete
+    bool               use_mixed_precision = false;  ///< INACTIVE (2026-12-05): no caller sets it, so the *_mixed
+                                                     ///< kernels never run; switch: none (K15, TODO.md section 7)
 
     // GPU topology displacement check buffers (Claude Generated March 2026)
     RefCoordSoA ref_coords;  ///< Reference geometry SoA (rx[N], ry[N], rz[N]) — Phase 10, March 2026
@@ -10306,6 +10313,9 @@ struct FFWorkspaceHipImpl {
     hipEvent_t timing_sC_start = nullptr, timing_sC_end = nullptr;  ///< 3-body (4 kernels)
     hipEvent_t timing_p2_start = nullptr, timing_p2_end = nullptr;  ///< Phase 2 (Coulomb + post)
 
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // === CUDA Graph Capture — Phase 8 (Claude Generated March 2026) ===
     // For topology-stable MD steps, the entire charge-independent kernel sequence is
     // captured once into m_graph_phase1 and replayed via hipGraphLaunch() — near-zero
@@ -10823,6 +10833,9 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
 
     // dEdcn snapshot — always needed: dEdcnTotal() is public API (Coulomb chain-rule)
     m_impl->d_dEdcn_snapshot.alloc(natoms);
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // grad snapshot — always allocated to keep need_snapshots=true, which disables
     // Phase-1 CUDA graph capture. Graph capture fails on RTX 5080 (Blackwell): the
     // hipStreamBeginCapture path captures kernels without executing them; if
@@ -11082,6 +11095,8 @@ FFWorkspaceHip::~FFWorkspaceHip()
 
 // ============================================================================
 // Phase 8: CUDA Graph invalidation (Claude Generated March 2026)
+// INACTIVE (2026-12-05): no graph is ever captured (F6), so this only resets null handles; it stays
+// because the shared wrapper calls it on every topology change. Switch: none.
 // ============================================================================
 
 void FFWorkspaceHip::invalidateGraph()
@@ -13365,6 +13380,9 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     g_rocm_small_eeq_event = impl.single_stream ? impl.event_eeq_order : nullptr;
 
     // =========================================================================
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // Phase 8: CUDA Graph fast path (Claude Generated March 2026)
     // For topology-stable MD steps, the entire charge-independent kernel sequence
     // was captured on the first call and is replayed here via hipGraphLaunch().
@@ -13511,6 +13529,8 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     if (m_repulsion_enabled) {
         // Phase 8: n > 0 guard removed — n=0 produces a 1-block no-op (graph-capture safe)
         LaunchConfig cfg = getLaunchConfig(impl.bonded_rep.n, m_block_size);
+        // INACTIVE (2026-12-05): use_mixed_precision is always false; the *_mixed branches here and in the
+        // BATM/XB launches are dead code (K15, TODO.md section 7); switch: none
         if (impl.use_mixed_precision) {
             k_repulsion_mixed<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
                 impl.bonded_rep.n,
@@ -14017,6 +14037,9 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
     // are fully synchronized to the main stream before Phase-2 entries execute.
     // Phase-1-internal events (event_bonded, event_threebody) are NOT externally signaled
     // after graph replay → Phase-2 must NOT wait on them in that case.
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     const bool p1_was_graph = impl.m_graph_phase1_valid;
 
     // d_grad_snapshot is always allocated (see the setup near its alloc and the Phase-1 comment), so
@@ -15039,6 +15062,7 @@ const double* FFWorkspaceHip::getDeviceGamPtr() const
 
 // ---------------------------------------------------------------------------
 // setMixedPrecision — enable/disable FP32 intermediates for repulsion/batm/xbonds
+// INACTIVE (2026-12-05): no caller in src/; switch: none (K15, TODO.md section 7)
 // Claude Generated (March 2026)
 // ---------------------------------------------------------------------------
 void FFWorkspaceHip::setMixedPrecision(bool enable)

@@ -2146,8 +2146,13 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
         // Nov 2026 (A3b): minimum image with a periodic cell (nullptr: non-periodic, unchanged)
         // L1 (Nov 2026, Claude Generated): with a cell the same CN from a cell list (bitwise, see
         // CNCalculator::calculateGFNFFCNPeriodicLocal); it declines (false) where it does not apply.
-        const bool local = m_cell.active && m_config.get<bool>("d4_cn_periodic_local", true)
-            && CNCalculator::calculateGFNFFCNPeriodicLocal(m_atoms, geometry_bohr, 1600.0, -7.5, 4.4, m_cell, m_cn_values);
+        // P12 F14 (Dec 5, 2026, Claude Generated): without a cell the non-periodic cell list of
+        // CNCalculator::calculateGFNFFCNLocal, also bitwise (-gfnff.d4_cn_cell_list, default true).
+        const bool local = m_cell.active
+            ? (m_config.get<bool>("d4_cn_periodic_local", true)
+               && CNCalculator::calculateGFNFFCNPeriodicLocal(m_atoms, geometry_bohr, 1600.0, -7.5, 4.4, m_cell, m_cn_values))
+            : (m_config.get<bool>("d4_cn_local", true)
+               && CNCalculator::calculateGFNFFCNLocal(m_atoms, geometry_bohr, 1600.0, -7.5, 4.4, m_cn_values));
         if (!local)
             m_cn_values = CNCalculator::calculateGFNFFCN(m_atoms, geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
                 m_cell.active ? &m_cell : nullptr);

@@ -46,6 +46,8 @@ struct RocmGfnffOptions {
     // Claude Generated (Dec 2026, P4 of ROCM_POTENTIAL_REVIEW_2026-11): stream overlap of the GFN-FF step.
     bool eeq_event_order = true;  ///< -gfnff.rocm_eeq_event_order: device PPCG waits on an event after k_build_eeq_rhs (F1)
     bool disp_early      = true;  ///< -gfnff.rocm_disp_early: early D4 gradient also with worker streams (F2)
+    // Claude Generated (Dec 5, 2026, P12 K9): opt-in, changes the charges in the last bits.
+    bool eeq_matfree     = false; ///< -gfnff.rocm_eeq_matfree: matrix-free FP32 matvec in the projected PCG (K9)
 };
 
 /// Claude Generated (Oct 2026): thread-local slot of the options above (nullptr: member defaults).

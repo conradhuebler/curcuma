@@ -311,6 +311,7 @@ process-wide, and `true` from any ROCm method switches them on until the process
 | `-gfnff.rocm_solver_lock true\|false` | false | the same process-wide lock as `-xtb.rocm_solver_lock` (EEQ rocSOLVER calls) |
 | `-gfnff.rocm_eeq_event_order true\|false` | true | with `gpu_eeq_overlap`: the device projected-PCG EEQ waits on an event after the right-hand side is built, not on a blocking null-stream copy; same bits ([ROCM_STREAM_OVERLAP_2026-12-05.md](ROCM_STREAM_OVERLAP_2026-12-05.md)) |
 | `-gfnff.rocm_disp_early true\|false` | true | with `gpu_dispersion_overlap`, 500 atoms and more: D4 gradient gather on the pairwise stream parallel to the EEQ; same bits with `rocm_fixed_point` |
+| `-gfnff.rocm_eeq_matfree true\|false` | false | projected-PCG EEQ (500 atoms and more): the FP32 CG product forms the matrix entries on the fly instead of `rocblas_ssymv` on a stored FP32 copy; changes the charges in the last bits, MD -2 to -13 % at 1410 to 7320 atoms ([ROCM_P12_2026-12-05.md](ROCM_P12_2026-12-05.md)) |
 
 ## 5. Measuring it on your own machine
 

@@ -204,6 +204,7 @@ public:
         o.solver_lock   = get("rocm_solver_lock", o.solver_lock);
         o.eeq_event_order = get("rocm_eeq_event_order", o.eeq_event_order);   // Dec 2026 (P4 F1)
         o.disp_early      = get("rocm_disp_early", o.disp_early);               // Dec 2026 (P4 F2)
+        o.eeq_matfree     = get("rocm_eeq_matfree", o.eeq_matfree);             // Dec 5, 2026 (P12 K9)
         {
             const json* x = (g && g->contains("rocm_eeq_dense_check")) ? &(*g)["rocm_eeq_dense_check"]
                 : (config.contains("rocm_eeq_dense_check") ? &config["rocm_eeq_dense_check"] : nullptr);

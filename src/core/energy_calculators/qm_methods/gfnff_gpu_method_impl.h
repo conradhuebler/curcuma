@@ -721,6 +721,41 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     }
     auto t_after_topo = std::chrono::high_resolution_clock::now();
 
+    // P12 F12 (Claude Generated, Dec 5, 2026): the CPU-fallback decision needs only the host topology (fragment count
+    // as the device EEQ would receive it, prepareEEQParametersForGPU: params.nfrag = topo.nfrag), so it is made before
+    // the GPU upload; EnergyCalculator replaces this method when requestsCpuFallback() is true, so the upload
+    // (42 ms at 653 atoms, 167 ms at 6200 atoms, ROCm) is skipped. Same result, the CPU method does the work.
+    // Claude Generated (Oct 2026): the GPU wrapper never calls GFNFF::Calculation(), so the
+    // frag_charge_model ensemble (CPU default) does not act here: the reference rule would put the whole
+    // net charge on the fragment holding atom 1 (GMTKN55 gfnff, ROCm against CPU: 25 of 2462 structures
+    // differ, up to 131 kcal/mol, all of them charged). A charged molecule with several fragments therefore
+    // asks EnergyCalculator for the CPU method (requestsCpuFallback()); -gfnff.frag_charge_model reference
+    // keeps the GPU and makes the CPU use the same rule.
+    m_cpu_fallback_requested = (m_gfnff->getTopologyInfo().nfrag > 1 && mol.m_charge != 0 && m_gfnff->fragEnsembleRequested());
+    // Claude Generated (Oct 2026): user EEQ charge groups (-gfnff.charge_groups file|auto|ionpairs) need no CPU
+    // fallback on CUDA: the topology build (calculateTopologyInfo, Phase 10) writes them into TopologyInfo::fraglist/nfrag/
+    // qfrag, prepareEEQParametersForGPU hands exactly these to the device EEQ (fraglist -> uploadFragmentTopology,
+    // qfrag -> rhs_constraints, one Lagrange row per group), and -gfnff.cn_zero_guard runs in k_coulomb_postprocess.
+    // A charged system with groups still takes the ensemble fallback above unless frag_charge_model is reference.
+    // ROCm runs the same path since Nov 24, 2026 (trait true, docs/ROCM_PARITY_A1.md); a backend with the trait
+    // false asks for the CPU method.
+    if constexpr (!Backend::has_charge_groups_cn_guard) {
+        if (m_gfnff->hasUserChargeGroups() || m_gfnff->cnZeroGuardRequested())
+            m_cpu_fallback_requested = true;
+    }
+    // Claude Generated (Oct 2026): the ALPB solvation term exists only in GFNFF::Calculation(), which this
+    // wrapper never calls; before this check -gfnff.solvent water on -gpu rocm returned the gas-phase
+    // energy without a message (caffeine, 1 run: -4.67273706 against -4.68976245 Eh on the CPU).
+    if (m_gfnff->solvationActive()) {
+        m_cpu_fallback_requested = true;
+        m_cpu_fallback_reason = "GFN-FF: implicit solvent (ALPB) is not applied by the GPU path, calculation on the CPU";
+    }
+    if (m_cpu_fallback_requested) {
+        CitationRegistry::cite("gfnff");
+        CitationRegistry::cite("d4", "gfnff");
+        return true;
+    }
+
     // Upload parameters to GPU + create CPU residual
     if (!initGPUWorkspace()) {
         return false;
@@ -780,32 +815,6 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     m_gpu_upload_time_ms = std::chrono::duration<double, std::milli>(t_init_end - t_after_topo).count();
 
     m_initialized = true;
-
-    // Claude Generated (Oct 2026): the GPU wrapper never calls GFNFF::Calculation(), so the
-    // frag_charge_model ensemble (CPU default) does not act here: the reference rule would put the whole
-    // net charge on the fragment holding atom 1 (GMTKN55 gfnff, ROCm against CPU: 25 of 2462 structures
-    // differ, up to 131 kcal/mol, all of them charged). A charged molecule with several fragments therefore
-    // asks EnergyCalculator for the CPU method (requestsCpuFallback()); -gfnff.frag_charge_model reference
-    // keeps the GPU and makes the CPU use the same rule.
-    m_cpu_fallback_requested = (m_eeq_nfrag > 1 && mol.m_charge != 0 && m_gfnff->fragEnsembleRequested());
-    // Claude Generated (Oct 2026): user EEQ charge groups (-gfnff.charge_groups file|auto|ionpairs) need no CPU
-    // fallback on CUDA: the topology build (calculateTopologyInfo, Phase 10) writes them into TopologyInfo::fraglist/nfrag/
-    // qfrag, prepareEEQParametersForGPU hands exactly these to the device EEQ (fraglist -> uploadFragmentTopology,
-    // qfrag -> rhs_constraints, one Lagrange row per group), and -gfnff.cn_zero_guard runs in k_coulomb_postprocess.
-    // A charged system with groups still takes the ensemble fallback above unless frag_charge_model is reference.
-    // ROCm runs the same path since Nov 24, 2026 (trait true, docs/ROCM_PARITY_A1.md); a backend with the trait
-    // false asks for the CPU method.
-    if constexpr (!Backend::has_charge_groups_cn_guard) {
-        if (m_gfnff->hasUserChargeGroups() || m_gfnff->cnZeroGuardRequested())
-            m_cpu_fallback_requested = true;
-    }
-    // Claude Generated (Oct 2026): the ALPB solvation term exists only in GFNFF::Calculation(), which this
-    // wrapper never calls; before this check -gfnff.solvent water on -gpu rocm returned the gas-phase
-    // energy without a message (caffeine, 1 run: -4.67273706 against -4.68976245 Eh on the CPU).
-    if (m_gfnff->solvationActive()) {
-        m_cpu_fallback_requested = true;
-        m_cpu_fallback_reason = "GFN-FF: implicit solvent (ALPB) is not applied by the GPU path, calculation on the CPU";
-    }
 
     CitationRegistry::cite("gfnff");
     CitationRegistry::cite("d4", "gfnff");

@@ -8,6 +8,8 @@ Befund-Kennungen im Gesamtbericht: **K#** = Abschnitt 1 (GFN-FF Kernel-Ebene), *
 Statusmarken in den Tabellen: GELESEN (im Code belegt), GEMESSEN (Zahl aus einem Repo-Dokument, Quelle und n genannt, nicht
 neu gemessen), HYPOTHESE (nicht belegt, mit Prüfmessung). Alle Zeitangaben stammen aus Messungen vor dem 25.11.2026 und
 können für den heutigen Stand veraltet sein.
+Zeilenangaben gelten für `9007fcec`; die P12-Befunde (K7, K9, K11, K12, K14, K15, F6, F12 bis F14, F16, F21) liegen am
+2026-12-05 an anderen Zeilen, die aktuellen stehen in [ROCM_P12_2026-12-05.md](ROCM_P12_2026-12-05.md) und in TODO.md Abschnitt 7.
 
 <!-- Abschnitt 1 -->
 
