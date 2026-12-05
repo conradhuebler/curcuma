@@ -8,6 +8,10 @@ not get worse, every number with n, defaults only by the operator, out-of-sample
 failed leave-one-set-out), `dE_jump` statistics only with `-gfnff.disp_c6_fused false`, the 5 T0 criterion does not
 work below 10 atoms, a GFN2 pattern is not a reference.
 
+**Design rule (operator, Dec 6, 2026):** no group parameters. Parameters are atom-specific or element-species-specific only
+(element x valence state / hybridisation x charge state); functional-group or fragment-class tables are not wanted, neither for
+the charge model (RWP-Q, RWP4) nor for the well depths (RWP1, RWP2). Reference data may contain groups, the model may not.
+
 ## 0. Where we stand (sources in brackets)
 
 - Static barriers, B1s against gfnff (corrected Dec 6, 2026 after the Fable review: the lever-search table lists WEIGHTS, i.e. the contribution of
@@ -121,8 +125,8 @@ effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: 
   transfer against 40 of 42 for B0, 0 H switches in H3O+ at 1200 K against 503) and is 2.7x slower; the physical status
   of the suppression is unknown.
 - **Questions:** is H exchange in water clusters suppressed correctly (reference: ab-initio MD or QM energies of proton-hopping
-  profiles), is the offset the right model (continuous in the transferring proton), can the offset be assigned per charged group instead
-  of per fragment charge, and what replaces the ensemble variants that hit the variant guard (XC on B1sC: 8 early ends)?
+  profiles), is the offset the right model (continuous in the transferring proton), can the offset be assigned per atom (element x valence state x charge) instead
+  of per fragment charge (no group tables, see the design rule), and what replaces the ensemble variants that hit the variant guard (XC on B1sC: 8 early ends)?
 - **Method:** F-/OH-/H3O+ micro-solvated transfer profiles (n = 1..6 waters) with local GFN2 as diagnostic; offset on the continuous
   proton position; extension to Br, I, P with measurable local data only; ion-pair handling (IL16); decide the fate of EP/XC for the default.
 - **Acceptance:** transfer profiles within a stated factor of the reference barrier, no run hotter than B1s, IL16 and WATER27
@@ -152,16 +156,16 @@ effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: 
   dependent, no fit of kappa_Z per element before the hold-out exists); Q2 energy-based state mixing with coupling (EVB) plus CSR as diagonal
   offset, merged with RWP4. No sixth kappa_Z fit, no import of ACKS2/QTPIE/EEQ_BC as the next step. The old five-point gate of STAGE2 is
   superseded (it still demands the Cl2-/F2- r2SCAN-3c curves that were found 32 %/46 % too shallow on Sep 23, 2026).
-- **Species-specific IE/EA idea (operator question Dec 6, 2026):** the energy of a charge state E(q) = chi q + 1/2 J q^2 with chi = (IE + EA)/2 and
-  J = IE - EA is the root of EEQ/EEM/QEq; what GFN-FF's EEQ fits are charges, not the energies of charge states, which is why CSR offsets are needed.
-  A table of vertical IE and EA of fragment/group classes by hybridisation (OH, OR, COO-, NH2, SH, CN, halides, sp2/sp3 carbon radicals) from
-  r2SCAN-3c Delta-SCF would give those offsets (and a cubic term) from transferable data instead of a fit on APA7/PA26. Not yet tested; the
-  literature on valence-state/orbital electronegativity by hybridisation (PEOE-type, Hinze/Jaffe-type, bond-dependent EEM) is quoted from memory.
-- **Acceptance:** BH76_anionic gain >= 20 % with AHB21/CHB6/IL16 each not worse by more than 1 kcal/mol, neutral chemistry matrix (conformers <= 1.6, NCI <= 8 kcal/mol MAD),
-  react-MD NVE slope not worse than B2, kappa (or its analogue) reproducible from two starting points, the SN2 step test with the bond membership held fixed (a jump above 10
-  kcal/mol means perception, not charge), hold-out MAD not worse than in-sample by more than a stated margin; the Cl2-/F2- curve gate is replaced by hold-out curves from Q0.
-- **Data needed:** anionic SN2 hold-out (RWP3), Cl2-/F2-/Br2- DLPNO curves (exist for Cl, F), micro-solvated transfer scans (RWP4).
-- **Depends on:** RWP0, RWP3 (hold-out).
+- **Species-specific IE/EA idea (operator question Dec 6, 2026; restricted by the design rule above to atom/element-species parameters):** the energy of a
+  charge state E(q) = chi q + 1/2 J q^2 with chi = (IE + EA)/2 and J = IE - EA is the root of EEQ/EEM/QEq; what GFN-FF's EEQ fits are charges, not the
+  energies of charge states, which is why CSR offsets are needed. The parameter set would be indexed by element x valence state (hybridisation class
+  of the atom: sp3, sp2, sp, resolved from the atom's own neighbours and CN, as GFN-FF already does) x charge state (-1, 0, +1) and filled from
+  ATOMIC valence-state quantities: IE and EA of the atom in a defined valence configuration (orbital-averaged promotion energies: Delta-SCF
+  of free atoms and ions in prepared configurations, r2SCAN-3c or a better atomic method), plus a cubic term; molecular environment enters
+  only through the existing CN and charge dependence, not through group tables. Open: whether atomic valence-state values reproduce
+  the charge-state energies in molecules (e.g. the F- + H2O -> HF + OH- balance, PA26) or need a single global scaling per element; this is the
+  first measurement of Q0. Not yet tested; the literature on valence-state/orbital electronegativity by hybridisation (PEOE-type, Hinze/Jaffe-type,
+  bond-dependent EEM) is quoted from memory.
 
 ### RWP5 - metals and catalysis (P2, L, Opus + operator data)
 - **Goal:** H2 dissociation on Pt clusters and N2/H2 on Fe have the right thermochemical direction; metal events are cheap and smooth.
