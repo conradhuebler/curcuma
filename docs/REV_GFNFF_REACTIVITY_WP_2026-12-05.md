@@ -25,6 +25,7 @@ work below 10 atoms, a GFN2 pattern is not a reference.
 - Scenario comparison with the GFN2 pattern (no reference): event pattern equal in 1 of 11 inputs, partly in 3, different
   in 7 [REV_GFNFF_AMMONIA_SCENARIOS.md in the agent branch]; the lever search showed that missing attraction before bond
   perception is NOT the cause of Haber 0/6 N-H and the inert soup, the cause is open [REV_GFNFF_LEVER_SEARCH_REACT_2026-11-28.md].
+- Note (Fable review, Dec 6, 2026): 'no parameter lever' means no lever that passes rule A/B and leave-one-set-out together; levers with a positive leave-one-set-out gain exist (+109.1, +25.2, +9.3 in the static lever search) and the RWP2 lever (+46.2) is now the default b2.
 - Share of the static error a parameter cannot reach (disjoint, 52 closed-shell sets): MB16-43 20.2 %, open-shell
   reactions (no spin) 17.0 %, metal 12.0 %, charged 11.3 %, closed-shell neutral without metal 39.4 % [static lever search].
 
@@ -144,11 +145,21 @@ effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: 
   SQE, ACKS2, EEM/ReaxFF-style, charge-transfer terms of polarisable force fields, QTPIE, bond-order-dependent hardness,
   machine-learned charges)? Does any of them fit GFN-FF's parameter set (chi, gamma, alpha, CN dependence) without a global
   refit? What data does a defensible kappa (or analogue) need so that it is not in-sample again?
-- **Method:** (1) literature/knowledge review by a Fable agent with a recommendation and acceptance gates; (2) operator decision;
-  (3) Opus prototype with the data that exist locally, hold-out data requested from the operator before any fit.
-- **Acceptance:** the five gates of REV_GFNFF_STAGE2.md (reproducible kappa, Cl2-/F2- shape, BH76_anionic gain with AHB21/CHB6/IL16
-  not worse, neutral chemistry matrix, react-MD NVE slope) plus the SN2 step test of RWP3b (largest neighbour jump <= 10 kcal/mol)
-  and a hold-out.
+- **Method (decided Dec 6, 2026 after the Fable review, REV_GFNFF_FABLE_REVIEW_2026-12-06.md):** Q0 generate an r2SCAN-3c hold-out locally
+  (SN2 scans with several nucleophiles, proton-transfer scans, Hirshfeld charges and dipoles; operator approval for the ORCA runs given,
+  compute budget to be fixed) and a species-specific charge-state table (vertical IE and EA of fragment and group classes by hybridisation,
+  see below); Q1 merge the soft switch and SQE `vanishing` into one pair-capacity model on the geometric pair set (kappa = 1/c, bond-order
+  dependent, no fit of kappa_Z per element before the hold-out exists); Q2 energy-based state mixing with coupling (EVB) plus CSR as diagonal
+  offset, merged with RWP4. No sixth kappa_Z fit, no import of ACKS2/QTPIE/EEQ_BC as the next step. The old five-point gate of STAGE2 is
+  superseded (it still demands the Cl2-/F2- r2SCAN-3c curves that were found 32 %/46 % too shallow on Sep 23, 2026).
+- **Species-specific IE/EA idea (operator question Dec 6, 2026):** the energy of a charge state E(q) = chi q + 1/2 J q^2 with chi = (IE + EA)/2 and
+  J = IE - EA is the root of EEQ/EEM/QEq; what GFN-FF's EEQ fits are charges, not the energies of charge states, which is why CSR offsets are needed.
+  A table of vertical IE and EA of fragment/group classes by hybridisation (OH, OR, COO-, NH2, SH, CN, halides, sp2/sp3 carbon radicals) from
+  r2SCAN-3c Delta-SCF would give those offsets (and a cubic term) from transferable data instead of a fit on APA7/PA26. Not yet tested; the
+  literature on valence-state/orbital electronegativity by hybridisation (PEOE-type, Hinze/Jaffe-type, bond-dependent EEM) is quoted from memory.
+- **Acceptance:** BH76_anionic gain >= 20 % with AHB21/CHB6/IL16 each not worse by more than 1 kcal/mol, neutral chemistry matrix (conformers <= 1.6, NCI <= 8 kcal/mol MAD),
+  react-MD NVE slope not worse than B2, kappa (or its analogue) reproducible from two starting points, the SN2 step test with the bond membership held fixed (a jump above 10
+  kcal/mol means perception, not charge), hold-out MAD not worse than in-sample by more than a stated margin; the Cl2-/F2- curve gate is replaced by hold-out curves from Q0.
 - **Data needed:** anionic SN2 hold-out (RWP3), Cl2-/F2-/Br2- DLPNO curves (exist for Cl, F), micro-solvated transfer scans (RWP4).
 - **Depends on:** RWP0, RWP3 (hold-out).
 
@@ -203,7 +214,7 @@ effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: 
   report); detection of the missing-wall case; exit code of the variant guard.
 - **Method:** NVE sweeps (dt, wall off) on the H2 bath, the water clusters and the neutral campaign; wall prototype
   (opt-in) tested on f_w10 2000 K; fix exit code.
-- **Acceptance:** B1s gate arm of `cli_simplemd_18` passes with a stated dt; collapse rate (charged, n >= 50) 0 with CI upper bound <= 0.07;
+- **Acceptance:** B1s gate arm of `cli_simplemd_18` passes with a stated dt; collapse rate on independent cells (not replicas of one cell: charged, >= 14 cells with n >= 5 per cell, i.e. more than the 50 runs of the S12 design) with a Clopper-Pearson upper bound <= 0.07;
   guard stops with a non-zero exit code.
 - **Depends on:** RWP0.
 

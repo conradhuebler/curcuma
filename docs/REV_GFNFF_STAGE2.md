@@ -518,6 +518,8 @@ existing class-D guard cannot see happening. `-gfnff.rev_charge_model sqe
 anionic-NCI setting (its one measured, reproducible effect: BH76 MAD 48.1 -> 39.4 at that
 setting, `KAPPA_FIT_STATUS.md`).
 
+**Note (Dec 6, 2026, Fable review, REV_GFNFF_FABLE_REVIEW_2026-12-06.md):** the Cl2-/F2- point of this gate refers to r2SCAN-3c curves found too shallow on Sep 23, 2026 and to a non-goal of the roadmap; the gate is superseded by the acceptance of RWP-Q in REV_GFNFF_REACTIVITY_WP_2026-12-05.md (hold-out generated locally, SN2 step test with fixed bond membership).
+
 **Five-point gate for reconsidering** (`FABLE_REVIEW_3.md` Q3, all measured, none met yet):
 kappa_Z reproducible from two fit starting points (within 0.1 Eh); the Cl2-/F2- curve SHAPE
 (not one point) at rms <= 5 kcal/mol for r <= 1.2 r_eq against fragment-anchored r2SCAN-3c
