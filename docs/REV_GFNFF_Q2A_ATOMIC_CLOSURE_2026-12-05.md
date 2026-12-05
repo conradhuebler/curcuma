@@ -1,0 +1,113 @@
+# RWP-Q Q2a: atomic closure of the charge-state reference (Dec 5, 2026)
+
+🤖 AI-generated, ⚙️ machine-measured, human review pending. No source change, no new ORCA run. Binary `release_m/curcuma`
+(CPU, md5 `8374498bfc76`, same results as Q1: b2 and CSR hold-out summaries identical). Work directory (untracked):
+`test_cases/revgfnff_q2a_closure/` (`q2a_eval.py`, `q2a_eval.out`, `holdout_summary.txt`, `holdout/q1_holdout.json`,
+`atoms/atoms.txt`). Hold-out: `scripts/q0_holdout.py --csr-table NAME:SPEC` (new option, built-in variants and cache
+keys unchanged). All energies kcal/mol; MAD / mean / max |err| (n).
+
+## Model energies of the free atom (step 1)
+
+curcuma computes single atoms: E(X, q=0) = 0, the ion energy is the EEQ self-energy only (revgfnff = gfnff, identical).
+Model transitions dE(-1) = E(X-) - E(X) span -0.66 (C) to -1.24 Eh (O), dE(+1) +1.46 to +2.09 Eh, against reference -EA
+-0.05..-0.13 and IE +0.30..+0.64 Eh (Q0 table: CCSD(T), I r2SCAN/QZ; H: IE 0.5 exact, EA 0.754 eV quoted from memory).
+
+## Tables (Eh per unit charge, full specs in `q2a_eval.json`)
+
+- T0 built-in. T1 atomic closure: anion a[Z] = -EA - dE(-1), cation c[Z] = IE - dE(+1); sign convention checked against
+  T0: T0 - T1 is -1.164 (F) and -1.154 Eh (Cl) for the anions, i.e. T1 reproduces the fitted Cl-F difference (+49 against
+  +56 kcal/mol) up to the gauge. Other anions relative to F, T1 / T0: O +270/+180, S +139/+177, N +288/+162, C -88/+137.
+- T2 = s T1, s = 0.505: one global parameter, grid 0..1.5, objective = mean set MAD of APA7, PA26, PArel, BH76RC (the CSR
+  training sets, e_H = -mean PA26 error as in the CSR doc). T3 = T0 + Br/I from T1 shifted by the mean T0 - T1 of F and Cl
+  (anion -1.159, cation +0.964 Eh; no fit, but the anchor is the in-sample T0).
+- T4 (diagnostic, not asked, NOT an atomic closure): T3 with the O, N, C, S anion entries from the model's own transition
+  of the hydride radical (OH, NH2, CH3, SH; G21EA species) against the G21EA molecular EA, same gauge shift. No
+  optimisation, but G21EA EAs enter APA7, so T4 is not independent of the T0 training data.
+- Linear prediction E_T = E_base + sum feat_k T_k checked against real runs on 327 charged GMTKN55 structures: max |diff|
+  6e-4 (T1), 4e-4 (T2), 5e-6 (T0, T3), 3e-4 (T4). Neutral structures: gradient md5 (incl. energy) of 3 structures
+  (ACONF/B_G, MB16-43/01, W4-11/h2o) identical for base, T1, T3.
+
+## Hold-out (Q0 SN2, curcuma minus DLPNO-CCSD(T) unless noted)
+
+| table | fwd (20) | I (20) | rxn (14) | fwd vs wB97X-3c (26) | mean abs I BH76 (4, in-sample of SOFT) | abs I halide-only (6) / OH,SH,CN (14) |
+|---|---|---|---|---|---|---|
+| b2, no CSR | 24.5 / +21.0 / 86 | 28.2 / +13.9 / 80 | 69.1 / +20.4 / 156 | 25.5 | 9.4 | 19.5 / 32.0 |
+| T0 | 34.2 / +12.7 / 132 | 35.3 / -0.6 / 89 | 82.4 / +38.0 / 209 | 36.7 | 25.6 | 26.0 / 39.3 |
+| T1 | 37.6 / +15.9 / 159 | 39.8 / +20.2 / 103 | 79.1 / -12.3 / 153 | 42.9 | 32.3 | 10.6 / 52.3 |
+| T2 (s 0.505) | 26.7 / +18.4 / 105 | 26.0 / +17.1 / 79 | 42.5 / +3.9 / 106 | 28.8 | 18.2 | 15.0 / 30.7 |
+| T3 | 28.7 / +16.9 / 98 | 28.5 / +13.3 / 80 | 40.1 / +10.2 / 93 | 30.3 | 25.6 | 10.1 / 36.4 |
+| T4 (diag.) | 26.1 / +19.3 / 84 | 22.0 / +11.1 / 80 | 35.1 / +23.5 / 85 | 27.4 | 20.6 | 10.1 / 27.1 |
+
+Methyl-cation-affinity error relative to F (n = 1 each; I against wB97X-3c, no DLPNO for I):
+
+| table | Cl | Br | I | OH | SH | CN |
+|---|---|---|---|---|---|---|
+| b2 | +61 | +51 | +84 | +156 | +140 | +70 |
+| T0 | +6 | -203 | -170 | -24 | -37 | -87 |
+| T1 | +12 | -5 | -17 | -114 | +1 | -141 |
+| T2 | +37 | +22 | +33 | +20 | +70 | -36 |
+| T3 | +6 | -9 | -20 | -24 | -37 | -87 |
+| T4 | +6 | -9 | -20 | +37 | +21 | -48 |
+
+The 14 reaction errors are differences of 7 group values, so the effective sample is 6 group values, not 14.
+
+## Training and other sets (GMTKN55, set MAD; * = training set of T0 and of s)
+
+| set (n) | b2 | T0 | T1 | T2 | T3 | T4 |
+|---|---|---|---|---|---|---|
+| APA7* (7) | 98.6 | 26.7 | 101.4 | 54.7 | 26.7 | 49.4 |
+| PA26* (26) | 25.1 | 21.2 | 47.5 | 35.6 | 21.2 | 21.2 |
+| PArel* (20) | 31.0 | 31.0 | 31.0 | 30.4 | 31.0 | 31.0 |
+| BH76RC* (30) | 47.4 | 33.5 | 40.0 | 36.7 | 33.5 | 35.8 |
+| mean of the four | 50.5 | 28.1 | 55.0 | 39.3 | 28.1 | 34.4 |
+| APT21 (21) | 58.3 | 44.1 | 144.9 | 72.5 | 44.1 | 30.2 |
+| BH76 (76) | 27.3 | 26.0 | 27.4 | 25.4 | 26.0 | 25.0 |
+| IL16 (16) | 71.1 | 72.9 | 81.4 | 47.6 | 72.9 | 96.1 |
+| AHB21 (21) / CHB6 (6) | 8.75 / 2.41 | unchanged | unchanged | unchanged | unchanged | unchanged |
+| G21EA (25) / G21IP (36), gauge sets | 590 / 713 | 670 / 719 | 51 / 174 | 289 / 406 | 670 / 719 | 700 / 719 |
+
+F- + H2O -> HF + OH- (reference +20.8, error): b2 -138.2, T0 +41.7 (CSR doc had +17.6 on the older base), T1 +131.6,
+T2 -1.9 (APA7 is in the s training), T3 +41.7, T4 -19.2. Ion-pair sets of the falsifier package (FPT3, `fpkg/species/*.xyz`)
+could not be run: the species geometries are missing from the archive copy (`_agent_artifacts_2026-11-18/worktree_extracts/a2330fed1b278608c/_csr/fpkg`).
+
+## Findings (each with the measurement that would refute it)
+
+1. **The atomic closure is exact for monatomic ions and fixes the halides without a fit.** T1 MCA errors Cl +12, Br -5,
+   I -17 (n = 1 each), G21EA atom entries 0 +- 1. T3 (T0 + closure for Br/I) removes the Br/I break of T0 (Br -203 -> -9,
+   I -170 -> -20) and halves the hold-out reaction error (69.1 -> 40.1, n = 14, effective 6). Refuted if a halide outside
+   the hold-out (e.g. BH76 Br/I entries, halide PAs with Br/I) misses by more than 20; not measured (no such data here).
+2. **The atomic closure is wrong for polyatomic anions.** The model's transition of the hydride radical differs from the
+   free atom by about 0.23 Eh (145 kcal/mol) with opposite signs: OH -1.010 vs O -1.240, NH2 -0.979 vs N -1.209, CH3
+   -0.900 vs C -0.664 Eh (the EEQ spreads the charge over the H atoms and the element spread of the free-atom
+   self-energy is compressed). G21EA residuals under T1: OH -154, NH2 -166, CH3 +175, CN -112, SH -24 (n = 1 each), and
+   the MCA errors follow them (OH -114, CN -141). One global s cannot remove an error of opposite sign: s = 0.5 trades the
+   halides (Cl +37) against OH (+20). Refuted if a closure on the atom-in-molecule transition (T4-type) still leaves the
+   OH/CN MCA errors above 100; measured: +37 / -48 (n = 1 each), so not refuted.
+3. **In-sample and hold-out rank the tables in opposite order.** Training mean MAD: T0 = T3 28.1 < T4 34.4 < T2 39.3 <
+   b2 50.5 < T1 55.0; hold-out reaction error: T4 35.1 < T3 40.1 < T2 42.5 < b2 69.1 < T1 79.1 < T0 82.4. T0's in-sample
+   advantage does not transfer (Br/I absent from its training). Refuted by a hold-out with more groups where T0 beats T3.
+4. **No table improves the forward barrier or the intrinsic error beyond the noise floor.** fwd MAD b2 24.5 against
+   26.1-37.6 for every CSR table; I: T2 26.0, T4 22.0 against 28.2 (n = 20; wB97X-3c - DLPNO noise 3.2). The BH76 SN2 TS
+   (where SOFT was tuned) get worse with every table (9.4 -> 18-32, n = 4). A diagonal offset per species moves reaction
+   energies; the barrier error sits in the TS (CN_CN I +80 in every table). Refuted if a table lowers I MAD below 20 on
+   the 20 TS; none does.
+5. **IL16 decides against the cation side of T1/T4:** T1 cations worsen PA26 (25.1 -> 47.5) and IL16 (+10.4); T4 IL16
+   +25 over b2 (T4 anions with T0 cations, gauge anchored on F/Cl only). AHB21 and CHB6 do not move (cause not checked; presumably the
+   same centre weights in complex and fragment).
+
+## Limits
+
+- Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
+  no cations, no Br/I entries of the CSR training sets, no FPT3/ion-pair falsifier set (geometries missing).
+- T2's s and T3's gauge anchor use the in-sample data; T4 uses G21EA EAs that also define APA7 and is applied from one
+  hydride per element to every O/N/C/S anion (alkoxide, carboxylate, thiolate untested).
+- Atomic references: CCSD(T) except I (r2SCAN/QZ); H EA quoted from memory; hybrid valence states not available (Q0).
+- Not run: react MD, FD gradients (CSR has no own gradient; unchanged code path), GPU.
+
+## Consequence for Q2b
+
+The charge-state energy of a monatomic ion is closed by the atom; for a polyatomic group the missing piece is the model's
+own atom-in-molecule transition, i.e. the EEQ self-energy of the centre in its valence state (charge partly on the H atoms).
+An element x valence-state closure computed from the model itself (as T4, but from model hydrides with ATOMIC valence-state
+references instead of molecular EAs) is the design-rule-compatible candidate for the diagonal of Q2b. The EVB coupling
+must then carry the TS (finding 4): the diagonal offsets alone leave the intrinsic error at 22-40.

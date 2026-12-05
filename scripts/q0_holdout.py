@@ -21,7 +21,10 @@ reports per variant:
       I = (err_fwd + err_rev)/2 per TS, as analyze_q0.py a0() (BH76 geometries from test_cases/GMTKN55-testset).
 
 usage: python3 scripts/q0_holdout.py --curcuma release_m/curcuma [--q0 ../_q0_orca] [--out DIR] [--jobs 8]
-       [--variants rev_b2,gfnff,...]
+       [--variants rev_b2,gfnff,...] [--csr-table NAME:SPEC ...]
+--csr-table (Dec 5, 2026, RWP-Q Q2a) adds a variant csr_NAME = b2 + rev_charge_state_ref with
+-gfnff.rev_charge_state_ref_values SPEC (a<Z>=<Eh>,c<Z>=<Eh>,...; entries not given keep the built-in table), appended
+to --variants; the built-in variants and their cache keys are unchanged.
 Results are cached per variant and structure in DIR/sp_cache.json (key = variant|structure|args); delete it to rerun.
 """
 import argparse, json, os, re, shutil, subprocess, tempfile, threading
@@ -399,12 +402,20 @@ def main():
     ap.add_argument('--out', default=f'{REPO}/test_cases/revgfnff_q1_holdout')
     ap.add_argument('--jobs', type=int, default=8)
     ap.add_argument('--variants', default=','.join(VARIANTS))
+    ap.add_argument('--csr-table', action='append', default=[], metavar='NAME:SPEC',
+                    help='extra variant csr_NAME: b2 + rev_charge_state_ref with rev_charge_state_ref_values SPEC')
     a = ap.parse_args()
+    extra = []
+    for t in a.csr_table:
+        name, spec = t.split(':', 1)
+        v = f'csr_{name}'
+        VARIANTS[v] = ['-method', 'revgfnff', '-gfnff.rev_charge_state_ref', 'true', '-gfnff.rev_charge_state_ref_values', spec]
+        BASE_OF[v] = 'rev_b2'; extra.append(v)
     global TMPROOT
     TMPROOT = f'{a.out}/_tmp'; os.makedirs(TMPROOT, exist_ok=True); binary = os.path.abspath(a.curcuma)
     S = collect_structures(a.q0)
     cpath = f'{a.out}/sp_cache.json'; cache = json.load(open(cpath)) if os.path.exists(cpath) else {}
-    vnames = a.variants.split(',')
+    vnames = a.variants.split(',') + [v for v in extra if v not in a.variants.split(',')]
     todo = [(v, n) for v in vnames for n in S if f'{v}|{n}|{" ".join(VARIANTS[v])}' not in cache]
     print(f'{len(S)} structures, {len(vnames)} variants, {len(todo)} single points to run')
 
