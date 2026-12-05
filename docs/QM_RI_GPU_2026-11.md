@@ -287,5 +287,30 @@ the first build: during a run it drops (aaa-bglc: 13.3 -> 6.5 GiB) while the emu
 - Energies equal between off / on / auto to <= 3e-10 Eh; (H2O)20 gradient vs off <= 5.5e-11 (largest component).
 - `auto` is up to 7 % behind `on` for (H2O)20. The synchronised per-call timings predicted a larger gain of native Y than
   the unsynchronised runs show (reason not investigated); the thresholds rest on those timings and the table above.
-- Not tested: TZVP in the final build, open shell, KS, nocc > 257, other GPUs; the streamed, FP32 and batched paths do
-  not use the emulation.
+- Not tested: TZVP in the final build, nocc > 400, other GPUs; the streamed, FP32 and batched paths do not use the
+  emulation.
+
+**Open shell, Kohn-Sham, nocc up to 400** (same build, J/K ms, n = 1). `Y native` / `Y emul.` force the exchange GEMM
+(temporary local switch, not in the code); the rank update follows the memory rule in both. `(H2O)40+O2` is a triplet
+(n_alpha 209, n_beta 207, <S^2> 2.03 HF, 2.01 B3LYP). def2-SVP unless noted.
+
+| case | kernel | ballast MiB | off | on | auto | Y native | Y emul. |
+|---|---|---|---|---|---|---|---|
+| B3LYP (H2O)40 | compact | 0 | 26065 | 14929 | 14063 | 20327 | 13927 |
+| B3LYP (H2O)40 | packed | 0 | 27612 | 15804 | 15771 | 23397 | 15781 |
+| B3LYP C32H66 | compact | 0 | 8131 | 6949 | 5393 | 5390 | 6944 |
+| B3LYP aaa-bglc | compact | 0 | 42542 | 23906 | 24057 | 36803 | 23944 |
+| B3LYP (H2O)40 | compact | 20000 | 24437 | 28093 (a) | 19001 | | |
+| UHF (H2O)40+O2 | compact | 0 | 99911 | 54269 | 55312 | 81501 | 54257 |
+| UHF (H2O)40+O2 | packed | 0 | 109806 | 59050 | 59725 | 90530 | 57385 |
+| UHF (H2O)40+O2 | compact | 22000 | 96996 | 107462 | 72773 | | |
+| UKS B3LYP (H2O)40+O2 | compact | 0 | 95999 | 51985 | 52540 | 78545 | 53038 |
+| HF (H2O)80, SV(P), nocc 400 | compact | 0 | 154579 | 51910 | 52705 | 109177 | 51894 |
+| HF C96H194, SV(P), nocc 385 | compact | 0 | 184524 | 71806 | 62666 | 62701 | 71775 |
+
+- `auto` is within 4 % of the fastest column in every row (largest: UHF packed) and the fastest with ballast.
+- Energies of the modes agree to <= 2e-10 Eh in each case. Gradients of these cases were not compared.
+- (a) one counted fallback in that run: device XC setup could not allocate the grid, XC ran on the CPU (`on` only; the
+  J/K time is not directly comparable).
+- Open shell: the factorisation of the two densities takes 7.6-9.2 s of the J/K time of the UHF/UKS runs (closed shell
+  B3LYP (H2O)40: about 0.1 s). Not investigated.
