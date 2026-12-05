@@ -1,0 +1,25 @@
+{
+ "_command": "md",
+ "_input": "test_cases/structures/clusters/water64-vapour.xyz",
+ "_comment": "free: 64 H2O vapour in a wall of R 16 A (density about 1/200 of the liquid), cooled 500 -> 250 K in 100 ps, wall fixed; expect clusters merging into one droplet at 420-330 K (docs/WATER_PHASES_TEACHING.md)",
+ "simplemd": {
+  "method": "gfnff",
+  "charge": 0,
+  "spin": 0,
+  "time_step": 1.0,
+  "thermostat": "csvr",
+  "seed": 1,
+  "threads": 1,
+  "temperature": 500,
+  "coupling": 100.0,
+  "max_time": 105000,
+  "dump_frequency": 100,
+  "wall_type": "spheric",
+  "wall_potential": "logfermi",
+  "wall_radius": 16.0,
+  "wall_temp": 1000.0,
+  "print_frequency": 100,
+  "temp_ramp": true,
+  "temp_schedule": "500:steps:5000;250:steps:100000"
+ }
+}

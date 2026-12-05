@@ -1,0 +1,25 @@
+{
+ "_command": "md",
+ "_input": "test_cases/structures/clusters/water1000-ice-ih.xyz",
+ "_comment": "free: 1000 H2O ice-Ih-like cluster (3000 atoms), 2 ps at 150 K, then 150 -> 330 K in 30 ps (6 K/ps, faster than the 64-molecule run); about 7 steps/s on 1 thread, 35 on 16 threads. Other scenarios of this size by command line: -md <water1000-droplet|water1000-ice-seeded>.xyz -temp_schedule ... -temperature ... -wall_radius ... (docs/WATER_PHASES_TEACHING.md)",
+ "simplemd": {
+  "method": "gfnff",
+  "charge": 0,
+  "spin": 0,
+  "time_step": 1.0,
+  "thermostat": "csvr",
+  "seed": 1,
+  "threads": 1,
+  "temperature": 150,
+  "coupling": 100.0,
+  "max_time": 32000,
+  "dump_frequency": 200,
+  "wall_type": "spheric",
+  "wall_potential": "logfermi",
+  "wall_radius": 30.0,
+  "wall_temp": 1000.0,
+  "print_frequency": 200,
+  "temp_ramp": true,
+  "temp_schedule": "150:steps:2000;330:steps:30000"
+ }
+}

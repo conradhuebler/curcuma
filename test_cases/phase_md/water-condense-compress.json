@@ -1,0 +1,24 @@
+{
+ "_command": "md",
+ "_input": "test_cases/structures/clusters/water64-vapour.xyz",
+ "_comment": "wall radius ramp: 64 H2O vapour at constant 450 K, wall R 16 -> 8 A in 60 ps (hold 5 ps first); expect a droplet to form while the wall closes in (docs/WATER_PHASES_TEACHING.md)",
+ "simplemd": {
+  "method": "gfnff",
+  "charge": 0,
+  "spin": 0,
+  "time_step": 1.0,
+  "thermostat": "csvr",
+  "seed": 1,
+  "threads": 1,
+  "temperature": 450,
+  "coupling": 100.0,
+  "max_time": 65000,
+  "dump_frequency": 100,
+  "wall_type": "spheric",
+  "wall_potential": "logfermi",
+  "wall_radius": 16.0,
+  "wall_temp": 1000.0,
+  "print_frequency": 100,
+  "wall_radius_schedule": "16:steps:5000;8:steps:60000"
+ }
+}

@@ -2906,6 +2906,63 @@
    "description": "comment line: water C2v, r(OH)=0.9572 A"
   },
   {
+   "id": "water1000-droplet",
+   "class": "clusters",
+   "file": "clusters/water1000-droplet.xyz",
+   "format": "xyz",
+   "formula": "H2000O1000",
+   "natoms": 3000,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 126071,
+   "sha256": "810b90dc0cf06e4370c92b9b54d072b2a0e22502db0e0eb941647d087a524385",
+   "provenance": {
+    "kind": "constructed",
+    "description": "1000 H2O at random orientation in a sphere of 0.997 g/cm3 nominal density (R 19.3 A), O...O >= 2.6 A, other contacts >= 1.5 A; scripts/water_phase_gen.py droplet 1000 (seed 1); not an equilibrated liquid, not optimised"
+   },
+   "notes": "Start structure of the 1000-molecule water phase-change runs (docs/WATER_PHASES_TEACHING.md); atom order O,H,H per molecule is load-bearing for scripts/water_phase_check.py. Not a minimum."
+  },
+  {
+   "id": "water1000-ice-ih",
+   "class": "clusters",
+   "file": "clusters/water1000-ice-ih.xyz",
+   "format": "xyz",
+   "formula": "H2000O1000",
+   "natoms": 3000,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 126070,
+   "sha256": "9c48f46bf86efcf621907b379111743407bdff575698d8cbedd09b37295e176e",
+   "provenance": {
+    "kind": "constructed",
+    "description": "1000 H2O: Ih-like cluster, wurtzite oxygen lattice (a 4.52 A, ideal c/a), the 1000 oxygens closest to an off-lattice centre, protons by Monte Carlo search under the ice rules (focused flips at violating oxygens), smallest net-dipole proxy of 3 valid orientations; scripts/water_phase_gen.py ice 1000 --tries 3 (seed 1); O-H 0.97 A, not optimised"
+   },
+   "notes": "Start structure of the 1000-molecule water phase-change runs (docs/WATER_PHASES_TEACHING.md); atom order O,H,H per molecule is load-bearing for scripts/water_phase_check.py. Not a minimum."
+  },
+  {
+   "id": "water1000-ice-seeded",
+   "class": "clusters",
+   "file": "clusters/water1000-ice-seeded.xyz",
+   "format": "xyz",
+   "formula": "H2000O1000",
+   "natoms": 3000,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 126074,
+   "sha256": "8cf65c0d589f064fa143a605e0964eaa4883e6c6c39eea7c8ae0909d9e3692e1",
+   "provenance": {
+    "kind": "constructed",
+    "description": "ice core of 300 H2O (as water1000-ice-ih, 300 oxygens, ice-rule protons) inside a random liquid-like shell of 700 H2O; scripts/water_phase_gen.py seeded 1000 --core 300 --tries 3 (seed 1); not optimised"
+   },
+   "notes": "Start structure of the 1000-molecule water phase-change runs (docs/WATER_PHASES_TEACHING.md); atom order O,H,H per molecule is load-bearing for scripts/water_phase_check.py. Not a minimum."
+  },
+  {
    "id": "water216-box.sc-s1",
    "class": "bulk",
    "file": "bulk/water216-box.sc-s1.xyz",
@@ -2923,6 +2980,82 @@
     "description": "Cubic periodic water box, 216 H2O on a simple-cubic 6x6x6 lattice, L = 18.625793445945 A (rho 1.0 g/cm3), rigid TIP3P-like monomers (rOH 0.9572 A, HOH 104.52 deg), random orientations seed 1; built Nov 2026 with build_waterbox.py --n 216 --seed 1 of the operator project GFN-FF-Wasser; not relaxed. The comment line carries the unitcell."
    },
    "notes": "Periodic GPU parity cell of pbc_xtb_gpu_parity (WP-PERIODIC-XTB G2-G6)"
+  },
+  {
+   "id": "water64-droplet",
+   "class": "clusters",
+   "file": "clusters/water64-droplet.xyz",
+   "format": "xyz",
+   "formula": "H128O64",
+   "natoms": 192,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 8132,
+   "sha256": "964ce1297ec866856520001069536533f805493976ba663d1b6cfbec0ef73aae",
+   "provenance": {
+    "kind": "constructed",
+    "description": "64 H2O at random orientation in a sphere of 0.997 g/cm3 nominal density (R 7.71 A), O...O >= 2.6 A, other contacts >= 1.5 A; scripts/water_phase_gen.py droplet 64 (seed 1); not an equilibrated liquid, not optimised"
+   },
+   "notes": "Start structure of a water phase-change teaching scenario (docs/WATER_PHASES_TEACHING.md); atom order O,H,H per molecule is load-bearing for scripts/water_phase_check.py. Not a minimum."
+  },
+  {
+   "id": "water64-ice-ih",
+   "class": "clusters",
+   "file": "clusters/water64-ice-ih.xyz",
+   "format": "xyz",
+   "formula": "H128O64",
+   "natoms": 192,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 8131,
+   "sha256": "74980db91e81e414fc465583ddb813eb7c6be14078848a56972740558ce35173",
+   "provenance": {
+    "kind": "constructed",
+    "description": "64 H2O: Ih-like cluster, wurtzite oxygen lattice (a 4.52 A, ideal c/a), the 64 oxygens closest to an off-lattice centre, protons by Monte Carlo search under the ice rules (<=2 donated, <=2 accepted per O, dangling OH on the surface), lowest net-dipole proxy of 50 valid orientations; scripts/water_phase_gen.py ice 64 (seed 1); O-H 0.97 A, not optimised"
+   },
+   "notes": "Start structure of a water phase-change teaching scenario (docs/WATER_PHASES_TEACHING.md); atom order O,H,H per molecule is load-bearing for scripts/water_phase_check.py. Not a minimum."
+  },
+  {
+   "id": "water64-ice-seeded",
+   "class": "clusters",
+   "file": "clusters/water64-ice-seeded.xyz",
+   "format": "xyz",
+   "formula": "H128O64",
+   "natoms": 192,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 8135,
+   "sha256": "72dd1ba8140d87d668a5295998d8cf927a0beb1a1c987cbdb759a0568dfbc6bd",
+   "provenance": {
+    "kind": "constructed",
+    "description": "ice core of 24 H2O (as water64-ice-ih, 24 oxygens, protons by the ice rules) inside a random liquid-like shell of 40 H2O; scripts/water_phase_gen.py seeded 64 --core 24 (seed 1); forced start for a freezing run; not optimised"
+   },
+   "notes": "Start structure of a water phase-change teaching scenario (docs/WATER_PHASES_TEACHING.md); atom order O,H,H per molecule is load-bearing for scripts/water_phase_check.py. Not a minimum."
+  },
+  {
+   "id": "water64-vapour",
+   "class": "clusters",
+   "file": "clusters/water64-vapour.xyz",
+   "format": "xyz",
+   "formula": "H128O64",
+   "natoms": 192,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 8131,
+   "sha256": "c9b713ab37de25425fa67b37b4d62c48350bca6b3a242aed80ab666014a5b96a",
+   "provenance": {
+    "kind": "constructed",
+    "description": "64 H2O at random orientation in a sphere of R 15 A, O...O >= 3.4 A; scripts/water_phase_gen.py vapour 64 --radius 15 (seed 1); not optimised"
+   },
+   "notes": "Start structure of a water phase-change teaching scenario (docs/WATER_PHASES_TEACHING.md); atom order O,H,H per molecule is load-bearing for scripts/water_phase_check.py. Not a minimum."
   },
   {
    "id": "water8-cluster",

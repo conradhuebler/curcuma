@@ -267,6 +267,13 @@ foreach(_rmd reactions-haber-bosch-gas reactions-haber-bosch-gas-control reactio
                    "${CMAKE_CURRENT_BINARY_DIR}/simplemd/18_reaction_md_inputs/${_rmd}.json" COPYONLY)
 endforeach()
 set_tests_properties(cli_simplemd_18_reaction_md_inputs PROPERTIES TIMEOUT 240 LABELS "simplemd;gfn2;reaction_md")
+# Claude Generated (Dec 2026): water phase-change teaching inputs (docs/WATER_PHASES_TEACHING.md); JSON in test_cases/phase_md, copied here
+add_cli_test(simplemd 19_water_phase_inputs)
+foreach(_wpm water-evaporate water-condense-cool water-condense-compress water-melt water-freeze water-freeze-seeded water1000-melt)
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/../phase_md/${_wpm}.json"
+                   "${CMAKE_CURRENT_BINARY_DIR}/simplemd/19_water_phase_inputs/${_wpm}.json" COPYONLY)
+endforeach()
+set_tests_properties(cli_simplemd_19_water_phase_inputs PROPERTIES TIMEOUT 120 LABELS "simplemd;gfnff;phase_md")
 
 # =============================================================================
 # ConfGen Tests (Claude Generated, Jul 2026): torsion/energy-decomposition ensemble analysis

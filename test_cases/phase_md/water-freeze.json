@@ -1,0 +1,25 @@
+{
+ "_command": "md",
+ "_input": "test_cases/structures/clusters/water64-droplet.xyz",
+ "_comment": "free: 64 H2O droplet, 10 ps at 300 K, then 300 -> 100 K in 100 ps (2 K/ps); expect an amorphous solid, not ice (docs/WATER_PHASES_TEACHING.md)",
+ "simplemd": {
+  "method": "gfnff",
+  "charge": 0,
+  "spin": 0,
+  "time_step": 1.0,
+  "thermostat": "csvr",
+  "seed": 1,
+  "threads": 1,
+  "temperature": 300,
+  "coupling": 100.0,
+  "max_time": 110000,
+  "dump_frequency": 100,
+  "wall_type": "spheric",
+  "wall_potential": "logfermi",
+  "wall_radius": 14.0,
+  "wall_temp": 1000.0,
+  "print_frequency": 100,
+  "temp_ramp": true,
+  "temp_schedule": "300:steps:10000;100:steps:100000"
+ }
+}
