@@ -123,6 +123,12 @@ SCONF (17) 1.78 -> 2.32 (2.24), ICONF (17) 3.11 (2.85), PCONF21 (18) 1.70 (1.65)
 gives per bond order (C=O -66.5, H-O -47.7, C-C -16.8 kcal/mol against the Gaussian) fixes the bond-order-changing reactions (DARC, DC13, MB16-43) and breaks the
 isomerisations (ISO34): one well cannot do both; default stays mg3, the switch of the default is the operator's decision.
 
+**Rule B exclusion (operator, Dec 5, 2026):** sets whose MAD is above 100 kcal/mol in every variant (G21EA, G21IP, SIE4x4,
+PA26, DIPCS10: electron-count gauge, ionisation and electron affinity; n = 25 / 36 / 16 / 26 / 10) are listed but excluded from
+rule B (and from rule A); they measure what a force field without an electron count cannot have. Source of the measurement:
+[REV_GFNFF_RWP3_SN2_2026-12-05.md](REV_GFNFF_RWP3_SN2_2026-12-05.md), [REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md](REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md).
+The n values here are the ones quoted in those documents or in the sessions; check them against the harness before they go into a table.
+
 **G1 - reactivity is a goal (priority raised).** Stage 1 (continuous bond order, over-coordination) is built and its
 smoothness acceptance is met (`dE_jump` median 0.1 kJ/mol). Barrier sets today (GMTKN55 inventory, closed-shell): BH76 44.74
 against 49.58, BHDIV10 30.54 against 39.89, BHPERI 28.42 against 35.42 (better than `gfnff`), PX13 360.69 against 143.04,
