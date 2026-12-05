@@ -256,6 +256,16 @@ std::vector<GFNFF::FragEdge> GFNFF::fragWindowEdges(const std::vector<int>& frag
                 // (FRAG_CHARGE_WINDOW_SCOPE_STATUS.md: he2+_1.0 -233 kcal/mol from an unscoped window).
                 if (m_frag_window_x2_only && !revX2WindowElements(i, j))
                     continue;
+                // frag_charge_window_scope heavy (Dec 5, 2026, RWP3b): the rev_frag_soft_pairs heavy rule, no hydrogen and
+                // no metal end (a hydrogen bond or a cation-ligand contact never merges two groups through the window)
+                if (m_frag_window_heavy_only) {
+                    bool heavy = true;
+                    for (int a : { i, j }) {
+                        const int z = m_atoms[a];
+                        if (z == 1 || (z >= 1 && z <= 86 && PeriodicTable::getMetalType(z) != 0)) heavy = false;
+                    }
+                    if (!heavy) continue;
+                }
                 const double r = pair_distance(i, j);
                 const double thr = fragPass1Threshold(i, j);
                 if (thr <= 0.0 || r >= m_frag_s_max * thr)
@@ -315,7 +325,8 @@ bool GFNFF::fragEnsemblePlacement(FragPlacementSummary& out)
 }
 
 GFNFF* GFNFF::fragVariant(const std::string& key, const std::vector<int>& group_of_atom, int ngroups,
-                          const std::vector<double>& qgroup)
+                          const std::vector<double>& qgroup, const std::set<std::pair<int, int>>* force_on,
+                          const std::set<std::pair<int, int>>* force_off)
 {
     for (auto& v : m_frag_variants)
         if (v.key == key)
@@ -324,6 +335,8 @@ GFNFF* GFNFF::fragVariant(const std::string& key, const std::vector<int>& group_
     auto sub = std::make_unique<GFNFF>(fragVariantParameters());
     sub->setThreadCount(m_threads);
     sub->setFragmentOverride(group_of_atom, ngroups, qgroup);
+    if (force_on && force_off && (!force_on->empty() || !force_off->empty()))
+        sub->setBondMembershipOverride(*force_on, *force_off);   // frag_charge_window_bonds (Dec 5, 2026)
     // External charges with charges_fragment_project eeq (Claude Generated, Nov 2026, docs/EXTERNAL_CHARGES.md):
     // the variant takes the master's charges and projects them onto ITS group charges qgroup.
     if (m_ext_charges)
@@ -653,6 +666,24 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
 
     // ---- contact edges inside the window -------------------------------------------------
     std::vector<FragEdge> edges = proton_mode ? std::move(proton_edges) : fragWindowEdges(fraglist, F);
+    // frag_charge_window_bonds (Claude Generated, Dec 5, 2026, RWP3b): one blended contact per window PAIR instead of per
+    // fragment pair, lambda_p = L(s_p). A corner then says for every window pair whether it is bonded (bit set) or not, and
+    // its variant gets exactly that bond membership in both q-loop passes. With one window pair per fragment pair the
+    // corner weights are those of the per-fragment-pair edges (lambda = product of the L).
+    const bool window_bonds = m_frag_window_bonds && !proton_mode && m_topology_mode != "react";
+    if (window_bonds) {
+        std::vector<FragEdge> per_pair;
+        for (const auto& e : edges)
+            for (const auto& c : e.contacts) {
+                FragEdge pe;
+                pe.f = e.f;
+                pe.g = e.g;
+                pe.contacts = { c };
+                pe.lambda = c.L;
+                per_pair.push_back(std::move(pe));
+            }
+        edges = std::move(per_pair);
+    }
     if (static_cast<int>(edges.size()) > m_frag_max_edges) {
         // proton edges: keep the most mixed (lambda closest to 1/2); a dropped one stays with its closest partner
         if (proton_mode) {
@@ -793,6 +824,7 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         std::map<std::string, double> cls_W;
         std::map<std::string, int> cls_id;
         std::vector<std::string> keys;       // per kept candidate, "" = negligible class (skipped)
+        std::set<std::pair<int, int>> force_on, force_off;   // frag_charge_window_bonds (Dec 5, 2026)
     };
     std::vector<CornerPlan> plans;
     for (size_t ci = 0; ci < act_mask.size(); ++ci) {
@@ -921,13 +953,24 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         plan.mask = mask;
         plan.W = act_W[ci];
         plan.G = G;
-        if (G == 1 && master_idx >= 0) {
+        // frag_charge_window_bonds: the corner fixes the membership of its window pairs; the master's own bond list was
+        // perceived freely, so it is reused only when there is no window pair (Dec 5, 2026)
+        if (G == 1 && master_idx >= 0 && !(window_bonds && k > 0)) {
             plan.master = true;
             kept.clear();
         }
         std::string gkey = "a";
         for (int i = 0; i < m_atomcount; ++i)
             gkey += fmt::format(",{}", group_of_atom[i]);
+        if (window_bonds && k > 0) {
+            for (int e = 0; e < k; ++e) {
+                const auto& c = edges[e].contacts.front();
+                const auto pr = std::make_pair(std::min(c.i, c.j), std::max(c.i, c.j));
+                if ((mask >> e) & 1u) plan.force_on.insert(pr);
+                else plan.force_off.insert(pr);
+                gkey += fmt::format("{}{}-{}", ((mask >> e) & 1u) ? "|+" : "|-", pr.first, pr.second);
+            }
+        }
         for (const auto& c : kept) {
             std::string key;
             if (cls_W[c.cls] >= 1e-14) {   // negligible class: not worth a GFN-FF evaluation (weight is a topology constant)
@@ -1018,7 +1061,7 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
             const std::string& key = pl.keys[n];
             if (key.empty())
                 continue;
-            GFNFF* ff = fragVariant(key, pl.group_of_atom, pl.G, c.qg);
+            GFNFF* ff = fragVariant(key, pl.group_of_atom, pl.G, c.qg, &pl.force_on, &pl.force_off);
             if (!ff)
                 continue;
             for (int v = 0; v < static_cast<int>(m_frag_variants.size()); ++v)

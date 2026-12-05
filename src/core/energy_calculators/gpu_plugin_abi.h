@@ -125,10 +125,12 @@
 //      generation counter) (Claude Generated).
 // 35 = Dec 4, 2026, react scan neighbour list (stage R2): new members in GFNFF (m_react_scan_nl, m_react_nl_*)
 //      (Claude Generated).
+// 36 = Dec 5, 2026, RWP3b: new members in GFNFF (m_frag_soft_skip_single, m_frag_window_heavy_only,
+//      m_frag_window_bonds, m_bond_force_on, m_bond_force_off) (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 35
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 36
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

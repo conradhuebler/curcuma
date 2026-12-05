@@ -742,12 +742,14 @@ GFNFF::GFNFF(const json& parameters)
             // hardcoded fallback = the PARAM default in gfnff.h (see the caveat above)
             std::string ws = m_parameters.value("frag_charge_window_scope", std::string("x2"));
             std::transform(ws.begin(), ws.end(), ws.begin(), [](unsigned char c) { return std::tolower(c); });
-            if (ws != "x2" && ws != "all") {
+            if (ws != "x2" && ws != "all" && ws != "heavy") {
                 CurcumaLogger::warn(fmt::format("GFNFF: unknown frag_charge_window_scope '{}', using 'x2'", ws));
                 ws = "x2";
             }
             m_frag_window_x2_only = (ws == "x2");
+            m_frag_window_heavy_only = (ws == "heavy");   // Dec 5, 2026 (RWP3b): no H, no metal end
         }
+        m_frag_window_bonds = m_parameters.value("frag_charge_window_bonds", false);   // Dec 5, 2026 (RWP3b), opt-in
         m_frag_tau_eh = std::max(1e-6, m_parameters.value("frag_charge_tau", 1.0)) / 627.5094740631;
         m_frag_sigma = std::max(1e-6, m_parameters.value("frag_charge_sigma", 0.05));
         m_frag_atomic_ea = m_parameters.value("frag_charge_atomic_ea", false);        // opt-in, I2_CLF_STATUS.md
@@ -1457,6 +1459,22 @@ std::vector<std::pair<int,int>> GFNFF::perceiveGeometricBonds() const
             bonds.insert(bonds.end(), extra.begin(), extra.end());
             std::sort(bonds.begin(), bonds.end());   // keep the (i, j) ascending order
         }
+    }
+    // frag_charge_window_bonds (Claude Generated, Dec 5, 2026, RWP3b): a corner variant of the ensemble fixes the bond
+    // membership of the window pairs in both q-loop passes, so the charge-shrunk pass-2 radius cannot add or drop them.
+    if (!m_bond_force_on.empty() || !m_bond_force_off.empty()) {
+        if (std::getenv("CURCUMA_BONDDUMP"))
+            fmt::print("BOND_OVERRIDE on {} off {}\n", m_bond_force_on.size(), m_bond_force_off.size());
+        std::vector<std::pair<int, int>> kept;
+        kept.reserve(bonds.size() + m_bond_force_on.size());
+        for (const auto& b : bonds)
+            if (!m_bond_force_off.count(b) && !m_bond_force_on.count(b))
+                kept.push_back(b);
+        for (const auto& b : m_bond_force_on)
+            if (b.first >= 0 && b.second < m_atomcount && b.first < b.second && !cationPair(b.first, b.second))
+                kept.push_back(b);
+        std::sort(kept.begin(), kept.end());
+        bonds = std::move(kept);
     }
     return bonds;
 }
@@ -17370,6 +17388,7 @@ void GFNFF::setupRevSettings()
                 throw std::runtime_error("rev-gfnff: rev_frag_soft_pairs must be heavy or all, got '" + pr + "'");
             m_frag_soft_heavy = (pr == "heavy");
         }
+        m_frag_soft_skip_single = m_parameters.value("rev_frag_soft_skip_single_atoms", false);  // Dec 5, 2026 (RWP3b)
         if (m_frag_soft && !(m_frag_soft_bhi > m_frag_soft_blo && m_frag_soft_blo >= 0.0 && m_frag_soft_c0 >= 0.0))
             throw std::runtime_error("rev-gfnff: rev_frag_soft_charge needs 0 <= b_lo < b_hi and c0 >= 0");
         if (m_parameters.value("rev_frag_soft_charge", false) && m_rev_sqe && CurcumaLogger::get_verbosity() >= 1)
@@ -18156,6 +18175,12 @@ bool GFNFF::buildFragSoftCoupling(const std::optional<EEQSolver::TopologyInput>&
         const int f = ti->fraglist[i] - 1;
         m_frag_soft_atom_frag[i] = (f >= 0 && f < nf) ? f : -1;
     }
+    // rev_frag_soft_skip_single_atoms (Claude Generated, Dec 5, 2026, RWP3b): atoms per group, so a contact between two
+    // one-atom groups (Cl2-, He2+) can be left at the integer constraint.
+    std::vector<int> frag_size(nf, 0);
+    if (m_frag_soft_skip_single)
+        for (int i = 0; i < N; ++i)
+            if (m_frag_soft_atom_frag[i] >= 0) ++frag_size[m_frag_soft_atom_frag[i]];
     std::map<std::pair<int, int>, double> bsum;
     for (int i = 0; i < N; ++i) {
         const int fi = m_frag_soft_atom_frag[i];
@@ -18172,6 +18197,7 @@ bool GFNFF::buildFragSoftCoupling(const std::optional<EEQSolver::TopologyInput>&
     const double w = m_frag_soft_bhi - m_frag_soft_blo;
     for (const auto& [key, b] : bsum) {
         if (b <= m_frag_soft_blo) continue;
+        if (m_frag_soft_skip_single && frag_size[key.first] == 1 && frag_size[key.second] == 1) continue;
         const double u = (b - m_frag_soft_blo) / w;
         FragSoftEdge e;
         e.a = key.first; e.b = key.second; e.bsum = b;

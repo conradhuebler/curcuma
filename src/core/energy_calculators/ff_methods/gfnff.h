@@ -47,6 +47,7 @@
 #include <optional>
 #include <vector>
 #include <memory>
+#include <set>
 
 using json = nlohmann::json;
 
@@ -360,7 +361,8 @@ PARAM(charges_fragment_project, String, "none", "Fragment projection of the exte
 // ---- Net charge of multi-fragment systems ----
 PARAM(frag_charge_model, String, "ensemble", "Net charge of a charged multi-fragment system: 'reference' puts it on the fragment of atom 1 (pprcht/xtb), 'ensemble' weights the placements continuously. CPU; -gpu cuda runs the ensemble when its plan is a single variant (gpu_frag_charge_placement), else the counted CPU fallback. See FRAG_CHARGE_MODEL.md and test_cases/revgfnff/_log/FRAG_CHARGE_STATUS.md.", "Fragment charge", {})
 PARAM(frag_charge_s_max, Double, 1.0, "ensemble: end of the contact window in units of the bond threshold r_thr; between 1 and s_max close fragments are blended. 1.0 = no window, placement rule only.", "Fragment charge", {})
-PARAM(frag_charge_window_scope, String, "x2", "frag_charge_model ensemble, only with frag_charge_s_max > 1 (Oct 2026, test_cases/revgfnff/_log/FRAG_CHARGE_WINDOW_SCOPE_STATUS.md): which fragment contacts may open the continuous window. x2 = only an atom pair the rev-gfnff X2- model is calibrated for - net charge -1 and an element pair with a half-order well row (or, with rev_pi_excess_electron, a pi-excess row), the same element/charge test as rev_excess_bond_extend; every other contact keeps the discrete placement rule. all = every contact of a charged multi-fragment system (the behaviour before Oct 2026), which moves e.g. SIE4x4 he2+_1.0 by -233 kcal/mol because the merged corner inherits plain GFN-FF's over-delocalised one-fragment charge state.", "Fragment charge", {})
+PARAM(frag_charge_window_scope, String, "x2", "frag_charge_model ensemble, only with frag_charge_s_max > 1 (Oct 2026, test_cases/revgfnff/_log/FRAG_CHARGE_WINDOW_SCOPE_STATUS.md): which fragment contacts may open the continuous window. x2 = only an atom pair the rev-gfnff X2- model is calibrated for - net charge -1 and an element pair with a half-order well row (or, with rev_pi_excess_electron, a pi-excess row), the same element/charge test as rev_excess_bond_extend; every other contact keeps the discrete placement rule. all = every contact of a charged multi-fragment system (the behaviour before Oct 2026), which moves e.g. SIE4x4 he2+_1.0 by -233 kcal/mol because the merged corner inherits plain GFN-FF's over-delocalised one-fragment charge state. heavy (Dec 5, 2026, RWP3b) = every pair with neither a hydrogen nor a metal end (the rev_frag_soft_pairs heavy rule).", "Fragment charge", {})
+PARAM(frag_charge_window_bonds, Bool, false, "frag_charge_model ensemble, only with frag_charge_s_max > 1 (Dec 5, 2026, opt-in, AI-generated, machine-tested only; docs/REV_GFNFF_RWP3B_2026-12-05.md): every atom pair inside the contact window is its own blended contact, and each corner fixes the bond membership of those pairs in both q-loop passes (merged = bonded, separated = not bonded, never decided by the charge-shrunk pass-2 radius). Removes the pass-2 bond-list steps inside the window (SN2 step B, the jumps of the merged corner); outside the window nothing changes. false = bit-identical.", "Fragment charge", {})
 PARAM(frag_charge_tau, Double, 1.0, "ensemble: temperature (kcal/mol) of the Boltzmann average over chemically identical charge placements; keeps energy and gradient smooth at degeneracies.", "Fragment charge", {})
 PARAM(frag_charge_sigma, Double, 0.05, "ensemble: width (e) of the weighting by free Phase-1 EEQ charge between different charge carriers that the parity rule leaves tied.", "Fragment charge", {})
 PARAM(frag_charge_atomic_ea, Bool, false, "frag_charge_model ensemble, opt-in (Sep 2026, test_cases/revgfnff/_log/I2_CLF_STATUS.md): for a net charge of -1 whose parity-tied carrier candidates are all SINGLE atoms, weight the chemically different carriers by the experimental atomic electron affinity instead of the free Phase-1 EEQ charge. The asymptote gap E(A-) + E(B) - E(A) - E(B-) is exactly EA(B) - EA(A), while the EEQ free charge measures electronegativity, and the two order F and Cl oppositely: ClF- then dissociates to Cl- + F (the lower state) instead of Cl + F-. Falls back to the free-charge rule when any candidate is polyatomic or its element has no tabulated value.", "Fragment charge", {})
@@ -534,6 +536,7 @@ PARAM(rev_frag_soft_b_lo, Double, 0.05, "rev_frag_soft_charge: contact bond-orde
 PARAM(rev_frag_soft_b_hi, Double, 0.5, "rev_frag_soft_charge: contact bond-order sum b_AB above which the conductance is rev_frag_soft_c0 (cubic smoothstep in between).", "Reactive", {})
 PARAM(rev_frag_soft_pairs, String, "heavy", "rev_frag_soft_charge: which atom pairs count in the contact sum b_AB. heavy (default) = both atoms neither hydrogen nor metal (metal_type != 0): the 3c-4e nucleophile...C...leaving-group contact of an SN2 transition state counts, a hydrogen bond (charge transfer already in the HB term, AHB21/WATER27 overbound by up to 60 kcal/mol with all) and a cation-pi or cation-ligand contact (CHB6 2.4 -> 33 kcal/mol MAD with all) do not. all = every pair.", "Reactive", {})
 PARAM(rev_frag_soft_scope, String, "charged", "rev_frag_soft_charge: charged = only systems with a net charge (ion + molecule contacts, the anionic SN2 class); all = every system with touching fragments.", "Reactive", {})
+PARAM(rev_frag_soft_skip_single_atoms, Bool, false, "rev_frag_soft_charge (Dec 5, 2026, opt-in, AI-generated, machine-tested only; docs/REV_GFNFF_RWP3B_2026-12-05.md): no soft contact between two constraint groups that are both a single atom (Cl2-, He2+); such a pair keeps the integer constraint. false = bit-identical.", "Reactive", {})
 PARAM(rev_charge_state_ref, Bool, false, "rev-gfnff (Nov 21, 2026, opt-in, AI-generated, machine-tested only; docs/REV_GFNFF_CHARGE_STATE_REF.md): charge-state reference energy. GFN-FF energies of differently charged species are not comparable (every anion too high against cations and neutral bases: F- + H2O -> HF + OH- -141.5 kcal/mol against +20.8). Every EEQ constraint group g with a non-zero integer charge Q_g gets O_g = |Q_g| sum_h w_h c[sign Q_g, Z_h], h = heavy-atom centres of the group (a hydrogen belongs to its bonded heavy atoms), w_h = share of the Phase-1 group charge of the right sign (topology constants), c = the table in GFNFF::chargeStateRefTable() (first subset: anions F Cl O N C S, cations of the PA26 elements; other elements 0). Inside the frag_charge_model ensemble every charge variant carries its own O, so E = sum_k W_k (E_k + O_k) and the gradient comes from the existing dW/dx; with react_frag_proton_assign a proton moving between fragments moves the offset continuously. No term inside one constraint group (proton transfer within a fragment). Constant per topology: no own gradient; a react rebuild that changes it adds the change to the event's dE_jump. Gauge: no electron chemical potential (mu Q = 0), so electron-count changes (EA, IP) are not described. false = bit-identical. -gpu cuda: offset added on the host in the GPU path (Nov 29, 2026), other backends and a periodic cell: counted CPU fallback.", "Reactive", {})
 PARAM(rev_charge_state_ref_values, String, "", "rev_charge_state_ref: override of table entries, comma-separated a<Z>=<Eh> (anion) or c<Z>=<Eh> (cation) per unit charge, e.g. a9=0.30,c7=-0.05; zero sets every entry to 0 (feature output only, energies as off). Empty = the built-in table.", "Reactive", {})
 PARAM(rev_excess_electron, Bool, false, "rev-gfnff P3 (Sep 2026, opt-in, needs rev_charge_model sqe): perceive excess electrons with no bonding slot left (an anionic fragment whose atoms are valence-saturated, e.g. Cl2-, F2-: x = max(0, -Q_f - free slots)), spread x over the fragment's bonds that have a calibrated half-order well row, lower their bond order by x/2 (the mg3 well table then reads the half-order row) and add x*rev_excess_kappa to their split-charge hardness (the resonance of the 2c-3e bond lives in the well, not in the Coulomb term). A per-topology constant; inert for every neutral fragment. See test_cases/revgfnff/_log/P2P3_STATUS.md.", "Reactive", {})
@@ -980,6 +983,14 @@ public:
      * Must be called before InitialiseMolecule(). Claude Generated (Sep 2026).
      */
     void setFragmentOverride(const std::vector<int>& fraglist, int nfrag, const std::vector<double>& qfrag);
+    /// Claude Generated (Dec 5, 2026, frag_charge_window_bonds): pairs (i < j) that this instance's geometric bond
+    /// perception always bonds (on; a cation pair stays unbonded) or never bonds (off), in both q-loop passes.
+    /// Must be called before InitialiseMolecule().
+    void setBondMembershipOverride(const std::set<std::pair<int, int>>& on, const std::set<std::pair<int, int>>& off)
+    {
+        m_bond_force_on = on;
+        m_bond_force_off = off;
+    }
 
     /// Claude Generated (Oct 2026): -gfnff.charge_groups was given (EEQ constraint groups inside one fragment)
     bool hasUserChargeGroups() const { return !m_user_groups.empty(); }
@@ -3425,6 +3436,7 @@ private:
     bool m_frag_soft = false;             ///< rev_frag_soft_charge resolved (rev enabled, no cell, not react, not sqe)
     bool m_frag_soft_all = false;          ///< scope all (else charged systems only)
     bool m_frag_soft_heavy = true;         ///< pairs heavy: no H, no metal in the contact sum
+    bool m_frag_soft_skip_single = false;  ///< rev_frag_soft_skip_single_atoms: no contact between two one-atom groups (Dec 5, 2026)
     /// rev_frag_soft_pairs heavy: does the pair (i, j) count in b_AB
     bool fragSoftPairCounts(int i, int j) const;
     double m_frag_soft_c0 = 1.0;           ///< conductance at full contact (e^2/Eh)
@@ -3936,6 +3948,10 @@ private:
     bool m_frag_ensemble = false;        ///< frag_charge_model == ensemble
     double m_frag_s_max = 1.1;
     bool m_frag_window_x2_only = true;   ///< frag_charge_window_scope x2: only X2- model pairs open the window (Oct 2026)
+    bool m_frag_window_heavy_only = false; ///< frag_charge_window_scope heavy: no hydrogen, no metal end (Dec 5, 2026)
+    bool m_frag_window_bonds = false;    ///< frag_charge_window_bonds: one contact per window pair, corners fix its bond (Dec 5, 2026)
+    /// frag_charge_window_bonds: pairs (i < j) this variant bonds / never bonds in both q-loop passes (set by the master)
+    std::set<std::pair<int, int>> m_bond_force_on, m_bond_force_off;
     double m_frag_tau_eh = 1.0 / 627.5094740631;
     double m_frag_sigma = 0.05;          ///< e, width of the free-charge softmax over carrier classes
     bool m_frag_atomic_ea = false;       ///< frag_charge_atomic_ea: single-atom anion carriers ranked by atomic EA (I2_CLF_STATUS.md)
@@ -3996,7 +4012,8 @@ private:
     double fragPass1Threshold(int i, int j) const;     ///< getnb bond threshold of the pass that split the fragments, Bohr
     std::vector<FragEdge> fragWindowEdges(const std::vector<int>& fraglist, int nfrag) const;
     GFNFF* fragVariant(const std::string& key, const std::vector<int>& group_of_atom, int ngroups,
-                       const std::vector<double>& qgroup);
+                       const std::vector<double>& qgroup, const std::set<std::pair<int, int>>* force_on = nullptr,
+                       const std::set<std::pair<int, int>>* force_off = nullptr);
     /// plan_only != nullptr: fill the summary after the planning pass and return e_master (no variant built)
     double fragEnsembleBlend(bool gradient, double e_master, FragPlacementSummary* plan_only = nullptr);
     double calculationSingle(bool gradient);            ///< the reference (single-variant) Calculation()
