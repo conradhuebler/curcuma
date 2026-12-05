@@ -128,6 +128,28 @@ effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: 
   carboxylates, thiolates, amide anions, amines, pyridinium, imidazolium, guanidinium, Zundel/Eigen).
 - **Depends on:** RWP0, RWP8 (variant limit).
 
+### RWP-Q - charge model: EEQ with integer fragment charges against a split-charge model (P2, L, Fable review first, then Opus)
+- **Goal:** decide how revgfnff gets charges that are continuous in the bond graph, without the discrete fragment decision that
+  produces the SN2 steps, the HF + OH- sink and most of the charge-related workarounds (SOFT, CSR, ensemble, proton assignment,
+  `eeq_phase2_reg`).
+- **Starting point (Dec 6, 2026, operator request to take it up as a work package):** stage 2 (SQE, `rev_charge_model sqe`) is built
+  but stays opt-in since Sep 22, 2026 (no reproducible kappa_Z from five fit campaigns, a global kappa > 0 moves neutral TS
+  barriers by tens of kcal/mol; five-point gate unmet, REV_GFNFF_STAGE2.md); today's check: SQE with a uniform kappa (0.85 and
+  0.3 for H, C, F, Cl) does not remove the SN2 steps (largest neighbour jump Cl 26.9 -> 40.7/56.0, F 96.4 -> 121.6/154.5 kcal/mol,
+  GFN2 1.4/1.5; n = 2 scans, one kappa set each, not a fit); RWP3/RWP3b: the steps sit in discrete fragment and pass-2 bond
+  membership and are energy differences of two complete descriptions; no independent anionic hold-out exists locally.
+- **Questions:** which established models avoid integer constraint groups and what do they cost (see the Fable review request:
+  SQE, ACKS2, EEM/ReaxFF-style, charge-transfer terms of polarisable force fields, QTPIE, bond-order-dependent hardness,
+  machine-learned charges)? Does any of them fit GFN-FF's parameter set (chi, gamma, alpha, CN dependence) without a global
+  refit? What data does a defensible kappa (or analogue) need so that it is not in-sample again?
+- **Method:** (1) literature/knowledge review by a Fable agent with a recommendation and acceptance gates; (2) operator decision;
+  (3) Opus prototype with the data that exist locally, hold-out data requested from the operator before any fit.
+- **Acceptance:** the five gates of REV_GFNFF_STAGE2.md (reproducible kappa, Cl2-/F2- shape, BH76_anionic gain with AHB21/CHB6/IL16
+  not worse, neutral chemistry matrix, react-MD NVE slope) plus the SN2 step test of RWP3b (largest neighbour jump <= 10 kcal/mol)
+  and a hold-out.
+- **Data needed:** anionic SN2 hold-out (RWP3), Cl2-/F2-/Br2- DLPNO curves (exist for Cl, F), micro-solvated transfer scans (RWP4).
+- **Depends on:** RWP0, RWP3 (hold-out).
+
 ### RWP5 - metals and catalysis (P2, L, Opus + operator data)
 - **Goal:** H2 dissociation on Pt clusters and N2/H2 on Fe have the right thermochemical direction; metal events are cheap and smooth.
 - **Starting point:** Pt4 + H2 dissociation +110.0 against -10.7 (GFN2, n = 1); with `rev_well_form sigmapi` + `rev_tm_x_depth 46.5` -5.1;
