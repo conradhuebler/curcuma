@@ -151,8 +151,8 @@ effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: 
   refit? What data does a defensible kappa (or analogue) need so that it is not in-sample again?
 - **Method (decided Dec 6, 2026 after the Fable review, REV_GFNFF_FABLE_REVIEW_2026-12-06.md):** Q0 generate an r2SCAN-3c hold-out locally
   (SN2 scans with several nucleophiles, proton-transfer scans, Hirshfeld charges and dipoles; operator approval for the ORCA runs given,
-  compute budget to be fixed) and a species-specific charge-state table (vertical IE and EA of fragment and group classes by hybridisation,
-  see below); Q1 merge the soft switch and SQE `vanishing` into one pair-capacity model on the geometric pair set (kappa = 1/c, bond-order
+  compute budget to be fixed) and an atomic valence-state table (IE and EA per element, valence state and charge, atomic quantities only, see
+  below); Q1 merge the soft switch and SQE `vanishing` into one pair-capacity model on the geometric pair set (kappa = 1/c, bond-order
   dependent, no fit of kappa_Z per element before the hold-out exists); Q2 energy-based state mixing with coupling (EVB) plus CSR as diagonal
   offset, merged with RWP4. No sixth kappa_Z fit, no import of ACKS2/QTPIE/EEQ_BC as the next step. The old five-point gate of STAGE2 is
   superseded (it still demands the Cl2-/F2- r2SCAN-3c curves that were found 32 %/46 % too shallow on Sep 23, 2026).
@@ -166,6 +166,21 @@ effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: 
   the charge-state energies in molecules (e.g. the F- + H2O -> HF + OH- balance, PA26) or need a single global scaling per element; this is the
   first measurement of Q0. Not yet tested; the literature on valence-state/orbital electronegativity by hybridisation (PEOE-type, Hinze/Jaffe-type,
   bond-dependent EEM) is quoted from memory.
+- **Fallback Q3 (operator idea, Dec 6, 2026): an ML charge model if no analytic form proves practical.** Trigger: Q1/Q2 fail the RWP-Q acceptance on the
+  Q0 hold-out. Conditions to be fixed before any work: (a) design rule: only atom-specific (per element species, atomic environment
+  descriptor of the atom itself, no group or fragment tables), to be confirmed by the operator for learned environment descriptors; (b) total charge
+  conserved by construction (normalisation or a constraint), charges and their geometry derivatives smooth, so that forces carry the dq/dx term exactly
+  (FD gate of the full surface); (c) the charge-state energy is a separate question: a charge model alone does not give E(q), so the ML part must
+  either predict the charge-state energy offsets (CSR replacement) or be combined with them; (d) training data: r2SCAN-3c charges (Hirshfeld/CM5)
+  and charge-state energies on diverse frames incl. react-MD frames and anionic/proton-transfer geometries (Q0 scope must then be extended; data
+  volume 10^3 to 10^4 frames is the Fable estimate, from memory, unchecked); (e) existing infrastructure: ACSF + sparse KRR of the delta-ML branch
+  (`feature/delta-ml`, docs/DELTA_ML_SAMPLING_2026-10.md), GPU path and cost per MD step to be measured; (f) a hold-out of unseen elements/systems.
+- **Acceptance:** BH76_anionic gain >= 20 % with AHB21/CHB6/IL16 each not worse by more than 1 kcal/mol, neutral chemistry matrix (conformers <= 1.6,
+  NCI <= 8 kcal/mol MAD), react-MD NVE slope not worse than B2, kappa (or its analogue) reproducible from two starting points, the SN2 step test with
+  the bond membership held fixed (a jump above 10 kcal/mol means perception, not charge), hold-out MAD not worse than in-sample by more than a stated
+  margin; the Cl2-/F2- curve gate is replaced by hold-out curves from Q0.
+- **Data needed:** anionic SN2 hold-out (RWP3, Q0), Cl2-/F2-/Br2- DLPNO curves (exist for Cl, F), micro-solvated transfer scans (RWP4, Q0).
+- **Depends on:** RWP0, RWP3 (hold-out), Q0 (ORCA plan: `_q0_orca/PLAN.md`).
 
 ### RWP5 - metals and catalysis (P2, L, Opus + operator data)
 - **Goal:** H2 dissociation on Pt clusters and N2/H2 on Fe have the right thermochemical direction; metal events are cheap and smooth.
