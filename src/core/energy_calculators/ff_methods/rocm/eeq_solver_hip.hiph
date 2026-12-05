@@ -122,7 +122,7 @@ __global__ void k_cast_f2d_hip(const float* __restrict__ in, double* __restrict_
 }
 
 // K9 (Claude Generated, Dec 5, 2026, P12 of ROCM_POTENTIAL_REVIEW_2026-11): matrix-free FP32 CG matvec of the
-// projected PCG, -gfnff.rocm_eeq_matfree (default false). Instead of rocblas_ssymv on the stored FP32 lower triangle
+// projected PCG, -gfnff.rocm_eeq_matfree (default true since Dec 5, 2026). Instead of rocblas_ssymv on the stored FP32 lower triangle
 // each product forms the off-diagonal entries on the fly in FP32 from coordinates relative to atom 0 and the corrected
 // alpha (expressions of k_eeq_build_matrix_hip with use_rsqrt: far field 1/r, near field erf(r/sqrt(a_i+a_j))/r,
 // zero beyond the cutoff); the diagonal is the FP64 diagonal of d_A rounded to FP32. Entries and summation order
