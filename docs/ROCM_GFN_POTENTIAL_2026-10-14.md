@@ -139,6 +139,7 @@ the fallback paths (not provoked), peak VRAM.
 
 `-gpu auto` selects ROCm for GFN1/GFN2 at every size (checked on caffeine: "using native xTB on GPU (rocm)"); the
 `gfnff.gpu_auto_min_atoms` threshold covers GFN-FF only. Break-even is near 1000 atoms for gfn2, above 1000 for gfn1.
+(Stand 14.10.2026; `-gpu auto` ist seit 26.10.2026 entfernt, `-gpu rocm` explizit angeben.)
 ROCm `-opt` of a 114-atom and a 66-atom molecule is 3x slower than the CPU (n = 3, `ROCM_EVALUATION_2026-10-13.md`).
 
 ## Where the ROCm time goes (gfn2, peo201-chain, 1410 atoms, nao 3222, 15.0 s)

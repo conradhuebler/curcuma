@@ -4,7 +4,8 @@
 # Claude Generated (Nov 24, 2026). AI-generated, machine-tested only.
 #
 # pep20 peptide (309 atoms): the distance screen keeps 73 % (GFN2) / 85 % (GFN1) of the AO pairs, so pairs are dropped.
-# (a) -gpu rocm without the switch: dense storage, no storage line
+# (a) -gpu_sparse_integrals off: dense storage, no storage line; without the switch (auto, ROCm default since Nov 30,
+#     2026) the 73 % of the pairs stay above the 50 % limit of auto, so the run is dense and says so
 # (b) GFN2 -gpu_sparse_integrals on -gpu_strict true: screened storage on the device, energy and gradient equal the
 #     dense run (1e-8 Eh, 1e-8 Eh/A; measured 6e-14 Eh, 6e-15 Eh/A)
 # (c) the same for GFN1
@@ -44,8 +45,8 @@ main() {
     cd "$TEST_DIR"
     cleanup_test_artifacts
 
-    # (a) dense default; decides about the skip
-    run dense2.log gfn2 dense2.grad
+    # (a) dense run; decides about the skip
+    run dense2.log gfn2 dense2.grad -gpu_sparse_integrals off
     if ! strip dense2.log | grep -q "fully on the device"; then
         if strip dense2.log | grep -qiE "no usable|GPU fallbacks during this run|requires a ROCm build|plugin"; then
             echo -e "${YELLOW}SKIP${NC}: no usable ROCm device or plugin"
@@ -53,7 +54,12 @@ main() {
         fi
     fi
     assert_string_in_file "EXIT 0" dense2.log "GFN2 dense GPU run: exit code 0"
-    assert_string_not_in_file "GPU integrals:" dense2.log "GFN2 dense GPU run: no storage line (ROCm default dense)"
+    assert_string_not_in_file "GPU integrals:" dense2.log "GFN2 dense GPU run: no storage line (-gpu_sparse_integrals off)"
+    # (a2) default = auto: this system keeps 73 % of the pairs (above the 50 % limit), so storage stays dense
+    run auto2.log gfn2 auto2.grad
+    assert_string_in_file "EXIT 0" auto2.log "GFN2 default (auto) run: exit code 0"
+    assert_string_in_file "GPU integrals: dense storage" auto2.log "GFN2 default (auto): dense storage chosen above the 50 % limit"
+    check_grad auto2.grad dense2.grad "GFN2 default (auto) gradient equals dense"
 
     # (b) GFN2 screened
     run sp2.log gfn2 sp2.grad -gpu_sparse_integrals on -gpu_strict true
@@ -63,7 +69,7 @@ main() {
     check_grad sp2.grad dense2.grad "GFN2: screened gradient equals dense"
 
     # (c) GFN1
-    run dense1.log gfn1 dense1.grad
+    run dense1.log gfn1 dense1.grad -gpu_sparse_integrals off
     run sp1.log gfn1 sp1.grad -gpu_sparse_integrals on -gpu_strict true
     assert_string_in_file "EXIT 0" sp1.log "GFN1 screened run with -gpu_strict true: exit code 0"
     assert_string_in_file "GPU integrals: screened pair storage" sp1.log "GFN1: screened storage in use"
@@ -81,7 +87,7 @@ main() {
 
     # (e) spin polarisation with screened storage (ROCm parity SPE, Nov 24, 2026): pep20 triplet GFN2, screened against
     #     dense (measured 0 Eh, 1.4e-13 Eh/A at 1e-10); before SPE the switch was refused with a warning (dense storage)
-    run spd.log gfn2 spd.grad -spin 2 -xtb.spin_polarization true -gradient
+    run spd.log gfn2 spd.grad -spin 2 -xtb.spin_polarization true -gradient -gpu_sparse_integrals off
     run sps.log gfn2 sps.grad -spin 2 -xtb.spin_polarization true -gradient -gpu_sparse_integrals on -gpu_strict true
     assert_string_in_file "EXIT 0" sps.log "GFN2 spin-polarised screened run with -gpu_strict true: exit code 0"
     assert_string_in_file "GPU integrals: screened pair storage" sps.log "GFN2 spin: screened storage in use"

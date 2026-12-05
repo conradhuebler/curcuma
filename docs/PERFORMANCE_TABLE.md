@@ -63,7 +63,7 @@ python3 scripts/perf_table.py --curcuma <build>/curcuma --backends cpu,rocm --re
 
 Reading this block (what the numbers show, not why):
 
-- Every ROCm cell up to 2910 atoms with GFN-FF sits at about 1.1 s whatever the size (1.07 to 1.13 s median), so the time there is the fixed cost of the process with the GPU backend (plugin load, device initialisation), not the calculation. A single point on a small system is the wrong measure of GPU speed.
+- Every ROCm cell up to 2910 atoms with GFN-FF sits at about 1.1 s whatever the size (1.07 to 1.13 s median), so the time there is the fixed cost of the process with the GPU backend, not the calculation. On the RX 9060 XT (gfx1200) about 1.04 s of it is a wait of the kernel driver: the next `open("/dev/kfd")` blocks until roughly 1.04 s after the previous process that used the GPU exited ([docs/ROCM_SMALL_SYSTEMS_2026-11-30.md](ROCM_SMALL_SYSTEMS_2026-11-30.md)); a single run after an idle pause takes 0.35 s. A single point on a small system is the wrong measure of GPU speed.
 - GFN2: ROCm is slower at 24 and 173 atoms (0.03 and 0.13 times the CPU speed), 1.46 times faster at 1410 atoms and 1.99 times faster at 2910 atoms (n = 3 there).
 - GFN-FF at 7320 atoms: CPU and ROCm both 1.59 s median. With `-verbosity 2` the ROCm run reports "using GPU acceleration (rocm)" and solves the EEQ on the CPU (ppcg, N = 7320, 1502 fragments), so the single point includes CPU steps; how much of the 1.59 s these take was not measured.
 - One ROCm GFN-FF run at 7320 atoms took 2.60 s against a median of 1.59 s (max column); the other four were close to the median. The cause was not examined.

@@ -275,6 +275,6 @@ FP32→FP64 decision) — only then does the latency region actually shrink.
   to `-gpu`; with `-gpu` they run the CPU fragment/DC driver, since Nov 24, 2026 with one warning and a counted GPU
   fallback (`-gpu_strict true` exits 3; [ROCM_PARITY_A5.md](ROCM_PARITY_A5.md), run on ROCm only).
 - Screened integral storage (`-gpu_sparse_integrals off|auto|on`): CUDA default `auto`; ROCm since Nov 24, 2026 with the
-  same thresholds but default dense, screened only with `auto` or `on` (4848-atom GFN2 system that does not fit dense on
+  same thresholds, default `auto` since Nov 30, 2026 (dense before; `off` stores dense) (4848-atom GFN2 system that does not fit dense on
   16 GB runs screened; [ROCM_PARITY_A7.md](ROCM_PARITY_A7.md)); with spin polarisation since Nov 25, 2026 P, Pm and W
   on the screened pattern (CUDA: dense), checked on three systems, n = 1 each ([ROCM_PARITY_SPE.md](ROCM_PARITY_SPE.md)).

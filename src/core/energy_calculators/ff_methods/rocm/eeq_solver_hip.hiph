@@ -26,6 +26,7 @@
 #include "eeq_solver_hip.h"
 #include <rocblas/rocblas.h>
 #include <rocsolver/rocsolver.h>
+#include "src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h"   // Claude Generated (Dec 2, 2026): -gfnff.rocm_solver_lock
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -120,6 +121,77 @@ __global__ void k_cast_f2d_hip(const float* __restrict__ in, double* __restrict_
     if (i < n) out[i] = static_cast<double>(in[i]);
 }
 
+// K9 (Claude Generated, Dec 5, 2026, P12 of ROCM_POTENTIAL_REVIEW_2026-11): matrix-free FP32 CG matvec of the
+// projected PCG, -gfnff.rocm_eeq_matfree (default true since Dec 5, 2026). Instead of rocblas_ssymv on the stored FP32 lower triangle
+// each product forms the off-diagonal entries on the fly in FP32 from coordinates relative to atom 0 and the corrected
+// alpha (expressions of k_eeq_build_matrix_hip with use_rsqrt: far field 1/r, near field erf(r/sqrt(a_i+a_j))/r,
+// zero beyond the cutoff); the diagonal is the FP64 diagonal of d_A rounded to FP32. Entries and summation order
+// differ from ssymv in the last FP32 bits; the true FP64 residual still decides convergence. Standalone benchmark
+// (RX 9060 XT, n = 5): 0.21 instead of 0.43 ms per product at 7320 atoms. kMatfreeSplit column chunks per row
+// block, summed in a fixed order by k_eeq_matfree_reduce.
+constexpr int kMatfreeBlock = 256;
+constexpr int kMatfreeSplit = 16;
+
+/// pa[4i..4i+3] = (x_i - x_0, y_i - y_0, z_i - z_0, alpha_i) in FP32, diag[i] = (float) A_ii (FP64 lower triangle).
+__global__ void k_eeq_matfree_prepare(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+                                      const double* __restrict__ cz, const double* __restrict__ alpha,
+                                      const double* __restrict__ A, float* __restrict__ pa, float* __restrict__ diag)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    pa[4 * i + 0] = static_cast<float>(cx[i] - cx[0]);
+    pa[4 * i + 1] = static_cast<float>(cy[i] - cy[0]);
+    pa[4 * i + 2] = static_cast<float>(cz[i] - cz[0]);
+    pa[4 * i + 3] = static_cast<float>(alpha[i]);
+    diag[i] = static_cast<float>(A[static_cast<size_t>(i) * N + i]);
+}
+
+/// Partial products: block (b, s) sums the columns of chunk s for the rows of block b. x is rounded to FP32 on load
+/// (as k_cast_d2f_hip). cut_sq <= 0: no cutoff.
+__global__ __launch_bounds__(kMatfreeBlock)
+void k_eeq_matfree_partial(int N, const float4* __restrict__ pa, const float* __restrict__ diag,
+                           const double* __restrict__ x, float cut_sq, float* __restrict__ part)
+{
+    __shared__ float4 tp[kMatfreeBlock];
+    __shared__ float tx[kMatfreeBlock];
+    const int i = blockIdx.x * kMatfreeBlock + threadIdx.x;
+    const int s = blockIdx.y;
+    const int chunk = ((N + kMatfreeSplit - 1) / kMatfreeSplit + kMatfreeBlock - 1) / kMatfreeBlock * kMatfreeBlock;
+    const int j0 = s * chunk, j1 = min(N, j0 + chunk);
+    const float4 pi = (i < N) ? pa[i] : make_float4(0.f, 0.f, 0.f, 1.f);
+    float acc = 0.f;
+    for (int jt = j0; jt < j1; jt += kMatfreeBlock) {
+        const int j = jt + threadIdx.x;
+        tp[threadIdx.x] = (j < j1) ? pa[j] : make_float4(1e30f, 1e30f, 1e30f, 1.f);
+        tx[threadIdx.x] = (j < j1) ? static_cast<float>(x[j]) : 0.f;
+        __syncthreads();
+        const int kend = min(kMatfreeBlock, j1 - jt);
+        for (int k = 0; k < kend; ++k) {
+            const float4 pj = tp[k];
+            const float dx = pi.x - pj.x, dy = pi.y - pj.y, dz = pi.z - pj.z;
+            const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
+            const float as = pi.w + pj.w;
+            const float ir = rsqrtf(r2);
+            float v = ir;                                                  // far field: erf == 1
+            if (r2 < 36.f * as) v = erff(r2 * ir * rsqrtf(as)) * ir;      // near field
+            if (jt + k == i || (cut_sq > 0.f && r2 > cut_sq)) v = 0.f;    // diagonal added below; cutoff
+            acc = fmaf(v, tx[k], acc);
+        }
+        __syncthreads();
+    }
+    if (i < N) part[static_cast<size_t>(s) * N + i] = acc + ((s == 0) ? diag[i] * static_cast<float>(x[i]) : 0.f);
+}
+
+/// y[i] = sum over the kMatfreeSplit partials in chunk order, widened to FP64 (as k_cast_f2d_hip).
+__global__ void k_eeq_matfree_reduce(int N, const float* __restrict__ part, double* __restrict__ y)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    float a = 0.f;
+    for (int s = 0; s < kMatfreeSplit; ++s) a += part[static_cast<size_t>(s) * N + i];
+    y[i] = static_cast<double>(a);
+}
+
 // x += (double)dx — accumulate the FP32 correction into the FP64 running solution.
 __global__ void k_axpy_f2d_hip(double* __restrict__ x, const float* __restrict__ dx, int n)
 {
@@ -133,10 +205,36 @@ struct EEQSolverHipImpl {
 
     CudaBuffer<double> d_alpha;          // [N]
     CudaBuffer<double> d_gam;            // [N]
-    CudaBuffer<double> d_A;              // [N*N] Coulomb matrix / factor
+    CudaBuffer<double> d_A;              // [N*N] Coulomb matrix / factor; allocated on first use (ensureDenseMatrixHip)
     CudaBuffer<double> d_rhs;            // [N*(nfrag+1)] column-major RHS / solution
     CudaBuffer<int>    d_info;           // [1] rocSOLVER info (rocblas_int == int)
     CudaBuffer<int>    d_lu_pivots;      // [N] LU pivots
+    int  dense_max_natoms = 0;           ///< F9 (Dec 2026): d_A is sized max_natoms^2 when a path first needs it
+    bool dense_alloc_failed = false;     ///< F9/F10: d_A could not be allocated; every dense path returns false
+
+    // F8 (Claude Generated, Dec 2026): FP64 residual check of the dense solve (-gfnff.rocm_eeq_dense_check).
+    // dpotrf of rocSOLVER can return a wrong factor while another process uses rocSOLVER on the GPU
+    // (ROCM_PARITY_N.md). d_chk_A keeps a copy of the unfactored lower triangle, d_chk_b the right-hand
+    // sides; after dpotrs/dgetrs two kernels (k_dense_residual_rows_hip, _final_hip) form R = B - A X and
+    // max_c |R_c|^2/|B_c|^2 on the device, and the value is copied asynchronously into pinned memory.
+    // Dec 2, 2026 (cheap form): the host reads it only after the synchronisation that already follows the
+    // solve (charge download, Schur sum download; denseResidualFinalizeHip), so the check adds no host round trip.
+    // A rejected solve sets dense_rejected_pending; the dense entry points then return false until the wrapper
+    // consumes the flag and takes the CPU EEQ for this step.
+    CudaBuffer<double> d_chk_A;          ///< [N*N] unfactored matrix (lower triangle) of the last refactor
+    CudaBuffer<double> d_chk_b;          ///< [N*nrhs] right-hand sides of the current solve
+    CudaBuffer<double> d_chk_part;       ///< [2*N*nrhs] r_ic^2 | b_ic^2 per row and column
+    CudaBuffer<double> d_chk_out;        ///< [1] max_c |R_c|^2 / |B_c|^2
+    double* h_chk_out = nullptr;         ///< pinned [1], written by the async copy of d_chk_out
+    bool   chk_pending = false;          ///< a check was enqueued and not yet evaluated
+    bool   chk_launch_ok = false;        ///< its launch and copy were accepted by the runtime
+    bool   chk_refactor = false;         ///< (log only) the checked solve refactored the matrix
+    int    chk_N = 0, chk_nrhs = 0;      ///< (log only) size of the checked solve
+    bool   chk_A_valid = false;          ///< d_chk_A holds the matrix of the cached factor
+    bool   dense_rejected_pending = false;
+    long   dense_checks = 0;             ///< checked dense solves
+    long   dense_rejections = 0;         ///< of those rejected
+    double dense_max_ratio = 0.0;        ///< largest accepted max_c |R_c|/|B_c|
 
     double* h_result = nullptr;          // pinned [N*(nfrag+1)]
     int     h_result_size = 0;
@@ -199,6 +297,11 @@ struct EEQSolverHipImpl {
     double              m_fp32_delta = 1e-4;     ///< reliable-update factor (|r| < delta max|r| -> true residual)
     double              m_ppcg_last_true_sq = -1.0;  ///< true |P(b-Aq)|^2 of the last converged FP32 solve
     CudaBuffer<float>   d_pcg_p32, d_pcg_Ap32;   ///< [N] FP32 matvec in/out
+    // K9 (Claude Generated, Dec 5, 2026): matrix-free FP32 matvec (-gfnff.rocm_eeq_matfree). With it the build skips
+    // the FP32 copy d_A_f32 and m_fp32_A_valid means "d_mf_pa/d_mf_diag hold the operator of the last build".
+    bool                m_matfree = false;       ///< switch, copied from RocmGfnffOptions at construction
+    float               m_mf_cut_sq = 0.f;       ///< cutoff_sq of the last build (<= 0: none)
+    CudaBuffer<float>   d_mf_pa, d_mf_diag, d_mf_part;   ///< [4N], [N], [kMatfreeSplit N]
     long                m_ppcg_total_mv64 = 0, m_ppcg_total_mv32 = 0;
 
     // Local-inverse preconditioner, host build (Claude Generated, Oct 2026): port of the CUDA
@@ -235,12 +338,14 @@ struct EEQSolverHipImpl {
 
     // WP9-C (Claude Generated, Oct 2026): Schur step of the dense EEQ on the device (-gfnff.rocm_device_schur).
     bool                m_device_schur = false;        ///< switch, copied from RocmGfnffOptions at construction
+    int                 m_dense_check = 1;             ///< -gfnff.rocm_eeq_dense_check, copied at construction (Dec 3, 2026)
     bool                m_device_schur_failed = false; ///< a failure turned the path off for the rest of the run
     bool                m_device_schur_reported = false; ///< verbosity-2 path line printed once
     long                m_device_schur_calls = 0;      ///< solves that took the device Schur step
     CudaBuffer<double>  d_schur_sums;                  ///< [nf + nf*nf] Cz1 then S (row-major)
     CudaBuffer<double>  d_schur_lambda;                ///< [nf] Lagrange multipliers
     hipEvent_t          ev_order = nullptr;            ///< orders the dense solve after the workspace work
+    hipEvent_t          ev_input_ready = nullptr;      ///< Dec 2026 (P4 F1): workspace event, not owned; one step only
 
     // Claude Generated (Nov 2026): solve_method sytrf, the augmented reference solve
     // (solveWithDeviceRHSAndAugmentedSytrf). Own buffers: d_A (N x N, dense Cholesky / PPCG) is not touched.
@@ -499,6 +604,12 @@ EEQSolverHip::EEQSolverHip(int max_natoms)
     {   // WP9-C (Claude Generated, Oct 2026): method options published by GFNFFHipComputationalMethod
         const RocmGfnffOptions* opt = rocmGfnffOptionsSlot();
         m_impl->m_device_schur = opt ? opt->device_schur : RocmGfnffOptions{}.device_schur;
+        // Claude Generated (Dec 3, 2026): -gfnff.rocm_eeq_dense_check; rocm_solver_lock is process-wide (OR across
+        // methods, rocm_solver_guard.h).
+        const RocmGfnffOptions o = opt ? *opt : RocmGfnffOptions{};
+        m_impl->m_dense_check = o.eeq_dense_check;
+        m_impl->m_matfree = o.eeq_matfree;   // K9 (Dec 5, 2026)
+        curcuma_rocm::rocmRequestSolverLock(o.solver_lock);
     }
     if (rocblas_create_handle(&m_impl->handle) != rocblas_status_success)
         throw std::runtime_error("EEQSolverHip: rocblas_create_handle failed");
@@ -508,7 +619,10 @@ EEQSolverHip::EEQSolverHip(int max_natoms)
 
     m_impl->d_alpha.alloc(max_natoms);
     m_impl->d_gam.alloc(max_natoms);
-    m_impl->d_A.alloc(static_cast<size_t>(max_natoms) * max_natoms);
+    // F9 (Claude Generated, Dec 2026): the N^2 FP64 matrix d_A is allocated by ensureDenseMatrixHip() on the first
+    // solve that reads it, not here: the periodic hybrid (host charges), the CPU many-fragment route and the
+    // augmented sytrf path never touch it (215 MB at 5184 atoms). The size stays max_natoms^2.
+    m_impl->dense_max_natoms = max_natoms;
     m_impl->d_info.alloc(1);
     m_impl->d_lu_pivots.alloc(max_natoms);
 
@@ -532,6 +646,10 @@ EEQSolverHip::EEQSolverHip(int max_natoms)
 
 EEQSolverHip::~EEQSolverHip()
 {
+    if (m_impl && m_impl->dense_checks > 0 && CurcumaLogger::get_verbosity() >= 2)
+        CurcumaLogger::info(fmt::format("EEQ ROCm: dense residual check: {} solves, {} rejected, largest accepted "
+                                        "|b - A q|/|b| = {:.3e}", m_impl->dense_checks, m_impl->dense_rejections,
+                                        m_impl->dense_max_ratio));
     if (m_impl && m_impl->m_device_schur_calls > 0 && CurcumaLogger::get_verbosity() >= 2)
         CurcumaLogger::info(fmt::format("EEQ ROCm: {} dense solves with the Schur step on the device",
                                         m_impl->m_device_schur_calls));
@@ -541,6 +659,7 @@ EEQSolverHip::~EEQSolverHip()
         if (g_rocm_eeq_host_copy.host == m_impl->h_result) g_rocm_eeq_host_copy = RocmEEQHostCopy{};
         if (m_impl->h_result) hipHostFree(m_impl->h_result);
         if (m_impl->h_info)   hipHostFree(m_impl->h_info);
+        if (m_impl->h_chk_out) (void)hipHostFree(m_impl->h_chk_out);
         if (m_impl->h_ppcg_back) hipHostFree(m_impl->h_ppcg_back);
         if (m_impl->h_small_q) (void)hipHostFree(m_impl->h_small_q);
         if (g_rocm_eeq_host_copy.host == m_impl->h_small_q) g_rocm_eeq_host_copy = RocmEEQHostCopy{};
@@ -594,6 +713,26 @@ std::string EEQSolverHip::splitStatus() const
         + std::to_string(I.split_matvecs) + " matvecs" + (I.split_mixed ? ", FP32 matvec" : ", FP64 matvec");
 }
 
+/// F9/F10 (Claude Generated, Dec 2026): allocate the dense matrix d_A (max_natoms^2 doubles) on first use.
+/// Returns false, without allocating, when max_natoms^2 exceeds the int element count of CudaBuffer
+/// (max_natoms > 46340; before, the narrowed count left d_A without memory and without an error) or when the
+/// allocation fails; the caller returns false and the wrapper takes its fallback (counted GPU fallback).
+static bool ensureDenseMatrixHip(EEQSolverHipImpl& impl)
+{
+    if (!impl.d_A.empty()) return true;
+    if (impl.dense_alloc_failed) return false;
+    const size_t n2 = static_cast<size_t>(impl.dense_max_natoms) * static_cast<size_t>(impl.dense_max_natoms);
+    try {
+        impl.d_A.alloc(n2);   // throws above INT_MAX elements before any allocation
+    } catch (const std::exception& e) {
+        impl.dense_alloc_failed = true;
+        CurcumaLogger::warn(fmt::format("EEQ ROCm: dense EEQ matrix for {} atoms not available ({}); "
+                                        "dense device solves are refused", impl.dense_max_natoms, e.what()));
+        return false;
+    }
+    return !impl.d_A.empty();
+}
+
 // WP-B: FP32 Cholesky of the FP64 matrix currently in impl.d_A. d_A is left intact (the
 // residual refinement needs the unfactored matrix); the FP32 factor lands in d_A_f32.
 // Returns the rocSOLVER info (0 = SPD success), or -1 on a launch/transfer failure. On a
@@ -608,6 +747,7 @@ static int mixedFactorHip(EEQSolverHipImpl& impl, int N)
     impl.m_fp32_A_valid = false;   // d_A_f32 now holds the WP-B factor, not the PPCG matrix
 
     // rocSOLVER manages the spotrf workspace internally (no buffer-size query, unlike cuSOLVER).
+    curcuma_rocm::RocmSolverLock solver_lock(impl.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
     if (rocsolver_spotrf(impl.handle, rocblas_fill_lower, N, impl.d_A_f32.ptr, N,
                          impl.d_info.ptr) != rocblas_status_success)
         return -1;
@@ -629,6 +769,7 @@ static void mixedSolveRefineHip(EEQSolverHipImpl& impl, int N, int nrhs)
     if (impl.d_r_ref.n   < sz) impl.d_r_ref.alloc(sz);
 
     const int block = 256, grid = (sz + block - 1) / block;
+    curcuma_rocm::RocmSolverLock solver_lock(impl.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
 
     // Preserve the FP64 RHS B (d_rhs is overwritten with x at the end).
     hipMemcpyAsync(impl.d_b_ref.ptr, impl.d_rhs.ptr, sz * sizeof(double),
@@ -661,6 +802,161 @@ static void mixedSolveRefineHip(EEQSolverHipImpl& impl, int N, int nrhs)
                    hipMemcpyDeviceToDevice, impl.stream);
 }
 
+// =============================================================================================
+// F8 (Claude Generated, Dec 2026): FP64 residual check of the dense EEQ solve.
+// rocSOLVER dpotrf can return a wrong factor while a second process uses rocSOLVER on the same GPU
+// (ROCM_PARITY_N.md: 39 of 20000 calls, max 7e-4); the dense path checked only NaN/Inf/|q| > 50.
+// Switch -gfnff.rocm_eeq_dense_check (RocmGfnffOptions::eeq_dense_check, per solver since Dec 3, 2026; was the
+// environment variable CURCUMA_ROCM_EEQ_DENSE_CHECK): 0 off, 1 on (default), 2 on and every check rejects (test hook).
+// Criterion: max over the right-hand-side columns c of |B_c - A X_c|_2 / |B_c|_2 <= kDenseResidualLimit.
+// A backward-stable Cholesky solve gives |r| <= c N eps |A| |x| (about 1e-13 at N = 500 for this
+// well-conditioned matrix); a factor with one entry wrong by 1e-6 or more gives a residual of that order.
+// The limit 1e-9 sits between the two; measured values in docs/ROCM_EEQ_DENSE_2026-12-02.md.
+// =============================================================================================
+constexpr double kDenseResidualLimit = 1e-9;
+// Default on since Dec 2, 2026 (cheap form, docs/ROCM_EEQ_CHECK_CHEAP_2026-12-02.md); 0 switches it off.
+// The default itself is RocmGfnffOptions::eeq_dense_check (= PARAM default in gfnff.h).
+
+static int denseCheckModeHip(const EEQSolverHipImpl& impl)
+{
+    return impl.m_dense_check;
+}
+
+/// Claude Generated (Dec 2, 2026, F8 cheap form): residual check of the dense solve, part 1 of 2.
+/// Workgroup i forms row i of R = B - A X for up to kChkCols right-hand-side columns per pass over the row (A
+/// symmetric, only its lower triangle stored column-major: A_ij = A[i + j N] for j <= i, A[j + i N] for j > i)
+/// and stores r_ic^2 in part[c N + i] and b_ic^2 in part[nrhs N + c N + i]. Fixed-order tree reduction.
+/// Launch: grid N, block kChkThreads. (A one-launch form with a last-block reduction measured 30-44 us at N = 482,
+/// this pair 18-24 us, micro benchmark on the RX 9060 XT.)
+constexpr int kChkThreads = 64;
+constexpr int kChkCols = 4;
+__global__ __launch_bounds__(kChkThreads)
+void k_dense_residual_rows_hip(int N, int nrhs, const double* __restrict__ A, const double* __restrict__ X,
+                               const double* __restrict__ B, double* __restrict__ part)
+{
+    __shared__ double s[kChkThreads][kChkCols];
+    const int i = blockIdx.x, t = threadIdx.x;
+    const size_t nn = static_cast<size_t>(N) * nrhs;
+    for (int c0 = 0; c0 < nrhs; c0 += kChkCols) {
+        const int nc = min(kChkCols, nrhs - c0);
+        double acc[kChkCols] = { 0.0, 0.0, 0.0, 0.0 };
+#pragma unroll 4
+        for (int j = t; j < N; j += kChkThreads) {
+            const double a = (j <= i) ? A[i + static_cast<size_t>(j) * N] : A[j + static_cast<size_t>(i) * N];
+#pragma unroll
+            for (int c = 0; c < kChkCols; ++c)
+                if (c < nc) acc[c] += a * X[static_cast<size_t>(c0 + c) * N + j];
+        }
+#pragma unroll
+        for (int c = 0; c < kChkCols; ++c) s[t][c] = acc[c];
+        __syncthreads();
+        for (int w = kChkThreads / 2; w > 0; w >>= 1) {
+            if (t < w) {
+#pragma unroll
+                for (int c = 0; c < kChkCols; ++c) s[t][c] += s[t + w][c];
+            }
+            __syncthreads();
+        }
+        if (t < nc) {
+            const size_t k = static_cast<size_t>(c0 + t) * N + i;
+            const double b = B[k];
+            const double r = b - s[0][t];
+            part[k] = r * r;
+            part[nn + k] = b * b;
+        }
+        __syncthreads();
+    }
+}
+
+/// Claude Generated (Dec 2, 2026, F8 cheap form): part 2 of 2, one workgroup of 256 threads: sums the squares
+/// of k_dense_residual_rows_hip per column in a fixed order and writes max_c |r_c|^2 / |b_c|^2 to out[0]
+/// (a non-finite column gives +inf).
+__global__ __launch_bounds__(256)
+void k_dense_residual_final_hip(int N, int nrhs, const double* __restrict__ part, double* __restrict__ out)
+{
+    __shared__ double sr[256], sb[256];
+    const int t = threadIdx.x;
+    const size_t nn = static_cast<size_t>(N) * nrhs;
+    double worst = 0.0;
+    for (int c = 0; c < nrhs; ++c) {
+        double ar = 0.0, ab = 0.0;
+        for (int k = t; k < N; k += 256) {
+            ar += part[static_cast<size_t>(c) * N + k];
+            ab += part[nn + static_cast<size_t>(c) * N + k];
+        }
+        sr[t] = ar; sb[t] = ab;
+        __syncthreads();
+        for (int w = 128; w > 0; w >>= 1) {
+            if (t < w) { sr[t] += sr[t + w]; sb[t] += sb[t + w]; }
+            __syncthreads();
+        }
+        if (t == 0) {
+            const double q = (sb[0] > 0.0) ? sr[0] / sb[0] : sr[0];
+            worst = (q == q && q <= 1.0e308) ? fmax(worst, q) : HUGE_VAL;   // NaN / inf -> inf
+        }
+        __syncthreads();
+    }
+    if (t == 0) out[0] = worst;
+}
+
+/// Claude Generated (Dec 2, 2026, F8 cheap form): enqueues the residual check of the solve in d_rhs on
+/// impl.stream (A = d_chk_A, B = d_chk_b) and the asynchronous copy of the result into pinned h_chk_out.
+/// No synchronisation; denseResidualFinalizeHip() evaluates it after the caller's next stream synchronisation.
+static void denseResidualEnqueueHip(EEQSolverHipImpl& impl, int N, int nrhs, bool refactor)
+{
+    impl.chk_pending = true;
+    impl.chk_launch_ok = false;
+    impl.chk_N = N; impl.chk_nrhs = nrhs; impl.chk_refactor = refactor;
+    if (!impl.h_chk_out && hipHostMalloc(&impl.h_chk_out, sizeof(double)) != hipSuccess) {
+        impl.h_chk_out = nullptr;
+        return;
+    }
+    impl.d_chk_part.ensure(2 * static_cast<size_t>(N) * nrhs);
+    impl.d_chk_out.ensure(1);
+    *impl.h_chk_out = HUGE_VAL;
+    k_dense_residual_rows_hip<<<N, kChkThreads, 0, impl.stream>>>(N, nrhs, impl.d_chk_A.ptr, impl.d_rhs.ptr,
+                                                                 impl.d_chk_b.ptr, impl.d_chk_part.ptr);
+    k_dense_residual_final_hip<<<1, 256, 0, impl.stream>>>(N, nrhs, impl.d_chk_part.ptr, impl.d_chk_out.ptr);
+    if (hipGetLastError() != hipSuccess) return;
+    if (hipMemcpyAsync(impl.h_chk_out, impl.d_chk_out.ptr, sizeof(double), hipMemcpyDeviceToHost,
+                       impl.stream) != hipSuccess) return;
+    impl.chk_launch_ok = true;
+}
+
+/// Claude Generated (Dec 2, 2026, F8 cheap form): evaluates an enqueued check; call only after impl.stream was
+/// synchronised. Returns true when no check is pending or max_c |R_c|/|B_c| <= kDenseResidualLimit. On
+/// rejection (also a failed launch or copy, or hook mode 2) the cached factor is dropped, dense_rejected_pending
+/// is set and the GPU fallback is counted; the caller then returns false (CPU EEQ for this step).
+static bool denseResidualFinalizeHip(EEQSolverHipImpl& impl)
+{
+    if (!impl.chk_pending) return true;
+    impl.chk_pending = false;
+    const double ratio = (impl.chk_launch_ok && impl.h_chk_out) ? std::sqrt(*impl.h_chk_out)
+                                                               : std::numeric_limits<double>::infinity();
+    bool accept = std::isfinite(ratio) && ratio <= kDenseResidualLimit;
+    if (denseCheckModeHip(impl) == 2) accept = false;   // test hook
+    ++impl.dense_checks;
+    static const bool log_ratio = [] {
+        const char* e = std::getenv("CURCUMA_ROCM_EEQ_DENSE_CHECK_LOG");
+        return e && *e && *e != '0';
+    }();
+    if (log_ratio) fprintf(stderr, "EEQDENSECHECK N=%d nrhs=%d refactor=%d lu=%d ratio=%.3e\n", impl.chk_N,
+                           impl.chk_nrhs, impl.chk_refactor ? 1 : 0, impl.m_using_lu ? 1 : 0, ratio);
+    if (!accept) {
+        ++impl.dense_rejections;
+        impl.m_has_cached_factor = false;   // never reuse this factor
+        impl.dense_rejected_pending = true;
+        g_rocm_eeq_host_copy = RocmEEQHostCopy{};
+        CurcumaLogger::warn(fmt::format("EEQ ROCm: dense solve rejected, |b - A q|/|b| = {:.3e} > {:.0e} "
+                                        "(N={}); CPU EEQ for this step", ratio, kDenseResidualLimit, impl.chk_N));
+        curcuma::reportGpuFallback("GFN-FF EEQ: ROCm dense residual check failed, CPU EEQ step",
+                                   fmt::format("|b - A q|/|b| = {:.3e}, N = {}", ratio, impl.chk_N));
+        return false;
+    }
+    impl.dense_max_ratio = std::max(impl.dense_max_ratio, ratio);
+    return true;
+}
+
 // Shared core: build A from device alpha/gam, Cholesky (LU fallback), build RHS, solve; the solution
 // z1 | Z2 stays in d_rhs (column-major, N x (nfrag+1)). rhs0_host XOR rhs0_dev provides column 0.
 // Claude Generated (Oct 2026, WP9-C): split off eeqBuildFactorSolve() unchanged, so the device Schur
@@ -674,6 +970,12 @@ static bool eeqBuildFactorSolveDevice(
     double cutoff_sq, bool force_refactor)
 {
     const int nrhs = nfrag + 1;
+    // F8: after a rejected residual check the dense path stays off until the wrapper consumed the flag
+    // (CPU EEQ for this step); F9: d_A is allocated here on first use.
+    if (impl.dense_rejected_pending) return false;
+    impl.chk_pending = false;   // F8: a check of an earlier, aborted call is void
+    if (!ensureDenseMatrixHip(impl)) return false;
+    const int check_mode = denseCheckModeHip(impl);
     // Claude Generated (Oct 2026, found in WP9): the matrix build below runs on the solver's own (blocking)
     // stream and reads the coordinates the workspace uploads asynchronously on its streams; blocking streams
     // are not ordered against each other, only against the null stream. Without this wait the build could read
@@ -709,6 +1011,14 @@ static bool eeqBuildFactorSolveDevice(
 
     if (do_refactor) {
         buildMatrix(false);
+        impl.chk_A_valid = false;
+        if (check_mode != 0 && !use_mixed) {   // F8: keep the unfactored matrix for the residual
+            const size_t n2 = static_cast<size_t>(N) * N;
+            impl.d_chk_A.ensure(n2);
+            if (hipMemcpyAsync(impl.d_chk_A.ptr, impl.d_A.ptr, n2 * sizeof(double), hipMemcpyDeviceToDevice,
+                               impl.stream) != hipSuccess) return false;
+            impl.chk_A_valid = true;
+        }
 
         // WP-B: try the FP32 Cholesky first. On SPD success d_A stays the FP64 matrix and
         // the factor lives in d_A_f32; on non-SPD we fall through to the FP64 dpotrf/LU path
@@ -725,6 +1035,7 @@ static bool eeqBuildFactorSolveDevice(
 
         if (!mixed_done) {
             impl.m_cached_factor_mixed = false;
+            curcuma_rocm::RocmSolverLock solver_lock(impl.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
             // Cholesky
             if (rocsolver_dpotrf(impl.handle, rocblas_fill_lower, N, impl.d_A.ptr, N,
                                  impl.d_info.ptr) != rocblas_status_success) return false;
@@ -777,11 +1088,20 @@ static bool eeqBuildFactorSolveDevice(
             return false;
     }
 
+    // F8: the FP64 factor paths are checked (the opt-in mixed-precision factor has its own refinement).
+    const bool do_check = check_mode != 0 && !impl.m_cached_factor_mixed && impl.chk_A_valid;
+    if (do_check) {
+        impl.d_chk_b.ensure(static_cast<size_t>(rhs_size));
+        if (hipMemcpyAsync(impl.d_chk_b.ptr, impl.d_rhs.ptr, static_cast<size_t>(rhs_size) * sizeof(double),
+                           hipMemcpyDeviceToDevice, impl.stream) != hipSuccess) return false;
+    }
+
     // Solve. WP-B: a cached FP32 factor uses FP32 substitution + FP64 iterative refinement;
     // otherwise the FP64 Cholesky/LU factor in d_A.
     if (impl.m_cached_factor_mixed) {
         mixedSolveRefineHip(impl, N, nrhs);
     } else {
+        curcuma_rocm::RocmSolverLock solver_lock(impl.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         rocblas_status st = impl.m_using_lu
             ? rocsolver_dgetrs(impl.handle, rocblas_operation_none, N, nrhs,
                                impl.d_A.ptr, N, impl.d_lu_pivots.ptr, impl.d_rhs.ptr, N)
@@ -789,6 +1109,8 @@ static bool eeqBuildFactorSolveDevice(
                                impl.d_A.ptr, N, impl.d_rhs.ptr, N);
         if (st != rocblas_status_success) return false;
     }
+    // F8 (Dec 2, 2026): enqueued only; evaluated after the caller's stream synchronisation.
+    if (do_check) denseResidualEnqueueHip(impl, N, nrhs, do_refactor);
     return true;
 }
 
@@ -810,6 +1132,7 @@ static bool eeqBuildFactorSolve(
     if (hipMemcpyAsync(impl.h_result, impl.d_rhs.ptr, rhs_size * sizeof(double),
                        hipMemcpyDeviceToHost, impl.stream) != hipSuccess) return false;
     if (hipStreamSynchronize(impl.stream) != hipSuccess) return false;
+    if (!denseResidualFinalizeHip(impl)) return false;   // F8: the check ran before this synchronisation
 
     std::memcpy(out_z1, impl.h_result, N * sizeof(double));
     if (nfrag > 0) std::memcpy(out_Z2, impl.h_result + N, N * nfrag * sizeof(double));
@@ -859,10 +1182,12 @@ bool EEQSolverHip::solveAndComputeCharges(int, int, const double*, const double*
 // charges in d_rhs[0..N-1].
 double* EEQSolverHip::getDeviceChargesPtr() { return m_impl->d_rhs.ptr; }
 
-/// K3 is not used on ROCm (Claude Generated, Oct 2026): every solve keeps its null-stream ordering.
-void EEQSolverHip::setInputReadyEvent(void*) {}
+/// K3 on ROCm (Claude Generated, Dec 2026, P4 F1): the workspace hands its input-ready event only with
+/// -gfnff.rocm_eeq_event_order (else nullptr); only the projected PCG uses it, every other solve keeps its order.
+void EEQSolverHip::setInputReadyEvent(void* hip_event) { m_impl->ev_input_ready = static_cast<hipEvent_t>(hip_event); }
 
-/// Not ported to ROCm (Claude Generated, Oct 2026): the solver stream keeps its default priority.
+/// Not ported to ROCm (Claude Generated, Oct 2026): the solver stream keeps its default priority. Dec 2026 (P4 F7): a
+/// solver stream with the greatest priority was measured slower at 6200 and 7320 atoms (ROCM_STREAM_OVERLAP_2026-12-05).
 bool EEQSolverHip::setStreamPriorityHigh(bool) { return false; }
 
 bool    EEQSolverHip::isUsingLUFallback() const { return m_impl->m_using_lu; }
@@ -1132,6 +1457,7 @@ static bool eeqSmallSolveHip(EEQSolverHipImpl& impl, int N, int nf,
             return false;
         s = g_rocm_small_eeq_aux;
     }
+    if (!ensureDenseMatrixHip(impl)) return false;   // F9: allocated on first use
     // Matrix by the dense path's kernel (bit-identical entries); d_A is overwritten, so the cached
     // dense factor and the projected-PCG matrix are invalid afterwards.
     k_eeq_build_matrix_hip<<<N, 256, 0, s>>>(N, cx, cy, cz, d_alpha, d_gam, impl.d_A.ptr, cutoff_sq, false);
@@ -1276,8 +1602,12 @@ static bool eeqDenseSchurHip(EEQSolverHipImpl& impl, int& last_N, int N, int nfr
     if (nfrag > 1 && (!impl.m_ppcg_topo_valid || impl.m_nfrag_topo != nfrag || impl.d_frag_atom_map.n < N))
         return fail("fragment topology not uploaded");
     if (!eeqBuildFactorSolveDevice(impl, last_N, N, nfrag, cx, cy, cz, d_alpha, d_gam, nullptr, d_rhs_atoms,
-                                   fraglist, cutoff_sq, force_refactor))
+                                   fraglist, cutoff_sq, force_refactor)) {
+        // F8/F9 (Dec 2026): a rejected residual check or a missing dense matrix is not a failure of the Schur
+        // step; the device Schur step stays on for later steps (reported where it happened).
+        if (impl.dense_rejected_pending || impl.dense_alloc_failed) return false;
         return fail("dense factor or solve");
+    }
     const int nsum = nfrag + nfrag * nfrag;
     impl.d_schur_sums.ensure(nsum);
     impl.d_schur_lambda.ensure(nfrag);
@@ -1293,6 +1623,7 @@ static bool eeqDenseSchurHip(EEQSolverHipImpl& impl, int& last_N, int N, int nfr
     if (hipMemcpyAsync(impl.h_result, impl.d_schur_sums.ptr, nsum * sizeof(double), hipMemcpyDeviceToHost,
                        impl.stream) != hipSuccess || hipStreamSynchronize(impl.stream) != hipSuccess)
         return fail("sum download");
+    if (!denseResidualFinalizeHip(impl)) return false;   // F8: rejected; reported, the device Schur step stays on
     std::vector<double> lam;
     eeqSchurLambdaHost(nfrag, impl.h_result, qfrag, lam);
     if (hipMemcpyAsync(impl.d_schur_lambda.ptr, lam.data(), nfrag * sizeof(double), hipMemcpyHostToDevice,
@@ -1429,7 +1760,7 @@ static void ppcgPreconditionHip(EEQSolverHipImpl& impl, int N, int nfrag, const 
 //     equals the single-device element of the same mode; only the summation order of the product differs;
 //   * the FP32 mode keeps the ROCm reliable-update scheme of runProjectedPCGHip (CURCUMA_ROCM_EEQ_FP32_DELTA);
 //     the CUDA defect-correction rounds (gpu_eeq_mixed_rho) are not used here;
-//   * d_A stays allocated (max_natoms^2, constructor), so the split saves no memory on this device; it is filled
+//   * d_A stays allocated (max_natoms^2, on first use since Dec 2026), so the split saves no memory on this device; it is filled
 //     only when the device build of the local inverse needs the dense matrix;
 //   * a helper equal to this device (test hook CURCUMA_ROCM_SPLIT_SAME_DEVICE=1) uses device-local copies.
 // The column dot products run in a fixed order per column, so the result does not depend on how many devices
@@ -1702,6 +2033,14 @@ static bool eeqMatvecHip(EEQSolverHipImpl& impl, int N, const double* x, double*
 static bool eeqMatvecF32Hip(EEQSolverHipImpl& impl, int N, const double* x, double* y)
 {
     if (splitOnHip(impl, N)) return splitMatvecF32Hip(impl, N, x, y);   // Nov 2026 (A6)
+    if (impl.m_matfree) {   // K9 (Dec 5, 2026): entries on the fly, see k_eeq_matfree_partial
+        const dim3 grid((N + kMatfreeBlock - 1) / kMatfreeBlock, kMatfreeSplit);
+        k_eeq_matfree_partial<<<grid, kMatfreeBlock, 0, impl.stream>>>(
+            N, reinterpret_cast<const float4*>(impl.d_mf_pa.ptr), impl.d_mf_diag.ptr, x, impl.m_mf_cut_sq,
+            impl.d_mf_part.ptr);
+        k_eeq_matfree_reduce<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, impl.d_mf_part.ptr, y);
+        return hipGetLastError() == hipSuccess;
+    }
     const float one = 1.0f, zero = 0.0f;
     const int blk = 256, grd = (N + blk - 1) / blk;
     k_cast_d2f_hip<<<grd, blk, 0, impl.stream>>>(x, impl.d_pcg_p32.ptr, N);
@@ -2418,13 +2757,25 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
     if (impl.d_atom_frag.n < N || impl.d_frag_inv_atoms.n < nfrag || impl.d_frag_atom_offsets.n < nfrag + 1)
         return false;
     if (N > m_max_natoms) return false;   // d_A holds max_natoms^2 doubles
+    if (!ensureDenseMatrixHip(impl)) return false;   // F9: allocated on first use
 
     // Ordering against the workspace streams that wrote coordinates and d_rhs_atoms: a blocking
     // hipMemcpy on the null stream waits for all blocking streams (the same implicit ordering the
     // dense path relies on), and gives the CG a private copy of b.
+    // Claude Generated (Dec 2026, P4 F1): with the workspace's input-ready event (-gfnff.rocm_eeq_event_order) the
+    // solver stream waits only for the main-stream point after k_build_eeq_rhs (coordinates and rhs_atoms written
+    // there; alpha/gam are topology uploads), and the copy is asynchronous on the solver stream. Every later read of
+    // the inputs (matrix build, local-inverse build, CG) is on the solver stream behind that wait. Without the wait
+    // a blocking stream is not ordered against the main stream at all (micro test, ROCM_STREAM_OVERLAP_2026-12-05).
     impl.d_ppcg_b.ensure(N);
-    if (hipMemcpy(impl.d_ppcg_b.ptr, d_rhs_atoms, N * sizeof(double), hipMemcpyDeviceToDevice) != hipSuccess)
+    if (impl.ev_input_ready) {
+        if (hipStreamWaitEvent(impl.stream, impl.ev_input_ready, 0) != hipSuccess
+            || hipMemcpyAsync(impl.d_ppcg_b.ptr, d_rhs_atoms, N * sizeof(double), hipMemcpyDeviceToDevice,
+                              impl.stream) != hipSuccess)
+            return false;
+    } else if (hipMemcpy(impl.d_ppcg_b.ptr, d_rhs_atoms, N * sizeof(double), hipMemcpyDeviceToDevice) != hipSuccess) {
         return false;
+    }
 
     // Mixed-precision matvec (Claude Generated, Oct 2026): CURCUMA_ROCM_EEQ_FP32=0 restores the FP64
     // matvec, CURCUMA_ROCM_EEQ_FP32_DELTA sets the reliable-update factor (see runProjectedPCGHip).
@@ -2452,7 +2803,11 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
     // The FP32 copy needs N*N floats (CudaBuffer counts in int); a failed allocation is not retried.
     bool want_fp32 = !use_split && fp32_env && !impl.m_fp32_alloc_failed
                      && static_cast<long long>(N) * N <= std::numeric_limits<int>::max();
-    if (want_fp32) {
+    if (want_fp32 && impl.m_matfree) {   // K9 (Dec 5, 2026): no FP32 copy, O(N) operator buffers
+        impl.d_mf_pa.ensure(4 * N);
+        impl.d_mf_diag.ensure(N);
+        impl.d_mf_part.ensure(kMatfreeSplit * N);
+    } else if (want_fp32) {
         try {
             const int n2 = N * N;
             if (impl.d_A_f32.n < n2) impl.d_A_f32.alloc(n2);
@@ -2490,7 +2845,12 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
         // with want_fp32 the same kernel also writes the FP32 lower triangle into d_A_f32.
         k_eeq_build_matrix_hip<<<N, 256, 0, impl.stream>>>(
             N, cx, cy, cz, d_alpha_corrected, d_gam_corrected, impl.d_A.ptr, cutoff_sq, false,
-            want_fp32 ? impl.d_A_f32.ptr : nullptr, want_fp32);
+            (want_fp32 && !impl.m_matfree) ? impl.d_A_f32.ptr : nullptr, want_fp32);
+        if (want_fp32 && impl.m_matfree) {   // K9 (Dec 5, 2026): operator of the matrix-free FP32 matvec
+            k_eeq_matfree_prepare<<<(N + 255) / 256, 256, 0, impl.stream>>>(
+                N, cx, cy, cz, d_alpha_corrected, impl.d_A.ptr, impl.d_mf_pa.ptr, impl.d_mf_diag.ptr);
+            impl.m_mf_cut_sq = static_cast<float>(cutoff_sq);
+        }
         impl.m_fp32_A_valid = want_fp32;
         // d_A now holds the matrix, not a factor: the dense path must refactor next time.
         impl.m_has_cached_factor = false;
@@ -2539,6 +2899,7 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
         std::vector<double> h_rc(nfrag, 0.0);
         for (int f = 0; f < nfrag && f < (int)rhs_constraints.size(); ++f) h_rc[f] = rhs_constraints[f];
         // Pageable source: hipMemcpyAsync returns after the copy has been staged.
+        // Dec 2026 (P4 F4): uploading these only on change was measured neutral (ROCM_STREAM_OVERLAP_2026-12-05).
         if (hipMemcpyAsync(impl.d_rhs_constraints_dev.ptr, h_rc.data(), nfrag * sizeof(double),
                            hipMemcpyHostToDevice, impl.stream) != hipSuccess) return false;
         if (hipStreamSynchronize(impl.stream) != hipSuccess) return false;
@@ -2669,9 +3030,21 @@ void EEQSolverHip::requestLocalInverseDeviceBuild(double radius_bohr, double ext
     impl.m_li_valid = false;   // the previous G must not be used with the new geometry's request pending
 }
 
-/// A device build is possible whenever the dense matrix fits d_A (allocated for max_natoms^2 in the constructor);
+/// A device build is possible whenever the dense matrix fits d_A (max_natoms^2, allocated on first use);
 /// with the multi-GPU split the dense lower triangle is assembled into d_A for each rebuild (Nov 2026, A6).
-bool EEQSolverHip::localInverseDeviceBuildPossible(int N) const { return N >= 1 && N <= m_max_natoms; }
+bool EEQSolverHip::localInverseDeviceBuildPossible(int N) const
+{
+    return N >= 1 && N <= m_max_natoms && !m_impl->dense_alloc_failed
+        && static_cast<long long>(N) * N <= std::numeric_limits<int>::max();
+}
+
+/// F8 (Claude Generated, Dec 2026): true once after a dense solve failed the residual check; clears the flag.
+bool EEQSolverHip::consumeDenseResidualRejection()
+{
+    const bool r = m_impl->dense_rejected_pending;
+    m_impl->dense_rejected_pending = false;
+    return r;
+}
 
 EEQSolverHip::LocalInverseDeviceStats EEQSolverHip::localInverseDeviceStats() const { return m_impl->m_li_stats; }
 
@@ -2851,6 +3224,7 @@ bool EEQSolverHip::solveWithDeviceRHSAndAugmentedSytrf(
     }
 
     // 2. Bunch-Kaufman LDL^T (U D U^T), upper triangle, as LAPACK dsytrf with uplo 'U'.
+    curcuma_rocm::RocmSolverLock solver_lock(impl.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
     if (rocsolver_dsytrf(impl.handle, rocblas_fill_upper, M, impl.d_aug_A.ptr, M, impl.d_aug_piv.ptr,
                          impl.d_info.ptr) != rocblas_status_success)
         return false;
