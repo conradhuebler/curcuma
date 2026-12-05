@@ -127,7 +127,7 @@ isomerisations (ISO34): one well cannot do both; default stays mg3, the switch o
 PA26, DIPCS10: electron-count gauge, ionisation and electron affinity; n = 25 / 36 / 16 / 26 / 10) are listed but excluded from
 rule B (and from rule A); they measure what a force field without an electron count cannot have. Source of the measurement:
 [REV_GFNFF_RWP3_SN2_2026-12-05.md](REV_GFNFF_RWP3_SN2_2026-12-05.md), [REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md](REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md).
-The n values here are the ones quoted in those documents or in the sessions; check them against the harness before they go into a table.
+The n values follow from the inventory (G21EA 25, G21IP 36, PA26 26) and from n x MAD of the static lever search (SIE4x4 4741/296 = 16, DIPCS10 14980/1498 = 10).
 
 **G1 - reactivity is a goal (priority raised).** Stage 1 (continuous bond order, over-coordination) is built and its
 smoothness acceptance is met (`dE_jump` median 0.1 kJ/mol). Barrier sets today (GMTKN55 inventory, closed-shell): BH76 44.74
