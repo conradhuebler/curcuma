@@ -101,6 +101,8 @@ effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: 
 - **Data needed:** a high-level anionic SN2 path set (barriers and ion-molecule complexes, DLPNO-CCSD(T)/CBS) as hold-out.
 - **Depends on:** RWP0 (path metric).
 
+- **Status (Dec 5, 2026, phase 1 done, [REV_GFNFF_RWP3_SN2_2026-12-05.md](REV_GFNFF_RWP3_SN2_2026-12-05.md)):** no independent anionic SN2 reference exists locally (4 TS in BH76 = the training set); the "half of the error in Phase-1 bond/angle" statement does not hold (it came from one path frame, C-Cl 2.205 A); what dominates are two discrete topology steps at the TS (fragment split, pass-2 bond loss of the charged halide, 17 to 96 kcal/mol, GFN2 smooth within 5); the adjoint Phase-1 solve would gain about 0.5 kcal/mol (not worth building); most of the remaining BH76 anionic MAD is the reaction-energy error of the anions (CH3F + OH- -> CH3OH + F- +157), which belongs to RWP4. Next: make fragment merge and pass-2 bond membership smooth (new WP item), single-atom X2- rule.
+
 ### RWP4 - proton transfer and charge state (P2, M/L, Opus)
 - **Goal:** physically meaningful proton transfer in charged clusters (Grotthuss, HF + OH- against F- + H2O) and a charge-state
   reference that covers more elements.
