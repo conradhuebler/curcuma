@@ -1,7 +1,7 @@
 #!/bin/bash
 # Water phase-change teaching inputs (docs/WATER_PHASES_TEACHING.md) - Claude Generated (Dec 2026)
 # The JSON inputs of test_cases/phase_md are copied here by CMake; scripts/water_phase_check.py is run from the repository.
-#  A: every JSON (7, incl. water-freeze-seeded and water1000-melt, which are not run here) parses, names an existing repository-relative structure, uses a spherical wall and a steps-only temp_schedule
+#  A: every JSON (11, incl. the 1000-molecule, relaxed-seed and periodic NPT inputs, which are not run here) parses, names an existing repository-relative structure, uses a spherical wall and a steps-only temp_schedule
 #  B: water-melt (400 steps): start is ice-like (tetrahedral order q > 0.9, one cluster of 64)
 #  C: water-condense-compress (400 steps, schedule overridden to 8:steps:400): start is a vapour (largest cluster < 20 of 64); wall radius column falls from 16 A
 #  D: water-evaporate (400 steps): droplet stays one cluster (>= 55 of 64), no wall pressure
@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../../test_utils.sh"
 
 TEST_DIR="$SCRIPT_DIR"
-JSONS="water-evaporate water-condense-cool water-condense-compress water-melt water-freeze water-freeze-seeded water1000-melt"
+JSONS="water-evaporate water-condense-cool water-condense-compress water-melt water-freeze water-freeze-seeded water1000-melt water1000-seed-relaxed water576-melt-npt water576-freeze-npt water576-slab-npt"
 
 check() {  # check <description> <1 = pass>
     TESTS_RUN=$((TESTS_RUN + 1))
@@ -26,8 +26,8 @@ check() {  # check <description> <1 = pass>
 
 run_test() {
     cd "$TEST_DIR"
-    rm -rf run_melt run_comp run_evap run_frz run_cool
-    mkdir run_melt run_comp run_evap run_frz run_cool
+    rm -rf run_melt run_comp run_evap run_frz run_cool run_npt
+    mkdir run_melt run_comp run_evap run_frz run_cool run_npt
     cd run_melt;  $CURCUMA -md ../ice.xyz     -import_config ../water-melt.json              -max_time 400 -threads 1 > stdout.log 2> stderr.log
     assert_exit_code $? 0 "B: melt MD should succeed"
     cd ../run_comp; $CURCUMA -md ../vapour.xyz  -import_config ../water-condense-compress.json -max_time 400 -wall_radius_schedule 8:steps:400 -threads 1 > stdout.log 2> stderr.log
@@ -38,6 +38,8 @@ run_test() {
     assert_exit_code $? 0 "E: freeze MD should succeed"
     cd ../run_cool; $CURCUMA -md ../vapour.xyz  -import_config ../water-condense-cool.json     -max_time 400 -threads 1 > stdout.log 2> stderr.log
     assert_exit_code $? 0 "E: condense-cool MD should succeed"
+    cd ../run_npt;  $CURCUMA -md ../box.xyz     -import_config ../water576-melt-npt.json       -max_time 60 -dump_frequency 20 -print_frequency 20 -threads 2 > stdout.log 2> stderr.log
+    assert_exit_code $? 0 "F: periodic NPT (576 H2O ice box, 60 steps) should succeed"
     return 0
 }
 
@@ -54,7 +56,12 @@ validate_results() {
 import json, os, sys
 j = json.load(open(sys.argv[1])); s = j['simplemd']
 assert j['_command'] == 'md' and os.path.isfile(os.path.join(sys.argv[2], j['_input'])), 'input'
-assert s['wall_type'] == 'spheric' and s['time_step'] == 1.0 and s['method'] == 'gfnff', 'wall'
+assert s['time_step'] == 1.0 and s['method'] == 'gfnff', 'method'
+if s.get('barostat', 'none') != 'none':      # periodic NPT input: the structure carries the cell, no wall
+    assert s['barostat'] in ('berendsen', 'crescale') and 'wall_type' not in s, 'barostat'
+    assert 'unitcell' in open(os.path.join(sys.argv[2], j['_input'])).readlines()[1], 'unitcell'
+else:
+    assert s['wall_type'] == 'spheric', 'wall'
 if s.get('temp_ramp'):
     for seg in s['temp_schedule'].split(';'):
         t, m, v = seg.split(':'); float(t); int(v); assert m == 'steps', 'mode'
@@ -63,7 +70,7 @@ if 'wall_radius_schedule' in s:
         t, m, v = seg.split(':'); float(t); int(v); assert m == 'steps', 'mode'
 P
     done
-    check "A: 7 JSON inputs valid (structure exists, spheric wall, steps schedules)" "$([ $n -eq 7 ] && echo 1 || echo 0)"
+    check "A: 11 JSON inputs valid (structure exists, spheric wall or barostat with unitcell, steps schedules)" "$([ $n -eq 11 ] && echo 1 || echo 0)"
     local chk="$PROJECT_ROOT/scripts/water_phase_check.py"
     local melt comp evap frz cool
     melt=$(python3 -I "$chk" run_melt --dump 100 --window-ps 0.2 --json water-melt.json 2>&1) || melt="ERR $melt"
@@ -78,10 +85,13 @@ P
     r1=$(awk -F';' 'NR==1{for(i=1;i<=NF;i++) if($i=="wall_radius_A") k=i; next} k{v=$k} END{print v}' run_comp/*/*.md.csv)
     check "C: wall radius column starts at 16 A and falls below 14 A (CSV)" "$(awk -v a="$r0" -v b="$r1" 'BEGIN{print (a>15.99 && b<14) ? 1 : 0}')"
     check "D: droplet stays one cluster (>= 55 of 64), analysis table printed" "$(awk -v n="$(col "$evap" n_big)" 'BEGIN{print (n>=55) ? 1 : 0}')"
+    local npt
+    npt=$(python3 -I "$chk" run_npt --dump 20 --window-ps 0.04 2>&1) || npt="ERR $npt"
+    check "F: periodic ice box analysed with the minimum image: density 0.8-1.0 g/cm3, 4.0 H-bonds per molecule" "$(awk -v r="$(col "$npt" rho)" -v h="$(col "$npt" hb)" 'BEGIN{print (r>0.8 && r<1.0 && h>3.9) ? 1 : 0}')"
     check "E: freeze and condense-cool analysed (table rows, no ERR)" "$(echo "$frz$cool" | grep -q ERR && echo 0 || echo 1)"
 }
 
-cleanup_before() { cd "$TEST_DIR"; rm -rf run_melt run_comp run_evap run_frz run_cool; }
+cleanup_before() { cd "$TEST_DIR"; rm -rf run_melt run_comp run_evap run_frz run_cool run_npt; }
 
 main() {
     test_header "SimpleMD Water Phase-Change Inputs Test"

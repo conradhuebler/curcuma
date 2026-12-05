@@ -269,7 +269,8 @@ endforeach()
 set_tests_properties(cli_simplemd_18_reaction_md_inputs PROPERTIES TIMEOUT 240 LABELS "simplemd;gfn2;reaction_md")
 # Claude Generated (Dec 2026): water phase-change teaching inputs (docs/WATER_PHASES_TEACHING.md); JSON in test_cases/phase_md, copied here
 add_cli_test(simplemd 19_water_phase_inputs)
-foreach(_wpm water-evaporate water-condense-cool water-condense-compress water-melt water-freeze water-freeze-seeded water1000-melt)
+foreach(_wpm water-evaporate water-condense-cool water-condense-compress water-melt water-freeze water-freeze-seeded water1000-melt
+                 water1000-seed-relaxed water576-melt-npt water576-freeze-npt water576-slab-npt)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/../phase_md/${_wpm}.json"
                    "${CMAKE_CURRENT_BINARY_DIR}/simplemd/19_water_phase_inputs/${_wpm}.json" COPYONLY)
 endforeach()

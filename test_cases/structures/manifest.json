@@ -2963,6 +2963,31 @@
    "notes": "Start structure of the 1000-molecule water phase-change runs (docs/WATER_PHASES_TEACHING.md); atom order O,H,H per molecule is load-bearing for scripts/water_phase_check.py. Not a minimum."
   },
   {
+   "id": "water1000-ice-seeded.opt",
+   "class": "clusters",
+   "file": "clusters/water1000-ice-seeded.opt.xyz",
+   "format": "xyz",
+   "formula": "H2000O1000",
+   "natoms": 3000,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 115537,
+   "sha256": "6bbe2a0cb3fe9cd217dbe4208952b57ce95f7a991b6c2b2da2feb63757789496",
+   "provenance": {
+    "kind": "optimized",
+    "program": "curcuma",
+    "version": "0.0.329-22-gbbcdbc56",
+    "method": "gfnff",
+    "convergence": "-opt, 1167 iterations, not converged to the default criterion, gradient norm 2.2e-3 (Eh/A), E -345.882178 Eh",
+    "description": "water1000-ice-seeded after 1167 LBFGS steps of curcuma -opt -method gfnff (threads 4, opt.max_iterations 3000); start of the pre-relaxed seed runs; atom order unchanged (core molecules 1-300)",
+    "energy_eh": -345.882178
+   },
+   "derived_from": "water1000-ice-seeded",
+   "notes": "Pre-relaxed seed start, docs/WATER_PHASES_TEACHING.md; the optimiser stopped at |g| 2.2e-3 (NOT_CONVERGED in its comment line)."
+  },
+  {
    "id": "water216-box.sc-s1",
    "class": "bulk",
    "file": "bulk/water216-box.sc-s1.xyz",
@@ -2980,6 +3005,63 @@
     "description": "Cubic periodic water box, 216 H2O on a simple-cubic 6x6x6 lattice, L = 18.625793445945 A (rho 1.0 g/cm3), rigid TIP3P-like monomers (rOH 0.9572 A, HOH 104.52 deg), random orientations seed 1; built Nov 2026 with build_waterbox.py --n 216 --seed 1 of the operator project GFN-FF-Wasser; not relaxed. The comment line carries the unitcell."
    },
    "notes": "Periodic GPU parity cell of pbc_xtb_gpu_parity (WP-PERIODIC-XTB G2-G6)"
+  },
+  {
+   "id": "water576-ice-ih-box",
+   "class": "bulk",
+   "file": "bulk/water576-ice-ih-box.xyz",
+   "format": "xyz",
+   "formula": "H1152O576",
+   "natoms": 1728,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 72703,
+   "sha256": "1df88619f827bcc1d3b240c805beb4a442d09d7cacf11a4c50a6821144768901",
+   "provenance": {
+    "kind": "constructed",
+    "description": "Periodic ice-Ih box of 576 H2O, orthorhombic cell 6 x 3 x 4 of 8 H2O (27.12 x 23.487 x 29.525 A, 0.916 g/cm3), wurtzite O lattice a 4.52 A ideal c/a, protons by a Monte Carlo search under the ice rules with minimum-image contacts (every O donates to 2 of its 4 neighbours), lowest net-dipole proxy of 3 solutions; scripts/water_phase_gen.py iceperiodic 0 --cells 6,3,4 --tries 3 (seed 1); O-H 0.97 A, not optimised"
+   },
+   "notes": "Periodic box for NPT MD (docs/WATER_PHASES_TEACHING.md); the orthorhombic cell is the 'unitcell' token appended to the comment line after 'structlib add' (it rewrites the line; sha256 in the manifest is of the final file); atom order O,H,H per molecule is load-bearing for scripts/water_phase_check.py."
+  },
+  {
+   "id": "water576-ice-liquid-slab",
+   "class": "bulk",
+   "file": "bulk/water576-ice-liquid-slab.xyz",
+   "format": "xyz",
+   "formula": "H1152O576",
+   "natoms": 1728,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 72708,
+   "sha256": "e6cf62674342caa3411c948143436686b33c31dceedb580587ce3a392a0f954d",
+   "provenance": {
+    "kind": "constructed",
+    "description": "Periodic box 27.12 x 23.487 x 29.525 A with an ice-Ih slab of 288 H2O (6 x 3 x 2 cells, z 0 to 14.76 A, first 288 molecules) and 288 random liquid-like H2O in the upper half (two ice-liquid interfaces); scripts/water_phase_gen.py slab 288 --cells 6,3,2 --tries 3 (seed 1); not equilibrated, not optimised"
+   },
+   "notes": "Periodic box for NPT MD (docs/WATER_PHASES_TEACHING.md); the orthorhombic cell is the 'unitcell' token appended to the comment line after 'structlib add' (it rewrites the line; sha256 in the manifest is of the final file); atom order O,H,H per molecule is load-bearing for scripts/water_phase_check.py."
+  },
+  {
+   "id": "water576-liquid-box",
+   "class": "bulk",
+   "file": "bulk/water576-liquid-box.xyz",
+   "format": "xyz",
+   "formula": "H1152O576",
+   "natoms": 1728,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 72703,
+   "sha256": "8467ebc56f93cba237e33f6aa22034313c38a21e5a77189b4c024206d12e32fe",
+   "provenance": {
+    "kind": "constructed",
+    "description": "Periodic cubic box of 576 H2O (25.94 A, 0.983 g/cm3) at random orientation, minimum-image O...O >= 2.6 A, other contacts >= 1.5 A; scripts/water_phase_gen.py liquidbox 576 --box 25.94,25.94,25.94 (seed 1); not equilibrated, not optimised"
+   },
+   "notes": "Periodic box for NPT MD (docs/WATER_PHASES_TEACHING.md); the orthorhombic cell is the 'unitcell' token appended to the comment line after 'structlib add' (it rewrites the line; sha256 in the manifest is of the final file); atom order O,H,H per molecule is load-bearing for scripts/water_phase_check.py."
   },
   {
    "id": "water64-droplet",

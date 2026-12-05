@@ -2,3 +2,4 @@
 water64-ice-ih as ice.xyz
 water64-droplet as droplet.xyz
 water64-vapour as vapour.xyz
+water576-ice-ih-box as box.xyz

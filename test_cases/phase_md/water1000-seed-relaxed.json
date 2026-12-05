@@ -1,0 +1,33 @@
+{
+ "_command": "md",
+ "_input": "test_cases/structures/clusters/water1000-ice-seeded.opt.xyz",
+ "_comment": "pre-relaxed ice seed (core molecules 1-300 = atoms 1:900) in a liquid-like shell: start from the optimised structure, velocities 20 K, shell heated 20 -> 220 K in 6 ps while the core region stays at 20 K, core region then 20 -> 220 K in 2 ps, 50 ps isothermal (other temperatures: -temperature 20 -temp_schedule \"<T>:steps:6000;<T>:steps:50000\" and the region schedule in this file); about 8 steps/s on 2 threads (docs/WATER_PHASES_TEACHING.md)",
+ "simplemd": {
+  "method": "gfnff",
+  "charge": 0,
+  "spin": 0,
+  "time_step": 1.0,
+  "thermostat": "csvr",
+  "seed": 1,
+  "threads": 4,
+  "coupling": 100.0,
+  "dump_frequency": 200,
+  "print_frequency": 200,
+  "temperature": 20.0,
+  "initial_temperature": 20.0,
+  "max_time": 56000,
+  "wall_type": "spheric",
+  "wall_potential": "logfermi",
+  "wall_radius": 30.0,
+  "wall_temp": 1000.0,
+  "temp_ramp": true,
+  "temp_schedule": "220:steps:6000;220:steps:50000",
+  "temp_regions": [
+   {
+    "atoms": "1:900",
+    "temperature": 20.0,
+    "temp_schedule": "20:steps:6000;220:steps:2000"
+   }
+  ]
+ }
+}

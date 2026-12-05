@@ -1,0 +1,27 @@
+{
+ "_command": "md",
+ "_input": "test_cases/structures/bulk/water576-ice-liquid-slab.xyz",
+ "_comment": "periodic NPT (Berendsen, 1 bar): ice-liquid slab box (288 ice + 288 liquid H2O, two interfaces), 100 -> 295 K in 6 ps, then 54 ps isothermal; other temperatures by -temperature 100 -temp_schedule \"<T>:steps:6000;<T>:steps:54000\" (docs/WATER_PHASES_TEACHING.md)",
+ "simplemd": {
+  "method": "gfnff",
+  "charge": 0,
+  "spin": 0,
+  "time_step": 1.0,
+  "thermostat": "csvr",
+  "seed": 1,
+  "threads": 4,
+  "coupling": 100.0,
+  "dump_frequency": 200,
+  "print_frequency": 200,
+  "barostat": "berendsen",
+  "pressure": 1.01325,
+  "tau_p": 1000.0,
+  "compressibility": 4.5e-05,
+  "pcoupl_interval": 10,
+  "temperature": 100.0,
+  "initial_temperature": 100.0,
+  "max_time": 60000,
+  "temp_ramp": true,
+  "temp_schedule": "295:steps:6000;295:steps:54000"
+ }
+}

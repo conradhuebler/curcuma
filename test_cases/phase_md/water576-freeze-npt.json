@@ -1,0 +1,27 @@
+{
+ "_command": "md",
+ "_input": "test_cases/structures/bulk/water576-liquid-box.xyz",
+ "_comment": "periodic NPT (Berendsen, 1 bar): 576 H2O random liquid cube, 5 ps at 400 K, then 400 -> 150 K in 40 ps (6.25 K/ps); cubic cell so that the density maximum does not shrink an edge below the 22.45 A limit (docs/WATER_PHASES_TEACHING.md)",
+ "simplemd": {
+  "method": "gfnff",
+  "charge": 0,
+  "spin": 0,
+  "time_step": 1.0,
+  "thermostat": "csvr",
+  "seed": 1,
+  "threads": 4,
+  "coupling": 100.0,
+  "dump_frequency": 200,
+  "print_frequency": 200,
+  "barostat": "berendsen",
+  "pressure": 1.01325,
+  "tau_p": 1000.0,
+  "compressibility": 4.5e-05,
+  "pcoupl_interval": 10,
+  "temperature": 400.0,
+  "initial_temperature": 400.0,
+  "max_time": 45000,
+  "temp_ramp": true,
+  "temp_schedule": "400:steps:5000;150:steps:40000"
+ }
+}

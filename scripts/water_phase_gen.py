@@ -16,7 +16,7 @@ Claude Generated (Dec 2026). Constructed geometries, not optimised, no reference
           for a freezing run that grows from a seed. Not equilibrated.
   vapour  N molecules at random orientation in a sphere of given radius, O...O >= 3.4 A.
 
-Usage: water_phase_gen.py ice|droplet|vapour|seeded N out.xyz [--seed S] [--radius R] [--tries T] [--core C]
+Usage: water_phase_gen.py ice|droplet|vapour|seeded|iceperiodic|liquidbox|slab N out.xyz [--seed S] [--radius R] [--tries T] [--core C]
 """
 import argparse, math, random, sys
 
@@ -277,6 +277,168 @@ def seeded(n, core, seed, tries):
     return [a for m in mols for a in m], r_core
 
 
+def ice_periodic(nx, ny, nz, seed, tries):
+    """Periodic orthorhombic ice-Ih box (8 H2O per cell a x a sqrt(3) x c, a 4.52 A, ideal c/a): O on the wurtzite
+    lattice, protons by a Monte Carlo search under the ice rules (every O donates to exactly 2 of its 4 neighbours,
+    every contact carries one H, minimum-image contacts), lowest net-dipole proxy of `tries` solutions.
+    Returns (atoms, (Lx, Ly, Lz)). Claude Generated (Dec 2026)."""
+    rng = random.Random(seed)
+    a = 4.52
+    c = a * math.sqrt(8.0 / 3.0)
+    L = (nx * a, ny * a * math.sqrt(3.0), nz * c)
+    basis = [(1 / 3, 2 / 3, 0.0), (2 / 3, 1 / 3, 0.5), (1 / 3, 2 / 3, 3 / 8), (2 / 3, 1 / 3, 0.5 + 3 / 8)]
+    O = []
+    seen = set()
+    N = 2 * (nx + ny + nz) + 4
+    for i in range(-N, N + 1):
+        for j in range(-N, N + 1):
+            for k in range(0, nz + 1):
+                for b in basis:
+                    fx, fy, fz = i + b[0], j + b[1], k + b[2]
+                    x = (a * (fx - 0.5 * fy)) % L[0]
+                    y = (a * math.sqrt(3) / 2 * fy) % L[1]
+                    z = (c * fz) % L[2]
+                    key = tuple(int(round(v * 50)) % int(round(Lv * 50)) for v, Lv in zip((x, y, z), L))
+                    if key not in seen:
+                        seen.add(key)
+                        O.append((x, y, z))
+    n = len(O)
+    assert n == 8 * nx * ny * nz, (n, 8 * nx * ny * nz)
+
+    def mi(p, q):
+        return [(q[k] - p[k] + 0.5 * L[k]) % L[k] - 0.5 * L[k] for k in range(3)]
+
+    d_nn = c * 3.0 / 8.0                      # O...O distance of the ideal wurtzite lattice (2.76 A)
+    nbr = []
+    for i, p in enumerate(O):
+        v = [(j, mi(p, q)) for j, q in enumerate(O) if j != i]
+        v = [(j, d) for j, d in v if math.sqrt(sum(x * x for x in d)) < d_nn * 1.1]
+        assert len(v) == 4 and len({j for j, _ in v}) == 4, (i, len(v))
+        nbr.append(v)
+    edges = [(i, j) for i in range(n) for j, _ in nbr[i] if j > i]
+    inc = [[] for _ in range(n)]
+    for e, (i, j) in enumerate(edges):
+        inc[i].append(e)
+        inc[j].append(e)
+    sols = []
+    for t in range(tries * 50):
+        ori = [rng.randint(0, 1) for _ in edges]
+        d = [0] * n
+        for (i, j), o in zip(edges, ori):
+            d[i if o == 0 else j] += 1
+        bad = {i for i in range(n) if d[i] != 2}
+        it = 0
+        while bad and it < 4000000:
+            e = rng.choice(inc[rng.choice(tuple(bad))])
+            i, j = edges[e]
+            gain, lose = (j, i) if ori[e] == 0 else (i, j)     # flipping moves one donation from `lose` to `gain`
+            dv = (abs(d[gain] + 1 - 2) + abs(d[lose] - 1 - 2)) - (abs(d[gain] - 2) + abs(d[lose] - 2))
+            if dv <= 0 or rng.random() < 0.02:
+                ori[e] ^= 1
+                d[gain] += 1
+                d[lose] -= 1
+                for x in (i, j):
+                    (bad.add if d[x] != 2 else bad.discard)(x)
+            it += 1
+        if not bad:
+            sols.append(list(ori))
+        if len(sols) >= tries:
+            break
+    if not sols:
+        sys.exit("no valid proton orientation found")
+    best = None
+    for ori in sols:
+        don = [[] for _ in range(n)]
+        for (i, j), o in zip(edges, ori):
+            don[i if o == 0 else j].append(j if o == 0 else i)
+        hs_all, dip = [], [0.0, 0.0, 0.0]
+        for i in range(n):
+            hs = []
+            for t in don[i]:
+                v = unit(dict(nbr[i])[t])
+                hs.append([O[i][k] + OH * v[k] for k in range(3)])
+                for k in range(3):
+                    dip[k] += 0.40 * OH * v[k]
+            hs_all.append(hs)
+        mag = math.sqrt(sum(x * x for x in dip))
+        if best is None or mag < best[0]:
+            best = (mag, hs_all)
+    atoms = []
+    for i in range(n):
+        atoms.append(("O", list(O[i])))
+        for h in best[1][i]:
+            atoms.append(("H", h))
+    return atoms, L
+
+
+def liquid_box(n, L, seed, existing=None, zrange=None):
+    """n H2O at random orientation in an orthorhombic periodic box L = (Lx, Ly, Lz); minimum-image O...O >= 2.6 A,
+    other contacts >= 1.5 A. `existing` (list of molecules [O, H, H]) are obstacles of the packing, `zrange` limits the
+    new O to z in [zlo, zhi). Claude Generated (Dec 2026)."""
+    rng = random.Random(seed)
+
+    def mi(p, q):
+        return [(q[k] - p[k] + 0.5 * L[k]) % L[k] - 0.5 * L[k] for k in range(3)]
+
+    mols, grid, guard = [], {}, 0
+    cell = 4.0
+
+    def key(p):
+        return tuple(int((p[k] % L[k]) // cell) for k in range(3))
+
+    ncell = [int(L[k] // cell) for k in range(3)]
+    for m in (existing or []):
+        grid.setdefault(tuple(min(int((m[0][k] % L[k]) // cell), ncell[k] - 1) for k in range(3)), []).append(m)
+    while len(mols) < n:
+        guard += 1
+        if guard > 5000000:
+            sys.exit("packing failed")
+        p = [rng.uniform(0, L[k]) for k in range(3)]
+        if zrange:
+            p[2] = rng.uniform(zrange[0], zrange[1])
+        m = water_at(p, rot_random(rng))
+        ok = True
+        kx, ky, kz = [min(int(p[k] // cell), ncell[k] - 1) for k in range(3)]
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for o in grid.get(((kx + dx) % ncell[0], (ky + dy) % ncell[1], (kz + dz) % ncell[2]), ()):
+                        d = [mi(m[0], o[0])]
+                        if math.dist([0, 0, 0], d[0]) < 2.6:
+                            ok = False
+                        else:
+                            for aa in m:
+                                for bb in o:
+                                    if aa is m[0] and bb is o[0]:
+                                        continue
+                                    v = mi(aa, bb)
+                                    if v[0] * v[0] + v[1] * v[1] + v[2] * v[2] < 2.25:
+                                        ok = False
+                        if not ok:
+                            break
+                    if not ok:
+                        break
+                if not ok:
+                    break
+            if not ok:
+                break
+        if ok:
+            mols.append(m)
+            grid.setdefault((kx, ky, kz), []).append(m)
+    return [("O" if i == 0 else "H", a) for m in mols for i, a in enumerate(m)]
+
+
+def slab_box(nx, ny, nz, nliq, seed, tries):
+    """Ice-Ih slab (as ice_periodic) in the lower half of a box of twice the height, nliq random H2O in the upper half:
+    two ice-liquid interfaces (z = Lz_ice and z = 0 = 2 Lz_ice). Returns (atoms, (Lx, Ly, 2 Lz_ice)); the first
+    8 nx ny nz molecules are the ice. Claude Generated (Dec 2026)."""
+    ice, L = ice_periodic(nx, ny, nz, seed, tries)
+    Lb = (L[0], L[1], 2.0 * L[2])
+    ice_m = [[a[1] for a in ice[i:i + 3]] for i in range(0, len(ice), 3)]
+    liq = liquid_box(nliq, Lb, seed, existing=ice_m, zrange=(L[2] + 0.8, Lb[2] - 0.8))
+    return ice + liq, Lb
+
+
 def vapour(n, seed, radius):
     rng = random.Random(seed)
     mols = []
@@ -296,17 +458,31 @@ def vapour(n, seed, radius):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("kind", choices=["ice", "droplet", "vapour", "seeded"])
+    ap.add_argument("kind", choices=["ice", "droplet", "vapour", "seeded", "iceperiodic", "liquidbox", "slab"])
     ap.add_argument("n", type=int)
     ap.add_argument("out")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--radius", type=float, default=None)
     ap.add_argument("--tries", type=int, default=50)
     ap.add_argument("--core", type=int, default=24)
+    ap.add_argument("--cells", default="6,3,4", help="iceperiodic: unit cells of 8 H2O along a, b, c")
+    ap.add_argument("--box", default="", help="liquidbox: Lx,Ly,Lz in Angstrom")
     a = ap.parse_args()
     if a.kind == "ice":
         at = lattice_ice(a.n, a.seed, a.tries)
         cm = a.kind
+    elif a.kind == "iceperiodic":
+        nx, ny, nz = [int(v) for v in a.cells.split(",")]
+        at, L = ice_periodic(nx, ny, nz, a.seed, a.tries)
+        cm = "periodic ice Ih of %d H2O unitcell %.6f %.6f %.6f 90.0 90.0 90.0" % (len(at) // 3, L[0], L[1], L[2])
+    elif a.kind == "slab":
+        nx, ny, nz = [int(v) for v in a.cells.split(",")]
+        at, L = slab_box(nx, ny, nz, a.n, a.seed, a.tries)
+        cm = "periodic ice-liquid slab box of %d ice + %d liquid H2O unitcell %.6f %.6f %.6f 90.0 90.0 90.0" % (8 * nx * ny * nz, a.n, L[0], L[1], L[2])
+    elif a.kind == "liquidbox":
+        L = [float(v) for v in a.box.split(",")]
+        at = liquid_box(a.n, L, a.seed)
+        cm = "periodic liquid box of %d H2O unitcell %.6f %.6f %.6f 90.0 90.0 90.0" % (a.n, L[0], L[1], L[2])
     elif a.kind == "seeded":
         at, rc = seeded(a.n, a.core, a.seed, a.tries)
         cm = "ice core of %d H2O (radius %.1f A) in a liquid-like shell, total" % (a.core, rc)
@@ -316,10 +492,14 @@ def main():
     else:
         at = vapour(a.n, a.seed, a.radius or 14.0)
         cm = "vapour"
-    # centre on the centroid of all atoms
-    c = [sum(x[1][k] for x in at) / len(at) for k in range(3)]
+    periodic = a.kind in ("iceperiodic", "liquidbox", "slab")
+    # centre on the centroid of all atoms (not for periodic boxes: the coordinates stay inside the cell)
+    c = [0.0, 0.0, 0.0] if periodic else [sum(x[1][k] for x in at) / len(at) for k in range(3)]
     with open(a.out, "w") as f:
-        f.write("%d\n%s of %d H2O, seed %d, constructed (water_phase_gen.py), not optimised\n" % (len(at), cm, a.n, a.seed))
+        if periodic:
+            f.write("%d\n%s seed %d, constructed (water_phase_gen.py), not optimised\n" % (len(at), cm, a.seed))
+        else:
+            f.write("%d\n%s of %d H2O, seed %d, constructed (water_phase_gen.py), not optimised\n" % (len(at), cm, a.n, a.seed))
         for e, p in at:
             f.write("%-2s %12.6f %12.6f %12.6f\n" % (e, p[0] - c[0], p[1] - c[1], p[2] - c[2]))
 

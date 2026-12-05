@@ -19,6 +19,8 @@ Per time window (default 2 ps, frames averaged) the script reports
           defaults of docs/TRAJPROPS.md; molecule-internal contacts excluded)
   f4, f3  fraction of molecules with exactly 4 and with >= 3 hydrogen bonds (donor plus acceptor)
   n_ice   molecules with q > 0.8 (a perfect ice Ih interior has q = 1; liquid GFN-FF water about 0.5)
+  ice_a, ice_b  with --split N: molecules with q > --q-ice among the first N molecules (group A) and the rest (B);
+          sol_a, sol_b: immobile molecules of the groups (the growth or shrinkage of a core or slab)
   n_solid molecules whose O moves less than --solid-cut (1.5 A^2) between the first and last frame of the window;
           rg_solid is their radius of gyration (A), the size of the immobile core
   q       Errington-Debenedetti tetrahedral order of molecules with >= 4 O neighbours within 3.6 A
@@ -28,6 +30,8 @@ Per time window (default 2 ps, frames averaged) the script reports
   g1,r1   height and position of the first g_OO maximum (2.4-3.3 A), g2 the maximum at 4.2-5.0 A; the density is
           that of a uniform sphere of radius sqrt(5/3) Rg, so absolute values are only a proxy (no cell, edge effects)
 
+  rho     mass density (g/cm3) from the cell of a periodic run (unitcell in the XYZ comment line, orthorhombic; the whole
+          analysis then uses the minimum image, the Rg/n_out/g_OO columns are not meaningful in a box)
   R_wall, P_wall   wall radius (A) and mean instantaneous wall pressure (GPa, force per wall area, a wall force
           measure and not a thermodynamic pressure) of the window, from md.csv columns wall_radius_A and wall_pressure_GPa
 
@@ -60,13 +64,13 @@ def read_xyz(path):
             if not line.strip():
                 break
             n = int(line.split()[0])
-            f.readline()
+            comment = f.readline()
             sym, xyz = [], []
             for _ in range(n):
                 p = f.readline().split()
                 sym.append(p[0])
                 xyz.append((float(p[1]), float(p[2]), float(p[3])))
-            frames.append((sym, xyz))
+            frames.append((sym, xyz, comment))
     return frames
 
 
@@ -121,8 +125,32 @@ def schedule_value(json_path, t_fs, dt):
     return cur
 
 
+_PBC = None   # orthorhombic cell (Lx, Ly, Lz) of the frame under analysis; None = no periodicity (minimum image otherwise)
+
+
+def vec(a, b):
+    """b - a, minimum image when a cell is set."""
+    d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+    if _PBC:
+        d = [d[k] - _PBC[k] * round(d[k] / _PBC[k]) for k in range(3)]
+    return d
+
+
 def dist(a, b):
-    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+    d = vec(a, b)
+    return math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+
+
+def read_cell(comment):
+    """Cell from `unitcell a b c [alpha beta gamma]` in an XYZ comment line (orthorhombic only), else None."""
+    t = comment.split()
+    if 'unitcell' in t:
+        try:
+            v = [float(x) for x in t[t.index('unitcell') + 1:t.index('unitcell') + 4]]
+            return tuple(v) if len(v) == 3 else None
+        except ValueError:
+            return None
+    return None
 
 
 def components(n, adj):
@@ -144,18 +172,31 @@ def components(n, adj):
 
 
 def neighbours(O, rcut):
-    """Cell list: for every O the sorted list of (distance, j) of all other O closer than rcut."""
+    """Cell list: for every O the sorted list of (distance, j) of all other O closer than rcut (minimum image with a cell)."""
     n = len(O)
+    if _PBC:
+        ncell = [max(1, int(_PBC[k] // rcut)) for k in range(3)]
+        key = lambda p: tuple(int((p[k] % _PBC[k]) / _PBC[k] * ncell[k]) % ncell[k] for k in range(3))
+    else:
+        ncell = None
+        key = lambda p: (int(p[0] // rcut), int(p[1] // rcut), int(p[2] // rcut))
     cell = {}
     for i, p in enumerate(O):
-        cell.setdefault((int(p[0] // rcut), int(p[1] // rcut), int(p[2] // rcut)), []).append(i)
+        cell.setdefault(key(p), []).append(i)
     nb = [[] for _ in range(n)]
     for i, p in enumerate(O):
-        kx, ky, kz = int(p[0] // rcut), int(p[1] // rcut), int(p[2] // rcut)
+        kx, ky, kz = key(p)
+        seen = set()
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for dz in (-1, 0, 1):
-                    for j in cell.get((kx + dx, ky + dy, kz + dz), ()):
+                    kk = (kx + dx, ky + dy, kz + dz)
+                    if ncell:
+                        kk = tuple(kk[k] % ncell[k] for k in range(3))
+                    if kk in seen:
+                        continue
+                    seen.add(kk)
+                    for j in cell.get(kk, ()):
                         if j > i:
                             d = dist(p, O[j])
                             if d < rcut:
@@ -183,8 +224,8 @@ def frame_metrics(xyz, nmol, oo_cut, hb_d, hb_a, r_start, shell, rcut=7.0):
             if dd > hb_d:
                 break
             for h in H[i]:
-                v1 = [O[i][k] - h[k] for k in range(3)]
-                v2 = [O[j][k] - h[k] for k in range(3)]
+                v1 = vec(h, O[i])
+                v2 = vec(h, O[j])
                 n1 = math.sqrt(sum(x * x for x in v1))
                 n2 = math.sqrt(sum(x * x for x in v2))
                 cosang = sum(a * b for a, b in zip(v1, v2)) / (n1 * n2)
@@ -193,21 +234,23 @@ def frame_metrics(xyz, nmol, oo_cut, hb_d, hb_a, r_start, shell, rcut=7.0):
                     nhb[j] += 1
     # tetrahedral order q
     qs = []
+    qmap = {}
     for i in range(nmol):
         nb = nbl[i]
         if len(nb) >= 4 and nb[3][0] <= oo_cut:
             s = 0.0
             for a in range(3):
                 for b in range(a + 1, 4):
-                    va = [O[nb[a][1]][k] - O[i][k] for k in range(3)]
-                    vb = [O[nb[b][1]][k] - O[i][k] for k in range(3)]
+                    va = vec(O[i], O[nb[a][1]])
+                    vb = vec(O[i], O[nb[b][1]])
                     cs = sum(x * y for x, y in zip(va, vb)) / (math.sqrt(sum(x * x for x in va)) * math.sqrt(sum(y * y for y in vb)))
                     s += (cs + 1.0 / 3.0) ** 2
             qs.append(1.0 - 3.0 / 8.0 * s)
+            qmap[i] = qs[-1]
     cen = [sum(p[k] for p in O) / nmol for k in range(3)]
     rg = math.sqrt(sum((p[0] - cen[0]) ** 2 + (p[1] - cen[1]) ** 2 + (p[2] - cen[2]) ** 2 for p in O) / nmol)
     return dict(rg=rg, n_big=len(big), n_free=n_free, n_out=n_out, nhb=nhb, q=qs, n_ice=sum(1 for x in qs if x > 0.8),
-                d_oo=[d for i in range(nmol) for d, j in nbl[i] if j > i], ncl=len(comps), cen=cen, nbl=nbl)
+                d_oo=[d for i in range(nmol) for d, j in nbl[i] if j > i], ncl=len(comps), cen=cen, nbl=nbl, qmap=qmap)
 
 
 def histogram_g(d_all, nmol, rg, nframes, dr=0.1, rmax=7.0):
@@ -227,8 +270,11 @@ def histogram_g(d_all, nmol, rg, nframes, dr=0.1, rmax=7.0):
     return g, dr
 
 
-def analyse(traj, nmol, dt, dump, window_ps, oo_cut, hb_d, hb_a, shell, json_path, solid_cut=1.5, lind_cut=0.0):
+def analyse(traj, nmol, dt, dump, window_ps, oo_cut, hb_d, hb_a, shell, json_path, solid_cut=1.5, lind_cut=0.0, split=0, q_ice=0.8):
+    global _PBC
     frames = read_xyz(traj)
+    cells = [read_cell(f[2]) for f in frames]
+    periodic = cells[0] is not None
     if frames[0][0][:3] != ['O', 'H', 'H'] or len(frames[0][0]) != 3 * nmol:
         sys.exit('%s: expected %d molecules in O,H,H order, got %d atoms' % (traj, nmol, len(frames[0][0])))
     csv = read_csv(traj)
@@ -237,28 +283,56 @@ def analyse(traj, nmol, dt, dump, window_ps, oo_cut, hb_d, hb_a, shell, json_pat
     rows = []
     r_start = None
     for w0 in range(0, len(frames) - wf + 1, wf):
-        win = frames[w0:w0 + wf][::max(1, wf // 25)]   # at most about 25 frames per window
-        ms = [frame_metrics(f[1], nmol, oo_cut, hb_d, hb_a, r_start, shell) for f in win]
+        step_w = max(1, wf // 25)
+        win = frames[w0:w0 + wf][::step_w]   # at most about 25 frames per window
+        wcells = cells[w0:w0 + wf][::step_w]
+
+        def run_metrics(rs):
+            global _PBC
+            out = []
+            for f, cl in zip(win, wcells):
+                _PBC = cl
+                out.append(frame_metrics(f[1], nmol, oo_cut, hb_d, hb_a, rs, shell))
+            _PBC = None
+            return out
+        ms = run_metrics(r_start)
         if r_start is None:
             r_start = math.sqrt(5.0 / 3.0) * (sum(m['rg'] for m in ms) / len(ms))
-            ms = [frame_metrics(f[1], nmol, oo_cut, hb_d, hb_a, r_start, shell) for f in win]
+            ms = run_metrics(r_start)
         mean = lambda xs: sum(xs) / len(xs) if xs else float('nan')
         nhb_all = [x for m in ms for x in m['nhb']]
         qs = [x for m in ms for x in m['q']]
         # MSD between first and last frame, centroid removed
-        def cen(f):
+        def cen(f, cl=None):
             O = [f[1][3 * i] for i in range(nmol)]
+            if periodic:     # undo the barostat scaling (to the cell of the window's first frame), remove the mean drift
+                O = [tuple(p[k] * wcells[0][k] / cl[k] for k in range(3)) for p in O]
             c = [sum(p[k] for p in O) / nmol for k in range(3)]
             return [(p[0] - c[0], p[1] - c[1], p[2] - c[2]) for p in O]
-        a, b = cen(win[0]), cen(win[-1])
-        msd_i = [(p[0] - r[0]) ** 2 + (p[1] - r[1]) ** 2 + (p[2] - r[2]) ** 2 for p, r in zip(a, b)]
+        a, b = cen(win[0], wcells[0]), cen(win[-1], wcells[-1])
+        if periodic:     # MD output is wrapped into the cell: displacement by the minimum image, mean drift removed
+            _PBC = wcells[0]
+            dv = [vec(p, r) for p, r in zip(a, b)]
+            _PBC = None
+            dm = [sum(d[k] for d in dv) / nmol for k in range(3)]
+            msd_i = [sum((d[k] - dm[k]) ** 2 for k in range(3)) for d in dv]
+        else:
+            msd_i = [(p[0] - r[0]) ** 2 + (p[1] - r[1]) ** 2 + (p[2] - r[2]) ** 2 for p, r in zip(a, b)]
         msd = mean(msd_i)
+        if split:   # ice-like molecules (q > q_ice) among the first `split` molecules and among the rest
+            ice_a = mean([sum(1 for i, v in m['qmap'].items() if i < split and v > q_ice) for m in ms])
+            ice_b = mean([sum(1 for i, v in m['qmap'].items() if i >= split and v > q_ice) for m in ms])
+            sol_a = sum(1 for i in range(split) if msd_i[i] < solid_cut)
+            sol_b = sum(1 for i in range(split, nmol) if msd_i[i] < solid_cut)
+        else:
+            ice_a = ice_b = sol_a = sol_b = float('nan')
         solid = [i for i in range(nmol) if msd_i[i] < solid_cut]
         n_solid = len(solid)
         rg_solid = math.sqrt(sum(a[i][0] ** 2 + a[i][1] ** 2 + a[i][2] ** 2 for i in solid) / n_solid) if solid else float('nan')
         # Lindemann index over the window: all O-O pairs (<= 200 molecules) or the pairs closer than lind_cut in the
         # first frame (default 7 A for larger clusters, a local index)
-        cs = [cen(f) for f in win]
+        cs = [cen(f, cl) for f, cl in zip(win, wcells)]
+        _PBC = wcells[0]    # minimum image of the Lindemann distances in the cell of the first frame
         if lind_cut <= 0 and nmol <= 200:
             pairs = [(i, j) for i in range(nmol) for j in range(i + 1, nmol)]
         else:
@@ -275,6 +349,8 @@ def analyse(traj, nmol, dt, dump, window_ps, oo_cut, hb_d, hb_a, shell, json_pat
             m1, m2 = s / len(cs), s_ / len(cs)
             s1[(i, j)] = math.sqrt(max(m2 - m1 * m1, 0.0)) / m1
         lind = mean(list(s1.values()))
+        _PBC = None
+        rho = mean([nmol * 18.015 * 1.66054 / (cl[0] * cl[1] * cl[2]) for cl in wcells]) if periodic else float('nan')
         g, dr = histogram_g([d for m in ms for d in m['d_oo']], nmol, mean([m['rg'] for m in ms]), len(ms))
         def gmax(lo, hi):
             idx = [k for k in range(len(g)) if lo <= (k + 0.5) * dr < hi]
@@ -282,6 +358,8 @@ def analyse(traj, nmol, dt, dump, window_ps, oo_cut, hb_d, hb_a, shell, json_pat
             return g[k], (k + 0.5) * dr
         g1, r1 = gmax(2.4, 3.3)
         g2, _ = gmax(4.2, 5.0)
+        if periodic:
+            g1 = r1 = g2 = float('nan')     # the sphere density of the proxy does not apply to a periodic box
         t_mid = (w0 + 0.5 * (wf - 1)) * fs_per_frame
         if csv and 'time_ps' in csv:
             tk = [T for tp, T in zip(csv['time_ps'], csv['temperature']) if t_mid / 1000 - window_ps / 2 <= tp <= t_mid / 1000 + window_ps / 2]
@@ -300,11 +378,11 @@ def analyse(traj, nmol, dt, dump, window_ps, oo_cut, hb_d, hb_a, shell, json_pat
                          n_out=mean([m['n_out'] for m in ms]), n_cl=mean([m['ncl'] for m in ms]),
                          hb=mean(nhb_all), f4=mean([1.0 if x == 4 else 0.0 for x in nhb_all]),
                          f3=mean([1.0 if x >= 3 else 0.0 for x in nhb_all]),
-                         q=mean(qs) if qs else float('nan'), n_ice=mean([m['n_ice'] for m in ms]), msd=msd, n_solid=n_solid, rg_solid=rg_solid, lind=lind, g1=g1, r1=r1, g2=g2, R_wall=rw, P_wall=pw))
+                         q=mean(qs) if qs else float('nan'), n_ice=mean([m['n_ice'] for m in ms]), msd=msd, n_solid=n_solid, rg_solid=rg_solid, lind=lind, g1=g1, r1=r1, g2=g2, R_wall=rw, P_wall=pw, rho=rho, ice_a=ice_a, ice_b=ice_b, sol_a=sol_a, sol_b=sol_b))
     return rows, csv
 
 
-KEYS = ['t_ps', 'T_kin', 'T_set', 'R_wall', 'P_wall', 'Rg', 'n_big', 'n_cl', 'n_free', 'n_out', 'hb', 'f4', 'f3', 'q', 'n_ice', 'msd', 'n_solid', 'rg_solid', 'lind', 'g1', 'r1', 'g2']
+KEYS = ['t_ps', 'T_kin', 'T_set', 'R_wall', 'P_wall', 'rho', 'Rg', 'n_big', 'n_cl', 'n_free', 'n_out', 'hb', 'f4', 'f3', 'q', 'n_ice', 'msd', 'n_solid', 'rg_solid', 'lind', 'g1', 'r1', 'g2', 'ice_a', 'ice_b', 'sol_a', 'sol_b']
 
 
 def fmt(v, w=7, p=2):
@@ -342,6 +420,8 @@ def main():
     ap.add_argument('--hb-angle', type=float, default=150.0)
     ap.add_argument('--solid-cut', type=float, default=1.5, help='molecules whose O moves less than this (A^2, first to last frame of a window) count as solid')
     ap.add_argument('--lind-cut', type=float, default=0.0, help='Lindemann pairs: 0 = all pairs up to 200 molecules, 7 A neighbour pairs above; or the given cutoff (A)')
+    ap.add_argument('--split', type=int, default=0, help='first N molecules form group A (e.g. the ice core or slab): columns ice_a/ice_b (molecules with q above --q-ice) and sol_a/sol_b (immobile) per group')
+    ap.add_argument('--q-ice', type=float, default=0.8)
     ap.add_argument('--shell', type=float, default=2.0)
     ap.add_argument('--json', default=None, help='input JSON for the T_set column (global temp_schedule)')
     ap.add_argument('--csv', default=None, help='write the window table of the first run as CSV')
@@ -354,13 +434,13 @@ def main():
         p = m.split(':')
         marks.append((p[0], float(p[1]), len(p) > 2 and p[2] == 'last', m))
     found = {m[3]: [] for m in marks}
-    ends = {k: [] for k in ('T_kin', 'Rg', 'n_big', 'n_free', 'hb', 'f4', 'q', 'n_ice', 'msd', 'n_solid', 'rg_solid', 'lind', 'P_wall')}
+    ends = {k: [] for k in ('ice_a', 'ice_b', 'sol_a', 'sol_b', 'rho', 'T_kin', 'Rg', 'n_big', 'n_free', 'hb', 'f4', 'q', 'n_ice', 'msd', 'n_solid', 'rg_solid', 'lind', 'P_wall')}
     for ri, run in enumerate(a.runs):
         traj = find_traj(run)
         with open(traj) as f:
             nat = int(f.readline().split()[0])
         nmol = a.nmol or nat // 3
-        rows, csv = analyse(traj, nmol, a.dt, a.dump, a.window_ps, a.oo_cut, a.hb_distance, a.hb_angle, a.shell, a.json, a.solid_cut, a.lind_cut)
+        rows, csv = analyse(traj, nmol, a.dt, a.dump, a.window_ps, a.oo_cut, a.hb_distance, a.hb_angle, a.shell, a.json, a.solid_cut, a.lind_cut, a.split, a.q_ice)
         print('# %s: %d molecules, %d windows of %.1f ps' % (traj, nmol, len(rows), a.window_ps))
         if csv and 'etot' in csv and len(csv['etot']) > 2:
             e = csv['etot']
