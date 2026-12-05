@@ -262,4 +262,18 @@ inline void ksGradient(bool grid_response)
     }
 }
 
+/// Optional SCF tools and the periodic path (Claude Generated, Dec 2026).
+inline void stability() { CitationRegistry::cite("scf_stability"); }
+inline void levelShift() { CitationRegistry::cite("level_shift"); }
+inline void atomicGuess() { CitationRegistry::cite("sad_guess"); }
+inline void hessian() { CitationRegistry::cite("cphf_derivatives"); }
+/// Gamma-point periodic RI-JK with Ewald sums and the exxdiv = ewald correction.
+inline void periodic()
+{
+    CitationRegistry::cite("pbc_gdf");
+    CitationRegistry::cite("ewald1921");
+    CitationRegistry::cite("pbc_exxdiv");
+    CitationRegistry::cite("pbc_singularity");
+}
+
 } // namespace qmcite

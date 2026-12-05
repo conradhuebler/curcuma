@@ -32,6 +32,7 @@
 #include "src/core/units.h"
 
 #include <fmt/format.h>
+#include <mutex>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -446,6 +447,12 @@ bool QMEngine::InitialiseMolecule()
         m_basis_file = resolveBasisFile(m_basis_name);
         qmcite::orbitalBasis(m_basis_name);   // literature of the basis set actually loaded (file or built-in)
         qmcite::hf();
+        // Intermediate state (Claude Generated, Dec 2026): say once per process that these methods are unfinished
+        static std::once_flag wip_notice;
+        std::call_once(wip_notice, [] {
+            CurcumaLogger::warn("native ab-initio QM (HF, DFT, correlated methods) is work in progress: AI-generated, "
+                                "machine-tested only; check results against an external program (docs/QM_STATUS.md)");
+        });
         const bool embedded = qmbasis::isEmbeddedPath(m_basis_file);
         if (CurcumaLogger::get_verbosity() >= 2)
             CurcumaLogger::info(embedded ? fmt::format("QM: orbital basis {}: embedded copy (built into the binary)", m_basis_name)

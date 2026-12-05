@@ -37,7 +37,6 @@ Methods are created by `MethodFactory` (`../method_factory.cpp`, table-driven, s
 | `orca` | ORCA 5.x/6.x output formats | see below |
 
 ## Invariants and traps
-
 - The gradient contract of every method is Eh/Angstrom; native xTB converts with `m_gradient /= au` (`xtb_native.cpp`) (Known Issue #28).
 - A NaN or unconverged SCF must be an error, never a result (`-scf_allow_unconverged true` opts out); the convergence test covers everything the mixer mixes, including the GFN2 multipole part (#9, #29). A converged SCF with max |q| > 4 e + |charge| is redone from the bare-H0 guess; if that start ends on the same kind of charges the result is kept with a warning (SiH3-, GFN1: Si = -5.55 e is also the xtb solution), no error (Nov 30, 2026; `W4-11/so3` leaves its 13.9 e runaway through the retry).
 - Generic SCF knobs live in registry module `scf` (`scf_parameters.h`, defaults are "method default" markers); per-method defaults and precedence (`-xtb.*` > `scf` > default): [docs/SCF_MODES.md](../../../../docs/SCF_MODES.md). NDDO keeps its inline DIIS (DIISAccelerator moved energies by 1.8e-7 Eh).
@@ -106,14 +105,10 @@ Methods are created by `MethodFactory` (`../method_factory.cpp`, table-driven, s
 - Spin polarisation (`-xtb.spin_polarization true`, `-spin N > 0`; `solveEigenUhf`, `spinPotential`, `energySpin` in `xtb_scf.cpp`, constants `parameters/spin_constants.hpp` from tblite v0.8.0): alpha/beta Fock matrices, `m_sh` appended to the Broyden/warm-start vector, gradient: W of both spins and `+ Pm (u_a + u_b)`; Broyden only, CPU, CUDA or ROCm; Vulkan/large_system_mode/other SCF modes/precond are hard errors; licence and literature of the constants open (AI-generated; [docs/SPIN_POLARISATION.md](../../../../docs/SPIN_POLARISATION.md)).
 - CUDA and ROCm spin polarisation (ROCm: `HipScfBackend`, `rocm/xtb_hip_context.hip`, Nov 24, 2026): host-driven device loop only (`GpuScfBackend::solveSpin` etc.); alpha/beta Fock = Fock with v -/+ u, device W' = Wa + Wb - 1/2 Pm o (u+u) for the gradient (AI-generated, machine-tested).
 - The Broyden seed hook (`BroydenMixer::setStepHook`, `-scf_precond frag`, `xtb_precond.h`) may change only the path, never the fixed point; with `-scf_precond none` nothing is set; the guard (`-scf_precond_guard`) only removes the hook (and with `best` restarts the scalar step from the best earlier input) (AI-generated, machine-tested; [docs/SCF_PRECOND.md](../../../../docs/SCF_PRECOND.md)).
-
 ## ORCA interface (🤖 AI-generated, pending human production test)
-
 - Not thread-safe: `OrcaMethod::isThreadSafe()` is false; each thread needs its own instance with a unique `orca_basename`. Element 226 (coarse-grained beads) is rejected unless `orca_allow_cg=true`. Output parsing for ORCA 5.x and 6.x; JSON read validated against orca_2json 5.0.4, unknown schemas fall back to text parsing. The legacy `curcuma -orca <input>` path is kept through `runExistingInput()`.
 - Unit test `test_orca_interface` exists and **fails** in the 2026-10-01 run (cause not investigated); there is no integration test against a real ORCA binary.
-
 ## Open items
-
 - `DFT-D3/D4` `UpdateParameters()` still takes JSON instead of `ConfigManager` (low priority; `dftd3interface.*`, `dftd4interface.cpp`, `dispersion_method.cpp`).
 - Memory for large basis sets (> 1000 atoms): see `-large_system_mode` in [docs/SQM_LARGE_SYSTEMS.md](../../../../docs/SQM_LARGE_SYSTEMS.md). Ulysses D3H4X/D3H+ corrections are computed internally but not exposed through getters; energies are identical with and without them. Open GPU and gradient items: root `CLAUDE.md` "Open Items".
 

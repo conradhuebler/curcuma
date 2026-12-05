@@ -144,6 +144,8 @@ numbers: [docs/KNOWN_ISSUES_ARCHIVE.md](docs/KNOWN_ISSUES_ARCHIVE.md).
 > no capability's default; it stays the default only of `ForceFieldGenerator`'s own `method` parameter, which selects
 > the force field that class builds (uff | uff-d3 | qmdff | cg).
 
+> **Native ab-initio QM is WIP** (Dec 2026): [docs/QM_STATUS.md](docs/QM_STATUS.md).
+
 > ⚠️ **All native QM/FF methods are 🤖 AI-implemented and ⚙️ machine-tested only. None is ✅ TESTED.** Validate against an
 > external reference before research use.
 

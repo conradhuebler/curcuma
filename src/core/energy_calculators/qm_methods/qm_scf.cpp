@@ -382,6 +382,7 @@ bool QMEngine::runSCF()
     const bool direct = !no_exact && useDirectSCF();
     if (direct) qmcite::directScf();
     if (m_scf_mode == "adiis") CitationRegistry::cite("adiis");
+    if (m_scf_level_shift > 0.0) qmcite::levelShift();
     if (!no_exact && !direct && (cosx || !ensureGpuJK())) {  // KS: J only, from the same tensor
         const qmint::ERITensor& eri = eriActive();  // builds (and caches) on first call
         if (eri.n() != n) {
@@ -1267,6 +1268,7 @@ Matrix QMEngine::buildInitialGuess() const
     }
     if (m_scf_guess == "h0")
         return Matrix::Zero(m_nbf, m_nbf);   // bare core: first Fock = H
+    if (m_scf_guess != "h0") qmcite::atomicGuess();
     if (m_scf_guess == "atom")
         return buildAtomicHFGuess();
     if (m_scf_guess != "sad" && CurcumaLogger::get_verbosity() >= 1)

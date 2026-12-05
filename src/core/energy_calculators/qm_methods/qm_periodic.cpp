@@ -28,6 +28,7 @@
 
 #include "qm_periodic.h"
 
+#include "qm_citations.h"
 #include "qm_engine.h"
 #include "qm_integrals.hpp"  // qmint::boysFunction
 #include "qm_xc_kernels.h"   // qmgrid::kern::beckeIterate
@@ -3235,6 +3236,7 @@ bool QMEngine::setupPeriodic()
     m_pbc_sys.reset();
     m_pbc_failed = false;
     m_pbc_error.clear();
+    qmcite::periodic();
     auto fail = [&](const std::string& w) {
         m_pbc_failed = true;
         m_pbc_error = "periodic QM: " + w;

@@ -374,6 +374,7 @@ bool QMEngine::runUSCF()
     const bool direct = !ri_jk && !m_pbc && useDirectSCF();  // QM_PERIODIC U1: the periodic J/K are full builds
     if (direct) qmcite::directScf();
     if (m_scf_mode == "adiis") CitationRegistry::cite("adiis");
+    if (m_scf_level_shift > 0.0) qmcite::levelShift();
     // stage 6a: J/K, V_xc and the gradient parts run on the device, the SCF loop itself (DIIS, diagonalisation,
     // densities) on the host: counted once per engine unless the user chose the host loop (-qm.gpu_scf off)
     if (gpuRequested() && m_gpu_scf != "off" && m_gpu_scf != "false" && !m_uhf_gpu_reported) {

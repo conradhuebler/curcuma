@@ -113,13 +113,12 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "tblite", {
             "Tight-Binding Lite (Ehlert 2022)",
-            "Ehlert, S. TBLite library (DOI: 10.5281/zenodo.7511769, https://github.com/tblite/tblite)",
+            "Ehlert, S. TBLite library, https://github.com/tblite/tblite",
             "ehlert2022tblite",
             "@software{ehlert2022tblite,\n"
             "  author = {Ehlert, Sebastian},\n"
             "  title = {TBLite: Light-weight tight-binding framework},\n"
             "  year = {2022},\n"
-            "  doi = {10.5281/zenodo.7511769},\n"
             "  url = {https://github.com/tblite/tblite}\n"
             "}"
         }},
@@ -355,13 +354,12 @@ const std::unordered_map<std::string, CitationData>& database()
 
         { "dftd4", {
             "D4 Dispersion Library (Ehlert & Grimme 2024)",
-            "Ehlert, S.; Grimme, S. dftd4 library (DOI: 10.5281/zenodo.11614401, https://github.com/dftd4/dftd4)",
+            "Ehlert, S.; Grimme, S. dftd4 library, https://github.com/dftd4/dftd4",
             "ehlert2024dftd4",
             "@software{ehlert2024dftd4,\n"
             "  author = {Ehlert, Sebastian and Grimme, Stefan},\n"
             "  title = {dftd4 - Generally applicable atomic-charge dependent London dispersion correction},\n"
             "  year = {2024},\n"
-            "  doi = {10.5281/zenodo.11614401},\n"
             "  url = {https://github.com/dftd4/dftd4}\n"
             "}"
         }},
@@ -1090,6 +1088,120 @@ const std::unordered_map<std::string, CitationData>& database()
             "}"
         }},
 
+        // === Native QM: further method references (Claude Generated, Dec 2026; metadata checked against Crossref) ===
+        { "scf_stability", {
+            "Hartree-Fock stability analysis (Seeger & Pople 1977)",
+            "Seeger, R.; Pople, J. A. J. Chem. Phys. 1977, 66, 3045-3050 (DOI: 10.1063/1.434318)",
+            "seeger1977stability",
+            "@article{seeger1977stability,\n"
+            "  author = {Seeger, Rolf and Pople, John A.},\n"
+            "  title = {Self-consistent molecular orbital methods. XVIII. Constraints and stability in Hartree--Fock theory},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {1977},\n"
+            "  volume = {66},\n"
+            "  pages = {3045--3050},\n"
+            "  doi = {10.1063/1.434318},\n"
+            "}"
+        }},
+        { "level_shift", {
+            "SCF level shifting (Saunders & Hillier 1973)",
+            "Saunders, V. R.; Hillier, I. H. Int. J. Quantum Chem. 1973, 7, 699-705 (DOI: 10.1002/qua.560070407)",
+            "saunders1973levelshift",
+            "@article{saunders1973levelshift,\n"
+            "  author = {Saunders, V. R. and Hillier, I. H.},\n"
+            "  title = {A level-shifting method for converging closed shell Hartree--Fock wave functions},\n"
+            "  journal = {Int. J. Quantum Chem.},\n"
+            "  year = {1973},\n"
+            "  volume = {7},\n"
+            "  pages = {699--705},\n"
+            "  doi = {10.1002/qua.560070407},\n"
+            "}"
+        }},
+        { "sad_guess", {
+            "Superposition of atomic densities start (van Lenthe et al. 2006)",
+            "Van Lenthe, J. H.; Zwaans, R.; Van Dam, H. J. J.; Guest, M. F. J. Comput. Chem. 2006, 27, 926-932 (DOI: 10.1002/jcc.20393)",
+            "vanlenthe2006sad",
+            "@article{vanlenthe2006sad,\n"
+            "  author = {Van Lenthe, J. H. and Zwaans, R. and Van Dam, H. J. J. and Guest, M. F.},\n"
+            "  title = {Starting SCF calculations by superposition of atomic densities},\n"
+            "  journal = {J. Comput. Chem.},\n"
+            "  year = {2006},\n"
+            "  volume = {27},\n"
+            "  pages = {926--932},\n"
+            "  doi = {10.1002/jcc.20393},\n"
+            "}"
+        }},
+        { "cphf_derivatives", {
+            "Analytic HF second derivatives, coupled-perturbed HF (Pople et al. 1979)",
+            "Pople, J. A.; Krishnan, R.; Schlegel, H. B.; Binkley, J. S. Int. J. Quantum Chem. 1979, 16 (S13), 225-241 (DOI: 10.1002/qua.560160825)",
+            "pople1979derivative",
+            "@article{pople1979derivative,\n"
+            "  author = {Pople, J. A. and Krishnan, R. and Schlegel, H. B. and Binkley, J. S.},\n"
+            "  title = {Derivative studies in Hartree--Fock and M{\\o}ller--Plesset theories},\n"
+            "  journal = {Int. J. Quantum Chem.},\n"
+            "  year = {1979},\n"
+            "  volume = {16},\n"
+            "  pages = {225--241},\n"
+            "  doi = {10.1002/qua.560160825},\n"
+            "}"
+        }},
+        { "pbc_gdf", {
+            "Periodic range-separated Gaussian density fitting (Ye & Berkelbach 2021; the convention reproduced here)",
+            "Ye, H.-Z.; Berkelbach, T. C. J. Chem. Phys. 2021, 154, 131104 (DOI: 10.1063/5.0046617)",
+            "ye2021rsgdf",
+            "@article{ye2021rsgdf,\n"
+            "  author = {Ye, Hong-Zhou and Berkelbach, Timothy C.},\n"
+            "  title = {Fast periodic Gaussian density fitting by range separation},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2021},\n"
+            "  volume = {154},\n"
+            "  pages = {131104},\n"
+            "  doi = {10.1063/5.0046617},\n"
+            "}"
+        }},
+        { "ewald1921", {
+            "Ewald lattice summation (1921)",
+            "Ewald, P. P. Ann. Phys. 1921, 369, 253-287 (DOI: 10.1002/andp.19213690304)",
+            "ewald1921",
+            "@article{ewald1921,\n"
+            "  author = {Ewald, P. P.},\n"
+            "  title = {Die Berechnung optischer und elektrostatischer Gitterpotentiale},\n"
+            "  journal = {Ann. Phys.},\n"
+            "  year = {1921},\n"
+            "  volume = {369},\n"
+            "  pages = {253--287},\n"
+            "  doi = {10.1002/andp.19213690304},\n"
+            "}"
+        }},
+        { "pbc_exxdiv", {
+            "Treatment of the exchange G=0 singularity (Paier et al. 2005)",
+            "Paier, J.; Hirschl, R.; Marsman, M.; Kresse, G. J. Chem. Phys. 2005, 122, 234102 (DOI: 10.1063/1.1926272)",
+            "paier2005exx",
+            "@article{paier2005exx,\n"
+            "  author = {Paier, Joachim and Hirschl, Robin and Marsman, Martijn and Kresse, Georg},\n"
+            "  title = {The Perdew--Burke--Ernzerhof exchange-correlation functional applied to the G2-1 test set using a plane-wave basis set},\n"
+            "  journal = {J. Chem. Phys.},\n"
+            "  year = {2005},\n"
+            "  volume = {122},\n"
+            "  pages = {234102},\n"
+            "  doi = {10.1063/1.1926272},\n"
+            "}"
+        }},
+        { "pbc_singularity", {
+            "Coulomb singularity in periodic exact exchange (Sundararaman & Arias 2013)",
+            "Sundararaman, R.; Arias, T. A. Phys. Rev. B 2013, 87, 165122 (DOI: 10.1103/PhysRevB.87.165122)",
+            "sundararaman2013",
+            "@article{sundararaman2013,\n"
+            "  author = {Sundararaman, Ravishankar and Arias, T. A.},\n"
+            "  title = {Regularization of the Coulomb singularity in exact exchange by Wigner--Seitz truncated interactions},\n"
+            "  journal = {Phys. Rev. B},\n"
+            "  year = {2013},\n"
+            "  volume = {87},\n"
+            "  pages = {165122},\n"
+            "  doi = {10.1103/PhysRevB.87.165122},\n"
+            "}"
+        }},
+
         // === Trajectory properties (Claude Generated, Oct 2026) ===
         // TODO(verify references): the entries below (flyvbjerg1989 ... min2015pdmaema) were written down by the AI
         // from memory and have NOT been checked against the papers; check authors, volume, pages and DOI.
@@ -1219,13 +1331,15 @@ const std::unordered_map<std::string, CitationData>& database()
         }},
         { "min2015pdmaema", {
             "Reference setup: PDMAEMA coil-to-globule simulation (Min et al. 2015)",
-            "Min, S. et al., Soft Matter 2015 (DOI: 10.1039/c4sm02242d)",
+            "Min, S. H.; Kwak, S. K.; Kim, B.-S. Soft Matter 2015, 11, 2423-2433 (DOI: 10.1039/c4sm02242d)",
             "min2015atomistic",
             "@article{min2015atomistic,\n"
-            "  author = {Min, S. and others},\n"
+            "  author = {Min, Sa Hoon and Kwak, Sang Kyu and Kim, Byeong-Su},\n"
             "  title = {Atomistic simulation for coil-to-globule transition of poly(2-dimethylaminoethyl methacrylate)},\n"
             "  journal = {Soft Matter},\n"
             "  year = {2015},\n"
+            "  volume = {11},\n"
+            "  pages = {2423--2433},\n"
             "  doi = {10.1039/c4sm02242d}\n"
             "}"
         }},
