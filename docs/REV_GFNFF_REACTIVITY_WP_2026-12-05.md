@@ -10,12 +10,14 @@ work below 10 atoms, a GFN2 pattern is not a reference.
 
 ## 0. Where we stand (sources in brackets)
 
-- Static barriers, B1s against gfnff (MAD kcal/mol, n = reactions): SN2 (16) 7.2 against 17.9, H transfer (36) 9.1
-  against 18.3, proton-transfer barriers PX13 + WCPT18 (31) 128.7 against 174.8, pericyclic (38) 61.9 against 77.3
-  [REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md]. Rest of the error: half of the SN2 barrier sits in Phase-1 dependent
-  bond (+36) and angle (+27.5) terms at the TS [REV_GFNFF_REACT_PATHS_2026-11-19.md]; Diels-Alder reaction energy
-  +34.9 against -63.7 and N2 + H -124.4 against -4 (bond term) [same, S2 addendum]; radical H transfer barriers 25-50
-  too high, position of the maximum right [same].
+- Static barriers, B1s against gfnff (corrected Dec 6, 2026 after the Fable review: the lever-search table lists WEIGHTS, i.e. the contribution of
+  a group to its set MAD (|e|/n_set), not the MAD of the group): SN2 barriers of BH76 (16 reactions) MAD 34.2 against 85.0 (7.2 and 17.9 are
+  the weights times 16/76; 34.2 = BH76_anionic of REV_GFNFF_RWP3_SN2), H-transfer barriers of BH76 (36) MAD 19.2 against 38.6 (weights 9.1 and 18.3
+  times 76/36), proton-transfer barriers PX13 + WCPT18: sum of the two set MADs 128.7 against 174.8, pericyclic/diverse barriers: sum of set
+  MADs 61.9 against 77.3 [REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md]. The earlier statement 'half of the SN2 barrier error sits in
+  Phase-1 dependent bond (+36) and angle (+27.5) terms' does not hold (RWP3: one path frame only); what dominates are two discrete
+  topology steps [REV_GFNFF_RWP3_SN2_2026-12-05.md]; the DA reaction energy +34.9 against -63.7 (B0) and N2 + H -124.4 against -4 are
+  bond-term errors [REV_GFNFF_REACT_PATHS_2026-11-19.md, S2 addendum]; radical H-transfer barriers 25-50 too high, position of the maximum right [same].
 - React MD: neutral systems stable (0 of 360 runs above 5 T0, B1s), charged water clusters collapse in 3 of 49 (B1s),
   6 of 49 (B0) runs, 0 of 50 with `eeq_phase2_reg` (now in the react preset) [REV_GFNFF_H3O_COLLAPSE_2026-12-01.md,
   REV_GFNFF_EEQ_PHASE2_REG.md]. Metal clusters: `rev_metal_form_guard` in the react preset removes the rebuild storm
