@@ -13,6 +13,12 @@ rule, its default and where to read more. Plan and goals: [REV_GFNFF_ROADMAP.md]
   It is bitwise equal to the reference only with the reference switches set: plain `gfnff` already carries the deliberate deviations of section 2.1.
 - **`revgfnff`** = `gfnff` plus the preset in `method_factory.cpp:createNativeGfnff`, plus every rule
   whose default is `auto`, `-1` or "follows `rev_enabled`" and so switches on with `rev_enabled`.
+- **Design rule for every revgfnff parameter (operator, Dec 6, 2026): no group parameters.** Parameters are atom-specific or
+  element-species-specific only (element x valence state/hybridisation resolved from the atom's own neighbours and CN x charge
+  state); no functional-group, fragment-class or bond-class tables. The environment enters through CN, bond order and charge
+  dependence. Reference data may contain groups, the model may not. Existing per-element offsets (`rev_charge_state_ref`) and
+  per-bond-order wells follow this rule; new work packages are checked against it
+  ([REV_GFNFF_REACTIVITY_WP_2026-12-05.md](REV_GFNFF_REACTIVITY_WP_2026-12-05.md)).
 - **Preset since Dec 6, 2026 (operator decision): `rev_preset b2`** = B1s (below) + `rev_well_strength_pi 0.555` +
   `rev_well_strength_ring4 0.074` (both only when the resolved well form is `strength`; the two depth levers of
   [REV_GFNFF_RWP2_BOND_FORMING_2026-12-05.md](REV_GFNFF_RWP2_BOND_FORMING_2026-12-05.md)). Accepted costs (operator, to be
