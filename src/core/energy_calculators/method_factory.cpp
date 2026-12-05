@@ -619,6 +619,10 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
             // Only with react: on the GPU the term has no device path and takes the counted CPU fallback (react already does).
             if (!cfgHas("eeq_phase2_reg"))
                 gfnff_config["eeq_phase2_reg"] = true;
+            // Claude Generated (Dec 6, 2026, operator decision, docs/REV_GFNFF_REACT_R5.md): the corner loop skips non-slot corners whose blend
+            // weight is exactly zero; result-identical in 5 systems (trajectory, energy and gradient of every call), 1.10-1.43x faster in event-heavy runs.
+            if (!cfgHas("react_skip_zero_weight_corners"))
+                gfnff_config["react_skip_zero_weight_corners"] = true;
         }
         // Claude Generated (Dec 1, 2026, operator decision, docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md section 0/5):
         // preset bundle B1s = the state above (B0, commit 7160a2e3) + WELL + K2 + PT + SOFT. Every flag is set only when
