@@ -1328,6 +1328,51 @@ target_include_directories(test_tst_rate PRIVATE ${CMAKE_SOURCE_DIR})
 add_test(NAME test_tst_rate COMMAND test_tst_rate)
 set_tests_properties(test_tst_rate PROPERTIES TIMEOUT 60 LABELS "pathcv;unit")
 
+# Claude Generated (WP1, June 2026): native DFT 1e-integral validation
+# (S/T/V vs Python witness + ORCA MO-energy reference). See qm_1e/CMakeLists.txt.
+add_subdirectory(qm_1e)
+
+# Claude Generated (WP2, June 2026): native DFT 4-centre ERI validation
+# (MD ERI + J/K vs Python witness + 8-fold symmetry / Tr(PJ)==Tr(PK)). See
+# qm_2e/CMakeLists.txt. Reuses the qm_1e .xyz geometries (no new inputs).
+add_subdirectory(qm_2e)
+
+# Native HF-3c (HF/MINIX + D3BJ + gCP + SRB) vs PySCF + simple-dftd3 + ORCA. Sep 2026.
+add_subdirectory(qm_hf3c)
+
+# Native HF / HF-3c analytic gradient vs FD + PySCF (+ simple-dftd3). Sep 2026.
+add_subdirectory(qm_grad)
+# Native HF analytic Hessian vs FD of the analytic gradient + PySCF. Nov 2026.
+add_subdirectory(qm_hessian)
+add_subdirectory(qm_gpu)
+# Native HF with density fitting (RI-J / RI-JK, WP10) vs PySCF + ORCA. Oct 2026.
+add_subdirectory(qm_ri)
+add_subdirectory(qm_periodic)  # Claude Generated (Nov 2026): Gamma-point periodic HF vs PySCF (QM_PERIODIC P2)
+add_subdirectory(qm_ri_kernel)  # Claude Generated (Nov 2026): -qm.ri_kernel blocked vs classic (CPU RI-JK J/K loop order)
+add_subdirectory(qm_ri_sparse)  # Claude Generated (Nov 2026): -qm.ri_sparse_threshold, sparse fitted RI-JK tensor vs dense
+add_subdirectory(qm_ri_occk)  # Claude Generated (Nov 2026): -qm.ri_occ_threshold, occ-RI-K (INACTIVE experiment, default off)
+add_subdirectory(qm_ri_qcomp)  # Claude Generated (Nov 2026): -qm.ri_qcomp_threshold, Q-index compression (INACTIVE experiment, default off)
+add_subdirectory(qm_ri_localk)  # Claude Generated (Nov 21 2026): -qm.ri_k_local, local RI-K with a fixed selection (opt-in, default off)
+# Native canonical MP2 (WP11) vs PySCF, CPU and -gpu cuda. Oct 2026.
+add_subdirectory(qm_mp2)
+add_subdirectory(qm_ccsd)  # Claude Generated (Oct 2026, WP13): canonical RCCSD vs PySCF
+add_subdirectory(qm_lmp2)  # Claude Generated (Oct 2026, WP15): local PNO-RI-MP2 (exactness + regression)
+add_subdirectory(qm_grid)  # Claude Generated (Oct 2026, WP4): DFT quadrature grid vs PySCF, Lebedev order, N_el
+add_subdirectory(qm_lda)  # Claude Generated (Oct 2026, WP5): LDA kernels vs libxc, energies vs PySCF on the same grid
+add_subdirectory(qm_pbe)  # Claude Generated (Oct 2026, WP6): PBE kernels vs libxc, V_xc vs FD, energies vs PySCF on the same grid
+add_subdirectory(qm_b3lyp)  # Claude Generated (Oct 2026, WP7): B88/LYP kernels vs libxc, hybrid energies vs PySCF on the same grid
+add_subdirectory(qm_mgga)  # Claude Generated (Oct 2026, WP11 stage 1): TPSS/SCAN kernels vs libxc, V_xc vs FD, energies vs PySCF
+add_subdirectory(qm_dft_grad)  # Claude Generated (Oct 2026, WP8): Kohn-Sham analytic gradient vs FD and PySCF, -opt
+add_subdirectory(qm_mgga_grad)  # Claude Generated (Oct 2026, WP11 stage 2): meta-GGA analytic gradient vs FD and PySCF, -opt
+add_subdirectory(qm_dh)  # Claude Generated (Oct 2026, WP12 stage 1): double hybrids (P86/B95 kernels, KS + PT2 vs PySCF, D3(BJ) vs ORCA)
+add_subdirectory(qm_dh_grad)  # Claude Generated (Oct 2026, WP12 stage 2): double-hybrid analytic gradient vs FD, PySCF, ORCA, -opt
+add_subdirectory(qm_gpu_dft)  # Claude Generated (Oct 2026): Kohn-Sham DFT on the GPU vs the CPU (skipped without CUDA)
+add_subdirectory(qm_basis_embed)  # Claude Generated (Nov 2026): embedded def2/MINIX basis sets vs the files, search-path priority
+add_subdirectory(qm_fg)  # Claude Generated (Nov 2026): f/g shells (def2-TZVP*/QZVP*) vs PySCF and ORCA, FD gate
+add_subdirectory(qm_ecp)  # Claude Generated (Nov 2026): Na-Rn, def2-ECP vs PySCF and ORCA, FD gate (labels qm_z, qm_ecp)
+add_subdirectory(qm_uhf)  # Claude Generated (Nov 2026, stage 5b): UHF/UKS vs PySCF and ORCA, FD gate (labels qm_uhf, qm_uks)
+add_subdirectory(qm_stability)  # Claude Generated (Nov 2026): SCF level shift and wavefunction stability analysis (label qm_stability)
+add_subdirectory(qm_cosx)  # Claude Generated (Nov 2026): seminumerical COSX / RIJCOSX exchange (label qm_cosx)
 # Claude Generated (Oct 2026): property tests generated from the structure library (test_cases/struct_test_policy.json):
 # translation/rotation/permutation invariance, sum of forces and torque, finite-difference gradient, repeat and thread
 # independence, CPU against CUDA. The selection is made by scripts/gen_struct_tests.py at configure time.

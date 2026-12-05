@@ -611,6 +611,7 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/qm_driver.cpp
         src/core/energy_calculators/qm_methods/ulyssesinterface.cpp
         src/core/energy_calculators/method_factory.cpp
+        src/core/energy_calculators/method_catalog.cpp
         src/core/energy_calculators/gpu_plugin.cpp
         src/core/gpu_device_pool.cpp
         src/core/gpu_fallback.cpp
@@ -618,6 +619,36 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/native_xtb_method.cpp
         src/core/energy_calculators/qm_methods/nddo.cpp
         src/core/energy_calculators/qm_methods/nddo_method.cpp
+        src/core/energy_calculators/qm_methods/qm_engine.cpp
+        src/core/energy_calculators/qm_methods/qm_integrals.cpp
+        src/core/energy_calculators/qm_methods/qm_spherical_fg.cpp
+        src/core/energy_calculators/qm_methods/qm_grid.cpp
+        src/core/energy_calculators/qm_methods/qm_xc.cpp
+        src/core/energy_calculators/qm_methods/qm_xc_spin.cpp
+        src/core/energy_calculators/qm_methods/qm_xc_response.cpp
+        src/core/energy_calculators/qm_methods/qm_method.cpp
+        src/core/energy_calculators/qm_methods/qm_scf.cpp
+        src/core/energy_calculators/qm_methods/qm_uscf.cpp
+        src/core/energy_calculators/qm_methods/qm_stability.cpp
+        src/core/energy_calculators/qm_methods/qm_ri.cpp
+        src/core/energy_calculators/qm_methods/qm_cosx.cpp
+        src/core/energy_calculators/qm_methods/qm_periodic.cpp
+        src/core/energy_calculators/qm_methods/qm_ecp.cpp
+        src/core/energy_calculators/qm_methods/qm_basis_embedded.cpp
+        src/core/energy_calculators/qm_methods/gcp.cpp
+        src/core/energy_calculators/qm_methods/hf3c_method.cpp
+        src/core/energy_calculators/qm_methods/qm_mp2.cpp
+        src/core/energy_calculators/qm_methods/qm_mp2_grad.cpp
+        src/core/energy_calculators/qm_methods/qm_hessian.cpp
+        src/core/energy_calculators/qm_methods/qm_dh_grad.cpp
+        src/core/energy_calculators/qm_methods/qm_dh_grad_gpu.cpp
+        src/core/energy_calculators/qm_methods/mp2_method.cpp
+        src/core/energy_calculators/qm_methods/qm_ccsd.cpp
+        src/core/energy_calculators/qm_methods/ccsd_method.cpp
+        src/core/energy_calculators/qm_methods/qm_rimp2.cpp
+        src/core/energy_calculators/qm_methods/qm_lmp2.cpp
+        src/core/energy_calculators/qm_methods/lmp2_method.cpp
+        src/core/energy_calculators/qm_methods/double_hybrid_method.cpp
         src/core/energy_calculators/qm_methods/gfnff_method.cpp
         src/core/energy_calculators/qm_methods/xtb_method.cpp
         src/core/energy_calculators/qm_methods/tblite_method.cpp
@@ -639,6 +670,7 @@ set(curcuma_core_SRC
         src/core/energy_calculators/dispersion/d4_evaluator.cpp
         src/core/energy_calculators/dispersion/d4_charge_model.cpp
         src/core/energy_calculators/dispersion/d4_ncoord.cpp
+        src/core/energy_calculators/dispersion/d4_dft.cpp
         src/core/energy_calculators/ff_methods/cg_potentials.cpp
         src/core/energy_calculators/ff_methods/fast_exp.cpp
         src/core/curcuma_logger.cpp
@@ -716,6 +748,10 @@ set(curcuma_cap_SRC
 )
 
 add_library(curcuma_core  ${curcuma_core_SRC})
+
+# Claude Generated (WP1): bake the source dir so DFT can locate shipped basis
+# .dat files at runtime (resolveBasisFile falls back to this path).
+target_compile_definitions(curcuma_core PRIVATE CURCUMA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 # Claude Generated (October 2025): Add feature flag compile definitions to curcuma_core target
 # These are required for method_factory.cpp #ifdef checks to work properly
@@ -1150,6 +1186,45 @@ if(USE_CUDA)
         # Claude Generated (2026-06): native xTB GPU kernels (compiled by nvcc).
         # The host-side wrapper (xtb_gpu_method.cpp) is added below as a normal source.
         src/core/energy_calculators/qm_methods/cuda/xtb_gpu_context.cu
+        # Claude Generated (Oct 2026): native QM J/K on the device (Q-G1)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_jk.cu
+        # Claude Generated (Oct 2026): native QM ERI tensor built on the device (Q-G2)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_eri.cu
+        # Claude Generated (Oct 2026): native QM integral-direct J/K on the device (Q-G3);
+        # own TU so it compiles in parallel with qm_gpu_eri.cu (shared qm_gpu_eri_kernels.cuh)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_direct.cu
+        # Claude Generated (Oct 2026): thread-per-quartet kernels of the large classes (own TU, parallel compile)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_direct_md.cu
+        # Claude Generated (Oct 2026, Q-G5): FP32 instances of those kernels (early SCF phase, -qm.gpu_eri_precision)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_direct_fp32.cu
+        # Claude Generated (Nov 2026, stage 6b): generic ERI kernel for the classes with f/g shells (Q-G2 and Q-G3)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_eri_generic.cu
+        # Claude Generated (Oct 2026): native QM device-resident SCF loop (Q-G4), cuBLAS/cuSOLVER only
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_scf.cu
+        # Claude Generated (Oct 2026): native QM two-electron gradient on the device (Q-G7)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_grad.cu
+        # Claude Generated (Oct 2026): 2e derivative contraction of the MP2 gradient (copy of the Q-G7 kernel)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_mp2_grad.cu
+        # Claude Generated (Oct 2026): native QM one-electron gradient on the device (Q-G8)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_grad1e.cu
+        # Claude Generated (Oct 2026, WP10): density-fitting (RI) contractions, cuBLAS only
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_ri.cu
+        # Claude Generated (Oct 2026): RI-JK metric solve B = L^-1 T (cublasDtrsm, streamed chunks)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_ri_fit.cu
+        # Claude Generated (Oct 2026): resource-saving RI (streamed / FP32 tensor, batched exchange solve)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_ri_lowmem.cu
+        # Claude Generated (Oct 2026): native QM canonical MP2 on the device (WP11), cuBLAS only
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_mp2.cu
+        # Claude Generated (Oct 2026): native QM RI-MP2 pair energies on the device, cuBLAS only
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_rimp2.cu
+        # Claude Generated (Oct 2026): 3-index part of the RI gradient on the device
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_ri_grad.cu
+        # Claude Generated (Oct 2026): Kohn-Sham exchange-correlation on the device (V_xc, E_xc, XC gradient)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_xc.cu
+        # Claude Generated (Nov 2026): ECP matrix and ECP gradient on the device (kernels of qm_ecp_kernels.h)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_ecp.cu
+        # Claude Generated (Dec 2026, QM_PERIODIC GPU): reciprocal-space part of the periodic native QM gradient
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_pbc.cu
     )
     set_property(SOURCE ${CUDA_SOURCES} PROPERTY LANGUAGE CUDA)
     set_property(SOURCE ${CUDA_SOURCES} PROPERTY CUDA_SEPARABLE_COMPILATION ON)

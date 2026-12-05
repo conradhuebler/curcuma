@@ -262,13 +262,466 @@ std::unique_ptr<ComputationalMethod> createGfnff(const std::string& backend, con
     return std::unique_ptr<ComputationalMethod>(method);
 }
 
+// _spin (Nov 2026, stage 6a): QMGpuJK gained buildSpin(); the three J/K entries were renamed with the vtable, so an
+// older plugin is refused (counted CPU fallback) instead of being called through a shorter vtable.
+std::unique_ptr<qmint::QMGpuJK> createQmJK(const std::string& backend, const double* eri, int n, int device)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle)
+        return nullptr;
+    using create_fn = void* (*)(const double*, int, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_jk_spin");
+    if (!fn)
+        return nullptr;
+    return std::unique_ptr<qmint::QMGpuJK>(static_cast<qmint::QMGpuJK*>(fn(eri, n, device)));
+}
+
+// Claude Generated (Oct 2026, Q-G2): ERI tensor built on the device.
+std::unique_ptr<qmint::QMGpuJK> createQmEriJK(const std::string& backend, const qmint::QMGpuEriTables& tables,
+                                              int device, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmint::QMGpuEriTables*, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_eri_jk_spin");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_eri_jk_spin";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&tables, device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuJK>(static_cast<qmint::QMGpuJK*>(p));
+}
+
+// Claude Generated (Oct 2026, Q-G3): integral-direct J/K on the device.
+std::unique_ptr<qmint::QMGpuJK> createQmDirectJK(const std::string& backend, const qmint::QMGpuEriTables& tables,
+                                                 int device, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmint::QMGpuEriTables*, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_direct_jk_spin");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_direct_jk_spin";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&tables, device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuJK>(static_cast<qmint::QMGpuJK*>(p));
+}
+
+// Claude Generated (Oct 2026, Q-G4): device-resident SCF state.
+std::unique_ptr<qmint::QMGpuSCF> createQmScf(const std::string& backend, int n, int device, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(int, int, char*, int);
+    // _ks (Oct 2026, GPU KS-DFT): QMGpuSCF gained setKohnSham(); the entry was renamed with the vtable, so an older
+    // plugin is refused (counted host-loop fallback) instead of being called through a shorter vtable.
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_scf_ks");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_scf_ks";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(n, device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuSCF>(static_cast<qmint::QMGpuSCF*>(p));
+}
+
+// Claude Generated (Oct 2026, Q-G7): two-electron gradient on the device.
+std::unique_ptr<qmint::QMGpuGrad2e> createQmGrad2e(const std::string& backend, const qmint::QMGpuEriTables& tables,
+                                                   const qmint::QMGpuGradExtra& extra, int device, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmint::QMGpuEriTables*, const qmint::QMGpuGradExtra*, int, char*, int);
+    // _kx (Oct 2026, GPU KS-DFT): compute() gained the exchange weight kx; renamed with the vtable (see createQmScf).
+    // _uhf (Nov 2026, stage 6a): computeUHF() appended; renamed again with the vtable.
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_grad2e_uhf");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_grad2e_uhf";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&tables, &extra, device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuGrad2e>(static_cast<qmint::QMGpuGrad2e*>(p));
+}
+
+// Claude Generated (Oct 2026, GPU KS-DFT): Kohn-Sham exchange-correlation on the device.
+std::unique_ptr<qmint::QMGpuXC> createQmXC(const std::string& backend, const qmint::QMGpuXCSetup& setup, int device,
+                                           std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmint::QMGpuXCSetup*, int, char*, int);
+    // _spin (Nov 2026, stage 6a): QMGpuXCSetup::spin appended, vtable gained vxcSpin/gradientSpin; renamed with them
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_xc_spin");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_xc_spin";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&setup, device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuXC>(static_cast<qmint::QMGpuXC*>(p));
+}
+
+// Claude Generated (Oct 2026, MP2 gradient): 2e derivative contraction of the MP2 gradient on the device.
+std::unique_ptr<qmint::QMGpuMP2Grad2e> createQmMp2Grad2e(const std::string& backend, const qmint::QMGpuEriTables& tables,
+                                                         const qmint::QMGpuGradExtra& extra, int device, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmint::QMGpuEriTables*, const qmint::QMGpuGradExtra*, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_mp2_grad2e");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_mp2_grad2e";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&tables, &extra, device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuMP2Grad2e>(static_cast<qmint::QMGpuMP2Grad2e*>(p));
+}
+
+// Claude Generated (Oct 2026, Q-G8): one-electron gradient on the device.
+std::unique_ptr<qmint::QMGpuGrad1e> createQmGrad1e(const std::string& backend, const qmint::QMGpuEriTables& tables,
+                                                   const qmint::QMGpuGrad1eExtra& extra, int device, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmint::QMGpuEriTables*, const qmint::QMGpuGrad1eExtra*, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_grad1e");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_grad1e";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&tables, &extra, device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuGrad1e>(static_cast<qmint::QMGpuGrad1e*>(p));
+}
+
+// Claude Generated (Nov 2026): ECP matrix and gradient on the device. The struct size travels with the call (layout
+// check in the plugin); _v1 changes with the QMGpuECP vtable.
+std::unique_ptr<qmecp::QMGpuECP> createQmECP(const std::string& backend, const qmecp::QMGpuEcpSetup& setup, int device,
+                                             std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmecp::QMGpuEcpSetup*, int, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_ecp_v1");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_ecp_v1";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&setup, (int)sizeof(qmecp::QMGpuEcpSetup), device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmecp::QMGpuECP>(static_cast<qmecp::QMGpuECP*>(p));
+}
+
+// Claude Generated (Oct 2026, WP10): density-fitting (RI) contractions on the device.
+std::unique_ptr<qmint::QMGpuRI> createQmRI(const std::string& backend, const double* T, int nfit, int n, int device,
+                                           std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const double*, int, int, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_ri_packed");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_ri_packed (packed RI tensor)";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(T, nfit, n, device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuRI>(static_cast<qmint::QMGpuRI*>(p));
+}
+
+// Claude Generated (Nov 2026): second RI entry point (FP64 emulation, column-compact tensor).
+std::unique_ptr<qmint::QMGpuRI> createQmRIv2(const std::string& backend, const qmint::QMGpuRISetup& setup, int device,
+                                             std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmint::QMGpuRISetup*, int, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_ri_v2");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_ri_v2";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&setup, (int)sizeof(qmint::QMGpuRISetup), device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuRI>(static_cast<qmint::QMGpuRI*>(p));
+}
+
+// Claude Generated (Dec 2026, QM_PERIODIC GPU): reciprocal-space part of the periodic gradient.
+std::unique_ptr<qmpbc::QMGpuPbcRecip> createQmPbcRecip(const std::string& backend, const qmpbc::GpuPbcRecipSetup& setup, int device,
+                                                       std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmpbc::GpuPbcRecipSetup*, int, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_pbc_recip");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_pbc_recip";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&setup, (int)sizeof(qmpbc::GpuPbcRecipSetup), device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmpbc::QMGpuPbcRecip>(static_cast<qmpbc::QMGpuPbcRecip*>(p));
+}
+
+// Claude Generated (Dec 2026, QM_PERIODIC GPU): factorised periodic SCF exchange.
+std::unique_ptr<qmpbc::QMGpuPbcExchange> createQmPbcExchange(const std::string& backend, const qmpbc::GpuPbcExchangeSetup& setup,
+                                                             int device, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmpbc::GpuPbcExchangeSetup*, int, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_pbc_exchange");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_pbc_exchange";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&setup, (int)sizeof(qmpbc::GpuPbcExchangeSetup), device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmpbc::QMGpuPbcExchange>(static_cast<qmpbc::QMGpuPbcExchange*>(p));
+}
+
+// Claude Generated (Dec 2026, QM_PERIODIC GPU): batch fit of the packed periodic setup.
+std::unique_ptr<qmpbc::QMGpuPbcFit> createQmPbcFit(const std::string& backend, const qmpbc::GpuPbcFitSetup& setup, int device,
+                                                   std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const qmpbc::GpuPbcFitSetup*, int, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_pbc_fit");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_pbc_fit";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(&setup, (int)sizeof(qmpbc::GpuPbcFitSetup), device, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmpbc::QMGpuPbcFit>(static_cast<qmpbc::QMGpuPbcFit*>(p));
+}
+
+// Claude Generated (Dec 2026, QM_PERIODIC GPU): densities of the factorised periodic gradient.
+bool qmPbcDensities(const std::string& backend, const qmpbc::GpuPbcDensityJob& job, int device, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return false;
+    }
+    using fn_t = int (*)(const qmpbc::GpuPbcDensityJob*, int, int, char*, int);
+    fn_t fn = resolveSymbol<fn_t>(handle, "curcuma_" + backend + "_qm_pbc_densities");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_qm_pbc_densities";
+        return false;
+    }
+    char buf[512] = { 0 };
+    const int ok = fn(&job, (int)sizeof(qmpbc::GpuPbcDensityJob), device, buf, (int)sizeof buf);
+    if (!ok) why = buf;
+    return ok != 0;
+}
+
+// Claude Generated (Oct 2026, WP10 scaling): RI-JK metric solve T := L^-1 T on the device.
+bool qmRiLowerSolve(const std::string& backend, double* T, int N, long ncol, const double* L, int device, int host_threads,
+                    bool& touched, std::string& why, int emulation)
+{
+    touched = false;
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return false;
+    }
+    char buf[512] = { 0 };
+    int t = 0;
+    if (emulation != 0) {  // Claude Generated (Nov 2026): -qm.gpu_ri_emulation on|auto
+        using fn2_t = int (*)(double*, int, long, const double*, int, int, int, int*, char*, int);
+        fn2_t fn2 = resolveSymbol<fn2_t>(handle, "curcuma_" + backend + "_qm_ri_lower_solve_v2");
+        if (!fn2) {
+            why = "plugin has no entry point curcuma_" + backend + "_qm_ri_lower_solve_v2";
+            return false;
+        }
+        const int ok = fn2(T, N, ncol, L, device, host_threads, emulation, &t, buf, (int)sizeof buf);
+        touched = t != 0;
+        if (!ok) why = buf;
+        return ok != 0;
+    }
+    using fn_t = int (*)(double*, int, long, const double*, int, int, int*, char*, int);
+    fn_t fn = resolveSymbol<fn_t>(handle, "curcuma_" + backend + "_qm_ri_lower_solve");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_qm_ri_lower_solve";
+        return false;
+    }
+    const int ok = fn(T, N, ncol, L, device, host_threads, &t, buf, (int)sizeof buf);
+    touched = t != 0;
+    if (!ok) why = buf;
+    return ok != 0;
+}
+
+// Claude Generated (Oct 2026, WP10 low memory): resident or streamed RI tensor, FP64 or FP32.
+std::unique_ptr<qmint::QMGpuRILowMem> createQmRILowMem(const std::string& backend, const void* T, bool fp32, int nfit, int n,
+                                                       int device, int stream, double max_device_mb, double chunk_mb,
+                                                       int host_threads, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const void*, int, int, int, int, int, double, double, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_ri_lowmem");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_ri_lowmem";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(T, fp32 ? 1 : 0, nfit, n, device, stream, max_device_mb, chunk_mb, host_threads, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuRILowMem>(static_cast<qmint::QMGpuRILowMem*>(p));
+}
+
+// Claude Generated (Oct 2026, WP10 low memory): batched RI-JK exchange X = L^-1 Y, K += sign X X^T on the device.
+std::unique_ptr<qmint::QMGpuRIYSolver> createQmRIYSolver(const std::string& backend, const double* L, int naux, int n, int device,
+                                                         double max_device_mb, int host_threads, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return nullptr;
+    }
+    using create_fn = void* (*)(const double*, int, int, int, double, int, char*, int);
+    create_fn fn = resolveSymbol<create_fn>(handle, "curcuma_" + backend + "_create_qm_ri_ysolver");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_create_qm_ri_ysolver";
+        return nullptr;
+    }
+    char buf[512] = { 0 };
+    void* p = fn(L, naux, n, device, max_device_mb, host_threads, buf, (int)sizeof buf);
+    if (!p) why = buf;
+    return std::unique_ptr<qmint::QMGpuRIYSolver>(static_cast<qmint::QMGpuRIYSolver*>(p));
+}
+
+// Claude Generated (Oct 2026, WP11): canonical MP2 energy on the device.
+bool qmMp2Energy(const std::string& backend, const qmint::QMGpuMP2Input& in, qmint::QMGpuMP2Output& out,
+                 std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return false;
+    }
+    using fn_t = int (*)(const qmint::QMGpuMP2Input*, qmint::QMGpuMP2Output*, char*, int);
+    fn_t fn = resolveSymbol<fn_t>(handle, "curcuma_" + backend + "_qm_mp2_energy");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_qm_mp2_energy";
+        return false;
+    }
+    char buf[512] = { 0 };
+    const int ok = fn(&in, &out, buf, (int)sizeof buf);
+    if (!ok) why = buf;
+    return ok != 0;
+}
+
+// Claude Generated (Oct 2026): RI-MP2 pair energies on the device.
+bool qmRiMp2Energy(const std::string& backend, const qmint::QMGpuRIMP2Input& in, qmint::QMGpuRIMP2Output& out,
+                   std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return false;
+    }
+    using fn_t = int (*)(const qmint::QMGpuRIMP2Input*, qmint::QMGpuRIMP2Output*, char*, int);
+    fn_t fn = resolveSymbol<fn_t>(handle, "curcuma_" + backend + "_qm_rimp2_energy");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_qm_rimp2_energy";
+        return false;
+    }
+    char buf[512] = { 0 };
+    const int ok = fn(&in, &out, buf, (int)sizeof buf);
+    if (!ok) why = buf;
+    return ok != 0;
+}
+
+// Claude Generated (Oct 2026): 3-index part of the RI gradient on the device.
+bool qmRiGrad(const std::string& backend, const qmint::QMGpuRIGradInput& in, double* grad, qmint::QMGpuRIGradOutput& out,
+              int device, std::string& why)
+{
+    void* handle = pluginHandle(backend, /*quiet=*/true);
+    if (!handle) {
+        why = "plugin libcurcuma_" + backend + ".so not loadable";
+        return false;
+    }
+    using fn_t = int (*)(const qmint::QMGpuRIGradInput*, double*, qmint::QMGpuRIGradOutput*, int, char*, int);
+    fn_t fn = resolveSymbol<fn_t>(handle, "curcuma_" + backend + "_qm_ri_grad");
+    if (!fn) {
+        why = "plugin has no entry point curcuma_" + backend + "_qm_ri_grad";
+        return false;
+    }
+    char buf[512] = { 0 };
+    const int ok = fn(&in, grad, &out, device, buf, (int)sizeof buf);
+    if (!ok) why = buf;
+    return ok != 0;
+}
+
 void* resolveEntryPoint(const std::string& backend, const std::string& symbol)
 {
     void* handle = pluginHandle(backend);
     if (!handle)
         return nullptr;
-    ::dlerror();
-    return ::dlsym(handle, symbol.c_str());
+    return resolveSymbol<void*>(handle, symbol);
 }
 
 int deviceCount(const std::string& backend)

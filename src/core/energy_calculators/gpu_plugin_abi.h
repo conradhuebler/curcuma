@@ -75,17 +75,32 @@
 //      GFNFF gained m_pressure_hb_crossing, m_pressure_crossing_shell; core symbol GFNFF::hbSearchThresholds).
 // 29 = Nov 2026, ROCm parity (feature/rocm-parity, A3): GpuScfBackend::periodicStageOnDevice (new virtual in the
 //      shared SCF backend interface, used by the periodic ROCm stages).
+// 30 = Nov 27 2026, merge of feature/qm (native QM on CUDA) into devel/methods: new C entry points
+//      curcuma_cuda_create_qm_* / *_device_info and the qm_gpu_*_backend.h interfaces implemented in the CUDA plugin
+//      and called by QMEngine in the executable. Raised by the merge itself (rule "new C entry points"); the merged
+//      CUDA plugin was built and run on one RTX 5090 in that session, the ROCm plugin was not built.
+// 31 = Nov 28 2026, feature/qm-gpu-rijk: new C entry point curcuma_cuda_create_qm_ri_v2 taking qmint::QMGpuRISetup
+//      (column-compact RI-JK tensor, FP64 emulation of the exchange GEMMs; docs/QM_RI_GPU_2026-11.md).
+// 32 = Dec 4 2026, feature/qm-periodic-gpu: new C entry point curcuma_cuda_create_qm_pbc_recip taking
+//      qmpbc::GpuPbcRecipSetup, curcuma_cuda_create_qm_pbc_exchange taking qmpbc::GpuPbcExchangeSetup and
+//      curcuma_cuda_create_qm_pbc_fit taking qmpbc::GpuPbcFitSetup (periodic native
+//      QM on CUDA; docs/QM_PERIODIC_2026-11.md section GPU).
+
+// Numbering on origin/devel/methods before the merge below (its 29-31 are different layouts than 29-31 above):
 // 29 = Nov 27, 2026, -xtb.fast_cpu (XTB gained m_fast_eig, m_fast_ints, m_fast_atm, m_fast_reduce; D4Evaluator gained m_fast_pow).
 //      Raised independently of the ROCm 29 above on another branch; the two 29s are different layouts.
 // 30 = Nov 27, 2026, -xtb.fast_cpu levers place/icut (XTB gained m_fast_place, m_fast_icut, m_icut_bohr).
 // 31 = Nov 30, 2026, merge of origin/devel/methods: ROCm 29 (periodicStageOnDevice) together with the local 29/30
 //      (XTB and D4Evaluator members); a plugin of either 29 or of 30 does not match this core.
-// 32 = Dec 3, 2026, wavefunction / SCF state file (XTB gained m_wf_* members).
-// 33 = Dec 4, 2026, SCF state file on CUDA (GpuScfBackend::supportsScfState, residentGetState, residentSetMixer).
+// 33 = Dec 5 2026, merge of origin/devel/methods (XTB/D4Evaluator fast_cpu members, ROCm periodicStageOnDevice) with the
+//      native QM RI-JK / periodic entry points of 30-32 above.
+// 34 = Dec 5 2026, merge of the SCF state file (branch feature/wavefunction-restart, there numbered 32 and 33
+//      for different layouts than devel/methods): XTB m_wf_* members, GpuScfBackend::supportsScfState,
+//      residentGetState, residentSetMixer.
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 33
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 34
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

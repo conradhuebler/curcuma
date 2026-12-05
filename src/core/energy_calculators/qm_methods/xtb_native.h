@@ -2149,7 +2149,9 @@ private:
     // guess is "sad" (q = charge/nat, i.e. zero for a neutral molecule; tblite
     // app/cli.f90:585), which is what H0 amounts to here. Rather than change curcuma's
     // faster EEQ default for everyone, the converged charges are checked and the whole
-    // calculation is redone from H0 when they are physically impossible.
+    // calculation is redone from H0 when they are physically impossible. If H0 ends on the
+    // same kind of distribution the result is kept with a warning (SiH3-, GFN1: the solution
+    // of xtb itself, Si = -5.55 e); H0 as the only start fails elsewhere (ALKBDE10/lio, GFN2).
     bool m_force_h0_guess = false;   ///< set by the retry; suppresses the EEQ guess
     bool m_in_scf_retry   = false;   ///< guards against recursing more than once
     std::string m_eigensolver   = "mkl"; // eigensolve backend: "mkl" (dsyevd) | "native"/"dnc"

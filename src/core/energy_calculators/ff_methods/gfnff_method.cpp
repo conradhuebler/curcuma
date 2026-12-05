@@ -3718,6 +3718,9 @@ std::string GFNFF::computeTopologyFingerprint() const
     // old default (pprcht sort, no suffix) is not reused; -gfnff.inversion_sort_xtb false keeps the old key.
     if (m_parameters.value("inversion_sort_xtb", true)) data += "|invsort=xtb";
     if (m_parameters.value("dgam_pi_membership", false)) data += "|dgampi=1";
+    // diagnostic metal-bond switches (default on = unchanged key); appended only when off
+    if (!m_parameters.value("eta_bond_promotion", true)) data += "|noeta=1";
+    if (!m_parameters.value("tmtm_mchar_attenuation", true)) data += "|nomchar=1";
     // Use std::hash for a fast, non-cryptographic fingerprint
     size_t hash = std::hash<std::string>{}(data);
     return std::to_string(hash);
@@ -6228,8 +6231,10 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
         };
         metal_bbtyp = 5; // M-X
         if (imetal1 == 2 && imetal2 == 2) metal_bbtyp = 7; // TM-TM
-        if ((imetal2 == 2 && is_eta_ligand(atom1))         // atom2 TM, atom1 eta ligand
-            || (imetal1 == 2 && is_eta_ligand(atom2)))     // atom1 TM, atom2 eta ligand
+        // -gfnff.eta_bond_promotion false (diagnostic): eta bonds stay M-X (btyp 5)
+        if (m_parameters.value("eta_bond_promotion", true)
+            && ((imetal2 == 2 && is_eta_ligand(atom1))     // atom2 TM, atom1 eta ligand
+                || (imetal1 == 2 && is_eta_ligand(atom2)))) // atom1 TM, atom2 eta ligand
             metal_bbtyp = 6;                               // eta (gfnff_ini.f90:1122-1123)
 
         // --- bstrength = bstren(bbtyp) (gfnff_ini.f90:1190-1197) ---
@@ -6246,7 +6251,9 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
             // "metallic" scaling (gfnff_ini.f90:1195-1197): weaken M-M by the metallic
             // character of the two atoms, capped at 0.5. topo.metallic_character == mchar.
             const auto& mchar = topo.metallic_character;
-            if (atom1 < static_cast<int>(mchar.size()) && atom2 < static_cast<int>(mchar.size())) {
+            // -gfnff.tmtm_mchar_attenuation false (diagnostic): factor omitted
+            if (m_parameters.value("tmtm_mchar_attenuation", true)
+                && atom1 < static_cast<int>(mchar.size()) && atom2 < static_cast<int>(mchar.size())) {
                 double dum = 2.0 * mchar[atom1] + 2.0 * mchar[atom2];
                 dum = std::min(dum, 0.5);
                 bstrength *= (1.0 - dum);

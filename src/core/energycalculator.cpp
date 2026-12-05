@@ -23,6 +23,7 @@
 #include "energy_calculators/ff_methods/forcefield_method.h"
 #include "energy_calculators/ff_methods/gfnff.h"  // N2: GFNFF::updateCell in setUnitCell()
 #include "energy_calculators/qm_methods/native_xtb_method.h"  // WP-PERIODIC-XTB P4: virial and cell update of gfn1/gfn2
+#include "energy_calculators/qm_methods/qm_method.h"  // QM_PERIODIC V1: virial and cell update of the native hf/DFT
 #include "gpu_device_pool.h"
 #include "energy_calculators/gpu_plugin.h"
 #include "src/tools/general.h"
@@ -1036,8 +1037,15 @@ void EnergyCalculator::setUnitCell(const Eigen::Matrix3d& cell_angstrom)
         m_mol.m_unit_cell = cell_angstrom;
         return;
     }
+    // QM_PERIODIC V1 (Nov 2026): the native hf/lda/pbe/b3lyp with a cell (QMMethod is a core class, no plugin ABI change)
+    if (auto* qm = dynamic_cast<QMMethod*>(m_method.get()); qm && hasPeriodicEnergy()) {
+        std::string err;
+        if (!qm->updateCell(cell_angstrom, err)) throw std::runtime_error("EnergyCalculator::setUnitCell: " + err);
+        m_mol.m_unit_cell = cell_angstrom;
+        return;
+    }
     throw std::runtime_error("EnergyCalculator::setUnitCell: only a periodic native CPU energy (gfnff with a unit cell "
-                             "and coulomb_ewald, or gfn1/gfn2 with a unit cell) can change its cell");
+                             "and coulomb_ewald, gfn1/gfn2 or hf/lda/pbe/b3lyp with a unit cell) can change its cell");
 }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-XTB P4)
@@ -1053,6 +1061,12 @@ void EnergyCalculator::setWantVirial(bool want)
         xtb->setWantVirial(want);
         return;
     }
+    if (auto* qm = dynamic_cast<QMMethod*>(m_method.get())) {  // QM_PERIODIC V1
+        if (want && !hasPeriodicEnergy())
+            throw std::runtime_error("virial: the native " + m_requested_method_name + " has no cell, no atomic virial");
+        qm->engine()->setWantVirial(want);
+        return;
+    }
     if (want)
         throw std::runtime_error("virial: no atomic virial for method " + m_requested_method_name);
 }
@@ -1061,6 +1075,7 @@ bool EnergyCalculator::virialValid() const
 {
     if (const GFNFF* ff = m_method ? m_method->gfnffInstance() : nullptr) return ff->virialValid();
     if (const auto* xtb = m_method ? m_method->xtbInstance() : nullptr) return xtb->virialValid();
+    if (const auto* qm = dynamic_cast<const QMMethod*>(m_method.get())) return qm->engine()->virialValid();  // V1
     return false;
 }
 
@@ -1068,6 +1083,7 @@ Eigen::Matrix3d EnergyCalculator::virial() const
 {
     if (const GFNFF* ff = m_method ? m_method->gfnffInstance() : nullptr) return ff->virial();
     if (const auto* xtb = m_method ? m_method->xtbInstance() : nullptr) return xtb->virial();
+    if (const auto* qm = dynamic_cast<const QMMethod*>(m_method.get())) return qm->engine()->virial();  // V1
     return Eigen::Matrix3d::Zero();
 }
 
