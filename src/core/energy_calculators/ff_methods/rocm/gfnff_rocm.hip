@@ -10056,6 +10056,14 @@ struct FFWorkspaceHipImpl {
     bool disp_half = true;
     bool gather_shfl = true;
     bool hb_waves8 = false;
+    /// Claude Generated (Dec 2026, P4 F1): -gfnff.rocm_eeq_event_order; event_eeq_inputs is recorded on the main stream
+    /// after k_build_eeq_rhs (recordEEQInputsReady) and the device PPCG waits on it instead of the null stream.
+    bool eeq_event_order = false;
+    hipEvent_t event_eeq_inputs = nullptr;
+    /// Claude Generated (Dec 2026, P4 F2): -gfnff.rocm_disp_early; event_disp_ready orders the early D4 gather on
+    /// stream_pairwise after the Gaussian weights / u,v vectors on the main stream.
+    bool disp_early = false;
+    hipEvent_t event_disp_ready = nullptr;
     int* h_fix_bad = nullptr;        ///< pinned read-back of d_gfnff_fix_bad (fixed_point only)
     long fix_bad_steps = 0;          ///< steps whose fixed-point accumulation saw a non-finite / out-of-range value
 
@@ -10592,6 +10600,8 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
     checkCuda(hipStreamCreate(&m_impl->stream_threebody), "hipStreamCreate threebody");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_cn_ready, hipEventDisableTiming), "hipEventCreate cn_ready");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_eeq_order, hipEventDisableTiming), "hipEventCreate eeq_order");
+    checkCuda(hipEventCreateWithFlags(&m_impl->event_eeq_inputs, hipEventDisableTiming), "hipEventCreate eeq_inputs");
+    checkCuda(hipEventCreateWithFlags(&m_impl->event_disp_ready, hipEventDisableTiming), "hipEventCreate disp_ready");
     checkCuda(hipHostMalloc(reinterpret_cast<void**>(&m_impl->h_charges_stage), std::max(1, natoms) * sizeof(double)),
               "pinned alloc h_charges_stage");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_pairwise, hipEventDisableTiming), "hipEventCreate pairwise");
@@ -10747,6 +10757,8 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
         m_impl->disp_half = o.disp_half;
         m_impl->gather_shfl = o.gather_shfl;
         m_impl->hb_waves8 = o.hb_waves8;
+        m_impl->eeq_event_order = o.eeq_event_order;   // Dec 2026 (P4 F1)
+        m_impl->disp_early = o.disp_early;             // Dec 2026 (P4 F2)
         curcuma_rocm::rocmRequestSolverLock(o.solver_lock);   // process-wide, OR (rocm_solver_guard.h)
         setGfnffFixModeHip(m_impl->fixed_point);
         if (m_impl->fixed_point) {
@@ -11033,6 +11045,8 @@ FFWorkspaceHip::~FFWorkspaceHip()
         if (m_impl->stream_threebody)hipStreamDestroy(m_impl->stream_threebody);
         if (m_impl->event_cn_ready)  (void)hipEventDestroy(m_impl->event_cn_ready);
         if (m_impl->event_eeq_order) (void)hipEventDestroy(m_impl->event_eeq_order);
+        if (m_impl->event_eeq_inputs) (void)hipEventDestroy(m_impl->event_eeq_inputs);
+        if (m_impl->event_disp_ready) (void)hipEventDestroy(m_impl->event_disp_ready);
         if (m_impl->h_charges_stage) (void)hipHostFree(m_impl->h_charges_stage);
 
         // Phase 8: destroy phase-1 graph objects
@@ -14926,21 +14940,46 @@ void FFWorkspaceHip::synchronizeMainStream()
         checkCuda(hipStreamSynchronize(m_impl->stream), "synchronizeMainStream");
 }
 
-/// K3 is not used on ROCm (Claude Generated, Oct 2026): running the device EEQ on its own stream behind an
-/// input event was measured slower (hardware-queue switches); no event, the solve keeps its null-stream order.
-void FFWorkspaceHip::recordEEQInputsReady() {}
-void* FFWorkspaceHip::eeqInputsReadyEvent() const { return nullptr; }
+/// K3 on ROCm (Claude Generated, Dec 2026, P4 F1), -gfnff.rocm_eeq_event_order (default true): everything the device
+/// projected PCG reads that changes per step is written on the main stream before this point (coordinates by
+/// setGeometry(), rhs_atoms by k_build_eeq_rhs in Phase 1; alpha/gam are topology uploads). The solver stream then
+/// waits on this event instead of a blocking null-stream copy, which waited for every blocking stream (Phase-1
+/// workers, dc6dcn). false: no event, the solve keeps its null-stream order (in Oct 2026 an EEQ on its own stream
+/// overlapping Phase 1 was measured slower at 66 atoms, hardware-queue switches; the PPCG runs from 500 atoms).
+void FFWorkspaceHip::recordEEQInputsReady()
+{
+    if (m_impl && m_impl->eeq_event_order && m_impl->event_eeq_inputs)
+        checkCuda(hipEventRecord(m_impl->event_eeq_inputs, m_impl->stream), "recordEEQInputsReady");
+}
+void* FFWorkspaceHip::eeqInputsReadyEvent() const
+{
+    return (m_impl && m_impl->eeq_event_order) ? static_cast<void*>(m_impl->event_eeq_inputs) : nullptr;
+}
 
 /// K2 on ROCm (Claude Generated, Oct 2026), single-stream mode only: the gradient-mode dispersion gather
 /// reads geometry, dc6dcn / d_disp_uv and the Phase-1 topology charges, never the EEQ charges, so it is
 /// enqueued right after the Gaussian weights; while the host solves the EEQ (many-fragment route) the GPU
 /// works on it. Same stream, same order relative to the other gradient writers as in Phase 2, so the
 /// result is unchanged. Returns false (Phase 2 launches it) with worker streams or without dispersion.
+/// Claude Generated (Dec 2026, P4 F2), -gfnff.rocm_disp_early (default true): also with worker streams, on stream_pairwise
+/// behind an event after the Gaussian weights / u,v vectors (main stream), parallel to the EEQ solve. Phase 2 then
+/// queues Coulomb behind it on the same stream, and event_p2_pairwise covers both before the postprocess. With
+/// rocm_fixed_point the gradient sums are integers, so the changed interleaving with the other writers leaves the
+/// bits unchanged; with FP64 atomics the last bits may differ. Not in the per-kernel snapshot mode.
 bool FFWorkspaceHip::launchDispersionGradientEarly()
 {
-    if (!m_impl || !m_impl->single_stream || !m_dispersion_enabled) return false;
-    launchDispersionGatherHip(*m_impl, m_impl->stream);
-    m_impl->disp_launched_early = true;
+    if (!m_impl || !m_dispersion_enabled) return false;
+    auto& impl = *m_impl;
+    if (impl.single_stream) {
+        launchDispersionGatherHip(impl, impl.stream);
+        impl.disp_launched_early = true;
+        return true;
+    }
+    if (!impl.disp_early || impl.d_grad_after_bonds.ptr || !impl.event_disp_ready) return false;
+    checkCuda(hipEventRecord(impl.event_disp_ready, impl.stream), "launchDispersionGradientEarly: record");
+    checkCuda(hipStreamWaitEvent(impl.stream_pairwise, impl.event_disp_ready, 0), "launchDispersionGradientEarly: wait");
+    launchDispersionGatherHip(impl, impl.stream_pairwise);
+    impl.disp_launched_early = true;
     return true;
 }
 
@@ -15019,6 +15058,8 @@ bool FFWorkspaceHip::checkDisplacement(double threshold)
 
     // Claude Generated (Oct 2026): lean path - one launch for this test and, when cnPairListStale() has
     // been used before, its test against the CN pair-list reference; one pinned read-back.
+    // Dec 2026 (P4 F5): the host test with worker streams too was measured neutral at 600 to 7320 atoms
+    // (ROCM_STREAM_OVERLAP_2026-12-05), so the device test stays there.
     if (impl.lean_step && impl.single_stream && impl.h_ref_ok && impl.h_geom_ok) {
         // Claude Generated (Oct 2026): host test against the host mirrors, no device round trip.
         const bool want_cn = impl.cn_stale_thr >= 0.0 && !impl.cn_ref_coords.empty() && impl.h_cnref_ok;

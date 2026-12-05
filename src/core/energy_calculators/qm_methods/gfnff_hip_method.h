@@ -72,9 +72,10 @@ struct GFNFFRocmBackend {
     static constexpr bool has_cn_cutoff = true;
     /// K2/K3 (Oct 2026): dispersion and the device EEQ solve overlap dc6dcn on own streams
     /// (recordEEQInputsReady(), launchDispersionGradientEarly(), EEQ setInputReadyEvent()).
-    /// Claude Generated (Oct 2026): on ROCm only K2, and only in the single-stream mode (below 500 atoms):
-    /// the dispersion gather is enqueued right after the Gaussian weights, so the GPU works on it while the
-    /// host solves the EEQ. K3 is a no-op here (no input event, setStreamPriorityHigh() returns false).
+    /// Claude Generated (Oct 2026): on ROCm K2 in the single-stream mode (below 500 atoms): the dispersion gather is
+    /// enqueued right after the Gaussian weights, so the GPU works on it while the host solves the EEQ.
+    /// Dec 2026 (P4): with worker streams K2 behind -gfnff.rocm_disp_early and K3 (input event of the device
+    /// projected PCG) behind -gfnff.rocm_eeq_event_order, both default true; setStreamPriorityHigh() returns false.
     static constexpr bool has_stream_overlap = true;
     /// Claude Generated (Oct 2026, Nov 24, 2026): -gfnff.charge_groups and -gfnff.cn_zero_guard run on the ROCm device:
     /// the groups reach the device EEQ through prepareEEQParametersForGPU (fraglist -> uploadFragmentTopology, qfrag ->
@@ -201,6 +202,8 @@ public:
         o.gather_shfl   = get("rocm_gather_shfl", o.gather_shfl);
         o.hb_waves8     = get("rocm_hb_waves8", o.hb_waves8);
         o.solver_lock   = get("rocm_solver_lock", o.solver_lock);
+        o.eeq_event_order = get("rocm_eeq_event_order", o.eeq_event_order);   // Dec 2026 (P4 F1)
+        o.disp_early      = get("rocm_disp_early", o.disp_early);               // Dec 2026 (P4 F2)
         {
             const json* x = (g && g->contains("rocm_eeq_dense_check")) ? &(*g)["rocm_eeq_dense_check"]
                 : (config.contains("rocm_eeq_dense_check") ? &config["rocm_eeq_dense_check"] : nullptr);

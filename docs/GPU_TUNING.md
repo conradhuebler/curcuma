@@ -309,6 +309,8 @@ process-wide, and `true` from any ROCm method switches them on until the process
 | `-gfnff.rocm_hb_waves8 true\|false` | false | `k_hbonds<false, 8>`, INACTIVE path (TODO.md) |
 | `-gfnff.rocm_eeq_dense_check 0\|1\|2` (Int) | 1 | FP64 residual check of the dense EEQ; 2 rejects every check (test hook) ([ROCM_EEQ_CHECK_CHEAP_2026-12-02.md](ROCM_EEQ_CHECK_CHEAP_2026-12-02.md)) |
 | `-gfnff.rocm_solver_lock true\|false` | false | the same process-wide lock as `-xtb.rocm_solver_lock` (EEQ rocSOLVER calls) |
+| `-gfnff.rocm_eeq_event_order true\|false` | true | with `gpu_eeq_overlap`: the device projected-PCG EEQ waits on an event after the right-hand side is built, not on a blocking null-stream copy; same bits ([ROCM_STREAM_OVERLAP_2026-12-05.md](ROCM_STREAM_OVERLAP_2026-12-05.md)) |
+| `-gfnff.rocm_disp_early true\|false` | true | with `gpu_dispersion_overlap`, 500 atoms and more: D4 gradient gather on the pairwise stream parallel to the EEQ; same bits with `rocm_fixed_point` |
 
 ## 5. Measuring it on your own machine
 

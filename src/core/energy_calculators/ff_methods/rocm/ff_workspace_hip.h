@@ -43,6 +43,9 @@ struct RocmGfnffOptions {
     bool hb_waves8     = false;   ///< -gfnff.rocm_hb_waves8: k_hbonds<false, 8> (INACTIVE path, see gfnff_rocm.hip)
     int  eeq_dense_check = 1;     ///< -gfnff.rocm_eeq_dense_check: 0 off, 1 on, 2 on and every check rejects (test)
     bool solver_lock   = false;   ///< -gfnff.rocm_solver_lock: process-wide, OR (qm_methods/rocm/rocm_solver_guard.h)
+    // Claude Generated (Dec 2026, P4 of ROCM_POTENTIAL_REVIEW_2026-11): stream overlap of the GFN-FF step.
+    bool eeq_event_order = true;  ///< -gfnff.rocm_eeq_event_order: device PPCG waits on an event after k_build_eeq_rhs (F1)
+    bool disp_early      = true;  ///< -gfnff.rocm_disp_early: early D4 gradient also with worker streams (F2)
 };
 
 /// Claude Generated (Oct 2026): thread-local slot of the options above (nullptr: member defaults).

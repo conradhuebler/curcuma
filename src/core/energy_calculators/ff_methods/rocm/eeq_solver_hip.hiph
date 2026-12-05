@@ -269,6 +269,7 @@ struct EEQSolverHipImpl {
     CudaBuffer<double>  d_schur_sums;                  ///< [nf + nf*nf] Cz1 then S (row-major)
     CudaBuffer<double>  d_schur_lambda;                ///< [nf] Lagrange multipliers
     hipEvent_t          ev_order = nullptr;            ///< orders the dense solve after the workspace work
+    hipEvent_t          ev_input_ready = nullptr;      ///< Dec 2026 (P4 F1): workspace event, not owned; one step only
 
     // Claude Generated (Nov 2026): solve_method sytrf, the augmented reference solve
     // (solveWithDeviceRHSAndAugmentedSytrf). Own buffers: d_A (N x N, dense Cholesky / PPCG) is not touched.
@@ -1104,10 +1105,12 @@ bool EEQSolverHip::solveAndComputeCharges(int, int, const double*, const double*
 // charges in d_rhs[0..N-1].
 double* EEQSolverHip::getDeviceChargesPtr() { return m_impl->d_rhs.ptr; }
 
-/// K3 is not used on ROCm (Claude Generated, Oct 2026): every solve keeps its null-stream ordering.
-void EEQSolverHip::setInputReadyEvent(void*) {}
+/// K3 on ROCm (Claude Generated, Dec 2026, P4 F1): the workspace hands its input-ready event only with
+/// -gfnff.rocm_eeq_event_order (else nullptr); only the projected PCG uses it, every other solve keeps its order.
+void EEQSolverHip::setInputReadyEvent(void* hip_event) { m_impl->ev_input_ready = static_cast<hipEvent_t>(hip_event); }
 
-/// Not ported to ROCm (Claude Generated, Oct 2026): the solver stream keeps its default priority.
+/// Not ported to ROCm (Claude Generated, Oct 2026): the solver stream keeps its default priority. Dec 2026 (P4 F7): a
+/// solver stream with the greatest priority was measured slower at 6200 and 7320 atoms (ROCM_STREAM_OVERLAP_2026-12-05).
 bool EEQSolverHip::setStreamPriorityHigh(bool) { return false; }
 
 bool    EEQSolverHip::isUsingLUFallback() const { return m_impl->m_using_lu; }
@@ -2674,9 +2677,20 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
     // Ordering against the workspace streams that wrote coordinates and d_rhs_atoms: a blocking
     // hipMemcpy on the null stream waits for all blocking streams (the same implicit ordering the
     // dense path relies on), and gives the CG a private copy of b.
+    // Claude Generated (Dec 2026, P4 F1): with the workspace's input-ready event (-gfnff.rocm_eeq_event_order) the
+    // solver stream waits only for the main-stream point after k_build_eeq_rhs (coordinates and rhs_atoms written
+    // there; alpha/gam are topology uploads), and the copy is asynchronous on the solver stream. Every later read of
+    // the inputs (matrix build, local-inverse build, CG) is on the solver stream behind that wait. Without the wait
+    // a blocking stream is not ordered against the main stream at all (micro test, ROCM_STREAM_OVERLAP_2026-12-05).
     impl.d_ppcg_b.ensure(N);
-    if (hipMemcpy(impl.d_ppcg_b.ptr, d_rhs_atoms, N * sizeof(double), hipMemcpyDeviceToDevice) != hipSuccess)
+    if (impl.ev_input_ready) {
+        if (hipStreamWaitEvent(impl.stream, impl.ev_input_ready, 0) != hipSuccess
+            || hipMemcpyAsync(impl.d_ppcg_b.ptr, d_rhs_atoms, N * sizeof(double), hipMemcpyDeviceToDevice,
+                              impl.stream) != hipSuccess)
+            return false;
+    } else if (hipMemcpy(impl.d_ppcg_b.ptr, d_rhs_atoms, N * sizeof(double), hipMemcpyDeviceToDevice) != hipSuccess) {
         return false;
+    }
 
     // Mixed-precision matvec (Claude Generated, Oct 2026): CURCUMA_ROCM_EEQ_FP32=0 restores the FP64
     // matvec, CURCUMA_ROCM_EEQ_FP32_DELTA sets the reliable-update factor (see runProjectedPCGHip).
@@ -2791,6 +2805,7 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
         std::vector<double> h_rc(nfrag, 0.0);
         for (int f = 0; f < nfrag && f < (int)rhs_constraints.size(); ++f) h_rc[f] = rhs_constraints[f];
         // Pageable source: hipMemcpyAsync returns after the copy has been staged.
+        // Dec 2026 (P4 F4): uploading these only on change was measured neutral (ROCM_STREAM_OVERLAP_2026-12-05).
         if (hipMemcpyAsync(impl.d_rhs_constraints_dev.ptr, h_rc.data(), nfrag * sizeof(double),
                            hipMemcpyHostToDevice, impl.stream) != hipSuccess) return false;
         if (hipStreamSynchronize(impl.stream) != hipSuccess) return false;
