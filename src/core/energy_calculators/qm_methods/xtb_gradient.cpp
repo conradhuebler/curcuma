@@ -30,7 +30,11 @@
 
 #include "src/core/curcuma_logger.h"
 
+#include <chrono>
 #include <cmath>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace curcuma::xtb {
 
@@ -58,6 +62,17 @@ void XTB::calculateGradient()
 
     m_gradient = Matrix::Zero(nat, 3);
 
+    // Section timers (Claude Generated, Nov 2026, thread-scaling study): steady_clock reads between the
+    // sections below, printed at verbosity 3 only; no numerical effect.
+    using grad_clock = std::chrono::steady_clock;
+    std::vector<std::pair<std::string, double>> grad_t;
+    auto grad_mark = grad_clock::now();
+    auto grad_lap = [&](const char* name) {
+        const auto now = grad_clock::now();
+        grad_t.emplace_back(name, std::chrono::duration<double, std::milli>(now - grad_mark).count());
+        grad_mark = now;
+    };
+
     // ── Geometry in Bohr ────────────────────────────────────────────────────
     std::vector<double> xyz(3 * nat);
     for (int i = 0; i < nat; ++i) {
@@ -73,6 +88,27 @@ void XTB::calculateGradient()
     // The purification density path (eigensolver="purify") has no eps/C and instead supplies W
     // directly (W = 2·L⁻ᵀ·P̃·Ã·P̃·L⁻¹); use it when present. Claude Generated.
     const int nocc_orbs = static_cast<int>(std::round(m_wfn.nocc / 2.0));
+    // Thread-scaling fix (Claude Generated, Nov 2026): the GEMM ran on one MKL thread (main.cpp keeps MKL serial outside
+    // MklThreadScope), 480 ms at every -threads on peo201 (nao 3222). Same scheme as the periodic gradient: fixed row
+    // blocks (count from nao only), one serial BLAS call per block on the stripe pool, so the bits do not depend on the
+    // thread count. Below 128 AOs (one block) the former single expression is kept, byte-identical to before.
+    auto energyWeightedGemm = [&](const auto& Cocc, const Eigen::VectorXd& wdiag, Matrix& Wout) {
+        const int nbw = std::max(1, std::min(32, nao / 64));
+        if (nbw == 1) {
+            Wout = (Cocc * wdiag.asDiagonal()) * Cocc.transpose();
+            return;
+        }
+        const Matrix Cw = Cocc * wdiag.asDiagonal();
+        Wout.resize(nao, nao);
+        parallelStripes(std::min(nbw, effectiveIntraThreads(nat)), [&](int tid, int nth) {
+            MklThreadScope serial_blas(1);
+            for (int b = tid; b < nbw; b += nth) {
+                const int r0 = static_cast<int>((static_cast<long long>(nao) * b) / nbw);
+                const int r1 = static_cast<int>((static_cast<long long>(nao) * (b + 1)) / nbw);
+                Wout.middleRows(r0, r1 - r0).noalias() = Cw.middleRows(r0, r1 - r0) * Cocc.transpose();
+            }
+        });
+    };
     Matrix W;
     if (m_wfn.W_valid && m_wfn.W.rows() == nao && m_wfn.W.cols() == nao) {
         W = m_wfn.W;
@@ -88,13 +124,15 @@ void XTB::calculateGradient()
         const auto Cocc = m_wfn.C.leftCols(ncol);
         const Eigen::VectorXd we =
             (m_wfn.focc.head(ncol).array() * m_wfn.eps.head(ncol).array()).matrix();
-        W = (Cocc * we.asDiagonal()) * Cocc.transpose();
+        energyWeightedGemm(Cocc, we, W);
     } else {
         // Fallback when focc was not populated (e.g. a device density path): integer occupation.
         const auto Cocc = m_wfn.C.leftCols(nocc_orbs);
         const Eigen::VectorXd w2 = 2.0 * m_wfn.eps.head(nocc_orbs);
-        W = (Cocc * w2.asDiagonal()) * Cocc.transpose();
+        energyWeightedGemm(Cocc, w2, W);
     }
+
+    grad_lap("W (energy-weighted density)");
 
     // ── Spin polarisation (Claude Generated, Nov 2026, docs/SPIN_POLARISATION.md) ──────────────────
     // E_spin = 1/2 sum W m m has no explicit geometry dependence (W is a constant). Its gradient is the
@@ -134,6 +172,7 @@ void XTB::calculateGradient()
     std::vector<int> sh_z(nsh);
     for (int s = 0; s < nsh; ++s) sh_z[s] = m_basis.z[m_basis.sh2at[s]];
 
+    grad_lap("v_ao, self-energies, flags");
     // ==========================================================================
     //  1.  Repulsion gradient
     //      E_rep_ij = Z_i·Z_j / R^rexp * exp(-sqrt(α_i·α_j) * R^kexp_ij)
@@ -196,6 +235,7 @@ void XTB::calculateGradient()
     //  1b.  GFN1 halogen-bond gradient (classical B–X···A term, no density)
     // ==========================================================================
     addHalogenBondGradient(m_gradient);
+    grad_lap("repulsion + halogen bond");
 
     // ==========================================================================
     //  2a.  On-site CN contribution: dEdcn[iat] += (-kcn[ish]) · P(μ,μ)
@@ -240,6 +280,7 @@ void XTB::calculateGradient()
     std::vector<CGTO::Shell> shells(nsh);
     for (int ish = 0; ish < nsh; ++ish)
         shells[ish] = as_cgto_shell(m_basis.cgto[ish]);
+    grad_lap("on-site dEdcn, shell setup");
 
     const int grad_threads = effectiveIntraThreads(nat);
     std::vector<Matrix> grad_parts(grad_threads, Matrix::Zero(nat, 3));
@@ -523,6 +564,7 @@ void XTB::calculateGradient()
         m_gradient += grad_parts[t];
         dEdcn      += dEdcn_parts[t];
     }
+    grad_lap("H0/Pulay (threaded) + reduce");
 
     // ==========================================================================
     //  3.  Coulomb (ES2) gradient
@@ -592,6 +634,7 @@ void XTB::calculateGradient()
         }
     }
 
+    grad_lap("Coulomb ES2");
     // ==========================================================================
     //  5.  GFN2 multipole gradient (AP5)
     //      Port of tblite/coulomb/multipole.f90:get_multipole_gradient_0d
@@ -753,6 +796,7 @@ void XTB::calculateGradient()
         }
     }
 
+    grad_lap("multipole direct pairs + mrad");
     // ==========================================================================
     //  3b.  D4 dispersion gradient (GFN2 only) — Claude Generated 2026
     //
@@ -790,6 +834,7 @@ void XTB::calculateGradient()
     //  Covalent radii: D3 parametrisation via covalent_rad_d3_au().
     //  Note: dEdcn now includes H0/Pulay + GFN2 multipole mrad contributions.
     // ==========================================================================
+    grad_lap("D4 add");
     if (!m_cnchain_off) {
         std::vector<double> rcov(nat);
         for (int i = 0; i < nat; ++i)
@@ -839,6 +884,11 @@ void XTB::calculateGradient()
                 m_gradient(i, 2) += factor * dz;  m_gradient(j, 2) -= factor * dz;
             }
         }
+    }
+    grad_lap("CN chain rule");
+    if (CurcumaLogger::get_verbosity() >= 3) {
+        for (const auto& [name, t] : grad_t)
+            CurcumaLogger::info_fmt("    gradient: {:<34s} {:8.2f} ms", name, t);
     }
 }
 

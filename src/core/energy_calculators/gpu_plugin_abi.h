@@ -86,9 +86,18 @@
 //      curcuma_cuda_create_qm_pbc_fit taking qmpbc::GpuPbcFitSetup (periodic native
 //      QM on CUDA; docs/QM_PERIODIC_2026-11.md section GPU).
 
+// Numbering on origin/devel/methods before the merge below (its 29-31 are different layouts than 29-31 above):
+// 29 = Nov 27, 2026, -xtb.fast_cpu (XTB gained m_fast_eig, m_fast_ints, m_fast_atm, m_fast_reduce; D4Evaluator gained m_fast_pow).
+//      Raised independently of the ROCm 29 above on another branch; the two 29s are different layouts.
+// 30 = Nov 27, 2026, -xtb.fast_cpu levers place/icut (XTB gained m_fast_place, m_fast_icut, m_icut_bohr).
+// 31 = Nov 30, 2026, merge of origin/devel/methods: ROCm 29 (periodicStageOnDevice) together with the local 29/30
+//      (XTB and D4Evaluator members); a plugin of either 29 or of 30 does not match this core.
+// 33 = Dec 5 2026, merge of origin/devel/methods (XTB/D4Evaluator fast_cpu members, ROCm periodicStageOnDevice) with the
+//      native QM RI-JK / periodic entry points of 30-32 above.
+
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 32
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 33
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

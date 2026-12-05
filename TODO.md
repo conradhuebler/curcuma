@@ -21,12 +21,13 @@ Stand.
 
 - **GFN-FF unter Last nicht bitgleich** (2026-11-14): zwei identische `-sp`-Läufe (Defektstruktur der Ladungsgruppen, 273 Atome, `-threads 1`) unterscheiden sich unter paralleler Last um bis zu 6.7e-16 Eh/A (Gradient bis 0.74); im Leerlauf 6 von 6 identisch, unter Last 4 von 8 verschieden, auch auf `devel/methods` pur. Die Ursache (Summationsreihenfolge trotz einem Thread) ist nicht gesucht.
   Folge: Testskripte mit Bitvergleich (`check_cn_zero_guard.py`, `check_adaptive_step.py`, `check_lbfgs_atom_step_cap.py`, `check_d4_fused_c6.py`) können unter `ctest -j` flackern; `check_charge_groups.py` vergleicht jetzt mit 1e-12.
-- **FEHLER: GMTKN55 `G21EA/EA_16` (SiH3-) mit gfn1 liefert keine Energie** (2026-10-30, Ursache bekannt, vorerst gewollt): Abbruch "implausible charge distribution" (max |q| 5.55 > 5.00, auch aus H0); xtb 6.7 konvergiert auf dieselbe SCC-Energie (-7.94141906 Eh) mit Si = -5.55 e, derselbe q^3-Runaway.
-  Der Fehler bleibt, die Struktur fehlt damit in jedem gfn1-Vergleich. Keine gültige Energie für dieses System.
 - **PLUMED-Bias nur auf `feature/bmt-plumed-nebmd` korrigiert** (`96c29c50`, 2026-10-30): `upstream/master` hat Vorzeichenfehler und kB statt kB*T noch; biased PLUMED-Läufe davor sind ungültig. Offen: nach master bringen, betroffene Läufe neu rechnen. [docs/PLUMED_HELP.md](docs/PLUMED_HELP.md).
 - **`-md -method uff` schreibt `<basename>.param.json` trotz BMT ins Arbeitsverzeichnis** (2026-10-30, gemessen, alter und neuer Stand gleich): verstößt gegen die BMT-Regel in `CLAUDE.md`.
 - **MD-Instabilitätsprüfung schlägt bei wenigen Freiheitsgraden fälschlich an** (2026-11-10, gemessen n=10 Seeds): `m_unstable = T > 10000 * m_T` (`simplemd.cpp` Z. 4252/4724) vergleicht mit dem Vorschritt; Ar2 NVE (1 DOF) bricht mit Seed 1, 4, 9 an einem Umkehrpunkt (Ekin ~ 0) ab. `plumed_bias` nutzt deshalb Seed 2.
 - **PLUMED rechnet Schritt 0 doppelt** (2026-10-30): Init und erster Integrationsschritt rufen beide `performPlumedCalc()`, COLVAR hat zwei Zeilen bei t = 0; Folgen für HILLS nicht geprüft. `energyUnits = 2625.5` steht als Literal statt über `CurcumaUnit`.
+- **CPU-`localinv` prüft das wahre Residuum nur nach dem ersten Solve eines Builds** (2026-11-19, Codelesung, Opus-Gegenprüfung): `eeq_solver.cpp:2579`, Reset bei neuem Build Z. 2415; spätere Solves verlassen sich auf die rz/pAp-Guards (r wird je Solve neu berechnet, Z. 2533). Option: jeden Solve prüfen (ein Matvec).
+- **`eeq_solver.h:870` nennt `eeq_ppcg_tol`-Default 1e-10** (2026-11-19, Codelesung): tatsächlich 1e-12 (`eeq_solver.h:1024`, `gfnff.h:303`); das „~1e-10 Eh" im Kommentar ist nie gemessen worden.
+- **Leeres Fragment: ppcg gibt leer zurück, der Fallback meldet den falschen Grund** (2026-11-19, Codelesung): `eeq_solver.cpp:2383` und 1811 („did not converge"), das Schur-System wäre singulär; in der Praxis nicht erreichbar (Komponenten nie leer, leere Nutzergruppen verworfen `gfnff_method.cpp:3571`, andere Override-Pfade ungeprüft).
 
 
 
@@ -95,7 +96,7 @@ Stand.
 
 - **GFN-FF `cn_accuracy`: Abweichung von der Referenz** (2026-11-01): Standard 1 gibt 10 Bohr, die Referenz 0,1 = 12,25 Bohr (`gfnff_interface.f90:256`); Topologie-CN fest 40 Bohr statt `cnthr`; Hilfetext "10 matches the reference" und Kommentar bei `mchar` (accuracy 1) stimmen nicht. Keine messbare Energiewirkung (erf-Terme jenseits 10 Bohr exakt 0).
 - **Frag-Ladungs-Ensemble auf der GPU**: geladene Mehrfragment-Systeme laufen seit 14. Okt. 2026 auf der CPU-Methode (GPU-Rueckfall, gezaehlt); das Ensemble selbst (`GFNFF::fragEnsembleBlend`) laeuft nur dort. Auf der GPU abbilden waere die Alternative, [docs/FRAG_CHARGE_MODEL.md](docs/FRAG_CHARGE_MODEL.md).
-- **ROCm**: GFN1/GFN2 ignorieren `-scf_mixed_precision false` (G2-13); Energiesummen nehmen wave32 an (F-17). Dokumentiert in
+- **ROCm**: Energiesummen nehmen wave32 an (F-17). Dokumentiert in
   [docs/MULTI_GPU_GAPS.md](docs/MULTI_GPU_GAPS.md). Leistung (EEQ auf der CPU, rocSOLVER-Eigenloeser):
   [docs/ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md](docs/ROCM_PERFORMANCE_ANALYSIS_2026-10-13.md).
 - **Exitcode bei fehlgeschlagenem Setup**: `-md` gibt seit `a2b7c5f0` 1 zurück; prüfen, ob dasselbe für `-opt` und `-sp` gilt (nicht geprüft).
@@ -175,6 +176,9 @@ Stand.
   `d4_refcovcn` mit 4. Eintrag für Sr/Ba; Auswirkung auf GFN2 gegen tblite messen, dann korrigieren (`scripts/d4_export_eeq_tables.py` druckt den Vergleich). [WP12](docs/DFT_ROADMAP/WP12_doppelhybride.md) Stufe 4
 
 ## 2. Leistung
+- **Native xTB: Ladungsprüfung wiederholt in jedem MD-Schritt kalt vom H0-Start, wenn die Lösung dauerhaft über `4 e + |q_mol|` liegt** (2026-11-30, nur aus dem Quelltext gelesen, nicht gemessen; `xtb_native.cpp:3147-3176`, Wiederholung löscht Warmstart und Historie): trifft in GMTKN55 nur `G21EA/EA_16` (1 von 2462, gfn1).
+  Vorschlag: nach einer durch Übereinstimmung beider Starts bestätigten Lösung die Wiederholung überspringen, solange der SCF vom Warmstart dieses Zustands folgt; Kennzeichen zurücksetzen bei plausibler Verteilung oder geänderter Topologie. Prüfen an einer kurzen GFN1-MD von `EA_16` (Schritte, Zeit je Schritt).
+- **`-xtb.fast_cpu` (Standard an seit 2026-11-30, Entscheidung des Betreibers): Messluecken** (docs/SQM_THREADING.md): nicht gemessen GFN1-MD, NVT/NPT, geladene/offene Schale, MD > 5 ps, andere Maschinen als Zen 5 9950X3D; place unter Fremdlast ungeprueft. Hebel eig pinnt dsytrd auf die groesste L3-Domaene: zwei curcuma-Prozesse mit gleicher Maske teilen dieselben Kerne (im Prozess pinnt nur eine Rechnung); ob ein Pin-Verzicht bei Fremdlast lohnt, offen.
 - **GFN-FF-CUDA-NPT: erzwungene Listen-Neuaufbauten nach jedem Barostatschritt** (2026-11-23, WP-PERIODIC-NONBONDED S3): bei 3456 H2O kostet ein Schritt mit Zellskalierung 396 statt 96 ms (HB/XB 101 ms, weitere Host-Listen ~200 ms), im Mittel die Hälfte des 278-ms-Schritts; groesster Hebel nach S3. Danach: reziproke Ewald-Summe FP64-gebunden (6,8 ms je pcg-Operator), groesseres `ewald_r_cut` verschiebt Arbeit in den billigen Realraum (aendert Energien ~1e-7 Eh).
 - **Periodische CPU-Pfade nach dem Threading-Durchgang** (2026-11-22, WP-PERIODIC-XTB): seriell bleiben Ewald-Punktladungsgradient/-virial und KO-Gradient (~100 ms bei 432 H2O), schlecht skaliert der periodische D3-Paarterm (gfn1 216 H2O 276 -> 179 ms bei 1 -> 8 Threads: Replay, `computeDC6DCN`); der Eigenlöser trägt 38 % des Schritts bei t = 8. Details: [docs/WP-PERIODIC-XTB.md](docs/WP-PERIODIC-XTB.md) "CPU threading pass".
 - **GFN-FF-CPU: periodische EEQ ist die Hälfte des Aufrufs** (2026-11-22, `CURCUMA_GFNFF_PHASE`): 432 H2O t = 8 8,1 von 20,2 ms (S8 4,6), 3456 H2O 161 von 315 ms (S8 5,5); der matrixfreie PCG ist nicht weiter zerlegt; Workspace-Vorlauf (HB-CN, Ewald-Aufbau) ~2 / 16-22 ms seriell. Erst zerlegen, dann entscheiden.

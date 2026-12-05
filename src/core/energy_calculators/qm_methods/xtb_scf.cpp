@@ -69,6 +69,25 @@ extern "C" void ssyevd_(const char* jobz, const char* uplo, const int* n,
                         float* a, const int* lda, float* w,
                         float* work, const int* lwork,
                         int* iwork, const int* liwork, int* info);
+// The three stages of dsyevd, called one by one by the fast_cpu lever "eig" (Nov 27, 2026; default since Nov 30).
+extern "C" void dsytrd_(const char* uplo, const int* n, double* a, const int* lda, double* d, double* e,
+                        double* tau, double* work, const int* lwork, int* info);
+extern "C" void dstedc_(const char* compz, const int* n, double* d, double* e, double* z, const int* ldz,
+                        double* work, const int* lwork, int* iwork, const int* liwork, int* info);
+extern "C" void dormtr_(const char* side, const char* uplo, const char* trans, const int* m, const int* n,
+                        const double* a, const int* lda, const double* tau, double* c, const int* ldc,
+                        double* work, const int* lwork, int* info);
+#endif
+
+#if defined(CURCUMA_XTB_HAVE_LAPACK_SYEVD) && defined(USE_MKL) && defined(_OPENMP) && defined(__linux__)
+#  define CURCUMA_XTB_FAST_EIG 1
+#  include <atomic>
+#  include <pthread.h>
+#  include <sched.h>
+#  include <fstream>
+#  include <map>
+#  include <set>
+#  include <string>
 #endif
 
 // The whole native xTB Calculation() runs MKL-serial via curcuma::xtb::
@@ -80,6 +99,218 @@ extern "C" void ssyevd_(const char* jobz, const char* uplo, const int* n,
 namespace curcuma::xtb {
 
 namespace {
+#ifdef CURCUMA_XTB_FAST_EIG
+/* ------------------------------------------------------------------ *
+ *  fast_cpu lever "eig" (Claude Generated, Nov 27, 2026; default on  *
+ *  since Nov 30, 2026, -xtb.fast_cpu false restores dsyevd)          *
+ *                                                                    *
+ *  dsyevd = dsytrd (Householder tridiagonalisation, half its flops   *
+ *  in the memory-bound dsymv) + dstedc (divide and conquer) +        *
+ *  dormtr (back-transformation, BLAS3). Offline on peo201 (nao 3222, *
+ *  scripts/eig_bench.c in the Skalierung-1.4k folder): dsytrd takes  *
+ *  ~360 ms at 8 and at 16 threads spread over both CCDs of a 9950X3D,*
+ *  but ~240 ms on the 8 cores of the 96 MB V-cache CCD alone (the    *
+ *  83 MB matrix fits there); dstedc/dormtr keep scaling to 16.       *
+ *  So dsytrd runs on the physical cores of the largest-L3 domain of  *
+ *  the process mask and the other two stages on all eigensolve       *
+ *  threads. With at most that many eigensolve threads the unchanged  *
+ *  dsyevd runs pinned on the domain (same thread count = same bits). *
+ * ------------------------------------------------------------------ */
+// Physical cores (one CPU per thread_siblings_list) of the L3 domain with the largest L3 inside the affinity mask
+// of the calling thread; empty with fewer than two domains or unreadable sysfs. Read once per process.
+const std::vector<int>& largestL3DomainCores()
+{
+    static const std::vector<int> cores = []() {
+        std::vector<int> out;
+        cpu_set_t mask;
+        if (sched_getaffinity(0, sizeof(mask), &mask) != 0) return out;
+        struct Dom { long size_kb = 0; std::vector<int> cpus; };
+        std::map<std::string, Dom> doms;
+        std::set<std::string> seen_cores;
+        for (int c = 0; c < CPU_SETSIZE; ++c) {
+            if (!CPU_ISSET(c, &mask)) continue;
+            const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(c) + "/";
+            std::ifstream fl(base + "cache/index3/level"), fs(base + "cache/index3/shared_cpu_list"),
+                fz(base + "cache/index3/size"), ft(base + "topology/thread_siblings_list");
+            int level = 0;
+            std::string shared, size, sib;
+            if (!(fl >> level) || level != 3 || !(fs >> shared) || !(fz >> size) || !(ft >> sib)) return std::vector<int>();
+            if (!seen_cores.insert(sib).second) continue;   // SMT sibling of a core already listed
+            Dom& d = doms[shared];
+            d.size_kb = std::atol(size.c_str());           // "98304K" -> 98304
+            d.cpus.push_back(c);
+        }
+        if (doms.size() < 2) return out;
+        const Dom* best = nullptr;
+        for (const auto& kv : doms)
+            if (!best || kv.second.size_kb > best->size_kb
+                || (kv.second.size_kb == best->size_kb && kv.second.cpus.size() > best->cpus.size()))
+                best = &kv.second;
+        out = best->cpus;
+        return out;
+    }();
+    return cores;
+}
+
+// Process-wide pin slot (Claude Generated, Nov 30, 2026, when eig became a default lever): only one calculation of
+// the process pins at a time. A second, concurrent calculation (another std::thread with its own OpenMP team, e.g. a
+// GPU batch worker on its CPU fallback) would otherwise be pinned onto the same cores. It gets the same thread counts
+// without pinning, so its bits are unchanged (placement does not change MKL's result, cf. lever place); nested scopes
+// of the owning thread (lever place + eig) re-pin as before.
+std::atomic<bool> g_pin_slot_taken{ false };
+thread_local int t_pin_depth = 0;
+
+// RAII: pins the first k OpenMP pool threads one each to cores[0..k) and sets the MKL/OpenMP thread count to k;
+// the destructor restores every pool thread's own mask and the thread count. The libgomp pool threads keep their team
+// index between consecutive non-nested regions, so the k threads MKL starts inside the scope are the pinned ones.
+// Without the pin slot (see g_pin_slot_taken) only the thread count is set.
+class L3PinScope {
+public:
+    L3PinScope(int k, const std::vector<int>& cores, int nmax)
+        : m_nmax(std::max(nmax, k)), m_saved(static_cast<size_t>(m_nmax)), m_have(static_cast<size_t>(m_nmax), 0)
+    {
+        bool expected = false;
+        m_pinned = t_pin_depth > 0 || g_pin_slot_taken.compare_exchange_strong(expected, true);
+        if (m_pinned) ++t_pin_depth;
+        if (!m_pinned) { m_threads.emplace(k); return; }
+#pragma omp parallel num_threads(m_nmax)
+        {
+            const int t = omp_get_thread_num();
+            if (pthread_getaffinity_np(pthread_self(), sizeof(cpu_set_t), &m_saved[t]) == 0) {
+                m_have[t] = 1;
+                if (t < k) {
+                    cpu_set_t one;
+                    CPU_ZERO(&one);
+                    CPU_SET(cores[static_cast<size_t>(t) % cores.size()], &one);
+                    pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &one);
+                }
+            }
+        }
+        m_threads.emplace(k);
+    }
+    ~L3PinScope()
+    {
+        m_threads.reset();
+        if (!m_pinned) return;
+#pragma omp parallel num_threads(m_nmax)
+        {
+            const int t = omp_get_thread_num();
+            if (m_have[t]) pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &m_saved[t]);
+        }
+        if (--t_pin_depth == 0) g_pin_slot_taken.store(false);
+    }
+    L3PinScope(const L3PinScope&) = delete;
+    L3PinScope& operator=(const L3PinScope&) = delete;
+
+private:
+    bool m_pinned = false;
+    int m_nmax;
+    std::vector<cpu_set_t> m_saved;
+    std::vector<char> m_have;
+    std::optional<MklThreadScope> m_threads;
+};
+
+// Pins the whole eigensolve (reduction, solve, back-transformation) on the largest-L3 domain when the eigensolve
+// thread count fits into it: the thread count is the default one, so the bits are too.
+void pinEigensolveIfFits(std::optional<L3PinScope>& pin)
+{
+    const std::vector<int>& dom = largestL3DomainCores();
+    const int nthr = omp_get_max_threads();
+    if (dom.size() < 2 || nthr < 2 || nthr > static_cast<int>(dom.size())) return;
+    pin.emplace(nthr, dom, nthr);
+}
+
+/* ------------------------------------------------------------------ *
+ *  fast_cpu lever "place" (Claude Generated, Nov 27, 2026; opt-in)   *
+ *  peo201, N = 16: the eigensolve took 0.8 s longer on mask 0-15     *
+ *  than on 0-31. Thread sampling (thread_sampler.py, Skalierung-1.4k *
+ *  folder): on 0-15 two runnable OpenMP threads shared one CPU in    *
+ *  255 of 468 samples (0-31: 5 of 433) and the 16 OpenMP threads had *
+ *  3.1x the involuntary context switches; offline (eig_bench, no     *
+ *  pool threads) the masks differ by 3 % only. With as many threads  *
+ *  as CPUs the scheduler stacks two barrier-synchronised threads on  *
+ *  one CPU. The lever pins eigensolve thread t to the t-th CPU of     *
+ *  the process mask, one CPU per physical core first, then the SMT    *
+ *  siblings. Same thread count, so the same bits as the default.      *
+ * ------------------------------------------------------------------ */
+const std::vector<int>& maskCpusPhysicalFirst()
+{
+    static const std::vector<int> cpus = []() {
+        std::vector<int> first, second;
+        cpu_set_t mask;
+        if (sched_getaffinity(0, sizeof(mask), &mask) != 0) return first;
+        std::set<std::string> seen_cores;
+        for (int c = 0; c < CPU_SETSIZE; ++c) {
+            if (!CPU_ISSET(c, &mask)) continue;
+            std::ifstream ft("/sys/devices/system/cpu/cpu" + std::to_string(c) + "/topology/thread_siblings_list");
+            std::string sib;
+            if (!(ft >> sib)) sib = std::to_string(c);
+            (seen_cores.insert(sib).second ? first : second).push_back(c);
+        }
+        first.insert(first.end(), second.begin(), second.end());
+        return first;
+    }();
+    return cpus;
+}
+
+void pinEigensolveAllCpus(std::optional<L3PinScope>& pin)
+{
+    const std::vector<int>& cpus = maskCpusPhysicalFirst();
+    const int nthr = omp_get_max_threads();
+    if (nthr < 2 || nthr > static_cast<int>(cpus.size())) return;   // more threads than CPUs: nothing to place
+    pin.emplace(nthr, cpus, nthr);
+}
+
+// The eigensolve of the MKL path with the lever on. A holds the reduced matrix (lower triangle) on entry and the
+// eigenvectors on exit, as dsyevd. The split is FP64 only: in the FP32 (ssyevd) iterations of the mixed-precision
+// SCF it gave no gain on peo201 (n = 1); those only take the pinned form (pinEigensolveIfFits). Returns false when the lever does not apply (caller runs dsyevd);
+// a LAPACK failure returns true with info set.
+bool fastEigensolve(Eigen::MatrixXd& A, Eigen::VectorXd& eps, int n, std::vector<double>& work,
+                    std::vector<int>& iwork, int& info)
+{
+    const std::vector<int>& dom = largestL3DomainCores();
+    const int nthr = omp_get_max_threads();           // the eigensolve thread count (MklThreadScope of the caller)
+    const int ndom = static_cast<int>(dom.size());
+    if (ndom < 2 || nthr < 2) return false;
+    const char uplo = 'L';
+    int lwork = static_cast<int>(work.size()), liwork = static_cast<int>(iwork.size());
+    static bool logged = false;
+    if (!logged && CurcumaLogger::get_verbosity() >= 3) {
+        CurcumaLogger::info_fmt("fast_cpu eig: largest-L3 domain {} cores (first CPU {}), eigensolve threads {}",
+                                ndom, dom.front(), nthr);
+        logged = true;
+    }
+    if (nthr <= ndom) return false;                  // pinEigensolveIfFits() already pinned the plain dsyevd
+    static thread_local std::vector<double> e, tau, wtrd;
+    static thread_local Eigen::MatrixXd Z;
+    e.resize(static_cast<size_t>(std::max(1, n - 1)));
+    tau.resize(static_cast<size_t>(std::max(1, n - 1)));
+    if (Z.rows() != n || Z.cols() != n) Z.resize(n, n);
+    int lq = -1;
+    double wq = 0.0;
+    dsytrd_(&uplo, &n, A.data(), &n, eps.data(), e.data(), tau.data(), &wq, &lq, &info);
+    if (info != 0) return true;
+    lq = static_cast<int>(wq);
+    if (wtrd.size() < static_cast<size_t>(lq)) wtrd.resize(static_cast<size_t>(lq));
+    {
+        L3PinScope pin(ndom, dom, nthr);
+        dsytrd_(&uplo, &n, A.data(), &n, eps.data(), e.data(), tau.data(), wtrd.data(), &lq, &info);
+    }
+    if (info != 0) return true;
+    const char compz = 'I';
+    dstedc_(&compz, &n, eps.data(), e.data(), Z.data(), &n, work.data(), &lwork, iwork.data(), &liwork, &info);
+    if (info != 0) return true;
+    const char side = 'L', trans = 'N';
+    lq = -1;
+    dormtr_(&side, &uplo, &trans, &n, &n, A.data(), &n, tau.data(), Z.data(), &n, &wq, &lq, &info);
+    if (info != 0) return true;
+    lq = static_cast<int>(wq);
+    if (wtrd.size() < static_cast<size_t>(lq)) wtrd.resize(static_cast<size_t>(lq));
+    dormtr_(&side, &uplo, &trans, &n, &n, A.data(), &n, tau.data(), Z.data(), &n, wtrd.data(), &lq, &info);
+    A.swap(Z);                                         // eigenvectors to A; Z keeps the buffer for the next call
+    return true;
+}
+#endif
 // Solve the standard symmetric eigenproblem A·C = C·ε for a symmetric matrix A.
 // On success fills `evals` (ascending) and `evecs` (columns = eigenvectors).
 // Uses LAPACK dsyevd (divide-and-conquer) when available, else Eigen.
@@ -213,8 +444,10 @@ void XTB::reduceToStandardForm(Eigen::MatrixXd& A, int n, int threads, bool& ok)
     // -scf_reduce auto|sygst|trsm, -scf_reduce_threads N (Claude Generated, Sep 2026).
     // 'auto' with the default threshold of 8 is what this function did before.
 #ifdef CURCUMA_XTB_HAVE_LAPACK_SYEVD
+    // -xtb.fast_cpu lever reduce (Nov 27, 2026; default since Nov 30, 2026): 'auto' keeps dsygst at every thread count (peo201,
+    // -threads 16: reduction timer 1354 -> 1216 ms, n = 1; trsm and sygst agree to rounding).
     const bool use_trsm = (m_scf_reduce == "trsm")
-        || (m_scf_reduce != "sygst" && threads >= m_scf_reduce_threads);
+        || (m_scf_reduce != "sygst" && !(m_fast_reduce && m_scf_reduce == "auto") && threads >= m_scf_reduce_threads);
 #else
     // No LAPACK in this build (dsygst_ is only declared under the BLAS guard
     // above): the triangular-solve route is the only one available.
@@ -263,11 +496,16 @@ void XTB::buildOrthonormalizer()
     // (Eigen LLT, BLAS-backed, ~nao³/3 flops — far cheaper than the former full
     // eigendecomposition of S). solveEigen() reduces each F to standard form with
     // dsygst and back-transforms eigenvectors with a triangular solve; m_X holds L.
-    // CPU stage 2 (Claude Generated, Nov 2026): with a cell the factorisation runs on threaded BLAS (the gated
-    // intra-thread budget); without a cell no scope is set (unchanged).
+    // CPU stage 2 (Claude Generated, Nov 2026): the factorisation runs on threaded BLAS (the gated intra-thread
+    // budget). Thread-scaling fix (Nov 26, 2026): also without a cell; before, the molecular path kept MKL serial here
+    // (peo201, nao 3222: 225 ms at every -threads).
     std::optional<MklThreadScope> llt_blas;
     static const bool serial_blas = std::getenv("CURCUMA_PBC_SERIAL_BLAS") != nullptr;   // diagnostic, see xtb_periodic
-    if (m_pbc) llt_blas.emplace(serial_blas ? 1 : effectiveIntraThreads(m_atomcount));
+    // Nov 26, 2026: at most one thread per physical core, as the eigensolve (peo201, -threads 32: 114 ms on 32
+    // threads, 66 ms on 16 at -threads 16; n = 3).
+    int llt_threads = serial_blas ? 1 : effectiveIntraThreads(m_atomcount);
+    if (const int cores = physicalCoreCount(); cores > 0 && llt_threads > cores) llt_threads = cores;
+    llt_blas.emplace(llt_threads);
     Eigen::LLT<Matrix> llt(m_S);
     if (llt.info() != Eigen::Success) {
         // S not positive definite (near-linear-dependent basis): fall back to the
@@ -470,6 +708,16 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
             else ++m_pseudo_rejected;
         }
         if (!external_done && !pseudo_done) {
+#ifdef CURCUMA_XTB_FAST_EIG
+        // -xtb.fast_cpu lever eig (Nov 27, 2026; default since Nov 30, 2026): with at most as many eigensolve threads as the largest-L3
+        // domain has cores, the whole eigensolve below runs pinned there (same bits); above, fastEigensolve() pins
+        // only dsytrd. Released at the end of this block.
+        std::optional<L3PinScope> eig_pin;
+        if (m_fast_eig) pinEigensolveIfFits(eig_pin);
+        // -xtb.fast_cpu lever place (opt-in, Nov 27, 2026): one eigensolve thread per CPU of the mask, physical cores
+        // first; with eig the dsytrd split of fastEigensolve() re-pins its first threads inside this scope.
+        if (m_fast_place && !eig_pin) pinEigensolveAllCpus(eig_pin);
+#endif
 #ifdef CURCUMA_XTB_HAVE_LAPACK_SYEVD
         // m_X holds the lower Cholesky factor L of S (S = L·Lᵀ). Reduce F to the
         // standard problem  Ftil = L⁻¹·F·L⁻ᵀ  (dsygst, itype=1, lower), solve it
@@ -562,6 +810,9 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
             if (m_lapack_iwork.size()  < static_cast<size_t>(liwork)) m_lapack_iwork.resize(liwork);
             Eigen::VectorXf epsf(n);
             const char jobz = 'V';
+            // fast_cpu eig: only the pinned form of pinEigensolveIfFits(); the dsytrd split of the FP64 branch was
+            // measured without gain for these FP32 iterations on peo201 (dsyevd+ssyevd timer 3571 -> 3654 ms at
+            // -threads 16, n = 1; Nov 27, 2026).
             ssyevd_(&jobz, &uplo, &n, Af.data(), &n, epsf.data(),
                     m_lapack_work_f.data(), &lwork, m_lapack_iwork.data(), &liwork, &info);
             if (info != 0) return false;
@@ -635,8 +886,15 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
             if (m_lapack_work.size()  < static_cast<size_t>(lwork))  m_lapack_work.resize(lwork);
             if (m_lapack_iwork.size() < static_cast<size_t>(liwork)) m_lapack_iwork.resize(liwork);
             const char jobz = 'V';
-            dsyevd_(&jobz, &uplo, &n, A.data(), &n, eps.data(),
-                    m_lapack_work.data(), &lwork, m_lapack_iwork.data(), &liwork, &info);
+            bool fast_done = false;
+#ifdef CURCUMA_XTB_FAST_EIG
+            // -xtb.fast_cpu lever eig (default since Nov 30, 2026): see fastEigensolve() above.
+            if (m_fast_eig)
+                fast_done = fastEigensolve(A, eps, n, m_lapack_work, m_lapack_iwork, info);
+#endif
+            if (!fast_done)
+                dsyevd_(&jobz, &uplo, &n, A.data(), &n, eps.data(),
+                        m_lapack_work.data(), &lwork, m_lapack_iwork.data(), &liwork, &info);
             if (info != 0) return false;
             const auto te2 = clk::now();
             m_t_xfx  += ms(te0, te1);            // reduce (dsygst)
@@ -983,19 +1241,27 @@ void XTB::updatePopulations(const Matrix& S)
     ensureHostMultipoleIntegrals();
     const int nao = m_basis.nao;
     const int nsh = m_basis.nsh;
+    const auto t_pop0 = std::chrono::steady_clock::now();   // verbosity-3 timers (Nov 2026)
 
     // Shell populations via Mulliken: n_sh = sum_{μ∈sh, ν} P_μν * S_νμ
     // (Serial: ~1.3 ms/it — too small to amortise a per-iteration pool dispatch.)
+    // Claude Generated (Nov 26, 2026): parallel over the shells. Each n_sh(s) is still one accumulator summed
+    // in the serial order (mu, then nu), so the result is bit-identical for every thread count. Serial this
+    // was 1.3 ms/it on complex/231 but 20-25 ms/it on peo201 (nao 3222, strided S reads).
     Vector n_sh = Vector::Zero(nsh);
-    for (int s = 0; s < nsh; ++s) {
+    parallelStripes(effectiveIntraThreads(nsh), [&](int tid, int nth) {
+    for (int s = tid; s < nsh; s += nth) {
         const int ao_start = m_basis.iao_sh[s];
         const int ao_nao   = m_basis.nao_sh[s];
+        double acc = 0.0;
         for (int mu = ao_start; mu < ao_start + ao_nao; ++mu) {
             for (int nu = 0; nu < nao; ++nu) {
-                n_sh(s) += m_wfn.P(mu, nu) * S(nu, mu);
+                acc += m_wfn.P(mu, nu) * S(nu, mu);
             }
         }
+        n_sh(s) = acc;
     }
+    });
 
     // Compute shell charges relative to reference
     m_wfn.q_sh = m_wfn.n0_sh - n_sh;
@@ -1028,6 +1294,8 @@ void XTB::updatePopulations(const Matrix& S)
         m_wfn.q_at(i) = m_wfn.n0_at(i) - m_wfn.n_at(i);
     }
 
+    const auto t_pop1 = std::chrono::steady_clock::now();
+    m_t_pop_nsh += std::chrono::duration<double, std::milli>(t_pop1 - t_pop0).count();
     // GFN2 atomic multipoles via Mulliken on tblite-convention integrals
     if (m_method == MethodType::GFN2 && m_mp_initialized) {
         // Claude Generated (Sep 2026): parallel over the AO mu. Each mu contributes to the atom
@@ -1082,6 +1350,7 @@ void XTB::updatePopulations(const Matrix& S)
             if (qp_part[t].size()) m_wfn.qp_at += qp_part[t];
         }
     }
+    m_t_pop_mp += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pop1).count();
 }
 
 /* ------------------------------------------------------------------ *

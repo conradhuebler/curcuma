@@ -374,7 +374,7 @@ before committing, or enable the hook with `git config core.hooksPath scripts/gi
 - **Review before committing**: Always check `git diff` and `git status` to avoid accidental commits
 - **Build before commit**: Ensure `make -j4` succeeds and no compiler warnings/errors exist
 - **Commit message format**: Start with action verb (Fix, Add, Improve, Refactor), follow with brief description
-- **Include Co-Author info**: All commits include Claude contribution notes with proper attribution
+- **Include Co-Author info**: All commits include Claude contribution notes with proper attribution. The `Co-Authored-By` trailer names the model that did the work (an Opus agent that implements signs as Opus; an agent that only merges does not take the credit). A wrong model in an unpushed or pushed commit is not worth a rewrite.
 - **Test artifacts stay local**: Build outputs and temporary test files are ignored by .gitignore
 - **Branch names**: `feature/<topic>` for new capabilities, `fix/<topic>` for bug fixes; `<topic>` is 2-4 lowercase ASCII words in kebab-case naming the subject, no dates or issue numbers (e.g. `feature/gfnff-solvation`, `fix/bmt-dir-collision`)
 - **Why the scheme matters**: `.github/workflows/ccpp.yml` builds `feature/**` and `fix/**` automatically and publishes each as its own `ci-<branch>` prerelease — a branch outside the scheme has to be added to the workflow by hand
@@ -447,10 +447,10 @@ Complete table with sources: [docs/KNOWN_ISSUES_ARCHIVE.md](docs/KNOWN_ISSUES_AR
 and `AIChangelog.md`, not into this file; only open items and traps stay here.
 
 - GFN-FF energy depends on atom numbering in pprcht and curcuma (911/2557 GMTKN55+MOR41 structures; REV_GFNFF_TODO #12) (#34); inversion part fixed by default since Nov 24, 2026, dgam and charged multi-fragment parts open
-- ROCm: `-scf_mixed_precision false` ignored (G2-13), wave32 assumption (F-17) (#37); with a cell and `-gfnff.gpu_periodic true` a refused combination is an error, not a counted CPU fallback (`MethodFactory::periodicCellNeedsCpu` has no backend check, open decision)
+- ROCm: wave32 assumption (F-17) (#37); with a cell and `-gfnff.gpu_periodic true` a refused combination is an error, not a counted CPU fallback (`MethodFactory::periodicCellNeedsCpu` has no backend check, open decision)
 - Bit-identical results only at a fixed CPU thread count; the CUDA GFN1/GFN2 SCF and GFN-FF charge/force path are bitwise reproducible since Oct 17, 2026, the ROCm ones (gfx1200 only, `-gfnff.rocm_fixed_point`, `-xtb.rocm_fixed_point`) since Oct 25, 2026, except while a second process uses rocSOLVER on the same GPU (wrong `potrf`/`sygvd` results, [ROCM_PARITY_N.md](docs/ROCM_PARITY_N.md)) (the multi-GPU EEQ split equals the single-GPU result only to 1e-12, independent of the GPU count; [GPU_REPRODUCIBILITY.md](docs/GPU_REPRODUCIBILITY.md), #36)
 - `shouldUpdateHBXB()` RMSD trigger off by `sqrt(natoms)` (ported from the reference, left); D4 ATM C6 frozen at setup (#33)
-- `DC13/c20bowl` Coulomb -6.29 kcal/mol, not root-caused (#14); gfn1/gfn2 gradients vs xtb at exactly coincident coordinates (#28)
+- gfn1/gfn2 gradients vs xtb at exactly coincident coordinates (#28)
 - Charge placement (#31) untested for periodic systems, GPU runtime, many fragments; `-DUSE_PORTABLE_MATH` unconfirmed on Windows (#7)
 - `-hold_polar_h` (#44): restraint unit bug fixed Oct 2026 (earlier `-hold_polar_h` results carry it); in the ConfSearch RELAX step k = 5 converges (1/41 unsuccessful, n = 2 seeds), a plain `-opt` probe was slower (4/12); whether a weaker k still prevents proton transfer is untested (no tautomers arise at 600 K even without restraints); ANCOPT still scales the gradient by 1.889
 - Verbosity cannot be scoped across `CxxThreadPool` workers (#3); ConfSearch wide-hill MTD blow-up ([CONFSEARCH_ROADMAP.md](docs/CONFSEARCH_ROADMAP.md))

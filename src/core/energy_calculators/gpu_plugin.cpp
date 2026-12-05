@@ -721,8 +721,7 @@ void* resolveEntryPoint(const std::string& backend, const std::string& symbol)
     void* handle = pluginHandle(backend);
     if (!handle)
         return nullptr;
-    ::dlerror();
-    return ::dlsym(handle, symbol.c_str());
+    return resolveSymbol<void*>(handle, symbol);
 }
 
 int deviceCount(const std::string& backend)
