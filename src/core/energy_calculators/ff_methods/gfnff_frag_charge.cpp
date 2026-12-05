@@ -1540,6 +1540,11 @@ void GFNFF::chargeStateRefTable(std::map<int, double>& anion, std::map<int, doub
         { 9, -0.405343 },  // F  (F-; APA7 1 + BH76RC 4)
         { 16, -0.123367 }, // S  (SH-; APA7 1)
         { 17, -0.316939 }, // Cl (Cl-; APA7 1 + BH76RC 2)
+        // Br, I (Dec 5, 2026, table T3 of docs/REV_GFNFF_Q2A_ATOMIC_CLOSURE_2026-12-05.md): atomic closure (CCSD(T)/r2SCAN-QZ
+        // EA against the model's own atom-ion transition), shifted by the mean T0 - closure of F and Cl, so the F/Cl scale
+        // (in-sample fit) enters; no fit of their own, n = 1 per element on the hold-out.
+        { 35, -0.310241 }, // Br
+        { 53, -0.239332 }, // I
     };
     cation = {
         { 1, -0.068107 },  // H  (H3+; PA26 1)
@@ -1551,6 +1556,8 @@ void GFNFF::chargeStateRefTable(std::map<int, double>& anion, std::map<int, doub
         { 15, +0.009587 }, // P  (PA26 2 + PArel 1)
         { 16, -0.001032 }, // S  (PA26 3 + PArel 1)
         { 17, -0.067251 }, // Cl (PA26 1 + PArel 2)
+        { 35, -0.067836 }, // Br (atomic closure from IE, T3, see the anion block)
+        { 53, -0.115265 }, // I  (atomic closure from IE, T3)
     };
 }
 

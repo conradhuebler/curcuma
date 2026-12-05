@@ -157,3 +157,7 @@ default; X = M1 + `react_frag_charge_ensemble` + `react_frag_proton_assign`; XC 
 - Fit and run scripts (`run_sp.py`, `fit_csr.py`, `drv_csr.py`, `fd.py`, `scan.py`, `ttail.py`) lived in the agent's
   scratch directory and are not part of this branch.
 - Human production testing pending.
+
+## Br and I entries (Dec 5, 2026)
+
+The table has Br and I entries from the atomic closure (table T3 of [REV_GFNFF_Q2A_ATOMIC_CLOSURE_2026-12-05.md](REV_GFNFF_Q2A_ATOMIC_CLOSURE_2026-12-05.md)): anion a35 -0.310241, a53 -0.239332, cation c35 -0.067836, c53 -0.115265 Eh per unit charge. Hold-out (n = 14 reactions, 6 group values): reaction error 82.4 -> 40.1 kcal/mol MAD; Br -203 -> -9, I -170 -> -20 (n = 1 each). Checked: Br- single atom, E(on) - E(off) = -0.310241 Eh; `cli_gfnff_17/18/19/20` pass with `CURCUMA` pointing at the build (the tests otherwise fall back to `release/curcuma`). The Br/I scale rests on the in-sample F/Cl fit; CSR stays opt-in.
