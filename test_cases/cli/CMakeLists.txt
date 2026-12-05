@@ -172,6 +172,10 @@ set_tests_properties(cli_gfnff_19_rev_preset_b1s PROPERTIES TIMEOUT 300 LABELS "
 # eeq_phase2_reg (Dec 4, 2026): Phase-2 EEQ short-contact regularisation, switch on/off, FD gate at an H...H pole
 add_cli_test(gfnff 20_eeq_phase2_reg)
 set_tests_properties(cli_gfnff_20_eeq_phase2_reg PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
+# Claude Generated (Dec 5, 2026, RWP-Q Q2b stage 1): rev_vb_diabat valence-bond diabats on Cl-CH3-Cl TS and F-...CH3Cl:
+# off bitwise, A/B symmetric at the TS, physical state lower in the complex, react refused, FD gate of diabat A.
+add_cli_test(gfnff 21_rev_vb_diabat)
+set_tests_properties(cli_gfnff_21_rev_vb_diabat PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

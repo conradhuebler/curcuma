@@ -973,6 +973,12 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         m_cpu_fallback_requested = true;
         m_cpu_fallback_reason = "GFN-FF: eeq_phase2_reg is not implemented on the GPU path, calculation on the CPU";
     }
+    // Claude Generated (Dec 5, 2026, RWP-Q Q2b stage 1): rev_vb_diabat (forced C-Nu / C-X bond membership with a fixed charge
+    // placement) is tested on the CPU only; counted CPU fallback, never an untested device result.
+    if (m_gfnff->vbDiabatActive()) {
+        m_cpu_fallback_requested = true;
+        m_cpu_fallback_reason = "GFN-FF: rev_vb_diabat is not implemented on the GPU path, calculation on the CPU";
+    }
     // Claude Generated (Nov 21, 2026; Nov 29, 2026 GPU parity, docs/REV_GFNFF_GPU.md section 10): three switches act
     // outside the workspace terms. rev_charge_state_ref adds its offset in GFNFF::calculationSingle(), which this wrapper
     // never calls (until Nov 29: counted CPU fallback); coulomb_14_oo_scale scales listed pairs in the Phase-2 EEQ matrix

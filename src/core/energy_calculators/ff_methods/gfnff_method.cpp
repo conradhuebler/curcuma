@@ -784,6 +784,29 @@ GFNFF::GFNFF(const json& parameters)
     loadUserChargeGroups();
     if (!m_user_groups.empty() || m_auto_charge_groups || m_ionpair_groups || m_metal_ion_groups)
         m_cache_topology = false;
+    // rev_vb_diabat (Claude Generated, Dec 5, 2026, RWP-Q Q2b stage 1; fallbacks == PARAM defaults in gfnff.h): a
+    // valence-bond diabat fixes the bond membership of C-Nu / C-X and the charge placement (setupVBDiabat,
+    // applyVBDiabatGroups). Off ('') = nothing below changes.
+    {
+        std::string d = m_parameters.value("rev_vb_diabat", std::string(""));
+        std::transform(d.begin(), d.end(), d.begin(), [](unsigned char c) { return std::toupper(c); });
+        if (d == "A")
+            m_vb_diabat = 1;
+        else if (d == "B")
+            m_vb_diabat = 2;
+        else if (!d.empty())
+            throw std::runtime_error("GFN-FF: rev_vb_diabat must be '', 'A' or 'B', got '" + d + "'");
+        m_vb_atoms_spec = m_parameters.value("rev_vb_atoms", std::string(""));
+        if (m_vb_diabat != 0) {
+            if (m_topology_mode == "react")
+                throw std::runtime_error("GFN-FF: rev_vb_diabat needs a fixed topology (topology_mode constant or auto), not react");
+            // metal_ions is implied by rev_cation_nonbonded on every revgfnff run; it is skipped once the diabat override is
+            // set (calculateTopologyInfo tests !m_frag_override.active), so only an explicit file / auto / ionpairs mode is refused
+            if (!m_user_groups.empty() || m_auto_charge_groups || m_ionpair_groups)
+                throw std::runtime_error("GFN-FF: rev_vb_diabat sets its own charge placement and cannot be combined with charge_groups");
+            m_cache_topology = false;
+        }
+    }
     // Claude Generated (Nov 2026): external atomic charges (charge_source file | method). Nothing is
     // allocated or changed with the default 'eeq'.
     initExternalChargeOptions();
@@ -1055,6 +1078,10 @@ bool GFNFF::InitialiseMolecule()
     ++m_topology_version;
     m_cached_bond_list.reset();
     m_static_topology_valid = false;  // Reset static topology cache for new molecule
+    // rev_vb_diabat (Claude Generated, Dec 5, 2026): resolve the three atoms and fix the C-Nu / C-X bond membership before
+    // any bond perception; the charge placement follows in the topology build (applyVBDiabatGroups).
+    if (m_vb_diabat != 0)
+        setupVBDiabat();
     // Claude Generated (Nov 2026, B3): periodic EEQ matrix for the solver; after the cache reset, so that
     // ewaldGaussianRadiusBohr() reads the element table and not a stale topology.
     configurePeriodicEwald();
@@ -14306,6 +14333,10 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
     // 100 kcal/mol on that structure; the same mechanism drove the AHB21/BH76/G21EA/SIE4x4
     // family. See the rev-gfnff TODO for the physics side of this - the reference is not
     // right either, it is simply self-consistent.
+    // rev_vb_diabat (Claude Generated, Dec 5, 2026): the fragments of the diabat's bond list (C-X or C-Nu forced in
+    // perceiveGeometricBonds) carry fixed integer charges; set once in pass 1, pass 2 keeps the override.
+    if (m_vb_diabat != 0 && !m_frag_override.active)
+        applyVBDiabatGroups(topo_info.nb_full);
     if ((!m_user_groups.empty() || (m_auto_charge_groups && !m_auto_groups_done)) && !m_frag_override.active) {
         // Claude Generated (Oct 2026): -gfnff.charge_groups. Groups inside one connected molecule, or (several
         // fragments) unions of whole fragments; they become the EEQ constraint groups through the same override the
@@ -17924,7 +17955,8 @@ void GFNFF::setupRevSettings()
         m_rev_sqe = (cm == "sqe") && rv.enabled;
         // rev_frag_soft_charge (Claude Generated, Nov 20, 2026): soft fragment constraint of the Phase-2 EEQ. Gated on
         // rev_enabled (plain gfnff bit-identical) and on the eeq charge model; cell and react mode are tested at use.
-        m_frag_soft = m_parameters.value("rev_frag_soft_charge", false) && rv.enabled && !m_rev_sqe;
+        // rev_vb_diabat (Dec 5, 2026): a valence-bond diabat has integer group charges, SOFT is off for that instance
+        m_frag_soft = m_parameters.value("rev_frag_soft_charge", false) && rv.enabled && !m_rev_sqe && m_vb_diabat == 0;
         // eeq_phase2_reg (Claude Generated, Dec 4, 2026; fallbacks == PARAM defaults in gfnff.h). Gated on rev_enabled
         // (plain gfnff bit-identical whatever is passed) and on the eeq charge model (the SQE solve differentiates the
         // plain matrix). The cell test is made at use (eeqPhase2RegActive(), workspace set-up).

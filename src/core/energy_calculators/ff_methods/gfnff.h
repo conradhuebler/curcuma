@@ -363,6 +363,8 @@ PARAM(frag_charge_model, String, "ensemble", "Net charge of a charged multi-frag
 PARAM(frag_charge_s_max, Double, 1.0, "ensemble: end of the contact window in units of the bond threshold r_thr; between 1 and s_max close fragments are blended. 1.0 = no window, placement rule only.", "Fragment charge", {})
 PARAM(frag_charge_window_scope, String, "x2", "frag_charge_model ensemble, only with frag_charge_s_max > 1 (Oct 2026, test_cases/revgfnff/_log/FRAG_CHARGE_WINDOW_SCOPE_STATUS.md): which fragment contacts may open the continuous window. x2 = only an atom pair the rev-gfnff X2- model is calibrated for - net charge -1 and an element pair with a half-order well row (or, with rev_pi_excess_electron, a pi-excess row), the same element/charge test as rev_excess_bond_extend; every other contact keeps the discrete placement rule. all = every contact of a charged multi-fragment system (the behaviour before Oct 2026), which moves e.g. SIE4x4 he2+_1.0 by -233 kcal/mol because the merged corner inherits plain GFN-FF's over-delocalised one-fragment charge state. heavy (Dec 5, 2026, RWP3b) = every pair with neither a hydrogen nor a metal end (the rev_frag_soft_pairs heavy rule).", "Fragment charge", {})
 PARAM(frag_charge_window_bonds, Bool, false, "frag_charge_model ensemble, only with frag_charge_s_max > 1 (Dec 5, 2026, opt-in, AI-generated, machine-tested only; docs/REV_GFNFF_RWP3B_2026-12-05.md): every atom pair inside the contact window is its own blended contact, and each corner fixes the bond membership of those pairs in both q-loop passes (merged = bonded, separated = not bonded, never decided by the charge-shrunk pass-2 radius). Removes the pass-2 bond-list steps inside the window (SN2 step B, the jumps of the merged corner); outside the window nothing changes. false = bit-identical.", "Fragment charge", {})
+PARAM(rev_vb_diabat, String, "", "Valence-bond diabat of an anionic SN2 system Nu- + CH3-X (Dec 5, 2026, RWP-Q Q2b stage 1, opt-in, AI-generated, machine-tested only; docs/REV_GFNFF_Q2B_VB_DIABATS_2026-12-05.md): '' (default) = off, bit-identical. 'A' = the state Nu- ... CH3-X: the pair C-X is always bonded and C-Nu never, in both q-loop passes and whatever the distances, and the whole molecule charge sits on the fragment of Nu (all other fragments 0). 'B' = Nu-CH3 ... X-: C-Nu bonded, C-X not, charge on the fragment of X. Everything else (hybridisation, parameters, Phase-1 charges, rev terms) is perceived as usual for that bond list, so the energy is that of the bond assignment as if the structure belonged to it; also at a TS (both distances long) and in the complexes. The atoms come from rev_vb_atoms. Disables, for this instance, the frag_charge_model ensemble and rev_frag_soft_charge (a diabat has integer group charges); the topology cache is bypassed; error with charge_groups or topology_mode react. Not the reaction surface: the lower of A and B is not the adiabatic energy (no coupling; EVB mixing is stage 2). GPU: counted CPU fallback.", "Reactive", {})
+PARAM(rev_vb_atoms, String, "", "rev_vb_diabat: the three atoms 'c,nu,x' (0-based) - methyl carbon, attaching atom of the nucleophile, attaching atom of the leaving group. '' (default) = from the geometry: the carbon is the only C with exactly three H within 1.25 A, Nu and X are its two nearest non-hydrogen atoms, Nu the one with the lower atom index (the q0_holdout.py convention). Explicit indices are needed when that carbon is not unique (error otherwise).", "Reactive", {})
 PARAM(frag_charge_tau, Double, 1.0, "ensemble: temperature (kcal/mol) of the Boltzmann average over chemically identical charge placements; keeps energy and gradient smooth at degeneracies.", "Fragment charge", {})
 PARAM(frag_charge_sigma, Double, 0.05, "ensemble: width (e) of the weighting by free Phase-1 EEQ charge between different charge carriers that the parity rule leaves tied.", "Fragment charge", {})
 PARAM(frag_charge_atomic_ea, Bool, false, "frag_charge_model ensemble, opt-in (Sep 2026, test_cases/revgfnff/_log/I2_CLF_STATUS.md): for a net charge of -1 whose parity-tied carrier candidates are all SINGLE atoms, weight the chemically different carriers by the experimental atomic electron affinity instead of the free Phase-1 EEQ charge. The asymptote gap E(A-) + E(B) - E(A) - E(B-) is exactly EA(B) - EA(A), while the EEQ free charge measures electronegativity, and the two order F and Cl oppositely: ClF- then dissociates to Cl- + F (the lower state) instead of Cl + F-. Falls back to the free-charge rule when any candidate is polyatomic or its element has no tabulated value.", "Fragment charge", {})
@@ -1167,6 +1169,8 @@ public:
     /// Claude Generated (Dec 4, 2026): eeq_phase2_reg resolved (revgfnff, eeq charge model, no cell). The GPU wrappers
     /// do not apply it and take a counted CPU fallback (docs/REV_GFNFF_EEQ_PHASE2_REG.md).
     bool eeqPhase2RegActive() const { return m_eeq_p2reg.enabled && !m_cell_bohr_ortho.active; }
+    /// Claude Generated (Dec 5, 2026): rev_vb_diabat A or B is set (valence-bond diabat; GPU = counted CPU fallback)
+    bool vbDiabatActive() const { return m_vb_diabat != 0; }
 
     /**
      * @brief Charge placements of the frag_charge_model ensemble for one corner (bounded selection)
@@ -3878,6 +3882,8 @@ private:
     /// fully covered by groups or fully uncovered; each uncovered fragment becomes its own group with charge 0 (solvated systems)
     bool m_user_groups_rest_per_fragment = false;
     void loadUserChargeGroups();      ///< parse the JSON file named by charge_groups (constructor)
+    void setupVBDiabat();   ///< rev_vb_diabat: resolve c/nu/x and fix the bond membership (InitialiseMolecule, Dec 5, 2026)
+    void applyVBDiabatGroups(const std::vector<std::vector<int>>& nb) const; ///< rev_vb_diabat: fragments + charge into m_frag_override
     void applyUserChargeGroups(int nfrag_topological, const std::vector<int>* topo_fraglist = nullptr) const; ///< turn the groups into m_frag_override (Phase 10 of the topology)
     /// Claude Generated (Oct 2026): rest per_fragment: check coverage, add one neutral group per uncovered fragment, check the charge sum; "" = ok
     std::string completeChargeGroupsPerFragment(const std::vector<int>& topo_fraglist, std::vector<int>& fraglist,
@@ -3953,6 +3959,10 @@ private:
     bool m_frag_window_bonds = false;    ///< frag_charge_window_bonds: one contact per window pair, corners fix its bond (Dec 5, 2026)
     /// frag_charge_window_bonds: pairs (i < j) this variant bonds / never bonds in both q-loop passes (set by the master)
     std::set<std::pair<int, int>> m_bond_force_on, m_bond_force_off;
+    /// rev_vb_diabat (Claude Generated, Dec 5, 2026, RWP-Q Q2b stage 1): 0 off, 1 = A (C-X bonded, charge on Nu), 2 = B
+    int m_vb_diabat = 0;
+    std::string m_vb_atoms_spec;          ///< rev_vb_atoms as given ('' = from the geometry)
+    int m_vb_c = -1, m_vb_nu = -1, m_vb_x = -1;   ///< resolved atoms (0-based), set in InitialiseMolecule()
     double m_frag_tau_eh = 1.0 / 627.5094740631;
     double m_frag_sigma = 0.05;          ///< e, width of the free-charge softmax over carrier classes
     bool m_frag_atomic_ea = false;       ///< frag_charge_atomic_ea: single-atom anion carriers ranked by atomic EA (I2_CLF_STATUS.md)

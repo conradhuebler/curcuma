@@ -697,6 +697,25 @@
    "description": "VTF input of cli/cg/01_single_point"
   },
   {
+   "id": "chloride-ch3cl.sn2-ts",
+   "class": "clusters",
+   "file": "clusters/chloride-ch3cl.sn2-ts.xyz",
+   "format": "xyz",
+   "formula": "CH3Cl2",
+   "natoms": 6,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "transition-state",
+   "size_bytes": 531,
+   "sha256": "6887c03090c4237026f37d918908d5e6c584ff81ffda4b1a1886ccc9da4c2277",
+   "provenance": {
+    "kind": "database",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset BH76, structure clch3clts",
+    "description": "Cl- + CH3Cl identity SN2 transition state (D3h)"
+   }
+  },
+  {
    "id": "cl2-anion",
    "class": "clusters",
    "file": "clusters/cl2-anion.xyz",

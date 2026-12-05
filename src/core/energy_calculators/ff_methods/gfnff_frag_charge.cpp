@@ -67,6 +67,7 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 #include <fmt/format.h>
@@ -1694,4 +1695,97 @@ double GFNFF::chargeStateRefHybridOffset()
     if (CurcumaLogger::get_verbosity() >= 2 && o != 0.0)
         CurcumaLogger::info(fmt::format("rev_charge_state_ref: offset {:+.10f} Eh (GPU hybrid, host)", o));
     return o;
+}
+
+// ============================================================================================
+// rev_vb_diabat: valence-bond diabats of an anionic SN2 system (Claude Generated, Dec 5, 2026, RWP-Q Q2b stage 1,
+// docs/REV_GFNFF_Q2B_VB_DIABATS_2026-12-05.md). AI-generated, machine-tested only; human production testing pending.
+//
+// A diabat is the pair (bond membership, charge placement) tied together:
+//   A = Nu- ... H3C-X : C-X always bonded, C-Nu never, the molecule charge on the fragment of Nu
+//   B = Nu-CH3 ... X- : C-Nu always bonded, C-X never, the molecule charge on the fragment of X
+// The bond membership is fixed through the same hook the frag_charge_window_bonds corners use (m_bond_force_on/off in
+// perceiveGeometricBonds, both q-loop passes), the charges through the fragment override the ensemble variants use.
+// Everything else is the ordinary perception of that bond list at this geometry, so H_kk of an EVB treatment
+// (Warshel and Weiss, J. Am. Chem. Soc. 102 (1980) 6218) is the force-field energy of one bonding pattern.
+// ============================================================================================
+
+void GFNFF::setupVBDiabat()
+{
+    const int n = m_atomcount;
+    if (m_has_pbc)
+        throw std::runtime_error("GFN-FF: rev_vb_diabat is not available with a periodic cell");
+    int c = -1, nu = -1, x = -1;
+    if (!m_vb_atoms_spec.empty()) {
+        std::string spec = m_vb_atoms_spec;
+        std::replace(spec.begin(), spec.end(), ',', ' ');
+        std::istringstream in(spec);
+        if (!(in >> c >> nu >> x))
+            throw std::runtime_error("GFN-FF: rev_vb_atoms must be 'c,nu,x' (three 0-based atom indices), got '" + m_vb_atoms_spec + "'");
+    } else {
+        // the methyl carbon: the only C with exactly three H within 1.25 A (scripts/q0_holdout.py ts_groups)
+        std::vector<int> cands;
+        for (int i = 0; i < n; ++i) {
+            if (m_atoms[i] != 6)
+                continue;
+            int nh = 0;
+            for (int j = 0; j < n; ++j)
+                if (m_atoms[j] == 1 && (m_geometry.row(i) - m_geometry.row(j)).norm() < 1.25)
+                    ++nh;
+            if (nh == 3)
+                cands.push_back(i);
+        }
+        if (cands.size() != 1)
+            throw std::runtime_error(fmt::format("GFN-FF: rev_vb_diabat found {} carbons with three H within 1.25 A (needs exactly one); give -gfnff.rev_vb_atoms c,nu,x", cands.size()));
+        c = cands[0];
+        // Nu and X: the two nearest non-hydrogen atoms of that carbon, Nu the one with the lower index
+        std::vector<std::pair<double, int>> heavy;
+        for (int j = 0; j < n; ++j)
+            if (j != c && m_atoms[j] != 1)
+                heavy.emplace_back((m_geometry.row(c) - m_geometry.row(j)).norm(), j);
+        if (heavy.size() < 2)
+            throw std::runtime_error("GFN-FF: rev_vb_diabat needs two non-hydrogen partners of the methyl carbon");
+        std::sort(heavy.begin(), heavy.end());
+        nu = std::min(heavy[0].second, heavy[1].second);
+        x = std::max(heavy[0].second, heavy[1].second);
+    }
+    if (c < 0 || nu < 0 || x < 0 || c >= n || nu >= n || x >= n || c == nu || c == x || nu == x)
+        throw std::runtime_error(fmt::format("GFN-FF: rev_vb_atoms {} {} {} out of range or not distinct ({} atoms)", c, nu, x, n));
+    m_vb_c = c;
+    m_vb_nu = nu;
+    m_vb_x = x;
+    const int bonded = (m_vb_diabat == 1) ? x : nu;
+    const int open = (m_vb_diabat == 1) ? nu : x;
+    m_bond_force_on = { std::make_pair(std::min(c, bonded), std::max(c, bonded)) };
+    m_bond_force_off = { std::make_pair(std::min(c, open), std::max(c, open)) };
+    // a re-initialised instance derives its placement again from the new topology
+    m_frag_override = FragOverride();
+    if (CurcumaLogger::get_verbosity() >= 1)
+        CurcumaLogger::result(fmt::format("rev_vb_diabat {}: methyl C {}, bonded partner {} (Z {}), charged partner {} (Z {}), charge {}",
+            m_vb_diabat == 1 ? "A" : "B", c, bonded, m_atoms[bonded], open, m_atoms[open], m_charge));
+}
+
+void GFNFF::applyVBDiabatGroups(const std::vector<std::vector<int>>& nb) const
+{
+    const auto fr = detectMolecularFragments(nb);
+    const int open = (m_vb_diabat == 1) ? m_vb_nu : m_vb_x;
+    const int bonded = (m_vb_diabat == 1) ? m_vb_x : m_vb_nu;
+    const auto& fl = fr.second;
+    if (static_cast<int>(fl.size()) != m_atomcount || open < 0 || m_vb_c < 0)
+        throw std::runtime_error("GFN-FF: rev_vb_diabat: atoms not resolved before the topology build");
+    // The charged partner must not be connected to the methyl carbon through any other perceived bond (e.g. a ring or a
+    // Nu...H contact); then the diabat is not defined by the two forced pairs alone.
+    if (fl[open] == fl[m_vb_c] || fl[bonded] != fl[m_vb_c])
+        throw std::runtime_error(fmt::format("GFN-FF: rev_vb_diabat {}: the charged partner {} is still connected to the methyl carbon {} "
+                                             "(or the bonded partner {} is not); the diabat is undefined for this bond list",
+            m_vb_diabat == 1 ? "A" : "B", open, m_vb_c, bonded));
+    std::vector<double> qfrag(fr.first, 0.0);
+    qfrag[fl[open] - 1] = static_cast<double>(m_charge);
+    m_frag_override.active = true;
+    m_frag_override.fraglist = fl;
+    m_frag_override.nfrag = fr.first;
+    m_frag_override.qfrag = qfrag;
+    m_frag_is_variant = true;   // no ensemble blending on top of the diabat
+    if (CurcumaLogger::get_verbosity() >= 2)
+        CurcumaLogger::info(fmt::format("rev_vb_diabat: {} fragments, charge {} on fragment {} (atom {})", fr.first, m_charge, fl[open], open));
 }
