@@ -284,3 +284,99 @@ the one physically motivated diagonal repair (no parameter; h spread 39-95 -> 39
 complexes 6.40 -> 5.45). Next decision for the operator: either a diagonal whose minimum lies on the symmetric stretch
 (needs a term beyond R2/CN, e.g. a three-centre/four-electron repulsion of Nu against the C-X bond pair) or accepting EVB
 only as a TS-energy correction without complexes. K3/K4 forward errors need the separated-species energies, not the EVB.
+
+## Stage 2c: a diagonal term for the symmetric-stretch minimum (Dec 6, 2026)
+
+🤖 AI-generated, ⚙️ machine-run, human review pending. Line chosen by the operator (the orchestrator had recommended the
+separated-species energies). **No source change remains**: the selected candidate is an existing PARAM value; the one new
+switch that was built (C1) failed on the training scans and was reverted (patch kept untracked:
+`test_cases/revgfnff_q2b_evb/stage2c_c1_rep_membership.patch`); release_m binary after the revert = before (md5 4f685d2d).
+Script `test_cases/revgfnff_q2b_evb/q2b_evb_2c.py` (untracked; cache `rows_2c.json`, test output `stage2c_test.out`, FD
+`stage2c_fd.out`). Base = the selected stage-2b model (R0 + R2 + R3 + R6, coupling 'onesided', beta refit on the scans).
+
+### Diagnosis (training data only: the 4 symmetric r2SCAN-3c scans, 25 frames each)
+
+- Shape needed vs shape present (base, diabat A, kcal/mol): E_A from frame 0 to the r2SCAN minimum F -3.5, Cl -20.3, Br -23.6,
+  I -19.4 (r2SCAN -18.8, -28.9, -16.6, -13.9); from that minimum to frame 24 F -13.8, Cl -4.0, Br -2.5, I -5.8 (r2SCAN +15.1,
+  +5.5, +7.1, +6.2). With the onesided g (flat inside s0) the EVB minimum sits where E_A has zero slope: E_A needs an outer
+  rise for all four, a steeper inner wall for F and Cl, a softer one for Br and I.
+- Term decomposition of E_A along the F/Cl/I scans (R0+R2+R3+R6, frame 0 to 24): R2 -43/-26/-22, bond +38/+22/+19,
+  OverCoord -8.5/-19/-20 (flat beyond the TS), Angle -7/-8/-2, and the **non-bonded repulsion rises** to +22.7 (F, frame 13),
+  +9.3 (Cl, 14), +7.2 (I, 15) before it decays: the rev repulsion blend (`revBlendNB`, 0.5 at 1.3x the covalent sum) gives the
+  forced-off pair C...Nu the weaker bonded parameters at short distance. This hump makes the local E_A minimum of F at frame 5.
+
+### Candidate list (fixed before any test evaluation; the order of events is stated)
+
+| id | term | parameters |
+|---|---|---|
+| C1 | `rev_vb_rep_membership`: the repulsion of the forced-off pair (C, charged partner) always non-bonded, of the forced bond always bonded (the diabat's bond membership extends to the repulsion parameter set; Pauli wall of a pair that is never bonded) | none |
+| C2 | C1 with the R2 Born-Mayer wall removed (D_Z = 0; the model's own non-bonded wall replaces the added one) | none |
+| C3 | R2 decay length rho as the one global parameter, fitted on the scan shape (grid 0.10-0.60 A), without C1 | rho (global) |
+
+Order: C1 was formulated from the decomposition, implemented as an opt-in switch and run on the training scans; C2 was added
+after C1's scan result (the C1 wall is ~100 kcal/mol, see below), C3 after C2's; the list was then closed and only then the test
+data were evaluated, once per candidate. Every candidate's coupling beta is refit on the scans (stage-2b procedure), so each
+model has two scan-fitted globals (beta, and rho for C3). A term with element-dependent curvature (needed by the opposite
+signs above) was not found among parameter-free terms; none was added.
+
+### Training (scan shape, 100 frames; h from the 9 symmetric TS, kcal/mol)
+
+| model | beta | shape rms | per scan F/Cl/Br/I | EVB argmin - r2SCAN F/Cl/Br/I | max step | h F, Cl, Br, I, O, S, C, N, P |
+|---|---|---|---|---|---|---|
+| base (2b) | 1.76 | 4.03 | 6.0/2.3/3.2/3.7 | -5/+4/+2/+5 | 3.6 | 69.6, 41.8, 43.7, 40.1, 50.7, 38.8, 54.4, 6.0, 17.7 |
+| C1 | 12.0 (grid edge) | 18.05 | 24.1/15.1/16.0/15.5 | +2/+1/+2/+3 | 15.1 | 93.7, 46.9, 54.9, 51.6, 54.8, 42.1, 56.3, 6.4, 17.9 |
+| C2 | 12.0 (grid edge) | 11.82 | 16.5/8.8/10.1/10.4 | +2/+1/+2/+3 | 11.4 | 68.7, 36.1, 41.4, 40.6, 36.3, 31.3, 37.5, 0.0, 10.2 |
+| **C3, rho 0.30 (selected)** | 1.66 | **3.97** | 6.1/2.4/2.9/3.4 | -5/+4/+1/+5 | 3.8 | 65.1, 39.5, 40.9, 37.8, 46.8, 36.3, 49.8, 2.6, 15.7 |
+
+- C3 grid (shape rms): rho 0.10 7.00, 0.15 5.28, 0.20 4.34, 0.25 4.01, **0.30 3.97**, 0.345 4.03, 0.40 4.14, 0.50 4.33, 0.60 4.50:
+  flat around the stage-1b value; a smaller rho moves the F/Cl minimum further inward (rho 0.10: -6/-7/-2/-3), i.e. rho shifts
+  all four the same way and cannot meet +-2 on F and I together.
+- C1: the pure non-bonded C...F repulsion falls by 81 kcal/mol from frame 0 to the TS and by 122 to frame 24 (C...Cl, I
+  similar in kind): the GFN-FF non-bonded repulsion at 1.6-2.2 A is the wall the rev blend was built to avoid. With it the
+  scans need beta at the grid edge (12) and are 3-4 times too steep.
+- Repair target for h (all nine <= 30): **not met** by any candidate (C3 F 65.1, N 2.6; C2 N 0.0).
+
+### Test (evaluated once per candidate; n as in stage 2b)
+
+| quantity | base (2b) | C1 | C2 | **C3** | criterion |
+|---|---|---|---|---|---|
+| K2 argmin within +-2 on all 4 scans | no (F, Cl, I) | no (shape) | no (shape) | **no (F -5, Cl +4, I +5)** | not met |
+| K2 max step / shape rms per scan | 3.6 / <= 6.0 | 15.1 / <= 24.1 | 11.4 / <= 16.5 | **3.8 / <= 6.1** | <= 5 / <= 10 |
+| K1 complex binding MAD (n = 33) | 10.49 | 3.84 | 3.31 | **9.69** (mean -9.4; physical diabat 4.85) | <= 6.0 |
+| K3 I / fwd / rev MAD (n = 18) | 7.70 / 23.1 / 18.0 | 9.77 / 24.0 / 17.4 | 8.51 / 23.0 / 17.5 | **7.47 / 22.9 / 17.9** | I <= 15, fwd <= 20 |
+| K4 LOEO pooled I / fwd (n = 47) | 8.51 / 21.4 | 14.45 / 24.6 | 11.87 / 22.7 | **8.11 / 21.2** | I <= 15, fwd <= 20 |
+| K4 asymmetric only (n = 38) | 7.05 / 23.0 | 13.40 / 26.0 | 10.98 / 24.4 | 6.66 / 22.9 | information |
+| NH2/F (n = 1) I | +4.8 | +28.3 | +29.0 | +6.9 | information |
+
+- C3 LOEO per element (I MAD, n): F 9.7 (8), Cl 5.8 (7), Br 4.4 (5), I 3.5 (5), O 6.8 (7), S 4.2 (5), C 8.8 (7), N 34.1 (2), P 24.2 (1).
+- C1/C2 meet K1 only through beta = 12 (the coupling is gone at the complexes); that beta is what the scans demand once the
+  diagonal is too steep, not a property of the term. Diagnostic, not a selection (the rule selects by scan shape).
+- K5 for the selected C3 (no code): FD of the full surface, h 1e-4 A, n = 18 components each: F_Cl TS 1.1e-8, Cl_Cl
+  complex g 0.98 7.2e-9 and g 0.0026 6.8e-9, Cl_Cl stretched to x = +0.002 1.4e-8, Cl_Cl r2SCAN TS 1.9e-6 (the known C1 seam
+  of the onesided g, proportional to h, stage 2b). Switch-off bitwise: no source change (binary md5 identical). ctest
+  `cli_gfnff_22_rev_vb_evb` extended (rho reaches the EVB diabats, FD gate with rho 0.3 at the complex).
+
+### Limits
+
+Same as stage 2b (gas phase, methyl SN2, single points, h from n = 1 symmetric TS per element). The candidate set grew twice
+after training results (C1 -> C2 -> C3), never after test results. C1/C2 are parameter-free only for the term; the coupling
+beta hit the grid edge. The decomposition covers F, Cl, I (Br not decomposed). C1 alters only the two diabat pairs; a
+scaled C...Nu wall (between the blend and the full non-bonded wall) would need a parameter and was not tried.
+
+### Counter-questions
+
+- Does the selected model differ from the base? Barely: shape rms 3.97 vs 4.03, K3 I 7.47 vs 7.70, K1 9.69 vs 10.49
+  (n = 33); the scan argmins are the same within one frame. C3 is a re-confirmation of rho, not a new diagonal.
+- Is K2 unreachable with a diagonal at all? Not shown; shown is that no tested global or parameter-free change moves F/Cl
+  and Br/I in opposite directions. Refuted by a diagonal term with an element-specific inner-wall curvature from model
+  quantities that puts all four argmins within +-2.
+- Are the C1/C2 K1 passes a lead? Only together with a steep coupling decay; stage 2b got K1 5.2 in sample from beta 3 alone.
+  The complexes follow beta, not the diagonal.
+
+### Recommendation
+
+Stop this line (diagonal for K2) with the current model components. Cause: the shape correction the scans need has opposite
+signs for F/Cl (steeper inner wall) and Br/I (softer), the only global knob (rho) moves all four the same way, and the
+parameter-free membership fix exposes a non-bonded wall 4-5 times too steep. h is not repaired (F 65, N 2.6). The forward
+errors (K3/K4 fwd 21-23) still sit on the separated-species floor of stage 2b (18.8 at I = 0), which is the orchestrator's
+recommended lever.

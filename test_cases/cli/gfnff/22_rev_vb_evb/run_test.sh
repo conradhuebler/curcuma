@@ -17,6 +17,8 @@
 #   8. rev_vb_evb_coupling onesided: g = 1 at the TS (inside the crossing distance), g = exp(-b max(0, x)^2) at the complex
 #   9. rev_vb_cn_exclude: lowers both TS diabats, selects the stage-2b h table (sqrt(h_Cl h_Cl) = 41.83 kcal/mol)
 #  10. FD gates: R6 + onesided EVB at TS and complex, R5 diabat A (fade centre 1.4, width -10, active at the TS)
+# Stage 2c (Claude Generated, Dec 6, 2026, section Stage 2c): selected candidate C3 (R2 rho 0.30, existing PARAM, no new code):
+#  11. rev_vb_contact_rep_rho is passed from the EVB master to its diabats; FD gate of R6 + onesided + rho 0.3 at the complex
 
 set -e
 
@@ -149,6 +151,19 @@ for name, xyz, extra in (("TS, R6 + onesided EVB", TS, CNX), ("complex, R6 + one
     G = sp(xyz, extra)[1]
     dev = fd(xyz, extra, G)
     check(f"FD gate {name} (max |g - g_fd| < 1e-5 Eh/A)", dev < 1e-5, f"{dev:.2e} Eh/A")
+# ---- stage 2c (Dec 6, 2026): selected candidate C3 = rev_vb_contact_rep_rho 0.30 on the 2b model, no new code ----
+RHO = ["-gfnff.rev_vb_contact_rep_rho", "0.3"]
+o = sp(TS, EVB + RHO, False, verb="2"); L = LINE.findall(o[2])
+eA3 = sp(TS, ["-gfnff.rev_vb_diabat", "A"] + ALL + RHO, False)[0]
+if L and eA3 is not None:
+    eA = float(L[-1][0])
+    check("rev_vb_contact_rep_rho reaches the EVB diabats (E_A == standalone diabat A with rho 0.3, 1e-9 Eh)", abs(eA - eA3) < 1e-9,
+          f"{(eA - eA3):+.1e} Eh; E_A(rho 0.3) - E_A(0.345) {(eA - float(LINE.findall(R['ts_evb'][2])[-1][0])) * K:+.3f} kcal/mol")
+else:
+    check("rho 0.3 EVB line and standalone diabat", False, "")
+G = sp(CP, CNX + RHO)[1]
+dev = fd(CP, CNX + RHO, G)
+check("FD gate complex, R6 + onesided EVB + rho 0.3 (max |g - g_fd| < 1e-5 Eh/A)", dev < 1e-5, f"{dev:.2e} Eh/A")
 sys.exit(1 if fails else 0)
 PYEOF
     local rc=$?
