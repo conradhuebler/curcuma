@@ -80,10 +80,14 @@ jobs:
         run: |
           set -eu
           if [ "${GITHUB_REF}" = "refs/heads/master" ]; then
-            # One numbered prerelease per master run, as before.
-            echo "tag=0.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-            echo "name=Curcuma 0.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-            echo "version=0.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+            # One numbered prerelease per master run. Since 0.1.0 the number is not GitHub's run number (it also counts the
+            # runs of the feature and fix branches and cannot be reset) but the count of the release tags 0.1.<n> on the
+            # remote: 0.1.0 is set by hand, the first master run after it publishes 0.1.1, then 0.1.2, ...
+            n="$(git ls-remote --tags origin 'refs/tags/0.1.*' | grep -c 'refs/tags/0\.1\.[0-9]*$' || true)"
+            while git ls-remote --exit-code --tags origin "refs/tags/0.1.${n}" >/dev/null 2>&1; do n=$((n + 1)); done
+            echo "tag=0.1.${n}" >> "$GITHUB_OUTPUT"
+            echo "name=Curcuma 0.1.${n}" >> "$GITHUB_OUTPUT"
+            echo "version=0.1.${n}" >> "$GITHUB_OUTPUT"
             echo "move_tag=false" >> "$GITHUB_OUTPUT"
           else
             # One prerelease per branch, its tag following the branch head.
