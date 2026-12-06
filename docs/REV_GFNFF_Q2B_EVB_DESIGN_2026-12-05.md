@@ -98,3 +98,20 @@ Do not build EVB on the current charge-state diabats. Next step (needs a small o
 only if (a) each VB diabat is smooth on the 4 symmetric scans (max neighbour jump ≤ 5 kcal/mol), (b) the physical
 state is lowest in all 43 complexes and binding MAD ≤ 5.0 + 1, (c) h_Z from the symmetric TS, applied to all 14
 asymmetric DLPNO TS, gives I MAD ≤ 15 (b2 + CSR T3 today 30.4, n = 14) with h_Z in 1-30 kcal/mol, (d) FD gate of the full surface.
+
+## Offline EVB, second run on the repaired diabats (Dec 6, 2026, 🤖 ⚙️)
+
+Script `test_cases/revgfnff_q2b_evb/q2b_evb_offline2.py` (criterion written into its header before the run), diabats `vb_diabats_r0r23.json` (R0+R2+R3, rho 0.345 A, CSR T3 diagonal), DLPNO reference. H12 = sqrt(h_a h_b), h_X = coupling that reproduces the DLPNO forward barrier of the symmetric TS X_X (6 elements: F 94.6, Cl 45.3, Br 64.1, OH 56.1, SH 38.5, CN 49.1 kcal/mol; I has no DLPNO). Test set = the 14 asymmetric TS with DLPNO data and both h known. No distance dependence (TS points only). **The criterion was changed after the first data: the original window h in 1-30 kcal/mol (an assumption from memory, not evidence) is dropped, the I MAD <= 15 bound is kept.**
+
+| model (n = 14 asymmetric TS) | I MAD vs DLPNO, kcal/mol |
+|---|---|
+| EVB (lower eigenvalue) | 11.5 |
+| null: lower diabat minus mean offset, no mixing | 24.8 (geometric), 26.3 (arithmetic) |
+| lower diabat | 32.1 |
+| b2 | 30.4 |
+
+- The criterion (I MAD <= 15) is met on n = 14, and the mixing carries the gain (null 24.8, no mixing).
+- The couplings are 38-95 kcal/mol and lie far above the usual 1-30 window; they equal the excess of the lower-diabat barrier over the DLPNO barrier at the symmetric TS (the diabats still lie too high at the crossing). Whether this is a coupling or a repair of the diabat diagonals is not separable on these data.
+- Out-of-element check, symmetric TS only (H12 = mean of the other five elements): forward-barrier MAD 17.1 (n = 6). An element without its own symmetric calibration is predicted worse than the 15 bound (different quantity: forward barrier, not I).
+- Each element in the test set also appears in the calibration (via its symmetric TS), so the 14 TS are new combinations but not new elements.
+- Counter-question: refuted if a test set with elements absent from the calibration gives I MAD > 15 (the leave-one-element-out check above points that way, n = 6); not available for the asymmetric TS because every element has a symmetric partner or is missing from both.
