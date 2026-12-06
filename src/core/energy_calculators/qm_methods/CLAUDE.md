@@ -23,6 +23,8 @@ Quantum-mechanical and semi-empirical method implementations and the `Computatio
 
 Methods are created by `MethodFactory` (`../method_factory.cpp`, table-driven, see `../CLAUDE.md`); `gfn1`/`gfn2` map to `NativeXtbMethod`, `xtb-*`/`tblite-*`/`ipea1`/`ugfn*` to the external providers. Which parameters each method reads: `../method_catalog.cpp` (`curcuma -help <method>`, [docs/METHODS_OVERVIEW.md](../../../../docs/METHODS_OVERVIEW.md)).
 
+- Wavefunction / SCF state file (`xtb_wavefunction_io.cpp`, format `src/core/wavefunction_file.h`; `wf_save`, `wf_restart`): dense SCF on CPU and CUDA (`GpuScfBackend::supportsScfState`), ROCm is refused; AI-generated, machine-tested: [docs/WAVEFUNCTION_IO.md](../../../../docs/WAVEFUNCTION_IO.md).
+
 ## Status per method (what was compared with what)
 | Method | Compared with | Result |
 |---|---|---|

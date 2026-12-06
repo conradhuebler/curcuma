@@ -94,10 +94,13 @@
 //      (XTB and D4Evaluator members); a plugin of either 29 or of 30 does not match this core.
 // 33 = Dec 5 2026, merge of origin/devel/methods (XTB/D4Evaluator fast_cpu members, ROCm periodicStageOnDevice) with the
 //      native QM RI-JK / periodic entry points of 30-32 above.
+// 34 = Dec 5 2026, merge of the SCF state file (branch feature/wavefunction-restart, there numbered 32 and 33
+//      for different layouts than devel/methods): XTB m_wf_* members, GpuScfBackend::supportsScfState,
+//      residentGetState, residentSetMixer.
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 33
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 34
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

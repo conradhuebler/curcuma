@@ -11666,6 +11666,63 @@ bool XtbGpuContext::residentScfStep(bool fp32, double* dq_out, double* e_band,
 
 double XtbGpuContext::lastDqSumSq() const { return m_impl ? m_impl->last_dq_sumsq : -1.0; }
 
+bool XtbGpuContext::broydenGetState(int& iter, std::vector<double>& x_last, std::vector<double>& f_last,
+                                    std::vector<double>& df, std::vector<double>& u)
+{
+    if (!ok() || m_impl->broyden_N <= 0) return false;
+    cudaStream_t stream = m_impl->stream;
+    const int N = m_impl->broyden_N, maxh = m_impl->broyden_maxhist, push = m_impl->broyden_push;
+    const int M = (push < maxh) ? push : maxh;
+    const int first = (push > maxh) ? push % maxh : 0;   // oldest slot of the ring
+    iter = m_impl->broyden_iter;
+    x_last.assign(N, 0.0); f_last.assign(N, 0.0);
+    df.assign(static_cast<size_t>(M) * N, 0.0); u.assign(static_cast<size_t>(M) * N, 0.0);
+    if (iter > 0) {
+        m_impl->dBroyVinLast.download(x_last.data(), N, stream);
+        m_impl->dBroyFLast.download(f_last.data(), N, stream);
+    }
+    const size_t bytes = sizeof(double) * static_cast<size_t>(N);
+    for (int k = 0; k < M; ++k) {
+        const size_t slot = static_cast<size_t>((first + k) % maxh) * N;
+        if (cudaMemcpyAsync(df.data() + static_cast<size_t>(k) * N, m_impl->dBroyDFmat.ptr + slot, bytes,
+                            cudaMemcpyDeviceToHost, stream) != cudaSuccess
+            || cudaMemcpyAsync(u.data() + static_cast<size_t>(k) * N, m_impl->dBroyUmat.ptr + slot, bytes,
+                               cudaMemcpyDeviceToHost, stream) != cudaSuccess)
+            return false;
+    }
+    return cudaStreamSynchronize(stream) == cudaSuccess;
+}
+
+bool XtbGpuContext::broydenSetState(int iter, int N, int M, const double* x_last, const double* f_last,
+                                    const double* df, const double* u)
+{
+    if (!ok() || N != m_impl->broyden_N || M < 0 || M > m_impl->broyden_maxhist || iter < 1) return false;
+    cudaStream_t stream = m_impl->stream;
+    m_impl->dBroyVinLast.upload(x_last, N, stream);
+    m_impl->dBroyFLast.upload(f_last, N, stream);
+    const size_t bytes = sizeof(double) * static_cast<size_t>(M) * N;
+    if (M > 0
+        && (cudaMemcpyAsync(m_impl->dBroyDFmat.ptr, df, bytes, cudaMemcpyHostToDevice, stream) != cudaSuccess
+            || cudaMemcpyAsync(m_impl->dBroyUmat.ptr, u, bytes, cudaMemcpyHostToDevice, stream) != cudaSuccess))
+        return false;
+    m_impl->broyden_iter = iter;
+    m_impl->broyden_push = M;
+    m_impl->broyden_step = iter;
+    return cudaStreamSynchronize(stream) == cudaSuccess;
+}
+
+bool XtbGpuContext::residentLoopInput(double* q_sh, double* q_at, double* dp_at, double* qp_at)
+{
+    if (!ok() || m_impl->loop_nao <= 0 || !q_sh || !q_at) return false;
+    cudaStream_t stream = m_impl->stream;
+    const int nsh = m_impl->loop_nsh, nat = m_impl->loop_nat;
+    m_impl->dPotQsh.download(q_sh, nsh, stream);
+    m_impl->dQat.download(q_at, nat, stream);
+    if (dp_at && !m_impl->loop_gfn1) m_impl->dInDpAt.download(dp_at, 3 * nat, stream);
+    if (qp_at && !m_impl->loop_gfn1) m_impl->dInQpAt.download(qp_at, 6 * nat, stream);
+    return cudaStreamSynchronize(stream) == cudaSuccess;
+}
+
 bool XtbGpuContext::residentLoopCharges(double* q_sh, double* q_at, double* dp_at,
                                         double* qp_at, double* eps)
 {

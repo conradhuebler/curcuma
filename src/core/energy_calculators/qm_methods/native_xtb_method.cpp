@@ -267,6 +267,14 @@ bool NativeXtbMethod::setMolecule(const Mol& mol)
             m_error_message = "solvent_model cpcmx is not available with -large_system_mode " + mode_str;
             return false;
         }
+        // Wavefunction I/O (Claude Generated): the large-system drivers have one SCF per fragment.
+        if (mode != curcuma::xtb::LargeSystemMode::None
+            && (!scopedString("wf_save", "").empty() || !scopedString("wf_restart", "").empty())) {
+            m_has_error = true;
+            m_error_message = "wf_save / wf_restart is not available with -large_system_mode " + mode_str;
+            CurcumaLogger::error(m_error_message);
+            return false;
+        }
         // spin_polarization is CPU/dense-SCF only (Claude Generated, Nov 2026): the large-system drivers
         // run one SCF per fragment with spin 0 and would drop it silently.
         if (mode != curcuma::xtb::LargeSystemMode::None && mol.m_spin > 0.0 && spinPolarizationRequested()) {
