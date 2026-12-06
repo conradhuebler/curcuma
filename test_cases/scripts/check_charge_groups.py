@@ -424,21 +424,29 @@ t_sum = rejected({"rest": "per_fragment", "groups": sg["groups"][:4]}, "a wrong 
 check("sum to the molecule charge" in t_sum, "wrong sum: message names the rule")
 rejected({"rest": "per_fragment", "groups": sg["groups"] + [{"atoms": [i_cl[0]], "charge": 0.0}]}, "an atom in two groups")
 rejected({"rest": "every_atom", "groups": sg["groups"]}, "an unknown value of rest")
-# (v) permutation of the atom order: same group sums, energy change as without groups (Known Issue #34)
+# (v) permutation of the atom order: same group sums, and no energy change of their own (Known Issue #34)
 perm_s = np.random.RandomState(9).permutation(n_i)   # new atom k is old atom perm_s[k]
 inv_s = np.argsort(perm_s)
 write_mol("solv_perm.xyz", [el_i[p] for p in perm_s], X_i[perm_s])
 json.dump({"rest": "per_fragment", "groups": [{"atoms": sorted(int(inv_s[a]) for a in g_["atoms"]), "charge": g_["charge"]} for g_ in sg["groups"]]},
           open("solv_perm.groups.json", "w"))
 e_sp, _ = sp("solv_perm.xyz", "solv_perm.groups.json", "q_sp.txt", charge=0)
-e_sp0, _ = sp("solv_perm.xyz", None, None, charge=0)
 q_sp = np.loadtxt("q_sp.txt")[inv_s]   # back to the original numbering
 sums_p = [q_sp[g_["atoms"]].sum() for g_ in sg["groups"]] + [q_sp[i:i + 3].sum() for i in range(n, n_i) if el_i[i] == "O"]
 sums_o = [q_s[g_["atoms"]].sum() for g_ in sg["groups"]] + wat_sums
 check(max(abs(a - b) for a, b in zip(sums_p, sums_o)) < 1e-6,
       "rest per_fragment, permuted atom order: group and water sums equal (max diff %.1e e)" % max(abs(a - b) for a, b in zip(sums_p, sums_o)))
-check(abs((e_sp - e_s) - (e_sp0 - e_s0)) < 1e-5,
-      "rest per_fragment, permuted: dE %.2e Eh with groups, %.2e Eh without (#34), max |dq| %.1e e" % (e_sp - e_s, e_sp0 - e_s0, np.abs(q_sp - q_s).max()))
+# Claude Generated (Dec 2026): GFN-FF itself depends on the atom order through the nitrogen dgam (reference behaviour,
+# Known Issue #34), by 2e-5 to 3e-5 Eh here and differently with and without groups, so comparing the two changes
+# failed on some builds (the structure built above is build dependent). With -gfnff.dgam_pi_membership true that part
+# is order independent and the energy itself has to be (measured: 3e-9 Eh with groups, 3e-10 Eh without).
+order_free = ("-gfnff.dgam_pi_membership", "true")
+dE_grp = (sp("solv_perm.xyz", "solv_perm.groups.json", charge=0, extra=order_free)[0]
+          - sp("solv_ion.xyz", "solv.groups.json", charge=0, extra=order_free)[0])
+dE_free = (sp("solv_perm.xyz", None, charge=0, extra=order_free)[0]
+           - sp("solv_ion.xyz", None, charge=0, extra=order_free)[0])
+check(abs(dE_grp) < 1e-7 and abs(dE_free) < 1e-7,
+      "rest per_fragment, permuted, order-independent dgam: dE %.2e Eh with groups, %.2e Eh without (#34)" % (dE_grp, dE_free))
 # (vi) "rest": "single" is the default: the same file with the key spelled out gives the identical energy (one-fragment chain)
 json.dump({"rest": "single", "groups": groups}, open("single.json", "w"))
 e_single, _ = sp("base.xyz", "single.json")
