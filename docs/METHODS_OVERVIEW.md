@@ -31,7 +31,7 @@ and machine-tested; none is TESTED or APPROVED by the operator.
 | `d3`, `d4` | s-dftd3, cpp-d4 | analytic | no | | `-dftd3.*`, `-dftd4.*` |
 | `orca`, `orca-hf-3c`, `b97-3c`, `r2scan-3c`, `pbeh-3c` | ORCA process | ORCA EnGrad | no | | `-orca.*` |
 
-QM restrictions: closed shell, elements H-Ne (shipped basis files). External providers exist only in builds with
+QM restrictions: `hf`, `hf-3c`, `lda`, `pbe`, `b3lyp` also run open shell (`-spin > 0`, UHF/UKS); `tpss`, `scan`, the double hybrids and the correlated methods (`mp2`, `ri-mp2`, `lmp2`, `ccsd`) are closed shell only; elements H-Rn (built-in def2 basis sets, def2-ECP for Rb-Rn). External providers exist only in builds with
 `USE_TBLITE`, `USE_XTB`, `USE_ULYSSES`, `USE_GFNFF`, `USE_D3`, `USE_D4` or an ORCA binary (`curcuma -methods`).
 
 ## Shared SCF knobs (knob x method)
