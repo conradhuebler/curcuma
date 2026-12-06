@@ -1,0 +1,33 @@
+{
+  "upload_type": "software",
+  "title": "Curcuma: an open source toolkit for molecular modelling",
+  "version": "0.1.0",
+  "description": "<p>Curcuma is an open source toolkit for molecular modelling: energies, gradients, geometry optimisation, molecular dynamics, conformer search and structure analysis with native implementations of GFN-FF, GFN1-xTB, GFN2-xTB, PM3/AM1/MNDO and UFF; native ab-initio methods (Hartree-Fock, Kohn-Sham DFT, MP2, CCSD) are work in progress.</p><p>A large part of the code, including every native quantum-chemical and force-field method, was written with AI assistance (Claude, Anthropic) under the direction of the author and checked by automated tests and by comparison with reference programs (tblite, xtb 6.7.1, pprcht/gfnff, ORCA, PySCF); none of it has been approved by a human for production use. See the README and docs/ of the repository for the status of each method.</p>",
+  "creators": [
+    {
+      "name": "Hübler, Conrad",
+      "affiliation": "TU Bergakademie Freiberg",
+      "orcid": "0000-0003-4682-9909"
+    }
+  ],
+  "license": "gpl-3.0-or-later",
+  "keywords": [
+    "computational chemistry",
+    "molecular modelling",
+    "GFN2-xTB",
+    "GFN1-xTB",
+    "GFN-FF",
+    "force field",
+    "molecular dynamics",
+    "conformer search",
+    "GPU"
+  ],
+  "access_right": "open",
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/conradhuebler/curcuma",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ]
+}

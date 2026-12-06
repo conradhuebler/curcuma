@@ -36,4 +36,4 @@ to which tolerance, is documented per feature: [NATIVE_QM_IMPLEMENTATION.md](NAT
 ## Open before this counts as more than an intermediate state
 
 - External validation by a human (larger test sets, other machines).
-- License file in the repository (the source headers name GPL-3-or-later).
+- License: `LICENSE` (GPL-3.0, text from gnu.org) is in the repository since 0.1.0; the source headers name GPL-3-or-later.
