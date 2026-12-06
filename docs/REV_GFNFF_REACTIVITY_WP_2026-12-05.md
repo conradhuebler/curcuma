@@ -265,6 +265,52 @@ effort (S <= 1 day of agent work, M = days, L = weeks), agent type. Priorities: 
 3. **RWP4**, **RWP5**, **RWP6** need reference data or design decisions: start with the data list below.
 4. **RWP9**, **RWP10** in the background.
 
+### 2a. Roadmap of Dec 6, 2026 (after Q0-Q2 and the two Fable reviews)
+
+AI-generated (🤖); sources: [REV_GFNFF_Q1_HOLDOUT_2026-12-05.md](REV_GFNFF_Q1_HOLDOUT_2026-12-05.md), [Q2A](REV_GFNFF_Q2A_ATOMIC_CLOSURE_2026-12-05.md),
+[Q2B VB diabats](REV_GFNFF_Q2B_VB_DIABATS_2026-12-05.md), [Q2B EVB stage 2](REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md), the two independent Fable
+reviews [A](REV_GFNFF_FABLE_REVIEW_ML_A_2026-12-06.md) and [B](REV_GFNFF_FABLE_REVIEW_ML_B_2026-12-06.md) (both from memory and search abstracts,
+no full texts, nothing computed; after a cross-read they agree on the points marked "agreed"). Every gate is a measurement, every compute step needs the operator's
+release (the compute machine is currently reserved by the operator; nothing runs).
+
+**Done (state of the code and data):** Q0 hold-out (DLPNO-CCSD(T) reference, 20 SN2 TS with all levels, plus iodine and NH2/PH2 TS: P6); Q1 baseline measured (b2 forward barrier MAD
+24.5, TS error I 28.2, reaction error 69.1 vs DLPNO; forward error = I + reaction error / 2, the two shares are about equal, 28.2 vs 34.6; after CSR T3 the TS dominates, 28.5 vs 20.1);
+Q2a Br/I entries built into the CSR table (reaction error 82.4 -> 40.1, n = 14, effective 6 group values); Q2b opt-ins `rev_vb_diabat`, `rev_vb_contact_rep`, `rev_vb_bond_dissoc`,
+`rev_vb_evb` (+ R5, R6; plugin ABI 41; K1 complex binding and K2 scan shape not met, the couplings of N and P are 4-12x smaller than of the other elements, mean-h prediction for an unseen
+element is worse than b2); **the EVB line is stopped** (agreed). r2SCAN-3c is not a reference for SN2 (mean |I| 10.83, n = 4), wB97X-3c is the fast second level (MAD 3.18 vs DLPNO, n = 20).
+
+**Agreed by both reviews**
+- Operator idea "structure -> net -> force-field parameters -> classical potential": carries only statically (parameters once per molecule or topology, no cost per step); a net per MD step is an ML potential with a detour
+  (1.09 ms vs 0.16 ms, 58 atoms, CPU, DELTA_ML_GPU). Under the design rule a learned descriptor qualifies only if it is first-shell and low-dimensional (own CN, own charge, bond-order sum,
+  at most about 6 numbers per element); graph nets, ACSF + KRR with 1000-4000 centres and EVB parameters per reaction do not.
+- Charge: the main error is the energy of the charge state, not the charge distribution (proton-affinity error 58.8 vs neutral 10.8 kcal/mol, n = 18); a learned charge model (Q3) would hit the wrong problem. Wanted: an atomic
+  function E_Z(q_i) per element (a_Z q + b_Z q^2 or f_Z(q_i)) instead of the fragment offset, gated by a second anion per element.
+- Reactivity: split the goal. Force field = smooth surface plus reaction energies (MAD <= 15); quantitative barriers from ONIOM(gfn2:gfnff) (region 20-60 atoms, cost estimate about 2x instead of 130-380x, not measured, no ONIOM code in curcuma) or regional Delta-ML, not from further force-field stages.
+- Sampling: GFN-FF fails as ranking, seed and optimisation surface (0 of 368 within 20 kJ/mol after gfn2 re-optimisation; spearman rho +0.20/+0.18; one molecule WEKLQ); as MD surface nothing is resolved except the tautomer rate (38 vs 2-10 of 100).
+  The scatter between identical runs is 15 kJ/mol, nearly every comparison is 1 against 1, the measurement base is one molecule. Fixed per-molecule parameters (QMDFF@GFN2 rho 0.12 vs 0.29, n = 139; term reweighting 0.39 cross-validated, n = 25; HB saturation no gain, n = 550) are weak.
+- Weakly supported statements to keep out of conclusions: hold-out effectively 6-8 group values, one geometry per TS (0.05 A shifts a barrier by 24-96 kcal/mol), "CSR halves" is gap-filling by two entries, "EVB satisfies the TS criterion" holds for methyl SN2 with 7 elements and the I metric is blind for the reactant error; the cost split MD 6.8 % vs gfn2 re-optimisation 60.9 % is n = 1.
+
+**Open between the reviews:** (1) sampling bottleneck: exploration surface (A, withdrawn as over-stated) or selection plus statistics (B): not resolved, the deciding measurement (hybrid vs gfn2/gfn2 at equal budget, at least 3 seeds, after the restraint fix) is missing;
+(2) fixed per-molecule parameters (A keeps the test E1 as low priority, B calls it pre-decided negative); (3) A does not follow "several short runs" as a working mode (n = 4 vs 1, chain counting speaks against it).
+
+| Step | What | Gate (a measurement) | Compute | Effort / agent |
+|---|---|---|---|---|
+| F0.1 | Marcus-additivity null test for the EVB TS number | EVB beats the additive null by more than the noise (I MAD 11.5 vs null 24.8 was measured without it) | none (existing tables) | 0.5 d, Sonnet |
+| F0.2 | Evaluate the 7 proton-transfer scans (`q0_summary.json`, key A2: Hirshfeld, dipoles) with b2, b2 + CSR T3, SQE | first RWP4 data, charge-state error per system | light (curcuma single points) | 1 d, Sonnet |
+| F0.3 | Replicate the force-field sieve on existing ConfSearch files (8-9 of the best 10 kept at 20-30 %, n = 303) and fix the funnel metric "after optimisation on the candidate surface" | displacement to the gfn2 minimum < 0.6-0.75 A (GFN-FF 1.07-1.27), rank correlation of optimised energies >= 0.7 (GFN-FF 0.2, gfn2 single point 0.40), best ten survive at 10-15 % kept | none (existing files) | 1-2 d, Sonnet |
+| F1.1 | Resume the reactant-error decomposition (reaction = proton exchange P + neutral metathesis N; hydride DLPNO jobs of priority 7 done) | which model quantity carries R, per element | light | 1 d, Opus |
+| F1.2 | Second anion per element (about 20 DLPNO single points) | spread of the charge-state offset per element <= 15 kcal/mol (else an element constant is refuted) | < 1 core-h ORCA | 1 d, Sonnet |
+| F1.3 | E_Z(q) prototype, opt-in (needs the adjoint EEQ solve for exact forces) | hold-out reaction error < 40 (b2 + CSR T3) without leave-one-element-out loss; FD gate of the full surface | light | M, Opus; only after F1.2 passes |
+| F2.1 | ONIOM(gfn2:gfnff) design and cost measurement for barriers | barrier error of the region < 5 kcal/mol against DLPNO on 4 SN2 TS, cost per step vs gfn2 | moderate | M, Opus; operator decision on scope |
+| F2.2 | Hybrid vs gfn2/gfn2 at equal budget, >= 3 seeds, after both fixes | the hybrid loses (supports "exploration surface") or holds (supports "selection") | heavy (about 300 thread-h per gfn2 run; B estimates 4000 core-h in total) | operator release required |
+| F2.3 | Delta-ML as optimisation surface on existing WEKLQ pools (no training on the pool) | the three metrics of F0.3; precondition: on three other molecules the Delta-ML pre-optimisation was not closer to gfn2 than GFN-FF (only M2 better) | moderate | M, Opus |
+| F2.4 | Second and third molecule with full gfn2 re-calculation for surface metrics | surface metrics reproduce on a second molecule | about 30 CPU-h per 2000 structures | operator release required |
+| F2.5 | Fixed per-atom parameters over many basins as upper bound (E1/W1) | forces < 1.2-1.3x better on held-out blocks: refuted | none (existing gfn2 labels) | 1-3 d, low priority |
+
+**Order:** F0.1 - F0.3 (no or negligible load) -> F1.1, F1.2 (small ORCA) -> F1.3 only if F1.2 passes -> F2.1 and F2.3 in parallel -> F2.2 and F2.4 only after the operator releases the compute.
+**Still open from before:** RWP1 (radicals), RWP8 (react robustness, NVE `cli_simplemd_18` under b2), RWP7 (scenarios), RWP4/RWP5/RWP6 (data/design decisions), rebuild of the CUDA plugin (ABI 41) before any GPU number counts, archive list (nine switches to mark INACTIVE), PR22 gradient defect, C14/sugar rule.
+**Rules that apply to all steps:** one hold-out of at least 6 group values plus an unseen element; failures reported as failures; a criterion is not changed after the data without saying so in the same sentence; a fit parameter counts as a parameter.
+
 ## 3. Reference data the operator would have to provide (grouped)
 
 | for WP | data | level |
