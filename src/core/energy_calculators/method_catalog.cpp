@@ -69,7 +69,8 @@ const std::vector<std::string> kQmScf = { "scf_max_iterations", "scf_threshold",
                                           "scf_guess", "scf_guess_idempotent", "scf_early_screening", "scf_early_switch", "scf_warm_start",
                                           "scf_extrapolation", "scf_extrapolation_order", "scf_verified_stop", "reference",
                                           "uhf_guess_mix", "scf_level_shift", "scf_level_shift_off",
-                                          "scf_stability", "scf_stability_max_follow" };
+                                          "scf_stability", "scf_stability_max_follow",
+                                          "wf_save", "wf_save_interval", "wf_orbitals", "wf_restart" };
 
 std::vector<std::string> without(std::vector<std::string> v, const std::string& name)
 {

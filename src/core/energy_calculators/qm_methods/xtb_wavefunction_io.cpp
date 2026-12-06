@@ -21,34 +21,10 @@ using json = nlohmann::json;
 
 namespace {
 
-std::vector<double> toStd(const Eigen::VectorXd& v) { return { v.data(), v.data() + v.size() }; }
-
-Eigen::VectorXd toEigen(const json& j)
-{
-    const auto v = j.get<std::vector<double>>();
-    return Eigen::Map<const Eigen::VectorXd>(v.data(), static_cast<Eigen::Index>(v.size()));
-}
-
-// One array per column: atoms for the multipoles, orbitals for the coefficients.
-template <typename M>
-json columns(const M& m)
-{
-    json out = json::array();
-    for (Eigen::Index c = 0; c < m.cols(); ++c) out.push_back(toStd(m.col(c)));
-    return out;
-}
-
-Eigen::MatrixXd fromColumns(const json& j, int rows, int cols)
-{
-    if (static_cast<int>(j.size()) != cols) throw std::runtime_error("wrong number of columns");
-    Eigen::MatrixXd m(rows, cols);
-    for (int c = 0; c < cols; ++c) {
-        const Eigen::VectorXd v = toEigen(j[c]);
-        if (v.size() != rows) throw std::runtime_error("wrong column length");
-        m.col(c) = v;
-    }
-    return m;
-}
+using curcuma::wfio::columns;
+using curcuma::wfio::fromColumns;
+using curcuma::wfio::toEigen;
+using curcuma::wfio::toStd;
 
 // A relative output name lands in the BMT directory; the restart input is read as given.
 std::string savePath(const std::string& name)

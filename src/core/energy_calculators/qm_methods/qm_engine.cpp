@@ -232,6 +232,11 @@ QMEngine::QMEngine(QMFunctional functional, const json& config)
         CurcumaLogger::warn(fmt::format("QM: unknown -qm.scf_convergence '{}' (use auto|density); using auto", m_scf_convergence));
         m_scf_convergence = "auto";
     }
+    if (config.contains("wf_save") && config["wf_save"].is_string()) m_wf_save = config["wf_save"].get<std::string>();
+    if (config.contains("wf_restart") && config["wf_restart"].is_string()) m_wf_restart = config["wf_restart"].get<std::string>();
+    if (config.contains("wf_save_interval") && config["wf_save_interval"].is_number())
+        m_wf_interval = std::max(0, static_cast<int>(std::lround(config["wf_save_interval"].get<double>())));
+    if (config.contains("wf_orbitals") && config["wf_orbitals"].is_boolean()) m_wf_orbitals = config["wf_orbitals"].get<bool>();
     if (config.contains("scf_warm_start") && config["scf_warm_start"].is_boolean())
         m_scf_warm_start = config["scf_warm_start"].get<bool>();
     // Oct 27 2026: scf_diis_start / scf_diis_subspace (QMMethod::engineConfig maps the old spellings -qm.diis_start /
@@ -834,7 +839,12 @@ double QMEngine::Calculation(bool gradient)
     // -qm.scf_stability follow (Nov 2026): a geometry whose RHF -> UHF instability was followed stays unrestricted
     if (!m_open_shell && m_broken_symmetry_serial == m_geom_serial && m_reference == "auto") m_open_shell = true;
     // QM_PERIODIC P2 (Nov 2026): the periodic path is closed-shell HF energy only; everything else is an error
-    if (m_pbc && !periodicRefusal(gradient)) {
+    const bool wf_periodic = m_pbc && wfActive();   // wf_save / wf_restart are not implemented for the periodic path
+    if (wf_periodic) {
+        m_pbc_error = "wf_save / wf_restart are not implemented for periodic cells";
+        CurcumaLogger::error(m_pbc_error);
+    }
+    if (m_pbc && (wf_periodic || !periodicRefusal(gradient))) {
         m_total_energy = std::numeric_limits<double>::quiet_NaN();
         m_scf_converged = false;
         m_scf_ready = false;
@@ -861,7 +871,12 @@ double QMEngine::Calculation(bool gradient)
         m_stability_report = json::object();
         if (ok && m_scf_stability != "off") ok = runStabilityAnalysis();  // Nov 2026, qm_stability.cpp
         m_scf_ready = true;
-        if (!ok && !riSetupFailed() && !cosxFailed()) {  // WP10: a failed RI setup has reported its own error
+        if (!ok && m_wf_stopped)
+            CurcumaLogger::error(fmt::format("QM SCF stopped on request after {} iterations; continue with -wf_restart {}",
+                                             m_scf_iterations, m_wf_save));
+        else if (!ok && m_wf_load_failed) {
+            // the reason was printed by wfLoadRestart
+        } else if (!ok && !riSetupFailed() && !cosxFailed()) {  // WP10: a failed RI setup has reported its own error
             // Oct 27 2026: master's rule (SCF_MODES.md "Failure handling"): the wrappers turn this into an error
             // unless -scf_allow_unconverged true, which keeps the energy of the last density with a warning.
             if (m_scf_allow_unconverged)
@@ -876,6 +891,11 @@ double QMEngine::Calculation(bool gradient)
         if (cosxActive()) cosxReport();
     }
     m_total_energy = m_e_elec + e_nn;
+    // Wavefunction I/O: the converged state again, now with the energy (the write at convergence has no E_nn yet)
+    if (!m_wf_save.empty() && m_scf_converged && !m_pbc) {
+        if (m_open_shell) wfWrite(m_scf_iterations, true, nullptr, &m_density_a, &m_density_b, true);
+        else wfWrite(m_scf_iterations, true, &m_density, nullptr, nullptr, true);
+    }
 
     // WP8: analytic gradient from the converged density (energy-only callers skip it).
     // With -qm.ri j|jk the two-electron part is the derivative of the RI energy (qm_ri.cpp section 6);

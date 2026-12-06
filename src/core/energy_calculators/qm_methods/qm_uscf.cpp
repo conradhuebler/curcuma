@@ -393,7 +393,16 @@ bool QMEngine::runUSCF()
     // density split evenly over the spins (PySCF's UHF start for every init_guess).
     Matrix Pa, Pb;
     m_last_warm_start = false;
-    if (m_scf_continue && m_density_a.rows() == n && m_density_b.rows() == n) {
+    // Wavefunction I/O (Claude Generated, Dec 2026): wf_restart is read once; an open-shell file with the same n_alpha and
+    // n_beta gives the spin densities, any other file its total density split evenly.
+    m_wf_stopped = false;
+    if (!wfLoadRestart()) return false;
+    if (m_wf_P.rows() == n && m_wf_P.cols() == n) {
+        if (m_wf_split) { Pa = m_wf_Pa; Pb = m_wf_Pb; }
+        else { Pa = 0.5 * m_wf_P; Pb = 0.5 * m_wf_P; }
+        m_wf_P = Matrix(); m_wf_Pa = Matrix(); m_wf_Pb = Matrix();
+        m_last_warm_start = true;
+    } else if (m_scf_continue && m_density_a.rows() == n && m_density_b.rows() == n) {
         Pa = m_density_a;
         Pb = m_density_b;
         m_last_warm_start = true;
@@ -554,6 +563,7 @@ bool QMEngine::runUSCF()
             m_warm_Ca = Ca.leftCols(na);
             m_warm_Cb = Cb.leftCols(nb);
             m_warm_atoms = m_atoms;
+            if (!m_wf_save.empty()) wfWrite(iter + 1, true, nullptr, &m_density_a, &m_density_b, false);
             const double sz = 0.5 * (na - nb);
             m_s2_exact = sz * (sz + 1.0);
             const Matrix PaS = Pa_new_f * m_S, PbS = Pb_new_f * m_S;
@@ -579,7 +589,17 @@ bool QMEngine::runUSCF()
         }
         Pa = damping * Pa + (1.0 - damping) * Pa_new;
         Pb = damping * Pb + (1.0 - damping) * Pb_new;
+
+        // Wavefunction I/O: Pa/Pb are the input of the next iteration; the 'stop' file is looked for only with wf_save.
+        if (!m_wf_save.empty()) {
+            if (wfStopRequested()) {
+                wfWrite(iter + 1, false, nullptr, &Pa, &Pb, false);
+                return false;
+            }
+            if (m_wf_interval > 0 && (iter + 1) % m_wf_interval == 0) wfWrite(iter + 1, false, nullptr, &Pa, &Pb, false);
+        }
     }
+    if (!m_wf_save.empty()) wfWrite(m_scf_iterations, false, nullptr, &Pa, &Pb, false);
     // not converged: energy of the last densities for diagnostics
     Matrix Fa, Fb;
     double E = 0.0;
