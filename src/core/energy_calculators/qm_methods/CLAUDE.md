@@ -20,10 +20,8 @@ Quantum-mechanical and semi-empirical method implementations and the `Computatio
 - **Integrals and solvers**: `STOIntegrals.hpp`, `GTOIntegrals.hpp`, `STO_CGTO.hpp`, `xtb_ao_utils.hpp`, `xtb_multipole_ints.hpp`, `native_eigensolver.*`, `ParallelEigenSolver.hpp`, GPU contexts under `cuda/` and the plugin loader `../gpu_plugin.*`.
 - **GFN-FF GPU wrapper**: template `gfnff_gpu_method_impl.h` with traits `gfnff_gpu_method.h` (CUDA) and `gfnff_hip_method.h` (ROCm); ROCm-only switches (`rocm_dc6dcn_tables`, `rocm_device_schur`, WP9; `rocm_fixed_point`, WP10; kernel switches of Dec 3, 2026, docs/GPU_TUNING.md 4c) reach the HIP workspace and EEQ solver through `GFNFFHipComputationalMethod` and `rocmGfnffOptionsSlot()` (set around `setMolecule`/`calculateEnergy`), not through the template.
 - **Interface** (`interface/abstract_interface.h`, `interface/ulysses.*`): `QMInterface` with `InitialiseMolecule()`, `Calculation(gradient, verbose)`, `Charges()`, `BondOrders()`, `Gradient()`.
-
+- Wavefunction / SCF state file (`xtb_wavefunction_io.cpp`, format `src/core/wavefunction_file.h`; `wf_save`, `wf_restart`): dense SCF on CPU and CUDA (`GpuScfBackend::supportsScfState`), ROCm is refused; native QM (`qm_wavefunction_io.cpp`): density restart, host loop only; AI-generated, machine-tested: [docs/WAVEFUNCTION_IO.md](../../../../docs/WAVEFUNCTION_IO.md).
 Methods are created by `MethodFactory` (`../method_factory.cpp`, table-driven, see `../CLAUDE.md`); `gfn1`/`gfn2` map to `NativeXtbMethod`, `xtb-*`/`tblite-*`/`ipea1`/`ugfn*` to the external providers. Which parameters each method reads: `../method_catalog.cpp` (`curcuma -help <method>`, [docs/METHODS_OVERVIEW.md](../../../../docs/METHODS_OVERVIEW.md)).
-
-- Wavefunction / SCF state file (`xtb_wavefunction_io.cpp`, format `src/core/wavefunction_file.h`; `wf_save`, `wf_restart`): dense SCF on CPU and CUDA (`GpuScfBackend::supportsScfState`), ROCm is refused; AI-generated, machine-tested: [docs/WAVEFUNCTION_IO.md](../../../../docs/WAVEFUNCTION_IO.md).
 
 ## Status per method (what was compared with what)
 | Method | Compared with | Result |

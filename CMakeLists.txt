@@ -628,6 +628,7 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/qm_xc_response.cpp
         src/core/energy_calculators/qm_methods/qm_method.cpp
         src/core/energy_calculators/qm_methods/qm_scf.cpp
+        src/core/energy_calculators/qm_methods/qm_wavefunction_io.cpp
         src/core/energy_calculators/qm_methods/qm_uscf.cpp
         src/core/energy_calculators/qm_methods/qm_stability.cpp
         src/core/energy_calculators/qm_methods/qm_ri.cpp

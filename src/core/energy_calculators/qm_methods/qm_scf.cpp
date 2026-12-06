@@ -393,6 +393,10 @@ bool QMEngine::runSCF()
     }
     m_direct_quartets = 0;
 
+    // Wavefunction I/O (Claude Generated, Dec 2026): read wf_restart once; the guess below picks the density up.
+    m_wf_stopped = false;
+    if (!wfLoadRestart()) return false;
+
     const bool use_diis = (m_scf_mode != "plain");   // diis | adiis (other names are rejected by the constructor)
     // Fraction of the OLD density kept per step: plain mode 1 - scf_damping (default 0.5, the value before Oct 27 2026)
     const double damping = use_diis ? 0.0 : 1.0 - m_scf_damping;
@@ -429,8 +433,12 @@ bool QMEngine::runSCF()
     // KS (WP5): the device loop needs V_xc on the device (GPU KS-DFT, Oct 2026: -qm.gpu_xc); without it the host
     // loop runs (J/K and V_xc may still come from the device).
     // Level shift (Nov 2026): host loop only; the device loop is skipped and counted (as its other fallbacks)
-    const bool device_loop_wanted = !riActive() && !cosx && !m_pbc && gpuRequested() && m_gpu_scf != "off" && m_gpu_scf != "false"
+    bool device_loop_wanted = !riActive() && !cosx && !m_pbc && gpuRequested() && m_gpu_scf != "off" && m_gpu_scf != "false"
         && !m_gpu_scf_failed;
+    if (device_loop_wanted && wfActive()) {   // the density lives on the device there: wf_save / wf_restart use the host loop
+        curcuma::reportGpuFallback("qm_scf", "wf_save / wf_restart run in the host SCF loop only");
+        device_loop_wanted = false;
+    }
     if (device_loop_wanted && m_scf_level_shift > 0.0)
         curcuma::reportGpuFallback("qm_scf", "-qm.scf_level_shift runs in the host SCF loop only");
     if (device_loop_wanted && m_scf_level_shift <= 0.0 && (!isKohnSham() || ensureGpuXC())) {
@@ -655,9 +663,21 @@ bool QMEngine::runSCF()
         // Density update: damped (plain) or direct (diis -- the extrapolation
         // already smoothed the Fock). Reuses NDDO's update form.
         m_density = damping * m_density + (1.0 - damping) * density_new;
+
+        // Wavefunction I/O: m_density is now the input of the next iteration. Only with wf_save does the SCF look for the
+        // 'stop' file (written by Ctrl-C).
+        if (!m_wf_save.empty()) {
+            if (wfStopRequested()) {
+                wfWrite(iter + 1, false, &m_density, nullptr, nullptr, false);
+                return false;
+            }
+            if (m_wf_interval > 0 && (iter + 1) % m_wf_interval == 0)
+                wfWrite(iter + 1, false, &m_density, nullptr, nullptr, false);
+        }
     }
 
     // Ran out of iterations: keep the last density/Fock for diagnostics.
+    if (!m_wf_save.empty()) wfWrite(m_scf_iterations, false, &m_density, nullptr, nullptr, false);
     m_direct_thr_now = -1.0;
     m_direct_fp32_now = false;
     m_fock = buildFock(m_density);
@@ -700,6 +720,7 @@ void QMEngine::finishConvergedSCF(const Matrix& C, const Vector& eps, int n_occ,
 
     // Store the MO spectrum for wrapper compatibility (QMDriver slots).
     m_mo = C;
+    if (!m_wf_save.empty()) { m_energies = eps; wfWrite(iterations, true, &m_density, nullptr, nullptr, false); }
     // Keep the occupied orbitals for the next geometry's warm start.
     m_warm_C = C.leftCols(n_occ);
     m_warm_atoms = m_atoms;
@@ -1252,6 +1273,12 @@ bool QMEngine::wantIdempotentGuess() const
 Matrix QMEngine::buildInitialGuess() const
 {
     m_last_warm_start = false;
+    if (m_wf_P.rows() == m_nbf && m_wf_P.cols() == m_nbf) {   // wf_restart (qm_wavefunction_io.cpp): the first SCF only
+        m_last_warm_start = true;
+        const Matrix P = m_wf_P;
+        m_wf_P = Matrix();
+        return P;
+    }
     if (m_scf_continue && m_density.rows() == m_nbf && m_density.cols() == m_nbf) {
         m_last_warm_start = true;  // tightening a converged SCF of this geometry: its density (Oct 25 2026)
         return m_density;
