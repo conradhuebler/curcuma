@@ -26,24 +26,40 @@ them in research. The labels used in this README and in the developer documentat
 
 **Methods** (`-method NAME`; `curcuma -methods` lists what your build provides). Native methods are 🤖 ⚙️:
 
-| Method | Kind | Use | What it was compared with |
-|---|---|---|---|
-| `gfnff` | GFN-FF force field, native | **default of every capability**; fast (milliseconds per gradient) | pprcht/gfnff (the port source) and xtb 6.7.1, see the test sets below |
-| `gfn2` | GFN2-xTB, native | the accurate choice, about 100x slower than `gfnff` | tblite and xtb 6.7.1; 15 of 16 small reference molecules within 1e-8 Eh of tblite |
-| `gfn1` | GFN1-xTB, native | as `gfn2` | tblite and xtb 6.7.1; 14 of 16 small reference molecules within 1e-8 Eh of tblite |
-| `pm3`, `am1`, `mndo`, `pm6` | NDDO, native | semi-empirical | PM3/AM1/MNDO: 21 of 21 tests against Ulysses |
-| `eht`, `uff`, `qmdff` | Hückel, force fields | | machine-tested only |
-| `xtb-*`, `tblite-*`, `ugfn2`, `ipea1` | external backends | need `USE_XTB`, `USE_TBLITE`, `USE_ULYSSES` | production-quality interfaces |
+| Method | Kind | Use | What it was compared with | Status |
+|---|---|---|---|---|
+| `gfnff` | GFN-FF force field, native | **default of every capability**; fast (milliseconds per gradient) | pprcht/gfnff (the port source) and xtb 6.7.1, see the test sets below | soon ready |
+| `gfn2` | GFN2-xTB, native | the accurate choice, about 100x slower than `gfnff` | tblite and xtb 6.7.1; 15 of 16 small reference molecules within 1e-8 Eh of tblite | soon ready |
+| `gfn1` | GFN1-xTB, native | as `gfn2` | tblite and xtb 6.7.1; 14 of 16 small reference molecules within 1e-8 Eh of tblite | soon ready |
+| `hf`, `lda`, `pbe`, `b3lyp`, `tpss`, `scan` (also with `-d4`), `hf-3c` | ab-initio QM, native, Gaussian basis | Hartree-Fock and Kohn-Sham with analytic gradients; open shell for `hf`, `hf-3c`, `lda`, `pbe`, `b3lyp` | ORCA 6.1 and PySCF on small molecules, see [docs/QM_STATUS.md](docs/QM_STATUS.md) | WIP |
+| `mp2`, `ri-mp2`, `lmp2`, `ccsd`, double hybrids (`b2plyp`, `dsd-*`, ...) | correlated ab-initio QM, native | correlation on top of the native Hartree-Fock or Kohn-Sham | see [docs/QM_STATUS.md](docs/QM_STATUS.md) | WIP |
+| `deltaml` | Delta-ML | a base method plus a learned correction; needs a trained model (`-deltaml.model`) | held-out tests on three molecules, [docs/DELTA_ML_SAMPLING_2026-10.md](docs/DELTA_ML_SAMPLING_2026-10.md) | WIP |
+| `pm3`, `am1`, `mndo`, `pm6` | NDDO, native | semi-empirical | PM3/AM1/MNDO: 21 of 21 tests against Ulysses | |
+| `eht`, `uff`, `qmdff` | Hückel, force fields | | machine-tested only | |
+| `xtb-*`, `tblite-*`, `ugfn2`, `ipea1` | external backends | need `USE_XTB`, `USE_TBLITE`, `USE_ULYSSES` | production-quality interfaces | |
+
+Status: "soon ready" marks the three methods that are being finished first; "WIP" is work in progress, where results have to be checked against an external program before research use.
+
+**Performance and scaling** of the native `gfn1`, `gfn2` and `gfnff`. Timings: benchmark at commit `d35145bf` on RTX 5090, RTX 5080, 4x RTX A4500 and Radeon RX 9060 XT machines, and on the RTX 5070 Ti machine with build `18141b7c` (two further commits, not touching GFN1/GFN2/GFN-FF). The series is still running (Dec 2026); the numbers are those of the finished part and are replaced by the final ones.
+- **GFN-FF on the CPU** is faster than xtb 6.7.1, and more so for larger systems: 3.5x at 231 atoms, 38x at 7320 atoms (16 threads; xtb from an earlier series on the RTX 5080 machine).
+- **GFN2 on the CPU**, same thread count and xtb settings (`-scf_criterion xtb -scf_accuracy 2`): on a par with xtb 6.7.1 up to 8 threads (3 to 6 % faster at 231 and 309 atoms), 1.15 to 1.3 times faster at 1410 atoms (1 to 16 threads); xtb is faster for very small systems at many threads (117 atoms, 8 threads). With the default D4 cutoff of curcuma (tblite's) the energy of the 1410-atom system is 2.2 mEh above xtb's; `-xtb.d4_atm_cutoff 40.0` removes this (0.015 mEh).
+- **Threads.** On the 231-atom test system the step time of `gfn2` stops falling above 8 threads on two of four CPU models (Ryzen 9 9950X3D: 127 to 256 ms from 8 to 16 threads; Core Ultra 9 285K: 194 to 231 ms), but still falls on the Core i9-10980XE and stays flat on the Core Ultra 5 225. Use `-threads 8` on the first two.
+- **GPU, GFN-FF** (`-gpu cuda|rocm`): a step of the 7320-atom system takes 9.9 (RTX 5090), 16.4 (RTX 5080), 25.0 (Radeon) and 39.1 ms (RTX A4500), 4.9 to 12.7 times less than the CPU of the same machine with all threads; below about 900 atoms the GPU is not faster.
+- **GPU, GFN2:** pays off from about 100 atoms on (2.0 to 3.2 times against the CPU at 231 atoms; against the best thread count 1.5 to 3.2). Mixed precision (`-scf_mixed_precision`, default) is 2.1 times faster than FP64 on the consumer NVIDIA cards and 1.3 times on the Radeon.
+- **EEQ solver of GFN-FF.** `-gfnff.solve_method ppcg` with the local-inverse preconditioner replaces the dense factorisation (`auto` chooses it from 500 atoms on): for 7320 atoms and 1502 fragments a step takes 520 ms on one CPU thread against 3.8 to 6.4 s with the dense solvers, 120 ms on 16 threads against 0.55 to 1.0 s, and 18 ms on one GPU against 0.6 to 1.3 s (RTX 5070 Ti). The local inverse lowers the iterations from 69 to 15 and the step time 1.8 to 2.5 times against the diagonal preconditioner. [docs/EEQ_SOLVER_CONTROL.md](docs/EEQ_SOLVER_CONTROL.md)
 
 **Test sets.** Largest deviation from the reference program, in kcal/mol (total energies; S30L: association energies).
 
 | Set | GFN1 / GFN2 | GFN-FF, reference mode, against pprcht/gfnff | GFN-FF, reference mode, against xtb |
 |---|---|---|---|
 | MOR41 (95 structures, metal organic reactions) | tblite: below 1e-6 Eh | 0.061 (default settings) | 178.3 (default settings; pprcht/gfnff differs from xtb likewise) |
+| `sqm_reference` (16 molecules, 2 to 231 atoms) | tblite: GFN2 7.3e-8 Eh (the 231-atom complex, the only case above 1e-8 Eh); GFN1: He2 and the complex are above 1e-8 Eh, values in [docs/SQM_VALIDATION.md](docs/SQM_VALIDATION.md) | not compared | not compared |
 | GMTKN55 (about 2460 structures) | xtb: 0.011 / 0.017 | 0.044 | 84.5 |
 | S30L (30 host-guest complexes) | not compared | 0.43 | 5.4 |
 
 Where xtb and pprcht/gfnff differ from each other, curcuma follows pprcht/gfnff. The GFN-FF defaults deviate from both on purpose, see below.
+
+**Deviations.** No deviation from the reference programs is known that is not listed here: the largest deviation per test set is in the table above, and the intended differences (the GFN-FF defaults, the D4 cutoffs of `gfn2`) are listed with their switches below. This covers the test sets named and does not exclude deviations on other systems. The native `gfn1`, `gfn2` and `gfnff` were written by AI agents under the rule set in `CLAUDE.md`; none of them is ✅ TESTED.
 
 Use `gfnff` to explore and `gfn2` to decide. Details per method and per data set:
 [docs/GFNFF_STATUS.md](docs/GFNFF_STATUS.md), [docs/SQM_VALIDATION.md](docs/SQM_VALIDATION.md),
