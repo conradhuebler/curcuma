@@ -1,0 +1,120 @@
+#!/bin/bash
+
+# Test: rev_vb_evb, two-state EVB over the valence-bond diabats of an anionic SN2 system (revgfnff, opt-in, RWP-Q Q2b stage 2)
+# Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+# Claude Generated (Dec 6, 2026) - AI-generated, machine-tested; human production testing pending
+# docs/REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md
+#
+# Structures: chloride-ch3cl.sn2-ts (Cl- + CH3Cl identity TS, D3h) and fluoride-ch3cl.sn2-complex (F- ... CH3Cl), CSR on.
+#   1. rev_vb_evb false == switch absent (bitwise energy and gradient)
+#   2. the diabats inside the EVB instance equal standalone rev_vb_diabat A / B runs with R0 + R2 + R3 (1e-9 Eh)
+#   3. E_EVB <= min(E_A, E_B) at the TS and the complex; E_EVB == m - sqrt(d^2 + H12^2) from the printed numbers
+#   4. symmetry at the TS (Nu = X): |E_A - E_B| < 0.5 kcal/mol, c_A^2 within 0.02 of 0.5
+#   5. refused with rev_vb_diabat; an attaching element without table entry (P in place of Cl) is an error
+#   6. FD gate of the assembled surface (TS and complex): max |g - g_fd| < 1e-5 Eh/A, h = 1e-4 A
+
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../test_utils.sh"
+
+TEST_NAME="gfnff - 22: revgfnff rev_vb_evb (EVB mixing of the SN2 diabats)"
+
+main() {
+    test_header "$TEST_NAME"
+    cd "$SCRIPT_DIR"
+    set +e
+    CURCUMA="$CURCUMA" python3 - <<'PYEOF'
+import math, os, re, subprocess, sys, tempfile, shutil
+B = os.environ["CURCUMA"]
+TS = os.path.abspath("chloride-ch3cl.sn2-ts.xyz")
+CP = os.path.abspath("fluoride-ch3cl.sn2-complex.xyz")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+LINE = re.compile(r"rev_vb_evb: E_A (-?\d+\.\d+) E_B (-?\d+\.\d+) H12 (-?\d+\.\d+) Eh, c_A\^2 (\S+), g (\S+), s_Nu \+ s_X (\S+), E (-?\d+\.\d+) Eh")
+K = 627.5094740631
+fails = 0
+
+def sp(xyz, extra, grad=True, verb="1"):
+    d = tempfile.mkdtemp()
+    shutil.copy(xyz, os.path.join(d, "s.xyz"))
+    cmd = [B, "-sp", "s.xyz", "-method", "revgfnff", "-charge", "-1", "-gfnff.cache_topology", "false", "-threads", "1",
+           "-verbosity", verb, "-no_bmt", "-gfnff.rev_charge_state_ref", "true"] + extra + ["-dump_gradient", "g.txt"]
+    r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=300)
+    out = ANSI.sub("", r.stdout + r.stderr)
+    e, G = None, None
+    if os.path.exists(os.path.join(d, "g.txt")):
+        txt = open(os.path.join(d, "g.txt")).read()
+        me = re.search(r"# energy (-?\d+\.\d+(?:[eE][-+]?\d+)?) Eh", txt)
+        e = float(me.group(1)) if me else None
+        G = [float(x) for x in "\n".join(l for l in txt.splitlines() if not l.startswith("#")).split()] if grad else None
+    shutil.rmtree(d, ignore_errors=True)
+    return e, G, out
+
+def check(name, ok, detail):
+    global fails
+    print(("PASS " if ok else "FAIL ") + name + ": " + detail)
+    if not ok:
+        fails += 1
+
+EVB = ["-gfnff.rev_vb_evb", "true"]
+ALL = ["-gfnff.rev_frag_soft_charge", "false", "-gfnff.rev_vb_contact_rep", "true", "-gfnff.rev_vb_bond_dissoc", "true"]
+R = {"ts_def": sp(TS, []), "ts_off": sp(TS, ["-gfnff.rev_vb_evb", "false"]),
+     "ts_evb": sp(TS, EVB, verb="2"), "cp_evb": sp(CP, EVB, verb="2"),
+     "ts_A": sp(TS, ["-gfnff.rev_vb_diabat", "A"] + ALL, False), "ts_B": sp(TS, ["-gfnff.rev_vb_diabat", "B"] + ALL, False),
+     "cp_A": sp(CP, ["-gfnff.rev_vb_diabat", "A"] + ALL, False), "cp_B": sp(CP, ["-gfnff.rev_vb_diabat", "B"] + ALL, False)}
+if any(v[0] is None for v in R.values()):
+    check("all single points ran", False, str({k: v[0] for k, v in R.items()}))
+    sys.exit(1)
+E = {k: v[0] for k, v in R.items()}
+check("rev_vb_evb false == absent (energy, bitwise)", E["ts_def"] == E["ts_off"], f"{E['ts_def']!r} vs {E['ts_off']!r}")
+check("rev_vb_evb false == absent (gradient, bitwise)", R["ts_def"][1] == R["ts_off"][1], "")
+for s in ("ts", "cp"):
+    L = LINE.findall(R[s + "_evb"][2])
+    if not L:
+        check(f"{s}: EVB line printed", False, ""); continue
+    eA, eB, H, cA2, g, sig, eE = [float(x) for x in L[-1]]
+    check(f"{s}: diabats inside the EVB == standalone rev_vb_diabat A/B + R0R2R3 (1e-9 Eh)",
+          abs(eA - E[s + "_A"]) < 1e-9 and abs(eB - E[s + "_B"]) < 1e-9, f"dA {eA - E[s + '_A']:+.1e} dB {eB - E[s + '_B']:+.1e}")
+    check(f"{s}: E_EVB <= min(E_A, E_B)", E[s + "_evb"] <= min(eA, eB), f"E - min = {(E[s + '_evb'] - min(eA, eB)) * K:+.3f} kcal/mol, H12 {H * K:.2f}")
+    m, d = 0.5 * (eA + eB), 0.5 * (eA - eB)
+    check(f"{s}: E == m - sqrt(d^2 + H12^2) (1e-9 Eh)", abs(E[s + "_evb"] - (m - math.sqrt(d * d + H * H))) < 1e-9, "")
+    print(f"INFO {s}: E_A - E_B {(eA - eB) * K:+.3f} kcal/mol, H12 {H * K:.3f} kcal/mol, g {g:.4f}, c_A^2 {cA2:.4f}, s_Nu + s_X {sig:.4f}")
+    if s == "ts":
+        check("TS symmetry: |E_A - E_B| < 0.5 kcal/mol and c_A^2 = 0.5 +- 0.02", abs(eA - eB) * K < 0.5 and abs(cA2 - 0.5) < 0.02,
+              f"{(eA - eB) * K:+.4f} kcal/mol, c_A^2 {cA2:.4f}")
+er = sp(TS, EVB + ["-gfnff.rev_vb_diabat", "A"], False)
+check("refused together with rev_vb_diabat", er[0] is None and "cannot be combined with rev_vb_diabat" in er[2], "")
+txt = open(TS).read().split("\n"); txt[2] = "P " + " ".join(txt[2].split()[1:])
+ptmp = os.path.abspath("_p_ts.xyz"); open(ptmp, "w").write("\n".join(txt))
+er = sp(ptmp, EVB, False); os.unlink(ptmp)
+check("attaching element without entry is an error", er[0] is None and "no coupling entry for element Z = 15" in er[2], "")
+
+def fd(xyz, extra, G, h=1e-4):
+    lines = open(xyz).read().split("\n"); n = int(lines[0])
+    atoms = [(l.split()[0], [float(x) for x in l.split()[1:4]]) for l in lines[2:2 + n]]
+    def write(geom):
+        f = tempfile.NamedTemporaryFile("w", suffix=".xyz", delete=False)
+        f.write(f"{n}\n\n" + "".join(f"{e} {c[0]:.12f} {c[1]:.12f} {c[2]:.12f}\n" for e, c in geom)); f.close()
+        return f.name
+    dev = 0.0
+    for k in range(n):
+        for c in range(3):
+            e = []
+            for s in (1, -1):
+                g = [(a, list(x)) for a, x in atoms]; g[k][1][c] += s * h
+                p = write(g); e.append(sp(p, extra, False)[0]); os.unlink(p)
+            dev = max(dev, abs((e[0] - e[1]) / (2 * h) - G[3 * k + c]))
+    return dev
+for name, xyz, key in (("TS", TS, "ts_evb"), ("complex", CP, "cp_evb")):
+    dev = fd(xyz, EVB, R[key][1])
+    check(f"FD gate {name}, EVB (max |g - g_fd| < 1e-5 Eh/A, h = 1e-4 A)", dev < 1e-5, f"{dev:.2e} Eh/A")
+sys.exit(1 if fails else 0)
+PYEOF
+    local rc=$?
+    if [ $rc -eq 0 ]; then TESTS_PASSED=$((TESTS_PASSED + 1)); else TESTS_FAILED=$((TESTS_FAILED + 1)); fi
+    TESTS_RUN=$((TESTS_RUN + 1))
+    print_test_summary
+    [ $TESTS_FAILED -eq 0 ] && exit 0 || exit 1
+}
+
+main "$@"

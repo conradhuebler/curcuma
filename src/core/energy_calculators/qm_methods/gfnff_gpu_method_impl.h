@@ -977,7 +977,7 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     // placement) is tested on the CPU only; counted CPU fallback, never an untested device result.
     if (m_gfnff->vbDiabatActive()) {
         m_cpu_fallback_requested = true;
-        m_cpu_fallback_reason = "GFN-FF: rev_vb_diabat is not implemented on the GPU path, calculation on the CPU";
+        m_cpu_fallback_reason = "GFN-FF: rev_vb_diabat / rev_vb_evb is not implemented on the GPU path, calculation on the CPU";
     }
     // Claude Generated (Nov 21, 2026; Nov 29, 2026 GPU parity, docs/REV_GFNFF_GPU.md section 10): three switches act
     // outside the workspace terms. rev_charge_state_ref adds its offset in GFNFF::calculationSingle(), which this wrapper

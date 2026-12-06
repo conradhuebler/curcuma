@@ -815,6 +815,22 @@ GFNFF::GFNFF(const json& parameters)
                 throw std::runtime_error("GFN-FF: rev_vb_diabat sets its own charge placement and cannot be combined with charge_groups");
             m_cache_topology = false;
         }
+        // rev_vb_evb (Claude Generated, Dec 6, 2026, RWP-Q Q2b stage 2; fallbacks == PARAM defaults in gfnff.h): this
+        // instance becomes the EVB master over two diabat instances (vbEvbBuild / vbEvbCalculation in gfnff_frag_charge.cpp)
+        m_vb_evb = m_parameters.value("rev_vb_evb", false);
+        if (m_vb_evb) {
+            m_vb_evb_beta = m_parameters.value("rev_vb_evb_beta", 0.539);
+            m_vb_evb_table = m_parameters.value("rev_vb_evb_table", std::string(""));
+            if (m_vb_diabat != 0)
+                throw std::runtime_error("GFN-FF: rev_vb_evb holds both diabats itself and cannot be combined with rev_vb_diabat");
+            if (m_topology_mode == "react")
+                throw std::runtime_error("GFN-FF: rev_vb_evb needs a fixed topology (topology_mode constant or auto), not react");
+            if (!m_user_groups.empty() || m_auto_charge_groups || m_ionpair_groups)
+                throw std::runtime_error("GFN-FF: rev_vb_evb sets its own charge placement and cannot be combined with charge_groups");
+            if (!(m_vb_evb_beta >= 0.0))
+                throw std::runtime_error("GFN-FF: rev_vb_evb_beta must be >= 0");
+            m_cache_topology = false;
+        }
     }
     // Claude Generated (Nov 2026): external atomic charges (charge_source file | method). Nothing is
     // allocated or changed with the default 'eeq'.
@@ -1091,6 +1107,10 @@ bool GFNFF::InitialiseMolecule()
     // any bond perception; the charge placement follows in the topology build (applyVBDiabatGroups).
     if (m_vb_diabat != 0)
         setupVBDiabat();
+    // rev_vb_evb (Claude Generated, Dec 6, 2026): atoms and coupling constants of this molecule; the diabat instances are
+    // rebuilt at the next Calculation()
+    if (m_vb_evb)
+        vbEvbBuild();
     // Claude Generated (Nov 2026, B3): periodic EEQ matrix for the solver; after the cache reset, so that
     // ewaldGaussianRadiusBohr() reads the element table and not a stale topology.
     configurePeriodicEwald();
@@ -4880,6 +4900,10 @@ double GFNFF::Calculation(bool gradient)
         if (!why.empty())
             throw std::runtime_error("GFN-FF: the atomic virial is not available: " + why);
     }
+    // rev_vb_evb (Claude Generated, Dec 6, 2026, RWP-Q Q2b stage 2): the energy is the EVB mixture of the two diabat
+    // instances; the master's own perceived topology is not evaluated
+    if (m_vb_evb && m_initialized)
+        return vbEvbCalculation(gradient);
     const double e_master = calculationSingle(gradient);
     double e_out = e_master;
     if (m_frag_ensemble && !m_frag_is_variant && m_charge != 0 && m_initialized)

@@ -132,10 +132,12 @@
 //      m_vb_nu, m_vb_x) (Claude Generated).
 // 39 = Dec 5, 2026, RWP-Q Q2b stage 1b: rev_vb_contact_rep / rev_vb_bond_dissoc, new members in GFNFF (m_vb_contact_rep,
 //      m_vb_rep_*, m_vb_bond_dissoc) (Claude Generated).
+// 40 = Dec 6, 2026, RWP-Q Q2b stage 2: rev_vb_evb, new members in GFNFF (m_vb_evb*, two owned diabat instances)
+//      (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 39
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 40
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

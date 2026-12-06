@@ -54,6 +54,8 @@
 
 #include "gfnff.h"
 #include "src/core/periodic_table.h"
+#include "src/core/elements.h"
+#include "src/core/units.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"
 #include "src/core/curcuma_logger.h"
 
@@ -1710,12 +1712,11 @@ double GFNFF::chargeStateRefHybridOffset()
 // (Warshel and Weiss, J. Am. Chem. Soc. 102 (1980) 6218) is the force-field energy of one bonding pattern.
 // ============================================================================================
 
-void GFNFF::setupVBDiabat()
+void GFNFF::resolveVBAtoms(int& c, int& nu, int& x) const
 {
+    // Claude Generated (Dec 6, 2026): split out of setupVBDiabat (unchanged rule) so that rev_vb_evb uses the same atoms
     const int n = m_atomcount;
-    if (m_has_pbc)
-        throw std::runtime_error("GFN-FF: rev_vb_diabat is not available with a periodic cell");
-    int c = -1, nu = -1, x = -1;
+    c = nu = x = -1;
     if (!m_vb_atoms_spec.empty()) {
         std::string spec = m_vb_atoms_spec;
         std::replace(spec.begin(), spec.end(), ',', ' ');
@@ -1751,6 +1752,14 @@ void GFNFF::setupVBDiabat()
     }
     if (c < 0 || nu < 0 || x < 0 || c >= n || nu >= n || x >= n || c == nu || c == x || nu == x)
         throw std::runtime_error(fmt::format("GFN-FF: rev_vb_atoms {} {} {} out of range or not distinct ({} atoms)", c, nu, x, n));
+}
+
+void GFNFF::setupVBDiabat()
+{
+    if (m_has_pbc)
+        throw std::runtime_error("GFN-FF: rev_vb_diabat is not available with a periodic cell");
+    int c = -1, nu = -1, x = -1;
+    resolveVBAtoms(c, nu, x);
     m_vb_c = c;
     m_vb_nu = nu;
     m_vb_x = x;
@@ -1843,4 +1852,172 @@ void GFNFF::applyVBDiabatGroups(const std::vector<std::vector<int>>& nb) const
     m_frag_is_variant = true;   // no ensemble blending on top of the diabat
     if (CurcumaLogger::get_verbosity() >= 2)
         CurcumaLogger::info(fmt::format("rev_vb_diabat: {} fragments, charge {} on fragment {} (atom {})", fr.first, m_charge, fl[open], open));
+}
+
+// ============================================================================================
+// rev_vb_evb: two-state EVB over the valence-bond diabats A and B (Claude Generated, Dec 6, 2026, RWP-Q Q2b stage 2,
+// docs/REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md). AI-generated, machine-tested only; human production testing pending.
+//
+//   H = | E_A  H12 |   E = m - sqrt(d^2 + H12^2),  m = (E_A + E_B)/2,  d = (E_A - E_B)/2   (lower eigenvalue)
+//       | H12  E_B |
+//   H12 = sqrt(h_Nu h_X) g,  g = exp(-beta (s_Nu + s_X - s0_Nu - s0_X)),  s_Y = r(C, Y) / (Rcov_C + Rcov_Y)
+//
+// (Warshel and Weiss, J. Am. Chem. Soc. 102 (1980) 6218). E_A, E_B are two complete GFN-FF evaluations of this geometry,
+// each by its own GFNFF instance with rev_vb_diabat A / B (bond membership and charge placement fixed, the stage-1b
+// diagonal R0 + R2 + R3); every other switch of the master (CSR, preset, ...) is passed on unchanged. Hellmann-Feynman:
+//   dE/dx = c_A^2 dE_A/dx + c_B^2 dE_B/dx + 2 c_A c_B dH12/dx,
+//   c_A^2 = (1 - d/R)/2, c_B^2 = (1 + d/R)/2, 2 c_A c_B = -H12/R, R = sqrt(d^2 + H12^2).
+// Architecture: two owned instances (as the frag_charge_model ensemble variants), so each diabat keeps its own topology,
+// EEQ and caches; the master's perceived topology is set up but never evaluated.
+// ============================================================================================
+
+void GFNFF::vbEvbBuild()
+{
+    if (m_has_pbc)
+        throw std::runtime_error("GFN-FF: rev_vb_evb is not available with a periodic cell");
+    int c = -1, nu = -1, x = -1;
+    resolveVBAtoms(c, nu, x);
+    m_vb_c = c;
+    m_vb_nu = nu;
+    m_vb_x = x;
+    // h_Z (Eh), s0_Z per element of the attaching atom. Built-in: test_cases/revgfnff_q2b_evb/q2b_evb_stage2_params.py
+    // (Dec 6, 2026) on the stage-1b diabats (R0 + R2 + R3, rho 0.345 A, CSR T3), r2SCAN-3c geometries of the Q0 set:
+    // h_Z = H12 that reproduces the DLPNO-CCSD(T) forward barrier of the symmetric TS Z-CH3-Z (I: wB97X-3c, no DLPNO),
+    // s0_Z = s of the attaching atom at that TS (so g = 1 there). C = carbon of CN-, O = oxygen of OH-, S = sulfur of SH-.
+    // Element entries, no group table (design rule): any attaching atom of that element takes the entry.
+    std::map<int, std::pair<double, double>> tab = {
+        { 9, { 0.15068248, 1.334660 } }, { 17, { 0.07218798, 1.358930 } }, { 35, { 0.10213947, 1.325309 } },
+        { 53, { 0.11347030, 1.299637 } }, { 8, { 0.08939884, 1.426807 } }, { 16, { 0.06141417, 1.384218 } },
+        { 6, { 0.07832375, 1.399373 } } };   // kcal/mol: F 94.55, Cl 45.30, Br 64.09, I 71.20, O 56.10, S 38.54, C 49.15
+    if (!m_vb_evb_table.empty()) {
+        std::string spec = m_vb_evb_table;
+        std::replace(spec.begin(), spec.end(), ';', ' ');
+        std::istringstream in(spec);
+        std::string tok;
+        while (in >> tok) {
+            int z = 0;
+            double h = 0.0, s0 = 0.0;
+            if (std::sscanf(tok.c_str(), "%d:%lf,%lf", &z, &h, &s0) != 3 || z <= 0 || !(h >= 0.0) || !(s0 > 0.0))
+                throw std::runtime_error("GFN-FF: rev_vb_evb_table entry '" + tok + "' is not 'Z:h_Eh,s0' with h >= 0 and s0 > 0");
+            tab[z] = { h, s0 };
+        }
+    }
+    auto entry = [&](int atom) {
+        auto it = tab.find(m_atoms[atom]);
+        if (it == tab.end())
+            throw std::runtime_error(fmt::format("GFN-FF: rev_vb_evb has no coupling entry for element Z = {} (atom {}); "
+                                                 "give -gfnff.rev_vb_evb_table", m_atoms[atom], atom));
+        return it->second;
+    };
+    const auto en = entry(nu), ex = entry(x);
+    m_vb_evb_h0 = std::sqrt(en.first * ex.first);
+    m_vb_evb_s0 = en.second + ex.second;
+    auto rsum = [&](int atom) {
+        const int z = m_atoms[atom];
+        if (z <= 0 || z >= static_cast<int>(Elements::CovalentRadius.size()) || !(Elements::CovalentRadius[6] > 0.0))
+            throw std::runtime_error(fmt::format("GFN-FF: rev_vb_evb: no covalent radius for Z = {}", z));
+        return (Elements::CovalentRadius[6] + Elements::CovalentRadius[z]) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+    };
+    m_vb_evb_rnu_bohr = rsum(nu);
+    m_vb_evb_rx_bohr = rsum(x);
+    m_vb_evb_ff[0].reset();
+    m_vb_evb_ff[1].reset();
+    if (CurcumaLogger::get_verbosity() >= 1)
+        CurcumaLogger::result(fmt::format("rev_vb_evb: methyl C {}, Nu {} (Z {}), X {} (Z {}); sqrt(h_Nu h_X) = {:.4f} kcal/mol, "
+                                          "s0_Nu + s0_X = {:.4f}, beta = {:.4f}",
+            c, nu, m_atoms[nu], x, m_atoms[x], m_vb_evb_h0 * 627.5094740631, m_vb_evb_s0, m_vb_evb_beta));
+}
+
+double GFNFF::vbEvbCalculation(bool gradient)
+{
+    // build the two diabat instances at the first call after an initialisation
+    for (int k = 0; k < 2; ++k) {
+        if (m_vb_evb_ff[k])
+            continue;
+        json p = m_parameters;
+        p.erase("gfnff");
+        p.erase("geometry_file");
+        p["cache_topology"] = false;
+        p["print_timing"] = false;
+        p["rev_vb_evb"] = false;
+        p["rev_vb_diabat"] = (k == 0) ? "A" : "B";
+        p["rev_vb_atoms"] = fmt::format("{},{},{}", m_vb_c, m_vb_nu, m_vb_x);
+        p["rev_frag_soft_charge"] = false;   // stage-1b R0
+        p["rev_vb_contact_rep"] = true;      // R2
+        p["rev_vb_bond_dissoc"] = true;      // R3
+        p["gfnff"] = p;                      // promote the keys with their spelling (see fragVariantParameters)
+        auto sub = std::make_unique<GFNFF>(p);
+        sub->setThreadCount(m_threads);
+        Mol mol;
+        mol.m_number_atoms = m_atomcount;
+        mol.m_atoms = m_atoms;
+        mol.m_geometry = m_geometry;
+        mol.m_charge = m_charge;
+        mol.m_spin = m_spin;
+        mol.m_bonds = m_mol_bonds;
+        bool ok = false;
+        {
+            FragQuiet quiet(0);
+            ok = sub->InitialiseMolecule(mol) && !sub->eeqSolveFailed();
+        }
+        if (!ok)
+            throw std::runtime_error(fmt::format("GFN-FF: rev_vb_evb: diabat {} failed to initialise", k == 0 ? "A" : "B"));
+        m_vb_evb_ff[k] = std::move(sub);
+    }
+    double e[2];
+    for (int k = 0; k < 2; ++k) {
+        FragQuiet quiet(0);
+        m_vb_evb_ff[k]->UpdateMolecule(m_geometry);
+        e[k] = m_vb_evb_ff[k]->Calculation(gradient);
+        if (!std::isfinite(e[k]) || m_vb_evb_ff[k]->eeqSolveFailed())
+            throw std::runtime_error(fmt::format("GFN-FF: rev_vb_evb: diabat {} gave no valid energy", k == 0 ? "A" : "B"));
+    }
+    // coupling H12 = h0 exp(-beta (s_Nu + s_X - s0)), distances in Bohr (s is dimensionless)
+    const Eigen::Vector3d dn = (m_geometry_bohr.row(m_vb_nu) - m_geometry_bohr.row(m_vb_c)).transpose();
+    const Eigen::Vector3d dx = (m_geometry_bohr.row(m_vb_x) - m_geometry_bohr.row(m_vb_c)).transpose();
+    const double rn = dn.norm(), rx = dx.norm();
+    const double sigma = rn / m_vb_evb_rnu_bohr + rx / m_vb_evb_rx_bohr;
+    const double g = std::exp(-m_vb_evb_beta * (sigma - m_vb_evb_s0));
+    const double H = m_vb_evb_h0 * g;
+    const double m = 0.5 * (e[0] + e[1]);
+    const double d = 0.5 * (e[0] - e[1]);
+    const double R = std::sqrt(d * d + H * H);
+    const double E = m - R;
+    const double cA2 = (R > 0.0) ? 0.5 * (1.0 - d / R) : 0.5;
+    const double cB2 = 1.0 - cA2;
+    const double cAcB2 = (R > 0.0) ? -H / R : 0.0;   // 2 c_A c_B
+    if (gradient) {
+        Matrix G = cA2 * m_vb_evb_ff[0]->Gradient() + cB2 * m_vb_evb_ff[1]->Gradient();   // Eh/Bohr
+        // dH12/dx = -beta H12 dsigma/dx, dsigma/dx_Y = (x_Y - x_C) / (r_Y R_Y)
+        if (cAcB2 != 0.0 && rn > 1e-12 && rx > 1e-12) {
+            const double f = cAcB2 * (-m_vb_evb_beta * H);
+            const Eigen::Vector3d gn = f * dn / (rn * m_vb_evb_rnu_bohr);
+            const Eigen::Vector3d gx = f * dx / (rx * m_vb_evb_rx_bohr);
+            G.row(m_vb_nu) += gn.transpose();
+            G.row(m_vb_x) += gx.transpose();
+            G.row(m_vb_c) -= (gn + gx).transpose();
+        }
+        m_gradient = G;
+    }
+    m_charges = cA2 * m_vb_evb_ff[0]->Charges() + cB2 * m_vb_evb_ff[1]->Charges();
+    const int dom = (cA2 >= 0.5) ? 0 : 1;   // energy components: those of the dominant diabat (the coupling is in none)
+    if (m_vb_evb_ff[dom]->m_workspace) {
+        m_frag_blend_comp = m_vb_evb_ff[dom]->m_workspace->energyComponents();
+        m_frag_blend_valid = true;
+    }
+    if (m_csr) {
+        m_csr_offset_total = cA2 * m_vb_evb_ff[0]->m_csr_offset + cB2 * m_vb_evb_ff[1]->m_csr_offset;
+        m_csr_feat_total.clear();
+    }
+    m_energy_total = E;
+    m_vb_evb_last[0] = e[0];
+    m_vb_evb_last[1] = e[1];
+    m_vb_evb_last[2] = H;
+    m_vb_evb_last[3] = cA2;
+    m_vb_evb_last[4] = g;
+    m_vb_evb_last[5] = sigma;
+    if (CurcumaLogger::get_verbosity() >= 2)
+        CurcumaLogger::info(fmt::format("rev_vb_evb: E_A {:.10f} E_B {:.10f} H12 {:.10f} Eh, c_A^2 {:.6f}, g {:.6f}, s_Nu + s_X {:.6f}, E {:.10f} Eh",
+            e[0], e[1], H, cA2, g, sigma, E));
+    return E;
 }

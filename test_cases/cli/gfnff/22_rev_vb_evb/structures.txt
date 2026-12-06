@@ -1,0 +1,2 @@
+chloride-ch3cl.sn2-ts
+fluoride-ch3cl.sn2-complex

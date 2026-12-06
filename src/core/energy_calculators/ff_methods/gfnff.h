@@ -369,6 +369,9 @@ PARAM(rev_vb_contact_rep_rho, Double, 0.345, "rev_vb_contact_rep: decay length r
 PARAM(rev_vb_contact_rep_table, String, "", "rev_vb_contact_rep: per-element amplitude and contact distance 'Z:D_Eh,r_A;Z:D_Eh,r_A;...' for the charged partner's element Z. '' (default) = built-in entries for F, Cl, Br, I, O, S, C: D_Z = the model's own C-Z well energy (revgfnff b2) in CH3-Z (CH3OH, CH3SH, CH3CN for O, S, C) at its r2SCAN-3c geometry, r_Z = that C-Z distance (no fit to any reference energy). Given entries replace the built-in ones of the same Z; an element without entry is an error.", "Reactive", {})
 PARAM(rev_vb_bond_dissoc, Bool, false, "rev_vb_diabat stage 1b repair R3 (Dec 5, 2026, opt-in, AI-generated, machine-tested only): the forced C-Nu / C-X bond of the diabat is a fading well (the react mode's treatment of a breaking bond, rev_fading_well_weight): its whole well, the Morse tail included, is weighted by the term weight w(r), so a forced bond far beyond its bond length does not keep its depth. No new parameter. Active only while rev_vb_diabat is A or B.", "Reactive", {})
 PARAM(rev_vb_atoms, String, "", "rev_vb_diabat: the three atoms 'c,nu,x' (0-based) - methyl carbon, attaching atom of the nucleophile, attaching atom of the leaving group. '' (default) = from the geometry: the carbon is the only C with exactly three H within 1.25 A, Nu and X are its two nearest non-hydrogen atoms, Nu the one with the lower atom index (the q0_holdout.py convention). Explicit indices are needed when that carbon is not unique (error otherwise).", "Reactive", {})
+PARAM(rev_vb_evb, Bool, false, "RWP-Q Q2b stage 2 (Dec 6, 2026, opt-in, AI-generated, machine-tested only, human testing pending; docs/REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md): two-state EVB of an anionic SN2 system Nu- + CH3-X. The instance holds the two valence-bond diabats A and B (rev_vb_diabat, atoms from rev_vb_atoms, both with the stage-1b diagonal: rev_frag_soft_charge false, rev_vb_contact_rep true, rev_vb_bond_dissoc true; every other switch as given, e.g. rev_charge_state_ref) and returns the lower eigenvalue E = (E_A + E_B)/2 - sqrt(((E_A - E_B)/2)^2 + H12^2) with the exact gradient (Hellmann-Feynman). H12 = sqrt(h_Nu h_X) exp(-beta (s_Nu + s_X - s0_Nu - s0_X)), s_Y = r(C, Y) / (Rcov_C + Rcov_Y) (Pyykko radii), h_Z and s0_Z per element of the attaching atom (rev_vb_evb_table), beta global (rev_vb_evb_beta). Refused together with rev_vb_diabat, topology_mode react, charge_groups, a periodic cell. false = bit-identical. GPU: counted CPU fallback.", "Reactive", {})
+PARAM(rev_vb_evb_beta, Double, 0.539, "rev_vb_evb: decay of the coupling with s_Nu + s_X (dimensionless). 0.539 = least-squares fit of the SHAPE of the four symmetric stretch scans X-CH3-X (X = F, Cl, Br, I; r2SCAN-3c, 25 frames each, one free constant per scan) on the stage-1b diabats; no TS or complex energy enters (test_cases/revgfnff_q2b_evb/q2b_evb_stage2_params.py).", "Reactive", {})
+PARAM(rev_vb_evb_table, String, "", "rev_vb_evb: per-element coupling amplitude and reference s of the attaching atom, 'Z:h_Eh,s0;Z:h_Eh,s0;...'. '' (default) = built-in entries for F, Cl, Br, O, S, C (h_Z reproduces the DLPNO-CCSD(T) forward barrier of the symmetric TS Z-CH3-Z on the stage-1b diabats with CSR T3; s0_Z = s of that TS, r2SCAN-3c geometry, so g = 1 there) and I (from wB97X-3c, no DLPNO). Given entries replace the built-in ones of the same Z; an attaching element without entry is an error.", "Reactive", {})
 PARAM(frag_charge_tau, Double, 1.0, "ensemble: temperature (kcal/mol) of the Boltzmann average over chemically identical charge placements; keeps energy and gradient smooth at degeneracies.", "Fragment charge", {})
 PARAM(frag_charge_sigma, Double, 0.05, "ensemble: width (e) of the weighting by free Phase-1 EEQ charge between different charge carriers that the parity rule leaves tied.", "Fragment charge", {})
 PARAM(frag_charge_atomic_ea, Bool, false, "frag_charge_model ensemble, opt-in (Sep 2026, test_cases/revgfnff/_log/I2_CLF_STATUS.md): for a net charge of -1 whose parity-tied carrier candidates are all SINGLE atoms, weight the chemically different carriers by the experimental atomic electron affinity instead of the free Phase-1 EEQ charge. The asymptote gap E(A-) + E(B) - E(A) - E(B-) is exactly EA(B) - EA(A), while the EEQ free charge measures electronegativity, and the two order F and Cl oppositely: ClF- then dissociates to Cl- + F (the lower state) instead of Cl + F-. Falls back to the free-charge rule when any candidate is polyatomic or its element has no tabulated value.", "Fragment charge", {})
@@ -1174,7 +1177,8 @@ public:
     /// do not apply it and take a counted CPU fallback (docs/REV_GFNFF_EEQ_PHASE2_REG.md).
     bool eeqPhase2RegActive() const { return m_eeq_p2reg.enabled && !m_cell_bohr_ortho.active; }
     /// Claude Generated (Dec 5, 2026): rev_vb_diabat A or B is set (valence-bond diabat; GPU = counted CPU fallback)
-    bool vbDiabatActive() const { return m_vb_diabat != 0; }
+    /// Dec 6, 2026: also rev_vb_evb (the EVB master evaluates two diabat instances on the host)
+    bool vbDiabatActive() const { return m_vb_diabat != 0 || m_vb_evb; }
 
     /**
      * @brief Charge placements of the frag_charge_model ensemble for one corner (bounded selection)
@@ -3891,6 +3895,12 @@ private:
     /// rev_vb_contact_rep (R2, Dec 5, 2026): E = D_Z exp(-(r - r_Z)/rho) of the pair (methyl C, charged partner); adds
     /// dE/dx (Eh/Bohr) into *grad when given
     double vbContactRepulsion(GeoGradMatrix* grad) const;
+    /// rev_vb_diabat / rev_vb_evb: the atoms c, nu, x from rev_vb_atoms or the geometry rule (Claude Generated, Dec 6, 2026)
+    void resolveVBAtoms(int& c, int& nu, int& x) const;
+    /// rev_vb_evb (Claude Generated, Dec 6, 2026, RWP-Q Q2b stage 2): build the two diabat instances A and B
+    void vbEvbBuild();
+    /// rev_vb_evb: E = lower eigenvalue of the 2x2 EVB matrix, gradient c_A^2 g_A + c_B^2 g_B + 2 c_A c_B dH12/dx
+    double vbEvbCalculation(bool gradient);
     void applyUserChargeGroups(int nfrag_topological, const std::vector<int>* topo_fraglist = nullptr) const; ///< turn the groups into m_frag_override (Phase 10 of the topology)
     /// Claude Generated (Oct 2026): rest per_fragment: check coverage, add one neutral group per uncovered fragment, check the charge sum; "" = ok
     std::string completeChargeGroupsPerFragment(const std::vector<int>& topo_fraglist, std::vector<int>& fraglist,
@@ -3978,6 +3988,15 @@ private:
     double m_vb_rep_re_bohr = 0.0;        ///< contact distance r_Z (Bohr)
     mutable double m_vb_rep_e = 0.0;      ///< last contact repulsion energy (Eh), for the log
     bool m_vb_bond_dissoc = false;        ///< rev_vb_bond_dissoc
+    /// rev_vb_evb (Claude Generated, Dec 6, 2026, RWP-Q Q2b stage 2): EVB master holding the diabat instances A and B
+    bool m_vb_evb = false;
+    double m_vb_evb_beta = 0.0;           ///< rev_vb_evb_beta
+    std::string m_vb_evb_table;           ///< rev_vb_evb_table as given
+    double m_vb_evb_h0 = 0.0;             ///< sqrt(h_Nu h_X), Eh
+    double m_vb_evb_s0 = 0.0;             ///< s0_Nu + s0_X
+    double m_vb_evb_rnu_bohr = 0.0, m_vb_evb_rx_bohr = 0.0;   ///< Rcov_C + Rcov_Y in Bohr (s = r / R)
+    std::unique_ptr<GFNFF> m_vb_evb_ff[2];  ///< diabat instances A (0) and B (1), built at the first Calculation()
+    double m_vb_evb_last[6] = { 0, 0, 0, 0, 0, 0 };   ///< E_A, E_B, H12 (Eh), c_A^2, g, s_Nu + s_X of the last call
     double m_frag_tau_eh = 1.0 / 627.5094740631;
     double m_frag_sigma = 0.05;          ///< e, width of the free-charge softmax over carrier classes
     bool m_frag_atomic_ea = false;       ///< frag_charge_atomic_ea: single-atom anion carriers ranked by atomic EA (I2_CLF_STATUS.md)
