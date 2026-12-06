@@ -638,6 +638,13 @@ struct RevSettings {
     double bo5_width = -12.0;     ///< k of the non-bonded repulsion blend switch
     double over_k = 10.0;         ///< softplus steepness
     double over_shift = 0.5;      ///< penalty argument is (bo_sum - valence - over_shift): no penalty for a saturated atom
+    /// Claude Generated (Dec 6, 2026, RWP-Q Q2b stage 2b, rev_vb_bond_fade): ONE pair (i < j, the forced bond of a VB
+    /// diabat) gets its own term-weight switch b = bondOrder(r, vb_pair_R, vb_pair_k) instead of R(i, j)/bo_width; every
+    /// kernel reads it through revWeight(), so bond, angles, torsions, inversions and the share fade together.
+    /// vb_pair_i = -1 (default) = no override, revWeight() evaluates exactly the former expression.
+    int vb_pair_i = -1, vb_pair_j = -1;
+    double vb_pair_R = 0.0;       ///< Bohr
+    double vb_pair_k = -7.5;
     /// Claude Generated (Oct 16, 2026, OverCoord diagnosis): E_over's valence is Val_Z + X_i with X_i the
     /// conserving share's excess-budget cap (shareCapForAtom: group 13 +1, period >= 3 groups 15-17
     /// 6 - Val_Z, otherwise clip(Q_group) and the donor rule; H/F 0). Before, E_over used the bare
@@ -1793,7 +1800,10 @@ private:
     /// rev-gfnff: continuous bond order of a pair at distance r (Bohr); dw = db/dr
     double revWeight(int i, int j, double r, double* dw) const {
         double d = 0.0;
-        const double w = RevGFNFF::bondOrder(r, m_rev.R(i, j), m_rev.bo_width, &d);
+        // rev_vb_bond_fade (Dec 6, 2026): the forced bond of a VB diabat uses its own switch (see RevSettings::vb_pair_i)
+        const bool vb_pair = m_rev.vb_pair_i >= 0 && ((i == m_rev.vb_pair_i && j == m_rev.vb_pair_j) || (i == m_rev.vb_pair_j && j == m_rev.vb_pair_i));
+        const double w = vb_pair ? RevGFNFF::bondOrder(r, m_rev.vb_pair_R, m_rev.vb_pair_k, &d)
+                                 : RevGFNFF::bondOrder(r, m_rev.R(i, j), m_rev.bo_width, &d);
         const double denom = 1.0 - m_rev.w_join;
         if (w <= m_rev.w_join || denom <= 0.0) {
             if (dw) *dw = 0.0;

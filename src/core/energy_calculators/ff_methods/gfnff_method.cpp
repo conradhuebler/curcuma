@@ -805,6 +805,13 @@ GFNFF::GFNFF(const json& parameters)
             m_vb_bond_dissoc = m_parameters.value("rev_vb_bond_dissoc", false);
             if (m_vb_contact_rep && !(m_vb_rep_rho_bohr > 0.0))
                 throw std::runtime_error("GFN-FF: rev_vb_contact_rep_rho must be > 0");
+            // stage 2b R5 (Claude Generated, Dec 6, 2026; fallbacks == PARAM defaults in gfnff.h)
+            m_vb_bond_fade = m_parameters.value("rev_vb_bond_fade", false);
+            m_vb_fade_center = m_parameters.value("rev_vb_bond_fade_center", 1.8);
+            m_vb_fade_width = m_parameters.value("rev_vb_bond_fade_width", -15.0);
+            m_vb_cn_exclude = m_parameters.value("rev_vb_cn_exclude", false);   // stage 2b R6
+            if (m_vb_bond_fade && (!(m_vb_fade_center > 0.0) || !(m_vb_fade_width < 0.0)))
+                throw std::runtime_error("GFN-FF: rev_vb_bond_fade needs rev_vb_bond_fade_center > 0 and rev_vb_bond_fade_width < 0");
         }
         if (m_vb_diabat != 0) {
             if (m_topology_mode == "react")
@@ -821,6 +828,16 @@ GFNFF::GFNFF(const json& parameters)
         if (m_vb_evb) {
             m_vb_evb_beta = m_parameters.value("rev_vb_evb_beta", 0.539);
             m_vb_evb_table = m_parameters.value("rev_vb_evb_table", std::string(""));
+            // stage 2b (Claude Generated, Dec 6, 2026; fallbacks == PARAM defaults in gfnff.h): form of the distance factor g
+            const std::string form = m_parameters.value("rev_vb_evb_coupling", std::string("exp"));
+            if (form == "onesided")
+                m_vb_evb_onesided = true;
+            else if (form != "exp")
+                throw std::runtime_error("GFN-FF: rev_vb_evb_coupling must be 'exp' or 'onesided', got '" + form + "'");
+            m_vb_evb_beta1 = m_parameters.value("rev_vb_evb_onesided_beta", 1.76);
+            m_vb_cn_exclude = m_parameters.value("rev_vb_cn_exclude", false);   // master: selects the built-in h table (R6 diagonal)
+            if (m_vb_evb_onesided && !(m_vb_evb_beta1 >= 0.0))
+                throw std::runtime_error("GFN-FF: rev_vb_evb_onesided_beta must be >= 0");
             if (m_vb_diabat != 0)
                 throw std::runtime_error("GFN-FF: rev_vb_evb holds both diabats itself and cannot be combined with rev_vb_diabat");
             if (m_topology_mode == "react")
@@ -1881,6 +1898,8 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                 m_last_cn_neighbors= std::move(fused.neighbors);
                 m_last_dcn         = std::move(fused.dcn_store);
                 m_used_fused_cn_dcn = true;
+                if (m_vb_diabat != 0 && m_vb_cn_exclude)
+                    throw std::runtime_error("GFN-FF: rev_vb_cn_exclude is not implemented for the fused CN+DCN build (GFNFF_CN_DCN_FUSION)");
             }
             if (!m_used_fused_cn_dcn) {
 #endif
@@ -1921,6 +1940,10 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
         t_cn = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
     }
 
+    // rev_vb_cn_exclude (stage 2b R6, Claude Generated, Dec 6, 2026): the diabat's forced-off pair leaves the CN
+    if (m_vb_diabat != 0 && m_vb_cn_exclude && !reuse_cn && !gpu_only)
+        vbExcludeCNPairValue();
+
     // Distribute D3 CN to CPU ForceField and workspace (skip for GPU-only path)
     if (!gpu_only) {
         if (m_workspace) {
@@ -1957,7 +1980,10 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
         // rev-gfnff stage 2 (Sep 2026): the charges cached by the topology-initialisation
         // Phase 2 are the CONSTRAINED EEQ ones - they are not the split-charge solution and
         // carry no p values for the hardness kernel, so the SQE solve must always run here.
-        && !m_rev_sqe;
+        && !m_rev_sqe
+        // rev_vb_cn_exclude (stage 2b R6, Dec 6, 2026): the topology-build charges were solved with the full CN; the
+        // per-step CN excludes the ion fragment, so the charges must be solved again with it (else Hellmann-Feynman breaks)
+        && !(m_vb_diabat != 0 && m_vb_cn_exclude);
     if (eeq_charges_current && CurcumaLogger::get_verbosity() >= 2) {
         CurcumaLogger::info("GFN-FF: Skipping redundant Phase-2 EEQ (geometry unchanged)");
     }
@@ -2073,6 +2099,8 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                 m_last_cn_neighbors.empty() ? nullptr : &m_last_cn_neighbors;
             m_last_dcn = calculateCoordinationNumberDerivatives(
                 m_last_cn, m_last_cn_raw, cn_deriv_cutoff_sq, pool, total_threads, nbr_ptr);
+            if (m_vb_diabat != 0 && m_vb_cn_exclude)   // stage 2b R6 (Dec 6, 2026)
+                vbExcludeCNPairDerivative();
             if (do_timing) {
                 t_dcn = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
             }
@@ -7363,7 +7391,8 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
     params.bonds = generateBondsNative(topo_info);
     // rev_vb_bond_dissoc (stage 1b R3, Claude Generated, Dec 5, 2026): the diabat's forced bond is a fading well, i.e. its
     // whole well (Morse tail included) carries the term weight w(r) as a breaking bond of the react mode does
-    if (m_vb_diabat != 0 && m_vb_bond_dissoc)
+    // rev_vb_bond_fade (stage 2b R5, Dec 6, 2026) needs the same marking: its own switch then weights the whole well
+    if (m_vb_diabat != 0 && (m_vb_bond_dissoc || m_vb_bond_fade))
         for (auto& b : params.bonds)
             if (m_bond_force_on.count({ std::min(b.i, b.j), std::max(b.i, b.j) }))
                 b.rev_fading = true;
@@ -18250,6 +18279,20 @@ void GFNFF::fillRevPerAtom()
         if (auto it = m_rev_p_over.find(Z); it != m_rev_p_over.end())
             rv.over_p[i] = it->second;
         rv.valence[i] = revValence(Z);
+    }
+    // rev_vb_bond_fade (Claude Generated, Dec 6, 2026, stage 2b R5): the forced bond of the diabat gets its own term-weight
+    // switch, centre c (Rcov_C + Rcov_Z) with the Pyykko radii of the EVB coordinate s; no override otherwise
+    rv.vb_pair_i = rv.vb_pair_j = -1;
+    if (m_vb_diabat != 0 && m_vb_bond_fade && m_vb_c >= 0) {
+        const int bonded = (m_vb_diabat == 1) ? m_vb_x : m_vb_nu;
+        const int zc = m_atoms[m_vb_c], zb = m_atoms[bonded];
+        const int nrad = static_cast<int>(Elements::CovalentRadius.size());
+        if (zc <= 0 || zb <= 0 || zc >= nrad || zb >= nrad || !(Elements::CovalentRadius[zc] > 0.0) || !(Elements::CovalentRadius[zb] > 0.0))
+            throw std::runtime_error(fmt::format("GFN-FF: rev_vb_bond_fade: no covalent radius for Z = {} / {}", zc, zb));
+        rv.vb_pair_i = std::min(m_vb_c, bonded);
+        rv.vb_pair_j = std::max(m_vb_c, bonded);
+        rv.vb_pair_R = m_vb_fade_center * (Elements::CovalentRadius[zc] + Elements::CovalentRadius[zb]) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+        rv.vb_pair_k = m_vb_fade_width;
     }
     // Claude Generated (Oct 17, 2026): closed shell = no unpaired electron requested and an
     // even electron count; read only by the onium rule of the conserving share.

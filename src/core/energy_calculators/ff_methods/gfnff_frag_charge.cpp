@@ -57,6 +57,7 @@
 #include "src/core/elements.h"
 #include "src/core/units.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"
+#include "src/core/math_compat.h"
 #include "src/core/curcuma_logger.h"
 
 #include <algorithm>
@@ -1777,7 +1778,9 @@ void GFNFF::setupVBDiabat()
     if (m_vb_contact_rep) {
         std::map<int, std::pair<double, double>> tab = {
             { 9, { 0.15212, 1.3927 } }, { 17, { 0.08600, 1.8091 } }, { 35, { 0.10366, 1.9626 } }, { 53, { 0.08291, 2.1652 } },
-            { 8, { 0.14276, 1.4260 } }, { 16, { 0.10552, 1.8386 } }, { 6, { 0.19565, 1.4503 } } };
+            { 8, { 0.14276, 1.4260 } }, { 16, { 0.10552, 1.8386 } }, { 6, { 0.19565, 1.4503 } },
+            // Dec 6, 2026 (stage 2b, same rule, A1n_mol_CH3NH2 / A1n_mol_CH3PH2): N of NH2-, P of PH2-
+            { 7, { 0.14698, 1.4700 } }, { 15, { 0.09437, 1.8734 } } };
         if (!m_vb_rep_table.empty()) {
             std::string spec = m_vb_rep_table;
             std::replace(spec.begin(), spec.end(), ';', ' ');
@@ -1854,6 +1857,103 @@ void GFNFF::applyVBDiabatGroups(const std::vector<std::vector<int>>& nb) const
         CurcumaLogger::info(fmt::format("rev_vb_diabat: {} fragments, charge {} on fragment {} (atom {})", fr.first, m_charge, fl[open], open));
 }
 
+/**
+ * @brief rev_vb_cn_exclude (stage 2b R6, Claude Generated, Dec 6, 2026): the fragment of the diabat's charged, non-bonded
+ * partner (the free ion of the VB structure) is not coordinated to the rest of the molecule in the per-step GFN-FF CN.
+ *
+ * CN_i = log(1 + e^cnmax) - log(1 + e^(cnmax - CN_raw,i)), CN_raw,i = sum_j 1/2 (1 + erf(kn (r_ij - R_ij)/R_ij)) (kn -7.5,
+ * cnmax 4.4, R_ij = sum of the GFN-FF CN radii; gfnff_cn.f90). Every pair between the ion fragment F (the fragment of the
+ * charged partner in the diabat's bond list) and the other atoms is removed: CN_raw of an atom in F is recomputed from the
+ * pairs inside F only (a single-atom ion gets CN 0 exactly, where cn_zero_guard holds the self-energy flat), the cross
+ * counts are subtracted from the other atoms, and vbExcludeCNPairDerivative() removes the same pairs from dCN/dx.
+ * Why: GFN-FF's geometric CN counts the methyl C (and H) for the ion, and the EEQ term -q cnf sqrt(CN) charges an anion
+ * cnf sqrt(CN) at short C...Nu distances (F 28, Br 22, I 33 kcal/mol at the symmetric TS). AI-generated, machine-tested only.
+ */
+static double vbCnCount(double r, double R)
+{
+    return 0.5 * (1.0 + curcuma_erf(-7.5 * (r - R) / R));
+}
+
+void GFNFF::vbExcludeCNPairValue()
+{
+    const auto& fl = m_frag_override.fraglist;
+    const int o = (m_vb_diabat == 1) ? m_vb_nu : m_vb_x;
+    if (o < 0 || static_cast<int>(fl.size()) != m_atomcount || m_last_cn_raw.size() != m_atomcount || m_last_cn.size() != m_atomcount)
+        throw std::runtime_error("GFN-FF: rev_vb_cn_exclude needs the diabat fragments and the raw CN of the per-step build");
+    const double cnmax = 4.4;
+    const int fo = fl[o];
+    std::vector<double> rc(m_atomcount);
+    for (int i = 0; i < m_atomcount; ++i)
+        rc[i] = GFNFFParameters::gfnff_cn_rcov_bohr(cnAtoms()[i]);
+    // same pair set as the value build: the neighbour list when there is one, else every pair inside the CN threshold
+    const bool have_nb = static_cast<int>(m_last_cn_neighbors.size()) == m_atomcount;
+    auto partners = [&](int i, auto&& f) {
+        if (have_nb) {
+            for (int j : m_last_cn_neighbors[i]) f(j);
+        } else {
+            for (int j = 0; j < m_atomcount; ++j) if (j != i) f(j);
+        }
+    };
+    const double thr = cnThresholdSqBohr();
+    for (int i = 0; i < m_atomcount; ++i) {
+        if (rc[i] == 0.0)
+            continue;
+        const bool in_f = fl[i] == fo;
+        double raw = 0.0, cross = 0.0;
+        partners(i, [&](int j) {
+            if (j == i || rc[j] == 0.0)
+                return;
+            const double r2 = (m_geometry_bohr.row(i) - m_geometry_bohr.row(j)).squaredNorm();
+            if (!have_nb && r2 > thr)
+                return;
+            const double cnt = vbCnCount(std::sqrt(r2), rc[i] + rc[j]);
+            if ((fl[j] == fo) == in_f)
+                raw += cnt;
+            else
+                cross += cnt;
+        });
+        if (in_f)
+            m_last_cn_raw[i] = raw;                                       // inside the ion only (exactly 0 for a single atom)
+        else if (cross != 0.0)
+            m_last_cn_raw[i] = std::max(0.0, m_last_cn_raw[i] - cross);
+        else
+            continue;
+        m_last_cn[i] = curcuma_log(1.0 + curcuma_exp(cnmax)) - curcuma_log(1.0 + curcuma_exp(cnmax - m_last_cn_raw[i]));
+    }
+}
+
+void GFNFF::vbExcludeCNPairDerivative()
+{
+    // The derivative build stores per pair (i > j, r_vec = x_j - x_i, comp = d count/dr * r_vec/r):
+    //   diag(i) -= dlog_i comp, diag(j) += dlog_j comp, pairs {i, j, -dlog_j comp}, {j, i, +dlog_i comp},
+    // dlog = e^cnmax / (e^cnmax + e^CN_raw) from the (already corrected) CN_raw. Undo exactly that for every cross pair.
+    const auto& fl = m_frag_override.fraglist;
+    const int o = (m_vb_diabat == 1) ? m_vb_nu : m_vb_x;
+    if (o < 0 || static_cast<int>(fl.size()) != m_atomcount || m_last_dcn.natoms != m_atomcount)
+        return;
+    const int fo = fl[o];
+    const double kn = -7.5, cnmax = 4.4, sqrtpi = 1.77245385091;
+    for (auto& p : m_last_dcn.pairs) {
+        if ((fl[p.i] == fo) == (fl[p.j] == fo))
+            continue;
+        if (p.i > p.j) {
+            const int i = p.i, j = p.j;
+            const double R = GFNFFParameters::gfnff_cn_rcov_bohr(cnAtoms()[i]) + GFNFFParameters::gfnff_cn_rcov_bohr(cnAtoms()[j]);
+            const Eigen::Vector3d rv = m_geometry_bohr.row(j).transpose() - m_geometry_bohr.row(i).transpose();
+            const double r = rv.norm();
+            const double dr = (r - R) / R;
+            const Eigen::Vector3d comp = ((kn / sqrtpi) * std::exp(-kn * kn * dr * dr) / R) * rv / r;
+            const double dlog_i = std::exp(cnmax) / (std::exp(cnmax) + std::exp(m_last_cn_raw[i]));
+            const double dlog_j = std::exp(cnmax) / (std::exp(cnmax) + std::exp(m_last_cn_raw[j]));
+            for (int d = 0; d < 3; ++d) {
+                m_last_dcn.diag(i, d) += dlog_i * comp[d];
+                m_last_dcn.diag(j, d) -= dlog_j * comp[d];
+            }
+        }
+        p.cx = p.cy = p.cz = 0.0;
+    }
+}
+
 // ============================================================================================
 // rev_vb_evb: two-state EVB over the valence-bond diabats A and B (Claude Generated, Dec 6, 2026, RWP-Q Q2b stage 2,
 // docs/REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md). AI-generated, machine-tested only; human production testing pending.
@@ -1861,6 +1961,7 @@ void GFNFF::applyVBDiabatGroups(const std::vector<std::vector<int>>& nb) const
 //   H = | E_A  H12 |   E = m - sqrt(d^2 + H12^2),  m = (E_A + E_B)/2,  d = (E_A - E_B)/2   (lower eigenvalue)
 //       | H12  E_B |
 //   H12 = sqrt(h_Nu h_X) g,  g = exp(-beta (s_Nu + s_X - s0_Nu - s0_X)),  s_Y = r(C, Y) / (Rcov_C + Rcov_Y)
+//   stage 2b (Dec 6, 2026, rev_vb_evb_coupling onesided): g = exp(-b max(0, x)^2), x = s_Nu + s_X - s0_Nu - s0_X
 //
 // (Warshel and Weiss, J. Am. Chem. Soc. 102 (1980) 6218). E_A, E_B are two complete GFN-FF evaluations of this geometry,
 // each by its own GFNFF instance with rev_vb_diabat A / B (bond membership and charge placement fixed, the stage-1b
@@ -1888,7 +1989,16 @@ void GFNFF::vbEvbBuild()
     std::map<int, std::pair<double, double>> tab = {
         { 9, { 0.15068248, 1.334660 } }, { 17, { 0.07218798, 1.358930 } }, { 35, { 0.10213947, 1.325309 } },
         { 53, { 0.11347030, 1.299637 } }, { 8, { 0.08939884, 1.426807 } }, { 16, { 0.06141417, 1.384218 } },
-        { 6, { 0.07832375, 1.399373 } } };   // kcal/mol: F 94.55, Cl 45.30, Br 64.09, I 71.20, O 56.10, S 38.54, C 49.15
+        { 6, { 0.07832375, 1.399373 } },     // kcal/mol: F 94.55, Cl 45.30, Br 64.09, I 71.20, O 56.10, S 38.54, C 49.15
+        // stage 2b (Dec 6, 2026): N of NH2- and P of PH2- by the same rule from the P6 DLPNO symmetric TS (A1n_ts_NH2_NH2_r,
+        // A1n_ts_PH2_PH2; q2b_evb_2b.py), kcal/mol 7.69 and 15.54; before, these elements were an error
+        { 7, { 0.01224997, 1.454522 } }, { 15, { 0.02477211, 1.385945 } } };
+    // stage 2b (Dec 6, 2026): with rev_vb_cn_exclude the diabats are lower at the crossing point, so h_Z is made again by the same
+    // rule on those diabats (q2b_evb_2b.py, CSR T3; I from DLPNO of the P6 data); s0_Z are the same geometries.
+    if (m_vb_cn_exclude)
+        tab = { { 9, { 0.11098997, 1.334660 } }, { 17, { 0.06666052, 1.358930 } }, { 35, { 0.06965389, 1.325309 } },
+                { 53, { 0.06392434, 1.299637 } }, { 8, { 0.08085358, 1.426807 } }, { 16, { 0.06187618, 1.384218 } },
+                { 6, { 0.08673543, 1.399373 } }, { 7, { 0.00961563, 1.454522 } }, { 15, { 0.02820900, 1.385945 } } };
     if (!m_vb_evb_table.empty()) {
         std::string spec = m_vb_evb_table;
         std::replace(spec.begin(), spec.end(), ';', ' ');
@@ -1924,8 +2034,9 @@ void GFNFF::vbEvbBuild()
     m_vb_evb_ff[1].reset();
     if (CurcumaLogger::get_verbosity() >= 1)
         CurcumaLogger::result(fmt::format("rev_vb_evb: methyl C {}, Nu {} (Z {}), X {} (Z {}); sqrt(h_Nu h_X) = {:.4f} kcal/mol, "
-                                          "s0_Nu + s0_X = {:.4f}, beta = {:.4f}",
-            c, nu, m_atoms[nu], x, m_atoms[x], m_vb_evb_h0 * 627.5094740631, m_vb_evb_s0, m_vb_evb_beta));
+                                          "s0_Nu + s0_X = {:.4f}, g {} beta = {:.4f}",
+            c, nu, m_atoms[nu], x, m_atoms[x], m_vb_evb_h0 * 627.5094740631, m_vb_evb_s0, m_vb_evb_onesided ? "onesided" : "exp",
+            m_vb_evb_onesided ? m_vb_evb_beta1 : m_vb_evb_beta));
 }
 
 double GFNFF::vbEvbCalculation(bool gradient)
@@ -1977,7 +2088,17 @@ double GFNFF::vbEvbCalculation(bool gradient)
     const Eigen::Vector3d dx = (m_geometry_bohr.row(m_vb_x) - m_geometry_bohr.row(m_vb_c)).transpose();
     const double rn = dn.norm(), rx = dx.norm();
     const double sigma = rn / m_vb_evb_rnu_bohr + rx / m_vb_evb_rx_bohr;
-    const double g = std::exp(-m_vb_evb_beta * (sigma - m_vb_evb_s0));
+    // g: 'exp' (stage 2) exp(-beta x), or 'onesided' (stage 2b) exp(-b max(0, x)^2), x = sigma - sigma0; dgx = (dg/dsigma)/g
+    const double xs = sigma - m_vb_evb_s0;
+    double g, dgx;
+    if (m_vb_evb_onesided) {
+        const double xp = std::max(0.0, xs);
+        g = std::exp(-m_vb_evb_beta1 * xp * xp);
+        dgx = -2.0 * m_vb_evb_beta1 * xp;
+    } else {
+        g = std::exp(-m_vb_evb_beta * xs);
+        dgx = -m_vb_evb_beta;
+    }
     const double H = m_vb_evb_h0 * g;
     const double m = 0.5 * (e[0] + e[1]);
     const double d = 0.5 * (e[0] - e[1]);
@@ -1988,9 +2109,9 @@ double GFNFF::vbEvbCalculation(bool gradient)
     const double cAcB2 = (R > 0.0) ? -H / R : 0.0;   // 2 c_A c_B
     if (gradient) {
         Matrix G = cA2 * m_vb_evb_ff[0]->Gradient() + cB2 * m_vb_evb_ff[1]->Gradient();   // Eh/Bohr
-        // dH12/dx = -beta H12 dsigma/dx, dsigma/dx_Y = (x_Y - x_C) / (r_Y R_Y)
+        // dH12/dx = H12 (dg/dsigma)/g dsigma/dx = dgx H12 dsigma/dx, dsigma/dx_Y = (x_Y - x_C) / (r_Y R_Y)
         if (cAcB2 != 0.0 && rn > 1e-12 && rx > 1e-12) {
-            const double f = cAcB2 * (-m_vb_evb_beta * H);
+            const double f = cAcB2 * (dgx * H);
             const Eigen::Vector3d gn = f * dn / (rn * m_vb_evb_rnu_bohr);
             const Eigen::Vector3d gx = f * dx / (rx * m_vb_evb_rx_bohr);
             G.row(m_vb_nu) += gn.transpose();

@@ -134,10 +134,13 @@
 //      m_vb_rep_*, m_vb_bond_dissoc) (Claude Generated).
 // 40 = Dec 6, 2026, RWP-Q Q2b stage 2: rev_vb_evb, new members in GFNFF (m_vb_evb*, two owned diabat instances)
 //      (Claude Generated).
+// 41 = Dec 6, 2026, RWP-Q Q2b stage 2b: rev_vb_bond_fade (RevSettings::vb_pair_*, FFWorkspace layout; m_vb_bond_fade,
+//      m_vb_fade_*), rev_vb_cn_exclude (m_vb_cn_exclude) and rev_vb_evb_coupling (m_vb_evb_onesided, m_vb_evb_beta1)
+//      in GFNFF (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 40
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 41
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

@@ -175,3 +175,112 @@ property of the element in this model. Symmetric points are single points: form 
 
 TS criterion on iodine is met (10.8, n = 4), but with 20 kcal/mol per-direction errors hidden by the reaction-energy error of the separated species; N and P need h 4-12 times smaller than every other element, and the average-h
 prediction for N misses by 32 (n = 1). Refutation measurement for "h is an element property": a second N or P TS with DLPNO (NH2/Cl, PH2/Cl, PH2/Br TS searches failed).
+
+## Stage 2b: diagonal and coupling coordinate (Dec 6, 2026)
+
+🤖 AI-generated, ⚙️ machine-tested, human review pending. Every change is an opt-in switch (default off = bitwise);
+plugin ABI 40 -> 41. Script `test_cases/revgfnff_q2b_evb/q2b_evb_2b.py` (untracked; header holds the pre-registered rules,
+cache `rows_2b.json`), FD `q2b_evb_2b_fd.py` (`fd_2b.out`). Training data: the 4 symmetric stretch scans (all shape
+parameters) and the 9 symmetric DLPNO TS (h_Z; I_I and NH2/PH2 from the P6 data, I_I with the iodine ECP set). Test data:
+14 asymmetric DLPNO TS + 4 iodine TS (K3, n = 18), 33 complexes (K1). Selection rule: minimum scan-shape rms (100 frames).
+I = (err_fwd + err_rev)/2, fwd = Nu- + CH3-X from separated b2 species (CSR T3).
+
+### Changes
+
+- **Table gap (task 0)**: built-in R2 entries N 0.14698 Eh / 1.4700 A, P 0.09437 Eh / 1.8734 A (stage-1b rule; the rule
+  reproduces the built-in F, Cl, O, Br, I, S to the printed digits; C of CN- cannot be read by the script, kept). Built-in
+  EVB entries N (h 7.69 kcal/mol, s0 1.4545) and P (15.54, 1.3859) from the P6 symmetric TS. Before, N and P were errors.
+- **R5 `rev_vb_bond_fade`** (+ `_center`, `_width`): the forced bond gets its own term-weight switch b = 1/2 (1 + erf(k (s -
+  c)/c)), s = r/(Rcov_C + Rcov_Z) (Pyykko), through `RevSettings::vb_pair_*` in `FFWorkspace::revWeight`, so the well and
+  every angle/torsion term through that bond fade together. Element dependence only through the radii.
+- **R6 `rev_vb_cn_exclude`**: every pair between the ion fragment of the diabat (charged, non-bonded partner) and the rest
+  leaves the per-step CN (value and dCN/dx; `vbExcludeCNPairValue/Derivative`). No parameter. The topology-build Phase-2
+  charges are not reused with R6 (they were solved with the full CN; reusing them broke Hellmann-Feynman, FD error 5e-4
+  Eh/A before the fix).
+- **`rev_vb_evb_coupling onesided`** (+ `rev_vb_evb_onesided_beta` 1.76): g = exp(-b max(0, x)^2), x = s_Nu + s_X - s0_Nu - s0_X
+  ('exp' = stage 2, default). With R6 the EVB master takes a second built-in h table (same rule on the R6 diabats).
+
+### Findings on the diagonal (task 1)
+
+- **R3 is not the cause; the fader idea is refuted on the scans.** w of the forced bond is 0.991-1.000 over all scan frames
+  (CURCUMA_WELLDUMP); the stage-1b variants with and without R3 differ by <= 0.4 kcal/mol on the scans. R5 grid (c 1.35-1.8,
+  k -4 to -15, 40 points, both g forms): no point puts the EVB or E_A minimum within +-2 frames for all four scans (I 8-12
+  frames late at every point); the points closest to K2 (c 1.35-1.5) raise h (F 95 -> 95-122) and worsen every test quantity (K1 14.0-21.0, K3 I
+  11.4-13.3). By the selection rule the best R5 point (c 1.8, k -15) is inactive in the scan range (rms 5.0495 vs 5.0530).
+- **Cause of the falling diagonal (decomposition, diabat A, Cl/F/I scans):** moving only Nu out from the TS distance by 0.3 A
+  lowers E_A by 43 (F), 13 (Cl), 22 (I); stretching only C-X raises it by 10, 6, 1. Of the Nu part: R2 decay 13/8/6 and
+  Coulomb 14/1/13, the latter mostly the EEQ term -q cnf sqrt(CN) of the ion, whose CN counts the methyl C (cnf F 0.064, Br
+  0.050, I 0.069, Cl 0.014: the scan that was least wrong is the one with the small cnf).
+- **h is mostly diagonal artefact:** h_Z vs R2(TS) + ion-CN term at the symmetric TS: Pearson r 0.89 (n = 9); h minus both is
+  25.8-28.8 kcal/mol for Cl, Br, I, O, S, C (n = 6), 41.5 for F, -10.7 for N, 7.1 for P.
+- R6 removes the CN part: h F 94.6 -> 69.6, Cl 45.3 -> 41.8, Br 64.1 -> 43.7, I 71.0 -> 40.1, O 56.1 -> 50.7, S 38.5 -> 38.8,
+  C 49.1 -> 54.4, N 7.7 -> 6.0, P 15.5 -> 17.7; physical-diabat complex binding MAD 6.40 -> 5.45 (n = 33). With R6 alone E_A
+  still has its minimum at the last frame of all four scans; R6 + R5 grid (same 40 points): no point meets +-2 on all four
+  (n = 162 grid lines in both grids); at c 1.35-1.4 iodine reaches it, but F and Cl then sit 5-7 frames too early.
+
+### Results (selected model = R6 + onesided, b 1.76; R5 off; offline closed form = code within 1.1e-7 Eh, n = 172,
+rounding of the s0 table)
+
+| quantity | stage 2 (exp) | onesided, no R6 (b 3.58) | **R6 + onesided** | criterion |
+|---|---|---|---|---|
+| scan-shape rms, all 100 frames | 6.41 | 5.05 | **4.03** | selection |
+| K2 EVB argmin F/Cl/Br/I (r2SCAN 10/15/12/12) | 4/9/24/24 | 6/16/15/18 | **5/19/14/17** | +-2: **not met** (F, Cl, I) |
+| K2 max step / shape rms per scan | <= 2.9 / 9.6, 5.6, 3.6, 5.4 | <= 3.6 / 3.8, 2.0, 5.6, 7.2 | **<= 3.6 / 6.0, 2.3, 3.2, 3.7** | <= 5 / <= 10: met |
+| K1 complex binding MAD (n = 33) | 11.85 | 10.55 | **10.49** (mean -10.2) | <= 6.0: **not met** |
+| K3 I MAD / fwd MAD / rev MAD (n = 18) | 9.80 / 25.8 / 18.5 | 8.65 / 24.9 / 17.7 | **7.70 / 23.1 / 18.0** | I <= 15 met, fwd <= 20 **not met** |
+| K4 LOEO pooled I / fwd (n = 47 incl. sym. TS) | 12.9 / 24.9 | 12.6 / 24.5 | **8.5 / 21.4** | I met, fwd **not met** |
+| K4 asymmetric TS only (n = 38) | 10.7 / 25.5 | 10.3 / 25.0 | **7.1 / 23.0** | information |
+
+- LOEO per element (R6 + onesided, I MAD, n): F 10.5 (8), Cl 6.2 (7), Br 4.7 (5), I 3.7 (5), O 7.0 (7), S 4.6 (5), C 9.3 (7),
+  **N 33.9 (2), P 25.5 (1)**: N and P still need h 6-18 against 39-70 for the others; the mean of the others misses them.
+- Forward-error floor: the b2 separated species carry reaction-energy errors (err_fwd - err_rev, any TS energy) of median
+  |26.5| kcal/mol (CN pairs 50-93, n = 18); even I = 0 for every TS gives fwd MAD 18.8. K3/K4-fwd <= 20 needs nearly perfect
+  TS energies; the EVB cannot change the species energies.
+- NH2/F (n = 1): I +4.8 (stage 2 +15.1); fwd -9.0, rev +18.5.
+
+### Why K1 is not reachable with g(s_Nu, s_X) (task 2)
+
+The early F/OH TS (F_Br, F_Cl, F_I, OH_Br, OH_Cl, I_OH, I_CN, OH_CN) lie within 0.1 (in s - s0 of both pairs) of a complex
+geometry: 9 of 18 TS within 0.1, OH_CN at 0.00; their CH3 umbrella (0.31-0.39 A) is that of the complexes (0.29-0.43 A).
+Any coupling factor of these coordinates gives the same H12 at those TS and complexes; with h 39-70 the complexes are
+over-bound (mean -10.2). The premise of the task (complex = ion at 3-4 A, TS = both C-X at 1.2-1.4 r_eq) does not hold for
+the F/OH TS of this set. An asymmetry term (s_Nu - s_X) has no training data: the scans are symmetric.
+
+### Checks (K5)
+
+- Switches off bitwise, binary before (stage 2, md5 10234e0b) / after: Cl-CH3-Cl TS revgfnff and gfnff, caffeine, F- ...
+  CH3Cl react mode, EVB 'exp' at TS and complex, diabat A + R2 + R3: 7/7 `-dump_gradient` md5 identical; 20 fs react MD:
+  `md.csv`, trajectory, `final.json` identical.
+- FD full surface (h 1e-4 A, n = 18 each), R6 + onesided: F_Cl TS 1.1e-8, complex at g 0.98 7.2e-9, at g 0.0026 6.8e-9,
+  Cl_Cl stretched to x = +0.002 1.4e-8, Cl_Cl r2SCAN TS (x = 0, the seam) 1.9e-6: error proportional to h (onesided, b 3.58:
+  4.1e-6 / 1.1e-6 / 3.0e-7 at h 1e-4 / 3e-5 / 1e-5), the curvature jump of g, not a gradient error. R6 diabats A and B at
+  I_I, F_Cl, OH_CN TS: 1.0e-8 to 3.1e-8. R5 (c 1.5, k -15): same values as without it.
+- ctest `cli_gfnff_22_rev_vb_evb` extended to 26 checks (2b: off == absent, onesided g closed form, R6 table, FD R6 and R5);
+  `cli_gfnff_*` + `gfnff_param_fallbacks` 30/30 (GPU test skipped); `check_gfnff_fallbacks.py` 362 literals OK; `structinv`
+  205/206 (known `formic_acid_water_proton_transfer_ts_gfnff` rotate 3.66e-8).
+
+### Limits
+
+Gas phase, methyl SN2, single points on r2SCAN-3c geometries; h from n = 1 symmetric TS per element; R6 was added after the
+first test evaluation of R5 (the selection rule was kept, but the candidate set grew after seeing test numbers; R6 has no
+parameter and its motivation came from the scans and symmetric TS only); s0_Z needs the symmetric TS geometry of each
+element; the onesided g has a curvature jump at every symmetric TS (Hessians and TS searches there are ill-defined); no MD,
+no optimisation; GPU never run (counted CPU fallback); R6 not available with the fused CN build (error).
+
+### Counter-questions
+
+- Is h a coupling? Mostly not: r 0.89 with two diagonal terms (n = 9); after R6 the 7 original elements span 39-70 (was 39-95).
+  Refuted by a diagonal free of artefacts that still needs h > 30: the remaining ~27 for Cl/Br/I/O/S/C may be such a residue
+  (or the R2 wall); not separable here.
+- Is the LOEO gain (12.9 -> 8.5) real? It comes from the narrower h spread, with no parameter fitted to TS; N/P (n = 3) still
+  fail. Refuted by new elements or TS with DLPNO giving I MAD > 15.
+- Does the fwd criterion test the EVB? Only partly: its floor at I = 0 is 18.8 from the separated species.
+
+### Recommendation
+
+Stop the EVB line for K1 and K2 on these coordinates: K1 is structurally unreachable with any g(s_Nu, s_X) (early TS =
+complex geometries) and K2 failed for every tested diagonal (no grid point with all four scans within +-2 frames). Keep R6 as
+the one physically motivated diagonal repair (no parameter; h spread 39-95 -> 39-70; LOEO I 12.9 -> 8.5, n = 47; physical
+complexes 6.40 -> 5.45). Next decision for the operator: either a diagonal whose minimum lies on the symmetric stretch
+(needs a term beyond R2/CN, e.g. a three-centre/four-electron repulsion of Nu against the C-X bond pair) or accepting EVB
+only as a TS-energy correction without complexes. K3/K4 forward errors need the separated-species energies, not the EVB.

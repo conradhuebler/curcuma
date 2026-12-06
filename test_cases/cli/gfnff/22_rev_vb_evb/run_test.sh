@@ -10,8 +10,13 @@
 #   2. the diabats inside the EVB instance equal standalone rev_vb_diabat A / B runs with R0 + R2 + R3 (1e-9 Eh)
 #   3. E_EVB <= min(E_A, E_B) at the TS and the complex; E_EVB == m - sqrt(d^2 + H12^2) from the printed numbers
 #   4. symmetry at the TS (Nu = X): |E_A - E_B| < 0.5 kcal/mol, c_A^2 within 0.02 of 0.5
-#   5. refused with rev_vb_diabat; an attaching element without table entry (P in place of Cl) is an error
+#   5. refused with rev_vb_diabat; an attaching element without table entry (Si in place of Cl) is an error
 #   6. FD gate of the assembled surface (TS and complex): max |g - g_fd| < 1e-5 Eh/A, h = 1e-4 A
+# Stage 2b (Claude Generated, Dec 6, 2026, docs/REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md section Stage 2b):
+#   7. rev_vb_bond_fade / rev_vb_cn_exclude / rev_vb_evb_coupling exp given explicitly == absent (bitwise energy)
+#   8. rev_vb_evb_coupling onesided: g = 1 at the TS (inside the crossing distance), g = exp(-b max(0, x)^2) at the complex
+#   9. rev_vb_cn_exclude: lowers both TS diabats, selects the stage-2b h table (sqrt(h_Cl h_Cl) = 41.83 kcal/mol)
+#  10. FD gates: R6 + onesided EVB at TS and complex, R5 diabat A (fade centre 1.4, width -10, active at the TS)
 
 set -e
 
@@ -84,10 +89,10 @@ for s in ("ts", "cp"):
               f"{(eA - eB) * K:+.4f} kcal/mol, c_A^2 {cA2:.4f}")
 er = sp(TS, EVB + ["-gfnff.rev_vb_diabat", "A"], False)
 check("refused together with rev_vb_diabat", er[0] is None and "cannot be combined with rev_vb_diabat" in er[2], "")
-txt = open(TS).read().split("\n"); txt[2] = "P " + " ".join(txt[2].split()[1:])
+txt = open(TS).read().split("\n"); txt[2] = "Si " + " ".join(txt[2].split()[1:])
 ptmp = os.path.abspath("_p_ts.xyz"); open(ptmp, "w").write("\n".join(txt))
 er = sp(ptmp, EVB, False); os.unlink(ptmp)
-check("attaching element without entry is an error", er[0] is None and "no coupling entry for element Z = 15" in er[2], "")
+check("attaching element without entry is an error", er[0] is None and "no coupling entry for element Z = 14" in er[2], "")
 
 def fd(xyz, extra, G, h=1e-4):
     lines = open(xyz).read().split("\n"); n = int(lines[0])
@@ -108,6 +113,42 @@ def fd(xyz, extra, G, h=1e-4):
 for name, xyz, key in (("TS", TS, "ts_evb"), ("complex", CP, "cp_evb")):
     dev = fd(xyz, EVB, R[key][1])
     check(f"FD gate {name}, EVB (max |g - g_fd| < 1e-5 Eh/A, h = 1e-4 A)", dev < 1e-5, f"{dev:.2e} Eh/A")
+# ---- stage 2b ----
+DA = ["-gfnff.rev_vb_diabat", "A"] + ALL
+e0 = E["ts_A"]
+e1 = sp(TS, DA + ["-gfnff.rev_vb_bond_fade", "false", "-gfnff.rev_vb_cn_exclude", "false"], False)[0]
+check("R5/R6 false == absent (diabat A, energy bitwise)", e1 == e0, f"{e1!r} vs {e0!r}")
+e2 = sp(TS, EVB + ["-gfnff.rev_vb_evb_coupling", "exp"], False)[0]
+check("rev_vb_evb_coupling exp == absent (energy bitwise)", e2 == E["ts_evb"], f"{e2!r} vs {E['ts_evb']!r}")
+ONE = EVB + ["-gfnff.rev_vb_evb_coupling", "onesided"]
+CNX = ONE + ["-gfnff.rev_vb_cn_exclude", "true"]
+for s, xyz in (("ts", TS), ("cp", CP)):
+    o = sp(xyz, ONE, verb="2"); L = LINE.findall(o[2])
+    if not L:
+        check(f"{s}: onesided EVB line", False, ""); continue
+    eA, eB, H, cA2, g, sig, eE = [float(x) for x in L[-1]]
+    s0 = 2 * 1.358930 if s == "ts" else 1.334660 + 1.358930
+    b = 1.76
+    gx = math.exp(-b * max(0.0, sig - s0) ** 2)
+    check(f"{s}: onesided g == exp(-b max(0, x)^2) (b {b}, 1e-5)", abs(g - gx) < 1e-5, f"g {g:.6f} expected {gx:.6f}, x {sig - s0:+.4f}")
+    if s == "ts":
+        check("ts: onesided g == 1 inside the crossing distance", g == 1.0 and sig < s0, f"g {g}, x {sig - s0:+.4f}")
+o = sp(TS, CNX, verb="2"); L = LINE.findall(o[2])
+if L:
+    eA, eB = float(L[-1][0]), float(L[-1][1])
+    eA0 = LINE.findall(R["ts_evb"][2])[-1]
+    check("R6 lowers both TS diabats", eA < float(eA0[0]) and eB < float(eA0[1]), f"dE_A {(eA - float(eA0[0])) * K:+.2f} kcal/mol")
+    mh = re.search(r"sqrt\(h_Nu h_X\) = (\d+\.\d+) kcal/mol", o[2])
+    check("R6 selects the stage-2b h table (Cl 41.83 kcal/mol)", mh is not None and abs(float(mh.group(1)) - 41.83) < 0.01,
+          mh.group(1) if mh else "no log line")
+else:
+    check("R6 EVB line", False, "")
+for name, xyz, extra in (("TS, R6 + onesided EVB", TS, CNX), ("complex, R6 + onesided EVB", CP, CNX),
+                         ("TS, R5 diabat A (fade 1.4 / -10)", TS, DA + ["-gfnff.rev_vb_bond_fade", "true", "-gfnff.rev_vb_bond_fade_center", "1.4",
+                                                                       "-gfnff.rev_vb_bond_fade_width", "-10"])):
+    G = sp(xyz, extra)[1]
+    dev = fd(xyz, extra, G)
+    check(f"FD gate {name} (max |g - g_fd| < 1e-5 Eh/A)", dev < 1e-5, f"{dev:.2e} Eh/A")
 sys.exit(1 if fails else 0)
 PYEOF
     local rc=$?
