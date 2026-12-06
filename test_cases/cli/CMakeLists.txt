@@ -335,6 +335,10 @@ add_cli_test(routing 04_numeric_bool_flags)          # -write_trajectory 0|1 and
 add_cli_test(routing 05_unknown_key_warning)         # unknown flags are reported, known ones are not (Nov 2026)
 # Claude Generated (Dec 2026): SCF state file of native GFN2 and native QM, docs/WAVEFUNCTION_IO.md
 add_cli_test(wavefunction 01_scf_state_file)
+if(USE_CUDA)   # device SCF loop of the native QM; skips (exit 77) without a device
+    add_cli_test(wavefunction 02_scf_state_file_gpu)
+    set_tests_properties(cli_wavefunction_02_scf_state_file_gpu PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "gpu;qm_gpu" SKIP_RETURN_CODE 77)
+endif()
 add_cli_test(routing 06_annotation_warning)           # enum/min/max violations are reported (Nov 2026)
 add_cli_test(routing 04_qm_scf_routing)             # shared scf / qm flags for native hf, hf-3c (Oct 2026)
 add_cli_test(routing 05_method_help)                # -help <method>, -help methods, unread-parameter warning (Oct 31 2026)

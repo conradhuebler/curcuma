@@ -368,7 +368,7 @@ BEGIN_PARAMETER_DEFINITION(qm)
           "Integral-direct J/K (CPU and device): screen primitive quartets against (eri_screening * 1e-3) / pq, pq = max |P| (|dP| in incremental builds) over the six shell blocks of the quartet, i.e. by their bound on the J/K contribution, instead of against eri_screening * 1e-3 alone.",
           "Performance", {})
     PARAM(wf_save, String, "",
-          "Write the SCF state (density, and for a converged SCF orbitals, energies, basis) to this file (.json, or .cbor for binary): at the end of the SCF, on a 'stop' file (Ctrl-C), at the iteration limit and every wf_save_interval iterations. Closed and open shell on the CPU; the device SCF loop is replaced by the host loop (counted fallback); periodic cells are refused. See WAVEFUNCTION_IO.md.",
+          "Write the SCF state (density, and for a converged SCF orbitals, energies, basis) to this file (.json, or .cbor for binary): at the end of the SCF, on a 'stop' file (Ctrl-C), at the iteration limit and every wf_save_interval iterations. Closed and open shell, on the CPU and in the device-resident closed-shell SCF loop (the density is downloaded only when it is written); periodic cells are refused. See WAVEFUNCTION_IO.md.",
           "Wavefunction", {})
     PARAM(wf_save_interval, Int, 0,
           "Also write wf_save every N SCF iterations; 0 writes only at stop, at the iteration limit and at convergence.",

@@ -433,12 +433,8 @@ bool QMEngine::runSCF()
     // KS (WP5): the device loop needs V_xc on the device (GPU KS-DFT, Oct 2026: -qm.gpu_xc); without it the host
     // loop runs (J/K and V_xc may still come from the device).
     // Level shift (Nov 2026): host loop only; the device loop is skipped and counted (as its other fallbacks)
-    bool device_loop_wanted = !riActive() && !cosx && !m_pbc && gpuRequested() && m_gpu_scf != "off" && m_gpu_scf != "false"
+    const bool device_loop_wanted = !riActive() && !cosx && !m_pbc && gpuRequested() && m_gpu_scf != "off" && m_gpu_scf != "false"
         && !m_gpu_scf_failed;
-    if (device_loop_wanted && wfActive()) {   // the density lives on the device there: wf_save / wf_restart use the host loop
-        curcuma::reportGpuFallback("qm_scf", "wf_save / wf_restart run in the host SCF loop only");
-        device_loop_wanted = false;
-    }
     if (device_loop_wanted && m_scf_level_shift > 0.0)
         curcuma::reportGpuFallback("qm_scf", "-qm.scf_level_shift runs in the host SCF loop only");
     if (device_loop_wanted && m_scf_level_shift <= 0.0 && (!isKohnSham() || ensureGpuXC())) {
@@ -976,6 +972,18 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
         }
         vstop.afterStep(conv, delta_P, direct && !cadence.early && !cadence.fp32);
         if (!dev.acceptDensity(damping)) return fail("density update");
+
+        // Wavefunction I/O (Claude Generated, Dec 2026): the density that the next iteration starts from is downloaded only
+        // when it is written (interval, 'stop' file); wf_restart needs nothing here (the loop starts from the host density).
+        if (!m_wf_save.empty()) {
+            const bool stop = wfStopRequested();
+            if (stop || (m_wf_interval > 0 && (iter + 1) % m_wf_interval == 0)) {
+                Matrix Pw(n, n);
+                if (!dev.downloadDensity(false, Pw.data())) return fail("density download for wf_save");
+                wfWrite(iter + 1, false, &Pw, nullptr, nullptr, false);
+                if (stop) { m_density = Pw; return 0; }
+            }
+        }
     }
 
     // Ran out of iterations: as the host loop, last density/Fock for diagnostics.
@@ -985,6 +993,7 @@ int QMEngine::runSCFDevice(int n_occ, bool direct, bool use_diis, double damping
     Matrix P(n, n);
     if (!dev.downloadDensity(false, P.data())) return fail("density download");
     m_density = P;
+    if (!m_wf_save.empty()) wfWrite(m_scf_iterations, false, &m_density, nullptr, nullptr, false);
     m_fock = buildFock(m_density);
     m_e_elec = 0.5 * m_density.cwiseProduct(m_H + m_fock).sum();
     return 0;
