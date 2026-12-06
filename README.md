@@ -24,7 +24,7 @@ them in research. The labels used in this README and in the developer documentat
 | ✅ TESTED | A human has run it on real problems and it behaves correctly | **Human only** |
 | ✅ APPROVED | Human confirms correctness, ready for production | **Human only** |
 
-**Methods** (`-method NAME`; `curcuma -methods` lists what your build provides). Native methods are 🤖 ⚙️:
+**Methods** (`-method NAME`; `curcuma -help methods` lists every method with implementation, status, gradient and GPU support, `curcuma -methods` what your build provides). Native methods are 🤖 ⚙️:
 
 | Method | Kind | Use | What it was compared with | Status |
 |---|---|---|---|---|
