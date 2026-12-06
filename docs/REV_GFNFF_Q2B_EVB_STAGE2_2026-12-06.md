@@ -117,3 +117,61 @@ the react mode: an EVB instance is one topology corner pair; the react scan woul
 second nucleophile within the join radius (forming bond + breaking bond of the same carbon) and close it when c_A^2 or
 c_B^2 > 1 - 1e-6, handing the bond set of the dominant diabat back to the react slot (that hand-over is a measured jump,
 as FRAGENS plan changes are).
+
+## Out-of-sample check with the P6 DLPNO data (Dec 6, 2026)
+
+🤖 AI-generated, ⚙️ machine-run (`test_cases/revgfnff_q2b_evb/q2b_evb_p6.py`, untracked, output `p6.out`; binary `release_m/curcuma`, no src change). Data: `_q0_orca/Q0_P6.md`. Tests, criteria and the
+parameter rules were fixed before the run; built-in table and beta unchanged. I = (err_fwd + err_rev)/2 vs DLPNO, fwd = Nu- + CH3-X from separated species.
+Limits: n = 4 (iodine), n = 1 (NH2/F); single points on r2SCAN-3c geometries, gas phase; the TS search failed for NH2/Cl, PH2/Cl, PH2/Br
+(gaps, no data); iodine DLPNO uses the PP basis, not validated; the DLPNO NH2/NH2 TS is the second start (rotated NH2, n_imag 1).
+Hin/Rueck checked against the jobs: tag a_b = a- + CH3b forward (I/OH 48.1 = I- + CH3OH; OH- + CH3I -15.1); the b2 species energies equal `rows.json` bitwise (n = 15).
+
+**T-I (built-in table, h_I from wB97X-3c, n = 4): criterion I MAD <= 15 met, 10.8** (lower diabat 32.3, b2 25.1; mean signed -6.1).
+
+| TS | DLPNO fwd / rev | EVB fwd / rev | I EVB | I lower diabat | I b2 |
+|---|---|---|---|---|---|
+| Cl/I | -4.3 / 6.8 | -3.4 / -4.2 | -5.0 | 28.7 | -11.7 |
+| F/I | -15.2 / 28.4 | -36.7 / 0.8 | -24.5 | 14.7 | 10.8 |
+| I/OH | 48.1 / -15.1 | 52.6 / -28.1 | -4.3 | 28.2 | 25.4 |
+| I/CN | 38.1 / -6.7 | 87.8 / -37.7 | 9.4 | 57.5 | 52.7 |
+
+- I/I: DLPNO 0.78, EVB 0.59 (= its wB97X-3c input, so by construction), lower diabat 71.8, b2 32.5.
+- Counter-question "is 10.8 a TS result?": per direction the EVB error is larger, MAD fwd 19.2, rev 20.7 (n = 4 each). I cancels the error of the
+  separated species (err fwd - err rev: Cl/I +11.9, F/I +6.1, I/OH +17.6, I/CN +80.8). Same quantity for the 14 earlier TS: median |.| 33.3, max 92.7
+  (CN pairs 50-93, n = 5). The I metric is blind to it; the 80 for I/CN decides that I/CN looks good (9.4) while fwd is +49.7.
+  F/I (-24.5) is the one TS above the 15 limit; the mean passes because the other three are 4-9.
+- Not refuted by the criterion, but n = 4 is a statement about four TS, not about iodine.
+
+**T-N/P (a): h from the symmetric TS, same method as the other elements** (h = sqrt((m - E_target)^2 - d^2), E_target = DLPNO barrier on the b2 separated species):
+
+| TS | DLPNO | b2 | diabat E_A / E_B | E_A - E_B | h (kcal/mol) | real solution | s0 |
+|---|---|---|---|---|---|---|---|
+| NH2/NH2 | 28.78 | +50.77 | 36.49 / 36.46 | 0.03 | **7.69** | yes (m - E_target 7.69 > abs(d) 0.01) | 1.4545 |
+| PH2/PH2 | 25.04 | -32.58 | 40.59 / 40.59 | 0.00 | **15.54** | yes | 1.3859 |
+
+Code check with the derived table: EVB barrier 28.784 / 25.044 = DLPNO (g = 1.0000). Existing h: F 94.6, Cl 45.3, Br 64.1, I 71.2, O 56.1, S 38.5, C 49.1 (mean 59.8):
+h_N and h_P are 4-12 times smaller, below every existing element. The diabats alone are 7.7 / 15.5 kcal/mol above the DLPNO barrier (b2 alone: +22.0 / -57.6),
+so the coupling needed is small; for N and P the diabat diagonal is close to the reference, for the first row F/O/C it is not, i.e. h is not a transferable
+property of the element in this model. Symmetric points are single points: form along the stretch not measured (no N/P scans).
+
+- Prerequisite found: the built-in R2 table (`rev_vb_contact_rep_table`) has no N and P, `rev_vb_evb` errors out for NH2/PH2. Entries by the stage-1b rule
+  (own C-Z well of b2 in CH3-Z, C-Z distance; no reference energy; the rule reproduces the built-in F, Cl, O to 5 digits): N 0.14698 Eh, 1.4700 A; P 0.09437 Eh, 1.8734 A, passed as table
+  override (the built-in R2 table needs these two entries for N and P before the switch works for them).
+
+**NH2/F (n = 1; DLPNO fwd -2.8, rev 34.9):**
+
+| variant | EVB fwd / rev | err fwd / rev | I |
+|---|---|---|---|
+| (a) h_N = 7.69 from NH2/NH2, s0 from that TS | -1.5 / 63.8 | +1.4 / +28.8 | **+15.1** |
+| (b) h_N = 59.8 (mean of the seven, unseen element), same s0 | -48.4 / 16.9 | -45.5 / -18.0 | **-31.8** |
+| lower diabat | 20.1 / 85.3 | +22.9 / +50.4 | +36.6 |
+| b2 | 11.0 / 76.2 | +13.8 / +41.3 | +27.6 |
+
+- (a) hits the forward barrier (+1.4) and misses the reverse by 28.8: the b2 separated species carry a reaction-energy error of -27.5 kcal/mol (EVB = b2 species), I = 15.1 is mainly that, not the TS.
+- (b) shows the sensitivity: h_N 7.7 vs 59.8 moves the TS by 47 kcal/mol; the "average element" is not usable for N (I -31.8, worse in magnitude than b2 27.6).
+- Descriptive only (n = 1); (a) uses the h of the same element from the NH2/NH2 TS, so this is a prediction for a new combination, not a new element.
+
+## Recommendation addendum
+
+TS criterion on iodine is met (10.8, n = 4), but with 20 kcal/mol per-direction errors hidden by the reaction-energy error of the separated species; N and P need h 4-12 times smaller than every other element, and the average-h
+prediction for N misses by 32 (n = 1). Refutation measurement for "h is an element property": a second N or P TS with DLPNO (NH2/Cl, PH2/Cl, PH2/Br TS searches failed).
