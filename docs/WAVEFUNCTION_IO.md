@@ -71,15 +71,20 @@ Same options (`-wf_save`, `-wf_save_interval`, `-wf_orbitals`, `-wf_restart`, mo
   message to continue with `-wf_restart`.
 - **Not stored:** DIIS history, level-shift state; the energy block of a correlated method is the SCF part only (MP2/CCSD
   results are not in the file).
-- **Restrictions:** host SCF loop only (a `-gpu` request is a counted fallback `qm_scf`; open shell is host anyway), periodic
-  cells are refused (error), other kinds of file are refused.
+- **Device SCF loop (`-gpu cuda`, closed shell; Dec 6, 2026):** the loop keeps P on the card; `wf_save` downloads the density only
+  when it writes (`wf_save_interval`, `stop` file, iteration limit, convergence), `wf_restart` needs nothing on the card (the loop
+  starts from the host density). Files exchange between host and device loop in both directions. Open shell runs on the host
+  anyway.
+- **Restrictions:** periodic cells are refused (error), other kinds of file are refused.
 
 Tested (CPU, one machine): water, caffeine, NO2 and the water cation, HF and B3LYP, closed and open shell: restart from a
 file cut at the iteration limit and from a converged file reaches the energy of the uninterrupted run (`dE` below the
 printed 1e-8 Eh); a converged file restarts in 2 iterations; another geometry (0.03 A random shift) works for all five cases
 with energies equal to the cold start; the stored density equals the sum of the occupied orbitals (6e-17); the energy parts
 sum to the SCF energy (HF); `stop` file; CBOR; refusals for another basis, elements and a missing file; ctest
-`cli_wavefunction_01_scf_state_file`. Not tested: device SCF loop, meta-GGAs and double hybrids beyond a smoke run, ECP,
+`cli_wavefunction_01_scf_state_file`. Device SCF loop (one RTX 5070 Ti, `-qm.gpu_scf on`): caffeine HF and B3LYP, water HF: device to device,
+device to host and host to device restarts reach the reference energy exactly (printed 1e-8 Eh); interval and `stop` file on the device;
+ctest `cli_wavefunction_02_scf_state_file_gpu` (skips without CUDA). Not tested: ROCm/Vulkan, multi-GPU, meta-GGAs and double hybrids beyond a smoke run, ECP,
 RI/COSX options, large systems, the exported basis and coefficients against another program (no PySCF here), Molden export.
 With `-method uhf` on an open-shell file the restart needed more iterations than the cold start (NO2, HF: 48 against 31), so
 a stored density does not always help.
