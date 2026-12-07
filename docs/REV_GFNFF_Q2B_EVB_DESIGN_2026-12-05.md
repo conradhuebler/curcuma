@@ -110,7 +110,7 @@ Script `test_cases/revgfnff_q2b_evb/q2b_evb_offline2.py` (criterion written into
 | lower diabat | 32.1 |
 | b2 | 30.4 |
 
-- The criterion (I MAD <= 15) is met on n = 14, and the mixing carries the gain (null 24.8, no mixing).
+- The criterion (I MAD <= 15) is met on n = 14. **Correction (Dec 7, 2026): the 'null' of 24.8 is not an additivity test (it keeps the unmixed diabat error); the proper additive null is the Marcus linear rule, I MAD 4.3 (n = 14), better than the EVB (see the Marcus null test section of REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md). The statement that the mixing carries the gain is withdrawn.**
 - The couplings are 38-95 kcal/mol and lie far above the usual 1-30 window; they equal the excess of the lower-diabat barrier over the DLPNO barrier at the symmetric TS (the diabats still lie too high at the crossing). Whether this is a coupling or a repair of the diabat diagonals is not separable on these data.
 - Out-of-element check, symmetric TS only (H12 = mean of the other five elements): forward-barrier MAD 17.1 (n = 6). An element without its own symmetric calibration is predicted worse than the 15 bound (different quantity: forward barrier, not I).
 - Each element in the test set also appears in the calibration (via its symmetric TS), so the 14 TS are new combinations but not new elements.

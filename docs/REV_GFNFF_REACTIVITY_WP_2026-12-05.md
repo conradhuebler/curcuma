@@ -295,7 +295,7 @@ element is worse than b2); **the EVB line is stopped** (agreed). r2SCAN-3c is no
 
 | Step | What | Gate (a measurement) | Compute | Effort / agent |
 |---|---|---|---|---|
-| F0.1 | Marcus-additivity null test for the EVB TS number | EVB beats the additive null by more than the noise (I MAD 11.5 vs null 24.8 was measured without it) | none (existing tables) | 0.5 d, Sonnet |
+| F0.1 | **Done Dec 7:** Marcus-additivity null test for the EVB TS number | refuted: Marcus linear with DLPNO reaction energies I MAD 4.3 (n = 14) / 4.2 (n = 4 iodine) beats the EVB (9.5-11.5 / 10.8); the earlier 'null 24.8' was no additivity test; with curcuma reaction energies forward MAD 23.2 vs EVB 27.6 | none (existing tables) | 0.5 d, Sonnet |
 | F0.2 | Evaluate the 7 proton-transfer scans (`q0_summary.json`, key A2: Hirshfeld, dipoles) with b2, b2 + CSR T3, SQE | first RWP4 data, charge-state error per system | light (curcuma single points) | 1 d, Sonnet |
 | F0.3 | Replicate the force-field sieve on existing ConfSearch files (8-9 of the best 10 kept at 20-30 %, n = 303) and fix the funnel metric "after optimisation on the candidate surface" | displacement to the gfn2 minimum < 0.6-0.75 A (GFN-FF 1.07-1.27), rank correlation of optimised energies >= 0.7 (GFN-FF 0.2, gfn2 single point 0.40), best ten survive at 10-15 % kept | none (existing files) | 1-2 d, Sonnet |
 | F1.1 | Resume the reactant-error decomposition (reaction = proton exchange P + neutral metathesis N; hydride DLPNO jobs of priority 7 done) | which model quantity carries R, per element | light | 1 d, Opus |

@@ -380,3 +380,38 @@ signs for F/Cl (steeper inner wall) and Br/I (softer), the only global knob (rho
 parameter-free membership fix exposes a non-bonded wall 4-5 times too steep. h is not repaired (F 65, N 2.6). The forward
 errors (K3/K4 fwd 21-23) still sit on the separated-species floor of stage 2b (18.8 at I = 0), which is the orchestrator's
 recommended lever.
+
+## Marcus null test (Dec 7, 2026)
+
+🤖 AI-generated, ⚙️ offline analysis of stored numbers (`test_cases/revgfnff_q2b_evb/q2b_marcus_null.py`, untracked; no curcuma run, no ORCA run, no src change). Roadmap step F0.1, review B point W2.
+Question: is the EVB gain at the asymmetric TS more than additivity of the symmetric barriers? Energies kcal/mol, barriers relative to the separated species, I = (err_fwd + err_rev)/2 vs DLPNO-CCSD(T), MAD.
+Data: n = 14 asymmetric TS (Br/CN/Cl/F/OH/SH set, as in the EVB test), n = 4 iodine TS (Cl/I, F/I, I/OH, I/CN; DLPNO iodine ECP set, P6). E0 = mean of the two DLPNO symmetric barriers (Br 0.8, CN 28.3, Cl 2.3, F -0.4, OH 14.4, SH 13.8, I 0.78; n = 7 values).
+Marcus L: fwd = E0 + dE/2, rev = E0 - dE/2. Marcus Q: + dE^2/(16 E0), standard piecewise form (|dE| >= 4 E0: fwd = dE if dE > 0 else 0; also used for E0 <= 0). Marcus Qf: Q only where E0 >= 1 and |dE| < 4 E0, else L. dE = DLPNO reaction energy, or b2 + CSR T3 / b2 (separated species of `rows.json`, b2 = E - O).
+
+| model | I MAD n=14 | fwd MAD n=14 | rev MAD n=14 | mean I n=14 | I MAD n=4 (I) | fwd n=4 | rev n=4 |
+|---|---|---|---|---|---|---|---|
+| EVB stage 2 (beta 0.539) | 9.5 | 27.6 | 17.9 | -4.1 | 10.8 | 19.2 | 20.7 |
+| EVB offline (beta 0, reproduces 11.5) | 11.5 | 29.3 | 19.8 | -6.9 | not run | | |
+| null of the offline script (lower diabat - mean h) | 24.8 | 33.5 | 32.3 | -24.8 | no h_I | | |
+| b2 + CSR T3 at the TS | 30.4 | 30.6 | 32.6 | +11.4 | 25.1 | 36.7 | 13.6 |
+| **Marcus L, dE DLPNO** | **4.3** | 4.3 | 4.3 | +1.1 | **4.2** | 4.2 | 4.2 |
+| Marcus Q, dE DLPNO | 8.2 | 8.2 | 8.2 | +8.2 | 10.5 | 10.5 | 10.5 |
+| Marcus Qf, dE DLPNO | 5.4 | 5.4 | 5.4 | +3.0 | 5.8 | 5.8 | 5.8 |
+| Marcus L, dE b2 + CSR T3 | 4.3 | 23.2 | 17.6 | +1.1 | 4.2 | 12.3 | 18.6 |
+| Marcus Qf, dE b2 + CSR T3 | 5.6 | 25.0 | 16.6 | +2.9 | 4.2 | 12.3 | 18.6 |
+| Marcus Q, dE b2 + CSR T3 | 21.3 | 26.4 | 23.4 | +21.3 | 20.8 | 35.4 | 9.1 |
+| Marcus L, dE b2 (no CSR) | 4.3 | 36.4 | 32.6 | +1.1 | 4.2 | 31.2 | 24.2 |
+
+- Marcus L with DLPNO reaction energies beats the EVB on I: 4.3 vs 9.5 (n = 14) and 4.2 vs 10.8 (n = 4). Marcus L is closer than EVB stage 2 at 15 of 18 TS. The criterion fixed in the task (Marcus with DLPNO dE reaches I MAD <= EVB) is **met: the EVB TS number (9.5-11.5) is not evidence of anything beyond additivity of the symmetric barriers**. The EVB carries nothing of its own at the TS in this data.
+- Exact identity: the linear Marcus I error is E0 - (fwd_ref + rev_ref)/2 whatever dE is used (checked, max deviation 7e-15), so the I MAD of 4.3 / 4.2 holds with curcuma reaction energies too. The I metric cannot see the reactant error (known); the forward error can: with b2 + CSR T3 dE Marcus L gives fwd 23.2 (n = 14), 12.3 (n = 4), with b2 alone 36.4 / 31.2; with DLPNO dE 4.3 / 4.2. The reactant (reaction-energy) error therefore costs about 19 kcal/mol of forward MAD (n = 14, b2 + CSR T3) and eats the whole gain: EVB fwd 27.6 vs Marcus L (curcuma dE) 23.2 vs b2 TS 30.6 (n = 14). Differences of 4-8 kcal/mol between these three are within what n = 14 with 6 group values can carry only weakly.
+- The quadratic form is worse than linear in this data (8.2 / 10.5, n = 14 / 4) because the halide pairs have E0 of 0.2-1.5 kcal/mol (E0 < 1 at 2 of 14 and 1 of 4 TS; |dE| >= 4 E0 at 4 of 14 and 3 of 4 TS), outside the validity of the form (it assumes E0 > 0 relative to the complex, here the reference is the separated species). Qf (quadratic only where valid) 5.4 / 5.8 is no better than L. The quadratic Marcus with curcuma dE (21.3) is dominated by the reactant error through the 1/E0 term.
+- Worst TS for Marcus L: OH_CN +36.3 (E0 21.4 vs DLPNO intrinsic -15.1; EVB +24.7), the only TS of the 14 with |I| above 7.3 (the other 13 are <= 7.3). Mean signed I +1.1 (EVB -4.1).
+- The earlier "null" (24.8, lower diabat minus the mean element offset) is not an additivity test: it keeps the unmixed diabat error. The proper additive null is Marcus (4.3); the 24.8 vs 11.5 comparison of the offline script and "EVB beats the null" must not be quoted.
+
+Limits and counter-questions
+- Marcus here uses the DLPNO symmetric barriers and DLPNO reaction energies of each asymmetric TS, i.e. reference data of the TS being predicted (reaction energy) and of its two symmetric partners; the EVB uses only the 7 symmetric values (no reaction energy of the test TS). The comparison therefore tests what EVB adds over the same symmetric data, not what it saves in reference calculations. With curcuma reaction energies the I MAD of Marcus L is the same 4.3 (identity above), so the statement does not depend on the DLPNO dE for I.
+- The symmetric barriers are the calibration of the EVB h_Z as well; no independent information enters the 14 test TS, which share 6 elements (6 independent values, review B point 3). One geometry per TS (r2SCAN-3c), gas phase, methyl SN2 only. n = 14 and n = 4 are statements about these TS, not about reactivity or iodine.
+- Not tested: whether the EVB gives a better surface shape (complexes, scans); this analysis only withdraws the I MAD as evidence for it. Stages 2b/2c already found the shape wrong (K1, K2 not met).
+- Refutation of this conclusion would need Marcus L with DLPNO dE failing on new TS (e.g. NH2/PH2 combinations, secondary carbon) while the EVB holds; no such data exist. Marcus additivity itself is a property of the reference data here (I error E0 - I_ref: 4.3 MAD, n = 14), not a model result.
+
+Consequence for the reports: "TS criterion met" (I 9.5, 10.8, LOEO 13.1) is information-free relative to additivity; the EVB line stays stopped, and the forward barrier is bounded by the reactant error (roadmap F1.1/F1.2), not by the TS model.
