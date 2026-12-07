@@ -118,6 +118,33 @@ Limits: gas phase; electronic energies, no ZPE; r2SCAN-3c geometries (CH3-, marg
 extra anions per element, substituent changes rather than systematic hybridisation series; CH3NH- and CH3PH- first minima had one imaginary mode, the
 re-optimised minima are used (verdicts unchanged with the saddles); no ZPE; human review pending.
 
+## F1.2b function of the anion atom (Dec 7, 2026)
+
+Question: does a function of the anion atom's own quantities remove the F1.2 spread with an element-species rule (no group table)? AI-generated,
+machine-run, not reviewed. Data: the 16 anions of F1.2 (no new ORCA run), curcuma `release_m` b2 and b2 + CSR; errors reproduce `q0_p8_summary.json`.
+Anion atom = atom of the family element with the most negative Phase-2 charge. Models fixed in advance: M0 element constant; M1 + global b q;
+M2 + global b1 q + b2 q^2; M3 = M1 + global c CN; M4 element constant + element slope in q (C, O only). Evaluation: leave-one-anion-out (LOO), the element
+constant only from the remaining anions of that element; F, Cl, Br, I (one anion each) are never predictable, so n = 12 anions in 5 elements carry the test
+(M1: 12 points, 5 constants + 1 slope). Criterion: in-sample spread <= 15 for every element AND LOO MAD <= 20, for M1 or M2.
+
+| model (b2) | free parameters | LOO n | LOO MAD | LOO max | spread after fit (C / N / O / P / S) | slope |
+|---|---|---|---|---|---|---|
+| M0 | 9 constants | 12 | 37.5 | 76.6 | 79.4 / 76.6 / 43.0 / 29.8 / 15.0 | - |
+| M1 | 9 + 1 | 12 | 25.8 | 49.8 | 41.4 / 43.0 / 8.7 / 1.8 / 36.7 | 161 kcal/mol/e |
+| M2 | 9 + 2 | 12 | 29.9 | 55.3 | 43.2 / 47.0 / 6.3 / 6.7 / 30.2 | 254 q + 72 q^2 |
+| M3 | 9 + 2 | 12 | 452 | 5207 | 3.3 / 46.2 / 5.7 / 1.3 / 31.6 | 145 q, 24 CN |
+| M4 | C, O: 2 + 2 | 6 | 96 | 438 | C 43.1, O 5.5 | C 227, O 141 |
+
+b2 + CSR is worse throughout (LOO MAD M0 54.7, M1 38.2, M2 47.0; spread M1 up to 62.0). **Verdict: refuted.** No model meets the criterion; M1 reduces the
+LOO MAD from 37.5 to 25.8 (n = 12) but leaves C, N and S spreads of 37-43 kcal/mol. M3 and M4 are not determined under LOO (CN is constant within N, P, S and
+varies in C only through CH3-; M4 has zero residual degrees of freedom per left-out C or O anion), so their in-sample spreads are fits, not predictions.
+Descriptive (no model): within-element correlation of the error with the Phase-1 charge qa r = +0.87, with q r = +0.81, with the own hardness term
+1/2 A_ii q^2 r = -0.75, with the neighbour charge sum r = -0.05 (n = 12, element means removed). Sum of bond orders is not printed by `-sp`, not used.
+Counter-questions: would a charge slope that passes need a per-element sign? M1 fits O and P but makes S worse (15.0 -> 36.7), so one global slope
+does not carry. Would more anions change the verdict? With 1-2 extra anions per element a pass would not have been robust either; a refutation at n = 12
+holds for the tested descriptors only. Limits as F1.2; CH3- is assigned CN 2.77 and sp2 by the topology (pyramidal r2SCAN-3c geometry), HCC- terminal C
+selected by charge. Script and per-anion table: `test_cases/revgfnff_q2b_evb/f12b_anion_function.py`, `f12b_anion_function.json`.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
