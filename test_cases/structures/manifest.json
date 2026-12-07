@@ -716,6 +716,54 @@
    }
   },
   {
+   "id": "chloride-water.pt-scan-r1.05",
+   "class": "clusters",
+   "file": "clusters/chloride-water.pt-scan-r1.05.xyz",
+   "format": "xyz",
+   "formula": "ClH2O",
+   "natoms": 4,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 242,
+   "sha256": "b1f6639a649f809c550536fa87f8e15a65bb97d45f61d90fb32a85a02d8d0c65",
+   "provenance": {
+    "kind": "optimized",
+    "program": "ORCA",
+    "version": "6.1.0",
+    "method": "r2SCAN-3c",
+    "convergence": "TightSCF Opt, relaxed surface scan of r(O-H) 0.95-2.05 A in 23 points, other coordinates relaxed",
+    "description": "Cl- + H2O -> HCl + OH- proton-transfer scan point, r(O-H) = 1.05 A (RWP4 F0.2 set A2, system ClH2O-)",
+    "evidence": "docs/REV_GFNFF_Q4_PROTON_TRANSFER_2026-12-07.md"
+   },
+   "notes": "ORCA jobs outside the repository: _q0_orca/jobs/A2_relscan_clh2o (relaxed scan), A2_relsp_clh2o (single points)"
+  },
+  {
+   "id": "chloride-water.pt-scan-r1.55",
+   "class": "clusters",
+   "file": "clusters/chloride-water.pt-scan-r1.55.xyz",
+   "format": "xyz",
+   "formula": "ClH2O",
+   "natoms": 4,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 242,
+   "sha256": "c3e5b95061e0ac96fd4a31836f3aab82a2bc23c3ac117760fff432634cc0ed2c",
+   "provenance": {
+    "kind": "optimized",
+    "program": "ORCA",
+    "version": "6.1.0",
+    "method": "r2SCAN-3c",
+    "convergence": "TightSCF Opt, relaxed surface scan of r(O-H) 0.95-2.05 A in 23 points, other coordinates relaxed",
+    "description": "Cl- + H2O -> HCl + OH- proton-transfer scan point, r(O-H) = 1.55 A (RWP4 F0.2 set A2, system ClH2O-)",
+    "evidence": "docs/REV_GFNFF_Q4_PROTON_TRANSFER_2026-12-07.md"
+   },
+   "notes": "ORCA jobs outside the repository: _q0_orca/jobs/A2_relscan_clh2o (relaxed scan), A2_relsp_clh2o (single points)"
+  },
+  {
    "id": "cl2-anion",
    "class": "clusters",
    "file": "clusters/cl2-anion.xyz",

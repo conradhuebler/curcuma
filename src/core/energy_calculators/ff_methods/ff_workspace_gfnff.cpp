@@ -3718,6 +3718,12 @@ void FFWorkspace::prepareWellForms()
             // and the curvature K_well = ca^2 K_gauss do not depend on s, so they stay those of the mg3 row.
             if (mixed && !m_rev.well_mixed_depth_mg3)
                 v2_s = 1.0;
+            // rev_well_ionic_xh (Claude Generated, Dec 7, 2026, opt-in): the Pauling ionic depth P (chi_i - chi_j)^2 / |k_b| on
+            // the mixed X-H core too. For an X-H bond revStrengthDepthScale sets no pi, ring or TM factor, so its depth scale
+            // is exactly 1 + ionic part. s enters a = ca sqrt(alpha / s), so the curvature 2 D a^2 = ca^2 K stays; only the
+            // depth (and with it the anharmonicity) changes. Off: v2_s untouched (bitwise).
+            if (mixed && m_rev.well_form == 7 && m_rev.well_mixed_ionic && (b.z_i == 1 || b.z_j == 1))
+                v2_s += b.rev_depth_scale - 1.0;
             const double D = v2_s * kb;
             m_rev_well[p] = RevWellPar{ D, v2_ca * std::sqrt(alpha / v2_s),
                                         v2_beta / (kBohrPerAng * kBohrPerAng), 3,

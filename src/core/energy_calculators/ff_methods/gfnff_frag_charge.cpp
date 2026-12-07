@@ -593,16 +593,20 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         struct Bridge { int h, a, b; double thr_a, thr_b, sig, dsig; };
         std::vector<Bridge> bridges;
         const double wdt = m_react_frag_proton_width;
+        // react_frag_proton_window_cross (Claude Generated, Dec 7, 2026, opt-in): rank the partners by r and measure the
+        // window in d = (r_B - r_A) / T, T = (thr_A + thr_B)/2, so it is centred on the geometric crossing r_A = r_B.
+        // T is a topology constant like thr, so the gradient below is the s-path one with thr_a = thr_b = T.
+        const bool cross = m_react_frag_proton_cross;
         for (int h = 0; h < m_atomcount; ++h) {
             if (core[h]) continue;
-            std::map<int, std::pair<double, int>> best;   // core component root -> (s, partner)
+            std::map<int, std::pair<double, int>> best;   // core component root -> (s, partner); (r, partner) with cross
             // every core atom is a candidate (geometric, not the react bond list): a react event that adds a partner
             // must not change the assignment discontinuously; sigma has compact support, so far atoms carry no weight
             for (int j = 0; j < m_atomcount; ++j) {
                 if (j == h || !core[j]) continue;
                 const double thr = fragPass1Threshold(h, j);
                 if (thr <= 0.0) continue;
-                const double s = pairVectorBohr(h, j).norm() / thr;
+                const double s = cross ? pairVectorBohr(h, j).norm() : pairVectorBohr(h, j).norm() / thr;
                 const int rj = root(j);
                 auto it = best.find(rj);
                 if (it == best.end() || s < it->second.first) best[rj] = { s, j };
@@ -611,16 +615,17 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
             std::vector<std::pair<double, int>> c;
             for (const auto& kv : best) c.push_back(kv.second);
             std::sort(c.begin(), c.end());
-            const double d = (c.size() >= 2) ? c[1].first - c[0].first : 1e30;
+            double thr_a = fragPass1Threshold(h, c[0].second), thr_b = (c.size() >= 2) ? fragPass1Threshold(h, c[1].second) : thr_a;
+            if (cross) thr_a = thr_b = 0.5 * (thr_a + thr_b);
+            const double d = (c.size() >= 2) ? (c[1].first - c[0].first) / (cross ? thr_a : 1.0) : 1e30;
             if (d >= wdt) {                                   // unambiguous: joins its closest partner's fragment
                 parent[root(h)] = root(c[0].second);
                 continue;
             }
             double L, dL;                                     // sigma = (1 - L(d/w))/2, dsigma/dd = -dL/2 (dL per unit d)
             fragWindowL(1.0 + d / wdt, 2.0, L, dL);
-            bridges.push_back({ h, c[0].second, c[1].second, fragPass1Threshold(h, c[0].second), fragPass1Threshold(h, c[1].second),
-                0.5 * (1.0 - L), -0.5 * dL / wdt });
-            if (c.size() > 2 && c[2].first - c[0].first < wdt && !m_frag_warned_proton) {
+            bridges.push_back({ h, c[0].second, c[1].second, thr_a, thr_b, 0.5 * (1.0 - L), -0.5 * dL / wdt });
+            if (c.size() > 2 && (c[2].first - c[0].first) / (cross ? thr_a : 1.0) < wdt && !m_frag_warned_proton) {
                 CurcumaLogger::warn("GFNFF react_frag_proton_assign: a hydrogen has three partners in different fragments inside the window; "
                                     "only the two closest are blended (the third enters discontinuously)");
                 m_frag_warned_proton = true;

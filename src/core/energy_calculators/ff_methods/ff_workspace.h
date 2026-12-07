@@ -539,6 +539,9 @@ struct RevSettings {
     std::vector<std::pair<int, int>> well_mixed_pairs = { { 1, 8 } };
     bool well_mixed_depth_mg3 = false;
     bool well_mixed_hb = true;
+    /// rev_well_ionic_xh (Claude Generated, Dec 7, 2026, opt-in): form 7 only - an X-H pair of well_mixed_pairs adds the
+    /// ionic part of Bond::rev_depth_scale (for X-H exactly rev_depth_scale - 1: no pi, ring or TM factor) to its depth s.
+    bool well_mixed_ionic = false;
     /// bridge-ring rule (Claude Generated, Nov 18, 2026; forms 5-7, only with well_mixed_hb): an intramolecular
     /// X-H...B contact whose ring (H included, bond-graph distance donor..B + 2) has fewer than this many atoms does not
     /// soften the H-O core (too bent for the red shift). 0 = every contact softens (bitwise as before).

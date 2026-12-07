@@ -770,6 +770,7 @@ GFNFF::GFNFF(const json& parameters)
         m_react_frag_ensemble = m_parameters.value("react_frag_charge_ensemble", false);
         m_react_frag_proton = m_parameters.value("react_frag_proton_assign", false);              // fallback == PARAM default
         m_react_frag_proton_width = std::max(1e-3, m_parameters.value("react_frag_proton_width", 0.25)); // fallback == PARAM default
+        m_react_frag_proton_cross = m_parameters.value("react_frag_proton_window_cross", false);  // Dec 7, 2026, fallback == PARAM default
         // react_frag_max_variants / react_frag_variant_limit (Claude Generated, Nov 24, 2026; fallbacks == PARAM defaults in gfnff.h)
         m_react_frag_max_variants = std::max(0, m_parameters.value("react_frag_max_variants", 0));
         m_react_frag_variant_limit = std::max(0, m_parameters.value("react_frag_variant_limit", 256));
@@ -12671,7 +12672,9 @@ std::vector<Bond> GFNFF::generateBondsNative(const TopologyInfo& topo_info) cons
     if (m_parameters.value("rev_well_form", std::string("mg3")) == "strength")
         revStrengthDepthScale(bonds, topo_info.hybridization, m_atomcount,
             m_parameters.value("rev_well_strength_pi", 0.40), m_parameters.value("rev_well_strength_ring3", 0.12),
-            m_parameters.value("rev_well_strength_ionic", 0.0), m_parameters.value("rev_well_strength_ionic_h", false),
+            m_parameters.value("rev_well_strength_ionic", 0.0),
+            // rev_well_ionic_xh (Dec 7, 2026) implies the ionic depth on every X-H bond; fallbacks = PARAM defaults
+            m_parameters.value("rev_well_strength_ionic_h", false) || m_parameters.value("rev_well_ionic_xh", false),
             p_ring4, p_ring4 != 0.0 ? &ring4_bond : nullptr);
 
     // rev-gfnff transition-metal ligand depth prototype (Claude Generated, Nov 18, 2026; opt-in, revgfnff only). Fallbacks =
@@ -17808,6 +17811,11 @@ void GFNFF::setupRevSettings()
                 throw std::runtime_error(fmt::format("rev_well_mixed_depth '{}' is not gauss|mg3", depth));
             rv.well_mixed_depth_mg3 = (depth == "mg3");
             rv.well_mixed_hb = m_parameters.value("rev_well_mixed_hb", true);
+            // rev_well_ionic_xh (Claude Generated, Dec 7, 2026, opt-in; fallback = PARAM default): the mixed X-H core reads the
+            // ionic depth of revStrengthDepthScale (form 7 with rev_well_strength_ionic > 0 only)
+            rv.well_mixed_ionic = m_parameters.value("rev_well_ionic_xh", false)
+                && m_parameters.value("rev_well_form", std::string("mg3")) == "strength"
+                && m_parameters.value("rev_well_strength_ionic", 0.0) != 0.0;
             // bridge-ring rule of the H-O core softening (Claude Generated, Nov 18, 2026); fallback = PARAM default
             rv.well_mixed_hb_min_ring = m_parameters.value("rev_well_mixed_hb_min_ring", 0);
             if (rv.well_mixed_hb_min_ring < 0 || rv.well_mixed_hb_min_ring > 12)
