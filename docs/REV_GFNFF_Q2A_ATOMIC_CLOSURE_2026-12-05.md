@@ -95,6 +95,29 @@ could not be run: the species geometries are missing from the archive copy (`_ag
    +25 over b2 (T4 anions with T0 cations, gauge anchored on F/Cl only). AHB21 and CHB6 do not move (cause not checked; presumably the
    same centre weights in complex and fragment).
 
+## F1.2 second anion per element (Dec 7, 2026)
+
+Test of whether the charge-state offset of an element is an element constant (roadmap F1.2, REACTIVITY_WP section 2a). AI-generated, machine-run, not reviewed.
+Quantity PA = E(HA) - E(A-) (electronic, kcal/mol, sign as in the decomposition note), DLPNO-CCSD(T)/aug-cc-pVTZ TightPNO on r2SCAN-3c geometries
+(ORCA 6.1.0); curcuma `-sp`, CPU, `release_m` (md5 4f685d2daa2a). Error = curcuma - DLPNO; the absolute error carries one constant (missing E(H+)), so only the
+spread between anions of one element (max - min of the error) is read. Criterion: spread <= 15 = element constant plausible.
+
+| element | n anions | anions | spread b2 | spread b2 + CSR | spread gfnff |
+|---|---|---|---|---|---|
+| C | 3 | CN-, CH3-, HCC- | 79.4 | 79.4 | 79.7 |
+| N | 2 | NH2-, CH3NH- | 76.6 | 86.7 | 76.3 |
+| O | 3 | OH-, CH3O-, HCOO- | 43.0 | 57.8 | 45.2 |
+| S | 2 | SH-, CH3S- | 15.0 | 32.1 | 14.9 |
+| P | 2 | PH2-, CH3PH- | 29.8 | 90.9 | 29.8 |
+| F, Cl, Br, I | 1 | X- only (second anion would be a complex) | n/a | n/a | n/a |
+
+n = 5 elements with a spread (7 anion-to-first-anion pairs). Spread above 15 kcal/mol for 4 of 5 elements (b2, gfnff) and 5 of 5 (CSR): an element constant does
+not describe the anions; S sits at the limit (n = 1 pair, 15.0 / 14.9, no statement). CSR does not reduce the spread, it raises it. Per-anion errors,
+checks and the re-optimisation of two anions: `_q0_orca/Q0_P8.md`, `q0_p8_summary.json`.
+Limits: gas phase; electronic energies, no ZPE; r2SCAN-3c geometries (CH3-, marginally bound, without diffuse functions in the geometry step); one or two
+extra anions per element, substituent changes rather than systematic hybridisation series; CH3NH- and CH3PH- first minima had one imaginary mode, the
+re-optimised minima are used (verdicts unchanged with the saddles); no ZPE; human review pending.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
