@@ -66,9 +66,10 @@
 #include <cstring>
 #if defined(__x86_64__) && defined(__SSE2__)
 #include <immintrin.h>  // _mm_stream_si64 / _mm_sfence (non-temporal stores in the Phase-2 matrix build)
+#endif
+// Outside the SSE2 guard: MSVC (_M_X64) and Apple ARM do not define __x86_64__.
 #include "src/core/output_symbols.h"
 #include "src/core/gpu_fallback.h"
-#endif
 
 using namespace GFNFFParameters;  // Access to chi_eeq, gam_eeq, alpha_eeq, cnf_eeq
 

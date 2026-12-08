@@ -354,6 +354,14 @@ endif()
 
 find_package(OpenMP)
 if (OPENMP_FOUND)
+    # Claude Generated 2026 - MSVC's plain -openmp is OpenMP 2.0 without "#pragma omp simd" (ewald, RI-MP2).
+    # -openmp:experimental adds the SIMD directives and keeps the redistributable vcomp runtime
+    # (-openmp:llvm would need libomp140, which Microsoft does not allow to redistribute).
+    # Constructs beyond 2.0 (collapse, max reductions) are guarded with _OPENMP in the sources.
+    if(MSVC)
+        set(OpenMP_C_FLAGS "-openmp:experimental")
+        set(OpenMP_CXX_FLAGS "-openmp:experimental")
+    endif()
     set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${OpenMP_C_FLAGS}")
     set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${OpenMP_EXE_LINKER_FLAGS}")

@@ -351,13 +351,15 @@ bool QMEngine::computeRIMP2(const qmint::MP2Options& opt, qmint::MP2Result& res)
     {
         const size_t blk = 64;
         const size_t nbq = ((size_t)naux + blk - 1) / blk, nbc = (ov + blk - 1) / blk;
-#ifdef _OPENMP
+#if defined(_OPENMP) && _OPENMP >= 200805
 #pragma omp parallel for num_threads(threads) schedule(static) collapse(2)
+#elif defined(_OPENMP) // OpenMP 2.0 (MSVC): no collapse, signed index
+#pragma omp parallel for num_threads(threads) schedule(static)
 #endif
-        for (size_t bq = 0; bq < nbq; ++bq)
-            for (size_t bc = 0; bc < nbc; ++bc)
-                for (size_t q = bq * blk; q < std::min((size_t)naux, (bq + 1) * blk); ++q)
-                    for (size_t c = bc * blk; c < std::min(ov, (bc + 1) * blk); ++c)
+        for (std::ptrdiff_t bq = 0; bq < (std::ptrdiff_t)nbq; ++bq)
+            for (std::ptrdiff_t bc = 0; bc < (std::ptrdiff_t)nbc; ++bc)
+                for (size_t q = (size_t)bq * blk; q < std::min((size_t)naux, ((size_t)bq + 1) * blk); ++q)
+                    for (size_t c = (size_t)bc * blk; c < std::min(ov, ((size_t)bc + 1) * blk); ++c)
                         B[c * naux + q] = X(q, c);
     }
     Matrix().swap(X);

@@ -5001,7 +5001,9 @@ void RIJK::localKKernel(const Matrix& P, const Eigen::MatrixXd& Lk, Matrix& J, M
             }
         for (int Q = 0; Q < m_nfit; ++Q) dg = std::max(dg, std::abs(g[(size_t)Q] - gd[(size_t)Q]));
         double dj = 0.0, jmax = 0.0;
+#if defined(_OPENMP) && _OPENMP >= 201107 // max reductions are OpenMP 3.1; MSVC (2.0) runs this check serially
 #pragma omp parallel for schedule(static) num_threads(threads) reduction(max : dj, jmax)
+#endif
         for (Eigen::Index c = 0; c < nnz; ++c) {
             double jr = 0.0;
             for (int Q = 0; Q < m_nfit; ++Q) jr += gd[(size_t)Q] * Tc[(size_t)Q * nnz + c];

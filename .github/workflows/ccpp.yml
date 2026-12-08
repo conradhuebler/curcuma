@@ -60,6 +60,41 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  # Compile check for the library consumers build it with: qurcuma links curcuma_core and
+  # curcuma_cap with MSVC on Windows and Apple Clang on macOS (options as in qurcuma's
+  # CMakeLists.txt). No artifact, not part of the release; it fails when GCC-only code lands.
+  portability:
+    name: compile (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: msvc
+            os: windows-latest
+          - name: macos-clang
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenMP (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install libomp
+          echo "OPENMP_ROOT=$(brew --prefix libomp)" >> "$GITHUB_ENV"
+
+      - name: Configure
+        shell: bash
+        run: |
+          extra=""
+          if [ "${RUNNER_OS}" = "macOS" ]; then extra="-DOpenMP_ROOT=${OPENMP_ROOT}"; fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_XTB=OFF -DUSE_TBLITE=OFF -DUSE_GFNFF=OFF \
+            -DUSE_ULYSSES=OFF -DUSE_D3=OFF -DUSE_D4=OFF -DUSE_PCH=OFF -DHelper=OFF $extra
+
+      - name: Build curcuma_core and curcuma_cap
+        run: cmake --build build --config Release --target curcuma_core curcuma_cap --parallel 3
+
   release:
     name: Publish prerelease
     runs-on: ubuntu-latest
