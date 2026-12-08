@@ -92,8 +92,13 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_XTB=OFF -DUSE_TBLITE=OFF -DUSE_GFNFF=OFF \
             -DUSE_ULYSSES=OFF -DUSE_D3=OFF -DUSE_D4=OFF -DUSE_PCH=OFF -DHelper=OFF $extra
 
+      # make -k: report every failing file in one run (MSBuild does this by default).
       - name: Build curcuma_core and curcuma_cap
-        run: cmake --build build --config Release --target curcuma_core curcuma_cap --parallel 3
+        shell: bash
+        run: |
+          keep=""
+          if [ "${RUNNER_OS}" = "macOS" ]; then keep="-- -k"; fi
+          cmake --build build --config Release --target curcuma_core curcuma_cap --parallel 3 $keep
 
   release:
     name: Publish prerelease
