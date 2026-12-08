@@ -1,0 +1,15 @@
+reference median drift -6.33 kcal/mol/ps; criterion: median >= -2.11
+ref   n 6 median -6.33 (w/o Cl-O n 5: -6.37) broken median 265.0 sum 1893
+C5    n 6 median -0.56 (w/o Cl-O n 6: -0.56) broken median 0.0 sum 0
+E0    n 6 median -6.33 (w/o Cl-O n 5: -6.37) broken median 265.0 sum 1893
+E0ev  n 6 median -6.33 (w/o Cl-O n 5: -6.37) broken median 265.0 sum 1893
+E1    n 6 median -6.33 (w/o Cl-O n 5: -6.37) broken median 265.0 sum 1893
+E1x   n 6 median -5.49 (w/o Cl-O n 5: -4.99) broken median 223.0 sum 3875
+E2    n 6 median -7.66 (w/o Cl-O n 5: -7.44) broken median 173.0 sum 1084
+E3    n 6 median -7.66 (w/o Cl-O n 5: -7.44) broken median 173.0 sum 1084
+E4a   n 6 median -8.43 (w/o Cl-O n 3: -8.49) broken median 642.5 sum 6899
+E4b   n 6 median -3.66 (w/o Cl-O n 6: -3.66) broken median 108.0 sum 661
+E4c   n 6 median -5.74 (w/o Cl-O n 4: -5.74) broken median 201.0 sum 8001
+E4d   n 6 median -9.55 (w/o Cl-O n 3: -10.10) broken median 440.5 sum 8035
+E5    n 6 median -5.48 (w/o Cl-O n 3: -6.02) broken median 253.0 sum 1711
+wrote /home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q8/q8_results.json

@@ -1,0 +1,8 @@
+E0   events 1324 rows 1181: row dEtot median -0.001 mean -0.060 sum -71.3 frac<0 0.50 | logged sum -72.7 | row - logged median +0.004 sum +1.4 | other rows n 98819 sum -69.4 sd 0.033
+E1x  events 1063 rows 1040: row dEtot median +0.001 mean -0.049 sum -50.4 frac<0 0.49 | logged sum -51.9 | row - logged median +0.002 sum +1.4 | other rows n 98960 sum -57.3 sd 0.035
+E2   events 865 rows 859: row dEtot median +0.003 mean -0.013 sum -11.2 frac<0 0.46 | logged sum -13.1 | row - logged median +0.002 sum +1.8 | other rows n 99141 sum -53.3 sd 0.196
+E4a  events 1836 rows 1578: row dEtot median -0.003 mean -0.043 sum -68.3 frac<0 0.53 | logged sum -66.2 | row - logged median +0.001 sum -2.1 | other rows n 58422 sum -43.6 sd 0.034
+E4b  events 661 rows 657: row dEtot median -0.002 mean -0.036 sum -23.9 frac<0 0.52 | logged sum -24.6 | row - logged median +0.001 sum +0.7 | other rows n 119343 sum -61.7 sd 0.033
+E4c  events 829 rows 759: row dEtot median -0.001 mean -0.071 sum -54.2 frac<0 0.52 | logged sum -51.8 | row - logged median +0.001 sum -2.4 | other rows n 79241 sum -38.0 sd 0.031
+E4d  events 1312 rows 1298: row dEtot median -0.003 mean -0.070 sum -91.2 frac<0 0.55 | logged sum -93.1 | row - logged median +0.001 sum +1.9 | other rows n 58702 sum -54.8 sd 0.036
+E5   events 803 rows 788: row dEtot median -0.003 mean -0.073 sum -57.4 frac<0 0.54 | logged sum -57.9 | row - logged median +0.000 sum +0.6 | other rows n 59212 sum -22.6 sd 0.034

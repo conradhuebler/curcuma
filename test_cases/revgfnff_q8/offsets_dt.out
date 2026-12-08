@@ -1,0 +1,6 @@
+../../revgfnff_q7/runs/nve_dt0.25 runs 3 (Cl-O skipped 3) undo rows 718: -4:-0.4 -3:-0.6 -2:-0.5 -1:-0.4 +0:-51.9 +1:-13.4 +2:+1.2 +3:+1.4 +4:+1.3  rest -5.0
+../../revgfnff_q7/runs/nve_dt0.0625 runs 4 (Cl-O skipped 2) undo rows 974: -4:-0.5 -3:-0.6 -2:-0.7 -1:-1.1 +0:-46.4 +1:-34.7 +2:+1.2 +3:+1.1 +4:+0.8  rest -9.9
+E0   runs 5 (Cl-O skipped 1) undo rows 1181: -4:-1.1 -3:-0.7 -2:+1.0 -1:+2.2 +0:-71.3 +1:-55.5 +2:+1.7 +3:+0.7 +4:-0.3  rest -17.5
+../../revgfnff_q7/runs/nve_dt0.25 events 769 rows 718: row dEtot median -0.005 mean -0.072 sum -51.9 frac<0 0.57 | logged sum -51.8 | row - logged median -0.001 sum -0.1 | other rows n 59282 sum -16.4 sd 0.031
+../../revgfnff_q7/runs/nve_dt0.0625 events 1004 rows 974: row dEtot median -0.004 mean -0.048 sum -46.4 frac<0 0.56 | logged sum -45.0 | row - logged median -0.001 sum -1.5 | other rows n 79026 sum -44.4 sd 0.036
+E0   events 1324 rows 1181: row dEtot median -0.001 mean -0.060 sum -71.3 frac<0 0.50 | logged sum -72.7 | row - logged median +0.004 sum +1.4 | other rows n 98819 sum -69.4 sd 0.033
