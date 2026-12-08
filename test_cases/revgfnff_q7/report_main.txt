@@ -1,0 +1,71 @@
+## Arm 1 + 3 (NVT) per system and T, pooled over seeds
+| system | T | runs | exchanges | return events | matched | react H-B bond in excursion | median dE | mean dE | IQR dE | ref median / IQR | rebuilds | |dE_jump| > 20 kcal/mol | max |dE_jump| kcal/mol |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cl_w30 | T1000 | 3 | 1 | 0 | 0 | 0 | - | - | -..- | - / -..- | 1087 | 0 | 14.3 |
+| cl_w30 | T600 | 3 | 0 | 0 | 0 | 0 | - | - | -..- | - / -..- | 818 | 0 | 3.1 |
+| cl_w30 | T800 | 3 | 0 | 0 | 0 | 0 | - | - | -..- | - / -..- | 1066 | 0 | 1.7 |
+| h3o_w30 | T1000 | 3 | 0 | 0 | 0 | 0 | - | - | -..- | - / -..- | 821 | 0 | 4.8 |
+| h3o_w30 | T600 | 3 | 0 | 0 | 0 | 0 | - | - | -..- | - / -..- | 711 | 0 | 2.1 |
+| h3o_w30 | T800 | 3 | 0 | 0 | 0 | 0 | - | - | -..- | - / -..- | 723 | 0 | 5.8 |
+
+pooled matched events n = 0, median dE = +nan, mean +nan kcal/mol -> criterion (i) not met
+
+## Arm 2 (NVE, dt 0.125 fs, 5 ps)
+| system | seed | arm | t_end ps | drift kcal/mol/ps | Etot end-start | rms resid | max step dEtot | <T> K | Tmax K | exchanges | rebuilds | |dE_jump| > 20 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cl_w30 | 42 | const | 5.000 | -1.194 | -4.25 | 0.526 | 1.571 | 736 | 927 | 0 | 0 | 0 |
+| cl_w30 | 42 | react | 5.000 | -6.369 | -29.50 | 1.121 | 1.175 | 725 | 921 | 0 | 594 | 0 |
+| cl_w30 | 43 | const | 5.000 | -1.388 | -3.67 | 0.331 | 2.708 | 783 | 975 | 0 | 0 | 0 |
+| cl_w30 | 43 | react | 5.000 | -7.637 | -30.58 | 1.464 | 5.410 | 789 | 990 | 0 | 460 | 0 |
+| cl_w30 | 44 | const | 5.000 | -0.941 | -3.79 | 0.280 | 1.017 | 701 | 871 | 0 | 0 | 0 |
+| cl_w30 | 44 | react | 5.000 | +37.991 | +115.66 | 30.670 | 79.215 | 960 | 1374 | 38 | 1525 | 4 |
+| h3o_w30 | 42 | const | 5.000 | +14.558 | +63.46 | 13.913 | 165.258 | 835 | 1056 | 0 | 0 | 0 |
+| h3o_w30 | 42 | react | 5.000 | -6.299 | -29.76 | 2.159 | 4.669 | 698 | 958 | 2 | 1351 | 0 |
+| h3o_w30 | 43 | const | 5.000 | +0.424 | +10.52 | 8.321 | 170.754 | 829 | 1020 | 0 | 0 | 0 |
+| h3o_w30 | 43 | react | 5.000 | -6.830 | -30.34 | 1.545 | 3.666 | 792 | 986 | 9 | 1350 | 0 |
+| h3o_w30 | 44 | const | 5.000 | +0.134 | +2.07 | 4.875 | 153.902 | 692 | 879 | 0 | 0 | 0 |
+| h3o_w30 | 44 | react | 5.000 | -4.691 | -20.57 | 1.863 | 6.626 | 667 | 876 | 0 | 566 | 0 |
+cl_w30 s42: |drift| react 6.369 vs const 1.194 -> ratio 5.3 (>3x); exchanges react 0, const 0
+cl_w30 s43: |drift| react 7.637 vs const 1.388 -> ratio 5.5 (>3x); exchanges react 0, const 0
+cl_w30 s44: |drift| react 37.991 vs const 0.941 -> ratio 40.4 (>3x); exchanges react 38, const 0
+h3o_w30 s42: |drift| react 6.299 vs const 14.558 -> ratio 0.4 (<=3x); exchanges react 2, const 0
+h3o_w30 s43: |drift| react 6.830 vs const 0.424 -> ratio 16.1 (>3x); exchanges react 9, const 0
+h3o_w30 s44: |drift| react 4.691 vs const 0.134 -> ratio 34.9 (>3x); exchanges react 0, const 0
+
+## S1/S2 (supplementary): Epot(post) - Epot(pre) at the same r_XH bin, kcal/mol
+| metric | system | arm | n | median dE | mean dE | ref median | ref mean |
+|---|---|---|---|---|---|---|---|
+| S1 react form events | cl_w30 | react | 1353 | +1.43 | +2.77 | +0.38 | +0.62 |
+| S2 geometric crossings | cl_w30 | react | 1644 | +1.37 | +2.21 | +0.33 | +0.76 |
+| S1 react form events | h3o_w30 | react | 1105 | +1.57 | +3.23 | +0.53 | +0.45 |
+| S2 geometric crossings | h3o_w30 | react | 2929 | +0.52 | +0.83 | +0.45 | +0.59 |
+| S2 geometric crossings | cl_w30 | constant | 1540 | +0.73 | +2.21 | +0.57 | +1.50 |
+| S2 geometric crossings | h3o_w30 | constant | 1710 | +1.14 | +1.38 | +0.84 | +1.54 |
+
+## NVE drift by time step (react; 0.125 = main arm2), kcal/mol/ps; in brackets the slope without rows |dEtot| > 10 kcal/mol
+| run | dt fs | t_end ps | drift | drift w/o steps > 10 | breaks | sum dEtot within +-1 fs of breaks | sum elsewhere |
+|---|---|---|---|---|---|---|---|
+| cl_w30_s42_react | 0.25 | 5.00 | -6.71 | (-6.71) | 10730 | -29.2 | -5.7 |
+| cl_w30_s43_react | 0.25 | 5.00 | -7.28 | (-7.28) | 317 | -31.9 | -0.4 |
+| cl_w30_s44_react | 0.25 | 5.00 | -6.31 | (-6.31) | 3437 | -23.5 | -3.3 |
+| h3o_w30_s42_react | 0.25 | 5.00 | -3.53 | (-3.53) | 241 | -19.3 | -0.7 |
+| h3o_w30_s43_react | 0.25 | 5.00 | -9.12 | (-9.12) | 285 | -34.7 | -1.4 |
+| h3o_w30_s44_react | 0.25 | 5.00 | -2.10 | (-2.10) | 243 | -9.4 | -2.9 |
+| cl_w30_s42_const | 0.125 | 5.00 | -1.19 | (-1.19) | 0 | +0.0 | -4.2 |
+| cl_w30_s42_react | 0.125 | 5.00 | -6.37 | (-6.37) | 243 | -22.9 | -6.6 |
+| cl_w30_s43_const | 0.125 | 5.00 | -1.39 | (-1.39) | 0 | +0.0 | -3.7 |
+| cl_w30_s43_react | 0.125 | 5.00 | -7.64 | (-7.64) | 200 | -30.5 | -0.1 |
+| cl_w30_s44_const | 0.125 | 5.00 | -0.94 | (-0.94) | 0 | +0.0 | -3.8 |
+| cl_w30_s44_react | 0.125 | 5.00 | +37.99 | (+5.56) | 569 | +87.2 | +28.5 |
+| h3o_w30_s42_const | 0.125 | 5.00 | +14.56 | (-1.48) | 0 | +0.0 | +63.5 |
+| h3o_w30_s42_react | 0.125 | 5.00 | -6.30 | (-6.30) | 287 | -28.3 | -1.5 |
+| h3o_w30_s43_const | 0.125 | 5.00 | +0.42 | (-2.25) | 0 | +0.0 | +10.5 |
+| h3o_w30_s43_react | 0.125 | 5.00 | -6.83 | (-6.83) | 357 | -23.4 | -6.9 |
+| h3o_w30_s44_const | 0.125 | 5.00 | +0.13 | (-0.97) | 0 | +0.0 | +2.1 |
+| h3o_w30_s44_react | 0.125 | 5.00 | -4.69 | (-4.69) | 237 | -17.2 | -3.4 |
+| cl_w30_s42_react | 0.0625 | 5.00 | +7.24 | (-1.86) | 373 | +52.8 | -15.3 |
+| cl_w30_s43_react | 0.0625 | 5.00 | -6.47 | (-6.47) | 212 | -23.3 | -3.1 |
+| cl_w30_s44_react | 0.0625 | 5.00 | -5.87 | (-5.87) | 554 | -27.6 | -1.9 |
+| h3o_w30_s42_react | 0.0625 | 5.00 | -3.25 | (-3.25) | 242 | -14.2 | +0.1 |
+| h3o_w30_s43_react | 0.0625 | 5.00 | -8.36 | (-8.36) | 287 | -27.9 | -3.8 |
+| h3o_w30_s44_react | 0.0625 | 5.00 | -3.20 | (-3.20) | 263 | -16.2 | -2.4 |
