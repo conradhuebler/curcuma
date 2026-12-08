@@ -417,6 +417,7 @@ PARAM(react_check_every, Int, 5, "react: run the O(N^2) bond scan every N energy
 PARAM(react_scan_neighbor_list, Bool, true, "react: the bond scan visits only the bonds, the fading wells and the pairs of a Verlet neighbour list (r < f thr + skin, f = the largest r/thr at which the formation test can pass) instead of all N^2/2 pairs; same pairs in the same order, so the result is bit-identical (stage R2, Dec 4, 2026, AI-generated, machine-tested; checked against the full loop in every scan with CURCUMA_REACT_SCAN_CHECK=1). The full loop still runs with a periodic cell, with CURCUMA_REACTSCAN tracing and when the switch parameters allow no distance bound. false = always the full O(N^2) loop.", "Reactive", {})
 PARAM(react_scan_skin_bohr, Double, 2.0, "react: skin (Bohr) of the react_scan_neighbor_list Verlet list; the list is rebuilt once an atom moved more than half of it since the last build. Speed only, no effect on results.", "Reactive", {})
 PARAM(react_skip_zero_weight_corners, Bool, false, "PARAM default false; since Dec 6, 2026 the revgfnff preset sets it true with -gfnff.topology_mode react (explicit flags win; plain gfnff keeps it off). rev-gfnff react (stage R5 spike, Dec 2026, opt-in): the corner blend does not evaluate the non-slot topology corners whose weight is exactly zero (a transition in flight sits at s = 0 or s = 1 with ds/dw = 0); their contributions are 0 * E. Same energies and forces (react MD of 5 systems bitwise), about 40 % fewer corner evaluations and 1.1-1.4x faster in hot runs. false (default) = every corner evaluated, as before. docs/REV_GFNFF_REACT_R5.md", "Reactive", {})
+PARAM(react_undo_energy_consistent, Bool, false, "react, opt-in (Dec 9, 2026, AI-generated, machine-tested only; false = bitwise the state before; docs/REV_GFNFF_Q9_UNDO_ENERGY_2026-12-09.md): after a regeneration of the react slot inside the scan (undo of a transition, begin, swap, fading-well regeneration) the Phase-2 charges of the set-up are not taken as this call's charges; the call solves its own Phase-2 EEQ, so its energy and gradient belong to the charge model of every other step. Without it the call that undoes a formation runs with the set-up charges, marked current for the geometry by the regeneration, and the next call replaces them: about -0.3 kcal/mol per undo in react NVE. Mechanism only, no parameter. CPU only; on the GPU a counted CPU fallback.", "Reactive", {})
 PARAM(react_check_disp_bohr, Double, 0.25, "react: also scan when an atom moved more than this (Bohr) since the last scan; 0 disables this trigger.", "Reactive", {})
 PARAM(react_refractory_scans, Int, 10, "react: a pair whose bond just broke may not re-form for this many scans, which stops form/break cycles. 0 disables.", "Reactive", {})
 PARAM(react_valence_cap, Bool, true, "react: refuse a new bond while an atom uses its valence plus one exchange slot, counting bond orders. false allows unconstrained formation.", "Reactive", {})
@@ -1187,6 +1188,11 @@ public:
     /// Claude Generated (Dec 5, 2026): rev_vb_diabat A or B is set (valence-bond diabat; GPU = counted CPU fallback)
     /// Dec 6, 2026: also rev_vb_evb (the EVB master evaluates two diabat instances on the host)
     bool vbDiabatActive() const { return m_vb_diabat != 0 || m_vb_evb; }
+    /// Claude Generated (Dec 9, 2026, RWP8 Q9): react_undo_energy_consistent requested (read from the JSON, no member)
+    bool reactUndoEnergyConsistent() const
+    {
+        return m_topology_mode == "react" && m_parameters.value("react_undo_energy_consistent", false);
+    }
 
     /**
      * @brief Charge placements of the frag_charge_model ensemble for one corner (bounded selection)

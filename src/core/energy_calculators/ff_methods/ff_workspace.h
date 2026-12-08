@@ -1237,6 +1237,12 @@ public:
     int dispersionPairCount() const { return static_cast<int>(m_dispersions.size() + m_d4_dispersions.size()); }
 
     int getHBondCount() const { return static_cast<int>(m_hbonds.size()); }
+    /// Claude Generated (Dec 8, 2026, Q9 diagnostic): H-bond triples of corner `mask` of the rev-gfnff blend (the
+    /// installed list for the slot's own mask or when no transition is in flight); read only.
+    const std::vector<GFNFFHydrogenBond>& cornerHBonds(int mask) const
+    {
+        return (m_transitions.empty() || mask == m_slot_mask || mask < 0 || mask >= static_cast<int>(m_corners.size())) ? m_hbonds : m_corners[mask].hbonds;
+    }
 
     /// Record the energy of every hydrogen-bond triple at each evaluation (CPU path only).
     /// Off by default: it costs one double per triple and a write per triple and step.

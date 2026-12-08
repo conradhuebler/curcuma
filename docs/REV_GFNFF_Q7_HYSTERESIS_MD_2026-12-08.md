@@ -116,3 +116,5 @@ of these carries the jump is not measured. A test: the event-log replay with `-g
   the 2 positive ones with Cl-O chemistry; 0 return events).
 - The energy loss is a non-conservation of the react surface in time at fixed geometry; whether it biases populations
   (e.g. H-bond contacts kept short by a thermostat that refills them) is not measured.
+
+**Correction (Dec 9, 2026, found in Q9):** the NVE runs of Q7/Q8 ran at a time step of 0.25 fs, not 0.125 fs: the restart file dT overrides `-md.time_step` (log "time_step 0.2500 fs"). The Q7 dt series (0.25 / 0.125 / 0.0625) therefore all ran at 0.25 fs, so the statement "not integration error" is unsupported by it; the Q8/Q9 cause analysis (stale charges in the undo call, see REV_GFNFF_Q9_UNDO_ENERGY_2026-12-09.md) does not depend on dt.

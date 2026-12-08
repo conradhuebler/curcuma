@@ -182,6 +182,8 @@ add_cli_test(gfnff 23_react_proton_window_cross)
 set_tests_properties(cli_gfnff_23_react_proton_window_cross PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
 add_cli_test(gfnff 24_rev_well_ionic_xh)
 set_tests_properties(cli_gfnff_24_rev_well_ionic_xh PROPERTIES TIMEOUT 300 LABELS "gfnff;rev")
+add_cli_test(gfnff 25_react_undo_energy_consistent)
+set_tests_properties(cli_gfnff_25_react_undo_energy_consistent PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)
