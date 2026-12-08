@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include "test_env_compat.h" // setenv/unsetenv on Windows
 
 using json = nlohmann::json;
 

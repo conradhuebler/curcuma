@@ -31,6 +31,7 @@
  * (real + reciprocal) of the device evaluate(), limits 1e-10 Eh, 1e-10 Eh/Bohr, 1e-10 Eh/e, 1e-9 Eh.
  * Exit 77 there when no HIP device answers.
  */
+#include "test_env_compat.h" // setenv/unsetenv on Windows
 #if defined(GFNFF_PBC_EWALD_ROCM) || defined(USE_CUDA)
 #include "src/core/curcuma_logger.h"
 #include "src/core/energy_calculators/ff_methods/gfnff.h"
