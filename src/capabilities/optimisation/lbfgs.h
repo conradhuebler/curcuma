@@ -23,6 +23,7 @@
 #include "src/core/parameter_macros.h"
 
 #include <Eigen/Dense>
+#include <functional>
 #include <vector>
 
 using Vector = Eigen::VectorXd;
@@ -77,6 +78,11 @@ public:
     // mouse grab, Cartesian Eh/Bohr, atom-major) added to every gradient
     // evaluation in getEnergyGradient(). Pointer stays valid for the run.
     void bindExternalForces(const Vector* forces) { m_external_forces = forces; }
+    /* Claude Generated (Dec 2026): an energy term added to every evaluation, fn(x, grad) returns E (Eh) and ADDS
+     * dE/dx (Eh/Angstrom, flat, atom-major) to grad. OptimizerDriver's restraints (distance, dihedral, hold_bonds)
+     * reach the native solvers this way; before, these solvers evaluated the bare method and ignored them. */
+    using ExtraEnergy = std::function<double(const Vector& x, Vector& gradient)>;
+    void bindExtraEnergy(ExtraEnergy fn) { m_extra_energy = std::move(fn); }
     void setOptimizationMethod(Method method) { m_method = method; }
     void setOptimMethod(int method)
     { // Legacy compatibility - Claude Generated
@@ -156,6 +162,7 @@ private:
     // Core data members
     EnergyCalculator* m_interface = nullptr;
     const Vector* m_external_forces = nullptr;  // Claude Generated 2026 - interactive grab bias
+    ExtraEnergy m_extra_energy;                 // Claude Generated (Dec 2026) - restraints of the driver
 
     // State variables
     bool m_error = false;
