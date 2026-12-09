@@ -1025,6 +1025,7 @@ bool SimpleMD::Initialise()
     m_molecule.setSpin(m_spin);
     // Claude Generated (Dec 2026): held atoms (inverse mass 0) and held bond lengths, before the
     // integrator, the DOF count and the initial velocities are set up.
+    m_free_inv_masses = m_eigen_inv_masses; // Claude Generated (Dec 2026): restored by changeHolds() on release
     if (!resolveHeld())
         return false;
     // Claude Generated (Oct 2025 - FIXED): Use controller["simplemd"] like CurcumaOpt uses controller["opt"]
@@ -1103,6 +1104,13 @@ bool SimpleMD::Initialise()
     // bond topology that changes during the run: refuse the combination with the
     // GFN-FF react topology mode instead of constraining bonds that no longer exist.
     // Claude Generated (Sep 2026).
+    {
+        // Claude Generated (Dec 2026): remembered for changeHolds() (held bonds added during the run)
+        std::string topology_mode = ec_config.value("topology_mode", std::string("auto"));
+        if (ec_config.contains("gfnff") && ec_config["gfnff"].is_object())
+            topology_mode = ec_config["gfnff"].value("topology_mode", topology_mode);
+        m_topology_react = topology_mode == "react";
+    }
     if (m_config.get<int>("rattle") != 0 || !m_listed_bonds.empty()) {
         std::string topology_mode = ec_config.value("topology_mode", std::string("auto"));
         if (ec_config.contains("gfnff") && ec_config["gfnff"].is_object())
@@ -1241,6 +1249,10 @@ bool SimpleMD::Initialise()
         // held bonds come from this run's hold_bonds (at the restart geometry's length, unless already listed).
         for (int i : m_held_list)
             m_eigen_velocities.row(i).setZero();
+        if (m_rattle) { // Claude Generated (Dec 2026): the topology list for changeHolds() (held bonds of the file included)
+            m_topo_bond_12 = m_bond_constrained;
+            m_topo_bond_13 = m_bond_13_constrained;
+        }
         applyHeldToConstraints();
         countDegreesOfFreedom(-1);
         seedRandomEngine();
@@ -1505,6 +1517,8 @@ void SimpleMD::InitConstrainedBonds()
         }
     }
 
+    m_topo_bond_12 = m_bond_constrained; // Claude Generated (Dec 2026): unfiltered topology list for changeHolds()
+    m_topo_bond_13 = m_bond_13_constrained;
     applyHeldToConstraints(); // Claude Generated (Dec 2026): held atoms / held bonds
     countDegreesOfFreedom(total_bonds);
 }
@@ -1720,6 +1734,179 @@ void SimpleMD::applyHeldToConstraints()
         const double dz = m_eigen_geometry.data()[3 * i + 2] - m_eigen_geometry.data()[3 * j + 2];
         m_bond_constrained.emplace_back(std::make_pair(i, j), dx * dx + dy * dy + dz * dz);
     }
+}
+
+double SimpleMD::projectConstraintVelocities()
+{
+    // Claude Generated (Dec 2026) - the velocity stage of RATTLE (Andersen, J. Comput. Phys. 52, 24 (1983)) on its
+    // own: for every constraint |r_i - r_j|^2 = d0^2 remove the relative velocity along r_ij,
+    //   mu = -(r_ij . v_ij) / ((1/m_i + 1/m_j) |r_ij|^2),  v_i += mu r_ij / m_i,  v_j -= mu r_ij / m_j,
+    // iterated until every r_ij . v_ij is below the tolerance (coupled constraints share atoms). Momentum-
+    // conserving for two mobile atoms; a held partner (1/m = 0) takes nothing. Returns the removed Ekin.
+    auto ekin = [this]() {
+        double e = 0.0;
+        for (int i = 0; i < 3 * m_natoms; ++i)
+            e += m_eigen_masses.data()[i] * m_eigen_velocities.data()[i] * m_eigen_velocities.data()[i];
+        return 0.5 * e;
+    };
+    const double before = ekin();
+    for (int iter = 0; iter < std::max(m_rattle_maxiter, 1); ++iter) {
+        double worst = 0.0;
+        for (const auto* list : { &m_bond_constrained, &m_bond_13_constrained }) {
+            for (const auto& c : *list) {
+                const int i = c.first.first, j = c.first.second;
+                const double wi = m_eigen_inv_masses.data()[3 * i], wj = m_eigen_inv_masses.data()[3 * j];
+                if (wi + wj <= 0.0)
+                    continue;
+                double r2 = 0.0, rv = 0.0;
+                double d[3];
+                for (int k = 0; k < 3; ++k) {
+                    d[k] = m_eigen_geometry.data()[3 * i + k] - m_eigen_geometry.data()[3 * j + k];
+                    r2 += d[k] * d[k];
+                    rv += d[k] * (m_eigen_velocities.data()[3 * i + k] - m_eigen_velocities.data()[3 * j + k]);
+                }
+                if (r2 <= 0.0)
+                    continue;
+                const double mu = -rv / ((wi + wj) * r2);
+                worst = std::max(worst, std::abs(rv));
+                for (int k = 0; k < 3; ++k) {
+                    m_eigen_velocities.data()[3 * i + k] += mu * d[k] * wi;
+                    m_eigen_velocities.data()[3 * j + k] -= mu * d[k] * wj;
+                }
+            }
+        }
+        if (worst < 1e-12)
+            break;
+    }
+    return before - ekin();
+}
+
+bool SimpleMD::changeHolds(const std::vector<int>& atoms, const std::vector<std::pair<int, int>>& bonds, std::string* error)
+{
+    // Claude Generated (Dec 2026) - see the header for what changes. Validation first: nothing is touched
+    // before every check passed.
+    auto fail = [error](const std::string& why) {
+        if (error)
+            *error = why;
+        return false;
+    };
+    if (m_natoms <= 0 || m_free_inv_masses.size() != 3 * m_natoms)
+        return fail("changeHolds: the MD is not initialised");
+    std::vector<char> held(m_natoms, 0);
+    for (int a : atoms) {
+        if (a < 0 || a >= m_natoms)
+            return fail(fmt::format("held atom index {} outside 0..{}", a, m_natoms - 1));
+        held[a] = 1;
+    }
+    const int nheld = static_cast<int>(std::count(held.begin(), held.end(), 1));
+    if (nheld == m_natoms)
+        return fail("every atom would be held, nothing could move");
+    std::vector<std::pair<int, int>> listed;
+    for (const auto& p : bonds) {
+        if (p.first < 0 || p.second < 0 || p.first >= m_natoms || p.second >= m_natoms || p.first == p.second)
+            return fail(fmt::format("held bond {}-{} is not a pair of two atoms in 0..{}", p.first, p.second, m_natoms - 1));
+        const std::pair<int, int> q(std::max(p.first, p.second), std::min(p.first, p.second));
+        if (std::find(listed.begin(), listed.end(), q) == listed.end())
+            listed.push_back(q);
+    }
+    if (!listed.empty() && m_topology_react)
+        return fail("held bond lengths are not available with gfnff topology_mode=react (the bond topology changes)");
+    if (!listed.empty() && m_compute_pressure && m_rattle == 0)
+        return fail("held bond lengths are not available with compute_pressure or a barostat (constraint virial missing)");
+    if (nheld > 0 && m_barostat_type != BarostatType::None)
+        return fail("held atoms are not available with a barostat (the cell scaling would move them)");
+
+    const double ekin_before = [this]() {
+        double e = 0.0;
+        for (int i = 0; i < 3 * m_natoms; ++i)
+            e += m_eigen_masses.data()[i] * m_eigen_velocities.data()[i] * m_eigen_velocities.data()[i];
+        return 0.5 * e;
+    }();
+
+    // Atoms: newly held -> inverse mass 0, at rest, no force; released -> mass back, at rest.
+    for (int a = 0; a < m_natoms; ++a) {
+        const bool was = isHeld(a), now = held[a] != 0;
+        if (was == now)
+            continue;
+        for (int k = 0; k < 3; ++k) {
+            m_eigen_inv_masses.data()[3 * a + k] = now ? 0.0 : m_free_inv_masses.data()[3 * a + k];
+            m_eigen_velocities.data()[3 * a + k] = 0.0;
+        }
+        if (now)
+            m_eigen_gradient.row(a).setZero();
+    }
+    m_held_list.clear();
+    for (int a = 0; a < m_natoms; ++a)
+        if (held[a])
+            m_held_list.push_back(a);
+    if (m_held_list.empty())
+        m_held.clear();
+    else
+        m_held = held;
+
+    // Constraints: topology list (pairs between two held atoms dropped by applyHeldToConstraints) + held bonds;
+    // a held bond keeps its old target (squared length), a new one is taken at the current geometry.
+    std::vector<std::pair<std::pair<int, int>, double>> previous = m_bond_constrained;
+    m_bond_constrained = m_topo_bond_12;
+    m_bond_13_constrained = m_topo_bond_13;
+    m_listed_bonds = listed;
+    applyHeldToConstraints();
+    for (auto& c : m_bond_constrained) {
+        for (const auto& old : previous) {
+            const bool same = (old.first.first == c.first.first && old.first.second == c.first.second)
+                || (old.first.first == c.first.second && old.first.second == c.first.first);
+            if (same) {
+                c.second = old.second;
+                break;
+            }
+        }
+    }
+
+    // Integrator: held bonds need RATTLE also without -rattle; without them plain Verlet again.
+    if (m_rattle == 0) {
+        if (m_listed_bonds.empty())
+            Integrator = [=]() { this->Verlet(); };
+        else
+            Integrator = [=]() { this->Rattle(); };
+    }
+
+    projectConstraintVelocities();
+
+    // Thermal regions: held atoms leave every region (ramps keep their progress).
+    if (!m_thermal_regions.empty()) {
+        std::vector<char> covered(m_natoms, 0);
+        for (auto& reg : m_thermal_regions) {
+            reg.atoms.clear();
+            for (int a : m_molecule.FragString2Indicies(reg.atoms_spec)) {
+                if (a < 0 || a >= m_natoms || covered[a] || isHeld(a))
+                    continue;
+                covered[a] = 1;
+                reg.atoms.push_back(a);
+            }
+            reg.dof = 3 * static_cast<int>(reg.atoms.size());
+        }
+        m_default_region_atoms.clear();
+        for (int a = 0; a < m_natoms; ++a)
+            if (!covered[a] && !isHeld(a))
+                m_default_region_atoms.push_back(a);
+        m_default_region_dof = 3 * static_cast<int>(m_default_region_atoms.size());
+    }
+
+    countDegreesOfFreedom(-1);
+
+    double ekin = 0.0;
+    for (int i = 0; i < 3 * m_natoms; ++i)
+        ekin += m_eigen_masses.data()[i] * m_eigen_velocities.data()[i] * m_eigen_velocities.data()[i];
+    ekin *= 0.5;
+    m_hold_change_ekin = ekin_before - ekin;
+    m_Ekin = ekin;
+    m_T = 2.0 * ekin / (kb_Eh * m_dof);
+    if (m_verbosity >= 1)
+        CurcumaLogger::info_fmt("Hold changed during the run: {} atom(s), {} bond length(s), DOF {}, Ekin removed {:.3e} Eh",
+            m_held_list.size(), m_listed_bonds.size(), m_dof, m_hold_change_ekin);
+    if (error)
+        error->clear();
+    return true;
 }
 
 int SimpleMD::heldRotationModes() const

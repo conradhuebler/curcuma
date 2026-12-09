@@ -329,6 +329,186 @@ int main()
         }
     }
 
+    std::cout << "8. hold changes during a running MD (changeHolds) and optimisation (setHeldBonds)" << std::endl;
+    {
+        // Claude Generated (Dec 2026). Butane, CSVR 300 K, started without any hold.
+        auto ekinOf = [](SimpleMD& md, const std::vector<int>& atoms) {
+            // 1/2 m v^2 of the listed atoms, mass from the kinetic energy bookkeeping of SimpleMD (amu)
+            double e = 0.0;
+            for (int a : atoms)
+                e += 0.5 * md.atomMass(a) * md.velocities().row(a).squaredNorm();
+            return e;
+        };
+        Molecule mol(std::string(CURCUMA_SOURCE_DIR) + "/test_cases/structures/medium/butane.anti.xyz");
+        SimpleMD md(makeCtrl("csvr"), true);
+        md.setRestart(false);
+        md.setMolecule(mol);
+        bool ok = md.Initialise();
+        md.prepareRun();
+        for (int s = 0; ok && s < 2000; ++s)
+            ok = md.step();
+        check(ok && md.degreesOfFreedom() == 36, "free start: DOF 36");
+        const double expect = ekinOf(md, { 0, 4 });
+        std::string why;
+        ok = ok && md.changeHolds({ 0, 4 }, {}, &why);
+        check(ok, "hold C1, C5 during the run accepted " + why);
+        std::cout << "  removed Ekin " << md.lastHoldChangeEkin() << " Eh (1/2 m v^2 of the two atoms " << expect << ")"
+                  << std::endl;
+        check(std::abs(md.lastHoldChangeEkin() - expect) < 1e-12, "removed Ekin = 1/2 m v^2 of the newly held atoms");
+        check(md.degreesOfFreedom() == 35, "DOF 35 after holding two atoms (got " + std::to_string(md.degreesOfFreedom()) + ")");
+        check(md.velocities().row(0).norm() == 0.0 && md.velocities().row(4).norm() == 0.0, "held atoms at rest");
+        const Geometry Rh = md.positions();
+        double disp = 0.0;
+        for (int s = 0; ok && s < 4000; ++s) {
+            ok = md.step();
+            for (int a : { 0, 4 })
+                if (md.positions()(a, 0) != Rh(a, 0) || md.positions()(a, 1) != Rh(a, 1) || md.positions()(a, 2) != Rh(a, 2))
+                    disp = std::max(disp, std::max((md.positions().row(a) - Rh.row(a)).norm(), 1e-300));
+        }
+        check(ok && disp == 0.0, "atoms held during the run stay bitwise in place for 4000 steps");
+
+        // add a held bond C8-C11 at its CURRENT length
+        const double d0 = (md.positions().row(10) - md.positions().row(7)).norm();
+        ok = ok && md.changeHolds({ 0, 4 }, { { 10, 7 } }, &why);
+        check(ok && md.degreesOfFreedom() == 34, "bond added: DOF 34 (got " + std::to_string(md.degreesOfFreedom()) + ")");
+        const Eigen::RowVector3d rij = md.positions().row(10) - md.positions().row(7);
+        const Eigen::RowVector3d vij = md.velocities().row(10) - md.velocities().row(7);
+        check(std::abs(rij.dot(vij)) < 1e-10, "velocity along the new constraint removed");
+        double dev = 0.0, tsum = 0.0;
+        int tn = 0;
+        std::vector<double> blocks(5, 0.0);
+        const int nlong = 20000;
+        for (int s = 0; ok && s < nlong; ++s) {
+            ok = md.step();
+            dev = std::max(dev, std::abs((md.positions().row(10) - md.positions().row(7)).norm() - d0));
+            if (s >= 2000) {
+                blocks[std::min(4, (s - 2000) * 5 / (nlong - 2000))] += md.currentTemperature();
+                tsum += md.currentTemperature();
+                ++tn;
+            }
+        }
+        double m = 0, m2 = 0;
+        for (double& b : blocks) {
+            b /= (nlong - 2000) / 5.0;
+            m += b;
+            m2 += b * b;
+        }
+        m /= 5;
+        const double se = std::sqrt(std::max(m2 / 5 - m * m, 0.0) / 4);
+        std::cout << "  live bond: max |d - d0| " << dev << " A over " << nlong << " steps, <T> " << m << " +- " << se << " K"
+                  << std::endl;
+        check(ok && dev < 1e-4, "bond held from the change on, within 1e-4 A of its length at the change");
+        check(std::abs(m - 300.0) < std::max(4.0 * se, 6.0), "<T> after the live change within 4 SE (or 6 K) of 300 K");
+
+        // release everything: DOF back to 36, the released atoms move again
+        const Geometry Rr = md.positions();
+        ok = ok && md.changeHolds({}, {}, &why);
+        check(ok && md.degreesOfFreedom() == 36, "released: DOF 36 again");
+        for (int s = 0; ok && s < 2000; ++s)
+            ok = md.step();
+        check(ok && (md.positions().row(0) - Rr.row(0)).norm() > 1e-3, "released atom moves again");
+
+        // refusals leave the state alone
+        check(!md.changeHolds({ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 }, {}, &why), "every atom held refused live");
+        check(!md.changeHolds({ 20 }, {}, &why), "atom outside the molecule refused live");
+        check(md.degreesOfFreedom() == 36, "refusals left the DOF unchanged");
+    }
+    {
+        // NVE: the energy drops by exactly the removed Ekin, then is conserved again.
+        Molecule mol(std::string(CURCUMA_SOURCE_DIR) + "/test_cases/structures/medium/butane.anti.xyz");
+        json c = makeCtrl("none");
+        SimpleMD md(c, true);
+        md.setRestart(false);
+        md.setMolecule(mol);
+        bool ok = md.Initialise();
+        md.prepareRun();
+        for (int s = 0; ok && s < 1000; ++s)
+            ok = md.step();
+        const double e_before = md.potentialEnergy() + md.kineticEnergy();
+        std::string why;
+        ok = ok && md.changeHolds({ 0 }, { { 10, 7 } }, &why);
+        const double e_after = md.potentialEnergy() + md.kineticEnergy();
+        std::cout << "  NVE: E before " << e_before << " after " << e_after << " removed " << md.lastHoldChangeEkin() << " Eh"
+                  << std::endl;
+        check(ok && std::abs((e_before - e_after) - md.lastHoldChangeEkin()) < 1e-12, "NVE: E drops by the reported removed Ekin");
+        double emin = 1e30, emax = -1e30, e0 = 0, elast = 0;
+        for (int s = 0; ok && s < 10000; ++s) {
+            ok = md.step();
+            const double e = md.potentialEnergy() + md.kineticEnergy();
+            if (s == 10)
+                e0 = e;
+            if (s >= 10) {
+                emin = std::min(emin, e);
+                emax = std::max(emax, e);
+                elast = e;
+            }
+        }
+        std::cout << "  NVE after the live change: span " << emax - emin << " drift " << elast - e0 << " Eh" << std::endl;
+        check(ok && std::abs(elast - e0) < 2e-4, "NVE drift after a live hold change below 2e-4 Eh over 5 ps");
+    }
+    {
+        json c = makeCtrl("csvr");
+        c["simplemd"]["topology_mode"] = "react";
+        Molecule mol(std::string(CURCUMA_SOURCE_DIR) + "/test_cases/structures/medium/butane.anti.xyz");
+        SimpleMD md(c, true);
+        md.setRestart(false);
+        md.setMolecule(mol);
+        bool ok = md.Initialise();
+        md.prepareRun();
+        std::string why;
+        check(ok && !md.changeHolds({}, { { 10, 7 } }, &why), "live held bond with topology_mode react refused");
+        check(ok && md.changeHolds({ 0 }, {}, &why), "live held atom with topology_mode react accepted");
+    }
+    {
+        // Optimiser: holds changed between keep-alive restarts (what qurcuma's interactive optimisation does).
+        Molecule mol(std::string(CURCUMA_SOURCE_DIR) + "/test_cases/structures/medium/butane.anti.xyz");
+        Geometry G = mol.getGeometry();
+        const Eigen::RowVector3d u = (G.row(10) - G.row(7)).normalized();
+        for (int a : { 10, 11, 12, 13 })
+            G.row(a) += 0.1 * u;
+        mol.setGeometry(G);
+        const double d_start = (G.row(10) - G.row(7)).norm();
+        using OT = Optimization::OptimizerType;
+        for (const auto& [type, name] : std::vector<std::pair<OT, std::string>> { { OT::LBFGSPP, "lbfgspp" },
+                 { OT::ANCOPT, "ancopt" }, { OT::NATIVE_LBFGS, "native_lbfgs" }, { OT::NATIVE_DIIS, "native_diis" } }) {
+            json ec;
+            ec["method"] = "gfnff";
+            ec["verbosity"] = 0;
+            EnergyCalculator calc("gfnff", ec);
+            auto opt = Optimization::OptimizerFactory::createOptimizer(type, &calc);
+            json cfg = opt->GetDefaultConfiguration();
+            cfg["verbosity"] = 0;
+            cfg["write_trajectory"] = false;
+            cfg["max_iterations"] = 300;
+            cfg["hold_bond_force"] = 10.0;
+            opt->LoadConfiguration(cfg);
+            bool ok = opt->InitializeOptimization(mol);
+            // cycle 0 ran nothing yet: hold the stretched bond and atoms 1, 5 before the first Optimize()
+            std::string why;
+            ok = ok && opt->setHeldBonds({ { 10, 7 } }, mol, &why);
+            std::vector<int> mask(mol.AtomCount(), 1);
+            mask[0] = mask[4] = 0;
+            opt->setConstraints(mask);
+            ok = ok && opt->ReinitializeKeepCalculator(mol);
+            auto res = opt->Optimize(false, 0);
+            Molecule cur = res.final_molecule.AtomCount() == mol.AtomCount() ? res.final_molecule : mol;
+            Geometry E = cur.getGeometry();
+            const double d_held = (E.row(10) - E.row(7)).norm();
+            const double moved = std::max((E.row(0) - G.row(0)).norm(), (E.row(4) - G.row(4)).norm());
+            // release both, next cycle relaxes the bond
+            ok = ok && opt->setHeldBonds({}, cur, &why);
+            opt->setConstraints({});
+            ok = ok && opt->ReinitializeKeepCalculator(cur);
+            res = opt->Optimize(false, 0);
+            const Geometry F = res.final_molecule.AtomCount() == mol.AtomCount() ? res.final_molecule.getGeometry() : E;
+            const double d_free = (F.row(10) - F.row(7)).norm();
+            std::cout << "  " << name << " live: held dev " << d_held - d_start << " A, held atoms moved " << moved
+                      << " A, released bond " << d_free << " A" << std::endl;
+            check(ok && std::abs(d_held - d_start) < 0.01 && moved == 0.0, name + ": hold set between restarts acts");
+            check(ok && std::abs(d_free - d_start) > 0.05, name + ": released between restarts, the bond relaxes");
+        }
+    }
+
     std::cout << "7. refusals" << std::endl;
     {
         json c = makeCtrl("csvr");

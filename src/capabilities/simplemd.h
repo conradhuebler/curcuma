@@ -464,6 +464,32 @@ public:
     /*! \brief Claude Generated (Dec 2026): atom pairs (0-based) whose distance RATTLE keeps at the value
      *  of the start geometry, in addition to the hold_bonds parameter; call before Initialise(). */
     void setHeldBonds(const std::vector<std::pair<int, int>>& pairs) { m_held_bonds_api = pairs; }
+    /*! \brief Claude Generated (Dec 2026): replace the held atoms and held bond lengths of a RUNNING MD,
+     *  between two step() calls (after prepareRun()). Both lists are complete (0-based), not increments;
+     *  they replace hold_atoms/hold_bonds and the setHeld*() lists.
+     *
+     *  What changes, in this order:
+     *   - a newly held atom gets inverse mass 0, velocity 0 and gradient row 0 (from now on bitwise in
+     *     place); its kinetic energy leaves the system and is reported by lastHoldChangeEkin();
+     *   - a released atom gets its inverse mass back and starts at rest (velocity 0), the thermostat
+     *     heats it;
+     *   - RATTLE list = the topology constraints of -rattle 1/2 (kept from Initialise(), pairs between two
+     *     held atoms dropped) + the held bonds; a bond held before keeps its old target, a newly held bond is
+     *     held at its CURRENT length; the relative velocity along every constraint is then removed (the
+     *     RATTLE velocity stage), so the next step starts on the constraint surface;
+     *   - the integrator switches between Verlet and RATTLE when held bonds appear/disappear without -rattle;
+     *   - the degrees of freedom are counted again (countDegreesOfFreedom), thermal regions re-filtered;
+     *     Ekin and T are recomputed with the new DOF.
+     *  Not changed: the Nose-Hoover chain masses Q (set once from the start DOF).
+     *  Refused (returns false, nothing changed, @p error set): an index outside the molecule, every atom
+     *  held, held bonds with gfnff topology_mode=react or with compute_pressure/barostat, held atoms with a
+     *  barostat. See docs/HOLD_ATOMS_BONDS.md. */
+    bool changeHolds(const std::vector<int>& atoms, const std::vector<std::pair<int, int>>& bonds, std::string* error = nullptr);
+    /** Claude Generated (Dec 2026): kinetic energy (Eh) removed by the last changeHolds() (zeroed velocities of
+     *  newly held atoms plus the velocity components along new constraints). E_pot + E_kin drops by this. */
+    double lastHoldChangeEkin() const { return m_hold_change_ekin; }
+    /** Claude Generated (Dec 2026): mass of atom @p i in amu as the integrator uses it (hmass included). */
+    double atomMass(int i) const { return m_eigen_masses(3 * i); }
     /** Claude Generated (Dec 2026): resolved held atoms (0-based, sorted), valid after Initialise(). */
     const std::vector<int>& heldAtoms() const { return m_held_list; }
     /** Claude Generated (Dec 2026): resolved held bonds (0-based, first > second), valid after Initialise(). */
@@ -744,6 +770,13 @@ private:
     std::vector<char> m_held;                              ///< per atom, 1 = held (empty = none)
     std::vector<int> m_held_list;                          ///< held atoms, 0-based, sorted
     std::vector<std::pair<int, int>> m_listed_bonds;       ///< held bonds, 0-based, first > second
+    // Claude Generated (Dec 2026): state for changeHolds() during a run
+    Vector m_free_inv_masses;                              ///< inverse masses before any atom was held
+    std::vector<std::pair<std::pair<int, int>, double>> m_topo_bond_12, m_topo_bond_13; ///< -rattle 1/2 list, unfiltered
+    bool m_topology_react = false;                         ///< gfnff topology_mode=react (no held bonds)
+    double m_hold_change_ekin = 0.0;                       ///< Ekin removed by the last changeHolds()
+    /** Remove the relative velocity along every RATTLE constraint (velocity stage only); returns removed Ekin. */
+    double projectConstraintVelocities();
     bool isHeld(int i) const { return !m_held.empty() && m_held[i] != 0; }
     bool constraintsActive() const { return m_rattle != 0 || !m_listed_bonds.empty(); }
     /** Resolve hold_atoms/hold_bonds + the API lists; zero the inverse masses of held atoms. False on error. */
