@@ -397,6 +397,58 @@ Limits: one density level (PBE0/def2-TZVPD), one conformer, gas phase; ESP charg
 differ from the originals in details (MK Fibonacci spiral instead of Gaussian's point placement; CHELPG boundary points); no human review. Files: `_q0_orca/f18_lib.py`, `_q0_orca/f18_run.py` (per species `f18/<job>/charges_f18.json`),
 `test_cases/revgfnff_q2b_evb/f18_collect.py` -> `f18_ref_charges2.json` (structure of `f16_ref_charges.json`, schemes `chelpg_own`, `mk`, `mk6`, `resp`, `becke`), printout `_q0_orca/f18_describe.out`.
 
+## F1.9 ESP charges and the PA error (Dec 10, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Diagnostic only, offline (F1.4 errors, F1.6/F1.8 charges at PBE0/def2-TZVPD); no model, no parameter.
+Hypothesis H2 and criterion fixed by the operator before the run: err = c(element) + b dq, dq = q_scheme(site) - q2(site), one slope per role; schemes mk, mk6, resp, chelpg_own (replicate),
+becke (counter-check), CHELPG ORCA (F1.7 reference) x variants b2, b2 + CSR = **12 tests**. Primary role anions (n = 35, 31 predictable; the four halides are singletons); cations reported only.
+LOO within element vs M0, permutation of dq within element (2000; declared control run 20000), Bonferroni 0.05/12 = 0.0042. Per test: (a) LOO-MAD <= 0.85 M0, (b) p(2000) < 0.0042,
+(c) b < 0 and 0.3 <= |b|/J_bar <= 1.0 (J_bar = 251 kcal/mol, window 75..251; the alternative reading 100..400 changes (c) only for becke b2 + CSR, b -79, which fails (a) and (b) anyway). 'Confirmed' if >= 2 of mk/mk6/resp pass in a variant.
+
+| scheme | variant | LOO-MAD (n) | M0 | / M0 | p 2000 | p 20000 | b, kcal/mol/e | b/J_bar | R^2 within (n) | (a)(b)(c) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| mk | b2 | 23.0 (31) | 28.5 | 0.81 | 0.0025 | 0.0020 | -110 | -0.44 | 0.49 (35) | yes yes yes |
+| mk6 | b2 | 23.0 (31) | 28.5 | 0.81 | 0.0010 | 0.0018 | -110 | -0.44 | 0.50 (35) | yes yes yes |
+| resp | b2 | 23.1 (31) | 28.5 | 0.81 | 0.0035 | 0.0020 | -111 | -0.44 | 0.49 (35) | yes yes yes |
+| chelpg_own | b2 | 22.8 (31) | 28.5 | 0.80 | 0.0030 | 0.0014 | -108 | -0.43 | 0.49 (35) | yes yes yes |
+| becke | b2 | 29.0 (31) | 28.5 | 1.02 | 0.30 | 0.30 | -29 | -0.11 | 0.01 (35) | no no no |
+| CHELPG ORCA | b2 | 22.8 (31) | 28.5 | 0.80 | 0.0015 | 0.0020 | -108 | -0.43 | 0.49 (35) | yes yes yes |
+| mk | b2 + CSR | 23.1 (31) | 33.7 | 0.69 | 0.0005 | 0.0003 | -134 | -0.53 | 0.56 (35) | yes yes yes |
+| mk6 | b2 + CSR | 22.9 (31) | 33.7 | 0.68 | 0.0005 | 0.0002 | -134 | -0.53 | 0.57 (35) | yes yes yes |
+| resp | b2 + CSR | 23.1 (31) | 33.7 | 0.69 | 0.0005 | 0.0002 | -134 | -0.53 | 0.56 (35) | yes yes yes |
+| chelpg_own | b2 + CSR | 22.8 (31) | 33.7 | 0.68 | 0.0010 | 0.0002 | -129 | -0.51 | 0.55 (35) | yes yes yes |
+| becke | b2 + CSR | 33.8 (31) | 33.7 | 1.00 | 0.18 | 0.17 | -79 | -0.31 | 0.08 (35) | no no yes |
+| CHELPG ORCA | b2 + CSR | 22.8 (31) | 33.7 | 0.68 | 0.0010 | 0.0001 | -129 | -0.51 | 0.55 (35) | yes yes yes |
+
+**Verdict under the fixed rule: 'confirmed' for anions in both variants** (mk, mk6, resp all pass; Becke fails). The rule is looser than F1.7 (anion-only statistic and 12 instead of 72 tests; this is
+why b2 now passes where F1.7 pooled with the flat cations gave p 0.02). **What the confirmation is worth:** within element the anion dq of mk, mk6, resp, chelpg_own and CHELPG correlate
+at r >= 0.99 (n = 35), Becke at 0.29; Li-Ji effective number of tests = 2 schemes (ESP block, Becke) x 2 variants (error variants r 0.92 within element) = **4, not 12**. The "independently built"
+ESP fits are therefore one measurement, not three replicates: they rule out the CHELPG lattice as the cause (F1.8), not a property shared by every ESP fit (poorly determined charges of buried
+atoms). The hypothesis itself was selected as the best of 72 tests in F1.7 on the same 64 species, so this is a re-test on the same data, not an independent hold-out.
+- **Cations** (n = 29): no scheme helps (LOO/M0 1.06-1.09 for the ESP fits, p >= 0.47; Becke b2 0.93, p 0.03); the effect is anion-only.
+- **Without carbanions** (n = 28, 24 predictable): b2 + CSR still passes (mk/mk6/resp LOO/M0 0.77-0.78, p 0.0010-0.0015, b -170..-172, R^2 within 0.49-0.50); b2 fails (0.87, p 0.010). The C anions
+  sharpen the fit but do not carry it alone in the CSR variant.
+- **(i) New element** (leave-one-element-out, mk6 b2 + CSR, role constant + slope vs role constant): element-mean MAD 30.1 vs 29.4 (n = 9 elements, 1-7 species): **no transfer**; the slope works only
+  inside an element whose constant is known.
+- **(ii) mk group sum** (site + atoms |q2| > 0.2, dq_group = Q_mk - Q2): b2 LOO/M0 0.74 (p 0.0005, b -62, R^2 within 0.47), b2 + CSR 0.76 (p 0.0020, b -72, 0.50), n = 31; within-element r(site dq, group dq)
+  = 0.61. The group form is about as good as the site form (slightly better for b2, worse for CSR); post hoc, not counted.
+- **(iii) Size**: b2 + CSR mk, b dq spans 127 kcal/mol within elements, sd 25.6 against sd 34.2 of the within-element error (n = 35 incl. 4 halides at zero), in-sample R^2 within 0.56; LOO leaves 23 kcal/mol.
+  Slope -134 kcal/mol/e = 0.53 J_bar. Sign: dq < 0 (ESP site charge more negative than q2) in nearly all anions (median |dq_mk| 0.38), larger |dq| -> more positive error -> anion too stable
+  relative to its acid. Compatibility with an environment-Coulomb reading: in the gas-phase PA there is no environment; an ESP charge describes the potential outside the ion, so a slope of
+  ~0.5 J per e means "the model anion's charge sits too far from the site / too delocalised, and its self-energy (J q^2/2-type) is correspondingly too low". It is not a test of a model-environment
+  Coulomb energy; that reading needs an embedded (water, counter-ion) reference which is not in the data.
+- **(iv) Largest anion residuals** (|M0 LOO residual|, b2 + CSR, kcal/mol; q2, dq mk / CHELPG / Becke): PH2- -94 (-0.57; -0.43/-0.43/-0.20), HCC- -91 (-0.40; -0.51/-0.48/-0.21), (CH3)2N- +82
+  (-0.50; -0.67/-0.63/+0.03), NH2- -72 (-0.88; -0.38/-0.39/+0.13), CN- -65 (-0.13; -0.42/-0.43/-0.46), (CH3)2P- +60 (-0.27; -0.72/-0.74/-0.70), CH3COCH2- +57 (-0.09; -1.15/-1.27/-0.27).
+  b (dq - element mean of dq) with b = -134 has the sign of the residual in all 7, but covers it only partly: -17/-94, -65/-91, +30/+82, -9/-72, -76/-65, +21/+60, +21/+57 (predicted/residual);
+  PH2- and NH2- stay largely unexplained. CH3COCH2- (dq -1.15) is only 0.16 below the C-anion mean dq, so the large raw |dq| of carbanions enters through the element constant, not the slope.
+
+If taken at face value, the affected model element is the Phase-2 site charge q2 of anions: q2 smaller in magnitude at the site than the charge that reproduces the outside potential, i.e. too much
+charge spread onto neighbours/H atoms; a hint at missing site multipoles/polarisation or a too weak self-energy (hardness) of the anion centre. Nothing built.
+Counter-questions: would a density-partition scheme show the same? No: Becke (r 0.29 with ESP) fails, Hirshfeld/MBIS/IAO had mixed signs (F1.7, F1.8). Would it transfer to a new element? No (i).
+Would it survive a new species set? Not tested; this is the data the hypothesis came from. Limits: n = 31 predictable anions, 4-7 per element; one density level, one conformer, gas phase;
+DLPNO target without ZPE; slope read as kcal/mol per e against J in kcal/mol per e^2 (order of magnitude only); charges are not observables. Script `test_cases/revgfnff_q2b_evb/f19_esp_charge_error.py`,
+results `f19_esp_charge_error.json`, printout `f19_esp_charge_error.out` (seeds 20261210/20261211). Human review pending.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;

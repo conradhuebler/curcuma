@@ -1,0 +1,71 @@
+J_bar anion 251 kcal/mol; window 0.3-1.0 J_bar = 75..251; alpha 0.0042
+
+| scheme | var | LOO-MAD (n) | M0 | /M0 | p 2000 | p 20000 | b (kcal/mol/e) | b/J | R2w (n) | a b c | pass |
+| mk | b2 | 23.0 (31) | 28.5 | 0.81 | 0.0025 | 0.00200 | -110 | -0.44 | 0.49 (35) | xxx | True |
+| mk6 | b2 | 23.0 (31) | 28.5 | 0.81 | 0.0010 | 0.00175 | -110 | -0.44 | 0.50 (35) | xxx | True |
+| resp | b2 | 23.1 (31) | 28.5 | 0.81 | 0.0035 | 0.00200 | -111 | -0.44 | 0.49 (35) | xxx | True |
+| chelpg_own | b2 | 22.8 (31) | 28.5 | 0.80 | 0.0030 | 0.00140 | -108 | -0.43 | 0.49 (35) | xxx | True |
+| becke | b2 | 29.0 (31) | 28.5 | 1.02 | 0.2974 | 0.29539 | -29 | -0.11 | 0.01 (35) | --- | False |
+| chelpg | b2 | 22.8 (31) | 28.5 | 0.80 | 0.0015 | 0.00200 | -108 | -0.43 | 0.49 (35) | xxx | True |
+| mk | b2_csr | 23.1 (31) | 33.7 | 0.69 | 0.0005 | 0.00030 | -134 | -0.53 | 0.56 (35) | xxx | True |
+| mk6 | b2_csr | 22.9 (31) | 33.7 | 0.68 | 0.0005 | 0.00015 | -134 | -0.53 | 0.57 (35) | xxx | True |
+| resp | b2_csr | 23.1 (31) | 33.7 | 0.69 | 0.0005 | 0.00015 | -134 | -0.53 | 0.56 (35) | xxx | True |
+| chelpg_own | b2_csr | 22.8 (31) | 33.7 | 0.68 | 0.0010 | 0.00015 | -129 | -0.51 | 0.55 (35) | xxx | True |
+| becke | b2_csr | 33.8 (31) | 33.7 | 1.00 | 0.1819 | 0.17014 | -79 | -0.31 | 0.08 (35) | --x | False |
+| chelpg | b2_csr | 22.8 (31) | 33.7 | 0.68 | 0.0010 | 0.00010 | -129 | -0.51 | 0.55 (35) | xxx | True |
+
+verdict: {'b2': {'verdict': 'confirmed', 'passing': ['mk', 'mk6', 'resp', 'chelpg_own', 'chelpg'], 'mk_family_passing': ['mk', 'mk6', 'resp']}, 'b2_csr': {'verdict': 'confirmed', 'passing': ['mk', 'mk6', 'resp', 'chelpg_own', 'chelpg'], 'mk_family_passing': ['mk', 'mk6', 'resp']}}
+
+within-element corr of dq (anions, n = 35):
+  mk         +1.00 +1.00 +1.00 +0.99 +0.29 +0.99
+  mk6        +1.00 +1.00 +1.00 +1.00 +0.29 +1.00
+  resp       +1.00 +1.00 +1.00 +1.00 +0.30 +1.00
+  chelpg_own +0.99 +1.00 +1.00 +1.00 +0.29 +1.00
+  becke      +0.29 +0.29 +0.30 +0.29 +1.00 +0.29
+  chelpg     +0.99 +1.00 +1.00 +1.00 +0.29 +1.00
+Meff schemes 2.00, r(err b2, err b2_csr) within 0.92, Meff variants 2.00, total 4.00
+
+cations (not in the verdict):
+  mk|b2: LOO 26.8 (29) M0 24.6 /M0 1.09 p 0.8571 b -4 R2w 0.00
+  mk6|b2: LOO 26.8 (29) M0 24.6 /M0 1.09 p 0.8676 b -4 R2w 0.00
+  resp|b2: LOO 26.8 (29) M0 24.6 /M0 1.09 p 0.8551 b -7 R2w 0.00
+  chelpg_own|b2: LOO 26.6 (29) M0 24.6 /M0 1.08 p 0.8436 b +2 R2w 0.00
+  becke|b2: LOO 22.9 (29) M0 24.6 /M0 0.93 p 0.0285 b -31 R2w 0.06
+  chelpg|b2: LOO 26.6 (29) M0 24.6 /M0 1.08 p 0.8296 b +2 R2w 0.00
+  mk|b2_csr: LOO 23.0 (29) M0 21.5 /M0 1.07 p 0.5262 b -26 R2w 0.03
+  mk6|b2_csr: LOO 22.9 (29) M0 21.5 /M0 1.07 p 0.5247 b -27 R2w 0.03
+  resp|b2_csr: LOO 22.8 (29) M0 21.5 /M0 1.06 p 0.4683 b -30 R2w 0.04
+  chelpg_own|b2_csr: LOO 23.2 (29) M0 21.5 /M0 1.08 p 0.6077 b -21 R2w 0.02
+  becke|b2_csr: LOO 22.4 (29) M0 21.5 /M0 1.04 p 0.4598 b +1 R2w 0.00
+  chelpg|b2_csr: LOO 23.2 (29) M0 21.5 /M0 1.08 p 0.6077 b -21 R2w 0.02
+
+anions without carbanions:
+  mk|b2: LOO 19.9 (24) M0 22.8 /M0 0.87 p 0.0105 b -109 R2w 0.34 (n 28)
+  mk6|b2: LOO 19.9 (24) M0 22.8 /M0 0.87 p 0.0100 b -108 R2w 0.34 (n 28)
+  resp|b2: LOO 19.9 (24) M0 22.8 /M0 0.87 p 0.0095 b -109 R2w 0.34 (n 28)
+  chelpg_own|b2: LOO 20.2 (24) M0 22.8 /M0 0.88 p 0.0090 b -102 R2w 0.28 (n 28)
+  becke|b2: LOO 22.4 (24) M0 22.8 /M0 0.98 p 0.1344 b -53 R2w 0.08 (n 28)
+  chelpg|b2: LOO 20.2 (24) M0 22.8 /M0 0.88 p 0.0155 b -102 R2w 0.28 (n 28)
+  mk|b2_csr: LOO 23.7 (24) M0 30.5 /M0 0.78 p 0.0015 b -172 R2w 0.49 (n 28)
+  mk6|b2_csr: LOO 23.5 (24) M0 30.5 /M0 0.77 p 0.0010 b -170 R2w 0.50 (n 28)
+  resp|b2_csr: LOO 23.6 (24) M0 30.5 /M0 0.77 p 0.0010 b -172 R2w 0.49 (n 28)
+  chelpg_own|b2_csr: LOO 24.4 (24) M0 30.5 /M0 0.80 p 0.0020 b -168 R2w 0.45 (n 28)
+  becke|b2_csr: LOO 29.5 (24) M0 30.5 /M0 0.97 p 0.1024 b -118 R2w 0.23 (n 28)
+  chelpg|b2_csr: LOO 24.4 (24) M0 30.5 /M0 0.80 p 0.0015 b -168 R2w 0.45 (n 28)
+
+(ii) mk group dq b2: LOO 21.0 (31) M0 28.5 /M0 0.74 p 0.0005 b -62 R2w 0.47
+
+(ii) mk group dq b2_csr: LOO 25.5 (31) M0 33.7 /M0 0.76 p 0.0020 b -72 R2w 0.50
+    within-element r(site dq, group dq) mk = 0.61
+
+(i) LOEO mk6|b2_csr: Br 12/11 (1), C 40/41 (7), Cl 35/33 (1), F 36/34 (1), I 10/9 (1), N 51/51 (6), O 23/23 (7), P 50/49 (6), S 12/12 (5) | mean 30.1/29.4
+
+(iv) 7 largest |M0 LOO residual| anions (b2 + CSR): label el resid q2 dq_mk dq_chelpg dq_becke
+  PH2- P -93.7 -0.57 -0.43 -0.43 -0.20
+  HCC- C -91.2 -0.40 -0.51 -0.48 -0.21
+  (CH3)2N- N +82.3 -0.50 -0.67 -0.63 +0.03
+  NH2- N -71.6 -0.88 -0.38 -0.39 +0.13
+  CN- C -64.8 -0.13 -0.42 -0.43 -0.46
+  (CH3)2P- P +60.3 -0.27 -0.72 -0.74 -0.70
+  CH3COCH2- C +56.8 -0.09 -1.15 -1.27 -0.27
+    median |dq_mk| over all 35 anions: 0.38
