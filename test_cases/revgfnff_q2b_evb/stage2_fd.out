@@ -1,0 +1,4 @@
+A1_ts_Cl_Cl: max |g - g_fd| 8.61e-09 Eh/A (n = 18 components), max |g| 0.024
+A1_ts_F_Cl: max |g - g_fd| 1.06e-08 Eh/A (n = 18 components), max |g| 0.024
+A1_cplx_Cl_Cl_B + 3 A: max |g - g_fd| 6.76e-09 Eh/A (n = 18 components), max |g| 0.019
+A1_cplx_Cl_Cl_B + 8 A: max |g - g_fd| 6.75e-09 Eh/A (n = 18 components), max |g| 0.019

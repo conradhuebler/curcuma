@@ -1,0 +1,28 @@
+R2 rule check (built-in F 0.15212/1.3927, Cl 0.08600/1.8091, O 0.14276/1.4260): {'F': (0.15212, 1.3927), 'Cl': (0.086, 1.8091), 'O': (0.14276, 1.426)}
+R2 entries for N, P by the same rule (D Eh, r A): 7:0.14698,1.4700;15:0.09437,1.8734
+b2 single points: 22 structures, failed 0 []
+b2 vs rows.json (earlier run), n = 15: max |diff| 0.0e+00 Eh
+
+T-I: asymmetric iodine TS, built-in table (h_I from wB97X-3c), DLPNO = iodine ECP set; I = (fwd + rev)/2 error
+  Cl_I  ref fwd   -4.3 rev   +6.8 | EVB fwd   -3.4 rev   -4.2 | I EVB   -5.0 lower  +28.7 b2  -11.7 | g 0.987 cA2 0.734
+  F_I   ref fwd  -15.2 rev  +28.4 | EVB fwd  -36.7 rev   +0.8 | I EVB  -24.5 lower  +14.7 b2  +10.8 | g 0.868 cA2 0.767
+  I_OH  ref fwd  +48.1 rev  -15.1 | EVB fwd  +52.6 rev  -28.1 | I EVB   -4.3 lower  +28.2 b2  +25.4 | g 0.864 cA2 0.262
+  I_CN  ref fwd  +38.1 rev   -6.7 | EVB fwd  +87.8 rev  -37.7 | I EVB   +9.4 lower  +57.5 b2  +52.7 | g 0.918 cA2 0.440
+  I MAD (n = 4): EVB 10.81, lower diabat 32.27, b2 25.13; mean signed EVB -6.13; criterion <= 15
+  per direction (EVB, n = 4 each): MAD fwd 19.2, MAD rev 20.7; reaction-energy error of the b2 separated species (err fwd - err rev, cancels in I): Cl_I +11.9, F_I +6.1, I_OH +17.6, I_CN +80.8
+  I/I (symmetric, h_I from wB97X-3c 0.589 kcal/mol, wB97X-3c barrier 0.59): DLPNO 0.78, EVB 0.59, lower diabat 71.79, b2 32.53
+
+T-N/P: h and s0 of N and P from the symmetric TS (method of q2b_evb_stage2_params.py)
+  NH2_NH2: DLPNO barrier 28.78; b2 barrier +50.77; diabat barrier (E_A) +36.49, (E_B) +36.46, E_A - E_B +0.03; m - E_target 7.69, |d| 0.01 -> real solution: True; h_N = 7.69 kcal/mol, s0 = 1.4545
+  PH2_PH2: DLPNO barrier 25.04; b2 barrier -32.58; diabat barrier (E_A) +40.59, (E_B) +40.59, E_A - E_B +0.00; m - E_target 15.54, |d| 0.00 -> real solution: True; h_P = 15.54 kcal/mol, s0 = 1.3859
+  check NH2_NH2 with the derived table: EVB barrier 28.784 vs DLPNO 28.784, g 1.0000
+  check PH2_PH2 with the derived table: EVB barrier 25.044 vs DLPNO 25.044, g 1.0000
+  existing h (kcal/mol): Br 64.1, CN 49.1, Cl 45.3, F 94.6, I 71.2, OH 56.1, SH 38.5; mean of seven 59.8
+
+NH2/F prediction (n = 1; DLPNO fwd = NH2- + CH3F, rev = F- + CH3NH2)
+  reaction-energy error of the b2 species (model - DLPNO): -27.50
+  (a) h_N from NH2/NH2: EVB fwd -1.48 rev +63.75 (ref -2.82/+34.91); err fwd +1.35 rev +28.84 I +15.09; g 0.978 H12 26.4 cA2 0.600
+  reaction-energy error of the b2 species (model - DLPNO): -27.50
+  (b) h_N = mean of 7: EVB fwd -48.35 rev +16.88 (ref -2.82/+34.91); err fwd -45.53 rev -18.03 I -31.78; g 0.978 H12 73.6 cA2 0.537
+  lower diabat: fwd +20.05 rev +85.28; err fwd +22.87 rev +50.37 I +36.62
+  b2: fwd +11.00 rev +76.23; err fwd +13.82 rev +41.32 I +27.57

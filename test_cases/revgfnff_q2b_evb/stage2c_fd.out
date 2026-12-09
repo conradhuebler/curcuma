@@ -1,0 +1,6 @@
+set c3: ['-gfnff.rev_vb_evb_coupling', 'onesided', '-gfnff.rev_vb_cn_exclude', 'true', '-gfnff.rev_vb_contact_rep_rho', '0.3']
+  A1_ts_Cl_Cl: g 1.000000; max |g - g_fd| 1.86e-06 Eh/A (n = 18 components), max |g| 0.015
+  A1_ts_F_Cl: g 0.907601; max |g - g_fd| 1.07e-08 Eh/A (n = 18 components), max |g| 0.031
+  A1_cplx_Cl_Cl_F, far partner 5 + 0 A (r = 3.04 A): g 0.977896; max |g - g_fd| 7.24e-09 Eh/A (n = 18 components), max |g| 0.046
+  A1_cplx_Cl_Cl_F, far partner 5 + 3 A (r = 6.04 A): g 0.002637; max |g - g_fd| 6.78e-09 Eh/A (n = 18 components), max |g| 0.079
+  A1_ts_Cl_Cl stretched to x = +0.002 (onesided seam): g 0.999993; max |g - g_fd| 1.36e-08 Eh/A (n = 18 components), max |g| 0.015

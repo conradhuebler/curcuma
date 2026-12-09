@@ -1,0 +1,99 @@
+diff --git a/src/core/energy_calculators/ff_methods/ff_workspace.h b/src/core/energy_calculators/ff_methods/ff_workspace.h
+index aba796c0..a088a0cb 100644
+--- a/src/core/energy_calculators/ff_methods/ff_workspace.h
++++ b/src/core/energy_calculators/ff_methods/ff_workspace.h
+@@ -645,6 +645,10 @@ struct RevSettings {
+     int vb_pair_i = -1, vb_pair_j = -1;
+     double vb_pair_R = 0.0;       ///< Bohr
+     double vb_pair_k = -7.5;
++    /// Claude Generated (Dec 6, 2026, RWP-Q Q2b stage 2c, rev_vb_rep_membership): the repulsion of the diabat's forced bond
++    /// (vb_rep_on, blend weight 1 = bonded parameters) and of its forced-off pair (vb_rep_off, weight 0 = non-bonded) does not
++    /// follow the distance switch; -1 (default) = no override, revBlend()/revBlendNB() evaluate exactly the former expression.
++    int vb_rep_on_i = -1, vb_rep_on_j = -1, vb_rep_off_i = -1, vb_rep_off_j = -1;
+     /// Claude Generated (Oct 16, 2026, OverCoord diagnosis): E_over's valence is Val_Z + X_i with X_i the
+     /// conserving share's excess-budget cap (shareCapForAtom: group 13 +1, period >= 3 groups 15-17
+     /// 6 - Val_Z, otherwise clip(Q_group) and the donor rule; H/F 0). Before, E_over used the bare
+@@ -1839,12 +1843,32 @@ private:
+     bool overPairFar(int i, int j, double r2, double far_c) const;
+     /// rev-gfnff: repulsion blend weight of a pair (see RevSettings::bo4_center)
+     double revBlend(int i, int j, double r, double* db) const {
++        if (m_rev.vb_rep_on_i >= 0) {   // rev_vb_rep_membership (Dec 6, 2026): fixed parameter set of the two diabat pairs
++            const double f = vbRepFixed(i, j, db);
++            if (f >= 0.0)
++                return f;
++        }
+         return RevGFNFF::bondOrder(r, m_rev.R4(i, j), m_rev.bo4_width, db);
+     }
+     /// rev-gfnff: repulsion blend weight of a NON-BONDED-list pair (tight switch, see RevSettings::bo5_center)
+     double revBlendNB(int i, int j, double r, double* db) const {
++        if (m_rev.vb_rep_on_i >= 0) {   // rev_vb_rep_membership (Dec 6, 2026), as revBlend
++            const double f = vbRepFixed(i, j, db);
++            if (f >= 0.0)
++                return f;
++        }
+         return RevGFNFF::bondOrder(r, m_rev.R5(i, j), m_rev.bo5_width, db);
+     }
++    /// Claude Generated (Dec 6, 2026, RWP-Q Q2b stage 2c, rev_vb_rep_membership): blend weight of the repulsion of the
++    /// diabat's forced bond (1, pure bonded parameters) and forced-off pair (0, pure non-bonded), db = 0; -1 = other pair.
++    double vbRepFixed(int i, int j, double* db) const {
++        const auto is = [&](int a, int b) { return (i == a && j == b) || (i == b && j == a); };
++        if (is(m_rev.vb_rep_on_i, m_rev.vb_rep_on_j) || is(m_rev.vb_rep_off_i, m_rev.vb_rep_off_j)) {
++            if (db) *db = 0.0;
++            return is(m_rev.vb_rep_on_i, m_rev.vb_rep_on_j) ? 1.0 : 0.0;
++        }
++        return -1.0;
++    }
+     /// rev-gfnff stage 1b: transition coordinate of a pair (medium switch, see RevSettings::bo3_center)
+     double revCoord(int i, int j, double r, double* dc) const {
+         return RevGFNFF::bondOrder(r, m_rev.R3(i, j), m_rev.bo3_width, dc);
+diff --git a/src/core/energy_calculators/ff_methods/gfnff.h b/src/core/energy_calculators/ff_methods/gfnff.h
+index fd323de8..64fc634b 100644
+--- a/src/core/energy_calculators/ff_methods/gfnff.h
++++ b/src/core/energy_calculators/ff_methods/gfnff.h
+@@ -372,6 +372,7 @@ PARAM(rev_vb_bond_fade, Bool, false, "rev_vb_diabat stage 2b repair R5 (Dec 6, 2
+ PARAM(rev_vb_bond_fade_center, Double, 1.8, "rev_vb_bond_fade: switch centre c in units of the covalent-radius sum (b = 1/2 at s = c). 1.8 with width -15 = minimum scan-shape rms of the stage-2b grid on the 4 symmetric stretch scans (c 1.35-1.8, k -4 to -15, the only training data); at these values the fade acts beyond the scanned range (rms 5.0495 vs 5.0530 kcal/mol without the switch), so the switch is practically inactive there; the grid point closest to criterion K2 (c 1.5, k -15) raises h and worsens every test quantity (stage-2b section).", "Reactive", {})
+ PARAM(rev_vb_bond_fade_width, Double, -15.0, "rev_vb_bond_fade: steepness k of the erf switch (negative; the rev term-weight steepness bo_width is -7.5). Default from the same stage-2b grid as rev_vb_bond_fade_center.", "Reactive", {})
+ PARAM(rev_vb_cn_exclude, Bool, false, "rev_vb_diabat stage 2b repair R6 (Dec 6, 2026, opt-in, AI-generated, machine-tested only; docs/REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md section Stage 2b): every pair between the fragment of the diabat's charged, non-bonded partner (the free ion of the VB structure) and the other atoms is removed from the per-step coordination numbers (CN value and dCN/dx), so the ion has the CN of the isolated ion (0 for a halide) and the carbon does not count it. Why: the EEQ electronegativity term -q cnf sqrt(CN) of the charged partner (q = -1) costs cnf sqrt(CN) at the TS (F 28, Br 22, I 33 kcal/mol at the symmetric TS) and falls off with the distance, which is a large part of h_Z and of the falling diagonal along the symmetric stretch. The topology-build CN is unchanged (the bond list is forced anyway). No parameter. Active only while rev_vb_diabat is A or B (rev_vb_evb passes it on). GPU: counted CPU fallback.", "Reactive", {})
++PARAM(rev_vb_rep_membership, Bool, false, "rev_vb_diabat stage 2c candidate (Dec 6, 2026, opt-in, AI-generated, machine-tested only; docs/REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md section Stage 2c): the GFN-FF repulsion of the two diabat pairs follows the diabat's bond membership instead of the rev distance blend - the forced bond (methyl C, bonded partner) always uses the bonded repulsion parameters, the forced-off pair (methyl C, charged partner) always the non-bonded ones. Why: the rev blend (revBlendNB, 0.5 at 1.3x the covalent sum) gives the forced-off pair the weaker bonded repulsion at short C...Nu distances, so the diabat's non-bonded repulsion rises when the nucleophile moves out along the symmetric stretch (+20 F, +9 Cl, +7 I kcal/mol up to the TS distance); a VB structure in which C-Nu is never bonded has the Pauli wall of the non-bonded pair at every distance. No parameter. Active only while rev_vb_diabat is A or B (rev_vb_evb passes it on). GPU: counted CPU fallback.", "Reactive", {})
+ PARAM(rev_vb_atoms, String, "", "rev_vb_diabat: the three atoms 'c,nu,x' (0-based) - methyl carbon, attaching atom of the nucleophile, attaching atom of the leaving group. '' (default) = from the geometry: the carbon is the only C with exactly three H within 1.25 A, Nu and X are its two nearest non-hydrogen atoms, Nu the one with the lower atom index (the q0_holdout.py convention). Explicit indices are needed when that carbon is not unique (error otherwise).", "Reactive", {})
+ PARAM(rev_vb_evb, Bool, false, "RWP-Q Q2b stage 2 (Dec 6, 2026, opt-in, AI-generated, machine-tested only, human testing pending; docs/REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md): two-state EVB of an anionic SN2 system Nu- + CH3-X. The instance holds the two valence-bond diabats A and B (rev_vb_diabat, atoms from rev_vb_atoms, both with the stage-1b diagonal: rev_frag_soft_charge false, rev_vb_contact_rep true, rev_vb_bond_dissoc true; every other switch as given, e.g. rev_charge_state_ref) and returns the lower eigenvalue E = (E_A + E_B)/2 - sqrt(((E_A - E_B)/2)^2 + H12^2) with the exact gradient (Hellmann-Feynman). H12 = sqrt(h_Nu h_X) exp(-beta (s_Nu + s_X - s0_Nu - s0_X)), s_Y = r(C, Y) / (Rcov_C + Rcov_Y) (Pyykko radii), h_Z and s0_Z per element of the attaching atom (rev_vb_evb_table), beta global (rev_vb_evb_beta). Refused together with rev_vb_diabat, topology_mode react, charge_groups, a periodic cell. false = bit-identical. GPU: counted CPU fallback.", "Reactive", {})
+ PARAM(rev_vb_evb_beta, Double, 0.539, "rev_vb_evb: decay of the coupling with s_Nu + s_X (dimensionless). 0.539 = least-squares fit of the SHAPE of the four symmetric stretch scans X-CH3-X (X = F, Cl, Br, I; r2SCAN-3c, 25 frames each, one free constant per scan) on the stage-1b diabats; no TS or complex energy enters (test_cases/revgfnff_q2b_evb/q2b_evb_stage2_params.py).", "Reactive", {})
+@@ -4000,6 +4001,8 @@ private:
+     double m_vb_fade_width = -7.5;        ///< rev_vb_bond_fade_width
+     /// rev_vb_cn_exclude (Claude Generated, Dec 6, 2026, stage 2b R6): the ion fragment leaves the per-step CN of the rest
+     bool m_vb_cn_exclude = false;
++    /// rev_vb_rep_membership (Claude Generated, Dec 6, 2026, stage 2c): repulsion parameter set of the two diabat pairs fixed
++    bool m_vb_rep_membership = false;
+     /// R6: CN_raw of the ion fragment from its own pairs only, cross counts subtracted from the others, m_last_cn recomputed
+     void vbExcludeCNPairValue();
+     /// R6: remove the cross pairs (ion fragment - rest) from the CN-derivative store m_last_dcn (after it was built)
+diff --git a/src/core/energy_calculators/ff_methods/gfnff_method.cpp b/src/core/energy_calculators/ff_methods/gfnff_method.cpp
+index 9a983b48..aeeeb7e2 100644
+--- a/src/core/energy_calculators/ff_methods/gfnff_method.cpp
++++ b/src/core/energy_calculators/ff_methods/gfnff_method.cpp
+@@ -810,6 +810,7 @@ GFNFF::GFNFF(const json& parameters)
+             m_vb_fade_center = m_parameters.value("rev_vb_bond_fade_center", 1.8);
+             m_vb_fade_width = m_parameters.value("rev_vb_bond_fade_width", -15.0);
+             m_vb_cn_exclude = m_parameters.value("rev_vb_cn_exclude", false);   // stage 2b R6
++            m_vb_rep_membership = m_parameters.value("rev_vb_rep_membership", false);   // stage 2c (Dec 6, 2026)
+             if (m_vb_bond_fade && (!(m_vb_fade_center > 0.0) || !(m_vb_fade_width < 0.0)))
+                 throw std::runtime_error("GFN-FF: rev_vb_bond_fade needs rev_vb_bond_fade_center > 0 and rev_vb_bond_fade_width < 0");
+         }
+@@ -18294,6 +18295,17 @@ void GFNFF::fillRevPerAtom()
+         rv.vb_pair_R = m_vb_fade_center * (Elements::CovalentRadius[zc] + Elements::CovalentRadius[zb]) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+         rv.vb_pair_k = m_vb_fade_width;
+     }
++    // rev_vb_rep_membership (Claude Generated, Dec 6, 2026, stage 2c): the repulsion parameter set of the two diabat pairs
++    // follows the diabat's bond membership (forced bond bonded, forced-off pair non-bonded) instead of the distance blend
++    rv.vb_rep_on_i = rv.vb_rep_on_j = rv.vb_rep_off_i = rv.vb_rep_off_j = -1;
++    if (m_vb_diabat != 0 && m_vb_rep_membership && m_vb_c >= 0) {
++        const int bonded = (m_vb_diabat == 1) ? m_vb_x : m_vb_nu;
++        const int open = (m_vb_diabat == 1) ? m_vb_nu : m_vb_x;
++        rv.vb_rep_on_i = std::min(m_vb_c, bonded);
++        rv.vb_rep_on_j = std::max(m_vb_c, bonded);
++        rv.vb_rep_off_i = std::min(m_vb_c, open);
++        rv.vb_rep_off_j = std::max(m_vb_c, open);
++    }
+     // Claude Generated (Oct 17, 2026): closed shell = no unpaired electron requested and an
+     // even electron count; read only by the onium rule of the conserving share.
+     long zsum = 0;

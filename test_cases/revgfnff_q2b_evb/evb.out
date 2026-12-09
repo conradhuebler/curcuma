@@ -1,0 +1,140 @@
+
+===== diagonal CSR_T3: 26 TS with diabats =====
+TS      ref      I_b2     I_A     I_B   I_min   EA-EB  H12req  rCNu  rCX   sNu  sX
+Br_Br   dlpno    11.0    54.1    54.1    54.1     0.0    54.1  2.50 2.50 1.33 1.33
+Br_CN  * dlpno    59.1    -9.0    60.3    -9.0   -69.4     nan  2.28 2.41 1.20 1.61
+Br_I    wb97x    38.0    52.7    73.0    52.7   -20.3    62.0  2.58 2.63 1.37 1.26
+CN_CN   dlpno    80.0    86.2    86.2    86.2     0.0    86.2  2.10 2.10 1.40 1.40
+CN_Cl  * dlpno    61.8    67.8   -14.5   -14.5    82.3     nan  2.32 2.19 1.55 1.26
+Cl_Br   dlpno    11.2    27.9    47.3    27.9   -19.4    36.3  2.44 2.43 1.40 1.28
+Cl_Cl   dlpno    -1.2    35.4    35.4    35.4     0.0    35.4  2.36 2.36 1.36 1.36
+Cl_I   * wb97x   -12.8    21.1    18.2    18.2     2.9    19.6  2.54 2.54 1.46 1.22
+F_Br   * dlpno     8.2     8.2    -2.5    -2.5    10.8     nan  2.52 2.08 1.81 1.10
+F_CN    dlpno   -27.4    40.5   100.5    40.5   -60.0    63.8  1.86 2.05 1.34 1.37
+F_Cl   * dlpno    11.1    11.1   -10.5   -10.5    21.5     nan  2.54 1.91 1.83 1.10
+F_F     dlpno   -18.1    57.6    57.6    57.6     0.0    57.6  1.86 1.86 1.33 1.33
+F_I    * wb97x     8.6     8.6    20.6     8.6   -12.0    13.3  2.50 2.29 1.80 1.10
+F_SH    dlpno   -32.6    30.3    80.0    30.3   -49.7    49.2  2.00 2.30 1.44 1.29
+I_CN   * wb97x    49.8     5.7    49.8     5.7   -44.1    16.8  2.39 2.57 1.15 1.71
+I_I     wb97x    31.9    63.4    63.4    63.4     0.0    63.4  2.70 2.70 1.30 1.30
+I_OH   * wb97x    23.5   -53.7    23.5   -53.7   -77.2     nan  2.29 2.62 1.10 1.90
+OH_Br  * dlpno    18.1    18.1   -84.4   -84.4   102.6     nan  2.66 2.09 1.93 1.11
+OH_CN  * dlpno    30.8    33.5    30.8    30.8     2.6    32.1  1.45 3.31 1.05 2.21
+OH_Cl  * dlpno    20.6    20.6   -95.1   -95.1   115.8     nan  2.69 1.93 1.95 1.11
+OH_F    dlpno   -72.8    47.0   -25.6   -25.6    72.6     nan  2.09 1.76 1.51 1.27
+OH_OH   dlpno    28.2    33.8    33.8    33.8     0.0    33.8  1.97 1.97 1.43 1.43
+OH_SH   dlpno    11.5    10.0    -4.0    -4.0    14.0     nan  2.24 2.22 1.62 1.25
+SH_CN   dlpno    26.4    62.9    32.4    32.4    30.5    45.1  2.40 2.17 1.35 1.45
+SH_Cl  * dlpno    33.6    44.4   -72.6   -72.6   117.0     nan  2.68 2.18 1.51 1.26
+SH_SH   dlpno     6.6    13.5    13.5    13.5     0.0    13.5  2.46 2.46 1.38 1.38
+exact diabats (3 fragments, both groups their own fragment): 12 of 20 DLPNO TS; * = CH3-merged fallback
+  exact subset: I b2 MAD   27.3 mean   +1.9 max   80.0 (n=12) | I minD MAD   36.8 mean  +31.8 max   86.2 (n=12)
+  fallback subset: I b2 MAD   30.4 mean  +30.4 max   61.8 (n=8) | I minD MAD   39.9 mean  -32.2 max   95.1 (n=8)
+I vs DLPNO, b2 run with this diagonal : MAD   28.5 mean  +13.3 max   80.0 (n=20)
+I vs DLPNO, min diabat (H12 = 0)      : MAD   38.0 mean   +6.2 max   95.1 (n=20)
+H12 required (DLPNO, n=20): reachable 11, median 45.1, min 13.5, max 86.2 kcal/mol
+
+[BH76_4, global A, beta] beta 15.415  A 1801576.86 kcal/mol  (train n=4)
+  train I EVB : MAD   11.7 mean   -8.1 max   27.2 (n=4)
+  test  I b2  : MAD   29.2 mean  +21.7 max   80.0 (n=16)
+  test  I minD: MAD   39.5 mean   +4.2 max   95.1 (n=16)
+  test  I EVB : MAD   33.5 mean   -6.3 max   95.1 (n=16)
+  I-TS vs wB97X-3c, b2 : MAD   27.4 mean  +23.2 max   49.8 (n=6) 
+  I-TS vs wB97X-3c, EVB: MAD   42.5 mean  -37.9 max  111.8 (n=6)
+  H12 at TS: median 8.5 min 0.0 max 175.2; at complexes: median 1.48 max 42.55 kcal/mol (n=43)
+  complexes: EVB - min diabat median -0.05 max |.| 40.00 kcal/mol (n=43)
+  complex binding err b2 : MAD    5.0 mean   +4.5 max   34.1 (n=33)
+  complex binding err minD: MAD   36.7 mean  -34.6 max  149.8 (n=33)
+  complex binding err EVB: MAD   37.4 mean  -35.4 max  149.8 (n=33)
+
+[HAL_6, global A, beta] beta 9.470  A 28112.53 kcal/mol  (train n=6)
+  train I EVB : MAD    6.2 mean   -2.2 max   11.3 (n=6)
+  test  I b2  : MAD   36.4 mean  +17.4 max   80.0 (n=14)
+  test  I minD: MAD   40.9 mean   -2.7 max   95.1 (n=14)
+  test  I EVB : MAD   37.4 mean   -9.3 max   95.1 (n=14)
+  I-TS vs wB97X-3c, b2 : MAD   27.4 mean  +23.2 max   49.8 (n=6) 
+  I-TS vs wB97X-3c, EVB: MAD   21.9 mean  -18.4 max   53.8 (n=6)
+  H12 at TS: median 15.0 min 0.2 max 96.4; at complexes: median 5.14 max 40.42 kcal/mol (n=43)
+  complexes: EVB - min diabat median -0.72 max |.| 37.87 kcal/mol (n=43)
+  complex binding err b2 : MAD    5.0 mean   +4.5 max   34.1 (n=33)
+  complex binding err minD: MAD   36.7 mean  -34.6 max  149.8 (n=33)
+  complex binding err EVB: MAD   38.4 mean  -36.5 max  149.8 (n=33)
+leave-one-TS-out (global): I EVB MAD   29.5 mean  -11.1 max   95.3 (n=20)
+leave-one-TS-out (element): I EVB MAD   35.4 mean   -6.7 max   95.1 (n=20)
+  LOEO Br: train n=15 test n=5 beta 6.44 A 4257.8  I EVB MAD   26.9 mean  -26.9 max   84.7 (n=5)  I b2 MAD   21.5 mean  +21.5 max   59.1 (n=5)
+  LOEO C : train n=14 test n=6 beta 10.91 A 72889.5  I EVB MAD   31.0 mean  +22.2 max   74.2 (n=6)  I b2 MAD   47.6 mean  +38.4 max   80.0 (n=6)
+  LOEO Cl: train n=14 test n=6 beta 4.95 A 1558.9  I EVB MAD   40.9 mean  -40.9 max   95.7 (n=6)  I b2 MAD   23.2 mean  +22.9 max   61.8 (n=6)
+  LOEO F : train n=14 test n=6 beta 4.50 A 899.7  I EVB MAD   19.0 mean   -2.5 max   34.5 (n=6)  I b2 MAD   28.4 mean  -21.9 max   72.8 (n=6)
+  LOEO O : train n=14 test n=6 beta 5.80 A 2542.7  I EVB MAD   46.0 mean  -30.7 max   95.4 (n=6)  I b2 MAD   30.4 mean   +6.1 max   72.8 (n=6)
+  LOEO S : train n=15 test n=5 beta 5.36 A 1929.3  I EVB MAD   28.2 mean  -18.0 max   81.1 (n=5)  I b2 MAD   22.1 mean   +9.1 max   33.6 (n=5)
+  LOEO pooled (TS can appear for two elements): MAD   32.3 mean  -15.7 max   95.7 (n=34)
+
+===== diagonal noCSR: 26 TS with diabats =====
+TS      ref      I_b2     I_A     I_B   I_min   EA-EB  H12req  rCNu  rCX   sNu  sX
+Br_Br   dlpno    10.5    54.1    54.1    54.1     0.0    54.1  2.50 2.50 1.33 1.33
+Br_CN  * dlpno    10.6     7.8    11.8     7.8    -4.0     9.6  2.28 2.41 1.20 1.61
+Br_I    wb97x    25.0    74.9    50.7    50.7    24.2    61.6  2.58 2.63 1.37 1.26
+CN_CN   dlpno    80.1    86.2    86.2    86.2     0.0    86.2  2.10 2.10 1.40 1.40
+CN_Cl  * dlpno    11.2    17.2     8.5     8.5     8.8    12.1  2.32 2.19 1.55 1.26
+Cl_Br   dlpno    10.5    30.0    45.2    30.0   -15.2    36.8  2.44 2.43 1.40 1.28
+Cl_Cl   dlpno    -1.2    35.4    35.4    35.4     0.0    35.4  2.36 2.36 1.36 1.36
+Cl_I   * wb97x    11.6    45.5   -18.9   -18.9    64.3     nan  2.54 2.54 1.46 1.22
+F_Br   * dlpno    38.1    38.1   -64.0   -64.0   102.1     nan  2.52 2.08 1.81 1.10
+F_CN    dlpno    37.4   118.8    22.2    22.2    96.6    51.4  1.86 2.05 1.34 1.37
+F_Cl   * dlpno    38.8    38.8   -65.8   -65.8   104.6     nan  2.54 1.91 1.83 1.10
+F_F     dlpno   -18.1    57.6    57.6    57.6     0.0    57.6  1.86 1.86 1.33 1.33
+F_I    * wb97x    60.7    60.7   -44.2   -44.2   104.9     nan  2.50 2.29 1.80 1.10
+F_SH    dlpno    55.0   118.7    -8.5    -8.5   127.2     nan  2.00 2.30 1.44 1.29
+I_CN   * wb97x    23.6    19.2    23.6    19.2    -4.4    21.3  2.39 2.57 1.15 1.71
+I_I     wb97x    31.9    63.4    63.4    63.4     0.0    63.4  2.70 2.70 1.30 1.30
+I_OH   * wb97x   -14.4   -28.6   -14.4   -28.6   -14.3     nan  2.29 2.62 1.10 1.90
+OH_Br  * dlpno   -41.9   -41.9   -56.0   -56.0    14.1     nan  2.66 2.09 1.93 1.11
+OH_CN  * dlpno    42.4    40.5    42.4    40.5    -1.9    41.4  1.45 3.31 1.05 2.21
+OH_Cl  * dlpno   -41.5   -41.5   -60.6   -60.6    19.0     nan  2.69 1.93 1.95 1.11
+OH_F    dlpno   -13.5   -42.9    64.3   -42.9  -107.3     nan  2.09 1.76 1.51 1.27
+OH_OH   dlpno    29.1    33.8    33.8    33.8     0.0    33.8  1.97 1.97 1.43 1.43
+OH_SH   dlpno    11.5     8.6    -2.6    -2.6    11.2     nan  2.24 2.22 1.62 1.25
+SH_CN   dlpno    35.8    52.7    42.5    42.5    10.2    47.4  2.40 2.17 1.35 1.45
+SH_Cl  * dlpno   -27.1   -16.3   -39.5   -39.5    23.2     nan  2.68 2.18 1.51 1.26
+SH_SH   dlpno    10.4    13.5    13.5    13.5     0.0    13.5  2.46 2.46 1.38 1.38
+exact diabats (3 fragments, both groups their own fragment): 12 of 20 DLPNO TS; * = CH3-merged fallback
+  exact subset: I b2 MAD   26.1 mean  +20.6 max   80.1 (n=12) | I minD MAD   35.8 mean  +26.8 max   86.2 (n=12)
+  fallback subset: I b2 MAD   31.5 mean   +3.8 max   42.4 (n=8) | I minD MAD   42.8 mean  -28.6 max   65.8 (n=8)
+I vs DLPNO, b2 run with this diagonal : MAD   28.2 mean  +13.9 max   80.1 (n=20)
+I vs DLPNO, min diabat (H12 = 0)      : MAD   38.6 mean   +4.6 max   86.2 (n=20)
+H12 required (DLPNO, n=20): reachable 12, median 39.1, min 9.6, max 86.2 kcal/mol
+
+[BH76_4, global A, beta] beta 15.761  A 2273613.96 kcal/mol  (train n=4)
+  train I EVB : MAD   29.9 mean  -26.0 max   65.8 (n=4)
+  test  I b2  : MAD   30.8 mean  +17.0 max   80.1 (n=16)
+  test  I minD: MAD   35.6 mean   +6.7 max   86.2 (n=16)
+  test  I EVB : MAD   30.2 mean   -4.1 max   78.4 (n=16)
+  I-TS vs wB97X-3c, b2 : MAD   27.9 mean  +23.1 max   60.7 (n=6) 
+  I-TS vs wB97X-3c, EVB: MAD   50.0 mean  -44.2 max  116.3 (n=6)
+  H12 at TS: median 8.1 min 0.0 max 179.8; at complexes: median 1.37 max 42.29 kcal/mol (n=43)
+  complexes: EVB - min diabat median -0.17 max |.| 34.25 kcal/mol (n=43)
+  complex binding err b2 : MAD    5.0 mean   +4.5 max   34.1 (n=33)
+  complex binding err minD: MAD   36.4 mean  -35.9 max  104.2 (n=33)
+  complex binding err EVB: MAD   36.9 mean  -36.5 max  104.2 (n=33)
+
+[HAL_6, global A, beta] beta 9.956  A 38966.68 kcal/mol  (train n=6)
+  train I EVB : MAD   25.4 mean  -21.2 max   66.0 (n=6)
+  test  I b2  : MAD   32.0 mean  +14.2 max   80.1 (n=14)
+  test  I minD: MAD   33.2 mean   +3.2 max   86.2 (n=14)
+  test  I EVB : MAD   30.2 mean   -4.1 max   72.5 (n=14)
+  I-TS vs wB97X-3c, b2 : MAD   27.9 mean  +23.1 max   60.7 (n=6) 
+  I-TS vs wB97X-3c, EVB: MAD   29.3 mean  -24.8 max   44.5 (n=6)
+  H12 at TS: median 14.1 min 0.1 max 99.9; at complexes: median 4.58 max 40.03 kcal/mol (n=43)
+  complexes: EVB - min diabat median -1.05 max |.| 32.04 kcal/mol (n=43)
+  complex binding err b2 : MAD    5.0 mean   +4.5 max   34.1 (n=33)
+  complex binding err minD: MAD   36.4 mean  -35.9 max  104.2 (n=33)
+  complex binding err EVB: MAD   37.8 mean  -37.5 max  104.2 (n=33)
+leave-one-TS-out (global): I EVB MAD   30.2 mean  -10.8 max   74.8 (n=20)
+leave-one-TS-out (element): I EVB MAD   38.5 mean   -9.1 max   83.4 (n=20)
+  LOEO Br: train n=15 test n=5 beta 6.86 A 4909.4  I EVB MAD   27.9 mean  -27.9 max   64.9 (n=5)  I b2 MAD   22.3 mean   +5.6 max   41.9 (n=5)
+  LOEO C : train n=14 test n=6 beta 15.29 A 1305146.0  I EVB MAD   30.8 mean  +30.8 max   79.7 (n=6)  I b2 MAD   36.2 mean  +36.2 max   80.1 (n=6)
+  LOEO Cl: train n=14 test n=6 beta 5.92 A 2829.2  I EVB MAD   36.1 mean  -36.1 max   67.1 (n=6)  I b2 MAD   21.7 mean   -1.6 max   41.5 (n=6)
+  LOEO F : train n=14 test n=6 beta 6.22 A 2927.4  I EVB MAD   36.3 mean  -28.7 max   66.6 (n=6)  I b2 MAD   33.5 mean  +22.9 max   55.0 (n=6)
+  LOEO O : train n=14 test n=6 beta 6.96 A 5108.6  I EVB MAD   39.4 mean  -19.2 max   61.1 (n=6)  I b2 MAD   30.0 mean   -2.3 max   42.4 (n=6)
+  LOEO S : train n=15 test n=5 beta 6.75 A 4816.0  I EVB MAD   25.1 mean  -15.4 max   58.6 (n=5)  I b2 MAD   28.0 mean  +17.1 max   55.0 (n=5)
+  LOEO pooled (TS can appear for two elements): MAD   32.9 mean  -15.8 max   79.7 (n=34)

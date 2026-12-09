@@ -1,0 +1,67 @@
+variant r0r3: ['-gfnff.rev_frag_soft_charge', 'false', '-gfnff.rev_vb_bond_dissoc', 'true'] [] binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m/curcuma
+skipped (groups not found): A1_cplx_I_OH_B
+skipped (groups not found): A1_cplx_OH_Br_B
+skipped (groups not found): A1_cplx_I_OH_B
+skipped (groups not found): A1_cplx_OH_Br_B
+169 structures, 338 runs to do
+failed runs: 0 []
+
+== Acceptance 1: symmetric scans, max jump between neighbour frames (kcal/mol) ==
+F : jump vA  3.13 vB  3.13 r2SCAN  4.03 (n=24 steps); |vA-vB| max 6.73e-03; range vA   19.5 r2SCAN  18.8; fragments 2222222222222222222222222
+    vA - min     2.2    2.4    5.6   14.4   19.5   17.2   10.9    4.5    0.0
+    r2 - min    18.8    8.4    2.6    0.2    0.4    2.4    5.8   10.2   15.1
+Cl: jump vA  1.33 vB  1.33 r2SCAN  4.68 (n=24 steps); |vA-vB| max 5.33e-03; range vA    5.0 r2SCAN  28.8; fragments 2222222222222222222222222
+    vA - min     5.0    1.5    0.0    0.6    2.2    3.6    4.3    3.9    3.3
+    r2 - min    28.8   16.4    8.1    3.1    0.6    0.0    0.9    2.8    5.5
+Br: jump vA  1.22 vB  1.22 r2SCAN  3.08 (n=24 steps); |vA-vB| max 1.85e-03; range vA   15.1 r2SCAN  16.6; fragments 2222222222222222222222222
+    vA - min    15.1   11.7    9.0    6.7    5.3    4.5    3.8    2.1    0.0
+    r2 - min    16.6    8.5    3.5    0.8    0.0    0.5    2.1    4.3    7.1
+I : jump vA  1.78 vB  1.78 r2SCAN  2.58 (n=24 steps); |vA-vB| max 1.33e-03; range vA   25.0 r2SCAN  13.9; fragments 2222222222222222222222222
+    vA - min    25.0   20.2   17.1   15.2   13.4   10.5    7.2    3.8    0.0
+    r2 - min    13.9    7.1    2.9    0.7    0.0    0.5    1.8    3.7    6.2
+Acceptance 1 (every jump <= 5): MET
+
+== Acceptance 2: complexes, physical state lowest, binding vs DLPNO ==
+physical state lowest in 40 of 43; E(other) - E(phys) median +76.9 min -16.2 kcal/mol; failures [('CN_Cl', 'F', -16.224922610312554), ('OH_Cl', 'B', -6.973964591383275), ('SH_Cl', 'F', -12.915657272752371)]
+binding error, physical VB diabat: MAD    5.0 mean   +4.5 max   34.1 (n=33)
+binding error, b2              : MAD    5.0 mean   +4.5 max   34.1 (n=33)
+physical diabat == b2 (bitwise energy) in 38 of 43 complexes
+Acceptance 2: NOT MET
+
+== TS with VB diabats (CSR T3 on the diagonal), kcal/mol ==
+Br_Br   dlpno I b2   11.0  I minVB   50.6  EA-EB     0.0  H12 required   50.6
+Br_CN   dlpno I b2   59.1  I minVB   23.2  EA-EB   -37.1  H12 required   37.4
+Br_I    wb97x I b2   38.0  I minVB   48.7  EA-EB   -11.1  H12 required   54.0
+CN_CN   dlpno I b2   80.0  I minVB   30.4  EA-EB     0.0  H12 required   30.4
+CN_Cl   dlpno I b2   61.8  I minVB   -4.3  EA-EB    72.1  H12 required    nan
+Cl_Br   dlpno I b2   11.2  I minVB   27.9  EA-EB   -30.4  H12 required   40.3
+Cl_Cl   dlpno I b2   -1.2  I minVB   34.5  EA-EB    -0.0  H12 required   34.5
+Cl_I    wb97x I b2  -12.8  I minVB   21.1  EA-EB   -48.4  H12 required   38.3
+F_Br    dlpno I b2    8.2  I minVB    8.2  EA-EB   -52.3  H12 required   22.3
+F_CN    dlpno I b2  -27.4  I minVB   31.0  EA-EB   -35.8  H12 required   45.5
+F_Cl    dlpno I b2   11.1  I minVB   11.1  EA-EB   -22.7  H12 required   19.3
+F_F     dlpno I b2  -18.1  I minVB   69.6  EA-EB    -0.0  H12 required   69.6
+F_I     wb97x I b2    8.6  I minVB    8.6  EA-EB   -57.9  H12 required   23.9
+F_SH    dlpno I b2  -32.6  I minVB   39.2  EA-EB   -27.0  H12 required   51.0
+I_CN    wb97x I b2   49.8  I minVB   40.3  EA-EB    -9.5  H12 required   44.8
+I_I     wb97x I b2   31.9  I minVB   60.3  EA-EB     0.0  H12 required   60.3
+I_OH    wb97x I b2   23.5  I minVB   23.5  EA-EB    25.4  H12 required   33.9
+OH_Br   dlpno I b2   18.1  I minVB   18.1  EA-EB   -19.2  H12 required   26.0
+OH_CN   dlpno I b2   30.8  I minVB   30.8  EA-EB   167.6  H12 required   78.2
+OH_Cl   dlpno I b2   20.6  I minVB    8.8  EA-EB    11.8  H12 required   13.5
+OH_F    dlpno I b2  -72.8  I minVB   38.7  EA-EB     8.3  H12 required   42.6
+OH_OH   dlpno I b2   28.2  I minVB   37.5  EA-EB     0.0  H12 required   37.5
+OH_SH   dlpno I b2   11.5  I minVB   17.1  EA-EB   -21.9  H12 required   25.8
+SH_CN   dlpno I b2   26.4  I minVB   14.9  EA-EB   -28.2  H12 required   25.3
+SH_Cl   dlpno I b2   33.6  I minVB    6.0  EA-EB    38.4  H12 required   16.3
+SH_SH   dlpno I b2    6.6  I minVB   27.7  EA-EB     0.0  H12 required   27.7
+H12 required (DLPNO, n=20): reachable 19, median 34.5, range 13.5-78.2
+I b2 (DLPNO): MAD   28.5 mean  +13.3 max   80.0 (n=20)
+I min VB diabat, H12 = 0: MAD   26.5 mean  +26.1 max   69.6 (n=20)
+
+== Acceptance 3 (offline EVB, information only): h_Z from the symmetric TS ==
+h_Z: {'Br': np.float64(50.6), 'C': np.float64(30.4), 'Cl': np.float64(34.5), 'F': np.float64(69.6), 'I': np.float64(60.3), 'O': np.float64(37.5), 'S': np.float64(27.7)} (n=7 symmetric TS, in-sample)
+asymmetric DLPNO TS, I b2 : MAD   30.4 mean  +11.4 max   72.8 (n=14)
+asymmetric DLPNO TS, I EVB: MAD   12.7 mean   -8.2 max   30.4 (n=14)
+h_Z all in 1..30: False; Acceptance 3: NOT MET
+leave-one-TS-out (global A, beta): I EVB MAD    9.1 mean   +1.6 max   30.6 (n=20)

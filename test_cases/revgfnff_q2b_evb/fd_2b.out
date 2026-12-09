@@ -1,0 +1,18 @@
+set onesided: ['-gfnff.rev_vb_evb_coupling', 'onesided']
+  A1_ts_Cl_Cl: g 1.000000; max |g - g_fd| 2.02e-06 Eh/A (n = 18 components), max |g| 0.024
+  A1_ts_F_Cl: g 0.907601; max |g - g_fd| 1.07e-08 Eh/A (n = 18 components), max |g| 0.038
+  A1_cplx_Cl_Cl_F, far partner 5 + 0 A (r = 3.04 A): g 0.977896; max |g - g_fd| 7.05e-09 Eh/A (n = 18 components), max |g| 0.054
+  A1_cplx_Cl_Cl_F, far partner 5 + 3 A (r = 6.04 A): g 0.002637; max |g - g_fd| 6.79e-09 Eh/A (n = 18 components), max |g| 0.079
+  A1_ts_Cl_Cl stretched to x = +0.002 (onesided seam): g 0.999993; max |g - g_fd| 8.61e-09 Eh/A (n = 18 components), max |g| 0.023
+set selected: ['-gfnff.rev_vb_evb_coupling', 'onesided', '-gfnff.rev_vb_cn_exclude', 'true']
+  A1_ts_Cl_Cl: g 1.000000; max |g - g_fd| 1.86e-06 Eh/A (n = 18 components), max |g| 0.015
+  A1_ts_F_Cl: g 0.907601; max |g - g_fd| 1.07e-08 Eh/A (n = 18 components), max |g| 0.036
+  A1_cplx_Cl_Cl_F, far partner 5 + 0 A (r = 3.04 A): g 0.977896; max |g - g_fd| 7.21e-09 Eh/A (n = 18 components), max |g| 0.052
+  A1_cplx_Cl_Cl_F, far partner 5 + 3 A (r = 6.04 A): g 0.002637; max |g - g_fd| 6.79e-09 Eh/A (n = 18 components), max |g| 0.079
+  A1_ts_Cl_Cl stretched to x = +0.002 (onesided seam): g 0.999993; max |g - g_fd| 1.36e-08 Eh/A (n = 18 components), max |g| 0.015
+set fade: ['-gfnff.rev_vb_evb_coupling', 'onesided', '-gfnff.rev_vb_bond_fade', 'true', '-gfnff.rev_vb_bond_fade_center', '1.5', '-gfnff.rev_vb_bond_fade_width', '-15']
+  A1_ts_Cl_Cl: g 1.000000; max |g - g_fd| 2.02e-06 Eh/A (n = 18 components), max |g| 0.023
+  A1_ts_F_Cl: g 0.907601; max |g - g_fd| 1.08e-08 Eh/A (n = 18 components), max |g| 0.046
+  A1_cplx_Cl_Cl_F, far partner 5 + 0 A (r = 3.04 A): g 0.977896; max |g - g_fd| 6.76e-09 Eh/A (n = 18 components), max |g| 0.063
+  A1_cplx_Cl_Cl_F, far partner 5 + 3 A (r = 6.04 A): g 0.002637; max |g - g_fd| 6.79e-09 Eh/A (n = 18 components), max |g| 0.079
+  A1_ts_Cl_Cl stretched to x = +0.002 (onesided seam): g 0.999993; max |g - g_fd| 8.61e-09 Eh/A (n = 18 components), max |g| 0.023

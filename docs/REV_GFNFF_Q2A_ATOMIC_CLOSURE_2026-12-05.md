@@ -145,6 +145,36 @@ does not carry. Would more anions change the verdict? With 1-2 extra anions per 
 holds for the tested descriptors only. Limits as F1.2; CH3- is assigned CN 2.77 and sp2 by the topology (pyramidal r2SCAN-3c geometry), HCC- terminal C
 selected by charge. Script and per-anion table: `test_cases/revgfnff_q2b_evb/f12b_anion_function.py`, `f12b_anion_function.json`.
 
+## F1.4 data for E_Z(q) (Dec 9, 2026)
+
+Data collection for an element-specific charge-state function E_Z(q) (design rule of Dec 9: per atom/element, no group parameters); no model, no evaluation here.
+AI-generated, machine-run, not reviewed. Per pair: r2SCAN-3c Opt+Freq (ORCA 6.1.0) and DLPNO-CCSD(T)/aug-cc-pVTZ TightPNO single points of both sides;
+curcuma `-sp` (`release_m`, md5 a8c2bedf, b2 and b2 + CSR = built-in table). Anion pair PA = E(HA) - E(A-) (as F1.2, minus the conventional value), cation pair
+PA = E(B) - E(BH+) (conventional); electronic, no ZPE; error = curcuma - DLPNO, which carries one constant per variant whose sign differs between the roles (anions
+about +830 ... +1160, cations about -950 ... -1050): compare within one role only. Table `test_cases/revgfnff_q2b_evb/f14_species_table.json`
+(`f14_collect.py`): formula, charge, site atom, DLPNO PA, curcuma PA and error (b2, b2 + CSR), Phase-2 and Phase-1 charge, CN and hybridisation class of the site,
+the family atom with the extreme Phase-2 charge, all atoms with |q2| > 0.2. Details, sign conventions, checks: `_q0_orca/Q0_P9.md`.
+
+| element | anions (n) | cations, proton on the element (n) |
+|---|---|---|
+| C | CN-, CH3-, HCC-, C2H3-, CH2CN-, CH3COCH2-, C6H5- (7) | HCO+, C2H3+, C2H5+, C6H7+, CH5+ (5) |
+| N | NH2-, CH3NH-, (CH3)2N-, N3-, HC(O)NH-, NCO- (6) | NH4+, CH3NH3+, (CH3)2NH2+, (CH3)3NH+, C5H5NH+ (5) |
+| O | OH-, CH3O-, HCOO-, CH3COO-, HOO-, NO2-, C6H5O- (7) | H3O+, CH3OH2+, (CH3)2OH+, HCOOH2+, (CH3)2COH+ (5) |
+| S | SH-, CH3S-, HCS2-, CH2=CHS-, SCN- (5) | H3S+, CH3SH2+, (CH3)2SH+, H2C=SH+ (4) |
+| P | PH2-, CH3PH-, (CH3)2P-, HCC-PH-, CH2=CH-PH-, HC(O)PH- (6) | PH4+, CH3PH3+, (CH3)2PH2+, (CH3)3PH+ (4) |
+| F, Cl, Br | halide only (1 each, I- too; other anions would be complexes) | H2F+, CH3FH+; H2Cl+, CH3ClH+; H2Br+, CH3BrH+ (2 each) |
+
+64 species, all complete (the 16 earlier anions were reused, their b2 / b2 + CSR errors reproduced to 0.1 kcal/mol with the new binary). 48 new pairs: 73 new Opt+Freq jobs and
+73 DLPNO jobs, 9 re-optimisations. Failures and restarts: H2F+, H2Cl+, H2Br+, CH3FH+ (linear xtb start, 2 imaginary modes), acetone and (CH3)2COH+ (methyl rotors), H2O2, HCC-PH2,
+CH5+ had imaginary modes and were re-optimised from a start displaced along the mode (all true minima afterwards, saddles not used); one DLPNO job (pyridine) was killed by
+the kernel OOM killer with 8 jobs at `%maxcore 4000` under `MemoryMax=24G`, the DLPNO jobs then ran at 2800 MB per core (energy identity with 4000 MB not checked);
+four aromatic DLPNO jobs were stopped by hand and rerun later. Nothing failed in the end.
+Limits: gas phase; electronic energies, no ZPE; r2SCAN-3c geometries (CH3- only marginally bound, no diffuse functions in the geometry step; CH5+ and C2H5+ non-classical,
+r2SCAN-3c minima, not compared to literature); one conformer each; conjugate acids of N3-, NCO-, NO2-, SCN- are the isomers with H on the named atom, not the lowest isomers;
+delocalised anions have charge on several atoms (list in the table); no T1 diagnostics, no canonical CCSD(T) check of DLPNO; halogens have only n = 2 cations and no second anion;
+site for cations = atom carrying the new proton (bridged C2H3+/C2H5+: atom index 1, symmetry-equivalent partner exists); species list written down after the run started
+(fixed in `gen/make_inputs_p9.py` before it). Human review pending.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;

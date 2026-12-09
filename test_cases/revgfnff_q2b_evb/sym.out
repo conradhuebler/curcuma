@@ -1,0 +1,20 @@
+== symmetric scans (25 frames each; r2SCAN-3c shape only) ==
+F: d(C-X) 1.60-2.20 A; |EA-EB| max 0.00; max jump b2 96.4 dA 41.8 r2 4.0; RMS(E-min) vs r2: b2 113.4 dA 34.2; fragments per frame 1111111333333333333333333
+   d(C-X)   1.60  1.68  1.75  1.83  1.90  1.98  2.05  2.13  2.20
+   H12req  -33.0 -20.7 -17.1  14.4  15.9  51.7  34.8  16.5   0.0   (kcal/mol, relative to the longest frame)
+Cl: d(C-X) 2.00-2.60 A; |EA-EB| max 0.00; max jump b2 21.6 dA 30.6 r2 4.7; RMS(E-min) vs r2: b2 22.9 dA 17.7; fragments per frame 1111111113333333333333333
+   d(C-X)   2.00  2.08  2.15  2.23  2.30  2.38  2.45  2.53  2.60
+   H12req   17.3  28.6  36.7  40.7  12.7  13.8  11.2   6.0   0.0   (kcal/mol, relative to the longest frame)
+Br: d(C-X) 2.20-2.80 A; |EA-EB| max 0.00; max jump b2 26.9 dA 24.6 r2 3.1; RMS(E-min) vs r2: b2 27.6 dA 18.7; fragments per frame 1111111113333333333333333
+   d(C-X)   2.20  2.27  2.35  2.43  2.50  2.58  2.65  2.72  2.80
+   H12req   26.3  34.1  38.3  38.4  13.3  20.9  15.8   8.4   0.0   (kcal/mol, relative to the longest frame)
+I: d(C-X) 2.40-3.00 A; |EA-EB| max 0.00; max jump b2 18.6 dA 33.0 r2 2.6; RMS(E-min) vs r2: b2 15.1 dA 32.3; fragments per frame 1111111133333333333333333
+   d(C-X)   2.40  2.48  2.55  2.63  2.70  2.78  2.85  2.93  3.00
+   H12req   52.1  56.1  58.5  26.4  25.1  23.2  17.4   9.2   0.0   (kcal/mol, relative to the longest frame)
+
+== element amplitudes from the symmetric TS, geometric mean on the asymmetric TS with exact diabats ==
+Traceback (most recent call last):
+  File "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q2b_evb/q2b_sym.py", line 26, in <module>
+    h[M.ATT[o['a']]] = o['hreq']
+                       ~^^^^^^^^
+KeyError: 'hreq'

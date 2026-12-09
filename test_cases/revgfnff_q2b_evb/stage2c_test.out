@@ -1,0 +1,86 @@
+skipped (groups not found): A1_cplx_I_OH_B
+skipped (groups not found): A1_cplx_OH_Br_B
+=== candidate base: -gfnff.rev_vb_cn_exclude true -gfnff.rev_vb_evb_coupling onesided
+form onesided beta 1.760; h (kcal/mol): F 69.6, Cl 41.8, Br 43.7, I 40.1, OH 50.7, SH 38.8, CN 54.4, NH2 6.0, PH2 17.7
+  s0: F 1.3347, Cl 1.3589, Br 1.3253, I 1.2996, OH 1.4268, SH 1.3842, CN 1.3994, NH2 1.4545, PH2 1.3859
+  K2 F: argmin EVB 5 r2SCAN 10 E_A 24; max step 3.61; shape rms 6.00 FAIL
+  K2 Cl: argmin EVB 19 r2SCAN 15 E_A 24; max step 3.37; shape rms 2.30 FAIL
+  K2 Br: argmin EVB 14 r2SCAN 12 E_A 24; max step 3.13; shape rms 3.23 ok
+  K2 I: argmin EVB 17 r2SCAN 12 E_A 24; max step 3.00; shape rms 3.66 FAIL
+  K2 NOT met
+  K1 complexes n = 33: EVB binding MAD 10.49 (mean signed -10.22); physical diabat 5.45 -> NOT met
+  K3 n = 18: I MAD 7.70, fwd MAD 23.06, rev MAD 17.96 -> NOT met; 14 non-iodine: I 8.60 fwd 25.30 rev 17.72
+  K4 LOEO pooled n = 47 (incl. symmetric TS of the left-out element): I MAD 8.51, fwd MAD 21.43 -> NOT met; asymmetric only n = 38: I 7.05 fwd 23.03
+     F    n  8 I MAD   10.5 fwd MAD   17.2  h used  36.7 (own  69.6)
+     Cl   n  7 I MAD    6.2 fwd MAD   19.6  h used  40.1 (own  41.8)
+     Br   n  5 I MAD    4.7 fwd MAD   13.5  h used  39.9 (own  43.7)
+     I    n  5 I MAD    3.7 fwd MAD   12.2  h used  40.4 (own  40.1)
+     OH   n  7 I MAD    7.0 fwd MAD   18.6  h used  39.0 (own  50.7)
+     SH   n  5 I MAD    4.6 fwd MAD   15.2  h used  40.5 (own  38.8)
+     CN   n  7 I MAD    9.3 fwd MAD   41.6  h used  38.6 (own  54.4)
+     NH2  n  2 I MAD   33.9 fwd MAD   40.8  h used  44.6 (own   6.0)
+     PH2  n  1 I MAD   25.5 fwd MAD   25.5  h used  43.2 (own  17.7)
+  NH2_F (n = 1): fwd -9.0 rev +18.5 I +4.8
+=== candidate rm: -gfnff.rev_vb_cn_exclude true -gfnff.rev_vb_evb_coupling onesided -gfnff.rev_vb_rep_membership true
+form onesided beta 12.000; h (kcal/mol): F 93.7, Cl 46.9, Br 54.9, I 51.6, OH 54.8, SH 42.1, CN 56.3, NH2 6.4, PH2 17.9
+  s0: F 1.3347, Cl 1.3589, Br 1.3253, I 1.2996, OH 1.4268, SH 1.3842, CN 1.3994, NH2 1.4545, PH2 1.3859
+  K2 F: argmin EVB 12 r2SCAN 10 E_A 24; max step 15.06; shape rms 24.06 FAIL
+  K2 Cl: argmin EVB 16 r2SCAN 15 E_A 24; max step 8.61; shape rms 15.11 FAIL
+  K2 Br: argmin EVB 14 r2SCAN 12 E_A 24; max step 7.42; shape rms 16.04 FAIL
+  K2 I: argmin EVB 15 r2SCAN 12 E_A 24; max step 6.92; shape rms 15.47 FAIL
+  K2 NOT met
+  K1 complexes n = 33: EVB binding MAD 3.84 (mean signed -0.04); physical diabat 5.45 -> met
+  K3 n = 18: I MAD 9.77, fwd MAD 23.96, rev MAD 17.44 -> NOT met; 14 non-iodine: I 8.19 fwd 22.46 rev 19.95
+  K4 LOEO pooled n = 47 (incl. symmetric TS of the left-out element): I MAD 14.45, fwd MAD 24.62 -> NOT met; asymmetric only n = 38: I 13.40 fwd 25.99
+     F    n  8 I MAD   23.2 fwd MAD   28.3  h used  41.4 (own  93.7)
+     Cl   n  7 I MAD    5.1 fwd MAD   11.1  h used  47.2 (own  46.9)
+     Br   n  5 I MAD   11.4 fwd MAD   20.0  h used  46.2 (own  54.9)
+     I    n  5 I MAD   13.7 fwd MAD   25.3  h used  46.6 (own  51.6)
+     OH   n  7 I MAD   16.5 fwd MAD   18.7  h used  46.2 (own  54.8)
+     SH   n  5 I MAD    2.8 fwd MAD   13.9  h used  47.8 (own  42.1)
+     CN   n  7 I MAD   16.7 fwd MAD   46.6  h used  46.0 (own  56.3)
+     NH2  n  2 I MAD   26.8 fwd MAD   33.6  h used  52.3 (own   6.4)
+     PH2  n  1 I MAD   32.9 fwd MAD   32.9  h used  50.8 (own  17.9)
+  NH2_F (n = 1): fwd +14.6 rev +42.1 I +28.3
+=== candidate rm_nor2: -gfnff.rev_vb_cn_exclude true -gfnff.rev_vb_evb_coupling onesided -gfnff.rev_vb_rep_membership true -gfnff.rev_vb_contact_rep_table 9:0,1.5;17:0,1.5;35:0,1.5;53:0,1.5;8:0,1.5;16:0,1.5;6:0,1.5;7:0,1.5;15:0,1.5
+form onesided beta 12.000; h (kcal/mol): F 68.7, Cl 36.1, Br 41.4, I 40.6, OH 36.3, SH 31.3, CN 37.5, NH2 0.0, PH2 10.2
+  s0: F 1.3347, Cl 1.3589, Br 1.3253, I 1.2996, OH 1.4268, SH 1.3842, CN 1.3994, NH2 1.4545, PH2 1.3859
+  K2 F: argmin EVB 12 r2SCAN 10 E_A 24; max step 11.40; shape rms 16.49 FAIL
+  K2 Cl: argmin EVB 16 r2SCAN 15 E_A 24; max step 6.44; shape rms 8.77 FAIL
+  K2 Br: argmin EVB 14 r2SCAN 12 E_A 24; max step 5.13; shape rms 10.10 FAIL
+  K2 I: argmin EVB 15 r2SCAN 12 E_A 24; max step 5.08; shape rms 10.41 FAIL
+  K2 NOT met
+  K1 complexes n = 33: EVB binding MAD 3.31 (mean signed -0.24); physical diabat 4.05 -> met
+  K3 n = 18: I MAD 8.51, fwd MAD 22.96, rev MAD 17.45 -> NOT met; 14 non-iodine: I 7.05 fwd 21.66 rev 20.08
+  K4 LOEO pooled n = 47 (incl. symmetric TS of the left-out element): I MAD 11.87, fwd MAD 22.73 -> NOT met; asymmetric only n = 38: I 10.98 fwd 24.41
+     F    n  8 I MAD   17.1 fwd MAD   22.2  h used  29.2 (own  68.7)
+     Cl   n  7 I MAD    4.6 fwd MAD   11.9  h used  33.3 (own  36.1)
+     Br   n  5 I MAD   10.0 fwd MAD   18.6  h used  32.6 (own  41.4)
+     I    n  5 I MAD   13.6 fwd MAD   25.2  h used  32.7 (own  40.6)
+     OH   n  7 I MAD   13.9 fwd MAD   17.1  h used  33.2 (own  36.3)
+     SH   n  5 I MAD    1.8 fwd MAD   13.9  h used  33.9 (own  31.3)
+     CN   n  7 I MAD   12.2 fwd MAD   43.7  h used  33.1 (own  37.5)
+     NH2  n  2 I MAD   26.4 fwd MAD   33.3  h used  37.8 (own   0.0)
+     PH2  n  1 I MAD   26.3 fwd MAD   26.3  h used  36.5 (own  10.2)
+  NH2_F (n = 1): fwd +15.3 rev +42.7 I +29.0
+=== candidate rho0.3: -gfnff.rev_vb_cn_exclude true -gfnff.rev_vb_evb_coupling onesided -gfnff.rev_vb_contact_rep_rho 0.3
+form onesided beta 1.660; h (kcal/mol): F 65.1, Cl 39.5, Br 40.9, I 37.8, OH 46.8, SH 36.3, CN 49.8, NH2 2.6, PH2 15.7
+  s0: F 1.3347, Cl 1.3589, Br 1.3253, I 1.2996, OH 1.4268, SH 1.3842, CN 1.3994, NH2 1.4545, PH2 1.3859
+  K2 F: argmin EVB 5 r2SCAN 10 E_A 24; max step 3.77; shape rms 6.12 FAIL
+  K2 Cl: argmin EVB 19 r2SCAN 15 E_A 24; max step 3.49; shape rms 2.39 FAIL
+  K2 Br: argmin EVB 13 r2SCAN 12 E_A 24; max step 3.20; shape rms 2.91 ok
+  K2 I: argmin EVB 17 r2SCAN 12 E_A 24; max step 3.06; shape rms 3.39 FAIL
+  K2 NOT met
+  K1 complexes n = 33: EVB binding MAD 9.69 (mean signed -9.39); physical diabat 4.85 -> NOT met
+  K3 n = 18: I MAD 7.47, fwd MAD 22.92, rev MAD 17.86 -> NOT met; 14 non-iodine: I 8.37 fwd 25.04 rev 17.75
+  K4 LOEO pooled n = 47 (incl. symmetric TS of the left-out element): I MAD 8.11, fwd MAD 21.24 -> NOT met; asymmetric only n = 38: I 6.66 fwd 22.90
+     F    n  8 I MAD    9.7 fwd MAD   16.7  h used  33.7 (own  65.1)
+     Cl   n  7 I MAD    5.8 fwd MAD   19.4  h used  36.9 (own  39.5)
+     Br   n  5 I MAD    4.4 fwd MAD   13.3  h used  36.7 (own  40.9)
+     I    n  5 I MAD    3.5 fwd MAD   12.7  h used  37.1 (own  37.8)
+     OH   n  7 I MAD    6.8 fwd MAD   18.4  h used  36.0 (own  46.8)
+     SH   n  5 I MAD    4.2 fwd MAD   15.2  h used  37.3 (own  36.3)
+     CN   n  7 I MAD    8.8 fwd MAD   41.1  h used  35.6 (own  49.8)
+     NH2  n  2 I MAD   34.1 fwd MAD   41.0  h used  41.5 (own   2.6)
+     PH2  n  1 I MAD   24.2 fwd MAD   24.2  h used  39.9 (own  15.7)
+  NH2_F (n = 1): fwd -6.9 rev +20.6 I +6.9
