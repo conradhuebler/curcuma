@@ -180,6 +180,7 @@ bool XTB::InitialiseMolecule()
     const std::string meth = (m_method == MethodType::GFN1) ? "gfn1" : "gfn2";
     CitationRegistry::cite("xtb");
     CitationRegistry::cite(meth, "xtb");
+    CitationRegistry::cite("curcuma_reimpl", meth);   // validation of this native implementation (Huebler 2026)
     if (m_method == MethodType::GFN1)
         CitationRegistry::cite("d3", meth);        // D3(BJ) dispersion (GFN1 only)
     else

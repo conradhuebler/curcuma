@@ -180,6 +180,8 @@ cd build && ctest -L structinv -j8        # generated property tests of the stru
 
 Software: [conradhuebler/curcuma, Zenodo](https://doi.org/10.5281/zenodo.4302722).
 For the conformer filter (`-confscan`): C. Hübler, *A conformational filter protocol for structures with topological symmetry*, ChemRxiv preprint (2026), [doi:10.26434/chemrxiv.15009180/v1](https://chemrxiv.org/doi/full/10.26434/chemrxiv.15009180/v1).
+For the native GFN1-xTB, GFN2-xTB and GFN-FF (validation against the Fortran references, governance, benchmarks): C. Hübler, *Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and Benchmarks in curcuma*, ChemRxiv preprint (2026), [doi:10.26434/chemrxiv.15013543/v1](https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013543/v1).
+For the projected-CG charge equilibration of GFN-FF (`-gfnff.solve_method ppcg`): C. Hübler, *A Local-Inverse Constraint Preconditioner for Fragment-Constrained Charge Equilibration in GFN-FF*, ChemRxiv preprint (2026), [doi:10.26434/chemrxiv.15013542/v1](https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013542/v1).
 Please also cite the methods and programs you use; the most recent information is on their project pages.
 
 - UFF: A. K. Rappe et al., J. Am. Chem. Soc. 114 (1992) 10024-10035. With the H4 hydrogen-bond correction (J. Chem. Theory Comput. 8, 141-151 (2012)), same parameters as for PM6-D3 for now.

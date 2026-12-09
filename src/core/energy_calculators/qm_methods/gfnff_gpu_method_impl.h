@@ -1853,6 +1853,10 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             && resolved_method == EEQSolveMethod::PCG
             && m_eeq_gpu->isFragmentTopoValid();
 
+        // Claude Generated (Dec 2026): the device projected PCG with the local-inverse preconditioner is the
+        // method of the EEQ preprint (Huebler 2026); the CPU route cites it in EEQSolver.
+        if (gpu_eeq_applicable && resolved_method == EEQSolveMethod::ProjectedPCG)
+            CitationRegistry::cite("eeq_ppcg", "gfnff");
         if (CurcumaLogger::get_verbosity() >= 1) {
             const char* path = "CPU-fallback";
             if (gpu_eeq_applicable) {

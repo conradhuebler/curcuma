@@ -39,6 +39,7 @@
 #include "gfnff_par.h"  // EEQ parameters (chi_eeq, gam_eeq, alpha_eeq, cnf_eeq)
 #include "cn_calculator.h"  // Shared CN calculation utility
 
+#include "src/core/citation_registry.h"  // Claude Generated (Dec 2026) - ppcg preprint
 #include "src/core/curcuma_logger.h"
 #include "src/core/elements.h"
 #include "src/core/math_compat.h"
@@ -1652,6 +1653,8 @@ Vector EEQSolver::dispatchSolve(
     // Nov 2026 (B3): the periodic dense path fixes the direct method itself (m_method_override).
     EEQSolveMethod method_to_use = m_method_override ? *m_method_override
         : resolveMethod(m_solve_method, natoms, nfrag, m_ppcg_min_atoms, m_ppcg_min_nfrag);
+    if (method_to_use == EEQSolveMethod::ProjectedPCG)
+        CitationRegistry::cite("eeq_ppcg", "gfnff");   // projected CG with the local-inverse preconditioner (Huebler 2026)
     if (CurcumaLogger::get_verbosity() >= 1) {
         const std::string line = fmt::format("EEQ solver ({}): {}{} [CPU{}], N={}, nfrag={}",
             (phase && *phase) ? phase : "charges", methodName(method_to_use),
