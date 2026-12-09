@@ -16,7 +16,7 @@ rule, its default and where to read more. Plan and goals: [REV_GFNFF_ROADMAP.md]
 - **Design rule for every revgfnff parameter (operator, Dec 6, 2026): no group parameters.** Parameters are atom-specific or
   element-species-specific only (element x valence state/hybridisation resolved from the atom's own neighbours and CN x charge
   state); no functional-group, fragment-class or bond-class tables. The environment enters through CN, bond order and charge
-  dependence. Reference data may contain groups, the model may not. Existing per-element offsets (`rev_charge_state_ref`) and
+  dependence. **Clarification (operator, Dec 9, 2026, option A):** allowed are parameters per atom (element, valence state, charge state) and per element pair (the two elements of a bonded or non-bonded pair, as GFN-FF's own pair terms); forbidden are parameters indexed by a group of three or more atoms, a functional group or a fragment class. Reference data may contain groups, the model may not. Existing per-element offsets (`rev_charge_state_ref`) and
   per-bond-order wells follow this rule; new work packages are checked against it
   ([REV_GFNFF_REACTIVITY_WP_2026-12-05.md](REV_GFNFF_REACTIVITY_WP_2026-12-05.md)).
 - **Preset since Dec 6, 2026 (operator decision): `rev_preset b2`** = B1s (below) + `rev_well_strength_pi 0.555` +

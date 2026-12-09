@@ -562,6 +562,7 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
     // Claude Generated (Dec 6, 2026): DESIGN RULE for every revgfnff parameter that a preset sets or a rule reads (operator decision, docs/REV_GFNFF_RULES_OVERVIEW.md
     // head): no group parameters. Parameters are atom-specific or element-species-specific (element x valence state/hybridisation x charge state);
     // no functional-group, fragment-class or bond-class tables. The environment enters through CN, bond order and charge dependence only.
+    // Clarified Dec 9, 2026: per element pair (two atoms) is allowed, per group of three or more atoms or per functional group/fragment class is not.
     if (method == "revgfnff" || method == "gfnff-rev") {
         gfnff_config["rev_enabled"] = true;
         gfnff_config["react_valence_cap"] = false;

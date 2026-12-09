@@ -8,6 +8,8 @@ not get worse, every number with n, defaults only by the operator, out-of-sample
 failed leave-one-set-out), `dE_jump` statistics only with `-gfnff.disp_c6_fused false`, the 5 T0 criterion does not
 work below 10 atoms, a GFN2 pattern is not a reference.
 
+**Design rule clarified (operator, Dec 9, 2026, option A):** allowed are parameters per atom (element, valence state, charge state) and per element pair; forbidden are parameters per group of three or more atoms, per functional group or per fragment class. Data plan: 4-6 anions per element with different atomic charge, E_Z(q) with 3 parameters per element, leave-one-anion-out.
+
 **Design rule (operator, Dec 6, 2026):** no group parameters. Parameters are atom-specific or element-species-specific only
 (element x valence state / hybridisation x charge state); functional-group or fragment-class tables are not wanted, neither for
 the charge model (RWP-Q, RWP4) nor for the well depths (RWP1, RWP2). Reference data may contain groups, the model may not.
