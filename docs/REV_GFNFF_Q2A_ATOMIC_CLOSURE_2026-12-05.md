@@ -175,6 +175,55 @@ delocalised anions have charge on several atoms (list in the table); no T1 diagn
 site for cations = atom carrying the new proton (bridged C2H3+/C2H5+: atom index 1, symmetry-equivalent partner exists); species list written down after the run started
 (fixed in `gen/make_inputs_p9.py` before it). Human review pending.
 
+## F1.5 E_Z(q) under the clarified rule (Dec 9, 2026)
+
+Question: does an element function of the site atom's Phase-2 charge q (allowed under option A: per atom and per element pair) remove the PA-error spread of
+F1.4? AI-generated, machine-run, not reviewed. Data: the 64 species of `f14_species_table.json`, no ORCA, no new energies; missing descriptors (A_ii, neighbour
+bond orders) from one `-sp` per ion (b2, `release_m`). Target: PA error (curcuma - DLPNO) within one role; each role fitted separately (role constant absorbed).
+Models fixed in advance: M0 constant per element; M5 per element c0 + a q + b q^2 (elements with >= 4 species per role: C, N, O, S, P in both roles; halogens keep a
+constant); M5h constant per (element, hybridisation class); M6 = M5 + pair constant (site element, neighbour with the largest bond order = 1 + topological pibo; tie
+-> larger Z, rule set before the run; pair only if >= 2 species share it); M7 = M6 + global CN slope. Leave-one-species-out (LOO) per role; a species whose
+feature row is outside the row space of the training rows is 'not predictable'. Criterion (fixed): LOO MAD <= 15 and spread <= 15 for every element, for M5,
+M5h or M6 in either variant. Spread = max - min of the residuals per element.
+
+| variant / role | model | params (rank) / n | not predictable | LOO n | LOO MAD | LOO max | in-sample MAD | max spread in-sample / LOO (C N O P S) |
+|---|---|---|---|---|---|---|---|---|
+| b2 anion | M0 | 9 / 35 | 4 (halides) | 31 | **28.5** | 100.7 | 21.3 | 149 / 174 (C) |
+| b2 anion | M5 | 19 / 35 | 4 | 31 | 90.4 | 560 | 15.4 | 119 (C) / 618 (P) |
+| b2 anion | M5h | 22 / 35 | 4 | 31 | 115.1 | 882 | 11.4 | 66 (C) / 932 (O) |
+| b2 anion | M6 | 24 / 35 | 6 (+SH-, PH2-) | 29 | 90.3 | 442 | 11.1 | 77 (C) / 884 (N) |
+| b2 anion | M7 | 25 / 35 | 6 | 29 | 103.5 | 631 | 10.2 | 68 / 1263 |
+| b2 cation | M0 | 8 / 29 | 0 | 29 | **24.6** | 67.5 | 17.9 | 95 (C) / 118 (C) |
+| b2 cation | M5 | 18 / 29 | 0 | 29 | 71.0 | 709 | 9.7 | 77 (O) / 813 (O) |
+| b2 cation | M5h | 21 / 29 | 4 (C) | 25 | 140.9 | 1417 | 6.0 | 77 / 980 |
+| b2 cation | M6 | 23 / 29 | 10 | 19 | 595 | 5036 | 7.8 | 50 / 10072 |
+| b2 + CSR anion | M0 / M5 / M5h / M6 | 9 / 19 / 22 / 24 | 4 / 4 / 4 / 6 | 31-29 | **33.7** / 72.6 / 89.7 / 95.1 | 94-918 | 25.1 / 14.3 / 9.6 / 10.5 | M5: 122 / 618 |
+| b2 + CSR cation | M0 / M5 / M5h / M6 | 8 / 18 / 21 / 23 | 0 / 0 / 4 / 10 | 29-19 | **21.5** / 71.3 / 144 / 597 | 68-5036 | 15.5 / 9.7 / 6.0 / 7.9 | M5: 78 / 817 |
+
+**Verdict: refuted.** No M5/M5h/M6 run meets the criterion; the best of them is M5 at LOO MAD 71.0 (b2 cations, n = 29) or 72.6 (b2 + CSR anions, n = 31), with
+in-element LOO spreads of 300-800. Every q model predicts worse than the element constant M0 (LOO MAD 21.5-33.7), which fails the criterion itself (LOO spreads up to 174; below 15 only for P cations with CSR, 5.8).
+The in-sample numbers look good (MAD 6-15, P and S cation spreads 0.0-3.2) because the models are saturated: M5 has 3 parameters per element against 4-7 species,
+i.e. more than n/2 for every cation element and for S anions; M5h/M6/M7 exceed n/2 for every element of both roles except P anions under M5h (counts in the JSON, `npar`). M6 pair constants
+exist only for X-C (C-C, N-C, O-C, P-C, S-C; 13 anion and 12 cation pairs have n < 2), so a species with an X-H or X-N/X-O neighbour has no fitted pair and, when the
+remaining species of its element all share X-C, its constant is not determined (10 cations, 2 anions not predictable under M6/M7).
+Controls: (a) permutation of q within each element (1000 permutations): the LOO gain M0 -> M5 is negative (-39 to -63 kcal/mol, n = 23-31) and not better than
+permuted assignments (p = 0.13-0.68): q carries no out-of-sample information beyond the element. (b) Leave-one-element-out, role constant + global a q + b q^2:
+per-element MAD 10.3-15.8 for N, P and S cations (n = 4-5, spreads 4-41), 23.6-48.6 for C and O cations, 14.8-54.9 for the anion elements (spreads 47-239). (c) M5 with the Phase-1 charge:
+LOO MAD 49.4-109.6; with the hardness term 1/2 A_ii q^2: 93-1053 (n = 29-31); neither helps.
+Coefficients (M5, kcal/mol per e and per e^2, all species of the element): signs of the quadratic term differ between elements and between roles of the same
+element (anions C -858, N +96, O -793, P +1385, S -50; cations C +360, N -98, O -297, P -51953, S +2033), against J/2 = 1/2 (IE - EA) of the atom table (C 115, N 170,
+O 140, P 113, S 95 kcal/mol/e^2), positive for every element; not a charge-state energy. The q span within an element is small (P cations 0.065-0.087 e, C anions
+-0.40 ... -0.09 e) against error ranges of 28-149 kcal/mol, so any slope that fits is 10^3-10^4 kcal/mol/e. No gradient work: the adjoint EEQ solve (dq/dx) is not
+needed for a model that does not pass.
+Counter-questions: would more species change it? The permutation test says the q assignment is not better than chance at n = 23-31 per role; a pass would need a
+descriptor that is not a function of q alone. Is the site the right atom? For delocalised anions (HCOO-, N3-, NCO-, NO2-, SCN-, CH2CN-, CH3COCH2-) the charge
+sits on several atoms (list in the table); a sum over those atoms is a group quantity and would violate the rule. Refuted only for these descriptors (q2, q1,
+1/2 A_ii q^2, CN, first-shell pair); the element constant M0 remains the best predictor tested, at 21.5-33.7 LOO MAD.
+Limits: as F1.4; DLPNO error and the missing ZPE are part of the target; bond order = topological 1 + pibo (no continuous rev bond order printed by `-sp`); A_ii of
+the nine ions above 10 atoms reconstructed from gameeq (site atom moved to position 0) and a per-element fit of alpeeq = (alpha + ff qa)^2 (fit residual <= 3e-7,
+A_ii identity on the small ions 1.1e-6 Eh). Script `test_cases/revgfnff_q2b_evb/f15_ez_function.py`, results `f15_ez_function.json`, descriptor cache
+`f15_descriptors.json`. Human review pending.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
