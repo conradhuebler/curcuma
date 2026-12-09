@@ -224,6 +224,81 @@ the nine ions above 10 atoms reconstructed from gameeq (site atom moved to posit
 A_ii identity on the small ions 1.1e-6 Eh). Script `test_cases/revgfnff_q2b_evb/f15_ez_function.py`, results `f15_ez_function.json`, descriptor cache
 `f15_descriptors.json`. Human review pending.
 
+## F1.6 reference charges (Dec 9, 2026)
+
+AI-generated (🤖), machine-run (⚙️), no human review. Data and description only; no model fit, no interpretation beyond reading the numbers.
+Question behind it: does the real electron distribution at the charge-carrying atom vary strongly between the species of one element
+while the curcuma Phase-2 charge hardly varies (P cations q2 = 0.065-0.087)?
+
+- **Species and geometries**: the 64 ions of `test_cases/revgfnff_q2b_evb/f14_species_table.json` (anion A-, protonated cation BH+, the charged species, not the neutral);
+  geometry = r2SCAN-3c Opt+Freq minimum of the table's `ion_job` (`A9b_*` for the 9 re-optimised ones). Gas phase, one conformer each, no solvent.
+- **Level 1** (n = 64, 64 ok, 0 non-converged SCF): ORCA 6.1.0 single point PBE0/def2-TZVPD (diffuse functions for the anions; I with the def2-ECP, 28 core electrons),
+  TightSCF, conventional integrals, `%maxcore` 2500 x 8 under `MemoryMax=24G`. **Level 2** (n = 64, 64 ok; planned for the 12 largest errors only, run for all 64 because
+  the cost was about 1 min in total): wB97X-V/def2-TZVPD, same schemes. **Level 3** (no new calculation, n = 60; the four halide atoms had no Hirshfeld output): Hirshfeld of the r2SCAN-3c Opt+Freq job itself.
+- **Schemes in every Level-1/2 run** (n = 64 each, from the ORCA output): Hirshfeld (`Print[P_Hirshfeld]`), CHELPG (`%chelpg grid 0.3 rmax 3.0`, total charge constrained, rmax raised from the default 2.8 A for the ions),
+  MBIS (`! MBIS`, ORCA 6.1 keyword; 100-129 iterations for 9 anions, all converged), Loewdin, Mulliken, Mayer (QA, valences, bond orders > 0.1), IAO.
+  IAO: the `%loc` block of the main run uses the range "1 to N" and drops the core orbital (printed charges summed to +3 for NH4+), so IAO charges come from a separate `orca_loc` run on `inp.gbw` with the full
+  occupied range (`omin 0`, LocMet 3 = IAO-IBO; sum of charges = total charge to 2e-6 for all 60 polyatomic ions). The four halide atoms get the ion charge by construction (no `orca_loc` run, 4 of 64).
+- **Failures**: none (no job failed, no SCF unconverged, no missing scheme apart from the four IAO atoms above). Charge sums vs total charge: CHELPG, Loewdin, Mulliken, IAO <= 3e-6; Hirshfeld and MBIS <= 0.0058 (F-, grid integration).
+- **Level dependence**: |q(PBE0) - q(wB97X-V)| at the site atom, median / max over 64: Hirshfeld 0.005/0.022, CHELPG 0.008/0.066, MBIS 0.009/0.045, Loewdin 0.006/0.018, Mulliken 0.020/0.140, IAO 0.009/0.054. Hirshfeld r2SCAN-3c vs PBE0 (n = 60): median 0.004, max 0.051 (NH2-).
+- **Not tested / limits**: gas phase, one conformer per ion, geometries from r2SCAN-3c not from the PBE0 level, no basis-set series (TZVPD only, not TZVPPD or ma-def2-TZVP; no test whether the charges move), no multireference check of the delocalised anions,
+  halogen cations n = 2 (no correlation), halide anions are atoms (charge = -1 by construction in every scheme except Hirshfeld/MBIS integration noise).
+  The schemes are not observables and differ systematically: Hirshfeld gives small charges (NH4+ nitrogen +0.07), Loewdin and Mulliken depend on the basis, CHELPG is poorly determined for buried atoms
+  (C anions down to -1.55, a known weakness of potential-fitted charges), MBIS and IAO give large formal-like charges (NH4+ nitrogen -0.89 / -0.68). No scheme is taken as the truth here.
+- **Files**: `_q0_orca/gen/make_inputs_p10.py`, `_q0_orca/parse_charges_p10.py` (own parser, `jobs/C10_*`, `jobs/D10_*`, `charges_p10.json` each), `manifest_before_p10.json`, `Q0_P10.md`, `f16_describe.out`; `test_cases/revgfnff_q2b_evb/f16_collect.py` -> `f16_ref_charges.json`
+  (per species and scheme: all atom charges, site charge, family sum (all atoms of the site element), group sum (site plus atoms with |q2| > 0.2 in curcuma), Mayer data; curcuma q1/q2 alongside).
+
+Description (PBE0/def2-TZVPD, site atom of the table; range = min..max (sample sd), n species; Pearson/Spearman between curcuma q and reference q within element and role; n = 4-7, so a coefficient of +-1.00 at n = 4 is not informative; F, Cl, Br cations (n = 2) and halide anions (n = 1) omitted, in the JSON):
+
+Hirshfeld
+
+| el | role | n | ref min..max (sd) | curcuma q2 min..max (sd) | q1 min..max (sd) | Pearson/Spearman q2 | Pearson/Spearman q1 |
+|---|---|---|---|---|---|---|---|
+| C | anion | 7 | -0.61..-0.29 (0.12) | -0.40..-0.09 (0.11) | -0.44..-0.08 (0.13) | 0.53/0.64 | 0.51/0.54 |
+| C | cation | 5 | -0.00..0.57 (0.23) | -0.16..0.64 (0.32) | -0.26..0.40 (0.25) | 0.92/0.70 | 0.91/0.70 |
+| N | anion | 6 | -0.77..-0.46 (0.12) | -0.88..-0.50 (0.13) | -0.85..-0.45 (0.15) | 0.94/0.77 | 0.97/0.83 |
+| N | cation | 5 | 0.02..0.07 (0.02) | -0.71..-0.20 (0.21) | -0.61..-0.08 (0.21) | -0.53/-0.40 | -0.51/-0.40 |
+| O | anion | 7 | -0.88..-0.45 (0.16) | -0.95..-0.48 (0.15) | -0.92..-0.46 (0.16) | 0.89/0.89 | 0.92/0.93 |
+| O | cation | 5 | -0.03..0.07 (0.04) | -0.64..-0.36 (0.11) | -0.54..-0.26 (0.11) | -0.66/-0.60 | -0.70/-0.70 |
+| P | anion | 6 | -0.75..-0.46 (0.12) | -0.57..-0.27 (0.11) | -0.51..-0.23 (0.11) | 0.77/0.43 | 0.82/0.77 |
+| P | cation | 4 | 0.42..0.55 (0.06) | 0.07..0.09 (0.01) | 0.08..0.09 (0.00) | -1.00/-1.00 | -0.08/-0.40 |
+| S | anion | 5 | -0.93..-0.48 (0.19) | -0.94..-0.48 (0.19) | -0.88..-0.43 (0.18) | 0.90/1.00 | 0.89/0.90 |
+| S | cation | 4 | 0.36..0.48 (0.05) | 0.10..0.32 (0.10) | 0.09..0.28 (0.09) | 0.43/0.80 | 0.29/0.80 |
+
+MBIS
+
+| el | role | n | ref min..max (sd) | curcuma q2 min..max (sd) | q1 min..max (sd) | Pearson/Spearman q2 | Pearson/Spearman q1 |
+|---|---|---|---|---|---|---|---|
+| C | anion | 7 | -1.64..-0.51 (0.37) | -0.40..-0.09 (0.11) | -0.44..-0.08 (0.13) | -0.37/-0.43 | -0.56/-0.64 |
+| C | cation | 5 | -0.80..0.66 (0.59) | -0.16..0.64 (0.32) | -0.26..0.40 (0.25) | 0.85/0.90 | 0.96/0.90 |
+| N | anion | 6 | -1.50..-0.83 (0.24) | -0.88..-0.50 (0.13) | -0.85..-0.45 (0.15) | 0.87/0.77 | 0.93/0.89 |
+| N | cation | 5 | -0.88..-0.12 (0.30) | -0.71..-0.20 (0.21) | -0.61..-0.08 (0.21) | 0.99/1.00 | 0.97/1.00 |
+| O | anion | 7 | -1.11..-0.53 (0.18) | -0.95..-0.48 (0.15) | -0.92..-0.46 (0.16) | 0.92/0.86 | 0.88/0.79 |
+| O | cation | 5 | -0.79..-0.28 (0.19) | -0.64..-0.36 (0.11) | -0.54..-0.26 (0.11) | 0.98/1.00 | 0.91/0.90 |
+| P | anion | 6 | -0.99..-0.64 (0.13) | -0.57..-0.27 (0.11) | -0.51..-0.23 (0.11) | 0.76/0.26 | 0.80/0.60 |
+| P | cation | 4 | 0.54..0.95 (0.18) | 0.07..0.09 (0.01) | 0.08..0.09 (0.00) | 1.00/1.00 | 0.23/0.40 |
+| S | anion | 5 | -1.19..-0.60 (0.23) | -0.94..-0.48 (0.19) | -0.88..-0.43 (0.18) | 0.91/1.00 | 0.90/0.90 |
+| S | cation | 4 | 0.26..0.40 (0.07) | 0.10..0.32 (0.10) | 0.09..0.28 (0.09) | 0.17/0.20 | 0.32/0.20 |
+
+IAO
+
+| el | role | n | ref min..max (sd) | curcuma q2 min..max (sd) | q1 min..max (sd) | Pearson/Spearman q2 | Pearson/Spearman q1 |
+|---|---|---|---|---|---|---|---|
+| C | anion | 7 | -1.26..-0.48 (0.26) | -0.40..-0.09 (0.11) | -0.44..-0.08 (0.13) | -0.36/-0.25 | -0.53/-0.46 |
+| C | cation | 5 | -0.90..0.53 (0.56) | -0.16..0.64 (0.32) | -0.26..0.40 (0.25) | 0.86/0.90 | 0.97/0.90 |
+| N | anion | 6 | -1.40..-0.65 (0.29) | -0.88..-0.50 (0.13) | -0.85..-0.45 (0.15) | 0.83/0.54 | 0.92/0.71 |
+| N | cation | 5 | -0.70..-0.12 (0.24) | -0.71..-0.20 (0.21) | -0.61..-0.08 (0.21) | 1.00/1.00 | 0.97/1.00 |
+| O | anion | 7 | -1.33..-0.57 (0.25) | -0.95..-0.48 (0.15) | -0.92..-0.46 (0.16) | 0.98/0.79 | 0.99/0.86 |
+| O | cation | 5 | -0.58..-0.30 (0.11) | -0.64..-0.36 (0.11) | -0.54..-0.26 (0.11) | 0.97/0.90 | 0.92/0.70 |
+| P | anion | 6 | -0.85..-0.37 (0.19) | -0.57..-0.27 (0.11) | -0.51..-0.23 (0.11) | 0.82/0.26 | 0.86/0.60 |
+| P | cation | 4 | 0.54..1.10 (0.24) | 0.07..0.09 (0.01) | 0.08..0.09 (0.00) | 1.00/1.00 | 0.24/0.40 |
+| S | anion | 5 | -1.05..-0.41 (0.27) | -0.94..-0.48 (0.19) | -0.88..-0.43 (0.18) | 0.92/1.00 | 0.91/0.90 |
+| S | cation | 4 | 0.32..0.59 (0.12) | 0.10..0.32 (0.10) | 0.09..0.28 (0.09) | -0.09/-0.40 | 0.07/-0.40 |
+
+Loewdin, Mulliken and CHELPG tables for the same grouping and the wB97X-V level: `_q0_orca/f16_describe.out`. Reading of the numbers only: for the P cations the Hirshfeld range is 0.42..0.55 (sd 0.06), MBIS 0.54..0.95, IAO 0.54..1.10, against
+curcuma q2 0.07..0.09 (sd 0.01); the sign of the correlation between q2 and the reference differs between schemes for several groups (N and O cations: Hirshfeld negative, MBIS and IAO positive), and the Hirshfeld range of N and O cations (0.02..0.07, -0.03..0.07) is
+narrow while q2 spans -0.71..-0.20 and -0.64..-0.36.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
