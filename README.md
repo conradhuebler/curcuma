@@ -37,7 +37,8 @@ them in research. The labels used in this README and in the developer documentat
 | `mp2`, `ri-mp2`, `lmp2`, `ccsd`, double hybrids (`b2plyp`, `dsd-*`, ...) | correlated ab-initio QM, native | correlation on top of the native Hartree-Fock or Kohn-Sham | see [docs/QM_STATUS.md](docs/QM_STATUS.md) | WIP |
 | `deltaml` | Delta-ML | a base method plus a learned correction; needs a trained model (`-deltaml.model`) | held-out tests on three molecules, [docs/DELTA_ML_SAMPLING_2026-10.md](docs/DELTA_ML_SAMPLING_2026-10.md) | WIP |
 | `pm3`, `am1`, `mndo`, `pm6` | NDDO, native | semi-empirical | PM3/AM1/MNDO: 21 of 21 tests against Ulysses | |
-| `eht`, `uff`, `qmdff` | Hückel, force fields | | machine-tested only | |
+| `eht` | extended Hückel, native | qualitative orbitals without SCF; single point only (no gradient) | not validated against a reference | not systematically tested |
+| `uff`, `uff-d3`, `qmdff` | force fields, native (not Hückel) | generic force field UFF (with `-d3`) and QMDFF; QMDFF needs parameters fitted for the molecule (`curcuma -qmdfffit`) | | machine-tested only |
 | `xtb-*`, `tblite-*`, `ugfn2`, `ipea1` | external backends | need `USE_XTB`, `USE_TBLITE`, `USE_ULYSSES` | production-quality interfaces | |
 
 Status: "soon ready" marks the three methods that are being finished first; "WIP" is work in progress, where results have to be checked against an external program before research use.
