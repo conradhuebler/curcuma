@@ -535,6 +535,7 @@ set(curcuma_core_SRC
         src/capabilities/optimisation/lbfgs.cpp
         src/capabilities/optimizer_interface.cpp
         src/capabilities/optimizer_driver.cpp
+        src/capabilities/hold_selection.cpp  # Claude Generated (Dec 2026): hold_atoms / hold_bonds grammar
         src/capabilities/optimizer_factory.cpp
         src/capabilities/ancopt_optimizer.cpp
         src/capabilities/lbfgspp_optimizer.cpp
