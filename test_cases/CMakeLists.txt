@@ -1309,6 +1309,14 @@ target_compile_definitions(test_scalar_constraint PRIVATE CURCUMA_SOURCE_DIR="${
 add_test(NAME test_scalar_constraint COMMAND test_scalar_constraint)
 set_tests_properties(test_scalar_constraint PROPERTIES TIMEOUT 300 LABELS "pathcv;unit")
 
+# Claude Generated (Dec 2026): held atoms and held bond lengths in SimpleMD and the optimiser
+# (docs/HOLD_ATOMS_BONDS.md): bitwise positions, DOF, temperature, NVE drift, RATTLE bonds, -opt springs.
+add_executable(test_md_hold test_md_hold.cpp)
+target_link_libraries(test_md_hold curcuma_cap curcuma_core)
+target_compile_definitions(test_md_hold PRIVATE CURCUMA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+add_test(NAME test_md_hold COMMAND test_md_hold)
+set_tests_properties(test_md_hold PROPERTIES TIMEOUT 600 LABELS "simplemd;optimiser;unit")
+
 # Claude Generated 2026: SimpleMD umbrella_q restraint (gradient vs FD, parser)
 add_executable(test_umbrella_q test_umbrella_q.cpp)
 target_link_libraries(test_umbrella_q curcuma_cap curcuma_core)

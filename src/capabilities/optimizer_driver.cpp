@@ -19,6 +19,7 @@
  */
 
 #include "optimizer_driver.h"
+#include "src/capabilities/hold_selection.h" // Claude Generated (Dec 2026)
 #include "src/capabilities/optimisation/convergence_presets.h"
 #include "src/tools/general.h"
 #include <cmath>
@@ -154,6 +155,13 @@ OptimizationContext OptimizationContext::fromJson(const json& config, EnergyCalc
 
     // Claude Generated (Jul 2026): harmonic dihedral restraints (empty unless requested).
     context.restraints = Optimization::GeometryRestraints::fromJson(config);
+    // Claude Generated (Dec 2026): held atoms / held bond lengths, resolved in InitializeOptimization().
+    if (config.contains("hold_atoms") && config["hold_atoms"].is_string())
+        context.hold_atoms_spec = config["hold_atoms"].get<std::string>();
+    if (config.contains("hold_bonds") && config["hold_bonds"].is_string())
+        context.hold_bonds_spec = config["hold_bonds"].get<std::string>();
+    if (config.contains("hold_bond_force") && config["hold_bond_force"].is_number())
+        context.hold_bond_force = config["hold_bond_force"].get<double>();
     // Claude Generated (Aug 2026): see OptimizationContext::reuse_calculator.
     if (config.contains("reuse_calculator"))
         context.reuse_calculator = config["reuse_calculator"].get<bool>();
@@ -250,6 +258,41 @@ bool OptimizerDriver::InitializeOptimization(const Molecule* molecule)
     if (!m_context.energy_calculator) {
         CurcumaLogger::error("Energy calculator not configured");
         return false;
+    }
+
+    // Claude Generated (Dec 2026): held atoms and held bond lengths (once per context: a restarted
+    // optimisation keeps the targets of the first start, not the stretched geometry of a later one).
+    if (!m_context.hold_resolved) {
+        std::string error;
+        const std::vector<int> held = HoldSelection::resolveAtoms(m_molecule, m_context.hold_atoms_spec, &error);
+        if (!error.empty()) {
+            CurcumaLogger::error(error);
+            return false;
+        }
+        const auto bonds = HoldSelection::parseBonds(m_context.hold_bonds_spec, m_molecule.AtomCount(), &error);
+        if (!error.empty()) {
+            CurcumaLogger::error(error);
+            return false;
+        }
+        if (!held.empty()) {
+            if (m_context.atom_constraints.size() != static_cast<std::size_t>(m_molecule.AtomCount()))
+                m_context.atom_constraints.assign(m_molecule.AtomCount(), 1);
+            for (int a : held)
+                m_context.atom_constraints[a] = 0;
+            m_context.use_constraints = true;
+        }
+        for (const auto& b : bonds) {
+            Optimization::DistanceRestraint r;
+            r.i = b.first;
+            r.j = b.second;
+            r.target = (m_molecule.Atom(b.first).second - m_molecule.Atom(b.second).second).norm();
+            r.force = m_context.hold_bond_force;
+            m_context.restraints.add(r);
+        }
+        if (!held.empty() || !bonds.empty())
+            CurcumaLogger::info_fmt("Holding {} atom(s) (gradient zeroed) and {} bond length(s) (k = {} Eh/A^2)",
+                held.size(), bonds.size(), m_context.hold_bond_force);
+        m_context.hold_resolved = true;
     }
 
     // Initialize energy calculator with molecule (Claude Apr 2026: Required for first call)

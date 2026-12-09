@@ -86,6 +86,13 @@ public:
      * way, which is what conformer recombination needs (docs/CONFSEARCH_PROPOSALS.md, P0). Read
      * from config["dihedral_restraints"]; empty by default, so every existing run is unchanged. */
     Optimization::GeometryRestraints restraints;
+    /* Claude Generated (Dec 2026): hold_atoms / hold_bonds / hold_bond_force (docs/HOLD_ATOMS_BONDS.md),
+     * resolved against the molecule once, in the first InitializeOptimization(): held atoms are AND-ed into
+     * atom_constraints, held bonds become distance restraints at the start length. */
+    std::string hold_atoms_spec;
+    std::string hold_bonds_spec;
+    double hold_bond_force = 10.0;
+    bool hold_resolved = false;
     /** Claude Generated (Aug 2026): reuse the calculator's existing molecule setup.
      *
      * Initialize() normally calls energy_calculator->setMolecule(), which re-derives the whole force

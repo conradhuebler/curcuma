@@ -73,6 +73,10 @@ namespace {
     PARAM(diis_history, Int, 5, "DIIS: number of stored error vectors", "Native", { "diis_hist" })
     PARAM(diis_start, Int, 5, "DIIS: first iteration to apply extrapolation", "Native", {})
     PARAM(rfo_lambda, Double, 0.1, "RFO: initial trust radius", "Native", { "lambda" })
+    // Claude Generated (Dec 2026): held atoms and held bond lengths, docs/HOLD_ATOMS_BONDS.md
+    PARAM(hold_atoms, String, "", "Atoms whose gradient is zeroed (they keep their position), 1-based: 'none', 'heavy', 'hydrogens' or a selection like '1:4,7,F2' (same grammar as -md -hold_atoms). Combined with a caller's per-atom constraints.", "Hold", {})
+    PARAM(hold_bonds, String, "", "Atom pairs 'i-j,k-l' (1-based) held near their start length by a harmonic distance restraint E = 1/2 k (r - r0)^2 (k = hold_bond_force). A stiff spring, not an exact constraint: the bond yields by about F/k under a force F along it.", "Hold", {})
+    PARAM(hold_bond_force, Double, 10.0, "Force constant k of the hold_bonds restraints in Eh/A^2 (1 Eh/A^2 = 2625.5 kJ/mol/A^2; a C-C bond is about 0.7).", "Hold", {})
     PARAM(numgrad, Bool, false, "Use numerical gradient (finite differences, for debugging)", "Advanced", {})
     PARAM(numerical_gradient_step, Double, 1e-5, "Step size for numerical gradient [Bohr]", "Advanced", {})
 

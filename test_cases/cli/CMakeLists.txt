@@ -473,6 +473,8 @@ set_tests_properties(cli_deltaml_06_gpu_path PROPERTIES TIMEOUT 300 SKIP_RETURN_
 # Claude Generated (Oct 2026): -md.seed seeds the initial velocities; no seed keeps the legacy sequence.
 add_cli_test(simplemd 16_md_seed)
 set_tests_properties(cli_simplemd_16_md_seed PROPERTIES TIMEOUT 120 LABELS "simplemd;gfnff")
+add_cli_test(simplemd 17_hold_atoms_bonds)
+set_tests_properties(cli_simplemd_17_hold_atoms_bonds PROPERTIES TIMEOUT 120 LABELS "simplemd;curcumaopt;gfnff")
 
 message(STATUS "Added CLI test scenarios with build directory isolation")
 message(STATUS "  - Tests execute from: ${CMAKE_CURRENT_BINARY_DIR}/category/test_name")

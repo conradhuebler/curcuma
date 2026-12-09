@@ -455,6 +455,20 @@ public:
      *  Without this the thermostat targets Ekin for 3N instead of 3N-1 DOF and the measured
      *  T = 2 Ekin/(kB m_dof) of a constrained run sits above the setpoint. InitConstrainedBonds()
      *  applies the same correction if the constraint was set before Initialise(). */
+    /*! \brief Claude Generated (Dec 2026): hold atoms in place, in addition to the hold_atoms parameter.
+     *
+     *  0-based indices; call before Initialise(). A held atom gets an infinite mass (inverse mass 0), so
+     *  velocity Verlet and RATTLE leave its position bitwise unchanged; its velocity and gradient rows are
+     *  zero for the whole run. See docs/HOLD_ATOMS_BONDS.md. */
+    void setHeldAtoms(const std::vector<int>& indices) { m_held_atoms_api = indices; }
+    /*! \brief Claude Generated (Dec 2026): atom pairs (0-based) whose distance RATTLE keeps at the value
+     *  of the start geometry, in addition to the hold_bonds parameter; call before Initialise(). */
+    void setHeldBonds(const std::vector<std::pair<int, int>>& pairs) { m_held_bonds_api = pairs; }
+    /** Claude Generated (Dec 2026): resolved held atoms (0-based, sorted), valid after Initialise(). */
+    const std::vector<int>& heldAtoms() const { return m_held_list; }
+    /** Claude Generated (Dec 2026): resolved held bonds (0-based, first > second), valid after Initialise(). */
+    const std::vector<std::pair<int, int>>& heldBonds() const { return m_listed_bonds; }
+
     using ScalarConstraint = std::function<double(const Geometry& R, Geometry& grad)>;
     void setScalarConstraint(ScalarConstraint fn, double target, double tol = 1e-8)
     {
@@ -722,6 +736,29 @@ private:
     std::function<double()> WallPotential;
 
     std::vector<std::pair<std::pair<int, int>, double>> m_bond_constrained, m_bond_13_constrained;
+
+    // Claude Generated (Dec 2026): held atoms and held bond lengths (docs/HOLD_ATOMS_BONDS.md)
+    std::string m_hold_atoms_spec, m_hold_bonds_spec;
+    std::vector<int> m_held_atoms_api;                     ///< setHeldAtoms(), 0-based
+    std::vector<std::pair<int, int>> m_held_bonds_api;     ///< setHeldBonds(), 0-based
+    std::vector<char> m_held;                              ///< per atom, 1 = held (empty = none)
+    std::vector<int> m_held_list;                          ///< held atoms, 0-based, sorted
+    std::vector<std::pair<int, int>> m_listed_bonds;       ///< held bonds, 0-based, first > second
+    bool isHeld(int i) const { return !m_held.empty() && m_held[i] != 0; }
+    bool constraintsActive() const { return m_rattle != 0 || !m_listed_bonds.empty(); }
+    /** Resolve hold_atoms/hold_bonds + the API lists; zero the inverse masses of held atoms. False on error. */
+    bool resolveHeld();
+    /** Drop RATTLE pairs between two held atoms (already fixed), then add the held bonds at their current length. */
+    void applyHeldToConstraints();
+    /** Rotational modes about the held atom(s) that the potential conserves: 3 (one held atom, 2 if the rest is
+     *  collinear with it), 1 (collinear held atoms), 0 otherwise or with a periodic energy. */
+    int heldRotationModes() const;
+    /** COM/rotation removal with held atoms: subtract the rigid rotation about the held point or axis. */
+    void RemoveHeldRotation();
+    /** The per-step / initial COM removal, dispatching on remove_com_mode and on held atoms. */
+    void removeComMotion();
+    /** Zero the gradient rows of held atoms (their force is not used: inverse mass 0). */
+    void zeroHeldGradient();
 #ifdef USE_Plumed
     plumed m_plumedmain;
     std::vector<double> m_plumed_positions;  // Positions in Bohr for PLUMED
@@ -804,7 +841,7 @@ private:
     bool m_nocenter = false;
     bool m_COM = false;
     bool m_wall_render = false;
-    EnergyCalculator* m_interface;
+    EnergyCalculator* m_interface = nullptr; // Claude Generated (Dec 2026): an Initialise() that returns early left it uninitialised and ~SimpleMD() deleted garbage
     RMSDTraj* m_unqiue;
     const std::vector<double> m_used_mass;
     std::vector<int> m_rmsd_indicies;
@@ -1237,6 +1274,9 @@ private:
     PARAM(rattle_tol_12, Double, 1e-4, "Tolerance for 1-2 constraints (squared Bohr).", "RATTLE", {})
     PARAM(rattle_tol_13, Double, 1e-3, "Tolerance for 1-3 constraints (squared Bohr).", "RATTLE", {})
     PARAM(rattle_max_iterations, Int, 100, "Maximum RATTLE iterations.", "RATTLE", {"rattle_maxiter"})
+    // Claude Generated (Dec 2026): held atoms and held bond lengths, docs/HOLD_ATOMS_BONDS.md
+    PARAM(hold_atoms, String, "", "Atoms that keep their position for the whole run (zero force, zero velocity, infinite mass), 1-based: 'none', 'heavy', 'hydrogens' or a selection like '1:4,7,F2' (same grammar as -opt -hold_atoms). Held atoms are excluded from the thermostat and from the kinetic energy; the degrees of freedom drop by 3 per held atom. With held atoms the COM/rotation removal only removes the rotation about the held atom (one held atom) or the held axis (collinear held atoms), nothing for three or more non-collinear ones. Not with a barostat.", "Hold", {})
+    PARAM(hold_bonds, String, "", "Atom pairs whose distance RATTLE keeps at its start value, 1-based 'i-j,k-l' (e.g. '1-2,5-9'). An exact holonomic constraint (tolerance rattle_tol_12 on d^2), one DOF per pair, works with -rattle 0 (only these pairs) or added to the -rattle 1/2 list, and with held atoms. Not with gfnff topology_mode=react.", "Hold", {})
 
     // --- Wall Potentials ---
     PARAM(wall_type, String, "none", "Wall type: none|spheric|rect.", "Walls", {"wall"},

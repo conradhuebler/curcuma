@@ -62,6 +62,7 @@
 #include "plumed2/src/wrapper/Plumed.h"
 #endif
 #include "simplemd.h"
+#include "src/capabilities/hold_selection.h" // Claude Generated (Dec 2026)
 #include "src/core/citation_registry.h"
 #include "src/core/output_symbols.h"
 
@@ -537,6 +538,12 @@ void SimpleMD::LoadControlJson()
     m_compressibility = m_config.get<double>("compressibility");
     m_pcoupl_interval = std::max(1, m_config.get<int>("pcoupl_interval"));
     int rattle = m_config.get<int>("rattle");
+    // Claude Generated (Dec 2026): held atoms / held bond lengths, resolved in Initialise() (resolveHeld()).
+    m_hold_atoms_spec = m_config.get<std::string>("hold_atoms");
+    m_hold_bonds_spec = m_config.get<std::string>("hold_bonds");
+    // The 1-2 tolerance is also used by held bonds without -rattle (Rattle() is then selected in Initialise()).
+    m_rattle_tol_12 = m_config.get<double>("rattle_tol_12");
+    m_rattle_tol_13 = m_config.get<double>("rattle_tol_13");
 
     m_rattle_maxiter = m_config.get<int>("rattle_max_iterations");
     m_rattle_dynamic_tol_iter = m_config.get<int>("rattle_dynamic_tol_iter", 100);  // Not in PARAM block - legacy
@@ -1016,7 +1023,11 @@ bool SimpleMD::Initialise()
     }
     m_molecule.setCharge(m_charge);
     m_molecule.setSpin(m_spin);
-    // Claude Generated (October 2025 - FIXED): Use controller["simplemd"] like CurcumaOpt uses controller["opt"]
+    // Claude Generated (Dec 2026): held atoms (inverse mass 0) and held bond lengths, before the
+    // integrator, the DOF count and the initial velocities are set up.
+    if (!resolveHeld())
+        return false;
+    // Claude Generated (Oct 2025 - FIXED): Use controller["simplemd"] like CurcumaOpt uses controller["opt"]
     // Also merge in global parameters and defaults from ParameterRegistry
     json ec_config = m_controller.contains("simplemd") && m_controller["simplemd"].is_object()
         ? m_controller["simplemd"]
@@ -1092,13 +1103,17 @@ bool SimpleMD::Initialise()
     // bond topology that changes during the run: refuse the combination with the
     // GFN-FF react topology mode instead of constraining bonds that no longer exist.
     // Claude Generated (Sep 2026).
-    if (m_config.get<int>("rattle") != 0) {
+    if (m_config.get<int>("rattle") != 0 || !m_listed_bonds.empty()) {
         std::string topology_mode = ec_config.value("topology_mode", std::string("auto"));
         if (ec_config.contains("gfnff") && ec_config["gfnff"].is_object())
             topology_mode = ec_config["gfnff"].value("topology_mode", topology_mode);
         if (topology_mode == "react") {
-            CurcumaLogger::error("SimpleMD: rattle is not available with gfnff topology_mode=react "
-                                 "(constraints are frozen at initialisation); set -md.rattle 0.");
+            CurcumaLogger::error(m_listed_bonds.empty()
+                    ? "SimpleMD: rattle is not available with gfnff topology_mode=react "
+                      "(constraints are frozen at initialisation); set -md.rattle 0."
+                    : "SimpleMD: hold_bonds is not available with gfnff topology_mode=react "
+                      "(a held bond is a RATTLE constraint, frozen at initialisation, while react changes "
+                      "the bond topology); use topology_mode auto or constant.");
             return false;
         }
     }
@@ -1157,8 +1172,8 @@ bool SimpleMD::Initialise()
         m_compute_pressure = false;
     }
     if (m_compute_pressure) {
-        if (m_rattle) {
-            CurcumaLogger::error(fmt::format("{}: pressure with constraints not implemented (rattle)", pressure_user));
+        if (constraintsActive()) {
+            CurcumaLogger::error(fmt::format("{}: pressure with constraints not implemented (rattle, hold_bonds)", pressure_user));
             return false;
         }
         if (m_config.get<bool>("cleanenergy", false)) {
@@ -1186,6 +1201,11 @@ bool SimpleMD::Initialise()
             CurcumaLogger::info(fmt::format("compute_pressure: atomic virial of the periodic energy; V = {:.3f} A^3, mass {:.3f} amu, density {:.4f} g/cm^3",
                 m_cell_volume_ang3, m_total_mass_amu,
                 CurcumaUnit::Pressure::amu_per_angstrom3_to_gcm3(m_total_mass_amu, m_cell_volume_ang3)));
+    }
+    // Claude Generated (Dec 2026): a barostat scales every position, held atoms included.
+    if (m_barostat_type != BarostatType::None && !m_held_list.empty()) {
+        CurcumaLogger::error("barostat: not available with held atoms (hold_atoms); the cell scaling would move them");
+        return false;
     }
     if (m_barostat_type != BarostatType::None && !setupBarostat())
         return false;
@@ -1217,6 +1237,11 @@ bool SimpleMD::Initialise()
         // restart geometry); the count uses the same rules as a fresh start. Then seed m_rng (see above).
         if (m_rattle && m_bond_constrained.empty() && m_bond_13_constrained.empty())
             CurcumaLogger::warn("Restart with RATTLE: the restart state holds no constraints, RATTLE constrains nothing");
+        // Claude Generated (Dec 2026): held atoms keep zero velocity also when the restart file has another one;
+        // held bonds come from this run's hold_bonds (at the restart geometry's length, unless already listed).
+        for (int i : m_held_list)
+            m_eigen_velocities.row(i).setZero();
+        applyHeldToConstraints();
         countDegreesOfFreedom(-1);
         seedRandomEngine();
     } else {
@@ -1480,6 +1505,7 @@ void SimpleMD::InitConstrainedBonds()
         }
     }
 
+    applyHeldToConstraints(); // Claude Generated (Dec 2026): held atoms / held bonds
     countDegreesOfFreedom(total_bonds);
 }
 
@@ -1487,7 +1513,11 @@ void SimpleMD::countDegreesOfFreedom(int total_bonds)
 {
     // Claude Generated (Nov 2026, F-MD): split off InitConstrainedBonds() unchanged; total_bonds < 0 = unknown
     // (restart: the topology was not scanned), only used in the report.
-    m_dof = 3 * m_natoms;
+    // Claude Generated (Dec 2026): a held atom has no kinetic degrees of freedom (zero velocity for the
+    // whole run), so the count starts from the mobile atoms. RATTLE pairs between two held atoms were
+    // dropped in applyHeldToConstraints(); a pair with one held atom still removes one DOF.
+    const int held = static_cast<int>(m_held_list.size());
+    m_dof = 3 * (m_natoms - held);
     // Step 1: subtract RATTLE constraints (each bond/angle constraint = 1 DOF)
     int n_constraints = static_cast<int>(m_bond_constrained.size() + m_bond_13_constrained.size());
     const int total_dof = m_dof; // 3N before any correction
@@ -1504,7 +1534,15 @@ void SimpleMD::countDegreesOfFreedom(int total_bonds)
     // overdrives kinetic energy and the reported temperature is wrong.
     // Non-linear assumption for 3+ atoms (linear-check is too expensive here).
     int dof_com_removed = 0;
-    if (m_rmrottrans > 0) {
+    if (m_rmrottrans > 0 && held > 0) {
+        // With held atoms the total momentum is not conserved (the held atoms take up force) and neither
+        // is the angular momentum about the COM; what the potential conserves is the angular momentum
+        // about the held point (one held atom) or axis (collinear held atoms). removeComMotion() removes
+        // exactly that rotation, so exactly those modes are subtracted here.
+        dof_com_removed = heldRotationModes();
+        m_dof -= dof_com_removed;
+        if (m_dof < 1) m_dof = 1;
+    } else if (m_rmrottrans > 0) {
         auto dof_for_fragment = [](size_t n) -> int {
             if (n == 1) return 3;  // translation only (no rotational DOF)
             if (n == 2) return 5;  // 3 trans + 2 rot (linear diatomic)
@@ -1529,11 +1567,19 @@ void SimpleMD::countDegreesOfFreedom(int total_bonds)
         m_dof -= 1;
 
     // Report
-    if (m_rattle) {
-        CurcumaLogger::result_fmt("RATTLE: {} constraints | {} of {} 1-2 bonds{} + {} 1-3 angles | DOF {} -> {} ({:+d})",
-            n_constraints, m_bond_constrained.size(), total_bonds < 0 ? std::string("?") : std::to_string(total_bonds),
-            m_rattle == 2 ? " (X-H only)" : "",
-            m_bond_13_constrained.size(), total_dof, dof_after_rattle, dof_after_rattle - total_dof);
+    if (held > 0)
+        CurcumaLogger::result_fmt("Held atoms: {} of {} | DOF -{}", held, m_natoms, 3 * held);
+    if (!m_listed_bonds.empty())
+        CurcumaLogger::result_fmt("Held bond lengths (RATTLE): {}", m_listed_bonds.size());
+    if (constraintsActive()) {
+        if (m_rattle)
+            CurcumaLogger::result_fmt("RATTLE: {} constraints | {} of {} 1-2 bonds{} + {} 1-3 angles | DOF {} -> {} ({:+d})",
+                n_constraints, m_bond_constrained.size(), total_bonds < 0 ? std::string("?") : std::to_string(total_bonds),
+                m_rattle == 2 ? " (X-H only)" : "",
+                m_bond_13_constrained.size(), total_dof, dof_after_rattle, dof_after_rattle - total_dof);
+        else
+            CurcumaLogger::result_fmt("RATTLE: {} held bond length(s) only | DOF {} -> {} ({:+d})",
+                n_constraints, total_dof, dof_after_rattle, dof_after_rattle - total_dof);
         if (CurcumaLogger::get_verbosity() >= 3) {
             if (!m_bond_constrained.empty()) {
                 std::string line = "  1-2:";
@@ -1561,10 +1607,244 @@ void SimpleMD::countDegreesOfFreedom(int total_bonds)
         }
     }
     if (dof_com_removed > 0)
-        CurcumaLogger::result_fmt("COM/rot removal (mode {}): -{} DOF | effective DOF = {}",
+        CurcumaLogger::result_fmt("{} (mode {}): -{} DOF | effective DOF = {}",
+            held > 0 ? "Rotation about the held atoms removed" : "COM/rot removal",
             m_rmrottrans, dof_com_removed, m_dof);
-    else if (!m_rattle)
+    else if (held > 0)
+        CurcumaLogger::result_fmt("{} degrees of freedom (held atoms, no COM removal)", m_dof);
+    else if (!constraintsActive())
         CurcumaLogger::result_fmt("{} degrees of freedom (no constraints)", m_dof);
+}
+
+/* Claude Generated (Dec 2026): held atoms and held bond lengths (docs/HOLD_ATOMS_BONDS.md).
+ *
+ * A held atom is given an infinite mass: its inverse mass is set to zero. Every update of the
+ * integrators is "x += dt v - 1/2 dt^2 g / m" and "v -= 1/2 dt g / m", and RATTLE moves an atom by
+ * "lambda / m"; with 1/m = 0 and v = 0 all of them add exactly 0.0, so the position stays bitwise the
+ * same in every integrator path (Verlet, Rattle, the adaptive sub-steps) without a branch in the hot
+ * loops. The velocity is zeroed once and stays zero (thermostats scale it, Andersen skips the atom),
+ * and the gradient rows are zeroed so no output reports a force on an atom that cannot move.
+ *
+ * A held bond is an ordinary RATTLE 1-2 constraint (Andersen 1983; Ryckaert, Ciccotti, Berendsen 1977)
+ * at the start length, added to the topology list of -rattle 1/2 or alone. It is exact (to
+ * rattle_tol_12 on d^2) because RATTLE moves both atoms along the bond; a pair with one held atom is
+ * corrected by the mobile partner alone (its weight 1/m_i / (1/m_i + 1/m_j) = 1). */
+bool SimpleMD::resolveHeld()
+{
+    m_held.assign(m_natoms, 0);
+    m_held_list.clear();
+    m_listed_bonds.clear();
+
+    std::string error;
+    std::vector<int> held = HoldSelection::resolveAtoms(m_molecule, m_hold_atoms_spec, &error);
+    if (!error.empty()) {
+        CurcumaLogger::error("SimpleMD: " + error);
+        return false;
+    }
+    for (int a : m_held_atoms_api) {
+        if (a < 0 || a >= m_natoms) {
+            CurcumaLogger::error(fmt::format("SimpleMD: held atom index {} outside 0..{}", a, m_natoms - 1));
+            return false;
+        }
+        held.push_back(a);
+    }
+    for (int a : held)
+        m_held[a] = 1;
+    for (int a = 0; a < m_natoms; ++a)
+        if (m_held[a])
+            m_held_list.push_back(a);
+    if (!m_held_list.empty() && static_cast<int>(m_held_list.size()) == m_natoms) {
+        CurcumaLogger::error("SimpleMD: every atom is held (hold_atoms), nothing can move");
+        return false;
+    }
+    if (m_held_list.empty())
+        m_held.clear(); // isHeld() is a single empty() test in the common case
+
+    m_listed_bonds = HoldSelection::parseBonds(m_hold_bonds_spec, m_natoms, &error);
+    if (!error.empty()) {
+        CurcumaLogger::error("SimpleMD: " + error);
+        return false;
+    }
+    for (const auto& p : m_held_bonds_api) {
+        if (p.first < 0 || p.second < 0 || p.first >= m_natoms || p.second >= m_natoms || p.first == p.second) {
+            CurcumaLogger::error(fmt::format("SimpleMD: held bond {}-{} is not a pair of two atoms in 0..{}",
+                p.first, p.second, m_natoms - 1));
+            return false;
+        }
+        const std::pair<int, int> q(std::max(p.first, p.second), std::min(p.first, p.second));
+        if (std::find(m_listed_bonds.begin(), m_listed_bonds.end(), q) == m_listed_bonds.end())
+            m_listed_bonds.push_back(q);
+    }
+
+    for (int a : m_held_list) {
+        m_eigen_inv_masses.data()[3 * a + 0] = 0.0;
+        m_eigen_inv_masses.data()[3 * a + 1] = 0.0;
+        m_eigen_inv_masses.data()[3 * a + 2] = 0.0;
+    }
+
+    // Held bonds need the RATTLE integrator also without -rattle.
+    if (!m_listed_bonds.empty() && m_rattle == 0) {
+        Integrator = [=]() {
+            this->Rattle();
+        };
+    }
+    if (m_verbosity >= 1 && (!m_held_list.empty() || !m_listed_bonds.empty()))
+        CurcumaLogger::raw(fmt::format("Holding {} atom(s) in place and {} bond length(s) fixed", m_held_list.size(),
+            m_listed_bonds.size()));
+    return true;
+}
+
+void SimpleMD::applyHeldToConstraints()
+{
+    if (!m_held_list.empty()) {
+        auto both_held = [this](const std::pair<std::pair<int, int>, double>& c) {
+            return isHeld(c.first.first) && isHeld(c.first.second);
+        };
+        m_bond_constrained.erase(std::remove_if(m_bond_constrained.begin(), m_bond_constrained.end(), both_held),
+            m_bond_constrained.end());
+        m_bond_13_constrained.erase(std::remove_if(m_bond_13_constrained.begin(), m_bond_13_constrained.end(), both_held),
+            m_bond_13_constrained.end());
+    }
+    for (const auto& p : m_listed_bonds) {
+        const int i = p.first, j = p.second;
+        if (isHeld(i) && isHeld(j))
+            continue; // both ends held: the distance cannot change anyway
+        bool listed = false;
+        for (const auto& c : m_bond_constrained)
+            if ((c.first.first == i && c.first.second == j) || (c.first.first == j && c.first.second == i))
+                listed = true;
+        if (listed)
+            continue;
+        const double dx = m_eigen_geometry.data()[3 * i + 0] - m_eigen_geometry.data()[3 * j + 0];
+        const double dy = m_eigen_geometry.data()[3 * i + 1] - m_eigen_geometry.data()[3 * j + 1];
+        const double dz = m_eigen_geometry.data()[3 * i + 2] - m_eigen_geometry.data()[3 * j + 2];
+        m_bond_constrained.emplace_back(std::make_pair(i, j), dx * dx + dy * dy + dz * dz);
+    }
+}
+
+int SimpleMD::heldRotationModes() const
+{
+    if (m_held_list.empty() || m_periodic_energy)
+        return 0;
+    // Held atoms define a point (one atom) or a line (collinear atoms); three non-collinear ones fix
+    // every rotation. Tolerance 1e-6 A on the distance from the line.
+    const Eigen::Vector3d p0 = m_eigen_geometry.row(m_held_list.front()).transpose();
+    Eigen::Vector3d axis = Eigen::Vector3d::Zero();
+    for (int a : m_held_list) {
+        const Eigen::Vector3d d = m_eigen_geometry.row(a).transpose() - p0;
+        if (d.norm() > 1e-6) {
+            axis = d.normalized();
+            break;
+        }
+    }
+    if (axis.squaredNorm() > 0.0) {
+        for (int a : m_held_list) {
+            const Eigen::Vector3d d = m_eigen_geometry.row(a).transpose() - p0;
+            if ((d - d.dot(axis) * axis).norm() > 1e-6)
+                return 0;
+        }
+    }
+    // Rank of the mobile atoms' inertia tensor about the point / about the axis.
+    bool off_axis = false;
+    Eigen::Vector3d line = axis;
+    for (int a = 0; a < m_natoms; ++a) {
+        if (isHeld(a))
+            continue;
+        const Eigen::Vector3d d = m_eigen_geometry.row(a).transpose() - p0;
+        if (line.squaredNorm() == 0.0) {
+            if (d.norm() > 1e-6)
+                line = d.normalized(); // single held atom: first direction found defines a candidate line
+            continue;
+        }
+        if ((d - d.dot(line) * line).norm() > 1e-6) {
+            off_axis = true;
+            break;
+        }
+    }
+    if (axis.squaredNorm() > 0.0) // collinear held atoms: only the rotation about their axis is free
+        return off_axis ? 1 : 0;
+    return off_axis ? 3 : 2;      // one held atom: 3 rotations, 2 if everything is on one line through it
+}
+
+void SimpleMD::RemoveHeldRotation()
+{
+    // Rigid rotation of the mobile atoms about the held point p (one held atom) or the held axis: the
+    // angular momentum L = sum_i m_i (r_i - p) x v_i about p is conserved by the potential (the held
+    // atom's constraint force acts AT p and exerts no torque about it), so it is removed like the COM
+    // angular momentum in vacuum: omega = I^+ L, v_i -= omega x (r_i - p). For an axis u only the
+    // component L.u is conserved: omega = (L.u / I_u) u.
+    const int modes = heldRotationModes();
+    if (modes == 0)
+        return;
+    const Eigen::Vector3d p0 = m_eigen_geometry.row(m_held_list.front()).transpose();
+    Eigen::Vector3d axis = Eigen::Vector3d::Zero();
+    for (int a : m_held_list) {
+        const Eigen::Vector3d d = m_eigen_geometry.row(a).transpose() - p0;
+        if (d.norm() > 1e-6) {
+            axis = d.normalized();
+            break;
+        }
+    }
+    Eigen::Vector3d L = Eigen::Vector3d::Zero();
+    Eigen::Matrix3d inertia = Eigen::Matrix3d::Zero();
+    for (int a = 0; a < m_natoms; ++a) {
+        if (isHeld(a))
+            continue;
+        const double m = m_eigen_masses.data()[3 * a];
+        const Eigen::Vector3d d = m_eigen_geometry.row(a).transpose() - p0;
+        const Eigen::Vector3d v = m_eigen_velocities.row(a).transpose();
+        L += m * d.cross(v);
+        inertia += m * (d.squaredNorm() * Eigen::Matrix3d::Identity() - d * d.transpose());
+    }
+    Eigen::Vector3d omega = Eigen::Vector3d::Zero();
+    if (axis.squaredNorm() > 0.0) {
+        const double Iu = axis.dot(inertia * axis);
+        if (Iu > 1e-12)
+            omega = (L.dot(axis) / Iu) * axis;
+    } else {
+        Eigen::JacobiSVD<Eigen::Matrix3d> svd(inertia, Eigen::ComputeFullU | Eigen::ComputeFullV);
+        const double sv0 = svd.singularValues()(0);
+        const double sv_tol = 1e-12 * std::max(sv0, 1e-300);
+        Eigen::Vector3d inv_sv = Eigen::Vector3d::Zero();
+        for (int k = 0; k < 3; ++k) {
+            const double sv = svd.singularValues()(k);
+            inv_sv(k) = (sv > sv_tol) ? 1.0 / sv : 0.0;
+        }
+        omega = svd.matrixV() * inv_sv.asDiagonal() * svd.matrixU().transpose() * L;
+    }
+    for (int a = 0; a < m_natoms; ++a) {
+        if (isHeld(a))
+            continue;
+        const Eigen::Vector3d d = m_eigen_geometry.row(a).transpose() - p0;
+        const Eigen::Vector3d dv = omega.cross(d);
+        m_eigen_velocities(a, 0) -= dv(0);
+        m_eigen_velocities(a, 1) -= dv(1);
+        m_eigen_velocities(a, 2) -= dv(2);
+    }
+}
+
+void SimpleMD::removeComMotion()
+{
+    if (m_rmrottrans <= 0)
+        return;
+    if (!m_held_list.empty()) {
+        RemoveHeldRotation();
+        return;
+    }
+    if (m_rmrottrans == 1)
+        RemoveRotation();
+    else if (m_rmrottrans == 2)
+        RemoveRotations();
+    else if (m_rmrottrans == 3) {
+        RemoveRotations();
+        RemoveRotation();
+    }
+}
+
+void SimpleMD::zeroHeldGradient()
+{
+    for (int a : m_held_list)
+        m_eigen_gradient.row(a).setZero();
 }
 
 bool SimpleMD::printDue() const
@@ -1602,6 +1882,12 @@ void SimpleMD::InitVelocities(double scaling)
 {
     seedRandomEngine();
     for (size_t i = 0; i < m_natoms; ++i) {
+        // Claude Generated (Dec 2026): a held atom has an infinite mass, its velocity stays zero (a normal
+        // distribution of width 0 is undefined behaviour in <random>, so it is not drawn at all).
+        if (isHeld(static_cast<int>(i))) {
+            m_eigen_velocities.row(i).setZero();
+            continue;
+        }
         // Claude Generated (Jun 2026): sample from m_T_init (initial
         // temperature) rather than m_T0 (thermostat target) so callers can
         // anneal into the target temperature or start cold/warm without
@@ -1615,14 +1901,7 @@ void SimpleMD::InitVelocities(double scaling)
 
     // Match per-step removal logic exactly so initial velocities are
     // consistent with what the integrator loop enforces each step.
-    if (m_rmrottrans == 1)
-        RemoveRotation();
-    else if (m_rmrottrans == 2)
-        RemoveRotations();
-    else if (m_rmrottrans == 3) {
-        RemoveRotations();
-        RemoveRotation();
-    }
+    removeComMotion();
     EKin();
     // Normalize initial velocities to the requested sampling temperature.
     // When T_init == T0 (default): use two tight Berendson steps to remove
@@ -1651,7 +1930,7 @@ void SimpleMD::InitVelocities(double scaling)
     // and rescale to target temperature using reduced DOF.
     // This prevents the initial temperature drop caused by SHAKE
     // removing kinetic energy from constrained DOF.
-    if (m_rattle) {
+    if (constraintsActive()) {
         // Apply RATTLE velocity constraint: project out r_ij · v_ij for each constraint
         double max_mu = 10;
         int iter = 0;
@@ -2540,6 +2819,7 @@ void SimpleMD::prepareRun()
     }
 
     m_Epot = Energy();
+    zeroHeldGradient(); // Claude Generated (Dec 2026)
     if (m_umbrella_q_on) { // Claude Generated 2026: the first half-kick sees the restraint too
         ApplyExtraPotential();
         m_umbrella_q_file.close();
@@ -3065,6 +3345,8 @@ void SimpleMD::ResolveThermalRegions()
         for (int a : m_molecule.FragString2Indicies(reg.atoms_spec)) {
             if (a < 0 || a >= m_natoms || covered[a])  // skip out-of-range + already-claimed atoms
                 continue;
+            if (isHeld(a)) // Claude Generated (Dec 2026): held atoms have no kinetic DOF and no thermostat
+                continue;
             covered[a] = 1;
             reg.atoms.push_back(a);
         }
@@ -3076,7 +3358,7 @@ void SimpleMD::ResolveThermalRegions()
             reg.atoms_spec, reg.atoms.size(), reg.T0, reg.ramp.enabled ? " (ramped)" : "");
     }
     for (int a = 0; a < m_natoms; ++a)
-        if (!covered[a])
+        if (!covered[a] && !isHeld(a))
             m_default_region_atoms.push_back(a);
     m_default_region_dof = 3 * static_cast<int>(m_default_region_atoms.size());
 }
@@ -3236,6 +3518,7 @@ bool SimpleMD::step()
     // integrator returns (below). Callers must re-apply each step.
     if (m_external_forces_pending) {
         m_eigen_gradient += m_external_forces;
+        zeroHeldGradient(); // Claude Generated (Dec 2026): a grab on a held atom does nothing
     }
 
     // Claude Generated 2026 - advance the multi-stage temperature ramp BEFORE the
@@ -3244,16 +3527,8 @@ bool SimpleMD::step()
     UpdateTemperatureRamp();
     phaseLap(m_phase.after);  // CheckStop, external forces, ramp
 
-    if (m_rm_COM_step > 0 && m_step % m_rm_COM_step == 0) {
-        if (m_rmrottrans == 1)
-            RemoveRotation();
-        else if (m_rmrottrans == 2)
-            RemoveRotations();
-        else if (m_rmrottrans == 3) {
-            RemoveRotations();
-            RemoveRotation();
-        }
-    }
+    if (m_rm_COM_step > 0 && m_step % m_rm_COM_step == 0)
+        removeComMotion();
     phaseLap(m_phase.com);
 
     // WP-P1 (May 2026): wall-clock the integrator step for MD diagnostics
@@ -4132,6 +4407,9 @@ void SimpleMD::wrapIntoContainer()
     for (const std::vector<int>& fragment : fragments) {
         if (fragment.empty())
             continue;
+        // Claude Generated (Dec 2026): a fragment with a held atom stays where it is.
+        if (std::any_of(fragment.begin(), fragment.end(), [this](int a) { return isHeld(a); }))
+            continue;
 
         // Centre of mass decides for the whole fragment.
         double mass_sum = 0.0, cx = 0.0, cy = 0.0, cz = 0.0;
@@ -4290,6 +4568,11 @@ void SimpleMD::applyPeriodicBoundaryConditions()
     for (int i = 0; i < m_natoms; ++i)
         masses[i] = Elements::AtomicMass[m_atomtype[i]];
 
+    // Claude Generated (Dec 2026): a fragment with a held atom is never moved (also not by a lattice vector).
+    if (!m_held_list.empty())
+        fragments.erase(std::remove_if(fragments.begin(), fragments.end(), [this](const std::vector<int>& f) {
+            return std::any_of(f.begin(), f.end(), [this](int a) { return isHeld(a); });
+        }), fragments.end());
     const int moved = PBCUtils::wrapFragmentsIntoCell(m_eigen_geometry, masses, fragments, cell, cell_inv);
     m_cell_wraps += moved;
 
@@ -4344,9 +4627,10 @@ double SimpleMD::hottestAtomRatio() const
         if (e > hottest)
             hottest = e;
     }
-    if (!(total > 0.0) || m_natoms <= 1)
+    const int mobile = m_natoms - static_cast<int>(m_held_list.size()); // Claude Generated (Dec 2026)
+    if (!(total > 0.0) || mobile <= 1)
         return 0.0;
-    return hottest / (total / static_cast<double>(m_natoms));
+    return hottest / (total / static_cast<double>(mobile));
 }
 
 /* Claude Generated (Sep 2026): one integration step, optionally with step rejection.
@@ -4564,6 +4848,7 @@ void SimpleMD::Verlet()
     m_gradient_true_valid = true;
     if (m_external_forces_pending)
         m_eigen_gradient += m_external_forces;
+    zeroHeldGradient(); // Claude Generated (Dec 2026): held atoms feel no force (inverse mass 0 as well)
     ekin = 0.0;
 
     for (int i = 0; i < m_natoms; ++i) {
@@ -4896,6 +5181,7 @@ void SimpleMD::Rattle()
     m_gradient_true_valid = true;
     if (m_external_forces_pending)
         m_eigen_gradient += m_external_forces;
+    zeroHeldGradient(); // Claude Generated (Dec 2026): held atoms feel no force (inverse mass 0 as well)
 
     for (int i = 0; i < m_natoms; ++i) {
         m_eigen_velocities.data()[3 * i + 0] -= 0.5 * dt * m_eigen_gradient.data()[3 * i + 0] * m_eigen_inv_masses.data()[3 * i + 0];
@@ -6316,7 +6602,7 @@ void SimpleMD::PrintStatus() const
     }
 
     // RATTLE constraint summary (only when RATTLE is active)
-    if (m_rattle) {
+    if (constraintsActive()) {
         CurcumaLogger::info(fmt::format("RATTLE: iters={}/{} max_err_12={:.2e} max_err_13={:.2e} failures={}",
             m_rattle_iters_step1, m_rattle_iters_step2,
             m_rattle_max_err_12, m_rattle_max_err_13, m_rattle_max_err_count));
@@ -6718,6 +7004,8 @@ void SimpleMD::Andersen()
     double probability = m_andersen * m_dT;
     std::uniform_real_distribution<double> uniform_dist(0.0, 1.0);
     for (size_t i = 0; i < m_natoms; ++i) {
+        if (isHeld(static_cast<int>(i))) // Claude Generated (Dec 2026): no bath contact, width-0 draw is UB
+            continue;
         if (uniform_dist(m_rng) < probability) {
             std::normal_distribution<double> distribution(0.0, std::sqrt(kb_Eh * m_T0 * m_eigen_inv_masses.data()[3 * i]));
             m_eigen_velocities.data()[3 * i + 0] = (m_eigen_velocities.data()[3 * i + 0] + distribution(m_rng)) / 2.0;
