@@ -343,6 +343,60 @@ Limits: charges are not observables; 64 species, 4-7 per element and role, halid
 kcal/mol per e against J in kcal/mol per e^2 (order-of-magnitude reading only); the group of H3 is defined by curcuma q2. Script `test_cases/revgfnff_q2b_evb/f17_ref_charge_explains.py`,
 results `f17_ref_charge_explains.json`, printout `f17_ref_charge_explains.out`. Human review pending.
 
+## F1.8 independent charge schemes (Dec 10, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Data and description only: no model, no parameter, no interpretation beyond reading the numbers.
+Question: F1.7 found that the anion PA error (b2 + CSR) falls with dq = q_CHELPG - q2 at the site atom (r -0.89 C, -0.66 N, -0.61 O, -0.79 P, -0.67 S; n = 7, 6, 7, 6, 5) but not with Hirshfeld or Loewdin;
+suspicion: a CHELPG artefact of buried atoms. Two differently built schemes were added on the same 64 species (r2SCAN-3c minima) and the same density (PBE0/def2-TZVPD, the F1.6 level-1 `gbw`; no new SCF).
+
+- **Schemes** (n = 60 polyatomic ions each; the 4 halide atoms are one-centre cases, every scheme = ion charge by construction):
+  `mk` Merz-Kollman ESP fit (shells 1.4/1.6/1.8/2.0 x vdW, Gaussian MK radii, Fibonacci-sphere points, 1 point/A^2, 312-787 points), `mk6` the same at 6 points/A^2 (1871-4832 points),
+  `resp` RESP-like (mk6 points, hyperbolic restraint on non-H atoms a = 0.001, b = 0.1, one stage, no equivalence constraint, so not Bayly's two-stage RESP), all with total charge as the only constraint.
+  Potentials by `orca_vpot` on own point sets (density container of the C10 job), fits in numpy (Lagrange constraint). `becke` Becke 1988 fuzzy cells (Bragg radii, H 0.35 A, 3 smoothing steps)
+  on a 100 x 24 x 48 product grid per atom, density rebuilt from the `gbw` (`orca_2json`: Gaussian AOs, MO coefficients) in numpy. Charges are not observables.
+- **Controls (all n = 60)**: (1) own CHELPG (ORCA lattice 0.3 A, rmax 3.0, ORCA radii read from its point sets) with `orca_vpot` potentials vs ORCA's CHELPG charges: max |dq| 0.0047 (Me2P-), median 5e-7 (limit 0.01 met);
+  the same fit on ORCA's own points and potentials: max 5e-7 (fit code exact). My point sets equal ORCA's except 197 of ~4 x 10^5 points (141 of them at the rmax boundary, 56 in 25 species elsewhere; I radius only bounded to 2.30-2.34 A, P and S radii read from minimum distances).
+  (2) Becke: electron count vs ORCA max 4.7e-6, MO orthonormality C^T S C (S on the Becke grid) max deviation 1.2e-6, sum of charges = ion charge to 4.7e-6; grid-converged on N3- and NH4+ (150 x 32 x 64 changes nothing).
+  The first run failed this control (40 of 60 above 1e-3, up to 1.5e-2): the sign of the two f(+-3) real harmonics differed from ORCA's; fixed by the orthonormality test itself, all 60 rerun, no result of the failed run used.
+  (3) F1.7 numbers reproduced from this pipeline's inputs: CHELPG r = -0.89, -0.66, -0.61, -0.79, -0.67 (the table below).
+- **Not available / not done**: QTAIM/Bader: `Multiwfn`, `critic2`, `bader` not installed, nothing installed (would need a network source); Becke is a different partition, not QTAIM. No Hirshfeld-I/stockholder run (MBIS exists), no basis-set series, no other density level than PBE0/def2-TZVPD.
+- **Failures**: none; no scheme missing (ECP iodine appears only as I-, a single atom).
+
+Description (PBE0/def2-TZVPD site atom; range min..max (sd); Pearson/Spearman within element and role, n = 4-7, halide anions and F, Cl, Br cations omitted (n <= 2)):
+
+| el | role | n | mk range (sd) | r mk vs CHELPG / Hirshfeld / MBIS / IAO / q2 | becke range (sd) | r becke vs CHELPG / Hirshfeld / MBIS / IAO / q2 |
+|---|---|---|---|---|---|---|
+| C | anion | 7 | -1.52..-0.55 (0.35) | 0.99 / -0.18 / 0.84 / 0.63 / -0.09 | -0.69..-0.36 (0.12) | -0.28 / 0.97 / 0.01 / 0.33 / 0.31 |
+| C | cation | 5 | -0.67..0.53 (0.49) | 1.00 / 0.86 / 0.99 / 0.99 / 0.79 | -0.12..0.30 (0.20) | 0.94 / 0.92 / 0.96 / 0.93 / 0.76 |
+| N | anion | 6 | -1.37..-0.89 (0.19) | 0.99 / 0.58 / 0.72 / 0.76 / 0.35 | -0.75..-0.38 (0.13) | 0.73 / 0.94 / 0.81 / 0.88 / 0.81 |
+| N | cation | 5 | -0.82..-0.08 (0.31) | 0.99 / -0.51 / 0.95 / 0.95 / 0.98 | 0.11..0.17 (0.02) | -0.61 / -0.46 / -0.59 / -0.49 / -0.49 |
+| O | anion | 7 | -1.19..-0.44 (0.24) | 1.00 / 0.74 / 0.97 / 0.85 / 0.87 | -0.87..-0.34 (0.22) | 0.59 / 0.97 / 0.70 / 0.85 / 0.77 |
+| O | cation | 5 | -0.43..-0.20 (0.10) | 1.00 / -0.42 / 0.87 / 0.85 / 0.89 | 0.18..0.24 (0.02) | -0.61 / 0.88 / -0.87 / -0.92 / -0.88 |
+| P | anion | 6 | -1.08..-0.75 (0.12) | 0.99 / 0.79 / 0.79 / 0.74 / 0.23 | -0.97..-0.62 (0.13) | 0.85 / 0.49 / 0.43 / 0.39 / -0.13 |
+| P | cation | 4 | 0.17..0.63 (0.20) | 1.00 / -0.99 / 1.00 / 1.00 / 1.00 | -0.27..0.43 (0.30) | -1.00 / 0.99 / -1.00 / -1.00 / -1.00 |
+| S | anion | 5 | -1.07..-0.63 (0.19) | 1.00 / 0.99 / 0.97 / 0.98 / 0.83 | -1.05..-0.66 (0.17) | 0.94 / 0.89 / 0.85 / 0.86 / 0.59 |
+| S | cation | 4 | 0.28..0.42 (0.07) | 1.00 / 0.67 / -0.10 / -0.34 / 0.93 | -0.12..0.38 (0.20) | 0.71 / 0.98 / -0.72 / -0.87 / 0.56 |
+
+`mk6` and `resp` give the same ranges and correlations to within 0.02 (mk vs mk6 site charge: median 0.002, max 0.075; resp vs mk6: median 0.002, max 0.076); mk vs ORCA CHELPG site charge: median 0.010, max 0.148 (n = 60).
+Becke vs Hirshfeld site charge: median |dq| 0.13, max 0.69; vs MBIS 0.36 / 1.21; vs IAO 0.31 / 1.36; vs CHELPG 0.27 / 1.02.
+
+F1.7 quantity, anions only, r(err b2 + CSR, dq) with dq = q_scheme(site) - q2(site), within element (n = 7, 6, 7, 6, 5):
+
+| el | CHELPG (ORCA) | Hirshfeld | MBIS | IAO | Loewdin | mk | mk6 | resp | becke |
+|---|---|---|---|---|---|---|---|---|---|
+| C | -0.89 | 0.32 | -0.63 | -0.39 | 0.55 | -0.86 | -0.87 | -0.87 | 0.20 |
+| N | -0.66 | -0.84 | 0.21 | 0.20 | -0.84 | -0.71 | -0.72 | -0.71 | -0.64 |
+| O | -0.61 | 0.21 | -0.69 | 0.21 | 0.37 | -0.68 | -0.68 | -0.68 | 0.31 |
+| P | -0.79 | -0.54 | -0.50 | 0.04 | 0.38 | -0.81 | -0.80 | -0.80 | -0.80 |
+| S | -0.67 | -0.72 | -0.55 | -0.24 | 0.20 | -0.73 | -0.73 | -0.73 | -0.79 |
+
+Reading of the numbers only: the three ESP-fit variants (mk, mk6, resp), built on own point sets with different geometry (shells instead of a lattice), give C-anion site charges down to -1.52 (CHELPG: down to -1.55, F1.6) and the same signs and magnitudes of r with the error in all five elements (-0.68..-0.87), i.e. the F1.7 signal is not specific to the CHELPG lattice but shared by the potential-fitted charges.
+The non-fitted Becke charges have small C-anion charges (-0.69..-0.36, r with Hirshfeld 0.97) and r with the error +0.20 (C), +0.31 (O), but -0.64 (N), -0.80 (P), -0.79 (S); Hirshfeld, MBIS, IAO and Loewdin keep the mixed signs of F1.7.
+Counts: 5 elements x 9 schemes, n = 5-7 each, so every coefficient carries a sampling range of about +-0.3; no test for significance was run here (the F1.7 criterion was not applied to the new schemes).
+Limits: one density level (PBE0/def2-TZVPD), one conformer, gas phase; ESP charges of buried atoms are poorly determined by construction (CH3- carbon -1.52 in mk, CHELPG -1.55, Becke -0.69); the two ESP point-set generators
+differ from the originals in details (MK Fibonacci spiral instead of Gaussian's point placement; CHELPG boundary points); no human review. Files: `_q0_orca/f18_lib.py`, `_q0_orca/f18_run.py` (per species `f18/<job>/charges_f18.json`),
+`test_cases/revgfnff_q2b_evb/f18_collect.py` -> `f18_ref_charges2.json` (structure of `f16_ref_charges.json`, schemes `chelpg_own`, `mk`, `mk6`, `resp`, `becke`), printout `_q0_orca/f18_describe.out`.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
