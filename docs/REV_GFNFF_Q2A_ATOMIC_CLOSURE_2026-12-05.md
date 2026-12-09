@@ -299,6 +299,50 @@ Loewdin, Mulliken and CHELPG tables for the same grouping and the wB97X-V level:
 curcuma q2 0.07..0.09 (sd 0.01); the sign of the correlation between q2 and the reference differs between schemes for several groups (N and O cations: Hirshfeld negative, MBIS and IAO positive), and the Hirshfeld range of N and O cations (0.02..0.07, -0.03..0.07) is
 narrow while q2 spans -0.71..-0.20 and -0.64..-0.36.
 
+## F1.7 do reference charges explain the PA error? (Dec 10, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Diagnostic only: no model is built, no parameter enters the code (design rule: per atom and per element pair).
+Data: the 64 species (F1.4 errors b2 and b2 + CSR, F1.6 charges, F1.5 CN/hybridisation/pair); no curcuma or ORCA run. Hypotheses fixed by the operator before the run, one
+slope per role, element constants per role: H1 x = q_ref of the site; H2 x = q_ref - q2 (model charge error at the site); H3 x = group sum of q_ref (site + atoms with |q2| > 0.2).
+Reference sets: 6 schemes x 2 levels (PBE0, wB97X-V) = 12. **72 counted tests** = 12 sets x 3 forms x 2 variants; one test fits anions and cations separately and is scored on the
+pooled LOO-MAD (n = 60 predictable; the four halide anions are singletons). Controls outside the 72: H4 (q1, q2), H3 with the group charge error, r2SCAN-3c Hirshfeld (all 'no').
+Criterion (fixed): 'explained' = LOO-MAD <= 0.70 M0 AND permutation p < 0.05/72 = 6.9e-4 (2000 permutations of x within role and element) AND same slope sign in both roles AND
+0.1 <= |b|/J_bar <= 10 (J_bar = species-weighted atomic IE - EA, 251 / 254 kcal/mol for anions / cations); 'partly' = LOO-MAD <= 0.85 M0 AND p < 0.05/72.
+M0 (element constant) reproduces F1.5: b2 26.6 (anion 28.5, cation 24.6), b2 + CSR 27.8 (33.7, 21.5), n = 60 (31 + 29).
+
+| rank | form | reference | variant | LOO-MAD (n) | / M0 | p (2000; 20000 post hoc) | b anion, kcal/mol/e (R^2 within, n) | b cation (R^2 within, n) | b/J_bar an, cat | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | H2 | CHELPG PBE0 | b2 + CSR | 23.0 (60) | 0.83 | 0.0005; 0.0003 | -129 (0.55, 31) | -21 (0.02, 29) | -0.51, -0.08 | partly |
+| 2 | H2 | CHELPG wB97X-V | b2 + CSR | 23.2 (60) | 0.84 | 0.0010; 0.0004 | -122 (0.53, 31) | -20 (0.02, 29) | -0.49, -0.08 | no (p) |
+| 3 | H1 | Loewdin PBE0 | b2 | 23.6 (60) | 0.89 | 0.0005; 0.0009 | +59 (0.13, 31) | -97 (0.36, 29) | +0.23, -0.38 | no |
+| 4 | H1 | Loewdin wB97X-V | b2 | 23.6 (60) | 0.89 | 0.0005; 0.0008 | +59 (0.13, 31) | -96 (0.36, 29) | +0.24, -0.38 | no |
+| 5-6 | H1 | Hirshfeld (both) | b2 | 24.3 (60) | 0.91 | 0.020-0.029 | +105..+107 (0.18) | -119..-120 (0.27) | +0.42, -0.47 | no |
+| 7-8 | H2 | CHELPG (both) | b2 | 24.6-24.8 (60) | 0.93 | 0.020-0.031 | -101..-108 (0.46-0.49) | +1..+2 (0.00) | -0.4, +0.01 | no |
+| 9-10 | H3 | Hirshfeld (both) | b2 | 24.9 (60) | 0.94 | 0.010-0.012 | +44..+45 (0.06) | -37 (0.21-0.22) | +0.17, -0.15 | no |
+
+**Verdict: not explained; one test 'partly' under the fixed rule, and that pass is fragile.** 0 of 72 'explained', 1 'partly' (H2 CHELPG PBE0, b2 + CSR, LOO-MAD 23.0 vs 27.8).
+Its wB97X-V twin has the same LOO ratio (0.84) and fails only on p = 2/2001 vs the limit (the Bonferroni line lies between 1/2001 and 2/2001; a declared post-hoc run with 20000
+permutations gives 0.0003 and 0.0004 for the two, both below 6.9e-4, the verdict rule stays on the 2000-permutation p). Median LOO-MAD / M0 over the 72: 1.03 (H1), 1.03 (H2), 1.01 (H3).
+p < 0.05 in 18 of 72 (3.6 expected by chance), p < 0.05/72 in 3; the tests are strongly correlated (the two DFT levels differ by <= 0.02 in LOO ratio), so the effective number is about 36 or less.
+What the 'partly' signal is: **anions only** (anion LOO 22.8 vs M0 33.7 = 0.68, n = 31; cation 23.2 vs 21.5, worse, n = 29). Within every anion element the error falls with
+dq = q_CHELPG - q2 (b2 + CSR: r = -0.89 C, -0.66 N, -0.61 O, -0.79 P, -0.67 S; n = 7, 6, 7, 6, 5); dropping any one anion leaves R^2 within 0.46-0.62 (slope -121..-147).
+Physically it would mean: where the potential-fitted charge sits more on the site atom than the Phase-2 charge does (dq < 0 for 30 of 31 anions), curcuma makes the anion too stable
+relative to its acid, by about 0.5 J_bar per e of charge error, the size of a hardness-times-charge-error energy. Against it: (a) a single scheme carries it, CHELPG, the scheme
+least determined for buried atoms (C anions dq -0.43..-1.39 set the x range); (b) H2 anion slopes across schemes: 10/12 negative but r from -0.70/-0.74 (CHELPG) to -0.01/-0.15
+(Hirshfeld) and +0.10/+0.15 (Loewdin); (c) b2 without CSR: 0.93, p 0.02; (d) no transfer to a new element (leave-one-element-out, role constant + slope: element-mean MAD 29.9 vs
+29.4 role constant only for anions, 27.3 vs 26.8 for cations; F, Cl, Br, I enter here with n = 1-2).
+(i) Scheme stability (within-element r, 12 sets each): cations have one sign in every scheme for H1 and H3 (12/12 negative, r -0.19..-0.60, n = 29), i.e. a scheme-independent
+direction 'more positive site charge, more negative error'; it does not survive LOO in the pooled test (best Loewdin H1 b2: cation LOO 18.7 vs 24.6 = 0.76 read per role post hoc,
+pooled 0.89 because the anion slope has the opposite sign). Anions under H1 and H3 split 6/12 (Hirshfeld, Loewdin positive; CHELPG, MBIS, Mulliken negative): a scheme artefact.
+(iii) Descriptors the model has, pooled LOO-MAD (n), alone -> + b x of the best test (x selected as best of 72, so the gain is optimistic): element 26.6 -> 24.6 (b2), 27.8 -> 23.0
+(CSR), n = 60; element + CN 24.3 -> 22.6, 24.5 -> 20.4 (n = 60); element x hybridisation 25.4 -> 22.7, 25.3 -> 22.5 (n = 57); element + pair 29.0 -> 31.0, 29.6 -> 27.9 (n = 54).
+CN already removes part of the variance; the CHELPG charge error adds 2-4 kcal/mol to it.
+Counter-questions: would a schema-independent electron distribution show up? Then H2 would have one sign and similar r in all schemes; it does not (Hirshfeld r ~ 0). Would more
+species pass the criterion? The anion signal holds under drop-one, but the cation side is flat (R^2 within 0.02); a role-independent lever is not seen at n = 60.
+Limits: charges are not observables; 64 species, 4-7 per element and role, halides 1-2; one conformer, gas phase, DLPNO error and missing ZPE in the target; slopes read as
+kcal/mol per e against J in kcal/mol per e^2 (order-of-magnitude reading only); the group of H3 is defined by curcuma q2. Script `test_cases/revgfnff_q2b_evb/f17_ref_charge_explains.py`,
+results `f17_ref_charge_explains.json`, printout `f17_ref_charge_explains.out`. Human review pending.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;

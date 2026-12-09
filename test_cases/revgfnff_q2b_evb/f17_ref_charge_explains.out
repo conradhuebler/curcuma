@@ -1,0 +1,89 @@
+M0 LOO-MAD: {'b2_anion': 28.5, 'b2_cation': 24.6, 'b2': 26.6, 'b2_csr_anion': 33.7, 'b2_csr_cation': 21.5, 'b2_csr': 27.8}
+refine H1|loewdin@PBE0|b2: p(2000) 0.0005 -> p(20000) 0.00085
+refine H1|loewdin@wB97X-V|b2: p(2000) 0.0005 -> p(20000) 0.00080
+refine H2|chelpg@PBE0|b2_csr: p(2000) 0.0005 -> p(20000) 0.00030
+refine H2|chelpg@wB97X-V|b2_csr: p(2000) 0.0010 -> p(20000) 0.00040
+refine H3|hirshfeld@wB97X-V|b2: p(2000) 0.0095 -> p(20000) 0.01015
+
+72 counted tests; p < 0.05: 18 (chance expectation 3.6); p < 0.05/72: 3; verdicts {'explained': 0, 'partly': 1, 'no': 71}
+| rank | form | ref | var | LOO-MAD (n) | /M0 | p (refine) | b anion (R2w, n) | b cation (R2w, n) | b/J an, cat | verdict |
+| 1 | H2 | chelpg@PBE0 | b2_csr | 23.0 (60) | 0.83 | 0.0005 (0.00030) | -129 (0.55, 35) | -21 (0.02, 29) | -0.51, -0.08 | partly |
+| 2 | H2 | chelpg@wB97X-V | b2_csr | 23.2 (60) | 0.84 | 0.0010 (0.00040) | -122 (0.53, 35) | -20 (0.02, 29) | -0.49, -0.08 | no |
+| 3 | H1 | loewdin@PBE0 | b2 | 23.6 (60) | 0.89 | 0.0005 (0.00085) | +59 (0.13, 35) | -97 (0.36, 29) | +0.23, -0.38 | no |
+| 4 | H1 | loewdin@wB97X-V | b2 | 23.6 (60) | 0.89 | 0.0005 (0.00080) | +59 (0.13, 35) | -96 (0.36, 29) | +0.24, -0.38 | no |
+| 5 | H1 | hirshfeld@wB97X-V | b2 | 24.3 (60) | 0.91 | 0.0285 (nan) | +107 (0.18, 35) | -119 (0.26, 29) | +0.43, -0.47 | no |
+| 6 | H1 | hirshfeld@PBE0 | b2 | 24.3 (60) | 0.91 | 0.0200 (nan) | +105 (0.18, 35) | -120 (0.27, 29) | +0.42, -0.47 | no |
+| 7 | H2 | chelpg@PBE0 | b2 | 24.6 (60) | 0.93 | 0.0200 (nan) | -108 (0.49, 35) | +2 (0.00, 29) | -0.43, +0.01 | no |
+| 8 | H2 | chelpg@wB97X-V | b2 | 24.8 (60) | 0.93 | 0.0305 (nan) | -101 (0.46, 35) | +1 (0.00, 29) | -0.40, +0.01 | no |
+| 9 | H3 | hirshfeld@wB97X-V | b2 | 24.9 (60) | 0.94 | 0.0095 (0.01015) | +44 (0.06, 35) | -37 (0.22, 29) | +0.17, -0.15 | no |
+| 10 | H3 | hirshfeld@PBE0 | b2 | 24.9 (60) | 0.94 | 0.0120 (nan) | +45 (0.06, 35) | -37 (0.21, 29) | +0.18, -0.14 | no |
+
+Controls (not in the 72):
+  H3dq|chelpg@PBE0|b2: LOO-MAD 22.3 (60) /M0 0.84 p 0.0010 b -59/+24 R2w 0.46/0.04
+  H3dq|chelpg@wB97X-V|b2: LOO-MAD 22.4 (60) /M0 0.84 p 0.0010 b -58/+23 R2w 0.46/0.03
+  H3dq|chelpg@PBE0|b2_csr: LOO-MAD 24.9 (60) /M0 0.90 p 0.0055 b -68/-14 R2w 0.48/0.01
+  H3dq|chelpg@wB97X-V|b2_csr: LOO-MAD 24.9 (60) /M0 0.90 p 0.0035 b -67/-14 R2w 0.48/0.01
+  H3dq|mbis@wB97X-V|b2: LOO-MAD 24.0 (60) /M0 0.90 p 0.0055 b -56/+21 R2w 0.30/0.03
+  H3dq|mbis@PBE0|b2: LOO-MAD 24.0 (60) /M0 0.90 p 0.0045 b -57/+22 R2w 0.30/0.03
+  H1|hirshfeld@r2SCAN-3c|b2: LOO-MAD 24.3 (60) /M0 0.92 p 0.0240 b +92/-123 R2w 0.16/0.27
+  H3dq|iao@wB97X-V|b2: LOO-MAD 24.7 (60) /M0 0.93 p 0.0125 b -58/+35 R2w 0.14/0.13
+  H3dq|iao@PBE0|b2: LOO-MAD 24.7 (60) /M0 0.93 p 0.0090 b -54/+35 R2w 0.13/0.13
+  H3|hirshfeld@r2SCAN-3c|b2: LOO-MAD 24.9 (60) /M0 0.94 p 0.0075 b +45/-37 R2w 0.06/0.22
+  H3dq|mulliken@wB97X-V|b2: LOO-MAD 25.1 (60) /M0 0.94 p 0.0350 b -50/+47 R2w 0.24/0.10
+  H3dq|mulliken@PBE0|b2: LOO-MAD 25.3 (60) /M0 0.95 p 0.0380 b -50/+42 R2w 0.26/0.08
+  H3dq|hirshfeld@wB97X-V|b2_csr: LOO-MAD 26.7 (60) /M0 0.96 p 0.0130 b -161/+43 R2w 0.16/0.09
+  H3dq|hirshfeld@PBE0|b2_csr: LOO-MAD 26.8 (60) /M0 0.97 p 0.0135 b -145/+45 R2w 0.13/0.10
+  H3dq|hirshfeld@r2SCAN-3c|b2_csr: LOO-MAD 27.0 (60) /M0 0.97 p 0.0185 b -136/+44 R2w 0.13/0.09
+  H3dq|mbis@wB97X-V|b2_csr: LOO-MAD 27.0 (60) /M0 0.97 p 0.0395 b -61/-8 R2w 0.28/0.00
+  H3dq|mbis@PBE0|b2_csr: LOO-MAD 27.1 (60) /M0 0.97 p 0.0370 b -62/-8 R2w 0.28/0.01
+  H3|hirshfeld@r2SCAN-3c|b2_csr: LOO-MAD 27.1 (60) /M0 0.97 p 0.0390 b +97/-22 R2w 0.23/0.09
+  H3dq|loewdin@PBE0|b2: LOO-MAD 26.1 (60) /M0 0.98 p 0.0550 b +17/+35 R2w 0.03/0.14
+  H3dq|loewdin@wB97X-V|b2: LOO-MAD 26.1 (60) /M0 0.98 p 0.0650 b +17/+35 R2w 0.02/0.14
+  H4|q1|b2: LOO-MAD 26.4 (60) /M0 0.99 p 0.1114 b +117/-48 R2w 0.24/0.09
+  H3dq|hirshfeld@wB97X-V|b2: LOO-MAD 26.5 (60) /M0 1.00 p 0.1379 b -101/+35 R2w 0.08/0.05
+  H3dq|hirshfeld@PBE0|b2: LOO-MAD 26.6 (60) /M0 1.00 p 0.1429 b -90/+37 R2w 0.06/0.06
+  H3dq|hirshfeld@r2SCAN-3c|b2: LOO-MAD 26.6 (60) /M0 1.00 p 0.1529 b -83/+36 R2w 0.06/0.05
+  H4|q2|b2: LOO-MAD 26.7 (60) /M0 1.00 p 0.2184 b +113/-37 R2w 0.20/0.08
+  H3dq|iao@wB97X-V|b2_csr: LOO-MAD 28.0 (60) /M0 1.01 p 0.1264 b -57/+2 R2w 0.11/0.00
+  H3dq|mulliken@PBE0|b2_csr: LOO-MAD 28.2 (60) /M0 1.01 p 0.2044 b -52/+16 R2w 0.22/0.01
+  H3dq|iao@PBE0|b2_csr: LOO-MAD 28.2 (60) /M0 1.02 p 0.1394 b -52/+2 R2w 0.09/0.00
+  H4|q1|b2_csr: LOO-MAD 28.2 (60) /M0 1.02 p 0.2544 b +143/-37 R2w 0.27/0.06
+  H3dq|mulliken@wB97X-V|b2_csr: LOO-MAD 28.4 (60) /M0 1.02 p 0.2409 b -53/+19 R2w 0.21/0.02
+  H4|q2|b2_csr: LOO-MAD 28.5 (60) /M0 1.02 p 0.3898 b +146/-27 R2w 0.26/0.05
+  H1|hirshfeld@r2SCAN-3c|b2_csr: LOO-MAD 28.6 (60) /M0 1.03 p 0.3858 b +107/-76 R2w 0.17/0.12
+  H3dq|loewdin@PBE0|b2_csr: LOO-MAD 28.7 (60) /M0 1.03 p 0.5047 b +30/+20 R2w 0.06/0.05
+  H3dq|loewdin@wB97X-V|b2_csr: LOO-MAD 28.8 (60) /M0 1.04 p 0.5177 b +29/+20 R2w 0.06/0.05
+  H2|hirshfeld@r2SCAN-3c|b2_csr: LOO-MAD 29.0 (60) /M0 1.04 p 0.6617 b -35/+5 R2w 0.01/0.00
+  H2|hirshfeld@r2SCAN-3c|b2: LOO-MAD 27.8 (60) /M0 1.05 p 0.6822 b -1/-2 R2w 0.00/0.00
+b2 anion: LOO-MAD / M0 over 36 tests: min 0.80 median 1.01
+b2 cation: LOO-MAD / M0 over 36 tests: min 0.76 median 1.06
+b2_csr anion: LOO-MAD / M0 over 36 tests: min 0.68 median 1.02
+b2_csr cation: LOO-MAD / M0 over 36 tests: min 0.91 median 1.02
+
+(i) within-element r (in-sample) of error vs x, per scheme (PBE0 | wB97X-V):
+  H1 b2 anion: hirs +0.42|+0.42 chel -0.41|-0.40 mbis -0.14|-0.15 loew +0.36|+0.36 mull -0.11|-0.05 iao +0.12|+0.11  positive 6/12
+  H1 b2 cation: hirs -0.52|-0.51 chel -0.19|-0.19 mbis -0.19|-0.19 loew -0.60|-0.60 mull -0.29|-0.28 iao -0.23|-0.24  positive 0/12
+  H1 b2_csr anion: hirs +0.43|+0.42 chel -0.41|-0.41 mbis -0.08|-0.10 loew +0.43|+0.43 mull -0.08|-0.03 iao +0.17|+0.16  positive 6/12
+  H1 b2_csr cation: hirs -0.34|-0.32 chel -0.25|-0.24 mbis -0.31|-0.31 loew -0.50|-0.49 mull -0.44|-0.43 iao -0.37|-0.37  positive 0/12
+  H2 b2 anion: hirs -0.01|-0.04 chel -0.70|-0.68 mbis -0.43|-0.44 loew +0.10|+0.09 mull -0.42|-0.35 iao -0.16|-0.18  positive 2/12
+  H2 b2 cation: hirs -0.02|-0.02 chel +0.01|+0.01 mbis -0.02|-0.02 loew -0.16|-0.16 mull -0.05|-0.04 iao -0.07|-0.07  positive 2/12
+  H2 b2_csr anion: hirs -0.10|-0.15 chel -0.74|-0.73 mbis -0.41|-0.43 loew +0.15|+0.14 mull -0.43|-0.37 iao -0.13|-0.17  positive 2/12
+  H2 b2_csr cation: hirs +0.03|+0.03 chel -0.15|-0.15 mbis -0.28|-0.27 loew -0.15|-0.15 mull -0.31|-0.30 iao -0.33|-0.32  positive 2/12
+  H3 b2 anion: hirs +0.25|+0.24 chel -0.57|-0.57 mbis -0.32|-0.33 loew +0.32|+0.32 mull -0.33|-0.31 iao -0.03|-0.04  positive 4/12
+  H3 b2 cation: hirs -0.46|-0.47 chel -0.34|-0.35 mbis -0.33|-0.34 loew -0.26|-0.26 mull -0.30|-0.29 iao -0.20|-0.20  positive 0/12
+  H3 b2_csr anion: hirs +0.48|+0.47 chel -0.42|-0.43 mbis -0.13|-0.15 loew +0.53|+0.53 mull -0.11|-0.08 iao +0.22|+0.21  positive 6/12
+  H3 b2_csr cation: hirs -0.30|-0.30 chel -0.39|-0.39 mbis -0.36|-0.36 loew -0.25|-0.25 mull -0.27|-0.27 iao -0.29|-0.30  positive 0/12
+
+(ii) LOEO for H2|chelpg@PBE0|b2_csr: per element MAD (slope model / role constant only), n
+  anion: Br 12/11 (1), C 41/41 (7), Cl 35/33 (1), F 36/34 (1), I 10/9 (1), N 51/51 (6), O 23/23 (7), P 49/49 (6), S 12/12 (5) | element mean 29.9/29.4
+  cation: Br 54/53 (2), C 38/38 (5), Cl 27/27 (2), F 42/41 (2), N 9/9 (5), O 31/31 (5), P 9/6 (4), S 10/10 (4) | element mean 27.3/26.8
+
+(iii) LOO-MAD pooled (n): descriptor alone -> + b x[H2|chelpg@PBE0]  (both variants)
+  b2 elem: 26.6 (60) -> 24.6 (60)
+  b2 elem+CN: 24.3 (60) -> 22.6 (60)
+  b2 elem x hyb: 25.4 (57) -> 22.7 (57)
+  b2 elem+pair: 29.0 (54) -> 31.0 (54)
+  b2_csr elem: 27.8 (60) -> 23.0 (60)
+  b2_csr elem+CN: 24.5 (60) -> 20.4 (60)
+  b2_csr elem x hyb: 25.3 (57) -> 22.5 (57)
+  b2_csr elem+pair: 29.6 (54) -> 27.9 (54)
