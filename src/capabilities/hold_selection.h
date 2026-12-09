@@ -92,7 +92,7 @@ inline bool isEmptySpec(const std::string& spec)
 /** Resolve a hold_atoms spec to sorted, unique 0-based indices. On a malformed spec @p error is set and the
  *  result is empty. The molecule is taken by value: FragString2Indicies reads the fragment cache, which
  *  GetFragments() fills. */
-inline std::vector<int> resolveAtoms(Molecule molecule, const std::string& spec, std::string* error)
+inline std::vector<int> resolveAtoms(curcuma::Molecule molecule, const std::string& spec, std::string* error)
 {
     std::vector<int> out;
     if (error)
