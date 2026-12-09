@@ -126,6 +126,7 @@ curcuma -sp water.xyz -method gfn2          # accurate native GFN2-xTB
 curcuma -opt water.xyz -method gfn2         # geometry optimisation
 curcuma -hessian water.xyz -method gfn2     # frequencies
 curcuma -md water.xyz -method gfnff         # molecular dynamics
+curcuma -md mol.xyz -hold_atoms 1:4 -hold_bonds 8-11   # with held atoms and a held bond length (docs/HOLD_ATOMS_BONDS.md)
 curcuma -rmsd a.xyz b.xyz                   # RMSD (reorders atoms if needed)
 curcuma -confsearch mol.xyz -md_method gfnff -opt_method gfn2
 ```

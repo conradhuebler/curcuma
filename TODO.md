@@ -342,6 +342,7 @@ Stand.
 
 ## 4. Betreiber-Prüfung offen (🤖/⚙️, nur Sie vergeben ✅)
 
+- Gehaltene Atome und Bindungslängen (`-hold_atoms`, `-hold_bonds`, Dez 2026): nur Butan geprüft; nicht geprüft: Zelle/PBC, Restart, PLUMED/RMSD-MTD mit gehaltenen Atomen; ANCOpt hält Federn > 10 Eh/A^2 nicht (docs/HOLD_ATOMS_BONDS.md).
 - PLUMED-Vorzeichen und kB*T (`96c29c50`); CSVR chi2(Nf-1) (`521fa5e8`, Ethan 6 x 25 ps: 314.1 -> 297.0 K, Verhältnis 0.9455 gegen 18/19); NEB-MD-Pipeline, nur Ethan reproduziert (4 Läufe, AIChangelog 2026-10-30); `.md.csv`-Ausgabe und PLUMED-Routing.
 - CODATA-2018-Einheiten (`191cebe3`; Rest 0,0036 kcal/mol gegen pprcht auf polymer_2x nicht verfolgt), Known Issue #35.
 - `eeq_refactor_eps_bohr` Voreinstellung 0 (Faktor-Cache aus) und `nonbonded_skin_bohr` 2,0; Ladungsplatzierung `ensemble` (#31);

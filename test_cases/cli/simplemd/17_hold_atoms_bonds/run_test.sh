@@ -42,15 +42,16 @@ main() {
     mkdir -p run_md run_opt run_bad
     cp input.xyz run_md/; cp input.xyz run_opt/; cp input.xyz run_bad/
 
-    (cd run_md && $CURCUMA -md input.xyz -method gfnff -md.max_time 200 -md.time_step 0.5 -md.dump_frequency 20 \
+    (cd run_md && $CURCUMA -md input.xyz -method gfnff -md.max_time 200 -md.time_step 0.5 -md.dump_frequency 20 -md.write_xyz true \
         -hold_atoms 1,5 -md.hold_bonds 8-11 -threads 1 -no_bmt > md.log 2>&1; echo $? > rc.txt)
     assert_equals "0" "$(cat run_md/rc.txt)" "-md with held atoms and a held bond exits cleanly"
     local res
-    res=$(check_frames run_md/input.trj.xyz)
+    # -no_bmt writes the trajectory into input.snapshots/ (SimpleMD legacy path)
+    res=$(check_frames "$(find run_md -name input.trj.xyz | head -1)")
     echo "frames/held/bond: $res"
     assert_equals "same" "$(echo "$res" | awk '{print $2}')" "atoms 1 and 5 identical in every frame"
     assert_equals "ok" "$(echo "$res" | awk '{print $3}')" "d(8,11) constant within 1e-4 A"
-    assert_string_in_file "run_md/md.log" "Held atoms: 2 of 14" "DOF report names the held atoms"
+    assert_string_in_file "Held atoms: 2 of 14" "run_md/md.log" "DOF report names the held atoms"
 
     (cd run_opt && $CURCUMA -opt input.xyz -method gfnff -hold_atoms 1,5 -threads 1 -no_bmt > opt.log 2>&1; echo $? > rc.txt)
     assert_equals "0" "$(cat run_opt/rc.txt)" "-opt with held atoms exits cleanly"
