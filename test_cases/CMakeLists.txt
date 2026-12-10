@@ -912,6 +912,7 @@ set_tests_properties(pbc_xtb_gpu_parity PROPERTIES TIMEOUT 900 LABELS "pbc;xtb;s
 # Claude Generated (Nov 23, 2026, GPU_PERIODIC_GAPS A4/A7): fault injection into every periodic CUDA device stage of
 # gfn1/gfn2 (CURCUMA_PBC_GPU_FAIL): the host fallback is counted (gpu_fallback, -gpu_strict exit 3) and gives the host
 # variant's energy/gradient/virial; exit 77 = SKIP without plugin or device
+if(NOT WIN32)  # fork/waitpid (sys/wait.h): POSIX only
 add_executable(test_pbc_xtb_gpu_fallback unit/test_pbc_xtb_gpu_fallback.cpp)
 target_link_libraries(test_pbc_xtb_gpu_fallback curcuma_core test_molecule_registry)
 if(USE_PCH)
@@ -920,6 +921,7 @@ endif()
 add_test(NAME pbc_xtb_gpu_fallback COMMAND test_pbc_xtb_gpu_fallback WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_xtb_gpu_fallback PROPERTIES TIMEOUT 900 LABELS "pbc;xtb;sqm;gpu" RESOURCE_LOCK "gpu"
     SKIP_RETURN_CODE 77 ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR}")
+endif()
 
 # Claude Generated (Nov 23, 2026, GPU_PERIODIC_GAPS A6/A9): combinations with a cell. pbc_xtb_cell_refusals (any build):
 # spin polarisation, solvation, CPCM-X refused on CPU and -gpu cuda; -gpu rocm/vulkan + cell = error or counted CPU
@@ -1158,6 +1160,7 @@ set_tests_properties(molecule_fragments_celllist PROPERTIES TIMEOUT 300 LABELS "
 
 # Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A3b): a periodic cell sends a GPU GFN-FF method to the CPU
 # (MethodFactory::periodicCellNeedsCpu); runs without a GPU, with a stand-in for the plugin wrapper.
+if(NOT WIN32)  # fork/waitpid (sys/wait.h): POSIX only
 add_executable(test_pbc_gpu_guard unit/test_pbc_gpu_guard.cpp)
 target_link_libraries(test_pbc_gpu_guard curcuma_core test_molecule_registry)
 if(USE_PCH)
@@ -1165,6 +1168,7 @@ if(USE_PCH)
 endif()
 add_test(NAME pbc_gpu_guard COMMAND test_pbc_gpu_guard WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_gpu_guard PROPERTIES TIMEOUT 120 LABELS "pbc;gfnff;gpu" RESOURCE_LOCK "gpu")
+endif()
 
 # GPU plugin ABI version check (S0, gpu_plugin_abi.h) - Claude Generated (Nov 2026). Runs without a GPU: stand-in
 # plugins (no GPU code) without the version symbol, with a wrong and with the right version, and with a wrong Eigen
