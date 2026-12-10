@@ -5,9 +5,9 @@
 \begin{tikzpicture}
 \begin{groupplot}[group style={group size=1 by 2, vertical sep=1.3cm},
   paper, height=4.8cm, xmin=-0.3, xmax=3.3, xtick={0,1,2,3},
-  ylabel={$\Delta$PA vs.\ parent / kcal\,mol$^{-1}$},
+  ylabel={$\Delta$PA vs.\ parent / kJ\,mol$^{-1}$},
   legend columns=2, legend style={at={(0.02,0.98)}, anchor=north west}]
-\nextgroupplot[title={(a) anions (parent NH$_2^-$, OH$^-$, PH$_2^-$, SH$^-$)}, ymin=-25, ymax=135]
+\nextgroupplot[title={(a) anions (parent NH$_2^-$, OH$^-$, PH$_2^-$, SH$^-$)}, ymin=-100, ymax=560]
   \addplot[color=cA, mark=*, thick] table[x=nme, y=dmodel] {data/fig2_anion_N.dat}; \addlegendentry{N}
   \addplot[color=cB, mark=square*, thick] table[x=nme, y=dmodel] {data/fig2_anion_O.dat}; \addlegendentry{O}
   \addplot[color=cC, mark=triangle*, thick] table[x=nme, y=dmodel] {data/fig2_anion_P.dat}; \addlegendentry{P}
@@ -16,7 +16,7 @@
   \addplot[color=cB, mark=square, dashed, semithick, forget plot] table[x=nme, y=ddlpno] {data/fig2_anion_O.dat};
   \addplot[color=cC, mark=triangle, dashed, semithick, forget plot] table[x=nme, y=ddlpno] {data/fig2_anion_P.dat};
   \addplot[color=cD, mark=diamond, dashed, semithick, forget plot] table[x=nme, y=ddlpno] {data/fig2_anion_S.dat};
-\nextgroupplot[title={(b) cations (parent NH$_4^+$, H$_3$O$^+$, PH$_4^+$, H$_3$S$^+$)}, ymin=-5, ymax=85, xlabel={number of methyl groups on the site atom}]
+\nextgroupplot[title={(b) cations (parent NH$_4^+$, H$_3$O$^+$, PH$_4^+$, H$_3$S$^+$)}, ymin=-20, ymax=350, xlabel={number of methyl groups on the site atom}]
   \addplot[color=cA, mark=*, thick] table[x=nme, y=dmodel] {data/fig2_cation_N.dat};
   \addplot[color=cB, mark=square*, thick] table[x=nme, y=dmodel] {data/fig2_cation_O.dat};
   \addplot[color=cC, mark=triangle*, thick] table[x=nme, y=dmodel] {data/fig2_cation_P.dat};

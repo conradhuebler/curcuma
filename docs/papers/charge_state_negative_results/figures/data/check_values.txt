@@ -1,76 +1,84 @@
-fig1 anion: n = 35, role mean err_b2 = 954.7 (subtracted)
-fig1 anion C: n = 7, span = 149.1
-fig1 anion N: n = 6, span = 114.7
-fig1 anion O: n = 7, span = 45.4
-fig1 anion P: n = 6, span = 92.9
-fig1 anion S: n = 5, span = 22.6
-fig1 anion F: n = 1, span = 0.0
-fig1 anion Cl: n = 1, span = 0.0
-fig1 anion Br: n = 1, span = 0.0
-fig1 anion I: n = 1, span = 0.0
-fig1 cation: n = 29, role mean err_b2 = -998.9 (subtracted)
-fig1 cation C: n = 5, span = 94.6
-fig1 cation N: n = 5, span = 42.0
-fig1 cation O: n = 5, span = 75.7
-fig1 cation P: n = 4, span = 28.6
-fig1 cation S: n = 4, span = 45.6
-fig1 cation F: n = 2, span = 26.3
-fig1 cation Cl: n = 2, span = 27.9
-fig1 cation Br: n = 2, span = 19.6
-fig2 anion NH2-: dPA model +0.0, DLPNO +0.0 (rel. NH2-)
-fig2 anion CH3NH-: dPA model +76.4, DLPNO -0.2 (rel. NH2-)
-fig2 anion (CH3)2N-: dPA model +121.4, DLPNO +6.6 (rel. NH2-)
-fig2 anion OH-: dPA model +0.0, DLPNO +0.0 (rel. OH-)
-fig2 anion CH3O-: dPA model +48.4, DLPNO +5.8 (rel. OH-)
-fig2 anion PH2-: dPA model +0.0, DLPNO +0.0 (rel. PH2-)
-fig2 anion CH3PH-: dPA model +23.1, DLPNO -6.8 (rel. PH2-)
-fig2 anion (CH3)2P-: dPA model +26.3, DLPNO -11.7 (rel. PH2-)
-fig2 anion SH-: dPA model +0.0, DLPNO +0.0 (rel. SH-)
-fig2 anion CH3S-: dPA model +8.3, DLPNO -6.7 (rel. SH-)
-fig2 cation NH4+: dPA model +0.0, DLPNO +0.0 (rel. NH4+)
-fig2 cation CH3NH3+: dPA model +33.2, DLPNO +11.5 (rel. NH4+)
-fig2 cation (CH3)2NH2+: dPA model +53.5, DLPNO +19.3 (rel. NH4+)
-fig2 cation (CH3)3NH+: dPA model +66.2, DLPNO +24.2 (rel. NH4+)
-fig2 cation H3O+: dPA model +0.0, DLPNO +0.0 (rel. H3O+)
-fig2 cation CH3OH2+: dPA model +47.7, DLPNO +15.8 (rel. H3O+)
-fig2 cation (CH3)2OH+: dPA model +72.9, DLPNO +25.3 (rel. H3O+)
-fig2 cation PH4+: dPA model +0.0, DLPNO +0.0 (rel. PH4+)
-fig2 cation CH3PH3+: dPA model +34.4, DLPNO +16.6 (rel. PH4+)
-fig2 cation (CH3)2PH2+: dPA model +55.3, DLPNO +29.7 (rel. PH4+)
-fig2 cation (CH3)3PH+: dPA model +68.6, DLPNO +40.0 (rel. PH4+)
-fig2 cation H3S+: dPA model +0.0, DLPNO +0.0 (rel. H3S+)
-fig2 cation CH3SH2+: dPA model +45.7, DLPNO +16.2 (rel. H3S+)
-fig2 cation (CH3)2SH+: dPA model +74.7, DLPNO +29.1 (rel. H3S+)
-fig4a b2 M0: LOO-MAD anion 28.5 (n = 31), cation 24.6 (n = 29)
-fig4a b2 M5: LOO-MAD anion 90.4 (n = 31), cation 71.0 (n = 29)
-fig4a b2 M5h: LOO-MAD anion 115.1 (n = 31), cation 140.9 (n = 25)
-fig4a b2 M6: LOO-MAD anion 90.3 (n = 29), cation 595.4 (n = 19)
-fig4a b2 M7: LOO-MAD anion 103.5 (n = 29), cation 808.7 (n = 19)
+fig1 anion: n = 35, role mean err_b2 = 954.71 kcal = 3994.49 kJ (paper 3990) (subtracted)
+fig1 anion C: n = 7, span = 149.06 kcal = 623.66 kJ (paper 624)
+fig1 anion N: n = 6, span = 114.75 kcal = 480.10 kJ (paper 480)
+fig1 anion O: n = 7, span = 45.42 kcal = 190.06 kJ (paper 190)
+fig1 anion P: n = 6, span = 92.88 kcal = 388.61 kJ (paper 389)
+fig1 anion S: n = 5, span = 22.58 kcal = 94.48 kJ (paper 94.5)
+fig1 anion F: n = 1, span = 0.00 kcal = 0.00 kJ (paper 0.00)
+fig1 anion Cl: n = 1, span = 0.00 kcal = 0.00 kJ (paper 0.00)
+fig1 anion Br: n = 1, span = 0.00 kcal = 0.00 kJ (paper 0.00)
+fig1 anion I: n = 1, span = 0.00 kcal = 0.00 kJ (paper 0.00)
+fig1 cation: n = 29, role mean err_b2 = -998.91 kcal = -4179.45 kJ (paper -4180) (subtracted)
+fig1 cation C: n = 5, span = 94.62 kcal = 395.91 kJ (paper 396)
+fig1 cation N: n = 5, span = 42.01 kcal = 175.77 kJ (paper 176)
+fig1 cation O: n = 5, span = 75.71 kcal = 316.78 kJ (paper 317)
+fig1 cation P: n = 4, span = 28.64 kcal = 119.83 kJ (paper 120)
+fig1 cation S: n = 4, span = 45.59 kcal = 190.73 kJ (paper 191)
+fig1 cation F: n = 2, span = 26.27 kcal = 109.93 kJ (paper 110)
+fig1 cation Cl: n = 2, span = 27.91 kcal = 116.79 kJ (paper 117)
+fig1 cation Br: n = 2, span = 19.55 kcal = 81.81 kJ (paper 81.8)
+fig2 anion NH2-: dPA model 0.00 kcal = 0.00 kJ (paper 0.00), DLPNO 0.00 kcal = 0.00 kJ (paper 0.00) (rel. NH2-)
+fig2 anion CH3NH-: dPA model 76.38 kcal = 319.55 kJ (paper 320), DLPNO -0.18 kcal = -0.76 kJ (paper -0.76) (rel. NH2-)
+fig2 anion (CH3)2N-: dPA model 121.39 kcal = 507.88 kJ (paper 508), DLPNO 6.64 kcal = 27.79 kJ (paper 27.8) (rel. NH2-)
+fig2 anion OH-: dPA model 0.00 kcal = 0.00 kJ (paper 0.00), DLPNO 0.00 kcal = 0.00 kJ (paper 0.00) (rel. OH-)
+fig2 anion CH3O-: dPA model 48.41 kcal = 202.53 kJ (paper 203), DLPNO 5.81 kcal = 24.33 kJ (paper 24.3) (rel. OH-)
+fig2 anion PH2-: dPA model 0.00 kcal = 0.00 kJ (paper 0.00), DLPNO 0.00 kcal = 0.00 kJ (paper 0.00) (rel. PH2-)
+fig2 anion CH3PH-: dPA model 23.06 kcal = 96.47 kJ (paper 96.5), DLPNO -6.77 kcal = -28.34 kJ (paper -28.3) (rel. PH2-)
+fig2 anion (CH3)2P-: dPA model 26.31 kcal = 110.08 kJ (paper 110), DLPNO -11.71 kcal = -49.00 kJ (paper -49) (rel. PH2-)
+fig2 anion SH-: dPA model 0.00 kcal = 0.00 kJ (paper 0.00), DLPNO 0.00 kcal = 0.00 kJ (paper 0.00) (rel. SH-)
+fig2 anion CH3S-: dPA model 8.34 kcal = 34.89 kJ (paper 34.9), DLPNO -6.67 kcal = -27.91 kJ (paper -27.9) (rel. SH-)
+fig2 cation NH4+: dPA model 0.00 kcal = 0.00 kJ (paper 0.00), DLPNO 0.00 kcal = 0.00 kJ (paper 0.00) (rel. NH4+)
+fig2 cation CH3NH3+: dPA model 33.21 kcal = 138.94 kJ (paper 139), DLPNO 11.53 kcal = 48.25 kJ (paper 48.3) (rel. NH4+)
+fig2 cation (CH3)2NH2+: dPA model 53.50 kcal = 223.86 kJ (paper 224), DLPNO 19.28 kcal = 80.65 kJ (paper 80.7) (rel. NH4+)
+fig2 cation (CH3)3NH+: dPA model 66.20 kcal = 276.99 kJ (paper 277), DLPNO 24.19 kcal = 101.22 kJ (paper 101) (rel. NH4+)
+fig2 cation H3O+: dPA model 0.00 kcal = 0.00 kJ (paper 0.00), DLPNO 0.00 kcal = 0.00 kJ (paper 0.00) (rel. H3O+)
+fig2 cation CH3OH2+: dPA model 47.66 kcal = 199.42 kJ (paper 199), DLPNO 15.79 kcal = 66.08 kJ (paper 66.1) (rel. H3O+)
+fig2 cation (CH3)2OH+: dPA model 72.87 kcal = 304.89 kJ (paper 305), DLPNO 25.28 kcal = 105.76 kJ (paper 106) (rel. H3O+)
+fig2 cation PH4+: dPA model 0.00 kcal = 0.00 kJ (paper 0.00), DLPNO 0.00 kcal = 0.00 kJ (paper 0.00) (rel. PH4+)
+fig2 cation CH3PH3+: dPA model 34.44 kcal = 144.09 kJ (paper 144), DLPNO 16.58 kcal = 69.36 kJ (paper 69.4) (rel. PH4+)
+fig2 cation (CH3)2PH2+: dPA model 55.35 kcal = 231.58 kJ (paper 232), DLPNO 29.73 kcal = 124.40 kJ (paper 124) (rel. PH4+)
+fig2 cation (CH3)3PH+: dPA model 68.62 kcal = 287.11 kJ (paper 287), DLPNO 39.98 kcal = 167.28 kJ (paper 167) (rel. PH4+)
+fig2 cation H3S+: dPA model 0.00 kcal = 0.00 kJ (paper 0.00), DLPNO 0.00 kcal = 0.00 kJ (paper 0.00) (rel. H3S+)
+fig2 cation CH3SH2+: dPA model 45.70 kcal = 191.19 kJ (paper 191), DLPNO 16.24 kcal = 67.93 kJ (paper 67.9) (rel. H3S+)
+fig2 cation (CH3)2SH+: dPA model 74.72 kcal = 312.64 kJ (paper 313), DLPNO 29.14 kcal = 121.91 kJ (paper 122) (rel. H3S+)
+fig4a b2 M0: LOO-MAD anion 28.46 kcal = 119.08 kJ (paper 119) (n = 31), cation 24.58 kcal = 102.86 kJ (paper 103) (n = 29)
+fig4a b2 M5: LOO-MAD anion 90.40 kcal = 378.24 kJ (paper 378) (n = 31), cation 71.05 kcal = 297.27 kJ (paper 297) (n = 29)
+fig4a b2 M5h: LOO-MAD anion 115.13 kcal = 481.69 kJ (paper 482) (n = 31), cation 140.86 kcal = 589.38 kJ (paper 589) (n = 25)
+fig4a b2 M6: LOO-MAD anion 90.29 kcal = 377.75 kJ (paper 378) (n = 29), cation 595.40 kcal = 2491.15 kJ (paper 2490) (n = 19)
+fig4a b2 M7: LOO-MAD anion 103.50 kcal = 433.03 kJ (paper 433) (n = 29), cation 808.70 kcal = 3383.61 kJ (paper 3380) (n = 19)
 f19 keys: meta, tests, cation, no_carbanion, verdict, meff, mk_group, loeo, largest, dq_mk_abs_median_all
 fig4b f19 mk6 b2: {"loo_mad": 22.95012699180214, "m0": 28.461474922815388, "n_loo": 31, "n": 35, "p": 0.0009995002498750624, "slope": -110.46519337366021, "r2_within": 0.49660601314860964, "sd_bdq": 21.293451405583824,
 fig4b f19 becke b2: {"loo_mad": 28.988040916827323, "m0": 28.461474922815388, "n_loo": 31, "n": 35, "p": 0.29735132433783107, "slope": -28.860775852345007, "r2_within": 0.013854287744841765, "sd_bdq": 3.5565766728520076,
-fig4b M0: LOO-MAD 28.46
-fig4b mk6: LOO-MAD 22.95
-fig4b becke: LOO-MAD 28.99
-fig4b A1: LOO-MAD 21.04
-fig4b A2: LOO-MAD 31.14
-fig4b A3: LOO-MAD 30.67
-fig4b A4: LOO-MAD 25.46
-fig4b A1 Mn (n_heavy only) 25.68
-fig3 C: n 7, span err 149, Bond 69, Coulomb 99, E_hard 102, max other 6.0
-fig3 N: n 6, span err 115, Bond 64, Coulomb 104, E_hard 50, max other 6.5
-fig3 O: n 7, span err 45, Bond 45, Coulomb 101, E_hard 84, max other 6.3
-fig3 P: n 6, span err 93, Bond 71, Coulomb 75, E_hard 56, max other 4.0
-fig3 S: n 5, span err 23, Bond 26, Coulomb 66, E_hard 74, max other 4.6
+fig4b M0: LOO-MAD 28.46 kcal = 119.08 kJ (paper 119)
+fig4b mk6: LOO-MAD 22.95 kcal = 96.02 kJ (paper 96)
+fig4b becke: LOO-MAD 28.99 kcal = 121.29 kJ (paper 121)
+fig4b A1: LOO-MAD 21.04 kcal = 88.03 kJ (paper 88)
+fig4b A2: LOO-MAD 31.14 kcal = 130.28 kJ (paper 130)
+fig4b A3: LOO-MAD 30.67 kcal = 128.31 kJ (paper 128)
+fig4b A4: LOO-MAD 25.46 kcal = 106.51 kJ (paper 107)
+fig4b A1 Mn (n_heavy only) 25.68 kcal = 107.47 kJ (paper 107)
+fig3 C: n 7, span err 149.06 kcal = 623.66 kJ (paper 624), Bond 68.93 kcal = 288.40 kJ (paper 288), Coulomb 98.54 kcal = 412.30 kJ (paper 412), E_hard 102.33 kcal = 428.16 kJ (paper 428), max other 6.01 kcal = 25.16 kJ (paper 25.2)
+fig3 N: n 6, span err 114.75 kcal = 480.10 kJ (paper 480), Bond 63.89 kcal = 267.30 kJ (paper 267), Coulomb 104.19 kcal = 435.91 kJ (paper 436), E_hard 50.36 kcal = 210.70 kJ (paper 211), max other 6.52 kcal = 27.28 kJ (paper 27.3)
+fig3 O: n 7, span err 45.42 kcal = 190.06 kJ (paper 190), Bond 45.48 kcal = 190.30 kJ (paper 190), Coulomb 101.45 kcal = 424.48 kJ (paper 424), E_hard 83.53 kcal = 349.50 kJ (paper 349), max other 6.35 kcal = 26.56 kJ (paper 26.6)
+fig3 P: n 6, span err 92.88 kcal = 388.61 kJ (paper 389), Bond 71.26 kcal = 298.15 kJ (paper 298), Coulomb 75.11 kcal = 314.27 kJ (paper 314), E_hard 55.50 kcal = 232.22 kJ (paper 232), max other 4.03 kcal = 16.86 kJ (paper 16.9)
+fig3 S: n 5, span err 22.58 kcal = 94.48 kJ (paper 94.5), Bond 25.83 kcal = 108.07 kJ (paper 108), Coulomb 65.64 kcal = 274.63 kJ (paper 275), E_hard 74.35 kcal = 311.06 kJ (paper 311), max other 4.64 kcal = 19.40 kJ (paper 19.4)
 fig5 NH4+ (site N): q2 -0.71; hirshfeld +0.07, chelpg -0.82, mbis -0.88, iao -0.70, loewdin +0.33, mulliken -0.50, mk -0.82, becke +0.16
 fig5 CH3O- (site O): q2 -0.67; hirshfeld -0.65, chelpg -1.04, mbis -0.93, iao -0.92, loewdin -0.45, mulliken -0.84, mk -1.06, becke -0.57
 fig5 CN- (site C): q2 -0.13; hirshfeld -0.49, chelpg -0.56, mbis -0.51, iao -0.48, loewdin -0.66, mulliken -0.58, mk -0.55, becke -0.59
 fig5 PH2- (site P): q2 -0.57; hirshfeld -0.75, chelpg -1.00, mbis -0.99, iao -0.85, loewdin -0.08, mulliken -0.79, mk -1.00, becke -0.77
-fig6a b2|eeq|0.0: M0 28.5, sd 1.80, N series 121, O 48
-fig6a b2|sqe|0.05: M0 29.1, sd 1.82, N series 118, O 45
-fig6a b2|sqe|0.1: M0 29.6, sd 1.85, N series 115, O 42
-fig6a b2|sqe|0.2: M0 30.5, sd 1.91, N series 110, O 37
-fig6a b2|sqe|0.4: M0 32.5, sd 2.02, N series 103, O 29
-fig6a b2|sqe|0.8: M0 35.3, sd 2.18, N series 96, O 20
+fig6a b2|eeq|0.0: M0 28.46 kcal = 119.08 kJ (paper 119), sd 1.80, N series 121.39 kcal = 507.88 kJ (paper 508), O 48.41 kcal = 202.53 kJ (paper 203)
+fig6a b2|sqe|0.05: M0 29.06 kcal = 121.57 kJ (paper 122), sd 1.82, N series 117.89 kcal = 493.26 kJ (paper 493), O 44.90 kcal = 187.84 kJ (paper 188)
+fig6a b2|sqe|0.1: M0 29.55 kcal = 123.64 kJ (paper 124), sd 1.85, N series 114.91 kcal = 480.80 kJ (paper 481), O 41.82 kcal = 174.98 kJ (paper 175)
+fig6a b2|sqe|0.2: M0 30.50 kcal = 127.59 kJ (paper 128), sd 1.91, N series 110.10 kcal = 460.67 kJ (paper 461), O 36.69 kcal = 153.50 kJ (paper 154)
+fig6a b2|sqe|0.4: M0 32.47 kcal = 135.85 kJ (paper 136), sd 2.02, N series 103.41 kcal = 432.65 kJ (paper 433), O 29.20 kcal = 122.19 kJ (paper 122)
+fig6a b2|sqe|0.8: M0 35.34 kcal = 147.85 kJ (paper 148), sd 2.18, N series 95.76 kcal = 400.68 kJ (paper 401), O 20.19 kcal = 84.49 kJ (paper 84.5)
 fig6b non-blind single parameters plotted: 32; max ratio 0.142
-fig6c PA RMS along singular directions: 37.0, 13.9, 8.6, 7.0, 6.6, 4.2
+fig6c PA RMS along singular directions (kJ/mol): 154.8, 58.1, 35.9, 29.1, 27.6, 17.4
+fig6c chi_eeq:1: PA 26.83 kcal = 112.27 kJ (paper 112), sentinel 36.58 kcal = 153.04 kJ (paper 153), ratio 0.037
+fig6c chi_eeq:8: PA 6.16 kcal = 25.79 kJ (paper 25.8), sentinel 79.48 kcal = 332.56 kJ (paper 333), ratio 0.004
+fig6c cnf_eeq:15: PA 0.11 kcal = 0.44 kJ (paper 0.44), sentinel 0.04 kcal = 0.16 kJ (paper 0.16), ratio 0.142
+const FigMzeroAnion = 119.08 kJ/mol (paper 119)
+const FigMzeroLimit = 101.22 kJ/mol (paper 101)
+const FigNSeriesLimit = 167.36 kJ/mol (paper 167)
+const FigDlpnoN = 27.79 kJ/mol (paper 27.8)
+const FigDlpnoO = 24.33 kJ/mol (paper 24.3)

@@ -6,31 +6,31 @@
 \begin{tikzpicture}
 \begin{groupplot}[group style={group size=1 by 3, vertical sep=1.55cm}, paper, height=4.2cm]
 \nextgroupplot[title={(a) anion LOO-MAD of the element constant, $n=31$}, xmin=-0.04, xmax=0.84,
-  xlabel={bond hardness $\kappa$ / $E_\mathrm{h}$}, ylabel={M0 / kcal\,mol$^{-1}$}, ymin=20, ymax=40]
+  xlabel={bond hardness $\kappa$ / $E_\mathrm{h}$}, ylabel={M0 / kJ\,mol$^{-1}$}, ymin=84, ymax=168]
   \addplot[color=cA, mark=*, thick] table[x=kappa, y=M0] {data/fig6_kappa.dat};
-  \draw[ink, dashed] (axis cs:-0.04,24.19) -- (axis cs:0.84,24.19);
-  \node[font=\scriptsize, color=ink2, anchor=south west] at (axis cs:0.0,24.3) {success limit $0.85\times28.5$};
+  \draw[ink, dashed] (axis cs:-0.04,\FigMzeroLimit) -- (axis cs:0.84,\FigMzeroLimit);
+  \node[font=\scriptsize, color=ink2, anchor=south west] at (axis cs:0.0,\FigMzeroLimit) {success limit $0.85\times\FigMzeroAnionTxt$};
 \nextgroupplot[title={(b) model PA shift of the methyl series}, xmin=-0.04, xmax=0.84,
-  xlabel={bond hardness $\kappa$ / $E_\mathrm{h}$}, ylabel={$\Delta$PA / kcal\,mol$^{-1}$}, ymin=0, ymax=175,
+  xlabel={bond hardness $\kappa$ / $E_\mathrm{h}$}, ylabel={$\Delta$PA / kJ\,mol$^{-1}$}, ymin=0, ymax=730,
   legend style={at={(0.98,0.98)}, anchor=north east}]
   \addplot[color=cA, mark=*, thick] table[x=kappa, y=dN] {data/fig6_kappa.dat}; \addlegendentry{{NH$_2^-\to$(CH$_3$)$_2$N$^-$}}
   \addplot[color=cB, mark=square*, thick] table[x=kappa, y=dO] {data/fig6_kappa.dat}; \addlegendentry{{OH$^-\to$CH$_3$O$^-$}}
-  \draw[ink, dashed] (axis cs:-0.04,40) -- (axis cs:0.84,40);
-  \node[font=\scriptsize, color=ink2, anchor=south west] at (axis cs:0.0,40.5) {limit 40 (N series)};
-  \addplot[only marks, mark=o, color=cA, mark size=2pt, forget plot] coordinates {(0,6.64)};
-  \addplot[only marks, mark=square, color=cB, mark size=2pt, forget plot] coordinates {(0,5.81)};
+  \draw[ink, dashed] (axis cs:-0.04,\FigNSeriesLimit) -- (axis cs:0.84,\FigNSeriesLimit);
+  \node[font=\scriptsize, color=ink2, anchor=south west] at (axis cs:0.0,\FigNSeriesLimit) {limit \FigNSeriesLimitTxt{} (N series)};
+  \addplot[only marks, mark=o, color=cA, mark size=2pt, forget plot] coordinates {(0,\FigDlpnoN)};
+  \addplot[only marks, mark=square, color=cB, mark size=2pt, forget plot] coordinates {(0,\FigDlpnoO)};
 \nextgroupplot[title={(c) single EEQ parameters, +10\,\% (32 parameters, 8 elements)},
-  xmode=log, ymode=log, xmin=0.01, xmax=200, ymin=0.01, ymax=100,
-  xlabel={RMS change of benchmark sets / kcal\,mol$^{-1}$}, ylabel={centred PA change / kcal\,mol$^{-1}$},
+  xmode=log, ymode=log, xmin=0.1, xmax=1000, ymin=0.1, ymax=1000,
+  xlabel={RMS change of benchmark sets / kJ\,mol$^{-1}$}, ylabel={centred PA change / kJ\,mol$^{-1}$},
   legend columns=2, legend style={at={(0.02,0.98)}, anchor=north west}]
   \addplot[only marks, color=cA, mark=*, mark size=1.7pt] table[x=sent, y=pa] {data/fig6_single_chi.dat}; \addlegendentry{$\chi$}
   \addplot[only marks, color=cB, mark=square*, mark size=1.6pt] table[x=sent, y=pa] {data/fig6_single_gam.dat}; \addlegendentry{$\gamma$}
   \addplot[only marks, color=cC, mark=triangle*, mark size=1.9pt] table[x=sent, y=pa] {data/fig6_single_alpha.dat}; \addlegendentry{$\alpha$}
   \addplot[only marks, color=cD, mark=diamond*, mark size=1.9pt] table[x=sent, y=pa] {data/fig6_single_cnf.dat}; \addlegendentry{cnf}
-  \addplot[ink, dashed, domain=0.01:200, samples=2, forget plot] {60*x};
-  \addplot[ink2, dotted, domain=0.01:200, samples=2, forget plot] {x};
-  \node[font=\scriptsize, color=ink2, rotate=30, anchor=south] at (axis cs:0.06,3.6) {gate: ratio $\geq 3$};
-  \node[font=\scriptsize, color=ink2, rotate=30, anchor=north west] at (axis cs:0.3,0.3) {equal change};
+  \addplot[ink, dashed, domain=0.1:1000, samples=2, forget plot] {60*x};
+  \addplot[ink2, dotted, domain=0.1:1000, samples=2, forget plot] {x};
+  \node[font=\scriptsize, color=ink2, rotate=52, anchor=north, xshift=2pt] at (axis cs:2,120) {gate: ratio $\geq 3$};
+  \node[font=\scriptsize, color=ink2, rotate=52, anchor=north, xshift=2pt] at (axis cs:150,150) {equal change};
 \end{groupplot}
 \end{tikzpicture}
 \end{document}

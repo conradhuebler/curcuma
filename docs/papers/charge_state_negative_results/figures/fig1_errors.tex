@@ -4,9 +4,9 @@
 \begin{document}
 \begin{tikzpicture}
 \begin{groupplot}[group style={group size=1 by 2, vertical sep=1.0cm},
-  paper, height=4.6cm, xmin=-0.6, xmax=8.6, ymin=-160, ymax=140,
+  paper, height=4.6cm, xmin=-0.6, xmax=8.6, ymin=-650, ymax=600,
   xtick={0,...,8}, xticklabels={C,N,O,P,S,F,Cl,Br,I},
-  ylabel={centred error / kcal\,mol$^{-1}$}]
+  ylabel={centred error / kJ\,mol$^{-1}$}]
 \nextgroupplot[title={(a) anions A$^-$, $n=35$}]
   \addplot[only marks, mark=*, mark size=1.6pt, color=cA, fill opacity=0.8] table[x=xj, y=err] {data/fig1_anion.dat};
   \addplot[only marks, mark=-, mark size=5pt, line width=1.2pt, color=ink] table[x=x, y=mean] {data/fig1_anion_mean.dat};
