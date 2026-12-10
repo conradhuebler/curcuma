@@ -187,6 +187,9 @@ set_tests_properties(cli_gfnff_25_react_undo_energy_consistent PROPERTIES TIMEOU
 # Claude Generated (Dec 10, 2026, F1.12 correction): param_json chi/gam/cnf overrides reach the Phase-2 energy
 add_cli_test(gfnff 26_param_override_eeq_energy)
 set_tests_properties(cli_gfnff_26_param_override_eeq_energy PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
+# Claude Generated (Dec 14, 2026, F1.20): rev_anion_hyb_protonated, off bitwise, neutral/site-less anion bitwise, rule fires, FD gate
+add_cli_test(gfnff 27_rev_anion_hyb_protonated)
+set_tests_properties(cli_gfnff_27_rev_anion_hyb_protonated PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

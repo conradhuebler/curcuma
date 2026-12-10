@@ -6000,6 +6000,9 @@ std::string GFNFF::computeTopologyFingerprint() const
     // diagnostic metal-bond switches (default on = unchanged key); appended only when off
     if (!m_parameters.value("eta_bond_promotion", true)) data += "|noeta=1";
     if (!m_parameters.value("tmtm_mchar_attenuation", true)) data += "|nomchar=1";
+    // Claude Generated (Dec 14, 2026, F1.20): anionic-site hybridisation changes the cached hybridisation
+    // and everything built on it; appended only when on and the system is an anion (the rule's own gate)
+    if (m_charge < 0 && m_parameters.value("rev_anion_hyb_protonated", false)) data += "|anionhyb=1";
     // Use std::hash for a fast, non-cryptographic fingerprint
     size_t hash = std::hash<std::string>{}(data);
     return std::to_string(hash);
@@ -12002,6 +12005,68 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
                 itag[i] = 0;
                 itag[kk] = 0;
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Anionic-site hybridisation as the protonated valence state
+    // (Claude Generated, Dec 14, 2026, RWP-Q F1.20; opt-in rev_anion_hyb_protonated,
+    // docs/REV_GFNFF_Q2A_ATOMIC_CLOSURE_2026-12-05.md section F1.20)
+    // ------------------------------------------------------------------
+    // The neighbour-count rules above re-perceive a deprotonated site one step lower
+    // (NH2-/R2N- and PH2- with 2 neighbours -> sp2, OH-/RO-/RS- with 1 -> sp2, SH- and OH-
+    // even sp by the "CO" rule, CH3- with 3 -> sp2), so its bonds get the bstrength of an
+    // imine/carbonyl/carbene centre (F1.19). An anionic lone-pair site is given hyb = 3, the
+    // hybridisation of its protonated valence state (nb + 1 neighbours: NH3, H2O, H2S, PH3, CH4).
+    // Site = purely topological formal negative charge, never the EEQ charge:
+    //   - the system carries a net negative charge (m_charge < 0), so every neutral and every
+    //     cationic system is untouched bit for bit;
+    //   - Z in {C, N, O, P, S} with nb = V_Z - 1 >= 1 (V = 4, 3, 2, 3, 2), nb from nbdum, no
+    //     neighbour removed by the HC or metal filter (nbf = nb_hc = nb_nometal = nbdum);
+    //   - every neighbour is valence-saturated, so the missing valence cannot be a multiple
+    //     bond: H, F, Cl, Br, I with 1 neighbour, C/Si with 4, O/S with 2, N/P with 3 and no
+    //     terminal O/S partner (excludes nitro and P=S/P=O-type centres).
+    // Carboxylate, phenolate, enolate, acceptor carbanions and sulfonate/phosphate oxygens fail
+    // the saturation test and keep the reference rule (delocalised charge, conjugated site).
+    // Known gap: a neutral radical fragment (e.g. OH, CH3) inside a negatively charged system
+    // passes the test as well.
+    if (m_charge < 0 && m_parameters.value("rev_anion_hyb_protonated", false)) {
+        auto std_valence = [](int z) -> int {
+            switch (z) {
+            case 1: case 9: case 17: case 35: case 53: return 1;
+            case 6: case 14: return 4;
+            case 7: case 15: return 3;
+            case 8: case 16: return 2;
+            default: return -1;
+            }
+        };
+        auto saturated = [&](int j) -> bool {
+            const int zj = m_atoms[j];
+            const int vj = std_valence(zj);
+            if (vj < 0 || static_cast<int>(nbdum[j].size()) != vj) return false;
+            if (nbf[j].size() != nbdum[j].size() || nbhc[j].size() != nbdum[j].size()) return false;
+            if (zj == 7 || zj == 15) {
+                for (int k : nbdum[j])
+                    if ((m_atoms[k] == 8 || m_atoms[k] == 16) && nbdum[k].size() == 1) return false;
+            }
+            return true;
+        };
+        for (int i = 0; i < m_atomcount; ++i) {
+            const int zi = m_atoms[i];
+            if (zi != 6 && zi != 7 && zi != 8 && zi != 15 && zi != 16) continue;
+            const int nbi = static_cast<int>(nbdum[i].size());
+            if (nbi < 1 || nbi != std_valence(zi) - 1) continue;
+            if (static_cast<int>(nbf[i].size()) != nbi || static_cast<int>(nbhc[i].size()) != nbi
+                || static_cast<int>(nbm[i].size()) != nbi)
+                continue;
+            bool all_saturated = true;
+            for (int j : nbdum[i])
+                if (!saturated(j)) { all_saturated = false; break; }
+            if (!all_saturated) continue;
+            if (CurcumaLogger::get_verbosity() >= 3)
+                CurcumaLogger::info(fmt::format("rev_anion_hyb_protonated: atom {} (Z={}, {} neighbours) hyb {} -> 3",
+                    i, zi, nbi, hyb[i]));
+            hyb[i] = 3;
         }
     }
 

@@ -1,0 +1,18 @@
+SAME sp hydronium-water2.xyz b2: ref 41af87bdaeab new 41af87bdaeab new+false 41af87bdaeab
+SAME sp hydronium-water2.xyz b2_react: ref 37d430ecc2d3 new 37d430ecc2d3 new+false 37d430ecc2d3
+SAME sp hydronium-water2.xyz gfnff: ref 9b1b07beead6 new 9b1b07beead6 new+false 9b1b07beead6
+SAME sp ahb21-fluoride-water.xyz b2: ref e9a4122abc52 new e9a4122abc52 new+false e9a4122abc52
+SAME sp ahb21-fluoride-water.xyz b2_react: ref e9a4122abc52 new e9a4122abc52 new+false e9a4122abc52
+SAME sp ahb21-fluoride-water.xyz gfnff: ref d09095c06433 new d09095c06433 new+false d09095c06433
+SAME sp formic-acid-water.proton-transfer-ts.xyz b2: ref f7b0b3bf0d62 new f7b0b3bf0d62 new+false f7b0b3bf0d62
+SAME sp formic-acid-water.proton-transfer-ts.xyz b2_react: ref f7b0b3bf0d62 new f7b0b3bf0d62 new+false f7b0b3bf0d62
+SAME sp formic-acid-water.proton-transfer-ts.xyz gfnff: ref 3607829680f9 new 3607829680f9 new+false 3607829680f9
+SAME sp methoxide.r2scan3c.xyz b2: ref eed8cf6699c3 new eed8cf6699c3 new+false eed8cf6699c3
+SAME sp methoxide.r2scan3c.xyz b2_react: ref eed8cf6699c3 new eed8cf6699c3 new+false eed8cf6699c3
+SAME sp methoxide.r2scan3c.xyz gfnff: ref 3e839b1ff518 new 3e839b1ff518 new+false 3e839b1ff518
+SAME sp methanol.xyz b2: ref f5fe5cdc06a7 new f5fe5cdc06a7 new+false f5fe5cdc06a7
+SAME sp methanol.xyz b2_react: ref f5fe5cdc06a7 new f5fe5cdc06a7 new+false f5fe5cdc06a7
+SAME sp methanol.xyz gfnff: ref 93ec2664d1b4 new 93ec2664d1b4 new+false 93ec2664d1b4
+SAME react-md 20 fs hydronium-water2.xyz: ref 84d42c8ec70f new 84d42c8ec70f false 84d42c8ec70f true 84d42c8ec70f
+SAME react-md 20 fs ahb21-fluoride-water.xyz: ref 9cc24a0cc7db new 9cc24a0cc7db false 9cc24a0cc7db true 9cc24a0cc7db
+bitwise failures: 0

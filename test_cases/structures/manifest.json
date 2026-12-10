@@ -1503,6 +1503,29 @@
    "description": "GMTKN55 WATER27 H3O+(H2O)2 (docs/KNOWN_ISSUES_ARCHIVE.md #31); charge +1 per that entry, not in the file"
   },
   {
+   "id": "hydrosulfide.r2scan3c",
+   "class": "small",
+   "file": "small/hydrosulfide.r2scan3c.xyz",
+   "format": "xyz",
+   "formula": "HS",
+   "natoms": 2,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 170,
+   "sha256": "85606c3a30c7c0fcbd897b23b08cee662668b4c1d0cc1b05ded67540a978700f",
+   "provenance": {
+    "kind": "optimized",
+    "program": "ORCA",
+    "version": "6.1.0",
+    "method": "r2SCAN-3c",
+    "convergence": "TightSCF Opt, Freq: 0 imaginary modes",
+    "description": "hydrosulfide anion (q -1), r2SCAN-3c minimum of the RWP-Q Q0 job A1_ion_SH (_q0_orca, outside the repository); anionic lone-pair site for the rev_anion_hyb_protonated test (F1.20)",
+    "energy_eh": -398.789725339466
+   }
+  },
+  {
    "id": "hydroxyl",
    "class": "small",
    "file": "small/hydroxyl.xyz",
@@ -1941,6 +1964,29 @@
    "description": "comment line: methane Td, r(CH)=1.091 A"
   },
   {
+   "id": "methanide.r2scan3c",
+   "class": "small",
+   "file": "small/methanide.r2scan3c.xyz",
+   "format": "xyz",
+   "formula": "CH3",
+   "natoms": 4,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 256,
+   "sha256": "26e57d644707f9a80a994d7b4ac4e7862e77dfe3ebc11f9b76e4c6e402d551cc",
+   "provenance": {
+    "kind": "optimized",
+    "program": "ORCA",
+    "version": "6.1.0",
+    "method": "r2SCAN-3c",
+    "convergence": "TightSCF Opt, Freq: 0 imaginary modes",
+    "description": "methanide anion (q -1), r2SCAN-3c minimum of the RWP-Q Q0 job A8_CH3_m (_q0_orca, outside the repository); anionic lone-pair site for the rev_anion_hyb_protonated test (F1.20)",
+    "energy_eh": -39.803703614816
+   }
+  },
+  {
    "id": "methanol",
    "class": "small",
    "file": "small/methanol.xyz",
@@ -2023,6 +2069,29 @@
     "unnamed.ch4o.f00834"
    ],
    "needs_name": true
+  },
+  {
+   "id": "methoxide.r2scan3c",
+   "class": "small",
+   "file": "small/methoxide.r2scan3c.xyz",
+   "format": "xyz",
+   "formula": "CH3O",
+   "natoms": 5,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 298,
+   "sha256": "cec46974f2627b81721a77d101a6b74717d024a42418247563cced9e4d5ca0cd",
+   "provenance": {
+    "kind": "optimized",
+    "program": "ORCA",
+    "version": "6.1.0",
+    "method": "r2SCAN-3c",
+    "convergence": "TightSCF Opt, Freq: 0 imaginary modes",
+    "description": "methoxide anion (q -1), r2SCAN-3c minimum of the RWP-Q Q0 job A8_CH3O_m (_q0_orca, outside the repository); anionic lone-pair site for the rev_anion_hyb_protonated test (F1.20)",
+    "energy_eh": -115.066831986945
+   }
   },
   {
    "id": "methoxytetrahydropyran-r2scan3c-frames6",

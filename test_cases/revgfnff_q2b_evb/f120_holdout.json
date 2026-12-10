@@ -1,0 +1,307 @@
+{
+ "binary": "/tmp/claude-1000/-home-conrad-src-curcuma-branches-revgfnff-curcuma/87c47f20-2a53-462d-8459-0a4904dd0de7/scratchpad/curcuma_f120",
+ "md5": "6d127e2df4a6a39cb5160b09e6a73476",
+ "rules": "F1.20 out-of-sample check (criterion B) of -gfnff.rev_anion_hyb_protonated on hold-out 1 (F1.15, 14 anions) and, when its\nreferences exist, hold-out 2 (F1.17, 20 O/N/S/P anions). Model side: new binary, -method revgfnff, switch off and on, on the\nr2SCAN-3c geometries of the ORCA jobs (H11/H11b resp. H12/H12b, exclusion rules of f115_holdout_eval / f117_holdout2_eval\nreused by importing their functions, not retyped); err = PA_model - PA_DLPNO, kcal/mol.\nRules fixed BEFORE the first evaluation (no parameter is fitted on a hold-out):\n H1 hold-out 1: prediction per arm = c_Z of that arm on the 35 training anions (on: f120_eval.json c_Z_on_35; off: the frozen S0\n    of f115_substituent.json, i.e. c_Z_frozen_35). Hold-out 2: c_Z of that arm on the 49 anions (35 training + 14 hold-out 1),\n    as S0_49 of the F1.17 pre-registration.\n H2 criterion (same as (A) of the task): MAD_on / MAD_off <= 0.85 AND sd ratio (pooled within element, elements with >= 2\n    species, PA_model vs PA_DLPNO) of the on arm <= 1.4. Bootstrap 95 % of the MAD ratio, 2000 draws, seed 20261214, reported.\n H3 off arm must reproduce the frozen evaluation (hold-out 1: err of f115_holdout_eval.json to 1e-7 kcal/mol); otherwise abort.\n H4 hold-out 2 runs only when f117_holdout2_eval.json exists (the ORCA references and their evaluation are another agent's task);\n    otherwise this script prints 'hold-out 2: references not available' and stops after hold-out 1.\nusage: python3 f120_holdout.py --new BIN [--workers 4] > f120_holdout.out   (writes f120_holdout.json; runs in f120_sp/holdout/)\n",
+ "holdout1": {
+  "n": 14,
+  "mad": {
+   "off": 32.7059611170339,
+   "on": 28.384292751790586
+  },
+  "ratio": 0.8678629761168368,
+  "ratio_ci95": [
+   0.6286435299222632,
+   0.9734981161414985
+  ],
+  "sd": {
+   "off": 1.487612751830698,
+   "on": 1.4729718012789716
+  },
+  "passed": false,
+  "n_changed": 10,
+  "species": [
+   {
+    "label": "C(CN)3-",
+    "element": "C",
+    "err_off": 1002.8218691459415,
+    "err_on": 1002.8218691459415,
+    "pa_dlpno": -309.402194823236
+   },
+   {
+    "label": "(CH3)2C(CN)-",
+    "element": "C",
+    "err_off": 976.2933008852586,
+    "err_on": 976.2933008852586,
+    "pa_dlpno": -387.3499818485825
+   },
+   {
+    "label": "CH3C(CN)2-",
+    "element": "C",
+    "err_off": 997.7784204357686,
+    "err_on": 997.7784204357686,
+    "pa_dlpno": -347.4834248249757
+   },
+   {
+    "label": "(CH3)2C(CHO)-",
+    "element": "C",
+    "err_off": 996.7742349945083,
+    "err_on": 996.7742349945083,
+    "pa_dlpno": -374.7077718968898
+   },
+   {
+    "label": "C2H5NH-",
+    "element": "N",
+    "err_off": 1012.5172615982066,
+    "err_on": 977.5773897587075,
+    "pa_dlpno": -407.8585450939165
+   },
+   {
+    "label": "(C2H5)2N-",
+    "element": "N",
+    "err_off": 1034.8403345461763,
+    "err_on": 982.5828139236257,
+    "pa_dlpno": -400.71807158274345
+   },
+   {
+    "label": "C2H5O-",
+    "element": "O",
+    "err_off": 1003.2641145739769,
+    "err_on": 992.4607232167506,
+    "pa_dlpno": -388.13960680947264
+   },
+   {
+    "label": "(CH3)2CHO-",
+    "element": "O",
+    "err_off": 991.0460528929689,
+    "err_on": 980.9352123667229,
+    "pa_dlpno": -385.7516002654749
+   },
+   {
+    "label": "CF3CH2O-",
+    "element": "O",
+    "err_off": 1042.271045465515,
+    "err_on": 1033.745080517372,
+    "pa_dlpno": -370.8517780001126
+   },
+   {
+    "label": "C2H5S-",
+    "element": "S",
+    "err_off": 962.2507696398643,
+    "err_on": 957.0443235340863,
+    "pa_dlpno": -360.91841810630086
+   },
+   {
+    "label": "(CH3)2CHS-",
+    "element": "S",
+    "err_off": 953.603243875257,
+    "err_on": 948.4015166407237,
+    "pa_dlpno": -359.27898717336785
+   },
+   {
+    "label": "H3SiS-",
+    "element": "S",
+    "err_off": 949.4755009678807,
+    "err_on": 945.8225800668845,
+    "pa_dlpno": -339.91043848865854
+   },
+   {
+    "label": "C2H5PH-",
+    "element": "P",
+    "err_off": 971.9140651846183,
+    "err_on": 963.8308395458556,
+    "pa_dlpno": -376.1967500006384
+   },
+   {
+    "label": "(C2H5)2P-",
+    "element": "P",
+    "err_off": 979.3428638968683,
+    "err_on": 972.9065368726187,
+    "pa_dlpno": -381.3973441469461
+   }
+  ]
+ },
+ "holdout2": {
+  "n": 20,
+  "mad": {
+   "off": 23.566693283084742,
+   "on": 16.753598027822655
+  },
+  "ratio": 0.7109015179421772,
+  "ratio_ci95": [
+   0.5098255128509932,
+   0.8998767550813341
+  ],
+  "sd": {
+   "off": 2.92236709237162,
+   "on": 2.8567025491452425
+  },
+  "passed": false,
+  "n_changed": 20,
+  "species": [
+   {
+    "label": "pyrrolidide",
+    "element": "N",
+    "err_off": 1039.1070063636685,
+    "err_on": 984.9896982624555,
+    "pa_dlpno": -400.76355619467967
+   },
+   {
+    "label": "phospholanide",
+    "element": "P",
+    "err_off": 975.3727873740484,
+    "err_on": 969.4276182901933,
+    "pa_dlpno": -381.99556797032
+   },
+   {
+    "label": "n-C3H7NH-",
+    "element": "N",
+    "err_off": 1018.6235811723416,
+    "err_on": 983.6070088498357,
+    "pa_dlpno": -407.7193444495612
+   },
+   {
+    "label": "t-C4H9PH-",
+    "element": "P",
+    "err_off": 972.1573598320558,
+    "err_on": 964.1861446344021,
+    "pa_dlpno": -374.1887916591534
+   },
+   {
+    "label": "t-C4H9O-",
+    "element": "O",
+    "err_off": 981.4931872460695,
+    "err_on": 971.777420409559,
+    "pa_dlpno": -384.7721581082372
+   },
+   {
+    "label": "CF3CH2S-",
+    "element": "S",
+    "err_off": 1003.1151824267314,
+    "err_on": 997.9787977537256,
+    "pa_dlpno": -348.0836072541023
+   },
+   {
+    "label": "piperidide",
+    "element": "N",
+    "err_off": 1041.2452910502732,
+    "err_on": 988.2884989702757,
+    "pa_dlpno": -400.93653140947407
+   },
+   {
+    "label": "CH3(i-C3H7)P-",
+    "element": "P",
+    "err_off": 976.1473643320843,
+    "err_on": 969.450664801788,
+    "pa_dlpno": -380.6516792192268
+   },
+   {
+    "label": "CHF2CH2O-",
+    "element": "O",
+    "err_off": 1040.079802844168,
+    "err_on": 1030.9654787381073,
+    "pa_dlpno": -375.7793919076953
+   },
+   {
+    "label": "i-C4H9S-",
+    "element": "S",
+    "err_off": 962.3711104543445,
+    "err_on": 957.4226083929489,
+    "pa_dlpno": -359.3046051139085
+   },
+   {
+    "label": "(CH3)3SiO-",
+    "element": "O",
+    "err_off": 965.227634632281,
+    "err_on": 956.8326936623089,
+    "pa_dlpno": -369.45550649574733
+   },
+   {
+    "label": "c-C3H5S-",
+    "element": "S",
+    "err_off": 952.9177317589595,
+    "err_on": 947.7490052476637,
+    "pa_dlpno": -358.34690775945154
+   },
+   {
+    "label": "CF3CH2NH-",
+    "element": "N",
+    "err_off": 1057.6364619230235,
+    "err_on": 1022.3847806258939,
+    "pa_dlpno": -392.3518086516766
+   },
+   {
+    "label": "H3SiPH-",
+    "element": "P",
+    "err_off": 959.9944870909469,
+    "err_on": 952.6935837885148,
+    "pa_dlpno": -357.0342630301222
+   },
+   {
+    "label": "azetidide",
+    "element": "N",
+    "err_off": 1044.4166403702113,
+    "err_on": 992.5189525053363,
+    "pa_dlpno": -406.12054834122506
+   },
+   {
+    "label": "phosphinanide",
+    "element": "P",
+    "err_off": 979.0084525790154,
+    "err_on": 972.5238889014994,
+    "pa_dlpno": -380.5443589997798
+   },
+   {
+    "label": "H3SiNH-",
+    "element": "N",
+    "err_off": 985.9889767151592,
+    "err_on": 957.3767284337287,
+    "pa_dlpno": -384.76473251377655
+   },
+   {
+    "label": "c-C3H5PH-",
+    "element": "P",
+    "err_off": 971.9585171607116,
+    "err_on": 963.5556883966516,
+    "pa_dlpno": -373.4123955430348
+   },
+   {
+    "label": "CH3(t-C4H9)N-",
+    "element": "N",
+    "err_off": 1029.8007472444056,
+    "err_on": 977.4745833604937,
+    "pa_dlpno": -402.7157394779034
+   },
+   {
+    "label": "CH2FCH2O-",
+    "element": "O",
+    "err_off": 1035.0843860459745,
+    "err_on": 1025.2179228092832,
+    "pa_dlpno": -380.9911446151019
+   }
+  ],
+  "c_Z_49": {
+   "off": {
+    "C": 948.4922735407362,
+    "N": 1005.0059967957935,
+    "O": 995.8934879851231,
+    "S": 957.7167239039242,
+    "P": 961.6055250462637,
+    "F": 832.4957818829964,
+    "Cl": 886.917046451871,
+    "Br": 870.0683311955501,
+    "I": 912.4722773152232
+   },
+   "on": {
+    "C": 948.5103844494377,
+    "N": 981.3742509277304,
+    "O": 987.8846333461952,
+    "S": 952.0158948663167,
+    "P": 956.8507822060417,
+    "F": 832.4957818829964,
+    "Cl": 886.917046451871,
+    "Br": 870.0683311955501,
+    "I": 912.4722773152232
+   }
+  }
+ }
+}

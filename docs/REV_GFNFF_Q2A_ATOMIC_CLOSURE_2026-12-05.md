@@ -835,6 +835,41 @@ r_err of 20 = N k_b +0.87 (also r_nh +0.79, n = 6); largest span = P k_b 88.6; b
   values from the dump, bstr recomputed from k_b); S = 0 assumed (7 bonds have x/r0 > 0.2, proxy; their r0/alpha/geom split is approximate, k_b is exact
   because E is linear in |k_b|); H-O wells (other form) kept whole ("unsplit", OH- and HOO-); first atom map of symmetric atoms used; one conformer each.
 
+## F1.20 anionic-site hybridisation as the protonated valence state (Dec 14, 2026)
+
+🤖 ⚙️, not reviewed. Opt-in `-gfnff.rev_anion_hyb_protonated` (default false; end of `determineHybridizationFortran`, GM): in a system with net charge < 0,
+a C/N/O/P/S atom with one neighbour fewer than its normal valence (4/3/2/3/2) whose neighbours are all valence-saturated (H/halogen 1, C/Si 4, O/S 2,
+N/P 3 without terminal O/S) gets hyb 3 (= NH3, H2O, H2S, PH3, CH4). Topology only, no EEQ charge, no number; the reference rule itself reads qa only for
+2-coordinate carbon (qa < -0.4, GM:11883), so nothing else of the hybridisation depends on the charge. Delocalised sites (carboxylate, phenolate, enolate,
+acceptor carbanions, sulfonate) fail the saturation test and keep sp2: the rule fires at 12 of 35 training anions, not at the 24 of F1.19. Known gap: a
+neutral radical fragment inside an anionic system passes the test. Runs: `f120_run.py` (975 structures x 5 arms + verbosity-3 pass, new binary md5 6d127e2d),
+`f120_eval.py`, `f120_holdout.py`, `f120_bitwise.py` (`.out`/`.json`; `f120_sp/` not for commit). Criteria as fixed in the task; E1-E4 and H1-H4 in the script heads, set before the first evaluation.
+
+- Reproduction (frozen a8c2bedf): PA err vs f14 8.9e-8 kcal/mol after rounding to the 8 printed decimals (5.7e-6 with full-precision energies; f14 parsed the printed value), all ten sentinel MADs as given.
+- Bitwise (md5 of energy + gradient): frozen = absent = false in 975 of 975 structures, 5 structures x 3 modes and react MD 20 fs (also true) equal; switch on: 844 of 844 with charge >= 0 equal (149 cations: (D) met; 482 of the 562 Q5 structures),
+  of 131 anions 32 change, each where the rule fired (12 PA ions, AHB21 OH-/SH- complexes, BH76 OH-, hoch3fcomp2/ts, CH3 of the SN2 TS, G21EA EA_10/12/13/18/19).
+
+| criterion (kcal/mol, kJ/mol in brackets) | b2 | switch on | met |
+|---|---|---|---|
+| (A) LOO-MAD, 35 anions (31 LOO) | 28.46 (119) | 29.86 (125), ratio 1.049 | no (<= 0.85) |
+| (A) sd ratio, n = 31 | 1.80 | 2.02 | no (<= 1.4) |
+| (A) N series (CH3)2N- - NH2- model / DLPNO +6.6 | +121.4 | +84.4 | shrinks |
+| (A) O series CH3O- - OH- model / DLPNO +5.8 | +48.4 | +83.8 | grows: no |
+| (B) hold-out 1, n = 14, MAD (c_Z from 35 per arm; off = F1.15 to 1e-7) | 32.71 (137) | 28.38 (119), ratio 0.868 [0.63, 0.97], sd 1.49 -> 1.47 | no |
+| (B) hold-out 2, n = 20, MAD (c_Z from 49 per arm; off = F1.17 to 1e-7) | 23.57 (99) | 16.75 (70), ratio 0.711 [0.51, 0.90], sd 2.92 -> 2.86 | no (sd) |
+| (C) 10 sentinel sets, worst change | - | BH76 27.29 -> 26.03 (-1.27, n = 76), AHB21 +0.002, rest 0.000 | yes |
+
+- **Result: (A) fails on all three parts, (B) fails on both hold-outs (hold-out 1 ratio, hold-out 2 sd ratio), (C) and (D) pass.** Not a standard candidate; stays opt-in.
+- Why (per element, post hoc; LOO-MAD b2 -> on): N 30.9 -> 22.9 (n = 6), O 19.7 -> 28.4 (7), S 10.0 -> 15.6 (5), P 28.9 -> 29.4 (6), C unchanged (7). OH- -47.7 vs CH3O- -12.3, SH- -26.4 vs CH3S- -5.2:
+  bare OH-/SH- start from sp (CO rule, GM:11967) and jump two steps; HOO- +9.4. N grows with substitution (NH2- -15.0, CH3NH- -34.8, (CH3)2N- -52.0): N series closes by 37 of 115;
+  hold-out 2: all 7 N species -29 to -54 (pyrrolidide residual +34.1 -> +3.6); O, S, P shift by a near-constant -4 to -10 that the constants absorb.
+- Charged sets: AHB21 5 of 21 reactions change (+1*10: +9.22 -> +10.17, +1*9: -2.69 -> -1.88), BH76 12 of 76 (OH- + CH3F pair; F/Cl SN2 TS within 0.02), G21EA 590.46 -> 586.55; rule B (information) ok in all 14 sets, rule A violated only by PArel (as b2).
+  Post hoc (not counted): + n_heavy slope (S1 LOO) b2 25.68 (0.902), on 25.16 (0.884), no additive gain (F1.19 expected 0.580). Late decision: the reproduction gate compares after rounding (found in the first evaluation).
+- Checks: FD gate of the full surface, switch on (`cli_gfnff_27`, h = 1e-4 A): methoxide 1.0e-8, hydrosulfide 4.0e-9, methanide 6.4e-9 Eh/A; `cli_gfnff_*` 35/35 incl. `gfnff_param_fallbacks` (369 literals, 0 mismatches);
+  `ctest -L structinv -j4` 253/254 (known formic-acid rotate 3.7e-8); `check_docs.py` only the 2 known errors. GPU: hyb is host topology, no device code; not run on a GPU; react MD with a firing site not run.
+- Reading: the defect named in F1.19 is real for N (and the rule repairs it there), but OH-/SH- carry a second, larger artefact (sp from the CO rule) that the same
+  rule overcorrects. A narrower form (only sites the reference perceives as sp2, or N/P only) would be a new, post-hoc rule and needs its own pre-registration and hold-out.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;

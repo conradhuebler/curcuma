@@ -1,0 +1,73 @@
+F1.20 evaluation; binaries {'frozen': '/tmp/curcuma_frozen_f113', 'new': '/tmp/claude-1000/-home-conrad-src-curcuma-branches-revgfnff-curcuma/87c47f20-2a53-462d-8459-0a4904dd0de7/scratchpad/curcuma_f120'} (md5 {'frozen': 'a8c2bedfe346', 'new': '6d127e2df4a6'}); 975 structures
+missing energies per arm: frozen 0, off 0, offx 0, on 0, gfnff 0
+
+1. reproduction (frozen a8c2bedf): PA err vs f14 max |dev| 5.7e-06 kcal/mol with full-precision energies, 8.9e-08 with energies rounded to 8 decimals as printed for f14 (n = 64); sentinel MADs AHB21 8.751, CHB6 2.406, IL16 71.072, PA26 1009.283, PArel 31.009, BH76 27.294, W4-11 46.860, S66 0.825, PCONF21 1.687, SCONF 1.945; passed (1e-7, MAD to 0.0015): True
+
+2. bitwise (md5 of energy + gradient): frozen vs off differ in 0 of 975 []; off vs offx differ in 0
+   switch on vs off, charge >= 0: differ in 0 of 844 [] (cations: 0 of 149)
+   switch on vs off, anions (charge < 0): differ in 32 of 131; Q5 562-structure set: 562 structures, 482 with charge >= 0, differing 0; anions differing 20
+   rule fired (verbosity-3 log) in 32 of 131 anionic structures; differing without a fired atom: []; fired but bitwise equal: []
+     AHB21/10: dE +48.69 kcal/mol; atoms 0O nb 1 hyb 1->3; 0O nb 1 hyb 1->3
+     AHB21/10A: dE +47.73 kcal/mol; atoms 0O nb 1 hyb 1->3; 0O nb 1 hyb 1->3
+     AHB21/15: dE +26.30 kcal/mol; atoms 0S nb 1 hyb 1->3; 0S nb 1 hyb 1->3
+     AHB21/15A: dE +26.30 kcal/mol; atoms 0S nb 1 hyb 1->3; 0S nb 1 hyb 1->3
+     AHB21/16: dE +26.29 kcal/mol; atoms 0S nb 1 hyb 1->3; 0S nb 1 hyb 1->3
+     AHB21/16A: dE +26.29 kcal/mol; atoms 0S nb 1 hyb 1->3; 0S nb 1 hyb 1->3
+     AHB21/17: dE +26.16 kcal/mol; atoms 0S nb 1 hyb 1->3; 0S nb 1 hyb 1->3
+     AHB21/17A: dE +26.27 kcal/mol; atoms 0S nb 1 hyb 1->3; 0S nb 1 hyb 1->3
+     AHB21/9: dE +48.49 kcal/mol; atoms 0O nb 1 hyb 1->3; 0O nb 1 hyb 1->3
+     AHB21/9A: dE +47.68 kcal/mol; atoms 0O nb 1 hyb 1->3; 0O nb 1 hyb 1->3
+     BH76/clch3clts: dE +0.02 kcal/mol; atoms 1C nb 3 hyb 2->3
+     BH76/fch3fts: dE +0.00 kcal/mol; atoms 1C nb 3 hyb 2->3
+     BH76/hoch3fcomp2: dE +48.40 kcal/mol; atoms 5O nb 1 hyb 1->3; 5O nb 1 hyb 1->3
+     BH76/hoch3fts: dE +36.24 kcal/mol; atoms 1C nb 3 hyb 2->3; 5O nb 1 hyb 1->3; 5O nb 1 hyb 1->3
+     BH76/oh-: dE +47.77 kcal/mol; atoms 0O nb 1 hyb 1->3; 0O nb 1 hyb 1->3
+     G21EA/EA_10: dE -0.22 kcal/mol; atoms 0C nb 3 hyb 2->3; 0C nb 3 hyb 2->3
+     G21EA/EA_12: dE +15.01 kcal/mol; atoms 0N nb 2 hyb 2->3; 0N nb 2 hyb 2->3
+     G21EA/EA_13: dE +47.59 kcal/mol; atoms 0O nb 1 hyb 1->3; 0O nb 1 hyb 1->3
+     G21EA/EA_18: dE +9.10 kcal/mol; atoms 0P nb 2 hyb 2->3; 0P nb 2 hyb 2->3
+     G21EA/EA_19: dE +26.46 kcal/mol; atoms 0S nb 1 hyb 1->3; 0S nb 1 hyb 1->3
+
+3. (A) anions n = 35 (31 LOO), kcal/mol (kJ/mol):
+| arm | LOO-MAD | /M0 | sd ratio | N series model / DLPNO | O series model / DLPNO |
+| frozen | 28.46 (119) | 1.000 | 1.80 | +121.4 / +6.6 | +48.4 / +5.8 |
+| on | 29.86 (125) | 1.049 | 2.02 | +84.4 / +6.6 | +83.8 / +5.8 |
+   A1 LOO-MAD <= 0.85 M0 (24.19): False; A2 sd ratio <= 1.4: False; A3 both series shrink: False -> (A) FAILED
+   per anion (frozen err -> on err, change; only changed): CH3- +915.9->+916.1 (+0.2); NH2- +939.8->+924.8 (-15.0); CH3NH- +1016.4->+981.6 (-34.8); OH- +970.7->+923.0 (-47.7); CH3O- +1013.3->+1001.0 (-12.3); SH- +950.9->+924.6 (-26.4); CH3S- +965.9->+960.8 (-5.2); PH2- +934.9->+925.8 (-9.1); CH3PH- +964.7->+956.5 (-8.1); (CH3)2N- +1054.6->+1002.6 (-52.0); HOO- +989.0->+998.3 (+9.4); (CH3)2P- +972.9->+966.6 (-6.3)
+   POST HOC (not counted): + n_heavy slope (S1, LOO): frozen 25.68 (0.902 M0), on 25.16 (0.884 M0)
+
+   (D) cation pairs n = 29: max |err_on - err_frozen| 0.0e+00 kcal/mol
+
+4. (C) sentinel sets, MAD kcal/mol (n reactions): b2 (off) -> on, change; criterion change <= +1.0
+   AHB21: 8.751 -> 8.753 (+0.002; +0.01 kJ/mol; n = 21) ok
+   CHB6: 2.406 -> 2.406 (+0.000; +0.00 kJ/mol; n = 6) ok
+   IL16: 71.072 -> 71.072 (+0.000; +0.00 kJ/mol; n = 16) ok
+   PA26: 1009.283 -> 1009.283 (+0.000; +0.00 kJ/mol; n = 26) ok
+   PArel: 31.009 -> 31.009 (+0.000; +0.00 kJ/mol; n = 20) ok
+   BH76: 27.294 -> 26.028 (-1.266; -5.30 kJ/mol; n = 76) ok
+   W4-11: 46.860 -> 46.860 (+0.000; +0.00 kJ/mol; n = 140) ok
+   S66: 0.825 -> 0.825 (+0.000; +0.00 kJ/mol; n = 66) ok
+   PCONF21: 1.687 -> 1.687 (+0.000; +0.00 kJ/mol; n = 18) ok
+   SCONF: 1.945 -> 1.945 (+0.000; +0.00 kJ/mol; n = 17) ok
+   (C) PASSED
+   per-reaction changes (|d| > 1e-6 kcal/mol), charged sets:
+     AHB21: 5 of 21 changed: +1*9 -1*9A -1*9B err -2.69 -> -1.88; +1*10 -1*10A -1*10B err +9.22 -> +10.17; +1*15 -1*15A -1*15B err -1.64 -> -1.64; +1*16 -1*16A -1*16B err -0.55 -> -0.56; +1*17 -1*17A -1*17B err +3.15 -> +3.04
+     IL16: 0 of 16 changed
+     PA26: 0 of 26 changed
+     BH76: 12 of 76 changed: -1*f- -1*ch3f +1*fch3fts err -17.15 -> -17.15; -1*ch3f -1*f- +1*fch3fts err -17.15 -> -17.15; -1*fch3fcomp +1*fch3fts err -20.08 -> -20.08; -1*fch3fcomp +1*fch3fts err -20.08 -> -20.08; -1*cl- -1*ch3cl +1*clch3clts err -0.68 -> -0.66; -1*ch3cl -1*cl- +1*clch3clts err -0.68 -> -0.66; -1*clch3clcomp +1*clch3clts err -3.64 -> -3.62; -1*clch3clcomp +1*clch3clts err -3.64 -> -3.62; -1*oh- -1*ch3f +1*hoch3fts err +69.87 -> +58.35; -1*ch3oh -1*f- +1*hoch3fts err -87.30 -> -51.06; -1*hoch3fcomp2 +1*hoch3fts err +68.09 -> +55.93; -1*hoch3fcomp1 +1*hoch3fts err -106.90 -> -70.66
+     PArel: 0 of 20 changed
+   rules A/B (information; A: MAD_on <= gfnff + 0.05, B: MAD_on <= b2 + 0.05):
+     AHB21: gfnff 10.32, b2 8.75, on 8.75; rule A ok, rule B ok
+     CHB6: gfnff 51.36, b2 2.41, on 2.41; rule A ok, rule B ok
+     IL16: gfnff 71.62, b2 71.07, on 71.07; rule A ok, rule B ok
+     PA26: gfnff 1034.57, b2 1009.28, on 1009.28; rule A ok, rule B ok
+     PArel: gfnff 22.55, b2 31.01, on 31.01; rule A violated, rule B ok
+     BH76: gfnff 48.50, b2 27.29, on 26.03; rule A ok, rule B ok
+     W4-11: gfnff 67.73, b2 46.86, on 46.86; rule A ok, rule B ok
+     S66: gfnff 0.83, b2 0.82, on 0.82; rule A ok, rule B ok
+     PCONF21: gfnff 1.65, b2 1.69, on 1.69; rule A ok, rule B ok
+     SCONF: gfnff 2.24, b2 1.94, on 1.94; rule A ok, rule B ok
+     PX13: gfnff 143.04, b2 102.50, on 102.50; rule A ok, rule B ok
+     WCPT18: gfnff 31.76, b2 24.88, on 24.88; rule A ok, rule B ok
+     G21EA: gfnff 587.04, b2 590.46, on 586.55; rule A ok, rule B ok
+     G21IP: gfnff 717.56, b2 712.61, on 712.61; rule A ok, rule B ok
