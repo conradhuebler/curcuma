@@ -207,3 +207,7 @@ cyclohexyl and di-n-propyl/diisopropyl species (7 heavy atoms, 20-21 atoms).
   the element-bias generative model, the random-bias null (tau = sd of the off element means), the N+P restriction as primary design,
   and keeping element constants instead of the proposed role constant (the reason is the null rows of the table).
 - The prediction table is on xtb geometries; d on r2SCAN-3c geometries can differ by a few kcal/mol (not estimated).
+
+## (i) Operator decision (Dec 15, 2026, before any reference calculation)
+
+The operator chose **version B** (section (d-B)): primary design V1a on the 20 N and P species (#1-4, 7-8, 11-12, 15-17, 20-28 of (b)), element constants, criterion B2 `sd(V1) <= sd(off)` in place of `<= 1.4`; V1b on all 30 species is not run (O and S species are not calculated). Role constant and element-mean span are reported only, not counted. The O/S species stay on the list as reserve for a later decision. No criterion of (d-B) has been changed after this entry.
