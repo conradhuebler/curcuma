@@ -554,6 +554,39 @@ directions with >= 50 % weight on Br/I are "blind" (no sentinel contains Br or I
 - Seen candidates: 40 parameters, 1 step size, 4 Jacobian variants (1 pre-set + 3 post hoc), 3 post-hoc step limits. Files: `test_cases/revgfnff_q2b_evb/f112_*.py`
   (`f112_jacobian.json`, `f112_c1_result.json`, `f112_c1_robust.json`, `.out`; single points in `f112_sp/`, not tracked). Human review pending.
 
+## F1.13 EEQ-BC offline (Dec 11, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Fable review ESP, ranking item 2 (bond capacitance). numpy re-implementation of EEQ-BC and eeq2019 from multicharge 0.6.0
+(Apache-2.0, local tree of xtb-6.6.1 `_deps`, git 576f499b; tables parsed from the Fortran source, md5 in the .json), molecular case only. No curcuma run, no fit.
+Validation: V1 library unit-test references (MB16-43 01-04, charges and per-atom energies, neutral) max 4e-16 (EEQ-BC) / 1.3e-14 (eeq2019), library tolerance 2.2e-14;
+V2 multicharge executable built from the same tree (scratchpad, not tracked) on all 109 structures (64 charged): max |dq| 4e-16, |dE| 2e-15 Eh. Limit: V2 tests the port, not the source.
+
+**E1 site charges (description, PBE0/def2-TZVPD references).** Within-element pooled r vs Hirshfeld: anions q_bc 0.90 / q2 0.82 (n = 31), cations 0.86 / 0.64 (n = 23);
+vs mk6 q_bc is worse (anions 0.22 / 0.40, cations 0.28 / 0.81). Within-element sd: anions q_bc 0.155, q2 0.128, Hirshfeld 0.131 (q_bc spreads more);
+cations 0.084, 0.175, 0.104 (q_bc spreads less, e.g. N cations span 0.07 vs q2 0.52, Hirshfeld 0.05). Series ratio dq(model)/dq(Hirshfeld) at the site:
+NH2- -> (CH3)2N- q_bc 1.55, q2 1.27; NH2- -> CH3NH- 2.12 / 1.41; OH- -> CH3O- 1.86 / 1.19 (n = 1 pair each). **q_bc does not carry the substituent series better than q2; it over-shoots more.**
+
+**E2 energy test.** PA_corr = PA + (dE_BC - dE_ref), dE = E(neutral) - E(ion). dE_ref = curcuma Coulomb term (E_lin + E_hard + E_pair, f110 A' run, b2), chosen because
+PA contains exactly this term; eeq2019 seen as secondary. Counted: anions b2, cations b2 (p < 0.025). 20000 permutations, 2000 bootstrap.
+
+| role | variant | dE_ref | n (LOO) | M0 base -> corr | /M0 | sd ratio base -> corr | p | b post hoc [95 %] | LOO with b |
+|---|---|---|---|---|---|---|---|---|---|
+| anion | b2 (counted) | Coulomb | 35 (31) | 28.5 -> 142.9 | 5.02 | 1.80 -> 6.62 | 0.041 | +0.065 [-0.014, +0.137] | 27.3 |
+| anion | b2 / b2+CSR / b2+CSR | eeq2019 / Coulomb / eeq2019 | 35 (31) | 28.5 / 33.7 / 33.7 -> 144.6 / 141.4 / 143.2 | 4.2-5.1 | 6.5-6.7 | 0.04-0.06 | +0.05 to +0.08 | 28.1 / 33.6 / 34.5 |
+| cation | b2 (counted) | Coulomb | 29 (29) | 24.6 -> 187.4 | 7.62 | 2.41 -> 15.85 | 0.98 | -0.055 [-0.097, -0.011] | 20.8 |
+| cation | three seen variants | as above | 29 (29) | -> 171.6-184.3 | 7.5-8.2 | 15.4-15.6 | 0.50-0.99 | -0.03 to -0.06 | 20.8-21.5 |
+
+Series (model PA, DLPNO -0 / +7 / +6): b2 +76 / +121 / +48; PA_corr -229 / -320 / -431 (NH2- -> CH3NH- / -> (CH3)2N- / OH- -> CH3O-).
+- **Result: EEQ-BC refuted for the PA error.** Best of 4 anion rows M0 141.4 (b2 + CSR, n = 35, 31 LOO) = 4.2 x its base; sd ratio 6.5-6.7 instead of <= 1.3; series sign flips.
+  The within-element sd of dE_BC is 129 (anions) / 192 (cations) kcal/mol against 31 / 28 for the curcuma Coulomb term; the identity part 1/2 sum q^2 of the BC matrix
+  (A_ii carries + 1) alone gives 45 / 19 (post hoc). The fitted slope b ~ 0.07 / -0.06 (expected 1) says the EEQ-BC functional is not an energy on the PA scale; the source calls it a
+  "charge model" (eeqbc.f90 header), the energy is the generic quadratic form of `type.F90`. Post hoc, not counted: with b the LOO-MAD is 27.3 (anions, 0.96 x M0) and 20.8 (cations, 0.85 x M0), b's interval excludes 1.
+- E3: all 10 elements (H C N O F P S Cl Br I) are in eeqbc2025 (Z <= 103), 0 of 64 species drop out. Neither source nor README states whether the fit set contained
+  charged species (only "averaged CN over the fitset"); the paper (doi 10.1063/5.0268978) was not read. E4 not done (E2 fails).
+- Counter-questions: would only the charges help (charges from BC, energy kept in curcuma's functional)? Not tested here; E1 shows q_bc overshoots the N/O series
+  more than q2, so the series would not improve. Single geometry, gas phase, n = 4-7 per element; p of the counted anion row (0.041) is moot because M0 rises.
+- Files: `test_cases/revgfnff_q2b_evb/f113_eeqbc.py` (`.json`, `.out`); decisions taken during the work printed under DECISIONS. Human review pending.
+
 ## F1.14 atomic dipoles offline (Dec 11, 2026)
 
 AI-generated (🤖), machine-run (⚙️), not reviewed. Hypothesis D (operator; [Fable review ESP](REV_GFNFF_FABLE_REVIEW_ESP_2026-12-10.md) item 4): induced atomic dipoles in the field of the model

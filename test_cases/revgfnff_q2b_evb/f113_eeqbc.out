@@ -1,0 +1,130 @@
+F1.13 EEQ-BC offline (numpy re-implementation of multicharge 0.6.0, Apache-2.0); kcal/mol unless noted
+
+V1 library unit-test references (MB16-43, neutral, library tolerance 100 eps = 2.2e-14):
+  test_eeqbc_q_mb01      max |dev| 4.0e-16
+  test_eeqbc_q_mb02      max |dev| 4.7e-16
+  test_eeqbc_e_mb03      max |dev| 3.1e-15
+  test_eeqbc_e_mb04      max |dev| 8.3e-16
+  test_eeq_q_mb01        max |dev| 1.3e-14
+  test_eeq_q_mb02        max |dev| 2.3e-15
+  test_eeq_e_mb03        max |dev| 6.1e-15
+  test_eeq_e_mb04        max |dev| 1.2e-14
+
+structures: 109 unique (64 pairs), all elements in eeqbc2025 (Z <= 103): ['H', 'C', 'N', 'O', 'F', 'P', 'S', 'Cl', 'Br', 'I']
+V2 reference executable (multicharge 0.6.0 built from the same tree, md5 c49ff06b), n = 109 (64 charged): EEQ-BC max |dq| 3.9e-16, max |dE| 2.1e-15 Eh; eeq2019 max |dq| 2.8e-14, max |dE| 1.3e-15 Eh
+
+E1 site-atom charges (e): span (max - min) per element and role; r = within-element Pearson / Spearman vs Hirshfeld
+| role | el | n | span q_bc | span q2 | span Hirsh | span mk6 | mean q_bc | mean q2 | mean Hirsh | r(q_bc,H) | rho(q_bc,H) | r(q2,H) | rho(q2,H) |
+| anion | C | 7 | 0.37 | 0.30 | 0.32 | 0.97 | -0.39 | -0.20 | -0.47 | +0.92 | +0.86 | +0.53 | +0.64 |
+| anion | N | 6 | 0.46 | 0.38 | 0.31 | 0.48 | -0.49 | -0.65 | -0.57 | +0.88 | +0.77 | +0.94 | +0.77 |
+| anion | O | 7 | 0.56 | 0.47 | 0.44 | 0.75 | -0.55 | -0.64 | -0.59 | +0.94 | +0.89 | +0.89 | +0.89 |
+| anion | P | 6 | 0.37 | 0.30 | 0.29 | 0.34 | -0.41 | -0.37 | -0.56 | +0.89 | +0.49 | +0.77 | +0.43 |
+| anion | S | 5 | 0.46 | 0.46 | 0.45 | 0.43 | -0.59 | -0.62 | -0.69 | +0.90 | +0.90 | +0.90 | +1.00 |
+| anion | F | 1 | 0.00 | 0.00 | 0.00 | 0.00 | -1.00 | -1.00 | -0.99 | - | - | - | - |
+| anion | Cl | 1 | 0.00 | 0.00 | 0.00 | 0.00 | -1.00 | -1.00 | -1.00 | - | - | - | - |
+| anion | Br | 1 | 0.00 | 0.00 | 0.00 | 0.00 | -1.00 | -1.00 | -1.00 | - | - | - | - |
+| anion | I | 1 | 0.00 | 0.00 | 0.00 | 0.00 | -1.00 | -1.00 | -1.00 | - | - | - | - |
+| cation | C | 5 | 0.42 | 0.80 | 0.57 | 1.18 | +0.17 | +0.10 | +0.22 | +0.89 | +0.90 | +0.92 | +0.70 |
+| cation | N | 5 | 0.07 | 0.52 | 0.05 | 0.79 | +0.02 | -0.39 | +0.06 | +0.52 | +0.80 | -0.53 | -0.40 |
+| cation | O | 5 | 0.18 | 0.28 | 0.10 | 0.24 | +0.02 | -0.46 | +0.02 | +0.81 | +0.90 | -0.66 | -0.60 |
+| cation | P | 4 | 0.08 | 0.02 | 0.13 | 0.46 | +0.36 | +0.08 | +0.48 | +0.98 | +1.00 | -1.00 | -1.00 |
+| cation | S | 4 | 0.14 | 0.22 | 0.12 | 0.14 | +0.29 | +0.19 | +0.41 | +0.89 | +1.00 | +0.43 | +0.80 |
+| cation | F | 2 | 0.22 | 0.20 | 0.11 | 0.04 | +0.20 | -0.38 | +0.16 | - | - | - | - |
+| cation | Cl | 2 | 0.19 | 0.34 | 0.12 | 0.11 | +0.40 | +0.23 | +0.43 | - | - | - | - |
+| cation | Br | 2 | 0.21 | 0.31 | 0.12 | 0.11 | +0.45 | +0.37 | +0.51 | - | - | - | - |
+anions C N O P S pooled within element (n = 31): r(q_bc,Hirsh) +0.90, r(q2,Hirsh) +0.82, r(q_bc,mk6) +0.22, r(q2,mk6) +0.40; within-element sd q_bc 0.155, q2 0.128, Hirsh 0.131, mk6 0.223
+cations C N O P S pooled within element (n = 23): r(q_bc,Hirsh) +0.86, r(q2,Hirsh) +0.64, r(q_bc,mk6) +0.28, r(q2,mk6) +0.81; within-element sd q_bc 0.084, q2 0.175, Hirsh 0.104, mk6 0.259
+series NH2- -> CH3NH-: dq site q_bc +0.313, q2 +0.209, Hirsh +0.148, mk6 -0.109; ratio to Hirshfeld q_bc +2.12, q2 +1.41
+series NH2- -> (CH3)2N-: dq site q_bc +0.461, q2 +0.378, Hirsh +0.298, mk6 +0.075; ratio to Hirshfeld q_bc +1.55, q2 +1.27
+series OH- -> CH3O-: dq site q_bc +0.436, q2 +0.279, Hirsh +0.234, mk6 +0.124; ratio to Hirshfeld q_bc +1.86, q2 +1.19
+
+E2 PA_corr = PA_model + (dE_BC - dE_ref), dE = E(neutral) - E(ion) (anion: HA - A-, cation: B - BH+); M0 = LOO-MAD with one constant per element and role; p = 20000 permutations of the correction within element; b = post-hoc slope, bootstrap 2000 within elements
+| role | variant | dE_ref | n (LOO) | M0 base | M0 corr | /M0 | sd ratio base -> corr | p | counted | b [95 %] | LOO-MAD with b | r(corr, err) within |
+| anion | b2 | curcuma Coulomb | 35 (31) | 28.5 | 142.9 | 5.02 | 1.80 -> 6.62 | 0.0412 | yes | +0.065 [-0.014, +0.137] | 27.3 | -0.31 |
+| anion | b2 | eeq2019 | 35 (31) | 28.5 | 144.6 | 5.08 | 1.80 -> 6.73 | 0.0602 | no | +0.050 [-0.030, +0.118] | 28.1 | -0.24 |
+| anion | b2_csr | curcuma Coulomb | 35 (31) | 33.7 | 141.4 | 4.20 | 1.87 -> 6.51 | 0.0408 | no | +0.081 [-0.019, +0.171] | 33.6 | -0.34 |
+| anion | b2_csr | eeq2019 | 35 (31) | 33.7 | 143.2 | 4.25 | 1.87 -> 6.62 | 0.0597 | no | +0.066 [-0.032, +0.157] | 34.5 | -0.28 |
+| cation | b2 | curcuma Coulomb | 29 (29) | 24.6 | 187.4 | 7.62 | 2.41 -> 15.85 | 0.9822 | yes | -0.055 [-0.097, -0.011] | 20.8 | +0.42 |
+| cation | b2 | eeq2019 | 29 (29) | 24.6 | 184.3 | 7.50 | 2.41 -> 15.56 | 0.9881 | no | -0.055 [-0.098, -0.011] | 20.8 | +0.41 |
+| cation | b2_csr | curcuma Coulomb | 29 (29) | 21.5 | 175.9 | 8.19 | 2.19 -> 15.66 | 0.5402 | no | -0.031 [-0.074, +0.013] | 21.5 | +0.25 |
+| cation | b2_csr | eeq2019 | 29 (29) | 21.5 | 171.6 | 7.99 | 2.19 -> 15.37 | 0.4972 | no | -0.031 [-0.076, +0.015] | 21.5 | +0.24 |
+series pa_b2          : NH2-->CH3NH- +76.4, NH2-->(CH3)2N- +121.4, OH-->CH3O- +48.4
+series pa_corr_b2     : NH2-->CH3NH- -228.6, NH2-->(CH3)2N- -320.1, OH-->CH3O- -431.4
+series pa_corr_e19_b2 : NH2-->CH3NH- -214.0, NH2-->(CH3)2N- -299.5, OH-->CH3O- -391.7
+series pa_dlpno       : NH2-->CH3NH- -0.2, NH2-->(CH3)2N- +6.6, OH-->CH3O- +5.8
+series dE_bc          : NH2-->CH3NH- -265.4, NH2-->(CH3)2N- -387.9, OH-->CH3O- -425.5
+series dE_bc_id       : NH2-->CH3NH- +94.5, NH2-->(CH3)2N- +128.3, OH-->CH3O- +167.3
+series dE_coul        : NH2-->CH3NH- +39.6, NH2-->(CH3)2N- +53.5, OH-->CH3O- +54.2
+series dE_eeq2019     : NH2-->CH3NH- +25.0, NH2-->(CH3)2N- +32.9, OH-->CH3O- +14.6
+anions within-element sd (n = 35): dE_BC 128.7 (identity part 1/2 sum q^2: 45.1), dE_Coulomb(curcuma) 30.7, dE_eeq2019 29.9, correction 146.8, err_b2 30.7
+cations within-element sd (n = 29): dE_BC 191.6 (identity part 1/2 sum q^2: 19.4), dE_Coulomb(curcuma) 27.8, dE_eeq2019 30.3, correction 171.8, err_b2 22.4
+
+per species: label | el | role | q_bc site | q2 site | Hirsh | dE_BC | dE_Coul | dE_eeq2019 | err_b2 | err_corr
+  CN-              C  anion  -0.451 -0.131 -0.487    -685.9    +669.0    +707.5   +878.5   -476.5
+  CH3-             C  anion  -0.568 -0.156 -0.615    -257.9    +606.7    +618.3   +915.9    +51.3
+  HCC-             C  anion  -0.554 -0.397 -0.605    -388.0    +604.7    +673.1   +836.5   -156.2
+  NH2-             N  anion  -0.764 -0.880 -0.772    -238.1    +629.1    +639.7   +939.8    +72.6
+  CH3NH-           N  anion  -0.451 -0.671 -0.625    -503.5    +668.7    +664.7  +1016.4   -155.8
+  OH-              O  anion  -0.948 -0.950 -0.882    -204.9    +630.4    +662.4   +970.7   +135.5
+  CH3O-            O  anion  -0.512 -0.671 -0.648    -630.4    +684.6    +676.9  +1013.3   -301.7
+  HCOO-            O  anion  -0.484 -0.629 -0.491    -490.2    +727.7    +726.5  +1013.7   -204.2
+  SH-              S  anion  -0.888 -0.944 -0.931     -79.2    +648.3    +667.7   +950.9   +223.4
+  CH3S-            S  anion  -0.610 -0.623 -0.815    -125.7    +671.1    +683.0   +965.9   +169.2
+  PH2-             P  anion  -0.675 -0.571 -0.746    -129.0    +620.5    +621.5   +934.9   +185.3
+  CH3PH-           P  anion  -0.454 -0.374 -0.647    -214.6    +655.7    +661.6   +964.7    +94.5
+  F-               F  anion  -1.000 -1.000 -0.994    -379.0    +533.1    +728.4   +832.5    -79.7
+  Cl-              Cl anion  -1.000 -1.000 -1.000    -337.5    +604.9    +684.3   +886.9    -55.5
+  Br-              Br anion  -1.000 -1.000 -0.999    -325.4    +611.7    +747.9   +870.1    -67.0
+  I-               I  anion  -1.000 -1.000 -1.000    -318.5    +651.4    +779.4   +912.5    -57.5
+  C2H3-            C  anion  -0.418 -0.220 -0.530    -444.2    +634.5    +658.0   +916.7   -162.0
+  CH2CN-           C  anion  -0.289 -0.111 -0.356    -423.5    +692.9    +712.1   +968.2   -148.3
+  CH3COCH2-        C  anion  -0.220 -0.094 -0.293    -358.1    +698.2    +702.2   +985.6    -70.8
+  C6H5-            C  anion  -0.200 -0.299 -0.415    -619.7    +703.3    +697.8   +958.4   -364.6
+  (CH3)2N-         N  anion  -0.303 -0.502 -0.475    -626.0    +682.7    +672.6  +1054.6   -254.1
+  N3-              N  anion  -0.461 -0.589 -0.504    -561.8    +732.8    +755.5   +995.8   -298.7
+  HC(O)NH-         N  anion  -0.412 -0.604 -0.463    -434.9    +708.4    +710.0   +983.5   -159.8
+  NCO- (N side)    N  anion  -0.557 -0.682 -0.569    -581.7    +733.3    +741.9  +1002.5   -312.5
+  CH3COO-          O  anion  -0.399 -0.595 -0.488    -185.8    +731.8    +728.1   +998.9    +81.2
+  C6H5O-           O  anion  -0.383 -0.568 -0.488    -330.0    +716.4    +718.8   +968.3    -78.2
+  HOO-             O  anion  -0.643 -0.597 -0.685    -474.9    +701.7    +708.5   +989.0   -187.7
+  NO2- (O side)    O  anion  -0.461 -0.479 -0.445    -662.6    +714.6    +745.7   +968.5   -408.7
+  HCS2-            S  anion  -0.431 -0.483 -0.484    -187.6    +696.7    +719.1   +956.7    +72.4
+  CH2=CHS-         S  anion  -0.495 -0.555 -0.665    -266.7    +680.7    +697.4   +950.1     +2.7
+  SCN- (S side)    S  anion  -0.517 -0.499 -0.532    -374.5    +714.0    +738.1   +972.7   -115.8
+  (CH3)2P-         P  anion  -0.306 -0.266 -0.550    -310.2    +672.4    +677.3   +972.9     -9.7
+  HCC-PH-          P  anion  -0.321 -0.377 -0.457    -382.9    +661.2    +692.0   +906.7   -137.4
+  CH2=CH-PH-       P  anion  -0.338 -0.327 -0.502    -354.5    +667.0    +681.5   +962.8    -58.6
+  HC(O)PH-         P  anion  -0.365 -0.293 -0.456    -393.2    +695.7    +708.7   +999.6    -89.3
+  H2F+             F  cation +0.305 -0.480 +0.210   -1189.7    -959.7    -982.5   -994.6  -1224.6
+  H2Cl+            Cl cation +0.492 +0.402 +0.494    -791.1    -939.7    -950.8  -1025.5   -876.8
+  H2Br+            Br cation +0.559 +0.530 +0.569    -598.9    -920.2    -910.4   -999.4   -678.2
+  CH3FH+           F  cation +0.088 -0.282 +0.104    -852.3    -897.9    -910.0   -968.3   -922.7
+  CH3ClH+          Cl cation +0.302 +0.064 +0.374    -626.6    -892.4    -895.6   -997.6   -731.8
+  CH3BrH+          Br cation +0.346 +0.217 +0.449    -551.3    -886.0    -885.1   -979.8   -645.1
+  H3O+             O  cation +0.127 -0.640 +0.070   -1397.5    -932.7    -953.3  -1018.2  -1482.9
+  CH3OH2+          O  cation +0.020 -0.476 +0.036    -996.5    -889.2    -894.2   -986.3  -1093.6
+  (CH3)2OH+        O  cation -0.017 -0.355 +0.031    -705.4    -868.8    -866.3   -970.6   -807.2
+  HCOOH2+          O  cation +0.010 -0.382 -0.017   -1245.6    -930.2    -937.0  -1046.3  -1361.7
+  (CH3)2COH+       O  cation -0.053 -0.438 -0.029    -856.0    -870.8    -872.0  -1001.1   -986.2
+  NH4+             N  cation +0.072 -0.713 +0.072   -1300.1    -905.2    -917.0  -1009.5  -1404.4
+  CH3NH3+          N  cation +0.016 -0.502 +0.059    -971.8    -875.4    -877.4   -987.8  -1084.3
+  (CH3)2NH2+       N  cation +0.004 -0.321 +0.058    -719.0    -859.5    -856.9   -975.3   -834.8
+  C5H5NH+          N  cation +0.004 -0.236 +0.023    -666.2    -860.5    -862.5   -986.9   -792.6
+  (CH3)3NH+        N  cation +0.006 -0.195 +0.065    -495.2    -849.0    -843.7   -967.5   -613.7
+  H3S+             S  cation +0.361 +0.212 +0.481    -643.5    -915.1    -916.3  -1028.4   -756.8
+  CH3SH2+          S  cation +0.257 +0.125 +0.405    -580.3    -878.3    -882.7   -998.9   -700.8
+  (CH3)2SH+        S  cation +0.218 +0.103 +0.357    -429.5    -858.9    -863.1   -982.8   -553.4
+  H2C=SH+          S  cation +0.333 +0.324 +0.411    -634.2    -895.6    -906.4  -1024.8   -763.3
+  PH4+             P  cation +0.409 +0.065 +0.549    -361.6    -889.1    -890.7  -1021.9   -494.4
+  CH3PH3+          P  cation +0.361 +0.074 +0.489    -327.0    -865.0    -866.5  -1004.1   -466.0
+  (CH3)2PH2+       P  cation +0.339 +0.081 +0.449    -214.2    -850.9    -852.2   -996.3   -359.6
+  (CH3)3PH+        P  cation +0.333 +0.087 +0.422     -76.2    -841.8    -842.2   -993.3   -227.7
+  HCO+             C  cation +0.467 +0.644 +0.565    -982.5    -980.4    -984.9  -1034.9  -1037.0
+  C2H3+            C  cation +0.128 +0.096 +0.341   -1010.6    -901.5    -911.9  -1041.3  -1150.4
+  C2H5+            C  cation +0.082 -0.064 +0.147    -956.5    -881.4    -887.6   -946.7  -1021.8
+  C6H7+            C  cation +0.044 -0.039 -0.004    -568.6    -851.3    -857.0  -1011.1   -728.4
+  CH5+             C  cation +0.121 -0.160 +0.063   -1092.3    -897.0    -902.7   -969.6  -1164.9
+
+DECISIONS taken during the work (not fixed in the task text):
+  - E2 reference functional: the curcuma Coulomb term of the A' run (E_lin + E_hard + E_pair at the Phase-2 charges, b2, f110 aprime_rows) because PA_curcuma contains exactly that term; eeq2019 of multicharge is a different parametrisation (chi, eta, alpha, CN) and is reported as a seen secondary variant, not counted
+  - E2 counted tests = anions b2 and cations b2 (permutation threshold 0.025 each); the verdict "carries" is the anion row as pre-set (M0, sd ratio and permutation); cations reported with the same three numbers; b2 + CSR and eeq2019 rows seen, not counted. b2 + CSR uses the same correction (CSR is a constant per topology and does not change the Coulomb term)
