@@ -918,6 +918,35 @@ frag-ensemble variants rebuild the topology, so they follow by construction (var
   incl. `gfnff_param_fallbacks` (369); structinv 285/286 (known formic-acid rotate 3.7e-8; 4 new ion pairs excluded for gfn1/gfn2: SCF not converged, fd 1.3e-6);
   `check_docs.py` 2 known errors. Not run: GPU; V1 not built.
 
+## F1.23 V1 narrower anionic-site hybridisation (Dec 15, 2026)
+
+🤖 ⚙️, not reviewed; no ORCA. Two opt-ins on top of `rev_anion_hyb_protonated` (no effect without it; default = F1.22 bit for bit): `rev_anion_hyb_elements`
+(String, "" = all; e.g. `N,P`: only these site elements change, the candidate search and the per-group count stay those of F1.22) and `rev_anion_hyb_co_fix`
+(Bool: an O/S candidate still at sp from the reference CO rule, i.e. bare OH-/SH-, goes one step to sp2 instead of two to sp3). Cache key `|anionhyb_el=`, `|anionhyb_co=1` only when set.
+- **Deviation from the task (agent decision):** the literal co_fix ("CO rule off, then sp3 by nb + 1") ends OH-/SH- at sp3 as F1.20 does, so V1b would equal F1.22 except at C. Built
+  instead: one step. The literal form = elements `N,P,O,S` without co_fix (`V1b_lit`), measured too. V1a = `N,P`; V1b = `N,P,O,S` + co_fix.
+- md5 gate (`f123_bitwise.py`, binary 57b6468b; the final `release_m` build 0c866399 after the CMake re-run gives equal md5 on 180 of 180 hold-out-3 single points, 975 structures): off and protonated alone = F1.22 975/975; V1a/V1b/V1b_lit on charge >= 0 = off 844/844; anions changed 8 / 28 / 28,
+  all inside the F1.22 set (V1b_lit = F1.22 on 28 of 32; the other 4 are C sites). co_fix: OH- +24.3 instead of +47.7, SH- +20.1 instead of +26.4 kcal/mol anion energy.
+
+| tuning data (SEEN: V1 derived from F1.20 on them), kcal/mol | off (b2) | F1.22 | V1a | V1b | V1b_lit |
+|---|---|---|---|---|---|
+| PA anions LOO-MAD, n = 35 (31 LOO) (ratio) | 28.46 | 29.86 (1.049) | 27.01 (0.949) | 28.56 (1.004) | 29.87 (1.049) |
+| sd ratio (n = 31) | 1.80 | 2.02 | 1.87 | 1.94 | 2.02 |
+| hold-out 1 MAD, n = 14 (ratio) / hold-out 2, n = 20 (ratio, sd) | 32.71 / 23.57 | 28.38 (0.868) / 16.75 (0.711, 2.86) | 29.03 (0.888) / 16.76 (0.711, 2.87) | 28.24 (0.864) / 16.71 (0.709, 2.86) | as F1.22 |
+| element LOO 35 O / S (n = 7 / 5); N, P as F1.22 (22.9, 29.4) | 19.7 / 10.0 | 28.4 / 15.6 | 19.7 / 10.0 | 24.0 / 13.8 | 28.4 / 15.6 |
+| series gap N / O (DLPNO +6.6 / +5.8) | 114.7 / 42.6 | 77.8 / 78.0 | 77.8 / 42.6 | 77.8 / 54.6 | 77.8 / 78.0 |
+| sentinels worst change; PT carried rms fwd / bwd | - ; 13.26 / 6.16 | BH76 -1.27; 10.41 / 5.16 | all 0.000; = | BH76 -0.64, AHB21 -0.008; 13.07 / 5.83 | BH76 -1.27; 10.41 / 5.16 |
+
+- Reading (in sample, no test): V1a keeps the N gain and removes the O/S loss (LOO 0.949; first form below 1); co_fix halves the OH-/SH- overshoot but V1b still loses at O
+  (24.0 vs 19.7) and S; neither form meets the F1.20 criterion (A) (ratio <= 0.85, sd <= 1.4) on the data it came from; hold-out 1/2 numbers are no longer out of sample.
+- Scorecard axes e (sugar), f (562 Q5 neutrals bitwise), cations: unchanged for all arms (`test_cases/revgfnff_scorecard/f123_*.md`, not tracked); `--with-md` not run.
+- Hold-out 3 pre-registration: [REV_GFNFF_V1_HOLDOUT3_PREREG_2026-12-15.md](REV_GFNFF_V1_HOLDOUT3_PREREG_2026-12-15.md), 30 new saturated-site anions (N 12, P 8, O 5, S 5),
+  constants frozen on the 69 tuning anions. **As specified it cannot decide**: P(sd ratio <= 1.4) about 0.02 for either arm; a true ratio 0.76 is unreachable (constants absorb the
+  uniform shift; best expected ratio 0.81-0.83), P(criteria 1, 3, 4) 0.31 (V1a) / 0.42 (V1b) even if V1 is fully right. Operator decision on the criteria before ORCA (PREREG f).
+- Checks: `cli_gfnff_29` (defaults bitwise, element filter, co_fix one step, unknown symbol error; FD gate V1b methoxide 1.0e-8, hydrosulfide 4.0e-9, methanide 6.4e-9,
+  V1a dimethylamide 1.1e-8 Eh/A); `cli_gfnff_*` + `gfnff_param_fallbacks` 37/37 (1 GPU skipped); `check_gfnff_fallbacks.py` 373 literals, 0 mismatches; structinv 293/294
+  (known formic-acid rotate 3.7e-8; new library structure `dimethylamide.r2scan3c`); `check_docs.py` 2 known errors + the untracked PREREG link. GPU: host topology only, not run. Files: `test_cases/revgfnff_q2b_evb/f123_bitwise.py`, `f123_tuning.py`, `f123_holdout3_predict.py` (`.out`, `.json`); `f123_sp/`, `f123_holdout3/` not for commit.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;

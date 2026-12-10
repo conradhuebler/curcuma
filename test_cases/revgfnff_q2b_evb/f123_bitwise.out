@@ -1,0 +1,11 @@
+975 structures, new binary 57b6468b4fdf; 4875 runs to do
+runs with nonzero rc: 0 []
+G1 switch off, new == F1.22: 975 of 975 equal; differ: []
+G2 protonated alone, new == F1.22 on: 975 of 975 equal; differ: []
+anions: 131; changed by protonated alone (F1.22 rule): 32
+V1a: G3 charge >= 0 equal to off 844 of 844 (differ []); anions changed 8 (outside the F1.22 set: []); of the 32 F1.22-changed anions equal to F1.22 on: 8
+   changed: PA/A1n_ion_NH2 +15.02; PA/A1n_ion_PH2 +9.10; PA/A8b_CH3NH_m +34.83; PA/A8b_CH3PH_m +8.14; PA/A9_Me2N +52.01; PA/A9_Me2P +6.27; G21EA/EA_12 +15.01; G21EA/EA_18 +9.10
+V1b: G3 charge >= 0 equal to off 844 of 844 (differ []); anions changed 28 (outside the F1.22 set: []); of the 32 F1.22-changed anions equal to F1.22 on: 11
+   changed: PA/A1_ion_OH +24.33; PA/A1_ion_SH +20.14; PA/A1n_ion_NH2 +15.02; PA/A1n_ion_PH2 +9.10; PA/A8_CH3O_m +12.32; PA/A8_CH3S_m +5.18; PA/A8b_CH3NH_m +34.83; PA/A8b_CH3PH_m +8.14; PA/A9_HOO -9.36; PA/A9_Me2N +52.01; PA/A9_Me2P +6.27; AHB21/10 +24.28; AHB21/10A +24.34; AHB21/15 +20.07; AHB21/15A +20.07; AHB21/16 +20.06; AHB21/16A +20.07; AHB21/17 +19.94; AHB21/17A +20.05; AHB21/9 +24.33; AHB21/9A +24.33; BH76/hoch3fcomp2 +24.34; BH76/hoch3fts +4.13; BH76/oh- +24.34; G21EA/EA_12 +15.01; G21EA/EA_13 +24.33; G21EA/EA_18 +9.10; G21EA/EA_19 +20.23
+V1b_lit: G3 charge >= 0 equal to off 844 of 844 (differ []); anions changed 28 (outside the F1.22 set: []); of the 32 F1.22-changed anions equal to F1.22 on: 28
+   changed: PA/A1_ion_OH +47.68; PA/A1_ion_SH +26.37; PA/A1n_ion_NH2 +15.02; PA/A1n_ion_PH2 +9.10; PA/A8_CH3O_m +12.32; PA/A8_CH3S_m +5.18; PA/A8b_CH3NH_m +34.83; PA/A8b_CH3PH_m +8.14; PA/A9_HOO -9.36; PA/A9_Me2N +52.01; PA/A9_Me2P +6.27; AHB21/10 +48.69; AHB21/10A +47.73; AHB21/15 +26.30; AHB21/15A +26.30; AHB21/16 +26.29; AHB21/16A +26.29; AHB21/17 +26.16; AHB21/17A +26.27; AHB21/9 +48.49; AHB21/9A +47.68; BH76/hoch3fcomp2 +48.40; BH76/hoch3fts +7.40; BH76/oh- +47.77; G21EA/EA_12 +15.01; G21EA/EA_13 +47.59; G21EA/EA_18 +9.10; G21EA/EA_19 +26.46

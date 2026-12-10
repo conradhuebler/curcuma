@@ -6003,7 +6003,13 @@ std::string GFNFF::computeTopologyFingerprint() const
     // Claude Generated (Dec 14, 2026, F1.20; F1.22): anionic-site hybridisation changes the cached hybridisation
     // and everything built on it. Since F1.22 the gate is the integer charge of the atom's EEQ constraint group, not
     // the net charge, so the key is appended whenever the switch is on ("=2": the F1.20 rule "=1" is not reused).
-    if (m_parameters.value("rev_anion_hyb_protonated", false)) data += "|anionhyb=2";
+    if (m_parameters.value("rev_anion_hyb_protonated", false)) {
+        data += "|anionhyb=2";
+        // Claude Generated (Dec 15, 2026, F1.23 V1): appended only when not default, so the F1.22 key is unchanged
+        const std::string el = m_parameters.value("rev_anion_hyb_elements", std::string(""));
+        if (!el.empty()) data += "|anionhyb_el=" + el;
+        if (m_parameters.value("rev_anion_hyb_co_fix", false)) data += "|anionhyb_co=1";
+    }
     // Use std::hash for a fast, non-cryptographic fingerprint
     size_t hash = std::hash<std::string>{}(data);
     return std::to_string(hash);
@@ -12088,6 +12094,39 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
                 any_negative = true;
             }
         }
+        // F1.23 (Claude Generated, Dec 15, 2026; opt-in V1): rev_anion_hyb_elements restricts which candidate
+        // elements are changed (empty = all, the F1.22 rule); rev_anion_hyb_co_fix raises a CO-rule sp site
+        // (bare OH-/SH-) one step to sp2 instead of two to sp3. Neither changes the candidate search or the
+        // group count below, so the set of fired sites is a subset of the F1.22 set.
+        bool el_allowed[17] = { false };
+        {
+            const std::string el_spec = m_parameters.value("rev_anion_hyb_elements", std::string(""));
+            bool any_token = false;
+            std::string tok;
+            auto flush = [&]() {
+                if (tok.empty()) return;
+                std::string t;
+                for (char c : tok) t += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                int z = 0;
+                if (t == "C") z = 6;
+                else if (t == "N") z = 7;
+                else if (t == "O") z = 8;
+                else if (t == "P") z = 15;
+                else if (t == "S") z = 16;
+                else
+                    throw std::runtime_error("rev_anion_hyb_elements: unknown site element '" + tok + "' (allowed: C, N, O, P, S)");
+                el_allowed[z] = true;
+                any_token = true;
+                tok.clear();
+            };
+            for (char c : el_spec) {
+                if (std::isalpha(static_cast<unsigned char>(c))) tok += c;
+                else flush();
+            }
+            flush();
+            if (!any_token) el_allowed[6] = el_allowed[7] = el_allowed[8] = el_allowed[15] = el_allowed[16] = true;
+        }
+        const bool co_fix = m_parameters.value("rev_anion_hyb_co_fix", false);
         std::vector<int> candidates;
         std::vector<int> group_count(ngroup, 0);
         for (int i = 0; i < m_atomcount && any_negative; ++i) {
@@ -12115,10 +12154,18 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
                         i, m_atoms[i], g + 1, qgroup[g], group_count[g]));
                 continue;
             }
+            if (!el_allowed[m_atoms[i]]) {
+                if (CurcumaLogger::get_verbosity() >= 3)
+                    CurcumaLogger::info(fmt::format("rev_anion_hyb_protonated: atom {} (Z={}) not changed: element not in rev_anion_hyb_elements",
+                        i, m_atoms[i]));
+                continue;
+            }
+            // co_fix: an O/S site still at hyb 1 here was set by the CO rule (one neighbour that has one neighbour)
+            const int target = (co_fix && (m_atoms[i] == 8 || m_atoms[i] == 16) && hyb[i] == 1) ? 2 : 3;
             if (CurcumaLogger::get_verbosity() >= 3)
-                CurcumaLogger::info(fmt::format("rev_anion_hyb_protonated: atom {} (Z={}, {} neighbours) hyb {} -> 3",
-                    i, m_atoms[i], static_cast<int>(nbdum[i].size()), hyb[i]));
-            hyb[i] = 3;
+                CurcumaLogger::info(fmt::format("rev_anion_hyb_protonated: atom {} (Z={}, {} neighbours) hyb {} -> {}",
+                    i, m_atoms[i], static_cast<int>(nbdum[i].size()), hyb[i], target));
+            hyb[i] = target;
         }
     }
 

@@ -1,0 +1,147 @@
+F1.23 hold-out 3 pre-registration, model side. kcal/mol (kJ/mol = x 4.184). err = PA_model - PA_DLPNO, anion PA = E(HA) - E(A-).
+frozen binary /tmp/curcuma_frozen_f113 md5 a8c2bedfe346a9b9dcbf4724a3e1e03c; new binary /tmp/claude-1000/-home-conrad-src-curcuma-branches-revgfnff-curcuma/87c47f20-2a53-462d-8459-0a4904dd0de7/scratchpad/curcuma_f123 md5 57b6468b4fdf0c5244a4a09e6291aed8
+tuning set: 69 anions (train 35, h1 14, h2 20); off arm equal in both scorecards: max dev 0.0e+00
+| arm | c_C | c_N | c_O | c_P | c_S | n N/O/P/S |
+| off | 948.49 | 1017.12 | 998.63 | 966.25 | 961.83 | 15/14/14/11 |
+| V1a | 948.49 | 983.84 | 998.63 | 960.47 | 961.83 | 15/14/14/11 |
+| V1b | 948.49 | 983.84 | 991.93 | 960.47 | 956.86 | 15/14/14/11 |
+tuning (in sample, N/O/P/S n = 54) V1a: MAD off 18.48, V1a 15.40, ratio 0.834; sd ratio off 1.70, V1a 1.76; per element ratio N 0.558 (n 15), P 0.981 (n 14), O 1.000 (n 14), S 1.000 (n 11)
+tuning (in sample, N/O/P/S n = 54) V1b: MAD off 18.48, V1b 15.66, ratio 0.848; sd ratio off 1.70, V1b 1.83; per element ratio N 0.558 (n 15), P 0.981 (n 14), O 1.017 (n 14), S 1.076 (n 11)
+single points: 300, failed: []
+new binary without flags == frozen binary (md5 of energy + gradient): 60 of 60
+neutral acids, arm == off_new bitwise: {'F122': 30, 'V1a': 30, 'V1b': 30} of 30
+| # | species | el | n_heavy (reg.) | conn. kept A / HA | fired F122 / V1a / V1b (atom Z hyb->new) | PA_model off | dPA V1a | dPA V1b | pred off | pred V1a | pred V1b | V1a != V1b | tags |
+| 1 | i-C3H7NH- | N | 1 (1) | True / True | 3Z7:2->3 / 3Z7:2->3 / 3Z7:2->3 | 597.8 | -35.5 | -35.5 | -419.3 | -421.5 | -421.5 | no | alkyl |
+| 2 | CH3(C2H5)N- | N | 2 (2) | True / True | 1Z7:2->3 / 1Z7:2->3 / 1Z7:2->3 | 642.5 | -52.7 | -52.7 | -374.6 | -394.1 | -394.1 | no | alkyl |
+| 3 | i-C3H7PH- | P | 1 (1) | True / True | 3Z15:2->3 / 3Z15:2->3 / 3Z15:2->3 | 598.4 | -7.7 | -7.7 | -367.9 | -369.7 | -369.7 | no | alkyl |
+| 4 | CH3(C2H5)P- | P | 2 (2) | True / True | 1Z15:2->3 / 1Z15:2->3 / 1Z15:2->3 | 595.0 | -6.2 | -6.2 | -371.3 | -371.7 | -371.7 | no | alkyl |
+| 5 | n-C3H7O- | O | 1 (1) | True / True | 3Z8:2->3 / - / 3Z8:2->3 | 618.9 | +0.0 | -10.4 | -379.7 | -379.7 | -383.4 | yes | alkyl |
+| 6 | n-C3H7S- | S | 1 (1) | True / True | 3Z16:2->3 / - / 3Z16:2->3 | 605.3 | +0.0 | -5.4 | -356.5 | -356.5 | -356.9 | yes | alkyl |
+| 7 | N2H3- | N | 1 (1) | True / True | 1Z7:2->3 / 1Z7:2->3 / 1Z7:2->3 | 556.4 | -17.5 | -17.5 | -460.7 | -444.9 | -444.9 | no | hetero |
+| 8 | (n-C3H7)2N- | N | 2 (2) | True / True | 3Z7:2->3 / 3Z7:2->3 / 3Z7:2->3 | 637.1 | -52.7 | -52.7 | -380.0 | -399.5 | -399.5 | no | alkyl |
+| 9 | CH3OO- | O | 1 (1) | True / True | 2Z8:2->3 / - / 2Z8:2->3 | 647.7 | +0.0 | -8.8 | -351.0 | -351.0 | -353.1 | yes | hetero |
+| 10 | HSS- | S | 1 (1) | True / True | 1Z16:2->3 / - / 1Z16:2->3 | 596.6 | +0.0 | +11.6 | -365.2 | -365.2 | -348.7 | yes | hetero |
+| 11 | t-C4H9NH- | N | 1 (1) | True / True | 4Z7:2->3 / 4Z7:2->3 / 4Z7:2->3 | 589.5 | -35.4 | -35.4 | -427.6 | -429.8 | -429.8 | no | alkyl |
+| 12 | (i-C3H7)2P- | P | 2 (2) | True / True | 3Z15:2->3 / 3Z15:2->3 / 3Z15:2->3 | 599.1 | -6.9 | -6.9 | -367.2 | -368.3 | -368.3 | no | alkyl |
+| 13 | ClO- | O | 1 (1) | True / True | 0Z8:1->3 / - / 0Z8:1->2 | 615.6 | +0.0 | -7.4 | -383.0 | -383.0 | -383.8 | yes | hetero,co |
+| 14 | CH3SS- | S | 1 (1) | True / True | 2Z16:2->3 / - / 2Z16:2->3 | 602.0 | +0.0 | +11.8 | -359.9 | -359.9 | -343.1 | yes | hetero |
+| 15 | azepanide | N | 2 (2) | True / True | 0Z7:2->3 / 0Z7:2->3 / 0Z7:2->3 | 639.6 | -53.0 | -53.0 | -377.5 | -397.2 | -397.2 | no | ring |
+| 16 | n-C4H9PH- | P | 1 (1) | True / True | 4Z15:2->3 / 4Z15:2->3 / 4Z15:2->3 | 605.9 | -7.7 | -7.7 | -360.4 | -362.3 | -362.3 | no | alkyl |
+| 17 | (CH3)2NNH- | N | 1 (1) | True / True | 3Z7:2->3 / 3Z7:2->3 / 3Z7:2->3 | 608.7 | -29.4 | -29.4 | -408.4 | -404.5 | -404.5 | no | hetero |
+| 18 | neo-C5H11O- | O | 1 (1) | True / True | 5Z8:2->3 / - / 5Z8:2->3 | 613.5 | +0.0 | -9.2 | -385.1 | -385.1 | -387.7 | yes | alkyl |
+| 19 | t-C4H9S- | S | 1 (1) | True / True | 4Z16:2->3 / - / 4Z16:2->3 | 586.2 | +0.0 | -5.3 | -375.6 | -375.6 | -376.0 | yes | alkyl |
+| 20 | (i-C3H7)2N- | N | 2 (2) | True / True | 3Z7:2->3 / 3Z7:2->3 / 3Z7:2->3 | 619.9 | -54.1 | -54.1 | -397.2 | -418.0 | -418.0 | no | alkyl |
+| 21 | P2H3- | P | 1 (1) | True / True | 1Z15:2->3 / 1Z15:2->3 / 1Z15:2->3 | 594.7 | -7.1 | -7.1 | -371.5 | -372.8 | -372.8 | no | hetero |
+| 22 | n-C4H9NH- | N | 1 (1) | True / True | 4Z7:2->3 / 4Z7:2->3 / 4Z7:2->3 | 612.3 | -35.6 | -35.6 | -404.8 | -407.1 | -407.1 | no | alkyl |
+| 23 | (n-C3H7)2P- | P | 2 (2) | True / True | 3Z15:2->3 / 3Z15:2->3 / 3Z15:2->3 | 603.3 | -6.2 | -6.2 | -363.0 | -363.4 | -363.4 | no | alkyl |
+| 24 | CH3(n-C3H7)N- | N | 2 (2) | True / True | 1Z7:2->3 / 1Z7:2->3 / 1Z7:2->3 | 645.7 | -52.7 | -52.7 | -371.5 | -390.9 | -390.9 | no | alkyl |
+| 25 | c-C6H11NH- | N | 1 (1) | True / True | 0Z7:2->3 / 0Z7:2->3 / 0Z7:2->3 | 601.8 | -35.2 | -35.2 | -415.3 | -417.3 | -417.3 | no | ring |
+| 26 | morpholide | N | 2 (2) | True / True | 0Z7:2->3 / 0Z7:2->3 / 0Z7:2->3 | 678.8 | -53.5 | -53.5 | -338.3 | -358.5 | -358.5 | no | ring,hetero |
+| 27 | c-C6H11PH- | P | 1 (1) | True / True | 0Z15:2->3 / 0Z15:2->3 / 0Z15:2->3 | 605.3 | -7.4 | -7.4 | -360.9 | -362.6 | -362.6 | no | ring |
+| 28 | CH3(t-C4H9)P- | P | 2 (2) | True / True | 1Z15:2->3 / 1Z15:2->3 / 1Z15:2->3 | 594.8 | -7.3 | -7.3 | -371.4 | -373.0 | -373.0 | no | alkyl |
+| 29 | c-C6H11O- | O | 1 (1) | True / True | 0Z8:2->3 / - / 0Z8:2->3 | 613.1 | +0.0 | -9.7 | -385.5 | -385.5 | -388.5 | yes | ring |
+| 30 | c-C6H11S- | S | 1 (1) | True / True | 0Z16:2->3 / - / 0Z16:2->3 | 601.1 | +0.0 | -5.4 | -360.7 | -360.7 | -361.1 | yes | ring |
+species with V1a != V1b prediction (> 0.05 kcal/mol): 10 of 30; rule fires (F122) in 30 anions
+saturated-site tuning anions (F1.22 rule fires): 41: ['(C2H5)2N-', '(C2H5)2P-', '(CH3)2CHO-', '(CH3)2CHS-', '(CH3)2N-', '(CH3)2P-', '(CH3)3SiO-', 'C2H5NH-', 'C2H5O-', 'C2H5PH-', 'C2H5S-', 'CF3CH2NH-', 'CF3CH2O-', 'CF3CH2S-', 'CH2FCH2O-', 'CH3(i-C3H7)P-', 'CH3(t-C4H9)N-', 'CH3NH-', 'CH3O-', 'CH3PH-', 'CH3S-', 'CHF2CH2O-', 'H3SiNH-', 'H3SiPH-', 'H3SiS-', 'HOO-', 'NH2-', 'OH-', 'PH2-', 'SH-', 'azetidide', 'c-C3H5PH-', 'c-C3H5S-', 'i-C4H9S-', 'n-C3H7NH-', 'phosphinanide', 'phospholanide', 'piperidide', 'pyrrolidide', 't-C4H9O-', 't-C4H9PH-']
+| arm | noise pool | n | lambda | expected ratio | P(ratio <= 0.85) | P(c1, c3, c4) = P(carries given c2) | P(ratio >= 1.12) | P(c4 fails) | ratio 95 % |
+noise pool V1a / V1 arm: n = 54, MAD 16.6, sd 23.2
+| V1a | V1 arm | 24 | 0.000 | 1.125 | 0.001 | 0.001 | 0.541 | 0.804 | [0.94, 1.35] |
+| V1a | V1 arm | 24 | 0.479 | 1.000 | 0.048 | 0.047 | 0.123 | 0.350 | [0.83, 1.21] |
+| V1a | V1 arm | 24 | 1.000 | 0.882 | 0.362 | 0.357 | 0.006 | 0.047 | [0.73, 1.06] |
+| V1a | V1 arm | 24 | min over lambda in [0, 3]: expected ratio 0.825 at lambda 2.45 | | | | | | |
+| V1a | V1 arm | 24 | - | 0.76 not reachable for lambda <= 4 (mean |d| 5.5) | | | | | |
+| V1a | V1 arm | 27 | 0.000 | 1.130 | 0.001 | 0.001 | 0.552 | 0.818 | [0.95, 1.34] |
+| V1a | V1 arm | 27 | 0.474 | 1.000 | 0.046 | 0.046 | 0.115 | 0.326 | [0.83, 1.21] |
+| V1a | V1 arm | 27 | 1.000 | 0.876 | 0.383 | 0.380 | 0.004 | 0.028 | [0.74, 1.04] |
+| V1a | V1 arm | 27 | min over lambda in [0, 3]: expected ratio 0.820 at lambda 2.45 | | | | | | |
+| V1a | V1 arm | 27 | - | 0.76 not reachable for lambda <= 4 (mean |d| 5.8) | | | | | |
+| V1a | V1 arm | 30 | 0.000 | 1.117 | 0.000 | 0.000 | 0.511 | 0.827 | [0.96, 1.30] |
+| V1a | V1 arm | 30 | 0.473 | 1.000 | 0.032 | 0.032 | 0.083 | 0.324 | [0.84, 1.18] |
+| V1a | V1 arm | 30 | 1.000 | 0.887 | 0.312 | 0.309 | 0.001 | 0.025 | [0.75, 1.04] |
+| V1a | V1 arm | 30 | min over lambda in [0, 3]: expected ratio 0.832 at lambda 2.55 | | | | | | |
+| V1a | V1 arm | 30 | - | 0.76 not reachable for lambda <= 4 (mean |d| 5.3) | | | | | |
+noise pool V1a / off arm: n = 54, MAD 19.9, sd 26.4
+| V1a | off arm | 24 | 0.000 | 1.080 | 0.002 | 0.002 | 0.346 | 0.680 | [0.91, 1.27] |
+| V1a | off arm | 24 | 0.467 | 1.000 | 0.033 | 0.032 | 0.097 | 0.323 | [0.84, 1.19] |
+| V1a | off arm | 24 | 1.000 | 0.917 | 0.177 | 0.173 | 0.010 | 0.068 | [0.79, 1.08] |
+| V1a | off arm | 24 | min over lambda in [0, 3]: expected ratio 0.844 at lambda 2.70 | | | | | | |
+| V1a | off arm | 24 | - | 0.76 not reachable for lambda <= 4 (mean |d| 5.5) | | | | | |
+| V1a | off arm | 27 | 0.000 | 1.083 | 0.002 | 0.002 | 0.346 | 0.689 | [0.92, 1.26] |
+| V1a | off arm | 27 | 0.458 | 1.000 | 0.028 | 0.028 | 0.094 | 0.311 | [0.85, 1.18] |
+| V1a | off arm | 27 | 1.000 | 0.913 | 0.187 | 0.184 | 0.006 | 0.047 | [0.79, 1.06] |
+| V1a | off arm | 27 | min over lambda in [0, 3]: expected ratio 0.839 at lambda 2.65 | | | | | | |
+| V1a | off arm | 27 | - | 0.76 not reachable for lambda <= 4 (mean |d| 5.8) | | | | | |
+| V1a | off arm | 30 | 0.000 | 1.075 | 0.001 | 0.001 | 0.303 | 0.682 | [0.93, 1.23] |
+| V1a | off arm | 30 | 0.458 | 1.000 | 0.017 | 0.016 | 0.069 | 0.306 | [0.86, 1.16] |
+| V1a | off arm | 30 | 1.000 | 0.920 | 0.135 | 0.134 | 0.004 | 0.043 | [0.80, 1.06] |
+| V1a | off arm | 30 | min over lambda in [0, 3]: expected ratio 0.850 at lambda 2.70 | | | | | | |
+| V1a | off arm | 30 | - | 0.76 not reachable for lambda <= 4 (mean |d| 5.3) | | | | | |
+noise pool V1a / V1 arm, saturated sites: n = 41, MAD 16.2, sd 22.8
+| V1a | V1 arm, saturated sites | 24 | 0.000 | 1.134 | 0.002 | 0.002 | 0.574 | 0.828 | [0.95, 1.36] |
+| V1a | V1 arm, saturated sites | 24 | 0.473 | 1.000 | 0.053 | 0.053 | 0.120 | 0.348 | [0.82, 1.21] |
+| V1a | V1 arm, saturated sites | 24 | 1.000 | 0.877 | 0.392 | 0.387 | 0.004 | 0.038 | [0.73, 1.05] |
+| V1a | V1 arm, saturated sites | 24 | min over lambda in [0, 3]: expected ratio 0.823 at lambda 2.35 | | | | | | |
+| V1a | V1 arm, saturated sites | 24 | - | 0.76 not reachable for lambda <= 4 (mean |d| 5.5) | | | | | |
+| V1a | V1 arm, saturated sites | 27 | 0.000 | 1.142 | 0.001 | 0.001 | 0.610 | 0.857 | [0.96, 1.35] |
+| V1a | V1 arm, saturated sites | 27 | 0.479 | 1.000 | 0.042 | 0.042 | 0.115 | 0.332 | [0.83, 1.21] |
+| V1a | V1 arm, saturated sites | 27 | 1.000 | 0.872 | 0.414 | 0.409 | 0.004 | 0.030 | [0.73, 1.05] |
+| V1a | V1 arm, saturated sites | 27 | min over lambda in [0, 3]: expected ratio 0.818 at lambda 2.30 | | | | | | |
+| V1a | V1 arm, saturated sites | 27 | - | 0.76 not reachable for lambda <= 4 (mean |d| 5.8) | | | | | |
+| V1a | V1 arm, saturated sites | 30 | 0.000 | 1.127 | 0.000 | 0.000 | 0.553 | 0.847 | [0.96, 1.31] |
+| V1a | V1 arm, saturated sites | 30 | 0.470 | 1.000 | 0.032 | 0.032 | 0.093 | 0.326 | [0.84, 1.19] |
+| V1a | V1 arm, saturated sites | 30 | 1.000 | 0.882 | 0.355 | 0.353 | 0.002 | 0.024 | [0.75, 1.03] |
+| V1a | V1 arm, saturated sites | 30 | min over lambda in [0, 3]: expected ratio 0.830 at lambda 2.35 | | | | | | |
+| V1a | V1 arm, saturated sites | 30 | - | 0.76 not reachable for lambda <= 4 (mean |d| 5.3) | | | | | |
+noise pool V1b / V1 arm: n = 54, MAD 16.9, sd 23.6
+| V1b | V1 arm | 24 | 0.000 | 1.154 | 0.001 | 0.001 | 0.633 | 0.935 | [0.94, 1.43] |
+| V1b | V1 arm | 24 | 0.462 | 1.000 | 0.058 | 0.048 | 0.136 | 0.636 | [0.82, 1.24] |
+| V1b | V1 arm | 24 | 1.000 | 0.853 | 0.514 | 0.452 | 0.006 | 0.222 | [0.69, 1.04] |
+| V1b | V1 arm | 24 | min over lambda in [0, 3]: expected ratio 0.796 at lambda 2.20 | | | | | | |
+| V1b | V1 arm | 24 | - | 0.76 not reachable for lambda <= 4 (mean |d| 7.3) | | | | | |
+| V1b | V1 arm | 27 | 0.000 | 1.155 | 0.001 | 0.001 | 0.644 | 0.939 | [0.96, 1.40] |
+| V1b | V1 arm | 27 | 0.456 | 1.000 | 0.056 | 0.046 | 0.129 | 0.628 | [0.82, 1.22] |
+| V1b | V1 arm | 27 | 1.000 | 0.850 | 0.516 | 0.444 | 0.001 | 0.223 | [0.70, 1.02] |
+| V1b | V1 arm | 27 | min over lambda in [0, 3]: expected ratio 0.795 at lambda 2.20 | | | | | | |
+| V1b | V1 arm | 27 | - | 0.76 not reachable for lambda <= 4 (mean |d| 7.4) | | | | | |
+| V1b | V1 arm | 30 | 0.000 | 1.139 | 0.001 | 0.001 | 0.608 | 0.936 | [0.97, 1.35] |
+| V1b | V1 arm | 30 | 0.451 | 1.000 | 0.036 | 0.031 | 0.101 | 0.604 | [0.83, 1.19] |
+| V1b | V1 arm | 30 | 1.000 | 0.861 | 0.463 | 0.423 | 0.001 | 0.182 | [0.71, 1.02] |
+| V1b | V1 arm | 30 | min over lambda in [0, 3]: expected ratio 0.808 at lambda 2.25 | | | | | | |
+| V1b | V1 arm | 30 | - | 0.76 not reachable for lambda <= 4 (mean |d| 6.8) | | | | | |
+noise pool V1b / off arm: n = 54, MAD 19.9, sd 26.4
+| V1b | off arm | 24 | 0.000 | 1.104 | 0.004 | 0.004 | 0.450 | 0.867 | [0.91, 1.32] |
+| V1b | off arm | 24 | 0.477 | 1.000 | 0.050 | 0.045 | 0.126 | 0.586 | [0.82, 1.22] |
+| V1b | off arm | 24 | 1.000 | 0.899 | 0.276 | 0.240 | 0.012 | 0.287 | [0.75, 1.08] |
+| V1b | off arm | 24 | min over lambda in [0, 3]: expected ratio 0.817 at lambda 2.70 | | | | | | |
+| V1b | off arm | 24 | - | 0.76 not reachable for lambda <= 4 (mean |d| 7.3) | | | | | |
+| V1b | off arm | 27 | 0.000 | 1.104 | 0.002 | 0.002 | 0.451 | 0.872 | [0.93, 1.30] |
+| V1b | off arm | 27 | 0.470 | 1.000 | 0.040 | 0.034 | 0.111 | 0.588 | [0.83, 1.20] |
+| V1b | off arm | 27 | 1.000 | 0.897 | 0.275 | 0.242 | 0.005 | 0.277 | [0.76, 1.06] |
+| V1b | off arm | 27 | min over lambda in [0, 3]: expected ratio 0.815 at lambda 2.65 | | | | | | |
+| V1b | off arm | 27 | - | 0.76 not reachable for lambda <= 4 (mean |d| 7.4) | | | | | |
+| V1b | off arm | 30 | 0.000 | 1.095 | 0.001 | 0.001 | 0.410 | 0.862 | [0.94, 1.28] |
+| V1b | off arm | 30 | 0.470 | 1.000 | 0.027 | 0.022 | 0.089 | 0.557 | [0.85, 1.18] |
+| V1b | off arm | 30 | 1.000 | 0.906 | 0.216 | 0.198 | 0.003 | 0.241 | [0.78, 1.06] |
+| V1b | off arm | 30 | min over lambda in [0, 3]: expected ratio 0.827 at lambda 2.70 | | | | | | |
+| V1b | off arm | 30 | - | 0.76 not reachable for lambda <= 4 (mean |d| 6.8) | | | | | |
+noise pool V1b / V1 arm, saturated sites: n = 41, MAD 16.7, sd 23.8
+| V1b | V1 arm, saturated sites | 24 | 0.000 | 1.160 | 0.001 | 0.001 | 0.661 | 0.941 | [0.95, 1.42] |
+| V1b | V1 arm, saturated sites | 24 | 0.454 | 1.000 | 0.063 | 0.053 | 0.138 | 0.646 | [0.81, 1.22] |
+| V1b | V1 arm, saturated sites | 24 | 1.000 | 0.845 | 0.541 | 0.477 | 0.001 | 0.205 | [0.68, 1.02] |
+| V1b | V1 arm, saturated sites | 24 | min over lambda in [0, 3]: expected ratio 0.797 at lambda 1.75 | | | | | | |
+| V1b | V1 arm, saturated sites | 24 | - | 0.76 not reachable for lambda <= 4 (mean |d| 7.3) | | | | | |
+| V1b | V1 arm, saturated sites | 27 | 0.000 | 1.163 | 0.001 | 0.001 | 0.674 | 0.948 | [0.97, 1.40] |
+| V1b | V1 arm, saturated sites | 27 | 0.453 | 1.000 | 0.053 | 0.044 | 0.128 | 0.633 | [0.82, 1.22] |
+| V1b | V1 arm, saturated sites | 27 | 1.000 | 0.843 | 0.553 | 0.483 | 0.002 | 0.196 | [0.69, 1.02] |
+| V1b | V1 arm, saturated sites | 27 | min over lambda in [0, 3]: expected ratio 0.796 at lambda 1.75 | | | | | | |
+| V1b | V1 arm, saturated sites | 27 | - | 0.76 not reachable for lambda <= 4 (mean |d| 7.4) | | | | | |
+| V1b | V1 arm, saturated sites | 30 | 0.000 | 1.145 | 0.000 | 0.000 | 0.621 | 0.944 | [0.97, 1.35] |
+| V1b | V1 arm, saturated sites | 30 | 0.444 | 1.000 | 0.042 | 0.036 | 0.101 | 0.619 | [0.84, 1.19] |
+| V1b | V1 arm, saturated sites | 30 | 1.000 | 0.854 | 0.502 | 0.456 | 0.001 | 0.159 | [0.71, 1.02] |
+| V1b | V1 arm, saturated sites | 30 | min over lambda in [0, 3]: expected ratio 0.809 at lambda 1.75 | | | | | | |
+| V1b | V1 arm, saturated sites | 30 | - | 0.76 not reachable for lambda <= 4 (mean |d| 6.8) | | | | | |
+sd-ratio criterion (c2), estimate from the 34 hold-out-1/2 anions (seen), draws of the hold-out-3 composition {'N': 12, 'O': 5, 'P': 8, 'S': 5}:
+  off: P(sd ratio <= 1.4) = 0.002, sd ratio 95 % [1.79, 3.84], median 2.63
+  V1a: P(sd ratio <= 1.4) = 0.019, sd ratio 95 % [1.46, 3.84], median 2.50
+  off: P(sd ratio <= 1.4) = 0.002, sd ratio 95 % [1.79, 3.84], median 2.63
+  V1b: P(sd ratio <= 1.4) = 0.018, sd ratio 95 % [1.48, 3.85], median 2.52

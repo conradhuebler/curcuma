@@ -1018,6 +1018,29 @@
    ]
   },
   {
+   "id": "dimethylamide.r2scan3c",
+   "class": "small",
+   "file": "small/dimethylamide.r2scan3c.xyz",
+   "format": "xyz",
+   "formula": "C2H6N",
+   "natoms": 9,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 463,
+   "sha256": "ce03bf52c4dbae72622470f45c78622e34ae2fa4af3363c996d45fa88ba9565a",
+   "provenance": {
+    "kind": "optimized",
+    "program": "ORCA",
+    "version": "6.1.0",
+    "method": "r2SCAN-3c",
+    "convergence": "TightSCF Opt, Freq: 0 imaginary modes",
+    "description": "dimethylamide anion (q -1), r2SCAN-3c minimum of the RWP-Q Q0 job A9_Me2N (_q0_orca, outside the repository); anionic N lone-pair site for the rev_anion_hyb_elements test (F1.23)",
+    "energy_eh": -134.460100110093
+   }
+  },
+  {
    "id": "dinitrogen",
    "class": "small",
    "file": "small/dinitrogen.xyz",

@@ -193,6 +193,9 @@ set_tests_properties(cli_gfnff_27_rev_anion_hyb_protonated PROPERTIES TIMEOUT 60
 # Claude Generated (Dec 14, 2026, F1.22): rev_anion_hyb_protonated by fragment charge: lone anion = F1.20, ion pairs, zwitterion, two-site anion, FD gate
 add_cli_test(gfnff 28_rev_anion_hyb_fragment_charge)
 set_tests_properties(cli_gfnff_28_rev_anion_hyb_fragment_charge PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
+# Claude Generated (Dec 15, 2026, F1.23): rev_anion_hyb_elements / rev_anion_hyb_co_fix (V1): defaults bitwise, element filter, CO-rule one step, FD gate
+add_cli_test(gfnff 29_rev_anion_hyb_v1)
+set_tests_properties(cli_gfnff_29_rev_anion_hyb_v1 PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

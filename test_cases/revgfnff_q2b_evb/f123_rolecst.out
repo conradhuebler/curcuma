@@ -1,0 +1,96 @@
+F1.23 follow-up: role constant, 69 tuning anions (seen), arms off + ['F122', 'V1a', 'V1b', 'V1b_lit']. kcal/mol (kJ/mol = x 4.184).
+(1) LOO-MAD, one role constant vs element constants (kcal/mol); ratio arm/off [bootstrap 95 %]; sd ratio global / within element
+| set | n | arm | role LOO off -> arm (ratio [95 %]) | element LOO off -> arm (ratio) | sd global off -> arm | sd within off -> arm |
+| train | 35 | F122 | 39.95 -> 39.97 (1.001 [0.91, 1.11]) | 28.46 -> 29.86 (1.049) | 1.97 -> 1.98 | 1.80 -> 2.02 |
+| train | 35 | V1a | 39.95 -> 38.63 (0.967 [0.88, 1.05]) | 28.46 -> 27.01 (0.949) | 1.97 -> 1.96 | 1.80 -> 1.87 |
+| train | 35 | V1b | 39.95 -> 38.88 (0.973 [0.88, 1.07]) | 28.46 -> 28.56 (1.004) | 1.97 -> 1.96 | 1.80 -> 1.94 |
+| train | 35 | V1b_lit | 39.95 -> 39.98 (1.001 [0.91, 1.11]) | 28.46 -> 29.87 (1.049) | 1.97 -> 1.98 | 1.80 -> 2.02 |
+| HO1 | 14 | F122 | 23.57 -> 18.86 (0.800 [0.53, 1.09]) | 15.49 -> 13.41 (0.866) | 1.21 -> 1.36 | 1.49 -> 1.47 |
+| HO1 | 14 | V1a | 23.57 -> 20.23 (0.858 [0.58, 1.16]) | 15.49 -> 13.25 (0.855) | 1.21 -> 1.37 | 1.49 -> 1.46 |
+| HO1 | 14 | V1b | 23.57 -> 18.86 (0.800 [0.53, 1.09]) | 15.49 -> 13.41 (0.866) | 1.21 -> 1.36 | 1.49 -> 1.47 |
+| HO1 | 14 | V1b_lit | 23.57 -> 18.86 (0.800 [0.53, 1.09]) | 15.49 -> 13.41 (0.866) | 1.21 -> 1.36 | 1.49 -> 1.47 |
+| HO2 | 20 | F122 | 32.93 -> 20.15 (0.612 [0.45, 0.81]) | 21.52 -> 19.94 (0.927) | 1.51 -> 1.45 | 2.92 -> 2.86 |
+| HO2 | 20 | V1a | 32.93 -> 20.48 (0.622 [0.43, 0.86]) | 21.52 -> 20.01 (0.930) | 1.51 -> 1.58 | 2.92 -> 2.87 |
+| HO2 | 20 | V1b | 32.93 -> 20.15 (0.612 [0.45, 0.81]) | 21.52 -> 19.94 (0.927) | 1.51 -> 1.45 | 2.92 -> 2.86 |
+| HO2 | 20 | V1b_lit | 32.93 -> 20.15 (0.612 [0.45, 0.81]) | 21.52 -> 19.94 (0.927) | 1.51 -> 1.45 | 2.92 -> 2.86 |
+| pooled69 | 69 | F122 | 34.38 -> 29.65 (0.862 [0.77, 0.97]) | 24.88 -> 22.92 (0.921) | 1.86 -> 1.82 | 1.96 -> 2.06 |
+| pooled69 | 69 | V1a | 34.38 -> 28.76 (0.836 [0.74, 0.93]) | 24.88 -> 22.14 (0.890) | 1.86 -> 1.83 | 1.96 -> 1.98 |
+| pooled69 | 69 | V1b | 34.38 -> 29.16 (0.848 [0.76, 0.94]) | 24.88 -> 22.38 (0.900) | 1.86 -> 1.81 | 1.96 -> 2.02 |
+| pooled69 | 69 | V1b_lit | 34.38 -> 29.65 (0.862 [0.77, 0.97]) | 24.88 -> 22.93 (0.922) | 1.86 -> 1.83 | 1.96 -> 2.06 |
+(2) element means of the role-constant residual (err - mean err over all 69 anions of the arm), pooled 69, kcal/mol
+| arm | role c | C (n) | N | O | P | S | halides | range N,O,P,S | sd of N,O,P,S means | range incl. C |
+| off | 975.08 | -26.6 (11) | +42.0 (15) | +23.5 (14) | -8.8 (14) | -13.3 (11) | -99.6 (4) | 55.3 | 26.5 | 68.6 |
+| F122 | 964.10 | -15.6 (11) | +19.7 (15) | +26.2 (14) | -3.6 (14) | -7.8 (11) | -88.6 (4) | 34.0 | 16.8 | 41.7 |
+| V1a | 966.68 | -18.2 (11) | +17.2 (15) | +32.0 (14) | -6.2 (14) | -4.8 (11) | -91.2 (4) | 38.2 | 18.4 | 50.1 |
+| V1b | 964.52 | -16.0 (11) | +19.3 (15) | +27.4 (14) | -4.0 (14) | -7.7 (11) | -89.0 (4) | 35.1 | 17.3 | 43.4 |
+| V1b_lit | 964.10 | -15.6 (11) | +19.7 (15) | +26.2 (14) | -3.6 (14) | -7.8 (11) | -88.6 (4) | 34.0 | 16.8 | 41.8 |
+   standard errors of the element means (off): C 16.5, N 8.2, O 7.3, P 5.9, S 4.7
+   per set, element mean of the role residual off -> V1a / V1b (N): train +23.7 / +15.1 / +17.3; h1 +48.6 / +13.4 / +15.6; h2 +55.9 / +20.0 / +22.1
+   per set, element mean of the role residual off -> V1a / V1b (O): train +13.8 / +22.2 / +20.5; h1 +37.1 / +45.5 / +37.9; h2 +30.4 / +38.8 / +31.7
+   per set, element mean of the role residual off -> V1a / V1b (P): train -18.2 / -13.7 / -11.5; h1 +0.5 / +1.7 / +3.8; h2 -2.6 / -1.4 / +0.8
+   per set, element mean of the role residual off -> V1a / V1b (S): train -15.8 / -7.4 / -10.3; h1 -20.0 / -11.6 / -14.1; h2 -2.3 / +6.1 / +3.2
+(3) power of criterion versions, hold-out-3 design (model side on xtb geometries), 5000 draws, seed 20261215
+  V1a n20 N+P: mean |d| role 20.9 (mean d -19.8), element constants 7.9
+    version A        true (lam 1)                                    : P(carries) 0.765, P(ratio >= 1.12) 0.002, median ratio 0.771
+    version A        half (lam 0.5)                                  : P(carries) 0.183, P(ratio >= 1.12) 0.085, median ratio 0.950
+    version A        null, tuning biases of off replicate (lam 0)    : P(carries) 0.010, P(ratio >= 1.12) 0.698, median ratio 1.199
+    version A2       true (lam 1)                                    : P(carries) 0.765, P(ratio >= 1.12) 0.002, median ratio 0.771
+    version A2       half (lam 0.5)                                  : P(carries) 0.183, P(ratio >= 1.12) 0.085, median ratio 0.950
+    version A2       null, tuning biases of off replicate (lam 0)    : P(carries) 0.010, P(ratio >= 1.12) 0.698, median ratio 1.199
+    version B        true (lam 1)                                    : P(carries) 0.934, P(ratio >= 1.12) 0.000, median ratio 0.554
+    version B        half (lam 0.5)                                  : P(carries) 0.945, P(ratio >= 1.12) 0.000, median ratio 0.541
+    version B        null, tuning biases of off replicate (lam 0)    : P(carries) 0.940, P(ratio >= 1.12) 0.000, median ratio 0.562
+    version B        null, random element biases tau 26.5 (lam 0)    : P(carries) 0.149, P(ratio >= 1.12) 0.688, median ratio 1.482
+    version B+range  true (lam 1)                                    : P(carries) 0.934, P(ratio >= 1.12) 0.000, median ratio 0.554
+    version B+range  half (lam 0.5)                                  : P(carries) 0.944, P(ratio >= 1.12) 0.000, median ratio 0.541
+    version B+range  null, tuning biases of off replicate (lam 0)    : P(carries) 0.938, P(ratio >= 1.12) 0.000, median ratio 0.562
+    version B+range  null, random element biases tau 26.5 (lam 0)    : P(carries) 0.139, P(ratio >= 1.12) 0.688, median ratio 1.482
+    version B+elem   true (lam 1)                                    : P(carries) 0.891, P(ratio >= 1.12) 0.000, median ratio 0.554
+    version B+elem   half (lam 0.5)                                  : P(carries) 0.903, P(ratio >= 1.12) 0.000, median ratio 0.541
+    version B+elem   null, tuning biases of off replicate (lam 0)    : P(carries) 0.902, P(ratio >= 1.12) 0.000, median ratio 0.562
+    version B+elem   null, random element biases tau 26.5 (lam 0)    : P(carries) 0.144, P(ratio >= 1.12) 0.688, median ratio 1.482
+  V1a n30 all: mean |d| role 16.7 (mean d -10.4), element constants 5.3
+    version A        true (lam 1)                                    : P(carries) 0.544, P(ratio >= 1.12) 0.000, median ratio 0.842
+    version A        half (lam 0.5)                                  : P(carries) 0.049, P(ratio >= 1.12) 0.027, median ratio 0.969
+    version A        null, tuning biases of off replicate (lam 0)    : P(carries) 0.001, P(ratio >= 1.12) 0.526, median ratio 1.127
+    version A2       true (lam 1)                                    : P(carries) 0.544, P(ratio >= 1.12) 0.000, median ratio 0.842
+    version A2       half (lam 0.5)                                  : P(carries) 0.049, P(ratio >= 1.12) 0.027, median ratio 0.969
+    version A2       null, tuning biases of off replicate (lam 0)    : P(carries) 0.001, P(ratio >= 1.12) 0.526, median ratio 1.127
+    version B        true (lam 1)                                    : P(carries) 0.712, P(ratio >= 1.12) 0.000, median ratio 0.656
+    version B        half (lam 0.5)                                  : P(carries) 0.692, P(ratio >= 1.12) 0.000, median ratio 0.653
+    version B        null, tuning biases of off replicate (lam 0)    : P(carries) 0.640, P(ratio >= 1.12) 0.000, median ratio 0.676
+    version B        null, random element biases tau 26.5 (lam 0)    : P(carries) 0.127, P(ratio >= 1.12) 0.646, median ratio 1.303
+    version B+range  true (lam 1)                                    : P(carries) 0.710, P(ratio >= 1.12) 0.000, median ratio 0.656
+    version B+range  half (lam 0.5)                                  : P(carries) 0.686, P(ratio >= 1.12) 0.000, median ratio 0.653
+    version B+range  null, tuning biases of off replicate (lam 0)    : P(carries) 0.628, P(ratio >= 1.12) 0.000, median ratio 0.676
+    version B+range  null, random element biases tau 26.5 (lam 0)    : P(carries) 0.124, P(ratio >= 1.12) 0.646, median ratio 1.303
+    version B+elem   true (lam 1)                                    : P(carries) 0.221, P(ratio >= 1.12) 0.000, median ratio 0.656
+    version B+elem   half (lam 0.5)                                  : P(carries) 0.219, P(ratio >= 1.12) 0.000, median ratio 0.653
+    version B+elem   null, tuning biases of off replicate (lam 0)    : P(carries) 0.212, P(ratio >= 1.12) 0.000, median ratio 0.676
+    version B+elem   null, random element biases tau 26.5 (lam 0)    : P(carries) 0.059, P(ratio >= 1.12) 0.646, median ratio 1.303
+  V1b n30 all: mean |d| role 15.9 (mean d -9.5), element constants 6.8
+    version A        true (lam 1)                                    : P(carries) 0.650, P(ratio >= 1.12) 0.001, median ratio 0.814
+    version A        half (lam 0.5)                                  : P(carries) 0.084, P(ratio >= 1.12) 0.023, median ratio 0.954
+    version A        null, tuning biases of off replicate (lam 0)    : P(carries) 0.001, P(ratio >= 1.12) 0.625, median ratio 1.150
+    version A2       true (lam 1)                                    : P(carries) 0.650, P(ratio >= 1.12) 0.001, median ratio 0.814
+    version A2       half (lam 0.5)                                  : P(carries) 0.084, P(ratio >= 1.12) 0.023, median ratio 0.954
+    version A2       null, tuning biases of off replicate (lam 0)    : P(carries) 0.001, P(ratio >= 1.12) 0.625, median ratio 1.150
+    version B        true (lam 1)                                    : P(carries) 0.772, P(ratio >= 1.12) 0.000, median ratio 0.655
+    version B        half (lam 0.5)                                  : P(carries) 0.740, P(ratio >= 1.12) 0.000, median ratio 0.649
+    version B        null, tuning biases of off replicate (lam 0)    : P(carries) 0.662, P(ratio >= 1.12) 0.000, median ratio 0.672
+    version B        null, random element biases tau 26.5 (lam 0)    : P(carries) 0.116, P(ratio >= 1.12) 0.639, median ratio 1.283
+    version B+range  true (lam 1)                                    : P(carries) 0.772, P(ratio >= 1.12) 0.000, median ratio 0.655
+    version B+range  half (lam 0.5)                                  : P(carries) 0.740, P(ratio >= 1.12) 0.000, median ratio 0.649
+    version B+range  null, tuning biases of off replicate (lam 0)    : P(carries) 0.662, P(ratio >= 1.12) 0.000, median ratio 0.672
+    version B+range  null, random element biases tau 26.5 (lam 0)    : P(carries) 0.107, P(ratio >= 1.12) 0.639, median ratio 1.283
+    version B+elem   true (lam 1)                                    : P(carries) 0.584, P(ratio >= 1.12) 0.000, median ratio 0.655
+    version B+elem   half (lam 0.5)                                  : P(carries) 0.560, P(ratio >= 1.12) 0.000, median ratio 0.649
+    version B+elem   null, tuning biases of off replicate (lam 0)    : P(carries) 0.466, P(ratio >= 1.12) 0.000, median ratio 0.672
+    version B+elem   null, random element biases tau 26.5 (lam 0)    : P(carries) 0.050, P(ratio >= 1.12) 0.639, median ratio 1.283
+P(sd within element of the V1 arm <= that of off), 4000 paired draws of the seen hold-out anions in the hold-out-3 composition:
+  V1a {'N': 12, 'P': 8}: 0.788
+  V1a {'N': 12, 'P': 8, 'O': 5, 'S': 5}: 0.790
+  V1b {'N': 12, 'P': 8}: 0.792
+  V1b {'N': 12, 'P': 8, 'O': 5, 'S': 5}: 0.773
+ORCA cost n30 all: 60 structures, 120 jobs, 47-62 core hours (5.9-7.7 h wall at 8 parallel jobs)
+ORCA cost n20 N+P: 40 structures, 80 jobs, 35-49 core hours (4.4-6.1 h wall at 8 parallel jobs)
