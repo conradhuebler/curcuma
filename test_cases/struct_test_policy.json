@@ -36,6 +36,34 @@
             "gfnff"
           ],
           "why": "plain gfnff has the Phase-2 EEQ pole at an H...H contact of 0.60 A (H negative hardness; also xtb, Known Issue in TODO.md, docs/REV_GFNFF_EEQ_PHASE2_REG.md): the energy jumps by -0.049 Eh within 0.005 A, so the finite-difference test gives 5.0 Eh/A against the analytic gradient (checked with the Dec 4 binary: same value); the structure exists for revgfnff eeq_phase2_reg (test cli_gfnff_20), only plain gfnff is excluded"
+        },
+        "methoxide-na-6a": {
+          "methods": [
+            "gfn1",
+            "gfn2"
+          ],
+          "why": "F1.22 (Dec 14, 2026): constructed neutral ion pair at 6-12 A, made for the revgfnff fragment-charge test (cli_gfnff_28); in gfn1/gfn2 the separated ion pair is a near-degenerate charge-transfer state: native SCF not converged after 151 iterations for methoxide-ammonium-6a (gfn1, gfn2), methoxide-na-12a (gfn1), acetate-ammonium-6a (gfn1), and fd 1.3e-6 > 1e-6 Eh/A for methoxide-na-6a (gfn2), n = 1 each; not analysed, gfnff runs"
+        },
+        "methoxide-na-12a": {
+          "methods": [
+            "gfn1",
+            "gfn2"
+          ],
+          "why": "F1.22 (Dec 14, 2026): constructed neutral ion pair at 6-12 A, made for the revgfnff fragment-charge test (cli_gfnff_28); in gfn1/gfn2 the separated ion pair is a near-degenerate charge-transfer state: native SCF not converged after 151 iterations for methoxide-ammonium-6a (gfn1, gfn2), methoxide-na-12a (gfn1), acetate-ammonium-6a (gfn1), and fd 1.3e-6 > 1e-6 Eh/A for methoxide-na-6a (gfn2), n = 1 each; not analysed, gfnff runs"
+        },
+        "methoxide-ammonium-6a": {
+          "methods": [
+            "gfn1",
+            "gfn2"
+          ],
+          "why": "F1.22 (Dec 14, 2026): constructed neutral ion pair at 6-12 A, made for the revgfnff fragment-charge test (cli_gfnff_28); in gfn1/gfn2 the separated ion pair is a near-degenerate charge-transfer state: native SCF not converged after 151 iterations for methoxide-ammonium-6a (gfn1, gfn2), methoxide-na-12a (gfn1), acetate-ammonium-6a (gfn1), and fd 1.3e-6 > 1e-6 Eh/A for methoxide-na-6a (gfn2), n = 1 each; not analysed, gfnff runs"
+        },
+        "acetate-ammonium-6a": {
+          "methods": [
+            "gfn1",
+            "gfn2"
+          ],
+          "why": "F1.22 (Dec 14, 2026): constructed neutral ion pair at 6-12 A, made for the revgfnff fragment-charge test (cli_gfnff_28); in gfn1/gfn2 the separated ion pair is a near-degenerate charge-transfer state: native SCF not converged after 151 iterations for methoxide-ammonium-6a (gfn1, gfn2), methoxide-na-12a (gfn1), acetate-ammonium-6a (gfn1), and fd 1.3e-6 > 1e-6 Eh/A for methoxide-na-6a (gfn2), n = 1 each; not analysed, gfnff runs"
         }
       }
     },
@@ -59,6 +87,34 @@
             "gfn1"
           ],
           "why": "the structure scaled to 0.30 about its centroid (6-atom anion complex, charge -1) does not run: the test reports a failed gfn1 run, and a direct run of the compressed geometry gives a native gfn2 SCF with max |q| 7.38 e > 5 (error, n = 1 each); the pre-change binary release_cuda_head (Nov 16, 2026) behaves identically; the cause is not analysed; Nov 18, 2026"
+        },
+        "methoxide-na-6a": {
+          "methods": [
+            "gfn1",
+            "gfn2"
+          ],
+          "why": "F1.22 (Dec 14, 2026): constructed neutral ion pair at 6-12 A, made for the revgfnff fragment-charge test (cli_gfnff_28); in gfn1/gfn2 the separated ion pair is a near-degenerate charge-transfer state: native SCF not converged after 151 iterations for methoxide-ammonium-6a (gfn1, gfn2), methoxide-na-12a (gfn1), acetate-ammonium-6a (gfn1), and fd 1.3e-6 > 1e-6 Eh/A for methoxide-na-6a (gfn2), n = 1 each; not analysed, gfnff runs"
+        },
+        "methoxide-na-12a": {
+          "methods": [
+            "gfn1",
+            "gfn2"
+          ],
+          "why": "F1.22 (Dec 14, 2026): constructed neutral ion pair at 6-12 A, made for the revgfnff fragment-charge test (cli_gfnff_28); in gfn1/gfn2 the separated ion pair is a near-degenerate charge-transfer state: native SCF not converged after 151 iterations for methoxide-ammonium-6a (gfn1, gfn2), methoxide-na-12a (gfn1), acetate-ammonium-6a (gfn1), and fd 1.3e-6 > 1e-6 Eh/A for methoxide-na-6a (gfn2), n = 1 each; not analysed, gfnff runs"
+        },
+        "methoxide-ammonium-6a": {
+          "methods": [
+            "gfn1",
+            "gfn2"
+          ],
+          "why": "F1.22 (Dec 14, 2026): constructed neutral ion pair at 6-12 A, made for the revgfnff fragment-charge test (cli_gfnff_28); in gfn1/gfn2 the separated ion pair is a near-degenerate charge-transfer state: native SCF not converged after 151 iterations for methoxide-ammonium-6a (gfn1, gfn2), methoxide-na-12a (gfn1), acetate-ammonium-6a (gfn1), and fd 1.3e-6 > 1e-6 Eh/A for methoxide-na-6a (gfn2), n = 1 each; not analysed, gfnff runs"
+        },
+        "acetate-ammonium-6a": {
+          "methods": [
+            "gfn1",
+            "gfn2"
+          ],
+          "why": "F1.22 (Dec 14, 2026): constructed neutral ion pair at 6-12 A, made for the revgfnff fragment-charge test (cli_gfnff_28); in gfn1/gfn2 the separated ion pair is a near-degenerate charge-transfer state: native SCF not converged after 151 iterations for methoxide-ammonium-6a (gfn1, gfn2), methoxide-na-12a (gfn1), acetate-ammonium-6a (gfn1), and fd 1.3e-6 > 1e-6 Eh/A for methoxide-na-6a (gfn2), n = 1 each; not analysed, gfnff runs"
         }
       }
     },

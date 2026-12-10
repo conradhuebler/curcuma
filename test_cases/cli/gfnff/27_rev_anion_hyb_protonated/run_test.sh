@@ -7,7 +7,7 @@
 #
 # revgfnff (preset b2):
 #   1. switch false == absent (bitwise energy and gradient), methoxide
-#   2. neutral methanol: switch on == off (bitwise energy and gradient; the rule needs a net negative charge)
+#   2. neutral methanol: switch on == off (bitwise energy and gradient; the rule needs a negative group charge, F1.22)
 #   3. F-...H2O (anion without a lone-pair site: F- has no neighbour, water O is saturated): on == off (bitwise)
 #   4. methoxide, hydrosulfide, methanide: the rule fires (verbosity-3 line 'hyb h -> 3' at the O, S, C site) and the energy changes
 #   5. FD gate of the assembled surface with the switch on: methoxide, hydrosulfide, methanide,

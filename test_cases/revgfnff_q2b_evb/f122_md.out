@@ -1,0 +1,26 @@
+system  kind  seed arm rc NaN  t_end       E0 (Eh)    drift plan  var bonds
+cl_w30  nve     42 off  0   F 1000.0    -11.281707    -0.03    0    0    52
+cl_w30  nve     42 on   0   F 1000.0    -11.281707    -0.03    0    0    52
+cl_w30  nve     43 off  0   F 1000.0    -11.281607    -0.07    0    0   105
+cl_w30  nve     43 on   0   F 1000.0    -11.281607    -0.07    0    0   105
+cl_w30  nve     44 off  0   F 1000.0    -11.281578    -0.03    0    0    52
+cl_w30  nve     44 on   0   F 1000.0    -11.281578    -0.03    0    0    52
+cl_w30  short   42 off  0   F   20.0    -11.281707 +1557.47    0    3     6
+cl_w30  short   42 on   0   F   20.0    -11.281707 +1557.47    0    3     6
+oh_w30  nve     42 off  0   F 1000.0    -11.545196    -0.21    0    0    46
+oh_w30  nve     42 on   0   F 1000.0    -11.468831    +1.04    0    0    22
+oh_w30  nve     43 off  0   F 1000.0    -11.544576    -1.01    0    0    70
+oh_w30  nve     43 on   0   F 1000.0    -11.468211    -0.52    0    0    34
+oh_w30  nve     44 off  0   F 1000.0    -11.544888    -0.10    0    0    56
+oh_w30  nve     44 on   0   F 1000.0    -11.468523    +1.63    0    0    17
+oh_w30  short   42 off  0   F   20.0    -11.545196 +1100.86    0    0     0
+oh_w30  short   42 on   0   F   20.0    -11.468831  +341.05    2    4     4
+median NVE drift cl_w30 off: -0.03 kcal/mol/ps (n = 3)
+median NVE drift cl_w30 on: -0.03 kcal/mol/ps (n = 3)
+median NVE drift oh_w30 off: -0.21 kcal/mol/ps (n = 3)
+median NVE drift oh_w30 on: +1.04 kcal/mol/ps (n = 3)
+# Note: the 'short' drift column is meaningless (csvr NVT); plan/var columns of the NVE rows are 0 because SimpleMD at -verbosity 1 hides the FRAGENS lines.
+# Rerun oh_w30 seed 42 NVE at -verbosity 2 (f122_sp/md/v2/, cmd.txt of nve with verbosity 2; Etot identical to the verbosity-1 run in all 4002 csv rows):
+#   on : FRAGENS plan changes 153 (68 x 1->2, 68 x 2->1, 17 x 2->2), variant react rebuilds 25; sum of plan-change dE_jump +0.0031 Eh (+1.9 kcal/mol), sum |dE_jump| 0.0222 Eh
+#   off: FRAGENS plan changes   0, variant react rebuilds 46
+# cl_w30: trajectories on == off identical (trj.xyz without the version line, seeds 42-44).

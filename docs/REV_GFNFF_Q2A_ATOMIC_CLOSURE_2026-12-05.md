@@ -886,6 +886,38 @@ neutral radical fragment inside an anionic system passes the test. Runs: `f120_r
   cation PA uses the anion rule by analogy; PT tolerance +0.01; hold-out 2 shows Y in (ii) because sd 2.86 > 1.4. Gaps: no SN2 hold-out axis (`q0_holdout.py`), no GMTKN55/MOR41-wide or GPU axis.
 - Coupling map: [REV_GFNFF_COUPLING_MAP_2026-12-14.md](REV_GFNFF_COUPLING_MAP_2026-12-14.md) (model site -> findings, status, test, axes; joint variants V1-V4; hold-outs 1 and 2 are now seen for any hybridisation variant).
 
+## F1.22 anionic-site hybridisation by fragment charge (Dec 14, 2026)
+
+🤖 ⚙️, not reviewed. Defect of F1.20: the gate was `m_charge < 0` (GM:12033, cache key GM:6005), the net charge. Data at hybridisation time: Phase 10 of
+`calculateTopologyInfoOnce` (fragments, charge-group / variant override, pass-2 carry) runs before `determineHybridizationFortran`, so `topo.fraglist`/`qfrag` are known;
+only a charged multi-fragment system without override holds the placeholder 0 in pass 1 (reference placement follows after the hybridisation). react corners and
+frag-ensemble variants rebuild the topology, so they follow by construction (variants are fresh instances with their override).
+- Fix (opt-in kept, behaviour changed, PARAM text updated, fallback = default false): candidate test unchanged; candidates of an EEQ constraint group with integer charge
+  Q < 0 fire only if the group holds exactly -Q of them, else none (conservative); placeholder (sum qfrag != net charge) = reference placement (fragment of atom 1);
+  cache key `anionhyb=2` when on. Late decisions: integer test |Q - round Q| < 1e-6; Lewis formal charge of a neutral fragment not used (anion vs radical undecidable).
+- **Consequence not expected by the task:** a pair with net charge 0 is two neutral fragments in GFN-FF (reference rule), so the anion of a pair counts as an anion only
+  with `-gfnff.charge_groups` (file or `ionpairs`); without it the rule does not fire (bitwise, as F1.20).
+- md5 gate (`f122_bitwise.py`, 975 structures, binary 51f415b9): off == F1.20 off 975/975; charge >= 0 on == off 844/844; anions on == F1.20 on 130/131 (32 changed by the
+  switch in both); the difference is BH76/hoch3fts (fragments HO/CH3/F, q -1): F1.20 fired C and O in every variant (+36.2), F1.22 per variant charge (+7.4 kcal/mol).
+
+| case (`f122_pairs.py`, b2, n = 1 each, kcal/mol) | charges | dE on - off | ddE vs alone | fired |
+|---|---|---|---|---|
+| methoxide (q -1) | - | +12.32 | - | O |
+| methoxide + Na 6 / 12 A, + NH4+ 6 A (q 0) | reference (fragments 0) | 0, bitwise | - | none |
+| methoxide + Na 6 / 12 A; + NH4+ 6 A | group file; `ionpairs` | +12.75 / +12.44; +12.75 | +0.43 / +0.12; +0.43 | O |
+| acetate + NH4+ (`ionpairs`), glycine zwitterion (groups +1/-1) | both | 0, bitwise | - | none |
+| ethanediolate q -2 / q -1 | - | +28.60 / 0 bitwise | - | 2 O / none |
+
+- Scorecard (`test_cases/revgfnff_scorecard/f122_anion_hyb_fragcharge.md`): every number equal to F1.20 (LOO 29.86, HO1 28.38, HO2 16.75, BH76 26.03, IL16 0.000, AHB21
+  +0.002, G21EA 586.55, PT rms 10.41/5.16, neutral Q5 390/390). BH76 equal by cancellation: its 4 hoch3fts reactions move by -28.8 each (sum |err| 236.0 both). IL16 cannot
+  change in any charge model (its anions Cl-, NO3-, ClO4-, CF3COO-, CHF2COO-, CH3SO3-, CF3SO3- have no site); AHB21/CHB6 hold no counter-ion pairs. (C) met.
+- react MD (`f122_md.py`, Q7 flags, 1 ps NVE, n = 3 seeds): cl_w30 on == off (identical trajectories); OH- in 30 waters (constructed, not equilibrated): rule fires at t = 0
+  (E0 +47.9), stable, no NaN, median drift on +1.04 vs off -0.21 kcal/mol/ps (|drift| larger in 2 of 3): **not as good as off**. Seed 42 at verbosity 2: 153 FRAGENS plan
+  changes on (0 off), net dE_jump +1.9 kcal/mol, the size of the drift difference: the +48 on the OH- variant makes the ensemble switch placements (n = 1, a reading).
+- Tests: `cli_gfnff_28` (lone anion = F1.20 value, pairs, zwitterion, two-site anion, FD 1.0e-8 Eh/A methoxide + Na 6 A with groups); `cli_gfnff_*` 36/36 (1 GPU skipped)
+  incl. `gfnff_param_fallbacks` (369); structinv 285/286 (known formic-acid rotate 3.7e-8; 4 new ion pairs excluded for gfn1/gfn2: SCF not converged, fd 1.3e-6);
+  `check_docs.py` 2 known errors. Not run: GPU; V1 not built.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;

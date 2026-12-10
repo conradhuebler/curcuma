@@ -1,0 +1,7 @@
+methoxide.r2scan3c
+methoxide-na-6a
+methoxide-na-12a
+methoxide-ammonium-6a
+acetate-ammonium-6a
+glycine-zwitterion
+ethanediolate

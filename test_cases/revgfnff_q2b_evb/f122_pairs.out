@@ -1,0 +1,16 @@
+binary /tmp/claude-1000/-home-conrad-src-curcuma-branches-revgfnff-curcuma/87c47f20-2a53-462d-8459-0a4904dd0de7/scratchpad/curcuma_f122 md5 51f415b9
+case                     E off (Eh)  dE on-off ddE vs meo bitwise fired (atom, Z, hyb before)
+meo                     -1.75827751   +12.3224            False   [[4, 8, 2]]
+meo_na6                 -0.64610039    +0.0000   -12.3224 True    []
+meo_na12                -0.64598916    +0.0000   -12.3224 True    []
+meo_na6_groups          -0.54391727   +12.7513    +0.4289 False   [[4, 8, 2]]
+meo_na12_groups         -0.50493091   +12.4402    +0.1179 False   [[4, 8, 2]]
+meo_nh4                 -1.32150789    +0.0000   -12.3224 True    []
+meo_nh4_ionpairs        -1.08080063   +12.7544    +0.4320 False   [[4, 8, 2]]
+meo_nh4_groups          -1.08080063   +12.7544    +0.4320 False   [[4, 8, 2]]
+ac_nh4                  -1.74813293    +0.0000            True    []
+ac_nh4_ionpairs         -1.54596275    +0.0000            True    []
+gly_zw                  -1.36031845    +0.0000            True    []
+gly_zw_groups           -1.34884045    +0.0000            True    []
+ed_m2                   -3.13716813   +28.6004            False   [[2, 8, 2], [3, 8, 2]]
+ed_m1                   -2.31859415    +0.0000            True    []

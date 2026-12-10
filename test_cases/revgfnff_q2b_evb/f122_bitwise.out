@@ -1,0 +1,7 @@
+975 structures, new binary 51f415b987ad; 2081 runs to do
+runs with nonzero rc: 0 []
+G1 switch off, new == F1.20: 975 of 975 equal; differ: []
+G2 charge >= 0, on == off: 844 of 844 equal; differ: []
+anions: 131; changed by the switch F1.20 32, F1.22 32
+G3 anions, new on == F1.20 on: 130 of 131 equal; differing (1):
+  BH76/hoch3fts                            q -1 nfrag 3 fired F1.20 [1, 5, 5] F1.22 [] skipped 0; on-off F1.20 +36.242 F1.22 +7.397; F1.22 - F1.20 -28.845 kcal/mol

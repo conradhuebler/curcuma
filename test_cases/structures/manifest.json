@@ -164,6 +164,24 @@
    "description": "C36H48N6 as used by the cli/rmsd tests (second of the two variants)"
   },
   {
+   "id": "acetate-ammonium-6a",
+   "class": "clusters",
+   "file": "clusters/acetate-ammonium-6a.xyz",
+   "format": "xyz",
+   "formula": "C2H7NO2",
+   "natoms": 12,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 430,
+   "sha256": "e6a8304eedd32a5cbd597998fcd3c57567909556f9d005ff49a099577474f2e6",
+   "provenance": {
+    "kind": "constructed",
+    "description": "acetate from a z-matrix (C-C 1.53, C-O 1.26, C-C-O 117 deg, C-H 1.09 A, tetrahedral) plus ammonium.ideal-td, r(C...N) = 6 A, no optimisation; constructed by test_cases/revgfnff_q2b_evb/f122_build.py (F1.22, rev_anion_hyb_protonated fragment-charge test)"
+   }
+  },
+  {
    "id": "acetic-acid-dimer",
    "class": "clusters",
    "file": "clusters/acetic-acid-dimer.xyz",
@@ -1061,6 +1079,24 @@
    ]
   },
   {
+   "id": "ethanediolate",
+   "class": "small",
+   "file": "small/ethanediolate.xyz",
+   "format": "xyz",
+   "formula": "C2H4O2",
+   "natoms": 8,
+   "frames": 1,
+   "charge": -2,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 305,
+   "sha256": "de754ae1635802b1da2df71e7bc9fbe9ad46715fb54ae96e957956106aad8d00",
+   "provenance": {
+    "kind": "constructed",
+    "description": "-O-CH2-CH2-O- anti from a z-matrix (C-C 1.53, C-O 1.36, C-H 1.10 A, C-C-O 112 deg), two equivalent alkoxide sites; run with charge -2 or -1, no optimisation; constructed by test_cases/revgfnff_q2b_evb/f122_build.py (F1.22, rev_anion_hyb_protonated fragment-charge test)"
+   }
+  },
+  {
    "id": "ethene",
    "class": "small",
    "file": "small/ethene.xyz",
@@ -1141,6 +1177,24 @@
     "description": "HCOOH + H2O water-assisted proton-transfer TS (8 atoms, q 0); GFN-FF perceives 2 fragments, gfn2 Mulliken charges carry 0.5 e across them (docs/EXTERNAL_CHARGES.md, fragment projection)"
    },
    "notes": "Copied unchanged from test_cases/GMTKN55-testset/WCPT18/ts1h2o/struc.xyz (scripts/fetch_testset.py fetch gmtkn55)"
+  },
+  {
+   "id": "glycine-zwitterion",
+   "class": "small",
+   "file": "small/glycine-zwitterion.xyz",
+   "format": "xyz",
+   "formula": "C2H5NO2",
+   "natoms": 10,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 369,
+   "sha256": "fd69eb19782d1c42102c250ba27f76fca84607ed5373ba70faea7b31d802c0c9",
+   "provenance": {
+    "kind": "constructed",
+    "description": "NH3+-CH2-COO- from a z-matrix (N-C 1.49, C-C 1.53, C-O 1.25, N-H 1.03, C-H 1.09 A, tetrahedral), no optimisation; constructed by test_cases/revgfnff_q2b_evb/f122_build.py (F1.22, rev_anion_hyb_protonated fragment-charge test)"
+   }
   },
   {
    "id": "h-atoms4",
@@ -1523,6 +1577,24 @@
     "convergence": "TightSCF Opt, Freq: 0 imaginary modes",
     "description": "hydrosulfide anion (q -1), r2SCAN-3c minimum of the RWP-Q Q0 job A1_ion_SH (_q0_orca, outside the repository); anionic lone-pair site for the rev_anion_hyb_protonated test (F1.20)",
     "energy_eh": -398.789725339466
+   }
+  },
+  {
+   "id": "hydroxide-water30",
+   "class": "clusters",
+   "file": "clusters/hydroxide-water30.xyz",
+   "format": "xyz",
+   "formula": "H61O31",
+   "natoms": 92,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 2888,
+   "sha256": "5e7e186dab27867f431e87d41409b7e8d395680a08c360774bd6d2550a249688",
+   "provenance": {
+    "kind": "constructed",
+    "description": "OH- in the water shell of test_cases/revgfnff_q7/structs/cl_w30.xyz (Cl replaced by O, H at 0.97 A in the free direction), not equilibrated; constructed by test_cases/revgfnff_q2b_evb/f122_build.py (F1.22 react MD)"
    }
   },
   {
@@ -2069,6 +2141,60 @@
     "unnamed.ch4o.f00834"
    ],
    "needs_name": true
+  },
+  {
+   "id": "methoxide-ammonium-6a",
+   "class": "clusters",
+   "file": "clusters/methoxide-ammonium-6a.xyz",
+   "format": "xyz",
+   "formula": "CH7NO",
+   "natoms": 10,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 376,
+   "sha256": "b8039bc643b3cd5c06278cdfca7b0e7650ccabb82cda022328989f1476cf6761",
+   "provenance": {
+    "kind": "constructed",
+    "description": "methoxide.r2scan3c plus ammonium.ideal-td with N on the C-O axis, r(O...N) = 6 A, no optimisation; constructed by test_cases/revgfnff_q2b_evb/f122_build.py (F1.22, rev_anion_hyb_protonated fragment-charge test)"
+   }
+  },
+  {
+   "id": "methoxide-na-12a",
+   "class": "clusters",
+   "file": "clusters/methoxide-na-12a.xyz",
+   "format": "xyz",
+   "formula": "CH3NaO",
+   "natoms": 6,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 253,
+   "sha256": "a83c39cc1a980f04fe16fcb30118833a5b3028c512289f46a014aff490f5ad2a",
+   "provenance": {
+    "kind": "constructed",
+    "description": "methoxide.r2scan3c unchanged plus Na on the C-O axis, r(O...Na) = 12 A, no optimisation; constructed by test_cases/revgfnff_q2b_evb/f122_build.py (F1.22, rev_anion_hyb_protonated fragment-charge test)"
+   }
+  },
+  {
+   "id": "methoxide-na-6a",
+   "class": "clusters",
+   "file": "clusters/methoxide-na-6a.xyz",
+   "format": "xyz",
+   "formula": "CH3NaO",
+   "natoms": 6,
+   "frames": 1,
+   "charge": 0,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 251,
+   "sha256": "7fcd9d35624a0ce68a1793dad27f6d278ebb863d351f28ae1eaa51b596a9749e",
+   "provenance": {
+    "kind": "constructed",
+    "description": "methoxide.r2scan3c unchanged plus Na on the C-O axis, r(O...Na) = 6 A, no optimisation; constructed by test_cases/revgfnff_q2b_evb/f122_build.py (F1.22, rev_anion_hyb_protonated fragment-charge test)"
+   }
   },
   {
    "id": "methoxide.r2scan3c",

@@ -6000,9 +6000,10 @@ std::string GFNFF::computeTopologyFingerprint() const
     // diagnostic metal-bond switches (default on = unchanged key); appended only when off
     if (!m_parameters.value("eta_bond_promotion", true)) data += "|noeta=1";
     if (!m_parameters.value("tmtm_mchar_attenuation", true)) data += "|nomchar=1";
-    // Claude Generated (Dec 14, 2026, F1.20): anionic-site hybridisation changes the cached hybridisation
-    // and everything built on it; appended only when on and the system is an anion (the rule's own gate)
-    if (m_charge < 0 && m_parameters.value("rev_anion_hyb_protonated", false)) data += "|anionhyb=1";
+    // Claude Generated (Dec 14, 2026, F1.20; F1.22): anionic-site hybridisation changes the cached hybridisation
+    // and everything built on it. Since F1.22 the gate is the integer charge of the atom's EEQ constraint group, not
+    // the net charge, so the key is appended whenever the switch is on ("=2": the F1.20 rule "=1" is not reused).
+    if (m_parameters.value("rev_anion_hyb_protonated", false)) data += "|anionhyb=2";
     // Use std::hash for a fast, non-cryptographic fingerprint
     size_t hash = std::hash<std::string>{}(data);
     return std::to_string(hash);
@@ -12019,18 +12020,29 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
     // imine/carbonyl/carbene centre (F1.19). An anionic lone-pair site is given hyb = 3, the
     // hybridisation of its protonated valence state (nb + 1 neighbours: NH3, H2O, H2S, PH3, CH4).
     // Site = purely topological formal negative charge, never the EEQ charge:
-    //   - the system carries a net negative charge (m_charge < 0), so every neutral and every
-    //     cationic system is untouched bit for bit;
-    //   - Z in {C, N, O, P, S} with nb = V_Z - 1 >= 1 (V = 4, 3, 2, 3, 2), nb from nbdum, no
-    //     neighbour removed by the HC or metal filter (nbf = nb_hc = nb_nometal = nbdum);
-    //   - every neighbour is valence-saturated, so the missing valence cannot be a multiple
+    //   - candidate: Z in {C, N, O, P, S} with nb = V_Z - 1 >= 1 (V = 4, 3, 2, 3, 2), nb from
+    //     nbdum, no neighbour removed by the HC or metal filter (nbf = nb_hc = nb_nometal = nbdum),
+    //     and every neighbour valence-saturated, so the missing valence cannot be a multiple
     //     bond: H, F, Cl, Br, I with 1 neighbour, C/Si with 4, O/S with 2, N/P with 3 and no
-    //     terminal O/S partner (excludes nitro and P=S/P=O-type centres).
+    //     terminal O/S partner (excludes nitro and P=S/P=O-type centres);
+    //   - F1.22 (Dec 14, 2026): the charge test is per EEQ constraint group (the topological
+    //     fragment, or the charge group / frag-ensemble variant group of an override), not the net
+    //     charge of the system. Group charge Q_g = topo.qfrag of the atom's group; it is set in
+    //     Phase 10, before this call. Where Phase 10 left the placeholder of a charged multi-
+    //     fragment system (sum qfrag != net charge; the reference placement is made after the
+    //     hybridisation in pass 1), the same placement is used here: the whole charge on fragment 1.
+    //     The candidates of a group fire only if Q_g is a negative integer and the group holds
+    //     exactly -Q_g candidates; with more (equivalent formal-charge/radical sites, e.g. a radical
+    //     anion) or fewer, none of them fires (the conservative choice). Groups with Q_g >= 0 never
+    //     fire, so a system without a negative group is untouched bit for bit (all neutral systems
+    //     without charge-group input, every cation, ion pairs whose fragments the reference keeps
+    //     neutral).
     // Carboxylate, phenolate, enolate, acceptor carbanions and sulfonate/phosphate oxygens fail
     // the saturation test and keep the reference rule (delocalised charge, conjugated site).
-    // Known gap: a neutral radical fragment (e.g. OH, CH3) inside a negatively charged system
-    // passes the test as well.
-    if (m_charge < 0 && m_parameters.value("rev_anion_hyb_protonated", false)) {
+    // Remaining gap: a group with charge -1 whose charge is delocalised on a non-candidate site and
+    // that also holds one neutral radical candidate (odd electron count) fires on the radical.
+    // F1.20 (until Dec 14, 2026) gated on the net charge (m_charge < 0) and fired every candidate.
+    if (m_parameters.value("rev_anion_hyb_protonated", false)) {
         auto std_valence = [](int z) -> int {
             switch (z) {
             case 1: case 9: case 17: case 35: case 53: return 1;
@@ -12051,7 +12063,36 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
             }
             return true;
         };
-        for (int i = 0; i < m_atomcount; ++i) {
+        // Integer charge of each EEQ constraint group at this point of the topology build (F1.22).
+        const bool frag_ok = topo.nfrag >= 1 && static_cast<int>(topo.fraglist.size()) == m_atomcount
+            && static_cast<int>(topo.qfrag.size()) == topo.nfrag;
+        const int ngroup = frag_ok ? topo.nfrag : 1;
+        std::vector<double> qgroup = frag_ok ? topo.qfrag : std::vector<double>{ static_cast<double>(m_charge) };
+        {
+            double qsum = 0.0;
+            for (double q : qgroup) qsum += q;
+            if (std::abs(qsum - static_cast<double>(m_charge)) > 1e-6) {
+                // pass-1 placeholder of a charged multi-fragment system: reference placement (fragment 1)
+                qgroup.assign(ngroup, 0.0);
+                qgroup[0] = static_cast<double>(m_charge);
+            }
+        }
+        auto group_of_atom = [&](int i) -> int { return frag_ok ? topo.fraglist[i] - 1 : 0; };
+        std::vector<int> group_need(ngroup, 0);  // -Q_g for a negative integer group charge, else 0
+        bool any_negative = false;
+        for (int g = 0; g < ngroup; ++g) {
+            const double q = qgroup[g];
+            const long qi = std::lround(q);
+            if (qi < 0 && std::abs(q - static_cast<double>(qi)) < 1e-6) {
+                group_need[g] = static_cast<int>(-qi);
+                any_negative = true;
+            }
+        }
+        std::vector<int> candidates;
+        std::vector<int> group_count(ngroup, 0);
+        for (int i = 0; i < m_atomcount && any_negative; ++i) {
+            const int g = group_of_atom(i);
+            if (g < 0 || g >= ngroup || group_need[g] == 0) continue;
             const int zi = m_atoms[i];
             if (zi != 6 && zi != 7 && zi != 8 && zi != 15 && zi != 16) continue;
             const int nbi = static_cast<int>(nbdum[i].size());
@@ -12063,9 +12104,20 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
             for (int j : nbdum[i])
                 if (!saturated(j)) { all_saturated = false; break; }
             if (!all_saturated) continue;
+            candidates.push_back(i);
+            group_count[g]++;
+        }
+        for (int i : candidates) {
+            const int g = group_of_atom(i);
+            if (group_count[g] != group_need[g]) {
+                if (CurcumaLogger::get_verbosity() >= 3)
+                    CurcumaLogger::info(fmt::format("rev_anion_hyb_protonated: atom {} (Z={}) not changed: group {} charge {:+.0f} holds {} candidate site(s)",
+                        i, m_atoms[i], g + 1, qgroup[g], group_count[g]));
+                continue;
+            }
             if (CurcumaLogger::get_verbosity() >= 3)
                 CurcumaLogger::info(fmt::format("rev_anion_hyb_protonated: atom {} (Z={}, {} neighbours) hyb {} -> 3",
-                    i, zi, nbi, hyb[i]));
+                    i, m_atoms[i], static_cast<int>(nbdum[i].size()), hyb[i]));
             hyb[i] = 3;
         }
     }
