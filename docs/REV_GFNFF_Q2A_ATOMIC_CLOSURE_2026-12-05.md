@@ -678,6 +678,31 @@ OH- -> CH3O- +203 / +81 / +114 / +24; OH- -> CH3COO- +314 / +193 / +225 / +196. 
 - Even if it passed, the term would remove about 10 % of the anion MAD (28.5 -> 25.7) and leave sd ratio 1.6: not a closure of the PA error.
 - Files: `test_cases/revgfnff_q2b_evb/f115_substituent.py` (`.json`, `.out`), `f115_holdout_predict.py` (`.json`, `.out`). Human review pending.
 
+## F1.15 hold-out result (Dec 12, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Evaluation exactly after [the pre-registration](REV_GFNFF_F115_HOLDOUT_PREREG_2026-12-12.md) (criterion, formulas, frozen values unchanged).
+Reference: r2SCAN-3c Opt+Freq + DLPNO-CCSD(T)/aug-cc-pVTZ TightPNO of 14 anions + 14 acids (P11, ORCA 6.1.0, 56 jobs, all ok, 0 imaginary modes, no re-optimisation needed, connectivity kept;
+wall 1.34 h on 8 cores). Model: b2, frozen binary a8c2bedf, recomputed on the r2SCAN-3c geometries; n_heavy unchanged against the registered values for all 14. Script `test_cases/revgfnff_q2b_evb/f115_holdout_eval.py` (`.json`, `.out`).
+
+| n = 14 anions, err = PA_model - PA_DLPNO | MAD kcal/mol (kJ/mol) | ratio to S0 [bootstrap 95 %] | Spearman rho (within element) |
+|---|---|---|---|
+| S0 (c_Z only) | 32.7 (137) | 1 | - |
+| S1 (primary) | 13.8 (58) | 0.42 [0.27, 0.70] | 0.84 (0.43) |
+| S2 (secondary, best of 4) | 17.8 (74) | 0.54 [0.42, 0.74] | 0.84 (0.45) |
+| S5 (post hoc) | 13.6 (57) | 0.42 [0.26, 0.70] | 0.90 (0.78) |
+
+- **Criterion for S1: 1 ratio 0.42 <= 0.85 met; 2 hold-out slope +34.7 kcal/mol (145 kJ/mol) per heavy neighbour, bootstrap 95 % [+28.5, +38.8], sign positive as in training (+29.0), met; 3 rho 0.84 >= 0.5 met.**
+  Verdict by the pre-registered rule: **the substituent term n_heavy carries (n = 14, S1 passes 1-3).** S2 also passes 1-3 (reported as best of 2, not as support).
+- Where it comes from (post hoc split, not a criterion): the 4 carbanions with n_heavy 3 (outside the training range, n = 4): MAD S0 70.6, S1 14.9; the other 10 (n = 10): S0 17.5, S1 13.4 (ratio 0.76), S2 13.7.
+  Residuals S1 per species: C(CN)3- +22, CH3C(CN)2- +17, (CH3)2C(CHO)- +16, (CH3)2C(CN)- -5, CF3CH2O- +49 (largest, the registered blind spot, inductive effect), others |<= 16|.
+- Limits of the reading: (i) all four n_heavy = 3 species are acceptor-substituted carbanions (CN, CHO), so n_heavy is confounded with delocalisation; the hold-out cannot separate them. (ii) The slope
+  bootstrap rests on 4 C species (x = 2) and 2 diethyl species (x = 1); the other 8 have x <= 0.2. (iii) Within-element rho of S1 is 0.43 (not counted). (iv) The observed ratio 0.42 lies far below the training expectation 0.91
+  [0.71, 1.12]; the part of it that comes from S0 failing outside the carbon training range (n_heavy <= 2) is not a measure of the small-signal effect found in step 1. (v) S1 still leaves MAD 58 kJ/mol; bias +7.7 kcal/mol.
+  (vi) DLPNO, missing ZPE and single conformers as in F1.4; one DLPNO setting.
+- Decisions where the pre-registration is silent (listed in `f115_holdout_eval.out`): evaluability rule, outcome mapping (carries / refuted at ratio >= 1.12 / otherwise not decidable), bootstrap seed 20261212, average-rank Spearman,
+  slope without intercept, S5 sign as in the prediction script. Not run: PBE0/def2-TZVPD (not required), CSR variant, cations.
+- Consequence: the empirical per-element substituent term is supported as a description of this error (S1 13.8 vs S0 32.7 kcal/mol on the hold-out); it is not a closure (MAD 58 kJ/mol) and it is not yet in the code. Human review pending; no code was changed.
+
 ## F1.16 neighbour-effect directions, offline Jacobian (Dec 12, 2026)
 
 AI-generated (🤖), machine-run (⚙️), not reviewed. Plan, gate and abort limits of [the design note](REV_GFNFF_NEIGHBOUR_EFFECT_DESIGN_2026-12-12.md) section 3b. Directions:

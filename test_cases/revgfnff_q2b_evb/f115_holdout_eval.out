@@ -1,0 +1,33 @@
+F1.15 hold-out evaluation: n = 14 evaluable of 14; binary md5 a8c2bedfe346a9b9dcbf4724a3e1e03c
+| species | el | n_heavy (reg.) | reopt A/HA | PA_model | PA_DLPNO | err | S0 | S1 | S2 | S5 | dE_pol (kcal/mol) |
+| C(CN)3- | C | 3 (3) | False/False | 693.4 | -309.4 | 1002.8 | 922.8 | 980.8 | 965.3 | 983.9 | -3.02 |
+| (CH3)2C(CN)- | C | 3 (3) | False/False | 588.9 | -387.3 | 976.3 | 922.8 | 980.8 | 965.3 | 977.7 | +3.76 |
+| CH3C(CN)2- | C | 3 (3) | False/False | 650.3 | -347.5 | 997.8 | 922.8 | 980.8 | 965.3 | 981.0 | +0.11 |
+| (CH3)2C(CHO)- | C | 3 (3) | False/False | 622.1 | -374.7 | 996.8 | 922.8 | 980.8 | 965.3 | 978.5 | +2.84 |
+| C2H5NH- | N | 1 (1) | False/False | 604.7 | -407.9 | 1012.5 | 998.8 | 998.8 | 998.8 | 995.0 | +10.91 |
+| (C2H5)2N- | N | 2 (2) | False/False | 634.1 | -400.7 | 1034.8 | 998.8 | 1027.7 | 1056.2 | 1022.6 | +8.82 |
+| C2H5O- | O | 1 (1) | False/False | 615.1 | -388.1 | 1003.3 | 988.9 | 993.0 | 991.9 | 990.2 | +5.67 |
+| (CH3)2CHO- | O | 1 (1) | False/False | 605.3 | -385.8 | 991.0 | 988.9 | 993.0 | 991.9 | 990.0 | +5.96 |
+| CF3CH2O- | O | 1 (1) | False/False | 671.4 | -370.9 | 1042.3 | 988.9 | 993.0 | 991.9 | 996.1 | -0.67 |
+| C2H5S- | S | 1 (1) | False/False | 601.3 | -360.9 | 962.3 | 959.3 | 965.1 | 961.4 | 962.7 | +5.95 |
+| (CH3)2CHS- | S | 1 (1) | False/False | 594.3 | -359.3 | 953.6 | 959.3 | 965.1 | 961.4 | 962.7 | +5.95 |
+| H3SiS- | S | 1 (1) | False/False | 609.6 | -339.9 | 949.5 | 959.3 | 965.1 | 961.4 | 965.2 | +3.25 |
+| C2H5PH- | P | 1 (1) | False/False | 595.7 | -376.2 | 971.9 | 956.9 | 956.9 | 956.9 | 956.0 | +8.17 |
+| (C2H5)2P- | P | 2 (2) | False/False | 597.9 | -381.4 | 979.3 | 956.9 | 985.9 | 975.9 | 983.3 | +6.40 |
+
+| model | MAD kcal | MAD kJ | ratio to S0 | ratio 95% | bias kcal | Spearman | within-element |
+| S0 | 32.7 | 136.8 | 1.000 | - | +30.5 | - | - |
+| S1 | 13.8 | 57.8 | 0.422 | [0.267150296737372, 0.7000439566736747] | +7.7 | 0.8364932002661967 | 0.43094580368566726 |
+| S2 | 17.8 | 74.4 | 0.544 | [0.4157042132052181, 0.7383279524754919] | +11.8 | 0.8364932002661967 | 0.4487277286507072 |
+| S5 | 13.6 | 56.9 | 0.416 | [0.26234478588600413, 0.7030283440041128] | +9.2 | 0.9032967032967033 | 0.7802197802197802 |
+hold-out slope s_h (x = n_heavy - training mean, y = err - c_Z(S0)): +34.69 kcal/mol per heavy neighbour; bootstrap 95 % [+28.54, +38.84] (2000 draws, 0 discarded); training s = +28.97
+subsets (MAD kcal/mol): {"carbanions n_heavy 3": {"S0": 70.59593026834327, "S1": 14.893183510445198, "S2": 28.10559788169357, "S5": 13.816555156068205, "n": 4}, "others": {"S0": 17.549973563875803, "S1": 13.370170855018864, "S2": 13.652368393161714, "S5": 13.519258195272766, "n": 10}}
+S1 criteria: 1 ratio<=0.85 True; 2 slope>0 True; 3 rho>=0.5 True; S2 as secondary meets 1-3: True
+VERDICT: substituent term CARRIES (S1 meets 1-3)
+
+Decision 1: "evaluable" = anion and acid both: opt job ok, 0 imaginary modes (after re-optimisation H11b if one exists), DLPNO ok, connectivity of the r2SCAN-3c minimum equal to that of the xtb start (bond rule 1.25 x sum of covalent radii). A pair failing any of this is excluded and listed, never replaced.
+Decision 2: the pre-registration names three outcomes; applied as: carries = S1 meets 1-3; refuted = hold-out MAD ratio S1/S0 >= 1.12 (section e); every other result (ratio 0.85-1.12, or ratio <= 0.85 with 2 or 3 failing) = not carried, not decidable. n < 12: report only.
+Decision 3: slope bootstrap and ratio bootstrap resample species with replacement, 2000 draws, seed 20261212, percentile 2.5/97.5 %; draws with sum(x*x) = 0 are discarded and counted.
+Decision 4: Spearman uses average ranks for ties (own implementation, no scipy installed); within-element rho centres err and pred per element, elements with one species drop out; reported, not counted.
+Decision 5: criterion 2 slope has no intercept (s_h = sum(xy)/sum(xx)), y = err - c_Z(S0) as written; x uses n_heavy of the r2SCAN-3c anion.
+Decision 6: S5 prediction = c_Z + s n_heavy + beta dE_pol with dE_pol = E_pol(HA) - E_pol(A-) on the r2SCAN-3c geometries (same code as the prediction script); the S5 beta sign is as in the prediction script (v += beta*dE).
