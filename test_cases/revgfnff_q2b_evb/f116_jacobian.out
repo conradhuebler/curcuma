@@ -1,0 +1,99 @@
+F1.16 offline Jacobian, base pass /tmp/curcuma_frozen_f113 md5 a8c2bedfe346a9b9dcbf4724a3e1e03c, n = 797 structures
+
+  [pre] gate measures as F1.12: PA = RMS of the (element, role)-centred change of the 64 errors; dN = RMS over the 10 sets of the per-set RMS change of the 406 reaction energies; ratio = dPA / (20 dN); directions = generalized eigenvectors of (PA metric, sentinel metric) within each family
+  [pre] families: D3' (14 columns: dgam_ff of C N O S P H F Cl, alp_ff of C N O S F Cl), D3'-dgam (8), D3'-alp (6), D1 (a), D2 (b), D1+D2 (a, b)
+  [pre] step: the note fixes no number for ||u||; the step is bounded by the abort limits instead: |delta dgam_i| <= 0.45 and |delta dxi_i| <= 0.45 at every atom of the 797 structures, and |l_Z|, |m_Z| <= 1 (an ff factor at most doubled or removed)
+  [pre] gate: a direction with ratio >= 3 AND, at a step inside the abort limits, dPA >= 20 kcal/mol AND N series [PA((CH3)2N-) - PA(NH2-), model change] <= -40 kcal/mol; sign of u chosen so that the N series shrinks
+  [pre] second order: numpy re-solve of the rebuilt Phase-2 system (fragment sums fixed at the dumped values) for the two best directions at the gate step (or at the abort limit), curvature |e+ + e- - 2 e0| / |e+ - e-| <= 0.5
+  [pre] HF check: central difference of the re-solved numpy energy (h = 1e-4) against the HF derivative on 3 structures (CH3O-, (CH3)2N-, one IL16 ion pair) for all 16 parameters; an FD over curcuma itself is not possible (param_json cannot express D1, D2, D3', design note 3a)
+
+1. reproduction: PA errors vs f14 err_b2 max |dev| 8.9e-08 kcal/mol (n = 64); sentinel MAD (n reactions):
+   AHB21 8.751 (21; known 8.751), CHB6 2.406 (6; known 2.406), IL16 71.072 (16; known 71.07), PA26 1009.283 (26; known 1009.28), PArel 31.009 (20; known 31.009), BH76 27.294 (76; known 27.294), W4-11 46.860 (140; known 46.86), S66 0.825 (66; known 0.825), PCONF21 1.687 (18; known 1.687), SCONF 1.945 (17; known 1.945)
+   reproduction passed: True
+
+2. Phase-2 rebuild (n = 797): fragments = dump nfrag in 796; bond degrees = log in 795; atoms with no admissible dgam factor: 1 in 1 structures
+   max |q_rebuild - q2_dump| 1.5e-01 (median 1.4e-15); |E_rebuild - e_coulomb_phase2(dump)| max 1.3e-02 Eh; |E_rebuild - Coulomb term| max 5.0e-02 Eh
+   structures where the rebuilt functional is NOT the Coulomb term (blended for ensembles, minus cation induction) to 1e-6 Eh or q off by > 1e-5 (HF not exact): 4: ['BH76/clch3clts', 'BH76/fch3fts', 'BH76/hfch3ts', 'BH76/hoch3fts']
+     BH76/clch3clts: n 6, frag ok True, deg ok False, unexplained 0, dq 1.9e-15, dE dump 0.0e+00, dE Coulomb 2.7e-05, dump saves 3
+     BH76/fch3fts: n 6, frag ok True, deg ok False, unexplained 0, dq 2.0e-15, dE dump 2.2e-16, dE Coulomb 3.5e-06, dump saves 3
+     BH76/hfch3ts: n 6, frag ok False, deg ok True, unexplained 1, dq 1.5e-01, dE dump 7.8e-03, dE Coulomb 7.8e-03, dump saves 2
+     BH76/hoch3fts: n 7, frag ok True, deg ok True, unexplained 0, dq 1.7e-15, dE dump 2.2e-16, dE Coulomb 5.0e-02, dump saves 3
+   fragment mismatches: ['BH76/hfch3ts']
+   degree mismatches (D1/D2 bonds): ['BH76/clch3clts', 'BH76/fch3fts'] (2)
+   inferred dgam factors (atoms with |qa| > 1e-3): {35: {-0.11: 5}, 6: {-0.34: 84, -0.27: 840, -0.45: 1037}, 7: {-0.14: 239, -0.13: 196, -0.16: 28}, 17: {-0.02: 78}, 9: {0.1: 117}, 53: {-0.07: 2}, 8: {-0.08: 373, -0.15: 321}, 1: {-0.08: 3862}, 16: {-0.02: 72}, 15: {-0.02: 29}, 3: {-0.08: 4}, 11: {-0.08: 4}, 19: {-0.08: 4}, 14: {-0.02: 14}, 13: {-0.08: 6}, 5: {-0.05: 9}, 4: {-0.08: 2}}; amide H shifts: 85
+
+3. HF derivative vs central difference of the re-solved numpy energy (h = 1e-4), Eh per unit parameter:
+   PA/A8_CH3O_m: max relative |HF - FD| over 16 parameters 2.0e-08; largest |dE/dp| 2.315e-01
+   PA/A9_Me2N: max relative |HF - FD| over 16 parameters 1.5e-07; largest |dE/dp| 1.634e-01
+   IL16/008: max relative |HF - FD| over 16 parameters 8.0e-07; largest |dE/dp| 3.064e-01
+
+4. N series (CH3)2N- minus NH2-: model +121.4, err +114.7 kcal/mol; d(series)/dp per unit parameter:
+   dgam_ff_C +0.0, dgam_ff_N +19.7, dgam_ff_O +0.0, dgam_ff_S +0.0, dgam_ff_P +0.0, dgam_ff_H +0.2, dgam_ff_F +0.0, dgam_ff_Cl +0.0, alp_ff_C +0.0, alp_ff_N -12.7, alp_ff_O +0.0, alp_ff_S +0.0, alp_ff_F +0.0, alp_ff_Cl +0.0, D1_a +36.2, D2_b +52.7
+   abort limit |p_k| <= dgam_ff_C 1, dgam_ff_N 1, dgam_ff_O 1, dgam_ff_S 1, dgam_ff_P 1, dgam_ff_H 1, dgam_ff_F 1, dgam_ff_Cl 1, alp_ff_C 1, alp_ff_N 1, alp_ff_O 1, alp_ff_S 1, alp_ff_F 1, alp_ff_Cl 1, D1_a 0.254, D2_b 0.232
+
+5. generalized directions per family (ratio = dPA / (20 dN), scale free); scaled to the abort limit (largest t with |t u_k| <= limit_k), sign: N series shrinks
+| family | # | ratio | at limit: dPA | dN rms | worst set | N series | dPA=20 needs t/t_lim | largest components |
+| D3' | 1 | 0.222 | 0.2 | 0.06 | W4-11 0.1 | -0.7 | 80.67 | alp_ff_C +1.000, alp_ff_S +0.714, dgam_ff_S +0.616, dgam_ff_C -0.178 |
+| D3' | 2 | 0.196 | 0.2 | 0.05 | W4-11 0.1 | -0.7 | 102.30 | alp_ff_S +1.000, dgam_ff_S +0.861, alp_ff_C -0.717, dgam_ff_C +0.124 |
+| D3' | 3 | 0.099 | 0.0 | 0.02 | W4-11 0.0 | -0.0 | 657.45 | alp_ff_S -1.000, dgam_ff_S -0.877, alp_ff_O +0.023, alp_ff_C -0.020 |
+| D3'-dgam | 1 | 0.157 | 4.0 | 1.28 | IL16 2.9 | -19.8 | 4.98 | dgam_ff_N -1.000, dgam_ff_O +0.334, dgam_ff_P +0.293, dgam_ff_H -0.139 |
+| D3'-dgam | 2 | 0.090 | 0.1 | 0.06 | PArel 0.2 | -0.0 | 198.24 | dgam_ff_P +1.000, dgam_ff_H +0.008, dgam_ff_C -0.004, dgam_ff_O +0.001 |
+| D3'-dgam | 3 | 0.083 | 1.2 | 0.72 | W4-11 1.6 | -1.0 | 16.73 | dgam_ff_P -1.000, dgam_ff_C -0.517, dgam_ff_S -0.078, dgam_ff_O +0.061 |
+| D3'-alp | 1 | 0.125 | 1.7 | 0.67 | IL16 1.6 | -7.8 | 11.86 | alp_ff_O -1.000, alp_ff_N +0.616, alp_ff_C +0.550, alp_ff_S +0.304 |
+| D3'-alp | 2 | 0.111 | 0.6 | 0.27 | W4-11 0.7 | -0.9 | 33.77 | alp_ff_C -1.000, alp_ff_O -0.170, alp_ff_S +0.081, alp_ff_N +0.071 |
+| D3'-alp | 3 | 0.046 | 0.5 | 0.57 | IL16 1.2 | -0.9 | 38.24 | alp_ff_S -1.000, alp_ff_O +0.623, alp_ff_N +0.073, alp_ff_C -0.054 |
+| D1 | 1 | 0.007 | 12.8 | 97.20 | IL16 291.2 | -9.2 | 1.57 | D1_a -0.254 |
+| D2 | 1 | 0.001 | 4.0 | 260.85 | IL16 824.6 | -12.2 | 4.97 | D2_b -0.232 |
+| D1+D2 | 1 | 0.019 | 12.4 | 32.03 | W4-11 64.4 | -13.5 | 1.61 | D1_a -0.254, D2_b -0.081 |
+| D1+D2 | 2 | 0.001 | 3.9 | 255.96 | IL16 809.2 | -12.7 | 5.14 | D2_b -0.232, D1_a -0.014 |
+
+   directions seen: 32; passing the gate: 0
+
+6. series-optimal direction per family (u ~ BN^-1 grad(series)), at the abort limit:
+   D3': ratio 0.205, dPA 0.3, dN 0.06, N series -1.2, worst set IL16 0.1
+   D3'-dgam: ratio 0.156, dPA 4.0, dN 1.27, N series -19.8, worst set IL16 2.9
+   D3'-alp: ratio 0.122, dPA 1.8, dN 0.75, N series -9.2, worst set IL16 1.9
+   D1: ratio 0.007, dPA 12.8, dN 97.20, N series -9.2, worst set IL16 291.2
+   D2: ratio 0.001, dPA 4.0, dN 260.85, N series -12.2, worst set IL16 824.6
+   D1+D2: ratio 0.019, dPA 12.4, dN 32.22, N series -13.7, worst set W4-11 64.3
+
+7. single parameters at the abort limit: dPA | dN | ratio | N series
+   dgam_ff_C    p = -1:    2.34    1.40  0.084    -0.0
+   dgam_ff_N    p = -1:    3.94    1.48  0.133   -19.7
+   dgam_ff_O    p = +1:    1.42    2.27  0.031    +0.0
+   dgam_ff_S    p = +1:    0.43    0.50  0.043    +0.0
+   dgam_ff_P    p = +1:    0.10    0.06  0.089    +0.0
+   dgam_ff_H    p = -1:    1.56    1.10  0.071    -0.2
+   dgam_ff_F    p = +1:    0.04    2.70  0.001    +0.0
+   dgam_ff_Cl   p = +1:    0.03   12.29  0.000    +0.0
+   alp_ff_C     p = -1:    0.59    0.26  0.111    -0.0
+   alp_ff_N     p = +1:    2.35    1.33  0.088   -12.7
+   alp_ff_O     p = +1:    0.56    0.64  0.044    +0.0
+   alp_ff_S     p = +1:    0.35    0.43  0.040    +0.0
+   alp_ff_F     p = +1:    0.00   34.28  0.000    +0.0
+   alp_ff_Cl    p = +1:    0.27   42.43  0.000    +0.0
+   D1_a         p = -0.254:   12.76   97.20  0.007    -9.2
+   D2_b         p = -0.232:    4.02  260.85  0.001   -12.2
+
+8. second order (numpy re-solve of the rebuilt Phase-2 functional, fragment sums fixed, all 797 structures, at the abort-limit step +-u); first-order values in brackets
+| direction | ratio | dPA | dN | N series | curvature PA | curvature reactions |
+| best ratio #1 [pre] | 0.232 (0.222) | 0.25 (0.25) | 0.054 (0.056) | -0.7 (-0.7) | 0.11 | 0.18 |
+| best ratio #2 [pre] | 0.190 (0.196) | 0.20 (0.20) | 0.053 (0.050) | -0.7 (-0.7) | 0.08 | 0.32 |
+| D3'-dgam #1 (largest N-series shrink of the D3' columns) [post hoc] | 0.155 (0.157) | 5.98 (4.01) | 1.935 (1.280) | -33.4 (-19.8) | 0.42 | 0.81 |
+| N columns: dgam_ff_N -1, alp_ff_N +1 [post hoc] | 0.127 (0.114) | 11.57 (6.21) | 4.542 (2.723) | -59.7 (-32.4) | 0.70 | 0.96 |
+
+9. post hoc, N and O series under re-solve (numpy, exact in the rebuilt functional), kcal/mol model change:
+   dgam_ff_N = -1: N: (CH3)2N- - NH2- -33.3 (first order -19.7); N: CH3NH- - NH2- -26.2 (first order -14.8); O: CH3O- - OH- +0.0 (first order +0.0)
+   dgam_ff_O = -1: N: (CH3)2N- - NH2- +0.0 (first order +0.0); N: CH3NH- - NH2- +0.0 (first order +0.0); O: CH3O- - OH- -8.0 (first order -7.9)
+   all dgam_ff = -1: N: (CH3)2N- - NH2- -34.1 (first order -19.9); N: CH3NH- - NH2- -26.9 (first order -14.8); O: CH3O- - OH- -9.4 (first order -8.7)
+   alp_ff_N = +1: N: (CH3)2N- - NH2- -12.6 (first order -12.7); N: CH3NH- - NH2- -9.4 (first order -9.5); O: CH3O- - OH- +0.0 (first order +0.0)
+
+DECISIONS taken during the work:
+  - base pass at verbosity 3 (dxi table, neighbour counts, ensemble lines); energies equal the b2 numbers (section 1)
+  - dgam factors are inferred from the stationarity of the dumped q2 instead of re-implementing calculateDgam (the printed hybridisation label differs from the one calculateDgam uses, F1.10); every atom must take one admissible factor
+  - bond list (D1/D2): geometric Pyykkoe criterion, factor per structure matched to the printed neighbour counts and the dumped nfrag; EEQ fragments matched separately where they differ from the neighbour graph (H-transfer TS)
+  - Coulomb check reference: blended Coulomb of frag_charge_model ensembles (29 single-variant, 3 three-variant structures); minus the cation-ligand induction (formal charge only, reads no q2) for the 6 CHB6 complexes
+  - fault: run 1 used one bond factor (1.25) and the plain Coulomb term; 41 structures failed the check (CHB6, BH76 ensembles, TS fragments); bond/fragment matching and the blended/induction reference were added after its sections 5-7 had been printed (gate, families and limits unchanged; verdict the same in both runs)
+  - 4 structures where the check fails (BH76 clch3clts, fch3fts, hoch3fts: 3 variants with non-integer fragment sums from rev_frag_soft_charge; hfch3ts: EEQ fragments not reproduced) stay in with the dump-based derivative (not exact)
+  - alp_ff of H and P is 0 in calculateAlpeeq: those two columns are identically zero and dropped (14 D3' columns)
+  - second order run for the two best ratios (pre) plus the D3'-dgam #1 direction and the two N columns (both post hoc); section 9 post hoc

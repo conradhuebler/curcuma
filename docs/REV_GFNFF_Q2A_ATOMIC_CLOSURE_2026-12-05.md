@@ -678,6 +678,40 @@ OH- -> CH3O- +203 / +81 / +114 / +24; OH- -> CH3COO- +314 / +193 / +225 / +196. 
 - Even if it passed, the term would remove about 10 % of the anion MAD (28.5 -> 25.7) and leave sd ratio 1.6: not a closure of the PA error.
 - Files: `test_cases/revgfnff_q2b_evb/f115_substituent.py` (`.json`, `.out`), `f115_holdout_predict.py` (`.json`, `.out`). Human review pending.
 
+## F1.16 neighbour-effect directions, offline Jacobian (Dec 12, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Plan, gate and abort limits of [the design note](REV_GFNFF_NEIGHBOUR_EFFECT_DESIGN_2026-12-12.md) section 3b. Directions:
+D3' scales the existing ff factors per element, dgam_i = (1 + l_Z) ff_i qa_i (`EEQSolver::calculateDgam`) and alpeeq_i = (alp_Z + (1 + m_Z) ff_Z qa_i)^2 (`GFNFF::calculateAlpeeq`), Z = C N O S P H F Cl
+(alp ff is 0 for H and P: 14 columns); D1 dxi_i += a sum_j b_ij (chi_j - chi_i); D2 dgam_i += b sum_j b_ij (J_j - J_i). Base pass: 797 `-sp` (109 PA + 688 sentinel, frozen binary a8c2bedf,
+b2, verbosity 3, fresh directory, cache off, dump_charges), 0 failed; PA errors equal f14 to 9e-8 kcal/mol (n = 64), all ten sentinel MADs equal the b2 values of F1.12.
+
+- Rebuild: Phase-2 system per structure in numpy from dump, geometry, tables, printed dxi; dgam factors inferred from the stationarity of the dumped q2 (every atom one admissible
+  `calculateDgam` value). 793 of 797 reproduce q2 (median 1e-15) and the Coulomb term to 1e-6 Eh. Not exact: 4 BH76 TS (3 three-variant ensembles with soft fragment charges, 1 fragment split).
+- Hellmann-Feynman check: numpy central difference (h = 1e-4) vs dE/dp, 3 structures x 16 parameters: max rel. 8e-7. No FD over curcuma (param_json cannot express D1/D2/D3');
+  that no other term reads q2, dgam, alpeeq is a code reading (grep), not a measurement.
+
+| family (first order, step at the abort limit) | best ratio dPA/(20 dN) | dPA | dN rms (worst set) | N series (CH3)2N- - NH2- |
+|---|---|---|---|---|
+| D3' all 14 | 0.222 | 0.25 | 0.06 (W4-11 0.1) | -0.7 |
+| D3' dgam (8): mainly dgam_ff_N -1 | 0.157 | 4.0 (17 kJ/mol) | 1.28 (IL16 2.9) | -19.8 (-83 kJ/mol) |
+| same, second order (numpy re-solve, 797) | 0.155 | 6.0 | 1.94 | -33.4 (-140 kJ/mol); curvature 0.42 PA / 0.81 reactions |
+| N columns dgam_ff_N -1, alp_ff_N +1 (post hoc), first / second order | 0.114 / 0.127 | 6.2 / 11.6 | 2.72 / 4.54 | -32.4 / -59.7 (-250 kJ/mol); curvature 0.70 / 0.96 |
+| D3' alp (6) | 0.125 | 1.7 | 0.67 (IL16 1.6) | -7.8 |
+| D1 (a = -0.254) / D2 (b = -0.232) / D1+D2 | 0.007 / 0.001 / 0.019 | 12.8 / 4.0 / 12.4 | 97 / 261 / 32 (IL16 291 / 825, W4-11 64) | -9.2 / -12.2 / -13.5 |
+
+- **Gate (ratio >= 3, dPA >= 20 kcal/mol, N series shrink >= 40 kcal/mol): 0 directions pass. D1/D2/D3' do not help under sparing.** Best ratio 0.222 (13x short) at
+  dPA 0.25; dPA = 20 needs 5x the abort limit along D3'-dgam #1. The series criterion alone is reachable: the two N columns at their limits shrink the N series by
+  59.7 in second order (32.4 first order, curvature 0.96 > 0.5, n = 1 pair), but at ratio 0.127 and dPA 11.6, i.e. by moving the sentinels (dN 4.5) more than the PA spread.
+- Counter-question of the note answered (post hoc, re-solved, n = 1 pair each): removing the N dgam shrinks (CH3)2N- - NH2- by 33.3 and CH3NH- - NH2- by 26.2 kcal/mol (term
+  energy 19.7 / 14.8), so charge relaxation amplifies, not compensates; it explains about 30 of the 121, at sentinel ratio 0.155 (IL16 changes most).
+- Abort limits fixed before the Jacobian (the note gives no number for ||u||): |delta dgam|, |delta dxi| <= 0.45 at every atom, |l_Z|, |m_Z| <= 1.
+- Seen: 32 generalized directions (6 families), 6 series-optimal directions, 16 single parameters, 1 post-hoc pair, 1 step (abort limit), 4 second-order evaluations
+  (2 pre-set, 2 post hoc), 4 post-hoc series re-solves.
+- Faults and late decisions (printed under DECISIONS): the rebuild checks were repaired after a first run had printed the Jacobian (41 -> 4 inexact structures; gate,
+  families, limits and verdict unchanged); verbosity 3 instead of 0; inferred instead of re-implemented dgam factors; bond list matched to the printed neighbour
+  counts; Coulomb check against the blended ensemble Coulomb and without the cation induction (CHB6); 4 inexact structures kept; second-order rows 3-4 post hoc.
+- Files: `test_cases/revgfnff_q2b_evb/f116_run.py`, `f116_jacobian.py` (`.json`, `.out`); single points in `f116_sp/` (not tracked). Human review pending.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;

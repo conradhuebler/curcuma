@@ -1,0 +1,10 @@
+Running as unit: run-p633743-i67709812.scope; invocation ID: f4908c40bea64a7eb9994f9be6fd4174
+797 structures, binary /tmp/curcuma_frozen_f113 md5 a8c2bedfe346a9b9dcbf4724a3e1e03c
+  100/797
+  200/797
+  300/797
+  400/797
+  500/797
+  600/797
+  700/797
+done: 797, problems 42: ['PA/A1_ion_Br', 'PA/A1_ion_Cl', 'PA/A1_ion_F', 'PA/A1_ion_I', 'AHB21/1A', 'AHB21/2A', 'AHB21/3A', 'AHB21/4A', 'AHB21/5A', 'AHB21/6A', 'AHB21/7A', 'AHB21/8A', 'CHB6/22A', 'CHB6/23A', 'CHB6/24A', 'CHB6/25A', 'CHB6/26A', 'CHB6/27A', 'IL16/008B', 'IL16/148B']
