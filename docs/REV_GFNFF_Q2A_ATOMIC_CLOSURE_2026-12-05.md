@@ -554,6 +554,38 @@ directions with >= 50 % weight on Br/I are "blind" (no sentinel contains Br or I
 - Seen candidates: 40 parameters, 1 step size, 4 Jacobian variants (1 pre-set + 3 post hoc), 3 post-hoc step limits. Files: `test_cases/revgfnff_q2b_evb/f112_*.py`
   (`f112_jacobian.json`, `f112_c1_result.json`, `f112_c1_robust.json`, `.out`; single points in `f112_sp/`, not tracked). Human review pending.
 
+## F1.14 atomic dipoles offline (Dec 11, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Hypothesis D (operator; [Fable review ESP](REV_GFNFF_FABLE_REVIEW_ESP_2026-12-10.md) item 4): induced atomic dipoles in the field of the model
+charges supply the substituent effect of the PA error. Python only, no new single point: geometries and b2 Phase-2 charges of both sides from the F1.10 A' runs (`release_m` md5 a8c2bedf).
+Model fixed before the run, no fitted parameter: alpha = static D4 free-atom reference (dftd4 reference 1, refcovcn 0, hcount 0; `d4_alphaiw_data.cpp`, H 5.05, C 12.36, N 7.54, O 5.20, P 25.95,
+S 19.61 bohr^3); Thole exponential damping a = 0.39 (Thole 1981; Ren and Ponder 2003, AMOEBA) on charge field and dipole tensor, no exclusions; direct solve of (alpha^-1 - T) mu = E^q,
+E_pol = -1/2 mu . E^q; PA_corr = PA_f14 + E_pol(HA or B) - E_pol(A- or BH+). Sign: a charge -1 at 4 bohr from C gives E_pol -14.4 (undamped -alpha/2r^4 -15.1) kcal/mol, so anion stabilisation
+raises the f14 PA (= lowers the conventional PA). MK6 (f18) exists for ions only: the mk6 set uses q2 on the neutral side (decided from the file layout, before any result). CSR is an energy
+offset, so q2 serves b2 and b2 + CSR. Smallest eigenvalue of the response matrix 0.025 (n = 192 solves, no polarisation catastrophe).
+
+| D4 (b2, anions) | C (7) | N (6) | O (7) | P (6) | S (5) |
+|---|---|---|---|---|---|
+| span err | 149 | 115 | 45 | 93 | 23 |
+| span dE_pol q2 / mk6 | 9.8 / 33.0 | 25.5 / 37.2 | 15.5 / 20.1 | 6.5 / 18.4 | 7.3 / 15.7 |
+| r(dE_pol q2, err) | -0.51 | -0.22 | -0.30 | -0.30 | -0.66 |
+
+| D3 (anions counted, n = 35, 31 LOO; cations n = 29) | M0 base | M0 corr | ratio | sd ratio base -> corr | p (20000 perm.) |
+|---|---|---|---|---|---|
+| anions q2 b2 / b2 + CSR | 28.5 / 33.7 | 27.6 / 33.2 | 0.97 / 0.99 | 1.80 -> 1.65 / 1.87 -> 1.73 | 0.096 / 0.21 |
+| anions mk6 b2 / b2 + CSR | 28.5 / 33.7 | 28.8 / 35.5 | 1.01 / 1.05 | 1.80 -> 1.58 / 1.87 -> 1.72 | 0.27 / 0.58 |
+| cations q2 b2 / b2 + CSR (not counted) | 24.6 / 21.5 | 23.0 / 21.7 | 0.94 / 1.01 | 2.41 -> 2.28 / 2.19 -> 2.07 | 0.048 / 0.58 |
+
+Series (n = 1 pair each, model / + dE_pol q2 / + mk6 / DLPNO): NH2- -> (CH3)2N- +121 / +113 / +105 / +7; NH2- -> CH3NH- +76 / +70 / +71 / -0; OH- -> CH3O- +48 / +44 / +37 / +6.
+
+- **Atomic dipoles refuted for the PA error (in this form).** D4 first: dE_pol spans 7-37 kcal/mol per anion element against error spans 23-149 (q2: 0.07x C and P, 0.22x N, 0.32-0.34x O and S);
+  the sign is right (q2: r < 0 in all five anion elements; mk6: C +0.15; the N series shrinks by 8-16), the size is 4-15x too small. 0 of 4 counted tests pass; best of 4 = q2 b2, M0 27.6 vs 28.5 (0.97, p 0.096, n = 31).
+- Post hoc, not counted: fitted b in err + b dE_pol (in-sample, within element, bootstrap 2000): anions q2 b2 +1.80 [-0.63, +4.08], mk6 b2 +0.47 [-0.96, +1.68] (n = 31); every interval contains 0
+  and 1; even a scaled term would need b ~ 7-14 to close the N series, i.e. alpha far beyond the free atom.
+- Counter-questions: free-atom alpha is larger than the in-molecule value (upper side for this form); Thole damping cuts bonded-pair fields (lambda3 about 0.5 for C-C at 1.5 A), an undamped variant was not run (ill-posed at bonded distances). Not tested: a
+  coupled model where polarisation replaces part of the EEQ charge spread (charges re-solved with dipoles, as in EEQ+induced-dipole models), which could move q2 itself; per-element alpha fit (forbidden in D1).
+- Limits: as F1.10; one geometry, gas phase, n = 4-7 per element; MK6 is a PBE0 ESP fit, not a model charge. Files: `test_cases/revgfnff_q2b_evb/f114_polarization.py` (`.json`, `.out`). Human review pending.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
