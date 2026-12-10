@@ -870,6 +870,22 @@ neutral radical fragment inside an anionic system passes the test. Runs: `f120_r
 - Reading: the defect named in F1.19 is real for N (and the rule repairs it there), but OH-/SH- carry a second, larger artefact (sp from the CO rule) that the same
   rule overcorrects. A narrower form (only sites the reference perceives as sp2, or N/P only) would be a new, post-hoc rule and needs its own pre-registration and hold-out.
 
+## F1.21 scorecard and coupling map (Dec 14, 2026)
+
+🤖 ⚙️, not reviewed; no src change, no build, no ORCA. Operator request: judge every variant on all axes at once.
+- `scripts/revgfnff_scorecard.py --binary B --flags '...' --label L` (base default frozen a8c2bedf, `-method revgfnff`): (a) PA 64 species (LOO-MAD per role,
+  sd ratio, N/O series) + hold-out 1 (n = 14) and 2 (n = 20) as F1.20; (b) ten sentinel sets + PX13/WCPT18/G21EA/G21IP, rules A/B; (c) 7 PT scans, topology
+  carried fwd/bwd (Q6); (d) `--with-md` react NVE (Q8/Q9, n = 6 per arm); (e) sugar Spearman (n = 174/171); (f) md5 bitwise on the 562 Q5 structures; (g) time.
+  Verdicts are a display only. Cache `test_cases/revgfnff_scorecard/_cache/` (not for commit). Standard axes about 1 min on 6 cores (uncached), with MD about 10 min.
+- Test (i) frozen vs frozen: every axis '='; base reproduces f14 (PA 8.9e-8 after rounding), F1.12 sentinel MADs, hold-out registers (7e-8), Q6 G1 (FH2O- 24.16 / 28.11, median rms 13.26 / 6.16), sugar 0.686/0.414.
+- Test (ii) `release_m` (md5 1239b558, not the F1.20 build 6d127e2d) + `rev_anion_hyb_protonated true`: F1.20 reproduced (LOO 29.86, hold-out 1 28.38, hold-out 2 16.75, BH76 26.03, AHB21 +0.002, G21EA 586.55);
+  new: the carried PT scans of the 3 anionic systems change (rms ClH2O- 23.8 -> 10.4 fwd / 34.5 -> 13.7 bwd, OH-...H2O 18.7 -> 3.2 / 14.7 -> 4.7, FH2O- bwd 53.3 -> 35.5; largest step never larger), cations bitwise;
+  r2SCAN-3c is no anion reference, so this is a coupling, not a gain. Fluoro residuals unchanged (+37 to +52).
+- Test (iii) `release_m` + `react_undo_energy_consistent true`, `--with-md`: base reproduces Q8 E0 run by run (median -6.33), variant Q9 F0 (median -2.54, undo median 244 vs 265, sum 2593 vs 1893); static axes '='.
+- Late decisions (set by this script, not pre-registered): MD display G/Y/R at 0 / -1.0 kcal/mol/ps of the base median (Q9 A1 threshold -2.11 is only reported in Q9, so (iii) shows G although A1 was missed);
+  cation PA uses the anion rule by analogy; PT tolerance +0.01; hold-out 2 shows Y in (ii) because sd 2.86 > 1.4. Gaps: no SN2 hold-out axis (`q0_holdout.py`), no GMTKN55/MOR41-wide or GPU axis.
+- Coupling map: [REV_GFNFF_COUPLING_MAP_2026-12-14.md](REV_GFNFF_COUPLING_MAP_2026-12-14.md) (model site -> findings, status, test, axes; joint variants V1-V4; hold-outs 1 and 2 are now seen for any hybridisation variant).
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;

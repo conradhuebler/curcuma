@@ -108,3 +108,10 @@ ROCm against CPU of the same binary (`-gpu rocm` against `-gpu none`, n = 1 per 
   (Known Issue #23). Run the whole set.
 - **Believing a cached energy.** `gmtkn55_compare.py` caches in
   `_run/energies.json`; `refset_regression.py` deliberately has no cache.
+
+## revgfnff variants: all axes at once
+
+For a revgfnff opt-in or model change, `scripts/revgfnff_scorecard.py --binary B --flags '...' --label L [--with-md]` compares it with a
+base (default frozen b2) on PA + hold-outs, sentinel sets, carried proton-transfer scans, react NVE, sugar ranking, bitwise neutral
+structures and time in one table (display only; cache keyed by binary md5 + flags + geometry). Axes and tests:
+[REV_GFNFF_Q2A_ATOMIC_CLOSURE_2026-12-05.md](REV_GFNFF_Q2A_ATOMIC_CLOSURE_2026-12-05.md#f121-scorecard-and-coupling-map-dec-14-2026).
