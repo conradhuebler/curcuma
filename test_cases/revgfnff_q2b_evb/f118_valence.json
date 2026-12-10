@@ -1,0 +1,1211 @@
+{
+ "M0": 28.46147492281541,
+ "tests": {
+  "x_dft": {
+   "r_nheavy": 0.1271162713997614,
+   "slope_per_nheavy": 0.07055410447761205,
+   "r_dBond": 0.22787616180840622,
+   "r_err": 0.4155893701891164,
+   "beta": 48.370882820117366,
+   "loo_mad": 28.491097194132063,
+   "ratio": 0.999687620846739,
+   "p": 0.1648,
+   "pass": false
+  },
+  "x_brown": {
+   "r_nheavy": 0.386014764186849,
+   "slope_per_nheavy": 0.038093004373123775,
+   "r_dBond": 0.34016343028650947,
+   "r_err": 0.6173139199020534,
+   "beta": 404.11547419044365,
+   "loo_mad": 24.715840642899447,
+   "ratio": 0.8672224786982262,
+   "p": 0.0056,
+   "pass": false
+  }
+ },
+ "species": [
+  {
+   "label": "CN-",
+   "el": "C",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 1,
+   "x_dft": -0.42600000000000016,
+   "x_brown": 0.4166666666666665,
+   "err": 878.5114155475812,
+   "dBond": -155.45562279479606,
+   "bonds_ion": [
+    {
+     "pair": "C-N",
+     "mayer_ion": 2.4932,
+     "brown_ion": 2.6666666666666665
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9872,
+     "brown_neu": 1.25
+    },
+    {
+     "pair": "C-N",
+     "mayer_neu": 2.9192,
+     "brown_neu": 2.25
+    }
+   ],
+   "BH_removed_mean": 0.9872
+  },
+  {
+   "label": "CH3-",
+   "el": "C",
+   "n_heavy": 0,
+   "ncand": 1,
+   "site_neutral": 0,
+   "x_dft": 0.08009999999999984,
+   "x_brown": 0.6000000000000001,
+   "err": 915.8913614612823,
+   "dBond": -121.55138455906537,
+   "bonds_ion": [
+    {
+     "pair": "C-H",
+     "mayer_ion": 0.9991,
+     "brown_ion": 1.2
+    },
+    {
+     "pair": "C-H",
+     "mayer_ion": 0.9991,
+     "brown_ion": 1.2000000000000002
+    },
+    {
+     "pair": "C-H",
+     "mayer_ion": 0.9991,
+     "brown_ion": 1.2
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9724,
+     "brown_neu": 1.0
+    },
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9724,
+     "brown_neu": 0.9999999999999998
+    },
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9724,
+     "brown_neu": 1.0
+    },
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9724,
+     "brown_neu": 1.0
+    }
+   ],
+   "BH_removed_mean": 0.9724
+  },
+  {
+   "label": "HCC-",
+   "el": "C",
+   "n_heavy": 1,
+   "ncand": 2,
+   "site_neutral": 1,
+   "x_dft": -0.39869999999999983,
+   "x_brown": 0.48214285714285676,
+   "err": 836.5212560730997,
+   "dBond": -163.0194820597794,
+   "bonds_ion": [
+    {
+     "pair": "C-C",
+     "mayer_ion": 2.5217,
+     "brown_ion": 2.625
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9551,
+     "brown_neu": 1.2857142857142856
+    },
+    {
+     "pair": "C-C",
+     "mayer_neu": 2.9204,
+     "brown_neu": 2.1428571428571432
+    }
+   ],
+   "BH_removed_mean": 0.9551
+  },
+  {
+   "label": "NH2-",
+   "el": "N",
+   "n_heavy": 0,
+   "ncand": 1,
+   "site_neutral": 0,
+   "x_dft": 0.09299999999999975,
+   "x_brown": 0.5,
+   "err": 939.8496121112673,
+   "dBond": -106.2282167827491,
+   "bonds_ion": [
+    {
+     "pair": "N-H",
+     "mayer_ion": 0.9667,
+     "brown_ion": 1.25
+    },
+    {
+     "pair": "N-H",
+     "mayer_ion": 0.9667,
+     "brown_ion": 1.2500000000000002
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "N-H",
+     "mayer_neu": 0.9202,
+     "brown_neu": 1.0
+    },
+    {
+     "pair": "N-H",
+     "mayer_neu": 0.9202,
+     "brown_neu": 1.0000000000000002
+    },
+    {
+     "pair": "N-H",
+     "mayer_neu": 0.9202,
+     "brown_neu": 1.0
+    }
+   ],
+   "BH_removed_mean": 0.9202
+  },
+  {
+   "label": "CH3NH-",
+   "el": "N",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 4,
+   "x_dft": 0.22139999999999982,
+   "x_brown": 0.548387096774194,
+   "err": 1016.4056599881867,
+   "dBond": -71.16043560835308,
+   "bonds_ion": [
+    {
+     "pair": "N-C",
+     "mayer_ion": 1.1275,
+     "brown_ion": 1.3225806451612907
+    },
+    {
+     "pair": "N-H",
+     "mayer_ion": 0.935,
+     "brown_ion": 1.225806451612903
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "N-C",
+     "mayer_neu": 0.918,
+     "brown_neu": 1.0000000000000002
+    },
+    {
+     "pair": "N-H",
+     "mayer_neu": 0.9231,
+     "brown_neu": 0.9999999999999998
+    },
+    {
+     "pair": "N-H",
+     "mayer_neu": 0.9231,
+     "brown_neu": 1.0
+    }
+   ],
+   "BH_removed_mean": 0.9231
+  },
+  {
+   "label": "OH-",
+   "el": "O",
+   "n_heavy": 0,
+   "ncand": 1,
+   "site_neutral": 0,
+   "x_dft": 0.08550000000000002,
+   "x_brown": 0.33333333333333326,
+   "err": 970.7121695929362,
+   "dBond": -67.44607368598383,
+   "bonds_ion": [
+    {
+     "pair": "O-H",
+     "mayer_ion": 0.9956,
+     "brown_ion": 1.3333333333333333
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "O-H",
+     "mayer_neu": 0.9101,
+     "brown_neu": 1.0
+    },
+    {
+     "pair": "O-H",
+     "mayer_neu": 0.9101,
+     "brown_neu": 1.0000000000000002
+    }
+   ],
+   "BH_removed_mean": 0.9101
+  },
+  {
+   "label": "CH3O-",
+   "el": "O",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 4,
+   "x_dft": 0.3004,
+   "x_brown": 0.4166666666666665,
+   "err": 1013.303622263605,
+   "dBond": -73.53366859515268,
+   "bonds_ion": [
+    {
+     "pair": "O-C",
+     "mayer_ion": 1.206,
+     "brown_ion": 1.4166666666666667
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "O-C",
+     "mayer_neu": 0.9056,
+     "brown_neu": 1.0000000000000002
+    },
+    {
+     "pair": "O-H",
+     "mayer_neu": 0.9048,
+     "brown_neu": 0.9999999999999998
+    }
+   ],
+   "BH_removed_mean": 0.9048
+  },
+  {
+   "label": "HCOO-",
+   "el": "O",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 3,
+   "x_dft": 0.6153,
+   "x_brown": 0.3846153846153848,
+   "err": 1013.6953099203738,
+   "dBond": -73.78989822090121,
+   "bonds_ion": [
+    {
+     "pair": "O-C",
+     "mayer_ion": 1.7112,
+     "brown_ion": 1.5
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "O-C",
+     "mayer_neu": 1.0959,
+     "brown_neu": 1.1153846153846154
+    },
+    {
+     "pair": "O-H",
+     "mayer_neu": 0.8612,
+     "brown_neu": 0.9615384615384615
+    }
+   ],
+   "BH_removed_mean": 0.8612
+  },
+  {
+   "label": "SH-",
+   "el": "S",
+   "n_heavy": 0,
+   "ncand": 1,
+   "site_neutral": 0,
+   "x_dft": 0.03850000000000009,
+   "x_brown": 0.33333333333333326,
+   "err": 950.9313300540712,
+   "dBond": -57.33466193786355,
+   "bonds_ion": [
+    {
+     "pair": "S-H",
+     "mayer_ion": 0.9995,
+     "brown_ion": 1.3333333333333333
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "S-H",
+     "mayer_neu": 0.961,
+     "brown_neu": 1.0
+    },
+    {
+     "pair": "S-H",
+     "mayer_neu": 0.961,
+     "brown_neu": 1.0000000000000002
+    }
+   ],
+   "BH_removed_mean": 0.961
+  },
+  {
+   "label": "CH3S-",
+   "el": "S",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 4,
+   "x_dft": 0.15269999999999995,
+   "x_brown": 0.4166666666666665,
+   "err": 965.9409172586609,
+   "dBond": -71.9208789483593,
+   "bonds_ion": [
+    {
+     "pair": "S-C",
+     "mayer_ion": 1.1315,
+     "brown_ion": 1.4166666666666667
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "S-C",
+     "mayer_neu": 0.9788,
+     "brown_neu": 1.0000000000000002
+    },
+    {
+     "pair": "S-H",
+     "mayer_neu": 0.963,
+     "brown_neu": 0.9999999999999998
+    }
+   ],
+   "BH_removed_mean": 0.963
+  },
+  {
+   "label": "PH2-",
+   "el": "P",
+   "n_heavy": 0,
+   "ncand": 1,
+   "site_neutral": 0,
+   "x_dft": 0.019000000000000128,
+   "x_brown": 0.5,
+   "err": 934.8614487082448,
+   "dBond": -61.01141351515005,
+   "bonds_ion": [
+    {
+     "pair": "P-H",
+     "mayer_ion": 0.9883,
+     "brown_ion": 1.25
+    },
+    {
+     "pair": "P-H",
+     "mayer_ion": 0.9883,
+     "brown_ion": 1.2500000000000002
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.9788,
+     "brown_neu": 1.0
+    },
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.9788,
+     "brown_neu": 1.0000000000000002
+    },
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.9788,
+     "brown_neu": 1.0
+    }
+   ],
+   "BH_removed_mean": 0.9788
+  },
+  {
+   "label": "CH3PH-",
+   "el": "P",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 4,
+   "x_dft": 0.06750000000000012,
+   "x_brown": 0.548387096774194,
+   "err": 964.6908147175036,
+   "dBond": -73.99937217849293,
+   "bonds_ion": [
+    {
+     "pair": "P-C",
+     "mayer_ion": 1.0212,
+     "brown_ion": 1.3225806451612907
+    },
+    {
+     "pair": "P-H",
+     "mayer_ion": 0.9758,
+     "brown_ion": 1.225806451612903
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "P-C",
+     "mayer_neu": 0.9556,
+     "brown_neu": 1.0000000000000002
+    },
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.9739,
+     "brown_neu": 0.9999999999999998
+    },
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.9739,
+     "brown_neu": 1.0
+    }
+   ],
+   "BH_removed_mean": 0.9739
+  },
+  {
+   "label": "F-",
+   "el": "F",
+   "n_heavy": 0,
+   "x_dft": 0.0,
+   "x_brown": 0.0,
+   "err": 832.4957813886309,
+   "dBond": -89.12343527752058,
+   "ncand": 1
+  },
+  {
+   "label": "Cl-",
+   "el": "Cl",
+   "n_heavy": 0,
+   "x_dft": 0.0,
+   "x_brown": 0.0,
+   "err": 886.9170458898219,
+   "dBond": -59.600426585379786,
+   "ncand": 1
+  },
+  {
+   "label": "Br-",
+   "el": "Br",
+   "n_heavy": 0,
+   "x_dft": 0.0,
+   "x_brown": 0.0,
+   "err": 870.0683296637995,
+   "dBond": -74.46291261117437,
+   "ncand": 1
+  },
+  {
+   "label": "I-",
+   "el": "I",
+   "n_heavy": 0,
+   "x_dft": 0.0,
+   "x_brown": 0.0,
+   "err": 912.4722771816257,
+   "dBond": -61.179862032848725,
+   "ncand": 1
+  },
+  {
+   "label": "C2H3-",
+   "el": "C",
+   "n_heavy": 1,
+   "ncand": 2,
+   "site_neutral": 0,
+   "x_dft": -0.05699999999999994,
+   "x_brown": 0.6057692307692308,
+   "err": 916.7037879678705,
+   "dBond": -139.6635508230674,
+   "bonds_ion": [
+    {
+     "pair": "C-C",
+     "mayer_ion": 1.9283,
+     "brown_ion": 1.846153846153846
+    },
+    {
+     "pair": "C-H",
+     "mayer_ion": 0.9473,
+     "brown_ion": 1.3846153846153848
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "C-C",
+     "mayer_neu": 1.9703,
+     "brown_neu": 1.5
+    },
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9623,
+     "brown_neu": 1.125
+    },
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9623,
+     "brown_neu": 1.125
+    }
+   ],
+   "BH_removed_mean": 0.9623
+  },
+  {
+   "label": "CH2CN-",
+   "el": "C",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 0,
+   "x_dft": 0.4815999999999998,
+   "x_brown": 0.5756823821339956,
+   "err": 968.1590262632989,
+   "dBond": -112.44826513667091,
+   "bonds_ion": [
+    {
+     "pair": "C-C",
+     "mayer_ion": 1.3759,
+     "brown_ion": 1.538461538461539
+    },
+    {
+     "pair": "C-H",
+     "mayer_ion": 0.9897,
+     "brown_ion": 1.1153846153846154
+    },
+    {
+     "pair": "C-H",
+     "mayer_ion": 0.9897,
+     "brown_ion": 1.1153846153846154
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9559,
+     "brown_neu": 0.9354838709677417
+    },
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9559,
+     "brown_neu": 0.935483870967742
+    },
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9559,
+     "brown_neu": 0.9354838709677418
+    },
+    {
+     "pair": "C-C",
+     "mayer_neu": 0.9619,
+     "brown_neu": 1.3225806451612907
+    }
+   ],
+   "BH_removed_mean": 0.9559000000000001
+  },
+  {
+   "label": "CH3COCH2-",
+   "el": "C",
+   "n_heavy": 1,
+   "ncand": 2,
+   "site_neutral": 0,
+   "x_dft": 0.5798666666666672,
+   "x_brown": 0.6127796815158231,
+   "err": 985.5786415181177,
+   "dBond": -94.089677219999,
+   "bonds_ion": [
+    {
+     "pair": "C-C",
+     "mayer_ion": 1.4453,
+     "brown_ion": 1.3719008264462809
+    },
+    {
+     "pair": "C-H",
+     "mayer_ion": 0.9669,
+     "brown_ion": 1.1570247933884297
+    },
+    {
+     "pair": "C-H",
+     "mayer_ion": 0.9985,
+     "brown_ion": 1.15702479338843
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "C-C",
+     "mayer_neu": 0.9185,
+     "brown_neu": 1.1219512195121952
+    },
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9496,
+     "brown_neu": 0.975609756097561
+    },
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9765,
+     "brown_neu": 0.975609756097561
+    },
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.9424,
+     "brown_neu": 0.9756097560975612
+    }
+   ],
+   "BH_removed_mean": 0.9561666666666667
+  },
+  {
+   "label": "C6H5-",
+   "el": "C",
+   "n_heavy": 2,
+   "ncand": 6,
+   "site_neutral": 0,
+   "x_dft": -0.31649999999999956,
+   "x_brown": 0.6299866528251519,
+   "err": 958.381693847932,
+   "dBond": -153.96700610323876,
+   "bonds_ion": [
+    {
+     "pair": "C-C",
+     "mayer_ion": 1.2732,
+     "brown_ion": 1.6786296900489397
+    },
+    {
+     "pair": "C-C",
+     "mayer_ion": 1.2735,
+     "brown_ion": 1.6786296900489397
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "C-C",
+     "mayer_neu": 1.4316,
+     "brown_neu": 1.363636363636364
+    },
+    {
+     "pair": "C-C",
+     "mayer_neu": 1.4316,
+     "brown_neu": 1.363636363636363
+    },
+    {
+     "pair": "C-H",
+     "mayer_neu": 0.946,
+     "brown_neu": 1.090909090909091
+    }
+   ],
+   "BH_removed_mean": 0.946
+  },
+  {
+   "label": "(CH3)2N-",
+   "el": "N",
+   "n_heavy": 2,
+   "ncand": 1,
+   "site_neutral": 1,
+   "x_dft": 0.34330000000000016,
+   "x_brown": 0.5882352941176467,
+   "err": 1054.5957978717015,
+   "dBond": -42.34254920924351,
+   "bonds_ion": [
+    {
+     "pair": "N-C",
+     "mayer_ion": 1.1184,
+     "brown_ion": 1.2941176470588234
+    },
+    {
+     "pair": "N-C",
+     "mayer_ion": 1.1185,
+     "brown_ion": 1.2941176470588236
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "N-C",
+     "mayer_neu": 0.9468,
+     "brown_neu": 1.0
+    },
+    {
+     "pair": "N-C",
+     "mayer_neu": 0.9468,
+     "brown_neu": 1.0000000000000004
+    },
+    {
+     "pair": "N-H",
+     "mayer_neu": 0.9128,
+     "brown_neu": 0.9999999999999998
+    }
+   ],
+   "BH_removed_mean": 0.9128
+  },
+  {
+   "label": "N3-",
+   "el": "N",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 0,
+   "x_dft": 0.6362000000000001,
+   "x_brown": 0.46428571428571463,
+   "err": 995.8493836106918,
+   "dBond": -90.27099090631302,
+   "bonds_ion": [
+    {
+     "pair": "N-N",
+     "mayer_ion": 2.0467,
+     "brown_ion": 1.75
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "N-N",
+     "mayer_neu": 1.4105,
+     "brown_neu": 1.2857142857142856
+    },
+    {
+     "pair": "N-H",
+     "mayer_neu": 0.842,
+     "brown_neu": 1.2380952380952384
+    }
+   ],
+   "BH_removed_mean": 0.842
+  },
+  {
+   "label": "HC(O)NH-",
+   "el": "N",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 0,
+   "x_dft": 0.4798499999999999,
+   "x_brown": 0.5216346153846159,
+   "err": 983.4849993383008,
+   "dBond": -103.02223228825038,
+   "bonds_ion": [
+    {
+     "pair": "N-C",
+     "mayer_ion": 1.6281,
+     "brown_ion": 1.4230769230769231
+    },
+    {
+     "pair": "N-H",
+     "mayer_ion": 0.901,
+     "brown_ion": 1.1923076923076925
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "N-C",
+     "mayer_neu": 1.1341,
+     "brown_neu": 1.125
+    },
+    {
+     "pair": "N-H",
+     "mayer_neu": 0.9151,
+     "brown_neu": 0.9687499999999999
+    },
+    {
+     "pair": "N-H",
+     "mayer_neu": 0.9152,
+     "brown_neu": 0.96875
+    }
+   ],
+   "BH_removed_mean": 0.91515
+  },
+  {
+   "label": "NCO- (N side)",
+   "el": "N",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 0,
+   "x_dft": 0.8164,
+   "x_brown": 0.41071428571428603,
+   "err": 1002.5049272098743,
+   "dBond": -87.6554558665404,
+   "bonds_ion": [
+    {
+     "pair": "N-C",
+     "mayer_ion": 2.7567,
+     "brown_ion": 2.125
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "N-C",
+     "mayer_neu": 1.9403,
+     "brown_neu": 1.7142857142857142
+    },
+    {
+     "pair": "N-H",
+     "mayer_neu": 0.8566,
+     "brown_neu": 1.0952380952380953
+    }
+   ],
+   "BH_removed_mean": 0.8566
+  },
+  {
+   "label": "CH3COO-",
+   "el": "O",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 3,
+   "x_dft": 0.7251000000000001,
+   "x_brown": 0.3934010152284264,
+   "err": 998.8859664294662,
+   "dBond": -91.90210370424525,
+   "bonds_ion": [
+    {
+     "pair": "O-C",
+     "mayer_ion": 1.7643,
+     "brown_ion": 1.5
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "O-C",
+     "mayer_neu": 1.0392,
+     "brown_neu": 1.1065989847715736
+    },
+    {
+     "pair": "O-H",
+     "mayer_neu": 0.8792,
+     "brown_neu": 0.9644670050761421
+    }
+   ],
+   "BH_removed_mean": 0.8792
+  },
+  {
+   "label": "C6H5O-",
+   "el": "O",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 0,
+   "x_dft": 0.8689,
+   "x_brown": 0.39828985674899253,
+   "err": 968.2703977159331,
+   "dBond": -112.92857525803734,
+   "bonds_ion": [
+    {
+     "pair": "O-C",
+     "mayer_ion": 1.7863,
+     "brown_ion": 1.5037037037037038
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "O-C",
+     "mayer_neu": 0.9174,
+     "brown_neu": 1.1054138469547112
+    },
+    {
+     "pair": "O-H",
+     "mayer_neu": 0.8891,
+     "brown_neu": 0.9648620510150964
+    }
+   ],
+   "BH_removed_mean": 0.8891
+  },
+  {
+   "label": "HOO-",
+   "el": "O",
+   "n_heavy": 1,
+   "ncand": 2,
+   "site_neutral": 0,
+   "x_dft": 0.15190000000000003,
+   "x_brown": 0.3750000000000002,
+   "err": 988.9663460883651,
+   "dBond": -105.42308560655569,
+   "bonds_ion": [
+    {
+     "pair": "O-O",
+     "mayer_ion": 1.0929,
+     "brown_ion": 1.375
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "O-O",
+     "mayer_neu": 0.941,
+     "brown_neu": 1.0
+    },
+    {
+     "pair": "O-H",
+     "mayer_neu": 0.898,
+     "brown_neu": 1.0000000000000002
+    }
+   ],
+   "BH_removed_mean": 0.898
+  },
+  {
+   "label": "NO2- (O side)",
+   "el": "O",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 2,
+   "x_dft": 0.5704999999999999,
+   "x_brown": 0.35714285714285743,
+   "err": 968.5198574557078,
+   "dBond": -98.706104530803,
+   "bonds_ion": [
+    {
+     "pair": "O-N",
+     "mayer_ion": 1.5271,
+     "brown_ion": 1.5
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "O-N",
+     "mayer_neu": 0.9566,
+     "brown_neu": 1.1428571428571428
+    },
+    {
+     "pair": "O-H",
+     "mayer_neu": 0.8776,
+     "brown_neu": 0.9523809523809523
+    }
+   ],
+   "BH_removed_mean": 0.8776
+  },
+  {
+   "label": "HCS2-",
+   "el": "S",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 2,
+   "x_dft": 0.4417,
+   "x_brown": 0.3846153846153848,
+   "err": 956.6724804427531,
+   "dBond": -71.43847853018389,
+   "bonds_ion": [
+    {
+     "pair": "S-C",
+     "mayer_ion": 1.5937,
+     "brown_ion": 1.5
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "S-C",
+     "mayer_neu": 1.152,
+     "brown_neu": 1.1153846153846154
+    },
+    {
+     "pair": "S-H",
+     "mayer_neu": 0.9479,
+     "brown_neu": 0.9615384615384615
+    }
+   ],
+   "BH_removed_mean": 0.9479
+  },
+  {
+   "label": "CH2=CHS-",
+   "el": "S",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 2,
+   "x_dft": 0.30590000000000006,
+   "x_brown": 0.3866716867469877,
+   "err": 950.1392662895562,
+   "dBond": -83.1647884196811,
+   "bonds_ion": [
+    {
+     "pair": "S-C",
+     "mayer_ion": 1.3299,
+     "brown_ion": 1.5312499999999998
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "S-C",
+     "mayer_neu": 1.024,
+     "brown_neu": 1.1445783132530118
+    },
+    {
+     "pair": "S-H",
+     "mayer_neu": 0.9622,
+     "brown_neu": 0.9518072289156626
+    }
+   ],
+   "BH_removed_mean": 0.9622
+  },
+  {
+   "label": "SCN- (S side)",
+   "el": "S",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 0,
+   "x_dft": 0.45819999999999994,
+   "x_brown": 0.3392857142857142,
+   "err": 972.7202842852946,
+   "dBond": -63.11439643202353,
+   "bonds_ion": [
+    {
+     "pair": "S-C",
+     "mayer_ion": 1.6192,
+     "brown_ion": 1.625
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "S-C",
+     "mayer_neu": 1.161,
+     "brown_neu": 1.2857142857142856
+    },
+    {
+     "pair": "S-H",
+     "mayer_neu": 0.9345,
+     "brown_neu": 0.9047619047619049
+    }
+   ],
+   "BH_removed_mean": 0.9345
+  },
+  {
+   "label": "(CH3)2P-",
+   "el": "P",
+   "n_heavy": 2,
+   "ncand": 1,
+   "site_neutral": 1,
+   "x_dft": 0.07620000000000005,
+   "x_brown": 0.5882352941176467,
+   "err": 972.8813734610026,
+   "dBond": -87.86524345336719,
+   "bonds_ion": [
+    {
+     "pair": "P-C",
+     "mayer_ion": 1.0084,
+     "brown_ion": 1.2941176470588234
+    },
+    {
+     "pair": "P-C",
+     "mayer_ion": 1.0083,
+     "brown_ion": 1.2941176470588236
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "P-C",
+     "mayer_neu": 0.9703,
+     "brown_neu": 1.0
+    },
+    {
+     "pair": "P-C",
+     "mayer_neu": 0.9702,
+     "brown_neu": 1.0000000000000004
+    },
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.9611,
+     "brown_neu": 0.9999999999999998
+    }
+   ],
+   "BH_removed_mean": 0.9611
+  },
+  {
+   "label": "HCC-PH-",
+   "el": "P",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 2,
+   "x_dft": 0.5338,
+   "x_brown": 0.4807486631016049,
+   "err": 906.7131440331294,
+   "dBond": -118.65474686126663,
+   "bonds_ion": [
+    {
+     "pair": "P-C",
+     "mayer_ion": 1.5529,
+     "brown_ion": 1.6181818181818184
+    },
+    {
+     "pair": "P-H",
+     "mayer_ion": 0.9555,
+     "brown_ion": 1.1272727272727274
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "P-C",
+     "mayer_neu": 1.0166,
+     "brown_neu": 1.352941176470588
+    },
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.958,
+     "brown_neu": 0.9117647058823529
+    },
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.958,
+     "brown_neu": 0.9117647058823531
+    }
+   ],
+   "BH_removed_mean": 0.958
+  },
+  {
+   "label": "CH2=CH-PH-",
+   "el": "P",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 2,
+   "x_dft": 0.4026000000000003,
+   "x_brown": 0.5209071580439408,
+   "err": 962.8481747585137,
+   "dBond": -72.085724557662,
+   "bonds_ion": [
+    {
+     "pair": "P-C",
+     "mayer_ion": 1.33,
+     "brown_ion": 1.4578313253012045
+    },
+    {
+     "pair": "P-H",
+     "mayer_ion": 1.0011,
+     "brown_ion": 1.1807228915662653
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "P-C",
+     "mayer_neu": 0.96,
+     "brown_neu": 1.1568627450980389
+    },
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.9801,
+     "brown_neu": 0.9607843137254904
+    },
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.9569,
+     "brown_neu": 0.9607843137254902
+    }
+   ],
+   "BH_removed_mean": 0.9684999999999999
+  },
+  {
+   "label": "HC(O)PH-",
+   "el": "P",
+   "n_heavy": 1,
+   "ncand": 1,
+   "site_neutral": 2,
+   "x_dft": 0.5656500000000007,
+   "x_brown": 0.5216346153846154,
+   "err": 999.5923095390415,
+   "dBond": -47.39572098041935,
+   "bonds_ion": [
+    {
+     "pair": "P-C",
+     "mayer_ion": 1.5052,
+     "brown_ion": 1.4230769230769231
+    },
+    {
+     "pair": "P-H",
+     "mayer_ion": 0.9821,
+     "brown_ion": 1.1923076923076923
+    }
+   ],
+   "bonds_neutral": [
+    {
+     "pair": "P-C",
+     "mayer_neu": 0.9636,
+     "brown_neu": 1.125
+    },
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.9652,
+     "brown_neu": 0.9687499999999999
+    },
+    {
+     "pair": "P-H",
+     "mayer_neu": 0.9509,
+     "brown_neu": 0.9687500000000001
+    }
+   ],
+   "BH_removed_mean": 0.95805
+  }
+ ],
+ "notes": []
+}

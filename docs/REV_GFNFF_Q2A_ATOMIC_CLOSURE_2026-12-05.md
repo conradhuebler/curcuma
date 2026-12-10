@@ -756,6 +756,29 @@ AI-generated (🤖), machine-run (⚙️, model side only), not reviewed; no ORC
 - Model side on xtb start geometries: 40/40 converged, connectivity and registered n_heavy kept. Cost of the reference side: 40 r2SCAN-3c
   Opt+Freq + 40 DLPNO, estimate 2.1-3.0 h on 8 cores (not measured).
 
+## F1.18 valence equalisation, offline test (Dec 13, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed; no curcuma run, no ORCA, no build. Design note:
+[REV_GFNFF_VALENCE_EQUALISATION_DESIGN_2026-12-13.md](REV_GFNFF_VALENCE_EQUALISATION_DESIGN_2026-12-13.md); script
+`test_cases/revgfnff_q2b_evb/f118_valence.py` (`.json`, `.out`).
+- Operator idea (Dec 13): bond orders from a valence equalisation (Brown bond-valence model, linear, Lagrange), force constants k_ij ~ b_ij,
+  so that substituent effects act nonlocally. Tested on the 35 anion pairs (31 within-element LOO), b2, M0 = 28.46 reproduced.
+- Descriptor x = gain of the remaining carrier-bond orders of the site atom, A- minus (HA minus the removed X-H bond). x_dft from the r2SCAN-3c
+  Mayer orders of the existing Opt+Freq jobs (f16 holds PBE0 Mayer only for the ions, so not usable for A- minus HA); x_brown from a soft
+  valence equalisation on the bond graph (b0 = 1, s = k = 1, formal V, no fitted parameter). Decisions D1-D7 fixed before the run.
+- (a) DFT: the series rise (N: NH2- +0.09, CH3NH- +0.22, (CH3)2N- +0.34; O: OH- +0.09, CH3O- +0.30, CH3COO- +0.73; n = 1 each), but over
+  the set x_dft is not systematic in n_heavy: within-element r +0.13, slope +0.071 per n_heavy (n = 31); sp/sp2 carbanions lose bond order
+  (CN- -0.43, HCC- -0.40, C6H5- -0.32).
+- (b) Counted tests (2, alpha 0.025): x_dft LOO-MAD 28.5 (ratio 1.000), p 0.165, beta +48 -> fails all three; x_brown LOO-MAD 24.7 (ratio
+  0.867), p 0.0056, beta +404 -> fails on ratio (> 0.85) and on the pre-set sign (beta < 0). n_heavy S1 for comparison: 0.902, p 0.0088.
+  Within-element r(x_dft, x_brown) = +0.12: the uniform Brown model does not reproduce the DFT response, its correlation with err (+0.62) is
+  not the DFT mechanism (post hoc). r(x, dT_Bond) +0.23 / +0.34; r(dT_Bond, err) +0.73 (n = 31).
+- Reading (post hoc, not a test): the error rises where the anion's bonds gain order (beta > 0 for both x). A term k_ij ~ b_ij with the
+  physical sign stabilises exactly those anions further and would enlarge the PA error; the model bond term already moves with the error
+  (r +0.73), so the bond term over-responds rather than under-responds.
+- Decision: no opt-in build of the valence equalisation for the PA error. The hard-constraint (Lagrange) form is infeasible on bipartite
+  graphs (every acyclic molecule; B B^T singular), only the penalty form is well posed. Next step proposed: per-bond split of dT_Bond.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
