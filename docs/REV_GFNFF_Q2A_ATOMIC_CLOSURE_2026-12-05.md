@@ -756,6 +756,28 @@ AI-generated (🤖), machine-run (⚙️, model side only), not reviewed; no ORC
 - Model side on xtb start geometries: 40/40 converged, connectivity and registered n_heavy kept. Cost of the reference side: 40 r2SCAN-3c
   Opt+Freq + 40 DLPNO, estimate 2.1-3.0 h on 8 cores (not measured).
 
+## F1.17 hold-out 2 result (Dec 13, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Evaluation exactly after the [PREREG](REV_GFNFF_F117_HOLDOUT2_PREREG_2026-12-13.md) (criteria A and B, decisions 1-7, reading table). Reference: r2SCAN-3c Opt+Freq +
+DLPNO-CCSD(T)/aug-cc-pVTZ TightPNO, 20 anions + 20 acids (P12, ORCA 6.1.0, 84 jobs, all ok; 40 evaluable pairs of 40, connectivity kept; pyrrolidide- and azetidide- had one imaginary mode, re-optimised from the displaced start, 0 after; no oxirane closure of CH2FCH2O-). Model: b2, frozen binary a8c2bedf, recomputed on the r2SCAN-3c geometries; n_heavy as registered for all 20. n = 20 of 20. Script `test_cases/revgfnff_q2b_evb/f117_holdout2_eval.py` (`.json`, `.out`).
+
+| n = 20, err = PA_model - PA_DLPNO | MAD S0 kcal/mol (kJ/mol) | MAD S1 kcal/mol (kJ/mol) | ratio [boot. 95 %] | s_h kcal/mol | rho | verdict |
+|---|---|---|---|---|---|---|
+| S1_49 vs S0_49 (primary) | 23.6 (98.6) | 18.4 (76.8) | 0.779 [0.58, 0.97] | +28.7 [+18.2, +38.6] | 0.795 (within element 0.30) | carries |
+| S1_35 vs S0_35 (control) | 26.3 (110.0) | 18.8 (78.8) | 0.717 | +32.9 | 0.795 | carries |
+| S1_45 vs S0_45 (reported only) | 23.6 (98.6) | 18.2 (76.0) | 0.770 | +28.7 | 0.795 | carries |
+
+- **A: ratio 0.779 <= 0.85, s_h > 0, rho >= 0.5: carries.** The gain sits in the 7 n_heavy = 2 species (ratio 0.374); the 13 n_heavy = 1 species do not improve (ratio 1.030). S1_49 bias +6.6 kcal/mol (28 kJ/mol).
+- **B: s_w = +13.65 kcal/mol (57 kJ/mol) per heavy neighbour (N 7, P 6; N alone +17.9, P alone +8.8, post hoc); one-sided exact permutation p = 0.097 (700 assignments): B fails.** s_w against s_49: two-sided p = 0.059, consistent
+  with s_49 (>= 0.05); stratified bootstrap 95 % [-4.7, +30.7]. The two tests differ on the same data: A (constants fitted on 49 anions plus a slope) carries, the constants-free within-element slope is not significant at n = 13.
+- Patterns (rule 7, threshold = MAD of the 13 plain residuals 10.9 kcal/mol): **fluoro: 4 of 4 residuals positive and above the threshold** (CF3CH2S- +41.4, CHF2CH2O- +41.0, CF3CH2NH- +56.7, CH2FCH2O- +36.0), pattern present; the O series against S1_35 is
+  F1 +42.0, F2 +47.0 (hold-out 1: F3 +49.3), flat in the fluorine count. **Silyl: no pattern** (2 of 3 below -threshold: (CH3)3SiO- -33.9, H3SiNH- -15.0; H3SiPH- +2.4).
+- Reading table (rule applied, not chosen): **A carries + B fails** -> gain from the constants, not from n_heavy; parameters per element only, no slope. **Fluoro pattern** -> beta-fluorine inductive effect not described by n_heavy;
+  no fluoro term (group parameters excluded), only an atom-level route (F1.16 directions). The "build as opt-in with a global slope" rows do not apply.
+- Post hoc, not counted: without the 4 fluoro species (n = 16) ratio 0.663, s_w +21.8 (n = 12); without fluoro and silyl (n = 13) ratio 0.591, s_w +10.9 (n = 10). Residuals S1_49 by cell: N n_heavy 2 +5.5 (n = 4), P n_heavy 2 -12.9 (n = 3), N n_heavy 1 +19.8 (n = 3).
+- Limits: power for B at n = 20 was 0.77 at a true ratio 0.76 (PREREG e), so a miss at p = 0.097 does not refute a slope; MAD stays 77 kJ/mol; the A pass is carried by 7 species; one geometry each, gas phase, DLPNO and missing ZPE are part of the target. Human review pending.
+- Faults and decisions: no deviation from the PREREG; extra decisions 1-6 in the `.out` (S1_45 against S0_45, perm-matrix restricted to elements with both levels, bootstrap one index vector per draw). The saddle DLPNO jobs of the two re-optimised anions were run and are not used.
+
 ## F1.18 valence equalisation, offline test (Dec 13, 2026)
 
 AI-generated (🤖), machine-run (⚙️), not reviewed; no curcuma run, no ORCA, no build. Design note:

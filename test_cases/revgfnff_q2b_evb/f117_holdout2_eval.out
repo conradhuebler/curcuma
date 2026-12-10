@@ -1,0 +1,61 @@
+F1.17 hold-out 2 evaluation: n = 20 evaluable of 20; binary md5 a8c2bedfe346a9b9dcbf4724a3e1e03c; err = curcuma b2 - DLPNO anion PA, kcal/mol (kJ/mol = x 4.184)
+  re-optimised (imaginary mode): pyrrolidide A True HA False
+  re-optimised (imaginary mode): azetidide A True HA False
+| # | species | el | n_heavy | PA_model | PA_DLPNO | err kcal | err kJ | S0_49 | S1_49 | res S0_49 | res S1_49 | S1_35 | S1_45 |
+| 1 | pyrrolidide | N | 2 | 638.3 | -400.8 | 1039.1 | 4347.6 | 1005.0 | 1033.2 | +34.1 | +5.9 | 1027.7 | 1030.2 |
+| 2 | phospholanide | P | 2 | 593.4 | -382.0 | 975.4 | 4081.0 | 961.6 | 989.8 | +13.8 | -14.4 | 985.9 | 986.8 |
+| 3 | n-C3H7NH- | N | 1 | 610.9 | -407.7 | 1018.6 | 4261.9 | 1005.0 | 1001.0 | +13.6 | +17.6 | 998.8 | 1001.4 |
+| 4 | t-C4H9PH- | P | 1 | 598.0 | -374.2 | 972.2 | 4067.5 | 961.6 | 957.6 | +10.6 | +14.6 | 956.9 | 958.0 |
+| 5 | t-C4H9O- | O | 1 | 596.7 | -384.8 | 981.5 | 4106.6 | 995.9 | 999.1 | -14.4 | -17.6 | 993.0 | 998.8 |
+| 6 | CF3CH2S- | S | 1 | 655.0 | -348.1 | 1003.1 | 4197.0 | 957.7 | 961.7 | +45.4 | +41.4 | 965.1 | 961.3 |
+| 7 | piperidide | N | 2 | 640.3 | -400.9 | 1041.2 | 4356.6 | 1005.0 | 1033.2 | +36.2 | +8.1 | 1027.7 | 1030.2 |
+| 8 | CH3(i-C3H7)P- | P | 2 | 595.5 | -380.7 | 976.1 | 4084.2 | 961.6 | 989.8 | +14.5 | -13.6 | 985.9 | 986.8 |
+| 9 | CHF2CH2O- | O | 1 | 664.3 | -375.8 | 1040.1 | 4351.7 | 995.9 | 999.1 | +44.2 | +41.0 | 993.0 | 998.8 |
+| 10 | i-C4H9S- | S | 1 | 603.1 | -359.3 | 962.4 | 4026.6 | 957.7 | 961.7 | +4.7 | +0.6 | 965.1 | 961.3 |
+| 11 | (CH3)3SiO- | O | 1 | 595.8 | -369.5 | 965.2 | 4038.5 | 995.9 | 999.1 | -30.7 | -33.9 | 993.0 | 998.8 |
+| 12 | c-C3H5S- | S | 1 | 594.6 | -358.3 | 952.9 | 3987.0 | 957.7 | 961.7 | -4.8 | -8.8 | 965.1 | 961.3 |
+| 13 | CF3CH2NH- | N | 1 | 665.3 | -392.4 | 1057.6 | 4425.2 | 1005.0 | 1001.0 | +52.6 | +56.7 | 998.8 | 1001.4 |
+| 14 | H3SiPH- | P | 1 | 603.0 | -357.0 | 960.0 | 4016.6 | 961.6 | 957.6 | -1.6 | +2.4 | 956.9 | 958.0 |
+| 15 | azetidide | N | 2 | 638.3 | -406.1 | 1044.4 | 4369.8 | 1005.0 | 1033.2 | +39.4 | +11.3 | 1027.7 | 1030.2 |
+| 16 | phosphinanide | P | 2 | 598.5 | -380.5 | 979.0 | 4096.2 | 961.6 | 989.8 | +17.4 | -10.8 | 985.9 | 986.8 |
+| 17 | H3SiNH- | N | 1 | 601.2 | -384.8 | 986.0 | 4125.4 | 1005.0 | 1001.0 | -19.0 | -15.0 | 998.8 | 1001.4 |
+| 18 | c-C3H5PH- | P | 1 | 598.5 | -373.4 | 972.0 | 4066.7 | 961.6 | 957.6 | +10.4 | +14.4 | 956.9 | 958.0 |
+| 19 | CH3(t-C4H9)N- | N | 2 | 627.1 | -402.7 | 1029.8 | 4308.7 | 1005.0 | 1033.2 | +24.8 | -3.4 | 1027.7 | 1030.2 |
+| 20 | CH2FCH2O- | O | 1 | 654.1 | -381.0 | 1035.1 | 4330.8 | 995.9 | 999.1 | +39.2 | +36.0 | 993.0 | 998.8 |
+
+Criterion A (primary S1_49 vs S0_49; control S1_35 vs S0_35; reported S1_45 vs S0_45):
+| set | MAD S0 kcal | MAD S1 kcal | MAD S0 kJ | MAD S1 kJ | ratio | ratio n_heavy 2 | ratio n_heavy 1 | s_h | Spearman | c1 / c2 / c3 | verdict |
+| 49 | 23.6 | 18.4 | 98.6 | 76.8 | 0.779 | 0.374 | 1.030 | +28.68 | 0.795 | True / True / True | carries |
+| 35 | 26.3 | 18.8 | 110.0 | 78.8 | 0.717 | 0.323 | 0.999 | +32.88 | 0.795 | True / True / True | carries (control) |
+| 45 | 23.6 | 18.2 | 98.6 | 76.0 | 0.770 | 0.358 | 1.026 | +28.68 | 0.795 | True / True / True | carries (reported only) |
+bootstrap 95 % (species, 2000 draws, seed 20261213, 0 discarded): ratio [0.581, 0.972], s_h [+18.19, +38.61]; bias (err - S1_49) +6.6
+within-element Spearman (S1_49 prediction vs err, centred per element, reported not counted): 0.296
+
+Criterion B (within-element slope N and P, no constants): elements used ['N', 'P'] (species N 7, P 6; n_heavy levels N [1, 2], P [1, 2])
+s_w = +13.65 kcal/mol per heavy neighbour; one-sided exact permutation p = 0.0971 (700 assignments) -> B FAILS
+two-sided exact p for s_w = s_49 (+32.18): 0.0586 -> consistent with s_49; stratified bootstrap 95 % of s_w [-4.69, +30.73]
+
+Rule 7 patterns: threshold = MAD(err - S1_49) of the plain subset (n = 13) = 10.9 kcal/mol (45.4 kJ/mol)
+  fluoro: evaluable 4 of 4; larger than threshold: + 4, - 0, needed 3 -> PATTERN (+); residuals CF3CH2S- +41.4, CHF2CH2O- +41.0, CF3CH2NH- +56.7, CH2FCH2O- +36.0
+  silyl: evaluable 3 of 3; larger than threshold: + 0, - 2, needed 3 -> no pattern; residuals (CH3)3SiO- -33.9, H3SiPH- +2.4, H3SiNH- -15.0
+  O fluorine series, residual err - S1_35 (hold-out 1: CF3CH2O- = +49.3 at F count 3):  F2 CHF2CH2O- +47.0, F1 CH2FCH2O- +42.0
+
+residual err - S1_49 by element and n_heavy (kcal/mol): mean (n)
+  N n_heavy 1: err mean 1020.7, res S0_49 +15.7, res S1_49 +19.8 (n = 3)
+  N n_heavy 2: err mean 1038.6, res S0_49 +33.6, res S1_49 +5.5 (n = 4)
+  O n_heavy 1: err mean 1005.5, res S0_49 +9.6, res S1_49 +6.4 (n = 4)
+  P n_heavy 1: err mean 968.0, res S0_49 +6.4, res S1_49 +10.5 (n = 3)
+  P n_heavy 2: err mean 976.8, res S0_49 +15.2, res S1_49 -12.9 (n = 3)
+  S n_heavy 1: err mean 972.8, res S0_49 +15.1, res S1_49 +11.1 (n = 3)
+
+Verdict A (primary): carries.  Criterion B: fails.
+Reading table:
+  - A carries, B fails -> gain comes from constants / O-S shift, not from n_heavy; parameters per element only (constants), no slope
+  - fluoro pattern -> beta-fluorine inductive effect not described by n_heavy; no fluoro term (group parameters excluded); only an atom-level route (F1.16 directions)
+
+Extra 1 (silent in the pre-registration): S1_45 is reported against S0_45 (its own set-45 constants, slope 0) with the same counted-criterion code; the criterion-2 centring uses the set-45 means of n_heavy; reported only, never counted.
+Extra 2: the pre-registered "S1_35 against S0_35" control uses the set-35 means of n_heavy (table (b)) in criterion 2, as stated in (d).
+Extra 3: criterion B drops an element that has fewer than 2 species or only one n_heavy level among the evaluable species (perm_matrix gives it zero weight); with no element left B is not evaluable.
+Extra 4: pattern rule 7 counts only evaluable species: "3 of the 4 fluoro" and "all 3 silyl" are thresholds on the species of that subset that exist; an excluded fluoro species can make the fluoro rule unreachable (reported).
+Extra 5: bootstrap of the MAD ratio and of s_h resamples species jointly (one index vector per draw); the s_w interval is the stratified bootstrap (strat_boot_within) over (element, n_heavy) cells of N and P, same seed stream.
+Extra 6: the reading-table row is chosen by the rule printed at the end; where no row covers the combination, the line says so.
