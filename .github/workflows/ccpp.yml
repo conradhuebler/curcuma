@@ -15,6 +15,11 @@ on:
     paths-ignore: [ '**.md' ]
   # Lets any branch be built and published on demand without adding it to the list above.
   workflow_dispatch:
+    inputs:
+      gpu:
+        description: "Also build and publish the CUDA and ROCm plugins (about two hours more)"
+        type: boolean
+        default: true
 
 # The default GITHUB_TOKEN is read-only; creating a release and moving a tag needs write.
 permissions:
@@ -32,7 +37,7 @@ jobs:
   linux:
     uses: ./.github/workflows/linux-gpu.yml
     with:
-      gpu: ${{ github.event_name == 'workflow_dispatch' }}
+      gpu: ${{ github.event_name == 'workflow_dispatch' && inputs.gpu }}
 
   windows:
     runs-on: windows-latest
@@ -47,8 +52,33 @@ jobs:
         with:
           platform: x64
 
+      # BLAS/LAPACK: the OpenBLAS release zip (README, section Build).
+      - name: Get OpenBLAS
+        shell: bash
+        run: bash scripts/ci/get_openblas_windows.sh
+
       - name: Build
         run: scripts/build_windows.bat
+        env:
+          CURCUMA_CMAKE_EXTRA: ${{ env.OPENBLAS_CMAKE }}
+
+      # Only the system directories on PATH: every other DLL (MinGW runtime, libopenblas) has to come
+      # from bin/, as on a machine without MinGW. GFN2 runs the LAPACK eigensolver (dsyevd).
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -uo pipefail
+          for m in gfnff gfn2; do
+            PATH="/c/Windows/system32:/c/Windows" OPENBLAS_VERBOSE=2 ./bin/curcuma.exe \
+              -sp test_cases/structures/medium/butane.anti.xyz -method $m > smoke.log 2>&1
+            rc=$?
+            grep -m1 -i "core:" smoke.log || true; tail -n 6 smoke.log
+            if [ $rc -ne 0 ]; then
+              echo "curcuma.exe -method $m failed ($rc) with only bin/ and the system directories"
+              ls bin; objdump -p bin/curcuma.exe | grep "DLL Name" || true
+              exit 1
+            fi
+          done
 
       - name: Collect artifact
         shell: bash
@@ -80,19 +110,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install OpenMP (macOS)
+      # qurcuma's Windows and macOS builds link OpenBLAS with USE_BLAS (Dec 2026), so the LAPACK
+      # code paths are compiled here too.
+      - name: Install OpenMP and OpenBLAS (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install libomp
+          brew install libomp openblas
           echo "OPENMP_ROOT=$(brew --prefix libomp)" >> "$GITHUB_ENV"
+          echo "OPENBLAS_CMAKE=-DUSE_BLAS=ON -DBLA_VENDOR=OpenBLAS -DCMAKE_PREFIX_PATH=$(brew --prefix openblas)" >> "$GITHUB_ENV"
+
+      - name: Get OpenBLAS (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash scripts/ci/get_openblas_windows.sh
 
       - name: Configure
         shell: bash
         run: |
-          extra=""
-          if [ "${RUNNER_OS}" = "macOS" ]; then extra="-DOpenMP_ROOT=${OPENMP_ROOT}"; fi
+          extra="${OPENBLAS_CMAKE}"
+          if [ "${RUNNER_OS}" = "macOS" ]; then extra="$extra -DOpenMP_ROOT=${OPENMP_ROOT}"; fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_XTB=OFF -DUSE_TBLITE=OFF -DUSE_GFNFF=OFF \
-            -DUSE_ULYSSES=OFF -DUSE_D3=OFF -DUSE_D4=OFF -DUSE_PCH=OFF -DHelper=OFF $extra
+            -DUSE_ULYSSES=OFF -DUSE_D3=OFF -DUSE_D4=OFF -DUSE_PCH=OFF -DHelper=OFF $extra 2>&1 | tee configure.log
+          grep -E "BLAS|LAPACK" configure.log || true
 
       # make -k: report every failing file in one run (MSBuild does this by default).
       - name: Build curcuma_core and curcuma_cap

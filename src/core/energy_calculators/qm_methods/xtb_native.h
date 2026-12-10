@@ -28,6 +28,7 @@
 #pragma once
 
 #include "src/core/global.h"
+#include "src/core/blas_threads.h"  // blas::openblasPoolThreads (pthread OpenBLAS)
 #include "src/core/solvation/implicit_solvation.h"
 #include "src/tools/pbc_utils.h"   // OrthoCell, lattice images (WP-PERIODIC-XTB)
 #include "interface/abstract_interface.h"
@@ -85,7 +86,9 @@ namespace curcuma::xtb {
  *  AND OpenMP-threaded OpenBLAS via omp_set_num_threads (per-thread). The latter is the
  *  ONLY knob the OpenMP OpenBLAS build honours (openblas_set_num_threads is a no-op there),
  *  and curcuma's global OMP=1 pin (CxxThreadPool/main.cpp) otherwise starves the eigensolve.
- *  See src/core/blas_threads.h for the standalone (non-per-thread) version.
+ *  A pthread OpenBLAS (Windows/macOS CI builds, Dec 2026) has one process-wide pool that
+ *  neither knob reaches; it is resized to n and back (not thread-local: a molecule-parallel
+ *  pool passes n = 1 anyway). See src/core/blas_threads.h for the standalone version.
  * ------------------------------------------------------------------------- */
 #ifdef USE_MKL
 extern "C" int MKL_Set_Num_Threads_Local(int nt);
@@ -98,6 +101,7 @@ struct MklThreadScope {
     int  prev_omp = 1;
     bool omp_active = false;
 #endif
+    int prev_openblas = 0;  // pthread OpenBLAS pool size to restore, 0: untouched
     explicit MklThreadScope(int n)
 #ifdef USE_MKL
         : prev_mkl(MKL_Set_Num_Threads_Local(n < 1 ? 1 : n))
@@ -108,8 +112,11 @@ struct MklThreadScope {
         prev_omp = omp_get_max_threads();
         if (n != prev_omp) { omp_set_num_threads(n); omp_active = true; }
 #endif
+        const int pool = curcuma::blas::openblasPoolThreads();
+        if (pool > 0 && pool != n) { curcuma::blas::setOpenblasPoolThreads(n); prev_openblas = pool; }
     }
     ~MklThreadScope() {
+        if (prev_openblas > 0) curcuma::blas::setOpenblasPoolThreads(prev_openblas);
 #ifdef USE_MKL
         MKL_Set_Num_Threads_Local(prev_mkl);
 #endif
