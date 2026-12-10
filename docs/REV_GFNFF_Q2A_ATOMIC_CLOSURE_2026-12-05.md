@@ -737,6 +737,25 @@ b2, verbosity 3, fresh directory, cache off, dump_charges), 0 failed; PA errors 
   counts; Coulomb check against the blended ensemble Coulomb and without the cation induction (CHB6); 4 inexact structures kept; second-order rows 3-4 post hoc.
 - Files: `test_cases/revgfnff_q2b_evb/f116_run.py`, `f116_jacobian.py` (`.json`, `.out`); single points in `f116_sp/` (not tracked). Human review pending.
 
+## F1.17 second hold-out, pre-registration (Dec 13, 2026)
+
+AI-generated (🤖), machine-run (⚙️, model side only), not reviewed; no ORCA. Full text: [PREREG](REV_GFNFF_F117_HOLDOUT2_PREREG_2026-12-13.md); script
+`test_cases/revgfnff_q2b_evb/f117_holdout2_predict.py` (`.json`, `.out`; structures in `f117_holdout2/`, not tracked).
+- Purpose: separate n_heavy from delocalisation, the confound of hold-out 1 (all n_heavy 3 = acceptor carbanions). 20 new anions, no carbon site:
+  O 5, S 4 (n_heavy 1), N 7, P 6 (n_heavy 1 or 2; 7 species with n_heavy 2); substituents n-propyl, iso-butyl, tert-butyl, cyclopropyl, rings
+  (azetidide, pyrrolidide, piperidide, phospholanide, phosphinanide), fluoroalkyl (CH2FCH2O-, CHF2CH2O-, CF3CH2S-, CF3CH2NH-), silyl.
+- Frozen models: S1_49 (primary; 35 training + 14 hold-out-1 anions, s = +32.18) and S1_35 (control, s = +28.97), each against S0 of its set;
+  S1_45 (49 minus the four acceptor carbanions, s = +28.85) reported only. Here S1_49 - S0_49 is +28.2 for the 7 n_heavy 2 species and -4.0 to
+  +4.0 for the others, so the ratio test rests on 7 species.
+- Criterion A as F1.15 (ratio <= 0.85, s_h > 0, rho >= 0.5; refuted at >= 1.12); criterion B: within-element slope over N and P without
+  element constants, exact permutation p < 0.05 (700 assignments). All six F1.15 after-the-fact decisions are fixed beforehand; reading table
+  with the next decision per outcome (build opt-in / constants only / no build / discard; fluoro and silyl patterns).
+- Power (simulation with 34 out-of-sample residuals): at a true ratio 0.76, P(carries) 0.80, P(carries and B) 0.70; at a true ratio 1.00
+  (slope 42 % of s_49) P(carries) 0.16; with no slope P(carries) 0.005, P(refuted) 0.78. The 0.85 threshold does not separate 0.76 from 1.00
+  at n <= 20 (stated in the PREREG, threshold not changed).
+- Model side on xtb start geometries: 40/40 converged, connectivity and registered n_heavy kept. Cost of the reference side: 40 r2SCAN-3c
+  Opt+Freq + 40 DLPNO, estimate 2.1-3.0 h on 8 cores (not measured).
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
