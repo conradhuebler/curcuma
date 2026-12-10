@@ -488,6 +488,37 @@ Decisions taken during the work: verbosity 3 instead of 2 (A and x are printed o
 centroid of the other atoms; ORCA origin from its nuclear dipole. Limits: as F1.9; one geometry, gas phase, n = 4-7 per element. Files: `test_cases/revgfnff_q2b_evb/f110_esp_followup.py`
 (`.json`, `.out`), runner `f110_sp_run.py`, logs `f110_sp/` (not tracked). Human review pending.
 
+## F1.11 SQE bond hardness in charged fragments (Dec 11, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Hypothesis B of the [Fable review ESP](REV_GFNFF_FABLE_REVIEW_ESP_2026-12-10.md) ("ranking of alternatives", item 2):
+SQE bond hardness damps the over-spread anion charge and shrinks the substituent dependence of the model PA. Plan and criteria fixed in the task; 109 structures x 14 configurations,
+`release_m` md5 a8c2bedf, fresh directory per run, `-sp -gradient -dump_gradient` energies; eeq PA reproduces f14 to 6e-6 kcal/mol (n = 64). One uniform kappa_Z on H, C, N, O, F, Cl
+(the six existing PARAMs), kappa0_ij = mean of the two atoms, form `inverse`, q0 rule `mu`; P, S, Br, I have kappa_Z = 0 (code limit: a P-H bond gets kappa/2). Pre-set success (anions):
+M0 LOO-MAD <= 0.85 x own baseline AND sd ratio <= 1.3 AND |dPA_model(NH2- -> (CH3)2N-)| <= 40. sd ratio = sqrt of the pooled within-element variance ratio (C, N, O, P, S; F1.10 A0);
+the task calls it "var ratio" but quotes the sd values 1.8/2.4, so the criterion was applied to the sd ratio (the variance ratio, also printed, would be stricter).
+
+| variant | kappa (Eh) | anions M0 (n = 35, 31 LOO) | /base | sd ratio (var) | span median | N series NH2- -> CH3NH- / -> (CH3)2N- | OH- -> CH3O- | cations M0 (n = 29) | cation sd ratio |
+|---|---|---|---|---|---|---|---|---|---|
+| b2 | eeq | 28.5 | 1.00 | 1.80 (3.25) | 93 | +76 / +121 | +48 | 24.6 | 2.41 |
+| b2 | 0.05 | 29.1 | 1.02 | 1.82 | 97 | +73 / +118 | +45 | 20.9 | 2.22 |
+| b2 | 0.2 | 30.5 | 1.07 | 1.91 | 103 | +66 / +110 | +37 | 17.3 | 1.90 |
+| b2 | 0.8 | 35.3 | 1.24 | 2.18 (4.76) | 89 | +55 / +96 | +20 | 24.2 | 1.57 |
+| b2 + CSR | eeq | 33.7 | 1.00 | 1.87 | 127 | +87 / +135 | +64 | 21.5 | 2.19 |
+| b2 + CSR | 0.05 / 0.2 / 0.8 | 33.9 / 35.2 / 38.1 | 1.01-1.13 | 1.87-2.11 | 125-103 | +83 to +65 / +131 to +109 | +60 to +35 | 22.4-36.8 | 2.01-1.47 |
+
+DLPNO: N series -0 / +7, O series +6 kcal/mol. kappa 0.1 and 0.4 lie between their neighbours (all five in `f111_sqe_anions.out`).
+
+- **Result: SQE line in the anion refuted.** 0 of 10 configurations (5 kappa x 2 variants) pass; best of 5 (b2) is kappa 0.05 with M0 29.1 (= 1.02 x b2). Anion M0 and sd ratio grow
+  monotonically with kappa; the N series shrinks only from 121 to 96 at kappa 0.8 (target <= 40), the O series from 48 to 20. B2 (neutral guards) and B3 (per-element kappa) not run, as pre-set.
+- Post hoc, not counted (cations were not a criterion role, best of 5): cation M0 24.6 -> 17.3 at kappa 0.2 (b2, n = 29) and sd ratio 2.41 -> 1.57 at 0.8; with CSR the cation M0 gets worse
+  (21.5 -> 36.8). The roadmap records global kappa 0.25 costs neutral water 5.77 -> 27.7 and IL16 71.2 -> 110.8 ([RULES_OVERVIEW](REV_GFNFF_RULES_OVERVIEW.md)), so not a candidate without B2.
+- Control (pre-set "kappa 0 = b2 bitwise"): 107 of 109 structures agree to <= 3e-15 Eh; CH3- differs by 1.7e-5 Eh, HSCN by 4.6e-7 Eh. Traced for CH3-: the eeq path reuses the
+  initialisation Phase-2 charges ("Skipping redundant Phase-2 EEQ", topology CN), SQE re-solves with the current CN; the same mechanism as the IL16 side finding of [STAGE2](REV_GFNFF_STAGE2.md) (TODO #32), not an SQE effect.
+- FD gate of the full surface (b2, sqe kappa 0.05, h 5e-4 A): max |g - g_FD| 2.6e-7 (CH3O-), 2.8e-7 ((CH3)2N-), 2.0e-7 (CH3COO-) Eh/A (n = 3 anions).
+- Counterquestions: would a kappa on P/S change the verdict? N and O alone (both have kappa) already fail the series criterion. Would the `mu` q0 rule or `vanishing` form give kappa
+  more lever? `vanishing` is ~0 at intact bonds (b ~ 1), so it can only weaken the effect; `uniform` q0 not tested. Single geometry, gas phase, n = 4-7 per element.
+- Files: `test_cases/revgfnff_q2b_evb/f111_sqe_anions.py` (`.json` with all energies, `.out`). Human review pending.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;

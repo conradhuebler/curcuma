@@ -1,0 +1,36 @@
+binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m/curcuma md5 a8c2bedfe346a9b9dcbf4724a3e1e03c; 109 unique structures x 14 configurations; failed runs: 0
+control b2: sqe(kappa 0) - eeq, n = 109, max |dE| = 1.7e-05 Eh, bit-identical (12 digits) 71
+control b2_csr: sqe(kappa 0) - eeq, n = 109, max |dE| = 1.7e-05 Eh, bit-identical (12 digits) 72
+reproduction f14 PA (eeq): max |dPA| b2 5.7e-06, b2_csr 6.0e-06 kcal/mol (n = 64)
+
+B1 | variant | kappa | role | n (LOO) | M0 LOO-MAD | /base | sd ratio (var) | span med (C,N,O,P,S) | N series NH2->CH3NH->Me2N | O series | pass
+| b2 | eeq 0 | anion | 35 (31) | 28.5 | 1.00 | 1.80 (3.25) | 93 (149, 115, 45, 93, 23) | +76 / +121 (DLPNO -0 / +7) | +48 (DLPNO +6) | fail
+| b2 | eeq 0 | cation | 29 (29) | 24.6 | 1.00 | 2.41 (5.79) | 46 (95, 42, 76, 29, 46) | - | - | -
+| b2 | sqe 0.05 | anion | 35 (31) | 29.1 | 1.02 | 1.82 (3.32) | 97 (155, 111, 49, 97, 24) | +73 / +118 (DLPNO -0 / +7) | +45 (DLPNO +6) | fail
+| b2 | sqe 0.05 | cation | 29 (29) | 20.9 | 0.85 | 2.22 (4.91) | 40 (95, 32, 70, 22, 40) | - | - | -
+| b2 | sqe 0.1 | anion | 35 (31) | 29.6 | 1.04 | 1.85 (3.42) | 100 (161, 108, 52, 100, 24) | +70 / +115 (DLPNO -0 / +7) | +42 (DLPNO +6) | fail
+| b2 | sqe 0.1 | cation | 29 (29) | 18.1 | 0.74 | 2.08 (4.33) | 38 (95, 24, 65, 18, 38) | - | - | -
+| b2 | sqe 0.2 | anion | 35 (31) | 30.5 | 1.07 | 1.91 (3.64) | 103 (171, 103, 57, 105, 25) | +66 / +110 (DLPNO -0 / +7) | +37 (DLPNO +6) | fail
+| b2 | sqe 0.2 | cation | 29 (29) | 17.3 | 0.70 | 1.90 (3.62) | 35 (95, 15, 58, 13, 35) | - | - | -
+| b2 | sqe 0.4 | anion | 35 (31) | 32.5 | 1.14 | 2.02 (4.07) | 97 (185, 97, 66, 111, 26) | +61 / +103 (DLPNO -0 / +7) | +29 (DLPNO +6) | fail
+| b2 | sqe 0.4 | cation | 29 (29) | 20.0 | 0.81 | 1.72 (2.95) | 30 (93, 12, 48, 9, 30) | - | - | -
+| b2 | sqe 0.8 | anion | 35 (31) | 35.3 | 1.24 | 2.18 (4.76) | 89 (205, 89, 76, 120, 27) | +55 / +96 (DLPNO -0 / +7) | +20 (DLPNO +6) | fail
+| b2 | sqe 0.8 | cation | 29 (29) | 24.2 | 0.99 | 1.57 (2.46) | 24 (93, 15, 42, 13, 24) | - | - | -
+| b2_csr | eeq 0 | anion | 35 (31) | 33.7 | 1.00 | 1.87 (3.50) | 127 (127, 128, 59, 128, 32) | +87 / +135 (DLPNO -0 / +7) | +64 (DLPNO +6) | fail
+| b2_csr | eeq 0 | cation | 29 (29) | 21.5 | 1.00 | 2.19 (4.79) | 32 (95, 29, 77, 4, 32) | - | - | -
+| b2_csr | sqe 0.05 | anion | 35 (31) | 33.9 | 1.01 | 1.87 (3.50) | 125 (133, 125, 62, 126, 30) | +83 / +131 (DLPNO -0 / +7) | +60 (DLPNO +6) | fail
+| b2_csr | sqe 0.05 | cation | 29 (29) | 22.4 | 1.04 | 2.01 (4.02) | 30 (95, 18, 71, 5, 30) | - | - | -
+| b2_csr | sqe 0.1 | anion | 35 (31) | 34.4 | 1.02 | 1.88 (3.53) | 122 (139, 122, 66, 124, 29) | +80 / +128 (DLPNO -0 / +7) | +57 (DLPNO +6) | fail
+| b2_csr | sqe 0.1 | cation | 29 (29) | 23.9 | 1.11 | 1.88 (3.54) | 28 (95, 14, 67, 9, 28) | - | - | -
+| b2_csr | sqe 0.2 | anion | 35 (31) | 35.2 | 1.04 | 1.91 (3.64) | 117 (148, 117, 71, 120, 29) | +76 / +124 (DLPNO -0 / +7) | +52 (DLPNO +6) | fail
+| b2_csr | sqe 0.2 | cation | 29 (29) | 26.6 | 1.24 | 1.72 (2.97) | 25 (95, 12, 59, 18, 25) | - | - | -
+| b2_csr | sqe 0.4 | anion | 35 (31) | 36.2 | 1.07 | 1.98 (3.93) | 110 (163, 110, 79, 120, 33) | +71 / +117 (DLPNO -0 / +7) | +44 (DLPNO +6) | fail
+| b2_csr | sqe 0.4 | cation | 29 (29) | 31.1 | 1.45 | 1.57 (2.48) | 30 (93, 20, 49, 29, 30) | - | - | -
+| b2_csr | sqe 0.8 | anion | 35 (31) | 38.1 | 1.13 | 2.11 (4.44) | 103 (182, 103, 89, 122, 38) | +65 / +109 (DLPNO -0 / +7) | +35 (DLPNO +6) | fail
+| b2_csr | sqe 0.8 | cation | 29 (29) | 36.8 | 1.71 | 1.47 (2.17) | 39 (93, 28, 41, 39, 34) | - | - | -
+
+kappa values seen: 5 (x 2 variants); configurations passing all three criteria: none
+best of 5 (b2, anion M0): kappa 0.05 -> M0 29.1
+FD gate CH3O- (b2 sqe kappa 0.05, h 5e-4 A): max |g - g_FD| = 2.6e-07 Eh/A (max |g| 0.089)
+FD gate (CH3)2N- (b2 sqe kappa 0.05, h 5e-4 A): max |g - g_FD| = 2.8e-07 Eh/A (max |g| 0.067)
+FD gate CH3COO- (b2 sqe kappa 0.05, h 5e-4 A): max |g - g_FD| = 2.0e-07 Eh/A (max |g| 0.041)
