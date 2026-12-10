@@ -519,6 +519,41 @@ DLPNO: N series -0 / +7, O series +6 kcal/mol. kappa 0.1 and 0.4 lie between the
   more lever? `vanishing` is ~0 at intact bonds (b ~ 1), so it can only weaken the effect; `uniform` q0 not tested. Single geometry, gas phase, n = 4-7 per element.
 - Files: `test_cases/revgfnff_q2b_evb/f111_sqe_anions.py` (`.json` with all energies, `.out`). Human review pending.
 
+## F1.12 EEQ parameters and the charge-state energy (Dec 11, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Hypothesis C of the [Fable review ESP](REV_GFNFF_FABLE_REVIEW_ESP_2026-12-10.md) (rank 5, EEQ refit): element EEQ parameters
+move the within-element PA error without moving the neutral sets. Stage C1 only (sensitivity, no fit); C2/C3 not run because C1 fails. `release_m` md5 a8c2bedf, b2,
+`-sp`, fresh directory, cache off; 40 candidates (chi, gam, alpha, cnf for H C N O F P S Cl Br I), central difference +-2 % relative; 797 structures (109 PA + 688
+sentinel) x 81 = 64557 single points, 0 failed. Reproduction: PA vs f14 max 9e-8 kcal/mol (n = 64), M0 anions 28.46 / cations 24.58; sentinels below equal the known b2 values.
+
+**Defect of the override path (found here, not fixed, no src change allowed):** `-gfnff.param_json` chi_eeq/gam_eeq/cnf_eeq reach both EEQ solves, but the Phase-2
+terms EN = -q.x and Self = 1/2 sum A_ii q^2 use the built-in values (`GFNFF::getEEQParameters` reads `GFNFFParameters`, cached in `TopologyInfo::eeq_chi/gam/cnf`).
+Methoxide, chi_O +2 %: 15 kcal/mol error. Energies corrected offline from the Phase-2 charges (`f112_runner.corrected`), check against verbosity-3 sums 1e-6 Eh (n = 1 structure, 3 kinds).
+
+| set (n reactions) | AHB21 (21) | CHB6 (6) | IL16 (16) | PA26 (26) | PArel (20) | BH76 (76) | W4-11 (140) | S66 (66) | PCONF21 (18) | SCONF (17) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| b2 MAD | 8.751 | 2.406 | 71.07 | 1009.28 | 31.009 | 27.294 | 46.860 | 0.825 | 1.687 | 1.945 |
+
+Definitions fixed before the Jacobian was seen (deviations from the task wording): sentinel rows = 406 reactions, each set weighted to its RMS change (10 set-MAD rows
+leave a >= 30-dim null space); PA measure = RMS of the (element, role)-centred error change (n = 64); step ||u|| = 0.10 in relative units; ratio = dPA / (20 dN);
+directions with >= 50 % weight on Br/I are "blind" (no sentinel contains Br or I) and do not count.
+
+| quantity (n = 64 species, 406 reactions, 40 parameters) | value |
+|---|---|
+| centred PA RMS change along the singular directions of J_PA at ||u|| = 0.10 | 37.0, 13.9, 8.6, 7.0, 6.6, ... (1 direction >= 20) |
+| generalized directions with ratio >= 3 and dPA >= 20 (gate: >= 2) | **0**; best non-blind ratio 0.75 at dPA < 0.1; 5 blind (Br/I) directions unbounded |
+| single parameters +10 % (PA / sentinel RMS) | chi_H 26.8 / 36.6, chi_C 26.5 / 16.5, chi_N 13.3 / 9.2, chi_S 7.7 / 6.9, chi_O 6.2 / 79.5; every ratio <= 0.08 |
+| post hoc: forward / backward J, without W4-11 | best ratio 0.85 / 1.62 / 1.68 |
+| post hoc: null space of the 10 set-MAD rows (22 dim), linear in-sample best | M0 anions 27.8 / 27.2 / 25.0, cations 22.8 / 20.6 / 18.1 at ||u|| <= 0.1 / 0.3 / 1.0; IL16 per-reaction RMS change 10 / 31 / 103 |
+
+- **Verdict (pre-set gate): EEQ refit while sparing the neutral sets is not possible.** The directions that spread the PA within an element are the chi directions
+  that shift every set (ratio <= 0.08 per parameter, <= 0.75 for any non-blind combination). Even ignoring per-reaction changes and asking only for unchanged
+  first-order set MADs, the in-sample anion M0 stays >= 25 (target 20) and IL16 reactions move by up to 100 kcal/mol (post hoc, best of 3 step limits).
+- Counter-questions: a consistent override (src fix) could change numbers; the correction is exact only for the two per-atom terms and checked on one structure;
+  curvature up to 0.78 (chi_C, |e+ + e- - 2 e0| / |e+ - e-|) makes the central J approximate, the one-sided Js give the same verdict. Not done: C2 fit, hold-out, GPU.
+- Seen candidates: 40 parameters, 1 step size, 4 Jacobian variants (1 pre-set + 3 post hoc), 3 post-hoc step limits. Files: `test_cases/revgfnff_q2b_evb/f112_*.py`
+  (`f112_jacobian.json`, `f112_c1_result.json`, `f112_c1_robust.json`, `.out`; single points in `f112_sp/`, not tracked). Human review pending.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;

@@ -1,0 +1,9 @@
+R1/R2 central      : best non-blind ratio 0.75 (dPA 0.00, dN 0.000 at ||u|| = 0.1)
+R1/R2 forward      : best non-blind ratio 0.85 (dPA 0.00, dN 0.000 at ||u|| = 0.1)
+R1/R2 backward     : best non-blind ratio 1.62 (dPA 0.01, dN 0.000 at ||u|| = 0.1)
+R1/R2 central_noW4 : best non-blind ratio 1.68 (dPA 0.00, dN 0.000 at ||u|| = 0.1)
+R4 best direction, per-set RMS change of reaction energies (kcal/mol): AHB21 0.000, CHB6 0.000, IL16 0.000, PA26 0.000, PArel 0.000, BH76 0.000, W4-11 0.001, S66 0.000, PCONF21 0.000, SCONF 0.000
+R3 null space of the 10 set-MAD rows (non-blind, dim 22): largest centred PA RMS change at ||u|| = 0.1: 8.5; directions >= 20: 0
+R3 ||u|| <= 0.1: linear in-sample M0 anions 27.8, cations 22.8 (28.5 / 24.6); per-reaction RMS change max 10.2 (IL16), set MAD rows first order 0; largest |u_j| 0.078 (alpha_eeq:6)
+R3 ||u|| <= 0.3: linear in-sample M0 anions 27.2, cations 20.6 (28.5 / 24.6); per-reaction RMS change max 31.3 (IL16), set MAD rows first order 0; largest |u_j| 0.202 (alpha_eeq:6)
+R3 ||u|| <= 1.0: linear in-sample M0 anions 25.0, cations 18.1 (28.5 / 24.6); per-reaction RMS change max 102.9 (IL16), set MAD rows first order 0; largest |u_j| 0.674 (cnf_eeq:8)

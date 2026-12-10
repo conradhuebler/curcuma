@@ -1,0 +1,15 @@
+Running as unit: run-p496142-i67423112.scope; invocation ID: 7b1b78409f584444bf5404d0f8be5d2b
+  engine: 797 single points to run (797 structures x 1 overrides)
+  engine: 400/797
+base: 797 structures in 3 s, failed 0, md5 a8c2bedfe346
+PA reproduction vs f14 err_b2: max |dev| 8.92e-08 kcal/mol (n = 64); M0 anions 28.46 (28.5), cations 24.58 (24.6)
+  AHB21    n=  21 MAD     8.751  known 8.751
+  CHB6     n=   6 MAD     2.406  known 2.41
+  IL16     n=  16 MAD    71.072  known 71.1
+  PA26     n=  26 MAD  1009.283  known 1009.283
+  PArel    n=  20 MAD    31.009  known 31.009
+  BH76     n=  76 MAD    27.294  known 27.294
+  W4-11    n= 140 MAD    46.860  known 46.86
+  S66      n=  66 MAD     0.825  known -
+  PCONF21  n=  18 MAD     1.687  known -
+  SCONF    n=  17 MAD     1.945  known -

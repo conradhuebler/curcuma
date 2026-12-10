@@ -1,0 +1,42 @@
+/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q2b_evb/f112_c1_analyze.py:48: RuntimeWarning: invalid value encountered in sqrt
+  dpa = float(np.sqrt(u @ A @ u)); dn = float(np.sqrt(u @ BN @ u))
+J_PA centred (n = 64 species x P = 40): RMS PA change at ||u|| = 0.1 along singular directions:
+  37.0 13.9 8.6 7.0 6.6 4.2 3.4 2.8 2.6 2.2 2.0 1.9
+  directions with >= 20.0 kcal/mol: 1
+
+Generalized directions (ratio = dPA / (20 dN), ||u|| = 0.1), first 10:
+| # | ratio | dPA | dN rms | dN max set (set) | blind | largest components |
+| 1 | 17823134588.47 | 2.9 | 0.000 | 0.000 (PA26) | 1.00 | chi_eeq:35 -0.099, alpha_eeq:35 +0.014, cnf_eeq:35 +0.005, gam_eeq:35 -0.002 |
+| 2 | 0.75 | 0.0 | 0.000 | 0.001 (W4-11) | 0.00 | gam_eeq:15 +0.097, alpha_eeq:15 -0.025, cnf_eeq:15 +0.002, gam_eeq:6 -0.000 |
+| 3 | 0.62 | 0.1 | 0.005 | 0.007 (PA26) | 0.00 | gam_eeq:15 -0.076, gam_eeq:6 -0.056, gam_eeq:16 -0.020, alpha_eeq:15 +0.020 |
+| 4 | 0.27 | 0.1 | 0.017 | 0.032 (PArel) | 0.00 | gam_eeq:6 -0.060, gam_eeq:16 -0.052, cnf_eeq:16 -0.037, gam_eeq:8 -0.030 |
+| 5 | 0.19 | 0.0 | 0.002 | 0.004 (PA26) | 0.00 | gam_eeq:15 +0.092, gam_eeq:6 +0.030, alpha_eeq:15 -0.024, gam_eeq:8 -0.010 |
+| 6 | 0.17 | 0.0 | 0.003 | 0.007 (PA26) | 0.00 | gam_eeq:15 -0.071, gam_eeq:6 -0.064, gam_eeq:8 -0.020, alpha_eeq:15 +0.018 |
+| 7 | 0.15 | 0.0 | 0.005 | 0.011 (PA26) | 0.00 | gam_eeq:6 -0.087, gam_eeq:15 -0.046, alpha_eeq:15 +0.012, gam_eeq:8 +0.005 |
+| 8 | 0.13 | 0.0 | 0.003 | 0.006 (PA26) | 0.00 | gam_eeq:6 -0.100, gam_eeq:8 +0.005, cnf_eeq:15 -0.004, alpha_eeq:6 +0.003 |
+| 9 | 0.11 | 0.0 | 0.003 | 0.007 (PA26) | 0.00 | gam_eeq:15 -0.077, gam_eeq:6 +0.058, alpha_eeq:15 +0.020, gam_eeq:8 +0.016 |
+| 10 | 0.09 | 0.0 | 0.005 | 0.008 (PA26) | 0.00 | gam_eeq:15 +0.087, gam_eeq:6 +0.042, alpha_eeq:15 -0.022, gam_eeq:7 -0.012 |
+
+C1 gate: directions with ratio >= 3.0, dPA >= 20.0 at ||u|| = 0.1, not blind: 0 (need >= 2); ratio >= 3.0 regardless of size: 0; blind directions with ratio >= 3.0: 5
+  best non-blind: ratio 0.75, dPA 0.0 at ||u|| = 0.1 -> 20 kcal/mol needs ||u|| = 614.31
+  best non-blind: ratio 0.62, dPA 0.1 at ||u|| = 0.1 -> 20 kcal/mol needs ||u|| = 33.20
+  best non-blind: ratio 0.27, dPA 0.1 at ||u|| = 0.1 -> 20 kcal/mol needs ||u|| = 21.90
+  direction 1: first-order dMAD per set AHB21 +0.00, CHB6 -0.00, IL16 +0.00, PA26 +0.00, PArel +0.00, BH76 +0.00, W4-11 +0.00, S66 +0.00, PCONF21 -0.00, SCONF -0.00
+  direction 2: first-order dMAD per set AHB21 +0.00, CHB6 -0.00, IL16 -0.00, PA26 +0.00, PArel -0.00, BH76 +0.00, W4-11 -0.00, S66 +0.00, PCONF21 +0.00, SCONF +0.00
+  direction 3: first-order dMAD per set AHB21 -0.00, CHB6 -0.00, IL16 -0.00, PA26 -0.00, PArel +0.00, BH76 +0.00, W4-11 +0.00, S66 -0.00, PCONF21 -0.00, SCONF +0.00
+
+Single parameters at +10 %: centred PA rms | sentinel rms (mean over sets) | ratio
+  chi_eeq:1         26.83   36.578     0.04
+  chi_eeq:6         26.49   16.470     0.08
+  chi_eeq:7         13.30    9.232     0.07
+  chi_eeq:16         7.65    6.894     0.06
+  chi_eeq:8          6.16   79.483     0.00
+  alpha_eeq:1        5.04    6.047     0.04
+  chi_eeq:17         3.46   70.185     0.00
+  alpha_eeq:16       3.01    2.164     0.07
+  chi_eeq:35         2.83    0.000      inf
+  chi_eeq:15         2.64    1.717     0.08
+  chi_eeq:9          2.58   11.929     0.01
+  alpha_eeq:6        2.10    1.242     0.08
+
+max nonlinearity (|e+ + e- - 2e0| / |e+ - e-|): 0.778

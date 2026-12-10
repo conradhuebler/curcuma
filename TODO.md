@@ -10,6 +10,7 @@ gehört in `AIChangelog.md` bzw. das Archiv, Fehlerberichte in [docs/KNOWN_ISSUE
 Stand.
 
 ## 1. Korrektheit (offen)
+- **`-gfnff.param_file`/`param_json`: chi_eeq, gam_eeq, cnf_eeq inkonsistent** (gefunden 2026-12-11, F1.12): beide EEQ-Lösungen nehmen den Override, die Phase-2-Energie (EN = -q.x, Self) aber die eingebauten Werte (`GFNFF::getEEQParameters` liest `GFNFFParameters`, `TopologyInfo::eeq_chi/gam/cnf`); Methoxid chi_O +2 %: 15 kcal/mol. alpha_eeq konsistent. Offline-Korrektur: `test_cases/revgfnff_q2b_evb/f112_runner.py`. [docs/REV_GFNFF_Q2A_ATOMIC_CLOSURE_2026-12-05.md](docs/REV_GFNFF_Q2A_ATOMIC_CLOSURE_2026-12-05.md)
 - **GFN2-Multipol-Ursprungsverschiebung auf Vulkan** (#47): `vulkan/shaders/multipole_ints.comp` verschiebt mit dem residenten S (Diagonale 1,0); `Smn = (mu == nu) ? Sx : S[mn]` wie CUDA und ROCm. Vulkan wird nicht gebaut. [docs/GPU_PERIODIC_GAPS.md](docs/GPU_PERIODIC_GAPS.md) B11.
 - **GFN-FF-Gradient Pt7 (`pt-cluster-7`) verfehlt das FD-Gate um 2,0e-2 Eh/A** (gefunden 2026-11-23, CPU und CUDA gleich, glatt in h): fehlender Gradiententerm oder Topologie-Neuableitung je `-sp`; nicht untersucht. [docs/WP-PERIODIC-NONBONDED.md](docs/WP-PERIODIC-NONBONDED.md) A16.
 
