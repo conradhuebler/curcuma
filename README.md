@@ -98,7 +98,7 @@ In the test set table, "reference mode" means `-gfnff.frag_charge_model referenc
 
 > Native GFN1/GFN2 are validated against tblite to a 1e-8 Eh target — see [docs/SQM_VALIDATION.md](docs/SQM_VALIDATION.md). For explicit tblite or xtb backends use `tblite-gfn1`/`tblite-gfn2` or `xtb-gfn1`/`xtb-gfn2`.
 
-Prebuilt binaries are on the [Releases page](https://github.com/conradhuebler/curcuma/releases): Linux x86_64 AppImages for AVX2 and AVX512 CPUs and a Windows x86_64 archive. Releases of the master branch are numbered `0.1.<n>` and marked as pre-releases; they are built by the CI from one commit. The releases named `Curcuma CI (feature/...)` are builds of development branches. The AppImages run on the CPU only; GPU runs need the plugin archive of the same CPU level next to the AppImage ([docs/RELEASE_BINARIES.md](docs/RELEASE_BINARIES.md), [docs/GPU_PLUGIN_STARTUP.md](docs/GPU_PLUGIN_STARTUP.md)).
+Prebuilt binaries are on the [Releases page](https://github.com/conradhuebler/curcuma/releases): Linux x86_64 AppImages for AVX2 and AVX512 CPUs and a Windows x86_64 archive. Releases of the master branch are numbered `0.1.<n>` and marked as pre-releases; they are built by the CI from one commit. The releases named `Curcuma CI (feature/...)` are builds of development branches. The AppImages run on the CPU only; GPU runs need the plugin archive of the same CPU level next to the AppImage ([docs/RELEASE_BINARIES.md](docs/RELEASE_BINARIES.md), [docs/GPU_PLUGIN_STARTUP.md](docs/GPU_PLUGIN_STARTUP.md)). For BLAS/LAPACK the Linux binaries carry Intel oneMKL and the Windows archive OpenBLAS (since Dec 2026; licences in [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)); on AMD CPUs oneMKL runs its generic, not its AVX2/AVX-512 kernels.
 
 To build from source you need [CMake](https://cmake.org/download/) 3.18 or newer and a C++17 compiler (gcc, clang, MinGW). Dependencies are fetched by CMake (FetchContent); [Eigen](https://gitlab.com/libeigen/eigen) is not, the build scripts in `scripts/` fetch and update it. Optional: [xtb](https://github.com/grimme-lab/xtb) (`USE_XTB`), [tblite](https://github.com/tblite/tblite) (`USE_TBLITE`), [Ulysses](https://gitlab.com/siriius/ulysses) (`USE_ULYSSES`), [PLUMED](https://github.com/plumed/plumed2) (`USE_Plumed`, must be built manually). The native `gfn1`, `gfn2` and `gfnff` do not need xtb or tblite. Code libraries under `external/` carry their own licence files; data compiled into the binary (the built-in basis sets) and its terms: [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).
 
@@ -113,6 +113,8 @@ cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j4
 ```
+
+BLAS/LAPACK (eigensolvers, EEQ, SCF): `-DUSE_MKL=ON` with `MKLROOT` pointing at oneMKL (links the threaded `mkl_gnu_thread`), or `-DUSE_BLAS=ON` for the library `find_package(BLAS)` finds (`-DBLA_VENDOR=OpenBLAS` to choose OpenBLAS); without either, Eigen's slower built-in code runs. The CI uses oneMKL on Linux and OpenBLAS on Windows (`scripts/ci/`).
 
 On Windows (MinGW) select the generator `-G "MinGW Makefiles"`; [w64devkit](https://github.com/skeeto/w64devkit) provides a GCC with OpenMP; the Windows nightly build uses `-DUSE_PORTABLE_MATH=ON` ([docs/PORTABLE_ERF.md](docs/PORTABLE_ERF.md)).
 
