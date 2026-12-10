@@ -36,7 +36,9 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 90
+    # The MinGW build ran into 90 minutes since Dec 2026 (native QM module) and was cancelled
+    # before it finished; the last completed run was Oct 31.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
