@@ -1,0 +1,61 @@
+F1.15 step 1: substituent term (n_heavy) and induced dipoles (dE_pol, F1.14, factor 1). err = curcuma - DLPNO, f14 convention.
+DECISIONS:
+  D1 permutation of n_heavy (S1, S2) or dE_pol (S3, S4) within element; statistic LOO-MAD
+  D2 S2/S4 LOO fold: element slope not determinable when the remaining species of the element have < 2 distinct n_heavy -> S1/S3 fit of that fold
+  D3 counted sd ratio uses the in-sample fitted correction (S0 reproduces 1.80); LOO form printed alongside
+  D4 cations: C, N, O, P, S only (>= 3 species each), not counted
+
+anion b2: n = 35 (31 LOO); COUNTED; S2 eligible ['C', 'N', 'O', 'P', 'S'], not determinable ['Br', 'Cl', 'F', 'I']; S2 fold fallback ['OH-', 'SH-']
+| model | n (LOO) | LOO-MAD kcal | kJ | /M0 | sd ratio in-sample (LOO form) | p | slopes (kcal/mol per n_heavy) | b_pol | pass |
+| S0 | 35 (31) | 28.5 | 119 | 1.000 | 1.80 (2.04) | nan |  | +nan | - |
+| S1 | 35 (31) | 25.7 | 107 | 0.902 | 1.59 (1.82) | 0.0088 | s +29.0 | +nan | no |
+| S2 | 35 (31) | 24.5 | 103 | 0.862 | 1.55 (1.75) | 0.0190 | C +21.2, N +57.4, O +21.2, P +19.0, S +10.4 | +nan | no |
+| S3 | 35 (31) | 25.7 | 108 | 0.904 | 1.47 (1.68) | 0.3592 | s +25.4 | +nan | no |
+| S4 | 35 (31) | 25.7 | 108 | 0.903 | 1.44 (1.59) | 0.5327 | C +17.9, N +53.1, O +12.8, P +18.0, S +7.1 | +nan | no |
+| S5 | 35 (31) | 26.7 | 112 | 0.937 | 1.48 (1.73) | 0.6540 | s +25.7 | +0.92 | post hoc |
+
+anion b2_csr: n = 35 (31 LOO); not counted; S2 eligible ['C', 'N', 'O', 'P', 'S'], not determinable ['Br', 'Cl', 'F', 'I']; S2 fold fallback ['OH-', 'SH-']
+| model | n (LOO) | LOO-MAD kcal | kJ | /M0 | sd ratio in-sample (LOO form) | p | slopes (kcal/mol per n_heavy) | b_pol | pass |
+| S0 | 35 (31) | 33.7 | 141 | 1.000 | 1.87 (2.16) | nan |  | +nan | - |
+| S1 | 35 (31) | 27.4 | 115 | 0.813 | 1.42 (1.65) | 0.0023 | s +44.7 | +nan | - |
+| S2 | 35 (31) | 29.5 | 123 | 0.876 | 1.40 (1.68) | 0.0237 | C +21.2, N +64.1, O +28.7, P +64.2, S +22.9 | +nan | - |
+| S3 | 35 (31) | 28.3 | 118 | 0.840 | 1.31 (1.54) | 0.6638 | s +41.1 | +nan | - |
+| S4 | 35 (31) | 31.5 | 132 | 0.935 | 1.29 (1.57) | 0.8454 | C +17.9, N +59.9, O +20.2, P +63.2, S +19.5 | +nan | - |
+| S5 | 35 (31) | 28.3 | 118 | 0.840 | 1.41 (1.67) | 0.5489 | s +44.5 | +0.06 | post hoc |
+
+cation b2: n = 23 (23 LOO); not counted; S2 eligible ['C', 'N', 'O', 'P', 'S'], not determinable []; S2 fold fallback []
+| model | n (LOO) | LOO-MAD kcal | kJ | /M0 | sd ratio in-sample (LOO form) | p | slopes (kcal/mol per n_heavy) | b_pol | pass |
+| S0 | 23 (23) | 24.6 | 103 | 1.000 | 2.41 (2.87) | nan |  | +nan | - |
+| S1 | 23 (23) | 21.3 | 89 | 0.867 | 2.05 (2.48) | 0.0060 | s +10.3 | +nan | - |
+| S2 | 23 (23) | 22.0 | 92 | 0.894 | 1.99 (2.53) | 0.0552 | C -20.8, N +13.2, O +23.8, P +9.4, S +22.8 | +nan | - |
+| S3 | 23 (23) | 20.8 | 87 | 0.847 | 1.95 (2.38) | 0.2855 | s +9.1 | +nan | - |
+| S4 | 23 (23) | 19.8 | 83 | 0.806 | 1.88 (2.35) | 0.1124 | C -25.3, N +13.5, O +24.1, P +8.5, S +19.0 | +nan | - |
+| S5 | 23 (23) | 22.4 | 94 | 0.912 | 1.90 (2.53) | 0.3822 | s +8.0 | +1.92 | post hoc |
+
+cation b2_csr: n = 23 (23 LOO); not counted; S2 eligible ['C', 'N', 'O', 'P', 'S'], not determinable []; S2 fold fallback []
+| model | n (LOO) | LOO-MAD kcal | kJ | /M0 | sd ratio in-sample (LOO form) | p | slopes (kcal/mol per n_heavy) | b_pol | pass |
+| S0 | 23 (23) | 20.7 | 87 | 1.000 | 2.19 (2.59) | nan |  | +nan | - |
+| S1 | 23 (23) | 21.0 | 88 | 1.016 | 2.04 (2.46) | 0.0598 | s +4.7 | +nan | - |
+| S2 | 23 (23) | 21.6 | 90 | 1.044 | 1.99 (2.53) | 0.2581 | C -20.8, N +8.6, O +25.8, P +1.0, S +8.2 | +nan | - |
+| S3 | 23 (23) | 20.9 | 88 | 1.012 | 1.96 (2.37) | 0.4471 | s +3.5 | +nan | - |
+| S4 | 23 (23) | 19.5 | 81 | 0.942 | 1.89 (2.36) | 0.1186 | C -25.3, N +8.9, O +26.1, P +0.0, S +4.4 | +nan | - |
+| S5 | 23 (23) | 23.1 | 96 | 1.115 | 1.92 (2.55) | 0.6352 | s +2.6 | +1.77 | post hoc |
+
+best of 4 counted models (b2 anions, by LOO-MAD; 'best of k = 4'): S2
+series S1 (kJ/mol, n = 1 pair each; model b2 | corrected | DLPNO):
+  NH2- -> CH3NH-: +320 | +198 | -1
+  NH2- -> (CH3)2N-: +508 | +265 | +28
+  OH- -> CH3O-: +203 | +81 | +24
+  OH- -> CH3COO-: +314 | +193 | +196
+series S2 (kJ/mol, n = 1 pair each; model b2 | corrected | DLPNO):
+  NH2- -> CH3NH-: +320 | +80 | -1
+  NH2- -> (CH3)2N-: +508 | +28 | +28
+  OH- -> CH3O-: +203 | +114 | +24
+  OH- -> CH3COO-: +314 | +225 | +196
+series S5 (kJ/mol, n = 1 pair each; model b2 | corrected | DLPNO):
+  NH2- -> CH3NH-: +320 | +188 | -1
+  NH2- -> (CH3)2N-: +508 | +260 | +28
+  OH- -> CH3O-: +203 | +78 | +24
+  OH- -> CH3COO-: +314 | +147 | +196
+hold-out precision n = 14 (S1, bootstrap 20000 draws of LOO residuals): MAD M0 28.1 [16.3, 42.3] (+-13.0); MAD S1 25.2 [14.8, 38.7] (+-12.0); ratio S1/M0 0.91 [0.71, 1.12]; null ratio (n_heavy permuted) 1.04 [0.86, 1.23]; P(ratio <= 0.85) model 0.29, null 0.022
+hold-out precision n = 14 (S2, bootstrap 20000 draws of LOO residuals): MAD M0 28.1 [16.3, 42.3] (+-13.0); MAD S2 24.0 [13.6, 37.8] (+-12.1); ratio S2/M0 0.88 [0.56, 1.16]; null ratio (n_heavy permuted) 1.04 [0.86, 1.23]; P(ratio <= 0.85) model 0.44, null 0.022

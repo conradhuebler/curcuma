@@ -646,6 +646,38 @@ Series (n = 1 pair each, model / + dE_pol q2 / + mk6 / DLPNO): NH2- -> (CH3)2N- 
   coupled model where polarisation replaces part of the EEQ charge spread (charges re-solved with dipoles, as in EEQ+induced-dipole models), which could move q2 itself; per-element alpha fit (forbidden in D1).
 - Limits: as F1.10; one geometry, gas phase, n = 4-7 per element; MK6 is a PBE0 ESP fit, not a model charge. Files: `test_cases/revgfnff_q2b_evb/f114_polarization.py` (`.json`, `.out`). Human review pending.
 
+## F1.15 substituent term and dipoles, step 1 (Dec 12, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Operator question: does an empirical substituent term (allowed: per atom and per element pair) plus the
+induced dipoles of F1.14 explain the anion PA error? Offline, no new single point: err from f14, n_heavy (non-H neighbours of the site) from F1.10, dE_pol (q2,
+factor 1) from F1.14. Models and criterion fixed in the task: every model has c_Z; S1 + global s n_heavy; S2 + s_Z per element (C, N, O, P, S eligible, halides
+singletons); S3 = S1 on err + dE_pol; S4 = S2 on err + dE_pol; S5 = S1 + fitted b_pol (post hoc). Pass: LOO-MAD <= 0.85 M0 AND sd ratio <= 1.4 AND p < 0.0125
+(20000 permutations of n_heavy (S1, S2) or dE_pol (S3, S4) within element) AND s > 0 (err rises with n_heavy = model anion too stable, correction downward).
+
+| b2 anions (counted), n = 35 (31 LOO) | LOO-MAD kcal/mol (kJ/mol) | /M0 | sd ratio (LOO form) | p | slopes per n_heavy | pass |
+|---|---|---|---|---|---|---|
+| S0 = M0 | 28.5 (119) | 1.00 | 1.80 (2.04) | - | - | - |
+| S1 | 25.7 (107) | 0.90 | 1.59 (1.82) | 0.0088 | s +29.0 | no (ratio, sd) |
+| S2 (best of 4) | 24.5 (103) | 0.86 | 1.55 (1.75) | 0.019 | C +21, N +57, O +21, P +19, S +10 | no |
+| S3 / S4 | 25.7 / 25.7 (108) | 0.90 / 0.90 | 1.47 / 1.44 | 0.36 / 0.53 | s +25.4 / C +18, N +53, O +13, P +18, S +7 | no |
+| S5 (post hoc) | 26.7 (112) | 0.94 | 1.48 | (0.65) | s +25.7, b_pol +0.92 | - |
+
+Side rows, not counted: b2 + CSR anions (n = 35, 31) M0 33.7, S1 27.4 (0.81, p 0.002, sd 1.42), S2-S4 0.84-0.94; cations C, N, O, P, S (n = 23) M0 24.6,
+S1 0.87 (p 0.006), S4 0.81 (p 0.11), S2 C slope negative (-21, the only negative slope); full table in `f115_substituent.out`.
+Series (kJ/mol, n = 1 pair each; model b2 / S1 / S2 in-sample / DLPNO): NH2- -> CH3NH- +320 / +198 / +80 / -1; NH2- -> (CH3)2N- +508 / +265 / +28 / +28;
+OH- -> CH3O- +203 / +81 / +114 / +24; OH- -> CH3COO- +314 / +193 / +225 / +196. S2 closes the N series because its N slope is fitted on these three species.
+
+- **Result: 0 of 4 counted models pass.** n_heavy carries a real but small signal (S1 p 0.0088, sign right in every anion element; 0.86-0.90 x M0); the
+  dipole term adds nothing out of sample (S3/S4 p 0.36/0.53), the fitted factor b_pol +0.92 agrees with 1 but S5 predicts worse than S1. sd ratio stays >= 1.44.
+- Faults and late decisions: S2 in the folds of OH- and SH- (only n_heavy = 0 species of O and S) has no element slope and falls back to S1 (fixed before
+  the run); sd ratio counted in-sample (S0 reproduces 1.80), LOO form shown; the S2 slopes of O and S rest on one species each. Best of 4 = S2, chosen by LOO-MAD.
+- Counter-question (what would refute "n_heavy carries"): a hold-out ratio >= 1.12 at n = 14 (bootstrap, see the pre-registration). Expected hold-out ratio
+  S1 0.91 [0.71, 1.12], so the 0.85 criterion is passed with probability 0.29 (S2 0.44), by the null with 0.022.
+- Step 2 (pre-registered, not computed): [REV_GFNFF_F115_HOLDOUT_PREREG_2026-12-12.md](REV_GFNFF_F115_HOLDOUT_PREREG_2026-12-12.md), 14 new anions, 4
+  extrapolated carbanions (n_heavy 3), frozen S1 (primary) and S2; model side on xtb start geometries done (`f115_holdout_predict.py`, frozen binary a8c2bedf).
+- Even if it passed, the term would remove about 10 % of the anion MAD (28.5 -> 25.7) and leave sd ratio 1.6: not a closure of the PA error.
+- Files: `test_cases/revgfnff_q2b_evb/f115_substituent.py` (`.json`, `.out`), `f115_holdout_predict.py` (`.json`, `.out`). Human review pending.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
