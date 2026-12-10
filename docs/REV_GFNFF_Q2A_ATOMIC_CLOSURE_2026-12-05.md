@@ -779,6 +779,40 @@ AI-generated (🤖), machine-run (⚙️), not reviewed; no curcuma run, no ORCA
 - Decision: no opt-in build of the valence equalisation for the PA error. The hard-constraint (Lagrange) form is infeasible on bipartite
   graphs (every acyclic molecule; B B^T singular), only the penalty form is well posed. Next step proposed: per-bond split of dT_Bond.
 
+## F1.19 bond term by force-constant factor (Dec 13, 2026)
+
+🤖 ⚙️, not reviewed; 109 new `-sp` (frozen binary md5 a8c2bedf, b2, fresh dir each, `-gfnff.dump_params`, verbosity 3, `CURCUMA_WELLDUMP`), no src change.
+Script `test_cases/revgfnff_q2b_evb/f119_bondfactors.py` (`.json`, `.out`; runs in `f119_sp/`, not for commit). GM = `gfnff_method.cpp`, FWG = `ff_workspace_gfnff.cpp`.
+- k_b = -(bond_i bond_j bstrength fqq ringf fheavy fpi fxh fcn) (GM:9203); bstrength = bsmat[hyb_i][hyb_j] (GM:8500), N sp3-sp2 rule 1.2896 (GM:8512);
+  fqq = 1 + qfacbm0 logistic(-15 * 70 qa_i qa_j) (GM:8647-8670, Phase-1 qa); fpi = 1 - hueckelp2 (bzref2 - pibo) (GM:8936); fcn only Z > 10 at both ends
+  (GM:8821-8822); r0 = ((r0_Z + cnfak CN)_i + (r0_Z + cnfak CN)_j) ff + rabshift (GM:8239, 9198; runtime CN with pair correction FWG:471-501); alpha = srb1 (1 + fsrb2 dEN^2 +
+  srb3 bstrength) (GM:9249). b2 energy (form 6/7, S = 0): E = w k_b exp(-alpha (r - r0)^2) - (D - |k_b|), D = |k_b| g (FWG:573, 3567).
+- Split per matched bond, first order from HA, each part alone set to its A- value; cross term = rest (never dropped). P convention (HA minus A-, = f110 dT;
+  the task's A- minus HA is the negative). Gates: sum = f110 dT_Bond to 1.9e-7 kcal/mol (35 anions); WELLDUMP sum = Bond row; factor product = fc.
+
+| part (sum over matched bonds) | sd within el. | r(x, n_heavy) | slope per n_heavy | r(x, err) | LOO-MAD / M0 | p (20000) | carries |
+|---|---|---|---|---|---|---|---|
+| (i) k_b | 20.6 | +0.08 | +3.5 | +0.66 | 0.722 | 0.0001 | no (r_nh) |
+| (ii) r0 | 3.5 | -0.31 | -2.2 | +0.22 | 1.031 | 0.55 | no |
+| (iii) alpha | 0.2 | -0.12 | -0.0 | -0.57 | 0.935 | 0.029 | no |
+| (iv) geometry | 2.7 | -0.48 | -2.6 | -0.08 | 1.014 | 0.25 | no |
+
+n = 31 (within element, M0 28.46 reproduced), 4 counted tests, alpha 0.0125: **0 of 4 carry the n_heavy dependence.** Not counted: depth (g) sd 5.2,
+cross sd 5.4, X-H bond of HA sd 6.6 (r_err +0.64), total dT_Bond sd 19.7 (r_err +0.73, slope -3.8 per n_heavy). Per element (20 cells, n = 5-7): best
+r_err of 20 = N k_b +0.87 (also r_nh +0.79, n = 6); largest span = P k_b 88.6; best r_nh = S r0 -0.92 (n = 5).
+- k_b by factor (log share, not counted): bstrength sd 16.4 (r_err +0.62, r_nh +0.12), fqq 9.8 (+0.13), fpi 7.0 (+0.31); fcn, ringf, fheavy, fxh 0.
+  Carrier fqq is the only factor with r_nh +0.51, but sd 4.0 and slope +4.1 per n_heavy against the +29 of F1.15.
+- Mechanism (read from the per-bond tables, post hoc): the site atom loses a neighbour and the neighbour-count hybridisation rule re-perceives it one
+  step lower (N/P nb 2 -> sp2 GM:11910-11911; O/S nb 1 -> sp2 GM:11962, SH- sp GM:11967), so bstrength of every carrier bond rises (1.0 -> 1.0792,
+  C-N 1.2896, S-H 1.3234): 24 of 35 anions; lone-pair anion priced like an imine/carbonyl centre. Post hoc: k_b + n_heavy LOO ratio 0.580 (nearly orthogonal).
+- Answer: the bond term does not carry the n_heavy slope (at most +3.5 of +29 per neighbour; the rest is in other terms, F1.10 points to Coulomb). It carries
+  a separate, n_heavy-independent part of the error through bstrength via site hybridisation. Minimal design-rule form (per atom species, element x
+  valence x charge; sketch, not run): hybridisation of an anionic site with a lone pair taken as for the protonated valence state (nb + 1). Gate as
+  F1.12/F1.16 (PA change >= 20, ratio >= 3 to the 406 sentinel reactions), offline from these dumps, then a hold-out (F1.17).
+- Errors, assumptions, after-the-fact choices: F8 gates loosened after the first attempt (WELLDUMP prints 6 decimals, BOND_FACTORS bstr 4: full-precision
+  values from the dump, bstr recomputed from k_b); S = 0 assumed (7 bonds have x/r0 > 0.2, proxy; their r0/alpha/geom split is approximate, k_b is exact
+  because E is linear in |k_b|); H-O wells (other form) kept whole ("unsplit", OH- and HOO-); first atom map of symmetric atoms used; one conformer each.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
