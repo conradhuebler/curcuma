@@ -52,18 +52,14 @@ jobs:
         with:
           platform: x64
 
-      # BLAS/LAPACK: the OpenBLAS release zip (README, section Build).
-      - name: Get OpenBLAS
-        shell: bash
-        run: bash scripts/ci/get_openblas_windows.sh
-
+      # No BLAS/LAPACK here: with the OpenBLAS zip (scripts/ci/get_openblas_windows.sh, USE_BLAS) the
+      # build reached 85 % after 180 minutes and was cancelled (Dec 10, 2026; master: 138 minutes
+      # without). The MSVC compile check below builds with OpenBLAS.
       - name: Build
         run: scripts/build_windows.bat
-        env:
-          CURCUMA_CMAKE_EXTRA: ${{ env.OPENBLAS_CMAKE }}
 
-      # Only the system directories on PATH: every other DLL (MinGW runtime, libopenblas) has to come
-      # from bin/, as on a machine without MinGW. GFN2 runs the LAPACK eigensolver (dsyevd).
+      # Only the system directories on PATH: every other DLL (MinGW runtime) has to come from bin/,
+      # as on a machine without MinGW.
       - name: Smoke test
         shell: bash
         run: |

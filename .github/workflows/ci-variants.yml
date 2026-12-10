@@ -129,16 +129,12 @@ jobs:
         with:
           platform: x64
 
-      - name: Get OpenBLAS
-        shell: bash
-        run: bash scripts/ci/get_openblas_windows.sh
-
       # No AVX2: the AVX2 build crashed in the smoke test with an access violation in 3 of 4
       # runs (32-byte stack alignment is a known weak point of MinGW-w64).
       - name: Build
         run: scripts/build_windows.bat
         env:
-          CURCUMA_CMAKE_EXTRA: ${{ matrix.extra }} ${{ env.OPENBLAS_CMAKE }}
+          CURCUMA_CMAKE_EXTRA: ${{ matrix.extra }}
 
       - name: Smoke test
         shell: cmd

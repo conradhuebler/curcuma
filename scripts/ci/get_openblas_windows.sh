@@ -5,8 +5,10 @@
 #                   LICENSE added here: BSD-3-Clause asks for the notice in binary distributions)
 #   OPENBLAS_CMAKE  CMake options that make find_package(BLAS/LAPACK) pick it and switch on
 #                   curcuma's LAPACK paths (USE_BLAS)
-# Used by the MinGW release build (scripts/collect_dlls.ps1 copies the DLL and the licence into
-# bin/) and by the MSVC compile check. Version and checksum are pinned. Claude Generated (Dec 2026).
+# Used by the MSVC compile check (ccpp.yml). The MinGW release build can use it too
+# (CURCUMA_CMAKE_EXTRA=$OPENBLAS_CMAKE; scripts/collect_dlls.ps1 then copies the DLL and the licence
+# into bin/), but in CI that build exceeded its 180-minute limit (Dec 10, 2026) and runs without BLAS.
+# Version and checksum are pinned. Claude Generated (Dec 2026).
 set -euo pipefail
 v=0.3.34
 sha=e9cb6134541f36c27346d5fc5995652f060fba227cebbbabcbda5a5a44d7c76b

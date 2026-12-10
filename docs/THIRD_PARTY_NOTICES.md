@@ -244,9 +244,9 @@ SALE OF GOODS (1980) IS SPECIFICALLY EXCLUDED AND WILL NOT APPLY TO THE
 SOFTWARE.
 ```
 
-**OpenBLAS**, Windows archive: release `OpenBLAS-0.3.34-x64.zip` of https://github.com/OpenMathLib/OpenBLAS
-(`libopenblas.dll`, fetched and checked by `scripts/ci/get_openblas_windows.sh`), BSD-3-Clause; the licence ships as
-`OpenBLAS-LICENSE.txt` next to the DLL. Copyright (c) 2011-2014, The OpenBLAS Project. All rights reserved.
+**OpenBLAS**, Windows archive, only when it is built with `scripts/ci/get_openblas_windows.sh` (the CI release build
+does not, see `ccpp.yml`): release `OpenBLAS-0.3.34-x64.zip` of https://github.com/OpenMathLib/OpenBLAS
+(`libopenblas.dll`), BSD-3-Clause; `scripts/collect_dlls.ps1` ships the licence as `OpenBLAS-LICENSE.txt` next to the DLL. Copyright (c) 2011-2014, The OpenBLAS Project. All rights reserved.
 Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
 following conditions are met: 1. Redistributions of source code must retain the above copyright notice, this list of
 conditions and the following disclaimer. 2. Redistributions in binary form must reproduce the above copyright notice,
