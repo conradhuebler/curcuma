@@ -1723,6 +1723,12 @@ if(USE_MKL)
     target_include_directories(curcuma_core PRIVATE ${MKLROOT}/include)
     target_include_directories(curcuma_cap PRIVATE ${MKLROOT}/include)
     target_link_libraries(curcuma_core -m64 -Wl,--no-as-needed -L${MKLROOT}/lib -lmkl_intel_lp64 -lmkl_gnu_thread -lmkl_core)
+    # Claude Generated (Dec 2026): libmkl_gnu_thread needs libgomp's GOMP_* symbols without listing
+    # libgomp; curcuma's own targets get it from the -fopenmp flags, a consumer (qurcuma's tests) only
+    # through curcuma_core's link interface.
+    if(TARGET OpenMP::OpenMP_CXX)
+        target_link_libraries(curcuma_core OpenMP::OpenMP_CXX)
+    endif()
 endif()
 if(WIN32) # Check if we are on Windows
 else()
