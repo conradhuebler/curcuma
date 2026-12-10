@@ -554,6 +554,33 @@ directions with >= 50 % weight on Br/I are "blind" (no sentinel contains Br or I
 - Seen candidates: 40 parameters, 1 step size, 4 Jacobian variants (1 pre-set + 3 post hoc), 3 post-hoc step limits. Files: `test_cases/revgfnff_q2b_evb/f112_*.py`
   (`f112_jacobian.json`, `f112_c1_result.json`, `f112_c1_robust.json`, `.out`; single points in `f112_sp/`, not tracked). Human review pending.
 
+### F1.12 correction (Dec 10, 2026)
+
+AI-generated (🤖), machine-tested (⚙️), not reviewed. Cause: `GFNFF::getEEQParameters` read the built-in `GFNFFParameters`
+arrays; it fills `TopologyInfo::eeq_chi/gam/cnf/alp`, which the Coulomb pair/self parameters (`generateCoulombPairsNative`, `generateCoulombSelfEnergyNative`) and
+`prepareEEQParametersForGPU` use, while `EEQSolver` reads the runtime tables. Fix: it reads `T()` (the tables); the alpha
+fallbacks in `eeq_solver.cpp` and `ewaldGaussianRadiusBohr` too; the topology-cache fingerprint of an override run carries
+`|EEQT=1` (old override caches are not replayed). Without overrides the values are the same doubles.
+
+| check (binary before a8c2bedf, after c46ffc61, release_m) | result |
+|---|---|
+| methoxide, chi_O +2 %, revgfnff `-sp` | before -1.75704033, after -1.78110384 Eh (15.1 kcal/mol); Coulomb term = EEQ dump `e_coulomb_phase2` after (before off by 0.0241 Eh) |
+| no override: 562 GMTKN55 structures of Q5 part A, gfnff and revgfnff | 1124 of 1124 md5 equal (energy %.16e + gradient) |
+| no override: `q5_bitwise.py` (3 structures x gfnff/b2/b2 react, 2 react MDs 250 fs) | 11 of 11 md5 equal |
+| CUDA (RTX 5080, plugin rebuilt, ABI 43 unchanged): override chi/gam/cnf, 4 structures x gfnff/revgfnff | GPU = CPU within 1.6e-13 Eh, no fallback; the device EEQ and self term read the same host arrays |
+| F1.12 offline correction (`f112_runner.corrected`) on the old binary vs the corrected code | 18 structures (10 PA pairs) x 10 overrides (chi/gam/cnf of O, chi/cnf of N, +-2 %): max 8.5e-9 Eh, median 7e-10; uncorrected max 28.6 kcal/mol |
+| J_PA columns chi_O, chi_N, gam_O, 10 species, corrected code without offline correction | max deviation 2.8e-4 kcal/mol per unit relative change (max entry 362), rank order identical |
+
+- **The F1.12 verdict stands** (0 directions with Schonungsgrad >= 3): the offline correction is exact to 1e-8 Eh on 180 cases,
+  so the Jacobian built with it equals the corrected code; checked by column comparison only (3 of 40 columns, 10 of 64 species).
+- ctest `cli_gfnff_26_param_override_eeq_energy`: unchanged-value override bitwise; monatomic ions (F-, Cl-: Phase-1 charge fixed
+  by the fragment constraint, so dE/dp = Phase-2 term exactly) central difference vs q, q^2/2, -q sqrt(CN) to 2e-10; uniform chi
+  shift dE/dc = total charge; Coulomb term = solver energy on one-fragment ions; FD gate with overrides 3e-8 - 7e-8 Eh/A. The old
+  binary fails every check except the bitwise one. A per-element FD check on polyatomic species is not exact (chi also moves the
+  Phase-1 charges, dgam and alpeeq), hence the monatomic-ion design. Library structure added: `ahb21-chloride-water`.
+- Not checked: periodic cells, react MD with overrides, ROCm (same host arrays, not run), `scripts/revgfnff_fit.py` results before
+  this date (they carry the defect for chi/gam/cnf).
+
 ## F1.13 EEQ-BC offline (Dec 11, 2026)
 
 AI-generated (🤖), machine-run (⚙️), not reviewed. Fable review ESP, ranking item 2 (bond capacitance). numpy re-implementation of EEQ-BC and eeq2019 from multicharge 0.6.0

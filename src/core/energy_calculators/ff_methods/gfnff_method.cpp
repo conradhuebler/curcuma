@@ -5947,7 +5947,7 @@ std::string GFNFF::computeTopologyFingerprint() const
     // Claude Generated (Sep 2026): parameter overrides change the Phase-1 charges the cache
     // stores, so a modified table set must not hit a cache written with the defaults.
     if (!m_tables->hash.empty())
-        data += "|P=" + m_tables->hash;
+        data += "|P=" + m_tables->hash + "|EEQT=1"; // Claude Generated (Dec 10, 2026): EEQT=1 = eeq_chi/gam/cnf from the tables (F1.12 correction); older override caches hold the built-in values
     // rev-gfnff (Sep 12, 2026): a cache written by gfnff must not be replayed by revgfnff or
     // vice versa - the cached parameter set carries the rev repulsion sets and the perception
     // differs, so the fingerprint carries every rev setting that shapes the generated set
@@ -8058,19 +8058,23 @@ struct EEQParameters {
 GFNFF::EEQParameters GFNFF::getEEQParameters(int atomic_number) const
 {
     GFNFF::EEQParameters params;
-    using namespace GFNFFParameters;
 
     // Phase 3: EEQ parameters from gfnff_param.f90 (angewChem2020 parameter set)
     // Reference: S. Spicher, S. Grimme, Angew. Chem. Int. Ed. 2020, 59, 15665-15673
+    // Claude Generated (Dec 10, 2026, F1.12 correction): read the runtime tables T() (defaults = GFNFFParameters,
+    // or the -gfnff.param_file/param_json overrides), the same values both EEQ solves use. Before, this read the
+    // built-in arrays, so the Phase-2 energy terms EN = -q.x and Self (TopologyInfo::eeq_chi/gam/cnf) ignored a
+    // chi/gam/cnf override while the charges followed it. Without overrides the values are identical.
+    const GFNFFTables& tab = T();
 
     // Validate atomic number and return parameters
     if (atomic_number >= 1 && atomic_number <= 86) {
         int idx = atomic_number - 1;  // Convert to 0-based indexing
-        params.chi = chi_eeq[idx];
-        params.gam = gam_eeq[idx];
+        params.chi = tab.chi_eeq[idx];
+        params.gam = tab.gam_eeq[idx];
         // CRITICAL FIX (Nov 2025): alp must be SQUARED (gfnff_ini.f90:420)
-        params.alp = alpha_eeq[idx] * alpha_eeq[idx];  // Fortran: topo%alpeeq(i) = param%alp(ati)**2
-        params.cnf = cnf_eeq[idx];
+        params.alp = tab.alpha_eeq[idx] * tab.alpha_eeq[idx];  // Fortran: topo%alpeeq(i) = param%alp(ati)**2
+        params.cnf = tab.cnf_eeq[idx];
         params.xi_corr = 0.0;  // No environment correction in simple version
     } else {
         // Fallback for unknown elements (use default values)
@@ -16887,8 +16891,8 @@ double GFNFF::ewaldGaussianRadiusBohr() const
             alp(i) = m_cached_topology->alpeeq(i);
         } else {
             const int z = m_atoms[i];
-            const double a = (z >= 1 && z <= static_cast<int>(GFNFFParameters::alpha_eeq.size()))
-                ? GFNFFParameters::alpha_eeq[z - 1] : 0.903430;
+            const double a = (z >= 1 && z <= static_cast<int>(T().alpha_eeq.size()))   // runtime tables (F1.12 correction)
+                ? T().alpha_eeq[z - 1] : 0.903430;
             alp(i) = a * a;
         }
     }

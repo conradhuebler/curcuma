@@ -16,6 +16,8 @@ gfnff_method.cpp:8069 and 2472-2491, 15690). alpha_eeq is consistent (it enters 
 Correction applied here (exact for these two per-atom terms, checked on methoxide at verbosity 3 to 1e-6 Eh):
   E_true = E_run + dchi_Z * sum_{i in Z} q_i - dcnf_Z * sum_{i in Z} q_i sqrt(cn_i) + 1/2 dgam_Z * sum_{i in Z} q_i^2
 with the Phase-2 charges q and CN of the overridden run (charges_dump_N*.json, last solve).
+FIXED Dec 10, 2026 (F1.12 correction, GFNFF::getEEQParameters reads the tables): with a binary built after that fix
+corrected() double-counts the override; use rec['E'] directly (docs/REV_GFNFF_Q2A_ATOMIC_CLOSURE_2026-12-05.md).
 """
 import hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor

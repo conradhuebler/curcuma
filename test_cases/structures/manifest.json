@@ -221,6 +221,26 @@
    "description": "comment line: cyclic hydrogen-bonded acetic acid dimer"
   },
   {
+   "id": "ahb21-chloride-water",
+   "class": "clusters",
+   "file": "clusters/ahb21-chloride-water.xyz",
+   "format": "xyz",
+   "formula": "ClH2O",
+   "natoms": 4,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "equilibrium",
+   "size_bytes": 506,
+   "sha256": "8e8843535be8cdba1df6cab0278fa9173a8721eb7505d8f73fe32baa79b3efd1",
+   "provenance": {
+    "kind": "database",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset AHB21, structure 5",
+    "description": "Cl-...H2O (4 atoms, q -1) of GMTKN55 AHB21; Cl- is its own fragment, so an EEQ-parameter override of Cl acts on Phase 2 only (cli_gfnff_26)"
+   },
+   "notes": "Copied from test_cases/GMTKN55-testset/AHB21/5/struc.xyz (scripts/fetch_testset.py fetch gmtkn55), comment line rewritten by structlib.py add"
+  },
+  {
    "id": "ahb21-fluoride-water",
    "class": "clusters",
    "file": "clusters/ahb21-fluoride-water.xyz",

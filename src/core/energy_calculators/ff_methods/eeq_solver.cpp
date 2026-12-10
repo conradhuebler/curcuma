@@ -4106,7 +4106,7 @@ Vector EEQSolver::calculateFinalCharges(
         } else {
             for (int i = 0; i < natoms; ++i) {   // same fallback as the non-periodic loop below (base alpha^2)
                 const int z_i = atoms[i];
-                double alpha_base = (z_i >= 1 && z_i <= 86) ? alpha_eeq[z_i - 1] : 0.903430;
+                double alpha_base = (z_i >= 1 && z_i <= 86) ? m_tables->alpha_eeq[z_i - 1] : 0.903430;  // runtime tables (F1.12 correction)
                 if (z_i == 6) alpha_base = 0.906988;
                 else if (z_i == 8) alpha_base = 0.915779;
                 alpha_corrected(i) = alpha_base * alpha_base;
