@@ -1,0 +1,449 @@
+% Claude Generated (Dec 10, 2026): negative results on charge-state energies in an EEQ force field.
+% Every number in this file is traced to its source in paper_numbers.md (same directory).
+\documentclass[10pt,twocolumn]{article}
+\usepackage[a4paper, margin=18mm, columnsep=6mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\usepackage{microtype}
+\usepackage[font=small, labelfont=bf]{caption}
+\usepackage[most]{tcolorbox}
+\usepackage[colorlinks=true, linkcolor=black, citecolor=black, urlcolor=black]{hyperref}
+\usepackage{xurl}
+
+\newcommand{\kcal}{kcal\,mol$^{-1}$}
+\newcommand{\Eh}{$E_\mathrm{h}$}
+
+\title{\Large Charge-state energies in an EEQ force field cannot be repaired with atom or element parameters:
+nine negative results on the proton affinities of 64 ions}
+\author{Conrad H\"ubler}
+\date{10 December 2026}
+
+\begin{document}
+\twocolumn[{
+\maketitle
+\begin{tcolorbox}[colback=white, colframe=black, boxrule=0.4pt, arc=0pt, left=4pt, right=4pt, top=3pt, bottom=3pt]
+\small\textbf{Status.} AI-generated (text and analysis by Claude), machine-tested only, not reviewed by a human and not
+peer-reviewed. All calculations were run by AI agents on the operator's machine; the operator set the design rule and
+fixed several of the test criteria before the data were seen. No result here has been checked by an independent group.
+\end{tcolorbox}
+\begin{abstract}
+\noindent
+Force fields that assign atomic charges by electronegativity equalisation (EEQ) are fitted to charges, geometries and
+non-covalent energies, not to the energies of differently charged states. In the GFN-FF variant studied here, the
+proton affinity (PA) of anions and protonated cations is therefore wrong by an amount that differs between molecules of
+the same element by up to 149~\kcal{} (carbanions, $n=7$). We tested nine ways to correct it with parameters per atom
+or per element, the only kind allowed by the design rule of the project, on 64 ions with DLPNO-CCSD(T) reference
+values: an element constant, a function of the model charge, an atomic closure from ionisation energies and electron
+affinities, quantum-chemical reference charges, a bond hardness in the charged fragment, a refit of the EEQ parameters,
+the bond-capacity charge model EEQ-BC, induced atomic dipoles, and valence-bond state mixing at transition states. None meets its criterion fixed in advance. The element constant
+remains the best predictor tested, with a leave-one-out error of 28.5~\kcal{} for anions ($n=31$) and 24.6~\kcal{} for
+cations ($n=29$). The failures share one cause: within an element the model PA changes far more with substitution than
+the reference does (NH$_2^-\to$(CH$_3$)$_2$N$^-$: 121 against 7~\kcal{}). This spread sits in the Coulomb and bond
+terms of the model and follows the substituents of the site atom, which the per-atom quantities tested (charge,
+coordination number, hybridisation) do not resolve. We conclude that the charge-state energy is better
+taken from a higher-level method than modelled inside this force field.
+\end{abstract}
+\vspace{1em}
+}]
+
+\section{Introduction}
+
+An EEQ force field computes atomic charges by minimising a quadratic energy of the charges under a fixed total charge,
+and it is parametrised so that these charges and the resulting electrostatics are right for a molecule of given charge.
+Nothing in that fit forces the energy of an anion to be consistent with the energy of its conjugate acid. In GFN-FF
+\cite{gfnff}, the force field studied here, the consequence is large: the model electron affinity of the
+halogen atoms is 554 to 652~\kcal{}, against reference values of 75 to 83~\kcal{} \cite{decomp}, and the proton
+exchange F$^-$ + H$_2$O $\to$ HF + OH$^-$ has a model reaction energy of $-141.5$~\kcal{} against $+20.8$~\kcal{} from a
+reference thermochemical cycle \cite{csr}.
+
+This error matters wherever a proton or a charge moves between molecules. On a hold-out set of 14 gas-phase S$_\mathrm{N}$2
+reactions between anions and methyl compounds, the reaction energies of the reactive GFN-FF variant used here deviate by
+69.1~\kcal{} on average from DLPNO-CCSD(T) \cite{q1}. Splitting each reaction into a proton exchange between the two
+anions and a metathesis between neutral molecules shows where the error sits: the proton-exchange part deviates by
+58.8~\kcal{}, the neutral part by 10.8~\kcal{} ($n=18$ reactions; they are differences between 9 nucleophiles, so
+only 8 values are independent)
+\cite{decomp}. The error of these reactions is thus mainly an error of the PA of the anions.
+
+The project imposes a design rule on every correction: parameters may depend on the atom and its element species
+(element, valence state, charge) or on a pair of elements, but never on a functional group or fragment class. The
+reason is testability. A table with one entry per group fits any set of groups exactly; on the nine S$_\mathrm{N}$2
+nucleophiles, for example, nine offsets fit eight independent PA differences with no residual, so such a fit cannot fail
+and says nothing about new molecules \cite{decomp}.
+
+Here we report nine attempts to correct the charge-state energy under this rule. Each was tested against a criterion
+written down before the data were seen, on the same 64 ions, and each failed. We show what the failures have in common
+(Section~\ref{sec:baseline}), document each attempt with its criterion and sample size (Section~\ref{sec:neg}), and list
+in Box~1 the intermediate statements that had to be withdrawn on the way.
+
+\section{Model, data and evaluation}
+\label{sec:methods}
+
+\paragraph{Model.}
+The model is \texttt{revgfnff}, a reactive extension of the GFN-FF port in the program curcuma, in its default preset b2.
+Its charges come from two EEQ solutions: a topology-based one (Phase 1), which sets charge-dependent force-field parameters, and a
+geometry-dependent one (Phase 2), whose charges $q_2$ enter the Coulomb energy. That energy splits exactly into a term
+linear in the charges, $E_\mathrm{lin}$ (electronegativity), a self-energy $E_\mathrm{hard}=\tfrac12\sum_i A_{ii}q_i^2$
+with the atomic hardness $A_{ii}$, and a screened pair term $E_\mathrm{pair}$ \cite{decomp}. A second variant adds the
+charge-state reference (CSR): every charged fragment receives a constant energy offset, tabulated per element and
+charge sign and fitted to
+proton affinities and reaction energies of four sets derived from GMTKN55 \cite{csr}. We call the two variants b2 and b2+CSR.
+
+\paragraph{Species and reference.}
+The data set holds 64 ions (Table~\ref{tab:species}): for C, N, O, P and S between four and seven anions A$^-$ and
+protonated cations BH$^+$ each, with the proton on the named element, plus the halides F$^-$, Cl$^-$, Br$^-$, I$^-$ and
+two cations each for F, Cl and Br \cite{q2a}. Geometries are r2SCAN-3c minima (one conformer, no imaginary mode), and
+reference energies are DLPNO-CCSD(T)/aug-cc-pVTZ single points with TightPNO settings (ORCA 6.1.0), all in the gas
+phase and without zero-point energy.
+
+\begin{table}[t]
+\caption{The 64 ions. Site = atom that carries the proton in the conjugate acid (anions) or received it (cations).
+Halide anions are single atoms; a second halogen anion would be a complex. Source: \cite{q2a}, section F1.4.}
+\label{tab:species}
+\footnotesize
+\begin{tabular}{@{}l L{0.37\columnwidth} L{0.37\columnwidth}@{}}
+\toprule
+site & anions ($n$) & cations ($n$) \\
+\midrule
+C & CN$^-$, CH$_3^-$, HCC$^-$, C$_2$H$_3^-$, CH$_2$CN$^-$, CH$_3$COCH$_2^-$, C$_6$H$_5^-$ (7) &
+    HCO$^+$, C$_2$H$_3^+$, C$_2$H$_5^+$, C$_6$H$_7^+$, CH$_5^+$ (5) \\
+N & NH$_2^-$, CH$_3$NH$^-$, (CH$_3$)$_2$N$^-$, N$_3^-$, HC(O)NH$^-$, NCO$^-$ (6) &
+    NH$_4^+$, CH$_3$NH$_3^+$, (CH$_3$)$_2$NH$_2^+$, (CH$_3$)$_3$NH$^+$, C$_5$H$_5$NH$^+$ (5) \\
+O & OH$^-$, CH$_3$O$^-$, HCOO$^-$, CH$_3$COO$^-$, HOO$^-$, NO$_2^-$, C$_6$H$_5$O$^-$ (7) &
+    H$_3$O$^+$, CH$_3$OH$_2^+$, (CH$_3$)$_2$OH$^+$, HCOOH$_2^+$, (CH$_3$)$_2$COH$^+$ (5) \\
+S & SH$^-$, CH$_3$S$^-$, HCS$_2^-$, CH$_2$=CHS$^-$, SCN$^-$ (5) &
+    H$_3$S$^+$, CH$_3$SH$_2^+$, (CH$_3$)$_2$SH$^+$, H$_2$C=SH$^+$ (4) \\
+P & PH$_2^-$, CH$_3$PH$^-$, (CH$_3$)$_2$P$^-$, HCC-PH$^-$, CH$_2$=CH-PH$^-$, HC(O)PH$^-$ (6) &
+    PH$_4^+$, CH$_3$PH$_3^+$, (CH$_3$)$_2$PH$_2^+$, (CH$_3$)$_3$PH$^+$ (4) \\
+F, Cl, Br, I & X$^-$ (1 each) & H$_2$X$^+$, CH$_3$XH$^+$ (2 each; not I) \\
+\midrule
+total & 35 & 29 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Error.}
+For an anion the quantity is $E(\mathrm{HA})-E(\mathrm{A}^-)$, for a cation $E(\mathrm{B})-E(\mathrm{BH}^+)$; both are
+electronic energies. The error is the model value minus the DLPNO value. The model has no energy for the bare proton, so
+every error carries one unknown constant per role (about $+830$ to $+1160$~\kcal{} for anions, $-950$ to $-1050$~\kcal{}
+for cations) \cite{q2a}. Only differences within one role carry information, and the useful question is how much the
+error varies between ions of the same element.
+
+\paragraph{Evaluation.}
+Every correction is compared with the element constant M0, one fitted value per element and role. Predictions are made
+leave-one-species-out (LOO): each ion is predicted from a fit to the other ions of its element and role, and the mean
+absolute deviation of these predictions (LOO-MAD) is the main number. The four halide anions have no partner and cannot
+be predicted, which leaves 31 predictable anions and 29 cations. Where a descriptor could carry information by chance,
+it is permuted within each element (1000 to 20000 permutations) and the permutation $p$ value is compared with a
+Bonferroni limit for the number of tests. Hold-out in this paper means LOO on the same 64 ions; no correction was tested
+on an independent set of new species. The criteria were written into the task or the script header before each run;
+everything chosen after seeing the data is labelled post hoc.
+
+\section{The baseline error}
+\label{sec:baseline}
+
+\begin{figure}[t]
+\centering
+\includegraphics{figures/fig1_errors.pdf}
+\caption{PA error of b2 against DLPNO-CCSD(T) for each ion, minus the mean error of its role (anion mean
+$+954.7$, cation mean $-998.9$~\kcal{}; the constant is the missing proton energy and has no meaning). Bars: element
+mean. Within-element span, anions C 149, N 115, O 45, P 93, S 23; cations C 95, N 42, O 76, P 29, S 46~\kcal{}
+($n$ per element in Table~\ref{tab:species}). Data: \texttt{f14\_species\_table.json}.}
+\label{fig:errors}
+\end{figure}
+
+\paragraph{The error varies strongly within an element.}
+If the charge-state error were a property of the element, all ions of one element would share it. Figure~\ref{fig:errors}
+shows that they do not: the carbanions span 149~\kcal{} ($n=7$), the nitrogen anions 115~\kcal{} ($n=6$), and among the
+cations the carbon set spans 95~\kcal{} ($n=5$). No element with at least four ions in a role stays below the
+15~\kcal{} that we set as the limit for an element constant; the smallest spans are those of the sulfur anions
+(23~\kcal{}, $n=5$) and the phosphonium cations (29~\kcal{}, $n=4$).
+
+\begin{figure}[t]
+\centering
+\includegraphics{figures/fig2_series.pdf}
+\caption{Change of the PA along methyl substitution series, relative to the parent ion of each element. Anions (a):
+DLPNO changes by $-12$ to $+7$~\kcal{}, the model by $+8$ to $+121$~\kcal{}. Cations (b): DLPNO $+24$ to $+40$, model
+$+66$ to $+75$~\kcal{} at the last member. $n=2$ to 4 ions per series; observation, not statistics. Data:
+\texttt{f14\_species\_table.json}.}
+\label{fig:series}
+\end{figure}
+
+\paragraph{The spread is a property of the model PA, not of the reference.}
+Methyl substitution at the site atom changes the reference PA little and the model PA a lot (Fig.~\ref{fig:series}).
+From NH$_2^-$ to (CH$_3$)$_2$N$^-$ the DLPNO value changes by 7~\kcal{} and the model value by 121~\kcal{}; from OH$^-$ to
+CH$_3$O$^-$ the numbers are 6 and 48~\kcal{} \cite{q2a}. For the phosphide series the two even move in opposite directions.
+The cations follow the same direction with a smaller factor: from NH$_4^+$ to (CH$_3$)$_3$NH$^+$ the model changes by
+66 and the reference by 24~\kcal{}. Pooled over the five elements, the standard deviation of the model PA within an
+element is 1.8 times that of the DLPNO PA for anions ($n=31$) and 2.4 times for cations ($n=29$), and model and
+reference covary positively in all ten element-role groups \cite{q2a}. The quantity that every correction below tries
+to predict is therefore mostly the model's own scatter.
+
+\begin{figure}[t]
+\centering
+\includegraphics{figures/fig3_terms.pdf}
+\caption{Span within each element of the PA error and of the model energy terms that make up the model PA (anions, b2).
+``Largest other'' is the largest span among angle, torsion, inversion, repulsion, dispersion and three-body terms.
+Spans of different terms do not add, because the terms partly cancel. $n=7$, 6, 7, 6, 5 ions per element.
+Data: \texttt{f110\_esp\_followup.json} (stage A$'$, 109 single points).}
+\label{fig:terms}
+\end{figure}
+
+\paragraph{The Coulomb and bond terms carry the spread.}
+Decomposing the model PA into its energy terms locates the spread (Fig.~\ref{fig:terms}). The Coulomb energy has the
+largest span of all coarse terms for the anions of every element (66 to 104~\kcal{}), the bond term comes second (26 to
+71~\kcal{}), and angle, repulsion, dispersion and torsion stay at or below 7~\kcal{} \cite{q2a}. For C, N and P the bond
+term difference correlates with the PA error at $r=+0.73$ to $+0.93$ ($n=6$ to 7 per element). For the halides the
+situation is simpler: their PA error relative to fluoride (Cl $+54$, Br $+38$, I $+80$~\kcal{}, $n=1$ each) is
+largely the error of the model electron affinity of the free atom \cite{decomp}.
+
+\section{Nine negative results}
+\label{sec:neg}
+
+Table~\ref{tab:tests} summarises the attempts. Each paragraph below states the idea, the criterion and the result.
+
+\begin{table*}[t]
+\caption{Tested corrections. ``Criterion'' was fixed before the data were seen. LOO-MAD in \kcal{}; M0 = element
+constant (b2: anions 28.5, $n=31$; cations 24.6, $n=29$). Sources: section numbers of \cite{q2a} unless noted.}
+\label{tab:tests}
+\footnotesize
+\begin{tabular}{@{}L{0.16\textwidth} L{0.26\textwidth} L{0.35\textwidth} L{0.12\textwidth}@{}}
+\toprule
+correction & criterion & result & verdict \\
+\midrule
+(a) element constant (F1.2, F1.5) & spread $\le 15$ per element & spread $>15$ for C, N, O, P (b2, 2 to 3 anions per element); with 64 ions in-sample spread up to 149 & refuted \\
+(b) $E_Z(q)$, quadratic in the site charge (F1.2b, F1.5) & LOO-MAD $\le 15$ and spread $\le 15$ & LOO-MAD 71 to 809 (b2, four variants) against M0 24.6 to 28.5; permutation $p$ 0.13 to 0.68 & refuted \\
+(c) atomic closure from IE and EA (Q2a) & halide reaction errors within $\pm 20$ & halides: Br $-9$, I $-20$ (n = 1 each); polyatomic anions off by about 145 & halides only \\
+(d) reference charges, 6 schemes $\times$ 2 levels (F1.7) & LOO-MAD $\le 0.70\,$M0 and $p<0.05/72$ & 0 of 72 explained, 1 partly; median ratio 1.01 to 1.03 & refuted \\
+(d$'$) ESP charge error, follow-up (F1.9, F1.10) & preset reading: A1 passes, A2 and A3 fail $\Rightarrow$ artefact & A1 0.82 (pass), A2 1.09, A3 1.08 (fail) & artefact \\
+(e) SQE bond hardness $\kappa$ (F1.11) & M0 $\le 0.85\times$base, sd ratio $\le 1.3$, N series $\le 40$ & 0 of 10 configurations; best M0 29.1 against 28.5 & refuted \\
+(f) EEQ refit sparing neutral sets (F1.12) & $\ge 2$ directions with sparing ratio $\ge 3$ and PA change $\ge 20$ & 0 directions; best non-blind ratio 0.75 & refuted \\
+(g) EEQ-BC energy in place of the model Coulomb term (F1.13) & M0 $\le 0.85\times$base, sd ratio $\le 1.3$, $p<0.025$ & anion M0 28.5 $\to$ 142.9, cation 24.6 $\to$ 187.4 & refuted \\
+(h) induced atomic dipoles, no fit (F1.14) & M0 $\le 0.85\times$base, sd ratio $\le 1.3$, $p<0.0125$ & best anion M0 27.6 ($p=0.096$); spans 4 to 15$\times$ too small & refuted \\
+(i) EVB mixing at the TS \cite{evb2} & EVB beats additivity (Marcus) & Marcus 4.3 against EVB 9.5 to 11.5 ($n=14$ TS) & no gain \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph{(a) An element constant.}
+The simplest correction under the design rule is one offset per element and charge sign, the form of the CSR table. It
+requires that ions of one element share their error. A first test with two or three anions per element found spreads
+of 79, 77, 43 and 30~\kcal{} for C, N, O and P (b2) and 15~\kcal{} for S, against the limit of 15 \cite{q2a}; the full
+set of 64 ions confirms this (Fig.~\ref{fig:errors}). Adding CSR does not help: it raises the anion spread (P from 30 to
+91~\kcal{}, $n=2$). The element constant is nevertheless the reference against which everything else is measured,
+because it is the best predictor found: LOO-MAD 28.5~\kcal{} for anions and 24.6~\kcal{} for cations (b2).
+
+\paragraph{(b) A function of the model charge.}
+If the error grows with the charge the model places on the site atom, a function $E_Z(q)=c_0+a\,q+b\,q^2$ per element
+would absorb it; two independent AI reviews had recommended this form. Fitted per element and role, it predicts far
+worse than the constant (Fig.~\ref{fig:loo}a): LOO-MAD 90.4 (anions) and 71.0~\kcal{} (cations) against 28.5 and 24.6.
+The variants with a hybridisation class (M5h), a first-shell pair constant (M6) and a coordination-number slope (M7)
+are no better (anions 90 to 115, cations 141 to 809~\kcal{}) \cite{q2a}. The good in-sample errors (6 to 15~\kcal{}) come from saturation, three parameters for four
+to seven ions. Permuting $q$ within each element gives the same loss ($p=0.13$ to 0.68, $n=23$ to 31): the model charge
+carries no information beyond the element. The fitted quadratic coefficients change sign between elements and between
+the roles of one element, whereas a charge-state energy would need the positive curvature $J/2$ of the free atom (95 to
+170~\kcal{}\,$e^{-2}$).
+
+\begin{figure}[t]
+\centering
+\includegraphics{figures/fig4_loo.pdf}
+\caption{(a) LOO-MAD of the element constant M0 and of element functions of the site charge (M5: quadratic in $q_2$;
+M5h: constant per element and hybridisation; M6: M5 plus a pair constant; M7: M6 plus a CN slope), b2, log scale.
+$n$ predicted: anions 31 (29 for M6, M7), cations 29 (25 for M5h, 19 for M6, M7). (b) Anions, b2, element constant plus
+one slope in a charge descriptor: ESP (MK) charge minus $q_2$; Becke charge minus $q_2$; A1: ESP term plus number of
+heavy-atom neighbours; A2: dipole error; A3: error of the outside potential; A4: molecular hardness. Dashed: M0.
+Data: \texttt{f15\_ez\_function.json}, \texttt{f19\_esp\_charge\_error.json}, \texttt{f110\_esp\_followup.json}.}
+\label{fig:loo}
+\end{figure}
+
+\paragraph{(c) Atomic closure.}
+The energy of an isolated atom with charge $q$ is known from its ionisation energy and electron affinity. Setting the
+offset of each element so that the model reproduces these values closes the gap for monatomic ions without a fit. For
+the halides this works: with Br and I entries taken from the closure, the methyl-cation-affinity errors relative to
+fluoride drop from $-203$ to $-9$ (Br) and from $-170$ to $-20$~\kcal{} (I, against $\omega$B97X-3c; $n=1$ each), and the
+S$_\mathrm{N}$2 reaction error falls from 82.4 (CSR without Br and I entries) to 40.1~\kcal{} ($n=14$ reactions, but only
+6 independent group values) \cite{q2a}. For polyatomic anions
+it fails, because the model's charge transition on the atom inside OH, NH$_2$ or CH$_3$ differs from that of the free
+atom by about 0.23~\Eh{} (145~\kcal{}), with opposite signs for O and N on one side and C on the other: the EEQ spreads
+part of the charge onto the hydrogen atoms. One global scaling cannot remove errors of opposite sign.
+
+\begin{figure}[t]
+\centering
+\includegraphics{figures/fig5_charges.pdf}
+\caption{Charge of the site atom in four ions under eight partition schemes (PBE0/def2-TZVPD density, r2SCAN-3c
+geometry) and the model charge $q_2$ (square). The schemes disagree by up to 1.2~$e$ for the same density (N in
+NH$_4^+$: Hirshfeld $+0.07$, MBIS $-0.88$, IAO $-0.70$). Data: \texttt{f16\_ref\_charges.json} (Hirshfeld, CHELPG,
+MBIS, IAO, L\"owdin, Mulliken), \texttt{f18\_ref\_charges2.json} (MK, Becke).}
+\label{fig:charges}
+\end{figure}
+
+\paragraph{(d) Reference charges.}
+If the model places the charge wrongly, the error might follow the difference between the model charge and a
+quantum-chemical charge. Atomic charges are not observables, and the schemes disagree strongly (Fig.~\ref{fig:charges}):
+for the nitrogen of NH$_4^+$ they range from $+0.33$ (L\"owdin) through $+0.07$ (Hirshfeld) to $-0.88$ (MBIS) on the same
+density \cite{q2a}. We therefore tested six schemes at two DFT levels in three forms (the reference charge, its
+difference from $q_2$, and a group sum), 72 tests in total. None met the criterion ``LOO-MAD at most 0.70 of M0 and
+permutation $p$ below $0.05/72$''; one test passed the weaker ``partly'' level, and the median ratio to M0 was 1.01 to
+1.03 \cite{q2a}.
+
+That one signal came from potential-derived (ESP) charges for anions: the error falls as the ESP charge on the site
+becomes more negative than $q_2$. Three more ESP fits, built independently, reproduced it, but they correlate with each
+other at $r\ge0.99$ and are one measurement, not three \cite{fable_esp}. A follow-up with four counted tests separated
+the reading (Fig.~\ref{fig:loo}b): the ESP term survives the number of heavy-atom neighbours (A1, LOO ratio 0.82,
+$p=0.0017$, $n=31$; but not without the carbanions: 0.90, $p=0.015$, $n=28$), and neither the scheme-free dipole error (A2, ratio 1.09, $p=0.98$) nor the error of the outside
+potential (A3, ratio 1.08, $p=0.91$) explains anything. Under the reading fixed in advance, the signal hangs on the ESP
+single-atom charges and is recorded as an artefact. It also does not transfer to a new element (leave-one-element-out
+MAD 30.1 against 29.4 without the slope).
+
+\paragraph{(e) A bond hardness in the charged fragment.}
+Split-charge equilibration (SQE) adds a hardness $\kappa$ to the charge flow across each bond and could damp the
+over-spread of the anion charge onto substituents. We scanned one uniform $\kappa$ on H, C, N, O, F and Cl (five values
+from 0.05 to 0.8~\Eh{}, b2 and b2+CSR). None of the ten configurations passed (Fig.~\ref{fig:sqe}a,b): the anion LOO-MAD
+grows monotonically with $\kappa$, from 28.5 to 35.3~\kcal{} for b2, and the model shift of the N series shrinks only
+from 121 to 96~\kcal{} at $\kappa=0.8$~\Eh{}, against a target of 40 \cite{q2a}. The best configuration, $\kappa=0.05$,
+gives 29.1~\kcal{}. Cations do improve post hoc (24.6 to 17.3 at $\kappa=0.2$, $n=29$), but a global $\kappa$ of 0.25 is
+known to raise the MAD of water clusters from 5.8 to 27.7 and of the ionic-liquid set IL16 from 71.2 to
+110.8~\kcal{} \cite{q2a}.
+
+\paragraph{(f) A refit of the EEQ parameters.}
+The most general per-element correction changes the EEQ parameters themselves (electronegativity $\chi$, hardness
+$\gamma$, charge width $\alpha$, CN factor) of ten elements, 40 parameters in all. The refit is useful only if some
+combination moves the PA error within an element while leaving neutral benchmark sets unchanged. A Jacobian from 64557
+single points (109 PA structures and 688 structures of ten neutral and ionic benchmark sets) answers this
+(Fig.~\ref{fig:sqe}c): no direction reaches a sparing ratio of 3 with a PA change of at least 20~\kcal{}; the best
+non-blind direction reaches 0.75 at a PA change below 0.1~\kcal{} \cite{q2a}. The parameters that move the PA are the
+electronegativities, and these shift every neutral set (single parameters, $+10$\,\%: $\chi_\mathrm{H}$ 26.8 PA against
+36.6 neutral, $\chi_\mathrm{O}$ 6.2 against 79.5). Post hoc, restricting the search to the 22-dimensional subspace that
+keeps all ten set MADs constant to first order leaves the best anion error at 25.0~\kcal{} or above (in-sample
+selection), and the RMS change of the IL16 reactions reaches 103~\kcal{} at the largest step.
+
+\begin{figure}[t]
+\centering
+\includegraphics{figures/fig6_sqe_eeq.pdf}
+\caption{(a, b) SQE bond hardness $\kappa$ on H, C, N, O, F, Cl (b2; $\kappa=0$ is the EEQ base). (a) Anion
+LOO-MAD of the element constant, $n=31$; dashed: success limit. (b) Model PA shift of two methyl series; open symbols:
+DLPNO ($+7$ and $+6$~\kcal{}); dashed: limit for the N series. (c) Single EEQ parameters (H, C, N, O, F, P, S, Cl),
+each changed by $+10$\,\%: centred PA change ($n=64$ ions) against the RMS change of ten benchmark sets (406 reactions).
+Dashed: the gate, PA change $\ge 3\times20\times$ neutral change; no parameter reaches it (largest ratio 0.14, for the
+P CN factor, at a PA change of 0.1~\kcal{}). Br and I are absent from all neutral sets and not shown. Data:
+\texttt{f111\_sqe\_anions.json}, \texttt{f112\_c1\_result.json}.}
+\label{fig:sqe}
+\end{figure}
+
+While running this test we found a defect in the parameter-override path of curcuma: overridden $\chi$, $\gamma$ and CN
+factors reached both EEQ solutions but not the Phase-2 energy terms, which kept the built-in values. For methoxide with
+$\chi_\mathrm{O}$ changed by 2\,\% the energy was off by 15~\kcal{}. The energies were corrected offline from the Phase-2
+charges (checked on one structure to $10^{-6}$~\Eh{}); the code is not yet fixed \cite{q2a}.
+
+\paragraph{(g) A bond-capacity charge model.}
+EEQ-BC adds a bond-capacity term that limits charge flow between atoms \cite{eeqbc}. In an offline test, its energy replaced the Coulomb term of the model PA (a numpy
+port, identical to the reference library to $4\times10^{-16}$ on the 109 structures). The correction makes matters
+much worse: the anion LOO-MAD rises from 28.5 to 142.9~\kcal{} ($n=31$) and the cation value from 24.6 to
+187.4~\kcal{} ($n=29$), and the methyl series change sign \cite{q2a}. The EEQ-BC charges themselves overshoot the
+N and O series more than $q_2$ does (site-charge change 1.55 against 1.27 times the Hirshfeld change for
+NH$_2^-\to$(CH$_3$)$_2$N$^-$, $n=1$ pair).
+
+\paragraph{(h) Induced atomic dipoles.}
+Polarisable dipoles in the field of the model charges could supply the missing substituent dependence. With free-atom
+D4 polarisabilities and Thole damping, no fitted parameter, the polarisation term has the right sign but is 4 to 15
+times too small: its within-element span is 7 to 37~\kcal{} against error spans of 23 to 149~\kcal{}. None of the four
+counted tests passes; the best gives an anion LOO-MAD of 27.6 against 28.5~\kcal{} ($p=0.096$, $n=31$) \cite{q2a}.
+
+\paragraph{(i) Valence-bond state mixing at the transition state.}
+Empirical valence-bond (EVB) mixing of two bonding descriptions was tried for the S$_\mathrm{N}$2 transition states and
+reached an intrinsic barrier error of 9.5 to 11.5~\kcal{} on 14 asymmetric transition states. A null test showed that
+this is no gain: the linear Marcus rule, which only averages the two symmetric reference barriers, gives 4.3~\kcal{} on
+the same 14 \cite{evb2}. The EVB result reflects additivity of the reference data, and the forward barrier stays
+bounded by the reactant (charge-state) error.
+
+\section{Discussion}
+\label{sec:disc}
+
+\paragraph{What the failures have in common.}
+All nine corrections act on quantities of single atoms or elements, while the error varies with the substituents of
+the site atom. The model PA reacts to methyl substitution 8 to 18 times more strongly than the reference for the N and
+O anion series (121 against 7 and 48 against 6~\kcal{}; $n=2$ series) and 1.7 to 2.9 times
+more strongly for the four cation series. This is our main hypothesis, not a proven mechanism: in the model, adding substituents lets the excess charge
+spread onto more atoms, and the energy gained by this spreading, in the self-energy and the bond term, is too large. A
+per-atom parameter sees the site atom, its charge and its coordination number; within an element these differ little
+(the phosphonium cations span $q_2=0.065$ to 0.087~$e$ against errors of 29~\kcal{}), so any slope that fits must be of
+order $10^3$ to $10^4$~\kcal{}\,$e^{-1}$ and cannot transfer \cite{q2a}.
+
+\paragraph{What follows.}
+Within the design rule, the charge-state energy cannot be corrected with the descriptors tested here. Three options
+remain. First, take PA, electron affinities and proton-transfer balances from a higher-level method (for example the
+native GFN2-xTB of the same program) and use the force field only for the surface at fixed charge state; an AI review
+ranked this first \cite{fable_esp}. Second, change the model so that charge spreads less readily within a molecule; the SQE scan and the offline EEQ-BC
+test give no sign that this works for anions without a refit of the whole charge model, which would affect every
+neutral structure. Third, give up the design rule for this term, which would make the correction untestable on the present data.
+
+\paragraph{What is not shown.}
+We did not test per-element bond hardness (only one global $\kappa$, and no $\kappa$ on P, S, Br, I), a corrected
+override path for the EEQ refit, a coupled model in which induced dipoles also change the EEQ charges, EEQ-BC charges
+inside the model's own energy function, ions in solution or in ion pairs, or any new species outside the 64. The CSR offsets are known to be fitted to sets whose reference level was
+recalled from memory and not checked \cite{csr}.
+
+\paragraph{Limits.}
+All energies are gas-phase electronic energies without zero-point correction, on one r2SCAN-3c geometry per species.
+Each element contributes four to seven ions per role, halogens one or two, so every per-element statement rests on very
+few points. DLPNO-CCSD(T) with a triple-zeta basis was not compared with experiment or with canonical CCSD(T). The
+leave-one-out protocol tests prediction within the same 64 ions, not transfer to new chemistry, and several tests are
+correlated (the 72 charge tests have about 36 or fewer effective tests).
+
+\begin{tcolorbox}[colback=white, colframe=black, boxrule=0.4pt, arc=0pt, left=4pt, right=4pt, top=3pt, bottom=3pt,
+  title={Box 1. Statements revised during the work}, coltitle=black, colbacktitle=white, fonttitle=\bfseries\small,
+  breakable]
+\small
+\begin{itemize}\setlength{\itemsep}{1pt}\setlength{\leftmargin}{1em}
+\item \textbf{``EVB mixing carries the transition-state gain''} (11.5 against a null of 24.8~\kcal{}). The null kept
+the unmixed diabat error and was no additivity test; the Marcus rule gives 4.3 ($n=14$). Withdrawn \cite{evb1}.
+\item \textbf{``The barrier error sits in the separated reactants''} \cite{q1}. Not withdrawn but narrowed: it is the
+anion charge-state energy (proton exchange 58.8 against neutral metathesis 10.8, $n=18$), and within an element mostly
+the model's own PA scatter \cite{decomp, q2a}.
+\item \textbf{``ESP charges weakly confirm a missing-polarisation mechanism''} (F1.9). The ESP fits were one
+measurement; dipole and potential tests failed; recorded as artefact (F1.10) \cite{q2a}.
+\item \textbf{Slope window 0.3 to 1.0 $J$ as physical check.} A reviewer showed that any wrong linear term produces a
+slope of this size; the criterion tests nothing specific \cite{fable_esp}.
+\item \textbf{Element function $E_Z(q)$} as the recommended next step of two AI reviews: refuted (F1.5).
+\item \textbf{``A consistent ionic bond depth gives a neutral error of 5.2''}: the 5.2 came from a variant that applied
+the depth to C--O but not H--O; the consistent variant gives 7.0~\kcal{} ($n=18$) \cite{q5}.
+\item \textbf{Override path.} EEQ-parameter overrides did not enter the Phase-2 energy (15~\kcal{} for one test case);
+found in F1.12, corrected offline, code not fixed.
+\end{itemize}
+\end{tcolorbox}
+
+\section*{Data and code}
+Species table, descriptors, charges and all test outputs: \texttt{test\_cases/revgfnff\_q2b\_evb/} (files
+\texttt{f14} to \texttt{f112}) of the curcuma repository, branch \texttt{revgfnff}; ORCA inputs and outputs outside the
+repository. Figure data are extracted by \texttt{scripts/make\_figdata.py} in the directory of this paper; the source
+of every number is listed in \texttt{paper\_numbers.md}.
+
+\section*{Acknowledgements}
+Text and analysis by Claude (AI, Anthropic), on calculations run by AI agents; the operator (C.\,H.) set the design rule,
+released each calculation and fixed several of the criteria. Two of the cited reviews \cite{fable_esp, fable1} were
+written by an AI reviewer. This manuscript makes no claim of peer review.
+
+\begin{thebibliography}{99}
+\footnotesize
+\bibitem{gfnff} S.~Spicher, S.~Grimme, GFN-FF (2020), \url{https://pmc.ncbi.nlm.nih.gov/articles/PMC7267649}.
+Located by an AI reviewer through a search summary; bibliographic details not checked by the authors.
+\bibitem{eeqbc} EEQ-BC, bond-capacity extension of the EEQ model (Grimme group, 2025),
+\url{https://chemrxiv.org/engage/chemrxiv/article-details/67c8228e81d2151a02276c23}. Search summary only; not checked.
+\bibitem{q2a} curcuma documentation, \path{docs/REV_GFNFF_Q2A_ATOMIC_CLOSURE_2026-12-05.md}, sections Q2a,
+F1.2 to F1.12 (internal, AI-generated, not reviewed).
+\bibitem{q1} \path{docs/REV_GFNFF_Q1_HOLDOUT_2026-12-05.md} (internal).
+\bibitem{decomp} \path{docs/REV_GFNFF_REACTANT_ERROR_DECOMPOSITION_2026-12-06.md} (internal).
+\bibitem{csr} \path{docs/REV_GFNFF_CHARGE_STATE_REF.md} (internal).
+\bibitem{evb1} \path{docs/REV_GFNFF_Q2B_EVB_DESIGN_2026-12-05.md} (internal).
+\bibitem{evb2} \path{docs/REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md}, section ``Marcus null test'' (internal).
+\bibitem{q5} \path{docs/REV_GFNFF_Q5_PROTON_WINDOW_IONIC_DEPTH_2026-12-07.md} (internal).
+\bibitem{fable_esp} AI review ``ESP charge error and the PA error'', \path{docs/REV_GFNFF_FABLE_REVIEW_ESP_2026-12-10.md}
+(internal, in German).
+\bibitem{fable1} AI review of the charge model, \path{docs/REV_GFNFF_FABLE_REVIEW_2026-12-06.md} (internal, in German).
+\end{thebibliography}
+
+\end{document}

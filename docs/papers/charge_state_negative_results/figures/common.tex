@@ -1,0 +1,27 @@
+% Claude Generated (Dec 10, 2026): shared pgfplots style of the figures (standalone, vector PDF).
+% Colours: categorical slots 1-4 of the dataviz reference palette, always with marker shapes as second encoding.
+\usepackage[T1]{fontenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage{pgfplots}
+\usepgfplotslibrary{groupplots}
+\pgfplotsset{compat=1.18}
+\definecolor{cA}{HTML}{2A78D6}
+\definecolor{cB}{HTML}{EB6834}
+\definecolor{cC}{HTML}{1BAF7A}
+\definecolor{cD}{HTML}{EDA100}
+\definecolor{ink}{HTML}{0B0B0B}
+\definecolor{ink2}{HTML}{52514E}
+\definecolor{gridc}{HTML}{E4E3DF}
+\pgfplotsset{
+  paper/.style={
+    width=8.4cm, height=5.2cm,
+    tick label style={font=\scriptsize, color=ink2},
+    label style={font=\footnotesize, color=ink},
+    title style={font=\footnotesize, color=ink},
+    legend style={font=\scriptsize, draw=none, fill=white, fill opacity=0.85, text opacity=1},
+    axis line style={color=ink2, line width=0.4pt},
+    major tick style={color=ink2},
+    grid style={color=gridc, line width=0.3pt},
+    ymajorgrids,
+  },
+}

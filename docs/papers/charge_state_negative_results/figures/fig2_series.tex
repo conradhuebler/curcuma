@@ -1,0 +1,31 @@
+% Claude Generated (Dec 10, 2026): Fig. 2, methyl substitution series, model vs DLPNO (data: data/fig2_*.dat from f14_species_table.json)
+\documentclass{standalone}
+\input{common}
+\begin{document}
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=1 by 2, vertical sep=1.3cm},
+  paper, height=4.8cm, xmin=-0.3, xmax=3.3, xtick={0,1,2,3},
+  ylabel={$\Delta$PA vs.\ parent / kcal\,mol$^{-1}$},
+  legend columns=2, legend style={at={(0.02,0.98)}, anchor=north west}]
+\nextgroupplot[title={(a) anions (parent NH$_2^-$, OH$^-$, PH$_2^-$, SH$^-$)}, ymin=-25, ymax=135]
+  \addplot[color=cA, mark=*, thick] table[x=nme, y=dmodel] {data/fig2_anion_N.dat}; \addlegendentry{N}
+  \addplot[color=cB, mark=square*, thick] table[x=nme, y=dmodel] {data/fig2_anion_O.dat}; \addlegendentry{O}
+  \addplot[color=cC, mark=triangle*, thick] table[x=nme, y=dmodel] {data/fig2_anion_P.dat}; \addlegendentry{P}
+  \addplot[color=cD, mark=diamond*, thick] table[x=nme, y=dmodel] {data/fig2_anion_S.dat}; \addlegendentry{S}
+  \addplot[color=cA, mark=o, dashed, semithick, forget plot] table[x=nme, y=ddlpno] {data/fig2_anion_N.dat};
+  \addplot[color=cB, mark=square, dashed, semithick, forget plot] table[x=nme, y=ddlpno] {data/fig2_anion_O.dat};
+  \addplot[color=cC, mark=triangle, dashed, semithick, forget plot] table[x=nme, y=ddlpno] {data/fig2_anion_P.dat};
+  \addplot[color=cD, mark=diamond, dashed, semithick, forget plot] table[x=nme, y=ddlpno] {data/fig2_anion_S.dat};
+\nextgroupplot[title={(b) cations (parent NH$_4^+$, H$_3$O$^+$, PH$_4^+$, H$_3$S$^+$)}, ymin=-5, ymax=85, xlabel={number of methyl groups on the site atom}]
+  \addplot[color=cA, mark=*, thick] table[x=nme, y=dmodel] {data/fig2_cation_N.dat};
+  \addplot[color=cB, mark=square*, thick] table[x=nme, y=dmodel] {data/fig2_cation_O.dat};
+  \addplot[color=cC, mark=triangle*, thick] table[x=nme, y=dmodel] {data/fig2_cation_P.dat};
+  \addplot[color=cD, mark=diamond*, thick] table[x=nme, y=dmodel] {data/fig2_cation_S.dat};
+  \addplot[color=cA, mark=o, dashed, semithick] table[x=nme, y=ddlpno] {data/fig2_cation_N.dat};
+  \addplot[color=cB, mark=square, dashed, semithick] table[x=nme, y=ddlpno] {data/fig2_cation_O.dat};
+  \addplot[color=cC, mark=triangle, dashed, semithick] table[x=nme, y=ddlpno] {data/fig2_cation_P.dat};
+  \addplot[color=cD, mark=diamond, dashed, semithick] table[x=nme, y=ddlpno] {data/fig2_cation_S.dat};
+  \node[font=\scriptsize, anchor=north west, color=ink2, align=left] at (rel axis cs:0.02,0.98) {solid, filled: model (b2)\\dashed, open: DLPNO-CCSD(T)};
+\end{groupplot}
+\end{tikzpicture}
+\end{document}

@@ -1,0 +1,26 @@
+% Claude Generated (Dec 10, 2026): Fig. 5, site charge of four ions in eight partition schemes and the model (data: data/fig5_*.dat from f16/f18)
+\documentclass{standalone}
+\input{common}
+\begin{document}
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 2, horizontal sep=0.25cm, vertical sep=0.7cm,
+    yticklabels at=edge left, xlabels at=edge bottom, xticklabels at=edge bottom},
+  paper, width=4.75cm, height=5.0cm, ymajorgrids=false, xmajorgrids,
+  ymin=-0.6, ymax=8.6, ytick={0,...,8},
+  yticklabels={Hirshfeld, CHELPG, MBIS, IAO, L\"owdin, Mulliken, MK (ESP), Becke, \textbf{model $q_2$}},
+  xlabel={site charge / $e$}, xmin=-1.2, xmax=0.45, xtick={-1,-0.5,0}]
+\nextgroupplot[title={N in NH$_4^+$}]
+  \addplot[only marks, mark=*, color=cA, mark size=1.8pt] table[x=q, y=y] {data/fig5_nh4.dat};
+  \addplot[only marks, mark=square*, color=cB, mark size=2pt] coordinates {(-0.713,8)};
+\nextgroupplot[title={O in CH$_3$O$^-$}]
+  \addplot[only marks, mark=*, color=cA, mark size=1.8pt] table[x=q, y=y] {data/fig5_ch3o.dat};
+  \addplot[only marks, mark=square*, color=cB, mark size=2pt] coordinates {(-0.671,8)};
+\nextgroupplot[title={C in CN$^-$}]
+  \addplot[only marks, mark=*, color=cA, mark size=1.8pt] table[x=q, y=y] {data/fig5_cn.dat};
+  \addplot[only marks, mark=square*, color=cB, mark size=2pt] coordinates {(-0.131,8)};
+\nextgroupplot[title={P in PH$_2^-$}]
+  \addplot[only marks, mark=*, color=cA, mark size=1.8pt] table[x=q, y=y] {data/fig5_ph2.dat};
+  \addplot[only marks, mark=square*, color=cB, mark size=2pt] coordinates {(-0.571,8)};
+\end{groupplot}
+\end{tikzpicture}
+\end{document}

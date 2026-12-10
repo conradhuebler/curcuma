@@ -1,0 +1,24 @@
+% Claude Generated (Dec 10, 2026): Fig. 4, LOO-MAD of the charge-state models and charge-descriptor tests
+% (data: data/fig4_ez.dat from f15_ez_function.json; data/fig4_charge.dat from f19_esp_charge_error.json, f110_esp_followup.json)
+\documentclass{standalone}
+\input{common}
+\begin{document}
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=1 by 2, vertical sep=1.3cm}, paper]
+\nextgroupplot[title={(a) element functions of the site charge (b2)}, height=4.6cm,
+  ybar=1pt, bar width=6pt, ymode=log, ymin=10, ymax=1500, log origin=infty,
+  symbolic x coords={M0,M5,M5h,M6,M7}, xtick=data, enlarge x limits=0.15,
+  ylabel={LOO-MAD / kcal\,mol$^{-1}$}, legend style={at={(0.02,0.98)}, anchor=north west}, legend columns=2]
+  \addplot[fill=cA, draw=none] table[x=model, y=anion] {data/fig4_ez.dat}; \addlegendentry{anions}
+  \addplot[fill=cB, draw=none] table[x=model, y=cation] {data/fig4_ez.dat}; \addlegendentry{cations}
+\nextgroupplot[title={(b) charge descriptors, anions, b2 ($n=31$ predicted)}, height=4.6cm,
+  ybar, bar width=9pt, ymin=0, ymax=36,
+  symbolic x coords={M0,mk6,becke,A1,A2,A3,A4}, xtick=data, enlarge x limits=0.08,
+  xticklabels={M0, ESP, Becke, A1, A2, A3, A4},
+  ylabel={LOO-MAD / kcal\,mol$^{-1}$}]
+  \addplot[fill=cA, draw=none] table[x=test, y=loo] {data/fig4_charge.dat};
+  \draw[ink, dashed, line width=0.7pt] (rel axis cs:0,0.7906) -- (rel axis cs:1,0.7906);
+  \node[font=\scriptsize, color=ink2, anchor=south east] at (rel axis cs:1,0.80) {M0 = 28.5};
+\end{groupplot}
+\end{tikzpicture}
+\end{document}

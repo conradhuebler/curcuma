@@ -244,7 +244,7 @@ while the curcuma Phase-2 charge hardly varies (P cations q2 = 0.065-0.087)?
 - **Not tested / limits**: gas phase, one conformer per ion, geometries from r2SCAN-3c not from the PBE0 level, no basis-set series (TZVPD only, not TZVPPD or ma-def2-TZVP; no test whether the charges move), no multireference check of the delocalised anions,
   halogen cations n = 2 (no correlation), halide anions are atoms (charge = -1 by construction in every scheme except Hirshfeld/MBIS integration noise).
   The schemes are not observables and differ systematically: Hirshfeld gives small charges (NH4+ nitrogen +0.07), Loewdin and Mulliken depend on the basis, CHELPG is poorly determined for buried atoms
-  (C anions down to -1.55, a known weakness of potential-fitted charges), MBIS and IAO give large formal-like charges (NH4+ nitrogen -0.89 / -0.68). No scheme is taken as the truth here.
+  (C anions down to -1.55, a known weakness of potential-fitted charges), MBIS and IAO give large formal-like charges (NH4+ nitrogen -0.88 / -0.70 at PBE0, -0.865 / -0.677 at wB97X-V; the earlier -0.89 / -0.68 mixed the two levels, corrected Dec 11). No scheme is taken as the truth here.
 - **Files**: `_q0_orca/gen/make_inputs_p10.py`, `_q0_orca/parse_charges_p10.py` (own parser, `jobs/C10_*`, `jobs/D10_*`, `charges_p10.json` each), `manifest_before_p10.json`, `Q0_P10.md`, `f16_describe.out`; `test_cases/revgfnff_q2b_evb/f16_collect.py` -> `f16_ref_charges.json`
   (per species and scheme: all atom charges, site charge, family sum (all atoms of the site element), group sum (site plus atoms with |q2| > 0.2 in curcuma), Mayer data; curcuma q1/q2 alongside).
 
@@ -542,12 +542,12 @@ directions with >= 50 % weight on Br/I are "blind" (no sentinel contains Br or I
 |---|---|
 | centred PA RMS change along the singular directions of J_PA at ||u|| = 0.10 | 37.0, 13.9, 8.6, 7.0, 6.6, ... (1 direction >= 20) |
 | generalized directions with ratio >= 3 and dPA >= 20 (gate: >= 2) | **0**; best non-blind ratio 0.75 at dPA < 0.1; 5 blind (Br/I) directions unbounded |
-| single parameters +10 % (PA / sentinel RMS) | chi_H 26.8 / 36.6, chi_C 26.5 / 16.5, chi_N 13.3 / 9.2, chi_S 7.7 / 6.9, chi_O 6.2 / 79.5; every ratio <= 0.08 |
+| single parameters +10 % (PA / sentinel RMS) | chi_H 26.8 / 36.6, chi_C 26.5 / 16.5, chi_N 13.3 / 9.2, chi_S 7.7 / 6.9, chi_O 6.2 / 79.5; ratio dPA/(20 dN) <= 0.08 for all but five parameters, largest cnf_P 0.142, all at dPA < 3 kcal/mol (corrected Dec 11 after the paper check, see JSON f112_c1_result.json) |
 | post hoc: forward / backward J, without W4-11 | best ratio 0.85 / 1.62 / 1.68 |
 | post hoc: null space of the 10 set-MAD rows (22 dim), linear in-sample best | M0 anions 27.8 / 27.2 / 25.0, cations 22.8 / 20.6 / 18.1 at ||u|| <= 0.1 / 0.3 / 1.0; IL16 per-reaction RMS change 10 / 31 / 103 |
 
 - **Verdict (pre-set gate): EEQ refit while sparing the neutral sets is not possible.** The directions that spread the PA within an element are the chi directions
-  that shift every set (ratio <= 0.08 per parameter, <= 0.75 for any non-blind combination). Even ignoring per-reaction changes and asking only for unchanged
+  that shift every set (ratio <= 0.142 per parameter, <= 0.75 for any non-blind combination). Even ignoring per-reaction changes and asking only for unchanged
   first-order set MADs, the in-sample anion M0 stays >= 25 (target 20) and IL16 reactions move by up to 100 kcal/mol (post hoc, best of 3 step limits).
 - Counter-questions: a consistent override (src fix) could change numbers; the correction is exact only for the two per-atom terms and checked on one structure;
   curvature up to 0.78 (chi_C, |e+ + e- - 2 e0| / |e+ - e-|) makes the central J approximate, the one-sided Js give the same verdict. Not done: C2 fit, hold-out, GPU.

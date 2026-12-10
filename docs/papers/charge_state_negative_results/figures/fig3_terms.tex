@@ -1,0 +1,18 @@
+% Claude Generated (Dec 10, 2026): Fig. 3, within-element span of the model PA terms, anions (data: data/fig3_spans.dat from f110_esp_followup.json, aprime_summary)
+\documentclass{standalone}
+\input{common}
+\begin{document}
+\begin{tikzpicture}
+\begin{axis}[paper, height=5.4cm, ybar=0.5pt, bar width=4.2pt, ymin=0, ymax=165,
+  symbolic x coords={C,N,O,P,S}, xtick=data, enlarge x limits=0.13,
+  xlabel={site element of the anion ($n$ = 7, 6, 7, 6, 5)},
+  ylabel={span within element / kcal\,mol$^{-1}$},
+  legend columns=3, legend style={at={(0.5,1.03)}, anchor=south}]
+  \addplot[fill=ink2, draw=none] table[x=el, y=err] {data/fig3_spans.dat}; \addlegendentry{PA error}
+  \addplot[fill=cA, draw=none] table[x=el, y=Coulomb] {data/fig3_spans.dat}; \addlegendentry{Coulomb}
+  \addplot[fill=cB, draw=none] table[x=el, y=Ehard] {data/fig3_spans.dat}; \addlegendentry{$E_\mathrm{hard}$}
+  \addplot[fill=cC, draw=none] table[x=el, y=Bond] {data/fig3_spans.dat}; \addlegendentry{bond}
+  \addplot[fill=cD, draw=none] table[x=el, y=Other] {data/fig3_spans.dat}; \addlegendentry{largest other}
+\end{axis}
+\end{tikzpicture}
+\end{document}
