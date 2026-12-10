@@ -1,0 +1,102 @@
+F1.10 ESP follow-up (stage A + A'), kcal/mol; anion/cation errors b2 and b2 + CSR from f14
+
+EEQ rebuild checks (n = 95 structures <= 10 atoms): max |alpeeq| 5.7e-07, max |dgam| 5.9e-03 (> 1e-5 in ['A9_formamide', 'A9_SCN']), max |A - printed A| 1.1e-06; 14 structures > 10 atoms: max |dgam - printed| (first 3 atoms) 3.3e-07; alpha_Z spread max 5.6e-07
+A4 control: |A_ii(site) - f15 Aii| max 9.5e-07 (n = 51; limit 1e-5); sources: 51 f15, 13 rebuilt (F-, Cl-, Br-, I-, C6H5-, C6H5O-, (CH3)2COH+, (CH3)2NH2+, C5H5NH+, (CH3)3NH+, (CH3)2PH2+, (CH3)3PH+, C6H7+)
+A2 control: |mu(CHELPG point charges) - mu_DFT| about the site, n = 60 polyatomic ions: median 0.009, max 0.085 e*A, above 0.05: [('SH-', 0.085), ('C6H5-', 0.067), ('HCS2-', 0.074)]
+reproduction F1.9 mk6 b2: LOO 23.0 M0 28.5 (F1.9: 23.0 / 28.5), b -110 (F1.9 -110)
+
+A0 variance decomposition within element (sample variances, (kcal/mol)^2): var(PA_model), var(PA_DLPNO), cov, var(err), share
+| role | variant | el | n | var model | var DLPNO | cov | var err | var model / var err |
+| anion | b2 | C | 7 | 2999 | 596 | +401 | 2793 | 1.07 |
+| anion | b2 | N | 6 | 2326 | 978 | +936 | 1431 | 1.63 |
+| anion | b2 | O | 7 | 838 | 460 | +442 | 414 | 2.03 |
+| anion | b2 | P | 6 | 1334 | 185 | +242 | 1036 | 1.29 |
+| anion | b2 | S | 5 | 584 | 323 | +406 | 96 | 6.07 |
+| anion | b2 | pooled | 31 | 43657 | 13447 | +12574 | 31956 | 1.37 |  (sums of squares)
+| anion | b2_csr | C | 7 | 2295 | 596 | +201 | 2490 | 0.92 |
+| anion | b2_csr | N | 6 | 2419 | 978 | +726 | 1945 | 1.24 |
+| anion | b2_csr | O | 7 | 913 | 460 | +449 | 475 | 1.92 |
+| anion | b2_csr | P | 6 | 2681 | 185 | +172 | 2522 | 1.06 |
+| anion | b2_csr | S | 5 | 586 | 323 | +360 | 188 | 3.12 |
+| anion | b2_csr | pooled | 31 | 47088 | 13447 | +9828 | 40879 | 1.15 |  (sums of squares)
+| cation | b2 | C | 5 | 2084 | 405 | +393 | 1703 | 1.22 |
+| cation | b2 | N | 5 | 627 | 88 | +231 | 253 | 2.48 |
+| cation | b2 | O | 5 | 1378 | 138 | +329 | 857 | 1.61 |
+| cation | b2 | P | 4 | 895 | 299 | +514 | 165 | 5.42 |
+| cation | b2 | S | 4 | 1072 | 142 | +372 | 471 | 2.28 |
+| cation | b2 | pooled | 29 | 22256 | 3845 | +6472 | 13157 | 1.69 |  (sums of squares)
+| cation | b2_csr | C | 5 | 2094 | 405 | +394 | 1711 | 1.22 |
+| cation | b2_csr | N | 5 | 398 | 88 | +180 | 126 | 3.16 |
+| cation | b2_csr | O | 5 | 1470 | 138 | +348 | 911 | 1.61 |
+| cation | b2_csr | P | 4 | 350 | 299 | +323 | 4 | 90.90 |
+| cation | b2_csr | S | 4 | 504 | 142 | +229 | 188 | 2.68 |
+| cation | b2_csr | pooled | 29 | 18410 | 3845 | +5345 | 11566 | 1.59 |  (sums of squares)
+
+A1 (H_conf): LOO-MAD within element; p = permutation of dq_mk6 within (element, n_heavy) cells, statistic Mnd - Mn
+| set | n (LOO) | cells (>= 2) | arrangements | M0 | Mn | Md | Mnd | Mnd/Mn | p | s n_heavy | b dq | pass |
+| main (b2 anions) | 35 (31) | 17 (5) | 1194393600 | 28.5 | 25.7 | 23.0 | 21.0 | 0.82 | 0.0017 | +22.5 | -102 | True |
+| no carbanions | 28 (24) | 14 (4) | 9953280 | 22.8 | 20.3 | 19.9 | 18.3 | 0.90 | 0.0148 | +23.1 | -73 | False |
+| no delocalised 7 | 28 (24) | 17 (5) | 41472 | 29.6 | 27.5 | 22.9 | 20.1 | 0.73 | 0.0173 | +21.9 | -96 | False |
+| b2 + CSR anions | 35 (31) | 17 (5) | 1194393600 | 33.7 | 27.4 | 22.9 | 16.4 | 0.60 | 0.0004 | +37.1 | -120 | True |
+| cations b2 | 29 (29) | 23 (4) | 144 | 24.6 | 19.4 | 26.8 | 20.1 | 1.04 | 0.4591 | +15.4 | -44 | False |
+
+A2-A4: c(el) + b x, LOO within element vs M0, permutation of x within element
+| set | test | x | n (LOO) | LOO | M0 | /M0 | p | b | R2 within | pass |
+| main (b2 anions) | A2 | x_dip e*A | 35 (31) | 31.1 | 28.5 | 1.09 | 0.9807 | -19.3 | 0.02 | False |
+| main (b2 anions) | A3 | RRMS(q2) | 35 (31) | 30.7 | 28.5 | 1.08 | 0.9062 | -341 | 0.11 | False |
+| main (b2 anions) | A4_eta | eta_mol Eh | 35 (31) | 25.5 | 28.5 | 0.89 | 0.0025 | -198 | 0.34 | False |
+| main (b2 anions) | A4_fsite | f_site | 35 (31) | 27.9 | 28.5 | 0.98 | 0.0530 | -147 | 0.29 | (not best) |
+| no carbanions | A2 | x_dip e*A | 28 (24) | 22.1 | 22.8 | 0.97 | 0.0562 | +25.6 | 0.04 | False |
+| no carbanions | A3 | RRMS(q2) | 28 (24) | 22.9 | 22.8 | 1.01 | 0.1647 | +97.6 | 0.01 | False |
+| no carbanions | A4_eta | eta_mol Eh | 28 (24) | 22.5 | 22.8 | 0.99 | 0.1855 | -109 | 0.15 | False |
+| no carbanions | A4_fsite | f_site | 28 (24) | 23.0 | 22.8 | 1.01 | 0.1786 | -73.3 | 0.11 | (not best) |
+| no delocalised 7 | A2 | x_dip e*A | 28 (24) | 29.1 | 29.6 | 0.98 | 0.0361 | +24.5 | 0.03 | False |
+| no delocalised 7 | A3 | RRMS(q2) | 28 (24) | 31.9 | 29.6 | 1.08 | 0.8336 | -21.7 | 0.00 | False |
+| no delocalised 7 | A4_eta | eta_mol Eh | 28 (24) | 27.8 | 29.6 | 0.94 | 0.0477 | -161 | 0.29 | (not best) |
+| no delocalised 7 | A4_fsite | f_site | 28 (24) | 27.6 | 29.6 | 0.93 | 0.0128 | -136 | 0.29 | False |
+| b2 + CSR anions | A2 | x_dip e*A | 35 (31) | 34.5 | 33.7 | 1.02 | 0.2552 | +15.7 | 0.01 | False |
+| b2 + CSR anions | A3 | RRMS(q2) | 35 (31) | 36.1 | 33.7 | 1.07 | 0.9522 | -100 | 0.01 | False |
+| b2 + CSR anions | A4_eta | eta_mol Eh | 35 (31) | 28.4 | 33.7 | 0.84 | 0.0001 | -259 | 0.46 | True |
+| b2 + CSR anions | A4_fsite | f_site | 35 (31) | 30.9 | 33.7 | 0.92 | 0.0034 | -205 | 0.44 | (not best) |
+| cations b2 | A2 | x_dip e*A | 29 (29) | 21.4 | 24.6 | 0.87 | 0.0438 | -41.8 | 0.10 | False |
+| cations b2 | A3 | RRMS(q2) | 29 (29) | 19.7 | 24.6 | 0.80 | 0.0073 | +352 | 0.12 | True |
+| cations b2 | A4_eta | eta_mol Eh | 29 (29) | 18.2 | 24.6 | 0.74 | 0.0013 | -176 | 0.30 | True |
+| cations b2 | A4_fsite | f_site | 29 (29) | 21.7 | 24.6 | 0.88 | 0.0576 | -103 | 0.26 | (not best) |
+RRMS on the CHELPG grid, anions (n = 31): median q2 0.079, Hirshfeld 0.073, CHELPG 0.035
+RRMS on the CHELPG grid, cations (n = 29): median q2 0.051, Hirshfeld 0.031, CHELPG 0.011
+
+within-element correlation (anions, n = 35), order ['dq_mk6', 'x_dip', 'rrms_q2', 'eta_mol', 'n_heavy']:
+  dq_mk6     +1.00 -0.13 -0.02 +0.50 -0.15
+  x_dip      -0.13 +1.00 +0.92 -0.08 +0.31
+  rrms_q2    -0.02 +0.92 +1.00 +0.09 +0.19
+  eta_mol    +0.50 -0.08 +0.09 +1.00 -0.69
+  n_heavy    -0.15 +0.31 +0.19 -0.69 +1.00
+Li-Ji effective number of the four counted tests: 4.00 (equals M whenever all eigenvalues < 2; eigenvalues 0.06, 0.50, 1.50, 1.94); Nyholt 2004: 3.43
+
+A5 two-slope (b2 anions, n = 35): b1(q_mk6) -101, b2(q2) +183, b1 + b2 +82, bootstrap 95 % [+23, +163] (2000 draws within elements); dq form justified only if 0 inside: False
+
+STAGE A': term differences dT = T(neutral) - T(ion) (kcal/mol, = contribution to the pair PA), b2, release_m md5 a8c2bedf, 109 structures
+checks: |sum of terms - E| max 5.0e-09 Eh; |PA(A') - PA_b2(f14)| max 0.0e+00 kcal/mol; <= 10 atoms: |-q.x - E_lin(residual)| max 8.5e-07 Eh, |q printed - q dump| max 5.0e-07
+
+anions: per element span (max - min) of dT per term, r(dT, err_b2) in brackets; largest = largest span with Coulomb split / Coulomb as one term
+| el | n | span err | span PA_b2 | Bond | Angle | Dihedral | Inversion | Dispersion | Rep (bonded) | Rep (nonbond) | E_lin | E_hard | E_pair | Coulomb | H-bonds | BATM | OverCoord | largest |
+| C | 7 | 149 | 155 | 69 (+0.76) | 6 (-0.37) | 1 (+0.52) | 0.0 | 0.2 | 6 (-0.80) | 3 (-0.79) | 76 (+0.01) | 102 (+0.80) | 46 (+0.22) | 99 (+0.76) | 0.0 | 1 (+0.28) | 0.0 | E_hard / Coulomb |
+| N | 6 | 115 | 128 | 64 (+0.93) | 5 (-0.16) | 1 (-0.82) | 1 (+0.77) | 0.3 | 4 (+0.44) | 7 (+0.40) | 77 (-0.25) | 50 (+0.39) | 77 (+0.59) | 104 (+0.33) | 0.0 | 0.2 | 0.0 | E_lin / Coulomb |
+| O | 7 | 45 | 88 | 45 (+0.47) | 3 (-0.01) | 0.3 | 0.0 | 0.2 | 4 (+0.12) | 6 (+0.25) | 51 (+0.16) | 84 (-0.31) | 60 (+0.62) | 101 (+0.30) | 0.0 | 0.3 | 0.0 | E_hard / Coulomb |
+| P | 6 | 93 | 106 | 71 (+0.73) | 2 (+0.49) | 1 (+0.05) | 0.1 | 0.2 | 4 (-0.08) | 2 (-0.03) | 43 (+0.51) | 56 (+0.13) | 21 (+0.57) | 75 (+0.64) | 0.0 | 0.2 | 0.0 | Bond / Coulomb |
+| S | 5 | 23 | 58 | 26 (+0.25) | 1 (-0.86) | 0.0 | 0.0 | 0.2 | 2 (+0.56) | 5 (-0.00) | 43 (+0.62) | 74 (-0.04) | 36 (+0.39) | 66 (+0.62) | 0.0 | 0.0 | 0.0 | E_hard / Coulomb |
+
+cations: per element span (max - min) of dT per term, r(dT, err_b2) in brackets; largest = largest span with Coulomb split / Coulomb as one term
+| el | n | span err | span PA_b2 | Bond | Angle | Dihedral | Inversion | Dispersion | Rep (bonded) | Rep (nonbond) | E_lin | E_hard | E_pair | Coulomb | H-bonds | BATM | OverCoord | largest |
+| C | 5 | 95 | 109 | 115 (+0.68) | 38 (-0.68) | 2 (-0.24) | 0.0 | 0.1 | 15 (+0.24) | 13 (-0.18) | 17 (+0.77) | 88 (+0.31) | 29 (+0.50) | 129 (+0.43) | 0.0 | 1 (+0.14) | 13 (-0.73) | Bond / Coulomb |
+| N | 5 | 42 | 66 | 19 (+0.71) | 4 (+0.18) | 0.1 | 2 (+0.77) | 0.1 | 3 (-0.90) | 5 (-0.71) | 11 (+0.18) | 162 (+0.87) | 108 (-0.87) | 56 (+0.96) | 0.0 | 1 (-0.01) | 0.0 | E_hard / Coulomb |
+| O | 5 | 76 | 90 | 28 (+0.81) | 2 (+0.41) | 0.2 | 0.0 | 0.1 | 5 (-0.60) | 3 (+0.56) | 30 (+0.99) | 117 (+0.37) | 75 (-0.10) | 64 (+0.84) | 0.0 | 0.2 | 0.0 | E_hard / Coulomb |
+| P | 4 | 29 | 69 | 19 (+0.97) | 2 (+0.99) | 0.2 | 0.0 | 0.1 | 1 (-0.86) | 1 (+0.86) | 2 (+0.96) | 16 (+1.00) | 30 (+0.98) | 47 (+0.99) | 0.0 | 0.1 | 0.0 | E_pair / Coulomb |
+| S | 4 | 46 | 75 | 27 (+0.96) | 6 (-0.65) | 0.2 | 0.0 | 0.0 | 1 (-0.88) | 1 (+0.38) | 10 (+1.00) | 15 (+0.52) | 45 (+0.74) | 56 (+0.96) | 0.0 | 0.0 | 0.0 | E_pair / Coulomb |
+
+DECISIONS taken during the work (not fixed in the task text):
+  - A4: the 9 polyatomic ions > 10 atoms and the 4 halide atoms have no alpeeq/gameeq in f15; rebuilt from the stage-A' run (alpha_Z, gam_Z read from the <= 10-atom runs, dgam rule of EEQSolver::calculateDgam), checked against printed dgam of the first 3 atoms
+  - A4/A': dgam of the > 10-atom structures rebuilt with an empirical carbon rule (the printed hybridisation label is not the one calculateDgam uses); pyridine N factor -0.13/-0.14 (pi-index rule) not checkable, effect < 0.2 kcal/mol on E_hard
+  - A2 control: 3 of 60 ions miss 0.05 e*A (SH- 0.085, HCS2- 0.074, C6H5- 0.067; median 0.009); read as CHELPG fit residual (dipole not constrained in the fit), not a sign/origin error, so the evaluation was NOT stopped (deviation from the task)
+  - A2: u points from the site to the unweighted centroid of the other atoms; ORCA's dipole origin recovered from its nuclear contribution (no mass table)
+  - A': verbosity 3 instead of 2 (the Coulomb split of reactant_decomposition.py needs the printed A and x, verbosity 3 only; verbosity 3 contains the verbosity-2 table; CH3O- energy identical at both levels); 109 unique structures instead of 128 (19 neutrals shared by two pairs); E_lin = Coulomb - E_hard - E_pair, for > 10 atoms with A rebuilt

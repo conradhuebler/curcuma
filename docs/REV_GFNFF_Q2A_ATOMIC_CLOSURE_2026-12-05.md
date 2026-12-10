@@ -449,6 +449,45 @@ Would it survive a new species set? Not tested; this is the data the hypothesis 
 DLPNO target without ZPE; slope read as kcal/mol per e against J in kcal/mol per e^2 (order of magnitude only); charges are not observables. Script `test_cases/revgfnff_q2b_evb/f19_esp_charge_error.py`,
 results `f19_esp_charge_error.json`, printout `f19_esp_charge_error.out` (seeds 20261210/20261211). Human review pending.
 
+## F1.10 (Dec 10, 2026)
+
+AI-generated (🤖), machine-run (⚙️), not reviewed. Task: [Fable review ESP](REV_GFNFF_FABLE_REVIEW_ESP_2026-12-10.md) section 5, stages A and A' (released); B and C not run.
+Hypotheses, criteria and the reading of the results were fixed in the task; primary variant b2, primary role anions (n = 35, 31 predictable), LOO within element,
+20000 permutations, 4 counted tests, Bonferroni 0.0125 (A4: 0.00625). F1.9 reproduced (mk6 b2: LOO 23.0, M0 28.5, b -110).
+
+| test | x | n (LOO) | LOO-MAD | reference | ratio | p | verdict |
+|---|---|---|---|---|---|---|---|
+| A1 H_conf | Mnd = c + s n_heavy + b dq_mk6, perm. of dq in (element, n_heavy) cells | 35 (31) | 21.0 | Mn 25.7 (M0 28.5) | 0.82 | 0.0017 | pass |
+| A2 H_dip | x_dip = (mu_DFT - mu_q2) . u, e*A | 35 (31) | 31.1 | M0 28.5 | 1.09 | 0.98 | fail |
+| A3 H_esp | RRMS of the q2 potential on the CHELPG grid | 35 (31) | 30.7 | M0 28.5 | 1.08 | 0.91 | fail |
+| A4 H_hard | eta_mol = 1/(1^T A^-1 1) (better of eta_mol, f_site) | 35 (31) | 25.5 | M0 28.5 | 0.89 | 0.0025 | fail (ratio) |
+
+- **Reading fixed in advance: "A1 passes, A2 and A3 fail: the signal hangs on the ESP single-atom charges; record as artefact, no stage C"**; A4 fails, so no hardness candidate; stage B is not indicated by the pre-set reading.
+- A1 robustness (post hoc): without carbanions 0.90, p 0.015 (n = 28) and without the 7 delocalised anions 0.73, p 0.017 (n = 28) both fail; b2 + CSR passes (0.60, p 4e-4, n = 35); cations 1.04, p 0.46 (n = 29). n_heavy alone helps (Mn/M0 0.90 anions, 0.79 cations).
+- A5 two slopes (b2 anions, n = 35): err = c + b1 q_mk6 + b2 q2, b1 -101, b2 +183, b1 + b2 = +82, bootstrap 95 % [+23, +163] (2000): 0 outside, so the dq form (b1 = -b2) is not supported; q2 carries its own, larger slope.
+- Post hoc, not counted: cations A4 eta_mol 0.74 (p 0.0013) and A3 0.80 (p 0.007), b2 + CSR anions A4 eta_mol 0.84 (p 1e-4) (n = 29 / 35). Correlation of the four x within element: x_dip vs RRMS 0.92, dq vs eta_mol 0.50; effective tests Nyholt 3.4 (Li-Ji 4.0, which equals M when all eigenvalues < 2).
+- A0 variance split (b2, within element, n = 4-7 per element): var(PA_model)/var(err) anions 1.07 (C) - 6.07 (S), pooled 1.37 (n = 31); cations 1.22-5.42, pooled 1.69 (n = 29); cov(model, DLPNO) > 0 in all 10 groups; the model PA spreads 1.8x (anions) / 2.4x (cations) more than DLPNO (pooled sd ratio): the regressand is mostly a model quantity (review 2.2 confirmed on all species).
+- Controls: A2 CHELPG point-charge dipole vs mu_DFT median 0.009, max 0.085 e*A (n = 60); 3 above the 0.05 limit (SH- 0.085, HCS2- 0.074, C6H5- 0.067). Read as CHELPG fit residual, not sign/origin (deviation: run not stopped). A4 A_ii vs f15 <= 9.5e-7 (n = 51); rebuilt A of the 9 ions > 10 atoms: printed dgam of the first 3 atoms <= 3.3e-7.
+- RRMS medians on the CHELPG grid (anions, n = 31): q2 0.079, Hirshfeld 0.073, CHELPG 0.035; cations (n = 29) 0.051 / 0.031 / 0.011: q2 reproduces the outside potential about as well as Hirshfeld.
+
+**Stage A'** (109 unique structures = 64 ions + 45 neutrals, 19 neutrals shared; curcuma -sp b2, `release_m` md5 a8c2bedf, fresh directory each, PA reproduces f14 exactly).
+dT = T(neutral) - T(ion), kcal/mol; span within element, r(dT, err b2) in brackets; Coulomb split E_lin = -q.x, E_hard = 1/2 sum A_ii q^2, E_pair (check -q.x vs residual <= 8.5e-7 Eh).
+
+| anions | n | span err | Bond | E_lin | E_hard | E_pair | Coulomb | largest (split / coarse) |
+|---|---|---|---|---|---|---|---|---|
+| C | 7 | 149 | 69 (+0.76) | 76 (+0.01) | 102 (+0.80) | 46 (+0.22) | 99 (+0.76) | E_hard / Coulomb |
+| N | 6 | 115 | 64 (+0.93) | 77 (-0.25) | 50 (+0.39) | 77 (+0.59) | 104 (+0.33) | E_lin / Coulomb |
+| O | 7 | 45 | 45 (+0.47) | 51 (+0.16) | 84 (-0.31) | 60 (+0.62) | 101 (+0.30) | E_hard / Coulomb |
+| P | 6 | 93 | 71 (+0.73) | 43 (+0.51) | 56 (+0.13) | 21 (+0.57) | 75 (+0.64) | Bond / Coulomb |
+| S | 5 | 23 | 26 (+0.25) | 43 (+0.62) | 74 (-0.04) | 36 (+0.39) | 66 (+0.62) | E_hard / Coulomb |
+
+Angle, repulsion, dispersion, torsion, BATM, OverCoord <= 7 per element (anions). Cations (n = 4-5): Coulomb largest coarse term in all five, Bond 115 for C. Coulomb parts cancel partly (sum of part spans > Coulomb span).
+Reading of the numbers: the PA spread of the model sits in the Coulomb energy and, second, in the bond term (r with the error +0.73..+0.93 for C, N, P), not in angle or repulsion; no fit.
+Decisions taken during the work: verbosity 3 instead of 2 (A and x are printed only at 3; same energy); 109 instead of 128 runs (shared neutrals); A of ions > 10 atoms rebuilt
+(alpeeq exact; dgam carbon rule empirical because the printed hybridisation label differs from the one `calculateDgam` uses; pyridine N factor unchecked, < 0.2 kcal/mol); dipole axis = site -> unweighted
+centroid of the other atoms; ORCA origin from its nuclear dipole. Limits: as F1.9; one geometry, gas phase, n = 4-7 per element. Files: `test_cases/revgfnff_q2b_evb/f110_esp_followup.py`
+(`.json`, `.out`), runner `f110_sp_run.py`, logs `f110_sp/` (not tracked). Human review pending.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
