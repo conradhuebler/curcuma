@@ -199,6 +199,11 @@ set_tests_properties(cli_gfnff_29_rev_anion_hyb_v1 PROPERTIES TIMEOUT 600 LABELS
 # Claude Generated (Dec 16, 2026, RWP8 Q10): react_corner_consistent: off bitwise, no well copy and current HB lists in the returned corner, FD gates
 add_cli_test(gfnff 30_react_corner_consistent)
 set_tests_properties(cli_gfnff_30_react_corner_consistent PROPERTIES TIMEOUT 900 LABELS "gfnff;rev")
+add_cli_test(gfnff 31_react_contact_window_pair)
+set_tests_properties(cli_gfnff_31_react_contact_window_pair PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
+# Claude Generated (Dec 19, 2026, RWP8 Q12b): react_contact_window_pair_skip: '' = absent, skip F-H = off on F/O/H, Cl path unchanged, errors
+add_cli_test(gfnff 32_react_contact_window_pair_skip)
+set_tests_properties(cli_gfnff_32_react_contact_window_pair_skip PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

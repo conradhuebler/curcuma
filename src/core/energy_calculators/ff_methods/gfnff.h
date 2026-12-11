@@ -48,6 +48,9 @@
 #include <vector>
 #include <memory>
 #include <set>
+#include <sstream>  // Q12b: react_contact_window_pair_skip parser
+#include <cctype>
+#include <stdexcept>
 
 using json = nlohmann::json;
 
@@ -421,6 +424,7 @@ PARAM(react_undo_energy_consistent, Bool, false, "react, opt-in (Dec 9, 2026, AI
 PARAM(react_corner_consistent, Bool, false, "react, opt-in (Dec 16, 2026, AI-generated, machine-tested only; false = bitwise the state before; docs/REV_GFNFF_Q10_UNDO_IN_PLACE_2026-12-16.md): the stored corners of the react blend stay the state of their own topology, so an undone formation returns the energy of the corner it returns to. (1) A corner generated while a formation with its own well blend (rev_form_switch order) is in flight gets no copy of that well (appendFadingWells): the well belongs only to the corners that carry the pair as a bond; before, corners built at a later begin carried it as a fading copy that the undo dropped. (2) Whenever the slot re-detects its H-bond and halogen-bond lists during a transition, every stored corner re-detects its own lists on its own topology (kept from its generation) and rebuilds its bond-HB data; before, a stored corner kept the lists of its generation for the whole flight. Mechanism only, no parameter. Measured (n = 6): undo jump <= 5e-6 kcal/mol, but on a chloride in water the Cl-H contacts of the hydration shell then stay in flight and the transition limit snaps one every step (undo count x6, Cl-O chemistry); not for production. CPU only; on the GPU a counted CPU fallback.", "Reactive", {})
 PARAM(react_hbond_window_scale, Double, 1.0, "rev react, opt-in (Dec 17, 2026, Claude Generated; AI-generated, machine-tested only; 1.0 = bitwise the state before; docs/REV_GFNFF_Q11_ANION_H_WINDOW_2026-12-17.md): factor (0 < f <= 1) on the scan threshold (rcov_X + rcov_H) fat_X fat_H of a non-bonded pair of H with a halogen (F, Cl, Br, I) only, for its formation test on the order switch and for the coordinate of its transition (window and revert). With the defaults a halide-H contact enters at 1.611x the covalent sum (Cl-H 2.17 A) and is released only beyond 1.739x (2.34 A), so the H-bond of a hydration shell (Cl...H-O 2.1-2.3 A) sits inside the formation window. 0.78 (from the shortest halide H-bond of the AHB21 and r2SCAN-3c minima, 1.395x, times 0.9) moves entry and release of Cl-H to 1.69 / 1.83 A. Fading wells, 1,3 pairs and breaks are unchanged. CPU react only; GPU untested.", "Reactive", {})
 PARAM(react_contact_window_pair, Bool, false, "rev react, opt-in (Dec 18, 2026, Claude Generated; AI-generated, machine-tested only; false = bitwise the state before; docs/REV_GFNFF_Q12_PAIR_CONTACT_WINDOW_2026-12-18.md): one factor per ELEMENT PAIR on the scan threshold (rcov_X + rcov_Y) fat_X fat_Y of a non-bonded pair, for its formation test on the order switch and for the coordinate of its transition (window and revert; entry 1.611x, end 1.189x, revert 1.739x of the scaled threshold). Fixed from reference geometries, not from MD: H-F 0.825, H-Cl 0.833, H-Br 0.900, H-I 0.915 (window end at 1.05 r(HX), entry at least 5 % inside the shortest X...H-D H-bond minimum of AHB21 and the r2SCAN-3c ion complexes), Cl-O, Br-O, I-O 0.895 (window end at 1.05 r(HOCl) = 1.78 A, Br/I on the same r/thr). Entries: Cl-H 2.17 -> 1.81 A, F-H 1.59 -> 1.31 A, Cl-O 2.70 -> 2.41 A. Other pairs, fading wells, 1,3 pairs and breaks unchanged. Error together with react_hbond_window_scale != 1. CPU react only; GPU = counted CPU fallback.", "Reactive", {})
+PARAM(react_contact_window_pair_skip, String, "", "rev react, opt-in companion of react_contact_window_pair (Dec 19, 2026, Claude Generated; AI-generated, machine-tested only; '' = bitwise the Q12 table; docs/REV_GFNFF_Q12_PAIR_CONTACT_WINDOW_2026-12-18.md section Q12b): comma-separated element pairs of the react_contact_window_pair table that keep factor 1.0 (the plain react window), e.g. 'F-H' (order of the two symbols free). Allowed: F-H, Cl-H, Br-H, I-H, Cl-O, Br-O, I-O; any other entry is an error. Acts only together with react_contact_window_pair true. Reason for F-H: the shared-proton F...H minimum of FH2O- (1.32 A) lies at the scaled entry (1.31 A), so no factor separates the H-bond from the transfer.", "Reactive", {})
 PARAM(react_check_disp_bohr, Double, 0.25, "react: also scan when an atom moved more than this (Bohr) since the last scan; 0 disables this trigger.", "Reactive", {})
 PARAM(react_refractory_scans, Int, 10, "react: a pair whose bond just broke may not re-form for this many scans, which stops form/break cycles. 0 disables.", "Reactive", {})
 PARAM(react_valence_cap, Bool, true, "react: refuse a new bond while an atom uses its valence plus one exchange slot, counting bond orders. false allows unconstrained formation.", "Reactive", {})
@@ -1238,6 +1242,43 @@ public:
         if (lo == 8 && (hi == 17 || hi == 35 || hi == 53))
             return 0.895; // X-O: s = 1 at 1.05 r(HOCl) 1.694 A (W4-11/hocl); Br-O, I-O at the same r/thr (no reference in the data)
         return 1.0;
+    }
+    /// Claude Generated (Dec 19, 2026, RWP8 Q12b): react_contact_window_pair_skip (read from the JSON, no member; fallback
+    /// literal = PARAM default ""). Parsed into element pairs (lo Z, hi Z) of the reactContactPairFactor table that keep
+    /// factor 1.0. Throws std::runtime_error on an unknown symbol or a pair outside the table.
+    std::vector<std::pair<int, int>> reactContactWindowPairSkip() const
+    {
+        return parseReactContactPairSkip(m_parameters.value("react_contact_window_pair_skip", std::string("")));
+    }
+    static std::vector<std::pair<int, int>> parseReactContactPairSkip(const std::string& spec)
+    {
+        std::vector<std::pair<int, int>> out;
+        auto z_of = [](std::string s) -> int {
+            s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c); }), s.end());
+            for (auto& c : s)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (s == "h") return 1;
+            if (s == "o") return 8;
+            if (s == "f") return 9;
+            if (s == "cl") return 17;
+            if (s == "br") return 35;
+            if (s == "i") return 53;
+            return -1;
+        };
+        std::string item;
+        std::stringstream ss(spec);
+        while (std::getline(ss, item, ',')) {
+            if (item.find_first_not_of(" \t") == std::string::npos)
+                continue;
+            const auto dash = item.find('-');
+            const int za = dash == std::string::npos ? -1 : z_of(item.substr(0, dash));
+            const int zb = dash == std::string::npos ? -1 : z_of(item.substr(dash + 1));
+            if (za < 0 || zb < 0 || reactContactPairFactor(za, zb) == 1.0)
+                throw std::runtime_error("GFN-FF: react_contact_window_pair_skip: unknown pair '" + item
+                    + "' (allowed: F-H, Cl-H, Br-H, I-H, Cl-O, Br-O, I-O)");
+            out.emplace_back(std::min(za, zb), std::max(za, zb));
+        }
+        return out;
     }
 
     /**

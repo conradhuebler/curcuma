@@ -825,6 +825,9 @@ GFNFF::GFNFF(const json& parameters)
     loadUserChargeGroups();
     if (!m_user_groups.empty() || m_auto_charge_groups || m_ionpair_groups || m_metal_ion_groups)
         m_cache_topology = false;
+    // Q12b (Claude Generated, Dec 19, 2026): an unknown react_contact_window_pair_skip entry is an error at set-up, in
+    // every topology mode (the scan parses the list again, react only).
+    (void)reactContactWindowPairSkip();
     // rev_vb_diabat (Claude Generated, Dec 5, 2026, RWP-Q Q2b stage 1; fallbacks == PARAM defaults in gfnff.h): a
     // valence-bond diabat fixes the bond membership of C-Nu / C-X and the charge placement (setupVBDiabat,
     // applyVBDiabatGroups). Off ('') = nothing below changes.
@@ -3594,9 +3597,18 @@ bool GFNFF::detectReactiveBondChanges()
     const bool pair_win = m_rev_settings.enabled && reactContactWindowPair();
     if (pair_win && hb_win_scale != 1.0)
         throw std::runtime_error("GFN-FF: react_contact_window_pair and react_hbond_window_scale != 1 cannot be combined");
+    // Q12b (Claude Generated, Dec 19, 2026): react_contact_window_pair_skip keeps the listed table pairs at factor 1.0
+    // (empty list = the Q12 statements). Parsed once per scan call; validated in the constructor too.
+    const std::vector<std::pair<int, int>> pair_skip = pair_win ? reactContactWindowPairSkip() : std::vector<std::pair<int, int>>{};
     auto win_factor = [&](int i, int j) -> double {
-        if (pair_win)
+        if (pair_win) {
+            if (!pair_skip.empty()) {
+                const std::pair<int, int> p{ std::min(m_atoms[i], m_atoms[j]), std::max(m_atoms[i], m_atoms[j]) };
+                if (std::find(pair_skip.begin(), pair_skip.end(), p) != pair_skip.end())
+                    return 1.0;
+            }
             return reactContactPairFactor(m_atoms[i], m_atoms[j]);
+        }
         return (hb_win_scale != 1.0 && halide_h(i, j)) ? hb_win_scale : 1.0;
     };
     auto valence_allows = [&](int i, int j) -> bool {

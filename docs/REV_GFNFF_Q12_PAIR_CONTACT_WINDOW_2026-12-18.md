@@ -36,3 +36,21 @@ A3: 337 of the 637 off begins of cl_w30 are Cl-H H-bond entries (cl: 637 -> 213 
 - A1 [W+cc]: the cl_w30 drift (-4.4 to -6.6) is the Q9 follow-row loss, not the window (inferred: with ue the same arm gives -0.93 to -1.28); the variant limit is not the driver (0 stops, NVT and NVE).
 - PT/A7: for F-H no factor separates H-bond and transfer (minimum 1.32 A vs covalent floor entry 1.31 A); for Cl, Br, I the gap exists. A rule with f(F-H) = 1 would be a post-hoc change and was not run.
 - (A) hybridisation blend: not yet; first an operator decision on F-H (exempt or keep) and on A3 (counts include the removed H-bond entries).
+## Q12b F-H skip (Dec 19, 2026)
+Operator decision: F-H out of the pair window. Opt-in `-gfnff.react_contact_window_pair_skip` (String, default '' = the Q12 table bitwise; PARAM `gfnff.h:427`, parser `parseReactContactPairSkip` `gfnff.h:1253`, scan `gfnff_method.cpp:3600-3611`, set-up check `:828`): listed table pairs keep factor 1.0; a pair outside the table (F-H, Cl-H, Br-H, I-H, Cl-O, Br-O, I-O) is an error, also for a static `-sp`; no new member, ABI 45. ctest `cli_gfnff_32`. Scripts `test_cases/revgfnff_q12/q12b_*.py`, `q12b_run_each.sh`. No ORCA. Arms: WS = pair + skip F-H, WScc, WSccue.
+- Off bitwise vs the Q12 binary (`q12b_bitwise.py`): 975 SP (also with pair + skip), 15 SP x 2 (off; pair true), react MD 20/250 fs (off and pair true; MD hashes = Q12's); W NVE logs 6 of 6 equal. **cl_w30 and h3o_w30 hold no F**: WS/WScc/WSccue NVE and NVT logs equal the Q12 W/Wcc/Wccue logs (36 of 36, `q11_logcmp.py`), so B2-B4 repeat the Q12 numbers; on F/O/H systems WS equals off (ctest, path md5).
+
+| | criterion (fixed before) | off | WS | WScc | WSccue | met |
+|---|---|---|---|---|---|---|
+| B1 | carried PT, largest step per system not > off: fh2o fwd / bwd | 24.16 / 28.11 | 24.16 / 28.11 | 24.16 / 28.11 | 24.16 / 28.11 | yes |
+| B1 | ohh2o fwd / bwd; clh2o fwd / bwd | 16.01 / 11.04; 11.63 / 13.05 | equal; **12.62** / 13.05 | equal; **11.79** / 13.05 | equal; **11.79** / 13.05 | **no** (clh2o fwd) |
+| B2 | NVE median drift >= -2.11 (n = 6) | -6.33 | -5.80 | -3.51 | -1.13 | yes (WSccue) |
+| B3 | NVT 2000 K 2 ps (n = 6): collapse / limit stop; Cl-O formations (3 cl runs); sum dE_jump (abs sum) | 0 / 0; 14/37/9; +55.0 (947.4) | 0 / 0; 22/0/0; -75.7 (245.8) | 0 / 0; 6/0/0; +32.2 (215.1) | 0 / 0; 0/1/0; +27.6 (135.7) | WSccue yes, WS no (sum) |
+| B4 | A3' (post hoc): master begins minus Cl-H begins > 2.0 A, sum n = 6, +-30 % | 998 | 904 (0.91) | 968 (0.97) | 952 (0.95) | yes |
+| B5 | 562 GMTKN55/Q5 bitwise (scorecard f) | - | - | - | 562 equal | yes |
+| B6 | scorecard vs frozen f113 (`revgfnff_scorecard/q12b_skip_fh_ccue.md`) | - | - | - | PT fwd R (clh2o +0.16), NVE G (+5.20), others = | **no** |
+
+- F- + 25 H2O (`q12b_fh2o.py`: cl_w30, Cl -> F, the 25 waters nearest by O kept, **choice made here**; NVT 800 K 1 ps eq, then 1 ps NVE, n = 3): F-H begins at r > 1.4 A off 0/0/12, WSccue 0/0/16 (all at 1.57-1.59 A = plain entry, all undone; one kept F-H formation in s42 and s43 each, both arms); drift off -10.42/-3.39/-6.39, WSccue -1.02/+1.42/-0.71 kcal/mol/ps. With F-H skipped the shell entries return (they are the plain-window entries of Q11); the drift gain is cc+ue, not the window (WS = off here).
+- B1 cause (inferred from the event logs, not isolated): on clh2o fwd off logs a kept master Cl-H formation before the O-H break; under the pair window only variants begin Cl-H (r/thr 1.316 of the plain threshold) and the master logs the O-H break alone, so the step at frame 14 lands without the Cl-H bond: the fh2o mechanism of Q12, now for Cl-H. Present since Q12 (W 12.62, Wcc 11.79), hidden there behind the fh2o step. The F-H skip fixes fh2o (27.42 -> 24.16) and nothing else.
+- B7 `cli_simplemd_18` (report only): this shell's `nproc` 1 comes from `OMP_NUM_THREADS=1` (affinity 32 CPUs, no cgroup CPU limit); with OMP_NUM_THREADS 1, unset and 6 the same binary gives the same numbers (gfnff slope 5.636e-6 > 2e-6, rev 6.85e-4, 286 rebuilds; the test pins `-threads 1`): not a core-count effect.
+- **Not a preset candidate**: B1 and B6 fail on clh2o fwd. Flags of the measured combination: `-gfnff.react_contact_window_pair true -gfnff.react_contact_window_pair_skip F-H -gfnff.react_corner_consistent true -gfnff.react_undo_energy_consistent true`.
