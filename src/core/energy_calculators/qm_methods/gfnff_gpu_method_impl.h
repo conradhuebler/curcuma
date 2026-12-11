@@ -985,6 +985,12 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         m_cpu_fallback_requested = true;
         m_cpu_fallback_reason = "GFN-FF: react_corner_consistent is not implemented on the GPU path, calculation on the CPU";
     }
+    // Claude Generated (Dec 18, 2026, RWP8 Q12): react_contact_window_pair (per-element-pair react window) is measured on the
+    // CPU only. Counted CPU fallback, never an untested device result.
+    if (m_gfnff->reactContactWindowPair()) {
+        m_cpu_fallback_requested = true;
+        m_cpu_fallback_reason = "GFN-FF: react_contact_window_pair is not implemented on the GPU path, calculation on the CPU";
+    }
     // Claude Generated (Dec 5, 2026, RWP-Q Q2b stage 1): rev_vb_diabat (forced C-Nu / C-X bond membership with a fixed charge
     // placement) is tested on the CPU only; counted CPU fallback, never an untested device result.
     if (m_gfnff->vbDiabatActive()) {

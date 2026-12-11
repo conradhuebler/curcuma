@@ -3587,6 +3587,18 @@ bool GFNFF::detectReactiveBondChanges()
         auto hal = [](int z) { return z == 9 || z == 17 || z == 35 || z == 53; };
         return (m_atoms[i] == 1 && hal(m_atoms[j])) || (m_atoms[j] == 1 && hal(m_atoms[i]));
     };
+    // Q12 (Claude Generated, Dec 18, 2026; docs/REV_GFNFF_Q12_PAIR_CONTACT_WINDOW_2026-12-18.md): react_contact_window_pair
+    // replaces the one H-halogen factor by one factor per element pair (reactContactPairFactor: H-F/Cl/Br/I, Cl/Br/I-O), same
+    // two places (formation test of an ordinary pair, RevTransition::c_scale). Switch off: win_factor() returns the Q11
+    // factor or 1.0, the former statements.
+    const bool pair_win = m_rev_settings.enabled && reactContactWindowPair();
+    if (pair_win && hb_win_scale != 1.0)
+        throw std::runtime_error("GFN-FF: react_contact_window_pair and react_hbond_window_scale != 1 cannot be combined");
+    auto win_factor = [&](int i, int j) -> double {
+        if (pair_win)
+            return reactContactPairFactor(m_atoms[i], m_atoms[j]);
+        return (hb_win_scale != 1.0 && halide_h(i, j)) ? hb_win_scale : 1.0;
+    };
     auto valence_allows = [&](int i, int j) -> bool {
         // rev-only: free_val is filled only with m_rev_settings.enabled; plain gfnff react stays ungated
         if (!m_rev_bo13_valence)
@@ -3628,9 +3640,10 @@ bool GFNFF::detectReactiveBondChanges()
                 // longer selects which switch a formation runs on. The classification itself is still
                 // computed, for the scan trace only. DEFAULT OFF: the delivered behaviour is unchanged.
                 const bool one_three = one_three_raw && !m_rev_bo13_ordinary_join;
-                // Q11: order of the formation test of an ordinary (not fading, not 1,3) H-halogen pair on the scaled threshold
-                const double o_form = (hb_win_scale != 1.0 && !one_three && !fading && halide_h(i, j))
-                    ? RevGFNFF::bondOrder(r, m_rev_settings.bo2_center * thr * hb_win_scale, m_rev_settings.bo2_width) : o_ij;
+                // Q11/Q12: order of the formation test of an ordinary (not fading, not 1,3) pair on the scaled threshold
+                const double f_win = (rev && !one_three && !fading) ? win_factor(i, j) : 1.0;
+                const double o_form = (f_win != 1.0)
+                    ? RevGFNFF::bondOrder(r, m_rev_settings.bo2_center * thr * f_win, m_rev_settings.bo2_width) : o_ij;
                 // rev-gfnff stage 1b: the pair whose transition is in flight is neither a break nor a
                 // formation candidate - its window is followed by the blend, not by the scan
                 const bool in_transition = rev_blend && in_tr.count({ i, j }) > 0;
@@ -3873,9 +3886,12 @@ bool GFNFF::detectReactiveBondChanges()
             // the old corners, and dropping it on a revert would dump the whole well (measured: one
             // +190 kJ/mol event per 3 ps run of test 17 while this exemption was missing).
             tr.well_blend = m_rev_form_order && !is_fading;
-            // Q11: an H-halogen formation on the order switch runs on the scaled threshold (window and revert)
-            if (hb_win_scale != 1.0 && tr.tight && !is13 && !is_fading && halide_h(pair.first, pair.second))
-                tr.c_scale = hb_win_scale;
+            // Q11/Q12: a formation of a scaled pair on the order switch runs on the scaled threshold (window and revert)
+            if (tr.tight && !is13 && !is_fading) {
+                const double f_win = win_factor(pair.first, pair.second);
+                if (f_win != 1.0)
+                    tr.c_scale = f_win;
+            }
             {
                 // same for a formation: the window starts at the coordinate seen now (a fading
                 // well re-forms once c > tr_begin, and c may already be 0.1-0.2 by then)

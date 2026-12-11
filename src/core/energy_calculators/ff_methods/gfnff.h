@@ -420,6 +420,7 @@ PARAM(react_skip_zero_weight_corners, Bool, false, "PARAM default false; since D
 PARAM(react_undo_energy_consistent, Bool, false, "react, opt-in (Dec 9, 2026, AI-generated, machine-tested only; false = bitwise the state before; docs/REV_GFNFF_Q9_UNDO_ENERGY_2026-12-09.md): after a regeneration of the react slot inside the scan (undo of a transition, begin, swap, fading-well regeneration) the Phase-2 charges of the set-up are not taken as this call's charges; the call solves its own Phase-2 EEQ, so its energy and gradient belong to the charge model of every other step. Without it the call that undoes a formation runs with the set-up charges, marked current for the geometry by the regeneration, and the next call replaces them: about -0.3 kcal/mol per undo in react NVE. Mechanism only, no parameter. CPU only; on the GPU a counted CPU fallback.", "Reactive", {})
 PARAM(react_corner_consistent, Bool, false, "react, opt-in (Dec 16, 2026, AI-generated, machine-tested only; false = bitwise the state before; docs/REV_GFNFF_Q10_UNDO_IN_PLACE_2026-12-16.md): the stored corners of the react blend stay the state of their own topology, so an undone formation returns the energy of the corner it returns to. (1) A corner generated while a formation with its own well blend (rev_form_switch order) is in flight gets no copy of that well (appendFadingWells): the well belongs only to the corners that carry the pair as a bond; before, corners built at a later begin carried it as a fading copy that the undo dropped. (2) Whenever the slot re-detects its H-bond and halogen-bond lists during a transition, every stored corner re-detects its own lists on its own topology (kept from its generation) and rebuilds its bond-HB data; before, a stored corner kept the lists of its generation for the whole flight. Mechanism only, no parameter. Measured (n = 6): undo jump <= 5e-6 kcal/mol, but on a chloride in water the Cl-H contacts of the hydration shell then stay in flight and the transition limit snaps one every step (undo count x6, Cl-O chemistry); not for production. CPU only; on the GPU a counted CPU fallback.", "Reactive", {})
 PARAM(react_hbond_window_scale, Double, 1.0, "rev react, opt-in (Dec 17, 2026, Claude Generated; AI-generated, machine-tested only; 1.0 = bitwise the state before; docs/REV_GFNFF_Q11_ANION_H_WINDOW_2026-12-17.md): factor (0 < f <= 1) on the scan threshold (rcov_X + rcov_H) fat_X fat_H of a non-bonded pair of H with a halogen (F, Cl, Br, I) only, for its formation test on the order switch and for the coordinate of its transition (window and revert). With the defaults a halide-H contact enters at 1.611x the covalent sum (Cl-H 2.17 A) and is released only beyond 1.739x (2.34 A), so the H-bond of a hydration shell (Cl...H-O 2.1-2.3 A) sits inside the formation window. 0.78 (from the shortest halide H-bond of the AHB21 and r2SCAN-3c minima, 1.395x, times 0.9) moves entry and release of Cl-H to 1.69 / 1.83 A. Fading wells, 1,3 pairs and breaks are unchanged. CPU react only; GPU untested.", "Reactive", {})
+PARAM(react_contact_window_pair, Bool, false, "rev react, opt-in (Dec 18, 2026, Claude Generated; AI-generated, machine-tested only; false = bitwise the state before; docs/REV_GFNFF_Q12_PAIR_CONTACT_WINDOW_2026-12-18.md): one factor per ELEMENT PAIR on the scan threshold (rcov_X + rcov_Y) fat_X fat_Y of a non-bonded pair, for its formation test on the order switch and for the coordinate of its transition (window and revert; entry 1.611x, end 1.189x, revert 1.739x of the scaled threshold). Fixed from reference geometries, not from MD: H-F 0.825, H-Cl 0.833, H-Br 0.900, H-I 0.915 (window end at 1.05 r(HX), entry at least 5 % inside the shortest X...H-D H-bond minimum of AHB21 and the r2SCAN-3c ion complexes), Cl-O, Br-O, I-O 0.895 (window end at 1.05 r(HOCl) = 1.78 A, Br/I on the same r/thr). Entries: Cl-H 2.17 -> 1.81 A, F-H 1.59 -> 1.31 A, Cl-O 2.70 -> 2.41 A. Other pairs, fading wells, 1,3 pairs and breaks unchanged. Error together with react_hbond_window_scale != 1. CPU react only; GPU = counted CPU fallback.", "Reactive", {})
 PARAM(react_check_disp_bohr, Double, 0.25, "react: also scan when an atom moved more than this (Bohr) since the last scan; 0 disables this trigger.", "Reactive", {})
 PARAM(react_refractory_scans, Int, 10, "react: a pair whose bond just broke may not re-form for this many scans, which stops form/break cycles. 0 disables.", "Reactive", {})
 PARAM(react_valence_cap, Bool, true, "react: refuse a new bond while an atom uses its valence plus one exchange slot, counting bond orders. false allows unconstrained formation.", "Reactive", {})
@@ -1211,6 +1212,32 @@ public:
     double reactHBondWindowScale() const
     {
         return m_parameters.value("react_hbond_window_scale", 1.0);
+    }
+    /// Claude Generated (Dec 18, 2026, RWP8 Q12): react_contact_window_pair requested (read from the JSON, no member; fallback
+    /// literal = PARAM default false; docs/REV_GFNFF_Q12_PAIR_CONTACT_WINDOW_2026-12-18.md)
+    bool reactContactWindowPair() const
+    {
+        return m_topology_mode == "react" && m_parameters.value("react_contact_window_pair", false);
+    }
+    /// Claude Generated (Dec 18, 2026, RWP8 Q12): factor of react_contact_window_pair on the react scan threshold of the
+    /// element pair (za, zb); 1.0 for every pair not in the table. Values from test_cases/revgfnff_q12/q12_ref_pairs.py
+    /// (reference geometries only): f = max(1.05 r_cov / (1.189 thr), 0.95 d_HB / (1.611 thr)) for H with F, Cl, Br, I;
+    /// f = 1.05 r(HOCl) / (1.189 thr_ClO) for Cl-O, the same r/thr for Br-O and I-O.
+    static double reactContactPairFactor(int za, int zb)
+    {
+        const int lo = std::min(za, zb), hi = std::max(za, zb);
+        if (lo == 1) {
+            switch (hi) {
+            case 9: return 0.825;  // H-F:  s = 1 at 1.05 r(HF) 0.92 A (the H-bond bound 0.823 from AHB21/2, 1.375 A, is lower)
+            case 17: return 0.833; // H-Cl: s = 1 at 1.05 r(HCl) 1.27 A (H-bond bound 0.830 from AHB21/6, 1.894 A)
+            case 35: return 0.900; // H-Br: entry 0.95 x 2.320 A (r2SCAN-3c A1_cplx_OH_Br_F); covalent bound 0.819
+            case 53: return 0.915; // H-I:  entry 0.95 x 2.606 A (r2SCAN-3c A1_cplx_I_OH_F); covalent bound 0.847
+            default: return 1.0;
+            }
+        }
+        if (lo == 8 && (hi == 17 || hi == 35 || hi == 53))
+            return 0.895; // X-O: s = 1 at 1.05 r(HOCl) 1.694 A (W4-11/hocl); Br-O, I-O at the same r/thr (no reference in the data)
+        return 1.0;
     }
 
     /**
