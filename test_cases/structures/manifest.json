@@ -279,6 +279,24 @@
    "notes": "Copied unchanged from test_cases/GMTKN55-testset/AHB21/2/struc.xyz (scripts/fetch_testset.py fetch gmtkn55)"
   },
   {
+   "id": "amide-water30",
+   "class": "clusters",
+   "file": "clusters/amide-water30.xyz",
+   "format": "xyz",
+   "formula": "H62NO30",
+   "natoms": 93,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 2914,
+   "sha256": "26408a0872214ce1fdbbf651300015510f92bd99ba0ba8f9756b1fac2accec52",
+   "provenance": {
+    "kind": "constructed",
+    "description": "NH2- in the water shell of test_cases/revgfnff_q7/structs/cl_w30.xyz (Cl replaced by N; N-H 1.03 A, H-N-H 103 deg, orientation of largest smallest contact), not equilibrated; constructed by test_cases/revgfnff_q2b_evb/f125_build.py (F1.25 react MD)"
+   }
+  },
+  {
    "id": "ammonia.alt1",
    "class": "small",
    "file": "small/ammonia.alt1.xyz",
@@ -2321,6 +2339,24 @@
    "legacy": true
   },
   {
+   "id": "methylamide-water25",
+   "class": "clusters",
+   "file": "clusters/methylamide-water25.xyz",
+   "format": "xyz",
+   "formula": "CH54NO25",
+   "natoms": 81,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 2545,
+   "sha256": "fed528439df1a931b69b778c4dc430453e770b874483155bf987c1409f368b16",
+   "provenance": {
+    "kind": "constructed",
+    "description": "CH3NH- (z-matrix) with N at the Cl site of test_cases/revgfnff_q7/structs/cl_w30.xyz, the 5 closest waters removed, not equilibrated; constructed by test_cases/revgfnff_q2b_evb/f125_build.py (F1.25 react MD)"
+   }
+  },
+  {
    "id": "mor41-pr05",
    "class": "small",
    "file": "small/mor41-pr05.xyz",
@@ -2384,6 +2420,28 @@
     "description": "H3N...BrF halogen-bond complex (6 atoms, q 0) of GMTKN55 HAL59; N-Br 2.36 A counts as a bond in GFN-FF; probe of the revgfnff prototype K1/K2 switches (rev_share_halogen_donor, rev_over_exclude_halogen_pairs)"
    },
    "notes": "Coordinates copied unchanged from test_cases/GMTKN55-testset/HAL59/NH3_FBr/struc.xyz, comment line written by structlib.py add (scripts/fetch_testset.py fetch gmtkn55)"
+  },
+  {
+   "id": "nh3-hydroxide-water6.gfn2-scan0",
+   "class": "clusters",
+   "file": "clusters/nh3-hydroxide-water6.gfn2-scan0.xyz",
+   "format": "xyz",
+   "formula": "H16NO7",
+   "natoms": 24,
+   "frames": 1,
+   "charge": -1,
+   "spin": 0,
+   "role": "non-equilibrium",
+   "size_bytes": 1124,
+   "sha256": "6707e7ffa8e749e9266e62adab299b2a4b176d8a435da68f6686afe3cbbd6563",
+   "provenance": {
+    "kind": "optimized",
+    "program": "xtb",
+    "version": "6.7.1",
+    "method": "GFN2-xTB",
+    "convergence": "--opt default, constraints r(N-H*) 1.00 A and r(O-H*) 1.90 A (force constant 1.0)",
+    "description": "NH3 + OH- + 6 H2O, first frame of the concerted relaxed GFN2 scan of test_cases/revgfnff_q2b_evb/f125_scan.py (start built by f125_build.py from hydroxide-water30); constrained, not a minimum (F1.25)"
+   }
   },
   {
    "id": "ozone",

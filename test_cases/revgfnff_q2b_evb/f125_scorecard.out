@@ -1,0 +1,106 @@
+C0: flags -method revgfnff -gfnff.rev_anion_hyb_protonated true -gfnff.rev_anion_hyb_elements N,P; binary md5 0c86639948d9ebf45d1a54b874a74854; base md5 a8c2bedfe346a9b9dcbf4724a3e1e03c
+C1: flags -method revgfnff -gfnff.rev_anion_hyb_protonated true -gfnff.rev_anion_hyb_elements N,P -gfnff.react_undo_energy_consistent true; binary md5 0c86639948d9ebf45d1a54b874a74854; base md5 a8c2bedfe346a9b9dcbf4724a3e1e03c
+C2: flags -method revgfnff -gfnff.rev_anion_hyb_protonated true -gfnff.rev_anion_hyb_elements N,P -gfnff.rev_charge_state_ref true; binary md5 0c86639948d9ebf45d1a54b874a74854; base md5 a8c2bedfe346a9b9dcbf4724a3e1e03c
+C3: flags -method revgfnff -gfnff.rev_anion_hyb_protonated true -gfnff.rev_anion_hyb_elements N,P -gfnff.rev_charge_state_ref true -gfnff.react_undo_energy_consistent true; binary md5 0c86639948d9ebf45d1a54b874a74854; base md5 a8c2bedfe346a9b9dcbf4724a3e1e03c
+C4: flags -method revgfnff -gfnff.rev_anion_hyb_protonated true -gfnff.rev_anion_hyb_elements N,P -gfnff.rev_well_ionic_xh true; binary md5 0c86639948d9ebf45d1a54b874a74854; base md5 a8c2bedfe346a9b9dcbf4724a3e1e03c
+C5: flags -method revgfnff -gfnff.rev_anion_hyb_protonated true -gfnff.rev_anion_hyb_elements N,P -gfnff.react_frag_proton_window_cross true; binary md5 0c86639948d9ebf45d1a54b874a74854; base md5 a8c2bedfe346a9b9dcbf4724a3e1e03c
+
+side by side (kcal/mol, kJ/mol in brackets; sd ratio, rho, undo counts and drift unitless or per ps); base = b2 frozen a8c2bedf
+axis                                   base               C0               C1               C2               C3               C4               C5
+PA an LOO                     28.46 (119.1)    27.01 (113.0)    27.01 (113.0)    31.57 (132.1)    31.57 (132.1)    27.02 (113.1)    27.01 (113.0)
+PA an sd ratio                        1.802            1.865            1.865            1.904            1.904            1.865            1.865
+PA cat LOO                    24.58 (102.9)    24.58 (102.9)    24.58 (102.9)     21.47 (89.8)     21.47 (89.8)    24.58 (102.9)    24.58 (102.9)
+series N gap                 114.75 (480.1)    77.76 (325.3)    77.76 (325.3)    91.24 (381.7)    91.24 (381.7)    77.76 (325.3)    77.76 (325.3)
+series O gap                  42.59 (178.2)    42.59 (178.2)    42.59 (178.2)    57.84 (242.0)    57.84 (242.0)    42.75 (178.9)    42.59 (178.2)
+HO1 MAD                       32.71 (136.8)    29.03 (121.5)    29.03 (121.5)    46.46 (194.4)    46.46 (194.4)    29.04 (121.5)    29.03 (121.5)
+HO2 MAD                        23.57 (98.6)     16.76 (70.1)     16.76 (70.1)    54.69 (228.8)    54.69 (228.8)     16.76 (70.1)     16.76 (70.1)
+MAD AHB21                       8.75 (36.6)      8.75 (36.6)      8.75 (36.6)      8.75 (36.6)      8.75 (36.6)      8.77 (36.7)      8.75 (36.6)
+MAD CHB6                        2.41 (10.1)      2.41 (10.1)      2.41 (10.1)      2.41 (10.1)      2.41 (10.1)      2.41 (10.1)      2.41 (10.1)
+MAD IL16                      71.07 (297.4)    71.07 (297.4)    71.07 (297.4)    72.86 (304.9)    72.86 (304.9)    71.07 (297.4)    71.07 (297.4)
+MAD PA26                   1009.28 (4222.8) 1009.28 (4222.8) 1009.28 (4222.8) 1030.73 (4312.6) 1030.73 (4312.6) 1004.18 (4201.5) 1009.28 (4222.8)
+MAD PArel                     31.01 (129.7)    31.01 (129.7)    31.01 (129.7)    31.02 (129.8)    31.02 (129.8)    31.15 (130.3)    31.01 (129.7)
+MAD BH76                      27.29 (114.2)    27.29 (114.2)    27.29 (114.2)    26.03 (108.9)    26.03 (108.9)    27.13 (113.5)    27.29 (114.2)
+MAD W4-11                     46.86 (196.1)    46.86 (196.1)    46.86 (196.1)    46.86 (196.1)    46.86 (196.1)    47.40 (198.3)    46.86 (196.1)
+MAD S66                          0.82 (3.5)       0.82 (3.5)       0.82 (3.5)       0.82 (3.5)       0.82 (3.5)       0.82 (3.5)       0.82 (3.5)
+MAD PCONF21                      1.69 (7.1)       1.69 (7.1)       1.69 (7.1)       1.69 (7.1)       1.69 (7.1)       1.69 (7.1)       1.69 (7.1)
+MAD SCONF                        1.94 (8.1)       1.94 (8.1)       1.94 (8.1)       1.94 (8.1)       1.94 (8.1)       1.92 (8.0)       1.94 (8.1)
+MAD PX13                     102.50 (428.8)   102.50 (428.8)   102.50 (428.8)   102.50 (428.8)   102.50 (428.8)   106.38 (445.1)   102.50 (428.8)
+MAD WCPT18                    24.88 (104.1)    24.88 (104.1)    24.88 (104.1)    24.88 (104.1)    24.88 (104.1)    26.72 (111.8)    24.88 (104.1)
+MAD G21EA                   590.46 (2470.5)  589.50 (2466.5)  589.50 (2466.5)  669.25 (2800.2)  669.25 (2800.2)  589.50 (2466.5)  589.50 (2466.5)
+MAD G21IP                   712.61 (2981.6)  712.61 (2981.6)  712.61 (2981.6)  719.49 (3010.4)  719.49 (3010.4)  712.66 (2981.8)  712.61 (2981.6)
+PT fwd max step               24.16 (101.1)    24.16 (101.1)    24.16 (101.1)    31.32 (131.0)    31.32 (131.0)    23.91 (100.0)    25.20 (105.4)
+PT fwd med rms                 13.26 (55.5)     13.26 (55.5)     13.26 (55.5)     13.26 (55.5)     13.26 (55.5)     14.40 (60.2)     13.26 (55.5)
+PT bwd max step               28.11 (117.6)    28.11 (117.6)    28.11 (117.6)    33.69 (140.9)    33.69 (140.9)    28.51 (119.3)    28.79 (120.5)
+PT bwd med rms                  6.16 (25.8)      6.16 (25.8)      6.16 (25.8)      6.16 (25.8)      6.16 (25.8)      6.62 (27.7)      6.16 (25.8)
+NVE drift (kcal/mol/ps)              -6.334           -6.334           -2.544           -6.199           -4.723           -5.332           -5.899
+NVE undo (median)                   265.000          265.000          244.000          263.500          254.000          221.000          282.000
+sugar train rho                       0.686            0.686            0.686            0.686            0.686            0.690            0.686
+sugar test rho                        0.414            0.414            0.414            0.414            0.414            0.414            0.414
+bitwise (variant vs base, md5 energy+gradient): Q5 neutral/cation/anion diff counts; 975-set neutrals; sugar
+  C0: 0/390  0/92  2/80  975-neutral 0/695  sugar 0; summary {'PA anions': 'Y', 'PA cations': '=', 'hold-out 1': 'Y', 'hold-out 2': 'Y', 'sentinels': '=', 'PT fwd': '=', 'PT bwd': '=', 'react NVE': '=', 'sugar': '=', 'bitwise neutral': 'G'}
+  C1: 0/390  0/92  2/80  975-neutral 0/695  sugar 0; summary {'PA anions': 'Y', 'PA cations': '=', 'hold-out 1': 'Y', 'hold-out 2': 'Y', 'sentinels': '=', 'PT fwd': '=', 'PT bwd': '=', 'react NVE': 'G', 'sugar': '=', 'bitwise neutral': 'G'}
+  C2: 0/390  86/92  74/80  975-neutral 0/695  sugar 0; summary {'PA anions': 'R', 'PA cations': 'Y', 'hold-out 1': 'R', 'hold-out 2': 'R', 'sentinels': 'R', 'PT fwd': 'R', 'PT bwd': 'R', 'react NVE': 'G', 'sugar': '=', 'bitwise neutral': 'G'}
+  C3: 0/390  86/92  74/80  975-neutral 0/695  sugar 0; summary {'PA anions': 'R', 'PA cations': 'Y', 'hold-out 1': 'R', 'hold-out 2': 'R', 'sentinels': 'R', 'PT fwd': 'R', 'PT bwd': 'R', 'react NVE': 'G', 'sugar': '=', 'bitwise neutral': 'G'}
+  C4: 265/390  69/92  53/80  975-neutral 569/695  sugar 345; summary {'PA anions': 'Y', 'PA cations': 'R', 'hold-out 1': 'Y', 'hold-out 2': 'Y', 'sentinels': 'G', 'PT fwd': 'R', 'PT bwd': 'R', 'react NVE': 'G', 'sugar': 'G', 'bitwise neutral': 'R'}
+  C5: 0/390  0/92  2/80  975-neutral 0/695  sugar 0; summary {'PA anions': 'Y', 'PA cations': '=', 'hold-out 1': 'Y', 'hold-out 2': 'Y', 'sentinels': '=', 'PT fwd': 'R', 'PT bwd': 'R', 'react NVE': 'G', 'sugar': '=', 'bitwise neutral': 'G'}
+
+rule check (no axis worse than base and at least one better):
+  C0: CANDIDATE; worse: none; better: ['PA an LOO 28.46->27.01', 'HO1 MAD 32.71->29.03', 'HO2 MAD 23.57->16.76']
+  C1: CANDIDATE; worse: none; better: ['PA an LOO 28.46->27.01', 'HO1 MAD 32.71->29.03', 'HO2 MAD 23.57->16.76', 'NVE drift -6.33->-2.54']
+  C2: no; worse: ['PA an LOO 28.46->31.57', 'HO1 MAD 32.71->46.46', 'HO2 MAD 23.57->54.69', 'IL16 +1.79', 'PA26 +21.45', 'PT clh2o fwd step 11.63->27.51', 'PT fh2o fwd step 24.16->31.32', 'PT clh2o bwd step 13.05->26.56', 'PT fh2o bwd step 28.11->33.69']; better: ['PA cat LOO 24.58->21.47', 'BH76 -1.26', 'NVE drift -6.33->-6.20']
+  C3: no; worse: ['PA an LOO 28.46->31.57', 'HO1 MAD 32.71->46.46', 'HO2 MAD 23.57->54.69', 'IL16 +1.79', 'PA26 +21.45', 'PT clh2o fwd step 11.63->27.51', 'PT fh2o fwd step 24.16->31.32', 'PT clh2o bwd step 13.05->26.56', 'PT fh2o bwd step 28.11->33.69']; better: ['PA cat LOO 24.58->21.47', 'BH76 -1.26', 'NVE drift -6.33->-4.72']
+  C4: no; worse: ['PA cat LOO 24.58->24.58', 'PT h5o2 fwd step 4.68->4.76', 'PT h7o3 fwd step 13.38->15.65', 'PT h9o4 fwd step 15.95->17.19', 'PT n2h7 fwd step 5.15->5.29', 'PT ohh2o fwd step 16.01->16.46', 'PT fh2o bwd step 28.11->28.51', 'PT h5o2 bwd step 5.20->5.55', 'PT h7o3 bwd step 7.16->7.57', 'PT h9o4 bwd step 8.41->8.95', 'PT n2h7 bwd step 11.04->11.36', 'PT ohh2o bwd step 11.04->11.24', 'neutrals not bitwise (265 Q5, 569 of 975-set, 345 sugar)']; better: ['PA an LOO 28.46->27.02', 'HO1 MAD 32.71->29.04', 'HO2 MAD 23.57->16.76', 'PA26 -5.10', 'BH76 -0.17', 'SCONF -0.02', 'PT clh2o fwd step 11.63->11.42', 'PT fh2o fwd step 24.16->23.91', 'PT clh2o bwd step 13.05->12.73', 'NVE drift -6.33->-5.33']
+  C5: no; worse: ['PT clh2o fwd step 11.63->17.57', 'PT fh2o fwd step 24.16->25.20', 'PT clh2o bwd step 13.05->13.21', 'PT fh2o bwd step 28.11->28.79']; better: ['PA an LOO 28.46->27.01', 'HO1 MAD 32.71->29.03', 'HO2 MAD 23.57->16.76', 'NVE drift -6.33->-5.90']
+
+interaction C3 (CSR + undo): (C3 - C0) - [(C1 - C0) + (C2 - C0)] per axis (0 = additive), only axes where any of C1-C3 moved
+  PA an LOO                  C1-C0    +0.000  C2-C0    +4.552  C3-C0    +4.552  interaction    +0.000
+  PA an sd ratio             C1-C0    +0.000  C2-C0    +0.039  C3-C0    +0.039  interaction    +0.000
+  PA cat LOO                 C1-C0    +0.000  C2-C0    -3.117  C3-C0    -3.117  interaction    +0.000
+  series N gap               C1-C0    +0.000  C2-C0   +13.479  C3-C0   +13.479  interaction    +0.000
+  series O gap               C1-C0    +0.000  C2-C0   +15.245  C3-C0   +15.245  interaction    +0.000
+  HO1 MAD                    C1-C0    +0.000  C2-C0   +17.435  C3-C0   +17.435  interaction    +0.000
+  HO2 MAD                    C1-C0    +0.000  C2-C0   +37.936  C3-C0   +37.936  interaction    +0.000
+  MAD IL16                   C1-C0    +0.000  C2-C0    +1.789  C3-C0    +1.789  interaction    +0.000
+  MAD PA26                   C1-C0    +0.000  C2-C0   +21.451  C3-C0   +21.451  interaction    +0.000
+  MAD PArel                  C1-C0    +0.000  C2-C0    +0.016  C3-C0    +0.016  interaction    +0.000
+  MAD BH76                   C1-C0    +0.000  C2-C0    -1.262  C3-C0    -1.262  interaction    +0.000
+  MAD G21EA                  C1-C0    +0.000  C2-C0   +79.755  C3-C0   +79.755  interaction    +0.000
+  MAD G21IP                  C1-C0    +0.000  C2-C0    +6.879  C3-C0    +6.879  interaction    +0.000
+  PT fwd max step            C1-C0    +0.000  C2-C0    +7.159  C3-C0    +7.159  interaction    +0.000
+  PT bwd max step            C1-C0    +0.000  C2-C0    +5.576  C3-C0    +5.576  interaction    +0.000
+  NVE drift (kcal/mol/ps)    C1-C0    +3.790  C2-C0    +0.135  C3-C0    +1.611  interaction    -2.315
+  NVE undo (median)          C1-C0   -21.000  C2-C0    -1.500  C3-C0   -11.000  interaction   +11.500
+
+interaction V1a x switch: (C_k - base) - [(C0 - base) + (S_k - base)] (0 = additive); S_k = switch k alone; axes where anything moved
+  PA an LOO                  V1a   -1.447 | k=1: alone   +0.000 with V1a   -1.447 int   +0.000 | k=2: alone   +5.226 with V1a   +3.105 int   -0.674 | k=4: alone   +0.008 with V1a   -1.439 int   +0.000 | k=5: alone   +0.000 with V1a   -1.447 int   +0.000
+  PA an sd ratio             V1a   +0.063 | k=1: alone   +0.000 with V1a   +0.063 int   +0.000 | k=2: alone   +0.069 with V1a   +0.102 int   -0.030 | k=4: alone   +0.000 with V1a   +0.064 int   -0.000 | k=5: alone   +0.000 with V1a   +0.063 int   +0.000
+  PA cat LOO                 V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   -3.117 with V1a   -3.117 int   +0.000 | k=4: alone   +0.000 with V1a   +0.000 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  series N gap               V1a  -36.986 | k=1: alone   +0.000 with V1a  -36.986 int   +0.000 | k=2: alone  +13.479 with V1a  -23.507 int   +0.000 | k=4: alone   -0.000 with V1a  -36.986 int   +0.000 | k=5: alone   +0.000 with V1a  -36.986 int   +0.000
+  series O gap               V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone  +15.245 with V1a  +15.245 int   +0.000 | k=4: alone   +0.160 with V1a   +0.160 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  HO1 MAD                    V1a   -3.676 | k=1: alone   +0.000 with V1a   -3.676 int   +0.000 | k=2: alone  +18.039 with V1a  +13.759 int   -0.604 | k=4: alone   +0.008 with V1a   -3.668 int   +0.000 | k=5: alone   +0.000 with V1a   -3.676 int   +0.000
+  HO2 MAD                    V1a   -6.809 | k=1: alone   +0.000 with V1a   -6.809 int   +0.000 | k=2: alone  +38.326 with V1a  +31.127 int   -0.390 | k=4: alone   +0.000 with V1a   -6.808 int   -0.000 | k=5: alone   +0.000 with V1a   -6.809 int   +0.000
+  MAD AHB21                  V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   -0.000 with V1a   -0.000 int   +0.000 | k=4: alone   +0.016 with V1a   +0.016 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  MAD IL16                   V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +1.789 with V1a   +1.789 int   +0.000 | k=4: alone   -0.000 with V1a   -0.000 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  MAD PA26                   V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone  +21.451 with V1a  +21.451 int   +0.000 | k=4: alone   -5.099 with V1a   -5.099 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  MAD PArel                  V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +0.016 with V1a   +0.016 int   +0.000 | k=4: alone   +0.138 with V1a   +0.138 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  MAD BH76                   V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   -1.262 with V1a   -1.262 int   +0.000 | k=4: alone   -0.168 with V1a   -0.168 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  MAD W4-11                  V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +0.000 with V1a   +0.000 int   +0.000 | k=4: alone   +0.536 with V1a   +0.536 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  MAD S66                    V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +0.000 with V1a   +0.000 int   +0.000 | k=4: alone   +0.000 with V1a   +0.000 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  MAD PCONF21                V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +0.000 with V1a   +0.000 int   +0.000 | k=4: alone   +0.003 with V1a   +0.003 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  MAD SCONF                  V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +0.000 with V1a   +0.000 int   +0.000 | k=4: alone   -0.024 with V1a   -0.024 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  MAD PX13                   V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +0.000 with V1a   +0.000 int   +0.000 | k=4: alone   +3.884 with V1a   +3.884 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  MAD WCPT18                 V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +0.000 with V1a   +0.000 int   +0.000 | k=4: alone   +1.844 with V1a   +1.844 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  MAD G21EA                  V1a   -0.964 | k=1: alone   +0.000 with V1a   -0.964 int   +0.000 | k=2: alone  +79.755 with V1a  +78.790 int   +0.000 | k=4: alone   +0.001 with V1a   -0.964 int   +0.000 | k=5: alone   +0.000 with V1a   -0.964 int   +0.000
+  MAD G21IP                  V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +6.879 with V1a   +6.879 int   +0.000 | k=4: alone   +0.044 with V1a   +0.044 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  PT fwd max step            V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +7.159 with V1a   +7.159 int   +0.000 | k=4: alone   -0.255 with V1a   -0.255 int   +0.000 | k=5: alone   +1.037 with V1a   +1.037 int   +0.000
+  PT fwd med rms             V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +0.000 with V1a   +0.000 int   +0.000 | k=4: alone   +1.133 with V1a   +1.133 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  PT bwd max step            V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +5.576 with V1a   +5.576 int   +0.000 | k=4: alone   +0.399 with V1a   +0.399 int   +0.000 | k=5: alone   +0.684 with V1a   +0.684 int   +0.000
+  PT bwd med rms             V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   -0.000 with V1a   -0.000 int   +0.000 | k=4: alone   +0.467 with V1a   +0.467 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  NVE drift (kcal/mol/ps)    V1a   +0.000 | k=1: alone   +3.790 with V1a   +3.790 int   +0.000 | k=2: alone   +0.135 with V1a   +0.135 int   +0.000 | k=4: alone   +1.002 with V1a   +1.002 int   +0.000 | k=5: alone   +0.435 with V1a   +0.435 int   +0.000
+  NVE undo (median)          V1a   +0.000 | k=1: alone  -21.000 with V1a  -21.000 int   +0.000 | k=2: alone   -1.500 with V1a   -1.500 int   +0.000 | k=4: alone  -44.000 with V1a  -44.000 int   +0.000 | k=5: alone  +17.000 with V1a  +17.000 int   +0.000
+  sugar train rho            V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +0.000 with V1a   +0.000 int   +0.000 | k=4: alone   +0.004 with V1a   +0.004 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  sugar test rho             V1a   +0.000 | k=1: alone   +0.000 with V1a   +0.000 int   +0.000 | k=2: alone   +0.000 with V1a   +0.000 int   +0.000 | k=4: alone   -0.000 with V1a   -0.000 int   +0.000 | k=5: alone   +0.000 with V1a   +0.000 int   +0.000
+  S1 alone (-method revgfnff -gfnff.react_undo_energy_consistent true): CANDIDATE; worse 0, better 1; summary {'PA anions': '=', 'PA cations': '=', 'hold-out 1': '=', 'hold-out 2': '=', 'sentinels': '=', 'PT fwd': '=', 'PT bwd': '=', 'react NVE': 'G', 'sugar': '=', 'bitwise neutral': '='}
+  S2 alone (-method revgfnff -gfnff.rev_charge_state_ref true): no; worse 9, better 3; summary {'PA anions': 'R', 'PA cations': 'Y', 'hold-out 1': 'R', 'hold-out 2': 'R', 'sentinels': 'R', 'PT fwd': 'R', 'PT bwd': 'R', 'react NVE': 'G', 'sugar': '=', 'bitwise neutral': 'G'}
+  S4 alone (-method revgfnff -gfnff.rev_well_ionic_xh true): no; worse 16, better 7; summary {'PA anions': 'R', 'PA cations': 'R', 'hold-out 1': 'R', 'hold-out 2': 'R', 'sentinels': 'G', 'PT fwd': 'R', 'PT bwd': 'R', 'react NVE': 'G', 'sugar': 'G', 'bitwise neutral': 'R'}
+  S5 alone (-method revgfnff -gfnff.react_frag_proton_window_cross true): no; worse 4, better 1; summary {'PA anions': '=', 'PA cations': '=', 'hold-out 1': '=', 'hold-out 2': '=', 'sentinels': '=', 'PT fwd': 'R', 'PT bwd': 'R', 'react NVE': 'G', 'sugar': '=', 'bitwise neutral': '='}

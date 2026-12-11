@@ -968,6 +968,45 @@ computed); (2) role constant: ratio 0.428 [0.327, 0.545] (MAD 31.6 -> 13.5); ele
 (6) B2 is easy to meet here (the sd ratio is 3-5 because the within-element spread of the DLPNO PAs is small); the evidence is B1 plus the N n_heavy 2 group, not P. Decisions beyond the PREREG: report threshold 24 -> 80 % of 20 = 16 (not
 reached as a limit); role-constant and element-mean definitions in the script header (`DECISIONS_EXTRA`). One conformer, no ZPE, DLPNO as target (as F1.4). Files: `test_cases/revgfnff_q2b_evb/f124_holdout3_eval.py` (`.json`, `.out`), `_q0_orca/Q0_P14.md`.
 
+## F1.25 V1a in react and opt-in bundles (Dec 16, 2026)
+
+🤖 ⚙️, not reviewed; no src change, no build, no ORCA. Binary `release_m/curcuma` md5 0c866399 (= F1.24); base of part C frozen b2 a8c2bedf. Arms: off, V1a (`-gfnff.rev_anion_hyb_protonated true -gfnff.rev_anion_hyb_elements N,P`),
+all (F1.22 rule, scale only); react flags of Q7 (preset b2 + react + `react_frag_charge_ensemble` + `react_frag_proton_assign`, `disp_c6_fused false`). New library structures `amide-water30`, `methylamide-water25`, `nh3-hydroxide-water6.gfn2-scan0` (`f125_build.py`, not equilibrated).
+- (a) Path NH3 + OH- -> NH2- + H2O in 6 waters: relaxed GFN2 scan (xtb 6.7.1, concerted r(N-H*) 1.00 -> 1.90 / r(O-H*) 1.90 -> 1.00 A, 37 frames; a first r(N-H*)-only scan jumped and was replaced, post hoc). GFN2 relays the proton: between frames 24 and 25 the N takes a proton from another water (NH3 + OH- again), so the path has one geometric jump (GFN2 step 8.5 kcal/mol).
+
+| scan (`f125_scan.py`, n = 1 path, kcal/mol) | fresh | carried fwd | carried bwd |
+|---|---|---|---|
+| largest step off / V1a / all | 94.9 / 95.3 / 94.8 | 29.6 / 29.6 / 60.4 | 101.8 / 116.1 / 77.6 |
+| largest step of dE = V1a - off; frames fired | 14.3 (at the relay); 10 of 37 | 0; 0 | 14.3 (relay); 11 |
+
+- V1a fires only where the -1 variant sits on a 2-coordinate N; dE grows with the variant weight in steps <= 2.5 (0.3 -> 14.3 over 10 frames) and drops at the relay. Criterion (a) (<= 2 x off or <= 20) met, but off itself is rough (95-102 against a GFN2 range of 27), so the test is weak.
+- (b, c) react MD (`f125_md.py`): 20 fs csvr 800 K, then 1 ps NVE from its restart; dt 0.25 fs read back from the restart dT and the log (= the dt Q8/Q9 really ran; task wording "800 K" taken, F1.22 itself ran 300 K). Fired = fresh -sp of every 20 fs frame differs from off.
+
+| n = 3 seeds each | drift median (range), kcal/mol/ps | plan changes median (sum) | bond events median | max csv-row jump | fired frames; dE median |
+|---|---|---|---|---|---|
+| NH2- + 30 H2O off / V1a | -2.35 (-4.92..-2.12) / -3.63 (-7.52..-2.64) | 610 (1762) / 873 (2538) | 315 / 1111 | 0.5-1.7 / 4.1-7.8 | - / 108 of 153 from t = 0; +14.2 |
+| CH3NH- + 25 H2O off / V1a | -2.62 (-3.88..-2.47) / -3.87 (-6.92..-1.77) | 0 (0) / 0 (576, seed 42) | 34 / 27 | 0.2-0.5 / 0.2-3.6 | - / 147 of 153 from t = 0; +34.0 |
+| NH3 + OH- + 6 H2O off / V1a | -1.96 / -1.96, energies identical in all 4001 rows | 0 / 0 | 71 / 71 | 0.3-0.6 | 0 of 153 |
+
+- 0 collapses (no NaN, 1000 fs, smallest distance >= 0.80 A) in 27 runs. **V1a is not react-suitable by the fixed criteria:** drift worse by 1.28 (NH2-) and 1.25 (CH3NH-) > 1.0 (n = 3, inside the seed range); plans 1.43x (NH2-), CH3NH- 576 vs 0 in seed 42.
+- Cause (reading, n = 3): the rule raises the N-anion variants by +14 (NH2-) / +34 (CH3NH-) kcal/mol, so N takes protons from water (bond events 3.5x; CH3NH- seed 42) and the FRAGENS plans switch more often with larger jumps (plan changes with |dE_jump| > 1 kcal/mol 125-203 vs 64-84);
+  variant rebuilds jump by up to 18.6 / 19.4 kcal/mol unweighted (off <= 5.7): the hyb step of the rule is a whole-step switch when a variant's N changes its neighbour count, not blended. Proton uptake by NH2-/CH3NH- is the GFN2 chemistry (path above), so part of the change is physical; the jump part is not.
+- Fix sketch, not built (needs the react corner machinery, outside `rev_anion_hyb_*`): treat the sp2/sp3 choice of a fired site as two corners blended by the bond-order weight of its closest proton (as stage-1 corners), so the rule fades in with the N-H breaking; a variant-frozen rule would remove the jumps but adds history (Q6/Q7).
+
+| part C (scorecard, kcal/mol (kJ/mol); n as F1.21) | b2 | C0 V1a | C1 +undo | C2 +CSR | C3 +CSR+undo | C4 +ionic_xh | C5 +window_cross |
+|---|---|---|---|---|---|---|---|
+| PA anion LOO (n 35) / cation LOO (n 29) | 28.46 (119.1) / 24.58 | 27.01 (113.0) / = | 27.01 / = | 31.57 (132.1) / 21.47 | 31.57 / 21.47 | 27.02 / +0.0005 | 27.01 / = |
+| hold-out 1 (n 14) / 2 (n 20) MAD | 32.71 / 23.57 | 29.03 / 16.76 | = C0 | 46.46 / 54.69 | 46.46 / 54.69 | 29.04 / 16.76 | = C0 |
+| sentinel worst counted change | - | 0.00 | 0.00 | PA26 +21.45, IL16 +1.79 | as C2 | W4-11 +0.54 | 0.00 |
+| PT largest step fwd / bwd (7 systems) | 24.16 / 28.11 | = | = | 31.32 / 33.69 | as C2 | 23.91 / 28.51 | 25.20 / 28.79 |
+| react NVE drift median (n 6, Cl-/H3O+ clusters) | -6.33 | -6.33 | -2.54 | -6.20 | -4.72 | -5.33 | -5.90 |
+| neutrals bitwise (Q5 390, 975-set 695, sugar 345) | - | yes | yes | yes | yes | no (265/569/345 differ) | yes |
+| rule: no axis worse, one better | - | yes | **yes** | no | no | no | no (PT clh2o fwd 11.63 -> 17.57) |
+
+- Interactions (single switches S1/S2/S4/S5 without V1a, `f125_S*`): additive on every axis except CSR x V1a on PA (LOO -0.67, hold-out 1 -0.60, hold-out 2 -0.39 below the sum) and CSR x undo on the NVE drift (-2.32 below the sum, n = 6); CSR alone already fails (PA anions +5.23, hold-out 2 +38.3).
+- **Reading:** C1 (V1a + `react_undo_energy_consistent`) passes the scorecard rules, but its react axis holds no N/P anion (V1a never fires there, C0 = b2 in all 6 runs); with part B V1a fails the react criterion, so no charge-state react preset is proposed; S1 (undo alone) remains the only react gain. Late decision: rule checks use the scorecard's +0.01 PT tolerance and treat C4's cation +0.0005 as worse.
+- Files: `test_cases/revgfnff_q2b_evb/f125_build.py`, `f125_scan.py`, `f125_md.py`, `f125_scorecard.py` (`.out`, `.json`), `test_cases/revgfnff_scorecard/f125_C*.md/.json`, `f125_S*.md/.json`; `f125_sp/` not for commit. Not run: GPU, P anions in react, O/S (V1a does not touch them).
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
