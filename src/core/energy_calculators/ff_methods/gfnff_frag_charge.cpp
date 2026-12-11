@@ -1098,11 +1098,13 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
     struct VariantEvent { int variant; ReactEvent ev; };
     std::vector<VariantEvent> variant_events;
     ++m_frag_step;   // LRU clock of react_frag_max_variants (Nov 24, 2026); read by nothing numerical
+    const bool jump_current = react_ens && m_parameters.value("react_frag_variant_jump_current", false);
     for (size_t v = 0; v < m_frag_variants.size(); ++v) {
         m_frag_variants[v].in_use = needed[v] != 0;
         if (!needed[v])
             continue;
         FragVariant& fv = m_frag_variants[v];
+        const long prev_used = fv.last_used;   // Q13: evaluated in the preceding call? (react_frag_variant_jump_current)
         fv.last_used = m_frag_step;
         if (!fv.ff) {   // the master itself (see master_idx)
             fv.energy = e_master;
@@ -1124,8 +1126,15 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         fv.energy = fv.ff->Calculation(gradient);
         fv.ok = std::isfinite(fv.energy) && !fv.ff->eeqSolveFailed();
         if (react_ens) {   // the variant's own react events (its log is silent); reported below with its weight
-            for (const auto& ev : fv.ff->consumeReactEvents())
+            // react_frag_variant_jump_current (Claude Generated, Dec 19, 2026, RWP-Q Q13): an idle variant (not evaluated in the
+            // preceding call) measured its 'before' energy with the charges/CN of its last solve at another geometry, so its
+            // dE_jump says nothing about the surface: report it as not measurable, like an event without a previous-step state.
+            const bool stale = jump_current && prev_used != m_frag_step - 1;
+            for (auto& ev : fv.ff->consumeReactEvents()) {
+                if (stale)
+                    ev.de_jump_eh = std::numeric_limits<double>::quiet_NaN();
                 variant_events.push_back({ static_cast<int>(v), ev });
+            }
         }
         if (gradient)
             fv.gradient = fv.ff->Gradient();

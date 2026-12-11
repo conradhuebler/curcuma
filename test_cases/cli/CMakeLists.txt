@@ -204,6 +204,9 @@ set_tests_properties(cli_gfnff_31_react_contact_window_pair PROPERTIES TIMEOUT 6
 # Claude Generated (Dec 19, 2026, RWP8 Q12b): react_contact_window_pair_skip: '' = absent, skip F-H = off on F/O/H, Cl path unchanged, errors
 add_cli_test(gfnff 32_react_contact_window_pair_skip)
 set_tests_properties(cli_gfnff_32_react_contact_window_pair_skip PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
+# Claude Generated (Dec 19, 2026, RWP-Q Q13): react_frag_variant_jump_current: static and react MD bitwise, only idle-variant dE_jump -> nan
+add_cli_test(gfnff 33_react_frag_variant_jump_current)
+set_tests_properties(cli_gfnff_33_react_frag_variant_jump_current PROPERTIES TIMEOUT 1200 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

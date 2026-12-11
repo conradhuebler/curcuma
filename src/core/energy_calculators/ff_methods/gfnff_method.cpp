@@ -4705,6 +4705,13 @@ bool GFNFF::rebuildReactiveTopology()
         curcuma::react_r5::Scope r5("B1 diag dE_jump: energy before (all corners)");
         if (curcuma::react_r5::profiling() && r5diff::s_last_finish_obj == this && r5diff::s_last_finish_call == m_react_calls)
             curcuma::react_r5::Profile::instance().add("B1 of them in the call of a finishTransition", 0.0);
+        if (s_react_event_log) { // Q13 (Dec 19, 2026): see finishTransition(), REACT_EVSTATE; log only
+            double dmax = -1.0;
+            if (m_last_eeq_geometry.rows() == m_geometry_bohr.rows() && m_last_eeq_geometry.cols() == m_geometry_bohr.cols())
+                dmax = (m_geometry_bohr - m_last_eeq_geometry).rowwise().norm().maxCoeff();
+            fmt::print("REACT_EVSTATE rebuild eeq_disp_bohr {:.4f} {}{}\n", dmax, m_frag_override.active ? "V" : "M",
+                m_frag_override.active ? fmt::format("{}", fmt::ptr(this)) : std::string());
+        }
         m_workspace->setGeometry(m_geometry_bohr);
         e_before = m_workspace->calculate(false);
         comp_before = m_workspace->energyComponents();
@@ -12225,6 +12232,24 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
                 CurcumaLogger::info(fmt::format("rev_anion_hyb_protonated: atom {} (Z={}, {} neighbours) hyb {} -> {}",
                     i, m_atoms[i], static_cast<int>(nbdum[i].size()), hyb[i], target));
             hyb[i] = target;
+        }
+        // Claude Generated (Dec 19, 2026, RWP-Q Q13): CURCUMA_ANIONHYB_LOG=1 prints, per call, every atom of an allowed site
+        // element whose neighbour count is V - 1 with its group, group charge, candidate count and final hyb, tagged with the
+        // instance (M = master, V<address> = frag-ensemble variant) and the react call counter. Log only.
+        static const bool s_anionhyb_log = std::getenv("CURCUMA_ANIONHYB_LOG") != nullptr;
+        if (s_anionhyb_log) {
+            for (int i = 0; i < m_atomcount; ++i) {
+                const int zi = m_atoms[i];
+                if (zi > 16 || !el_allowed[zi] || std_valence(zi) < 2 || static_cast<int>(nbdum[i].size()) != std_valence(zi) - 1) continue;
+                const int g = group_of_atom(i);
+                const bool cand = std::find(candidates.begin(), candidates.end(), i) != candidates.end();
+                std::string nbs;
+                for (int j : nbdum[i]) nbs += fmt::format("{}:{}:{} ", j + 1, m_atoms[j], nbdum[j].size());
+                fmt::print("ANIONHYB {}{} call {} atom {} nb {} group {} q {:+.3f} need {} count {} cand {} hyb {} nbs {}\n",
+                    m_frag_override.active ? "V" : "M", m_frag_override.active ? fmt::format("{}", fmt::ptr(this)) : std::string(),
+                    m_react_calls, i + 1, nbdum[i].size(), g + 1, (g >= 0 && g < ngroup) ? qgroup[g] : 0.0,
+                    (g >= 0 && g < ngroup) ? group_need[g] : -1, (g >= 0 && g < ngroup) ? group_count[g] : -1, cand ? 1 : 0, hyb[i], nbs);
+            }
         }
     }
 
@@ -20631,6 +20656,16 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
     FFEnergyComponents c0;
     if (diag) {
         curcuma::react_r5::Scope r5("F1 diag dE_jump: energy before (all corners)");
+        // Q13 (Claude Generated, Dec 19, 2026): the 'before' energy uses the charges/CN of this instance's last solve; print how
+        // far the atoms moved since then (max |dr|, Bohr; -1 = unknown), so that a jump measured in a frag-ensemble variant that
+        // was idle (weight 0, not evaluated) can be told from a jump of the surface. Log only.
+        if (s_react_event_log) {
+            double dmax = -1.0;
+            if (m_last_eeq_geometry.rows() == m_geometry_bohr.rows() && m_last_eeq_geometry.cols() == m_geometry_bohr.cols())
+                dmax = (m_geometry_bohr - m_last_eeq_geometry).rowwise().norm().maxCoeff();
+            fmt::print("REACT_EVSTATE finish eeq_disp_bohr {:.4f} {}{}\n", dmax, m_frag_override.active ? "V" : "M",
+                m_frag_override.active ? fmt::format("{}", fmt::ptr(this)) : std::string());
+        }
         m_workspace->setGeometry(m_geometry_bohr);
         e0 = m_workspace->calculate(false);
         c0 = m_workspace->energyComponents();
