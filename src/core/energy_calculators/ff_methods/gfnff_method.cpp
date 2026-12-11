@@ -814,6 +814,10 @@ GFNFF::GFNFF(const json& parameters)
         // react_frag_max_variants / react_frag_variant_limit (Claude Generated, Nov 24, 2026; fallbacks == PARAM defaults in gfnff.h)
         m_react_frag_max_variants = std::max(0, m_parameters.value("react_frag_max_variants", 0));
         m_react_frag_variant_limit = std::max(0, m_parameters.value("react_frag_variant_limit", 256));
+        // react_frag_heavy_split_blend (Claude Generated, Dec 2026, RWP-Q Q14): read in fragEnsembleBlend() (no member, plugin ABI
+        // unchanged); only the window end is checked here. Fallbacks == PARAM defaults in gfnff.h.
+        if (m_parameters.value("react_frag_heavy_split_blend", false) && !(m_parameters.value("react_frag_heavy_split_s_max", 1.25) > 1.0))
+            throw std::runtime_error("GFN-FF: react_frag_heavy_split_s_max must be > 1 (window end in r / pass-1 threshold)");
         if (m_frag_ensemble && m_topology_mode == "react" && !m_react_frag_ensemble) {
             CurcumaLogger::warn("GFNFF: frag_charge_model ensemble is not available in react topology mode - using the reference rule");
             m_frag_ensemble = false;

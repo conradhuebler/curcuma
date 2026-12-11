@@ -669,12 +669,72 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         }
         F = static_cast<int>(lab.size());
     }
+    // ---- react_frag_heavy_split_blend (Claude Generated, Dec 2026, RWP-Q Q14) ------------------------------
+    // The base fragmentation above cuts a master react bond the moment it is stretched past its pass-1 threshold. Between
+    // two non-hydrogen atoms that cut moves the charge variants to a new fragmentation in one step (CH3NH- in water:
+    // +170 kcal/mol at r(N-C) 1.85 A, carried and fresh, docs/REV_GFNFF_Q14_*). With the switch every such cut bond is a
+    // window contact between its two base fragments, exactly like the static window (fragWindowEdges): separated weight
+    // lambda = prod L(s_p), L = smootherstep from s = 1 (L = 0, the merged corner = the unsplit fragmentation, i.e. the
+    // variants of the step before) to s = s_max (L = 1, the hard split). Only pairs of the master's bond list qualify, so a
+    // pair that was never bonded is never merged (as in the base fragmentation itself). Hydrogens keep their own rule
+    // (proton edges or the plain cut). Off: heavy_edges stays empty and every line below runs as before.
+    // Eligibility (m_frag_heavy_eligible): a bond the master FORMS inside the window would enter with lambda < 1, i.e. as a
+    // jump (measured: O-O formations in hot water, Q14 K2); such a bond keeps the hard rule until it has once been
+    // compressed to s <= 1. Seeded with the bonds of the first evaluated topology (a fresh -sp blends its own bonds).
+    std::vector<FragEdge> heavy_edges;
+    if (react_ens && m_parameters.value("react_frag_heavy_split_blend", false)) {   // fallback == PARAM default (gfnff.h)
+        const double hs_max = m_parameters.value("react_frag_heavy_split_s_max", 1.25);   // > 1 checked in the constructor
+        std::set<std::pair<int, int>> bonded;
+        for (int i = 0; i < m_atomcount; ++i) {
+            if (m_atoms[i] == 1) continue;
+            for (int j : topo.nb_full[i]) {
+                if (j <= i || j >= m_atomcount || m_atoms[j] == 1) continue;
+                bonded.insert({ i, j });
+                if (!m_frag_heavy_seeded || pairVectorBohr(i, j).norm() <= fragPass1Threshold(i, j))
+                    m_frag_heavy_eligible.insert({ i, j });
+            }
+        }
+        m_frag_heavy_seeded = true;
+        for (auto it = m_frag_heavy_eligible.begin(); it != m_frag_heavy_eligible.end();)
+            it = bonded.count(*it) ? std::next(it) : m_frag_heavy_eligible.erase(it);   // broken by the master
+        std::map<std::pair<int, int>, FragEdge> by_pair;
+        for (const auto& pr : m_frag_heavy_eligible) {
+            const int i = pr.first, j = pr.second;
+            const int fi = fraglist[i] - 1, fj = fraglist[j] - 1;
+            if (fi == fj || fi < 0 || fj < 0) continue;      // still bonded in the base, or bridged by another path
+            const double r = pairVectorBohr(i, j).norm();     // minimum image with a cell (A4c)
+            const double thr = fragPass1Threshold(i, j);
+            if (thr <= 0.0 || r >= hs_max * thr) continue;    // beyond the window: the hard split, L = 1
+            double L, dL;
+            fragWindowL(r / thr, hs_max, L, dL);
+            const auto key = std::make_pair(std::min(fi, fj), std::max(fi, fj));
+            FragEdge& e = by_pair[key];
+            e.f = key.first;
+            e.g = key.second;
+            e.contacts.push_back({ i, j, thr, L, dL });
+        }
+        for (auto& kv : by_pair) {
+            FragEdge e = std::move(kv.second);
+            e.lambda = 1.0;
+            for (const auto& c : e.contacts) e.lambda *= c.L;
+            heavy_edges.push_back(std::move(e));
+        }
+    }
     // exactly the master's own charge model -> nothing to blend (bit-identical to the reference)
     if (F < 2 && topo.nfrag < 2)
         return e_master;
 
     // ---- contact edges inside the window -------------------------------------------------
     std::vector<FragEdge> edges = proton_mode ? std::move(proton_edges) : fragWindowEdges(fraglist, F);
+    const int n_proton_edges = proton_mode ? static_cast<int>(edges.size()) : 0;
+    if (!heavy_edges.empty()) {
+        // Q14: a fragment pair that the static window (s_max > 1) already joins keeps that edge; proton edges never coincide
+        std::set<std::pair<int, int>> have;
+        if (!proton_mode)
+            for (const auto& e : edges) have.insert({ std::min(e.f, e.g), std::max(e.f, e.g) });
+        for (auto& e : heavy_edges)
+            if (!have.count({ e.f, e.g })) edges.push_back(std::move(e));
+    }
     // frag_charge_window_bonds (Claude Generated, Dec 5, 2026, RWP3b): one blended contact per window PAIR instead of per
     // fragment pair, lambda_p = L(s_p). A corner then says for every window pair whether it is bonded (bit set) or not, and
     // its variant gets exactly that bond membership in both q-loop passes. With one window pair per fragment pair the
@@ -693,7 +753,38 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
             }
         edges = std::move(per_pair);
     }
-    if (static_cast<int>(edges.size()) > m_frag_max_edges) {
+    if (static_cast<int>(edges.size()) > m_frag_max_edges && proton_mode && static_cast<int>(edges.size()) > n_proton_edges) {
+        // Q14 (react_frag_heavy_split_blend with proton edges): the heavy-atom contacts are kept first (the most merged,
+        // lowest lambda, if they alone exceed the limit; a dropped one counts as separated, as in the plain window); the
+        // remaining slots take the most mixed proton edges, a dropped proton edge stays with its closest partner.
+        std::vector<FragEdge> pe(std::make_move_iterator(edges.begin()), std::make_move_iterator(edges.begin() + n_proton_edges));
+        std::vector<FragEdge> he(std::make_move_iterator(edges.begin() + n_proton_edges), std::make_move_iterator(edges.end()));
+        std::stable_sort(he.begin(), he.end(), [](const FragEdge& a, const FragEdge& b) { return a.lambda < b.lambda; });
+        if (static_cast<int>(he.size()) > m_frag_max_edges) he.resize(m_frag_max_edges);
+        const size_t keep_p = static_cast<size_t>(m_frag_max_edges) - he.size();
+        std::stable_sort(pe.begin(), pe.end(), [](const FragEdge& a, const FragEdge& b) { return std::abs(a.lambda - 0.5) < std::abs(b.lambda - 0.5); });
+        for (size_t e = keep_p; e < pe.size(); ++e)
+            for (int i = 0; i < m_atomcount; ++i)
+                if (fraglist[i] - 1 == pe[e].f) fraglist[i] = pe[e].alt + 1;   // H joins A
+        if (pe.size() > keep_p) pe.resize(keep_p);
+        std::map<int, int> relab;
+        for (int i = 0; i < m_atomcount; ++i)
+            if (!relab.count(fraglist[i])) relab.emplace(fraglist[i], static_cast<int>(relab.size()) + 1);
+        for (int i = 0; i < m_atomcount; ++i) fraglist[i] = relab[fraglist[i]];
+        edges.clear();
+        for (auto& e : pe) { e.f = relab[e.f + 1] - 1; e.g = relab[e.g + 1] - 1; e.alt = relab[e.alt + 1] - 1; edges.push_back(std::move(e)); }
+        for (auto& e : he) {
+            e.f = relab[e.f + 1] - 1; e.g = relab[e.g + 1] - 1;
+            if (e.f != e.g) edges.push_back(std::move(e));   // cannot coincide (only H moved), kept as a guard
+        }
+        F = static_cast<int>(relab.size());
+        if (!m_frag_warned_edges) {
+            CurcumaLogger::warn(fmt::format("GFNFF react_frag_heavy_split_blend: more window contacts than frag_charge_max_edges ({}); "
+                                            "heavy-atom contacts kept first, the least mixed bridging hydrogens stay with their closest partner",
+                m_frag_max_edges));
+            m_frag_warned_edges = true;
+        }
+    } else if (static_cast<int>(edges.size()) > m_frag_max_edges) {
         // proton edges: keep the most mixed (lambda closest to 1/2); a dropped one stays with its closest partner
         if (proton_mode) {
             std::stable_sort(edges.begin(), edges.end(), [](const FragEdge& a, const FragEdge& b) { return std::abs(a.lambda - 0.5) < std::abs(b.lambda - 0.5); });

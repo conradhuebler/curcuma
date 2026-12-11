@@ -146,7 +146,8 @@ Variant cap and guard (Nov 24, 2026): GPU, periodic cells, systems > 200 atoms (
 atoms), other temperatures than 1200 K, release under `frag_charge_s_max` > 1 (window corners), heavy release over
 long runs (> 3 ps); the in-MD release is checked by trajectory comparison (n = 1), not by an FD gate.
 Ensemble: GPU, periodic cells, metals, other thermostats, NVE, `frag_charge_s_max` > 1 with react (window), charged systems with
-core-core fragment changes (SN2, heavy-atom bond formation: still discrete plan changes), large systems (variant cost:
+core-core fragment changes (SN2, heavy-atom bond formation: still discrete plan changes; the cut of a stretched
+heavy-atom bond: opt-in `react_frag_heavy_split_blend`, [Q14](REV_GFNFF_Q14_BASE_FRAGMENTATION_BLEND_2026-12-20.md)), large systems (variant cost:
 X MD wall ~2x N for w27), three-partner hydrogens (warned, only the two closest blended).
 
 ## Single-switch arms on large charged water clusters (S8, 24.11.2026)

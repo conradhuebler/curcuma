@@ -144,10 +144,12 @@
 //      (Claude Generated).
 // 45 = Dec 17, 2026, RWP8 Q11: react_hbond_window_scale, RevTransition::c_scale (FFWorkspace layout through m_transitions)
 //      (Claude Generated).
+// 46 = Dec 2026, RWP-Q Q14: react_frag_heavy_split_blend, new members in GFNFF (m_frag_heavy_eligible, m_frag_heavy_seeded)
+//      (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 45
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 46
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \
