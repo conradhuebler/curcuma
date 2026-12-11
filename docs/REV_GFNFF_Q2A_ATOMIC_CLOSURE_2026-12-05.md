@@ -947,6 +947,27 @@ frag-ensemble variants rebuild the topology, so they follow by construction (var
   V1a dimethylamide 1.1e-8 Eh/A); `cli_gfnff_*` + `gfnff_param_fallbacks` 37/37 (1 GPU skipped); `check_gfnff_fallbacks.py` 373 literals, 0 mismatches; structinv 293/294
   (known formic-acid rotate 3.7e-8; new library structure `dimethylamide.r2scan3c`); `check_docs.py` 2 known errors + the untracked PREREG link. GPU: host topology only, not run. Files: `test_cases/revgfnff_q2b_evb/f123_bitwise.py`, `f123_tuning.py`, `f123_holdout3_predict.py` (`.out`, `.json`); `f123_sp/`, `f123_holdout3/` not for commit.
 
+## F1.24 hold-out 3 result (Dec 15, 2026)
+
+🤖 ⚙️, not reviewed. Version B of [PREREG](REV_GFNFF_V1_HOLDOUT3_PREREG_2026-12-15.md) (operator choice, section i): V1a (`rev_anion_hyb_protonated true`, `rev_anion_hyb_elements N,P`) against off (frozen b2,
+md5 a8c2bedf), 20 N and P anions (12 N, 8 P), r2SCAN-3c Opt+Freq + DLPNO-CCSD(T)/aug-cc-pVTZ TightPNO (`_q0_orca`, P13, 80 jobs + 1 re-optimisation, 49.8 core-h, 6.3 h wall), element constants frozen on the 69 tuning
+anions (recomputed, equal to table (c) to 0.006). V1a binary `release_m/curcuma` md5 0c866399 (not the registered 57b6468b): reproduces the 69 tuning errors of the scorecard with max deviation 0. 20 of 20 evaluable;
+N2H3- acid had one imaginary mode, re-optimised from the displaced start (0 after; the saddle DLPNO is unused); rule fires at the registered site in 20 of 20; n_heavy unchanged; no exclusion.
+
+| counted, n = 20 | value | threshold | met |
+|---|---|---|---|
+| B1 MAD ratio V1a/off (bootstrap 95 %, seed 20261215) | 0.702 [0.544, 0.930]; MAD 18.00 -> 12.64 kcal/mol (75.3 -> 52.9 kJ/mol) | <= 0.85 | yes |
+| B2 pooled within-element sd of the predicted PA / sd(DLPNO) | V1a 3.29, off 4.80 | V1a <= off | yes |
+| B3 Spearman (pred V1a, PA_DLPNO) | 0.811 | >= 0.5 | yes |
+| B4 per-element MAD V1a / off | N 14.18/22.34 = 0.635 (n 12), P 10.32/11.49 = 0.898 (n 8) | <= 1.10 | yes |
+
+**Result: V1a carries on the 20 N and P anions (ratio 0.702, refuted threshold 1.12 not near); O/S not tested.** Reading table (f): opt-in candidate, narrower than F1.22; default decision is the operator's.
+Reported, not counted: (1) N n_heavy 2 (n = 6, d = -19) carries the gain: MAD 27.1 -> 14.1 (ratio 0.52), without them ratio 0.852 on n = 14 (alkyl N n_heavy 1, hydrazides, all P; P 0.898 alone, n = 8, CI not
+computed); (2) role constant: ratio 0.428 [0.327, 0.545] (MAD 31.6 -> 13.5); element-mean range N-P of the role residual 47.2 -> 13.0 kcal/mol (tuning N-P: 50.9 -> 23.4; O/S absent, 4-element range not formable);
+(3) bias (pred - DLPNO): off +7.0, V1a +1.5; N -2.7, P +7.7 (V1a); hetero n = 4: 31.8 -> 21.5, alkyl/ring n = 17: 17.1 -> 12.0; (4) within-element Spearman 0.441; (5) F1.22 arm = V1a on N/P (identical numbers, only O/S differ);
+(6) B2 is easy to meet here (the sd ratio is 3-5 because the within-element spread of the DLPNO PAs is small); the evidence is B1 plus the N n_heavy 2 group, not P. Decisions beyond the PREREG: report threshold 24 -> 80 % of 20 = 16 (not
+reached as a limit); role-constant and element-mean definitions in the script header (`DECISIONS_EXTRA`). One conformer, no ZPE, DLPNO as target (as F1.4). Files: `test_cases/revgfnff_q2b_evb/f124_holdout3_eval.py` (`.json`, `.out`), `_q0_orca/Q0_P14.md`.
+
 ## Limits
 
 - Hold-out = 20 TS / 14 reactions / 7 groups (6 effective group values), one geometry each, gas phase, r2SCAN-3c geometries;
