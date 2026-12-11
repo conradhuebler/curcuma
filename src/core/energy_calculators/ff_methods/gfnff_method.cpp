@@ -3576,6 +3576,17 @@ bool GFNFF::detectReactiveBondChanges()
             CurcumaLogger::info(fmt::format("REACT free valence call {}:{}", m_react_calls, line));
         }
     }
+    // Q11 (Claude Generated, Dec 17, 2026; docs/REV_GFNFF_Q11_ANION_H_WINDOW_2026-12-17.md): react_hbond_window_scale
+    // multiplies the threshold of a non-bonded H-halogen pair (element pair only) in its order-switch formation test and
+    // in the coordinate of its transition (RevTransition::c_scale), so the H-bond of a halide hydration shell no longer
+    // sits inside the formation window (1.611x) and its release radius (1.739x). 1.0 = the former statements.
+    const double hb_win_scale = m_rev_settings.enabled ? reactHBondWindowScale() : 1.0;
+    if (!(hb_win_scale > 0.0 && hb_win_scale <= 1.0))
+        throw std::runtime_error(fmt::format("GFN-FF: react_hbond_window_scale must lie in (0, 1], got {}", hb_win_scale));
+    auto halide_h = [&](int i, int j) {
+        auto hal = [](int z) { return z == 9 || z == 17 || z == 35 || z == 53; };
+        return (m_atoms[i] == 1 && hal(m_atoms[j])) || (m_atoms[j] == 1 && hal(m_atoms[i]));
+    };
     auto valence_allows = [&](int i, int j) -> bool {
         // rev-only: free_val is filled only with m_rev_settings.enabled; plain gfnff react stays ungated
         if (!m_rev_bo13_valence)
@@ -3617,6 +3628,9 @@ bool GFNFF::detectReactiveBondChanges()
                 // longer selects which switch a formation runs on. The classification itself is still
                 // computed, for the scan trace only. DEFAULT OFF: the delivered behaviour is unchanged.
                 const bool one_three = one_three_raw && !m_rev_bo13_ordinary_join;
+                // Q11: order of the formation test of an ordinary (not fading, not 1,3) H-halogen pair on the scaled threshold
+                const double o_form = (hb_win_scale != 1.0 && !one_three && !fading && halide_h(i, j))
+                    ? RevGFNFF::bondOrder(r, m_rev_settings.bo2_center * thr * hb_win_scale, m_rev_settings.bo2_width) : o_ij;
                 // rev-gfnff stage 1b: the pair whose transition is in flight is neither a break nor a
                 // formation candidate - its window is followed by the blend, not by the scan
                 const bool in_transition = rev_blend && in_tr.count({ i, j }) > 0;
@@ -3652,7 +3666,7 @@ bool GFNFF::detectReactiveBondChanges()
                     && (CurcumaLogger::info(fmt::format("REACT 1,3 valence call {}: pair {}-{} r/rcov {:.3f} o {:.4f} free {:.3f} {:.3f} -> {}",
                            m_react_calls, i + 1, j + 1, r / thr, o_ij, free_val[i], free_val[j], valence_allows(i, j) ? "allow" : "block")), false)) {
                 } else if (rev ? (!in_transition && (one_three ? (o_ij > bo13_form && valence_allows(i, j)) : fading ? (c_ij > m_rev_tr_begin)
-                                                                                                  : (m_rev_form_order ? (o_ij > m_rev_bo2_form) : (b_ij > m_rev_bo_form)))
+                                                                                                  : (m_rev_form_order ? (o_form > m_rev_bo2_form) : (b_ij > m_rev_bo_form)))
                                      // Stage R2 (Dec 4, 2026): a formation test for non-fading pairs that reaches farther
                                      // than these switches must be added to reactScanReachFactor(), or the neighbour list
                                      // misses it (CURCUMA_REACT_SCAN_CHECK=1 aborts on such a miss)
@@ -3859,11 +3873,15 @@ bool GFNFF::detectReactiveBondChanges()
             // the old corners, and dropping it on a revert would dump the whole well (measured: one
             // +190 kJ/mol event per 3 ps run of test 17 while this exemption was missing).
             tr.well_blend = m_rev_form_order && !is_fading;
+            // Q11: an H-halogen formation on the order switch runs on the scaled threshold (window and revert)
+            if (hb_win_scale != 1.0 && tr.tight && !is13 && !is_fading && halide_h(pair.first, pair.second))
+                tr.c_scale = hb_win_scale;
             {
                 // same for a formation: the window starts at the coordinate seen now (a fading
                 // well re-forms once c > tr_begin, and c may already be 0.1-0.2 by then)
                 const double r_c = (m_geometry_bohr.row(pair.first) - m_geometry_bohr.row(pair.second)).norm();
-                const double thr_c = (rcov[pair.first] + rcov[pair.second]) * fat_val[pair.first] * fat_val[pair.second];
+                const double thr_c = (rcov[pair.first] + rcov[pair.second]) * fat_val[pair.first] * fat_val[pair.second]
+                    * (tr.c_scale != 1.0 ? tr.c_scale : 1.0);
                 const double c_now = tr.tight ? RevGFNFF::bondOrder(r_c, m_rev_settings.bo2_center * thr_c, m_rev_settings.bo2_width)
                                               : RevGFNFF::bondOrder(r_c, m_rev_settings.bo3_center * thr_c, m_rev_settings.bo3_width);
                 double a0 = tr.tight ? (is13 ? bo13_form : m_rev_bo2_form) : m_rev_tr_begin;
@@ -3895,8 +3913,11 @@ bool GFNFF::detectReactiveBondChanges()
         if (s_react_event_log) {
             const double r_pair = (m_geometry_bohr.row(pair.first) - m_geometry_bohr.row(pair.second)).norm();
             const double thr_pair = (rcov[pair.first] + rcov[pair.second]) * fat_val[pair.first] * fat_val[pair.second];
-            fmt::print("REACT_EV {} {} {} {} {} {:.4f} {:.4f}\n", formed.empty() ? "begin_break" : "begin_form", pair.first + 1, pair.second + 1,
-                m_atoms[pair.first], m_atoms[pair.second], r_pair / thr_pair, tr.w_a);
+            // Q11 (Dec 17, 2026): trailing instance tag, M = master, V<address> = frag-ensemble variant (each variant is a react
+            // instance of its own and logs its own events)
+            fmt::print("REACT_EV {} {} {} {} {} {:.4f} {:.4f} {}{}\n", formed.empty() ? "begin_break" : "begin_form", pair.first + 1, pair.second + 1,
+                m_atoms[pair.first], m_atoms[pair.second], r_pair / thr_pair, tr.w_a, m_frag_override.active ? "V" : "M",
+                m_frag_override.active ? fmt::format("{}", fmt::ptr(this)) : std::string());
         }
         if (CurcumaLogger::get_verbosity() >= 1) {
             auto lab = [&](int a) {
@@ -4733,7 +4754,7 @@ bool GFNFF::rebuildReactiveTopology()
         if (!m_react_events.empty())
             m_react_events.pop_back();
         if (s_react_event_log)
-            fmt::print("REACT_EV rollback 0 0 0 0 0 0\n");
+            fmt::print("REACT_EV rollback 0 0 0 0 0 0 {}{}\n", m_frag_override.active ? "V" : "M", m_frag_override.active ? fmt::format("{}", fmt::ptr(this)) : std::string());
         return false;
     }
     GFNFFParameterSet ff_params;
@@ -4757,7 +4778,7 @@ bool GFNFF::rebuildReactiveTopology()
         if (!m_react_events.empty())
             m_react_events.pop_back();
         if (s_react_event_log)
-            fmt::print("REACT_EV rollback 0 0 0 0 0 0\n");
+            fmt::print("REACT_EV rollback 0 0 0 0 0 0 {}{}\n", m_frag_override.active ? "V" : "M", m_frag_override.active ? fmt::format("{}", fmt::ptr(this)) : std::string());
     };
     if (m_eeq_solver)
         m_eeq_solver->resetPhase1Definiteness();  // rev_react_p1_definite: judge only this set's solves
@@ -20550,8 +20571,9 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
     const int verb = CurcumaLogger::get_verbosity();
     const bool diag = m_last_cn.size() == m_atomcount;
     if (s_react_event_log)
-        fmt::print("REACT_EV {}_{}_{} {} {} {} {} {:.4f} {:.4f}\n", why, tr.forming ? "form" : "break", keep_new ? "kept" : "undone",
-            tr.i + 1, tr.j + 1, m_atoms[tr.i], m_atoms[tr.j], tr.s, tr.c);
+        fmt::print("REACT_EV {}_{}_{} {} {} {} {} {:.4f} {:.4f} {}{}\n", why, tr.forming ? "form" : "break", keep_new ? "kept" : "undone",
+            tr.i + 1, tr.j + 1, m_atoms[tr.i], m_atoms[tr.j], tr.s, tr.c, m_frag_override.active ? "V" : "M",
+            m_frag_override.active ? fmt::format("{}", fmt::ptr(this)) : std::string());
     curcuma::react_r5::Scope r5f(keep_new ? "F  finishTransition keep (total)" : "F  finishTransition undo (total)");
     r5diff::s_last_finish_obj = this;
     r5diff::s_last_finish_call = m_react_calls;

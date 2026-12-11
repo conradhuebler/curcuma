@@ -142,10 +142,12 @@
 // 43 = Dec 7, 2026, RWP-Q Q5: rev_well_ionic_xh, RevSettings::well_mixed_ionic (FFWorkspace layout) (Claude Generated).
 // 44 = Dec 16, 2026, RWP8 Q10: react_corner_consistent, GFNFF::CornerEEQ::hb_topo (GFNFF layout through m_rev_base_eeq)
 //      (Claude Generated).
+// 45 = Dec 17, 2026, RWP8 Q11: react_hbond_window_scale, RevTransition::c_scale (FFWorkspace layout through m_transitions)
+//      (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 44
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 45
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

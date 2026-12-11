@@ -1382,7 +1382,10 @@ void FFWorkspace::updateTransitions()
         const double r = (ri - rj).norm();
         double dw = 0.0, dc = 0.0;
         const double w = revWeightRaw(tr.i, tr.j, r, &dw); // the scan's thresholds are on the raw switch
-        const double c = tr.tight ? revOrder(tr.i, tr.j, r, &dc) : revCoord(tr.i, tr.j, r, &dc);
+        // Q11 (Claude Generated, Dec 17, 2026): an H-halogen formation under react_hbond_window_scale runs on the order
+        // switch of the scaled threshold (c_scale = 1.0 keeps the former statement, bit for bit)
+        const double c = (tr.tight && tr.c_scale != 1.0) ? RevGFNFF::bondOrder(r, m_rev.R2(tr.i, tr.j) * tr.c_scale, m_rev.bo2_width, &dc)
+            : tr.tight ? revOrder(tr.i, tr.j, r, &dc) : revCoord(tr.i, tr.j, r, &dc);
         // smoothstep in the window: C1 at both ends (the linear clamp had a kink at s = 0 and
         // s = 1, i.e. a force that switches on abruptly at the detected coordinate)
         const double span = tr.w_b - tr.w_a;

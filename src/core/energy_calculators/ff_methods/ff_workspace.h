@@ -745,6 +745,7 @@ struct RevTransition {
     // per step (set by FFWorkspace::updateBlend)
     double w = 0.0, dwdr = 0.0, r = 0.0, s = 0.0, dsdw = 0.0; ///< w = term weight of the pair (reporting only); dwdr = dc/dr (gradient of s)
     double c = 0.0;                 ///< transition coordinate of the pair (bo3 order)
+    double c_scale = 1.0;           ///< Q11 (Dec 17, 2026, react_hbond_window_scale): factor on the pair threshold of a tight coordinate (H-halogen formations); 1.0 = the plain switch
 };
 
 struct PartitionRanges {
