@@ -52,9 +52,10 @@ jobs:
         with:
           platform: x64
 
-      # No BLAS/LAPACK here: with the OpenBLAS zip (scripts/ci/get_openblas_windows.sh, USE_BLAS) the
-      # build reached 85 % after 180 minutes and was cancelled (Dec 10, 2026; master: 138 minutes
-      # without). The MSVC compile check below builds with OpenBLAS.
+      # No BLAS/LAPACK here yet: with the OpenBLAS zip (scripts/ci/get_openblas_windows.sh, USE_BLAS)
+      # the build was cancelled at 180 minutes (85 %, Dec 10, 2026), but without it the next run was
+      # cancelled at 180 minutes too (master that morning: 138). To switch it on: Get OpenBLAS step +
+      # CURCUMA_CMAKE_EXTRA: ${{ env.OPENBLAS_CMAKE }}. The MSVC compile check below builds with OpenBLAS.
       - name: Build
         run: scripts/build_windows.bat
 
