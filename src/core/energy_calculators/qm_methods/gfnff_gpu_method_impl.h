@@ -979,6 +979,12 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         m_cpu_fallback_requested = true;
         m_cpu_fallback_reason = "GFN-FF: react_undo_energy_consistent is not implemented on the GPU path, calculation on the CPU";
     }
+    // Claude Generated (Dec 16, 2026, RWP8 Q10): react_corner_consistent re-detects the HB/XB lists of the stored react
+    // corners on the host and changes the corner well copies; measured on the CPU only. Counted CPU fallback.
+    if (m_gfnff->reactCornerConsistent()) {
+        m_cpu_fallback_requested = true;
+        m_cpu_fallback_reason = "GFN-FF: react_corner_consistent is not implemented on the GPU path, calculation on the CPU";
+    }
     // Claude Generated (Dec 5, 2026, RWP-Q Q2b stage 1): rev_vb_diabat (forced C-Nu / C-X bond membership with a fixed charge
     // placement) is tested on the CPU only; counted CPU fallback, never an untested device result.
     if (m_gfnff->vbDiabatActive()) {

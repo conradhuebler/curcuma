@@ -1243,6 +1243,20 @@ public:
     {
         return (m_transitions.empty() || mask == m_slot_mask || mask < 0 || mask >= static_cast<int>(m_corners.size())) ? m_hbonds : m_corners[mask].hbonds;
     }
+    /// Claude Generated (Dec 16, 2026, RWP8 Q10): number of corners of the blend (0 = no transition in flight) and the
+    /// mask of the slot corner (the installed lists)
+    int cornerCount() const { return m_transitions.empty() ? 0 : static_cast<int>(m_corners.size()); }
+    int slotMask() const { return m_slot_mask; }
+    /// Claude Generated (Dec 16, 2026, RWP8 Q10): bond list of a stored corner (the installed list for the slot mask)
+    const std::vector<Bond>& cornerBonds(int mask) const
+    {
+        return (m_transitions.empty() || mask == m_slot_mask || mask < 0 || mask >= static_cast<int>(m_corners.size())) ? m_bonds : m_corners[mask].bonds;
+    }
+    /// Claude Generated (Dec 16, 2026, RWP8 Q10, react_corner_consistent): replace the H-bond / halogen-bond lists and the
+    /// bond-HB cross reference of a STORED corner (not the slot), as updateHBonds / updateXBonds / updateBondHBData do
+    /// for the slot. Returns false for the slot mask or an invalid mask (nothing changed).
+    bool setCornerHBXB(int mask, const std::vector<GFNFFHydrogenBond>& hbonds, const std::vector<GFNFFHalogenBond>& xbonds,
+        const std::vector<int>* nr_hb, std::vector<BondHBEntry>* bond_hb_data);
 
     /// Record the energy of every hydrogen-bond triple at each evaluation (CPU path only).
     /// Off by default: it costs one double per triple and a write per triple and step.

@@ -1465,6 +1465,25 @@ void FFWorkspace::beginTransition(RevTransition tr, std::vector<GFNFFParameterSe
     updateTransitions();
 }
 
+// Claude Generated (Dec 16, 2026, RWP8 Q10, docs/REV_GFNFF_Q10_UNDO_IN_PLACE_2026-12-16.md): the stored corner is swapped
+// into the working members, updated by the same calls the slot gets at an HB/XB re-detection, and swapped out again.
+bool FFWorkspace::setCornerHBXB(int mask, const std::vector<GFNFFHydrogenBond>& hbonds, const std::vector<GFNFFHalogenBond>& xbonds,
+    const std::vector<int>* nr_hb, std::vector<BondHBEntry>* bond_hb_data)
+{
+    if (m_transitions.empty() || mask == m_slot_mask || mask < 0 || mask >= static_cast<int>(m_corners.size()))
+        return false;
+    std::vector<double> keep_triple_energy;
+    keep_triple_energy.swap(m_hb_triple_energy); // per-triple record of the slot (not part of a corner state)
+    swapState(m_corners[mask]);
+    updateHBonds(hbonds);
+    updateXBonds(xbonds);
+    if (nr_hb && bond_hb_data)
+        updateBondHBData(*nr_hb, std::move(*bond_hb_data));
+    swapState(m_corners[mask]);
+    m_hb_triple_energy.swap(keep_triple_energy);
+    return true;
+}
+
 void FFWorkspace::endTransition(int t, bool keep_new)
 {
     const int k = static_cast<int>(m_transitions.size());

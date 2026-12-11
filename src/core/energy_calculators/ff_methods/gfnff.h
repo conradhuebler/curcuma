@@ -418,6 +418,7 @@ PARAM(react_scan_neighbor_list, Bool, true, "react: the bond scan visits only th
 PARAM(react_scan_skin_bohr, Double, 2.0, "react: skin (Bohr) of the react_scan_neighbor_list Verlet list; the list is rebuilt once an atom moved more than half of it since the last build. Speed only, no effect on results.", "Reactive", {})
 PARAM(react_skip_zero_weight_corners, Bool, false, "PARAM default false; since Dec 6, 2026 the revgfnff preset sets it true with -gfnff.topology_mode react (explicit flags win; plain gfnff keeps it off). rev-gfnff react (stage R5 spike, Dec 2026, opt-in): the corner blend does not evaluate the non-slot topology corners whose weight is exactly zero (a transition in flight sits at s = 0 or s = 1 with ds/dw = 0); their contributions are 0 * E. Same energies and forces (react MD of 5 systems bitwise), about 40 % fewer corner evaluations and 1.1-1.4x faster in hot runs. false (default) = every corner evaluated, as before. docs/REV_GFNFF_REACT_R5.md", "Reactive", {})
 PARAM(react_undo_energy_consistent, Bool, false, "react, opt-in (Dec 9, 2026, AI-generated, machine-tested only; false = bitwise the state before; docs/REV_GFNFF_Q9_UNDO_ENERGY_2026-12-09.md): after a regeneration of the react slot inside the scan (undo of a transition, begin, swap, fading-well regeneration) the Phase-2 charges of the set-up are not taken as this call's charges; the call solves its own Phase-2 EEQ, so its energy and gradient belong to the charge model of every other step. Without it the call that undoes a formation runs with the set-up charges, marked current for the geometry by the regeneration, and the next call replaces them: about -0.3 kcal/mol per undo in react NVE. Mechanism only, no parameter. CPU only; on the GPU a counted CPU fallback.", "Reactive", {})
+PARAM(react_corner_consistent, Bool, false, "react, opt-in (Dec 16, 2026, AI-generated, machine-tested only; false = bitwise the state before; docs/REV_GFNFF_Q10_UNDO_IN_PLACE_2026-12-16.md): the stored corners of the react blend stay the state of their own topology, so an undone formation returns the energy of the corner it returns to. (1) A corner generated while a formation with its own well blend (rev_form_switch order) is in flight gets no copy of that well (appendFadingWells): the well belongs only to the corners that carry the pair as a bond; before, corners built at a later begin carried it as a fading copy that the undo dropped. (2) Whenever the slot re-detects its H-bond and halogen-bond lists during a transition, every stored corner re-detects its own lists on its own topology (kept from its generation) and rebuilds its bond-HB data; before, a stored corner kept the lists of its generation for the whole flight. Mechanism only, no parameter. Measured (n = 6): undo jump <= 5e-6 kcal/mol, but on a chloride in water the Cl-H contacts of the hydration shell then stay in flight and the transition limit snaps one every step (undo count x6, Cl-O chemistry); not for production. CPU only; on the GPU a counted CPU fallback.", "Reactive", {})
 PARAM(react_check_disp_bohr, Double, 0.25, "react: also scan when an atom moved more than this (Bohr) since the last scan; 0 disables this trigger.", "Reactive", {})
 PARAM(react_refractory_scans, Int, 10, "react: a pair whose bond just broke may not re-form for this many scans, which stops form/break cycles. 0 disables.", "Reactive", {})
 PARAM(react_valence_cap, Bool, true, "react: refuse a new bond while an atom uses its valence plus one exchange slot, counting bond orders. false allows unconstrained formation.", "Reactive", {})
@@ -1197,6 +1198,12 @@ public:
     bool reactUndoEnergyConsistent() const
     {
         return m_topology_mode == "react" && m_parameters.value("react_undo_energy_consistent", false);
+    }
+    /// Claude Generated (Dec 16, 2026, RWP8 Q10): react_corner_consistent requested (read from the JSON, no member;
+    /// docs/REV_GFNFF_Q10_UNDO_IN_PLACE_2026-12-16.md)
+    bool reactCornerConsistent() const
+    {
+        return m_topology_mode == "react" && m_parameters.value("react_corner_consistent", false);
     }
 
     /**
@@ -3343,6 +3350,12 @@ private:
         EEQSolver::ProbeGeometryTerms terms; ///< alpha / cnf / cutoff of the probe matrix
         double tau = 0.0;                    ///< Eh
     };
+    /// Claude Generated (Dec 16, 2026, RWP8 Q10): what detectHydrogenBondsNative / detectHalogenBondsNative read from the
+    /// caches (getCachedTopology, getCachedBondList), frozen for one stored corner of the react blend
+    struct CornerHBTopology {
+        TopologyInfo topo;
+        std::vector<std::pair<int, int>> bonds;
+    };
     struct CornerEEQ {
         Vector topology_charges;
         std::vector<int> hybridization;
@@ -3368,6 +3381,10 @@ private:
         /// geometry-dependent mu rule at THIS step (slot corner, no transition in flight) and more
         /// than one placement carries weight. Frozen corners leave it empty.
         std::shared_ptr<RevQ0Blend> q0_blend;
+        /// Claude Generated (Dec 16, 2026, RWP8 Q10): the corner's topology and bond list as generated, for the
+        /// H-bond / halogen-bond re-detection of a stored corner (react_corner_consistent or CURCUMA_REACT_Q10).
+        /// Empty otherwise.
+        std::shared_ptr<const CornerHBTopology> hb_topo;
     };
     bool m_rev_pending = false;                    ///< the next rebuild starts m_rev_pending_tr
     RevTransition m_rev_pending_tr;
@@ -3402,6 +3419,8 @@ private:
     void installCornerPrepare();                   ///< per-corner EEQ solve callback into the workspace
     void dropTransitionCorners(int t, bool keep_new);
     void finishTransition(int t, bool keep_new, const char* why); ///< complete / revert / snap one transition (measured jump)
+    void detectCornerHBXB(const CornerHBTopology& ct, std::vector<GFNFFHydrogenBond>& hb, std::vector<GFNFFHalogenBond>& xb); ///< Q10: HB/XB lists on a stored corner topology
+    void refreshCornerHBXB(); ///< Q10 (Dec 16, 2026): react_corner_consistent, HB/XB lists of every stored corner on its own topology
     void snapTransition(int t, const char* why, std::vector<std::pair<int, int>>* next);
     std::map<int, double> m_rev_p_over, m_rev_valence;  ///< per-element overrides from the rev section of the tables
     /// Claude Generated (Nov 2026, coulomb_14_oo_scale): oxygen pairs (i < j) at bond-graph distance 3 (O-X-Y-O,

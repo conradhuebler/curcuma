@@ -196,6 +196,9 @@ set_tests_properties(cli_gfnff_28_rev_anion_hyb_fragment_charge PROPERTIES TIMEO
 # Claude Generated (Dec 15, 2026, F1.23): rev_anion_hyb_elements / rev_anion_hyb_co_fix (V1): defaults bitwise, element filter, CO-rule one step, FD gate
 add_cli_test(gfnff 29_rev_anion_hyb_v1)
 set_tests_properties(cli_gfnff_29_rev_anion_hyb_v1 PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
+# Claude Generated (Dec 16, 2026, RWP8 Q10): react_corner_consistent: off bitwise, no well copy and current HB lists in the returned corner, FD gates
+add_cli_test(gfnff 30_react_corner_consistent)
+set_tests_properties(cli_gfnff_30_react_corner_consistent PROPERTIES TIMEOUT 900 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

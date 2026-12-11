@@ -114,6 +114,13 @@ inline long rev_call = -1;
 inline const GFNFF* beg_obj = nullptr; // last rebuildReactiveTopology (begin/swap): instance and react call
 inline long beg_call = -1;
 inline Vector w_q;
+// Claude Generated (Dec 16, 2026, RWP8 Q10): CURCUMA_REACT_Q10=1 prints one Q10UNDO line per undone formation with the
+// decomposition of the undo jump (returned corner as stored, without the fading-well copy of the pair, with its HB/XB
+// lists re-detected on its own topology, regenerated slot). Diagnostic: four extra workspace evaluations per undo, no
+// state of the regenerated slot changes, so the trajectory is the one without the variable.
+inline const bool s_q10 = [] { const char* e = std::getenv("CURCUMA_REACT_Q10"); return e && e[0] == '1'; }();
+// CURCUMA_Q10_PART=copy|hb (diagnostic, with react_corner_consistent): only that part of the switch acts
+inline const int s_q10_part = [] { const char* e = std::getenv("CURCUMA_Q10_PART"); return !e ? 0 : (e[0] == 'c' ? 1 : (e[0] == 'h' ? 2 : 0)); }();
 } // namespace q9diag
 #include "src/core/math_compat.h"
 #include "src/core/periodic_table.h"
@@ -2600,6 +2607,9 @@ void GFNFF::updateHBXBIfNeeded(FFWorkspace* extra_ws)
     }
 
     hbs_lap("workspace_updates");
+    // react_corner_consistent (Dec 16, 2026, RWP8 Q10): the stored corners of a transition in flight re-detect too
+    if (m_workspace && !m_skip_host_hb_workspace && m_workspace->transitionActive() && reactCornerConsistent() && q9diag::s_q10_part != 1)
+        refreshCornerHBXB();
     // Store re-detected lists for external consumers (e.g. GPU SoA re-upload)
     m_last_hbonds = std::move(new_hbonds_native);
     m_last_xbonds = std::move(new_xbonds_native);
@@ -18698,6 +18708,27 @@ GFNFF::CornerEEQ GFNFF::captureCornerEEQ(bool corner_generation)
                 revLocaliseExcessQ0(ce, topo);
         }
     }
+    // Claude Generated (Dec 16, 2026, RWP8 Q10, docs/REV_GFNFF_Q10_UNDO_IN_PLACE_2026-12-16.md): a corner keeps the
+    // topology it was generated on, so its H-bond / halogen-bond lists can be re-detected while it is stored
+    // (refreshCornerHBXB). Only for corner generations (not the slot sync) and only with the switch or the diagnostic.
+    if (corner_generation && m_topology_mode == "react" && (reactCornerConsistent() || q9diag::s_q10))
+    {
+        // only the fields the two detections read (neighbour lists, hybridisation, pi fragments, Phase-1 charges,
+        // fragments with their charges, the bond-distance table of the XB 1,4 test); the full TopologyInfo per corner and
+        // frag-ensemble variant reached GB in a react MD (Dec 16, 2026)
+        auto ct = std::make_shared<CornerHBTopology>();
+        const TopologyInfo& t = getCachedTopology();
+        ct->topo.neighbor_lists = t.neighbor_lists;
+        ct->topo.hybridization = t.hybridization;
+        ct->topo.pi_fragments = t.pi_fragments;
+        ct->topo.topology_charges = t.topology_charges;
+        ct->topo.fraglist = t.fraglist;
+        ct->topo.qfrag = t.qfrag;
+        ct->topo.nfrag = t.nfrag;
+        ct->topo.bpair = t.bpair;
+        ct->bonds = getCachedBondList();
+        ce.hb_topo = std::move(ct);
+    }
     return ce;
 }
 
@@ -20175,9 +20206,14 @@ void GFNFF::appendFadingWells(GFNFFParameterSet& params) const
     // generated while such a transition is in flight lacks the pair in its bond list, but the
     // well must be in EVERY corner (the blend never touches it), else it vanishes at a snap
     std::vector<Bond> wells = m_rev_fading;
+    // react_corner_consistent (Claude Generated, Dec 16, 2026, docs/REV_GFNFF_Q10_UNDO_IN_PLACE_2026-12-16.md): the well
+    // of a formation with its own well blend (rev_form_switch order) lives only in the corners that carry the pair as a
+    // bond (beginTransition does not copy it either); a copy here gave the corners of a LATER begin a fading well of the
+    // pair that the corners of the earlier begin lack, and the undo of the formation dropped it (Q9: 37 of 59 undos).
+    const bool skip_blend_wells = reactCornerConsistent() && q9diag::s_q10_part != 2;
     if (m_workspace)
         for (const RevTransition& tr : m_workspace->transitions())
-            if (tr.forming)
+            if (tr.forming && !(skip_blend_wells && tr.well_blend))
                 for (const Bond& bd : m_workspace->bonds())
                     if (std::min(bd.i, bd.j) == std::min(tr.i, tr.j) && std::max(bd.i, bd.j) == std::max(tr.i, tr.j)) {
                         wells.push_back(bd);
@@ -20442,6 +20478,70 @@ bool GFNFF::removeOrphanFadingWells()
     return true;
 }
 
+/**
+ * @brief H-bond and halogen-bond lists of a stored react corner, detected now on the corner's own topology.
+ *
+ * detectHydrogenBondsNative() / detectHalogenBondsNative() read the topology through getCachedTopology() and
+ * getCachedBondList(). The corner's frozen copies (CornerHBTopology, taken when the corner was generated) are swapped
+ * into those caches, the geometry tracker is set to the current geometry so neither cache is recomputed, and all three
+ * are restored afterwards, also on an exception. Claude Generated (Dec 16, 2026, RWP8 Q10).
+ */
+void GFNFF::detectCornerHBXB(const CornerHBTopology& ct, std::vector<GFNFFHydrogenBond>& hb, std::vector<GFNFFHalogenBond>& xb)
+{
+    std::optional<TopologyInfo> keep_topo = std::move(m_cached_topology);
+    std::optional<std::vector<std::pair<int, int>>> keep_bonds = std::move(m_cached_bond_list);
+    const GeometryChangeDetector keep_tracker = m_geometry_tracker;
+    auto restore = [&]() {
+        m_cached_topology = std::move(keep_topo);
+        m_cached_bond_list = std::move(keep_bonds);
+        m_geometry_tracker = keep_tracker;
+    };
+    try {
+        m_cached_topology = ct.topo;
+        m_cached_bond_list = ct.bonds;
+        m_geometry_tracker.updateGeometry(m_geometry_bohr);
+        hb = detectHydrogenBondsNative(ct.topo.topology_charges);
+        xb = detectHalogenBondsNative(ct.topo.topology_charges);
+    } catch (...) {
+        restore();
+        throw;
+    }
+    restore();
+}
+
+/**
+ * @brief react_corner_consistent: re-detect the H-bond / halogen-bond lists of every stored corner of the blend.
+ *
+ * Called from updateHBXBIfNeeded() right after the slot's own re-detection, so every corner holds lists of the same
+ * geometry as the slot. Before (and with the switch off) a stored corner kept the lists of its generation for the
+ * whole flight; the undo of a formation then replaced them by fresh ones at once (Q9: -18.9 kcal/mol over 3 runs).
+ * Each corner uses its own topology (CornerEEQ::hb_topo) and its own bond list for the bond-HB cross reference.
+ * Claude Generated (Dec 16, 2026, RWP8 Q10, docs/REV_GFNFF_Q10_UNDO_IN_PLACE_2026-12-16.md).
+ */
+void GFNFF::refreshCornerHBXB()
+{
+    if (!m_workspace || !m_workspace->transitionActive())
+        return;
+    const int n = m_workspace->cornerCount();
+    if (n < 2 || static_cast<int>(m_rev_corner_eeq.size()) != n)
+        return;
+    const int slot = m_workspace->slotMask();
+    const bool hb_on = m_parameters.value("hbond", true);
+    for (int mask = 0; mask < n; ++mask) {
+        if (mask == slot || !m_rev_corner_eeq[mask].hb_topo)
+            continue;
+        std::vector<GFNFFHydrogenBond> hb;
+        std::vector<GFNFFHalogenBond> xb;
+        detectCornerHBXB(*m_rev_corner_eeq[mask].hb_topo, hb, xb);
+        if (hb_on) {
+            auto r = rebuildBondHBData(hb, m_workspace->cornerBonds(mask));
+            m_workspace->setCornerHBXB(mask, hb, xb, &r.bond_nr_hb, &r.bond_hb_data);
+        } else {
+            m_workspace->setCornerHBXB(mask, hb, xb, nullptr, nullptr);
+        }
+    }
+}
+
 void GFNFF::finishTransition(int t, bool keep_new, const char* why)
 {
     if (!m_workspace || t < 0 || t >= static_cast<int>(m_workspace->transitions().size()))
@@ -20488,6 +20588,41 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
     m_workspace->endTransition(t, keep_new);
     dropTransitionCorners(t, keep_new);
     const std::pair<int, int> pair { std::min(tr.i, tr.j), std::max(tr.i, tr.j) };
+    // Q10 diagnostic (CURCUMA_REACT_Q10=1, Claude Generated Dec 16, 2026): the stored corner the undo returns to is now
+    // installed as the slot; it is evaluated as stored, without the fading-well copy of the pair, and with its HB/XB
+    // lists re-detected on its own topology. The regeneration below replaces the whole slot, so nothing of this stays.
+    bool q10 = false;
+    int q10_copy = 0;
+    double q10_mid = 0.0, q10_nc = 0.0, q10_hb = 0.0;
+    FFEnergyComponents q10_cmid, q10_cnc, q10_chb;
+    if (q9diag::s_q10 && diag && !keep_new && tr.forming) {
+        q10 = true;
+        m_workspace->setGeometry(m_geometry_bohr);
+        q10_mid = m_workspace->calculate(false);
+        q10_cmid = m_workspace->energyComponents();
+        for (const Bond& bd : m_workspace->bonds())
+            if (bd.rev_fading && std::min(bd.i, bd.j) == pair.first && std::max(bd.i, bd.j) == pair.second)
+                ++q10_copy;
+        if (q10_copy > 0)
+            m_workspace->removeFadingBonds(std::set<std::pair<int, int>> { pair });
+        q10_nc = m_workspace->calculate(false);
+        q10_cnc = m_workspace->energyComponents();
+        q10_hb = q10_nc;
+        q10_chb = q10_cnc;
+        if (!m_rev_corner_eeq.empty() && m_rev_corner_eeq.back().hb_topo) {
+            std::vector<GFNFFHydrogenBond> hb;
+            std::vector<GFNFFHalogenBond> xb;
+            detectCornerHBXB(*m_rev_corner_eeq.back().hb_topo, hb, xb);
+            m_workspace->updateHBonds(hb);
+            m_workspace->updateXBonds(xb);
+            if (m_parameters.value("hbond", true)) {
+                auto r = rebuildBondHBData(hb, m_workspace->bonds());
+                m_workspace->updateBondHBData(r.bond_nr_hb, std::move(r.bond_hb_data));
+            }
+            q10_hb = m_workspace->calculate(false);
+            q10_chb = m_workspace->energyComponents();
+        }
+    }
     if (!keep_new) {
         if (tr.forming) {
             m_react_bonds.erase(std::remove(m_react_bonds.begin(), m_react_bonds.end(), pair), m_react_bonds.end());
@@ -20581,6 +20716,16 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
                 q9_ret_n, q9_ret_pair, q9_slot_n, q9_slot_pair, m_workspace->getHBondCount(),
                 q9_pair_triples(m_workspace->cornerHBonds(-1)), std::isfinite(de) ? de * kc : std::nan(""),
                 (a.hbond - c0.hbond) * kc, (a.bond - c0.bond) * kc, (a.coulomb - c0.coulomb) * kc);
+        }
+        if (q10 && std::isfinite(de)) {
+            const double kc = CurcumaUnit::Energy::HARTREE_TO_KJMOL / 4.184;
+            const FFEnergyComponents& a1 = m_workspace->energyComponents();
+            fmt::print("Q10UNDO {} {}-{} k {} s {:.4f} has_copy {} mid {:.6f} copy {:.6f} copy_bond {:.6f} hb {:.6f} hb_hbond {:.6f} "
+                       "hb_bond {:.6f} rest {:.6f} rest_bond {:.6f} rest_hbond {:.6f} rest_coul {:.6f} total {:.6f}\n",
+                m_react_calls, tr.i + 1, tr.j + 1, m_workspace->transitions().size() + 1, tr.s, q10_copy,
+                (q10_mid - e0) * kc, (q10_nc - q10_mid) * kc, (q10_cnc.bond - q10_cmid.bond) * kc, (q10_hb - q10_nc) * kc,
+                (q10_chb.hbond - q10_cnc.hbond) * kc, (q10_chb.bond - q10_cnc.bond) * kc, (e0 + de - q10_hb) * kc,
+                (a1.bond - q10_chb.bond) * kc, (a1.hbond - q10_chb.hbond) * kc, (a1.coulomb - q10_chb.coulomb) * kc, de * kc);
         }
         if (verb >= 2)
             reportReactJumpTerms(why, m_workspace->energyComponents(), c0, -1.0, 0.0, tr.w, tr.r, tr.i, tr.j, tr.c);
