@@ -108,7 +108,7 @@ make)
     ( seen=0; while sleep 300; do report "make $NAME"
         n=$(wc -l < "$TIMING_LOG"); [ "$n" -gt "$seen" ] && sed -n "$((seen+1)),${n}p" "$TIMING_LOG" | sed 's/^/  done: /'; seen=$n
         { pgrep -a -f time_compile.sh | grep -o -- ' -c [^ ]*' | sed "s|^ -c $SRC/|  running: |"; } || true
-        ps -eo rss=,comm= --sort=-rss | head -n 4 | awk '{printf "  rss: %d MB %s\n", $1/1024, $2}'
+        { ps -eo rss=,comm= --sort=-rss | head -n 4 | awk '{printf "  rss: %d MB %s\n", $1/1024, $2}'; } || true
         free -m | awk '/Swap/{print "  swap used MB: "$3}'
       done ) &
     WATCH=$!
@@ -126,7 +126,9 @@ make)
     rc=0
     timeout "${MAKE_TIMEOUT:-0}" "${CAP[@]}" nice -n 19 make -j"$JOBS" "${TARGETS[@]}" > "make_$NAME.log" 2>&1 || rc=$?
     kill "$WATCH" 2>/dev/null || true
-    echo "Slowest compiles (seconds, peak RSS MB, object):"; sort -rn "$TIMING_LOG" | head -n 15
+    echo "make exit code $rc"
+    # sort | head under pipefail: sort gets SIGPIPE on a long log, so the status is ignored.
+    echo "Slowest compiles (seconds, peak RSS MB, object):"; { sort -rn "$TIMING_LOG" | head -n 15; } || true
     grep FAILED "$TIMING_LOG" || true
     awk '{s+=$1} END {printf "%d compiles, %d s compiler time in total\n", NR, s}' "$TIMING_LOG"
     if [ "$rc" = 124 ]; then echo "make stopped after MAKE_TIMEOUT=$MAKE_TIMEOUT"; exit 1; fi
