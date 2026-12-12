@@ -29,7 +29,7 @@ ROCM_REPO_VERSION="${ROCM_REPO_VERSION:-7.2.1}"
 MKL_PACKAGE="${MKL_PACKAGE:-intel-oneapi-mkl-core-devel-2026.2}"
 mkl_root() { ls -d /opt/intel/oneapi/mkl/2026.2 2>/dev/null || ls -d /opt/intel/oneapi/mkl/20* 2>/dev/null | sort -V | tail -n1; }
 # Per-file compile times: every compiler call goes through this launcher, which appends
-# "<seconds> <object>" to $TIMING_LOG (uploaded by the workflow, also when the job is stopped).
+# "<seconds> <peak RSS MB> <object>" to $TIMING_LOG (uploaded by the workflow when the step fails).
 TIMING_LOG="$BUILD/compile_times.txt"
 LAUNCHER="$BUILD/time_compile.sh"
 
@@ -44,7 +44,7 @@ wget -qO- https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUC
 echo "deb [signed-by=/usr/share/keyrings/oneapi-archive-keyring.gpg] https://apt.repos.intel.com/oneapi all main" \
     | sudo tee /etc/apt/sources.list.d/oneAPI.list
 sudo apt-get update
-sudo apt-get install -y g++-12 gfortran-12 cmake patchelf wget gnupg ca-certificates
+sudo apt-get install -y g++-12 gfortran-12 cmake patchelf wget gnupg ca-certificates time
 sudo apt-get install -y --no-install-recommends "$MKL_PACKAGE"
 MKLROOT="$(mkl_root)"; ls "$MKLROOT"/lib/libmkl_core.so*
 report mkl
@@ -82,7 +82,9 @@ report rocm
 fi
 
 mkdir -p "$BUILD"; cd "$BUILD"
-printf '#!/bin/bash\n# compiler launcher: time one compile, log "<seconds> <output>"\nout=?; prev=\nfor a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done\ns=$(date +%%s); "$@"; rc=$?\necho "$(( $(date +%%s) - s )) ${out#%s/}" >> %s\nexit $rc\n' \
+# GNU time's %M is the largest resident set of the compiler and the processes it waited for
+# (nvcc's cicc/ptxas), in KB.
+printf '#!/bin/bash\n# compiler launcher: log "<seconds> <peak RSS MB> <output>"\nout=?; prev=\nfor a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done\ntf=$(mktemp); /usr/bin/time -f "%%e %%M" -o "$tf" "$@"; rc=$?\nread -r sec kb < <(tail -n1 "$tf"); rm -f "$tf"\necho "${sec%%.*} $(( ${kb:-0} / 1024 )) ${out#%s/}$([ $rc = 0 ] || echo " FAILED($rc)")" >> %s\nexit $rc\n' \
     "$BUILD" "$TIMING_LOG" > "$LAUNCHER"
 chmod +x "$LAUNCHER"; : > "$TIMING_LOG"
 GPU_FLAGS=(-DUSE_CUDA=OFF -DUSE_ROCM=OFF)
@@ -106,14 +108,26 @@ make)
     ( seen=0; while sleep 300; do report "make $NAME"
         n=$(wc -l < "$TIMING_LOG"); [ "$n" -gt "$seen" ] && sed -n "$((seen+1)),${n}p" "$TIMING_LOG" | sed 's/^/  done: /'; seen=$n
         { pgrep -a -f time_compile.sh | grep -o -- ' -c [^ ]*' | sed "s|^ -c $SRC/|  running: |"; } || true
+        ps -eo rss=,comm= --sort=-rss | head -n 4 | awk '{printf "  rss: %d MB %s\n", $1/1024, $2}'
+        free -m | awk '/Swap/{print "  swap used MB: "$3}'
       done ) &
     WATCH=$!
     # MAKE_TIMEOUT (e.g. 200m): stop make before the job limit, so the step fails with the
     # timing table instead of the job being cancelled with an empty log.
+    # MAKE_MEMORY_MAX (e.g. 13G): run make in a systemd scope with that memory limit, so a
+    # compiler that outgrows the runner is killed (visible error, log kept) instead of starving
+    # the runner agent ("lost communication", no log at all: CUDA plugin, Dec 12, 2026).
+    CAP=()
+    if [ -n "${MAKE_MEMORY_MAX:-}" ]; then
+        CAP=(sudo systemd-run --scope --quiet -p "MemoryMax=$MAKE_MEMORY_MAX" -p "MemorySwapMax=${MAKE_SWAP_MAX:-2G}"
+             --uid="$(id -u)" --gid="$(id -g)" env PATH="$PATH" LD_LIBRARY_PATH="$LD_LIBRARY_PATH" HOME="$HOME")
+        echo "make runs with MemoryMax=$MAKE_MEMORY_MAX MemorySwapMax=${MAKE_SWAP_MAX:-2G}, -j$JOBS"
+    fi
     rc=0
-    timeout "${MAKE_TIMEOUT:-0}" nice -n 19 make -j"$JOBS" "${TARGETS[@]}" > "make_$NAME.log" 2>&1 || rc=$?
+    timeout "${MAKE_TIMEOUT:-0}" "${CAP[@]}" nice -n 19 make -j"$JOBS" "${TARGETS[@]}" > "make_$NAME.log" 2>&1 || rc=$?
     kill "$WATCH" 2>/dev/null || true
-    echo "Slowest compiles (seconds, object):"; sort -rn "$TIMING_LOG" | head -n 15
+    echo "Slowest compiles (seconds, peak RSS MB, object):"; sort -rn "$TIMING_LOG" | head -n 15
+    grep FAILED "$TIMING_LOG" || true
     awk '{s+=$1} END {printf "%d compiles, %d s compiler time in total\n", NR, s}' "$TIMING_LOG"
     if [ "$rc" = 124 ]; then echo "make stopped after MAKE_TIMEOUT=$MAKE_TIMEOUT"; exit 1; fi
     if [ "$rc" != 0 ]; then
