@@ -1,0 +1,30 @@
+
+== M2-rep 800 K, n = 30 paired seeds ==
+  arm A (B0): <=1.7 A 30/30 Wilson [0.886, 1.000]  >3 A (dissoc) 0  collapses 0  r max: median 1.564, max 1.655  plan changes total/heavy/NHO/otherH 12/0/10/2 largest |dE_jump| 0.18 kcal/mol
+     runs > 1.7 A or collapsed (seed, r max): []
+  arm B (V1a): <=1.7 A 25/30 Wilson [0.664, 0.927]  >3 A (dissoc) 0  collapses 0  r max: median 1.642, max 1.811  plan changes total/heavy/NHO/otherH 19984/0/19983/1 largest |dE_jump| 7.59 kcal/mol
+     runs > 1.7 A or collapsed (seed, r max): [(100, 1.777), (108, 1.811), (110, 1.704), (116, 1.744), (128, 1.707)]
+  share diff B-A: mean -0.167 CI [-0.300, -0.033] (+0 -5 =25); r max diff mean +0.0864 A CI [+0.0696, +0.1039]
+  rule: (i) B >= 28/30: False; (ii) no dissociation in B: True; (iii) CI lower > -0.15: False -> M2 NOT met
+
+== M2-rep 1000 K, n = 30 paired seeds ==
+  arm A (B0): <=1.7 A 30/30 Wilson [0.886, 1.000]  >3 A (dissoc) 0  collapses 0  r max: median 1.563, max 1.650  plan changes total/heavy/NHO/otherH 6/0/4/2 largest |dE_jump| 0.02 kcal/mol
+     runs > 1.7 A or collapsed (seed, r max): []
+  arm B (V1a): <=1.7 A 23/30 Wilson [0.591, 0.882]  >3 A (dissoc) 0  collapses 0  r max: median 1.677, max 1.824  plan changes total/heavy/NHO/otherH 16499/0/16412/87 largest |dE_jump| 6.21 kcal/mol
+     runs > 1.7 A or collapsed (seed, r max): [(108, 1.824), (110, 1.731), (111, 1.761), (114, 1.775), (118, 1.721), (125, 1.725), (126, 1.712)]
+  share diff B-A: mean -0.233 CI [-0.400, -0.100] (+0 -7 =23); r max diff mean +0.1056 A CI [+0.0843, +0.1266]
+  rule: (i) B >= 28/30: False; (ii) no dissociation in B: True; (iii) CI lower > -0.15: False -> M2 NOT met
+
+== M3-rep amide_w30, n = 10 paired seeds ==
+  arm A (B0): collapses 0  drift median -0.188, |drift| median 0.377, max |drift| 4.690 kcal/mol/ps; S_master median 286.49 (mean 278.44) kcal/mol, rebuilds median 957
+  arm B (V1a): collapses 0  drift median +0.047, |drift| median 0.658, max |drift| 5.223 kcal/mol/ps; S_master median 76.97 (mean 111.24) kcal/mol, rebuilds median 684
+  d = |drift_B| - |drift_A|: mean +0.553 CI [-0.813, +1.987] (+5 -5); Q19-style |median B| - |median A| -0.141
+  S_master diff B-A: mean -167.20 CI [-240.63, -83.89] kcal/mol; |drift| vs S: pooled n = 20 Spearman -0.23 Pearson -0.20; paired differences n = 10 Spearman -0.30 Pearson -0.03
+  rule: upper CI +1.987 <= 0.3 -> M3 NOT met; rebuild sum explains drift: False
+
+== M3-rep mamide_w25, n = 10 paired seeds ==
+  arm A (B0): collapses 0  drift median -0.770, |drift| median 0.770, max |drift| 1.114 kcal/mol/ps; S_master median 0.04 (mean 0.04) kcal/mol, rebuilds median 45
+  arm B (V1a): collapses 0  drift median -0.987, |drift| median 0.987, max |drift| 1.590 kcal/mol/ps; S_master median 9.64 (mean 46.31) kcal/mol, rebuilds median 317
+  d = |drift_B| - |drift_A|: mean +0.297 CI [+0.059, +0.549] (+8 -2); Q19-style |median B| - |median A| +0.217
+  S_master diff B-A: mean +46.27 CI [+5.54, +119.62] kcal/mol; |drift| vs S: pooled n = 20 Spearman +0.04 Pearson +0.35; paired differences n = 10 Spearman -0.24 Pearson +0.65
+  rule: upper CI +0.549 <= 0.3 -> M3 NOT met; rebuild sum explains drift: False
