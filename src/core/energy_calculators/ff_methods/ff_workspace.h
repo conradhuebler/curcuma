@@ -557,6 +557,10 @@ struct RevSettings {
     double well_pi_weight = 0.70;
     double well_switch_begin = 0.20;
     double well_switch_end = 0.40;
+    /// RWP-Q Q16 way 1 (Claude Generated, Dec 22, 2026; PARAM rev_well_tail_match, opt-in): form 6 only. The Morse range a is
+    /// chosen so that the tail has recovered at x_e = well_switch_end R_cov the share 1 - exp(-alpha x_e^2) of its depth that the
+    /// GFN-FF Gaussian recovers there: a = -ln(1 - sqrt(1 - exp(-alpha x_e^2))) / x_e, instead of a = sqrt(alpha |k_b| / D).
+    bool well_tail_match = false;
     /// rev-gfnff 3b diagnostic: when >= 0, every bond's continuous order is replaced by this
     /// value before the order-resolved well table is read (PARAM rev_well_order_override).
     double well_order_override = -1.0;

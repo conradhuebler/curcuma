@@ -3570,7 +3570,20 @@ void FFWorkspace::prepareWellForms()
             // added a TM-ligand depth; that addition (in units of |k_b|) goes on top of the sigma/pi depth.
             if (m_rev.well_form == 6 && b.rev_depth_scale != 1.0)
                 D6 += kb6 * (b.rev_depth_scale - 1.0);
-            m_rev_well[p] = RevWellPar{ D6, std::sqrt(b.exponent * kb6 / D6), m_rev.rcov[b.i] + m_rev.rcov[b.j], 6 };
+            double a6 = std::sqrt(b.exponent * kb6 / D6);
+            // RWP-Q Q16 way 1 (Claude Generated, Dec 22, 2026; RevSettings::well_tail_match, opt-in): the curvature-pinned a
+            // recovers at the switch end x_e = u2 R_cov a smaller share of the depth than the Gaussian core it replaces, so the
+            // C2 blend between them adds a falling slope and the stretch curve flattens and turns over between u1 and u2
+            // (docs/REV_GFNFF_Q16_STRETCH_TAIL_AND_ANION_BOND_FACTOR_2026-12-22.md section 1). Matched share:
+            //     (1 - exp(-a x_e))^2 = 1 - exp(-alpha x_e^2)   =>   a = -ln(1 - sqrt(1 - exp(-alpha x_e^2))) / x_e
+            // alpha = the GFN-FF pair exponent (without the HB softening, as p1 above), R_cov from atomic radii: a per-bond constant.
+            if (m_rev.well_tail_match) {
+                const double xe = m_rev.well_switch_end * (m_rev.rcov[b.i] + m_rev.rcov[b.j]);
+                const double share = 1.0 - std::exp(-b.exponent * xe * xe);
+                if (xe > 0.0 && share > 0.0 && share < 1.0)
+                    a6 = -std::log(1.0 - std::sqrt(share)) / xe;
+            }
+            m_rev_well[p] = RevWellPar{ D6, a6, m_rev.rcov[b.i] + m_rev.rcov[b.j], 6 };
             continue;
         }
         // TM ligand depth prototype (Claude Generated, Nov 18, 2026; rev_tm_x_depth / rev_tm_l_depth, opt-in). Outside

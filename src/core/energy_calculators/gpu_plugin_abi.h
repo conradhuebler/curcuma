@@ -148,10 +148,11 @@
 //      (Claude Generated).
 // 47 = Dec 2026, RWP-Q Q15: rev_anion_hyb_bond_keep, new member GFNFFTopology::hybridization_bond (sizeof(GFNFF) via
 //      m_cached_topology) (Claude Generated).
+// 48 = Dec 2026, RWP-Q Q16: rev_well_tail_match, RevSettings::well_tail_match (FFWorkspace layout) (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 47
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 48
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

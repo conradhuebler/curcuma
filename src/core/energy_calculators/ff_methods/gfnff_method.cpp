@@ -818,6 +818,19 @@ GFNFF::GFNFF(const json& parameters)
         // unchanged); only the window end is checked here. Fallbacks == PARAM defaults in gfnff.h.
         if (m_parameters.value("react_frag_heavy_split_blend", false) && !(m_parameters.value("react_frag_heavy_split_s_max", 1.25) > 1.0))
             throw std::runtime_error("GFN-FF: react_frag_heavy_split_s_max must be > 1 (window end in r / pass-1 threshold)");
+        // rev_anion_bond_factor (Claude Generated, Dec 22, 2026, RWP-Q Q16 way 2): parsed here once for the checks (no member, read
+        // again by getGFNFFBondParameters); refused with rev_anion_hyb_bond_keep, ignored with a warning without the rule.
+        {
+            const std::string bf = m_parameters.value("rev_anion_bond_factor", std::string(""));
+            if (!bf.empty()) {
+                double lam[17];
+                parseAnionBondFactor(bf, lam);   // throws on a malformed entry or a value outside [1.0, 1.2896]
+                if (m_parameters.value("rev_anion_hyb_bond_keep", false))
+                    throw std::runtime_error("GFN-FF: rev_anion_bond_factor cannot be combined with rev_anion_hyb_bond_keep");
+                if (!m_parameters.value("rev_anion_hyb_protonated", false))
+                    CurcumaLogger::warn("rev_anion_bond_factor has no effect without rev_anion_hyb_protonated true - ignored");
+            }
+        }
         if (m_frag_ensemble && m_topology_mode == "react" && !m_react_frag_ensemble) {
             CurcumaLogger::warn("GFNFF: frag_charge_model ensemble is not available in react topology mode - using the reference rule");
             m_frag_ensemble = false;
@@ -6080,6 +6093,10 @@ std::string GFNFF::computeTopologyFingerprint() const
         if (!el.empty()) data += "|anionhyb_el=" + el;
         if (m_parameters.value("rev_anion_hyb_co_fix", false)) data += "|anionhyb_co=1";
         if (m_parameters.value("rev_anion_hyb_bond_keep", false)) data += "|anionhyb_bk=1";  // Q15 (Dec 21, 2026)
+        {   // Q16 way 2 (Dec 22, 2026): appended only when set
+            const std::string bf = m_parameters.value("rev_anion_bond_factor", std::string(""));
+            if (!bf.empty()) data += "|anionbf=" + bf;
+        }
     }
     // Use std::hash for a fast, non-cryptographic fingerprint
     size_t hash = std::hash<std::string>{}(data);
@@ -8193,6 +8210,43 @@ bool GFNFF::isOxoniumCentre(int atom, const TopologyInfo& topo) const
     return true;
 }
 
+/**
+ * @brief Parse rev_anion_bond_factor ("N:1.15,P:1.05") into per-element interpolation weights (Claude Generated, Dec 22, 2026, Q16 way 2).
+ *
+ * lambda[Z] = (f_Z - 1) / (bstren(2) * 1.04 - 1) for Z in {N, O, P, S}, 0 for every other or unlisted element. f_Z is the bond strength
+ * the anionic sp3-site C-N bond gets: 1.0 = the rule value (V1a), 1.2896 = 1.24 * 1.04 = the reference sp3-N/sp2 value (F1.19).
+ * @throws std::runtime_error on an unknown element, a malformed number or f outside [1.0, 1.2896]
+ * @return true if at least one element has lambda != 0
+ */
+bool GFNFF::parseAnionBondFactor(const std::string& spec, double lambda[17])
+{
+    for (int z = 0; z < 17; ++z) lambda[z] = 0.0;
+    constexpr double f_max = 1.24 * 1.04;   // bstren(2) * 1.04 of gfnff_par.h, the N sp3-sp2 bond strength
+    bool any = false;
+    std::stringstream ss(spec);
+    std::string tok;
+    while (std::getline(ss, tok, ',')) {
+        tok.erase(std::remove_if(tok.begin(), tok.end(), ::isspace), tok.end());
+        if (tok.empty()) continue;
+        const auto colon = tok.find(':');
+        if (colon == std::string::npos)
+            throw std::runtime_error("rev_anion_bond_factor: entry '" + tok + "' is not ELEMENT:VALUE");
+        std::string el = tok.substr(0, colon);
+        for (auto& c : el) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        int z = 0;
+        if (el == "N") z = 7; else if (el == "O") z = 8; else if (el == "P") z = 15; else if (el == "S") z = 16;
+        else throw std::runtime_error("rev_anion_bond_factor: unknown site element '" + el + "' (allowed: N, O, P, S)");
+        double f = 0.0;
+        try { size_t pos = 0; f = std::stod(tok.substr(colon + 1), &pos); if (pos != tok.size() - colon - 1) throw std::invalid_argument(""); }
+        catch (const std::exception&) { throw std::runtime_error("rev_anion_bond_factor: '" + tok + "' has no valid number"); }
+        if (!(f >= 1.0 - 1e-12 && f <= f_max + 1e-12))
+            throw std::runtime_error(fmt::format("rev_anion_bond_factor: {} = {} outside [1.0, {:.4f}]", el, f, f_max));
+        lambda[z] = (f - 1.0) / (f_max - 1.0);
+        if (lambda[z] != 0.0) any = true;
+    }
+    return any;
+}
+
 GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z1, int z2,
                                                       double distance, const TopologyInfo& topo) const
 {
@@ -8375,8 +8429,10 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
     // Q15 (Claude Generated, Dec 21, 2026): with rev_anion_hyb_bond_keep the bond parameters read the hybridisation from
     // before the anionic-site rule at a fired site (topo.hybridization_bond; empty when off = topo.hybridization, bit for bit).
     // hybridization_bond holds the pre-rule value of a fired site and -1 elsewhere.
+    // Q16 way 2 (Dec 22, 2026): rev_anion_bond_factor fills hybridization_bond too, but the substitution is bond_keep's alone.
+    const bool anion_bond_keep = m_parameters.value("rev_anion_hyb_bond_keep", false);
     auto hyb_bond = [&](int a) -> int {
-        if (topo.hybridization_bond.size() == topo.hybridization.size() && topo.hybridization_bond[a] >= 0)
+        if (anion_bond_keep && topo.hybridization_bond.size() == topo.hybridization.size() && topo.hybridization_bond[a] >= 0)
             return topo.hybridization_bond[a];
         return topo.hybridization[a];
     };
@@ -8687,6 +8743,42 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
             // Bridging H (Z=1) or F (Z=9): bstrength = bstren[1] * 0.30
             if (z1 == 9 || (z1 == 1 && h_sp)) bstrength = bstren[1] * 0.30;
             if (z2 == 9 || (z2 == 1 && h_sp)) bstrength = bstren[1] * 0.30;
+        }
+    }
+
+    // RWP-Q Q16 way 2 (Claude Generated, Dec 22, 2026; opt-in rev_anion_bond_factor): at a bond of a site fired by
+    // rev_anion_hyb_protonated the bond strength is interpolated between the rule value (bstrength above, from the rule's sp3)
+    // and the value of the pre-rule hybridisation, bstrength = b_rule + lambda_X (b_pre - b_rule), lambda_X per site element.
+    // b_pre repeats the bsmat / hypervalent / N sp3-sp2 / CO steps above with the pre-rule hyb (a fired N/O/P/S site is never a
+    // bridging H or halogen, so the bridge block does not apply). Off (empty string) = no code runs, bit for bit.
+    if (!anion_bond_keep && topo.hybridization_bond.size() == topo.hybridization.size()
+        && (topo.hybridization_bond[atom1] >= 0 || topo.hybridization_bond[atom2] >= 0)) {
+        const std::string bf = m_parameters.value("rev_anion_bond_factor", std::string(""));
+        double lam[17];
+        if (!bf.empty() && parseAnionBondFactor(bf, lam)) {
+            const int site = (topo.hybridization_bond[atom1] >= 0) ? atom1 : atom2;
+            const int zs = m_atoms[site];
+            const double lambda = (zs >= 0 && zs < 17) ? lam[zs] : 0.0;
+            if (lambda != 0.0) {
+                const int p1 = (topo.hybridization_bond[atom1] >= 0) ? topo.hybridization_bond[atom1] : hyb1;
+                const int p2 = (topo.hybridization_bond[atom2] >= 0) ? topo.hybridization_bond[atom2] : hyb2;
+                int mi = (p1 < 1 || p1 > 3) ? 3 : p1;
+                int mj = (p2 < 1 || p2 > 3) ? 3 : p2;
+                if (m_rev_settings.enabled && m_rev_settings.h_scope && m_rev_settings.h_scope_h1) {
+                    if (z1 == 1) mi = 3;
+                    if (z2 == 1) mj = 3;
+                }
+                const int hi = std::max(mi, mj), hj = std::min(mi, mj);
+                const int hi_raw = std::max(p1, p2), hj_raw = std::min(p1, p2);
+                double b_pre;
+                if (z1 == 1 && z2 == 1) b_pre = bstren[1];
+                else if (hi_raw == 5 || hj_raw == 5) b_pre = bstren[4];
+                else b_pre = bsmat[hi][hj];
+                if (hi_raw == 3 && hj_raw == 2 && (z1 == 7 || z2 == 7)) b_pre = bstren[2] * 1.04;
+                const bool sp_pre = (hi_raw == 1 || hj_raw == 1) && !(hi_raw == 5 || hj_raw == 5);
+                if (sp_pre && ((z1 == 6 && z2 == 8) || (z1 == 8 && z2 == 6))) b_pre = bstren[3] * 0.90;
+                bstrength = bstrength + lambda * (b_pre - bstrength);
+            }
         }
     }
 
@@ -12216,7 +12308,9 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
         // (bstrength, N sp3/sp2 rule, bond type, r0 shift) while every other consumer sees the rule's sp3.
         // Stored per atom: the pre-rule hyb of a fired site, -1 elsewhere (not a copy of hyb: later topology steps such as
         // the GEODEP sp2 -> sp3 promotion still change other atoms, and those changes must reach the bond term).
-        const bool bond_keep = hyb_before_anion_rule && m_parameters.value("rev_anion_hyb_bond_keep", false);
+        // Q16 way 2 (Dec 22, 2026): rev_anion_bond_factor needs the pre-rule hyb of a fired site as well (read only by its block)
+        const bool bond_keep = hyb_before_anion_rule && (m_parameters.value("rev_anion_hyb_bond_keep", false)
+                                                         || !m_parameters.value("rev_anion_bond_factor", std::string("")).empty());
         if (bond_keep) hyb_before_anion_rule->assign(m_atomcount, -1);
         std::vector<int> candidates;
         std::vector<int> group_count(ngroup, 0);
@@ -18190,6 +18284,7 @@ void GFNFF::setupRevSettings()
         rv.well_pi_weight = m_parameters.value("rev_well_pi_weight", 0.70);
         rv.well_switch_begin = m_parameters.value("rev_well_switch_begin", 0.20);
         rv.well_switch_end = m_parameters.value("rev_well_switch_end", 0.40);
+        rv.well_tail_match = m_parameters.value("rev_well_tail_match", false);   // Q16 way 1 (Dec 22, 2026)
         if (rv.well_form == 7) {
             // G0 fourth design 'strength' (Claude Generated, Nov 18, 2026): same core/tail as sigmapi, depth from
             // Bond::rev_depth_scale (generateBondsNative reads the two PARAMs with the same fallbacks).
