@@ -1,0 +1,50 @@
+
+== part c (runs_c, NVE 1 ps) ==
+amide_w30   B0        42 coll F t_end 1000.0 drift  -0.16 net  0.26 rowjmp  0.38 plan  721 div -
+amide_w30   B0        43 coll F t_end 1000.0 drift  +0.12 net  0.07 rowjmp  0.54 plan  825 div -
+amide_w30   B0        44 coll F t_end 1000.0 drift  +0.17 net  0.03 rowjmp  0.62 plan  698 div -
+amide_w30   B0Xh      42 coll F t_end 1000.0 drift  -0.16 net  0.26 rowjmp  0.38 plan  721 div inf
+amide_w30   B0Xh      43 coll F t_end 1000.0 drift  +0.12 net  0.07 rowjmp  0.54 plan  825 div inf
+amide_w30   B0Xh      44 coll F t_end 1000.0 drift  +0.17 net  0.03 rowjmp  0.62 plan  698 div inf
+amide_w30   V1a       42 coll F t_end 1000.0 drift  +1.28 net  0.93 rowjmp  0.69 plan  273 div -
+amide_w30   V1a       43 coll F t_end 1000.0 drift  +0.59 net  0.17 rowjmp  0.80 plan  737 div -
+amide_w30   V1a       44 coll F t_end 1000.0 drift  +0.72 net  0.37 rowjmp  0.53 plan  679 div -
+amide_w30   V1aXh     42 coll F t_end 1000.0 drift  +0.43 net  0.15 rowjmp  0.60 plan  393 div 116.2
+amide_w30   V1aXh     43 coll F t_end 1000.0 drift  +0.59 net  0.17 rowjmp  0.80 plan  737 div inf
+amide_w30   V1aXh     44 coll F t_end 1000.0 drift  +0.72 net  0.37 rowjmp  0.53 plan  679 div inf
+amide_w30   V1aXhS    42 coll F t_end 1000.0 drift  +0.43 net  0.15 rowjmp  0.60 plan  393 div inf
+amide_w30   V1aXhS    43 coll F t_end 1000.0 drift  +0.59 net  0.17 rowjmp  0.80 plan  737 div inf
+amide_w30   V1aXhS    44 coll F t_end 1000.0 drift  +0.72 net  0.37 rowjmp  0.53 plan  679 div inf
+mamide_w25  B0        42 coll F t_end 1000.0 drift  -0.24 net  0.22 rowjmp  0.14 plan    0 div -
+mamide_w25  B0        43 coll F t_end 1000.0 drift  -0.30 net  0.43 rowjmp  0.11 plan    0 div -
+mamide_w25  B0        44 coll F t_end 1000.0 drift  -1.13 net  0.90 rowjmp  0.46 plan    0 div -
+mamide_w25  B0Xh      42 coll F t_end 1000.0 drift  -0.24 net  0.22 rowjmp  0.14 plan    0 div inf
+mamide_w25  B0Xh      43 coll F t_end 1000.0 drift  -0.30 net  0.43 rowjmp  0.11 plan    0 div inf
+mamide_w25  B0Xh      44 coll F t_end 1000.0 drift  -1.13 net  0.90 rowjmp  0.46 plan    0 div inf
+mamide_w25  V1a       42 coll F t_end 1000.0 drift  -0.51 net  0.36 rowjmp  0.28 plan  145 div -
+mamide_w25  V1a       43 coll F t_end 1000.0 drift  -0.21 net  0.30 rowjmp  0.11 plan    0 div -
+mamide_w25  V1a       44 coll F t_end 1000.0 drift  -0.93 net  0.78 rowjmp  0.37 plan   48 div -
+mamide_w25  V1aXh     42 coll F t_end 1000.0 drift  -0.37 net  0.40 rowjmp  0.13 plan    0 div 353.5
+mamide_w25  V1aXh     43 coll F t_end 1000.0 drift  -0.21 net  0.30 rowjmp  0.11 plan    0 div inf
+mamide_w25  V1aXh     44 coll F t_end 1000.0 drift  -0.93 net  0.78 rowjmp  0.37 plan   48 div inf
+mamide_w25  V1aXhS    42 coll F t_end 1000.0 drift  -0.37 net  0.40 rowjmp  0.13 plan    0 div inf
+mamide_w25  V1aXhS    43 coll F t_end 1000.0 drift  -0.21 net  0.30 rowjmp  0.11 plan    0 div inf
+mamide_w25  V1aXhS    44 coll F t_end 1000.0 drift  -0.93 net  0.78 rowjmp  0.37 plan   48 div inf
+medians (n = 3 per cell): drift, |median drift| - |B0|, net change, net - B0
+  amide_w30   B0      n = 3 drift  +0.12 (d|.| +0.00)  net  0.07 (+0.00)  collapse 0/3
+  amide_w30   B0Xh    n = 3 drift  +0.12 (d|.| +0.00)  net  0.07 (+0.00)  collapse 0/3
+  amide_w30   V1a     n = 3 drift  +0.72 (d|.| +0.60)  net  0.37 (+0.29)  collapse 0/3
+  amide_w30   V1aXh   n = 3 drift  +0.59 (d|.| +0.47)  net  0.17 (+0.10)  collapse 0/3
+  amide_w30   V1aXhS  n = 3 drift  +0.59 (d|.| +0.47)  net  0.17 (+0.10)  collapse 0/3
+  mamide_w25  B0      n = 3 drift  -0.30 (d|.| +0.00)  net  0.43 (+0.00)  collapse 0/3
+  mamide_w25  B0Xh    n = 3 drift  -0.30 (d|.| +0.00)  net  0.43 (+0.00)  collapse 0/3
+  mamide_w25  V1a     n = 3 drift  -0.51 (d|.| +0.21)  net  0.36 (-0.07)  collapse 0/3
+  mamide_w25  V1aXh   n = 3 drift  -0.37 (d|.| +0.07)  net  0.40 (-0.04)  collapse 0/3
+  mamide_w25  V1aXhS  n = 3 drift  -0.37 (d|.| +0.07)  net  0.40 (-0.04)  collapse 0/3
+
+== part d (runs_d, cl_w30 / h3o_w30 2000 K NVT) ==
+  B0      n = 6 collapses 0  Cl-O formations (cl s42/43/44) 0/1/0 sum 1  rebuilds 2293
+  B0Xh    n = 6 collapses 0  Cl-O formations (cl s42/43/44) 2/0/2 sum 4  rebuilds 2635
+  V1a     n = 6 collapses 0  Cl-O formations (cl s42/43/44) 0/1/0 sum 1  rebuilds 2293
+  V1aXh   n = 6 collapses 0  Cl-O formations (cl s42/43/44) 2/0/2 sum 4  rebuilds 2635
+  V1aXhS  n = 6 collapses 0  Cl-O formations (cl s42/43/44) 3/0/2 sum 5  rebuilds 2446
