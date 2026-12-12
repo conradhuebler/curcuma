@@ -123,8 +123,10 @@ make)
              --uid="$(id -u)" --gid="$(id -g)" env PATH="$PATH" LD_LIBRARY_PATH="$LD_LIBRARY_PATH" HOME="$HOME")
         echo "make runs with MemoryMax=$MAKE_MEMORY_MAX MemorySwapMax=${MAKE_SWAP_MAX:-2G}, -j$JOBS"
     fi
+    # MAKE_KEEP_GOING=1: make -k, so one failing compile does not hide the times of the others.
+    KEEP=(); [ "${MAKE_KEEP_GOING:-0}" = 1 ] && KEEP=(-k)
     rc=0
-    timeout "${MAKE_TIMEOUT:-0}" "${CAP[@]}" nice -n 19 make -j"$JOBS" "${TARGETS[@]}" > "make_$NAME.log" 2>&1 || rc=$?
+    timeout "${MAKE_TIMEOUT:-0}" "${CAP[@]}" nice -n 19 make "${KEEP[@]}" -j"$JOBS" "${TARGETS[@]}" > "make_$NAME.log" 2>&1 || rc=$?
     kill "$WATCH" 2>/dev/null || true
     echo "make exit code $rc"
     # sort | head under pipefail: sort gets SIGPIPE on a long log, so the status is ignored.

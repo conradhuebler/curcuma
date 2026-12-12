@@ -119,7 +119,8 @@ jobs:
   # jobs may use nearly GitHub's 6 hour maximum; MAKE_TIMEOUT stops make before the job limit so
   # the step still prints and uploads the per-file compile times (artifact timing-<b>-<isa>).
   # MAKE_MEMORY_MAX: both CUDA runners of Dec 12 were lost after 4 hours (no log kept); with the
-  # cap a compiler that outgrows the 16 GB runner is killed with a visible error instead.
+  # cap a compiler that outgrows the 16 GB runner is killed with a visible error instead
+  # (xtb_gpu_context.cu was killed at 13.2 GB with a 13G cap, run 49016434978).
   plugin:
     name: plugin-${{ matrix.backend }} (${{ matrix.isa }})
     if: ${{ inputs.gpu }}
@@ -148,7 +149,9 @@ jobs:
       - name: Build ${{ matrix.backend }} plugin
         env:
           MAKE_TIMEOUT: 320m
-          MAKE_MEMORY_MAX: 13G
+          MAKE_MEMORY_MAX: 14G
+          MAKE_SWAP_MAX: 3G
+          MAKE_KEEP_GOING: 1
         run: bash scripts/ci/linux_host_gpu_build.sh make GenerateParams curcuma_${{ matrix.backend }}
 
       - name: Package
