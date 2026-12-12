@@ -1,0 +1,116 @@
+Q20: n = 14 DLPNO stretch curves; kappa grid 241 points 0.25..8; exponent pairs {'P1': ((4, 2), (8, 4)), 'P2': ((3, 2), (6, 3)), 'P3': ((4, 2), (12, 6))}
+
+Section 0: kappa = 1 (curvature of the Gaussian core) per form, median |ln ratio| / median RMS (kcal/mol) / median tail RMS, n = 14
+  P1     kappa 1.000: 1.083 / 28.62 / 40.49
+  P2     kappa 1.000: 1.147 / 28.09 / 39.33
+  P3     kappa 1.000: 1.022 / 28.37 / 40.38
+  morse  kappa 1.000: 0.771 / 25.66 / 37.04
+  invalid curves (not single-minimum monotonic) over the whole kappa grid, count of (kappa, species) combinations out of 3374 : {'P1': 1568, 'P2': 1436, 'P3': 1446, 'morse': 0}
+
+Section 1: per-species kappa* (rise ratio exactly 1), a at f = 1.0 frame; n = 14
+species       pair      P1      P2      P3   morse   a(P1) a(P2) a(P3)
+ch3nh_m       CN      2.68    2.39    3.61    1.57    0.66   0.30   0.78
+ch3nh2        CN      3.74    3.18    5.31    2.30    0.38  -0.12   0.62
+ch3ph_m       CP      none    none    none    none    --     --     --  
+ch3ph2        CP      4.10    3.32    6.11    3.49   -0.36  -1.24   0.18
+ch3o_m        CO      5.08    4.12    7.80    2.88    0.26  -0.25   0.50
+ch3oh         CO      3.03    2.66    4.09    1.89    0.53   0.10   0.72
+ch3s_m        CS      none    none    none    none    --     --     --  
+ch3sh         CS      5.52    4.40    none    6.30   -0.76  -1.84   --  
+me2n_m        CN      2.85    2.53    3.82    1.71    0.62   0.23   0.76
+me2nh         CN      4.14    3.49    5.89    2.65    0.28  -0.27   0.56
+n2h3_m        NN      none    none    none    none    --     --     --  
+n2h4          NN      4.87    4.00    7.12    2.92    0.24  -0.30   0.52
+vinylamide_m  CN      3.75    3.15    5.44    2.27    0.34  -0.17   0.58
+vinylamine    CN      2.97    2.58    4.04    1.83    0.47  -0.01   0.68
+  P1: n roots 11/14, median kappa* 3.75, min 2.68, max 5.52, max/min 2.06, 10th-90th percentile ratio 1.79
+  P2: n roots 11/14, median kappa* 3.18, min 2.39, max 4.40, max/min 1.85, 10th-90th percentile ratio 1.63
+  P3: n roots 10/14, median kappa* 5.38, min 3.61, max 7.80, max/min 2.16, 10th-90th percentile ratio 1.89
+  morse: n roots 11/14, median kappa* 2.30, min 1.57, max 6.30, max/min 4.02, 10th-90th percentile ratio 2.04
+ per element pair median kappa* (n per pair) and max/min of the 5 pair medians:
+  P1     CN(n6 of 6) 3.36 CO(n2 of 2) 4.06 CP(n1 of 2) 4.10 CS(n1 of 2) 5.52 NN(n1 of 2) 4.87  -> spread 1.64
+  P2     CN(n6 of 6) 2.87 CO(n2 of 2) 3.39 CP(n1 of 2) 3.32 CS(n1 of 2) 4.40 NN(n1 of 2) 4.00  -> spread 1.54
+  P3     CN(n6 of 6) 4.67 CO(n2 of 2) 5.95 CP(n1 of 2) 6.11 NN(n1 of 2) 7.12  -> spread 1.52
+  morse  CN(n6 of 6) 2.05 CO(n2 of 2) 2.38 CP(n1 of 2) 3.49 CS(n1 of 2) 6.30 NN(n1 of 2) 2.92  -> spread 3.08
+ C-N only (n = 6): P1 [2.68, 3.74, 2.85, 4.14, 3.75, 2.97], morse [1.57, 2.3, 1.71, 2.65, 2.27, 1.83]
+ by element (non-C atom): N: 2.68 3.74 2.85 4.14 None 4.87 3.75 2.97, O: 5.08 3.03, S: None 5.52, P: None 4.1
+
+Section 2: (G) global kappa, leave-one-species-out (13 train / 1 test); pair + kappa picked per fold on the training curves; n = 14 test curves
+ two-term (P chosen per fold): picks {'P2': 10, 'P3': 4}, fold kappa median 3.17 (min 3.17, max 5.82)
+  two-term (P chosen per fold) all             n=14 med|ln| 0.335  med RMS  25.78  med tail RMS  35.66  in band 10/14  floored 0
+  two-term (P chosen per fold) n10             n=10 med|ln| 0.294  med RMS  27.29  med tail RMS  39.73  in band 9/10  floored 0
+ Morse, free curvature: picks {'morse': 14}, fold kappa median 2.31 (min 2.28, max 2.56)
+  Morse, free curvature all                    n=14 med|ln| 0.254  med RMS  22.49  med tail RMS  31.28  in band 9/14  floored 0
+  Morse, free curvature n10                    n=10 med|ln| 0.203  med RMS  25.29  med tail RMS  36.86  in band 8/10  floored 0
+ P1 only: picks {'P1': 14}, fold kappa median 3.78 (min 3.72, max 4.06)
+  P1 only all                                  n=14 med|ln| 0.330  med RMS  24.86  med tail RMS  34.12  in band 9/14  floored 0
+  P1 only n10                                  n=10 med|ln| 0.290  med RMS  28.52  med tail RMS  41.48  in band 8/10  floored 0
+ P2 only: picks {'P2': 14}, fold kappa median 3.17 (min 3.13, max 3.22)
+  P2 only all                                  n=14 med|ln| 0.279  med RMS  25.78  med tail RMS  35.66  in band 10/14  floored 0
+  P2 only n10                                  n=10 med|ln| 0.258  med RMS  27.29  med tail RMS  39.73  in band 9/10  floored 0
+ P3 only: picks {'P3': 14}, fold kappa median 5.58 (min 5.34, max 5.82)
+  P3 only all                                  n=14 med|ln| 0.342  med RMS  25.21  med tail RMS  35.54  in band 9/14  floored 0
+  P3 only n10                                  n=10 med|ln| 0.293  med RMS  29.51  med tail RMS  42.71  in band 8/10  floored 0
+ in-sample pooled (all 14) best: two-term: P2 kappa 3.17 mean|ln| 0.403 mean RMS 27.47; morse: morse kappa 2.31 mean|ln| 0.419 mean RMS 27.50; P1: P1 kappa 3.78 mean|ln| 0.406 mean RMS 27.47; P2: P2 kappa 3.17 mean|ln| 0.403 mean RMS 27.47; P3: P3 kappa 5.50 mean|ln| 0.406 mean RMS 27.74
+ validity (single minimum, monotonic) at the in-sample pooled kappa, species valid of 14: two-term 12, morse 14, P1 14, P2 12, P3 14; a at f = 1.0 frame, two-term in-sample: [-0.1, -0.11, -1.05, -1.12, 0.15, -0.17, -0.81, -0.91, -0.1, -0.11, -0.16, 0.07, -0.19, -0.36]
+ validity in LOSO test picks (two-term): 13 of 14
+ pooled kappa between exponent pairs P1/P2/P3 (in-sample): [3.78, 3.17, 5.5], max/min 1.73
+
+Section 3: (E) kappa per element, (P) per element pair, LOSO within the group; n = number of test curves
+  (E) N-containing (C-N, N-N) two-term: picks [('P1', 3.72), ('P3', 4.06), ('P3', 5.34)]
+  (E) N-containing (C-N, N-N) two-term         n= 8 med|ln| 0.305  med RMS  28.02  med tail RMS  40.77  in band 6/8  floored 0
+  (E) N-containing (C-N, N-N) Morse: picks [('morse', 1.83), ('morse', 2.28)]
+  (E) N-containing (C-N, N-N) Morse            n= 8 med|ln| 0.285  med RMS  23.26  med tail RMS  33.83  in band 7/8  floored 0
+  (P) C-N pair two-term: picks [('P1', 3.72), ('P2', 2.59), ('P3', 4.06)]
+  (P) C-N pair two-term                        n= 6 med|ln| 0.277  med RMS  26.78  med tail RMS  38.98  in band 6/6  floored 0
+  (P) C-N pair Morse: picks [('morse', 1.83), ('morse', 2.28)]
+  (P) C-N pair Morse                           n= 6 med|ln| 0.227  med RMS  23.26  med tail RMS  33.83  in band 6/6  floored 0
+  tail_match on the same C-N subset (Q18): median |ln| 0.106, RMS 23.4 (n = 6). Pairs C-O, C-S, C-P, N-N (n = 2): no statement (n < 3).
+
+Section 4: pre-registered rule
+  (1) LOSO median |ln| 0.335 < 0.245: False;  (2) LOSO median RMS 25.78 <= 21.5: False;  (3) kappa spread between element pairs <= 2 (P1 1.64, P2 1.54, P3 1.52; pair n = 6,2,2,2,2): True
+  rise-matched (kappa* per species) shape comparison, median RMS / median tail RMS (kcal/mol), species with a root:
+    P1     n=11 med RMS 27.52  med tail 39.81  med |ln| 0.000
+    P2     n=11 med RMS 25.92  med tail 37.55  med |ln| 0.000
+    P3     n=10 med RMS 28.83  med tail 41.71  med |ln| 0.000
+    morse  n=11 med RMS 24.18  med tail 35.09  med |ln| 0.000
+    tail RMS two-term P1 < Morse: 6/11;  total RMS lower: 5/11
+    tail RMS two-term P2 < Morse: 7/11;  total RMS lower: 7/11
+    tail RMS two-term P3 < Morse: 4/10;  total RMS lower: 4/10
+  LOSO (pooled kappa) tail RMS two-term < Morse: 5/14; median |ln| two-term 0.335 vs Morse 0.254
+  extra over Morse (rule: both views, lower |ln| and tail win >= 11/14): False
+  verdict: not met
+
+Section 5: tail at the rise-matched kappa*: ratio (E(f) - Emin)/(DLPNO) at f = 1.40, 1.50, 1.60, median (min..max) over species with root
+  P1     n=11  1.40: 0.87 (0.29..2.99)  1.50: 0.76 (0.19..2.51)  1.60: 0.68 (0.15..2.47)
+  P2     n=11  1.40: 0.95 (0.31..3.02)  1.50: 0.85 (0.23..2.54)  1.60: 0.79 (0.21..2.50)
+  P3     n=10  1.40: 0.82 (0.24..2.96)  1.50: 0.81 (0.12..2.47)  1.60: 0.70 (0.09..2.42)
+  morse  n=11  1.40: 0.83 (0.36..3.11)  1.50: 0.74 (0.28..2.67)  1.60: 0.68 (0.26..2.64)
+  b2 (strength, kappa as recorded) same quantity: median 1.72 (n = 14)
+
+Section 6: reference Hessians (r2SCAN-3c Opt Freq, ORCA) vs DLPNO curvature vs Gaussian core; k in kcal/mol/A^2; rigid shift of the moved atoms along the bond (the scan displacement)
+species        R_hess  Re_q15  k_r2SCAN  k_DLPNO  k_gauss r2/DLPNO g/DLPNO   g/r2
+ch3nh_m        1.4323  1.4323       686      738      463     0.93    0.63   0.67
+ch3nh2         1.4700  1.4700       708      746      332     0.95    0.45   0.47
+ch3ph_m        1.9189  1.9189       338      348      228     0.97    0.66   0.67
+ch3ph2         1.8734  1.8734       405      418      211     0.97    0.50   0.52
+ch3o_m         1.3317  1.3317       938      976      377     0.96    0.39   0.40
+ch3oh          1.4260  1.4260       754      787      344     0.96    0.44   0.46
+ch3s_m         1.8460  1.8460       413      425      270     0.97    0.63   0.65
+ch3sh          1.8386  1.8386       437      446      235     0.98    0.53   0.54
+me2n_m         1.4180  1.4180       741      789      463     0.94    0.59   0.62
+me2nh          1.4611  1.4611       716      756      326     0.95    0.43   0.46
+n2h3_m         1.5083  1.5083       463      495      438     0.93    0.88   0.95
+n2h4           1.4422  1.4422       729      773      302     0.94    0.39   0.41
+vinylamide_m   1.3337  1.3337      1102     1124      554     0.98    0.49   0.50
+vinylamine     1.3912  1.3912       911      959      511     0.95    0.53   0.56
+  n = 14: median k_r2SCAN/k_DLPNO 0.95 (min 0.93, max 0.98); k_gauss/k_DLPNO 0.51; k_gauss/k_r2SCAN 0.53 (min 0.40, max 0.95)
+  stretch frequency scales with sqrt(k): sqrt(1/0.51 median) factor needed vs DLPNO = 1.39; vs Hessian k_rr = 1.38. Model frequencies: not available (no curcuma Hessian run); only the sqrt(kappa) factor is stated.
+  median sqrt(kappa*) (P1, Morse): 1.94, 1.52 (n = 14, 14)
+
+Section 7 (POST HOC): per-species kappa_i = k_DLPNO/k_gauss (curvature at the minimum equals DLPNO, depth = model D6); rise ratio at 1.25 Re, n = 14
+  kappa_i: 1.59 2.25 1.53 1.99 2.59 2.28 1.58 1.90 1.70 2.32 1.13 2.56 2.03 1.88  median 1.94
+  P1     median ratio 0.60 (min 0.26, max 3.38), median |ln| 0.545, median RMS 24.97, median tail RMS 35.21, in band 3/14
+  P2     median ratio 0.62 (min 0.28, max 3.44), median |ln| 0.499, median RMS 23.44, median tail RMS 33.21, in band 3/14
+  P3     median ratio 0.55 (min 0.24, max 3.28), median |ln| 0.675, median RMS 26.78, median tail RMS 37.67, in band 2/14
+  morse  median ratio 0.99 (min 0.32, max 3.76), median |ln| 0.104, median RMS 22.51, median tail RMS 31.82, in band 9/14
