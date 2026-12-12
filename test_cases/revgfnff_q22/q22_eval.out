@@ -1,0 +1,264 @@
+Section 0: C1 reference path (inp.hess -> frequencies vs $vibrational_frequencies), max |diff| cm^-1 per species
+  max over 14 species 0.0002 cm^-1 (criterion 1.0): PASS
+
+Reference per species: r2SCAN-3c k_rr (kcal/mol/A^2), k_DLPNO, stretch mode nu (cm^-1) and B-vector overlap, diagonal nu_ss, R (A)
+  ch3nh_m       C-N  k     686 kDLPNO     738  nu  1004.6 ov 0.56  nu_ss  2117.8  R 1.4323
+  ch3nh2        C-N  k     708 kDLPNO     746  nu  1040.3 ov 0.43  nu_ss  2305.1  R 1.4700
+  ch3ph_m       C-P  k     338 kDLPNO     348  nu   613.4 ov 0.50  nu_ss  1423.3  R 1.9189
+  ch3ph2        C-P  k     405 kDLPNO     418  nu   664.0 ov 0.43  nu_ss  1565.0  R 1.8734
+  ch3o_m        C-O  k     938 kDLPNO     976  nu  1170.7 ov 0.69  nu_ss  2387.8  R 1.3317
+  ch3oh         C-O  k     754 kDLPNO     787  nu  1032.8 ov 0.54  nu_ss  2221.5  R 1.4260
+  ch3s_m        C-S  k     413 kDLPNO     425  nu   680.0 ov 0.61  nu_ss  1483.5  R 1.8460
+  ch3sh         C-S  k     437 kDLPNO     446  nu   689.5 ov 0.53  nu_ss  1551.6  R 1.8386
+  me2n_m        C-N  k     741 kDLPNO     789  nu  1168.0 ov 0.46  nu_ss  2226.8  R 1.4180
+  me2nh         C-N  k     716 kDLPNO     756  nu  1143.9 ov 0.30  nu_ss  2331.1  R 1.4611
+  n2h3_m        N-N  k     463 kDLPNO     495  nu   741.7 ov 0.75  nu_ss  1580.0  R 1.5083
+  n2h4          N-N  k     729 kDLPNO     773  nu   799.6 ov 0.27  nu_ss  2144.3  R 1.4422
+  vinylamide_m  C-N  k    1102 kDLPNO    1124  nu  1569.8 ov 0.34  nu_ss  2875.8  R 1.3337
+  vinylamine    C-N  k     911 kDLPNO     959  nu  1701.9 ov 0.26  nu_ss  2779.8  R 1.3912
+
+=== arm gfnff, geometry G1, n = 14 ===  max residual |gradient| of geometry 1.0e-01 Eh/A
+  species       pair   k_mod k/k_r2 k/k_DL  nu_mod  nu_ref  ov_m  ov_r nu/nu   nss_m   nss_r  e>500  e<500 imag      R
+  ch3nh_m       C-N      609   0.89   0.82   941.3  1004.6  0.35  0.56  0.94  2310.9  2117.8  0.072  0.473    0 1.4323
+  ch3nh2        C-N      474   0.67   0.63   825.3  1040.3  0.32  0.43  0.79  2174.6  2305.1  0.073  0.023    0 1.4700
+  ch3ph_m       C-P      239   0.71   0.69   508.9   613.4  0.39  0.50  0.83  1375.1  1423.3  0.116  0.131    0 1.9189
+  ch3ph2        C-P      264   0.65   0.63   530.3   664.0  0.31  0.43  0.80  1470.5  1565.0  0.142  0.245    0 1.8734
+  ch3o_m        C-O      644   0.69   0.66   955.8  1170.7  0.42  0.69  0.82  2324.1  2387.8  0.126    nan    0 1.3317
+  ch3oh         C-O      521   0.69   0.66   853.9  1032.8  0.41  0.54  0.83  2125.0  2221.5  0.086  2.060    1 1.4260
+  ch3s_m        C-S      293   0.71   0.69   578.1   680.0  0.46  0.61  0.85  1484.1  1483.5  0.067    nan    0 1.8460
+  ch3sh         C-S      292   0.67   0.65   564.9   689.5  0.36  0.53  0.82  1488.8  1551.6  0.116  0.132    0 1.8386
+  me2n_m        C-N      628   0.85   0.80   875.1  1168.0  0.21  0.46  0.75  2363.7  2226.8  0.077  0.191    0 1.4180
+  me2nh         C-N      487   0.68   0.64   796.6  1143.9  0.34  0.30  0.70  2034.7  2331.1  0.096  0.140    0 1.4611
+  n2h3_m        N-N      422   0.91   0.85   776.7   741.7  0.90  0.75  1.05  1630.9  1580.0  0.081  0.023    0 1.5083
+  n2h4          N-N      443   0.61   0.57   805.5   799.6  0.27  0.27  1.01  1921.4  2144.3  0.122  0.848    0 1.4422
+  vinylamide_m  C-N      895   0.81   0.80  1591.6  1569.8  0.27  0.34  1.01  2736.5  2875.8  0.043  0.113    0 1.3337
+  vinylamine    C-N      784   0.86   0.82  1653.1  1701.9  0.27  0.26  0.97  2725.0  2779.8  0.070  0.159    0 1.3912
+  all        n=14 median k/k_r2SCAN 0.70 (min 0.61, max 0.91); median k/k_DLPNO 0.68; median nu_stretch ratio 0.83 (0.70..1.05); median nu_ss ratio 0.96; mean err >500: 0.092, <500: 0.378; imaginary modes total 1
+  all        POOLED over modes (literal reading): >500 cm^-1 n_modes=178 mean |rel err| 0.091, signed -0.074; <500 cm^-1 n_modes=17 mean |rel err| 0.315, signed -0.097
+  median bond length change model - r2SCAN-3c (pm): +0.00 (min -0.00, max +0.00)
+  C-N        n= 6 median k/k_r2SCAN 0.83 (min 0.67, max 0.89); median k/k_DLPNO 0.80; median nu_stretch ratio 0.87 (0.70..1.01); median nu_ss ratio 0.97; mean err >500: 0.072, <500: 0.183; imaginary modes total 0
+  C-N        POOLED over modes (literal reading): >500 cm^-1 n_modes=94 mean |rel err| 0.074, signed -0.054; <500 cm^-1 n_modes=11 mean |rel err| 0.175, signed +0.094
+  anions     n= 7 median k/k_r2SCAN 0.81 (min 0.69, max 0.91); median k/k_DLPNO 0.80; median nu_stretch ratio 0.85 (0.75..1.05); median nu_ss ratio 1.00; mean err >500: 0.083, <500: 0.186; imaginary modes total 0
+  neutral    n= 7 median k/k_r2SCAN 0.67 (min 0.61, max 0.86); median k/k_DLPNO 0.64; median nu_stretch ratio 0.82 (0.70..1.01); median nu_ss ratio 0.94; mean err >500: 0.101, <500: 0.515; imaginary modes total 1
+  other pairs (n < 3, no statement): C-O n=2, C-P n=2, C-S n=2, N-N n=2
+
+=== arm b2, geometry G1, n = 14 ===  max residual |gradient| of geometry 9.8e-02 Eh/A
+  species       pair   k_mod k/k_r2 k/k_DL  nu_mod  nu_ref  ov_m  ov_r nu/nu   nss_m   nss_r  e>500  e<500 imag      R
+  ch3nh_m       C-N      600   0.88   0.81   932.3  1004.6  0.32  0.56  0.93  2280.3  2117.8  0.064  0.437    0 1.4323
+  ch3nh2        C-N      466   0.66   0.62   817.2  1040.3  0.31  0.43  0.79  2152.0  2305.1  0.087  0.012    0 1.4700
+  ch3ph_m       C-P      231   0.68   0.67   500.1   613.4  0.40  0.50  0.82  1350.8  1423.3  0.128  0.063    0 1.9189
+  ch3ph2        C-P      259   0.64   0.62   526.2   664.0  0.32  0.43  0.79  1455.9  1565.0  0.150  0.183    0 1.8734
+  ch3o_m        C-O      633   0.68   0.65   947.5  1170.7  0.42  0.69  0.81  2288.7  2387.8  0.108    nan    0 1.3317
+  ch3oh         C-O      494   0.66   0.63   833.7  1032.8  0.42  0.54  0.81  2086.2  2221.5  0.090  0.090    0 1.4260
+  ch3s_m        C-S      281   0.68   0.66   566.3   680.0  0.47  0.61  0.83  1453.6  1483.5  0.079    nan    0 1.8460
+  ch3sh         C-S      282   0.65   0.63   556.4   689.5  0.37  0.53  0.81  1465.9  1551.6  0.126  0.202    0 1.8386
+  me2n_m        C-N      622   0.84   0.79   869.1  1168.0  0.21  0.46  0.74  2339.9  2226.8  0.069  0.128    0 1.4180
+  me2nh         C-N      483   0.68   0.64   788.5  1143.9  0.23  0.30  0.69  2164.7  2331.1  0.092  0.113    0 1.4611
+  n2h3_m        N-N      371   0.80   0.75   719.8   741.7  0.91  0.75  0.97  1518.5  1580.0  0.083  0.065    0 1.5083
+  n2h4          N-N      435   0.60   0.56   797.7   799.6  0.29  0.27  1.00  1902.4  2144.3  0.127  1.027    1 1.4422
+  vinylamide_m  C-N      893   0.81   0.79  1586.2  1569.8  0.27  0.34  1.01  2729.5  2875.8  0.044  0.083    0 1.3337
+  vinylamine    C-N      778   0.85   0.81  1649.7  1701.9  0.27  0.26  0.97  2714.6  2779.8  0.078  0.177    0 1.3912
+  all        n=14 median k/k_r2SCAN 0.68 (min 0.60, max 0.88); median k/k_DLPNO 0.66; median nu_stretch ratio 0.81 (0.69..1.01); median nu_ss ratio 0.95; mean err >500: 0.095, <500: 0.215; imaginary modes total 1
+  all        POOLED over modes (literal reading): >500 cm^-1 n_modes=178 mean |rel err| 0.093, signed -0.085; <500 cm^-1 n_modes=17 mean |rel err| 0.191, signed -0.020
+  median bond length change model - r2SCAN-3c (pm): +0.00 (min -0.00, max +0.00)
+  C-N        n= 6 median k/k_r2SCAN 0.82 (min 0.66, max 0.88); median k/k_DLPNO 0.79; median nu_stretch ratio 0.86 (0.69..1.01); median nu_ss ratio 0.96; mean err >500: 0.072, <500: 0.158; imaginary modes total 0
+  C-N        POOLED over modes (literal reading): >500 cm^-1 n_modes=94 mean |rel err| 0.074, signed -0.065; <500 cm^-1 n_modes=11 mean |rel err| 0.146, signed +0.056
+  anions     n= 7 median k/k_r2SCAN 0.80 (min 0.68, max 0.88); median k/k_DLPNO 0.75; median nu_stretch ratio 0.83 (0.74..1.01); median nu_ss ratio 0.96; mean err >500: 0.082, <500: 0.155; imaginary modes total 0
+  neutral    n= 7 median k/k_r2SCAN 0.66 (min 0.60, max 0.85); median k/k_DLPNO 0.63; median nu_stretch ratio 0.81 (0.69..1.00); median nu_ss ratio 0.93; mean err >500: 0.107, <500: 0.258; imaginary modes total 1
+  other pairs (n < 3, no statement): C-O n=2, C-P n=2, C-S n=2, N-N n=2
+
+=== arm B0, geometry G1, n = 14 ===  max residual |gradient| of geometry 9.8e-02 Eh/A
+  species       pair   k_mod k/k_r2 k/k_DL  nu_mod  nu_ref  ov_m  ov_r nu/nu   nss_m   nss_r  e>500  e<500 imag      R
+  ch3nh_m       C-N      600   0.88   0.81   932.3  1004.6  0.32  0.56  0.93  2280.3  2117.8  0.064  0.437    0 1.4323
+  ch3nh2        C-N      466   0.66   0.62   817.2  1040.3  0.31  0.43  0.79  2152.0  2305.1  0.087  0.012    0 1.4700
+  ch3ph_m       C-P      231   0.68   0.67   500.1   613.4  0.40  0.50  0.82  1350.8  1423.3  0.128  0.063    0 1.9189
+  ch3ph2        C-P      259   0.64   0.62   526.2   664.0  0.32  0.43  0.79  1455.9  1565.0  0.150  0.183    0 1.8734
+  ch3o_m        C-O      633   0.68   0.65   947.5  1170.7  0.42  0.69  0.81  2288.7  2387.8  0.108    nan    0 1.3317
+  ch3oh         C-O      494   0.66   0.63   833.7  1032.8  0.42  0.54  0.81  2086.2  2221.5  0.090  0.090    0 1.4260
+  ch3s_m        C-S      281   0.68   0.66   566.3   680.0  0.47  0.61  0.83  1453.6  1483.5  0.079    nan    0 1.8460
+  ch3sh         C-S      282   0.65   0.63   556.4   689.5  0.37  0.53  0.81  1465.9  1551.6  0.126  0.202    0 1.8386
+  me2n_m        C-N      622   0.84   0.79   869.1  1168.0  0.21  0.46  0.74  2339.9  2226.8  0.069  0.128    0 1.4180
+  me2nh         C-N      483   0.68   0.64   788.5  1143.9  0.23  0.30  0.69  2164.7  2331.1  0.092  0.113    0 1.4611
+  n2h3_m        N-N      371   0.80   0.75   719.8   741.7  0.91  0.75  0.97  1518.5  1580.0  0.083  0.065    0 1.5083
+  n2h4          N-N      435   0.60   0.56   797.7   799.6  0.29  0.27  1.00  1902.4  2144.3  0.127  1.027    1 1.4422
+  vinylamide_m  C-N      893   0.81   0.79  1586.2  1569.8  0.27  0.34  1.01  2729.5  2875.8  0.044  0.083    0 1.3337
+  vinylamine    C-N      778   0.85   0.81  1649.7  1701.9  0.27  0.26  0.97  2714.6  2779.8  0.078  0.177    0 1.3912
+  all        n=14 median k/k_r2SCAN 0.68 (min 0.60, max 0.88); median k/k_DLPNO 0.66; median nu_stretch ratio 0.81 (0.69..1.01); median nu_ss ratio 0.95; mean err >500: 0.095, <500: 0.215; imaginary modes total 1
+  all        POOLED over modes (literal reading): >500 cm^-1 n_modes=178 mean |rel err| 0.093, signed -0.085; <500 cm^-1 n_modes=17 mean |rel err| 0.191, signed -0.020
+  median bond length change model - r2SCAN-3c (pm): +0.00 (min -0.00, max +0.00)
+  C-N        n= 6 median k/k_r2SCAN 0.82 (min 0.66, max 0.88); median k/k_DLPNO 0.79; median nu_stretch ratio 0.86 (0.69..1.01); median nu_ss ratio 0.96; mean err >500: 0.072, <500: 0.158; imaginary modes total 0
+  C-N        POOLED over modes (literal reading): >500 cm^-1 n_modes=94 mean |rel err| 0.074, signed -0.065; <500 cm^-1 n_modes=11 mean |rel err| 0.146, signed +0.056
+  anions     n= 7 median k/k_r2SCAN 0.80 (min 0.68, max 0.88); median k/k_DLPNO 0.75; median nu_stretch ratio 0.83 (0.74..1.01); median nu_ss ratio 0.96; mean err >500: 0.082, <500: 0.155; imaginary modes total 0
+  neutral    n= 7 median k/k_r2SCAN 0.66 (min 0.60, max 0.85); median k/k_DLPNO 0.63; median nu_stretch ratio 0.81 (0.69..1.00); median nu_ss ratio 0.93; mean err >500: 0.107, <500: 0.258; imaginary modes total 1
+  other pairs (n < 3, no statement): C-O n=2, C-P n=2, C-S n=2, N-N n=2
+
+=== arm B0_V1a, geometry G1, n = 7 ===  max residual |gradient| of geometry 9.0e-02 Eh/A
+  species       pair   k_mod k/k_r2 k/k_DL  nu_mod  nu_ref  ov_m  ov_r nu/nu   nss_m   nss_r  e>500  e<500 imag      R
+  ch3nh_m       C-N      484   0.71   0.66   847.3  1004.6  0.46  0.56  0.84  2097.1  2117.8  0.074  0.602    0 1.4323
+  ch3ph_m       C-P      216   0.64   0.62   495.1   613.4  0.45  0.50  0.81  1339.6  1423.3  0.129  0.129    0 1.9189
+  ch3o_m        C-O      633   0.68   0.65   947.5  1170.7  0.42  0.69  0.81  2288.7  2387.8  0.108    nan    0 1.3317
+  ch3s_m        C-S      281   0.68   0.66   566.3   680.0  0.47  0.61  0.83  1453.6  1483.5  0.079    nan    0 1.8460
+  me2n_m        C-N      500   0.68   0.63   793.0  1168.0  0.26  0.46  0.68  2147.7  2226.8  0.076  0.195    0 1.4180
+  n2h3_m        N-N      311   0.67   0.63   653.8   741.7  0.82  0.75  0.88  1397.0  1580.0  0.118  1.730    1 1.5083
+  vinylamide_m  C-N      893   0.81   0.79  1586.2  1569.8  0.27  0.34  1.01  2729.5  2875.8  0.044  0.083    0 1.3337
+  all        n= 7 median k/k_r2SCAN 0.68 (min 0.64, max 0.81); median k/k_DLPNO 0.65; median nu_stretch ratio 0.83 (0.68..1.01); median nu_ss ratio 0.96; mean err >500: 0.090, <500: 0.548; imaginary modes total 1
+  all        POOLED over modes (literal reading): >500 cm^-1 n_modes=80 mean |rel err| 0.086, signed -0.069; <500 cm^-1 n_modes=7 mean |rel err| 0.447, signed -0.047
+  median bond length change model - r2SCAN-3c (pm): +0.00 (min -0.00, max +0.00)
+  C-N        n= 3 median k/k_r2SCAN 0.71 (min 0.68, max 0.81); median k/k_DLPNO 0.66; median nu_stretch ratio 0.84 (0.68..1.01); median nu_ss ratio 0.96; mean err >500: 0.065, <500: 0.293; imaginary modes total 0
+  C-N        POOLED over modes (literal reading): >500 cm^-1 n_modes=43 mean |rel err| 0.065, signed -0.047; <500 cm^-1 n_modes=5 mean |rel err| 0.254, signed +0.254
+  other pairs (n < 3, no statement): C-O n=2, C-P n=2, C-S n=2, N-N n=2
+
+=== arm gfn2, geometry G1, n = 14 ===  max residual |gradient| of geometry 5.6e-02 Eh/A
+  species       pair   k_mod k/k_r2 k/k_DL  nu_mod  nu_ref  ov_m  ov_r nu/nu   nss_m   nss_r  e>500  e<500 imag      R
+  ch3nh_m       C-N      625   0.91   0.85   862.9  1004.6  0.45  0.56  0.86  1875.9  2117.8  0.056  0.529    0 1.4323
+  ch3nh2        C-N      729   1.03   0.98  1056.5  1040.3  0.44  0.43  1.02  2274.2  2305.1  0.033  0.028    0 1.4700
+  ch3ph_m       C-P      312   0.92   0.90   594.9   613.4  0.53  0.50  0.97  1397.6  1423.3  0.056  0.897    0 1.9189
+  ch3ph2        C-P      428   1.06   1.02   696.0   664.0  0.52  0.43  1.05  1591.7  1565.0  0.043  0.405    0 1.8734
+  ch3o_m        C-O      839   0.89   0.86  1054.2  1170.7  0.93  0.69  0.90  2128.5  2387.8  0.052    nan    0 1.3317
+  ch3oh         C-O      726   0.96   0.92  1007.3  1032.8  0.34  0.54  0.98  2148.0  2221.5  0.034  0.138    0 1.4260
+  ch3s_m        C-S      366   0.89   0.86   638.3   680.0  0.60  0.61  0.94  1388.2  1483.5  0.038    nan    0 1.8460
+  ch3sh         C-S      434   0.99   0.97   694.8   689.5  0.56  0.53  1.01  1534.3  1551.6  0.038  0.331    0 1.8386
+  me2n_m        C-N      708   0.96   0.90  1008.9  1168.0  0.56  0.46  0.86  2064.2  2226.8  0.050  0.108    0 1.4180
+  me2nh         C-N      733   1.02   0.97  1132.6  1143.9  0.40  0.30  0.99  2297.8  2331.1  0.025  0.123    0 1.4611
+  n2h3_m        N-N      553   1.20   1.12   836.7   741.7  0.58  0.75  1.13  1749.7  1580.0  0.047  2.020    1 1.5083
+  n2h4          N-N      792   1.09   1.03  1132.5   799.6  0.26  0.27  1.42  2189.5  2144.3  0.056  0.560    0 1.4422
+  vinylamide_m  C-N     1157   1.05   1.03  1612.8  1569.8  0.44  0.34  1.03  2952.4  2875.8  0.035  0.025    0 1.3337
+  vinylamine    C-N      938   1.03   0.98  1677.8  1701.9  0.34  0.26  0.99  2743.6  2779.8  0.042  0.036    0 1.3912
+  all        n=14 median k/k_r2SCAN 1.01 (min 0.89, max 1.20); median k/k_DLPNO 0.97; median nu_stretch ratio 0.99 (0.86..1.42); median nu_ss ratio 0.99; mean err >500: 0.043, <500: 0.434; imaginary modes total 1
+  all        POOLED over modes (literal reading): >500 cm^-1 n_modes=178 mean |rel err| 0.042, signed -0.024; <500 cm^-1 n_modes=17 mean |rel err| 0.335, signed -0.076
+  median bond length change model - r2SCAN-3c (pm): +0.00 (min -0.00, max +0.00)
+  C-N        n= 6 median k/k_r2SCAN 1.03 (min 0.91, max 1.05); median k/k_DLPNO 0.97; median nu_stretch ratio 0.99 (0.86..1.03); median nu_ss ratio 0.99; mean err >500: 0.040, <500: 0.142; imaginary modes total 0
+  C-N        POOLED over modes (literal reading): >500 cm^-1 n_modes=94 mean |rel err| 0.039, signed -0.023; <500 cm^-1 n_modes=11 mean |rel err| 0.123, signed -0.044
+  anions     n= 7 median k/k_r2SCAN 0.92 (min 0.89, max 1.20); median k/k_DLPNO 0.90; median nu_stretch ratio 0.94 (0.86..1.13); median nu_ss ratio 0.94; mean err >500: 0.048, <500: 0.716; imaginary modes total 1
+  neutral    n= 7 median k/k_r2SCAN 1.03 (min 0.96, max 1.09); median k/k_DLPNO 0.98; median nu_stretch ratio 1.01 (0.98..1.42); median nu_ss ratio 0.99; mean err >500: 0.039, <500: 0.232; imaginary modes total 0
+  other pairs (n < 3, no statement): C-O n=2, C-P n=2, C-S n=2, N-N n=2
+
+=== arm gfnff, geometry G2, n = 14 ===  max residual |gradient| of geometry 7.4e-04 Eh/A
+  species       pair   k_mod k/k_r2 k/k_DL  nu_mod  nu_ref  ov_m  ov_r nu/nu   nss_m   nss_r  e>500  e<500 imag      R
+  ch3nh_m       C-N      673   0.98   0.91  1001.4  1004.6  0.28  0.56  1.00  2465.0  2117.8  0.086  0.724    0 1.4016
+  ch3nh2        C-N      512   0.72   0.69   882.0  1040.3  0.38  0.43  0.85  2256.8  2305.1  0.071  0.005    0 1.4435
+  ch3ph_m       C-P      319   0.94   0.92   601.8   613.4  0.43  0.50  0.98  1583.2  1423.3  0.124  0.836    0 1.8077
+  ch3ph2        C-P      311   0.77   0.74   588.0   664.0  0.42  0.43  0.89  1534.4  1565.0  0.113  0.305    0 1.8219
+  ch3o_m        C-O      687   0.73   0.70   997.9  1170.7  0.44  0.69  0.85  2344.4  2387.8  0.132    nan    0 1.3251
+  ch3oh         C-O      570   0.76   0.72   891.9  1032.8  0.40  0.54  0.86  2211.8  2221.5  0.080  0.031    0 1.3981
+  ch3s_m        C-S      393   0.95   0.93   668.2   680.0  0.45  0.61  0.98  1645.9  1483.5  0.040    nan    0 1.7529
+  ch3sh         C-S      365   0.84   0.82   638.2   689.5  0.42  0.53  0.93  1618.0  1551.6  0.085  0.067    0 1.7592
+  me2n_m        C-N      680   0.92   0.86  1132.1  1168.0  0.28  0.46  0.97  2476.8  2226.8  0.087  0.656    1 1.3976
+  me2nh         C-N      495   0.69   0.65   805.9  1143.9  0.37  0.30  0.70  2086.5  2331.1  0.091  0.215    0 1.4543
+  n2h3_m        N-N      608   1.32   1.23   937.7   741.7  0.35  0.75  1.26  2263.0  1580.0  0.108  0.104    0 1.3663
+  n2h4          N-N      464   0.64   0.60   805.1   799.6  0.34  0.27  1.01  1990.8  2144.3  0.094  0.304    0 1.3990
+  vinylamide_m  C-N      908   0.82   0.81  1610.1  1569.8  0.29  0.34  1.03  2795.2  2875.8  0.076  0.064    0 1.3330
+  vinylamine    C-N      790   0.87   0.82  1669.2  1701.9  0.27  0.26  0.98  2805.7  2779.8  0.098  0.191    0 1.3813
+  all        n=14 median k/k_r2SCAN 0.83 (min 0.64, max 1.32); median k/k_DLPNO 0.81; median nu_stretch ratio 0.98 (0.70..1.26); median nu_ss ratio 1.00; mean err >500: 0.092, <500: 0.292; imaginary modes total 1
+  all        POOLED over modes (literal reading): >500 cm^-1 n_modes=178 mean |rel err| 0.091, signed -0.067; <500 cm^-1 n_modes=17 mean |rel err| 0.320, signed -0.269
+  median bond length change model - r2SCAN-3c (pm): -2.93 (min -14.20, max -0.07)
+  C-N        n= 6 median k/k_r2SCAN 0.85 (min 0.69, max 0.98); median k/k_DLPNO 0.82; median nu_stretch ratio 0.98 (0.70..1.03); median nu_ss ratio 0.99; mean err >500: 0.085, <500: 0.309; imaginary modes total 1
+  C-N        POOLED over modes (literal reading): >500 cm^-1 n_modes=94 mean |rel err| 0.086, signed -0.055; <500 cm^-1 n_modes=11 mean |rel err| 0.344, signed -0.333
+  anions     n= 7 median k/k_r2SCAN 0.94 (min 0.73, max 1.32); median k/k_DLPNO 0.91; median nu_stretch ratio 0.98 (0.85..1.26); median nu_ss ratio 1.11; mean err >500: 0.093, <500: 0.477; imaginary modes total 1
+  neutral    n= 7 median k/k_r2SCAN 0.76 (min 0.64, max 0.87); median k/k_DLPNO 0.72; median nu_stretch ratio 0.89 (0.70..1.01); median nu_ss ratio 0.98; mean err >500: 0.090, <500: 0.160; imaginary modes total 0
+  other pairs (n < 3, no statement): C-O n=2, C-P n=2, C-S n=2, N-N n=2
+
+=== arm b2, geometry G2, n = 14 ===  max residual |gradient| of geometry 1.5e-06 Eh/A
+  species       pair   k_mod k/k_r2 k/k_DL  nu_mod  nu_ref  ov_m  ov_r nu/nu   nss_m   nss_r  e>500  e<500 imag      R
+  ch3nh_m       C-N      667   0.97   0.90   997.3  1004.6  0.28  0.56  0.99  2447.4  2117.8  0.077  0.725    0 1.4017
+  ch3nh2        C-N      506   0.71   0.68   883.5  1040.3  0.34  0.43  0.85  2236.2  2305.1  0.084  0.013    0 1.4449
+  ch3ph_m       C-P      316   0.94   0.91   599.4   613.4  0.43  0.50  0.98  1570.3  1423.3  0.135  0.837    0 1.8079
+  ch3ph2        C-P      308   0.76   0.74   585.6   664.0  0.42  0.43  0.88  1523.9  1565.0  0.119  0.307    0 1.8223
+  ch3o_m        C-O      675   0.72   0.69   989.7  1170.7  0.44  0.69  0.85  2320.4  2387.8  0.122    nan    0 1.3256
+  ch3oh         C-O      547   0.73   0.70   876.1  1032.8  0.41  0.54  0.85  2183.7  2221.5  0.081  0.011    0 1.4010
+  ch3s_m        C-S      388   0.94   0.91   664.1   680.0  0.45  0.61  0.98  1630.4  1483.5  0.049    nan    0 1.7533
+  ch3sh         C-S      361   0.83   0.81   634.7   689.5  0.42  0.53  0.92  1605.8  1551.6  0.094  0.064    0 1.7596
+  me2n_m        C-N      675   0.91   0.86  1127.6  1168.0  0.28  0.46  0.97  2462.4  2226.8  0.079  0.657    1 1.3977
+  me2nh         C-N      489   0.68   0.65   858.0  1143.9  0.22  0.30  0.75  2186.9  2331.1  0.088  0.217    0 1.4578
+  n2h3_m        N-N      602   1.30   1.22   933.7   741.7  0.36  0.75  1.26  2246.6  1580.0  0.112  0.107    0 1.3665
+  n2h4          N-N      460   0.63   0.60   802.4   799.6  0.34  0.27  1.00  1975.7  2144.3  0.106  0.297    0 1.4014
+  vinylamide_m  C-N      906   0.82   0.81  1606.9  1569.8  0.29  0.34  1.02  2788.3  2875.8  0.077  0.061    0 1.3330
+  vinylamine    C-N      786   0.86   0.82  1666.6  1701.9  0.27  0.26  0.98  2793.3  2779.8  0.101  0.188    0 1.3814
+  all        n=14 median k/k_r2SCAN 0.82 (min 0.63, max 1.30); median k/k_DLPNO 0.81; median nu_stretch ratio 0.97 (0.75..1.26); median nu_ss ratio 0.99; mean err >500: 0.095, <500: 0.290; imaginary modes total 1
+  all        POOLED over modes (literal reading): >500 cm^-1 n_modes=178 mean |rel err| 0.094, signed -0.076; <500 cm^-1 n_modes=17 mean |rel err| 0.319, signed -0.269
+  median bond length change model - r2SCAN-3c (pm): -2.79 (min -14.18, max -0.07)
+  C-N        n= 6 median k/k_r2SCAN 0.84 (min 0.68, max 0.97); median k/k_DLPNO 0.81; median nu_stretch ratio 0.97 (0.75..1.02); median nu_ss ratio 0.99; mean err >500: 0.085, <500: 0.310; imaginary modes total 1
+  C-N        POOLED over modes (literal reading): >500 cm^-1 n_modes=94 mean |rel err| 0.085, signed -0.063; <500 cm^-1 n_modes=11 mean |rel err| 0.345, signed -0.334
+  anions     n= 7 median k/k_r2SCAN 0.94 (min 0.72, max 1.30); median k/k_DLPNO 0.90; median nu_stretch ratio 0.98 (0.85..1.26); median nu_ss ratio 1.10; mean err >500: 0.093, <500: 0.477; imaginary modes total 1
+  neutral    n= 7 median k/k_r2SCAN 0.73 (min 0.63, max 0.86); median k/k_DLPNO 0.70; median nu_stretch ratio 0.88 (0.75..1.00); median nu_ss ratio 0.97; mean err >500: 0.096, <500: 0.157; imaginary modes total 0
+  other pairs (n < 3, no statement): C-O n=2, C-P n=2, C-S n=2, N-N n=2
+
+=== arm B0, geometry G2, n = 14 ===  max residual |gradient| of geometry 1.5e-06 Eh/A
+  species       pair   k_mod k/k_r2 k/k_DL  nu_mod  nu_ref  ov_m  ov_r nu/nu   nss_m   nss_r  e>500  e<500 imag      R
+  ch3nh_m       C-N      667   0.97   0.90   997.3  1004.6  0.28  0.56  0.99  2447.4  2117.8  0.077  0.725    0 1.4017
+  ch3nh2        C-N      506   0.71   0.68   883.5  1040.3  0.34  0.43  0.85  2236.2  2305.1  0.084  0.013    0 1.4449
+  ch3ph_m       C-P      316   0.94   0.91   599.4   613.4  0.43  0.50  0.98  1570.3  1423.3  0.135  0.837    0 1.8079
+  ch3ph2        C-P      308   0.76   0.74   585.6   664.0  0.42  0.43  0.88  1523.9  1565.0  0.119  0.307    0 1.8223
+  ch3o_m        C-O      675   0.72   0.69   989.7  1170.7  0.44  0.69  0.85  2320.4  2387.8  0.122    nan    0 1.3256
+  ch3oh         C-O      547   0.73   0.70   876.1  1032.8  0.41  0.54  0.85  2183.7  2221.5  0.081  0.011    0 1.4010
+  ch3s_m        C-S      388   0.94   0.91   664.1   680.0  0.45  0.61  0.98  1630.4  1483.5  0.049    nan    0 1.7533
+  ch3sh         C-S      361   0.83   0.81   634.7   689.5  0.42  0.53  0.92  1605.8  1551.6  0.094  0.064    0 1.7596
+  me2n_m        C-N      675   0.91   0.86  1127.6  1168.0  0.28  0.46  0.97  2462.4  2226.8  0.079  0.657    1 1.3977
+  me2nh         C-N      489   0.68   0.65   858.0  1143.9  0.22  0.30  0.75  2186.9  2331.1  0.088  0.217    0 1.4578
+  n2h3_m        N-N      602   1.30   1.22   933.7   741.7  0.36  0.75  1.26  2246.6  1580.0  0.112  0.107    0 1.3665
+  n2h4          N-N      460   0.63   0.60   802.4   799.6  0.34  0.27  1.00  1975.7  2144.3  0.106  0.297    0 1.4014
+  vinylamide_m  C-N      906   0.82   0.81  1606.9  1569.8  0.29  0.34  1.02  2788.3  2875.8  0.077  0.061    0 1.3330
+  vinylamine    C-N      786   0.86   0.82  1666.6  1701.9  0.27  0.26  0.98  2793.3  2779.8  0.101  0.188    0 1.3814
+  all        n=14 median k/k_r2SCAN 0.82 (min 0.63, max 1.30); median k/k_DLPNO 0.81; median nu_stretch ratio 0.97 (0.75..1.26); median nu_ss ratio 0.99; mean err >500: 0.095, <500: 0.290; imaginary modes total 1
+  all        POOLED over modes (literal reading): >500 cm^-1 n_modes=178 mean |rel err| 0.094, signed -0.076; <500 cm^-1 n_modes=17 mean |rel err| 0.319, signed -0.269
+  median bond length change model - r2SCAN-3c (pm): -2.79 (min -14.18, max -0.07)
+  C-N        n= 6 median k/k_r2SCAN 0.84 (min 0.68, max 0.97); median k/k_DLPNO 0.81; median nu_stretch ratio 0.97 (0.75..1.02); median nu_ss ratio 0.99; mean err >500: 0.085, <500: 0.310; imaginary modes total 1
+  C-N        POOLED over modes (literal reading): >500 cm^-1 n_modes=94 mean |rel err| 0.085, signed -0.063; <500 cm^-1 n_modes=11 mean |rel err| 0.345, signed -0.334
+  anions     n= 7 median k/k_r2SCAN 0.94 (min 0.72, max 1.30); median k/k_DLPNO 0.90; median nu_stretch ratio 0.98 (0.85..1.26); median nu_ss ratio 1.10; mean err >500: 0.093, <500: 0.477; imaginary modes total 1
+  neutral    n= 7 median k/k_r2SCAN 0.73 (min 0.63, max 0.86); median k/k_DLPNO 0.70; median nu_stretch ratio 0.88 (0.75..1.00); median nu_ss ratio 0.97; mean err >500: 0.096, <500: 0.157; imaginary modes total 0
+  other pairs (n < 3, no statement): C-O n=2, C-P n=2, C-S n=2, N-N n=2
+
+=== arm B0_V1a, geometry G2, n = 7 ===  max residual |gradient| of geometry 1.1e-06 Eh/A
+  species       pair   k_mod k/k_r2 k/k_DL  nu_mod  nu_ref  ov_m  ov_r nu/nu   nss_m   nss_r  e>500  e<500 imag      R
+  ch3nh_m       C-N      495   0.72   0.67   863.0  1004.6  0.39  0.56  0.86  2184.2  2117.8  0.091  0.124    0 1.4248
+  ch3ph_m       C-P      287   0.85   0.82   574.2   613.4  0.40  0.50  0.94  1464.0  1423.3  0.111  0.305    0 1.8289
+  ch3o_m        C-O      675   0.72   0.69   989.7  1170.7  0.44  0.69  0.85  2320.4  2387.8  0.122    nan    0 1.3256
+  ch3s_m        C-S      388   0.94   0.91   664.1   680.0  0.45  0.61  0.98  1630.4  1483.5  0.049    nan    0 1.7533
+  me2n_m        C-N      510   0.69   0.65  1029.4  1168.0  0.22  0.46  0.88  2196.8  2226.8  0.095  0.360    0 1.4168
+  n2h3_m        N-N      385   0.83   0.78   757.3   741.7  0.48  0.75  1.02  1777.7  1580.0  0.101  0.438    0 1.4188
+  vinylamide_m  C-N      906   0.82   0.81  1606.9  1569.8  0.29  0.34  1.02  2788.3  2875.8  0.077  0.061    0 1.3330
+  all        n= 7 median k/k_r2SCAN 0.82 (min 0.69, max 0.94); median k/k_DLPNO 0.78; median nu_stretch ratio 0.94 (0.85..1.02); median nu_ss ratio 1.03; mean err >500: 0.092, <500: 0.258; imaginary modes total 0
+  all        POOLED over modes (literal reading): >500 cm^-1 n_modes=80 mean |rel err| 0.092, signed -0.053; <500 cm^-1 n_modes=7 mean |rel err| 0.287, signed -0.144
+  median bond length change model - r2SCAN-3c (pm): -0.75 (min -9.28, max -0.07)
+  C-N        n= 3 median k/k_r2SCAN 0.72 (min 0.69, max 0.82); median k/k_DLPNO 0.67; median nu_stretch ratio 0.88 (0.86..1.02); median nu_ss ratio 0.99; mean err >500: 0.088, <500: 0.182; imaginary modes total 0
+  C-N        POOLED over modes (literal reading): >500 cm^-1 n_modes=43 mean |rel err| 0.088, signed -0.041; <500 cm^-1 n_modes=5 mean |rel err| 0.253, signed -0.228
+  other pairs (n < 3, no statement): C-O n=2, C-P n=2, C-S n=2, N-N n=2
+
+=== arm gfn2, geometry G2, n = 14 ===  max residual |gradient| of geometry 3.1e-06 Eh/A
+  species       pair   k_mod k/k_r2 k/k_DL  nu_mod  nu_ref  ov_m  ov_r nu/nu   nss_m   nss_r  e>500  e<500 imag      R
+  ch3nh_m       C-N      882   1.29   1.20  1056.8  1004.6  0.41  0.56  1.05  2263.2  2117.8  0.071  0.161    0 1.3721
+  ch3nh2        C-N      804   1.14   1.08  1104.6  1040.3  0.51  0.43  1.06  2366.7  2305.1  0.033  0.109    0 1.4525
+  ch3ph_m       C-P      441   1.31   1.27   700.9   613.4  0.45  0.50  1.14  1556.0  1423.3  0.041  0.135    0 1.8615
+  ch3ph2        C-P      482   1.19   1.15   729.7   664.0  0.37  0.43  1.10  1649.4  1565.0  0.030  0.041    0 1.8537
+  ch3o_m        C-O     1082   1.15   1.11  1209.1  1170.7  0.91  0.69  1.03  2451.9  2387.8  0.052    nan    0 1.2935
+  ch3oh         C-O      809   1.07   1.03  1090.7  1032.8  0.45  0.54  1.06  2255.1  2221.5  0.025  0.148    0 1.4063
+  ch3s_m        C-S      464   1.13   1.09   717.4   680.0  0.63  0.61  1.05  1510.8  1483.5  0.023    nan    0 1.8049
+  ch3sh         C-S      481   1.10   1.08   724.4   689.5  0.44  0.53  1.05  1584.4  1551.6  0.037  0.004    0 1.8215
+  me2n_m        C-N      810   1.09   1.03   965.2  1168.0  0.33  0.46  0.83  2202.6  2226.8  0.049  0.104    0 1.3951
+  me2nh         C-N      793   1.11   1.05  1176.7  1143.9  0.41  0.30  1.03  2373.6  2331.1  0.022  0.052    0 1.4479
+  n2h3_m        N-N      622   1.34   1.26   876.0   741.7  0.51  0.75  1.18  1844.2  1580.0  0.072  1.313    1 1.4812
+  n2h4          N-N      838   1.15   1.08  1144.2   799.6  0.32  0.27  1.43  2254.9  2144.3  0.061  0.177    0 1.4255
+  vinylamide_m  C-N     1232   1.12   1.10  1687.3  1569.8  0.49  0.34  1.07  3048.2  2875.8  0.036  0.074    0 1.3245
+  vinylamine    C-N      985   1.08   1.03  1717.8  1701.9  0.35  0.26  1.01  2803.2  2779.8  0.031  0.031    0 1.3830
+  all        n=14 median k/k_r2SCAN 1.13 (min 1.07, max 1.34); median k/k_DLPNO 1.09; median nu_stretch ratio 1.06 (0.83..1.43); median nu_ss ratio 1.03; mean err >500: 0.042, <500: 0.196; imaginary modes total 1
+  all        POOLED over modes (literal reading): >500 cm^-1 n_modes=178 mean |rel err| 0.040, signed -0.017; <500 cm^-1 n_modes=17 mean |rel err| 0.159, signed -0.079
+  median bond length change model - r2SCAN-3c (pm): -1.97 (min -6.02, max -0.82)
+  C-N        n= 6 median k/k_r2SCAN 1.11 (min 1.08, max 1.29); median k/k_DLPNO 1.06; median nu_stretch ratio 1.04 (0.83..1.07); median nu_ss ratio 1.02; mean err >500: 0.040, <500: 0.089; imaginary modes total 0
+  C-N        POOLED over modes (literal reading): >500 cm^-1 n_modes=94 mean |rel err| 0.038, signed -0.022; <500 cm^-1 n_modes=11 mean |rel err| 0.080, signed -0.016
+  anions     n= 7 median k/k_r2SCAN 1.15 (min 1.09, max 1.34); median k/k_DLPNO 1.11; median nu_stretch ratio 1.05 (0.83..1.18); median nu_ss ratio 1.06; mean err >500: 0.049, <500: 0.357; imaginary modes total 1
+  neutral    n= 7 median k/k_r2SCAN 1.11 (min 1.07, max 1.19); median k/k_DLPNO 1.08; median nu_stretch ratio 1.06 (1.01..1.43); median nu_ss ratio 1.02; mean err >500: 0.034, <500: 0.080; imaginary modes total 0
+  other pairs (n < 3, no statement): C-O n=2, C-P n=2, C-S n=2, N-N n=2
+
+Check C3: k_rr(b2) / k_DLPNO median (Q18 static-frame total curvature: 0.80, criterion +- 0.05, registered for G1)
+  b2 G1: 0.656
+  b2 G2: 0.808
+
+Context from Q18/Q20 data (b2 static frames, n = 14): rise of the b2 total relative to DLPNO, (E(f)-Emin)/(DLPNO(f)-DLPNO min), median (min..max)
+  f=1.10: 1.08 (0.71..1.79)
+  f=1.15: 1.02 (0.13..1.32)
+  f=1.20: 0.84 (0.00..7.45)
+  f=1.25: 0.68 (0.27..5.57)
+  f=1.30: 1.01 (0.20..4.44)
+  f=1.40: 1.39 (0.72..4.55)
+  f=1.50: 1.72 (0.75..3.60)
+  f=1.60: 1.39 (0.58..3.28)
