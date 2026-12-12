@@ -1,0 +1,7 @@
+binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m/curcuma; h = 1e-4 A, all coordinates; gate 1e-6 Eh/A
+static V1k  ch3nh_m  f 1.00  max|ana-FD| 6.72e-09 Eh/A  max|g| 0.0653  pass
+static V1k  me2n_m   f 1.00  max|ana-FD| 1.11e-08 Eh/A  max|g| 0.0712  pass
+static V1k  n2h3_m   f 1.00  max|ana-FD| 1.30e-08 Eh/A  max|g| 0.0778  pass
+B0+V1k+S    ch3nh_m  f 1.00  max|ana-FD| 6.72e-09 Eh/A  max|g| 0.0653  pass
+B0+V1k+S    ch3nh_m  f 1.20  max|ana-FD| 2.68e-08 Eh/A  max|g| 0.0703  pass
+P4 met

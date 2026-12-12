@@ -1,0 +1,27 @@
+G1: 975 structures; off: ref == new == new+JC == new+BK 975 (different/failed 0 []); protonated ref == new 975 ([]); V1a ref == new+JC 975 ([]); V1a differs from off in 8 (information)
+G2: hydronium-water2.xyz b2: off equal; V1a equal
+G2: hydronium-water2.xyz b2_react: off equal; V1a equal
+G2: hydronium-water2.xyz gfnff: off equal; V1a equal
+G2: ahb21-fluoride-water.xyz b2: off equal; V1a equal
+G2: ahb21-fluoride-water.xyz b2_react: off equal; V1a equal
+G2: ahb21-fluoride-water.xyz gfnff: off equal; V1a equal
+G2: formic-acid-water.proton-transfer-ts.xyz b2: off equal; V1a equal
+G2: formic-acid-water.proton-transfer-ts.xyz b2_react: off equal; V1a equal
+G2: formic-acid-water.proton-transfer-ts.xyz gfnff: off equal; V1a equal
+G2: water27-ohm-h2o6.xyz b2: off equal; V1a equal
+G2: water27-ohm-h2o6.xyz b2_react: off equal; V1a equal
+G2: water27-ohm-h2o6.xyz gfnff: off equal; V1a equal
+G2: nh3-hydroxide-water6.gfn2-scan0.xyz b2: off equal; V1a equal
+G2: nh3-hydroxide-water6.gfn2-scan0.xyz b2_react: off equal; V1a equal
+G2: nh3-hydroxide-water6.gfn2-scan0.xyz gfnff: off equal; V1a equal
+G2: 15 x 2 comparisons, different: []
+G3: hydronium-water2.xyz 20 fs: off 84d42c8ec7 84d42c8ec7 84d42c8ec7; protonated 84d42c8ec7 84d42c8ec7
+G3: hydronium-water2.xyz 250 fs: off 731f1fd54f 731f1fd54f 731f1fd54f; protonated 731f1fd54f 731f1fd54f
+G3: ahb21-fluoride-water.xyz 20 fs: off 9cc24a0cc7 9cc24a0cc7 9cc24a0cc7; protonated 9cc24a0cc7 9cc24a0cc7
+G3: ahb21-fluoride-water.xyz 250 fs: off d74c52d86c d74c52d86c d74c52d86c; protonated d74c52d86c d74c52d86c
+G3: amide-water30.xyz 20 fs B0+V1a: ref 1f42a20e91 new 1f42a20e91 new+JC 1f42a20e91
+G3: amide-water30.xyz 250 fs B0+V1a: ref d16d3b587a new d16d3b587a new+JC d16d3b587a
+G3: methylamide-water25.xyz 20 fs B0+V1a: ref a4776263de new a4776263de new+JC a4776263de
+G3: methylamide-water25.xyz 250 fs B0+V1a: ref 59685e008d new 59685e008d new+JC 59685e008d
+G3: different: []
+ALL EQUAL

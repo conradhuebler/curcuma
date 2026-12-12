@@ -146,10 +146,12 @@
 //      (Claude Generated).
 // 46 = Dec 2026, RWP-Q Q14: react_frag_heavy_split_blend, new members in GFNFF (m_frag_heavy_eligible, m_frag_heavy_seeded)
 //      (Claude Generated).
+// 47 = Dec 2026, RWP-Q Q15: rev_anion_hyb_bond_keep, new member GFNFFTopology::hybridization_bond (sizeof(GFNFF) via
+//      m_cached_topology) (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 46
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 47
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

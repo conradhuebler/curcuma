@@ -210,6 +210,8 @@ set_tests_properties(cli_gfnff_33_react_frag_variant_jump_current PROPERTIES TIM
 # Claude Generated (Dec 2026, RWP-Q Q14): react_frag_heavy_split_blend, blended base fragmentation at a heavy-atom bond
 add_cli_test(gfnff 34_react_frag_heavy_split_blend)
 set_tests_properties(cli_gfnff_34_react_frag_heavy_split_blend PROPERTIES TIMEOUT 900 LABELS "gfnff;rev")
+add_cli_test(gfnff 35_rev_anion_hyb_bond_keep)
+set_tests_properties(cli_gfnff_35_rev_anion_hyb_bond_keep PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

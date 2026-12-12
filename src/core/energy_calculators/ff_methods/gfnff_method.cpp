@@ -6079,6 +6079,7 @@ std::string GFNFF::computeTopologyFingerprint() const
         const std::string el = m_parameters.value("rev_anion_hyb_elements", std::string(""));
         if (!el.empty()) data += "|anionhyb_el=" + el;
         if (m_parameters.value("rev_anion_hyb_co_fix", false)) data += "|anionhyb_co=1";
+        if (m_parameters.value("rev_anion_hyb_bond_keep", false)) data += "|anionhyb_bk=1";  // Q15 (Dec 21, 2026)
     }
     // Use std::hash for a fast, non-cryptographic fingerprint
     size_t hash = std::hash<std::string>{}(data);
@@ -6128,6 +6129,7 @@ json GFNFF::exportTopology() const
     if (!topo.hybridization.empty()) {
         topo_json["hybridization"] = topo.hybridization;
     }
+    if (!topo.hybridization_bond.empty()) topo_json["hybridization_bond"] = topo.hybridization_bond;  // Q15 (Dec 21, 2026)
 
     // Ring sizes per atom (0 = not in ring)
     if (!topo.ring_sizes.empty()) {
@@ -6966,6 +6968,9 @@ bool GFNFF::importTopology(const json& topo_json)
     if (topo_json.contains("hybridization")) {
         topo.hybridization = topo_json["hybridization"].get<std::vector<int>>();
     }
+    topo.hybridization_bond.clear();  // Q15 (Dec 21, 2026): only present when rev_anion_hyb_bond_keep was on
+    if (topo_json.contains("hybridization_bond"))
+        topo.hybridization_bond = topo_json["hybridization_bond"].get<std::vector<int>>();
 
     // Ring sizes
     if (topo_json.contains("ring_sizes")) {
@@ -8367,8 +8372,16 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
     double shift = 0.0;
 
     // Step 4a: Bond-type specific shifts
-    int hyb1_value = topo.hybridization[atom1];
-    int hyb2_value = topo.hybridization[atom2];
+    // Q15 (Claude Generated, Dec 21, 2026): with rev_anion_hyb_bond_keep the bond parameters read the hybridisation from
+    // before the anionic-site rule at a fired site (topo.hybridization_bond; empty when off = topo.hybridization, bit for bit).
+    // hybridization_bond holds the pre-rule value of a fired site and -1 elsewhere.
+    auto hyb_bond = [&](int a) -> int {
+        if (topo.hybridization_bond.size() == topo.hybridization.size() && topo.hybridization_bond[a] >= 0)
+            return topo.hybridization_bond[a];
+        return topo.hybridization[a];
+    };
+    int hyb1_value = hyb_bond(atom1);
+    int hyb2_value = hyb_bond(atom2);
     // CORRECTED (Sep 2026): these classifications must see the RAW Fortran hybridization,
     // where hydrogen is 0 and a hypervalent atom is 5. Folding "anything outside 1..3" onto
     // 3 (as the bsmat lookup below does, where it is value-preserving) silently turned every
@@ -8524,8 +8537,8 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
 
     // Phase 9: Use actual hybridization from topology
     // Curcuma uses hyb=1,2,3 (sp, sp2, sp3), Fortran uses hyb=0,1,2,3
-    int hyb1 = topo.hybridization[atom1];
-    int hyb2 = topo.hybridization[atom2];
+    int hyb1 = hyb_bond(atom1);
+    int hyb2 = hyb_bond(atom2);
 
     // Map Curcuma hybridization (1,2,3) to bsmat indices (1,2,3)
     // Curcuma: 1=sp, 2=sp2, 3=sp3
@@ -11860,7 +11873,8 @@ int GFNFF::nnNearestNoM(int ii, const std::vector<std::vector<int>>& nb) const
 
 std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
                                                       const std::vector<std::vector<int>>& nbdum,
-                                                      std::vector<int>& itag) const
+                                                      std::vector<int>& itag,
+                                                      std::vector<int>* hyb_before_anion_rule) const
 {
     /**
      * Claude Generated (July 2026) - faithful transcription of the Fortran
@@ -12197,6 +12211,13 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
             if (!any_token) el_allowed[6] = el_allowed[7] = el_allowed[8] = el_allowed[15] = el_allowed[16] = true;
         }
         const bool co_fix = m_parameters.value("rev_anion_hyb_co_fix", false);
+        // Q15 (Claude Generated, Dec 21, 2026; opt-in rev_anion_hyb_bond_keep, option b of Q13): hand the hybridisation
+        // from before this rule to the bond-parameter set-up, so the fired site keeps the reference bond term
+        // (bstrength, N sp3/sp2 rule, bond type, r0 shift) while every other consumer sees the rule's sp3.
+        // Stored per atom: the pre-rule hyb of a fired site, -1 elsewhere (not a copy of hyb: later topology steps such as
+        // the GEODEP sp2 -> sp3 promotion still change other atoms, and those changes must reach the bond term).
+        const bool bond_keep = hyb_before_anion_rule && m_parameters.value("rev_anion_hyb_bond_keep", false);
+        if (bond_keep) hyb_before_anion_rule->assign(m_atomcount, -1);
         std::vector<int> candidates;
         std::vector<int> group_count(ngroup, 0);
         for (int i = 0; i < m_atomcount && any_negative; ++i) {
@@ -12235,6 +12256,7 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
             if (CurcumaLogger::get_verbosity() >= 3)
                 CurcumaLogger::info(fmt::format("rev_anion_hyb_protonated: atom {} (Z={}, {} neighbours) hyb {} -> {}",
                     i, m_atoms[i], static_cast<int>(nbdum[i].size()), hyb[i], target));
+            if (bond_keep) (*hyb_before_anion_rule)[i] = hyb[i];
             hyb[i] = target;
         }
         // Claude Generated (Dec 19, 2026, RWP-Q Q13): CURCUMA_ANIONHYB_LOG=1 prints, per call, every atom of an allowed site
@@ -14877,7 +14899,9 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
     // already set by buildNeighborListSet. Claude Generated (Jul 2026).
     if (m_use_fortran_hyb) {
         SetupScope sc("topo:   hybridization");
-        topo_info.hybridization = determineHybridizationFortran(topo_info, nbdum, topo_info.itag);
+        // Q15 (Dec 21, 2026): hybridization_bond is filled only by rev_anion_hyb_bond_keep (empty = bond term reads hybridization)
+        topo_info.hybridization_bond.clear();
+        topo_info.hybridization = determineHybridizationFortran(topo_info, nbdum, topo_info.itag, &topo_info.hybridization_bond);
     } else {
         topo_info.hybridization = determineHybridization(topo_info.adjacency_list);
     }

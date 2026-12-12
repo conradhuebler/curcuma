@@ -1,0 +1,309 @@
+Q15 part 1, rigid stretch, gas phase; kcal/mol; rise = E(1.25 Re) - min E(f <= 1.25); n = 1 curve per cell; react arms carried fwd
+
+ch3nh_m (N-C, Re 1.4323 A, q -1); DLPNO rise 22.08, f_infl 1.274, E(1.60) 62.13, f_min 1.00, T1 max 0.037639931, T1 > 0.03 at f [1.5, 1.55, 1.6]
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              31.65  1.434  1.270   81.53  0.95  11.47   5.88 ok  [post hoc r115 1.670]
+  gfnff             31.61  1.432  1.283  166.91  1.00  85.31   5.14 ok  [post hoc r115 1.484]
+  b2                14.42  0.653  1.302  160.64  1.00  64.27   3.82 new  [post hoc r115 1.320]
+  b2_V1a             7.90  0.358  1.316  125.81  1.00  41.35   5.90 new  [post hoc r115 0.790]
+  b2_V1k            14.87  0.673  1.302  161.19  1.00  64.64   3.90 ok  [post hoc r115 1.356]
+  B0                14.42  0.653  1.275  168.80  1.00  88.80   3.82 new  [post hoc r115 1.320]
+  B0|fresh          14.42  0.653  1.275  168.80  1.00  88.80   3.82 new  [post hoc r115 1.320]
+  B0_V1a             7.90  0.358  1.275  133.98  1.00  65.31   5.90 new  [post hoc r115 0.790]
+  B0_V1a|fresh       7.90  0.358  1.275  133.98  1.00  65.31   5.90 new  [post hoc r115 0.790]
+  B0_V1a_S           7.90  0.358  1.439  133.95  1.00  32.80   5.90 new  [post hoc r115 0.790]
+  B0_V1a_S|fresh     7.90  0.358  1.275  133.98  1.00  65.31   5.90 new  [post hoc r115 0.790]
+  B0_V1k            14.87  0.673  1.275  169.36  1.00  89.18   3.90 ok  [post hoc r115 1.356]
+  B0_V1k|fresh      14.87  0.673  1.275  169.36  1.00  89.18   3.90 ok  [post hoc r115 1.356]
+  B0_V1k_S          14.87  0.673  1.438  169.33  1.00  48.31   3.90 ok  [post hoc r115 1.356]
+  B0_V1k_S|fresh    14.87  0.673  1.275  169.36  1.00  89.18   3.90 ok  [post hoc r115 1.356]
+
+ch3nh2 (N-C, Re 1.4700 A, q +0); DLPNO rise 27.30, f_infl 1.277, E(1.60) 74.46, f_min 1.00, T1 max 0.021014684, T1 > 0.03 at f []
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              33.20  1.216  1.293   91.72  1.00   8.94   3.12 ok  [post hoc r115 1.261]
+  gfnff             27.31  1.000  1.320   65.49  1.00  13.43   2.26 ok  [post hoc r115 0.969]
+  b2                14.10  0.516  1.324   67.33  1.00  14.23   5.65 new  [post hoc r115 0.855]
+  b2_V1a            14.10  0.516  1.324   67.33  1.00  14.23   5.65 new  [post hoc r115 0.855]
+  b2_V1k            14.10  0.516  1.324   67.33  1.00  14.23   5.65 new  [post hoc r115 0.855]
+  B0                14.10  0.516  1.115   39.39  1.00  20.08   5.65 new  [post hoc r115 0.855]
+  B0|fresh          14.10  0.516  1.275   67.33  1.00  17.58   5.65 new  [post hoc r115 0.855]
+  B0_V1a            14.10  0.516  1.115   39.39  1.00  20.08   5.65 new  [post hoc r115 0.855]
+  B0_V1a|fresh      14.10  0.516  1.275   67.33  1.00  17.58   5.65 new  [post hoc r115 0.855]
+  B0_V1a_S          14.10  0.516  1.115   39.39  1.00  20.08   5.65 new  [post hoc r115 0.855]
+  B0_V1a_S|fresh    14.10  0.516  1.275   67.33  1.00  17.58   5.65 new  [post hoc r115 0.855]
+  B0_V1k            14.10  0.516  1.115   39.39  1.00  20.08   5.65 new  [post hoc r115 0.855]
+  B0_V1k|fresh      14.10  0.516  1.275   67.33  1.00  17.58   5.65 new  [post hoc r115 0.855]
+  B0_V1k_S          14.10  0.516  1.115   39.39  1.00  20.08   5.65 new  [post hoc r115 0.855]
+  B0_V1k_S|fresh    14.10  0.516  1.275   67.33  1.00  17.58   5.65 new  [post hoc r115 0.855]
+
+ch3ph_m (P-C, Re 1.9189 A, q -1); DLPNO rise 21.39, f_infl 1.247, E(1.60) 55.08, f_min 1.00, T1 max 0.030158862, T1 > 0.03 at f [1.6]
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              29.24  1.367  1.211   65.57  0.95   7.70   4.78 ok  [post hoc r115 1.554]
+  gfnff             98.18  4.589  1.174   92.49  0.95  46.92  40.89 inherited  [post hoc r115 1.564]
+  b2                74.20  3.468  1.175   93.50  0.95  36.06  27.72 inherited  [post hoc r115 1.140]
+  b2_V1a            65.89  3.080  1.175   85.19  0.95  29.68  23.57 inherited  [post hoc r115 1.040]
+  b2_V1k            75.73  3.540  1.175   95.03  0.95  37.24  28.50 inherited  [post hoc r115 1.199]
+  B0                96.16  4.495  1.175   93.51  0.95  46.28  38.49 inherited  [post hoc r115 1.140]
+  B0|fresh          96.16  4.495  1.175   93.50  0.95  46.28  38.49 inherited  [post hoc r115 1.140]
+  B0_V1a            87.85  4.107  1.175   85.20  0.95  40.04  34.33 inherited  [post hoc r115 1.040]
+  B0_V1a|fresh      87.85  4.107  1.175   85.19  0.95  40.04  34.33 inherited  [post hoc r115 1.040]
+  B0_V1a_S          24.37  1.139  1.297   85.20  0.95  25.24   3.20 ok  [post hoc r115 1.040]
+  B0_V1a_S|fresh    87.85  4.107  1.175   85.19  0.95  40.04  34.33 inherited  [post hoc r115 1.040]
+  B0_V1k            97.69  4.567  1.175   95.04  0.95  47.44  39.27 inherited  [post hoc r115 1.199]
+  B0_V1k|fresh      97.69  4.567  1.175   95.03  0.95  47.44  39.27 inherited  [post hoc r115 1.199]
+  B0_V1k_S          27.48  1.285  1.297   95.04  0.95  31.38   3.89 ok  [post hoc r115 1.199]
+  B0_V1k_S|fresh    97.69  4.567  1.175   95.03  0.95  47.44  39.27 inherited  [post hoc r115 1.199]
+
+ch3ph2 (P-C, Re 1.8734 A, q +0); DLPNO rise 24.75, f_infl 1.252, E(1.60) 63.81, f_min 1.00, T1 max 0.020571811, T1 > 0.03 at f []
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              29.33  1.185  1.250   74.72  1.00   6.05   2.41 ok  [post hoc r115 1.230]
+  gfnff             53.72  2.170  1.221   48.54  0.95  11.16  10.58 inherited  [post hoc r115 1.137]
+  b2                49.73  2.009  1.224   49.54  0.95  10.30   9.22 inherited  [post hoc r115 1.057]
+  b2_V1a            49.73  2.009  1.224   49.54  0.95  10.30   9.22 inherited  [post hoc r115 1.057]
+  b2_V1k            49.73  2.009  1.224   49.54  0.95  10.30   9.22 inherited  [post hoc r115 1.057]
+  B0                16.42  0.663  1.115   37.39  0.95  13.45   3.97 new  [post hoc r115 1.057]
+  B0|fresh          49.73  2.009  1.174   49.54  0.95  12.76  13.83 inherited  [post hoc r115 1.057]
+  B0_V1a            16.42  0.663  1.115   37.39  0.95  13.45   3.97 new  [post hoc r115 1.057]
+  B0_V1a|fresh      49.73  2.009  1.174   49.54  0.95  12.76  13.83 inherited  [post hoc r115 1.057]
+  B0_V1a_S          16.42  0.663  1.115   37.39  0.95  13.45   3.97 new  [post hoc r115 1.057]
+  B0_V1a_S|fresh    49.73  2.009  1.174   49.54  0.95  12.76  13.83 inherited  [post hoc r115 1.057]
+  B0_V1k            16.42  0.663  1.115   37.39  0.95  13.45   3.97 new  [post hoc r115 1.057]
+  B0_V1k|fresh      49.73  2.009  1.174   49.54  0.95  12.76  13.83 inherited  [post hoc r115 1.057]
+  B0_V1k_S          16.42  0.663  1.115   37.39  0.95  13.45   3.97 new  [post hoc r115 1.057]
+  B0_V1k_S|fresh    49.73  2.009  1.174   49.54  0.95  12.76  13.83 inherited  [post hoc r115 1.057]
+
+ch3o_m (O-C, Re 1.3317 A, q -1); DLPNO rise 24.90, f_infl 1.282, E(1.60) 70.92, f_min 1.00, T1 max 0.041244448, T1 > 0.03 at f [1.5, 1.55, 1.6]
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              35.44  1.424  1.286   93.90  0.95  13.15   6.41 ok  [post hoc r115 1.635]
+  gfnff             22.30  0.896  1.331  223.95  1.00 105.97   2.56 ok  [post hoc r115 0.967]
+  b2                 6.73  0.270  1.348  173.94  1.00  62.03   7.66 new  [post hoc r115 0.751]
+  b2_V1a             6.73  0.270  1.348  173.94  1.00  62.03   7.66 new  [post hoc r115 0.751]
+  b2_V1k             6.73  0.270  1.348  173.94  1.00  62.03   7.66 new  [post hoc r115 0.751]
+  B0                 6.73  0.270  1.325  230.21  1.00 112.52   7.66 new  [post hoc r115 0.751]
+  B0|fresh           6.73  0.270  1.325  230.21  1.00 112.52   7.66 new  [post hoc r115 0.751]
+  B0_V1a             6.73  0.270  1.325  230.21  1.00 112.52   7.66 new  [post hoc r115 0.751]
+  B0_V1a|fresh       6.73  0.270  1.325  230.21  1.00 112.52   7.66 new  [post hoc r115 0.751]
+  B0_V1a_S           6.73  0.270  1.505  213.96  1.00  50.10   7.66 new  [post hoc r115 0.751]
+  B0_V1a_S|fresh     6.73  0.270  1.325  230.21  1.00 112.52   7.66 new  [post hoc r115 0.751]
+  B0_V1k             6.73  0.270  1.325  230.21  1.00 112.52   7.66 new  [post hoc r115 0.751]
+  B0_V1k|fresh       6.73  0.270  1.325  230.21  1.00 112.52   7.66 new  [post hoc r115 0.751]
+  B0_V1k_S           6.73  0.270  1.505  213.96  1.00  50.10   7.66 new  [post hoc r115 0.751]
+  B0_V1k_S|fresh     6.73  0.270  1.325  230.21  1.00 112.52   7.66 new  [post hoc r115 0.751]
+
+ch3oh (O-C, Re 1.4260 A, q +0); DLPNO rise 27.21, f_infl 1.277, E(1.60) 74.57, f_min 1.00, T1 max 0.031039724, T1 > 0.03 at f [1.6]
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              32.30  1.187  1.311   91.70  1.00   8.63   2.80 ok  [post hoc r115 1.220]
+  gfnff             33.19  1.220  1.268   42.78  1.00  16.23   3.05 ok  [post hoc r115 1.033]
+  b2                18.98  0.698  1.274   48.59  1.00  13.07   4.19 ok  [post hoc r115 0.853]
+  b2_V1a            18.98  0.698  1.274   48.59  1.00  13.07   4.19 ok  [post hoc r115 0.853]
+  b2_V1k            18.98  0.698  1.274   48.59  1.00  13.07   4.19 ok  [post hoc r115 0.853]
+  B0                14.81  0.544  1.119   39.83  1.00  19.78   5.32 new  [post hoc r115 0.853]
+  B0|fresh          56.94  2.093  1.226   48.59  1.00  15.01  10.94 new  [post hoc r115 0.853]
+  B0_V1a            14.81  0.544  1.119   39.83  1.00  19.78   5.32 new  [post hoc r115 0.853]
+  B0_V1a|fresh      56.94  2.093  1.226   48.59  1.00  15.01  10.94 new  [post hoc r115 0.853]
+  B0_V1a_S          14.81  0.544  1.119   39.83  1.00  19.78   5.32 new  [post hoc r115 0.853]
+  B0_V1a_S|fresh    56.94  2.093  1.226   48.59  1.00  15.01  10.94 new  [post hoc r115 0.853]
+  B0_V1k            14.81  0.544  1.119   39.83  1.00  19.78   5.32 new  [post hoc r115 0.853]
+  B0_V1k|fresh      56.94  2.093  1.226   48.59  1.00  15.01  10.94 new  [post hoc r115 0.853]
+  B0_V1k_S          14.81  0.544  1.119   39.83  1.00  19.78   5.32 new  [post hoc r115 0.853]
+  B0_V1k_S|fresh    56.94  2.093  1.226   48.59  1.00  15.01  10.94 new  [post hoc r115 0.853]
+
+ch3s_m (S-C, Re 1.8460 A, q -1); DLPNO rise 24.01, f_infl 1.243, E(1.60) 60.66, f_min 1.00, T1 max 0.029136865, T1 > 0.03 at f []
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              29.35  1.223  1.238   68.64  0.95   5.81   3.44 ok  [post hoc r115 1.325]
+  gfnff            173.14  7.212  1.174  158.92  0.95  98.03  77.92 inherited  [post hoc r115 1.636]
+  b2               133.65  5.567  1.175  158.73  0.95  78.13  55.86 inherited  [post hoc r115 1.193]
+  b2_V1a           133.65  5.567  1.175  158.73  0.95  78.13  55.86 inherited  [post hoc r115 1.193]
+  b2_V1k           133.65  5.567  1.175  158.73  0.95  78.13  55.86 inherited  [post hoc r115 1.193]
+  B0               162.33  6.762  1.177  158.91  0.95  92.49  65.47 inherited  [post hoc r115 1.193]
+  B0|fresh         162.33  6.762  1.177  158.90  0.95  92.49  65.47 inherited  [post hoc r115 1.193]
+  B0_V1a           162.33  6.762  1.177  158.91  0.95  92.49  65.47 inherited  [post hoc r115 1.193]
+  B0_V1a|fresh     162.33  6.762  1.177  158.90  0.95  92.49  65.47 inherited  [post hoc r115 1.193]
+  B0_V1a_S          29.16  1.215  1.319  158.91  0.95  65.44   4.19 ok  [post hoc r115 1.193]
+  B0_V1a_S|fresh   162.33  6.762  1.183  158.90  0.95  90.29  59.45 inherited  [post hoc r115 1.193]
+  B0_V1k           162.33  6.762  1.177  158.91  0.95  92.49  65.47 inherited  [post hoc r115 1.193]
+  B0_V1k|fresh     162.33  6.762  1.177  158.90  0.95  92.49  65.47 inherited  [post hoc r115 1.193]
+  B0_V1k_S          29.16  1.215  1.319  158.91  0.95  65.44   4.19 ok  [post hoc r115 1.193]
+  B0_V1k_S|fresh   162.33  6.762  1.183  158.90  0.95  90.29  59.45 inherited  [post hoc r115 1.193]
+
+ch3sh (S-C, Re 1.8386 A, q +0); DLPNO rise 26.53, f_infl 1.244, E(1.60) 66.38, f_min 1.00, T1 max 0.032263222, T1 > 0.03 at f [1.6]
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              28.98  1.093  1.256   73.78  1.00   3.81   1.31 ok  [post hoc r115 1.107]
+  gfnff             55.23  2.082  1.171   42.55  0.95  16.71  18.15 inherited  [post hoc r115 1.335]
+  b2                44.95  1.695  1.174   42.53  0.95  12.40  10.61 inherited  [post hoc r115 1.172]
+  b2_V1a            44.95  1.695  1.174   42.53  0.95  12.40  10.61 inherited  [post hoc r115 1.172]
+  b2_V1k            44.95  1.695  1.174   42.53  0.95  12.40  10.61 inherited  [post hoc r115 1.172]
+  B0                18.53  0.699  1.103   44.59  0.95  12.31   4.13 ok  [post hoc r115 1.172]
+  B0|fresh          44.95  1.695  1.190   42.53  0.95  11.42   8.29 inherited  [post hoc r115 1.172]
+  B0_V1a            18.53  0.699  1.103   44.59  0.95  12.31   4.13 ok  [post hoc r115 1.172]
+  B0_V1a|fresh      44.95  1.695  1.190   42.53  0.95  11.42   8.29 inherited  [post hoc r115 1.172]
+  B0_V1a_S          18.53  0.699  1.103   44.59  0.95  12.31   4.13 ok  [post hoc r115 1.172]
+  B0_V1a_S|fresh    44.95  1.695  1.190   42.53  0.95  11.42   8.29 inherited  [post hoc r115 1.172]
+  B0_V1k            18.53  0.699  1.103   44.59  0.95  12.31   4.13 ok  [post hoc r115 1.172]
+  B0_V1k|fresh      44.95  1.695  1.190   42.53  0.95  11.42   8.29 inherited  [post hoc r115 1.172]
+  B0_V1k_S          18.53  0.699  1.103   44.59  0.95  12.31   4.13 ok  [post hoc r115 1.172]
+  B0_V1k_S|fresh    44.95  1.695  1.190   42.53  0.95  11.42   8.29 inherited  [post hoc r115 1.172]
+
+me2n_m (N-C, Re 1.4180 A, q -1); DLPNO rise 24.52, f_infl 1.250, E(1.60) 65.15, f_min 1.00, T1 max 0.029469891, T1 > 0.03 at f []
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              28.50  1.163  1.283   77.35  1.00   6.25   2.48 ok  [post hoc r115 1.223]
+  gfnff             30.99  1.264  1.324  221.82  1.00 113.54   3.37 ok  [post hoc r115 1.207]
+  b2                16.28  0.664  1.325  213.94  1.00  95.76   3.50 new  [post hoc r115 1.119]
+  b2_V1a             9.74  0.397  1.325  161.93  1.00  63.22   6.25 new  [post hoc r115 0.688]
+  b2_V1k            17.05  0.695  1.325  215.30  1.00  96.61   3.46 ok  [post hoc r115 1.169]
+  B0                16.28  0.664  1.325  223.71  1.00 112.61   3.50 new  [post hoc r115 1.119]
+  B0|fresh          16.28  0.664  1.325  223.71  1.00 112.61   3.50 new  [post hoc r115 1.119]
+  B0_V1a             9.74  0.397  1.325  171.70  1.00  80.07   6.25 new  [post hoc r115 0.688]
+  B0_V1a|fresh       9.74  0.397  1.325  171.70  1.00  80.07   6.25 new  [post hoc r115 0.688]
+  B0_V1a_S           9.74  0.397  1.455  171.09  1.00  44.41   6.25 new  [post hoc r115 0.688]
+  B0_V1a_S|fresh     9.74  0.397  1.325  171.70  1.00  80.07   6.25 new  [post hoc r115 0.688]
+  B0_V1k            17.05  0.695  1.325  225.07  1.00 113.46   3.46 ok  [post hoc r115 1.169]
+  B0_V1k|fresh      17.05  0.695  1.325  225.07  1.00 113.46   3.46 ok  [post hoc r115 1.169]
+  B0_V1k_S          17.05  0.695  1.454  224.30  1.00  66.77   3.46 ok  [post hoc r115 1.169]
+  B0_V1k_S|fresh    17.05  0.695  1.325  225.07  1.00 113.46   3.46 ok  [post hoc r115 1.169]
+
+me2nh (N-C, Re 1.4611 A, q +0); DLPNO rise 27.24, f_infl 1.272, E(1.60) 73.43, f_min 1.00, T1 max 0.01716025, T1 > 0.03 at f []
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              31.67  1.163  1.291   87.48  1.00   7.10   2.34 ok  [post hoc r115 1.191]
+  gfnff             24.68  0.906  1.319   46.72  1.00  10.81   2.34 ok  [post hoc r115 0.811]
+  b2                12.70  0.466  1.324   48.36  1.00  11.81   6.20 new  [post hoc r115 0.715]
+  b2_V1a            12.70  0.466  1.324   48.36  1.00  11.81   6.20 new  [post hoc r115 0.715]
+  b2_V1k            12.70  0.466  1.324   48.36  1.00  11.81   6.20 new  [post hoc r115 0.715]
+  B0                12.70  0.466  1.122   38.28  1.00  20.57   6.20 new  [post hoc r115 0.715]
+  B0|fresh          12.70  0.466  1.275   48.36  1.00  12.02   6.20 new  [post hoc r115 0.715]
+  B0_V1a            12.70  0.466  1.122   38.28  1.00  20.57   6.20 new  [post hoc r115 0.715]
+  B0_V1a|fresh      12.70  0.466  1.275   48.36  1.00  12.02   6.20 new  [post hoc r115 0.715]
+  B0_V1a_S          12.70  0.466  1.122   38.28  1.00  20.57   6.20 new  [post hoc r115 0.715]
+  B0_V1a_S|fresh    12.70  0.466  1.275   48.36  1.00  12.02   6.20 new  [post hoc r115 0.715]
+  B0_V1k            12.70  0.466  1.122   38.28  1.00  20.57   6.20 new  [post hoc r115 0.715]
+  B0_V1k|fresh      12.70  0.466  1.275   48.36  1.00  12.02   6.20 new  [post hoc r115 0.715]
+  B0_V1k_S          12.70  0.466  1.122   38.28  1.00  20.57   6.20 new  [post hoc r115 0.715]
+  B0_V1k_S|fresh    12.70  0.466  1.275   48.36  1.00  12.02   6.20 new  [post hoc r115 0.715]
+
+n2h3_m (N-N, Re 1.5083 A, q -1); DLPNO rise 18.89, f_infl 1.252, E(1.60) 49.81, f_min 1.00, T1 max 0.057296661, T1 > 0.03 at f [1.35, 1.4, 1.45, 1.5, 1.55, 1.6]
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              25.02  1.325  1.259   61.86  1.00   7.78   3.06 ok  [post hoc r115 1.365]
+  gfnff             92.43  4.894  1.225   88.53  0.95  47.32  26.93 inherited  [post hoc r115 2.179]
+  b2                33.88  1.794  1.225   69.91  1.20  19.80   8.11 inherited  [post hoc r115 0.102]
+  b2_V1a            20.43  1.082  1.325   73.54  1.20  21.52   6.52 ok  [post hoc r115 0.000]
+  b2_V1k            46.59  2.467  1.225   82.55  1.20  28.50  11.49 inherited  [post hoc r115 0.074]
+  B0               103.83  5.498  1.225   69.91  1.20  40.21  30.65 inherited  [post hoc r115 0.102]
+  B0|fresh         103.83  5.498  1.225   69.91  1.20  40.21  30.65 inherited  [post hoc r115 0.102]
+  B0_V1a           107.58  5.696  1.225   73.54  1.20  42.70  32.02 inherited  [post hoc r115 0.000]
+  B0_V1a|fresh     107.58  5.696  1.225   73.54  1.20  42.70  32.02 inherited  [post hoc r115 0.000]
+  B0_V1a_S           0.74  0.039  1.345   73.54  1.20  20.69   9.13 new  [post hoc r115 0.000]
+  B0_V1a_S|fresh   107.58  5.696  1.225   73.54  1.20  42.70  32.02 inherited  [post hoc r115 0.000]
+  B0_V1k           116.51  6.169  1.225   82.55  1.20  48.75  35.03 inherited  [post hoc r115 0.074]
+  B0_V1k|fresh     116.51  6.169  1.225   82.55  1.20  48.75  35.03 inherited  [post hoc r115 0.074]
+  B0_V1k_S           2.32  0.123  1.343   82.55  1.20  25.46   8.39 new  [post hoc r115 0.074]
+  B0_V1k_S|fresh   116.51  6.169  1.225   82.55  1.20  48.75  35.03 inherited  [post hoc r115 0.074]
+
+n2h4 (N-N, Re 1.4422 A, q +0); DLPNO rise 26.36, f_infl 1.241, E(1.60) 63.92, f_min 1.00, T1 max 0.026818997, T1 > 0.03 at f []
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              30.88  1.171  1.282   85.21  1.00   9.70   2.12 ok  [post hoc r115 1.162]
+  gfnff             23.01  0.873  1.319   37.23  1.00  11.13   2.86 ok  [post hoc r115 0.849]
+  b2                 8.62  0.327  1.323   37.15  1.00  13.33   7.80 new  [post hoc r115 0.653]
+  b2_V1a             8.62  0.327  1.323   37.15  1.00  13.33   7.80 new  [post hoc r115 0.653]
+  b2_V1k             8.62  0.327  1.323   37.15  1.00  13.33   7.80 new  [post hoc r115 0.653]
+  B0                 8.62  0.327  1.093   24.78  1.00  23.93   7.80 new  [post hoc r115 0.653]
+  B0|fresh           8.62  0.327  1.275   37.15  1.00  13.23   7.80 new  [post hoc r115 0.653]
+  B0_V1a             8.62  0.327  1.093   24.78  1.00  23.93   7.80 new  [post hoc r115 0.653]
+  B0_V1a|fresh       8.62  0.327  1.275   37.15  1.00  13.23   7.80 new  [post hoc r115 0.653]
+  B0_V1a_S           8.62  0.327  1.093   24.78  1.00  23.93   7.80 new  [post hoc r115 0.653]
+  B0_V1a_S|fresh     8.62  0.327  1.275   37.15  1.00  13.23   7.80 new  [post hoc r115 0.653]
+  B0_V1k             8.62  0.327  1.093   24.78  1.00  23.93   7.80 new  [post hoc r115 0.653]
+  B0_V1k|fresh       8.62  0.327  1.275   37.15  1.00  13.23   7.80 new  [post hoc r115 0.653]
+  B0_V1k_S           8.62  0.327  1.093   24.78  1.00  23.93   7.80 new  [post hoc r115 0.653]
+  B0_V1k_S|fresh     8.62  0.327  1.275   37.15  1.00  13.23   7.80 new  [post hoc r115 0.653]
+
+vinylamide_m (N-C, Re 1.3337 A, q -1); DLPNO rise 30.24, f_infl 1.267, E(1.60) 83.10, f_min 1.00, T1 max 0.033636198, T1 > 0.03 at f [1.55, 1.6]
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              38.54  1.275  1.273  103.99  1.00  11.42   4.35 ok  [post hoc r115 1.350]
+  gfnff             32.52  1.076  1.375  150.99  1.00  44.61   1.76 ok  [post hoc r115 1.013]
+  b2                17.98  0.595  1.473  120.23  1.00  22.16   4.78 new  [post hoc r115 0.976]
+  b2_V1a            17.98  0.595  1.473  120.23  1.00  22.16   4.78 new  [post hoc r115 0.976]
+  b2_V1k            17.98  0.595  1.473  120.23  1.00  22.16   4.78 new  [post hoc r115 0.976]
+  B0                17.98  0.595  1.375  143.95  1.00  45.46   4.78 new  [post hoc r115 0.976]
+  B0|fresh          17.98  0.595  1.375  143.95  1.00  45.46   4.78 new  [post hoc r115 0.976]
+  B0_V1a            17.98  0.595  1.375  143.95  1.00  45.46   4.78 new  [post hoc r115 0.976]
+  B0_V1a|fresh      17.98  0.595  1.375  143.95  1.00  45.46   4.78 new  [post hoc r115 0.976]
+  B0_V1a_S          17.98  0.595  1.540  115.01  1.00  17.30   4.78 new  [post hoc r115 0.976]
+  B0_V1a_S|fresh    17.98  0.595  1.375  143.95  1.00  45.46   4.78 new  [post hoc r115 0.976]
+  B0_V1k            17.98  0.595  1.375  143.95  1.00  45.46   4.78 new  [post hoc r115 0.976]
+  B0_V1k|fresh      17.98  0.595  1.375  143.95  1.00  45.46   4.78 new  [post hoc r115 0.976]
+  B0_V1k_S          17.98  0.595  1.540  115.01  1.00  17.30   4.78 new  [post hoc r115 0.976]
+  B0_V1k_S|fresh    17.98  0.595  1.375  143.95  1.00  45.46   4.78 new  [post hoc r115 0.976]
+
+vinylamine (N-C, Re 1.3912 A, q +0); DLPNO rise 29.01, f_infl 1.290, E(1.60) 82.99, f_min 1.00, T1 max 0.017242681, T1 > 0.03 at f []
+  arm                rise  ratio f_infl   E1.60  fmin    rms rms125 verdict
+  gfn2              34.14  1.177  1.293   95.87  1.00   6.97   2.82 ok  [post hoc r115 1.238]
+  gfnff             34.80  1.200  1.422  151.34  1.00  44.96   2.93 ok  [post hoc r115 1.127]
+  b2                22.53  0.777  1.424  114.49  1.00  25.70   2.85 ok  [post hoc r115 1.091]
+  b2_V1a            22.53  0.777  1.424  114.49  1.00  25.70   2.85 ok  [post hoc r115 1.091]
+  b2_V1k            22.53  0.777  1.424  114.49  1.00  25.70   2.85 ok  [post hoc r115 1.091]
+  B0                22.53  0.777  1.138   52.94  1.00  16.56   2.85 ok  [post hoc r115 1.091]
+  B0|fresh          22.53  0.777  1.325  114.49  1.00  36.86   2.85 ok  [post hoc r115 1.091]
+  B0_V1a            22.53  0.777  1.138   52.94  1.00  16.56   2.85 ok  [post hoc r115 1.091]
+  B0_V1a|fresh      22.53  0.777  1.325  114.49  1.00  36.86   2.85 ok  [post hoc r115 1.091]
+  B0_V1a_S          22.53  0.777  1.138   52.94  1.00  16.56   2.85 ok  [post hoc r115 1.091]
+  B0_V1a_S|fresh    22.53  0.777  1.325  114.49  1.00  36.86   2.85 ok  [post hoc r115 1.091]
+  B0_V1k            22.53  0.777  1.138   52.94  1.00  16.56   2.85 ok  [post hoc r115 1.091]
+  B0_V1k|fresh      22.53  0.777  1.325  114.49  1.00  36.86   2.85 ok  [post hoc r115 1.091]
+  B0_V1k_S          22.53  0.777  1.138   52.94  1.00  16.56   2.85 ok  [post hoc r115 1.091]
+  B0_V1k_S|fresh    22.53  0.777  1.325  114.49  1.00  36.86   2.85 ok  [post hoc r115 1.091]
+
+Summary per arm (counted modes): n acceptable / n species; new failures; median |ln(rise/rise_DLPNO)|
+  gfn2       14/14  new: -  median|ln r| 0.184
+  gfnff       9/14  new: -  median|ln r| 0.216
+  b2          2/14  new: ch3nh_m,ch3nh2,ch3o_m,me2n_m,me2nh,n2h4,vinylamide_m  median|ln r| 0.623
+  b2_V1a      3/14  new: ch3nh_m,ch3nh2,ch3o_m,me2n_m,me2nh,n2h4,vinylamide_m  median|ln r| 0.730
+  b2_V1k      4/14  new: ch3nh2,ch3o_m,me2nh,n2h4,vinylamide_m  median|ln r| 0.679
+  B0          2/14  new: ch3nh_m,ch3nh2,ch3ph2,ch3o_m,ch3oh,me2n_m,me2nh,n2h4,vinylamide_m  median|ln r| 0.634
+  B0_V1a      2/14  new: ch3nh_m,ch3nh2,ch3ph2,ch3o_m,ch3oh,me2n_m,me2nh,n2h4,vinylamide_m  median|ln r| 0.843
+  B0_V1a_S    4/14  new: ch3nh_m,ch3nh2,ch3ph2,ch3o_m,ch3oh,me2n_m,me2nh,n2h3_m,n2h4,vinylamide_m  median|ln r| 0.634
+  B0_V1k      4/14  new: ch3nh2,ch3ph2,ch3o_m,ch3oh,me2nh,n2h4,vinylamide_m  median|ln r| 0.634
+  B0_V1k_S    6/14  new: ch3nh2,ch3ph2,ch3o_m,ch3oh,me2nh,n2h3_m,n2h4,vinylamide_m  median|ln r| 0.465
+
+POST HOC (not pre-registered): rise to f = 1.15 (below every topology cut), ratio to DLPNO; n acceptable within factor 1.5 per arm
+  gfn2       11/14  median ratio115 1.249  out: ch3nh_m(1.67),ch3ph_m(1.55),ch3o_m(1.64)
+  gfnff      11/14  median ratio115 1.132  out: ch3ph_m(1.56),ch3s_m(1.64),n2h3_m(2.18)
+  b2         12/14  median ratio115 1.016  out: n2h3_m(0.10),n2h4(0.65)
+  b2_V1a     12/14  median ratio115 0.854  out: n2h3_m(0.00),n2h4(0.65)
+  b2_V1k     12/14  median ratio115 1.016  out: n2h3_m(0.07),n2h4(0.65)
+  B0         12/14  median ratio115 1.016  out: n2h3_m(0.10),n2h4(0.65)
+  B0_V1a     12/14  median ratio115 0.854  out: n2h3_m(0.00),n2h4(0.65)
+  B0_V1a_S   12/14  median ratio115 0.854  out: n2h3_m(0.00),n2h4(0.65)
+  B0_V1k     12/14  median ratio115 1.016  out: n2h3_m(0.07),n2h4(0.65)
+  B0_V1k_S   12/14  median ratio115 1.016  out: n2h3_m(0.07),n2h4(0.65)
+
+V1a and V1k effect on the rise: q = rise(B0+V)/rise(B0) against q_ref = rise(DLPNO)/rise(B0) (what B0 would need); static the same with b2
+  species        q_ref    V1a    V1k  V1a_S  V1k_S |  b2ref  b2V1a  b2V1k
+  ch3nh_m        1.531  0.548  1.031  0.548  1.031 |  1.531  0.548  1.031
+  ch3nh2         1.936  1.000  1.000  1.000  1.000 |  1.936  1.000  1.000
+  ch3ph_m        0.222  0.914  1.016  0.253  0.286 |  0.288  0.888  1.021
+  ch3ph2         1.508  1.000  1.000  1.000  1.000 |  0.498  1.000  1.000
+  ch3o_m         3.698  1.000  1.000  1.000  1.000 |  3.698  1.000  1.000
+  ch3oh          1.837  1.000  1.000  1.000  1.000 |  1.433  1.000  1.000
+  ch3s_m         0.148  1.000  1.000  0.180  0.180 |  0.180  1.000  1.000
+  ch3sh          1.432  1.000  1.000  1.000  1.000 |  0.590  1.000  1.000
+  me2n_m         1.506  0.598  1.047  0.598  1.047 |  1.506  0.598  1.047
+  me2nh          2.145  1.000  1.000  1.000  1.000 |  2.145  1.000  1.000
+  n2h3_m         0.182  1.036  1.122  0.007  0.022 |  0.557  0.603  1.375
+  n2h4           3.059  1.000  1.000  1.000  1.000 |  3.059  1.000  1.000
+  vinylamide_m   1.682  1.000  1.000  1.000  1.000 |  1.682  1.000  1.000
+  vinylamine     1.288  1.000  1.000  1.000  1.000 |  1.288  1.000  1.000
+
+Anion/neutral rise ratio (softness of the anion bond relative to its acid):
+  ch3nh_m       DLPNO 0.809 gfn2 0.953 gfnff 1.157 b2 1.023 b2_V1a 0.560 b2_V1k 1.055 B0 1.023 B0_V1a 0.560 B0_V1a_S 0.560 B0_V1k 1.055 B0_V1k_S 1.055
+  ch3ph_m       DLPNO 0.864 gfn2 0.997 gfnff 1.828 b2 1.492 b2_V1a 1.325 b2_V1k 1.523 B0 5.857 B0_V1a 5.351 B0_V1a_S 1.484 B0_V1k 5.950 B0_V1k_S 1.674
+  ch3o_m        DLPNO 0.915 gfn2 1.097 gfnff 0.672 b2 0.355 b2_V1a 0.355 b2_V1k 0.355 B0 0.455 B0_V1a 0.455 B0_V1a_S 0.455 B0_V1k 0.455 B0_V1k_S 0.455
+  ch3s_m        DLPNO 0.905 gfn2 1.013 gfnff 3.135 b2 2.973 b2_V1a 2.973 b2_V1k 2.973 B0 8.761 B0_V1a 8.761 B0_V1a_S 1.574 B0_V1k 8.761 B0_V1k_S 1.574
+  me2n_m        DLPNO 0.900 gfn2 0.900 gfnff 1.256 b2 1.282 b2_V1a 0.767 b2_V1k 1.343 B0 1.282 B0_V1a 0.767 B0_V1a_S 0.767 B0_V1k 1.343 B0_V1k_S 1.343
+  n2h3_m        DLPNO 0.716 gfn2 0.810 gfnff 4.018 b2 3.930 b2_V1a 2.370 b2_V1k 5.405 B0 12.046 B0_V1a 12.480 B0_V1a_S 0.086 B0_V1k 13.517 B0_V1k_S 0.269
+  vinylamide_m  DLPNO 1.042 gfn2 1.129 gfnff 0.935 b2 0.798 b2_V1a 0.798 b2_V1k 0.798 B0 0.798 B0_V1a 0.798 B0_V1a_S 0.798 B0_V1k 0.798 B0_V1k_S 0.798
+
+GFN2-DLPNO scatter vs V1a: |ln(rise/rise_DLPNO)| per anion where V1a fires (static b2_V1a, react B0_V1a), and GFN2
+  ch3nh_m       GFN2 0.360  b2 0.426  b2_V1a 1.028  B0 0.426  B0_V1a 1.028  B0_V1k 0.395  gfnff 0.359
+  ch3ph_m       GFN2 0.312  b2 1.244  b2_V1a 1.125  B0 1.503  B0_V1a 1.413  B0_V1k 1.519  gfnff 1.524
+  me2n_m        GFN2 0.151  b2 0.409  b2_V1a 0.924  B0 0.409  B0_V1a 0.924  B0_V1k 0.363  gfnff 0.234
+  n2h3_m        GFN2 0.281  b2 0.584  b2_V1a 0.079  B0 1.704  B0_V1a 1.740  B0_V1k 1.820  gfnff 1.588
