@@ -151,6 +151,22 @@ Flat switch = `-gfnff.<name>`. Sorted by term. Check: a = PARAM, b = fallback, c
 | `cache_topology` | infrastructure | true | true | registered Nov 2026 | Phase-1 topology cached in `<input>.topo.json` | - | root `CLAUDE.md` (cache trap) | a = b; validation runs use false |
 | `dump_params` | infrastructure | `""` | `""` | - | writes the generated per-term parameters to a JSON file | - | `gfnff.h` help text | a = b |
 
+### 3.1 V1a opt-in mode (anions, proton transfer)
+
+Operator decision (Dec 12, 2026): V1a is a documented opt-in mode, not a preset. 🤖 AI-generated, ⚙️ machine-tested only; human production testing pending.
+- **Flags:** `-method revgfnff` (preset b2, which includes `rev_well_tail_match_skip_h`) plus `-gfnff.rev_anion_hyb_protonated true -gfnff.rev_anion_hyb_elements N,P`;
+  `rev_anion_hyb_co_fix true` is optional and acts only on O/S sites, which `N,P` leaves out (no effect with `N,P`). Do not turn off skip_h: without it CH3NH- in water dissociates (2 of 6 runs, Q13 and Q19).
+- **What it is for:** proton affinities of N/P anions. On PA hold-out 3 (n = 20) the MAD falls from 18.00 to 12.64 kcal/mol (75.3 -> 52.9 kJ/mol), ratio 0.702
+  [0.544, 0.930]; with skip_h the numbers are identical (Q17). The remaining error is 12.6 kcal/mol (52.9 kJ/mol).
+- **Costs in react MD** (CH3NH- + 25 H2O, NVT 2 ps, Q24): r(N-C) <= 1.7 A in 25/30 runs at 800 K and 23/30 at 1000 K (B0: 30/30 at both); the bond is about 0.1 A longer at its maximum,
+  0 dissociations in 60 runs (Q19 and Q24). NVE drift on `mamide_w25` is +0.30 [+0.06, +0.55] kcal/mol/ps above B0 (n = 10); on `amide_w30` the effect cannot be
+  decided at n = 10 because the seed-to-seed scatter is too large. The longer bond comes from the bond term itself: V1a gives the anionic N-C a weaker bond
+  strength (Q25), and `rev_anion_hyb_bond_keep` removes that elongation, but it also removes the PA gain (ratio 0.961, Q15).
+- **Expect** 550-670 hydrogen-bond plan changes per run (N...H-O assignments of the ensemble, |dE_jump| up to 7.6 kcal/mol); B0 has 0-1.
+- **Not tested:** V1b and O/S sites (out of sample), GPU paths, anions other than those of `mamide_w25` and `amide_w30` in MD, more than one start structure per system.
+- Sources: [Q13](REV_GFNFF_Q13_ANION_HYB_BLEND_2026-12-19.md), [Q15](REV_GFNFF_Q15_QUALITY_AND_BOND_KEEP_2026-12-21.md), [Q17](REV_GFNFF_Q17_TAIL_MATCH_SKIP_H_2026-12-23.md),
+  [Q19](REV_GFNFF_Q19_SKIP_H_MD_2026-12-25.md), [Q24](REV_GFNFF_Q24_V1A_M2_M3_REPLICATION_2026-12-12.md), [Q25](REV_GFNFF_Q25_V1A_BOND_ELONGATION_DIAGNOSIS_2026-12-12.md).
+
 ## 4. Quick comparison
 
 | term | GFN-FF (`gfnff`) | revgfnff: what is different |

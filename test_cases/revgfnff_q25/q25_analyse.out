@@ -1,0 +1,52 @@
+/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q25/q25_analyse.py:42: RuntimeWarning: Mean of empty slice
+  for r in GRID: print(f'      r {r:.2f}  A {np.nanmean(rise[("A", r)]):7.2f}  B {np.nanmean(rise[("B", r)]):7.2f}  Bk {np.nanmean(rise[("Bk", r)]):7.2f}')
+/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q25/q25_analyse.py:51: RuntimeWarning: Mean of empty slice
+  print(f'      D_Total over r: ' + ' '.join(f'{r:.2f}:{np.nanmean(D[(other, "FINAL", r)]):+.2f}' for r in GRID))
+/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q25/q25_analyse.py:52: RuntimeWarning: Mean of empty slice
+  print(f'      D_Bond  over r: ' + ' '.join(f'{r:.2f}:{np.nanmean(D[(other, "Bond", r)]):+.2f}' for r in GRID))
+(a) 10 frames, 270 points; points with fragment count != 26: 60 [('T800_s101_f119', 1.85, 'A', 27), ('T800_s101_f119', 1.85, 'B', 27), ('T800_s101_f119', 1.85, 'Bk', 27), ('T800_s101_f119', 1.9, 'A', 27), ('T800_s101_f119', 1.9, 'B', 27), ('T800_s101_f119', 1.9, 'Bk', 27)]
+    points with |table Total - Final| > 1e-6 Eh: 60 [(('T800_s101_f119', 1.85, 'A'), -39.454), (('T800_s101_f119', 1.85, 'B'), -39.454), (('T800_s101_f119', 1.85, 'Bk'), -39.454), (('T800_s101_f119', 1.9, 'A'), -38.918), (('T800_s101_f119', 1.9, 'B'), -38.918), (('T800_s101_f119', 1.9, 'Bk'), -38.918)]
+    variants at 1.60 A (A/B/Bk) per frame: {'T800_s101_f119': (1, 1, 1), 'T800_s106_f192': (1, 1, 1), 'T800_s119_f140': (1, 1, 1), 'T800_s121_f155': (1, 1, 1), 'T800_s125_f193': (1, 1, 1), 'T1000_s103_f182': (1, 1, 1), 'T1000_s109_f154': (1, 1, 1), 'T1000_s115_f189': (1, 1, 1), 'T1000_s125_f105': (1, 1, 1), 'T1000_s102_f138': (1, 1, 1)}
+    variant counts seen over all points: {'A': [1], 'B': [1], 'Bk': [1]}
+    frame-mean rise dE_Total(r) - dE(1.50) per arm, kcal/mol (n = 10):
+      r 1.50  A    0.00  B    0.00  Bk    0.00
+      r 1.55  A    3.07  B    1.77  Bk    3.09
+      r 1.60  A    7.12  B    4.32  Bk    7.14
+      r 1.65  A   12.47  B    7.89  Bk   12.50
+      r 1.70  A   18.90  B   12.30  Bk   18.92
+      r 1.75  A   25.18  B   16.63  Bk   25.19
+      r 1.80  A   30.28  B   20.08  Bk   30.28
+      r 1.85  A     nan  B     nan  Bk     nan
+      r 1.90  A     nan  B     nan  Bk     nan
+    D_T(1.70) = dE_T,A - dE_T,B, kcal/mol (kJ/mol), over n = 10 frames: mean, median, min, max; share of mean D_Total
+      Bond                  +6.624 ( +27.72)  med  +6.620  [ +6.599,  +6.663]  share  +1.00
+      Dihedral              -0.026 (  -0.11)  med  -0.069  [ -0.150,  +0.249]  share  -0.00
+      Coulomb               +0.003 (  +0.01)  med  +0.006  [ -0.009,  +0.008]  share  +0.00
+      Total                 +6.601 ( +27.62)  med  +6.561  [ +6.456,  +6.864]  share  +1.00
+      FINAL                 +6.601 ( +27.62)  med  +6.561  [ +6.456,  +6.864]  share  +1.00
+      D_Total over r: 1.50:+0.00 1.55:+1.30 1.60:+2.79 1.65:+4.58 1.70:+6.60 1.75:+8.55 1.80:+10.20 1.85:+nan 1.90:+nan
+      D_Bond  over r: 1.50:+0.00 1.55:+1.32 1.60:+2.82 1.65:+4.61 1.70:+6.62 1.75:+8.56 1.80:+10.19 1.85:+nan 1.90:+nan
+    D_T(1.70) = dE_T,A - dE_T,Bk, kcal/mol (kJ/mol), over n = 10 frames: mean, median, min, max; share of mean D_Total
+      Dihedral              -0.026 (  -0.11)  med  -0.069  [ -0.150,  +0.249]  share  +1.13
+      Coulomb               +0.003 (  +0.01)  med  +0.006  [ -0.009,  +0.008]  share  -0.13
+      Total                 -0.023 (  -0.10)  med  -0.063  [ -0.144,  +0.253]  share  +1.00
+      FINAL                 -0.023 (  -0.10)  med  -0.063  [ -0.144,  +0.253]  share  +1.00
+      D_Total over r: 1.50:+0.00 1.55:-0.01 1.60:-0.02 1.65:-0.03 1.70:-0.02 1.75:-0.01 1.80:+0.01 1.85:+nan 1.90:+nan
+      D_Bond  over r: 1.50:+0.00 1.55:+0.00 1.60:+0.00 1.65:+0.00 1.70:+0.00 1.75:+0.00 1.80:+0.00 1.85:+nan 1.90:+nan
+(b) grouping: fallback n_HN >= median (1.5); group sizes 5 / 5; group means D_Total(1.70) (6.623550751578269, 6.5783863846919886); overall +6.601; CV 0.02; per frame +6.52 +6.74 +6.48 +6.56 +6.57 +6.65 +6.65 +6.86 +6.46 +6.52
+    n_HN per frame [1, 2, 3, 1, 2, 2, 1, 1, 2, 1]
+    curvature 2c of the frame-mean total rise over 1.50-1.70 A (kcal/mol/A^2): A 458.2, B 359.3, Bk 455.7
+(c) MD CH3NH- + 25 H2O, seeds 100-109 (n = 10 per arm and T); A/B from Q24 runs, Bk = B' new
+  800 K B0    >1.7 A: 0/10  r max median 1.571 max 1.655  r mean(t>=0.5ps) median 1.412  std median 0.0549  plan changes median 0 (N...H-O 0)  rc!=0/short 0
+  800 K V1a   >1.7 A: 2/10  r max median 1.661 max 1.811  r mean(t>=0.5ps) median 1.475  std median 0.0741  plan changes median 630 (N...H-O 630)  rc!=0/short 0
+  800 K V1aK  >1.7 A: 0/10  r max median 1.554 max 1.645  r mean(t>=0.5ps) median 1.411  std median 0.0584  plan changes median 0 (N...H-O 0)  rc!=0/short 0
+    paired r max V1a - A: +0.105 A [+0.069, +0.141]
+    paired r max V1aK - A: -0.009 A [-0.034, +0.016]
+  1000 K B0    >1.7 A: 0/10  r max median 1.566 max 1.650  r mean(t>=0.5ps) median 1.414  std median 0.0619  plan changes median 0 (N...H-O 0)  rc!=0/short 0
+  1000 K V1a   >1.7 A: 1/10  r max median 1.680 max 1.824  r mean(t>=0.5ps) median 1.456  std median 0.0740  plan changes median 568 (N...H-O 568)  rc!=0/short 0
+  1000 K V1aK  >1.7 A: 0/10  r max median 1.579 max 1.647  r mean(t>=0.5ps) median 1.413  std median 0.0609  plan changes median 0 (N...H-O 0)  rc!=0/short 0
+    paired r max V1a - A: +0.102 A [+0.058, +0.142]
+    paired r max V1aK - A: -0.002 A [-0.032, +0.027]
+RULES: H1 (i) s_bond(1.70) = 1.004 (table Total basis 1.004) > 0.70: True; (ii) B' > 1.7 A count <= A + 1 at both T: True -> H1 supported: True
+       H2 supported: False (None = not testable)
+       H3 Coulomb share 0.000; H4 std ratio B/A (median over 20 runs each) 1.251 vs sqrt(kA/kB) 1.129 -> ratio 1.11 (consistent if 0.8-1.2)

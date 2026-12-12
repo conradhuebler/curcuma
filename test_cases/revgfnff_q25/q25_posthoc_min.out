@@ -1,0 +1,7 @@
+post hoc; frame-mean E(r) - E(1.50 A), kcal/mol, n = 10 frames; total / bond term; fragment counts [26]
+  A   FINAL  1.30:  +2.33 1.35:  -1.05 1.40:  -2.34 1.45:  -1.89 1.50:  +0.00   parabola minimum 1.416 A
+  A   Bond   1.30: -10.70 1.35:  -9.65 1.40:  -7.47 1.45:  -4.23 1.50:  +0.00   parabola minimum 1.273 A
+  B   FINAL  1.30:  +5.02 1.35:  +1.40 1.40:  -0.43 1.45:  -0.81 1.50:  +0.00   parabola minimum 1.442 A
+  B   Bond   1.30:  -7.90 1.35:  -7.12 1.40:  -5.52 1.45:  -3.13 1.50:  +0.00   parabola minimum 1.274 A
+  Bk  FINAL  1.30:  +2.21 1.35:  -1.13 1.40:  -2.39 1.45:  -1.91 1.50:  +0.00   parabola minimum 1.415 A
+  Bk  Bond   1.30: -10.70 1.35:  -9.65 1.40:  -7.47 1.45:  -4.23 1.50:  +0.00   parabola minimum 1.273 A
