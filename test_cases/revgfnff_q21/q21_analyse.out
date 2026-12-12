@@ -1,0 +1,11 @@
+n seeds B0 30 B0Xh 30 paired 30
+Cl-O B0   median 1.0 max 7 share>=1 17/30 sum 34 mean 1.13
+Cl-O B0Xh median 1.0 max 5 share>=1 16/30 sum 28 mean 0.93
+collapse B0 1 B0Xh 0 of 30
+paired d = B0Xh - B0: +9 -13 =8; sign test p 0.5235; Wilcoxon p 0.5827; mean d -0.200 95% CI [-0.900, +0.467] (20000, seed 1)
+rebuilds       B0 median 305.5 mean 345.9  B0Xh median 277.0 mean 339.4  paired median diff +2.5
+sum dE_jump    B0 median 1.6 mean 17.9  B0Xh median 2.6 mean 15.7  paired median diff -0.5
+sum |dE_jump|  B0 median 17.7 mean 43.9  B0Xh median 21.4 mean 46.0  paired median diff +2.3
+first Epot difference B0Xh vs B0 (ps): differs in 30/30 runs, median 1.000
+collapsed/aborted seeds: [(127, True, False, 1.923, 2.0)]
+rule: upper bound +0.467 <= 1.0 and collapses B0Xh <= B0 -> not worse
