@@ -3,17 +3,18 @@
 # Test: revgfnff preset selector -gfnff.rev_preset (b2 default since Dec 6, 2026; b1s = default of Dec 1 - Dec 6, 2026;
 # b0 = preset of 7160a2e3)
 # Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
-# Claude Generated (Dec 1, 2026; b2 checks Dec 6, 2026) - AI-generated, machine-tested; human production testing pending
+# Claude Generated (Dec 1, 2026; b2 checks Dec 6, 2026; skip_h Dec 12, 2026) - AI-generated, machine-tested; human production testing pending
 #
 # Probes (structure library): nh3-brf.hal59 (K2 acts), hf3-ts.px13 (P1/P3 act), methyl-a-d-glucopyranoside (WELL with
 # the H-bond ring rule acts), cyclobutene.bhperi (a pi bond in a 4-ring: both b2 levers act). Checks, all on
 # -sp -dump_gradient (energy and gradient compared as printed, 17 digits):
-#   1. default == b0 + the nine B1s flags + rev_well_strength_pi 0.555 + rev_well_strength_ring4 0.074 (bitwise)
-#   2. default == b1s + the two b2 values given explicitly (bitwise)
+#   1. default == b0 + the nine B1s flags + rev_well_strength_pi 0.555 + rev_well_strength_ring4 0.074
+#      + rev_well_tail_match_skip_h true (bitwise; skip_h joined b2 on Dec 12, 2026, RWP-Q Q23)
+#   2. default == b1s + the three b2 values given explicitly (bitwise)
 #   3. b1s == b0 + the nine B1s flags (bitwise; the default of Dec 1, 2026 unchanged)
 #   4. b0 differs from the default on every probe; b1s differs from the default on cyclobutene
 #   5. an explicit flag wins: -gfnff.rev_well_form mg3 == b0 + K2 + PT + SOFT (bitwise; the WELL sub-values and the two
-#      b2 values stay off), and -gfnff.rev_well_strength_pi 0.40 -gfnff.rev_well_strength_ring4 0 == b1s
+#      b2 values stay off), and pi 0.40, ring4 0, skip_h false given explicitly == b1s
 #   6. plain gfnff ignores rev_preset (b2, b1s, b0 bitwise equal)
 #   7. an unknown preset name stops with an error
 # Not covered: rev_frag_soft_charge acting (no library structure has a soft contact; it acted on 2 of 102 structures,
@@ -40,7 +41,8 @@ REST = ["-gfnff.rev_share_halogen_donor", "true", "-gfnff.rev_over_exclude_halog
         "-gfnff.rev_frag_soft_charge", "true"]
 B0 = ["-gfnff.rev_preset", "b0"]
 B1S = ["-gfnff.rev_preset", "b1s"]
-B2V = ["-gfnff.rev_well_strength_pi", "0.555", "-gfnff.rev_well_strength_ring4", "0.074"]
+B2V = ["-gfnff.rev_well_strength_pi", "0.555", "-gfnff.rev_well_strength_ring4", "0.074",
+       "-gfnff.rev_well_tail_match_skip_h", "true"]   # skip_h part of b2 since Q23 (Dec 12, 2026)
 fails = 0
 
 def sp(xyz, method, extra):
@@ -68,7 +70,8 @@ for p in PROBES:
     _, b0 = sp(p, "revgfnff", B0)
     _, mg3 = sp(p, "revgfnff", ["-gfnff.rev_well_form", "mg3"])
     _, b0rest = sp(p, "revgfnff", B0 + REST)
-    _, undo = sp(p, "revgfnff", ["-gfnff.rev_well_strength_pi", "0.40", "-gfnff.rev_well_strength_ring4", "0"])
+    _, undo = sp(p, "revgfnff", ["-gfnff.rev_well_strength_pi", "0.40", "-gfnff.rev_well_strength_ring4", "0",
+                                 "-gfnff.rev_well_tail_match_skip_h", "false"])
     e = lambda t: t.splitlines()[1] if t else "none"
     check(f"{p}: default == b0 + explicit B1s flags + b2 values (bitwise)", dflt is not None and dflt == expl,
           e(dflt) + " | " + e(expl))
@@ -80,7 +83,7 @@ for p in PROBES:
               and b1s != dflt, e(b1s))
     check(f"{p}: explicit rev_well_form mg3 wins (== b0 + K2 + PT + SOFT, bitwise)", mg3 is not None and mg3 == b0rest,
           e(mg3) + " | " + e(b0rest))
-    check(f"{p}: explicit pi 0.40 / ring4 0 win (== b1s, bitwise)", undo is not None and undo == b1s, e(undo))
+    check(f"{p}: explicit pi 0.40 / ring4 0 / skip_h false win (== b1s, bitwise)", undo is not None and undo == b1s, e(undo))
 _, g1 = sp(PROBES[1], "gfnff", [])
 _, g2 = sp(PROBES[1], "gfnff", B0)
 _, g3 = sp(PROBES[1], "gfnff", B1S)

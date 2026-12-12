@@ -5,6 +5,8 @@
 # Claude Generated (Dec 2026) - AI-generated, machine-tested; human production testing pending
 # docs/REV_GFNFF_Q16_STRETCH_TAIL_AND_ANION_BOND_FACTOR_2026-12-22.md
 #
+# Since RWP-Q Q23 (Dec 12, 2026) preset b2 sets rev_well_tail_match_skip_h true, which would win over the switch tested here, so every run
+# carries -gfnff.rev_well_tail_match_skip_h false (= b2 of Dec 6 - Dec 12, 2026; "b2" below means that state).
 # Structure: dimethylamide anion (library id dimethylamide.r2scan3c), q -1, static revgfnff (preset b2). The stretched frame is made in the
 # script: one methyl group translated rigidly along N->C so that r(N-C) = 1.25 r_e (no stored geometry).
 #   1. switches off: tail_match false == absent; rev_anion_bond_factor without rev_anion_hyb_protonated == absent; V1a +
@@ -30,7 +32,8 @@ main() {
 import hashlib, json, math, os, re, shutil, subprocess, sys, tempfile
 B = os.environ["CURCUMA"]
 K = 627.5094740631
-BASE = ["-method", "revgfnff", "-charge", "-1", "-threads", "1", "-no_bmt"]
+BASE = ["-method", "revgfnff", "-charge", "-1", "-threads", "1", "-no_bmt",
+        "-gfnff.rev_well_tail_match_skip_h", "false"]   # b2 of Dec 6 - Dec 12, 2026 (preset b2 sets skip_h since Q23)
 V1A = ["-gfnff.rev_anion_hyb_protonated", "true", "-gfnff.rev_anion_hyb_elements", "N,P"]
 X = ["-gfnff.rev_well_tail_match", "true"]
 XOFF = ["-gfnff.rev_well_tail_match", "false"]

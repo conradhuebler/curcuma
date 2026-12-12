@@ -662,6 +662,12 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
                             gfnff_config["rev_well_strength_pi"] = 0.555;
                         if (!cfgHas("rev_well_strength_ring4"))
                             gfnff_config["rev_well_strength_ring4"] = 0.074;
+                        // Claude Generated (Dec 12, 2026, operator decision, RWP-Q Q23,
+                        // docs/REV_GFNFF_Q23_PRESET_SKIP_H_2026-12-12.md): the Q17 tail match on form-6 bonds without an H end
+                        // (read only by the form-6 kernel, i.e. well forms sigmapi/strength, so set with strength like pi/ring4).
+                        // -gfnff.rev_well_tail_match_skip_h false restores b2 of Dec 6 - Dec 12, 2026 bit for bit.
+                        if (!cfgHas("rev_well_tail_match_skip_h"))
+                            gfnff_config["rev_well_tail_match_skip_h"] = true;
                     }
                 }
                 // K2, PT, SOFT

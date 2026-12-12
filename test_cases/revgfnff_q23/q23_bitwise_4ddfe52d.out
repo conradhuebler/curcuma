@@ -1,0 +1,38 @@
+G1: 975 structures; b0 ref == new 975 ([]); b1s ref == new 975 ([]); old b2 ref == new+JC 975 ([]); new b2 ref+XH == new == new+preset b2 975 ([])
+G1: new b2 differs from old b2 in 12 of 975 (information): ['BH76/clch3clts', 'BH76/fch3clts', 'BH76/fch3fts', 'BH76/hfch3ts', 'BH76/hoch3fts', 'G21EA/EA_20', 'G21EA/EA_21', 'G21EA/EA_25', 'PA26/c2f6p', 'PX13/hf_2_ts', 'W4-11/cloo', 'W4-11/fo2']
+G2: hydronium-water2.xyz b2: ref == new+JC equal; ref+XH == new equal; old vs new b2 same
+G2: hydronium-water2.xyz b2_react: ref == new+JC equal; ref+XH == new equal; old vs new b2 same
+G2: hydronium-water2.xyz gfnff: ref == new equal
+G2: hydronium-water2.xyz b1s: ref == new equal
+G2: hydronium-water2.xyz b0: ref == new equal
+G2: ahb21-fluoride-water.xyz b2: ref == new+JC equal; ref+XH == new equal; old vs new b2 same
+G2: ahb21-fluoride-water.xyz b2_react: ref == new+JC equal; ref+XH == new equal; old vs new b2 same
+G2: ahb21-fluoride-water.xyz gfnff: ref == new equal
+G2: ahb21-fluoride-water.xyz b1s: ref == new equal
+G2: ahb21-fluoride-water.xyz b0: ref == new equal
+G2: formic-acid-water.proton-transfer-ts.xyz b2: ref == new+JC equal; ref+XH == new equal; old vs new b2 same
+G2: formic-acid-water.proton-transfer-ts.xyz b2_react: ref == new+JC equal; ref+XH == new equal; old vs new b2 same
+G2: formic-acid-water.proton-transfer-ts.xyz gfnff: ref == new equal
+G2: formic-acid-water.proton-transfer-ts.xyz b1s: ref == new equal
+G2: formic-acid-water.proton-transfer-ts.xyz b0: ref == new equal
+G2: water27-ohm-h2o6.xyz b2: ref == new+JC equal; ref+XH == new equal; old vs new b2 same
+G2: water27-ohm-h2o6.xyz b2_react: ref == new+JC equal; ref+XH == new equal; old vs new b2 same
+G2: water27-ohm-h2o6.xyz gfnff: ref == new equal
+G2: water27-ohm-h2o6.xyz b1s: ref == new equal
+G2: water27-ohm-h2o6.xyz b0: ref == new equal
+G2: nh3-hydroxide-water6.gfn2-scan0.xyz b2: ref == new+JC equal; ref+XH == new equal; old vs new b2 same
+G2: nh3-hydroxide-water6.gfn2-scan0.xyz b2_react: ref == new+JC equal; ref+XH == new equal; old vs new b2 same
+G2: nh3-hydroxide-water6.gfn2-scan0.xyz gfnff: ref == new equal
+G2: nh3-hydroxide-water6.gfn2-scan0.xyz b1s: ref == new equal
+G2: nh3-hydroxide-water6.gfn2-scan0.xyz b0: ref == new equal
+G2: different: []
+G3: hydronium-water2.xyz 20 fs: ref 84d42c8ec7 new+JC 84d42c8ec7; ref+XH 84d42c8ec7 new 84d42c8ec7
+G3: hydronium-water2.xyz 250 fs: ref 731f1fd54f new+JC 731f1fd54f; ref+XH 731f1fd54f new 731f1fd54f
+G3: ahb21-fluoride-water.xyz 20 fs: ref 9cc24a0cc7 new+JC 9cc24a0cc7; ref+XH 9cc24a0cc7 new 9cc24a0cc7
+G3: ahb21-fluoride-water.xyz 250 fs: ref d74c52d86c new+JC d74c52d86c; ref+XH d74c52d86c new d74c52d86c
+G3: amide-water30.xyz 20 fs B0+V1a: ref 1f42a20e91 new+JC 1f42a20e91; ref+XH 1f42a20e91 new 1f42a20e91
+G3: amide-water30.xyz 250 fs B0+V1a: ref d16d3b587a new+JC d16d3b587a; ref+XH d16d3b587a new d16d3b587a
+G3: methylamide-water25.xyz 20 fs B0+V1a: ref a4776263de new+JC a4776263de; ref+XH a4776263de new a4776263de
+G3: methylamide-water25.xyz 250 fs B0+V1a: ref 59685e008d new+JC 59685e008d; ref+XH 033017823a new 033017823a
+G3: different: []
+ALL EQUAL

@@ -1,0 +1,8 @@
+ERROR   CLAUDE.md:332: line of 625 characters (max 600)
+ERROR   src/core/energy_calculators/ff_methods/CLAUDE.md: 133 lines, budget 120
+ERROR   AIChangelog.md:6: link target not tracked: docs/REV_GFNFF_Q23_PRESET_SKIP_H_2026-12-12.md
+ERROR   TODO.md:47: link target not tracked: docs/REV_GFNFF_Q23_PRESET_SKIP_H_2026-12-12.md
+WARNING scienceOS.md: untracked markdown file in the repository root
+WARNING TODO.md:209: `test_cases/revgfnff_overcoord/REPORT.md` matches no tracked file
+WARNING TODO.md:211: `test_cases/revgfnff_share_onium/AUFTRAG.md` matches no tracked file
+check_docs: 4 error(s), 3 warning(s)

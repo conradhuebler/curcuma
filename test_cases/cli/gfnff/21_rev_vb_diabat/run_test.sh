@@ -21,6 +21,10 @@
 #   9. R2 acts only in the diabat: A at the complex rises by > 5 kcal/mol (measured +47.9; the charged Cl at 1.85 A from C); R3 leaves the
 #      physical diabat B (forced C-Cl bond at its bond length) bitwise unchanged
 #  10. FD gate of the assembled surface with R0 + R2 + R3: diabat A at the TS, diabats A and B at the complex
+# Since RWP-Q Q23 (Dec 12, 2026) preset b2 sets rev_well_tail_match_skip_h true; every run here carries the explicit
+# -gfnff.rev_well_tail_match_skip_h false (= b2 of Dec 6 - Dec 12, 2026), so the recorded values above keep their meaning.
+# With the new b2 check 3 gives E_A - E_B = -1.96 kcal/mol (the tail match on the stretched C-F of diabat A), all other checks pass
+# (docs/REV_GFNFF_Q23_PRESET_SKIP_H_2026-12-12.md).
 
 set -e
 
@@ -45,7 +49,8 @@ fails = 0
 def sp(xyz, extra, grad=True):
     d = tempfile.mkdtemp()
     shutil.copy(xyz, os.path.join(d, "s.xyz"))
-    cmd = [B, "-sp", "s.xyz", "-method", "revgfnff", "-charge", "-1", "-gfnff.cache_topology", "false", "-threads", "1",
+    cmd = [B, "-sp", "s.xyz", "-method", "revgfnff", "-charge", "-1", "-gfnff.rev_well_tail_match_skip_h", "false",
+           "-gfnff.cache_topology", "false", "-threads", "1",
            "-verbosity", "1", "-no_bmt"] + extra + (["-dump_gradient", "g.txt"] if grad else [])
     r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=300)
     out = ANSI.sub("", r.stdout + r.stderr)
