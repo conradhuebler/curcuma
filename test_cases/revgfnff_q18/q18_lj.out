@@ -1,0 +1,141 @@
+Section 1: rebuilt model forms vs recorded arms (kcal/mol); dev = max over frames of |rebuilt - recorded| of the TOTAL; scale = E(1.6 or last) - E(0.9) span; n = 14 species
+max|dev| = max over frames of |(rebuilt - recorded) - (rebuilt - recorded)(f=0.9)|; raw = without removing the f=0.9 offset
+species       form          max|dev|      span       rel      raw
+ch3nh_m       gauss          0.00380    158.71  2.39e-05    0.004
+ch3nh_m       strength       0.07788    160.64  4.85e-04    0.078
+ch3nh_m       tail_match     0.04642    160.64  2.89e-04    0.046
+ch3nh2        gauss          0.00657     77.51  8.48e-05    0.007
+ch3nh2        strength       0.03797     79.43  4.78e-04    0.038
+ch3nh2        tail_match     0.02322     79.43  2.92e-04    0.023
+ch3ph_m       gauss          0.00106     92.80  1.14e-05    0.001
+ch3ph_m       strength       0.00066     93.83  6.99e-06    0.001
+ch3ph_m       tail_match     0.00063     93.83  6.69e-06    0.001
+ch3ph2        gauss          0.00128     49.89  2.56e-05    0.002
+ch3ph2        strength       0.00052     50.92  1.02e-05    0.001
+ch3ph2        tail_match     0.00061     50.92  1.19e-05    0.001
+ch3o_m        gauss          0.00240    167.60  1.43e-05    0.002
+ch3o_m        strength       0.12398    173.94  7.13e-04    0.124
+ch3o_m        tail_match     0.06642    173.94  3.82e-04    0.066
+ch3oh         gauss          1.64301     58.57  2.81e-02    2.918
+ch3oh         strength       0.26171     63.57  4.12e-03    0.262
+ch3oh         tail_match     0.18906     63.57  2.97e-03    0.189
+ch3s_m        gauss          0.00050    158.72  3.15e-06    0.000
+ch3s_m        strength       0.00032    158.73  2.00e-06    0.000
+ch3s_m        tail_match     0.00031    158.73  1.94e-06    0.000
+ch3sh         gauss          0.00044     47.27  9.31e-06    0.000
+ch3sh         strength       0.00038     47.28  8.05e-06    0.000
+ch3sh         tail_match     0.00038     47.28  7.94e-06    0.000
+me2n_m        gauss          0.00327    212.02  1.54e-05    1.924
+me2n_m        strength       0.00024    213.94  1.13e-06    0.000
+me2n_m        tail_match     0.00028    213.94  1.30e-06    0.000
+me2nh         gauss          0.00619     56.55  1.09e-04    1.927
+me2nh         strength       0.00438     58.47  7.50e-05    0.004
+me2nh         tail_match     0.00267     58.47  4.56e-05    0.003
+n2h3_m        gauss          0.02706     90.78  2.98e-04    0.027
+n2h3_m        strength       1.98687     72.12  2.75e-02    1.987
+n2h3_m        tail_match     1.14324     71.87  1.59e-02    1.143
+n2h4          gauss          0.00819     54.91  1.49e-04    0.008
+n2h4          strength       0.00033     54.91  5.99e-06    0.000
+n2h4          tail_match     0.00032     54.91  5.86e-06    0.000
+vinylamide_m  gauss         18.76814    129.29  1.45e-01   53.992
+vinylamide_m  strength       0.01476    122.52  1.20e-04    0.015
+vinylamide_m  tail_match     0.00824    122.52  6.72e-05    0.008
+vinylamine    gauss         19.16586    161.74  1.18e-01   44.010
+vinylamine    strength       0.17150    124.90  1.37e-03    0.172
+vinylamine    tail_match     0.10207    124.90  8.17e-04    0.102
+worst rel per form: {'gauss': 0.14515772369185348, 'strength': 0.027547690678012327, 'tail_match': 0.01590786939799651}
+n species with rel <= 1e-3 per form (of 14): {'gauss': 11, 'strength': 11, 'tail_match': 12}
+neutrals (n=7) with rel <= 1e-3 per form: {'gauss': ['ch3oh', 'vinylamine'], 'strength': ['ch3oh', 'vinylamine'], 'tail_match': ['ch3oh']} (listed = exceeding)
+
+Section 2: model forms against DLPNO (static): median |ln ratio|, median RMS_form kcal/mol, n in band 1/1.5..1.5; n = 14 (and 10 without S-C/P-C cut)
+  gfnff       med|ln| 0.216 (n10 0.159)  med RMS  44.78 (n10  44.78)  in band 9/14 (9/10)  floored 0
+  gauss       med|ln| 0.272 (n10 0.188)  med RMS  30.94 (n10  30.94)  in band 9/14 (9/10)  floored 0
+  mg3         med|ln| 0.283 (n10 0.178)  med RMS  24.16 (n10  24.16)  in band 8/14 (8/10)  floored 0
+  strength    med|ln| 0.623 (n10 0.552)  med RMS  20.98 (n10  20.98)  in band 2/14 (2/10)  floored 0
+  tail_match  med|ln| 0.245 (n10 0.121)  med RMS  21.49 (n10  21.49)  in band 9/14 (9/10)  floored 0
+
+LJ normalisation and curvature D n m / r0^2 checked numerically.
+
+Section 3: (a) one (n,m) for all pairs, leave-one-species-out (13 train / 1 test), n = 14; training objective = mean |ln ratio|, tie mean RMS
+ reading A: picks per fold {'(4, 2)': 14}
+  A(a) LOSO, all 14                  n=14  LJ med|ln| 0.036 vs tail_match 0.245; LJ med RMS   1.54 vs  21.49; in band 14/14; floored 0  -> better: True
+  A(a) LOSO, 10 without cut          n=10  LJ med|ln| 0.041 vs tail_match 0.121; LJ med RMS   2.34 vs  21.49; in band 10/10; floored 0  -> better: True
+   in-sample best (n,m) all 14: (4, 2), mean|ln| 0.038, mean RMS 2.20  (information, not the test)
+ reading B1: picks per fold {'(3, 2)': 14}
+  B1(a) LOSO, all 14                 n=14  LJ med|ln| 1.233 vs tail_match 0.245; LJ med RMS  25.38 vs  21.49; in band 1/14; floored 0  -> better: False
+  B1(a) LOSO, 10 without cut         n=10  LJ med|ln| 1.233 vs tail_match 0.121; LJ med RMS  30.25 vs  21.49; in band 0/10; floored 0  -> better: False
+   in-sample best (n,m) all 14: (3, 2), mean|ln| 1.267, mean RMS 27.38  (information, not the test)
+ reading A2: picks per fold {'(4, 3)': 14}
+  A2(a) LOSO, all 14                 n=14  LJ med|ln| 0.016 vs tail_match 0.245; LJ med RMS   0.83 vs  21.49; in band 14/14; floored 0  -> better: True
+  A2(a) LOSO, 10 without cut         n=10  LJ med|ln| 0.013 vs tail_match 0.121; LJ med RMS   0.95 vs  21.49; in band 10/10; floored 0  -> better: True
+   in-sample best (n,m) all 14: (4, 3), mean|ln| 0.017, mean RMS 0.87  (information, not the test)
+ reading B2: picks per fold {'(5, 4)': 8, '(7, 3)': 6}
+  B2(a) LOSO, all 14                 n=14  LJ med|ln| 0.236 vs tail_match 0.245; LJ med RMS  24.81 vs  21.49; in band 8/14; floored 0  -> better: False
+  B2(a) LOSO, 10 without cut         n=10  LJ med|ln| 0.123 vs tail_match 0.121; LJ med RMS  27.58 vs  21.49; in band 8/10; floored 0  -> better: False
+   in-sample best (n,m) all 14: (7, 3), mean|ln| 0.428, mean RMS 26.97  (information, not the test)
+
+Section 3b: (b) per element pair; n per pair: {'CN': 6, 'CO': 2, 'CP': 2, 'CS': 2, 'NN': 2}
+ reading A N-C LOSO within pair (5 train/1 test), picks ['(4, 2)']
+  A(b) N-C only                      n= 6  LJ med|ln| 0.036 vs tail_match 0.106; LJ med RMS   2.31 vs  23.40; in band 6/6; floored 0  -> better: True
+   pair CP n=2: in-sample best (4, 2), mean|ln| 0.032  (n<3: no statement)
+   pair CO n=2: in-sample best (4, 2), mean|ln| 0.058  (n<3: no statement)
+   pair CS n=2: in-sample best (3, 2), mean|ln| 0.026  (n<3: no statement)
+   pair NN n=2: in-sample best (4, 2), mean|ln| 0.028  (n<3: no statement)
+ reading B1 N-C LOSO within pair (5 train/1 test), picks ['(3, 2)']
+  B1(b) N-C only                     n= 6  LJ med|ln| 1.233 vs tail_match 0.106; LJ med RMS  26.06 vs  23.40; in band 0/6; floored 0  -> better: False
+   pair CP n=2: in-sample best (3, 2), mean|ln| 0.928  (n<3: no statement)
+   pair CO n=2: in-sample best (3, 2), mean|ln| 1.845  (n<3: no statement)
+   pair CS n=2: in-sample best (3, 2), mean|ln| 1.265  (n<3: no statement)
+   pair NN n=2: in-sample best (3, 2), mean|ln| 1.225  (n<3: no statement)
+
+Section 4: best 5 fixed (n,m) in-sample (all 14), mean |ln ratio| / mean RMS
+ A: (4, 2) 0.038/2.20; (3, 2) 0.050/6.15; (5, 2) 0.081/2.52; (4, 3) 0.088/3.10; (6, 2) 0.143/5.46
+ B1: (3, 2) 1.267/27.38; (4, 2) 1.426/27.75; (5, 2) 1.606/28.05; (4, 3) 1.637/28.10; (6, 2) 1.789/28.26
+ selected (n,m): ratio (rise/DLPNO) per species
+  A (4, 2): 1.05 0.95 0.97 0.96 1.06 0.94 0.98 0.94 1.02 0.95 0.97 0.98 1.02 0.99
+  A (12, 6): 0.50 0.44 0.45 0.45 0.51 0.44 0.46 0.43 0.48 0.45 0.45 0.46 0.49 0.47
+  B1 (3, 2): 0.30 0.29 1.47 0.23 0.05 0.49 3.33 0.27 0.32 0.24 1.64 0.14 0.27 0.42
+  B1 (12, 6): 0.00 0.00 0.92 0.00 0.00 0.05 2.79 0.15 0.00 0.00 1.58 0.00 0.00 0.00
+  tail_match   : 1.43 0.97 3.47 2.01 0.91 1.12 5.57 1.69 1.28 0.88 2.52 0.79 0.92 1.08
+  species order: ch3nh_m ch3nh2 ch3ph_m ch3ph2 ch3o_m ch3oh ch3s_m ch3sh me2n_m me2nh n2h3_m n2h4 vinylamide_m vinylamine
+
+Implied LJ depth in B1 at the in-sample best (3, 2) vs model strength depth D6 (kcal/mol; kJ/mol = x 4.184), per species:
+  ch3nh_m:126/126 ch3nh2:97/96 ch3ph_m:106/66 ch3ph2:102/62 ch3o_m:84/99 ch3oh:97/92 ch3s_m:116/79 ch3sh:107/70 me2n_m:127/126 me2nh:96/94 n2h3_m:110/105 n2h4:81/90 vinylamide_m:132/124 vinylamine:139/119
+
+Section 5: curvature of the Gaussian core 2 alpha |k_b| (model, stretched bond, f=1.0 frame) against the DLPNO curvature at the minimum (3-point parabola), ratio, n = 14
+  ch3nh_m       k_gauss    463  k_DLPNO    738 kcal/mol/A^2  ratio  0.63
+  ch3nh2        k_gauss    332  k_DLPNO    746 kcal/mol/A^2  ratio  0.45
+  ch3ph_m       k_gauss    228  k_DLPNO    348 kcal/mol/A^2  ratio  0.66
+  ch3ph2        k_gauss    211  k_DLPNO    418 kcal/mol/A^2  ratio  0.50
+  ch3o_m        k_gauss    377  k_DLPNO    976 kcal/mol/A^2  ratio  0.39
+  ch3oh         k_gauss    344  k_DLPNO    787 kcal/mol/A^2  ratio  0.44
+  ch3s_m        k_gauss    270  k_DLPNO    425 kcal/mol/A^2  ratio  0.63
+  ch3sh         k_gauss    235  k_DLPNO    446 kcal/mol/A^2  ratio  0.53
+  me2n_m        k_gauss    463  k_DLPNO    789 kcal/mol/A^2  ratio  0.59
+  me2nh         k_gauss    326  k_DLPNO    756 kcal/mol/A^2  ratio  0.43
+  n2h3_m        k_gauss    438  k_DLPNO    495 kcal/mol/A^2  ratio  0.88
+  n2h4          k_gauss    302  k_DLPNO    773 kcal/mol/A^2  ratio  0.39
+  vinylamide_m  k_gauss    554  k_DLPNO   1124 kcal/mol/A^2  ratio  0.49
+  vinylamine    k_gauss    511  k_DLPNO    959 kcal/mol/A^2  ratio  0.53
+  median ratio 0.51, min 0.39, max 0.88
+
+Section 5b: curvature of the TOTAL curve at its grid minimum (3-point parabola, kcal/mol/A^2), model arm b2 and gfnff vs DLPNO; n = 14
+  b2: total-curve curvature ratio model/DLPNO median 0.80, min 0.57, max 12.44
+  gfnff: total-curve curvature ratio model/DLPNO median 0.80, min 0.58, max 1.17
+
+Section 5c: reading A (4,2): implied well depth D = k r0^2/8 from the DLPNO curvature (kcal/mol), against the strength depth D6 of the model (n = 14)
+  ch3nh_m:193/126 ch3nh2:202/96 ch3ph_m:160/66 ch3ph2:183/62 ch3o_m:221/99 ch3oh:201/92 ch3s_m:181/79 ch3sh:187/70 me2n_m:200/126 me2nh:203/94 n2h3_m:141/105 n2h4:202/90 vinylamide_m:254/124 vinylamine:236/119
+  median implied/D6 ratio 2.17
+
+Section 7 (POST HOC control, information only): Morse and Gaussian wells, r0 = DLPNO Re, curvature = DLPNO, one free D (least squares), vs LJ A2 (one free D, fixed (n,m)); n = 14
+  morse : median |ln ratio| 0.017, median RMS 0.40, in band 14/14; D median 102 kcal/mol
+  gauss : median |ln ratio| 0.244, median RMS 5.13, in band 14/14; D median 58 kcal/mol
+  LJ A2 (4, 3): median |ln ratio| 0.016, median RMS 0.83, in band 14/14; D median 140 kcal/mol
+  LJ A2 (4, 2): median |ln ratio| 0.053, median RMS 0.99, in band 14/14; D median 186 kcal/mol
+
+Section 6 (POST HOC, not in PREREG, information only): reading A with m = 1 allowed (n = 2..12, n > m), in-sample over all 14 and LOSO
+  best 6 in-sample (mean|ln|/mean RMS): (5, 1) 0.033/3.20; (4, 2) 0.038/2.20; (3, 2) 0.050/6.15; (4, 1) 0.058/7.17; (6, 1) 0.068/1.98; (5, 2) 0.081/2.52
+  fixed (n,m) in-sample, reading A, selected: (4, 2) 0.038/2.20; (6, 3) 0.217/9.20; (12, 6) 0.770/24.83; (9, 6) 0.606/21.76; (8, 4) 0.409/16.37; (3, 2) 0.050/6.15; (2, 1) 0.192/18.11; (3, 1) 0.124/12.12; (4, 1) 0.058/7.17
+  LOSO picks ['(5, 1)'], median |ln| 0.033
+
+Verdict by the pre-registered rule (all 14 LOSO): {'A': True, 'B1': False} => only in reading A
