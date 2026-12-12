@@ -1,0 +1,8 @@
+binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q17/runs_ref/curcuma_new; h = 1e-4 A, all coordinates; gate 1e-6 Eh/A
+b2+Xh    ch3nh2        f  1.0  max|ana-FD| 1.03e-08 Eh/A  max|g| 0.0201  pass
+b2+Xh    ch3nh2        f  1.2  max|ana-FD| 2.06e-08 Eh/A  max|g| 0.1503  pass
+b2+Xh    ch3nh_m       f 1.25  max|ana-FD| 4.56e-09 Eh/A  max|g| 0.1411  pass
+B0+Xh    ch3nh2        f  1.2  max|ana-FD| 2.06e-08 Eh/A  max|g| 0.1503  pass
+b2+Xh    BH76/fch3fts  f    -  max|ana-FD| 9.39e-09 Eh/A  max|g| 0.0431  pass
+b2+Xh    AHB21/3B      f    -  max|ana-FD| 8.91e-08 Eh/A  max|g| 0.0448  pass
+K4 met

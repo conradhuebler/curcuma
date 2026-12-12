@@ -1,0 +1,62 @@
+arm flags (key V1a in the f124 code): -gfnff.rev_anion_hyb_protonated true -gfnff.rev_anion_hyb_elements N,P -gfnff.rev_well_tail_match_skip_h true | constants from scorecard q17_XhV1a
+F1.24 hold-out 3 evaluation (version B, V1a on N and P): n = 20 evaluable of 20; off md5 a8c2bedfe346a9b9dcbf4724a3e1e03c; V1a binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q17/runs_ref/curcuma_new md5 939aadfd53a56007ba7c94dbd4b57f7d; kcal/mol (kJ/mol = x 4.184); err = PA_model - PA_DLPNO, anion PA = E(HA) - E(A-)
+  re-optimised (imaginary mode): N2H3- A False HA True
+frozen constants c_Z (69 tuning anions), checked against table (c) to 0.006: off: N 1017.12, O 998.63, P 966.25, S 961.83; V1a: N 983.84, O 998.63, P 960.47, S 961.83; F122: N 983.84, O 990.26, P 960.47, S 956.30
+| # | species | el | n_heavy | tag | PA_model off | PA_model V1a | PA_DLPNO | pred off | pred V1a | res off | res V1a | d(V1a-off) |
+| 1 | i-C3H7NH- | N | 1 | alkyl | 599.5 | 564.6 | -406.3 | -417.6 | -419.2 | -11.3 | -12.9 | -1.6 |
+| 2 | CH3(C2H5)N- | N | 2 | alkyl | 642.7 | 590.6 | -403.0 | -374.4 | -393.3 | +28.5 | +9.7 | -18.9 |
+| 3 | i-C3H7PH- | P | 1 | alkyl | 598.6 | 590.7 | -375.3 | -367.6 | -369.7 | +7.7 | +5.6 | -2.1 |
+| 4 | CH3(C2H5)P- | P | 2 | alkyl | 594.5 | 588.2 | -382.5 | -371.7 | -372.3 | +10.8 | +10.2 | -0.6 |
+| 7 | N2H3- | N | 1 | hetero | 557.7 | 540.4 | -408.6 | -459.4 | -443.5 | -50.8 | -34.9 | +15.9 |
+| 8 | (n-C3H7)2N- | N | 2 | alkyl | 637.7 | 585.3 | -399.9 | -379.4 | -398.5 | +20.4 | +1.4 | -19.1 |
+| 11 | t-C4H9NH- | N | 1 | alkyl | 591.4 | 556.6 | -404.3 | -425.7 | -427.2 | -21.4 | -22.9 | -1.6 |
+| 12 | (i-C3H7)2P- | P | 2 | alkyl | 598.8 | 591.6 | -377.6 | -367.4 | -368.9 | +10.2 | +8.7 | -1.5 |
+| 15 | azepanide | N | 2 | ring | 639.3 | 586.9 | -401.7 | -377.8 | -396.9 | +23.9 | +4.8 | -19.1 |
+| 16 | n-C4H9PH- | P | 1 | alkyl | 605.9 | 597.8 | -375.7 | -360.4 | -362.7 | +15.4 | +13.1 | -2.3 |
+| 17 | (CH3)2NNH- | N | 1 | hetero | 605.6 | 579.1 | -401.9 | -411.5 | -404.8 | -9.6 | -2.9 | +6.7 |
+| 20 | (i-C3H7)2N- | N | 2 | alkyl | 619.4 | 566.4 | -398.8 | -397.7 | -417.4 | +1.1 | -18.6 | -19.7 |
+| 21 | P2H3- | P | 1 | hetero | 597.0 | 589.9 | -360.1 | -369.3 | -370.5 | -9.2 | -10.5 | -1.3 |
+| 22 | n-C4H9NH- | N | 1 | alkyl | 614.3 | 579.3 | -407.6 | -402.8 | -404.6 | +4.8 | +3.0 | -1.7 |
+| 23 | (n-C3H7)2P- | P | 2 | alkyl | 602.8 | 596.4 | -380.5 | -363.4 | -364.0 | +17.1 | +16.5 | -0.6 |
+| 24 | CH3(n-C3H7)N- | N | 2 | alkyl | 645.7 | 593.5 | -402.6 | -371.4 | -390.3 | +31.2 | +12.2 | -18.9 |
+| 25 | c-C6H11NH- | N | 1 | ring | 604.8 | 570.2 | -404.8 | -412.3 | -413.7 | -7.5 | -8.9 | -1.4 |
+| 26 | morpholide | N | 2 | ring,hetero | 678.2 | 625.4 | -396.3 | -338.9 | -358.4 | +57.4 | +37.9 | -19.5 |
+| 27 | c-C6H11PH- | P | 1 | ring | 606.1 | 598.2 | -374.2 | -360.2 | -362.3 | +14.0 | +11.9 | -2.1 |
+| 28 | CH3(t-C4H9)P- | P | 2 | alkyl | 594.3 | 587.1 | -379.6 | -372.0 | -373.4 | +7.6 | +6.2 | -1.4 |
+
+Counted criteria (V1a against off, element constants frozen on the 69 tuning anions):
+| criterion | value | threshold | met |
+|---|---|---|---|
+| B1 MAD ratio V1a/off | 0.702 (MAD off 18.00 = 75.3 kJ, V1a 12.64 = 52.9 kJ) | <= 0.85 | True |
+| B2 sd within element, predicted PA / sd(DLPNO) | V1a 3.290, off 4.799 | V1a <= off | True |
+| B3 Spearman(pred V1a, PA_DLPNO), n = 20 | 0.811 | >= 0.5 | True |
+| B4 per element MAD V1a / off | N 14.18/22.34 = 0.635 (n 12), P 10.32/11.49 = 0.898 (n 8) | <= 1.10 | True |
+bootstrap 95 % of the MAD ratio (species with replacement, one index vector per draw, 2000 draws, seed 20261215): [0.544, 0.930]; refuted threshold 1.12; bias (pred - DLPNO) off +7.0, V1a +1.5; within-element Spearman (reported) 0.441
+VERDICT V1a (version B): carries.
+
+Reported, not counted:
+role constant (one constant over all 69 tuning anions, off 975.08, V1a 966.68): MAD off 31.63, V1a 13.53, ratio 0.428 [0.327, 0.545]
+element means of the role residual (off): N +47.6 (n 12), P +0.4 (n 8); range 47.2
+element means of the role residual (V1a): N +14.5 (n 12), P +1.5 (n 8); range 13.0
+same on the 69 tuning anions (seen): off: N +42.0, P -8.8, range 50.9; V1a: N +17.2, P -6.2, range 23.4
+per element and tag (MAD off -> V1a of the residual pred - DLPNO, n):
+  N: 22.34 -> 14.18 (n 12); bias off +5.6, V1a -2.7
+  P: 11.49 -> 10.32 (n 8); bias off +9.2, V1a +7.7
+  tag hetero: 31.76 -> 21.54 (n 4); bias off -3.0, V1a -2.6
+  tag alkyl_ring: 17.08 -> 12.03 (n 17); bias off +12.4, V1a +4.6
+  N n_heavy 1: 17.57 -> 14.26 (n 6); bias off -16.0, V1a -13.2
+  N n_heavy 2: 27.10 -> 14.10 (n 6); bias off +27.1, V1a +7.9
+  P n_heavy 1: 11.56 -> 10.25 (n 4); bias off +7.0, V1a +5.0
+  P n_heavy 2: 11.42 -> 10.40 (n 4); bias off +11.4, V1a +10.4
+F1.22 arm (context): MAD 12.64, ratio 0.702, sd ratio 3.290, Spearman 0.811
+tuning-set (seen) references: V1a ratio per element on tuning N/P in f123_rolecst.out; here V1a-off changes: mean |d| 7.8
+
+Reading table (f): V1a carries (N/P): V1a opt-in candidate, narrower than F1.22; O/S not tested; default decision by the operator
+
+Extra 1 (silent in the pre-registration): the "fewer than 24 evaluable = report only" threshold of (d) is 80 % of 30; for the 20-species primary design of version B it is applied as 80 % of 20 = 16.
+Extra 2: B2 compares the pooled within-element sd of the predicted PA (sd_ratio(V1a) against sd_ratio(off), same reference denominator, elements with >= 2 evaluable species).
+Extra 3: B3 and the ratio use all evaluable species (N and P only); B4 uses elements with >= 4 evaluable species (N, P).
+Extra 4: role-constant ratio (reported, not counted): one constant per arm = mean err of that arm over all 69 tuning anions (all elements); MAD(err - c_role(V1a)) / MAD(err - c_role(off)), bootstrap 2000 draws seed 20261215.
+Extra 5: element-mean range (reported, not counted): range of the element means of the role-constant residual over the elements N, P present here (the prereg 4-element range cannot be formed); the same range on the 69 tuning anions is printed for N, P.
+Extra 6: the F122 arm (rev_anion_hyb_protonated alone, constants from f122_anion_hyb_fragcharge.json) is context only, same code, never counted.
+Extra 7: the rule-scope check (decision 2) is read from the verbosity-3 line "rev_anion_hyb_protonated: atom <i> ..." of the V1a anion run (0-based atom index = registered site).

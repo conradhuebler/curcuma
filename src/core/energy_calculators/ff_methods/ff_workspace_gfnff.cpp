@@ -3577,7 +3577,10 @@ void FFWorkspace::prepareWellForms()
             // (docs/REV_GFNFF_Q16_STRETCH_TAIL_AND_ANION_BOND_FACTOR_2026-12-22.md section 1). Matched share:
             //     (1 - exp(-a x_e))^2 = 1 - exp(-alpha x_e^2)   =>   a = -ln(1 - sqrt(1 - exp(-alpha x_e^2))) / x_e
             // alpha = the GFN-FF pair exponent (without the HB softening, as p1 above), R_cov from atomic radii: a per-bond constant.
-            if (m_rev.well_tail_match) {
+            // RWP-Q Q17 (Claude Generated, Dec 23, 2026; RevSettings::well_tail_match_skip_h, opt-in): the same tail match on bonds
+            // without an H end only; a bond to hydrogen keeps the curvature-pinned a (AHB21 / PT scans untouched by construction).
+            const bool tail_skip = m_rev.well_tail_match_skip_h && (b.z_i == 1 || b.z_j == 1);
+            if ((m_rev.well_tail_match || m_rev.well_tail_match_skip_h) && !tail_skip) {
                 const double xe = m_rev.well_switch_end * (m_rev.rcov[b.i] + m_rev.rcov[b.j]);
                 const double share = 1.0 - std::exp(-b.exponent * xe * xe);
                 if (xe > 0.0 && share > 0.0 && share < 1.0)

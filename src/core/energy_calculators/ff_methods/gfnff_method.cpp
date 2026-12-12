@@ -18285,6 +18285,7 @@ void GFNFF::setupRevSettings()
         rv.well_switch_begin = m_parameters.value("rev_well_switch_begin", 0.20);
         rv.well_switch_end = m_parameters.value("rev_well_switch_end", 0.40);
         rv.well_tail_match = m_parameters.value("rev_well_tail_match", false);   // Q16 way 1 (Dec 22, 2026)
+        rv.well_tail_match_skip_h = m_parameters.value("rev_well_tail_match_skip_h", false);   // Q17 (Dec 23, 2026)
         if (rv.well_form == 7) {
             // G0 fourth design 'strength' (Claude Generated, Nov 18, 2026): same core/tail as sigmapi, depth from
             // Bond::rev_depth_scale (generateBondsNative reads the two PARAMs with the same fallbacks).

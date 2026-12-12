@@ -1,0 +1,44 @@
+rise to 1.25 Re (kcal/mol) and ratio to DLPNO; ok = factor-1.5 band; i = inherited failure (gfnff fails same way), N = new failure; n = 1 curve per cell
+species        DLPNO             gfnff                b2              b2+X             b2+Xh              B0+X             B0+Xh          b2+X+V1a         b2+Xh+V1a
+-- neutral
+ch3nh2          27.3    27.3  1.00  ok    14.1  0.52   N    26.5  0.97  ok    26.5  0.97  ok    26.5  0.97  ok    26.5  0.97  ok    26.5  0.97  ok    26.5  0.97  ok
+me2nh           27.2    24.7  0.91  ok    12.7  0.47   N    24.0  0.88  ok    24.0  0.88  ok    24.0  0.88  ok    24.0  0.88  ok    24.0  0.88  ok    24.0  0.88  ok
+ch3oh           27.2    33.2  1.22  ok    19.0  0.70  ok    30.5  1.12  ok    30.5  1.12  ok    26.8  0.99  ok    26.8  0.99  ok    30.5  1.12  ok    30.5  1.12  ok
+ch3sh           26.5    55.2  2.08   i    44.9  1.69   i    44.9  1.69   i    44.9  1.69   i    31.7  1.19  ok    31.7  1.19  ok    44.9  1.69   i    44.9  1.69   i
+ch3ph2          24.8    53.7  2.17   i    49.7  2.01   i    49.7  2.01   i    49.7  2.01   i    27.5  1.11  ok    27.5  1.11  ok    49.7  2.01   i    49.7  2.01   i
+n2h4            26.4    23.0  0.87  ok     8.6  0.33   N    20.7  0.79  ok    20.7  0.79  ok    20.7  0.79  ok    20.7  0.79  ok    20.7  0.79  ok    20.7  0.79  ok
+vinylamine      29.0    34.8  1.20  ok    22.5  0.78  ok    31.4  1.08  ok    31.4  1.08  ok    31.4  1.08  ok    31.4  1.08  ok    31.4  1.08  ok    31.4  1.08  ok
+-- anion
+ch3nh_m         22.1    31.6  1.43  ok    14.4  0.65   N    31.6  1.43  ok    31.6  1.43  ok    31.6  1.43  ok    31.6  1.43  ok    20.7  0.94  ok    20.7  0.94  ok
+me2n_m          24.5    31.0  1.26  ok    16.3  0.66   N    31.5  1.28  ok    31.5  1.28  ok    31.5  1.28  ok    31.5  1.28  ok    21.0  0.86  ok    21.0  0.86  ok
+ch3ph_m         21.4    98.2  4.59   i    74.2  3.47   i    74.2  3.47   i    74.2  3.47   i    96.2  4.50   i    96.2  4.50   i    65.9  3.08   i    65.9  3.08   i
+ch3o_m          24.9    22.3  0.90  ok     6.7  0.27   N    22.6  0.91  ok    22.6  0.91  ok    22.6  0.91  ok    22.6  0.91  ok    22.6  0.91  ok    22.6  0.91  ok
+ch3s_m          24.0   173.1  7.21   i   133.7  5.57   i   133.7  5.57   i   133.7  5.57   i   162.3  6.76   i   162.3  6.76   i   133.7  5.57   i   133.7  5.57   i
+n2h3_m          18.9    92.4  4.89   i    33.9  1.79   i    47.5  2.52   i    47.5  2.52   i   103.6  5.48   i   103.6  5.48   i    28.2  1.49  ok    28.2  1.49  ok
+vinylamide_m    30.2    32.5  1.08  ok    18.0  0.59   N    27.8  0.92  ok    27.8  0.92  ok    27.8  0.92  ok    27.8  0.92  ok    27.8  0.92  ok    27.8  0.92  ok
+
+summary: neutral in band (of 7) strict / no new failure; anion in band (of 7); median |ln ratio| neutral
+  gfnff                    neutral 5/7 (new 0)  anion 4/7 (new 0)  median|ln r| neutral 0.182
+  b2                       neutral 2/7 (new 3)  anion 0/7 (new 4)  median|ln r| neutral 0.661
+  b2+X                     neutral 5/7 (new 0)  anion 4/7 (new 0)  median|ln r| neutral 0.127
+  b2+Xh                    neutral 5/7 (new 0)  anion 4/7 (new 0)  median|ln r| neutral 0.127
+  B0+X                     neutral 7/7 (new 0)  anion 4/7 (new 0)  median|ln r| neutral 0.106
+  B0+Xh                    neutral 7/7 (new 0)  anion 4/7 (new 0)  median|ln r| neutral 0.106
+  b2+X+V1a                 neutral 5/7 (new 0)  anion 5/7 (new 0)  median|ln r| neutral 0.127
+  b2+Xh+V1a                neutral 5/7 (new 0)  anion 5/7 (new 0)  median|ln r| neutral 0.127
+
+shape: E(1.25) - E(1.15) (kcal/mol; negative = turnover) and E(1.60) - min
+ch3nh_m       DLPNO  12.3/ 62.1  b2   1.5/160.6 b2+X  17.1/160.6 b2+Xh  17.1/160.6 B0+X  17.1/168.8 B0+Xh  17.1/168.8 b2+X+V1a  11.8/125.8 b2+Xh+V1a  11.8/125.8
+ch3nh2        DLPNO  14.8/ 74.5  b2   3.4/ 67.3 b2+X  14.8/ 67.3 b2+Xh  14.8/ 67.3 B0+X  14.8/ 57.7 B0+Xh  14.8/ 57.7 b2+X+V1a  14.8/ 67.3 b2+Xh+V1a  14.8/ 67.3
+ch3ph_m       DLPNO  11.2/ 55.1  b2  62.6/ 93.5 b2+X  57.5/ 93.5 b2+Xh  57.5/ 93.5 B0+X  79.5/ 93.5 B0+Xh  79.5/ 93.5 b2+X+V1a  50.7/ 85.2 b2+Xh+V1a  50.7/ 85.2
+ch3ph2        DLPNO  13.1/ 63.8  b2  37.4/ 49.5 b2+X  36.7/ 49.5 b2+Xh  36.7/ 49.5 B0+X  14.5/ 49.9 B0+Xh  14.5/ 49.9 b2+X+V1a  36.7/ 49.5 b2+Xh+V1a  36.7/ 49.5
+ch3o_m        DLPNO  13.9/ 70.9  b2  -1.5/173.9 b2+X  11.4/173.9 b2+Xh  11.4/173.9 B0+X  11.4/230.2 B0+Xh  11.4/230.2 b2+X+V1a  11.4/173.9 b2+Xh+V1a  11.4/173.9
+ch3oh         DLPNO  14.7/ 74.6  b2   8.3/ 48.6 b2+X  19.2/ 48.6 b2+Xh  19.2/ 48.6 B0+X  15.5/ 58.8 B0+Xh  15.5/ 58.8 b2+X+V1a  19.2/ 48.6 b2+Xh+V1a  19.2/ 48.6
+ch3s_m        DLPNO  12.6/ 60.7  b2 120.0/158.7 b2+X 114.7/158.7 b2+Xh 114.7/158.7 B0+X 143.4/158.9 B0+Xh 143.4/158.9 b2+X+V1a 114.7/158.7 b2+Xh+V1a 114.7/158.7
+ch3sh         DLPNO  13.8/ 66.4  b2  30.0/ 42.5 b2+X  28.4/ 42.5 b2+Xh  28.4/ 42.5 B0+X  15.1/ 58.3 B0+Xh  15.1/ 58.3 b2+X+V1a  28.4/ 42.5 b2+Xh+V1a  28.4/ 42.5
+me2n_m        DLPNO  13.2/ 65.2  b2   3.6/213.9 b2+X  18.1/213.9 b2+Xh  18.1/213.9 B0+X  18.1/223.7 B0+Xh  18.1/223.7 b2+X+V1a  12.7/161.9 b2+Xh+V1a  12.7/161.9
+me2nh         DLPNO  14.7/ 73.4  b2   3.7/ 48.4 b2+X  14.4/ 48.4 b2+Xh  14.4/ 48.4 B0+X  14.4/ 56.3 B0+Xh  14.4/ 56.3 b2+X+V1a  14.4/ 48.4 b2+Xh+V1a  14.4/ 48.4
+n2h3_m        DLPNO  10.0/ 49.8  b2  32.7/ 69.9 b2+X  35.7/ 69.6 b2+Xh  35.7/ 69.6 B0+X  91.7/ 69.6 B0+Xh  91.7/ 69.6 b2+X+V1a  21.1/ 67.4 b2+Xh+V1a  21.1/ 67.4
+n2h4          DLPNO  14.0/ 63.9  b2   0.6/ 37.1 b2+X  10.4/ 37.1 b2+Xh  10.4/ 37.1 B0+X  10.4/ 40.7 B0+Xh  10.4/ 40.7 b2+X+V1a  10.4/ 37.1 b2+Xh+V1a  10.4/ 37.1
+vinylamide_m  DLPNO  16.7/ 83.1  b2   4.8/120.2 b2+X  14.2/120.2 b2+Xh  14.2/120.2 B0+X  14.2/143.9 B0+Xh  14.2/143.9 b2+X+V1a  14.2/120.2 b2+Xh+V1a  14.2/120.2
+vinylamine    DLPNO  16.2/ 83.0  b2   8.6/114.5 b2+X  17.4/114.5 b2+Xh  17.4/114.5 B0+X  17.4/ 71.5 B0+Xh  17.4/ 71.5 b2+X+V1a  17.4/114.5 b2+Xh+V1a  17.4/114.5
