@@ -2,7 +2,7 @@
 # containers), macOS (Apple Silicon) and Windows. Build and smoke test only, artifacts are
 # not published as a release. Start by hand (Actions > Run workflow). The Linux GPU variants are
 # built by linux-gpu.yml, which ccpp.yml also calls (and publishes).
-#   linux-gpu (avx512, avx2): one build each, packed as three archives: the executable
+#   linux-gpu (avx512, avx2): three archives each, built in parallel jobs: the executable
 #       (curcuma-linux-<isa>), the CUDA plugin and the ROCm plugin (curcuma-plugin-*-<isa>).
 #       Unpack the plugin archives into the same directory as the executable archive, or
 #       point CURCUMA_PLUGIN_DIR (or the directory of the AppImage) at them.

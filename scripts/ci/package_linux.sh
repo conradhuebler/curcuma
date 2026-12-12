@@ -1,5 +1,5 @@
 #!/bin/bash
-# package_linux.sh <build dir> <out dir> <isa>: pack the curcuma executable and each GPU plugin
+# package_linux.sh <build dir> <out dir> <isa> [parts]: pack the curcuma executable and each GPU plugin
 # into its own archive, all with the top directory curcuma-<isa>/ so that unpacking the plugin
 # archives next to the base archive merges them into one flat directory.
 #   curcuma-linux-<isa>.tar.gz          executable and the non-glibc libraries it needs
@@ -8,15 +8,22 @@
 # Flat layout because the core dlopen()s libcurcuma_<backend>.so from the executable's directory
 # (gpu_plugin.cpp) and rocBLAS looks for rocblas/library next to its own .so. A plugin only fits
 # the executable of the same <isa> (shared Eigen alignment). Vulkan is not packaged.
+# [parts]: any of "base cuda rocm" (default all three). linux-gpu.yml packs each part in its own
+# job; a plugin packed without the base then leaves out what the base archive always ships
+# (GCC runtime, oneMKL), as it does when both are packed together. linux-gpu.yml's gpu-test job
+# checks the merged directory with ldd.
 # Claude Generated.
 set -euo pipefail
-BUILD="$1"; OUT="$2"; ISA="$3"
+BUILD="$1"; OUT="$2"; ISA="$3"; PARTS=" ${4:-base cuda rocm} "
 STAGE="$OUT/stage"
 TOP="curcuma-$ISA"
 rm -rf "$STAGE"; mkdir -p "$STAGE/base/$TOP" "$OUT"
 
 # Libraries that must come from the target system (glibc and the loader).
 SYSTEM='^(libc|libm|libdl|librt|libpthread|libutil|libresolv|libnsl|libcrypt|ld-linux-x86-64|linux-vdso)\.so'
+# In the base archive of every build (plugin packed without the base, see [parts]).
+BASE_SHIPS='^(libstdc\+\+|libgcc_s|libgomp|libgfortran|libquadmath|libmkl_)'
+[[ "$PARTS" == *" base "* ]] && BASE_SHIPS='^$'
 
 # bundle <dir>: copy every non-glibc library the files in <dir> need, unless the base
 # directory already has it.
@@ -28,12 +35,14 @@ bundle() {
             ldd "$f" | awk '/=> \//{print $3}' | while read -r lib; do
                 base=$(basename "$lib")
                 [[ "$base" =~ $SYSTEM ]] && continue
+                [[ "$base" =~ $BASE_SHIPS ]] && continue
                 [ -e "$STAGE/base/$TOP/$base" ] || [ -e "$dir/$base" ] || cp -L "$lib" "$dir/$base"
             done
         done
     done
 }
 
+if [[ "$PARTS" == *" base "* ]]; then
 cp "$BUILD/curcuma" "$STAGE/base/$TOP/"
 bundle "$STAGE/base/$TOP"
 
@@ -53,9 +62,10 @@ if [ -n "$MKL_CORE" ]; then
     cp "$LIC" "$(dirname "$LIC")/third-party-programs.txt" "$STAGE/base/$TOP/licenses/oneMKL/"
     du -ch "$STAGE/base/$TOP"/libmkl_* | tail -n1
 fi
+fi
 
 for b in cuda rocm; do
-    [ -f "$BUILD/libcurcuma_$b.so" ] || continue
+    [[ "$PARTS" == *" $b "* ]] && [ -f "$BUILD/libcurcuma_$b.so" ] || continue
     d="$STAGE/$b/$TOP"; mkdir -p "$d"
     cp "$BUILD/libcurcuma_$b.so" "$d/"
     bundle "$d"
@@ -71,11 +81,12 @@ fi
 # The MKL libraries keep their headers: the licence forbids modifying them, and they need no RUNPATH
 # (curcuma has all three linked MKL libraries as direct dependencies, see above for the rest).
 for f in "$STAGE"/*/"$TOP"/*.so* "$STAGE/base/$TOP/curcuma"; do
+    [ -e "$f" ] || continue
     case "$(basename "$f")" in libmkl_*) continue;; esac
     patchelf --set-rpath '$ORIGIN' "$f" 2>/dev/null || true
 done
 
-tar -C "$STAGE/base" -czf "$OUT/curcuma-linux-$ISA.tar.gz" "$TOP"
+[ -e "$STAGE/base/$TOP/curcuma" ] && tar -C "$STAGE/base" -czf "$OUT/curcuma-linux-$ISA.tar.gz" "$TOP"
 for b in cuda rocm; do
     [ -d "$STAGE/$b" ] && tar -C "$STAGE/$b" -czf "$OUT/curcuma-plugin-$b-$ISA.tar.gz" "$TOP"
 done
