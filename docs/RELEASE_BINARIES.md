@@ -31,7 +31,21 @@ Requirements: CUDA needs the NVIDIA driver (`libcuda` is taken from the system).
 
 ## Getting the plugins from a branch
 
-Plugin archives are not built on pushes, neither on branches nor on `master` (two GPU builds take about two hours). Start Actions > AutomaticBuild or CiVariants with "Run workflow" on the branch; the plugins are in the artifacts `linux-avx2` and `linux-avx512` (login required, kept 90 days), or `gh run download <run id> -n linux-avx512`.
+Plugin archives are not built on pushes, neither on branches nor on `master` (the CUDA plugin takes hours). Start Actions > AutomaticBuild or CiVariants with "Run workflow" on the branch; the plugins are in the artifacts `linux-cuda-<level>` and `linux-rocm-<level>`, the program in `linux-<level>` (login required, kept 90 days), e.g. `gh run download <run id> -n linux-cuda-avx512`.
+
+## CI jobs (`linux-gpu.yml`)
+
+Since Dec 2026 each part has its own job, all in parallel (one job building everything was cancelled at 240 minutes in the CUDA plugin):
+
+| Job | Builds | Artifact |
+|---|---|---|
+| `build (<level>)` | executable, base archive, AppImage; no GPU toolchain; clean-system smoke test (ldd, GFN-FF, GFN2 with oneMKL) | `linux-<level>` |
+| `plugin-cuda (<level>)`, `plugin-rocm (<level>)` | only that toolchain and the plugin, not the core (the plugin's core symbols resolve against the executable at load time) | `linux-cuda-<level>`, `linux-rocm-<level>` |
+| `gpu-test (<level>)` | unpacks the three archives into one directory: ldd, `-gpu rocm`, `-gpu cuda`, AppImage plugin lookup | none |
+
+The publish job in `ccpp.yml` uploads every file of the `linux-*` artifacts, so the asset names are those of the table above. `timing-*` artifacts hold the compile time and peak memory per file (`scripts/ci/linux_host_gpu_build.sh`). The plugin jobs run make in a memory-capped systemd scope (`MAKE_MEMORY_MAX`), so a compiler that outgrows the 16 GB runner is killed with an error instead of the runner being lost without a log.
+
+Measured on the 4-vCPU runner (Dec 12-13, 2026, runs 48989183837, 49016434978, 49034980156): `build` 86-111 minutes, of which the test programs take most of "everything else"; `plugin-rocm` 10-15 minutes. **`plugin-cuda` does not finish**: CUDA 12.8 builds 9 architectures (`60;70;75;80;86;89;90;100;120`; the 7-entry list applies to CUDA 13), `qm_gpu_direct.cu` and `qm_gpu_eri.cu` take 2.1-2.7 hours each (under 0.7 GB), `xtb_gpu_context.cu` needs 14.2 GB, `qm_gpu_direct_md.cu` and `qm_gpu_direct_fp32.cu` about 12 GB each (killed when running beside another compile); the other CUDA sources together take under 15 minutes. Open decision in `TODO.md`.
 
 ## Status
 

@@ -342,7 +342,8 @@ Stand.
 
 ## 4. Betreiber-Prüfung offen (🤖/⚙️, nur Sie vergeben ✅)
 
-- BLAS in den CI-Binaries (Dez 2026): Linux oneMKL, nur in der CI gestartet (GFN2/GFN-FF Butan); nicht gelaufen: GPU-Builds (`gpu=true`) mit MKL, das ROCm-Plugin mit MKL. Auf AMD-CPUs nutzt oneMKL seine generischen Kerne.
+- BLAS in den CI-Binaries (Dez 2026): Linux oneMKL, nur in der CI gestartet (GFN2/GFN-FF Butan); ROCm-Plugin mit MKL gebaut, ldd und `-gpu rocm` (CPU-Rückfall) in der CI; nicht gebaut: CUDA-Plugin mit MKL (nächster Eintrag). Auf AMD-CPUs nutzt oneMKL seine generischen Kerne.
+- **CUDA-Plugin baut in der CI nicht** (Dez 2026, `linux-gpu.yml` `plugin-cuda`, 9 Architekturen mit CUDA 12.8): `qm_gpu_direct.cu`, `qm_gpu_eri.cu` je 2,1-2,7 h; `xtb_gpu_context.cu` 14,2 GB, `qm_gpu_direct_md.cu`/`qm_gpu_direct_fp32.cu` je ~12 GB (OOM neben einem zweiten Compile, Läufe 49016434978, 49034980156). Hebel: weniger Architekturen, ccache, größerer Runner; Entscheidung des Betreibers. [docs/RELEASE_BINARIES.md](docs/RELEASE_BINARIES.md)
 - Windows-MinGW-Release ohne BLAS: mit OpenBLAS (`scripts/ci/get_openblas_windows.sh`) nach 180 min abgebrochen (85 %), ohne OpenBLAS im nächsten Lauf ebenso (master am Morgen: 138 min); Runner-Tempo, nicht OpenBLAS. Wieder einschalten, wenn der Job durchläuft (Kommentar in `ccpp.yml`). macOS-Paket von `ci-variants.yml` ohne OpenBLAS.
 - Gehaltene Atome und Bindungslängen (`-hold_atoms`, `-hold_bonds`, Dez 2026): nur Butan geprüft; nicht geprüft: Zelle/PBC, Restart, PLUMED/RMSD-MTD mit gehaltenen Atomen; ANCOpt hält Federn > 10 Eh/A^2 nicht (docs/HOLD_ATOMS_BONDS.md).
 - PLUMED-Vorzeichen und kB*T (`96c29c50`); CSVR chi2(Nf-1) (`521fa5e8`, Ethan 6 x 25 ps: 314.1 -> 297.0 K, Verhältnis 0.9455 gegen 18/19); NEB-MD-Pipeline, nur Ethan reproduziert (4 Läufe, AIChangelog 2026-10-30); `.md.csv`-Ausgabe und PLUMED-Routing.
