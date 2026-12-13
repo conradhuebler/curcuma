@@ -1,0 +1,2 @@
+434 runs 217 structures af2ddea1dea23bce9b1bf7b1f3ada709 nonzero rc []
+python3 run_terms.py --workers 4  4,33s user 1,96s system 303% cpu 2,074 total

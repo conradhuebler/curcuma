@@ -1,0 +1,158 @@
+arm def: 118 species rows, max |sum(rows)-E| = 5.0e-09 Eh, max |PA - sum dT| = 6.1e-06 kcal/mol
+arm v1a: 118 species rows, max |sum(rows)-E| = 5.0e-09 Eh, max |PA - sum dT| = 6.1e-06 kcal/mol
+binary md5 of the run: af2ddea1dea23bce9b1bf7b1f3ada709; md5 now: af2ddea1dea23bce9b1bf7b1f3ada709; runs 434, nonzero rc 0
+
+=== 3. Reproduction on the stored old-b2 data (md5 a8c2bedf) ===
+-- stored data, anion, LOO within element (elements with >= 2 members), n = 31 (of 35):
+   M0 full model                              MAD 28.46 (119.1)
+   element constant on the PA only            MAD 22.20 (92.9)
+   Bond removed, Coulomb x 1                  MAD 19.50 (81.6)
+   Bond kept, Coulomb x 0.4                   MAD 26.07 (109.1)
+   Bond removed, Coulomb x 0.4 (fixed)        MAD 14.30 (59.8)
+   within-element r(Bond, DLPNO) = -0.15, sd(term) 19.7, sd(DLPNO) 20.8, scale b = -0.16
+   within-element r(Coulomb, DLPNO) = +0.70, sd(term) 32.2, sd(DLPNO) 20.8, scale b = 0.45
+-- stored data, cation, LOO within element (elements with >= 2 members), n = 29 (of 29):
+   M0 full model                              MAD 24.58 (102.9)
+   element constant on the PA only            MAD 15.23 (63.7)
+   Bond removed, Coulomb x 1                  MAD 17.71 (74.1)
+   Bond kept, Coulomb x 0.4                   MAD 13.41 (56.1)
+   Bond removed, Coulomb x 0.4 (fixed)        MAD 7.33 (30.7)
+   within-element r(Bond, DLPNO) = -0.09, sd(term) 20.6, sd(DLPNO) 12.6, scale b = -0.05
+   within-element r(Coulomb, DLPNO) = +0.80, sd(term) 27.3, sd(DLPNO) 12.6, scale b = 0.37
+-- lambda (35 training anions, within-element slope DLPNO~model) = 0.288 (review: 0.288)
+   hold-out 1 n = 14: MAD lambda=1 32.71 (136.8), lambda=0.288 15.35 (64.2), ratio 0.469; lambda=0 (constants from 35, model ignored) 21.05 (88.1)
+   hold-out 2 n = 20: MAD lambda=1 26.29 (110.0), lambda=0.288 15.82 (66.2), ratio 0.602; lambda=0 (constants from 35, model ignored) 12.59 (52.7)
+   hold-out 3 n = 20: MAD lambda=1 25.30 (105.9), lambda=0.288 17.85 (74.7), ratio 0.706; lambda=0 (constants from 35, model ignored) 16.28 (68.1)
+-- Hold-out 3 "element constant" variants (stored old-b2 data, n = 20, N 12 / P 8); PA = DLPNO reference, constant on the PA (model ignored) and constant on the error (M0 / V1a):
+   PA only (model ignored)    (i) train35 16.28 | (ii) tune69 8.44 | (iii) in-sample H3 3.41 | (iv) LOO H3 3.81
+   M0 = b2 old error          (i) train35 25.3 | (ii) tune69 18.0 | (iii) in-sample H3 15.52 | (iv) LOO H3 17.04
+   V1a error                  (i) train35 None | (ii) tune69 None | (iii) in-sample H3 10.69 | (iv) LOO H3 11.77
+   stored in f124 JSON: MAD off 18.00, V1a 12.64 (constants from the 69 tuning anions on the error)
+   V1a on error with the stored 69-constants: MAD 12.64 (V1a constants for N/P were frozen from the 69 tuning anions of the V1a arm, not from the old-b2 error)
+   mean DLPNO PA N: hold-out 3 -402.99 (n=12, sd 3.60); train35 -382.51 (n=6, sd 31.28); tune69 -393.27 (n=15, sd 21.56)
+   mean DLPNO PA P: hold-out 3 -375.70 (n=8, sd 6.92); train35 -367.57 (n=6, sd 13.60); tune69 -372.20 (n=14, sd 11.18)
+
+=== 4. New b2 (md5 af2ddea1), arm def: criterion on the pooled hold-out, n = 54, constants from the 35 training anions (new b2) ===
+   MAD M0 27.58 (115.4); MAD element constant on the PA 16.15 (67.6); MAD "Bond removed, Coulomb x 0.4" 19.00 (79.5)
+   R1 = term/constant = 1.176 [95 % 0.998, 1.393] (threshold 0.85); R2 = term/M0 = 0.689 [95 % 0.568, 0.858] (threshold 0.6)
+   h1  n=14: M0 32.71, const 21.05, term 17.62; R1 0.84, R2 0.54
+   h2  n=20: M0 26.29, const 12.59, term 17.96; R1 1.43, R2 0.68
+   h3  n=20: M0 25.28, const 16.28, term 21.00; R1 1.29, R2 0.83
+   C   n= 4: M0 70.60, const 38.33, term 19.03; R1 0.50, R2 0.27
+   N   n=21: M0 31.35, const 19.38, term 20.58; R1 1.06, R2 0.66
+   O   n= 7: M0 28.33, const 10.86, term 16.18; R1 1.49, R2 0.57
+   P   n=16: M0 17.41, const 10.37, term 19.05; R1 1.84, R2 1.09
+   S   n= 6: M0 11.96, const 11.66, term 16.56; R1 1.42, R2 1.38
+   VERDICT (prereg section 4): NOT PASSED  [R1 fail, R2 fail]
+
+=== 4. New b2 (md5 af2ddea1), arm v1a: criterion on the pooled hold-out, n = 54, constants from the 35 training anions (new b2) ===
+   MAD M0 19.47 (81.5); MAD element constant on the PA 16.15 (67.6); MAD "Bond removed, Coulomb x 0.4" 19.35 (80.9)
+   R1 = term/constant = 1.198 [95 % 1.015, 1.420] (threshold 0.85); R2 = term/M0 = 0.993 [95 % 0.766, 1.351] (threshold 0.6)
+   h1  n=14: M0 29.03, const 21.05, term 17.82; R1 0.85, R2 0.61
+   h2  n=20: M0 17.38, const 12.59, term 18.20; R1 1.45, R2 1.05
+   h3  n=20: M0 14.88, const 16.28, term 21.56; R1 1.32, R2 1.45
+   C   n= 4: M0 70.60, const 38.33, term 19.03; R1 0.50, R2 0.27
+   N   n=21: M0 12.70, const 19.38, term 20.87; R1 1.08, R2 1.64
+   O   n= 7: M0 28.33, const 10.86, term 16.18; R1 1.49, R2 0.57
+   P   n=16: M0 14.53, const 10.37, term 19.85; R1 1.91, R2 1.37
+   S   n= 6: M0 11.96, const 11.66, term 16.56; R1 1.42, R2 1.38
+   VERDICT (prereg section 4): NOT PASSED  [R1 fail, R2 fail]
+-- new b2 arm def, training anion, LOO (n = 31): M0 28.46 (119.1); constant on PA 22.20 (92.9); Bond removed Coulomb x0.4 14.30 (59.8)
+-- new b2 arm def, training cation, LOO (n = 29): M0 24.58 (102.9); constant on PA 15.23 (63.7); Bond removed Coulomb x0.4 7.33 (30.7)
+-- new b2 arm v1a, training anion, LOO (n = 31): M0 27.01 (113.0); constant on PA 22.20 (92.9); Bond removed Coulomb x0.4 14.55 (60.9)
+-- new b2 arm v1a, training cation, LOO (n = 29): M0 24.58 (102.9); constant on PA 15.23 (63.7); Bond removed Coulomb x0.4 7.33 (30.7)
+-- new b2 arm def: lambda (training) = 0.288; hold-out ratio MAD(lambda)/MAD(1): h1 0.469 (n=14; 32.71 -> 15.35); h2 0.602 (n=20; 26.29 -> 15.82); h3 0.706 (n=20; 25.28 -> 17.85); 
+-- new b2 arm v1a: lambda (training) = 0.331; hold-out ratio MAD(lambda)/MAD(1): h1 0.468 (n=14; 29.03 -> 13.60); h2 0.769 (n=20; 17.38 -> 13.36); h3 0.866 (n=20; 14.88 -> 12.88); 
+
+=== 5. Term table, hold-out (new b2, arm def), dT = T(HA) - T(A-), kcal/mol; sd/r/b within element ===
+-- hold-out 1-3 pooled, n = 54 (arm def)
+   group    | pooled n | sd(dT) | sd(DLPNO) | sd ratio | r(dT,DLPNO) | b = cov/var | 1/b   | mean dT
+   Bond     |  54      |  17.13 |  10.79    |   1.59   | +0.44        | +0.27        | +3.64 | -87.2
+   AngTors  |  54      |   1.21 |  10.79    |   0.11   | +0.09        | +0.77        | +1.29 | -0.7
+   Coulomb  |  54      |  16.68 |  10.79    |   1.55   | +0.39        | +0.25        | +3.97 | +698.9
+   Disp     |  54      |   0.55 |  10.79    |   0.05   | -0.35        | -6.90        | -0.14 | +0.1
+   Rep      |  54      |   1.41 |  10.79    |   0.13   | -0.54        | -4.10        | -0.24 | +5.3
+   HBXB     |  54      |   0.00 |  10.79    |   0.00   | -0.10        | -3205.63        | -0.00 | -0.0
+   Rest     |  54      |   0.00 |  10.79    |   0.00   | -0.32        | -157127.14        | -0.00 | +0.0
+-- hold-out 1, n = 14 (arm def)
+   group    | pooled n | sd(dT) | sd(DLPNO) | sd ratio | r(dT,DLPNO) | b = cov/var | 1/b   | mean dT
+   Bond     |  14      |  15.43 |  21.23    |   0.73   | +0.76        | +1.04        | +0.96 | -90.2
+   AngTors  |  14      |   0.93 |  21.23    |   0.04   | +0.24        | +5.60        | +0.18 | -0.7
+   Coulomb  |  14      |  23.44 |  21.23    |   1.10   | +0.78        | +0.71        | +1.41 | +705.4
+   Disp     |  14      |   0.45 |  21.23    |   0.02   | -0.98        | -46.07        | -0.02 | -0.2
+   Rep      |  14      |   1.73 |  21.23    |   0.08   | -0.85        | -10.42        | -0.10 | +6.0
+   HBXB     |  14      |   0.00 |  21.23    |   0.00   | -0.21        | -108766.51        | -0.00 | -0.0
+   Rest     |  14      |   0.00 |  21.23    |   0.00   | -0.69        | -634413.75        | -0.00 | +0.0
+-- hold-out 2, n = 20 (arm def)
+   group    | pooled n | sd(dT) | sd(DLPNO) | sd ratio | r(dT,DLPNO) | b = cov/var | 1/b   | mean dT
+   Bond     |  20      |  16.05 |   8.06    |   1.99   | +0.16        | +0.08        | +12.58 | -85.4
+   AngTors  |  20      |   1.33 |   8.06    |   0.17   | +0.11        | +0.65        | +1.54 | -0.4
+   Coulomb  |  20      |  17.49 |   8.06    |   2.17   | +0.06        | +0.03        | +36.63 | +699.5
+   Disp     |  20      |   0.70 |   8.06    |   0.09   | -0.06        | -0.67        | -1.50 | +0.1
+   Rep      |  20      |   1.39 |   8.06    |   0.17   | -0.50        | -2.90        | -0.35 | +4.8
+   HBXB     |  20      |   0.00 |   8.06    |   0.00   | -0.26        | -3970.91        | -0.00 | -0.0
+   Rest     |  20      |   0.00 |   8.06    |   0.00   | -0.20        | -64785.67        | -0.00 | +0.0
+-- hold-out 3, n = 20 (arm def)
+   group    | pooled n | sd(dT) | sd(DLPNO) | sd ratio | r(dT,DLPNO) | b = cov/var | 1/b   | mean dT
+   Bond     |  20      |  20.46 |   5.15    |   3.97   | +0.66        | +0.17        | +6.05 | -86.9
+   AngTors  |  20      |   1.33 |   5.15    |   0.26   | -0.21        | -0.82        | -1.22 | -0.9
+   Coulomb  |  20      |  12.21 |   5.15    |   2.37   | -0.19        | -0.08        | -12.17 | +693.8
+   Disp     |  20      |   0.46 |   5.15    |   0.09   | -0.11        | -1.27        | -0.79 | +0.4
+   Rep      |  20      |   1.44 |   5.15    |   0.28   | -0.16        | -0.57        | -1.75 | +5.3
+   HBXB     |  20      |   0.00 |   5.15    |   0.00   | +nan        | +nan        | +nan | +0.0
+   Rest     |  20      |   0.00 |   5.15    |   0.00   | +0.02        | +5464.61        | +0.00 | +0.0
+-- per element, groups Bond / Coulomb / Other (= everything else), hold-out pooled:
+   el | n | sd DLPNO | r(Bond) sd(Bond) | r(Coul) sd(Coul) b(Coul) | r(Other) sd(Other)
+   C  |  4 |  34.50 | +0.81  21.20 | +0.98  29.71 +1.14 | -0.99   2.72
+   N  | 21 |   5.62 | +0.31  19.75 | +0.32  14.46 +0.12 | -0.06   2.11
+   O  |  7 |   7.45 | -0.02  20.49 | +0.73  19.98 +0.27 | -0.84   1.82
+   P  | 16 |   7.35 | +0.85  12.03 | -0.73  11.57 -0.46 | -0.35   1.33
+   S  |  6 |   8.43 | +0.84  10.33 | +0.19  21.90 +0.07 | -0.37   1.99
+   F, Cl, Br, I: n = 0 in the hold-outs (no halide anion among the 54); not evaluable.
+-- training anions, new b2, n = 31 (elements with >= 2) (arm def)
+   group    | pooled n | sd(dT) | sd(DLPNO) | sd ratio | r(dT,DLPNO) | b = cov/var | 1/b   | mean dT
+   Bond     |  31      |  21.51 |  22.74    |   0.95   | -0.15        | -0.16        | -6.23 | -92.7
+   AngTors  |  31      |   1.58 |  22.74    |   0.07   | +0.42        | +6.08        | +0.16 | -0.1
+   Coulomb  |  31      |  35.14 |  22.74    |   1.55   | +0.70        | +0.45        | +2.22 | +679.2
+   Disp     |  31      |   0.23 |  22.74    |   0.01   | -0.38        | -38.03        | -0.03 | +0.1
+   Rep      |  31      |   2.06 |  22.74    |   0.09   | -0.27        | -2.99        | -0.33 | +5.8
+   HBXB     |  31      |   0.00 |  22.74    |   0.00   | -0.12        | -263865.49        | -0.00 | -0.0
+   Rest     |  31      |   0.00 |  22.74    |   0.00   | -0.74        | -441564.67        | -0.00 | +0.0
+   hold-out 54: Other (all but Bond and Coulomb): r -0.44, sd 1.90, b -2.51
+   training 31: Other (all but Bond and Coulomb): r +0.01, sd 2.15, b +0.10
+
+=== 6. Term claims of review A on the hold-out (prereg section 4) ===
+   T1 Bond carries no correct signal, r(Bond) < +0.30: hold-out r = +0.44 (n = 54) -> not confirmed
+   T2 Coulomb signal but too strong, r >= +0.50 and b in [0.25, 0.60]: r = +0.39, b = 0.25 (1/b = 3.97) -> not confirmed
+   extra (not counted), arm def: Coulomb factor fitted on the training anions (Bond removed) f = 0.47; hold-out MAD 19.83 (83.0) vs constant 16.15 (67.6), ratio 1.228 (n = 54)
+   variant Bond removed, Coulomb x1                   arm def: hold-out MAD 28.13 (117.7) (n = 54)
+   variant Bond kept, Coulomb x0.4                    arm def: hold-out MAD 17.04 (71.3) (n = 54)
+   variant Coulomb x0.4 and Bond x0.4 (not prereg)    arm def: hold-out MAD 16.68 (69.8) (n = 54)
+   extra (not counted), arm v1a: Coulomb factor fitted on the training anions (Bond removed) f = 0.48; hold-out MAD 20.22 (84.6) vs constant 16.15 (67.6), ratio 1.252 (n = 54)
+   variant Bond removed, Coulomb x1                   arm v1a: hold-out MAD 28.43 (119.0) (n = 54)
+   variant Bond kept, Coulomb x0.4                    arm v1a: hold-out MAD 10.30 (43.1) (n = 54)
+   variant Coulomb x0.4 and Bond x0.4 (not prereg)    arm v1a: hold-out MAD 12.80 (53.5) (n = 54)
+   PA new b2 (default arm) minus stored old b2 on the 54: median +0.00, max |.| 0.33 kcal/mol (n = 54)
+   same on the 35 training anions: median +0.00, max |.| 0.00 kcal/mol (n = 35)
+   V1a arm hold-out 3 PA minus stored V1a PA: +0.00 median (n = 20)
+
+=== 7. Added tables (after first look; descriptive) ===
+-- per element, all term groups, hold-out pooled 54, arm def: r(dT, DLPNO) / sd(dT) / sd ratio sd(dT)/sd(DLPNO) (sample sd within element)
+   C n= 4 sd(DLPNO) 34.50 | Bond r+0.81 sd21.20 x0.61 | AngTors r+0.99 sd 0.77 x0.02 | Coulomb r+0.98 sd29.71 x0.86 | Disp r-1.00 sd 0.75 x0.02 | Rep r-1.00 sd 2.73 x0.08 | HBXB r+nan sd 0.00 x0.00 | Rest r-0.93 sd 0.00 x0.00 | 
+   N n=21 sd(DLPNO)  5.62 | Bond r+0.31 sd19.75 x3.51 | AngTors r+0.34 sd 1.44 x0.26 | Coulomb r+0.32 sd14.46 x2.57 | Disp r-0.21 sd 0.46 x0.08 | Rep r-0.33 sd 1.53 x0.27 | HBXB r-0.39 sd 0.00 x0.00 | Rest r-0.17 sd 0.00 x0.00 | 
+   O n= 7 sd(DLPNO)  7.45 | Bond r-0.02 sd20.49 x2.75 | AngTors r-0.61 sd 1.09 x0.15 | Coulomb r+0.73 sd19.98 x2.68 | Disp r+0.01 sd 1.17 x0.16 | Rep r-0.71 sd 1.22 x0.16 | HBXB r-0.17 sd 0.00 x0.00 | Rest r-0.01 sd 0.00 x0.00 | 
+   P n=16 sd(DLPNO)  7.35 | Bond r+0.85 sd12.03 x1.64 | AngTors r-0.20 sd 1.10 x0.15 | Coulomb r-0.73 sd11.57 x1.57 | Disp r-0.53 sd 0.16 x0.02 | Rep r-0.21 sd 0.81 x0.11 | HBXB r+nan sd 0.00 x0.00 | Rest r-0.23 sd 0.00 x0.00 | 
+   S n= 6 sd(DLPNO)  8.43 | Bond r+0.84 sd10.33 x1.22 | AngTors r-0.71 sd 0.82 x0.10 | Coulomb r+0.19 sd21.90 x2.60 | Disp r-0.73 sd 0.14 x0.02 | Rep r-0.03 sd 1.35 x0.16 | HBXB r-0.36 sd 0.00 x0.00 | Rest r+0.87 sd 0.00 x0.00 | 
+-- model PA itself per element (arm def and v1a), hold-out: r(PA_model, DLPNO), sd ratio
+   def C n= 4: r +0.99, sd model 44.28, sd DLPNO 34.50
+   def N n=21: r +0.39, sd model 27.04, sd DLPNO 5.62
+   def O n= 7: r +0.38, sd model 33.11, sd DLPNO 7.45
+   def P n=16: r +0.33, sd model 3.92, sd DLPNO 7.35
+   def S n= 6: r +0.52, sd model 22.95, sd DLPNO 8.43
+   v1a C n= 4: r +0.99, sd model 44.28, sd DLPNO 34.50
+   v1a N n=21: r +0.47, sd model 19.84, sd DLPNO 5.62
+   v1a O n= 7: r +0.38, sd model 33.11, sd DLPNO 7.45
+   v1a P n=16: r +0.28, sd model 3.68, sd DLPNO 7.35
+   v1a S n= 6: r +0.52, sd model 22.95, sd DLPNO 8.43
+-- post hoc: arm v1a, training anions LOO (n = 31): Bond kept, Coulomb x0.4: 21.89 (91.6); constant on PA 22.20 (92.9)
+per-species table: holdout_terms.csv (54 species x 2 arms)
