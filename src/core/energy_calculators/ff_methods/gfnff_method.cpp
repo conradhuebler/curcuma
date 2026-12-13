@@ -810,6 +810,7 @@ GFNFF::GFNFF(const json& parameters)
         m_react_frag_ensemble = m_parameters.value("react_frag_charge_ensemble", false);
         m_react_frag_proton = m_parameters.value("react_frag_proton_assign", false);              // fallback == PARAM default
         m_react_frag_proton_width = std::max(1e-3, m_parameters.value("react_frag_proton_width", 0.25)); // fallback == PARAM default
+        // INACTIVE (2026-12-13): Q5 criteria missed, no default candidate (docs/REV_GFNFF_Q5_PROTON_WINDOW_IONIC_DEPTH_2026-12-07.md; reason at the PARAM in gfnff.h), react_frag_proton_window_cross
         m_react_frag_proton_cross = m_parameters.value("react_frag_proton_window_cross", false);  // Dec 7, 2026, fallback == PARAM default
         // react_frag_max_variants / react_frag_variant_limit (Claude Generated, Nov 24, 2026; fallbacks == PARAM defaults in gfnff.h)
         m_react_frag_max_variants = std::max(0, m_parameters.value("react_frag_max_variants", 0));
@@ -845,6 +846,7 @@ GFNFF::GFNFF(const json& parameters)
     // Q12b (Claude Generated, Dec 19, 2026): an unknown react_contact_window_pair_skip entry is an error at set-up, in
     // every topology mode (the scan parses the list again, react only).
     (void)reactContactWindowPairSkip();
+    // INACTIVE (2026-12-13): Q2b EVB line stopped, criteria missed, no default candidate (docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md; reason at the PARAM in gfnff.h), rev_vb_diabat
     // rev_vb_diabat (Claude Generated, Dec 5, 2026, RWP-Q Q2b stage 1; fallbacks == PARAM defaults in gfnff.h): a
     // valence-bond diabat fixes the bond membership of C-Nu / C-X and the charge placement (setupVBDiabat,
     // applyVBDiabatGroups). Off ('') = nothing below changes.
@@ -883,6 +885,7 @@ GFNFF::GFNFF(const json& parameters)
                 throw std::runtime_error("GFN-FF: rev_vb_diabat sets its own charge placement and cannot be combined with charge_groups");
             m_cache_topology = false;
         }
+        // INACTIVE (2026-12-13): Q2b EVB line stopped, criteria missed, no default candidate (docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md; reason at the PARAM in gfnff.h), rev_vb_evb
         // rev_vb_evb (Claude Generated, Dec 6, 2026, RWP-Q Q2b stage 2; fallbacks == PARAM defaults in gfnff.h): this
         // instance becomes the EVB master over two diabat instances (vbEvbBuild / vbEvbCalculation in gfnff_frag_charge.cpp)
         m_vb_evb = m_parameters.value("rev_vb_evb", false);
@@ -2001,6 +2004,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
         t_cn = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
     }
 
+    // INACTIVE (2026-12-13): Q2b EVB line stopped, criteria missed, no default candidate (docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md; reason at the PARAM in gfnff.h), rev_vb_cn_exclude
     // rev_vb_cn_exclude (stage 2b R6, Claude Generated, Dec 6, 2026): the diabat's forced-off pair leaves the CN
     if (m_vb_diabat != 0 && m_vb_cn_exclude && !reuse_cn && !gpu_only)
         vbExcludeCNPairValue();
@@ -5060,6 +5064,7 @@ double GFNFF::Calculation(bool gradient)
         if (!why.empty())
             throw std::runtime_error("GFN-FF: the atomic virial is not available: " + why);
     }
+    // INACTIVE (2026-12-13): Q2b EVB line stopped, criteria missed, no default candidate (docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md; reason at the PARAM in gfnff.h), rev_vb_evb
     // rev_vb_evb (Claude Generated, Dec 6, 2026, RWP-Q Q2b stage 2): the energy is the EVB mixture of the two diabat
     // instances; the master's own perceived topology is not evaluated
     if (m_vb_evb && m_initialized)
@@ -5352,6 +5357,7 @@ double GFNFF::calculationSingle(bool gradient)
     }
     // rev_frag_soft_charge (Claude Generated, Nov 20, 2026): the workspace evaluated E_EEQ(q) at the soft charges;
     // the transfer energy sum_AB t_AB^2 / (2 c_AB) completes the functional the charges minimise
+    // INACTIVE (2026-12-13): Q2b EVB line stopped, criteria missed, no default candidate (docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md; reason at the PARAM in gfnff.h), rev_vb_contact_rep
     // rev_vb_contact_rep (stage 1b R2, Claude Generated, Dec 5, 2026): contact repulsion of the diabat's charged partner
     if (m_vb_diabat != 0 && m_vb_contact_rep) {
         energy_hartree += vbContactRepulsion(nullptr);
@@ -7643,6 +7649,7 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
     // Phase 1: Bonds (native — no JSON)
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     params.bonds = generateBondsNative(topo_info);
+    // INACTIVE (2026-12-13): Q2b EVB line stopped, criteria missed, no default candidate (docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md; reason at the PARAM in gfnff.h), rev_vb_bond_dissoc
     // rev_vb_bond_dissoc (stage 1b R3, Claude Generated, Dec 5, 2026): the diabat's forced bond is a fading well, i.e. its
     // whole well (Morse tail included) carries the term weight w(r) as a breaking bond of the react mode does
     // rev_vb_bond_fade (stage 2b R5, Dec 6, 2026) needs the same marking: its own switch then weights the whole well
@@ -13196,6 +13203,7 @@ std::vector<Bond> GFNFF::generateBondsNative(const TopologyInfo& topo_info) cons
         revStrengthDepthScale(bonds, topo_info.hybridization, m_atomcount,
             m_parameters.value("rev_well_strength_pi", 0.40), m_parameters.value("rev_well_strength_ring3", 0.12),
             m_parameters.value("rev_well_strength_ionic", 0.0),
+            // INACTIVE (2026-12-13): Q5 criteria missed, no default candidate (docs/REV_GFNFF_Q5_PROTON_WINDOW_IONIC_DEPTH_2026-12-07.md; reason at the PARAM in gfnff.h), rev_well_ionic_xh
             // rev_well_ionic_xh (Dec 7, 2026) implies the ionic depth on every X-H bond; fallbacks = PARAM defaults
             m_parameters.value("rev_well_strength_ionic_h", false) || m_parameters.value("rev_well_ionic_xh", false),
             p_ring4, p_ring4 != 0.0 ? &ring4_bond : nullptr);
@@ -18354,6 +18362,7 @@ void GFNFF::setupRevSettings()
                 throw std::runtime_error(fmt::format("rev_well_mixed_depth '{}' is not gauss|mg3", depth));
             rv.well_mixed_depth_mg3 = (depth == "mg3");
             rv.well_mixed_hb = m_parameters.value("rev_well_mixed_hb", true);
+            // INACTIVE (2026-12-13): Q5 criteria missed, no default candidate (docs/REV_GFNFF_Q5_PROTON_WINDOW_IONIC_DEPTH_2026-12-07.md; reason at the PARAM in gfnff.h), rev_well_ionic_xh
             // rev_well_ionic_xh (Claude Generated, Dec 7, 2026, opt-in; fallback = PARAM default): the mixed X-H core reads the
             // ionic depth of revStrengthDepthScale (form 7 with rev_well_strength_ionic > 0 only)
             rv.well_mixed_ionic = m_parameters.value("rev_well_ionic_xh", false)
@@ -18831,6 +18840,7 @@ void GFNFF::fillRevPerAtom()
             rv.over_p[i] = it->second;
         rv.valence[i] = revValence(Z);
     }
+    // INACTIVE (2026-12-13): Q2b EVB line stopped, criteria missed, no default candidate (docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md; reason at the PARAM in gfnff.h), rev_vb_bond_fade
     // rev_vb_bond_fade (Claude Generated, Dec 6, 2026, stage 2b R5): the forced bond of the diabat gets its own term-weight
     // switch, centre c (Rcov_C + Rcov_Z) with the Pyykko radii of the EVB coordinate s; no override otherwise
     rv.vb_pair_i = rv.vb_pair_j = -1;

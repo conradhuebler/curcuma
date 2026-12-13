@@ -3734,6 +3734,7 @@ void FFWorkspace::prepareWellForms()
             // and the curvature K_well = ca^2 K_gauss do not depend on s, so they stay those of the mg3 row.
             if (mixed && !m_rev.well_mixed_depth_mg3)
                 v2_s = 1.0;
+            // INACTIVE (2026-12-13): Q5 criteria missed, no default candidate (docs/REV_GFNFF_Q5_PROTON_WINDOW_IONIC_DEPTH_2026-12-07.md; reason at the PARAM in gfnff.h), rev_well_ionic_xh
             // rev_well_ionic_xh (Claude Generated, Dec 7, 2026, opt-in): the Pauling ionic depth P (chi_i - chi_j)^2 / |k_b| on
             // the mixed X-H core too. For an X-H bond revStrengthDepthScale sets no pi, ring or TM factor, so its depth scale
             // is exactly 1 + ionic part. s enters a = ca sqrt(alpha / s), so the curvature 2 D a^2 = ca^2 K stays; only the

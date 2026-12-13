@@ -593,6 +593,7 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         struct Bridge { int h, a, b; double thr_a, thr_b, sig, dsig; };
         std::vector<Bridge> bridges;
         const double wdt = m_react_frag_proton_width;
+        // INACTIVE (2026-12-13): Q5 criteria missed, no default candidate (docs/REV_GFNFF_Q5_PROTON_WINDOW_IONIC_DEPTH_2026-12-07.md; reason at the PARAM in gfnff.h), react_frag_proton_window_cross
         // react_frag_proton_window_cross (Claude Generated, Dec 7, 2026, opt-in): rank the partners by r and measure the
         // window in d = (r_B - r_A) / T, T = (thr_A + thr_B)/2, so it is centred on the geometric crossing r_A = r_B.
         // T is a topology constant like thr, so the gradient below is the s-path one with thr_a = thr_b = T.
@@ -1806,6 +1807,7 @@ double GFNFF::chargeStateRefHybridOffset()
 }
 
 // ============================================================================================
+// INACTIVE (2026-12-13): Q2b EVB line stopped, criteria missed, no default candidate (docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md; reason at the PARAM in gfnff.h), rev_vb_diabat (also rev_vb_contact_rep, rev_vb_cn_exclude below)
 // rev_vb_diabat: valence-bond diabats of an anionic SN2 system (Claude Generated, Dec 5, 2026, RWP-Q Q2b stage 1,
 // docs/REV_GFNFF_Q2B_VB_DIABATS_2026-12-05.md). AI-generated, machine-tested only; human production testing pending.
 //
@@ -2060,6 +2062,7 @@ void GFNFF::vbExcludeCNPairDerivative()
 }
 
 // ============================================================================================
+// INACTIVE (2026-12-13): Q2b EVB line stopped, criteria missed, no default candidate (docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md; reason at the PARAM in gfnff.h), rev_vb_evb
 // rev_vb_evb: two-state EVB over the valence-bond diabats A and B (Claude Generated, Dec 6, 2026, RWP-Q Q2b stage 2,
 // docs/REV_GFNFF_Q2B_EVB_STAGE2_2026-12-06.md). AI-generated, machine-tested only; human production testing pending.
 //
