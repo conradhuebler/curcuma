@@ -447,6 +447,10 @@ Stand.
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
+- **`cli_gfnff_21`/`22` und das neue b2** (Q27, 2026-12-13): Test 21 auf das Default-Preset umstellen und Prüfung 3 (|E_A - E_B| > 5) durch
+  Vorzeichenprüfung E_A(neu) > E_A(alt), E_B bitgleich, plus Protokollwert -1,959 kcal/mol ersetzen, oder Pin behalten? Test 22 läuft schon auf
+  neuem b2 mit h-Tabelle des alten (symmetrische Barrieren +8 bis +25 kcal/mol, n = 7). [Q27](docs/REV_GFNFF_Q27_DIABAT_GAP_NEW_B2_2026-12-13.md) Abschnitt 4.
+
 - **Nach B1s (2026-12-01)**: Zuckerregel verletzt (Train-Spearman 0,691 -> 0,686, n = 174) - C14 `coulomb_14_oo_scale 0,9` (UPU23 +0,19)
   oder der regelreine Hebel "keine 1,4-O...O-Repulsion" ([LEVER_SEARCH](docs/REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md) L2) ins Preset?
   Archivliste F7 (neun Schalter INACTIVE markieren)? [docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md](docs/REV_GFNFF_DEFAULT_REVIEW_2026-11-27.md) Abschnitt 8.

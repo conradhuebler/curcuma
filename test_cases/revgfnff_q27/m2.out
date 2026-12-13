@@ -1,0 +1,56 @@
+skipped (groups not found): A1_cplx_I_OH_B
+skipped (groups not found): A1_cplx_OH_Br_B
+2056 jobs, 2056 to run, binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m/curcuma
+failed: 0 []
+
+169 diabat structures, 183 plain-b2 structures
+plain b2 changed (NEW != OLD): 65/183; by class: A1_ion 0/7, A1_mol 0/7, A1_ts 14/26, A1_cplx 0/43, SYM 51/100
+   changed ions/molecules: none
+
+== diabats s1 ==
+  [OLD s1] physical lowest 29/43; gap E(other)-E(phys) median +31.3 min -70.0; physical == b2 bitwise 43/43
+      physical-diabat binding error vs DLPNO: MAD 4.98 / mean +4.53 / max|.| 34.1 (n = 33)
+      TS (DLPNO): I b2 MAD 28.52 / mean +13.31 / max|.| 80.0 (n = 20); I lower diabat MAD 22.34 / mean -13.60 / max|.| 61.0 (n = 20)
+      scans max step vA/vB (argmin vA): F 8.5/8.5 (4), Cl 2.9/2.9 (8), Br 1.6/1.6 (21), I 1.9/1.9 (23)
+      failures: Br_CN_B -50.5, CN_Cl_F -70.0, Cl_Br_B -7.5, Cl_I_B -15.7, F_Br_F -2.1, F_CN_B -55.5, F_Cl_B -22.4, F_F_F -13.7, F_I_B -2.3, F_SH_B -30.5, I_CN_B -40.7, OH_Cl_B -52.3, OH_F_F -48.2, SH_Cl_F -51.2
+  [NEW s1] physical lowest 33/43; gap E(other)-E(phys) median +46.2 min -52.8; physical == b2 bitwise 43/43
+      physical-diabat binding error vs DLPNO: MAD 4.98 / mean +4.53 / max|.| 34.1 (n = 33)
+      TS (DLPNO): I b2 MAD 27.76 / mean +18.79 / max|.| 80.0 (n = 20); I lower diabat MAD 18.58 / mean +2.42 / max|.| 36.9 (n = 20)
+      scans max step vA/vB (argmin vA): F 8.3/8.3 (0), Cl 2.9/2.9 (5), Br 1.6/1.6 (6), I 1.9/1.9 (23)
+      failures: Br_CN_B -31.5, CN_Cl_F -52.8, Cl_I_B -5.2, F_CN_B -40.0, F_Cl_B -3.9, F_SH_B -19.6, I_CN_B -19.4, OH_Cl_B -36.7, OH_F_F -31.5, SH_Cl_F -38.2
+  complexes NEW-OLD: diabat A changed 24/43 (median +8.75, range +0.00..+21.35), B changed 19/43 (median +0.00, range +0.00..+19.87); negative changes: 0
+
+== diabats r023 ==
+  [OLD r023] physical lowest 43/43; gap E(other)-E(phys) median +136.5 min +22.2; physical == b2 bitwise 0/43
+      physical-diabat binding error vs DLPNO: MAD 6.40 / mean +6.10 / max|.| 37.0 (n = 33)
+      TS (DLPNO): I b2 MAD 28.52 / mean +13.31 / max|.| 80.0 (n = 20); I lower diabat MAD 39.86 / mean +39.86 / max|.| 94.6 (n = 20)
+      scans max step vA/vB (argmin vA): F 3.6/3.6 (24), Cl 3.5/3.5 (24), Br 3.5/3.5 (24), I 3.6/3.6 (24)
+  [NEW r023] physical lowest 43/43; gap E(other)-E(phys) median +143.4 min +34.3; physical == b2 bitwise 0/43
+      physical-diabat binding error vs DLPNO: MAD 6.40 / mean +6.10 / max|.| 37.0 (n = 33)
+      TS (DLPNO): I b2 MAD 27.76 / mean +18.79 / max|.| 80.0 (n = 20); I lower diabat MAD 53.11 / mean +53.11 / max|.| 118.1 (n = 20)
+      scans max step vA/vB (argmin vA): F 3.4/3.4 (24), Cl 3.5/3.5 (7), Br 3.5/3.5 (24), I 3.6/3.6 (24)
+  complexes NEW-OLD: diabat A changed 23/43 (median +2.52, range +0.00..+18.90), B changed 19/43 (median +0.00, range +0.00..+16.61); negative changes: 0
+
+== EVB (stage 2, rev_vb_evb true) ==
+  [OLD] EVB-instance diabats vs standalone r023 diabats: max |diff| 5.00e-09 Eh (8-decimal SPE rounding 5e-9), n = 169
+  [OLD] EVB code, built-in h table
+      14 asym DLPNO TS: I MAD 9.53 / mean -4.12 / max|.| 24.7 (n = 14); fwd MAD 27.63 / mean +0.96 / max|.| 56.7 (n = 14); rev MAD 17.93 / mean -9.21 / max|.| 42.6 (n = 14)
+      symmetric TS barrier - reference: Br_Br +0.00, CN_CN +0.00, Cl_Cl +0.00, F_F +0.00, I_I -0.00, OH_OH -0.00, SH_SH -0.00
+      complex binding vs DLPNO: MAD 11.86 / mean -11.62 / max|.| 28.6 (n = 33)
+      scans max step / argmin EVB (r2SCAN) / shape rms: F 2.9 / 4 (10) / 9.6, Cl 2.6 / 9 (15) / 5.6, Br 2.4 / 24 (12) / 3.6, I 2.6 / 24 (12) / 5.4
+  [OLD] EVB offline, h recalibrated on this arm: h = Br 64.1, CN 49.1, Cl 45.3, F 94.6, I 71.2, OH 56.1, SH 38.5
+      14 asym DLPNO TS: I MAD 9.53 / mean -4.12 / max|.| 24.7 (n = 14); fwd MAD 27.63 / mean +0.96 / max|.| 56.7 (n = 14); rev MAD 17.93 / mean -9.21 / max|.| 42.6 (n = 14)
+      symmetric TS barrier - reference: Br_Br +0.00, CN_CN +0.00, Cl_Cl +0.00, F_F +0.00, I_I +0.00, OH_OH +0.00, SH_SH +0.00
+      complex binding vs DLPNO: MAD 11.86 / mean -11.62 / max|.| 28.6 (n = 33)
+      scans max step / argmin EVB (r2SCAN) / shape rms: F 2.9 / 4 (10) / 9.6, Cl 2.6 / 9 (15) / 5.6, Br 2.4 / 24 (12) / 3.6, I 2.6 / 24 (12) / 5.4
+  [NEW] EVB-instance diabats vs standalone r023 diabats: max |diff| 5.00e-09 Eh (8-decimal SPE rounding 5e-9), n = 169
+  [NEW] EVB code, built-in h table
+      14 asym DLPNO TS: I MAD 14.43 / mean +7.42 / max|.| 25.3 (n = 14); fwd MAD 30.15 / mean +12.51 / max|.| 68.2 (n = 14); rev MAD 15.52 / mean +2.34 / max|.| 55.6 (n = 14)
+      symmetric TS barrier - reference: Br_Br +12.82, CN_CN +24.54, Cl_Cl +12.57, F_F +23.51, I_I +8.25, OH_OH +17.81, SH_SH +15.25
+      complex binding vs DLPNO: MAD 10.80 / mean -10.39 / max|.| 25.6 (n = 33)
+      scans max step / argmin EVB (r2SCAN) / shape rms: F 4.2 / 0 (10) / 15.1, Cl 2.6 / 6 (15) / 10.8, Br 2.4 / 6 (12) / 4.7, I 2.6 / 24 (12) / 3.4
+  [NEW] EVB offline, h recalibrated on this arm: h = Br 76.9, CN 73.7, Cl 57.9, F 118.1, I 79.5, OH 73.9, SH 53.8
+      14 asym DLPNO TS: I MAD 11.38 / mean -7.77 / max|.| 32.2 (n = 14); fwd MAD 29.05 / mean -2.68 / max|.| 53.4 (n = 14); rev MAD 21.03 / mean -12.85 / max|.| 43.6 (n = 14)
+      symmetric TS barrier - reference: Br_Br +0.00, CN_CN +0.00, Cl_Cl +0.00, F_F +0.00, I_I +0.00, OH_OH +0.00, SH_SH +0.00
+      complex binding vs DLPNO: MAD 19.75 / mean -19.75 / max|.| 41.7 (n = 33)
+      scans max step / argmin EVB (r2SCAN) / shape rms: F 4.7 / 0 (10) / 17.0, Cl 2.4 / 5 (15) / 12.2, Br 2.2 / 6 (12) / 5.8, I 2.4 / 7 (12) / 3.6

@@ -1,0 +1,46 @@
+binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m/curcuma
+
+=== cp (fluoride-ch3cl.sn2-complex.xyz) ===
+b2      E OLD -1.86555467 NEW -1.86555467 Eh; NEW - OLD +0.0000 kcal/mol (+0.000 kJ/mol); bitwise True
+        term changes (kcal/mol): 
+        well Cl1-C2: r 1.8505 A, r0 1.6666 A, u 0.105, w 1.0000; E OLD -55.025 NEW -55.025 kcal/mol (diff +0.0000); |fc| 55.37
+        well Cl1-C2: r 1.8505 A, r0 1.6666 A, u 0.105, w 1.0000; E OLD -52.728 NEW -52.728 kcal/mol (diff +0.0000); |fc| 52.92
+A       E OLD -1.90139501 NEW -1.86867725 Eh; NEW - OLD +20.5307 kcal/mol (+85.900 kJ/mol); bitwise False
+        term changes (kcal/mol): Bond +20.5307
+        well C2-F6: r 2.5020 A, r0 1.2974 A, u 0.892, w 0.8880; E OLD -31.642 NEW -11.111 kcal/mol (diff +20.5307); |fc| 83.70
+B       E OLD -1.86555467 NEW -1.86555467 Eh; NEW - OLD +0.0000 kcal/mol (+0.000 kJ/mol); bitwise True
+        term changes (kcal/mol): 
+        well Cl1-C2: r 1.8505 A, r0 1.6666 A, u 0.105, w 1.0000; E OLD -52.728 NEW -52.728 kcal/mol (diff +0.0000); |fc| 52.92
+A_r023  E OLD -1.75604907 NEW -1.72699488 Eh; NEW - OLD +18.2318 kcal/mol (+76.282 kJ/mol); bitwise False
+        term changes (kcal/mol): Bond +18.2318
+        well C2-F6: r 2.5020 A, r0 1.2974 A, u 0.892, w 0.8880; E OLD -28.099 NEW -9.867 kcal/mol (diff +18.2318); |fc| 83.70
+B_r023  E OLD -1.85944761 NEW -1.85944761 Eh; NEW - OLD +0.0000 kcal/mol (+0.000 kJ/mol); bitwise True
+        term changes (kcal/mol): 
+        well Cl1-C2: r 1.8505 A, r0 1.6666 A, u 0.105, w 1.0000; E OLD -52.728 NEW -52.728 kcal/mol (diff +0.0000); |fc| 52.92
+evb     E OLD -1.91605360 NEW -1.90916583 Eh; NEW - OLD +4.3221 kcal/mol (+18.084 kJ/mol); bitwise False
+        OLD E_A,E_B,H12,cA2,g = [-1.756049067, -1.8594476082, 0.0951694085, 0.261326, 0.912501]; NEW = [-1.7269948786, -1.8594476082, 0.0951694085, 0.214405, 0.912501]
+OLD: E_A - E_B (s1) -22.490 kcal/mol (-94.10 kJ/mol); (R0+R2+R3) +64.884; B - b2 +0.00e+00; A - b2 -22.490
+NEW: E_A - E_B (s1) -1.959 kcal/mol (-8.20 kJ/mol); (R0+R2+R3) +83.115; B - b2 +0.00e+00; A - b2 -1.959
+
+=== ts (chloride-ch3cl.sn2-ts.xyz) ===
+b2      E OLD -1.84874081 NEW -1.82964353 Eh; NEW - OLD +11.9837 kcal/mol (+50.140 kJ/mol); bitwise False
+        term changes (kcal/mol): Bond +11.9953
+        well Cl1-C2: r 2.3227 A, r0 1.6938 A, u 0.359, w 0.9998; E OLD -39.234 NEW -27.239 kcal/mol (diff +11.9953); |fc| 55.37
+        well Cl1-C2: r 2.3227 A, r0 1.6938 A, u 0.359, w 0.9998; E OLD -39.234 NEW -27.239 kcal/mol (diff +11.9953); |fc| 55.37
+        well C2-Cl6: r 2.3225 A, r0 1.6937 A, u 0.359, w 0.9998; E OLD -39.237 NEW -27.249 kcal/mol (diff +11.9881); |fc| 55.37
+A       E OLD -1.85517197 NEW -1.83682802 Eh; NEW - OLD +11.5110 kcal/mol (+48.162 kJ/mol); bitwise False
+        term changes (kcal/mol): Bond +11.5110
+        well C2-Cl6: r 2.3225 A, r0 1.6937 A, u 0.359, w 0.9998; E OLD -37.623 NEW -26.112 kcal/mol (diff +11.5110); |fc| 52.92
+B       E OLD -1.85516984 NEW -1.83681483 Eh; NEW - OLD +11.5179 kcal/mol (+48.191 kJ/mol); bitwise False
+        term changes (kcal/mol): Bond +11.5179
+        well Cl1-C2: r 2.3227 A, r0 1.6938 A, u 0.359, w 0.9998; E OLD -37.620 NEW -26.102 kcal/mol (diff +11.5179); |fc| 52.92
+A_r023  E OLD -1.77388593 NEW -1.75554544 Eh; NEW - OLD +11.5088 kcal/mol (+48.153 kJ/mol); bitwise False
+        term changes (kcal/mol): Bond +11.5088
+        well C2-Cl6: r 2.3225 A, r0 1.6937 A, u 0.359, w 0.9998; E OLD -37.616 NEW -26.107 kcal/mol (diff +11.5088); |fc| 52.92
+B_r023  E OLD -1.77387242 NEW -1.75552089 Eh; NEW - OLD +11.5158 kcal/mol (+48.182 kJ/mol); bitwise False
+        term changes (kcal/mol): Bond +11.5158
+        well Cl1-C2: r 2.3227 A, r0 1.6938 A, u 0.359, w 0.9998; E OLD -37.613 NEW -26.097 kcal/mol (diff +11.5158); |fc| 52.92
+evb     E OLD -1.84796907 NEW -1.82962306 Eh; NEW - OLD +11.5123 kcal/mol (+48.167 kJ/mol); bitwise False
+        OLD E_A,E_B,H12,cA2,g = [-1.7738859349, -1.7738724241, 0.074089886, 0.500046, 1.026347]; NEW = [-1.7555454446, -1.7555208917, 0.074089886, 0.500083, 1.026347]
+OLD: E_A - E_B (s1) -0.001 kcal/mol (-0.01 kJ/mol); (R0+R2+R3) -0.008; B - b2 -4.03e+00; A - b2 -4.036
+NEW: E_A - E_B (s1) -0.008 kcal/mol (-0.03 kJ/mol); (R0+R2+R3) -0.015; B - b2 -4.50e+00; A - b2 -4.508
