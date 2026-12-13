@@ -1,0 +1,16 @@
+gas-phase CH3NH- (n = 1 curve, Re 1.4323 A, rigid, r2SCAN-3c geometry): rise E(1.70)-E(1.50) kcal/mol
+  DLPNO 13.12
+  gfn2|fresh 18.18
+  gfnff|fresh 18.06
+  B0|fresh 12.55
+  B0_V1a|fresh 7.81
+hydrated cluster rises per cluster (ref): 19.34 15.07 14.02 13.66 14.98 11.37  n_HN [1, 1, 2, 2, 3, 3]
+arm A: spread (max-min) 1.28, Pearson r with ref -0.82 (n = 6)
+arm B: spread (max-min) 1.53, Pearson r with ref -0.69 (n = 6)
+ref spread (max-min) 7.97; mean by n_HN: 1: 17.21, 2: 13.84, 3: 13.17
+P(r>1.70) rigid 1D Boltzmann, 800 K, per cluster (ref): 6.6e-08 4.0e-06 1.1e-05 1.2e-05 4.7e-06 9.4e-05
+   A/ref ratio per cluster: 1.98 0.01 0.01 0.00 0.02 0.00  median 0.01 (n = 6)
+   B/ref ratio per cluster: 552.91 3.78 0.95 0.75 3.96 0.20  median 2.37 (n = 6)
+P(r>1.70) rigid 1D Boltzmann, 1000 K, per cluster (ref): 1.4e-06 3.7e-05 8.3e-05 9.1e-05 4.2e-05 4.6e-04
+   A/ref ratio per cluster: 1.69 0.03 0.01 0.01 0.04 0.00  median 0.02 (n = 6)
+   B/ref ratio per cluster: 161.81 3.00 1.00 0.81 3.17 0.29  median 2.00 (n = 6)

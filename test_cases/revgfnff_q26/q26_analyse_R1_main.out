@@ -1,0 +1,33 @@
+primary reference level R1; levels present: ['R1', 'R2']; clusters n=6
+R1: 66 of 78 points with energy; not-ok 0; scf-not-conv 0; T1 max 0.0134, points T1>0.03: 0; wall total 96.14 core h, mean 87.4 min
+R2: 78 of 78 points with energy; not-ok 0; scf-not-conv 0; T1 max 0.0000, points T1>0.03: 0; wall total 2.84 core h, mean 2.2 min
+
+M1 rise E(1.70)-E(1.50), kcal/mol (kJ/mol), per cluster
+cl  T   n_HN  ref            B0 (A)        V1a (B)       rhoA   rhoB   B/A    R2          R2/ref
+0  1000 1    19.34 ( 80.92)  18.82 ( 78.73)  12.06 ( 50.44)  0.97   0.62   0.64   21.13   1.09
+1   800 1    15.07 ( 63.07)  19.68 ( 82.35)  13.04 ( 54.56)  1.31   0.86   0.66   16.72   1.11
+2   800 2    14.02 ( 58.66)  19.93 ( 83.37)  13.55 ( 56.71)  1.42   0.97   0.68   15.54   1.11
+3   800 2    13.66 ( 57.13)  20.10 ( 84.09)  13.59 ( 56.86)  1.47   1.00   0.68   15.17   1.11
+4   800 3    14.98 ( 62.68)  19.21 ( 80.39)  12.79 ( 53.52)  1.28   0.85   0.67   16.57   1.11
+5   800 3    11.37 ( 47.56)  19.83 ( 82.98)  12.91 ( 54.00)  1.74   1.14   0.65   12.96   1.14
+rhoA median 1.364 range [0.973, 1.745] n=6; outside band 1 of 6 (below 0, above 1)
+rhoB median 0.916 range [0.623, 1.135] n=6; outside band 1 of 6 (below 1, above 0)
+ref rise170 median 14.500 range [11.367, 19.341] n=6; A median 19.758 range [18.817, 20.098] n=6; B median 12.972 range [12.056, 13.590] n=6; B/A median 0.664 range [0.641, 0.680] n=6
+info rise160: ref median 5.872 range [4.141, 8.568] n=6; A median 7.657 range [7.252, 7.813] n=6; B median 4.800 range [4.356, 5.078] n=6
+   ratio A/ref median 1.307 range [0.846, 1.850] n=6; B/ref median 0.841 range [0.508, 1.128] n=6
+info rise180: ref median 24.319 range [20.072, 30.639] n=6; A median 31.142 range [29.611, 31.833] n=6; B median 20.722 range [19.222, 21.742] n=6
+   ratio A/ref median 1.288 range [0.966, 1.554] n=6; B/ref median 0.873 range [0.627, 1.028] n=6
+
+M2 curvature at 1.50 (kcal/mol/A^2): ref median 520.899 range [473.971, 564.363] n=6; A median 447.787 range [435.840, 474.553] n=6; B median 356.112 range [353.659, 378.524] n=6
+   ratio A/ref median 0.868 range [0.806, 0.926] n=6; B/ref median 0.695 range [0.665, 0.747] n=6
+
+M3/M4 kinetic reading: dE(1.70) = E(1.70) - Emin (kcal/mol), against 1.5kT = 2.38 (800 K), 2.98 (1000 K)
+ref: dE170 median 15.594 range [11.672, 23.081] n=6; edge-min clusters 0; rmin median 1.440 range [1.400, 1.471] n=6; turning 800K median 1.523 range [1.475, 1.560] n=6; 1000K median 1.535 range [1.486, 1.572] n=6
+   dE170 per cluster: 23.08 16.56 14.91 14.86 16.28 11.67 | dE170/1.5kT(800): 9.7 6.9 6.3 6.2 6.8 4.9
+A: dE170 median 22.849 range [21.659, 23.382] n=6; edge-min clusters 0; rmin median 1.401 range [1.396, 1.405] n=6; turning 800K median 1.486 range [1.481, 1.489] n=6; 1000K median 1.500 range [1.493, 1.502] n=6
+   dE170 per cluster: 21.66 22.86 22.84 23.38 22.14 22.88 | dE170/1.5kT(800): 9.1 9.6 9.6 9.8 9.3 9.6
+B: dE170 median 14.273 range [13.061, 15.154] n=6; edge-min clusters 0; rmin median 1.424 range [1.418, 1.433] n=6; turning 800K median 1.525 range [1.519, 1.538] n=6; 1000K median 1.540 range [1.533, 1.553] n=6
+   dE170 per cluster: 13.06 14.41 14.94 15.15 14.14 13.99 | dE170/1.5kT(800): 5.5 6.0 6.3 6.4 5.9 5.9
+ref smoothness max |E - cubic| per cluster (kcal/mol): 0.169 0.177 0.175 0.172 0.181 0.176
+
+RULE: arm B outside 1/6, arm A outside 1/6 -> no defect shown

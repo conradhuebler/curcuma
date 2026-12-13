@@ -1,0 +1,1 @@
+pilot t_p=2592 s = 0.720 core h; C = 66*0.720 = 47.5 core h <= 150 -> R1 for all points

@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q26/q26_analyse.py", line 53, in <module>
+    print(f'primary reference level {LV}; levels present: {list(REF)}; clusters n={NC}')
+                                                                                   ^^
+NameError: name 'NC' is not defined. Did you mean: 'KC'?
