@@ -1,0 +1,45 @@
+id   | label | site | tag | n_heavy | atoms A/HA | Nbf A/HA | conn kept A/HA | A-HA heavy graph equal | xtb conv A/HA | pred core h DLPNO+OptFreq
+N1   | C6H5NH- (anilide)                    | N | aromatic        |  7 | 13/14 | 502/525 | True/True | True | True/True | 1.70
+N2   | C6H5N(CH3)- (N-methylanilide)        | N | aromatic        |  8 | 16/17 | 600/623 | True/True | True | True/True | 2.85
+N3   | C6H5CH2NH- (benzylamide)             | N | benzyl          |  8 | 16/17 | 600/623 | True/True | True | True/True | 2.85
+N4   | CH2=CHCH2NH- (allylamide)            | N | allyl           |  4 | 10/11 | 346/369 | True/True | True | True/True | 0.58
+N5   | CH3OCH2CH2NH-                        | N | ether           |  5 | 13/14 | 444/467 | True/True | True | True/True | 1.19
+N6   | CH3SCH2CH2NH-                        | N | thioether       |  5 | 13/14 | 467/490 | True/True | True | True/True | 1.38
+N7   | (CH3)2PCH2CH2NH-                     | N | phosphine       |  6 | 17/18 | 588/611 | True/True | True | True/True | 2.69
+N8   | CH3C(O)NH- (acetamidate, N side)     | N | amidate         |  4 |  8/ 9 | 300/323 | True/True | True | True/True | 0.39
+N9   | C4H4N- (pyrrolide)                   | N | aromatic        |  5 |  9/10 | 352/375 | True/True | True | True/True | 0.61
+N10  | c-C5H9NH- (cyclopentylamide)         | N | alkyl ring      |  6 | 16/17 | 542/565 | True/True | True | True/True | 2.12
+O1   | 4-CH3C6H4O- (p-cresolate)            | O | aromatic        |  8 | 15/16 | 577/600 | True/True | True | True/True | 2.54
+O2   | C6H5CH2O- (benzyloxide)              | O | benzyl          |  8 | 15/16 | 577/600 | True/True | True | True/True | 2.54
+O3   | CH2=CHCH2O- (allyloxide)             | O | allyl           |  4 |  9/10 | 323/346 | True/True | True | True/True | 0.48
+O4   | CH3OCH2CH2O-                         | O | ether           |  5 | 12/13 | 421/444 | True/True | True | True/True | 1.02
+O5   | CH3SCH2CH2O-                         | O | thioether       |  5 | 12/13 | 444/467 | True/True | True | True/True | 1.19
+     O6 acid H-X-C=O dihedral -0.0 (syn = near 0)
+O6   | CH3CH2COO- (propanoate)              | O | carboxylate     |  5 | 10/11 | 375/398 | True/True | True | True/True | 0.73
+     O7 acid H-X-C=O dihedral -0.1 (syn = near 0)
+O7   | C6H5COO- (benzoate)                  | O | carboxylate     |  9 | 14/15 | 583/606 | True/True | True | True/True | 2.62
+O8   | CH3OO- (methylperoxide)              | O | hetero O-O      |  3 |  6/ 7 | 225/248 | True/True | True | True/True | 0.17
+O9   | n-C3H7O-                             | O | alkyl           |  4 | 11/12 | 369/392 | True/True | True | True/True | 0.70
+O10  | (CH3)2PCH2CH2O-                      | O | phosphine       |  6 | 16/17 | 565/588 | True/True | True | True/True | 2.39
+P1   | C6H5PH- (phenylphosphide)            | P | aromatic        |  7 | 13/14 | 525/548 | True/True | True | True/True | 1.93
+P2   | C6H5P(CH3)- (methylphenylphosphide)  | P | aromatic        |  8 | 16/17 | 623/646 | True/True | True | True/True | 3.18
+P3   | C6H5CH2PH- (benzylphosphide)         | P | benzyl          |  8 | 16/17 | 623/646 | True/True | True | True/True | 3.18
+P4   | CH2=CHCH2PH- (allylphosphide)        | P | allyl           |  4 | 10/11 | 369/392 | True/True | True | True/True | 0.70
+P5   | CH3OCH2CH2PH-                        | P | ether           |  5 | 13/14 | 467/490 | True/True | True | True/True | 1.38
+P6   | CH3SCH2CH2PH-                        | P | thioether       |  5 | 13/14 | 490/513 | True/True | True | True/True | 1.58
+P7   | (CH3)2PCH2CH2PH-                     | P | phosphine       |  6 | 17/18 | 611/634 | True/True | True | True/True | 3.01
+P8   | CH3C(O)PH- (acetylphosphide)         | P | acyl            |  4 |  8/ 9 | 323/346 | True/True | True | True/True | 0.48
+P9   | c-C5H9PH- (cyclopentylphosphide)     | P | alkyl ring      |  6 | 16/17 | 565/588 | True/True | True | True/True | 2.39
+S1   | C6H5S- (thiophenolate)               | S | aromatic        |  7 | 12/13 | 502/525 | True/True | True | True/True | 1.70
+S2   | C6H5CH2S- (benzylthiolate)           | S | benzyl          |  8 | 15/16 | 600/623 | True/True | True | True/True | 2.85
+S3   | CH2=CHCH2S- (allylthiolate)          | S | allyl           |  4 |  9/10 | 346/369 | True/True | True | True/True | 0.58
+S4   | CH3OCH2CH2S-                         | S | ether           |  5 | 12/13 | 444/467 | True/True | True | True/True | 1.19
+S5   | CH3SCH2CH2S-                         | S | thioether       |  5 | 12/13 | 467/490 | True/True | True | True/True | 1.38
+     S6 acid H-X-C=O dihedral -0.0 (syn = near 0)
+S6   | CH3C(O)S- (thioacetate, S side)      | S | thiocarboxylate |  4 |  7/ 8 | 300/323 | True/True | True | True/True | 0.39
+S7   | CH3SS- (methyldisulfide)             | S | hetero S-S      |  3 |  6/ 7 | 271/294 | True/True | True | True/True | 0.29
+S8   | n-C3H7S-                             | S | alkyl           |  4 | 11/12 | 392/415 | True/True | True | True/True | 0.83
+S9   | (CH3)2PCH2CH2S-                      | S | phosphine       |  6 | 16/17 | 588/611 | True/True | True | True/True | 2.69
+site elements: {'N': 10, 'O': 10, 'P': 9, 'S': 9} ; tags: {'aromatic': 7, 'benzyl': 4, 'allyl': 4, 'ether': 4, 'thioether': 4, 'phosphine': 4, 'amidate': 1, 'alkyl ring': 2, 'carboxylate': 2, 'hetero O-O': 1, 'alkyl': 2, 'acyl': 1, 'thiocarboxylate': 1, 'hetero S-S': 1}
+all checks ok: 38 / 38
+predicted core hours (fit): total 60.5; largest job 1.60 h

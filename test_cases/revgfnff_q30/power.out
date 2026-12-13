@@ -1,0 +1,75 @@
+=== 1. Frozen constants for hold-out 4: mean q per element over the 89 existing anions (35 training + 54 hold-out 1-3), kcal/mol ===
+    sign convention: prediction error of an arm = q(species) - c_Z; for K the "prediction" is the mean DLPNO PA of the element.
+  H-a  V1a, Bond kept, Coulomb x 0.4       N   +564.78 (n=27)  O   +572.78 (n=14)  P   +555.80 (n=22)  S   +547.94 (n=11)  C   +537.69 (n=11)
+  H-b  V1a, Bond kept, Coulomb x 0.3       N   +495.14 (n=27)  O   +501.80 (n=14)  P   +487.89 (n=22)  S   +478.95 (n=11)  C   +469.22 (n=11)
+  H-b  V1a, Bond kept, Coulomb x 0.5       N   +634.43 (n=27)  O   +643.75 (n=14)  P   +623.72 (n=22)  S   +616.92 (n=11)  C   +606.16 (n=11)
+  M0   default b2, element constant        N  +1019.59 (n=27)  O   +998.63 (n=14)  P   +969.59 (n=22)  S   +961.83 (n=11)  C   +948.49 (n=11)
+  V1a  alone, element constant             N   +982.66 (n=27)  O   +998.63 (n=14)  P   +963.28 (n=22)  S   +961.83 (n=11)  C   +948.49 (n=11)
+  K    element constant on the PA          N   +397.59 (n=27)  O   +373.96 (n=14)  P   +373.48 (n=22)  S   +349.63 (n=11)  C   +379.13 (n=11)
+  A    default, Bond removed, Coul x0.4    N   +682.44 (n=27)  O   +665.47 (n=14)  P   +648.35 (n=22)  S   +627.38 (n=11)  C   +659.04 (n=11)
+  D    default, Bond kept, Coul x0.4       N   +601.81 (n=27)  O   +572.78 (n=14)  P   +562.12 (n=22)  S   +547.94 (n=11)  C   +537.69 (n=11)
+  n per element (89): Br 1, C 11, Cl 1, F 1, I 1, N 27, O 14, P 22, S 11
+  mean DLPNO PA per element (89): N -397.59, O -373.96, P -373.48, S -349.63
+
+=== 2. Simulation basis: hold-out 1-3 residuals with constants from the 35 training anions (Q29 setting) ===
+  H-a  V1a, Bond kept, Coulomb x 0.4       MAD n=54 10.30 (43.1); N/O/P/S only n=50 8.93 (37.4)
+  H-b  V1a, Bond kept, Coulomb x 0.3       MAD n=54 9.60 (40.2); N/O/P/S only n=50 8.75 (36.6)
+  H-b  V1a, Bond kept, Coulomb x 0.5       MAD n=54 11.45 (47.9); N/O/P/S only n=50 9.59 (40.1)
+  M0   default b2, element constant        MAD n=54 27.58 (115.4); N/O/P/S only n=50 24.14 (101.0)
+  V1a  alone, element constant             MAD n=54 19.47 (81.5); N/O/P/S only n=50 15.38 (64.4)
+  K    element constant on the PA          MAD n=54 16.15 (67.6); N/O/P/S only n=50 14.38 (60.2)
+  A    default, Bond removed, Coul x0.4    MAD n=54 19.00 (79.5); N/O/P/S only n=50 19.00 (79.5)
+  D    default, Bond kept, Coul x0.4       MAD n=54 17.04 (71.3); N/O/P/S only n=50 16.21 (67.8)
+  observed 54: R1 = MAD(H-a)/MAD(K) = 0.638; R2 = MAD(H-a)/MAD(M0) = 0.373
+  observed NOPS 50: R1 = MAD(H-a)/MAD(K) = 0.621; R2 = MAD(H-a)/MAD(M0) = 0.370
+   element C n= 4: MAD H-a  27.40, K  38.33, M0  70.60; ratio H-a/K 0.71
+   element N n=21: MAD H-a   9.90, K  19.38, M0  31.35; ratio H-a/K 0.51
+   element O n= 7: MAD H-a  21.02, K  10.86, M0  28.33; ratio H-a/K 1.94
+   element P n=16: MAD H-a   2.81, K  10.37, M0  17.41; ratio H-a/K 0.27
+   element S n= 6: MAD H-a   7.74, K  11.66, M0  11.96; ratio H-a/K 0.66
+  descriptive, leave-one-out over all 89 anions (constant from the other members of the element):
+   H-a  V1a, Bond kept, Coulomb x 0.4       LOO MAD 13.31 (55.7) (n=85)
+   K    element constant on the PA          LOO MAD 12.92 (54.0) (n=85)
+   M0   default b2, element constant        LOO MAD 22.78 (95.3) (n=85)
+   V1a  alone, element constant             LOO MAD 19.50 (81.6) (n=85)
+   A    default, Bond removed, Coul x0.4    LOO MAD 12.40 (51.9) (n=85)
+
+=== 3. Second basis: leave-one-set-out residuals (constant of each element from the other three sets), C N O P S anions ===
+  set     n  | H-a | H-b | H-b | M0 | V1a | K | A | D | R1 H-a/K | R2 H-a/M0
+  train   31 | 18.73 | 18.94 | 19.59 | 34.49 | 30.89 | 23.23 | 17.97 | 23.49 | 0.806    | 0.543
+  h1      14 | 12.59 | 10.26 | 14.91 | 28.95 | 27.60 | 17.34 | 12.15 | 13.61 | 0.726    | 0.435
+  h2      20 | 10.32 |  9.66 | 11.10 | 19.53 | 15.64 |  7.11 | 10.74 | 13.71 | 1.452    | 0.528
+  h3      20 |  8.81 |  9.02 |  8.95 | 18.02 | 12.64 |  8.44 | 11.63 | 12.86 | 1.044    | 0.489
+  pooled  85 | 13.40 | 12.99 | 14.32 | 26.18 | 22.47 | 14.99 | 13.82 | 17.06 | 0.894    | 0.512
+  element C n=11: H-a  29.49, K  38.33, M0  70.60; H-a/K 0.77
+  element N n=27: H-a  10.90, K  12.80, M0  25.04; H-a/K 0.85
+  element O n=14: H-a  20.55, K  14.51, M0  24.62; H-a/K 1.42
+  element P n=22: H-a   6.48, K   8.03, M0  13.67; H-a/K 0.81
+  element S n=11: H-a   8.21, K  11.54, M0  11.59; H-a/K 0.71
+
+=== 4. Power simulation (seed 20261213, 2000 simulated sets x 1000 bootstrap draws each) ===
+  basis | composition | n | pop. R1 | P(pass, C1-C4) | P(pass, C1-C3) | P(refuted) | null: P(pass C1-C4) / P(pass C1-C3) / P(refuted) | median R1
+  Q29 (constants 35) | pool-like                |  20 | 0.621 | 0.513 | 0.516 | 0.041 | 0.029 / 0.034 / 0.589 | 0.614
+  Q29 (constants 35) | pool-like                |  30 | 0.621 | 0.601 | 0.667 | 0.018 | 0.026 / 0.030 / 0.576 | 0.615
+  Q29 (constants 35) | pool-like                |  38 | 0.621 | 0.531 | 0.761 | 0.010 | 0.026 / 0.033 / 0.576 | 0.619
+  Q29 (constants 35) | pool-like                |  50 | 0.621 | 0.321 | 0.844 | 0.006 | 0.013 / 0.021 / 0.623 | 0.616
+  Q29 (constants 35) | pool-like                |  76 | 0.621 | 0.070 | 0.955 | 0.001 | 0.021 / 0.034 / 0.650 | 0.620
+  Q29 (constants 35) | pool-like                | 100 | 0.621 | 0.034 | 0.986 | 0.000 | 0.028 / 0.035 / 0.667 | 0.622
+  Q29 (constants 35) | registered N10 O10 P9 S9 |  20 | 0.807 | 0.138 | 0.138 | 0.197 | 0.035 / 0.035 / 0.577 | 0.795
+  Q29 (constants 35) | registered N10 O10 P9 S9 |  30 | 0.807 | 0.063 | 0.163 | 0.169 | 0.011 / 0.028 / 0.588 | 0.808
+  Q29 (constants 35) | registered N10 O10 P9 S9 |  38 | 0.807 | 0.043 | 0.178 | 0.146 | 0.015 / 0.022 / 0.612 | 0.810
+  Q29 (constants 35) | registered N10 O10 P9 S9 |  50 | 0.807 | 0.030 | 0.231 | 0.106 | 0.024 / 0.033 / 0.619 | 0.806
+  Q29 (constants 35) | registered N10 O10 P9 S9 |  76 | 0.807 | 0.012 | 0.343 | 0.061 | 0.022 / 0.028 / 0.644 | 0.805
+  Q29 (constants 35) | registered N10 O10 P9 S9 | 100 | 0.807 | 0.004 | 0.464 | 0.040 | 0.020 / 0.029 / 0.689 | 0.804
+  leave-set-out      | pool-like                |  20 | 0.956 | 0.035 | 0.035 | 0.513 | 0.041 / 0.045 / 0.546 | 0.959
+  leave-set-out      | pool-like                |  30 | 0.956 | 0.035 | 0.040 | 0.534 | 0.037 / 0.041 / 0.599 | 0.974
+  leave-set-out      | pool-like                |  38 | 0.956 | 0.037 | 0.044 | 0.508 | 0.038 / 0.046 / 0.602 | 0.954
+  leave-set-out      | pool-like                |  50 | 0.956 | 0.032 | 0.050 | 0.513 | 0.026 / 0.034 / 0.604 | 0.956
+  leave-set-out      | pool-like                |  76 | 0.956 | 0.022 | 0.042 | 0.515 | 0.020 / 0.026 / 0.646 | 0.956
+  leave-set-out      | pool-like                | 100 | 0.956 | 0.022 | 0.056 | 0.540 | 0.027 / 0.037 / 0.651 | 0.961
+  leave-set-out      | registered N10 O10 P9 S9 |  20 | 0.995 | 0.024 | 0.024 | 0.569 | 0.037 / 0.037 / 0.591 | 0.993
+  leave-set-out      | registered N10 O10 P9 S9 |  30 | 0.995 | 0.015 | 0.018 | 0.604 | 0.019 / 0.030 / 0.586 | 1.005
+  leave-set-out      | registered N10 O10 P9 S9 |  38 | 0.995 | 0.015 | 0.021 | 0.598 | 0.019 / 0.031 / 0.622 | 0.997
+  leave-set-out      | registered N10 O10 P9 S9 |  50 | 0.995 | 0.008 | 0.015 | 0.604 | 0.023 / 0.029 / 0.629 | 0.996
+  leave-set-out      | registered N10 O10 P9 S9 |  76 | 0.995 | 0.006 | 0.009 | 0.634 | 0.017 / 0.022 / 0.634 | 0.996
+  leave-set-out      | registered N10 O10 P9 S9 | 100 | 0.995 | 0.009 | 0.015 | 0.646 | 0.018 / 0.022 / 0.626 | 0.990

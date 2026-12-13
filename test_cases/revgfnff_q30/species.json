@@ -1,0 +1,1587 @@
+[
+ {
+  "id": "N1",
+  "label": "C6H5NH- (anilide)",
+  "site": "N",
+  "tag": "aromatic",
+  "smiles_A": "[NH-]c1ccccc1",
+  "smiles_HA": "Nc1ccccc1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 13,
+   "nheavy": 7,
+   "nbf": 502,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 6,
+    "H": 6,
+    "N": 1
+   },
+   "core_s_dlpno": 2713.507662016142,
+   "core_s_optfreq": 138.84297508007197
+  },
+  "HA": {
+   "natoms": 14,
+   "nheavy": 7,
+   "nbf": 525,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 6,
+    "H": 7,
+    "N": 1
+   },
+   "core_s_dlpno": 3102.902012191259,
+   "core_s_optfreq": 155.40408915455717
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 1.6974046495672306
+ },
+ {
+  "id": "N2",
+  "label": "C6H5N(CH3)- (N-methylanilide)",
+  "site": "N",
+  "tag": "aromatic",
+  "smiles_A": "C[N-]c1ccccc1",
+  "smiles_HA": "CNc1ccccc1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 16,
+   "nheavy": 8,
+   "nbf": 600,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 8,
+    "N": 1
+   },
+   "core_s_dlpno": 4627.614271066603,
+   "core_s_optfreq": 217.43789509004696
+  },
+  "HA": {
+   "natoms": 17,
+   "nheavy": 8,
+   "nbf": 623,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 9,
+    "N": 1
+   },
+   "core_s_dlpno": 5179.151199024547,
+   "core_s_optfreq": 239.01698849738952
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 2.850894542688496
+ },
+ {
+  "id": "N3",
+  "label": "C6H5CH2NH- (benzylamide)",
+  "site": "N",
+  "tag": "benzyl",
+  "smiles_A": "[NH-]Cc1ccccc1",
+  "smiles_HA": "NCc1ccccc1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 16,
+   "nheavy": 8,
+   "nbf": 600,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 8,
+    "N": 1
+   },
+   "core_s_dlpno": 4627.614271066603,
+   "core_s_optfreq": 217.43789509004696
+  },
+  "HA": {
+   "natoms": 17,
+   "nheavy": 8,
+   "nbf": 623,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 9,
+    "N": 1
+   },
+   "core_s_dlpno": 5179.151199024547,
+   "core_s_optfreq": 239.01698849738952
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 2.850894542688496
+ },
+ {
+  "id": "N4",
+  "label": "CH2=CHCH2NH- (allylamide)",
+  "site": "N",
+  "tag": "allyl",
+  "smiles_A": "[NH-]CC=C",
+  "smiles_HA": "NCC=C",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 10,
+   "nheavy": 4,
+   "nbf": 346,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 6,
+    "N": 1
+   },
+   "core_s_dlpno": 890.6890171862267,
+   "core_s_optfreq": 54.44603012071853
+  },
+  "HA": {
+   "natoms": 11,
+   "nheavy": 4,
+   "nbf": 369,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 7,
+    "N": 1
+   },
+   "core_s_dlpno": 1079.9172987662057,
+   "core_s_optfreq": 64.01359961048603
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 0.5802960960232325
+ },
+ {
+  "id": "N5",
+  "label": "CH3OCH2CH2NH-",
+  "site": "N",
+  "tag": "ether",
+  "smiles_A": "COCC[NH-]",
+  "smiles_HA": "COCCN",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 13,
+   "nheavy": 5,
+   "nbf": 444,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 8,
+    "N": 1,
+    "O": 1
+   },
+   "core_s_dlpno": 1878.9897412599025,
+   "core_s_optfreq": 101.95324243092067
+  },
+  "HA": {
+   "natoms": 14,
+   "nheavy": 5,
+   "nbf": 467,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 9,
+    "N": 1,
+    "O": 1
+   },
+   "core_s_dlpno": 2185.6462008721273,
+   "core_s_optfreq": 115.76400509959441
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 1.1895425526840402
+ },
+ {
+  "id": "N6",
+  "label": "CH3SCH2CH2NH-",
+  "site": "N",
+  "tag": "thioether",
+  "smiles_A": "CSCC[NH-]",
+  "smiles_HA": "CSCCN",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 13,
+   "nheavy": 5,
+   "nbf": 467,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 8,
+    "N": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 2185.6462008721273,
+   "core_s_optfreq": 115.76400509959441
+  },
+  "HA": {
+   "natoms": 14,
+   "nheavy": 5,
+   "nbf": 490,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 9,
+    "N": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 2523.9352935549127,
+   "core_s_optfreq": 130.64507058906074
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 1.3766640472543596
+ },
+ {
+  "id": "N7",
+  "label": "(CH3)2PCH2CH2NH-",
+  "site": "N",
+  "tag": "phosphine",
+  "smiles_A": "CP(C)CC[NH-]",
+  "smiles_HA": "CP(C)CCN",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 17,
+   "nheavy": 6,
+   "nbf": 588,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 4,
+    "H": 11,
+    "N": 1,
+    "P": 1
+   },
+   "core_s_dlpno": 4356.060394543473,
+   "core_s_optfreq": 206.66423689861844
+  },
+  "HA": {
+   "natoms": 18,
+   "nheavy": 6,
+   "nbf": 611,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 4,
+    "H": 12,
+    "N": 1,
+    "P": 1
+   },
+   "core_s_dlpno": 4886.235705046541,
+   "core_s_optfreq": 227.60490640977807
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 2.687934789694003
+ },
+ {
+  "id": "N8",
+  "label": "CH3C(O)NH- (acetamidate, N side)",
+  "site": "N",
+  "tag": "amidate",
+  "smiles_A": "CC(=O)[NH-]",
+  "smiles_HA": "CC(N)=O",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 8,
+   "nheavy": 4,
+   "nbf": 300,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 2,
+    "H": 4,
+    "N": 1,
+    "O": 1
+   },
+   "core_s_dlpno": 581.1319376757214,
+   "core_s_optfreq": 38.02989838791623
+  },
+  "HA": {
+   "natoms": 9,
+   "nheavy": 4,
+   "nbf": 323,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 2,
+    "H": 5,
+    "N": 1,
+    "O": 1
+   },
+   "core_s_dlpno": 724.944226899752,
+   "core_s_optfreq": 45.795446991052636
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 0.38608375276512286
+ },
+ {
+  "id": "N9",
+  "label": "C4H4N- (pyrrolide)",
+  "site": "N",
+  "tag": "aromatic",
+  "smiles_A": "c1cc[n-]c1",
+  "smiles_HA": "c1cc[nH]c1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 9,
+   "nheavy": 5,
+   "nbf": 352,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 4,
+    "H": 4,
+    "N": 1
+   },
+   "core_s_dlpno": 937.7260837226463,
+   "core_s_optfreq": 56.8522420680573
+  },
+  "HA": {
+   "natoms": 10,
+   "nheavy": 5,
+   "nbf": 375,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 4,
+    "H": 5,
+    "N": 1
+   },
+   "core_s_dlpno": 1133.3354848908275,
+   "core_s_optfreq": 66.66415219977546
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 0.6096049896892518
+ },
+ {
+  "id": "N10",
+  "label": "c-C5H9NH- (cyclopentylamide)",
+  "site": "N",
+  "tag": "alkyl ring",
+  "smiles_A": "[NH-]C1CCCC1",
+  "smiles_HA": "NC1CCCC1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 16,
+   "nheavy": 6,
+   "nbf": 542,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 5,
+    "H": 10,
+    "N": 1
+   },
+   "core_s_dlpno": 3413.467019604054,
+   "core_s_optfreq": 168.37418241057713
+  },
+  "HA": {
+   "natoms": 17,
+   "nheavy": 6,
+   "nbf": 565,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 5,
+    "H": 11,
+    "N": 1
+   },
+   "core_s_dlpno": 3865.652621376081,
+   "core_s_optfreq": 186.9288410421491
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 2.120672962342461
+ },
+ {
+  "id": "O1",
+  "label": "4-CH3C6H4O- (p-cresolate)",
+  "site": "O",
+  "tag": "aromatic",
+  "smiles_A": "Cc1ccc([O-])cc1",
+  "smiles_HA": "Cc1ccc(O)cc1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 15,
+   "nheavy": 8,
+   "nbf": 577,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 7,
+    "O": 1
+   },
+   "core_s_dlpno": 4116.650997236899,
+   "core_s_optfreq": 197.07669225729828
+  },
+  "HA": {
+   "natoms": 16,
+   "nheavy": 8,
+   "nbf": 600,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 8,
+    "O": 1
+   },
+   "core_s_dlpno": 4627.614271066603,
+   "core_s_optfreq": 217.43789509004696
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 2.5441055154585683
+ },
+ {
+  "id": "O2",
+  "label": "C6H5CH2O- (benzyloxide)",
+  "site": "O",
+  "tag": "benzyl",
+  "smiles_A": "[O-]Cc1ccccc1",
+  "smiles_HA": "OCc1ccccc1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 15,
+   "nheavy": 8,
+   "nbf": 577,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 7,
+    "O": 1
+   },
+   "core_s_dlpno": 4116.650997236899,
+   "core_s_optfreq": 197.07669225729828
+  },
+  "HA": {
+   "natoms": 16,
+   "nheavy": 8,
+   "nbf": 600,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 8,
+    "O": 1
+   },
+   "core_s_dlpno": 4627.614271066603,
+   "core_s_optfreq": 217.43789509004696
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 2.5441055154585683
+ },
+ {
+  "id": "O3",
+  "label": "CH2=CHCH2O- (allyloxide)",
+  "site": "O",
+  "tag": "allyl",
+  "smiles_A": "[O-]CC=C",
+  "smiles_HA": "OCC=C",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 9,
+   "nheavy": 4,
+   "nbf": 323,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 5,
+    "O": 1
+   },
+   "core_s_dlpno": 724.944226899752,
+   "core_s_optfreq": 45.795446991052636
+  },
+  "HA": {
+   "natoms": 10,
+   "nheavy": 4,
+   "nbf": 346,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 6,
+    "O": 1
+   },
+   "core_s_dlpno": 890.6890171862267,
+   "core_s_optfreq": 54.44603012071853
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 0.47663186699937493
+ },
+ {
+  "id": "O4",
+  "label": "CH3OCH2CH2O-",
+  "site": "O",
+  "tag": "ether",
+  "smiles_A": "COCC[O-]",
+  "smiles_HA": "COCCO",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 12,
+   "nheavy": 5,
+   "nbf": 421,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 7,
+    "O": 2
+   },
+   "core_s_dlpno": 1602.4181177171567,
+   "core_s_optfreq": 89.18527648462103
+  },
+  "HA": {
+   "natoms": 13,
+   "nheavy": 5,
+   "nbf": 444,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 8,
+    "O": 2
+   },
+   "core_s_dlpno": 1878.9897412599025,
+   "core_s_optfreq": 101.95324243092067
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 1.0201517716368336
+ },
+ {
+  "id": "O5",
+  "label": "CH3SCH2CH2O-",
+  "site": "O",
+  "tag": "thioether",
+  "smiles_A": "CSCC[O-]",
+  "smiles_HA": "CSCCO",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 12,
+   "nheavy": 5,
+   "nbf": 444,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 7,
+    "O": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 1878.9897412599025,
+   "core_s_optfreq": 101.95324243092067
+  },
+  "HA": {
+   "natoms": 13,
+   "nheavy": 5,
+   "nbf": 467,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 8,
+    "O": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 2185.6462008721273,
+   "core_s_optfreq": 115.76400509959441
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 1.1895425526840402
+ },
+ {
+  "id": "O6",
+  "label": "CH3CH2COO- (propanoate)",
+  "site": "O",
+  "tag": "carboxylate",
+  "smiles_A": "CCC(=O)[O-]",
+  "smiles_HA": "CCC(=O)O",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 10,
+   "nheavy": 5,
+   "nbf": 375,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 5,
+    "O": 2
+   },
+   "core_s_dlpno": 1133.3354848908275,
+   "core_s_optfreq": 66.66415219977546
+  },
+  "HA": {
+   "natoms": 11,
+   "nheavy": 5,
+   "nbf": 398,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 6,
+    "O": 2
+   },
+   "core_s_dlpno": 1354.3829979541404,
+   "core_s_optfreq": 77.43190106281705
+  },
+  "heavy_graph_equal": true,
+  "acid_dihedral_HXCO": -0.0008651633708569237,
+  "core_h_pred": 0.7310595933632112
+ },
+ {
+  "id": "O7",
+  "label": "C6H5COO- (benzoate)",
+  "site": "O",
+  "tag": "carboxylate",
+  "smiles_A": "[O-]C(=O)c1ccccc1",
+  "smiles_HA": "OC(=O)c1ccccc1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 14,
+   "nheavy": 9,
+   "nbf": 583,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 5,
+    "O": 2
+   },
+   "core_s_dlpno": 4246.120476381052,
+   "core_s_optfreq": 202.2722451587851
+  },
+  "HA": {
+   "natoms": 15,
+   "nheavy": 9,
+   "nbf": 606,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 6,
+    "O": 2
+   },
+   "core_s_dlpno": 4767.519232349693,
+   "core_s_optfreq": 222.9488351519719
+  },
+  "heavy_graph_equal": true,
+  "acid_dihedral_HXCO": -0.06154772084188869,
+  "core_h_pred": 2.621905774733751
+ },
+ {
+  "id": "O8",
+  "label": "CH3OO- (methylperoxide)",
+  "site": "O",
+  "tag": "hetero O-O",
+  "smiles_A": "CO[O-]",
+  "smiles_HA": "COO",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 6,
+   "nheavy": 3,
+   "nbf": 225,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 1,
+    "H": 3,
+    "O": 2
+   },
+   "core_s_dlpno": 245.6358518923345,
+   "core_s_optfreq": 18.443977810536612
+  },
+  "HA": {
+   "natoms": 7,
+   "nheavy": 3,
+   "nbf": 248,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 1,
+    "H": 4,
+    "O": 2
+   },
+   "core_s_dlpno": 328.7133545579427,
+   "core_s_optfreq": 23.56016530715593
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 0.1712092637688805
+ },
+ {
+  "id": "O9",
+  "label": "n-C3H7O-",
+  "site": "O",
+  "tag": "alkyl",
+  "smiles_A": "CCC[O-]",
+  "smiles_HA": "CCCO",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 11,
+   "nheavy": 4,
+   "nbf": 369,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 7,
+    "O": 1
+   },
+   "core_s_dlpno": 1079.9172987662057,
+   "core_s_optfreq": 64.01359961048603
+  },
+  "HA": {
+   "natoms": 12,
+   "nheavy": 4,
+   "nbf": 392,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 8,
+    "O": 1
+   },
+   "core_s_dlpno": 1294.1793734209211,
+   "core_s_optfreq": 74.5290924047911
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 0.6979553789451123
+ },
+ {
+  "id": "O10",
+  "label": "(CH3)2PCH2CH2O-",
+  "site": "O",
+  "tag": "phosphine",
+  "smiles_A": "CP(C)CC[O-]",
+  "smiles_HA": "CP(C)CCO",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 16,
+   "nheavy": 6,
+   "nbf": 565,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 4,
+    "H": 10,
+    "O": 1,
+    "P": 1
+   },
+   "core_s_dlpno": 3865.652621376081,
+   "core_s_optfreq": 186.9288410421491
+  },
+  "HA": {
+   "natoms": 17,
+   "nheavy": 6,
+   "nbf": 588,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 4,
+    "H": 11,
+    "O": 1,
+    "P": 1
+   },
+   "core_s_dlpno": 4356.060394543473,
+   "core_s_optfreq": 206.66423689861844
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 2.393140581627867
+ },
+ {
+  "id": "P1",
+  "label": "C6H5PH- (phenylphosphide)",
+  "site": "P",
+  "tag": "aromatic",
+  "smiles_A": "[PH-]c1ccccc1",
+  "smiles_HA": "Pc1ccccc1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 13,
+   "nheavy": 7,
+   "nbf": 525,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 6,
+    "H": 6,
+    "P": 1
+   },
+   "core_s_dlpno": 3102.902012191259,
+   "core_s_optfreq": 155.40408915455717
+  },
+  "HA": {
+   "natoms": 14,
+   "nheavy": 7,
+   "nbf": 548,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 6,
+    "H": 7,
+    "P": 1
+   },
+   "core_s_dlpno": 3527.82993036841,
+   "core_s_optfreq": 173.10208499864876
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 1.9331216990869098
+ },
+ {
+  "id": "P2",
+  "label": "C6H5P(CH3)- (methylphenylphosphide)",
+  "site": "P",
+  "tag": "aromatic",
+  "smiles_A": "C[P-]c1ccccc1",
+  "smiles_HA": "CPc1ccccc1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 16,
+   "nheavy": 8,
+   "nbf": 623,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 8,
+    "P": 1
+   },
+   "core_s_dlpno": 5179.151199024547,
+   "core_s_optfreq": 239.01698849738952
+  },
+  "HA": {
+   "natoms": 17,
+   "nheavy": 8,
+   "nbf": 646,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 9,
+    "P": 1
+   },
+   "core_s_dlpno": 5772.806539503315,
+   "core_s_optfreq": 261.83781762631
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 3.1813368179587673
+ },
+ {
+  "id": "P3",
+  "label": "C6H5CH2PH- (benzylphosphide)",
+  "site": "P",
+  "tag": "benzyl",
+  "smiles_A": "[PH-]Cc1ccccc1",
+  "smiles_HA": "PCc1ccccc1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 16,
+   "nheavy": 8,
+   "nbf": 623,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 8,
+    "P": 1
+   },
+   "core_s_dlpno": 5179.151199024547,
+   "core_s_optfreq": 239.01698849738952
+  },
+  "HA": {
+   "natoms": 17,
+   "nheavy": 8,
+   "nbf": 646,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 9,
+    "P": 1
+   },
+   "core_s_dlpno": 5772.806539503315,
+   "core_s_optfreq": 261.83781762631
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 3.1813368179587673
+ },
+ {
+  "id": "P4",
+  "label": "CH2=CHCH2PH- (allylphosphide)",
+  "site": "P",
+  "tag": "allyl",
+  "smiles_A": "[PH-]CC=C",
+  "smiles_HA": "PCC=C",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 10,
+   "nheavy": 4,
+   "nbf": 369,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 6,
+    "P": 1
+   },
+   "core_s_dlpno": 1079.9172987662057,
+   "core_s_optfreq": 64.01359961048603
+  },
+  "HA": {
+   "natoms": 11,
+   "nheavy": 4,
+   "nbf": 392,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 7,
+    "P": 1
+   },
+   "core_s_dlpno": 1294.1793734209211,
+   "core_s_optfreq": 74.5290924047911
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 0.6979553789451123
+ },
+ {
+  "id": "P5",
+  "label": "CH3OCH2CH2PH-",
+  "site": "P",
+  "tag": "ether",
+  "smiles_A": "COCC[PH-]",
+  "smiles_HA": "COCCP",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 13,
+   "nheavy": 5,
+   "nbf": 467,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 8,
+    "O": 1,
+    "P": 1
+   },
+   "core_s_dlpno": 2185.6462008721273,
+   "core_s_optfreq": 115.76400509959441
+  },
+  "HA": {
+   "natoms": 14,
+   "nheavy": 5,
+   "nbf": 490,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 9,
+    "O": 1,
+    "P": 1
+   },
+   "core_s_dlpno": 2523.9352935549127,
+   "core_s_optfreq": 130.64507058906074
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 1.3766640472543596
+ },
+ {
+  "id": "P6",
+  "label": "CH3SCH2CH2PH-",
+  "site": "P",
+  "tag": "thioether",
+  "smiles_A": "CSCC[PH-]",
+  "smiles_HA": "CSCCP",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 13,
+   "nheavy": 5,
+   "nbf": 490,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 8,
+    "P": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 2523.9352935549127,
+   "core_s_optfreq": 130.64507058906074
+  },
+  "HA": {
+   "natoms": 14,
+   "nheavy": 5,
+   "nbf": 513,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 9,
+    "P": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 2895.404307599636,
+   "core_s_optfreq": 146.62329557504177
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 1.5823911020329586
+ },
+ {
+  "id": "P7",
+  "label": "(CH3)2PCH2CH2PH-",
+  "site": "P",
+  "tag": "phosphine",
+  "smiles_A": "CP(C)CC[PH-]",
+  "smiles_HA": "CP(C)CCP",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 17,
+   "nheavy": 6,
+   "nbf": 611,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 4,
+    "H": 11,
+    "P": 2
+   },
+   "core_s_dlpno": 4886.235705046541,
+   "core_s_optfreq": 227.60490640977807
+  },
+  "HA": {
+   "natoms": 18,
+   "nheavy": 6,
+   "nbf": 634,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 4,
+    "H": 12,
+    "P": 2
+   },
+   "core_s_dlpno": 5457.723515541638,
+   "core_s_optfreq": 249.77492496656376
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 3.0059275144345894
+ },
+ {
+  "id": "P8",
+  "label": "CH3C(O)PH- (acetylphosphide)",
+  "site": "P",
+  "tag": "acyl",
+  "smiles_A": "CC(=O)[PH-]",
+  "smiles_HA": "CC(P)=O",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 8,
+   "nheavy": 4,
+   "nbf": 323,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 2,
+    "H": 4,
+    "O": 1,
+    "P": 1
+   },
+   "core_s_dlpno": 724.944226899752,
+   "core_s_optfreq": 45.795446991052636
+  },
+  "HA": {
+   "natoms": 9,
+   "nheavy": 4,
+   "nbf": 346,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 2,
+    "H": 5,
+    "O": 1,
+    "P": 1
+   },
+   "core_s_dlpno": 890.6890171862267,
+   "core_s_optfreq": 54.44603012071853
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 0.47663186699937493
+ },
+ {
+  "id": "P9",
+  "label": "c-C5H9PH- (cyclopentylphosphide)",
+  "site": "P",
+  "tag": "alkyl ring",
+  "smiles_A": "[PH-]C1CCCC1",
+  "smiles_HA": "PC1CCCC1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 16,
+   "nheavy": 6,
+   "nbf": 565,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 5,
+    "H": 10,
+    "P": 1
+   },
+   "core_s_dlpno": 3865.652621376081,
+   "core_s_optfreq": 186.9288410421491
+  },
+  "HA": {
+   "natoms": 17,
+   "nheavy": 6,
+   "nbf": 588,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 5,
+    "H": 11,
+    "P": 1
+   },
+   "core_s_dlpno": 4356.060394543473,
+   "core_s_optfreq": 206.66423689861844
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 2.393140581627867
+ },
+ {
+  "id": "S1",
+  "label": "C6H5S- (thiophenolate)",
+  "site": "S",
+  "tag": "aromatic",
+  "smiles_A": "[S-]c1ccccc1",
+  "smiles_HA": "Sc1ccccc1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 12,
+   "nheavy": 7,
+   "nbf": 502,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 6,
+    "H": 5,
+    "S": 1
+   },
+   "core_s_dlpno": 2713.507662016142,
+   "core_s_optfreq": 138.84297508007197
+  },
+  "HA": {
+   "natoms": 13,
+   "nheavy": 7,
+   "nbf": 525,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 6,
+    "H": 6,
+    "S": 1
+   },
+   "core_s_dlpno": 3102.902012191259,
+   "core_s_optfreq": 155.40408915455717
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 1.6974046495672306
+ },
+ {
+  "id": "S2",
+  "label": "C6H5CH2S- (benzylthiolate)",
+  "site": "S",
+  "tag": "benzyl",
+  "smiles_A": "[S-]Cc1ccccc1",
+  "smiles_HA": "SCc1ccccc1",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 15,
+   "nheavy": 8,
+   "nbf": 600,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 7,
+    "S": 1
+   },
+   "core_s_dlpno": 4627.614271066603,
+   "core_s_optfreq": 217.43789509004696
+  },
+  "HA": {
+   "natoms": 16,
+   "nheavy": 8,
+   "nbf": 623,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 7,
+    "H": 8,
+    "S": 1
+   },
+   "core_s_dlpno": 5179.151199024547,
+   "core_s_optfreq": 239.01698849738952
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 2.850894542688496
+ },
+ {
+  "id": "S3",
+  "label": "CH2=CHCH2S- (allylthiolate)",
+  "site": "S",
+  "tag": "allyl",
+  "smiles_A": "[S-]CC=C",
+  "smiles_HA": "SCC=C",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 9,
+   "nheavy": 4,
+   "nbf": 346,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 5,
+    "S": 1
+   },
+   "core_s_dlpno": 890.6890171862267,
+   "core_s_optfreq": 54.44603012071853
+  },
+  "HA": {
+   "natoms": 10,
+   "nheavy": 4,
+   "nbf": 369,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 6,
+    "S": 1
+   },
+   "core_s_dlpno": 1079.9172987662057,
+   "core_s_optfreq": 64.01359961048603
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 0.5802960960232325
+ },
+ {
+  "id": "S4",
+  "label": "CH3OCH2CH2S-",
+  "site": "S",
+  "tag": "ether",
+  "smiles_A": "COCC[S-]",
+  "smiles_HA": "COCCS",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 12,
+   "nheavy": 5,
+   "nbf": 444,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 7,
+    "O": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 1878.9897412599025,
+   "core_s_optfreq": 101.95324243092067
+  },
+  "HA": {
+   "natoms": 13,
+   "nheavy": 5,
+   "nbf": 467,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 8,
+    "O": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 2185.6462008721273,
+   "core_s_optfreq": 115.76400509959441
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 1.1895425526840402
+ },
+ {
+  "id": "S5",
+  "label": "CH3SCH2CH2S-",
+  "site": "S",
+  "tag": "thioether",
+  "smiles_A": "CSCC[S-]",
+  "smiles_HA": "CSCCS",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 12,
+   "nheavy": 5,
+   "nbf": 467,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 7,
+    "S": 2
+   },
+   "core_s_dlpno": 2185.6462008721273,
+   "core_s_optfreq": 115.76400509959441
+  },
+  "HA": {
+   "natoms": 13,
+   "nheavy": 5,
+   "nbf": 490,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 8,
+    "S": 2
+   },
+   "core_s_dlpno": 2523.9352935549127,
+   "core_s_optfreq": 130.64507058906074
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 1.3766640472543596
+ },
+ {
+  "id": "S6",
+  "label": "CH3C(O)S- (thioacetate, S side)",
+  "site": "S",
+  "tag": "thiocarboxylate",
+  "smiles_A": "CC(=O)[S-]",
+  "smiles_HA": "CC(S)=O",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 7,
+   "nheavy": 4,
+   "nbf": 300,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 2,
+    "H": 3,
+    "O": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 581.1319376757214,
+   "core_s_optfreq": 38.02989838791623
+  },
+  "HA": {
+   "natoms": 8,
+   "nheavy": 4,
+   "nbf": 323,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 2,
+    "H": 4,
+    "O": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 724.944226899752,
+   "core_s_optfreq": 45.795446991052636
+  },
+  "heavy_graph_equal": true,
+  "acid_dihedral_HXCO": -0.00015347522686070538,
+  "core_h_pred": 0.38608375276512286
+ },
+ {
+  "id": "S7",
+  "label": "CH3SS- (methyldisulfide)",
+  "site": "S",
+  "tag": "hetero S-S",
+  "smiles_A": "CS[S-]",
+  "smiles_HA": "CSS",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 6,
+   "nheavy": 3,
+   "nbf": 271,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 1,
+    "H": 3,
+    "S": 2
+   },
+   "core_s_dlpno": 428.6603392372769,
+   "core_s_optfreq": 29.448652662733686
+  },
+  "HA": {
+   "natoms": 7,
+   "nheavy": 3,
+   "nbf": 294,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 1,
+    "H": 4,
+    "S": 2
+   },
+   "core_s_dlpno": 547.0304285171227,
+   "core_s_optfreq": 36.1455850481624
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 0.289245834851471
+ },
+ {
+  "id": "S8",
+  "label": "n-C3H7S-",
+  "site": "S",
+  "tag": "alkyl",
+  "smiles_A": "CCC[S-]",
+  "smiles_HA": "CCCS",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 11,
+   "nheavy": 4,
+   "nbf": 392,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 7,
+    "S": 1
+   },
+   "core_s_dlpno": 1294.1793734209211,
+   "core_s_optfreq": 74.5290924047911
+  },
+  "HA": {
+   "natoms": 12,
+   "nheavy": 4,
+   "nbf": 415,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 3,
+    "H": 8,
+    "S": 1
+   },
+   "core_s_dlpno": 1535.0248977869358,
+   "core_s_optfreq": 86.0225233437821
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 0.8304877463767861
+ },
+ {
+  "id": "S9",
+  "label": "(CH3)2PCH2CH2S-",
+  "site": "S",
+  "tag": "phosphine",
+  "smiles_A": "CP(C)CC[S-]",
+  "smiles_HA": "CP(C)CCS",
+  "charge_A": -1,
+  "charge_HA": 0,
+  "mult": 1,
+  "A": {
+   "natoms": 16,
+   "nheavy": 6,
+   "nbf": 588,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 4,
+    "H": 10,
+    "P": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 4356.060394543473,
+   "core_s_optfreq": 206.66423689861844
+  },
+  "HA": {
+   "natoms": 17,
+   "nheavy": 6,
+   "nbf": 611,
+   "conn_kept": true,
+   "xtb_converged": true,
+   "elements": {
+    "C": 4,
+    "H": 11,
+    "P": 1,
+    "S": 1
+   },
+   "core_s_dlpno": 4886.235705046541,
+   "core_s_optfreq": 227.60490640977807
+  },
+  "heavy_graph_equal": true,
+  "core_h_pred": 2.687934789694003
+ }
+]

@@ -1,0 +1,4 @@
+Q29 (constants 35) N+P n=19: P(pass C1-C4) 0.970, P(refuted) 0.000, median R1 0.429; null P(pass) 0.036
+Q29 (constants 35) N+P n=38: P(pass C1-C4) 1.000, P(refuted) 0.000, median R1 0.432; null P(pass) 0.035
+leave-set-out      N+P n=19: P(pass C1-C4) 0.126, P(refuted) 0.344, median R1 0.837; null P(pass) 0.049
+leave-set-out      N+P n=38: P(pass C1-C4) 0.119, P(refuted) 0.303, median R1 0.843; null P(pass) 0.032
