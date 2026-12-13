@@ -447,9 +447,9 @@ Stand.
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
-- **`cli_gfnff_21`/`22` und das neue b2** (Q27, 2026-12-13): Test 21 auf das Default-Preset umstellen und Prüfung 3 (|E_A - E_B| > 5) durch
-  Vorzeichenprüfung E_A(neu) > E_A(alt), E_B bitgleich, plus Protokollwert -1,959 kcal/mol ersetzen, oder Pin behalten? Test 22 läuft schon auf
-  neuem b2 mit h-Tabelle des alten (symmetrische Barrieren +8 bis +25 kcal/mol, n = 7). [Q27](docs/REV_GFNFF_Q27_DIABAT_GAP_NEW_B2_2026-12-13.md) Abschnitt 4.
+- **EVB-Stufe 2 und das neue b2** (Q27/Q28, 2026-12-13): Tests 21/22 umgesetzt (21 auf Default-Preset mit Vorzeichenprüfung, 22 auf altes b2
+  festgelegt). EVB-Zahlen gelten nur mit `-gfnff.rev_well_tail_match_skip_h false` (bitgleich reproduziert); Neukalibrierung der Element-h-Tabelle
+  auf neuem b2 ist Überanpassung (LOO 14,44 gegen in-sample 8,27 kcal/mol, n = 14; Marcus 4,3). Offen: EVB-Linie bei altem b2 lassen oder ruhen (F0.1)? [Q28](docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md)
 
 - **Nach B1s (2026-12-01)**: Zuckerregel verletzt (Train-Spearman 0,691 -> 0,686, n = 174) - C14 `coulomb_14_oo_scale 0,9` (UPU23 +0,19)
   oder der regelreine Hebel "keine 1,4-O...O-Repulsion" ([LEVER_SEARCH](docs/REV_GFNFF_LEVER_SEARCH_STATIC_2026-11-28.md) L2) ins Preset?

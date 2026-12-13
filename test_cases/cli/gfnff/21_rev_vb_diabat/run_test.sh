@@ -9,22 +9,25 @@
 #   1. switch absent == rev_vb_diabat '' (bitwise energy and gradient)
 #   2. TS: diabats A and B differ from b2 and agree with each other within 0.5 kcal/mol (mirror images of a D3h TS)
 #   3. complex F- ... CH3Cl (auto: Nu = Cl, X = F), with rev_charge_state_ref: the physical diabat B (C-Cl bonded, charge
-#      on F) equals the b2 energy (one placement, 1e-8 Eh); A (C-F bonded at 2.5 A, Cl- non-bonded at 1.85 A) differs by
-#      more than 5 kcal/mol. Measured Dec 5, 2026: A is 22.5 kcal/mol BELOW B (wrong order, the known stage-1 failure,
-#      docs/REV_GFNFF_Q2B_VB_DIABATS_2026-12-05.md); the test records the value, it does not assert the order
+#      on F) equals the b2 energy (one placement, 1e-8 Eh). Since Q27/Q28 (Dec 13, 2026, operator decision) the former
+#      threshold check |E_A - E_B| > 5 kcal/mol is replaced by (3a) a sign check against one run with the old b2
+#      (-gfnff.rev_well_tail_match_skip_h false): E_A(new) > E_A(old) and E_B(new) == E_B(old) bitwise (the tail match makes
+#      the stretched C-F of diabat A less bound; the sign was pre-registered in test_cases/revgfnff_q27/PREREG.md, P1), and
+#      (3b) E_A - E_B printed as a measured value without a reference claim (recorded: new -1.959, old -22.490 kcal/mol;
+#      negative = unphysical order, the known stage-1 failure, docs/REV_GFNFF_Q2B_VB_DIABATS_2026-12-05.md)
 #   4. explicit rev_vb_atoms equal to the automatic choice gives the same energy (bitwise)
 #   5. topology_mode react is refused (error, no energy)
 #   6. FD gate of the assembled surface, diabat A at the TS: max |g - g_fd| < 1e-5 Eh/A, h = 1e-4 A
 # Stage 1b (Dec 5, 2026; docs/REV_GFNFF_Q2B_VB_DIABATS_2026-12-05.md "Stage 1b"):
 #   7. rev_vb_contact_rep / rev_vb_bond_dissoc without rev_vb_diabat: bitwise the default (energy and gradient)
-#   8. complex with rev_frag_soft_charge false (R0) + R2 + R3: physical diabat B below A by > 20 kcal/mol (measured Dec 5, 2026: +64.9)
+#   8. complex with rev_frag_soft_charge false (R0) + R2 + R3: physical diabat B below A by > 20 kcal/mol (measured Dec 5, 2026 on
+#      the old b2: +64.9; new b2, Q27: +83.1)
 #   9. R2 acts only in the diabat: A at the complex rises by > 5 kcal/mol (measured +47.9; the charged Cl at 1.85 A from C); R3 leaves the
 #      physical diabat B (forced C-Cl bond at its bond length) bitwise unchanged
 #  10. FD gate of the assembled surface with R0 + R2 + R3: diabat A at the TS, diabats A and B at the complex
-# Since RWP-Q Q23 (Dec 12, 2026) preset b2 sets rev_well_tail_match_skip_h true; every run here carries the explicit
-# -gfnff.rev_well_tail_match_skip_h false (= b2 of Dec 6 - Dec 12, 2026), so the recorded values above keep their meaning.
-# With the new b2 check 3 gives E_A - E_B = -1.96 kcal/mol (the tail match on the stretched C-F of diabat A), all other checks pass
-# (docs/REV_GFNFF_Q23_PRESET_SKIP_H_2026-12-12.md).
+# Preset: every run uses the default preset (b2 incl. rev_well_tail_match_skip_h true since Q23, Dec 12, 2026), except the two
+# old-b2 runs of check 3a. Pinned to the old b2 from Dec 12 to Dec 13, 2026; unpinned after Q27
+# (docs/REV_GFNFF_Q27_DIABAT_GAP_NEW_B2_2026-12-13.md section 4, docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md).
 
 set -e
 
@@ -49,7 +52,7 @@ fails = 0
 def sp(xyz, extra, grad=True):
     d = tempfile.mkdtemp()
     shutil.copy(xyz, os.path.join(d, "s.xyz"))
-    cmd = [B, "-sp", "s.xyz", "-method", "revgfnff", "-charge", "-1", "-gfnff.rev_well_tail_match_skip_h", "false",
+    cmd = [B, "-sp", "s.xyz", "-method", "revgfnff", "-charge", "-1",
            "-gfnff.cache_topology", "false", "-threads", "1",
            "-verbosity", "1", "-no_bmt"] + extra + (["-dump_gradient", "g.txt"] if grad else [])
     r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=300)
@@ -72,8 +75,10 @@ def check(name, ok, detail):
 A = ["-gfnff.rev_vb_diabat", "A"]
 Bd = ["-gfnff.rev_vb_diabat", "B"]
 CSR = ["-gfnff.rev_charge_state_ref", "true"]
+OLDB2 = ["-gfnff.rev_well_tail_match_skip_h", "false"]   # b2 of Dec 6 - Dec 12, 2026 (only for check 3a)
 R = {"ts_def": sp(TS, []), "ts_off": sp(TS, ["-gfnff.rev_vb_diabat", ""]), "ts_A": sp(TS, A), "ts_B": sp(TS, Bd),
-     "cp_A": sp(CP, A + CSR), "cp_B": sp(CP, Bd + CSR), "cp_b2": sp(CP, CSR), "ts_Ax": sp(TS, A + ["-gfnff.rev_vb_atoms", "1,0,5"])}
+     "cp_A": sp(CP, A + CSR), "cp_B": sp(CP, Bd + CSR), "cp_b2": sp(CP, CSR), "ts_Ax": sp(TS, A + ["-gfnff.rev_vb_atoms", "1,0,5"]),
+     "cp_A_old": sp(CP, A + CSR + OLDB2), "cp_B_old": sp(CP, Bd + CSR + OLDB2)}
 if any(v[0] is None for v in R.values()):
     check("all single points ran", False, str({k: v[0] for k, v in R.items()}))
     sys.exit(1)
@@ -85,9 +90,13 @@ print(f"INFO TS: b2 {E['ts_def']:.8f}, A {E['ts_A']:.8f}, B {E['ts_B']:.8f} Eh; 
 check("TS: A and B mirror images (|E_A - E_B| < 0.5 kcal/mol)", abs(dAB) < 0.5, f"{dAB:+.4f} kcal/mol")
 check("TS: diabat differs from b2 (> 0.1 kcal/mol)", abs(E["ts_A"] - E["ts_def"]) * K > 0.1, f"{(E['ts_A'] - E['ts_def']) * K:+.2f} kcal/mol")
 dcp = (E["cp_A"] - E["cp_B"]) * K
-print(f"INFO complex F-...CH3Cl with CSR: E_A - E_B = {dcp:+.2f} kcal/mol (Dec 5, 2026: -22.5, unphysical order)")
+dcp_old = (E["cp_A_old"] - E["cp_B_old"]) * K
 check("complex: physical diabat B == b2 (1e-8 Eh)", abs(E["cp_B"] - E["cp_b2"]) < 1e-8, f"{E['cp_B']!r} vs {E['cp_b2']!r}")
-check("complex: diabats A and B differ by > 5 kcal/mol", abs(dcp) > 5.0, f"{dcp:+.2f} kcal/mol")
+check("complex: E_A(new b2) > E_A(old b2) and E_B(new) == E_B(old) bitwise (tail match on the forced C-F)",
+      E["cp_A"] > E["cp_A_old"] and E["cp_B"] == E["cp_B_old"],
+      f"E_A new - old {(E['cp_A'] - E['cp_A_old']) * K:+.3f} kcal/mol, E_B new - old {(E['cp_B'] - E['cp_B_old']) * K:+.3e} kcal/mol")
+print(f"INFO complex F-...CH3Cl with CSR: E_A - E_B = {dcp:+.3f} kcal/mol (new b2), {dcp_old:+.3f} (old b2); "
+      f"measured value, no reference (recorded Dec 13, 2026: -1.959 / -22.490; negative = unphysical order)")
 check("explicit rev_vb_atoms 1,0,5 == automatic (bitwise)", E["ts_Ax"] == E["ts_A"], f"{E['ts_Ax']!r} vs {E['ts_A']!r}")
 er = sp(TS, A + ["-gfnff.topology_mode", "react"])
 check("topology_mode react refused", er[0] is None and "rev_vb_diabat needs a fixed topology" in er[2], "")

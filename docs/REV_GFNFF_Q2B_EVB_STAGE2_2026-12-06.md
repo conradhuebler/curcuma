@@ -5,6 +5,13 @@ unchanged). Builds on [REV_GFNFF_Q2B_VB_DIABATS_2026-12-05.md](REV_GFNFF_Q2B_VB_
 and the offline test of [REV_GFNFF_Q2B_EVB_DESIGN_2026-12-05.md](REV_GFNFF_Q2B_EVB_DESIGN_2026-12-05.md) ("second run").
 Energies kcal/mol; I = intrinsic error (err_fwd + err_rev)/2 vs DLPNO-CCSD(T); MAD (n).
 
+**Preset note (Dec 13, 2026, Q27/Q28).** The built-in h table belongs to the b2 of Dec 6 - Dec 12, 2026 (= today's
+`-method revgfnff -gfnff.rev_well_tail_match_skip_h false`); every number in this document holds only with that flag. Under the
+new b2 (skip_h from the preset, Q23) the table no longer reproduces the symmetric barriers (+8.3 to +24.5, n = 7) and the I MAD
+of the 14 asymmetric TS rises 9.53 -> 14.43 (n = 14; [Q27](REV_GFNFF_Q27_DIABAT_GAP_NEW_B2_2026-12-13.md)). With the flag the
+numbers reproduce bitwise (690 single points, Q28 2a). A refit of the element table on the new-b2 diabats overfits (LOO 14.44
+vs in-sample 8.27, n = 14; [Q28](REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md)); the table stays as is. `cli_gfnff_22` carries the flag.
+
 ## Mechanism
 
 - `-gfnff.rev_vb_evb true`: E = m - sqrt(d^2 + H12^2), m = (E_A + E_B)/2, d = (E_A - E_B)/2 (lower eigenvalue of the

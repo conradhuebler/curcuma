@@ -1,0 +1,108 @@
+Test project /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m
+      Start 489: cli_gfnff_33_react_frag_variant_jump_current
+      Start 499: cli_gfnff_07_eeq_localinv
+      Start 490: cli_gfnff_34_react_frag_heavy_split_blend
+      Start 496: cli_gfnff_08_frag_charge_many_fragments
+ 1/44 Test #496: cli_gfnff_08_frag_charge_many_fragments ..............   Passed    3.04 sec
+      Start 482: cli_gfnff_26_param_override_eeq_energy
+ 2/44 Test #490: cli_gfnff_34_react_frag_heavy_split_blend ............   Passed    5.30 sec
+      Start 486: cli_gfnff_30_react_corner_consistent
+ 3/44 Test #482: cli_gfnff_26_param_override_eeq_energy ...............   Passed    4.10 sec
+      Start 478: cli_gfnff_22_rev_vb_evb
+ 4/44 Test #499: cli_gfnff_07_eeq_localinv ............................   Passed    7.71 sec
+      Start 498: cli_gfnff_06_eeq_solver_control
+ 5/44 Test #486: cli_gfnff_30_react_corner_consistent .................   Passed    3.81 sec
+      Start 481: cli_gfnff_25_react_undo_energy_consistent
+ 6/44 Test #498: cli_gfnff_06_eeq_solver_control ......................   Passed    2.86 sec
+      Start 485: cli_gfnff_29_rev_anion_hyb_v1
+ 7/44 Test #478: cli_gfnff_22_rev_vb_evb ..............................   Passed    4.28 sec
+      Start 461: cli_gfnff_05_frag_charge_ensemble
+ 8/44 Test #461: cli_gfnff_05_frag_charge_ensemble ....................   Passed    0.78 sec
+      Start 466: cli_gfnff_14_rev_proton_transfer
+ 9/44 Test #485: cli_gfnff_29_rev_anion_hyb_v1 ........................   Passed    1.88 sec
+      Start 501: cli_gfnff_09_farfield_shortcut
+10/44 Test #481: cli_gfnff_25_react_undo_energy_consistent ............   Passed    3.74 sec
+      Start 472: cli_gfnff_16_rev_hbq_bounds
+11/44 Test #466: cli_gfnff_14_rev_proton_transfer .....................   Passed    0.65 sec
+      Start 459: cli_gfnff_03_rev_adduct_falsifier
+12/44 Test #501: cli_gfnff_09_farfield_shortcut .......................   Passed    0.58 sec
+      Start 483: cli_gfnff_27_rev_anion_hyb_protonated
+13/44 Test #459: cli_gfnff_03_rev_adduct_falsifier ....................   Passed    0.44 sec
+      Start 480: cli_gfnff_24_rev_well_ionic_xh
+14/44 Test #472: cli_gfnff_16_rev_hbq_bounds ..........................   Passed    0.56 sec
+      Start 464: cli_gfnff_08_h_scope
+15/44 Test #464: cli_gfnff_08_h_scope .................................   Passed    0.47 sec
+      Start 470: cli_gfnff_14_rev_well_ionic_ring
+16/44 Test #483: cli_gfnff_27_rev_anion_hyb_protonated ................   Passed    1.16 sec
+      Start 488: cli_gfnff_32_react_contact_window_pair_skip
+17/44 Test #470: cli_gfnff_14_rev_well_ionic_ring .....................   Passed    0.47 sec
+      Start 479: cli_gfnff_23_react_proton_window_cross
+18/44 Test #480: cli_gfnff_24_rev_well_ionic_xh .......................   Passed    1.33 sec
+      Start 484: cli_gfnff_28_rev_anion_hyb_fragment_charge
+19/44 Test #488: cli_gfnff_32_react_contact_window_pair_skip ..........   Passed    0.62 sec
+      Start 491: cli_gfnff_35_rev_anion_hyb_bond_keep
+20/44 Test #491: cli_gfnff_35_rev_anion_hyb_bond_keep .................   Passed    0.29 sec
+      Start 473: cli_gfnff_17_rev_charge_state_ref
+21/44 Test #484: cli_gfnff_28_rev_anion_hyb_fragment_charge ...........   Passed    0.80 sec
+      Start 468: cli_gfnff_12_external_charges
+22/44 Test #479: cli_gfnff_23_react_proton_window_cross ...............   Passed    1.09 sec
+      Start 463: cli_gfnff_07_pair_validity_gate
+23/44 Test #463: cli_gfnff_07_pair_validity_gate ......................   Passed    0.21 sec
+      Start 487: cli_gfnff_31_react_contact_window_pair
+24/44 Test #473: cli_gfnff_17_rev_charge_state_ref ....................   Passed    0.58 sec
+      Start 460: cli_gfnff_04_rev_well_form
+25/44 Test #468: cli_gfnff_12_external_charges ........................   Passed    0.26 sec
+      Start 469: cli_gfnff_13_rev_well_strength
+26/44 Test #460: cli_gfnff_04_rev_well_form ...........................   Passed    0.20 sec
+      Start 494: cli_gfnff_13_external_charges_projection
+27/44 Test #469: cli_gfnff_13_rev_well_strength .......................   Passed    0.19 sec
+      Start 476: cli_gfnff_20_eeq_phase2_reg
+28/44 Test #487: cli_gfnff_31_react_contact_window_pair ...............   Passed    0.36 sec
+      Start 477: cli_gfnff_21_rev_vb_diabat
+29/44 Test #494: cli_gfnff_13_external_charges_projection .............   Passed    0.19 sec
+      Start 474: cli_gfnff_18_react_frag_variant_cap
+30/44 Test #474: cli_gfnff_18_react_frag_variant_cap ..................   Passed    0.20 sec
+      Start 471: cli_gfnff_15_rev_tm_ligand_depth
+31/44 Test #471: cli_gfnff_15_rev_tm_ligand_depth .....................   Passed    0.19 sec
+      Start 462: cli_gfnff_06_stale_cn_energy_only
+32/44 Test #476: cli_gfnff_20_eeq_phase2_reg ..........................   Passed    0.71 sec
+      Start 497: cli_gfnff_11_metal_type
+33/44 Test #462: cli_gfnff_06_stale_cn_energy_only ....................   Passed    0.14 sec
+      Start 493: cli_gfnff_37_rev_well_tail_match_skip_h
+34/44 Test #497: cli_gfnff_11_metal_type ..............................   Passed    0.14 sec
+      Start 467: cli_gfnff_12_rev_well_sigmapi
+35/44 Test #467: cli_gfnff_12_rev_well_sigmapi ........................   Passed    0.13 sec
+      Start 465: cli_gfnff_11_rev_halogen_donor
+36/44 Test #465: cli_gfnff_11_rev_halogen_donor .......................   Passed    0.11 sec
+      Start 492: cli_gfnff_36_rev_well_tail_match_anion_bond_factor
+37/44 Test #493: cli_gfnff_37_rev_well_tail_match_skip_h ..............   Passed    0.46 sec
+      Start 457: cli_gfnff_01_complex_gfnff_singlepoint
+38/44 Test #457: cli_gfnff_01_complex_gfnff_singlepoint ...............   Passed    0.06 sec
+      Start 458: cli_gfnff_02_caffeine_gfnff_energy_components
+39/44 Test #458: cli_gfnff_02_caffeine_gfnff_energy_components ........   Passed    0.04 sec
+      Start 475: cli_gfnff_19_rev_preset_b1s
+40/44 Test #492: cli_gfnff_36_rev_well_tail_match_anion_bond_factor ...   Passed    0.49 sec
+      Start 500: cli_gfnff_10_gpu_eeq_scope_flags
+41/44 Test #500: cli_gfnff_10_gpu_eeq_scope_flags .....................***Skipped   0.02 sec
+42/44 Test #475: cli_gfnff_19_rev_preset_b1s ..........................   Passed    0.55 sec
+43/44 Test #477: cli_gfnff_21_rev_vb_diabat ...........................   Passed    2.20 sec
+44/44 Test #489: cli_gfnff_33_react_frag_variant_jump_current .........   Passed   78.99 sec
+
+100% tests passed out of 44
+
+Label Time Summary:
+charges          =   0.45 sec*proc (2 tests)
+eeq              =  11.16 sec*proc (4 tests)
+frag_charge      =   3.82 sec*proc (2 tests)
+gfnff            = 132.27 sec*proc (42 tests)
+gpu              =   0.02 sec*proc (1 test)
+h_scope          =   0.47 sec*proc (1 test)
+pair_validity    =   0.21 sec*proc (1 test)
+react            =   1.33 sec*proc (4 tests)
+rev              = 116.56 sec*proc (32 tests)
+stale_cn         =   0.14 sec*proc (1 test)
+
+Total Test time (real) =  79.00 sec
+
+The following tests did not run:
+	500 - cli_gfnff_10_gpu_eeq_scope_flags (Skipped)

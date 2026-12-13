@@ -19,6 +19,11 @@
 #  10. FD gates: R6 + onesided EVB at TS and complex, R5 diabat A (fade centre 1.4, width -10, active at the TS)
 # Stage 2c (Claude Generated, Dec 6, 2026, section Stage 2c): selected candidate C3 (R2 rho 0.30, existing PARAM, no new code):
 #  11. rev_vb_contact_rep_rho is passed from the EVB master to its diabats; FD gate of R6 + onesided + rho 0.3 at the complex
+# Preset pin (Dec 13, 2026, operator decision after Q27): every run carries -gfnff.rev_well_tail_match_skip_h false (= b2 of
+# Dec 6 - Dec 12, 2026), because the built-in h table of rev_vb_evb was calibrated on the diabats of that preset. Under the
+# new b2 the table no longer reproduces the symmetric barriers (+8.3 to +24.5 kcal/mol, n = 7) and the I MAD of the 14
+# asymmetric TS rises from 9.53 to 14.43 kcal/mol (docs/REV_GFNFF_Q27_DIABAT_GAP_NEW_B2_2026-12-13.md,
+# docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md); no check here tests the calibration itself.
 
 set -e
 
@@ -44,7 +49,8 @@ fails = 0
 def sp(xyz, extra, grad=True, verb="1"):
     d = tempfile.mkdtemp()
     shutil.copy(xyz, os.path.join(d, "s.xyz"))
-    cmd = [B, "-sp", "s.xyz", "-method", "revgfnff", "-charge", "-1", "-gfnff.cache_topology", "false", "-threads", "1",
+    cmd = [B, "-sp", "s.xyz", "-method", "revgfnff", "-charge", "-1", "-gfnff.rev_well_tail_match_skip_h", "false",
+           "-gfnff.cache_topology", "false", "-threads", "1",
            "-verbosity", verb, "-no_bmt", "-gfnff.rev_charge_state_ref", "true"] + extra + ["-dump_gradient", "g.txt"]
     r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=300)
     out = ANSI.sub("", r.stdout + r.stderr)

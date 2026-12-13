@@ -1,0 +1,107 @@
+UpdateCTestConfiguration  from :/home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m/DartConfiguration.tcl
+Parse Config file:/home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m/DartConfiguration.tcl
+Test project /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 478
+    Start 478: cli_gfnff_22_rev_vb_evb
+
+478: Test command: /usr/bin/bash "run_test.sh"
+478: Working Directory: /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m/test_cases/cli/gfnff/22_rev_vb_evb
+478: Test timeout computed to be: 300
+test 477
+    Start 477: cli_gfnff_21_rev_vb_diabat
+
+477: Test command: /usr/bin/bash "run_test.sh"
+477: Working Directory: /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m/test_cases/cli/gfnff/21_rev_vb_diabat
+477: Test timeout computed to be: 300
+478: 
+478: [0;34m========================================[0m
+478: [0;34mTest: gfnff - 22: revgfnff rev_vb_evb (EVB mixing of the SN2 diabats)[0m
+478: [0;34m========================================[0m
+477: 
+477: [0;34m========================================[0m
+477: [0;34mTest: gfnff - 21: revgfnff rev_vb_diabat (valence-bond diabats of SN2)[0m
+477: [0;34m========================================[0m
+477: PASS switch absent == '' (energy, bitwise): -1.512790772652503 vs -1.512790772652503
+477: PASS switch absent == '' (gradient, bitwise): 
+477: INFO TS: b2 -1.51279077, A -1.51988902, B -1.51987583 Eh; A - b2 -4.45 kcal/mol
+477: PASS TS: A and B mirror images (|E_A - E_B| < 0.5 kcal/mol): -0.0083 kcal/mol
+477: PASS TS: diabat differs from b2 (> 0.1 kcal/mol): -4.45 kcal/mol
+477: PASS complex: physical diabat B == b2 (1e-8 Eh): -1.865554665545205 vs -1.865554665545205
+477: PASS complex: E_A(new b2) > E_A(old b2) and E_B(new) == E_B(old) bitwise (tail match on the forced C-F): E_A new - old +20.531 kcal/mol, E_B new - old +0.000e+00 kcal/mol
+477: INFO complex F-...CH3Cl with CSR: E_A - E_B = -1.959 kcal/mol (new b2), -22.490 (old b2); measured value, no reference (recorded Dec 13, 2026: -1.959 / -22.490; negative = unphysical order)
+477: PASS explicit rev_vb_atoms 1,0,5 == automatic (bitwise): -1.519889018183969 vs -1.519889018183969
+477: PASS topology_mode react refused: 
+477: PASS FD gate TS, diabat A (max |g - g_fd| < 1e-5 Eh/A, h = 1e-4 A): 8.95e-09 Eh/A
+477: PASS R2/R3 switches without a diabat == default (energy, bitwise): -1.512790772652503 vs -1.512790772652503
+477: PASS R2/R3 switches without a diabat == default (gradient, bitwise): 
+477: PASS complex, R0+R2+R3: physical B below A by > 20 kcal/mol: E_A - E_B = +83.12 kcal/mol
+477: PASS R2 raises diabat A at the complex by > 5 kcal/mol: +47.86 kcal/mol
+477: PASS R3 leaves the physical diabat B bitwise unchanged: -1.865554665545205 vs -1.865554665545205
+477: PASS FD gate TS, diabat A, R0+R2+R3 (max |g - g_fd| < 1e-5 Eh/A): 8.91e-09 Eh/A
+477: PASS FD gate complex, diabat A, R0+R2+R3 (max |g - g_fd| < 1e-5 Eh/A): 8.01e-09 Eh/A
+477: PASS FD gate complex, diabat B, R0+R2+R3 (max |g - g_fd| < 1e-5 Eh/A): 9.37e-09 Eh/A
+477: 
+477: [0;34m========================================[0m
+477: [0;34mTest Summary[0m
+477: [0;34m========================================[0m
+477: Tests run:    1
+477: Tests passed: [0;32m1[0m
+477: Tests failed: [0;31m0[0m
+477: 
+477: [0;32m✓ All tests passed![0m
+1/2 Test #477: cli_gfnff_21_rev_vb_diabat .......   Passed    2.17 sec
+478: PASS rev_vb_evb false == absent (energy, bitwise): -1.848740810374509 vs -1.848740810374509
+478: PASS rev_vb_evb false == absent (gradient, bitwise): 
+478: PASS ts: diabats inside the EVB == standalone rev_vb_diabat A/B + R0R2R3 (1e-9 Eh): dA +2.4e-11 dB +3.2e-11
+478: PASS ts: E_EVB <= min(E_A, E_B): E - min = -46.488 kcal/mol, H12 46.49
+478: PASS ts: E == m - sqrt(d^2 + H12^2) (1e-9 Eh): 
+478: INFO ts: E_A - E_B -0.008 kcal/mol, H12 46.492 kcal/mol, g 1.0263, c_A^2 0.5000, s_Nu + s_X 2.6696
+478: PASS TS symmetry: |E_A - E_B| < 0.5 kcal/mol and c_A^2 = 0.5 +- 0.02: -0.0085 kcal/mol, c_A^2 0.5000
+478: PASS cp: diabats inside the EVB == standalone rev_vb_diabat A/B + R0R2R3 (1e-9 Eh): dA -4.7e-11 dB -2.4e-11
+478: PASS cp: E_EVB <= min(E_A, E_B): E - min = -35.521 kcal/mol, H12 59.72
+478: PASS cp: E == m - sqrt(d^2 + H12^2) (1e-9 Eh): 
+478: INFO cp: E_A - E_B +64.884 kcal/mol, H12 59.720 kcal/mol, g 0.9125, c_A^2 0.2613, s_Nu + s_X 2.8635
+478: PASS refused together with rev_vb_diabat: 
+478: PASS attaching element without entry is an error: 
+478: PASS FD gate TS, EVB (max |g - g_fd| < 1e-5 Eh/A, h = 1e-4 A): 8.99e-09 Eh/A
+478: PASS FD gate complex, EVB (max |g - g_fd| < 1e-5 Eh/A, h = 1e-4 A): 9.01e-09 Eh/A
+478: PASS R5/R6 false == absent (diabat A, energy bitwise): -1.773885934923948 vs -1.773885934923948
+478: PASS rev_vb_evb_coupling exp == absent (energy bitwise): -1.847969065788012 vs -1.847969065788012
+478: PASS ts: onesided g == exp(-b max(0, x)^2) (b 1.76, 1e-5): g 1.000000 expected 1.000000, x -0.0482
+478: PASS ts: onesided g == 1 inside the crossing distance: g 1.0, x -0.0482
+478: PASS cp: onesided g == exp(-b max(0, x)^2) (b 1.76, 1e-5): g 0.950476 expected 0.950476, x +0.1699
+478: PASS R6 lowers both TS diabats: dE_A -4.08 kcal/mol
+478: PASS R6 selects the stage-2b h table (Cl 41.83 kcal/mol): 41.8301
+478: PASS FD gate TS, R6 + onesided EVB (max |g - g_fd| < 1e-5 Eh/A): 9.02e-09 Eh/A
+478: PASS FD gate complex, R6 + onesided EVB (max |g - g_fd| < 1e-5 Eh/A): 9.03e-09 Eh/A
+478: PASS FD gate TS, R5 diabat A (fade 1.4 / -10) (max |g - g_fd| < 1e-5 Eh/A): 9.03e-09 Eh/A
+478: PASS rev_vb_contact_rep_rho reaches the EVB diabats (E_A == standalone diabat A with rho 0.3, 1e-9 Eh): -1.5e-11 Eh; E_A(rho 0.3) - E_A(0.345) -2.437 kcal/mol
+478: PASS FD gate complex, R6 + onesided EVB + rho 0.3 (max |g - g_fd| < 1e-5 Eh/A): 9.03e-09 Eh/A
+478: 
+478: [0;34m========================================[0m
+478: [0;34mTest Summary[0m
+478: [0;34m========================================[0m
+478: Tests run:    1
+478: Tests passed: [0;32m1[0m
+478: Tests failed: [0;31m0[0m
+478: 
+478: [0;32m✓ All tests passed![0m
+2/2 Test #478: cli_gfnff_22_rev_vb_evb ..........   Passed    3.84 sec
+
+The following tests passed:
+	cli_gfnff_21_rev_vb_diabat
+	cli_gfnff_22_rev_vb_evb
+
+100% tests passed out of 2
+
+Label Time Summary:
+gfnff    =   6.02 sec*proc (2 tests)
+rev      =   6.02 sec*proc (2 tests)
+
+Total Test time (real) =   3.85 sec

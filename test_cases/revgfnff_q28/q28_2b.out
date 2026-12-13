@@ -1,0 +1,37 @@
+14 asymmetric TS, element pairs: Br-C, C-Cl, Cl-Br, F-Br, F-C, F-Cl, F-S, O-Br, O-C, O-Cl, O-F, O-S, S-C, S-Cl
+  occurrences per element: F 5, Cl 5, Br 4, C 5, O 5, S 4; distinct pairs 14
+    LOO Br_CN   : I in-sample   +4.31, left out  +10.05; h F 99.7 Cl 36.9 Br 46.3 C 87.1 O 68.4 S 56.0
+    LOO CN_Cl   : I in-sample   -0.32, left out   -0.56; h F 96.4 Cl 36.6 Br 52.4 C 92.4 O 68.7 S 55.3
+    LOO Cl_Br   : I in-sample  +17.58, left out  +24.72; h F 97.0 Cl 29.6 Br 42.5 C 98.0 O 72.6 S 54.4
+    LOO F_Br    : I in-sample  -15.62, left out  -27.67; h F 112.1 Cl 35.5 Br 70.5 C 80.4 O 60.3 S 57.2
+    LOO F_CN    : I in-sample   -1.22, left out   -4.26; h F 99.1 Cl 35.9 Br 51.3 C 95.6 O 68.5 S 54.3
+    LOO F_Cl    : I in-sample  -12.04, left out  -17.92; h F 105.4 Cl 43.0 Br 51.9 C 87.0 O 64.5 S 54.6
+    LOO F_SH    : I in-sample  +13.15, left out  +30.48; h F 77.0 Cl 36.4 Br 49.0 C 110.5 O 82.4 S 39.0
+    LOO OH_Br   : I in-sample   -5.99, left out   -8.78; h F 94.5 Cl 36.0 Br 56.3 C 91.9 O 72.7 S 55.0
+    LOO OH_CN   : I in-sample  +16.49, left out  +18.99; h F 100.5 Cl 37.1 Br 54.5 C 84.8 O 61.5 S 57.7
+    LOO OH_Cl   : I in-sample   -6.16, left out   -8.87; h F 94.6 Cl 39.0 Br 51.6 C 92.8 O 72.9 S 54.2
+    LOO OH_F    : I in-sample   +5.22, left out  +14.58; h F 89.9 Cl 37.6 Br 55.3 C 91.9 O 57.6 S 58.4
+    LOO OH_SH   : I in-sample   -6.95, left out  -12.35; h F 93.2 Cl 35.4 Br 52.0 C 91.8 O 75.9 S 60.2
+    LOO SH_CN   : I in-sample   -8.81, left out  -19.86; h F 90.2 Cl 34.5 Br 50.7 C 104.8 O 68.1 S 65.1
+    LOO SH_Cl   : I in-sample   +1.98, left out   +3.03; h F 96.6 Cl 35.4 Br 52.2 C 93.0 O 69.3 S 54.3
+
+full-fit h (kcal/mol): F 96.52 [LOO 77.0-112.1], Cl 36.38 [LOO 29.6-43.0], Br 52.43 [LOO 42.5-70.5], C 92.12 [LOO 80.4-110.5], O 68.63 [LOO 57.6-82.4], S 55.37 [LOO 39.0-65.1]; objective 1394.085
+built-in h:            F 94.55, Cl 45.30, Br 64.09, C 49.15, O 56.10, S 38.54
+NEW sym-rule h (Q27):  F 118.07, Cl 57.87, Br 76.92, C 73.68, O 73.91, S 53.78
+
+NEW b2 diabats:
+  OLD b2, built-in table (Q27 / 2a)            I MAD   9.53 mean  -4.12 | fwd  27.63 | rev  17.93 (n = 14) | binding  11.86 (n = 33) | 7 par from 7 sym TS
+  built-in table                               I MAD  14.43 mean  +7.42 | fwd  30.15 | rev  15.52 (n = 14) | binding  10.80 (n = 33) | 7 par from 7 sym TS (old diabats)
+  sym-rule recalibration (Q27)                 I MAD  11.38 mean  -7.77 | fwd  29.05 | rev  21.03 (n = 14) | binding  19.75 (n = 33) | 7 par from 7 sym TS, 0 asym points
+  C2 element fit, in-sample                    I MAD   8.27 mean  +0.12 | fwd  24.28 | rev  20.24 (n = 14) | binding  14.83 (n = 33) | 6 par from 14 asym TS
+  C2 element fit, leave-one-out                I MAD  14.44 mean  +0.11 (n = 14)
+  Marcus linear (reference numbers only)       I MAD   4.3 (n = 14), 0 par
+
+LOO / in-sample = 1.74; overfitting rule (LOO > 1.5 x in-sample or LOO >= 14.43): MET -> overfitting
+degeneracy rule (h -> 0 / > 1000 or LOO spread > 100 %): not met (max relative LOO spread 0.53)
+benefit rule (no overfitting and LOO < 11.38 - 0.5): not met; vs OLD 9.53: +4.91; vs Marcus 4.3: +10.14
+symmetric TS barrier - reference (C2 table, out of sample): Br_Br +24.48, CN_CN -18.44, Cl_Cl +21.49, F_F +21.55, I_I +8.25, OH_OH +5.28, SH_SH -1.59
+symmetric TS barrier - reference (built-in table, NEW):    Br_Br +12.82, CN_CN +24.54, Cl_Cl +12.57, F_F +23.51, I_I +8.25, OH_OH +17.82, SH_SH +15.25
+
+code check (69 structures, table "9:0.1538076894,1.334660;17:0.0579717140,1.358930;35:0.0835563086,1.325309;6:0.1468085630,1.399373;8:0.1093721913,1.426807;16:0.0882382776,1.384218"): failed 0, max |E_code - E_offline| 7.23e-08 Eh (A1_ts_F_F); criterion <= 1e-6 Eh: met
+  code I MAD with the C2 table 8.2742 (n = 14), offline 8.2742
