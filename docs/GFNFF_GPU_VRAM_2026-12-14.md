@@ -103,16 +103,37 @@ layout (CUDA virtual memory) frees nothing: the unused part of column j is 8 j b
 LU and sytrf paths factorise the full matrix. Gain if the bit identity is given up: 4 N^2 bytes (2457 MiB at 25380
 atoms) plus the cuBLAS stack (1.7 GB) with an own kernel; would need a tolerance gate decided by the operator.
 
-## Memory estimate
+## Memory estimate (GA4, recalibrated Dec 15, 2026)
 
-`GPUUtils::estimateGFNFFGPUMemory` (CUDA) models the balance above: D4 pairs per atom 7000 N / (N + 16400) (fit to
-PEO bulk at 2820-25380 atoms), 64 B/pair + 33 B/pair rebuild transient, 8 N^2, the cuBLAS stack (14624 B x SMs x
-threads per SM above 1 GiB), 14 kB/atom, 200 MiB. `checkGPUMemoryAvailable` refuses when the steady part exceeds the
-free memory and warns when the rebuild peak exceeds `threshold` (0.8) of it. Model vs measured: 12690 atoms 5767 vs
-5838 MiB, 25380 atoms 13848 vs 14090 MiB (both lack `d_A_blocks`); peo_water_12k 5671 vs 6032 MiB with
-the N x nfrag buffers, 5505 MiB without them (nvidia-smi peak 6066 minus 561). Limits on this card from the model (PEO-like density, 15350 MiB free): 27.3k atoms for a run
-without a D4 rebuild, 23.3k atoms for MD. 50760 atoms: 37.8 GB steady, refused ("missing 22.8 GB"); before, the
-estimate formed N*N in int and refused by overflow.
+`GPUUtils::estimateGFNFFGPUMemory` (CUDA) models the balance after GA1/GA2: D4 pairs per atom 7000 N / (N + 16400)
+(fit to the PEO bulk inputs at 2820-25380 atoms, exact there; the new inputs at 19740-38070 atoms have 19-25 % fewer
+pairs, 3212-3963 per atom, so the D4 term is 92-270 MiB high there), 8 B/pair (compact list), no
+rebuild transient, 8 N^2, the cuBLAS stack (14624 B x SMs x threads per SM above 1 GiB), 14 kB/atom, 200 MiB.
+`checkGPUMemoryAvailable` refuses when the estimate exceeds the free memory and warns above `threshold` (0.8) of it.
+Model vs measured ("this method", VRAM report, n = 1, PEO bulk, 250-step MD each with 2-3 D4 builds):
+
+| atoms | 12690 | 19740 | 25380 | 28200 | 31020 | 35250 | 38070 | 39480 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| model (MiB) | 3697 | 5818 | 8084 | 9404 | 10849 | 13246 | 14998 | 15921 |
+| measured (MiB) | 3762 | 5828 | 8312 | 9452 | 10914 | 13262 | 15038 | refused |
+| nvidia-smi peak, 20 ms sampling (MiB) | 4324 | 6390 | 8876 | 10014 | 11476 | 13824 | 15600 | - |
+| MD step median (ms) | 52.9 | 117.4 | 220.2 | 256.0 | 310.0 | 390.9 | 455.3 | - |
+
+The model lacks `d_A_blocks` (sum N_f^2, 5.6 % of d_A for PEO chains): 2-3 % low at 12-25k; at 19-38k the high D4
+term compensates it (agreement within 0.6 %, by cancellation). Limit of the RTX
+5080 (16303 MiB, 561 MiB context): 38070 atoms run MD (peak 15600 MiB); 39480 atoms are refused (estimate 15921 MiB
+> 15350 MiB free; with the context 16.5 GB, more than the card). Before GA1/GA2: 25380 atoms stopped at the first D4
+rebuild, 27.3k atoms was the modelled limit without a rebuild. Intermediate inputs: `build_systems.py` copy with 14,
+20, 22, 25, 27, 28 chains, written to `/m2scratch/.../gpu_work/systems/` (not in the repository).
+
+## Fix: dc6dcn skip check wrote past its buffer above 8192 atoms (Dec 15, 2026)
+
+`k_check_dc6dcn_skip` writes one per-block maximum per 256-atom block into `d_dc6dcn_block_max`, which had 32 slots
+since May 2026: above 8192 atoms it wrote past the allocation. At 28200 atoms this ended in
+`cudaErrorInvalidAddressSpace` in the first step (compute-sanitizer: invalid global write in k_check_dc6dcn_skip);
+at 12690/25380 atoms the writes landed in unused memory (energy and gradient md5 equal before/after the fix). The
+buffer now grows to the grid size. The skip flag it feeds is not read (`shouldSkipDc6dcn` has no caller); its final
+reduction reads only the first blockDim slots (> 65536 atoms), left as is.
 
 Not modelled or not tested: dilute systems (fewer D4 pairs, estimate high), periodic cells (Ewald tables), the
 multi-GPU split, Cholesky/LU/sytrf paths, other GPUs (RTX 5090, H200), ROCm (own estimate unchanged).

@@ -45,7 +45,7 @@ bool getGPUMemoryInfo(size_t& free, size_t& total);
  * @param natoms Number of atoms
  * @return Estimated memory in bytes
  *
- * CUDA (Dec 2026): calibrated peak model (D4 pair list, its rebuild transient, dense EEQ matrix, cuBLAS symv stack,
+ * CUDA (Dec 2026): calibrated peak model (compact D4 pair list since GA2, dense EEQ matrix, cuBLAS symv stack,
  * per-atom lists), see gfnffMemoryModel() in cuda/gpu_utils.cpp. The ROCm implementation (rocm/gfnff_rocm.hip) keeps
  * the former estimate (N * N doubles + per-atom buffers + 20 %).
  */

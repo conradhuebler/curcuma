@@ -43,31 +43,33 @@ namespace {
 
 /**
  * @brief Device memory model of the single-GPU GFN-FF path (CUDA), split into the part that stays allocated and the
- * transient of a D4 pair-list rebuild. Claude Generated (Dec 2026).
+ * transient of a D4 pair-list rebuild. Claude Generated (Dec 2026), recalibrated after GA1/GA2 (Dec 15, 2026).
  *
  * Calibrated with the VRAM report (CURCUMA_GFNFF_VRAM=1) on one RTX 5080, PEO bulk without a cell, default
- * settings (ppcg + localinv, device D4 build), n = 1 per size:
- *   N = 12690: D4 list 38.75 M pairs (2365 MiB), d_A 1229 MiB, d_A_blocks 137 MiB, cuBLAS symv stack 1738 MiB,
- *              used after set-up 5838 MiB above the context; D4 sort temporaries 739 MiB + thrust scratch 457 MiB.
- *   N = 25380: D4 list 107.9 M pairs (6587 MiB), d_A 4914 MiB, d_A_blocks 273 MiB, cuBLAS symv stack 1754 MiB,
- *              used 14090 MiB above the context (nvidia-smi peak 14650 MiB incl. other processes); the D4 rebuild
- *              during MD (step 97 at 300 K) needs 2058 + ~1272 MiB more and fails with out of memory.
+ * settings (ppcg + localinv, device D4 build, compact D4 list), n = 1 per size (docs/GFNFF_GPU_VRAM_2026-12-14.md):
+ *   N = 12690: D4 list 38.75 M pairs (296 MiB), d_A 1229 MiB, d_A_blocks 137 MiB, cuBLAS symv stack ~1740 MiB,
+ *              used after call 2: 3762 MiB above the context.
+ *   N = 25380: D4 list 107.9 M pairs (823 MiB), d_A 4914 MiB, d_A_blocks 273 MiB, used 8312 MiB above the context.
+ *   Checked at 19740-38070 atoms (other PEO inputs, 19-25 % fewer D4 pairs): model within 0.6 % of the measured total;
+ *   38070 atoms run MD on the RTX 5080 (peak 15600 MiB), 39480 atoms are refused.
  * Terms:
  *  - D4 pairs per atom 7000 N / (N + 16400), at most (N-1)/2 (fit to PEO bulk: 1111/1988/3054/4252 pairs per atom at
  *    2820/5640/12690/25380 atoms; build radius 60 Bohr). Dilute systems have fewer pairs: the model is high there.
- *  - 64 B per D4 pair (idx_i, idx_j int; C6, r4r2ij, r0_sq, zetac6, r_cut, dc6dcn_ij, dc6dcn_ji double).
- *  - rebuild transient 33 B per pair (key 8 + permutation 4 + gather buffer 8 + thrust sort scratch ~12.4).
+ *  - 8 B per D4 pair: the compact list (idx_i, idx_j) of GA2. A periodic cell, a multi-GPU split, frozen CN or the
+ *    opt-outs keep the full 64 B list (not modelled: the estimate is low there).
+ *  - no rebuild transient: since GA1 the list is built in order (no sort buffers) and each column is freed before
+ *    the new one is allocated.
  *  - dense EEQ matrix 8 N^2 (both triangles, column-major, lda = N).
  *  - cuBLAS dsymv (ppcg matvec) raises the per-thread stack to 14624 B once 8 N^2 > 1 GiB: local memory for every
  *    resident thread (RTX 5080: 84 SM x 1536 threads, measured +1738..1754 MiB, independent of N).
  *  - 14 kB per atom for the other lists (repulsion, H bonds, bonded terms, per-atom vectors), 200 MiB for library
  *    handles, kernel images and thrust.
  * Not modelled: the per-fragment blocks d_A_blocks (sum of N_f^2 doubles, nfrag > 1; 5.6 % of d_A for PEO), a periodic
- * cell (Ewald tables), the multi-GPU split, solve methods other than ppcg (Cholesky/LU workspaces).
+ * cell (Ewald tables, full D4 list), the multi-GPU split, solve methods other than ppcg (Cholesky/LU workspaces).
  */
 struct GfnffMemoryModel {
     size_t steady = 0;      ///< allocated after the set-up and during the steps
-    size_t transient = 0;   ///< extra during a D4 pair-list rebuild (set-up and MD)
+    size_t transient = 0;   ///< extra during a D4 pair-list rebuild (set-up and MD); 0 since GA1
 };
 
 GfnffMemoryModel gfnffMemoryModel(int natoms)
@@ -88,15 +90,15 @@ GfnffMemoryModel gfnffMemoryModel(int natoms)
         else
             symv_stack = 1800.0 * 1048576.0;
     }
-    m.steady = static_cast<size_t>(64.0 * npairs + dense + symv_stack + 14336.0 * N + 200.0 * 1048576.0);
-    m.transient = static_cast<size_t>(33.0 * npairs);
+    m.steady = static_cast<size_t>(8.0 * npairs + dense + symv_stack + 14336.0 * N + 200.0 * 1048576.0);
+    m.transient = 0;
     return m;
 }
 
 } // namespace
 
 size_t estimateGFNFFGPUMemory(int natoms) {
-    // Claude Generated (Dec 2026): peak = steady part + D4 rebuild transient (model above). The former estimate
+    // Claude Generated (Dec 2026): peak = steady part + D4 rebuild transient (model above; transient 0 since GA1). The former estimate
     // (N*N + 100 ints + 59 doubles per atom, +20 %) formed natoms * natoms in int: negative above 46340 atoms.
     const GfnffMemoryModel m = gfnffMemoryModel(natoms);
     return m.steady + m.transient;
@@ -110,8 +112,8 @@ bool checkGPUMemoryAvailable(int natoms, double threshold) {
 
     // Claude Generated (Dec 2026): the estimate is calibrated (no blanket margin any more), so it is compared with the
     // free memory itself. Refused when the steady part does not fit (the set-up or the first steps would fail);
-    // a warning when the peak of a D4 pair-list rebuild exceeds `threshold` of the free memory (above 100 % the run
-    // fails at the first rebuild during MD with a cudaMalloc out-of-memory error).
+    // a warning when the peak exceeds `threshold` of the free memory (GA4, Dec 15 2026: the D4 rebuild adds no
+    // transient any more, so the peak is the steady part).
     const GfnffMemoryModel m = gfnffMemoryModel(natoms);
     const size_t required = m.steady + m.transient;
 
@@ -124,17 +126,14 @@ bool checkGPUMemoryAvailable(int natoms, double threshold) {
     }
 
     if (m.steady > free) {
-        CurcumaLogger::warn("GFN-FF GPU: estimated device memory " + formatMemorySize(m.steady) + " (plus "
-                            + formatMemorySize(m.transient) + " during a D4 pair-list rebuild) exceeds the free "
+        CurcumaLogger::warn("GFN-FF GPU: estimated device memory " + formatMemorySize(m.steady) + " exceeds the free "
                             + formatMemorySize(free) + "; missing " + formatMemorySize(m.steady - free));
         return false;
     }
     if (static_cast<double>(required) > threshold * static_cast<double>(free)) {
-        CurcumaLogger::warn("GFN-FF GPU: a D4 pair-list rebuild needs an estimated " + formatMemorySize(required)
-                            + " of the free " + formatMemorySize(free)
-                            + (required > free ? "; the run will likely stop with out of memory at the first rebuild"
-                                                 " during MD (about every 100 fs at 300 K)"
-                                               : "; little headroom left"));
+        CurcumaLogger::warn("GFN-FF GPU: an estimated " + formatMemorySize(required) + " of the free "
+                            + formatMemorySize(free) + " device memory is needed; little headroom left (the estimate"
+                            " assumes the compact D4 list: no cell, one GPU)");
     }
     return true;
 }
