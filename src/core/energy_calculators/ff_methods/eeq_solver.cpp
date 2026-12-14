@@ -4181,7 +4181,24 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     Vector topology_charges;
     {
         curcuma::ScopedBlasThreads _blas_threads(num_threads > 0 ? num_threads : 1);
-        topology_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "topology charges");
+        // Dec 2026 (H19): the projected PCG of Phase 1 gets the caller's pool and thread budget, as Phase 2 does.
+        // Before, its matvec ran on whatever m_ppcg_threads the last Phase-2 solve had left (1 on the first
+        // q-loop pass: serial). The matvec result does not depend on the thread count (fixed tiles and order).
+        // No geometry is handed over, so the local-inverse preconditioner stays off here as before.
+        CxxThreadPool* const saved_pool = m_ppcg_pool;
+        const int saved_threads = m_ppcg_threads;
+        m_ppcg_pool = pool;
+        m_ppcg_threads = num_threads > 0 ? num_threads : 1;
+        try {
+            topology_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "topology charges");
+        } catch (...) {
+            m_ppcg_pool = saved_pool;
+            m_ppcg_threads = saved_threads;
+            throw;
+        }
+        m_ppcg_pool = saved_pool;
+        m_ppcg_threads = saved_threads;
+
     }
 
     // Claude Generated (March 2026): Print Phase 1 charge summary
