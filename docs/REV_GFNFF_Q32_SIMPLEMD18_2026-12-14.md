@@ -90,6 +90,23 @@ Determinism: three repeats of seed 42 give the same table md5 for each of the fo
 4. Not a threshold problem: no change of `GFNFF_SLOPE_MAX` is needed for the full window (4/4 seeds pass, closest
    1.52e-6). A wider seed study would be needed before any re-derivation.
 
+## Fix applied 2026-12-14
+
+Proposals 1 and 2 applied (operator decision), proposal 3 is an open question in `TODO.md` section 6. `run_one()` passes
+`-md.geometry_abort_factor "$GEOM_ABORT_FACTOR"` (default 0) to all three arms; a new check fails when an arm prints
+"MD aborted" or its table ends before 0.95 x 2.5 ps (0.95, not 0.98: both revgfnff arms run to t = 2500 fs, see the REACT
+events, but print no final row, so their table ends at 2.451 ps). Thresholds unchanged. Binary `release_m` md5 431ed077:
+
+| run | gfnff_dt | rev_dt (b0) | rev_info (default preset, INFO) | result |
+|---|---|---|---|---|
+| guard off (test default) | 2.2624e-07, 3201 rows / 2.500 ps | 1.3916e-04, 1400 rebuilds / 2.451 ps | 2.2426e-02, 5769 rebuilds / 2.451 ps | pass, rc 0 |
+| `GEOM_ABORT_FACTOR=10` | 5.6364e-06, 704 rows / 0.501 ps | 6.8508e-04, 286 / 0.501 ps | 1.7863e-02, 1168 / 0.501 ps | fail (truncation check, all arms; gfnff slope), rc 1 |
+
+The gated rev arm is pinned to `rev_preset b0` and passes; the default-preset (B2) value 2.83e-3 above concerns only an
+ungated configuration. Survey of the other MD ctests (37 tests: all `cli_simplemd_*`, `cli_sqm_12/17`, `cli_routing_03`,
+`cli_gfnff_10/18`, `cli_deltaml_02`; 113 curcuma calls logged through a wrapper; `cli_gfnff_10` skipped, no GPU): no
+"MD aborted" message in any call except the three arms of the unpatched `cli_simplemd_18`.
+
 ## Consequences for earlier records
 
 Numbers of the b0 arm "286 rebuilds, 6.85e-4 Eh/ps" (Q9 A5, Q10 A5, Q12 A8/B7, TODO 3) and of B1s/B2 on this bath

@@ -239,6 +239,16 @@ MIN_REBUILDS=200
 # (e.g. REV_DT=0.5 REV_EXTRA="-md.rev_dt_cap 0.5")
 REV_DT="${REV_DT:-$DT_FS}"
 REV_EXTRA="${REV_EXTRA:-}"
+# Dec 14, 2026 (RWP-Q Q32, operator decision, Claude Generated): the geometry guard -md.geometry_abort_factor
+# (default 10, merged into revgfnff with beb0a378) stopped every arm after 0.5 of the 2.5 ps because the 12 H2 fly
+# apart without a wall; the run still exited with rc 0 and the slope was fitted on 11 rows. All arms now run with
+# the guard off (the protocol the thresholds were calibrated on), and validate_results() fails when an arm prints
+# "MD aborted" or its table ends before MIN_END_FRACTION x MAXTIME_FS. Falsification hook only, unset in ctest:
+# GEOM_ABORT_FACTOR=10 restores the old state and must fail on the truncation check.
+# 0.95, not 0.98: both revgfnff arms run to 2500 fs (REACT events at t = 2500.0 fs) but print no final table row, so
+# their table ends at the last periodic row 2.451 ps = 0.980 x 2.5 ps; 0.98 would sit on that edge (Dec 14, 2026).
+GEOM_ABORT_FACTOR="${GEOM_ABORT_FACTOR:-0}"
+MIN_END_FRACTION=0.95
 
 run_one() {
     local sub="$1" method="$2" topo="$3" dt="$4"; shift 4
@@ -250,7 +260,7 @@ run_one() {
     ( cd "$sub" && timeout 260 $CURCUMA -md input.xyz -method "$method" -gfnff.topology_mode "$topo" \
         -temperature "$TEMPERATURE" -maxtime "$MAXTIME_FS" -md.time_step "$dt" \
         -md.print_frequency "$PRINT_FREQUENCY_FS" \
-        -md.wall_type none \
+        -md.wall_type none -md.geometry_abort_factor "$GEOM_ABORT_FACTOR" \
         -md.thermostat none -md.rattle_12 false -md.seed 42 \
         -md.no_restart -threads 1 -verbosity 1 -no_bmt "$@" \
         > stdout.log 2> stderr.log )
@@ -291,6 +301,50 @@ validate_results() {
     else
         echo -e "${GREEN}✓ PASS${NC}: no instability reported in any run"
         TESTS_PASSED=$((TESTS_PASSED + 1))
+    fi
+
+    # 1b. No arm may be cut short (Q32): no "MD aborted" message, and the last table time must reach
+    #     MIN_END_FRACTION x MAXTIME_FS. Applies to all three arms, the INFO arm included.
+    TESTS_RUN=$((TESTS_RUN + 1))
+    local trunc_out trunc_rc
+    set +e
+    trunc_out=$(python3 - "$MAXTIME_FS" "$MIN_END_FRACTION" <<'PYEOF'
+import re, sys
+maxtime_ps, frac = float(sys.argv[1]) / 1000.0, float(sys.argv[2])
+ROW_RE = re.compile(r"\s+\d+\.\d+\s+[-\d.]+\s+[-\d.]+\s+[-\d.]+\s+[-\d.]+")
+ok = True
+for name in ("gfnff_dt", "rev_dt", "rev_info"):
+    txt = ""
+    for f in ("stdout.log", "stderr.log"):
+        try:
+            txt += open(f"{name}/{f}", errors="replace").read()
+        except OSError:
+            pass
+    times = []
+    for l in txt.splitlines():
+        if ROW_RE.match(l):
+            try:
+                times.append(float(l.split()[0]))
+            except ValueError:
+                pass
+    t_end = max(times) if times else 0.0
+    aborted = "MD aborted" in txt
+    good = (not aborted) and t_end >= frac * maxtime_ps
+    ok = ok and good
+    print(f"{name}: rows={len(times)} last t={t_end:.3f} ps (need >= {frac * maxtime_ps:.3f}) "
+          f"aborted={'yes' if aborted else 'no'} -> {'OK' if good else 'TRUNCATED'}")
+sys.exit(0 if ok else 1)
+PYEOF
+)
+    trunc_rc=$?
+    set -e
+    echo "$trunc_out"
+    if [ $trunc_rc -eq 0 ]; then
+        echo -e "${GREEN}✓ PASS${NC}: every arm ran the full window, no MD abort"
+        TESTS_PASSED=$((TESTS_PASSED + 1))
+    else
+        echo -e "${RED}✗ FAIL${NC}: at least one arm was aborted or ended before ${MIN_END_FRACTION} x ${MAXTIME_FS} fs"
+        TESTS_FAILED=$((TESTS_FAILED + 1)); failed=1
     fi
 
     # 2. Gated arms (both at DT_FS): T_max and table finiteness first, then |slope_gfnff| <=

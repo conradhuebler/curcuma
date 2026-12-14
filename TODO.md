@@ -365,8 +365,8 @@ Stand.
 - **Tests auf `rev_preset b0` fixiert (2026-12-01, B1s-Default)**: `cli_gfnff_04/07/08/11/12/13/14(2)/15`, `gfnff_sqe` und der Gate-Arm von
   `cli_simplemd_18` prüfen Einzelschalter mit B0-Werten. simplemd_18 mit B1s: H2-Bad 4x reaktiver (1227 statt 286 Rebuilds, nur die
   strength-Mulde), Steigung 2,86e-3 > 9e-4 Eh/ps bei dt 0,0156, 1,87e-4 bei dt 0,0078 (n = 1): neu kalibrieren? B2 (2026-12-06) = B1s auf diesem H2-Bad (bitgleich, n = 1). Achtung (Q32): 286/1227 Rebuilds sind Zahlen der ersten 0,5 ps (Geometrie-Abbruch); volle 2,5 ps: b0 1400 Reb./1,39e-4, B2 6062 Reb./2,83e-3 (n = 1). `gfnff_sqe` X2--Gitter (sqe) mit B1s rms 29-66 statt <= 3,5 kcal/mol (Schalter nicht getrennt).
-- **`cli_simplemd_18` rot: MD nach 0,5 von 2,5 ps abgebrochen (Q32, 2026-12-14, Entscheidung)**: `-md.geometry_abort_factor` 10 (ConfSearch-Wächter, seit Merge `beb0a378` in jeder MD) stoppt das verdampfende H2-Bad mit rc 0; 11 Zeilen bei 1e-6 Eh Druckauflösung, gfnff-Steigung 5,6e-6 > 2e-6 (3/4 Seeds), voll 2,3e-7 (4/4 bestehen).
-  Vorschlag: `-md.geometry_abort_factor 0` im Test plus Prüfung "maxtime erreicht"; offen, ob der Wächter ausserhalb ConfSearch default aus sein soll: [docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md](docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md).
+- **`cli_simplemd_18` Gate-Arme wieder auf 2,5 ps (Q32, 2026-12-14, behoben)**: Test läuft mit `-md.geometry_abort_factor 0` und scheitert bei "MD aborted" oder Tabellenende < 0,95 x 2,5 ps; besteht: gfnff 2,26e-7, rev b0 1,39e-4 / 1400 Reb.
+  Offen: der ungeprüfte INFO-Arm (Default-Preset, angefordert 0,25 fs) läuft mit 2,24e-2 Eh/ps / 5769 Reb.; die Default-Preset-Kalibrierung (B2 2,83e-3 > 9e-4, n = 1) bleibt Betreiberfrage: [docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md](docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md).
 
 - **GPU-MD meldet den Geräte-EEQ-Pfad nicht** (2026-11-24, Merge devel/methods): in `-md -gpu cuda -verbosity 1` fehlt die Zeile
   "EEQ solver (final charges) ... [GPU CUDA" (MD-Rechner eine Stufe leiser, revgfnff #44), daher scheitern `cli_gfnff_06` (GPU MD lu/ldlt/sytrf),
@@ -450,6 +450,10 @@ Stand.
 ## 6. Entscheidungen und Fragen
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
+
+- **Geometrie-Wache `-md.geometry_abort_factor` (Default 10) ausserhalb ConfSearch** (Q32, 2026-12-14): PARAM-Kategorie "ConfSearch", wirkt aber in jeder `-md`; wandlose Vakuum-MD
+  (verdampfende Moleküle) endet still mit rc 0. Default 0 ausserhalb ConfSearch, oder Rückgabewert != 0 bzw. Stoppgrund? Übrige CLI-MD-Tests sind nicht betroffen (37 Tests, 2026-12-14):
+  [docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md](docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md).
 
 - **EVB-Stufe 2 und das neue b2** (Q27/Q28, 2026-12-13): Tests 21/22 umgesetzt (21 auf Default-Preset mit Vorzeichenprüfung, 22 auf altes b2
   festgelegt). EVB-Zahlen gelten nur mit `-gfnff.rev_well_tail_match_skip_h false` (bitgleich reproduziert); Neukalibrierung der Element-h-Tabelle
