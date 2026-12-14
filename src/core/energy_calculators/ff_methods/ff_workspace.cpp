@@ -18,6 +18,7 @@
  * Claude Generated (March 2026): Core workspace logic — init, partition, calculate, reduce.
  */
 
+#include <cstring>
 #include "ff_workspace.h"
 #include "src/core/gpu_fallback.h"
 #include "src/core/curcuma_logger.h"
@@ -48,6 +49,9 @@ void FFWorkspace::setInteractionLists(GFNFFParameterSet&& params)
     // Dispersion routing: D4 vs D3 (same logic as ForceField::setGFNFFParameters)
     m_dispersions.clear();
     m_d4_dispersions.clear();
+    m_d4_compact.clear();            // Dec 2026 (H11): a new list starts in full storage
+    m_d4_is_compact = false;
+    m_d4_compact_rejected = false;
     if (params.dispersion_method == "d4") {
         m_d4_dispersions = std::move(params.dispersions);
     } else {
@@ -159,7 +163,7 @@ void FFWorkspace::partition()
         pr.inversions = linearRange(m_inversions.size(), t, T);
         pr.storsions = linearRange(m_storsions.size(), t, T);
         pr.dispersions = linearRange(m_dispersions.size(), t, T);
-        pr.d4_dispersions = linearRange(m_d4_dispersions.size(), t, T);
+        pr.d4_dispersions = linearRange(d4PairCount(), t, T);
         pr.bonded_reps = linearRange(m_bonded_reps.size(), t, T);
         pr.nonbonded_reps = linearRange(m_nonbonded_reps.size(), t, T);
         pr.coulombs = linearRange(m_coulombs.size(), t, T);
@@ -243,6 +247,7 @@ std::vector<std::pair<std::string, size_t>> FFWorkspace::memoryReport() const
     auto vec = [](const auto& v) { return v.capacity() * sizeof(typename std::decay_t<decltype(v)>::value_type); };
     auto mat = [](const auto& m) { return static_cast<size_t>(m.size()) * sizeof(double); };
     r.emplace_back(fmt::format("WS D4 pairs m_d4_dispersions ({} x {} B)", m_d4_dispersions.size(), sizeof(GFNFFDispersion)), vec(m_d4_dispersions));
+    r.emplace_back(fmt::format("WS D4 pairs compact ({} x {} B)", m_d4_compact.size(), sizeof(D4PairCompact)), vec(m_d4_compact));   // Dec 2026 (H11)
     r.emplace_back(fmt::format("WS D3/other dispersions ({})", m_dispersions.size()), vec(m_dispersions));
     r.emplace_back(fmt::format("WS non-bonded repulsion ({} x {} B)", m_nonbonded_reps.size(), sizeof(GFNFFRepulsion)), vec(m_nonbonded_reps));
     r.emplace_back(fmt::format("WS bonded repulsion ({})", m_bonded_reps.size()), vec(m_bonded_reps));
@@ -302,6 +307,9 @@ void FFWorkspace::updateRepulsion(const std::vector<GFNFFRepulsion>& bonded_reps
 void FFWorkspace::updateD4Dispersions(std::vector<GFNFFDispersion>&& pairs)
 {
     // Claude Generated (Sep 2026): same swap + re-partition pattern as updateRepulsion().
+    std::vector<D4PairCompact>().swap(m_d4_compact);   // Dec 2026 (H11): drop the compact copy of the former list
+    m_d4_is_compact = false;
+    m_d4_compact_rejected = false;
     m_d4_dispersions = std::move(pairs);
     int T = m_num_threads;
     for (int t = 0; t < T; ++t)
@@ -310,11 +318,87 @@ void FFWorkspace::updateD4Dispersions(std::vector<GFNFFDispersion>&& pairs)
 
 std::vector<GFNFFDispersion> FFWorkspace::releaseD4DispersionStorage()
 {
+    expandD4Pairs();                 // Dec 2026 (H11): hand out full storage
     std::vector<GFNFFDispersion> out;
     out.swap(m_d4_dispersions);
     for (int t = 0; t < m_num_threads; ++t)
         m_partitions[t].d4_dispersions = linearRange(0, t, m_num_threads);
     return out;
+}
+
+// Claude Generated (Dec 2026, H11): compact D4 pair storage. Conditions: GFN-FF, fused C6 view (C6 and dC6/dCN
+// are then evaluated in the loop and no per-step C6 refresh writes the list), per-atom zeta known, no periodic
+// cell (the cell path reuses the full list as build storage). Every pair is checked bit for bit: r4r2ij and
+// R0^2 against the table entry of its element pair, zetac6 against zeta_i * zeta_j (the product the generator
+// stored), r_cut against the list value. One mismatch keeps the full list (and stops retrying for this list).
+void FFWorkspace::compactD4Pairs()
+{
+    if (m_d4_is_compact || m_d4_compact_rejected || m_d4_dispersions.empty())
+        return;
+    const D4FusedC6View* fv = m_d4_fused_c6;
+    if (!fv || !fv->slot || fv->K <= 0 || !m_d4_atom_zeta || static_cast<int>(m_d4_atom_zeta->size()) != m_natoms
+        || m_cell_bohr.active) {
+        return;   // conditions may change (view set later): no rejection mark
+    }
+    const int K = fv->K;
+    std::vector<double> r4(static_cast<size_t>(K) * K, 0.0), r0(static_cast<size_t>(K) * K, 0.0);
+    std::vector<char> seen(static_cast<size_t>(K) * K, 0);
+    const std::vector<double>& z = *m_d4_atom_zeta;
+    const double rcut = m_d4_dispersions.front().r_cut;
+    auto same = [](double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; };
+    bool ok = true;
+    for (const auto& d : m_d4_dispersions) {
+        if (d.i < 0 || d.j < 0 || d.i >= m_natoms || d.j >= m_natoms) { ok = false; break; }
+        const int si = fv->slot[d.i], sj = fv->slot[d.j];
+        if (si < 0 || sj < 0 || si >= K || sj >= K) { ok = false; break; }
+        const size_t e = static_cast<size_t>(si) * K + sj;
+        if (!seen[e]) { seen[e] = 1; r4[e] = d.r4r2ij; r0[e] = d.r0_squared; }
+        const double zz = z[d.i] * z[d.j];
+        if (!same(r4[e], d.r4r2ij) || !same(r0[e], d.r0_squared) || !same(zz, d.zetac6) || !same(rcut, d.r_cut)) {
+            ok = false;
+            break;
+        }
+    }
+    if (!ok) {
+        m_d4_compact_rejected = true;
+        return;
+    }
+    m_d4_compact.resize(m_d4_dispersions.size());
+    for (size_t k = 0; k < m_d4_dispersions.size(); ++k) {
+        const auto& d = m_d4_dispersions[k];
+        m_d4_compact[k] = D4PairCompact{ d.i, d.j, d.C6 };
+    }
+    m_d4c_slot.assign(fv->slot, fv->slot + m_natoms);
+    m_d4c_K = K;
+    m_d4c_r4r2.swap(r4);
+    m_d4c_r0sq.swap(r0);
+    m_d4c_zeta = z;
+    m_d4c_rcut = rcut;
+    std::vector<GFNFFDispersion>().swap(m_d4_dispersions);   // free the 48 B list
+    m_d4_is_compact = true;
+}
+
+// Claude Generated (Dec 2026, H11): inverse of compactD4Pairs(); every field gets the value it had.
+void FFWorkspace::expandD4Pairs() const
+{
+    if (!m_d4_is_compact)
+        return;
+    std::vector<GFNFFDispersion> full(m_d4_compact.size());
+    for (size_t k = 0; k < m_d4_compact.size(); ++k) {
+        const auto& c = m_d4_compact[k];
+        GFNFFDispersion& d = full[k];
+        const size_t e = static_cast<size_t>(m_d4c_slot[c.i]) * m_d4c_K + m_d4c_slot[c.j];
+        d.i = c.i;
+        d.j = c.j;
+        d.C6 = c.C6;
+        d.r4r2ij = m_d4c_r4r2[e];
+        d.r0_squared = m_d4c_r0sq[e];
+        d.r_cut = m_d4c_rcut;
+        d.zetac6 = m_d4c_zeta[c.i] * m_d4c_zeta[c.j];
+    }
+    std::vector<D4PairCompact>().swap(m_d4_compact);
+    m_d4_dispersions.swap(full);
+    m_d4_is_compact = false;
 }
 
 void FFWorkspace::updateCoulombPairs(std::vector<GFNFFCoulomb>&& pairs)
@@ -497,6 +581,8 @@ double FFWorkspace::calculate(bool gradient)
     double t_execute = 0.0, t_reduce = 0.0, t_post = 0.0;
 
     m_do_gradient = gradient;
+    if (m_method_type == FFMethodType::GFN_FF)
+        compactD4Pairs();            // Dec 2026 (H11): no-op unless a fresh full D4 list can be stored compactly
 
     // Periodic Coulomb (Claude Generated, Nov 2026, B2): the real-space pair list (minimum image, r < r_cut,
     // linked cells) and the phase table of this geometry, built once here before the partitions read them.

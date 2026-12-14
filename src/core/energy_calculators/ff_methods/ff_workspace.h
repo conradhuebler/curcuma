@@ -361,6 +361,13 @@ public:
     /// dC6/dCN term). nullptr = stored per-pair values. Set by GFNFF::prepareCNAndEEQ().
     void setD4FusedC6View(const D4FusedC6View* view) { m_d4_fused_c6 = view; }
 
+    /// Claude Generated (Dec 2026, H11): per-atom zeta of the D4 generator (D4ParameterGenerator::atomZeta()),
+    /// needed by the compact D4 pair storage (see compactD4Pairs()); nullptr disables the compact storage.
+    void setD4AtomZeta(const std::vector<double>* zeta) { m_d4_atom_zeta = zeta; }
+
+    /// Claude Generated (Dec 2026, H11): number of D4 pairs, whichever storage (full or compact) holds them.
+    size_t d4PairCount() const { return m_d4_is_compact ? m_d4_compact.size() : m_d4_dispersions.size(); }
+
     /// Homogeneous long-range D4 tail (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED A3c): energy and
     /// dE_tail/dCN computed by GFNFF (D4ParameterGenerator::homogeneousDispersionTail) before calculate().
     /// postProcess() stores the energy as FFEnergyComponents::disp_tail and adds dEdcn to the CN chain
@@ -581,7 +588,8 @@ public:
     std::vector<GFNFFDispersion> releaseD4DispersionStorage();
 
     /// Current D4 pair list (read-only; GPU re-upload source after a rebuild)
-    const std::vector<GFNFFDispersion>& d4Dispersions() const { return m_d4_dispersions; }
+    /// Dec 2026 (H11): a compact list is expanded back to the full one first (same values, see expandD4Pairs()).
+    const std::vector<GFNFFDispersion>& d4Dispersions() const { expandD4Pairs(); return m_d4_dispersions; }
     /// Claude Generated (Nov 2026, A4a): current non-bonded repulsion pair list (read-only; tests)
     const std::vector<GFNFFRepulsion>& nonbondedRepulsions() const { return m_nonbonded_reps; }
 
@@ -592,7 +600,7 @@ public:
      * the current-step Gaussian weights. The pair set itself must not be changed through this
      * accessor (the partition ranges would go stale) — use updateD4Dispersions() for that.
      */
-    std::vector<GFNFFDispersion>& d4DispersionsForC6Refresh() { return m_d4_dispersions; }
+    std::vector<GFNFFDispersion>& d4DispersionsForC6Refresh() { expandD4Pairs(); return m_d4_dispersions; }
 
     /**
      * @brief Replace the explicit Coulomb pair list and re-partition.
@@ -630,7 +638,7 @@ public:
 
     // Access master interaction list sizes (for diagnostics)
     int bondCount() const { return static_cast<int>(m_bonds.size()); }
-    int dispersionPairCount() const { return static_cast<int>(m_dispersions.size() + m_d4_dispersions.size()); }
+    int dispersionPairCount() const { return static_cast<int>(m_dispersions.size() + d4PairCount()); }
 
     /// Visit the installed D4 pair list so GFNFF can refresh the per-pair C6(CN) every call
     /// (Claude Generated, Sep 2026, Known Issue #32). Only C6 may be changed; the list itself
@@ -638,7 +646,13 @@ public:
     int forEachD4PairList(const std::function<void(std::vector<GFNFFDispersion>&)>& f)
     {
         int n = 0;
-        if (!m_d4_dispersions.empty()) {
+        if (m_d4_is_compact) {
+            // Dec 2026 (H11): compact storage exists only with the fused C6 view, where the visitor rewrites
+            // no C6 (it refreshes the generator's weights and returns); it gets an empty list, no expansion.
+            std::vector<GFNFFDispersion> none;
+            f(none);
+            ++n;
+        } else if (!m_d4_dispersions.empty()) {
             f(m_d4_dispersions);
             ++n;
         }
@@ -779,7 +793,27 @@ private:
     std::vector<Dihedral> m_dihedrals, m_extra_dihedrals;
     std::vector<Inversion> m_inversions;
     std::vector<GFNFFSTorsion> m_storsions;
-    std::vector<GFNFFDispersion> m_dispersions, m_d4_dispersions;
+    std::vector<GFNFFDispersion> m_dispersions;
+    mutable std::vector<GFNFFDispersion> m_d4_dispersions;   // mutable: expandD4Pairs() from const readers (H11)
+
+    // Dec 2026 (H11): compact D4 pair storage, 16 B per pair instead of 48 B. r4r2ij and R0^2 depend only on
+    // the element pair, zetac6 = zeta_i * zeta_j, r_cut is one value for the list: compactD4Pairs() keeps
+    // (i, j, C6) per pair and those as tables, after checking bit for bit that they reproduce every stored
+    // value (otherwise the full list stays). calcD4DispersionCompactImpl() evaluates the same expressions.
+    struct D4PairCompact { int i = 0, j = 0; double C6 = 0.0; };
+    mutable std::vector<D4PairCompact> m_d4_compact;
+    mutable bool m_d4_is_compact = false;
+    bool m_d4_compact_rejected = false;      // the current full list failed the check: do not retry until a new list
+    std::vector<int> m_d4c_slot;             // [atom] element slot (copy of the fused view's slot array)
+    int m_d4c_K = 0;                         // slots
+    std::vector<double> m_d4c_r4r2, m_d4c_r0sq;   // [slot_i * K + slot_j]
+    std::vector<double> m_d4c_zeta;          // [atom] zeta (copy taken at compaction)
+    double m_d4c_rcut = 0.0;
+    const std::vector<double>* m_d4_atom_zeta = nullptr;
+    /// Convert the full D4 list into compact storage if allowed and exact (single-threaded, before the partitions run).
+    void compactD4Pairs();
+    /// Rebuild the full D4 list from compact storage (exactly the former values) and leave compact mode.
+    void expandD4Pairs() const;
     std::vector<GFNFFRepulsion> m_bonded_reps, m_nonbonded_reps;
     std::vector<GFNFFCoulomb> m_coulombs;
     std::vector<GFNFFHydrogenBond> m_hbonds;
@@ -866,6 +900,7 @@ private:
     template <bool VIRIAL> void calcSTorsionsImpl(int p);
     template <bool VIRIAL> void calcDispersionImpl(int p);
     template <bool VIRIAL> void calcD4DispersionImpl(int p);
+    template <bool VIRIAL> void calcD4DispersionCompactImpl(int p);   // Dec 2026 (H11)
     template <bool VIRIAL> void calcBondedRepulsionImpl(int p);
     template <bool VIRIAL> void calcNonbondedRepulsionImpl(int p);
     template <bool VIRIAL> void calcCoulombImpl(int p);

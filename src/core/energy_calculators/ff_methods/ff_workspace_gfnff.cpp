@@ -1086,6 +1086,108 @@ void FFWorkspace::calcD4DispersionImpl(int p)
         acc.grad_dispersion += (acc.gradient - grad_before);
 }
 
+// Claude Generated (Dec 2026, H11): calcD4DispersionImpl on the compact pair storage (compactD4Pairs()). A copy of
+// the function above with the per-pair fields read from the tables (r4r2ij, R0^2 by element pair, zetac6 =
+// zeta_i * zeta_j, one r_cut); every expression is the same, so energy and gradient are bitwise those of the full
+// list. The full-list function stays unchanged (its instantiation is the former code). Change both together.
+template <bool VIRIAL>
+void FFWorkspace::calcD4DispersionCompactImpl(int p)
+{
+    auto& acc = m_accumulators[p];
+    auto [begin, end] = m_partitions[p].d4_dispersions;
+    if (begin == end) return;
+
+    Matrix grad_before;
+    if (acc.has_components && m_do_gradient) grad_before = acc.gradient;
+
+    // Pair-list position hint for the dc6dcn lookup (see calcDispersion).
+    std::size_t dc6_hint = static_cast<std::size_t>(begin);
+    // Claude Generated (Oct 2026): fused C6 - with a view, C6 and dC6/dCN of each pair are
+    // evaluated here from per-atom data (same operations as D4ParameterGenerator's
+    // getChargeWeightedC6 / computeDC6DCN, see d4_pair_c6.h) instead of read from the pair
+    // list, which the generator then no longer rewrites every step. Pairs beyond r_cut are
+    // skipped before any C6 work.
+    const D4FusedC6View* fv = m_d4_fused_c6;
+    constexpr int NREF = 7;  // D4ParameterGenerator::MAX_REF, row length of the view arrays
+    for (int idx = begin; idx < end; ++idx) {
+        const D4PairCompact& disp = m_d4_compact[idx];
+        // H11: the values the full list held for this pair (checked bit for bit in compactD4Pairs())
+        const size_t e_pair = static_cast<size_t>(m_d4c_slot[disp.i]) * m_d4c_K + m_d4c_slot[disp.j];
+        const double disp_r0_squared = m_d4c_r0sq[e_pair];
+        const double disp_r4r2ij = m_d4c_r4r2[e_pair];
+
+        Eigen::Vector3d ri = m_geometry.row(disp.i);
+        Eigen::Vector3d rj = m_geometry.row(disp.j);
+        Eigen::Vector3d rij_vec = ri - rj;
+        // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A3b): minimum image with a periodic
+        // cell (no-op without one). r_cut < L_min/2 (GFNFF::dispersionRadiiBohr(), checked in
+        // configurePeriodicCell()), so at most one image of j lies within r_cut of i, and it is
+        // this one; energy, force and the dE/dCN terms below all use it.
+        if (m_cell_bohr.active)
+            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, rij_vec[0], rij_vec[1], rij_vec[2]);
+        double rij = rij_vec.norm();
+
+        if (rij > m_d4c_rcut || rij < 1e-10) continue;
+        const double disp_zetac6 = m_d4c_zeta[disp.i] * m_d4c_zeta[disp.j];
+
+        double r2 = rij * rij;
+        double r6 = r2 * r2 * r2;
+        double r0_6 = disp_r0_squared * disp_r0_squared * disp_r0_squared;
+        double t6 = 1.0 / (r6 + r0_6);
+        double r8 = r6 * r2;
+        double r0_8 = r0_6 * disp_r0_squared;
+        double t8 = 1.0 / (r8 + r0_8);
+
+        double disp_sum = t6 + 2.0 * disp_r4r2ij * t8;
+        // C6(i,j) = sum_b g_i[Z_j][b] w_j[b] (fused) or the value stored in the pair
+        size_t g_row = 0;
+        double C6 = disp.C6;
+        if (fv) {
+            g_row = (static_cast<size_t>(disp.i) * fv->K + fv->slot[disp.j]) * NREF;
+            C6 = D4PairC6::c6(fv->g + g_row, fv->w + static_cast<size_t>(disp.j) * NREF, fv->nb[disp.j]);
+        }
+        double pair_energy = -C6 * disp_sum * disp_zetac6;
+        acc.energy.dispersion += pair_energy;
+
+        if (m_do_gradient) {
+            double d6 = -6.0 * r2 * r2 * t6 * t6;
+            double d8 = -8.0 * r2 * r2 * r2 * t8 * t8;
+            double ddisp_dr2 = d6 + 2.0 * disp_r4r2ij * d8;
+            double dEdr = -C6 * disp_zetac6 * ddisp_dr2 * rij;
+
+            Eigen::Vector3d grad = dEdr * rij_vec / rij;
+            acc.gradient.row(disp.i) += grad.transpose();
+            acc.gradient.row(disp.j) -= grad.transpose();
+            if constexpr (VIRIAL)
+                virialPair(acc.virial.dispersion, rij_vec, grad);  // N1: minimum-image d, CN part in postProcess
+
+            // dc6dcn chain-rule, per-pair lookup (see calcDispersion); fused: computed here.
+            // Every pair of the workspace list is in the generator's list, so the lookup of
+            // the unfused path always succeeds once the pointer is set.
+            double dc6_di, dc6_dj;
+            bool have_dc6 = false;
+            if (fv) {
+                if (m_dc6dcn_ptr) {
+                    const size_t jw = static_cast<size_t>(disp.j) * NREF;
+                    D4PairC6::dc6dcn(fv->g_d + g_row, fv->dg_d + g_row, fv->w_d + jw, fv->dw_d + jw,
+                                     fv->nb_d[disp.j], dc6_di, dc6_dj);
+                    have_dc6 = true;
+                }
+            } else {
+                have_dc6 = m_dc6dcn_ptr && m_dc6dcn_ptr->lookup(disp.i, disp.j, dc6_hint, dc6_di, dc6_dj);
+            }
+            if (have_dc6) {
+                double disp_value = disp_sum * disp_zetac6;
+                acc.dEdcn(disp.i) -= dc6_di * disp_value;
+                acc.dEdcn(disp.j) -= dc6_dj * disp_value;
+            }
+        }
+    }
+
+    if (acc.has_components && m_do_gradient)
+        acc.grad_dispersion += (acc.gradient - grad_before);
+}
+
 // ============================================================================
 // Bonded Repulsion — E = repab * exp(-α*r^1.5) / r
 // Reference: Fortran gfnff_engrad.F90:467-495
@@ -2347,6 +2449,18 @@ void FFWorkspace::calcDispersion(int p)
 }
 void FFWorkspace::calcD4Dispersion(int p)
 {
+    if (m_d4_is_compact) {   // Dec 2026 (H11): compact pair storage (only GFN-FF with the fused C6 view)
+        if (m_dispersion_scale != 1.0) {
+            calcTermScaled(p, ScaledTerm::Dispersion, m_dispersion_scale, [this, p]() {
+                if (m_want_virial) calcD4DispersionCompactImpl<true>(p);
+                else               calcD4DispersionCompactImpl<false>(p);
+            });
+            return;
+        }
+        if (m_want_virial) calcD4DispersionCompactImpl<true>(p);
+        else               calcD4DispersionCompactImpl<false>(p);
+        return;
+    }
     if (m_dispersion_scale != 1.0) {  // term-scale diagnostic (Nov 2026): the 1.0 path below stays the former code
         calcTermScaled(p, ScaledTerm::Dispersion, m_dispersion_scale, [this, p]() {
             if (m_want_virial)

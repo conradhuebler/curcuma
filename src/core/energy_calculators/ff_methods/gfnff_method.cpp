@@ -1312,7 +1312,7 @@ void GFNFF::printProfileLine(double t_calc_ms, double srab_ms, double d4list_ms,
         const FFTermTimings& tt = m_workspace->termTimings();
         tdisp = tt.dispersion; tcoul = tt.coulomb; tnbrep = tt.nonbonded_rep;
         ws_exec = m_workspace->lastExecuteMs(); ws_reduce = m_workspace->lastReduceMs(); ws_post = m_workspace->lastPostMs();
-        nd4 = m_workspace->d4Dispersions().size();
+        nd4 = m_workspace->d4PairCount();   // Dec 2026 (H11): no expansion of a compact list
         nrep = m_workspace->nonbondedRepulsions().size();
         ncoul = m_workspace->coulombPairs().size();
         nhb = static_cast<size_t>(m_workspace->getHBondCount());
@@ -1870,8 +1870,11 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
 
     // Claude Generated (Oct 2026): hand the fused D4 view (or nullptr) to the CPU workspace after
     // the last generator update of this call; see requestFusedPairC6() above.
-    if (!gpu_only && m_workspace)
+    if (!gpu_only && m_workspace) {
         m_workspace->setD4FusedC6View(m_d4_generator ? m_d4_generator->fusedPairC6View() : nullptr);
+        // Dec 2026 (H11): per-atom zeta for the compact D4 pair storage of the workspace
+        m_workspace->setD4AtomZeta(m_d4_generator ? &m_d4_generator->atomZeta() : nullptr);
+    }
 
     // WP-P1 (May 2026): cache phase-timings into a member so MD diagnostics can read them
     // after every Calculation() pass, independent of whether the caller passed out_timing.
@@ -2545,7 +2548,7 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
         return;
 
     auto start_time = std::chrono::high_resolution_clock::now();
-    const int old_count = m_workspace ? static_cast<int>(m_workspace->d4Dispersions().size()) : 0;
+    const int old_count = m_workspace ? static_cast<int>(m_workspace->d4PairCount()) : 0;   // H11: no expansion
 
     // Same generator, same filter as the setup build (generateDispersionPairsNative()):
     // C6 from the current CN, r4r2/R0 per element pair, zetac6 from the fixed Phase-1
@@ -2644,14 +2647,15 @@ bool GFNFF::refreshDispersionC6()
     // build uses the full O(N^2) CN, the per-step path the neighbour-list CN (cn_cutoff_bohr),
     // which agree to rounding.
     m_disp_c6_geometry = m_geometry_bohr;
-    auto& pairs = m_workspace->d4DispersionsForC6Refresh();
-    const int P = static_cast<int>(pairs.size());
+    // Dec 2026 (H11): count and fused test before the mutable access, which would expand a compact list
+    const int P = static_cast<int>(m_workspace->d4PairCount());
     if (P == 0)
         return false;
     // Claude Generated (Oct 2026): fused mode - the energy loop computes C6 from the same
     // weights itself (FFWorkspace::calcD4Dispersion), nothing to write here.
     if (m_d4_generator->fusedPairC6View())
         return true;
+    auto& pairs = m_workspace->d4DispersionsForC6Refresh();
     const D4ParameterGenerator& gen = *m_d4_generator;
     // Claude Generated (Oct 2026): contiguous pair blocks instead of stride T (stride put
     // neighbouring pairs, which share atom rows and cache lines, on different threads).
@@ -13126,8 +13130,10 @@ std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GF
         // Claude Generated (Oct 2026): the workspace may still hold the fused view of the
         // generator replaced here (reactive topology rebuild); drop it before it dangles. The new
         // pair list carries fresh C6; prepareCNAndEEQ() sets the view again.
-        if (m_workspace)
+        if (m_workspace) {
             m_workspace->setD4FusedC6View(nullptr);
+            m_workspace->setD4AtomZeta(nullptr);   // Dec 2026 (H11): same lifetime as the view
+        }
         m_d4_generator = std::make_unique<D4ParameterGenerator>(d4_config);
 
         const TopologyInfo& topo_info = getCachedTopology();
