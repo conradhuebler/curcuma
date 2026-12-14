@@ -78,7 +78,7 @@ Each item was a real defect; evidence in [docs/KNOWN_ISSUES_ARCHIVE.md](../../..
 - **Phase-2 A on the CPU ppcg path** has an unwritten constraint block (stale memory); a new reader of C or the full A must call `fillDeferredConstraintBlock` first, as the direct-solver fallback does (Oct 2026).
 - **CPU localinv G is not checked for definiteness**: the CG guards (rz, pAp, convergence, true residual after each build) fall back to Jacobi; keep them when changing the PPCG (`gfnff_eeq_ppcg_guards`).
 - **No numerical path may depend on the verbosity level** (#38) or on thread arrival order (#36).
-- **Element-indexed tables**: check the length against the highest Z used (#22).
+- **Element-indexed tables**: check the length against the highest Z used (#22). **Pair indices** (`lin()`, `triIdx()`, packed srab offsets) are 64-bit (Dec 2026; int overflowed above 46340 atoms). **Large-N memory (Dec 2026, 🤖 ⚙️)**: `pi_bond_orders` is a sparse `PiBondOrderTable` (unwritten pair reads +0.0), `BondOrders()` builds its zero vector on demand, the EEQ own distance buffer lives only through the set-up (`releaseOwnDistanceBuffer`), Phase-1 topological distances are built row by row; plugin ABI 35.
 - `-gfnff.topology_mode` default `constant` (derive the topology once). A mid-run re-derivation shifted the energy scale (an optimisation 'converged' at -9.168083 Eh for a geometry worth -8.668213 Eh, same 52 bonds) and let protons follow into tautomers. Use `auto` only when connectivity is MEANT to change; energies before and after are then not comparable.
 
 ## Dispersion

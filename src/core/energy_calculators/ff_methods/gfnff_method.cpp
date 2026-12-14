@@ -848,7 +848,9 @@ bool GFNFF::InitialiseMolecule()
     m_gradient = Matrix::Zero(m_atomcount, 3);
     m_charges = Vector::Zero(m_atomcount);
     gfnffMemCheckpoint("init_before_bond_orders");
-    m_bond_orders = Vector::Zero(m_atomcount * (m_atomcount - 1) / 2);
+    // Dec 2026: only the length is kept; BondOrders() builds the (all-zero) vector on demand
+    // instead of holding N(N-1)/2 doubles for the lifetime of the object. 64-bit length.
+    m_bond_order_count = static_cast<Eigen::Index>(m_atomcount) * (m_atomcount - 1) / 2;
     gfnffMemCheckpoint("init_after_bond_orders");
 
     if (CurcumaLogger::get_verbosity() >= 3) {
@@ -1199,7 +1201,7 @@ void GFNFF::computeSharedDistances() const
     const int N = m_geometry_bohr.rows();
     m_shared_dist_too_close = false;
     if (N <= 0) return;
-    const int M = N * (N + 1) / 2;
+    const Eigen::Index M = static_cast<Eigen::Index>(N) * (N + 1) / 2;   // 64-bit (Dec 2026): int overflowed for N > 65535
     if (m_shared_dist_N != N) {
         m_shared_srab.resize(M);   // new allocation only when the atom count changes
         m_shared_dist_N = N;
@@ -1216,7 +1218,7 @@ void GFNFF::computeSharedDistances() const
         // Same striped row partitioning as dist_worker in eeq_solver.cpp:2990.
         bool local_too_close = false;
         for (int i = t_id; i < N; i += T) {
-            const int ii = i * (i + 1) / 2;
+            const size_t ii = static_cast<size_t>(i) * (i + 1) / 2;   // 64-bit (Dec 2026)
             const double xi = m_geometry_bohr(i, 0);
             const double yi = m_geometry_bohr(i, 1);
             const double zi = m_geometry_bohr(i, 2);
@@ -1339,8 +1341,6 @@ void GFNFF::printMemoryBalance() const
 {
     std::vector<std::pair<std::string, size_t>> items;
     auto vec = [](const auto& v) { return v.capacity() * sizeof(typename std::decay_t<decltype(v)>::value_type); };
-    items.emplace_back(fmt::format("GFNFF m_bond_orders (N(N-1)/2, zero-filled at init, {} doubles)", m_bond_orders.size()),
-                       static_cast<size_t>(m_bond_orders.size()) * sizeof(double));
     items.emplace_back("GFNFF m_shared_srab (packed distances)", static_cast<size_t>(m_shared_srab.size()) * sizeof(double));
     items.emplace_back(fmt::format("GFNFF m_last_nonbonded_reps (copy of WS list, {})", m_last_nonbonded_reps.size()), vec(m_last_nonbonded_reps));
     items.emplace_back("GFNFF m_last_bonded_reps", vec(m_last_bonded_reps));
@@ -1354,7 +1354,8 @@ void GFNFF::printMemoryBalance() const
     items.emplace_back("GFNFF m_last_hbonds + m_last_xbonds", vec(m_last_hbonds) + vec(m_last_xbonds));
     if (m_cached_topology) {
         const auto& t = *m_cached_topology;
-        items.emplace_back(fmt::format("TOPO pi_bond_orders (triangular, {} doubles)", t.pi_bond_orders.size()), vec(t.pi_bond_orders));
+        items.emplace_back(fmt::format("TOPO pi_bond_orders (sparse, {} stored of {} triangle slots)", t.pi_bond_orders.entries().size(),
+                                       t.pi_bond_orders.size()), t.pi_bond_orders.approxBytes());
         auto sparse = [&](const SparseTopoTable& s) {
             size_t b = vec(s.rows);
             for (const auto& r : s.rows) b += vec(r);
@@ -2814,9 +2815,9 @@ bool GFNFF::detectReactiveBondChanges()
     std::vector<int> h_neighbors(m_atomcount, 0);
     std::vector<int> sigma_count(m_atomcount, 0);
 
-    const std::vector<double>* pibo = nullptr;
+    const PiBondOrderTable* pibo = nullptr;   // Dec 2026: sparse table, 64-bit size check
     if (m_cached_topology && !m_cached_topology->pi_bond_orders.empty()
-        && static_cast<int>(m_cached_topology->pi_bond_orders.size()) >= m_atomcount * (m_atomcount + 1) / 2)
+        && m_cached_topology->pi_bond_orders.size() >= static_cast<std::int64_t>(m_atomcount) * (m_atomcount + 1) / 2)
         pibo = &m_cached_topology->pi_bond_orders;
     auto bond_order = [&](int i, int j) {
         double bo = 1.0; // sigma
@@ -3174,7 +3175,7 @@ void GFNFF::refreshReactBondOrders()
     if (!m_cached_topology)
         return;
     const auto& pibo = m_cached_topology->pi_bond_orders;
-    if (static_cast<int>(pibo.size()) < m_atomcount * (m_atomcount + 1) / 2)
+    if (pibo.size() < static_cast<std::int64_t>(m_atomcount) * (m_atomcount + 1) / 2)   // 64-bit (Dec 2026)
         return;
     const auto& hyb = m_cached_topology->hybridization;
     const bool have_hyb = static_cast<int>(hyb.size()) >= m_atomcount;
@@ -3269,6 +3270,9 @@ double GFNFF::calculationSingle(bool gradient)
     if (periodicEEQActive()) {
         if (m_eeq_solver) m_eeq_solver->setExternalDistances(nullptr, nullptr);
     } else {
+        // Dec 2026: the solver's own distance buffer (written by the topology set-up only) is
+        // dead from here on; free it before m_shared_srab of the same size is allocated.
+        if (m_eeq_solver) m_eeq_solver->releaseOwnDistanceBuffer();
         computeSharedDistances();
         if (m_eeq_solver) {
             m_eeq_solver->setExternalDistances(&m_shared_srab, &m_shared_dist_too_close);
@@ -3788,9 +3792,12 @@ Vector GFNFF::getTopologyCharges() const
     return topo.topology_charges;
 }
 
+/// Claude Generated (Dec 2026): the zero vector the former member m_bond_orders held, built on
+/// demand (no caller in the tree reads it: EnergyCalculator::BondOrders() is its only consumer
+/// and has no caller). Length N(N-1)/2 after InitialiseMolecule, 0 before, as before.
 Vector GFNFF::BondOrders() const
 {
-    return m_bond_orders;
+    return Vector::Zero(m_bond_order_count);
 }
 
 // =================================================================================
@@ -5085,6 +5092,9 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSet()
 
     // Phase 1: Bonds (native — no JSON)
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
+    // Dec 2026: the Phase-2 solve of the topology set-up was the only user of the EEQ solver's own
+    // distance buffer (N(N+1)/2 doubles); release it now instead of carrying it through the set-up.
+    if (m_eeq_solver) m_eeq_solver->releaseOwnDistanceBuffer();
     gfnffMemCheckpoint("after_topology");   // Dec 2026: topology, Phase-1 EEQ, Hueckel
     params.bonds = generateBondsNative(topo_info);
     if (do_timing) t_bonds = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
@@ -6308,12 +6318,12 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
         CurcumaLogger::info("=== getGFNFFBondParameters() pibo Debug (first call) ===");
         CurcumaLogger::param("pi_bond_orders.size()", std::to_string(topo.pi_bond_orders.size()));
         CurcumaLogger::param("m_atomcount", std::to_string(m_atomcount));
-        CurcumaLogger::param("expected_size", std::to_string(m_atomcount * (m_atomcount + 1) / 2));
+        CurcumaLogger::param("expected_size", std::to_string(static_cast<std::int64_t>(m_atomcount) * (m_atomcount + 1) / 2));
     }
 
     if (!topo.pi_bond_orders.empty()) {
-        int pibo_idx = lin(atom1, atom2);
-        if (pibo_idx >= 0 && pibo_idx < static_cast<int>(topo.pi_bond_orders.size())) {
+        const std::int64_t pibo_idx = lin(atom1, atom2);   // 64-bit (Dec 2026)
+        if (pibo_idx >= 0 && pibo_idx < topo.pi_bond_orders.size()) {
             pibo = topo.pi_bond_orders[pibo_idx];
 
             if (std::getenv("CURCUMA_PIBO_DUMP")) {
@@ -7224,8 +7234,8 @@ GFNFF::GFNFFAngleParams GFNFF::getGFNFFAngleParameters(int atom_i, int atom_j, i
                     // Formula: sumppi = pbo(lin(j,i)) + pbo(lin(j,k))
                     //          f2 = 1.0 - sumppi*0.7
                     if (!topo_info.pi_bond_orders.empty()) {
-                        int idx_ji = lin(atom_j, atom_i);
-                        int idx_jk = lin(atom_j, atom_k);
+                        const std::int64_t idx_ji = lin(atom_j, atom_i);   // 64-bit (Dec 2026)
+                        const std::int64_t idx_jk = lin(atom_j, atom_k);
 
                         // Bounds check for safety
                         if (idx_ji < topo_info.pi_bond_orders.size() &&
@@ -9657,7 +9667,7 @@ void GFNFF::buildNeighborListSet(GFNFFTopology& topo, std::vector<std::vector<in
     }
 }
 
-std::vector<double> GFNFF::calculatePiBondOrders(
+PiBondOrderTable GFNFF::calculatePiBondOrders(
     const std::vector<std::pair<int,int>>& bond_list,
     const std::vector<int>& hybridization,
     const std::vector<int>& pi_fragments,
@@ -9685,8 +9695,10 @@ std::vector<double> GFNFF::calculatePiBondOrders(
      *    - Much faster (no eigenvalue calculation)
      */
 
-    // Calculate size needed for triangular storage
-    int max_index = m_atomcount * (m_atomcount + 1) / 2;
+    // Size of the (virtual) triangle; 64-bit since Dec 2026 (int overflowed for N > 65535).
+    // Dec 2026: the result is a sparse PiBondOrderTable (huckel_solver.h): only the written
+    // bond entries are stored, unwritten pairs read +0.0 as in the former zero-filled vector.
+    const std::int64_t max_index = static_cast<std::int64_t>(m_atomcount) * (m_atomcount + 1) / 2;
 
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::info("=== calculatePiBondOrders() Debug ===");
@@ -9717,7 +9729,7 @@ std::vector<double> GFNFF::calculatePiBondOrders(
                                     : std::vector<int>(m_atomcount, 0);
 
         // Call the HuckelSolver
-        std::vector<double> pi_bond_orders = m_huckel_solver->calculatePiBondOrders(
+        PiBondOrderTable pi_bond_orders = m_huckel_solver->calculatePiBondOrders(
             m_atoms,
             hybridization,
             pi_fragments,
@@ -9729,15 +9741,19 @@ std::vector<double> GFNFF::calculatePiBondOrders(
             pi_atoms_final
         );
 
-        // Ensure correct size
-        if (pi_bond_orders.size() < static_cast<size_t>(max_index)) {
-            pi_bond_orders.resize(max_index, 0.0);
+        // The solver sets the virtual size N(N+1)/2 itself (former resize to max_index was a no-op
+        // for every caller: the solver's natoms is m_atomcount).
+        if (pi_bond_orders.size() < max_index) {
+            PiBondOrderTable grown;
+            grown.reset(max_index);
+            for (const auto& [idx, v] : pi_bond_orders.entries()) grown.set(idx, v);
+            pi_bond_orders = std::move(grown);
         }
 
         if (CurcumaLogger::get_verbosity() >= 2) {
-            int nonzero = 0;
-            for (double pbo : pi_bond_orders) {
-                if (std::abs(pbo) > 0.01) nonzero++;
+            int nonzero = 0;   // unwritten slots are 0 and never counted
+            for (const auto& entry : pi_bond_orders.entries()) {
+                if (std::abs(entry.second) > 0.01) nonzero++;
             }
             CurcumaLogger::success(fmt::format(
                 "Full Hückel: {}/{} non-zero " SYM_PI "-bond orders",
@@ -9747,7 +9763,7 @@ std::vector<double> GFNFF::calculatePiBondOrders(
         // DEBUG: Show first few pibo values (Claude Generated Jan 15, 2026)
         if (CurcumaLogger::get_verbosity() >= 3) {
             CurcumaLogger::info("=== Full Hückel: First 10 pibo values ===");
-            for (size_t k = 0; k < std::min(size_t(10), pi_bond_orders.size()); k++) {
+            for (std::int64_t k = 0; k < std::min<std::int64_t>(10, pi_bond_orders.size()); k++) {
                 if (std::abs(pi_bond_orders[k]) > 1e-6) {
                     CurcumaLogger::info(fmt::format("  pibo[{}] = {:.6f}", k, pi_bond_orders[k]));
                 }
@@ -9764,7 +9780,8 @@ std::vector<double> GFNFF::calculatePiBondOrders(
         CurcumaLogger::info("Using simplified approximation for " SYM_PI "-bond orders");
     }
 
-    std::vector<double> pi_bond_orders(max_index, 0.0);
+    PiBondOrderTable pi_bond_orders;
+    pi_bond_orders.reset(max_index);
 
     // Iterate through all bonds and estimate π-bond orders
     for (const auto& [atom_i, atom_j] : bond_list) {
@@ -9799,8 +9816,8 @@ std::vector<double> GFNFF::calculatePiBondOrders(
         // All other cases (sp3-sp3, sp3-sp2, sp3-sp, terminal, hypervalent) remain pbo=0.0
 
         // Store in triangular format using lin(i,j)
-        int idx = lin(atom_i, atom_j);
-        pi_bond_orders[idx] = pbo;
+        const std::int64_t idx = lin(atom_i, atom_j);
+        pi_bond_orders.set(idx, pbo);
 
         // Simplified-approx counterpart of the Fortran itmp bookkeeping (see the full-Hückel
         // path in HuckelSolver::calculatePiBondOrders): both ends of a conjugated bond count
@@ -9820,9 +9837,9 @@ std::vector<double> GFNFF::calculatePiBondOrders(
     }
 
     if (CurcumaLogger::get_verbosity() >= 2) {
-        int nonzero = 0;
-        for (double pbo : pi_bond_orders) {
-            if (pbo > 0.0) nonzero++;
+        int nonzero = 0;   // unwritten slots are 0 and never counted
+        for (const auto& entry : pi_bond_orders.entries()) {
+            if (entry.second > 0.0) nonzero++;
         }
         CurcumaLogger::success(fmt::format(
             "Simplified approx: {}/{} non-zero " SYM_PI "-bond orders",
@@ -12437,8 +12454,8 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
                 else if (hyb_i == 2 || hyb_j == 2) bb = 2;                          // sp-sp2
             }
             if (bb != 3 && bb < 5 && !topo_info.pi_bond_orders.empty()) {
-                int idx = lin(atom_i, atom_j);
-                double pibo_ij = (idx >= 0 && idx < static_cast<int>(topo_info.pi_bond_orders.size()))
+                const std::int64_t idx = lin(atom_i, atom_j);   // 64-bit (Dec 2026)
+                double pibo_ij = (idx >= 0 && idx < topo_info.pi_bond_orders.size())
                                      ? topo_info.pi_bond_orders[idx] : 0.0;
                 if (pibo_ij > 0.1) topo_info.bond_types[bond_idx] = 2;
             }

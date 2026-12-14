@@ -3383,6 +3383,101 @@ Vector EEQSolver::calculateTopologyCharges(
     return res.empty() ? Vector() : res.front();
 }
 
+// ===== Topological (bond-graph) distances: shared helpers =====
+// Claude Generated (Dec 2026): split out of computeTopologicalDistancesSparse so the Phase-1 matrix
+// build can run one Dijkstra row at a time (no dense N x N distance matrix, no N^2 float array).
+// The arithmetic is the former statement for statement: float32 edge weights and path sums
+// (Fortran real(sp)), early termination above TDIST_THR, cutoff RABD_CUTOFF, then
+// RFGOED1 * d / autoaa in double.
+namespace {
+constexpr float kRabdCutoffF = 13.0f;   // Fortran gfnff_ini.f90:88, real(sp)
+constexpr float kTdistThrF   = 12.0f;   // Fortran gfnff_param.f90:776, real(sp)
+constexpr double kRfgoed1    = 1.175;   // gfnff_param.f90:817
+}  // namespace
+
+/// Undirected bond graph with float32 weights r_cov(i) + r_cov(j) (Angstrom). Claude Generated (Dec 2026).
+EEQSolver::TopoGraph EEQSolver::buildTopologicalGraph(const std::vector<int>& atoms, const TopologyInput& topology)
+{
+    const int natoms = atoms.size();
+    TopoGraph adj(natoms);
+    for (int i = 0; i < natoms; ++i) {
+        float rad_i = static_cast<float>(topology.covalent_radii[i]);
+        for (int j : topology.neighbor_lists[i]) {
+            float bond = rad_i + static_cast<float>(topology.covalent_radii[j]);
+            // BUGFIX (Jul 2026): symmetrize the graph, matching Fortran
+            // (gfnff_ini.f90:438-441 sets BOTH rabd(k,i) and rabd(i,k)) and the
+            // Floyd-Warshall variant of this function. neighbor_lists (== Fortran
+            // nbdum/topo%nb) is ASYMMETRIC for eta bonds: the metal lists the eta
+            // ligand (nbf) but the eta ligand omits the metal (nbm, gfnff_ini2.f90:199).
+            // A directed adjacency therefore left the eta ligand disconnected from the
+            // metal in the topological graph, so its Phase-1 topology charge (qa) — and
+            // hence the metal-bond fqq — was wrong (e.g. PR15 eta C: +0.030 vs -0.070).
+            adj[i].push_back({j, bond});
+            adj[j].push_back({i, bond});
+        }
+    }
+    return adj;
+}
+
+/// Dijkstra from src with early termination at TDIST_THR; dist[0..N) receives the float32 path
+/// lengths (RABD_CUTOFF where unreached, 0 at src). pq is a reusable (empty) heap. Claude Generated (Dec 2026).
+void EEQSolver::topologicalDistanceRow(int src, const TopoGraph& adj, float* dist, TopoDijkstraQueue& pq)
+{
+    const int natoms = static_cast<int>(adj.size());
+    std::fill(dist, dist + natoms, kRabdCutoffF);
+    dist[src] = 0.0f;
+
+    pq.push({0.0f, src});
+    while (!pq.empty()) {
+        auto [d, u] = pq.top();
+        pq.pop();
+
+        // Skip if we already found a shorter path
+        if (d > dist[u]) continue;
+
+        // Early termination: no need to explore beyond cutoff
+        if (d > kTdistThrF) continue;
+
+        for (const auto& edge : adj[u]) {
+            // float32 addition matching Fortran real(sp) arithmetic
+            float new_dist = d + edge.weight;
+
+            if (new_dist < dist[edge.to]) {
+                dist[edge.to] = new_dist;
+                pq.push({new_dist, edge.to});
+            }
+        }
+    }
+}
+
+/// Cutoff and Angstrom -> Bohr scaling of one float32 path length (former conversion loop). Claude Generated (Dec 2026).
+double EEQSolver::topologicalDistanceToBohr(float rij)
+{
+    const double BOHR_TO_ANGSTROM = GFNFFParameters::gfnff_autoaa;  // reference-table constant (0.52917726 in a legacy-unit build), Sep 2026
+    double val = (rij > kTdistThrF)
+        ? static_cast<double>(kRabdCutoffF)
+        : static_cast<double>(rij);
+    return kRfgoed1 * val / BOHR_TO_ANGSTROM;
+}
+
+/// Verbosity-3 dump of the first rows (former output of computeTopologicalDistancesSparse). Claude Generated (Dec 2026).
+void EEQSolver::printTopologicalDistanceHead(const TopoGraph& adj, int natoms)
+{
+    const double BOHR_TO_ANGSTROM = GFNFFParameters::gfnff_autoaa;
+    std::vector<float> row(natoms);
+    TopoDijkstraQueue pq;
+    std::cerr << "\n=== Dijkstra Topological Distances (float32, Bohr) ===" << std::endl;
+    for (int i = 0; i < std::min(5, natoms); ++i) {
+        topologicalDistanceRow(i, adj, row.data(), pq);
+        for (int j = 0; j < i; ++j) {
+            double d = topologicalDistanceToBohr(row[j]);
+            if (d < kRfgoed1 * kRabdCutoffF / BOHR_TO_ANGSTROM - 1.0)
+                std::cerr << fmt::format("  d_topo[{},{}] = {:.6f} Bohr", i, j, d) << std::endl;
+        }
+    }
+    std::cerr << "========================================\n" << std::endl;
+}
+
 std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     const std::vector<int>& atoms,
     const Matrix& geometry_bohr,
@@ -3533,24 +3628,30 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     // → Larger Coulomb terms → Larger charges → Wrong dispersion
     //
     // Claude Generated December 2025
-    Matrix topo_dist;
     if (topology.has_value()) {
         // Use Dijkstra topological distances (sparse graph, O(N·E·logN))
-        topo_dist = computeTopologicalDistancesSparse(atoms, *topology);
-
-        // CRITICAL FIX (Jan 2, 2026): Cache topological distances for Phase 2 reuse
-        // Reference: XTB gfnff_ini2.f90:1189-1199 uses same 'pair' array for both phases
-        // Phase 2 must NOT recalculate with geometric distances!
+        // Claude Generated (Dec 2026): computed one source row at a time inside the matrix build
+        // (per-thread float row + heap) instead of a dense N x N double matrix plus an N^2 float
+        // array next to A (peak 2.5 N^2 doubles -> 1.0 at 25k atoms). Row i is the same Dijkstra
+        // run as row i of computeTopologicalDistancesSparse, so every r below is bitwise the former
+        // topo_dist(i, j).
+        const TopoGraph topo_graph = buildTopologicalGraph(atoms, *topology);
+        if (m_verbosity >= 3) printTopologicalDistanceHead(topo_graph, natoms);
 
         // Setup off-diagonal Coulomb matrix with topological distances.
         // Claude Generated (Sep 2026): each (i,j)/(j,i) pair is written by exactly one row i,
         // so the rows can run in parallel with an identical result (7320 atoms: 26.8 M erf
         // evaluations, previously serial in both q-loop passes). The OpenMP team size is the
         // GFN-FF budget opened by GFNFF::calculateTopologyInfo.
-        #pragma omp parallel for schedule(dynamic, 32)
+        #pragma omp parallel
+        {
+        std::vector<float> topo_row(natoms);
+        TopoDijkstraQueue topo_pq;
+        #pragma omp for schedule(dynamic, 32)
         for (int i = 0; i < natoms; ++i) {
+            topologicalDistanceRow(i, topo_graph, topo_row.data(), topo_pq);
             for (int j = 0; j < i; ++j) {
-                double r = topo_dist(i, j);  // Topological distance in Bohr
+                double r = topologicalDistanceToBohr(topo_row[j]);  // Topological distance in Bohr
 
                 if (r > 1e6) {
                     // Unconnected atoms - use zero Coulomb term
@@ -3569,6 +3670,7 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
                 A(j, i) = coulomb;
             }
         }
+        }  // omp parallel
     } else {
         // Fallback to geometric distances (old behavior, acceptable for non-GFN-FF uses like D4)
         // Only warn at high verbosity since this is expected for universal EEQ usage
@@ -3645,7 +3747,18 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     if (m_verbosity >= 3 && natoms <= 10) {
         std::cerr << "\n========== PHASE 1 EEQ FULL DIAGNOSTICS ==========" << std::endl;
 
-        // Print topological distances
+        // Print topological distances (Dec 2026: recomputed here, the build above keeps no matrix)
+        Matrix topo_dist;
+        if (topology.has_value()) {
+            const TopoGraph g = buildTopologicalGraph(atoms, *topology);
+            std::vector<float> row(natoms);
+            TopoDijkstraQueue pq;
+            topo_dist.resize(natoms, natoms);
+            for (int i = 0; i < natoms; ++i) {
+                topologicalDistanceRow(i, g, row.data(), pq);
+                for (int j = 0; j < natoms; ++j) topo_dist(i, j) = topologicalDistanceToBohr(row[j]);
+            }
+        }
         if (topology.has_value()) {
             std::cerr << "\nTopological distances (Bohr):" << std::endl;
             for (int i = 0; i < natoms; ++i) {
@@ -3796,98 +3909,26 @@ Matrix EEQSolver::computeTopologicalDistancesSparse(
 ) const {
     const int natoms = atoms.size();
 
-    // Same constants as Floyd-Warshall version — MUST match for numerical consistency
-    const float RABD_CUTOFF_F = 13.0f;   // Fortran gfnff_ini.f90:88, real(sp)
-    const float TDIST_THR_F   = 12.0f;   // Fortran gfnff_param.f90:776, real(sp)
-    const double RFGOED1 = 1.175;         // gfnff_param.f90:817
-    const double BOHR_TO_ANGSTROM = GFNFFParameters::gfnff_autoaa;  // reference-table constant (0.52917726 in a legacy-unit build), Sep 2026
+    // Claude Generated (Dec 2026): row-wise. The former version filled a flat float array of
+    // natoms*natoms entries (int index, overflow above 46340 atoms; 0.5 N^2 doubles of memory next
+    // to the result) and converted it afterwards. Each source row is an independent Dijkstra run, so
+    // computing it into a per-thread row buffer and converting it at once gives the same values.
+    const auto graph = buildTopologicalGraph(atoms, topology);
 
-    // Pre-compute float32 bond weights (sum of covalent radii per bond)
-    // Build adjacency list with edge weights for Dijkstra
-    struct Edge { int to; float weight; };
-    std::vector<std::vector<Edge>> adj(natoms);
-    for (int i = 0; i < natoms; ++i) {
-        float rad_i = static_cast<float>(topology.covalent_radii[i]);
-        for (int j : topology.neighbor_lists[i]) {
-            float bond = rad_i + static_cast<float>(topology.covalent_radii[j]);
-            // BUGFIX (Jul 2026): symmetrize the graph, matching Fortran
-            // (gfnff_ini.f90:438-441 sets BOTH rabd(k,i) and rabd(i,k)) and the
-            // Floyd-Warshall variant of this function. neighbor_lists (== Fortran
-            // nbdum/topo%nb) is ASYMMETRIC for eta bonds: the metal lists the eta
-            // ligand (nbf) but the eta ligand omits the metal (nbm, gfnff_ini2.f90:199).
-            // A directed adjacency therefore left the eta ligand disconnected from the
-            // metal in the topological graph, so its Phase-1 topology charge (qa) — and
-            // hence the metal-bond fqq — was wrong (e.g. PR15 eta C: +0.030 vs -0.070).
-            adj[i].push_back({j, bond});
-            adj[j].push_back({i, bond});
-        }
-    }
-
-    // Flat float32 result array (same layout as Floyd-Warshall)
-    std::vector<float> rabd(natoms * natoms, RABD_CUTOFF_F);
-    for (int i = 0; i < natoms; ++i)
-        rabd[i * natoms + i] = 0.0f;
-
-    // Multi-source Dijkstra with early termination at TDIST_THR
-    // Each source atom is independent → parallelizable
-    #pragma omp parallel for schedule(dynamic)
-    for (int src = 0; src < natoms; ++src) {
-        // Per-thread min-heap: (distance, node)
-        using PQEntry = std::pair<float, int>;
-        std::priority_queue<PQEntry, std::vector<PQEntry>, std::greater<PQEntry>> pq;
-
-        // dist array for this source — use the row in rabd directly
-        float* dist = &rabd[src * natoms];
-        // dist is already initialized to RABD_CUTOFF_F, with dist[src] = 0
-
-        pq.push({0.0f, src});
-
-        while (!pq.empty()) {
-            auto [d, u] = pq.top();
-            pq.pop();
-
-            // Skip if we already found a shorter path
-            if (d > dist[u]) continue;
-
-            // Early termination: no need to explore beyond cutoff
-            if (d > TDIST_THR_F) continue;
-
-            for (const auto& edge : adj[u]) {
-                // float32 addition matching Fortran real(sp) arithmetic
-                float new_dist = d + edge.weight;
-
-                if (new_dist < dist[edge.to]) {
-                    dist[edge.to] = new_dist;
-                    pq.push({new_dist, edge.to});
-                }
-            }
-        }
-    }
-
-    // Convert to double Matrix with cutoff and Angstrom→Bohr scaling
-    // (identical to Floyd-Warshall version)
     Matrix result(natoms, natoms);
-    for (int i = 0; i < natoms; ++i) {
-        for (int j = 0; j < natoms; ++j) {
-            float rij = rabd[i * natoms + j];
-            double val = (rij > TDIST_THR_F)
-                ? static_cast<double>(RABD_CUTOFF_F)
-                : static_cast<double>(rij);
-            result(i, j) = RFGOED1 * val / BOHR_TO_ANGSTROM;
+    #pragma omp parallel
+    {
+        std::vector<float> row(natoms);
+        TopoDijkstraQueue pq;
+        #pragma omp for schedule(dynamic)
+        for (int src = 0; src < natoms; ++src) {
+            topologicalDistanceRow(src, graph, row.data(), pq);
+            for (int j = 0; j < natoms; ++j)
+                result(src, j) = topologicalDistanceToBohr(row[j]);
         }
     }
 
-    if (m_verbosity >= 3) {
-        std::cerr << "\n=== Dijkstra Topological Distances (float32, Bohr) ===" << std::endl;
-        for (int i = 0; i < std::min(5, natoms); ++i) {
-            for (int j = 0; j < i; ++j) {
-                double d = result(i, j);
-                if (d < RFGOED1 * RABD_CUTOFF_F / BOHR_TO_ANGSTROM - 1.0)
-                    std::cerr << fmt::format("  d_topo[{},{}] = {:.6f} Bohr", i, j, d) << std::endl;
-            }
-        }
-        std::cerr << "========================================\n" << std::endl;
-    }
+    if (m_verbosity >= 3) printTopologicalDistanceHead(graph, natoms);
 
     return result;
 }
@@ -4109,10 +4150,10 @@ Vector EEQSolver::calculateFinalCharges(
     // Oct 2026: the external buffer is read in place (no 214 MB zero + copy per step). Its lifetime
     // is the whole energy call (GFNFF::m_shared_srab, set in GFNFF::Calculation before prepareCNAndEEQ),
     // and calculateFinalCharges only reads it. The atoms-too-close scan runs on the pool.
-    const int srab_expected = natoms * (natoms + 1) / 2;
+    const Eigen::Index srab_expected = static_cast<Eigen::Index>(natoms) * (natoms + 1) / 2;   // 64-bit (Dec 2026)
     const bool use_external_srab = (m_external_srab != nullptr)
                                 && (m_external_srab->size() == srab_expected);
-    const double* srab = m_phase2_distances.data();   // packed lower triangle, srab[i*(i+1)/2 + j]
+    const double* srab = nullptr;   // packed lower triangle, srab[i*(i+1)/2 + j]; set below
     if (use_external_srab) {
         srab = m_external_srab->data();
         // Quick atoms-too-close scan (only off-diagonal slots); rows striped over the workers.
@@ -4146,6 +4187,11 @@ Vector EEQSolver::calculateFinalCharges(
             return generateFallbackCharges(natoms, total_charge, "zero distance in Phase 2 (external srab)");
         }
     } else {
+    // Dec 2026: the own buffer is allocated here on demand (no longer by ensurePhase2Buffers), so
+    // it exists only while a caller without external distances needs it (releaseOwnDistanceBuffer).
+    if (m_phase2_distances.size() != srab_expected)
+        m_phase2_distances.resize(srab_expected);
+    srab = m_phase2_distances.data();
     m_phase2_distances_written = true;   // Dec 2026: memory balance (pages of the own buffer are touched)
     m_phase2_distances.setZero();
 
@@ -4161,7 +4207,7 @@ Vector EEQSolver::calculateFinalCharges(
         int T = std::min(num_threads, natoms);
         auto dist_worker = [&](int t_id) {
             for (int i = t_id; i < natoms; i += T) {
-                const int ii = i * (i + 1) / 2;  // packed row offset
+                const size_t ii = static_cast<size_t>(i) * (i + 1) / 2;  // packed row offset (64-bit, Dec 2026)
                 for (int j = 0; j < i; ++j) {
                     double dx = geometry_bohr(i, 0) - geometry_bohr(j, 0);
                     double dy = geometry_bohr(i, 1) - geometry_bohr(j, 1);
@@ -4191,7 +4237,7 @@ Vector EEQSolver::calculateFinalCharges(
         }
     } else {
         for (int i = 0; i < natoms; ++i) {
-            const int ii = i * (i + 1) / 2;
+            const size_t ii = static_cast<size_t>(i) * (i + 1) / 2;   // 64-bit (Dec 2026)
             for (int j = 0; j < i; ++j) {
                 double dx = geometry_bohr(i, 0) - geometry_bohr(j, 0);
                 double dy = geometry_bohr(i, 1) - geometry_bohr(j, 1);
@@ -4218,7 +4264,7 @@ Vector EEQSolver::calculateFinalCharges(
     }
     // WP-FF-Packed-Triangular: lookup helper. Assumes j < i (Coulomb-build only reads lower triangle).
     auto dist = [&](int i, int j) -> double {
-        return srab[i * (i + 1) / 2 + j];
+        return srab[static_cast<size_t>(i) * (i + 1) / 2 + j];   // 64-bit (Dec 2026)
     };
 
     // Oct 2026: the WP7-D contact scan (minimum inter-fragment distance, O(N^2) per call) is gone:

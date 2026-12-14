@@ -31,7 +31,7 @@
 // Main Entry Point
 // ============================================================================
 
-std::vector<double> HuckelSolver::calculatePiBondOrders(
+PiBondOrderTable HuckelSolver::calculatePiBondOrders(
     const std::vector<int>& atoms,
     const std::vector<int>& hybridization,
     const std::vector<int>& pi_fragments,
@@ -46,9 +46,12 @@ std::vector<double> HuckelSolver::calculatePiBondOrders(
     const int nbonds = static_cast<int>(bonds.size());
 
     // Initialize π-bond orders to zero
-    // Triangular storage: pbo[huckel_lin(i,j)] for atom pair (i,j)
-    int ntriangular = natoms * (natoms + 1) / 2;
-    std::vector<double> pbo(ntriangular, 0.0);
+    // Triangular addressing: pbo[huckel_lin(i,j)] for atom pair (i,j).
+    // Claude Generated (Dec 2026): sparse table with the virtual size N(N+1)/2 (64-bit) instead of
+    // a zero-filled dense vector; unwritten pairs read +0.0 exactly as before.
+    const std::int64_t ntriangular = static_cast<std::int64_t>(natoms) * (natoms + 1) / 2;
+    PiBondOrderTable pbo;
+    pbo.reset(ntriangular);
 
     // Fortran itmp / post-Hückel piadr (gfnff_ini.f90:1009-1016)
     if (pi_atoms_final) {
@@ -231,7 +234,7 @@ std::vector<double> HuckelSolver::calculatePiBondOrders(
             if (ia >= 0 && ja >= 0) {
                 // Bond order is the density matrix element
                 double bond_order = P_old(ja, ia);
-                pbo[huckel_lin(ii, jj)] = bond_order;
+                pbo.set(huckel_lin(ii, jj), bond_order);
 
                 // Fortran gfnff_ini.f90:1009-1010 marks BOTH ends here (itmp), independent
                 // of the bond-order value; line 1016 then replaces piadr with it.

@@ -79,9 +79,10 @@ using json = nlohmann::json;
  *
  * Formula (C++ 0-based): lin = min(i,j) + max(i,j)*(max(i,j)+1)/2
  */
-inline int lin(int i, int j) {
-    int imax = std::max(i, j);
-    int imin = std::min(i, j);
+inline std::int64_t lin(int i, int j) {
+    // Claude Generated (Dec 2026): 64-bit result; imax*(imax+1) overflowed int for imax > 46340.
+    const std::int64_t imax = std::max(i, j);
+    const std::int64_t imin = std::min(i, j);
     return imin + imax * (imax + 1) / 2;
 }
 
@@ -546,7 +547,7 @@ public:
 
         // Bond classification
         std::vector<int> bond_types;                             // Per-bond type (1-7)
-        std::vector<double> pi_bond_orders;                      // Triangular lin(i,j) format
+        PiBondOrderTable pi_bond_orders;                         // addressed by lin(i,j); sparse since Dec 2026 (huckel_solver.h)
 
         // Cached EEQ element parameters (performance optimization)
         std::vector<double> eeq_chi;                             // Electronegativity per atom
@@ -785,7 +786,11 @@ public:
 
     /**
      * @brief Get bond orders (Wiberg bond orders)
-     * @return Vector of bond orders
+     * @return Zero vector of length N(N-1)/2 (GFN-FF computes no Wiberg orders)
+     *
+     * Claude Generated (Dec 2026): built on demand. The former member m_bond_orders held the same
+     * zero vector permanently (2.5 GB at 25k atoms) and was never written after its allocation;
+     * the return value (length fixed at InitialiseMolecule, empty before) is unchanged.
      */
     Vector BondOrders() const;
 
@@ -1624,9 +1629,9 @@ public:
     /// Packed lower-triangular index for atom pair (i, j) with i != j.
     /// 0-based: idx = i*(i+1)/2 + j  for i > j.
     /// Caller responsible for i != j; diagonal not stored in packed form.
-    static inline int triIdx(int i, int j) noexcept {
+    static inline std::int64_t triIdx(int i, int j) noexcept {
         if (j > i) { int t = i; i = j; j = t; }
-        return i * (i + 1) / 2 + j;
+        return static_cast<std::int64_t>(i) * (i + 1) / 2 + j;   // 64-bit (Dec 2026)
     }
 
 private:
@@ -2468,9 +2473,9 @@ private:
      * @param pi_fragments Pi-system fragment IDs
      * @param charges EEQ atomic charges (needed for full Hückel)
      * @param geometry_bohr N×3 geometry matrix in Bohr (P2a: replaces distance matrix)
-     * @return Vector of π-bond orders in triangular format (access via lin(i,j))
+     * @return π-bond orders addressed by lin(i,j) (sparse table, Dec 2026; unwritten pairs read 0)
      */
-    std::vector<double> calculatePiBondOrders(
+    PiBondOrderTable calculatePiBondOrders(
         const std::vector<std::pair<int,int>>& bond_list,
         const std::vector<int>& hybridization,
         const std::vector<int>& pi_fragments,
@@ -3009,7 +3014,7 @@ private:
 
     double m_energy_total; ///< Total energy in Hartree
     Vector m_charges; ///< Atomic partial charges
-    Vector m_bond_orders; ///< Wiberg bond orders
+    Eigen::Index m_bond_order_count = 0; ///< length of the zero vector BondOrders() returns (N(N-1)/2, set at init; Dec 2026)
 
     // Geometry change detector for intelligent caching
     mutable GeometryChangeDetector m_geometry_tracker;

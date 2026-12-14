@@ -97,10 +97,13 @@
 // 34 = Dec 5 2026, merge of the SCF state file (branch feature/wavefunction-restart, there numbered 32 and 33
 //      for different layouts than devel/methods): XTB m_wf_* members, GpuScfBackend::supportsScfState,
 //      residentGetState, residentSetMixer.
+// 35 = Dec 14 2026, feature/gfnff-large-systems (GFN-FF memory at large N): GFNFF lost m_bond_orders (Vector) and
+//      gained m_bond_order_count (Eigen::Index); GFNFFTopology::pi_bond_orders is a PiBondOrderTable (huckel_solver.h)
+//      instead of std::vector<double>; lin()/triIdx() return int64. EEQSolver layout unchanged (static helpers only).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 34
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 35
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

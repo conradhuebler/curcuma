@@ -39,6 +39,9 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include <functional>
+#include <queue>
+#include <utility>
 #include <memory>
 #include <optional>
 
@@ -542,6 +545,13 @@ public:
         m_external_srab_too_close = too_close;
     }
 
+    /// Claude Generated (Dec 2026): free the solver's own packed distance buffer
+    /// (m_phase2_distances, N(N+1)/2 doubles = 2.5 GB at 25k atoms). It is only written and read
+    /// by a calculateFinalCharges call without external distances (the topology set-up); every
+    /// energy call afterwards reads the caller's buffer. Such a call reallocates it on demand and
+    /// overwrites every slot it reads, so releasing it never changes a result.
+    void releaseOwnDistanceBuffer() const { Eigen::VectorXd().swap(m_phase2_distances); }
+
     /// WP5 (June 2026): self-consistent implicit-solvation reaction field. When set,
     /// calculateFinalCharges adds this symmetric nat×nat Born matrix B into the
     /// top-left block of the augmented EEQ matrix before the linear solve, so the
@@ -838,6 +848,22 @@ private:
         const std::vector<bool>& is_amide,
         const std::optional<TopologyInput>& topology
     ) const;
+
+    /// Claude Generated (Dec 2026): bond graph and one-row Dijkstra of the topological distances,
+    /// shared by computeTopologicalDistancesSparse and the row-wise Phase-1 matrix build
+    /// (definitions and arithmetic notes in eeq_solver.cpp).
+    struct TopoGraphEdge { int to; float weight; };
+    using TopoGraph = std::vector<std::vector<TopoGraphEdge>>;
+    using TopoDijkstraQueue = std::priority_queue<std::pair<float, int>, std::vector<std::pair<float, int>>,
+                                                  std::greater<std::pair<float, int>>>;
+    /// Undirected graph, float32 weights r_cov(i) + r_cov(j) in Angstrom.
+    static TopoGraph buildTopologicalGraph(const std::vector<int>& atoms, const TopologyInput& topology);
+    /// float32 path lengths from src into dist[0..N) (RABD_CUTOFF where unreached); pq must be empty.
+    static void topologicalDistanceRow(int src, const TopoGraph& adj, float* dist, TopoDijkstraQueue& pq);
+    /// Cutoff at TDIST_THR and scaling RFGOED1 * d / autoaa (Bohr) of one path length.
+    static double topologicalDistanceToBohr(float rij);
+    /// Verbosity-3 dump of the first five rows (stderr).
+    static void printTopologicalDistanceHead(const TopoGraph& adj, int natoms);
 
     /**
      * @brief Compute topological distances via multi-source Dijkstra (O(N·E·logN))
@@ -1223,7 +1249,7 @@ private:
     //   Diagonal slot exists but is never written (atom self-distance is meaningless;
     //   Coulomb diagonal is built from gam_corrected + TSQRT2PI/sqrt(alpha) separately).
     //   Matches the convention used by GFNFF::triIdx / m_shared_srab / m_external_srab.
-    mutable Eigen::VectorXd m_phase2_distances;  ///< packed lower-triangular distance buffer
+    mutable Eigen::VectorXd m_phase2_distances;  ///< packed lower-triangular distance buffer (allocated on demand, Dec 2026)
     mutable Matrix m_phase2_A;           ///< (N+nfrag)×(N+nfrag) augmented matrix buffer
     mutable Vector m_phase2_rhs;         ///< (N+nfrag) RHS vector buffer
     mutable int m_phase2_buf_natoms = 0; ///< Atom count for current buffer size
@@ -1321,8 +1347,8 @@ private:
     void ensurePhase2Buffers(int natoms, int nfrag) const {
         if (natoms != m_phase2_buf_natoms || nfrag != m_phase2_buf_nfrag) {
             int m = natoms + nfrag;
-            // WP-FF-Packed-Triangular: packed lower-triangular = N(N+1)/2 doubles.
-            m_phase2_distances.resize(static_cast<Eigen::Index>(natoms) * (natoms + 1) / 2);
+            // Dec 2026: m_phase2_distances is no longer sized here; calculateFinalCharges allocates
+            // it only on the path that writes it (no external distances), see releaseOwnDistanceBuffer().
             m_phase2_A.resize(m, m);
             m_phase2_rhs.resize(m);
             m_phase2_buf_natoms = natoms;
