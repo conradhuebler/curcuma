@@ -935,10 +935,15 @@ private:
 
     // === Helpers ===
 
-    /// Linear partition range for T threads
+    /// Linear partition range for T threads.
+    /// Claude Generated (Dec 2026): the products t * total and (t + 1) * total are formed in 64 bit;
+    /// in 32 bit they overflow once total > 2^31 / T, e.g. 460e6 D4 pairs at 8 threads (100k atoms),
+    /// which gave negative ranges and a SIGSEGV in the dispersion loop. The result still has to fit
+    /// an int (total < 2^31), as the pair lists are indexed by int.
     static std::pair<int,int> linearRange(int total, int t, int T) {
-        int begin = t * total / T;
-        int end = (t + 1) * total / T;
+        const std::int64_t tot = total;
+        const int begin = static_cast<int>(static_cast<std::int64_t>(t) * tot / T);
+        const int end = static_cast<int>(static_cast<std::int64_t>(t + 1) * tot / T);
         return {begin, end};
     }
 };
