@@ -100,10 +100,13 @@
 // 35 = Dec 14 2026, feature/gfnff-large-systems (GFN-FF memory at large N): GFNFF lost m_bond_orders (Vector) and
 //      gained m_bond_order_count (Eigen::Index); GFNFFTopology::pi_bond_orders is a PiBondOrderTable (huckel_solver.h)
 //      instead of std::vector<double>; lin()/triIdx() return int64. EEQSolver layout unchanged (static helpers only).
+// 36 = Dec 14 2026, feature/gfnff-large-systems (levers H4, H5, H11): EEQSolver gained m_inline_distances,
+//      m_ppcg_packed and m_phase2_packed (PackedUpperBlocks, packed Phase-2 matrix); FFWorkspace gained the compact
+//      D4 pair storage (m_d4_compact, m_d4c_*, m_d4_atom_zeta; m_d4_dispersions is mutable).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 35
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 36
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \
