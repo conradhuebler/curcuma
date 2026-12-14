@@ -260,7 +260,9 @@ struct EEQSolverGPUImpl {
     CudaBuffer<int>     d_atom_frag;
     CudaBuffer<int>     d_frag_off;   // CSR of the atoms of each fragment (ascending), for deterministic fragment sums
     CudaBuffer<int>     d_frag_idx;
-    CudaBuffer<double>  d_rhs_constraint_cols;
+    CudaBuffer<double>  d_rhs_constraint_cols;   ///< Dec 2026: built on first use (ensureConstraintCols)
+    std::vector<int>    h_atom_frag_cols;        ///< Dec 2026: host fragment ids (0-indexed) for that build
+    int                 m_constraint_cols_N = 0; ///< Dec 2026: N of the current d_rhs_constraint_cols, 0 = not built
     CudaBuffer<double>  d_Cz1_general;
     CudaBuffer<double>  d_S_general;
     CudaBuffer<double>  d_lambda_general;
@@ -1402,6 +1404,31 @@ int EEQSolverGPU::getLastCholInfo() const
 // Reference: docs/GPU_WP7_EEQ_LARGE_SYSTEMS.md (Strategie A)
 // ============================================================================
 
+/**
+ * @brief Indicator columns d_rhs_constraint_cols[g*N + i] = (fragment of i == g) for the WP7-A general Schur, WP7-C pcg
+ * and ldlt paths, built on their first call after uploadFragmentTopology(). Claude Generated (Dec 2026).
+ *
+ * Same values and the same blocking H2D copy as the former build inside uploadFragmentTopology(); the projected PCG
+ * (default from eeq_ppcg_min_atoms) never reads them, so it no longer holds N x nfrag doubles. No-op when built.
+ */
+static void ensureConstraintCols(EEQSolverGPUImpl& impl, int N, int nfrag)
+{
+    if (impl.m_constraint_cols_N == N && impl.d_rhs_constraint_cols.n >= N * nfrag) return;
+    if (N <= 0 || nfrag < 1 || static_cast<int>(impl.h_atom_frag_cols.size()) < N) return;
+    const int rhs_cols_size = N * nfrag;
+    std::vector<double> h_constraint_cols(rhs_cols_size, 0.0);
+    for (int i = 0; i < N; ++i) {
+        const int f = impl.h_atom_frag_cols[i];
+        if (f >= 0 && f < nfrag)
+            h_constraint_cols[f * N + i] = 1.0;
+    }
+    impl.d_rhs_constraint_cols.alloc(rhs_cols_size);
+    checkCudaEEQ(cudaMemcpy(impl.d_rhs_constraint_cols.ptr, h_constraint_cols.data(),
+                            (size_t)rhs_cols_size * sizeof(double), cudaMemcpyHostToDevice),
+                 "H2D d_rhs_constraint_cols");
+    impl.m_constraint_cols_N = N;
+}
+
 /// Solve a small dense linear system S·λ = rhs (in-place; nfrag×nfrag) on CPU
 /// via Gauss-elim with partial pivoting. Identical to the routine inlined in
 /// gfnff_gpu_method.cpp:682-711 (kept duplicate to avoid cross-TU helper for now).
@@ -1535,6 +1562,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurGeneral(
             impl.d_atom_frag.n, natoms));
         return false;
     }
+    ensureConstraintCols(impl, natoms, nfrag);   // Dec 2026: built on first use
     if (impl.d_rhs_constraint_cols.n < natoms * nfrag) {
         CurcumaLogger::warn(fmt::format(
             "EEQ WP7-A: rhs_constraint_cols buffer too small ({} < {}), aborting",
@@ -1971,6 +1999,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUPCG(
     if (!impl.m_frag_topo_valid) return false;
     if (impl.m_nfrag_batched != nfrag) return false;
     if (impl.d_atom_frag.n < natoms) return false;
+    ensureConstraintCols(impl, natoms, nfrag);   // Dec 2026: built on first use
     if (impl.d_rhs_constraint_cols.n < natoms * nfrag) return false;
 
     const int N    = natoms;
@@ -3535,18 +3564,17 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
     // --- 8. WP7-A: per-atom fragment id + topology-constant indicator columns ---
     // d_atom_frag[i]               = fraglist[i] - 1 (0-indexed)
     // d_rhs_constraint_cols[g·N+i] = 1.0 if fraglist[i]==g+1, else 0.0
-    const int rhs_cols_size = N * nfrag;
+    // Dec 2026 (Claude Generated): d_rhs_constraint_cols (N x nfrag doubles) is built on first use by the paths that
+    // read it (WP7-A general Schur, WP7-C pcg, ldlt: ensureConstraintCols); the projected PCG never reads it. Same
+    // values as before; a water box of 12498 atoms held 263 MiB here.
     {
         std::vector<int>    h_atom_frag(N, 0);
-        std::vector<double> h_constraint_cols(rhs_cols_size, 0.0);
-        for (int i = 0; i < N; ++i) {
-            int f = fraglist[i] - 1;
-            h_atom_frag[i] = f;
-            if (f >= 0 && f < nfrag)
-                h_constraint_cols[f * N + i] = 1.0;
-        }
+        for (int i = 0; i < N; ++i)
+            h_atom_frag[i] = fraglist[i] - 1;
         impl.d_atom_frag.alloc(N);
-        impl.d_rhs_constraint_cols.alloc(rhs_cols_size);
+        impl.d_rhs_constraint_cols.free();
+        impl.m_constraint_cols_N = 0;
+        impl.h_atom_frag_cols = h_atom_frag;
         impl.d_atom_frag.upload(h_atom_frag.data(), N);
         {   // CSR (Oct 2026): fixed-order fragment sums, see k_frag_sum_csr
             std::vector<int> off(nfrag + 1, 0), idx;
@@ -3562,11 +3590,6 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
             impl.d_frag_idx.alloc(std::max<size_t>(idx.size(), 1));
             if (!idx.empty()) impl.d_frag_idx.upload(idx.data(), idx.size());
         }
-        checkCudaEEQ(cudaMemcpy(impl.d_rhs_constraint_cols.ptr,
-                                 h_constraint_cols.data(),
-                                 (size_t)rhs_cols_size * sizeof(double),
-                                 cudaMemcpyHostToDevice),
-                     "H2D d_rhs_constraint_cols");
     }
     impl.d_Cz1_general.alloc(nfrag);
     impl.d_S_general.alloc(nfrag * nfrag);
@@ -3578,7 +3601,9 @@ void EEQSolverGPU::uploadFragmentTopology(int nfrag,
     // WP7-C: persistent warm-start buffers (sized to current topology).
     // Per-call PCG scratch is grown lazily inside solveSinglePCG.
     impl.d_z1_persistent.alloc(N);
-    impl.d_Z2_persistent.alloc(N * nfrag);
+    // Dec 2026 (Claude Generated): the N x nfrag warm-start columns of the WP7-C pcg are allocated where that solver
+    // stores them (it grows the buffer itself); the projected PCG never touches them. Freed here as alloc() did.
+    impl.d_Z2_persistent.free();
 
     // WP7-E: projected-PCG topology-constant buffers (see EEQSolverGPUImpl for layout).
     {
@@ -3910,6 +3935,8 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurLDLT(
     double cutoff_sq)
 {
     auto& impl = *m_impl;
+    if (nfrag >= 1 && impl.m_frag_topo_valid && impl.m_nfrag_batched == nfrag && impl.d_atom_frag.n >= natoms)
+        ensureConstraintCols(impl, natoms, nfrag);   // Dec 2026: built on first use
     if (nfrag < 1 || !impl.m_frag_topo_valid || impl.m_nfrag_batched != nfrag
         || impl.d_atom_frag.n < natoms || impl.d_rhs_constraint_cols.n < natoms * nfrag) {
         CurcumaLogger::warn("EEQ GPU ldlt: fragment topology not on the device");

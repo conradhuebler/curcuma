@@ -35,8 +35,22 @@ without the switch gave the same energy and gradient md5. ROCm has no report (no
   list is rebuilt during MD (skin 10 Bohr, rebuild at 5 Bohr displacement: step 97 at 300 K for peo_25k); the rebuild
   allocates the sort temporaries on top of everything: 25380 atoms need about 17.4 GB and stop with
   `cudaMalloc failed: out of memory` at step 97 (reference binary 07e148fb, n = 1). Short runs (6 steps) pass.
-- Many fragments: `d_rhs_constraint_cols` and `d_Z2_persistent` are N x nfrag each (peo_water_12k, 12498 atoms:
-  2 x 263 MiB); the projected PCG reads neither.
+- Many fragments: `d_rhs_constraint_cols` and `d_Z2_persistent` were N x nfrag each (peo_water_12k, 12498 atoms:
+  2 x 263 MiB); the projected PCG reads neither. Since the second change of this date they are allocated on first use
+  by the paths that read them (WP7-A Cholesky/general Schur, WP7-C pcg, ldlt; `ensureConstraintCols`, same values).
+  n = 3 each, reference vs new, VRAM peak / step median: peo_water_12k 6594 MiB / 57.0 ms -> 6066 MiB / 57.2 ms,
+  peo_water_25k (24999 atoms) 13380 MiB / 260.4 ms -> 11452 MiB / 260.6 ms; peo_25k (18 fragments) 14650 -> 14642 MiB.
+  peo_water_25k MD 250 steps: reference out of memory at the first D4 rebuild (step 67), new 250 steps with 4 rebuilds.
+
+## Triangular storage of d_A: not done
+
+The ppcg matvec is `cublasDsymv(LOWER, lda = N)`: it reads only the lower triangle, but in the full column-major
+layout. A packed or block-triangular matrix needs another matvec (`cublasDspmv` or an own kernel) whose summation
+order is not that of cuBLAS, so the result is not bitwise the current one. Mapping only the needed pages of the full
+layout (CUDA virtual memory) frees nothing: the unused part of column j is 8 j bytes < 2 MiB granularity. Besides,
+`k_li_blocks` (device local inverse) reads A(idx[r], idx[c]) in block order, i.e. both triangles, and the Cholesky,
+LU and sytrf paths factorise the full matrix. Gain if the bit identity is given up: 4 N^2 bytes (2457 MiB at 25380
+atoms) plus the cuBLAS stack (1.7 GB) with an own kernel; would need a tolerance gate decided by the operator.
 
 ## Memory estimate
 
@@ -44,8 +58,8 @@ without the switch gave the same energy and gradient md5. ROCm has no report (no
 PEO bulk at 2820-25380 atoms), 64 B/pair + 33 B/pair rebuild transient, 8 N^2, the cuBLAS stack (14624 B x SMs x
 threads per SM above 1 GiB), 14 kB/atom, 200 MiB. `checkGPUMemoryAvailable` refuses when the steady part exceeds the
 free memory and warns when the rebuild peak exceeds `threshold` (0.8) of it. Model vs measured: 12690 atoms 5767 vs
-5838 MiB, 25380 atoms 13848 vs 14090 MiB (both lack `d_A_blocks`); peo_water_12k 5671 vs 6032 MiB (N x nfrag
-buffers not modelled). Limits on this card from the model (PEO-like density, 15350 MiB free): 27.3k atoms for a run
+5838 MiB, 25380 atoms 13848 vs 14090 MiB (both lack `d_A_blocks`); peo_water_12k 5671 vs 6032 MiB with
+the N x nfrag buffers, 5505 MiB without them (nvidia-smi peak 6066 minus 561). Limits on this card from the model (PEO-like density, 15350 MiB free): 27.3k atoms for a run
 without a D4 rebuild, 23.3k atoms for MD. 50760 atoms: 37.8 GB steady, refused ("missing 22.8 GB"); before, the
 estimate formed N*N in int and refused by overflow.
 
