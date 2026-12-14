@@ -37,7 +37,10 @@
 #include "../gfnff.h"                  // GFNFF::EEQGPUParams (WP2)
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -432,6 +435,15 @@ public:
                                          const std::vector<double>& topo_charges,
                                          double a1, double a2, double cutoff_bohr,
                                          double r_cut_eval_bohr = 50.0);   ///< S1: per-pair evaluation radius (GFNFF::dispersionRadiiBohr().eval)
+
+    /**
+     * @brief Device buffers of the workspace as (name, bytes) pairs, for the VRAM report of the GPU wrapper.
+     *
+     * Claude Generated (Dec 2026): bookkeeping only (CudaBuffer element counts times element size). The per-pair
+     * D4 arrays are listed one by one (64 B per pair together), the other lists as groups.
+     * @param out appended to; one entry per buffer or group
+     */
+    void deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const;
 
     /**
      * @brief Claude Generated (Nov 2026, S1): homogeneous long-range D4 tail beyond the evaluation radius

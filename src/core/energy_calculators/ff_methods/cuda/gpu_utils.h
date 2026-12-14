@@ -45,19 +45,17 @@ bool getGPUMemoryInfo(size_t& free, size_t& total);
  * @param natoms Number of atoms
  * @return Estimated memory in bytes
  *
- * Memory estimate includes:
- * - SoA coordinate buffers (N * 3 doubles for coords + gradient)
- * - Charge and CN buffers (N doubles each)
- * - EEQ matrix (N * N doubles during solve)
- * - Pair lists (~100 * N integers for dispersion, Coulomb, HB, XB)
- * - Temporary buffers (~50 * N doubles)
+ * CUDA (Dec 2026): calibrated peak model (D4 pair list, its rebuild transient, dense EEQ matrix, cuBLAS symv stack,
+ * per-atom lists), see gfnffMemoryModel() in cuda/gpu_utils.cpp. The ROCm implementation (rocm/gfnff_rocm.hip) keeps
+ * the former estimate (N * N doubles + per-atom buffers + 20 %).
  */
 size_t estimateGFNFFGPUMemory(int natoms);
 
 /**
  * @brief Check if molecule fits in GPU memory.
  * @param natoms Number of atoms
- * @param threshold Fraction of free memory to use (default 0.8)
+ * @param threshold Fraction of free memory to use (default 0.8); CUDA (Dec 2026): refusal only when the steady part
+ *        exceeds the free memory, `threshold` sets the warning level for the D4 rebuild peak
  * @return true if sufficient memory, false if insufficient or on a GPU error
  *
  * Claude Generated (March 2026): Pre-allocation check to avoid OOM.

@@ -25,7 +25,9 @@
 
 #if defined(USE_CUDA) || defined(USE_ROCM)
 
+#include <cstddef>
 #include <memory>
+#include <utility>
 #include <vector>
 #include <string>
 
@@ -411,6 +413,15 @@ public:
         std::string last_why;           ///< reason of the last rejection or fallback
     };
     LocalInverseDeviceStats localInverseDeviceStats() const;
+
+    /**
+     * @brief Device buffers of this solver as (name, bytes) pairs, for the VRAM report of the GPU wrapper.
+     *
+     * Claude Generated (Dec 2026): read-only bookkeeping (CudaBuffer element counts times element size), no
+     * runtime call; used by GFNFFGpuMethodImpl::reportDeviceMemory (CURCUMA_GFNFF_VRAM=1 or verbosity >= 3).
+     * @param out appended to; one entry per buffer or buffer group, zero-sized ones included
+     */
+    void deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const;
 
     /**
      * @brief Batched per-fragment EEQ: independent N_f×N_f Cholesky + host Schur per fragment.

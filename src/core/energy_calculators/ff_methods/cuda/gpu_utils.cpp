@@ -23,6 +23,7 @@
 #include "src/core/curcuma_logger.h"
 
 #include <cuda_runtime.h>
+#include <algorithm>
 #include <cmath>
 #include <sstream>
 #include <iomanip>
@@ -38,35 +39,67 @@ bool getGPUMemoryInfo(size_t& free, size_t& total) {
     return true;
 }
 
+namespace {
+
+/**
+ * @brief Device memory model of the single-GPU GFN-FF path (CUDA), split into the part that stays allocated and the
+ * transient of a D4 pair-list rebuild. Claude Generated (Dec 2026).
+ *
+ * Calibrated with the VRAM report (CURCUMA_GFNFF_VRAM=1) on one RTX 5080, PEO bulk without a cell, default
+ * settings (ppcg + localinv, device D4 build), n = 1 per size:
+ *   N = 12690: D4 list 38.75 M pairs (2365 MiB), d_A 1229 MiB, d_A_blocks 137 MiB, cuBLAS symv stack 1738 MiB,
+ *              used after set-up 5838 MiB above the context; D4 sort temporaries 739 MiB + thrust scratch 457 MiB.
+ *   N = 25380: D4 list 107.9 M pairs (6587 MiB), d_A 4914 MiB, d_A_blocks 273 MiB, cuBLAS symv stack 1754 MiB,
+ *              used 14090 MiB above the context (nvidia-smi peak 14650 MiB incl. other processes); the D4 rebuild
+ *              during MD (step 97 at 300 K) needs 2058 + ~1272 MiB more and fails with out of memory.
+ * Terms:
+ *  - D4 pairs per atom 7000 N / (N + 16400), at most (N-1)/2 (fit to PEO bulk: 1111/1988/3054/4252 pairs per atom at
+ *    2820/5640/12690/25380 atoms; build radius 60 Bohr). Dilute systems have fewer pairs: the model is high there.
+ *  - 64 B per D4 pair (idx_i, idx_j int; C6, r4r2ij, r0_sq, zetac6, r_cut, dc6dcn_ij, dc6dcn_ji double).
+ *  - rebuild transient 33 B per pair (key 8 + permutation 4 + gather buffer 8 + thrust sort scratch ~12.4).
+ *  - dense EEQ matrix 8 N^2 (both triangles, column-major, lda = N).
+ *  - cuBLAS dsymv (ppcg matvec) raises the per-thread stack to 14624 B once 8 N^2 > 1 GiB: local memory for every
+ *    resident thread (RTX 5080: 84 SM x 1536 threads, measured +1738..1754 MiB, independent of N).
+ *  - 14 kB per atom for the other lists (repulsion, H bonds, bonded terms, per-atom vectors), 200 MiB for library
+ *    handles, kernel images and thrust.
+ * Not modelled: the per-fragment blocks d_A_blocks (sum of N_f^2 doubles, nfrag > 1; 5.6 % of d_A for PEO), a periodic
+ * cell (Ewald tables), the multi-GPU split, solve methods other than ppcg (Cholesky/LU workspaces).
+ */
+struct GfnffMemoryModel {
+    size_t steady = 0;      ///< allocated after the set-up and during the steps
+    size_t transient = 0;   ///< extra during a D4 pair-list rebuild (set-up and MD)
+};
+
+GfnffMemoryModel gfnffMemoryModel(int natoms)
+{
+    GfnffMemoryModel m;
+    if (natoms <= 0) return m;
+    const double N = static_cast<double>(natoms);
+    const double pairs_per_atom = std::min(0.5 * (N - 1.0), 7000.0 * N / (N + 16400.0));
+    const double npairs = N * pairs_per_atom;
+    const double dense = 8.0 * N * N;
+    double symv_stack = 0.0;
+    if (dense > 1073741824.0) {
+        int dev = 0, sms = 0, thr = 0;
+        if (cudaGetDevice(&dev) == cudaSuccess
+            && cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess
+            && cudaDeviceGetAttribute(&thr, cudaDevAttrMaxThreadsPerMultiProcessor, dev) == cudaSuccess)
+            symv_stack = 14624.0 * sms * thr;
+        else
+            symv_stack = 1800.0 * 1048576.0;
+    }
+    m.steady = static_cast<size_t>(64.0 * npairs + dense + symv_stack + 14336.0 * N + 200.0 * 1048576.0);
+    m.transient = static_cast<size_t>(33.0 * npairs);
+    return m;
+}
+
+} // namespace
+
 size_t estimateGFNFFGPUMemory(int natoms) {
-    // SoA buffers (see ff_workspace_gpu.cu):
-    // - coordinates: N * 3 doubles
-    // - gradient: N * 3 doubles
-    // - charges: N doubles
-    // - CN: N doubles
-    // - dEdcn: N doubles
-    // - EEQ matrix: N * N doubles (only during solve, but allocate once)
-    // - Pair lists: ~100 * N integers (dispersion, Coulomb, HB, XB pairs)
-    // - Temporary buffers: ~50 * N doubles
-
-    // Base overhead for CUDA context, kernels, etc.
-    size_t base_overhead = 2 * 1024 * 1024;  // 2 MB for kernel overhead
-
-    // Per-atom memory (doubles)
-    size_t per_atom_doubles = 3 + 3 + 1 + 1 + 1 + 50;  // coords, gradient, charges, CN, dEdcn, temps
-
-    // Per-atom memory (integers for pair lists)
-    size_t per_atom_ints = 100;  // conservative estimate for all pair types
-
-    size_t memory = base_overhead;
-    memory += natoms * per_atom_doubles * sizeof(double);
-    memory += natoms * natoms * sizeof(double);  // EEQ matrix (worst case)
-    memory += natoms * per_atom_ints * sizeof(int);
-
-    // Add 20% safety margin
-    memory = static_cast<size_t>(memory * 1.2);
-
-    return memory;
+    // Claude Generated (Dec 2026): peak = steady part + D4 rebuild transient (model above). The former estimate
+    // (N*N + 100 ints + 59 doubles per atom, +20 %) formed natoms * natoms in int: negative above 46340 atoms.
+    const GfnffMemoryModel m = gfnffMemoryModel(natoms);
+    return m.steady + m.transient;
 }
 
 bool checkGPUMemoryAvailable(int natoms, double threshold) {
@@ -75,18 +108,35 @@ bool checkGPUMemoryAvailable(int natoms, double threshold) {
         return false;  // CUDA not available or error
     }
 
-    size_t required = estimateGFNFFGPUMemory(natoms);
-    size_t available = static_cast<size_t>(free * threshold);
+    // Claude Generated (Dec 2026): the estimate is calibrated (no blanket margin any more), so it is compared with the
+    // free memory itself. Refused when the steady part does not fit (the set-up or the first steps would fail);
+    // a warning when the peak of a D4 pair-list rebuild exceeds `threshold` of the free memory (above 100 % the run
+    // fails at the first rebuild during MD with a cudaMalloc out-of-memory error).
+    const GfnffMemoryModel m = gfnffMemoryModel(natoms);
+    const size_t required = m.steady + m.transient;
 
     if (CurcumaLogger::get_verbosity() >= 2) {
         CurcumaLogger::info("=== GPU Memory Check ===");
-        CurcumaLogger::param("Required", formatMemorySize(required));
-        CurcumaLogger::param("Available", formatMemorySize(available));
+        CurcumaLogger::param("Required (steady)", formatMemorySize(m.steady));
+        CurcumaLogger::param("Required (D4 rebuild peak)", formatMemorySize(required));
         CurcumaLogger::param("Free", formatMemorySize(free));
         CurcumaLogger::param("Total", formatMemorySize(total));
     }
 
-    return required < available;
+    if (m.steady > free) {
+        CurcumaLogger::warn("GFN-FF GPU: estimated device memory " + formatMemorySize(m.steady) + " (plus "
+                            + formatMemorySize(m.transient) + " during a D4 pair-list rebuild) exceeds the free "
+                            + formatMemorySize(free) + "; missing " + formatMemorySize(m.steady - free));
+        return false;
+    }
+    if (static_cast<double>(required) > threshold * static_cast<double>(free)) {
+        CurcumaLogger::warn("GFN-FF GPU: a D4 pair-list rebuild needs an estimated " + formatMemorySize(required)
+                            + " of the free " + formatMemorySize(free)
+                            + (required > free ? "; the run will likely stop with out of memory at the first rebuild"
+                                                 " during MD (about every 100 fs at 300 K)"
+                                               : "; little headroom left"));
+    }
+    return true;
 }
 
 std::string formatMemorySize(size_t bytes) {

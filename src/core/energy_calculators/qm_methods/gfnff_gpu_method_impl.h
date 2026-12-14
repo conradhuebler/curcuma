@@ -77,8 +77,12 @@
 #include <type_traits>
 #include <sstream>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 /// Claude Generated (Oct 2026): true when the backend has a static downloadEEQCharges(host, device, n)
 /// (ROCm: charges of its small-system device EEQ come from a host copy made with the status read-back).
@@ -94,6 +98,24 @@ struct gfnffBackendRepulsionBuild : std::false_type {};
 template <class B>
 struct gfnffBackendRepulsionBuild<B, std::void_t<decltype(B::has_device_repulsion_build)>>
     : std::bool_constant<B::has_device_repulsion_build> {};
+
+/// Claude Generated (Dec 2026): true when the backend's workspace and EEQ solver list their device buffers
+/// (deviceMemoryReport, CUDA). A backend without the members (ROCm) gets false and the VRAM report compiles to nothing.
+template <class B, class = void>
+struct gfnffBackendVramReport : std::false_type {};
+template <class B>
+struct gfnffBackendVramReport<B, std::void_t<
+    decltype(std::declval<const typename B::Workspace&>().deviceMemoryReport(
+        std::declval<std::vector<std::pair<std::string, std::size_t>>&>())),
+    decltype(std::declval<const typename B::EEQSolver&>().deviceMemoryReport(
+        std::declval<std::vector<std::pair<std::string, std::size_t>>&>()))>> : std::true_type {};
+
+/// VRAM report switch: CURCUMA_GFNFF_VRAM=1 or verbosity >= 3 (output only). Claude Generated (Dec 2026).
+inline bool gfnffVramReportEnabled()
+{
+    static const bool env = [] { const char* e = std::getenv("CURCUMA_GFNFF_VRAM"); return e && *e && *e != '0'; }();
+    return env || CurcumaLogger::get_verbosity() >= 3;
+}
 
 template <class Backend>
 class GFNFFGpuMethodImpl : public ComputationalMethod {
@@ -444,6 +466,17 @@ private:
     // GFN-FF MD run at the normal (< 2) MD verbosity never recorded GPU kernel timings even
     // though it had asked to. Mirrors GFNFF::m_force_phase_timing's do_timing OR-pattern.
     bool m_force_phase_timing = false;
+
+    /// Claude Generated (Dec 2026): VRAM report (CURCUMA_GFNFF_VRAM=1 or verbosity >= 3), printed only, no numerical
+    /// effect. Lists the device buffers of workspace and EEQ solver (backends with deviceMemoryReport(), CUDA) and the
+    /// device memory in use (GPUUtils::getGPUMemoryInfo) after the set-up, after calls 1 and 2 and whenever a later call
+    /// exceeds the previous maximum. A backend without the member (ROCm) prints nothing.
+    void reportDeviceMemory(const std::string& phase);
+    /// Called at every exit of calculateEnergy() (scope guard); decides whether a report is due.
+    void reportDeviceMemoryAfterCall() noexcept;
+    std::size_t m_vram_baseline_used = 0;   ///< device memory in use before the workspace set-up (context, other processes)
+    std::size_t m_vram_max_used = 0;        ///< largest value seen by the report so far
+    long m_vram_calls = 0;                  ///< calculateEnergy() calls seen by the report
 
     /// Claude Generated (Sep 2026): WP-A on-device D4 pair-list build from the host generator's
     /// current CN + Gaussian weights (factored out of initGPUWorkspace() so the skin-triggered
@@ -852,6 +885,13 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
 
         // Log GPU memory status at verbosity >= 2
         GPUUtils::logGPUMemoryStatus(2);
+        // Dec 2026 (VRAM report): device memory in use before this workspace exists (context, other processes)
+        if constexpr (gfnffBackendVramReport<Backend>::value) {
+            if (gfnffVramReportEnabled()) {
+                std::size_t fr = 0, tot = 0;
+                if (GPUUtils::getGPUMemoryInfo(fr, tot)) m_vram_baseline_used = tot - fr;
+            }
+        }
 
         // Consume pre-generated params from initializeForceField().
         // CRITICAL: Do NOT call generateGFNFFParameterSet() again — causes heap corruption.
@@ -1202,6 +1242,9 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
             if (m_periodic_hybrid)
                 m_gpu_workspace->setCoulombPairOnDevice(false);
         }
+        if constexpr (gfnffBackendVramReport<Backend>::value) {
+            if (gfnffVramReportEnabled()) reportDeviceMemory("setup");
+        }
 
         return true;
 
@@ -1234,6 +1277,11 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         CurcumaLogger::error("GFNFFGPUMethod: not initialized");
         return 0.0;
     }
+    // Dec 2026 (VRAM report): runs at every exit of this call; prints only, see reportDeviceMemory()
+    struct VramAfterCall {
+        GFNFFGpuMethodImpl* self;
+        ~VramAfterCall() { self->reportDeviceMemoryAfterCall(); }
+    } vram_after_call{ this };
 
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::info("=== GFNFFGPUMethod::calculateEnergy() START (GPU path) ===");
@@ -3135,6 +3183,60 @@ void GFNFFGpuMethodImpl<Backend>::buildDispersionPairsOnDevice()
         m_gpu_workspace->generateDispersionPairListOnGPU(gw_flat, sqrtzr4r2, topo_q, 0.58, 4.80, rad.build, rad.eval);
     else
         m_gpu_workspace->generateDispersionPairListOnGPU(gw_flat, sqrtzr4r2, topo_q, 0.58, 4.80, rad.build);
+}
+
+template <class Backend>
+void GFNFFGpuMethodImpl<Backend>::reportDeviceMemory(const std::string& phase)
+{
+    if constexpr (gfnffBackendVramReport<Backend>::value) {
+        std::size_t fr = 0, tot = 0;
+        if (!GPUUtils::getGPUMemoryInfo(fr, tot)) return;
+        const std::size_t used = tot - fr;
+        m_vram_max_used = std::max(m_vram_max_used, used);
+        std::vector<std::pair<std::string, std::size_t>> rows;
+        if (m_gpu_workspace) m_gpu_workspace->deviceMemoryReport(rows);
+        if (m_eeq_gpu) m_eeq_gpu->deviceMemoryReport(rows);
+        constexpr double MiB = 1048576.0;
+        std::size_t listed = 0, small = 0, remote = 0;
+        for (const auto& r : rows) {
+            if (r.first.find("helper devices") != std::string::npos) { remote += r.second; continue; }
+            listed += r.second;
+        }
+        const std::size_t own = used > m_vram_baseline_used ? used - m_vram_baseline_used : 0;
+        fmt::print("GFNFF-VRAM {} N={}: device used {:.1f} MiB of {:.1f} MiB; before set-up {:.1f} MiB; "
+                   "this method {:.1f} MiB = listed buffers {:.1f} MiB + not itemised {:.1f} MiB "
+                   "(cuBLAS/cuSOLVER/thrust workspaces, kernel images, allocation granularity)\n",
+                   phase, m_atom_types.size(), used / MiB, tot / MiB, m_vram_baseline_used / MiB, own / MiB,
+                   listed / MiB, own > listed ? (own - listed) / MiB : 0.0);
+        for (const auto& r : rows) {
+            if (r.second < (1u << 20)) { small += r.second; continue; }
+            fmt::print("GFNFF-VRAM   {:>10.1f} MiB  {}\n", r.second / MiB, r.first);
+        }
+        fmt::print("GFNFF-VRAM   {:>10.1f} MiB  rows below 1 MiB together\n", small / MiB);
+        if (remote > 0)
+            fmt::print("GFNFF-VRAM   ({:.1f} MiB on helper devices, not counted above)\n", remote / MiB);
+    } else {
+        (void)phase;
+    }
+}
+
+template <class Backend>
+void GFNFFGpuMethodImpl<Backend>::reportDeviceMemoryAfterCall() noexcept
+{
+    if constexpr (gfnffBackendVramReport<Backend>::value) {
+        try {
+            if (!gfnffVramReportEnabled()) return;
+            ++m_vram_calls;
+            std::size_t fr = 0, tot = 0;
+            if (!GPUUtils::getGPUMemoryInfo(fr, tot)) return;
+            const std::size_t used = tot - fr;
+            if (m_vram_calls <= 2)
+                reportDeviceMemory(fmt::format("after call {}", m_vram_calls));
+            else if (used > m_vram_max_used)
+                reportDeviceMemory(fmt::format("after call {} (new maximum)", m_vram_calls));
+        } catch (...) {
+        }
+    }
 }
 
 template <class Backend>

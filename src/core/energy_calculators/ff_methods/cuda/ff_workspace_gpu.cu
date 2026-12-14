@@ -606,6 +606,19 @@ void HBondSoA::upload(const std::vector<GFNFFHydrogenBond>& v,
 // FFWorkspaceGPUImpl — CUDA-internal state (not visible outside this .cu)
 // ============================================================================
 
+/// VRAM report switch (Claude Generated, Dec 2026): CURCUMA_GFNFF_VRAM=1 or verbosity >= 3. Output only.
+static bool vramReportEnabled(int verbosity)
+{
+    static const bool env = [] { const char* e = std::getenv("CURCUMA_GFNFF_VRAM"); return e && *e && *e != '0'; }();
+    return env || verbosity >= 3;
+}
+
+/// Bytes held by CudaBuffers (element count times element size). Claude Generated (Dec 2026, VRAM report).
+template <class T>
+static size_t wsBufBytes(const CudaBuffer<T>& b) { return b.ptr ? static_cast<size_t>(b.n) * sizeof(T) : 0; }
+template <class... B>
+static size_t wsBufSum(const B&... b) { return (size_t{0} + ... + wsBufBytes(b)); }
+
 /// Claude Generated (Oct 2026): buffers of the device-side H-bond detection (detectHBondsOnDevice()).
 struct HBDetectDev {
     CudaBuffer<double> bas, aci, q, repz;
@@ -2964,6 +2977,15 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
             d_key.alloc(n);
             d_perm.alloc(n);
             d_tmp.alloc(n);
+            // Claude Generated (Dec 2026, VRAM report): the sort temporaries are the set-up peak of the D4 list (they
+            // and thrust's sort scratch sit on top of the 64 B/pair list). Print only, no effect on the build.
+            if (vramReportEnabled(m_verbosity)) {
+                size_t fr = 0, tot = 0;
+                cudaMemGetInfo(&fr, &tot);
+                fmt::print("GFNFF-VRAM d4-build: {} pairs, list {:.1f} MiB, sort temporaries key+perm+tmp {:.1f} MiB "
+                           "(+ thrust sort scratch, not visible here), device used {:.1f} MiB\n",
+                           n, n * 64.0 / 1048576.0, n * 20.0 / 1048576.0, (tot - fr) / 1048576.0);
+            }
             auto pol = thrust::cuda::par.on(impl.stream);
             thrust::device_ptr<const int> pi(impl.disp.idx_i.ptr), pj(impl.disp.idx_j.ptr);
             thrust::device_ptr<long long> pk(d_key.ptr);
@@ -3004,6 +3026,77 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     if (CurcumaLogger::get_verbosity() >= 2)
         CurcumaLogger::info(fmt::format(
             "  GPU D4 dispersion pair list: {} pairs built on GPU (was host O(N^2) + upload)", h_count));
+}
+
+/// Claude Generated (Dec 2026): VRAM report of the workspace (see ff_workspace_gpu.h). Bookkeeping only.
+void FFWorkspaceGPU::deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const
+{
+    const auto& I = *m_impl;
+    out.emplace_back("D4 pairs idx_i + idx_j (int)", wsBufSum(I.disp.idx_i, I.disp.idx_j));
+    out.emplace_back("D4 pairs C6", wsBufBytes(I.disp.C6));
+    out.emplace_back("D4 pairs r4r2ij", wsBufBytes(I.disp.r4r2ij));
+    out.emplace_back("D4 pairs r0_sq", wsBufBytes(I.disp.r0_sq));
+    out.emplace_back("D4 pairs zetac6", wsBufBytes(I.disp.zetac6));
+    out.emplace_back("D4 pairs r_cut", wsBufBytes(I.disp.r_cut));
+    out.emplace_back("D4 pairs dc6dcn_ij + dc6dcn_ji", wsBufSum(I.disp.dc6dcn_ij, I.disp.dc6dcn_ji));
+    out.emplace_back("D4 Gaussian weights, C6 reference table, dc6dcn tables",
+                     wsBufSum(I.d_gw, I.d_dgw, I.d_c6_flat, I.dc6tab.A, I.dc6tab.W, I.dc6tab.atype_idx, I.dc6tab.type_z));
+    std::size_t disp_helpers = 0;
+    for (const auto& pp : I.disp_parts)
+        if (pp) disp_helpers += wsBufSum(pp->idx_i, pp->idx_j, pp->atom_types, pp->C6, pp->r4r2ij, pp->r0_sq, pp->zetac6,
+                                         pp->r_cut, pp->dc6ij, pp->dc6ji, pp->x, pp->y, pp->z, pp->gw, pp->dgw, pp->c6flat,
+                                         pp->grad, pp->dEdcn, pp->E, pp->tab.A, pp->tab.W);
+    out.emplace_back("D4 split copies (helper devices, not on this device)", disp_helpers);
+    auto rep = [](const RepulsionSoA& r) { return wsBufSum(r.idx_i, r.idx_j, r.alpha, r.repab, r.r_cut); };
+    out.emplace_back("repulsion pairs, non-bonded", rep(I.nonbonded_rep));
+    out.emplace_back("repulsion pairs, bonded", rep(I.bonded_rep));
+    out.emplace_back("repulsion device build tables",
+                     wsBufSum(I.d_rep_valid, I.d_rep_metal, I.d_rep_hh_dist, I.d_rep_dum, I.d_rep_repz, I.d_rep_bond_keys,
+                              I.d_rep_hh_keys, I.d_rep_counter, I.d_rep_row_off));
+    out.emplace_back("Coulomb pair list + tiles",
+                     wsBufSum(I.coulomb.idx_i, I.coulomb.idx_j, I.coulomb.gamma_ij, I.coulomb.r_cut, I.d_coul_tiles));
+    out.emplace_back("CN pair list", wsBufSum(I.d_cn_idx_i, I.d_cn_idx_j, I.d_cn_rcov_sum));
+    const auto& hb = I.hbonds;
+    out.emplace_back("H-bond triples (SoA) + triple energies",
+                     wsBufSum(hb.idx_i, hb.idx_j, hb.idx_k, hb.elem_A, hb.elem_B, hb.q_H, hb.q_A, hb.q_B, hb.basicity_A,
+                              hb.basicity_B, hb.acidity_A, hb.acidity_B, hb.r_cut, hb.case_type, hb.nb_B_offset,
+                              hb.nb_B_count, hb.nb_B_flat, hb.acceptor_parent, hb.nb_C_offset, hb.nb_C_count, hb.nb_C_flat,
+                              hb.repz_B, I.hb_triple_energy));
+    const auto& hd = I.hbdet;
+    out.emplace_back("H-bond device detection scratch",
+                     wsBufSum(hd.bas, hd.aci, hd.q, hd.repz, hd.ab_ok, hd.hyd_list, hd.bond_off, hd.bond_idx, hd.hyd_off,
+                              hd.hyd_idx, hd.nbr_off, hd.nbr_idx, hd.counter, hd.ct, hd.par, hd.perm, hd.ab_counter,
+                              hd.ab_i, hd.ab_j, hd.fx, hd.fy, hd.fz, hd.key, hd.hnb_cnt, hd.hnb_off, hd.hnb_idx));
+    const auto& b = I.bonds;
+    const auto& a = I.angles;
+    const auto& d = I.dihedrals;
+    const auto& v = I.inversions;
+    out.emplace_back("bonded terms (bonds, angles, dihedrals, inversions)",
+                     wsBufSum(b.idx_i, b.idx_j, b.r0, b.fc, b.alpha, b.rabshift, b.ff, b.cnfak_i, b.cnfak_j, b.r0_base_i,
+                              b.r0_base_j, b.nr_hb, b.hb_cn_H, b.hb_H_atom, a.idx_i, a.idx_j, a.idx_k, a.ati, a.atj, a.atk,
+                              a.fc, a.theta0, d.idx_i, d.idx_j, d.idx_k, d.idx_l, d.ati, d.atj, d.atk, d.atl, d.V, d.phi0,
+                              d.n_period, d.is_nci, v.idx_i, v.idx_j, v.idx_k, v.idx_l, v.ati, v.atj, v.atk, v.atl, v.fc,
+                              v.omega0, v.C0, v.C1, v.C2, v.potential_type));
+    const auto& s = I.storsions;
+    const auto& bt = I.batm;
+    const auto& at = I.atm;
+    const auto& x = I.xbonds;
+    out.emplace_back("three-body terms (sTors, BATM, ATM, XB)",
+                     wsBufSum(s.idx_i, s.idx_j, s.idx_k, s.idx_l, s.erefhalf, bt.idx_i, bt.idx_j, bt.idx_k, bt.zb3atm_i,
+                              bt.zb3atm_j, bt.zb3atm_k, at.idx_i, at.idx_j, at.idx_k, at.ati, at.atj, at.atk, at.C6_ij,
+                              at.C6_ik, at.C6_jk, at.s9, at.a1, at.a2, at.alp, at.triple_scale, x.idx_i, x.idx_j, x.idx_k,
+                              x.elem_A, x.elem_B, x.q_X, x.q_B, x.acidity_X, x.r_cut));
+    out.emplace_back("per-atom vectors (coordinates, gradient, CN, charges, snapshots, EEQ inputs)",
+                     wsBufSum(I.coords.d_x, I.coords.d_y, I.coords.d_z, I.d_charges, I.d_cn, I.d_topo_charges, I.d_grad,
+                              I.d_dEdcn, I.d_dlogdcn, I.d_zz_hb, I.d_hb_cn_per_atom, I.d_coul_chi_base, I.d_coul_gam,
+                              I.d_coul_alp, I.ref_coords.d_rx, I.ref_coords.d_ry, I.ref_coords.d_rz, I.cn_ref_coords.d_rx,
+                              I.cn_ref_coords.d_ry, I.cn_ref_coords.d_rz, I.d_disp_zeta_atom, I.d_cn_raw, I.d_cn_final,
+                              I.d_atom_types, I.d_cn_d4_ref, I.d_topo_q, I.d_disp_pair_counter, I.d_disp_row_off,
+                              I.d_dEdcn_snapshot, I.d_grad_snapshot, I.d_grad_after_sA, I.d_grad_after_bonds,
+                              I.d_grad_after_angles, I.d_grad_after_sB, I.d_grad_after_sC, I.d_coul_part_grad,
+                              I.d_disp_part_grad, I.d_disp_part_dEdcn, I.eeq_topo.d_alpha_corrected,
+                              I.eeq_topo.d_gam_corrected, I.eeq_topo.d_chi_corrected, I.eeq_topo.d_cnf,
+                              I.eeq_topo.d_rhs_atoms, I.hb_alpha.idx_H, I.hb_alpha.idx_B, I.hb_alpha.rcov_sum));
 }
 
 // ============================================================================

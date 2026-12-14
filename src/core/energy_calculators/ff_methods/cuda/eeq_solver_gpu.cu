@@ -3365,6 +3365,44 @@ bool EEQSolverGPU::localInverseDeviceBuildPossible(int N) const
 
 EEQSolverGPU::LocalInverseDeviceStats EEQSolverGPU::localInverseDeviceStats() const { return m_impl->m_li_stats; }
 
+namespace {
+/// Bytes held by one CudaBuffer (element count times element size). Claude Generated (Dec 2026, VRAM report).
+template <class T>
+std::size_t eeqBufBytes(const CudaBuffer<T>& b) { return b.ptr ? static_cast<std::size_t>(b.n) * sizeof(T) : 0; }
+template <class... B>
+std::size_t eeqBufSum(const B&... b) { return (std::size_t{0} + ... + eeqBufBytes(b)); }
+} // namespace
+
+/// Claude Generated (Dec 2026): VRAM report of the EEQ solver (see eeq_solver_gpu.h). Bookkeeping only.
+void EEQSolverGPU::deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const
+{
+    const auto& I = *m_impl;
+    out.emplace_back("EEQ dense matrix d_A (N x N, both triangles)", eeqBufBytes(I.d_A));
+    out.emplace_back("EEQ per-fragment blocks d_A_blocks (sum N_f^2)", eeqBufBytes(I.d_A_blocks));
+    out.emplace_back("EEQ FP32 Cholesky factor d_A_f32", eeqBufBytes(I.d_A_f32));
+    out.emplace_back("EEQ augmented matrix d_aug_A ((N+nfrag)^2)", eeqBufBytes(I.d_aug_A));
+    out.emplace_back("EEQ RHS d_rhs (N x (nfrag+1))", eeqBufBytes(I.d_rhs));
+    out.emplace_back("EEQ constraint columns d_rhs_constraint_cols (N x nfrag)", eeqBufBytes(I.d_rhs_constraint_cols));
+    out.emplace_back("EEQ warm start d_Z2_persistent (N x nfrag)", eeqBufBytes(I.d_Z2_persistent));
+    out.emplace_back("EEQ solver workspaces (potrf, getrf, sytrf, fragments)",
+                     eeqBufSum(I.d_workspace, I.d_lu_workspace, I.d_ws_f32, I.d_frag_workspace, I.d_aug_ws, I.d_ldlt_ws,
+                               I.d_ldlt_xs));
+    out.emplace_back("EEQ local inverse (G, H CSR, scratch)",
+                     eeqBufSum(I.d_li_G_rowptr, I.d_li_G_col, I.d_li_H_rowptr, I.d_li_H_col, I.d_li_G_val, I.d_li_H_val,
+                               I.d_li_S_inv, I.d_li_t, I.d_li_mu, I.d_li_q0, I.d_li_nblk, I.d_li_nkeep, I.d_li_fail,
+                               I.d_li_atoms, I.d_li_xf, I.d_li_maxabs, I.d_li_Gl_val, I.d_li_scratch));
+    out.emplace_back("EEQ split blocks (own device)", eeqBufSum(I.d_A_own, I.d_A_own_f, I.d_xf, I.d_yf));
+    std::size_t helpers = 0;
+    for (const auto& pp : I.split_parts)
+        if (pp) helpers += eeqBufSum(pp->A, pp->x, pp->y, pp->z, pp->alpha, pp->gam, pp->p, pp->yblk, pp->Af, pp->xf, pp->yf);
+    out.emplace_back("EEQ split blocks (helper devices, not on this device)", helpers);
+    out.emplace_back("EEQ per-atom vectors (alpha, gam, PCG, mixed refine, fragments)",
+                     eeqBufSum(I.d_alpha, I.d_gam, I.d_rhs_f32, I.d_x_ref, I.d_b_ref, I.d_r_ref, I.d_rhs_blocks,
+                               I.d_rhs_blocks_init, I.d_frag_atom_map, I.d_z1_persistent, I.d_pcg_M_inv, I.d_pcg_r,
+                               I.d_pcg_z, I.d_pcg_p, I.d_pcg_Ap, I.d_atom_frag, I.d_frag_idx, I.d_ppcg_q_persistent,
+                               I.d_aug_rhs, I.d_aug_piv, I.d_ldlt_piv, I.d_ldlt_piv64, I.d_lu_pivots));
+}
+
 // ============================================================================
 // WP6: uploadFragmentTopology — one-time setup for batched Cholesky (nfrag > 1)
 // Claude Generated (May 2026)
