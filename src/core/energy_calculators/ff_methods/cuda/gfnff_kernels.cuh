@@ -770,6 +770,25 @@ __global__ __launch_bounds__(256) void k_disp_rows_build(
 __global__ void k_disp_atom_zeta(int N, const int* __restrict__ atom_types, const double* __restrict__ topo_q,
     const double* __restrict__ zeta_zeff, const double* __restrict__ zeta_c, double* __restrict__ zeta_atom);
 
+/// GA2 (Dec 2026, Claude Generated): compact device D4 list, (i, j) only (gfnff_kernels.cu, section GA2).
+/// r4r2ij / R0^2 per ordered element-type pair [nt * nt] with the statements of k_disp_rows_build.
+void launch_disp_type_pair_tables(cudaStream_t s, int nt, const int* type_z, const double* sqrtzr4r2, double a1,
+                                  double a2, double* r4r2_tab, double* r0sq_tab);
+/// k_disp_rows_build writing only (i, j): same pair test and order (row offsets from k_disp_rows_count).
+void launch_disp_rows_build_idx(cudaStream_t s, int N, const double* cx, const double* cy, const double* cz,
+                                const int* atom_types, double cutoff_sq, const int* row_off, int* out_i, int* out_j);
+/// Full-list columns of pairs [0, n) from the compact data; C6 from gw with the build statements; null outputs skipped.
+void launch_disp_compact_expand(cudaStream_t s, int n, const int* idx_i, const int* idx_j, const int* atom_types,
+                                const int* atype_idx, int nt, const double* r4r2_tab, const double* r0sq_tab,
+                                const double* zeta_atom, double r_cut, const double* gw, const double* c6_flat,
+                                double* out_C6, double* out_r4r2, double* out_r0sq, double* out_zeta, double* out_rcut);
+/// k_dispersion on the compact list (C6, dC6/dCN from the partner tables A/W of this step, fused per pair).
+void launch_dispersion_compact(cudaStream_t s, int grid, int block, bool gradient, int n, const int* idx_i,
+                               const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw,
+                               const double* dgw, const double* A, const double* W, const double* r4r2_tab,
+                               const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,
+                               const double* cy, const double* cz, double* dEdcn, double* grad, double* energy);
+
 /// Tabulated replacement of k_dc6dcn_per_pair (Claude Generated, Oct 2026): builds the per-atom partner tables A, W
 /// ([N * nt * D4_MAX_REF] each) from gw, then the pair kernel. nt = number of distinct elements, type_z[t] their
 /// atomic numbers, atype_idx[a] the type index of atom a. Same outputs as k_dc6dcn_per_pair.

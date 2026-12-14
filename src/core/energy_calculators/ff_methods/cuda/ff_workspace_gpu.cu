@@ -751,6 +751,13 @@ struct FFWorkspaceGPUImpl {
     Dc6Tab dc6tab;                         ///< own device
     std::vector<int> host_atom_types;      ///< atomic numbers, kept for Dc6Tab::prepare
     bool dc6_tab_enabled = true;           ///< CURCUMA_DC6DCN_TABLES=0 restores k_dc6dcn_per_pair
+    // GA2 (Dec 2026, Claude Generated): compact D4 list, see generateDispersionPairListOnGPU. While disp_compact is
+    // set, disp.idx_i/idx_j hold the pairs and the seven double columns of DispersionSoA are empty.
+    bool   disp_compact = false;
+    bool   disp_compact_allowed = true;    ///< false once helper devices exist (the dispersion split copies full columns)
+    double disp_compact_rcut = 0.0;        ///< the r_cut every pair of the full list would hold
+    CudaBuffer<double> d_disp_r4r2_tab, d_disp_r0sq_tab;   ///< [nt * nt] per ordered element-type pair
+    std::string disp_compact_off;          ///< why the last build stayed full (diagnostics)
 
     struct DispSplitPart {
         int dev = -1, p0 = 0, p1 = 0;
@@ -1683,6 +1690,8 @@ void FFWorkspaceGPU::invalidateGraph()
 // Per-step state setters
 // ============================================================================
 
+static void expandCompactDispersion(FFWorkspaceGPUImpl& impl);   // GA2, defined with the D4 list build
+
 // Claude Generated (Sep 2026, F-3): multi-GPU Coulomb split, see ff_workspace_gpu.h.
 void FFWorkspaceGPU::setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms)
 {
@@ -1692,6 +1701,12 @@ void FFWorkspaceGPU::setCoulombSplitDevices(const std::vector<int>& helper_devic
     impl.coul_split_devs.clear();
     for (int d : helper_devices)
         if (d != impl.own_device) impl.coul_split_devs.push_back(d);
+    // GA2 (Dec 2026): the dispersion split copies the full columns to the helpers, so with helper devices the D4 list
+    // stays full; a compact list of the set-up build is expanded here (same values as the full build).
+    if (!impl.coul_split_devs.empty()) {
+        impl.disp_compact_allowed = false;
+        expandCompactDispersion(impl);
+    }
     impl.coul_split_min_atoms = min_atoms;
     impl.coul_split_failed = false;
     impl.coul_split_status.clear();
@@ -1844,7 +1859,7 @@ bool FFWorkspaceGPU::prepareDispSplit()
         return e && std::string(e) == "0";
     }();
     constexpr int kMinPairs = 200000;   // below this the peer copies cost more than the kernels
-    if (env_off || !m_dispersion_enabled || impl.coul_split_devs.empty() || impl.disp_split_failed
+    if (env_off || !m_dispersion_enabled || impl.coul_split_devs.empty() || impl.disp_split_failed || impl.disp_compact
         || impl.pbc_active || m_natoms < impl.coul_split_min_atoms || impl.disp.n < kMinPairs
         || !impl.dc6dcn_gpu_ready || impl.refn_host.empty()) {
         if (!impl.disp_parts.empty()) {
@@ -2515,6 +2530,7 @@ void FFWorkspaceGPU::updateDispersion(const std::vector<GFNFFDispersion>& pairs)
     // the vector (also for 0 pairs) and grows each buffer only when needed.
     auto& impl = *m_impl;
     ++impl.disp_gen;
+    impl.disp_compact = false;   // GA2: a host-built list is always the full one
     if (m_staged_list_upload) {
         // Oct 2026: staged upload (see stagedListUpload()); fills the device columns with the
         // values of the serial path.
@@ -2802,8 +2818,93 @@ struct DispPairKey {
     __host__ __device__ long long operator()(int a, int b) const { return static_cast<long long>(a) * N + b; }
 };
 
+/// GA2 (Dec 2026, Claude Generated): dispersion energy (and gradient) of the compact D4 list, see k_dispersion_compact.
+static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int block, bool gradient, cudaStream_t st)
+{
+    launch_dispersion_compact(st, grid, block, gradient, impl.disp.n, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+        impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt, impl.d_gw.ptr, impl.d_dgw.ptr,
+        impl.dc6tab.A.ptr, impl.dc6tab.W.ptr, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
+        impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+        impl.coords.d_z.ptr, impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+}
+
+/// GA2 (Dec 2026, Claude Generated): check the type-pair tables r4r2ij / R0^2 bit for bit against k_disp_rows_build
+/// itself (the kernel that writes them into the full list). Test system: the nt element types in order, then again,
+/// 0.05 Bohr apart on a line and without a cell, so every ordered type pair (ta, tb) occurs as a pair i < j and the
+/// kernel writes the values a full list would hold. False (with the reason) if any bit differs.
+static bool verifyDispTypePairTables(FFWorkspaceGPUImpl& impl, int nt, double a1, double a2, double cutoff_sq,
+                                     std::string& why)
+{
+    const int M = 2 * nt;
+    const double h = 0.05;
+    const double span = h * (M - 1);
+    if (!(cutoff_sq > 1.01 * span * span)) { why = "test system wider than the list cutoff"; return false; }
+    std::vector<int> type_z(nt);
+    checkCuda(cudaMemcpy(type_z.data(), impl.dc6tab.type_z.ptr, sizeof(int) * nt, cudaMemcpyDeviceToHost), "d4 check z");
+    const int np = M * (M - 1) / 2;
+    std::vector<double> x(M), zero3(M, 0.0);
+    std::vector<int> at(M), row_off(M + 1, 0);
+    for (int k = 0; k < M; ++k) { at[k] = type_z[k % nt]; x[k] = h * k; }
+    for (int i = 0; i < M; ++i) row_off[i + 1] = row_off[i] + (M - 1 - i);
+    CudaBuffer<double> dx, dy, dz, gw0, zeta0, oC6, or4, or0, oz, orc;
+    CudaBuffer<int> dat, droff, oi, oj;
+    dx.upload(x); dy.upload(zero3); dz.upload(zero3); zeta0.upload(zero3);
+    std::vector<double> gwz(static_cast<size_t>(M) * D4_MAX_REF, 0.0);
+    gw0.upload(gwz);
+    dat.upload(at); droff.upload(row_off);
+    oi.alloc(np); oj.alloc(np); oC6.alloc(np); or4.alloc(np); or0.alloc(np); oz.alloc(np); orc.alloc(np);
+    k_disp_rows_build<<<M, 256, 0, impl.stream>>>(M, dx.ptr, dy.ptr, dz.ptr, dat.ptr, cutoff_sq, gw0.ptr,
+        impl.d_c6_flat.ptr, impl.d_sqrtzr4r2.ptr, zeta0.ptr, a1, a2, 0.0, droff.ptr,
+        oi.ptr, oj.ptr, oC6.ptr, or4.ptr, or0.ptr, oz.ptr, orc.ptr);
+    checkCuda(cudaGetLastError(), "d4 check launch");
+    checkCuda(cudaStreamSynchronize(impl.stream), "d4 check sync");
+    std::vector<int> hi(np), hj(np);
+    std::vector<double> h4(np), h0(np), t4(static_cast<size_t>(nt) * nt), t0(static_cast<size_t>(nt) * nt);
+    checkCuda(cudaMemcpy(hi.data(), oi.ptr, sizeof(int) * np, cudaMemcpyDeviceToHost), "d4 check");
+    checkCuda(cudaMemcpy(hj.data(), oj.ptr, sizeof(int) * np, cudaMemcpyDeviceToHost), "d4 check");
+    checkCuda(cudaMemcpy(h4.data(), or4.ptr, sizeof(double) * np, cudaMemcpyDeviceToHost), "d4 check");
+    checkCuda(cudaMemcpy(h0.data(), or0.ptr, sizeof(double) * np, cudaMemcpyDeviceToHost), "d4 check");
+    checkCuda(cudaMemcpy(t4.data(), impl.d_disp_r4r2_tab.ptr, sizeof(double) * nt * nt, cudaMemcpyDeviceToHost), "d4 check");
+    checkCuda(cudaMemcpy(t0.data(), impl.d_disp_r0sq_tab.ptr, sizeof(double) * nt * nt, cudaMemcpyDeviceToHost), "d4 check");
+    std::vector<char> seen(static_cast<size_t>(nt) * nt, 0);
+    for (int p = 0; p < np; ++p) {
+        if (hi[p] < 0 || hi[p] >= M || hj[p] < 0 || hj[p] >= M) { why = "pair index out of range"; return false; }
+        const int tp = (hi[p] % nt) * nt + (hj[p] % nt);
+        if (std::memcmp(&h4[p], &t4[tp], sizeof(double)) != 0 || std::memcmp(&h0[p], &t0[tp], sizeof(double)) != 0) {
+            why = fmt::format("type pair ({}, {}) differs", type_z[hi[p] % nt], type_z[hj[p] % nt]);
+            return false;
+        }
+        seen[tp] = 1;
+    }
+    for (char c : seen)
+        if (!c) { why = "type pair not covered"; return false; }
+    return true;
+}
+
+/// GA2 (Dec 2026, Claude Generated): turn a compact D4 list into the full one (columns C6, r4r2ij, R0^2, zetac6, r_cut
+/// from the tables, C6 from the current d_gw with the build statements; dC6/dCN columns allocated, filled per step as
+/// after a full build). Called before a multi-GPU dispersion split is configured, i.e. during the set-up, when d_gw
+/// still holds the weights of the build: the result equals the full build.
+static void expandCompactDispersion(FFWorkspaceGPUImpl& impl)
+{
+    if (!impl.disp_compact) return;
+    impl.disp_compact = false;
+    DispersionSoA& d = impl.disp;
+    const int n = d.n;
+    if (n <= 0) return;
+    d.C6.alloc(n); d.r4r2ij.alloc(n); d.r0_sq.alloc(n); d.zetac6.alloc(n); d.r_cut.alloc(n);
+    d.dc6dcn_ij.alloc(n); d.dc6dcn_ji.alloc(n);
+    launch_disp_compact_expand(impl.stream, n, d.idx_i.ptr, d.idx_j.ptr, impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr,
+        impl.dc6tab.nt, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr, impl.d_disp_zeta_atom.ptr,
+        impl.disp_compact_rcut, impl.d_gw.ptr, impl.d_c6_flat.ptr, d.C6.ptr, d.r4r2ij.ptr, d.r0_sq.ptr, d.zetac6.ptr,
+        d.r_cut.ptr);
+    checkCuda(cudaGetLastError(), "d4 compact expand launch");
+    checkCuda(cudaStreamSynchronize(impl.stream), "d4 compact expand sync");
+}
+
 // CURCUMA_GFNFF_LISTHASH=1 (Claude Generated, Nov 2026, L1 gate): FNV-1a hash of the device D4 pair list (indices and
 // the five per-pair columns) after a build, on stderr; diagnostics only (downloads the list).
+// GA2 (Dec 2026): a compact list is hashed as the full list it stands for (columns expanded in chunks).
 static void listHashDisp(FFWorkspaceGPUImpl& impl, int n)
 {
     static const bool on = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
@@ -2813,6 +2914,32 @@ static void listHashDisp(FFWorkspaceGPUImpl& impl, int n)
         const unsigned char* c = static_cast<const unsigned char*>(p);
         for (size_t k = 0; k < bytes; ++k) { h ^= c[k]; h *= 1099511628211ull; }
     };
+    if (impl.disp_compact) {
+        std::vector<int> vi(n);
+        for (int* col : { impl.disp.idx_i.ptr, impl.disp.idx_j.ptr }) {
+            checkCuda(cudaMemcpy(vi.data(), col, sizeof(int) * n, cudaMemcpyDeviceToHost), "listhash");
+            mix(vi.data(), sizeof(int) * n);
+        }
+        const int chunk = 1 << 22;
+        CudaBuffer<double> tmp;
+        tmp.alloc(std::min(n, chunk));
+        std::vector<double> vd(std::min(n, chunk));
+        for (int col = 0; col < 5; ++col)
+            for (int o = 0; o < n; o += chunk) {
+                const int c = std::min(chunk, n - o);
+                double* outs[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+                outs[col] = tmp.ptr;
+                launch_disp_compact_expand(impl.stream, c, impl.disp.idx_i.ptr + o, impl.disp.idx_j.ptr + o,
+                    impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt, impl.d_disp_r4r2_tab.ptr,
+                    impl.d_disp_r0sq_tab.ptr, impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.d_gw.ptr,
+                    impl.d_c6_flat.ptr, outs[0], outs[1], outs[2], outs[3], outs[4]);
+                checkCuda(cudaStreamSynchronize(impl.stream), "listhash expand");
+                checkCuda(cudaMemcpy(vd.data(), tmp.ptr, sizeof(double) * c, cudaMemcpyDeviceToHost), "listhash");
+                mix(vd.data(), sizeof(double) * c);
+            }
+        fmt::print(stderr, "LISTHASH d4pairs {} {:016x}\n", n, h);
+        return;
+    }
     std::vector<int> vi(n);
     std::vector<double> vd(n);
     for (int* col : { impl.disp.idx_i.ptr, impl.disp.idx_j.ptr }) {
@@ -2912,10 +3039,66 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     const int h_count = h_last[0] + h_last[1];
     db_lap("count");
 
+    // GA2 (Dec 2026, Claude Generated): compact list, (i, j) only (8 instead of 64 B per pair), when every other column
+    // is a function of per-atom or per-type data and the only readers are the fused kernels: no cell (virial and
+    // minimum-image kernels read the columns), per-step C6 refresh on the tabulated dc6dcn path (C6 and dC6/dCN then come
+    // from the partner tables A/W of the step), CN not frozen, no multi-GPU dispersion split, and the type-pair tables
+    // equal to what k_disp_rows_build writes (checked bit for bit at every build). Otherwise the full list as before.
+    // CURCUMA_GFNFF_D4_COMPACT=0 keeps the full list.
+    bool compact = false;
+    impl.disp_compact_off.clear();
+    {
+        static const bool env_off = [] { const char* e = std::getenv("CURCUMA_GFNFF_D4_COMPACT"); return e && std::string(e) == "0"; }();
+        if (env_off) impl.disp_compact_off = "CURCUMA_GFNFF_D4_COMPACT=0";
+        else if (!rows_build) impl.disp_compact_off = "list_fast_rebuild false";
+        else if (impl.pbc_active) impl.disp_compact_off = "periodic cell";
+        else if (!m_disp_c6_update) impl.disp_compact_off = "per-step C6 refresh off";
+        else if (m_frozen_cn) impl.disp_compact_off = "frozen CN";
+        else if (!impl.dc6_tab_enabled) impl.disp_compact_off = "CURCUMA_DC6DCN_TABLES=0";
+        else if (!impl.disp_compact_allowed || !impl.coul_split_devs.empty()) impl.disp_compact_off = "multi-GPU split";
+        else if (h_count == 0) impl.disp_compact_off = "no pairs";
+        else {
+            if (!impl.dc6tab.ok()) impl.dc6tab.prepare(impl.host_atom_types, 48);
+            if (!impl.dc6tab.ok()) impl.disp_compact_off = "more than 48 element types";
+            else {
+                const int nt = impl.dc6tab.nt;
+                impl.d_disp_r4r2_tab.ensure(nt * nt);
+                impl.d_disp_r0sq_tab.ensure(nt * nt);
+                launch_disp_type_pair_tables(impl.stream, nt, impl.dc6tab.type_z.ptr, impl.d_sqrtzr4r2.ptr, a1, a2,
+                                             impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr);
+                checkCuda(cudaGetLastError(), "k_disp_type_pair_tables launch");
+                std::string why;
+                compact = verifyDispTypePairTables(impl, nt, a1, a2, cutoff_sq, why);
+                if (!compact) {
+                    impl.disp_compact_off = "type-pair table check failed: " + why;
+                    static bool warned = false;
+                    if (!warned && CurcumaLogger::get_verbosity() >= 1) {
+                        CurcumaLogger::warn("GFN-FF GPU: compact D4 pair list not used (" + impl.disp_compact_off + ")");
+                        warned = true;
+                    }
+                }
+            }
+        }
+        if (vramReportEnabled(m_verbosity))
+            fmt::print("GFNFF-VRAM d4-build: {} pairs, {} list ({})\n", h_count, compact ? "compact 8 B/pair" : "full 64 B/pair",
+                       compact ? "type-pair tables checked" : impl.disp_compact_off);
+    }
+    impl.disp_compact = compact;
+    impl.disp_compact_rcut = r_cut_eval_bohr;
+
     // (Re)allocate the DispersionSoA to the device-counted pair count.
     impl.disp.n = h_count;
     impl.disp.idx_i.alloc(h_count);
     impl.disp.idx_j.alloc(h_count);
+    if (compact) {   // GA2: the seven double columns are not stored
+        impl.disp.C6.free();
+        impl.disp.r4r2ij.free();
+        impl.disp.r0_sq.free();
+        impl.disp.zetac6.free();
+        impl.disp.r_cut.free();
+        impl.disp.dc6dcn_ij.free();
+        impl.disp.dc6dcn_ji.free();
+    } else {
     impl.disp.C6.alloc(h_count);
     impl.disp.r4r2ij.alloc(h_count);
     impl.disp.r0_sq.alloc(h_count);
@@ -2923,6 +3106,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     impl.disp.r_cut.alloc(h_count);
     impl.disp.dc6dcn_ij.alloc(h_count);
     impl.disp.dc6dcn_ji.alloc(h_count);
+    }
 
     if (h_count == 0) {
         impl.disp_built_on_gpu = true;
@@ -2934,6 +3118,10 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
         impl.d_disp_zeta_atom.ensure(N);
         k_disp_atom_zeta<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, impl.d_atom_types.ptr, impl.d_topo_q.ptr,
             impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr, impl.d_disp_zeta_atom.ptr);
+        if (compact)   // GA2: same pairs and order, (i, j) only
+            launch_disp_rows_build_idx(impl.stream, N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_atom_types.ptr, cutoff_sq, impl.d_disp_row_off.ptr, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr);
+        else
         k_disp_rows_build<<<N, 256, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_atom_types.ptr, cutoff_sq,
             impl.d_gw.ptr, impl.d_c6_flat.ptr, impl.d_sqrtzr4r2.ptr, impl.d_disp_zeta_atom.ptr,
@@ -3043,6 +3231,8 @@ void FFWorkspaceGPU::deviceMemoryReport(std::vector<std::pair<std::string, std::
     out.emplace_back("D4 pairs zetac6", wsBufBytes(I.disp.zetac6));
     out.emplace_back("D4 pairs r_cut", wsBufBytes(I.disp.r_cut));
     out.emplace_back("D4 pairs dc6dcn_ij + dc6dcn_ji", wsBufSum(I.disp.dc6dcn_ij, I.disp.dc6dcn_ji));
+    out.emplace_back(I.disp_compact ? "D4 compact list: type-pair tables (list = idx_i + idx_j)" : "D4 type-pair tables (full list in use)",
+                     wsBufSum(I.d_disp_r4r2_tab, I.d_disp_r0sq_tab));
     out.emplace_back("D4 Gaussian weights, C6 reference table, dc6dcn tables",
                      wsBufSum(I.d_gw, I.d_dgw, I.d_c6_flat, I.dc6tab.A, I.dc6tab.W, I.dc6tab.atype_idx, I.dc6tab.type_z));
     std::size_t disp_helpers = 0;
@@ -3234,7 +3424,7 @@ void FFWorkspaceGPU::uploadC6ReferenceTable(const std::vector<double>& c6_flat,
 
     // Pre-allocate dc6dcn output buffers (written by k_dc6dcn_per_pair kernel)
     const int nd = impl.disp.n;
-    if (nd > 0) {
+    if (nd > 0 && !impl.disp_compact) {   // GA2: a compact list has no dC6/dCN columns
         impl.disp.dc6dcn_ij.alloc(nd);
         impl.disp.dc6dcn_ji.alloc(nd);
     }
@@ -3278,8 +3468,8 @@ void FFWorkspaceGPU::computeDC6DCNOnGPU(const std::vector<std::vector<double>>& 
     LaunchConfig cfg = getLaunchConfig(nd, m_block_size);
     // refn read from constant memory d_refn_const (Phase 8)
     if (impl.dc6_tab_enabled && !impl.dc6tab.ok()) impl.dc6tab.prepare(impl.host_atom_types, 48);
-    if (impl.dc6tab.ok())
-        launch_dc6dcn_tabulated(impl.stream, N, impl.dc6tab.nt, nd, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+    if (impl.dc6tab.ok())   // GA2: compact list -> partner tables only (n_pairs 0), the pairs are fused into the dispersion kernel
+        launch_dc6dcn_tabulated(impl.stream, N, impl.dc6tab.nt, impl.disp_compact ? 0 : nd, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
                                 impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.type_z.ptr,
                                 impl.d_gw.ptr, impl.d_dgw.ptr, impl.d_c6_flat.ptr, impl.dc6tab.A.ptr, impl.dc6tab.W.ptr,
                                 impl.disp.dc6dcn_ij.ptr, impl.disp.dc6dcn_ji.ptr,
@@ -3373,8 +3563,8 @@ void FFWorkspaceGPU::computeGaussianWeightsOnGPU(bool use_cn_final)
     const int nd_own = split ? impl.disp_own_n : nd;
     LaunchConfig cfg_dc6 = getLaunchConfig(nd_own, m_block_size);
     if (impl.dc6_tab_enabled && !impl.dc6tab.ok()) impl.dc6tab.prepare(impl.host_atom_types, 48);
-    if (impl.dc6tab.ok())
-        launch_dc6dcn_tabulated(impl.stream, N, impl.dc6tab.nt, nd_own, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+    if (impl.dc6tab.ok())   // GA2: compact list -> partner tables only (n_pairs 0)
+        launch_dc6dcn_tabulated(impl.stream, N, impl.dc6tab.nt, impl.disp_compact ? 0 : nd_own, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
                                 impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.type_z.ptr,
                                 impl.d_gw.ptr, impl.d_dgw.ptr, impl.d_c6_flat.ptr, impl.dc6tab.A.ptr, impl.dc6tab.W.ptr,
                                 impl.disp.dc6dcn_ij.ptr, impl.disp.dc6dcn_ji.ptr,
@@ -3433,6 +3623,9 @@ bool FFWorkspaceGPU::launchDispersionGradientEarly()
     const int nd_own = m_disp_helpers_launched ? impl.disp_own_n : impl.disp.n;
     LaunchConfig cfg = getLaunchConfig(nd_own, m_block_size);
     if (m_sm_count > 0) cfg.gridSize = std::min(cfg.gridSize, m_sm_count);
+    if (impl.disp_compact)   // GA2: compact list (no split then: nd_own = n)
+        launchDispersionCompact(impl, cfg.gridSize, cfg.blockSize, true, impl.stream_pairwise);
+    else
     k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, impl.stream_pairwise>>>(
         nd_own,
         impl.disp.idx_i.ptr,  impl.disp.idx_j.ptr,
@@ -3598,6 +3791,9 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
         m_disp_helpers_launched = false;
         const int nd_own = split ? impl.disp_own_n : impl.disp.n;
         LaunchConfig cfg = getLaunchConfig(nd_own, m_block_size);
+        if (impl.disp_compact)   // GA2
+            launchDispersionCompact(impl, cfg.gridSize, cfg.blockSize, false, sA);
+        else
         k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
             nd_own,
             impl.disp.idx_i.ptr,  impl.disp.idx_j.ptr,
@@ -4092,6 +4288,9 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     if (m_dispersion_enabled && gradient && !disp_launched_early) {
         const int nd_own = m_disp_helpers_launched ? impl.disp_own_n : impl.disp.n;
         LaunchConfig cfg = getLaunchConfig(nd_own, m_block_size);
+        if (impl.disp_compact)   // GA2
+            launchDispersionCompact(impl, cfg.gridSize, cfg.blockSize, true, impl.stream_pairwise);
+        else
         k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, impl.stream_pairwise>>>(
             nd_own,
             impl.disp.idx_i.ptr,  impl.disp.idx_j.ptr,

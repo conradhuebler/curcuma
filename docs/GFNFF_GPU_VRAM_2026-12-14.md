@@ -55,6 +55,29 @@ runs with and without a cell (`list_fast_rebuild`, default true; false = former 
 - Build time per rebuild (n = 2-3): peo_12k count + build + sort 60 ms -> count + rows build 9.6 ms; peo_25k 175 ->
   31 ms. MD step median unchanged (12k 54.2 / 54.2 ms, 25k 223.9 / 224.2 ms, n = 3).
 
+## GA2: compact D4 list on the device (Dec 15, 2026)
+
+Without a cell, with the per-step C6 refresh on the tabulated dc6dcn path (defaults) and without a multi-GPU split,
+the device keeps per D4 pair only (i, j), 8 B instead of 64 B. `k_dispersion_compact` evaluates per pair inside r_cut:
+C6 and dC6/dCN with the statements of `k_dc6dcn_per_pair_tab` from the partner tables A/W of the step, r4r2ij and R0^2
+from tables per ordered element-type pair, zetac6 = zeta_i zeta_j (`k_disp_atom_zeta`), the one r_cut, then the
+statements of `k_dispersion`. Energy, gradient and dE/dCN are fixed-point sums, so only the per-pair value has to be the
+same double. Checks: at every build the type-pair tables are compared bit for bit with what `k_disp_rows_build` itself
+writes for a test system holding every ordered type pair (failure: full list, warning); `CURCUMA_GFNFF_LISTHASH=1`
+hashes the compact list expanded to the full columns: equal to the full build at all 32 gate builds; energy/gradient
+and trajectory md5 identical (5 structures, caffeine 3000 steps 1500 K, peo201-water500 400 steps); ctest subset 386/386.
+Full list kept (reason in the `GFNFF-VRAM d4-build` line): cell, `list_fast_rebuild false`, frozen CN, C6 refresh off,
+`CURCUMA_DC6DCN_TABLES=0`, > 48 element types, helper devices (a compact set-up list is expanded when they are
+configured; never run, one GPU here), `CURCUMA_GFNFF_D4_COMPACT=0`. The small charged gate systems (ammonium,
+hydronium-water2) build no device D4 list and are not covered by the compact path.
+
+| buffer (MiB) | 12690 before | 12690 after | 25380 before | 25380 after |
+|---|---:|---:|---:|---:|
+| D4 pair list | 2365 | 296 | 6587 | 823 |
+| device used, nvidia-smi peak over 6 steps (n = 3, equal in all runs) | 6396 | 4324 | 14642 | 8874 |
+| same over 250 MD steps with 2 D4 rebuilds (n = 1) | 6396 | 4324 | 14644 | 8876 |
+| MD step median, 6-step runs (n = 3) | 54.2 | 52.5 | 224.2 | 219.5 |
+
 ## Triangular storage of d_A: not done
 
 The ppcg matvec is `cublasDsymv(LOWER, lda = N)`: it reads only the lower triangle, but in the full column-major
