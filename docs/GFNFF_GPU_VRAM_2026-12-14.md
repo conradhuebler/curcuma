@@ -42,6 +42,19 @@ without the switch gave the same energy and gradient md5. ROCm has no report (no
   peo_water_25k (24999 atoms) 13380 MiB / 260.4 ms -> 11452 MiB / 260.6 ms; peo_25k (18 fragments) 14650 -> 14642 MiB.
   peo_water_25k MD 250 steps: reference out of memory at the first D4 rebuild (step 67), new 250 steps with 4 rebuilds.
 
+## GA1: D4 rebuild without the sort temporaries (Dec 14, 2026)
+
+Without a cell the device D4 list was built by the two-pass kernel (atomic slot per row) and then key-sorted into
+(i, j) order: key + permutation + gather buffer (20 B/pair) and thrust's sort scratch on top of the list. The ordered
+row build of L1 (`k_disp_rows_*`, one block per row, block prefix sum) writes the same list in its final order; it now
+runs with and without a cell (`list_fast_rebuild`, default true; false = former two-pass + sort). Same list:
+`CURCUMA_GFNFF_LISTHASH=1` hashes equal over 25 builds (caffeine, 3000 steps at 1500 K) and 7 builds (peo201-water500,
+400 steps); 5-structure SP/MD md5 and both trajectories identical to the reference binary (e91ae61c).
+- peo_25k MD 250 steps: reference out of memory at the first rebuild (call 96); now 250 steps with 2 rebuilds, VRAM
+  peak (nvidia-smi every 20 ms) 14644 MiB = the steady state. peo_12k: peak 7120 -> 6396 MiB. n = 1 each.
+- Build time per rebuild (n = 2-3): peo_12k count + build + sort 60 ms -> count + rows build 9.6 ms; peo_25k 175 ->
+  31 ms. MD step median unchanged (12k 54.2 / 54.2 ms, 25k 223.9 / 224.2 ms, n = 3).
+
 ## Triangular storage of d_A: not done
 
 The ppcg matvec is `cublasDsymv(LOWER, lda = N)`: it reads only the lower triangle, but in the full column-major

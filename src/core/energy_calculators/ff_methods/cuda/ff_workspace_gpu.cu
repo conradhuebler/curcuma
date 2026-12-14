@@ -2883,9 +2883,13 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     const int n_total = N * (N - 1) / 2;
     auto cfg = getLaunchConfig(n_total, m_block_size);
 
-    // L1 (Nov 2026, Claude Generated): with a cell the ordered row-block build (k_disp_rows_*): same pairs, values
-    // and (i, j) order as the two-pass build plus key sort below; setListFastRebuild(false) keeps the former path.
-    const bool rows_build = impl.pbc_active && m_list_fast_rebuild;
+    // L1 (Nov 2026, Claude Generated): the ordered row-block build (k_disp_rows_*): same pairs, values and (i, j)
+    // order as the two-pass build plus key sort below; setListFastRebuild(false) keeps the former path.
+    // GA1 (Dec 2026, Claude Generated): also without a cell (there the float pre-filter is off and the pair test is
+    // the double test of k_disp_pairs_count). The list is written in its final order, so the rebuild needs neither
+    // the sort temporaries (20 B/pair) nor thrust's sort scratch (~12 B/pair): at 25380 atoms 3.3 GB less peak,
+    // which made the first D4 rebuild of an MD run out of memory. Gate: CURCUMA_GFNFF_LISTHASH=1 equal to the sort.
+    const bool rows_build = m_list_fast_rebuild;
 
     // Pass 1: count surviving pairs per row i.
     if (rows_build) {
