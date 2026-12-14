@@ -78,6 +78,21 @@ hydronium-water2) build no device D4 list and are not covered by the compact pat
 | same over 250 MD steps with 2 D4 rebuilds (n = 1) | 6396 | 4324 | 14644 | 8876 |
 | MD step median, 6-step runs (n = 3) | 54.2 | 52.5 | 224.2 | 219.5 |
 
+## GA3: 64-bit indices above 46340 atoms (Dec 15, 2026; not run on a device)
+
+- Pair kernels over N (N-1)/2 linear indices (CN pair list, D4 two-pass build, non-bonded repulsion build, H-bond
+  A-B pairs): 64-bit thread index and row offsets, grid from `getLaunchConfig64`; before, the index and
+  `i (2N-i-1)/2` overflowed int above 46341 atoms (the repulsion and CN builds are the default path without a cell).
+- EEQ (`eeq_solver_gpu.cu`): `d_A` is a `CudaBufferBig` (64-bit element count; CUDA only); `k_eeq_build_matrix` uses
+  64-bit tid, triangle offsets and element indices, `k_pcg_extract_diag_inv` a size_t index; above 2^31 elements the
+  ppcg matvec calls `cublasDsymv_64`. The constructor tries to allocate d_A above 46340 atoms (empty if the device
+  lacks the memory); the projected PCG without a split now refuses an empty d_A (before: writes through a null
+  pointer); the direct paths (Cholesky, LU, Schur, ldlt, sytrf, mixed FP32) still refuse above 2^31 elements.
+- Checked: bitwise below the limit (5-structure SP/MD md5, both long trajectories, all 351 + 118 list hashes, the
+  two-pass list path `list_fast_rebuild false` over 300 steps); a host copy of both index maps gives the inverse at
+  every row boundary for N = 1000 ... 200000 (3.06 M checks). Not run above 46340 atoms: d_A alone needs 20 GB at
+  50k atoms (RTX 5080: 16 GB). `cublasDsymv_64` on > 2^31 elements and the ROCm solver (own buffers) are unchecked.
+
 ## Triangular storage of d_A: not done
 
 The ppcg matvec is `cublasDsymv(LOWER, lda = N)`: it reads only the lower triangle, but in the full column-major

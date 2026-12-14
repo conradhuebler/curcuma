@@ -107,6 +107,15 @@ static inline LaunchConfig getLaunchConfig(int n_elements, int block_size_overri
     return cfg;
 }
 
+/// GA3 (Dec 2026, Claude Generated): getLaunchConfig for a 64-bit element count (pair kernels over N (N-1)/2
+/// indices; int overflowed above 46341 atoms). Same block size rule and, below 2^31 elements, the same grid.
+static inline LaunchConfig getLaunchConfig64(long long n_elements, int block_size_override = 0) {
+    const long long cap = 1LL << 30;   // block size rule only; the grid is formed below in 64 bit
+    LaunchConfig cfg = getLaunchConfig(static_cast<int>(n_elements > cap ? cap : n_elements), block_size_override);
+    cfg.gridSize = static_cast<int>(std::max<long long>(1, (n_elements + cfg.blockSize - 1) / cfg.blockSize));
+    return cfg;
+}
+
 // Light variant for kernels declared with GFNFF_KERNEL_BOUNDS_LIGHT
 // (__launch_bounds__(256, 4)). Caps blockSize at 256 so the runtime never
 // rejects the launch with cudaErrorInvalidValue when adaptive logic would
@@ -2347,7 +2356,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         D.ab_i.ensure(ab_cap); D.ab_j.ensure(ab_cap);
         int zero = 0;
         D.ab_counter.upload(&zero, 1);
-        auto cfg = getLaunchConfig(static_cast<int>(n_pairs), m_block_size);
+        auto cfg = getLaunchConfig64(n_pairs, m_block_size);   // GA3: was narrowed to int
         k_hb_ab_pairs<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
             in.hbthr1, ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
@@ -2713,8 +2722,8 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
     int h_count = 0;
     impl.d_cn_pair_counter.upload(&h_count, 1);  // zero the counter
 
-    int n_total = N * (N - 1) / 2;
-    auto cfg = getLaunchConfig(n_total, m_block_size);
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
+    auto cfg = getLaunchConfig64(n_total, m_block_size);
     k_generate_cn_pairs_count<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -3007,8 +3016,8 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
 
     db_lap("upload");
     const double cutoff_sq = cutoff_bohr * cutoff_bohr;
-    const int n_total = N * (N - 1) / 2;
-    auto cfg = getLaunchConfig(n_total, m_block_size);
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
+    auto cfg = getLaunchConfig64(n_total, m_block_size);
 
     // L1 (Nov 2026, Claude Generated): the ordered row-block build (k_disp_rows_*): same pairs, values and (i, j)
     // order as the two-pass build plus key sort below; setListFastRebuild(false) keeps the former path.
@@ -3351,7 +3360,7 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
     if (impl.d_rep_row_off.n < N + 1) impl.d_rep_row_off.alloc(N + 1);
 
     const double cutoff_sq = in.build_radius_bohr * in.build_radius_bohr;
-    auto cfg = getLaunchConfig(N * (N - 1) / 2, m_block_size);
+    auto cfg = getLaunchConfig64(static_cast<long long>(N) * (N - 1) / 2, m_block_size);   // GA3: 64-bit
 
     // L1 (Nov 2026, Claude Generated): with a cell the ordered row-block build (same pair set and values, (i, j) order)
     const bool rows_build = impl.pbc_active && m_list_fast_rebuild;

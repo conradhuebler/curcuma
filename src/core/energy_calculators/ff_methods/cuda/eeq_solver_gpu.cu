@@ -52,6 +52,36 @@ static void checkCublasEEQ(cublasStatus_t status, const char* msg)
         throw std::runtime_error(std::string(msg) + ": cublas error " + std::to_string(static_cast<int>(status)));
 }
 
+/// GA3 (Dec 2026, Claude Generated): device buffer with a 64-bit element count for the dense EEQ matrix d_A
+/// (N x N doubles exceed the int count of CudaBuffer above 46340 atoms). Same interface as CudaBuffer for what d_A
+/// uses (alloc frees first, ensure grows only, count <= 0 frees); CUDA only, the ROCm solver keeps its own buffers.
+template <typename T>
+struct CudaBufferBig {
+    T* ptr = nullptr;
+    long long n = 0;
+    CudaBufferBig() = default;
+    CudaBufferBig(const CudaBufferBig&) = delete;
+    CudaBufferBig& operator=(const CudaBufferBig&) = delete;
+    ~CudaBufferBig() { free(); }
+    template <typename I>
+    void ensure(I count) { if (static_cast<long long>(count) > n) alloc(count); }
+    template <typename I>
+    void alloc(I count)
+    {
+        free();
+        const long long c = static_cast<long long>(count);
+        if (c <= 0) return;
+        cudaError_t err = cudaMalloc(reinterpret_cast<void**>(&ptr), static_cast<size_t>(c) * sizeof(T));
+        if (err != cudaSuccess) {
+            ptr = nullptr;
+            throw std::runtime_error(std::string("CUDA Malloc failed: ") + cudaGetErrorString(err));
+        }
+        n = c;
+    }
+    void free() { if (ptr) { cudaFree(ptr); ptr = nullptr; n = 0; } }
+    bool empty() const { return n == 0 || ptr == nullptr; }
+};
+
 // ============================================================================
 // Pimpl implementation struct
 // ============================================================================
@@ -132,7 +162,7 @@ struct EEQSolverGPUImpl {
     // Device buffers
     CudaBuffer<double> d_alpha;      ///< [N] alpha_corrected
     CudaBuffer<double> d_gam;        ///< [N] gam_corrected
-    CudaBuffer<double> d_A;          ///< [N*N] Coulomb matrix; after dpotrf: Cholesky factor L
+    CudaBufferBig<double> d_A;       ///< [N*N] Coulomb matrix; after dpotrf: Cholesky factor L (GA3: 64-bit count)
     CudaBuffer<double> d_rhs;        ///< [N*(nfrag+1)] RHS matrix (column-major)
     CudaBuffer<double> d_workspace;  ///< cuSOLVER workspace
     CudaBuffer<int>    d_info;       ///< [1] cuSOLVER info
@@ -381,21 +411,24 @@ void k_eeq_build_matrix(
     double* __restrict__ A,               // [N*N] output column-major
     double cutoff_sq)                     // distance cutoff squared (0.0 = no cutoff)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_lower = N * (N + 1) / 2;
+    // GA3 (Dec 2026, Claude Generated): 64-bit tid, triangle offsets and element indices (N (N+1)/2, i (i+1) and
+    // j N + i overflowed int above 46340 atoms); the double estimate of i is the same number as before.
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;
     if (tid >= n_lower) return;
 
     // Map flat tid to (i,j) in lower triangle: i >= j
     // tid = j + i*(i+1)/2  →  i = floor((-1 + sqrt(1 + 8*tid)) / 2)
     int i = static_cast<int>((-1.0 + sqrt(1.0 + 8.0 * static_cast<double>(tid))) * 0.5);
     // Correct for floating-point rounding
-    while (i * (i + 1) / 2 > tid) --i;
-    while ((i + 1) * (i + 2) / 2 <= tid) ++i;
-    int j = tid - i * (i + 1) / 2;
+    while (static_cast<long long>(i) * (i + 1) / 2 > tid) --i;
+    while (static_cast<long long>(i + 1) * (i + 2) / 2 <= tid) ++i;
+    int j = static_cast<int>(tid - static_cast<long long>(i) * (i + 1) / 2);
+    const size_t NN = static_cast<size_t>(N);
 
     if (i == j) {
         // Diagonal: gam + sqrt(2/pi) / sqrt(alpha)
-        A[i * N + i] = gam[i] + TSQRT2PI_GPU / sqrt(alpha[i]);
+        A[i * NN + i] = gam[i] + TSQRT2PI_GPU / sqrt(alpha[i]);
     } else {
         // Off-diagonal: compute interatomic distance (SoA layout)
         double dx = cx[i] - cx[j];
@@ -406,8 +439,8 @@ void k_eeq_build_matrix(
         // Distance cutoff: zero out near-zero long-range elements
         // Matches CPU EEQ behavior for matrix conditioning (same cutoff_sq logic)
         if (cutoff_sq > 0.0 && r_sq > cutoff_sq) {
-            A[j * N + i] = 0.0;
-            A[i * N + j] = 0.0;
+            A[j * NN + i] = 0.0;
+            A[i * NN + j] = 0.0;
         } else {
             double r = sqrt(r_sq);
             const double asum = alpha[i] + alpha[j];
@@ -423,8 +456,8 @@ void k_eeq_build_matrix(
 
             // Column-major: element (row, col) at col*N + row
             // Write both triangles (cuSOLVER potrs reads full matrix)
-            A[j * N + i] = val;   // lower triangle
-            A[i * N + j] = val;   // upper triangle (symmetric)
+            A[j * NN + i] = val;   // lower triangle
+            A[i * NN + j] = val;   // upper triangle (symmetric)
         }
     }
 }
@@ -542,6 +575,17 @@ EEQSolverGPU::EEQSolverGPU(int max_natoms)
     {
         const size_t n2 = static_cast<size_t>(max_natoms) * static_cast<size_t>(max_natoms);
         if (n2 <= static_cast<size_t>(std::numeric_limits<int>::max())) m_impl->d_A.alloc(n2);
+        else {
+            // GA3 (Dec 2026, Claude Generated): above 46340 atoms d_A has a 64-bit count and is allocated when the device
+            // has the memory (projected PCG, local inverse); without it it stays empty as before and the projected PCG
+            // refuses (wrapper fallback) instead of writing into an empty matrix. Not run on a device (RTX 5080: 16 GB).
+            try {
+                m_impl->d_A.alloc(n2);
+            } catch (const std::exception&) {
+                m_impl->d_A.free();
+                cudaGetLastError();   // clear the allocation error
+            }
+        }
     }
     m_impl->d_info.alloc(1);
 
@@ -706,7 +750,16 @@ void EEQSolverGPU::mixedSolveRefine(int N, int nrhs)
 /// (d_A is not allocated, see the constructor); the dense entry points then return false (wrapper fallback).
 static bool denseMatrixFits(const EEQSolverGPUImpl& impl, int N)
 {
-    return !impl.d_A.empty() && static_cast<long long>(N) * N <= static_cast<long long>(impl.d_A.n);
+    // GA3 (Dec 2026): the direct paths (cuSOLVER 32-bit API, int workspaces and kernels) stay below 2^31 elements;
+    // only the projected PCG uses a larger d_A (denseMatrixHolds).
+    return !impl.d_A.empty() && static_cast<long long>(N) * N <= static_cast<long long>(impl.d_A.n)
+           && static_cast<long long>(N) * N <= static_cast<long long>(std::numeric_limits<int>::max());
+}
+
+/// GA3 (Dec 2026, Claude Generated): d_A exists and holds N x N doubles (any size; projected PCG).
+static bool denseMatrixHolds(const EEQSolverGPUImpl& impl, int N)
+{
+    return !impl.d_A.empty() && static_cast<long long>(N) * N <= impl.d_A.n;
 }
 
 bool EEQSolverGPU::solve(
@@ -739,9 +792,9 @@ bool EEQSolverGPU::solve(
 
         // --- 2. Build N×N Coulomb matrix on GPU ---
         {
-            int n_lower = N * (N + 1) / 2;
+            const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
             int block = 256;
-            int grid = (n_lower + block - 1) / block;
+            int grid = static_cast<int>((n_lower + block - 1) / block);
             k_eeq_build_matrix<<<grid, block, 0, m_impl->stream>>>(
                 N, cx, cy, cz, m_impl->d_alpha.ptr, m_impl->d_gam.ptr, m_impl->d_A.ptr, cutoff_sq);
         }
@@ -897,9 +950,9 @@ bool EEQSolverGPU::solveWithDeviceRHS(
     if (do_refactor) {
         // alpha/gam already on GPU — pass device pointers directly to matrix builder
         {
-            int n_lower = N * (N + 1) / 2;
+            const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
             int block = 256;
-            int grid = (n_lower + block - 1) / block;
+            int grid = static_cast<int>((n_lower + block - 1) / block);
             k_eeq_build_matrix<<<grid, block, 0, m_impl->stream>>>(
                 N, cx, cy, cz, d_alpha_corrected, d_gam_corrected, m_impl->d_A.ptr, cutoff_sq);
         }
@@ -1036,9 +1089,9 @@ bool EEQSolverGPU::solveAndComputeCharges(
 
     // --- 2. Build N×N Coulomb matrix on GPU ---
     {
-        int n_lower = N * (N + 1) / 2;
+        const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
         int block = 256;
-        int grid = (n_lower + block - 1) / block;
+        int grid = static_cast<int>((n_lower + block - 1) / block);
 
         k_eeq_build_matrix<<<grid, block, 0, m_impl->stream>>>(
             N, cx, cy, cz, m_impl->d_alpha.ptr, m_impl->d_gam.ptr, m_impl->d_A.ptr, cutoff_sq);
@@ -1188,9 +1241,9 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchur(
     if (do_refactor) {
         // Build N×N Coulomb matrix on GPU (alpha/gam already on device via WP2)
         {
-            int n_lower = N * (N + 1) / 2;
+            const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
             int block = 256;
-            int grid = (n_lower + block - 1) / block;
+            int grid = static_cast<int>((n_lower + block - 1) / block);
             k_eeq_build_matrix<<<grid, block, 0, m_impl->stream>>>(
                 N, cx, cy, cz, d_alpha_corrected, d_gam_corrected, m_impl->d_A.ptr, cutoff_sq);
         }
@@ -1248,9 +1301,9 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchur(
 
             // dpotrf clobbered d_A during the partial factorization — rebuild.
             {
-                int n_lower = N * (N + 1) / 2;
+                const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
                 int block = 256;
-                int grid = (n_lower + block - 1) / block;
+                int grid = static_cast<int>((n_lower + block - 1) / block);
                 k_eeq_build_matrix<<<grid, block, 0, m_impl->stream>>>(
                     N, cx, cy, cz, d_alpha_corrected, d_gam_corrected,
                     m_impl->d_A.ptr, cutoff_sq);
@@ -1588,9 +1641,9 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurGeneral(
         impl.m_cached_factor_mixed = false;
         // Build full N×N Coulomb matrix (lower-triangle threads) — same as WP5-A.
         {
-            int n_lower = N * (N + 1) / 2;
+            const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
             int block   = 256;
-            int grid    = (n_lower + block - 1) / block;
+            int grid    = static_cast<int>((n_lower + block - 1) / block);
             k_eeq_build_matrix<<<grid, block, 0, impl.stream>>>(
                 N, cx, cy, cz, d_alpha_corrected, d_gam_corrected, impl.d_A.ptr, cutoff_sq);
         }
@@ -1626,9 +1679,9 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurGeneral(
             // Same rationale as in solveWithDeviceRHSAndGPUSchur (WP5-A).
             impl.m_last_chol_info = *impl.h_info;
             {
-                int n_lower = N * (N + 1) / 2;
+                const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
                 int block   = 256;
-                int grid    = (n_lower + block - 1) / block;
+                int grid    = static_cast<int>((n_lower + block - 1) / block);
                 k_eeq_build_matrix<<<grid, block, 0, impl.stream>>>(
                     N, cx, cy, cz, d_alpha_corrected, d_gam_corrected,
                     impl.d_A.ptr, cutoff_sq);
@@ -2022,9 +2075,9 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUPCG(
     if (do_refactor) {
         // (Re)build A on GPU — same kernel WP7-A uses for the Cholesky path.
         {
-            int n_lower = N * (N + 1) / 2;
+            const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
             int block   = 256;
-            int grid    = (n_lower + block - 1) / block;
+            int grid    = static_cast<int>((n_lower + block - 1) / block);
             k_eeq_build_matrix<<<grid, block, 0, impl.stream>>>(
                 N, cx, cy, cz, d_alpha_corrected, d_gam_corrected, impl.d_A.ptr, cutoff_sq);
         }
@@ -2470,6 +2523,14 @@ static void eeqMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* y,
     }
     const double one = 1.0, zero = 0.0;
     cublasSetPointerMode(impl.cublas_handle, CUBLAS_POINTER_MODE_HOST);
+    if (static_cast<long long>(N) * N > static_cast<long long>(std::numeric_limits<int>::max())) {
+        // GA3 (Dec 2026, Claude Generated): matrix above 2^31 elements: the 64-bit cuBLAS interface (only there; below
+        // the former call, bitwise as before). Not run on a device (needs > 17 GB for d_A).
+        checkCublasEEQ(cublasDsymv_64(impl.cublas_handle, CUBLAS_FILL_MODE_LOWER, static_cast<int64_t>(N),
+                                      &one, impl.d_A.ptr, static_cast<int64_t>(N), x, 1, &zero, y, 1),
+                       "cublasDsymv_64 (ppcg)");
+        return;
+    }
     checkCublasEEQ(cublasDsymv(impl.cublas_handle, CUBLAS_FILL_MODE_LOWER, N,
                                &one, impl.d_A.ptr, N, x, 1, &zero, y, 1),
                    "cublasDsymv (ppcg)");
@@ -3141,6 +3202,9 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
     // A split that fails to set up (status set) falls back to the single-device path for good.
     const bool use_split = splitWanted(impl, N) && splitPrepare(impl, N);
     if (!use_split && impl.split_N != 0) impl.releaseSplit();
+    // GA3 (Dec 2026, Claude Generated): without the split the dense matrix must exist (above 46340 atoms it is
+    // allocated only when the device has the memory); before, an empty d_A was written through a null pointer.
+    if (!use_split && !denseMatrixHolds(impl, N)) return false;
 
     if (do_refactor || (use_split && impl.split_builds == 0)) {
         if (impl.d_pcg_M_inv.n < N) impl.d_pcg_M_inv.alloc(N);
@@ -3151,9 +3215,9 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
                                                           impl.d_pcg_M_inv.ptr);
         } else {
             {
-                int n_lower = N * (N + 1) / 2;
+                const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
                 int block   = 256;
-                int grid    = (n_lower + block - 1) / block;
+                int grid    = static_cast<int>((n_lower + block - 1) / block);
                 k_eeq_build_matrix<<<grid, block, 0, impl.stream>>>(
                     N, cx, cy, cz, d_alpha_corrected, d_gam_corrected, impl.d_A.ptr, cutoff_sq);
             }
@@ -3188,9 +3252,9 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
             // a host build of the local inverse cost ~70 ms per rebuild on polymer_2x.
             impl.m_li_valid = false;
             try {
-                impl.d_A.ensure(static_cast<size_t>(N) * N);   // F10: throws above INT_MAX elements (caught below)
-                const int n_lower = N * (N + 1) / 2;
-                k_eeq_build_matrix<<<(n_lower + 255) / 256, 256, 0, impl.stream>>>(
+                impl.d_A.ensure(static_cast<size_t>(N) * N);   // GA3: 64-bit count; throws without device memory (caught below)
+                const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
+                k_eeq_build_matrix<<<static_cast<int>((n_lower + 255) / 256), 256, 0, impl.stream>>>(
                     N, cx, cy, cz, d_alpha_corrected, d_gam_corrected, impl.d_A.ptr, cutoff_sq);
                 built = buildLocalInverseOnDevice(impl, N, nfrag, cx, cy, cz, why);
             } catch (const std::exception& e) {
@@ -3398,6 +3462,8 @@ namespace {
 /// Bytes held by one CudaBuffer (element count times element size). Claude Generated (Dec 2026, VRAM report).
 template <class T>
 std::size_t eeqBufBytes(const CudaBuffer<T>& b) { return b.ptr ? static_cast<std::size_t>(b.n) * sizeof(T) : 0; }
+template <class T>
+std::size_t eeqBufBytes(const CudaBufferBig<T>& b) { return b.ptr ? static_cast<std::size_t>(b.n) * sizeof(T) : 0; }
 template <class... B>
 std::size_t eeqBufSum(const B&... b) { return (std::size_t{0} + ... + eeqBufBytes(b)); }
 } // namespace
@@ -3959,9 +4025,9 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUSchurLDLT(
 
     // 1. A_nn (same kernel and values as WP5-A/WP7-A; both triangles written, sytrf reads the lower).
     {
-        const int n_lower = N * (N + 1) / 2;
+        const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
         const int block = 256;
-        k_eeq_build_matrix<<<(n_lower + block - 1) / block, block, 0, impl.stream>>>(
+        k_eeq_build_matrix<<<static_cast<int>((n_lower + block - 1) / block), block, 0, impl.stream>>>(
             N, cx, cy, cz, d_alpha, d_gam, impl.d_A.ptr, cutoff_sq);
     }
 
