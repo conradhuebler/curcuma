@@ -1,4 +1,7 @@
 # RWP-Q Q16: source of the flat revgfnff stretch curves, `rev_well_tail_match` (way 1) and `rev_anion_bond_factor` (way 2) (Dec 22, 2026)
+
+> PARAM `rev_well_tail_match` (Weg 1, alle Bindungen) am 2026-12-14 entfernt (Betreiber); der Codepfad bleibt über `rev_well_tail_match_skip_h` (Q17, Preset b2) erreichbar. Befunde unverändert; reproduzieren mit Commit 48919c52.
+
 AI-generated, machine-tested only, not reviewed. Date in the file name follows the RWP-Q series (Q15 = Dec 21). Operator decision: both ways, 1 and 2.
 Data: the 14 rigid gas-phase stretch curves of Q15 (`test_cases/revgfnff_q15/q15_ref.json`, DLPNO-CCSD(T)/aug-cc-pVTZ, frames `frames/`), hold-out 3 of F1.24
 (n = 20 N/P anions), the 69 tuning anions of the scorecard. Scripts and small results `test_cases/revgfnff_q16/` (run directories `runs_*` not for commit).

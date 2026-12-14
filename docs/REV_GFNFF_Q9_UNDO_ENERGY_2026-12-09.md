@@ -1,5 +1,7 @@
 # RWP8 Q9: energy-consistent undo of react formations, `react_undo_energy_consistent` (Dec 9, 2026)
 
+> Diagnoseschalter am 2026-12-14 entfernt (`CURCUMA_REACT_SURFJUMP`, `CURCUMA_REACT_WORKCHECK`), Befunde unverändert; reproduzieren mit Commit 48919c52. `CURCUMA_REACT_FD_UNDO` / `_ANY` / `_AFTER_BEGIN` bleiben (FD-Gates der ctests `cli_gfnff_25/30/31`).
+
 🤖 AI-generated, ⚙️ machine-tested only, human review pending. Opt-in PARAM `-gfnff.react_undo_energy_consistent`
 (default false = bitwise the state before), CPU only (GPU: counted CPU fallback), react mode only. No ORCA run. Scripts
 `test_cases/revgfnff_q9/` (`q9_md.py` arms, `q9_analyze.py` A1/A3, `q9_offsets.py` A2, `q9_surfjump.py` surface-jump

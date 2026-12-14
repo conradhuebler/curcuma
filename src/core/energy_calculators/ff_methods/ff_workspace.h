@@ -557,12 +557,13 @@ struct RevSettings {
     double well_pi_weight = 0.70;
     double well_switch_begin = 0.20;
     double well_switch_end = 0.40;
-    /// RWP-Q Q16 way 1 (Claude Generated, Dec 22, 2026; PARAM rev_well_tail_match, opt-in): form 6 only. The Morse range a is
-    /// chosen so that the tail has recovered at x_e = well_switch_end R_cov the share 1 - exp(-alpha x_e^2) of its depth that the
-    /// GFN-FF Gaussian recovers there: a = -ln(1 - sqrt(1 - exp(-alpha x_e^2))) / x_e, instead of a = sqrt(alpha |k_b| / D).
+    /// unused, ABI 49: was RWP-Q Q16 way 1 (PARAM rev_well_tail_match, the tail match on every form-6 bond), PARAM removed
+    /// Dec 14, 2026; the field stays so that the FFWorkspace layout (plugin ABI 49) is unchanged. Never set, never read.
     bool well_tail_match = false;
-    /// RWP-Q Q17 (Claude Generated, Dec 23, 2026; PARAM rev_well_tail_match_skip_h, opt-in): the tail match above on every form-6
-    /// bond WITHOUT a hydrogen end (implies it for those bonds); a bond with an H end keeps the curvature-pinned a. Element-pair
+    /// RWP-Q Q17 (Claude Generated, Dec 23, 2026; PARAM rev_well_tail_match_skip_h, preset b2): form 6 only, every bond WITHOUT
+    /// a hydrogen end. The Morse range a is chosen so that the tail has recovered at x_e = well_switch_end R_cov the share
+    /// 1 - exp(-alpha x_e^2) of its depth that the GFN-FF Gaussian recovers there: a = -ln(1 - sqrt(1 - exp(-alpha x_e^2))) / x_e,
+    /// instead of a = sqrt(alpha |k_b| / D) (Q16 tail match); a bond with an H end keeps the curvature-pinned a. Element-pair
     /// restriction, no new number (docs/REV_GFNFF_Q17_TAIL_MATCH_SKIP_H_2026-12-23.md).
     bool well_tail_match_skip_h = false;
     /// rev-gfnff 3b diagnostic: when >= 0, every bond's continuous order is replaced by this
@@ -1246,12 +1247,6 @@ public:
     int dispersionPairCount() const { return static_cast<int>(m_dispersions.size() + m_d4_dispersions.size()); }
 
     int getHBondCount() const { return static_cast<int>(m_hbonds.size()); }
-    /// Claude Generated (Dec 8, 2026, Q9 diagnostic): H-bond triples of corner `mask` of the rev-gfnff blend (the
-    /// installed list for the slot's own mask or when no transition is in flight); read only.
-    const std::vector<GFNFFHydrogenBond>& cornerHBonds(int mask) const
-    {
-        return (m_transitions.empty() || mask == m_slot_mask || mask < 0 || mask >= static_cast<int>(m_corners.size())) ? m_hbonds : m_corners[mask].hbonds;
-    }
     /// Claude Generated (Dec 16, 2026, RWP8 Q10): number of corners of the blend (0 = no transition in flight) and the
     /// mask of the slot corner (the installed lists)
     int cornerCount() const { return m_transitions.empty() ? 0 : static_cast<int>(m_corners.size()); }

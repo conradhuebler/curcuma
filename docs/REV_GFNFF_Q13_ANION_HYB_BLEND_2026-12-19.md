@@ -1,4 +1,7 @@
 # RWP-Q Q13: V1a in react, mechanism of the F1.25 jumps and `react_frag_variant_jump_current` (Dec 19, 2026)
+
+> Diagnoseschalter am 2026-12-14 entfernt (`CURCUMA_ANIONHYB_LOG`), Befunde unverändert; reproduzieren mit Commit 48919c52.
+
 🤖 AI-generated, ⚙️ machine-tested only. No ORCA. Base B0 = Q12b combination (`react_contact_window_pair true`, `_skip F-H`, `react_corner_consistent true`, `react_undo_energy_consistent true`); V1a = `rev_anion_hyb_protonated true`, `rev_anion_hyb_elements N,P`. Protocols of F1.25 unchanged (20 fs csvr 800 K, 1 ps NVE, dt 0.25 fs read back from all 44 MD logs). Binaries: REF = HEAD f0f09340 (md5 f543fb01), Q13 = 0e7037ef. Scripts `test_cases/revgfnff_q13/` (runs not for commit), ctest `cli_gfnff_33`.
 **Result**: the F1.25 reading (the rule switches the hyb step of a variant's N when its neighbour count changes) is **refuted**; the blend `rev_anion_hyb_blend` was **not built** (agent decision, below); built instead the reporting fix of the measured mechanism. With it C1, C3-C6 are met, **C2 fails** (CH3NH-), and in 2 of 6 CH3NH- NVT runs with V1a the C-N bond dissociates: V1a is not react-suitable, no preset candidate.
 ## 1. Mechanism (`q13_events.py`, `q13_sp_events.py`; env logs `CURCUMA_REACT_EVENTLOG`, new `CURCUMA_ANIONHYB_LOG`, new `REACT_EVSTATE` line)

@@ -82,46 +82,24 @@ struct SetupScope {
     }
 };
 } // namespace
-// Claude Generated (Dec 8-9, 2026, RWP8 Q9 diagnostics, docs/REV_GFNFF_Q9_UNDO_ENERGY_2026-12-09.md). Environment only;
-// without the variables no numerical path reads anything here (the counters are incremented, never read).
-// CURCUMA_REACT_SURFJUMP=1 measures the change of the energy SURFACE per call: before every react master call, the
-// energy at the new geometry is evaluated once on the frozen state of the previous call (no react scan, no HB/XB, D4,
-// repulsion or Coulomb list refresh in any instance: s_freeze), then the real call runs; one line "SURFJ" per call
-// whose surface moved or that had a state event, and one "Q9UNDO" line per undo (H-bond triples of the pair in the
-// returned corner, the formed slot and the regenerated slot). The extra evaluation perturbs the run (EEQ history).
-namespace q9diag {
-inline const bool s_on = [] { const char* e = std::getenv("CURCUMA_REACT_SURFJUMP"); return e && (e[0] == '1' || e[0] == '2' || e[0] == '3'); }();
-// CURCUMA_REACT_SURFJUMP=2: the probe only in the call right after a call with an undo, evaluated twice (history test)
-inline const bool s_only_after_undo = [] { const char* e = std::getenv("CURCUMA_REACT_SURFJUMP"); return e && (e[0] == '2' || e[0] == '3'); }();
-// CURCUMA_REACT_SURFJUMP=3 (with CURCUMA_REACT_WORKCHECK=1): in the call after an undo, energy and gradient of the frozen
-// state on the straight path x_N-1 + t (x_N - x_N-1), t = 0, 1/8, ..., 1 ("PATH" lines)
-inline const bool s_path = [] { const char* e = std::getenv("CURCUMA_REACT_SURFJUMP"); return e && e[0] == '3'; }();
-inline bool s_prev_undo = false;
+// Claude Generated (Dec 8-9, 2026, RWP8 Q9/Q10 diagnostics, docs/REV_GFNFF_Q9_UNDO_ENERGY_2026-12-09.md). Environment only;
+// without the variables no numerical path reads anything here. Kept because ctests cli_gfnff_25/30/31 use them:
+// CURCUMA_REACT_FD_UNDO / _ANY / _AFTER_BEGIN (reactTransitionFDCheck) freeze every list refresh and the react scan during
+// the differences (s_freeze) and need the call of the last undo (rev_*) and of the last begin (beg_*); CURCUMA_REACT_Q10=1
+// prints one Q10UNDO line per undone formation (finishTransition). The Q9 probes CURCUMA_REACT_SURFJUMP and
+// CURCUMA_REACT_WORKCHECK and the switch CURCUMA_Q10_PART were removed on 2026-12-14 (reproduce with commit 48919c52).
+namespace reactdiag {
 inline bool s_freeze = false;
-inline long n_revert = 0, n_complete = 0, n_begin = 0, n_hb = 0, n_fade = 0;
-// CURCUMA_REACT_WORKCHECK=1: per gradient call of the react master, the work mismatch of the step from the previous call,
-// E_N - E_N-1 + (g_N + g_N-1)/2 . (x_N - x_N-1) (trapezoid rule; O(dx^3) on a smooth conservative surface). No extra
-// evaluation, no state change: the trajectory is that of the run without the variable.
-inline const bool s_work = [] { const char* e = std::getenv("CURCUMA_REACT_WORKCHECK"); return e && e[0] == '1'; }();
-inline const GFNFF* w_obj = nullptr;
-inline double w_e = 0.0;
-inline Matrix w_x;
-inline GeoGradMatrix w_g;
-inline long w_last_undo = -1000000;
-inline FFEnergyComponents w_c;
 inline const GFNFF* rev_obj = nullptr; // last finishTransition revert: instance and its react call (CURCUMA_REACT_FD_UNDO)
 inline long rev_call = -1;
 inline const GFNFF* beg_obj = nullptr; // last rebuildReactiveTopology (begin/swap): instance and react call
 inline long beg_call = -1;
-inline Vector w_q;
 // Claude Generated (Dec 16, 2026, RWP8 Q10): CURCUMA_REACT_Q10=1 prints one Q10UNDO line per undone formation with the
 // decomposition of the undo jump (returned corner as stored, without the fading-well copy of the pair, with its HB/XB
 // lists re-detected on its own topology, regenerated slot). Diagnostic: four extra workspace evaluations per undo, no
 // state of the regenerated slot changes, so the trajectory is the one without the variable.
 inline const bool s_q10 = [] { const char* e = std::getenv("CURCUMA_REACT_Q10"); return e && e[0] == '1'; }();
-// CURCUMA_Q10_PART=copy|hb (diagnostic, with react_corner_consistent): only that part of the switch acts
-inline const int s_q10_part = [] { const char* e = std::getenv("CURCUMA_Q10_PART"); return !e ? 0 : (e[0] == 'c' ? 1 : (e[0] == 'h' ? 2 : 0)); }();
-} // namespace q9diag
+} // namespace reactdiag
 #include "src/core/math_compat.h"
 #include "src/core/periodic_table.h"
 #include "src/core/functional_groups.h"  // Claude Generated (January 10, 2026): Amide detection
@@ -2546,7 +2524,7 @@ GFNFF::EEQGPUParams GFNFF::prepareEEQParametersForGPU(const Vector& cn) const
 
 bool GFNFF::hbxbRefreshDue()
 {
-    if (q9diag::s_freeze) // Q9 diagnostic probe (CURCUMA_REACT_SURFJUMP): frozen state, no counter change
+    if (reactdiag::s_freeze) // FD diagnostic (CURCUMA_REACT_FD_UNDO/_ANY): frozen state, no counter change
         return false;
     // Task #11 (Jun 2026): optional periodic forced rebuild for continuous MD where
     // near-threshold pairs must be re-classified faster than the RMSD trigger fires.
@@ -2573,7 +2551,6 @@ void GFNFF::updateHBXBIfNeeded(FFWorkspace* extra_ws)
     // so the device-side detection can use it too.
     if (!hbxbRefreshDue())
         return;
-    ++q9diag::n_hb;
 
     // Store old counts for verbose output
     int old_hb_count = m_hb_reference ? m_hb_reference->nhb_count : 0;
@@ -2632,7 +2609,7 @@ void GFNFF::updateHBXBIfNeeded(FFWorkspace* extra_ws)
 
     hbs_lap("workspace_updates");
     // react_corner_consistent (Dec 16, 2026, RWP8 Q10): the stored corners of a transition in flight re-detect too
-    if (m_workspace && !m_skip_host_hb_workspace && m_workspace->transitionActive() && reactCornerConsistent() && q9diag::s_q10_part != 1)
+    if (m_workspace && !m_skip_host_hb_workspace && m_workspace->transitionActive() && reactCornerConsistent())
         refreshCornerHBXB();
     // Store re-detected lists for external consumers (e.g. GPU SoA re-upload)
     m_last_hbonds = std::move(new_hbonds_native);
@@ -2893,7 +2870,7 @@ void GFNFF::commitHBXBDeviceUpdate(int n_hb, std::vector<GFNFFHalogenBond>&& xbo
 
 void GFNFF::updateNonbondedRepulsionIfNeeded(FFWorkspace* extra_ws)
 {
-    if (q9diag::s_freeze)
+    if (reactdiag::s_freeze)
         return;
     // Claude Generated (Sep 2026, follow-up): below nb_cell_list_min_atoms the list is built by
     // the O(N^2) double loop WITHOUT a distance filter (generateRepulsionPairsNative()), so it
@@ -3112,7 +3089,7 @@ GFNFF::TopologyGeometryScope::~TopologyGeometryScope()
 
 void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
 {
-    if (q9diag::s_freeze)
+    if (reactdiag::s_freeze)
         return;
     if (!m_d4_generator || !m_parameters.value("dispersion", true))
         return;
@@ -3214,7 +3191,7 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
 
 void GFNFF::updateCoulombPairsIfNeeded(FFWorkspace* extra_ws)
 {
-    if (q9diag::s_freeze)
+    if (reactdiag::s_freeze)
         return;
     // Only the explicit list with a spatial EEQ cutoff can go stale. The implicit path has
     // no list; the explicit list without a cutoff already holds all N(N-1)/2 pairs.
@@ -4667,7 +4644,7 @@ inline const bool s_check = [] {
 
 void GFNFF::updateReactiveTopologyIfNeeded()
 {
-    if (m_topology_mode != "react" || !m_initialized || m_react_scan_suspended || q9diag::s_freeze)
+    if (m_topology_mode != "react" || !m_initialized || m_react_scan_suspended || reactdiag::s_freeze)
         return;
     curcuma::react_r5::Scope r5_total("R  react bookkeeping per call (total)");
 
@@ -4698,8 +4675,7 @@ void GFNFF::updateReactiveTopologyIfNeeded()
     // 5c (Oct 17, 2026): a fading well the scan dropped must also leave the force field
     if (m_rev_fading_well_weight && m_rev_settings.enabled && m_rev_settings.blend) {
         curcuma::react_r5::Scope r5("R3 removeOrphanFadingWells");
-        if (removeOrphanFadingWells())
-            ++q9diag::n_fade;
+        removeOrphanFadingWells();
     }
 }
 
@@ -4947,9 +4923,8 @@ bool GFNFF::rebuildReactiveTopology()
 
     m_react_rebuilt = true;
     ++m_react_rebuild_count;
-    ++q9diag::n_begin;
-    q9diag::beg_obj = this;
-    q9diag::beg_call = m_react_calls;
+    reactdiag::beg_obj = this;
+    reactdiag::beg_call = m_react_calls;
     if (reactUndoEnergyConsistent()) // same rule as the undo branch of finishTransition() (Dec 9, 2026)
         m_last_eeq_geometry.resize(0, 0);
     m_hbxb_updated = true; // HB/XB lists were rebuilt inside parameter generation
@@ -5069,115 +5044,12 @@ double GFNFF::Calculation(bool gradient)
     // instances; the master's own perceived topology is not evaluated
     if (m_vb_evb && m_initialized)
         return vbEvbCalculation(gradient);
-    // Q9 diagnostic (CURCUMA_REACT_SURFJUMP=1): energy of the frozen previous state at this geometry
-    const bool q9_probe = q9diag::s_on && !q9diag::s_freeze && m_initialized && m_topology_mode == "react" && !m_frag_is_variant
-        && m_workspace && m_last_cn.size() == m_atomcount && (!q9diag::s_only_after_undo || q9diag::s_prev_undo);
-    double q9_e_old2 = 0.0;
-    double q9_e_old = 0.0;
-    FFEnergyComponents q9_c_old;
-    long q9_cnt[5] = { 0, 0, 0, 0, 0 };
-    int q9_nhb_old = 0;
-    if (q9_probe) {
-        q9diag::s_freeze = true;
-        q9_e_old = Calculation(false);
-        if (q9diag::s_only_after_undo)
-            q9_e_old2 = Calculation(false);
-        if (q9diag::s_path && q9diag::w_obj == this && q9diag::w_x.rows() == m_geometry_bohr.rows()) {
-            const Matrix x1 = m_geometry_bohr, x1a = m_geometry;
-            const Matrix dxp = x1 - q9diag::w_x;
-            const double k = CurcumaUnit::Energy::HARTREE_TO_KJMOL / 4.184;
-            double gd_prev = 0.0;
-            for (int a = 0; a < m_atomcount; ++a)
-                for (int c = 0; c < 3; ++c)
-                    gd_prev += q9diag::w_g(a, c) * dxp(a, c);
-            std::string line = fmt::format("PATH {} E_N {:.6f} gN.d {:.6f} |", m_react_calls, q9diag::w_e * k, gd_prev * k);
-            for (int it = 0; it <= 8; ++it) {
-                const double t = it / 8.0;
-                m_geometry_bohr = q9diag::w_x + t * dxp;
-                m_geometry = m_geometry_bohr * CurcumaUnit::Length::BOHR_TO_ANGSTROM;
-                const double e = Calculation(true);
-                double gd = 0.0;
-                for (int a = 0; a < m_atomcount; ++a)
-                    for (int c = 0; c < 3; ++c)
-                        gd += m_gradient(a, c) * dxp(a, c);
-                line += fmt::format(" {:.6f} {:.6f}", e * k, gd * k);
-                if (it == 0) {
-                    const FFEnergyComponents& a = m_workspace->energyComponents();
-                    const FFEnergyComponents& b = q9diag::w_c;
-                    fmt::print("PATH0 {} dE {:.6f} | bond {:.6f} angle {:.6f} tors {:.6f} inv {:.6f} brep {:.6f} nbrep {:.6f} coul {:.6f} "
-                               "disp {:.6f} hbond {:.6f} xb {:.6f} over {:.6f} batm {:.6f} sqe {:.6f} max|dq| {:.3e}\n", m_react_calls,
-                        (e - q9diag::w_e) * k, (a.bond - b.bond) * k, (a.angle - b.angle) * k, (a.dihedral - b.dihedral) * k,
-                        (a.inversion - b.inversion) * k, (a.bonded_rep - b.bonded_rep) * k, (a.nonbonded_rep - b.nonbonded_rep) * k,
-                        (a.coulomb - b.coulomb) * k, (a.dispersion - b.dispersion) * k, (a.hbond - b.hbond) * k,
-                        (a.xbond - b.xbond) * k, (a.over_coord - b.over_coord) * k, (a.batm - b.batm) * k,
-                        (a.sqe_hardness - b.sqe_hardness) * k,
-                        (m_charges.size() == q9diag::w_q.size() && m_charges.size() > 0) ? (m_charges - q9diag::w_q).cwiseAbs().maxCoeff() : -1.0);
-                }
-            }
-            m_geometry_bohr = x1;
-            m_geometry = x1a;
-            fmt::print("{}\n", line);
-        }
-        q9_c_old = m_workspace->energyComponents();
-        q9_nhb_old = m_workspace->getHBondCount();
-        q9diag::s_freeze = false;
-        q9_cnt[0] = q9diag::n_revert; q9_cnt[1] = q9diag::n_complete; q9_cnt[2] = q9diag::n_begin;
-        q9_cnt[3] = q9diag::n_hb; q9_cnt[4] = q9diag::n_fade;
-    }
-    const long q9w_cnt[4] = { q9diag::n_revert, q9diag::n_complete, q9diag::n_begin, q9diag::n_hb };
     const double e_master = calculationSingle(gradient);
-    if (q9diag::s_only_after_undo && gradient && !q9diag::s_freeze && !m_frag_is_variant)
-        q9diag::s_prev_undo = q9diag::n_revert > q9w_cnt[0];
     double e_out = e_master;
     if (m_frag_ensemble && !m_frag_is_variant && m_charge != 0 && m_initialized)
         e_out = fragEnsembleBlend(gradient, e_master);
     if (gradient && s_react_fd_checks > 0 && !m_react_scan_suspended)
         reactTransitionFDCheck(); // diagnostic only (env CURCUMA_REACT_FD), restores energy and gradient
-    if (q9diag::s_work && !q9diag::s_freeze && gradient && m_initialized && m_topology_mode == "react" && !m_frag_is_variant) {
-        const long d[4] = { q9diag::n_revert - q9w_cnt[0], q9diag::n_complete - q9w_cnt[1], q9diag::n_begin - q9w_cnt[2],
-            q9diag::n_hb - q9w_cnt[3] };
-        if (d[0] > 0)
-            q9diag::w_last_undo = m_react_calls;
-        if (q9diag::w_obj == this && q9diag::w_x.rows() == m_geometry_bohr.rows() && q9diag::w_g.rows() == m_gradient.rows()) {
-            double work = 0.0;
-            for (int a = 0; a < m_atomcount; ++a)
-                for (int c = 0; c < 3; ++c)
-                    work += 0.5 * (m_gradient(a, c) + q9diag::w_g(a, c)) * (m_geometry_bohr(a, c) - q9diag::w_x(a, c));
-            const double k = CurcumaUnit::Energy::HARTREE_TO_KJMOL / 4.184;
-            const double mis = (e_out - q9diag::w_e - work) * k;
-            fmt::print("WORK {} {:.6f} dE {:.6f} rev {} comp {} begin {} hb {} since_undo {} k {}\n", m_react_calls, mis,
-                (e_out - q9diag::w_e) * k, d[0], d[1], d[2], d[3], m_react_calls - q9diag::w_last_undo,
-                m_workspace ? m_workspace->transitions().size() : 0);
-        }
-        q9diag::w_obj = this;
-        q9diag::w_e = e_out;
-        q9diag::w_x = m_geometry_bohr;
-        q9diag::w_g = m_gradient;
-        q9diag::w_c = m_workspace ? m_workspace->energyComponents() : FFEnergyComponents {};
-        q9diag::w_q = m_charges;
-    }
-    if (q9_probe) {
-        const long d[5] = { q9diag::n_revert - q9_cnt[0], q9diag::n_complete - q9_cnt[1], q9diag::n_begin - q9_cnt[2],
-            q9diag::n_hb - q9_cnt[3], q9diag::n_fade - q9_cnt[4] };
-        const double de = e_out - q9_e_old;
-        if (q9diag::s_only_after_undo)
-            fmt::print("SURFJ2 {} probe2-probe1 {:.6f} real-probe2 {:.6f} kcal/mol\n", m_react_calls,
-                (q9_e_old2 - q9_e_old) * CurcumaUnit::Energy::HARTREE_TO_KJMOL / 4.184,
-                (e_out - q9_e_old2) * CurcumaUnit::Energy::HARTREE_TO_KJMOL / 4.184);
-        if (std::abs(de) > 1e-9 || d[0] || d[1] || d[2] || d[4]) {
-            const FFEnergyComponents& a = m_workspace->energyComponents();
-            const double k = CurcumaUnit::Energy::HARTREE_TO_KJMOL / 4.184;
-            fmt::print("SURFJ {} {:.6f} rev {} comp {} begin {} hb {} fade {} k {} nhb {} {} | bond {:.6f} angle {:.6f} tors {:.6f} "
-                       "inv {:.6f} brep {:.6f} nbrep {:.6f} coul {:.6f} disp {:.6f} hbond {:.6f} over {:.6f} batm {:.6f} rest {:.6f}\n",
-                m_react_calls, de * k, d[0], d[1], d[2], d[3], d[4], m_workspace->transitions().size(), q9_nhb_old,
-                m_workspace->getHBondCount(), (a.bond - q9_c_old.bond) * k, (a.angle - q9_c_old.angle) * k,
-                (a.dihedral - q9_c_old.dihedral) * k, (a.inversion - q9_c_old.inversion) * k,
-                (a.bonded_rep - q9_c_old.bonded_rep) * k, (a.nonbonded_rep - q9_c_old.nonbonded_rep) * k,
-                (a.coulomb - q9_c_old.coulomb) * k, (a.dispersion - q9_c_old.dispersion) * k, (a.hbond - q9_c_old.hbond) * k,
-                (a.over_coord - q9_c_old.over_coord) * k, (a.batm - q9_c_old.batm) * k,
-                (de - (a.total() - q9_c_old.total())) * k);
-        }
-    }
     // rev_charge_state_ref (Claude Generated, Nov 21, 2026): one line with the offset of the returned energy and its
     // features (sign*Z : |Q| w, blended like the energy), read by the table fit. Output only.
     if (m_csr && !m_frag_is_variant && CurcumaLogger::get_verbosity() >= 2) {
@@ -11790,90 +11662,6 @@ Vector GFNFF::calculateEEQCharges(const Vector& cn, const std::vector<int>& hyb,
     return charges;
 }
 
-/**
- * @brief Calculate dgam (charge-dependent hardness) corrections
- *
- * Claude Generated (December 2025, Session 6): Extracted from calculateEEQCharges()
- * Reference: external/gfnff/src/gfnff_ini.f90:677-688
- *
- * This method calculates charge-dependent gamma corrections (dgam) that refine
- * the EEQ hardness matrix based on computed atomic charges and element type.
- * This was a critical missing piece causing EEQ charges to be systematically wrong.
- *
- * @param qa_charges Base EEQ charges (from Phase 3.3 of calculateEEQCharges)
- * @param hybridization Hybridization state per atom (1=sp, 2=sp2, 3=sp3)
- * @param ring_sizes Smallest ring size per atom (0 if not in ring)
- * @return dgam corrections: Delta-gamma values to add to hardness matrix diagonal
- */
-Vector GFNFF::calculateDgam(const Vector& qa_charges,
-                            const std::vector<int>& hybridization,
-                            const std::vector<int>& ring_sizes) const
-{
-    const int n = m_atomcount;
-    Vector dgam = Vector::Zero(n);
-
-    // Calculate dgam for each atom - CORRECTED (Jan 28, 2026) to match Fortran gfnff_ini.f90:683-710
-    // Reference: gfnff_ini.f90 lines 683-710 show ff values for each element
-    for (int i = 0; i < n; ++i) {
-        int Z = m_atoms[i];
-        double qa = qa_charges(i);
-        double ff = 0.0;  // Default: do nothing
-        int hyb = (!hybridization.empty() && i < static_cast<int>(hybridization.size())) ? hybridization[i] : 3;
-
-        // Element-specific ff values from Fortran gfnff_ini.f90:683-710
-        // CASCADE of if-statements - order matters!
-        if (Z == 1) {
-            ff = -0.08;  // H
-        }
-        else if (Z == 5) {
-            ff = -0.05;  // B
-        }
-        else if (Z == 6) {
-            ff = -0.27;  // C (sp3)
-            if (hyb < 3) ff = -0.45;  // C unsaturated (sp2)
-            if (hyb < 2) ff = -0.34;  // C sp
-        }
-        else if (Z == 7) {
-            ff = -0.13;  // N
-            // TODO: Add pi-system and amide checks for -0.14 and -0.16
-        }
-        else if (Z == 8) {
-            ff = -0.15;  // O (sp3)
-            if (hyb < 3) ff = -0.08;  // O unsaturated (sp2/sp)
-        }
-        else if (Z == 9) {
-            ff = 0.10;  // F
-        }
-        else if (Z > 10) {
-            ff = -0.02;  // Heavy atoms default
-        }
-
-        // Override for specific heavy elements
-        if (Z == 17) {
-            ff = -0.02;  // Cl
-        }
-        else if (Z == 35) {
-            ff = -0.11;  // Br
-        }
-        else if (Z == 53) {
-            ff = -0.07;  // I
-        }
-
-        // Metal corrections (check is_metal if available)
-        // TODO: Add proper metal detection
-        // if (imetal[i] == 1) ff = -0.08;  // Main group metal
-        // if (imetal[i] == 2) ff = -0.9;   // Transition metal
-
-        // Noble gas (group 8) -> ff = 0
-        int group = (Z >= 1 && Z <= 86) ? GFNFFParameters::periodic_group[Z - 1] : 0;
-        if (group == 18) ff = 0.0;  // Noble gas
-
-        dgam(i) = qa * ff;  // Correction = charge × element-specific factor
-    }
-
-    return dgam;
-}
-
 // Claude Generated (July 2026): Detect eta(η)-coordinated atoms.
 // Faithful port of Fortran external/gfnff/src/gfnff_ini2.f90:170-198.
 // curcuma's neighbor_lists[i] is the FULL bonded adjacency (== Fortran nbf, incl. metals);
@@ -12359,24 +12147,6 @@ std::vector<int> GFNFF::determineHybridizationFortran(const GFNFFTopology& topo,
                     i, m_atoms[i], static_cast<int>(nbdum[i].size()), hyb[i], target));
             if (bond_keep) (*hyb_before_anion_rule)[i] = hyb[i];
             hyb[i] = target;
-        }
-        // Claude Generated (Dec 19, 2026, RWP-Q Q13): CURCUMA_ANIONHYB_LOG=1 prints, per call, every atom of an allowed site
-        // element whose neighbour count is V - 1 with its group, group charge, candidate count and final hyb, tagged with the
-        // instance (M = master, V<address> = frag-ensemble variant) and the react call counter. Log only.
-        static const bool s_anionhyb_log = std::getenv("CURCUMA_ANIONHYB_LOG") != nullptr;
-        if (s_anionhyb_log) {
-            for (int i = 0; i < m_atomcount; ++i) {
-                const int zi = m_atoms[i];
-                if (zi > 16 || !el_allowed[zi] || std_valence(zi) < 2 || static_cast<int>(nbdum[i].size()) != std_valence(zi) - 1) continue;
-                const int g = group_of_atom(i);
-                const bool cand = std::find(candidates.begin(), candidates.end(), i) != candidates.end();
-                std::string nbs;
-                for (int j : nbdum[i]) nbs += fmt::format("{}:{}:{} ", j + 1, m_atoms[j], nbdum[j].size());
-                fmt::print("ANIONHYB {}{} call {} atom {} nb {} group {} q {:+.3f} need {} count {} cand {} hyb {} nbs {}\n",
-                    m_frag_override.active ? "V" : "M", m_frag_override.active ? fmt::format("{}", fmt::ptr(this)) : std::string(),
-                    m_react_calls, i + 1, nbdum[i].size(), g + 1, (g >= 0 && g < ngroup) ? qgroup[g] : 0.0,
-                    (g >= 0 && g < ngroup) ? group_need[g] : -1, (g >= 0 && g < ngroup) ? group_count[g] : -1, cand ? 1 : 0, hyb[i], nbs);
-            }
         }
     }
 
@@ -18143,14 +17913,14 @@ void GFNFF::reactTransitionFDCheck()
     static long last_call = -1000000000;
     // Claude Generated (Dec 9, 2026, RWP8 Q9): CURCUMA_REACT_FD_UNDO=1 checks the calls in which a transition was undone
     // (the state the undo leaves, transition in flight or not); CURCUMA_REACT_FD_ANY=1 every call with a transition in
-    // flight, not only metal pairs. Both freeze the react scan and every list refresh during the differences (q9diag).
+    // flight, not only metal pairs. Both freeze the react scan and every list refresh during the differences (reactdiag).
     static const bool s_fd_undo = std::getenv("CURCUMA_REACT_FD_UNDO") != nullptr;
     static const bool s_fd_any = std::getenv("CURCUMA_REACT_FD_ANY") != nullptr;
     // CURCUMA_REACT_FD_AFTER_BEGIN=k (with _ANY): only the call k calls after the last begin (0 = the begin call itself)
     static const long s_fd_after_begin = std::getenv("CURCUMA_REACT_FD_AFTER_BEGIN") ? std::atol(std::getenv("CURCUMA_REACT_FD_AFTER_BEGIN")) : -1;
-    if (s_fd_after_begin >= 0 && !(q9diag::beg_obj == this && m_react_calls - q9diag::beg_call == s_fd_after_begin))
+    if (s_fd_after_begin >= 0 && !(reactdiag::beg_obj == this && m_react_calls - reactdiag::beg_call == s_fd_after_begin))
         return;
-    const bool undo_now = q9diag::rev_obj == this && q9diag::rev_call == m_react_calls;
+    const bool undo_now = reactdiag::rev_obj == this && reactdiag::rev_call == m_react_calls;
     if (m_react_fd_done >= s_react_fd_checks || m_topology_mode != "react" || !m_workspace)
         return;
     if (s_fd_undo ? !undo_now : !m_workspace->transitionActive())
@@ -18165,9 +17935,9 @@ void GFNFF::reactTransitionFDCheck()
     }
     if (!metal)
         return;
-    const bool freeze_keep = q9diag::s_freeze;
+    const bool freeze_keep = reactdiag::s_freeze;
     if (s_fd_undo || s_fd_any)
-        q9diag::s_freeze = true;
+        reactdiag::s_freeze = true;
     last_call = m_react_calls;
     ++m_react_fd_done;
     const GeoGradMatrix g_ana = m_gradient; // Eh/Bohr
@@ -18190,7 +17960,7 @@ void GFNFF::reactTransitionFDCheck()
             h_a, worst, at + 1, g_ana.norm() * CurcumaUnit::Length::ANGSTROM_TO_BOHR, desc);
     }
     m_react_scan_suspended = false;
-    q9diag::s_freeze = freeze_keep;
+    reactdiag::s_freeze = freeze_keep;
     m_gradient = g_ana;
     m_energy_total = e_keep;
 }
@@ -18292,7 +18062,6 @@ void GFNFF::setupRevSettings()
         rv.well_pi_weight = m_parameters.value("rev_well_pi_weight", 0.70);
         rv.well_switch_begin = m_parameters.value("rev_well_switch_begin", 0.20);
         rv.well_switch_end = m_parameters.value("rev_well_switch_end", 0.40);
-        rv.well_tail_match = m_parameters.value("rev_well_tail_match", false);   // Q16 way 1 (Dec 22, 2026)
         rv.well_tail_match_skip_h = m_parameters.value("rev_well_tail_match_skip_h", false);   // Q17 (Dec 23, 2026)
         if (rv.well_form == 7) {
             // G0 fourth design 'strength' (Claude Generated, Nov 18, 2026): same core/tail as sigmapi, depth from
@@ -18919,7 +18688,7 @@ GFNFF::CornerEEQ GFNFF::captureCornerEEQ(bool corner_generation)
     // Claude Generated (Dec 16, 2026, RWP8 Q10, docs/REV_GFNFF_Q10_UNDO_IN_PLACE_2026-12-16.md): a corner keeps the
     // topology it was generated on, so its H-bond / halogen-bond lists can be re-detected while it is stored
     // (refreshCornerHBXB). Only for corner generations (not the slot sync) and only with the switch or the diagnostic.
-    if (corner_generation && m_topology_mode == "react" && (reactCornerConsistent() || q9diag::s_q10))
+    if (corner_generation && m_topology_mode == "react" && (reactCornerConsistent() || reactdiag::s_q10))
     {
         // only the fields the two detections read (neighbour lists, hybridisation, pi fragments, Phase-1 charges,
         // fragments with their charges, the bond-distance table of the XB 1,4 test); the full TopologyInfo per corner and
@@ -20418,7 +20187,7 @@ void GFNFF::appendFadingWells(GFNFFParameterSet& params) const
     // of a formation with its own well blend (rev_form_switch order) lives only in the corners that carry the pair as a
     // bond (beginTransition does not copy it either); a copy here gave the corners of a LATER begin a fading well of the
     // pair that the corners of the earlier begin lack, and the undo of the formation dropped it (Q9: 37 of 59 undos).
-    const bool skip_blend_wells = reactCornerConsistent() && q9diag::s_q10_part != 2;
+    const bool skip_blend_wells = reactCornerConsistent();
     if (m_workspace)
         for (const RevTransition& tr : m_workspace->transitions())
             if (tr.forming && !(skip_blend_wells && tr.well_blend))
@@ -20764,27 +20533,9 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
     curcuma::react_r5::Scope r5f(keep_new ? "F  finishTransition keep (total)" : "F  finishTransition undo (total)");
     r5diff::s_last_finish_obj = this;
     r5diff::s_last_finish_call = m_react_calls;
-    ++(keep_new ? q9diag::n_complete : q9diag::n_revert);
     if (!keep_new) {
-        q9diag::rev_obj = this;
-        q9diag::rev_call = m_react_calls;
-    }
-    // Q9 diagnostic (CURCUMA_REACT_SURFJUMP): H-bond triples of the pair in the corner the undo returns to
-    auto q9_pair_triples = [&](const std::vector<GFNFFHydrogenBond>& L) {
-        int n = 0;
-        for (const auto& hb : L)
-            if ((hb.j == tr.i && (hb.k == tr.j || hb.i == tr.j)) || (hb.j == tr.j && (hb.k == tr.i || hb.i == tr.i)))
-                ++n;
-        return n;
-    };
-    int q9_ret_n = 0, q9_ret_pair = 0, q9_slot_n = 0, q9_slot_pair = 0;
-    if (q9diag::s_on && !keep_new) {
-        const int k = static_cast<int>(m_workspace->transitions().size());
-        const int ret = ((1 << k) - 1) & ~(1 << t);
-        q9_ret_n = static_cast<int>(m_workspace->cornerHBonds(ret).size());
-        q9_ret_pair = q9_pair_triples(m_workspace->cornerHBonds(ret));
-        q9_slot_n = m_workspace->getHBondCount();
-        q9_slot_pair = q9_pair_triples(m_workspace->cornerHBonds(-1));
+        reactdiag::rev_obj = this;
+        reactdiag::rev_call = m_react_calls;
     }
     double e0 = 0.0;
     FFEnergyComponents c0;
@@ -20814,7 +20565,7 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
     int q10_copy = 0;
     double q10_mid = 0.0, q10_nc = 0.0, q10_hb = 0.0;
     FFEnergyComponents q10_cmid, q10_cnc, q10_chb;
-    if (q9diag::s_q10 && diag && !keep_new && tr.forming) {
+    if (reactdiag::s_q10 && diag && !keep_new && tr.forming) {
         q10 = true;
         m_workspace->setGeometry(m_geometry_bohr);
         q10_mid = m_workspace->calculate(false);
@@ -20927,15 +20678,6 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
             de = e1 - e0;
         if (s_react_event_log && std::isfinite(de))
             printReactEventTerms(m_workspace->energyComponents(), c0, de);
-        if (q9diag::s_on && !keep_new) {
-            const double kc = CurcumaUnit::Energy::HARTREE_TO_KJMOL / 4.184;
-            const FFEnergyComponents& a = m_workspace->energyComponents();
-            fmt::print("Q9UNDO {} {}-{} k {} s {:.4f} ret_nhb {} ret_pair {} slot_nhb {} slot_pair {} new_nhb {} new_pair {} dE {:.6f} dhb {:.6f} "
-                       "dbond {:.6f} dcoul {:.6f}\n", m_react_calls, tr.i + 1, tr.j + 1, m_workspace->transitions().size() + 1, tr.s,
-                q9_ret_n, q9_ret_pair, q9_slot_n, q9_slot_pair, m_workspace->getHBondCount(),
-                q9_pair_triples(m_workspace->cornerHBonds(-1)), std::isfinite(de) ? de * kc : std::nan(""),
-                (a.hbond - c0.hbond) * kc, (a.bond - c0.bond) * kc, (a.coulomb - c0.coulomb) * kc);
-        }
         if (q10 && std::isfinite(de)) {
             const double kc = CurcumaUnit::Energy::HARTREE_TO_KJMOL / 4.184;
             const FFEnergyComponents& a1 = m_workspace->energyComponents();

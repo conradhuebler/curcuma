@@ -183,7 +183,7 @@ measured spread at their source. Left as a TODO work package.
   (SIGSEGV) depending on the input path length (heap layout); default runs did not crash in 36 of
   36 tries. Now the lists of the topology being built are passed in; default energies bitwise
   unchanged on MOR41 (95) and GMTKN55 (2462); 18 of 18 switch runs complete.
-- `GFNFF::calculateDgam` (`gfnff_method.cpp`) has no caller (dead code, not removed here).
+- `GFNFF::calculateDgam` had no caller; removed on 2026-12-14 (the dgam path is `EEQSolver::calculateDgam`).
 
 ## Audit MOR41 + GMTKN55 (2557 structures, identity + 3 seeded permutations each)
 

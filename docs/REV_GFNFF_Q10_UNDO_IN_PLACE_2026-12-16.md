@@ -1,5 +1,7 @@
 # RWP8 Q10: corner-consistent undo of react formations, `react_corner_consistent` (Dec 16, 2026)
 
+> Diagnoseschalter am 2026-12-14 entfernt (`CURCUMA_Q10_PART`, `CURCUMA_REACT_WORKCHECK`, `CURCUMA_REACT_SURFJUMP`), Befunde unverändert; reproduzieren mit Commit 48919c52. `CURCUMA_REACT_Q10` bleibt (ctest `cli_gfnff_30`).
+
 🤖 AI-generated, ⚙️ machine-tested only, human review pending. Opt-in PARAM `-gfnff.react_corner_consistent` (default
 false = bitwise the state before), CPU only (GPU: counted CPU fallback), react mode only, plugin ABI 43 -> 44. No ORCA
 run. Scripts `test_cases/revgfnff_q10/` (`q10_md.py` arms, `q10_undo.py` per-undo decomposition, `q10_work.py` work

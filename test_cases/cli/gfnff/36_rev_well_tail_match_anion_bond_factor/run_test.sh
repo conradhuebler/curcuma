@@ -1,15 +1,18 @@
 #!/bin/bash
 
-# Test: rev_well_tail_match (Q16 way 1) and rev_anion_bond_factor (Q16 way 2), RWP-Q Q16
+# Test: the Q16 tail match (way 1, through rev_well_tail_match_skip_h) and rev_anion_bond_factor (Q16 way 2), RWP-Q Q16
 # Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
 # Claude Generated (Dec 2026) - AI-generated, machine-tested; human production testing pending
 # docs/REV_GFNFF_Q16_STRETCH_TAIL_AND_ANION_BOND_FACTOR_2026-12-22.md
 #
-# Since RWP-Q Q23 (Dec 12, 2026) preset b2 sets rev_well_tail_match_skip_h true, which would win over the switch tested here, so every run
-# carries -gfnff.rev_well_tail_match_skip_h false (= b2 of Dec 6 - Dec 12, 2026; "b2" below means that state).
+# Since RWP-Q Q23 (Dec 12, 2026) preset b2 sets rev_well_tail_match_skip_h true, so every run carries
+# -gfnff.rev_well_tail_match_skip_h false (= b2 of Dec 6 - Dec 12, 2026; "b2" below means that state) and the tail match is switched on
+# with skip_h true ("X"). The Q16 switch rev_well_tail_match (all bonds) was removed on Dec 14, 2026; on both frames here it gave
+# energy and gradient md5-identical to skip_h true (the stretched N-C bond has no H end, every C-H bond is below the switch begin):
+# minimum -2.410842483367 Eh, 1.25 r_e -2.360699732726 Eh, rise 31.4651 kcal/mol for both (binary of 48919c52).
 # Structure: dimethylamide anion (library id dimethylamide.r2scan3c), q -1, static revgfnff (preset b2). The stretched frame is made in the
 # script: one methyl group translated rigidly along N->C so that r(N-C) = 1.25 r_e (no stored geometry).
-#   1. switches off: tail_match false == absent; rev_anion_bond_factor without rev_anion_hyb_protonated == absent; V1a +
+#   1. switches off: rev_anion_bond_factor without rev_anion_hyb_protonated == absent; V1a +
 #      rev_anion_bond_factor N:1.0,P:1.0 == V1a (md5 energy + gradient)
 #   2. tail_match: at the r2SCAN-3c minimum (every bond below the switch begin) the energy is unchanged (1e-10 Eh); at 1.25 r_e the
 #      rise E(1.25) - E(1.00) grows (b2 16.3 -> 31.5 kcal/mol on the Q16 rigid curve; gate: + 8 kcal/mol at least)
@@ -22,7 +25,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../test_utils.sh"
 
-TEST_NAME="gfnff - 36: revgfnff rev_well_tail_match and rev_anion_bond_factor"
+TEST_NAME="gfnff - 36: revgfnff Q16 tail match (via skip_h) and rev_anion_bond_factor"
 
 main() {
     test_header "$TEST_NAME"
@@ -35,8 +38,7 @@ K = 627.5094740631
 BASE = ["-method", "revgfnff", "-charge", "-1", "-threads", "1", "-no_bmt",
         "-gfnff.rev_well_tail_match_skip_h", "false"]   # b2 of Dec 6 - Dec 12, 2026 (preset b2 sets skip_h since Q23)
 V1A = ["-gfnff.rev_anion_hyb_protonated", "true", "-gfnff.rev_anion_hyb_elements", "N,P"]
-X = ["-gfnff.rev_well_tail_match", "true"]
-XOFF = ["-gfnff.rev_well_tail_match", "false"]
+X = ["-gfnff.rev_well_tail_match_skip_h", "true"]   # Q16 tail match on the bonds without an H end (wins over BASE)
 NOCACHE = ["-gfnff.cache_topology", "false"]
 fac = lambda v: ["-gfnff.rev_anion_bond_factor", v]
 STRIP = re.compile(r"\x1b\[[0-9;]*m")
@@ -97,8 +99,8 @@ def fd(extra, Y, G, name, hstep=1e-4):
     check(name + " (all coordinates, h = 1e-4 A)", dev < 1e-6, f"max |ana - FD| {dev:.2e} Eh/A")
 
 # 1
-h = [sp(NOCACHE + e, Y=X25)["md5"] for e in ([], XOFF, fac("N:1.2896,P:1.2896"))]
-check("tail_match false == absent == bond factor without the rule (stretched frame)", h[0] == h[1] == h[2] and not h[0].startswith("FAIL"), " ".join(x[:12] for x in h))
+h = [sp(NOCACHE + e, Y=X25)["md5"] for e in ([], fac("N:1.2896,P:1.2896"))]
+check("absent == bond factor without the rule (stretched frame)", h[0] == h[1] and not h[0].startswith("FAIL"), " ".join(x[:12] for x in h))
 h = [sp(NOCACHE + V1A + e)["md5"] for e in ([], fac("N:1.0,P:1.0"))]
 check("V1a + rev_anion_bond_factor N:1.0,P:1.0 == V1a", h[0] == h[1] and not h[0].startswith("FAIL"), " ".join(x[:12] for x in h))
 

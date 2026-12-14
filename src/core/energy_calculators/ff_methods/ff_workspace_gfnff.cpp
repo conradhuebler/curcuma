@@ -3571,16 +3571,16 @@ void FFWorkspace::prepareWellForms()
             if (m_rev.well_form == 6 && b.rev_depth_scale != 1.0)
                 D6 += kb6 * (b.rev_depth_scale - 1.0);
             double a6 = std::sqrt(b.exponent * kb6 / D6);
-            // RWP-Q Q16 way 1 (Claude Generated, Dec 22, 2026; RevSettings::well_tail_match, opt-in): the curvature-pinned a
+            // RWP-Q Q16 way 1 (Claude Generated, Dec 22, 2026; reached through the Q17 switch below since the Q16 switch for all
+            // bonds was removed on Dec 14, 2026): the curvature-pinned a
             // recovers at the switch end x_e = u2 R_cov a smaller share of the depth than the Gaussian core it replaces, so the
             // C2 blend between them adds a falling slope and the stretch curve flattens and turns over between u1 and u2
             // (docs/REV_GFNFF_Q16_STRETCH_TAIL_AND_ANION_BOND_FACTOR_2026-12-22.md section 1). Matched share:
             //     (1 - exp(-a x_e))^2 = 1 - exp(-alpha x_e^2)   =>   a = -ln(1 - sqrt(1 - exp(-alpha x_e^2))) / x_e
             // alpha = the GFN-FF pair exponent (without the HB softening, as p1 above), R_cov from atomic radii: a per-bond constant.
-            // RWP-Q Q17 (Claude Generated, Dec 23, 2026; RevSettings::well_tail_match_skip_h, opt-in): the same tail match on bonds
+            // RWP-Q Q17 (Claude Generated, Dec 23, 2026; RevSettings::well_tail_match_skip_h, preset b2): the tail match on bonds
             // without an H end only; a bond to hydrogen keeps the curvature-pinned a (AHB21 / PT scans untouched by construction).
-            const bool tail_skip = m_rev.well_tail_match_skip_h && (b.z_i == 1 || b.z_j == 1);
-            if ((m_rev.well_tail_match || m_rev.well_tail_match_skip_h) && !tail_skip) {
+            if (m_rev.well_tail_match_skip_h && b.z_i != 1 && b.z_j != 1) {
                 const double xe = m_rev.well_switch_end * (m_rev.rcov[b.i] + m_rev.rcov[b.j]);
                 const double share = 1.0 - std::exp(-b.exponent * xe * xe);
                 if (xe > 0.0 && share > 0.0 && share < 1.0)
