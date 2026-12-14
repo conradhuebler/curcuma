@@ -119,6 +119,204 @@ inline void stream_store_fence()
 
 /// Rows per block of the threaded ppcg matvec (fixed, independent of the thread count => bitwise reproducible).
 constexpr int kPpcgMatvecBlockRows = 64;
+
+// ---------------------------------------------------------------------------------------------------
+// Claude Generated (Dec 2026, lever H6): tiled quadratic forms of the Phase-2 plausibility test.
+// The full-row pass in calculateFinalCharges (lambda quad_worker) is compiled by GCC -O3 -march=native
+// as: per row, the first 32*floor(N/32) columns as a vectorised in-order reduction (each product
+// rounded on its own, then added: no FMA), the remaining columns with FMA (vector remainder and scalar
+// tail); the row sum s += q_i * (...) with FMA (checked in the disassembly of release/, Dec 2026).
+// The kernel below reproduces exactly these roundings with contraction switched off and explicit
+// std::fma, so both passes give the same two doubles. Another compiler or other flags may compile the
+// full-row pass differently; the two passes then still agree to rounding, and the numbers only feed the
+// ratio test (> 5) and the dump_charges file, never the charges, energy or gradient.
+// ---------------------------------------------------------------------------------------------------
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#endif
+
+/// One column segment [js, je) of one row: lanes r (lane = j mod 4, js a multiple of 4) get A_ij q_j;
+/// with TRANS the rows j get A_ij q_i in their lane t[j]. FUSED_* selects std::fma or a rounded product.
+template <bool FUSED_ROW, bool TRANS, bool FUSED_T>
+inline void quadSegment(const double* row, int js, int je, const double* q1, const double* q2,
+                        double* r1, double* r2, double* t1, double* t2, double qi1, double qi2)
+{
+    auto body = [&](int j, int k) {
+        const double a = row[j];
+        if constexpr (FUSED_ROW) { r1[k] = std::fma(a, q1[j], r1[k]); r2[k] = std::fma(a, q2[j], r2[k]); }
+        else                     { r1[k] += a * q1[j];                r2[k] += a * q2[j]; }
+        if constexpr (TRANS) {
+            if constexpr (FUSED_T) { t1[j] = std::fma(a, qi1, t1[j]); t2[j] = std::fma(a, qi2, t2[j]); }
+            else                   { t1[j] += a * qi1;                t2[j] += a * qi2; }
+        }
+    };
+    int j = js;
+#if defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
+    // Same operations, four lanes per instruction (lane k of the vector at j = column j + k, j mod 4 = k).
+    // Contraction is off in this block, so _mm256_add_pd(_, _mm256_mul_pd()) keeps the rounded product.
+    if (j + 4 <= je) {
+        __m256d v1 = _mm256_loadu_pd(r1), v2 = _mm256_loadu_pd(r2);
+        const __m256d b1 = _mm256_set1_pd(qi1), b2 = _mm256_set1_pd(qi2);
+        for (; j + 4 <= je; j += 4) {
+            const __m256d a = _mm256_loadu_pd(row + j);
+            if constexpr (FUSED_ROW) {
+                v1 = _mm256_fmadd_pd(a, _mm256_loadu_pd(q1 + j), v1);
+                v2 = _mm256_fmadd_pd(a, _mm256_loadu_pd(q2 + j), v2);
+            } else {
+                v1 = _mm256_add_pd(v1, _mm256_mul_pd(a, _mm256_loadu_pd(q1 + j)));
+                v2 = _mm256_add_pd(v2, _mm256_mul_pd(a, _mm256_loadu_pd(q2 + j)));
+            }
+            if constexpr (TRANS) {
+                if constexpr (FUSED_T) {
+                    _mm256_storeu_pd(t1 + j, _mm256_fmadd_pd(a, b1, _mm256_loadu_pd(t1 + j)));
+                    _mm256_storeu_pd(t2 + j, _mm256_fmadd_pd(a, b2, _mm256_loadu_pd(t2 + j)));
+                } else {
+                    _mm256_storeu_pd(t1 + j, _mm256_add_pd(_mm256_loadu_pd(t1 + j), _mm256_mul_pd(a, b1)));
+                    _mm256_storeu_pd(t2 + j, _mm256_add_pd(_mm256_loadu_pd(t2 + j), _mm256_mul_pd(a, b2)));
+                }
+            }
+        }
+        _mm256_storeu_pd(r1, v1);
+        _mm256_storeu_pd(r2, v2);
+    }
+#else
+    for (; j + 4 <= je; j += 4)
+        for (int k = 0; k < 4; ++k) body(j + k, k);
+#endif
+    for (int k = 0; j < je; ++j, ++k) body(j, k);
+}
+
+/**
+ * @brief Tile (a, b), a <= b, of the tiled quadratic forms (see quadFormsSymmetricTiled).
+ *
+ * Rows i of block a get columns j of block b; for a < b the rows j of block b also get columns i
+ * (A_ji = A_ij). Columns >= j_unf are accumulated with FMA, below it with rounded products.
+ * L: lane state, L[k*np + i] lane k of q1 for row i, L[(4+k)*np + i] lane k of q2.
+ */
+void quadTile(const double* a0, size_t lda, int natoms, int j_unf, int tile, const double* q1, const double* q2,
+              double* L, size_t np, int a, int b)
+{
+    const int i0 = a * tile, i1 = std::min(natoms, i0 + tile);
+    const int j0 = b * tile, j1 = std::min(natoms, j0 + tile);
+    const int js = std::min(std::max(j_unf, j0), j1);   // columns [j0, js) rounded products, [js, j1) FMA
+    for (int i = i0; i < i1; ++i) {
+        const double* row = a0 + static_cast<size_t>(i) * lda;
+        double r1[4], r2[4];
+        for (int k = 0; k < 4; ++k) { r1[k] = L[k * np + i]; r2[k] = L[(4 + k) * np + i]; }
+        if (a == b) {
+            quadSegment<false, false, false>(row, j0, js, q1, q2, r1, r2, nullptr, nullptr, 0.0, 0.0);
+            quadSegment<true, false, false>(row, js, j1, q1, q2, r1, r2, nullptr, nullptr, 0.0, 0.0);
+        } else {
+            double* t1 = L + static_cast<size_t>(i & 3) * np;          // lane of column i in the rows j
+            double* t2 = L + static_cast<size_t>(4 + (i & 3)) * np;
+            const double qi1 = q1[i], qi2 = q2[i];
+            if (i >= j_unf) {   // column i lies in the FMA part of the rows j (then so does every j > i)
+                quadSegment<true, true, true>(row, j0, j1, q1, q2, r1, r2, t1, t2, qi1, qi2);
+            } else {
+                quadSegment<false, true, false>(row, j0, js, q1, q2, r1, r2, t1, t2, qi1, qi2);
+                quadSegment<true, true, false>(row, js, j1, q1, q2, r1, r2, t1, t2, qi1, qi2);
+            }
+        }
+        for (int k = 0; k < 4; ++k) { L[k * np + i] = r1[k]; L[(4 + k) * np + i] = r2[k]; }
+    }
+}
+
+/// Row sums of the lane state as the full-row pass: s = fma(q_i, (l0+l1)+(l2+l3), s) over rows in blocks
+/// of 64, then the blocks in order.
+void quadRowSums(const double* L, size_t np, int natoms, const double* q1, const double* q2,
+                 double& quad_p1, double& quad_p2)
+{
+    constexpr int kRowBlock = 64;
+    quad_p1 = 0.0;
+    quad_p2 = 0.0;
+    for (int b0 = 0; b0 < natoms; b0 += kRowBlock) {
+        const int b1 = std::min(natoms, b0 + kRowBlock);
+        double s1 = 0.0, s2 = 0.0;
+        for (int i = b0; i < b1; ++i) {
+            s1 = std::fma(q1[i], (L[i] + L[np + i]) + (L[2 * np + i] + L[3 * np + i]), s1);
+            s2 = std::fma(q2[i], (L[4 * np + i] + L[5 * np + i]) + (L[6 * np + i] + L[7 * np + i]), s2);
+        }
+        quad_p1 += s1;
+        quad_p2 += s2;
+    }
+}
+
+#if defined(__clang__)
+#pragma clang fp contract(on)
+#elif defined(__GNUC__)
+#pragma GCC pop_options
+#endif
+
+/**
+ * @brief Both quadratic forms q1^T A q1 and q2^T A q2 of the Phase-2 plausibility test, read from the
+ *        upper triangle of tiles of a bitwise symmetric A only (half the memory traffic of a full-row pass).
+ *
+ * Claude Generated (Dec 2026, lever H6). Same two doubles as the full-row pass in calculateFinalCharges
+ * (GCC build, see the block comment above quadSegment): that pass sums, per row i, A_ij q_j over j
+ * ascending into four lanes (lane = j mod 4), combines them as (l0+l1)+(l2+l3), multiplies by q_i and
+ * sums rows in order in blocks of 64, then the blocks in order. Here the lanes of every row are kept in a
+ * state array (8 x N doubles) and fed tile by tile: tile (a,b), a <= b, adds A_ij q_j to the lanes of
+ * row i (column block b) and, for a < b, A_ij q_i = A_ji q_i to the lanes of row j (column block a).
+ * Every row receives its column blocks in ascending order when the tiles are taken by anti-diagonals
+ * s = a + b: consecutive column blocks of a row lie on consecutive anti-diagonals, and two tiles of one
+ * anti-diagonal never touch the same row. The tile size is a multiple of 32, so lanes and the FMA split
+ * column are the same as in the full-row pass. Requires A_ij == A_ji bitwise (the tiled matrix build
+ * writes both triangles from one value). Valid for natoms >= 32 (the caller uses it from 1024 atoms).
+ */
+template <typename Pool>
+void quadFormsSymmetricTiled(const double* a0, size_t lda, int natoms, const double* q1, const double* q2,
+                             Pool* pool, int num_threads, double& quad_p1, double& quad_p2)
+{
+    constexpr int kTile = 128;   // multiple of 32: lane (j mod 4) and FMA split (32*floor(N/32)) independent of the tile
+    const int nb = (natoms + kTile - 1) / kTile;
+    const int j_unf = 32 * (natoms / 32);
+    const size_t np = static_cast<size_t>(natoms);
+    std::vector<double> lanes(8 * np, 0.0);
+    double* const L = lanes.data();
+    auto do_tile = [&](int a, int b) { quadTile(a0, lda, natoms, j_unf, kTile, q1, q2, L, np, a, b); };
+
+    const int ndiag = 2 * nb - 1;
+    const int T = (pool && num_threads > 1 && nb > 1) ? std::min(num_threads, nb) : 1;
+    if (T <= 1) {
+        for (int s = 0; s < ndiag; ++s)
+            for (int a = std::max(0, s - nb + 1); a <= s / 2; ++a) do_tile(a, s - a);
+    } else {
+        // Tiles in one global list, anti-diagonal by anti-diagonal; a thread takes the next tile by an
+        // atomic counter and waits until both of its rows have received every lower j-block
+        // (done[blk] = number of j-blocks delivered to row block blk). Those tiles lie earlier in the
+        // list and were taken by threads that never wait on a later tile, so the scheme cannot deadlock,
+        // however many pool tasks actually start (no barrier).
+        std::vector<std::pair<int, int>> tiles;
+        tiles.reserve(static_cast<size_t>(nb) * (nb + 1) / 2);
+        for (int s = 0; s < ndiag; ++s)
+            for (int a = std::max(0, s - nb + 1); a <= s / 2; ++a) tiles.emplace_back(a, s - a);
+        std::vector<std::atomic<int>> done(nb);
+        for (auto& d : done) d.store(0, std::memory_order_relaxed);
+        std::atomic<size_t> next(0);
+        auto worker = [&](int, int) {
+            for (size_t t = next.fetch_add(1); t < tiles.size(); t = next.fetch_add(1)) {
+                const int a = tiles[t].first, b = tiles[t].second;
+                while (done[a].load(std::memory_order_acquire) != b) std::this_thread::yield();
+                if (a != b)
+                    while (done[b].load(std::memory_order_acquire) != a) std::this_thread::yield();
+                do_tile(a, b);
+                if (a != b) done[b].store(a + 1, std::memory_order_release);
+                done[a].store(b + 1, std::memory_order_release);
+            }
+        };
+        std::vector<std::future<void>> futures;
+        futures.reserve(T - 1);
+        for (int t = 1; t < T; ++t) futures.push_back(pool->enqueue(worker, t, T));
+        worker(0, T);
+        for (auto& f : futures) f.get();
+    }
+
+    quadRowSums(L, np, natoms, q1, q2, quad_p1, quad_p2);
+}
+
 #ifdef USE_BLAS
 extern "C" {
     void dpotrf_(const char* uplo, const int* n, double* a, const int* lda, int* info);
@@ -4821,7 +5019,14 @@ Vector EEQSolver::calculateFinalCharges(
                 return chi_sum;
             };
             double quad_p1 = 0.0, quad_p2 = 0.0;
-            {
+            // Dec 2026 (H6): large gas-phase systems read only the upper triangle of tiles, bitwise the same
+            // two numbers (quadFormsSymmetricTiled). The reaction field is added to A without a symmetry
+            // guarantee in the last bit, so solvated runs keep the full-row pass.
+            if (natoms >= 1024 && !m_reaction_field) {
+                quadFormsSymmetricTiled(A_nn.data(), static_cast<size_t>(A_nn.outerStride()), natoms,
+                                        topology_charges.data(), new_charges.data(), pool, num_threads,
+                                        quad_p1, quad_p2);
+            } else {
                 constexpr int kRowBlock = 64;
                 const int nblocks = (natoms + kRowBlock - 1) / kRowBlock;
                 std::vector<double> part1(nblocks, 0.0), part2(nblocks, 0.0);
