@@ -1,0 +1,63 @@
+Binary /home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m/curcuma md5 af2ddea1dea23bce9b1bf7b1f3ada709 (registered af2ddea1: match); model runs 152, nonzero rc 0
+species registered 38; evaluable 38; excluded 0: 
+gates: max |sum of term rows - E| = 2.4e-08 Eh; max |PA - sum dT| = 1.4e-05 kcal/mol
+evaluable per element: {'N': 10, 'O': 10, 'P': 9, 'S': 9}
+
+=== Counted criteria (H-a, constants frozen from 89 anions, n = 38) ===
+MAD kcal/mol (kJ/mol): H-a 16.32 (68.3); H-b 0.3 16.65 (69.6); H-b 0.5 16.11 (67.4); M0 20.12 (84.2); V1a 16.16 (67.6); K 9.77 (40.9); A 10.01 (41.9); D 20.53 (85.9)
+R1 = MAD(H-a)/MAD(K) = 1.671  95 % paired bootstrap [1.223, 2.247] (5000 draws, seed 20261213)  C1 (<= 0.85): not met; C2 (upper < 1.00): not met
+R2 = MAD(H-a)/MAD(M0) = 0.811  95 % [0.683, 0.990]  C3 (<= 0.60): not met
+C4 element guard (elements with >= 6 evaluable): N n=10 MAD H-a 21.26, K 13.46, ratio 1.58 -> TRIPPED; O n=10 MAD H-a 19.55, K 12.62, ratio 1.55 -> TRIPPED; P n=9 MAD H-a 10.60, K 6.09, ratio 1.74 -> TRIPPED; S n=9 MAD H-a 12.96, K 6.18, ratio 2.10 -> TRIPPED  => C4 not met
+Refuted rule (R1 >= 0.95 or lower limit > 0.85): yes
+VERDICT: REFUTED
+
+=== Reported, not counted ===
+R1/R2 with constants from the 35 training anions only (Q29 setting): R1 = 1.420 [1.000, 1.936], R2 = 0.700
+MAD with 35-training constants: H-a 16.79; H-b 0.3 17.30; H-b 0.5 16.53; M0 23.96; V1a 19.96; K 11.82; A 15.11; D 19.65
+Ratios to K (frozen constants): H-a 1.671; H-b 0.3 1.704; H-b 0.5 1.649; M0 2.060; V1a 1.655; K 1.000; A 1.025; D 2.102
+-- per element: n, MAD H-a / K / M0 / V1a, R1, R2, bias H-a (mean signed residual)
+   N n=10: H-a   21.26  K   13.46  M0   34.80  V1a   19.62  R1 1.58  R2 0.61  bias -11.98
+   O n=10: H-a   19.55  K   12.62  M0   17.03  V1a   17.03  R1 1.55  R2 1.15  bias +3.60
+   P n= 9: H-a   10.60  K    6.09  M0   13.75  V1a   13.90  R1 1.74  R2 0.77  bias +4.00
+   S n= 9: H-a   12.96  K    6.18  M0   13.61  V1a   13.61  R1 2.10  R2 0.95  bias -2.60
+-- per class (n < 3: listed only): n, MAD H-a / K / M0, R1, bias
+   acyl           n= 1: H-a   12.68  K   22.97  M0   19.33  R1 0.55  bias +12.68  (n < 3, descriptive)
+   alkyl          n= 2: H-a    6.30  K   12.33  M0    6.13  R1 0.51  bias +6.30  (n < 3, descriptive)
+   alkyl ring     n= 2: H-a    6.04  K    3.67  M0   11.01  R1 1.65  bias -4.73  (n < 3, descriptive)
+   allyl          n= 4: H-a    3.29  K    6.55  M0    3.94  R1 0.50  bias +3.18
+   amidate        n= 1: H-a   19.61  K   24.11  M0   47.56  R1 0.81  bias -19.61  (n < 3, descriptive)
+   aromatic       n= 7: H-a   26.91  K   16.71  M0   38.23  R1 1.61  bias -26.91
+   benzyl         n= 4: H-a    7.58  K    4.65  M0    4.49  R1 1.63  bias -7.44
+   carboxylate    n= 2: H-a   18.57  K   22.41  M0    5.79  R1 0.83  bias -18.57  (n < 3, descriptive)
+   ether          n= 4: H-a   42.44  K    7.57  M0   51.35  R1 5.61  bias +42.44
+   hetero O-O     n= 1: H-a   27.21  K    6.12  M0   27.10  R1 4.45  bias +27.21  (n < 3, descriptive)
+   hetero S-S     n= 1: H-a   15.91  K    0.79  M0   15.10  R1 20.10  bias -15.91  (n < 3, descriptive)
+   phosphine      n= 4: H-a   10.77  K    5.95  M0    4.92  R1 1.81  bias -10.77
+   thiocarboxylate n= 1: H-a    0.51  K    7.65  M0   12.41  R1 0.07  bias -0.51  (n < 3, descriptive)
+   thioether      n= 4: H-a    9.41  K    4.22  M0   17.72  R1 2.23  bias +9.41
+Spearman rho(H-a prediction, PA_DLPNO): pooled +0.50; within element N -0.22 (n=10); O +0.01 (n=10); P +0.42 (n=9); S -0.18 (n=9)
+Spearman rho(raw V1a PA, PA_DLPNO): pooled +0.26; within element N -0.16; O +0.20; P +0.57; S -0.20
+-- ranking by |err(H-a)| - |err(K)| (positive = H-a worse than the constant), worst 8 and best 5:
+   O4   O ether        H-a   +52.90  K   +12.67  M0   +59.29  diff   +40.23
+   P5   P ether        H-a   +39.94  K    -1.64  M0   +53.11  diff   +38.30
+   N5   N ether        H-a   +40.64  K    +8.01  M0   +46.59  diff   +32.63
+   N9   N aromatic     H-a   -60.18  K   -30.68  M0  -100.35  diff   +29.51
+   S4   S ether        H-a   +36.27  K    +7.95  M0   +46.43  diff   +28.32
+   S1   S aromatic     H-a   -27.69  K    -4.69  M0   -20.00  diff   +23.00
+   O8   O hetero O-O   H-a   +27.21  K    +6.12  M0   +27.10  diff   +21.09
+   O1   O aromatic     H-a   -36.36  K   -15.30  M0   -29.65  diff   +21.06
+   S6   S thiocarboxylate H-a    -0.51  K    -7.65  M0   +12.41  diff    -7.15
+   S8   S alkyl        H-a    +2.19  K   +10.97  M0    +3.80  diff    -8.78
+   P1   P aromatic     H-a    -4.16  K   -13.17  M0    -1.37  diff    -9.01
+   P8   P acyl         H-a   +12.68  K   -22.97  M0   +19.33  diff   -10.30
+   N2   N aromatic     H-a   -12.16  K   -23.32  M0   -42.42  diff   -11.15
+-- five largest |err(H-a)|: N9 -60.2; O4 +52.9; N5 +40.6; P5 +39.9; N1 -39.4
+-- H-a wins over K in 14 of 38 species
+
+=== DLPNO reference safety ===
+T1 diagnostic: max 0.0199; median 0.0113; pairs with T1 > 0.03 (flag, kept): 0 []
+DLPNO jobs with CC not converged / abnormal termination / SCF warning: 0 []
+structures from a re-optimisation (one re-optimisation along an imaginary mode): 5 [('N3', 'A'), ('N8', 'A'), ('O8', 'HA'), ('P5', 'A'), ('P8', 'A')]
+r2SCAN-3c vs DLPNO PA difference (a cross-check of the reference, not used): median -1.34, max |.| 5.15 kcal/mol, sd 1.68
+DLPNO PA per element (mean, sd, n): N -391.01, 16.13, 10; O -374.55, 14.67, 10; P -367.62, 7.71, 9; S -352.90, 6.27, 9
+mean DLPNO PA of the 89-anion constant: N -397.59; O -373.96; P -373.48; S -349.63

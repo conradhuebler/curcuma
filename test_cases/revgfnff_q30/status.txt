@@ -1,0 +1,9 @@
+2026-12-14 06:31:58
+jobs 152: done 151, failed 1
+core-h used (finished jobs) 95.27; estimated core-h left 0.00; driver wall 12.96 h
+failed: X_dlpno_H14_P3_HA
+blocked: 
+running: 
+FINAL (Dec 14, 2026 06:32): all 76 structures Opt+Freq ok (5 anions with one imaginary mode re-optimised: N3 N8 P5 P8 as A-, O8 as HA; 0 imaginary after), 76 DLPNO ok.
+Failed once: X_dlpno_H14_P3_HA, cgroup OOM at MemoryMax 32G (0.96 core-h lost), rerun unchanged at MemoryMax 100G, ok. Summed job wall 96.3 core-h (incl. the 0.96 failed).
+Model runs: 152 single points, md5 af2ddea1, rc 0. evaluate_h4.out holds the result.
