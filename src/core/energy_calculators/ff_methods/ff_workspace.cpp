@@ -52,7 +52,9 @@ void FFWorkspace::setInteractionLists(GFNFFParameterSet&& params)
     m_d4_compact.clear();            // Dec 2026 (H11): a new list starts in full storage
     m_d4_is_compact = false;
     m_d4_compact_rejected = false;
-    if (params.dispersion_method == "d4") {
+    if (params.dispersion_method == "d4" && !params.d4_compact.pairs.empty()) {
+        installD4Compact(std::move(params.d4_compact));   // Dec 2026 (H18): the generator emitted it compact
+    } else if (params.dispersion_method == "d4") {
         m_d4_dispersions = std::move(params.dispersions);
     } else {
         m_dispersions = std::move(params.dispersions);
@@ -314,6 +316,27 @@ void FFWorkspace::updateD4Dispersions(std::vector<GFNFFDispersion>&& pairs)
     int T = m_num_threads;
     for (int t = 0; t < T; ++t)
         m_partitions[t].d4_dispersions = linearRange(m_d4_dispersions.size(), t, T);
+}
+
+void FFWorkspace::installD4Compact(D4CompactPairList&& list)
+{
+    std::vector<GFNFFDispersion>().swap(m_d4_dispersions);
+    m_d4_compact = std::move(list.pairs);
+    m_d4c_slot = std::move(list.slot);
+    m_d4c_K = list.K;
+    m_d4c_r4r2 = std::move(list.r4r2);
+    m_d4c_r0sq = std::move(list.r0sq);
+    m_d4c_zeta = std::move(list.zeta);
+    m_d4c_rcut = list.rcut;
+    m_d4_is_compact = true;
+    m_d4_compact_rejected = false;
+}
+
+void FFWorkspace::updateD4CompactPairs(D4CompactPairList&& list)
+{
+    installD4Compact(std::move(list));
+    for (int t = 0; t < m_num_threads; ++t)
+        m_partitions[t].d4_dispersions = linearRange(m_d4_compact.size(), t, m_num_threads);
 }
 
 std::vector<GFNFFDispersion> FFWorkspace::releaseD4DispersionStorage()

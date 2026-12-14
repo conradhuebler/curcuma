@@ -367,6 +367,8 @@ public:
 
     /// Claude Generated (Dec 2026, H11): number of D4 pairs, whichever storage (full or compact) holds them.
     size_t d4PairCount() const { return m_d4_is_compact ? m_d4_compact.size() : m_d4_dispersions.size(); }
+    /// Dec 2026 (H18): the D4 list is held in compact storage.
+    bool d4IsCompact() const { return m_d4_is_compact; }
 
     /// Homogeneous long-range D4 tail (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED A3c): energy and
     /// dE_tail/dCN computed by GFNFF (D4ParameterGenerator::homogeneousDispersionTail) before calculate().
@@ -582,6 +584,9 @@ public:
      * it holds ~9.5 M pairs (~0.7 GB), so a copy per rebuild is not affordable.
      */
     void updateD4Dispersions(std::vector<GFNFFDispersion>&& pairs);
+    /// Claude Generated (Dec 2026, H18): install a D4 list the generator emitted in compact form (MD rebuild);
+    /// same storage state as compactD4Pairs() leaves, without the 48 B/pair list ever existing.
+    void updateD4CompactPairs(D4CompactPairList&& list);
 
     /// L1 (Nov 2026, Claude Generated): hand the D4 pair list out as storage for the next build
     /// (GenerateDispersionPairsNative with storage); the workspace holds no pairs until updateD4Dispersions().
@@ -800,7 +805,7 @@ private:
     // the element pair, zetac6 = zeta_i * zeta_j, r_cut is one value for the list: compactD4Pairs() keeps
     // (i, j, C6) per pair and those as tables, after checking bit for bit that they reproduce every stored
     // value (otherwise the full list stays). calcD4DispersionCompactImpl() evaluates the same expressions.
-    struct D4PairCompact { int i = 0, j = 0; double C6 = 0.0; };
+    // D4PairCompact: gfnff_parameters.h (Dec 2026, H18: shared with the generator's compact sink)
     mutable std::vector<D4PairCompact> m_d4_compact;
     mutable bool m_d4_is_compact = false;
     bool m_d4_compact_rejected = false;      // the current full list failed the check: do not retry until a new list
@@ -812,6 +817,8 @@ private:
     const std::vector<double>* m_d4_atom_zeta = nullptr;
     /// Convert the full D4 list into compact storage if allowed and exact (single-threaded, before the partitions run).
     void compactD4Pairs();
+    /// Dec 2026 (H18): take over a compact list (setInteractionLists, updateD4CompactPairs); no repartition.
+    void installD4Compact(D4CompactPairList&& list);
     /// Rebuild the full D4 list from compact storage (exactly the former values) and leave compact mode.
     void expandD4Pairs() const;
     std::vector<GFNFFRepulsion> m_bonded_reps, m_nonbonded_reps;

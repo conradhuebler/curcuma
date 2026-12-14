@@ -2149,9 +2149,11 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
 
 std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative(
     const std::vector<int>& atoms, const Matrix& geometry_bohr, CxxThreadPool* pool, int num_threads,
-    std::vector<GFNFFDispersion>* storage)
+    std::vector<GFNFFDispersion>* storage, D4CompactPairList* compact_out)
 {
     m_atoms = atoms;
+    if (storage)
+        compact_out = nullptr;   // H18: the L1 storage reuse (cell) keeps the full list
     // CURCUMA_GFNFF_STEPPHASE=1: phase times of a list build on stderr (timing only), Claude Generated (Nov 2026)
     static const bool gen_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
     auto gen_t = std::chrono::steady_clock::now();
@@ -2329,12 +2331,18 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     }
     gen_lap("pass1_count");
     for (int i = 0; i < n_at; ++i) row_offset[i + 1] += row_offset[i];
-    all_pairs.resize(row_offset[n_at]);
+    const size_t n_pairs = row_offset[n_at];
+    if (compact_out) {   // Dec 2026 (H18): compact sink, the 48 B list is never allocated
+        std::vector<GFNFFDispersion>().swap(all_pairs);
+        compact_out->pairs.resize(n_pairs);
+    } else {
+        all_pairs.resize(n_pairs);
+    }
     // Lever 3 Opt A (Jun 2026): the in-cutoff pair list is captured for computeDC6DCN, which
     // only needs the entries the gradient consumer reads - exactly these pairs (i < j, within
     // the 60 Bohr cutoff, (i, j) order as D4DC6DCNPairs::lookup() requires);
     // updateCNValuesForGradient reuses it. Oct 2026: written in the same pass as the list.
-    m_dc6dcn.pairs.resize(all_pairs.size());
+    m_dc6dcn.pairs.resize(n_pairs);
     gen_lap("resize");
 
     // Pass 2: fill each row at its offset
@@ -2349,6 +2357,13 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
                 const size_t e = static_cast<size_t>(elem_slot[atom_i]) * ne + elem_slot[atom_j];
 
                 m_dc6dcn.pairs[k] = std::make_pair(i, j);
+                if (compact_out) {   // H18: the same C6 expression; r4r2/R0^2/zeta/r_cut go to the tables below
+                    D4PairCompact& c = compact_out->pairs[k++];
+                    c.i = i;
+                    c.j = j;
+                    c.C6 = getChargeWeightedC6(atom_i, atom_j, i, j);
+                    continue;
+                }
                 GFNFFDispersion& d = all_pairs[k++];
                 d.i = i;
                 d.j = j;
@@ -2381,8 +2396,21 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
         computeDC6DCN(pool, num_threads);
     gen_lap("dc6dcn");
 
+    if (compact_out) {   // H18: element-pair tables = the values every full pair of that element pair holds
+        compact_out->K = ne;
+        compact_out->slot.resize(n_at);
+        for (int i = 0; i < n_at; ++i) {
+            const int Z = m_atoms[i];
+            compact_out->slot[i] = (Z >= 1 && Z <= MAX_ELEM) ? elem_slot[Z] : -1;
+        }
+        compact_out->r4r2 = r4r2_tab;
+        compact_out->r0sq = r0sq_tab;
+        compact_out->zeta = zeta_atom;
+        compact_out->rcut = m_pair_eval_cutoff_bohr;
+    }
+
     if (CurcumaLogger::get_verbosity() >= 3) {
-        CurcumaLogger::result_fmt("D4 native dispersion: {} pairs generated", all_pairs.size());
+        CurcumaLogger::result_fmt("D4 native dispersion: {} pairs generated{}", n_pairs, compact_out ? " (compact)" : "");
     }
 
     return all_pairs;

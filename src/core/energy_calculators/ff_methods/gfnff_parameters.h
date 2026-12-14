@@ -92,6 +92,30 @@ struct GFNFFDispersion {
 };
 
 /**
+ * @brief Claude Generated (Dec 2026, H18): one D4 pair of the compact storage, 16 B instead of 48 B.
+ * r4r2ij and R0^2 depend only on the element pair, zetac6 = zeta_i * zeta_j and r_cut is one value per list;
+ * they live in the tables of D4CompactPairList (the same values GFNFFDispersion would store).
+ */
+struct D4PairCompact {
+    int i = 0, j = 0;
+    double C6 = 0.0;
+};
+
+/**
+ * @brief Claude Generated (Dec 2026, H18): a D4 pair list in compact form, as the generator emits it for the CPU
+ * workspace (D4ParameterGenerator::GenerateDispersionPairsNative with a compact sink). The full list never
+ * exists, which removes the 48 B/pair set-up peak. Expansion: FFWorkspace::expandD4Pairs() (exact values).
+ */
+struct D4CompactPairList {
+    std::vector<D4PairCompact> pairs;   ///< (i, j, C6), i < j, generator order
+    std::vector<int> slot;              ///< [atom] element slot
+    int K = 0;                          ///< number of slots
+    std::vector<double> r4r2, r0sq;     ///< [slot_i * K + slot_j]
+    std::vector<double> zeta;           ///< [atom] zeta charge scale; zetac6 = zeta[i] * zeta[j]
+    double rcut = 0.0;                  ///< evaluation cutoff stamped on every pair (Bohr)
+};
+
+/**
  * @brief dC6/dCN of the D4 pair list, one entry per pair (Claude Generated, Oct 2026).
  *
  * Replaces the dense N x N matrix dc6dcn(i,j) = dC6(i,j)/dCN(i), of which only the cells of
@@ -354,6 +378,7 @@ struct GFNFFParameterSet {
 
     // Non-bonded pairwise terms
     std::vector<GFNFFDispersion> dispersions;
+    D4CompactPairList d4_compact;           ///< Dec 2026 (H18): D4 list in compact form (then dispersions is empty)
     std::vector<GFNFFRepulsion> bonded_repulsions;
     std::vector<GFNFFRepulsion> nonbonded_repulsions;
     std::vector<GFNFFCoulomb> coulombs;

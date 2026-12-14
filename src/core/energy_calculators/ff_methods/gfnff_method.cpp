@@ -1832,6 +1832,10 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
         bool weights_fresh = false;
         auto t_c6 = std::chrono::high_resolution_clock::now();
         auto* pool = threadPool();
+        // Dec 2026 (H18): a compact list gets the empty visitor list (fused mode); without the fused view the C6
+        // must be written per pair, so the list is expanded first (exact values).
+        if (m_workspace->d4IsCompact() && !m_d4_generator->fusedPairC6View())
+            (void)m_workspace->d4DispersionsForC6Refresh();
         m_workspace->forEachD4PairList([&](std::vector<GFNFFDispersion>& d4_pairs) {
             if (!weights_fresh) {
                 if (pool) pool->setActiveThreadCount(m_threads);
@@ -2564,6 +2568,10 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
     // Same budget rule as generateGFNFFParameterSet().
     const int rebuild_threads = curcuma::intraParallelSuppressed() ? curcuma::intraThreadBudget() : m_threads;
     std::vector<GFNFFDispersion> pairs;
+    // Dec 2026 (H18): compact rebuild (no 48 B/pair list) under the set-up conditions, when the generator already runs
+    // the fused per-pair C6 and no second workspace takes a copy of the list.
+    D4CompactPairList compact;
+    const bool want_compact = m_workspace && !extra_ws && d4CompactBuildWanted() && m_d4_generator->fusedPairC6View();
     {
         curcuma::ScopedBlasThreads rebuild_omp_threads(rebuild_threads);
         // L1 (Nov 2026, Claude Generated): with a cell, build into the storage of the former list (same list)
@@ -2574,10 +2582,12 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
             storage = m_workspace->releaseD4DispersionStorage();
         pairs = m_d4_generator->GenerateDispersionPairsNative(m_atoms, m_geometry_bohr,
                                                                threadPool(), rebuild_threads,
-                                                               reuse ? &storage : nullptr);
+                                                               reuse ? &storage : nullptr,
+                                                               (want_compact && !reuse) ? &compact : nullptr);
     }
     applyDispersionCutoff(pairs, false);
-    const int new_count = static_cast<int>(pairs.size());
+    const bool got_compact = !compact.pairs.empty();
+    const int new_count = static_cast<int>(got_compact ? compact.pairs.size() : pairs.size());
     {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the host D4 pair list (L1 gate), Claude Generated (Nov 2026)
         static const bool hash_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
         if (hash_log && !pairs.empty()) {
@@ -2594,10 +2604,14 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
     }
 
     if (!m_skip_host_disp_pairs) {
-        if (extra_ws)
-            extra_ws->updateD4Dispersions(std::vector<GFNFFDispersion>(pairs));
-        if (m_workspace)
-            m_workspace->updateD4Dispersions(std::move(pairs));
+        if (got_compact) {
+            m_workspace->updateD4CompactPairs(std::move(compact));   // H18 (extra_ws excluded above)
+        } else {
+            if (extra_ws)
+                extra_ws->updateD4Dispersions(std::vector<GFNFFDispersion>(pairs));
+            if (m_workspace)
+                m_workspace->updateD4Dispersions(std::move(pairs));
+        }
     }
 
     m_disp_list_ref_geometry = m_geometry_bohr;
@@ -5177,7 +5191,7 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSet()
     // Phase 8: Dispersion (native — D4/D3 generators still internal JSON, converted at boundary)
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     {
-        auto [disp_pairs, atm_triples, disp_method] = generateDispersionPairsNative();
+        auto [disp_pairs, atm_triples, disp_method] = generateDispersionPairsNative(&params.d4_compact);
         params.dispersions = std::move(disp_pairs);
         params.atm_triples = std::move(atm_triples);
         params.dispersion_method = disp_method;
@@ -13087,7 +13101,19 @@ bool GFNFF::repulsionDeviceInputs(RepulsionDeviceInputs& out) const
     return true;
 }
 
-std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GFNFF::generateDispersionPairsNative() const
+bool GFNFF::d4CompactBuildWanted() const
+{
+    static const bool off = [] { const char* e = std::getenv("CURCUMA_D4_COMPACT_BUILD"); return e && std::string(e) == "0"; }();
+    if (off || m_keep_full_parameter_set || m_cell_bohr_ortho.active || m_skip_host_disp_pairs)
+        return false;
+    if (!m_parameters.value("dispersion_c6_update", true) || !m_parameters.value("disp_c6_fused", true))
+        return false;
+    const D4RadiiBohr rad = dispersionRadiiBohr();
+    return !rad.user_cutoff && !rad.capped;   // applyDispersionCutoff() would filter the full list
+}
+
+std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GFNFF::generateDispersionPairsNative(
+    D4CompactPairList* compact_out) const
 {
     auto disp_start = std::chrono::high_resolution_clock::now();
 
@@ -13147,7 +13173,14 @@ std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GF
         // Nov 2026 (A3b): periodic CN and minimum-image pair list with a cell (inactive: unchanged)
         m_d4_generator->setPeriodicCell(m_cell_bohr_ortho, dispersionRadiiBohr().build);
 
-        dispersions = m_d4_generator->GenerateDispersionPairsNative(m_atoms, m_geometry_bohr);
+        // Dec 2026 (H18): compact build for the CPU workspace. The fused per-pair C6 is requested here already
+        // (prepareCNAndEEQ requests it under the same conditions on the first call), so the generator does not
+        // store dC6/dCN per pair and the list is never expanded for a C6 refresh.
+        const bool compact = compact_out && d4CompactBuildWanted();
+        if (compact)
+            m_d4_generator->requestFusedPairC6();
+        dispersions = m_d4_generator->GenerateDispersionPairsNative(m_atoms, m_geometry_bohr, nullptr, 1, nullptr,
+                                                                     compact ? compact_out : nullptr);
 
         // WP-Disp (Mai 2026): optional distance cutoff on D4 pair list.
         // Sep 2026: moved into applyDispersionCutoff() so the MD pair-list rebuild

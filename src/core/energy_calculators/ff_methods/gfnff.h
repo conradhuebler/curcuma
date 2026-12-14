@@ -1778,7 +1778,12 @@ private:
         std::vector<GFNFFRepulsion>* reuse_nonbonded = nullptr) const;
 
     /// Generate dispersion pair parameters as native GFNFFDispersion structs + ATM triples + method name
-    std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> generateDispersionPairsNative() const;
+    /// @param compact_out Dec 2026 (H18): if set and d4CompactBuildWanted(), the D4 pairs go there (returned list empty)
+    std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> generateDispersionPairsNative(
+        D4CompactPairList* compact_out = nullptr) const;
+    /// Claude Generated (Dec 2026, H18): the D4 list may be built directly in compact form for the CPU workspace
+    /// (no GPU parameter cache, no cell, no host-skip, fused per-pair C6 on, no pair cutoff filter).
+    bool d4CompactBuildWanted() const;
 
     /// Claude Generated (Sep 2026): user `dispersion_cutoff_bohr` (0 = none), top-level or gfnff scope
     double dispersionCutoffBohr() const;

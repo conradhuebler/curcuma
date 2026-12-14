@@ -95,10 +95,14 @@ public:
      *        does not value-initialise and first-touch the whole list again (270 ms of a 9.5 M pair
      *        rebuild at 3456 H2O). Every field of every returned element is written by the pair pass,
      *        so the result equals the four-argument call bit for bit. nullptr = the four-argument call.
+     * @param compact_out Claude Generated (Dec 2026, H18): if set (and storage is null), the pairs go into it in
+     *        compact form (i, j, C6 + element-pair tables, D4CompactPairList) and the returned list is empty;
+     *        the values are those the full list would hold (same expressions), the full list never exists.
      */
     std::vector<GFNFFDispersion> GenerateDispersionPairsNative(
         const std::vector<int>& atoms, const Matrix& geometry_bohr,
-        CxxThreadPool* pool, int num_threads, std::vector<GFNFFDispersion>* storage);
+        CxxThreadPool* pool, int num_threads, std::vector<GFNFFDispersion>* storage,
+        D4CompactPairList* compact_out = nullptr);
 
     // Individual parameter accessors
     double getC6(int atom_i, int atom_j, int ref_i = 0, int ref_j = 0) const;

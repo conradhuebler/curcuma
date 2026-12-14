@@ -103,10 +103,12 @@
 // 36 = Dec 14 2026, feature/gfnff-large-systems (levers H4, H5, H11): EEQSolver gained m_inline_distances,
 //      m_ppcg_packed and m_phase2_packed (PackedUpperBlocks, packed Phase-2 matrix); FFWorkspace gained the compact
 //      D4 pair storage (m_d4_compact, m_d4c_*, m_d4_atom_zeta; m_d4_dispersions is mutable).
+// 37 = Dec 14 2026, feature/gfnff-large-systems (lever H18): GFNFFParameterSet gained d4_compact (D4CompactPairList,
+//      gfnff_parameters.h); FFWorkspace member layout unchanged (D4PairCompact moved to gfnff_parameters.h).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 36
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 37
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \
