@@ -2799,7 +2799,9 @@ Vector EEQSolver::solveWithProjectedPCG(
     // CURCUMA_PPCG_MATVEC_BLOCK=<rows> overrides the block size (measurement hook, changes rounding by ulp).
     const int matvec_block = ppcgMatvecBlock();
     const int mv_nblocks = (natoms + matvec_block - 1) / matvec_block;
-    Matrix mv_tpart;                 // column I: transposed contributions of block row I (rows >= I*block used)
+    // Dec 2026 (H7a): column-major, so column I (block row I's private slice) is contiguous; with the row-major
+    // Matrix every tile wrote y with stride nb and threads on neighbouring block rows shared cache lines. Same values.
+    Eigen::MatrixXd mv_tpart;        // column I: transposed contributions of block row I (rows >= I*block used)
     Vector mv_own;                   // own_I per block row
     if (natoms > 0) {
         mv_tpart.resize(natoms, mv_nblocks);
