@@ -543,7 +543,24 @@ public:
     {
         m_external_srab = srab;
         m_external_srab_too_close = too_close;
+        m_inline_distances = false;
     }
+
+    /**
+     * @brief Phase 2 computes r_ij inside the Coulomb-matrix build instead of reading a packed
+     *        distance buffer (Claude Generated, Dec 2026, lever H4).
+     *
+     * Same value as GFNFF::computeSharedDistances (r = sqrt(fma(dz,dz,fma(dy,dy,dx*dx))), dx = x_i - x_j
+     * of the geometry passed to calculateFinalCharges), so the matrix is bitwise the one built from the
+     * buffer; the N(N+1)/2 buffer (2.5 GB at 25k atoms) and its pass disappear. The atoms-too-close test
+     * (r < 1e-10) runs inside the build; the solve then returns the same fallback charges after the build
+     * instead of before it. Reset by setExternalDistances(). Not usable with the off-diagonal matrix cache
+     * (no build on a cache hit, see inlineDistancesUsable()).
+     */
+    void setInlineDistances(bool on) const { m_inline_distances = on; }
+
+    /// Claude Generated (Dec 2026, H4): true when setInlineDistances(true) is allowed (matrix cache off).
+    bool inlineDistancesUsable() const { return !(m_matrix_rebuild_eps > 0.0); }
 
     /// Claude Generated (Dec 2026): free the solver's own packed distance buffer
     /// (m_phase2_distances, N(N+1)/2 doubles = 2.5 GB at 25k atoms). It is only written and read
@@ -1290,6 +1307,7 @@ private:
     /// recomputing the O(N^2) sqrt loop.
     const Eigen::VectorXd* m_external_srab = nullptr;
     const bool* m_external_srab_too_close = nullptr; ///< atoms-too-close flag of m_external_srab (owner GFNFF)
+    mutable bool m_inline_distances = false;          ///< Dec 2026 (H4): r_ij computed in the Phase-2 build, see setInlineDistances()
 
     /// WP5 (June 2026): implicit-solvation reaction-field Born matrix (nat×nat),
     /// added to the EEQ matrix in calculateFinalCharges. nullptr = gas phase.

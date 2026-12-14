@@ -3273,9 +3273,21 @@ double GFNFF::calculationSingle(bool gradient)
         // Dec 2026: the solver's own distance buffer (written by the topology set-up only) is
         // dead from here on; free it before m_shared_srab of the same size is allocated.
         if (m_eeq_solver) m_eeq_solver->releaseOwnDistanceBuffer();
-        computeSharedDistances();
-        if (m_eeq_solver) {
-            m_eeq_solver->setExternalDistances(&m_shared_srab, &m_shared_dist_too_close);
+        if (m_eeq_solver && m_eeq_solver->inlineDistancesUsable()) {
+            // Dec 2026 (H4): the Phase-2 build computes r_ij itself (same expression as
+            // computeSharedDistances), so the packed buffer is neither filled nor kept.
+            if (m_shared_srab.size() > 0) {
+                Eigen::VectorXd().swap(m_shared_srab);
+                m_shared_dist_N = 0;
+            }
+            m_shared_dist_too_close = false;
+            m_eeq_solver->setExternalDistances(nullptr, nullptr);
+            m_eeq_solver->setInlineDistances(true);
+        } else {
+            computeSharedDistances();
+            if (m_eeq_solver) {
+                m_eeq_solver->setExternalDistances(&m_shared_srab, &m_shared_dist_too_close);
+            }
         }
     }
     if (m_prof_calls == 0) gfnffMemCheckpoint("call1_after_srab");

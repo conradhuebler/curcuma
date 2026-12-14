@@ -4352,7 +4352,12 @@ Vector EEQSolver::calculateFinalCharges(
     const bool use_external_srab = (m_external_srab != nullptr)
                                 && (m_external_srab->size() == srab_expected);
     const double* srab = nullptr;   // packed lower triangle, srab[i*(i+1)/2 + j]; set below
-    if (use_external_srab) {
+    // Dec 2026 (H4): with inline distances the matrix build computes r_ij from geometry_bohr (srab stays
+    // nullptr); the atoms-too-close test then runs inside the build (inline_too_close below).
+    const bool use_inline_r = m_inline_distances && !use_external_srab;
+    if (use_inline_r) {
+        // nothing to prepare: no buffer, no pass
+    } else if (use_external_srab) {
         srab = m_external_srab->data();
         // Quick atoms-too-close scan (only off-diagonal slots); rows striped over the workers.
         // Oct 2026: skipped when the owner of srab (GFNFF::computeSharedDistances) computed the same
@@ -4456,12 +4461,19 @@ Vector EEQSolver::calculateFinalCharges(
         return generateFallbackCharges(natoms, total_charge, "zero distance in Phase 2");
     }
     }  // end if (!use_external_srab)
+    std::atomic<bool> inline_too_close{false};   // Dec 2026 (H4): set by the matrix build with inline distances
     if (m_p2prof_on) {
         m_p2prof.srab_ms = p2ms(t_p2_srab, p2clk::now());
         m_p2prof.external_srab = use_external_srab;
     }
     // WP-FF-Packed-Triangular: lookup helper. Assumes j < i (Coulomb-build only reads lower triangle).
     auto dist = [&](int i, int j) -> double {
+        if (!srab) {   // Dec 2026 (H4): inline distances, same expression as the matrix build
+            const double dx = geometry_bohr(i, 0) - geometry_bohr(j, 0);
+            const double dy = geometry_bohr(i, 1) - geometry_bohr(j, 1);
+            const double dz = geometry_bohr(i, 2) - geometry_bohr(j, 2);
+            return std::sqrt(std::fma(dz, dz, std::fma(dy, dy, dx * dx)));
+        }
         return srab[static_cast<size_t>(i) * (i + 1) / 2 + j];   // 64-bit (Dec 2026)
     };
 
@@ -4675,7 +4687,13 @@ Vector EEQSolver::calculateFinalCharges(
             // Non-temporal stores only when the N x N block (8 N^2 bytes) is larger than ~32 MB
             // (N > 2048); a small matrix stays in cache for the solve that follows.
             const bool streaming = natoms > 2048;
-            auto tile_worker = [&, A_data, ld, alpha_p, gam_p, cutoff_sq, use_farfield, streaming](int t_id, int T) {
+            // Dec 2026 (H4): r_ij from the coordinates (inline) or from the packed buffer; INLINE is a
+            // compile-time switch so the buffer loop keeps its former code. The inline expression is the one
+            // of GFNFF::computeSharedDistances (explicit FMA order), so both give the same r bit for bit.
+            const double* const gxyz = geometry_bohr.data();      // RowMajor N x 3: (i, c) = gxyz[3*i + c]
+            auto tile_worker_impl = [&, A_data, ld, alpha_p, gam_p, cutoff_sq, use_farfield, streaming, gxyz](auto inline_tag, int t_id, int T) {
+                constexpr bool INLINE = decltype(inline_tag)::value;
+                bool local_too_close = false;
                 const long long t_begin = ntiles * t_id / T;
                 const long long t_end   = ntiles * (t_id + 1) / T;
                 if (t_begin >= t_end) return;
@@ -4688,11 +4706,23 @@ Vector EEQSolver::calculateFinalCharges(
                     const int i0 = I * TILE, i1 = std::min(natoms, i0 + TILE);
                     const int j0 = J * TILE, j1 = std::min(natoms, j0 + TILE);
                     for (int i = i0; i < i1; ++i) {
-                        const double* row = srab + static_cast<size_t>(i) * (i + 1) / 2;
+                        const double* row = INLINE ? nullptr : srab + static_cast<size_t>(i) * (i + 1) / 2;
+                        const double xi = INLINE ? gxyz[3 * static_cast<size_t>(i)] : 0.0;
+                        const double yi = INLINE ? gxyz[3 * static_cast<size_t>(i) + 1] : 0.0;
+                        const double zi = INLINE ? gxyz[3 * static_cast<size_t>(i) + 2] : 0.0;
                         const int jend = (I == J) ? i : j1;
                         double* b = buf + (i - i0) * TILE;     // b[j - j0] = A(i, j)
                         for (int j = j0; j < jend; ++j) {
-                            const double r = row[j];
+                            double r;
+                            if constexpr (INLINE) {
+                                const double dx = xi - gxyz[3 * static_cast<size_t>(j)];
+                                const double dy = yi - gxyz[3 * static_cast<size_t>(j) + 1];
+                                const double dz = zi - gxyz[3 * static_cast<size_t>(j) + 2];
+                                r = std::sqrt(std::fma(dz, dz, std::fma(dy, dy, dx * dx)));
+                                local_too_close |= (r < 1e-10);
+                            } else {
+                                r = row[j];
+                            }
                             double coulomb;
                             if (cutoff_sq > 0.0 && r * r > cutoff_sq) {
                                 coulomb = 0.0;
@@ -4738,6 +4768,11 @@ Vector EEQSolver::calculateFinalCharges(
                     }
                 }
                 if (streaming) stream_store_fence();   // order the non-temporal stores before the join
+                if (INLINE && local_too_close) inline_too_close.store(true, std::memory_order_relaxed);
+            };
+            auto tile_worker = [&](int t_id, int T) {
+                if (use_inline_r) tile_worker_impl(std::true_type{}, t_id, T);
+                else              tile_worker_impl(std::false_type{}, t_id, T);
             };
             const int T = (num_threads > 1 && natoms > 64)
                 ? static_cast<int>(std::min<long long>(num_threads, ntiles)) : 1;
@@ -4758,6 +4793,10 @@ Vector EEQSolver::calculateFinalCharges(
             }
         }
         if (show_coulomb_progress) fmt::print(stderr, " done\n");
+        if (inline_too_close.load()) {   // Dec 2026 (H4): same fallback as the buffer paths, now after the build
+            CurcumaLogger::error("EEQSolver::calculateFinalCharges: atoms too close (inline distances)");
+            return generateFallbackCharges(natoms, total_charge, "zero distance in Phase 2 (inline distances)");
+        }
         const auto t_p2_mat_end = p2now();
         if (m_p2prof_on) {
             m_p2prof.matrix_ms += p2ms(t_p2_mat, t_p2_mat_end);
