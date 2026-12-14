@@ -136,6 +136,44 @@ int ppcgMatvecBlock()
 /// Equal to the threshold of the tiled plausibility pass (quadFormsSymmetricTiled), which reads it.
 constexpr int kPackedPhase2MinAtoms = 1024;
 
+/**
+ * @brief Claude Generated (Dec 2026, H7): one row i of block row I of the symmetric ppcg matvec, single pass.
+ *
+ * The stored row runs from column i0 = I*block: first the diagonal tile (nd columns, dot product only, both
+ * triangles stored), then the nr columns of the tiles J > I. It returns
+ *   own_i = sum_{j >= i0} a_ij x_j     (8 fixed lanes, lane l takes j = i0 + l mod 8, fixed pairwise lane sum,
+ *                                      then the scalar tail)
+ * and updates t_j = fma(a_ij, x_i, t_j) for the nr columns (the transposed contribution, accumulated over the
+ * rows of the block in ascending i, starting from 0). Explicit fused multiply-adds fix order and rounding in
+ * this source, independent of the thread count. It replaces two dgemv calls per tile (Eigen -> MKL with
+ * EIGEN_USE_BLAS, unspecified internal order) and reads each row as one contiguous stream instead of 64-column
+ * pieces of 64 strided rows (memory-level parallelism at 1 thread).
+ * @param nd diagonal-tile width, a multiple of 8 unless nr == 0 (last block row)
+ */
+inline double ppcgRowFused(const double* ar, int nd, int nr, const double* xd, double xv, double* t)
+{
+    double acc[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    const int nd8 = nd & ~7;
+    for (int j = 0; j < nd8; j += 8)
+        for (int l = 0; l < 8; ++l) acc[l] = std::fma(ar[j + l], xd[j + l], acc[l]);
+    const double* br = ar + nd;
+    const double* xr = xd + nd;
+    const int nr8 = nr & ~7;
+    for (int j = 0; j < nr8; j += 8) {
+        for (int l = 0; l < 8; ++l) {
+            acc[l] = std::fma(br[j + l], xr[j + l], acc[l]);
+            t[j + l] = std::fma(br[j + l], xv, t[j + l]);
+        }
+    }
+    double s = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
+    for (int j = nd8; j < nd; ++j) s = std::fma(ar[j], xd[j], s);
+    for (int j = nr8; j < nr; ++j) {
+        s = std::fma(br[j], xr[j], s);
+        t[j] = std::fma(br[j], xv, t[j]);
+    }
+    return s;
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Claude Generated (Dec 2026, lever H6): tiled quadratic forms of the Phase-2 plausibility test.
 // The full-row pass in calculateFinalCharges (lambda quad_worker) is compiled by GCC -O3 -march=native
@@ -2840,18 +2878,16 @@ Vector EEQSolver::solveWithProjectedPCG(
                 if (PK) {
                     // Dec 2026 (H5): the same tiles as views into the packed block row I (stride PK->stride[I];
                     // every element keeps its address modulo 64 bytes, see PackedUpperBlocks).
-                    using PackedTile = Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>,
-                                                  0, Eigen::OuterStride<>>;
+                    // Dec 2026 (H7b): one streaming pass per stored row (ppcgRowFused) instead of two dgemv calls per
+                    // tile; gate class B (another, fixed summation order; thread-count independent as before).
                     const double* rp = PK->row(i0);
-                    const Eigen::Index st = static_cast<Eigen::Index>(PK->stride[I]);
-                    own.noalias() = PackedTile(rp + i0, ni, ni, Eigen::OuterStride<>(st)) * xi;
-                    for (int J = I + 1; J < nb; ++J) {
-                        const int j0 = J * matvec_block;
-                        const int nj = std::min(matvec_block, natoms - j0);
-                        const PackedTile blk(rp + j0, ni, nj, Eigen::OuterStride<>(st));
-                        own.noalias() += blk * x.segment(j0, nj);
-                        mv_tpart.col(I).segment(j0, nj).noalias() = blk.transpose() * xi;
-                    }
+                    const size_t st = PK->stride[I];
+                    const int j1 = i0 + ni;                       // first column of the tiles J > I
+                    const int nr = natoms - j1;
+                    double* tcol = mv_tpart.col(I).data() + j1;   // contiguous (column-major, H7a)
+                    std::fill(tcol, tcol + nr, 0.0);
+                    for (int i = 0; i < ni; ++i)
+                        mv_own(i0 + i) = ppcgRowFused(rp + static_cast<size_t>(i) * st + i0, ni, nr, x.data() + i0, x(i0 + i), tcol);
                     continue;
                 }
                 own.noalias() = A_nn.block(i0, i0, ni, ni) * xi;
