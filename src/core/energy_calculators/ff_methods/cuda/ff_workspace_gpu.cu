@@ -4998,6 +4998,10 @@ void FFWorkspaceGPU::computeCN(const std::vector<int>& atom_types)
     {
         // BOUNDS_LIGHT kernels — cap block at 256.
         LaunchConfig cfg_skip = getLaunchConfigLight(N, m_block_size);
+        // Fix (Dec 15, 2026, Claude Generated): one slot per block. The buffer had 32 slots (set-up), so above 8192
+        // atoms (32 blocks of 256) stage 1 wrote past it into neighbouring device memory; at 28200 atoms that ended
+        // in cudaErrorInvalidAddressSpace (found by compute-sanitizer during the GA4 size scan).
+        impl.d_dc6dcn_block_max.ensure(cfg_skip.gridSize);
         // Zero d_dc6dcn_skip before Stage 2 writes the final flag.
         cudaMemsetAsync(impl.d_dc6dcn_skip.ptr, 0, sizeof(int), impl.stream);
         k_check_dc6dcn_skip<<<cfg_skip.gridSize, cfg_skip.blockSize, 0, impl.stream>>>(
