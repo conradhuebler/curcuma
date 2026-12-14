@@ -120,6 +120,22 @@ inline void stream_store_fence()
 /// Rows per block of the threaded ppcg matvec (fixed, independent of the thread count => bitwise reproducible).
 constexpr int kPpcgMatvecBlockRows = 64;
 
+/// Claude Generated (Dec 2026): block size of the ppcg matvec; CURCUMA_PPCG_MATVEC_BLOCK=<rows> overrides it
+/// (measurement hook, changes rounding by ulp; the packed Phase-2 storage then stays off).
+int ppcgMatvecBlock()
+{
+    static const int b = [] {
+        const char* e = std::getenv("CURCUMA_PPCG_MATVEC_BLOCK");
+        const int v = e ? std::atoi(e) : 0;
+        return v > 0 ? v : kPpcgMatvecBlockRows;
+    }();
+    return b;
+}
+
+/// Claude Generated (Dec 2026, H5): smallest atom count for the packed (upper block-row) Phase-2 matrix.
+/// Equal to the threshold of the tiled plausibility pass (quadFormsSymmetricTiled), which reads it.
+constexpr int kPackedPhase2MinAtoms = 1024;
+
 // ---------------------------------------------------------------------------------------------------
 // Claude Generated (Dec 2026, lever H6): tiled quadratic forms of the Phase-2 plausibility test.
 // The full-row pass in calculateFinalCharges (lambda quad_worker) is compiled by GCC -O3 -march=native
@@ -196,14 +212,14 @@ inline void quadSegment(const double* row, int js, int je, const double* q1, con
  * (A_ji = A_ij). Columns >= j_unf are accumulated with FMA, below it with rounded products.
  * L: lane state, L[k*np + i] lane k of q1 for row i, L[(4+k)*np + i] lane k of q2.
  */
-void quadTile(const double* a0, size_t lda, int natoms, int j_unf, int tile, const double* q1, const double* q2,
+void quadTile(const double* const* rows, int natoms, int j_unf, int tile, const double* q1, const double* q2,
               double* L, size_t np, int a, int b)
 {
     const int i0 = a * tile, i1 = std::min(natoms, i0 + tile);
     const int j0 = b * tile, j1 = std::min(natoms, j0 + tile);
     const int js = std::min(std::max(j_unf, j0), j1);   // columns [j0, js) rounded products, [js, j1) FMA
     for (int i = i0; i < i1; ++i) {
-        const double* row = a0 + static_cast<size_t>(i) * lda;
+        const double* row = rows[i];
         double r1[4], r2[4];
         for (int k = 0; k < 4; ++k) { r1[k] = L[k * np + i]; r2[k] = L[(4 + k) * np + i]; }
         if (a == b) {
@@ -267,16 +283,17 @@ void quadRowSums(const double* L, size_t np, int natoms, const double* q1, const
  * writes both triangles from one value). Valid for natoms >= 32 (the caller uses it from 1024 atoms).
  */
 template <typename Pool>
-void quadFormsSymmetricTiled(const double* a0, size_t lda, int natoms, const double* q1, const double* q2,
+void quadFormsSymmetricTiled(const double* const* rows, int natoms, int kTile, const double* q1, const double* q2,
                              Pool* pool, int num_threads, double& quad_p1, double& quad_p2)
 {
-    constexpr int kTile = 128;   // multiple of 32: lane (j mod 4) and FMA split (32*floor(N/32)) independent of the tile
+    // kTile: multiple of 32, so lane (j mod 4) and FMA split (32*floor(N/32)) do not depend on it. rows[i][j] must
+    // be readable for j >= (i / kTile) * kTile (full matrix: 128; packed upper block rows: their block, 64).
     const int nb = (natoms + kTile - 1) / kTile;
     const int j_unf = 32 * (natoms / 32);
     const size_t np = static_cast<size_t>(natoms);
     std::vector<double> lanes(8 * np, 0.0);
     double* const L = lanes.data();
-    auto do_tile = [&](int a, int b) { quadTile(a0, lda, natoms, j_unf, kTile, q1, q2, L, np, a, b); };
+    auto do_tile = [&](int a, int b) { quadTile(rows, natoms, j_unf, kTile, q1, q2, L, np, a, b); };
 
     const int ndiag = 2 * nb - 1;
     const int T = (pool && num_threads > 1 && nb > 1) ? std::min(num_threads, nb) : 1;
@@ -1817,6 +1834,59 @@ Matrix EEQSolver::buildCorrectedEEQMatrix(
 /// calculateFinalCharges left unwritten for the projected PCG (m_deferred_constraint_A): zero
 /// bottomRows/rightCols(nfrag), then A(N+f, j) = A(j, N+f) = 1 for every atom j of fragment f -
 /// exactly the entries of the eager path. No-op when nothing was deferred.
+// Claude Generated (Dec 2026, H5): layout of the packed upper block rows (see PackedUpperBlocks in the header).
+// Address congruence with the full (ld-wide) row-major matrix, in doubles modulo 8 (64 bytes):
+// full index of (i, j) = i*ld + j; packed = off[I] + (i - i0)*stride[I] + (j - i0). With stride[I] = ld (mod 8)
+// and off[I] = i0*(ld + 1) (mod 8) both agree modulo 8 for every element (the data are 64-byte aligned).
+void EEQSolver::PackedUpperBlocks::layout(int n_atoms, int ld)
+{
+    const int nb = (n_atoms + block - 1) / block;
+    const size_t m8 = 8;
+    std::vector<size_t> new_off(nb), new_stride(nb);
+    size_t pos = 0;
+    for (int I = 0; I < nb; ++I) {
+        const size_t i0 = static_cast<size_t>(I) * block;
+        const size_t rows_I = std::min<size_t>(block, n_atoms - i0);
+        const size_t want_s = static_cast<size_t>(ld) % m8;
+        size_t st = static_cast<size_t>(n_atoms) - i0;
+        st += (want_s + m8 - st % m8) % m8;                        // stride = ld (mod 8)
+        const size_t want_o = (i0 * (static_cast<size_t>(ld) + 1)) % m8;
+        pos += (want_o + m8 - pos % m8) % m8;                       // off = i0*(ld+1) (mod 8)
+        new_off[I] = pos;
+        new_stride[I] = st;
+        pos += rows_I * st;
+    }
+    const bool same = (n == n_atoms) && off == new_off && stride == new_stride
+        && data.size() == static_cast<Eigen::Index>(pos);
+    off.swap(new_off);
+    stride.swap(new_stride);
+    n = n_atoms;
+    if (!same) {
+        Eigen::VectorXd().swap(data);                              // free first: no old + new peak
+        data.resize(static_cast<Eigen::Index>(pos));               // every read slot is written by the build
+    }
+    active = false;
+}
+
+void EEQSolver::expandPackedPhase2(int natoms, int nfrag) const
+{
+    const int m = natoms + nfrag;
+    m_phase2_A.resize(m, m);
+    m_phase2_buf_natoms = natoms;
+    m_phase2_buf_nfrag = nfrag;
+    for (int i = 0; i < natoms; ++i) {
+        const double* r = m_phase2_packed.row(i);
+        for (int j = i; j < natoms; ++j) {
+            m_phase2_A(i, j) = r[j];
+            m_phase2_A(j, i) = r[j];
+        }
+    }
+    m_phase2_packed.active = false;
+    Eigen::VectorXd().swap(m_phase2_packed.data);
+    m_phase2_packed.n = 0;
+    if (m_deferred_constraint_A == &m_phase2_A) fillDeferredConstraintBlock(natoms, nfrag);
+}
+
 void EEQSolver::fillDeferredConstraintBlock(int natoms, int nfrag) const
 {
     Matrix* A = m_deferred_constraint_A;
@@ -1982,6 +2052,24 @@ Vector EEQSolver::dispatchSolve(
 
     Vector charges;
 
+    // Dec 2026 (H5): packed Phase-2 matrix. The projected PCG reads only m_ppcg_packed (A is empty); if it
+    // fails, the packed matrix is expanded into A (both triangles, constraint block) and the direct solve
+    // below runs on it as before (the ProjectedPCG branch is then skipped).
+    bool packed_ppcg_failed = false;
+    if (method_to_use == EEQSolveMethod::ProjectedPCG && m_ppcg_packed) {
+        static const Matrix kEmpty;
+        const Vector rhs_atoms = x.head(natoms);
+        const Vector rhs_constraints = x.tail(nfrag);
+        charges = solveWithProjectedPCG(MatrixCRef(kEmpty), rhs_atoms, MatrixCRef(kEmpty), rhs_constraints, natoms, nfrag);
+        if (charges.size() == natoms)
+            goto end_dispatch;   // NaN/Inf check there, as for every solver
+        if (m_verbosity >= 1)
+            CurcumaLogger::warn("EEQ: projected PCG did not converge, using the exact Schur-Cholesky solve for this step");
+        m_ppcg_packed = nullptr;
+        expandPackedPhase2(natoms, nfrag);   // fills A (= m_phase2_A) and its deferred constraint block
+        packed_ppcg_failed = true;
+    }
+
     // Explicit symmetric-indefinite LDL^T (Bunch-Kaufman) Schur solve. Selectable via
     // -eeq_solver.solve_method ldlt — mainly to exercise/validate the path, since physical
     // A_nn is SPD so SchurCholesky handles it; LDL^T is otherwise the auto-fallback inside
@@ -2037,7 +2125,7 @@ Vector EEQSolver::dispatchSolve(
 
         // Projected PCG: one projected-CG solve instead of nfrag+1 direct solves. Runs when
         // requested (ppcg) or when auto resolved to it (size thresholds, see resolveMethod).
-        if (method_to_use == EEQSolveMethod::ProjectedPCG) {
+        if (method_to_use == EEQSolveMethod::ProjectedPCG && !packed_ppcg_failed) {
             Vector q_ppcg = solveWithProjectedPCG(A_nn, rhs_atoms, C, rhs_constraints, natoms, nfrag);
             if (q_ppcg.size() == natoms) {
                 charges = q_ppcg;
@@ -2633,7 +2721,16 @@ Vector EEQSolver::solveWithProjectedPCG(
         if (nfrag_atoms[f] == 0.0) return Vector();   // empty fragment: leave it to the direct solver
 
     // Jacobi preconditioner and its per-fragment sums (for the projected preconditioner).
-    const Vector Minv = A_nn.diagonal().cwiseInverse();
+    // Dec 2026 (H5): with the packed Phase-2 storage every read of A_nn goes through m_ppcg_packed.
+    const PackedUpperBlocks* const PK = m_ppcg_packed;
+    Vector Minv;
+    if (PK) {
+        Minv.resize(natoms);
+        for (int i = 0; i < natoms; ++i) Minv(i) = PK->row(i)[i];
+        Minv = Minv.cwiseInverse();
+    } else {
+        Minv = A_nn.diagonal().cwiseInverse();
+    }
     std::vector<double> sM(nfrag, 0.0);
     for (int i = 0; i < natoms; ++i) sM[frag[i]] += Minv(i);
 
@@ -2653,11 +2750,15 @@ Vector EEQSolver::solveWithProjectedPCG(
             rebuild = !(max_dr <= m_localinv_rebuild);
         }
         if (rebuild) {
-            const double* a = A_nn.data();
-            const Eigen::Index lda = A_nn.outerStride();
-            auto fill = [a, lda](const std::vector<int>& idx, double* out) {
+            const double* a = PK ? nullptr : A_nn.data();
+            const Eigen::Index lda = PK ? 0 : A_nn.outerStride();
+            auto fill = [a, lda, PK](const std::vector<int>& idx, double* out) {
                 const int n = static_cast<int>(idx.size());
                 for (int c = 0; c < n; ++c) {
+                    if (PK) {   // Dec 2026 (H5): same values, read from the stored upper side
+                        for (int rr = c; rr < n; ++rr) out[static_cast<size_t>(c) * n + rr] = PK->at(idx[c], idx[rr]);
+                        continue;
+                    }
                     const double* col = a + static_cast<size_t>(idx[c]) * lda;
                     for (int rr = c; rr < n; ++rr) out[static_cast<size_t>(c) * n + rr] = col[idx[rr]];
                 }
@@ -2696,11 +2797,7 @@ Vector EEQSolver::solveWithProjectedPCG(
     // every summation order are independent of the thread count (also T = 1 runs the same code), so the
     // result is bitwise identical for all -threads; it differs from a plain row-wise product by rounding.
     // CURCUMA_PPCG_MATVEC_BLOCK=<rows> overrides the block size (measurement hook, changes rounding by ulp).
-    static const int matvec_block = [] {
-        const char* e = std::getenv("CURCUMA_PPCG_MATVEC_BLOCK");
-        const int v = e ? std::atoi(e) : 0;
-        return v > 0 ? v : kPpcgMatvecBlockRows;
-    }();
+    const int matvec_block = ppcgMatvecBlock();
     const int mv_nblocks = (natoms + matvec_block - 1) / matvec_block;
     Matrix mv_tpart;                 // column I: transposed contributions of block row I (rows >= I*block used)
     Vector mv_own;                   // own_I per block row
@@ -2738,6 +2835,23 @@ Vector EEQSolver::solveWithProjectedPCG(
                 const int ni = std::min(matvec_block, natoms - i0);
                 auto xi = x.segment(i0, ni);
                 auto own = mv_own.segment(i0, ni);
+                if (PK) {
+                    // Dec 2026 (H5): the same tiles as views into the packed block row I (stride PK->stride[I];
+                    // every element keeps its address modulo 64 bytes, see PackedUpperBlocks).
+                    using PackedTile = Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>,
+                                                  0, Eigen::OuterStride<>>;
+                    const double* rp = PK->row(i0);
+                    const Eigen::Index st = static_cast<Eigen::Index>(PK->stride[I]);
+                    own.noalias() = PackedTile(rp + i0, ni, ni, Eigen::OuterStride<>(st)) * xi;
+                    for (int J = I + 1; J < nb; ++J) {
+                        const int j0 = J * matvec_block;
+                        const int nj = std::min(matvec_block, natoms - j0);
+                        const PackedTile blk(rp + j0, ni, nj, Eigen::OuterStride<>(st));
+                        own.noalias() += blk * x.segment(j0, nj);
+                        mv_tpart.col(I).segment(j0, nj).noalias() = blk.transpose() * xi;
+                    }
+                    continue;
+                }
                 own.noalias() = A_nn.block(i0, i0, ni, ni) * xi;
                 for (int J = I + 1; J < nb; ++J) {
                     const int j0 = J * matvec_block;
@@ -4340,7 +4454,17 @@ Vector EEQSolver::calculateFinalCharges(
     // Claude Generated (Mar 2026): Pre-allocated distance buffer — avoids 13 MB alloc per step (N=1280)
     // WP-FF-Packed-Triangular (May 2026): buffer is now packed lower-triangular (N(N+1)/2 doubles).
     const auto t_p2_srab = p2now();
-    ensurePhase2Buffers(natoms, nfrag);
+    // Dec 2026 (H5): on the projected-PCG path A_nn is stored as upper block rows only (half the memory, half
+    // the writes of the build); the constraint block is deferred there anyway. Off for the cases that read the
+    // full matrix: reaction field (added to the full block), matrix cache, small-system diagnostics, a direct
+    // or overridden method, another matvec block size, and below the tiled plausibility threshold.
+    const bool use_packed = nfrag > 0 && natoms >= kPackedPhase2MinAtoms
+        && !m_method_override
+        && resolveMethod(m_solve_method, natoms, nfrag, m_ppcg_min_atoms, m_ppcg_min_nfrag) == EEQSolveMethod::ProjectedPCG
+        && !(m_verbosity >= 3 && natoms <= 100)
+        && !m_reaction_field && !(m_matrix_rebuild_eps > 0.0)
+        && ppcgMatvecBlock() == kPpcgMatvecBlockRows;
+    ensurePhase2Buffers(natoms, nfrag, use_packed);
 
     // WP-FF-DistMatrix-Sharing (May 2026): consume externally-computed packed srab
     // when GFNFF provides it - skip the O(N^2) sqrt loop entirely.
@@ -4680,6 +4804,9 @@ Vector EEQSolver::calculateFinalCharges(
             const long long ntiles = static_cast<long long>(nb) * (nb + 1) / 2;
             double* const A_data = A.data();                       // RowMajor: A(i,j) = A_data[i*ld + j]
             const size_t ld = static_cast<size_t>(A.cols());
+            // Dec 2026 (H5): packed storage keeps the diagonal tiles and the transposed lower tiles (= upper side)
+            PackedUpperBlocks* const PK = use_packed ? &m_phase2_packed : nullptr;
+            static_assert(TILE == kPpcgMatvecBlockRows, "packed block rows = build tiles = matvec tiles");
             const double* const alpha_p = alpha_corrected.data();
             const double* const gam_p = gam_corrected.data();
             const double cutoff_sq = EEQ_CUTOFF_SQ;
@@ -4742,17 +4869,17 @@ Vector EEQSolver::calculateFinalCharges(
                             for (int j = j0; j < i; ++j) buf[(j - i0) * TILE + (i - j0)] = b[j - j0];  // mirror in tile
                         }
                     }
-                    // Rows i of the tile -> A(i, j0..j1)
-                    for (int i = i0; i < i1; ++i) {
+                    // Rows i of the tile -> A(i, j0..j1) (packed: diagonal tiles only, the lower side is not stored)
+                    for (int i = i0; i < i1 && (!PK || I == J); ++i) {
                         const double* b = buf + (i - i0) * TILE;
-                        double* dst = A_data + static_cast<size_t>(i) * ld + j0;
+                        double* dst = PK ? PK->row(i) + j0 : A_data + static_cast<size_t>(i) * ld + j0;
                         if (streaming) { for (int k = 0; k < j1 - j0; ++k) stream_store_double(dst + k, b[k]); }
                         else           { for (int k = 0; k < j1 - j0; ++k) dst[k] = b[k]; }
                     }
                     // Transposed tile -> A(j, i0..i1) (off-diagonal tiles only)
                     if (I != J) {
                         for (int j = j0; j < j1; ++j) {
-                            double* dst = A_data + static_cast<size_t>(j) * ld + i0;
+                            double* dst = PK ? PK->row(j) + i0 : A_data + static_cast<size_t>(j) * ld + i0;
                             const double* col = buf + (j - j0);   // col[k * TILE] = A(i0 + k, j)
                             if (streaming) { for (int k = 0; k < i1 - i0; ++k) stream_store_double(dst + k, col[k * TILE]); }
                             else           { for (int k = 0; k < i1 - i0; ++k) dst[k] = col[k * TILE]; }
@@ -4793,6 +4920,7 @@ Vector EEQSolver::calculateFinalCharges(
             }
         }
         if (show_coulomb_progress) fmt::print(stderr, " done\n");
+        m_phase2_packed.active = use_packed;
         if (inline_too_close.load()) {   // Dec 2026 (H4): same fallback as the buffer paths, now after the build
             CurcumaLogger::error("EEQSolver::calculateFinalCharges: atoms too close (inline distances)");
             return generateFallbackCharges(natoms, total_charge, "zero distance in Phase 2 (inline distances)");
@@ -4964,7 +5092,9 @@ Vector EEQSolver::calculateFinalCharges(
         m_ppcg_pool = pool;
         m_ppcg_threads = num_threads > 0 ? num_threads : 1;
         m_deferred_constraint_A = defer_constraints ? &A : nullptr;
+        m_ppcg_packed = m_phase2_packed.active ? &m_phase2_packed : nullptr;
         Vector new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "final charges");
+        m_ppcg_packed = nullptr;
         m_deferred_constraint_A = nullptr;
         m_ppcg_geometry = nullptr;
         m_ppcg_atom_frag = nullptr;
@@ -5048,7 +5178,9 @@ Vector EEQSolver::calculateFinalCharges(
             // summed in order within blocks of 64 rows, then blocks in order. It is NOT the MKL order,
             // so e_coul_p1/p2 move in the last bits; they only feed the ratio test below (> 5) and
             // the dump_charges file, never the charges, energy or gradient.
-            const MatrixCRef A_nn = A.topLeftCorner(natoms, natoms);
+            // Dec 2026 (H5): with packed storage A is empty; A_nn is then not read (tiled path below).
+            const bool packed_now = m_phase2_packed.active;
+            const MatrixCRef A_nn = packed_now ? MatrixCRef(A) : MatrixCRef(A.topLeftCorner(natoms, natoms));
             auto chi_term = [&](const Vector& q) -> double {
                 double chi_sum = 0.0;
                 for (int i = 0; i < natoms; ++i) {
@@ -5061,8 +5193,12 @@ Vector EEQSolver::calculateFinalCharges(
             // Dec 2026 (H6): large gas-phase systems read only the upper triangle of tiles, bitwise the same
             // two numbers (quadFormsSymmetricTiled). The reaction field is added to A without a symmetry
             // guarantee in the last bit, so solvated runs keep the full-row pass.
-            if (natoms >= 1024 && !m_reaction_field) {
-                quadFormsSymmetricTiled(A_nn.data(), static_cast<size_t>(A_nn.outerStride()), natoms,
+            if (packed_now || (natoms >= kPackedPhase2MinAtoms && !m_reaction_field)) {
+                std::vector<const double*> rows(natoms);
+                for (int i = 0; i < natoms; ++i)
+                    rows[i] = packed_now ? m_phase2_packed.row(i)
+                                         : A_nn.data() + static_cast<size_t>(i) * static_cast<size_t>(A_nn.outerStride());
+                quadFormsSymmetricTiled(rows.data(), natoms, packed_now ? m_phase2_packed.block : 128,
                                         topology_charges.data(), new_charges.data(), pool, num_threads,
                                         quad_p1, quad_p2);
             } else {
@@ -5259,6 +5395,8 @@ std::vector<std::pair<std::string, size_t>> EEQSolver::memoryReport() const
     std::vector<std::pair<std::string, size_t>> r;
     auto mat = [](const Matrix& m) { return static_cast<size_t>(m.size()) * sizeof(double); };
     r.emplace_back(fmt::format("EEQ m_phase2_A ({}x{} augmented)", m_phase2_A.rows(), m_phase2_A.cols()), mat(m_phase2_A));
+    r.emplace_back(fmt::format("EEQ m_phase2_packed (upper block rows, N={})", m_phase2_packed.n),
+                   static_cast<size_t>(m_phase2_packed.data.size()) * sizeof(double));   // Dec 2026 (H5)
     r.emplace_back(std::string("EEQ m_phase2_distances (packed, own buffer") + (m_phase2_distances_written ? ", written)" : ", allocated, never written)"),
                    static_cast<size_t>(m_phase2_distances.size()) * sizeof(double));
     r.emplace_back("EEQ m_cached_A_offdiag (matrix cache)", mat(m_cached_A_offdiag));

@@ -1175,6 +1175,8 @@ private:
     std::shared_ptr<LocalInversePreconditioner> m_localinv;  ///< last build (also a failed one)
     const Matrix* m_ppcg_geometry = nullptr;  ///< Phase-2 geometry (Bohr) during dispatchSolve; null in Phase 1
     const std::vector<int>* m_ppcg_atom_frag = nullptr;  ///< Phase-2 atom -> fragment (0-based, -1 none) during dispatchSolve
+    struct PackedUpperBlocks;                            // defined with the Phase-2 buffers below
+    const PackedUpperBlocks* m_ppcg_packed = nullptr;    ///< Dec 2026 (H5): packed A_nn for the projected PCG (Phase 2), else null
     CxxThreadPool* m_ppcg_pool = nullptr;     ///< pool for the parallel build (dispatchSolve)
     /// Claude Generated (Oct 2026): Phase-2 matrix whose constraint block was not written because the
     /// projected PCG does not read it; filled by fillDeferredConstraintBlock before a direct-solver fallback.
@@ -1267,8 +1269,39 @@ private:
     //   Coulomb diagonal is built from gam_corrected + TSQRT2PI/sqrt(alpha) separately).
     //   Matches the convention used by GFNFF::triIdx / m_shared_srab / m_external_srab.
     mutable Eigen::VectorXd m_phase2_distances;  ///< packed lower-triangular distance buffer (allocated on demand, Dec 2026)
-    mutable Matrix m_phase2_A;           ///< (N+nfrag)×(N+nfrag) augmented matrix buffer
+    mutable Matrix m_phase2_A;           ///< (N+nfrag)×(N+nfrag) augmented matrix buffer (empty while m_phase2_packed holds A_nn)
     mutable Vector m_phase2_rhs;         ///< (N+nfrag) RHS vector buffer
+
+    /**
+     * @brief Upper block-row storage of the symmetric N x N Phase-2 Coulomb block (Claude Generated, Dec 2026, H5).
+     *
+     * Block row I (rows I*block .. I*block+block-1) keeps the columns j >= I*block, row-major with stride
+     * stride[I]: element (i, j) is data[off[I] + (i - I*block)*stride[I] + (j - I*block)]. This is everything
+     * the projected PCG reads (matvec tiles J >= I, diagonal, local-inverse blocks read as (min, max)) and
+     * the tiled plausibility pass, about half the full matrix. stride and off are chosen so that every
+     * element has the same address modulo 64 bytes as in the full (N+nfrag)-wide matrix (the BLAS kernels
+     * then see the same alignment). Only on the projected-PCG path (see EEQSolver::phase2PackedUsable);
+     * a direct-solver fallback expands it into m_phase2_A first (expandPackedPhase2).
+     */
+    struct PackedUpperBlocks {
+        int n = 0;                       ///< atoms
+        int block = 64;                  ///< rows per block row (= ppcg matvec tile = matrix build tile)
+        bool active = false;             ///< data holds the current A_nn
+        std::vector<size_t> off;         ///< per block row: index of element (I*block, I*block)
+        std::vector<size_t> stride;      ///< per block row: row stride (doubles)
+        Eigen::VectorXd data;            ///< 64-byte aligned (Eigen allocator)
+        /// Pointer p with p[j] = A(i, j) for j >= (i / block) * block.
+        const double* row(int i) const { const int I = i / block; return data.data() + off[I] + static_cast<size_t>(i - I * block) * stride[I] - static_cast<size_t>(I) * block; }
+        double* row(int i) { const int I = i / block; return data.data() + off[I] + static_cast<size_t>(i - I * block) * stride[I] - static_cast<size_t>(I) * block; }
+        /// A(i, j) of the symmetric matrix (read from the stored upper side).
+        double at(int i, int j) const { return i <= j ? row(i)[j] : row(j)[i]; }
+        /// Lay out for n atoms; ld = width of the full augmented matrix (alignment reference). Allocates only on size change.
+        void layout(int n_atoms, int ld);
+    };
+    mutable PackedUpperBlocks m_phase2_packed;
+    /// Claude Generated (Dec 2026, H5): copy the packed A_nn into a full m_phase2_A (both triangles) and fill the
+    /// deferred constraint block, for a direct-solver fallback after a failed projected PCG; frees the packed data.
+    void expandPackedPhase2(int natoms, int nfrag) const;
     mutable int m_phase2_buf_natoms = 0; ///< Atom count for current buffer size
     mutable int m_phase2_buf_nfrag = 0;  ///< Fragment count for current buffer size
 
@@ -1362,7 +1395,20 @@ private:
 
 
     /// Ensure buffers are large enough. Only reallocates if size changed.
-    void ensurePhase2Buffers(int natoms, int nfrag) const {
+    /// packed (Dec 2026, H5): A_nn goes into m_phase2_packed and the full m_phase2_A is released.
+    void ensurePhase2Buffers(int natoms, int nfrag, bool packed = false) const {
+        if (packed) {
+            if (m_phase2_rhs.size() != natoms + nfrag) m_phase2_rhs.resize(natoms + nfrag);
+            if (m_phase2_A.size() > 0) m_phase2_A.resize(0, 0);
+            m_phase2_buf_natoms = m_phase2_buf_nfrag = -1;   // a later full-matrix call reallocates
+            m_phase2_packed.layout(natoms, natoms + nfrag);
+            return;
+        }
+        if (m_phase2_packed.data.size() > 0) {
+            Eigen::VectorXd().swap(m_phase2_packed.data);
+            m_phase2_packed.n = 0;
+        }
+        m_phase2_packed.active = false;
         if (natoms != m_phase2_buf_natoms || nfrag != m_phase2_buf_nfrag) {
             int m = natoms + nfrag;
             // Dec 2026: m_phase2_distances is no longer sized here; calculateFinalCharges allocates
