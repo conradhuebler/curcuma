@@ -364,7 +364,9 @@ Stand.
 
 - **Tests auf `rev_preset b0` fixiert (2026-12-01, B1s-Default)**: `cli_gfnff_04/07/08/11/12/13/14(2)/15`, `gfnff_sqe` und der Gate-Arm von
   `cli_simplemd_18` prüfen Einzelschalter mit B0-Werten. simplemd_18 mit B1s: H2-Bad 4x reaktiver (1227 statt 286 Rebuilds, nur die
-  strength-Mulde), Steigung 2,86e-3 > 9e-4 Eh/ps bei dt 0,0156, 1,87e-4 bei dt 0,0078 (n = 1): neu kalibrieren? B2 (2026-12-06) = B1s auf diesem H2-Bad (bitgleich, n = 1). `gfnff_sqe` X2--Gitter (sqe) mit B1s rms 29-66 statt <= 3,5 kcal/mol (Schalter nicht getrennt).
+  strength-Mulde), Steigung 2,86e-3 > 9e-4 Eh/ps bei dt 0,0156, 1,87e-4 bei dt 0,0078 (n = 1): neu kalibrieren? B2 (2026-12-06) = B1s auf diesem H2-Bad (bitgleich, n = 1). Achtung (Q32): 286/1227 Rebuilds sind Zahlen der ersten 0,5 ps (Geometrie-Abbruch); volle 2,5 ps: b0 1400 Reb./1,39e-4, B2 6062 Reb./2,83e-3 (n = 1). `gfnff_sqe` X2--Gitter (sqe) mit B1s rms 29-66 statt <= 3,5 kcal/mol (Schalter nicht getrennt).
+- **`cli_simplemd_18` rot: MD nach 0,5 von 2,5 ps abgebrochen (Q32, 2026-12-14, Entscheidung)**: `-md.geometry_abort_factor` 10 (ConfSearch-Wächter, seit Merge `beb0a378` in jeder MD) stoppt das verdampfende H2-Bad mit rc 0; 11 Zeilen bei 1e-6 Eh Druckauflösung, gfnff-Steigung 5,6e-6 > 2e-6 (3/4 Seeds), voll 2,3e-7 (4/4 bestehen).
+  Vorschlag: `-md.geometry_abort_factor 0` im Test plus Prüfung "maxtime erreicht"; offen, ob der Wächter ausserhalb ConfSearch default aus sein soll: [docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md](docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md).
 
 - **GPU-MD meldet den Geräte-EEQ-Pfad nicht** (2026-11-24, Merge devel/methods): in `-md -gpu cuda -verbosity 1` fehlt die Zeile
   "EEQ solver (final charges) ... [GPU CUDA" (MD-Rechner eine Stufe leiser, revgfnff #44), daher scheitern `cli_gfnff_06` (GPU MD lu/ldlt/sytrf),
