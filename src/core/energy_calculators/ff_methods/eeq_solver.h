@@ -953,7 +953,53 @@ public:
 
     long localInverseRuntimeFallbacks() const { return m_localinv_runtime_fallbacks; }
 
+    /**
+     * @brief Phase timings of the last non-periodic Phase-2 solve (calculateFinalCharges).
+     *
+     * Claude Generated (Dec 2026, large-system profiling): filled only while the CurcumaLogger
+     * verbosity is >= 3 at the start of calculateFinalCharges (no clock reads otherwise). Timing
+     * only: no value of the solve depends on it. All times wall clock in ms.
+     */
+    struct Phase2Profile {
+        bool valid = false;
+        int natoms = 0, nfrag = 0;
+        double corrections_ms = 0.0;     ///< dxi, dgam, pi/amide detection, chi/gam vectors
+        double srab_ms = 0.0;            ///< distance buffer: own build, or too-close scan of the external one
+        bool external_srab = false;      ///< true: GFNFF::m_shared_srab was read in place
+        double matrix_ms = 0.0;          ///< N x N Coulomb block (tiled build, or copy from the off-diagonal cache)
+        bool matrix_from_cache = false;  ///< off-diagonal cache hit (eeq_matrix_rebuild_eps > 0)
+        double matrix_cache_store_ms = 0.0; ///< snapshot of the N x N block into the cache
+        double constraints_rhs_ms = 0.0; ///< constraint rows/columns (zeroing + 1.0 entries unless deferred), atom->fragment map, RHS
+        bool constraints_deferred = false;
+        double dispatch_ms = 0.0;        ///< dispatchSolve() total (the linear solve)
+        double plausibility_ms = 0.0;    ///< NaN check and the two q^T A q forms of the plausibility test
+        double total_ms = 0.0;           ///< whole calculateFinalCharges call
+        // Projected PCG internals (only when the solve ran through solveWithProjectedPCG)
+        bool ppcg = false;
+        double ppcg_total_ms = 0.0;      ///< solveWithProjectedPCG() total
+        double ppcg_setup_ms = 0.0;      ///< fragment map, Jacobi diagonal, matvec scratch
+        double localinv_ms = 0.0;        ///< rebuild test + build of the local-inverse preconditioner
+        bool localinv_rebuilt = false;
+        double matvec_ms = 0.0;          ///< all dense matvecs (incl. start residual and true-residual check)
+        int n_matvec = 0;
+        double project_ms = 0.0;         ///< fragment-mean projections
+        double precond_ms = 0.0;         ///< preconditioner applications
+        int n_precond = 0;
+        int iters = 0, iters_discarded = 0;
+        size_t matvec_scratch_bytes = 0; ///< transient mv_tpart + mv_own of this call
+    };
+    const Phase2Profile& lastPhase2Profile() const { return m_p2prof; }
+
+    /**
+     * @brief Sizes of the large buffers the solver holds (bytes), for the verbosity-3 memory balance.
+     * Claude Generated (Dec 2026). Reports capacities/allocations, not touched pages.
+     */
+    std::vector<std::pair<std::string, size_t>> memoryReport() const;
+
 private:
+    mutable Phase2Profile m_p2prof;   ///< see lastPhase2Profile() (Claude Generated, Dec 2026)
+    mutable bool m_p2prof_on = false; ///< verbosity >= 3 at the start of the current calculateFinalCharges
+    mutable bool m_phase2_distances_written = false; ///< own distance buffer was ever filled (else only reserved)
 
     Vector solveWithSchurCholesky(
         const MatrixCRef& A_nn,

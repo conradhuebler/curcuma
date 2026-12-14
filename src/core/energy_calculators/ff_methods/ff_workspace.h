@@ -706,6 +706,11 @@ public:
     std::vector<GFNFFHBondEnergy> hydrogenBondEnergies() const;
     int getXBondCount() const { return static_cast<int>(m_xbonds.size()); }
 
+    /// Claude Generated (Dec 2026, large-system profiling): allocated bytes (vector capacities,
+    /// matrix sizes) of the interaction lists and per-partition accumulators, for the verbosity-3
+    /// memory balance of GFNFF. Reports allocations, not touched pages.
+    std::vector<std::pair<std::string, size_t>> memoryReport() const;
+
 private:
     int m_natoms = 0;
     int m_num_threads = 1;

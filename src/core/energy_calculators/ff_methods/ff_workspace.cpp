@@ -236,6 +236,34 @@ std::vector<GFNFFHBondEnergy> FFWorkspace::hydrogenBondEnergies() const
     return out;
 }
 
+// Claude Generated (Dec 2026, large-system profiling): see the declaration.
+std::vector<std::pair<std::string, size_t>> FFWorkspace::memoryReport() const
+{
+    std::vector<std::pair<std::string, size_t>> r;
+    auto vec = [](const auto& v) { return v.capacity() * sizeof(typename std::decay_t<decltype(v)>::value_type); };
+    auto mat = [](const auto& m) { return static_cast<size_t>(m.size()) * sizeof(double); };
+    r.emplace_back(fmt::format("WS D4 pairs m_d4_dispersions ({} x {} B)", m_d4_dispersions.size(), sizeof(GFNFFDispersion)), vec(m_d4_dispersions));
+    r.emplace_back(fmt::format("WS D3/other dispersions ({})", m_dispersions.size()), vec(m_dispersions));
+    r.emplace_back(fmt::format("WS non-bonded repulsion ({} x {} B)", m_nonbonded_reps.size(), sizeof(GFNFFRepulsion)), vec(m_nonbonded_reps));
+    r.emplace_back(fmt::format("WS bonded repulsion ({})", m_bonded_reps.size()), vec(m_bonded_reps));
+    r.emplace_back(fmt::format("WS explicit Coulomb pairs ({} x {} B; implicit={})", m_coulombs.size(), sizeof(GFNFFCoulomb),
+                               m_coulomb_implicit ? 1 : 0), vec(m_coulombs));
+    r.emplace_back(fmt::format("WS HB triples ({}) + XB ({}) + HB grad entries", m_hbonds.size(), m_xbonds.size()),
+                   vec(m_hbonds) + vec(m_xbonds) + vec(m_hb_grad_entries) + vec(m_hb_grad_offsets) + vec(m_hb_grad_list) + vec(m_hb_triple_energy));
+    r.emplace_back("WS bonded terms (bonds, angles, dihedrals, inversions, storsions, bond_hb)",
+                   vec(m_bonds) + vec(m_angles) + vec(m_dihedrals) + vec(m_extra_dihedrals) + vec(m_inversions) + vec(m_storsions) + vec(m_bond_hb_data));
+    r.emplace_back(fmt::format("WS CN derivative store m_dcn ({} pairs x {} B)", m_dcn.pairs.size(), sizeof(CNDerivPair)),
+                   vec(m_dcn.pairs) + mat(m_dcn.diag));
+    size_t acc = 0;
+    for (const auto& a : m_accumulators) {
+        acc += mat(a.gradient) + mat(a.dEdcn) + mat(a.dEdcn_bond) + mat(a.coulomb_potentials);
+        acc += mat(a.grad_bond) + mat(a.grad_angle) + mat(a.grad_torsion) + mat(a.grad_repulsion) + mat(a.grad_coulomb)
+             + mat(a.grad_dispersion) + mat(a.grad_hb) + mat(a.grad_xb) + mat(a.grad_batm) + mat(a.grad_atm);
+    }
+    r.emplace_back(fmt::format("WS per-partition accumulators ({})", m_accumulators.size()), acc);
+    return r;
+}
+
 void FFWorkspace::updateHBonds(const std::vector<GFNFFHydrogenBond>& hbonds)
 {
     m_hbonds = hbonds;

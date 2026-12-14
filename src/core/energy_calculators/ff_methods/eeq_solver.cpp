@@ -2402,6 +2402,20 @@ Vector EEQSolver::solveWithProjectedPCG(
     int natoms,
     int nfrag)
 {
+    // Claude Generated (Dec 2026, large-system profiling): stamps only while calculateFinalCharges
+    // runs at verbosity >= 3 (m_p2prof_on); the wrapped lambdas below call the unchanged kernels.
+    using ppclk = std::chrono::high_resolution_clock;
+    const bool prof = m_p2prof_on;
+    auto ppms = [](ppclk::time_point a, ppclk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    struct PpcgTotal {
+        bool on;
+        EEQSolver::Phase2Profile& p;
+        ppclk::time_point t0;
+        ~PpcgTotal() { if (on) p.ppcg_total_ms += std::chrono::duration<double, std::milli>(ppclk::now() - t0).count(); }
+    } ppcg_total{ prof, m_p2prof, prof ? ppclk::now() : ppclk::time_point{} };
+    if (prof) m_p2prof.ppcg = true;
+    auto t_pp_setup = ppcg_total.t0;
+
     // Fragment membership from the 0/1 constraint block.
     // Oct 2026: in Phase 2 the caller passes the atom -> fragment map it built the constraint rows
     // from (O(N)); otherwise it is read off the 0/1 constraint block (O(nfrag*N)). Same result.
@@ -2430,6 +2444,8 @@ Vector EEQSolver::solveWithProjectedPCG(
     // next attempt waits for the same rebuild criterion instead of retrying every step.
     double build_ms_this_call = 0.0;
     const LocalInversePreconditioner* li = nullptr;
+    const auto t_pp_li = prof ? ppclk::now() : ppclk::time_point{};
+    if (prof) m_p2prof.ppcg_setup_ms += ppms(t_pp_setup, t_pp_li);
     if (m_ppcg_localinv && m_ppcg_geometry && m_ppcg_geometry->rows() == natoms) {
         const Matrix& X = *m_ppcg_geometry;
         bool rebuild = !m_localinv || m_localinv->natoms != natoms || m_localinv->nfrag != nfrag
@@ -2452,6 +2468,7 @@ Vector EEQSolver::solveWithProjectedPCG(
             // guards of the CG below replace it.
             m_localinv = buildLocalInverse(X, frag, nfrag, fill, m_localinv_radius, m_localinv_ext,
                                            m_ppcg_pool, m_ppcg_threads, false, false);
+            if (prof) m_p2prof.localinv_rebuilt = true;
             build_ms_this_call = m_localinv->build_ms;
             m_localinv_build_ms_total += m_localinv->build_ms;
             if (m_localinv->ok) {
@@ -2464,6 +2481,10 @@ Vector EEQSolver::solveWithProjectedPCG(
             }
         }
         if (m_localinv->ok) li = m_localinv.get();
+    }
+    if (prof) {
+        t_pp_setup = ppclk::now();
+        m_p2prof.localinv_ms += ppms(t_pp_li, t_pp_setup);
     }
 
     // Claude Generated (Oct 2026): symmetric threaded dense matvec y = A_nn * x. A_nn is symmetric (both
@@ -2489,6 +2510,10 @@ Vector EEQSolver::solveWithProjectedPCG(
         mv_tpart.resize(natoms, mv_nblocks);
         mv_own.resize(natoms);
     }
+    if (prof) {
+        m_p2prof.matvec_scratch_bytes = static_cast<size_t>(mv_tpart.size() + mv_own.size()) * sizeof(double);
+        m_p2prof.ppcg_setup_ms += ppms(t_pp_setup, ppclk::now());
+    }
     // Runs fn(t) for t = 0..T-1 on the pool (or std::thread fallback) and waits; T = 1 runs it inline.
     auto run_team = [&](int T, const std::function<void(int)>& fn) {
         if (T <= 1) { fn(0); return; }
@@ -2505,7 +2530,7 @@ Vector EEQSolver::solveWithProjectedPCG(
             for (auto& th : threads) th.join();
         }
     };
-    auto matvec = [&](const Vector& x, Vector& y) {
+    auto matvec_kernel = [&](const Vector& x, Vector& y) {
         const int nb = mv_nblocks;
         const int T = std::max(1, std::min(m_ppcg_threads, nb));
         std::atomic<int> next_row(0);
@@ -2536,23 +2561,43 @@ Vector EEQSolver::solveWithProjectedPCG(
             }
         });
     };
+    auto matvec = [&](const Vector& x, Vector& y) {   // Dec 2026: timing wrapper (verbosity 3)
+        if (!prof) { matvec_kernel(x, y); return; }
+        const auto t = ppclk::now();
+        matvec_kernel(x, y);
+        m_p2prof.matvec_ms += ppms(t, ppclk::now());
+        ++m_p2prof.n_matvec;
+    };
 
     std::vector<double> s(nfrag);
     // P v = v - C^T (C C^T)^{-1} C v : subtract the per-fragment mean.
-    auto project = [&](Vector& v) {
+    auto project_kernel = [&](Vector& v) {
         std::fill(s.begin(), s.end(), 0.0);
         for (int i = 0; i < natoms; ++i) s[frag[i]] += v(i);
         for (int i = 0; i < natoms; ++i) v(i) -= s[frag[i]] / nfrag_atoms[frag[i]];
     };
+    auto project = [&](Vector& v) {   // Dec 2026: timing wrapper (verbosity 3)
+        if (!prof) { project_kernel(v); return; }
+        const auto t = ppclk::now();
+        project_kernel(v);
+        m_p2prof.project_ms += ppms(t, ppclk::now());
+    };
     // Jacobi: z = M^{-1} r - M^{-1} C^T mu with mu = (C M^{-1} C^T)^{-1} C M^{-1} r, so that C z = 0.
     // localinv: the same constraint preconditioner with M^{-1} = G (see LocalInversePreconditioner).
     Vector t_frag(nfrag);
-    auto precondition = [&](const LocalInversePreconditioner* pc, const Vector& r, Vector& z) {
+    auto precondition_kernel = [&](const LocalInversePreconditioner* pc, const Vector& r, Vector& z) {
         if (pc) { pc->apply(r, z, t_frag); return; }
         z = Minv.cwiseProduct(r);
         std::fill(s.begin(), s.end(), 0.0);
         for (int i = 0; i < natoms; ++i) s[frag[i]] += z(i);
         for (int i = 0; i < natoms; ++i) z(i) -= Minv(i) * s[frag[i]] / sM[frag[i]];
+    };
+    auto precondition = [&](const LocalInversePreconditioner* pc, const Vector& r, Vector& z) {   // Dec 2026: timing wrapper
+        if (!prof) { precondition_kernel(pc, r, z); return; }
+        const auto t = ppclk::now();
+        precondition_kernel(pc, r, z);
+        m_p2prof.precond_ms += ppms(t, ppclk::now());
+        ++m_p2prof.n_precond;
     };
 
     const double tol_abs = m_ppcg_tol * (rhs_atoms.norm() + 1.0);
@@ -2638,6 +2683,10 @@ Vector EEQSolver::solveWithProjectedPCG(
     }
     m_pcg_total_calls++;
     m_pcg_total_iters += iters + iters_discarded;
+    if (prof) {
+        m_p2prof.iters += iters;
+        m_p2prof.iters_discarded += iters_discarded;
+    }
     // Claude Generated (Oct 2026): CURCUMA_PPCG_ITERS=1 prints the iteration count of every solve, also in MD
     // (the verbosity of the solver is fixed at construction); same variable and format as the GPU solver.
     static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
@@ -3921,6 +3970,20 @@ Vector EEQSolver::calculateFinalCharges(
     // See docs/GFNFF_POLARIZATION_AUDIT.md.
 
     const auto t_p2_start = std::chrono::high_resolution_clock::now();
+    // Claude Generated (Dec 2026, large-system profiling): phase stamps at verbosity >= 3 only;
+    // timing only, no value below depends on it. The guard switches the flag off on every exit.
+    using p2clk = std::chrono::high_resolution_clock;
+    m_p2prof_on = CurcumaLogger::get_verbosity() >= 3;
+    if (m_p2prof_on) {
+        m_p2prof = Phase2Profile{};
+        m_p2prof.natoms = natoms;
+    }
+    struct P2ProfOff {
+        bool& flag;
+        ~P2ProfOff() { flag = false; }
+    } p2prof_off{ m_p2prof_on };
+    auto p2now = [this]() { return m_p2prof_on ? p2clk::now() : p2clk::time_point{}; };
+    auto p2ms = [](p2clk::time_point a, p2clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     if (m_verbosity >= 2) {
         fmt::print(stderr, "[EEQ] Phase 2: preparing corrections (dxi, dgam, pi/amide detection)...\n");
     }
@@ -3983,6 +4046,10 @@ Vector EEQSolver::calculateFinalCharges(
         chi_corrected(i) = -params_i.chi + dxi(i);  // WITHOUT CNF!
         gam_corrected(i) = params_i.gam + dgam(i);
     }
+    if (m_p2prof_on) {
+        m_p2prof.nfrag = nfrag;
+        m_p2prof.corrections_ms = p2ms(t_p2_start, p2clk::now());
+    }
 
     // ===== CRITICAL (Jan 5, 2026): Phase 2 uses GEOMETRIC distances (from XYZ) =====
     // Reference: CHARGE_DATAFLOW.md - "Echte Distanzen aus Koordinaten (xyz)"
@@ -4033,6 +4100,7 @@ Vector EEQSolver::calculateFinalCharges(
 
     // Claude Generated (Mar 2026): Pre-allocated distance buffer — avoids 13 MB alloc per step (N=1280)
     // WP-FF-Packed-Triangular (May 2026): buffer is now packed lower-triangular (N(N+1)/2 doubles).
+    const auto t_p2_srab = p2now();
     ensurePhase2Buffers(natoms, nfrag);
 
     // WP-FF-DistMatrix-Sharing (May 2026): consume externally-computed packed srab
@@ -4078,6 +4146,7 @@ Vector EEQSolver::calculateFinalCharges(
             return generateFallbackCharges(natoms, total_charge, "zero distance in Phase 2 (external srab)");
         }
     } else {
+    m_phase2_distances_written = true;   // Dec 2026: memory balance (pages of the own buffer are touched)
     m_phase2_distances.setZero();
 
     // Claude Generated (Mar 2026): Internal std::thread parallelisation for O(N²) distance matrix
@@ -4143,6 +4212,10 @@ Vector EEQSolver::calculateFinalCharges(
         return generateFallbackCharges(natoms, total_charge, "zero distance in Phase 2");
     }
     }  // end if (!use_external_srab)
+    if (m_p2prof_on) {
+        m_p2prof.srab_ms = p2ms(t_p2_srab, p2clk::now());
+        m_p2prof.external_srab = use_external_srab;
+    }
     // WP-FF-Packed-Triangular: lookup helper. Assumes j < i (Coulomb-build only reads lower triangle).
     auto dist = [&](int i, int j) -> double {
         return srab[i * (i + 1) / 2 + j];
@@ -4257,6 +4330,7 @@ Vector EEQSolver::calculateFinalCharges(
 
         // ===== Build A Matrix with Current Alpha =====
         // Claude Generated (Mar 2026): Pre-allocated A buffer — avoids 13 MB alloc per step
+        const auto t_p2_cz = p2now();
         Matrix& A = m_phase2_A;
         Vector& x = m_phase2_rhs;
         // Only the constraint rows/columns need clearing: every entry of the natoms x natoms
@@ -4276,6 +4350,11 @@ Vector EEQSolver::calculateFinalCharges(
             A.rightCols(nfrag).setZero();
         }
         x.setZero();
+        if (m_p2prof_on) {
+            m_p2prof.constraints_rhs_ms += p2ms(t_p2_cz, p2clk::now());
+            m_p2prof.constraints_deferred = defer_constraints;
+        }
+        const auto t_p2_mat = p2now();
 
         // WP-EEQ-Matrix-Cache (May 2026): check if we can reuse the cached
         // Coulomb off-diagonal from a previous step.  Off-diag values are
@@ -4435,6 +4514,11 @@ Vector EEQSolver::calculateFinalCharges(
             }
         }
         if (show_coulomb_progress) fmt::print(stderr, " done\n");
+        const auto t_p2_mat_end = p2now();
+        if (m_p2prof_on) {
+            m_p2prof.matrix_ms += p2ms(t_p2_mat, t_p2_mat_end);
+            m_p2prof.matrix_from_cache = reuse_offdiag;
+        }
 
         // WP-EEQ-Matrix-Cache: snapshot fresh A_nn block for next-step reuse.
         // Skip when cache is disabled (eps=0) or we just reused (no change). Cache
@@ -4455,6 +4539,8 @@ Vector EEQSolver::calculateFinalCharges(
         // 3. Setup fragment charge constraints
         // Oct 2026: O(N) from fraglist (atom -> fragment) instead of nfrag x N tests; same entries.
         // atom_frag (0-based, -1 = in no fragment) is also handed to the projected PCG.
+        const auto t_p2_rhs = p2now();
+        if (m_p2prof_on) m_p2prof.matrix_cache_store_ms += p2ms(t_p2_mat_end, t_p2_rhs);
         std::vector<int> atom_frag(natoms, -1);
         for (int j = 0; j < natoms; ++j) {
             int f = -1;
@@ -4497,6 +4583,7 @@ Vector EEQSolver::calculateFinalCharges(
                              : (f == 0 ? static_cast<double>(total_charge) : 0.0);
             x(row) = q_target;
         }
+        if (m_p2prof_on) m_p2prof.constraints_rhs_ms += p2ms(t_p2_rhs, p2clk::now());
 
         // Claude Generated (March 2026): Full Phase 2 A-matrix diagnostic for HCN investigation
         if (m_verbosity >= 3 && iteration == 0 && natoms <= 10) {
@@ -4599,6 +4686,8 @@ Vector EEQSolver::calculateFinalCharges(
         m_ppcg_geometry = nullptr;
         m_ppcg_atom_frag = nullptr;
         m_ppcg_pool = nullptr;
+        const auto t_p2_plaus = p2now();
+        if (m_p2prof_on) m_p2prof.dispatch_ms += p2ms(t_p2_solve, t_p2_plaus);
         if (m_verbosity >= 2) {
             const auto t_p2_end = std::chrono::high_resolution_clock::now();
             const double ms_prep  = std::chrono::duration<double, std::milli>(t_p2_solve - t_p2_start).count();
@@ -4805,6 +4894,7 @@ Vector EEQSolver::calculateFinalCharges(
             // bad geometry never permanently demotes the run (Claude Generated, Jun 2026).
             m_phase2_historically_implausible = false;
         }
+        if (m_p2prof_on) m_p2prof.plausibility_ms += p2ms(t_p2_plaus, p2clk::now());
 
         // Check convergence for iterative case
         if (use_iterative && iteration > 0) {
@@ -4866,7 +4956,35 @@ Vector EEQSolver::calculateFinalCharges(
     // Print PCG convergence summary (one line, resets stats)
     printConvergenceSummary();
 
+    if (m_p2prof_on) {
+        m_p2prof.total_ms = p2ms(t_p2_start, p2clk::now());
+        m_p2prof.valid = true;
+    }
     return final_charges;
+}
+
+// Claude Generated (Dec 2026, large-system profiling): allocation sizes of the solver's large buffers.
+std::vector<std::pair<std::string, size_t>> EEQSolver::memoryReport() const
+{
+    std::vector<std::pair<std::string, size_t>> r;
+    auto mat = [](const Matrix& m) { return static_cast<size_t>(m.size()) * sizeof(double); };
+    r.emplace_back(fmt::format("EEQ m_phase2_A ({}x{} augmented)", m_phase2_A.rows(), m_phase2_A.cols()), mat(m_phase2_A));
+    r.emplace_back(std::string("EEQ m_phase2_distances (packed, own buffer") + (m_phase2_distances_written ? ", written)" : ", allocated, never written)"),
+                   static_cast<size_t>(m_phase2_distances.size()) * sizeof(double));
+    r.emplace_back("EEQ m_cached_A_offdiag (matrix cache)", mat(m_cached_A_offdiag));
+    r.emplace_back("EEQ Cholesky cache (factor + Z2 + S)",
+                   static_cast<size_t>(m_chol_cache.chol_factor.size()) * sizeof(double) + mat(m_chol_cache.Z2) + mat(m_chol_cache.S));
+    r.emplace_back("EEQ m_pcg_last_Z2 (PCG warm start)", mat(m_pcg_last_Z2));
+    if (m_localinv) {
+        auto sp = [](const Eigen::SparseMatrix<double, Eigen::RowMajor>& s) {
+            return static_cast<size_t>(s.nonZeros()) * (sizeof(double) + sizeof(int))
+                 + static_cast<size_t>(s.outerSize() + 1) * sizeof(int);
+        };
+        r.emplace_back("EEQ localinv G + H (sparse) + S_inv", sp(m_localinv->G) + sp(m_localinv->H) + mat(m_localinv->S_inv)
+                       + static_cast<size_t>(m_localinv->geometry.size()) * sizeof(double));
+    }
+    r.emplace_back("EEQ ppcg matvec scratch (transient per solve)", m_p2prof.matvec_scratch_bytes);
+    return r;
 }
 
 // ===== Correction Terms =====

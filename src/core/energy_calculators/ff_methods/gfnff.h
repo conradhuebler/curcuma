@@ -3289,6 +3289,18 @@ private:
     mutable int             m_shared_dist_N = 0;
     mutable bool            m_shared_dist_too_close = false; ///< any r_ij < 1e-10 Bohr in m_shared_srab
 
+    // Claude Generated (Dec 2026, large-system profiling): verbosity-3 profile of the last Calculation()
+    // (timing and allocation sizes only; no numerical path reads these).
+    double m_prof_disp_build_ms = 0.0, m_prof_rep_build_ms = 0.0, m_prof_coul_build_ms = 0.0;
+    bool   m_prof_disp_built = false, m_prof_rep_built = false, m_prof_coul_built = false;
+    long   m_prof_calls = 0;
+    bool   m_memory_balance_printed = false;
+    /// One line GFNFFPROF per Calculation() (verbosity >= 3): EEQ sub-phases, list builds, term CPU sums, RSS.
+    void printProfileLine(double t_calc_ms, double srab_ms, double d4list_ms, double lists_ms, double hbxb_ms,
+                          double ws_ms, const PrepTiming& prep) const;
+    /// Allocation table of the large buffers (verbosity >= 3, once per instance after the first Calculation()).
+    void printMemoryBalance() const;
+
     // Conversion factors
     static constexpr double HARTREE_TO_KCAL = 627.5094740631;
     // Sep 2026: were 0.5291772105638411 (~CODATA 2014) while m_geometry_bohr is built with

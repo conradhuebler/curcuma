@@ -93,6 +93,9 @@ struct SetupScope {
 #include <cmath>
 #include <algorithm>
 #include <fstream>
+#if defined(__linux__)
+#include <malloc.h>  // mallinfo2 for the verbosity-3 memory balance (Claude Generated, Dec 2026)
+#endif
 #include <functional>
 #include <future>  // Claude Generated (March 2026): std::async for parallel init phases
 #include <iostream>
@@ -678,6 +681,8 @@ GFNFF::~GFNFF() = default;
 
 CxxThreadPool* GFNFF::threadPool() const { return m_pool.get(); }
 
+static void gfnffMemCheckpoint(const char* label);  // Dec 2026, defined with printProfileLine()
+
 std::unique_ptr<GFNFFParameterSet> GFNFF::makeParameterSetCache(const GFNFFParameterSet& p) const
 {
     if (m_keep_full_parameter_set)
@@ -842,7 +847,9 @@ bool GFNFF::InitialiseMolecule()
     // so we must NOT zero them after that!
     m_gradient = Matrix::Zero(m_atomcount, 3);
     m_charges = Vector::Zero(m_atomcount);
+    gfnffMemCheckpoint("init_before_bond_orders");
     m_bond_orders = Vector::Zero(m_atomcount * (m_atomcount - 1) / 2);
+    gfnffMemCheckpoint("init_after_bond_orders");
 
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::info("Initializing force field...");
@@ -1250,6 +1257,169 @@ void GFNFF::computeSharedDistances() const
         worker(0, 1);
     }
     m_shared_dist_too_close = too_close.load();
+}
+
+// ---------------------------------------------------------------------------
+// Large-system profile at verbosity 3 (Claude Generated, Dec 2026)
+// Timing and allocation sizes only; nothing here feeds back into a numerical path.
+// ---------------------------------------------------------------------------
+
+namespace {
+/// VmRSS and VmHWM of this process in MB from /proc/self/status (-1 where unavailable).
+void readProcessMemoryMB(double& rss_mb, double& hwm_mb)
+{
+    rss_mb = hwm_mb = -1.0;
+#ifdef __linux__
+    std::ifstream in("/proc/self/status");
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("VmRSS:", 0) == 0)
+            rss_mb = std::atof(line.c_str() + 6) / 1024.0;
+        else if (line.rfind("VmHWM:", 0) == 0)
+            hwm_mb = std::atof(line.c_str() + 6) / 1024.0;
+    }
+#endif
+}
+}  // namespace
+
+/// Claude Generated (Dec 2026): VmRSS/VmHWM checkpoint line GFNFFMEMCP at verbosity >= 3 (set-up peak search).
+static void gfnffMemCheckpoint(const char* label)
+{
+    // Also CURCUMA_GFNFF_MEMCP=1: the set-up may run below the user's verbosity (scoped by the capability)
+    static const bool env_on = [] { const char* e = std::getenv("CURCUMA_GFNFF_MEMCP"); return e && *e && *e != '0'; }();
+    if (CurcumaLogger::get_verbosity() < 3 && !env_on)
+        return;
+    double rss = 0, hwm = 0;
+    readProcessMemoryMB(rss, hwm);
+    fmt::print(stderr, "GFNFFMEMCP {} rss_mb={:.0f} hwm_mb={:.0f}\n", label, rss, hwm);
+}
+
+void GFNFF::printProfileLine(double t_calc_ms, double srab_ms, double d4list_ms, double lists_ms, double hbxb_ms,
+                             double ws_ms, const PrepTiming& prep) const
+{
+    const_cast<GFNFF*>(this)->m_prof_calls++;
+    double rss = 0, hwm = 0;
+    readProcessMemoryMB(rss, hwm);
+    EEQSolver::Phase2Profile p;
+    if (m_eeq_solver) p = m_eeq_solver->lastPhase2Profile();
+    const bool eeq_ran = prep.eeq_solve > 0.0 && p.valid;
+    if (!eeq_ran) p = EEQSolver::Phase2Profile{};
+    double tdisp = 0, tcoul = 0, tnbrep = 0, ws_exec = 0, ws_reduce = 0, ws_post = 0;
+    size_t nd4 = 0, nrep = 0, ncoul = 0, nhb = 0;
+    if (m_workspace) {
+        const FFTermTimings& tt = m_workspace->termTimings();
+        tdisp = tt.dispersion; tcoul = tt.coulomb; tnbrep = tt.nonbonded_rep;
+        ws_exec = m_workspace->lastExecuteMs(); ws_reduce = m_workspace->lastReduceMs(); ws_post = m_workspace->lastPostMs();
+        nd4 = m_workspace->d4Dispersions().size();
+        nrep = m_workspace->nonbondedRepulsions().size();
+        ncoul = m_workspace->coulombPairs().size();
+        nhb = static_cast<size_t>(m_workspace->getHBondCount());
+    }
+    fmt::print(stderr,
+        "GFNFFPROF call={} N={} total={:.3f} srab={:.3f} d4list={:.3f} lists={:.3f} hbxb={:.3f} "
+        "prep={:.3f} cn={:.3f} dcn={:.3f} d4gw={:.3f} eeq={:.3f} qdist={:.3f} "
+        "eeq_corr={:.3f} eeq_srab={:.3f} eeq_matrix={:.3f} eeq_matrix_cached={} eeq_cachestore={:.3f} eeq_constr_rhs={:.3f} "
+        "eeq_deferred={} eeq_dispatch={:.3f} eeq_plaus={:.3f} eeq_total={:.3f} nfrag={} "
+        "ppcg={:.3f} ppcg_setup={:.3f} localinv={:.3f} localinv_rebuilt={} matvec={:.3f} n_matvec={} project={:.3f} "
+        "precond={:.3f} n_precond={} iters={} iters_disc={} "
+        "d4_pairs={} d4_built={} d4_build={:.3f} rep_pairs={} rep_built={} rep_build={:.3f} coul_pairs={} coul_built={} "
+        "coul_build={:.3f} hb={} ws={:.3f} ws_exec={:.3f} ws_reduce={:.3f} ws_post={:.3f} disp_cpu={:.3f} coul_cpu={:.3f} "
+        "nbrep_cpu={:.3f} rss_mb={:.0f} hwm_mb={:.0f}\n",
+        m_prof_calls, m_atomcount, t_calc_ms, srab_ms, d4list_ms, lists_ms, hbxb_ms,
+        prep.total, prep.cn, prep.dcn, prep.d4_gw, prep.eeq_solve, prep.charge_dist,
+        p.corrections_ms, p.srab_ms, p.matrix_ms, p.matrix_from_cache ? 1 : 0, p.matrix_cache_store_ms, p.constraints_rhs_ms,
+        p.constraints_deferred ? 1 : 0, p.dispatch_ms, p.plausibility_ms, p.total_ms, p.nfrag,
+        p.ppcg_total_ms, p.ppcg_setup_ms, p.localinv_ms, p.localinv_rebuilt ? 1 : 0, p.matvec_ms, p.n_matvec, p.project_ms,
+        p.precond_ms, p.n_precond, p.iters, p.iters_discarded,
+        nd4, m_prof_disp_built ? 1 : 0, m_prof_disp_build_ms, nrep, m_prof_rep_built ? 1 : 0, m_prof_rep_build_ms, ncoul,
+        m_prof_coul_built ? 1 : 0, m_prof_coul_build_ms, nhb, ws_ms, ws_exec, ws_reduce, ws_post, tdisp, tcoul, tnbrep, rss, hwm);
+}
+
+void GFNFF::printMemoryBalance() const
+{
+    std::vector<std::pair<std::string, size_t>> items;
+    auto vec = [](const auto& v) { return v.capacity() * sizeof(typename std::decay_t<decltype(v)>::value_type); };
+    items.emplace_back(fmt::format("GFNFF m_bond_orders (N(N-1)/2, zero-filled at init, {} doubles)", m_bond_orders.size()),
+                       static_cast<size_t>(m_bond_orders.size()) * sizeof(double));
+    items.emplace_back("GFNFF m_shared_srab (packed distances)", static_cast<size_t>(m_shared_srab.size()) * sizeof(double));
+    items.emplace_back(fmt::format("GFNFF m_last_nonbonded_reps (copy of WS list, {})", m_last_nonbonded_reps.size()), vec(m_last_nonbonded_reps));
+    items.emplace_back("GFNFF m_last_bonded_reps", vec(m_last_bonded_reps));
+    items.emplace_back(fmt::format("GFNFF m_last_dcn ({} pairs)", m_last_dcn.pairs.size()),
+                       vec(m_last_dcn.pairs) + static_cast<size_t>(m_last_dcn.diag.size()) * sizeof(double));
+    {
+        size_t s = vec(m_last_cn_neighbors);
+        for (const auto& v : m_last_cn_neighbors) s += vec(v);
+        items.emplace_back("GFNFF m_last_cn_neighbors (CN neighbour lists)", s);
+    }
+    items.emplace_back("GFNFF m_last_hbonds + m_last_xbonds", vec(m_last_hbonds) + vec(m_last_xbonds));
+    if (m_cached_topology) {
+        const auto& t = *m_cached_topology;
+        items.emplace_back(fmt::format("TOPO pi_bond_orders (triangular, {} doubles)", t.pi_bond_orders.size()), vec(t.pi_bond_orders));
+        auto sparse = [&](const SparseTopoTable& s) {
+            size_t b = vec(s.rows);
+            for (const auto& r : s.rows) b += vec(r);
+            return b;
+        };
+        items.emplace_back("TOPO topo_distances + bpair (sparse tables)", sparse(t.topo_distances) + sparse(t.bpair));
+        items.emplace_back("TOPO distance_matrix (dynamic state)", static_cast<size_t>(t.distance_matrix.size()) * sizeof(double));
+        size_t nb = 0;
+        for (const auto* l : { &t.neighbor_lists, &t.adjacency_list, &t.nb_full, &t.nb_hc, &t.nb_nometal, &t.rings, &t.atom_to_rings }) {
+            nb += vec(*l);
+            for (const auto& v : *l) nb += vec(v);
+        }
+        items.emplace_back("TOPO neighbour lists, rings", nb);
+    }
+    if (m_cached_parameter_set) {
+        const auto& c = *m_cached_parameter_set;
+        items.emplace_back("GFNFF m_cached_parameter_set (all lists)",
+            vec(c.bonds) + vec(c.angles) + vec(c.dihedrals) + vec(c.extra_dihedrals) + vec(c.inversions) + vec(c.storsions)
+            + vec(c.dispersions) + vec(c.bonded_repulsions) + vec(c.nonbonded_repulsions) + vec(c.coulombs) + vec(c.hbonds)
+            + vec(c.xbonds) + vec(c.atm_triples) + vec(c.batm_triples) + vec(c.bond_hb_data) + vec(c.vdws));
+    }
+    if (m_eeq_solver)
+        for (auto& e : m_eeq_solver->memoryReport()) items.push_back(e);
+    if (m_workspace)
+        for (auto& e : m_workspace->memoryReport()) items.push_back(e);
+    if (m_d4_generator)
+        for (auto& e : m_d4_generator->memoryReport()) items.push_back(e);
+
+    const double n2 = 8.0 * static_cast<double>(m_atomcount) * static_cast<double>(m_atomcount);
+    size_t total = 0;
+    fmt::print(stderr, "GFNFFMEM begin N={} (MB; N2eq = bytes / (8 N^2))\n", m_atomcount);
+    for (const auto& [name, bytes] : items) {
+        total += bytes;
+        if (bytes == 0) continue;
+        fmt::print(stderr, "GFNFFMEM {:>12.1f} MB  N2eq {:6.3f}  {}\n", bytes / 1048576.0, n2 > 0 ? bytes / n2 : 0.0, name);
+    }
+    double rss = 0, hwm = 0;
+    readProcessMemoryMB(rss, hwm);
+    fmt::print(stderr, "GFNFFMEM {:>12.1f} MB  N2eq {:6.3f}  SUM of listed allocations\n", total / 1048576.0, n2 > 0 ? total / n2 : 0.0);
+    fmt::print(stderr, "GFNFFMEM process VmRSS {:.0f} MB, VmHWM {:.0f} MB (N2eq {:.3f} / {:.3f})\n", rss, hwm,
+               n2 > 0 ? rss * 1048576.0 / n2 : 0.0, n2 > 0 ? hwm * 1048576.0 / n2 : 0.0);
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+    {
+        // glibc allocator view (all arenas): mmap'd blocks, in-use heap chunks, free chunks held by the arenas
+        const struct mallinfo2 mi = mallinfo2();
+        fmt::print(stderr, "GFNFFMEM malloc: mmap blocks {:.0f} MB ({}), heap in use {:.0f} MB, heap free (retained) {:.0f} MB, arena total {:.0f} MB\n",
+                   mi.hblkhd / 1048576.0, mi.hblks, mi.uordblks / 1048576.0, mi.fordblks / 1048576.0, mi.arena / 1048576.0);
+    }
+#endif
+#ifdef __linux__
+    {
+        // Anonymous mappings >= 64 MB (the large mmap'd allocations), to match against the table above
+        std::ifstream maps("/proc/self/maps");
+        std::string line;
+        while (std::getline(maps, line)) {
+            unsigned long long a = 0, b = 0;
+            char perms[8] = {0};
+            if (std::sscanf(line.c_str(), "%llx-%llx %7s", &a, &b, perms) != 3) continue;
+            const bool anon = line.find('/') == std::string::npos && line.find('[') == std::string::npos;
+            if (anon && b - a >= (64ull << 20))
+                fmt::print(stderr, "GFNFFMEM map {:>12.1f} MB  ({} bytes, {})\n", (b - a) / 1048576.0, b - a, perms);
+        }
+    }
+#endif
+    fmt::print(stderr, "GFNFFMEM end\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -2191,6 +2361,8 @@ void GFNFF::updateNonbondedRepulsionIfNeeded(FFWorkspace* extra_ws)
     m_last_bonded_reps = std::move(bonded_rep);
     m_last_nonbonded_reps = std::move(nonbonded_rep);
     m_nb_rep_updated = true;
+    m_prof_rep_built = true;   // Dec 2026: verbosity-3 profile (timing only)
+    m_prof_rep_build_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - start_time).count();
 
     if (CurcumaLogger::get_verbosity() >= 2) {
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2428,6 +2600,8 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
     m_disp_c6_geometry = m_geometry_bohr;  // the generator just filled C6 at this geometry
     m_disp_pairs_updated = true;
     ++m_disp_rebuild_count;
+    m_prof_disp_built = true;  // Dec 2026: verbosity-3 profile (timing only)
+    m_prof_disp_build_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - start_time).count();
 
     if (CurcumaLogger::get_verbosity() >= 2) {
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2546,6 +2720,8 @@ void GFNFF::updateCoulombPairsIfNeeded(FFWorkspace* extra_ws)
         extra_ws->updateCoulombPairs(std::vector<GFNFFCoulomb>(pairs));
     m_workspace->updateCoulombPairs(std::move(pairs));
     m_coul_pairs_updated = true;
+    m_prof_coul_built = true;  // Dec 2026: verbosity-3 profile (timing only)
+    m_prof_coul_build_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - start_time).count();
 
     if (CurcumaLogger::get_verbosity() >= 2) {
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -3072,6 +3248,9 @@ double GFNFF::calculationSingle(bool gradient)
     // Nov 2026 (CPU threading pass stage 4): stamps of the host phases for CURCUMA_GFNFF_PHASE=1 (timing only)
     using phclk = std::chrono::steady_clock;
     const auto ph0 = phclk::now();
+    m_prof_disp_built = m_prof_rep_built = m_prof_coul_built = false;   // Dec 2026: verbosity-3 profile
+    if (m_prof_calls == 0) gfnffMemCheckpoint("first_calculation_start");
+    m_prof_disp_build_ms = m_prof_rep_build_ms = m_prof_coul_build_ms = 0.0;
 
     // WP-FF-DistMatrix-Sharing (May 2026): compute packed sqrab/srab ONCE for this
     // energy/gradient call BEFORE any consumer reads m_shared_srab. Mirrors XTB
@@ -3095,6 +3274,7 @@ double GFNFF::calculationSingle(bool gradient)
             m_eeq_solver->setExternalDistances(&m_shared_srab, &m_shared_dist_too_close);
         }
     }
+    if (m_prof_calls == 0) gfnffMemCheckpoint("call1_after_srab");
 
     // D4 pair-list skin check (Claude Generated, Sep 2026): must precede prepareCNAndEEQ(),
     // whose Gaussian-weight / dC6dCN / C6 refresh then already runs over the new pair list.
@@ -3102,6 +3282,7 @@ double GFNFF::calculationSingle(bool gradient)
     const auto ph_srab = phclk::now();
     updateDispersionPairsIfNeeded(nullptr);
     const auto ph_d4list = phclk::now();
+    if (m_prof_calls == 0) gfnffMemCheckpoint("call1_after_d4list");
 
     // Phase A: CN + EEQ calculation (delegated to extracted helper)
     PrepTiming prep_timing{};  // zero-initialize so unused fields are 0.0
@@ -3111,6 +3292,7 @@ double GFNFF::calculationSingle(bool gradient)
         t_cn = std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - t0).count();
     }
+    if (m_prof_calls == 0) gfnffMemCheckpoint("call1_after_prep");
 
     // Dynamic HB/XB re-detection (delegated to extracted helper)
     {
@@ -3131,6 +3313,7 @@ double GFNFF::calculationSingle(bool gradient)
     updateCoulombPairsIfNeeded(nullptr);
     m_lists_rebuild_pending = false;  // N2: every list above was rebuilt for the current cell
     const auto ph_lists = phclk::now();
+    if (m_prof_calls == 0) gfnffMemCheckpoint("call1_after_hbxb_lists");
 
     // Claude Generated (Feb 21, 2026): Enable per-component gradient storage for invariance diagnosis
     // Apr 2026: enabled unconditionally when gradient is requested so the NaN trap below
@@ -3151,6 +3334,7 @@ double GFNFF::calculationSingle(bool gradient)
     const auto ph_tail = phclk::now();
     energy_hartree = m_workspace->calculate(gradient);
     const auto ph_ws = phclk::now();
+    if (m_prof_calls == 0) gfnffMemCheckpoint("call1_after_workspace");
     t_threads = std::chrono::duration<double, std::milli>(
         std::chrono::high_resolution_clock::now() - t_ff_start).count();
 
@@ -3342,6 +3526,19 @@ double GFNFF::calculationSingle(bool gradient)
     // Claude Generated (February 2026): Total GFN-FF calculation timing at verbosity 1+
     auto calc_end = std::chrono::high_resolution_clock::now();
     auto calc_duration = std::chrono::duration_cast<std::chrono::milliseconds>(calc_end - calc_start);
+
+    // Claude Generated (Dec 2026, large-system profiling): one GFNFFPROF line per call and, once, the
+    // allocation table of the large buffers (verbosity >= 3; timing and sizes only).
+    if (CurcumaLogger::get_verbosity() >= 3) {
+        auto ms = [](phclk::time_point a, phclk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        printProfileLine(std::chrono::duration<double, std::milli>(calc_end - calc_start).count(),
+                         ms(ph_react, ph_srab), ms(ph_srab, ph_d4list), ms(ph_hbxb, ph_lists), t_hbxb_update,
+                         ms(ph_tail, ph_ws), prep_timing);
+        if (!m_memory_balance_printed) {
+            printMemoryBalance();
+            m_memory_balance_printed = true;
+        }
+    }
 
     // Claude Generated (April 2026): Consolidated timing summary table
     // Shows at verbosity >= 2 alongside printGFNFFEnergyReport.
@@ -4804,8 +5001,10 @@ bool GFNFF::initializeForceField()
         // Keep a copy for external consumers (full pair lists only when a GPU wrapper asked
         // for them, bonded terms otherwise), then MOVE the set into the workspace. The former
         // two full copies cost ~3 s / 1.2 GB on a 3000-atom water box (B3, Sep 2026).
+        gfnffMemCheckpoint("before_workspace_lists");
         m_cached_parameter_set = makeParameterSetCache(ff_params);
         m_workspace->setInteractionLists(std::move(ff_params));
+        gfnffMemCheckpoint("after_workspace_lists");
         if (m_record_hb_energies && !m_hb_energy_source)   // Oct 2026: a GPU source records on the device
             m_workspace->setRecordHBondEnergies(true);
 
@@ -4825,6 +5024,7 @@ bool GFNFF::initializeForceField()
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::success("ForceField initialization complete");
     }
+    gfnffMemCheckpoint("initializeForceField_end");
 
     return true;
 }
@@ -4834,6 +5034,7 @@ bool GFNFF::initializeForceField()
 GFNFFParameterSet GFNFF::generateGFNFFParameterSet()
 {
     SetupScope total_scope("TOTAL parameter set generation");
+    gfnffMemCheckpoint("paramset_start");
     // Same OpenMP budget as calculateTopologyInfo (dispersion pair generation uses OpenMP).
     const int gen_threads = curcuma::intraParallelSuppressed() ? curcuma::intraThreadBudget() : m_threads;
     curcuma::ScopedBlasThreads gen_omp_threads(gen_threads);
@@ -4884,6 +5085,7 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSet()
 
     // Phase 1: Bonds (native — no JSON)
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
+    gfnffMemCheckpoint("after_topology");   // Dec 2026: topology, Phase-1 EEQ, Hueckel
     params.bonds = generateBondsNative(topo_info);
     if (do_timing) t_bonds = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
 
@@ -4938,7 +5140,9 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSet()
 
     // Phase 7: Repulsion (native — no JSON)
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
+    gfnffMemCheckpoint("before_repulsion");
     auto [bonded_rep, nonbonded_rep] = generateRepulsionPairsNative();
+    gfnffMemCheckpoint("after_repulsion");
     m_rep_list_ref_geometry = m_geometry_bohr;  // Claude Generated (Sep 2026): skin reference
     params.bonded_repulsions = std::move(bonded_rep);
     params.nonbonded_repulsions = std::move(nonbonded_rep);
@@ -4987,6 +5191,7 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSet()
     // The runtime re-detection path at line ~1314 already uses topology_charges correctly.
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     if (m_parameters.value("hbond", true)) {
+        gfnffMemCheckpoint("after_dispersion");
         params.hbonds = detectHydrogenBondsNative(topo_info.topology_charges);
 
         params.xbonds = detectHalogenBondsNative(topo_info.topology_charges);
@@ -11682,6 +11887,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         // the default because nothing shows it to be the better rule (the S30L-23 case
         // where it looked better was decided against xtb's .CHRG line-2 parsing quirk,
         // a different branch entirely), while it is demonstrably worse here.
+        gfnffMemCheckpoint("topo_before_phase1");
         const bool frag_autodetect = m_parameters.value("frag_charge_autodetect", false);
         if (m_frag_override.active) {
             // frag_charge_model ensemble variant: the group charges are prescribed.
@@ -11756,6 +11962,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         if (m_eeq_solver->lastSolveFailed()) m_eeq_solve_failed = true;
 
         {
+        gfnffMemCheckpoint("topo_after_phase1");
             std::chrono::duration<double, std::milli> dt = std::chrono::high_resolution_clock::now() - phase_timer;
             m_param_gen_report.t_eeq_phase1 = static_cast<double>(dt.count());
             setupProfile().add("topo: EEQ phase 1", static_cast<double>(static_cast<double>(dt.count())));
@@ -11825,6 +12032,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
             CurcumaLogger::info("Computing Phase 2: Energy charges (nlist%q)");
         }
 
+        gfnffMemCheckpoint("topo_before_phase2_init");
         // Claude Generated (WP2, May 2026): forward pool + thread count to parallelise Stage-4
         auto* pool_phase2 = threadPool();
         if (pool_phase2) pool_phase2->setActiveThreadCount(m_threads);
@@ -11848,6 +12056,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
             m_eeq_solve_failed = true;  // F-Q4: placeholder charges -> wrapper must refuse
         }
         if (m_eeq_solver->lastSolveFailed()) m_eeq_solve_failed = true;  // F-Q4 (see Phase 1)
+        gfnffMemCheckpoint("topo_after_phase2_init");
 
         // Validate charge conservation for both charge systems
         double total_charge_qa = topo_info.topology_charges.sum();
@@ -12083,6 +12292,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         phase_timer = std::chrono::high_resolution_clock::now();
     }
 
+    gfnffMemCheckpoint("topo_before_pibo");
     topo_info.pi_bond_orders = calculatePiBondOrders(
         bond_list,
         topo_info.hybridization,
@@ -12132,6 +12342,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
     }
 
     // Initialize metal and aromatic flags
+    gfnffMemCheckpoint("topo_after_pibo");
     topo_info.is_metal.resize(m_atomcount, false);
     topo_info.is_aromatic.resize(m_atomcount, false);
 
