@@ -32,6 +32,7 @@
 #include "src/core/curcuma_logger.h"
 #include "src/core/math_compat.h"
 #include "src/core/energy_calculators/dispersion/d4_pair_c6.h"  // fused D4 pair C6 (Oct 2026)
+#include "coulomb_pair_simd.h"  // vectorised implicit Coulomb pairs (Dec 2026, C2-1)
 
 #include <fmt/core.h>
 #include <fmt/format.h>
@@ -1317,6 +1318,20 @@ void FFWorkspace::calcCoulombImpl(int p)
         const bool have_q = (m_eeq_charges.size() == m_natoms);
         const bool have_alp = (m_coul_alp.size() == m_natoms);
         const bool far_field = m_farfield_shortcut;
+#if defined(CURCUMA_COULOMB_SIMD)
+        // Claude Generated (Dec 2026, C2-1): same pairs, same operations and same summation order with the pair
+        // arithmetic in FP64 SIMD (coulomb_pair_simd.h, bitwise equal). The virial instantiation, the switch
+        // -gfnff.farfield_shortcut false and builds without AVX2/AVX-512 keep the scalar loop below.
+        if (!VIRIAL && have_q && have_alp && far_field) {
+            if (m_do_gradient)
+                curcuma_coulomb_simd::implicitPairs<true>(atom_begin, atom_end, m_natoms, m_geometry.data(),
+                    m_eeq_charges.data(), m_coul_alp.data(), m_coulomb_implicit_rcut, acc.energy.coulomb,
+                    acc.gradient.data());
+            else
+                curcuma_coulomb_simd::implicitPairs<false>(atom_begin, atom_end, m_natoms, m_geometry.data(),
+                    m_eeq_charges.data(), m_coul_alp.data(), m_coulomb_implicit_rcut, acc.energy.coulomb, nullptr);
+        } else
+#endif
         if (have_q && have_alp) {
             for (int i = atom_begin; i < atom_end; ++i) {
                 const double qi = m_eeq_charges(i);
