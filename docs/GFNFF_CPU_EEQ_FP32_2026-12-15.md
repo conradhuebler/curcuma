@@ -34,7 +34,8 @@ measurement switches, the round logic of the CUDA solver):
 
 Guards: rz > 0 and pAp > 0 as before; the true-residual check after a new local-inverse build uses the matrix-free FP64
 product in V2/V3 (with the FP32 product every build would fail: the FP32 matrix differs by |A - A32| |q| > tol), the
-FP32 product in V1 (its own system). `CURCUMA_PPCG_ITERS=1` adds a `PPCG-FP32` line per solve.
+FP32 product in V1 (its own system). The H6 Coulomb-ratio test runs on the FP32 matrix (no rejection in any run here).
+`CURCUMA_PPCG_ITERS=1` adds a `PPCG-FP32` line per solve.
 
 ## Accuracy against FP64 (switch off), single points
 
@@ -62,6 +63,49 @@ products per solve: V2 4-5, V3 2-3, V2m1 1 (plus 1 for the true-residual check a
 variants 2/3). V1 gives the charges of the rounded matrix; its gradient error (up to 3.6e-8 Eh/Bohr) is first order in
 that charge error. V4 (n = 1 each; caffeine, ammonium, hydronium-water2, peo201-water500, peo_12k): max |dq| <= 1e-10,
 max |dG| <= 7.3e-16 Eh/Bohr, |dE| <= 1.1e-13 Eh, the FP64 iteration counts.
+
+Finite differences of the fully assembled surface (`-dump_gradient` against central differences of `-sp` energies,
+8 threads; the 2-point stencil cannot see FP32 errors, see the GPU document): 4-point stencil (h, 2h; h = 5e-4 A),
+atoms drawn at random (seed 7), n = 1 per entry, max |FD - analytic| (Eh/Bohr):
+
+| system | FP64 | V1 | V2m1 | V3 | V4 |
+|---|---|---|---|---|---|
+| caffeine, 8 atoms (ppcg forced) | 8.4e-11 | 3.3e-9 | 8.3e-11 | 8.2e-11 | 8.3e-11 |
+| peo201-water500, 4 atoms: max (median) | 1.3e-8 (9.4e-10) | 1.8e-8 (2.4e-9) | 1.1e-8 (6.7e-10) | 1.3e-8 (8.3e-10) | 1.3e-8 (9.4e-10) |
+
+V1 is visible to the 4-point FD (40x on caffeine); V2m1, V3 and V4 are not distinguishable from FP64.
+
+Delta E between two structures (`-sp`, 8 threads, n = 1 per mode), difference to the FP64 Delta E: aaa-bglc conf76 /
+conf96 (117 atoms, ppcg forced, Delta E -1.3221 kcal/mol) V1 -2.7e-11, V2m1 -3.6e-11, V4 -6.7e-11 kcal/mol; aaa-host
+rmsd-a / rmsd-b (90, forced, -0.5833) -1.1e-11 / +1.5e-9 / -6.7e-12; trisaccharide gfn2-opt / gfnff-opt (66, forced,
+-17.1728) <= 3.4e-12 in all modes; peo201x2-water1500 gfn2-relaxed / gfnff-min (7320 atoms, auto path; Delta E
++3030.7 kcal/mol: same atoms in the same order, the GFN2-relaxed geometry lies 4.8 Eh below the "gfnff-min" file in
+GFN-FF; not a conformer pair, cause not examined)
++3.0e-9 / +8.6e-10 / -1.0e-9 kcal/mol. No conformer pair of the PEO size class exists in `test_cases/structures`.
+
+Radius of gyration of peo201-chain (1410 atoms, one chain, auto path) after MD (CSVR 300 K, 3000 steps of 1 fs, frames
+every 10 fs, mean over the second half), seeds 42 / 43 (n = 2, a conjecture): FP64 13.7105 / 13.7202 A (std 0.090 /
+0.026), V1 13.7073 / 13.7249, V2m1 13.7105 / 13.7202 (equal to FP64 to 4 decimals, also the last frame to 1e-4 A:
+the trajectories had not diverged within 3 ps). V1 moves Rg by 3e-3 to 5e-3 A, below the frame standard deviation.
+
+## NVE MD
+
+`-md -md.thermostat none -md.temperature 300 -md.time_step 1`, 8 threads, seeds 42 and 43 (n = 2 per mode, a conjecture),
+observables from `<name>.md.csv` (every 10 steps): drift = slope of E_tot after the first 10 %; Epot mean and standard
+deviation over the second half.
+
+| system, steps | mode | drift (Eh/ps) 42 / 43 | Epot mean (Eh) 42 / 43 | Epot std (Eh) 42 / 43 | CG iter. (median) |
+|---|---|---|---|---|---|
+| caffeine, 20000 (ppcg forced) | FP64 | 3.9e-7 / -6.1e-7 | -4.659977 / -4.658877 | 0.0022 / 0.0030 | 7 |
+| | V1 | -8.5e-8 / -8.0e-7 | -4.659342 / -4.658866 | 0.0024 / 0.0030 | 7 |
+| | V2m1 | 3.6e-7 / -2.5e-7 | -4.659989 / -4.659050 | 0.0022 / 0.0029 | 7 |
+| peo_12k, 5000 | FP64 | -6.6e-4 / -5.8e-4 | -1852.5823 / -1852.5908 | 0.097 / 0.115 | 22 |
+| | V2m1 | -6.8e-4 / -5.2e-4 | -1852.5786 / -1852.5801 | 0.106 / 0.117 | 24 |
+
+Within these two seeds V1 and V2m1 do not differ from FP64 by more than the seed-to-seed spread: peo_12k Epot means span
+0.012 Eh over the 4 runs (std 0.10-0.12 Eh), E_tot rises by 0.13-0.14 Eh in every run (unrelaxed start, as on the GPU),
+drifts -5.2e-4 to -6.8e-4 Eh/ps; no non-converged solve. V1 at peo_12k was not run (wall time; covered by caffeine
+here and by the GPU runs). Not checked: longer runs, thermostats, other systems.
 
 ## Speed and memory
 
@@ -153,10 +197,29 @@ Estimates (assumptions stated, not measured in the production code):
 - Phase-2 build: rounding the arithmetic itself to FP32 would change the elements beyond the single rounding; the store
   is already halved by the switch (-10 % build time).
 
+## Recommendation (proposal, the operator decides)
+
+- Keep `-gfnff.eeq_fp32` (V2m1) as an option now. Numbers: step time -26 to -34 % at 8 threads (7k-50k atoms, n = 5
+  at 7k/12k, n = 1 above), -4 to -6 % at 1 thread; Phase-2 matrix memory halved (50k: VmRSS 16.2 -> 11.2 GB, VmHWM
+  39.9 -> 35.0 GB); charges within 1e-10 e and gradients within 6.7e-13 Eh/Bohr of FP64 (10 systems, n = 1 each), 4-point
+  FD equal to FP64, Delta E within 1.5e-9 kcal/mol, Rg equal over 3 ps, NVE observables (peo_12k 5000 steps, caffeine 20000) within the seed spread (n = 2).
+- As the default for the projected-PCG path: only after human review and longer MD with thermostats (not run here);
+  the gain is a bandwidth gain, so it is largest at many threads and large N and nearly gone at 1 thread.
+- V1: not recommended (gradient up to 3.6e-8 Eh/Bohr off, visible to the 4-point FD), although 1-6 % faster than V2m1.
+- V4 deserves its own work package: a CG on matrix-free FP64 products is as fast as the FP32 matrix at 8 threads from
+  12k atoms on and gives FP64 results (|dG| <= 7e-16 Eh/Bohr); if the preconditioner blocks and the plausibility pass were
+  formed on the fly too, the Phase-2 matrix (50k: 9.8 GB FP64) would vanish. Price: 40-50 % slower than FP64 at 1 thread;
+  class B (not bitwise to the stored FP64 path).
+- Phase-1 FP32 (E4): not as a default (systematic energy shift ~1e-10 Eh/atom through the parameters, topology kept);
+  worth building only if the 100k set-up peak (estimate 135 GB with the switch) is the blocker (estimate -> 75 GB).
+- E5: no FP32 pair terms; a vectorised FP64 far-field Coulomb loop is the next lever (estimate ~8x on that term).
+
 ## Tested, not tested, not implemented
 
 - Tested: one Ryzen 9 9950X3D, 1 and 8 threads, AVX-512 build (`-march=native`); single points of the 10 systems above,
-  MD timing runs (NVE, no cell); default `localinv` preconditioner.
+  MD timing runs (NVE, no cell); default `localinv` preconditioner. Direct-solver fallback: peo201-water500 with
+  `-gfnff.eeq_ppcg_max_iter 2` (every projected PCG fails, Schur-Cholesky on the re-formed FP64 matrix), V2m1 and V1
+  against FP64: |dE| 1.1e-13 Eh, max |dG| 1.1e-15 Eh/Bohr (n = 1).
 - Switch off, gate against the reference binary (a8a2bcc9): energy/gradient md5 of caffeine, ammonium (+1), peo201-chain,
   peo201-water500, polystyrene20, hydronium-water2 (+1), pdmaema-cl2, caffeine simplified PBO, polystyrene react, and
   5-step MD trajectories/Epot of the same 9: identical; peo_12k and polymer_2x SP gradient md5 identical; step time at
@@ -165,8 +228,7 @@ Estimates (assumptions stated, not measured in the production code):
   386 of 386.
 - Not tested: AVX2-only and non-x86 builds (scalar forms of the kernels, not run), periodic cells (the Ewald EEQ does not
   use this path), implicit solvent (reaction field: packed path off, the switch has no effect), the matrix cache
-  (`eeq_matrix_rebuild_eps_bohr`, packed path off), Jacobi preconditioner alone, a failing projected PCG (fallback code
-  path with the re-formed FP64 matrix not exercised), charge groups, thermostats, MD longer than the runs below.
+  (`eeq_matrix_rebuild_eps_bohr`, packed path off), Jacobi preconditioner alone, charge groups, thermostats in the NVE checks, MD longer than 20 ps (caffeine) or 5 ps (peo_12k), `-gpu cuda` together with the switch (the host Phase-2 solve of the GPU set-up would use it; not run).
 - Not implemented: FP32 Phase-1 matrix (E4: accuracy measured, storage not built), a matrix-free path without any stored matrix (V4 still builds the FP32
   matrix for the preconditioner and the plausibility pass).
 - 🤖 AI-generated, ⚙️ machine-tested only; human production testing pending.
