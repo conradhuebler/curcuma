@@ -1323,6 +1323,18 @@ private:
     int    m_fp32_max_free = 1;             ///< CURCUMA_EEQ_FP32_MAXFREE (0 = no cap)
     long   m_fp32_free_matvecs = 0;         ///< matrix-free FP64 products, all solves
     double m_fp32_free_ms = 0.0;            ///< their wall time
+    /// Claude Generated (Dec 2026, C2-2): -gfnff.eeq_matrix_free (default false). On the projected-PCG path the
+    /// Phase-2 matrix is not stored at all (neither FP64 nor FP32): every CG product, the Jacobi diagonal, the
+    /// local-inverse blocks and the plausibility quadratic forms form the elements from m_fp32_free_in. Wins over
+    /// m_eeq_fp32. A direct-solver fallback forms the full (N+nfrag)^2 FP64 matrix once (expandPackedPhase2).
+    bool   m_eeq_matrix_free = false;
+    mutable bool m_phase2_free_active = false;  ///< C2-2: the current Phase-2 solve has no stored matrix
+    mutable long m_free_fallbacks = 0;          ///< C2-2: direct-solver fallbacks that formed the full matrix
+    bool   m_matrix_free_skip_reported = false; ///< C2-2: "not used on this path" printed once
+    /// C2-2: q1^T A q1 and q2^T A q2 of the Phase-2 atom block, elements formed on the fly (plausibility test only).
+    void phase2FreeQuadForms(const Matrix& geometry_bohr, const double* alpha, const double* gam, double cutoff_sq,
+                             bool farfield, const double* q1, const double* q2, int natoms, CxxThreadPool* pool,
+                             int num_threads, double& quad1, double& quad2) const;
     /// C1: FP64 element (i, j), i != j, of the Phase-2 matrix by the build's statements (inline distances).
     double phase2OffdiagFree(int i, int j) const;
     mutable PackedUpperBlocks m_phase2_packed;
@@ -1423,7 +1435,19 @@ private:
 
     /// Ensure buffers are large enough. Only reallocates if size changed.
     /// packed (Dec 2026, H5): A_nn goes into m_phase2_packed and the full m_phase2_A is released.
-    void ensurePhase2Buffers(int natoms, int nfrag, bool packed = false) const {
+    /// matrix_free (Dec 2026, C2-2): neither A_nn nor the packed storage is kept, only the right-hand side.
+    void ensurePhase2Buffers(int natoms, int nfrag, bool packed = false, bool matrix_free = false) const {
+        if (matrix_free) {
+            if (m_phase2_rhs.size() != natoms + nfrag) m_phase2_rhs.resize(natoms + nfrag);
+            if (m_phase2_A.size() > 0) m_phase2_A.resize(0, 0);
+            m_phase2_buf_natoms = m_phase2_buf_nfrag = -1;   // a later full-matrix call reallocates
+            if (m_phase2_packed.data.size() > 0) Eigen::VectorXd().swap(m_phase2_packed.data);
+            if (m_phase2_packed.fdata.size() > 0) Eigen::VectorXf().swap(m_phase2_packed.fdata);
+            m_phase2_packed.n = 0;
+            m_phase2_packed.fp32 = false;
+            m_phase2_packed.active = false;
+            return;
+        }
         if (packed) {
             if (m_phase2_rhs.size() != natoms + nfrag) m_phase2_rhs.resize(natoms + nfrag);
             if (m_phase2_A.size() > 0) m_phase2_A.resize(0, 0);

@@ -15,6 +15,9 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
+ * Claude Generated (Dec 2026, lever C2-2): eeqFarInvR8 (end of file), the same far-field building block for the
+ * elements of the matrix-free Phase-2 EEQ product (-gfnff.eeq_matrix_free, eeq_solver.cpp).
+ *
  * Claude Generated (Dec 2026, lever C2-1): the implicit (i < j) Coulomb pair loop of
  * FFWorkspace::calcCoulombImpl<false> with the pair arithmetic in FP64 SIMD (AVX-512: 8 lanes,
  * AVX2+FMA: 4 lanes) and every accumulation in the order of the scalar loop.
@@ -342,5 +345,48 @@ template <bool GRAD>
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options
 #endif
+
+// Outside the contraction-off region so that it inlines into eeq_solver.cpp: it has no product that could be fused
+// (r^2 uses explicit FMAs, the far test compares two products, 1/r is a division).
+namespace curcuma_coulomb_simd {
+
+/**
+ * @brief Claude Generated (Dec 2026, C2-2): the far-field part of eight Phase-2 EEQ elements a_ij = 1/r_ij,
+ * j = j0..j0+7, the building block of the matrix-free EEQ product (eeq_solver.cpp, phase2Elements8).
+ * r^2 in the FMA order of the EEQ matrix build, fma(dz, dz, fma(dy, dy, dx^2)) (not the Coulomb loop's order), r by
+ * IEEE sqrt, 1/r by IEEE division; far test r*r >= 42.25 (alpha_i + alpha_j) as the build. AVX-512: one pass;
+ * AVX2: two 4-lane passes. Lanes outside the far field are left to the caller's scalar element (erf).
+ * @param X,Y,Z,alpha SoA arrays, 8 readable entries from j0
+ * @param[out] inv_r 1/r of the eight lanes; @return far mask (bit l = lane l in the exact far field)
+ */
+inline unsigned eeqFarInvR8(const double* X, const double* Y, const double* Z, const double* alpha, int i, int j0,
+                            double* inv_r)
+{
+#if defined(__AVX512F__)
+    const __m512d dx = _mm512_sub_pd(_mm512_set1_pd(X[i]), _mm512_loadu_pd(X + j0));
+    const __m512d dy = _mm512_sub_pd(_mm512_set1_pd(Y[i]), _mm512_loadu_pd(Y + j0));
+    const __m512d dz = _mm512_sub_pd(_mm512_set1_pd(Z[i]), _mm512_loadu_pd(Z + j0));
+    const __m512d r = _mm512_sqrt_pd(_mm512_fmadd_pd(dz, dz, _mm512_fmadd_pd(dy, dy, _mm512_mul_pd(dx, dx))));
+    const __m512d asum = _mm512_add_pd(_mm512_set1_pd(alpha[i]), _mm512_loadu_pd(alpha + j0));
+    const __mmask8 far = _mm512_cmp_pd_mask(_mm512_mul_pd(r, r), _mm512_mul_pd(_mm512_set1_pd(kFarX2), asum), _CMP_GE_OQ);
+    _mm512_storeu_pd(inv_r, _mm512_div_pd(_mm512_set1_pd(1.0), r));
+    return far;
+#else
+    unsigned far = 0;
+    for (int h = 0; h < 8; h += 4) {
+        const __m256d dx = _mm256_sub_pd(_mm256_set1_pd(X[i]), _mm256_loadu_pd(X + j0 + h));
+        const __m256d dy = _mm256_sub_pd(_mm256_set1_pd(Y[i]), _mm256_loadu_pd(Y + j0 + h));
+        const __m256d dz = _mm256_sub_pd(_mm256_set1_pd(Z[i]), _mm256_loadu_pd(Z + j0 + h));
+        const __m256d r = _mm256_sqrt_pd(_mm256_fmadd_pd(dz, dz, _mm256_fmadd_pd(dy, dy, _mm256_mul_pd(dx, dx))));
+        const __m256d asum = _mm256_add_pd(_mm256_set1_pd(alpha[i]), _mm256_loadu_pd(alpha + j0 + h));
+        far |= static_cast<unsigned>(_mm256_movemask_pd(
+                   _mm256_cmp_pd(_mm256_mul_pd(r, r), _mm256_mul_pd(_mm256_set1_pd(kFarX2), asum), _CMP_GE_OQ))) << h;
+        _mm256_storeu_pd(inv_r + h, _mm256_div_pd(_mm256_set1_pd(1.0), r));
+    }
+    return far;
+#endif
+}
+
+} // namespace curcuma_coulomb_simd
 
 #endif  // CURCUMA_COULOMB_SIMD

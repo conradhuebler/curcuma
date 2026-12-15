@@ -107,10 +107,12 @@
 //      gfnff_parameters.h); FFWorkspace member layout unchanged (D4PairCompact moved to gfnff_parameters.h).
 // 38 = Dec 15 2026, feature/gfnff-large-systems (C1, -gfnff.eeq_fp32): EEQSolver::PackedUpperBlocks gained fp32/fdata,
 //      EEQSolver gained m_fp32_free_in (Phase2FreeInputs), m_eeq_fp32 and the FP32 variant/counter members.
+// 39 = Dec 15 2026, feature/gfnff-large-systems (C2-2, -gfnff.eeq_matrix_free): EEQSolver gained m_eeq_matrix_free,
+//      m_phase2_free_active, m_free_fallbacks, m_matrix_free_skip_reported.
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 38
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 39
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

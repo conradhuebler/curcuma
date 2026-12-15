@@ -230,5 +230,6 @@ Estimates (assumptions stated, not measured in the production code):
   use this path), implicit solvent (reaction field: packed path off, the switch has no effect), the matrix cache
   (`eeq_matrix_rebuild_eps_bohr`, packed path off), Jacobi preconditioner alone, charge groups, thermostats in the NVE checks, MD longer than 20 ps (caffeine) or 5 ps (peo_12k), `-gpu cuda` together with the switch (the host Phase-2 solve of the GPU set-up would use it; not run).
 - Not implemented: FP32 Phase-1 matrix (E4: accuracy measured, storage not built), a matrix-free path without any stored matrix (V4 still builds the FP32
-  matrix for the preconditioner and the plausibility pass).
+  matrix for the preconditioner and the plausibility pass; since C2-2 the separate switch `-gfnff.eeq_matrix_free`
+  does this: [GFNFF_CPU_COULOMB_SIMD_MATRIX_FREE_2026-12-15.md](GFNFF_CPU_COULOMB_SIMD_MATRIX_FREE_2026-12-15.md)).
 - 🤖 AI-generated, ⚙️ machine-tested only; human production testing pending.

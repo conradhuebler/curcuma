@@ -609,7 +609,7 @@ void GFNFF::forwardEEQSolverParams(json& eeq_params) {
     // first, then from gfnff; its tolerance is pcg_tolerance (absolute), not eeq_ppcg_tol.
     for (const char* key : { "eeq_ppcg_min_nfrag", "eeq_ppcg_min_atoms", "eeq_ppcg_tol", "eeq_ppcg_max_iter",
              "eeq_ewald_precond", "eeq_ewald_precond_block", "eeq_ewald_tol", "eeq_ewald_extrapolation",
-             "eeq_ewald_extrapolation_order", "eeq_fp32" }) {  // P1 (Nov 2026): periodic pcg preconditioner
+             "eeq_ewald_extrapolation_order", "eeq_fp32", "eeq_matrix_free" }) {  // P1 (Nov 2026): periodic pcg preconditioner
         if (m_parameters.contains(key) && !eeq.contains(key))
             eeq[key] = m_parameters[key];
     }
