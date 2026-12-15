@@ -882,7 +882,20 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
 
         // Claude Generated (March 2026): GPU memory check before allocation
         // Check available GPU memory before proceeding
-        if (!GPUUtils::checkGPUMemoryAvailable(natoms, 0.8)) {
+        // G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32 has its own model (FP32 EEQ matrix, no symv stack);
+        // read like cfg_get_bool in the set-up below (gfnff scope first, then top level). ROCm: unchanged call.
+        bool mem_ok = true;
+        if constexpr (Backend::has_eeq_fp32_matrix) {
+            const bool fp32_eeq = (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object()
+                                   && m_parameters["gfnff"].contains("cuda_eeq_fp32"))
+                ? m_parameters["gfnff"].value("cuda_eeq_fp32", false)
+                : m_parameters.value("cuda_eeq_fp32", false);
+            mem_ok = fp32_eeq ? GPUUtils::checkGPUMemoryAvailableFP32Eeq(natoms, 0.8)
+                              : GPUUtils::checkGPUMemoryAvailable(natoms, 0.8);
+        } else {
+            mem_ok = GPUUtils::checkGPUMemoryAvailable(natoms, 0.8);
+        }
+        if (!mem_ok) {
             m_has_error = true;
             m_error_message = fmt::format(
                 "Insufficient GPU memory for {} atoms. Use CPU fallback: -method gfnff -gpu none",

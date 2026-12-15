@@ -72,13 +72,21 @@ struct GfnffMemoryModel {
     size_t transient = 0;   ///< extra during a D4 pair-list rebuild (set-up and MD); 0 since GA1
 };
 
-GfnffMemoryModel gfnffMemoryModel(int natoms)
+GfnffMemoryModel gfnffMemoryModel(int natoms, bool fp32_eeq = false)
 {
     GfnffMemoryModel m;
     if (natoms <= 0) return m;
     const double N = static_cast<double>(natoms);
     const double pairs_per_atom = std::min(0.5 * (N - 1.0), 7000.0 * N / (N + 16400.0));
     const double npairs = N * pairs_per_atom;
+    if (fp32_eeq) {
+        // G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32: d_Af 4 N^2 (both triangles), the tile partials of the
+        // matrix-free FP64 matvec 8 N ceil(N/128), no cuBLAS symv stack (own matvec kernel); other terms as below.
+        const double dense32 = 4.0 * N * N + 8.0 * N * std::ceil(N / 128.0);
+        m.steady = static_cast<size_t>(8.0 * npairs + dense32 + 14336.0 * N + 200.0 * 1048576.0);
+        m.transient = 0;
+        return m;
+    }
     const double dense = 8.0 * N * N;
     double symv_stack = 0.0;
     if (dense > 1073741824.0) {
@@ -104,7 +112,21 @@ size_t estimateGFNFFGPUMemory(int natoms) {
     return m.steady + m.transient;
 }
 
+size_t estimateGFNFFGPUMemoryFP32Eeq(int natoms) {
+    // G3 (Dec 2026, Claude Generated): the model of estimateGFNFFGPUMemory with the FP32 EEQ matrix.
+    const GfnffMemoryModel m = gfnffMemoryModel(natoms, true);
+    return m.steady + m.transient;
+}
+
 bool checkGPUMemoryAvailable(int natoms, double threshold) {
+    return checkGPUMemoryAvailableModel(natoms, threshold, false);
+}
+
+bool checkGPUMemoryAvailableFP32Eeq(int natoms, double threshold) {
+    return checkGPUMemoryAvailableModel(natoms, threshold, true);
+}
+
+bool checkGPUMemoryAvailableModel(int natoms, double threshold, bool fp32_eeq) {
     size_t free, total;
     if (!getGPUMemoryInfo(free, total)) {
         return false;  // CUDA not available or error
@@ -114,7 +136,7 @@ bool checkGPUMemoryAvailable(int natoms, double threshold) {
     // free memory itself. Refused when the steady part does not fit (the set-up or the first steps would fail);
     // a warning when the peak exceeds `threshold` of the free memory (GA4, Dec 15 2026: the D4 rebuild adds no
     // transient any more, so the peak is the steady part).
-    const GfnffMemoryModel m = gfnffMemoryModel(natoms);
+    const GfnffMemoryModel m = gfnffMemoryModel(natoms, fp32_eeq);
     const size_t required = m.steady + m.transient;
 
     if (CurcumaLogger::get_verbosity() >= 2) {

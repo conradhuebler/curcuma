@@ -63,6 +63,15 @@ size_t estimateGFNFFGPUMemory(int natoms);
 bool checkGPUMemoryAvailable(int natoms, double threshold = 0.8);
 
 /**
+ * @brief G3 (Dec 2026, Claude Generated; CUDA only, defined in cuda/gpu_utils.cpp): estimate and check of the
+ * -gfnff.cuda_eeq_fp32 path (EEQ matrix in FP32 storage, matrix-free FP64 tile partials, no cuBLAS symv stack).
+ * The FP64 functions above are unchanged; checkGPUMemoryAvailableModel is the shared body (fp32_eeq selects the model).
+ */
+size_t estimateGFNFFGPUMemoryFP32Eeq(int natoms);
+bool checkGPUMemoryAvailableFP32Eeq(int natoms, double threshold = 0.8);
+bool checkGPUMemoryAvailableModel(int natoms, double threshold, bool fp32_eeq);
+
+/**
  * @brief Get human-readable memory size string.
  * @param bytes Memory in bytes
  * @return Formatted string (e.g., "4.2 GB", "256 MB")

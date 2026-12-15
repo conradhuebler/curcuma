@@ -121,11 +121,46 @@ stopped in step 1: the float copies of the vectors put the residual of the local
 tol (absolute tol 1e-10), so the solve fell back to Jacobi, which `-gpu_strict` stops. The own kernel with FP64 vectors
 has neither problem.
 
+## Reach of the RTX 5080 (default variant V2m1)
+
+MD 250 steps (NVE), D4 list rebuilt during the run, n = 1 per size; inputs from `build_systems_g3.py` (copy of
+`build_systems_38k.py`, 30/32/34 chains) and `curcuma_large_systems/peo_50k.xyz`.
+
+| atoms | 38070 | 39480 | 42300 | 45120 | 47940 | 50760 |
+|---|---:|---:|---:|---:|---:|---:|
+| step median (ms) | 411.9 | 439.6 | 508.9 | 589.8 | 661.4 | 736.8 |
+| D4 builds | 3 | 4 | 3 | 4 | 4 | 3 |
+| this method (MiB) | 7842 | 8286 | 9344 | 10614 | 11734 | 12980 |
+| nvidia-smi peak (MiB) | 8404 | 8848 | 9906 | 11176 | 12296 | 13542 |
+| model `estimateGFNFFGPUMemoryFP32Eeq` (MiB) | 7757 | 8268 | 9339 | 10472 | 11667 | 12925 |
+
+FP64 reference: 38070 atoms 15600 MiB peak, 39480 refused. Above 46340 atoms these runs use the 64-bit indices of GA3 on
+a device for the first time (`k_eeq_build_matrix_f32`, the D4/CN/repulsion pair kernels); only the FP32 matrix fits
+there. Balance at 50760 atoms: d_Af 9830 + tile partials 154 MiB, D4 pair list (8 B/pair, 207.9 M pairs) 1590,
+`d_A_blocks` 546, non-bonded repulsion 501, the rest < 150 MiB.
+
+Above 50760 atoms (switch on without variables = V2m1, 250 steps, n = 1; inputs `build_systems_g3b.py`, 38/39/40
+chains): 53580 atoms 814.7 ms/step, 4 D4 builds, this method 14266 MiB (model 14246), peak 14828 MiB; 54990 atoms
+856.3 ms/step, 4 D4 builds, 14918 MiB (model 14930), peak 15480 MiB of 16303; 56400 atoms refused by the estimate
+(model 15629 MiB > free memory). **Limit of the RTX 5080 with the switch: 54990 atoms run MD, 56400 are refused**
+(FP64: 38070 / 39480). Balance at 54990 atoms: d_Af 11535 + tile partials 181 MiB, D4 pair list 1729 (8 B/pair),
+`d_A_blocks` 592 (FP64, sum N_f^2, not modelled), non-bonded repulsion 516, everything else < 200 MiB, context 561.
+The next item after the matrix is the D4 pair list (1.7 GB); `d_A_blocks` in FP32 would free about 300 MiB, the
+repulsion list is the next (0.5 GB).
+
+## Memory estimate with the switch
+
+`GPUUtils::estimateGFNFFGPUMemoryFP32Eeq` / `checkGPUMemoryAvailableFP32Eeq` (CUDA, `cuda/gpu_utils.cpp`): the model
+of `estimateGFNFFGPUMemory` with 4 N^2 + 8 N ceil(N/128) for the matrix and the tile partials and no cuBLAS stack;
+the wrapper calls it when `-gfnff.cuda_eeq_fp32` is set (ROCm: unchanged call). Switch off: the former function and
+values (shared body `checkGPUMemoryAvailableModel(..., false)`). Model vs measured: -0.6 % to +0.1 % at 38070-54990
+atoms, -1.3 % at 45120, -6.6 % / -8.9 % at 25380 / 12690 (missing `d_A_blocks`, far below the limit).
+
 ## Recommendation (proposal, the operator decides)
 
 - If the switch is used, the default V2m1: charges FP64 within 1e-10 e, gradients within 1.2e-11 Eh/Bohr of FP64 on
   the 8 systems (n = 1 each), 4-point FD equal to FP64, NVE observables within the seed spread (n = 2), 9-10 % faster
-  than FP64 at 25-38k atoms (equal at 12k), half the memory (peak 15600 -> 8404 MiB at 38070 atoms).
+  than FP64 at 25-38k atoms (equal at 12k), half the memory: 54990 instead of 38070 atoms on 16 GB.
 - V3 checks the FP64 residual at the end of every solve (the only variant whose acceptance is a measured FP64
   residual): +11 to +14 % step time over FP64 at 25-38k. V2m1 accepts its last round without that check; in every
   single point here both stayed within 1.2e-11 Eh/Bohr of FP64 (within 7.7e-13 at 12k-38k atoms).
@@ -135,7 +170,7 @@ has neither problem.
 
 ## Tested, not tested, not implemented
 
-- Tested: one RTX 5080, PEO bulk 12690-38070 atoms without a cell, caffeine, polystyrene20, ammonium (+1),
+- Tested: one RTX 5080, PEO bulk 12690-54990 atoms without a cell, caffeine, polystyrene20, ammonium (+1),
   hydronium-water2 (+1, `frag_charge_model reference`), peo201-water500; single points, FD, NVE MD; default
   `localinv` preconditioner (device build), one GPU.
 - Switch off, gate against the reference binary (e1041040): energy/gradient md5 of 5 structures, 5-step MD
