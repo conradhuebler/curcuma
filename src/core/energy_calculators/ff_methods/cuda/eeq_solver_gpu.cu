@@ -159,6 +159,34 @@ struct EEQSolverGPUImpl {
         split_N = 0;
     }
 
+    // ── G3 (Dec 2026, Claude Generated): FP32 storage of the dense projected-PCG matrix (-gfnff.cuda_eeq_fp32) ──
+    // With fp32_matrix the projected PCG keeps A only as d_Af (float, N x N, both triangles; the entries are formed
+    // in FP64 and rounded once when written); the FP64 d_A is not allocated for it. Default: variant 2 with
+    // fp32_max_free = 1 (one matrix-free FP64 residual per solve, the last round accepted unchecked). Variants (CURCUMA_EEQ_FP32_VARIANT):
+    // 1 = every matvec on d_Af (no refinement); 2 = defect correction: rounds of FP32 CG stop at fp32_rho times their
+    // starting residual, the true residual b - A q is then formed with the matrix-free FP64 matvec
+    // (k_eeq_matvec_free_f64) and the CG restarts from it until |P r| <= tol; 3 = as 2 with rho = 0 (each round runs
+    // to tol in FP32, the FP64 residual is checked only at its end). Matvec on d_Af (CURCUMA_EEQ_FP32_MATVEC):
+    // own = column dot products with FP64 vectors and FP64 sums (k_eeq_matvec_f32), ssymv = cublasSsymv on float
+    // copies of the vectors.
+    bool fp32_matrix = false;
+    int  fp32_variant = 2;                       ///< default (Dec 15, 2026 measurements): V2 with one FP64 matvec
+    double fp32_rho = 1e-3;
+    bool fp32_ssymv = false;
+    int fp32_max_free = 1;                       ///< CURCUMA_EEQ_FP32_MAXFREE: cap on FP64 matrix-free matvecs per solve (0 = none)
+    bool fp32_free_rows = false;                 ///< CURCUMA_EEQ_FP32_FREE=rows: row kernel (sqrt, both triangles)
+    CudaBufferBig<float> d_Af;                   ///< [N*N] FP32 matrix (fp32_matrix only)
+    CudaBufferBig<double> d_free_P;              ///< [ceil(N/128) * N] tile partials of the matrix-free matvec
+    CudaBuffer<float> d_vf32, d_wf32;            ///< [N] float vector copies for cublasSsymv
+    const double* free_cx = nullptr;             ///< inputs of the matrix-free FP64 matvec (set per solve)
+    const double* free_cy = nullptr;
+    const double* free_cz = nullptr;
+    const double* free_alpha = nullptr;
+    const double* free_gam = nullptr;
+    double free_cutoff_sq = 0.0;
+    long long fp32_exact_matvecs = 0;            ///< matrix-free FP64 matvecs so far (statistics)
+    int fp32_last_exact = 0;                     ///< matrix-free FP64 matvecs of the last solve
+
     // Device buffers
     CudaBuffer<double> d_alpha;      ///< [N] alpha_corrected
     CudaBuffer<double> d_gam;        ///< [N] gam_corrected
@@ -523,6 +551,200 @@ __global__ void k_eeq_diag_inv(int N, const double* __restrict__ alpha,
 }
 
 // ============================================================================
+// G3 (Dec 2026, Claude Generated): FP32 storage of the projected-PCG matrix (-gfnff.cuda_eeq_fp32)
+// ============================================================================
+
+/// One FP64 EEQ matrix element A(i, j), i != j, with the statements of k_eeq_build_matrix (erf(gamma r)/r, 1/r in the
+/// far field where erf saturates to 1.0, zero beyond the cutoff). Claude Generated (Dec 2026).
+__device__ __forceinline__ double eeq_offdiag_f64(int i, int j, const double* __restrict__ cx,
+                                                  const double* __restrict__ cy, const double* __restrict__ cz,
+                                                  const double* __restrict__ alpha, double cutoff_sq)
+{
+    const double dx = cx[i] - cx[j];
+    const double dy = cy[i] - cy[j];
+    const double dz = cz[i] - cz[j];
+    const double r_sq = dx * dx + dy * dy + dz * dz;
+    if (cutoff_sq > 0.0 && r_sq > cutoff_sq) return 0.0;
+    const double r = sqrt(r_sq);
+    const double asum = alpha[i] + alpha[j];
+    if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) return 1.0 / r;
+    const double gamma_ij = 1.0 / sqrt(asum);
+    return erf(gamma_ij * r) / r;
+}
+
+/**
+ * @brief EEQ matrix in FP32 storage (both triangles, column-major, 64-bit indices): the element is formed in FP64
+ * (eeq_offdiag_f64, diagonal gam + sqrt(2/pi)/sqrt(alpha)) and rounded to float once when written.
+ * Claude Generated (Dec 2026, G3). One thread per lower-triangle element as k_eeq_build_matrix.
+ */
+__global__ __launch_bounds__(256, 4)
+void k_eeq_build_matrix_f32(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+                            const double* __restrict__ cz, const double* __restrict__ alpha,
+                            const double* __restrict__ gam, float* __restrict__ A, double cutoff_sq)
+{
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;
+    if (tid >= n_lower) return;
+    int i = static_cast<int>((-1.0 + sqrt(1.0 + 8.0 * static_cast<double>(tid))) * 0.5);
+    while (static_cast<long long>(i) * (i + 1) / 2 > tid) --i;
+    while (static_cast<long long>(i + 1) * (i + 2) / 2 <= tid) ++i;
+    const int j = static_cast<int>(tid - static_cast<long long>(i) * (i + 1) / 2);
+    const size_t NN = static_cast<size_t>(N);
+    if (i == j) {
+        A[i * NN + i] = static_cast<float>(gam[i] + TSQRT2PI_GPU / sqrt(alpha[i]));
+        return;
+    }
+    const float v = static_cast<float>(eeq_offdiag_f64(i, j, cx, cy, cz, alpha, cutoff_sq));
+    A[j * NN + i] = v;
+    A[i * NN + j] = v;
+}
+
+/**
+ * @brief y = A x with A in FP32 storage (full columns), x and y in FP64, products and sums in FP64.
+ * One block of 256 threads per column c: y[c] = sum_i A[i + c N] x[i] (A symmetric), thread t sums i = t, t+256, ...
+ * and a fixed tree adds the partials, so the result does not depend on scheduling. Claude Generated (Dec 2026, G3).
+ * No local-memory stack (cuBLAS symv needs ~1.7 GB of it on a 16 GB card above about 23k atoms).
+ */
+__global__ __launch_bounds__(256)
+void k_eeq_matvec_f32(int N, const float* __restrict__ A, const double* __restrict__ x, double* __restrict__ y)
+{
+    __shared__ double sh[256];
+    const float* col = A + static_cast<size_t>(blockIdx.x) * static_cast<size_t>(N);
+    double acc = 0.0;
+    for (int i = threadIdx.x; i < N; i += 256) acc = fma(static_cast<double>(col[i]), x[i], acc);
+    sh[threadIdx.x] = acc;
+    __syncthreads();
+    for (int s = 128; s > 0; s >>= 1) {
+        if (threadIdx.x < s) sh[threadIdx.x] += sh[threadIdx.x + s];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) y[blockIdx.x] = sh[0];
+}
+
+/// Off-diagonal element as eeq_offdiag_f64 with the reciprocal square root (1 ulp) instead of sqrt and division: the
+/// FP64 matrix to rounding, not bit for bit. Claude Generated (Dec 2026, G3).
+__device__ __forceinline__ double eeq_offdiag_rsqrt(double xi, double yi, double zi, double ai, double xj, double yj,
+                                                    double zj, double aj, double cutoff_sq)
+{
+    const double dx = xi - xj, dy = yi - yj, dz = zi - zj;
+    const double r_sq = dx * dx + dy * dy + dz * dz;
+    if (cutoff_sq > 0.0 && r_sq > cutoff_sq) return 0.0;
+    const double rinv = rsqrt(r_sq);
+    const double asum = ai + aj;
+    if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) return rinv;
+    return erf(rsqrt(asum) * (r_sq * rinv)) * rinv;
+}
+
+/**
+ * @brief Matrix-free FP64 y = A x over the lower triangle only: one block of 256 threads per 128 x 128 tile (bi >= bj).
+ * Every element is formed once (eeq_offdiag_rsqrt) and contributes a_ij x_j to row i and a_ij x_i to column j. Partial
+ * sums go to P[b * N + i] (b = the other tile index), one write per (b, i), reduced by k_eeq_free_reduce in a fixed
+ * order: no atomics, result independent of scheduling. Warp w: rows 32 (w & 3) .. +31, columns 64 (w >> 2) .. +63;
+ * column sums in a per-warp shared slot (skewed column order, below). Diagonal tiles give row sums over the whole tile.
+ * Claude Generated (Dec 2026, G3).
+ */
+__global__ __launch_bounds__(256)
+void k_eeq_matvec_free_tiles(int N, int nT, const double* __restrict__ cx, const double* __restrict__ cy,
+                             const double* __restrict__ cz, const double* __restrict__ alpha,
+                             const double* __restrict__ gam, double cutoff_sq, const double* __restrict__ x,
+                             double* __restrict__ P)
+{
+    constexpr int T = 128;
+    __shared__ double sx[T], sy[T], sz[T], sa[T], sv[T];
+    __shared__ double rs[2][T], wcs[8][64];
+    const long long t = blockIdx.x;
+    int bi = static_cast<int>((-1.0 + sqrt(1.0 + 8.0 * static_cast<double>(t))) * 0.5);
+    while (static_cast<long long>(bi) * (bi + 1) / 2 > t) --bi;
+    while (static_cast<long long>(bi + 1) * (bi + 2) / 2 <= t) ++bi;
+    const int bj = static_cast<int>(t - static_cast<long long>(bi) * (bi + 1) / 2);
+    const int i0 = bi * T, j0 = bj * T;
+    const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
+    if (tid < T) {
+        const int j = j0 + tid;
+        const bool in = j < N;
+        sx[tid] = in ? cx[j] : 0.0; sy[tid] = in ? cy[j] : 0.0; sz[tid] = in ? cz[j] : 0.0;
+        sa[tid] = in ? alpha[j] : 1.0; sv[tid] = in ? x[j] : 0.0;
+    }
+    wcs[w][lane] = 0.0; wcs[w][lane + 32] = 0.0;
+    __syncthreads();
+    const int rl = 32 * (w & 3) + lane;          // local row
+    const int i = i0 + rl;
+    const bool row_in = i < N;
+    const double xi = row_in ? cx[i] : 0.0, yi = row_in ? cy[i] : 0.0, zi = row_in ? cz[i] : 0.0;
+    const double ai = row_in ? alpha[i] : 1.0, vi = row_in ? x[i] : 0.0;
+    const bool diag_tile = (bi == bj);
+    double racc = 0.0;
+    const int c0 = 64 * (w >> 2);
+    // Skewed order: at step k lane l takes column (l + k) mod 32 of the 32-column sub-tile, so the 32 lanes touch 32
+    // different columns and add their column contribution to this warp's shared slot without a conflict; every
+    // column sums its 32 rows in a fixed order (k).
+    for (int sub = 0; sub < 2; ++sub) {
+        for (int k = 0; k < 32; ++k) {
+            const int cw = sub * 32 + ((lane + k) & 31);   // column within the warp's 64
+            const int cl = c0 + cw;
+            const int j = j0 + cl;
+            double a = 0.0;
+            if (row_in && j < N) {
+                if (j == i) a = gam[i] + TSQRT2PI_GPU / sqrt(ai);
+                else a = eeq_offdiag_rsqrt(xi, yi, zi, ai, sx[cl], sy[cl], sz[cl], sa[cl], cutoff_sq);
+            }
+            racc = fma(a, sv[cl], racc);
+            if (!diag_tile) wcs[w][cw] = fma(a, vi, wcs[w][cw]);
+            __syncwarp();
+        }
+    }
+    rs[w >> 2][rl] = racc;
+    __syncthreads();
+    if (tid < T) {
+        if (i0 + tid < N) P[static_cast<size_t>(bj) * N + i0 + tid] = rs[0][tid] + rs[1][tid];
+        if (!diag_tile && j0 + tid < N) {
+            const int h = tid >> 6, cw = tid & 63;     // column half (warps 4h .. 4h+3), column within it
+            P[static_cast<size_t>(bi) * N + j0 + tid] =
+                ((wcs[4 * h][cw] + wcs[4 * h + 1][cw]) + wcs[4 * h + 2][cw]) + wcs[4 * h + 3][cw];
+        }
+    }
+}
+
+/// y[i] = sum_b P[b N + i] over the nT tile partials in ascending b (fixed order). Claude Generated (Dec 2026, G3).
+__global__ void k_eeq_free_reduce(int N, int nT, const double* __restrict__ P, double* __restrict__ y)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    double s = 0.0;
+    for (int b = 0; b < nT; ++b) s += P[static_cast<size_t>(b) * N + i];
+    y[i] = s;
+}
+
+/**
+ * @brief y = A x with the FP64 EEQ matrix formed on the fly (nothing stored): the elements of k_eeq_build_matrix,
+ * contracted at once with x. One block per row c, FP64 partial sums per thread, fixed tree. Cost about one full
+ * matrix build (N^2 elements, both triangles). Used for the true residual of the FP32 variants 2 and 3.
+ * Claude Generated (Dec 2026, G3).
+ */
+__global__ __launch_bounds__(256)
+void k_eeq_matvec_free_f64(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+                           const double* __restrict__ cz, const double* __restrict__ alpha,
+                           const double* __restrict__ gam, double cutoff_sq,
+                           const double* __restrict__ x, double* __restrict__ y)
+{
+    __shared__ double sh[256];
+    const int c = blockIdx.x;
+    double acc = 0.0;
+    for (int i = threadIdx.x; i < N; i += 256) {
+        const double a = (i == c) ? gam[c] + TSQRT2PI_GPU / sqrt(alpha[c])
+                                  : eeq_offdiag_f64(i > c ? i : c, i > c ? c : i, cx, cy, cz, alpha, cutoff_sq);
+        acc = fma(a, x[i], acc);
+    }
+    sh[threadIdx.x] = acc;
+    __syncthreads();
+    for (int s = 128; s > 0; s >>= 1) {
+        if (threadIdx.x < s) sh[threadIdx.x] += sh[threadIdx.x + s];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) y[c] = sh[0];
+}
+
+// ============================================================================
 // WP-B (Jun 2026): mixed-precision cast/axpy helpers (FP32 factor + FP64 refine)
 // ============================================================================
 
@@ -549,10 +771,28 @@ __global__ void k_axpy_f2d(double* __restrict__ x, const float* __restrict__ dx,
 // EEQSolverGPU Implementation
 // ============================================================================
 
-EEQSolverGPU::EEQSolverGPU(int max_natoms)
+EEQSolverGPU::EEQSolverGPU(int max_natoms, bool fp32_matrix)
     : m_max_natoms(max_natoms)
 {
     m_impl = std::make_unique<EEQSolverGPUImpl>();
+    // G3 (Dec 2026, Claude Generated): FP32 matrix mode; variant and matvec from the environment (measurement switches).
+    m_impl->fp32_matrix = fp32_matrix;
+    if (fp32_matrix) {
+        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_VARIANT")) {
+            const int v = std::atoi(e);
+            if (v >= 1 && v <= 3) m_impl->fp32_variant = v;
+        }
+        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_RHO")) {
+            const double r = std::atof(e);
+            if (r >= 0.0 && r < 1.0) m_impl->fp32_rho = r;
+        }
+        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_MATVEC"))
+            m_impl->fp32_ssymv = std::string(e) == "ssymv";
+        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_MAXFREE"))
+            m_impl->fp32_max_free = std::max(0, std::atoi(e));
+        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_FREE"))
+            m_impl->fp32_free_rows = std::string(e) == "rows";
+    }
 
     // Create cuSOLVER handle + dedicated stream
     checkCusolverEEQ(cusolverDnCreate(&m_impl->cusolver_handle), "cusolverDnCreate");
@@ -572,7 +812,8 @@ EEQSolverGPU::EEQSolverGPU(int max_natoms)
     // overflowed for max_natoms > 46340 and alloc() returned without memory and without an error. Above that
     // size d_A stays empty (as the overflow left it, so the periodic hybrid, which never reads d_A, still
     // runs); the dense paths refuse an empty d_A (denseMatrixFits). Not compiled or run on this machine.
-    {
+    // G3: in FP32 matrix mode the FP64 d_A is not allocated here (denseMatrixFits allocates it for a direct path).
+    if (!fp32_matrix) {
         const size_t n2 = static_cast<size_t>(max_natoms) * static_cast<size_t>(max_natoms);
         if (n2 <= static_cast<size_t>(std::numeric_limits<int>::max())) m_impl->d_A.alloc(n2);
         else {
@@ -640,6 +881,21 @@ void EEQSolverGPU::setSplitMixedPrecision(bool on, double rho)
     m_impl->releaseSplit();   // the FP32 blocks are allocated with the split
     m_impl->split_mixed_req = on;
     if (rho > 0.0) m_impl->mixed_rho = rho;
+}
+
+/// G3 (Dec 2026, Claude Generated): status line of the FP32 matrix mode, empty when it is off.
+std::string EEQSolverGPU::fp32MatrixStatus() const
+{
+    const auto& I = *m_impl;
+    if (!I.fp32_matrix) return {};
+    return "FP32 matrix (variant " + std::to_string(I.fp32_variant)
+        + (I.fp32_variant == 2 ? ", rho " + std::to_string(I.fp32_rho) : std::string())
+        + (I.fp32_variant >= 2 ? ", at most " + (I.fp32_max_free > 0 ? std::to_string(I.fp32_max_free) : std::string("unlimited"))
+                                     + " FP64 checks per solve" : std::string())
+        + ", matvec " + (I.fp32_ssymv ? "cublasSsymv" : "own FP64-sum kernel") + ", "
+        + std::to_string(I.fp32_exact_matvecs) + " matrix-free FP64 matvecs, d_Af "
+        + std::to_string(static_cast<long long>(I.d_Af.n) * 4 / 1048576) + " MiB, FP64 d_A "
+        + std::to_string(static_cast<long long>(I.d_A.n) * 8 / 1048576) + " MiB)";
 }
 
 std::string EEQSolverGPU::splitStatus() const
@@ -748,8 +1004,19 @@ void EEQSolverGPU::mixedSolveRefine(int N, int nrhs)
 
 /// F10 (Claude Generated, Dec 2026): the dense matrix d_A exists and holds N x N doubles. False for N > 46340
 /// (d_A is not allocated, see the constructor); the dense entry points then return false (wrapper fallback).
-static bool denseMatrixFits(const EEQSolverGPUImpl& impl, int N)
+static bool denseMatrixFits(EEQSolverGPUImpl& impl, int N)
 {
+    // G3 (Dec 2026, Claude Generated): FP32 matrix mode does not allocate the FP64 d_A up front; a direct path
+    // (small systems, a fallback) allocates it here on first use (refused when the device lacks the memory).
+    if (impl.fp32_matrix && impl.d_A.empty()
+        && static_cast<long long>(N) * N <= static_cast<long long>(std::numeric_limits<int>::max())) {
+        try {
+            impl.d_A.alloc(static_cast<size_t>(N) * N);
+        } catch (const std::exception&) {
+            impl.d_A.free();
+            cudaGetLastError();
+        }
+    }
     // GA3 (Dec 2026): the direct paths (cuSOLVER 32-bit API, int workspaces and kernels) stay below 2^31 elements;
     // only the projected PCG uses a larger d_A (denseMatrixHolds).
     return !impl.d_A.empty() && static_cast<long long>(N) * N <= static_cast<long long>(impl.d_A.n)
@@ -2521,6 +2788,47 @@ static void eeqMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* y,
         splitMatvec(impl, N, x, y);
         return;
     }
+    if (impl.fp32_matrix) {
+        // G3 (Dec 2026, Claude Generated): FP32 matrix mode. exact (variants 2/3) = matrix-free FP64 matvec from the
+        // coordinates of this solve; otherwise the FP32 matrix d_Af (variant 1 uses it for every product).
+        if (exact && impl.fp32_variant >= 2) {
+            if (impl.fp32_free_rows) {
+                k_eeq_matvec_free_f64<<<N, 256, 0, impl.stream>>>(N, impl.free_cx, impl.free_cy, impl.free_cz,
+                                                                  impl.free_alpha, impl.free_gam, impl.free_cutoff_sq, x, y);
+            } else {
+                // lower-triangle tiles (each element once, rsqrt) + fixed-order reduction of the tile partials
+                const int nT = (N + 127) / 128;
+                impl.d_free_P.ensure(static_cast<size_t>(nT) * N);
+                const long long ntiles = static_cast<long long>(nT) * (nT + 1) / 2;
+                k_eeq_matvec_free_tiles<<<static_cast<unsigned>(ntiles), 256, 0, impl.stream>>>(
+                    N, nT, impl.free_cx, impl.free_cy, impl.free_cz, impl.free_alpha, impl.free_gam,
+                    impl.free_cutoff_sq, x, impl.d_free_P.ptr);
+                k_eeq_free_reduce<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, nT, impl.d_free_P.ptr, y);
+            }
+            impl.fp32_exact_matvecs += 1;
+            impl.fp32_last_exact += 1;
+            return;
+        }
+        if (impl.fp32_ssymv) {
+            if (impl.d_vf32.n < N) impl.d_vf32.alloc(N);
+            if (impl.d_wf32.n < N) impl.d_wf32.alloc(N);
+            const int blk = 256, grd = (N + blk - 1) / blk;
+            k_cast_d2f<<<grd, blk, 0, impl.stream>>>(x, impl.d_vf32.ptr, N);
+            const float onef = 1.0f, zerof = 0.0f;
+            cublasSetPointerMode(impl.cublas_handle, CUBLAS_POINTER_MODE_HOST);
+            if (static_cast<long long>(N) * N > static_cast<long long>(std::numeric_limits<int>::max()))
+                checkCublasEEQ(cublasSsymv_64(impl.cublas_handle, CUBLAS_FILL_MODE_LOWER, static_cast<int64_t>(N), &onef,
+                                              impl.d_Af.ptr, static_cast<int64_t>(N), impl.d_vf32.ptr, 1, &zerof,
+                                              impl.d_wf32.ptr, 1), "cublasSsymv_64 (ppcg fp32)");
+            else
+                checkCublasEEQ(cublasSsymv(impl.cublas_handle, CUBLAS_FILL_MODE_LOWER, N, &onef, impl.d_Af.ptr, N,
+                                           impl.d_vf32.ptr, 1, &zerof, impl.d_wf32.ptr, 1), "cublasSsymv (ppcg fp32)");
+            k_cast_f2d<<<grd, blk, 0, impl.stream>>>(impl.d_wf32.ptr, y, N);
+            return;
+        }
+        k_eeq_matvec_f32<<<N, 256, 0, impl.stream>>>(N, impl.d_Af.ptr, x, y);
+        return;
+    }
     const double one = 1.0, zero = 0.0;
     cublasSetPointerMode(impl.cublas_handle, CUBLAS_POINTER_MODE_HOST);
     if (static_cast<long long>(N) * N > static_cast<long long>(std::numeric_limits<int>::max())) {
@@ -2607,7 +2915,9 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
 
     // --- r = b − A·q ; project(r) ; z = precondition(r) ; p = z ; rz = r·z ---
     checkCublasEEQ(cublasSetPointerMode(blas, CUBLAS_POINTER_MODE_HOST), "ptr host (ppcg init)");
-    eeqMatvec(impl, N, d_q, impl.d_pcg_Ap.ptr, true);   // dense symv or the multi-GPU split
+    // G3 (Dec 2026): in FP32 matrix mode the start residual uses the FP32 matrix (the round end checks in FP64)
+    impl.fp32_last_exact = 0;
+    eeqMatvec(impl, N, d_q, impl.d_pcg_Ap.ptr, !impl.fp32_matrix);   // dense symv or the multi-GPU split
     {
         int blk = 256, grd = (N + blk - 1) / blk;
         k_pcg_init_residual<<<grd, blk, 0, s>>>(N, d_rhs_atoms, impl.d_pcg_Ap.ptr, impl.d_pcg_r.ptr);
@@ -2636,10 +2946,34 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
     // everything else in FP64. The FP32 matvec perturbs A by ~1e-7 relative, so the recursion residual drifts
     // from b - A q; a round therefore stops at max(tol, rho * |r at its start|), the true residual is recomputed
     // with the FP64 matvec and the Krylov space is restarted from it (defect correction).
-    const bool mixed = impl.split_mixed && impl.split_N == N && !impl.split_parts.empty();
-    const double kMixedRho = impl.mixed_rho;
+    const bool split_on = impl.split_N == N && !impl.split_parts.empty();
+    // G3 (Dec 2026, Claude Generated): FP32 matrix variants 2 and 3 use the same defect correction, with the
+    // matrix-free FP64 matvec as the exact product (rho = fp32_rho for 2, 0 for 3: each round runs to tol).
+    const bool fp32_refine = impl.fp32_matrix && !split_on && impl.fp32_variant >= 2;
+    const bool mixed = (impl.split_mixed && split_on) || fp32_refine;
+    const double kMixedRho = fp32_refine ? (impl.fp32_variant == 2 ? impl.fp32_rho : 0.0) : impl.mixed_rho;
     double round_tol = tol;
     if (mixed) round_tol = std::max(tol, kMixedRho * std::sqrt(h_rnorm_sq));
+    if (fp32_refine && converged) {
+        // G3 (Dec 2026, Claude Generated): the FP32 start residual is within tol (warm start); accept only after the
+        // FP64 check, otherwise start the first round from the FP64 residual.
+        checkCublasEEQ(cublasSetPointerMode(blas, CUBLAS_POINTER_MODE_HOST), "ptr host (ppcg fp32 check)");
+        eeqMatvec(impl, N, d_q, impl.d_pcg_Ap.ptr, true);
+        {
+            int blk = 256, grd = (N + blk - 1) / blk;
+            k_pcg_init_residual<<<grd, blk, 0, s>>>(N, d_rhs_atoms, impl.d_pcg_Ap.ptr, impl.d_pcg_r.ptr);
+        }
+        ppcgProjectResidual(impl, N, nfrag, impl.d_pcg_r.ptr);
+        ppcgPrecondition(impl, N, nfrag, impl.d_pcg_r.ptr, impl.d_pcg_z.ptr);
+        checkCublasEEQ(cublasDcopy(blas, N, impl.d_pcg_z.ptr, 1, impl.d_pcg_p.ptr, 1), "Dcopy p=z (ppcg fp32 check)");
+        checkCublasEEQ(cublasDdot(blas, N, impl.d_pcg_r.ptr, 1, impl.d_pcg_z.ptr, 1, &h_rz), "Ddot rz (ppcg fp32 check)");
+        checkCublasEEQ(cublasDdot(blas, N, impl.d_pcg_r.ptr, 1, impl.d_pcg_r.ptr, 1, &h_rnorm_sq),
+                       "Ddot rnorm (ppcg fp32 check)");
+        converged = (h_rnorm_sq <= tol * tol);
+        if (converged) impl.ppcg_true_sq = h_rnorm_sq;
+        round_tol = std::max(tol, kMixedRho * std::sqrt(h_rnorm_sq));
+        if (impl.fp32_max_free > 0 && impl.fp32_last_exact >= impl.fp32_max_free) round_tol = tol;
+    }
     int rounds = 1;
     // Oct 2026: with the local inverse, rz <= 0 means it is not positive definite: stop (the
     // caller redoes the solve with Jacobi).
@@ -2684,6 +3018,14 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
 
         if (h_rnorm_sq <= round_tol * round_tol) {
             if (!mixed) { converged = true; break; }
+            // G3 (Dec 2026): FP32 matrix with a cap on the matrix-free FP64 matvecs (CURCUMA_EEQ_FP32_MAXFREE): once it
+            // is reached, a round that ends at tol is accepted without a further FP64 check (recursive residual).
+            if (fp32_refine && impl.fp32_max_free > 0 && impl.fp32_last_exact >= impl.fp32_max_free
+                && h_rnorm_sq <= tol * tol) {
+                converged = true;
+                impl.ppcg_true_sq = h_rnorm_sq;
+                break;
+            }
             // end of a round: true residual with the FP64 matvec, restart from it
             if (++rounds > 12) break;
             checkCublasEEQ(cublasSetPointerMode(blas, CUBLAS_POINTER_MODE_HOST), "ptr host (ppcg restart)");
@@ -2704,6 +3046,7 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
             if (h_rnorm_sq <= tol * tol) { converged = true; impl.ppcg_true_sq = h_rnorm_sq; break; }
             if (li_on && !(h4[0] > 0.0)) break;
             round_tol = std::max(tol, kMixedRho * std::sqrt(h_rnorm_sq));
+            if (fp32_refine && impl.fp32_max_free > 0 && impl.fp32_last_exact >= impl.fp32_max_free) round_tol = tol;
             continue;
         }
 
@@ -2722,9 +3065,11 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
     // Claude Generated (Sep 2026): CURCUMA_PPCG_ITERS=1 prints the iteration count of every solve.
     static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
     if (print_iters)
-        fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|^2=%.3e rounds=%d%s\n",
+        fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|^2=%.3e rounds=%d%s%s\n",
                 N, nfrag, iters, converged ? 1 : 0, h_rnorm_sq, mixed ? rounds : 0,
-                li_on ? (impl.m_li_device ? " precond=localinv gpu build=device" : " precond=localinv gpu build=host") : "");
+                li_on ? (impl.m_li_device ? " precond=localinv gpu build=device" : " precond=localinv gpu build=host") : "",
+                impl.fp32_matrix ? (" fp32_variant=" + std::to_string(impl.fp32_variant) + " fp64_free_matvecs="
+                                    + std::to_string(impl.fp32_last_exact)).c_str() : "");
     if (!converged) impl.m_ppcg_nonconv_calls += 1;
     return converged;
 }
@@ -2828,11 +3173,14 @@ __global__ void k_li_count(int N, const double* __restrict__ cx, const double* _
 /// block of the system; a bucket whose largest block does not fit uses a per-block slice of global
 /// scratch instead (use_global). fail: 1 = a pivot <= 0 (block not positive definite), 2 =
 /// neighbour or kept count differs from k_li_count.
+// G3 (Dec 2026): template on the matrix element type (double = the former kernel, float = FP32 matrix mode;
+// the gathered block is double either way).
+template <typename AT>
 __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
                             const double* __restrict__ cx, const double* __restrict__ cy,
                             const double* __restrict__ cz, const float4* __restrict__ xf,
                             const unsigned int* __restrict__ maxabs, double E2, double R2,
-                            const double* __restrict__ A, int lda,
+                            const AT* __restrict__ A, int lda,
                             const int* __restrict__ nblk, const int* __restrict__ rowptr, int n_max,
                             int* __restrict__ Gcol, double* __restrict__ Glval, int* fail,
                             int use_global, double* gscratch, long long gstride)
@@ -2908,7 +3256,7 @@ __global__ void k_li_blocks(int N, const int* __restrict__ atoms, int count,
         }
         // (b) packed lower triangle of B = A[idx, idx] from the device matrix (column-major, lda)
         for (int c = warp; c < n; c += nwarps) {
-            const double* Acol = A + static_cast<long long>(idx[c]) * lda;
+            const AT* Acol = A + static_cast<long long>(idx[c]) * lda;
             double* Lc = L + li_col(c, n);
             for (int r = c + lane; r < n; r += 32) Lc[r - c] = Acol[idx[r]];
         }
@@ -3104,10 +3452,23 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
             grid = static_cast<int>(std::max(1LL, std::min<long long>(count, budget / gstride)));
             if (impl.d_li_scratch.n < grid * gstride) impl.d_li_scratch.alloc(static_cast<int>(grid * gstride));
         }
+        if (impl.fp32_matrix && impl.split_N == 0) {
+            // G3 (Dec 2026, Claude Generated): FP32 matrix mode gathers the blocks from d_Af
+            if (smem > 48 * 1024)
+                checkCudaEEQ(cudaFuncSetAttribute(k_li_blocks<float>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                                  static_cast<int>(smem)), "li smem attribute");
+            k_li_blocks<float><<<grid, kThreads, smem, s>>>(N, impl.d_li_atoms.ptr + bucket_begin[bkt], count, cx, cy, cz,
+                                                            impl.d_li_xf.ptr, impl.d_li_maxabs.ptr, E2, R2,
+                                                            impl.d_Af.ptr, N, impl.d_li_nblk.ptr,
+                                                            impl.d_li_G_rowptr.ptr, nb, impl.d_li_G_col.ptr,
+                                                            impl.d_li_Gl_val.ptr, impl.d_li_fail.ptr, use_global ? 1 : 0,
+                                                            use_global ? impl.d_li_scratch.ptr : nullptr, gstride);
+            continue;
+        }
         if (smem > 48 * 1024)
-            checkCudaEEQ(cudaFuncSetAttribute(k_li_blocks, cudaFuncAttributeMaxDynamicSharedMemorySize,
+            checkCudaEEQ(cudaFuncSetAttribute(k_li_blocks<double>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                               static_cast<int>(smem)), "li smem attribute");
-        k_li_blocks<<<grid, kThreads, smem, s>>>(N, impl.d_li_atoms.ptr + bucket_begin[bkt], count, cx, cy, cz,
+        k_li_blocks<double><<<grid, kThreads, smem, s>>>(N, impl.d_li_atoms.ptr + bucket_begin[bkt], count, cx, cy, cz,
                                                  impl.d_li_xf.ptr, impl.d_li_maxabs.ptr, E2, R2,
                                                  impl.d_A.ptr, N, impl.d_li_nblk.ptr,
                                                  impl.d_li_G_rowptr.ptr, nb, impl.d_li_G_col.ptr,
@@ -3204,7 +3565,21 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
     if (!use_split && impl.split_N != 0) impl.releaseSplit();
     // GA3 (Dec 2026, Claude Generated): without the split the dense matrix must exist (above 46340 atoms it is
     // allocated only when the device has the memory); before, an empty d_A was written through a null pointer.
-    if (!use_split && !denseMatrixHolds(impl, N)) return false;
+    // G3 (Dec 2026, Claude Generated): FP32 matrix mode keeps only d_Af (allocated here on first use, refused
+    // when the device lacks the memory); the matrix-free FP64 matvec reads this solve's inputs.
+    const bool fp32_on = impl.fp32_matrix && !use_split;
+    if (fp32_on) {
+        try {
+            impl.d_Af.ensure(static_cast<size_t>(N) * N);
+        } catch (const std::exception&) {
+            impl.d_Af.free();
+            cudaGetLastError();
+            return false;
+        }
+        impl.free_cx = cx; impl.free_cy = cy; impl.free_cz = cz;
+        impl.free_alpha = d_alpha_corrected; impl.free_gam = d_gam_corrected;
+        impl.free_cutoff_sq = cutoff_sq;
+    } else if (!use_split && !denseMatrixHolds(impl, N)) return false;
 
     if (do_refactor || (use_split && impl.split_builds == 0)) {
         if (impl.d_pcg_M_inv.n < N) impl.d_pcg_M_inv.alloc(N);
@@ -3213,6 +3588,13 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
             int blk = 256, grd = (N + blk - 1) / blk;
             k_eeq_diag_inv<<<grd, blk, 0, impl.stream>>>(N, d_alpha_corrected, d_gam_corrected,
                                                           impl.d_pcg_M_inv.ptr);
+        } else if (fp32_on) {
+            // G3: FP32 storage, entries formed in FP64; the Jacobi diagonal from alpha/gam in FP64
+            const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;
+            k_eeq_build_matrix_f32<<<static_cast<int>((n_lower + 255) / 256), 256, 0, impl.stream>>>(
+                N, cx, cy, cz, d_alpha_corrected, d_gam_corrected, impl.d_Af.ptr, cutoff_sq);
+            int blk = 256, grd = (N + blk - 1) / blk;
+            k_eeq_diag_inv<<<grd, blk, 0, impl.stream>>>(N, d_alpha_corrected, d_gam_corrected, impl.d_pcg_M_inv.ptr);
         } else {
             {
                 const long long n_lower = static_cast<long long>(N) * (N + 1) / 2;   // GA3
@@ -3473,6 +3855,9 @@ void EEQSolverGPU::deviceMemoryReport(std::vector<std::pair<std::string, std::si
 {
     const auto& I = *m_impl;
     out.emplace_back("EEQ dense matrix d_A (N x N, both triangles)", eeqBufBytes(I.d_A));
+    if (I.fp32_matrix)   // G3 (Dec 2026): FP32 matrix mode only
+        out.emplace_back("EEQ FP32 dense matrix d_Af (N x N floats) + Ssymv vectors + matrix-free tile partials",
+                         eeqBufBytes(I.d_Af) + eeqBufSum(I.d_vf32, I.d_wf32, I.d_free_P));
     out.emplace_back("EEQ per-fragment blocks d_A_blocks (sum N_f^2)", eeqBufBytes(I.d_A_blocks));
     out.emplace_back("EEQ FP32 Cholesky factor d_A_f32", eeqBufBytes(I.d_A_f32));
     out.emplace_back("EEQ augmented matrix d_aug_A ((N+nfrag)^2)", eeqBufBytes(I.d_aug_A));

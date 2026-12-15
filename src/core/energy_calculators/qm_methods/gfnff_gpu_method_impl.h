@@ -117,6 +117,14 @@ inline bool gfnffVramReportEnabled()
     return env || CurcumaLogger::get_verbosity() >= 3;
 }
 
+/// G3 (Dec 2026, Claude Generated): CURCUMA_GFNFF_EEQ_NO_REUSE=1 makes the first call solve the device EEQ instead of
+/// reusing the set-up CPU charges (measurement hook for the accuracy and FD checks of -gfnff.cuda_eeq_fp32).
+inline bool eeqReuseDisabledForTest()
+{
+    static const bool env = [] { const char* e = std::getenv("CURCUMA_GFNFF_EEQ_NO_REUSE"); return e && *e && *e != '0'; }();
+    return env;
+}
+
 template <class Backend>
 class GFNFFGpuMethodImpl : public ComputationalMethod {
 public:
@@ -1114,7 +1122,16 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // Claude Generated (March 2026): GPU EEQ solver (cuSOLVER/rocSOLVER Cholesky)
         // EEQ staging buffers pre-allocated above (before device init). Create solver here.
         // Lazy refactorization is RMSD-based: force_refactor flag passed per solve() call.
-        m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms);
+        // G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32 (default false) on CUDA; ROCm constructs as before.
+        if constexpr (Backend::has_eeq_fp32_matrix) {
+            const bool fp32_matrix = cfg_get_bool("cuda_eeq_fp32", false);
+            m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms, fp32_matrix);
+            if (fp32_matrix && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn("GFN-FF GPU EEQ: " + m_eeq_gpu->fp32MatrixStatus()
+                                    + " (-gfnff.cuda_eeq_fp32, changes results; projected PCG only)");
+        } else {
+            m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms);
+        }
         m_eeq_priority_set = false;   // K2/K3: new solver stream has default priority
 
         // Claude Generated (Sep 2026, docs/MULTI_GPU_GAPS.md F-3): split ONE molecule over several
@@ -1802,7 +1819,9 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         }
         m_gfnff->prepareCNAndEEQ(gradient, /*gpu_only=*/true, &m_gpu_cn_final, /*skip_eeq=*/false);
         charges = m_gfnff->getLastCharges();
-    } else if (m_gfnff->areEEQChargesCurrent(m_gfnff->getGeometryBohr())) {
+    } else if (!eeqReuseDisabledForTest() && m_gfnff->areEEQChargesCurrent(m_gfnff->getGeometryBohr())) {
+        // G3 (Dec 2026): CURCUMA_GFNFF_EEQ_NO_REUSE=1 (measurement hook) skips this reuse, so a single point
+        // solves the device EEQ (accuracy and FD checks of -gfnff.cuda_eeq_fp32); unset = unchanged.
         // Step A (Claude Generated, May 2026): Geometry unchanged since last EEQ solve.
         // Reuse the CPU charges (which the topology-stage CPU EEQ already computed,
         // including LU fallback for indefinite matrices) instead of running a fresh

@@ -63,6 +63,8 @@ struct GFNFFRocmBackend {
     /// setSplitDevices, port of the CUDA split) but runs only with -gfnff.rocm_multi_gpu_split true, with a warning;
     /// checked on one GPU only (CURCUMA_ROCM_SPLIT_SAME_DEVICE=1). Coulomb-tile and D4 split: ROCM_PARITY_SPL.
     static constexpr bool has_multi_gpu_split_opt_in = true;
+    /// G3 (Dec 2026): -gfnff.cuda_eeq_fp32 is CUDA only; ROCm keeps its own FP32 matvec (CURCUMA_ROCM_EEQ_FP32).
+    static constexpr bool has_eeq_fp32_matrix = false;
     /// K1 (Oct 2026, Claude Generated): CN pair list as a Verlet list with skin
     /// (gpu_cn_pair_skin_bohr), rebuilt on its own displacement test (cnPairListStale()).
     static constexpr bool has_cn_pair_skin = true;

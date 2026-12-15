@@ -45,8 +45,16 @@ struct EEQSolverGPUImpl;
  */
 class EEQSolverGPU {
 public:
-    explicit EEQSolverGPU(int max_natoms);
+    /// @param fp32_matrix G3 (Dec 2026, Claude Generated; -gfnff.cuda_eeq_fp32, default false): the projected PCG keeps
+    ///        the dense matrix only in FP32 storage (N^2 floats instead of doubles); the FP64 matrix is then not
+    ///        allocated here, a dense direct path allocates it on first use. Changes results (class C); the variant
+    ///        is read from CURCUMA_EEQ_FP32_VARIANT (1, 2, 3), see eeq_solver_gpu.cu.
+    explicit EEQSolverGPU(int max_natoms, bool fp32_matrix = false);
     ~EEQSolverGPU();
+
+    /// G3 (Dec 2026, Claude Generated): one line on the FP32 matrix mode (variant, matvec, FP64 matrix-free matvecs),
+    /// empty when the mode is off.
+    std::string fp32MatrixStatus() const;
 
     EEQSolverGPU(const EEQSolverGPU&) = delete;
     EEQSolverGPU& operator=(const EEQSolverGPU&) = delete;
