@@ -97,6 +97,62 @@ The set-up peak (VmHWM) is the Phase-1 dense matrix (E4); the switch lowers it o
 coexists with the set-up peak there; the same at 100k would lower the 154 GB peak (Phase-1 dense matrix,
 8 (N+nfrag)^2 B = 80 GB, plus everything else) to about 135 GB.
 
+## Phase-1 matrix in FP32 (E4, experiment only, not implemented)
+
+The Phase-1 EEQ (topological distances) gives the topology charges that set the CN- and charge-dependent bond, angle,
+torsion and repulsion parameters. Experiment (patch not committed: `/m2scratch/conrad/Projekte/2026/GFNFF-Speed/cpu_work/e4_experiment.diff`): the N x N block of the
+Phase-1 matrix rounded to FP32 before the solve (`CURCUMA_EEQ_FP32_PHASE1=1`) = the accuracy of FP32 storage without
+any correction (a matrix-free FP64 product would need the topological distance rows, i.e. a Dijkstra pass per
+product); parameter lists dumped before they enter the workspace. 12 systems, n = 1 each, Phase 2 in FP64:
+
+- Topology (hybridisation, fragments, rings, pi atoms, aromaticity, qfrag) and every index list (bonds, angles, torsions,
+  extra torsions, inversions, bonded repulsion) identical in all 12 (caffeine, ammonium +1, peo201-chain,
+  peo201-water500, polystyrene20, hydronium-water2 +1, pdmaema-cl2, trisaccharide, aaa-host, polymer_2x, peo_12k, peo_25k).
+- Topology charges: max |dq| 5e-9 to 7e-8 e; parameter values: max relative change 2.6e-7 (inversions), 4e-8
+  (torsions), <= 1e-7 (angles, bonds); repulsion unchanged.
+- Energy: |dE| 4e-10 to 2.4e-6 Eh, growing with size (peo_12k 1.2e-6, peo_25k 2.4e-6 Eh, i.e. ~1e-10 Eh/atom, a
+  systematic shift of the parameters, about 1e5 x the Phase-2 FP32 energy error of <= 5.2e-11 Eh); max |dG| <= 2.0e-9 Eh/Bohr; final charges
+  <= 1.7e-8 e.
+- Memory (25380 atoms, `CURCUMA_GFNFF_MEMCP=1`, n = 1): the set-up peak is the second topology pass, resident 3.8 GB
+  (with the switch) plus the full Phase-1 matrix 8 (N+nfrag)^2 B = 5.0 GB -> VmHWM 8.8 GB. FP32 packed Phase-1 storage
+  (about 2 N^2 B = 1.3 GB) would put the peak near 5.1 GB; estimates: 50760 atoms 35.0 -> about 19.5 GB, 100110
+  atoms about 135 -> about 75 GB (Phase-1 matrix 80 GB -> 20 GB).
+- Effort (not done): the Phase-1 build (`calculateTopologyCharges`, OpenMP over Dijkstra rows, writes both
+  triangles) would write each row's upper part into a float `PackedUpperBlocks`; `dispatchSolve` would get
+  `m_ppcg_packed` for Phase 1 (only when the projected PCG is resolved; direct solvers and their fallback need the full
+  FP64 matrix, i.e. a second Dijkstra build); no local inverse in Phase 1 (Jacobi), no FP64 correction: V1 accuracy as
+  measured above. About 150-200 lines plus gates; the energy shift of ~1e-10 Eh/atom is the price.
+
+## Other FP32 candidates (E5, measurement only, nothing changed)
+
+`CURCUMA_GFNFF_PHASE=1`, verbosity 2, 8 threads, FP64, MD 4 steps, median of calls 3-4 (n = 1 run each); term values are
+CPU sums over the 8 partitions (wall about sum / 8 for a balanced split), cn/eeq are wall times; matrix build from E3.
+
+| term | 12690 atoms | 50760 atoms | data per step | bound by |
+|---|---|---|---|---|
+| Coulomb pairs (`calcCoulombImpl`, implicit N^2/2) | 366.5 ms CPU (~46 wall) | 5870 ms CPU (~734 wall) | per-atom arrays only (no list) | scalar arithmetic: 23 cycles/pair |
+| D4 dispersion (compact list) | 322.6 CPU (~40 wall) | 1676 CPU (~210 wall) | 38.75 M pairs x 16 B = 620 MB (12k) | 15.5 GB/s of 43: not bandwidth |
+| non-bonded repulsion | 40.8 CPU (~5 wall) | 170 CPU (~21 wall) | 4.0 M x 32 B = 128 MB (12k) | ~25 GB/s |
+| CN | 29.1 wall | 256.4 wall | - | grows 8.8x for 4x atoms |
+| Phase-2 matrix build | 30 (FP32 store: 27) | 448 (402) | 618 / 9843 MB written | sqrt, division, erf |
+| whole step | 473 | 7451 | | |
+
+Micro-prototype (`pairbench`, scratch only: far-field Coulomb energy + gradient over all pairs, OpenMP simd, random
+charges): FP64 pair term 42.0 ms (1 T) / 5.6 ms (8 T) at 12690 atoms, 728.9 / 95.4 ms at 50760; FP32 pair term with FP64
+accumulation 47.3 / 6.2 and 768.9 / 101.5 ms, i.e. 6-13 % slower (conversions, gradient scatter), max |dG| 2.9e-7 to
+6.7e-7 against max |G| 0.1 (relative 3e-6 to 7e-6).
+
+Estimates (assumptions stated, not measured in the production code):
+- Coulomb: FP32 gains nothing (prototype). The same loop in vectorised FP64 needs 0.52 ns/pair (prototype, far field
+  only, no erf branch) against 4.6 ns/pair now: up to ~8x on this term, ~40 ms at 12k and ~650 ms at 50k per step
+  (13 % of the V2m1 step there). Assumption: the near-field erf pairs (a few hundred per atom) stay scalar.
+- D4: not bandwidth bound, indices are int already; FP32 pair arithmetic would at most halve the vector part of a
+  gather-dominated loop: estimated < 10 ms at 12k, < 50 ms at 50k; not worth a class-C change.
+- Repulsion: FP32 for alpha/repab/r_cut cuts the record from 32 to 20 B: at most ~2 ms at 12k.
+- CN: quadratic growth suggests an all-pair loop; a cell list (as `d4_cn_cell_list` for the D4 CN) is the lever, not FP32.
+- Phase-2 build: rounding the arithmetic itself to FP32 would change the elements beyond the single rounding; the store
+  is already halved by the switch (-10 % build time).
+
 ## Tested, not tested, not implemented
 
 - Tested: one Ryzen 9 9950X3D, 1 and 8 threads, AVX-512 build (`-march=native`); single points of the 10 systems above,
@@ -111,6 +167,6 @@ coexists with the set-up peak there; the same at 100k would lower the 154 GB pea
   use this path), implicit solvent (reaction field: packed path off, the switch has no effect), the matrix cache
   (`eeq_matrix_rebuild_eps_bohr`, packed path off), Jacobi preconditioner alone, a failing projected PCG (fallback code
   path with the re-formed FP64 matrix not exercised), charge groups, thermostats, MD longer than the runs below.
-- Not implemented: FP32 Phase-1 matrix (see E4), a matrix-free path without any stored matrix (V4 still builds the FP32
+- Not implemented: FP32 Phase-1 matrix (E4: accuracy measured, storage not built), a matrix-free path without any stored matrix (V4 still builds the FP32
   matrix for the preconditioner and the plausibility pass).
 - 🤖 AI-generated, ⚙️ machine-tested only; human production testing pending.
