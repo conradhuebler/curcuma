@@ -103,7 +103,7 @@ Each item was a real defect; evidence in [docs/KNOWN_ISSUES_ARCHIVE.md](../../..
 
 ## Open items
 - Not implemented relative to the reference (notes of Apr 2026, not re-checked): hyperconjugation torsion modulation, metal-specific C6.
-- EEQ on GPU: FMM matrix-vector product (O(N log N)) is open; ROCm runs the device projected PCG (Jacobi or `localinv`, built on the device), many-fragment systems use the exact CPU EEQ only when it stalls or `eeq_rocm_cpu_fragment_threshold` is given explicitly. CUDA opt-in `-gfnff.cuda_eeq_fp32` (Dec 2026, 🤖 ⚙️, class C): projected-PCG matrix in FP32, one matrix-free FP64 residual per solve, off = bitwise former path ([doc](../../../../docs/GFNFF_GPU_EEQ_FP32_2026-12-15.md)).
+- EEQ open: FMM matvec (O(N log N)); ROCm runs the device projected PCG (Jacobi or `localinv`), many-fragment systems use the exact CPU EEQ only when it stalls or with `eeq_rocm_cpu_fragment_threshold`. FP32 matrix opt-ins (Dec 2026, 🤖 ⚙️, class C, off = bitwise): CUDA `-gfnff.cuda_eeq_fp32` ([doc](../../../../docs/GFNFF_GPU_EEQ_FP32_2026-12-15.md)), CPU `-gfnff.eeq_fp32` with `noinline` kernels (inlined they slowed the FP64 path) ([doc](../../../../docs/GFNFF_CPU_EEQ_FP32_2026-12-15.md)).
 - ROCm GFN-FF correctness gaps and GFN-FF open items: root `CLAUDE.md` "Open Items", [docs/MULTI_GPU_GAPS.md](../../../../docs/MULTI_GPU_GAPS.md), [docs/REV_GFNFF_TODO.md](../../../../docs/REV_GFNFF_TODO.md).
 
 ## Reactive topology mode (`-gfnff.react`)

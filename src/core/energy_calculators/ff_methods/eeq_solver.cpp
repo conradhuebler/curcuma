@@ -174,6 +174,183 @@ inline double ppcgRowFused(const double* ar, int nd, int nr, const double* xd, d
     return s;
 }
 
+/**
+ * @brief Claude Generated (Dec 2026, C1): ppcgRowFused on an FP32 row (-gfnff.eeq_fp32).
+ *
+ * Same tiles, lanes and summation order as ppcgRowFused; each stored float a_ij is widened to double (exact) and
+ * multiplied and summed in FP64, so only the one rounding of the matrix entry differs from the FP64 path. Reads
+ * half the bytes of the FP64 row (the CPU matvec is bandwidth bound). Thread-count independent as ppcgRowFused.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define C1_NOINLINE __attribute__((noinline))
+#else
+#define C1_NOINLINE
+#endif
+/// noinline (C1): kept out of the matvec lambda so the FP64 branch there keeps its former code generation
+/// (inlined, the FP64 ppcg matvec at 1 thread became 65 % slower, Dec 15, 2026).
+C1_NOINLINE double ppcgRowFusedF32(const float* ar, int nd, int nr, const double* xd, double xv, double* t)
+{
+#if defined(__AVX512F__)
+    // Explicit AVX-512 form of the lane loops below (GCC vectorised them only partly): lane l of the vector is acc[l],
+    // the same fused multiply-adds in the same order, so the result is bitwise that of the scalar form.
+    {
+        __m512d vacc = _mm512_setzero_pd();
+        const int nd8v = nd & ~7;
+        for (int j = 0; j < nd8v; j += 8)
+            vacc = _mm512_fmadd_pd(_mm512_cvtps_pd(_mm256_loadu_ps(ar + j)), _mm512_loadu_pd(xd + j), vacc);
+        const float* brv = ar + nd;
+        const double* xrv = xd + nd;
+        const __m512d vx = _mm512_set1_pd(xv);
+        const int nr8v = nr & ~7;
+        for (int j = 0; j < nr8v; j += 8) {
+            const __m512d a = _mm512_cvtps_pd(_mm256_loadu_ps(brv + j));
+            vacc = _mm512_fmadd_pd(a, _mm512_loadu_pd(xrv + j), vacc);
+            _mm512_storeu_pd(t + j, _mm512_fmadd_pd(a, vx, _mm512_loadu_pd(t + j)));
+        }
+        alignas(64) double acc[8];
+        _mm512_store_pd(acc, vacc);
+        double s = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
+        for (int j = nd8v; j < nd; ++j) s = std::fma(static_cast<double>(ar[j]), xd[j], s);
+        for (int j = nr8v; j < nr; ++j) {
+            const double a = static_cast<double>(brv[j]);
+            s = std::fma(a, xrv[j], s);
+            t[j] = std::fma(a, xv, t[j]);
+        }
+        return s;
+    }
+#endif
+    double acc[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    const int nd8 = nd & ~7;
+    for (int j = 0; j < nd8; j += 8)
+        for (int l = 0; l < 8; ++l) acc[l] = std::fma(static_cast<double>(ar[j + l]), xd[j + l], acc[l]);
+    const float* br = ar + nd;
+    const double* xr = xd + nd;
+    const int nr8 = nr & ~7;
+    for (int j = 0; j < nr8; j += 8) {
+        for (int l = 0; l < 8; ++l) {
+            const double a = static_cast<double>(br[j + l]);
+            acc[l] = std::fma(a, xr[j + l], acc[l]);
+            t[j + l] = std::fma(a, xv, t[j + l]);
+        }
+    }
+    double s = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
+    for (int j = nd8; j < nd; ++j) s = std::fma(static_cast<double>(ar[j]), xd[j], s);
+    for (int j = nr8; j < nr; ++j) {
+        const double a = static_cast<double>(br[j]);
+        s = std::fma(a, xr[j], s);
+        t[j] = std::fma(a, xv, t[j]);
+    }
+    return s;
+}
+
+/// Claude Generated (Dec 2026, C1): off-diagonal Phase-2 element from r_ij, by the statements of the matrix build
+/// in calculateFinalCharges (cutoff, exact far field 1/r, else erf(gamma r)/r).
+inline double phase2ElementFromR(double r, double a_sum, double cutoff_sq, bool farfield)
+{
+    if (cutoff_sq > 0.0 && r * r > cutoff_sq) return 0.0;
+    if (farfield && r * r >= EEQ_FARFIELD_X2 * a_sum) return 1.0 / r;
+    const double gamma_ij = 1.0 / std::sqrt(a_sum);
+    return curcuma_erf(gamma_ij * r) / r;
+}
+
+/// Claude Generated (Dec 2026, C1): r_ij as the inline-distance build forms it (explicit FMA order).
+inline double phase2Distance(const double* X, const double* Y, const double* Z, int i, int j)
+{
+    const double dx = X[i] - X[j];
+    const double dy = Y[i] - Y[j];
+    const double dz = Z[i] - Z[j];
+    return std::sqrt(std::fma(dz, dz, std::fma(dy, dy, dx * dx)));
+}
+
+/**
+ * @brief Claude Generated (Dec 2026, C1): eight Phase-2 elements a_ij, j = j0..j0+7, of row i, formed on the fly in FP64.
+ *
+ * Vector path (AVX-512): distances with the build's FMA order, IEEE sqrt and division (correctly rounded, so equal to
+ * the scalar statements); lanes outside the exact far field (or inside a cutoff, or j == i) are redone by the scalar
+ * element (erf). Values equal the stored FP64 matrix up to the contraction choices inside curcuma_erf.
+ */
+inline void phase2Elements8(int i, int j0, const double* X, const double* Y, const double* Z, const double* alpha,
+                            double diag_i, double cutoff_sq, bool farfield, double* out)
+{
+#if defined(__AVX512F__)
+    if (farfield && !(cutoff_sq > 0.0)) {
+        const __m512d dx = _mm512_sub_pd(_mm512_set1_pd(X[i]), _mm512_loadu_pd(X + j0));
+        const __m512d dy = _mm512_sub_pd(_mm512_set1_pd(Y[i]), _mm512_loadu_pd(Y + j0));
+        const __m512d dz = _mm512_sub_pd(_mm512_set1_pd(Z[i]), _mm512_loadu_pd(Z + j0));
+        const __m512d r = _mm512_sqrt_pd(_mm512_fmadd_pd(dz, dz, _mm512_fmadd_pd(dy, dy, _mm512_mul_pd(dx, dx))));
+        const __m512d asum = _mm512_add_pd(_mm512_set1_pd(alpha[i]), _mm512_loadu_pd(alpha + j0));
+        const __mmask8 far = _mm512_cmp_pd_mask(_mm512_mul_pd(r, r), _mm512_mul_pd(_mm512_set1_pd(EEQ_FARFIELD_X2), asum), _CMP_GE_OQ);
+        _mm512_storeu_pd(out, _mm512_div_pd(_mm512_set1_pd(1.0), r));
+        if (far == 0xFF && (i < j0 || i >= j0 + 8)) return;
+        for (int l = 0; l < 8; ++l) {
+            const int j = j0 + l;
+            if (j == i) { out[l] = diag_i; continue; }
+            if (!((far >> l) & 1)) out[l] = phase2ElementFromR(phase2Distance(X, Y, Z, i, j), alpha[i] + alpha[j], cutoff_sq, farfield);
+        }
+        return;
+    }
+#endif
+    for (int l = 0; l < 8; ++l) {
+        const int j = j0 + l;
+        out[l] = (j == i) ? diag_i
+                          : phase2ElementFromR(phase2Distance(X, Y, Z, i, j), alpha[i] + alpha[j], cutoff_sq, farfield);
+    }
+}
+
+/**
+ * @brief Claude Generated (Dec 2026, C1): one row of the matrix-free FP64 product, same tile structure and lane order as
+ * ppcgRowFused (own_i over j >= i0; transposed contribution into t for the nr columns after the diagonal tile).
+ * @param i0 first column (= block row start); nd diagonal-tile width; nr remaining columns; xd = x + i0; t = tpart + i0 + nd
+ */
+C1_NOINLINE double phase2FreeRowFused(int i, int i0, int nd, int nr, const double* X, const double* Y, const double* Z,
+                                 const double* alpha, double diag_i, double cutoff_sq, bool farfield,
+                                 const double* xd, double xv, double* t)
+{
+    double acc[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    alignas(64) double v[8];
+    const int nd8 = nd & ~7;
+    for (int j = 0; j < nd8; j += 8) {
+        phase2Elements8(i, i0 + j, X, Y, Z, alpha, diag_i, cutoff_sq, farfield, v);
+        for (int l = 0; l < 8; ++l) acc[l] = std::fma(v[l], xd[j + l], acc[l]);
+    }
+    const double* xr = xd + nd;
+    const int c0 = i0 + nd;
+    const int nr8 = nr & ~7;
+    for (int j = 0; j < nr8; j += 8) {
+        phase2Elements8(i, c0 + j, X, Y, Z, alpha, diag_i, cutoff_sq, farfield, v);
+        for (int l = 0; l < 8; ++l) {
+            acc[l] = std::fma(v[l], xr[j + l], acc[l]);
+            t[j + l] = std::fma(v[l], xv, t[j + l]);
+        }
+    }
+    double s = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
+    for (int j = nd8; j < nd; ++j) {
+        const int c = i0 + j;
+        const double a = (c == i) ? diag_i
+                                  : phase2ElementFromR(phase2Distance(X, Y, Z, i, c), alpha[i] + alpha[c], cutoff_sq, farfield);
+        s = std::fma(a, xd[j], s);
+    }
+    for (int j = nr8; j < nr; ++j) {
+        const int c = c0 + j;
+        const double a = phase2ElementFromR(phase2Distance(X, Y, Z, i, c), alpha[i] + alpha[c], cutoff_sq, farfield);
+        s = std::fma(a, xr[j], s);
+        t[j] = std::fma(a, xv, t[j]);
+    }
+    return s;
+}
+
+/// Claude Generated (Dec 2026, C1): store one float without reading its cache line first (MOVNTI, 32 bit).
+inline void stream_store_float(float* p, float v)
+{
+#if defined(__x86_64__) && defined(__SSE2__)
+    int bits;
+    std::memcpy(&bits, &v, sizeof bits);
+    _mm_stream_si32(reinterpret_cast<int*>(p), bits);
+#else
+    *p = v;
+#endif
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Claude Generated (Dec 2026, lever H6): tiled quadratic forms of the Phase-2 plausibility test.
 // The full-row pass in calculateFinalCharges (lambda quad_worker) is compiled by GCC -O3 -march=native
@@ -1329,6 +1506,20 @@ EEQSolver::EEQSolver(const ConfigManager& config)
         m_localinv_ext     = std::max(m_config.get<double>("eeq_localinv_ext_bohr", 10.0), m_localinv_radius);
         m_localinv_rebuild = m_config.get<double>("eeq_localinv_rebuild_bohr", 1.0);
     }
+    // Claude Generated (Dec 2026, C1): FP32 storage of the Phase-2 projected-PCG matrix (opt-in, changes results).
+    // Variant and round parameters are measurement switches in the environment (as on CUDA, docs/GFNFF_CPU_EEQ_FP32_2026-12-15.md).
+    m_eeq_fp32 = m_config.get<bool>("eeq_fp32", false);
+    if (m_eeq_fp32) {
+        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_VARIANT")) {
+            const int v = std::atoi(e);
+            if (v >= 1 && v <= 4) m_fp32_variant = v;   // 4: every CG product matrix-free in FP64 (measurement)
+        }
+        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_RHO")) {
+            const double r = std::atof(e);
+            if (r >= 0.0 && r < 1.0) m_fp32_rho = r;
+        }
+        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_MAXFREE")) m_fp32_max_free = std::max(0, std::atoi(e));
+    }
     if (m_config.get<int>("verbosity", 0) >= 2)
         CurcumaLogger::info(fmt::format("EEQ solver config: solve_method={}, ppcg auto at nfrag>={} & N>={}, tol={:.0e}, max_iter={}",
             m_config.get<std::string>("solve_method", "auto"), m_ppcg_min_nfrag, m_ppcg_min_atoms, m_ppcg_tol, m_ppcg_max_iter));
@@ -1876,7 +2067,7 @@ Matrix EEQSolver::buildCorrectedEEQMatrix(
 // Address congruence with the full (ld-wide) row-major matrix, in doubles modulo 8 (64 bytes):
 // full index of (i, j) = i*ld + j; packed = off[I] + (i - i0)*stride[I] + (j - i0). With stride[I] = ld (mod 8)
 // and off[I] = i0*(ld + 1) (mod 8) both agree modulo 8 for every element (the data are 64-byte aligned).
-void EEQSolver::PackedUpperBlocks::layout(int n_atoms, int ld)
+void EEQSolver::PackedUpperBlocks::layout(int n_atoms, int ld, bool use_fp32)
 {
     const int nb = (n_atoms + block - 1) / block;
     const size_t m8 = 8;
@@ -1894,6 +2085,25 @@ void EEQSolver::PackedUpperBlocks::layout(int n_atoms, int ld)
         new_stride[I] = st;
         pos += rows_I * st;
     }
+    if (use_fp32) {   // Claude Generated (Dec 2026, C1): same indices, FP32 storage only (-gfnff.eeq_fp32)
+        const bool same_f = fp32 && (n == n_atoms) && off == new_off && stride == new_stride
+            && fdata.size() == static_cast<Eigen::Index>(pos);
+        off.swap(new_off);
+        stride.swap(new_stride);
+        n = n_atoms;
+        fp32 = true;
+        if (data.size() > 0) Eigen::VectorXd().swap(data);
+        if (!same_f) {
+            Eigen::VectorXf().swap(fdata);
+            fdata.resize(static_cast<Eigen::Index>(pos));
+        }
+        active = false;
+        return;
+    }
+    if (fp32) {
+        Eigen::VectorXf().swap(fdata);
+        fp32 = false;
+    }
     const bool same = (n == n_atoms) && off == new_off && stride == new_stride
         && data.size() == static_cast<Eigen::Index>(pos);
     off.swap(new_off);
@@ -1909,6 +2119,32 @@ void EEQSolver::PackedUpperBlocks::layout(int n_atoms, int ld)
 void EEQSolver::expandPackedPhase2(int natoms, int nfrag) const
 {
     const int m = natoms + nfrag;
+    if (m_phase2_packed.fp32) {
+        // Claude Generated (Dec 2026, C1): FP32 storage. The direct-solver fallback gets the exact FP64 matrix,
+        // formed again from the build inputs (phase2OffdiagFree), not the rounded FP32 entries.
+        Eigen::VectorXf().swap(m_phase2_packed.fdata);
+        m_phase2_packed.fp32 = false;
+        m_phase2_packed.active = false;
+        m_phase2_packed.n = 0;
+        m_phase2_A.resize(m, m);
+        m_phase2_buf_natoms = natoms;
+        m_phase2_buf_nfrag = nfrag;
+        const double TSQRT2PI = 0.797884560802866;   // same literal as calculateFinalCharges
+        const double* alpha = m_fp32_free_in.alpha;
+        const double* gam = m_fp32_free_in.gam;
+        if (!alpha || !gam || !m_fp32_free_in.geometry)
+            throw std::logic_error("EEQ fp32: direct-solver fallback without the Phase-2 build inputs");
+        for (int i = 0; i < natoms; ++i) {
+            m_phase2_A(i, i) = gam[i] + TSQRT2PI / std::sqrt(alpha[i]);
+            for (int j = 0; j < i; ++j) {
+                const double a = phase2OffdiagFree(i, j);
+                m_phase2_A(i, j) = a;
+                m_phase2_A(j, i) = a;
+            }
+        }
+        if (m_deferred_constraint_A == &m_phase2_A) fillDeferredConstraintBlock(natoms, nfrag);
+        return;
+    }
     m_phase2_A.resize(m, m);
     m_phase2_buf_natoms = natoms;
     m_phase2_buf_nfrag = nfrag;
@@ -1923,6 +2159,18 @@ void EEQSolver::expandPackedPhase2(int natoms, int nfrag) const
     Eigen::VectorXd().swap(m_phase2_packed.data);
     m_phase2_packed.n = 0;
     if (m_deferred_constraint_A == &m_phase2_A) fillDeferredConstraintBlock(natoms, nfrag);
+}
+
+// Claude Generated (Dec 2026, C1): FP64 element (i, j), i != j, of the Phase-2 matrix from the build inputs.
+double EEQSolver::phase2OffdiagFree(int i, int j) const
+{
+    const double* g = m_fp32_free_in.geometry->data();   // RowMajor N x 3
+    const double dx = g[3 * static_cast<size_t>(i)] - g[3 * static_cast<size_t>(j)];
+    const double dy = g[3 * static_cast<size_t>(i) + 1] - g[3 * static_cast<size_t>(j) + 1];
+    const double dz = g[3 * static_cast<size_t>(i) + 2] - g[3 * static_cast<size_t>(j) + 2];
+    const double r = std::sqrt(std::fma(dz, dz, std::fma(dy, dy, dx * dx)));
+    return phase2ElementFromR(r, m_fp32_free_in.alpha[i] + m_fp32_free_in.alpha[j], m_fp32_free_in.cutoff_sq,
+                              m_fp32_free_in.farfield);
 }
 
 void EEQSolver::fillDeferredConstraintBlock(int natoms, int nfrag) const
@@ -2762,7 +3010,13 @@ Vector EEQSolver::solveWithProjectedPCG(
     // Dec 2026 (H5): with the packed Phase-2 storage every read of A_nn goes through m_ppcg_packed.
     const PackedUpperBlocks* const PK = m_ppcg_packed;
     Vector Minv;
-    if (PK) {
+    // C1 (Dec 2026): with FP32 storage the Jacobi diagonal is read from the FP32 matrix (it only steers the CG).
+    const PackedUpperBlocks* const PKF = (PK && PK->fp32) ? PK : nullptr;
+    if (PKF) {
+        Minv.resize(natoms);
+        for (int i = 0; i < natoms; ++i) Minv(i) = static_cast<double>(PKF->rowf(i)[i]);
+        Minv = Minv.cwiseInverse();
+    } else if (PK) {
         Minv.resize(natoms);
         for (int i = 0; i < natoms; ++i) Minv(i) = PK->row(i)[i];
         Minv = Minv.cwiseInverse();
@@ -2790,9 +3044,13 @@ Vector EEQSolver::solveWithProjectedPCG(
         if (rebuild) {
             const double* a = PK ? nullptr : A_nn.data();
             const Eigen::Index lda = PK ? 0 : A_nn.outerStride();
-            auto fill = [a, lda, PK](const std::vector<int>& idx, double* out) {
+            auto fill = [a, lda, PK, PKF](const std::vector<int>& idx, double* out) {
                 const int n = static_cast<int>(idx.size());
                 for (int c = 0; c < n; ++c) {
+                    if (PKF) {   // C1 (Dec 2026): blocks of the FP32 matrix (the matrix the CG multiplies with)
+                        for (int rr = c; rr < n; ++rr) out[static_cast<size_t>(c) * n + rr] = PKF->atf(idx[c], idx[rr]);
+                        continue;
+                    }
                     if (PK) {   // Dec 2026 (H5): same values, read from the stored upper side
                         for (int rr = c; rr < n; ++rr) out[static_cast<size_t>(c) * n + rr] = PK->at(idx[c], idx[rr]);
                         continue;
@@ -2911,13 +3169,107 @@ Vector EEQSolver::solveWithProjectedPCG(
             }
         });
     };
+    // Claude Generated (Dec 2026, C1): the same product on the FP32 storage (-gfnff.eeq_fp32): same block rows, tiles,
+    // lane order and column reduction as matvec_kernel, FP32 rows widened to FP64 (ppcgRowFusedF32). A separate lambda,
+    // so the code of matvec_kernel (FP64 path) stays as before.
+    auto matvec_kernel_f32 = [&](const Vector& x, Vector& y) {
+        const int nb = mv_nblocks;
+        const int T = std::max(1, std::min(m_ppcg_threads, nb));
+        std::atomic<int> next_row(0);
+        run_team(T, [&](int) {
+            for (int I = next_row.fetch_add(1); I < nb; I = next_row.fetch_add(1)) {
+                const int i0 = I * matvec_block;
+                const int ni = std::min(matvec_block, natoms - i0);
+                const float* rp = PKF->rowf(i0);
+                const size_t st = PKF->stride[I];
+                const int j1 = i0 + ni;
+                const int nr = natoms - j1;
+                double* tcol = mv_tpart.col(I).data() + j1;
+                std::fill(tcol, tcol + nr, 0.0);
+                for (int i = 0; i < ni; ++i)
+                    mv_own(i0 + i) = ppcgRowFusedF32(rp + static_cast<size_t>(i) * st + i0, ni, nr, x.data() + i0, x(i0 + i), tcol);
+            }
+        });
+        std::atomic<int> next_col(0);
+        run_team(T, [&](int) {
+            for (int J = next_col.fetch_add(1); J < nb; J = next_col.fetch_add(1)) {
+                const int j0 = J * matvec_block;
+                const int nj = std::min(matvec_block, natoms - j0);
+                auto yj = y.segment(j0, nj);
+                yj = mv_own.segment(j0, nj);
+                for (int I = 0; I < J; ++I) yj += mv_tpart.col(I).segment(j0, nj);
+            }
+        });
+    };
+    // C1 (Dec 2026): measurement variant 4 of -gfnff.eeq_fp32 runs every CG product matrix-free in FP64 (matvec_free below)
+    std::function<void(const Vector&, Vector&)> free_all;
+    auto matvec_any = [&](const Vector& x, Vector& y) {
+        if (free_all) free_all(x, y);
+        else if (PKF) matvec_kernel_f32(x, y);
+        else matvec_kernel(x, y);
+    };
     auto matvec = [&](const Vector& x, Vector& y) {   // Dec 2026: timing wrapper (verbosity 3)
-        if (!prof) { matvec_kernel(x, y); return; }
+        if (!prof) { matvec_any(x, y); return; }
         const auto t = ppclk::now();
-        matvec_kernel(x, y);
+        matvec_any(x, y);
         m_p2prof.matvec_ms += ppms(t, ppclk::now());
         ++m_p2prof.n_matvec;
     };
+
+    // Claude Generated (Dec 2026, C1): matrix-free FP64 product y = A x for -gfnff.eeq_fp32 (variants 2 and 3): the
+    // elements are formed on the fly from the build inputs (m_fp32_free_in: coordinates, alpha, gam, cutoff, far
+    // field), the FP64 matrix is never stored. Same block rows, lane order and column reduction as matvec_kernel,
+    // so the result is independent of the thread count. Cost: N^2/2 distances, sqrt and divisions (erf only inside
+    // the exact far-field radius).
+    const bool fp32_mode = PKF != nullptr;
+    const bool fp32_free_cg = fp32_mode && m_fp32_variant == 4 && m_fp32_free_in.geometry && m_fp32_free_in.alpha;
+    const bool fp32_refine = fp32_mode && (m_fp32_variant == 2 || m_fp32_variant == 3) && m_fp32_free_in.geometry && m_fp32_free_in.alpha;
+    std::vector<double> fx, fy, fz;
+    if (fp32_refine || fp32_free_cg) {
+        const double* g = m_fp32_free_in.geometry->data();   // RowMajor N x 3
+        fx.resize(natoms + 8, 0.0); fy.resize(natoms + 8, 0.0); fz.resize(natoms + 8, 0.0);
+        for (int i = 0; i < natoms; ++i) { fx[i] = g[3 * static_cast<size_t>(i)]; fy[i] = g[3 * static_cast<size_t>(i) + 1]; fz[i] = g[3 * static_cast<size_t>(i) + 2]; }
+    }
+    int free_used = 0;
+    auto matvec_free = [&](const Vector& x, Vector& y) {
+        const auto tf = std::chrono::steady_clock::now();
+        const int nb = mv_nblocks;
+        const int T = std::max(1, std::min(m_ppcg_threads, nb));
+        const double* alpha = m_fp32_free_in.alpha;
+        const double* gam = m_fp32_free_in.gam;
+        const double cutoff_sq = m_fp32_free_in.cutoff_sq;
+        const bool farfield = m_fp32_free_in.farfield;
+        constexpr double kTsqrt2pi = 0.797884560802866;   // TSQRT2PI of calculateFinalCharges
+        std::atomic<int> next_row(0);
+        run_team(T, [&](int) {
+            for (int I = next_row.fetch_add(1); I < nb; I = next_row.fetch_add(1)) {
+                const int i0 = I * matvec_block;
+                const int ni = std::min(matvec_block, natoms - i0);
+                const int j1 = i0 + ni;
+                const int nr = natoms - j1;
+                double* tcol = mv_tpart.col(I).data() + j1;
+                std::fill(tcol, tcol + nr, 0.0);
+                for (int i = i0; i < j1; ++i)
+                    mv_own(i) = phase2FreeRowFused(i, i0, ni, nr, fx.data(), fy.data(), fz.data(), alpha,
+                                                   gam[i] + kTsqrt2pi / std::sqrt(alpha[i]), cutoff_sq, farfield,
+                                                   x.data() + i0, x(i), tcol);
+            }
+        });
+        std::atomic<int> next_col(0);
+        run_team(T, [&](int) {
+            for (int J = next_col.fetch_add(1); J < nb; J = next_col.fetch_add(1)) {
+                const int j0 = J * matvec_block;
+                const int nj = std::min(matvec_block, natoms - j0);
+                auto yj = y.segment(j0, nj);
+                yj = mv_own.segment(j0, nj);
+                for (int I = 0; I < J; ++I) yj += mv_tpart.col(I).segment(j0, nj);
+            }
+        });
+        ++free_used;
+        ++m_fp32_free_matvecs;
+        m_fp32_free_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf).count();
+    };
+    if (fp32_free_cg) free_all = matvec_free;
 
     std::vector<double> s(nfrag);
     // P v = v - C^T (C C^T)^{-1} C v : subtract the per-fragment mean.
@@ -2995,6 +3347,77 @@ Vector EEQSolver::solveWithProjectedPCG(
         }
         return true;
     };
+    // Claude Generated (Dec 2026, C1): -gfnff.eeq_fp32 variants 2/3 (defect correction, as the CUDA solver): FP32-matrix
+    // CG rounds end at max(tol, rho |r_start|) (variant 3: rho = 0), then the true residual b - A q is formed with the
+    // matrix-free FP64 product and the CG restarts from it until |P r| <= tol. After m_fp32_max_free FP64 products a
+    // round that reaches tol is accepted without a further check (variant 2 with cap 1 = "V2m1", the default).
+    // Variant 1 runs run_cg on the FP32 matrix (charges of the rounded matrix). Same guards as run_cg.
+    int rounds = 0;
+    auto exact_restart = [&](const LocalInversePreconditioner* pc, double& rz) {
+        matvec_free(q, Ap);
+        r = rhs_atoms - Ap;
+        project(r);
+        precondition(pc, r, z);
+        p = z;
+        rz = r.dot(z);
+        r_norm = r.norm();
+    };
+    auto run_cg_fp32 = [&](const LocalInversePreconditioner* pc) -> bool {
+        const double rho = (m_fp32_variant == 2) ? m_fp32_rho : 0.0;
+        const auto cap_reached = [&] { return m_fp32_max_free > 0 && free_used >= m_fp32_max_free; };
+        free_used = 0;
+        rounds = 1;
+        q = (m_ppcg_last_q.size() == natoms) ? m_ppcg_last_q : Vector::Zero(natoms);
+        std::fill(s.begin(), s.end(), 0.0);
+        for (int i = 0; i < natoms; ++i) s[frag[i]] += q(i);
+        for (int i = 0; i < natoms; ++i) q(i) += (rhs_constraints(frag[i]) - s[frag[i]]) / nfrag_atoms[frag[i]];
+        matvec(q, Ap);                               // start residual on the FP32 matrix
+        r = rhs_atoms - Ap;
+        project(r);
+        precondition(pc, r, z);
+        p = z;
+        double rz = r.dot(z);
+        r_norm = r.norm();
+        iters = 0;
+        converged = (r_norm <= tol_abs);
+        double round_tol = std::max(tol_abs, rho * r_norm);
+        if (converged) {                             // warm start within tol on FP32: accept only after the FP64 check
+            exact_restart(pc, rz);
+            converged = (r_norm <= tol_abs);
+            round_tol = cap_reached() ? tol_abs : std::max(tol_abs, rho * r_norm);
+        }
+        if (pc && !converged && !(rz > 0.0)) return false;
+        while (!converged && iters < m_ppcg_max_iter) {
+            matvec(p, Ap);
+            const double pAp = p.dot(Ap);
+            if (!(pAp > 0.0)) {
+                if (pc) return false;
+                break;
+            }
+            const double alpha = rz / pAp;
+            q += alpha * p;
+            r -= alpha * Ap;
+            project(r);
+            ++iters;
+            r_norm = r.norm();
+            if (r_norm <= round_tol) {
+                if (cap_reached() && r_norm <= tol_abs) { converged = true; break; }
+                if (++rounds > 12) break;
+                exact_restart(pc, rz);
+                if (r_norm <= tol_abs) { converged = true; break; }
+                if (pc && !(rz > 0.0)) return false;
+                round_tol = cap_reached() ? tol_abs : std::max(tol_abs, rho * r_norm);
+                continue;
+            }
+            precondition(pc, r, z);
+            const double rz_new = r.dot(z);
+            if (pc && !(rz_new > 0.0)) return false;
+            p = z + (rz_new / rz) * p;
+            rz = rz_new;
+        }
+        return true;
+    };
+    auto run_solve = [&](const LocalInversePreconditioner* pc) -> bool { return fp32_refine ? run_cg_fp32(pc) : run_cg(pc); };
     int iters_discarded = 0;
     // Claude Generated (Oct 2026): guards that replace the definiteness check of the build (see buildLocalInverse).
     // A local inverse is dropped for Jacobi (until the next rebuild) when (a) the CG sees rz <= 0 or pAp <= 0,
@@ -3005,12 +3428,15 @@ Vector EEQSolver::solveWithProjectedPCG(
     constexpr double kTrueResidualFactor = 10.0;
     double true_res_ratio = -1.0;
     const char* li_failure = nullptr;
-    if (!run_cg(li)) {
+    if (!run_solve(li)) {
         li_failure = "indefinite in the CG (rz <= 0 or pAp <= 0)";
     } else if (li && !converged) {
         li_failure = "no convergence with the local inverse";
     } else if (li && !m_localinv->verified) {
-        matvec(q, Ap);
+        // C1 (Dec 2026): variants 2/3 check the FP64 residual (matrix-free); the FP32 matrix differs from A by
+        // |A - A32| |q| > tol, so the FP32 product would reject every build. Variant 1 checks its own (FP32) system.
+        if (fp32_refine) matvec_free(q, Ap);
+        else matvec(q, Ap);
         Vector r_true = rhs_atoms - Ap;
         project(r_true);
         true_res_ratio = r_true.norm() / tol_abs;
@@ -3029,7 +3455,7 @@ Vector EEQSolver::solveWithProjectedPCG(
         m_localinv->ok = false;
         m_localinv->why = li_failure;
         li = nullptr;
-        run_cg(nullptr);
+        run_solve(nullptr);
     }
     m_pcg_total_calls++;
     m_pcg_total_iters += iters + iters_discarded;
@@ -3040,6 +3466,9 @@ Vector EEQSolver::solveWithProjectedPCG(
     // Claude Generated (Oct 2026): CURCUMA_PPCG_ITERS=1 prints the iteration count of every solve, also in MD
     // (the verbosity of the solver is fixed at construction); same variable and format as the GPU solver.
     static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
+    if (print_iters && fp32_mode)   // C1 (Dec 2026): one extra line, the FP64 lines below are unchanged
+        fprintf(stderr, "PPCG-FP32 N=%d variant=%d rounds=%d fp64_free_matvecs=%d free_ms_total=%.1f\n", natoms,
+                (fp32_refine || fp32_free_cg) ? m_fp32_variant : 1, fp32_refine ? rounds : 0, free_used, m_fp32_free_ms);
     if (print_iters) {
         if (m_ppcg_localinv)
             fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|=%.3e precond=%s build_ms=%.1f blocks_ms=%.1f check_ms=%.1f discarded=%d nnz_row=%.1f block=%.0f true_res/tol=%.3g\n",
@@ -4513,7 +4942,8 @@ Vector EEQSolver::calculateFinalCharges(
     // the writes of the build); the constraint block is deferred there anyway. Off for the cases that read the
     // full matrix: reaction field (added to the full block), matrix cache, small-system diagnostics, a direct
     // or overridden method, another matvec block size, and below the tiled plausibility threshold.
-    const bool use_packed = nfrag > 0 && natoms >= kPackedPhase2MinAtoms
+    // C1 (Dec 2026): -gfnff.eeq_fp32 uses the packed storage (in FP32) at every size that reaches the projected PCG.
+    const bool use_packed = nfrag > 0 && (natoms >= kPackedPhase2MinAtoms || m_eeq_fp32)
         && !m_method_override
         && resolveMethod(m_solve_method, natoms, nfrag, m_ppcg_min_atoms, m_ppcg_min_nfrag) == EEQSolveMethod::ProjectedPCG
         && !(m_verbosity >= 3 && natoms <= 100)
@@ -4861,6 +5291,7 @@ Vector EEQSolver::calculateFinalCharges(
             const size_t ld = static_cast<size_t>(A.cols());
             // Dec 2026 (H5): packed storage keeps the diagonal tiles and the transposed lower tiles (= upper side)
             PackedUpperBlocks* const PK = use_packed ? &m_phase2_packed : nullptr;
+            PackedUpperBlocks* const PKF = (PK && PK->fp32) ? PK : nullptr;   // C1 (Dec 2026): FP32 storage
             static_assert(TILE == kPpcgMatvecBlockRows, "packed block rows = build tiles = matvec tiles");
             const double* const alpha_p = alpha_corrected.data();
             const double* const gam_p = gam_corrected.data();
@@ -4923,6 +5354,24 @@ Vector EEQSolver::calculateFinalCharges(
                             b[i - j0] = gam_p[i] + TSQRT2PI / std::sqrt(alpha_p[i]);
                             for (int j = j0; j < i; ++j) buf[(j - i0) * TILE + (i - j0)] = b[j - j0];  // mirror in tile
                         }
+                    }
+                    // C1 (Dec 2026): FP32 storage, each FP64 element rounded once; same positions as the FP64 packed path
+                    if (PKF) {
+                        for (int i = i0; i < i1 && I == J; ++i) {
+                            const double* b = buf + (i - i0) * TILE;
+                            float* dst = PKF->rowf(i) + j0;
+                            for (int k = 0; k < j1 - j0; ++k) dst[k] = static_cast<float>(b[k]);
+                        }
+                        if (I != J) {
+                            for (int j = j0; j < j1; ++j) {
+                                float* dst = PKF->rowf(j) + i0;
+                                const double* col = buf + (j - j0);
+                                if (streaming) { for (int k = 0; k < i1 - i0; ++k) stream_store_float(dst + k, static_cast<float>(col[k * TILE])); }
+                                else           { for (int k = 0; k < i1 - i0; ++k) dst[k] = static_cast<float>(col[k * TILE]); }
+                            }
+                        }
+                        if (++J > I) { ++I; J = 0; }
+                        continue;
                     }
                     // Rows i of the tile -> A(i, j0..j1) (packed: diagonal tiles only, the lower side is not stored)
                     for (int i = i0; i < i1 && (!PK || I == J); ++i) {
@@ -5148,7 +5597,10 @@ Vector EEQSolver::calculateFinalCharges(
         m_ppcg_threads = num_threads > 0 ? num_threads : 1;
         m_deferred_constraint_A = defer_constraints ? &A : nullptr;
         m_ppcg_packed = m_phase2_packed.active ? &m_phase2_packed : nullptr;
+        if (m_ppcg_packed && m_ppcg_packed->fp32)   // C1 (Dec 2026): inputs of the matrix-free FP64 product
+            m_fp32_free_in = Phase2FreeInputs{ &geometry_bohr, alpha_corrected.data(), gam_corrected.data(), EEQ_CUTOFF_SQ, farfield };
         Vector new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "final charges");
+        m_fp32_free_in = Phase2FreeInputs{};
         m_ppcg_packed = nullptr;
         m_deferred_constraint_A = nullptr;
         m_ppcg_geometry = nullptr;
@@ -5248,7 +5700,50 @@ Vector EEQSolver::calculateFinalCharges(
             // Dec 2026 (H6): large gas-phase systems read only the upper triangle of tiles, bitwise the same
             // two numbers (quadFormsSymmetricTiled). The reaction field is added to A without a symmetry
             // guarantee in the last bit, so solvated runs keep the full-row pass.
-            if (packed_now || (natoms >= kPackedPhase2MinAtoms && !m_reaction_field)) {
+            if (packed_now && m_phase2_packed.fp32) {
+                // C1 (Dec 2026): FP32 storage. q^T A q from the stored upper side (diagonal tiles both triangles,
+                // tiles J > I twice), FP64 products and sums, per block row in a fixed order, block rows in order.
+                // Feeds only the ratio test and the dump file, as the FP64 passes.
+                const PackedUpperBlocks& P = m_phase2_packed;
+                const int nbq = (natoms + P.block - 1) / P.block;
+                std::vector<double> part1(nbq, 0.0), part2(nbq, 0.0);
+                const double* q1 = topology_charges.data();
+                const double* q2 = new_charges.data();
+                auto qf_worker = [&](int t_id, int T) {
+                    for (int b = t_id; b < nbq; b += T) {
+                        const int i0 = b * P.block, i1 = std::min(natoms, i0 + P.block);
+                        double s1 = 0.0, s2 = 0.0;
+                        for (int i = i0; i < i1; ++i) {
+                            const float* row = P.rowf(i);
+                            // 8 interleaved partial sums (j mod 8 from the row start), combined pairwise: fixed order
+                            double d1[8] = {}, d2[8] = {}, o1[8] = {}, o2[8] = {};
+                            int j = i0;
+                            for (; j + 8 <= i1; j += 8)
+                                for (int l = 0; l < 8; ++l) { const double a = row[j + l]; d1[l] = std::fma(a, q1[j + l], d1[l]); d2[l] = std::fma(a, q2[j + l], d2[l]); }
+                            for (; j < i1; ++j) { const double a = row[j]; d1[0] = std::fma(a, q1[j], d1[0]); d2[0] = std::fma(a, q2[j], d2[0]); }
+                            for (; j + 8 <= natoms; j += 8)
+                                for (int l = 0; l < 8; ++l) { const double a = row[j + l]; o1[l] = std::fma(a, q1[j + l], o1[l]); o2[l] = std::fma(a, q2[j + l], o2[l]); }
+                            for (; j < natoms; ++j) { const double a = row[j]; o1[0] = std::fma(a, q1[j], o1[0]); o2[0] = std::fma(a, q2[j], o2[0]); }
+                            auto lsum = [](const double* v) { return ((v[0] + v[1]) + (v[2] + v[3])) + ((v[4] + v[5]) + (v[6] + v[7])); };
+                            s1 += q1[i] * (lsum(d1) + 2.0 * lsum(o1));
+                            s2 += q2[i] * (lsum(d2) + 2.0 * lsum(o2));
+                        }
+                        part1[b] = s1;
+                        part2[b] = s2;
+                    }
+                };
+                const int Tq = (pool && num_threads > 1 && nbq > 1) ? std::min(num_threads, nbq) : 1;
+                if (Tq > 1) {
+                    std::vector<std::future<void>> futures;
+                    futures.reserve(Tq - 1);
+                    for (int t = 1; t < Tq; ++t) futures.push_back(pool->enqueue(qf_worker, t, Tq));
+                    qf_worker(0, Tq);
+                    for (auto& f : futures) f.get();
+                } else {
+                    qf_worker(0, 1);
+                }
+                for (int b = 0; b < nbq; ++b) { quad_p1 += part1[b]; quad_p2 += part2[b]; }
+            } else if (packed_now || (natoms >= kPackedPhase2MinAtoms && !m_reaction_field)) {
                 std::vector<const double*> rows(natoms);
                 for (int i = 0; i < natoms; ++i)
                     rows[i] = packed_now ? m_phase2_packed.row(i)
@@ -5451,7 +5946,8 @@ std::vector<std::pair<std::string, size_t>> EEQSolver::memoryReport() const
     auto mat = [](const Matrix& m) { return static_cast<size_t>(m.size()) * sizeof(double); };
     r.emplace_back(fmt::format("EEQ m_phase2_A ({}x{} augmented)", m_phase2_A.rows(), m_phase2_A.cols()), mat(m_phase2_A));
     r.emplace_back(fmt::format("EEQ m_phase2_packed (upper block rows, N={})", m_phase2_packed.n),
-                   static_cast<size_t>(m_phase2_packed.data.size()) * sizeof(double));   // Dec 2026 (H5)
+                   static_cast<size_t>(m_phase2_packed.data.size()) * sizeof(double)
+                       + static_cast<size_t>(m_phase2_packed.fdata.size()) * sizeof(float));   // Dec 2026 (H5; C1 FP32)
     r.emplace_back(std::string("EEQ m_phase2_distances (packed, own buffer") + (m_phase2_distances_written ? ", written)" : ", allocated, never written)"),
                    static_cast<size_t>(m_phase2_distances.size()) * sizeof(double));
     r.emplace_back("EEQ m_cached_A_offdiag (matrix cache)", mat(m_cached_A_offdiag));

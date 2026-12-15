@@ -1290,14 +1290,41 @@ private:
         std::vector<size_t> off;         ///< per block row: index of element (I*block, I*block)
         std::vector<size_t> stride;      ///< per block row: row stride (doubles)
         Eigen::VectorXd data;            ///< 64-byte aligned (Eigen allocator)
+        /// Claude Generated (Dec 2026, C1): -gfnff.eeq_fp32 keeps the same layout in FP32 (fdata, element (i, j) at
+        /// the same index as in data); data is then empty. Entries are formed in FP64 and rounded once.
+        bool fp32 = false;
+        Eigen::VectorXf fdata;
+        const float* rowf(int i) const { const int I = i / block; return fdata.data() + off[I] + static_cast<size_t>(i - I * block) * stride[I] - static_cast<size_t>(I) * block; }
+        float* rowf(int i) { const int I = i / block; return fdata.data() + off[I] + static_cast<size_t>(i - I * block) * stride[I] - static_cast<size_t>(I) * block; }
+        /// A(i, j) of the FP32 matrix as double (read from the stored upper side).
+        double atf(int i, int j) const { return static_cast<double>(i <= j ? rowf(i)[j] : rowf(j)[i]); }
         /// Pointer p with p[j] = A(i, j) for j >= (i / block) * block.
         const double* row(int i) const { const int I = i / block; return data.data() + off[I] + static_cast<size_t>(i - I * block) * stride[I] - static_cast<size_t>(I) * block; }
         double* row(int i) { const int I = i / block; return data.data() + off[I] + static_cast<size_t>(i - I * block) * stride[I] - static_cast<size_t>(I) * block; }
         /// A(i, j) of the symmetric matrix (read from the stored upper side).
         double at(int i, int j) const { return i <= j ? row(i)[j] : row(j)[i]; }
         /// Lay out for n atoms; ld = width of the full augmented matrix (alignment reference). Allocates only on size change.
-        void layout(int n_atoms, int ld);
+        /// use_fp32 (C1): allocate fdata instead of data.
+        void layout(int n_atoms, int ld, bool use_fp32 = false);
     };
+    /// Claude Generated (Dec 2026, C1): inputs of the matrix-free FP64 product with the Phase-2 matrix (-gfnff.eeq_fp32),
+    /// set by calculateFinalCharges around dispatchSolve; the elements are formed by the statements of the matrix build.
+    struct Phase2FreeInputs {
+        const Matrix* geometry = nullptr;   ///< Bohr, N x 3 row-major
+        const double* alpha = nullptr;      ///< alpha_corrected
+        const double* gam = nullptr;        ///< gam_corrected
+        double cutoff_sq = 0.0;             ///< EEQ_CUTOFF_SQ of the build (0 = none)
+        bool farfield = true;               ///< farfield_shortcut
+    };
+    Phase2FreeInputs m_fp32_free_in;
+    bool   m_eeq_fp32 = false;              ///< C1: -gfnff.eeq_fp32 (default false)
+    int    m_fp32_variant = 2;              ///< CURCUMA_EEQ_FP32_VARIANT 1 | 2 | 3 (measurement switch)
+    double m_fp32_rho = 1e-3;               ///< CURCUMA_EEQ_FP32_RHO (variant 2 round end)
+    int    m_fp32_max_free = 1;             ///< CURCUMA_EEQ_FP32_MAXFREE (0 = no cap)
+    long   m_fp32_free_matvecs = 0;         ///< matrix-free FP64 products, all solves
+    double m_fp32_free_ms = 0.0;            ///< their wall time
+    /// C1: FP64 element (i, j), i != j, of the Phase-2 matrix by the build's statements (inline distances).
+    double phase2OffdiagFree(int i, int j) const;
     mutable PackedUpperBlocks m_phase2_packed;
     /// Claude Generated (Dec 2026, H5): copy the packed A_nn into a full m_phase2_A (both triangles) and fill the
     /// deferred constraint block, for a direct-solver fallback after a failed projected PCG; frees the packed data.
@@ -1401,11 +1428,15 @@ private:
             if (m_phase2_rhs.size() != natoms + nfrag) m_phase2_rhs.resize(natoms + nfrag);
             if (m_phase2_A.size() > 0) m_phase2_A.resize(0, 0);
             m_phase2_buf_natoms = m_phase2_buf_nfrag = -1;   // a later full-matrix call reallocates
-            m_phase2_packed.layout(natoms, natoms + nfrag);
+            m_phase2_packed.layout(natoms, natoms + nfrag, m_eeq_fp32);
             return;
         }
         if (m_phase2_packed.data.size() > 0) {
             Eigen::VectorXd().swap(m_phase2_packed.data);
+            m_phase2_packed.n = 0;
+        }
+        if (m_phase2_packed.fdata.size() > 0) {   // C1 (Dec 2026)
+            Eigen::VectorXf().swap(m_phase2_packed.fdata);
             m_phase2_packed.n = 0;
         }
         m_phase2_packed.active = false;
