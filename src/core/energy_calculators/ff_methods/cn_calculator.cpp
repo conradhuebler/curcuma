@@ -8,6 +8,7 @@
 #include "src/core/units.h"
 #include "src/core/element_tables.h"
 #include "cn_calculator.h"
+#include "ordered_pair_grid.h"  // Dec 2026 (lgfnff LG1a): ordered cell-grid candidates
 #include "gfnff_par.h"  // gfnff_cn_rcov_bohr: the one CN radius source (Sep 2026)
 #include "src/core/curcuma_logger.h"
 #include "src/core/math_compat.h"
@@ -474,7 +475,14 @@ CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighbors(
     //     the same order.
     // (c) CN per row (unchanged expressions), rows striped over the pool.
     const int T = (pool && threads > 1 && natoms > 64) ? std::min(threads, natoms) : 1;
-    if (T == 1) {
+    // Claude Generated (Dec 16, 2026, lgfnff LG1a): from lgfnffGridMinAtoms() atoms the pair scan takes
+    // its candidates from an OrderedPairGrid (superset within the cutoff, ascending). Each row i keeps
+    // the partners j != i that pass the test of the scan above, evaluated as for the pair (min, max)
+    // (dx = x_min - x_max), in ascending j: the list the serial pass builds (k < i ascending, then
+    // j > i ascending), so the CN sum below and everything that reads the list are bitwise unchanged.
+    OrderedPairGrid grid;
+    const bool use_grid = natoms >= lgfnffGridMinAtoms() && grid.build(geometry_bohr, cn_cutoff_bohr);
+    if (T == 1 && !use_grid) {
         // Serial: the original single pass (no merge step, no extra lists).
         for (int i = 0; i < natoms; ++i) {
             if (rcov_bohr[i] == 0.0) continue;
@@ -544,7 +552,30 @@ CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighbors(
         }
     };
 
-    if (T > 1) {
+    auto grid_worker = [&](int t_id, int T) {
+        std::vector<int> cand;
+        std::vector<uint64_t> scratch;
+        for (int i = t_id; i < natoms; i += T) {
+            if (rcov_bohr[i] == 0.0) continue;
+            grid.candidates(i, OrderedPairGrid::Side::All, cand, scratch);
+            std::vector<int>& nb = result.neighbors[i];
+            for (int j : cand) {
+                if (rcov_bohr[j] == 0.0) continue;
+                const int a = i < j ? i : j, b = i < j ? j : i;
+                double dx = geometry_bohr(a, 0) - geometry_bohr(b, 0);
+                double dy = geometry_bohr(a, 1) - geometry_bohr(b, 1);
+                double dz = geometry_bohr(a, 2) - geometry_bohr(b, 2);
+                double dist_sq = dx*dx + dy*dy + dz*dz;
+                if (dist_sq < cutoff_sq) {
+                    nb.push_back(j);
+                }
+            }
+        }
+    };
+
+    if (use_grid) {
+        run(grid_worker);
+    } else if (T > 1) {
         run(upper_worker);
         std::vector<int> nlower(natoms, 0);
         for (int k = 0; k < natoms; ++k)

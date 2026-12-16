@@ -87,6 +87,7 @@ struct SetupScope {
 #include "src/core/energy_calculators/ff_methods/d3param_generator.h"
 #include "src/core/energy_calculators/dispersion/d4param_generator.h"
 #include "src/core/energy_calculators/ff_methods/cn_calculator.h"
+#include "src/core/energy_calculators/ff_methods/ordered_pair_grid.h"  // Dec 2026 (lgfnff LG1): ordered cell-grid candidates
 #include "src/core/energy_calculators/ff_methods/fast_exp.h"  // Claude Generated (May 2026, WP-D Stage B): SIMD exp(-x^2) for dcn step 3
 #include "src/core/energy_calculators/ff_methods/param_generator_thread.h"  // Claude Generated (Feb 2026): Parallel parameter generation
 #include "src/core/config_manager.h"
@@ -8070,6 +8071,13 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
     for (int i = 0; i < N; ++i)
         rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(m_atoms[i]);
 
+    // Claude Generated (Dec 16, 2026, lgfnff LG1a): without a cell and from lgfnffGridMinAtoms() atoms the
+    // partners j < i of row i come from an OrderedPairGrid: a superset within the cutoff in ascending j,
+    // filtered by the unchanged test below. Every accepted pair, its order within the row and the row
+    // assignment to threads are those of the former 0..i-1 scan, so all sums keep their order (bitwise).
+    OrderedPairGrid grid;
+    const bool use_grid = !pbc && N >= lgfnffGridMinAtoms() && grid.build(m_geometry_bohr, cn_cutoff_bohr);
+
     CNAndDerivResult result;
     result.cn_values.resize(N);
     result.cn_raw  = Vector::Zero(N);
@@ -8102,10 +8110,15 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
         // Interleaved row assignment for load-balancing (same pattern as DCN threading).
         auto worker = [&](int t_id) {
             auto& loc = tld[t_id];
+            std::vector<int> cand;            // LG1a: grid candidates of row i (j < i, ascending)
+            std::vector<uint64_t> cand_scratch;
             for (int i = t_id; i < N; i += T) {
                 if (rcov_bohr[i] == 0.0) continue;
                 Eigen::Vector3d ri = m_geometry_bohr.row(i);
-                for (int j = 0; j < i; ++j) {
+                if (use_grid) grid.candidates(i, OrderedPairGrid::Side::Lower, cand, cand_scratch);
+                const int n_j = use_grid ? static_cast<int>(cand.size()) : i;
+                for (int jj = 0; jj < n_j; ++jj) {
+                    const int j = use_grid ? cand[jj] : jj;
                     if (rcov_bohr[j] == 0.0) continue;
                     Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                     if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
@@ -8171,10 +8184,15 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
     } else {
         // Sequential path
         result.dcn_store.pairs.reserve(static_cast<size_t>(N) * 40 + 100);
+        std::vector<int> cand;                // LG1a: grid candidates of row i (j < i, ascending)
+        std::vector<uint64_t> cand_scratch;
         for (int i = 0; i < N; ++i) {
             if (rcov_bohr[i] == 0.0) continue;
             Eigen::Vector3d ri = m_geometry_bohr.row(i);
-            for (int j = 0; j < i; ++j) {
+            if (use_grid) grid.candidates(i, OrderedPairGrid::Side::Lower, cand, cand_scratch);
+            const int n_j = use_grid ? static_cast<int>(cand.size()) : i;
+            for (int jj = 0; jj < n_j; ++jj) {
+                const int j = use_grid ? cand[jj] : jj;
                 if (rcov_bohr[j] == 0.0) continue;
                 Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                 if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
