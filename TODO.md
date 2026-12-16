@@ -398,6 +398,7 @@ Stand.
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
+- GFN-FF CPU ppcg: Standard `eeq_localinv_radius_bohr` 8 -> 10 (= ext; 12k -12 %, polymer_2x -10 % je Schritt, Klasse B) und/oder `eeq_extrapolation aspc` (Ordnung 2, -2 bis -4 %)? GPU-Pfade lesen denselben Radius (dort nicht gemessen): [docs/GFNFF_EEQ_WARMSTART_2026-12-16.md](docs/GFNFF_EEQ_WARMSTART_2026-12-16.md).
 - Branch `feature/nebmd-path-sampling` nach master mergen? (enthält überwiegend Master-Arbeit; `/pre-merge-check` fällig.) NEB-MD-Status: Vault `Projekte/curcuma NEB-MD Pfad-Sampling`.
 - `RESOURCE_LOCK "gpu"` für die 32 `sqm_val_rocm_*`-Tests (`test_cases/sqm_reference/CMakeLists.txt`, die einzigen ROCm-Tests ohne Sperre), damit `ctest -j` sie nicht neben anderen rocSOLVER-Tests startet? Vorher/Nachher-Unterschied war nicht messbar ([docs/ROCM_PARITY_N.md](docs/ROCM_PARITY_N.md)).
 - ROCm/CUDA mit Zelle und `-gfnff.gpu_periodic true`: eine vom Wrapper verweigerte Kombination endet mit Fehler statt gezähltem CPU-Rückfall (`MethodFactory::periodicCellNeedsCpu` prüft das Backend nicht); so lassen oder Rückfall? ([docs/ROCM_PARITY_A2.md](docs/ROCM_PARITY_A2.md))

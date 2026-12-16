@@ -80,9 +80,43 @@ a better start saves about one iteration per decade of |r0|.
 - (d) Time reversal: not measured. The restart file stores velocities and coordinates with `std::to_string`
   (6 decimals), so a reversed run starts from rounded data far above the solver tolerance.
 
-## H9: localinv settings
+## H9: localinv settings (measurement only, no code change)
 
-See the section below.
+Existing parameters, switch H8 off unless noted; changing them changes the charges within the solver tolerance
+(class B). Scan: NVE, 8 threads, n = 1; mean step time incl. rebuilds.
+
+| setting (radius / ext / rebuild, Bohr) | pw500 iters, step ms | polymer_2x | peo_12k | peo_25k |
+|---|---|---|---|---|
+| 8 / 10 / 1.0 (default) | 13.9, 31.9 | 15.3, 153.3 | 16.8, 479.6 | 17.9, 1744.5 |
+| diag (Jacobi) | 58.5, 41.5 | | 99.8, 1668.3 | |
+| 8 / 12, 8 / 14 | 14.2-14.3, 32.4-33.1 | | 17.3-17.4, 491.2-510.2 | |
+| 6 / 8, 6 / 10 | 17.4-17.7, 32.1-32.8 | | 22.1, 550.5-553.9 | |
+| rebuild 0 / 0.5 / 2.0 | 13.0 / 13.5 / 14.0, 34.5 / 31.8 / 31.1 | | 16.2 / 16.5 / 17.2, 516.4 / 480.1 / 480.7 | |
+| 9 / 10 | 12.1, 31.6 | 13.1, 148.1 | 14.8, 449.7 | |
+| **10 / 10** | 10.3, 31.2 | 11.1, 138.4 | 13.0, 424.1 | 14.0, 1518.4 |
+| 11 / 11 | 9.9, 31.3 | 10.6, 136.6 | 12.1, 419.6 | |
+| 12 / 12 | 9.6, 31.5 | 10.2, 136.0 | 11.8, 416.6 | 13.0, 1474.4 |
+| 14 / 14 | 9.2, 32.6 | 9.5, 136.7 | 11.0, 425.8 | |
+
+- The gain comes from keeping the whole solved column of the factorised block (radius = ext): with radius 8 inside
+  ext 10 the truncated columns cost 4 iterations at 12k. A larger ext alone saves nothing; above 12 Bohr the build
+  (cubic in the block size) eats the saving.
+- n = 5, median step (ms), default -> radius 10:
+
+| system | 8 threads | 1 thread |
+|---|---|---|
+| peo_12k | 471.7 [469.5-473.3] -> 414.8 [413.2-419.1] (-12.1 %) | 1441.1 [1439.3-1442.7] -> 1322.6 [1320.9-1388.6] (-8.2 %) |
+| polymer_2x | 152.0 [150.1-154.6] -> 137.3 [136.1-137.8] (-9.7 %) | 456.1 [455.8-465.9] -> 412.8 [411.8-413.1] (-9.5 %) |
+| peo_12k, radius 12 / ext 12 | 403.6 [397.2-404.9] (-14.4 %) | not run |
+| peo_12k, radius 10 + H8 aspc 2 | 398.6 [396.8-403.4] (-15.5 %) | 1293.6 [1292.0-1301.3] (-10.2 %) |
+| polymer_2x, radius 10 + H8 aspc 2 | 134.4 [133.8-136.2] (-11.6 %) | 407.4 [407.0-410.1] (-10.7 %) |
+
+- Cost: build per rebuild at 8 threads 35 -> 47 ms (12k), 8.0 -> 9.4 ms (polymer_2x); RSS +42 MB at 12k.
+- Accuracy (`-sp`, 8 threads): radius 10 vs default |dE| <= 1.0e-11 Eh, max|dG| <= 8.4e-13 Eh/Bohr (caffeine,
+  pw500, polymer_2x, peo_12k); distance to a Cholesky solve 1.3e-11 / 3.1e-11 / 6.8e-11 Eh (default 1.5e-11 /
+  3.3e-11 / 5.8e-11), max|dG| <= 8.4e-13 Eh/Bohr for both.
+- Not measured: the CUDA and ROCm ppcg with radius 10 (both read the same parameter), periodic cells, charged
+  systems, rebuild frequency at higher temperature.
 
 ## Tested / not tested / not implemented
 
