@@ -16,6 +16,7 @@
 #include "d4_eeq_tables.h"      // dftd4 EEQ-variant reference charges clsq/clsh (WP12 stage 4)
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_cutoffs.h"  // Dec 2026 (LG0a): GFN-FF CN threshold 40 Bohr
+#include "src/core/energy_calculators/ff_methods/ordered_pair_grid.h"  // Dec 2026 (LG1b): ordered pair candidates
 #include "d4_reference_data_fixed.cpp"  // D4 reference data (365 lines)
 #include "d4_reference_cn_fortran.cpp"  // D4 reference CN data (Fortran dftd3param.f90 - January 2026)
 #include "d4_alphaiw_data.cpp"  // D4 alphaiw polarizability data
@@ -2319,15 +2320,34 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
             r0sq_tab[static_cast<size_t>(a) * ne + b] = std::pow(a1 * std::sqrt(r4r2ij) + a2, 2);
         }
 
+    // Claude Generated (Dec 16, 2026, lgfnff LG1b): without a cell and from lgfnffGridMinAtoms() atoms the
+    // partners j > i of row i come from an OrderedPairGrid (superset within the build radius, ascending j);
+    // pair_in_list() keeps its exact test, so both passes see the pairs of the former i+1..N-1 scan in the
+    // same order and the list (and every sum over it) is bitwise unchanged. 3 cells per radius: fewer
+    // candidates at 60 Bohr than the 27-cell block of SpatialCellList.
+    OrderedPairGrid grid;
+    const bool use_grid = !periodic && n_at >= lgfnffGridMinAtoms() && grid.build(geometry_bohr, disp_cutoff_bohr, 3);
+
     // Pass 1: pairs per row, then row offsets
     std::vector<size_t> row_offset(static_cast<size_t>(n_at) + 1, 0);
     {
-        #pragma omp parallel for schedule(dynamic, 10)
-        for (int i = 0; i < n_at; ++i) {
-            size_t c = 0;
-            for (int j = i + 1; j < n_at; ++j)
-                if (pair_in_list(i, j)) ++c;
-            row_offset[i + 1] = c;
+        #pragma omp parallel
+        {
+            std::vector<int> cand;
+            std::vector<uint64_t> cand_scratch;
+            #pragma omp for schedule(dynamic, 10)
+            for (int i = 0; i < n_at; ++i) {
+                size_t c = 0;
+                if (use_grid) {
+                    grid.candidates(i, OrderedPairGrid::Side::Upper, cand, cand_scratch);
+                    for (int j : cand)
+                        if (pair_in_list(i, j)) ++c;
+                } else {
+                    for (int j = i + 1; j < n_at; ++j)
+                        if (pair_in_list(i, j)) ++c;
+                }
+                row_offset[i + 1] = c;
+            }
         }
     }
     gen_lap("pass1_count");
@@ -2348,11 +2368,18 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
 
     // Pass 2: fill each row at its offset
     {
-        #pragma omp parallel for schedule(dynamic, 10)
+        #pragma omp parallel
+        {
+        std::vector<int> cand;            // LG1b: grid candidates of row i (j > i, ascending)
+        std::vector<uint64_t> cand_scratch;
+        #pragma omp for schedule(dynamic, 10)
         for (int i = 0; i < n_at; ++i) {
             size_t k = row_offset[i];
             const int atom_i = m_atoms[i];
-            for (int j = i + 1; j < n_at; ++j) {
+            if (use_grid) grid.candidates(i, OrderedPairGrid::Side::Upper, cand, cand_scratch);
+            const int n_j = use_grid ? static_cast<int>(cand.size()) : n_at - (i + 1);
+            for (int jj = 0; jj < n_j; ++jj) {
+                const int j = use_grid ? cand[jj] : i + 1 + jj;
                 if (!pair_in_list(i, j)) continue;
                 const int atom_j = m_atoms[j];
                 const size_t e = static_cast<size_t>(elem_slot[atom_i]) * ne + elem_slot[atom_j];
@@ -2386,6 +2413,7 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
                 // P1c (Apr 2026): Legacy D3 fields removed from GFNFFDispersion
             }
         }
+        }  // omp parallel (LG1b)
     }
 
     m_dc6dcn_pairs_valid = true;
