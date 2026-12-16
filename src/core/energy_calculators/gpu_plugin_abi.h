@@ -116,10 +116,12 @@
 // 42 = Dec 16 2026, feature/gfnff-large-systems (H8, ppcg start vector from eeq_extrapolation): EEQSolver gained
 //      m_ppcg_q_hist, m_ppcg_hist_geom, m_ppcg_hist_frag, m_ppcg_hist_step, m_ppcg_hist_last_iters,
 //      m_eeq_extrap_max_step, m_ppcg_extrap_count, m_ppcg_extrap_resets.
+// 43 = Dec 16 2026, feature/gfnff-large-systems (lgfnff LG0a, one cutoff set): GFNFF gained m_cutoffs
+//      (GFNFFCutoffs), EEQSolver gained m_eeq_distance_cutoff_base.
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 42
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 43
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

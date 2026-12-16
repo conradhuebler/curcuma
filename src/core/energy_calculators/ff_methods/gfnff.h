@@ -30,6 +30,7 @@
 
 #include "src/core/energy_calculators/ff_methods/ff_workspace.h"  // Claude Generated (Mar 2026): Unified workspace
 #include "src/core/energy_calculators/ff_methods/eeq_solver.h"  // EEQ charge calculation (Dec 2025 - Phase 3)
+#include "src/core/energy_calculators/ff_methods/gfnff_cutoffs.h"  // Claude Generated (Dec 2026, LG0a): one cutoff set
 #include "src/core/energy_calculators/ff_methods/huckel_solver.h"  // Full Hückel calculation (Jan 2026 - Phase 1)
 #include "src/core/energy_calculators/dispersion/d4param_generator.h"  // Claude Generated (Feb 15, 2026): D4 for dc6dcn gradient
 #include "src/core/energy_calculators/ff_methods/alpb_solvation.h"  // Claude Generated (Mar 2026): ALPB solvation
@@ -487,6 +488,10 @@ END_PARAMETER_DEFINITION
 
 class GFNFF {
 public:
+    /// Claude Generated (Dec 16, 2026, lgfnff LG0a): every GFN-FF distance cutoff, read once from the
+    /// parameters (constructors, setParameters); the only source for the CPU lists, the EEQ solver and the GPU wrappers.
+    const GFNFFCutoffs& cutoffs() const { return m_cutoffs; }
+
     /// Test hook: #EEQ PCG solves that used the multi-step warm-start extrapolation
     /// (eeq_extrapolation). 0 with the default 'none'. Claude Generated.
     long eeqPcgExtrapolationCount() const {
@@ -3110,6 +3115,9 @@ private:
     bool m_pressure_hb_crossing = true;     ///< Nov 2026 (HB-X): PARAM pressure_hb_crossing (virial hb_crossing/xb_crossing)
     double m_pressure_crossing_shell = 0.03; ///< Nov 2026 (HB-X): PARAM pressure_crossing_shell (relative shell width)
     bool m_want_virial = false;     ///< Nov 2026 (N1): atomic virial requested (setWantVirial)
+    GFNFFCutoffs m_cutoffs;  ///< Dec 2026 (LG0a): see cutoffs(); refreshed by refreshCutoffs()
+    /// Claude Generated (Dec 2026, LG0a): re-read m_cutoffs from m_parameters and hand the EEQ cutoff to the solver
+    void refreshCutoffs();
     bool m_cutoffs_frozen = false;  ///< Nov 2026 (N2): dispersionRadiiBohr() returns m_frozen_d4 (freezeCutoffsForCellChanges)
     D4RadiiBohr m_frozen_d4;        ///< Nov 2026 (N2): the frozen D4 radii
     bool m_lists_rebuild_pending = false;  ///< Nov 2026 (N2): rebuild every pair list and the HB/XB lists at the next Calculation() (set by updateCell / freeze, cleared in calculationSingle)

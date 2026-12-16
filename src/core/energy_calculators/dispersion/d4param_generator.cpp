@@ -15,6 +15,7 @@
 #include "d4_ncoord.h"          // dftd4 EN-weighted covalent CN (GFN2 D4 path)
 #include "d4_eeq_tables.h"      // dftd4 EEQ-variant reference charges clsq/clsh (WP12 stage 4)
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"
+#include "src/core/energy_calculators/ff_methods/gfnff_cutoffs.h"  // Dec 2026 (LG0a): GFN-FF CN threshold 40 Bohr
 #include "d4_reference_data_fixed.cpp"  // D4 reference data (365 lines)
 #include "d4_reference_cn_fortran.cpp"  // D4 reference CN data (Fortran dftd3param.f90 - January 2026)
 #include "d4_alphaiw_data.cpp"  // D4 alphaiw polarizability data
@@ -2177,11 +2178,11 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
         // CNCalculator::calculateGFNFFCNLocal, also bitwise (-gfnff.d4_cn_cell_list, default true).
         const bool local = m_cell.active
             ? (m_config.get<bool>("d4_cn_periodic_local", true)
-               && CNCalculator::calculateGFNFFCNPeriodicLocal(m_atoms, geometry_bohr, 1600.0, -7.5, 4.4, m_cell, m_cn_values))
+               && CNCalculator::calculateGFNFFCNPeriodicLocal(m_atoms, geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, m_cell, m_cn_values))
             : (m_config.get<bool>("d4_cn_local", true)
-               && CNCalculator::calculateGFNFFCNLocal(m_atoms, geometry_bohr, 1600.0, -7.5, 4.4, m_cn_values));
+               && CNCalculator::calculateGFNFFCNLocal(m_atoms, geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, m_cn_values));
         if (!local)
-            m_cn_values = CNCalculator::calculateGFNFFCN(m_atoms, geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
+            m_cn_values = CNCalculator::calculateGFNFFCN(m_atoms, geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, nullptr,
                 m_cell.active ? &m_cell : nullptr);
     }
 

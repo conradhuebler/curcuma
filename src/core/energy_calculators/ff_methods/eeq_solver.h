@@ -33,6 +33,7 @@
 #include "src/core/charge_extrapolation.h"
 #include "ewald.h"              // periodic EEQ matrix (B3, Nov 2026): EwaldSum, EwaldParameters
 #include "src/tools/pbc_utils.h"
+#include "gfnff_cutoffs.h"      // Dec 2026 (LG0a): GFNFFCutoffs::kEEQCutoffMinAtoms
 
 #include <Eigen/Dense>
 #include <deque>
@@ -513,6 +514,10 @@ public:
     /// (nfrag==1 and max|topology_charges| < 0.5 e). Pass a negative value
     /// to clear the override and fall back to the ConfigManager default.
     void setEEQDistanceCutoff(double cutoff) { m_eeq_distance_cutoff_override = cutoff; }
+    /// Claude Generated (Dec 2026, lgfnff LG0a): the cutoff from GFNFF::cutoffs() (one source for the
+    /// solver, the explicit Coulomb pair list and the GPU); negative = read the ConfigManager value
+    /// (standalone use). The auto override above still wins.
+    void setEEQDistanceCutoffBase(double cutoff) { m_eeq_distance_cutoff_base = cutoff; }
 
     /// WP-EEQ-Cache (May 2026): invalidate cached Cholesky factor.
     /// Call after setMolecule() or topology rebuild to force refactorization on next step.
@@ -642,9 +647,10 @@ public:
     /// WP-S3 (May 2026): effective Coulomb-matrix cutoff used by the
     /// sparsification (override wins, otherwise the ConfigManager value).
     double getEEQDistanceCutoffEffective() const {
-        return (m_eeq_distance_cutoff_override >= 0.0)
-                   ? m_eeq_distance_cutoff_override
-                   : m_config.get<double>("eeq_distance_cutoff", 0.0);
+        if (m_eeq_distance_cutoff_override >= 0.0)
+            return m_eeq_distance_cutoff_override;
+        return (m_eeq_distance_cutoff_base >= 0.0) ? m_eeq_distance_cutoff_base
+                                                   : m_config.get<double>("eeq_distance_cutoff", 0.0);
     }
 
 private:
@@ -1168,6 +1174,7 @@ private:
     bool m_allow_unconverged;         ///< Allow continuing with unconverged charges (Claude Generated Apr 2026)
     bool m_skip_phase2;               ///< Skip Phase 2 and use Phase 1 topology charges directly (Claude Generated Apr 2026)
     EEQSolveMethod m_solve_method;    ///< Linear solve algorithm selection
+    double m_eeq_distance_cutoff_base = -1.0;      ///< LG0a (Dec 2026): GFNFF::cutoffs() value, -1 = config
     double m_eeq_distance_cutoff_override = -1.0;  ///< WP-S3: post-init cutoff override (-1 = use config)
     double m_refactor_eps = 0.0;        ///< WP-EEQ-Cache: max displacement (Bohr) before re-factorizing; 0 = cache off (default since Sep 27, 2026)
     int    m_refactor_force_every = 0;  ///< WP-EEQ-Cache: force refactorization every N steps (0 = disabled)

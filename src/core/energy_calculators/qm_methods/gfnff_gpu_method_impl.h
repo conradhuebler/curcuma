@@ -586,7 +586,8 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
         std::string strategy_str = eeq_value("solve_method", gfnff_cfg.value("solve", std::string("auto")));
         m_eeq_strategy = EEQSolver::parseSolveMethod(strategy_str);
     }
-    m_eeq_distance_cutoff = eeq_value("eeq_distance_cutoff", 0.0);   // 0 = no cutoff (see above)
+    // Dec 2026 (lgfnff LG0a): eeq_distance_cutoff comes from GFNFF::cutoffs() (set below, after m_gfnff exists),
+    // the same value as the CPU EEQ solver and the explicit Coulomb pair list.
     m_eeq_batched_max_error = eeq_value("eeq_batched_max_error_eh", 1e-6);
     m_eeq_pcg_max_iter   = eeq_value("max_pcg_iterations", 200);
     m_eeq_pcg_tolerance  = eeq_value("pcg_tolerance", 1e-10);
@@ -626,6 +627,7 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
     }
 
     m_gfnff = std::make_unique<GFNFF>(config);
+    m_eeq_distance_cutoff = m_gfnff->cutoffs().eeq_distance_cutoff;   // LG0a: 0 = no cutoff
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,10 +1038,11 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // cn_cutoff_bohr = 0 the test r^2 <= cnthr(cn_accuracy) of CNCalculator::calculateGFNFFCN.
         // Same lookup as GFNFF (the gfnff scope wins over the flat key), same fallbacks (10.0, 1.0).
         if constexpr (Backend::has_cn_cutoff) {
-            const double cn_cut = cfg_get_dbl("cn_cutoff_bohr", 10.0);
+            // Dec 2026 (lgfnff LG0a): from the one cutoff set GFNFF::cutoffs()
+            const double cn_cut = m_gfnff->cutoffs().cn_cutoff_bohr;
             const double r2_max = cn_cut > 0.0
                 ? std::nextafter(cn_cut * cn_cut, 0.0)
-                : CNCalculator::gfnffAccuracyThresholdSqBohr(cfg_get_dbl("cn_accuracy", 1.0));
+                : CNCalculator::gfnffAccuracyThresholdSqBohr(m_gfnff->cutoffs().cn_accuracy);
             m_gpu_workspace->setCNCutoffR2Max(r2_max);
         }
         // L1 (Nov 2026, Claude Generated): faster list rebuilds with a cell, identical lists (gfnff list_fast_rebuild)
@@ -1899,7 +1902,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // CPU truncates Coulomb-matrix off-diagonals at 30 Bohr only when natoms > 200.
         // Below that threshold both paths must use 0.0 to keep small-molecule results
         // bit-identical to the previous behaviour.
-        const double eeq_cutoff_sq = (N > 200 && m_eeq_distance_cutoff > 0.0)
+        const double eeq_cutoff_sq = (N > GFNFFCutoffs::kEEQCutoffMinAtoms && m_eeq_distance_cutoff > 0.0)
                                        ? m_eeq_distance_cutoff * m_eeq_distance_cutoff
                                        : 0.0;
 

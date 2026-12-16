@@ -1932,7 +1932,7 @@ Matrix EEQSolver::buildCorrectedEEQMatrix(
     // WP-S3 (May 2026): honour the post-init override set by GFNFF auto-detection.
     double eeq_dist_cutoff = getEEQDistanceCutoffEffective();
     const double EEQ_CUTOFF_SQ =
-        (distance_mode == EEQDistanceMode::Geometric && natoms > 200 && eeq_dist_cutoff > 0.0)
+        (distance_mode == EEQDistanceMode::Geometric && natoms > GFNFFCutoffs::kEEQCutoffMinAtoms && eeq_dist_cutoff > 0.0)
         ? eeq_dist_cutoff * eeq_dist_cutoff : 0.0;
 
     // Step 1: Calculate charge-dependent alpha
@@ -5616,7 +5616,7 @@ Vector EEQSolver::calculateFinalCharges(
         // Fortran reported as WP-V (May 2026 finding, fix in WP6 follow-up).
         // WP-S3 (May 2026): honour the post-init override set by GFNFF auto-detection.
         double eeq_dist_cutoff = getEEQDistanceCutoffEffective();
-        const double EEQ_CUTOFF_SQ = (natoms > 200 && eeq_dist_cutoff > 0.0)
+        const double EEQ_CUTOFF_SQ = (natoms > GFNFFCutoffs::kEEQCutoffMinAtoms && eeq_dist_cutoff > 0.0)
             ? eeq_dist_cutoff * eeq_dist_cutoff : 0.0;
         const bool farfield = m_farfield_shortcut;
 
