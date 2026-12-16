@@ -397,13 +397,6 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
      *    No cutoff, full O(N²) calculation. For verification only.
      */
 
-    const int natoms = static_cast<int>(atoms.size());
-
-    // Pre-compute scaled covalent radii in Bohr
-    std::vector<double> rcov_bohr(natoms, 0.0);
-    for (int i = 0; i < natoms; ++i)
-        rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(atoms[i]);
-
     // Mode selection
     // Nov 2026 (A2): with a periodic cell mode 1 is the periodic neighbour-list pass.
     if (cn_cutoff_bohr > 0.0 && cell != nullptr && cell->active) {
@@ -414,47 +407,16 @@ std::vector<double> CNCalculator::calculateGFNFFCN(
         // ============================================================
         // MODE 1: Neighbor-list with cutoff (fast, O(N*k))
         // ============================================================
-        double cutoff_sq = cn_cutoff_bohr * cn_cutoff_bohr;
-        std::vector<std::vector<int>> neighbors(natoms);
-
-        // Build neighbor list (upper triangle, O(N²) but with early exit)
-        #pragma omp parallel for schedule(dynamic, 32)
-        for (int i = 0; i < natoms; ++i) {
-            if (rcov_bohr[i] == 0.0) continue;
-            Eigen::Vector3d pos_i = geometry_bohr.row(i);
-            for (int j = i + 1; j < natoms; ++j) {
-                if (rcov_bohr[j] == 0.0) continue;
-                double dx = pos_i(0) - geometry_bohr(j, 0);
-                double dy = pos_i(1) - geometry_bohr(j, 1);
-                double dz = pos_i(2) - geometry_bohr(j, 2);
-                double dist_sq = dx*dx + dy*dy + dz*dz;
-                if (dist_sq < cutoff_sq) {
-                    // Thread-safe: each i has its own neighbors[i]
-                    neighbors[i].push_back(j);
-                    neighbors[j].push_back(i);
-                }
-            }
-        }
-
-        // Compute CN only for neighbors
-        std::vector<double> cn_values(natoms, 0.0);
-        #pragma omp parallel for schedule(dynamic, 32)
-        for (int i = 0; i < natoms; ++i) {
-            if (rcov_bohr[i] == 0.0) continue;
-            double cn_raw = 0.0;
-            for (int j : neighbors[i]) {
-                double dx = geometry_bohr(i, 0) - geometry_bohr(j, 0);
-                double dy = geometry_bohr(i, 1) - geometry_bohr(j, 1);
-                double dz = geometry_bohr(i, 2) - geometry_bohr(j, 2);
-                double dist_sq = dx*dx + dy*dy + dz*dz;
-                double dist = std::sqrt(dist_sq);
-                double rcov_ij = rcov_bohr[i] + rcov_bohr[j];
-                double dr = (dist - rcov_ij) / rcov_ij;
-                cn_raw += 0.5 * (1.0 + curcuma_erf(kn * dr));
-            }
-            cn_values[i] = curcuma_log(1.0 + curcuma_exp(cnmax)) - curcuma_log(1.0 + curcuma_exp(cnmax - cn_raw));
-        }
-        return cn_values;
+        // Claude Generated (Dec 16, 2026, lgfnff LG0c): this branch built the list inside
+        // '#pragma omp parallel for' with neighbors[i].push_back(j) AND neighbors[j].push_back(i),
+        // i.e. row i wrote into the vector of atom j that another thread owned (data race, the
+        // comment claimed the opposite). With one thread the list of atom a was every k < a
+        // ascending, then every j > a ascending (fully ascending), and the CN sum ran in that order.
+        // calculateGFNFFCNWithNeighbors() builds exactly that list without a race (serial pass, or
+        // per-row upper lists merged in row order) and sums with the same statements, so the result
+        // is bitwise the one-thread result of the former code for every thread count.
+        return calculateGFNFFCNWithNeighbors(atoms, geometry_bohr, cn_cutoff_bohr, kn, cnmax,
+            nullptr, 1, nullptr).cn_values;
 
     } else {
         // ============================================================
