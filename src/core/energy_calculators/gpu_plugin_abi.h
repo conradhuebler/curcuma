@@ -109,10 +109,12 @@
 //      EEQSolver gained m_fp32_free_in (Phase2FreeInputs), m_eeq_fp32 and the FP32 variant/counter members.
 // 39 = Dec 15 2026, feature/gfnff-large-systems (C2-2, -gfnff.eeq_matrix_free): EEQSolver gained m_eeq_matrix_free,
 //      m_phase2_free_active, m_free_fallbacks, m_matrix_free_skip_reported.
+// 40 = Dec 16 2026, feature/gfnff-large-systems (P2-1, packed Phase-1 EEQ matrix): EEQSolver gained
+//      m_ppcg_packed_tiles and m_packed_fallback_expand (std::function).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 39
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 40
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

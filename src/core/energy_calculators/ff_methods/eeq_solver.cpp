@@ -2451,7 +2451,10 @@ Vector EEQSolver::dispatchSolve(
         if (m_verbosity >= 1)
             CurcumaLogger::warn("EEQ: projected PCG did not converge, using the exact Schur-Cholesky solve for this step");
         m_ppcg_packed = nullptr;
-        expandPackedPhase2(natoms, nfrag);   // fills A (= m_phase2_A) and its deferred constraint block
+        if (m_packed_fallback_expand)
+            m_packed_fallback_expand();      // P2-1 (Dec 2026): Phase 1, fills the caller's A (both triangles, constraints)
+        else
+            expandPackedPhase2(natoms, nfrag);   // fills A (= m_phase2_A) and its deferred constraint block
         packed_ppcg_failed = true;
     }
 
@@ -3108,6 +3111,7 @@ Vector EEQSolver::solveWithProjectedPCG(
     // Jacobi preconditioner and its per-fragment sums (for the projected preconditioner).
     // Dec 2026 (H5): with the packed Phase-2 storage every read of A_nn goes through m_ppcg_packed.
     const PackedUpperBlocks* const PK = m_ppcg_packed;
+    const bool PKT = PK && m_ppcg_packed_tiles;   // P2-1 (Dec 2026): packed Phase-1 matrix, dense tile product
     Vector Minv;
     // C1 (Dec 2026): with FP32 storage the Jacobi diagonal is read from the FP32 matrix (it only steers the CG).
     const PackedUpperBlocks* const PKF = (PK && PK->fp32) ? PK : nullptr;
@@ -3249,6 +3253,25 @@ Vector EEQSolver::solveWithProjectedPCG(
                 const int ni = std::min(matvec_block, natoms - i0);
                 auto xi = x.segment(i0, ni);
                 auto own = mv_own.segment(i0, ni);
+                if (PKT) {
+                    // Claude Generated (Dec 2026, P2-1): packed Phase-1 matrix. The tiles of the full-matrix branch
+                    // below as views into block row I (the H5 form before H7b): same tile shapes, same kernels, and
+                    // every element keeps its address modulo 64 bytes (PackedUpperBlocks::layout), so the product is
+                    // bitwise the one with the full matrix.
+                    using PackedTile = Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>,
+                                                  0, Eigen::OuterStride<>>;
+                    const double* rp = PK->row(i0);
+                    const Eigen::Index st = static_cast<Eigen::Index>(PK->stride[I]);
+                    own.noalias() = PackedTile(rp + i0, ni, ni, Eigen::OuterStride<>(st)) * xi;
+                    for (int J = I + 1; J < nb; ++J) {
+                        const int j0 = J * matvec_block;
+                        const int nj = std::min(matvec_block, natoms - j0);
+                        const PackedTile blk(rp + j0, ni, nj, Eigen::OuterStride<>(st));
+                        own.noalias() += blk * x.segment(j0, nj);
+                        mv_tpart.col(I).segment(j0, nj).noalias() = blk.transpose() * xi;
+                    }
+                    continue;
+                }
                 if (PK) {
                     // Dec 2026 (H5): the same tiles as views into the packed block row I (stride PK->stride[I];
                     // every element keeps its address modulo 64 bytes, see PackedUpperBlocks).
@@ -4475,7 +4498,27 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     }
 
     // Build AUGMENTED EEQ matrix A (m x m)
-    Matrix A = Matrix::Zero(m, m);
+    // Claude Generated (Dec 2026, P2-1): on the projected-PCG path the atom block is stored as upper block rows
+    // (PackedUpperBlocks, as the Phase-2 matrix since H5: half the memory) and the 0/1 constraint block only as the
+    // atom -> fragment map the PCG reads. The PCG product runs the dense tile kernels on views into the block rows
+    // (m_ppcg_packed_tiles), so the charges are bitwise those of the full matrix; a direct-solver fallback expands the
+    // full A first (m_packed_fallback_expand). Same gate as the packed Phase-2 matrix (size, resolved method, block).
+    const bool p1_packed = topology.has_value() && nfrag > 0 && natoms >= kPackedPhase2MinAtoms
+        && !m_method_override
+        && resolveMethod(m_solve_method, natoms, nfrag, m_ppcg_min_atoms, m_ppcg_min_nfrag) == EEQSolveMethod::ProjectedPCG
+        && ppcgMatvecBlock() == kPpcgMatvecBlockRows;
+    PackedUpperBlocks P1;                 // P2-1: packed atom block (p1_packed), else empty
+    std::vector<int> p1_atom_frag;        // P2-1: atom -> fragment (0-based, -1 none) instead of the constraint rows
+    std::vector<double*> p1_rows;         // P2-1: P1.row(i), so the build needs no division per element
+    Matrix A;
+    if (p1_packed) {
+        P1.layout(natoms, m);             // stride and offsets keep the address modulo 64 B of the full m x m matrix
+        p1_atom_frag.assign(natoms, -1);
+        p1_rows.resize(natoms);
+        for (int i = 0; i < natoms; ++i) p1_rows[i] = P1.row(i);
+    } else {
+        A = Matrix::Zero(m, m);
+    }
     Vector x = Vector::Zero(m);
 
     // Phase 1 EEQ diagnostic output (Claude Generated February 2026)
@@ -4502,7 +4545,10 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
         //
         // Our chi(i) already includes CNF term once (line 765), so just use it directly:
         x(i) = chi(i);  // ✅ FIXED: chi already includes CNF from line 765
-        A(i, i) = gam(i) + TSQRT2PI / std::sqrt(alpha(i));
+        if (p1_packed)
+            p1_rows[i][i] = gam(i) + TSQRT2PI / std::sqrt(alpha(i));
+        else
+            A(i, i) = gam(i) + TSQRT2PI / std::sqrt(alpha(i));
     }
 
     // (RHS diagnostic moved to full A-matrix diagnostic block below)
@@ -4547,11 +4593,20 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
         #pragma omp for schedule(dynamic, 32)
         for (int i = 0; i < natoms; ++i) {
             topologicalDistanceRow(i, topo_graph, topo_row.data(), topo_pq);
+            // P2-1 (Dec 2026): packed storage keeps (j, i) in row j (j < i) and, inside the diagonal tile of row i
+            // (j >= i0), also (i, j); every slot the PCG reads is written exactly once, by this row i.
+            const int i0 = p1_packed ? (i / P1.block) * P1.block : 0;
+            double* const ri = p1_packed ? p1_rows[i] : nullptr;
             for (int j = 0; j < i; ++j) {
                 double r = topologicalDistanceToBohr(topo_row[j]);  // Topological distance in Bohr
 
                 if (r > 1e6) {
                     // Unconnected atoms - use zero Coulomb term
+                    if (p1_packed) {
+                        p1_rows[j][i] = 0.0;
+                        if (j >= i0) ri[j] = 0.0;
+                        continue;
+                    }
                     A(i, j) = 0.0;
                     A(j, i) = 0.0;
                     continue;
@@ -4563,6 +4618,11 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
                 double erf_gamma = curcuma_erf(gammij * r);
                 double coulomb = erf_gamma / r;
 
+                if (p1_packed) {
+                    p1_rows[j][i] = coulomb;
+                    if (j >= i0) ri[j] = coulomb;
+                    continue;
+                }
                 A(i, j) = coulomb;
                 A(j, i) = coulomb;
             }
@@ -4633,6 +4693,10 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
             }
 
             if (in_fragment) {
+                if (p1_packed) {   // P2-1 (Dec 2026): the map the PCG reads instead of the 0/1 rows
+                    p1_atom_frag[j] = f;
+                    continue;
+                }
                 A(row, j) = 1.0;
                 A(j, row) = 1.0;
             }
@@ -4642,6 +4706,7 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     if (eeqMemCheckpointOn()) {   // P1 (Dec 2026): what lives next to the Phase-1 matrix
         auto items = memoryReport();
         items.emplace_back("phase1_A", static_cast<size_t>(A.size()) * sizeof(double));
+        items.emplace_back("phase1_packed", static_cast<size_t>(P1.data.size()) * sizeof(double));
         eeqMemCheckpoint("p1_matrix_built", items);
     }
 
@@ -4742,20 +4807,57 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
         const int saved_threads = m_ppcg_threads;
         m_ppcg_pool = pool;
         m_ppcg_threads = num_threads > 0 ? num_threads : 1;
+        // P2-1 (Dec 2026): hand the packed matrix and its fragment map to the PCG; after a fallback expansion
+        // (P1.data freed, A full) a further variant runs on the full A as before.
+        const bool use_p1 = p1_packed && A.size() == 0;
+        const std::vector<int>* const saved_atom_frag = m_ppcg_atom_frag;
+        auto restore_p1 = [&]() {
+            m_ppcg_packed = nullptr;
+            m_ppcg_packed_tiles = false;
+            m_packed_fallback_expand = nullptr;
+            m_ppcg_atom_frag = saved_atom_frag;
+        };
+        if (use_p1) {
+            m_ppcg_packed = &P1;
+            m_ppcg_packed_tiles = true;
+            m_ppcg_atom_frag = &p1_atom_frag;
+            m_packed_fallback_expand = [&]() {
+                // Full augmented A with the values of the dense build: both triangles, constraint rows, zeros elsewhere.
+                A = Matrix::Zero(m, m);
+                for (int i = 0; i < natoms; ++i) {
+                    const double* r = P1.row(i);
+                    for (int j = i; j < natoms; ++j) {
+                        A(i, j) = r[j];
+                        A(j, i) = r[j];
+                    }
+                }
+                for (int j = 0; j < natoms; ++j) {
+                    const int f = p1_atom_frag[j];
+                    if (f >= 0) {
+                        A(natoms + f, j) = 1.0;
+                        A(j, natoms + f) = 1.0;
+                    }
+                }
+                Eigen::VectorXd().swap(P1.data);
+            };
+        }
         try {
             topology_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "topology charges");
         } catch (...) {
             m_ppcg_pool = saved_pool;
             m_ppcg_threads = saved_threads;
+            if (use_p1) restore_p1();
             throw;
         }
         m_ppcg_pool = saved_pool;
         m_ppcg_threads = saved_threads;
+        if (use_p1) restore_p1();
 
     }
     if (eeqMemCheckpointOn()) {   // P1 (Dec 2026)
         auto items = memoryReport();
         items.emplace_back("phase1_A", static_cast<size_t>(A.size()) * sizeof(double));
+        items.emplace_back("phase1_packed", static_cast<size_t>(P1.data.size()) * sizeof(double));
         eeqMemCheckpoint("p1_after_solve", items);
     }
 

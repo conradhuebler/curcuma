@@ -1177,6 +1177,12 @@ private:
     const std::vector<int>* m_ppcg_atom_frag = nullptr;  ///< Phase-2 atom -> fragment (0-based, -1 none) during dispatchSolve
     struct PackedUpperBlocks;                            // defined with the Phase-2 buffers below
     const PackedUpperBlocks* m_ppcg_packed = nullptr;    ///< Dec 2026 (H5): packed A_nn for the projected PCG (Phase 2), else null
+    /// Claude Generated (Dec 2026, P2-1): m_ppcg_packed holds the Phase-1 matrix; the CG product then uses the dense
+    /// tile kernels on views into the block rows (bitwise the product with the full matrix), not ppcgRowFused.
+    bool m_ppcg_packed_tiles = false;
+    /// P2-1: set by the Phase-1 caller; expands its packed matrix into the full augmented A that dispatchSolve
+    /// received, before a direct-solver fallback (Phase 2 expands m_phase2_packed with expandPackedPhase2 instead).
+    std::function<void()> m_packed_fallback_expand;
     CxxThreadPool* m_ppcg_pool = nullptr;     ///< pool for the parallel build (dispatchSolve)
     /// Claude Generated (Oct 2026): Phase-2 matrix whose constraint block was not written because the
     /// projected PCG does not read it; filled by fillDeferredConstraintBlock before a direct-solver fallback.
