@@ -350,8 +350,8 @@ std::vector<GFNFFDispersion> FFWorkspace::releaseD4DispersionStorage()
 }
 
 // Claude Generated (Dec 2026, H11): compact D4 pair storage. Conditions: GFN-FF, fused C6 view (C6 and dC6/dCN
-// are then evaluated in the loop and no per-step C6 refresh writes the list), per-atom zeta known, no periodic
-// cell (the cell path reuses the full list as build storage). Every pair is checked bit for bit: r4r2ij and
+// are then evaluated in the loop and no per-step C6 refresh writes the list), per-atom zeta known; with or without
+// a periodic cell (the compact kernel forms the minimum image as the full one does). Every pair is checked bit for bit: r4r2ij and
 // R0^2 against the table entry of its element pair, zetac6 against zeta_i * zeta_j (the product the generator
 // stored), r_cut against the list value. One mismatch keeps the full list (and stops retrying for this list).
 void FFWorkspace::compactD4Pairs()
@@ -359,8 +359,7 @@ void FFWorkspace::compactD4Pairs()
     if (m_d4_is_compact || m_d4_compact_rejected || m_d4_dispersions.empty())
         return;
     const D4FusedC6View* fv = m_d4_fused_c6;
-    if (!fv || !fv->slot || fv->K <= 0 || !m_d4_atom_zeta || static_cast<int>(m_d4_atom_zeta->size()) != m_natoms
-        || m_cell_bohr.active) {
+    if (!fv || !fv->slot || fv->K <= 0 || !m_d4_atom_zeta || static_cast<int>(m_d4_atom_zeta->size()) != m_natoms) {
         return;   // conditions may change (view set later): no rejection mark
     }
     const int K = fv->K;

@@ -1197,6 +1197,17 @@ private:
     const Matrix* m_ppcg_geometry = nullptr;  ///< Phase-2 geometry (Bohr) during dispatchSolve; null in Phase 1
     const std::vector<int>* m_ppcg_atom_frag = nullptr;  ///< Phase-2 atom -> fragment (0-based, -1 none) during dispatchSolve
     struct PackedUpperBlocks;                            // defined with the Phase-2 buffers below
+    /// Claude Generated (Dec 2026, size-limit plan B5): Phase-1 matrix without N^2 storage. All pairs beyond the 12 A
+    /// bond-path cutoff have the same distance R0 and, where erf(R0/sqrt(a_i+a_j)) = 1, the same element c = 1/R0, so
+    /// A = c (J - I) + diag(d) + S with S sparse (near pairs, A_ij - c, both triangles in CSR).
+    struct Phase1Sparse {
+        double c = 0.0;                 ///< element of a far pair
+        std::vector<double> diag;       ///< A_ii
+        std::vector<size_t> rowptr;     ///< CSR of S
+        std::vector<int> col;
+        std::vector<double> val;
+    };
+    const Phase1Sparse* m_ppcg_sparse = nullptr;         ///< set by the Phase-1 caller during dispatchSolve
     const PackedUpperBlocks* m_ppcg_packed = nullptr;    ///< Dec 2026 (H5): packed A_nn for the projected PCG (Phase 2), else null
     /// Claude Generated (Dec 2026, P2-1): m_ppcg_packed holds the Phase-1 matrix; the CG product then uses the dense
     /// tile kernels on views into the block rows (bitwise the product with the full matrix), not ppcgRowFused.

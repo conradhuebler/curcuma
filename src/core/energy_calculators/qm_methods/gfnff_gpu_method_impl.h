@@ -941,11 +941,14 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
             int nfrag_actual = m_gfnff->getTopologyInfo().nfrag;
             int nf = std::max(nfrag_actual, 1);
             m_eeq_z1.resize(natoms, 0.0);
-            m_eeq_Z2.resize(natoms * nf, 0.0);
+            // Dec 2026 (Claude Generated): the N x nfrag and nfrag^2 buffers serve only the WP2 + host-Schur fallback,
+            // which grows them itself. Pre-allocated only while small (20000 waters in 100k atoms: 16 GB and 3.2 GB).
+            constexpr size_t kPreallocMax = size_t(32) << 20;   // doubles
+            if (static_cast<size_t>(natoms) * nf <= kPreallocMax) m_eeq_Z2.resize(static_cast<size_t>(natoms) * nf, 0.0);
             m_eeq_charges_gpu.resize(natoms, 0.0);
             // CPU Schur workspace: [S: nf×nf | rhs: nf | lambda: nf]
             // Avoids Eigen MatrixXd/VectorXd heap allocs in the nfrag>1 hot path.
-            m_schur_workspace.assign(nf * (nf + 2), 0.0);
+            if (static_cast<size_t>(nf) * (nf + 2) <= kPreallocMax) m_schur_workspace.assign(nf * (nf + 2), 0.0);
         }
 
         // === 1. Create GPU workspace from full parameter set ===
@@ -1883,8 +1886,12 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // Guard: z1, Z2 and charges buffers must be large enough
         if (static_cast<int>(m_eeq_z1.size()) < N)
             m_eeq_z1.resize(N, 0.0);
-        if (static_cast<int>(m_eeq_Z2.size()) < N * m_eeq_nfrag)
-            m_eeq_Z2.resize(N * m_eeq_nfrag, 0.0);
+        // Dec 2026: m_eeq_Z2 is grown at its users (ensure_Z2), not on every step
+        auto ensure_Z2 = [&]() -> double* {
+            const size_t need = static_cast<size_t>(N) * m_eeq_nfrag;
+            if (m_eeq_Z2.size() < need) m_eeq_Z2.resize(need, 0.0);
+            return m_eeq_Z2.data();
+        };
         if (static_cast<int>(m_eeq_charges_gpu.size()) < N)
             m_eeq_charges_gpu.resize(N, 0.0);
 
@@ -2178,7 +2185,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                             m_gpu_workspace->getDeviceRHSConstraintsPtr(),
                             m_eeq_fraglist,
                             m_eeq_z1.data(),
-                            m_eeq_Z2.data(),
+                            ensure_Z2(),
                             eeq_cutoff_sq,
                             force_refactor);
                     }
@@ -2317,7 +2324,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                             nullptr,  // d_rhs_constraints not used by WP2
                             m_eeq_fraglist,
                             m_eeq_z1.data(),
-                            m_eeq_Z2.data(),
+                            ensure_Z2(),
                             eeq_cutoff_sq,
                             force_refactor);
                         // On further failure: fall through to CPU EEQ at line 622
@@ -2339,7 +2346,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                     eeq_params.rhs_atoms.data(),
                     eeq_params.rhs_constraints.data(),
                     m_eeq_z1.data(),
-                    m_eeq_Z2.data(),
+                    ensure_Z2(),
                     eeq_cutoff_sq,
                     force_refactor);
                 // update cached topology data in case it changed

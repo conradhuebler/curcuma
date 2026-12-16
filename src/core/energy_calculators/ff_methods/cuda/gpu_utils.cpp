@@ -82,7 +82,14 @@ GfnffMemoryModel gfnffMemoryModel(int natoms, bool fp32_eeq = false)
     if (fp32_eeq) {
         // G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32: d_Af 4 N^2 (both triangles), the tile partials of the
         // matrix-free FP64 matvec 8 N ceil(N/128), no cuBLAS symv stack (own matvec kernel); other terms as below.
-        const double dense32 = 4.0 * N * N + 8.0 * N * std::ceil(N / 128.0);
+        // B1 (Dec 2026): CURCUMA_EEQ_FP32_PACKED=1 stores the lower triangle in 128 x 128 tiles
+        const char* e_packed = std::getenv("CURCUMA_EEQ_FP32_PACKED");
+        const double nT = std::ceil(N / 128.0);
+        double matrix32 = (e_packed && std::atoi(e_packed) != 0) ? 4.0 * 16384.0 * 0.5 * nT * (nT + 1.0) : 4.0 * N * N;
+        // B6 (Dec 2026): CURCUMA_EEQ_GPU_FREE=1|2 stores no matrix
+        const char* e_free = std::getenv("CURCUMA_EEQ_GPU_FREE");
+        if (e_free && (std::atoi(e_free) == 1 || std::atoi(e_free) == 2)) matrix32 = 0.0;
+        const double dense32 = matrix32 + 8.0 * N * nT;
         m.steady = static_cast<size_t>(8.0 * npairs + dense32 + 14336.0 * N + 200.0 * 1048576.0);
         m.transient = 0;
         return m;

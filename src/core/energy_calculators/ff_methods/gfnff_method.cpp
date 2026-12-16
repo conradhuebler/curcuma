@@ -2605,7 +2605,7 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
         curcuma::ScopedBlasThreads rebuild_omp_threads(rebuild_threads);
         // L1 (Nov 2026, Claude Generated): with a cell, build into the storage of the former list (same list)
         std::vector<GFNFFDispersion> storage;
-        const bool reuse = m_workspace && !m_skip_host_disp_pairs && m_cell_bohr_ortho.active
+        const bool reuse = m_workspace && !m_skip_host_disp_pairs && m_cell_bohr_ortho.active && !want_compact
                            && m_parameters.value("list_fast_rebuild", true);
         if (reuse)
             storage = m_workspace->releaseD4DispersionStorage();
@@ -13161,7 +13161,7 @@ bool GFNFF::repulsionDeviceInputs(RepulsionDeviceInputs& out) const
 bool GFNFF::d4CompactBuildWanted() const
 {
     static const bool off = [] { const char* e = std::getenv("CURCUMA_D4_COMPACT_BUILD"); return e && std::string(e) == "0"; }();
-    if (off || m_keep_full_parameter_set || m_cell_bohr_ortho.active || m_skip_host_disp_pairs)
+    if (off || m_keep_full_parameter_set || m_skip_host_disp_pairs)   // with a cell too (Dec 2026): the compact kernel forms the minimum image
         return false;
     if (!m_parameters.value("dispersion_c6_update", true) || !m_parameters.value("disp_c6_fused", true))
         return false;

@@ -2444,7 +2444,7 @@ Vector EEQSolver::dispatchSolve(
     // fails, the packed matrix is expanded into A (both triangles, constraint block) and the direct solve
     // below runs on it as before (the ProjectedPCG branch is then skipped).
     bool packed_ppcg_failed = false;
-    if (method_to_use == EEQSolveMethod::ProjectedPCG && (m_ppcg_packed || m_phase2_free_active)) {
+    if (method_to_use == EEQSolveMethod::ProjectedPCG && (m_ppcg_packed || m_ppcg_sparse || m_phase2_free_active)) {
         static const Matrix kEmpty;
         const Vector rhs_atoms = x.head(natoms);
         const Vector rhs_constraints = x.tail(nfrag);
@@ -2454,6 +2454,7 @@ Vector EEQSolver::dispatchSolve(
         if (m_verbosity >= 1)
             CurcumaLogger::warn("EEQ: projected PCG did not converge, using the exact Schur-Cholesky solve for this step");
         m_ppcg_packed = nullptr;
+        m_ppcg_sparse = nullptr;
         if (m_packed_fallback_expand)
             m_packed_fallback_expand();      // P2-1 (Dec 2026): Phase 1, fills the caller's A (both triangles, constraints)
         else
@@ -3114,15 +3115,18 @@ Vector EEQSolver::solveWithProjectedPCG(
     // Jacobi preconditioner and its per-fragment sums (for the projected preconditioner).
     // Dec 2026 (H5): with the packed Phase-2 storage every read of A_nn goes through m_ppcg_packed.
     const PackedUpperBlocks* const PK = m_ppcg_packed;
+    const Phase1Sparse* const SP = m_ppcg_sparse;   // B5 (Dec 2026): Phase 1 as constant + sparse
     const bool PKT = PK && m_ppcg_packed_tiles;   // P2-1 (Dec 2026): packed Phase-1 matrix, dense tile product
     Vector Minv;
     // C1 (Dec 2026): with FP32 storage the Jacobi diagonal is read from the FP32 matrix (it only steers the CG).
     const PackedUpperBlocks* const PKF = (PK && PK->fp32) ? PK : nullptr;
     // C2-2 (Dec 2026): -gfnff.eeq_matrix_free, no stored matrix: diagonal, local-inverse blocks and every CG product
     // from the build inputs (the same statements as the matrix build, so diagonal and blocks equal the stored path).
-    const bool FREE = !PK && m_phase2_free_active && m_fp32_free_in.geometry && m_fp32_free_in.alpha && m_fp32_free_in.gam;
+    const bool FREE = !PK && !SP && m_phase2_free_active && m_fp32_free_in.geometry && m_fp32_free_in.alpha && m_fp32_free_in.gam;
     constexpr double kTsqrt2piFree = 0.797884560802866;   // TSQRT2PI of calculateFinalCharges
-    if (FREE) {
+    if (SP) {
+        Minv = Eigen::Map<const Eigen::VectorXd>(SP->diag.data(), natoms).cwiseInverse();
+    } else if (FREE) {
         Minv.resize(natoms);
         for (int i = 0; i < natoms; ++i)
             Minv(i) = m_fp32_free_in.gam[i] + kTsqrt2piFree / std::sqrt(m_fp32_free_in.alpha[i]);
@@ -3222,7 +3226,7 @@ Vector EEQSolver::solveWithProjectedPCG(
     // Matrix every tile wrote y with stride nb and threads on neighbouring block rows shared cache lines. Same values.
     Eigen::MatrixXd mv_tpart;        // column I: transposed contributions of block row I (rows >= I*block used)
     Vector mv_own;                   // own_I per block row
-    if (natoms > 0) {
+    if (natoms > 0 && !SP) {   // B5: the sparse product needs no tile scratch (N^2/block doubles)
         mv_tpart.resize(natoms, mv_nblocks);
         mv_own.resize(natoms);
     }
@@ -3345,7 +3349,27 @@ Vector EEQSolver::solveWithProjectedPCG(
     };
     // C1 (Dec 2026): measurement variant 4 of -gfnff.eeq_fp32 runs every CG product matrix-free in FP64 (matvec_free below)
     std::function<void(const Vector&, Vector&)> free_all;
+    // Claude Generated (Dec 2026, B5): y = c (sum x - x_i) + d_i x_i + sum_j S_ij x_j. Every row is summed by one thread
+    // in CSR order, the sum over x serially: the result does not depend on the thread count.
+    auto matvec_sparse = [&](const Vector& x, Vector& y) {
+        double sx = 0.0;
+        for (int i = 0; i < natoms; ++i) sx += x(i);
+        constexpr int kRows = 2048;
+        const int nchunk = (natoms + kRows - 1) / kRows;
+        std::atomic<int> next(0);
+        run_team(std::max(1, std::min(m_ppcg_threads, nchunk)), [&](int) {
+            for (int b = next.fetch_add(1); b < nchunk; b = next.fetch_add(1)) {
+                const int i1 = std::min(natoms, (b + 1) * kRows);
+                for (int i = b * kRows; i < i1; ++i) {
+                    double acc = SP->c * (sx - x(i)) + SP->diag[i] * x(i);
+                    for (size_t k = SP->rowptr[i]; k < SP->rowptr[i + 1]; ++k) acc += SP->val[k] * x(SP->col[k]);
+                    y(i) = acc;
+                }
+            }
+        });
+    };
     auto matvec_any = [&](const Vector& x, Vector& y) {
+        if (SP) { matvec_sparse(x, y); return; }
         if (free_all) free_all(x, y);
         else if (PKF) matvec_kernel_f32(x, y);
         else matvec_kernel(x, y);
@@ -4604,10 +4628,39 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     // atom -> fragment map the PCG reads. The PCG product runs the dense tile kernels on views into the block rows
     // (m_ppcg_packed_tiles), so the charges are bitwise those of the full matrix; a direct-solver fallback expands the
     // full A first (m_packed_fallback_expand). Same gate as the packed Phase-2 matrix (size, resolved method, block).
-    const bool p1_packed = topology.has_value() && nfrag > 0 && natoms >= kPackedPhase2MinAtoms
+    // B5 (Dec 2026): CURCUMA_EEQ_P1_TEST_MIN_ATOMS lowers the size gate of the constant + sparse path for validation on
+    // small structures (only together with CURCUMA_EEQ_P1_SPARSE); CURCUMA_EEQ_P1_TRACE prints the path taken to stderr.
+    int p1_min_atoms = kPackedPhase2MinAtoms;
+    if (const char* t = std::getenv("CURCUMA_EEQ_P1_TEST_MIN_ATOMS"))
+        if (const char* e = std::getenv("CURCUMA_EEQ_P1_SPARSE"))
+            if (std::atoi(e) != 0) p1_min_atoms = std::max(1, std::atoi(t));
+    static const bool p1_trace = std::getenv("CURCUMA_EEQ_P1_TRACE") != nullptr;
+    bool p1_packed = topology.has_value() && nfrag > 0 && natoms >= p1_min_atoms
         && !m_method_override
         && resolveMethod(m_solve_method, natoms, nfrag, m_ppcg_min_atoms, m_ppcg_min_nfrag) == EEQSolveMethod::ProjectedPCG
         && ppcgMatvecBlock() == kPpcgMatvecBlockRows;
+    // Claude Generated (Dec 2026, B5): CURCUMA_EEQ_P1_SPARSE=1 stores the Phase-1 matrix as constant + sparse (Phase1Sparse).
+    // Only if the far-pair element is the same for every pair, i.e. erf saturates for the largest alpha; else dense.
+    bool p1_sparse = false;
+    bool p1_per_fragment = false;   // =2: one projected CG per fragment (the far-pair constant drops out, see solve below)
+    Phase1Sparse P1S;
+    if (p1_packed) {
+        const char* e = std::getenv("CURCUMA_EEQ_P1_SPARSE");
+        if (e && std::atoi(e) != 0) {
+            double amax = 0.0;
+            for (int i = 0; i < natoms; ++i) amax = std::max(amax, static_cast<double>(alpha(i)));
+            const double R0 = topologicalDistanceToBohr(kRabdCutoffF);
+            if (curcuma_erf(R0 / std::sqrt(2.0 * amax)) == 1.0) {
+                p1_sparse = true;
+                p1_per_fragment = std::atoi(e) >= 2;
+                P1S.c = 1.0 / R0;
+                P1S.diag.assign(natoms, 0.0);
+            } else
+                CurcumaLogger::warn(fmt::format("Phase 1 EEQ: erf not saturated at the far distance (max alpha {:.3f}), "
+                                                "using the dense matrix", amax));
+        }
+    }
+    if (!p1_sparse && natoms < kPackedPhase2MinAtoms) p1_packed = false;   // the packed dense layout keeps its size gate
     PackedUpperBlocks P1;                 // P2-1: packed atom block (p1_packed), else empty
     std::vector<int> p1_atom_frag;        // P2-1: atom -> fragment (0-based, -1 none) instead of the constraint rows
     std::vector<double*> p1_rows;         // P2-1: P1.row(i), so the build needs no division per element
@@ -4617,7 +4670,7 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     // hands its block back afterwards, so the Phase-2 build after it reuses the touched pages. Every slot a reader uses
     // is written by the build that precedes the read (Phase 1 here, Phase 2 in calculateFinalCharges); the Phase-2
     // storage is marked inactive. Not with eeq_fp32 / eeq_matrix_free (their Phase 2 keeps no FP64 block).
-    const bool p1_share = p1_packed && !m_eeq_fp32 && !m_eeq_matrix_free;
+    const bool p1_share = p1_packed && !p1_sparse && !m_eeq_fp32 && !m_eeq_matrix_free;
     auto p1_swap_storage = [&]() {
         std::swap(P1.n, m_phase2_packed.n);
         P1.off.swap(m_phase2_packed.off);
@@ -4627,7 +4680,9 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
         P1.active = false;
     };
     if (p1_share && m_phase2_packed.data.size() > 0 && !m_phase2_packed.fp32) p1_swap_storage();
-    if (p1_packed) {
+    if (p1_sparse) {
+        p1_atom_frag.assign(natoms, -1);
+    } else if (p1_packed) {
         P1.layout(natoms, m);             // stride and offsets keep the address modulo 64 B of the full m x m matrix
                                           // (keeps a borrowed block of this layout, else frees it and allocates)
         p1_atom_frag.assign(natoms, -1);
@@ -4662,7 +4717,9 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
         //
         // Our chi(i) already includes CNF term once (line 765), so just use it directly:
         x(i) = chi(i);  // ✅ FIXED: chi already includes CNF from line 765
-        if (p1_packed)
+        if (p1_sparse)
+            P1S.diag[i] = gam(i) + TSQRT2PI / std::sqrt(alpha(i));
+        else if (p1_packed)
             p1_rows[i][i] = gam(i) + TSQRT2PI / std::sqrt(alpha(i));
         else
             A(i, i) = gam(i) + TSQRT2PI / std::sqrt(alpha(i));
@@ -4688,7 +4745,67 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     // → Larger Coulomb terms → Larger charges → Wrong dispersion
     //
     // Claude Generated December 2025
-    if (topology.has_value()) {
+    if (topology.has_value() && p1_sparse) {
+        // Claude Generated (Dec 2026, B5): near pairs only. Same Dijkstra as topologicalDistanceRow (float32 path sums,
+        // row i decides the pair (i, j) with j < i, as in the dense build), but only the touched entries are visited
+        // and reset, so a row costs O(neighbourhood) instead of O(N).
+        const TopoGraph topo_graph = buildTopologicalGraph(atoms, *topology);
+        std::vector<std::vector<std::pair<int, double>>> lower(natoms);
+        #pragma omp parallel
+        {
+        std::vector<float> dist(natoms, kRabdCutoffF);
+        std::vector<int> touched;
+        TopoDijkstraQueue pq;
+        #pragma omp for schedule(dynamic, 256)
+        for (int i = 0; i < natoms; ++i) {
+            touched.clear();
+            dist[i] = 0.0f;
+            touched.push_back(i);
+            pq.push({0.0f, i});
+            while (!pq.empty()) {
+                auto [d, u] = pq.top();
+                pq.pop();
+                if (d > dist[u]) continue;
+                if (d > kTdistThrF) continue;
+                for (const auto& edge : topo_graph[u]) {
+                    const float nd = d + edge.weight;
+                    if (nd < dist[edge.to]) {
+                        if (dist[edge.to] == kRabdCutoffF) touched.push_back(edge.to);
+                        dist[edge.to] = nd;
+                        pq.push({nd, edge.to});
+                    }
+                }
+            }
+            std::sort(touched.begin(), touched.end());
+            for (int j : touched) {
+                if (j < i && dist[j] <= kTdistThrF) {
+                    const double r = topologicalDistanceToBohr(dist[j]);
+                    const double gammij = 1.0 / std::sqrt(alpha(i) + alpha(j));
+                    lower[i].push_back({j, curcuma_erf(gammij * r) / r - P1S.c});
+                }
+                dist[j] = kRabdCutoffF;
+            }
+        }
+        }  // omp parallel
+        P1S.rowptr.assign(natoms + 1, 0);
+        for (int i = 0; i < natoms; ++i)
+            for (const auto& [j, v] : lower[i]) { ++P1S.rowptr[i + 1]; ++P1S.rowptr[j + 1]; }
+        for (int i = 0; i < natoms; ++i) P1S.rowptr[i + 1] += P1S.rowptr[i];
+        P1S.col.resize(P1S.rowptr[natoms]);
+        P1S.val.resize(P1S.rowptr[natoms]);
+        std::vector<size_t> fill_at(P1S.rowptr.begin(), P1S.rowptr.end() - 1);
+        for (int i = 0; i < natoms; ++i) {
+            for (const auto& [j, v] : lower[i]) {
+                P1S.col[fill_at[i]] = j; P1S.val[fill_at[i]++] = v;
+                P1S.col[fill_at[j]] = i; P1S.val[fill_at[j]++] = v;
+            }
+            std::vector<std::pair<int, double>>().swap(lower[i]);
+        }
+        if (m_verbosity >= 1)
+            CurcumaLogger::info(fmt::format("Phase 1 EEQ: constant + sparse matrix, {:.1f} near pairs per atom, {:.0f} MB "
+                                            "(CURCUMA_EEQ_P1_SPARSE)", 0.5 * P1S.col.size() / natoms,
+                                            P1S.col.size() * 12.0 / 1048576.0));
+    } else if (topology.has_value()) {
         // Use Dijkstra topological distances (sparse graph, O(N·E·logN))
         // Claude Generated (Dec 2026): computed one source row at a time inside the matrix build
         // (per-thread float row + heap) instead of a dense N x N double matrix plus an N^2 float
@@ -4891,6 +5008,108 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
         std::cerr << "==================================================" << std::endl;
     }
 
+    // Claude Generated (Dec 2026, B5): Phase 1 fragment by fragment. With A = c J + B (J all ones, B = S + diag(A_ii - c))
+    // the term c J q = c Q 1 is fixed by the constraints (Q = total charge) and only shifts the Lagrange multipliers, and
+    // B has no entries between atoms without a short bond path. If no entry of B connects two constraint fragments, the
+    // problem is exactly one independent constrained solve per fragment: projected CG with the Jacobi constraint
+    // preconditioner of solveWithProjectedPCG. Each fragment is solved serially by one thread (thread-count independent).
+    // Returns an empty vector (-> global solve) if the blocks are coupled or a fragment does not converge.
+    std::vector<int> p1f_ptr, p1f_atoms, p1f_local;
+    if (p1_per_fragment) {
+        bool separable = true;
+        for (int i = 0; i < natoms && separable; ++i) {
+            if (p1_atom_frag[i] < 0) { separable = false; break; }
+            for (size_t k = P1S.rowptr[i]; k < P1S.rowptr[i + 1]; ++k)
+                if (p1_atom_frag[P1S.col[k]] != p1_atom_frag[i]) { separable = false; break; }
+        }
+        if (separable) {
+            p1f_ptr.assign(nfrag + 1, 0);
+            p1f_atoms.resize(natoms);
+            p1f_local.resize(natoms);
+            for (int i = 0; i < natoms; ++i) ++p1f_ptr[p1_atom_frag[i] + 1];
+            for (int f = 0; f < nfrag; ++f) p1f_ptr[f + 1] += p1f_ptr[f];
+            std::vector<int> at(p1f_ptr.begin(), p1f_ptr.end() - 1);
+            for (int i = 0; i < natoms; ++i) {
+                const int f = p1_atom_frag[i];
+                p1f_local[i] = at[f] - p1f_ptr[f];
+                p1f_atoms[at[f]++] = i;
+            }
+        } else {
+            p1_per_fragment = false;
+            if (m_verbosity >= 1)
+                CurcumaLogger::info("Phase 1 EEQ: constraint fragments are coupled by short bond paths, using the global solve");
+        }
+    }
+    auto solve_per_fragment = [&](const Vector& rhs) -> Vector {
+        const auto t_start = std::chrono::steady_clock::now();
+        Vector out(natoms);
+        std::atomic<bool> ok(true);
+        std::atomic<int> max_iters(0);
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads > 0 ? num_threads : 1)
+        for (int f = 0; f < nfrag; ++f) {
+            if (!ok.load()) continue;
+            const int a0 = p1f_ptr[f], n = p1f_ptr[f + 1] - a0;
+            if (n == 0) { ok = false; continue; }
+            const int* at = p1f_atoms.data() + a0;
+            Eigen::VectorXd b(n), Minv(n), q(n), r(n), z(n), pv(n), Ap(n);
+            for (int k = 0; k < n; ++k) { b(k) = rhs(at[k]); Minv(k) = 1.0 / P1S.diag[at[k]]; }
+            const double sM = Minv.sum();
+            auto matvec = [&](const Eigen::VectorXd& v, Eigen::VectorXd& y) {
+                for (int k = 0; k < n; ++k) {
+                    const int i = at[k];
+                    double acc = (P1S.diag[i] - P1S.c) * v(k);
+                    for (size_t e = P1S.rowptr[i]; e < P1S.rowptr[i + 1]; ++e) acc += P1S.val[e] * v(p1f_local[P1S.col[e]]);
+                    y(k) = acc;
+                }
+            };
+            auto project = [&](Eigen::VectorXd& v) { v.array() -= v.sum() / n; };
+            auto precondition = [&]() {
+                z = Minv.cwiseProduct(r);
+                z -= Minv * (z.sum() / sM);
+            };
+            q.setConstant(rhs(natoms + f) / n);
+            matvec(q, Ap);
+            r = b - Ap;
+            project(r);
+            const double tol_abs = m_ppcg_tol * (b.norm() + 1.0);
+            int it = 0;
+            bool conv = r.norm() <= tol_abs;
+            if (!conv) {
+                precondition();
+                pv = z;
+                double rz = r.dot(z);
+                while (it < m_ppcg_max_iter) {
+                    matvec(pv, Ap);
+                    const double pAp = pv.dot(Ap);
+                    if (!(pAp > 0.0)) break;
+                    const double a = rz / pAp;
+                    q += a * pv;
+                    r -= a * Ap;
+                    project(r);
+                    ++it;
+                    if (r.norm() <= tol_abs) { conv = true; break; }
+                    precondition();
+                    const double rz_new = r.dot(z);
+                    pv = z + (rz_new / rz) * pv;
+                    rz = rz_new;
+                }
+            }
+            if (!conv || !q.allFinite()) { ok = false; continue; }
+            int seen = max_iters.load();
+            while (it > seen && !max_iters.compare_exchange_weak(seen, it)) {}
+            for (int k = 0; k < n; ++k) out(at[k]) = q(k);
+        }
+        if (!ok.load()) {
+            CurcumaLogger::warn("Phase 1 EEQ: a fragment solve did not converge, using the global solve");
+            return Vector();
+        }
+        if (m_verbosity >= 1)
+            CurcumaLogger::info(fmt::format("Phase 1 EEQ: {} independent fragment solves, at most {} CG iterations, {:.2f} s",
+                                            nfrag, max_iters.load(),
+                                            std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count()));
+        return out;
+    };
+
     // A1 (Jul 2026): solve the SAME system for each fragment-charge assignment.
     // Only the constraint rows of the RHS differ between variants.
     std::vector<Vector> results;
@@ -4914,7 +5133,12 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     // charges differ by ~1e-13 depending on machine load (threaded kernels reassociate) and
     // turned the 10 ps MD tests into load-dependent coin flips.
     Vector topology_charges;
-    {
+    if (p1_per_fragment && A.size() == 0) topology_charges = solve_per_fragment(x);
+    if (p1_trace)
+        std::fprintf(stderr, "P1PATH %s natoms=%d nfrag=%d\n",
+                     topology_charges.size() == natoms ? "per_fragment" : (p1_sparse && A.size() == 0 ? "global_sparse" : "dense"),
+                     natoms, nfrag);
+    if (topology_charges.size() != natoms) {
         curcuma::ScopedBlasThreads _blas_threads(num_threads > 0 ? num_threads : 1);
         // Dec 2026 (H19): the projected PCG of Phase 1 gets the caller's pool and thread budget, as Phase 2 does.
         // Before, its matvec ran on whatever m_ppcg_threads the last Phase-2 solve had left (1 on the first
@@ -4930,17 +5154,25 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
         const std::vector<int>* const saved_atom_frag = m_ppcg_atom_frag;
         auto restore_p1 = [&]() {
             m_ppcg_packed = nullptr;
+            m_ppcg_sparse = nullptr;
             m_ppcg_packed_tiles = false;
             m_packed_fallback_expand = nullptr;
             m_ppcg_atom_frag = saved_atom_frag;
         };
         if (use_p1) {
-            m_ppcg_packed = &P1;
-            m_ppcg_packed_tiles = true;
+            if (p1_sparse) m_ppcg_sparse = &P1S;
+            else { m_ppcg_packed = &P1; m_ppcg_packed_tiles = true; }
             m_ppcg_atom_frag = &p1_atom_frag;
             m_packed_fallback_expand = [&]() {
                 // Full augmented A with the values of the dense build: both triangles, constraint rows, zeros elsewhere.
                 A = Matrix::Zero(m, m);
+                if (p1_sparse) {
+                    A.topLeftCorner(natoms, natoms).setConstant(P1S.c);
+                    for (int i = 0; i < natoms; ++i) {
+                        for (size_t k = P1S.rowptr[i]; k < P1S.rowptr[i + 1]; ++k) A(i, P1S.col[k]) += P1S.val[k];
+                        A(i, i) = P1S.diag[i];
+                    }
+                } else
                 for (int i = 0; i < natoms; ++i) {
                     const double* r = P1.row(i);
                     for (int j = i; j < natoms; ++j) {
