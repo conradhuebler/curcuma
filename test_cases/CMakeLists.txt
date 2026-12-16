@@ -975,6 +975,17 @@ endif()
 add_test(NAME pbc_cn COMMAND test_pbc_cn WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_cn PROPERTIES TIMEOUT 300 LABELS "pbc;gfnff")
 
+# Claude Generated (Dec 16, 2026, lgfnff LG1): cell-grid scans (CN, D4 pair list, topology CN) equal the
+# all-pairs scans bit for bit on random systems with edge cases, and full GFN-FF energy/gradient.
+add_executable(test_lgfnff_cell_lists unit/test_lgfnff_cell_lists.cpp)
+target_link_libraries(test_lgfnff_cell_lists curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_lgfnff_cell_lists REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_lgfnff_cell_lists COMMAND test_lgfnff_cell_lists
+    ${CMAKE_SOURCE_DIR}/test_cases/structures/bulk/peo201-water500.xyz WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_lgfnff_cell_lists PROPERTIES TIMEOUT 600 LABELS "gfnff;cn")
+
 # Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A3b): periodic D4 dispersion pair term (energy,
 # gradient incl. dC6/dCN, cut-off reduction, Verlet list under wrapping). Dispersion term only.
 add_executable(test_pbc_dispersion unit/test_pbc_dispersion.cpp)

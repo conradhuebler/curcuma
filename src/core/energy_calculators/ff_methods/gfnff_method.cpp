@@ -9999,8 +9999,12 @@ std::vector<Angle> GFNFF::generateAnglesNative(const TopologyInfo& topo_info) co
     // CN VALUE cutoff: see explanatory comment at the constexpr definition in
     // generateGFNFFAngles (~ line 3500). Distinct from cn_deriv_cutoff_sq.
     constexpr double cn_value_cutoff_sq = GFNFFCutoffs::kTopologyCNThresholdSqBohr;  // Dec 2026 (LG0a), = 40 * 40
-    auto cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, cn_value_cutoff_sq, -7.5, 4.4,
-        nullptr, &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
+    // Dec 2026 (lgfnff LG1c): same 40-Bohr CN as the topology; cell-list pass without a cell (bitwise, see there)
+    std::vector<double> cn_vec;
+    if (m_cell_bohr_ortho.active || m_atomcount < lgfnffGridMinAtoms()
+        || !CNCalculator::calculateGFNFFCNLocal(m_atoms, m_geometry_bohr, cn_value_cutoff_sq, -7.5, 4.4, cn_vec))
+        cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, cn_value_cutoff_sq, -7.5, 4.4,
+            nullptr, &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
     Vector coord_numbers = Eigen::Map<Vector>(cn_vec.data(), cn_vec.size());
 
     std::vector<Angle> angles_vec;
@@ -11714,8 +11718,14 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
     std::vector<double> cn_vec;
     {
         SetupScope sc("topo:   GFN-FF CN (full O(N^2))");
-        cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, nullptr,
-            &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
+        // Claude Generated (Dec 16, 2026, lgfnff LG1c): without a cell and from lgfnffGridMinAtoms() atoms
+        // the 40-Bohr CN comes from the cell-list pass of d4_cn_cell_list (calculateGFNFFCNLocal): pairs
+        // beyond twice the largest rcov sum add exactly +0.0 (erf saturated), the others are summed in
+        // ascending j as in the full scan, so the values are bitwise those of the full scan.
+        if (m_cell_bohr_ortho.active || m_atomcount < lgfnffGridMinAtoms()
+            || !CNCalculator::calculateGFNFFCNLocal(m_atoms, m_geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, cn_vec))
+            cn_vec = CNCalculator::calculateGFNFFCN(m_atoms, m_geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, nullptr,
+                &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
     }
     topo_info.coordination_numbers = Eigen::Map<Vector>(cn_vec.data(), cn_vec.size());
 
