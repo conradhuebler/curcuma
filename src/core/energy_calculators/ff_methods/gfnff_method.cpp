@@ -681,7 +681,7 @@ GFNFF::~GFNFF() = default;
 
 CxxThreadPool* GFNFF::threadPool() const { return m_pool.get(); }
 
-static void gfnffMemCheckpoint(const char* label);  // Dec 2026, defined with printProfileLine()
+static void gfnffMemCheckpoint(const char* label, const EEQSolver* eeq = nullptr);  // Dec 2026, defined with printProfileLine()
 
 std::unique_ptr<GFNFFParameterSet> GFNFF::makeParameterSetCache(const GFNFFParameterSet& p) const
 {
@@ -1285,7 +1285,8 @@ void readProcessMemoryMB(double& rss_mb, double& hwm_mb)
 }  // namespace
 
 /// Claude Generated (Dec 2026): VmRSS/VmHWM checkpoint line GFNFFMEMCP at verbosity >= 3 (set-up peak search).
-static void gfnffMemCheckpoint(const char* label)
+/// P1 (Dec 2026): with eeq != nullptr the line also lists the EEQ solver's non-empty buffers (name=MiB).
+static void gfnffMemCheckpoint(const char* label, const EEQSolver* eeq)
 {
     // Also CURCUMA_GFNFF_MEMCP=1: the set-up may run below the user's verbosity (scoped by the capability)
     static const bool env_on = [] { const char* e = std::getenv("CURCUMA_GFNFF_MEMCP"); return e && *e && *e != '0'; }();
@@ -1293,7 +1294,11 @@ static void gfnffMemCheckpoint(const char* label)
         return;
     double rss = 0, hwm = 0;
     readProcessMemoryMB(rss, hwm);
-    fmt::print(stderr, "GFNFFMEMCP {} rss_mb={:.0f} hwm_mb={:.0f}\n", label, rss, hwm);
+    std::string extra;
+    if (eeq)
+        for (const auto& [name, bytes] : eeq->memoryReport())
+            if (bytes > 0) extra += fmt::format(" [{}]={:.0f}MiB", name, static_cast<double>(bytes) / 1048576.0);
+    fmt::print(stderr, "GFNFFMEMCP {} rss_mb={:.0f} hwm_mb={:.0f}{}\n", label, rss, hwm, extra);
 }
 
 void GFNFF::printProfileLine(double t_calc_ms, double srab_ms, double d4list_ms, double lists_ms, double hbxb_ms,
@@ -5125,7 +5130,7 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSet()
     // Dec 2026: the Phase-2 solve of the topology set-up was the only user of the EEQ solver's own
     // distance buffer (N(N+1)/2 doubles); release it now instead of carrying it through the set-up.
     if (m_eeq_solver) m_eeq_solver->releaseOwnDistanceBuffer();
-    gfnffMemCheckpoint("after_topology");   // Dec 2026: topology, Phase-1 EEQ, Hueckel
+    gfnffMemCheckpoint("after_topology", m_eeq_solver.get());   // Dec 2026: topology, Phase-1 EEQ, Hueckel
     params.bonds = generateBondsNative(topo_info);
     if (do_timing) t_bonds = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
 
@@ -11460,8 +11465,10 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfo() const
     m_frag_carry_nfrag = 0;
     m_frag_carry_list.clear();
     m_frag_carry_qfrag.clear();
+    gfnffMemCheckpoint("qloop_pass1_start", m_eeq_solver.get());   // P1 (Dec 2026)
     TopologyInfo topo = calculateTopologyInfoOnce();
     m_frag_split_pass = (topo.nfrag > 1) ? 1 : 0;
+    gfnffMemCheckpoint("qloop_pass1_end", m_eeq_solver.get());
 
     if (topo.topology_charges.size() != m_atomcount) return topo;
 
@@ -11519,7 +11526,9 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfo() const
         m_frag_carry_list = topo.fraglist;
         m_frag_carry_qfrag = topo.qfrag;
     }
+    gfnffMemCheckpoint("qloop_pass2_start", m_eeq_solver.get());   // P1 (Dec 2026)
     TopologyInfo topo2 = calculateTopologyInfoOnce();
+    gfnffMemCheckpoint("qloop_pass2_end", m_eeq_solver.get());
     // frag_charge_model ensemble: which q-loop pass decided the fragmentation (1 = pass 1 and
     // carried, 2 = pass 1 saw one fragment and the charge-shrunk pass 2 split it). The contact
     // window is anchored at that pass's bond threshold, so lambda = 0 exactly where the perceived
@@ -11934,7 +11943,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         // the default because nothing shows it to be the better rule (the S30L-23 case
         // where it looked better was decided against xtb's .CHRG line-2 parsing quirk,
         // a different branch entirely), while it is demonstrably worse here.
-        gfnffMemCheckpoint("topo_before_phase1");
+        gfnffMemCheckpoint("topo_before_phase1", m_eeq_solver.get());
         const bool frag_autodetect = m_parameters.value("frag_charge_autodetect", false);
         if (m_frag_override.active) {
             // frag_charge_model ensemble variant: the group charges are prescribed.
@@ -12009,7 +12018,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         if (m_eeq_solver->lastSolveFailed()) m_eeq_solve_failed = true;
 
         {
-        gfnffMemCheckpoint("topo_after_phase1");
+        gfnffMemCheckpoint("topo_after_phase1", m_eeq_solver.get());
             std::chrono::duration<double, std::milli> dt = std::chrono::high_resolution_clock::now() - phase_timer;
             m_param_gen_report.t_eeq_phase1 = static_cast<double>(dt.count());
             setupProfile().add("topo: EEQ phase 1", static_cast<double>(static_cast<double>(dt.count())));
@@ -12079,7 +12088,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
             CurcumaLogger::info("Computing Phase 2: Energy charges (nlist%q)");
         }
 
-        gfnffMemCheckpoint("topo_before_phase2_init");
+        gfnffMemCheckpoint("topo_before_phase2_init", m_eeq_solver.get());
         // Claude Generated (WP2, May 2026): forward pool + thread count to parallelise Stage-4
         auto* pool_phase2 = threadPool();
         if (pool_phase2) pool_phase2->setActiveThreadCount(m_threads);
@@ -12103,7 +12112,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
             m_eeq_solve_failed = true;  // F-Q4: placeholder charges -> wrapper must refuse
         }
         if (m_eeq_solver->lastSolveFailed()) m_eeq_solve_failed = true;  // F-Q4 (see Phase 1)
-        gfnffMemCheckpoint("topo_after_phase2_init");
+        gfnffMemCheckpoint("topo_after_phase2_init", m_eeq_solver.get());
 
         // Validate charge conservation for both charge systems
         double total_charge_qa = topo_info.topology_charges.sum();

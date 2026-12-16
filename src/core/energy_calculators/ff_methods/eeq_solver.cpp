@@ -92,6 +92,32 @@ using namespace GFNFFParameters;  // Access to chi_eeq, gam_eeq, alpha_eeq, cnf_
 // negligible vs the O(N³) factorization).
 namespace {
 
+/// Claude Generated (Dec 2026, P1): set-up memory checkpoint of the EEQ solver, one line
+/// `GFNFFMEMCP eeq:<label> rss_mb=.. hwm_mb=.. <name>=<MiB> ...` on stderr. Same gate as GFNFF's
+/// gfnffMemCheckpoint (verbosity >= 3 or CURCUMA_GFNFF_MEMCP=1); prints only, no numerical path depends on it.
+bool eeqMemCheckpointOn()
+{
+    static const bool env_on = [] { const char* e = std::getenv("CURCUMA_GFNFF_MEMCP"); return e && *e && *e != '0'; }();
+    return env_on || CurcumaLogger::get_verbosity() >= 3;
+}
+void eeqMemCheckpoint(const char* label, const std::vector<std::pair<std::string, size_t>>& items)
+{
+    if (!eeqMemCheckpointOn()) return;
+    double rss = -1.0, hwm = -1.0;
+#ifdef __linux__
+    std::ifstream in("/proc/self/status");
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("VmRSS:", 0) == 0) rss = std::atof(line.c_str() + 6) / 1024.0;
+        else if (line.rfind("VmHWM:", 0) == 0) hwm = std::atof(line.c_str() + 6) / 1024.0;
+    }
+#endif
+    std::string s = fmt::format("GFNFFMEMCP eeq:{} rss_mb={:.0f} hwm_mb={:.0f}", label, rss, hwm);
+    for (const auto& [name, bytes] : items)
+        if (bytes > 0) s += fmt::format(" {}={:.0f}MiB", name, static_cast<double>(bytes) / 1048576.0);
+    fmt::print(stderr, "{}\n", s);
+}
+
 // Claude Generated (Oct 2026): exact far field of A_ij = erf(gamma_ij r)/r: for gamma_ij^2 r^2 >= 42.25
 // (gamma_ij r >= 6.5, gamma_ij = 1/sqrt(alpha_i+alpha_j)) erf is exactly 1.0 in FP64 (std::erf and
 // portable_erf from x >= 5.9216), so A_ij = 1/r. Test r^2 >= X2*(alpha_i+alpha_j) needs no sqrt/erf.
@@ -4613,6 +4639,12 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
         }
     }
 
+    if (eeqMemCheckpointOn()) {   // P1 (Dec 2026): what lives next to the Phase-1 matrix
+        auto items = memoryReport();
+        items.emplace_back("phase1_A", static_cast<size_t>(A.size()) * sizeof(double));
+        eeqMemCheckpoint("p1_matrix_built", items);
+    }
+
     // 4. Solve augmented system
     // Claude Generated (March 2026): Full A-matrix diagnostic for HCN investigation
     if (m_verbosity >= 3 && natoms <= 10) {
@@ -4720,6 +4752,11 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
         m_ppcg_pool = saved_pool;
         m_ppcg_threads = saved_threads;
 
+    }
+    if (eeqMemCheckpointOn()) {   // P1 (Dec 2026)
+        auto items = memoryReport();
+        items.emplace_back("phase1_A", static_cast<size_t>(A.size()) * sizeof(double));
+        eeqMemCheckpoint("p1_after_solve", items);
     }
 
     // Claude Generated (March 2026): Print Phase 1 charge summary
@@ -5172,6 +5209,7 @@ Vector EEQSolver::calculateFinalCharges(
     }
     }  // end if (!use_external_srab)
     std::atomic<bool> inline_too_close{false};   // Dec 2026 (H4): set by the matrix build with inline distances
+    if (eeqMemCheckpointOn()) eeqMemCheckpoint("p2_after_distances", memoryReport());   // P1 (Dec 2026)
     if (m_p2prof_on) {
         m_p2prof.srab_ms = p2ms(t_p2_srab, p2clk::now());
         m_p2prof.external_srab = use_external_srab;
@@ -5566,6 +5604,7 @@ Vector EEQSolver::calculateFinalCharges(
             return generateFallbackCharges(natoms, total_charge, "zero distance in Phase 2 (inline distances)");
         }
         const auto t_p2_mat_end = p2now();
+        if (eeqMemCheckpointOn()) eeqMemCheckpoint("p2_matrix_built", memoryReport());   // P1 (Dec 2026)
         if (m_p2prof_on) {
             m_p2prof.matrix_ms += p2ms(t_p2_mat, t_p2_mat_end);
             m_p2prof.matrix_from_cache = reuse_offdiag;
@@ -5746,6 +5785,7 @@ Vector EEQSolver::calculateFinalCharges(
         m_ppcg_atom_frag = nullptr;
         m_ppcg_pool = nullptr;
         const auto t_p2_plaus = p2now();
+        if (eeqMemCheckpointOn()) eeqMemCheckpoint("p2_after_solve", memoryReport());   // P1 (Dec 2026)
         if (m_p2prof_on) m_p2prof.dispatch_ms += p2ms(t_p2_solve, t_p2_plaus);
         if (m_verbosity >= 2) {
             const auto t_p2_end = std::chrono::high_resolution_clock::now();
