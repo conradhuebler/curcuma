@@ -5581,7 +5581,9 @@ Vector EEQSolver::calculateFinalCharges(
             // of GFNFF::computeSharedDistances (explicit FMA order), so both give the same r bit for bit.
             const double* const gxyz = geometry_bohr.data();      // RowMajor N x 3: (i, c) = gxyz[3*i + c]
             auto tile_worker_impl = [&, A_data, ld, alpha_p, gam_p, cutoff_sq, use_farfield, streaming, gxyz](auto inline_tag, int t_id, int T) {
-                constexpr bool INLINE = decltype(inline_tag)::value;
+                // P2-2 (Dec 2026): 0 = distance buffer, 1 = inline FMA order (H4), 2 = inline with the own buffer's rounding
+                constexpr int INLINE_MODE = decltype(inline_tag)::value;
+                constexpr bool INLINE = INLINE_MODE != 0;
                 bool local_too_close = false;
                 const long long t_begin = ntiles * t_id / T;
                 const long long t_end   = ntiles * (t_id + 1) / T;
@@ -5607,7 +5609,10 @@ Vector EEQSolver::calculateFinalCharges(
                                 const double dx = xi - gxyz[3 * static_cast<size_t>(j)];
                                 const double dy = yi - gxyz[3 * static_cast<size_t>(j) + 1];
                                 const double dz = zi - gxyz[3 * static_cast<size_t>(j) + 2];
-                                r = std::sqrt(std::fma(dz, dz, std::fma(dy, dy, dx * dx)));
+                                if constexpr (INLINE_MODE == 2)
+                                    r = std::sqrt(dx*dx + dy*dy + dz*dz);   // the own buffer's statement (P2-2)
+                                else
+                                    r = std::sqrt(std::fma(dz, dz, std::fma(dy, dy, dx * dx)));
                                 local_too_close |= (r < 1e-10);
                             } else {
                                 r = row[j];
@@ -5678,8 +5683,9 @@ Vector EEQSolver::calculateFinalCharges(
                 if (INLINE && local_too_close) inline_too_close.store(true, std::memory_order_relaxed);
             };
             auto tile_worker = [&](int t_id, int T) {
-                if (use_inline_r) tile_worker_impl(std::true_type{}, t_id, T);
-                else              tile_worker_impl(std::false_type{}, t_id, T);
+                if (use_inline_r && m_inline_plain) tile_worker_impl(std::integral_constant<int, 2>{}, t_id, T);
+                else if (use_inline_r)              tile_worker_impl(std::integral_constant<int, 1>{}, t_id, T);
+                else                                tile_worker_impl(std::integral_constant<int, 0>{}, t_id, T);
             };
             const int T = (num_threads > 1 && natoms > 64)
                 ? static_cast<int>(std::min<long long>(num_threads, ntiles)) : 1;

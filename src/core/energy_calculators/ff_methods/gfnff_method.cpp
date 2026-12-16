@@ -12092,6 +12092,17 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         // Claude Generated (WP2, May 2026): forward pool + thread count to parallelise Stage-4
         auto* pool_phase2 = threadPool();
         if (pool_phase2) pool_phase2->setActiveThreadCount(m_threads);
+        // Claude Generated (Dec 2026, P2-2): the set-up Phase 2 computes r_ij inside the matrix build (H4 inline
+        // distances, the expression of the own buffer) instead of filling the solver's own N(N+1)/2 distance buffer:
+        // 0.5 N^2 doubles and one pass less. Only where the energy path may use it too (no matrix cache); an
+        // external buffer (topology rebuild during a run) and the periodic solve ignore the flag.
+        const bool setup_inline_r = m_eeq_solver->inlineDistancesUsable();
+        const bool inline_before = m_eeq_solver->inlineDistances();
+        const bool plain_before = m_eeq_solver->inlineDistancesPlain();
+        if (setup_inline_r) {
+            m_eeq_solver->setInlineDistances(true);
+            m_eeq_solver->setInlineDistancesPlain(true);   // rounding of the own buffer: bitwise the former set-up
+        }
         topo_info.eeq_charges = m_eeq_solver->calculateFinalCharges(
             m_atoms,
             m_geometry_bohr,
@@ -12105,6 +12116,10 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
             pool_phase2,
             m_threads
         );
+        if (setup_inline_r) {   // P2-2: restore (Calculation() chooses per call)
+            m_eeq_solver->setInlineDistances(inline_before);
+            m_eeq_solver->setInlineDistancesPlain(plain_before);
+        }
 
         if (topo_info.eeq_charges.size() != m_atomcount) {
             CurcumaLogger::warn("calculateTopologyInfo: Phase 2 energy charges failed - using Phase 1 charges as fallback");

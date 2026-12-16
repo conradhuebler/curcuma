@@ -544,6 +544,7 @@ public:
         m_external_srab = srab;
         m_external_srab_too_close = too_close;
         m_inline_distances = false;
+        m_inline_plain = false;
     }
 
     /**
@@ -558,6 +559,19 @@ public:
      * (no build on a cache hit, see inlineDistancesUsable()).
      */
     void setInlineDistances(bool on) const { m_inline_distances = on; }
+
+    /**
+     * @brief Inline distances with the rounding of the solver's own distance buffer (Claude Generated, Dec 2026, P2-2).
+     *
+     * The own buffer (topology set-up, no external distances) forms r = sqrt(dx*dx + dy*dy + dz*dz) without
+     * contraction, the H4 inline mode and GFNFF::computeSharedDistances use the explicit FMA order; the two differ in
+     * the last bit. With plain = true the inline build uses the own buffer's expression, so the set-up charges are
+     * bitwise those of the buffer path while the N(N+1)/2 buffer is not allocated. Reset by setExternalDistances().
+     */
+    void setInlineDistancesPlain(bool plain) const { m_inline_plain = plain; }
+    bool inlineDistancesPlain() const { return m_inline_plain; }
+    /// Claude Generated (Dec 2026, P2-2): current inline-distance flag (restored by the topology set-up after its Phase 2).
+    bool inlineDistances() const { return m_inline_distances; }
 
     /// Claude Generated (Dec 2026, H4): true when setInlineDistances(true) is allowed (matrix cache off).
     bool inlineDistancesUsable() const { return !(m_matrix_rebuild_eps > 0.0); }
@@ -1386,6 +1400,7 @@ private:
     const Eigen::VectorXd* m_external_srab = nullptr;
     const bool* m_external_srab_too_close = nullptr; ///< atoms-too-close flag of m_external_srab (owner GFNFF)
     mutable bool m_inline_distances = false;          ///< Dec 2026 (H4): r_ij computed in the Phase-2 build, see setInlineDistances()
+    mutable bool m_inline_plain = false;              ///< Dec 2026 (P2-2): inline r_ij with the own buffer's rounding (set-up)
 
     /// WP5 (June 2026): implicit-solvation reaction-field Born matrix (nat×nat),
     /// added to the EEQ matrix in calculateFinalCharges. nullptr = gas phase.
