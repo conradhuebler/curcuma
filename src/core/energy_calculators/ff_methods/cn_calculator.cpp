@@ -481,7 +481,7 @@ CNCalculator::CNResult CNCalculator::calculateGFNFFCNWithNeighbors(
     // (dx = x_min - x_max), in ascending j: the list the serial pass builds (k < i ascending, then
     // j > i ascending), so the CN sum below and everything that reads the list are bitwise unchanged.
     OrderedPairGrid grid;
-    const bool use_grid = natoms >= lgfnffGridMinAtoms() && grid.build(geometry_bohr, cn_cutoff_bohr);
+    const bool use_grid = natoms >= lgfnffGridMinAtoms(kLgfnffGridMinAtomsCN) && grid.build(geometry_bohr, cn_cutoff_bohr);
     if (T == 1 && !use_grid) {
         // Serial: the original single pass (no merge step, no extra lists).
         for (int i = 0; i < natoms; ++i) {

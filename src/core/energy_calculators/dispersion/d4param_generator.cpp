@@ -2326,7 +2326,7 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     // same order and the list (and every sum over it) is bitwise unchanged. 3 cells per radius: fewer
     // candidates at 60 Bohr than the 27-cell block of SpatialCellList.
     OrderedPairGrid grid;
-    const bool use_grid = !periodic && n_at >= lgfnffGridMinAtoms() && grid.build(geometry_bohr, disp_cutoff_bohr, 3);
+    const bool use_grid = !periodic && n_at >= lgfnffGridMinAtoms(kLgfnffGridMinAtomsD4) && grid.build(geometry_bohr, disp_cutoff_bohr, 3);
 
     // Pass 1: pairs per row, then row offsets
     std::vector<size_t> row_offset(static_cast<size_t>(n_at) + 1, 0);

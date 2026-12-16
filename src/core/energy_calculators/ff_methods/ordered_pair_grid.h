@@ -234,22 +234,27 @@ private:
     }
 };
 
-/// Claude Generated (Dec 2026, LG1): smallest atom count at which the GFN-FF scans use OrderedPairGrid.
-/// Below it the former all-pairs loops run unchanged (measured break-even, docs/LGFNFF_LG0_LG1_2026-12-16.md).
-/// CURCUMA_LGFNFF_GRID_MIN_ATOMS=<n> overrides it (gate and unit tests: 0 forces the grid path, a huge
-/// value forces the all-pairs path); both paths give the same bits.
+/// Claude Generated (Dec 2026, LG1): break-even atom counts of the grid paths without a cell, measured with
+/// 8 threads on one Ryzen 9 9950X3D (n = 1 per size, docs/LGFNFF_LG0_LG1_2026-12-16.md). Below them the former
+/// all-pairs loops run unchanged; both paths give the same bits, so the values only decide the speed.
+constexpr int kLgfnffGridMinAtomsCN = 3000;       ///< per-step CN: grid == scan at 2910 atoms, 13 % faster at 12690
+constexpr int kLgfnffGridMinAtomsD4 = 20000;      ///< D4 pair list (60 Bohr): equal at 12690, faster from 25380
+constexpr int kLgfnffGridMinAtomsTopoCN = 1000;   ///< 40-Bohr topology/angle CN: 15x faster at 12690
+
 inline int& lgfnffGridMinAtomsOverride()
 {
     static int v = -1;   ///< test hook: >= 0 replaces the default/env value (unit test lgfnff_cell_lists)
     return v;
 }
-inline int lgfnffGridMinAtoms()
+/// Threshold of one grid path: test hook, else CURCUMA_LGFNFF_GRID_MIN_ATOMS (gate: 0 forces the grid, a huge value
+/// the all-pairs path, for every site), else the site default.
+inline int lgfnffGridMinAtoms(int site_default)
 {
     if (lgfnffGridMinAtomsOverride() >= 0)
         return lgfnffGridMinAtomsOverride();
-    static const int v = [] {
+    static const int env = [] {
         const char* e = std::getenv("CURCUMA_LGFNFF_GRID_MIN_ATOMS");
-        return e ? std::atoi(e) : 1000;
+        return e ? std::atoi(e) : -1;
     }();
-    return v;
+    return env >= 0 ? env : site_default;
 }
