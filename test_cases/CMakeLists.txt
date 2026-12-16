@@ -352,6 +352,19 @@ add_test(NAME test_eeq_extrapolation
                  ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/complex.xyz 12)
 set_tests_properties(test_eeq_extrapolation PROPERTIES TIMEOUT 180 LABELS "eeq_extrapolation")
 
+# Claude Generated (Dec 2026, H8): eeq_extrapolation for the Phase-2 projected PCG (CPU): no change without history,
+# jump guard, energies/gradients not further from the direct solve than the default start, in-process 4-point FD.
+add_executable(test_eeq_ppcg_warmstart
+        unit/test_eeq_ppcg_warmstart.cpp)
+target_link_libraries(test_eeq_ppcg_warmstart curcuma_core)
+if(USE_PCH)
+        target_precompile_headers(test_eeq_ppcg_warmstart REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_eeq_ppcg_warmstart
+         COMMAND test_eeq_ppcg_warmstart
+                 ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/complex.xyz)
+set_tests_properties(gfnff_eeq_ppcg_warmstart PROPERTIES TIMEOUT 300 LABELS "gfnff;eeq_extrapolation")
+
 # Claude Generated (Oct 2026): a re-initialised GFN-FF calculator must equal a fresh one
 # (stale EEQ phase-2 distances after InitialiseMolecule, found while labelling Delta-ML data).
 curcuma_structure_path(helicene-frames17 _gfnff_reinit_set)

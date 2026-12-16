@@ -113,10 +113,13 @@
 //      m_ppcg_packed_tiles and m_packed_fallback_expand (std::function).
 // 41 = Dec 16 2026, feature/gfnff-large-systems (P2-2, set-up Phase 2 with inline distances): EEQSolver gained
 //      m_inline_plain.
+// 42 = Dec 16 2026, feature/gfnff-large-systems (H8, ppcg start vector from eeq_extrapolation): EEQSolver gained
+//      m_ppcg_q_hist, m_ppcg_hist_geom, m_ppcg_hist_frag, m_ppcg_hist_step, m_ppcg_hist_last_iters,
+//      m_eeq_extrap_max_step, m_ppcg_extrap_count, m_ppcg_extrap_resets.
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 41
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 42
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

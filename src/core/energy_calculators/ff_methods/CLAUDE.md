@@ -103,7 +103,7 @@ Each item was a real defect; evidence in [docs/KNOWN_ISSUES_ARCHIVE.md](../../..
 
 ## Open items
 - Not implemented relative to the reference (notes of Apr 2026, not re-checked): hyperconjugation torsion modulation, metal-specific C6.
-- EEQ open: FMM matvec; ROCm runs the device projected PCG (Jacobi or `localinv`), many-fragment systems take the exact CPU EEQ when it stalls or by `eeq_rocm_cpu_fragment_threshold`. Opt-ins (Dec 2026, 🤖 ⚙️, off = bitwise): FP32 matrix (class C), CUDA `-gfnff.cuda_eeq_fp32` ([doc](../../../../docs/GFNFF_GPU_EEQ_FP32_2026-12-15.md)) and CPU `-gfnff.eeq_fp32` (`noinline` kernels) ([doc](../../../../docs/GFNFF_CPU_EEQ_FP32_2026-12-15.md)); CPU `-gfnff.eeq_matrix_free`: no stored matrix, class B, wins over eeq_fp32 ([doc](../../../../docs/GFNFF_CPU_COULOMB_SIMD_MATRIX_FREE_2026-12-15.md)).
+- EEQ open: FMM matvec; ROCm: device PPCG, exact CPU EEQ on a stall or from `eeq_rocm_cpu_fragment_threshold`. Opt-ins (Dec 2026, 🤖 ⚙️, off = bitwise): FP32 matrix (class C), CUDA `-gfnff.cuda_eeq_fp32` ([doc](../../../../docs/GFNFF_GPU_EEQ_FP32_2026-12-15.md)), CPU `-gfnff.eeq_fp32` ([doc](../../../../docs/GFNFF_CPU_EEQ_FP32_2026-12-15.md)); CPU `-gfnff.eeq_matrix_free` (class B, wins over eeq_fp32, [doc](../../../../docs/GFNFF_CPU_COULOMB_SIMD_MATRIX_FREE_2026-12-15.md)); CPU ppcg start `eeq_extrapolation aspc` (class B, [doc](../../../../docs/GFNFF_EEQ_WARMSTART_2026-12-16.md)).
 - ROCm GFN-FF correctness gaps and GFN-FF open items: root `CLAUDE.md` "Open Items", [docs/MULTI_GPU_GAPS.md](../../../../docs/MULTI_GPU_GAPS.md), [docs/REV_GFNFF_TODO.md](../../../../docs/REV_GFNFF_TODO.md).
 
 ## Reactive topology mode (`-gfnff.react`)

@@ -1562,6 +1562,9 @@ EEQSolver::EEQSolver(const ConfigManager& config)
     m_matrix_rebuild_eps   = m_config.get<double>("eeq_matrix_rebuild_eps_bohr", 0.0);
     m_eeq_extrapolation    = m_config.get<std::string>("eeq_extrapolation", "none");
     m_eeq_extrap_order     = m_config.get<int>("eeq_extrapolation_order", 3);
+    if (m_eeq_extrapolation != "none" && m_eeq_extrapolation != "aspc" && m_eeq_extrapolation != "gauss")
+        throw std::runtime_error("EEQ: eeq_extrapolation must be none, aspc or gauss, not '" + m_eeq_extrapolation + "'");
+    m_eeq_extrap_max_step  = m_config.get<double>("eeq_extrapolation_max_step_bohr", 0.5);   // H8 (Dec 2026)
     m_ewald_precond        = m_config.get<std::string>("eeq_ewald_precond", "block");      // P1 (Nov 2026)
     m_ewald_precond_block  = m_config.get<int>("eeq_ewald_precond_block", 32);
     m_ewald_tol            = m_config.get<double>("eeq_ewald_tol", 1e-9);
@@ -3446,11 +3449,26 @@ Vector EEQSolver::solveWithProjectedPCG(
     double r_norm = 0.0;
     int iters = 0;
     bool converged = false;
+
+    // Claude Generated (Dec 2026, H8): start vector of the Phase-2 solve extrapolated from the converged charges of
+    // the last steps (eeq_extrapolation aspc | gauss, curcuma::extrapolation::weights, sum of weights 1). Guards in
+    // ppcgExtrapolatedStart(); an empty vector keeps the start used before (previous charges or zero). The stopping
+    // test (eeq_ppcg_tol) is unchanged, so the converged charges differ only within the solver tolerance.
+    const bool h8_phase2 = m_eeq_extrapolation != "none" && m_ppcg_geometry && m_ppcg_geometry->rows() == natoms;
+    if (m_eeq_extrapolation != "none" && !h8_phase2 && !m_ppcg_q_hist.empty())
+        clearPpcgHistory();   // a Phase-1 solve in between: the history no longer precedes this solve
+    double h8_step = 0.0;
+    const char* h8_reason = "";
+    const Vector h8_start = h8_phase2 ? ppcgExtrapolatedStart(*m_ppcg_geometry, frag, h8_step, h8_reason) : Vector();
+    const bool h8_used = h8_start.size() == natoms;
+    double h8_r0 = -1.0;   // residual norm of the start (diagnostic line only)
+
     // One CG run; returns false only when the local inverse showed indefiniteness (rz <= 0 or
     // pAp <= 0), in which case the caller restarts the whole solve with Jacobi.
     auto run_cg = [&](const LocalInversePreconditioner* pc) -> bool {
         // Feasible start: previous charges (warm start) or zero, shifted per fragment onto qfrag.
-        q = (m_ppcg_last_q.size() == natoms) ? m_ppcg_last_q : Vector::Zero(natoms);
+        // H8: or the extrapolated charges (eeq_extrapolation), shifted the same way.
+        q = h8_used ? h8_start : (m_ppcg_last_q.size() == natoms) ? m_ppcg_last_q : Vector::Zero(natoms);
         std::fill(s.begin(), s.end(), 0.0);
         for (int i = 0; i < natoms; ++i) s[frag[i]] += q(i);
         for (int i = 0; i < natoms; ++i) q(i) += (rhs_constraints(frag[i]) - s[frag[i]]) / nfrag_atoms[frag[i]];
@@ -3462,6 +3480,7 @@ Vector EEQSolver::solveWithProjectedPCG(
         double rz = r.dot(z);
         r_norm = r.norm();
         iters = 0;
+        if (h8_r0 < 0.0) h8_r0 = r_norm;   // H8 diagnostic (first start of this solve)
         converged = (r_norm <= tol_abs);
         if (pc && !converged && !(rz > 0.0)) return false;
         while (!converged && iters < m_ppcg_max_iter) {
@@ -3506,7 +3525,7 @@ Vector EEQSolver::solveWithProjectedPCG(
         const auto cap_reached = [&] { return m_fp32_max_free > 0 && free_used >= m_fp32_max_free; };
         free_used = 0;
         rounds = 1;
-        q = (m_ppcg_last_q.size() == natoms) ? m_ppcg_last_q : Vector::Zero(natoms);
+        q = h8_used ? h8_start : (m_ppcg_last_q.size() == natoms) ? m_ppcg_last_q : Vector::Zero(natoms);   // H8 as run_cg
         std::fill(s.begin(), s.end(), 0.0);
         for (int i = 0; i < natoms; ++i) s[frag[i]] += q(i);
         for (int i = 0; i < natoms; ++i) q(i) += (rhs_constraints(frag[i]) - s[frag[i]]) / nfrag_atoms[frag[i]];
@@ -3518,6 +3537,7 @@ Vector EEQSolver::solveWithProjectedPCG(
         double rz = r.dot(z);
         r_norm = r.norm();
         iters = 0;
+        if (h8_r0 < 0.0) h8_r0 = r_norm;   // H8 diagnostic (first start of this solve)
         converged = (r_norm <= tol_abs);
         double round_tol = std::max(tol_abs, rho * r_norm);
         if (converged) {                             // warm start within tol on FP32: accept only after the FP64 check
@@ -3619,6 +3639,33 @@ Vector EEQSolver::solveWithProjectedPCG(
         else
             fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|=%.3e\n", natoms, nfrag, iters, converged ? 1 : 0, r_norm);
     }
+    // H8 (Dec 2026): CURCUMA_PPCG_ITERS=1 adds one line per Phase-2 solve (the lines above are unchanged): start
+    // used, residual of the start over the tolerance, history length, guard reason (mode=none: the plain start).
+    if (print_iters && m_ppcg_geometry && m_ppcg_geometry->rows() == natoms)
+        fprintf(stderr, "EEQ-PPCG-START mode=%s used=%d r0/tol=%.3e iters=%d hist=%d step=%.4e reason=%s\n",
+                m_eeq_extrapolation.c_str(), h8_used ? 1 : 0, h8_r0 / tol_abs, iters + iters_discarded,
+                static_cast<int>(m_ppcg_q_hist.size()), h8_step, h8_reason);
+    if (h8_phase2) {
+        // H8: record the converged charges; a solve that did not converge, or an extrapolated start that needed
+        // more than 2 iterations above the previous solve, restarts the history (next start = previous charges).
+        const int it_all = iters + iters_discarded;
+        const bool slower = h8_used && m_ppcg_hist_last_iters >= 0 && it_all > m_ppcg_hist_last_iters + 2;
+        if (!converged || slower) {
+            if (slower) ++m_ppcg_extrap_resets;
+            clearPpcgHistory();
+        }
+        if (converged) {
+            m_ppcg_q_hist.push_front(q);
+            m_ppcg_hist_geom = *m_ppcg_geometry;
+            m_ppcg_hist_frag = frag;
+            m_ppcg_hist_step = m_ppcg_q_hist.size() >= 2 ? h8_step : 0.0;
+            m_ppcg_hist_last_iters = it_all;
+            const int maxlen = (m_eeq_extrapolation == "aspc") ? std::max(m_eeq_extrap_order + 2, 2)
+                                                               : std::min(2 * m_eeq_extrap_order + 2, 10);
+            while (static_cast<int>(m_ppcg_q_hist.size()) > maxlen) m_ppcg_q_hist.pop_back();
+        }
+        if (h8_used) ++m_ppcg_extrap_count;
+    }
     if (!converged) {
         m_pcg_nonconv_calls++;
         if (r_norm > m_pcg_worst_residual) m_pcg_worst_residual = r_norm;
@@ -3629,6 +3676,60 @@ Vector EEQSolver::solveWithProjectedPCG(
                                         iters, r_norm, nfrag));
     m_ppcg_last_q = q;
     return q;
+}
+
+// Claude Generated (Dec 2026, H8): start vector of the Phase-2 projected PCG from the converged charges of the last
+// steps, q0 = sum_j w_j q_(n-1-j) with the weights of curcuma::extrapolation::weights (aspc: Kolafa, J. Comput. Chem.
+// 25, 335 (2004); gauss: least-squares polynomial), sum w_j = 1, so every fragment charge of the history is kept (the
+// caller projects onto the constraints anyway). Guards, each clears the history and returns an empty vector (start =
+// previous charges, the behaviour without the switch):
+//  - other atom count or atom -> fragment map than the history (setMolecule, topology change);
+//  - any atom moved more than eeq_extrapolation_max_step_bohr since the newest history entry (independent geometries:
+//    a new -sp structure, conformer scans, a restart);
+//  - irregular step: |x_n - x_(n-1)| outside [0.5, 2] x the previous step (optimiser line search or back-step; the
+//    weights assume equal steps).
+Vector EEQSolver::ppcgExtrapolatedStart(const Matrix& X, const std::vector<int>& frag, double& step, const char*& reason)
+{
+    step = 0.0;
+    reason = "nohist";
+    if (m_ppcg_q_hist.empty()) return Vector();
+    const int natoms = static_cast<int>(X.rows());
+    if (m_ppcg_hist_geom.rows() != natoms || m_ppcg_hist_geom.cols() != X.cols() || m_ppcg_hist_frag != frag
+        || m_ppcg_q_hist.front().size() != natoms) {
+        reason = "system";
+        ++m_ppcg_extrap_resets;
+        clearPpcgHistory();
+        return Vector();
+    }
+    const Matrix d = X - m_ppcg_hist_geom;
+    const double max_dr = d.rowwise().norm().maxCoeff();
+    step = d.norm();
+    if (!(max_dr <= m_eeq_extrap_max_step)) {
+        reason = "jump";
+        ++m_ppcg_extrap_resets;
+        clearPpcgHistory();
+        step = 0.0;
+        return Vector();
+    }
+    if (m_ppcg_hist_step > 0.0 && (step > 2.0 * m_ppcg_hist_step || step < 0.5 * m_ppcg_hist_step)) {
+        reason = "irregular";
+        ++m_ppcg_extrap_resets;
+        clearPpcgHistory();
+        step = 0.0;
+        return Vector();
+    }
+    const Eigen::VectorXd w = curcuma::extrapolation::weights(m_eeq_extrapolation, m_eeq_extrap_order,
+                                                              static_cast<int>(m_ppcg_q_hist.size()));
+    if (w.size() < 2) { reason = "short"; return Vector(); }
+    Vector q0 = Vector::Zero(natoms);
+    for (int j = 0; j < w.size(); ++j) q0.noalias() += w(j) * m_ppcg_q_hist[j];
+    if (!q0.allFinite()) { reason = "nonfinite"; return Vector(); }
+    if (!m_eeq_extrap_cited) {
+        m_eeq_extrap_cited = true;
+        CurcumaLogger::citation(m_eeq_extrapolation == "aspc" ? "aspc" : "density_extrapolation");
+    }
+    reason = "ok";
+    return q0;
 }
 
 Vector EEQSolver::solveWithSchurCholesky(

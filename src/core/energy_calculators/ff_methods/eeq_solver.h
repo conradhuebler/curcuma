@@ -531,7 +531,7 @@ public:
 
     /// WP-EEQ-Matrix-Cache (May 2026): invalidate cached A_nn off-diagonal.
     /// Call after topology rebuild to force matrix re-build on next Phase 2.
-    void invalidateMatrixCache() { m_A_cache_valid = false; }
+    void invalidateMatrixCache() { m_A_cache_valid = false; clearPpcgHistory(); }   // H8: also the ppcg start history
 
     /// WP-FF-DistMatrix-Sharing (May 2026): consume externally-computed packed
     /// lower-triangular distance array (srab[i*(i+1)/2 + j] for i > j, Bohr).
@@ -1233,7 +1233,31 @@ private:
     mutable bool m_eeq_extrap_cited = false;     ///< one-shot citation guard
     mutable long m_pcg_extrap_count = 0;         ///< #PCG solves that used the multi-step warm-start
 
+    // Claude Generated (Dec 2026, H8): the same extrapolation for the start vector of the Phase-2 projected PCG
+    // (CPU). With eeq_extrapolation none nothing below is read or written (start = m_ppcg_last_q as before).
+    // History: converged Phase-2 charges, newest first; cleared by any Phase-1 ppcg solve, invalidateMatrixCache(),
+    // a change of N/nfrag/fragment map, a jump above eeq_extrapolation_max_step_bohr, an irregular step and a solve
+    // that needed more than 2 iterations above the previous one. See docs/GFNFF_EEQ_WARMSTART_2026-12-16.md.
+    std::deque<Vector> m_ppcg_q_hist;            ///< H8: converged Phase-2 charges, front = newest
+    Matrix m_ppcg_hist_geom;                     ///< H8: geometry (Bohr) of m_ppcg_q_hist.front()
+    std::vector<int> m_ppcg_hist_frag;           ///< H8: atom -> fragment map of the history
+    double m_ppcg_hist_step = 0.0;               ///< H8: |x_n - x_(n-1)| (Frobenius, Bohr) of the newest step, 0 = none
+    int m_ppcg_hist_last_iters = -1;             ///< H8: iterations of the previous Phase-2 solve (-1 = none)
+    double m_eeq_extrap_max_step = 0.5;          ///< H8: eeq_extrapolation_max_step_bohr
+    long m_ppcg_extrap_count = 0;                ///< H8: Phase-2 ppcg solves started from an extrapolation
+    long m_ppcg_extrap_resets = 0;               ///< H8: history resets by a guard
+    /// H8: drop the Phase-2 start-vector history (no effect on the default start).
+    /// H8: extrapolated Phase-2 start vector from m_ppcg_q_hist for geometry X (Bohr) and fragment map frag, or an
+    /// empty vector (too little history or a guard fired; the guards clear the history). step returns
+    /// |X - newest history geometry| (Frobenius, Bohr, 0 without history), reason a short tag for the diagnostic line.
+    Vector ppcgExtrapolatedStart(const Matrix& X, const std::vector<int>& frag, double& step, const char*& reason);
+    void clearPpcgHistory() { m_ppcg_q_hist.clear(); m_ppcg_hist_geom.resize(0, 0); m_ppcg_hist_frag.clear(); m_ppcg_hist_step = 0.0; m_ppcg_hist_last_iters = -1; }
+
 public:
+    /// H8 (Dec 2026): Phase-2 ppcg solves whose start vector came from eeq_extrapolation (test hook).
+    long ppcgExtrapolationCount() const { return m_ppcg_extrap_count; }
+    /// H8 (Dec 2026): history resets by a guard (jump, irregular step, system change, slower solve).
+    long ppcgExtrapolationResets() const { return m_ppcg_extrap_resets; }
     /// Number of PCG solves whose initial guess was built by multi-step extrapolation
     /// (0 when eeq_extrapolation=none or before the history is long enough). Test hook.
     long pcgExtrapolationCount() const { return m_pcg_extrap_count; }
