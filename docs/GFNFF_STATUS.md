@@ -4,6 +4,12 @@
 **Implementation**: AI-generated, machine-tested — **human production testing pending**
 **Location**: `src/core/energy_calculators/ff_methods/`
 
+## Large-system changes (Dec 2026) 🤖⚙️
+
+- Memory, time and index-width work for 7k to 100k atoms (CPU) and up to 55k atoms (CUDA, 16 GB): [GFNFF_LARGE_SYSTEMS_2026-12.md](GFNFF_LARGE_SYSTEMS_2026-12.md). Same energies as before to 8 printed decimals on MOR41 (380 structures); not bitwise in the default path above ~1000 atoms: the row-streaming PPCG kernel (H7b, class B) changes gradient bits (reported |dE| <= 7.4e-13 Eh, |dG| <= 6.1e-16 Eh/Bohr).
+- Not re-validated against pprcht/xtb above ~500 atoms, GMTKN55 and S30L-CI not re-run; ROCm and Vulkan plugins not rebuilt (plugin ABI 43).
+- Opt-ins, all default off: `eeq_matrix_free`, `eeq_fp32`, `eeq_extrapolation`, `cuda_eeq_fp32`; `eeq_localinv_radius_bohr` stays 8. Cutoff combinations with non-variational forces are now refused (lgfnff LG0).
+
 ## Port fidelity: deliberate deviation from pprcht in the inversion sort (Nov 24, 2026) 🤖⚙️
 
 - Since Nov 24, 2026 (operator decision) the neighbour sort of inversion centres follows xtb (`-gfnff.inversion_sort_xtb`, default true): xtb is the more accurate and correct implementation; pprcht's `ssort` ends both loops with `exit` where xtb continues (`go to`), a documented method error of the reference implementation (Known Issue #34 d, [GFNFF_ORDER_DEPENDENCE.md](GFNFF_ORDER_DEPENDENCE.md)).

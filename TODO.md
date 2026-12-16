@@ -10,6 +10,8 @@ gehört in `AIChangelog.md` bzw. das Archiv, Fehlerberichte in [docs/KNOWN_ISSUE
 Stand.
 
 ## 1. Korrektheit (offen)
+- **ctest-Fehlschläge vor und nach der GFN-FF-Großsystem-Kampagne** (2026-12-16): `qm_dh_grad_threads_NH3_b2plyp` und `qm_dh_grad_threads_benzene_dsd-pbep86-d3bj` (Gate bitgleich bei 1/4/8 Threads, 9,3e-16 bzw. 1,4e-14) scheitern gleich auf `2bbd5675` (belegt), Ursache offen; `structcomp_aluminium_trichloride_gfn1/gfn2`, `cli_simplemd_08_cg_spheres`, `cli_confsearch_05_seed_cold_bias` scheitern laut Agentenlauf auch ohne die Änderungen (nicht nachgeprüft).
+- **CPU-PPCG startet auch für unabhängige Geometrien aus den Ladungen der vorigen Rechnung** (`m_ppcg_last_q`, 2026-12-16; opt, Hessian, ConfScan-Worker): Ergebnis kann auf Toleranzniveau von der Rechenreihenfolge im Prozess abhängen; nicht untersucht ([docs/GFNFF_LARGE_SYSTEMS_2026-12.md](docs/GFNFF_LARGE_SYSTEMS_2026-12.md)).
 - **Testsuite nach dem Merge** (2026-12-05, CPU+CUDA, 2265 Tests): `structcomp_{germane,aluminium_trichloride,methyl_pyramidal,sulfur_dioxide}_gfn1`, `structcomp_aluminium_trichloride_gfn2` scheitern, weil seit f0a662bf der gestauchte Ausgangspunkt ein Ergebnis liefert, ausgelenkte Punkte aber nicht (vorher SKIP);
   `structcomp_gpu_aluminium_trichloride_gfn2`: CPU und CUDA dort um 1.2e-2 Eh verschieden (Verdacht: CUDA ohne Bare-H0-Wiederholung, nicht geprüft). Schon vor dem Merge rot: `cli_simplemd_08_cg_spheres`, `cli_confsearch_05_seed_cold_bias`, `cli_sqm_16_scf_criterion_xtb`,
   `cli_deltaml_04_label_consistency` (`compare_labels.py` durch `.gitignore` `compare_*.py` nie eingecheckt). `gfnff_*`-Skripttests brauchen `numpy`. ROCm mit Plugin-ABI 33 nicht gebaut.
@@ -179,6 +181,7 @@ Stand.
   `d4_refcovcn` mit 4. Eintrag für Sr/Ba; Auswirkung auf GFN2 gegen tblite messen, dann korrigieren (`scripts/d4_export_eeq_tables.py` druckt den Vergleich). [WP12](docs/DFT_ROADMAP/WP12_doppelhybride.md) Stufe 4
 
 ## 2. Leistung
+- **lgfnff, noch offen** (2026-12-16): LG2 Setup-Scans (Bindungsliste, Torsionen; Klasse A), LG3 exakte Phase-1-EEQ (Klasse B, entfernt die N²-Spitze), LG4 Fernfeld-Kernel plus dünne EEQ (Klasse C, nur lgfnff), LG5 D4-Switch, LG6 keine N²-Puffer, LG7 GPU, LG8 Abnahme: [docs/LGFNFF_DESIGN_2026-12-16.md](docs/LGFNFF_DESIGN_2026-12-16.md).
 - **Native xTB: Ladungsprüfung wiederholt in jedem MD-Schritt kalt vom H0-Start, wenn die Lösung dauerhaft über `4 e + |q_mol|` liegt** (2026-11-30, nur aus dem Quelltext gelesen, nicht gemessen; `xtb_native.cpp:3147-3176`, Wiederholung löscht Warmstart und Historie): trifft in GMTKN55 nur `G21EA/EA_16` (1 von 2462, gfn1).
   Vorschlag: nach einer durch Übereinstimmung beider Starts bestätigten Lösung die Wiederholung überspringen, solange der SCF vom Warmstart dieses Zustands folgt; Kennzeichen zurücksetzen bei plausibler Verteilung oder geänderter Topologie. Prüfen an einer kurzen GFN1-MD von `EA_16` (Schritte, Zeit je Schritt).
 - ROCm vor dem Merge: CUDA-Seite nie kompiliert (`cuda/gfnff_soa.h` CudaBuffer-Template, `cuda/eeq_solver_gpu.{h,cu}` size_t/denseMatrixFits): bauen und `ctest -L "gfnff|eeq"` auf der CUDA-Maschine; CUDA mit Zelle und `-scf_pseudo_diag_fp64 true` ungeprüft (W-Aufbau wie ROCm vor dem Ritz-Fix), [docs/ROCM_PBC_PSEUDO_2026-12-02.md](docs/ROCM_PBC_PSEUDO_2026-12-02.md)
@@ -295,6 +298,9 @@ Stand.
 - **Solvatation, eigenes Arbeitspaket** (2026-11-21, Audit gegen xtb 6.7.1 und tblite, [docs/SOLVATION.md](docs/SOLVATION.md) "Not implemented natively"): CPCM (tblite), ddCOSMO (`--cosmo`), CPCM-X (`--cpcmx`), Ionenstärke, Kernel- und Gitterwahl fehlen. Offen: GFN-FF `gbsa` rechnet ALPB (xtb 6.7.1: Still-GBSA), GFN2-Gradient bei `na2cl2` gegen xtb ungeklärt (GFN1: xtb weicht von FD ab), Radius für Z > 94 still 2 A.
 
 ## 3. Tests und Validierung
+- **GFN-FF-Großsystem-Kampagne, Validierung offen** (2026-12-16, [docs/GFNFF_LARGE_SYSTEMS_2026-12.md](docs/GFNFF_LARGE_SYSTEMS_2026-12.md)): GMTKN55 (`scripts/fetch_testset.py`, Netz) und S30L-CI mit `scripts/refset_regression.py` gegen `79cafb9d` neu rechnen (MOR41 gfnff: 380 Strukturen, 0 Unterschiede, deckt den PPCG nicht ab); Systeme über 500 Atome gegen pprcht/xtb nicht neu verglichen; saubere 50k-Zeitmessung (abwechselnd, n = 3) auf ruhiger Maschine fehlt (Fremdlast); NVE mit Thermostat und MD über 5 ps für `eeq_matrix_free`, `eeq_fp32`, `cuda_eeq_fp32` fehlen.
+- **ROCm- und Vulkan-Plugin mit Plugin-ABI 43 nie gebaut** (2026-12-16): gemeinsamer Code (`EEQSolver`, `FFWorkspace`, `GFNFFTopology`, `gfnff_gpu_method_impl.h`) wurde geändert, CUDA nur auf einer RTX 5080 getestet, 5090 und Mehr-GPU nicht; vor dem Merge nach `devel/methods` `/pre-merge-check` und ROCm-Lauf.
+
 
 - **ROCm-Paritätsarbeit, ungeprüft** (2026-11-24, [docs/ROCM_PARITY_PLAN_2026-11.md](docs/ROCM_PARITY_PLAN_2026-11.md)): CUDA-Build der geteilten Änderungen (`gfnff_gpu_method_impl.h`, `xtb_gpu_adapter.h`, `xtb_native.h`, Traits, `test_gfnff_gpu_pbc_*.cpp`) nie übersetzt (kein Toolkit); volles `ctest -j1` im ROCm-Build nicht gelaufen; periodisches GFN1 auf der residenten ROCm-Schleife (R5) seit G1b laut Code erreichbar, aber nach dem Merge nie gelaufen und nicht in der ROCm-Tokenliste von `test_pbc_xtb_gpu_fallback` ([docs/ROCM_PARITY_R25.md](docs/ROCM_PARITY_R25.md));
   Hardware nur eine RX 9060 XT (gfx1200), kein gfx1150/wave64; L1 nur an einer orthorhombischen Wasserbox (5184 Atome) gemessen; numpy fehlt dort, `gfnff_rocm_charge_groups` lief nur über Ersatzskripte.
@@ -398,6 +404,8 @@ Stand.
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
+- GFN-FF Opt-ins als Standard? `eeq_matrix_free` (12k -35 % bei 8 Threads, bei 1 Thread +33 %; 100k RSS 51,5 -> 13,3 GB), `eeq_fp32` (V2m1), `cuda_eeq_fp32` (nur automatisch, wo FP64 abgelehnt würde, mit Logzeile?): erst nach NVE mit Thermostat und längerer MD: [docs/GFNFF_LARGE_SYSTEMS_2026-12.md](docs/GFNFF_LARGE_SYSTEMS_2026-12.md).
+- lgfnff, sieben Entwurfsentscheidungen: Fernfeldform (fsw 15/30 oder sfneu 30), Schwellen (|ΔΔE| <= 0,07 kcal/mol), netto geladene Fragmente (verweigern?), `coulomb_r_cut` und Auto-Cutoff entfernen oder behalten, periodische Zellen (Ewald behalten?), GPU-Priorität, LG3 als `gfnff`-Standard: [docs/LGFNFF_DESIGN_2026-12-16.md](docs/LGFNFF_DESIGN_2026-12-16.md).
 - GFN-FF CPU ppcg: Standard `eeq_localinv_radius_bohr` 8 -> 10 (= ext; 12k -12 %, polymer_2x -10 % je Schritt, Klasse B) und/oder `eeq_extrapolation aspc` (Ordnung 2, -2 bis -4 %)? GPU-Pfade lesen denselben Radius (dort nicht gemessen): [docs/GFNFF_EEQ_WARMSTART_2026-12-16.md](docs/GFNFF_EEQ_WARMSTART_2026-12-16.md).
 - Branch `feature/nebmd-path-sampling` nach master mergen? (enthält überwiegend Master-Arbeit; `/pre-merge-check` fällig.) NEB-MD-Status: Vault `Projekte/curcuma NEB-MD Pfad-Sampling`.
 - `RESOURCE_LOCK "gpu"` für die 32 `sqm_val_rocm_*`-Tests (`test_cases/sqm_reference/CMakeLists.txt`, die einzigen ROCm-Tests ohne Sperre), damit `ctest -j` sie nicht neben anderen rocSOLVER-Tests startet? Vorher/Nachher-Unterschied war nicht messbar ([docs/ROCM_PARITY_N.md](docs/ROCM_PARITY_N.md)).
