@@ -4511,8 +4511,24 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     std::vector<int> p1_atom_frag;        // P2-1: atom -> fragment (0-based, -1 none) instead of the constraint rows
     std::vector<double*> p1_rows;         // P2-1: P1.row(i), so the build needs no division per element
     Matrix A;
+    // Claude Generated (Dec 2026, P2-3): the packed Phase-2 storage has the same layout (n atoms, ld = natoms + nfrag);
+    // Phase 1 borrows it (pass 2 of the q-loop, topology rebuilds) instead of allocating a second 0.5 N^2 block, and
+    // hands its block back afterwards, so the Phase-2 build after it reuses the touched pages. Every slot a reader uses
+    // is written by the build that precedes the read (Phase 1 here, Phase 2 in calculateFinalCharges); the Phase-2
+    // storage is marked inactive. Not with eeq_fp32 / eeq_matrix_free (their Phase 2 keeps no FP64 block).
+    const bool p1_share = p1_packed && !m_eeq_fp32 && !m_eeq_matrix_free;
+    auto p1_swap_storage = [&]() {
+        std::swap(P1.n, m_phase2_packed.n);
+        P1.off.swap(m_phase2_packed.off);
+        P1.stride.swap(m_phase2_packed.stride);
+        P1.data.swap(m_phase2_packed.data);
+        m_phase2_packed.active = false;
+        P1.active = false;
+    };
+    if (p1_share && m_phase2_packed.data.size() > 0 && !m_phase2_packed.fp32) p1_swap_storage();
     if (p1_packed) {
         P1.layout(natoms, m);             // stride and offsets keep the address modulo 64 B of the full m x m matrix
+                                          // (keeps a borrowed block of this layout, else frees it and allocates)
         p1_atom_frag.assign(natoms, -1);
         p1_rows.resize(natoms);
         for (int i = 0; i < natoms; ++i) p1_rows[i] = P1.row(i);
@@ -4923,6 +4939,8 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     results.push_back(std::move(topology_charges));
     }  // end variant loop (A1)
 
+    // P2-3 (Dec 2026): hand the block to the Phase-2 storage (empty after a fallback expansion: nothing to hand).
+    if (p1_share && P1.data.size() > 0 && m_phase2_packed.data.size() == 0 && !m_phase2_packed.fp32) p1_swap_storage();
     return results;
 }
 
