@@ -27,6 +27,7 @@
 #pragma once
 
 #include "json.hpp"
+#include "src/core/curcuma_logger.h"
 
 #include <algorithm>
 #include <cmath>
@@ -72,7 +73,7 @@ struct GFNFFCutoffs {
     static constexpr double kXBRCutBohr = 20.0;        ///< XB kernel radius on r_XB
 
     // ---- Coulomb / EEQ ----------------------------------------------------------------------
-    double coulomb_r_cut = 0.0;            ///< hard pair-energy cutoff (0 = none, as the reference)
+    double coulomb_r_cut = 0.0;            ///< hard pair-energy cutoff; > 0 is refused since LG0b (validate())
     double eeq_distance_cutoff = 0.0;      ///< EEQ matrix + explicit Coulomb pair list (eeq_solver scope wins)
     bool eeq_distance_cutoff_auto = false; ///< WP-S3 heuristic, 30 Bohr for one neutral-ish fragment
     static constexpr int kEEQCutoffMinAtoms = 200;       ///< the EEQ matrix is cut only for N > 200 (CPU and GPU)
@@ -113,6 +114,40 @@ struct GFNFFCutoffs {
             c.eeq_distance_cutoff = p["eeq_solver"].value("eeq_distance_cutoff", 0.0);
         c.eeq_distance_cutoff_auto = p.value("eeq_distance_cutoff_auto", false);
         return c;
+    }
+
+    /**
+     * @brief Refuse the cutoff combinations whose forces are not the derivative of the energy (LG0b)
+     *
+     * Pilot audit (docs/lgfnff_pilot_2026-12-16.md, L0-B, items 1-4): coulomb_r_cut cuts the pair
+     * energy but never the EEQ matrix (and is ignored next to eeq_distance_cutoff); eeq_distance_cutoff
+     * cuts the pair energy at every N but the EEQ matrix only for N > 200. The consistent variant
+     * (one kernel for matrix, energy and gradient) is lgfnff LG4. Defaults pass unchanged.
+     * @throws std::runtime_error naming the consistent alternative
+     */
+    void validate(int natoms) const
+    {
+        if (coulomb_r_cut > 0.0)
+            refuse(fmt::format(
+                "GFN-FF: coulomb_r_cut = {} Bohr is refused: it cuts only the Coulomb pair energy, the EEQ charges "
+                "come from the uncut matrix (and next to eeq_distance_cutoff it was ignored), so the forces would not "
+                "be the derivative of the energy. Consistent choices: no cutoff (default, as the reference), or "
+                "eeq_distance_cutoff R for systems above {} atoms, which cuts the EEQ matrix and the pair energy at "
+                "the same radius (hard cut, energy not smooth).",
+                coulomb_r_cut, kEEQCutoffMinAtoms));
+        if (eeq_distance_cutoff > 0.0 && natoms <= kEEQCutoffMinAtoms)
+            refuse(fmt::format(
+                "GFN-FF: eeq_distance_cutoff = {} Bohr is refused for {} atoms: the EEQ matrix is cut only above {} "
+                "atoms, while the Coulomb pair energy would be cut here, so the forces would not be the derivative of "
+                "the energy. Remove eeq_distance_cutoff (exact, default) for systems of this size.",
+                eeq_distance_cutoff, natoms, kEEQCutoffMinAtoms));
+    }
+
+    /// Print the message (EnergyCalculator keeps a setMolecule exception text without printing it) and throw.
+    [[noreturn]] static void refuse(const std::string& msg)
+    {
+        CurcumaLogger::error(msg);
+        throw std::runtime_error(msg);
     }
 
     /// One log line per group (verbosity >= 2), Claude Generated (Dec 2026)

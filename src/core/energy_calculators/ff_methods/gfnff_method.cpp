@@ -673,6 +673,17 @@ void GFNFF::applyEEQCutoffAutoIfRequested()
     constexpr double EEQ_AUTO_CUTOFF_BOHR = GFNFFCutoffs::kEEQAutoCutoffBohr;
 
     if (nfrag == 1 && max_abs_charge < EEQ_AUTO_THRESHOLD_CHARGE) {
+        // Claude Generated (Dec 2026, lgfnff LG0b): above 200 atoms the override cuts the EEQ matrix
+        // (CPU solver only; the GPU wrapper never read it) while the Coulomb pair energy stays uncut,
+        // so the forces were not the derivative of the energy (pilot audit item 4). Refused there; at
+        // <= 200 atoms the solver ignores any cutoff, so the override has no numerical effect.
+        if (m_atomcount > GFNFFCutoffs::kEEQCutoffMinAtoms)
+            GFNFFCutoffs::refuse(fmt::format(
+                "GFN-FF: eeq_distance_cutoff_auto would cut only the EEQ matrix at {:.0f} Bohr for these {} atoms "
+                "(nfrag 1, max|q| {:.3f} e) while the Coulomb energy stays uncut (and the GPU path ignored it), so the "
+                "forces would not be the derivative of the energy. Refused. Use eeq_distance_cutoff {:.0f}, which "
+                "cuts the EEQ matrix and the pair energy at the same radius, or no cutoff (default).",
+                EEQ_AUTO_CUTOFF_BOHR, m_atomcount, max_abs_charge, EEQ_AUTO_CUTOFF_BOHR));
         m_eeq_solver->setEEQDistanceCutoff(EEQ_AUTO_CUTOFF_BOHR);
         m_eeq_cutoff_auto_active = true;
         if (CurcumaLogger::get_verbosity() >= 2) {
@@ -774,6 +785,10 @@ bool GFNFF::InitialiseMolecule()
         CurcumaLogger::error("GFN-FF initialization failed: No atoms in molecule");
         return false;
     }
+
+    // Claude Generated (Dec 2026, lgfnff LG0b): refuse cutoff combinations whose forces are not dE/dx
+    // (coulomb_r_cut, eeq_distance_cutoff at <= 200 atoms); throws with the consistent alternative.
+    m_cutoffs.validate(m_atomcount);
 
     // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): periodic cell and cutoff check before
     // any topology work; throws on a non-orthorhombic or too small cell, no-op without a cell.
