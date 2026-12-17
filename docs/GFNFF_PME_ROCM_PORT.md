@@ -24,3 +24,36 @@ The D4 skin for a user cutoff is host code and needs no port. Check on ROCm whet
 - ctest runs copies of the test scripts made by cmake: re-run `cmake .` after editing a test script.
 - Delete `<input>.topo.json` or use a fresh directory per run.
 - The full ctest was not completed on this state; about 20 failures were seen in the first 60 % of an aborted run and have not been examined.
+
+## ROCm state of item 4 and of the static_cn check (Dec 17, 2026)
+
+Run on one RX 9060 XT (gfx1200), fixed-point accumulation (default), constructed water boxes with an orthorhombic cell
+(`unitcell` in the XYZ comment line). Claude Generated.
+
+| Item | ROCm |
+|---|---|
+| CN cell list (`d8a5547f`) | ported: `k_generate_cn_pairs_cells` in `FFWorkspaceHip::generateCNPairListOnGPU`, `-gfnff.dev_cn_cells 0` = all-pairs search |
+| Parallel HB pair fill (`3bc3e979`) | ported: `FFWorkspaceHip::updateHBAlphaPairs`, same order and values (threads from `-threads`, from 200000 pairs on) |
+| Repulsion cell list (`09930654`) | ported: `k_rep_rows_count_cells`, `k_rep_rows_fill_cells`, row sort, `k_rep_rows_from_csr`; list and gather CSR equal to `k_rep_rows_*_pbc`; `-gfnff.dev_rep_cells 0` = row kernels |
+| D4 skin for a user cutoff | host code; the ROCm wrapper passes build and evaluation radius (`has_periodic_local_terms`), not run with a user cutoff |
+| static_cn at a D4 rebuild (`2c613e7f`) | same defect on ROCm, fixed the same way (no upload of the host weights with frozen CN) |
+| Compact D4 list with frozen CN | not enabled: with frozen CN no weight refresh runs, a rebuild leaves the u/v sums stale and the compact kernels refuse them; the compact list is also off with a cell on ROCm |
+
+ROCm has no sort library: the cell list is a counting sort (`buildPairCellListHip`); the order inside a cell is
+arbitrary, the CN list is order-free (atomic slots in both paths, fixed-point sums), the repulsion rows are sorted.
+
+Checks: 24000 atoms (62 A box, cells 11^3 CN, 5^3 repulsion) and 12288 atoms (9^3, 4^3): `-sp -dump_gradient` md5 and
+200 fs MD (`.md.csv` columns 1-14, trajectory coordinates, `.diag.jsonl` md5, 20 and 19 repulsion rebuilds) identical
+to the plugin before the change and to `-gfnff.dev_cn_cells 0 -gfnff.dev_rep_cells 0`; non-periodic w1k and caffeine
+unchanged. static_cn: an NPT run of 3000 atoms changes from the first cell update on (3.4e-3 Eh at step 10), as
+expected; whether the frozen values are the right ones was not checked independently (see open points).
+
+Times, 24000 atoms, 100 fs MD, n = 3 per path: CN list build 187.4 -> 12.9 ms, repulsion build 57.8 -> 30.4 ms
+(medians of the 8 and 9 builds per run), mean step 663.5 -> 650.3 ms. Boxes of 31944 atoms and more did not fit on the
+16 GiB card (out of memory at the workspace set-up, before any list build).
+
+Open points:
+- With `-gfnff.static_cn true` CPU and ROCm differ from the first MD step on (3000 atoms, -342.966484 vs -342.954902 Eh),
+  without it they agree to 1e-6 Eh over 40 NPT steps; not examined.
+- The all-pairs CN kernels (no cell, or fewer than 3 cells per edge) still compute N(N-1)/2 in `int`: wrong above
+  46341 atoms (CUDA has the 64-bit form since GA3).

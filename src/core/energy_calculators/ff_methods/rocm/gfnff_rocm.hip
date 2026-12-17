@@ -7503,6 +7503,205 @@ __global__ GFNFF_KERNEL_BOUNDS void k_rep_pairs_static(
 }
 
 // ============================================================================
+// Cell lists of the periodic CN and repulsion pair builds (Claude Generated, Dec 2026): ROCm port of the cell-list
+// candidate searches of cuda/gfnff_kernels.cu (commits d8a5547f, 09930654). Orthorhombic cell with at least 3 cells
+// per edge (no partner cell is visited twice), cell edge >= build radius < L/2, so the 27 neighbouring cells contain
+// every minimum-image partner. No sort library on ROCm: a counting sort by cell (k_pcell_count, device scan,
+// k_pcell_scatter); the order of the atoms inside a cell is arbitrary. The CN list is order-free (its pairs are
+// placed by an atomic counter in the all-pairs path too, sums in fixed point); the repulsion rows are sorted
+// afterwards (k_hb_row_sort), so list and gather CSR equal those of k_rep_rows_build_pbc.
+// ============================================================================
+
+__device__ __forceinline__ int pairCellCoordHip(double x, double L, int n)
+{
+    double s = x / L;
+    s -= floor(s);
+    const int c = static_cast<int>(s * n);
+    return c < 0 ? 0 : (c >= n ? n - 1 : c);
+}
+
+__device__ __forceinline__ int pairCellIdHip(double x, double y, double z, double Lx, double Ly, double Lz, int3 nc)
+{
+    return (pairCellCoordHip(x, Lx, nc.x) * nc.y + pairCellCoordHip(y, Ly, nc.y)) * nc.z + pairCellCoordHip(z, Lz, nc.z);
+}
+
+/// Neighbour cell o (0..26) of the cell of (x, y, z), periodic.
+__device__ __forceinline__ int pairCellNeighbourHip(double x, double y, double z, double Lx, double Ly, double Lz,
+                                                    int3 nc, int o)
+{
+    const int gx = pairCellCoordHip(x, Lx, nc.x), gy = pairCellCoordHip(y, Ly, nc.y), gz = pairCellCoordHip(z, Lz, nc.z);
+    const int ox = o / 9 - 1, oy = (o / 3) % 3 - 1, oz = o % 3 - 1;
+    return (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+}
+
+/// Cell id of every atom and the atom count per cell (cnt zeroed before).
+__global__ void k_pcell_count(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+                              const double* __restrict__ cz, double Lx, double Ly, double Lz, int3 nc,
+                              int* __restrict__ cid, int* __restrict__ cnt)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= N) return;
+    const int c = pairCellIdHip(cx[t], cy[t], cz[t], Lx, Ly, Lz, nc);
+    cid[t] = c;
+    atomicAdd(&cnt[c], 1);
+}
+
+/// Atoms grouped by cell: atoms[start[c] .. start[c+1]) (fill zeroed before).
+__global__ void k_pcell_scatter(int N, const int* __restrict__ cid, const int* __restrict__ start,
+                                int* __restrict__ fill, int* __restrict__ atoms)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= N) return;
+    const int c = cid[t];
+    atoms[start[c] + atomicAdd(&fill[c], 1)] = t;
+}
+
+/// k_generate_cn_pairs_count / _write over the cell list: one workgroup per atom i, partners j > i from the 27
+/// neighbouring cells, the statements of the all-pairs kernels on the same values. idx_i == nullptr: count pass
+/// (one atomicAdd per workgroup), else every pair takes its slot from d_counter.
+__global__ __launch_bounds__(64) void k_generate_cn_pairs_cells(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* d_counter, int* idx_i, int* idx_j, double* rcov_sum)
+{
+    __shared__ int s_cnt[64];
+    const int i = blockIdx.x;
+    int found = 0;
+    const int zi = (i < N) ? atom_types[i] : 0;
+    if (i < N && zi >= 1 && zi <= 86) {
+        for (int o = 0; o < 27; ++o) {
+            const int cell = pairCellNeighbourHip(cx[i], cy[i], cz[i], Lx, Ly, Lz, nc, o);
+            const int end = cell_start[cell + 1];
+            for (int t = cell_start[cell] + static_cast<int>(threadIdx.x); t < end; t += blockDim.x) {
+                const int j = atoms[t];
+                if (j <= i) continue;
+                const int zj = atom_types[j];
+                if (zj < 1 || zj > 86) continue;
+                double dx = cx[i] - cx[j];
+                double dy = cy[i] - cy[j];
+                double dz = cz[i] - cz[j];
+                applyMIC(dx, dy, dz);
+                double r2 = dx * dx + dy * dy + dz * dz;
+                double rij = sqrt(r2);
+                constexpr double CN_RCOV_SCALE = 4.0 / 3.0;
+                double rcov_i = d_rcov_d3[zi - 1] * CN_RCOV_SCALE;
+                double rcov_j = d_rcov_d3[zj - 1] * CN_RCOV_SCALE;
+                double rcov_sum_val = rcov_i + rcov_j;
+                if (rij < cutoff_factor * rcov_sum_val + extra_bohr && rij > 1e-10) {
+                    if (idx_i) {
+                        const int idx = atomicAdd(d_counter, 1);
+                        idx_i[idx] = i;
+                        idx_j[idx] = j;
+                        rcov_sum[idx] = rcov_sum_val;
+                    } else {
+                        ++found;
+                    }
+                }
+            }
+        }
+    }
+    if (idx_i) return;   // uniform per launch
+    s_cnt[threadIdx.x] = found;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) s_cnt[threadIdx.x] += s_cnt[threadIdx.x + s];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0 && s_cnt[0] > 0) atomicAdd(d_counter, s_cnt[0]);
+}
+
+/// k_rep_rows_count_pbc over the cell list (same predicate repPairInListHipF): partner counts below (lo) and above
+/// (hi) the atom index, one workgroup per atom.
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_count_cells(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double cutoff_sq, RepDevTablesHip t, double Lx, double Ly, double Lz, int3 nc,
+    const int* __restrict__ cell_start, const int* __restrict__ atoms, int* __restrict__ lo, int* __restrict__ hi)
+{
+    __shared__ int s_lo[DISP_ROW_BLOCK];
+    __shared__ int s_hi[DISP_ROW_BLOCK];
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    const RowCellF fc = rowCellF();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    int nlo = 0, nhi = 0;
+    for (int o = 0; o < 27; ++o) {
+        const int cell = pairCellNeighbourHip(cx[a], cy[a], cz[a], Lx, Ly, Lz, nc, o);
+        const int end = cell_start[cell + 1];
+        for (int q = cell_start[cell] + static_cast<int>(threadIdx.x); q < end; q += blockDim.x) {
+            const int p = atoms[q];
+            if (p == a) continue;
+            const int i = p < a ? p : a;
+            const int j = p < a ? a : p;
+            if (repPairInListHipF(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi)) {
+                if (p < a) ++nlo; else ++nhi;
+            }
+        }
+    }
+    s_lo[threadIdx.x] = nlo;
+    s_hi[threadIdx.x] = nhi;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) {
+            s_lo[threadIdx.x] += s_lo[threadIdx.x + s];
+            s_hi[threadIdx.x] += s_hi[threadIdx.x + s];
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) { lo[a] = s_lo[0]; hi[a] = s_hi[0]; }
+}
+
+/// Partners of every atom over the cell list into its CSR row partner[off[a] ..), unordered (sorted afterwards).
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_fill_cells(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double cutoff_sq, RepDevTablesHip t, double Lx, double Ly, double Lz, int3 nc,
+    const int* __restrict__ cell_start, const int* __restrict__ atoms, const int* __restrict__ off,
+    int* __restrict__ partner)
+{
+    __shared__ int s_n;
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    if (threadIdx.x == 0) s_n = 0;
+    __syncthreads();
+    const RowCellF fc = rowCellF();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    const int row = off[a];
+    for (int o = 0; o < 27; ++o) {
+        const int cell = pairCellNeighbourHip(cx[a], cy[a], cz[a], Lx, Ly, Lz, nc, o);
+        const int end = cell_start[cell + 1];
+        for (int q = cell_start[cell] + static_cast<int>(threadIdx.x); q < end; q += blockDim.x) {
+            const int p = atoms[q];
+            if (p == a) continue;
+            const int i = p < a ? p : a;
+            const int j = p < a ? a : p;
+            if (repPairInListHipF(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi))
+                partner[row + atomicAdd(&s_n, 1)] = p;
+        }
+    }
+}
+
+/// From the sorted CSR rows: pair indices (a, p > a) in ascending p at rowoff[a] and the pair index of the p > a half
+/// of the CSR row (the p < a half: k_disp_csr_lower), the outputs of k_rep_rows_build_pbc.
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_from_csr(
+    int N, const int* __restrict__ lo, const int* __restrict__ rowoff, const int* __restrict__ off,
+    const int* __restrict__ partner, int* __restrict__ out_i, int* __restrict__ out_j, int* __restrict__ csr_pairidx)
+{
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    const int s = off[a], e = off[a + 1];
+    const int n_lo = lo[a], row_pair = rowoff[a];
+    for (int r = static_cast<int>(threadIdx.x); r < e - s; r += blockDim.x) {
+        const int p = partner[s + r];
+        if (p > a) {
+            const int k = row_pair + r - n_lo;
+            out_i[k] = a;
+            out_j[k] = p;
+            if (csr_pairidx) csr_pairidx[s + r] = k;
+        }
+    }
+}
+
+// ============================================================================
 // Device-side H-bond detection (Claude Generated, Oct 2026): port of the CUDA kernels of
 // cuda/gfnff_kernels.cu (d_hb_* helpers and k_hb_to_float unchanged; AB pairs per row (k_hb_ab_rows), k_hb_detect with
 // row counting; ordering by rows instead of a sort of 64-bit keys, see FFWorkspaceHip::detectHBondsOnDevice()).
@@ -10288,6 +10487,10 @@ struct FFWorkspaceHipImpl {
     CudaBuffer<int>       rep_valid, rep_metal, rep_hh_dist, rep_lo, rep_hi, rep_rowoff;
     CudaBuffer<double>    rep_dum, rep_repz;
     CudaBuffer<long long> rep_bond_keys, rep_hh_keys;
+    // Claude Generated (Dec 2026, port of CUDA d8a5547f / 09930654): cell list of the periodic CN and repulsion pair
+    // builds (buildPairCellListHip) and the partner rows of a repulsion cell build without the gather CSR
+    CudaBuffer<int>       cl_cid, cl_cnt, cl_start, cl_fill, cl_atom, cl_scan_tiles, cl_types;
+    CudaBuffer<int>       rep_cell_off, rep_cell_partner;
     long rep_device_builds = 0;      ///< device rebuilds done (verbosity-2 summary at destruction)
     long rep_host_fallbacks = 0;     ///< device rebuilds that failed and were replaced by the host build
     bool rep_device_off = false;     ///< set after a failure: later rebuilds take the host build directly
@@ -10425,6 +10628,7 @@ struct FFWorkspaceHipImpl {
     // single-stream mode (hostDisplacementExceeded), which must not count a wrap as motion either.
     bool               pbc_active = false;
     double             h_lat[9] = {}, h_lat_inv[9] = {};
+    double             pbc_L[3] = { 0, 0, 0 };   ///< Dec 2026: orthorhombic edges (Bohr), 0: no cell or not orthorhombic (cell lists off)
 
     // Claude Generated (Nov 2026, ROCM_PARITY_SPL; CUDA reference FFWorkspaceGPUImpl::CoulSplitPart / DispSplitPart
     // in cuda/ff_workspace_gpu.cu): multi-GPU split of the implicit Coulomb tiles and of the D4 dispersion of ONE
@@ -11471,20 +11675,47 @@ void FFWorkspaceHip::updateHBAlphaPairs(const std::vector<BondHBEntry>& bond_hb_
     constexpr double rcov_43 = 4.0 / 3.0;
     constexpr double rcov_scal = 1.78;
 
-    std::vector<int> hb_h_idx, hb_b_idx;
-    std::vector<double> hb_rcov;
-    for (const auto& entry : bond_hb_data) {
-        int H = entry.H;
-        int ati = (H < m_natoms) ? atom_types[H] : 0;
-        for (int B : entry.B_atoms) {
-            int atj = (B < m_natoms) ? atom_types[B] : 0;
-            if (ati < 1 || atj < 1) continue;
-            double rcovij = rcov_scal * rcov_43 * (rcov_d3[ati - 1] + rcov_d3[atj - 1]);
-            hb_h_idx.push_back(H);
-            hb_b_idx.push_back(B);
-            hb_rcov.push_back(rcovij);
-        }
+    // Dec 2026 (Claude Generated, port of CUDA 3bc3e979): offsets first, then the entries in parallel; same order and
+    // values as the former serial pass
+    const size_t ne = bond_hb_data.size();
+    std::vector<size_t> off(ne + 1, 0);
+    for (size_t e = 0; e < ne; ++e) {
+        const int H = bond_hb_data[e].H;
+        size_t c = 0;
+        if (((H < m_natoms) ? atom_types[H] : 0) >= 1)
+            for (int B : bond_hb_data[e].B_atoms)
+                c += ((B < m_natoms) ? atom_types[B] : 0) >= 1;
+        off[e + 1] = off[e] + c;
     }
+    std::vector<int> hb_h_idx(off[ne]), hb_b_idx(off[ne]);
+    std::vector<double> hb_rcov(off[ne]);
+    auto fill = [&](size_t a, size_t b) {
+        for (size_t e = a; e < b; ++e) {
+            const int H = bond_hb_data[e].H;
+            const int ati = (H < m_natoms) ? atom_types[H] : 0;
+            if (ati < 1) continue;
+            size_t q = off[e];
+            for (int B : bond_hb_data[e].B_atoms) {
+                const int atj = (B < m_natoms) ? atom_types[B] : 0;
+                if (atj < 1) continue;
+                hb_h_idx[q] = H;
+                hb_b_idx[q] = B;
+                hb_rcov[q] = rcov_scal * rcov_43 * (rcov_d3[ati - 1] + rcov_d3[atj - 1]);
+                ++q;
+            }
+        }
+    };
+    const int T = off[ne] < 200000 ? 1 : std::max(1, m_host_threads);
+    if (T == 1) {
+        fill(0, ne);
+    } else {
+        std::vector<std::thread> workers;
+        for (int t = 0; t < T; ++t)
+            workers.emplace_back(fill, ne * t / T, ne * (t + 1) / T);
+        for (auto& w : workers) w.join();
+    }
+    static const bool ha_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
+    if (ha_log) fmt::print(stderr, "HBALPHA pairs {} threads {}\n", off[ne], T);
     // Claude Generated (Oct 2026): unchanged pair list -> device arrays unchanged (single_stream mode only).
     if (m_impl->single_stream) {
         if (m_impl->prev_alpha_valid && hb_h_idx == m_impl->prev_alpha_h && hb_b_idx == m_impl->prev_alpha_b
@@ -11755,6 +11986,35 @@ static void hbDeviceExclusiveScan(const int* in, int* out, int n, CudaBuffer<int
         k_hb_scan_add<<<c.gridSize, c.blockSize, 0, stream>>>(n, out, tiles.ptr);
     }
     checkCuda(hipGetLastError(), "hb scan launch");
+}
+
+/// Claude Generated (Dec 2026, ROCm port of the CUDA cell lists of d8a5547f / 09930654): cells of edge >= edge_bohr
+/// over the orthorhombic cell impl.pbc_L; false (nothing built) without such a cell or with fewer than 3 cells per
+/// edge. On true: impl.cl_start[ncell + 1] and impl.cl_atom[N] hold the atoms grouped by cell, nc the grid.
+static bool buildPairCellListHip(FFWorkspaceHipImpl& impl, const double* cx, const double* cy, const double* cz, int N,
+                                 double edge_bohr, int3& nc)
+{
+    if (!impl.pbc_active || impl.pbc_L[0] <= 0.0 || impl.pbc_L[1] <= 0.0 || impl.pbc_L[2] <= 0.0 || N <= 0
+        || !(edge_bohr > 0.0))
+        return false;
+    const double e = edge_bohr * 1.001 + 0.05;   // as CUDA: margin against rounding at the cell faces
+    const double fx = impl.pbc_L[0] / e, fy = impl.pbc_L[1] / e, fz = impl.pbc_L[2] / e;
+    if (fx < 3.0 || fy < 3.0 || fz < 3.0 || fx > 1024.0 || fy > 1024.0 || fz > 1024.0) return false;
+    nc = make_int3(static_cast<int>(fx), static_cast<int>(fy), static_cast<int>(fz));
+    const int ncell = nc.x * nc.y * nc.z;
+    hipStream_t stream = impl.stream;
+    impl.cl_cid.ensure(N); impl.cl_atom.ensure(N);
+    impl.cl_cnt.ensure(ncell); impl.cl_fill.ensure(ncell); impl.cl_start.ensure(ncell + 1);
+    checkCuda(hipMemsetAsync(impl.cl_cnt.ptr, 0, sizeof(int) * ncell, stream), "cell list count reset");
+    checkCuda(hipMemsetAsync(impl.cl_fill.ptr, 0, sizeof(int) * ncell, stream), "cell list fill reset");
+    const LaunchConfig c = getLaunchConfigLight(N);
+    k_pcell_count<<<c.gridSize, c.blockSize, 0, stream>>>(N, cx, cy, cz, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
+                                                         impl.cl_cid.ptr, impl.cl_cnt.ptr);
+    hbDeviceExclusiveScan(impl.cl_cnt.ptr, impl.cl_start.ptr, ncell, impl.cl_scan_tiles, nullptr, stream);
+    k_pcell_scatter<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.cl_cid.ptr, impl.cl_start.ptr, impl.cl_fill.ptr,
+                                                           impl.cl_atom.ptr);
+    checkCuda(hipGetLastError(), "pair cell list launch");
+    return true;
 }
 
 /// Claude Generated (Oct 2026): ROCm port of FFWorkspaceGPU::detectHBondsOnDevice() (cuda/ff_workspace_gpu.cu).
@@ -12355,7 +12615,19 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             const bool rows_fast = impl.pbc_active && m_list_fast_rebuild;
             static const bool rb_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
             const auto rb_t0 = std::chrono::steady_clock::now();
-            if (rows_fast)
+            // Dec 2026 (Claude Generated, port of CUDA 09930654): with a cell of at least 3 build radii per edge, the
+            // candidates from a cell list; rows sorted afterwards, same list and CSR. -gfnff.dev_rep_cells 0: row kernels.
+            static const bool rep_cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_rep_cells"); return !e || std::string(e) != "0"; }();
+            int3 nc = make_int3(0, 0, 0);
+            const bool cells = rep_cells_on && rows_fast
+                && buildPairCellListHip(impl, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, N,
+                                        in.build_radius_bohr, nc);
+            if (cells)
+                k_rep_rows_count_cells<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                    N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
+                    impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr,
+                    impl.rep_lo.ptr, impl.rep_hi.ptr);
+            else if (rows_fast)
                 k_rep_rows_count_pbc<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
                     N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
                     impl.rep_lo.ptr, impl.rep_hi.ptr);
@@ -12369,9 +12641,11 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             impl.rep_hi.download(h_hi.data(), N, impl.stream);
             checkCuda(hipStreamSynchronize(impl.stream), "k_rep_rows_count sync");
             std::vector<int> rowoff(N + 1, 0), off(N + 1, 0);
+            int max_row = 0;
             for (int a = 0; a < N; ++a) {
                 rowoff[a + 1] = rowoff[a] + h_hi[a];
                 off[a + 1]    = off[a] + h_lo[a] + h_hi[a];
+                max_row = std::max(max_row, h_lo[a] + h_hi[a]);
             }
             n = rowoff[N];
             if (off[N] != 2 * n)
@@ -12391,7 +12665,26 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             }
             if (n > 0) {
                 impl.rep_rowoff.upload(rowoff);
-                if (rows_fast)
+                if (cells) {   // Dec 2026: unordered rows, sorted ascending, then the pair list from the rows
+                    const int* d_off = impl.nb_rep_csr.off.ptr;
+                    int* d_partner = gather ? impl.nb_rep_csr.partner.ptr : nullptr;
+                    if (!gather) {
+                        impl.rep_cell_off.ensure(N + 1);
+                        impl.rep_cell_off.upload(off);
+                        impl.rep_cell_partner.ensure(2 * n);
+                        d_off = impl.rep_cell_off.ptr;
+                        d_partner = impl.rep_cell_partner.ptr;
+                    }
+                    k_rep_rows_fill_cells<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                        N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
+                        impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr,
+                        d_off, d_partner);
+                    checkCuda(hipGetLastError(), "k_rep_rows_fill_cells launch");
+                    hbLaunchRowSort(N, d_off, d_partner, nullptr, nullptr, N, max_row, impl.stream);
+                    k_rep_rows_from_csr<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                        N, impl.rep_lo.ptr, impl.rep_rowoff.ptr, d_off, d_partner, nb.idx_i.ptr, nb.idx_j.ptr,
+                        gather ? impl.nb_rep_csr.pairidx.ptr : nullptr);
+                } else if (rows_fast)
                     k_rep_rows_build_pbc<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
                         N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
                         impl.rep_lo.ptr, impl.rep_rowoff.ptr, gather ? impl.nb_rep_csr.off.ptr : nullptr,
@@ -12419,9 +12712,9 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             // The repulsion kernels run on another stream: finish the build here.
             checkCuda(hipStreamSynchronize(impl.stream), "k_rep_rows_build sync");
             if (rb_log)
-                fmt::print(stderr, "REPBUILD rows {:.3f} n {} fast {}\n",
+                fmt::print(stderr, "REPBUILD rows {:.3f} n {} fast {} cells {}\n",
                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rb_t0).count(), n,
-                           rows_fast ? 1 : 0);
+                           rows_fast ? 1 : 0, cells ? fmt::format("{}x{}x{}", nc.x, nc.y, nc.z) : std::string("0"));
             listHashRepHip(impl, n);
             ++impl.rep_device_builds;
             if (dump) {
@@ -13030,6 +13323,13 @@ void FFWorkspaceHip::setUnitCell(const double* cell_bohr_9, const double* cell_b
         std::memcpy(m_impl->h_lat, cell_bohr_9, 9 * sizeof(double));
         std::memcpy(m_impl->h_lat_inv, cell_bohr_inv_9, 9 * sizeof(double));
     }
+    {   // Dec 2026 (Claude Generated, as CUDA setUnitCell): edges of an orthorhombic cell for the cell-list builds
+        bool ortho = has_pbc;
+        for (int a : { 1, 2, 3, 5, 6, 7 })
+            ortho = ortho && std::abs(cell_bohr_9[a]) < 1e-9;
+        for (int a = 0; a < 3; ++a)
+            m_impl->pbc_L[a] = ortho ? cell_bohr_9[4 * a] : 0.0;
+    }
 }
 
 void FFWorkspaceHip::setDispersionTail(bool active, double rc_bohr, double volume_bohr3,
@@ -13182,6 +13482,35 @@ void FFWorkspaceHip::generateCNPairListOnGPU()
 
     int n_total = N * (N - 1) / 2;
     auto cfg = getLaunchConfig(n_total, m_block_size);
+    // Dec 2026 (Claude Generated, port of CUDA d8a5547f): with a cell, the candidates from a cell list instead of all
+    // N(N-1)/2 pairs (same pair set; the slot order is that of an atomic counter in both paths). The cell edge covers
+    // the largest list radius f * 2 max(rcov) + 2 skin of the elements present. -gfnff.dev_cn_cells 0: all-pairs search.
+    static const bool cn_cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_cn_cells"); return !e || std::string(e) != "0"; }();
+    static const bool cn_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
+    const auto cn_t0 = std::chrono::steady_clock::now();
+    int3 nc = make_int3(0, 0, 0);
+    bool cells = false;
+    if (cn_cells_on && impl.pbc_active && m_list_fast_rebuild && impl.pbc_L[0] > 0.0) {
+        double table[87];
+        std::vector<int> Z(N);
+        impl.d_atom_types.download(Z.data(), N, impl.stream);
+        checkCuda(hipStreamSynchronize(impl.stream), "CN cells: atom types download");
+        double rmax = -1.0;
+        if (hipMemcpyFromSymbol(table, HIP_SYMBOL(d_rcov_d3), sizeof(table)) == hipSuccess) {
+            rmax = 0.0;
+            for (int i = 0; i < N; ++i)
+                if (Z[i] >= 1 && Z[i] <= 86 && table[Z[i] - 1] > rmax) rmax = table[Z[i] - 1];
+            rmax *= 4.0 / 3.0;
+        }
+        if (rmax > 0.0)
+            cells = buildPairCellListHip(impl, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, N,
+                                         m_cn_pair_cutoff_factor * 2.0 * rmax + 2.0 * m_cn_pair_skin_bohr, nc);
+    }
+    if (cells)
+        k_generate_cn_pairs_cells<<<N, 64, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1],
+            impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr, impl.d_cn_pair_counter.ptr, nullptr, nullptr, nullptr);
+    else
     k_generate_cn_pairs_count<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -13213,6 +13542,12 @@ void FFWorkspaceHip::generateCNPairListOnGPU()
     int h_zero = 0;
     impl.d_cn_pair_counter.upload(&h_zero, 1);  // reset counter for write indices
 
+    if (cells)
+        k_generate_cn_pairs_cells<<<N, 64, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1],
+            impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr, impl.d_cn_pair_counter.ptr, impl.d_cn_idx_i.ptr,
+            impl.d_cn_idx_j.ptr, impl.d_cn_rcov_sum.ptr);
+    else
     k_generate_cn_pairs_write<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -13227,6 +13562,10 @@ void FFWorkspaceHip::generateCNPairListOnGPU()
 
     m_cn_pairs_on_gpu = true;
     ++m_cn_pair_builds;
+    if (cn_log)
+        fmt::print(stderr, "CNBUILD ms {:.3f} n {} cells {}\n",
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cn_t0).count(), h_count,
+                   cells ? fmt::format("{}x{}x{}", nc.x, nc.y, nc.z) : std::string("0"));
 
     // K1 (Oct 2026, Claude Generated): remember the geometry this list was built from, so
     // cnPairListStale() can measure the largest atom displacement since this build.
@@ -13483,7 +13822,9 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     // Use the HOST Gaussian weights (the same m_gaussian_weights getChargeWeightedC6
     // uses) for the C6 contraction so the result is bit-identical to the host list.
     // gw_flat is laid out [atom*D4_MAX_REF + ref], zero-padded to D4_MAX_REF.
-    if (static_cast<int>(gw_flat.size()) >= N * D4_MAX_REF)
+    // Dec 2026 (Claude Generated, port of CUDA 2c613e7f): with frozen CN (static_cn) the device weights of the last CN
+    // update stay; the host generator refreshes its weights at every rebuild, which would unfreeze C6.
+    if (static_cast<int>(gw_flat.size()) >= N * D4_MAX_REF && !(m_frozen_cn && impl.d_gw.ptr))
         impl.d_gw.upload(gw_flat.data(), N * D4_MAX_REF);
 
     // Upload the element/atom tables the build kernel needs.
