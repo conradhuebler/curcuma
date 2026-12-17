@@ -598,9 +598,13 @@ static void ensureHResultHip(EEQSolverHipImpl& impl, int needed) {
     impl.h_result_size = needed;
 }
 
-EEQSolverHip::EEQSolverHip(int max_natoms)
+EEQSolverHip::EEQSolverHip(int max_natoms, bool fp32_matrix)
     : m_max_natoms(max_natoms)
 {
+    // Claude Generated (Dec 2026): the FP32 matrix mode (-gfnff.cuda_eeq_fp32) is not ported to ROCm yet; refuse
+    // instead of silently running FP64, so a result is never labelled with a mode that did not run.
+    if (fp32_matrix)
+        throw std::runtime_error("EEQSolverHip: FP32 matrix storage (cuda_eeq_fp32) is not implemented on ROCm");
     m_impl = std::make_unique<EEQSolverHipImpl>();
     {   // WP9-C (Claude Generated, Oct 2026): method options published by GFNFFHipComputationalMethod
         const RocmGfnffOptions* opt = rocmGfnffOptionsSlot();
@@ -644,6 +648,11 @@ EEQSolverHip::EEQSolverHip(int max_natoms)
         m_impl->split_same_device = e && *e && *e != '0';
     }
 }
+
+std::string EEQSolverHip::fp32MatrixStatus() const { return std::string(); }
+
+// Claude Generated (Dec 2026): ROCm keeps no VRAM bookkeeping per buffer yet; appends nothing.
+void EEQSolverHip::deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>&) const {}
 
 EEQSolverHip::~EEQSolverHip()
 {

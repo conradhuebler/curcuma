@@ -9,7 +9,8 @@ PEO bulk without a cell (`/m2scratch/.../curcuma_large_systems/peo_*.xyz`), `-md
 `CURCUMA_GFNFF_VRAM=1` (or verbosity >= 3) prints `GFNFF-VRAM` lines: every device buffer group of the workspace
 and the EEQ solver in MiB, the device memory in use (cudaMemGetInfo) after the set-up, after calls 1 and 2 and at
 every later new maximum, and the D4 sort temporaries during a D4 list build. Output only; the gate run with and
-without the switch gave the same energy and gradient md5. ROCm has no report (no `deviceMemoryReport`).
+without the switch gave the same energy and gradient md5. ROCm (Dec 17, 2026): `-gfnff.dev_vram 1`, the pair-list
+groups of `FFWorkspaceHip::deviceMemoryReport` itemised, the EEQ solver not.
 
 ## Balance (MiB)
 
@@ -77,6 +78,41 @@ hydronium-water2) build no device D4 list and are not covered by the compact pat
 | device used, nvidia-smi peak over 6 steps (n = 3, equal in all runs) | 6396 | 4324 | 14642 | 8874 |
 | same over 250 MD steps with 2 D4 rebuilds (n = 1) | 6396 | 4324 | 14644 | 8876 |
 | MD step median, 6-step runs (n = 3) | 54.2 | 52.5 | 224.2 | 219.5 |
+
+## GA2 on ROCm (Dec 17, 2026)
+
+Claude Generated, machine-tested on one RX 9060 XT (gfx1200, 16 GiB); human review pending. The ordered ROCm list
+holds per pair (i, j) and the gather CSR (partner, pairidx, is_i per directed edge), plus C6, r4r2ij, R0^2, zetac6,
+r_cut and dC6/dCN(i), dC6/dCN(j): 88 B/pair. The compact list keeps (i, j) and the CSR, 32 B/pair; r4r2ij and R0^2
+come from tables per ordered element-type pair, zetac6 from a per-atom zeta, r_cut is one number. Readers: the default
+gradient kernel `k_dispersion_halfgather_uv_shfl_compact` (C6 and dC6/dCN from `d_disp_uv` per edge, as before) and
+the energy-only `k_dispersion_compact_energy` (C6 with the statements of `k_dc6dcn_per_pair_uv`).
+- Built only without a cell, on the fused uv path (C6 refresh on, symmetric C6 table, `rocm_dc6dcn_tables` off), with
+  the default kernel switches (`rocm_fixed_point`, `rocm_disp_half`, `rocm_gather_shfl`), CN not frozen, no helper
+  devices, <= 48 element types; otherwise the full list, the reason in the `GFNFF-VRAM d4-build` line
+  (`-gfnff.dev_vram 1`). `-gfnff.dev_d4_compact false` keeps the full list (default on, as CUDA).
+- Every build runs `k_disp_pairs_static`, the writer of the full columns, over the list in chunks of 2^21 pairs and
+  compares r4r2ij, R0^2, zetac6, r_cut bit for bit with the compact values; a difference keeps the full list with a
+  warning. Helper devices configured after a compact set-up build expand it to the full list.
+- The virial needs a cell, the compact list is built without one: the virial path refuses a compact list (error).
+- Above 2^31 directed edges (2^30 pairs) the build stops with an error instead of overflowing the int CSR indices.
+
+Checks (same binary): `-sp` gradient dumps of w1k (3000 atoms) and caffeine and their 20-step MD diagnostics equal the
+md5 of the binary before the change; energy-only `-sp` (no gradient dump) prints every energy term to 16 digits
+equal with and without `dev_d4_compact` (w1k, caffeine); w4k (12288 atoms) MD 1500 steps with 18 D4 builds: `.md.csv`
+energies, 32 trajectory frames and the final geometry identical to the full-list run (only the wall-time column
+differs).
+
+| water lattice, no cell, MD | w4k 12288 atoms, 35.4 M pairs | | w8k 24000 atoms, 84.1 M pairs | |
+|---|---:|---:|---:|---:|
+| | full | compact | full | compact |
+| D4 seven double columns (MiB, VRAM report) | 1889 | 0 | 4490 | 0 |
+| D4 idx_i + idx_j and CSR (MiB, both) | 270 + 810 | 270 + 810 | 641 + 1924 | 641 + 1924 |
+| VRAM peak, rocm-smi every 0.3 s (MiB, n = 3, spread < 0.1) | 5035 | 3145 | 12982 | 8490 |
+| step median of calls 3-9 (ms, median of n = 3) | 61.37 | 61.33 | 184.87 | 184.61 |
+
+Not run: cells, the multi-GPU D4 split (expansion path only through the one-device ctest), more than 2^30 pairs,
+non-default kernel switches (they keep the full list).
 
 ## GA3: 64-bit indices above 46340 atoms (Dec 15, 2026; not run on a device)
 
