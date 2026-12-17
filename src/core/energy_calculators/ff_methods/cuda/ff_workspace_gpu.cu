@@ -2122,19 +2122,43 @@ void FFWorkspaceGPU::updateHBAlphaPairs(const std::vector<BondHBEntry>& bond_hb_
     constexpr double rcov_43 = 4.0 / 3.0;
     constexpr double rcov_scal = 1.78;
 
-    std::vector<int> hb_h_idx, hb_b_idx;
-    std::vector<double> hb_rcov;
-    for (const auto& entry : bond_hb_data) {
-        int H = entry.H;
-        int ati = (H < m_natoms) ? atom_types[H] : 0;
-        for (int B : entry.B_atoms) {
-            int atj = (B < m_natoms) ? atom_types[B] : 0;
-            if (ati < 1 || atj < 1) continue;
-            double rcovij = rcov_scal * rcov_43 * (rcov_d3[ati - 1] + rcov_d3[atj - 1]);
-            hb_h_idx.push_back(H);
-            hb_b_idx.push_back(B);
-            hb_rcov.push_back(rcovij);
+    // Dec 2026 (Claude Generated): offsets first, then the entries in parallel (11M pairs at 98k atoms); same order as a serial pass
+    const size_t ne = bond_hb_data.size();
+    std::vector<size_t> off(ne + 1, 0);
+    for (size_t e = 0; e < ne; ++e) {
+        const int H = bond_hb_data[e].H;
+        size_t c = 0;
+        if (((H < m_natoms) ? atom_types[H] : 0) >= 1)
+            for (int B : bond_hb_data[e].B_atoms)
+                c += ((B < m_natoms) ? atom_types[B] : 0) >= 1;
+        off[e + 1] = off[e] + c;
+    }
+    std::vector<int> hb_h_idx(off[ne]), hb_b_idx(off[ne]);
+    std::vector<double> hb_rcov(off[ne]);
+    auto fill = [&](size_t a, size_t b) {
+        for (size_t e = a; e < b; ++e) {
+            const int H = bond_hb_data[e].H;
+            const int ati = (H < m_natoms) ? atom_types[H] : 0;
+            if (ati < 1) continue;
+            size_t q = off[e];
+            for (int B : bond_hb_data[e].B_atoms) {
+                const int atj = (B < m_natoms) ? atom_types[B] : 0;
+                if (atj < 1) continue;
+                hb_h_idx[q] = H;
+                hb_b_idx[q] = B;
+                hb_rcov[q] = rcov_scal * rcov_43 * (rcov_d3[ati - 1] + rcov_d3[atj - 1]);
+                ++q;
+            }
         }
+    };
+    const int T = off[ne] < 200000 ? 1 : std::max(1, m_host_threads);
+    if (T == 1) {
+        fill(0, ne);
+    } else {
+        std::vector<std::thread> workers;
+        for (int t = 0; t < T; ++t)
+            workers.emplace_back(fill, ne * t / T, ne * (t + 1) / T);
+        for (auto& w : workers) w.join();
     }
     m_impl->hb_alpha.upload(hb_h_idx, hb_b_idx, hb_rcov, m_impl->stream);
 }
