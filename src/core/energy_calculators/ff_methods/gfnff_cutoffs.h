@@ -59,6 +59,15 @@ struct GFNFFCutoffs {
     double dispersion_cutoff_bohr = 0.0;   ///< user cap of the D4 list; 0 = default radii below (NOT "all pairs")
     static constexpr double kD4BuildBohr = 60.0;  ///< = D4ParameterGenerator::PAIR_BUILD_CUTOFF_BOHR
     static constexpr double kD4EvalBohr = 50.0;   ///< = D4ParameterGenerator::PAIR_EVAL_CUTOFF_BOHR
+    static constexpr double kD4UserSkinBohr = 5.0; ///< Verlet skin of the list with a user cutoff <= kD4EvalBohr
+
+    /// List (build) radius for a user cutoff; 0 = none - Claude Generated (Dec 2026)
+    static double d4BuildBohr(double user)
+    {
+        if (!(user > 0.0))
+            return kD4BuildBohr;
+        return user <= kD4EvalBohr ? user + kD4UserSkinBohr : std::min(kD4BuildBohr, user);
+    }
 
     // ---- repulsion, non-bonded lists --------------------------------------------------------
     static constexpr double kRepulsionRCutBohr = 20.0;  ///< bonded and non-bonded repulsion kernel radius
@@ -160,7 +169,7 @@ struct GFNFFCutoffs {
             std::sqrt(kTopologyCNThresholdSqBohr), kCNDerivFloorBohr, kMcharCNCutoffBohr);
         s += fmt::format("D4 list {:.1f} / evaluation {:.1f} Bohr{} | repulsion {:.0f} Bohr + skin {} | "
                          "cell lists from {} atoms\n",
-            dispersion_cutoff_bohr > 0.0 ? std::min(kD4BuildBohr, dispersion_cutoff_bohr) : kD4BuildBohr,
+            d4BuildBohr(dispersion_cutoff_bohr),
             dispersion_cutoff_bohr > 0.0 ? std::min(kD4EvalBohr, dispersion_cutoff_bohr) : kD4EvalBohr,
             periodic ? " (cell: evaluation may be reduced to L_min/2)" : "", kRepulsionRCutBohr, skinBohr(),
             nb_cell_list_min_atoms);

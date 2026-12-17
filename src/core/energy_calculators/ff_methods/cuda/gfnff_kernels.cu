@@ -6148,6 +6148,63 @@ __global__ void k_hb_ab_pairs_cells(int N, const double* __restrict__ cx, const 
             }
 }
 
+/// Non-bonded repulsion pair list over a cell list (Claude Generated, Dec 2026): one warp per atom i, partners j > i from the
+/// 27 neighbouring cells, pair test and pair values of k_rep_rows_*. A row is written in traversal order (ballot prefix, no
+/// atomics); the energy and gradient sums are fixed-point. out_i == nullptr: count pass into row_count.
+__global__ void k_rep_pairs_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_sq, RepDevTables t,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* __restrict__ row_count, const int* __restrict__ row_off,
+    int* out_i, int* out_j, double* out_alpha, double* out_repab, double* out_rcut)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int lane = threadIdx.x & 31;
+    if (i >= N) return;
+    const DispRowCell fc = dispRowCell();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    const int gx = hbCellCoord(cx[i], Lx, nc.x), gy = hbCellCoord(cy[i], Ly, nc.y), gz = hbCellCoord(cz[i], Lz, nc.z);
+    int base = out_i ? row_off[i] : 0;
+    for (int ox = -1; ox <= 1; ++ox)
+        for (int oy = -1; oy <= 1; ++oy)
+            for (int oz = -1; oz <= 1; ++oz) {
+                const int cell = (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+                const int end = cell_start[cell + 1];
+                for (int t0 = cell_start[cell]; t0 < end; t0 += 32) {
+                    int j = -1;
+                    bool hit = false;
+                    if (t0 + lane < end) {
+                        j = atoms[t0 + lane];
+                        hit = j > i && repRowPairWanted(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi);
+                    }
+                    const unsigned mask = __ballot_sync(0xFFFFFFFFu, hit);
+                    if (hit && out_i) {
+                        // element-pair factor, same branch order as make_nb_rep() (statements of k_rep_pairs_build)
+                        const int zi = atom_types[i], zj = atom_types[j];
+                        double ff = 1.0;
+                        if (zi == 1 && zj == 1) {
+                            ff = t.hhfac;
+                            const int k = repKeyFind(t.hh_keys, t.n_hh_keys, static_cast<long long>(i) * N + j);
+                            if (k >= 0) ff *= (t.hh_dist[k] == 2) ? t.hh13 : t.hh14;
+                        } else if ((zi == 1 && t.metal[j]) || (zj == 1 && t.metal[i])) {
+                            ff = 0.85;
+                        } else if ((zi == 1 && zj == 6) || (zj == 1 && zi == 6)) {
+                            ff = 0.91;
+                        } else if ((zi == 1 && zj == 8) || (zj == 1 && zi == 8)) {
+                            ff = 1.04;
+                        }
+                        const int slot = base + __popc(mask & ((1u << lane) - 1u));
+                        out_i[slot] = i;
+                        out_j[slot] = j;
+                        out_alpha[slot] = sqrt(t.dum[i] * t.dum[j]) * ff;
+                        out_repab[slot] = t.repz[i] * t.repz[j] * t.repscaln;
+                        out_rcut[slot] = t.r_cut;
+                    }
+                    base += __popc(mask);
+                }
+            }
+    if (!out_i && lane == 0) row_count[i] = base;
+}
+
 double gfnff_cn_rcov_max(const int* types, int N)
 {
     double table[87];

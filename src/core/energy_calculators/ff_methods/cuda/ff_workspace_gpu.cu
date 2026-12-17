@@ -3477,7 +3477,28 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
 
     // L1 (Nov 2026, Claude Generated): with a cell the ordered row-block build (same pair set and values, (i, j) order)
     const bool rows_build = impl.pbc_active && m_list_fast_rebuild;
-    if (rows_build) {
+    // Dec 2026 (Claude Generated): with a cell of at least 3 build radii per edge, candidates from a cell list
+    static const bool cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_rep_cells"); return !e || std::string(e) != "0"; }();
+    int3 nc = make_int3(0, 0, 0);
+    bool cells = false;
+    if (cells_on && rows_build && impl.pbc_L[0] > 0.0) {
+        const double edge = in.build_radius_bohr * 1.001 + 0.05;
+        nc = make_int3(static_cast<int>(impl.pbc_L[0] / edge), static_cast<int>(impl.pbc_L[1] / edge), static_cast<int>(impl.pbc_L[2] / edge));
+        cells = nc.x >= 3 && nc.y >= 3 && nc.z >= 3;
+    }
+    if (cells) {
+        const int ncell = nc.x * nc.y * nc.z;
+        impl.hb_cid.ensure(N); impl.hb_atom.ensure(N); impl.hb_cell_start.ensure(ncell + 1);
+        k_hb_cell_id<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, nullptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cid.ptr, impl.hb_atom.ptr);
+        thrust::device_ptr<int> ck(impl.hb_cid.ptr), cv(impl.hb_atom.ptr);
+        thrust::stable_sort_by_key(thrust::cuda::par.on(impl.stream), ck, ck + N, cv);
+        k_hb_cell_start<<<(ncell + 256) / 256, 256, 0, impl.stream>>>(N, ncell, impl.hb_cid.ptr, impl.hb_cell_start.ptr);
+        k_rep_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, cutoff_sq, t, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
+            impl.d_rep_counter.ptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        checkCuda(cudaGetLastError(), "k_rep_pairs_cells count launch");
+    } else if (rows_build) {
         k_rep_rows_count<<<N, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             cutoff_sq, t, impl.d_rep_counter.ptr);
         checkCuda(cudaGetLastError(), "k_rep_rows_count launch");
@@ -3504,6 +3525,11 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
     if (h_count == 0) return;
 
     if (rows_build) {
+        if (cells)
+            k_rep_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_atom_types.ptr, cutoff_sq, t, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
+                nullptr, impl.d_rep_row_off.ptr, nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr, nb.r_cut.ptr);
+        else
         k_rep_rows_build<<<N, 256, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_atom_types.ptr,
             cutoff_sq, t, impl.d_rep_row_off.ptr, nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr, nb.r_cut.ptr);

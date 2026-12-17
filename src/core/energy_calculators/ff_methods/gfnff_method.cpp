@@ -13326,7 +13326,7 @@ GFNFF::D4RadiiBohr GFNFF::dispersionRadiiBohr() const
     const double user = dispersionCutoffBohr();
     if (user > 0.0) {
         r.user_cutoff = true;
-        r.build = std::min(r.build, user);
+        r.build = GFNFFCutoffs::d4BuildBohr(user);  // Dec 2026: cutoff + skin, the kernels cut at eval
         r.eval = std::min(r.eval, user);
     }
     r.eval_uncapped = r.eval;
@@ -13444,7 +13444,7 @@ std::vector<std::pair<std::string, double>> GFNFF::activeCutoffsBohr() const
                 rad.eval);
         } else {
             cut.emplace_back("D4 dispersion evaluation radius min(50, dispersion_cutoff_bohr)", rad.eval);
-            cut.emplace_back("D4 dispersion pair-list build radius min(60, dispersion_cutoff_bohr)", rad.build);
+            cut.emplace_back("D4 dispersion pair-list build radius (60, or dispersion_cutoff_bohr + 5)", rad.build);
         }
     }
 

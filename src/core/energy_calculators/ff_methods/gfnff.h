@@ -392,7 +392,7 @@ PARAM(hb_min_pair_energy_eh, Double, 1e-9, "Drop unbound (case 1) H-bond candida
 PARAM(xb_min_pair_energy_eh, Double, 1e-9, "Drop halogen-bond candidates whose exact |E_XB| is below this (Eh). 0 keeps all.", "HB/XB", {})
 PARAM(hb_parallel_min_pairs, Int, 500, "Run the H-bond detection on the thread pool above this many A-B pairs; 0 = always, -1 = never.", "HB/XB", {})
 // ---- Dispersion ----
-PARAM(dispersion_cutoff_bohr, Double, 0.0, "Cap (Bohr) of the D4 dispersion pair list; 0 means the default radii: list built at 60 Bohr, pairs evaluated up to 50 Bohr (not all pairs). Values above 50/60 change nothing; a value <= 50 sets build = evaluation radius (no Verlet skin, the list is rebuilt every call). With a periodic cell, 0 reduces the 50 Bohr evaluation radius to just below L_min/2 (the part beyond it is added by dispersion_tail); an explicit value must be below L_min/2.", "Dispersion", {})
+PARAM(dispersion_cutoff_bohr, Double, 0.0, "Cap (Bohr) of the D4 dispersion pair list; 0 means the default radii: list built at 60 Bohr, pairs evaluated up to 50 Bohr (not all pairs). Values above 50/60 change nothing; a value <= 50 is the evaluation radius and the list is built at that value + 5 Bohr (Verlet skin). With a periodic cell, 0 reduces the 50 Bohr evaluation radius to just below L_min/2 (the part beyond it is added by dispersion_tail); an explicit value must be below L_min/2.", "Dispersion", {})
 PARAM(dispersion_tail, Bool, true, "Periodic cell only: add the long-range D4 tail beyond the evaluation radius for homogeneous density (g(r) = 1), from the current CN, with its force through dE/dCN; reported as 'Dispersion tail'. No effect without a cell. false leaves the pair term cut at the evaluation radius.", "Dispersion", {})
 PARAM(pressure_lrc, Bool, true, "Periodic cell with dispersion_tail only: the reported pressure (MD column P, barostat) adds the long-range correction of the D4 pairs crossing the evaluation radius, tr Xi_lrc = 3 E6_tail + 5 E8_tail (homogeneous estimator g(r) = 1, not a derivative of the model energy). false: pressure from the model-energy derivative alone (behaviour before Nov 9, 2026). No effect on energies and forces.", "Dispersion", {})
 PARAM(pressure_hb_crossing, Bool, true, "Periodic cell only: the reported pressure (MD column P, barostat) adds the crossing term of the sharp HB/XB search radii, the triples that enter or leave the lists under a volume change (statistical shell estimator, not a derivative of the model energy; about -31 bar on liquid water). false: pressure without it (behaviour before Nov 23, 2026). No effect on energies and forces.", "HB/XB", {})
@@ -474,6 +474,7 @@ PARAM(dev_rocm_eeq_fp32, String, "", "Developer option (diagnostics or A/B switc
 PARAM(dev_rocm_eeq_fp32_delta, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_EEQ_FP32_DELTA.", "Developer", {})
 PARAM(dev_rocm_eeq_small, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_EEQ_SMALL.", "Developer", {})
 PARAM(dev_rocm_fail_schur, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_ROCM_FAIL_SCHUR.", "Developer", {})
+PARAM(dev_rep_cells, String, "", "Developer option: 0 = build the CUDA non-bonded repulsion pair list of a periodic cell by the all-pairs search instead of the cell list.", "Developer", {})
 PARAM(dev_cn_cells, String, "", "Developer option: 0 = build the CUDA coordination-number pair list of a periodic cell by the all-pairs search instead of the cell list.", "Developer", {})
 PARAM(ewald_r_cut, Double, 0.0, "coulomb_ewald: real-space cutoff (Bohr) of the Ewald sum; 0 = automatic, min(L_min/2, max(17.5 sqrt(L_min/40), r_g)) (prefactor 15 before P1) with r_g = 6 sqrt(2 max alp_i) the radius beyond which every Gaussian correction erfc(g_ij r) is below 2e-17. The loop radius is max(ewald_r_cut, r_g) and must stay below L_min/2.", "Coulomb", {})
 PARAM(ewald_kernel_cache_mb, Double, 1024.0, "coulomb_ewald (P1): memory cap in MB of the real-space kernel values stored once per geometry (16 bytes per pair) and shared by the periodic EEQ iterations and the Coulomb energy; above it the kernel is evaluated in every matrix-vector product (slower, same numbers). 0 = never store.", "Coulomb", {})
@@ -1273,7 +1274,7 @@ public:
      *
      * The size-dependent RMSD formula of shouldUpdateHBXB() is deliberately NOT used (it is a
      * port-fidelity question of its own, see TODO.md); the trigger here is a true per-atom
-     * maximum. When `dispersion_cutoff_bohr` shrinks the skin to zero (cutoff <= 50 Bohr)
+     * maximum. A user `dispersion_cutoff_bohr` <= 50 Bohr keeps a skin of 5 Bohr; without a skin
      * the list falls back to the `nonbonded_rebuild_every` step count.
      *
      * The generator is reused, NOT recreated: the workspace holds a pointer into its dC6/dCN
@@ -1362,8 +1363,8 @@ public:
      * @brief The two radii of the D4 pair list, one source of truth - Claude Generated (Nov 2026, A3b)
      *
      * eval: radius of the kernel (GFNFFDispersion::r_cut); build: radius of the list (Verlet
-     * list, skin = build - eval). Without a cell: build min(60, dispersion_cutoff_bohr),
-     * eval min(50, dispersion_cutoff_bohr), as before. With a cell and no user cutoff
+     * list, skin = build - eval). eval min(50, dispersion_cutoff_bohr); build 60, or with a user
+     * cutoff GFNFFCutoffs::d4BuildBohr() (cutoff + 5 up to 50, Dec 2026). With a cell and no user cutoff
      * (dispersion_cutoff_bohr <= 0) the evaluation radius is reduced to just below L_min/2 when 50
      * is not below it (capped = true), and the build radius to eval + 10 (the default skin). A user
      * cutoff is never reduced; one >= L_min/2 is refused by configurePeriodicCell().

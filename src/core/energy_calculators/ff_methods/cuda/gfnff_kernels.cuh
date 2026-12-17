@@ -839,6 +839,12 @@ __global__ GFNFF_KERNEL_BOUNDS void k_rep_pairs_build(
     const int* __restrict__ row_off, int* d_counter,
     int* out_i, int* out_j, double* out_alpha, double* out_repab, double* out_rcut);
 /// L1 (Nov 2026): ordered repulsion pair build with a cell, one block of 256 threads per row (gfnff_kernels.cu).
+/// k_rep_rows_count / _build over a cell list; out_i == nullptr: count pass - Claude Generated (Dec 2026)
+__global__ void k_rep_pairs_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_sq, RepDevTables t,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* __restrict__ row_count, const int* __restrict__ row_off,
+    int* out_i, int* out_j, double* out_alpha, double* out_repab, double* out_rcut);
 __global__ __launch_bounds__(256) void k_rep_rows_count(
     int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     double cutoff_sq, RepDevTables t, int* __restrict__ row_count);

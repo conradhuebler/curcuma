@@ -46,9 +46,24 @@ One box, one start frame. Why halving the time step also halves the drift has no
 
 RTX 5090, seconds per MD step, `pme` and `gpu_d4_fp32` on: 0.044 at 24000 atoms, 0.205 at 98304 atoms. NPT (Berendsen) runs at 98304 atoms (10 GiB VRAM) and 192000 atoms (19 GiB).
 
+## Observables over 20 ps
+
+24000 atoms of water, NPT (Berendsen, CSVR, 300 K), 0.5 fs, CUDA, one run each, density from the second half. `D4 30` = `-gfnff.dispersion_cutoff_bohr 30`.
+
+| Run | Density (g/cm3) | O-O g(r) peak |
+|---|---|---|
+| direct Ewald | 1.0279 | 3.00 at 2.88 A |
+| PME | 1.0256 | 3.05 at 2.93 A |
+| PME + FP32 | 1.0269 | 2.94 at 2.93 A |
+| PME + FP32 + D4 30 | 1.0254 | 3.00 at 2.93 A |
+
+NVE, 3000 atoms, 20 ps, `hb_update_force_every 1`: drift -0.014 mEh/ps (direct Ewald) and +0.010 mEh/ps (PME + FP32). D4 30 was not run in NVE.
+
+A `dispersion_cutoff_bohr` up to 50 builds the pair list at cutoff + 5 Bohr; the kernels cut at the given value. The cutoff must be below L_min/2.
+
 ## Not tested, not implemented
 
-- Not tested: long trajectories and their observables (g(r), density), full ctest.
+- Not tested: trajectories beyond 20 ps, repeated NPT runs, other liquids, a complete ctest run of this state.
 - Not implemented: PME on ROCm (warning, direct sum), PME without a cell.
 - PME is one process-wide instance: not for concurrent calculators.
 - Reference: Essmann et al., J. Chem. Phys. 103, 8577 (1995), doi:10.1063/1.470117 (not yet checked against the DOI).
@@ -57,3 +72,5 @@ RTX 5090, seconds per MD step, `pme` and `gpu_d4_fp32` on: 0.044 at 24000 atoms,
 
 The former `CURCUMA_*` environment variables of the GFN-FF code are parameters `-gfnff.dev_*`: drop `CURCUMA_` and a following `GFNFF_`, lower case.
 `CURCUMA_GFNFF_STEPPHASE=1` is `-gfnff.dev_stepphase true`, `CURCUMA_PPCG_ITERS=1` is `-gfnff.dev_ppcg_iters true`. Older documents still name the variables.
+
+ROCm: not ported, see [GFNFF_PME_ROCM_PORT.md](GFNFF_PME_ROCM_PORT.md).
