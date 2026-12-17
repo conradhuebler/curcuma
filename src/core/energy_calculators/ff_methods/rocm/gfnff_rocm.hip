@@ -16065,6 +16065,10 @@ bool FFWorkspaceHip::downloadVirial(std::vector<double>& out)
     return true;
 }
 
+/// Claude Generated (Dec 2026): per-atom and fixed part of estimateGFNFFGPUMemoryEeqNoMatrix (calibrated, see there).
+constexpr double kRocmNoMatrixBytesPerAtom = 50000.0;
+constexpr double kRocmNoMatrixFixedMiB = 400.0;
+
 namespace GPUUtils {
 
 bool getGPUMemoryInfo(size_t& free, size_t& total) {
@@ -16125,6 +16129,44 @@ bool checkGPUMemoryAvailable(int natoms, double threshold) {
     }
 
     return required < available;
+}
+
+// Claude Generated (Dec 2026): device memory of -gfnff.rocm_eeq_no_matrix (projected PCG without the N x N matrix).
+// Model: 32 B per D4 pair (compact list, (i, j) and the gather CSR; ROCm GA2) with min((N - 1)/2, 5000 N / (N + 10000))
+// pairs per atom (fit to the D4 lists of water lattices at 24000-81000 atoms, 0.1-1.8 % above them, and 2 % above PEO bulk at
+// 50760 atoms; the CUDA model's 7000 N / (N + 16400) is 19-31 % high there, which at 32 B/pair would refuse runnable
+// sizes), the FP64 tile partials of the no-matrix matvec 8 N ceil(N/128), 50 kB per atom and 400 MiB (context,
+// kernel images, rocBLAS/rocSOLVER, the other lists). Against the rocm-smi peak of 5-step MD on water lattices (24000 to
+// 81000 atoms): +0.2 to +2.6 %, docs/ROCM_EEQ_NOMATRIX_2026-12.md. Not modelled: a cell, the full 88 B D4 list (non-default
+// kernel switches), dense EEQ paths (they allocate 8 N^2 on first use), dilute systems.
+size_t estimateGFNFFGPUMemoryEeqNoMatrix(int natoms) {
+    if (natoms <= 0) return 0;
+    const double N = static_cast<double>(natoms);
+    const double npairs = N * std::min(0.5 * (N - 1.0), 5000.0 * N / (N + 10000.0));
+    const double nT = std::ceil(N / 128.0);
+    return static_cast<size_t>(32.0 * npairs + 8.0 * N * nT + kRocmNoMatrixBytesPerAtom * N
+                               + kRocmNoMatrixFixedMiB * 1048576.0);
+}
+
+bool checkGPUMemoryAvailableEeqNoMatrix(int natoms, double threshold) {
+    size_t free = 0, total = 0;
+    if (!getGPUMemoryInfo(free, total)) return false;
+    const size_t required = estimateGFNFFGPUMemoryEeqNoMatrix(natoms);
+    if (CurcumaLogger::get_verbosity() >= 2) {
+        CurcumaLogger::info("=== GPU Memory Check (rocm_eeq_no_matrix) ===");
+        CurcumaLogger::param("Required", formatMemorySize(required));
+        CurcumaLogger::param("Free", formatMemorySize(free));
+        CurcumaLogger::param("Total", formatMemorySize(total));
+    }
+    if (required > free) {
+        CurcumaLogger::warn("GFN-FF GPU (rocm_eeq_no_matrix): estimated device memory " + formatMemorySize(required)
+                            + " exceeds the free " + formatMemorySize(free));
+        return false;
+    }
+    if (static_cast<double>(required) > threshold * static_cast<double>(free))
+        CurcumaLogger::warn("GFN-FF GPU (rocm_eeq_no_matrix): an estimated " + formatMemorySize(required) + " of the free "
+                            + formatMemorySize(free) + " device memory is needed; little headroom left");
+    return true;
 }
 
 std::string formatMemorySize(size_t bytes) {

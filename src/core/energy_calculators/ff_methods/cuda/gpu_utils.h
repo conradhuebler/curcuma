@@ -72,6 +72,10 @@ bool checkGPUMemoryAvailableFP32Eeq(int natoms, double threshold = 0.8);
 bool checkGPUMemoryAvailableModel(int natoms, double threshold, bool fp32_eeq);
 /// Dec 17, 2026 (Claude Generated): check for the periodic hybrid (host EEQ: no dense matrix; compact D4 list, Ewald pair list)
 bool checkGPUMemoryAvailablePeriodicHybrid(int natoms, double threshold = 0.8);
+/// Claude Generated (Dec 2026; ROCm only, defined in rocm/gfnff_rocm.hip): estimate and check of -gfnff.rocm_eeq_no_matrix
+/// (projected PCG without the N x N EEQ matrix; compact D4 list). Refused when the estimate exceeds the free memory.
+size_t estimateGFNFFGPUMemoryEeqNoMatrix(int natoms);
+bool checkGPUMemoryAvailableEeqNoMatrix(int natoms, double threshold = 0.8);
 
 /**
  * @brief Get human-readable memory size string.

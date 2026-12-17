@@ -48,6 +48,8 @@ struct RocmGfnffOptions {
     bool disp_early      = true;  ///< -gfnff.rocm_disp_early: early D4 gradient also with worker streams (F2)
     // Claude Generated (Dec 5, 2026, P12 K9): opt-in, changes the charges in the last bits.
     bool eeq_matfree     = true;  ///< -gfnff.rocm_eeq_matfree: matrix-free FP32 matvec in the projected PCG (K9)
+    // Claude Generated (Dec 2026): opt-in, changes results (class C).
+    bool eeq_no_matrix   = false; ///< -gfnff.rocm_eeq_no_matrix: projected PCG without the N x N FP64 matrix (O(N) memory)
 };
 
 /// Claude Generated (Oct 2026): thread-local slot of the options above (nullptr: member defaults).

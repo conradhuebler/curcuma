@@ -906,7 +906,18 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
                 : fp32_eeq ? GPUUtils::checkGPUMemoryAvailableFP32Eeq(natoms, 0.8)
                            : GPUUtils::checkGPUMemoryAvailable(natoms, 0.8);
         } else {
-            mem_ok = GPUUtils::checkGPUMemoryAvailable(natoms, 0.8);
+            // Claude Generated (Dec 2026): -gfnff.rocm_eeq_no_matrix (ROCm) has its own model without the N x N matrix.
+            // Read defensively: the parameter object or the value may have another JSON type (a non-boolean counts as false).
+            bool no_matrix = false;
+            if (m_parameters.is_object()) {
+                const json* g = (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object()
+                                 && m_parameters["gfnff"].contains("rocm_eeq_no_matrix"))
+                    ? &m_parameters["gfnff"]["rocm_eeq_no_matrix"]
+                    : (m_parameters.contains("rocm_eeq_no_matrix") ? &m_parameters["rocm_eeq_no_matrix"] : nullptr);
+                no_matrix = g && g->is_boolean() && g->get<bool>();
+            }
+            mem_ok = (no_matrix && !m_periodic_hybrid) ? GPUUtils::checkGPUMemoryAvailableEeqNoMatrix(natoms, 0.8)
+                                                       : GPUUtils::checkGPUMemoryAvailable(natoms, 0.8);
         }
         if (!mem_ok) {
             m_has_error = true;
@@ -1164,6 +1175,10 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
                                     + " (-gfnff.cuda_eeq_fp32, changes results; projected PCG only)");
         } else {
             m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms);
+            // Claude Generated (Dec 2026): ROCm only (the switch is read by the ROCm method class into RocmGfnffOptions)
+            if (cfg_get_bool("rocm_eeq_no_matrix", false) && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn("GFN-FF GPU EEQ: projected PCG without the N x N matrix (-gfnff.rocm_eeq_no_matrix, "
+                                    "changes results; dense solve paths still allocate it)");
         }
         m_eeq_priority_set = false;   // K2/K3: new solver stream has default priority
 

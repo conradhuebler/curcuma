@@ -1622,6 +1622,15 @@ if(Python3_Interpreter_FOUND)
         # by the split helpers, so the single-device reference runs the full-row kernel the split compares against.
         set_tests_properties(gfnff_rocm_split_one_device
             PROPERTIES TIMEOUT 1200 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm" SKIP_RETURN_CODE 77)
+        # Claude Generated (Dec 2026): -gfnff.rocm_eeq_no_matrix (projected PCG without the N x N matrix) against the
+        # default path on polymer_2x (charges, energy, gradient; no d_A in the VRAM report). docs/ROCM_EEQ_NOMATRIX_2026-12.md
+        add_test(NAME gfnff_rocm_eeq_nomatrix
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_rocm_eeq_nomatrix.py
+                         $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer_2x.xyz)
+        set_tests_properties(gfnff_rocm_eeq_nomatrix
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm" SKIP_RETURN_CODE 77)
         # Native GFN2 on ROCm: -gpu_eigensolver_devices / -gpu_density_devices with two devices are refused with a
         # counted fallback (-gpu_strict exit 3), no multi-GPU eigensolver on ROCm.
         add_test(NAME xtb_rocm_multi_gpu_refusal
