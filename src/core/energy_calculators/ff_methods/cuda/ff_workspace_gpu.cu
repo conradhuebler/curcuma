@@ -3107,7 +3107,9 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     // device gw (computeGaussianWeightsOnGPU) is recomputed later for dc6dcn and may
     // use a slightly different CN, so we must NOT rely on it here. gw_flat is laid out
     // [atom*D4_MAX_REF + ref], zero-padded to D4_MAX_REF.
-    if (static_cast<int>(gw_flat.size()) >= N * D4_MAX_REF)
+    // Dec 2026: with frozen CN (static_cn) the device weights of the last CN update stay; the host generator refreshes
+    // its weights at every rebuild, which would unfreeze C6 and mix new weights with the kept partner tables.
+    if (static_cast<int>(gw_flat.size()) >= N * D4_MAX_REF && !(m_frozen_cn && impl.d_gw.ptr))
         impl.d_gw.upload(gw_flat.data(), N * D4_MAX_REF);
 
     // Upload the element/atom tables the build kernel needs.
@@ -3164,7 +3166,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     // GA2 (Dec 2026, Claude Generated): compact list, (i, j) only (8 instead of 64 B per pair), when every other column
     // is a function of per-atom or per-type data and the only readers are the fused kernels (minimum image included; with
     // the virial of a compact list comes from k_dispersion_compact_virial), per-step C6 refresh on the tabulated dc6dcn path (C6 and dC6/dCN then come
-    // from the partner tables A/W of the step), CN not frozen, no multi-GPU dispersion split, and the type-pair tables
+    // from the partner tables A/W of the step), no multi-GPU dispersion split (frozen CN is fine: weights and partner tables keep the values of the last CN update), and the type-pair tables
     // equal to what k_disp_rows_build writes (checked bit for bit at every build). Otherwise the full list as before.
     // CURCUMA_GFNFF_D4_COMPACT=0 keeps the full list.
     bool compact = false;
@@ -3174,7 +3176,6 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
         if (env_off) impl.disp_compact_off = "CURCUMA_GFNFF_D4_COMPACT=0";
         else if (!rows_build) impl.disp_compact_off = "list_fast_rebuild false";
         else if (!m_disp_c6_update) impl.disp_compact_off = "per-step C6 refresh off";
-        else if (m_frozen_cn) impl.disp_compact_off = "frozen CN";
         else if (!impl.dc6_tab_enabled) impl.disp_compact_off = "CURCUMA_DC6DCN_TABLES=0";
         else if (!impl.disp_compact_allowed || !impl.coul_split_devs.empty()) impl.disp_compact_off = "multi-GPU split";
         else if (h_count == 0) impl.disp_compact_off = "no pairs";

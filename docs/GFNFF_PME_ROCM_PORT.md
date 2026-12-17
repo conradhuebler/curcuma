@@ -10,7 +10,7 @@ Written on the CUDA machine (RTX 5090). Nothing below was compiled or run with R
 4. List builds and memory: compact D4 list and row kernel (`b62c5f7b`), its virial and a 32-bit grid-stride overflow fix for more than 2^30 pairs (`cf0d1d5c`, check the ROCm virial kernel for the same counter), CN cell list (`d8a5547f`), parallel HB pair fill (`3bc3e979`), repulsion cell list (the commit that adds this file). Check per item whether ROCm has the old path at all.
 5. `gpu_d4_fp32` last, and only if it pays on the AMD card.
 
-The D4 skin for a user cutoff is host code and needs no port.
+The D4 skin for a user cutoff is host code and needs no port. Check on ROCm whether a D4 list rebuild uploads the host Gaussian weights with `static_cn` on: on CUDA that unfroze C6 (fixed Dec 17, 2026).
 
 ## Checks
 
