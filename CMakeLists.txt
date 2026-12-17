@@ -616,6 +616,7 @@ set(curcuma_core_SRC
         src/core/solvation/cpcmx_smd.cpp
         src/core/energy_calculators/ff_methods/eeq_solver.cpp
         src/core/energy_calculators/ff_methods/ewald.cpp
+        src/core/energy_calculators/ff_methods/pme.cpp
         src/core/energy_calculators/ff_methods/huckel_solver.cpp
         src/core/energy_calculators/qm_methods/qm_driver.cpp
         src/core/energy_calculators/qm_methods/ulyssesinterface.cpp
@@ -1261,7 +1262,7 @@ if(USE_CUDA)
         # Delta-ML: descriptor, kernel, forces and the fit's design block on the device
         src/core/ml/cuda/ml_model_cuda.cu)
     target_include_directories(curcuma_cuda PRIVATE ${PROJECT_SOURCE_DIR})
-    target_link_libraries(curcuma_cuda PRIVATE CUDA::cudart CUDA::cusolver CUDA::cublas)
+    target_link_libraries(curcuma_cuda PRIVATE CUDA::cudart CUDA::cusolver CUDA::cublas CUDA::cufft)
     target_sources(curcuma_cuda PRIVATE
         src/core/energy_calculators/qm_methods/cuda/xtb_distributed_eigensolver_loader.cpp)
 

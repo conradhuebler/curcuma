@@ -133,6 +133,26 @@ bool checkGPUMemoryAvailableFP32Eeq(int natoms, double threshold) {
     return checkGPUMemoryAvailableModel(natoms, threshold, true);
 }
 
+// Claude Generated (Dec 17, 2026): no N^2 term. 8 B per D4 pair (compact list; with a virial the list is full and this is low),
+// 38 kB per atom (the 14 kB of the model above plus the device Ewald pair list), 500 MiB fixed. Checked against two water
+// boxes on one RTX 5090 (24000 atoms: peak 3.1 GiB, 98304 atoms: 9.8 GiB, context included); not a fit.
+bool checkGPUMemoryAvailablePeriodicHybrid(int natoms, double threshold) {
+    size_t free, total;
+    if (!getGPUMemoryInfo(free, total)) return false;
+    const double N = static_cast<double>(natoms);
+    const double npairs = N * std::min(0.5 * (N - 1.0), 7000.0 * N / (N + 16400.0));
+    const size_t required = static_cast<size_t>(8.0 * npairs + 38912.0 * N + 500.0 * 1048576.0);
+    if (required > free) {
+        CurcumaLogger::warn("GFN-FF GPU (periodic): estimated device memory " + formatMemorySize(required)
+                            + " exceeds the free " + formatMemorySize(free));
+        return false;
+    }
+    if (static_cast<double>(required) > threshold * static_cast<double>(free))
+        CurcumaLogger::warn("GFN-FF GPU (periodic): an estimated " + formatMemorySize(required) + " of the free "
+                            + formatMemorySize(free) + " device memory is needed; little headroom left");
+    return true;
+}
+
 bool checkGPUMemoryAvailableModel(int natoms, double threshold, bool fp32_eeq) {
     size_t free, total;
     if (!getGPUMemoryInfo(free, total)) {

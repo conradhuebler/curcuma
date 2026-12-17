@@ -24,6 +24,7 @@
  * Reference: Fortran gfnff_engrad.F90 (energy and gradient formulas)
  */
 
+#include "src/core/energy_calculators/ff_methods/pme.h"  // Dec 2026 (lgfnff)
 #include "ff_workspace.h"
 #include "gfnff_par.h"
 #include "forcefieldfunctions.h"
@@ -1459,6 +1460,30 @@ void FFWorkspace::calcCoulombEwaldImpl(int p)
 {
     auto& acc = m_accumulators[p];
     const int T = m_num_threads;
+    // Dec 2026 (lgfnff, experimental): the mesh sum is evaluated once (partition 0, own threads)
+    if (auto* pme = curcuma::ewald::PmeHostOps::instanceIfEnabled(T); pme && acc.coulomb_potentials.size() != m_natoms) {
+        if (p != 0)
+            return;
+        Matrix before;
+        if (acc.has_components && m_do_gradient) before = acc.gradient;
+        pme->prepare(*m_ewald, Eigen::MatrixXd(m_geometry), m_coul_alp);  // no-op when calculate() prepared it
+        curcuma::ewald::EwaldEnergyTerms t;
+        Eigen::MatrixXd g;
+        Eigen::Matrix3d vir = Eigen::Matrix3d::Zero();
+        pme->evaluate(m_eeq_charges, t, m_do_gradient ? &g : nullptr, (VIRIAL && m_do_gradient) ? &vir : nullptr);
+        acc.energy.coulomb += t.real + t.reciprocal;
+        acc.ewald_real += t.real;
+        acc.ewald_recip += t.reciprocal;
+        if (m_do_gradient)
+            acc.gradient += g;
+        if constexpr (VIRIAL) {
+            if (m_do_gradient)
+                acc.virial.coulomb += vir;
+        }
+        if (acc.has_components && m_do_gradient)
+            acc.grad_coulomb += (acc.gradient - before);
+        return;
+    }
     const curcuma::ewald::EwaldGeometryCache& cache = *m_ewald_cache;  // built in calculate() for this geometry (P1)
     const auto [begin, end] = linearRange(static_cast<int>(cache.pairs.size()), p, T);
     const auto [k_begin, k_end] = linearRange(m_ewald->numberOfKVectors(), p, T);

@@ -4643,6 +4643,224 @@ __global__ GFNFF_KERNEL_BOUNDS void k_dispersion_compact(
     blockReduceAddEnergyFix(local_Efx, energy);
 }
 
+/// Dec 17, 2026 (Claude Generated, lgfnff): k_dispersion_compact with one warp per row (atom i) of the list. The terms of
+/// atom i (gradient, dE/dCN) are rounded per pair as in fix_add, summed in registers and added with one atomic per warp;
+/// integer addition is associative, so the accumulators get the same bits. Statements per pair as below.
+__device__ __forceinline__ unsigned long long fix_incr(double v, double scale)
+{
+    const double av = fabs(v);
+    if (!(av * scale < 9.2e18)) {
+        atomicOr(&d_gfnff_fix_bad, 1);
+        if (!(av < 5.7e17)) return 0ull;
+    }
+    if (av < 64.0) return static_cast<unsigned long long>(llrint(v * scale));
+    const double n = trunc(av * (1.0 / 64.0));
+    const double r = v - copysign(n * 64.0, v);
+    const unsigned long long chunk = static_cast<unsigned long long>(llrint(copysign(64.0, v) * scale));
+    return static_cast<unsigned long long>(n) * chunk + static_cast<unsigned long long>(llrint(r * scale));
+}
+
+/// k_dispersion on the compact list. Per pair inside r_cut: C6 and dC6/dCN with the statements of
+/// k_dc6dcn_per_pair_tab (partner tables A/W of this step), r4r2ij / R0^2 from the type-pair tables, zetac6 from the
+/// per-atom zeta, then the statements of k_dispersion. GRAD false = the energy-mode launch (no dC6/dCN, no dE/dCN; the gradient is added as there).
+template <bool GRAD>
+__global__ GFNFF_KERNEL_BOUNDS void k_dispersion_compact_rows(
+    int N, const int* __restrict__ row_off, int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ atom_types,
+    const int*    __restrict__ atype_idx,
+    int           nt,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ A,
+    const double* __restrict__ W,
+    const double* __restrict__ r4r2_tab,
+    const double* __restrict__ r0sq_tab,
+    const double* __restrict__ zeta_atom,
+    double        r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    long long local_Efx = 0;
+
+    const int lane = threadIdx.x & 31;
+    const int warps = (gridDim.x * blockDim.x) >> 5;
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+    unsigned long long gi0 = 0, gi1 = 0, gi2 = 0, ci = 0;
+    const int row_end = i + 1 < N ? row_off[i + 1] : n;
+    for (int tid = row_off[i] + lane; tid < row_end; tid += 32) {
+        int j = idx_j[tid];
+        double dx = cx[i] - cx[j];
+        double dy = cy[i] - cy[j];
+        double dz = cz[i] - cz[j];
+        applyMIC(dx, dy, dz);
+        double r2 = dx*dx + dy*dy + dz*dz;
+        double rij = sqrt(r2);
+
+        if (rij <= r_cut && rij >= 1e-10) {
+            // k_dc6dcn_per_pair_tab (ai = i, aj = j)
+            const int ti = atype_idx[i], tj = atype_idx[j];
+            const int nri = d_refn_const[atom_types[i] - 1], nrj = d_refn_const[atom_types[j] - 1];
+            const double* Aij = A + (static_cast<size_t>(i) * nt + tj) * D4_MAX_REF;
+            double c6 = 0.0, dji = 0.0, dij = 0.0;
+            for (int rj = 0; rj < nrj; ++rj) {
+                c6  += gw[j * D4_MAX_REF + rj] * Aij[rj];
+                if (GRAD) dji += dgw[j * D4_MAX_REF + rj] * Aij[rj];
+            }
+            if (GRAD) {
+                const double* Wji = W + (static_cast<size_t>(j) * nt + ti) * D4_MAX_REF;
+                for (int ri = 0; ri < nri; ++ri)
+                    dij += dgw[i * D4_MAX_REF + ri] * Wji[ri];
+            }
+            const int tp = ti * nt + tj;
+            const double r4r2 = r4r2_tab[tp];
+            const double zsi = zeta_atom[i], zsj = zeta_atom[j];
+            const double zeta = zsi * zsj;
+
+            // k_dispersion
+            double r4   = r2  * r2;
+            double r6   = r4  * r2;
+            double r0s  = r0sq_tab[tp];
+            double r0_6 = r0s * r0s * r0s;
+            double t6   = 1.0 / (r6 + r0_6);
+            double r8   = r6  * r2;
+            double r0_8 = r0_6 * r0s;
+            double t8   = 1.0 / (r8 + r0_8);
+
+            double disp_sum = t6 + 2.0 * r4r2 * t8;
+            local_Efx += fix_round(-c6 * disp_sum * zeta, GFNFF_FIX_ENERGY_DISP);
+
+            // Gradient: dE/dr via chain rule (also in energy mode, as k_dispersion)
+            double d6   = -6.0 * r4 * t6 * t6;
+            double d8   = -8.0 * r4 * r2 * t8 * t8;
+            double dEdr = -c6 * zeta * (d6 + 2.0 * r4r2 * d8) * rij;
+            double fac  = dEdr / rij;
+
+            gi0 += fix_incr(fac*dx, GFNFF_FIX_FORCE);
+            gi1 += fix_incr(fac*dy, GFNFF_FIX_FORCE);
+            gi2 += fix_incr(fac*dz, GFNFF_FIX_FORCE);
+            add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+
+            if (GRAD && dEdcn) {
+                double disp_value = disp_sum * zeta;
+                ci += fix_incr(-dij * disp_value, GFNFF_FIX_FORCE);
+                fix_add(&dEdcn[j], -dji * disp_value, GFNFF_FIX_FORCE);
+            }
+        }
+    }
+    for (int o = 16; o > 0; o >>= 1) {
+        gi0 += __shfl_down_sync(0xFFFFFFFFu, gi0, o);
+        gi1 += __shfl_down_sync(0xFFFFFFFFu, gi1, o);
+        gi2 += __shfl_down_sync(0xFFFFFFFFu, gi2, o);
+        if (GRAD) ci += __shfl_down_sync(0xFFFFFFFFu, ci, o);
+    }
+    if (lane == 0) {
+        atomicAdd(reinterpret_cast<unsigned long long*>(grad) + 3 * i, gi0);
+        atomicAdd(reinterpret_cast<unsigned long long*>(grad) + 3 * i + 1, gi1);
+        atomicAdd(reinterpret_cast<unsigned long long*>(grad) + 3 * i + 2, gi2);
+        if (GRAD && dEdcn) atomicAdd(reinterpret_cast<unsigned long long*>(dEdcn) + i, ci);
+    }
+    }
+
+    blockReduceAddEnergyFix(local_Efx, energy);
+}
+
+/// Dec 17, 2026 (Claude Generated, lgfnff; opt-in CURCUMA_GFNFF_D4_FP32=1): k_dispersion_compact_rows with the per-pair
+/// arithmetic (C6, dC6/dCN, damping, force) in FP32. FP64 stay the coordinate differences, the minimum image and the cutoff
+/// test (same pairs), the sums stay fixed point. Atom j receives the negated integer of atom i (exact antisymmetry).
+__device__ __forceinline__ long long fix_incr_f32(float v)
+{
+    if (fabsf(v) < 64.f) return __float2ll_rn(v * 4503599627370496.f);   // 2^52: exact scaling in FP32
+    return static_cast<long long>(fix_incr(static_cast<double>(v), GFNFF_FIX_FORCE));
+}
+
+template <bool GRAD>
+__global__ GFNFF_KERNEL_BOUNDS void k_dispersion_compact_rows_f32(
+    int N, const int* __restrict__ row_off, int n, const int* __restrict__ idx_j,
+    const int* __restrict__ atom_types, const int* __restrict__ atype_idx, int nt,
+    const double* __restrict__ gw, const double* __restrict__ dgw, const double* __restrict__ A, const double* __restrict__ W,
+    const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom,
+    double r_cut, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double* dEdcn, double* grad, double* energy)
+{
+    long long local_Efx = 0;
+    const int lane = threadIdx.x & 31;
+    const int warps = (gridDim.x * blockDim.x) >> 5;
+    unsigned long long* gu = reinterpret_cast<unsigned long long*>(grad);
+    unsigned long long* cu = reinterpret_cast<unsigned long long*>(dEdcn);
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+        long long gi0 = 0, gi1 = 0, gi2 = 0, ci = 0;
+        const int ti = atype_idx[i];
+        const int nri = d_refn_const[atom_types[i] - 1];
+        const double xi = cx[i], yi = cy[i], zi = cz[i];
+        const float zsi = static_cast<float>(zeta_atom[i]);
+        const int row_end = i + 1 < N ? row_off[i + 1] : n;
+        for (int tid = row_off[i] + lane; tid < row_end; tid += 32) {
+            const int j = idx_j[tid];
+            double ddx = xi - cx[j], ddy = yi - cy[j], ddz = zi - cz[j];
+            applyMIC(ddx, ddy, ddz);
+            const double r2d = ddx * ddx + ddy * ddy + ddz * ddz;
+            if (r2d > r_cut * r_cut || r2d < 1e-20) continue;
+            const float dx = static_cast<float>(ddx), dy = static_cast<float>(ddy), dz = static_cast<float>(ddz);
+            const float r2 = static_cast<float>(r2d);
+            const int tj = atype_idx[j];
+            const int nrj = d_refn_const[atom_types[j] - 1];
+            const double* Aij = A + (static_cast<size_t>(i) * nt + tj) * D4_MAX_REF;
+            float c6 = 0.f, dji = 0.f, dij = 0.f;
+            for (int rj = 0; rj < nrj; ++rj) {
+                const float a = static_cast<float>(Aij[rj]);
+                c6 += static_cast<float>(gw[j * D4_MAX_REF + rj]) * a;
+                if (GRAD) dji += static_cast<float>(dgw[j * D4_MAX_REF + rj]) * a;
+            }
+            if (GRAD) {
+                const double* Wji = W + (static_cast<size_t>(j) * nt + ti) * D4_MAX_REF;
+                for (int ri = 0; ri < nri; ++ri)
+                    dij += static_cast<float>(dgw[i * D4_MAX_REF + ri]) * static_cast<float>(Wji[ri]);
+            }
+            const int tp = ti * nt + tj;
+            const float r4r2 = static_cast<float>(r4r2_tab[tp]);
+            const float zeta = zsi * static_cast<float>(zeta_atom[j]);
+            const float r4 = r2 * r2, r6 = r4 * r2, r8 = r6 * r2;
+            const float r0s = static_cast<float>(r0sq_tab[tp]);
+            const float r0_6 = r0s * r0s * r0s, r0_8 = r0_6 * r0s;
+            const float t6 = 1.f / (r6 + r0_6), t8 = 1.f / (r8 + r0_8);
+            const float disp_sum = t6 + 2.f * r4r2 * t8;
+            local_Efx += fix_round(static_cast<double>(-c6 * disp_sum * zeta), GFNFF_FIX_ENERGY_DISP);
+            const float d6 = -6.f * r4 * t6 * t6;
+            const float d8 = -8.f * (r6 * t8) * t8;
+            const float fac = -c6 * zeta * (d6 + 2.f * r4r2 * d8);   // (dE/dr) / r
+            const long long fx = fix_incr_f32(fac * dx), fy = fix_incr_f32(fac * dy), fz = fix_incr_f32(fac * dz);
+            gi0 += fx; gi1 += fy; gi2 += fz;
+            atomicAdd(gu + 3 * j, static_cast<unsigned long long>(-fx));
+            atomicAdd(gu + 3 * j + 1, static_cast<unsigned long long>(-fy));
+            atomicAdd(gu + 3 * j + 2, static_cast<unsigned long long>(-fz));
+            if (GRAD && dEdcn) {
+                const float dv = disp_sum * zeta;
+                ci += fix_incr_f32(-dij * dv);
+                atomicAdd(cu + j, static_cast<unsigned long long>(fix_incr_f32(-dji * dv)));
+            }
+        }
+        for (int o = 16; o > 0; o >>= 1) {
+            gi0 += __shfl_down_sync(0xFFFFFFFFu, gi0, o);
+            gi1 += __shfl_down_sync(0xFFFFFFFFu, gi1, o);
+            gi2 += __shfl_down_sync(0xFFFFFFFFu, gi2, o);
+            if (GRAD) ci += __shfl_down_sync(0xFFFFFFFFu, ci, o);
+        }
+        if (lane == 0) {
+            atomicAdd(gu + 3 * i, static_cast<unsigned long long>(gi0));
+            atomicAdd(gu + 3 * i + 1, static_cast<unsigned long long>(gi1));
+            atomicAdd(gu + 3 * i + 2, static_cast<unsigned long long>(gi2));
+            if (GRAD && dEdcn) atomicAdd(cu + i, static_cast<unsigned long long>(ci));
+        }
+    }
+    blockReduceAddEnergyFix(local_Efx, energy);
+}
+
 /// GA2 launchers (Claude Generated, Dec 2026): see gfnff_kernels.cuh.
 void launch_disp_type_pair_tables(cudaStream_t s, int nt, const int* type_z, const double* sqrtzr4r2, double a1,
                                   double a2, double* r4r2_tab, double* r0sq_tab)
@@ -4666,6 +4884,32 @@ void launch_disp_compact_expand(cudaStream_t s, int n, const int* idx_i, const i
     if (n <= 0) return;
     k_disp_compact_expand<<<(n + 255) / 256, 256, 0, s>>>(n, idx_i, idx_j, atom_types, atype_idx, nt, r4r2_tab, r0sq_tab,
         zeta_atom, r_cut, gw, c6_flat, out_C6, out_r4r2, out_r0sq, out_zeta, out_rcut);
+}
+
+void launch_dispersion_compact_rows(cudaStream_t s, int N, const int* row_off, bool gradient, int n, const int* idx_i,
+                               const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw,
+                               const double* dgw, const double* A, const double* W, const double* r4r2_tab,
+                               const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,
+                               const double* cy, const double* cz, double* dEdcn, double* grad, double* energy)
+{
+    if (N <= 0 || n <= 0) return;
+    const int block = 256, grid = (N + 7) / 8;
+    static const bool fp32 = [] { const char* e = std::getenv("CURCUMA_GFNFF_D4_FP32"); return e && *e && *e != '0'; }();
+    if (fp32) {
+        if (gradient)
+            k_dispersion_compact_rows_f32<true><<<grid, block, 0, s>>>(N, row_off, n, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W,
+                r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
+        else
+            k_dispersion_compact_rows_f32<false><<<grid, block, 0, s>>>(N, row_off, n, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W,
+                r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
+        return;
+    }
+    if (gradient)
+        k_dispersion_compact_rows<true><<<grid, block, 0, s>>>(N, row_off, n, idx_i, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W,
+            r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
+    else
+        k_dispersion_compact_rows<false><<<grid, block, 0, s>>>(N, row_off, n, idx_i, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W,
+            r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
 }
 
 void launch_dispersion_compact(cudaStream_t s, int grid, int block, bool gradient, int n, const int* idx_i,
@@ -5844,6 +6088,98 @@ __global__ void k_hb_hnb(int N, const double* __restrict__ cx, const double* __r
         if (!count) out[base + c] = H;
         ++c;
     }
+    if (count) count[a] = c;
+}
+
+// ---- Cell lists for the two candidate searches of the H-bond detection with an orthorhombic cell (Claude Generated,
+// Dec 17 2026, lgfnff). Same predicates as k_hb_ab_pairs / k_hb_hnb on the atoms of the 27 surrounding cells; both outputs
+// are candidate sets (the emitted triples are key-sorted afterwards), so their order does not matter.
+
+__device__ __forceinline__ int hbCellCoord(double x, double L, int n)
+{
+    double s = x / L;
+    s -= floor(s);
+    const int c = static_cast<int>(s * n);
+    return c < 0 ? 0 : (c >= n ? n - 1 : c);
+}
+
+__global__ void k_hb_cell_id(int n, const int* __restrict__ list, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, double Lx, double Ly, double Lz, int3 nc, int* __restrict__ cid, int* __restrict__ atom)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= n) return;
+    const int a = list ? list[t] : t;
+    cid[t] = (hbCellCoord(cx[a], Lx, nc.x) * nc.y + hbCellCoord(cy[a], Ly, nc.y)) * nc.z + hbCellCoord(cz[a], Lz, nc.z);
+    atom[t] = a;
+}
+
+__global__ void k_hb_cell_start(int n, int ncell, const int* __restrict__ cid_sorted, int* __restrict__ start)
+{
+    const int b = blockIdx.x * blockDim.x + threadIdx.x;
+    if (b > ncell) return;
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        const int mid = (lo + hi) >> 1;
+        if (cid_sorted[mid] < b) lo = mid + 1; else hi = mid;
+    }
+    start[b] = lo;
+}
+
+__global__ void k_hb_ab_pairs_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const double* __restrict__ bas, const double* __restrict__ aci, const char* __restrict__ ab_ok, double thr1,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int cap, int* d_counter, int* ab_i, int* ab_j)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int lane = threadIdx.x & 31;
+    if (i >= N || !ab_ok[i]) return;
+    const int gx = hbCellCoord(cx[i], Lx, nc.x), gy = hbCellCoord(cy[i], Ly, nc.y), gz = hbCellCoord(cz[i], Lz, nc.z);
+    for (int ox = -1; ox <= 1; ++ox)
+        for (int oy = -1; oy <= 1; ++oy)
+            for (int oz = -1; oz <= 1; ++oz) {
+                const int cell = (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+                for (int t = cell_start[cell] + lane; t < cell_start[cell + 1]; t += 32) {
+                    const int j = atoms[t];
+                    if (j <= i || !ab_ok[j]) continue;
+                    if (d_hb_dist2(cx, cy, cz, i, j) > thr1) continue;
+                    if (bas[i] * aci[j] < 1e-6 && bas[j] * aci[i] < 1e-6) continue;
+                    const int pos = atomicAdd(d_counter, 1);
+                    if (pos < cap) { ab_i[pos] = i; ab_j[pos] = j; }
+                }
+            }
+}
+
+/// k_hb_hnb over a cell list of the HB hydrogens; count != nullptr: count pass, else write pass at off
+__global__ void k_hb_hnb_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const char* __restrict__ ab_ok, double thr2, double Lx, double Ly, double Lz, int3 nc,
+    const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* __restrict__ count, const int* __restrict__ off, int* __restrict__ out)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    if (!ab_ok[a]) { if (count) count[a] = 0; return; }
+    const DispRowCell fc = dispRowCell();
+    const float thr_hi = static_cast<float>(thr2) * 1.0001f;
+    const double xa = cx[a], ya = cy[a], za = cz[a];
+    const int gx = hbCellCoord(xa, Lx, nc.x), gy = hbCellCoord(ya, Ly, nc.y), gz = hbCellCoord(za, Lz, nc.z);
+    int c = 0;
+    const int base = count ? 0 : off[a];
+    for (int ox = -1; ox <= 1; ++ox)
+        for (int oy = -1; oy <= 1; ++oy)
+            for (int oz = -1; oz <= 1; ++oz) {
+                const int cell = (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+                for (int t = cell_start[cell]; t < cell_start[cell + 1]; ++t) {
+                    const int H = atoms[t];
+                    if (fc.ok) {
+                        const float dx = hbWrapF(static_cast<float>(cx[H] - xa), fc.Lx, fc.iLx);
+                        const float dy = hbWrapF(static_cast<float>(cy[H] - ya), fc.Ly, fc.iLy);
+                        const float dz = hbWrapF(static_cast<float>(cz[H] - za), fc.Lz, fc.iLz);
+                        if (dx * dx + dy * dy + dz * dz > thr_hi) continue;
+                    }
+                    if (!count) out[base + c] = H;
+                    ++c;
+                }
+            }
     if (count) count[a] = c;
 }
 

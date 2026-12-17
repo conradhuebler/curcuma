@@ -705,6 +705,8 @@ struct FFWorkspaceGPUImpl {
     };
     int own_device = -1;
     bool pbc_active = false;
+    double pbc_L[3] = { 0, 0, 0 };   ///< orthorhombic edge lengths in Bohr, 0: no cell or not orthorhombic (cell lists off)
+    CudaBuffer<int> hb_cid, hb_atom, hb_cell_start;   ///< scratch of the H-bond cell lists
     std::vector<int> coul_split_devs;
     int coul_split_min_atoms = 0;
     std::vector<std::unique_ptr<CoulSplitPart>> coul_parts;
@@ -764,6 +766,7 @@ struct FFWorkspaceGPUImpl {
     // set, disp.idx_i/idx_j hold the pairs and the seven double columns of DispersionSoA are empty.
     bool   disp_compact = false;
     bool   disp_compact_allowed = true;    ///< false once helper devices exist (the dispersion split copies full columns)
+    int    disp_compact_rows = 0;          ///< rows (atoms) of the compact list = length of d_disp_row_off
     double disp_compact_rcut = 0.0;        ///< the r_cut every pair of the full list would hold
     CudaBuffer<double> d_disp_r4r2_tab, d_disp_r0sq_tab;   ///< [nt * nt] per ordered element-type pair
     std::string disp_compact_off;          ///< why the last build stayed full (diagnostics)
@@ -2350,6 +2353,25 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
             impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr);
         checkCuda(cudaGetLastError(), "k_hb_to_float launch");
     }
+    // Dec 17, 2026 (Claude Generated): cell list of `n` atoms (list = nullptr: all) with edge >= sqrt(thr); false = all-pairs search
+    static const bool hb_cells_on = [] { const char* e = std::getenv("CURCUMA_GFNFF_HB_CELLS"); return !e || std::string(e) != "0"; }();
+    int3 nc = make_int3(0, 0, 0);
+    auto build_cells = [&](int n, const int* list, double thr) -> bool {
+        if (!hb_cells_on || !impl.pbc_active || !m_list_fast_rebuild || impl.pbc_L[0] <= 0.0 || n <= 0) return false;
+        const double edge = std::sqrt(thr) * 1.001 + 0.05;
+        nc = make_int3(static_cast<int>(impl.pbc_L[0] / edge), static_cast<int>(impl.pbc_L[1] / edge), static_cast<int>(impl.pbc_L[2] / edge));
+        if (nc.x < 3 || nc.y < 3 || nc.z < 3) return false;
+        const int ncell = nc.x * nc.y * nc.z;
+        impl.hb_cid.ensure(n); impl.hb_atom.ensure(n); impl.hb_cell_start.ensure(ncell + 1);
+        k_hb_cell_id<<<(n + 255) / 256, 256, 0, impl.stream>>>(n, list, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cid.ptr, impl.hb_atom.ptr);
+        thrust::device_ptr<int> ck(impl.hb_cid.ptr), cv(impl.hb_atom.ptr);
+        thrust::stable_sort_by_key(pol, ck, ck + n, cv);
+        k_hb_cell_start<<<(ncell + 256) / 256, 256, 0, impl.stream>>>(n, ncell, impl.hb_cid.ptr, impl.hb_cell_start.ptr);
+        checkCuda(cudaGetLastError(), "hb cell list");
+        return true;
+    };
+    const bool ab_cells = build_cells(N, nullptr, in.hbthr1);
     int n_ab = 0;
     int ab_cap = std::max(D.ab_cap, 1 << 17);
     for (int attempt = 0; attempt < 4; ++attempt) {
@@ -2357,6 +2379,12 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         int zero = 0;
         D.ab_counter.upload(&zero, 1);
         auto cfg = getLaunchConfig64(n_pairs, m_block_size);   // GA3: was narrowed to int
+        if (ab_cells)
+            k_hb_ab_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(
+                N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr, in.hbthr1,
+                impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
+                ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
+        else
         k_hb_ab_pairs<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
             in.hbthr1, ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
@@ -2377,6 +2405,12 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (hb_fast && n_ab > 0) {
         const int n_hyd = static_cast<int>(in.hb_hyd_list.size());
         D.hnb_cnt.ensure(N); D.hnb_off.ensure(N + 1);
+        const bool hnb_cells = build_cells(n_hyd, D.hyd_list.ptr, in.hbthr2);
+        if (hnb_cells)
+            k_hb_hnb_cells<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.ab_ok.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
+                D.hnb_cnt.ptr, nullptr, nullptr);
+        else
         k_hb_hnb<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, D.hnb_cnt.ptr, nullptr, nullptr);
         exclusive_scan_int(D.hnb_cnt.ptr, D.hnb_off.ptr, N, impl.stream);
@@ -2387,6 +2421,11 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         const int total = last[0] + last[1];
         checkCuda(cudaMemcpyAsync(D.hnb_off.ptr + N, &total, sizeof(int), cudaMemcpyHostToDevice, impl.stream), "hnb end");
         D.hnb_idx.ensure(std::max(total, 1));
+        if (hnb_cells)
+            k_hb_hnb_cells<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.ab_ok.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
+                nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+        else
         k_hb_hnb<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
         checkCuda(cudaGetLastError(), "k_hb_hnb launch");
@@ -2644,6 +2683,13 @@ void FFWorkspaceGPU::setUnitCell(const double* cell_bohr_9, const double* cell_b
             }
         }
     }
+    {
+        bool ortho = has_pbc;
+        for (int a : { 1, 2, 3, 5, 6, 7 })
+            ortho = ortho && std::abs(cell_bohr_9[a]) < 1e-9;
+        for (int a = 0; a < 3; ++a)
+            m_impl->pbc_L[a] = ortho ? cell_bohr_9[4 * a] : 0.0;
+    }
     m_impl->pbc_active = has_pbc;   // the Coulomb split runs without PBC only (helpers have no cell)
 }
 
@@ -2830,6 +2876,15 @@ struct DispPairKey {
 /// GA2 (Dec 2026, Claude Generated): dispersion energy (and gradient) of the compact D4 list, see k_dispersion_compact.
 static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int block, bool gradient, cudaStream_t st)
 {
+    static const bool rows_on = [] { const char* e = std::getenv("CURCUMA_GFNFF_D4_ROWS"); return !e || std::string(e) != "0"; }();
+    if (rows_on) {
+        launch_dispersion_compact_rows(st, impl.disp_compact_rows, impl.d_disp_row_off.ptr, gradient, impl.disp.n,
+            impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt,
+            impl.d_gw.ptr, impl.d_dgw.ptr, impl.dc6tab.A.ptr, impl.dc6tab.W.ptr, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
+            impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+        return;
+    }
     launch_dispersion_compact(st, grid, block, gradient, impl.disp.n, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
         impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt, impl.d_gw.ptr, impl.d_dgw.ptr,
         impl.dc6tab.A.ptr, impl.dc6tab.W.ptr, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
@@ -3049,8 +3104,8 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     db_lap("count");
 
     // GA2 (Dec 2026, Claude Generated): compact list, (i, j) only (8 instead of 64 B per pair), when every other column
-    // is a function of per-atom or per-type data and the only readers are the fused kernels: no cell (virial and
-    // minimum-image kernels read the columns), per-step C6 refresh on the tabulated dc6dcn path (C6 and dC6/dCN then come
+    // is a function of per-atom or per-type data and the only readers are the fused kernels (minimum image included; with
+    // a cell only without a virial, k_dispersion_virial reads the columns, Dec 17 2026), per-step C6 refresh on the tabulated dc6dcn path (C6 and dC6/dCN then come
     // from the partner tables A/W of the step), CN not frozen, no multi-GPU dispersion split, and the type-pair tables
     // equal to what k_disp_rows_build writes (checked bit for bit at every build). Otherwise the full list as before.
     // CURCUMA_GFNFF_D4_COMPACT=0 keeps the full list.
@@ -3060,7 +3115,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
         static const bool env_off = [] { const char* e = std::getenv("CURCUMA_GFNFF_D4_COMPACT"); return e && std::string(e) == "0"; }();
         if (env_off) impl.disp_compact_off = "CURCUMA_GFNFF_D4_COMPACT=0";
         else if (!rows_build) impl.disp_compact_off = "list_fast_rebuild false";
-        else if (impl.pbc_active) impl.disp_compact_off = "periodic cell";
+        else if (impl.pbc_active && m_want_virial) impl.disp_compact_off = "periodic cell with virial";
         else if (!m_disp_c6_update) impl.disp_compact_off = "per-step C6 refresh off";
         else if (m_frozen_cn) impl.disp_compact_off = "frozen CN";
         else if (!impl.dc6_tab_enabled) impl.disp_compact_off = "CURCUMA_DC6DCN_TABLES=0";
@@ -3094,6 +3149,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     }
     impl.disp_compact = compact;
     impl.disp_compact_rcut = r_cut_eval_bohr;
+    impl.disp_compact_rows = N;
 
     // (Re)allocate the DispersionSoA to the device-counted pair count.
     impl.disp.n = h_count;
@@ -5255,6 +5311,8 @@ void FFWorkspaceGPU::setWantVirial(bool v)
     if (v == m_want_virial)
         return;
     m_want_virial = v;
+    if (v && m_impl && m_impl->pbc_active)   // Dec 17, 2026: k_dispersion_virial reads the full columns
+        expandCompactDispersion(*m_impl);
     m_virial_ready = false;
     invalidateGraph();   // the captured graphs hold the non-virial launches
 }

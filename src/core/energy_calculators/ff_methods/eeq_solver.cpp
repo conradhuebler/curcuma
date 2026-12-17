@@ -33,6 +33,7 @@
 #endif
 #endif
 
+#include "src/core/energy_calculators/ff_methods/pme.h"  // Dec 2026 (lgfnff)
 #include "src/tools/bmt_utils.h"
 #include "eeq_solver.h"
 #include "src/core/periodic_table.h"
@@ -7538,11 +7539,14 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         // A2/S3b (Nov 2026): with a device back end (CUDA hybrid) the pair list, kernel and phase table live on the
         // device and every operator call runs there; the CG itself (start vector, preconditioner, projection, scalars,
         // stopping rule) is this code in both cases. A device failure restarts the solve on the CPU path, counted.
-        bool use_device = m_ewald_device != nullptr;
+        // Dec 2026 (lgfnff, experimental): without a device back end, CURCUMA_GFNFF_PME=1 puts the mesh sum behind the same interface
+        curcuma::ewald::EwaldDeviceOps* const ewald_ops = m_ewald_device ? m_ewald_device
+            : static_cast<curcuma::ewald::EwaldDeviceOps*>(curcuma::ewald::PmeHostOps::instanceIfEnabled(T));
+        bool use_device = ewald_ops != nullptr;
         double setup_ms = 0.0;
         const auto t_setup = std::chrono::steady_clock::now();
-        if (use_device && !m_ewald_device->prepare(*m_ewald, geometry_bohr, alpha_corrected)) {
-            curcuma::reportGpuFallback("gfnff_periodic_ewald_device", "EEQ operator set-up: " + m_ewald_device->lastError());
+        if (use_device && !ewald_ops->prepare(*m_ewald, geometry_bohr, alpha_corrected)) {
+            curcuma::reportGpuFallback("gfnff_periodic_ewald_device", "EEQ operator set-up: " + ewald_ops->lastError());
             use_device = false;
         }
         auto buildHostCache = [&]() {
@@ -7621,7 +7625,7 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         std::unique_ptr<PeriodicEEQOperator> op_ptr;
         for (int attempt = 0; attempt < 2; ++attempt) {
             op_ptr = std::make_unique<PeriodicEEQOperator>(*m_ewald, use_device ? empty_cache : *m_ewald_cache,
-                alpha_corrected, diag_local, pool, T, use_device ? m_ewald_device : nullptr);
+                alpha_corrected, diag_local, pool, T, use_device ? ewald_ops : nullptr);
             const PeriodicEEQOperator& op = *op_ptr;
             try {
                 q = q0;
@@ -7762,7 +7766,8 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         if (method == EEQSolveMethod::PCG) {
             static const curcuma::ewald::EwaldGeometryCache empty_cache;
             const PeriodicEEQOperator op(*m_ewald, m_periodic_last_on_device ? empty_cache : *m_ewald_cache, alpha_corrected,
-                diag_local, pool, T, m_periodic_last_on_device ? m_ewald_device : nullptr);
+                diag_local, pool, T, m_periodic_last_on_device ? (m_ewald_device ? m_ewald_device
+                    : static_cast<curcuma::ewald::EwaldDeviceOps*>(curcuma::ewald::PmeHostOps::instanceIfEnabled(T))) : nullptr);
             try {
                 Aq = op.apply(new_charges);
             } catch (const EwaldDeviceFailure&) {

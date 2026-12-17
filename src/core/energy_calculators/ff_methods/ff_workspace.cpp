@@ -18,6 +18,7 @@
  * Claude Generated (March 2026): Core workspace logic — init, partition, calculate, reduce.
  */
 
+#include "src/core/energy_calculators/ff_methods/pme.h"  // Dec 2026 (lgfnff)
 #include <cstring>
 #include "ff_workspace.h"
 #include "src/core/gpu_fallback.h"
@@ -631,8 +632,12 @@ double FFWorkspace::calculate(bool gradient)
                 fu.get();
         };
         const int T = (m_pool && m_num_threads > 1) ? m_num_threads : 1;
-        m_ewald->buildGeometryCache(pos, &m_coul_alp, *m_ewald_cache, m_ewald_kernel_cap_bytes, T,
-            T > 1 ? curcuma::ewald::EwaldParallelFor(run) : curcuma::ewald::EwaldParallelFor());
+        // Dec 2026 (lgfnff, experimental): with PME the mesh object holds pair list and mesh data of this geometry
+        if (auto* pme = curcuma::ewald::PmeHostOps::instanceIfEnabled(T); pme && !m_want_coulomb_potentials)
+            pme->prepare(*m_ewald, pos, m_coul_alp);
+        else
+            m_ewald->buildGeometryCache(pos, &m_coul_alp, *m_ewald_cache, m_ewald_kernel_cap_bytes, T,
+                T > 1 ? curcuma::ewald::EwaldParallelFor(run) : curcuma::ewald::EwaldParallelFor());
         m_ewald_setup_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
     }
     const bool want_pot = ewald_now && m_want_coulomb_potentials;

@@ -70,6 +70,8 @@ bool checkGPUMemoryAvailable(int natoms, double threshold = 0.8);
 size_t estimateGFNFFGPUMemoryFP32Eeq(int natoms);
 bool checkGPUMemoryAvailableFP32Eeq(int natoms, double threshold = 0.8);
 bool checkGPUMemoryAvailableModel(int natoms, double threshold, bool fp32_eeq);
+/// Dec 17, 2026 (Claude Generated): check for the periodic hybrid (host EEQ: no dense matrix; compact D4 list, Ewald pair list)
+bool checkGPUMemoryAvailablePeriodicHybrid(int natoms, double threshold = 0.8);
 
 /**
  * @brief Get human-readable memory size string.

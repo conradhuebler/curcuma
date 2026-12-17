@@ -783,6 +783,12 @@ void launch_disp_compact_expand(cudaStream_t s, int n, const int* idx_i, const i
                                 const double* zeta_atom, double r_cut, const double* gw, const double* c6_flat,
                                 double* out_C6, double* out_r4r2, double* out_r0sq, double* out_zeta, double* out_rcut);
 /// k_dispersion on the compact list (C6, dC6/dCN from the partner tables A/W of this step, fused per pair).
+/// Dec 17, 2026: one warp per list row, see k_dispersion_compact_rows
+void launch_dispersion_compact_rows(cudaStream_t s, int N, const int* row_off, bool gradient, int n, const int* idx_i,
+                               const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw,
+                               const double* dgw, const double* A, const double* W, const double* r4r2_tab,
+                               const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,
+                               const double* cy, const double* cz, double* dEdcn, double* grad, double* energy);
 void launch_dispersion_compact(cudaStream_t s, int grid, int block, bool gradient, int n, const int* idx_i,
                                const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw,
                                const double* dgw, const double* A, const double* W, const double* r4r2_tab,
@@ -1256,6 +1262,15 @@ __global__ GFNFF_KERNEL_BOUNDS void k_hb_detect_pbc(
     int*          out_ct,      ///< case type 1..4
     int*          out_par,
     const int* __restrict__ hnb_off, const int* __restrict__ hnb_idx);
+/// Dec 17, 2026: cell-list versions of k_hb_ab_pairs and k_hb_hnb (orthorhombic cell, >= 3 cells per axis).
+__global__ void k_hb_cell_id(int n, const int* list, const double* cx, const double* cy, const double* cz,
+    double Lx, double Ly, double Lz, int3 nc, int* cid, int* atom);
+__global__ void k_hb_cell_start(int n, int ncell, const int* cid_sorted, int* start);
+__global__ void k_hb_ab_pairs_cells(int N, const double* cx, const double* cy, const double* cz, const double* bas, const double* aci,
+    const char* ab_ok, double thr1, double Lx, double Ly, double Lz, int3 nc, const int* cell_start, const int* atoms,
+    int cap, int* d_counter, int* ab_i, int* ab_j);
+__global__ void k_hb_hnb_cells(int N, const double* cx, const double* cy, const double* cz, const char* ab_ok, double thr2,
+    double Lx, double Ly, double Lz, int3 nc, const int* cell_start, const int* atoms, int* count, const int* off, int* out);
 /// L1 (Nov 2026): hydrogens near each AB atom (count pass with count != nullptr, then write pass at off).
 __global__ void k_hb_hnb(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     const char* __restrict__ ab_ok, const int* __restrict__ hyd_list, int n_hyd, double thr2,

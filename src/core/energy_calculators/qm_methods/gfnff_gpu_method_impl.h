@@ -892,8 +892,10 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
                                    && m_parameters["gfnff"].contains("cuda_eeq_fp32"))
                 ? m_parameters["gfnff"].value("cuda_eeq_fp32", false)
                 : m_parameters.value("cuda_eeq_fp32", false);
-            mem_ok = fp32_eeq ? GPUUtils::checkGPUMemoryAvailableFP32Eeq(natoms, 0.8)
-                              : GPUUtils::checkGPUMemoryAvailable(natoms, 0.8);
+            // Dec 17, 2026 (Claude Generated): the periodic hybrid solves its EEQ on the host, no dense device matrix
+            mem_ok = m_periodic_hybrid ? GPUUtils::checkGPUMemoryAvailablePeriodicHybrid(natoms, 0.8)
+                : fp32_eeq ? GPUUtils::checkGPUMemoryAvailableFP32Eeq(natoms, 0.8)
+                           : GPUUtils::checkGPUMemoryAvailable(natoms, 0.8);
         } else {
             mem_ok = GPUUtils::checkGPUMemoryAvailable(natoms, 0.8);
         }
@@ -1144,7 +1146,9 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32 (default false) on CUDA; ROCm constructs as before.
         if constexpr (Backend::has_eeq_fp32_matrix) {
             const bool fp32_matrix = cfg_get_bool("cuda_eeq_fp32", false);
-            m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms, fp32_matrix);
+            // Dec 17, 2026 (Claude Generated): in the periodic hybrid the device solver is never called for Phase 2, so it
+            // is created without the N x N matrix (the lazy allocation of the FP32 mode).
+            m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms, fp32_matrix || m_periodic_hybrid);
             if (fp32_matrix && CurcumaLogger::get_verbosity() >= 1)
                 CurcumaLogger::warn("GFN-FF GPU EEQ: " + m_eeq_gpu->fp32MatrixStatus()
                                     + " (-gfnff.cuda_eeq_fp32, changes results; projected PCG only)");
