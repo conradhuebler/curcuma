@@ -4770,7 +4770,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_dispersion_compact_rows(
     blockReduceAddEnergyFix(local_Efx, energy);
 }
 
-/// Dec 17, 2026 (Claude Generated, lgfnff; opt-in CURCUMA_GFNFF_D4_FP32=1): k_dispersion_compact_rows with the per-pair
+/// Dec 17, 2026 (Claude Generated, lgfnff; opt-in -gfnff.gpu_d4_fp32): k_dispersion_compact_rows with the per-pair
 /// arithmetic (C6, dC6/dCN, damping, force) in FP32. FP64 stay the coordinate differences, the minimum image and the cutoff
 /// test (same pairs), the sums stay fixed point. Atom j receives the negated integer of atom i (exact antisymmetry).
 __device__ __forceinline__ long long fix_incr_f32(float v)
@@ -4886,7 +4886,7 @@ void launch_disp_compact_expand(cudaStream_t s, int n, const int* idx_i, const i
         zeta_atom, r_cut, gw, c6_flat, out_C6, out_r4r2, out_r0sq, out_zeta, out_rcut);
 }
 
-void launch_dispersion_compact_rows(cudaStream_t s, int N, const int* row_off, bool gradient, int n, const int* idx_i,
+void launch_dispersion_compact_rows(cudaStream_t s, int N, const int* row_off, bool fp32, bool gradient, int n, const int* idx_i,
                                const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw,
                                const double* dgw, const double* A, const double* W, const double* r4r2_tab,
                                const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,
@@ -4894,7 +4894,6 @@ void launch_dispersion_compact_rows(cudaStream_t s, int N, const int* row_off, b
 {
     if (N <= 0 || n <= 0) return;
     const int block = 256, grid = (N + 7) / 8;
-    static const bool fp32 = [] { const char* e = std::getenv("CURCUMA_GFNFF_D4_FP32"); return e && *e && *e != '0'; }();
     if (fp32) {
         if (gradient)
             k_dispersion_compact_rows_f32<true><<<grid, block, 0, s>>>(N, row_off, n, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W,

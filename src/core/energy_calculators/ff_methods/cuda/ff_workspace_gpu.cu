@@ -766,6 +766,7 @@ struct FFWorkspaceGPUImpl {
     // set, disp.idx_i/idx_j hold the pairs and the seven double columns of DispersionSoA are empty.
     bool   disp_compact = false;
     bool   disp_compact_allowed = true;    ///< false once helper devices exist (the dispersion split copies full columns)
+    bool   disp_pair_fp32 = false;         ///< PARAM gpu_d4_fp32
     int    disp_compact_rows = 0;          ///< rows (atoms) of the compact list = length of d_disp_row_off
     double disp_compact_rcut = 0.0;        ///< the r_cut every pair of the full list would hold
     CudaBuffer<double> d_disp_r4r2_tab, d_disp_r0sq_tab;   ///< [nt * nt] per ordered element-type pair
@@ -2648,6 +2649,8 @@ void FFWorkspaceGPU::setCoulombEnabled(bool v)      { m_coulomb_enabled = v; }
 /// Claude Generated (April 2026): Upload unit cell to GPU constant memory for PBC.
 /// cell_bohr_9 and cell_bohr_inv_9 are column-major 3×3 matrices (9 doubles each).
 /// Zero overhead when has_pbc==false because applyMIC() returns immediately.
+void FFWorkspaceGPU::setD4PairFP32(bool on) { m_impl->disp_pair_fp32 = on; }
+
 void FFWorkspaceGPU::setUnitCell(const double* cell_bohr_9, const double* cell_bohr_inv_9, bool has_pbc)
 {
     // Claude Generated (Nov 2026, S1): the constant symbols are one state per device for the whole process; two
@@ -2878,7 +2881,7 @@ static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int bloc
 {
     static const bool rows_on = [] { const char* e = std::getenv("CURCUMA_GFNFF_D4_ROWS"); return !e || std::string(e) != "0"; }();
     if (rows_on) {
-        launch_dispersion_compact_rows(st, impl.disp_compact_rows, impl.d_disp_row_off.ptr, gradient, impl.disp.n,
+        launch_dispersion_compact_rows(st, impl.disp_compact_rows, impl.d_disp_row_off.ptr, impl.disp_pair_fp32, gradient, impl.disp.n,
             impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt,
             impl.d_gw.ptr, impl.d_dgw.ptr, impl.dc6tab.A.ptr, impl.dc6tab.W.ptr, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
             impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,

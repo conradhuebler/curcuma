@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "pme.h"
 #include "src/tools/bmt_utils.h"
 #include "gfnff.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"
@@ -476,6 +477,11 @@ GFNFF::GFNFF(const json& parameters)
     m_ewald_tolerance = m_parameters.value("ewald_tolerance", 1e-8);
     m_ewald_r_cut = m_parameters.value("ewald_r_cut", 0.0);
     m_ewald_alpha = m_parameters.value("ewald_alpha", 0.0);
+    m_pme = m_parameters.value("pme", false);                  // Dec 2026: fallbacks == PARAM defaults
+    m_pme_spacing = m_parameters.value("pme_spacing", 1.0);
+    m_pme_order = m_parameters.value("pme_order", 6);
+    if (m_pme && (!(m_pme_spacing >= 0.2) || m_pme_order < 4 || m_pme_order > 12))
+        throw std::runtime_error("GFN-FF: pme_spacing must be >= 0.2 Bohr and pme_order must lie in 4..12");
     m_ewald_kernel_cache_mb = m_parameters.value("ewald_kernel_cache_mb", 1024.0);  // P1 (Nov 2026); fallback == PARAM default
 
     // frag_charge_model (Claude Generated, Sep 24, 2026; ported to master Sep 27, 2026 - Known
@@ -13859,8 +13865,11 @@ curcuma::ewald::EwaldParameters GFNFF::ewaldParameters() const
     // L = 40.7 / 58.7 / 73.9 Bohr, prefactor 15); P1 (Nov 2026) stores the real-space kernel once per geometry,
     // which makes a real-space pair cheaper per EEQ iteration than a k vector, and moved the optimum of the MD step
     // (water boxes, 4 threads, ~6 pcg iterations) to 21 Bohr at L = 58 and 23 Bohr at L = 72.8, i.e. prefactor 17.5.
+    // Dec 2026: with pme the reciprocal part is cheap at any alpha, so the automatic radius stays fixed (18 Bohr)
+    curcuma::ewald::PmeHostOps::configure(m_pme, m_pme_spacing, m_pme_order);
     double r_cut = m_ewald_r_cut > 0.0 ? m_ewald_r_cut
-                                       : std::min(half, std::max(17.5 * std::sqrt(m_cell_bohr_ortho.minLength() / 40.0), r_g));
+        : m_pme ? std::min(half, std::max(18.0, r_g))
+                : std::min(half, std::max(17.5 * std::sqrt(m_cell_bohr_ortho.minLength() / 40.0), r_g));
     curcuma::ewald::EwaldParameters p = curcuma::ewald::chooseEwaldParameters(m_cell_bohr_ortho, m_ewald_tolerance, r_cut);
     if (m_ewald_alpha > 0.0) {
         p.alpha = m_ewald_alpha;

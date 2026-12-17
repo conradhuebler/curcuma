@@ -926,12 +926,6 @@ GfnffEwaldGPU::GfnffEwaldGPU()
         m->profile = f[0] && std::strcmp(f, "0") != 0;
     if (const char* f = std::getenv("CURCUMA_GFNFF_EWALD_CELLS"))
         m->use_cells = std::strcmp(f, "0") != 0;
-    if (const char* f = std::getenv("CURCUMA_GFNFF_PME"))
-        m->pme = f[0] && std::strcmp(f, "0") != 0;
-    if (const char* f = std::getenv("CURCUMA_GFNFF_PME_SPACING"))
-        m->spacing = std::max(0.2, std::atof(f));
-    if (const char* f = std::getenv("CURCUMA_GFNFF_PME_ORDER"))
-        m->order = std::min(12, std::max(4, std::atoi(f)));
     if (cudaStreamCreateWithFlags(&m->stream, cudaStreamNonBlocking) != cudaSuccess)
         m->stream = nullptr;
 }
@@ -940,6 +934,15 @@ GfnffEwaldGPU::~GfnffEwaldGPU()
 {
     if (m && m->stream)
         cudaStreamDestroy(m->stream);
+}
+
+bool GfnffEwaldGPU::configurePme(bool on, double spacing, int order)
+{
+    m->pme = on;
+    m->spacing = std::max(0.2, spacing);
+    m->order = std::min(12, std::max(4, order));
+    m->valid = false;
+    return true;
 }
 
 std::string GfnffEwaldGPU::lastError() const { return m->err; }

@@ -122,7 +122,8 @@
 #pragma once
 
 // 44 (Dec 2026): EEQSolver gained m_ppcg_sparse (constant + sparse Phase-1 matrix).
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 44
+// 45 = Dec 2026, lgfnff: EwaldDeviceOps::configurePme (new virtual), FFWorkspaceGPU::setD4PairFP32.
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 45
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

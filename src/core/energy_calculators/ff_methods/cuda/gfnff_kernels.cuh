@@ -784,7 +784,7 @@ void launch_disp_compact_expand(cudaStream_t s, int n, const int* idx_i, const i
                                 double* out_C6, double* out_r4r2, double* out_r0sq, double* out_zeta, double* out_rcut);
 /// k_dispersion on the compact list (C6, dC6/dCN from the partner tables A/W of this step, fused per pair).
 /// Dec 17, 2026: one warp per list row, see k_dispersion_compact_rows
-void launch_dispersion_compact_rows(cudaStream_t s, int N, const int* row_off, bool gradient, int n, const int* idx_i,
+void launch_dispersion_compact_rows(cudaStream_t s, int N, const int* row_off, bool fp32, bool gradient, int n, const int* idx_i,
                                const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw,
                                const double* dgw, const double* A, const double* W, const double* r4r2_tab,
                                const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,

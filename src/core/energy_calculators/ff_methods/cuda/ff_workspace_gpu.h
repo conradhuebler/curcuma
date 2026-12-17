@@ -537,6 +537,8 @@ public:
     /// L1 (Nov 2026, Claude Generated): periodic list rebuilds by the faster routes with identical lists
     /// (gfnff list_fast_rebuild; false = the former kernels). CUDA and ROCm (ROCm since Nov 24, 2026).
     void setListFastRebuild(bool on) { m_list_fast_rebuild = on; }
+    /// Dec 2026: FP32 per-pair arithmetic of the compact D4 kernel (gfnff gpu_d4_fp32). CUDA only.
+    void setD4PairFP32(bool on);
     double cnCutoffR2Max() const { return m_cn_r2_max; }
 
     /// K1 (Oct 2026, Claude Generated): true when an atom moved more than max_disp_bohr since

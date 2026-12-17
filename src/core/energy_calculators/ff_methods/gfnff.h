@@ -405,6 +405,10 @@ PARAM(coulomb_r_cut, Double, 0.0, "Refused when > 0 (Dec 2026): it cut only the 
 PARAM(coulomb_implicit, Bool, true, "CPU: evaluate the Coulomb pairs on the fly from per-atom data instead of storing an N^2/2 pair list; same energies. Not used with eeq_distance_cutoff > 0.", "Coulomb", {})
 PARAM(coulomb_ewald, Bool, true, "Periodic cell only (CPU): the GFN-FF Coulomb pair term q_i q_j erf(g_ij r)/r is summed over all periodic images by Ewald summation (point-charge Ewald plus the real-space Gaussian correction -erfc(g_ij r)/r, charged cells with neutralising background and Gaussian background term) and the Phase-2 EEQ charges are solved with the same Ewald matrix (B3), so energy, charges and gradient are consistent. No effect without a cell; incompatible with eeq_distance_cutoff, coulomb_r_cut and an implicit solvent. false = plain distances in Coulomb and EEQ (emergency exit, not periodic).", "Coulomb", {})
 PARAM(ewald_tolerance, Double, 1e-8, "coulomb_ewald: per-term tolerance eps that sets the splitting parameter alpha = sqrt(-ln eps)/r_cut and k_max = 2 alpha sqrt(-ln eps) (ewald.h). Overridden by ewald_alpha.", "Coulomb", {})
+PARAM(pme, Bool, false, "Periodic cell with coulomb_ewald: evaluate the reciprocal part of the Ewald sum by smooth particle-mesh Ewald (CPU, and CUDA with gpu_periodic), for large boxes. With ewald_r_cut 0 the real-space radius becomes 18 Bohr. Process-wide setting. Experimental, see docs/GFNFF_PME.md.", "Periodic", {})
+PARAM(pme_spacing, Double, 1.0, "pme: largest mesh spacing in Bohr (the mesh is rounded up to an FFT-friendly size). Smaller is more accurate.", "Periodic", {})
+PARAM(pme_order, Int, 6, "pme: order of the B-spline charge assignment, 4 to 12. Higher is more accurate.", "Periodic", {})
+PARAM(gpu_d4_fp32, Bool, false, "CUDA: per-pair arithmetic of the D4 dispersion kernel in FP32 (coordinate differences, cutoff test in FP64, sums in fixed point). Applies to the compact pair list (no barostat). Changes results slightly, see docs/GFNFF_PME.md.", "GPU", {})
 PARAM(ewald_r_cut, Double, 0.0, "coulomb_ewald: real-space cutoff (Bohr) of the Ewald sum; 0 = automatic, min(L_min/2, max(17.5 sqrt(L_min/40), r_g)) (prefactor 15 before P1) with r_g = 6 sqrt(2 max alp_i) the radius beyond which every Gaussian correction erfc(g_ij r) is below 2e-17. The loop radius is max(ewald_r_cut, r_g) and must stay below L_min/2.", "Coulomb", {})
 PARAM(ewald_kernel_cache_mb, Double, 1024.0, "coulomb_ewald (P1): memory cap in MB of the real-space kernel values stored once per geometry (16 bytes per pair) and shared by the periodic EEQ iterations and the Coulomb energy; above it the kernel is evaluated in every matrix-vector product (slower, same numbers). 0 = never store.", "Coulomb", {})
 PARAM(ewald_alpha, Double, 0.0, "coulomb_ewald: splitting parameter alpha (1/Bohr); 0 = from ewald_tolerance and the cutoff. An explicit value keeps k_max = 2 alpha sqrt(-ln ewald_tolerance). For alpha-independence tests.", "Coulomb", {})
@@ -3129,6 +3133,9 @@ private:
     int m_eeq_ewald_dense_max = 1000;  ///< Nov 2026 (B3): PARAM eeq_ewald_dense_max_atoms
     double m_ewald_tolerance = 1e-8;  ///< Nov 2026 (B2): PARAM ewald_tolerance
     double m_ewald_r_cut = 0.0;       ///< Nov 2026 (B2): PARAM ewald_r_cut, 0 = automatic
+    bool m_pme = false;               ///< Dec 2026: PARAM pme
+    double m_pme_spacing = 1.0;       ///< Dec 2026: PARAM pme_spacing (Bohr)
+    int m_pme_order = 6;              ///< Dec 2026: PARAM pme_order
     double m_ewald_alpha = 0.0;       ///< Nov 2026 (B2): PARAM ewald_alpha, 0 = from the tolerance
     double m_ewald_kernel_cache_mb = 1024.0;  ///< Nov 2026 (P1): PARAM ewald_kernel_cache_mb
     std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache;  ///< Nov 2026 (P1): geometry data shared by the EEQ solver and the workspace

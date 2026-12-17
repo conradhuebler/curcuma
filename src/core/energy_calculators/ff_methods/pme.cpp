@@ -111,17 +111,27 @@ void fft3(std::vector<std::complex<double>>& a, const int K[3], bool inverse, in
 
 } // namespace
 
+namespace {
+bool g_pme_on = false;
+double g_pme_spacing = 1.0;
+int g_pme_order = 6;
+} // namespace
+
+void PmeHostOps::configure(bool on, double spacing, int order)
+{
+    g_pme_on = on;
+    g_pme_spacing = spacing;
+    g_pme_order = order;
+}
+
 PmeHostOps* PmeHostOps::instanceIfEnabled(int threads)
 {
-    static const bool on = [] { const char* e = std::getenv("CURCUMA_GFNFF_PME"); return e && *e && *e != '0'; }();
-    if (!on)
+    if (!g_pme_on)
         return nullptr;
     static PmeHostOps ops;
     ops.m_threads = std::max(1, threads);
-    if (const char* e = std::getenv("CURCUMA_GFNFF_PME_SPACING"))
-        ops.m_spacing = std::max(0.2, std::atof(e));
-    if (const char* e = std::getenv("CURCUMA_GFNFF_PME_ORDER"))
-        ops.m_order = std::clamp(std::atoi(e), 4, MAX_ORDER);
+    ops.m_spacing = g_pme_spacing;
+    ops.m_order = std::clamp(g_pme_order, 4, MAX_ORDER);
     return &ops;
 }
 

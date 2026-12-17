@@ -55,6 +55,7 @@ public:
     bool potentials(const Eigen::VectorXd& x, Eigen::VectorXd& y) override;
     bool evaluate(const Eigen::VectorXd& q, curcuma::ewald::EwaldEnergyTerms& terms, Eigen::MatrixXd* grad,
         Eigen::Matrix3d* virial) override;
+    bool configurePme(bool on, double spacing, int order) override;
     std::string lastError() const override;
     double lastPrepareMs() const override;
 

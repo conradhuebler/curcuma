@@ -367,6 +367,8 @@ public:
     /// Pair energy terms.real / .reciprocal of charges q (other fields untouched); gradient N x 3 (Eh/Bohr, resized)
     /// when grad != nullptr; virial (real + reciprocal pair part, Eh) when virial != nullptr.
     virtual bool evaluate(const Eigen::VectorXd& q, EwaldEnergyTerms& terms, Eigen::MatrixXd* grad, Eigen::Matrix3d* virial) = 0;
+    /// Reciprocal part by smooth PME (PARAMs pme, pme_spacing, pme_order). Before the first prepare(). False: not available.
+    virtual bool configurePme(bool on, double spacing, int order) { (void)spacing; (void)order; return !on; }
     virtual std::string lastError() const = 0;
     /// Milliseconds of the last prepare() that rebuilt the device data (0 on a key hit), for the step profile.
     virtual double lastPrepareMs() const = 0;

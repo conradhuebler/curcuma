@@ -15,7 +15,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
- * Claude Generated (Dec 2026, lgfnff). AI-generated, experimental, off by default (CURCUMA_GFNFF_PME=1);
+ * Claude Generated (Dec 2026, lgfnff). AI-generated, experimental, off by default (-gfnff.pme true);
  * no human testing.
  */
 
@@ -38,8 +38,8 @@ namespace ewald {
  * derivative of the discretised energy. The real-space part is EwaldSum's own pair code, threaded.
  *
  * alpha, r_cut and the cell come from the EwaldSum handed to prepare(). A mesh only pays off with a small real-space
- * radius (-gfnff.ewald_r_cut 18). Environment: CURCUMA_GFNFF_PME=1 switches it on, CURCUMA_GFNFF_PME_SPACING (Bohr,
- * default 1.0) and CURCUMA_GFNFF_PME_ORDER (default 6) set the mesh.
+ * radius (18 Bohr unless -gfnff.ewald_r_cut is given). Switched on by -gfnff.pme true; -gfnff.pme_spacing and
+ * -gfnff.pme_order set the mesh.
  */
 class PmeHostOps : public EwaldDeviceOps {
 public:
@@ -52,6 +52,8 @@ public:
     /// The process-wide instance shared by the EEQ solve and the workspace of a step, nullptr when PME is off.
     /// One instance: not for concurrent calculators.
     static PmeHostOps* instanceIfEnabled(int threads);
+    /// Switch and mesh settings of the process-wide instance (PARAMs pme, pme_spacing, pme_order).
+    static void configure(bool on, double spacing, int order);
 
 private:
     /// FFT[Q] -> (optionally virial) -> G -> IFFT, result in m_grid (real part = P).

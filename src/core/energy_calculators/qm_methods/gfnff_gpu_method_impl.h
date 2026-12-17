@@ -832,6 +832,13 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
                 if (!m_ewald_device)
                     curcuma::reportGpuFallback("gfnff_periodic_ewald_device", "device Ewald not available on this backend; host Ewald");
             }
+            if (m_ewald_device) {   // Dec 2026: PARAMs pme, pme_spacing, pme_order
+                const json& scope = m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object() ? m_parameters["gfnff"] : m_parameters;
+                const bool pme = scope.value("pme", m_parameters.value("pme", false));
+                if (!m_ewald_device->configurePme(pme, scope.value("pme_spacing", m_parameters.value("pme_spacing", 1.0)),
+                                                  scope.value("pme_order", m_parameters.value("pme_order", 6))))
+                    CurcumaLogger::warn(std::string("GFN-FF GPU: -gfnff.pme is not available on ") + Backend::name + "; direct Ewald sum on the device");
+            }
             m_gfnff->setEwaldDeviceOps(m_ewald_device.get());
             // B1 (Nov 24, 2026): no device virial on this backend (ROCm, item B2): setWantVirial(true) refuses
             if constexpr (!Backend::has_periodic_virial)
@@ -1145,6 +1152,7 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // Lazy refactorization is RMSD-based: force_refactor flag passed per solve() call.
         // G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32 (default false) on CUDA; ROCm constructs as before.
         if constexpr (Backend::has_eeq_fp32_matrix) {
+            m_gpu_workspace->setD4PairFP32(cfg_get_bool("gpu_d4_fp32", false));   // Dec 2026
             const bool fp32_matrix = cfg_get_bool("cuda_eeq_fp32", false);
             // Dec 17, 2026 (Claude Generated): in the periodic hybrid the device solver is never called for Phase 2, so it
             // is created without the N x N matrix (the lazy allocation of the FP32 mode).
