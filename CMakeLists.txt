@@ -617,6 +617,7 @@ set(curcuma_core_SRC
         src/core/energy_calculators/ff_methods/eeq_solver.cpp
         src/core/energy_calculators/ff_methods/ewald.cpp
         src/core/energy_calculators/ff_methods/pme.cpp
+        src/core/energy_calculators/ff_methods/gfnff_dev_options.cpp
         src/core/energy_calculators/ff_methods/huckel_solver.cpp
         src/core/energy_calculators/qm_methods/qm_driver.cpp
         src/core/energy_calculators/qm_methods/ulyssesinterface.cpp

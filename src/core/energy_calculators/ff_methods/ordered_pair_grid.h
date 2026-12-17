@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include <Eigen/Dense>
 
 #include <algorithm>
@@ -253,7 +254,7 @@ inline int lgfnffGridMinAtoms(int site_default)
     if (lgfnffGridMinAtomsOverride() >= 0)
         return lgfnffGridMinAtomsOverride();
     static const int env = [] {
-        const char* e = std::getenv("CURCUMA_LGFNFF_GRID_MIN_ATOMS");
+        const char* e = curcuma::gfnff::devopt("dev_lgfnff_grid_min_atoms");
         return e ? std::atoi(e) : -1;
     }();
     return env >= 0 ? env : site_default;

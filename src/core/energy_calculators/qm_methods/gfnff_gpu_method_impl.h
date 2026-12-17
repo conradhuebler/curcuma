@@ -58,6 +58,7 @@
 
 #if defined(USE_CUDA) || defined(USE_ROCM)
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "../computational_method.h"
 #include "../ff_methods/gfnff.h"
 #include "../ff_methods/eeq_solver.h"  // EEQSolveMethod enum
@@ -113,7 +114,7 @@ struct gfnffBackendVramReport<B, std::void_t<
 /// VRAM report switch: CURCUMA_GFNFF_VRAM=1 or verbosity >= 3 (output only). Claude Generated (Dec 2026).
 inline bool gfnffVramReportEnabled()
 {
-    static const bool env = [] { const char* e = std::getenv("CURCUMA_GFNFF_VRAM"); return e && *e && *e != '0'; }();
+    static const bool env = [] { const char* e = curcuma::gfnff::devopt("dev_vram"); return e && *e && *e != '0'; }();
     return env || CurcumaLogger::get_verbosity() >= 3;
 }
 
@@ -121,7 +122,7 @@ inline bool gfnffVramReportEnabled()
 /// reusing the set-up CPU charges (measurement hook for the accuracy and FD checks of -gfnff.cuda_eeq_fp32).
 inline bool eeqReuseDisabledForTest()
 {
-    static const bool env = [] { const char* e = std::getenv("CURCUMA_GFNFF_EEQ_NO_REUSE"); return e && *e && *e != '0'; }();
+    static const bool env = [] { const char* e = curcuma::gfnff::devopt("dev_eeq_no_reuse"); return e && *e && *e != '0'; }();
     return env;
 }
 
@@ -444,7 +445,7 @@ private:
     bool localInverseDeviceBuildSelected(int N) const
     {
         if constexpr (Backend::has_localinv_device_build) {
-            static const bool host_build_env = [] { const char* e = std::getenv("CURCUMA_LOCALINV_HOST_BUILD"); return e && *e && *e != '0'; }();
+            static const bool host_build_env = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_host_build"); return e && *e && *e != '0'; }();
             return !host_build_env && m_eeq_gpu && m_eeq_gpu->localInverseDeviceBuildPossible(N);
         } else {
             (void)N;
@@ -521,7 +522,7 @@ private:
 inline bool gfnffGpuLeakRequested()
 {
     static const bool leak = [] {
-        const char* e = std::getenv("CURCUMA_GFNFF_GPU_LEAK");
+        const char* e = curcuma::gfnff::devopt("dev_gpu_leak");
         return e && *e && std::string(e) != "0";
     }();
     return leak;
@@ -533,6 +534,7 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
     : m_parameters(config)
     , m_method_name(method_name)
 {
+    curcuma::gfnff::loadDevOptions(config);   // Dec 2026: -gfnff.dev_* options, before the first read
     // Claude Generated (April 2026): Read accuracy-related flags for GPU fallback behavior
     // config.value("gfnff", config) falls back to config itself so top-level CLI params work.
     json gfnff_cfg = config.value("gfnff", config);
@@ -1337,7 +1339,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
 
     auto t0 = std::chrono::high_resolution_clock::now();
     // CURCUMA_GFNFF_STEPPHASE=1: GAP lines name the host sections that no phase timer covers (> 0.5 ms)
-    static const bool gap_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool gap_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto gap_t = t0;
     auto gap_lap = [&](const char* what) {
         if (!gap_log) return;
@@ -1505,7 +1507,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // now follows the refresh (below), as on the CPU. A single point is unchanged (no refresh fires at step 0).
     auto t_hbxb_start = std::chrono::high_resolution_clock::now();
     // CURCUMA_GFNFF_STEPPHASE=1: sub-timers of a fired refresh (stderr), Claude Generated (Oct 2026)
-    static const bool hb_phase_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool hb_phase_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto hb_t = std::chrono::steady_clock::now();
     auto hb_lap = [&](const char* what) {
         if (!hb_phase_log) return;
@@ -2391,7 +2393,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                     // rejects every GPU EEQ solution, so the fallback below can be exercised on
                     // a well-conditioned molecule. Read once; zero cost when unset.
                     static const bool force_reject = [] {
-                        const char* e = std::getenv("CURCUMA_EEQ_GPU_FORCE_REJECT");
+                        const char* e = curcuma::gfnff::devopt("dev_eeq_gpu_force_reject");
                         return e && *e && std::string(e) != "0";
                     }();
                     if (force_reject) gpu_charges_accepted = false;
@@ -2652,7 +2654,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // (ms): cn, dlogdcn, hb_cn, hbxb (fired flag), launch, eeq_solve, coulomb+postprocess, total.
     {
         static const bool phase_log = [] {
-            const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE");
+            const char* e = curcuma::gfnff::devopt("dev_stepphase");
             return e && *e && std::string(e) != "0";
         }();
         if (phase_log) {
@@ -2936,7 +2938,7 @@ void GFNFFGpuMethodImpl<Backend>::prepareLocalInverseGPU(int N, double cutoff_sq
             CurcumaLogger::warn(fmt::format("EEQ GPU ppcg localinv: preconditioner rejected ({}), using diagonal Jacobi "
                                             "until the next rebuild (failures so far: {})", m_eeq_li->why, m_eeq_li_failures));
         }
-        static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
+        static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
         if (print_iters)
             fprintf(stderr, "LOCALINV GPU build ok=%d build_ms=%.1f blocks_ms=%.1f check_ms=%.1f sinv_ms=%.1f upload_ms=%.1f nnz_row=%.1f\n",
                     m_eeq_li->ok ? 1 : 0, m_eeq_li->build_ms, m_eeq_li->blocks_ms, m_eeq_li->check_ms, m_eeq_li->sinv_ms, upload_ms,

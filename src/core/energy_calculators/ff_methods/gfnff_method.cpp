@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "pme.h"
 #include "src/tools/bmt_utils.h"
 #include "gfnff.h"
@@ -35,7 +36,7 @@
 // (the verbosity-2 parameter report only shows the last pass). Zero cost when unset.
 namespace {
 struct GfnffSetupProfile {
-    bool on = std::getenv("CURCUMA_GFNFF_PROFILE") != nullptr;
+    bool on = curcuma::gfnff::devflag("dev_profile");
     std::mutex mtx;
     std::vector<std::pair<std::string, double>> acc;
     void add(const char* name, double ms)
@@ -477,6 +478,7 @@ GFNFF::GFNFF(const json& parameters)
     m_ewald_tolerance = m_parameters.value("ewald_tolerance", 1e-8);
     m_ewald_r_cut = m_parameters.value("ewald_r_cut", 0.0);
     m_ewald_alpha = m_parameters.value("ewald_alpha", 0.0);
+    curcuma::gfnff::loadDevOptions(m_parameters);              // Dec 2026: -gfnff.dev_* options
     m_pme = m_parameters.value("pme", false);                  // Dec 2026: fallbacks == PARAM defaults
     m_pme_spacing = m_parameters.value("pme_spacing", 1.0);
     m_pme_order = m_parameters.value("pme_order", 6);
@@ -1164,7 +1166,7 @@ const std::vector<std::pair<int,int>>& GFNFF::getCachedBondList() const {
     } else if (CurcumaLogger::get_verbosity() >= 4) {
         CurcumaLogger::info(fmt::format("GFNFF: Using cached bond list ({} bonds)", m_cached_bond_list->size()));
     }
-    if (std::getenv("CURCUMA_BONDDUMP")) {
+    if (curcuma::gfnff::devflag("dev_bonddump")) {
         static int call_no = 0;
         fmt::print("GETCACHEDBONDLIST call#{} -> {} bonds\n", ++call_no, m_cached_bond_list->size());
     }
@@ -1325,7 +1327,7 @@ void readProcessMemoryMB(double& rss_mb, double& hwm_mb)
 static void gfnffMemCheckpoint(const char* label, const EEQSolver* eeq)
 {
     // Also CURCUMA_GFNFF_MEMCP=1: the set-up may run below the user's verbosity (scoped by the capability)
-    static const bool env_on = [] { const char* e = std::getenv("CURCUMA_GFNFF_MEMCP"); return e && *e && *e != '0'; }();
+    static const bool env_on = [] { const char* e = curcuma::gfnff::devopt("dev_memcp"); return e && *e && *e != '0'; }();
     if (CurcumaLogger::get_verbosity() < 3 && !env_on)
         return;
     double rss = 0, hwm = 0;
@@ -2104,7 +2106,7 @@ void GFNFF::updateHBXBIfNeeded(FFWorkspace* extra_ws)
     int old_xb_count = m_hb_reference ? m_hb_reference->nxb_count : 0;
     int old_disp_count = m_workspace ? m_workspace->dispersionPairCount() : 0;
 
-    static const bool hb_sub_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool hb_sub_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto hbs_t = std::chrono::steady_clock::now();
     auto hbs_lap = [&](const char* what) {
         if (!hb_sub_log) return;
@@ -2624,7 +2626,7 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
     const bool got_compact = !compact.pairs.empty();
     const int new_count = static_cast<int>(got_compact ? compact.pairs.size() : pairs.size());
     {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the host D4 pair list (L1 gate), Claude Generated (Nov 2026)
-        static const bool hash_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+        static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log && !pairs.empty()) {
             std::uint64_t h = 1469598103934665603ull;
             auto mix = [&](const void* p, size_t bytes) {
@@ -6381,7 +6383,7 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
         if (pibo_idx >= 0 && pibo_idx < topo.pi_bond_orders.size()) {
             pibo = topo.pi_bond_orders[pibo_idx];
 
-            if (std::getenv("CURCUMA_PIBO_DUMP")) {
+            if (curcuma::gfnff::devflag("dev_pibo_dump")) {
                 fmt::print("PIBO {:4d} {:4d} {:12.8f}\n", atom1, atom2, pibo);
             }
 
@@ -9726,7 +9728,7 @@ void GFNFF::buildNeighborListSet(GFNFFTopology& topo, std::vector<std::vector<in
         nbdum[i] = (topo.itag[i] == -1) ? topo.nb_nometal[i] : topo.nb_full[i];
     }
 
-    if (std::getenv("CURCUMA_NBDIAG")) {
+    if (curcuma::gfnff::devflag("dev_nbdiag")) {
         for (int i = 0; i < m_atomcount; ++i) {
             fmt::print("NATNB {:5d} {:4d} {:4d} {:4d} {:4d} {:4d} {:12.6f}\n",
                        i + 1, m_atoms[i],
@@ -9943,7 +9945,7 @@ std::vector<Bond> GFNFF::generateBondsNative(const TopologyInfo& topo_info) cons
             {
                 auto bond_params = getGFNFFBondParameters(i, j, m_atoms[i], m_atoms[j], distance, topo_info);
 
-                if (std::getenv("CURCUMA_BONDDUMP")) {
+                if (curcuma::gfnff::devflag("dev_bonddump")) {
                     double cn_i = (i < topo_info.coordination_numbers.size()) ? topo_info.coordination_numbers[i] : -1.0;
                     double cn_j = (j < topo_info.coordination_numbers.size()) ? topo_info.coordination_numbers[j] : -1.0;
                     double r0_dyn = (bond_params.r0_base_i + bond_params.cnfak_i * cn_i
@@ -10177,7 +10179,7 @@ double GFNFF::estimateXBStrength(int A, int X, int B,
 std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& charges,
                                                                 std::vector<GFNFFHydrogenBond>* storage) const
 {
-    static const bool dhb_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool dhb_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto dhb_t = std::chrono::steady_clock::now();
     auto dhb_lap = [&](const char* what) {
         if (!dhb_log) return;
@@ -11626,7 +11628,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         return getCachedBondList();
     }();
 
-    if (std::getenv("CURCUMA_BONDDUMP")) {
+    if (curcuma::gfnff::devflag("dev_bonddump")) {
         for (const auto& [ai, aj] : bond_list) {
             fmt::print("BOND {:5d}({}) - {:5d}({})  r={:.3f} Bohr\n",
                        ai + 1, m_atoms[ai], aj + 1, m_atoms[aj],
@@ -11646,7 +11648,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
     topo_info.adjacency_list = nbdum;
 
     // Optional diff of the two hybridization assignments (energies unaffected).
-    if (std::getenv("CURCUMA_HYBDIFF")) {
+    if (curcuma::gfnff::devflag("dev_hybdiff")) {
         std::vector<int> itag_probe = topo_info.itag;
         std::vector<int> hyb_fortran = determineHybridizationFortran(topo_info, nbdum, itag_probe);
         std::vector<int> hyb_current = determineHybridization(topo_info.nb_full);
@@ -13166,7 +13168,7 @@ bool GFNFF::repulsionDeviceInputs(RepulsionDeviceInputs& out) const
 
 bool GFNFF::d4CompactBuildWanted() const
 {
-    static const bool off = [] { const char* e = std::getenv("CURCUMA_D4_COMPACT_BUILD"); return e && std::string(e) == "0"; }();
+    static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_d4_compact_build"); return e && std::string(e) == "0"; }();
     if (off || m_keep_full_parameter_set || m_skip_host_disp_pairs)   // with a cell too (Dec 2026): the compact kernel forms the minimum image
         return false;
     if (!m_parameters.value("dispersion_c6_update", true) || !m_parameters.value("disp_c6_fused", true))

@@ -21,6 +21,7 @@
  * ewald.h/.cpp (B0/B2/N1), referenced per kernel below. 🤖 AI-generated, ⚙️ machine-tested (gfx1200).
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "ewald_hip.h"
 
 #include <hip/hip_runtime.h>
@@ -570,9 +571,9 @@ struct GfnffEwaldHip::Impl {
 GfnffEwaldHip::GfnffEwaldHip()
     : m(new Impl)
 {
-    if (const char* f = std::getenv("CURCUMA_GFNFF_EWALD_DEVICE_FAIL"))
+    if (const char* f = curcuma::gfnff::devopt("dev_ewald_device_fail"))
         m->fail_inject = f;
-    if (const char* f = std::getenv("CURCUMA_GFNFF_EWALD_PROFILE"))
+    if (const char* f = curcuma::gfnff::devopt("dev_ewald_profile"))
         m->profile = f[0] && std::strcmp(f, "0") != 0;
     if (hipStreamCreateWithFlags(&m->stream, hipStreamNonBlocking) != hipSuccess)
         m->stream = nullptr;

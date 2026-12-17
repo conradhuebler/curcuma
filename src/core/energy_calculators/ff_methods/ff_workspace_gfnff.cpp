@@ -24,6 +24,7 @@
  * Reference: Fortran gfnff_engrad.F90 (energy and gradient formulas)
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "src/core/energy_calculators/ff_methods/pme.h"  // Dec 2026 (lgfnff)
 #include "ff_workspace.h"
 #include "gfnff_par.h"
@@ -1779,7 +1780,7 @@ void FFWorkspace::calcHydrogenBondsImpl(int p)
         acc.energy.hbond += E_HB;
         if (record)
             m_hb_triple_energy[idx] = E_HB;
-        static const bool hb_dump = (std::getenv("CURCUMA_HB_DUMP") != nullptr);  // once, not per triple
+        static const bool hb_dump = (curcuma::gfnff::devflag("dev_hb_dump"));  // once, not per triple
         if (hb_dump && std::abs(E_HB) > 1e-13) {
             fmt::print("HBTRIP A={:3d} H={:3d} B={:3d} case={} E={:.12f}\n",
                        hb.i+1, hb.j+1, hb.k+1, hb.case_type, E_HB);

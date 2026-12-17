@@ -13,6 +13,7 @@
  * Reference: Spicher/Grimme J. Chem. Theory Comput. 2020 (GFN-FF EEQ)
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "eeq_solver_gpu.h"
 #include "eeq_matvec_host.h"
 #include "gfnff_soa.h"
@@ -983,23 +984,23 @@ EEQSolverGPU::EEQSolverGPU(int max_natoms, bool fp32_matrix)
     // G3 (Dec 2026, Claude Generated): FP32 matrix mode; variant and matvec from the environment (measurement switches).
     m_impl->fp32_matrix = fp32_matrix;
     if (fp32_matrix) {
-        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_VARIANT")) {
+        if (const char* e = curcuma::gfnff::devopt("dev_eeq_fp32_variant")) {
             const int v = std::atoi(e);
             if (v >= 1 && v <= 3) m_impl->fp32_variant = v;
         }
-        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_RHO")) {
+        if (const char* e = curcuma::gfnff::devopt("dev_eeq_fp32_rho")) {
             const double r = std::atof(e);
             if (r >= 0.0 && r < 1.0) m_impl->fp32_rho = r;
         }
-        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_MATVEC"))
+        if (const char* e = curcuma::gfnff::devopt("dev_eeq_fp32_matvec"))
             m_impl->fp32_ssymv = std::string(e) == "ssymv";
-        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_MAXFREE"))
+        if (const char* e = curcuma::gfnff::devopt("dev_eeq_fp32_maxfree"))
             m_impl->fp32_max_free = std::max(0, std::atoi(e));
-        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_FREE"))
+        if (const char* e = curcuma::gfnff::devopt("dev_eeq_fp32_free"))
             m_impl->fp32_free_rows = std::string(e) == "rows";
-        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_PACKED"))
+        if (const char* e = curcuma::gfnff::devopt("dev_eeq_fp32_packed"))
             m_impl->fp32_packed = std::atoi(e) != 0;
-        if (const char* e = std::getenv("CURCUMA_EEQ_GPU_FREE")) {
+        if (const char* e = curcuma::gfnff::devopt("dev_eeq_gpu_free")) {
             const int v = std::atoi(e);
             if (v == 1 || v == 2) {
                 m_impl->free_mode = v;
@@ -1009,10 +1010,10 @@ EEQSolverGPU::EEQSolverGPU(int max_natoms, bool fp32_matrix)
                 if (v == 2) m_impl->fp32_variant = 1;   // every product is the FP64 one: no defect correction
             }
         }
-        if (const char* s = std::getenv("CURCUMA_EEQ_CPU_SHARE"))
+        if (const char* s = curcuma::gfnff::devopt("dev_eeq_cpu_share"))
             if (m_impl->free_mode != 0) m_impl->cpu_share = std::clamp(std::atof(s), 0.0, 0.9);
         m_impl->cpu_threads = std::max(1u, std::thread::hardware_concurrency());
-        if (const char* s = std::getenv("CURCUMA_EEQ_CPU_THREADS"))
+        if (const char* s = curcuma::gfnff::devopt("dev_eeq_cpu_threads"))
             m_impl->cpu_threads = std::max(1, std::atoi(s));
     }
 
@@ -2866,7 +2867,7 @@ static bool splitPrepare(EEQSolverGPUImpl& impl, int N)
 {
     if (impl.split_N == N && !impl.split_parts.empty()) return true;
     impl.releaseSplit();
-    { const char* e = std::getenv("CURCUMA_EEQ_MIXED"); impl.split_mixed = impl.split_mixed_req && !(e && *e == '0'); }
+    { const char* e = curcuma::gfnff::devopt("dev_eeq_mixed"); impl.split_mixed = impl.split_mixed_req && !(e && *e == '0'); }
     const int nparts = static_cast<int>(impl.split_devs.size()) + 1;
     // Equal column shares; this device takes the first block.
     std::vector<int> bounds(nparts + 1, 0);
@@ -3036,7 +3037,7 @@ static void splitMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* 
 /// CURCUMA_EEQ_F32_ACC=1: short FP32 partial sums in the FP32 matvec kernels. Claude Generated (Dec 2026).
 static bool eeqShortF32Sums()
 {
-    static const bool on = [] { const char* e = std::getenv("CURCUMA_EEQ_F32_ACC"); return e && *e && *e != '0'; }();
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_eeq_f32_acc"); return e && *e && *e != '0'; }();
     return on;
 }
 
@@ -3079,7 +3080,7 @@ static void freeMatvecCpuShare(EEQSolverGPUImpl& impl, int N, const double* x, d
     checkCudaEEQ(cudaMemcpyAsync(impl.d_free_ycpu.ptr, impl.h_free_y.data(), sizeof(double) * N,
                                  cudaMemcpyHostToDevice, s), "H2D cpu share");
     k_eeq_free_reduce_split<<<(N + 255) / 256, 256, 0, s>>>(N, B0, impl.d_free_P.ptr, impl.d_free_ycpu.ptr, y);
-    static const bool timing = std::getenv("CURCUMA_EEQ_CPU_SHARE_TIMING") != nullptr;
+    static const bool timing = curcuma::gfnff::devflag("dev_eeq_cpu_share_timing");
     if (timing) {
         checkCudaEEQ(cudaStreamSynchronize(s), "sync cpu share timing");
         const auto t2 = std::chrono::steady_clock::now();
@@ -3393,7 +3394,7 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
     impl.m_ppcg_total_calls += 1;
     impl.m_ppcg_total_iters += iters;
     // Claude Generated (Sep 2026): CURCUMA_PPCG_ITERS=1 prints the iteration count of every solve.
-    static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
+    static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
     if (print_iters)
         fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|^2=%.3e rounds=%d%s%s\n",
                 N, nfrag, iters, converged ? 1 : 0, h_rnorm_sq, mixed ? rounds : 0,
@@ -3688,7 +3689,7 @@ __global__ void k_li_symmetrize(int N, const int* __restrict__ rowptr, const int
 /// Only for exercising the fallbacks; 0 / unset = off.
 static int liTestMode()
 {
-    static const int mode = [] { const char* e = std::getenv("CURCUMA_LOCALINV_TEST_INDEFINITE"); return e ? std::atoi(e) : 0; }();
+    static const int mode = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_indefinite"); return e ? std::atoi(e) : 0; }();
     return mode;
 }
 
@@ -3857,14 +3858,14 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
     impl.m_li_stats.total_build_ms += build_ms;
 
     // Test hook shared with the host build: CURCUMA_LOCALINV_TEST_REJECT=1 rejects every build.
-    static const bool test_reject = [] { const char* e = std::getenv("CURCUMA_LOCALINV_TEST_REJECT"); return e && *e && *e != '0'; }();
+    static const bool test_reject = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_reject"); return e && *e && *e != '0'; }();
     if (h_fail == 1) why = "a dense block A[E,E] is not positive definite (local Cholesky pivot <= 0)";
     else if (h_fail == 2) why = "neighbour list of the device build inconsistent";
     else if (h_fail == 3) why = "pattern of the device-built G is not symmetric";
     else if (test_reject) why = "rejected by CURCUMA_LOCALINV_TEST_REJECT";
     const bool ok = (h_fail == 0) && !test_reject;
 
-    static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
+    static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
     if (print_iters)
         fprintf(stderr, "LOCALINV GPU device build ok=%d build_ms=%.2f count_ms=%.2f nnz_row=%.1f block_mean=%.1f block_max=%d mem=%s\n",
                 ok ? 1 : 0, build_ms, count_ms, static_cast<double>(nnz) / N, sum_block / N, n_max,
@@ -3916,7 +3917,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
 
     // Claude Generated (Oct 2026): CURCUMA_PPCG_GPU_TIMING=1 synchronises after each phase and prints
     // matrix / local-inverse build / CG / true-residual wall times (measurement hook, adds syncs).
-    static const bool phase_timing = [] { const char* e = std::getenv("CURCUMA_PPCG_GPU_TIMING"); return e && *e && *e != '0'; }();
+    static const bool phase_timing = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_gpu_timing"); return e && *e && *e != '0'; }();
     auto phase_clock = [&]() {
         if (phase_timing) cudaStreamSynchronize(impl.stream);
         return std::chrono::steady_clock::now();
@@ -4082,7 +4083,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
                            "Ddot true residual (li)");
         }
         const double ratio = (tol > 0.0) ? std::sqrt(h_true_sq) / tol : 0.0;
-        static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
+        static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
         if (print_iters) fprintf(stderr, "LOCALINV GPU true residual |P(b-Aq)|/tol=%.3f\n", ratio);
         if (liTestMode() == 3) h_true_sq = std::numeric_limits<double>::infinity();   // test hook
         if (!(h_true_sq <= kTrueResidualFactor * kTrueResidualFactor * tol * tol)) {

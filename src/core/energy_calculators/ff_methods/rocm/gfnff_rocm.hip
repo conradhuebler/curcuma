@@ -2,6 +2,7 @@
  * cuda/{gfnff_kernels,ff_workspace_gpu,gpu_utils}.cu+cpp). hipcc -> one .o, linked into
  * curcuma_core with g++ (EXTERNAL_OBJECT). M1: energy+gradient; EEQ (rocSOLVER) in M2. */
 #ifdef USE_ROCM
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include <hip/hip_runtime.h>
 
 // Parse the host-facing classes BEFORE gfnff_kernels_hip.h's "#define D4_MAX_REF 7"
@@ -1946,7 +1947,7 @@ void k_coulomb_tiles_fast_hip(
 static void coulombTileShapeHip(int N, int& ti, int& tj)
 {
     static const int forced = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_COUL_TILE");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_coul_tile");
         if (!e || !*e) return 0;
         const std::string v(e);
         if (v == "128x128") return 1;
@@ -10753,8 +10754,8 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
     m_impl->nonbonded_rep.upload(params.nonbonded_repulsions, stream);
     // Claude Generated (Oct 2026): atomic-free gathers for the non-bonded repulsion and the H bonds.
     {
-        const char* env_rep = std::getenv("CURCUMA_ROCM_REP_GATHER");
-        const char* env_hb  = std::getenv("CURCUMA_ROCM_HB_GATHER");
+        const char* env_rep = curcuma::gfnff::devopt("dev_rocm_rep_gather");
+        const char* env_hb  = curcuma::gfnff::devopt("dev_rocm_hb_gather");
         m_impl->rep_gather_enabled = !(env_rep && std::string(env_rep) == "0");
         m_impl->hb_gather_enabled  = !(env_hb  && std::string(env_hb)  == "0");
     }
@@ -10864,14 +10865,14 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
     hipHostAlloc(&m_impl->h_dc6dcn_skip, sizeof(int), hipHostMallocDefault);
     if (m_impl->h_dc6dcn_skip) *m_impl->h_dc6dcn_skip = 0;
     {   // Claude Generated (Oct 2026): lean per-step bookkeeping, see FFWorkspaceHipImpl::lean_step
-        const char* env = std::getenv("CURCUMA_ROCM_LEAN_STEP");
+        const char* env = curcuma::gfnff::devopt("dev_rocm_lean_step");
         m_impl->lean_step = !(env && std::string(env) == "0");
         m_impl->d_disp_flags2.alloc(2);
         if (!m_impl->h_disp_flags)
             checkCuda(hipHostMalloc(reinterpret_cast<void**>(&m_impl->h_disp_flags), 2 * sizeof(int)),
                       "pinned alloc h_disp_flags");
         m_impl->h_disp_flags[0] = m_impl->h_disp_flags[1] = 0;
-        const char* env_ss = std::getenv("CURCUMA_ROCM_SINGLE_STREAM");
+        const char* env_ss = curcuma::gfnff::devopt("dev_rocm_single_stream");
         if (env_ss && *env_ss) m_impl->single_stream = (*env_ss != '0');
         else                   m_impl->single_stream = m_impl->lean_step && natoms < kRocmSingleStreamMaxAtoms;
         m_impl->hb_slots.arena.enabled = m_impl->single_stream;   // staged HB list uploads (HipUploadArena)
@@ -10900,11 +10901,11 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
         {
             const RocmGfnffOptions* opt = rocmGfnffOptionsSlot();
             bool tab = opt ? opt->dc6dcn_tables : RocmGfnffOptions{}.dc6dcn_tables;
-            const char* e = std::getenv("CURCUMA_DC6DCN_TABLES");
+            const char* e = curcuma::gfnff::devopt("dev_dc6dcn_tables");
             if (e && *e) tab = std::string(e) != "0";
             if (tab) {
                 try {
-                    const char* f = std::getenv("CURCUMA_ROCM_FAIL_DC6TAB");
+                    const char* f = curcuma::gfnff::devopt("dev_rocm_fail_dc6tab");
                     if (f && *f && std::string(f) != "0")
                         throw std::runtime_error("fault injection CURCUMA_ROCM_FAIL_DC6TAB");
                     const int sz = natoms * m_impl->disp_ntypes * D4_MAX_REF;
@@ -11501,7 +11502,7 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     hipStream_t stream = impl.stream;
     const bool gather = impl.hb_gather_enabled;   // case-grouped order and slot tables (fillHBondSoA with T)
     // CURCUMA_GFNFF_STEPPHASE=1: phase times on stderr (timing only, synchronises the stream), Claude Generated (L1, Nov 2026)
-    static const bool hd_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool hd_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto hd_t = std::chrono::steady_clock::now();
     auto hd_lap = [&](const char* what) {
         if (!hd_log) return;
@@ -11742,7 +11743,7 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     }
     hd_lap("order_fill_download");
     {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the (A, H, B) triples (L1 gate, as CUDA), Claude Generated (Nov 2026)
-        static const bool hash_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+        static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log) {
             std::uint64_t h = 1469598103934665603ull;
             for (const auto* v : { &hb_i, &hb_j, &hb_k })
@@ -11799,7 +11800,7 @@ void FFWorkspaceHip::updateRepulsion(const std::vector<GFNFFRepulsion>& bonded_r
 /// "i j alpha repab r_cut" with 17 digits). Lets the device list be compared with the host list of the same geometry.
 static void dumpRepulsionListHip(const char* source, std::vector<GFNFFRepulsion> v)
 {
-    static const char* path = std::getenv("CURCUMA_ROCM_REP_DUMP");
+    static const char* path = curcuma::gfnff::devopt("dev_rocm_rep_dump");
     if (!path || !*path) return;
     static long refresh = 0;
     std::sort(v.begin(), v.end(), [](const GFNFFRepulsion& a, const GFNFFRepulsion& b) {
@@ -11880,7 +11881,7 @@ static std::vector<GFNFFRepulsion> repulsionHostBuildFromTables(const GFNFF::Rep
 // ----------------------------------------------------------------------------
 static bool listHashOn()
 {
-    static const bool on = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
     return on;
 }
 
@@ -11942,10 +11943,10 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
     const int N = m_natoms;
     if (N <= 1) return;
     static const bool fail_inject = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_FAIL_REPDEV");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_fail_repdev");
         return e && *e && std::string(e) != "0";
     }();
-    static const bool dump = [] { const char* e = std::getenv("CURCUMA_ROCM_REP_DUMP"); return e && *e; }();
+    static const bool dump = [] { const char* e = curcuma::gfnff::devopt("dev_rocm_rep_dump"); return e && *e; }();
     const bool gather = impl.rep_gather_enabled;
     bool ok = !impl.rep_device_off;
     int n = 0;
@@ -11973,7 +11974,7 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             impl.rep_rowoff.ensure(N + 1);
             // L1 (Nov 2026, Claude Generated): with a cell the row kernels with the float band pre-filter (same list)
             const bool rows_fast = impl.pbc_active && m_list_fast_rebuild;
-            static const bool rb_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+            static const bool rb_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
             const auto rb_t0 = std::chrono::steady_clock::now();
             if (rows_fast)
                 k_rep_rows_count_pbc<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
@@ -12237,7 +12238,7 @@ void FFWorkspaceHip::setCoulombSplitDevices(const std::vector<int>& helper_devic
     auto& impl = *m_impl;
     if (impl.own_device < 0) (void)hipGetDevice(&impl.own_device);
     {
-        const char* e = std::getenv("CURCUMA_ROCM_SPLIT_SAME_DEVICE");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_split_same_device");
         impl.split_same_device = e && *e && *e != '0';
         impl.split_same_device_streams = e && std::string(e) == "streams";
     }
@@ -12423,7 +12424,7 @@ static void launchCoulombSplitHip(FFWorkspaceHipImpl& impl, int N, hipStream_t s
 static bool prepareDispSplitHip(FFWorkspaceHipImpl& impl, int N, bool dispersion_enabled)
 {
     static const bool env_off = [] {
-        const char* e = std::getenv("CURCUMA_GFNFF_DISP_SPLIT");
+        const char* e = curcuma::gfnff::devopt("dev_disp_split");
         return e && std::string(e) == "0";
     }();
     constexpr int kMinPairs = 200000;   // CUDA: below this the peer copies cost more than the kernels
@@ -12933,7 +12934,7 @@ void FFWorkspaceHip::uploadC6ReferenceTable(const std::vector<double>& c6_flat,
                     for (size_t rj = 0; rj < R; ++rj)
                         if (c6_flat[((ei * E + ej) * R + ri) * R + rj] != c6_flat[((ej * E + ei) * R + rj) * R + ri]) { sym = false; break; }
         impl.c6_table_symmetric = sym;
-        const char* env = std::getenv("CURCUMA_ROCM_DISP_FUSED");
+        const char* env = curcuma::gfnff::devopt("dev_rocm_disp_fused");
         impl.disp_fused_enabled = !(env && std::string(env) == "0");
         if (CurcumaLogger::get_verbosity() >= 3)
             CurcumaLogger::info(fmt::format("  D4 C6 table symmetric: {}, fused dispersion gather: {}",
@@ -13110,12 +13111,12 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     // Claude Generated (Oct 2026): ordered build (k_disp_rows_*): pairs in the host order i*N+j and
     // the gather CSR built on the device, no index download. CURCUMA_GPU_DISP_SORT=0 keeps the
     // arrival-order build below (atomic slot, host CSR rebuild), as on CUDA.
-    const char* env_sort = std::getenv("CURCUMA_GPU_DISP_SORT");
+    const char* env_sort = curcuma::gfnff::devopt("dev_gpu_disp_sort");
     if (!(env_sort && env_sort[0] == '0')) {
         const double cut_sq = cutoff_bohr * cutoff_bohr;
         // L1 (Nov 2026, Claude Generated): with a cell the row kernels with the float band pre-filter (same list)
         const bool rows_fast = impl.pbc_active && m_list_fast_rebuild;
-        static const bool db_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+        static const bool db_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
         const auto db_t0 = std::chrono::steady_clock::now();
         CudaBuffer<int> d_lo, d_hi, d_rowoff;
         d_lo.alloc(N);
@@ -13925,7 +13926,7 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
 // idle, d_charges final) → no stream hazard with the captured graphs.
 void FFWorkspaceHip::refreshHBChargesFromDevice()
 {
-    static const bool resident = (std::getenv("CURCUMA_GFNFF_GPU_RESIDENT_HBQ") != nullptr);
+    static const bool resident = (curcuma::gfnff::devflag("dev_gpu_resident_hbq"));
     if (!resident || !m_hbond_enabled)
         return;
     auto& impl = *m_impl;

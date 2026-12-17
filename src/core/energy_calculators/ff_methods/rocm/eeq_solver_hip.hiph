@@ -23,6 +23,7 @@
  * Included once into gfnff_rocm.hip (single TU). CudaBuffer<T>/hip helpers come from
  * gfnff_soa_hip.h (already included by the master before this file). */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "eeq_solver_hip.h"
 #include <rocblas/rocblas.h>
 #include <rocsolver/rocsolver.h>
@@ -639,7 +640,7 @@ EEQSolverHip::EEQSolverHip(int max_natoms)
     // Claude Generated (Nov 2026, ROCM_PARITY_A6): the device this solver lives on (the split's own device).
     (void)hipGetDevice(&m_impl->own_device);
     {
-        const char* e = std::getenv("CURCUMA_ROCM_SPLIT_SAME_DEVICE");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_split_same_device");
         m_impl->split_same_device = e && *e && *e != '0';
     }
 }
@@ -937,7 +938,7 @@ static bool denseResidualFinalizeHip(EEQSolverHipImpl& impl)
     if (denseCheckModeHip(impl) == 2) accept = false;   // test hook
     ++impl.dense_checks;
     static const bool log_ratio = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_EEQ_DENSE_CHECK_LOG");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_eeq_dense_check_log");
         return e && *e && *e != '0';
     }();
     if (log_ratio) fprintf(stderr, "EEQDENSECHECK N=%d nrhs=%d refactor=%d lu=%d ratio=%.3e\n", impl.chk_N,
@@ -1414,7 +1415,7 @@ static bool eeqSmallSolveHip(EEQSolverHipImpl& impl, int N, int nf,
                              const std::vector<double>& qfrag, double cutoff_sq, bool force_refactor)
 {
     static const bool enabled = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_EEQ_SMALL");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_eeq_small");
         return !(e && *e == '0');
     }();
     g_rocm_eeq_host_copy = RocmEEQHostCopy{};
@@ -1589,7 +1590,7 @@ static bool eeqDenseSchurHip(EEQSolverHipImpl& impl, int& last_N, int N, int nfr
 {
     if (!impl.m_device_schur || impl.m_device_schur_failed || nfrag < 1 || N < 1 || !d_rhs_atoms) return false;
     static const bool fail_inject = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_FAIL_SCHUR");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_fail_schur");
         return e && *e && std::string(e) != "0";
     }();
     auto fail = [&impl](const char* why) {
@@ -1873,7 +1874,7 @@ static bool splitPrepareHip(EEQSolverHipImpl& impl, int N)
 {
     if (impl.split_N == N && !impl.split_parts.empty()) return true;
     impl.releaseSplit();
-    { const char* e = std::getenv("CURCUMA_EEQ_MIXED"); impl.split_mixed = impl.split_mixed_req && !(e && *e == '0'); }
+    { const char* e = curcuma::gfnff::devopt("dev_eeq_mixed"); impl.split_mixed = impl.split_mixed_req && !(e && *e == '0'); }
     const int nparts = static_cast<int>(impl.split_devs.size()) + 1;
     std::vector<int> bounds(nparts + 1, 0);   // equal column shares; this device takes the first block
     for (int k = 0; k <= nparts; ++k)
@@ -2210,7 +2211,7 @@ static bool runProjectedPCGHip(EEQSolverHipImpl& impl, int N, int nfrag,
     impl.m_ppcg_total_mv64 += mv64;
     impl.m_ppcg_total_mv32 += mv32;
     // CURCUMA_PPCG_ITERS=1 prints the iteration count of every solve (same hook as CUDA).
-    static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
+    static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
     if (print_iters)
         fprintf(stderr, "PPCG ROCm N=%d nfrag=%d iters=%d converged=%d |r|^2=%.3e precond=%s matvec=%s "
                         "mv64=%ld mv32=%ld replaced=%ld restarts=%ld\n",
@@ -2542,7 +2543,7 @@ __global__ void k_li_symmetrize_hip(int N, const int* __restrict__ rowptr, const
 /// 10th atom, 3 = the true-residual check fails every time. 0 / unset = off.
 static int liTestModeHip()
 {
-    static const int mode = [] { const char* e = std::getenv("CURCUMA_LOCALINV_TEST_INDEFINITE"); return e ? std::atoi(e) : 0; }();
+    static const int mode = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_indefinite"); return e ? std::atoi(e) : 0; }();
     return mode;
 }
 
@@ -2713,14 +2714,14 @@ static bool buildLocalInverseOnDeviceHip(EEQSolverHipImpl& impl, int N, int nfra
     impl.m_li_stats.total_build_ms += build_ms;
 
     // Test hook shared with the host build: CURCUMA_LOCALINV_TEST_REJECT=1 rejects every build.
-    static const bool test_reject = [] { const char* e = std::getenv("CURCUMA_LOCALINV_TEST_REJECT"); return e && *e && *e != '0'; }();
+    static const bool test_reject = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_reject"); return e && *e && *e != '0'; }();
     if (h_fail == 1) why = "a dense block A[E,E] is not positive definite (local Cholesky pivot <= 0)";
     else if (h_fail == 2) why = "neighbour list of the device build inconsistent";
     else if (h_fail == 3) why = "pattern of the device-built G is not symmetric";
     else if (test_reject) why = "rejected by CURCUMA_LOCALINV_TEST_REJECT";
     const bool ok = (h_fail == 0) && !test_reject;
 
-    static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
+    static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
     if (print_iters) {
         std::vector<int> sorted_blk(nblk);
         std::nth_element(sorted_blk.begin(), sorted_blk.begin() + N / 2, sorted_blk.end());
@@ -2780,11 +2781,11 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
     // Mixed-precision matvec (Claude Generated, Oct 2026): CURCUMA_ROCM_EEQ_FP32=0 restores the FP64
     // matvec, CURCUMA_ROCM_EEQ_FP32_DELTA sets the reliable-update factor (see runProjectedPCGHip).
     static const bool fp32_env = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_EEQ_FP32");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_eeq_fp32");
         return e && *e ? (*e != '0') : kRocmEeqFp32Default;
     }();
     static const double fp32_delta = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_EEQ_FP32_DELTA");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_eeq_fp32_delta");
         const double v = e && *e ? std::atof(e) : 1e-4;
         return (v > 0.0 && v < 1.0) ? v : 1e-4;
     }();
@@ -2941,7 +2942,7 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
                 h_true_sq = std::numeric_limits<double>::infinity();
         }
         const double ratio = (tol > 0.0) ? std::sqrt(h_true_sq) / tol : 0.0;
-        static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
+        static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
         if (print_iters) fprintf(stderr, "LOCALINV ROCm true residual |P(b-Aq)|/tol=%.3f\n", ratio);
         if (liTestModeHip() == 3) h_true_sq = std::numeric_limits<double>::infinity();   // test hook
         if (!(h_true_sq <= kTrueResidualFactor * kTrueResidualFactor * tol * tol)) {

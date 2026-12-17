@@ -19,6 +19,7 @@
  * the formulas are those of ewald.h/.cpp (B0/B2/N1), referenced per kernel below.
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "ewald_gpu.h"
 
 #include <cub/cub.cuh>
@@ -920,11 +921,11 @@ struct GfnffEwaldGPU::Impl {
 GfnffEwaldGPU::GfnffEwaldGPU()
     : m(new Impl)
 {
-    if (const char* f = std::getenv("CURCUMA_GFNFF_EWALD_DEVICE_FAIL"))
+    if (const char* f = curcuma::gfnff::devopt("dev_ewald_device_fail"))
         m->fail_inject = f;
-    if (const char* f = std::getenv("CURCUMA_GFNFF_EWALD_PROFILE"))
+    if (const char* f = curcuma::gfnff::devopt("dev_ewald_profile"))
         m->profile = f[0] && std::strcmp(f, "0") != 0;
-    if (const char* f = std::getenv("CURCUMA_GFNFF_EWALD_CELLS"))
+    if (const char* f = curcuma::gfnff::devopt("dev_ewald_cells"))
         m->use_cells = std::strcmp(f, "0") != 0;
     if (cudaStreamCreateWithFlags(&m->stream, cudaStreamNonBlocking) != cudaSuccess)
         m->stream = nullptr;

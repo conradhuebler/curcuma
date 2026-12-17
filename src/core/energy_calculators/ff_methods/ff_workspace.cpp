@@ -18,6 +18,7 @@
  * Claude Generated (March 2026): Core workspace logic — init, partition, calculate, reduce.
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "src/core/energy_calculators/ff_methods/pme.h"  // Dec 2026 (lgfnff)
 #include <cstring>
 #include "ff_workspace.h"
@@ -590,7 +591,7 @@ thread_local double tl_ws_execute_ms = -1.0, tl_ws_reduce_ms = -1.0, tl_ws_post_
 }
 bool FFWorkspace::phaseTraceEnabled()
 {
-    static const bool on = std::getenv("CURCUMA_GFNFF_PHASE") != nullptr;
+    static const bool on = curcuma::gfnff::devflag("dev_phase");
     return on;
 }
 double FFWorkspace::lastExecuteMs() { return tl_ws_execute_ms; }

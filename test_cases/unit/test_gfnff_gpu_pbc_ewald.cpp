@@ -17,7 +17,7 @@
  *      h 2e-4 / 1e-4 A, Richardson, 6 atoms nearest a face: <= 1e-8 Eh/A; virial vs FD under isotropic and axial strain
  *      (fixed fractional coordinates, eps 1e-5 / 2e-5, Richardson): <= 1e-7 Eh.
  *  (c) a second GPU instance (two steps each): energy, gradient, charges and virial bit for bit.
- *  (d) fault injection CURCUMA_GFNFF_EWALD_DEVICE_FAIL=prepare|potentials|evaluate: the run continues on the host path
+ *  (d) fault injection dev_ewald_device_fail=prepare|potentials|evaluate: the run continues on the host path
  *      (energy equal to the host-Ewald hybrid within 1e-10 Eh) and a GPU fallback is counted.
  * Extra structures: `test_gfnff_gpu_pbc_ewald --xyz FILE [FILE...]` runs (a) on XYZ files with a unitcell comment
  * (production settings, 4 threads) and prints the time of one gradient step on each path.
@@ -31,6 +31,7 @@
  * (real + reciprocal) of the device evaluate(), limits 1e-10 Eh, 1e-10 Eh/Bohr, 1e-10 Eh/e, 1e-9 Eh.
  * Exit 77 there when no HIP device answers.
  */
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "test_env_compat.h" // setenv/unsetenv on Windows
 #if defined(GFNFF_PBC_EWALD_ROCM) || defined(USE_CUDA)
 #include "src/core/curcuma_logger.h"
@@ -447,11 +448,11 @@ static void testFallback(const Mol& m)
     const Geometry x = moved(m, 4242, 0.004);
     const Result rh = host.evaluate(x, kHybridVirial);
     for (const char* mode : { "prepare", "potentials", "evaluate" }) {
-        setenv("CURCUMA_GFNFF_EWALD_DEVICE_FAIL", mode, 1);
+        curcuma::gfnff::setDevOption("dev_ewald_device_fail", mode);
         const int fb0 = fallbackCount();
         Instance dev(Path::GPU_DEVICE_EWALD, m, config(4, false, 1));
         const Result rd = dev.evaluate(x, kHybridVirial);
-        unsetenv("CURCUMA_GFNFF_EWALD_DEVICE_FAIL");
+        curcuma::gfnff::setDevOption("dev_ewald_device_fail", nullptr);
         const int fb = fallbackCount() - fb0;
         check(rd.ok && rh.ok && std::abs(rd.e - rh.e) <= 1e-10, std::string("(d) ") + mode + ": energy equals the host-Ewald hybrid (Eh)",
             rd.ok && rh.ok ? std::abs(rd.e - rh.e) : 1e300, 1e-10);

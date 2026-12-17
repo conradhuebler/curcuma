@@ -15,6 +15,7 @@
  * - gfnff_param.f90:818-840 (parameters)
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "huckel_solver.h"
 #include "src/core/curcuma_logger.h"
 
@@ -117,7 +118,7 @@ PiBondOrderTable HuckelSolver::calculatePiBondOrders(
 
         int npi = static_cast<int>(pi_atoms.size());
 
-        if (std::getenv("CURCUMA_HUCKELDUMP")) {
+        if (curcuma::gfnff::devflag("dev_huckeldump")) {
             for (int k : pi_atoms) {
                 fmt::print("HUCKELATOM pis={} atom={}(Z={}) hyb={} tag={} nel={}\n",
                            pis, k + 1, atoms[k], hybridization[k], tags[k], pi_electrons[k]);

@@ -33,6 +33,7 @@
 #endif
 #endif
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "src/core/energy_calculators/ff_methods/pme.h"  // Dec 2026 (lgfnff)
 #include "src/tools/bmt_utils.h"
 #include "eeq_solver.h"
@@ -98,7 +99,7 @@ namespace {
 /// gfnffMemCheckpoint (verbosity >= 3 or CURCUMA_GFNFF_MEMCP=1); prints only, no numerical path depends on it.
 bool eeqMemCheckpointOn()
 {
-    static const bool env_on = [] { const char* e = std::getenv("CURCUMA_GFNFF_MEMCP"); return e && *e && *e != '0'; }();
+    static const bool env_on = [] { const char* e = curcuma::gfnff::devopt("dev_memcp"); return e && *e && *e != '0'; }();
     return env_on || CurcumaLogger::get_verbosity() >= 3;
 }
 void eeqMemCheckpoint(const char* label, const std::vector<std::pair<std::string, size_t>>& items)
@@ -156,7 +157,7 @@ constexpr int kPpcgMatvecBlockRows = 64;
 int ppcgMatvecBlock()
 {
     static const int b = [] {
-        const char* e = std::getenv("CURCUMA_PPCG_MATVEC_BLOCK");
+        const char* e = curcuma::gfnff::devopt("dev_ppcg_matvec_block");
         const int v = e ? std::atoi(e) : 0;
         return v > 0 ? v : kPpcgMatvecBlockRows;
     }();
@@ -1537,15 +1538,15 @@ EEQSolver::EEQSolver(const ConfigManager& config)
     // Variant and round parameters are measurement switches in the environment (as on CUDA, docs/GFNFF_CPU_EEQ_FP32_2026-12-15.md).
     m_eeq_fp32 = m_config.get<bool>("eeq_fp32", false);
     if (m_eeq_fp32) {
-        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_VARIANT")) {
+        if (const char* e = curcuma::gfnff::devopt("dev_eeq_fp32_variant")) {
             const int v = std::atoi(e);
             if (v >= 1 && v <= 4) m_fp32_variant = v;   // 4: every CG product matrix-free in FP64 (measurement)
         }
-        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_RHO")) {
+        if (const char* e = curcuma::gfnff::devopt("dev_eeq_fp32_rho")) {
             const double r = std::atof(e);
             if (r >= 0.0 && r < 1.0) m_fp32_rho = r;
         }
-        if (const char* e = std::getenv("CURCUMA_EEQ_FP32_MAXFREE")) m_fp32_max_free = std::max(0, std::atoi(e));
+        if (const char* e = curcuma::gfnff::devopt("dev_eeq_fp32_maxfree")) m_fp32_max_free = std::max(0, std::atoi(e));
     }
     // Claude Generated (Dec 2026, C2-2): matrix-free FP64 Phase-2 projected PCG (opt-in); wins over eeq_fp32.
     m_eeq_matrix_free = m_config.get<bool>("eeq_matrix_free", false);
@@ -2974,7 +2975,7 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
 
     // Test hook: CURCUMA_LOCALINV_TEST_REJECT=1 treats every build as indefinite, so the Jacobi
     // fallback path can be exercised (cli_gfnff_07_eeq_localinv); no effect when unset.
-    static const bool test_reject = [] { const char* e = std::getenv("CURCUMA_LOCALINV_TEST_REJECT"); return e && *e && *e != '0'; }();
+    static const bool test_reject = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_reject"); return e && *e && *e != '0'; }();
     if (test_reject) return finish(false, "rejected by CURCUMA_LOCALINV_TEST_REJECT");
     // Claude Generated (Oct 2026): test hook CURCUMA_LOCALINV_TEST_INDEFINITE, same modes as the CUDA/ROCm
     // device build: 1 = G -> -G (negative definite), 2 = G_ii -> -G_ii for every 10th atom (indefinite),
@@ -2982,7 +2983,7 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
     // v = e_i - e_j (j: first stored neighbour of i in the same fragment, every 10th atom i, s = 100 G_ii), so
     // C v = 0 leaves S = C G C^T (and its check) unchanged while G is indefinite - only the CG guards can see it.
     // Only to exercise the guards of the CPU solver (cli_gfnff_07_eeq_localinv); 0 / unset = off.
-    static const int test_indefinite = [] { const char* e = std::getenv("CURCUMA_LOCALINV_TEST_INDEFINITE"); return e ? std::atoi(e) : 0; }();
+    static const int test_indefinite = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_indefinite"); return e ? std::atoi(e) : 0; }();
     if (test_indefinite == 1 || test_indefinite == 2) {
         for (int i = 0; i < N; ++i)
             for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(pc->G, i); it; ++it)
@@ -3624,7 +3625,7 @@ Vector EEQSolver::solveWithProjectedPCG(
         Vector r_true = rhs_atoms - Ap;
         project(r_true);
         true_res_ratio = r_true.norm() / tol_abs;
-        static const bool test_true_res_fail = [] { const char* e = std::getenv("CURCUMA_LOCALINV_TEST_INDEFINITE"); return e && std::atoi(e) == 3; }();
+        static const bool test_true_res_fail = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_indefinite"); return e && std::atoi(e) == 3; }();
         if (test_true_res_fail) true_res_ratio = 1e30;   // test hook, see buildLocalInverse
         if (true_res_ratio <= kTrueResidualFactor) m_localinv->verified = true;
         else li_failure = "true residual above the tolerance after the first solve";
@@ -3649,7 +3650,7 @@ Vector EEQSolver::solveWithProjectedPCG(
     }
     // Claude Generated (Oct 2026): CURCUMA_PPCG_ITERS=1 prints the iteration count of every solve, also in MD
     // (the verbosity of the solver is fixed at construction); same variable and format as the GPU solver.
-    static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
+    static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
     if (print_iters && FREE)   // C2-2 (Dec 2026): one extra line, the FP64 lines below are unchanged
         fprintf(stderr, "PPCG-FREE N=%d matrix_free_matvecs=%d free_ms_total=%.1f\n", natoms, free_used, m_fp32_free_ms);
     if (print_iters && fp32_mode)   // C1 (Dec 2026): one extra line, the FP64 lines below are unchanged
@@ -4632,10 +4633,10 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     // B5 (Dec 2026): CURCUMA_EEQ_P1_TEST_MIN_ATOMS lowers the size gate of the constant + sparse path for validation on
     // small structures (only together with CURCUMA_EEQ_P1_SPARSE); CURCUMA_EEQ_P1_TRACE prints the path taken to stderr.
     int p1_min_atoms = kPackedPhase2MinAtoms;
-    if (const char* t = std::getenv("CURCUMA_EEQ_P1_TEST_MIN_ATOMS"))
-        if (const char* e = std::getenv("CURCUMA_EEQ_P1_SPARSE"))
+    if (const char* t = curcuma::gfnff::devopt("dev_eeq_p1_test_min_atoms"))
+        if (const char* e = curcuma::gfnff::devopt("eeq_p1_sparse"))
             if (std::atoi(e) != 0) p1_min_atoms = std::max(1, std::atoi(t));
-    static const bool p1_trace = std::getenv("CURCUMA_EEQ_P1_TRACE") != nullptr;
+    static const bool p1_trace = curcuma::gfnff::devflag("dev_eeq_p1_trace");
     bool p1_packed = topology.has_value() && nfrag > 0 && natoms >= p1_min_atoms
         && !m_method_override
         && resolveMethod(m_solve_method, natoms, nfrag, m_ppcg_min_atoms, m_ppcg_min_nfrag) == EEQSolveMethod::ProjectedPCG
@@ -4646,7 +4647,7 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     bool p1_per_fragment = false;   // =2: one projected CG per fragment (the far-pair constant drops out, see solve below)
     Phase1Sparse P1S;
     if (p1_packed) {
-        const char* e = std::getenv("CURCUMA_EEQ_P1_SPARSE");
+        const char* e = curcuma::gfnff::devopt("eeq_p1_sparse");
         if (e && std::atoi(e) != 0) {
             double amax = 0.0;
             for (int i = 0; i < natoms; ++i) amax = std::max(amax, static_cast<double>(alpha(i)));
