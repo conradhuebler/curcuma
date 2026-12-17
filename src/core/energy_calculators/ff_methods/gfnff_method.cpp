@@ -484,6 +484,11 @@ GFNFF::GFNFF(const json& parameters)
     m_pme_order = m_parameters.value("pme_order", 6);
     if (m_pme && (!(m_pme_spacing >= 0.2) || m_pme_order < 4 || m_pme_order > 12))
         throw std::runtime_error("GFN-FF: pme_spacing must be >= 0.2 Bohr and pme_order must lie in 4..12");
+    // Claude Generated (Dec 17, 2026): with pme the dense EEQ matrix (direct Ewald) would not match the PME energy, the
+    // charges would not be stationary and gradient and virial would be off by the PME error (docs/GFNFF_PME.md).
+    // `auto` therefore always takes the matrix-free pcg, which applies the PME operator.
+    if (m_pme)
+        m_eeq_ewald_dense_max = 0;
     m_ewald_kernel_cache_mb = m_parameters.value("ewald_kernel_cache_mb", 1024.0);  // P1 (Nov 2026); fallback == PARAM default
 
     // frag_charge_model (Claude Generated, Sep 24, 2026; ported to master Sep 27, 2026 - Known

@@ -66,7 +66,7 @@ A `dispersion_cutoff_bohr` up to 50 builds the pair list at cutoff + 5 Bohr; the
 
 - Not tested: trajectories beyond 20 ps, repeated NPT runs, other liquids, a complete ctest run of this state.
 - Not implemented: PME without a cell.
-- Up to `eeq_ewald_dense_max_atoms` (1000) atoms the periodic EEQ solves the charges with the dense direct-Ewald matrix while the energy is the PME energy, so the charges are not stationary for it: gradient and virial then differ from the derivative of the energy by about the PME error (virial 1.1e-5 Eh against 2e-8 Eh with `-gfnff.eeq_ewald_dense_max_atoms 0`, 60 atoms, defaults; CPU, CUDA and ROCm alike, the code is shared). Above the threshold the matrix-free pcg uses the PME operator.
+- With `pme true` the host sets `eeq_ewald_dense_max_atoms` to 0 (`gfnff_method.cpp`), so `auto` always takes the matrix-free pcg, which applies the PME operator and keeps the charges stationary for the PME energy. Before Dec 17, 2026, up to 1000 atoms the dense direct-Ewald matrix gave a virial error of 1.1e-5 Eh against 2e-8 Eh with the threshold at 0 (60 atoms, defaults; CPU, CUDA and ROCm alike, the code is shared). An explicit `cholesky`/`lu`/`ldlt` is still dense and not consistent with PME. Checked on ROCm (`gfnff_rocm_pbc_virial_pme` without the former workaround); the CUDA path shares the host code but was not built or run here (TODO.md).
 - PME is one process-wide instance: not for concurrent calculators.
 - Reference: Essmann et al., J. Chem. Phys. 103, 8577 (1995), doi:10.1063/1.470117 (not yet checked against the DOI).
 

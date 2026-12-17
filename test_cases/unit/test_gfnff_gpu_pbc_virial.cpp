@@ -207,9 +207,6 @@ static json config(int threads, bool fd)
         c["pme"] = true;
         c["pme_spacing"] = g_pme_spacing;
         c["pme_order"] = g_pme_order;
-        c["eeq_ewald_dense_max_atoms"] = 0;   // matrix-free pcg with the PME operator: below the threshold the dense
-                                              // solve takes the direct Ewald matrix and the charges are not stationary
-                                              // for the PME energy (FD of the virial off by the PME error)
     }
     c["verbosity"] = 0;
     c["threads"] = threads;
