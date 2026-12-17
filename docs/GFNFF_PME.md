@@ -39,6 +39,7 @@ One box, one start frame. Why halving the time step also halves the drift has no
 ## Accuracy
 
 - PME against the direct Ewald sum on the GPU: largest force deviation 3.1e-7 Eh/A at the defaults, 7.5e-10 at order 8 / 0.6 Bohr.
+- Orthorhombic boxes with unequal edges (8x10x14 and 14x8x10 waters, ~3400 atoms), 4 NaCl, and a net charge of +2: largest force deviation from the direct sum 2.7e-7 to 5.0e-7 at the defaults, 5e-10 to 1.6e-9 at order 8 / 0.6 Bohr (CPU and CUDA; the charged case on CUDA with `-gfnff.frag_charge_model reference`).
 - `gpu_d4_fp32` against FP64, 24000 atoms: largest force deviation 7.4e-11 Eh/A; NVE drift unchanged in three paired 5 ps runs; repeated runs identical.
 
 ## Speed
@@ -47,7 +48,7 @@ RTX 5090, seconds per MD step, `pme` and `gpu_d4_fp32` on: 0.044 at 24000 atoms,
 
 ## Not tested, not implemented
 
-- Not tested: non-cubic boxes, ions beyond one small case, long trajectories and their observables (g(r), density), full ctest.
+- Not tested: long trajectories and their observables (g(r), density), full ctest.
 - Not implemented: PME on ROCm (warning, direct sum), PME without a cell, FP32 dispersion with a barostat.
 - PME is one process-wide instance: not for concurrent calculators.
 - Reference: Essmann et al., J. Chem. Phys. 103, 8577 (1995), doi:10.1063/1.470117 (not yet checked against the DOI).
