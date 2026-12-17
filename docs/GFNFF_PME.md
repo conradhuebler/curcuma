@@ -14,7 +14,7 @@ curcuma -md box.xyz -method gfnff -gfnff.pme true        # CPU
 | `-gfnff.pme` | false | reciprocal Ewald sum on a mesh (smooth PME); real-space radius 18 Bohr unless `ewald_r_cut` is set |
 | `-gfnff.pme_spacing` | 1.0 | largest mesh spacing in Bohr |
 | `-gfnff.pme_order` | 6 | B-spline order, 4 to 12 |
-| `-gfnff.gpu_d4_fp32` | false | CUDA: D4 pair arithmetic in FP32, sums in fixed point |
+| `-gfnff.gpu_d4_fp32` | false | CUDA: D4 pair arithmetic in FP32, sums in fixed point (the virial stays FP64) |
 | `-gfnff.eeq_p1_sparse 2` | built-in | sparse Phase-1 charges; shortens the setup of large systems |
 
 ## NVE: what you must do
@@ -44,12 +44,12 @@ One box, one start frame. Why halving the time step also halves the drift has no
 
 ## Speed
 
-RTX 5090, seconds per MD step, `pme` and `gpu_d4_fp32` on: 0.044 at 24000 atoms, 0.205 at 98304 atoms.
+RTX 5090, seconds per MD step, `pme` and `gpu_d4_fp32` on: 0.044 at 24000 atoms, 0.205 at 98304 atoms. NPT (Berendsen) runs at 98304 atoms (10 GiB VRAM) and 192000 atoms (19 GiB).
 
 ## Not tested, not implemented
 
 - Not tested: long trajectories and their observables (g(r), density), full ctest.
-- Not implemented: PME on ROCm (warning, direct sum), PME without a cell, FP32 dispersion with a barostat.
+- Not implemented: PME on ROCm (warning, direct sum), PME without a cell.
 - PME is one process-wide instance: not for concurrent calculators.
 - Reference: Essmann et al., J. Chem. Phys. 103, 8577 (1995), doi:10.1063/1.470117 (not yet checked against the DOI).
 

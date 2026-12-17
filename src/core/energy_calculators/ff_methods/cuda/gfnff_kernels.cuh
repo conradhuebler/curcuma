@@ -1353,6 +1353,11 @@ __global__ __launch_bounds__(512) void k_bonds_virial(int n, const int* __restri
     const double* __restrict__ fc, const double* __restrict__ alpha, const int* __restrict__ nr_hb,
     const double* __restrict__ hb_cn_H, const double* __restrict__ cx, const double* __restrict__ cy,
     const double* __restrict__ cz, const double* __restrict__ cn, double* vir);
+__global__ __launch_bounds__(512) void k_dispersion_compact_virial(int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j,
+    const int* __restrict__ atom_types, const int* __restrict__ atype_idx, int nt, const double* __restrict__ gw,
+    const double* __restrict__ A, const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab,
+    const double* __restrict__ zeta_atom, double r_cut, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, double* vir);
 __global__ __launch_bounds__(512) void k_dispersion_virial(int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const double* __restrict__ C6,
     const double* __restrict__ r4r2ij, const double* __restrict__ r0_sq, const double* __restrict__ zetac6,
     const double* __restrict__ r_cut, const double* __restrict__ cx, const double* __restrict__ cy,

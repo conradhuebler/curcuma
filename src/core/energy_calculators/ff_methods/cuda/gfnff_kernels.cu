@@ -6358,8 +6358,9 @@ __global__ __launch_bounds__(512) void k_dispersion_virial(
     const double* __restrict__ cz, double* vir)
 {
     double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-    const int stride = gridDim.x * blockDim.x;
-    for (int tid = blockIdx.x * blockDim.x + threadIdx.x; tid < n; tid += stride) {
+    // 64-bit counter: tid + stride passes 2^31 once n > 2^30 pairs (Dec 2026, 192k atoms)
+    const long long stride = static_cast<long long>(gridDim.x) * blockDim.x;
+    for (long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x; tid < n; tid += stride) {
         const int i = idx_i[tid], j = idx_j[tid];
         double dx = cx[i] - cx[j], dy = cy[i] - cy[j], dz = cz[i] - cz[j];
         applyMIC(dx, dy, dz);
@@ -6373,6 +6374,45 @@ __global__ __launch_bounds__(512) void k_dispersion_virial(
             const double d6 = -6.0 * r4 * t6 * t6;
             const double d8 = -8.0 * r4 * r2 * t8 * t8;
             const double dEdr = -C6[tid] * zetac6[tid] * (d6 + 2.0 * r4r2ij[tid] * d8) * rij;
+            vir_pair(v, dEdr / rij, dx, dy, dz);
+        }
+    }
+    blockReduceAddVirial(v, vir);
+}
+
+/// k_dispersion_virial for the compact D4 list (Claude Generated, Dec 2026): same pair order and reduction, C6 from the
+/// partner table as in k_dispersion_compact, the other columns from the type-pair and per-atom tables.
+__global__ __launch_bounds__(512) void k_dispersion_compact_virial(
+    int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const int* __restrict__ atom_types,
+    const int* __restrict__ atype_idx, int nt, const double* __restrict__ gw, const double* __restrict__ A,
+    const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom,
+    double r_cut, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz, double* vir)
+{
+    double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    // 64-bit counter: tid + stride passes 2^31 once n > 2^30 pairs (Dec 2026, 192k atoms)
+    const long long stride = static_cast<long long>(gridDim.x) * blockDim.x;
+    for (long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x; tid < n; tid += stride) {
+        const int i = idx_i[tid], j = idx_j[tid];
+        double dx = cx[i] - cx[j], dy = cy[i] - cy[j], dz = cz[i] - cz[j];
+        applyMIC(dx, dy, dz);
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        const double rij = sqrt(r2);
+        if (rij <= r_cut && rij >= 1e-10) {
+            const int ti = atype_idx[i], tj = atype_idx[j];
+            const int nrj = d_refn_const[atom_types[j] - 1];
+            const double* Aij = A + (static_cast<size_t>(i) * nt + tj) * D4_MAX_REF;
+            double c6 = 0.0;
+            for (int rj = 0; rj < nrj; ++rj)
+                c6 += gw[j * D4_MAX_REF + rj] * Aij[rj];
+            const int tp = ti * nt + tj;
+            const double zeta = zeta_atom[i] * zeta_atom[j];
+            const double r4 = r2 * r2, r6 = r4 * r2, r0s = r0sq_tab[tp];
+            const double r0_6 = r0s * r0s * r0s;
+            const double t6 = 1.0 / (r6 + r0_6);
+            const double t8 = 1.0 / (r6 * r2 + r0_6 * r0s);
+            const double d6 = -6.0 * r4 * t6 * t6;
+            const double d8 = -8.0 * r4 * r2 * t8 * t8;
+            const double dEdr = -c6 * zeta * (d6 + 2.0 * r4r2_tab[tp] * d8) * rij;
             vir_pair(v, dEdr / rij, dx, dy, dz);
         }
     }

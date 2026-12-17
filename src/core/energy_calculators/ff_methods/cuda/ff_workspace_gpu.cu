@@ -3109,7 +3109,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
 
     // GA2 (Dec 2026, Claude Generated): compact list, (i, j) only (8 instead of 64 B per pair), when every other column
     // is a function of per-atom or per-type data and the only readers are the fused kernels (minimum image included; with
-    // a cell only without a virial, k_dispersion_virial reads the columns, Dec 17 2026), per-step C6 refresh on the tabulated dc6dcn path (C6 and dC6/dCN then come
+    // the virial of a compact list comes from k_dispersion_compact_virial), per-step C6 refresh on the tabulated dc6dcn path (C6 and dC6/dCN then come
     // from the partner tables A/W of the step), CN not frozen, no multi-GPU dispersion split, and the type-pair tables
     // equal to what k_disp_rows_build writes (checked bit for bit at every build). Otherwise the full list as before.
     // CURCUMA_GFNFF_D4_COMPACT=0 keeps the full list.
@@ -3119,7 +3119,6 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
         static const bool env_off = [] { const char* e = curcuma::gfnff::devopt("dev_d4_compact"); return e && std::string(e) == "0"; }();
         if (env_off) impl.disp_compact_off = "CURCUMA_GFNFF_D4_COMPACT=0";
         else if (!rows_build) impl.disp_compact_off = "list_fast_rebuild false";
-        else if (impl.pbc_active && m_want_virial) impl.disp_compact_off = "periodic cell with virial";
         else if (!m_disp_c6_update) impl.disp_compact_off = "per-step C6 refresh off";
         else if (m_frozen_cn) impl.disp_compact_off = "frozen CN";
         else if (!impl.dc6_tab_enabled) impl.disp_compact_off = "CURCUMA_DC6DCN_TABLES=0";
@@ -4577,6 +4576,12 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
         }
         if (m_dispersion_enabled && impl.disp.n > 0) {
             LaunchConfig c = getLaunchConfig(impl.disp.n, m_block_size);
+            if (impl.disp_compact)   // Dec 2026: no columns, the values come from the tables
+                k_dispersion_compact_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.disp.n, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+                    impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt, impl.d_gw.ptr, impl.dc6tab.A.ptr,
+                    impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr, impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut,
+                    impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, V + 9 * VIR_DISP);
+            else
             k_dispersion_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.disp.n, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
                 impl.disp.C6.ptr, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr, impl.disp.zetac6.ptr, impl.disp.r_cut.ptr,
                 impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, V + 9 * VIR_DISP);
@@ -5315,8 +5320,6 @@ void FFWorkspaceGPU::setWantVirial(bool v)
     if (v == m_want_virial)
         return;
     m_want_virial = v;
-    if (v && m_impl && m_impl->pbc_active)   // Dec 17, 2026: k_dispersion_virial reads the full columns
-        expandCompactDispersion(*m_impl);
     m_virial_ready = false;
     invalidateGraph();   // the captured graphs hold the non-virial launches
 }
