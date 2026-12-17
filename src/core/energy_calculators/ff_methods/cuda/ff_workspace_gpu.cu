@@ -2774,6 +2774,31 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
 
     const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
     auto cfg = getLaunchConfig64(n_total, m_block_size);
+    // Dec 2026 (Claude Generated): with a cell, candidates from a cell list instead of all N(N-1)/2 pairs
+    static const bool cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_cn_cells"); return !e || std::string(e) != "0"; }();
+    int3 nc = make_int3(0, 0, 0);
+    bool cells = false;
+    if (cells_on && impl.pbc_active && m_list_fast_rebuild && impl.pbc_L[0] > 0.0
+        && static_cast<int>(impl.host_atom_types.size()) == N) {
+        const double rmax = gfnff_cn_rcov_max(impl.host_atom_types.data(), N);
+        const double edge = (m_cn_pair_cutoff_factor * 2.0 * rmax + 2.0 * m_cn_pair_skin_bohr) * 1.001 + 0.05;
+        if (rmax > 0.0) {
+            nc = make_int3(static_cast<int>(impl.pbc_L[0] / edge), static_cast<int>(impl.pbc_L[1] / edge), static_cast<int>(impl.pbc_L[2] / edge));
+            cells = nc.x >= 3 && nc.y >= 3 && nc.z >= 3;
+        }
+    }
+    if (cells) {
+        const int ncell = nc.x * nc.y * nc.z;
+        impl.hb_cid.ensure(N); impl.hb_atom.ensure(N); impl.hb_cell_start.ensure(ncell + 1);
+        k_hb_cell_id<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, nullptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cid.ptr, impl.hb_atom.ptr);
+        thrust::device_ptr<int> ck(impl.hb_cid.ptr), cv(impl.hb_atom.ptr);
+        thrust::stable_sort_by_key(thrust::cuda::par.on(impl.stream), ck, ck + N, cv);
+        k_hb_cell_start<<<(ncell + 256) / 256, 256, 0, impl.stream>>>(N, ncell, impl.hb_cid.ptr, impl.hb_cell_start.ptr);
+        k_generate_cn_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
+            impl.hb_cell_start.ptr, impl.hb_atom.ptr, impl.d_cn_pair_counter.ptr, nullptr, nullptr, nullptr);
+    } else
     k_generate_cn_pairs_count<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -2805,6 +2830,11 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
     int h_zero = 0;
     impl.d_cn_pair_counter.upload(&h_zero, 1);  // reset counter for write indices
 
+    if (cells)
+        k_generate_cn_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
+            impl.hb_cell_start.ptr, impl.hb_atom.ptr, impl.d_cn_pair_counter.ptr, impl.d_cn_idx_i.ptr, impl.d_cn_idx_j.ptr, impl.d_cn_rcov_sum.ptr);
+    else
     k_generate_cn_pairs_write<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,

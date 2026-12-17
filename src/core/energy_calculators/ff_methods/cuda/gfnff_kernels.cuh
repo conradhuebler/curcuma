@@ -690,6 +690,11 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_count(
     double        extra_bohr,
     int*          d_count);   ///< [N] per-row counts (zeroed before)
 
+double gfnff_cn_rcov_max(const int* types, int N);   ///< largest scaled D3 covalent radius of the elements present
+__global__ void k_generate_cn_pairs_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* d_counter, int* idx_i, int* idx_j, double* rcov_sum);
 __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_write(
     int N,
     const double* __restrict__ cx,

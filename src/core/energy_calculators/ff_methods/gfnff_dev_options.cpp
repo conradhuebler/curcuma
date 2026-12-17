@@ -21,6 +21,7 @@ namespace gfnff {
 namespace {
 
 const char* const known_options[] = {
+    "dev_cn_cells",
     "dev_rocm_fail_schur",
     "dev_rocm_eeq_small",
     "dev_rocm_eeq_fp32_delta",

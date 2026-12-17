@@ -6148,6 +6148,64 @@ __global__ void k_hb_ab_pairs_cells(int N, const double* __restrict__ cx, const 
             }
 }
 
+double gfnff_cn_rcov_max(const int* types, int N)
+{
+    double table[87];
+    if (cudaMemcpyFromSymbol(table, d_rcov_d3, sizeof(table)) != cudaSuccess) return -1.0;
+    double m = 0.0;
+    for (int i = 0; i < N; ++i)
+        if (types[i] >= 1 && types[i] <= 86 && table[types[i] - 1] > m) m = table[types[i] - 1];
+    return m * (4.0 / 3.0);
+}
+
+/// k_generate_cn_pairs_count / _write over a cell list (Claude Generated, Dec 2026): one warp per atom i, partners j > i from
+/// the 27 neighbouring cells, the same test on the same values. idx_i == nullptr: count only.
+__global__ void k_generate_cn_pairs_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* d_counter, int* idx_i, int* idx_j, double* rcov_sum)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int lane = threadIdx.x & 31;
+    if (i >= N) return;
+    const int zi = atom_types[i];
+    if (zi < 1 || zi > 86) return;
+    const int gx = hbCellCoord(cx[i], Lx, nc.x), gy = hbCellCoord(cy[i], Ly, nc.y), gz = hbCellCoord(cz[i], Lz, nc.z);
+    int found = 0;
+    for (int ox = -1; ox <= 1; ++ox)
+        for (int oy = -1; oy <= 1; ++oy)
+            for (int oz = -1; oz <= 1; ++oz) {
+                const int cell = (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+                for (int t = cell_start[cell] + lane; t < cell_start[cell + 1]; t += 32) {
+                    const int j = atoms[t];
+                    if (j <= i) continue;
+                    const int zj = atom_types[j];
+                    if (zj < 1 || zj > 86) continue;
+                    double dx = cx[i] - cx[j];
+                    double dy = cy[i] - cy[j];
+                    double dz = cz[i] - cz[j];
+                    applyMIC(dx, dy, dz);
+                    double r2 = dx * dx + dy * dy + dz * dz;
+                    double rij = sqrt(r2);
+                    constexpr double CN_RCOV_SCALE = 4.0 / 3.0;
+                    double rcov_i = d_rcov_d3[zi - 1] * CN_RCOV_SCALE;
+                    double rcov_j = d_rcov_d3[zj - 1] * CN_RCOV_SCALE;
+                    double rcov_sum_val = rcov_i + rcov_j;
+                    if (rij < cutoff_factor * rcov_sum_val + extra_bohr && rij > 1e-10) {
+                        if (idx_i) {
+                            const int idx = atomicAdd(d_counter, 1);
+                            idx_i[idx] = i; idx_j[idx] = j; rcov_sum[idx] = rcov_sum_val;
+                        } else
+                            ++found;
+                    }
+                }
+            }
+    if (!idx_i) {
+        for (int o = 16; o > 0; o >>= 1) found += __shfl_down_sync(0xFFFFFFFFu, found, o);
+        if (lane == 0 && found) atomicAdd(d_counter, found);
+    }
+}
+
 /// k_hb_hnb over a cell list of the HB hydrogens; count != nullptr: count pass, else write pass at off
 __global__ void k_hb_hnb_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     const char* __restrict__ ab_ok, double thr2, double Lx, double Ly, double Lz, int3 nc,
