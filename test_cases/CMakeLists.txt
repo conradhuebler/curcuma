@@ -695,6 +695,10 @@ if(USE_ROCM)
         target_precompile_headers(test_gfnff_rocm_pbc_virial REUSE_FROM curcuma_core)
     endif()
     add_test(NAME gfnff_rocm_pbc_virial COMMAND test_gfnff_rocm_pbc_virial WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    # Claude Generated (Dec 17, 2026): checks (a) GPU vs CPU and (b) FD of the virial with the device PME (docs/GFNFF_PME.md)
+    add_test(NAME gfnff_rocm_pbc_virial_pme COMMAND test_gfnff_rocm_pbc_virial --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_pbc_virial_pme PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm"
+                         SKIP_RETURN_CODE 77)
     set_tests_properties(gfnff_rocm_pbc_virial PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd;rocm"
                          SKIP_RETURN_CODE 77)
 endif()
@@ -1631,6 +1635,14 @@ if(Python3_Interpreter_FOUND)
                          ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer_2x.xyz)
         set_tests_properties(gfnff_rocm_eeq_nomatrix
             PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm" SKIP_RETURN_CODE 77)
+        # Claude Generated (Dec 17, 2026): device PME (-gfnff.pme true) against the CPU PME and the device direct Ewald sum
+        # on a constructed orthorhombic water box (energy, gradient). docs/GFNFF_PME.md, section ROCm
+        add_test(NAME gfnff_rocm_pme
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_rocm_pme.py
+                         $<TARGET_FILE:curcuma>)
+        set_tests_properties(gfnff_rocm_pme
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
         # Native GFN2 on ROCm: -gpu_eigensolver_devices / -gpu_density_devices with two devices are refused with a
         # counted fallback (-gpu_strict exit 3), no multi-GPU eigensolver on ROCm.
         add_test(NAME xtb_rocm_multi_gpu_refusal

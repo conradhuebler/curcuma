@@ -6,7 +6,7 @@ Written on the CUDA machine (RTX 5090). Nothing below was compiled or run with R
 
 1. Compile the branch `feature/gfnff-large-systems` with ROCm. Commit `920f8306` converted the environment variables in the ROCm sources textually, without compiling them.
 2. Without new flags: compare periodic energies and forces (`-sp ... -gpu rocm -gfnff.gpu_periodic true -dump_gradient f.json`) with `-gpu none` on the same build.
-3. PME. CUDA side: commit `b62c5f7b`, flags and interface: `e52a747a` (`EwaldDeviceOps::configurePme`), usage and accuracy: [GFNFF_PME.md](GFNFF_PME.md). The FFT needs hipFFT or rocFFT.
+3. PME. CUDA side: commit `b62c5f7b`, flags and interface: `e52a747a` (`EwaldDeviceOps::configurePme`), usage and accuracy: [GFNFF_PME.md](GFNFF_PME.md). Ported Dec 17, 2026 (section below); hipFFT/rocFFT are not installed here, so the plugin has its own FFT.
 4. List builds and memory: compact D4 list and row kernel (`b62c5f7b`), its virial and a 32-bit grid-stride overflow fix for more than 2^30 pairs (`cf0d1d5c`, check the ROCm virial kernel for the same counter), CN cell list (`d8a5547f`), parallel HB pair fill (`3bc3e979`), repulsion cell list (the commit that adds this file). Check per item whether ROCm has the old path at all.
 5. `gpu_d4_fp32` last, and only if it pays on the AMD card.
 
@@ -57,3 +57,15 @@ Open points:
   without it they agree to 1e-6 Eh over 40 NPT steps; not examined.
 - The all-pairs CN kernels (no cell, or fewer than 3 cells per edge) still compute N(N-1)/2 in `int`: wrong above
   46341 atoms (CUDA has the 64-bit form since GA3).
+
+## ROCm state of item 3, PME (Dec 17, 2026)
+
+Claude Generated. Ported: `GfnffEwaldHip::configurePme` and the PME branch of `prepare`/`potentials`/`evaluate` in
+`rocm/ewald_hip.hip` (weights, fixed-point spread, influence function, gather as on CUDA; own FP64 FFT; energy and
+virial summed per block). No plugin ABI change: the virtual `EwaldDeviceOps::configurePme` exists since ABI 45 and
+`GfnffEwaldHip` is internal to the plugin. Measurements, limits and what was not tested: [GFNFF_PME.md](GFNFF_PME.md),
+section ROCm. ctests `gfnff_rocm_pme`, `gfnff_rocm_pbc_virial_pme`.
+
+Open points found on the way (not changed here): with up to `eeq_ewald_dense_max_atoms` atoms the EEQ charges come
+from the dense direct-Ewald matrix while the energy is PME (all backends, see GFNFF_PME.md); the ROCm device Ewald pair
+list is an all-pairs search (123 of 181 ms per energy call at 24000 atoms with PME).

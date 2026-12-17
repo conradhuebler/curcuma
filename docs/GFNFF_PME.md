@@ -7,6 +7,7 @@ AI-generated (Dec 17, 2026), machine-tested on constructed water boxes on one Ry
 ```bash
 curcuma -md box.xyz -method gfnff -gpu cuda -gfnff.gpu_periodic true -gfnff.pme true
 curcuma -md box.xyz -method gfnff -gfnff.pme true        # CPU
+curcuma -md box.xyz -method gfnff -gpu rocm -gfnff.gpu_periodic true -gfnff.pme true
 ```
 
 | Parameter | Default | Meaning |
@@ -64,7 +65,8 @@ A `dispersion_cutoff_bohr` up to 50 builds the pair list at cutoff + 5 Bohr; the
 ## Not tested, not implemented
 
 - Not tested: trajectories beyond 20 ps, repeated NPT runs, other liquids, a complete ctest run of this state.
-- Not implemented: PME on ROCm (warning, direct sum), PME without a cell.
+- Not implemented: PME without a cell.
+- Up to `eeq_ewald_dense_max_atoms` (1000) atoms the periodic EEQ solves the charges with the dense direct-Ewald matrix while the energy is the PME energy, so the charges are not stationary for it: gradient and virial then differ from the derivative of the energy by about the PME error (virial 1.1e-5 Eh against 2e-8 Eh with `-gfnff.eeq_ewald_dense_max_atoms 0`, 60 atoms, defaults; CPU, CUDA and ROCm alike, the code is shared). Above the threshold the matrix-free pcg uses the PME operator.
 - PME is one process-wide instance: not for concurrent calculators.
 - Reference: Essmann et al., J. Chem. Phys. 103, 8577 (1995), doi:10.1063/1.470117 (not yet checked against the DOI).
 
@@ -73,4 +75,75 @@ A `dispersion_cutoff_bohr` up to 50 builds the pair list at cutoff + 5 Bohr; the
 The former `CURCUMA_*` environment variables of the GFN-FF code are parameters `-gfnff.dev_*`: drop `CURCUMA_` and a following `GFNFF_`, lower case.
 `CURCUMA_GFNFF_STEPPHASE=1` is `-gfnff.dev_stepphase true`, `CURCUMA_PPCG_ITERS=1` is `-gfnff.dev_ppcg_iters true`. Older documents still name the variables.
 
-ROCm: not ported, see [GFNFF_PME_ROCM_PORT.md](GFNFF_PME_ROCM_PORT.md).
+## ROCm
+
+AI-generated (Dec 17, 2026), machine-tested on one RX 9060 XT (gfx1200, 16 GiB) with constructed water boxes. Human
+production testing pending.
+
+`GfnffEwaldHip` (`rocm/ewald_hip.hip`) takes `-gfnff.pme`, `pme_spacing` and `pme_order` like the CUDA class: B-spline
+weights, fixed-point spread, influence function and gather are the CUDA kernels. Two differences:
+
+- FFT: hipFFT and rocFFT are not part of the ROCm 7.2.4 installation the plugin is built against, so the plugin has its
+  own FP64 complex-to-complex FFT on the full mesh (Stockham passes in LDS, radices 2, 3, 4, 5). Against a direct DFT:
+  relative error 2.2e-15 on four mesh shapes. A mesh edge above 1024 is refused: counted GPU fallback
+  `gfnff_periodic_ewald_device` (`-gpu_strict true` stops with exit code 3), the EEQ and the Coulomb term then run on
+  the host PME (equal to the CPU PME to 2e-11 Eh on one 6912-atom box, `pme_spacing 0.2`, edge 1080).
+- Energy and virial of the mesh are summed per block in a fixed order (512 blocks) instead of one item per mesh point.
+
+Off (default) the device code paths are unchanged: gradient md5 of the non-periodic w1k and caffeine and of two
+periodic water boxes (3000, 12288 atoms), and a 30-step periodic MD (`.md.csv`, diagnostics) are those of the plugin
+before the port.
+
+Accuracy, `-sp -dump_gradient`, `-gfnff.ewald_r_cut 18` everywhere (same alpha), 3000 to 3360 atoms (cubic 10^3
+waters; 8 x 10 x 14 and 14 x 8 x 10 waters; 4 NaCl; 2 Na+ with `-charge 2 -gfnff.frag_charge_model reference`):
+
+| Comparison | Energy | Largest force deviation |
+|---|---|---|
+| ROCm PME against CPU PME, PME part (difference of the PME-minus-direct differences, all five boxes) | <= 2.5e-11 Eh | <= 9.2e-12 Eh/A |
+| ROCm PME against CPU PME, whole model, the four non-cubic boxes | <= 2.1e-11 Eh | <= 9.2e-12 Eh/A |
+| ROCm PME against ROCm direct Ewald, defaults | 1.2e-5 to 2.0e-5 Eh | 1.5e-7 to 9.8e-7 Eh/A (2 Na+ largest) |
+| same, order 8 / 0.6 Bohr | 2.7e-8 to 3.5e-8 Eh | 1.5e-10 to 9.1e-10 Eh/A |
+
+The CUDA numbers in the section Accuracy (other boxes of similar size) are 2.7e-7 to 5.0e-7 Eh/A at the defaults and
+5e-10 to 1.6e-9 at order 8 / 0.6 Bohr.
+
+On the cubic 3000-atom box ROCm and CPU differ by 8.3e-6 Eh and 4.3e-8 Eh/A with or without PME, also with the
+plugin before the port; this was not examined.
+
+Mesh against the direct sum, cubic box, ROCm (largest force deviation in Eh/A, energy deviation in brackets):
+
+| spacing (Bohr) | order 4 | order 6 | order 8 |
+|---|---|---|---|
+| 1.0 | 3.6e-6 (4.1e-4 Eh) | 1.5e-7 (1.8e-5 Eh) | 6.5e-9 (7.4e-7 Eh) |
+| 0.8 | 8.6e-7 (8.9e-5 Eh) | 1.9e-8 (1.7e-6 Eh) | 5.0e-10 (5.8e-9 Eh) |
+| 0.6 | 5.3e-7 (2.1e-5 Eh) | 5.8e-9 (2.3e-7 Eh) | 1.5e-10 (3.0e-8 Eh) |
+
+Finite differences of the assembled surface (2160-atom box, 8 x 9 x 10 waters, `-sp` energies, steps 1e-3 and 5e-4 A,
+Richardson, 8 components): largest deviation 4.4e-8 Eh/A on a component whose true value is zero by symmetry; the
+same 4.4e-8 appears with the CPU PME and with the ROCm direct sum. The other seven components agree to 6.5e-9 Eh/A.
+Virial (`test_gfnff_rocm_pbc_virial --pme`, ctest `gfnff_rocm_pbc_virial_pme`, with the matrix-free EEQ, see the
+dense-EEQ item above): ROCm against CPU per term <= 6.4e-13 Eh (5 systems), against FD cell scaling <= 2.1e-8 Eh
+(isotropic and three axial strains on two systems).
+
+Speed, MD with 0.5 fs steps, time per step = (wall of 80 steps - wall of 1 step) / 79, one run each, 8 host
+threads:
+
+| Atoms | ROCm PME | ROCm direct | CPU PME | CPU direct |
+|---|---|---|---|---|
+| 1536 | 11.4 ms | 13.6 ms | 36.0 ms | 31.8 ms |
+| 3000 | 24.0 ms | 31.4 ms | 59.9 ms | 75.6 ms |
+| 12288 | 98.7 ms | 225.2 ms | 302.5 ms | 643.8 ms |
+| 24000 | 204.0 ms | 598.3 ms | not run | not run |
+
+1536 atoms is the smallest water box the H-bond search radius (21.2 Bohr below L_min/2) allows; PME was faster on
+ROCm at every size measured, so no crossover was found. At 24000 atoms the energy call takes 181 ms with PME (median),
+of which 123 ms is the set-up of the EEQ operator (device Ewald pair list and kernel; the candidate search is all-pairs on ROCm, CUDA has a cell list).
+Device memory used (peak of `-gfnff.dev_vram 1`): 15418 MiB with PME and 16130 MiB without at 24000 atoms; 31944 atoms
+do not fit either way (out of memory in the workspace set-up, before the Ewald part).
+
+NVE, 3000 atoms, equilibrated 5 ps (CSVR, 300 K), then 2 ps, 0.5 fs, `hb_update_force_every 1`, one run each from the
+same frame: drift -0.18 mEh/ps with ROCm PME, -0.18 mEh/ps with the CPU PME, -0.13 mEh/ps with the ROCm direct sum
+(CUDA above: +0.07 and -0.06 mEh/ps over 5 ps; other box and start frame).
+
+Not tested on ROCm: NPT with PME, trajectories longer than 2 ps, other liquids, wave64 devices, more than one GPU,
+a mesh edge above 144 on the device (the largest one computed above).
