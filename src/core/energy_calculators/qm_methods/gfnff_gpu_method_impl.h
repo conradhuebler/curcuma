@@ -611,6 +611,24 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
             m_eeq_localinv_threads = std::max(1, static_cast<int>(config["threads"].get<double>()));
         m_host_threads = m_eeq_localinv_threads;
     }
+    {   // Claude Generated (Dec 18, 2026): CPU-only EEQ opt-ins are not read by the device EEQ. They used to be ignored
+        // without a word on -gpu cuda|rocm; now a warning, and under -gpu_strict a stop (counted like a fallback).
+        // They still act where the host EEQSolver solves (charges of the set-up geometry, which a single point reuses,
+        // CPU fragment route, CPU fallback); the device projected PCG starts from the last charges, the periodic hybrid
+        // uses eeq_ewald_extrapolation.
+        std::string ignored;
+        auto note = [&ignored](const std::string& s) { ignored += (ignored.empty() ? "" : ", ") + s; };
+        const std::string extrap = eeq_value("eeq_extrapolation", std::string("none"));
+        if (extrap != "none") note("eeq_extrapolation " + extrap);
+        if (eeq_value("eeq_fp32", false)) note("eeq_fp32");
+        if (eeq_value("eeq_matrix_free", false)) note("eeq_matrix_free");
+        if (!ignored.empty()) {
+            const std::string msg = fmt::format("GFN-FF {}: {} ignored by the device EEQ (CPU EEQ switches; they act "
+                                                "only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)", Backend::name, ignored);
+            CurcumaLogger::warn(msg);
+            if (curcuma::gpuStrict()) curcuma::reportGpuFallback("GFN-FF: CPU-only EEQ switch on the GPU path", msg);
+        }
+    }
 
     // Claude Generated (Sep 2026, multi-GPU): `gpu_device` (global CLI key, set per worker by
     // the batch capabilities) pins this method to one device. Everything below that allocates
@@ -1175,6 +1193,14 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
                                     + " (-gfnff.cuda_eeq_fp32, changes results; projected PCG only)");
         } else {
             m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms);
+            // Claude Generated (Dec 18, 2026): the CUDA-only switches were ignored here without a word; warning, and a
+            // stop under -gpu_strict (counted like a fallback).
+            for (const char* k : { "cuda_eeq_fp32", "gpu_d4_fp32" })
+                if (cfg_get_bool(k, false)) {
+                    const std::string msg = fmt::format("GFN-FF {}: -gfnff.{} is implemented on CUDA only, ignored", Backend::name, k);
+                    CurcumaLogger::warn(msg);
+                    if (curcuma::gpuStrict()) curcuma::reportGpuFallback("GFN-FF: CUDA-only switch on another backend", msg);
+                }
             // Claude Generated (Dec 2026): ROCm only (the switch is read by the ROCm method class into RocmGfnffOptions)
             if (cfg_get_bool("rocm_eeq_no_matrix", false) && CurcumaLogger::get_verbosity() >= 1)
                 CurcumaLogger::warn("GFN-FF GPU EEQ: projected PCG without the N x N matrix (-gfnff.rocm_eeq_no_matrix, "

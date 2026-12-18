@@ -6539,12 +6539,15 @@ __device__ inline double zetaChargeScaleDev(double zeff, double c, double q)
 }
 
 /// Map a linear upper-triangle index tid -> (i,j), i<j.
-__device__ inline void dispPairFromTid(int tid, int N, int& i, int& j)
+/// Dec 2026 (Claude Generated, port of CUDA GA3 1122a55c): 64-bit tid and row offsets; N (N-1)/2 and i (2N-i-1)
+/// overflowed int above 46341 atoms. The double estimate is the same number (int and long long convert exactly).
+__device__ inline void dispPairFromTid(long long tid, int N, int& i, int& j)
 {
     i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    j = tid - i * (2 * N - i - 1) / 2 + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    j = static_cast<int>(tid - static_cast<long long>(i) * (n2 - i - 1) / 2 + i + 1);
 }
 
 /// Claude Generated (Oct 2026): per-pair static D4 data of the pair (i, j), shared by
@@ -6602,8 +6605,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_count(
     double        cutoff_sq,
     int*          d_count)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     int i, j;
@@ -6649,8 +6652,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_build(
     double*       out_zeta,
     double*       out_rcut)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     int i, j;
@@ -8890,8 +8893,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_count(
     double        extra_bohr,    // K1 (Oct 2026, Claude Generated): 2*skin of the Verlet list, 0 = legacy
     int*          d_count)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     // Map linear tid to upper-triangle (i,j) with i<j
@@ -8899,10 +8902,11 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_count(
     // Solve i*(2*N - i - 1)/2 <= tid for i
     int i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
     // Correct rounding drift
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    int offset_i = i * (2 * N - i - 1) / 2;
-    int j = tid - offset_i + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    const long long offset_i = static_cast<long long>(i) * (n2 - i - 1) / 2;
+    int j = static_cast<int>(tid - offset_i + i + 1);
 
     if (j >= N) return;
 
@@ -8941,16 +8945,17 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_write(
     int*          idx_j,
     double*       rcov_sum)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     // Same mapping as Pass 1
     int i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    int offset_i = i * (2 * N - i - 1) / 2;
-    int j = tid - offset_i + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    const long long offset_i = static_cast<long long>(i) * (n2 - i - 1) / 2;
+    int j = static_cast<int>(tid - offset_i + i + 1);
 
     if (j >= N) return;
 
@@ -9565,6 +9570,15 @@ static inline LaunchConfig getLaunchConfig(int n_elements, int block_size_overri
     // Phase 8 (Claude Generated March 2026): min 1 block so n=0 launches a no-op block
     // instead of gridSize=0 (undefined in CUDA). All kernels early-return for i >= n.
     cfg.gridSize = std::max(1, (n_elements + cfg.blockSize - 1) / cfg.blockSize);
+    return cfg;
+}
+
+/// Dec 2026 (Claude Generated, port of CUDA GA3): launch over a 64-bit element count (N (N-1)/2 above 46341 atoms);
+/// same block size rule as getLaunchConfig, the grid formed in 64 bit.
+static inline LaunchConfig getLaunchConfig64(long long n_elements, int block_size_override = 0) {
+    const long long cap = 1LL << 30;
+    LaunchConfig cfg = getLaunchConfig(static_cast<int>(n_elements > cap ? cap : n_elements), block_size_override);
+    cfg.gridSize = static_cast<int>(std::max<long long>(1, (n_elements + cfg.blockSize - 1) / cfg.blockSize));
     return cfg;
 }
 
@@ -13480,8 +13494,8 @@ void FFWorkspaceHip::generateCNPairListOnGPU()
     int h_count = 0;
     impl.d_cn_pair_counter.upload(&h_count, 1);  // zero the counter
 
-    int n_total = N * (N - 1) / 2;
-    auto cfg = getLaunchConfig(n_total, m_block_size);
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
+    auto cfg = getLaunchConfig64(n_total, m_block_size);
     // Dec 2026 (Claude Generated, port of CUDA d8a5547f): with a cell, the candidates from a cell list instead of all
     // N(N-1)/2 pairs (same pair set; the slot order is that of an atomic counter in both paths). The cell edge covers
     // the largest list radius f * 2 max(rcov) + 2 skin of the elements present. -gfnff.dev_cn_cells 0: all-pairs search.
@@ -13811,6 +13825,9 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     double a1, double a2, double cutoff_bohr, double r_cut_eval_bohr)
 {
     auto& impl = *m_impl;
+    // Dec 2026 (Claude Generated, as CUDA generateDispersionPairListOnGPU): bump at entry so the ordered-rows build,
+    // which returns before the arrival-order branch, also marks the helper copies of the D4 split as stale.
+    ++impl.disp_gen;
     const int N = m_natoms;
     if (N <= 0) return;
     if (!impl.dc6dcn_gpu_ready) {
@@ -14014,8 +14031,8 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     }
 
     const double cutoff_sq = cutoff_bohr * cutoff_bohr;
-    const int n_total = N * (N - 1) / 2;
-    LaunchConfig cfg = getLaunchConfig(n_total, m_block_size);
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
+    LaunchConfig cfg = getLaunchConfig64(n_total, m_block_size);
 
     // Pass 1: count surviving pairs.
     int h_count = 0;
@@ -14028,7 +14045,6 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     checkCuda(hipStreamSynchronize(impl.stream), "download disp pair count");
 
     { impl.disp_uv_valid = false; impl.disp_pair_c6_current = true; }  // Oct 2026: new pair list, d_disp_uv stale
-    ++impl.disp_gen;   // Claude Generated (Nov 2026, ROCM_PARITY_SPL): helper copies of the D4 split are stale
     impl.disp_compact = false;   // Dec 2026: the arrival-order build always writes the full list
     impl.disp_compact_off = "dev_gpu_disp_sort 0 (arrival-order build)";
     // (Re)allocate the DispersionSoA to the device-counted pair count.

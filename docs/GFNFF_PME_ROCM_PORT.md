@@ -52,11 +52,8 @@ Times, 24000 atoms, 100 fs MD, n = 3 per path: CN list build 187.4 -> 12.9 ms, r
 (medians of the 8 and 9 builds per run), mean step 663.5 -> 650.3 ms. Boxes of 31944 atoms and more did not fit on the
 16 GiB card (out of memory at the workspace set-up, before any list build).
 
-Open points:
-- With `-gfnff.static_cn true` CPU and ROCm differ from the first MD step on (3000 atoms, -342.966484 vs -342.954902 Eh),
-  without it they agree to 1e-6 Eh over 40 NPT steps; not examined.
-- The all-pairs CN kernels (no cell, or fewer than 3 cells per edge) still compute N(N-1)/2 in `int`: wrong above
-  46341 atoms (CUDA has the 64-bit form since GA3).
+Both open points of this section (static_cn CPU against ROCm, 32-bit triangular index) are resolved in the checklist
+of Dec 18, 2026 below.
 
 ## ROCm state of item 3, PME (Dec 17, 2026)
 
@@ -75,3 +72,33 @@ here before (GFNFF_PME.md, ROCm).
 ## ROCm state of item 5, `gpu_d4_fp32` (Dec 18, 2026)
 
 Not ported. On the RX 9060 XT the D4 energy/force kernels take 12.3 to 13.5 ms of a 217 ms MD step at 24000 atoms (water box, `-verbosity 3`, 3 steps, n = 1). The step is bound by the EEQ solve (168 ms, 77.5 % of the call), and D4 is charge independent, so it runs under the EEQ time. An FP32 D4 kernel would save at most the 13 ms of kernel time, none of it on the critical path, and would add a class C change. Revisit if the EEQ phase gets faster than the rest of the step.
+
+## ROCm parity checklist (Dec 18, 2026)
+
+Claude Generated. One RX 9060 XT (gfx1200), fixed-point accumulation; 🤖 AI-generated, ⚙️ machine-tested only.
+
+| Item | Finding | State |
+|---|---|---|
+| static_cn, CPU against ROCm | Not a ROCm defect. With frozen CN the GPU paths (CUDA and ROCm, since `a683f14a`) drop the CN chain rule (`k_cn_chainrule` skipped: the frozen-CN energy has no CN dependence), the CPU applies it with the dCN/dx of the capture geometry (`setCNDerivatives(m_last_cn, m_last_cnf, m_last_dcn)` in `GFNFF::prepareCNAndEEQ`). Energies agree; the forces differ from the second call on, so the trajectories split at the third call. | open, decision (TODO.md) |
+| 32-bit triangular index | `dispPairFromTid`, `k_disp_pairs_count/build`, `k_generate_cn_pairs_count/write` and their launches (`getLaunchConfig64`) take 64-bit indices, as CUDA GA3 | ported |
+| `disp_gen` at an ordered-rows D4 build | the bump sat after the early return of the ordered build, so split helper copies could stay stale; now at the entry of `generateDispersionPairListOnGPU`, as CUDA | ported, never run on two GPUs |
+| Plugin ABI 36-43 | host class layouts (EEQSolver, GFNFF, FFWorkspace, GFNFFParameterSet) from the same headers in both plugins; both export ABI 45 and the same GFN-FF entry points | nothing to port |
+| `eeq_extrapolation`, `eeq_fp32`, `eeq_matrix_free` on the GPU path | read only by the host EEQSolver; the device EEQ (CUDA and ROCm) ignored them without a message | warning, stop under `-gpu_strict` |
+| `cuda_eeq_fp32`, `gpu_d4_fp32` on ROCm | ignored without a message | warning, stop under `-gpu_strict`; `gpu_d4_fp32` not ported (section above) |
+| local-inverse radius on the GPU | `eeq_localinv_radius_bohr`/`_ext_bohr`/`_rebuild_bohr` reach the ROCm device build (`requestLocalInverseDeviceBuild`); no CUDA change since `e825de28` | nothing to port |
+| Phase-1 EEQ per molecule (`eeq_p1_sparse 2`) | host code at the set-up, runs on the ROCm path unchanged | nothing to port |
+
+static_cn evidence (constructed lattice water box, 3000 atoms, cell 31 A, thermostat default, 40 MD steps, n = 1): single
+points identical CPU and ROCm (static mode acts from the second call on); MD energies equal at calls 1 and 2, split at
+call 3; largest CPU-ROCm difference over the 41 rows 0.147 Eh. A CPU build that passes an empty dCN store under frozen
+CN (diagnostic only, not kept) equals ROCm in every row of `.md.csv` (6 decimals). NVE drift over the same 40 steps from
+the lattice start: CPU stale dCN 0.155 Eh, CPU without the chain rule 0.063 Eh, no static_cn 0.049 Eh. The CPU force is
+therefore not the derivative of its own frozen-CN energy; which convention is wanted is open.
+
+Index checks: host copy of the 64-bit map at every row start and end for N = 1000, 46340, 46341, 50000, 100000,
+200000, 0 wrong (the former `int` N(N-1)/2 wraps to -897508648 at N = 50000). Not run on the device above 46341 atoms
+(the card holds about 31000 atoms). Device: `-sp -dump_gradient` md5 of w1k, w4k (no cell) and a 3000-atom box
+identical to the plugin before the change on the default path; on the arrival-order path (`-gfnff.dev_gpu_disp_sort 0
+-gfnff.dev_cn_cells 0`) old and new differ by at most 4.2e-16 Eh/Bohr, the same as two runs of the old plugin (that path
+is not bitwise run to run). Gates (w1k, caffeine SP and MD md5) unchanged; ROCm static_cn MD rows unchanged.
+Not tested: the multi-GPU split with the `disp_gen` change (one GPU here), the CUDA compile of the shared warning code.

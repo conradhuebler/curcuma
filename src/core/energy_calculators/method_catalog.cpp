@@ -136,7 +136,7 @@ const std::vector<MethodParamGroup> kGroups = {
                                                "lmp2_residual_threshold", "lmp2_max_iter", "lmp2_diis", "lmp2_check",
                                                "lmp2_max_memory_mb", "lmp2_fit", "lmp2_fit_domain", "lmp2_fit_radius", "lmp2_ao_cut" }, {}, "" },
     // force fields
-    { "gfnff_all", "", "gfnff", {}, {}, "Module gfnff (also reached as -eeq_solver.<name>). GPU switches apply only with -gpu cuda|rocm." },
+    { "gfnff_all", "", "gfnff", {}, {}, "Module gfnff (also reached as -eeq_solver.<name>). GPU switches apply only with -gpu cuda|rocm; the device EEQ ignores eeq_fp32, eeq_matrix_free and eeq_extrapolation, and ROCm ignores cuda_eeq_fp32 and gpu_d4_fp32 (warning, stop under -gpu_strict)." },
     { "gfnff_external", "Provider (Fortran GFN-FF)", "gfnff_external", {}, {}, "Read by the external Fortran GFN-FF wrapper (USE_GFNFF builds)." },
     { "forcefield_all", "", "forcefield", {}, {},
       "Module forcefield (ForceFieldGenerator). Not every parameter applies to every force field (h4/hh: hydrogen-bond corrections). "
