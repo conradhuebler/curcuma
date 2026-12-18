@@ -71,3 +71,7 @@ from the dense direct-Ewald matrix while the energy is PME (all backends, see GF
 list has the CUDA cell list since Dec 17, 2026 (`-gfnff.dev_ewald_cells 0` = all-pairs, bitwise the same results on
 three water boxes with and without PME); the candidate search itself takes 10-14 ms at 24000 atoms, not the 123 ms quoted
 here before (GFNFF_PME.md, ROCm).
+
+## ROCm state of item 5, `gpu_d4_fp32` (Dec 18, 2026)
+
+Not ported. On the RX 9060 XT the D4 energy/force kernels take 12.3 to 13.5 ms of a 217 ms MD step at 24000 atoms (water box, `-verbosity 3`, 3 steps, n = 1). The step is bound by the EEQ solve (168 ms, 77.5 % of the call), and D4 is charge independent, so it runs under the EEQ time. An FP32 D4 kernel would save at most the 13 ms of kernel time, none of it on the critical path, and would add a class C change. Revisit if the EEQ phase gets faster than the rest of the step.
