@@ -107,8 +107,9 @@ waters; 8 x 10 x 14 and 14 x 8 x 10 waters; 4 NaCl; 2 Na+ with `-charge 2 -gfnff
 The CUDA numbers in the section Accuracy (other boxes of similar size) are 2.7e-7 to 5.0e-7 Eh/A at the defaults and
 5e-10 to 1.6e-9 at order 8 / 0.6 Bohr.
 
-On the cubic 3000-atom box ROCm and CPU differ by 8.3e-6 Eh and 4.3e-8 Eh/A with or without PME, also with the
-plugin before the port; this was not examined.
+On the cubic 3000-atom box ROCm and CPU differed by 8.3e-6 Eh and 4.3e-8 Eh/A with or without PME; the cause was
+the D4 evaluation radius at L/2 on a lattice-built box, not PME (fixed Dec 17, 2026, see WP-PERIODIC-NONBONDED.md,
+"Pairs at exactly L/2"); since then they agree to 7.5e-12 Eh (direct sum) and 1.3e-10 Eh with PME (gradients 7.5e-12 and 3.6e-14 Eh/A).
 
 Mesh against the direct sum, cubic box, ROCm (largest force deviation in Eh/A, energy deviation in brackets):
 
@@ -137,7 +138,13 @@ threads:
 
 1536 atoms is the smallest water box the H-bond search radius (21.2 Bohr below L_min/2) allows; PME was faster on
 ROCm at every size measured, so no crossover was found. At 24000 atoms the energy call takes 181 ms with PME (median),
-of which 123 ms is the set-up of the EEQ operator (device Ewald pair list and kernel; the candidate search is all-pairs on ROCm, CUDA has a cell list).
+The device Ewald set-up per geometry (`-gfnff.dev_ewald_profile 1`, one single point) takes about 25 ms of it: candidate
+search and list 10.3 ms with the cell list (6 x 6 x 6 cells), 14.2 ms with the all-pairs search, kernel values 10.1 ms;
+the MD step is dominated by the EEQ pcg (195 of 208 ms in the step trace). ROCm and CUDA search candidates with a cell
+list (edge r_cut + 0.1 Bohr, at least 3 cells per edge; ROCm also needs more than 27 cells, because 3 x 3 x 3 prunes
+nothing); the list equals the all-pairs one (`-gfnff.dev_ewald_cells 0`) entry for entry. MD step medians, n = 3,
+PME, cell list vs all-pairs: 14.5 vs 14.5 ms (3000 atoms, too few cells, same path), 84.2 vs 84.0 ms (12288),
+187.5 vs 190.8 ms (24000); 34 MiB more device memory at 24000 atoms (unsorted row copy).
 Device memory used (peak of `-gfnff.dev_vram 1`): 15418 MiB with PME and 16130 MiB without at 24000 atoms; 31944 atoms
 do not fit either way (out of memory in the workspace set-up, before the Ewald part).
 

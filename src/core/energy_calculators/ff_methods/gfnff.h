@@ -432,7 +432,7 @@ PARAM(dev_eeq_mixed, String, "", "Developer option (diagnostics or A/B switch), 
 PARAM(dev_eeq_no_reuse, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_EEQ_NO_REUSE.", "Developer", {})
 PARAM(dev_eeq_p1_test_min_atoms, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_P1_TEST_MIN_ATOMS.", "Developer", {})
 PARAM(dev_eeq_p1_trace, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_P1_TRACE.", "Developer", {})
-PARAM(dev_ewald_cells, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_EWALD_CELLS.", "Developer", {})
+PARAM(dev_ewald_cells, String, "", "Developer option: 0 = build the CUDA and ROCm device Ewald real-space pair list of a periodic cell by the all-pairs search instead of the cell list (same list). Former environment variable CURCUMA_GFNFF_EWALD_CELLS.", "Developer", {})
 PARAM(dev_ewald_device_fail, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_EWALD_DEVICE_FAIL.", "Developer", {})
 PARAM(dev_ewald_profile, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_EWALD_PROFILE.", "Developer", {})
 PARAM(dev_gpu_disp_sort, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GPU_DISP_SORT.", "Developer", {})

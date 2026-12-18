@@ -67,5 +67,7 @@ virial summed per block). No plugin ABI change: the virtual `EwaldDeviceOps::con
 section ROCm. ctests `gfnff_rocm_pme`, `gfnff_rocm_pbc_virial_pme`.
 
 Open points found on the way (not changed here): with up to `eeq_ewald_dense_max_atoms` atoms the EEQ charges come
-from the dense direct-Ewald matrix while the energy is PME (all backends, see GFNFF_PME.md); the ROCm device Ewald pair
-list is an all-pairs search (123 of 181 ms per energy call at 24000 atoms with PME).
+from the dense direct-Ewald matrix while the energy is PME (all backends, see GFNFF_PME.md). The ROCm device Ewald pair
+list has the CUDA cell list since Dec 17, 2026 (`-gfnff.dev_ewald_cells 0` = all-pairs, bitwise the same results on
+three water boxes with and without PME); the candidate search itself takes 10-14 ms at 24000 atoms, not the 123 ms quoted
+here before (GFNFF_PME.md, ROCm).
