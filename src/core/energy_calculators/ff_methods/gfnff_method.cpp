@@ -1772,7 +1772,16 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
         // Distribute to CPU ForceField/workspace (skip for GPU-only path)
         if (!gpu_only) {
             if (m_workspace) {
-                m_workspace->setCNDerivatives(m_last_cn, m_last_cnf, m_last_dcn);
+                // Claude Generated (Dec 18, 2026): with frozen CN (static_cn after the capture) the energy no longer
+                // depends on the coordinates through CN, so its derivative is the force without the CN chain rule
+                // (dE/dx of the frozen energy; CUDA and ROCm skip k_cn_chainrule). The capture-geometry dCN/dx used
+                // here before gave a force that is not the derivative of the energy (docs/GFNFF_PME_ROCM_PORT.md).
+                if (reuse_cn) {
+                    CNDerivStore no_dcn;
+                    m_workspace->setCNDerivatives(m_last_cn, m_last_cnf, no_dcn);
+                } else {
+                    m_workspace->setCNDerivatives(m_last_cn, m_last_cnf, m_last_dcn);
+                }
                 if (m_d4_generator) {
                     m_workspace->setDC6DCNPtr(&m_d4_generator->getDC6DCN());
                 }

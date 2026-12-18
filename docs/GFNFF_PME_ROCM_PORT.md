@@ -102,3 +102,5 @@ identical to the plugin before the change on the default path; on the arrival-or
 -gfnff.dev_cn_cells 0`) old and new differ by at most 4.2e-16 Eh/Bohr, the same as two runs of the old plugin (that path
 is not bitwise run to run). Gates (w1k, caffeine SP and MD md5) unchanged; ROCm static_cn MD rows unchanged.
 Not tested: the multi-GPU split with the `disp_gen` change (one GPU here), the CUDA compile of the shared warning code.
+
+`static_cn` force convention (Dec 18, 2026): decided that CPU and GPU both use the force of the frozen energy, without the CN chain rule. The CPU now passes an empty dCN store when CN is frozen (`reuse_cn` in `gfnff_method.cpp`). Checked: 3000-atom water box, 40 MD steps, CPU and ROCm agree at print resolution (6 decimals) in Epot and Etot; NVE drift 0.063 Eh against 0.155 Eh before (n = 1). Test `gfnff_rocm_static_cn` (1536-atom box, 20 MD steps, CPU against ROCm, limit 1e-4 Eh; measured 0; with the old CPU behaviour 6.0e-2 Eh, so it fails there). Not done: a finite-difference test of the frozen surface.

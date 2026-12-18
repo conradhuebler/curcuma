@@ -1643,6 +1643,14 @@ if(Python3_Interpreter_FOUND)
                          $<TARGET_FILE:curcuma>)
         set_tests_properties(gfnff_rocm_pme
             PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
+        # Claude Generated (Dec 18, 2026): -gfnff.static_cn true, CPU and ROCm MD on a constructed periodic water box
+        # (force of the frozen-CN energy without the CN chain rule). docs/GFNFF_PME_ROCM_PORT.md
+        add_test(NAME gfnff_rocm_static_cn
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_rocm_static_cn.py
+                         $<TARGET_FILE:curcuma>)
+        set_tests_properties(gfnff_rocm_static_cn
+            PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
         # Native GFN2 on ROCm: -gpu_eigensolver_devices / -gpu_density_devices with two devices are refused with a
         # counted fallback (-gpu_strict exit 3), no multi-GPU eigensolver on ROCm.
         add_test(NAME xtb_rocm_multi_gpu_refusal
