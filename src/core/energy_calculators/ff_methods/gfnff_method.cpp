@@ -13340,7 +13340,12 @@ GFNFF::D4RadiiBohr GFNFF::dispersionRadiiBohr() const
         if (!(r.eval < half)) {
             // Just below L_min/2: the minimum image is unique for every distance the kernel
             // evaluates (a pair at exactly L/2 has two equidistant images; it is excluded).
-            r.eval = std::nextafter(half, 0.0);
+            // Dec 17, 2026 (Claude Generated): a relative margin of 1e-12 instead of nextafter(L/2, 0).
+            // On a lattice-built box (water every L/10) 40500 pairs sit at exactly L/2; with the
+            // one-ulp cap their rounded minimum-image distance decided inclusion, so CPU, ROCm (and
+            // CUDA, same host radius) each counted another subset (CPU vs ROCm 8.3e-6 Eh at 3000
+            // atoms). The margin (~3e-11 Bohr) is far above the rounding of r (~1e-14 Bohr).
+            r.eval = half * (1.0 - 1e-12);
             r.build = std::min(r.build, r.eval + (D4ParameterGenerator::PAIR_BUILD_CUTOFF_BOHR
                                                   - D4ParameterGenerator::PAIR_EVAL_CUTOFF_BOHR));
             r.capped = true;

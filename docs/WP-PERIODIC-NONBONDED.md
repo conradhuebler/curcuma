@@ -194,7 +194,7 @@ HB/XB, bonded terms, topology bonds and ATM still use plain distances; the long-
   pair list `i < j` at the minimum-image distance, each pair once, never images.
 - **Radii, one source**: `GFNFF::dispersionRadiiBohr()` (eval, build, capped) is read by `applyDispersionCutoff`,
   `dispersionSkinBohr`, `activeCutoffsBohr`, the generator and the verbosity-2 table. Without a cell: 50 / 60, capped by
-  `dispersion_cutoff_bohr` as before. With a cell and no user cutoff the evaluation radius becomes `nextafter(L_min/2, 0)`
+  `dispersion_cutoff_bohr` as before. With a cell and no user cutoff the evaluation radius becomes `L_min/2 (1 - 1e-12)` (`nextafter(L_min/2, 0)` before Dec 17, 2026, see "Pairs at exactly L/2" below)
   when 50 is not below it, the list radius eval + 10; verbosity 1 prints "D4 evaluation cutoff reduced from X to Y Bohr
   (L/2); long-range tail correction not yet applied". An explicit cutoff >= L_min/2 is still an error.
 - **Why the build radius may exceed L/2** (comment in `activeCutoffsBohr`): the list stores pairs, the kernel forms the
@@ -228,6 +228,17 @@ HB/XB, bonded terms, topology bonds and ATM still use plain distances; the long-
   only if r_ij + r_jk < L/2, so with the 25 Bohr ATM cutoff a cell needs L > 100 Bohr or a per-triple image choice.
   The bonded ATM (batm, 1,4 pairs) is a bonded term and shares their state (fine for intact molecules, wrong for torn ones).
 - Human production testing pending.
+
+### Pairs at exactly L/2 (Dec 17, 2026, Claude Generated; 🤖, ⚙️ one box)
+
+On a lattice-built cubic water box (3000 atoms, one water every L/10) 40500 pairs (27000 H-H, 13500 O-O) lie at exactly
+L/2, where both images are equidistant. With the evaluation radius `nextafter(L/2, 0)` the rounding of each pair's
+minimum-image distance decided whether it was counted (6480 of them in a host recomputation), and CPU and ROCm counted
+different subsets: 8.3e-6 Eh and 4.3e-8 Eh/A apart, and 1.26e-4 Eh below the same run with an explicit cutoff of
+29.2907499 Bohr. The radius is now `L/2 (1 - 1e-12)` (`GFNFF::dispersionRadiiBohr`, read by CPU, CUDA and ROCm); on that
+box the D4 pair energy equals the explicit-cutoff run, CPU and ROCm agree to 7.5e-12 Eh and 7.5e-12 Eh/A. The default
+periodic energy of such boxes changes (class C); a box without pairs within 3e-11 Bohr of L/2 is unchanged. CUDA was not
+run.
 
 ### Cutoff dependence measured in A3a (clusters, no cell; input for A3c)
 
@@ -1504,7 +1515,7 @@ On `feature/bulk` (base `71761fad`), CPU only. Prerequisite for a barostat (N2, 
   Background `-pi Q^2/(2 a^2 V)` and Gaussian background `(pi Q/V) sum q alp` are ~ 1/V: `Xi_ab = E delta_ab`, trace 3E.
   Charges are fixed (Hellmann-Feynman: the Phase-2 charges are stationary with the constraints, B3), alpha is fixed.
 - **D4 tail** (A3c) at fixed absolute r_c: `E_tail ~ 1/V`, so `Xi_ab = E_tail delta_ab` (trace 3 E_tail), plus its dE/dCN
-  through the chain rule. Note: with the default `dispersion_cutoff_bohr` 0 the evaluation radius is `nextafter(L_min/2)`
+  through the chain rule. Note: with the default `dispersion_cutoff_bohr` 0 the evaluation radius is `L_min/2 (1 - 1e-12)`
   and would follow a strain; the energy the virial belongs to is the one with r_c held fixed (the test sets an absolute
   cutoff; a barostat must either hold r_c fixed or differentiate r_c(L) as well).
   The reported pressure adds the crossing-pair correction 3 E6 + 5 E8 since V-LRC (section below, `pressure_lrc`).
