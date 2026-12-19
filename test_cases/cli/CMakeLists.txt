@@ -512,9 +512,28 @@ add_cli_test(analysis 02_scattering_options)
 add_cli_test(routing 01_flat_param_routing)
 add_cli_test(routing 02_roundtrip_replay)
 add_cli_test(routing 03_confsearch_param_routing)   # ConfSearch registry migration guard
+
 add_cli_test(routing 04_numeric_bool_flags)          # -write_trajectory 0|1 and other numeric Bool flags (Nov 2026)
 add_cli_test(routing 05_unknown_key_warning)         # unknown flags are reported, known ones are not (Nov 2026)
+# Claude Generated (Dec 2026): SCF state file of native GFN2 and native QM, docs/WAVEFUNCTION_IO.md
+add_cli_test(wavefunction 01_scf_state_file)
+if(USE_CUDA)   # device SCF loop of the native QM; skips (exit 77) without a device
+    add_cli_test(wavefunction 02_scf_state_file_gpu)
+    set_tests_properties(cli_wavefunction_02_scf_state_file_gpu PROPERTIES TIMEOUT 600 RESOURCE_LOCK "gpu" LABELS "gpu;qm_gpu" SKIP_RETURN_CODE 77)
+endif()
 add_cli_test(routing 06_annotation_warning)           # enum/min/max violations are reported (Nov 2026)
+add_cli_test(routing 04_qm_scf_routing)             # shared scf / qm flags for native hf, hf-3c (Oct 2026)
+add_cli_test(routing 05_method_help)                # -help <method>, -help methods, unread-parameter warning (Oct 31 2026)
+# Claude Generated (Oct 31 2026): every MethodFactory name and every registered parameter of a method module is declared
+# in the method catalog (src/core/energy_calculators/method_catalog.cpp, docs/METHODS_OVERVIEW.md).
+add_test(NAME method_catalog_consistency COMMAND $<TARGET_FILE:curcuma> -check_method_catalog
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(method_catalog_consistency PROPERTIES TIMEOUT 60 LABELS "cli;routing")
+# The knob x method table in docs/METHODS_OVERVIEW.md must be the output of the code table (no second copy that drifts).
+add_test(NAME method_catalog_knob_table
+         COMMAND bash -c "diff <($<TARGET_FILE:curcuma> -check_method_catalog knobs | grep '^|') <(sed -n '/knob-table-begin/,/knob-table-end/p' '${CMAKE_SOURCE_DIR}/docs/METHODS_OVERVIEW.md' | grep '^|')"
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(method_catalog_knob_table PROPERTIES TIMEOUT 60 LABELS "cli;routing")
 
 # =============================================================================
 # Error Handling Tests (6 scenarios) - Phase 1-2 Implementation
@@ -529,6 +548,7 @@ add_cli_test(errors 03_permission_denied)
 add_cli_test(errors 04_typo_method)
 add_cli_test(errors 05_method_not_compiled)
 add_cli_test(errors 06_list_methods)
+add_cli_test(errors 07_qm_periodic_refused)     # native QM + unitcell = error, never the vacuum energy (Nov 2026)
 
 # =============================================================================
 # SQM Method Validation Tests
@@ -635,6 +655,8 @@ set_tests_properties(cli_deltaml_06_gpu_path PROPERTIES TIMEOUT 300 SKIP_RETURN_
 # Claude Generated (Oct 2026): -md.seed seeds the initial velocities; no seed keeps the legacy sequence.
 add_cli_test(simplemd 16_md_seed)
 set_tests_properties(cli_simplemd_16_md_seed PROPERTIES TIMEOUT 120 LABELS "simplemd;gfnff")
+add_cli_test(simplemd 17_hold_atoms_bonds)
+set_tests_properties(cli_simplemd_17_hold_atoms_bonds PROPERTIES TIMEOUT 120 LABELS "simplemd;curcumaopt;gfnff")
 
 message(STATUS "Added CLI test scenarios with build directory isolation")
 message(STATUS "  - Tests execute from: ${CMAKE_CURRENT_BINARY_DIR}/category/test_name")

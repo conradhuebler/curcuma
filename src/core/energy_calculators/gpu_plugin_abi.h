@@ -113,6 +113,18 @@
 // devel/methods branch, after d4dbdfc5:
 // 29 = Nov 2026, ROCm parity (feature/rocm-parity, A3): GpuScfBackend::periodicStageOnDevice (new virtual in the
 //      shared SCF backend interface, used by the periodic ROCm stages).
+// 30 = Nov 27 2026, merge of feature/qm (native QM on CUDA) into devel/methods: new C entry points
+//      curcuma_cuda_create_qm_* / *_device_info and the qm_gpu_*_backend.h interfaces implemented in the CUDA plugin
+//      and called by QMEngine in the executable. Raised by the merge itself (rule "new C entry points"); the merged
+//      CUDA plugin was built and run on one RTX 5090 in that session, the ROCm plugin was not built.
+// 31 = Nov 28 2026, feature/qm-gpu-rijk: new C entry point curcuma_cuda_create_qm_ri_v2 taking qmint::QMGpuRISetup
+//      (column-compact RI-JK tensor, FP64 emulation of the exchange GEMMs; docs/QM_RI_GPU_2026-11.md).
+// 32 = Dec 4 2026, feature/qm-periodic-gpu: new C entry point curcuma_cuda_create_qm_pbc_recip taking
+//      qmpbc::GpuPbcRecipSetup, curcuma_cuda_create_qm_pbc_exchange taking qmpbc::GpuPbcExchangeSetup and
+//      curcuma_cuda_create_qm_pbc_fit taking qmpbc::GpuPbcFitSetup (periodic native
+//      QM on CUDA; docs/QM_PERIODIC_2026-11.md section GPU).
+
+// Numbering on origin/devel/methods before the merge below (its 29-31 are different layouts than 29-31 above):
 // 29 = Nov 27, 2026, -xtb.fast_cpu (XTB gained m_fast_eig, m_fast_ints, m_fast_atm, m_fast_reduce; D4Evaluator gained m_fast_pow).
 //      Raised independently of the ROCm 29 above on another branch; the two 29s are different layouts.
 // 30 = Nov 27, 2026, -xtb.fast_cpu levers place/icut (XTB gained m_fast_place, m_fast_icut, m_icut_bohr).
@@ -156,9 +168,44 @@
 //      -> share_onium_counterion_mode (int) plus RevSettings::system_charge (FFWorkspace layout) (Claude Generated).
 //      Dec 19, 2026 (RWP-Q Q36): modes 1-4 removed, values 0/5/6 kept; no layout change, ABI stays 51.
 
+// Numbers 30-45 of branch feature/gfnff-large-systems (merged Dec 19, 2026; they name other layouts than the
+// revgfnff numbers 32-51 above, a plugin of either line does not match this core):
+// 33 = Dec 5 2026, merge of origin/devel/methods (XTB/D4Evaluator fast_cpu members, ROCm periodicStageOnDevice) with the
+//      native QM RI-JK / periodic entry points of 30-32 above.
+// 34 = Dec 5 2026, merge of the SCF state file (branch feature/wavefunction-restart, there numbered 32 and 33
+//      for different layouts than devel/methods): XTB m_wf_* members, GpuScfBackend::supportsScfState,
+//      residentGetState, residentSetMixer.
+// 35 = Dec 14 2026, feature/gfnff-large-systems (GFN-FF memory at large N): GFNFF lost m_bond_orders (Vector) and
+//      gained m_bond_order_count (Eigen::Index); GFNFFTopology::pi_bond_orders is a PiBondOrderTable (huckel_solver.h)
+//      instead of std::vector<double>; lin()/triIdx() return int64. EEQSolver layout unchanged (static helpers only).
+// 36 = Dec 14 2026, feature/gfnff-large-systems (levers H4, H5, H11): EEQSolver gained m_inline_distances,
+//      m_ppcg_packed and m_phase2_packed (PackedUpperBlocks, packed Phase-2 matrix); FFWorkspace gained the compact
+//      D4 pair storage (m_d4_compact, m_d4c_*, m_d4_atom_zeta; m_d4_dispersions is mutable).
+// 37 = Dec 14 2026, feature/gfnff-large-systems (lever H18): GFNFFParameterSet gained d4_compact (D4CompactPairList,
+//      gfnff_parameters.h); FFWorkspace member layout unchanged (D4PairCompact moved to gfnff_parameters.h).
+// 38 = Dec 15 2026, feature/gfnff-large-systems (C1, -gfnff.eeq_fp32): EEQSolver::PackedUpperBlocks gained fp32/fdata,
+//      EEQSolver gained m_fp32_free_in (Phase2FreeInputs), m_eeq_fp32 and the FP32 variant/counter members.
+// 39 = Dec 15 2026, feature/gfnff-large-systems (C2-2, -gfnff.eeq_matrix_free): EEQSolver gained m_eeq_matrix_free,
+//      m_phase2_free_active, m_free_fallbacks, m_matrix_free_skip_reported.
+// 40 = Dec 16 2026, feature/gfnff-large-systems (P2-1, packed Phase-1 EEQ matrix): EEQSolver gained
+//      m_ppcg_packed_tiles and m_packed_fallback_expand (std::function).
+// 41 = Dec 16 2026, feature/gfnff-large-systems (P2-2, set-up Phase 2 with inline distances): EEQSolver gained
+//      m_inline_plain.
+// 42 = Dec 16 2026, feature/gfnff-large-systems (H8, ppcg start vector from eeq_extrapolation): EEQSolver gained
+//      m_ppcg_q_hist, m_ppcg_hist_geom, m_ppcg_hist_frag, m_ppcg_hist_step, m_ppcg_hist_last_iters,
+//      m_eeq_extrap_max_step, m_ppcg_extrap_count, m_ppcg_extrap_resets.
+// 43 = Dec 16 2026, feature/gfnff-large-systems (lgfnff LG0a, one cutoff set): GFNFF gained m_cutoffs
+//      (GFNFFCutoffs), EEQSolver gained m_eeq_distance_cutoff_base.
+
+// 44 (Dec 2026): EEQSolver gained m_ppcg_sparse (constant + sparse Phase-1 matrix).
+// 45 = Dec 2026, lgfnff: EwaldDeviceOps::configurePme (new virtual), FFWorkspaceGPU::setD4PairFP32.
+// 52 = Dec 19, 2026, merge of origin/feature/gfnff-large-systems (ABI 45 there) into revgfnff (ABI 51): both lines
+//      used 33-45 for different layouts, so the number is raised past both; the core holds the union of both member
+//      sets (Claude Generated).
+
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 51
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 52
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

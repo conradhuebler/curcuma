@@ -732,6 +732,8 @@ void launch_k_repulsion_blend(double* virial, dim3 grid, dim3 block, cudaStream_
 
 // ============================================================================
 // Kernel 2b: Repulsion with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): Halves register pressure for intermediates.
 // Same formula as k_repulsion, but distances/exp computed in float.
 // FP64 accumulation boundaries at add_grad() and blockReduceAddEnergy().
@@ -2452,6 +2454,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_batm_vir(
 
 // ============================================================================
 // Kernel 9b: Bonded ATM with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): Saves ~35 registers on distance/angle intermediates.
 // Same formula as k_batm, FP64 accumulation at add_grad()/blockReduceAddEnergy().
 // ============================================================================
@@ -2841,6 +2845,8 @@ __global__ __launch_bounds__(512) void k_xbonds_vir(
 
 // ============================================================================
 // Kernel 11b: Halogen Bonds with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): FP32 for distance/damping intermediates.
 // Same formula as k_xbonds, FP64 at add_grad()/blockReduceAddEnergy().
 // ============================================================================
@@ -4303,8 +4309,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_count(
     double        extra_bohr,
     int*          d_count)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     // Map linear tid to upper-triangle (i,j) with i<j
@@ -4312,10 +4318,11 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_count(
     // Solve i*(2*N - i - 1)/2 <= tid for i
     int i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
     // Correct rounding drift
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    int offset_i = i * (2 * N - i - 1) / 2;
-    int j = tid - offset_i + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    const long long offset_i = static_cast<long long>(i) * (n2 - i - 1) / 2;
+    int j = static_cast<int>(tid - offset_i + i + 1);
 
     if (j >= N) return;
 
@@ -4354,16 +4361,17 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_write(
     int*          idx_j,
     double*       rcov_sum)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     // Same mapping as Pass 1
     int i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    int offset_i = i * (2 * N - i - 1) / 2;
-    int j = tid - offset_i + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    const long long offset_i = static_cast<long long>(i) * (n2 - i - 1) / 2;
+    int j = static_cast<int>(tid - offset_i + i + 1);
 
     if (j >= N) return;
 
@@ -4468,12 +4476,15 @@ __device__ inline double zetaChargeScaleDev(double zeff, double c, double q)
 
 /// Map a linear upper-triangle index tid -> (i,j), i<j (same arithmetic as the
 /// CN pair kernels so the surviving pair *set* matches).
-__device__ inline void dispPairFromTid(int tid, int N, int& i, int& j)
+/// GA3 (Dec 2026, Claude Generated): 64-bit tid and offsets (N (N-1)/2 and i (2N-i-1) overflowed int above 46341
+/// atoms); the double estimate is the same number (int and long long convert exactly), so the same (i, j).
+__device__ inline void dispPairFromTid(long long tid, int N, int& i, int& j)
 {
     i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    j = tid - i * (2 * N - i - 1) / 2 + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    j = static_cast<int>(tid - static_cast<long long>(i) * (n2 - i - 1) / 2 + i + 1);
 }
 
 __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_count(
@@ -4485,8 +4496,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_count(
     double        cutoff_sq,
     int*          d_count)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     int i, j;
@@ -4533,8 +4544,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_build(
     double*       out_zeta,
     double*       out_rcut)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     int i, j;
@@ -4747,6 +4758,479 @@ __global__ __launch_bounds__(kDispRowThreads) void k_disp_rows_build(
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// GA2 (Dec 2026, Claude Generated): compact device D4 pair list, 8 B per pair instead of 64 B.
+// The full list holds per pair (i, j), C6, r4r2ij, R0^2, zetac6, r_cut and dC6/dCN(i), dC6/dCN(j). Without a
+// cell and with the per-step C6 refresh of the tabulated dc6dcn path every one of them is a function of per-atom
+// or per-element data: r4r2ij and R0^2 of the element pair, zetac6 = zeta_i zeta_j (k_disp_atom_zeta), r_cut one
+// number, C6 and dC6/dCN from the partner tables A/W of k_d4_partner_tables and gw/dgw. The compact path keeps
+// (i, j) only and evaluates the rest in k_dispersion_compact with the statements of the kernels that wrote them
+// (k_disp_rows_build, k_dc6dcn_per_pair_tab, k_dispersion). Energy and gradient are fixed-point sums (fix_add),
+// so only the per-pair contribution has to be the same double; the summation order does not matter.
+// Gate: energy/gradient md5 and CURCUMA_GFNFF_LISTHASH=1 (k_disp_compact_expand rebuilds the full columns).
+// ---------------------------------------------------------------------------
+
+/// GA2: r4r2ij and R0^2 per ordered element-type pair (ta = type of i, tb = type of j), statements of
+/// k_disp_rows_build. FFWorkspaceGPU checks them bit for bit against k_disp_rows_build itself on a test system.
+__global__ void k_disp_type_pair_tables(int nt, const int* __restrict__ type_z, const double* __restrict__ sqrtzr4r2,
+    double a1, double a2, double* __restrict__ r4r2_tab, double* __restrict__ r0sq_tab)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= nt * nt) return;
+    const int ta = tid / nt, tb = tid % nt;
+    int ei = type_z[ta] - 1, ej = type_z[tb] - 1;
+    double si = sqrtzr4r2[ei];
+    double sj = sqrtzr4r2[ej];
+    double r4r2ij = 3.0 * si * sj;
+    double t = a1 * sqrt(r4r2ij) + a2;
+    double r0_sq = t * t;
+    r4r2_tab[tid] = r4r2ij;
+    r0sq_tab[tid] = r0_sq;
+}
+
+/// GA2: k_disp_rows_build without the per-pair values: same pair test, same (i, j) order, only out_i / out_j.
+__global__ __launch_bounds__(kDispRowThreads) void k_disp_rows_build_idx(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_sq, const int* __restrict__ row_off, int* out_i, int* out_j)
+{
+    using Scan = cub::BlockScan<int, kDispRowThreads>;
+    __shared__ typename Scan::TempStorage tmp;
+    const int i = blockIdx.x;
+    if (i >= N) return;
+    const int zi = atom_types[i];
+    if (zi < 1 || zi > D4_MAX_ELEM) return;   // uniform per block: no thread reaches the scan
+    const DispRowCell fc = dispRowCell();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    int base = row_off[i];
+    for (int j0 = i + 1; j0 < N; j0 += kDispRowThreads) {
+        const int j = j0 + threadIdx.x;
+        const int flag = (j < N && dispRowPairIn(cx, cy, cz, atom_types, i, j, cutoff_sq, fc, cut_lo, cut_hi)) ? 1 : 0;
+        int pos = 0, tile_total = 0;
+        Scan(tmp).ExclusiveSum(flag, pos, tile_total);
+        if (flag) {
+            const int slot = base + pos;
+            out_i[slot] = i;
+            out_j[slot] = j;
+        }
+        base += tile_total;
+        __syncthreads();   // the scan storage is reused by the next tile
+    }
+}
+
+/// GA2: the full-list columns of pairs [0, n) from the compact data (LISTHASH diagnostics and the expansion before a
+/// multi-GPU dispersion split). C6 with the statements of k_disp_rows_build from gw (the build-time weights);
+/// every output pointer may be null.
+__global__ void k_disp_compact_expand(int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j,
+    const int* __restrict__ atom_types, const int* __restrict__ atype_idx, int nt,
+    const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom,
+    double r_cut, const double* __restrict__ gw, const double* __restrict__ c6_flat,
+    double* out_C6, double* out_r4r2, double* out_r0sq, double* out_zeta, double* out_rcut)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= n) return;
+    const int i = idx_i[tid], j = idx_j[tid];
+    const int tp = atype_idx[i] * nt + atype_idx[j];
+    if (out_C6) {
+        const int zi = atom_types[i], zj = atom_types[j];
+        int ei = zi - 1, ej = zj - 1;
+        int nri = d_refn_const[ei];
+        int nrj = d_refn_const[ej];
+        size_t c6_base = (size_t)ei * D4_MAX_ELEM * D4_MAX_REF * D4_MAX_REF
+                       + (size_t)ej * D4_MAX_REF * D4_MAX_REF;
+        int gi = i * D4_MAX_REF;
+        int gj = j * D4_MAX_REF;
+        double c6 = 0.0;
+        for (int ri = 0; ri < nri; ++ri) {
+            double wi = gw[gi + ri];
+            size_t b = c6_base + (size_t)ri * D4_MAX_REF;
+            for (int rj = 0; rj < nrj; ++rj) {
+                double c6ref = c6_flat[b + rj];
+                if (fabs(c6ref) < 1e-20) continue;
+                c6 += wi * gw[gj + rj] * c6ref;
+            }
+        }
+        out_C6[tid] = c6;
+    }
+    if (out_r4r2) out_r4r2[tid] = r4r2_tab[tp];
+    if (out_r0sq) out_r0sq[tid] = r0sq_tab[tp];
+    if (out_zeta) { double zsi = zeta_atom[i]; double zsj = zeta_atom[j]; out_zeta[tid] = zsi * zsj; }
+    if (out_rcut) out_rcut[tid] = r_cut;
+}
+
+/// GA2: k_dispersion on the compact list. Per pair inside r_cut: C6 and dC6/dCN with the statements of
+/// k_dc6dcn_per_pair_tab (partner tables A/W of this step), r4r2ij / R0^2 from the type-pair tables, zetac6 from the
+/// per-atom zeta, then the statements of k_dispersion. GRAD false = the energy-mode launch (no dC6/dCN, no dE/dCN; the gradient is added as there).
+template <bool GRAD>
+__global__ GFNFF_KERNEL_BOUNDS void k_dispersion_compact(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ atom_types,
+    const int*    __restrict__ atype_idx,
+    int           nt,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ A,
+    const double* __restrict__ W,
+    const double* __restrict__ r4r2_tab,
+    const double* __restrict__ r0sq_tab,
+    const double* __restrict__ zeta_atom,
+    double        r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    long long local_Efx = 0;
+
+    const int stride = gridDim.x * blockDim.x;
+    for (int tid = blockIdx.x * blockDim.x + threadIdx.x; tid < n; tid += stride) {
+        int i = idx_i[tid], j = idx_j[tid];
+        double dx = cx[i] - cx[j];
+        double dy = cy[i] - cy[j];
+        double dz = cz[i] - cz[j];
+        applyMIC(dx, dy, dz);
+        double r2 = dx*dx + dy*dy + dz*dz;
+        double rij = sqrt(r2);
+
+        if (rij <= r_cut && rij >= 1e-10) {
+            // k_dc6dcn_per_pair_tab (ai = i, aj = j)
+            const int ti = atype_idx[i], tj = atype_idx[j];
+            const int nri = d_refn_const[atom_types[i] - 1], nrj = d_refn_const[atom_types[j] - 1];
+            const double* Aij = A + (static_cast<size_t>(i) * nt + tj) * D4_MAX_REF;
+            double c6 = 0.0, dji = 0.0, dij = 0.0;
+            for (int rj = 0; rj < nrj; ++rj) {
+                c6  += gw[j * D4_MAX_REF + rj] * Aij[rj];
+                if (GRAD) dji += dgw[j * D4_MAX_REF + rj] * Aij[rj];
+            }
+            if (GRAD) {
+                const double* Wji = W + (static_cast<size_t>(j) * nt + ti) * D4_MAX_REF;
+                for (int ri = 0; ri < nri; ++ri)
+                    dij += dgw[i * D4_MAX_REF + ri] * Wji[ri];
+            }
+            const int tp = ti * nt + tj;
+            const double r4r2 = r4r2_tab[tp];
+            const double zsi = zeta_atom[i], zsj = zeta_atom[j];
+            const double zeta = zsi * zsj;
+
+            // k_dispersion
+            double r4   = r2  * r2;
+            double r6   = r4  * r2;
+            double r0s  = r0sq_tab[tp];
+            double r0_6 = r0s * r0s * r0s;
+            double t6   = 1.0 / (r6 + r0_6);
+            double r8   = r6  * r2;
+            double r0_8 = r0_6 * r0s;
+            double t8   = 1.0 / (r8 + r0_8);
+
+            double disp_sum = t6 + 2.0 * r4r2 * t8;
+            local_Efx += fix_round(-c6 * disp_sum * zeta, GFNFF_FIX_ENERGY_DISP);
+
+            // Gradient: dE/dr via chain rule (also in energy mode, as k_dispersion)
+            double d6   = -6.0 * r4 * t6 * t6;
+            double d8   = -8.0 * r4 * r2 * t8 * t8;
+            double dEdr = -c6 * zeta * (d6 + 2.0 * r4r2 * d8) * rij;
+            double fac  = dEdr / rij;
+
+            add_grad(grad, i,  fac*dx,  fac*dy,  fac*dz);
+            add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+
+            if (GRAD && dEdcn) {
+                double disp_value = disp_sum * zeta;
+                fix_add(&dEdcn[i], -dij * disp_value, GFNFF_FIX_FORCE);
+                fix_add(&dEdcn[j], -dji * disp_value, GFNFF_FIX_FORCE);
+            }
+        }
+    }
+
+    blockReduceAddEnergyFix(local_Efx, energy);
+}
+
+/// Dec 17, 2026 (Claude Generated, lgfnff): k_dispersion_compact with one warp per row (atom i) of the list. The terms of
+/// atom i (gradient, dE/dCN) are rounded per pair as in fix_add, summed in registers and added with one atomic per warp;
+/// integer addition is associative, so the accumulators get the same bits. Statements per pair as below.
+__device__ __forceinline__ unsigned long long fix_incr(double v, double scale)
+{
+    const double av = fabs(v);
+    if (!(av * scale < 9.2e18)) {
+        atomicOr(&d_gfnff_fix_bad, 1);
+        if (!(av < 5.7e17)) return 0ull;
+    }
+    if (av < 64.0) return static_cast<unsigned long long>(llrint(v * scale));
+    const double n = trunc(av * (1.0 / 64.0));
+    const double r = v - copysign(n * 64.0, v);
+    const unsigned long long chunk = static_cast<unsigned long long>(llrint(copysign(64.0, v) * scale));
+    return static_cast<unsigned long long>(n) * chunk + static_cast<unsigned long long>(llrint(r * scale));
+}
+
+/// k_dispersion on the compact list. Per pair inside r_cut: C6 and dC6/dCN with the statements of
+/// k_dc6dcn_per_pair_tab (partner tables A/W of this step), r4r2ij / R0^2 from the type-pair tables, zetac6 from the
+/// per-atom zeta, then the statements of k_dispersion. GRAD false = the energy-mode launch (no dC6/dCN, no dE/dCN; the gradient is added as there).
+template <bool GRAD>
+__global__ GFNFF_KERNEL_BOUNDS void k_dispersion_compact_rows(
+    int N, const int* __restrict__ row_off, int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ atom_types,
+    const int*    __restrict__ atype_idx,
+    int           nt,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ A,
+    const double* __restrict__ W,
+    const double* __restrict__ r4r2_tab,
+    const double* __restrict__ r0sq_tab,
+    const double* __restrict__ zeta_atom,
+    double        r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    long long local_Efx = 0;
+
+    const int lane = threadIdx.x & 31;
+    const int warps = (gridDim.x * blockDim.x) >> 5;
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+    unsigned long long gi0 = 0, gi1 = 0, gi2 = 0, ci = 0;
+    const int row_end = i + 1 < N ? row_off[i + 1] : n;
+    for (int tid = row_off[i] + lane; tid < row_end; tid += 32) {
+        int j = idx_j[tid];
+        double dx = cx[i] - cx[j];
+        double dy = cy[i] - cy[j];
+        double dz = cz[i] - cz[j];
+        applyMIC(dx, dy, dz);
+        double r2 = dx*dx + dy*dy + dz*dz;
+        double rij = sqrt(r2);
+
+        if (rij <= r_cut && rij >= 1e-10) {
+            // k_dc6dcn_per_pair_tab (ai = i, aj = j)
+            const int ti = atype_idx[i], tj = atype_idx[j];
+            const int nri = d_refn_const[atom_types[i] - 1], nrj = d_refn_const[atom_types[j] - 1];
+            const double* Aij = A + (static_cast<size_t>(i) * nt + tj) * D4_MAX_REF;
+            double c6 = 0.0, dji = 0.0, dij = 0.0;
+            for (int rj = 0; rj < nrj; ++rj) {
+                c6  += gw[j * D4_MAX_REF + rj] * Aij[rj];
+                if (GRAD) dji += dgw[j * D4_MAX_REF + rj] * Aij[rj];
+            }
+            if (GRAD) {
+                const double* Wji = W + (static_cast<size_t>(j) * nt + ti) * D4_MAX_REF;
+                for (int ri = 0; ri < nri; ++ri)
+                    dij += dgw[i * D4_MAX_REF + ri] * Wji[ri];
+            }
+            const int tp = ti * nt + tj;
+            const double r4r2 = r4r2_tab[tp];
+            const double zsi = zeta_atom[i], zsj = zeta_atom[j];
+            const double zeta = zsi * zsj;
+
+            // k_dispersion
+            double r4   = r2  * r2;
+            double r6   = r4  * r2;
+            double r0s  = r0sq_tab[tp];
+            double r0_6 = r0s * r0s * r0s;
+            double t6   = 1.0 / (r6 + r0_6);
+            double r8   = r6  * r2;
+            double r0_8 = r0_6 * r0s;
+            double t8   = 1.0 / (r8 + r0_8);
+
+            double disp_sum = t6 + 2.0 * r4r2 * t8;
+            local_Efx += fix_round(-c6 * disp_sum * zeta, GFNFF_FIX_ENERGY_DISP);
+
+            // Gradient: dE/dr via chain rule (also in energy mode, as k_dispersion)
+            double d6   = -6.0 * r4 * t6 * t6;
+            double d8   = -8.0 * r4 * r2 * t8 * t8;
+            double dEdr = -c6 * zeta * (d6 + 2.0 * r4r2 * d8) * rij;
+            double fac  = dEdr / rij;
+
+            gi0 += fix_incr(fac*dx, GFNFF_FIX_FORCE);
+            gi1 += fix_incr(fac*dy, GFNFF_FIX_FORCE);
+            gi2 += fix_incr(fac*dz, GFNFF_FIX_FORCE);
+            add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+
+            if (GRAD && dEdcn) {
+                double disp_value = disp_sum * zeta;
+                ci += fix_incr(-dij * disp_value, GFNFF_FIX_FORCE);
+                fix_add(&dEdcn[j], -dji * disp_value, GFNFF_FIX_FORCE);
+            }
+        }
+    }
+    for (int o = 16; o > 0; o >>= 1) {
+        gi0 += __shfl_down_sync(0xFFFFFFFFu, gi0, o);
+        gi1 += __shfl_down_sync(0xFFFFFFFFu, gi1, o);
+        gi2 += __shfl_down_sync(0xFFFFFFFFu, gi2, o);
+        if (GRAD) ci += __shfl_down_sync(0xFFFFFFFFu, ci, o);
+    }
+    if (lane == 0) {
+        atomicAdd(reinterpret_cast<unsigned long long*>(grad) + 3 * i, gi0);
+        atomicAdd(reinterpret_cast<unsigned long long*>(grad) + 3 * i + 1, gi1);
+        atomicAdd(reinterpret_cast<unsigned long long*>(grad) + 3 * i + 2, gi2);
+        if (GRAD && dEdcn) atomicAdd(reinterpret_cast<unsigned long long*>(dEdcn) + i, ci);
+    }
+    }
+
+    blockReduceAddEnergyFix(local_Efx, energy);
+}
+
+/// Dec 17, 2026 (Claude Generated, lgfnff; opt-in -gfnff.gpu_d4_fp32): k_dispersion_compact_rows with the per-pair
+/// arithmetic (C6, dC6/dCN, damping, force) in FP32. FP64 stay the coordinate differences, the minimum image and the cutoff
+/// test (same pairs), the sums stay fixed point. Atom j receives the negated integer of atom i (exact antisymmetry).
+__device__ __forceinline__ long long fix_incr_f32(float v)
+{
+    if (fabsf(v) < 64.f) return __float2ll_rn(v * 4503599627370496.f);   // 2^52: exact scaling in FP32
+    return static_cast<long long>(fix_incr(static_cast<double>(v), GFNFF_FIX_FORCE));
+}
+
+template <bool GRAD>
+__global__ GFNFF_KERNEL_BOUNDS void k_dispersion_compact_rows_f32(
+    int N, const int* __restrict__ row_off, int n, const int* __restrict__ idx_j,
+    const int* __restrict__ atom_types, const int* __restrict__ atype_idx, int nt,
+    const double* __restrict__ gw, const double* __restrict__ dgw, const double* __restrict__ A, const double* __restrict__ W,
+    const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom,
+    double r_cut, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double* dEdcn, double* grad, double* energy)
+{
+    long long local_Efx = 0;
+    const int lane = threadIdx.x & 31;
+    const int warps = (gridDim.x * blockDim.x) >> 5;
+    unsigned long long* gu = reinterpret_cast<unsigned long long*>(grad);
+    unsigned long long* cu = reinterpret_cast<unsigned long long*>(dEdcn);
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+        long long gi0 = 0, gi1 = 0, gi2 = 0, ci = 0;
+        const int ti = atype_idx[i];
+        const int nri = d_refn_const[atom_types[i] - 1];
+        const double xi = cx[i], yi = cy[i], zi = cz[i];
+        const float zsi = static_cast<float>(zeta_atom[i]);
+        const int row_end = i + 1 < N ? row_off[i + 1] : n;
+        for (int tid = row_off[i] + lane; tid < row_end; tid += 32) {
+            const int j = idx_j[tid];
+            double ddx = xi - cx[j], ddy = yi - cy[j], ddz = zi - cz[j];
+            applyMIC(ddx, ddy, ddz);
+            const double r2d = ddx * ddx + ddy * ddy + ddz * ddz;
+            if (r2d > r_cut * r_cut || r2d < 1e-20) continue;
+            const float dx = static_cast<float>(ddx), dy = static_cast<float>(ddy), dz = static_cast<float>(ddz);
+            const float r2 = static_cast<float>(r2d);
+            const int tj = atype_idx[j];
+            const int nrj = d_refn_const[atom_types[j] - 1];
+            const double* Aij = A + (static_cast<size_t>(i) * nt + tj) * D4_MAX_REF;
+            float c6 = 0.f, dji = 0.f, dij = 0.f;
+            for (int rj = 0; rj < nrj; ++rj) {
+                const float a = static_cast<float>(Aij[rj]);
+                c6 += static_cast<float>(gw[j * D4_MAX_REF + rj]) * a;
+                if (GRAD) dji += static_cast<float>(dgw[j * D4_MAX_REF + rj]) * a;
+            }
+            if (GRAD) {
+                const double* Wji = W + (static_cast<size_t>(j) * nt + ti) * D4_MAX_REF;
+                for (int ri = 0; ri < nri; ++ri)
+                    dij += static_cast<float>(dgw[i * D4_MAX_REF + ri]) * static_cast<float>(Wji[ri]);
+            }
+            const int tp = ti * nt + tj;
+            const float r4r2 = static_cast<float>(r4r2_tab[tp]);
+            const float zeta = zsi * static_cast<float>(zeta_atom[j]);
+            const float r4 = r2 * r2, r6 = r4 * r2, r8 = r6 * r2;
+            const float r0s = static_cast<float>(r0sq_tab[tp]);
+            const float r0_6 = r0s * r0s * r0s, r0_8 = r0_6 * r0s;
+            const float t6 = 1.f / (r6 + r0_6), t8 = 1.f / (r8 + r0_8);
+            const float disp_sum = t6 + 2.f * r4r2 * t8;
+            local_Efx += fix_round(static_cast<double>(-c6 * disp_sum * zeta), GFNFF_FIX_ENERGY_DISP);
+            const float d6 = -6.f * r4 * t6 * t6;
+            const float d8 = -8.f * (r6 * t8) * t8;
+            const float fac = -c6 * zeta * (d6 + 2.f * r4r2 * d8);   // (dE/dr) / r
+            const long long fx = fix_incr_f32(fac * dx), fy = fix_incr_f32(fac * dy), fz = fix_incr_f32(fac * dz);
+            gi0 += fx; gi1 += fy; gi2 += fz;
+            atomicAdd(gu + 3 * j, static_cast<unsigned long long>(-fx));
+            atomicAdd(gu + 3 * j + 1, static_cast<unsigned long long>(-fy));
+            atomicAdd(gu + 3 * j + 2, static_cast<unsigned long long>(-fz));
+            if (GRAD && dEdcn) {
+                const float dv = disp_sum * zeta;
+                ci += fix_incr_f32(-dij * dv);
+                atomicAdd(cu + j, static_cast<unsigned long long>(fix_incr_f32(-dji * dv)));
+            }
+        }
+        for (int o = 16; o > 0; o >>= 1) {
+            gi0 += __shfl_down_sync(0xFFFFFFFFu, gi0, o);
+            gi1 += __shfl_down_sync(0xFFFFFFFFu, gi1, o);
+            gi2 += __shfl_down_sync(0xFFFFFFFFu, gi2, o);
+            if (GRAD) ci += __shfl_down_sync(0xFFFFFFFFu, ci, o);
+        }
+        if (lane == 0) {
+            atomicAdd(gu + 3 * i, static_cast<unsigned long long>(gi0));
+            atomicAdd(gu + 3 * i + 1, static_cast<unsigned long long>(gi1));
+            atomicAdd(gu + 3 * i + 2, static_cast<unsigned long long>(gi2));
+            if (GRAD && dEdcn) atomicAdd(cu + i, static_cast<unsigned long long>(ci));
+        }
+    }
+    blockReduceAddEnergyFix(local_Efx, energy);
+}
+
+/// GA2 launchers (Claude Generated, Dec 2026): see gfnff_kernels.cuh.
+void launch_disp_type_pair_tables(cudaStream_t s, int nt, const int* type_z, const double* sqrtzr4r2, double a1,
+                                  double a2, double* r4r2_tab, double* r0sq_tab)
+{
+    if (nt <= 0) return;
+    k_disp_type_pair_tables<<<(nt * nt + 127) / 128, 128, 0, s>>>(nt, type_z, sqrtzr4r2, a1, a2, r4r2_tab, r0sq_tab);
+}
+
+void launch_disp_rows_build_idx(cudaStream_t s, int N, const double* cx, const double* cy, const double* cz,
+                                const int* atom_types, double cutoff_sq, const int* row_off, int* out_i, int* out_j)
+{
+    if (N <= 0) return;
+    k_disp_rows_build_idx<<<N, kDispRowThreads, 0, s>>>(N, cx, cy, cz, atom_types, cutoff_sq, row_off, out_i, out_j);
+}
+
+void launch_disp_compact_expand(cudaStream_t s, int n, const int* idx_i, const int* idx_j, const int* atom_types,
+                                const int* atype_idx, int nt, const double* r4r2_tab, const double* r0sq_tab,
+                                const double* zeta_atom, double r_cut, const double* gw, const double* c6_flat,
+                                double* out_C6, double* out_r4r2, double* out_r0sq, double* out_zeta, double* out_rcut)
+{
+    if (n <= 0) return;
+    k_disp_compact_expand<<<(n + 255) / 256, 256, 0, s>>>(n, idx_i, idx_j, atom_types, atype_idx, nt, r4r2_tab, r0sq_tab,
+        zeta_atom, r_cut, gw, c6_flat, out_C6, out_r4r2, out_r0sq, out_zeta, out_rcut);
+}
+
+void launch_dispersion_compact_rows(cudaStream_t s, int N, const int* row_off, bool fp32, bool gradient, int n, const int* idx_i,
+                               const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw,
+                               const double* dgw, const double* A, const double* W, const double* r4r2_tab,
+                               const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,
+                               const double* cy, const double* cz, double* dEdcn, double* grad, double* energy)
+{
+    if (N <= 0 || n <= 0) return;
+    const int block = 256, grid = (N + 7) / 8;
+    if (fp32) {
+        if (gradient)
+            k_dispersion_compact_rows_f32<true><<<grid, block, 0, s>>>(N, row_off, n, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W,
+                r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
+        else
+            k_dispersion_compact_rows_f32<false><<<grid, block, 0, s>>>(N, row_off, n, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W,
+                r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
+        return;
+    }
+    if (gradient)
+        k_dispersion_compact_rows<true><<<grid, block, 0, s>>>(N, row_off, n, idx_i, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W,
+            r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
+    else
+        k_dispersion_compact_rows<false><<<grid, block, 0, s>>>(N, row_off, n, idx_i, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W,
+            r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
+}
+
+void launch_dispersion_compact(cudaStream_t s, int grid, int block, bool gradient, int n, const int* idx_i,
+                               const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw,
+                               const double* dgw, const double* A, const double* W, const double* r4r2_tab,
+                               const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,
+                               const double* cy, const double* cz, double* dEdcn, double* grad, double* energy)
+{
+    if (gradient)
+        k_dispersion_compact<true><<<grid, block, 0, s>>>(n, idx_i, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W,
+            r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
+    else
+        k_dispersion_compact<false><<<grid, block, 0, s>>>(n, idx_i, idx_j, atom_types, atype_idx, nt, gw, dgw, A, W,
+            r4r2_tab, r0sq_tab, zeta_atom, r_cut, cx, cy, cz, dEdcn, grad, energy);
+}
+
 // ---------------------------------------------------------------------------
 // Non-bonded repulsion pair list on the device (Claude Generated, Oct 2026)
 // ---------------------------------------------------------------------------
@@ -4777,8 +5261,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_rep_pairs_count(
     int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     double cutoff_sq, RepDevTables t, int* d_count)
 {
-    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= N * (N - 1) / 2) return;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    if (tid >= static_cast<long long>(N) * (N - 1) / 2) return;
     int i, j;
     dispPairFromTid(tid, N, i, j);
     if (j >= N) return;
@@ -4791,8 +5275,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_rep_pairs_build(
     const int* __restrict__ row_off, int* d_counter,
     int* out_i, int* out_j, double* out_alpha, double* out_repab, double* out_rcut)
 {
-    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= N * (N - 1) / 2) return;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    if (tid >= static_cast<long long>(N) * (N - 1) / 2) return;
     int i, j;
     dispPairFromTid(tid, N, i, j);
     if (j >= N) return;
@@ -5154,7 +5638,7 @@ __global__ void k_pcg_extract_diag_inv(
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) return;
-    double diag = d_A[i * N + i];
+    double diag = d_A[static_cast<size_t>(i) * N + i];   // GA3: element index above 2^31 for N > 46340
     d_M_inv[i] = (diag != 0.0) ? 1.0 / diag : 0.0;
 }
 
@@ -5678,8 +6162,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_hb_ab_pairs(
     const double* __restrict__ bas, const double* __restrict__ aci, const char* __restrict__ ab_ok,
     double thr1, int cap, int* d_counter, int* ab_i, int* ab_j)
 {
-    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    const int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
     int i, j;
     dispPairFromTid(tid, N, i, j);
@@ -5912,6 +6396,213 @@ __global__ void k_hb_hnb(int N, const double* __restrict__ cx, const double* __r
     if (count) count[a] = c;
 }
 
+// ---- Cell lists for the two candidate searches of the H-bond detection with an orthorhombic cell (Claude Generated,
+// Dec 17 2026, lgfnff). Same predicates as k_hb_ab_pairs / k_hb_hnb on the atoms of the 27 surrounding cells; both outputs
+// are candidate sets (the emitted triples are key-sorted afterwards), so their order does not matter.
+
+__device__ __forceinline__ int hbCellCoord(double x, double L, int n)
+{
+    double s = x / L;
+    s -= floor(s);
+    const int c = static_cast<int>(s * n);
+    return c < 0 ? 0 : (c >= n ? n - 1 : c);
+}
+
+__global__ void k_hb_cell_id(int n, const int* __restrict__ list, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, double Lx, double Ly, double Lz, int3 nc, int* __restrict__ cid, int* __restrict__ atom)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= n) return;
+    const int a = list ? list[t] : t;
+    cid[t] = (hbCellCoord(cx[a], Lx, nc.x) * nc.y + hbCellCoord(cy[a], Ly, nc.y)) * nc.z + hbCellCoord(cz[a], Lz, nc.z);
+    atom[t] = a;
+}
+
+__global__ void k_hb_cell_start(int n, int ncell, const int* __restrict__ cid_sorted, int* __restrict__ start)
+{
+    const int b = blockIdx.x * blockDim.x + threadIdx.x;
+    if (b > ncell) return;
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        const int mid = (lo + hi) >> 1;
+        if (cid_sorted[mid] < b) lo = mid + 1; else hi = mid;
+    }
+    start[b] = lo;
+}
+
+__global__ void k_hb_ab_pairs_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const double* __restrict__ bas, const double* __restrict__ aci, const char* __restrict__ ab_ok, double thr1,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int cap, int* d_counter, int* ab_i, int* ab_j)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int lane = threadIdx.x & 31;
+    if (i >= N || !ab_ok[i]) return;
+    const int gx = hbCellCoord(cx[i], Lx, nc.x), gy = hbCellCoord(cy[i], Ly, nc.y), gz = hbCellCoord(cz[i], Lz, nc.z);
+    for (int ox = -1; ox <= 1; ++ox)
+        for (int oy = -1; oy <= 1; ++oy)
+            for (int oz = -1; oz <= 1; ++oz) {
+                const int cell = (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+                for (int t = cell_start[cell] + lane; t < cell_start[cell + 1]; t += 32) {
+                    const int j = atoms[t];
+                    if (j <= i || !ab_ok[j]) continue;
+                    if (d_hb_dist2(cx, cy, cz, i, j) > thr1) continue;
+                    if (bas[i] * aci[j] < 1e-6 && bas[j] * aci[i] < 1e-6) continue;
+                    const int pos = atomicAdd(d_counter, 1);
+                    if (pos < cap) { ab_i[pos] = i; ab_j[pos] = j; }
+                }
+            }
+}
+
+/// Non-bonded repulsion pair list over a cell list (Claude Generated, Dec 2026): one warp per atom i, partners j > i from the
+/// 27 neighbouring cells, pair test and pair values of k_rep_rows_*. A row is written in traversal order (ballot prefix, no
+/// atomics); the energy and gradient sums are fixed-point. out_i == nullptr: count pass into row_count.
+__global__ void k_rep_pairs_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_sq, RepDevTables t,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* __restrict__ row_count, const int* __restrict__ row_off,
+    int* out_i, int* out_j, double* out_alpha, double* out_repab, double* out_rcut)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int lane = threadIdx.x & 31;
+    if (i >= N) return;
+    const DispRowCell fc = dispRowCell();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    const int gx = hbCellCoord(cx[i], Lx, nc.x), gy = hbCellCoord(cy[i], Ly, nc.y), gz = hbCellCoord(cz[i], Lz, nc.z);
+    int base = out_i ? row_off[i] : 0;
+    for (int ox = -1; ox <= 1; ++ox)
+        for (int oy = -1; oy <= 1; ++oy)
+            for (int oz = -1; oz <= 1; ++oz) {
+                const int cell = (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+                const int end = cell_start[cell + 1];
+                for (int t0 = cell_start[cell]; t0 < end; t0 += 32) {
+                    int j = -1;
+                    bool hit = false;
+                    if (t0 + lane < end) {
+                        j = atoms[t0 + lane];
+                        hit = j > i && repRowPairWanted(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi);
+                    }
+                    const unsigned mask = __ballot_sync(0xFFFFFFFFu, hit);
+                    if (hit && out_i) {
+                        // element-pair factor, same branch order as make_nb_rep() (statements of k_rep_pairs_build)
+                        const int zi = atom_types[i], zj = atom_types[j];
+                        double ff = 1.0;
+                        if (zi == 1 && zj == 1) {
+                            ff = t.hhfac;
+                            const int k = repKeyFind(t.hh_keys, t.n_hh_keys, static_cast<long long>(i) * N + j);
+                            if (k >= 0) ff *= (t.hh_dist[k] == 2) ? t.hh13 : t.hh14;
+                        } else if ((zi == 1 && t.metal[j]) || (zj == 1 && t.metal[i])) {
+                            ff = 0.85;
+                        } else if ((zi == 1 && zj == 6) || (zj == 1 && zi == 6)) {
+                            ff = 0.91;
+                        } else if ((zi == 1 && zj == 8) || (zj == 1 && zi == 8)) {
+                            ff = 1.04;
+                        }
+                        const int slot = base + __popc(mask & ((1u << lane) - 1u));
+                        out_i[slot] = i;
+                        out_j[slot] = j;
+                        out_alpha[slot] = sqrt(t.dum[i] * t.dum[j]) * ff;
+                        out_repab[slot] = t.repz[i] * t.repz[j] * t.repscaln;
+                        out_rcut[slot] = t.r_cut;
+                    }
+                    base += __popc(mask);
+                }
+            }
+    if (!out_i && lane == 0) row_count[i] = base;
+}
+
+double gfnff_cn_rcov_max(const int* types, int N)
+{
+    double table[87];
+    if (cudaMemcpyFromSymbol(table, d_rcov_d3, sizeof(table)) != cudaSuccess) return -1.0;
+    double m = 0.0;
+    for (int i = 0; i < N; ++i)
+        if (types[i] >= 1 && types[i] <= 86 && table[types[i] - 1] > m) m = table[types[i] - 1];
+    return m * (4.0 / 3.0);
+}
+
+/// k_generate_cn_pairs_count / _write over a cell list (Claude Generated, Dec 2026): one warp per atom i, partners j > i from
+/// the 27 neighbouring cells, the same test on the same values. idx_i == nullptr: count only.
+__global__ void k_generate_cn_pairs_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* d_counter, int* idx_i, int* idx_j, double* rcov_sum)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int lane = threadIdx.x & 31;
+    if (i >= N) return;
+    const int zi = atom_types[i];
+    if (zi < 1 || zi > 86) return;
+    const int gx = hbCellCoord(cx[i], Lx, nc.x), gy = hbCellCoord(cy[i], Ly, nc.y), gz = hbCellCoord(cz[i], Lz, nc.z);
+    int found = 0;
+    for (int ox = -1; ox <= 1; ++ox)
+        for (int oy = -1; oy <= 1; ++oy)
+            for (int oz = -1; oz <= 1; ++oz) {
+                const int cell = (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+                for (int t = cell_start[cell] + lane; t < cell_start[cell + 1]; t += 32) {
+                    const int j = atoms[t];
+                    if (j <= i) continue;
+                    const int zj = atom_types[j];
+                    if (zj < 1 || zj > 86) continue;
+                    double dx = cx[i] - cx[j];
+                    double dy = cy[i] - cy[j];
+                    double dz = cz[i] - cz[j];
+                    applyMIC(dx, dy, dz);
+                    double r2 = dx * dx + dy * dy + dz * dz;
+                    double rij = sqrt(r2);
+                    constexpr double CN_RCOV_SCALE = 4.0 / 3.0;
+                    double rcov_i = d_rcov_d3[zi - 1] * CN_RCOV_SCALE;
+                    double rcov_j = d_rcov_d3[zj - 1] * CN_RCOV_SCALE;
+                    double rcov_sum_val = rcov_i + rcov_j;
+                    if (rij < cutoff_factor * rcov_sum_val + extra_bohr && rij > 1e-10) {
+                        if (idx_i) {
+                            const int idx = atomicAdd(d_counter, 1);
+                            idx_i[idx] = i; idx_j[idx] = j; rcov_sum[idx] = rcov_sum_val;
+                        } else
+                            ++found;
+                    }
+                }
+            }
+    if (!idx_i) {
+        for (int o = 16; o > 0; o >>= 1) found += __shfl_down_sync(0xFFFFFFFFu, found, o);
+        if (lane == 0 && found) atomicAdd(d_counter, found);
+    }
+}
+
+/// k_hb_hnb over a cell list of the HB hydrogens; count != nullptr: count pass, else write pass at off
+__global__ void k_hb_hnb_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const char* __restrict__ ab_ok, double thr2, double Lx, double Ly, double Lz, int3 nc,
+    const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* __restrict__ count, const int* __restrict__ off, int* __restrict__ out)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    if (!ab_ok[a]) { if (count) count[a] = 0; return; }
+    const DispRowCell fc = dispRowCell();
+    const float thr_hi = static_cast<float>(thr2) * 1.0001f;
+    const double xa = cx[a], ya = cy[a], za = cz[a];
+    const int gx = hbCellCoord(xa, Lx, nc.x), gy = hbCellCoord(ya, Ly, nc.y), gz = hbCellCoord(za, Lz, nc.z);
+    int c = 0;
+    const int base = count ? 0 : off[a];
+    for (int ox = -1; ox <= 1; ++ox)
+        for (int oy = -1; oy <= 1; ++oy)
+            for (int oz = -1; oz <= 1; ++oz) {
+                const int cell = (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+                for (int t = cell_start[cell]; t < cell_start[cell + 1]; ++t) {
+                    const int H = atoms[t];
+                    if (fc.ok) {
+                        const float dx = hbWrapF(static_cast<float>(cx[H] - xa), fc.Lx, fc.iLx);
+                        const float dy = hbWrapF(static_cast<float>(cy[H] - ya), fc.Ly, fc.iLy);
+                        const float dz = hbWrapF(static_cast<float>(cz[H] - za), fc.Lz, fc.iLz);
+                        if (dx * dx + dy * dy + dz * dz > thr_hi) continue;
+                    }
+                    if (!count) out[base + c] = H;
+                    ++c;
+                }
+            }
+    if (count) count[a] = c;
+}
+
 __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_hb_fill_columns(
     int n, int N, const long long* __restrict__ key_sorted, const int* __restrict__ perm,
     const int* __restrict__ in_ct, const int* __restrict__ in_par, const int* __restrict__ Z,
@@ -6088,8 +6779,9 @@ __global__ __launch_bounds__(512) void k_dispersion_virial(
     const double* __restrict__ cz, double* vir)
 {
     double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-    const int stride = gridDim.x * blockDim.x;
-    for (int tid = blockIdx.x * blockDim.x + threadIdx.x; tid < n; tid += stride) {
+    // 64-bit counter: tid + stride passes 2^31 once n > 2^30 pairs (Dec 2026, 192k atoms)
+    const long long stride = static_cast<long long>(gridDim.x) * blockDim.x;
+    for (long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x; tid < n; tid += stride) {
         const int i = idx_i[tid], j = idx_j[tid];
         double dx = cx[i] - cx[j], dy = cy[i] - cy[j], dz = cz[i] - cz[j];
         applyMIC(dx, dy, dz);
@@ -6103,6 +6795,45 @@ __global__ __launch_bounds__(512) void k_dispersion_virial(
             const double d6 = -6.0 * r4 * t6 * t6;
             const double d8 = -8.0 * r4 * r2 * t8 * t8;
             const double dEdr = -C6[tid] * zetac6[tid] * (d6 + 2.0 * r4r2ij[tid] * d8) * rij;
+            vir_pair(v, dEdr / rij, dx, dy, dz);
+        }
+    }
+    blockReduceAddVirial(v, vir);
+}
+
+/// k_dispersion_virial for the compact D4 list (Claude Generated, Dec 2026): same pair order and reduction, C6 from the
+/// partner table as in k_dispersion_compact, the other columns from the type-pair and per-atom tables.
+__global__ __launch_bounds__(512) void k_dispersion_compact_virial(
+    int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const int* __restrict__ atom_types,
+    const int* __restrict__ atype_idx, int nt, const double* __restrict__ gw, const double* __restrict__ A,
+    const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom,
+    double r_cut, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz, double* vir)
+{
+    double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    // 64-bit counter: tid + stride passes 2^31 once n > 2^30 pairs (Dec 2026, 192k atoms)
+    const long long stride = static_cast<long long>(gridDim.x) * blockDim.x;
+    for (long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x; tid < n; tid += stride) {
+        const int i = idx_i[tid], j = idx_j[tid];
+        double dx = cx[i] - cx[j], dy = cy[i] - cy[j], dz = cz[i] - cz[j];
+        applyMIC(dx, dy, dz);
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        const double rij = sqrt(r2);
+        if (rij <= r_cut && rij >= 1e-10) {
+            const int ti = atype_idx[i], tj = atype_idx[j];
+            const int nrj = d_refn_const[atom_types[j] - 1];
+            const double* Aij = A + (static_cast<size_t>(i) * nt + tj) * D4_MAX_REF;
+            double c6 = 0.0;
+            for (int rj = 0; rj < nrj; ++rj)
+                c6 += gw[j * D4_MAX_REF + rj] * Aij[rj];
+            const int tp = ti * nt + tj;
+            const double zeta = zeta_atom[i] * zeta_atom[j];
+            const double r4 = r2 * r2, r6 = r4 * r2, r0s = r0sq_tab[tp];
+            const double r0_6 = r0s * r0s * r0s;
+            const double t6 = 1.0 / (r6 + r0_6);
+            const double t8 = 1.0 / (r6 * r2 + r0_6 * r0s);
+            const double d6 = -6.0 * r4 * t6 * t6;
+            const double d8 = -8.0 * r4 * r2 * t8 * t8;
+            const double dEdr = -c6 * zeta * (d6 + 2.0 * r4r2_tab[tp] * d8) * rij;
             vir_pair(v, dEdr / rij, dx, dy, dz);
         }
     }

@@ -58,6 +58,7 @@
 
 #if defined(USE_CUDA) || defined(USE_ROCM)
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "../computational_method.h"
 #include "../ff_methods/gfnff.h"
 #include "../ff_methods/eeq_solver.h"  // EEQSolveMethod enum
@@ -77,8 +78,12 @@
 #include <type_traits>
 #include <sstream>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 /// Claude Generated (Oct 2026): true when the backend has a static downloadEEQCharges(host, device, n)
 /// (ROCm: charges of its small-system device EEQ come from a host copy made with the status read-back).
@@ -101,6 +106,32 @@ template <class W, class = void>
 struct gfnffWorkspaceCNAtomTypes : std::false_type {};
 template <class W>
 struct gfnffWorkspaceCNAtomTypes<W, std::void_t<decltype(&W::setCNAtomTypes)>> : std::true_type {};
+
+/// Claude Generated (Dec 2026): true when the backend's workspace and EEQ solver list their device buffers
+/// (deviceMemoryReport, CUDA). A backend without the members (ROCm) gets false and the VRAM report compiles to nothing.
+template <class B, class = void>
+struct gfnffBackendVramReport : std::false_type {};
+template <class B>
+struct gfnffBackendVramReport<B, std::void_t<
+    decltype(std::declval<const typename B::Workspace&>().deviceMemoryReport(
+        std::declval<std::vector<std::pair<std::string, std::size_t>>&>())),
+    decltype(std::declval<const typename B::EEQSolver&>().deviceMemoryReport(
+        std::declval<std::vector<std::pair<std::string, std::size_t>>&>()))>> : std::true_type {};
+
+/// VRAM report switch: CURCUMA_GFNFF_VRAM=1 or verbosity >= 3 (output only). Claude Generated (Dec 2026).
+inline bool gfnffVramReportEnabled()
+{
+    static const bool env = [] { const char* e = curcuma::gfnff::devopt("dev_vram"); return e && *e && *e != '0'; }();
+    return env || CurcumaLogger::get_verbosity() >= 3;
+}
+
+/// G3 (Dec 2026, Claude Generated): CURCUMA_GFNFF_EEQ_NO_REUSE=1 makes the first call solve the device EEQ instead of
+/// reusing the set-up CPU charges (measurement hook for the accuracy and FD checks of -gfnff.cuda_eeq_fp32).
+inline bool eeqReuseDisabledForTest()
+{
+    static const bool env = [] { const char* e = curcuma::gfnff::devopt("dev_eeq_no_reuse"); return e && *e && *e != '0'; }();
+    return env;
+}
 
 template <class Backend>
 class GFNFFGpuMethodImpl : public ComputationalMethod {
@@ -494,7 +525,7 @@ private:
     bool localInverseDeviceBuildSelected(int N) const
     {
         if constexpr (Backend::has_localinv_device_build) {
-            static const bool host_build_env = [] { const char* e = std::getenv("CURCUMA_LOCALINV_HOST_BUILD"); return e && *e && *e != '0'; }();
+            static const bool host_build_env = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_host_build"); return e && *e && *e != '0'; }();
             return !host_build_env && m_eeq_gpu && m_eeq_gpu->localInverseDeviceBuildPossible(N);
         } else {
             (void)N;
@@ -524,6 +555,17 @@ private:
     // GFN-FF MD run at the normal (< 2) MD verbosity never recorded GPU kernel timings even
     // though it had asked to. Mirrors GFNFF::m_force_phase_timing's do_timing OR-pattern.
     bool m_force_phase_timing = false;
+
+    /// Claude Generated (Dec 2026): VRAM report (CURCUMA_GFNFF_VRAM=1 or verbosity >= 3), printed only, no numerical
+    /// effect. Lists the device buffers of workspace and EEQ solver (backends with deviceMemoryReport(), CUDA) and the
+    /// device memory in use (GPUUtils::getGPUMemoryInfo) after the set-up, after calls 1 and 2 and whenever a later call
+    /// exceeds the previous maximum. A backend without the member (ROCm) prints nothing.
+    void reportDeviceMemory(const std::string& phase);
+    /// Called at every exit of calculateEnergy() (scope guard); decides whether a report is due.
+    void reportDeviceMemoryAfterCall() noexcept;
+    std::size_t m_vram_baseline_used = 0;   ///< device memory in use before the workspace set-up (context, other processes)
+    std::size_t m_vram_max_used = 0;        ///< largest value seen by the report so far
+    long m_vram_calls = 0;                  ///< calculateEnergy() calls seen by the report
 
     /// Claude Generated (Sep 2026): WP-A on-device D4 pair-list build from the host generator's
     /// current CN + Gaussian weights (factored out of initGPUWorkspace() so the skin-triggered
@@ -560,7 +602,7 @@ private:
 inline bool gfnffGpuLeakRequested()
 {
     static const bool leak = [] {
-        const char* e = std::getenv("CURCUMA_GFNFF_GPU_LEAK");
+        const char* e = curcuma::gfnff::devopt("dev_gpu_leak");
         return e && *e && std::string(e) != "0";
     }();
     return leak;
@@ -572,6 +614,7 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
     : m_parameters(config)
     , m_method_name(method_name)
 {
+    curcuma::gfnff::loadDevOptions(config);   // Dec 2026: -gfnff.dev_* options, before the first read
     // Claude Generated (April 2026): Read accuracy-related flags for GPU fallback behavior
     // config.value("gfnff", config) falls back to config itself so top-level CLI params work.
     json gfnff_cfg = config.value("gfnff", config);
@@ -625,7 +668,8 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
         std::string strategy_str = eeq_value("solve_method", gfnff_cfg.value("solve", std::string("auto")));
         m_eeq_strategy = EEQSolver::parseSolveMethod(strategy_str);
     }
-    m_eeq_distance_cutoff = eeq_value("eeq_distance_cutoff", 0.0);   // 0 = no cutoff (see above)
+    // Dec 2026 (lgfnff LG0a): eeq_distance_cutoff comes from GFNFF::cutoffs() (set below, after m_gfnff exists),
+    // the same value as the CPU EEQ solver and the explicit Coulomb pair list.
     m_eeq_batched_max_error = eeq_value("eeq_batched_max_error_eh", 1e-6);
     m_eeq_pcg_max_iter   = eeq_value("max_pcg_iterations", 200);
     m_eeq_pcg_tolerance  = eeq_value("pcg_tolerance", 1e-10);
@@ -646,6 +690,24 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
         if (config.contains("threads") && config["threads"].is_number())
             m_eeq_localinv_threads = std::max(1, static_cast<int>(config["threads"].get<double>()));
         m_host_threads = m_eeq_localinv_threads;
+    }
+    {   // Claude Generated (Dec 18, 2026): CPU-only EEQ opt-ins are not read by the device EEQ. They used to be ignored
+        // without a word on -gpu cuda|rocm; now a warning, and under -gpu_strict a stop (counted like a fallback).
+        // They still act where the host EEQSolver solves (charges of the set-up geometry, which a single point reuses,
+        // CPU fragment route, CPU fallback); the device projected PCG starts from the last charges, the periodic hybrid
+        // uses eeq_ewald_extrapolation.
+        std::string ignored;
+        auto note = [&ignored](const std::string& s) { ignored += (ignored.empty() ? "" : ", ") + s; };
+        const std::string extrap = eeq_value("eeq_extrapolation", std::string("none"));
+        if (extrap != "none") note("eeq_extrapolation " + extrap);
+        if (eeq_value("eeq_fp32", false)) note("eeq_fp32");
+        if (eeq_value("eeq_matrix_free", false)) note("eeq_matrix_free");
+        if (!ignored.empty()) {
+            const std::string msg = fmt::format("GFN-FF {}: {} ignored by the device EEQ (CPU EEQ switches; they act "
+                                                "only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)", Backend::name, ignored);
+            CurcumaLogger::warn(msg);
+            if (curcuma::gpuStrict()) curcuma::reportGpuFallback("GFN-FF: CPU-only EEQ switch on the GPU path", msg);
+        }
     }
 
     // Claude Generated (Sep 2026, multi-GPU): `gpu_device` (global CLI key, set per worker by
@@ -671,6 +733,7 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
         m_frag_placement_on = config["gfnff"].value("gpu_frag_charge_placement", m_frag_placement_on);
 
     m_gfnff = std::make_unique<GFNFF>(config);
+    m_eeq_distance_cutoff = m_gfnff->cutoffs().eeq_distance_cutoff;   // LG0a: 0 = no cutoff
 }
 
 // ---------------------------------------------------------------------------
@@ -881,6 +944,44 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     }
     auto t_after_topo = std::chrono::high_resolution_clock::now();
 
+    // P12 F12 (Claude Generated, Dec 5, 2026): the CPU-fallback decision needs only the host topology (fragment count
+    // as the device EEQ would receive it, prepareEEQParametersForGPU: params.nfrag = topo.nfrag), so it is made before
+    // the GPU upload; EnergyCalculator replaces this method when requestsCpuFallback() is true, so the upload
+    // (42 ms at 653 atoms, 167 ms at 6200 atoms, ROCm) is skipped. Same result, the CPU method does the work.
+    // Claude Generated (Oct 2026): the GPU wrapper never calls GFNFF::Calculation(), so the
+    // frag_charge_model ensemble (CPU default) does not act here: the reference rule would put the whole
+    // net charge on the fragment holding atom 1 (GMTKN55 gfnff, ROCm against CPU: 25 of 2462 structures
+    // differ, up to 131 kcal/mol, all of them charged). A charged molecule with several fragments therefore
+    // asks EnergyCalculator for the CPU method (requestsCpuFallback()); -gfnff.frag_charge_model reference
+    // keeps the GPU and makes the CPU use the same rule.
+    // Merge Dec 19, 2026: revgfnff decides this case above (frag_fallback: device placement of a single ensemble
+    // variant, gpu_frag_charge_placement); the early decision of feature/gfnff-large-systems (P12 F12) uses that result.
+    m_cpu_fallback_requested = !frag_fallback.empty();
+    m_cpu_fallback_reason = frag_fallback;
+    // Claude Generated (Oct 2026): user EEQ charge groups (-gfnff.charge_groups file|auto|ionpairs) need no CPU
+    // fallback on CUDA: the topology build (calculateTopologyInfo, Phase 10) writes them into TopologyInfo::fraglist/nfrag/
+    // qfrag, prepareEEQParametersForGPU hands exactly these to the device EEQ (fraglist -> uploadFragmentTopology,
+    // qfrag -> rhs_constraints, one Lagrange row per group), and -gfnff.cn_zero_guard runs in k_coulomb_postprocess.
+    // A charged system with groups still takes the ensemble fallback above unless frag_charge_model is reference.
+    // ROCm runs the same path since Nov 24, 2026 (trait true, docs/ROCM_PARITY_A1.md); a backend with the trait
+    // false asks for the CPU method.
+    if constexpr (!Backend::has_charge_groups_cn_guard) {
+        if (m_gfnff->hasUserChargeGroups() || m_gfnff->cnZeroGuardRequested())
+            m_cpu_fallback_requested = true;
+    }
+    // Claude Generated (Oct 2026): the ALPB solvation term exists only in GFNFF::Calculation(), which this
+    // wrapper never calls; before this check -gfnff.solvent water on -gpu rocm returned the gas-phase
+    // energy without a message (caffeine, 1 run: -4.67273706 against -4.68976245 Eh on the CPU).
+    if (m_gfnff->solvationActive()) {
+        m_cpu_fallback_requested = true;
+        m_cpu_fallback_reason = "GFN-FF: implicit solvent (ALPB) is not applied by the GPU path, calculation on the CPU";
+    }
+    if (m_cpu_fallback_requested) {
+        CitationRegistry::cite("gfnff");
+        CitationRegistry::cite("d4", "gfnff");
+        return true;
+    }
+
     // Upload parameters to GPU + create CPU residual
     if (!initGPUWorkspace()) {
         return false;
@@ -914,6 +1015,13 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
                 if (!m_ewald_device)
                     curcuma::reportGpuFallback("gfnff_periodic_ewald_device", "device Ewald not available on this backend; host Ewald");
             }
+            if (m_ewald_device) {   // Dec 2026: PARAMs pme, pme_spacing, pme_order
+                const json& scope = m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object() ? m_parameters["gfnff"] : m_parameters;
+                const bool pme = scope.value("pme", m_parameters.value("pme", false));
+                if (!m_ewald_device->configurePme(pme, scope.value("pme_spacing", m_parameters.value("pme_spacing", 1.0)),
+                                                  scope.value("pme_order", m_parameters.value("pme_order", 6))))
+                    CurcumaLogger::warn(std::string("GFN-FF GPU: -gfnff.pme is not available on ") + Backend::name + "; direct Ewald sum on the device");
+            }
             m_gfnff->setEwaldDeviceOps(m_ewald_device.get());
             // B1 (Nov 24, 2026): no device virial on this backend (ROCm, item B2): setWantVirial(true) refuses
             if constexpr (!Backend::has_periodic_virial)
@@ -943,29 +1051,8 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
 
     m_initialized = true;
 
-    // Claude Generated (Oct 2026 / Nov 2026): the ensemble cases the device cannot run (decided above, after the host
-    // topology) ask EnergyCalculator for the CPU method (requestsCpuFallback()); -gfnff.frag_charge_model reference
-    // keeps the GPU with the reference rule on both sides.
-    m_cpu_fallback_requested = !frag_fallback.empty();
-    m_cpu_fallback_reason = frag_fallback;
-    // Claude Generated (Oct 2026): user EEQ charge groups (-gfnff.charge_groups file|auto|ionpairs) need no CPU
-    // fallback on CUDA: the topology build (calculateTopologyInfo, Phase 10) writes them into TopologyInfo::fraglist/nfrag/
-    // qfrag, prepareEEQParametersForGPU hands exactly these to the device EEQ (fraglist -> uploadFragmentTopology,
-    // qfrag -> rhs_constraints, one Lagrange row per group), and -gfnff.cn_zero_guard runs in k_coulomb_postprocess.
-    // A charged system with groups still takes the ensemble fallback above unless frag_charge_model is reference.
-    // ROCm runs the same path since Nov 24, 2026 (trait true, docs/ROCM_PARITY_A1.md); a backend with the trait
-    // false asks for the CPU method.
-    if constexpr (!Backend::has_charge_groups_cn_guard) {
-        if (m_gfnff->hasUserChargeGroups() || m_gfnff->cnZeroGuardRequested())
-            m_cpu_fallback_requested = true;
-    }
-    // Claude Generated (Oct 2026): the ALPB solvation term exists only in GFNFF::Calculation(), which this
-    // wrapper never calls; before this check -gfnff.solvent water on -gpu rocm returned the gas-phase
-    // energy without a message (caffeine, 1 run: -4.67273706 against -4.68976245 Eh on the CPU).
-    if (m_gfnff->solvationActive()) {
-        m_cpu_fallback_requested = true;
-        m_cpu_fallback_reason = "GFN-FF: implicit solvent (ALPB) is not applied by the GPU path, calculation on the CPU (-gfnff.solvent none keeps the GPU)";
-    }
+    // Merge Dec 19, 2026: the frag_charge_model ensemble, charge-group and ALPB fallbacks are decided before the upload
+    // (P12 F12 above); the revgfnff checks below need the uploaded workspace or the hybrid flags and stay here.
     // Claude Generated (Dec 4, 2026, docs/REV_GFNFF_EEQ_PHASE2_REG.md): eeq_phase2_reg changes the Phase-2 EEQ matrix and
     // adds a pair term in FFWorkspace::postProcess; neither the device EEQ nor the device Coulomb has it. Counted CPU
     // fallback (-gpu_strict true aborts), never a silent unregularised result.
@@ -1413,7 +1500,33 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
 
         // Claude Generated (March 2026): GPU memory check before allocation
         // Check available GPU memory before proceeding
-        if (!GPUUtils::checkGPUMemoryAvailable(natoms, 0.8)) {
+        // G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32 has its own model (FP32 EEQ matrix, no symv stack);
+        // read like cfg_get_bool in the set-up below (gfnff scope first, then top level). ROCm: unchanged call.
+        bool mem_ok = true;
+        if constexpr (Backend::has_eeq_fp32_matrix) {
+            const bool fp32_eeq = (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object()
+                                   && m_parameters["gfnff"].contains("cuda_eeq_fp32"))
+                ? m_parameters["gfnff"].value("cuda_eeq_fp32", false)
+                : m_parameters.value("cuda_eeq_fp32", false);
+            // Dec 17, 2026 (Claude Generated): the periodic hybrid solves its EEQ on the host, no dense device matrix
+            mem_ok = m_periodic_hybrid ? GPUUtils::checkGPUMemoryAvailablePeriodicHybrid(natoms, 0.8)
+                : fp32_eeq ? GPUUtils::checkGPUMemoryAvailableFP32Eeq(natoms, 0.8)
+                           : GPUUtils::checkGPUMemoryAvailable(natoms, 0.8);
+        } else {
+            // Claude Generated (Dec 2026): -gfnff.rocm_eeq_no_matrix (ROCm) has its own model without the N x N matrix.
+            // Read defensively: the parameter object or the value may have another JSON type (a non-boolean counts as false).
+            bool no_matrix = false;
+            if (m_parameters.is_object()) {
+                const json* g = (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object()
+                                 && m_parameters["gfnff"].contains("rocm_eeq_no_matrix"))
+                    ? &m_parameters["gfnff"]["rocm_eeq_no_matrix"]
+                    : (m_parameters.contains("rocm_eeq_no_matrix") ? &m_parameters["rocm_eeq_no_matrix"] : nullptr);
+                no_matrix = g && g->is_boolean() && g->get<bool>();
+            }
+            mem_ok = (no_matrix && !m_periodic_hybrid) ? GPUUtils::checkGPUMemoryAvailableEeqNoMatrix(natoms, 0.8)
+                                                       : GPUUtils::checkGPUMemoryAvailable(natoms, 0.8);
+        }
+        if (!mem_ok) {
             m_has_error = true;
             m_error_message = fmt::format(
                 "Insufficient GPU memory for {} atoms. Use CPU fallback: -method gfnff -gpu none",
@@ -1424,6 +1537,13 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
 
         // Log GPU memory status at verbosity >= 2
         GPUUtils::logGPUMemoryStatus(2);
+        // Dec 2026 (VRAM report): device memory in use before this workspace exists (context, other processes)
+        if constexpr (gfnffBackendVramReport<Backend>::value) {
+            if (gfnffVramReportEnabled()) {
+                std::size_t fr = 0, tot = 0;
+                if (GPUUtils::getGPUMemoryInfo(fr, tot)) m_vram_baseline_used = tot - fr;
+            }
+        }
 
         // Consume pre-generated params from initializeForceField().
         // CRITICAL: Do NOT call generateGFNFFParameterSet() again — causes heap corruption.
@@ -1452,11 +1572,14 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
                 nfrag_actual = std::max(nfrag_actual, m_gfnff->reactSlotGPUEEQ()->nfrag);
             int nf = std::max(nfrag_actual, 1);
             m_eeq_z1.resize(natoms, 0.0);
-            m_eeq_Z2.resize(natoms * nf, 0.0);
+            // Dec 2026 (Claude Generated): the N x nfrag and nfrag^2 buffers serve only the WP2 + host-Schur fallback,
+            // which grows them itself. Pre-allocated only while small (20000 waters in 100k atoms: 16 GB and 3.2 GB).
+            constexpr size_t kPreallocMax = size_t(32) << 20;   // doubles
+            if (static_cast<size_t>(natoms) * nf <= kPreallocMax) m_eeq_Z2.resize(static_cast<size_t>(natoms) * nf, 0.0);
             m_eeq_charges_gpu.resize(natoms, 0.0);
             // CPU Schur workspace: [S: nf×nf | rhs: nf | lambda: nf]
             // Avoids Eigen MatrixXd/VectorXd heap allocs in the nfrag>1 hot path.
-            m_schur_workspace.assign(nf * (nf + 2), 0.0);
+            if (static_cast<size_t>(nf) * (nf + 2) <= kPreallocMax) m_schur_workspace.assign(nf * (nf + 2), 0.0);
         }
 
         // === 1. Create GPU workspace from full parameter set ===
@@ -1555,10 +1678,11 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // cn_cutoff_bohr = 0 the test r^2 <= cnthr(cn_accuracy) of CNCalculator::calculateGFNFFCN.
         // Same lookup as GFNFF (the gfnff scope wins over the flat key), same fallbacks (10.0, 1.0).
         if constexpr (Backend::has_cn_cutoff) {
-            const double cn_cut = cfg_get_dbl("cn_cutoff_bohr", 10.0);
+            // Dec 2026 (lgfnff LG0a): from the one cutoff set GFNFF::cutoffs()
+            const double cn_cut = m_gfnff->cutoffs().cn_cutoff_bohr;
             const double r2_max = cn_cut > 0.0
                 ? std::nextafter(cn_cut * cn_cut, 0.0)
-                : CNCalculator::gfnffAccuracyThresholdSqBohr(cfg_get_dbl("cn_accuracy", 1.0));
+                : CNCalculator::gfnffAccuracyThresholdSqBohr(m_gfnff->cutoffs().cn_accuracy);
             m_gpu_workspace->setCNCutoffR2Max(r2_max);
         }
         // L1 (Nov 2026, Claude Generated): faster list rebuilds with a cell, identical lists (gfnff list_fast_rebuild)
@@ -1655,7 +1779,31 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // Claude Generated (March 2026): GPU EEQ solver (cuSOLVER/rocSOLVER Cholesky)
         // EEQ staging buffers pre-allocated above (before device init). Create solver here.
         // Lazy refactorization is RMSD-based: force_refactor flag passed per solve() call.
-        m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms);
+        // G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32 (default false) on CUDA; ROCm constructs as before.
+        if constexpr (Backend::has_eeq_fp32_matrix) {
+            m_gpu_workspace->setD4PairFP32(cfg_get_bool("gpu_d4_fp32", false));   // Dec 2026
+            const bool fp32_matrix = cfg_get_bool("cuda_eeq_fp32", false);
+            // Dec 17, 2026 (Claude Generated): in the periodic hybrid the device solver is never called for Phase 2, so it
+            // is created without the N x N matrix (the lazy allocation of the FP32 mode).
+            m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms, fp32_matrix || m_periodic_hybrid);
+            if (fp32_matrix && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn("GFN-FF GPU EEQ: " + m_eeq_gpu->fp32MatrixStatus()
+                                    + " (-gfnff.cuda_eeq_fp32, changes results; projected PCG only)");
+        } else {
+            m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms);
+            // Claude Generated (Dec 18, 2026): the CUDA-only switches were ignored here without a word; warning, and a
+            // stop under -gpu_strict (counted like a fallback).
+            for (const char* k : { "cuda_eeq_fp32", "gpu_d4_fp32" })
+                if (cfg_get_bool(k, false)) {
+                    const std::string msg = fmt::format("GFN-FF {}: -gfnff.{} is implemented on CUDA only, ignored", Backend::name, k);
+                    CurcumaLogger::warn(msg);
+                    if (curcuma::gpuStrict()) curcuma::reportGpuFallback("GFN-FF: CUDA-only switch on another backend", msg);
+                }
+            // Claude Generated (Dec 2026): ROCm only (the switch is read by the ROCm method class into RocmGfnffOptions)
+            if (cfg_get_bool("rocm_eeq_no_matrix", false) && CurcumaLogger::get_verbosity() >= 1)
+                CurcumaLogger::warn("GFN-FF GPU EEQ: projected PCG without the N x N matrix (-gfnff.rocm_eeq_no_matrix, "
+                                    "changes results; dense solve paths still allocate it)");
+        }
         m_eeq_priority_set = false;   // K2/K3: new solver stream has default priority
 
         // Claude Generated (Sep 2026, docs/MULTI_GPU_GAPS.md F-3): split ONE molecule over several
@@ -1782,6 +1930,9 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
             if (m_periodic_hybrid)
                 m_gpu_workspace->setCoulombPairOnDevice(false);
         }
+        if constexpr (gfnffBackendVramReport<Backend>::value) {
+            if (gfnffVramReportEnabled()) reportDeviceMemory("setup");
+        }
 
         return true;
 
@@ -1814,6 +1965,11 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         CurcumaLogger::error("GFNFFGPUMethod: not initialized");
         return 0.0;
     }
+    // Dec 2026 (VRAM report): runs at every exit of this call; prints only, see reportDeviceMemory()
+    struct VramAfterCall {
+        GFNFFGpuMethodImpl* self;
+        ~VramAfterCall() { self->reportDeviceMemoryAfterCall(); }
+    } vram_after_call{ this };
 
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::info("=== GFNFFGPUMethod::calculateEnergy() START (GPU path) ===");
@@ -1821,7 +1977,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
 
     auto t0 = std::chrono::high_resolution_clock::now();
     // CURCUMA_GFNFF_STEPPHASE=1: GAP lines name the host sections that no phase timer covers (> 0.5 ms)
-    static const bool gap_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool gap_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto gap_t = t0;
     auto gap_lap = [&](const char* what) {
         if (!gap_log) return;
@@ -2014,7 +2170,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // now follows the refresh (below), as on the CPU. A single point is unchanged (no refresh fires at step 0).
     auto t_hbxb_start = std::chrono::high_resolution_clock::now();
     // CURCUMA_GFNFF_STEPPHASE=1: sub-timers of a fired refresh (stderr), Claude Generated (Oct 2026)
-    static const bool hb_phase_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool hb_phase_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto hb_t = std::chrono::steady_clock::now();
     auto hb_lap = [&](const char* what) {
         if (!hb_phase_log) return;
@@ -2415,7 +2571,9 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         if (CurcumaLogger::get_verbosity() >= 2)
             CurcumaLogger::info("EEQ GPU Phase 2: host EEQ route (coulomb_14_oo_scale / rev_frag_soft_charge) with the device CN");
         eeqCpuFragmentRoute();
-    } else if (m_gfnff->areEEQChargesCurrent(m_gfnff->getGeometryBohr())) {
+    } else if (!eeqReuseDisabledForTest() && m_gfnff->areEEQChargesCurrent(m_gfnff->getGeometryBohr())) {
+        // G3 (Dec 2026): CURCUMA_GFNFF_EEQ_NO_REUSE=1 (measurement hook) skips this reuse, so a single point
+        // solves the device EEQ (accuracy and FD checks of -gfnff.cuda_eeq_fp32); unset = unchanged.
         // Step A (Claude Generated, May 2026): Geometry unchanged since last EEQ solve.
         // Reuse the CPU charges (which the topology-stage CPU EEQ already computed,
         // including LU fallback for indefinite matrices) instead of running a fresh
@@ -2461,8 +2619,12 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // Guard: z1, Z2 and charges buffers must be large enough
         if (static_cast<int>(m_eeq_z1.size()) < N)
             m_eeq_z1.resize(N, 0.0);
-        if (static_cast<int>(m_eeq_Z2.size()) < N * m_eeq_nfrag)
-            m_eeq_Z2.resize(N * m_eeq_nfrag, 0.0);
+        // Dec 2026: m_eeq_Z2 is grown at its users (ensure_Z2), not on every step
+        auto ensure_Z2 = [&]() -> double* {
+            const size_t need = static_cast<size_t>(N) * m_eeq_nfrag;
+            if (m_eeq_Z2.size() < need) m_eeq_Z2.resize(need, 0.0);
+            return m_eeq_Z2.data();
+        };
         if (static_cast<int>(m_eeq_charges_gpu.size()) < N)
             m_eeq_charges_gpu.resize(N, 0.0);
 
@@ -2480,7 +2642,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
         // CPU truncates Coulomb-matrix off-diagonals at 30 Bohr only when natoms > 200.
         // Below that threshold both paths must use 0.0 to keep small-molecule results
         // bit-identical to the previous behaviour.
-        const double eeq_cutoff_sq = (N > 200 && m_eeq_distance_cutoff > 0.0)
+        const double eeq_cutoff_sq = (N > GFNFFCutoffs::kEEQCutoffMinAtoms && m_eeq_distance_cutoff > 0.0)
                                        ? m_eeq_distance_cutoff * m_eeq_distance_cutoff
                                        : 0.0;
 
@@ -2514,6 +2676,10 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             && resolved_method == EEQSolveMethod::PCG
             && m_eeq_gpu->isFragmentTopoValid();
 
+        // Claude Generated (Dec 2026): the device projected PCG with the local-inverse preconditioner is the
+        // method of the EEQ preprint (Huebler 2026); the CPU route cites it in EEQSolver.
+        if (gpu_eeq_applicable && resolved_method == EEQSolveMethod::ProjectedPCG)
+            CitationRegistry::cite("eeq_ppcg", "gfnff");
         if (CurcumaLogger::get_verbosity() >= 1) {
             const char* path = "CPU-fallback";
             if (gpu_eeq_applicable) {
@@ -2752,7 +2918,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                             m_gpu_workspace->getDeviceRHSConstraintsPtr(),
                             m_eeq_fraglist,
                             m_eeq_z1.data(),
-                            m_eeq_Z2.data(),
+                            ensure_Z2(),
                             eeq_cutoff_sq,
                             force_refactor);
                     }
@@ -2891,7 +3057,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                             nullptr,  // d_rhs_constraints not used by WP2
                             m_eeq_fraglist,
                             m_eeq_z1.data(),
-                            m_eeq_Z2.data(),
+                            ensure_Z2(),
                             eeq_cutoff_sq,
                             force_refactor);
                         // On further failure: fall through to CPU EEQ at line 622
@@ -2913,7 +3079,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                     eeq_params.rhs_atoms.data(),
                     eeq_params.rhs_constraints.data(),
                     m_eeq_z1.data(),
-                    m_eeq_Z2.data(),
+                    ensure_Z2(),
                     eeq_cutoff_sq,
                     force_refactor);
                 // update cached topology data in case it changed
@@ -2921,6 +3087,11 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                 m_eeq_rhs_constraints = eeq_params.rhs_constraints;
                 m_eeq_nfrag           = eeq_params.nfrag;
             }
+
+            // F8 (Claude Generated, Dec 2026): a dense device solve that failed its FP64 residual check (ROCm,
+            // -gfnff.rocm_eeq_dense_check; reported as a GPU fallback there) is replaced by the exact CPU EEQ.
+            if (m_eeq_gpu->consumeDenseResidualRejection() && !eeq_ok)
+                cpu_route_after_device = true;
 
             // On successful refactorization: cache reference geometry for next RMSD check.
             if (eeq_ok && force_refactor) {
@@ -2941,7 +3112,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                     // rejects every GPU EEQ solution, so the fallback below can be exercised on
                     // a well-conditioned molecule. Read once; zero cost when unset.
                     static const bool force_reject = [] {
-                        const char* e = std::getenv("CURCUMA_EEQ_GPU_FORCE_REJECT");
+                        const char* e = curcuma::gfnff::devopt("dev_eeq_gpu_force_reject");
                         return e && *e && std::string(e) != "0";
                     }();
                     if (force_reject) gpu_charges_accepted = false;
@@ -3281,7 +3452,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // (ms): cn, dlogdcn, hb_cn, hbxb (fired flag), launch, eeq_solve, coulomb+postprocess, total.
     {
         static const bool phase_log = [] {
-            const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE");
+            const char* e = curcuma::gfnff::devopt("dev_stepphase");
             return e && *e && std::string(e) != "0";
         }();
         if (phase_log) {
@@ -3586,7 +3757,7 @@ void GFNFFGpuMethodImpl<Backend>::prepareLocalInverseGPU(int N, double cutoff_sq
             CurcumaLogger::warn(fmt::format("EEQ GPU ppcg localinv: preconditioner rejected ({}), using diagonal Jacobi "
                                             "until the next rebuild (failures so far: {})", m_eeq_li->why, m_eeq_li_failures));
         }
-        static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
+        static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
         if (print_iters)
             fprintf(stderr, "LOCALINV GPU build ok=%d build_ms=%.1f blocks_ms=%.1f check_ms=%.1f sinv_ms=%.1f upload_ms=%.1f nnz_row=%.1f\n",
                     m_eeq_li->ok ? 1 : 0, m_eeq_li->build_ms, m_eeq_li->blocks_ms, m_eeq_li->check_ms, m_eeq_li->sinv_ms, upload_ms,
@@ -3926,6 +4097,60 @@ void GFNFFGpuMethodImpl<Backend>::buildDispersionPairsOnDevice()
         m_gpu_workspace->generateDispersionPairListOnGPU(gw_flat, sqrtzr4r2, topo_q, 0.58, 4.80, rad.build, rad.eval);
     else
         m_gpu_workspace->generateDispersionPairListOnGPU(gw_flat, sqrtzr4r2, topo_q, 0.58, 4.80, rad.build);
+}
+
+template <class Backend>
+void GFNFFGpuMethodImpl<Backend>::reportDeviceMemory(const std::string& phase)
+{
+    if constexpr (gfnffBackendVramReport<Backend>::value) {
+        std::size_t fr = 0, tot = 0;
+        if (!GPUUtils::getGPUMemoryInfo(fr, tot)) return;
+        const std::size_t used = tot - fr;
+        m_vram_max_used = std::max(m_vram_max_used, used);
+        std::vector<std::pair<std::string, std::size_t>> rows;
+        if (m_gpu_workspace) m_gpu_workspace->deviceMemoryReport(rows);
+        if (m_eeq_gpu) m_eeq_gpu->deviceMemoryReport(rows);
+        constexpr double MiB = 1048576.0;
+        std::size_t listed = 0, small = 0, remote = 0;
+        for (const auto& r : rows) {
+            if (r.first.find("helper devices") != std::string::npos) { remote += r.second; continue; }
+            listed += r.second;
+        }
+        const std::size_t own = used > m_vram_baseline_used ? used - m_vram_baseline_used : 0;
+        fmt::print("GFNFF-VRAM {} N={}: device used {:.1f} MiB of {:.1f} MiB; before set-up {:.1f} MiB; "
+                   "this method {:.1f} MiB = listed buffers {:.1f} MiB + not itemised {:.1f} MiB "
+                   "(cuBLAS/cuSOLVER/thrust workspaces, kernel images, allocation granularity)\n",
+                   phase, m_atom_types.size(), used / MiB, tot / MiB, m_vram_baseline_used / MiB, own / MiB,
+                   listed / MiB, own > listed ? (own - listed) / MiB : 0.0);
+        for (const auto& r : rows) {
+            if (r.second < (1u << 20)) { small += r.second; continue; }
+            fmt::print("GFNFF-VRAM   {:>10.1f} MiB  {}\n", r.second / MiB, r.first);
+        }
+        fmt::print("GFNFF-VRAM   {:>10.1f} MiB  rows below 1 MiB together\n", small / MiB);
+        if (remote > 0)
+            fmt::print("GFNFF-VRAM   ({:.1f} MiB on helper devices, not counted above)\n", remote / MiB);
+    } else {
+        (void)phase;
+    }
+}
+
+template <class Backend>
+void GFNFFGpuMethodImpl<Backend>::reportDeviceMemoryAfterCall() noexcept
+{
+    if constexpr (gfnffBackendVramReport<Backend>::value) {
+        try {
+            if (!gfnffVramReportEnabled()) return;
+            ++m_vram_calls;
+            std::size_t fr = 0, tot = 0;
+            if (!GPUUtils::getGPUMemoryInfo(fr, tot)) return;
+            const std::size_t used = tot - fr;
+            if (m_vram_calls <= 2)
+                reportDeviceMemory(fmt::format("after call {}", m_vram_calls));
+            else if (used > m_vram_max_used)
+                reportDeviceMemory(fmt::format("after call {} (new maximum)", m_vram_calls));
+        } catch (...) {
+        }
+    }
 }
 
 template <class Backend>

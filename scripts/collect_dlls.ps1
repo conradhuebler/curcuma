@@ -53,6 +53,17 @@ foreach ($pattern in $patterns) {
     }
 }
 
+# OpenBLAS (Claude Generated, Dec 2026): the CI build links the release zip that
+# scripts/ci/get_openblas_windows.sh unpacks to OPENBLAS_DIR; its DLL and licence ship in bin/.
+if ($env:OPENBLAS_DIR -and (Test-Path "$env:OPENBLAS_DIR\bin\libopenblas.dll")) {
+    Copy-Item "$env:OPENBLAS_DIR\bin\libopenblas.dll" -Destination $binDir -Force
+    Write-Host "  Copied: libopenblas.dll"
+    $copied++
+    if (Test-Path "$env:OPENBLAS_DIR\LICENSE") {
+        Copy-Item "$env:OPENBLAS_DIR\LICENSE" -Destination (Join-Path $binDir "OpenBLAS-LICENSE.txt") -Force
+    }
+}
+
 if ($copied -eq 0) {
     Write-Host "[WARN] No DLLs found in $mingwBin matching required patterns."
 } else {

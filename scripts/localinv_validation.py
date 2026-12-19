@@ -80,7 +80,7 @@ def wait_for_load(limit, maxwait=600):
 def run_cmd(args, workdir, tmax=300, memmax="12G", extra_env=None):
     """Run curcuma through the safe wrapper in workdir; returns dict(rc, wall, out, err) with logs as text."""
     env = dict(os.environ)
-    env.update({"TMAX": str(tmax), "MEMMAX": memmax, "CURCUMA_PPCG_ITERS": "1"})
+    env.update({"TMAX": str(tmax), "MEMMAX": memmax})
     if extra_env:
         env.update(extra_env)
     # Memory cap is mandatory: an uncapped run of a large charged system once reached 155 GB and took tmux down.
@@ -91,7 +91,7 @@ def run_cmd(args, workdir, tmax=300, memmax="12G", extra_env=None):
                   "timeout", str(tmax)]
     else:
         prefix = ["timeout", str(tmax)]
-    cmd = prefix + [CURCUMA] + [str(a) for a in args]
+    cmd = prefix + [CURCUMA] + [str(a) for a in args] + ["-gfnff.dev_ppcg_iters", "true"]
     Path(workdir).mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     with open(Path(workdir) / "out.txt", "w") as fo, open(Path(workdir) / "err.txt", "w") as fe:

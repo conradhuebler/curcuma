@@ -62,6 +62,7 @@ bool hlDensityComplement(int n, int ncol) {
     if (hl_sinv_ver != s_version) {
         if (hipMemcpyAsync(dHlSinv, dS0, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess
             || hipStreamSynchronize(stream) != hipSuccess) return false;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (rocsolver_dpotrf(handle, rocblas_fill_lower, n, dHlSinv, n, dInfo) != rocblas_status_success) return false;
         rocblas_int info = 1;
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess || info != 0) return false;
@@ -85,6 +86,7 @@ bool hlDensityComplement(int n, int ncol) {
 /// Eigensolve of one host-driven step (resSolve, resSolveMP, resSolveMPResident): with G1c the WP7 gate
 /// (eigensolveStep), else the plain full solve exactly as before.
 bool hlEigensolve(int n, bool fp32) {
+    profStart();   // Claude Generated (Nov 30, 2026): the eigensolve marks its own variant (CURCUMA_GPU_PROFILE)
     if (hl_pseudo && hl_pseudo_n == n && ps_enabled && !ps_disabled) return eigensolveStep(n, fp32) == nullptr;
     return fp32 ? eigensolveFp32(n) : eigensolveFp64(n);
 }

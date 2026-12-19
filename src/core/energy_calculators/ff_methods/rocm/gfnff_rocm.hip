@@ -2,6 +2,7 @@
  * cuda/{gfnff_kernels,ff_workspace_gpu,gpu_utils}.cu+cpp). hipcc -> one .o, linked into
  * curcuma_core with g++ (EXTERNAL_OBJECT). M1: energy+gradient; EEQ (rocSOLVER) in M2. */
 #ifdef USE_ROCM
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include <hip/hip_runtime.h>
 
 // Parse the host-facing classes BEFORE gfnff_kernels_hip.h's "#define D4_MAX_REF 7"
@@ -737,6 +738,120 @@ __global__ void k_dispersion_gather_uv(
     blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
 }
 
+// Claude Generated (Nov 30, 2026, K3 of ROCM_POTENTIAL_FINDINGS_2026-11): k_dispersion_gather_uv on the upper half of
+// the gather CSR. Workgroup a takes only the edges (a, p > a), so every pair is evaluated once: the energy term enters
+// in full, the gradient and dE/dCN of a are summed in registers (tree reduction as in k_dispersion_gather_uv), those
+// of the partner p go to the fixed-point accumulators with fix_add (native 64-bit integer atomics). Fixed-point mode
+// only (d_gfnff_fix = 1); the host keeps k_dispersion_gather_uv otherwise. Pair term as in k_dispersion_gather_uv:
+//   C6(a,p)     = sum_r v(a,Zp,r) gw(p,r),   dC6/dCN_a = sum_r u(a,Zp,r) gw(p,r),
+//   dC6/dCN_p   = sum_r v(a,Zp,r) dgw(p,r)   (dc6_ji of k_dc6dcn_per_pair_uv; the full gather forms it from p's row),
+//   E = -C6 zeta (t6 + 2 rr t8),  dE/dr_a = fac (r_a - r_p),  dE/dr_p = -fac (r_a - r_p).
+// Selected by -gfnff.rocm_disp_half (FFWorkspaceHipImpl::disp_half); not used by the multi-GPU D4 split.
+/// @param dgw [N * D4_MAX_REF] CN derivatives of the Gaussian weights k_disp_uv was built from
+__global__ void k_dispersion_halfgather_uv(
+    int N, int ntypes,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ r4r2ij,
+    const double* __restrict__ r0_sq,
+    const double* __restrict__ zetac6,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0, dEdcn_a = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const bool has_dcn = (dEdcn != nullptr);
+        const double* uv_a = uv + (size_t)a * ntypes * (2 * D4_MAX_REF);
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            if (p <= a) continue;                       // lower half: evaluated by workgroup p
+            const int tid = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            const double rc = r_cut[tid];
+            if (r2 <= rc * rc && r2 >= 1e-20) {
+                const double* u  = uv_a + atom_ctype[p] * (2 * D4_MAX_REF);
+                const double* v  = u + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                const double* dp = dgw + p * D4_MAX_REF;
+                double c6 = 0.0, dc6 = 0.0, dc6p = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r) {
+                    const double g = gp[r];
+                    c6   += v[r] * g;
+                    dc6  += u[r] * g;
+                    dc6p += v[r] * dp[r];
+                }
+                double r4   = r2 * r2;
+                double r6   = r4 * r2;
+                double r0s  = r0_sq[tid];
+                double r0_6 = r0s * r0s * r0s;
+                double r8   = r6 * r2;
+                double r0_8 = r0_6 * r0s;
+                double den6 = r6 + r0_6;
+                double den8 = r8 + r0_8;
+                double inv  = 1.0 / (den6 * den8);
+                double t6   = den8 * inv;
+                double t8   = den6 * inv;
+                double rr   = r4r2ij[tid];
+                double zc   = zetac6[tid];
+                double disp_sum = t6 + 2.0 * rr * t8;
+                local_E += -c6 * disp_sum * zc;
+                double d6   = -6.0 * r4 * t6 * t6;
+                double d8   = -8.0 * r4 * r2 * t8 * t8;
+                double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);   // gradient on a = fac*(ra - rp), on p the negative
+                gx += fac*dx; gy += fac*dy; gz += fac*dz;
+                fix_add(&grad[3*p],   -fac*dx, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+1], -fac*dy, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+2], -fac*dz, GFNFF_FIX_FORCE);
+                if (has_dcn) {
+                    const double dv = disp_sum * zc;
+                    dEdcn_a += -dc6 * dv;
+                    fix_add(&dEdcn[p], -dc6p * dv, GFNFF_FIX_FORCE);
+                }
+            }
+        }
+    }
+
+    __shared__ double sgx[256], sgy[256], sgz[256], sdc[256];
+    sgx[lane] = gx; sgy[lane] = gy; sgz[lane] = gz; sdc[lane] = dEdcn_a;
+    __syncthreads();
+    for (int stride = nlanes >> 1; stride > 0; stride >>= 1) {
+        if (lane < stride) {
+            sgx[lane] += sgx[lane + stride];
+            sgy[lane] += sgy[lane + stride];
+            sgz[lane] += sgz[lane + stride];
+            sdc[lane] += sdc[lane + stride];
+        }
+        __syncthreads();
+    }
+    if (lane == 0 && a < N) {
+        add_grad(grad, a, sgx[0], sgy[0], sgz[0]);
+        if (dEdcn != nullptr) fix_add(&dEdcn[a], sdc[0], GFNFF_FIX_FORCE);
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
+}
+
 // Claude Generated (Nov 2026, ROCM_PARITY_SPL): k_dispersion_gather_uv on the gather rows a in [a0, a0 + nrows) of a
 // helper device of the multi-GPU D4 split (CUDA reference: the helper k_dispersion of launchDispSplitHelpers in
 // cuda/ff_workspace_gpu.cu). Separate copy (ISA trap of ROCM_PARITY_L1: the former kernel stays untouched); the
@@ -1044,7 +1159,228 @@ __global__ void k_slot_gather(
 }
 
 // ============================================================================
+// Claude Generated (Dec 2, 2026, P6 / K5 of ROCM_POTENTIAL_FINDINGS_2026-11): 64-lane gathers with a wave-shuffle
+// reduction. The kernels above reserve 256 doubles of LDS per reduced value but run with 64 lanes; on gfx1200
+// (64 KB LDS per workgroup processor as reported by HIP) 8.5 KB of LDS allow 7 resident workgroups of 64 lanes,
+// against 16 waves per SIMD from the VGPR count (docs/ROCM_OCCUPANCY_2026-12-02.md). The copies below keep the
+// pair loops of their originals statement for statement and replace the LDS tree by gatherTreeReduce64: the same
+// binary tree (lane l adds lane l + stride, stride 32, 16, ..., 1), the cross-wave step through a 32-entry LDS
+// buffer per value, the in-wave steps with __shfl_down_sync. Same additions in the same order, so the sums are
+// bitwise those of the LDS tree. Launch with exactly 64 lanes. Default; -gfnff.rocm_gather_shfl false selects the originals.
+// ============================================================================
+
+/// Tree sum over the 64 lanes of a workgroup; lane 0 ends with v[k] = sum of v[k] over all lanes, in the order of
+/// the 64-lane LDS tree of k_repulsion_gather / k_slot_gather / k_dispersion_halfgather_uv. Other lanes: partial sums.
+template <int NV>
+__device__ __forceinline__ void gatherTreeReduce64(double (&v)[NV])
+{
+    const int lane = threadIdx.x;
+    const int ws = warpSize;
+    int stride = 32;
+    if (ws < 64) {                                   // wave32: stride 32 crosses the two waves
+        __shared__ double s_hi[NV][32];
+        if (lane >= 32) {
+#pragma unroll
+            for (int k = 0; k < NV; ++k) s_hi[k][lane - 32] = v[k];
+        }
+        __syncthreads();
+        if (lane < 32) {
+#pragma unroll
+            for (int k = 0; k < NV; ++k) v[k] += s_hi[k][lane];
+        }
+        stride = 16;
+    }
+    for (; stride > 0; stride >>= 1) {
+#pragma unroll
+        for (int k = 0; k < NV; ++k) v[k] += __shfl_down_sync(0xFFFFFFFFFFFFFFFFull, v[k], stride);
+    }
+}
+
+/// k_repulsion_gather with gatherTreeReduce64 (64 lanes). Parameters as k_repulsion_gather.
+__global__ __launch_bounds__(64) void k_repulsion_gather_shfl(
+    int N,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const double* __restrict__ alpha,
+    const double* __restrict__ repab,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            const int k = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            double rij = sqrt(r2);
+            if (rij <= r_cut[k] && rij >= 1e-8) {
+                const double sr    = sqrt(rij);
+                const double alp   = alpha[k];
+                const double rep   = repab[k];
+                const double alp_r = alp * (rij * sr);
+                if (!isnan(alp_r) && !isnan(rep) && alp_r <= 700.0) {
+                    const double inv_r  = 1.0 / rij;
+                    const double base_E = rep * exp(-alp_r) * inv_r;
+                    local_E += 0.5 * base_E;
+                    // dE/dr = -E/r - 1.5 alpha sqrt(r) E; fac = (dE/dr) / r
+                    const double fac = -(base_E * inv_r + 1.5 * alp * sr * base_E) * inv_r;
+                    gx += fac * dx; gy += fac * dy; gz += fac * dz;
+                }
+            }
+        }
+    }
+
+    double g[3] = {gx, gy, gz};
+    gatherTreeReduce64<3>(g);
+    if (lane == 0 && a < N)
+        add_grad(grad, a, g[0], g[1], g[2]);
+
+    blockReduceAddEnergy(local_E, energy);
+}
+
+/// k_slot_gather with gatherTreeReduce64 (64 lanes). Parameters as k_slot_gather.
+__global__ __launch_bounds__(64) void k_slot_gather_shfl(
+    int N,
+    const int*    __restrict__ atom_off,
+    const int*    __restrict__ atom_slots,
+    const double* __restrict__ slot_g,
+    double*                    grad)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double gx = 0.0, gy = 0.0, gz = 0.0;
+    int s = 0, e = 0;
+    if (a < N) { s = atom_off[a]; e = atom_off[a + 1]; }
+    for (int t = s + lane; t < e; t += nlanes) {
+        const int sl = atom_slots[t];
+        gx += slot_g[3*sl];
+        gy += slot_g[3*sl + 1];
+        gz += slot_g[3*sl + 2];
+    }
+    double g[3] = {gx, gy, gz};
+    gatherTreeReduce64<3>(g);
+    if (lane == 0 && a < N && e > s)
+        add_grad(grad, a, g[0], g[1], g[2]);
+}
+
+/// k_dispersion_halfgather_uv with gatherTreeReduce64 (64 lanes). Parameters as k_dispersion_halfgather_uv.
+__global__ __launch_bounds__(64) void k_dispersion_halfgather_uv_shfl(
+    int N, int ntypes,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ csr_pairidx,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ r4r2ij,
+    const double* __restrict__ r0_sq,
+    const double* __restrict__ zetac6,
+    const double* __restrict__ r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0, dEdcn_a = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const bool has_dcn = (dEdcn != nullptr);
+        const double* uv_a = uv + (size_t)a * ntypes * (2 * D4_MAX_REF);
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            if (p <= a) continue;                       // lower half: evaluated by workgroup p
+            const int tid = csr_pairidx[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            const double rc = r_cut[tid];
+            if (r2 <= rc * rc && r2 >= 1e-20) {
+                const double* u  = uv_a + atom_ctype[p] * (2 * D4_MAX_REF);
+                const double* v  = u + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                const double* dp = dgw + p * D4_MAX_REF;
+                double c6 = 0.0, dc6 = 0.0, dc6p = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r) {
+                    const double g = gp[r];
+                    c6   += v[r] * g;
+                    dc6  += u[r] * g;
+                    dc6p += v[r] * dp[r];
+                }
+                double r4   = r2 * r2;
+                double r6   = r4 * r2;
+                double r0s  = r0_sq[tid];
+                double r0_6 = r0s * r0s * r0s;
+                double r8   = r6 * r2;
+                double r0_8 = r0_6 * r0s;
+                double den6 = r6 + r0_6;
+                double den8 = r8 + r0_8;
+                double inv  = 1.0 / (den6 * den8);
+                double t6   = den8 * inv;
+                double t8   = den6 * inv;
+                double rr   = r4r2ij[tid];
+                double zc   = zetac6[tid];
+                double disp_sum = t6 + 2.0 * rr * t8;
+                local_E += -c6 * disp_sum * zc;
+                double d6   = -6.0 * r4 * t6 * t6;
+                double d8   = -8.0 * r4 * r2 * t8 * t8;
+                double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);   // gradient on a = fac*(ra - rp), on p the negative
+                gx += fac*dx; gy += fac*dy; gz += fac*dz;
+                fix_add(&grad[3*p],   -fac*dx, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+1], -fac*dy, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+2], -fac*dz, GFNFF_FIX_FORCE);
+                if (has_dcn) {
+                    const double dv = disp_sum * zc;
+                    dEdcn_a += -dc6 * dv;
+                    fix_add(&dEdcn[p], -dc6p * dv, GFNFF_FIX_FORCE);
+                }
+            }
+        }
+    }
+
+    double g[4] = {gx, gy, gz, dEdcn_a};
+    gatherTreeReduce64<4>(g);
+    if (lane == 0 && a < N) {
+        add_grad(grad, a, g[0], g[1], g[2]);
+        if (dEdcn != nullptr) fix_add(&dEdcn[a], g[3], GFNFF_FIX_FORCE);
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
+}
+
+/// Claude Generated (Dec 2, 2026, P6 / K5): the *_shfl gathers above for the non-bonded repulsion, the HB slot sum
+/// and the half-list D4 gradient, default on since Dec 2, 2026 (same gradient dumps, shorter kernels on gfx1200);
+/// -gfnff.rocm_gather_shfl false restores the LDS-tree kernels (FFWorkspaceHipImpl::gather_shfl, Dec 3, 2026).
+
+// ============================================================================
 // Kernel 2b: Repulsion with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): Halves register pressure for intermediates.
 // Same formula as k_repulsion, but distances/exp computed in float.
 // FP64 accumulation boundaries at add_grad() and blockReduceAddEnergy().
@@ -1422,6 +1758,185 @@ void k_coulomb_tiles_hip(
     blockReduceAddEnergy(local_E, energy);
 }
 
+/// Claude Generated (Nov 30, 2026): k_coulomb_tiles_hip with a cheaper far field (-gfnff.rocm_coul_fast, default on).
+/// Pair energy of the erf-damped Coulomb term: E_ij = q_i q_j erf(gamma_ij r) / r, gamma_ij = 1 / sqrt(alp_i + alp_j).
+/// In the far field gamma_ij r >= GFNFF_COUL_FARFIELD_GAMMA_R (r^2 >= 36 (alp_i + alp_j)) erf is 1.0 in FP64 and
+/// the pair is E = q_i q_j / r, dE/dx = -q_i q_j dx / r^3. Without a cutoff (r_cut infinite, the default) this
+/// kernel evaluates it as ri = rsqrt(r^2), e = q_i q_j ri, fac = -e ri ri (CUDA k_coulomb_tiles): on gfx1200
+/// rsqrt(double) is v_rsq_f64 plus one FP64 refinement step, against an expanded sqrt and three FP64 divisions
+/// (v_div_scale/v_rcp/v_div_fmas/v_div_fixup each) in the former form. r^2 >= 36 asum > 0, so the r >= 1e-10 guard
+/// cannot apply there. Near field and finite cutoffs keep the statements of k_coulomb_tiles_hip. Separate kernel
+/// (not a branch inside the former one), so the default kernel keeps its gfx1200 code and its bits
+/// (ff_methods/CLAUDE.md traps ROCm B2/L1 and A1-GPU). Results differ from the default in the last bits only.
+template <int TI, int TJ>
+__global__ __launch_bounds__(TI)
+void k_coulomb_tiles_fast_hip(
+    int N,
+    const double* __restrict__ alpha,    // per-atom charge-corrected EEQ alpha (== gamma source)
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    const double* __restrict__ charges,
+    double r_cut,
+    double*                    grad,
+    double*                    energy)
+{
+    static_assert((TJ & (TJ - 1)) == 0 && TJ <= TI && TI % 32 == 0, "tile shapes: TJ power of two <= TI, TI wave multiple");
+    const int bj = blockIdx.x;
+    const int bi = blockIdx.y;
+    if (bj * TJ + TJ - 1 <= bi * TI) return;   // block-uniform: no pair with j > i in this block
+
+    __shared__ double sx[TJ], sy[TJ], sz[TJ], sq[TJ], sa[TJ];
+    __shared__ double sgx[TJ], sgy[TJ], sgz[TJ];
+    const int t  = threadIdx.x;
+    const int i  = bi * TI + t;
+
+    if (t < TJ) {
+        const int jl = bj * TJ + t;
+        if (jl < N) { sx[t] = cx[jl]; sy[t] = cy[jl]; sz[t] = cz[jl]; sq[t] = charges[jl]; sa[t] = alpha[jl]; }
+        else        { sx[t] = sy[t] = sz[t] = 0.0; sq[t] = 0.0; sa[t] = 1.0; }
+        sgx[t] = 0.0; sgy[t] = 0.0; sgz[t] = 0.0;
+    }
+    __syncthreads();
+
+    const bool active = (i < N) && !isnan(charges[i]);
+    double xi = 0, yi = 0, zi = 0, qi = 0, ai = 0;
+    if (active) { xi = cx[i]; yi = cy[i]; zi = cz[i]; qi = charges[i]; ai = alpha[i]; }
+    const double inv_sqrt_pi = 0.5641895835477563;
+    const double far_x2 = GFNFF_COUL_FARFIELD_GAMMA_R * GFNFF_COUL_FARFIELD_GAMMA_R;   // 36
+    const bool no_cut = isinf(r_cut);
+    double gx = 0.0, gy = 0.0, gz = 0.0, local_E = 0.0;
+    const bool fixmode = (d_gfnff_fix != 0);
+    const bool lockstep = fixmode && (TI == TJ);
+
+    if (lockstep) {
+        for (int k = 0; k < TJ; ++k) {
+            const int jj = (t + k) & (TJ - 1);
+            const int j  = bj * TJ + jj;
+            double fx = 0.0, fy = 0.0, fz = 0.0;
+            bool hit = false;
+            if (active && j < N && j > i) {
+                double dx = xi - sx[jj];
+                double dy = yi - sy[jj];
+                double dz = zi - sz[jj];
+                applyMIC(dx, dy, dz);
+                const double r2 = dx*dx + dy*dy + dz*dz;
+                const double qj = sq[jj];
+                const double asum = ai + sa[jj];
+                if (no_cut && r2 >= far_x2 * asum) {
+                    if (!isnan(qj)) {
+                        const double ri = rsqrt(r2);
+                        const double e  = qi * qj * ri;
+                        local_E += e;
+                        const double fac = -e * ri * ri;
+                        fx = fac*dx; fy = fac*dy; fz = fac*dz;
+                        gx += fx; gy += fy; gz += fz;
+                        hit = true;
+                    }
+                } else {
+                    const double rij = sqrt(r2);
+                    if ((rij <= r_cut && rij >= 1e-10) && !isnan(qj)) {
+                        double erf_v, dEdr;
+                        if (r2 >= 36.0 * asum) {
+                            erf_v = 1.0;
+                            dEdr  = qi * qj * (-1.0 / (rij * rij));
+                        } else {
+                            double g       = 1.0 / sqrt(asum);
+                            double gamma_r = g * rij;
+                            erf_v = erf(gamma_r);
+                            double exp_v = exp(-gamma_r * gamma_r);
+                            double derf  = g * exp_v * (2.0 * inv_sqrt_pi);
+                            dEdr = qi * qj * (derf / rij - erf_v / (rij * rij));
+                        }
+                        local_E += qi * qj * erf_v / rij;
+                        const double fac = dEdr / rij;
+                        fx = fac*dx; fy = fac*dy; fz = fac*dz;
+                        gx += fx; gy += fy; gz += fz;
+                        hit = true;
+                    }
+                }
+            }
+            if (hit) { sgx[jj] -= fx; sgy[jj] -= fy; sgz[jj] -= fz; }   // slot jj belongs to this thread at this k
+            __syncthreads();
+        }
+        if (active) add_grad(grad, i, gx, gy, gz);
+    } else if (active) {
+        for (int k = 0; k < TJ; ++k) {
+            const int jj = (t + k) & (TJ - 1);
+            const int j  = bj * TJ + jj;
+            if (j >= N || j <= i) continue;
+            double dx = xi - sx[jj];
+            double dy = yi - sy[jj];
+            double dz = zi - sz[jj];
+            applyMIC(dx, dy, dz);
+            const double r2 = dx*dx + dy*dy + dz*dz;
+            const double qj = sq[jj];
+            if (isnan(qj)) continue;
+            const double asum = ai + sa[jj];
+            double fx, fy, fz;
+            if (no_cut && r2 >= far_x2 * asum) {
+                const double ri = rsqrt(r2);
+                const double e  = qi * qj * ri;
+                local_E += e;
+                const double fac = -e * ri * ri;
+                fx = fac*dx; fy = fac*dy; fz = fac*dz;
+            } else {
+                const double rij = sqrt(r2);
+                if (!(rij <= r_cut && rij >= 1e-10)) continue;
+                double erf_v, dEdr;
+                if (r2 >= 36.0 * asum) {
+                    erf_v = 1.0;
+                    dEdr  = qi * qj * (-1.0 / (rij * rij));
+                } else {
+                    double g       = 1.0 / sqrt(asum);
+                    double gamma_r = g * rij;
+                    erf_v = erf(gamma_r);
+                    double exp_v = exp(-gamma_r * gamma_r);
+                    double derf  = g * exp_v * (2.0 * inv_sqrt_pi);
+                    dEdr = qi * qj * (derf / rij - erf_v / (rij * rij));
+                }
+                local_E += qi * qj * erf_v / rij;
+                const double fac = dEdr / rij;
+                fx = fac*dx; fy = fac*dy; fz = fac*dz;
+            }
+            gx += fx; gy += fy; gz += fz;
+            if (fixmode) {
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgx[jj]), -fx, GFNFF_FIX_FORCE);
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgy[jj]), -fy, GFNFF_FIX_FORCE);
+                fix_add_u64(reinterpret_cast<unsigned long long*>(&sgz[jj]), -fz, GFNFF_FIX_FORCE);
+            } else {
+                atomicAdd(&sgx[jj], -fx);
+                atomicAdd(&sgy[jj], -fy);
+                atomicAdd(&sgz[jj], -fz);
+            }
+        }
+        if (gx != 0.0 || gy != 0.0 || gz != 0.0 || TI == TJ)
+            add_grad(grad, i, gx, gy, gz);
+    }
+    __syncthreads();
+    if (t < TJ) {
+        const int jl = bj * TJ + t;
+        if (fixmode && !lockstep) {
+            const unsigned long long* ux = reinterpret_cast<const unsigned long long*>(&sgx[t]);
+            const unsigned long long* uy = reinterpret_cast<const unsigned long long*>(&sgy[t]);
+            const unsigned long long* uz = reinterpret_cast<const unsigned long long*>(&sgz[t]);
+            if (jl < N && (*ux != 0ull || *uy != 0ull || *uz != 0ull)) {
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl]),   *ux);
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl+1]), *uy);
+                atomicAdd(reinterpret_cast<unsigned long long*>(&grad[3*jl+2]), *uz);
+            }
+        } else if (jl < N && (sgx[t] != 0.0 || sgy[t] != 0.0 || sgz[t] != 0.0)) {
+            add_grad(grad, jl, sgx[t], sgy[t], sgz[t]);
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy);
+}
+
+/// Claude Generated (Nov 30, 2026): the Coulomb tile launches use k_coulomb_tiles_fast_hip (far field by rsqrt) unless
+/// -gfnff.rocm_coul_fast false selects the former k_coulomb_tiles_hip (argument `fast` of the launchers, Dec 3, 2026).
+/// Default on (operator decision after measurement: docs/ROCM_COULOMB_FAST_2026-11-30.md).
+
 /// Claude Generated (Oct 2026): tile shape of k_coulomb_tiles_hip for N atoms. From 2000 atoms on the
 /// former 128 x 128 kernel runs unchanged (bit-identical results; at 2910 atoms 32 x 16 was within 5 %,
 /// at 6200 atoms slower). Below, j tiles of 16 / 8 / 4 atoms spread the pairs over more workgroups.
@@ -1432,7 +1947,7 @@ void k_coulomb_tiles_hip(
 static void coulombTileShapeHip(int N, int& ti, int& tj)
 {
     static const int forced = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_COUL_TILE");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_coul_tile");
         if (!e || !*e) return 0;
         const std::string v(e);
         if (v == "128x128") return 1;
@@ -1456,12 +1971,16 @@ static void coulombTileShapeHip(int N, int& ti, int& tj)
 
 /// Claude Generated (Oct 2026): launch k_coulomb_tiles_hip with the shape of coulombTileShapeHip().
 static void launchCoulombTilesHip(int N, const double* alpha, const double* cx, const double* cy, const double* cz,
-                                  const double* charges, double r_cut, double* grad, double* energy, hipStream_t stream)
+                                  const double* charges, double r_cut, double* grad, double* energy, hipStream_t stream,
+                                  bool fast)
 {
     int ti = GFNFF_COUL_TILE_HIP, tj = GFNFF_COUL_TILE_HIP;
     coulombTileShapeHip(N, ti, tj);
     const dim3 grid((N + tj - 1) / tj, (N + ti - 1) / ti);
-#define COUL_TILES_LAUNCH(A, B) k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy)
+#define COUL_TILES_LAUNCH(A, B) do { \
+        if (fast) k_coulomb_tiles_fast_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+        else      k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(N, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+    } while (0)
     if      (ti == 128) COUL_TILES_LAUNCH(128, 128);
     else if (ti == 64)  COUL_TILES_LAUNCH(64, 64);
     else if (tj == 32)  COUL_TILES_LAUNCH(32, 32);
@@ -1579,8 +2098,9 @@ __constant__ double d_rcov_d3[87];   // uploaded once at init
 // Claude Generated (March 2026): Phase 8 optimization — constant memory broadcast
 // d_refcn_const: 118 × 7 doubles = 6.6 KB  (fits well within 64 KB limit)
 // d_refn_const:  118 ints        = 0.5 KB
-// Access pattern: all threads with the same element read identical addresses
-// → GPU broadcasts from constant cache instead of global memory load
+// On AMD a read with a lane-dependent index (element of the thread's atom) is a vector global_load through the
+// L0/L1 cache, not a broadcast: on gfx1200 k_gaussian_weights reads both tables with global_load (Dec 2, 2026, P6 /
+// K13, docs/ROCM_OCCUPANCY_2026-12-02.md); only wave-uniform indices become scalar s_load.
 // ============================================================================
 __constant__ double d_refcn_const[D4_MAX_ELEM * D4_MAX_REF];
 __constant__ int    d_refn_const[D4_MAX_ELEM];
@@ -3309,6 +3829,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_batm_vir(
 
 // ============================================================================
 // Kernel 9b: Bonded ATM with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): Saves ~35 registers on distance/angle intermediates.
 // Same formula as k_batm, FP64 accumulation at add_grad()/blockReduceAddEnergy().
 // ============================================================================
@@ -3807,6 +4329,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_xbonds_vir(
 
 // ============================================================================
 // Kernel 11b: Halogen Bonds with FP32 intermediates (mixed precision)
+// INACTIVE (2026-12-05): unreachable, use_mixed_precision is never set to true (setMixedPrecision has no caller
+// in src/); switch: none. Deletion candidate K15, TODO.md section 7 (Loeschkandidaten).
 // Claude Generated (March 2026): FP32 for distance/damping intermediates.
 // Same formula as k_xbonds, FP64 at add_grad()/blockReduceAddEnergy().
 // ============================================================================
@@ -4681,8 +5205,8 @@ __device__ __forceinline__ void k_hbonds_body(
     if constexpr (VIR) blockReduceAddVirial(vacc.v, vir);
 }
 
-template <bool PBC>
-__global__ void k_hbonds(
+template <bool PBC, int WPE>
+__global__ __attribute__((amdgpu_flat_work_group_size(1, 512), amdgpu_waves_per_eu(WPE))) void k_hbonds(
     int n,
     const int*    __restrict__ idx_i,
     const int*    __restrict__ idx_j,
@@ -6015,12 +6539,15 @@ __device__ inline double zetaChargeScaleDev(double zeff, double c, double q)
 }
 
 /// Map a linear upper-triangle index tid -> (i,j), i<j.
-__device__ inline void dispPairFromTid(int tid, int N, int& i, int& j)
+/// Dec 2026 (Claude Generated, port of CUDA GA3 1122a55c): 64-bit tid and row offsets; N (N-1)/2 and i (2N-i-1)
+/// overflowed int above 46341 atoms. The double estimate is the same number (int and long long convert exactly).
+__device__ inline void dispPairFromTid(long long tid, int N, int& i, int& j)
 {
     i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    j = tid - i * (2 * N - i - 1) / 2 + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    j = static_cast<int>(tid - static_cast<long long>(i) * (n2 - i - 1) / 2 + i + 1);
 }
 
 /// Claude Generated (Oct 2026): per-pair static D4 data of the pair (i, j), shared by
@@ -6078,8 +6605,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_count(
     double        cutoff_sq,
     int*          d_count)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     int i, j;
@@ -6125,8 +6652,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_disp_pairs_build(
     double*       out_zeta,
     double*       out_rcut)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     int i, j;
@@ -6483,6 +7010,244 @@ __global__ __launch_bounds__(DISP_ROW_BLOCK) void k_disp_csr_lower(
 }
 
 // ============================================================================
+// Compact D4 pair list (Claude Generated (Dec 2026), ROCm port of the CUDA GA2 commit 0a568534,
+// docs/GFNFF_GPU_VRAM_2026-12-14.md). The full ordered list holds per pair (i, j), C6, r4r2ij, R0^2, zetac6, r_cut and
+// dC6/dCN(i), dC6/dCN(j), plus the gather CSR (partner, pairidx, is_i per directed edge). On the fused uv path (C6
+// and dC6/dCN formed per edge from d_disp_uv) every per-pair column is a function of per-atom or per-type data:
+//   r4r2ij = 3 sqrt(Z r4r2)_i sqrt(Z r4r2)_j and R0^2 = (a1 sqrt(r4r2ij) + a2)^2 of the ordered element-type pair,
+//   zetac6 = zeta_i zeta_j with the charge scaling zeta(q) of gfnff_gdisp0.f90 (zetaChargeScaleDev, topology charges),
+//   r_cut  = one number (GFNFF::dispersionRadiiBohr().eval),
+// so the compact list keeps (i, j) and the CSR only (32 instead of 88 B per pair) and the kernels below take the
+// values from the tables. Energy, gradient and dE/dCN are fixed-point sums, so only the per-pair value has to be the
+// same double. Every build runs k_disp_pairs_static (the writer of the full columns) on the list in chunks and
+// compares its output bit for bit with the tables (k_disp_compact_check); any difference keeps the full list.
+// ============================================================================
+
+/// Per-atom zeta charge scaling of dispPairStaticData (zsi / zsj there): zeta_atom[a] = zeta(Z_a, q_a), 1 outside Z 1..86.
+__global__ GFNFF_KERNEL_BOUNDS void k_disp_atom_zeta_hip(
+    int N, const int* __restrict__ atom_types, const double* __restrict__ topo_q,
+    const double* __restrict__ zeta_zeff, const double* __restrict__ zeta_c, double* __restrict__ zeta_atom)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    const int za = atom_types[a];
+    const double qa = topo_q[a];
+    zeta_atom[a] = (za >= 1 && za <= 86) ? zetaChargeScaleDev(zeta_zeff[za - 1], zeta_c[za - 1], qa) : 1.0;
+}
+
+/// r4r2ij and R0^2 per ordered compact element-type pair (ta = type of i, tb = type of j, i < j), statements of
+/// dispPairStaticData. ctype_elem[t] is the 0-based element of compact type t.
+__global__ void k_disp_type_pair_tables_hip(int nt, const int* __restrict__ ctype_elem,
+    const double* __restrict__ sqrtzr4r2, double a1, double a2, double* __restrict__ r4r2_tab, double* __restrict__ r0sq_tab)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= nt * nt) return;
+    const int ta = tid / nt, tb = tid % nt;
+    const int ei = ctype_elem[ta], ej = ctype_elem[tb];
+    if (ei < 0 || ej < 0) { r4r2_tab[tid] = 0.0; r0sq_tab[tid] = 0.0; return; }
+    double si = sqrtzr4r2[ei];
+    double sj = sqrtzr4r2[ej];
+    double r4r2ij = 3.0 * si * sj;
+    double t = a1 * sqrt(r4r2ij) + a2;
+    double r0_sq = t * t;
+    r4r2_tab[tid] = r4r2ij;
+    r0sq_tab[tid] = r0_sq;
+}
+
+/// Bitwise check of the compact values of pairs [0, n) against the columns k_disp_pairs_static wrote for the same
+/// pairs (ref_*); counts the pairs that differ in any bit into *bad.
+__global__ void k_disp_compact_check(
+    int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const int* __restrict__ atom_ctype, int nt,
+    const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom,
+    double r_cut, const double* __restrict__ ref_r4r2, const double* __restrict__ ref_r0sq,
+    const double* __restrict__ ref_zeta, const double* __restrict__ ref_rcut, int* bad)
+{
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= n) return;
+    const int i = idx_i[k], j = idx_j[k];
+    const int tp = atom_ctype[i] * nt + atom_ctype[j];
+    const double zeta = zeta_atom[i] * zeta_atom[j];
+    const bool same = __double_as_longlong(r4r2_tab[tp]) == __double_as_longlong(ref_r4r2[k])
+                   && __double_as_longlong(r0sq_tab[tp]) == __double_as_longlong(ref_r0sq[k])
+                   && __double_as_longlong(zeta) == __double_as_longlong(ref_zeta[k])
+                   && __double_as_longlong(r_cut) == __double_as_longlong(ref_rcut[k]);
+    if (!same) atomicAdd(bad, 1);
+}
+
+/// Energy-only k_dispersion on the compact list: C6 with the statements of k_dc6dcn_per_pair_uv (i side, current
+/// d_disp_uv), r4r2ij / R0^2 from the type-pair tables, zetac6 from the per-atom zeta, then the statements of
+/// k_dispersion (without dC6/dCN, as its energy-mode launch).
+__global__ void k_dispersion_compact_energy(
+    int n, int ntypes,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ r4r2_tab,
+    const double* __restrict__ r0sq_tab,
+    const double* __restrict__ zeta_atom,
+    double                     r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy)
+{
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    double local_E = 0.0;
+
+    if (tid < n) {
+        int i = idx_i[tid], j = idx_j[tid];
+        double dx = cx[i] - cx[j];
+        double dy = cy[i] - cy[j];
+        double dz = cz[i] - cz[j];
+        applyMIC(dx, dy, dz);
+        double r2 = dx*dx + dy*dy + dz*dz;
+        double rij = sqrt(r2);
+
+        if (rij <= r_cut && rij >= 1e-10) {
+            // k_dc6dcn_per_pair_uv (ai = i, aj = j), C6 only
+            const int ctj = atom_ctype[j];
+            const double* v  = uv + ((size_t)i * ntypes + ctj) * (2 * D4_MAX_REF) + D4_MAX_REF;
+            const double* gj = gw + j * D4_MAX_REF;
+            double c6 = 0.0;
+#pragma unroll
+            for (int r = 0; r < D4_MAX_REF; ++r) {
+                const double g = gj[r];
+                c6 += v[r] * g;
+            }
+            const int tp = atom_ctype[i] * ntypes + ctj;
+            const double rr = r4r2_tab[tp];
+            const double zsi = zeta_atom[i], zsj = zeta_atom[j];
+            const double zc = zsi * zsj;
+
+            // k_dispersion
+            double r4   = r2  * r2;
+            double r6   = r4  * r2;
+            double r0s  = r0sq_tab[tp];
+            double r0_6 = r0s * r0s * r0s;
+            double t6   = 1.0 / (r6 + r0_6);
+            double r8   = r6  * r2;
+            double r0_8 = r0_6 * r0s;
+            double t8   = 1.0 / (r8 + r0_8);
+
+            double disp_sum = t6 + 2.0 * rr * t8;
+            local_E = -c6 * disp_sum * zc;
+
+            double d6   = -6.0 * r4 * t6 * t6;
+            double d8   = -8.0 * r4 * r2 * t8 * t8;
+            double dEdr = -c6 * zc * (d6 + 2.0 * rr * d8) * rij;
+            double fac  = dEdr / rij;
+
+            add_grad(grad, i,  fac*dx,  fac*dy,  fac*dz);
+            add_grad(grad, j, -fac*dx, -fac*dy, -fac*dz);
+        }
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);   // one pair per thread: rounded per pair
+}
+
+/// k_dispersion_halfgather_uv_shfl on the compact list (the default gradient kernel: fixed point, half list, shuffle
+/// reduction). Per edge (a, p > a), i.e. i = a, j = p: r4r2ij / R0^2 from the type-pair tables, zetac6 = zeta_a zeta_p,
+/// the one r_cut; all other statements are those of k_dispersion_halfgather_uv_shfl.
+__global__ __launch_bounds__(64) void k_dispersion_halfgather_uv_shfl_compact(
+    int N, int ntypes,
+    const int*    __restrict__ csr_off,
+    const int*    __restrict__ csr_partner,
+    const int*    __restrict__ atom_ctype,
+    const double* __restrict__ uv,
+    const double* __restrict__ gw,
+    const double* __restrict__ dgw,
+    const double* __restrict__ r4r2_tab,
+    const double* __restrict__ r0sq_tab,
+    const double* __restrict__ zeta_atom,
+    double                     r_cut,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    dEdcn,
+    double*                    grad,
+    double*                    energy)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double local_E = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0, dEdcn_a = 0.0;
+
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const bool has_dcn = (dEdcn != nullptr);
+        const double* uv_a = uv + (size_t)a * ntypes * (2 * D4_MAX_REF);
+        const int ct_a = atom_ctype[a];
+        const double zeta_a = zeta_atom[a];
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            if (p <= a) continue;                       // lower half: evaluated by workgroup p
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            double r2  = dx*dx + dy*dy + dz*dz;
+            const double rc = r_cut;
+            if (r2 <= rc * rc && r2 >= 1e-20) {
+                const int ct_p = atom_ctype[p];
+                const double* u  = uv_a + ct_p * (2 * D4_MAX_REF);
+                const double* v  = u + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                const double* dp = dgw + p * D4_MAX_REF;
+                double c6 = 0.0, dc6 = 0.0, dc6p = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r) {
+                    const double g = gp[r];
+                    c6   += v[r] * g;
+                    dc6  += u[r] * g;
+                    dc6p += v[r] * dp[r];
+                }
+                const int tp = ct_a * ntypes + ct_p;
+                double r4   = r2 * r2;
+                double r6   = r4 * r2;
+                double r0s  = r0sq_tab[tp];
+                double r0_6 = r0s * r0s * r0s;
+                double r8   = r6 * r2;
+                double r0_8 = r0_6 * r0s;
+                double den6 = r6 + r0_6;
+                double den8 = r8 + r0_8;
+                double inv  = 1.0 / (den6 * den8);
+                double t6   = den8 * inv;
+                double t8   = den6 * inv;
+                double rr   = r4r2_tab[tp];
+                double zc   = zeta_a * zeta_atom[p];
+                double disp_sum = t6 + 2.0 * rr * t8;
+                local_E += -c6 * disp_sum * zc;
+                double d6   = -6.0 * r4 * t6 * t6;
+                double d8   = -8.0 * r4 * r2 * t8 * t8;
+                double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);   // gradient on a = fac*(ra - rp), on p the negative
+                gx += fac*dx; gy += fac*dy; gz += fac*dz;
+                fix_add(&grad[3*p],   -fac*dx, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+1], -fac*dy, GFNFF_FIX_FORCE);
+                fix_add(&grad[3*p+2], -fac*dz, GFNFF_FIX_FORCE);
+                if (has_dcn) {
+                    const double dv = disp_sum * zc;
+                    dEdcn_a += -dc6 * dv;
+                    fix_add(&dEdcn[p], -dc6p * dv, GFNFF_FIX_FORCE);
+                }
+            }
+        }
+    }
+
+    double g[4] = {gx, gy, gz, dEdcn_a};
+    gatherTreeReduce64<4>(g);
+    if (lane == 0 && a < N) {
+        add_grad(grad, a, g[0], g[1], g[2]);
+        if (dEdcn != nullptr) fix_add(&dEdcn[a], g[3], GFNFF_FIX_FORCE);
+    }
+
+    blockReduceAddEnergy(local_E, energy, GFNFF_FIX_ENERGY_DISP);
+}
+
+// ============================================================================
 // WP9-A (Claude Generated, Oct 2026): device rebuild of the non-bonded repulsion list, the ordered
 // row scheme of the D4 list above applied to the pair predicate of GFNFF::make_nb_rep() (CUDA:
 // k_rep_pairs_count / k_rep_pairs_build, arrival order). Pairs (i < j) come out in ascending i*N+j,
@@ -6738,6 +7503,205 @@ __global__ GFNFF_KERNEL_BOUNDS void k_rep_pairs_static(
     out_alpha[k] = sqrt(t.dum[i] * t.dum[j]) * ff;
     out_repab[k] = t.repz[i] * t.repz[j] * t.repscaln;
     out_rcut[k]  = t.r_cut;
+}
+
+// ============================================================================
+// Cell lists of the periodic CN and repulsion pair builds (Claude Generated, Dec 2026): ROCm port of the cell-list
+// candidate searches of cuda/gfnff_kernels.cu (commits d8a5547f, 09930654). Orthorhombic cell with at least 3 cells
+// per edge (no partner cell is visited twice), cell edge >= build radius < L/2, so the 27 neighbouring cells contain
+// every minimum-image partner. No sort library on ROCm: a counting sort by cell (k_pcell_count, device scan,
+// k_pcell_scatter); the order of the atoms inside a cell is arbitrary. The CN list is order-free (its pairs are
+// placed by an atomic counter in the all-pairs path too, sums in fixed point); the repulsion rows are sorted
+// afterwards (k_hb_row_sort), so list and gather CSR equal those of k_rep_rows_build_pbc.
+// ============================================================================
+
+__device__ __forceinline__ int pairCellCoordHip(double x, double L, int n)
+{
+    double s = x / L;
+    s -= floor(s);
+    const int c = static_cast<int>(s * n);
+    return c < 0 ? 0 : (c >= n ? n - 1 : c);
+}
+
+__device__ __forceinline__ int pairCellIdHip(double x, double y, double z, double Lx, double Ly, double Lz, int3 nc)
+{
+    return (pairCellCoordHip(x, Lx, nc.x) * nc.y + pairCellCoordHip(y, Ly, nc.y)) * nc.z + pairCellCoordHip(z, Lz, nc.z);
+}
+
+/// Neighbour cell o (0..26) of the cell of (x, y, z), periodic.
+__device__ __forceinline__ int pairCellNeighbourHip(double x, double y, double z, double Lx, double Ly, double Lz,
+                                                    int3 nc, int o)
+{
+    const int gx = pairCellCoordHip(x, Lx, nc.x), gy = pairCellCoordHip(y, Ly, nc.y), gz = pairCellCoordHip(z, Lz, nc.z);
+    const int ox = o / 9 - 1, oy = (o / 3) % 3 - 1, oz = o % 3 - 1;
+    return (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+}
+
+/// Cell id of every atom and the atom count per cell (cnt zeroed before).
+__global__ void k_pcell_count(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+                              const double* __restrict__ cz, double Lx, double Ly, double Lz, int3 nc,
+                              int* __restrict__ cid, int* __restrict__ cnt)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= N) return;
+    const int c = pairCellIdHip(cx[t], cy[t], cz[t], Lx, Ly, Lz, nc);
+    cid[t] = c;
+    atomicAdd(&cnt[c], 1);
+}
+
+/// Atoms grouped by cell: atoms[start[c] .. start[c+1]) (fill zeroed before).
+__global__ void k_pcell_scatter(int N, const int* __restrict__ cid, const int* __restrict__ start,
+                                int* __restrict__ fill, int* __restrict__ atoms)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= N) return;
+    const int c = cid[t];
+    atoms[start[c] + atomicAdd(&fill[c], 1)] = t;
+}
+
+/// k_generate_cn_pairs_count / _write over the cell list: one workgroup per atom i, partners j > i from the 27
+/// neighbouring cells, the statements of the all-pairs kernels on the same values. idx_i == nullptr: count pass
+/// (one atomicAdd per workgroup), else every pair takes its slot from d_counter.
+__global__ __launch_bounds__(64) void k_generate_cn_pairs_cells(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* d_counter, int* idx_i, int* idx_j, double* rcov_sum)
+{
+    __shared__ int s_cnt[64];
+    const int i = blockIdx.x;
+    int found = 0;
+    const int zi = (i < N) ? atom_types[i] : 0;
+    if (i < N && zi >= 1 && zi <= 86) {
+        for (int o = 0; o < 27; ++o) {
+            const int cell = pairCellNeighbourHip(cx[i], cy[i], cz[i], Lx, Ly, Lz, nc, o);
+            const int end = cell_start[cell + 1];
+            for (int t = cell_start[cell] + static_cast<int>(threadIdx.x); t < end; t += blockDim.x) {
+                const int j = atoms[t];
+                if (j <= i) continue;
+                const int zj = atom_types[j];
+                if (zj < 1 || zj > 86) continue;
+                double dx = cx[i] - cx[j];
+                double dy = cy[i] - cy[j];
+                double dz = cz[i] - cz[j];
+                applyMIC(dx, dy, dz);
+                double r2 = dx * dx + dy * dy + dz * dz;
+                double rij = sqrt(r2);
+                constexpr double CN_RCOV_SCALE = 4.0 / 3.0;
+                double rcov_i = d_rcov_d3[zi - 1] * CN_RCOV_SCALE;
+                double rcov_j = d_rcov_d3[zj - 1] * CN_RCOV_SCALE;
+                double rcov_sum_val = rcov_i + rcov_j;
+                if (rij < cutoff_factor * rcov_sum_val + extra_bohr && rij > 1e-10) {
+                    if (idx_i) {
+                        const int idx = atomicAdd(d_counter, 1);
+                        idx_i[idx] = i;
+                        idx_j[idx] = j;
+                        rcov_sum[idx] = rcov_sum_val;
+                    } else {
+                        ++found;
+                    }
+                }
+            }
+        }
+    }
+    if (idx_i) return;   // uniform per launch
+    s_cnt[threadIdx.x] = found;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) s_cnt[threadIdx.x] += s_cnt[threadIdx.x + s];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0 && s_cnt[0] > 0) atomicAdd(d_counter, s_cnt[0]);
+}
+
+/// k_rep_rows_count_pbc over the cell list (same predicate repPairInListHipF): partner counts below (lo) and above
+/// (hi) the atom index, one workgroup per atom.
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_count_cells(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double cutoff_sq, RepDevTablesHip t, double Lx, double Ly, double Lz, int3 nc,
+    const int* __restrict__ cell_start, const int* __restrict__ atoms, int* __restrict__ lo, int* __restrict__ hi)
+{
+    __shared__ int s_lo[DISP_ROW_BLOCK];
+    __shared__ int s_hi[DISP_ROW_BLOCK];
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    const RowCellF fc = rowCellF();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    int nlo = 0, nhi = 0;
+    for (int o = 0; o < 27; ++o) {
+        const int cell = pairCellNeighbourHip(cx[a], cy[a], cz[a], Lx, Ly, Lz, nc, o);
+        const int end = cell_start[cell + 1];
+        for (int q = cell_start[cell] + static_cast<int>(threadIdx.x); q < end; q += blockDim.x) {
+            const int p = atoms[q];
+            if (p == a) continue;
+            const int i = p < a ? p : a;
+            const int j = p < a ? a : p;
+            if (repPairInListHipF(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi)) {
+                if (p < a) ++nlo; else ++nhi;
+            }
+        }
+    }
+    s_lo[threadIdx.x] = nlo;
+    s_hi[threadIdx.x] = nhi;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) {
+            s_lo[threadIdx.x] += s_lo[threadIdx.x + s];
+            s_hi[threadIdx.x] += s_hi[threadIdx.x + s];
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) { lo[a] = s_lo[0]; hi[a] = s_hi[0]; }
+}
+
+/// Partners of every atom over the cell list into its CSR row partner[off[a] ..), unordered (sorted afterwards).
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_fill_cells(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double cutoff_sq, RepDevTablesHip t, double Lx, double Ly, double Lz, int3 nc,
+    const int* __restrict__ cell_start, const int* __restrict__ atoms, const int* __restrict__ off,
+    int* __restrict__ partner)
+{
+    __shared__ int s_n;
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    if (threadIdx.x == 0) s_n = 0;
+    __syncthreads();
+    const RowCellF fc = rowCellF();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    const int row = off[a];
+    for (int o = 0; o < 27; ++o) {
+        const int cell = pairCellNeighbourHip(cx[a], cy[a], cz[a], Lx, Ly, Lz, nc, o);
+        const int end = cell_start[cell + 1];
+        for (int q = cell_start[cell] + static_cast<int>(threadIdx.x); q < end; q += blockDim.x) {
+            const int p = atoms[q];
+            if (p == a) continue;
+            const int i = p < a ? p : a;
+            const int j = p < a ? a : p;
+            if (repPairInListHipF(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi))
+                partner[row + atomicAdd(&s_n, 1)] = p;
+        }
+    }
+}
+
+/// From the sorted CSR rows: pair indices (a, p > a) in ascending p at rowoff[a] and the pair index of the p > a half
+/// of the CSR row (the p < a half: k_disp_csr_lower), the outputs of k_rep_rows_build_pbc.
+__global__ __launch_bounds__(DISP_ROW_BLOCK) void k_rep_rows_from_csr(
+    int N, const int* __restrict__ lo, const int* __restrict__ rowoff, const int* __restrict__ off,
+    const int* __restrict__ partner, int* __restrict__ out_i, int* __restrict__ out_j, int* __restrict__ csr_pairidx)
+{
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    const int s = off[a], e = off[a + 1];
+    const int n_lo = lo[a], row_pair = rowoff[a];
+    for (int r = static_cast<int>(threadIdx.x); r < e - s; r += blockDim.x) {
+        const int p = partner[s + r];
+        if (p > a) {
+            const int k = row_pair + r - n_lo;
+            out_i[k] = a;
+            out_j[k] = p;
+            if (csr_pairidx) csr_pairidx[s + r] = k;
+        }
+    }
 }
 
 // ============================================================================
@@ -7929,8 +8893,8 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_count(
     double        extra_bohr,    // K1 (Oct 2026, Claude Generated): 2*skin of the Verlet list, 0 = legacy
     int*          d_count)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     // Map linear tid to upper-triangle (i,j) with i<j
@@ -7938,10 +8902,11 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_count(
     // Solve i*(2*N - i - 1)/2 <= tid for i
     int i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
     // Correct rounding drift
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    int offset_i = i * (2 * N - i - 1) / 2;
-    int j = tid - offset_i + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    const long long offset_i = static_cast<long long>(i) * (n2 - i - 1) / 2;
+    int j = static_cast<int>(tid - offset_i + i + 1);
 
     if (j >= N) return;
 
@@ -7980,16 +8945,17 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_write(
     int*          idx_j,
     double*       rcov_sum)
 {
-    int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    int n_total = N * (N - 1) / 2;
+    const long long tid = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;   // GA3: 64-bit
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;
     if (tid >= n_total) return;
 
     // Same mapping as Pass 1
     int i = static_cast<int>((2.0 * N - 1.0 - sqrt((2.0 * N - 1.0) * (2.0 * N - 1.0) - 8.0 * tid)) * 0.5);
-    while (i > 0 && i * (2 * N - i - 1) / 2 > tid) --i;
-    while (i + 1 < N && (i + 1) * (2 * N - (i + 1) - 1) / 2 <= tid) ++i;
-    int offset_i = i * (2 * N - i - 1) / 2;
-    int j = tid - offset_i + i + 1;
+    const long long n2 = 2LL * N;
+    while (i > 0 && static_cast<long long>(i) * (n2 - i - 1) / 2 > tid) --i;
+    while (i + 1 < N && static_cast<long long>(i + 1) * (n2 - (i + 1) - 1) / 2 <= tid) ++i;
+    const long long offset_i = static_cast<long long>(i) * (n2 - i - 1) / 2;
+    int j = static_cast<int>(tid - offset_i + i + 1);
 
     if (j >= N) return;
 
@@ -8535,6 +9501,7 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_gather_rhs_fragments(
 #include <algorithm>
 #include <cstdio>
 #include "src/core/gpu_fallback.h"   // WP9: counted fallbacks of the device repulsion rebuild
+#include "src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h"   // Dec 3, 2026: process-wide rocm_solver_lock
 
 /// Claude Generated (Oct 2026, WP9): thread-local slot of the ROCm GFN-FF switches (ff_workspace_hip.h).
 const RocmGfnffOptions*& rocmGfnffOptionsSlot()
@@ -8603,6 +9570,15 @@ static inline LaunchConfig getLaunchConfig(int n_elements, int block_size_overri
     // Phase 8 (Claude Generated March 2026): min 1 block so n=0 launches a no-op block
     // instead of gridSize=0 (undefined in CUDA). All kernels early-return for i >= n.
     cfg.gridSize = std::max(1, (n_elements + cfg.blockSize - 1) / cfg.blockSize);
+    return cfg;
+}
+
+/// Dec 2026 (Claude Generated, port of CUDA GA3): launch over a 64-bit element count (N (N-1)/2 above 46341 atoms);
+/// same block size rule as getLaunchConfig, the grid formed in 64 bit.
+static inline LaunchConfig getLaunchConfig64(long long n_elements, int block_size_override = 0) {
+    const long long cap = 1LL << 30;
+    LaunchConfig cfg = getLaunchConfig(static_cast<int>(n_elements > cap ? cap : n_elements), block_size_override);
+    cfg.gridSize = static_cast<int>(std::max<long long>(1, (n_elements + cfg.blockSize - 1) / cfg.blockSize));
     return cfg;
 }
 
@@ -9525,6 +10501,10 @@ struct FFWorkspaceHipImpl {
     CudaBuffer<int>       rep_valid, rep_metal, rep_hh_dist, rep_lo, rep_hi, rep_rowoff;
     CudaBuffer<double>    rep_dum, rep_repz;
     CudaBuffer<long long> rep_bond_keys, rep_hh_keys;
+    // Claude Generated (Dec 2026, port of CUDA d8a5547f / 09930654): cell list of the periodic CN and repulsion pair
+    // builds (buildPairCellListHip) and the partner rows of a repulsion cell build without the gather CSR
+    CudaBuffer<int>       cl_cid, cl_cnt, cl_start, cl_fill, cl_atom, cl_scan_tiles, cl_types;
+    CudaBuffer<int>       rep_cell_off, rep_cell_partner;
     long rep_device_builds = 0;      ///< device rebuilds done (verbosity-2 summary at destruction)
     long rep_host_fallbacks = 0;     ///< device rebuilds that failed and were replaced by the host build
     bool rep_device_off = false;     ///< set after a failure: later rebuilds take the host build directly
@@ -9532,6 +10512,20 @@ struct FFWorkspaceHipImpl {
     /// WP10 (Claude Generated, Oct 2026): fixed-point step accumulators (-gfnff.rocm_fixed_point, see fix_add);
     /// d_grad, d_dEdcn, d_energies, d_zz_hb, d_cn_raw and d_hb_cn_per_atom hold integers until k_fix_to_double.
     bool fixed_point = false;
+    /// Claude Generated (Dec 3, 2026): kernel switches from RocmGfnffOptions (-gfnff.rocm_coul_fast, _disp_half,
+    /// _gather_shfl, _hb_waves8), copied in the constructor; environment variables CURCUMA_ROCM_* until Dec 3, 2026.
+    bool coul_fast = true;
+    bool disp_half = true;
+    bool gather_shfl = true;
+    bool hb_waves8 = false;
+    /// Claude Generated (Dec 2026, P4 F1): -gfnff.rocm_eeq_event_order; event_eeq_inputs is recorded on the main stream
+    /// after k_build_eeq_rhs (recordEEQInputsReady) and the device PPCG waits on it instead of the null stream.
+    bool eeq_event_order = false;
+    hipEvent_t event_eeq_inputs = nullptr;
+    /// Claude Generated (Dec 2026, P4 F2): -gfnff.rocm_disp_early; event_disp_ready orders the early D4 gather on
+    /// stream_pairwise after the Gaussian weights / u,v vectors on the main stream.
+    bool disp_early = false;
+    hipEvent_t event_disp_ready = nullptr;
     int* h_fix_bad = nullptr;        ///< pinned read-back of d_gfnff_fix_bad (fixed_point only)
     long fix_bad_steps = 0;          ///< steps whose fixed-point accumulation saw a non-finite / out-of-range value
 
@@ -9564,7 +10558,8 @@ struct FFWorkspaceHipImpl {
     CudaBuffer<double> d_coul_gam;      ///< [N]
     CudaBuffer<double> d_coul_alp;      ///< [N]
     bool               coul_self_on_gpu = false;
-    bool               use_mixed_precision = false;  ///< TODO: Restore to true after GPU gradient debugging complete
+    bool               use_mixed_precision = false;  ///< INACTIVE (2026-12-05): no caller sets it, so the *_mixed
+                                                     ///< kernels never run; switch: none (K15, TODO.md section 7)
 
     // GPU topology displacement check buffers (Claude Generated March 2026)
     RefCoordSoA ref_coords;  ///< Reference geometry SoA (rx[N], ry[N], rz[N]) — Phase 10, March 2026
@@ -9647,6 +10642,7 @@ struct FFWorkspaceHipImpl {
     // single-stream mode (hostDisplacementExceeded), which must not count a wrap as motion either.
     bool               pbc_active = false;
     double             h_lat[9] = {}, h_lat_inv[9] = {};
+    double             pbc_L[3] = { 0, 0, 0 };   ///< Dec 2026: orthorhombic edges (Bohr), 0: no cell or not orthorhombic (cell lists off)
 
     // Claude Generated (Nov 2026, ROCM_PARITY_SPL; CUDA reference FFWorkspaceGPUImpl::CoulSplitPart / DispSplitPart
     // in cuda/ff_workspace_gpu.cu): multi-GPU split of the implicit Coulomb tiles and of the D4 dispersion of ONE
@@ -9716,6 +10712,16 @@ struct FFWorkspaceHipImpl {
     // overrides): per-pair C6/dc6dcn from k_d4_partner_tables + k_dc6dcn_per_pair_tab; the fused gather is off.
     bool dc6_tab_enabled      = false;
     CudaBuffer<double> d_tabA, d_tabW;          ///< [N * disp_ntypes * D4_MAX_REF] each
+    // Compact D4 list (Claude Generated (Dec 2026), port of CUDA GA2): while disp_compact is set, disp.idx_i/idx_j and
+    // the gather CSR hold the list and the seven double columns of DispersionSoA are empty (see the kernel section
+    // "Compact D4 pair list" and generateDispersionPairListOnGPU).
+    bool   disp_compact = false;
+    bool   disp_compact_allowed = true;     ///< false once helper devices are configured (the D4 split copies columns)
+    double disp_compact_rcut = 0.0;         ///< r_cut every pair of the full list would hold
+    double disp_a1 = 0.0, disp_a2 = 0.0;    ///< BJ parameters of the last build (expansion to the full list)
+    CudaBuffer<double> d_disp_r4r2_tab, d_disp_r0sq_tab;   ///< [disp_ntypes^2] per ordered compact type pair
+    CudaBuffer<double> d_disp_zeta_atom;    ///< [N] zeta charge scaling per atom
+    std::string disp_compact_off;           ///< why the last build stayed full (diagnostics)
 
     // WP-A (Jun 2026): on-device D4 dispersion pair-list build buffers
     CudaBuffer<double> d_sqrtzr4r2;        ///< [118] sqrt(Z·r4/r2) per element
@@ -9774,6 +10780,9 @@ struct FFWorkspaceHipImpl {
     hipEvent_t timing_sC_start = nullptr, timing_sC_end = nullptr;  ///< 3-body (4 kernels)
     hipEvent_t timing_p2_start = nullptr, timing_p2_end = nullptr;  ///< Phase 2 (Coulomb + post)
 
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // === CUDA Graph Capture — Phase 8 (Claude Generated March 2026) ===
     // For topology-stable MD steps, the entire charge-independent kernel sequence is
     // captured once into m_graph_phase1 and replayed via hipGraphLaunch() — near-zero
@@ -10068,6 +11077,8 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
     checkCuda(hipStreamCreate(&m_impl->stream_threebody), "hipStreamCreate threebody");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_cn_ready, hipEventDisableTiming), "hipEventCreate cn_ready");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_eeq_order, hipEventDisableTiming), "hipEventCreate eeq_order");
+    checkCuda(hipEventCreateWithFlags(&m_impl->event_eeq_inputs, hipEventDisableTiming), "hipEventCreate eeq_inputs");
+    checkCuda(hipEventCreateWithFlags(&m_impl->event_disp_ready, hipEventDisableTiming), "hipEventCreate disp_ready");
     checkCuda(hipHostMalloc(reinterpret_cast<void**>(&m_impl->h_charges_stage), std::max(1, natoms) * sizeof(double)),
               "pinned alloc h_charges_stage");
     checkCuda(hipEventCreateWithFlags(&m_impl->event_pairwise, hipEventDisableTiming), "hipEventCreate pairwise");
@@ -10209,14 +11220,23 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
     m_impl->nonbonded_rep.upload(params.nonbonded_repulsions, stream);
     // Claude Generated (Oct 2026): atomic-free gathers for the non-bonded repulsion and the H bonds.
     {
-        const char* env_rep = std::getenv("CURCUMA_ROCM_REP_GATHER");
-        const char* env_hb  = std::getenv("CURCUMA_ROCM_HB_GATHER");
+        const char* env_rep = curcuma::gfnff::devopt("dev_rocm_rep_gather");
+        const char* env_hb  = curcuma::gfnff::devopt("dev_rocm_hb_gather");
         m_impl->rep_gather_enabled = !(env_rep && std::string(env_rep) == "0");
         m_impl->hb_gather_enabled  = !(env_hb  && std::string(env_hb)  == "0");
     }
     {   // WP10 (Claude Generated, Oct 2026): fixed-point step accumulators, -gfnff.rocm_fixed_point (method options)
         const RocmGfnffOptions* opt = rocmGfnffOptionsSlot();
         m_impl->fixed_point = opt ? opt->fixed_point : RocmGfnffOptions{}.fixed_point;
+        // Claude Generated (Dec 3, 2026): the kernel switches of the same options
+        const RocmGfnffOptions o = opt ? *opt : RocmGfnffOptions{};
+        m_impl->coul_fast = o.coul_fast;
+        m_impl->disp_half = o.disp_half;
+        m_impl->gather_shfl = o.gather_shfl;
+        m_impl->hb_waves8 = o.hb_waves8;
+        m_impl->eeq_event_order = o.eeq_event_order;   // Dec 2026 (P4 F1)
+        m_impl->disp_early = o.disp_early;             // Dec 2026 (P4 F2)
+        curcuma_rocm::rocmRequestSolverLock(o.solver_lock);   // process-wide, OR (rocm_solver_guard.h)
         setGfnffFixModeHip(m_impl->fixed_point);
         if (m_impl->fixed_point) {
             checkCuda(hipHostMalloc(reinterpret_cast<void**>(&m_impl->h_fix_bad), sizeof(int)), "pinned alloc h_fix_bad");
@@ -10280,6 +11300,9 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
 
     // dEdcn snapshot — always needed: dEdcnTotal() is public API (Coulomb chain-rule)
     m_impl->d_dEdcn_snapshot.alloc(natoms);
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // grad snapshot — always allocated to keep need_snapshots=true, which disables
     // Phase-1 CUDA graph capture. Graph capture fails on RTX 5080 (Blackwell): the
     // hipStreamBeginCapture path captures kernels without executing them; if
@@ -10308,14 +11331,14 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
     hipHostAlloc(&m_impl->h_dc6dcn_skip, sizeof(int), hipHostMallocDefault);
     if (m_impl->h_dc6dcn_skip) *m_impl->h_dc6dcn_skip = 0;
     {   // Claude Generated (Oct 2026): lean per-step bookkeeping, see FFWorkspaceHipImpl::lean_step
-        const char* env = std::getenv("CURCUMA_ROCM_LEAN_STEP");
+        const char* env = curcuma::gfnff::devopt("dev_rocm_lean_step");
         m_impl->lean_step = !(env && std::string(env) == "0");
         m_impl->d_disp_flags2.alloc(2);
         if (!m_impl->h_disp_flags)
             checkCuda(hipHostMalloc(reinterpret_cast<void**>(&m_impl->h_disp_flags), 2 * sizeof(int)),
                       "pinned alloc h_disp_flags");
         m_impl->h_disp_flags[0] = m_impl->h_disp_flags[1] = 0;
-        const char* env_ss = std::getenv("CURCUMA_ROCM_SINGLE_STREAM");
+        const char* env_ss = curcuma::gfnff::devopt("dev_rocm_single_stream");
         if (env_ss && *env_ss) m_impl->single_stream = (*env_ss != '0');
         else                   m_impl->single_stream = m_impl->lean_step && natoms < kRocmSingleStreamMaxAtoms;
         m_impl->hb_slots.arena.enabled = m_impl->single_stream;   // staged HB list uploads (HipUploadArena)
@@ -10344,11 +11367,11 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
         {
             const RocmGfnffOptions* opt = rocmGfnffOptionsSlot();
             bool tab = opt ? opt->dc6dcn_tables : RocmGfnffOptions{}.dc6dcn_tables;
-            const char* e = std::getenv("CURCUMA_DC6DCN_TABLES");
+            const char* e = curcuma::gfnff::devopt("dev_dc6dcn_tables");
             if (e && *e) tab = std::string(e) != "0";
             if (tab) {
                 try {
-                    const char* f = std::getenv("CURCUMA_ROCM_FAIL_DC6TAB");
+                    const char* f = curcuma::gfnff::devopt("dev_rocm_fail_dc6tab");
                     if (f && *f && std::string(f) != "0")
                         throw std::runtime_error("fault injection CURCUMA_ROCM_FAIL_DC6TAB");
                     const int sz = natoms * m_impl->disp_ntypes * D4_MAX_REF;
@@ -10463,6 +11486,34 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
 // Destructor
 // ============================================================================
 
+// Claude Generated (Dec 2026): VRAM report of the shared wrapper (CURCUMA_GFNFF_VRAM=1 or verbosity >= 3).
+// Bookkeeping only: element count times element size of the CudaBuffers; the groups of the big pair lists are
+// itemised, the rest of the workspace is not listed (the wrapper prints the device total beside it).
+template <class T>
+static size_t wsBufBytes(const CudaBuffer<T>& b) { return b.ptr ? static_cast<size_t>(b.n) * sizeof(T) : 0; }
+template <class... B>
+static size_t wsBufSum(const B&... b) { return (size_t{0} + ... + wsBufBytes(b)); }
+
+void FFWorkspaceHip::deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const
+{
+    const auto& I = *m_impl;
+    out.emplace_back("D4 pairs idx_i + idx_j (int)", wsBufSum(I.disp.idx_i, I.disp.idx_j));
+    out.emplace_back("D4 pairs C6, r4r2ij, r0_sq, zetac6, r_cut",
+                     wsBufSum(I.disp.C6, I.disp.r4r2ij, I.disp.r0_sq, I.disp.zetac6, I.disp.r_cut));
+    out.emplace_back("D4 pairs dc6dcn_ij + dc6dcn_ji", wsBufSum(I.disp.dc6dcn_ij, I.disp.dc6dcn_ji));
+    out.emplace_back(I.disp_compact ? "D4 compact list: type-pair tables + per-atom zeta" : "D4 type-pair tables (full list in use)",
+                     wsBufSum(I.d_disp_r4r2_tab, I.d_disp_r0sq_tab, I.d_disp_zeta_atom));
+    out.emplace_back("D4 gather CSR (partner, pairidx, is_i, off)",
+                     wsBufSum(I.disp.csr_off, I.disp.csr_partner, I.disp.csr_pairidx, I.disp.csr_is_i));
+    out.emplace_back("D4 Gaussian weights, C6 table, u/v and dc6dcn tables",
+                     wsBufSum(I.d_gw, I.d_dgw, I.d_c6_flat, I.d_disp_uv, I.d_tabA, I.d_tabW));
+    auto rep = [](const RepulsionSoA& r) { return wsBufSum(r.idx_i, r.idx_j, r.alpha, r.repab, r.r_cut); };
+    out.emplace_back("repulsion pairs, non-bonded", rep(I.nonbonded_rep));
+    out.emplace_back("repulsion pairs, bonded", rep(I.bonded_rep));
+    out.emplace_back("Coulomb pair list", wsBufSum(I.coulomb.idx_i, I.coulomb.idx_j, I.coulomb.gamma_ij, I.coulomb.r_cut));
+    out.emplace_back("CN pair list", wsBufSum(I.d_cn_idx_i, I.d_cn_idx_j, I.d_cn_rcov_sum));
+}
+
 FFWorkspaceHip::~FFWorkspaceHip()
 {
     if (m_impl && g_rocm_small_eeq_stream == m_impl->stream) {
@@ -10502,6 +11553,8 @@ FFWorkspaceHip::~FFWorkspaceHip()
         if (m_impl->stream_threebody)hipStreamDestroy(m_impl->stream_threebody);
         if (m_impl->event_cn_ready)  (void)hipEventDestroy(m_impl->event_cn_ready);
         if (m_impl->event_eeq_order) (void)hipEventDestroy(m_impl->event_eeq_order);
+        if (m_impl->event_eeq_inputs) (void)hipEventDestroy(m_impl->event_eeq_inputs);
+        if (m_impl->event_disp_ready) (void)hipEventDestroy(m_impl->event_disp_ready);
         if (m_impl->h_charges_stage) (void)hipHostFree(m_impl->h_charges_stage);
 
         // Phase 8: destroy phase-1 graph objects
@@ -10537,6 +11590,8 @@ FFWorkspaceHip::~FFWorkspaceHip()
 
 // ============================================================================
 // Phase 8: CUDA Graph invalidation (Claude Generated March 2026)
+// INACTIVE (2026-12-05): no graph is ever captured (F6), so this only resets null handles; it stays
+// because the shared wrapper calls it on every topology change. Switch: none.
 // ============================================================================
 
 void FFWorkspaceHip::invalidateGraph()
@@ -10634,20 +11689,47 @@ void FFWorkspaceHip::updateHBAlphaPairs(const std::vector<BondHBEntry>& bond_hb_
     constexpr double rcov_43 = 4.0 / 3.0;
     constexpr double rcov_scal = 1.78;
 
-    std::vector<int> hb_h_idx, hb_b_idx;
-    std::vector<double> hb_rcov;
-    for (const auto& entry : bond_hb_data) {
-        int H = entry.H;
-        int ati = (H < m_natoms) ? atom_types[H] : 0;
-        for (int B : entry.B_atoms) {
-            int atj = (B < m_natoms) ? atom_types[B] : 0;
-            if (ati < 1 || atj < 1) continue;
-            double rcovij = rcov_scal * rcov_43 * (rcov_d3[ati - 1] + rcov_d3[atj - 1]);
-            hb_h_idx.push_back(H);
-            hb_b_idx.push_back(B);
-            hb_rcov.push_back(rcovij);
-        }
+    // Dec 2026 (Claude Generated, port of CUDA 3bc3e979): offsets first, then the entries in parallel; same order and
+    // values as the former serial pass
+    const size_t ne = bond_hb_data.size();
+    std::vector<size_t> off(ne + 1, 0);
+    for (size_t e = 0; e < ne; ++e) {
+        const int H = bond_hb_data[e].H;
+        size_t c = 0;
+        if (((H < m_natoms) ? atom_types[H] : 0) >= 1)
+            for (int B : bond_hb_data[e].B_atoms)
+                c += ((B < m_natoms) ? atom_types[B] : 0) >= 1;
+        off[e + 1] = off[e] + c;
     }
+    std::vector<int> hb_h_idx(off[ne]), hb_b_idx(off[ne]);
+    std::vector<double> hb_rcov(off[ne]);
+    auto fill = [&](size_t a, size_t b) {
+        for (size_t e = a; e < b; ++e) {
+            const int H = bond_hb_data[e].H;
+            const int ati = (H < m_natoms) ? atom_types[H] : 0;
+            if (ati < 1) continue;
+            size_t q = off[e];
+            for (int B : bond_hb_data[e].B_atoms) {
+                const int atj = (B < m_natoms) ? atom_types[B] : 0;
+                if (atj < 1) continue;
+                hb_h_idx[q] = H;
+                hb_b_idx[q] = B;
+                hb_rcov[q] = rcov_scal * rcov_43 * (rcov_d3[ati - 1] + rcov_d3[atj - 1]);
+                ++q;
+            }
+        }
+    };
+    const int T = off[ne] < 200000 ? 1 : std::max(1, m_host_threads);
+    if (T == 1) {
+        fill(0, ne);
+    } else {
+        std::vector<std::thread> workers;
+        for (int t = 0; t < T; ++t)
+            workers.emplace_back(fill, ne * t / T, ne * (t + 1) / T);
+        for (auto& w : workers) w.join();
+    }
+    static const bool ha_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
+    if (ha_log) fmt::print(stderr, "HBALPHA pairs {} threads {}\n", off[ne], T);
     // Claude Generated (Oct 2026): unchanged pair list -> device arrays unchanged (single_stream mode only).
     if (m_impl->single_stream) {
         if (m_impl->prev_alpha_valid && hb_h_idx == m_impl->prev_alpha_h && hb_b_idx == m_impl->prev_alpha_b
@@ -10920,6 +12002,35 @@ static void hbDeviceExclusiveScan(const int* in, int* out, int n, CudaBuffer<int
     checkCuda(hipGetLastError(), "hb scan launch");
 }
 
+/// Claude Generated (Dec 2026, ROCm port of the CUDA cell lists of d8a5547f / 09930654): cells of edge >= edge_bohr
+/// over the orthorhombic cell impl.pbc_L; false (nothing built) without such a cell or with fewer than 3 cells per
+/// edge. On true: impl.cl_start[ncell + 1] and impl.cl_atom[N] hold the atoms grouped by cell, nc the grid.
+static bool buildPairCellListHip(FFWorkspaceHipImpl& impl, const double* cx, const double* cy, const double* cz, int N,
+                                 double edge_bohr, int3& nc)
+{
+    if (!impl.pbc_active || impl.pbc_L[0] <= 0.0 || impl.pbc_L[1] <= 0.0 || impl.pbc_L[2] <= 0.0 || N <= 0
+        || !(edge_bohr > 0.0))
+        return false;
+    const double e = edge_bohr * 1.001 + 0.05;   // as CUDA: margin against rounding at the cell faces
+    const double fx = impl.pbc_L[0] / e, fy = impl.pbc_L[1] / e, fz = impl.pbc_L[2] / e;
+    if (fx < 3.0 || fy < 3.0 || fz < 3.0 || fx > 1024.0 || fy > 1024.0 || fz > 1024.0) return false;
+    nc = make_int3(static_cast<int>(fx), static_cast<int>(fy), static_cast<int>(fz));
+    const int ncell = nc.x * nc.y * nc.z;
+    hipStream_t stream = impl.stream;
+    impl.cl_cid.ensure(N); impl.cl_atom.ensure(N);
+    impl.cl_cnt.ensure(ncell); impl.cl_fill.ensure(ncell); impl.cl_start.ensure(ncell + 1);
+    checkCuda(hipMemsetAsync(impl.cl_cnt.ptr, 0, sizeof(int) * ncell, stream), "cell list count reset");
+    checkCuda(hipMemsetAsync(impl.cl_fill.ptr, 0, sizeof(int) * ncell, stream), "cell list fill reset");
+    const LaunchConfig c = getLaunchConfigLight(N);
+    k_pcell_count<<<c.gridSize, c.blockSize, 0, stream>>>(N, cx, cy, cz, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
+                                                         impl.cl_cid.ptr, impl.cl_cnt.ptr);
+    hbDeviceExclusiveScan(impl.cl_cnt.ptr, impl.cl_start.ptr, ncell, impl.cl_scan_tiles, nullptr, stream);
+    k_pcell_scatter<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.cl_cid.ptr, impl.cl_start.ptr, impl.cl_fill.ptr,
+                                                           impl.cl_atom.ptr);
+    checkCuda(hipGetLastError(), "pair cell list launch");
+    return true;
+}
+
 /// Claude Generated (Oct 2026): ROCm port of FFWorkspaceGPU::detectHBondsOnDevice() (cuda/ff_workspace_gpu.cu).
 /// Same tests as the CUDA kernels (here k_hb_ab_rows, k_hb_detect_rows); the order is built without a sort of 64-bit keys: each
 /// triple is counted into its row (case, A) while it is emitted, the rows get their offsets by a device scan, the
@@ -10941,7 +12052,7 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     hipStream_t stream = impl.stream;
     const bool gather = impl.hb_gather_enabled;   // case-grouped order and slot tables (fillHBondSoA with T)
     // CURCUMA_GFNFF_STEPPHASE=1: phase times on stderr (timing only, synchronises the stream), Claude Generated (L1, Nov 2026)
-    static const bool hd_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool hd_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto hd_t = std::chrono::steady_clock::now();
     auto hd_lap = [&](const char* what) {
         if (!hd_log) return;
@@ -11182,7 +12293,7 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     }
     hd_lap("order_fill_download");
     {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the (A, H, B) triples (L1 gate, as CUDA), Claude Generated (Nov 2026)
-        static const bool hash_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+        static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log) {
             std::uint64_t h = 1469598103934665603ull;
             for (const auto* v : { &hb_i, &hb_j, &hb_k })
@@ -11239,7 +12350,7 @@ void FFWorkspaceHip::updateRepulsion(const std::vector<GFNFFRepulsion>& bonded_r
 /// "i j alpha repab r_cut" with 17 digits). Lets the device list be compared with the host list of the same geometry.
 static void dumpRepulsionListHip(const char* source, std::vector<GFNFFRepulsion> v)
 {
-    static const char* path = std::getenv("CURCUMA_ROCM_REP_DUMP");
+    static const char* path = curcuma::gfnff::devopt("dev_rocm_rep_dump");
     if (!path || !*path) return;
     static long refresh = 0;
     std::sort(v.begin(), v.end(), [](const GFNFFRepulsion& a, const GFNFFRepulsion& b) {
@@ -11320,7 +12431,7 @@ static std::vector<GFNFFRepulsion> repulsionHostBuildFromTables(const GFNFF::Rep
 // ----------------------------------------------------------------------------
 static bool listHashOn()
 {
-    static const bool on = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
     return on;
 }
 
@@ -11333,9 +12444,112 @@ struct Fnv1a {
     }
 };
 
+/// VRAM report switch (Claude Generated, Dec 2026; CUDA vramReportEnabled): -gfnff.dev_vram 1 or verbosity >= 3. Output only.
+static bool vramReportOnHip(int verbosity)
+{
+    const char* e = curcuma::gfnff::devopt("dev_vram");
+    return (e && *e && *e != '0') || verbosity >= 3;
+}
+
+/// Compact D4 list (Claude Generated, Dec 2026): run k_disp_pairs_static (the writer of the full columns) on the pairs
+/// [0, n) of the current list in chunks of 2^21 pairs into temporary columns and call
+/// fn(o, c, C6, r4r2, r0sq, zeta, rcut) with the device columns of the chunk [o, o + c) after its launch (same stream).
+/// C6 uses the current d_gw: during a build these are the host weights of the build, as for the full list.
+template <class Fn>
+static void dispStaticChunksHip(FFWorkspaceHipImpl& impl, int n, int block, Fn&& fn)
+{
+    if (n <= 0) return;
+    constexpr int kChunk = 1 << 21;
+    const int m = std::min(n, kChunk);
+    CudaBuffer<double> tC6, t4, t0, tz, trc;
+    tC6.alloc(m); t4.alloc(m); t0.alloc(m); tz.alloc(m); trc.alloc(m);
+    for (int o = 0; o < n; o += kChunk) {
+        const int c = std::min(kChunk, n - o);
+        LaunchConfig cfg = getLaunchConfig(c, block);
+        k_disp_pairs_static<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
+            c, impl.disp.idx_i.ptr + o, impl.disp.idx_j.ptr + o, impl.d_atom_types.ptr,
+            impl.d_gw.ptr, impl.d_c6_flat.ptr, impl.d_sqrtzr4r2.ptr, impl.d_topo_q.ptr,
+            impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr, impl.disp_a1, impl.disp_a2, impl.disp_compact_rcut,
+            tC6.ptr, t4.ptr, t0.ptr, tz.ptr, trc.ptr);
+        checkCuda(hipGetLastError(), "compact D4: k_disp_pairs_static chunk");
+        fn(o, c, tC6.ptr, t4.ptr, t0.ptr, tz.ptr, trc.ptr);
+    }
+    checkCuda(hipStreamSynchronize(impl.stream), "compact D4: chunks done");   // before the temporaries are freed
+}
+
+/// Number of pairs whose compact values (type-pair tables, per-atom zeta, the one r_cut) differ in any bit from the
+/// columns k_disp_pairs_static writes for them. Claude Generated (Dec 2026).
+static long long countCompactDispMismatchesHip(FFWorkspaceHipImpl& impl, int n, int block)
+{
+    CudaBuffer<int> bad;
+    bad.alloc(1);
+    checkCuda(hipMemsetAsync(bad.ptr, 0, sizeof(int), impl.stream), "compact D4 check: zero");
+    dispStaticChunksHip(impl, n, block, [&](int o, int c, double*, double* r4, double* r0, double* z, double* rc) {
+        k_disp_compact_check<<<(c + 255) / 256, 256, 0, impl.stream>>>(c, impl.disp.idx_i.ptr + o, impl.disp.idx_j.ptr + o,
+            impl.d_atom_ctype.ptr, impl.disp_ntypes, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
+            impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, r4, r0, z, rc, bad.ptr);
+        checkCuda(hipGetLastError(), "k_disp_compact_check launch");
+    });
+    int h = 0;
+    bad.download(&h, 1, impl.stream);
+    checkCuda(hipStreamSynchronize(impl.stream), "compact D4 check: download");
+    return h;
+}
+
+/// Turn a compact D4 list into the full one (all seven columns allocated, C6 .. r_cut by k_disp_pairs_static from the
+/// current d_gw). Called when helper devices are configured (the D4 split copies the columns), during the set-up,
+/// when d_gw still holds the weights of the build: the result equals the full build. Claude Generated (Dec 2026).
+static void expandCompactDispersionHip(FFWorkspaceHipImpl& impl, int block)
+{
+    if (!impl.disp_compact) return;
+    impl.disp_compact = false;
+    impl.disp_compact_off = "expanded for the multi-GPU split";
+    DispersionSoA& d = impl.disp;
+    const int n = d.n;
+    if (n <= 0) return;
+    d.C6.ensure(n); d.r4r2ij.ensure(n); d.r0_sq.ensure(n); d.zetac6.ensure(n); d.r_cut.ensure(n);
+    d.dc6dcn_ij.ensure(n); d.dc6dcn_ji.ensure(n);
+    LaunchConfig cfg = getLaunchConfig(n, block);
+    k_disp_pairs_static<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
+        n, d.idx_i.ptr, d.idx_j.ptr, impl.d_atom_types.ptr, impl.d_gw.ptr, impl.d_c6_flat.ptr,
+        impl.d_sqrtzr4r2.ptr, impl.d_topo_q.ptr, impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr,
+        impl.disp_a1, impl.disp_a2, impl.disp_compact_rcut,
+        d.C6.ptr, d.r4r2ij.ptr, d.r0_sq.ptr, d.zetac6.ptr, d.r_cut.ptr);
+    checkCuda(hipGetLastError(), "compact D4 expand launch");
+    checkCuda(hipStreamSynchronize(impl.stream), "compact D4 expand sync");
+}
+
 static void listHashDispHip(FFWorkspaceHipImpl& impl, int n)
 {
     if (!listHashOn() || n <= 0) return;
+    if (impl.disp_compact) {
+        // Claude Generated (Dec 2026): a compact list is hashed as the full list it stands for; the columns come from
+        // k_disp_pairs_static (the full-list writer, checked bitwise against the compact values at the build).
+        Fnv1a f;
+        std::vector<int> vi(n);
+        for (int* col : { impl.disp.idx_i.ptr, impl.disp.idx_j.ptr }) {
+            checkCuda(hipMemcpy(vi.data(), col, sizeof(int) * n, hipMemcpyDeviceToHost), "listhash");
+            f.mix(vi.data(), sizeof(int) * n);
+        }
+        std::vector<double> vd;
+        for (int col = 0; col < 5; ++col)
+            dispStaticChunksHip(impl, n, 256, [&](int, int c, double* C6, double* r4, double* r0, double* z, double* rc) {
+                double* cols[5] = { C6, r4, r0, z, rc };
+                vd.resize(c);
+                checkCuda(hipStreamSynchronize(impl.stream), "listhash chunk");
+                checkCuda(hipMemcpy(vd.data(), cols[col], sizeof(double) * c, hipMemcpyDeviceToHost), "listhash");
+                f.mix(vd.data(), sizeof(double) * c);
+            });
+        fmt::print(stderr, "LISTHASH d4pairs {} {:016x}\n", n, f.h);
+        Fnv1a g;
+        std::vector<int> vc(2 * static_cast<size_t>(n));
+        for (int* col : { impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr, impl.disp.csr_is_i.ptr }) {
+            checkCuda(hipMemcpy(vc.data(), col, sizeof(int) * vc.size(), hipMemcpyDeviceToHost), "listhash");
+            g.mix(vc.data(), sizeof(int) * vc.size());
+        }
+        fmt::print(stderr, "LISTHASH d4csr {} {:016x}\n", n, g.h);
+        return;
+    }
     Fnv1a f;
     std::vector<int> vi(n);
     std::vector<double> vd(n);
@@ -11382,10 +12596,10 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
     const int N = m_natoms;
     if (N <= 1) return;
     static const bool fail_inject = [] {
-        const char* e = std::getenv("CURCUMA_ROCM_FAIL_REPDEV");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_fail_repdev");
         return e && *e && std::string(e) != "0";
     }();
-    static const bool dump = [] { const char* e = std::getenv("CURCUMA_ROCM_REP_DUMP"); return e && *e; }();
+    static const bool dump = [] { const char* e = curcuma::gfnff::devopt("dev_rocm_rep_dump"); return e && *e; }();
     const bool gather = impl.rep_gather_enabled;
     bool ok = !impl.rep_device_off;
     int n = 0;
@@ -11413,9 +12627,21 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             impl.rep_rowoff.ensure(N + 1);
             // L1 (Nov 2026, Claude Generated): with a cell the row kernels with the float band pre-filter (same list)
             const bool rows_fast = impl.pbc_active && m_list_fast_rebuild;
-            static const bool rb_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+            static const bool rb_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
             const auto rb_t0 = std::chrono::steady_clock::now();
-            if (rows_fast)
+            // Dec 2026 (Claude Generated, port of CUDA 09930654): with a cell of at least 3 build radii per edge, the
+            // candidates from a cell list; rows sorted afterwards, same list and CSR. -gfnff.dev_rep_cells 0: row kernels.
+            static const bool rep_cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_rep_cells"); return !e || std::string(e) != "0"; }();
+            int3 nc = make_int3(0, 0, 0);
+            const bool cells = rep_cells_on && rows_fast
+                && buildPairCellListHip(impl, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, N,
+                                        in.build_radius_bohr, nc);
+            if (cells)
+                k_rep_rows_count_cells<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                    N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
+                    impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr,
+                    impl.rep_lo.ptr, impl.rep_hi.ptr);
+            else if (rows_fast)
                 k_rep_rows_count_pbc<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
                     N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
                     impl.rep_lo.ptr, impl.rep_hi.ptr);
@@ -11429,9 +12655,11 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             impl.rep_hi.download(h_hi.data(), N, impl.stream);
             checkCuda(hipStreamSynchronize(impl.stream), "k_rep_rows_count sync");
             std::vector<int> rowoff(N + 1, 0), off(N + 1, 0);
+            int max_row = 0;
             for (int a = 0; a < N; ++a) {
                 rowoff[a + 1] = rowoff[a] + h_hi[a];
                 off[a + 1]    = off[a] + h_lo[a] + h_hi[a];
+                max_row = std::max(max_row, h_lo[a] + h_hi[a]);
             }
             n = rowoff[N];
             if (off[N] != 2 * n)
@@ -11451,7 +12679,26 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             }
             if (n > 0) {
                 impl.rep_rowoff.upload(rowoff);
-                if (rows_fast)
+                if (cells) {   // Dec 2026: unordered rows, sorted ascending, then the pair list from the rows
+                    const int* d_off = impl.nb_rep_csr.off.ptr;
+                    int* d_partner = gather ? impl.nb_rep_csr.partner.ptr : nullptr;
+                    if (!gather) {
+                        impl.rep_cell_off.ensure(N + 1);
+                        impl.rep_cell_off.upload(off);
+                        impl.rep_cell_partner.ensure(2 * n);
+                        d_off = impl.rep_cell_off.ptr;
+                        d_partner = impl.rep_cell_partner.ptr;
+                    }
+                    k_rep_rows_fill_cells<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                        N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
+                        impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr,
+                        d_off, d_partner);
+                    checkCuda(hipGetLastError(), "k_rep_rows_fill_cells launch");
+                    hbLaunchRowSort(N, d_off, d_partner, nullptr, nullptr, N, max_row, impl.stream);
+                    k_rep_rows_from_csr<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
+                        N, impl.rep_lo.ptr, impl.rep_rowoff.ptr, d_off, d_partner, nb.idx_i.ptr, nb.idx_j.ptr,
+                        gather ? impl.nb_rep_csr.pairidx.ptr : nullptr);
+                } else if (rows_fast)
                     k_rep_rows_build_pbc<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
                         N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, cut_sq, t,
                         impl.rep_lo.ptr, impl.rep_rowoff.ptr, gather ? impl.nb_rep_csr.off.ptr : nullptr,
@@ -11479,9 +12726,9 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             // The repulsion kernels run on another stream: finish the build here.
             checkCuda(hipStreamSynchronize(impl.stream), "k_rep_rows_build sync");
             if (rb_log)
-                fmt::print(stderr, "REPBUILD rows {:.3f} n {} fast {}\n",
+                fmt::print(stderr, "REPBUILD rows {:.3f} n {} fast {} cells {}\n",
                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rb_t0).count(), n,
-                           rows_fast ? 1 : 0);
+                           rows_fast ? 1 : 0, cells ? fmt::format("{}x{}x{}", nc.x, nc.y, nc.z) : std::string("0"));
             listHashRepHip(impl, n);
             ++impl.rep_device_builds;
             if (dump) {
@@ -11530,6 +12777,7 @@ void FFWorkspaceHip::updateDispersion(const std::vector<GFNFFDispersion>& pairs)
     // pairs. Mechanical mirror, unverified (no ROCm SDK here).
     auto& impl = *m_impl;
     impl.disp.upload(pairs, m_natoms, impl.stream);
+    impl.disp_compact = false;   // Dec 2026: a host-built list is always the full one
     { impl.disp_uv_valid = false; impl.disp_pair_c6_current = true; }  // Oct 2026: new pair list, d_disp_uv stale
     ++impl.disp_gen;   // Claude Generated (Nov 2026, ROCM_PARITY_SPL): helper copies of the D4 split are stale
     const int nd = impl.disp.n;
@@ -11677,7 +12925,7 @@ void FFWorkspaceHip::setCoulombSplitDevices(const std::vector<int>& helper_devic
     auto& impl = *m_impl;
     if (impl.own_device < 0) (void)hipGetDevice(&impl.own_device);
     {
-        const char* e = std::getenv("CURCUMA_ROCM_SPLIT_SAME_DEVICE");
+        const char* e = curcuma::gfnff::devopt("dev_rocm_split_same_device");
         impl.split_same_device = e && *e && *e != '0';
         impl.split_same_device_streams = e && std::string(e) == "streams";
     }
@@ -11688,6 +12936,12 @@ void FFWorkspaceHip::setCoulombSplitDevices(const std::vector<int>& helper_devic
         if (d != impl.own_device || impl.split_same_device) impl.coul_split_devs.push_back(d);
     if (impl.split_same_device && !impl.coul_split_devs.empty() && impl.coul_split_devs.front() == impl.own_device)
         impl.coul_split_devs.erase(impl.coul_split_devs.begin());
+    // Claude Generated (Dec 2026, compact D4 list): the D4 split copies the per-pair columns, so with helper devices
+    // the list stays full; a compact list of the set-up build is expanded here (same values as the full build).
+    if (!impl.coul_split_devs.empty()) {
+        impl.disp_compact_allowed = false;
+        expandCompactDispersionHip(impl, m_block_size);
+    }
     impl.coul_split_min_atoms = min_atoms;
     impl.coul_split_failed = false;
     impl.coul_split_status.clear();
@@ -11794,14 +13048,17 @@ bool FFWorkspaceHip::prepareCoulombSplit()
 /// are the blocks (bj + off / TJ, bi + r0) of the full launch with the same pairs in the same order.
 static void launchCoulombTilesRowsHip(int N, int ti, int tj, int r0, int r1, const double* alpha, const double* cx,
                                       const double* cy, const double* cz, const double* charges, double r_cut,
-                                      double* grad, double* energy, hipStream_t stream)
+                                      double* grad, double* energy, hipStream_t stream, bool fast)
 {
     if (r1 <= r0) return;
     const int off = r0 * ti;
     const int Nloc = N - off;
     const dim3 grid((Nloc + tj - 1) / tj, r1 - r0);
     alpha += off; cx += off; cy += off; cz += off; charges += off; grad += 3 * static_cast<size_t>(off);
-#define COUL_ROWS_LAUNCH(A, B) k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy)
+#define COUL_ROWS_LAUNCH(A, B) do { \
+        if (fast) k_coulomb_tiles_fast_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+        else      k_coulomb_tiles_hip<A, B><<<grid, A, 0, stream>>>(Nloc, alpha, cx, cy, cz, charges, r_cut, grad, energy); \
+    } while (0)
     if      (ti == 128) COUL_ROWS_LAUNCH(128, 128);
     else if (ti == 64)  COUL_ROWS_LAUNCH(64, 64);
     else if (tj == 32)  COUL_ROWS_LAUNCH(32, 32);
@@ -11832,7 +13089,7 @@ static void launchCoulombSplitHip(FFWorkspaceHipImpl& impl, int N, hipStream_t s
         ok = ok && hipMemsetAsync(P.grad.ptr, 0, 3 * b1, ps) == hipSuccess;
         ok = ok && hipMemsetAsync(P.E.ptr, 0, sizeof(double), ps) == hipSuccess;
         launchCoulombTilesRowsHip(N, impl.coul_split_ti, impl.coul_split_tj, P.r0, P.r1, P.alp.ptr, P.x.ptr, P.y.ptr,
-                                  P.z.ptr, P.q.ptr, impl.coulomb_rcut, P.grad.ptr, P.E.ptr, ps);
+                                  P.z.ptr, P.q.ptr, impl.coulomb_rcut, P.grad.ptr, P.E.ptr, ps, impl.coul_fast);
         ok = ok && hipGetLastError() == hipSuccess;
         ok = ok && ffSplitCopyHip(impl.d_coul_part_grad.ptr + static_cast<size_t>(h) * 3 * N, impl.own_device,
                                   P.grad.ptr, P.dev, 3 * b1, ps) == hipSuccess;
@@ -11845,7 +13102,7 @@ static void launchCoulombSplitHip(FFWorkspaceHipImpl& impl, int N, hipStream_t s
     }
     launchCoulombTilesRowsHip(N, impl.coul_split_ti, impl.coul_split_tj, 0, impl.coul_own_rows, impl.d_coul_alp.ptr,
                               impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_charges.ptr,
-                              impl.coulomb_rcut, impl.d_grad.ptr, E_slot, sP);
+                              impl.coulomb_rcut, impl.d_grad.ptr, E_slot, sP, impl.coul_fast);
     for (auto& pp : impl.coul_parts)
         if (pp->done) checkCuda(hipStreamWaitEvent(sP, pp->done, 0), "Coulomb split: wait");
     const int nh = static_cast<int>(impl.coul_parts.size());
@@ -11860,11 +13117,12 @@ static void launchCoulombSplitHip(FFWorkspaceHipImpl& impl, int N, hipStream_t s
 static bool prepareDispSplitHip(FFWorkspaceHipImpl& impl, int N, bool dispersion_enabled)
 {
     static const bool env_off = [] {
-        const char* e = std::getenv("CURCUMA_GFNFF_DISP_SPLIT");
+        const char* e = curcuma::gfnff::devopt("dev_disp_split");
         return e && std::string(e) == "0";
     }();
     constexpr int kMinPairs = 200000;   // CUDA: below this the peer copies cost more than the kernels
-    if (env_off || !dispersion_enabled || impl.coul_split_devs.empty() || impl.disp_split_failed || impl.pbc_active
+    if (env_off || !dispersion_enabled || impl.coul_split_devs.empty() || impl.disp_split_failed || impl.disp_compact
+        || impl.pbc_active
         || N < impl.coul_split_min_atoms || impl.disp.n < kMinPairs || impl.disp.csr_N != N
         || impl.disp_ntypes <= 0) {
         if (!impl.disp_parts.empty()) impl.releaseDispSplit();   // helpers hold no state of their own
@@ -12079,6 +13337,13 @@ void FFWorkspaceHip::setUnitCell(const double* cell_bohr_9, const double* cell_b
         std::memcpy(m_impl->h_lat, cell_bohr_9, 9 * sizeof(double));
         std::memcpy(m_impl->h_lat_inv, cell_bohr_inv_9, 9 * sizeof(double));
     }
+    {   // Dec 2026 (Claude Generated, as CUDA setUnitCell): edges of an orthorhombic cell for the cell-list builds
+        bool ortho = has_pbc;
+        for (int a : { 1, 2, 3, 5, 6, 7 })
+            ortho = ortho && std::abs(cell_bohr_9[a]) < 1e-9;
+        for (int a = 0; a < 3; ++a)
+            m_impl->pbc_L[a] = ortho ? cell_bohr_9[4 * a] : 0.0;
+    }
 }
 
 void FFWorkspaceHip::setDispersionTail(bool active, double rc_bohr, double volume_bohr3,
@@ -12141,6 +13406,17 @@ void FFWorkspaceHip::setDispersionTail(bool active, double rc_bohr, double volum
         if ((pbc) && (vir)) kern##_vir<<<(grid), (block), 0, (strm)>>>(__VA_ARGS__, (vir)); \
         else GFNFF_HIP_PBC_LAUNCH(kern, pbc, grid, block, strm, __VA_ARGS__);         \
     } while (0)
+
+/// P6 (Dec 2, 2026, Claude Generated): w8 launches k_hbonds<false, 8> (no cell), else GFNFF_HIP_PBC_VIR_LAUNCH unchanged.
+#define GFNFF_HIP_HB_LAUNCH(w8, pbc, vir, grid, block, strm, ...)                       \
+    do {                                                                             \
+        if (w8) k_hbonds<false, 8><<<(grid), (block), 0, (strm)>>>(__VA_ARGS__);       \
+        else GFNFF_HIP_PBC_VIR_LAUNCH(k_hbonds, pbc, vir, grid, block, strm, __VA_ARGS__); \
+    } while (0)
+
+/// P6 (Dec 2, 2026, Claude Generated): -gfnff.rocm_hb_waves8 true selects k_hbonds<false, 8> (FFWorkspaceHipImpl::hb_waves8,
+/// Dec 3, 2026). INACTIVE (Dec 2, 2026): kernel 5-7 % shorter, MD step change below the run-to-run spread; switch
+/// -gfnff.rocm_hb_waves8 true.
 
 // ============================================================================
 // GPU-only CN chain-rule setters (Claude Generated March 2026)
@@ -12218,8 +13494,37 @@ void FFWorkspaceHip::generateCNPairListOnGPU()
     int h_count = 0;
     impl.d_cn_pair_counter.upload(&h_count, 1);  // zero the counter
 
-    int n_total = N * (N - 1) / 2;
-    auto cfg = getLaunchConfig(n_total, m_block_size);
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
+    auto cfg = getLaunchConfig64(n_total, m_block_size);
+    // Dec 2026 (Claude Generated, port of CUDA d8a5547f): with a cell, the candidates from a cell list instead of all
+    // N(N-1)/2 pairs (same pair set; the slot order is that of an atomic counter in both paths). The cell edge covers
+    // the largest list radius f * 2 max(rcov) + 2 skin of the elements present. -gfnff.dev_cn_cells 0: all-pairs search.
+    static const bool cn_cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_cn_cells"); return !e || std::string(e) != "0"; }();
+    static const bool cn_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
+    const auto cn_t0 = std::chrono::steady_clock::now();
+    int3 nc = make_int3(0, 0, 0);
+    bool cells = false;
+    if (cn_cells_on && impl.pbc_active && m_list_fast_rebuild && impl.pbc_L[0] > 0.0) {
+        double table[87];
+        std::vector<int> Z(N);
+        impl.d_atom_types.download(Z.data(), N, impl.stream);
+        checkCuda(hipStreamSynchronize(impl.stream), "CN cells: atom types download");
+        double rmax = -1.0;
+        if (hipMemcpyFromSymbol(table, HIP_SYMBOL(d_rcov_d3), sizeof(table)) == hipSuccess) {
+            rmax = 0.0;
+            for (int i = 0; i < N; ++i)
+                if (Z[i] >= 1 && Z[i] <= 86 && table[Z[i] - 1] > rmax) rmax = table[Z[i] - 1];
+            rmax *= 4.0 / 3.0;
+        }
+        if (rmax > 0.0)
+            cells = buildPairCellListHip(impl, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, N,
+                                         m_cn_pair_cutoff_factor * 2.0 * rmax + 2.0 * m_cn_pair_skin_bohr, nc);
+    }
+    if (cells)
+        k_generate_cn_pairs_cells<<<N, 64, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1],
+            impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr, impl.d_cn_pair_counter.ptr, nullptr, nullptr, nullptr);
+    else
     k_generate_cn_pairs_count<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -12251,6 +13556,12 @@ void FFWorkspaceHip::generateCNPairListOnGPU()
     int h_zero = 0;
     impl.d_cn_pair_counter.upload(&h_zero, 1);  // reset counter for write indices
 
+    if (cells)
+        k_generate_cn_pairs_cells<<<N, 64, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1],
+            impl.pbc_L[2], nc, impl.cl_start.ptr, impl.cl_atom.ptr, impl.d_cn_pair_counter.ptr, impl.d_cn_idx_i.ptr,
+            impl.d_cn_idx_j.ptr, impl.d_cn_rcov_sum.ptr);
+    else
     k_generate_cn_pairs_write<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -12265,6 +13576,10 @@ void FFWorkspaceHip::generateCNPairListOnGPU()
 
     m_cn_pairs_on_gpu = true;
     ++m_cn_pair_builds;
+    if (cn_log)
+        fmt::print(stderr, "CNBUILD ms {:.3f} n {} cells {}\n",
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cn_t0).count(), h_count,
+                   cells ? fmt::format("{}x{}x{}", nc.x, nc.y, nc.z) : std::string("0"));
 
     // K1 (Oct 2026, Claude Generated): remember the geometry this list was built from, so
     // cnPairListStale() can measure the largest atom displacement since this build.
@@ -12359,7 +13674,7 @@ void FFWorkspaceHip::uploadC6ReferenceTable(const std::vector<double>& c6_flat,
                     for (size_t rj = 0; rj < R; ++rj)
                         if (c6_flat[((ei * E + ej) * R + ri) * R + rj] != c6_flat[((ej * E + ei) * R + rj) * R + ri]) { sym = false; break; }
         impl.c6_table_symmetric = sym;
-        const char* env = std::getenv("CURCUMA_ROCM_DISP_FUSED");
+        const char* env = curcuma::gfnff::devopt("dev_rocm_disp_fused");
         impl.disp_fused_enabled = !(env && std::string(env) == "0");
         if (CurcumaLogger::get_verbosity() >= 3)
             CurcumaLogger::info(fmt::format("  D4 C6 table symmetric: {}, fused dispersion gather: {}",
@@ -12376,7 +13691,7 @@ void FFWorkspaceHip::uploadC6ReferenceTable(const std::vector<double>& c6_flat,
 
     // Pre-allocate dc6dcn output buffers (written by k_dc6dcn_per_pair_uv)
     const int nd = impl.disp.n;
-    if (nd > 0) {
+    if (nd > 0 && !impl.disp_compact) {   // Dec 2026: a compact D4 list has no dC6/dCN columns
         impl.disp.dc6dcn_ij.alloc(nd);
         impl.disp.dc6dcn_ji.alloc(nd);
     }
@@ -12418,6 +13733,12 @@ static void launchDispC6PerPair(FFWorkspaceHipImpl& impl, int natoms, bool c6_up
             natoms, impl.disp_ntypes, impl.d_atom_types.ptr, impl.d_ctype_elem.ptr,
             impl.d_gw.ptr, impl.d_dgw.ptr, impl.d_c6_flat.ptr, impl.d_disp_uv.ptr);
         impl.disp_uv_valid = true;
+    }
+    // Claude Generated (Dec 2026): a compact D4 list has no per-pair columns; its kernels form C6 and dC6/dCN from
+    // d_disp_uv per pair (k_dispersion_compact_energy) or per edge (k_dispersion_halfgather_uv_shfl_compact).
+    if (impl.disp_compact) {
+        impl.disp_pair_c6_current = false;
+        return;
     }
     impl.disp_pair_c6_current = true;
     LaunchConfig cfg = getLaunchConfig(nd, block_size);
@@ -12504,6 +13825,9 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     double a1, double a2, double cutoff_bohr, double r_cut_eval_bohr)
 {
     auto& impl = *m_impl;
+    // Dec 2026 (Claude Generated, as CUDA generateDispersionPairListOnGPU): bump at entry so the ordered-rows build,
+    // which returns before the arrival-order branch, also marks the helper copies of the D4 split as stale.
+    ++impl.disp_gen;
     const int N = m_natoms;
     if (N <= 0) return;
     if (!impl.dc6dcn_gpu_ready) {
@@ -12515,7 +13839,9 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     // Use the HOST Gaussian weights (the same m_gaussian_weights getChargeWeightedC6
     // uses) for the C6 contraction so the result is bit-identical to the host list.
     // gw_flat is laid out [atom*D4_MAX_REF + ref], zero-padded to D4_MAX_REF.
-    if (static_cast<int>(gw_flat.size()) >= N * D4_MAX_REF)
+    // Dec 2026 (Claude Generated, port of CUDA 2c613e7f): with frozen CN (static_cn) the device weights of the last CN
+    // update stay; the host generator refreshes its weights at every rebuild, which would unfreeze C6.
+    if (static_cast<int>(gw_flat.size()) >= N * D4_MAX_REF && !(m_frozen_cn && impl.d_gw.ptr))
         impl.d_gw.upload(gw_flat.data(), N * D4_MAX_REF);
 
     // Upload the element/atom tables the build kernel needs.
@@ -12536,12 +13862,12 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     // Claude Generated (Oct 2026): ordered build (k_disp_rows_*): pairs in the host order i*N+j and
     // the gather CSR built on the device, no index download. CURCUMA_GPU_DISP_SORT=0 keeps the
     // arrival-order build below (atomic slot, host CSR rebuild), as on CUDA.
-    const char* env_sort = std::getenv("CURCUMA_GPU_DISP_SORT");
+    const char* env_sort = curcuma::gfnff::devopt("dev_gpu_disp_sort");
     if (!(env_sort && env_sort[0] == '0')) {
         const double cut_sq = cutoff_bohr * cutoff_bohr;
         // L1 (Nov 2026, Claude Generated): with a cell the row kernels with the float band pre-filter (same list)
         const bool rows_fast = impl.pbc_active && m_list_fast_rebuild;
-        static const bool db_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+        static const bool db_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
         const auto db_t0 = std::chrono::steady_clock::now();
         CudaBuffer<int> d_lo, d_hi, d_rowoff;
         d_lo.alloc(N);
@@ -12558,6 +13884,12 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
         d_lo.download(h_lo.data(), N, impl.stream);
         d_hi.download(h_hi.data(), N, impl.stream);
         checkCuda(hipStreamSynchronize(impl.stream), "k_disp_rows_count sync");
+        {   // Claude Generated (Dec 2026): pair and CSR indices are int; refuse instead of overflowing above 2^30 pairs
+            long long edges = 0;
+            for (int a = 0; a < N; ++a) edges += static_cast<long long>(h_lo[a]) + h_hi[a];
+            if (edges > static_cast<long long>(std::numeric_limits<int>::max()))
+                throw std::runtime_error(fmt::format("GPU D4 pair build: {} directed edges exceed the 32-bit CSR indices", edges));
+        }
         std::vector<int> rowoff(N + 1, 0), off(N + 1, 0);
         for (int a = 0; a < N; ++a) {
             rowoff[a + 1] = rowoff[a] + h_hi[a];
@@ -12567,6 +13899,33 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
         if (off[N] != 2 * n)
             throw std::runtime_error(fmt::format("GPU D4 pair build: CSR size {} != 2 x {} pairs", off[N], n));
 
+        // Compact list (Claude Generated (Dec 2026), port of CUDA GA2): (i, j) and the CSR only when every reader of the
+        // per-pair columns is a compact kernel: no cell (virial and periodic paths read the columns), the fused uv path
+        // (per-step C6 refresh, symmetric C6 table, fused gather on, rocm_dc6dcn_tables off), the default gradient
+        // kernel (fixed point, half list, shuffle reduction: k_dispersion_halfgather_uv_shfl_compact), CN not frozen,
+        // no multi-GPU D4 split, and the values equal bit for bit to what k_disp_pairs_static writes (checked below).
+        // -gfnff.dev_d4_compact false keeps the full list.
+        bool compact = false;
+        impl.disp_compact_off.clear();
+        {
+            const char* e = curcuma::gfnff::devopt("dev_d4_compact");
+            if (e && std::string(e) == "0") impl.disp_compact_off = "dev_d4_compact false";
+            else if (impl.pbc_active) impl.disp_compact_off = "periodic cell";
+            else if (!m_disp_c6_update) impl.disp_compact_off = "per-step C6 refresh off";
+            else if (m_frozen_cn) impl.disp_compact_off = "frozen CN";
+            else if (!impl.c6_table_symmetric || !impl.disp_fused_enabled || impl.dc6_tab_enabled)
+                impl.disp_compact_off = "fused uv gather off (asymmetric C6 table, dev_rocm_disp_fused 0 or rocm_dc6dcn_tables)";
+            else if (!(impl.fixed_point && impl.disp_half && impl.gather_shfl))
+                impl.disp_compact_off = "gradient kernel not the default (rocm_fixed_point, rocm_disp_half, rocm_gather_shfl)";
+            else if (!impl.disp_compact_allowed || !impl.coul_split_devs.empty()) impl.disp_compact_off = "multi-GPU split";
+            else if (impl.disp_ntypes <= 0 || impl.disp_ntypes > 48) impl.disp_compact_off = "element types outside 1..48";
+            else if (n == 0) impl.disp_compact_off = "no pairs";
+            else compact = true;
+        }
+        impl.disp_a1 = a1;
+        impl.disp_a2 = a2;
+        impl.disp_compact_rcut = r_cut_eval_bohr;
+
         { impl.disp_uv_valid = false; impl.disp_pair_c6_current = true; }  // new pair list, d_disp_uv stale
         impl.disp.n = n;
         impl.disp.csr_N = N;
@@ -12575,6 +13934,15 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
         // capacity only: the kernels use impl.disp.n, so the buffers are not shrunk (no free + malloc per rebuild)
         impl.disp.idx_i.ensure(n);
         impl.disp.idx_j.ensure(n);
+        if (compact) {   // the seven double columns are not stored
+            impl.disp.C6.free();
+            impl.disp.r4r2ij.free();
+            impl.disp.r0_sq.free();
+            impl.disp.zetac6.free();
+            impl.disp.r_cut.free();
+            impl.disp.dc6dcn_ij.free();
+            impl.disp.dc6dcn_ji.free();
+        } else {
         impl.disp.C6.ensure(n);
         impl.disp.r4r2ij.ensure(n);
         impl.disp.r0_sq.ensure(n);
@@ -12582,6 +13950,7 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
         impl.disp.r_cut.ensure(n);
         impl.disp.dc6dcn_ij.ensure(n);
         impl.disp.dc6dcn_ji.ensure(n);
+        }
         impl.disp.csr_partner.ensure(2 * n);
         impl.disp.csr_pairidx.ensure(2 * n);
         impl.disp.csr_is_i.ensure(2 * n);
@@ -12602,6 +13971,32 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
                 d_lo.ptr, d_rowoff.ptr, impl.disp.csr_off.ptr,
                 impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
                 impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr, impl.disp.csr_is_i.ptr);
+            if (compact) {
+                // per-atom zeta and type-pair tables, then the bitwise check against k_disp_pairs_static
+                impl.d_disp_zeta_atom.ensure(N);
+                k_disp_atom_zeta_hip<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, impl.d_atom_types.ptr, impl.d_topo_q.ptr,
+                    impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr, impl.d_disp_zeta_atom.ptr);
+                const int nt = impl.disp_ntypes;
+                impl.d_disp_r4r2_tab.ensure(nt * nt);
+                impl.d_disp_r0sq_tab.ensure(nt * nt);
+                k_disp_type_pair_tables_hip<<<(nt * nt + 127) / 128, 128, 0, impl.stream>>>(nt, impl.d_ctype_elem.ptr,
+                    impl.d_sqrtzr4r2.ptr, a1, a2, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr);
+                checkCuda(hipGetLastError(), "compact D4 tables launch");
+                const long long nbad = countCompactDispMismatchesHip(impl, n, m_block_size);
+                if (nbad != 0) {
+                    compact = false;
+                    impl.disp_compact_off = fmt::format("bitwise check against k_disp_pairs_static failed for {} of {} pairs", nbad, n);
+                    CurcumaLogger::warn("GFN-FF ROCm: compact D4 pair list not used (" + impl.disp_compact_off + ")");
+                    impl.disp.C6.ensure(n);
+                    impl.disp.r4r2ij.ensure(n);
+                    impl.disp.r0_sq.ensure(n);
+                    impl.disp.zetac6.ensure(n);
+                    impl.disp.r_cut.ensure(n);
+                    impl.disp.dc6dcn_ij.ensure(n);
+                    impl.disp.dc6dcn_ji.ensure(n);
+                }
+            }
+            if (!compact) {
             LaunchConfig cfg_st = getLaunchConfig(n, m_block_size);
             k_disp_pairs_static<<<cfg_st.gridSize, cfg_st.blockSize, 0, impl.stream>>>(
                 n, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_types.ptr,
@@ -12611,11 +14006,16 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
                 a1, a2, r_cut_eval_bohr,
                 impl.disp.C6.ptr, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr,
                 impl.disp.zetac6.ptr, impl.disp.r_cut.ptr);
+            }
             k_disp_csr_lower<<<N, DISP_ROW_BLOCK, 0, impl.stream>>>(
                 N, d_lo.ptr, d_rowoff.ptr, impl.disp.csr_off.ptr,
                 impl.disp.idx_j.ptr, impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr);
             checkCuda(hipGetLastError(), "k_disp_rows_build launch");
         }
+        impl.disp_compact = compact;
+        if (vramReportOnHip(m_verbosity))
+            fmt::print("GFNFF-VRAM d4-build: {} pairs, {} list ({})\n", n, compact ? "compact 32 B/pair" : "full 88 B/pair",
+                       compact ? "checked against k_disp_pairs_static" : impl.disp_compact_off);
         // d_lo / d_rowoff are freed on return: finish the kernels first.
         checkCuda(hipStreamSynchronize(impl.stream), "k_disp_rows_build sync");
         if (db_log)
@@ -12631,8 +14031,8 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     }
 
     const double cutoff_sq = cutoff_bohr * cutoff_bohr;
-    const int n_total = N * (N - 1) / 2;
-    LaunchConfig cfg = getLaunchConfig(n_total, m_block_size);
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
+    LaunchConfig cfg = getLaunchConfig64(n_total, m_block_size);
 
     // Pass 1: count surviving pairs.
     int h_count = 0;
@@ -12645,7 +14045,8 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     checkCuda(hipStreamSynchronize(impl.stream), "download disp pair count");
 
     { impl.disp_uv_valid = false; impl.disp_pair_c6_current = true; }  // Oct 2026: new pair list, d_disp_uv stale
-    ++impl.disp_gen;   // Claude Generated (Nov 2026, ROCM_PARITY_SPL): helper copies of the D4 split are stale
+    impl.disp_compact = false;   // Dec 2026: the arrival-order build always writes the full list
+    impl.disp_compact_off = "dev_gpu_disp_sort 0 (arrival-order build)";
     // (Re)allocate the DispersionSoA to the device-counted pair count.
     impl.disp.n = h_count;
     impl.disp.idx_i.alloc(h_count);
@@ -12806,6 +14207,9 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     g_rocm_small_eeq_event = impl.single_stream ? impl.event_eeq_order : nullptr;
 
     // =========================================================================
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // Phase 8: CUDA Graph fast path (Claude Generated March 2026)
     // For topology-stable MD steps, the entire charge-independent kernel sequence
     // was captured on the first call and is replayed here via hipGraphLaunch().
@@ -12930,6 +14334,18 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
         if (dsplit) launchDispSplitHelpersHip(impl, m_natoms, /*gradient=*/false, sA);
         const int nd_own = dsplit ? impl.disp_own_pairs : impl.disp.n;
         LaunchConfig cfg = getLaunchConfig(nd_own, m_block_size);
+        if (impl.disp_compact) {
+            // Claude Generated (Dec 2026): compact D4 list (never split), C6 from the current d_disp_uv
+            if (!impl.disp_uv_valid)
+                throw std::runtime_error("GFN-FF ROCm: energy-only dispersion on the compact D4 list without current u/v "
+                                         "sums (no weight refresh since the list build); run with -gfnff.dev_d4_compact false");
+            k_dispersion_compact_energy<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
+                nd_own, impl.disp_ntypes, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_ctype.ptr,
+                impl.d_disp_uv.ptr, impl.d_gw.ptr, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
+                impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+        } else
         k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
             nd_own,
             impl.disp.idx_i.ptr,  impl.disp.idx_j.ptr,
@@ -12952,6 +14368,8 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
     if (m_repulsion_enabled) {
         // Phase 8: n > 0 guard removed — n=0 produces a 1-block no-op (graph-capture safe)
         LaunchConfig cfg = getLaunchConfig(impl.bonded_rep.n, m_block_size);
+        // INACTIVE (2026-12-05): use_mixed_precision is always false; the *_mixed branches here and in the
+        // BATM/XB launches are dead code (K15, TODO.md section 7); switch: none
         if (impl.use_mixed_precision) {
             k_repulsion_mixed<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
                 impl.bonded_rep.n,
@@ -12993,7 +14411,9 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
         } else if (impl.rep_gather_enabled && impl.nb_rep_csr.N == N) {
             // Claude Generated (Oct 2026): per-atom gather, one workgroup of 64 lanes per atom (power of two
             // for the tree reduction); no per-pair atomicAdd (a CAS loop on gfx1200).
-            k_repulsion_gather<<<std::max(1, N), 64, 0, sA>>>(
+            // Dec 2, 2026 (P6/K5): wave-shuffle copy (same sums, less LDS); -gfnff.rocm_gather_shfl false the original.
+            auto* rep_gather = impl.gather_shfl ? k_repulsion_gather_shfl : k_repulsion_gather;
+            rep_gather<<<std::max(1, N), 64, 0, sA>>>(
                 impl.nb_rep_csr.N,
                 impl.nb_rep_csr.off.ptr, impl.nb_rep_csr.partner.ptr, impl.nb_rep_csr.pairidx.ptr,
                 impl.nonbonded_rep.alpha.ptr, impl.nonbonded_rep.repab.ptr,
@@ -13260,7 +14680,9 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
         const bool want_cross = want_vir && m_hb_cross_on;
         if (want_cross)
             ensureHBTripleEnergyBuffer(impl, *this);
-        GFNFF_HIP_PBC_VIR_LAUNCH(k_hbonds, impl.pbc_active, vir_slot(VIR_HBOND), cfg.gridSize, cfg.blockSize, sC,
+        // P6 (Dec 2, 2026): -gfnff.rocm_hb_waves8 true launches the cell-less kernel with waves_per_eu 8.
+        const bool hb_w8 = !impl.pbc_active && impl.hb_waves8;
+        GFNFF_HIP_HB_LAUNCH(hb_w8, impl.pbc_active, vir_slot(VIR_HBOND), cfg.gridSize, cfg.blockSize, sC,
             impl.hbonds.n,
             impl.hbonds.idx_i.ptr, impl.hbonds.idx_j.ptr, impl.hbonds.idx_k.ptr,
             impl.hbonds.elem_A.ptr, impl.hbonds.elem_B.ptr,
@@ -13287,7 +14709,8 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
             &impl.d_energies.ptr[impl.E_HBOND],
             hbTripleEnergyTarget(impl, m_record_hb_energies || want_cross));   // Oct 2026: nullptr unless recording
         if (hb_slots) {
-            k_slot_gather<<<std::max(1, N), 64, 0, sC>>>(
+            auto* slot_gather = impl.gather_shfl ? k_slot_gather_shfl : k_slot_gather;   // Dec 2, 2026 (P6/K5)
+            slot_gather<<<std::max(1, N), 64, 0, sC>>>(
                 impl.hb_slots.N, impl.hb_slots.atom_off.ptr, impl.hb_slots.atom_slots.ptr,
                 impl.hb_slots.slot_g.ptr, impl.d_grad.ptr);
         }
@@ -13341,7 +14764,7 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
 // idle, d_charges final) → no stream hazard with the captured graphs.
 void FFWorkspaceHip::refreshHBChargesFromDevice()
 {
-    static const bool resident = (std::getenv("CURCUMA_GFNFF_GPU_RESIDENT_HBQ") != nullptr);
+    static const bool resident = (curcuma::gfnff::devflag("dev_gpu_resident_hbq"));
     if (!resident || !m_hbond_enabled)
         return;
     auto& impl = *m_impl;
@@ -13359,6 +14782,11 @@ void FFWorkspaceHip::refreshHBChargesFromDevice()
     hipStreamSynchronize(impl.stream);
 }
 
+/// Claude Generated (Nov 30, 2026, K3): k_dispersion_halfgather_uv (each D4 pair once, partner terms by fixed-point
+/// atomics) is used for the fused gather in fixed-point mode unless -gfnff.rocm_disp_half false selects the former
+/// full-row kernel (FFWorkspaceHipImpl::disp_half, Dec 3, 2026). Default on (operator decision after measurement:
+/// docs/ROCM_D4_HALF_2026-11-30.md).
+
 /// Claude Generated (Oct 2026): the gradient-mode dispersion gather of Phase 2 (former inline block of
 /// launchChargeDependentAndFinish), also launched early by launchDispersionGradientEarly().
 static void launchDispersionGatherHip(FFWorkspaceHipImpl& impl, hipStream_t sP)
@@ -13373,6 +14801,23 @@ static void launchDispersionGatherHip(FFWorkspaceHipImpl& impl, hipStream_t sP)
         int grid = impl.disp.csr_N;
         // Claude Generated (Nov 2026, ROCM_PARITY_SPL): multi-GPU D4 split of the fused gather (helpers take the atom
         // rows [disp_own_rows, N)); the other gather paths stay on this device for the call (counted in the status).
+        if (impl.disp_compact) {
+            // Claude Generated (Dec 2026): compact D4 list. Built only when the default kernel below would run (fused uv,
+            // fixed point, half list, shuffle, no split); its copy reads the type-pair and per-atom tables.
+            if (!impl.disp_uv_valid || impl.disp_pair_c6_current || !impl.fixed_point || !impl.disp_half || !impl.gather_shfl)
+                throw std::runtime_error("GFN-FF ROCm: the compact D4 list needs the fused half-list gather of this step "
+                                         "(u/v sums current, rocm_fixed_point, rocm_disp_half, rocm_gather_shfl); "
+                                         "run with -gfnff.dev_d4_compact false");
+            if (grid > 0)
+                k_dispersion_halfgather_uv_shfl_compact<<<grid, disp_block, 0, sP>>>(
+                    impl.disp.csr_N, impl.disp_ntypes, impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr,
+                    impl.d_atom_ctype.ptr, impl.d_disp_uv.ptr, impl.d_gw.ptr, impl.d_dgw.ptr,
+                    impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr, impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut,
+                    impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                    impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+            checkCuda(hipGetLastError(), "k_dispersion_halfgather_uv_shfl_compact launch");
+            return;
+        }
         const bool split_cfg = !impl.coul_split_devs.empty() && !ffStreamCapturingHip(sP)
                                && prepareDispSplitHip(impl, impl.disp.csr_N, true);
         if (impl.disp_uv_valid && !impl.disp_pair_c6_current) {
@@ -13381,7 +14826,18 @@ static void launchDispersionGatherHip(FFWorkspaceHipImpl& impl, hipStream_t sP)
                 grid = impl.disp_own_rows;
             }
             // Claude Generated (Oct 2026): C6 and dC6/dCN formed per edge from d_disp_uv (fused path).
-            if (grid > 0)
+            // Nov 30, 2026 (K3): half list with fixed-point partner atomics, opt-in, not with the multi-GPU split.
+            const bool half = impl.fixed_point && !split_cfg && impl.disp_half;
+            if (grid > 0 && half)
+            (impl.gather_shfl ? k_dispersion_halfgather_uv_shfl : k_dispersion_halfgather_uv)   // Dec 2, 2026 (P6/K5)
+            <<<grid, disp_block, 0, sP>>>(
+                impl.disp.csr_N, impl.disp_ntypes,
+                impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr,
+                impl.d_atom_ctype.ptr, impl.d_disp_uv.ptr, impl.d_gw.ptr, impl.d_dgw.ptr,
+                impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr, impl.disp.zetac6.ptr, impl.disp.r_cut.ptr,
+                impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+            else if (grid > 0)
             k_dispersion_gather_uv<<<grid, disp_block, 0, sP>>>(
                 impl.disp.csr_N, impl.disp_ntypes,
                 impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr, impl.disp.csr_pairidx.ptr,
@@ -13437,10 +14893,13 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
     // are fully synchronized to the main stream before Phase-2 entries execute.
     // Phase-1-internal events (event_bonded, event_threebody) are NOT externally signaled
     // after graph replay → Phase-2 must NOT wait on them in that case.
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     const bool p1_was_graph = impl.m_graph_phase1_valid;
 
-    // WP5-A fix: d_grad_snapshot is only allocated at verbosity >= 3 now.
-    // p2_snapshot_guard is false in normal mode → capture guard is pure verbosity check.
+    // d_grad_snapshot is always allocated (see the setup near its alloc and the Phase-1 comment), so
+    // p2_snapshot_guard is true in every mode and graph capture stays disabled.
     const bool p2_snapshot_guard      = impl.d_dEdcn_snapshot.ptr && impl.d_grad_snapshot.ptr;
     const bool p2_need_snapshots      = (m_verbosity >= 3) || p2_snapshot_guard;
     const bool p2_force_single_stream = (gradient && impl.d_grad_after_bonds.ptr);
@@ -13526,7 +14985,7 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
             impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             impl.d_charges.ptr, impl.coulomb_rcut,
             impl.d_grad.ptr,
-            &impl.d_energies.ptr[impl.E_COUL], sP);
+            &impl.d_energies.ptr[impl.E_COUL], sP, impl.coul_fast);
         }
         checkCuda(hipGetLastError(), "k_coulomb_tiles_hip (implicit) launch");
     } else if (m_coulomb_enabled && m_coulomb_pair_on_device && impl.coulomb.n > 0) {
@@ -13549,7 +15008,7 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
                 impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 impl.d_charges.ptr, impl.coulomb.r_cut_scalar,
                 impl.d_grad.ptr,
-                &impl.d_energies.ptr[impl.E_COUL], sP);
+                &impl.d_energies.ptr[impl.E_COUL], sP, impl.coul_fast);
             checkCuda(hipGetLastError(), "k_coulomb_tiles_hip launch");
         } else {
             k_coulomb_gather<<<impl.coulomb.csr_N, coul_block, 0, sP>>>(
@@ -13721,6 +15180,10 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
                 impl.hb_alpha.idx_B.ptr, impl.hb_alpha.rcov_sum.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
                 impl.coords.d_z.ptr, impl.d_zz_hb.ptr, 27.5, V + 9 * VIR_BOND);
         }
+        // Claude Generated (Dec 2026): the virial needs a cell and a compact D4 list is built only without one; a cell
+        // set after a compact build is refused here instead of reading the absent columns.
+        if (m_dispersion_enabled && impl.disp_compact)
+            throw std::runtime_error("GFN-FF ROCm: dispersion virial on a compact D4 list (built without a cell)");
         if (m_dispersion_enabled && impl.disp.n > 0 && impl.disp.csr_N == N) {
             // the C6 source of this step's gradient kernel (launchDispersionGatherHip)
             const bool uv = impl.disp_uv_valid && !impl.disp_pair_c6_current;
@@ -14217,6 +15680,9 @@ void FFWorkspaceHip::computeCN(const std::vector<int>& atom_types)
         LaunchConfig cfg_skip = getLaunchConfigLight(N, m_block_size);
         // Zero d_dc6dcn_skip before Stage 2 writes the final flag.
         hipMemsetAsync(impl.d_dc6dcn_skip.ptr, 0, sizeof(int), impl.stream);
+        // Fix (Dec 17, 2026, port of CUDA 8bda2007): one slot per block; the set-up buffer has 32 slots, so above
+        // 8192 atoms (32 blocks of 256) stage 1 wrote past it.
+        impl.d_dc6dcn_block_max.ensure(cfg_skip.gridSize);
         k_check_dc6dcn_skip<<<cfg_skip.gridSize, cfg_skip.blockSize, 0, impl.stream>>>(
             N, impl.d_cn_final.ptr, impl.d_cn_d4_ref.ptr,
             impl.d_dc6dcn_block_max.ptr);
@@ -14360,21 +15826,46 @@ void FFWorkspaceHip::synchronizeMainStream()
         checkCuda(hipStreamSynchronize(m_impl->stream), "synchronizeMainStream");
 }
 
-/// K3 is not used on ROCm (Claude Generated, Oct 2026): running the device EEQ on its own stream behind an
-/// input event was measured slower (hardware-queue switches); no event, the solve keeps its null-stream order.
-void FFWorkspaceHip::recordEEQInputsReady() {}
-void* FFWorkspaceHip::eeqInputsReadyEvent() const { return nullptr; }
+/// K3 on ROCm (Claude Generated, Dec 2026, P4 F1), -gfnff.rocm_eeq_event_order (default true): everything the device
+/// projected PCG reads that changes per step is written on the main stream before this point (coordinates by
+/// setGeometry(), rhs_atoms by k_build_eeq_rhs in Phase 1; alpha/gam are topology uploads). The solver stream then
+/// waits on this event instead of a blocking null-stream copy, which waited for every blocking stream (Phase-1
+/// workers, dc6dcn). false: no event, the solve keeps its null-stream order (in Oct 2026 an EEQ on its own stream
+/// overlapping Phase 1 was measured slower at 66 atoms, hardware-queue switches; the PPCG runs from 500 atoms).
+void FFWorkspaceHip::recordEEQInputsReady()
+{
+    if (m_impl && m_impl->eeq_event_order && m_impl->event_eeq_inputs)
+        checkCuda(hipEventRecord(m_impl->event_eeq_inputs, m_impl->stream), "recordEEQInputsReady");
+}
+void* FFWorkspaceHip::eeqInputsReadyEvent() const
+{
+    return (m_impl && m_impl->eeq_event_order) ? static_cast<void*>(m_impl->event_eeq_inputs) : nullptr;
+}
 
 /// K2 on ROCm (Claude Generated, Oct 2026), single-stream mode only: the gradient-mode dispersion gather
 /// reads geometry, dc6dcn / d_disp_uv and the Phase-1 topology charges, never the EEQ charges, so it is
 /// enqueued right after the Gaussian weights; while the host solves the EEQ (many-fragment route) the GPU
 /// works on it. Same stream, same order relative to the other gradient writers as in Phase 2, so the
 /// result is unchanged. Returns false (Phase 2 launches it) with worker streams or without dispersion.
+/// Claude Generated (Dec 2026, P4 F2), -gfnff.rocm_disp_early (default true): also with worker streams, on stream_pairwise
+/// behind an event after the Gaussian weights / u,v vectors (main stream), parallel to the EEQ solve. Phase 2 then
+/// queues Coulomb behind it on the same stream, and event_p2_pairwise covers both before the postprocess. With
+/// rocm_fixed_point the gradient sums are integers, so the changed interleaving with the other writers leaves the
+/// bits unchanged; with FP64 atomics the last bits may differ. Not in the per-kernel snapshot mode.
 bool FFWorkspaceHip::launchDispersionGradientEarly()
 {
-    if (!m_impl || !m_impl->single_stream || !m_dispersion_enabled) return false;
-    launchDispersionGatherHip(*m_impl, m_impl->stream);
-    m_impl->disp_launched_early = true;
+    if (!m_impl || !m_dispersion_enabled) return false;
+    auto& impl = *m_impl;
+    if (impl.single_stream) {
+        launchDispersionGatherHip(impl, impl.stream);
+        impl.disp_launched_early = true;
+        return true;
+    }
+    if (!impl.disp_early || impl.d_grad_after_bonds.ptr || !impl.event_disp_ready) return false;
+    checkCuda(hipEventRecord(impl.event_disp_ready, impl.stream), "launchDispersionGradientEarly: record");
+    checkCuda(hipStreamWaitEvent(impl.stream_pairwise, impl.event_disp_ready, 0), "launchDispersionGradientEarly: wait");
+    launchDispersionGatherHip(impl, impl.stream_pairwise);
+    impl.disp_launched_early = true;
     return true;
 }
 
@@ -14434,6 +15925,7 @@ const double* FFWorkspaceHip::getDeviceGamPtr() const
 
 // ---------------------------------------------------------------------------
 // setMixedPrecision — enable/disable FP32 intermediates for repulsion/batm/xbonds
+// INACTIVE (2026-12-05): no caller in src/; switch: none (K15, TODO.md section 7)
 // Claude Generated (March 2026)
 // ---------------------------------------------------------------------------
 void FFWorkspaceHip::setMixedPrecision(bool enable)
@@ -14453,6 +15945,8 @@ bool FFWorkspaceHip::checkDisplacement(double threshold)
 
     // Claude Generated (Oct 2026): lean path - one launch for this test and, when cnPairListStale() has
     // been used before, its test against the CN pair-list reference; one pinned read-back.
+    // Dec 2026 (P4 F5): the host test with worker streams too was measured neutral at 600 to 7320 atoms
+    // (ROCM_STREAM_OVERLAP_2026-12-05), so the device test stays there.
     if (impl.lean_step && impl.single_stream && impl.h_ref_ok && impl.h_geom_ok) {
         // Claude Generated (Oct 2026): host test against the host mirrors, no device round trip.
         const bool want_cn = impl.cn_stale_thr >= 0.0 && !impl.cn_ref_coords.empty() && impl.h_cnref_ok;
@@ -14587,6 +16081,10 @@ bool FFWorkspaceHip::downloadVirial(std::vector<double>& out)
     return true;
 }
 
+/// Claude Generated (Dec 2026): per-atom and fixed part of estimateGFNFFGPUMemoryEeqNoMatrix (calibrated, see there).
+constexpr double kRocmNoMatrixBytesPerAtom = 50000.0;
+constexpr double kRocmNoMatrixFixedMiB = 400.0;
+
 namespace GPUUtils {
 
 bool getGPUMemoryInfo(size_t& free, size_t& total) {
@@ -14647,6 +16145,44 @@ bool checkGPUMemoryAvailable(int natoms, double threshold) {
     }
 
     return required < available;
+}
+
+// Claude Generated (Dec 2026): device memory of -gfnff.rocm_eeq_no_matrix (projected PCG without the N x N matrix).
+// Model: 32 B per D4 pair (compact list, (i, j) and the gather CSR; ROCm GA2) with min((N - 1)/2, 5000 N / (N + 10000))
+// pairs per atom (fit to the D4 lists of water lattices at 24000-81000 atoms, 0.1-1.8 % above them, and 2 % above PEO bulk at
+// 50760 atoms; the CUDA model's 7000 N / (N + 16400) is 19-31 % high there, which at 32 B/pair would refuse runnable
+// sizes), the FP64 tile partials of the no-matrix matvec 8 N ceil(N/128), 50 kB per atom and 400 MiB (context,
+// kernel images, rocBLAS/rocSOLVER, the other lists). Against the rocm-smi peak of 5-step MD on water lattices (24000 to
+// 81000 atoms): +0.2 to +2.6 %, docs/ROCM_EEQ_NOMATRIX_2026-12.md. Not modelled: a cell, the full 88 B D4 list (non-default
+// kernel switches), dense EEQ paths (they allocate 8 N^2 on first use), dilute systems.
+size_t estimateGFNFFGPUMemoryEeqNoMatrix(int natoms) {
+    if (natoms <= 0) return 0;
+    const double N = static_cast<double>(natoms);
+    const double npairs = N * std::min(0.5 * (N - 1.0), 5000.0 * N / (N + 10000.0));
+    const double nT = std::ceil(N / 128.0);
+    return static_cast<size_t>(32.0 * npairs + 8.0 * N * nT + kRocmNoMatrixBytesPerAtom * N
+                               + kRocmNoMatrixFixedMiB * 1048576.0);
+}
+
+bool checkGPUMemoryAvailableEeqNoMatrix(int natoms, double threshold) {
+    size_t free = 0, total = 0;
+    if (!getGPUMemoryInfo(free, total)) return false;
+    const size_t required = estimateGFNFFGPUMemoryEeqNoMatrix(natoms);
+    if (CurcumaLogger::get_verbosity() >= 2) {
+        CurcumaLogger::info("=== GPU Memory Check (rocm_eeq_no_matrix) ===");
+        CurcumaLogger::param("Required", formatMemorySize(required));
+        CurcumaLogger::param("Free", formatMemorySize(free));
+        CurcumaLogger::param("Total", formatMemorySize(total));
+    }
+    if (required > free) {
+        CurcumaLogger::warn("GFN-FF GPU (rocm_eeq_no_matrix): estimated device memory " + formatMemorySize(required)
+                            + " exceeds the free " + formatMemorySize(free));
+        return false;
+    }
+    if (static_cast<double>(required) > threshold * static_cast<double>(free))
+        CurcumaLogger::warn("GFN-FF GPU (rocm_eeq_no_matrix): an estimated " + formatMemorySize(required) + " of the free "
+                            + formatMemorySize(free) + " device memory is needed; little headroom left");
+    return true;
 }
 
 std::string formatMemorySize(size_t bytes) {

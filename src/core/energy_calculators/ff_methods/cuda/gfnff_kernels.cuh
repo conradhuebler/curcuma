@@ -109,6 +109,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_repulsion_blend(
 );
 
 /// Mixed-precision variant: FP32 intermediates, FP64 accumulation
+/// INACTIVE (2026-12-05): never launched (setMixedPrecision has no caller); switch: none. Deletion candidate K15.
 __global__ GFNFF_KERNEL_BOUNDS void k_repulsion_mixed(
     int n,
     const int*    __restrict__ idx_i,
@@ -359,6 +360,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_batm(
 );
 
 /// Mixed-precision variant of k_batm: FP32 intermediates, FP64 accumulation
+/// INACTIVE (2026-12-05): never launched (setMixedPrecision has no caller); switch: none. Deletion candidate K15.
 __global__ GFNFF_KERNEL_BOUNDS void k_batm_mixed(
     int n,
     const int*    __restrict__ idx_i,
@@ -376,6 +378,7 @@ __global__ GFNFF_KERNEL_BOUNDS void k_batm_mixed(
 );
 
 /// Mixed-precision variant of k_xbonds: FP32 intermediates, FP64 accumulation
+/// INACTIVE (2026-12-05): never launched (setMixedPrecision has no caller); switch: none. Deletion candidate K15.
 __global__ GFNFF_KERNEL_BOUNDS void k_xbonds_mixed(
     int n,
     const int*    __restrict__ idx_i,
@@ -715,6 +718,11 @@ __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_count(
     double        extra_bohr,
     int*          d_count);   ///< [N] per-row counts (zeroed before)
 
+double gfnff_cn_rcov_max(const int* types, int N);   ///< largest scaled D3 covalent radius of the elements present
+__global__ void k_generate_cn_pairs_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* d_counter, int* idx_i, int* idx_j, double* rcov_sum);
 __global__ GFNFF_KERNEL_BOUNDS void k_generate_cn_pairs_write(
     int N,
     const double* __restrict__ cx,
@@ -795,6 +803,31 @@ __global__ __launch_bounds__(256) void k_disp_rows_build(
 __global__ void k_disp_atom_zeta(int N, const int* __restrict__ atom_types, const double* __restrict__ topo_q,
     const double* __restrict__ zeta_zeff, const double* __restrict__ zeta_c, double* __restrict__ zeta_atom);
 
+/// GA2 (Dec 2026, Claude Generated): compact device D4 list, (i, j) only (gfnff_kernels.cu, section GA2).
+/// r4r2ij / R0^2 per ordered element-type pair [nt * nt] with the statements of k_disp_rows_build.
+void launch_disp_type_pair_tables(cudaStream_t s, int nt, const int* type_z, const double* sqrtzr4r2, double a1,
+                                  double a2, double* r4r2_tab, double* r0sq_tab);
+/// k_disp_rows_build writing only (i, j): same pair test and order (row offsets from k_disp_rows_count).
+void launch_disp_rows_build_idx(cudaStream_t s, int N, const double* cx, const double* cy, const double* cz,
+                                const int* atom_types, double cutoff_sq, const int* row_off, int* out_i, int* out_j);
+/// Full-list columns of pairs [0, n) from the compact data; C6 from gw with the build statements; null outputs skipped.
+void launch_disp_compact_expand(cudaStream_t s, int n, const int* idx_i, const int* idx_j, const int* atom_types,
+                                const int* atype_idx, int nt, const double* r4r2_tab, const double* r0sq_tab,
+                                const double* zeta_atom, double r_cut, const double* gw, const double* c6_flat,
+                                double* out_C6, double* out_r4r2, double* out_r0sq, double* out_zeta, double* out_rcut);
+/// k_dispersion on the compact list (C6, dC6/dCN from the partner tables A/W of this step, fused per pair).
+/// Dec 17, 2026: one warp per list row, see k_dispersion_compact_rows
+void launch_dispersion_compact_rows(cudaStream_t s, int N, const int* row_off, bool fp32, bool gradient, int n, const int* idx_i,
+                               const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw,
+                               const double* dgw, const double* A, const double* W, const double* r4r2_tab,
+                               const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,
+                               const double* cy, const double* cz, double* dEdcn, double* grad, double* energy);
+void launch_dispersion_compact(cudaStream_t s, int grid, int block, bool gradient, int n, const int* idx_i,
+                               const int* idx_j, const int* atom_types, const int* atype_idx, int nt, const double* gw,
+                               const double* dgw, const double* A, const double* W, const double* r4r2_tab,
+                               const double* r0sq_tab, const double* zeta_atom, double r_cut, const double* cx,
+                               const double* cy, const double* cz, double* dEdcn, double* grad, double* energy);
+
 /// Tabulated replacement of k_dc6dcn_per_pair (Claude Generated, Oct 2026): builds the per-atom partner tables A, W
 /// ([N * nt * D4_MAX_REF] each) from gw, then the pair kernel. nt = number of distinct elements, type_z[t] their
 /// atomic numbers, atype_idx[a] the type index of atom a. Same outputs as k_dc6dcn_per_pair.
@@ -834,6 +867,12 @@ __global__ GFNFF_KERNEL_BOUNDS void k_rep_pairs_build(
     const int* __restrict__ row_off, int* d_counter,
     int* out_i, int* out_j, double* out_alpha, double* out_repab, double* out_rcut);
 /// L1 (Nov 2026): ordered repulsion pair build with a cell, one block of 256 threads per row (gfnff_kernels.cu).
+/// k_rep_rows_count / _build over a cell list; out_i == nullptr: count pass - Claude Generated (Dec 2026)
+__global__ void k_rep_pairs_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_sq, RepDevTables t,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int* __restrict__ row_count, const int* __restrict__ row_off,
+    int* out_i, int* out_j, double* out_alpha, double* out_repab, double* out_rcut);
 __global__ __launch_bounds__(256) void k_rep_rows_count(
     int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     double cutoff_sq, RepDevTables t, int* __restrict__ row_count);
@@ -1262,6 +1301,15 @@ __global__ GFNFF_KERNEL_BOUNDS void k_hb_detect_pbc(
     int*          out_ct,      ///< case type 1..4
     int*          out_par,
     const int* __restrict__ hnb_off, const int* __restrict__ hnb_idx);
+/// Dec 17, 2026: cell-list versions of k_hb_ab_pairs and k_hb_hnb (orthorhombic cell, >= 3 cells per axis).
+__global__ void k_hb_cell_id(int n, const int* list, const double* cx, const double* cy, const double* cz,
+    double Lx, double Ly, double Lz, int3 nc, int* cid, int* atom);
+__global__ void k_hb_cell_start(int n, int ncell, const int* cid_sorted, int* start);
+__global__ void k_hb_ab_pairs_cells(int N, const double* cx, const double* cy, const double* cz, const double* bas, const double* aci,
+    const char* ab_ok, double thr1, double Lx, double Ly, double Lz, int3 nc, const int* cell_start, const int* atoms,
+    int cap, int* d_counter, int* ab_i, int* ab_j);
+__global__ void k_hb_hnb_cells(int N, const double* cx, const double* cy, const double* cz, const char* ab_ok, double thr2,
+    double Lx, double Ly, double Lz, int3 nc, const int* cell_start, const int* atoms, int* count, const int* off, int* out);
 /// L1 (Nov 2026): hydrogens near each AB atom (count pass with count != nullptr, then write pass at off).
 __global__ void k_hb_hnb(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     const char* __restrict__ ab_ok, const int* __restrict__ hyd_list, int n_hyd, double thr2,
@@ -1366,6 +1414,11 @@ __global__ __launch_bounds__(512) void k_bonds_virial(int n, const int* __restri
     const double* __restrict__ fc, const double* __restrict__ alpha, const int* __restrict__ nr_hb,
     const double* __restrict__ hb_cn_H, const double* __restrict__ cx, const double* __restrict__ cy,
     const double* __restrict__ cz, const double* __restrict__ cn, double* vir);
+__global__ __launch_bounds__(512) void k_dispersion_compact_virial(int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j,
+    const int* __restrict__ atom_types, const int* __restrict__ atype_idx, int nt, const double* __restrict__ gw,
+    const double* __restrict__ A, const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab,
+    const double* __restrict__ zeta_atom, double r_cut, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, double* vir);
 __global__ __launch_bounds__(512) void k_dispersion_virial(int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const double* __restrict__ C6,
     const double* __restrict__ r4r2ij, const double* __restrict__ r0_sq, const double* __restrict__ zetac6,
     const double* __restrict__ r_cut, const double* __restrict__ cx, const double* __restrict__ cy,

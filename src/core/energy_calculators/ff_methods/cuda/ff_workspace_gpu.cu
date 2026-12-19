@@ -15,6 +15,7 @@
  * Reference: Spicher/Grimme J. Chem. Theory Comput. 2020 (GFN-FF)
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "ff_workspace_gpu.h"
 #include <limits>
 #include "gfnff_soa.h"
@@ -104,6 +105,15 @@ static inline LaunchConfig getLaunchConfig(int n_elements, int block_size_overri
     // Phase 8 (Claude Generated March 2026): min 1 block so n=0 launches a no-op block
     // instead of gridSize=0 (undefined in CUDA). All kernels early-return for i >= n.
     cfg.gridSize = std::max(1, (n_elements + cfg.blockSize - 1) / cfg.blockSize);
+    return cfg;
+}
+
+/// GA3 (Dec 2026, Claude Generated): getLaunchConfig for a 64-bit element count (pair kernels over N (N-1)/2
+/// indices; int overflowed above 46341 atoms). Same block size rule and, below 2^31 elements, the same grid.
+static inline LaunchConfig getLaunchConfig64(long long n_elements, int block_size_override = 0) {
+    const long long cap = 1LL << 30;   // block size rule only; the grid is formed below in 64 bit
+    LaunchConfig cfg = getLaunchConfig(static_cast<int>(n_elements > cap ? cap : n_elements), block_size_override);
+    cfg.gridSize = static_cast<int>(std::max<long long>(1, (n_elements + cfg.blockSize - 1) / cfg.blockSize));
     return cfg;
 }
 
@@ -634,6 +644,19 @@ void HBondSoA::upload(const std::vector<GFNFFHydrogenBond>& v,
 // FFWorkspaceGPUImpl — CUDA-internal state (not visible outside this .cu)
 // ============================================================================
 
+/// VRAM report switch (Claude Generated, Dec 2026): CURCUMA_GFNFF_VRAM=1 or verbosity >= 3. Output only.
+static bool vramReportEnabled(int verbosity)
+{
+    static const bool env = [] { const char* e = curcuma::gfnff::devopt("dev_vram"); return e && *e && *e != '0'; }();
+    return env || verbosity >= 3;
+}
+
+/// Bytes held by CudaBuffers (element count times element size). Claude Generated (Dec 2026, VRAM report).
+template <class T>
+static size_t wsBufBytes(const CudaBuffer<T>& b) { return b.ptr ? static_cast<size_t>(b.n) * sizeof(T) : 0; }
+template <class... B>
+static size_t wsBufSum(const B&... b) { return (size_t{0} + ... + wsBufBytes(b)); }
+
 /// Claude Generated (Oct 2026): buffers of the device-side H-bond detection (detectHBondsOnDevice()).
 struct HBDetectDev {
     CudaBuffer<double> bas, aci, q, repz;
@@ -733,6 +756,8 @@ struct FFWorkspaceGPUImpl {
     };
     int own_device = -1;
     bool pbc_active = false;
+    double pbc_L[3] = { 0, 0, 0 };   ///< orthorhombic edge lengths in Bohr, 0: no cell or not orthorhombic (cell lists off)
+    CudaBuffer<int> hb_cid, hb_atom, hb_cell_start;   ///< scratch of the H-bond cell lists
     std::vector<int> coul_split_devs;
     int coul_split_min_atoms = 0;
     std::vector<std::unique_ptr<CoulSplitPart>> coul_parts;
@@ -788,6 +813,15 @@ struct FFWorkspaceGPUImpl {
     Dc6Tab dc6tab;                         ///< own device
     std::vector<int> host_atom_types;      ///< atomic numbers, kept for Dc6Tab::prepare
     bool dc6_tab_enabled = true;           ///< CURCUMA_DC6DCN_TABLES=0 restores k_dc6dcn_per_pair
+    // GA2 (Dec 2026, Claude Generated): compact D4 list, see generateDispersionPairListOnGPU. While disp_compact is
+    // set, disp.idx_i/idx_j hold the pairs and the seven double columns of DispersionSoA are empty.
+    bool   disp_compact = false;
+    bool   disp_compact_allowed = true;    ///< false once helper devices exist (the dispersion split copies full columns)
+    bool   disp_pair_fp32 = false;         ///< PARAM gpu_d4_fp32
+    int    disp_compact_rows = 0;          ///< rows (atoms) of the compact list = length of d_disp_row_off
+    double disp_compact_rcut = 0.0;        ///< the r_cut every pair of the full list would hold
+    CudaBuffer<double> d_disp_r4r2_tab, d_disp_r0sq_tab;   ///< [nt * nt] per ordered element-type pair
+    std::string disp_compact_off;          ///< why the last build stayed full (diagnostics)
 
     struct DispSplitPart {
         int dev = -1, p0 = 0, p1 = 0;
@@ -831,7 +865,8 @@ struct FFWorkspaceGPUImpl {
     int                coul_ntiles = 0;
     int                coul_tiles_natoms = -1;
     bool               coul_self_on_gpu = false;
-    bool               use_mixed_precision = false;  ///< TODO: Restore to true after GPU gradient debugging complete
+    bool               use_mixed_precision = false;  ///< INACTIVE (2026-12-05): no caller sets it, so the *_mixed
+                                                     ///< kernels never run; switch: none (K15, TODO.md section 7)
 
     // GPU topology displacement check buffers (Claude Generated March 2026)
     RefCoordSoA ref_coords;  ///< Reference geometry SoA (rx[N], ry[N], rz[N]) — Phase 10, March 2026
@@ -949,6 +984,9 @@ struct FFWorkspaceGPUImpl {
     cudaEvent_t timing_sC_start = nullptr, timing_sC_end = nullptr;  ///< 3-body (4 kernels)
     cudaEvent_t timing_p2_start = nullptr, timing_p2_end = nullptr;  ///< Phase 2 (Coulomb + post)
 
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // === CUDA Graph Capture — Phase 8 (Claude Generated March 2026) ===
     // For topology-stable MD steps, the entire charge-independent kernel sequence is
     // captured once into m_graph_phase1 and replayed via cudaGraphLaunch() — near-zero
@@ -1415,7 +1453,7 @@ FFWorkspaceGPU::FFWorkspaceGPU(const GFNFFParameterSet& params,
     }
 
     // Claude Generated (Sep 2026): upload phase timings with CURCUMA_GFNFF_PROFILE.
-    const bool up_prof = std::getenv("CURCUMA_GFNFF_PROFILE") != nullptr;
+    const bool up_prof = curcuma::gfnff::devflag("dev_profile");
     auto up_t = std::chrono::high_resolution_clock::now();
     auto up_mark = [&](const char* name) {
         if (!up_prof) return;
@@ -1474,6 +1512,9 @@ FFWorkspaceGPU::FFWorkspaceGPU(const GFNFFParameterSet& params,
 
     // dEdcn snapshot — always needed: dEdcnTotal() is public API (Coulomb chain-rule)
     m_impl->d_dEdcn_snapshot.alloc(natoms);
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // grad snapshot — always allocated to keep need_snapshots=true, which disables
     // Phase-1 CUDA graph capture. Graph capture fails on RTX 5080 (Blackwell): the
     // cudaStreamBeginCapture path captures kernels without executing them; if
@@ -1511,7 +1552,7 @@ FFWorkspaceGPU::FFWorkspaceGPU(const GFNFFParameterSet& params,
     m_impl->d_atom_types.upload(h_atom_types, stream);
     m_impl->host_atom_types = h_atom_types;
     {   // Oct 2026: tabulated dc6dcn (CURCUMA_DC6DCN_TABLES=0 keeps k_dc6dcn_per_pair)
-        const char* e = std::getenv("CURCUMA_DC6DCN_TABLES");
+        const char* e = curcuma::gfnff::devopt("dev_dc6dcn_tables");
         m_impl->dc6_tab_enabled = !(e && *e == '0');
     }
 
@@ -1677,6 +1718,8 @@ FFWorkspaceGPU::~FFWorkspaceGPU()
 
 // ============================================================================
 // Phase 8: CUDA Graph invalidation (Claude Generated March 2026)
+// INACTIVE (2026-12-05): no graph is ever captured (F6), so this only resets null handles; it stays
+// because the shared wrapper calls it on every topology change. Switch: none.
 // ============================================================================
 
 void FFWorkspaceGPU::invalidateGraph()
@@ -1719,6 +1762,8 @@ void FFWorkspaceGPU::invalidateGraph()
 // Per-step state setters
 // ============================================================================
 
+static void expandCompactDispersion(FFWorkspaceGPUImpl& impl);   // GA2, defined with the D4 list build
+
 // Claude Generated (Sep 2026, F-3): multi-GPU Coulomb split, see ff_workspace_gpu.h.
 void FFWorkspaceGPU::setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms)
 {
@@ -1728,6 +1773,12 @@ void FFWorkspaceGPU::setCoulombSplitDevices(const std::vector<int>& helper_devic
     impl.coul_split_devs.clear();
     for (int d : helper_devices)
         if (d != impl.own_device) impl.coul_split_devs.push_back(d);
+    // GA2 (Dec 2026): the dispersion split copies the full columns to the helpers, so with helper devices the D4 list
+    // stays full; a compact list of the set-up build is expanded here (same values as the full build).
+    if (!impl.coul_split_devs.empty()) {
+        impl.disp_compact_allowed = false;
+        expandCompactDispersion(impl);
+    }
     impl.coul_split_min_atoms = min_atoms;
     impl.coul_split_failed = false;
     impl.coul_split_status.clear();
@@ -1876,11 +1927,11 @@ bool FFWorkspaceGPU::prepareDispSplit()
 {
     auto& impl = *m_impl;
     static const bool env_off = [] {
-        const char* e = std::getenv("CURCUMA_GFNFF_DISP_SPLIT");
+        const char* e = curcuma::gfnff::devopt("dev_disp_split");
         return e && std::string(e) == "0";
     }();
     constexpr int kMinPairs = 200000;   // below this the peer copies cost more than the kernels
-    if (env_off || !m_dispersion_enabled || impl.coul_split_devs.empty() || impl.disp_split_failed
+    if (env_off || !m_dispersion_enabled || impl.coul_split_devs.empty() || impl.disp_split_failed || impl.disp_compact
         || impl.pbc_active || m_natoms < impl.coul_split_min_atoms || impl.disp.n < kMinPairs
         || !impl.dc6dcn_gpu_ready || impl.refn_host.empty()) {
         if (!impl.disp_parts.empty()) {
@@ -2129,19 +2180,43 @@ void FFWorkspaceGPU::updateHBAlphaPairs(const std::vector<BondHBEntry>& bond_hb_
     constexpr double rcov_43 = 4.0 / 3.0;
     constexpr double rcov_scal = 1.78;
 
-    std::vector<int> hb_h_idx, hb_b_idx;
-    std::vector<double> hb_rcov;
-    for (const auto& entry : bond_hb_data) {
-        int H = entry.H;
-        int ati = (H < m_natoms) ? atom_types[H] : 0;
-        for (int B : entry.B_atoms) {
-            int atj = (B < m_natoms) ? atom_types[B] : 0;
-            if (ati < 1 || atj < 1) continue;
-            double rcovij = rcov_scal * rcov_43 * (rcov_d3[ati - 1] + rcov_d3[atj - 1]);
-            hb_h_idx.push_back(H);
-            hb_b_idx.push_back(B);
-            hb_rcov.push_back(rcovij);
+    // Dec 2026 (Claude Generated): offsets first, then the entries in parallel (11M pairs at 98k atoms); same order as a serial pass
+    const size_t ne = bond_hb_data.size();
+    std::vector<size_t> off(ne + 1, 0);
+    for (size_t e = 0; e < ne; ++e) {
+        const int H = bond_hb_data[e].H;
+        size_t c = 0;
+        if (((H < m_natoms) ? atom_types[H] : 0) >= 1)
+            for (int B : bond_hb_data[e].B_atoms)
+                c += ((B < m_natoms) ? atom_types[B] : 0) >= 1;
+        off[e + 1] = off[e] + c;
+    }
+    std::vector<int> hb_h_idx(off[ne]), hb_b_idx(off[ne]);
+    std::vector<double> hb_rcov(off[ne]);
+    auto fill = [&](size_t a, size_t b) {
+        for (size_t e = a; e < b; ++e) {
+            const int H = bond_hb_data[e].H;
+            const int ati = (H < m_natoms) ? atom_types[H] : 0;
+            if (ati < 1) continue;
+            size_t q = off[e];
+            for (int B : bond_hb_data[e].B_atoms) {
+                const int atj = (B < m_natoms) ? atom_types[B] : 0;
+                if (atj < 1) continue;
+                hb_h_idx[q] = H;
+                hb_b_idx[q] = B;
+                hb_rcov[q] = rcov_scal * rcov_43 * (rcov_d3[ati - 1] + rcov_d3[atj - 1]);
+                ++q;
+            }
         }
+    };
+    const int T = off[ne] < 200000 ? 1 : std::max(1, m_host_threads);
+    if (T == 1) {
+        fill(0, ne);
+    } else {
+        std::vector<std::thread> workers;
+        for (int t = 0; t < T; ++t)
+            workers.emplace_back(fill, ne * t / T, ne * (t + 1) / T);
+        for (auto& w : workers) w.join();
     }
     m_impl->hb_alpha.upload(hb_h_idx, hb_b_idx, hb_rcov, m_impl->stream);
 }
@@ -2321,7 +2396,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     const int N = m_natoms;
     auto pol = thrust::cuda::par.on(impl.stream);
     // CURCUMA_GFNFF_STEPPHASE=1: phase times on stderr (timing only), Claude Generated (Nov 2026)
-    static const bool hd_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool hd_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto hd_t = std::chrono::steady_clock::now();
     auto hd_lap = [&](const char* what) {
         if (!hd_log) return;
@@ -2362,13 +2437,38 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
             impl.coords.d_z.ptr, D.fx.ptr, D.fy.ptr, D.fz.ptr);
         checkCuda(cudaGetLastError(), "k_hb_to_float launch");
     }
+    // Dec 17, 2026 (Claude Generated): cell list of `n` atoms (list = nullptr: all) with edge >= sqrt(thr); false = all-pairs search
+    static const bool hb_cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_hb_cells"); return !e || std::string(e) != "0"; }();
+    int3 nc = make_int3(0, 0, 0);
+    auto build_cells = [&](int n, const int* list, double thr) -> bool {
+        if (!hb_cells_on || !impl.pbc_active || !m_list_fast_rebuild || impl.pbc_L[0] <= 0.0 || n <= 0) return false;
+        const double edge = std::sqrt(thr) * 1.001 + 0.05;
+        nc = make_int3(static_cast<int>(impl.pbc_L[0] / edge), static_cast<int>(impl.pbc_L[1] / edge), static_cast<int>(impl.pbc_L[2] / edge));
+        if (nc.x < 3 || nc.y < 3 || nc.z < 3) return false;
+        const int ncell = nc.x * nc.y * nc.z;
+        impl.hb_cid.ensure(n); impl.hb_atom.ensure(n); impl.hb_cell_start.ensure(ncell + 1);
+        k_hb_cell_id<<<(n + 255) / 256, 256, 0, impl.stream>>>(n, list, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cid.ptr, impl.hb_atom.ptr);
+        thrust::device_ptr<int> ck(impl.hb_cid.ptr), cv(impl.hb_atom.ptr);
+        thrust::stable_sort_by_key(pol, ck, ck + n, cv);
+        k_hb_cell_start<<<(ncell + 256) / 256, 256, 0, impl.stream>>>(n, ncell, impl.hb_cid.ptr, impl.hb_cell_start.ptr);
+        checkCuda(cudaGetLastError(), "hb cell list");
+        return true;
+    };
+    const bool ab_cells = build_cells(N, nullptr, in.hbthr1);
     int n_ab = 0;
     int ab_cap = std::max(D.ab_cap, 1 << 17);
     for (int attempt = 0; attempt < 4; ++attempt) {
         D.ab_i.ensure(ab_cap); D.ab_j.ensure(ab_cap);
         int zero = 0;
         D.ab_counter.upload(&zero, 1);
-        auto cfg = getLaunchConfig(static_cast<int>(n_pairs), m_block_size);
+        auto cfg = getLaunchConfig64(n_pairs, m_block_size);   // GA3: was narrowed to int
+        if (ab_cells)
+            k_hb_ab_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(
+                N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr, in.hbthr1,
+                impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
+                ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
+        else
         k_hb_ab_pairs<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
             in.hbthr1, ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
@@ -2389,6 +2489,12 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (hb_fast && n_ab > 0) {
         const int n_hyd = static_cast<int>(in.hb_hyd_list.size());
         D.hnb_cnt.ensure(N); D.hnb_off.ensure(N + 1);
+        const bool hnb_cells = build_cells(n_hyd, D.hyd_list.ptr, in.hbthr2);
+        if (hnb_cells)
+            k_hb_hnb_cells<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.ab_ok.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
+                D.hnb_cnt.ptr, nullptr, nullptr);
+        else
         k_hb_hnb<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, D.hnb_cnt.ptr, nullptr, nullptr);
         exclusive_scan_int(D.hnb_cnt.ptr, D.hnb_off.ptr, N, impl.stream);
@@ -2399,6 +2505,11 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         const int total = last[0] + last[1];
         checkCuda(cudaMemcpyAsync(D.hnb_off.ptr + N, &total, sizeof(int), cudaMemcpyHostToDevice, impl.stream), "hnb end");
         D.hnb_idx.ensure(std::max(total, 1));
+        if (hnb_cells)
+            k_hb_hnb_cells<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                D.ab_ok.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
+                nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+        else
         k_hb_hnb<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
         checkCuda(cudaGetLastError(), "k_hb_hnb launch");
@@ -2505,7 +2616,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     checkCuda(cudaStreamSynchronize(impl.stream), "hb triple download sync");
     hd_lap("download");
     {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the (A, H, B) triples (L1 gate), Claude Generated (Nov 2026)
-        static const bool hash_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+        static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log) {
             std::uint64_t h = 1469598103934665603ull;
             for (const auto* v : { &hb_i, &hb_j, &hb_k })
@@ -2551,6 +2662,7 @@ void FFWorkspaceGPU::updateDispersion(const std::vector<GFNFFDispersion>& pairs)
     // the vector (also for 0 pairs) and grows each buffer only when needed.
     auto& impl = *m_impl;
     ++impl.disp_gen;
+    impl.disp_compact = false;   // GA2: a host-built list is always the full one
     if (m_staged_list_upload) {
         // Oct 2026: staged upload (see stagedListUpload()); fills the device columns with the
         // values of the serial path.
@@ -2829,6 +2941,8 @@ void FFWorkspaceGPU::setCoulombEnabled(bool v)      { m_coulomb_enabled = v; }
 /// Claude Generated (April 2026): Upload unit cell to GPU constant memory for PBC.
 /// cell_bohr_9 and cell_bohr_inv_9 are column-major 3×3 matrices (9 doubles each).
 /// Zero overhead when has_pbc==false because applyMIC() returns immediately.
+void FFWorkspaceGPU::setD4PairFP32(bool on) { m_impl->disp_pair_fp32 = on; }
+
 void FFWorkspaceGPU::setUnitCell(const double* cell_bohr_9, const double* cell_bohr_inv_9, bool has_pbc)
 {
     // Claude Generated (Nov 2026, S1): the constant symbols are one state per device for the whole process; two
@@ -2863,6 +2977,13 @@ void FFWorkspaceGPU::setUnitCell(const double* cell_bohr_9, const double* cell_b
                 }
             }
         }
+    }
+    {
+        bool ortho = has_pbc;
+        for (int a : { 1, 2, 3, 5, 6, 7 })
+            ortho = ortho && std::abs(cell_bohr_9[a]) < 1e-9;
+        for (int a = 0; a < 3; ++a)
+            m_impl->pbc_L[a] = ortho ? cell_bohr_9[4 * a] : 0.0;
     }
     m_impl->pbc_active = has_pbc;   // the Coulomb split runs without PBC only (helpers have no cell)
 }
@@ -2942,8 +3063,33 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
     int h_count = 0;
     impl.d_cn_pair_counter.upload(&h_count, 1);  // zero the counter
 
-    int n_total = N * (N - 1) / 2;
-    auto cfg = getLaunchConfig(n_total, m_block_size);
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
+    auto cfg = getLaunchConfig64(n_total, m_block_size);
+    // Dec 2026 (Claude Generated): with a cell, candidates from a cell list instead of all N(N-1)/2 pairs
+    static const bool cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_cn_cells"); return !e || std::string(e) != "0"; }();
+    int3 nc = make_int3(0, 0, 0);
+    bool cells = false;
+    if (cells_on && impl.pbc_active && m_list_fast_rebuild && impl.pbc_L[0] > 0.0
+        && static_cast<int>(impl.host_atom_types.size()) == N) {
+        const double rmax = gfnff_cn_rcov_max(impl.host_atom_types.data(), N);
+        const double edge = (m_cn_pair_cutoff_factor * 2.0 * rmax + 2.0 * m_cn_pair_skin_bohr) * 1.001 + 0.05;
+        if (rmax > 0.0) {
+            nc = make_int3(static_cast<int>(impl.pbc_L[0] / edge), static_cast<int>(impl.pbc_L[1] / edge), static_cast<int>(impl.pbc_L[2] / edge));
+            cells = nc.x >= 3 && nc.y >= 3 && nc.z >= 3;
+        }
+    }
+    if (cells) {
+        const int ncell = nc.x * nc.y * nc.z;
+        impl.hb_cid.ensure(N); impl.hb_atom.ensure(N); impl.hb_cell_start.ensure(ncell + 1);
+        k_hb_cell_id<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, nullptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cid.ptr, impl.hb_atom.ptr);
+        thrust::device_ptr<int> ck(impl.hb_cid.ptr), cv(impl.hb_atom.ptr);
+        thrust::stable_sort_by_key(thrust::cuda::par.on(impl.stream), ck, ck + N, cv);
+        k_hb_cell_start<<<(ncell + 256) / 256, 256, 0, impl.stream>>>(N, ncell, impl.hb_cid.ptr, impl.hb_cell_start.ptr);
+        k_generate_cn_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
+            impl.hb_cell_start.ptr, impl.hb_atom.ptr, impl.d_cn_pair_counter.ptr, nullptr, nullptr, nullptr);
+    } else
     k_generate_cn_pairs_count<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -2975,6 +3121,11 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
     int h_zero = 0;
     impl.d_cn_pair_counter.upload(&h_zero, 1);  // reset counter for write indices
 
+    if (cells)
+        k_generate_cn_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, m_cn_pair_cutoff_factor, 2.0 * m_cn_pair_skin_bohr, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
+            impl.hb_cell_start.ptr, impl.hb_atom.ptr, impl.d_cn_pair_counter.ptr, impl.d_cn_idx_i.ptr, impl.d_cn_idx_j.ptr, impl.d_cn_rcov_sum.ptr);
+    else
     k_generate_cn_pairs_write<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
         N,
         impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -3047,17 +3198,137 @@ struct DispPairKey {
     __host__ __device__ long long operator()(int a, int b) const { return static_cast<long long>(a) * N + b; }
 };
 
+/// GA2 (Dec 2026, Claude Generated): dispersion energy (and gradient) of the compact D4 list, see k_dispersion_compact.
+static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int block, bool gradient, cudaStream_t st)
+{
+    static const bool rows_on = [] { const char* e = curcuma::gfnff::devopt("dev_d4_rows"); return !e || std::string(e) != "0"; }();
+    if (rows_on) {
+        launch_dispersion_compact_rows(st, impl.disp_compact_rows, impl.d_disp_row_off.ptr, impl.disp_pair_fp32, gradient, impl.disp.n,
+            impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt,
+            impl.d_gw.ptr, impl.d_dgw.ptr, impl.dc6tab.A.ptr, impl.dc6tab.W.ptr, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
+            impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+        return;
+    }
+    launch_dispersion_compact(st, grid, block, gradient, impl.disp.n, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+        impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt, impl.d_gw.ptr, impl.d_dgw.ptr,
+        impl.dc6tab.A.ptr, impl.dc6tab.W.ptr, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
+        impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+        impl.coords.d_z.ptr, impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+}
+
+/// GA2 (Dec 2026, Claude Generated): check the type-pair tables r4r2ij / R0^2 bit for bit against k_disp_rows_build
+/// itself (the kernel that writes them into the full list). Test system: the nt element types in order, then again,
+/// 0.05 Bohr apart on a line and without a cell, so every ordered type pair (ta, tb) occurs as a pair i < j and the
+/// kernel writes the values a full list would hold. False (with the reason) if any bit differs.
+static bool verifyDispTypePairTables(FFWorkspaceGPUImpl& impl, int nt, double a1, double a2, double cutoff_sq,
+                                     std::string& why)
+{
+    const int M = 2 * nt;
+    const double h = 0.05;
+    const double span = h * (M - 1);
+    if (!(cutoff_sq > 1.01 * span * span)) { why = "test system wider than the list cutoff"; return false; }
+    std::vector<int> type_z(nt);
+    checkCuda(cudaMemcpy(type_z.data(), impl.dc6tab.type_z.ptr, sizeof(int) * nt, cudaMemcpyDeviceToHost), "d4 check z");
+    const int np = M * (M - 1) / 2;
+    std::vector<double> x(M), zero3(M, 0.0);
+    std::vector<int> at(M), row_off(M + 1, 0);
+    for (int k = 0; k < M; ++k) { at[k] = type_z[k % nt]; x[k] = h * k; }
+    for (int i = 0; i < M; ++i) row_off[i + 1] = row_off[i] + (M - 1 - i);
+    CudaBuffer<double> dx, dy, dz, gw0, zeta0, oC6, or4, or0, oz, orc;
+    CudaBuffer<int> dat, droff, oi, oj;
+    dx.upload(x); dy.upload(zero3); dz.upload(zero3); zeta0.upload(zero3);
+    std::vector<double> gwz(static_cast<size_t>(M) * D4_MAX_REF, 0.0);
+    gw0.upload(gwz);
+    dat.upload(at); droff.upload(row_off);
+    oi.alloc(np); oj.alloc(np); oC6.alloc(np); or4.alloc(np); or0.alloc(np); oz.alloc(np); orc.alloc(np);
+    k_disp_rows_build<<<M, 256, 0, impl.stream>>>(M, dx.ptr, dy.ptr, dz.ptr, dat.ptr, cutoff_sq, gw0.ptr,
+        impl.d_c6_flat.ptr, impl.d_sqrtzr4r2.ptr, zeta0.ptr, a1, a2, 0.0, droff.ptr,
+        oi.ptr, oj.ptr, oC6.ptr, or4.ptr, or0.ptr, oz.ptr, orc.ptr);
+    checkCuda(cudaGetLastError(), "d4 check launch");
+    checkCuda(cudaStreamSynchronize(impl.stream), "d4 check sync");
+    std::vector<int> hi(np), hj(np);
+    std::vector<double> h4(np), h0(np), t4(static_cast<size_t>(nt) * nt), t0(static_cast<size_t>(nt) * nt);
+    checkCuda(cudaMemcpy(hi.data(), oi.ptr, sizeof(int) * np, cudaMemcpyDeviceToHost), "d4 check");
+    checkCuda(cudaMemcpy(hj.data(), oj.ptr, sizeof(int) * np, cudaMemcpyDeviceToHost), "d4 check");
+    checkCuda(cudaMemcpy(h4.data(), or4.ptr, sizeof(double) * np, cudaMemcpyDeviceToHost), "d4 check");
+    checkCuda(cudaMemcpy(h0.data(), or0.ptr, sizeof(double) * np, cudaMemcpyDeviceToHost), "d4 check");
+    checkCuda(cudaMemcpy(t4.data(), impl.d_disp_r4r2_tab.ptr, sizeof(double) * nt * nt, cudaMemcpyDeviceToHost), "d4 check");
+    checkCuda(cudaMemcpy(t0.data(), impl.d_disp_r0sq_tab.ptr, sizeof(double) * nt * nt, cudaMemcpyDeviceToHost), "d4 check");
+    std::vector<char> seen(static_cast<size_t>(nt) * nt, 0);
+    for (int p = 0; p < np; ++p) {
+        if (hi[p] < 0 || hi[p] >= M || hj[p] < 0 || hj[p] >= M) { why = "pair index out of range"; return false; }
+        const int tp = (hi[p] % nt) * nt + (hj[p] % nt);
+        if (std::memcmp(&h4[p], &t4[tp], sizeof(double)) != 0 || std::memcmp(&h0[p], &t0[tp], sizeof(double)) != 0) {
+            why = fmt::format("type pair ({}, {}) differs", type_z[hi[p] % nt], type_z[hj[p] % nt]);
+            return false;
+        }
+        seen[tp] = 1;
+    }
+    for (char c : seen)
+        if (!c) { why = "type pair not covered"; return false; }
+    return true;
+}
+
+/// GA2 (Dec 2026, Claude Generated): turn a compact D4 list into the full one (columns C6, r4r2ij, R0^2, zetac6, r_cut
+/// from the tables, C6 from the current d_gw with the build statements; dC6/dCN columns allocated, filled per step as
+/// after a full build). Called before a multi-GPU dispersion split is configured, i.e. during the set-up, when d_gw
+/// still holds the weights of the build: the result equals the full build.
+static void expandCompactDispersion(FFWorkspaceGPUImpl& impl)
+{
+    if (!impl.disp_compact) return;
+    impl.disp_compact = false;
+    DispersionSoA& d = impl.disp;
+    const int n = d.n;
+    if (n <= 0) return;
+    d.C6.alloc(n); d.r4r2ij.alloc(n); d.r0_sq.alloc(n); d.zetac6.alloc(n); d.r_cut.alloc(n);
+    d.dc6dcn_ij.alloc(n); d.dc6dcn_ji.alloc(n);
+    launch_disp_compact_expand(impl.stream, n, d.idx_i.ptr, d.idx_j.ptr, impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr,
+        impl.dc6tab.nt, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr, impl.d_disp_zeta_atom.ptr,
+        impl.disp_compact_rcut, impl.d_gw.ptr, impl.d_c6_flat.ptr, d.C6.ptr, d.r4r2ij.ptr, d.r0_sq.ptr, d.zetac6.ptr,
+        d.r_cut.ptr);
+    checkCuda(cudaGetLastError(), "d4 compact expand launch");
+    checkCuda(cudaStreamSynchronize(impl.stream), "d4 compact expand sync");
+}
+
 // CURCUMA_GFNFF_LISTHASH=1 (Claude Generated, Nov 2026, L1 gate): FNV-1a hash of the device D4 pair list (indices and
 // the five per-pair columns) after a build, on stderr; diagnostics only (downloads the list).
+// GA2 (Dec 2026): a compact list is hashed as the full list it stands for (columns expanded in chunks).
 static void listHashDisp(FFWorkspaceGPUImpl& impl, int n)
 {
-    static const bool on = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
     if (!on || n <= 0) return;
     std::uint64_t h = 1469598103934665603ull;
     auto mix = [&](const void* p, size_t bytes) {
         const unsigned char* c = static_cast<const unsigned char*>(p);
         for (size_t k = 0; k < bytes; ++k) { h ^= c[k]; h *= 1099511628211ull; }
     };
+    if (impl.disp_compact) {
+        std::vector<int> vi(n);
+        for (int* col : { impl.disp.idx_i.ptr, impl.disp.idx_j.ptr }) {
+            checkCuda(cudaMemcpy(vi.data(), col, sizeof(int) * n, cudaMemcpyDeviceToHost), "listhash");
+            mix(vi.data(), sizeof(int) * n);
+        }
+        const int chunk = 1 << 22;
+        CudaBuffer<double> tmp;
+        tmp.alloc(std::min(n, chunk));
+        std::vector<double> vd(std::min(n, chunk));
+        for (int col = 0; col < 5; ++col)
+            for (int o = 0; o < n; o += chunk) {
+                const int c = std::min(chunk, n - o);
+                double* outs[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+                outs[col] = tmp.ptr;
+                launch_disp_compact_expand(impl.stream, c, impl.disp.idx_i.ptr + o, impl.disp.idx_j.ptr + o,
+                    impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt, impl.d_disp_r4r2_tab.ptr,
+                    impl.d_disp_r0sq_tab.ptr, impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.d_gw.ptr,
+                    impl.d_c6_flat.ptr, outs[0], outs[1], outs[2], outs[3], outs[4]);
+                checkCuda(cudaStreamSynchronize(impl.stream), "listhash expand");
+                checkCuda(cudaMemcpy(vd.data(), tmp.ptr, sizeof(double) * c, cudaMemcpyDeviceToHost), "listhash");
+                mix(vd.data(), sizeof(double) * c);
+            }
+        fmt::print(stderr, "LISTHASH d4pairs {} {:016x}\n", n, h);
+        return;
+    }
     std::vector<int> vi(n);
     std::vector<double> vd(n);
     for (int* col : { impl.disp.idx_i.ptr, impl.disp.idx_j.ptr }) {
@@ -3082,7 +3353,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     const int N = m_natoms;
     if (N <= 0) return;
     // CURCUMA_GFNFF_STEPPHASE=1: phase times of the build on stderr (timing only), Claude Generated (Nov 2026)
-    static const bool db_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool db_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto db_t = std::chrono::steady_clock::now();
     auto db_lap = [&](const char* what) {
         if (!db_log) return;
@@ -3103,7 +3374,9 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     // device gw (computeGaussianWeightsOnGPU) is recomputed later for dc6dcn and may
     // use a slightly different CN, so we must NOT rely on it here. gw_flat is laid out
     // [atom*D4_MAX_REF + ref], zero-padded to D4_MAX_REF.
-    if (static_cast<int>(gw_flat.size()) >= N * D4_MAX_REF)
+    // Dec 2026: with frozen CN (static_cn) the device weights of the last CN update stay; the host generator refreshes
+    // its weights at every rebuild, which would unfreeze C6 and mix new weights with the kept partner tables.
+    if (static_cast<int>(gw_flat.size()) >= N * D4_MAX_REF && !(m_frozen_cn && impl.d_gw.ptr))
         impl.d_gw.upload(gw_flat.data(), N * D4_MAX_REF);
 
     // Upload the element/atom tables the build kernel needs.
@@ -3125,12 +3398,16 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
 
     db_lap("upload");
     const double cutoff_sq = cutoff_bohr * cutoff_bohr;
-    const int n_total = N * (N - 1) / 2;
-    auto cfg = getLaunchConfig(n_total, m_block_size);
+    const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
+    auto cfg = getLaunchConfig64(n_total, m_block_size);
 
-    // L1 (Nov 2026, Claude Generated): with a cell the ordered row-block build (k_disp_rows_*): same pairs, values
-    // and (i, j) order as the two-pass build plus key sort below; setListFastRebuild(false) keeps the former path.
-    const bool rows_build = impl.pbc_active && m_list_fast_rebuild;
+    // L1 (Nov 2026, Claude Generated): the ordered row-block build (k_disp_rows_*): same pairs, values and (i, j)
+    // order as the two-pass build plus key sort below; setListFastRebuild(false) keeps the former path.
+    // GA1 (Dec 2026, Claude Generated): also without a cell (there the float pre-filter is off and the pair test is
+    // the double test of k_disp_pairs_count). The list is written in its final order, so the rebuild needs neither
+    // the sort temporaries (20 B/pair) nor thrust's sort scratch (~12 B/pair): at 25380 atoms 3.3 GB less peak,
+    // which made the first D4 rebuild of an MD run out of memory. Gate: CURCUMA_GFNFF_LISTHASH=1 equal to the sort.
+    const bool rows_build = m_list_fast_rebuild;
 
     // Pass 1: count surviving pairs per row i.
     if (rows_build) {
@@ -3153,10 +3430,65 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     const int h_count = h_last[0] + h_last[1];
     db_lap("count");
 
+    // GA2 (Dec 2026, Claude Generated): compact list, (i, j) only (8 instead of 64 B per pair), when every other column
+    // is a function of per-atom or per-type data and the only readers are the fused kernels (minimum image included; with
+    // the virial of a compact list comes from k_dispersion_compact_virial), per-step C6 refresh on the tabulated dc6dcn path (C6 and dC6/dCN then come
+    // from the partner tables A/W of the step), no multi-GPU dispersion split (frozen CN is fine: weights and partner tables keep the values of the last CN update), and the type-pair tables
+    // equal to what k_disp_rows_build writes (checked bit for bit at every build). Otherwise the full list as before.
+    // CURCUMA_GFNFF_D4_COMPACT=0 keeps the full list.
+    bool compact = false;
+    impl.disp_compact_off.clear();
+    {
+        static const bool env_off = [] { const char* e = curcuma::gfnff::devopt("dev_d4_compact"); return e && std::string(e) == "0"; }();
+        if (env_off) impl.disp_compact_off = "CURCUMA_GFNFF_D4_COMPACT=0";
+        else if (!rows_build) impl.disp_compact_off = "list_fast_rebuild false";
+        else if (!m_disp_c6_update) impl.disp_compact_off = "per-step C6 refresh off";
+        else if (!impl.dc6_tab_enabled) impl.disp_compact_off = "CURCUMA_DC6DCN_TABLES=0";
+        else if (!impl.disp_compact_allowed || !impl.coul_split_devs.empty()) impl.disp_compact_off = "multi-GPU split";
+        else if (h_count == 0) impl.disp_compact_off = "no pairs";
+        else {
+            if (!impl.dc6tab.ok()) impl.dc6tab.prepare(impl.host_atom_types, 48);
+            if (!impl.dc6tab.ok()) impl.disp_compact_off = "more than 48 element types";
+            else {
+                const int nt = impl.dc6tab.nt;
+                impl.d_disp_r4r2_tab.ensure(nt * nt);
+                impl.d_disp_r0sq_tab.ensure(nt * nt);
+                launch_disp_type_pair_tables(impl.stream, nt, impl.dc6tab.type_z.ptr, impl.d_sqrtzr4r2.ptr, a1, a2,
+                                             impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr);
+                checkCuda(cudaGetLastError(), "k_disp_type_pair_tables launch");
+                std::string why;
+                compact = verifyDispTypePairTables(impl, nt, a1, a2, cutoff_sq, why);
+                if (!compact) {
+                    impl.disp_compact_off = "type-pair table check failed: " + why;
+                    static bool warned = false;
+                    if (!warned && CurcumaLogger::get_verbosity() >= 1) {
+                        CurcumaLogger::warn("GFN-FF GPU: compact D4 pair list not used (" + impl.disp_compact_off + ")");
+                        warned = true;
+                    }
+                }
+            }
+        }
+        if (vramReportEnabled(m_verbosity))
+            fmt::print("GFNFF-VRAM d4-build: {} pairs, {} list ({})\n", h_count, compact ? "compact 8 B/pair" : "full 64 B/pair",
+                       compact ? "type-pair tables checked" : impl.disp_compact_off);
+    }
+    impl.disp_compact = compact;
+    impl.disp_compact_rcut = r_cut_eval_bohr;
+    impl.disp_compact_rows = N;
+
     // (Re)allocate the DispersionSoA to the device-counted pair count.
     impl.disp.n = h_count;
     impl.disp.idx_i.alloc(h_count);
     impl.disp.idx_j.alloc(h_count);
+    if (compact) {   // GA2: the seven double columns are not stored
+        impl.disp.C6.free();
+        impl.disp.r4r2ij.free();
+        impl.disp.r0_sq.free();
+        impl.disp.zetac6.free();
+        impl.disp.r_cut.free();
+        impl.disp.dc6dcn_ij.free();
+        impl.disp.dc6dcn_ji.free();
+    } else {
     impl.disp.C6.alloc(h_count);
     impl.disp.r4r2ij.alloc(h_count);
     impl.disp.r0_sq.alloc(h_count);
@@ -3164,6 +3496,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     impl.disp.r_cut.alloc(h_count);
     impl.disp.dc6dcn_ij.alloc(h_count);
     impl.disp.dc6dcn_ji.alloc(h_count);
+    }
 
     if (h_count == 0) {
         impl.disp_built_on_gpu = true;
@@ -3175,6 +3508,10 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
         impl.d_disp_zeta_atom.ensure(N);
         k_disp_atom_zeta<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, impl.d_atom_types.ptr, impl.d_topo_q.ptr,
             impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr, impl.d_disp_zeta_atom.ptr);
+        if (compact)   // GA2: same pairs and order, (i, j) only
+            launch_disp_rows_build_idx(impl.stream, N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_atom_types.ptr, cutoff_sq, impl.d_disp_row_off.ptr, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr);
+        else
         k_disp_rows_build<<<N, 256, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_atom_types.ptr, cutoff_sq,
             impl.d_gw.ptr, impl.d_c6_flat.ptr, impl.d_sqrtzr4r2.ptr, impl.d_disp_zeta_atom.ptr,
@@ -3213,7 +3550,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     // the seven per-pair arrays (dc6dcn_ij/ji are filled later, per index). CURCUMA_GPU_DISP_SORT=0
     // keeps the arrival order (for A/B timing).
     {
-        const char* env_sort = std::getenv("CURCUMA_GPU_DISP_SORT");
+        const char* env_sort = curcuma::gfnff::devopt("dev_gpu_disp_sort");
         if (!(env_sort && env_sort[0] == '0')) {
             const int n = h_count;
             CudaBuffer<long long> d_key;
@@ -3222,6 +3559,15 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
             d_key.alloc(n);
             d_perm.alloc(n);
             d_tmp.alloc(n);
+            // Claude Generated (Dec 2026, VRAM report): the sort temporaries are the set-up peak of the D4 list (they
+            // and thrust's sort scratch sit on top of the 64 B/pair list). Print only, no effect on the build.
+            if (vramReportEnabled(m_verbosity)) {
+                size_t fr = 0, tot = 0;
+                cudaMemGetInfo(&fr, &tot);
+                fmt::print("GFNFF-VRAM d4-build: {} pairs, list {:.1f} MiB, sort temporaries key+perm+tmp {:.1f} MiB "
+                           "(+ thrust sort scratch, not visible here), device used {:.1f} MiB\n",
+                           n, n * 64.0 / 1048576.0, n * 20.0 / 1048576.0, (tot - fr) / 1048576.0);
+            }
             auto pol = thrust::cuda::par.on(impl.stream);
             thrust::device_ptr<const int> pi(impl.disp.idx_i.ptr), pj(impl.disp.idx_j.ptr);
             thrust::device_ptr<long long> pk(d_key.ptr);
@@ -3264,6 +3610,79 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
             "  GPU D4 dispersion pair list: {} pairs built on GPU (was host O(N^2) + upload)", h_count));
 }
 
+/// Claude Generated (Dec 2026): VRAM report of the workspace (see ff_workspace_gpu.h). Bookkeeping only.
+void FFWorkspaceGPU::deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const
+{
+    const auto& I = *m_impl;
+    out.emplace_back("D4 pairs idx_i + idx_j (int)", wsBufSum(I.disp.idx_i, I.disp.idx_j));
+    out.emplace_back("D4 pairs C6", wsBufBytes(I.disp.C6));
+    out.emplace_back("D4 pairs r4r2ij", wsBufBytes(I.disp.r4r2ij));
+    out.emplace_back("D4 pairs r0_sq", wsBufBytes(I.disp.r0_sq));
+    out.emplace_back("D4 pairs zetac6", wsBufBytes(I.disp.zetac6));
+    out.emplace_back("D4 pairs r_cut", wsBufBytes(I.disp.r_cut));
+    out.emplace_back("D4 pairs dc6dcn_ij + dc6dcn_ji", wsBufSum(I.disp.dc6dcn_ij, I.disp.dc6dcn_ji));
+    out.emplace_back(I.disp_compact ? "D4 compact list: type-pair tables (list = idx_i + idx_j)" : "D4 type-pair tables (full list in use)",
+                     wsBufSum(I.d_disp_r4r2_tab, I.d_disp_r0sq_tab));
+    out.emplace_back("D4 Gaussian weights, C6 reference table, dc6dcn tables",
+                     wsBufSum(I.d_gw, I.d_dgw, I.d_c6_flat, I.dc6tab.A, I.dc6tab.W, I.dc6tab.atype_idx, I.dc6tab.type_z));
+    std::size_t disp_helpers = 0;
+    for (const auto& pp : I.disp_parts)
+        if (pp) disp_helpers += wsBufSum(pp->idx_i, pp->idx_j, pp->atom_types, pp->C6, pp->r4r2ij, pp->r0_sq, pp->zetac6,
+                                         pp->r_cut, pp->dc6ij, pp->dc6ji, pp->x, pp->y, pp->z, pp->gw, pp->dgw, pp->c6flat,
+                                         pp->grad, pp->dEdcn, pp->E, pp->tab.A, pp->tab.W);
+    out.emplace_back("D4 split copies (helper devices, not on this device)", disp_helpers);
+    auto rep = [](const RepulsionSoA& r) { return wsBufSum(r.idx_i, r.idx_j, r.alpha, r.repab, r.r_cut); };
+    out.emplace_back("repulsion pairs, non-bonded", rep(I.nonbonded_rep));
+    out.emplace_back("repulsion pairs, bonded", rep(I.bonded_rep));
+    out.emplace_back("repulsion device build tables",
+                     wsBufSum(I.d_rep_valid, I.d_rep_metal, I.d_rep_hh_dist, I.d_rep_dum, I.d_rep_repz, I.d_rep_bond_keys,
+                              I.d_rep_hh_keys, I.d_rep_counter, I.d_rep_row_off));
+    out.emplace_back("Coulomb pair list + tiles",
+                     wsBufSum(I.coulomb.idx_i, I.coulomb.idx_j, I.coulomb.gamma_ij, I.coulomb.r_cut, I.d_coul_tiles));
+    out.emplace_back("CN pair list", wsBufSum(I.d_cn_idx_i, I.d_cn_idx_j, I.d_cn_rcov_sum));
+    const auto& hb = I.hbonds;
+    out.emplace_back("H-bond triples (SoA) + triple energies",
+                     wsBufSum(hb.idx_i, hb.idx_j, hb.idx_k, hb.elem_A, hb.elem_B, hb.q_H, hb.q_A, hb.q_B, hb.basicity_A,
+                              hb.basicity_B, hb.acidity_A, hb.acidity_B, hb.r_cut, hb.case_type, hb.nb_B_offset,
+                              hb.nb_B_count, hb.nb_B_flat, hb.acceptor_parent, hb.nb_C_offset, hb.nb_C_count, hb.nb_C_flat,
+                              hb.repz_B, I.hb_triple_energy));
+    const auto& hd = I.hbdet;
+    out.emplace_back("H-bond device detection scratch",
+                     wsBufSum(hd.bas, hd.aci, hd.q, hd.repz, hd.ab_ok, hd.hyd_list, hd.bond_off, hd.bond_idx, hd.hyd_off,
+                              hd.hyd_idx, hd.nbr_off, hd.nbr_idx, hd.counter, hd.ct, hd.par, hd.perm, hd.ab_counter,
+                              hd.ab_i, hd.ab_j, hd.fx, hd.fy, hd.fz, hd.key, hd.hnb_cnt, hd.hnb_off, hd.hnb_idx));
+    const auto& b = I.bonds;
+    const auto& a = I.angles;
+    const auto& d = I.dihedrals;
+    const auto& v = I.inversions;
+    out.emplace_back("bonded terms (bonds, angles, dihedrals, inversions)",
+                     wsBufSum(b.idx_i, b.idx_j, b.r0, b.fc, b.alpha, b.rabshift, b.ff, b.cnfak_i, b.cnfak_j, b.r0_base_i,
+                              b.r0_base_j, b.nr_hb, b.hb_cn_H, b.hb_H_atom, a.idx_i, a.idx_j, a.idx_k, a.ati, a.atj, a.atk,
+                              a.fc, a.theta0, d.idx_i, d.idx_j, d.idx_k, d.idx_l, d.ati, d.atj, d.atk, d.atl, d.V, d.phi0,
+                              d.n_period, d.is_nci, v.idx_i, v.idx_j, v.idx_k, v.idx_l, v.ati, v.atj, v.atk, v.atl, v.fc,
+                              v.omega0, v.C0, v.C1, v.C2, v.potential_type));
+    const auto& s = I.storsions;
+    const auto& bt = I.batm;
+    const auto& at = I.atm;
+    const auto& x = I.xbonds;
+    out.emplace_back("three-body terms (sTors, BATM, ATM, XB)",
+                     wsBufSum(s.idx_i, s.idx_j, s.idx_k, s.idx_l, s.erefhalf, bt.idx_i, bt.idx_j, bt.idx_k, bt.zb3atm_i,
+                              bt.zb3atm_j, bt.zb3atm_k, at.idx_i, at.idx_j, at.idx_k, at.ati, at.atj, at.atk, at.C6_ij,
+                              at.C6_ik, at.C6_jk, at.s9, at.a1, at.a2, at.alp, at.triple_scale, x.idx_i, x.idx_j, x.idx_k,
+                              x.elem_A, x.elem_B, x.q_X, x.q_B, x.acidity_X, x.r_cut));
+    out.emplace_back("per-atom vectors (coordinates, gradient, CN, charges, snapshots, EEQ inputs)",
+                     wsBufSum(I.coords.d_x, I.coords.d_y, I.coords.d_z, I.d_charges, I.d_cn, I.d_topo_charges, I.d_grad,
+                              I.d_dEdcn, I.d_dlogdcn, I.d_zz_hb, I.d_hb_cn_per_atom, I.d_coul_chi_base, I.d_coul_gam,
+                              I.d_coul_alp, I.ref_coords.d_rx, I.ref_coords.d_ry, I.ref_coords.d_rz, I.cn_ref_coords.d_rx,
+                              I.cn_ref_coords.d_ry, I.cn_ref_coords.d_rz, I.d_disp_zeta_atom, I.d_cn_raw, I.d_cn_final,
+                              I.d_atom_types, I.d_cn_d4_ref, I.d_topo_q, I.d_disp_pair_counter, I.d_disp_row_off,
+                              I.d_dEdcn_snapshot, I.d_grad_snapshot, I.d_grad_after_sA, I.d_grad_after_bonds,
+                              I.d_grad_after_angles, I.d_grad_after_sB, I.d_grad_after_sC, I.d_coul_part_grad,
+                              I.d_disp_part_grad, I.d_disp_part_dEdcn, I.eeq_topo.d_alpha_corrected,
+                              I.eeq_topo.d_gam_corrected, I.eeq_topo.d_chi_corrected, I.eeq_topo.d_cnf,
+                              I.eeq_topo.d_rhs_atoms, I.hb_alpha.idx_H, I.hb_alpha.idx_B, I.hb_alpha.rcov_sum));
+}
+
 // ============================================================================
 // Oct 2026: on-device non-bonded repulsion pair-list build, replacement of the host
 // generateRepulsionPairsNative() (26 ms per rebuild on polymer_2x with 16 threads) plus the
@@ -3273,7 +3692,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
 // sorted by (i, j) on the host first, because the two-pass build places a row in atomic arrival order).
 static void listHashRep(FFWorkspaceGPUImpl& impl, int n)
 {
-    static const bool on = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
     if (!on || n <= 0) return;
     auto& nb = impl.nonbonded_rep;
     std::vector<int> vi(n), vj(n);
@@ -3322,11 +3741,32 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
     if (impl.d_rep_row_off.n < N + 1) impl.d_rep_row_off.alloc(N + 1);
 
     const double cutoff_sq = in.build_radius_bohr * in.build_radius_bohr;
-    auto cfg = getLaunchConfig(N * (N - 1) / 2, m_block_size);
+    auto cfg = getLaunchConfig64(static_cast<long long>(N) * (N - 1) / 2, m_block_size);   // GA3: 64-bit
 
     // L1 (Nov 2026, Claude Generated): with a cell the ordered row-block build (same pair set and values, (i, j) order)
     const bool rows_build = impl.pbc_active && m_list_fast_rebuild;
-    if (rows_build) {
+    // Dec 2026 (Claude Generated): with a cell of at least 3 build radii per edge, candidates from a cell list
+    static const bool cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_rep_cells"); return !e || std::string(e) != "0"; }();
+    int3 nc = make_int3(0, 0, 0);
+    bool cells = false;
+    if (cells_on && rows_build && impl.pbc_L[0] > 0.0) {
+        const double edge = in.build_radius_bohr * 1.001 + 0.05;
+        nc = make_int3(static_cast<int>(impl.pbc_L[0] / edge), static_cast<int>(impl.pbc_L[1] / edge), static_cast<int>(impl.pbc_L[2] / edge));
+        cells = nc.x >= 3 && nc.y >= 3 && nc.z >= 3;
+    }
+    if (cells) {
+        const int ncell = nc.x * nc.y * nc.z;
+        impl.hb_cid.ensure(N); impl.hb_atom.ensure(N); impl.hb_cell_start.ensure(ncell + 1);
+        k_hb_cell_id<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, nullptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cid.ptr, impl.hb_atom.ptr);
+        thrust::device_ptr<int> ck(impl.hb_cid.ptr), cv(impl.hb_atom.ptr);
+        thrust::stable_sort_by_key(thrust::cuda::par.on(impl.stream), ck, ck + N, cv);
+        k_hb_cell_start<<<(ncell + 256) / 256, 256, 0, impl.stream>>>(N, ncell, impl.hb_cid.ptr, impl.hb_cell_start.ptr);
+        k_rep_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, cutoff_sq, t, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
+            impl.d_rep_counter.ptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        checkCuda(cudaGetLastError(), "k_rep_pairs_cells count launch");
+    } else if (rows_build) {
         k_rep_rows_count<<<N, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             cutoff_sq, t, impl.d_rep_counter.ptr);
         checkCuda(cudaGetLastError(), "k_rep_rows_count launch");
@@ -3354,6 +3794,11 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
     if (h_count == 0) return;
 
     if (rows_build) {
+        if (cells)
+            k_rep_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_atom_types.ptr, cutoff_sq, t, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
+                nullptr, impl.d_rep_row_off.ptr, nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr, nb.r_cut.ptr);
+        else
         k_rep_rows_build<<<N, 256, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_atom_types.ptr,
             cutoff_sq, t, impl.d_rep_row_off.ptr, nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr, nb.r_cut.ptr);
@@ -3396,7 +3841,7 @@ void FFWorkspaceGPU::uploadC6ReferenceTable(const std::vector<double>& c6_flat,
 
     // Pre-allocate dc6dcn output buffers (written by k_dc6dcn_per_pair kernel)
     const int nd = impl.disp.n;
-    if (nd > 0) {
+    if (nd > 0 && !impl.disp_compact) {   // GA2: a compact list has no dC6/dCN columns
         impl.disp.dc6dcn_ij.alloc(nd);
         impl.disp.dc6dcn_ji.alloc(nd);
     }
@@ -3440,8 +3885,8 @@ void FFWorkspaceGPU::computeDC6DCNOnGPU(const std::vector<std::vector<double>>& 
     LaunchConfig cfg = getLaunchConfig(nd, m_block_size);
     // refn read from constant memory d_refn_const (Phase 8)
     if (impl.dc6_tab_enabled && !impl.dc6tab.ok()) impl.dc6tab.prepare(impl.host_atom_types, 48);
-    if (impl.dc6tab.ok())
-        launch_dc6dcn_tabulated(impl.stream, N, impl.dc6tab.nt, nd, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+    if (impl.dc6tab.ok())   // GA2: compact list -> partner tables only (n_pairs 0), the pairs are fused into the dispersion kernel
+        launch_dc6dcn_tabulated(impl.stream, N, impl.dc6tab.nt, impl.disp_compact ? 0 : nd, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
                                 impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.type_z.ptr,
                                 impl.d_gw.ptr, impl.d_dgw.ptr, impl.d_c6_flat.ptr, impl.dc6tab.A.ptr, impl.dc6tab.W.ptr,
                                 impl.disp.dc6dcn_ij.ptr, impl.disp.dc6dcn_ji.ptr,
@@ -3535,8 +3980,8 @@ void FFWorkspaceGPU::computeGaussianWeightsOnGPU(bool use_cn_final)
     const int nd_own = split ? impl.disp_own_n : nd;
     LaunchConfig cfg_dc6 = getLaunchConfig(nd_own, m_block_size);
     if (impl.dc6_tab_enabled && !impl.dc6tab.ok()) impl.dc6tab.prepare(impl.host_atom_types, 48);
-    if (impl.dc6tab.ok())
-        launch_dc6dcn_tabulated(impl.stream, N, impl.dc6tab.nt, nd_own, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+    if (impl.dc6tab.ok())   // GA2: compact list -> partner tables only (n_pairs 0)
+        launch_dc6dcn_tabulated(impl.stream, N, impl.dc6tab.nt, impl.disp_compact ? 0 : nd_own, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
                                 impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.type_z.ptr,
                                 impl.d_gw.ptr, impl.d_dgw.ptr, impl.d_c6_flat.ptr, impl.dc6tab.A.ptr, impl.dc6tab.W.ptr,
                                 impl.disp.dc6dcn_ij.ptr, impl.disp.dc6dcn_ji.ptr,
@@ -3595,6 +4040,9 @@ bool FFWorkspaceGPU::launchDispersionGradientEarly()
     const int nd_own = m_disp_helpers_launched ? impl.disp_own_n : impl.disp.n;
     LaunchConfig cfg = getLaunchConfig(nd_own, m_block_size);
     if (m_sm_count > 0) cfg.gridSize = std::min(cfg.gridSize, m_sm_count);
+    if (impl.disp_compact)   // GA2: compact list (no split then: nd_own = n)
+        launchDispersionCompact(impl, cfg.gridSize, cfg.blockSize, true, impl.stream_pairwise);
+    else
     k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, impl.stream_pairwise>>>(
         nd_own,
         impl.disp.idx_i.ptr,  impl.disp.idx_j.ptr,
@@ -3646,6 +4094,9 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
     m_hb_energy_valid = m_hbond_enabled && hbTripleEnergyTarget(impl, m_record_hb_energies) != nullptr;
 
     // =========================================================================
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     // Phase 8: CUDA Graph fast path (Claude Generated March 2026)
     // For topology-stable MD steps, the entire charge-independent kernel sequence
     // was captured on the first call and is replayed here via cudaGraphLaunch().
@@ -3759,6 +4210,9 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
         m_disp_helpers_launched = false;
         const int nd_own = split ? impl.disp_own_n : impl.disp.n;
         LaunchConfig cfg = getLaunchConfig(nd_own, m_block_size);
+        if (impl.disp_compact)   // GA2
+            launchDispersionCompact(impl, cfg.gridSize, cfg.blockSize, false, sA);
+        else
         k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
             nd_own,
             impl.disp.idx_i.ptr,  impl.disp.idx_j.ptr,
@@ -3794,6 +4248,8 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
                 impl.d_grad.ptr,
                 &impl.d_energies.ptr[impl.E_BREP]);
         } else if (impl.use_mixed_precision) {
+            // INACTIVE (2026-12-05): use_mixed_precision is always false; the *_mixed branches here and in the
+            // BATM/XB launches are dead code (K15, TODO.md section 7); switch: none
             k_repulsion_mixed<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
                 impl.bonded_rep.n,
                 impl.bonded_rep.idx_i.ptr,  impl.bonded_rep.idx_j.ptr,
@@ -4194,7 +4650,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
 // idle, d_charges final) → no stream hazard with the captured graphs.
 void FFWorkspaceGPU::refreshHBChargesFromDevice()
 {
-    static const bool resident = (std::getenv("CURCUMA_GFNFF_GPU_RESIDENT_HBQ") != nullptr);
+    static const bool resident = (curcuma::gfnff::devflag("dev_gpu_resident_hbq"));
     if (!resident || !m_hbond_enabled)
         return;
     auto& impl = *m_impl;
@@ -4244,6 +4700,9 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     // after graph replay → Phase-2 must NOT wait on them in that case.
     // (Sep 28, 2026: with d_grad_snapshot always allocated, Phase-1 never runs as a graph, so
     // p1_was_graph is always false today; kept for when graph capture is re-enabled.)
+    // INACTIVE (2026-12-05): graph capture never runs, d_grad_snapshot is always allocated and keeps
+    // need_snapshots/p2_snapshot_guard true (capture failed on RTX 5080, Blackwell); switch: none. Deletion candidate F6,
+    // TODO.md section 7 (Loeschkandidaten).
     const bool p1_was_graph = impl.m_graph_phase1_valid;
 
     // WP5-A fix: d_grad_snapshot is only allocated at verbosity >= 3 now.
@@ -4306,6 +4765,9 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     if (m_dispersion_enabled && gradient && !disp_launched_early) {
         const int nd_own = m_disp_helpers_launched ? impl.disp_own_n : impl.disp.n;
         LaunchConfig cfg = getLaunchConfig(nd_own, m_block_size);
+        if (impl.disp_compact)   // GA2
+            launchDispersionCompact(impl, cfg.gridSize, cfg.blockSize, true, impl.stream_pairwise);
+        else
         k_dispersion<<<cfg.gridSize, cfg.blockSize, 0, impl.stream_pairwise>>>(
             nd_own,
             impl.disp.idx_i.ptr,  impl.disp.idx_j.ptr,
@@ -4334,7 +4796,7 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
         // Claude Generated (Sep 2026): each pair once (k_coulomb_tiles); the row-wise kernel
         // evaluated every pair twice. CURCUMA_GFNFF_COULOMB_ROWWISE=1 selects the old kernel.
         static const bool rowwise = [] {
-            const char* e = std::getenv("CURCUMA_GFNFF_COULOMB_ROWWISE");
+            const char* e = curcuma::gfnff::devopt("dev_coulomb_rowwise");
             return e && *e && std::string(e) != "0";
         }();
         if (rowwise) {
@@ -4528,6 +4990,12 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
         }
         if (m_dispersion_enabled && impl.disp.n > 0) {
             LaunchConfig c = getLaunchConfig(impl.disp.n, m_block_size);
+            if (impl.disp_compact)   // Dec 2026: no columns, the values come from the tables
+                k_dispersion_compact_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.disp.n, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+                    impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt, impl.d_gw.ptr, impl.dc6tab.A.ptr,
+                    impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr, impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut,
+                    impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, V + 9 * VIR_DISP);
+            else
             k_dispersion_virial<<<c.gridSize, c.blockSize, 0, stream>>>(impl.disp.n, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
                 impl.disp.C6.ptr, impl.disp.r4r2ij.ptr, impl.disp.r0_sq.ptr, impl.disp.zetac6.ptr, impl.disp.r_cut.ptr,
                 impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, V + 9 * VIR_DISP);
@@ -5036,6 +5504,10 @@ void FFWorkspaceGPU::computeCN(const std::vector<int>& atom_types)
     {
         // BOUNDS_LIGHT kernels — cap block at 256.
         LaunchConfig cfg_skip = getLaunchConfigLight(N, m_block_size);
+        // Fix (Dec 15, 2026, Claude Generated): one slot per block. The buffer had 32 slots (set-up), so above 8192
+        // atoms (32 blocks of 256) stage 1 wrote past it into neighbouring device memory; at 28200 atoms that ended
+        // in cudaErrorInvalidAddressSpace (found by compute-sanitizer during the GA4 size scan).
+        impl.d_dc6dcn_block_max.ensure(cfg_skip.gridSize);
         // Zero d_dc6dcn_skip before Stage 2 writes the final flag.
         cudaMemsetAsync(impl.d_dc6dcn_skip.ptr, 0, sizeof(int), impl.stream);
         k_check_dc6dcn_skip<<<cfg_skip.gridSize, cfg_skip.blockSize, 0, impl.stream>>>(
@@ -5207,6 +5679,7 @@ const double* FFWorkspaceGPU::getDeviceGamPtr() const
 
 // ---------------------------------------------------------------------------
 // setMixedPrecision — enable/disable FP32 intermediates for repulsion/batm/xbonds
+// INACTIVE (2026-12-05): no caller in src/; switch: none (K15, TODO.md section 7)
 // Claude Generated (March 2026)
 // ---------------------------------------------------------------------------
 void FFWorkspaceGPU::setMixedPrecision(bool enable)

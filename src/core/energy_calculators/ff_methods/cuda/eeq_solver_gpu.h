@@ -25,7 +25,9 @@
 
 #if defined(USE_CUDA) || defined(USE_ROCM)
 
+#include <cstddef>
 #include <memory>
+#include <utility>
 #include <vector>
 #include <string>
 
@@ -43,8 +45,16 @@ struct EEQSolverGPUImpl;
  */
 class EEQSolverGPU {
 public:
-    explicit EEQSolverGPU(int max_natoms);
+    /// @param fp32_matrix G3 (Dec 2026, Claude Generated; -gfnff.cuda_eeq_fp32, default false): the projected PCG keeps
+    ///        the dense matrix only in FP32 storage (N^2 floats instead of doubles); the FP64 matrix is then not
+    ///        allocated here, a dense direct path allocates it on first use. Changes results (class C); the variant
+    ///        is read from CURCUMA_EEQ_FP32_VARIANT (1, 2, 3), see eeq_solver_gpu.cu.
+    explicit EEQSolverGPU(int max_natoms, bool fp32_matrix = false);
     ~EEQSolverGPU();
+
+    /// G3 (Dec 2026, Claude Generated): one line on the FP32 matrix mode (variant, matvec, FP64 matrix-free matvecs),
+    /// empty when the mode is off.
+    std::string fp32MatrixStatus() const;
 
     EEQSolverGPU(const EEQSolverGPU&) = delete;
     EEQSolverGPU& operator=(const EEQSolverGPU&) = delete;
@@ -216,6 +226,11 @@ public:
     /// Step B (May 2026): leading minor index returned by cusolverDnDpotrf when
     /// the most recent Cholesky attempt failed. 0 if Cholesky succeeded.
     int getLastCholInfo() const;
+
+    /// F8 (Claude Generated, Dec 2026): true once after a dense solve failed the FP64 residual check
+    /// |b - A q|/|b| (ROCm, -gfnff.rocm_eeq_dense_check); clears the flag. The wrapper then takes the CPU EEQ
+    /// for this step. CUDA has no such check and always returns false.
+    bool consumeDenseResidualRejection();
 
     /**
      * @brief WP7-A: General Schur for nfrag > 1 (May 2026), full GPU-resident path.
@@ -406,6 +421,15 @@ public:
         std::string last_why;           ///< reason of the last rejection or fallback
     };
     LocalInverseDeviceStats localInverseDeviceStats() const;
+
+    /**
+     * @brief Device buffers of this solver as (name, bytes) pairs, for the VRAM report of the GPU wrapper.
+     *
+     * Claude Generated (Dec 2026): read-only bookkeeping (CudaBuffer element counts times element size), no
+     * runtime call; used by GFNFFGpuMethodImpl::reportDeviceMemory (CURCUMA_GFNFF_VRAM=1 or verbosity >= 3).
+     * @param out appended to; one entry per buffer or buffer group, zero-sized ones included
+     */
+    void deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const;
 
     /**
      * @brief Batched per-fragment EEQ: independent N_f×N_f Cholesky + host Schur per fragment.

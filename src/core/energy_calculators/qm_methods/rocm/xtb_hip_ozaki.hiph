@@ -1,0 +1,536 @@
+/*
+ * <ROCm FP64 GEMM emulated by int8 slices (Ozaki scheme) through hipBLASLt: kernels and host driver>
+ * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+// Claude Generated (Dec 1, 2026). Included at file scope of rocm/xtb_hip_context.hip (device kernels and the host
+// class OzakiGemm); the call sites live in xtb_hip_ozaki_impl.hiph inside XtbHipContext::Impl.
+// Switch: -xtb.rocm_ozaki_slices <s> (0: off, 4..9 slices), -xtb.rocm_ozaki_min_n (default 1500),
+// -xtb.rocm_ozaki_reserve_mb (default 256), per context (XtbHipContext::setRocmSwitches), see
+// docs/ROCM_OZAKI_SCF_2026-12-01.md. Built only with hipBLASLt (HAVE_HIPBLASLT, CMakeLists.txt ROCm section).
+//
+// Scheme (Ozaki, Ogita, Oishi, Rump, Numer. Algorithms 59 (2012) 95; int8 form: Ootomo, Ozaki, Yokota,
+// Int. J. High Perform. Comput. Appl. 38 (2024) 297), C = alpha op(A) op(B) + beta C, op(A) m x k, op(B) k x n:
+//   scales   row i of op(A) by 2^-e_i, column j of op(B) by 2^-f_j, max_l |A_il| = a 2^e_i with a in [0.5, 1)
+//            (frexp), so every scaled entry lies in (-1, 1);
+//   slices   x_0 = scaled entry, d_t = trunc(2^7 x_{t-1}), x_t = 2^7 x_{t-1} - d_t (t = 1..s), |d_t| <= 127,
+//            x_0 = sum_t d_t 2^(-7t) + 2^(-7s) x_s; every step is exact in FP64 (power-of-two scaling, trunc,
+//            subtraction of the integer part);
+//   products C_ij = 2^(e_i + f_j) sum_{g=2}^{s+1} 2^(-7g) sum_{t+u=g} (A_t B_u)_ij, the s(s+1)/2 digit products with
+//            t + u <= s + 1, each an int8 x int8 -> int32 GEMM (hipBLASLt, A slices stored transposed: TN layout);
+//            the g - 1 products of one g are summed in int32 (beta = 1), exact while s k 127^2 < 2^31, i.e.
+//            k < 2^31 / (16129 s) (s = 9: k <= 14793); a larger k runs the rocBLAS call;
+//   order    FP64 accumulation from the largest g (smallest terms) down, one fixed order per element, no atomics:
+//            the result is bitwise reproducible and does not depend on the hipBLASLt algorithm (exact integer sums).
+// Error estimate per element (truncated slices and omitted products, relative to the row and column maxima, not to
+//   (|A||B|)_ij):  |dC_ij| <~ (s + 1) k 2^(-7s) 2^(e_i + f_j); normwise about 5e-16 at s = 9 for a density-like
+//   matrix (docs/ROCM_GEMM_EMULATION_2026-12-01.md), while entries far below their row and column maxima lose the
+//   componentwise accuracy (decay class there).
+
+/// Binary exponent of the largest |x| per vector, vectors at stride 1 (one thread per vector):
+/// x(v, l) = X[v + l ld], v < nvec, l < len. e[v] = 0 for a zero vector; *bad |= 1 for a non-finite entry.
+/// Claude Generated (Dec 1, 2026).
+__global__ void k_oz_exp_strided(const double* __restrict__ X, int nvec, int len, size_t ld, int* __restrict__ e,
+                                 int* __restrict__ bad)
+{
+    const int v = blockIdx.x * blockDim.x + threadIdx.x;
+    if (v >= nvec) return;
+    double mx = 0.0;
+    int nonfinite = 0;
+    for (int l = 0; l < len; ++l) {
+        const double x = X[static_cast<size_t>(v) + static_cast<size_t>(l) * ld];
+        if (!isfinite(x)) nonfinite = 1;
+        mx = fmax(mx, fabs(x));
+    }
+    int ex = 0;
+    if (mx > 0.0 && isfinite(mx)) frexp(mx, &ex);
+    e[v] = ex;
+    if (nonfinite) atomicOr(bad, 1);   // a flag, not a numerical sum
+}
+
+/// Same for contiguous vectors (one block per vector, tree reduction over blockDim, a power of two):
+/// x(v, l) = X[l + v ld]. Claude Generated (Dec 1, 2026).
+__global__ void k_oz_exp_contig(const double* __restrict__ X, int len, size_t ld, int* __restrict__ e,
+                                int* __restrict__ bad)
+{
+    __shared__ double red[256];
+    __shared__ int nf[256];
+    const int v = blockIdx.x;
+    const double* x = X + static_cast<size_t>(v) * ld;
+    double mx = 0.0;
+    int nonfinite = 0;
+    for (int l = threadIdx.x; l < len; l += blockDim.x) {
+        const double a = x[l];
+        if (!isfinite(a)) nonfinite = 1;
+        mx = fmax(mx, fabs(a));
+    }
+    red[threadIdx.x] = mx;
+    nf[threadIdx.x] = nonfinite;
+    __syncthreads();
+    for (int w = blockDim.x >> 1; w > 0; w >>= 1) {
+        if (threadIdx.x < w) {
+            red[threadIdx.x] = fmax(red[threadIdx.x], red[threadIdx.x + w]);
+            nf[threadIdx.x] |= nf[threadIdx.x + w];
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        int ex = 0;
+        if (red[0] > 0.0 && isfinite(red[0])) frexp(red[0], &ex);
+        e[v] = ex;
+        if (nf[0]) atomicOr(bad, 1);
+    }
+}
+
+/// s int8 slices of the vectors x(v, l) = X[v sv + l sl] scaled by 2^-e_v, stored as S_t[l + v len] (slice t at
+/// offset t nvec len, i.e. each vector contiguous: the k x m layout of a transposed A or the k x n layout of B).
+/// Claude Generated (Dec 1, 2026).
+__global__ void k_oz_slice(const double* __restrict__ X, int nvec, int len, size_t sv, size_t sl,
+                           const int* __restrict__ e, int s, int8_t* __restrict__ S)
+{
+    const size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const size_t tot = static_cast<size_t>(nvec) * len;
+    if (idx >= tot) return;
+    const int l = static_cast<int>(idx % len), v = static_cast<int>(idx / len);
+    double x = ldexp(X[static_cast<size_t>(v) * sv + static_cast<size_t>(l) * sl], -e[v]);
+    for (int t = 0; t < s; ++t) {
+        x *= 128.0;
+        const double d = trunc(x);
+        x -= d;
+        S[static_cast<size_t>(t) * tot + idx] = static_cast<int8_t>(d);
+    }
+}
+
+/// k_oz_slice for vectors at stride 1 (x(v, l) = X[v + l ld]): a 32 x 32 tile is read along v (coalesced),
+/// transposed in shared memory and written along l. Same digits as k_oz_slice. Claude Generated (Dec 1, 2026).
+__global__ void k_oz_slice_tr(const double* __restrict__ X, int nvec, int len, size_t ld, const int* __restrict__ e,
+                              int s, int8_t* __restrict__ S)
+{
+    __shared__ double tile[32][33];
+    const int v0 = blockIdx.x * 32, l0 = blockIdx.y * 32;
+    const int tx = threadIdx.x, ty = threadIdx.y;   // blockDim (32, 8)
+    for (int r = ty; r < 32; r += 8) {
+        const int v = v0 + tx, l = l0 + r;
+        tile[r][tx] = (v < nvec && l < len) ? ldexp(X[static_cast<size_t>(v) + static_cast<size_t>(l) * ld], -e[v]) : 0.0;
+    }
+    __syncthreads();
+    const size_t tot = static_cast<size_t>(nvec) * len;
+    for (int r = ty; r < 32; r += 8) {
+        const int v = v0 + r, l = l0 + tx;
+        if (v >= nvec || l >= len) continue;
+        double x = tile[tx][r];
+        const size_t idx = static_cast<size_t>(l) + static_cast<size_t>(v) * len;
+        for (int t = 0; t < s; ++t) {
+            x *= 128.0;
+            const double d = trunc(x);
+            x -= d;
+            S[static_cast<size_t>(t) * tot + idx] = static_cast<int8_t>(d);
+        }
+    }
+}
+
+/// One g of the FP64 accumulation: a = (first ? 0 : acc_ij) + 2^(e_i + f_j - 7 g) Ci_ij; not last: acc_ij = a;
+/// last: C_ij = alpha a + beta C_ij (C not read for beta = 0). acc may equal C (beta = 0). Claude Generated (Dec 1, 2026).
+__global__ void k_oz_accum(double* acc, size_t ldacc, const int32_t* __restrict__ Ci, int m, int n,
+                           const int* __restrict__ e, const int* __restrict__ f, int g, int first, int last,
+                           double alpha, double beta, double* C, size_t ldc)
+{
+    const size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= static_cast<size_t>(m) * n) return;
+    const int i = static_cast<int>(idx % m), j = static_cast<int>(idx / m);
+    const double v = ldexp(static_cast<double>(Ci[idx]), e[i] + f[j] - 7 * g);
+    const size_t ia = static_cast<size_t>(i) + static_cast<size_t>(j) * ldacc;
+    const double a = first ? v : acc[ia] + v;
+    if (!last) { acc[ia] = a; return; }
+    const size_t ic = static_cast<size_t>(i) + static_cast<size_t>(j) * ldc;
+    double out = alpha * a;
+    if (beta != 0.0) out += beta * C[ic];
+    C[ic] = out;
+}
+
+/// Symmetric form of k_oz_accum (C = X X^T, m = n): Z = 2 sum_{t<u} X_t X_u^T + X_h X_h^T (h = g/2, even g only)
+/// holds 2 Y + D, so the g sum Y + Y^T + D is (Z_ij + Z_ji) / 2, exact in FP64 (integers below 2^53). Bitwise
+/// symmetric. Claude Generated (Dec 1, 2026).
+__global__ void k_oz_accum_sym(double* acc, size_t ldacc, const int32_t* __restrict__ Z, int n,
+                               const int* __restrict__ e, int g, int first, int last, double alpha, double* C, size_t ldc)
+{
+    const size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= static_cast<size_t>(n) * n) return;
+    const int i = static_cast<int>(idx % n), j = static_cast<int>(idx / n);
+    const double zs = 0.5 * (static_cast<double>(Z[idx]) + static_cast<double>(Z[static_cast<size_t>(j) + static_cast<size_t>(i) * n]));
+    const double v = ldexp(zs, e[i] + e[j] - 7 * g);
+    const size_t ia = static_cast<size_t>(i) + static_cast<size_t>(j) * ldacc;
+    const double a = first ? v : acc[ia] + v;
+    if (!last) { acc[ia] = a; return; }
+    C[static_cast<size_t>(i) + static_cast<size_t>(j) * ldc] = alpha * a;
+}
+
+/// Pattern entries from a dense n x n matrix: out[e] = P(row[e], col[e]) (screened storage, xtb_hip_sparse.hiph).
+/// Claude Generated (Dec 1, 2026).
+__global__ void k_oz_gather_sp(const double* __restrict__ P, int n, int nnz, const int* __restrict__ row,
+                               const int* __restrict__ col, double* __restrict__ out)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= nnz) return;
+    out[t] = P[static_cast<size_t>(row[t]) + static_cast<size_t>(col[t]) * n];
+}
+
+#ifdef HAVE_HIPBLASLT
+/**
+ * @brief hipBLASLt entry points resolved by dlopen at the first use (Claude Generated, Dec 3, 2026). The plugin has no
+ *        DT_NEEDED entry for libhipblaslt: without the library the emulation is refused (ok = false) and the rest of
+ *        the plugin loads and runs. The header is needed at compile time only (types, signatures through decltype).
+ */
+struct LtApi {
+    bool ok = false;
+    std::string err;
+    decltype(&hipblasLtCreate) Create = nullptr;
+    decltype(&hipblasLtDestroy) Destroy = nullptr;
+    decltype(&hipblasLtMatmulDescCreate) MatmulDescCreate = nullptr;
+    decltype(&hipblasLtMatmulDescDestroy) MatmulDescDestroy = nullptr;
+    decltype(&hipblasLtMatmulDescSetAttribute) MatmulDescSetAttribute = nullptr;
+    decltype(&hipblasLtMatrixLayoutCreate) MatrixLayoutCreate = nullptr;
+    decltype(&hipblasLtMatrixLayoutDestroy) MatrixLayoutDestroy = nullptr;
+    decltype(&hipblasLtMatmulPreferenceCreate) MatmulPreferenceCreate = nullptr;
+    decltype(&hipblasLtMatmulPreferenceDestroy) MatmulPreferenceDestroy = nullptr;
+    decltype(&hipblasLtMatmulPreferenceSetAttribute) MatmulPreferenceSetAttribute = nullptr;
+    decltype(&hipblasLtMatmulAlgoGetHeuristic) MatmulAlgoGetHeuristic = nullptr;
+    decltype(&hipblasLtMatmul) Matmul = nullptr;
+    static LtApi& get()
+    {
+        static LtApi a = [] {
+            LtApi x;
+            void* h = dlopen("libhipblaslt.so", RTLD_NOW | RTLD_LOCAL);
+            if (!h) h = dlopen("libhipblaslt.so.0", RTLD_NOW | RTLD_LOCAL);
+            if (!h) { x.err = "libhipblaslt not found"; return x; }
+            bool all = true;
+            x.Create = reinterpret_cast<decltype(x.Create)>(dlsym(h, "hipblasLtCreate"));
+            all = all && x.Create;
+            x.Destroy = reinterpret_cast<decltype(x.Destroy)>(dlsym(h, "hipblasLtDestroy"));
+            all = all && x.Destroy;
+            x.MatmulDescCreate = reinterpret_cast<decltype(x.MatmulDescCreate)>(dlsym(h, "hipblasLtMatmulDescCreate"));
+            all = all && x.MatmulDescCreate;
+            x.MatmulDescDestroy = reinterpret_cast<decltype(x.MatmulDescDestroy)>(dlsym(h, "hipblasLtMatmulDescDestroy"));
+            all = all && x.MatmulDescDestroy;
+            x.MatmulDescSetAttribute = reinterpret_cast<decltype(x.MatmulDescSetAttribute)>(dlsym(h, "hipblasLtMatmulDescSetAttribute"));
+            all = all && x.MatmulDescSetAttribute;
+            x.MatrixLayoutCreate = reinterpret_cast<decltype(x.MatrixLayoutCreate)>(dlsym(h, "hipblasLtMatrixLayoutCreate"));
+            all = all && x.MatrixLayoutCreate;
+            x.MatrixLayoutDestroy = reinterpret_cast<decltype(x.MatrixLayoutDestroy)>(dlsym(h, "hipblasLtMatrixLayoutDestroy"));
+            all = all && x.MatrixLayoutDestroy;
+            x.MatmulPreferenceCreate = reinterpret_cast<decltype(x.MatmulPreferenceCreate)>(dlsym(h, "hipblasLtMatmulPreferenceCreate"));
+            all = all && x.MatmulPreferenceCreate;
+            x.MatmulPreferenceDestroy = reinterpret_cast<decltype(x.MatmulPreferenceDestroy)>(dlsym(h, "hipblasLtMatmulPreferenceDestroy"));
+            all = all && x.MatmulPreferenceDestroy;
+            x.MatmulPreferenceSetAttribute = reinterpret_cast<decltype(x.MatmulPreferenceSetAttribute)>(dlsym(h, "hipblasLtMatmulPreferenceSetAttribute"));
+            all = all && x.MatmulPreferenceSetAttribute;
+            x.MatmulAlgoGetHeuristic = reinterpret_cast<decltype(x.MatmulAlgoGetHeuristic)>(dlsym(h, "hipblasLtMatmulAlgoGetHeuristic"));
+            all = all && x.MatmulAlgoGetHeuristic;
+            x.Matmul = reinterpret_cast<decltype(x.Matmul)>(dlsym(h, "hipblasLtMatmul"));
+            all = all && x.Matmul;
+            x.ok = all;
+            if (!all) x.err = "libhipblaslt lacks a required symbol";
+            return x;
+        }();
+        return a;
+    }
+};
+#endif
+
+/**
+ * @brief Host driver of the emulated FP64 GEMM (one per XtbHipContext::Impl, so per device and thread).
+ *        Claude Generated (Dec 1, 2026).
+ *
+ * gemm()/syrk() return false without having produced C when the emulation cannot run (switch off, size outside the
+ * exact range, no hipBLASLt algorithm, a hipBLASLt or HIP error, too little device memory, a non-finite input); the
+ * caller then runs the rocBLAS call of the same product (xtb_hip_ozaki_impl.hiph) and noteFallback() counts it.
+ * Buffers grow on demand and are kept until release(); before growing, hipMemGetInfo must leave `reserve` bytes free.
+ */
+struct OzakiGemm {
+    int    s = 0;                         ///< slices, 0 = off
+    long   min_n = 1500;                  ///< emulate only when m n k >= min_n^3
+    size_t reserve = 256ull << 20;        ///< device memory that must stay free after growing the buffers
+    long   n_used = 0, n_fallback = 0;    ///< emulated GEMMs / GEMMs handed back to rocBLAS
+    bool   warned = false;
+    int    info_lines = 0;
+    std::string why;                      ///< reason of the last refusal
+
+    OzakiGemm()
+    {
+    }
+    /**
+     * @brief Take the switches of one context (-xtb.rocm_ozaki_slices, _min_n, _reserve_mb). Claude Generated (Dec 3,
+     *        2026); replaces the once-per-process read of CURCUMA_ROCM_OZAKI*. An out-of-range slice count was
+     *        refused with a warning in XtbHipComputationalMethod already; here it is clamped to off again.
+     */
+    void init(int slices, long min_n_in, long reserve_mb)
+    {
+        s = (slices >= 4 && slices <= 9) ? slices : 0;
+        min_n = std::max(1L, min_n_in);
+        reserve = static_cast<size_t>(std::max(0L, reserve_mb)) << 20;
+#ifndef HAVE_HIPBLASLT
+        if (s > 0)
+            CurcumaLogger::warn("-xtb.rocm_ozaki_slices ignored: the ROCm plugin was built without the hipBLASLt header");
+        s = 0;
+#else
+        if (s > 0 && !LtApi::get().ok)
+        {
+            CurcumaLogger::warn("-xtb.rocm_ozaki_slices ignored: " + LtApi::get().err);
+            s = 0;
+        }
+        if (s > 0)
+            CurcumaLogger::info("ROCm FP64 GEMM emulation: " + std::to_string(s)
+                                + " int8 slices (hipBLASLt), for m n k >= " + std::to_string(min_n) + "^3");
+#endif
+    }
+    /// Whether a product of this size is emulated (the size rule only; gemm() may still refuse).
+    bool wants(int m, int n, int k) const
+    {
+        if (s <= 0 || m <= 0 || n <= 0 || k <= 0) return false;
+        const double mn = static_cast<double>(min_n);
+        return static_cast<double>(m) * n * k >= mn * mn * mn;
+    }
+    /// Count a refusal; one warning per process, at most 20 info lines (verbosity 2).
+    void noteFallback(int m, int n, int k)
+    {
+        ++n_fallback;
+        static bool warned_process = false;
+        const std::string msg = "ROCm FP64 GEMM emulation: rocBLAS runs the " + std::to_string(m) + " x "
+            + std::to_string(n) + " x " + std::to_string(k) + " product (" + why + ")";
+        if (!warned_process) { warned_process = true; CurcumaLogger::warn(msg); }
+        else if (info_lines < 20) { ++info_lines; CurcumaLogger::info(msg); }
+    }
+
+#ifdef HAVE_HIPBLASLT
+    hipblasLtHandle_t lt = nullptr;
+    bool lt_broken = false;
+    struct Plan {
+        int m = 0, n = 0, k = 0;
+        hipblasLtMatmulDesc_t desc = nullptr;
+        hipblasLtMatrixLayout_t la = nullptr, lb = nullptr, lc = nullptr;
+        hipblasLtMatmulAlgo_t algo;
+        size_t ws = 0;
+        bool ok = false;
+        bool tuned = false;                          ///< candidates timed once on the first product of this shape
+        std::vector<hipblasLtMatmulAlgo_t> cand;     ///< usable heuristic results (at most 8)
+        std::vector<size_t> cand_ws;
+    };
+    std::vector<Plan> plans;
+    int8_t*  dAs = nullptr;  size_t capAs = 0;
+    int8_t*  dBs = nullptr;  size_t capBs = 0;
+    int32_t* dCi = nullptr;  size_t capCi = 0;
+    double*  dAcc = nullptr; size_t capAcc = 0;
+    int*     dEx = nullptr;  size_t capEx = 0;
+    int*     dBad = nullptr;
+    void*    dWs = nullptr;  size_t capWs = 0;
+    static constexpr size_t kMaxWs = 32ull << 20;
+
+    void release()
+    {
+        for (auto& p : plans) {
+            if (p.la) LtApi::get().MatrixLayoutDestroy(p.la);
+            if (p.lb) LtApi::get().MatrixLayoutDestroy(p.lb);
+            if (p.lc) LtApi::get().MatrixLayoutDestroy(p.lc);
+            if (p.desc) LtApi::get().MatmulDescDestroy(p.desc);
+        }
+        plans.clear();
+        for (void* p : { (void*)dAs, (void*)dBs, (void*)dCi, (void*)dAcc, (void*)dEx, (void*)dBad, dWs })
+            if (p) (void)hipFree(p);
+        dAs = dBs = nullptr; dCi = nullptr; dAcc = nullptr; dEx = dBad = nullptr; dWs = nullptr;
+        capAs = capBs = capCi = capAcc = capEx = capWs = 0;
+        if (lt) LtApi::get().Destroy(lt);
+        lt = nullptr;
+    }
+    /// Plan (descriptor, layouts, heuristic algorithm) of the int8 TN product m x n x k, made once per shape.
+    const Plan* plan(int m, int n, int k)
+    {
+        for (const auto& p : plans) if (p.m == m && p.n == n && p.k == k) return p.ok ? &p : nullptr;
+        Plan p; p.m = m; p.n = n; p.k = k;
+        bool ok = LtApi::get().MatmulDescCreate(&p.desc, HIPBLAS_COMPUTE_32I, HIP_R_32I) == HIPBLAS_STATUS_SUCCESS;
+        const int32_t opa = HIPBLAS_OP_T, opb = HIPBLAS_OP_N;
+        ok = ok && LtApi::get().MatmulDescSetAttribute(p.desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opa, sizeof opa) == HIPBLAS_STATUS_SUCCESS;
+        ok = ok && LtApi::get().MatmulDescSetAttribute(p.desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opb, sizeof opb) == HIPBLAS_STATUS_SUCCESS;
+        ok = ok && LtApi::get().MatrixLayoutCreate(&p.la, HIP_R_8I, k, m, k) == HIPBLAS_STATUS_SUCCESS;
+        ok = ok && LtApi::get().MatrixLayoutCreate(&p.lb, HIP_R_8I, k, n, k) == HIPBLAS_STATUS_SUCCESS;
+        ok = ok && LtApi::get().MatrixLayoutCreate(&p.lc, HIP_R_32I, m, n, m) == HIPBLAS_STATUS_SUCCESS;
+        if (ok) {
+            hipblasLtMatmulPreference_t pref = nullptr;
+            ok = LtApi::get().MatmulPreferenceCreate(&pref) == HIPBLAS_STATUS_SUCCESS;
+            uint64_t wsl = kMaxWs;
+            ok = ok && LtApi::get().MatmulPreferenceSetAttribute(pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsl,
+                                                             sizeof wsl) == HIPBLAS_STATUS_SUCCESS;
+            hipblasLtMatmulHeuristicResult_t res[8];
+            int nalgo = 0;
+            ok = ok && LtApi::get().MatmulAlgoGetHeuristic(lt, p.desc, p.la, p.lb, p.lc, p.lc, pref, 8, res, &nalgo)
+                           == HIPBLAS_STATUS_SUCCESS;
+            if (pref) LtApi::get().MatmulPreferenceDestroy(pref);
+            for (int i = 0; ok && i < nalgo; ++i) {   // usable heuristic results; the fastest is chosen in tune()
+                if (res[i].state != HIPBLAS_STATUS_SUCCESS || res[i].workspaceSize > kMaxWs) continue;
+                p.cand.push_back(res[i].algo); p.cand_ws.push_back(res[i].workspaceSize);
+                p.ws = std::max(p.ws, res[i].workspaceSize);
+            }
+            ok = ok && !p.cand.empty();
+            if (ok) p.algo = p.cand[0];
+        }
+        p.ok = ok;
+        plans.push_back(p);
+        return ok ? &plans.back() : nullptr;
+    }
+    /// Grow a device buffer to n bytes, keeping `reserve` bytes free; false (buffer released) if that fails.
+    template <class T> bool grow(T*& ptr, size_t& cap, size_t bytes)
+    {
+        if (ptr && cap >= bytes) return true;
+        if (ptr) (void)hipFree(ptr);
+        ptr = nullptr; cap = 0;
+        size_t fr = 0, tot = 0;
+        if (hipMemGetInfo(&fr, &tot) != hipSuccess || fr < bytes + reserve) { why = "too little device memory"; return false; }
+        if (hipMalloc(&ptr, bytes) != hipSuccess) { (void)hipGetLastError(); ptr = nullptr; why = "hipMalloc failed"; return false; }
+        cap = bytes;
+        return true;
+    }
+    /// Time each candidate algorithm once on slice 1 x slice 1 (into dCi, overwritten afterwards) and keep the
+    /// fastest. The results are exact integers for every algorithm, so the choice changes only the time.
+    void tune(hipStream_t st, Plan& p, const int8_t* As, const int8_t* Bs)
+    {
+        p.tuned = true;
+        if (p.cand.size() < 2) return;
+        hipEvent_t a = nullptr, b = nullptr;
+        if (hipEventCreate(&a) != hipSuccess || hipEventCreate(&b) != hipSuccess) return;
+        const int32_t al = 1, be = 0;
+        float best = 1e30f;
+        size_t besti = 0;
+        (void)LtApi::get().Matmul(lt, p.desc, &al, As, p.la, Bs, p.lb, &be, dCi, p.lc, dCi, p.lc, &p.cand[0], dWs, p.ws, st);
+        for (size_t i = 0; i < p.cand.size(); ++i) {
+            (void)hipEventRecord(a, st);
+            const bool okm = LtApi::get().Matmul(lt, p.desc, &al, As, p.la, Bs, p.lb, &be, dCi, p.lc, dCi, p.lc, &p.cand[i],
+                                             dWs, p.ws, st) == HIPBLAS_STATUS_SUCCESS;
+            (void)hipEventRecord(b, st);
+            float ms = 0.0f;
+            if (hipEventSynchronize(b) != hipSuccess || hipEventElapsedTime(&ms, a, b) != hipSuccess || !okm) continue;
+            if (ms < best) { best = ms; besti = i; }
+        }
+        (void)hipGetLastError();
+        p.algo = p.cand[besti];
+        (void)hipEventDestroy(a); (void)hipEventDestroy(b);
+    }
+    /// Exponents and slices of the vectors x(v, l) = X[v sv + l sl] (v < nvec, l < len) into e and S.
+    void split(hipStream_t st, const double* X, int nvec, int len, size_t sv, size_t sl, int* e, int8_t* S)
+    {
+        if (sl == 1) hipLaunchKernelGGL(k_oz_exp_contig, dim3(nvec), dim3(256), 0, st, X, len, sv, e, dBad);
+        else hipLaunchKernelGGL(k_oz_exp_strided, dim3((nvec + 255) / 256), dim3(256), 0, st, X, nvec, len, sl, e, dBad);
+        const size_t tot = static_cast<size_t>(nvec) * len;
+        if (sv == 1)
+            hipLaunchKernelGGL(k_oz_slice_tr, dim3((nvec + 31) / 32, (len + 31) / 32), dim3(32, 8), 0, st, X, nvec, len,
+                               sl, e, s, S);
+        else
+            hipLaunchKernelGGL(k_oz_slice, dim3(static_cast<unsigned>((tot + 255) / 256)), dim3(256), 0, st, X, nvec,
+                               len, sv, sl, e, s, S);
+    }
+    /**
+     * @brief C = alpha op(A) op(B) + beta C in FP64 through int8 slices; op(B) may be op(A)^T with shared slices
+     *        (sym = true: B ignored, f = e, which makes C bitwise symmetric). Column-major like rocblas_dgemm.
+     * @return false (reason in why) when the emulation did not produce C; C is then unchanged if beta != 0.
+     */
+    bool run(hipStream_t st, bool ta, bool tb, int m, int n, int k, double alpha, const double* A, int lda,
+             const double* B, int ldb, double beta, double* C, int ldc, bool sym)
+    {
+        if (lt_broken) { why = "hipBLASLt unavailable"; return false; }
+        const auto wall0 = std::chrono::steady_clock::now();
+        if (static_cast<double>(s) * k * 16129.0 >= 2147483648.0) { why = "k outside the exact int32 range"; return false; }
+        if (!lt) {
+            if (LtApi::get().Create(&lt) != HIPBLAS_STATUS_SUCCESS) { lt = nullptr; lt_broken = true; why = "hipblasLtCreate failed"; return false; }
+        }
+        Plan* p = const_cast<Plan*>(plan(m, n, k));
+        if (!p) { why = "no hipBLASLt int8 algorithm for this shape"; return false; }
+        const size_t mk = static_cast<size_t>(m) * k, kn = static_cast<size_t>(k) * n, mn = static_cast<size_t>(m) * n;
+        const bool own_acc = beta != 0.0;
+        size_t capBad = dBad ? sizeof(int) : 0;
+        if (!grow(dAs, capAs, s * mk) || (!sym && !grow(dBs, capBs, s * kn)) || !grow(dCi, capCi, 4 * mn)
+            || (own_acc && !grow(dAcc, capAcc, 8 * mn)) || !grow(dEx, capEx, sizeof(int) * (m + n))
+            || !grow(dBad, capBad, sizeof(int)) || (p->ws > 0 && !grow(dWs, capWs, p->ws)))
+            return false;
+        int* e = dEx;
+        int* f = sym ? dEx : dEx + m;
+        const int8_t* Bs = sym ? dAs : dBs;
+        if (hipMemsetAsync(dBad, 0, sizeof(int), st) != hipSuccess) { why = "hipMemsetAsync failed"; return false; }
+        // op(A) row i, element l: N -> A[i + l lda] (sv 1, sl lda), T -> A[l + i lda] (sv lda, sl 1)
+        split(st, A, m, k, ta ? static_cast<size_t>(lda) : 1, ta ? 1 : static_cast<size_t>(lda), e, dAs);
+        // op(B) column j, element l: N -> B[l + j ldb] (sv ldb, sl 1), T -> B[j + l ldb] (sv 1, sl ldb)
+        if (!sym) split(st, B, n, k, tb ? 1 : static_cast<size_t>(ldb), tb ? static_cast<size_t>(ldb) : 1, f, dBs);
+        int bad = 0;
+        if (hipGetLastError() != hipSuccess
+            || hipMemcpyAsync(&bad, dBad, sizeof(int), hipMemcpyDeviceToHost, st) != hipSuccess
+            || hipStreamSynchronize(st) != hipSuccess) { why = "split kernels failed"; return false; }
+        if (bad) { why = "non-finite input"; return false; }
+        if (!p->tuned) tune(st, *p, dAs, Bs);
+        // Diagnostic CURCUMA_ROCM_OZAKI_TRACE: shape and time of the int8 products + accumulation on stderr
+        static const bool trace = std::getenv("CURCUMA_ROCM_OZAKI_TRACE") != nullptr;
+        hipEvent_t ev0 = nullptr, ev1 = nullptr;
+        if (trace && hipEventCreate(&ev0) == hipSuccess && hipEventCreate(&ev1) == hipSuccess) (void)hipEventRecord(ev0, st);
+        double* acc = own_acc ? dAcc : C;
+        const size_t ldacc = own_acc ? static_cast<size_t>(m) : static_cast<size_t>(ldc);
+        const unsigned gacc = static_cast<unsigned>((mn + 255) / 256);
+        if (sym && beta == 0.0) {
+            // Symmetric form: per g the pairs t < u once with weight 2 and the diagonal pair t = u = g/2 once,
+            // ceil((g-1)/2) products instead of g - 1 (s = 9: 25 instead of 45). |Z| <= (g-1) k 127^2 as before.
+            for (int g = s + 1; g >= 2; --g) {
+                bool firstp = true;
+                for (int t = 1; 2 * t <= g; ++t) {
+                    const int u = g - t;
+                    const int32_t al = (t == u) ? 1 : 2, be = firstp ? 0 : 1;
+                    firstp = false;
+                    if (LtApi::get().Matmul(lt, p->desc, &al, dAs + static_cast<size_t>(t - 1) * mk, p->la,
+                                        dAs + static_cast<size_t>(u - 1) * mk, p->lb, &be, dCi, p->lc, dCi, p->lc,
+                                        &p->algo, dWs, p->ws, st) != HIPBLAS_STATUS_SUCCESS) {
+                        why = "hipblasLtMatmul failed";
+                        return false;
+                    }
+                }
+                hipLaunchKernelGGL(k_oz_accum_sym, dim3(gacc), dim3(256), 0, st, C, static_cast<size_t>(ldc), dCi, n, e, g,
+                                   g == s + 1 ? 1 : 0, g == 2 ? 1 : 0, alpha, C, static_cast<size_t>(ldc));
+            }
+        } else
+        for (int g = s + 1; g >= 2; --g) {
+            for (int t = 1; t <= g - 1; ++t) {
+                const int u = g - t;
+                const int32_t al = 1, be = (t == 1) ? 0 : 1;
+                if (LtApi::get().Matmul(lt, p->desc, &al, dAs + static_cast<size_t>(t - 1) * mk, p->la,
+                                    Bs + static_cast<size_t>(u - 1) * kn, p->lb, &be, dCi, p->lc, dCi, p->lc,
+                                    &p->algo, dWs, p->ws, st) != HIPBLAS_STATUS_SUCCESS) {
+                    why = "hipblasLtMatmul failed";
+                    return false;   // beta != 0: C untouched (acc = dAcc); beta = 0: the rocBLAS call rewrites C
+                }
+            }
+            hipLaunchKernelGGL(k_oz_accum, dim3(gacc), dim3(256), 0, st, acc, ldacc, dCi, m, n, e, f, g,
+                               g == s + 1 ? 1 : 0, g == 2 ? 1 : 0, alpha, beta, C, static_cast<size_t>(ldc));
+        }
+        if (hipGetLastError() != hipSuccess) { why = "accumulation kernel failed"; return false; }
+        if (ev1) {
+            float ms = 0.0f;
+            (void)hipEventRecord(ev1, st);
+            if (hipEventSynchronize(ev1) == hipSuccess && hipEventElapsedTime(&ms, ev0, ev1) == hipSuccess)
+                fprintf(stderr, "OZTRACE m %d n %d k %d s %d sym %d beta %g gemm+accum %.3f ms, call %.3f ms\n", m, n, k, s,
+                        sym ? 1 : 0, beta, ms,
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wall0).count());
+            (void)hipEventDestroy(ev0); (void)hipEventDestroy(ev1);
+        }
+        ++n_used;
+        return true;
+    }
+#else
+    void release() {}
+#endif
+};

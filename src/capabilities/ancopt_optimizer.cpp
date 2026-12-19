@@ -443,6 +443,13 @@ bool ANCOptimizer::InitializeOptimizerInternal() {
 
     CurcumaLogger::info_fmt("Molecule: {} atoms, charge {}", atom_count, m_molecule.Charge());
 
+    // The coordinate object is released at the end of every run (FinalizeOptimizationInternal), but
+    // an interactive restart (OptimizerDriver::ReinitializeKeepCalculator) comes back here for the
+    // next cycle: without a new one the dereferences below hit a null pointer (SIGSEGV after the
+    // first convergence of an interactive optimisation).
+    if (!m_anc)
+        m_anc = std::make_unique<ANCCoordinates>();
+
     // Load ANC-specific parameters from configuration
     loadANCParameters(m_configuration);
 

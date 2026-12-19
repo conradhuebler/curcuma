@@ -155,6 +155,7 @@ bool GFNFFComputationalMethod::updateGeometry(const Matrix& geometry) {
 
 double GFNFFComputationalMethod::calculateEnergy(bool gradient) {
     CitationRegistry::cite("gfnff");
+    CitationRegistry::cite("curcuma_reimpl", "gfnff");   // validation of this native implementation (Huebler 2026)
     CitationRegistry::cite("d4", "gfnff");
     CitationRegistry::cite("eeq", "gfnff");
     CitationRegistry::cite("pyykko", "gfnff");

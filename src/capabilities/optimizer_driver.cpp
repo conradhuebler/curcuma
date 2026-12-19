@@ -19,8 +19,10 @@
  */
 
 #include "optimizer_driver.h"
+#include "src/capabilities/hold_selection.h" // Claude Generated (Dec 2026)
 #include "src/capabilities/optimisation/convergence_presets.h"
 #include "src/tools/general.h"
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <stdexcept>
@@ -154,6 +156,14 @@ OptimizationContext OptimizationContext::fromJson(const json& config, EnergyCalc
 
     // Claude Generated (Jul 2026): harmonic dihedral restraints (empty unless requested).
     context.restraints = Optimization::GeometryRestraints::fromJson(config);
+    context.config_restraints = context.restraints; // Claude Generated (Dec 2026): see setHeldBonds()
+    // Claude Generated (Dec 2026): held atoms / held bond lengths, resolved in InitializeOptimization().
+    if (config.contains("hold_atoms") && config["hold_atoms"].is_string())
+        context.hold_atoms_spec = config["hold_atoms"].get<std::string>();
+    if (config.contains("hold_bonds") && config["hold_bonds"].is_string())
+        context.hold_bonds_spec = config["hold_bonds"].get<std::string>();
+    if (config.contains("hold_bond_force") && config["hold_bond_force"].is_number())
+        context.hold_bond_force = config["hold_bond_force"].get<double>();
     // Claude Generated (Aug 2026): see OptimizationContext::reuse_calculator.
     if (config.contains("reuse_calculator"))
         context.reuse_calculator = config["reuse_calculator"].get<bool>();
@@ -250,6 +260,42 @@ bool OptimizerDriver::InitializeOptimization(const Molecule* molecule)
     if (!m_context.energy_calculator) {
         CurcumaLogger::error("Energy calculator not configured");
         return false;
+    }
+
+    // Claude Generated (Dec 2026): held atoms and held bond lengths (once per context: a restarted
+    // optimisation keeps the targets of the first start, not the stretched geometry of a later one).
+    if (!m_context.hold_resolved) {
+        std::string error;
+        const std::vector<int> held = HoldSelection::resolveAtoms(m_molecule, m_context.hold_atoms_spec, &error);
+        if (!error.empty()) {
+            CurcumaLogger::error(error);
+            return false;
+        }
+        const auto bonds = HoldSelection::parseBonds(m_context.hold_bonds_spec, m_molecule.AtomCount(), &error);
+        if (!error.empty()) {
+            CurcumaLogger::error(error);
+            return false;
+        }
+        if (!held.empty()) {
+            if (m_context.atom_constraints.size() != static_cast<std::size_t>(m_molecule.AtomCount()))
+                m_context.atom_constraints.assign(m_molecule.AtomCount(), 1);
+            for (int a : held)
+                m_context.atom_constraints[a] = 0;
+            m_context.use_constraints = true;
+        }
+        for (const auto& b : bonds) {
+            Optimization::DistanceRestraint r;
+            r.i = b.first;
+            r.j = b.second;
+            r.target = (m_molecule.Atom(b.first).second - m_molecule.Atom(b.second).second).norm();
+            r.force = m_context.hold_bond_force;
+            m_context.restraints.add(r);
+            m_context.hold_springs.push_back(r);
+        }
+        if (!held.empty() || !bonds.empty())
+            CurcumaLogger::info_fmt("Holding {} atom(s) (gradient zeroed) and {} bond length(s) (k = {} Eh/A^2)",
+                held.size(), bonds.size(), m_context.hold_bond_force);
+        m_context.hold_resolved = true;
     }
 
     // Initialize energy calculator with molecule (Claude Apr 2026: Required for first call)
@@ -921,6 +967,42 @@ void OptimizerDriver::setConstraints(const std::vector<int>& constraints)
 {
     m_context.atom_constraints = constraints;
     m_context.use_constraints = !constraints.empty();
+}
+
+// Claude Generated (Dec 2026) - replace the hold_bonds springs between two optimisations (interactive hold
+// changes). The restraint set is rebuilt as config restraints + springs; a spring that stays keeps its first
+// target (the length when it was first held), a new one starts at its length in `at`.
+bool OptimizerDriver::setHeldBonds(const std::vector<std::pair<int, int>>& pairs, const Molecule& at, std::string* error)
+{
+    const int n = static_cast<int>(at.AtomCount());
+    std::vector<Optimization::DistanceRestraint> springs;
+    for (const auto& p : pairs) {
+        if (p.first < 0 || p.second < 0 || p.first >= n || p.second >= n || p.first == p.second) {
+            if (error)
+                *error = fmt::format("held bond {}-{} is not a pair of two atoms in 0..{}", p.first, p.second, n - 1);
+            return false;
+        }
+        const int i = std::max(p.first, p.second), j = std::min(p.first, p.second);
+        Optimization::DistanceRestraint r;
+        r.i = i;
+        r.j = j;
+        r.force = m_context.hold_bond_force;
+        r.target = (at.Atom(i).second - at.Atom(j).second).norm();
+        for (const auto& old : m_context.hold_springs)
+            if ((old.i == i && old.j == j) || (old.i == j && old.j == i))
+                r.target = old.target;
+        if (std::none_of(springs.begin(), springs.end(), [&](const auto& s) { return s.i == i && s.j == j; }))
+            springs.push_back(r);
+    }
+    m_context.hold_springs = springs;
+    m_context.restraints = m_context.config_restraints;
+    for (const auto& r : springs)
+        m_context.restraints.add(r);
+    m_context.hold_resolved = true;
+    m_eval_cache_valid = false;
+    if (error)
+        error->clear();
+    return true;
 }
 
 void OptimizerDriver::setConvergenceCriteria(double energy_thresh, double rmsd_thresh, double grad_thresh)

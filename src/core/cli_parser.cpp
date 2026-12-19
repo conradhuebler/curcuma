@@ -22,6 +22,7 @@
 #include "cli_parser.h"
 
 #include "src/core/curcuma_logger.h"
+#include "src/core/energy_calculators/method_catalog.h"  // unread-parameter warning (ported from main.cpp, feature/qm)
 #include "src/core/energy_calculators/method_factory.h"
 #include "src/core/parameter_registry.h"
 
@@ -495,6 +496,25 @@ json CLI2Json(int argc, char** argv)
     for (const auto& [param, value] : global_values.items()) {
         controller[param] = value;  // Top-level access (backward compat)
         controller["global"][param] = value;  // Explicit global namespace
+    }
+
+    // Claude Generated (Oct 31, 2026): warn about parameters the selected method does not read or that are not
+    // registered (MethodCatalog, docs/METHODS_OVERVIEW.md). Only with an explicit -method (or -md_method,
+    // -opt_method, ...); a warning, never an error, so existing command lines keep working. -verbosity 0 silences it.
+    {
+        std::vector<std::string> methods;
+        if (controller.contains("method") && controller["method"].is_string())
+            methods.push_back(controller["method"].get<std::string>());
+        if (controller.contains(module_name) && controller[module_name].is_object())
+            for (const auto& [k, v] : controller[module_name].items())
+                if (k.size() > 7 && k.compare(k.size() - 7, 7, "_method") == 0 && v.is_string()
+                    && MethodCatalog::find(v.get<std::string>()))
+                    methods.push_back(v.get<std::string>());
+        const bool silent = controller.contains("verbosity") && controller["verbosity"].is_number()
+            && controller["verbosity"].get<double>() <= 0.0;
+        if (!methods.empty() && !silent)
+            for (const auto& w : MethodCatalog::unreadParameterWarnings(controller, methods, module_name))
+                CurcumaLogger::warn(w);
     }
     return controller;
 }

@@ -15,6 +15,19 @@ dnf -y install dnf-plugins-core epel-release
 dnf config-manager --set-enabled powertools || dnf config-manager --set-enabled crb
 dnf -y install gcc-toolset-12-gcc-c++ gcc-toolset-12-gcc-gfortran make git wget patchelf \
     cmake
+# oneMKL (BLAS/LAPACK, USE_MKL) from Intel's yum repository, core package only (no SYCL).
+cat > /etc/yum.repos.d/oneAPI.repo <<'REPO'
+[oneAPI]
+name=Intel oneAPI repository
+baseurl=https://yum.repos.intel.com/oneapi
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://yum.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB
+REPO
+dnf -y install intel-oneapi-mkl-core-devel-2026.2
+MKLROOT=$(ls -d /opt/intel/oneapi/mkl/2026.2 2>/dev/null || ls -d /opt/intel/oneapi/mkl/20* | sort -V | tail -n1)
+export LD_LIBRARY_PATH="$MKLROOT/lib:${LD_LIBRARY_PATH:-}"  # MKL is linked with -L/-l, no RUNPATH
 # shellcheck disable=SC1091
 source /opt/rh/gcc-toolset-12/enable
 
@@ -30,7 +43,7 @@ fi
 
 mkdir -p "$BUILD"
 cd "$BUILD"
-cmake "$SRC" -DCMAKE_BUILD_TYPE=Release "${CMAKE_VARIANT[@]}" \
+cmake "$SRC" -DCMAKE_BUILD_TYPE=Release "${CMAKE_VARIANT[@]}" -DUSE_MKL=ON -DMKL_ROOT="$MKLROOT" \
     -DUSE_XTB=OFF -DUSE_TBLITE=OFF -DUSE_D3=OFF -DUSE_D4=OFF -DUSE_Plumed=OFF > cmake.log 2>&1 \
     || { tail -n 60 cmake.log; exit 1; }
 # nvcc/hipcc and the large gfnff_method.cpp need several GB per job; a first run with

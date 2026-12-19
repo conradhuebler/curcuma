@@ -376,6 +376,19 @@ add_test(NAME test_eeq_extrapolation
                  ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/complex.xyz 12)
 set_tests_properties(test_eeq_extrapolation PROPERTIES TIMEOUT 180 LABELS "eeq_extrapolation")
 
+# Claude Generated (Dec 2026, H8): eeq_extrapolation for the Phase-2 projected PCG (CPU): no change without history,
+# jump guard, energies/gradients not further from the direct solve than the default start, in-process 4-point FD.
+add_executable(test_eeq_ppcg_warmstart
+        unit/test_eeq_ppcg_warmstart.cpp)
+target_link_libraries(test_eeq_ppcg_warmstart curcuma_core)
+if(USE_PCH)
+        target_precompile_headers(test_eeq_ppcg_warmstart REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_eeq_ppcg_warmstart
+         COMMAND test_eeq_ppcg_warmstart
+                 ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/complex.xyz)
+set_tests_properties(gfnff_eeq_ppcg_warmstart PROPERTIES TIMEOUT 300 LABELS "gfnff;eeq_extrapolation")
+
 # Claude Generated (Oct 2026): a re-initialised GFN-FF calculator must equal a fresh one
 # (stale EEQ phase-2 distances after InitialiseMolecule, found while labelling Delta-ML data).
 curcuma_structure_path(helicene-frames17 _gfnff_reinit_set)
@@ -630,6 +643,17 @@ if(USE_ROCM)
     endif()
     add_test(NAME gfnff_rocm_pbc_refuse COMMAND test_gfnff_rocm_pbc_refuse WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(gfnff_rocm_pbc_refuse PROPERTIES TIMEOUT 120 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm")
+
+    # Claude Generated (Dec 2026, docs/ROCM_EEQ_DENSE_2026-12-02.md, F9/F10): the ROCm EEQ solver allocates the N^2
+    # matrix only on first use; CudaBuffer counts above INT_MAX and EEQSolverHip(46341) dense solves are refused
+    # before any allocation (hipMemGetInfo). Skipped (77) without a HIP device.
+    add_executable(test_eeq_rocm_dense_alloc unit/test_eeq_rocm_dense_alloc.cpp)
+    target_link_libraries(test_eeq_rocm_dense_alloc curcuma_rocm curcuma_core test_molecule_registry ${ROCM_HIP_RT})
+    target_include_directories(test_eeq_rocm_dense_alloc PRIVATE ${PROJECT_SOURCE_DIR} /opt/rocm/include)
+    target_compile_definitions(test_eeq_rocm_dense_alloc PRIVATE USE_ROCM __HIP_PLATFORM_AMD__)
+    add_test(NAME eeq_rocm_dense_alloc COMMAND test_eeq_rocm_dense_alloc WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(eeq_rocm_dense_alloc
+        PROPERTIES TIMEOUT 120 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm;eeq" SKIP_RETURN_CODE 77)
 endif()
 
 # Claude Generated (Nov 2026, S1): local GFN-FF terms with a cell on the CUDA device against the CPU, term by term
@@ -709,6 +733,10 @@ if(USE_ROCM)
         target_precompile_headers(test_gfnff_rocm_pbc_virial REUSE_FROM curcuma_core)
     endif()
     add_test(NAME gfnff_rocm_pbc_virial COMMAND test_gfnff_rocm_pbc_virial WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    # Claude Generated (Dec 17, 2026): checks (a) GPU vs CPU and (b) FD of the virial with the device PME (docs/GFNFF_PME.md)
+    add_test(NAME gfnff_rocm_pbc_virial_pme COMMAND test_gfnff_rocm_pbc_virial --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_pbc_virial_pme PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm"
+                         SKIP_RETURN_CODE 77)
     set_tests_properties(gfnff_rocm_pbc_virial PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd;rocm"
                          SKIP_RETURN_CODE 77)
 endif()
@@ -939,6 +967,7 @@ set_tests_properties(pbc_xtb_gpu_parity PROPERTIES TIMEOUT 900 LABELS "pbc;xtb;s
 # Claude Generated (Nov 23, 2026, GPU_PERIODIC_GAPS A4/A7): fault injection into every periodic CUDA device stage of
 # gfn1/gfn2 (CURCUMA_PBC_GPU_FAIL): the host fallback is counted (gpu_fallback, -gpu_strict exit 3) and gives the host
 # variant's energy/gradient/virial; exit 77 = SKIP without plugin or device
+if(NOT WIN32)  # fork/waitpid (sys/wait.h): POSIX only
 add_executable(test_pbc_xtb_gpu_fallback unit/test_pbc_xtb_gpu_fallback.cpp)
 target_link_libraries(test_pbc_xtb_gpu_fallback curcuma_core test_molecule_registry)
 if(USE_PCH)
@@ -947,6 +976,7 @@ endif()
 add_test(NAME pbc_xtb_gpu_fallback COMMAND test_pbc_xtb_gpu_fallback WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_xtb_gpu_fallback PROPERTIES TIMEOUT 900 LABELS "pbc;xtb;sqm;gpu" RESOURCE_LOCK "gpu"
     SKIP_RETURN_CODE 77 ENVIRONMENT "CURCUMA_PLUGIN_DIR=${CMAKE_BINARY_DIR}")
+endif()
 
 # Claude Generated (Nov 23, 2026, GPU_PERIODIC_GAPS A6/A9): combinations with a cell. pbc_xtb_cell_refusals (any build):
 # spin polarisation, solvation, CPCM-X refused on CPU and -gpu cuda; -gpu rocm/vulkan + cell = error or counted CPU
@@ -986,6 +1016,17 @@ if(USE_PCH)
 endif()
 add_test(NAME pbc_cn COMMAND test_pbc_cn WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_cn PROPERTIES TIMEOUT 300 LABELS "pbc;gfnff")
+
+# Claude Generated (Dec 16, 2026, lgfnff LG1): cell-grid scans (CN, D4 pair list, topology CN) equal the
+# all-pairs scans bit for bit on random systems with edge cases, and full GFN-FF energy/gradient.
+add_executable(test_lgfnff_cell_lists unit/test_lgfnff_cell_lists.cpp)
+target_link_libraries(test_lgfnff_cell_lists curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_lgfnff_cell_lists REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_lgfnff_cell_lists COMMAND test_lgfnff_cell_lists
+    ${CMAKE_SOURCE_DIR}/test_cases/structures/bulk/peo201-water500.xyz WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_lgfnff_cell_lists PROPERTIES TIMEOUT 600 LABELS "gfnff;cn")
 
 # Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A3b): periodic D4 dispersion pair term (energy,
 # gradient incl. dC6/dCN, cut-off reduction, Verlet list under wrapping). Dispersion term only.
@@ -1236,6 +1277,7 @@ set_tests_properties(molecule_fragments_celllist PROPERTIES TIMEOUT 300 LABELS "
 
 # Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A3b): a periodic cell sends a GPU GFN-FF method to the CPU
 # (MethodFactory::periodicCellNeedsCpu); runs without a GPU, with a stand-in for the plugin wrapper.
+if(NOT WIN32)  # fork/waitpid (sys/wait.h): POSIX only
 add_executable(test_pbc_gpu_guard unit/test_pbc_gpu_guard.cpp)
 target_link_libraries(test_pbc_gpu_guard curcuma_core test_molecule_registry)
 if(USE_PCH)
@@ -1243,6 +1285,7 @@ if(USE_PCH)
 endif()
 add_test(NAME pbc_gpu_guard COMMAND test_pbc_gpu_guard WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_gpu_guard PROPERTIES TIMEOUT 120 LABELS "pbc;gfnff;gpu" RESOURCE_LOCK "gpu")
+endif()
 
 # GPU plugin ABI version check (S0, gpu_plugin_abi.h) - Claude Generated (Nov 2026). Runs without a GPU: stand-in
 # plugins (no GPU code) without the version symbol, with a wrong and with the right version, and with a wrong Eigen
@@ -1387,6 +1430,14 @@ target_compile_definitions(test_scalar_constraint PRIVATE CURCUMA_SOURCE_DIR="${
 add_test(NAME test_scalar_constraint COMMAND test_scalar_constraint)
 set_tests_properties(test_scalar_constraint PROPERTIES TIMEOUT 300 LABELS "pathcv;unit")
 
+# Claude Generated (Dec 2026): held atoms and held bond lengths in SimpleMD and the optimiser
+# (docs/HOLD_ATOMS_BONDS.md): bitwise positions, DOF, temperature, NVE drift, RATTLE bonds, -opt springs.
+add_executable(test_md_hold test_md_hold.cpp)
+target_link_libraries(test_md_hold curcuma_cap curcuma_core)
+target_compile_definitions(test_md_hold PRIVATE CURCUMA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+add_test(NAME test_md_hold COMMAND test_md_hold)
+set_tests_properties(test_md_hold PROPERTIES TIMEOUT 600 LABELS "simplemd;optimiser;unit")
+
 # Claude Generated 2026: SimpleMD umbrella_q restraint (gradient vs FD, parser)
 add_executable(test_umbrella_q test_umbrella_q.cpp)
 target_link_libraries(test_umbrella_q curcuma_cap curcuma_core)
@@ -1417,6 +1468,51 @@ target_include_directories(test_tst_rate PRIVATE ${CMAKE_SOURCE_DIR})
 add_test(NAME test_tst_rate COMMAND test_tst_rate)
 set_tests_properties(test_tst_rate PROPERTIES TIMEOUT 60 LABELS "pathcv;unit")
 
+# Claude Generated (WP1, June 2026): native DFT 1e-integral validation
+# (S/T/V vs Python witness + ORCA MO-energy reference). See qm_1e/CMakeLists.txt.
+add_subdirectory(qm_1e)
+
+# Claude Generated (WP2, June 2026): native DFT 4-centre ERI validation
+# (MD ERI + J/K vs Python witness + 8-fold symmetry / Tr(PJ)==Tr(PK)). See
+# qm_2e/CMakeLists.txt. Reuses the qm_1e .xyz geometries (no new inputs).
+add_subdirectory(qm_2e)
+
+# Native HF-3c (HF/MINIX + D3BJ + gCP + SRB) vs PySCF + simple-dftd3 + ORCA. Sep 2026.
+add_subdirectory(qm_hf3c)
+
+# Native HF / HF-3c analytic gradient vs FD + PySCF (+ simple-dftd3). Sep 2026.
+add_subdirectory(qm_grad)
+# Native HF analytic Hessian vs FD of the analytic gradient + PySCF. Nov 2026.
+add_subdirectory(qm_hessian)
+add_subdirectory(qm_gpu)
+# Native HF with density fitting (RI-J / RI-JK, WP10) vs PySCF + ORCA. Oct 2026.
+add_subdirectory(qm_ri)
+add_subdirectory(qm_periodic)  # Claude Generated (Nov 2026): Gamma-point periodic HF vs PySCF (QM_PERIODIC P2)
+add_subdirectory(qm_ri_kernel)  # Claude Generated (Nov 2026): -qm.ri_kernel blocked vs classic (CPU RI-JK J/K loop order)
+add_subdirectory(qm_ri_sparse)  # Claude Generated (Nov 2026): -qm.ri_sparse_threshold, sparse fitted RI-JK tensor vs dense
+add_subdirectory(qm_ri_occk)  # Claude Generated (Nov 2026): -qm.ri_occ_threshold, occ-RI-K (INACTIVE experiment, default off)
+add_subdirectory(qm_ri_qcomp)  # Claude Generated (Nov 2026): -qm.ri_qcomp_threshold, Q-index compression (INACTIVE experiment, default off)
+add_subdirectory(qm_ri_localk)  # Claude Generated (Nov 21 2026): -qm.ri_k_local, local RI-K with a fixed selection (opt-in, default off)
+# Native canonical MP2 (WP11) vs PySCF, CPU and -gpu cuda. Oct 2026.
+add_subdirectory(qm_mp2)
+add_subdirectory(qm_ccsd)  # Claude Generated (Oct 2026, WP13): canonical RCCSD vs PySCF
+add_subdirectory(qm_lmp2)  # Claude Generated (Oct 2026, WP15): local PNO-RI-MP2 (exactness + regression)
+add_subdirectory(qm_grid)  # Claude Generated (Oct 2026, WP4): DFT quadrature grid vs PySCF, Lebedev order, N_el
+add_subdirectory(qm_lda)  # Claude Generated (Oct 2026, WP5): LDA kernels vs libxc, energies vs PySCF on the same grid
+add_subdirectory(qm_pbe)  # Claude Generated (Oct 2026, WP6): PBE kernels vs libxc, V_xc vs FD, energies vs PySCF on the same grid
+add_subdirectory(qm_b3lyp)  # Claude Generated (Oct 2026, WP7): B88/LYP kernels vs libxc, hybrid energies vs PySCF on the same grid
+add_subdirectory(qm_mgga)  # Claude Generated (Oct 2026, WP11 stage 1): TPSS/SCAN kernels vs libxc, V_xc vs FD, energies vs PySCF
+add_subdirectory(qm_dft_grad)  # Claude Generated (Oct 2026, WP8): Kohn-Sham analytic gradient vs FD and PySCF, -opt
+add_subdirectory(qm_mgga_grad)  # Claude Generated (Oct 2026, WP11 stage 2): meta-GGA analytic gradient vs FD and PySCF, -opt
+add_subdirectory(qm_dh)  # Claude Generated (Oct 2026, WP12 stage 1): double hybrids (P86/B95 kernels, KS + PT2 vs PySCF, D3(BJ) vs ORCA)
+add_subdirectory(qm_dh_grad)  # Claude Generated (Oct 2026, WP12 stage 2): double-hybrid analytic gradient vs FD, PySCF, ORCA, -opt
+add_subdirectory(qm_gpu_dft)  # Claude Generated (Oct 2026): Kohn-Sham DFT on the GPU vs the CPU (skipped without CUDA)
+add_subdirectory(qm_basis_embed)  # Claude Generated (Nov 2026): embedded def2/MINIX basis sets vs the files, search-path priority
+add_subdirectory(qm_fg)  # Claude Generated (Nov 2026): f/g shells (def2-TZVP*/QZVP*) vs PySCF and ORCA, FD gate
+add_subdirectory(qm_ecp)  # Claude Generated (Nov 2026): Na-Rn, def2-ECP vs PySCF and ORCA, FD gate (labels qm_z, qm_ecp)
+add_subdirectory(qm_uhf)  # Claude Generated (Nov 2026, stage 5b): UHF/UKS vs PySCF and ORCA, FD gate (labels qm_uhf, qm_uks)
+add_subdirectory(qm_stability)  # Claude Generated (Nov 2026): SCF level shift and wavefunction stability analysis (label qm_stability)
+add_subdirectory(qm_cosx)  # Claude Generated (Nov 2026): seminumerical COSX / RIJCOSX exchange (label qm_cosx)
 # Claude Generated (Oct 2026): property tests generated from the structure library (test_cases/struct_test_policy.json):
 # translation/rotation/permutation invariance, sum of forces and torque, finite-difference gradient, repeat and thread
 # independence, CPU against CUDA. The selection is made by scripts/gen_struct_tests.py at configure time.
@@ -1624,8 +1720,35 @@ if(Python3_Interpreter_FOUND)
                          $<TARGET_FILE:curcuma>
                          ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer_2x.xyz
                          ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer.xyz)
+        # The script passes -gfnff.rocm_disp_half false: the half D4 gather (default since Nov 30, 2026) is not used
+        # by the split helpers, so the single-device reference runs the full-row kernel the split compares against.
         set_tests_properties(gfnff_rocm_split_one_device
             PROPERTIES TIMEOUT 1200 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm" SKIP_RETURN_CODE 77)
+        # Claude Generated (Dec 2026): -gfnff.rocm_eeq_no_matrix (projected PCG without the N x N matrix) against the
+        # default path on polymer_2x (charges, energy, gradient; no d_A in the VRAM report). docs/ROCM_EEQ_NOMATRIX_2026-12.md
+        add_test(NAME gfnff_rocm_eeq_nomatrix
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_rocm_eeq_nomatrix.py
+                         $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_BINARY_DIR}/molecules/larger/polymer_2x.xyz)
+        set_tests_properties(gfnff_rocm_eeq_nomatrix
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm" SKIP_RETURN_CODE 77)
+        # Claude Generated (Dec 17, 2026): device PME (-gfnff.pme true) against the CPU PME and the device direct Ewald sum
+        # on a constructed orthorhombic water box (energy, gradient). docs/GFNFF_PME.md, section ROCm
+        add_test(NAME gfnff_rocm_pme
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_rocm_pme.py
+                         $<TARGET_FILE:curcuma>)
+        set_tests_properties(gfnff_rocm_pme
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
+        # Claude Generated (Dec 18, 2026): -gfnff.static_cn true, CPU and ROCm MD on a constructed periodic water box
+        # (force of the frozen-CN energy without the CN chain rule). docs/GFNFF_PME_ROCM_PORT.md
+        add_test(NAME gfnff_rocm_static_cn
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_rocm_static_cn.py
+                         $<TARGET_FILE:curcuma>)
+        set_tests_properties(gfnff_rocm_static_cn
+            PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
         # Native GFN2 on ROCm: -gpu_eigensolver_devices / -gpu_density_devices with two devices are refused with a
         # counted fallback (-gpu_strict exit 3), no multi-GPU eigensolver on ROCm.
         add_test(NAME xtb_rocm_multi_gpu_refusal

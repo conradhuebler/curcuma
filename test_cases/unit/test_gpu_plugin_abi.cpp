@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <dlfcn.h>
 #include <string>
+#include "test_env_compat.h" // setenv/unsetenv on Windows
 
 static int g_failures = 0;
 static void check(bool ok, const std::string& what)

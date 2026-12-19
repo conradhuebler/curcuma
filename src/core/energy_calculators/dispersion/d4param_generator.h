@@ -95,10 +95,14 @@ public:
      *        does not value-initialise and first-touch the whole list again (270 ms of a 9.5 M pair
      *        rebuild at 3456 H2O). Every field of every returned element is written by the pair pass,
      *        so the result equals the four-argument call bit for bit. nullptr = the four-argument call.
+     * @param compact_out Claude Generated (Dec 2026, H18): if set (and storage is null), the pairs go into it in
+     *        compact form (i, j, C6 + element-pair tables, D4CompactPairList) and the returned list is empty;
+     *        the values are those the full list would hold (same expressions), the full list never exists.
      */
     std::vector<GFNFFDispersion> GenerateDispersionPairsNative(
         const std::vector<int>& atoms, const Matrix& geometry_bohr,
-        CxxThreadPool* pool, int num_threads, std::vector<GFNFFDispersion>* storage);
+        CxxThreadPool* pool, int num_threads, std::vector<GFNFFDispersion>* storage,
+        D4CompactPairList* compact_out = nullptr);
 
     // Individual parameter accessors
     double getC6(int atom_i, int atom_j, int ref_i = 0, int ref_j = 0) const;
@@ -193,6 +197,26 @@ public:
     void requestFusedPairC6() { m_fused_requested = true; }
     /// View for FFWorkspace::setD4FusedC6View(); nullptr while the fused mode is not active.
     const D4FusedC6View* fusedPairC6View() const { return m_fused_active ? &m_fused_view : nullptr; }
+
+    /// Claude Generated (Dec 2026, large-system profiling): allocated bytes of the per-pair and
+    /// per-atom caches (vector capacities), for the GFN-FF verbosity-3 memory balance.
+    std::vector<std::pair<std::string, size_t>> memoryReport() const
+    {
+        auto v = [](const auto& x) { return x.capacity() * sizeof(typename std::decay_t<decltype(x)>::value_type); };
+        auto vv = [&](const std::vector<std::vector<double>>& x) {
+            size_t s = v(x);
+            for (const auto& e : x) s += v(e);
+            return s;
+        };
+        std::vector<std::pair<std::string, size_t>> r;
+        r.emplace_back("D4gen m_dc6dcn.pairs (index pairs, " + std::to_string(m_dc6dcn.pairs.size()) + ")", v(m_dc6dcn.pairs));
+        r.emplace_back("D4gen m_dc6dcn.dc6_di + dc6_dj", v(m_dc6dcn.dc6_di) + v(m_dc6dcn.dc6_dj));
+        r.emplace_back("D4gen per-atom caches (weights, dW, half-contraction, fused, C6 ref table)",
+                       vv(m_gaussian_weights) + vv(m_gaussian_weight_derivatives) + v(m_c6_half_g) + v(m_c6_half_dg)
+                       + v(m_fused_w) + v(m_fused_dw) + v(m_fused_w_d) + v(m_fused_dw_d) + v(m_fused_g_d) + v(m_fused_dg_d)
+                       + v(m_c6_flat_cache) + v(m_cn_values) + v(m_prev_cn_values));
+        return r;
+    }
 
     // Claude Generated (March 2026): GPU dc6dcn Phase 2 — expose weight arrays
     const std::vector<std::vector<double>>& getGaussianWeights() const { return m_gaussian_weights; }
@@ -337,6 +361,20 @@ public:
         }
     }
 
+    /**
+     * @brief Reference-charge variant of the D4 model (dftd4 d4_qmod).
+     *
+     * Gfn2 (default, unchanged behaviour): reference charges refq and secondary-system charges refh of the
+     * GFN2 variant (d4_refq, d4_refh_charges), what native GFN2 and tblite use. Eeq: clsq / clsh, the variant
+     * dftd4 uses with its EEQ(2019) charges for DFT-D4 (set_refq_eeq, set_refalpha_eeq; tables in
+     * d4_eeq_tables.h, dftd4 4.3.1). Switching invalidates the C6 reference cache (the alpha correction reads
+     * refh/clsh). The secondary-system zeta correction is applied only with setD4CovalentCN(true).
+     * Claude Generated (Oct 2026, WP12 stage 4).
+     */
+    enum class ChargeVariant { Gfn2, Eeq };
+    void setReferenceChargeVariant(ChargeVariant v);
+    ChargeVariant referenceChargeVariant() const { return m_charge_variant; }
+
     // Accumulate the D4 charge-response gradient Σ_A dEdq(A)·∂q_A/∂R into
     // grad_out (Hartree/Bohr). Valid only when the single-shot EEQ model was
     // used for the current geometry; otherwise a no-op.
@@ -413,6 +451,7 @@ private:
     // the C6 interpolation (see setD4CovalentCN / d4_ncoord.h).
     std::vector<double> m_precomputed_cn;   ///< one-shot CN from the device (setPrecomputedCovalentCN)
     bool m_use_d4_covalent_cn = false;
+    ChargeVariant m_charge_variant = ChargeVariant::Gfn2;  ///< WP12 stage 4: refq/refh (Gfn2) or clsq/clsh (Eeq)
 
     // Claude Generated: build the JSON d4_dispersion_pairs / ATM-triple lists.
     // On by default for GFN-FF; native GFN2 turns it off (setBuildPairLists).

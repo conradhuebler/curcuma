@@ -83,6 +83,10 @@ public:
     /// Selected HIP device id, or -1 if none.
     int deviceId() const;
 
+    /// Per-phase device timings of CURCUMA_GPU_PROFILE as a table, "" when disabled or empty.
+    /// Claude Generated (Nov 30, 2026).
+    std::string profileReport() const;
+
     /// Make this context's device current on the calling thread (per-thread in HIP, as in
     /// CUDA). Claude Generated (Sep 2026, multi-GPU).
     bool bindDevice() const;
@@ -138,6 +142,25 @@ public:
     /// fixed-point integers (2^-52, the CUDA gfix_add scheme), independent of thread arrival order;
     /// false: FP64 atomicAdd. A contribution outside the range fails the call (host fallback).
     void setFixedPoint(bool on);
+    /**
+     * @brief Kernel and precision switches of the ROCm SCF that were environment variables until Dec 3, 2026
+     *        (Claude Generated, Dec 3, 2026). Filled from the -xtb.rocm_* PARAMs (native_xtb_method.h) by
+     *        XtbHipComputationalMethod; the member defaults equal the PARAM defaults. Per context, so two methods of
+     *        one process may differ, except solver_lock and stream_sync, which switch a process-wide flag on (never
+     *        off). Call before the first geometry.
+     */
+    struct RocmSwitches {
+        int  ozaki_slices = 0;          ///< -xtb.rocm_ozaki_slices: int8 slices of the FP64 GEMM emulation, 0 off, 4..9
+        long ozaki_min_n = 1500;        ///< -xtb.rocm_ozaki_min_n: emulate only when m n k >= min_n^3
+        long ozaki_reserve_mb = 256;    ///< -xtb.rocm_ozaki_reserve_mb: device memory left free when buffers grow
+        bool density_fp32 = false;      ///< -xtb.rocm_density_fp32: density of FP32 SCF steps in FP32
+        int  pbc_pseudo_fp64 = 2;       ///< -xtb.rocm_pbc_pseudo_fp64: 0 off, 1 raw, 2 ritz (FP64 pseudo step with a cell)
+        int  int_screen = 1;            ///< -xtb.rocm_int_screen: 0 former S/H0 kernel, 1 screened + mirrored, 2 screened
+        bool atm_fast = true;           ///< -xtb.rocm_atm_fast: per-entry factor ATM kernel (k_d4_atm_nl_bf)
+        bool solver_lock = false;       ///< -xtb.rocm_solver_lock: process-wide, OR (rocm_solver_guard.h)
+        bool stream_sync = false;       ///< -xtb.rocm_stream_sync: process-wide, OR (rocm_solver_guard.h)
+    };
+    void setRocmSwitches(const RocmSwitches& s);
     /// A7 (Claude Generated, Nov 24, 2026): screened AO-pair storage of S, H0 and the GFN2 multipole integrals,
     /// port of the CUDA XtbGpuContext::setSparseIntegrals (cuda/xtb_gpu_context.cu). mode 0 = dense (ROCm default),
     /// 1 = auto (screened when fewer than 50 % of the AO pairs survive), 2 = always screened. Call before beginBasis.

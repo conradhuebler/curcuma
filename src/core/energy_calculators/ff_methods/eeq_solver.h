@@ -35,12 +35,16 @@
 #include "ewald.h"              // periodic EEQ matrix (B3, Nov 2026): EwaldSum, EwaldParameters
 #include "eeq_phase2_reg.h"     // eeq_phase2_reg (Dec 4, 2026): short-contact regularisation of the Phase-2 matrix
 #include "src/tools/pbc_utils.h"
+#include "gfnff_cutoffs.h"      // Dec 2026 (LG0a): GFNFFCutoffs::kEEQCutoffMinAtoms
 
 #include <Eigen/Dense>
 #include <deque>
 #include <functional>
 #include <string>
 #include <vector>
+#include <functional>
+#include <queue>
+#include <utility>
 #include <memory>
 #include <optional>
 
@@ -791,6 +795,10 @@ public:
     /// (nfrag==1 and max|topology_charges| < 0.5 e). Pass a negative value
     /// to clear the override and fall back to the ConfigManager default.
     void setEEQDistanceCutoff(double cutoff) { m_eeq_distance_cutoff_override = cutoff; }
+    /// Claude Generated (Dec 2026, lgfnff LG0a): the cutoff from GFNFF::cutoffs() (one source for the
+    /// solver, the explicit Coulomb pair list and the GPU); negative = read the ConfigManager value
+    /// (standalone use). The auto override above still wins.
+    void setEEQDistanceCutoffBase(double cutoff) { m_eeq_distance_cutoff_base = cutoff; }
 
     /// WP-EEQ-Cache (May 2026): invalidate cached Cholesky factor.
     /// Call after setMolecule() or topology rebuild to force refactorization on next step.
@@ -809,7 +817,7 @@ public:
 
     /// WP-EEQ-Matrix-Cache (May 2026): invalidate cached A_nn off-diagonal.
     /// Call after topology rebuild to force matrix re-build on next Phase 2.
-    void invalidateMatrixCache() { m_A_cache_valid = false; }
+    void invalidateMatrixCache() { m_A_cache_valid = false; clearPpcgHistory(); }   // H8: also the ppcg start history
 
     /// WP-FF-DistMatrix-Sharing (May 2026): consume externally-computed packed
     /// lower-triangular distance array (srab[i*(i+1)/2 + j] for i > j, Bohr).
@@ -821,6 +829,8 @@ public:
     {
         m_external_srab = srab;
         m_external_srab_too_close = too_close;
+        m_inline_distances = false;
+        m_inline_plain = false;
     }
 
     /// Claude Generated (Nov 2026, coulomb_14_oo_scale): pairs (i, j) whose off-diagonal entry of the Phase-2
@@ -844,6 +854,42 @@ public:
     /// only, no effect on any result; SimpleMD prints the difference over a run (early warning of the EEQ pole).
     static long long phase2ImplausibleCount();
     static long long phase2RatioRejectCount();
+
+    /**
+     * @brief Phase 2 computes r_ij inside the Coulomb-matrix build instead of reading a packed
+     *        distance buffer (Claude Generated, Dec 2026, lever H4).
+     *
+     * Same value as GFNFF::computeSharedDistances (r = sqrt(fma(dz,dz,fma(dy,dy,dx*dx))), dx = x_i - x_j
+     * of the geometry passed to calculateFinalCharges), so the matrix is bitwise the one built from the
+     * buffer; the N(N+1)/2 buffer (2.5 GB at 25k atoms) and its pass disappear. The atoms-too-close test
+     * (r < 1e-10) runs inside the build; the solve then returns the same fallback charges after the build
+     * instead of before it. Reset by setExternalDistances(). Not usable with the off-diagonal matrix cache
+     * (no build on a cache hit, see inlineDistancesUsable()).
+     */
+    void setInlineDistances(bool on) const { m_inline_distances = on; }
+
+    /**
+     * @brief Inline distances with the rounding of the solver's own distance buffer (Claude Generated, Dec 2026, P2-2).
+     *
+     * The own buffer (topology set-up, no external distances) forms r = sqrt(dx*dx + dy*dy + dz*dz) without
+     * contraction, the H4 inline mode and GFNFF::computeSharedDistances use the explicit FMA order; the two differ in
+     * the last bit. With plain = true the inline build uses the own buffer's expression, so the set-up charges are
+     * bitwise those of the buffer path while the N(N+1)/2 buffer is not allocated. Reset by setExternalDistances().
+     */
+    void setInlineDistancesPlain(bool plain) const { m_inline_plain = plain; }
+    bool inlineDistancesPlain() const { return m_inline_plain; }
+    /// Claude Generated (Dec 2026, P2-2): current inline-distance flag (restored by the topology set-up after its Phase 2).
+    bool inlineDistances() const { return m_inline_distances; }
+
+    /// Claude Generated (Dec 2026, H4): true when setInlineDistances(true) is allowed (matrix cache off).
+    bool inlineDistancesUsable() const { return !(m_matrix_rebuild_eps > 0.0); }
+
+    /// Claude Generated (Dec 2026): free the solver's own packed distance buffer
+    /// (m_phase2_distances, N(N+1)/2 doubles = 2.5 GB at 25k atoms). It is only written and read
+    /// by a calculateFinalCharges call without external distances (the topology set-up); every
+    /// energy call afterwards reads the caller's buffer. Such a call reallocates it on demand and
+    /// overwrites every slot it reads, so releasing it never changes a result.
+    void releaseOwnDistanceBuffer() const { Eigen::VectorXd().swap(m_phase2_distances); }
 
     /// WP5 (June 2026): self-consistent implicit-solvation reaction field. When set,
     /// calculateFinalCharges adds this symmetric nat×nat Born matrix B into the
@@ -904,9 +950,10 @@ public:
     /// WP-S3 (May 2026): effective Coulomb-matrix cutoff used by the
     /// sparsification (override wins, otherwise the ConfigManager value).
     double getEEQDistanceCutoffEffective() const {
-        return (m_eeq_distance_cutoff_override >= 0.0)
-                   ? m_eeq_distance_cutoff_override
-                   : m_config.get<double>("eeq_distance_cutoff", 0.0);
+        if (m_eeq_distance_cutoff_override >= 0.0)
+            return m_eeq_distance_cutoff_override;
+        return (m_eeq_distance_cutoff_base >= 0.0) ? m_eeq_distance_cutoff_base
+                                                   : m_config.get<double>("eeq_distance_cutoff", 0.0);
     }
 
     bool m_rec_p1_def = false;     ///< rev_react_p1_definite (Nov 2026)
@@ -1187,6 +1234,22 @@ private:
         const std::optional<TopologyInput>& topology
     ) const;
 
+    /// Claude Generated (Dec 2026): bond graph and one-row Dijkstra of the topological distances,
+    /// shared by computeTopologicalDistancesSparse and the row-wise Phase-1 matrix build
+    /// (definitions and arithmetic notes in eeq_solver.cpp).
+    struct TopoGraphEdge { int to; float weight; };
+    using TopoGraph = std::vector<std::vector<TopoGraphEdge>>;
+    using TopoDijkstraQueue = std::priority_queue<std::pair<float, int>, std::vector<std::pair<float, int>>,
+                                                  std::greater<std::pair<float, int>>>;
+    /// Undirected graph, float32 weights r_cov(i) + r_cov(j) in Angstrom.
+    static TopoGraph buildTopologicalGraph(const std::vector<int>& atoms, const TopologyInput& topology);
+    /// float32 path lengths from src into dist[0..N) (RABD_CUTOFF where unreached); pq must be empty.
+    static void topologicalDistanceRow(int src, const TopoGraph& adj, float* dist, TopoDijkstraQueue& pq);
+    /// Cutoff at TDIST_THR and scaling RFGOED1 * d / autoaa (Bohr) of one path length.
+    static double topologicalDistanceToBohr(float rij);
+    /// Verbosity-3 dump of the first five rows (stderr).
+    static void printTopologicalDistanceHead(const TopoGraph& adj, int natoms);
+
     /**
      * @brief Compute topological distances via multi-source Dijkstra (O(N·E·logN))
      *
@@ -1301,7 +1364,53 @@ public:
 
     long localInverseRuntimeFallbacks() const { return m_localinv_runtime_fallbacks; }
 
+    /**
+     * @brief Phase timings of the last non-periodic Phase-2 solve (calculateFinalCharges).
+     *
+     * Claude Generated (Dec 2026, large-system profiling): filled only while the CurcumaLogger
+     * verbosity is >= 3 at the start of calculateFinalCharges (no clock reads otherwise). Timing
+     * only: no value of the solve depends on it. All times wall clock in ms.
+     */
+    struct Phase2Profile {
+        bool valid = false;
+        int natoms = 0, nfrag = 0;
+        double corrections_ms = 0.0;     ///< dxi, dgam, pi/amide detection, chi/gam vectors
+        double srab_ms = 0.0;            ///< distance buffer: own build, or too-close scan of the external one
+        bool external_srab = false;      ///< true: GFNFF::m_shared_srab was read in place
+        double matrix_ms = 0.0;          ///< N x N Coulomb block (tiled build, or copy from the off-diagonal cache)
+        bool matrix_from_cache = false;  ///< off-diagonal cache hit (eeq_matrix_rebuild_eps > 0)
+        double matrix_cache_store_ms = 0.0; ///< snapshot of the N x N block into the cache
+        double constraints_rhs_ms = 0.0; ///< constraint rows/columns (zeroing + 1.0 entries unless deferred), atom->fragment map, RHS
+        bool constraints_deferred = false;
+        double dispatch_ms = 0.0;        ///< dispatchSolve() total (the linear solve)
+        double plausibility_ms = 0.0;    ///< NaN check and the two q^T A q forms of the plausibility test
+        double total_ms = 0.0;           ///< whole calculateFinalCharges call
+        // Projected PCG internals (only when the solve ran through solveWithProjectedPCG)
+        bool ppcg = false;
+        double ppcg_total_ms = 0.0;      ///< solveWithProjectedPCG() total
+        double ppcg_setup_ms = 0.0;      ///< fragment map, Jacobi diagonal, matvec scratch
+        double localinv_ms = 0.0;        ///< rebuild test + build of the local-inverse preconditioner
+        bool localinv_rebuilt = false;
+        double matvec_ms = 0.0;          ///< all dense matvecs (incl. start residual and true-residual check)
+        int n_matvec = 0;
+        double project_ms = 0.0;         ///< fragment-mean projections
+        double precond_ms = 0.0;         ///< preconditioner applications
+        int n_precond = 0;
+        int iters = 0, iters_discarded = 0;
+        size_t matvec_scratch_bytes = 0; ///< transient mv_tpart + mv_own of this call
+    };
+    const Phase2Profile& lastPhase2Profile() const { return m_p2prof; }
+
+    /**
+     * @brief Sizes of the large buffers the solver holds (bytes), for the verbosity-3 memory balance.
+     * Claude Generated (Dec 2026). Reports capacities/allocations, not touched pages.
+     */
+    std::vector<std::pair<std::string, size_t>> memoryReport() const;
+
 private:
+    mutable Phase2Profile m_p2prof;   ///< see lastPhase2Profile() (Claude Generated, Dec 2026)
+    mutable bool m_p2prof_on = false; ///< verbosity >= 3 at the start of the current calculateFinalCharges
+    mutable bool m_phase2_distances_written = false; ///< own distance buffer was ever filled (else only reserved)
 
     Vector solveWithSchurCholesky(
         const MatrixCRef& A_nn,
@@ -1414,6 +1523,7 @@ private:
     bool m_allow_unconverged;         ///< Allow continuing with unconverged charges (Claude Generated Apr 2026)
     bool m_skip_phase2;               ///< Skip Phase 2 and use Phase 1 topology charges directly (Claude Generated Apr 2026)
     EEQSolveMethod m_solve_method;    ///< Linear solve algorithm selection
+    double m_eeq_distance_cutoff_base = -1.0;      ///< LG0a (Dec 2026): GFNFF::cutoffs() value, -1 = config
     double m_eeq_distance_cutoff_override = -1.0;  ///< WP-S3: post-init cutoff override (-1 = use config)
     double m_refactor_eps = 0.0;        ///< WP-EEQ-Cache: max displacement (Bohr) before re-factorizing; 0 = cache off (default since Sep 27, 2026)
     int    m_refactor_force_every = 0;  ///< WP-EEQ-Cache: force refactorization every N steps (0 = disabled)
@@ -1439,6 +1549,25 @@ private:
     std::shared_ptr<LocalInversePreconditioner> m_localinv;  ///< last build (also a failed one)
     const Matrix* m_ppcg_geometry = nullptr;  ///< Phase-2 geometry (Bohr) during dispatchSolve; null in Phase 1
     const std::vector<int>* m_ppcg_atom_frag = nullptr;  ///< Phase-2 atom -> fragment (0-based, -1 none) during dispatchSolve
+    struct PackedUpperBlocks;                            // defined with the Phase-2 buffers below
+    /// Claude Generated (Dec 2026, size-limit plan B5): Phase-1 matrix without N^2 storage. All pairs beyond the 12 A
+    /// bond-path cutoff have the same distance R0 and, where erf(R0/sqrt(a_i+a_j)) = 1, the same element c = 1/R0, so
+    /// A = c (J - I) + diag(d) + S with S sparse (near pairs, A_ij - c, both triangles in CSR).
+    struct Phase1Sparse {
+        double c = 0.0;                 ///< element of a far pair
+        std::vector<double> diag;       ///< A_ii
+        std::vector<size_t> rowptr;     ///< CSR of S
+        std::vector<int> col;
+        std::vector<double> val;
+    };
+    const Phase1Sparse* m_ppcg_sparse = nullptr;         ///< set by the Phase-1 caller during dispatchSolve
+    const PackedUpperBlocks* m_ppcg_packed = nullptr;    ///< Dec 2026 (H5): packed A_nn for the projected PCG (Phase 2), else null
+    /// Claude Generated (Dec 2026, P2-1): m_ppcg_packed holds the Phase-1 matrix; the CG product then uses the dense
+    /// tile kernels on views into the block rows (bitwise the product with the full matrix), not ppcgRowFused.
+    bool m_ppcg_packed_tiles = false;
+    /// P2-1: set by the Phase-1 caller; expands its packed matrix into the full augmented A that dispatchSolve
+    /// received, before a direct-solver fallback (Phase 2 expands m_phase2_packed with expandPackedPhase2 instead).
+    std::function<void()> m_packed_fallback_expand;
     CxxThreadPool* m_ppcg_pool = nullptr;     ///< pool for the parallel build (dispatchSolve)
     /// Claude Generated (Oct 2026): Phase-2 matrix whose constraint block was not written because the
     /// projected PCG does not read it; filled by fillDeferredConstraintBlock before a direct-solver fallback.
@@ -1475,7 +1604,31 @@ private:
     mutable bool m_eeq_extrap_cited = false;     ///< one-shot citation guard
     mutable long m_pcg_extrap_count = 0;         ///< #PCG solves that used the multi-step warm-start
 
+    // Claude Generated (Dec 2026, H8): the same extrapolation for the start vector of the Phase-2 projected PCG
+    // (CPU). With eeq_extrapolation none nothing below is read or written (start = m_ppcg_last_q as before).
+    // History: converged Phase-2 charges, newest first; cleared by any Phase-1 ppcg solve, invalidateMatrixCache(),
+    // a change of N/nfrag/fragment map, a jump above eeq_extrapolation_max_step_bohr, an irregular step and a solve
+    // that needed more than 2 iterations above the previous one. See docs/GFNFF_EEQ_WARMSTART_2026-12-16.md.
+    std::deque<Vector> m_ppcg_q_hist;            ///< H8: converged Phase-2 charges, front = newest
+    Matrix m_ppcg_hist_geom;                     ///< H8: geometry (Bohr) of m_ppcg_q_hist.front()
+    std::vector<int> m_ppcg_hist_frag;           ///< H8: atom -> fragment map of the history
+    double m_ppcg_hist_step = 0.0;               ///< H8: |x_n - x_(n-1)| (Frobenius, Bohr) of the newest step, 0 = none
+    int m_ppcg_hist_last_iters = -1;             ///< H8: iterations of the previous Phase-2 solve (-1 = none)
+    double m_eeq_extrap_max_step = 0.5;          ///< H8: eeq_extrapolation_max_step_bohr
+    long m_ppcg_extrap_count = 0;                ///< H8: Phase-2 ppcg solves started from an extrapolation
+    long m_ppcg_extrap_resets = 0;               ///< H8: history resets by a guard
+    /// H8: drop the Phase-2 start-vector history (no effect on the default start).
+    /// H8: extrapolated Phase-2 start vector from m_ppcg_q_hist for geometry X (Bohr) and fragment map frag, or an
+    /// empty vector (too little history or a guard fired; the guards clear the history). step returns
+    /// |X - newest history geometry| (Frobenius, Bohr, 0 without history), reason a short tag for the diagnostic line.
+    Vector ppcgExtrapolatedStart(const Matrix& X, const std::vector<int>& frag, double& step, const char*& reason);
+    void clearPpcgHistory() { m_ppcg_q_hist.clear(); m_ppcg_hist_geom.resize(0, 0); m_ppcg_hist_frag.clear(); m_ppcg_hist_step = 0.0; m_ppcg_hist_last_iters = -1; }
+
 public:
+    /// H8 (Dec 2026): Phase-2 ppcg solves whose start vector came from eeq_extrapolation (test hook).
+    long ppcgExtrapolationCount() const { return m_ppcg_extrap_count; }
+    /// H8 (Dec 2026): history resets by a guard (jump, irregular step, system change, slower solve).
+    long ppcgExtrapolationResets() const { return m_ppcg_extrap_resets; }
     /// Number of PCG solves whose initial guess was built by multi-step extrapolation
     /// (0 when eeq_extrapolation=none or before the history is long enough). Test hook.
     long pcgExtrapolationCount() const { return m_pcg_extrap_count; }
@@ -1530,9 +1683,79 @@ private:
     //   Diagonal slot exists but is never written (atom self-distance is meaningless;
     //   Coulomb diagonal is built from gam_corrected + TSQRT2PI/sqrt(alpha) separately).
     //   Matches the convention used by GFNFF::triIdx / m_shared_srab / m_external_srab.
-    mutable Eigen::VectorXd m_phase2_distances;  ///< packed lower-triangular distance buffer
-    mutable Matrix m_phase2_A;           ///< (N+nfrag)×(N+nfrag) augmented matrix buffer
+    mutable Eigen::VectorXd m_phase2_distances;  ///< packed lower-triangular distance buffer (allocated on demand, Dec 2026)
+    mutable Matrix m_phase2_A;           ///< (N+nfrag)×(N+nfrag) augmented matrix buffer (empty while m_phase2_packed holds A_nn)
     mutable Vector m_phase2_rhs;         ///< (N+nfrag) RHS vector buffer
+
+    /**
+     * @brief Upper block-row storage of the symmetric N x N Phase-2 Coulomb block (Claude Generated, Dec 2026, H5).
+     *
+     * Block row I (rows I*block .. I*block+block-1) keeps the columns j >= I*block, row-major with stride
+     * stride[I]: element (i, j) is data[off[I] + (i - I*block)*stride[I] + (j - I*block)]. This is everything
+     * the projected PCG reads (matvec tiles J >= I, diagonal, local-inverse blocks read as (min, max)) and
+     * the tiled plausibility pass, about half the full matrix. stride and off are chosen so that every
+     * element has the same address modulo 64 bytes as in the full (N+nfrag)-wide matrix (the BLAS kernels
+     * then see the same alignment). Only on the projected-PCG path (see EEQSolver::phase2PackedUsable);
+     * a direct-solver fallback expands it into m_phase2_A first (expandPackedPhase2).
+     */
+    struct PackedUpperBlocks {
+        int n = 0;                       ///< atoms
+        int block = 64;                  ///< rows per block row (= ppcg matvec tile = matrix build tile)
+        bool active = false;             ///< data holds the current A_nn
+        std::vector<size_t> off;         ///< per block row: index of element (I*block, I*block)
+        std::vector<size_t> stride;      ///< per block row: row stride (doubles)
+        Eigen::VectorXd data;            ///< 64-byte aligned (Eigen allocator)
+        /// Claude Generated (Dec 2026, C1): -gfnff.eeq_fp32 keeps the same layout in FP32 (fdata, element (i, j) at
+        /// the same index as in data); data is then empty. Entries are formed in FP64 and rounded once.
+        bool fp32 = false;
+        Eigen::VectorXf fdata;
+        const float* rowf(int i) const { const int I = i / block; return fdata.data() + off[I] + static_cast<size_t>(i - I * block) * stride[I] - static_cast<size_t>(I) * block; }
+        float* rowf(int i) { const int I = i / block; return fdata.data() + off[I] + static_cast<size_t>(i - I * block) * stride[I] - static_cast<size_t>(I) * block; }
+        /// A(i, j) of the FP32 matrix as double (read from the stored upper side).
+        double atf(int i, int j) const { return static_cast<double>(i <= j ? rowf(i)[j] : rowf(j)[i]); }
+        /// Pointer p with p[j] = A(i, j) for j >= (i / block) * block.
+        const double* row(int i) const { const int I = i / block; return data.data() + off[I] + static_cast<size_t>(i - I * block) * stride[I] - static_cast<size_t>(I) * block; }
+        double* row(int i) { const int I = i / block; return data.data() + off[I] + static_cast<size_t>(i - I * block) * stride[I] - static_cast<size_t>(I) * block; }
+        /// A(i, j) of the symmetric matrix (read from the stored upper side).
+        double at(int i, int j) const { return i <= j ? row(i)[j] : row(j)[i]; }
+        /// Lay out for n atoms; ld = width of the full augmented matrix (alignment reference). Allocates only on size change.
+        /// use_fp32 (C1): allocate fdata instead of data.
+        void layout(int n_atoms, int ld, bool use_fp32 = false);
+    };
+    /// Claude Generated (Dec 2026, C1): inputs of the matrix-free FP64 product with the Phase-2 matrix (-gfnff.eeq_fp32),
+    /// set by calculateFinalCharges around dispatchSolve; the elements are formed by the statements of the matrix build.
+    struct Phase2FreeInputs {
+        const Matrix* geometry = nullptr;   ///< Bohr, N x 3 row-major
+        const double* alpha = nullptr;      ///< alpha_corrected
+        const double* gam = nullptr;        ///< gam_corrected
+        double cutoff_sq = 0.0;             ///< EEQ_CUTOFF_SQ of the build (0 = none)
+        bool farfield = true;               ///< farfield_shortcut
+    };
+    Phase2FreeInputs m_fp32_free_in;
+    bool   m_eeq_fp32 = false;              ///< C1: -gfnff.eeq_fp32 (default false)
+    int    m_fp32_variant = 2;              ///< CURCUMA_EEQ_FP32_VARIANT 1 | 2 | 3 (measurement switch)
+    double m_fp32_rho = 1e-3;               ///< CURCUMA_EEQ_FP32_RHO (variant 2 round end)
+    int    m_fp32_max_free = 1;             ///< CURCUMA_EEQ_FP32_MAXFREE (0 = no cap)
+    long   m_fp32_free_matvecs = 0;         ///< matrix-free FP64 products, all solves
+    double m_fp32_free_ms = 0.0;            ///< their wall time
+    /// Claude Generated (Dec 2026, C2-2): -gfnff.eeq_matrix_free (default false). On the projected-PCG path the
+    /// Phase-2 matrix is not stored at all (neither FP64 nor FP32): every CG product, the Jacobi diagonal, the
+    /// local-inverse blocks and the plausibility quadratic forms form the elements from m_fp32_free_in. Wins over
+    /// m_eeq_fp32. A direct-solver fallback forms the full (N+nfrag)^2 FP64 matrix once (expandPackedPhase2).
+    bool   m_eeq_matrix_free = false;
+    mutable bool m_phase2_free_active = false;  ///< C2-2: the current Phase-2 solve has no stored matrix
+    mutable long m_free_fallbacks = 0;          ///< C2-2: direct-solver fallbacks that formed the full matrix
+    bool   m_matrix_free_skip_reported = false; ///< C2-2: "not used on this path" printed once
+    /// C2-2: q1^T A q1 and q2^T A q2 of the Phase-2 atom block, elements formed on the fly (plausibility test only).
+    void phase2FreeQuadForms(const Matrix& geometry_bohr, const double* alpha, const double* gam, double cutoff_sq,
+                             bool farfield, const double* q1, const double* q2, int natoms, CxxThreadPool* pool,
+                             int num_threads, double& quad1, double& quad2) const;
+    /// C1: FP64 element (i, j), i != j, of the Phase-2 matrix by the build's statements (inline distances).
+    double phase2OffdiagFree(int i, int j) const;
+    mutable PackedUpperBlocks m_phase2_packed;
+    /// Claude Generated (Dec 2026, H5): copy the packed A_nn into a full m_phase2_A (both triangles) and fill the
+    /// deferred constraint block, for a direct-solver fallback after a failed projected PCG; frees the packed data.
+    void expandPackedPhase2(int natoms, int nfrag) const;
     mutable int m_phase2_buf_natoms = 0; ///< Atom count for current buffer size
     mutable int m_phase2_buf_nfrag = 0;  ///< Fragment count for current buffer size
 
@@ -1571,6 +1794,8 @@ private:
     /// recomputing the O(N^2) sqrt loop.
     const Eigen::VectorXd* m_external_srab = nullptr;
     const bool* m_external_srab_too_close = nullptr; ///< atoms-too-close flag of m_external_srab (owner GFNFF)
+    mutable bool m_inline_distances = false;          ///< Dec 2026 (H4): r_ij computed in the Phase-2 build, see setInlineDistances()
+    mutable bool m_inline_plain = false;              ///< Dec 2026 (P2-2): inline r_ij with the own buffer's rounding (set-up)
 
     /// WP5 (June 2026): implicit-solvation reaction-field Born matrix (nat×nat),
     /// added to the EEQ matrix in calculateFinalCharges. nullptr = gas phase.
@@ -1625,11 +1850,40 @@ private:
 
 
     /// Ensure buffers are large enough. Only reallocates if size changed.
-    void ensurePhase2Buffers(int natoms, int nfrag) const {
+    /// packed (Dec 2026, H5): A_nn goes into m_phase2_packed and the full m_phase2_A is released.
+    /// matrix_free (Dec 2026, C2-2): neither A_nn nor the packed storage is kept, only the right-hand side.
+    void ensurePhase2Buffers(int natoms, int nfrag, bool packed = false, bool matrix_free = false) const {
+        if (matrix_free) {
+            if (m_phase2_rhs.size() != natoms + nfrag) m_phase2_rhs.resize(natoms + nfrag);
+            if (m_phase2_A.size() > 0) m_phase2_A.resize(0, 0);
+            m_phase2_buf_natoms = m_phase2_buf_nfrag = -1;   // a later full-matrix call reallocates
+            if (m_phase2_packed.data.size() > 0) Eigen::VectorXd().swap(m_phase2_packed.data);
+            if (m_phase2_packed.fdata.size() > 0) Eigen::VectorXf().swap(m_phase2_packed.fdata);
+            m_phase2_packed.n = 0;
+            m_phase2_packed.fp32 = false;
+            m_phase2_packed.active = false;
+            return;
+        }
+        if (packed) {
+            if (m_phase2_rhs.size() != natoms + nfrag) m_phase2_rhs.resize(natoms + nfrag);
+            if (m_phase2_A.size() > 0) m_phase2_A.resize(0, 0);
+            m_phase2_buf_natoms = m_phase2_buf_nfrag = -1;   // a later full-matrix call reallocates
+            m_phase2_packed.layout(natoms, natoms + nfrag, m_eeq_fp32);
+            return;
+        }
+        if (m_phase2_packed.data.size() > 0) {
+            Eigen::VectorXd().swap(m_phase2_packed.data);
+            m_phase2_packed.n = 0;
+        }
+        if (m_phase2_packed.fdata.size() > 0) {   // C1 (Dec 2026)
+            Eigen::VectorXf().swap(m_phase2_packed.fdata);
+            m_phase2_packed.n = 0;
+        }
+        m_phase2_packed.active = false;
         if (natoms != m_phase2_buf_natoms || nfrag != m_phase2_buf_nfrag) {
             int m = natoms + nfrag;
-            // WP-FF-Packed-Triangular: packed lower-triangular = N(N+1)/2 doubles.
-            m_phase2_distances.resize(static_cast<Eigen::Index>(natoms) * (natoms + 1) / 2);
+            // Dec 2026: m_phase2_distances is no longer sized here; calculateFinalCharges allocates
+            // it only on the path that writes it (no external distances), see releaseOwnDistanceBuffer().
             m_phase2_A.resize(m, m);
             m_phase2_rhs.resize(m);
             m_phase2_buf_natoms = natoms;

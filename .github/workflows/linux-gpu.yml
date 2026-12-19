@@ -84,6 +84,14 @@ jobs:
             docker run --rm -v "$PWD:/w" ubuntu:22.04 /w/smoke/curcuma-$ISA/curcuma \
               -sp /w/test_cases/structures/medium/butane.anti.xyz -method gfnff $g 2>&1 | tail -n 12
           done
+          # GFN2 runs the LAPACK eigensolver: MKL_VERBOSE names the oneMKL build and the kernels used,
+          # the loader log which MKL files came from the archive (the dlopened CPU kernels included).
+          docker run --rm -v "$PWD:/w" -e MKL_VERBOSE=1 -e LD_DEBUG=files -e LD_DEBUG_OUTPUT=/w/ld ubuntu:22.04 \
+            /w/smoke/curcuma-$ISA/curcuma -sp /w/test_cases/structures/medium/butane.anti.xyz -method gfn2 > gfn2.log 2>&1 \
+            || { tail -n 30 gfn2.log; exit 1; }
+          grep -m1 "MKL_VERBOSE oneMKL" gfn2.log || { echo "no oneMKL in the GFN2 run"; exit 1; }
+          grep -m2 "DSYEVD\|DGEMM" gfn2.log || true; grep -i "total energy\|energy:" gfn2.log | tail -n 2 || true
+          sudo grep -ho 'file=[^ ]*libmkl_[a-z0-9_]*[^ ]*' ld.* | sort -u | sed 's|file=.*/||' | tr '\n' ' '; echo
 
       # AppImage of the executable archive only (the libraries are already bundled flat with
       # RUNPATH $ORIGIN, so AppRun just starts the binary). The GPU plugins are not inside;

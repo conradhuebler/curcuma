@@ -826,9 +826,9 @@ GFNFF::GFNFFTorsionParams GFNFF::getGFNFFTorsionParameters(
         const TopologyInfo& topo = getCachedTopology();
 
         if (!topo.pi_bond_orders.empty()) {
-            int pibo_idx = lin(j_atom_idx, k_atom_idx);
+            const std::int64_t pibo_idx = lin(j_atom_idx, k_atom_idx);   // 64-bit (Dec 2026)
 
-            if (pibo_idx >= 0 && pibo_idx < static_cast<int>(topo.pi_bond_orders.size())) {
+            if (pibo_idx >= 0 && pibo_idx < topo.pi_bond_orders.size()) {
                 double pibo = topo.pi_bond_orders[pibo_idx];
                 central_pibo = pibo;
 

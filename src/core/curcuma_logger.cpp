@@ -34,10 +34,10 @@
 #define curcuma_fileno _fileno
 #else
 #include <unistd.h> // for isatty
-#include "src/core/output_symbols.h"
 #define curcuma_isatty isatty
 #define curcuma_fileno fileno
 #endif
+#include "src/core/output_symbols.h" // all platforms (was in the POSIX branch only)
 
 // Static member definitions - Claude Generated
 int CurcumaLogger::m_verbosity = 1;

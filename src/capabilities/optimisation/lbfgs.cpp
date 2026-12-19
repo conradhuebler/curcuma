@@ -270,6 +270,11 @@ Vector LBFGS::diisExtrapolation()
     for (int i = 0; i < numErrors; ++i) {
         diisSolution += coeff[i] * m_diis_solutions[i];
     }
+    // Claude Generated (Dec 2026): sum c_i = 1 holds only to the accuracy of the (possibly ill-conditioned) solve,
+    // which moved held coordinates by up to 3e-4 A; a held coordinate keeps its value exactly.
+    for (int k = 0; k < diisSolution.size() && k < m_constraints.size(); ++k)
+        if (m_constraints[k] == 0.0)
+            diisSolution[k] = m_current_coordinates[k];
 
     return diisSolution;
 }
@@ -399,7 +404,11 @@ Vector LBFGS::LBFGSStep()
 {
     double energy = m_energy;
     if (stepCount == 0) {
-        getEnergyGradient(m_current_coordinates);
+        // Claude Generated (Dec 2026): the Armijo reference is the energy AT the start point. It used to be the
+        // m_energy of before any evaluation (0 after initialize()), so the first backtracking search accepted any
+        // negative energy, i.e. a full unit step even uphill; with a stiff restraint that step raised the energy
+        // by 0.2 Eh and the driver's max_energy_rise guard ended the run at the start structure.
+        energy = getEnergyGradient(m_current_coordinates);
         m_search_direction = -m_gradient;
     } else {
         // 🧪 L-BFGS Two-Loop Recursion - Nocedal & Wright Algorithm 7.4 - Claude Corrected
@@ -653,6 +662,10 @@ double LBFGS::getEnergy(const Vector& x)
         return 0;
     }
     fx = m_interface->CalculateEnergy(false);
+    if (m_extra_energy) { // Claude Generated (Dec 2026): driver restraints, energy only needed here
+        Vector unused = Vector::Zero(3 * m_atoms);
+        fx += m_extra_energy(x, unused);
+    }
     m_energy = fx;
     return fx;
 }
@@ -671,19 +684,26 @@ double LBFGS::getEnergyGradient(const Vector& x)
     m_error = std::isnan(fx);
 
     for (int i = 0; i < m_atoms; ++i) {
-        m_gradient[3 * i + 0] = gradient(i, 0) * (m_constraints[i]);
-        m_gradient[3 * i + 1] = gradient(i, 1) * (m_constraints[i]);
-        m_gradient[3 * i + 2] = gradient(i, 2) * (m_constraints[i]);
+        m_gradient[3 * i + 0] = gradient(i, 0);
+        m_gradient[3 * i + 1] = gradient(i, 1);
+        m_gradient[3 * i + 2] = gradient(i, 2);
     }
+    // Claude Generated (Dec 2026): restraints of the driver, before the constraints mask them.
+    if (m_extra_energy)
+        fx += m_extra_energy(x, m_gradient);
+    // Claude Generated (Dec 2026): m_constraints is per COORDINATE (3N, setConstraints() and the adapter fill it
+    // that way); it used to be read per atom (m_constraints[i] for atom i), which froze the wrong atoms.
+    for (int k = 0; k < 3 * m_atoms; ++k)
+        m_gradient[k] *= m_constraints[k];
     // Claude Generated 2026 - Interactive force injection (mouse grab): add the
     // external bias (Cartesian Eh/Bohr, atom-major) to the gradient native
     // L-BFGS/DIIS/RFO actually step on. Respect constraints (fixed atoms stay
     // fixed); a zeroed/empty bias is a no-op.
     if (m_external_forces && m_external_forces->size() == m_gradient.size()) {
         for (int i = 0; i < m_atoms; ++i) {
-            m_gradient[3 * i + 0] += (*m_external_forces)[3 * i + 0] * (m_constraints[i]);
-            m_gradient[3 * i + 1] += (*m_external_forces)[3 * i + 1] * (m_constraints[i]);
-            m_gradient[3 * i + 2] += (*m_external_forces)[3 * i + 2] * (m_constraints[i]);
+            m_gradient[3 * i + 0] += (*m_external_forces)[3 * i + 0] * (m_constraints[3 * i + 0]);
+            m_gradient[3 * i + 1] += (*m_external_forces)[3 * i + 1] * (m_constraints[3 * i + 1]);
+            m_gradient[3 * i + 2] += (*m_external_forces)[3 * i + 2] * (m_constraints[3 * i + 2]);
         }
     }
     m_energy = fx;

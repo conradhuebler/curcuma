@@ -50,6 +50,7 @@ on the optimised geometry a constant ~30 s against 249 s single-GPU [D: lab jour
 
 **Correctness / wrong settings**
 
+- **G2-13 ROCm and `-scf_mixed_precision false`** *(closed Nov 30, 2026)*: the ROCm constructor sets `setMixedPrecision(true)` (`qm_methods/xtb_hip_method.cpp:1292`), but `applyConfig()` runs in every `calculateEnergy` (`native_xtb_method.cpp:445`) and `applyXtbScfConfig` sets an explicitly given `scf_mixed_precision` afterwards (`xtb_native.h:2361`). An explicit value wins; without the key the default stays true. Measured: caffeine, gfn2, `-gpu rocm`, release binary of Nov 25, 2026, one run per setting: `-scf_mixed_precision false` gives 12 SCF iterations of 4.5 to 4.6 ms each (full FP64 solver), `true` runs iterations 3 to 7 as pseudo steps of 1.2 ms, the energy traces differ; n = 1, one molecule.
 - **G2-17 (suspected, refuted on one molecule)**: GFN1 with screened storage might read an unfilled
   pattern density in the gradient. Caffeine, `-gpu_sparse_integrals on` (screened storage active,
   100 % of pairs), gradient identical to the dense GPU run; both differ from the CPU by 1.9e-6

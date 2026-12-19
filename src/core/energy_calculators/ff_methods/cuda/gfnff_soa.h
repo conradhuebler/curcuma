@@ -19,8 +19,10 @@
 #if defined(USE_CUDA) || defined(USE_ROCM)
 
 #include "../gpu_rt.h"
+#include <climits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // Forward-declare GFN-FF parameter structs (defined in ff_terms.h / gfnff_parameters.h)
@@ -63,18 +65,32 @@ struct CudaBuffer {
     /// Allocate count elements only if the current buffer is smaller — reuse the
     /// existing allocation across calls (e.g. MD/opt geometry steps) instead of
     /// free+realloc churn. Claude Generated.
-    void ensure(int count) {
-        if (count > n) alloc(count);
+    /// Any integer type (Dec 2026, F10): a size_t element count reaches alloc() unnarrowed.
+    template <typename I>
+    void ensure(I count) {
+        static_assert(std::is_integral<I>::value || std::is_enum<I>::value, "CudaBuffer::ensure takes an element count");
+        if (static_cast<long long>(count) > n) alloc(count);
     }
 
-    /// Allocate count elements on GPU (frees previous allocation)
-    void alloc(int count) {
+    /// Allocate count elements on GPU (frees previous allocation). A count <= 0 frees and returns.
+    /// Claude Generated (Dec 2026, F10): any integer type; a count above INT_MAX (the element counter n
+    /// is an int) throws std::runtime_error before anything is allocated. Before, alloc(int) received a
+    /// size_t N*N narrowed to int, which is not positive for N > 46340, and returned without memory and
+    /// without an error.
+    template <typename I>
+    void alloc(I count) {
+        static_assert(std::is_integral<I>::value || std::is_enum<I>::value, "CudaBuffer::alloc takes an element count");
         free();
-        if (count <= 0) return;
-        gpuError_t err = gpuMalloc(reinterpret_cast<void**>(&ptr), count * sizeof(T));
+        const long long c_ll = static_cast<long long>(count);   // enums (slot counts) included
+        if (c_ll <= 0) return;
+        if (c_ll > static_cast<long long>(INT_MAX))
+            throw std::runtime_error(std::string(GPU_RT_PREFIX "buffer of ") + std::to_string(c_ll)
+                                    + " elements exceeds the int element count of CudaBuffer");
+        const size_t c = static_cast<size_t>(c_ll);
+        gpuError_t err = gpuMalloc(reinterpret_cast<void**>(&ptr), c * sizeof(T));
         if (err != gpuSuccess)
             throw std::runtime_error(std::string(GPU_RT_PREFIX "Malloc failed: ") + gpuGetErrorString(err));
-        n = count;
+        n = static_cast<int>(c);
     }
 
     /// Upload count elements from host to GPU (auto-allocates if needed)

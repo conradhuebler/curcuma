@@ -1260,6 +1260,7 @@ bool XtbHipContext::computeIntegralsPeriodic(const double* xyz_bohr, const doubl
     // L = chol(S), lower triangle in place on a copy (the convention of computeIntegrals and the host matrixL())
     if (hipMemcpyAsync(M.dL, M.dS0, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess) return false;
     if (hipStreamSynchronize(stream) != hipSuccess) return false;
+    curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
     if (rocsolver_dpotrf(M.handle, rocblas_fill_lower, nao, M.dL, nao, M.dInfo) != rocblas_status_success) return false;
     if (hipStreamSynchronize(stream) != hipSuccess) return false;
     rocblas_int info = 1;

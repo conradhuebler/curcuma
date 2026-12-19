@@ -5,9 +5,9 @@
 # Claude Generated (Oct 2026) - AI-generated, machine-tested; human production testing pending
 #
 #   1. SAME RESULT  - single point of peo201-water500 (2910 atoms, 501 fragments): localinv gives the diag energy to
-#                     1e-8 Eh, and the Phase-2 solve needs at most half the iterations (CURCUMA_PPCG_ITERS lines)
+#                     1e-8 Eh, and the Phase-2 solve needs at most half the iterations (-gfnff.dev_ppcg_iters lines)
 #   2. ONE FRAGMENT - the same on peo201-chain (1410 atoms, nfrag = 1)
-#   3. FALLBACK     - CURCUMA_LOCALINV_TEST_REJECT=1 rejects every build: warning, every solve on diag, energy
+#   3. FALLBACK     - -gfnff.dev_localinv_test_reject=1 rejects every build: warning, every solve on diag, energy
 #                     bit-identical to the diag run (never a wrong preconditioner)
 #   4. REPRODUCIBLE - two MD runs (2 fs) with localinv at 4 threads give bit-identical charges in every step
 #      MATVEC       - symmetric threaded dense matvec of the ppcg (upper block triangle, fixed tiles, slices summed in
@@ -18,8 +18,8 @@
 #   6. TYPO         - an unknown preconditioner name is an error
 #   7. GPU          - only with a CUDA plugin and a device: localinv runs in WP7-E (lines "precond=localinv gpu"),
 #                     G built on the device ("build=device"), fewer iterations than diag, charges within 1e-8 e of
-#                     the GPU diag run in every MD step; the host build (CURCUMA_LOCALINV_HOST_BUILD=1) gives the
-#                     same charges; an unusable G (CURCUMA_LOCALINV_TEST_INDEFINITE=1: -G; =3: true-residual check
+#                     the GPU diag run in every MD step; the host build (-gfnff.dev_localinv_host_build=1) gives the
+#                     same charges; an unusable G (-gfnff.dev_localinv_test_indefinite=1: -G; =3: true-residual check
 #                     forced to fail) is caught, the solve redone with Jacobi (charges of diag), and -gpu_strict
 #                     true then exits with code 3
 
@@ -51,9 +51,10 @@ def run(mode, xyz, extra, env_add=None, threads=4, fs=2):
     d = tempfile.mkdtemp()
     try:
         shutil.copy(xyz, os.path.join(d, "m.xyz"))
-        env = dict(os.environ, CURCUMA_PPCG_ITERS="1", OMP_NUM_THREADS=str(threads), MKL_NUM_THREADS=str(threads))
-        env.update(env_add or {})
-        cmd = [B, "-" + mode, "m.xyz", "-method", "gfnff", "-no_bmt", "-threads", str(threads)]
+        env = dict(os.environ, OMP_NUM_THREADS=str(threads), MKL_NUM_THREADS=str(threads))
+        cmd = [B, "-" + mode, "m.xyz", "-method", "gfnff", "-no_bmt", "-threads", str(threads), "-gfnff.dev_ppcg_iters", "true"]
+        for key, value in (env_add or {}).items():   # developer options, -gfnff.dev_*
+            cmd += ["-gfnff." + key, value]
         if mode == "md":
             cmd += ["-max_time", str(fs), "-md_diagnostics", "true", "-dump_frequency", "1", "-md.seed", "1"]  # seed fixed (Oct 31, 2026): the default seed is the clock since -md.seed works
         p = subprocess.run(cmd + extra, cwd=d, capture_output=True, text=True, timeout=600, env=env)
@@ -93,7 +94,7 @@ check("default preconditioner is localinv; diag selectable, same energy",
       and edef is not None and edg is not None and abs(edef - edg) < 1e-8,
       f"E default {edef} diag {edg}")
 
-rc2, out2, pp2, e2, _ = run("sp", W, LI, {"CURCUMA_LOCALINV_TEST_REJECT": "1"})
+rc2, out2, pp2, e2, _ = run("sp", W, LI, {"dev_localinv_test_reject": "1"})
 rc0, _, _, e0, _ = run("sp", W, DIAG)
 check("rejected build falls back to diag, energy bit-identical", rc2 == 0 and e2 == e0 and e0 is not None
       and "preconditioner rejected" in out2 and not iters(pp2, "precond=localinv"),
@@ -147,9 +148,9 @@ if have_gpu:
         m = min(len(qd), len(q))
         return m, max((abs(a - b) for i in range(m) for a, b in zip(qd[i], q[i])), default=1.0)
     # Host build (comparison switch): same charges, solves tagged build=host.
-    rch, outh, pph, _, qh = run("md", W, G + LI, {"CURCUMA_LOCALINV_HOST_BUILD": "1"}, fs=3)
+    rch, outh, pph, _, qh = run("md", W, G + LI, {"dev_localinv_host_build": "1"}, fs=3)
     m, dqh = dq_to_diag(qh)
-    check("GPU MD: CURCUMA_LOCALINV_HOST_BUILD=1 builds on the host, same charges", rch == 0
+    check("GPU MD: -gfnff.dev_localinv_host_build=1 builds on the host, same charges", rch == 0
           and iters(pph, "build=host") and not iters(pph, "build=device") and m >= 2 and dqh < 1e-8,
           f"rc={rch}, max |dq| = {dqh:.2e} e")
     # Unusable preconditioner on the device: G -> -G (test hook). Every solve breaks down (rz <= 0)
@@ -157,14 +158,14 @@ if have_gpu:
     # -gpu_strict true stops with exit code 3.
     for mode, tag, what in (("1", "solve repeated with diagonal Jacobi", "negative definite G"),
                             ("3", "true residual above 2 tol", "true-residual check forced to fail")):
-        rci, outi, _, _, qi = run("md", W, ["-gpu", "cuda"] + LI, {"CURCUMA_LOCALINV_TEST_INDEFINITE": mode}, fs=3)
+        rci, outi, _, _, qi = run("md", W, ["-gpu", "cuda"] + LI, {"dev_localinv_test_indefinite": mode}, fs=3)
         m, dqi = dq_to_diag(qi)
         check(f"GPU MD: {what}: Jacobi re-solve, charges of diag", rci == 0 and tag in outi
               and "localinv re-solve with Jacobi" in outi and m >= 2 and dqi < 1e-8,
               f"rc={rci}, steps {m}, max |dq| = {dqi:.2e} e")
-        rcs, outs, _, _, _ = run("md", W, G + LI, {"CURCUMA_LOCALINV_TEST_INDEFINITE": mode}, fs=3)
+        rcs, outs, _, _, _ = run("md", W, G + LI, {"dev_localinv_test_indefinite": mode}, fs=3)
         check(f"GPU MD: {what} with -gpu_strict true: exit code 3", rcs == 3 and "-gpu_strict" in outs, f"rc={rcs}")
-    rcr, outr, ppr, _, qr = run("md", W, G + LI, {"CURCUMA_LOCALINV_TEST_REJECT": "1"}, fs=3)
+    rcr, outr, ppr, _, qr = run("md", W, G + LI, {"dev_localinv_test_reject": "1"}, fs=3)
     check("GPU MD: rejected build runs diag, no GPU fallback", rcr == 0 and "preconditioner rejected" in outr
           and not iters(ppr, "precond=localinv gpu") and len(qr) == len(qd)
           and max((abs(a - b) for i in range(len(qr)) for a, b in zip(qd[i], qr[i])), default=1.0) < 1e-8,

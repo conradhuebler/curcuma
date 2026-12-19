@@ -109,6 +109,7 @@ static void gate(const char* method, double L, bool compare_tblite)
 // Multipole electrostatics alone (XTB probes, fixed moments, fixed damping radii, fixed Ewald alpha through the
 // environment override): analytic virial vs FD of the multipole energy under diagonal strains, per moment class.
 #include "src/core/energy_calculators/qm_methods/xtb_native.h"
+#include "test_env_compat.h" // setenv/unsetenv on Windows
 static void multipoleIsolation()
 {
     using curcuma::xtb::MethodType;

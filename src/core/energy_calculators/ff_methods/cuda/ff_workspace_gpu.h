@@ -37,7 +37,10 @@
 #include "../gfnff.h"                  // GFNFF::EEQGPUParams (WP2)
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -442,6 +445,15 @@ public:
                                          double r_cut_eval_bohr = 50.0);   ///< S1: per-pair evaluation radius (GFNFF::dispersionRadiiBohr().eval)
 
     /**
+     * @brief Device buffers of the workspace as (name, bytes) pairs, for the VRAM report of the GPU wrapper.
+     *
+     * Claude Generated (Dec 2026): bookkeeping only (CudaBuffer element counts times element size). The per-pair
+     * D4 arrays are listed one by one (64 B per pair together), the other lists as groups.
+     * @param out appended to; one entry per buffer or group
+     */
+    void deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const;
+
+    /**
      * @brief Claude Generated (Nov 2026, S1): homogeneous long-range D4 tail beyond the evaluation radius
      * (WP-PERIODIC-NONBONDED A3c, D4ParameterGenerator::homogeneousDispersionTail()) evaluated on the device from the
      * current Gaussian weights; energy into FFEnergyComponents::disp_tail, dE/dCN into the CN chain rule.
@@ -544,8 +556,8 @@ public:
     /// Set verbosity for diagnostic snapshot downloads (only >= 3 triggers snapshot D2H)
     void setVerbosity(int v) { m_verbosity = v; }
 
-    /// Enable/disable FP32 mixed precision for repulsion, BATM, and XBonds kernels.
-    /// Default: enabled. FP64 fallback available for validation.
+    /// Enable/disable FP32 mixed precision for repulsion, BATM, and XBonds kernels. Default: off (FP64).
+    /// INACTIVE (2026-12-05): no caller in src/, the *_mixed kernels never run; switch: none (K15, TODO.md section 7).
     void setMixedPrecision(bool enable);
 
     /// G3a (Apr 2026): Set fixed GPU kernel block size (0 = adaptive default).
@@ -575,6 +587,8 @@ public:
     /// L1 (Nov 2026, Claude Generated): periodic list rebuilds by the faster routes with identical lists
     /// (gfnff list_fast_rebuild; false = the former kernels). CUDA and ROCm (ROCm since Nov 24, 2026).
     void setListFastRebuild(bool on) { m_list_fast_rebuild = on; }
+    /// Dec 2026: FP32 per-pair arithmetic of the compact D4 kernel (gfnff gpu_d4_fp32). CUDA only.
+    void setD4PairFP32(bool on);
     double cnCutoffR2Max() const { return m_cn_r2_max; }
 
     /// K1 (Oct 2026, Claude Generated): true when an atom moved more than max_disp_bohr since
@@ -766,6 +780,7 @@ public:
     /// (full topology recalculation, HB/XB re-detection, or any n-value change).
     /// The next prepareAndLaunchChargeIndependent() call will re-capture the graph.
     /// Claude Generated (Phase 8, March 2026).
+    /// INACTIVE (2026-12-05): capture is gated off on both backends (F6), so this only resets null handles.
     void invalidateGraph();
 
     /// WP5-C (May 2026): Return the GPU-side dc6dcn skip flag from the previous step.

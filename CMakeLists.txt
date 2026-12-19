@@ -362,6 +362,14 @@ endif()
 
 find_package(OpenMP)
 if (OPENMP_FOUND)
+    # Claude Generated 2026 - MSVC's plain -openmp is OpenMP 2.0 without "#pragma omp simd" (ewald, RI-MP2).
+    # -openmp:experimental adds the SIMD directives and keeps the redistributable vcomp runtime
+    # (-openmp:llvm would need libomp140, which Microsoft does not allow to redistribute).
+    # Constructs beyond 2.0 (collapse, max reductions) are guarded with _OPENMP in the sources.
+    if(MSVC)
+        set(OpenMP_C_FLAGS "-openmp:experimental")
+        set(OpenMP_CXX_FLAGS "-openmp:experimental")
+    endif()
     set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${OpenMP_C_FLAGS}")
     set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${OpenMP_EXE_LINKER_FLAGS}")
@@ -535,6 +543,7 @@ set(curcuma_core_SRC
         src/capabilities/optimisation/lbfgs.cpp
         src/capabilities/optimizer_interface.cpp
         src/capabilities/optimizer_driver.cpp
+        src/capabilities/hold_selection.cpp  # Claude Generated (Dec 2026): hold_atoms / hold_bonds grammar
         src/capabilities/optimizer_factory.cpp
         src/capabilities/ancopt_optimizer.cpp
         src/capabilities/lbfgspp_optimizer.cpp
@@ -592,6 +601,8 @@ set(curcuma_core_SRC
         src/core/energy_calculators/qm_methods/xtb_fragment_scf.cpp
         src/core/energy_calculators/qm_methods/xtb_dc.cpp
         src/core/energy_calculators/qm_methods/xtb_precond.cpp
+        src/core/energy_calculators/qm_methods/xtb_wavefunction_io.cpp
+        src/core/wavefunction_file.cpp
         src/core/energy_calculators/qm_methods/xtb_sparse.cpp
         src/core/energy_calculators/qm_methods/native_eigensolver.cpp
         src/core/energy_calculators/qm_methods/xtb_multipole.cpp
@@ -616,17 +627,52 @@ set(curcuma_core_SRC
         src/core/energy_calculators/ff_methods/eeq_solver.cpp
         src/core/energy_calculators/ff_methods/gfnff_param_tables.cpp
         src/core/energy_calculators/ff_methods/ewald.cpp
+        src/core/energy_calculators/ff_methods/pme.cpp
+        src/core/energy_calculators/ff_methods/gfnff_dev_options.cpp
         src/core/energy_calculators/ff_methods/huckel_solver.cpp
         src/core/energy_calculators/qm_methods/qm_driver.cpp
         src/core/energy_calculators/qm_methods/ulyssesinterface.cpp
         src/core/energy_calculators/method_factory.cpp
+        src/core/energy_calculators/method_catalog.cpp
         src/core/energy_calculators/gpu_plugin.cpp
+        src/core/blas_threads.cpp
         src/core/gpu_device_pool.cpp
         src/core/gpu_fallback.cpp
         src/core/energy_calculators/qm_methods/eht_method.cpp
         src/core/energy_calculators/qm_methods/native_xtb_method.cpp
         src/core/energy_calculators/qm_methods/nddo.cpp
         src/core/energy_calculators/qm_methods/nddo_method.cpp
+        src/core/energy_calculators/qm_methods/qm_engine.cpp
+        src/core/energy_calculators/qm_methods/qm_integrals.cpp
+        src/core/energy_calculators/qm_methods/qm_spherical_fg.cpp
+        src/core/energy_calculators/qm_methods/qm_grid.cpp
+        src/core/energy_calculators/qm_methods/qm_xc.cpp
+        src/core/energy_calculators/qm_methods/qm_xc_spin.cpp
+        src/core/energy_calculators/qm_methods/qm_xc_response.cpp
+        src/core/energy_calculators/qm_methods/qm_method.cpp
+        src/core/energy_calculators/qm_methods/qm_scf.cpp
+        src/core/energy_calculators/qm_methods/qm_wavefunction_io.cpp
+        src/core/energy_calculators/qm_methods/qm_uscf.cpp
+        src/core/energy_calculators/qm_methods/qm_stability.cpp
+        src/core/energy_calculators/qm_methods/qm_ri.cpp
+        src/core/energy_calculators/qm_methods/qm_cosx.cpp
+        src/core/energy_calculators/qm_methods/qm_periodic.cpp
+        src/core/energy_calculators/qm_methods/qm_ecp.cpp
+        src/core/energy_calculators/qm_methods/qm_basis_embedded.cpp
+        src/core/energy_calculators/qm_methods/gcp.cpp
+        src/core/energy_calculators/qm_methods/hf3c_method.cpp
+        src/core/energy_calculators/qm_methods/qm_mp2.cpp
+        src/core/energy_calculators/qm_methods/qm_mp2_grad.cpp
+        src/core/energy_calculators/qm_methods/qm_hessian.cpp
+        src/core/energy_calculators/qm_methods/qm_dh_grad.cpp
+        src/core/energy_calculators/qm_methods/qm_dh_grad_gpu.cpp
+        src/core/energy_calculators/qm_methods/mp2_method.cpp
+        src/core/energy_calculators/qm_methods/qm_ccsd.cpp
+        src/core/energy_calculators/qm_methods/ccsd_method.cpp
+        src/core/energy_calculators/qm_methods/qm_rimp2.cpp
+        src/core/energy_calculators/qm_methods/qm_lmp2.cpp
+        src/core/energy_calculators/qm_methods/lmp2_method.cpp
+        src/core/energy_calculators/qm_methods/double_hybrid_method.cpp
         src/core/energy_calculators/qm_methods/gfnff_method.cpp
         src/core/energy_calculators/qm_methods/xtb_method.cpp
         src/core/energy_calculators/qm_methods/tblite_method.cpp
@@ -648,6 +694,7 @@ set(curcuma_core_SRC
         src/core/energy_calculators/dispersion/d4_evaluator.cpp
         src/core/energy_calculators/dispersion/d4_charge_model.cpp
         src/core/energy_calculators/dispersion/d4_ncoord.cpp
+        src/core/energy_calculators/dispersion/d4_dft.cpp
         src/core/energy_calculators/ff_methods/cg_potentials.cpp
         src/core/energy_calculators/ff_methods/fast_exp.cpp
         src/core/curcuma_logger.cpp
@@ -725,6 +772,10 @@ set(curcuma_cap_SRC
 )
 
 add_library(curcuma_core  ${curcuma_core_SRC})
+
+# Claude Generated (WP1): bake the source dir so DFT can locate shipped basis
+# .dat files at runtime (resolveBasisFile falls back to this path).
+target_compile_definitions(curcuma_core PRIVATE CURCUMA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 # Claude Generated (October 2025): Add feature flag compile definitions to curcuma_core target
 # These are required for method_factory.cpp #ifdef checks to work properly
@@ -1155,10 +1206,50 @@ if(USE_CUDA)
         src/core/energy_calculators/ff_methods/cuda/eeq_solver_gpu.cu
         src/core/energy_calculators/ff_methods/cuda/ewald_gpu.cu
         src/core/energy_calculators/ff_methods/cuda/gpu_utils.cpp
+        src/core/energy_calculators/ff_methods/cuda/eeq_matvec_host.cpp
         src/core/energy_calculators/qm_methods/gfnff_gpu_method.cpp
         # Claude Generated (2026-06): native xTB GPU kernels (compiled by nvcc).
         # The host-side wrapper (xtb_gpu_method.cpp) is added below as a normal source.
         src/core/energy_calculators/qm_methods/cuda/xtb_gpu_context.cu
+        # Claude Generated (Oct 2026): native QM J/K on the device (Q-G1)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_jk.cu
+        # Claude Generated (Oct 2026): native QM ERI tensor built on the device (Q-G2)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_eri.cu
+        # Claude Generated (Oct 2026): native QM integral-direct J/K on the device (Q-G3);
+        # own TU so it compiles in parallel with qm_gpu_eri.cu (shared qm_gpu_eri_kernels.cuh)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_direct.cu
+        # Claude Generated (Oct 2026): thread-per-quartet kernels of the large classes (own TU, parallel compile)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_direct_md.cu
+        # Claude Generated (Oct 2026, Q-G5): FP32 instances of those kernels (early SCF phase, -qm.gpu_eri_precision)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_direct_fp32.cu
+        # Claude Generated (Nov 2026, stage 6b): generic ERI kernel for the classes with f/g shells (Q-G2 and Q-G3)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_eri_generic.cu
+        # Claude Generated (Oct 2026): native QM device-resident SCF loop (Q-G4), cuBLAS/cuSOLVER only
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_scf.cu
+        # Claude Generated (Oct 2026): native QM two-electron gradient on the device (Q-G7)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_grad.cu
+        # Claude Generated (Oct 2026): 2e derivative contraction of the MP2 gradient (copy of the Q-G7 kernel)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_mp2_grad.cu
+        # Claude Generated (Oct 2026): native QM one-electron gradient on the device (Q-G8)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_grad1e.cu
+        # Claude Generated (Oct 2026, WP10): density-fitting (RI) contractions, cuBLAS only
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_ri.cu
+        # Claude Generated (Oct 2026): RI-JK metric solve B = L^-1 T (cublasDtrsm, streamed chunks)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_ri_fit.cu
+        # Claude Generated (Oct 2026): resource-saving RI (streamed / FP32 tensor, batched exchange solve)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_ri_lowmem.cu
+        # Claude Generated (Oct 2026): native QM canonical MP2 on the device (WP11), cuBLAS only
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_mp2.cu
+        # Claude Generated (Oct 2026): native QM RI-MP2 pair energies on the device, cuBLAS only
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_rimp2.cu
+        # Claude Generated (Oct 2026): 3-index part of the RI gradient on the device
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_ri_grad.cu
+        # Claude Generated (Oct 2026): Kohn-Sham exchange-correlation on the device (V_xc, E_xc, XC gradient)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_xc.cu
+        # Claude Generated (Nov 2026): ECP matrix and ECP gradient on the device (kernels of qm_ecp_kernels.h)
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_ecp.cu
+        # Claude Generated (Dec 2026, QM_PERIODIC GPU): reciprocal-space part of the periodic native QM gradient
+        src/core/energy_calculators/qm_methods/cuda/qm_gpu_pbc.cu
     )
     set_property(SOURCE ${CUDA_SOURCES} PROPERTY LANGUAGE CUDA)
     set_property(SOURCE ${CUDA_SOURCES} PROPERTY CUDA_SEPARABLE_COMPILATION ON)
@@ -1183,7 +1274,7 @@ if(USE_CUDA)
         # Delta-ML: descriptor, kernel, forces and the fit's design block on the device
         src/core/ml/cuda/ml_model_cuda.cu)
     target_include_directories(curcuma_cuda PRIVATE ${PROJECT_SOURCE_DIR})
-    target_link_libraries(curcuma_cuda PRIVATE CUDA::cudart CUDA::cusolver CUDA::cublas)
+    target_link_libraries(curcuma_cuda PRIVATE CUDA::cudart CUDA::cusolver CUDA::cublas CUDA::cufft)
     target_sources(curcuma_cuda PRIVATE
         src/core/energy_calculators/qm_methods/cuda/xtb_distributed_eigensolver_loader.cpp)
 
@@ -1340,6 +1431,21 @@ if(USE_ROCM)
     find_library(ROCM_ROCSOLVER rocsolver REQUIRED PATHS /opt/rocm/lib /opt/rocm/lib64 /usr/lib /usr/lib64)
     find_library(ROCM_ROCBLAS   rocblas   REQUIRED PATHS /opt/rocm/lib /opt/rocm/lib64 /usr/lib /usr/lib64)
     find_program(HIPCC_EXECUTABLE hipcc REQUIRED PATHS /opt/rocm/bin)
+    # Claude Generated (Dec 1, 2026): hipBLASLt is optional. With its header found the xTB context is compiled with
+    # HAVE_HIPBLASLT (int8 GEMMs of the FP64 GEMM emulation, -xtb.rocm_ozaki_slices, rocm/xtb_hip_ozaki.hiph). Since Dec 3, 2026
+    # the library is loaded by dlopen at the first use (no DT_NEEDED): without libhipblaslt at run time the emulation is
+    # refused and the plugin loads as before. Only the header is needed to build.
+    option(CURCUMA_ROCM_HIPBLASLT "Build the ROCm FP64 GEMM emulation when the hipBLASLt header is installed" ON)
+    set(ROCM_HIPBLASLT_FOUND FALSE)
+    if(CURCUMA_ROCM_HIPBLASLT)
+        find_path(ROCM_HIPBLASLT_INCLUDE hipblaslt/hipblaslt.h PATHS /opt/rocm/include /usr/include)
+        if(ROCM_HIPBLASLT_INCLUDE)
+            set(ROCM_HIPBLASLT_FOUND TRUE)
+            message(STATUS "ROCm: hipBLASLt header found (${ROCM_HIPBLASLT_INCLUDE}), FP64 GEMM emulation built, library loaded at run time")
+        else()
+            message(STATUS "ROCm: hipBLASLt header not found, FP64 GEMM emulation not built")
+        endif()
+    endif()
 
     # Auto-detect the HIP offload arch from rocminfo so the compiled code object
     # matches the installed GPU. A wrong arch (--offload-arch=gfx1150 on a gfx1101
@@ -1434,12 +1540,20 @@ if(USE_ROCM)
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_sparse_impl.hiph
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_hostloop.hiph
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_hostloop_impl.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_ozaki.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/xtb_hip_ozaki_impl.hiph
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h
+        ${PROJECT_SOURCE_DIR}/src/core/curcuma_logger.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/parameters/xtb_params_extra.hpp)
     set(_hip_ctx_obj ${CMAKE_CURRENT_BINARY_DIR}/xtb_hip_context.hip.o)
+    set(_hip_ctx_defs ${_hipcc_defs})
+    if(ROCM_HIPBLASLT_FOUND)
+        list(APPEND _hip_ctx_defs -DHAVE_HIPBLASLT)
+    endif()
     add_custom_command(
         OUTPUT  ${_hip_ctx_obj}
         COMMAND ${HIPCC_EXECUTABLE} -c -fPIC -O2 -std=c++17 ${_rocm_offload_flags}
-                ${_hipcc_defs} ${_hipcc_incs}
+                ${_hip_ctx_defs} ${_hipcc_incs}
                 ${_hip_ctx_src} -o ${_hip_ctx_obj}
         DEPENDS ${_hip_ctx_src} ${_hip_ctx_hdrs}
         COMMENT "Compiling HIP xTB context with hipcc (arch ${ROCM_GPU_ARCH})"
@@ -1458,6 +1572,7 @@ if(USE_ROCM)
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/gfnff_soa_hip.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/gfnff_kernels_hip.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/rocm/gpu_utils_hip.h
+        ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/qm_methods/rocm/rocm_solver_guard.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/gfnff_parameters.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/ff_terms.h
         ${PROJECT_SOURCE_DIR}/src/core/energy_calculators/ff_methods/gfnff_par.h
@@ -1621,7 +1736,11 @@ endif()
 if(USE_MKL)
     target_include_directories(curcuma_core PRIVATE ${MKLROOT}/include)
     target_include_directories(curcuma_cap PRIVATE ${MKLROOT}/include)
-    target_link_libraries(curcuma_core -m64 -Wl,--no-as-needed -L${MKLROOT}/lib -lmkl_intel_lp64 -lmkl_gnu_thread -lmkl_core)
+    # Claude Generated (Dec 2026): -lgomp after the MKL libraries, as in Intel's link line for the
+    # gnu_thread layer. libmkl_gnu_thread needs libgomp's GOMP_* symbols without listing libgomp; a
+    # consumer whose own libgomp comes earlier on the line loses it to --as-needed (qurcuma's
+    # test_curcumaschemas, CI Dec 10, 2026). Here it stays under the --no-as-needed above.
+    target_link_libraries(curcuma_core -m64 -Wl,--no-as-needed -L${MKLROOT}/lib -lmkl_intel_lp64 -lmkl_gnu_thread -lmkl_core -lgomp -lpthread -lm -ldl)
 endif()
 if(WIN32) # Check if we are on Windows
 else()

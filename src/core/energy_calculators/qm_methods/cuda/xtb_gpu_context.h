@@ -658,6 +658,14 @@ public:
      * (runBroydenUpdate) on the resident packed vectors. Claude Generated. */
     bool broydenBegin(int N, double alpha, int max_hist, double w0);
     bool broydenUpdate(int N, const double* vin, const double* vout, double* vnext);
+    /* Device Broyden history for the SCF state file (Claude Generated). N = vector length, df/u = M columns of
+     * length N concatenated, oldest first. Set only after broydenBegin / beginResidentLoop* with the same N. */
+    bool broydenGetState(int& iter, std::vector<double>& x_last, std::vector<double>& f_last,
+                         std::vector<double>& df, std::vector<double>& u);
+    bool broydenSetState(int iter, int N, int M, const double* x_last, const double* f_last,
+                         const double* df, const double* u);
+    /// Input of the next resident step. dp_at/qp_at may be null (GFN1).
+    bool residentLoopInput(double* q_sh, double* q_at, double* dp_at, double* qp_at);
 
     /* ----- Broyden seed preconditioner (Claude Generated, Oct 2026) ------ *
      * -scf_precond frag on the device (docs/SCF_PRECOND.md). M = sum_b R_b^T B_b R_b + C is

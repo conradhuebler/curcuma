@@ -56,6 +56,7 @@
  * Based on: Fortran code by S. Spicher & S. Grimme
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "gfnff.h"
 #include "gfnff_par.h"
 
@@ -357,7 +358,7 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
     const auto& topo_info = getCachedTopology();
     using namespace GFNFFParameters;
     const bool inversion_sort_xtb = m_parameters.value("inversion_sort_xtb", true);
-    const bool inversion_debug = std::getenv("CURCUMA_GFNFF_INVDBG") != nullptr;
+    const bool inversion_debug = curcuma::gfnff::devflag("dev_invdbg");
 
     // Claude Generated (Oct 2026): role assignment of the three neighbours, see the
     // PARAM inversion_role_rule in gfnff.h. "reference" (default) keeps the verbatim

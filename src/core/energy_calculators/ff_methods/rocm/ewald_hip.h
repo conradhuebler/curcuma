@@ -49,6 +49,8 @@ public:
     bool potentials(const Eigen::VectorXd& x, Eigen::VectorXd& y) override;
     bool evaluate(const Eigen::VectorXd& q, curcuma::ewald::EwaldEnergyTerms& terms, Eigen::MatrixXd* grad,
         Eigen::Matrix3d* virial) override;
+    /// Dec 17, 2026: reciprocal part by smooth PME (PARAMs pme, pme_spacing, pme_order), own FFT in ewald_hip.hip
+    bool configurePme(bool on, double spacing, int order) override;
     std::string lastError() const override;
     double lastPrepareMs() const override;
 

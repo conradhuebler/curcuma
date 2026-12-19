@@ -689,6 +689,40 @@ public:
     // ---- Fully device-resident SCF loop (Stage 6, S6.5) -------------------
     bool supportsResidentLoop() const override { return true; }
 
+    // Wavefunction / SCF state file (Claude Generated)
+    bool supportsScfState() const override { return true; }
+    bool residentGetState(Vector& q_sh, Vector& q_at, Eigen::MatrixXd& dp_at, Eigen::MatrixXd& qp_at,
+                          BroydenMixer::State& mixer) override
+    {
+        if (!m_ctx || !m_ctx->residentLoopInput(q_sh.data(), q_at.data(), dp_at.size() ? dp_at.data() : nullptr,
+                                                qp_at.size() ? qp_at.data() : nullptr))
+            return false;
+        std::vector<double> x, f, df, u;
+        if (!m_ctx->broydenGetState(mixer.iter, x, f, df, u)) return false;
+        const Eigen::Index N = static_cast<Eigen::Index>(x.size());
+        const size_t M = df.size() / x.size();
+        mixer.vin_last = Eigen::Map<const Eigen::VectorXd>(x.data(), N);
+        mixer.F_last = Eigen::Map<const Eigen::VectorXd>(f.data(), N);
+        mixer.dF.clear(); mixer.u.clear();
+        for (size_t k = 0; k < M; ++k) {
+            mixer.dF.emplace_back(Eigen::Map<const Eigen::VectorXd>(df.data() + k * N, N));
+            mixer.u.emplace_back(Eigen::Map<const Eigen::VectorXd>(u.data() + k * N, N));
+        }
+        mixer.w.assign(M, 1.0);
+        return true;
+    }
+    bool residentSetMixer(const BroydenMixer::State& mixer) override
+    {
+        if (!m_ctx) return false;
+        const int N = static_cast<int>(mixer.vin_last.size()), M = static_cast<int>(mixer.dF.size());
+        std::vector<double> df, u;
+        for (int k = 0; k < M; ++k) {
+            df.insert(df.end(), mixer.dF[k].data(), mixer.dF[k].data() + N);
+            u.insert(u.end(), mixer.u[k].data(), mixer.u[k].data() + N);
+        }
+        return m_ctx->broydenSetState(mixer.iter, N, M, mixer.vin_last.data(), mixer.F_last.data(), df.data(), u.data());
+    }
+
     bool beginResidentLoop(const Vector& q_sh0, const Eigen::MatrixXd& dp_at0,
                            const Eigen::MatrixXd& qp_at0, const Vector& q_at0,
                            const Vector& n0_sh, const Vector& n0_at,

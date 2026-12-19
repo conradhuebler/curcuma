@@ -35,9 +35,12 @@
 #include "src/core/units.h"
 #include "src/core/units.h"
 #include <Eigen/Dense>
-#include <vector>
-#include <utility>
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 /**
  * @brief Triangular indexing for symmetric matrix storage
@@ -49,11 +52,55 @@
  * @param j Second index (0-based)
  * @return Linear index in triangular array
  */
-inline int huckel_lin(int i, int j) {
-    int imax = std::max(i, j);
-    int imin = std::min(i, j);
+inline std::int64_t huckel_lin(int i, int j) {
+    // Claude Generated (Dec 2026): 64-bit index; imax*(imax+1) overflowed int for imax > 46340.
+    const std::int64_t imax = std::max(i, j);
+    const std::int64_t imin = std::min(i, j);
     return imin + imax * (imax + 1) / 2;
 }
+
+/**
+ * @brief Pi-bond orders of the bonded pairs, addressed like the former packed triangle
+ *
+ * Claude Generated (Dec 2026). Replaces the dense std::vector<double> of N(N+1)/2 entries
+ * (2.5 GB at 25k atoms, almost all zeros: only bonds of a solved pi system are ever written).
+ * Indexing is unchanged: operator[](lin(i, j)) returns the stored value, or +0.0 for a pair
+ * that was never written, which is exactly what the zero-filled dense vector returned. Every
+ * written value (including an explicit 0.0) is kept, so a lookup is bitwise the former read.
+ * size() reports the virtual triangle length N(N+1)/2, so the callers' bounds checks keep
+ * their meaning; empty() is true only for a default-constructed table (size 0), as before.
+ */
+class PiBondOrderTable {
+public:
+    /// Set the virtual size (N(N+1)/2) and drop all stored entries.
+    void reset(std::int64_t virtual_size)
+    {
+        m_size = virtual_size;
+        m_values.clear();
+    }
+    /// Store the bond order of packed index idx (overwrites, as the dense write did).
+    void set(std::int64_t idx, double value) { m_values[idx] = value; }
+    /// Value at packed index idx; +0.0 when never written.
+    double operator[](std::int64_t idx) const
+    {
+        const auto it = m_values.find(idx);
+        return it == m_values.end() ? 0.0 : it->second;
+    }
+    std::int64_t size() const { return m_size; }
+    bool empty() const { return m_size == 0; }
+    /// Stored (written) entries, for diagnostics and the memory report.
+    const std::unordered_map<std::int64_t, double>& entries() const { return m_values; }
+    /// Approximate heap bytes of the stored entries (memory report only).
+    size_t approxBytes() const
+    {
+        return m_values.size() * (sizeof(std::int64_t) + sizeof(double) + 2 * sizeof(void*))
+            + m_values.bucket_count() * sizeof(void*);
+    }
+
+private:
+    std::int64_t m_size = 0;
+    std::unordered_map<std::int64_t, double> m_values;
+};
 
 /**
  * @brief Self-consistent iterative Hückel solver for π-bond orders
@@ -93,9 +140,9 @@ public:
      *        two atoms sit in the same SOLVED π-system, 0 otherwise. This is what every
      *        consumer after the Hückel section tests, and it is stricter than pi_fragments:
      *        atoms of a π-system that was skipped (npi<2 or nel<1) stay 0.
-     * @return π-bond orders in triangular format [huckel_lin(i,j)]
+     * @return π-bond orders addressed by huckel_lin(i,j) (sparse table, Dec 2026; unwritten pairs read 0)
      */
-    std::vector<double> calculatePiBondOrders(
+    PiBondOrderTable calculatePiBondOrders(
         const std::vector<int>& atoms,
         const std::vector<int>& hybridization,
         const std::vector<int>& pi_fragments,

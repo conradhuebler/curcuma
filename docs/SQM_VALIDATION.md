@@ -35,7 +35,7 @@ progress is self-documenting and a closed gap cannot silently re-open.
 
 | File | Role |
 |---|---|
-| `test_cases/sqm_reference/molecules/*.xyz` | 12 test molecules (H2, He2, LiH, H2O, CH4, NH3, C6H6, HCN, acetic_acid_dimer, caffeine, triose, complex) |
+| `test_cases/sqm_reference/molecules/*.xyz` | 16 test molecules (H2, He2, LiH, H2O, CH4, NH3, C6H6, HCN, acetic_acid_dimer, caffeine, triose, complex, H2S, PH3, SiH4, HCl) |
 | `test_cases/sqm_reference/reference_data/<mol>_<method>.ref.json` | committed tblite references (24 files) |
 | `test_cases/sqm_reference/dump_tblite_reference.cpp` | compact reference generator (USE_TBLITE build only) |
 | `test_cases/sqm_reference/validate_sqm.py` | runs `curcuma`, gates total energy vs reference at 1e-8 |
@@ -51,7 +51,7 @@ carry the `energy_components` block (see WP3).
 
 ```bash
 cd release && make -j4
-ctest -L gfn2_validation --output-on-failure   # 11 pass + 1 xfail (complex) -> green
+ctest -L gfn2_validation --output-on-failure   # 15 pass + 1 xfail (complex) -> green
 ctest -L gfn1_validation --output-on-failure   # 12 xfail -> green
 ```
 
@@ -76,6 +76,8 @@ done
 ```
 
 ## Measured residuals (2026-05-30 baseline)
+
+> Status Dec 2026: the series has grown from 12 to 16 molecules (H2S, PH3, SiH4, HCl added; `test_cases/sqm_reference/CMakeLists.txt`). Open at 1e-8 Eh against tblite: GFN2 `complex`; GFN1 `He2` and `complex` (the `_GFN1_XFAIL`/`_GFN2_XFAIL` lists there). The tables below are the 12-molecule baseline of 2026-05-30.
 
 `dE = E_native − E_tblite`, in Hartree. "≤1e-8" = matches to all 8 printed digits.
 

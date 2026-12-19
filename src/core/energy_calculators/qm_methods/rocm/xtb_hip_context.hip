@@ -27,13 +27,21 @@
 #include <rocsolver/rocsolver.h>
 #include "xtb_hip_integrals.hiph"                 // CN/overlap/H0/gamma device helpers
 #include "../parameters/xtb_params_extra.hpp"     // covalent_rad_d3_au / pauling_en / atomic_rad_au
+#include "src/core/curcuma_logger.h"               // FP64 GEMM emulation notices (xtb_hip_ozaki.hiph)
+#include "rocm_solver_guard.h"                     // Claude Generated (Dec 2, 2026): -xtb.rocm_stream_sync / rocm_solver_lock
+#ifdef HAVE_HIPBLASLT
+#include <dlfcn.h>                                 // libhipblaslt is loaded by dlopen (LtApi, xtb_hip_ozaki.hiph)
+#include <hipblaslt/hipblaslt.h>                   // int8 GEMMs of the FP64 GEMM emulation (Claude Generated, Dec 1, 2026)
+#endif
 #endif
 
 #include <algorithm>
+#include <chrono>    // phase profiler (CURCUMA_GPU_PROFILE)
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>     // CURCUMA_ROCM_EIG_CHECK statistics (Claude Generated, Dec 2, 2026)
 #include <climits>
 #include <map>       // A7 screened storage (xtb_hip_sparse_impl.hiph)
 #include <thread>    // A7 screened storage (xtb_hip_sparse_impl.hiph)
@@ -252,6 +260,130 @@ __global__ void k_overlap_h0(
             const size_t idx = static_cast<size_t>(mu) + static_cast<size_t>(nu) * nao;
             S[idx]  = s_ab;
             H0[idx] = avg_eps * h_factor * s_ab;
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------------------------------- *
+ *  Claude Generated (Nov 30, 2026, P10 / S16): screened S + H0 build, -xtb.rocm_int_screen 1.   *
+ *  Same arithmetic per element as k_overlap_h0 above (statements copied), with two changes:        *
+ *  (1) atom pairs farther apart than the element-kind cutoff Rc (intScreenRadius, host) are not    *
+ *      computed; the caller zeroes S and H0 first, so they stay 0.                                 *
+ *  (2) TRI = true: only shell pairs a <= b are computed and every element is written to (mu, nu)   *
+ *      and (nu, mu). k_overlap_h0 computes both triangles separately, whose primitive sums run in  *
+ *      a different order, so the mirrored elements differ from it in the last bits.                *
+ *  Bound behind Rc (|S_mu nu| < eps for every AO pair of the two atoms, R = |A - B| in Bohr):      *
+ *    primitive Cartesian overlap s = c_i c_j (pi/g)^1.5 exp(-mu R^2) prod_k M_k, g = a_i + a_j,    *
+ *    mu = a_i a_j / g, M_k = E[(t + PA_k)^la_k (t + PB_k)^lb_k], t ~ N(0, s2), s2 = 1/(2g), with    *
+ *    |PA|, |PB| <= R. |t| + R <= (1 + |t|)(1 + R) and Lyapunov (E X^p <= (E X^L)^(p/L), X >= 1)     *
+ *    give |prod_k M_k| <= (1 + R)^L E[(1 + |t|)^L], L = l_max(A) + l_max(B). mu, g grow and s2       *
+ *    falls with every exponent, so the smallest exponents a_min of the two atoms bound every       *
+ *    primitive pair. With n_p primitives per shell, |c| <= c_max and the sum of |cart-to-spherical  *
+ *    coefficients| T (1 for s and p, 2 for d):                                                     *
+ *    |S| <= T_A T_B n_pA n_pB c_maxA c_maxB (pi/g)^1.5 E[(1 + |t|)^L] (1 + R)^L exp(-mu R^2)         *
+ *    at g = a_minA + a_minB. The right side falls for R beyond R_peak = (sqrt(1 + 2L/mu) - 1)/2;     *
+ *    Rc is the bisection root of bound = eps on [R_peak, inf). |H0_mu nu| = |avg_eps h_factor S|.   *
+ * ---------------------------------------------------------------------------------------------- */
+/// Screened twin of k_overlap_h0: skips atom pairs beyond cut2[kind_i nk + kind_j] (S, H0 pre-zeroed). Claude Generated.
+template <bool TRI>
+__global__ void k_overlap_h0_scr(
+    int nsh, int nao, int is_gfn2,
+    const int* __restrict__ sh2at, const int* __restrict__ ang_sh,
+    const int* __restrict__ iao_sh, const int* __restrict__ nao_sh,
+    const int* __restrict__ sh_nprim, const int* __restrict__ sh_prim_off,
+    const double* __restrict__ prim_alpha, const double* __restrict__ prim_coeff,
+    const double* __restrict__ sh_zeta, const double* __restrict__ shpoly,
+    const double* __restrict__ se, const int* __restrict__ z,
+    const int* __restrict__ valence, const double* __restrict__ xyz,
+    const double* __restrict__ atomic_rad, const double* __restrict__ pauling,
+    const int* __restrict__ at_kind, const double* __restrict__ cut2, int nk,
+    double* __restrict__ S, double* __restrict__ H0)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    const int b = blockIdx.y * blockDim.y + threadIdx.y;
+    if (a >= nsh || b >= nsh) return;
+    if (TRI && b < a) return;   // written by the mirror of (b, a)
+
+    const int iat = sh2at[a], jat = sh2at[b];
+    const int la = ang_sh[a], lb = ang_sh[b];
+    const double xa = xyz[3 * iat + 0], ya = xyz[3 * iat + 1], za = xyz[3 * iat + 2];
+    const double xb = xyz[3 * jat + 0], yb = xyz[3 * jat + 1], zb = xyz[3 * jat + 2];
+    if (iat != jat) {
+        const double sx = xa - xb, sy = ya - yb, sz = za - zb;
+        if (sx * sx + sy * sy + sz * sz > cut2[at_kind[iat] * nk + at_kind[jat]]) return;   // |S| < eps
+    }
+    const double avg_eps = 0.5 * (se[a] + se[b]);
+
+    double h_factor;
+    if (iat == jat) {
+        h_factor = 1.0;
+    } else {
+        const int zi = z[iat], zj = z[jat];
+        const double dx = xa - xb, dy = ya - yb, dz = za - zb;
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        const double rr = sqrt(sqrt(r2) / (atomic_rad[zi - 1] + atomic_rad[zj - 1]));
+        const double pi_ij = (1.0 + shpoly[a] * rr) * (1.0 + shpoly[b] * rr);
+        double hs;
+        if (is_gfn2 == 0) {
+            const bool vi = valence[a] != 0, vj = valence[b] != 0;
+            if (vi && vj) {
+                double den = pauling[zi - 1] - pauling[zj - 1]; den *= den;
+                hs = d_kpair_gfn1(zi, zj) * d_kshell_gfn1(la, lb) * (1.0 + (-7.0e-3) * den);
+            } else if (vi && !vj) {
+                hs = 0.5 * (d_kshell_gfn1(la, la) + 2.85);
+            } else if (!vi && vj) {
+                hs = 0.5 * (d_kshell_gfn1(lb, lb) + 2.85);
+            } else {
+                hs = 2.85;
+            }
+        } else {
+            double den = pauling[zi - 1] - pauling[zj - 1]; den *= den;
+            const double enp = 1.0 + 2.0e-2 * den;
+            const double km  = d_kshell_gfn2(la, lb) * enp;
+            const double za_ = sh_zeta[a], zb_ = sh_zeta[b];
+            const double zij = pow(2.0 * sqrt(za_ * zb_) / (za_ + zb_), 0.5);
+            hs = zij * km;
+        }
+        h_factor = hs * pi_ij;
+    }
+
+    const int ia_start = iao_sh[a], ia_nao = nao_sh[a];
+    const int jb_start = iao_sh[b], jb_nao = nao_sh[b];
+    const double* pa_alpha = prim_alpha + sh_prim_off[a];
+    const double* pa_coeff = prim_coeff + sh_prim_off[a];
+    const int npa = sh_nprim[a];
+    const double* pb_alpha = prim_alpha + sh_prim_off[b];
+    const double* pb_coeff = prim_coeff + sh_prim_off[b];
+    const int npb = sh_nprim[b];
+
+    const bool dpair = (la >= 2 || lb >= 2);
+    for (int ia = 0; ia < ia_nao; ++ia) {
+        const int mu = ia_start + ia;
+        for (int jb = 0; jb < jb_nao; ++jb) {
+            const int nu = jb_start + jb;
+            double s_ab;
+            if (!dpair) {
+                const int ta = d_ao_to_type(la, ia);
+                const int tb = d_ao_to_type(lb, jb);
+                if (ta < 0 || tb < 0) continue;
+                s_ab = (iat == jat && a == b && ta == tb)
+                    ? 1.0
+                    : d_cgto_overlap(pa_alpha, pa_coeff, npa, pb_alpha, pb_coeff, npb,
+                                     xa, ya, za, xb, yb, zb, ta, tb);
+            } else {
+                s_ab = d_overlap_elem(la, ia, lb, jb, pa_alpha, pa_coeff, npa,
+                                      pb_alpha, pb_coeff, npb, xa, ya, za, xb, yb, zb);
+                if (iat == jat && a == b && ia == jb) s_ab = 1.0;
+            }
+            const double h_ab = avg_eps * h_factor * s_ab;
+            const size_t idx = static_cast<size_t>(mu) + static_cast<size_t>(nu) * nao;
+            S[idx]  = s_ab;
+            H0[idx] = h_ab;
+            if (TRI && a != b) {
+                const size_t idt = static_cast<size_t>(nu) + static_cast<size_t>(mu) * nao;
+                S[idt]  = s_ab;
+                H0[idt] = h_ab;
+            }
         }
     }
 }
@@ -2068,6 +2200,127 @@ __global__ void k_d4_atm_nl_b(int nat, const double* __restrict__ xyz, const dou
     dEdcn[a] = sred[4*nt];
 }
 
+/* ---------------------------------------------------------------------------------------------- *
+ *  Claude Generated (Nov 30, 2026, P10 / S18): ATM with per-entry factors, -xtb.rocm_atm_fast. *
+ *  k_d4_atm_nl_b evaluates per triple (a, x, y) three sqrt (r0_ay, r0_xy, r1), sqrt|C6 C6 C6|,      *
+ *  pow(r0/r1, alp/3) and five FP64 divisions. Every factor that belongs to a pair (a, x) of the      *
+ *  neighbour list of a is formed once per entry (k_d4_atm_fac), the C6 matrix is replaced by         *
+ *  sqrt|C6| in place (k_d4_atm_sqrt_abs; k_d4_atm_c6mat rebuilds it before every ATM launch), and    *
+ *  the triple kernel k_d4_atm_nl_bf uses, with r = (r_ax r_ay r_xy):                                 *
+ *    C9 = -s9 sqrt|C6_ax| sqrt|C6_ay| sqrt|C6_xy|,  r0 = r0_ax r0_ay (a1 sqrt3 sqrt(r4r2_x)          *
+ *    sqrt(r4r2_y) + a2),  1/r = (1/r_ax)(1/r_ay) rsqrt(r_xy^2),  (r0/r)^(16/3) = q^5 cbrt(q),         *
+ *    /r^5 and /r^3 as products, /r_ax^2 and /r_ay^2 from the entries, dC6/dCN / C6 from the entries.  *
+ *  One FP64 division (fdmp), one rsqrt and one cbrt remain per triple (the form of the periodic     *
+ *  k_d4_atm_pbc_u). Loop structure, gather per atom and the block reduction are those of            *
+ *  k_d4_atm_nl_b, so only the rounding of the factors differs.                                      *
+ *  Entry layout (kAtmFacStride doubles): v_ax (3), r_ax^2, 1/r_ax, 1/r_ax^2, r0_ax, sqrt|C6_ax|,     *
+ *  dC6_ax/dCN_a / C6_ax, sqrt(r4r2_x).                                                              *
+ * ---------------------------------------------------------------------------------------------- */
+constexpr int kAtmFacStride = 10;
+/// Per-entry ATM factors of the neighbour list of atom a = blockIdx.x (layout above). Claude Generated.
+__global__ void k_d4_atm_fac(int nat, const double* __restrict__ xyz, const double* __restrict__ r4r2,
+                             const double* __restrict__ c6, const double* __restrict__ dc6dcn,
+                             const int* __restrict__ nbptr, const int* __restrict__ nb,
+                             double a1, double a2, double* __restrict__ fac)
+{
+    const int a = blockIdx.x;
+    if (a >= nat) return;
+    const double xa = xyz[3*a+0], ya = xyz[3*a+1], za = xyz[3*a+2];
+    const double r4r2a = r4r2[a];
+    const size_t nat_s = static_cast<size_t>(nat);
+    for (int ix = nbptr[a] + threadIdx.x; ix < nbptr[a + 1]; ix += blockDim.x) {
+        const int x = nb[ix];
+        const double vx = xyz[3*x+0]-xa, vy = xyz[3*x+1]-ya, vz = xyz[3*x+2]-za;
+        const double r2 = vx*vx + vy*vy + vz*vz;
+        const double c6ax = c6[a*nat_s + x];
+        double* e = fac + static_cast<size_t>(kAtmFacStride) * ix;
+        e[0] = vx; e[1] = vy; e[2] = vz; e[3] = r2;
+        e[4] = 1.0 / sqrt(r2);
+        e[5] = 1.0 / r2;
+        e[6] = a1*sqrt(3.0*r4r2a*r4r2[x]) + a2;
+        e[7] = sqrt(fabs(c6ax));
+        e[8] = dc6dcn[a*nat_s + x] / c6ax;
+        e[9] = sqrt(r4r2[x]);
+    }
+}
+/// In place v[i] = sqrt(|v[i]|) (C6 -> sqrt|C6| for k_d4_atm_nl_bf). Claude Generated.
+__global__ void k_d4_atm_sqrt_abs(size_t n, double* __restrict__ v)
+{
+    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n) v[i] = sqrt(fabs(v[i]));
+}
+/// k_d4_atm_nl_b on the per-entry factors (header above); sc6 = sqrt|C6| matrix. Claude Generated.
+__global__ void k_d4_atm_nl_bf(int nat, const double* __restrict__ xyz, const double* __restrict__ sc6,
+                               const double* __restrict__ fac,
+                               const int* __restrict__ nbptr, const int* __restrict__ nb,
+                               double s9, double a1sq3, double a2, double alp, double cut2,
+                               double* __restrict__ e_atom, double* __restrict__ grad,
+                               double* __restrict__ dEdcn)
+{
+    extern __shared__ double sred[];
+    const int a = blockIdx.x;
+    const int tid = threadIdx.x, nt = blockDim.x;
+    if (a >= nat) return;   // uniform per block
+    const double eps = 2.220446049250313e-16;
+    const bool alp16 = (alp == 16.0);
+    const size_t nat_s = static_cast<size_t>(nat);
+    double eacc = 0.0, gx = 0.0, gy = 0.0, gz = 0.0, cnacc = 0.0;
+    for (int ix = nbptr[a] + tid; ix < nbptr[a + 1]; ix += nt) {
+        const double* ex = fac + static_cast<size_t>(kAtmFacStride) * ix;
+        const double r2ax = ex[3];
+        if (r2ax > cut2 || r2ax < eps) continue;
+        const int x = nb[ix];
+        const double vaxx = ex[0], vaxy = ex[1], vaxz = ex[2];
+        const double irax = ex[4], ir2ax = ex[5], r0ax = ex[6], sc6ax = ex[7], ratax = ex[8], srx = ex[9];
+        const double xx = xyz[3*x+0], xy = xyz[3*x+1], xz = xyz[3*x+2];
+        for (int iy = nbptr[a]; iy < ix; ++iy) {
+            const double* ey = fac + static_cast<size_t>(kAtmFacStride) * iy;
+            const double r2ay = ey[3];
+            if (r2ay > cut2 || r2ay < eps) continue;
+            const int y = nb[iy];
+            const double dxyx = xyz[3*y+0]-xx, dxyy = xyz[3*y+1]-xy, dxyz_ = xyz[3*y+2]-xz;
+            const double r2xy = dxyx*dxyx + dxyy*dxyy + dxyz_*dxyz_;
+            if (r2xy > cut2 || r2xy < eps) continue;
+            const double vayx = ey[0], vayy = ey[1], vayz = ey[2];
+            const double c9 = -s9 * (sc6ax * ey[7] * sc6[x*nat_s + y]);
+            const double r0 = r0ax * ey[6] * (a1sq3 * srx * ey[9] + a2);
+            const double ir1 = irax * ey[4] * rsqrt(r2xy);
+            const double ir2 = ir1 * ir1;
+            const double ir3 = ir2 * ir1;
+            const double ir5 = ir3 * ir2;
+            const double q = r0 * ir1;
+            const double pw = alp16 ? (q*q*q*q*q) * cbrt(q) : pow(q, alp/3.0);
+            const double fdmp = 1.0/(1.0 + 6.0*pw);
+            const double ang = 0.375*(r2ax + r2xy - r2ay)*(r2ax - r2xy + r2ay)*(-r2ax + r2xy + r2ay)*ir5 + ir3;
+            const double dE = ang*fdmp*c9;
+            eacc += -dE;
+            const double dfdmp = -2.0*alp*pw*fdmp*fdmp;
+            const double dang_ax = -0.375*(r2ax*r2ax*r2ax + r2ax*r2ax*(r2xy+r2ay)
+                          + r2ax*(3.0*r2xy*r2xy + 2.0*r2xy*r2ay + 3.0*r2ay*r2ay)
+                          - 5.0*(r2xy-r2ay)*(r2xy-r2ay)*(r2xy+r2ay))*ir5;
+            const double gcax = c9*(-dang_ax*fdmp + ang*dfdmp)*ir2ax;
+            gx += -gcax*vaxx; gy += -gcax*vaxy; gz += -gcax*vaxz;
+            const double dang_ay = -0.375*(r2ay*r2ay*r2ay + r2ay*r2ay*(r2xy+r2ax)
+                          + r2ay*(3.0*r2xy*r2xy + 2.0*r2xy*r2ax + 3.0*r2ax*r2ax)
+                          - 5.0*(r2xy-r2ax)*(r2xy-r2ax)*(r2xy+r2ax))*ir5;
+            const double gcay = c9*(-dang_ay*fdmp + ang*dfdmp)*ey[5];
+            gx += -gcay*vayx; gy += -gcay*vayy; gz += -gcay*vayz;
+            cnacc += -dE*0.5*(ratax + ey[8]);
+        }
+    }
+    sred[tid] = eacc; sred[nt + tid] = gx; sred[2*nt + tid] = gy; sred[3*nt + tid] = gz; sred[4*nt + tid] = cnacc;
+    __syncthreads();
+    for (int s = nt / 2; s > 0; s >>= 1) {
+        if (tid < s)
+            for (int k = 0; k < 5; ++k) sred[k*nt + tid] += sred[k*nt + tid + s];
+        __syncthreads();
+    }
+    if (tid != 0) return;
+    e_atom[a] = sred[0];
+    grad[3*a+0] = sred[nt]; grad[3*a+1] = sred[2*nt]; grad[3*a+2] = sred[3*nt];
+    dEdcn[a] = sred[4*nt];
+}
+
 /// out[i] = a[i] + b[i]
 __global__ void k_d4_add2(int n, const double* __restrict__ a, const double* __restrict__ b, double* __restrict__ out)
 {
@@ -2566,6 +2819,7 @@ __global__ void k_spin_w_shift(double* __restrict__ W, const double* __restrict_
 #include "xtb_hip_periodic_kernels.hiph"
 #include "xtb_hip_sparse.hiph"   // A7 (Claude Generated, Nov 24, 2026): screened AO-pair storage kernels
 #include "xtb_hip_hostloop.hiph" // SPE (Claude Generated, Nov 24, 2026): E1 density complement kernel
+#include "xtb_hip_ozaki.hiph"    // Claude Generated (Dec 1, 2026): FP64 GEMM emulation by int8 slices (-xtb.rocm_ozaki_slices)
 } // namespace
 #endif // HAVE_ROCSOLVER
 
@@ -2574,6 +2828,60 @@ struct XtbHipContext::Impl {
     int         device = -1;
     std::string name;
     hipStream_t stream = nullptr;
+
+    // Claude Generated (Nov 30, 2026): phase profiler of the device SQM path, the ROCm twin of the CUDA one
+    // (cuda/xtb_gpu_context.cu), enabled by the environment variable CURCUMA_GPU_PROFILE. Each mark synchronises
+    // the stream (kernels are asynchronous, so host clocks are meaningless without it) and adds the wall time since
+    // the previous mark to a phase name. Disabled: every call returns at once, no synchronisation, no clock read.
+    bool prof = std::getenv("CURCUMA_GPU_PROFILE") != nullptr;
+    std::vector<std::string> prof_names;
+    std::vector<double>      prof_ms;
+    std::vector<int>         prof_calls;
+    std::vector<double>      prof_mem_mib;   ///< largest device memory in use at a mark of that phase
+    std::chrono::steady_clock::time_point prof_t;
+    /// Start a timed section: synchronise the stream and reset the mark clock (no-op when disabled).
+    void profStart()
+    {
+        if (!prof) return;
+        (void)hipStreamSynchronize(stream);
+        prof_t = std::chrono::steady_clock::now();
+    }
+    /// Synchronise the stream and add the time since the previous mark to phase @p name (no-op when disabled).
+    void profMark(const char* name)
+    {
+        if (!prof) return;
+        (void)hipStreamSynchronize(stream);
+        const auto t = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(t - prof_t).count();
+        prof_t = t;
+        profAdd(name, ms);
+    }
+    /// Add a timing measured elsewhere without moving the mark; also records the device memory in use.
+    void profAdd(const char* name, double ms)
+    {
+        if (!prof) return;
+        size_t free_b = 0, total_b = 0;
+        double used = 0.0;
+        if (hipMemGetInfo(&free_b, &total_b) == hipSuccess)
+            used = static_cast<double>(total_b - free_b) / (1024.0 * 1024.0);
+        for (size_t i = 0; i < prof_names.size(); ++i) {
+            if (prof_names[i] == name) {
+                prof_ms[i] += ms; ++prof_calls[i];
+                prof_mem_mib[i] = std::max(prof_mem_mib[i], used);
+                return;
+            }
+        }
+        prof_names.emplace_back(name);
+        prof_ms.push_back(ms);
+        prof_calls.push_back(1);
+        prof_mem_mib.push_back(used);
+    }
+    /// Scope guard: profStart on entry, profMark(name) on exit (all exits). Claude Generated (Nov 30, 2026).
+    struct ProfScope {
+        Impl* I; const char* n;
+        ProfScope(Impl* impl, const char* name) : I(impl), n(name) { if (I) I->profStart(); }
+        ~ProfScope() { if (I) I->profMark(n); }
+    };
 
 #ifdef HAVE_ROCSOLVER
     rocblas_handle handle = nullptr;   // rocSOLVER reuses the rocBLAS handle
@@ -2665,7 +2973,73 @@ struct XtbHipContext::Impl {
         return mode;
     }
 
+    // Claude Generated (Dec 2, 2026, P3 S6/S7): CURCUMA_ROCM_EIG_CHECK=1 is a diagnostic residual check of the
+    // sygvd/ssygvd eigensolve (the default branch only): r = max_ij |(F C)_ij - eps_j (S C)_ij| / max(1, max|F|)
+    // after every call, binned per process and printed to stderr at exit (counts above 1e-12 ... 1e-2). It adds two
+    // dsymm and a download per call; F is copied before the solve, so the SCF result is unchanged.
+    static bool eigCheckOn() {
+        static const bool on = [] { const char* e = std::getenv("CURCUMA_ROCM_EIG_CHECK"); return e && e[0] == '1'; }();
+        return on;
+    }
+    struct EigCheckStats {
+        std::mutex m; long calls[2] = { 0, 0 }; long bin[2][6] = {}; double maxr[2] = { 0, 0 };
+        ~EigCheckStats() {
+            for (int k = 0; k < 2; ++k)
+                if (calls[k])
+                    std::fprintf(stderr, "ROCm eig check %s: calls %ld max %.3e above 1e-12/1e-10/1e-8/1e-6/1e-4/1e-2: %ld %ld %ld %ld %ld %ld\n",
+                                 k ? "fp32 ssygvd" : "fp64 sygvd", calls[k], maxr[k], bin[k][0], bin[k][1], bin[k][2], bin[k][3],
+                                 bin[k][4], bin[k][5]);
+        }
+    };
+    static EigCheckStats& eigStats() { static EigCheckStats st; return st; }
+    double* dEigChkF = nullptr; double* dEigChkT = nullptr; int eig_chk_n = 0; bool eig_chk_armed = false;
+    void eigCheckSave(int n) {
+        eig_chk_armed = false;
+        if (!eigCheckOn()) return;
+        const size_t nn = static_cast<size_t>(n) * n;
+        if (eig_chk_n != n) {
+            if (dEigChkF) (void)hipFree(dEigChkF);
+            if (dEigChkT) (void)hipFree(dEigChkT);
+            dEigChkF = dEigChkT = nullptr; eig_chk_n = 0;
+            if (hipMalloc(&dEigChkF, nn * sizeof(double)) != hipSuccess || hipMalloc(&dEigChkT, 2 * nn * sizeof(double)) != hipSuccess) {
+                (void)hipGetLastError(); return;
+            }
+            eig_chk_n = n;
+        }
+        if (hipMemcpyAsync(dEigChkF, dF, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) == hipSuccess) eig_chk_armed = true;
+    }
+    void eigCheckEval(int n, int kind) {
+        if (!eig_chk_armed) return;
+        eig_chk_armed = false;
+        const size_t nn = static_cast<size_t>(n) * n;
+        const double one = 1.0, zero = 0.0;
+        double* T1 = dEigChkT; double* T2 = dEigChkT + nn;
+        if (rocblas_dsymm(handle, rocblas_side_left, rocblas_fill_lower, n, n, &one, dEigChkF, n, dF, n, &zero, T1, n) != rocblas_status_success
+            || rocblas_dsymm(handle, rocblas_side_left, rocblas_fill_lower, n, n, &one, dS0, n, dF, n, &zero, T2, n) != rocblas_status_success)
+            return;
+        std::vector<double> h(2 * nn), f(nn), e(n);
+        if (hipMemcpyAsync(h.data(), dEigChkT, 2 * nn * sizeof(double), hipMemcpyDeviceToHost, stream) != hipSuccess
+            || hipMemcpyAsync(f.data(), dEigChkF, nn * sizeof(double), hipMemcpyDeviceToHost, stream) != hipSuccess
+            || hipMemcpyAsync(e.data(), dEps, n * sizeof(double), hipMemcpyDeviceToHost, stream) != hipSuccess
+            || hipStreamSynchronize(stream) != hipSuccess) return;
+        double sc = 1.0, r = 0.0;
+        for (int j = 0; j < n; ++j) for (int i = j; i < n; ++i) sc = std::max(sc, std::fabs(f[i + static_cast<size_t>(j) * n]));
+        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {
+            const size_t ij = i + static_cast<size_t>(j) * n;
+            r = std::max(r, std::fabs(h[ij] - e[j] * h[nn + ij]));
+        }
+        r /= sc;
+        EigCheckStats& st = eigStats();
+        std::lock_guard<std::mutex> g(st.m);
+        ++st.calls[kind]; st.maxr[kind] = std::max(st.maxr[kind], r);
+        const double lim[6] = { 1e-12, 1e-10, 1e-8, 1e-6, 1e-4, 1e-2 };
+        for (int b = 0; b < 6; ++b) if (r > lim[b]) ++st.bin[kind][b];
+    }
+
     void freeCholCache() {
+        if (dEigChkF) (void)hipFree(dEigChkF);   // CURCUMA_ROCM_EIG_CHECK buffers (Claude Generated, Dec 2, 2026)
+        if (dEigChkT) (void)hipFree(dEigChkT);
+        dEigChkF = dEigChkT = nullptr; eig_chk_n = 0;
         if (dChk) (void)hipFree(dChk);
         dChk = nullptr; chk_n = 0; chol_chk_ver = 0;
         if (dLc) (void)hipFree(dLc);
@@ -2726,6 +3100,7 @@ struct XtbHipContext::Impl {
     bool factorDLc(int n) {
         const size_t nn = static_cast<size_t>(n) * n;
         if (hipMemcpyAsync(dLc, dS0, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess) return false;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (rocsolver_dpotrf(handle, rocblas_fill_lower, n, dLc, n, dInfo) != rocblas_status_success) return false;
         if (hipStreamSynchronize(stream) != hipSuccess) return false;
         rocblas_int info = 0;
@@ -2764,6 +3139,7 @@ struct XtbHipContext::Impl {
         }
         rocblas_int info = 0;
         if (hipMemcpyAsync(dLc, dS0, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess) return nullptr;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (rocsolver_dpotrf(handle, rocblas_fill_lower, n, dLc, n, dInfo) != rocblas_status_success) return nullptr;
         if (hipStreamSynchronize(stream) != hipSuccess) return nullptr;
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return nullptr;
@@ -2828,6 +3204,7 @@ struct XtbHipContext::Impl {
         }
         for (int attempt = 0;; ++attempt) {   // Linv = trtri(L), probed by L (Linv v) = v; one recompute
             if (hipMemcpyAsync(dLinv, L, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess) return nullptr;
+            curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
             if (rocsolver_dtrtri(handle, rocblas_fill_lower, rocblas_diagonal_non_unit, n, dLinv, n, dInfo)
                 != rocblas_status_success) {
                 linv_bad_ver = s_version; fallback_events |= XtbHipContext::kFallbackLinvTrtri; return nullptr;
@@ -2879,7 +3256,9 @@ struct XtbHipContext::Impl {
      */
     bool eigensolveFp64(int n) {
         c_exact = true;   // WP7: dF is overwritten by exact eigenvectors (or the step fails)
+        eig_chk_armed = false;   // CURCUMA_ROCM_EIG_CHECK: armed only by this call
         const size_t nn = static_cast<size_t>(n) * n;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         const double* Li = linvFp64(n);
         const double* L = Li ? nullptr : cholFp64(n);
         if (Li) {
@@ -2908,15 +3287,21 @@ struct XtbHipContext::Impl {
             if (rocblas_dtrsm(handle, rocblas_side_left, rocblas_fill_lower, rocblas_operation_transpose,
                               rocblas_diagonal_non_unit, n, n, &one, Lw, n, dF, n) != rocblas_status_success) return false;
         } else {
+            eigCheckSave(n);   // CURCUMA_ROCM_EIG_CHECK (diagnostic, Claude Generated, Dec 2, 2026)
             if (hipMemcpyAsync(dS, dS0, nn * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess) return false;
             if (hipStreamSynchronize(stream) != hipSuccess) return false;
             // F C = S C eps on the device; dF <- eigenvectors (ascending), dS destroyed.
             if (rocsolver_dsygvd(handle, rocblas_eform_ax, rocblas_evect_original, rocblas_fill_lower,
                                  n, dF, n, dS, n, dEps, dE, dInfo) != rocblas_status_success) return false;
         }
-        if (hipDeviceSynchronize() != hipSuccess) return false;
+        // Claude Generated (Dec 2, 2026, P3 S6/S7): stream or device wait (-xtb.rocm_stream_sync)
+        if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;
         rocblas_int info = 0;
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;
+        profMark(Li ? "eig FP64: explicit Linv (trmm+syevd+trmm)" : L ? "eig FP64: cached factor (sygst+syevd+trsm)"
+                    : "eig FP64: sygvd");   // Claude Generated (Nov 30, 2026)
+        if (info == 0) eigCheckEval(n, 0);   // CURCUMA_ROCM_EIG_CHECK
+        else eig_chk_armed = false;
         return info == 0;
     }
 
@@ -2926,9 +3311,11 @@ struct XtbHipContext::Impl {
     // of the FP64 factor instead of ssygvd (which would refactor the FP32-rounded S).
     bool eigensolveFp32(int n) {
         c_exact = true;   // WP7: dF is overwritten by exact eigenvectors (or the step fails)
+        eig_chk_armed = false;   // CURCUMA_ROCM_EIG_CHECK: armed only by this call
         if (!ensureFp32(n)) return false;
         const size_t nn = static_cast<size_t>(n) * n;
         const int blk = 256; const int g = static_cast<int>((nn + blk - 1) / blk);
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         const float* Li32 = linvFp32(n);
         const float* L32 = Li32 ? nullptr : cholFp32(n);
         bool c_in_s32 = false;   // explicit-Linv path leaves C in dS32
@@ -2960,18 +3347,25 @@ struct XtbHipContext::Impl {
             if (rocblas_strsm(handle, rocblas_side_left, rocblas_fill_lower, rocblas_operation_transpose,
                               rocblas_diagonal_non_unit, n, n, &onef, Lw, n, dF32, n) != rocblas_status_success) return false;
         } else {
+            eigCheckSave(n);   // CURCUMA_ROCM_EIG_CHECK (diagnostic, Claude Generated, Dec 2, 2026)
             hipLaunchKernelGGL(k_d2f, dim3(g), dim3(blk), 0, stream, dS0, dS32, nn);   // S → FP32 (work)
             if (rocsolver_ssygvd(handle, rocblas_eform_ax, rocblas_evect_original, rocblas_fill_lower,
                                  n, dF32, n, dS32, n, dEps32, dE32, dInfo) != rocblas_status_success) return false;
         }
-        if (hipDeviceSynchronize() != hipSuccess) return false;
+        // Claude Generated (Dec 2, 2026, P3 S6/S7): stream or device wait (-xtb.rocm_stream_sync)
+        if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;
         rocblas_int info = 0;
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;
-        if (info != 0) return false;
+        if (info != 0) { eig_chk_armed = false; return false; }
         const int gn = static_cast<int>((nn + blk - 1) / blk), gn1 = (n + blk - 1) / blk;
         hipLaunchKernelGGL(k_f2d, dim3(gn), dim3(blk), 0, stream, c_in_s32 ? dS32 : dF32, dF, nn);   // C → FP64 (dF)
         hipLaunchKernelGGL(k_f2d, dim3(gn1), dim3(blk), 0, stream, dEps32, dEps, n); // eps → FP64
-        return hipStreamSynchronize(stream) == hipSuccess;
+        const bool synced = hipStreamSynchronize(stream) == hipSuccess;
+        profMark(Li32 ? "eig FP32: explicit Linv (trmm+ssyevd+trmm)" : L32 ? "eig FP32: cached factor (ssygst+ssyevd+strsm)"
+                      : "eig FP32: ssygvd");   // Claude Generated (Nov 30, 2026)
+        if (synced) eigCheckEval(n, 1);   // CURCUMA_ROCM_EIG_CHECK
+        else eig_chk_armed = false;
+        return synced;
     }
 
     bool ensureSolver(int n) {
@@ -3301,6 +3695,80 @@ struct XtbHipContext::Impl {
         return hipMemcpy(dptr, host, count * sizeof(T), hipMemcpyHostToDevice) == hipSuccess;
     }
 
+    // ----- P10 / S16 (Claude Generated, Nov 30, 2026): distance screen of the S/H0 build ------------------
+    /// -xtb.rocm_int_screen: 0 off (former kernel), 1 screened + upper triangle mirrored (default since Nov 30, 2026,
+    /// operator decision after measurement: docs/ROCM_INTEGRALS_2026-11-30.md), 2 screened, both triangles.
+    /// Per context since Dec 3, 2026 (was CURCUMA_ROCM_INT_SCREEN, read once per process).
+    int intScreenMode() const { return sw.int_screen; }
+    static constexpr double kIntScreenEps = 1.0e-14;   ///< bound on every dropped |S_mu nu|
+    struct IntScreenKind { double amin, cmax; int np, lmax; };
+    /// Radius (Bohr) beyond which the bound above k_overlap_h0_scr is below eps for two atom kinds.
+    static double intScreenRadius(const IntScreenKind& A, const IntScreenKind& B, double eps) {
+        const double g = A.amin + B.amin, mu = A.amin * B.amin / g, s2 = 1.0 / (2.0 * g);
+        const int L = A.lmax + B.lmax;
+        // E|t|^k of t ~ N(0, s2): 1, sqrt(2 s2/pi), s2, 2 sqrt(2/pi) s2^1.5, 3 s2^2
+        const double m[5] = { 1.0, std::sqrt(2.0 * s2 / M_PI), s2, 2.0 * std::sqrt(2.0 / M_PI) * std::pow(s2, 1.5),
+                              3.0 * s2 * s2 };
+        const double binom[5][5] = { {1,0,0,0,0}, {1,1,0,0,0}, {1,2,1,0,0}, {1,3,3,1,0}, {1,4,6,4,1} };
+        double EL = 0.0;
+        for (int k = 0; k <= L; ++k) EL += binom[L][k] * m[k];   // E[(1 + |t|)^L], L <= 4
+        auto tsum = [](int l) { return l >= 2 ? 2.0 : 1.0; };   // max sum |d_sph_cart_coeff| per spherical AO
+        const double logp = std::log(tsum(A.lmax) * tsum(B.lmax) * A.np * B.np * A.cmax * B.cmax
+                                     * std::pow(M_PI / g, 1.5) * EL);
+        const double target = std::log(eps);
+        auto logb = [&](double R) { return logp + L * std::log1p(R) - mu * R * R; };
+        const double rpk = 0.5 * (std::sqrt(1.0 + 2.0 * L / mu) - 1.0);   // maximum of (1+R)^L exp(-mu R^2)
+        if (logb(rpk) < target) return rpk;
+        double lo = rpk, hi = std::max(8.0, 2.0 * rpk);
+        while (logb(hi) >= target && hi < 1.0e6) hi *= 2.0;
+        for (int it = 0; it < 100; ++it) { const double mid = 0.5 * (lo + hi); (logb(mid) >= target ? lo : hi) = mid; }
+        return hi;   // logb(hi) < target and logb falls beyond rpk
+    }
+    int*    dIntKind = nullptr;   ///< nat, kind index per atom (screen on)
+    double* dIntCut2 = nullptr;   ///< nk x nk squared cutoffs (Bohr^2)
+    int     int_nk = 0;
+    /// Per-atom kinds (smallest exponent, largest |coefficient|, max primitives per shell, max l) and the
+    /// kind-pair cutoff table, geometry independent; uploaded at begBasis when the screen is on. Claude Generated.
+    bool intScreenBuild(const XtbHipBasisData& b) {
+        int_nk = 0;
+        if (intScreenMode() == 0) return true;
+        std::vector<IntScreenKind> at(b.nat, IntScreenKind{1.0e300, 0.0, 0, 0});
+        for (int ish = 0; ish < b.nsh; ++ish) {
+            IntScreenKind& k = at[b.sh2at[ish]];
+            k.np = std::max(k.np, b.sh_nprim[ish]);
+            k.lmax = std::max(k.lmax, b.ang_sh[ish]);
+            for (int p = 0; p < b.sh_nprim[ish]; ++p) {
+                const int ip = b.sh_prim_off[ish] + p;
+                k.amin = std::min(k.amin, b.prim_alpha[ip]);
+                k.cmax = std::max(k.cmax, std::fabs(b.prim_coeff[ip]));
+            }
+        }
+        std::vector<IntScreenKind> kinds;
+        std::vector<int> kind(b.nat);
+        for (int a = 0; a < b.nat; ++a) {
+            int f = -1;
+            for (size_t k = 0; k < kinds.size() && f < 0; ++k)
+                if (kinds[k].amin == at[a].amin && kinds[k].cmax == at[a].cmax && kinds[k].np == at[a].np
+                    && kinds[k].lmax == at[a].lmax) f = static_cast<int>(k);
+            if (f < 0) { f = static_cast<int>(kinds.size()); kinds.push_back(at[a]); }
+            kind[a] = f;
+        }
+        const int nk = static_cast<int>(kinds.size());
+        std::vector<double> cut2(static_cast<size_t>(nk) * nk);
+        double rmax = 0.0;
+        for (int i = 0; i < nk; ++i)
+            for (int j = 0; j < nk; ++j) {
+                const double r = intScreenRadius(kinds[i], kinds[j], kIntScreenEps);
+                cut2[static_cast<size_t>(i) * nk + j] = r * r;
+                rmax = std::max(rmax, r);
+            }
+        if (!up(dIntKind, kind.data(), b.nat) || !up(dIntCut2, cut2.data(), cut2.size())) return false;
+        int_nk = nk;
+        if (prof) fprintf(stderr, "ROCm integral screen: mode %d, %d atom kinds, eps %.0e, largest cutoff %.2f Bohr\n",
+                          intScreenMode(), nk, kIntScreenEps, rmax);
+        return true;
+    }
+
     bool begBasis(const XtbHipBasisData& bd) {
         if (!ok || bd.nao <= 0 || !ensureResident(bd.nao)) return false;  // allocates dH0/dS0/...
         bnat = bd.nat; bnsh = bd.nsh; bnao = bd.nao; bnprim = bd.nprim_total; bis_gfn2 = bd.is_gfn2;
@@ -3367,6 +3835,7 @@ struct XtbHipContext::Impl {
         }
         basis_ready = g;
         if (g) spCaptureBasis(bd);   // A7: per-atom screening data (no-op while sp_mode == 0)
+        if (g) g = intScreenBuild(bd);   // P10 / S16: no-op with -xtb.rocm_int_screen 0
         return g;
     }
 
@@ -3382,6 +3851,7 @@ struct XtbHipContext::Impl {
         // SPE (Nov 24, 2026): with sp_on and w_spin, spinWSp wrote W' into dSpW; the screened kernels below read it.
         if (resident && !conv_pot_valid) { grad_error = "converged potentials are not on the device"; return false; }
         if (!resident) conv_pot_valid = false;   // dVao/dQsh/dVdp/dVqp are overwritten below
+        profStart();   // Claude Generated (Nov 30, 2026): gradient phase marks (CURCUMA_GPU_PROFILE)
         const int nao = bnao, nat = bnat, nsh = bnsh;
         if (!resident) {
         if (hipMemcpy(dVao, v_ao, nao * sizeof(double), hipMemcpyHostToDevice) != hipSuccess) return false;
@@ -3396,6 +3866,7 @@ struct XtbHipContext::Impl {
         }
         const double one = 1.0, zero = 0.0;
         // Claude Generated (Oct 2026): inner dimension = number of weighted columns (rest are zero).
+        ozPhaseReset();   // Claude Generated (Dec 1, 2026): selects the "(ozaki)" profile row of W
         int kocc = std::min(nocc_orbs, nao);
         // A4 spin polarisation (Claude Generated, Nov 2026; as CUDA w_spin_override): spinW already wrote the W of
         // both spins with the spin term folded in; it is used as it is, once.
@@ -3420,6 +3891,16 @@ struct XtbHipContext::Impl {
             if (bis_gfn2 && !sp_on)
                 hipLaunchKernelGGL(k_add_fock_multipole, gr, b, 0, stream, dS, dDpInt, dQpInt, dVdp, dVqp, dao2at, nao);
             double* const dT = sp_on ? dCw : dW;   // A7: no dense dW when screened; dCw is overwritten last
+            if (ozOn()) {   // Claude Generated (Dec 1, 2026): the same three products through ozDgemm (-xtb.rocm_ozaki_slices)
+                if (hipGetLastError() != hipSuccess
+                    || ozDgemm(rocblas_operation_none, rocblas_operation_none, nao, no, nao, &one, dS, nao, dF, nao,
+                               &zero, dT, nao) != rocblas_status_success
+                    || ozDgemm(rocblas_operation_transpose, rocblas_operation_none, no, no, nao, &one, dF, nao, dT, nao,
+                               &zero, dS, no) != rocblas_status_success
+                    || ozDgemm(rocblas_operation_none, rocblas_operation_none, nao, no, no, &two, dF, nao, dS, no,
+                               &zero, dCw, nao) != rocblas_status_success)
+                    return false;
+            } else
             if (hipGetLastError() != hipSuccess
                 || rocblas_dgemm(handle, rocblas_operation_none, rocblas_operation_none, nao, no, nao, &one, dS, nao,
                                  dF, nao, &zero, dT, nao) != rocblas_status_success           // T = F C_o (dW scratch)
@@ -3439,12 +3920,15 @@ struct XtbHipContext::Impl {
         }
         if (w_spin) {
             // W is in place (dW)
+        } else if (ozGradW(nao, kocc)) {
+            // Claude Generated (Dec 1, 2026): W by the FP64 GEMM emulation (dW, or dSpW when screened)
         } else if (sp_on) {
             if (!spDensity(dCw, dF, kocc, dSpW)) return false;   // A7: W on the pattern only (CUDA spP path)
         } else if (kocc > 0) {
             if (rocblas_dgemm(handle, rocblas_operation_none, rocblas_operation_transpose,
                               nao, nao, kocc, &one, dCw, nao, dF, nao, &zero, dW, nao) != rocblas_status_success) return false;
         } else if (hipMemsetAsync(dW, 0, static_cast<size_t>(nao) * nao * sizeof(double), stream) != hipSuccess) return false;
+        profMark(oz_phase_used ? "grad: W (energy-weighted density) (ozaki)" : "grad: W (energy-weighted density)");
         if (hipMemsetAsync(dGrad, 0, 3 * nat * sizeof(double), stream) != hipSuccess) return false;
         if (hipMemsetAsync(dEdcn_buf, 0, nat * sizeof(double), stream) != hipSuccess) return false;
         const double kexp = 1.5, rexp = 1.0, kexp_light = bis_gfn2 ? 1.0 : 1.5;
@@ -3472,6 +3956,7 @@ struct XtbHipContext::Impl {
                              mp_grad ? dVdp : nullptr, mp_grad ? dVqp : nullptr,
                              darad, dpauling, dGrad, dEdcn_buf, fixi); }
         }
+        profMark("grad: H0/Pulay + CN on-site + repulsion");
         { dim3 b(128), gr((nsh + 127) / 128);
           hipLaunchKernelGGL(k_grad_coulomb, gr, b, 0, stream, nsh, bis_gfn2, dsh2at, dghard,
                              dQsh, dxyz, 2.0, dGrad, fixi); }
@@ -3483,6 +3968,7 @@ struct XtbHipContext::Impl {
         if (fixed_point && !fixFlagClear("gradient")) return false;
         if (hipMemcpy(grad_out, dGrad, 3 * nat * sizeof(double), hipMemcpyDeviceToHost) != hipSuccess) return false;
         if (hipMemcpy(dEdcn_out, dEdcn_buf, nat * sizeof(double), hipMemcpyDeviceToHost) != hipSuccess) return false;
+        profMark("grad: Coulomb + download");
         return true;
     }
 
@@ -3490,6 +3976,7 @@ struct XtbHipContext::Impl {
         cn_ok = false;   // WP8a: set again once this build succeeds
         conv_pot_valid = false;   // WP8b: the converged potentials belong to the previous geometry
         if (!basis_ready || bnao <= 0) return false;
+        profStart();   // Claude Generated (Nov 30, 2026): integral phase marks (CURCUMA_GPU_PROFILE)
         ++s_version; dL_ver = 0;   // dS0 is rebuilt below; dL matches it once potrf succeeds
         if (!spPrepare(xyz)) return false;   // A7: storage for this geometry (nothing while sp_mode == 0)
         if (hipMemcpy(dxyz, xyz, 3 * static_cast<size_t>(bnat) * sizeof(double), hipMemcpyHostToDevice) != hipSuccess) return false;
@@ -3497,6 +3984,26 @@ struct XtbHipContext::Impl {
           hipLaunchKernelGGL(k_cn, gr, b, 0, stream, bnat, dxyz, dz, bis_gfn2, dcovrad, dcn); }
         { dim3 b(64), gr((bnsh + 63) / 64);
           hipLaunchKernelGGL(k_self_energy, gr, b, 0, stream, bnsh, dselfenergy, dkcn, dsh2at, dcn, dse); }
+        profMark("integrals: CN + self-energies");
+        const bool int_scr = int_nk > 0 && dIntKind && dIntCut2;   // P10 / S16: -xtb.rocm_int_screen
+        if (int_scr) {   // screened twin: S and H0 zeroed, pairs beyond the cutoff skipped
+            double* const dHdst = sp_on ? dCw : dH0;
+            const size_t nnb = static_cast<size_t>(bnao) * bnao * sizeof(double);
+            if (hipMemsetAsync(dS0, 0, nnb, stream) != hipSuccess || hipMemsetAsync(dHdst, 0, nnb, stream) != hipSuccess)
+                return false;
+            dim3 b(16, 16), gr((bnsh + 15) / 16, (bnsh + 15) / 16);
+            if (intScreenMode() == 1)
+                hipLaunchKernelGGL(k_overlap_h0_scr<true>, gr, b, 0, stream, bnsh, bnao, bis_gfn2,
+                                   dsh2at, dang_sh, diao_sh, dnao_sh, dsh_nprim, dsh_prim_off,
+                                   dprim_alpha, dprim_coeff, dsh_zeta, dshpoly, dse, dz, dvalence, dxyz,
+                                   darad, dpauling, dIntKind, dIntCut2, int_nk, dS0, dHdst);
+            else
+                hipLaunchKernelGGL(k_overlap_h0_scr<false>, gr, b, 0, stream, bnsh, bnao, bis_gfn2,
+                                   dsh2at, dang_sh, diao_sh, dnao_sh, dsh_nprim, dsh_prim_off,
+                                   dprim_alpha, dprim_coeff, dsh_zeta, dshpoly, dse, dz, dvalence, dxyz,
+                                   darad, dpauling, dIntKind, dIntCut2, int_nk, dS0, dHdst);
+            if (hipGetLastError() != hipSuccess) return false;
+        } else
         { dim3 b(16, 16), gr((bnsh + 15) / 16, (bnsh + 15) / 16);
           hipLaunchKernelGGL(k_overlap_h0, gr, b, 0, stream, bnsh, bnao, bis_gfn2,
                              dsh2at, dang_sh, diao_sh, dnao_sh, dsh_nprim, dsh_prim_off,
@@ -3507,23 +4014,30 @@ struct XtbHipContext::Impl {
             hipLaunchKernelGGL(k_sp_gather, g1, b1, 0, stream, dS0, dSpRow, dSpCol, bnao, sp_nnz, dSpS);
             hipLaunchKernelGGL(k_sp_gather, g1, b1, 0, stream, dCw, dSpRow, dSpCol, bnao, sp_nnz, dSpH0);
         }
+        profMark(int_scr ? "integrals: overlap + H0 (screened)" : "integrals: overlap + H0");
         { dim3 b(16, 16), gr((bnsh + 15) / 16, (bnsh + 15) / 16);
           hipLaunchKernelGGL(k_gamma, gr, b, 0, stream, bnsh, bis_gfn2, dsh2at, dghard, dxyz, dgamma); }
+        profMark("integrals: gamma");
         // L = chol(S): work on a copy of S0 (resident S must survive).
         // A7: screened storage keeps no dense dL; the positive-definiteness check factorises in the solver work dS.
         double* const dLw = sp_on ? dS : dL;
         if (hipMemcpyAsync(dLw, dS0, static_cast<size_t>(bnao) * bnao * sizeof(double),
                            hipMemcpyDeviceToDevice, stream) != hipSuccess) return false;
         if (hipStreamSynchronize(stream) != hipSuccess) return false;
-        if (rocsolver_dpotrf(handle, rocblas_fill_lower, bnao, dLw, bnao, dInfo) != rocblas_status_success) return false;
-        if (hipDeviceSynchronize() != hipSuccess) return false;
         rocblas_int info = 0;
+        {   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock, stream or device wait
+            curcuma_rocm::RocmSolverLock solver_lock(stream);
+            if (rocsolver_dpotrf(handle, rocblas_fill_lower, bnao, dLw, bnao, dInfo) != rocblas_status_success) return false;
+            if (curcuma_rocm::rocmSolverSync(stream) != hipSuccess) return false;   // -xtb.rocm_stream_sync
+        }
         if (hipMemcpy(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;
         if (info != 0) return false;   // dS0/dH0 are now the device-built integrals (resident)
         if (!sp_on) dL_ver = s_version;   // dL = chol(dS0): reused by the cached-Cholesky solve
+        profMark("integrals: Cholesky of S");
         // GFN2: build dp_int/qp_int on the device too (resident overlap dS0 just built),
         // so they are resident for the multipole Fock/moments + downloadable for the host gradient.
         if (bis_gfn2 && !computeMultipole()) return false;
+        if (bis_gfn2) profMark("integrals: multipole");
         cn_ok = true;
         return true;
     }
@@ -3942,6 +4456,7 @@ struct XtbHipContext::Impl {
      */
     const char* potStepCore(bool fp32) {
         if (const char* err = potBuildCore()) return err;
+        profMark("scf: potential (D4 dE/dq, gamma, multipole)");   // Claude Generated (Nov 30, 2026)
         return fockAndSolve(true, fp32);
     }
     /**
@@ -3993,6 +4508,7 @@ struct XtbHipContext::Impl {
             hipLaunchKernelGGL(k_add_fock_multipole, grd, blk, 0, stream, dF, dDpInt, dQpInt, dVdp, dVqp, dao2at, n);
         }
         if (hipGetLastError() != hipSuccess) return "potential kernel launch failed";
+        profMark("scf: Fock build");   // Claude Generated (Nov 30, 2026)
         return eigensolveStep(n, fp32);   // WP7: pseudo step or full solve
     }
 
@@ -4037,6 +4553,65 @@ struct XtbHipContext::Impl {
         return m;
     }
     static bool psTrace() { static const bool t = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr; return t; }
+    /// Claude Generated (Dec 2, 2026): FP64 pseudo step with a cell, -xtb.rocm_pbc_pseudo_fp64 off|raw|ritz (per
+    /// context since Dec 3, 2026; was CURCUMA_ROCM_PBC_PSEUDO_FP64). off: no FP64 pseudo step with a cell (the gate
+    /// of Nov 30, 2026); raw: the step as without a cell (diagnostic, wrong periodic gradient); ritz: the step plus a
+    /// Rayleigh-Ritz rotation of the occupied block, so that C_o diagonalises C_o^T F C_o and W = C diag(f eps) C^T of the periodic gradient is exact
+    /// (docs/ROCM_PBC_PSEUDO_2026-12-02.md). Without a cell the switch has no effect.
+    enum { kPbcPseudoOff = 0, kPbcPseudoRaw = 1, kPbcPseudoRitz = 2 };
+    int pbcPseudoMode() const { return sw.pbc_pseudo_fp64; }
+    /// Claude Generated (Dec 2, 2026): periodic geometry (pot_pbc: GFN2, pbc.gamma_pbc_resident: GFN1 and GFN2).
+    bool psCell() const { return pot_pbc || pbc.gamma_pbc_resident; }
+    /// Claude Generated (Dec 2, 2026): FP64 pseudo steps allowed for this geometry.
+    bool psFp64CellOk() const { return !psCell() || pbcPseudoMode() != kPbcPseudoOff; }
+    /**
+     * @brief Rayleigh-Ritz rotation of the occupied block after a FP64 pseudo step (Claude Generated, Dec 2, 2026).
+     * The pseudo step rotates occupied against virtual vectors and S-orthonormalises by a Cholesky factor, which mixes
+     * the occupied columns among themselves: C_o spans the occupied space, but G_oo = C_o^T F C_o is not diagonal and
+     * dEps holds the Rayleigh quotients of the vectors before the rotation. The density C_o C_o^T is invariant under
+     * an occupied rotation, W = C_o diag(2 eps) C_o^T is not. Here G_oo = U diag(e) U^T (syevd), C_o <- C_o U and the
+     * occupied entries of the Rayleigh quotients <- e, so C_o diag(2 e) C_o^T = C_o 2 G_oo C_o^T (the W of the
+     * cell-free w_from_goo branch). Virtual vectors and their quotients are left as they are.
+     * In: F (AO Fock), C (rotated, S-orthonormal), scratch T (n x no) and G (no x no). Out: C_o, g[0..no).
+     * @return true on success (C may be modified on failure: the caller treats false as failed after the rotation)
+     */
+    bool psRitzOccupied(int n, int no, const double* F, double* C, double* T, double* G, bool apply = true) {
+        const double one = 1.0, zero = 0.0;
+        if (rocblas_dgemm(handle, rocblas_operation_none, rocblas_operation_none, n, no, n, &one, F, n, C, n, &zero, T, n)
+                != rocblas_status_success
+            || rocblas_dgemm(handle, rocblas_operation_transpose, rocblas_operation_none, no, no, n, &one, C, n, T, n,
+                             &zero, G, no) != rocblas_status_success)
+            return false;
+        if (psTrace()) {   // diagnostic: size of the occupied off-diagonal block before the rotation
+            std::vector<double> h(static_cast<size_t>(no) * no);
+            if (hipMemcpy(h.data(), G, sizeof(double) * h.size(), hipMemcpyDeviceToHost) == hipSuccess) {
+                double off = 0.0, dmin = 1e300, dmax = -1e300;
+                for (int j = 0; j < no; ++j)
+                    for (int i = 0; i < no; ++i) {
+                        const double v = h[static_cast<size_t>(j) * no + i];
+                        if (i == j) { dmin = std::min(dmin, v); dmax = std::max(dmax, v); }
+                        else off = std::max(off, std::fabs(v));
+                    }
+                fprintf(stderr, "PSTRACE ritz: no %d max|G_oo offdiag| %.6e diag [%.10f, %.10f]%s\n", no, off, dmin, dmax,
+                        apply ? "" : " (raw: not rotated)");
+            }
+        }
+        if (!apply) return true;   // -xtb.rocm_pbc_pseudo_fp64 raw with CURCUMA_PSEUDO_TRACE: report only
+        {
+            curcuma_rocm::RocmSolverLock solver_lock(stream);
+            if (rocsolver_dsyevd(handle, rocblas_evect_original, rocblas_fill_lower, no, G, no, dPsG, dE, dInfo)
+                != rocblas_status_success) return false;
+            rocblas_int info = 0;
+            if (hipMemcpyAsync(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream) != hipSuccess
+                || hipStreamSynchronize(stream) != hipSuccess || info != 0) return false;
+        }
+        if (rocblas_dgemm(handle, rocblas_operation_none, rocblas_operation_none, n, no, no, &one, C, n, G, no, &zero, T, n)
+                != rocblas_status_success
+            || hipMemcpyAsync(C, T, sizeof(double) * static_cast<size_t>(n) * no, hipMemcpyDeviceToDevice, stream)
+                != hipSuccess)
+            return false;
+        return true;
+    }
     /// Keep a device buffer of at least n elements (reallocated only when it grows).
     template <class T> bool psEnsure(T*& p, size_t& cap, size_t n) {
         if (p && cap >= n) return true;
@@ -4146,6 +4721,7 @@ struct XtbHipContext::Impl {
         if (pb::syrk(handle, n, &one, Tb, &zero, M) != rocblas_status_success) return -1;
         hipLaunchKernelGGL(k_pseudo_gram_diag<R>, dim3(n), dim3(b), b * sizeof(double), stream, Tb, n, M);
         if (hipGetLastError() != hipSuccess) return -1;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (pb::potrf(handle, n, M, dInfo) != rocblas_status_success) return -1;
         rocblas_int info = 0;
         if (hipMemcpyAsync(&info, dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream) != hipSuccess
@@ -4193,9 +4769,20 @@ struct XtbHipContext::Impl {
             cprev64_valid = true;
         }
         // Tb = dS (work copy of the sygvd branch), M = dCw (density scratch, written later in the step).
-        const int rc = pseudoRotateOrthonormalise<double>(n, no, dF, L, dCprev64, dS, dPsGov64, dCw);
+        // Claude Generated (Dec 1, 2026): -xtb.rocm_ozaki_slices runs the copy with emulated products
+        ozPhaseReset();
+        const int rc = ozOn() ? pseudoRotateOrthonormaliseOz(n, no, dF, L, dCprev64, dS, dPsGov64, dCw)
+                              : pseudoRotateOrthonormalise<double>(n, no, dF, L, dCprev64, dS, dPsGov64, dCw);
         if (rc < 0) { cprev64_valid = false; return -1; }
         if (rc != 1) return 0;
+        // Claude Generated (Dec 2, 2026): with a cell the occupied block is Ritz-rotated (F still in dF; dS and dCw
+        // are free scratch here), see psRitzOccupied. Without a cell nothing changes (the gradient uses w_from_goo).
+        if (psCell() && pbcPseudoMode() == kPbcPseudoRitz && !psRitzOccupied(n, no, dF, dCprev64, dS, dCw)) {
+            cprev64_valid = false;
+            return -1;
+        }
+        if (psCell() && pbcPseudoMode() == kPbcPseudoRaw && psTrace())
+            (void)psRitzOccupied(n, no, dF, dCprev64, dS, dCw, false);   // diagnostic: G_oo of the unrotated C
         if (hipMemcpyAsync(dF, dCprev64, sizeof(double) * nn, hipMemcpyDeviceToDevice, stream) != hipSuccess
             || hipMemcpyAsync(dEps, dPsG, sizeof(double) * n, hipMemcpyDeviceToDevice, stream) != hipSuccess)
             return -3;
@@ -4239,15 +4826,23 @@ struct XtbHipContext::Impl {
                 ++ps_consecutive; ++ps_taken;
                 cprev64_valid = false;   // the FP64 copy is now one step behind
                 if (psTrace()) fprintf(stderr, "PSTRACE pseudo step taken\n");
-                return hipStreamSynchronize(stream) == hipSuccess ? nullptr : "FP32 pseudo step failed";
+                const bool synced = hipStreamSynchronize(stream) == hipSuccess;
+                profMark("eig FP32: pseudo step");   // Claude Generated (Nov 30, 2026)
+                return synced ? nullptr : "FP32 pseudo step failed";
             }
             if (rc < 0) { if (const char* e = on_failure(rc, "FP32")) return e; }
             else { ++ps_rejected; if (psTrace()) fprintf(stderr, "PSTRACE rejected (gate failed): full solve follows\n"); }
-        } else if (pseudo_ok && !fp32 && ps_fp64 && !host_step && (cprev64_valid || cprev_valid) && ps_consecutive64 < ps_max_steps) {
+        } else if (pseudo_ok && !fp32 && ps_fp64 && psFp64CellOk() && !host_step && (cprev64_valid || cprev_valid) && ps_consecutive64 < ps_max_steps) {
+            // Claude Generated (Nov 30, 2026; Dec 2, 2026): with a cell the periodic gradient builds W = C diag(f eps) C^T
+            // from the resident C and dEps, which after a plain pseudo step do not diagonalise C_o^T F C_o (dG 2e-4 gfn1,
+            // 4e-3 Eh/A gfn2, water dimer in an 8 A cell); pseudoDiagStep64 therefore Ritz-rotates the occupied block with
+            // a cell (-xtb.rocm_pbc_pseudo_fp64, psFp64CellOk / psRitzOccupied).
             const int rc = pseudoDiagStep64(n);
             if (rc == 1) {
                 ++ps_consecutive64; ++ps_taken;
-                return hipStreamSynchronize(stream) == hipSuccess ? nullptr : "FP64 pseudo step failed";
+                const bool synced = hipStreamSynchronize(stream) == hipSuccess;
+                profMark(oz_phase_used ? "eig FP64: pseudo step (ozaki)" : "eig FP64: pseudo step");   // Claude Generated (Nov 30, 2026)
+                return synced ? nullptr : "FP64 pseudo step failed";
             }
             if (rc < 0) { if (const char* e = on_failure(rc, "FP64")) return e; }
             else ++ps_rejected;
@@ -4275,7 +4870,7 @@ struct XtbHipContext::Impl {
                 cprev_valid = hipGetLastError() == hipSuccess;
                 ps_consecutive = 0;
                 cprev64_valid = false;
-                if (ps_fp64 && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
+                if (ps_fp64 && psFp64CellOk() && !fp32) {   // an FP64 solve seeds the FP64 pseudo steps directly
                     cprev64_valid = psEnsure(dCprev64, cap_cprev64, nn)
                         && hipMemcpyAsync(dCprev64, dF, sizeof(double) * nn, hipMemcpyDeviceToDevice, stream) == hipSuccess;
                     ps_consecutive64 = 0;
@@ -4293,6 +4888,7 @@ struct XtbHipContext::Impl {
      */
     const char* potStepCoreGfn1(const double* q_at_in, bool fp32) {
         if (const char* err = potBuildGfn1(dResX, q_at_in)) return err;
+        profMark("scf: potential (gamma, third order)");   // Claude Generated (Nov 30, 2026)
         return fockAndSolve(false, fp32);
     }
     /**
@@ -4801,6 +5397,42 @@ struct XtbHipContext::Impl {
         if (hipGetLastError() != hipSuccess) return "Broyden kernel launch failed";
         return nullptr;
     }
+    /// -xtb.rocm_density_fp32 true: density of FP32 SCF steps in FP32 (densityFp32Step). Claude Generated (Nov 30,
+    /// 2026); per context since Dec 3, 2026 (was CURCUMA_ROCM_DENSITY_FP32, read once per process).
+    bool densityFp32Enabled() const { return sw.density_fp32; }
+    /**
+     * @brief Density P = Cw C^T (or Cw Cw^T with syrk) of an FP32 SCF step in single precision, into dP (FP64).
+     *        C in dF is the FP64 copy of an FP32 eigensolve or FP32 pseudo step (k_f2d of the FP32 vectors), so its
+     *        k_d2f conversion returns those FP32 vectors exactly, whichever FP32 path produced them. Only the first
+     *        ncol columns are converted: C32 -> dF32, Cw32 -> dS32 (both scratch after the eigensolve); the FP32
+     *        product is written into dCw (n^2 doubles hold 2 n^2 floats; dCw is no longer read in this step), then
+     *        widened to dP. syrk: lower triangle by ssyrk, mirrored in FP64. Rounding: FP32 accumulation over ncol
+     *        terms, relative error of P about 1e-7 to 1e-6; the fixed point is set by the FP64 steps that follow.
+     * @return nullptr on success, else a short reason. Claude Generated (Nov 30, 2026).
+     */
+    const char* densityFp32Step(int n, int ncol, bool syrk) {
+        if (!ensureFp32(n)) return "FP32 density buffers could not be allocated";
+        const size_t nc = static_cast<size_t>(n) * ncol, nn = static_cast<size_t>(n) * n;
+        const int b = 256, gnc = static_cast<int>((nc + b - 1) / b), gnn = static_cast<int>((nn + b - 1) / b);
+        float* P32 = reinterpret_cast<float*>(dCw);
+        hipLaunchKernelGGL(k_d2f, dim3(gnc), dim3(b), 0, stream, dCw, dS32, nc);   // Cw(:, :ncol) -> FP32
+        if (!syrk) hipLaunchKernelGGL(k_d2f, dim3(gnc), dim3(b), 0, stream, dF, dF32, nc);   // C(:, :ncol) -> FP32
+        if (hipGetLastError() != hipSuccess) return "FP32 density conversion failed";
+        const float onef = 1.0f, zerof = 0.0f;
+        if (syrk) {
+            if (rocblas_ssyrk(handle, rocblas_fill_lower, rocblas_operation_none, n, ncol,
+                              &onef, dS32, n, &zerof, P32, n) != rocblas_status_success) return "density ssyrk failed";
+        } else if (rocblas_sgemm(handle, rocblas_operation_none, rocblas_operation_transpose,
+                                 n, n, ncol, &onef, dS32, n, dF32, n, &zerof, P32, n) != rocblas_status_success)
+            return "density sgemm failed";
+        hipLaunchKernelGGL(k_f2d, dim3(gnn), dim3(b), 0, stream, P32, dP, nn);   // P -> FP64
+        if (syrk) {
+            dim3 blk2(16, 16), grd2((n + 15) / 16, (n + 15) / 16);
+            hipLaunchKernelGGL(k_mirror_lower, grd2, blk2, 0, stream, dP, n);
+        }
+        if (hipGetLastError() != hipSuccess) return "FP32 density kernel failed";
+        return nullptr;
+    }
     /// One fused SCF iteration on the device (see the block comment above). Outputs: max|dq|, band energy
     /// Tr(P H0), Coulomb, third-order and multipole energies of the output charges.
     bool resStep(bool fp32, double* dq, double* e_band, double* e_coul, double* e_third, double* e_mp) {
@@ -4819,6 +5451,7 @@ struct XtbHipContext::Impl {
                    || mp_ver < (1ull << 62) || !at_csr_ok) return fail("device state changed since the loop began");
         const size_t un = static_cast<size_t>(nat);
         const int b = 128, gnat = (nat + b - 1) / b, gsh = (nsh + b - 1) / b, gao = (n + b - 1) / b;
+        profStart();   // Claude Generated (Nov 30, 2026): phase marks of the resident step (CURCUMA_GPU_PROFILE)
         if (g1) {
             // 1-3 (GFN1). q_at of the mixed input (host unpackSCC; step 0: the q_at of the initial guess, which
             // the host third order reads before the first unpack), then potential, Fock, eigensolve.
@@ -4839,6 +5472,7 @@ struct XtbHipContext::Impl {
                            loop_step == 0 ? dResQat0 : dMpIn, dRwCn, dRwGi, dRwZeff, dRwNref, dRwRefcn, dRwRefcov,
                            dRwRefq, dD4W, dD4dWq, static_cast<double*>(nullptr));
         if (hipGetLastError() != hipSuccess) return fail("input / D4 weight kernel failed");
+        profMark("scf: D4 reference weights");
         // 3. potential, Fock, eigensolve
         ps_in_step = true;   // WP7: the eigensolve of this step may be a pseudo step
         const char* err = potStepCore(fp32);
@@ -4861,13 +5495,25 @@ struct XtbHipContext::Impl {
             || hipMemcpy(&ncol, dResNcol, sizeof(int), hipMemcpyDeviceToHost) != hipSuccess)
             return fail("occupation kernel failed");
         if (ncol < 0 || ncol > n) ncol = n;
+        profMark("scf: occupations");
         // 5. density P = C diag(occ) C^T over the occupied columns (as resDensity), populations, band
+        // Claude Generated (Dec 1, 2026): -xtb.rocm_ozaki_slices builds P by the FP64 GEMM emulation (ozResDensity,
+        // xtb_hip_ozaki_impl.hiph); when it does not apply or is refused, the code below runs as before.
+        const bool ozd = ozResDensity(n, ncol, fp32 && densityFp32Enabled() && !sp_on);
         const bool syrk = opt_density_syrk && ncol > 0 && !sp_on;   // A7: pattern density takes C diag(occ)
-        hipLaunchKernelGGL(k_res_occ_scale, dim3(gao), dim3(b), 0, stream, n, dOcc, syrk ? 1 : 0, dResTmp);
         dim3 blk2(16, 16), grd2((n + 15) / 16, (n + 15) / 16);
+        if (!ozd) {
+        hipLaunchKernelGGL(k_res_occ_scale, dim3(gao), dim3(b), 0, stream, n, dOcc, syrk ? 1 : 0, dResTmp);
         hipLaunchKernelGGL(k_scale_cols, grd2, blk2, 0, stream, dF, dResTmp, dCw, n);
+        }
         const double one = 1.0, zero = 0.0;
-        if (sp_on) {   // A7: P on the pattern only
+        // Claude Generated (Nov 30, 2026), opt-in -xtb.rocm_density_fp32 true: FP32 steps build P in FP32
+        const bool dens32 = !ozd && fp32 && densityFp32Enabled() && ncol > 0 && !sp_on;
+        if (ozd) {
+            // P in dP, or on the pattern in dSpP
+        } else if (dens32) {
+            if (const char* e = densityFp32Step(n, ncol, syrk)) return fail(e);
+        } else if (sp_on) {   // A7: P on the pattern only
             if (!spDensity(dCw, dF, ncol, dSpP)) return fail("screened density kernel failed");
         } else if (syrk) {
             if (rocblas_dsyrk(handle, rocblas_fill_lower, rocblas_operation_none, n, ncol,
@@ -4882,6 +5528,8 @@ struct XtbHipContext::Impl {
         if (sp_on) spPopBand(); else   // A7
         hipLaunchKernelGGL(k_popband, dim3((n + 63) / 64), dim3(64), 0, stream, dP, dS0, dH0, dPB, n);
         hipLaunchKernelGGL(k_res_seqsum, dim3(1), dim3(1), 0, stream, n, dPB + n, nullptr, 0, dResScal + 1);
+        profMark(ozd ? "scf: density P + populations (ozaki)"
+                     : dens32 ? "scf: density P (FP32) + populations" : "scf: density P + populations");
         // 6. output charges and moments (fixed-order gathers)
         hipLaunchKernelGGL(k_res_qsh, dim3(gsh), dim3(b), 0, stream, nsh, dPB, diao_sh, dnao_sh, dResN0sh,
                            dResNsh, dResQsh);
@@ -4896,6 +5544,7 @@ struct XtbHipContext::Impl {
                                dResOutMp + un, dResOutMp + 4 * un);
         }
         if (hipGetLastError() != hipSuccess) return fail("density / charge kernel failed");
+        profMark("scf: charges + multipole moments");
         // 7. SCC energies of the output: q.gamma.q (gemv + ordered dot), third order, multipole
         //    (GFN1: atom-resolved third order sum q_A^3 Gamma_A / 3, no multipole)
         if (rocblas_dgemv(handle, rocblas_operation_none, nsh, nsh, &one, dgamma, nsh, dResQsh, 1,
@@ -4909,6 +5558,7 @@ struct XtbHipContext::Impl {
         launchMpEnergy(nat, dResOutMp, dResEat);   // WP11: stored matrices or on the fly
         hipLaunchKernelGGL(k_res_seqsum, dim3(1), dim3(1), 0, stream, nat, dResEat, nullptr, 0, dResScal + 4);
         }
+        profMark("scf: SCC energy");
         // 8. pack the output, max|x_out - x_in|, Broyden, next input
         hipLaunchKernelGGL(k_res_pack_out, dim3((N + 255) / 256), dim3(256), 0, stream, nsh, nat, dResQsh,
                            dResOutMp, dResXout);
@@ -4919,6 +5569,7 @@ struct XtbHipContext::Impl {
         double sc[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
         if (hipMemcpy(sc, dResScal, 5 * sizeof(double), hipMemcpyDeviceToHost) != hipSuccess
             || hipStreamSynchronize(stream) != hipSuccess) return fail("scalar download failed");
+        profMark("scf: dq + Broyden");
         std::swap(dResX, dResXnext);   // the mixed input of the next step
         ++loop_step;
         ps_last_dq = sc[0];            // WP7: gates the next step's pseudo-diagonalisation
@@ -5082,6 +5733,8 @@ struct XtbHipContext::Impl {
     std::string pst_error;             ///< why the last post-SCF call failed or declined
     bool pst_unavailable = false;      ///< the last call declined (precondition), not a device failure
     double pst_atm_ms = 0.0;           ///< ATM kernel time of the last d4PostScf (hipEvent), -1 if not run
+    bool   pst_atm_fast = false;       ///< P10 / S18: the last ATM ran k_d4_atm_nl_bf (-xtb.rocm_atm_fast)
+    DBuf<double> psAtmFac;            ///< P10 / S18: per-entry ATM factors (kAtmFacStride per neighbour entry)
     DBuf<double> psQ, psQ0, psRad, psEn, psW0, psdWq0, psdWc0, psAtmEat, psAtmGrad, psAtmDcn, psGtot, psDtot;
     DBuf<int> psNbCnt, psNbPtr, psNb;
     DBuf<int> cnZ; DBuf<double> cnXyz, cnOut;
@@ -5158,7 +5811,26 @@ struct XtbHipContext::Impl {
             // Block per atom (default) or thread per atom (CURCUMA_ROCM_ATM_THREAD=1: the summation order of the
             // host loop and of k_d4_atm, slower on gfx1200 by divergence of the per-lane neighbour lists).
             static const bool atm_thread = [] { const char* e = std::getenv("CURCUMA_ROCM_ATM_THREAD"); return e && e[0] == '1'; }();
-            if (atm_thread) {
+            // P10 / S18 (Claude Generated, Nov 30, 2026): per-entry factors (k_d4_atm_nl_bf), default on since Nov 30, 2026
+            // (operator decision, docs/ROCM_INTEGRALS_2026-11-30.md); -xtb.rocm_atm_fast false selects the former kernel
+            const bool atm_fast = sw.atm_fast;
+            pst_atm_fast = atm_fast && !atm_thread;
+            if (pst_atm_fast) {
+                const size_t nnb = static_cast<size_t>(std::max(1, ptr[un]));
+                if (!psAtmFac.ensure(static_cast<size_t>(kAtmFacStride) * nnb)) {
+                    if (e0) (void)hipEventDestroy(e0);
+                    if (e1) (void)hipEventDestroy(e1);
+                    return pstFail("device allocation for the ATM entry factors failed");
+                }
+                const int bb = 64;
+                hipLaunchKernelGGL(k_d4_atm_fac, dim3(nat), dim3(bb), 0, stream, nat, dD4Xyz, dD4Sqrt, dD4c6, dD4dc6,
+                                   psNbPtr.p, psNb.p, a1, a2, psAtmFac.p);
+                hipLaunchKernelGGL(k_d4_atm_sqrt_abs, dim3(static_cast<unsigned>((nn + 255) / 256)), dim3(256), 0,
+                                   stream, static_cast<size_t>(nn), dD4c6);   // dD4c6 <- sqrt|C6| (rebuilt next call)
+                hipLaunchKernelGGL(k_d4_atm_nl_bf, dim3(nat), dim3(bb), 5 * bb * sizeof(double), stream, nat, dD4Xyz,
+                                   dD4c6, psAtmFac.p, psNbPtr.p, psNb.p, s9, a1 * std::sqrt(3.0), a2, alp, atm_cut2,
+                                   psAtmEat.p, psAtmGrad.p, psAtmDcn.p);
+            } else if (atm_thread) {
                 const int bt = 64;
                 hipLaunchKernelGGL(k_d4_atm_nl, dim3((nat + bt - 1) / bt), dim3(bt), 0, stream, nat, dD4Xyz, dD4Sqrt,
                                    dD4c6, dD4dc6, psNbPtr.p, psNb.p, s9, a1, a2, alp, atm_cut2,
@@ -5312,6 +5984,9 @@ struct XtbHipContext::Impl {
     /// WP10 (Claude Generated, Oct 2026): -xtb.rocm_fixed_point, order-independent fixed-point accumulation in
     /// k_grad_repulsion, k_grad_cn_onsite, k_grad_h0_pulay, k_grad_coulomb and k_multipole_moments (xfix_add).
     bool fixed_point = false;
+    /// Claude Generated (Dec 3, 2026): -xtb.rocm_* kernel and precision switches (setRocmSwitches; former environment
+    /// variables CURCUMA_ROCM_OZAKI*, _DENSITY_FP32, _PBC_PSEUDO_FP64, _INT_SCREEN, _ATM_FAST). Per context.
+    XtbHipContext::RocmSwitches sw;
     /// Reads and resets xfix_bad after a synchronised fixed-point accumulation; false (with grad_error) when a
     /// contribution was outside the fixed-point range or not finite, so the caller fails over as for any device error.
     bool fixFlagClear(const char* what) {
@@ -5447,6 +6122,7 @@ struct XtbHipContext::Impl {
                          &d3C6, &d3R6, &d3Refcn, &d3Rcov })
             b->release();
         for (auto* b : { &psNbCnt, &psNbPtr, &psNb, &cnZ, &d3Z, &d3Type, &d3Nref }) b->release();
+        psAtmFac.release();   // P10 / S18
     }
     void freeDispersion() {
         for (void* p : { (void*)dD4Z, (void*)dD4Nref, (void*)dD4Sqrt, (void*)dD4Xyz,
@@ -5511,6 +6187,7 @@ struct XtbHipContext::Impl {
         hipLaunchKernelGGL(k_d4eeq_build, grd, blk, 0, stream, N, dEeqXyz, dEeqAlp, dEeqGam, dEeqM);
         hipLaunchKernelGGL(k_d4eeq_rhs, dim3((m + 127) / 128), dim3(128), 0, stream, N, dEeqChi, dEeqCnf, dEeqCn, total_charge, dEeqRhs);
         if (hipGetLastError() != hipSuccess) return false;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (rocsolver_dgetrf(handle, m, m, dEeqM, m, dEeqIpiv, dInfo) != rocblas_status_success) return false;
         if (rocsolver_dgetrs(handle, rocblas_operation_none, m, 1, dEeqM, m, dEeqIpiv, dEeqRhs, m) != rocblas_status_success) return false;
         if (hipMemcpyAsync(dEeqQ, dEeqRhs, N * sizeof(double), hipMemcpyDeviceToDevice, stream) != hipSuccess) return false;
@@ -5529,6 +6206,7 @@ struct XtbHipContext::Impl {
         if (hipMemcpy(dEeqDedq, dEdq, N * sizeof(double), hipMemcpyHostToDevice) != hipSuccess) return false;
         hipLaunchKernelGGL(k_d4eeq_adjoint_rhs, dim3((m + 127) / 128), dim3(128), 0, stream, N, dEeqDedq, dEeqAdjRhs);
         if (hipGetLastError() != hipSuccess) return false;
+        curcuma_rocm::RocmSolverLock solver_lock(stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
         if (rocsolver_dgetrs(handle, rocblas_operation_none, m, 1, dEeqM, m, dEeqIpiv, dEeqAdjRhs, m) != rocblas_status_success) return false;
         hipLaunchKernelGGL(k_d4eeq_u, dim3((N + 127) / 128), dim3(128), 0, stream, N, dEeqAdjRhs, dEeqCnf, dEeqCn, dEeqCnRaw, dEeqU);
         hipLaunchKernelGGL(k_d4eeq_response, dim3((N + 127) / 128), dim3(128), 0, stream, N, dEeqXyz, dEeqAlp, dEeqRcov, dEeqQ, dEeqAdjRhs, dEeqU, dEeqGrad);
@@ -5538,6 +6216,9 @@ struct XtbHipContext::Impl {
     }
 
     void freeBasis() {
+        if (dIntKind) (void)hipFree(dIntKind);   // P10 / S16 screen tables
+        if (dIntCut2) (void)hipFree(dIntCut2);
+        dIntKind = nullptr; dIntCut2 = nullptr; int_nk = 0;
         for (void* p : { (void*)dz,(void*)dsh2at,(void*)dang_sh,(void*)diao_sh,(void*)dnao_sh,
                          (void*)dsh_nprim,(void*)dsh_prim_off,(void*)dvalence,(void*)dprim_alpha,
                          (void*)dprim_coeff,(void*)dsh_zeta,(void*)dselfenergy,(void*)dkcn,
@@ -5560,6 +6241,8 @@ struct XtbHipContext::Impl {
 #include "xtb_hip_sparse_impl.hiph"
     // SPE (Claude Generated, Nov 24, 2026): E1 density complement and G1c gate of the host-driven loop with a cell
 #include "xtb_hip_hostloop_impl.hiph"
+    // Claude Generated (Dec 1, 2026): FP64 GEMM emulation call sites (-xtb.rocm_ozaki_slices)
+#include "xtb_hip_ozaki_impl.hiph"
 #endif // HAVE_ROCSOLVER
 };
 
@@ -5602,6 +6285,7 @@ XtbHipContext::~XtbHipContext()
     m_impl->freeBasis();
     m_impl->freeResident();
     m_impl->freeSolver();
+    m_impl->ozFree();      // Claude Generated (Dec 1, 2026): emulation buffers and hipBLASLt handle
     if (m_impl->handle_ok) rocblas_destroy_handle(m_impl->handle);
 #endif
     if (m_impl->stream)
@@ -5616,6 +6300,28 @@ std::string XtbHipContext::deviceName() const
 }
 
 int XtbHipContext::deviceId() const { return m_impl ? m_impl->device : -1; }
+
+// Claude Generated (Nov 30, 2026): phase table of CURCUMA_GPU_PROFILE, same format as XtbGpuContext::profileReport.
+std::string XtbHipContext::profileReport() const
+{
+    if (!m_impl || !m_impl->prof || m_impl->prof_names.empty()) return {};
+    std::string out = "GPU phase profile (ROCm, CURCUMA_GPU_PROFILE, stream-synchronised; indented rows are\n"
+                      "sub-phases already counted in the row above; mem = device memory in use):\n";
+    double total = 0.0;
+    for (size_t i = 0; i < m_impl->prof_ms.size(); ++i)
+        if (m_impl->prof_names[i].rfind("  ", 0) != 0) total += m_impl->prof_ms[i];
+    char line[200];
+    for (size_t i = 0; i < m_impl->prof_names.size(); ++i) {
+        std::snprintf(line, sizeof(line), "  %-44s %11.1f ms %6.1f %%  %5d calls  mem %7.0f MiB\n",
+                      m_impl->prof_names[i].c_str(), m_impl->prof_ms[i],
+                      total > 0 ? 100.0 * m_impl->prof_ms[i] / total : 0.0, m_impl->prof_calls[i],
+                      m_impl->prof_mem_mib[i]);
+        out += line;
+    }
+    std::snprintf(line, sizeof(line), "  %-44s %11.1f ms\n", "sum", total);
+    out += line;
+    return out;
+}
 
 bool XtbHipContext::bindDevice() const
 {
@@ -5643,6 +6349,7 @@ bool XtbHipContext::solveGeneralized(const double* F, const double* S, int n,
     (void)F; (void)S; (void)n; (void)eps_out; (void)C_colmajor;
     return false;   // built without rocSOLVER → caller uses the CPU eigensolver
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "eig FP64: sygvd (host F and S)");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !m_impl->ok || n <= 0 || !F || !S || !eps_out || !C_colmajor)
         return false;
     Impl& d = *m_impl;
@@ -5654,11 +6361,12 @@ bool XtbHipContext::solveGeneralized(const double* F, const double* S, int n,
     if (hipMemcpy(d.dF, F, nn * sizeof(double), hipMemcpyHostToDevice) != hipSuccess) return false;
     if (hipMemcpy(d.dS, S, nn * sizeof(double), hipMemcpyHostToDevice) != hipSuccess) return false;
 
+    curcuma_rocm::RocmSolverLock solver_lock(d.stream);   // Claude Generated (Dec 2, 2026, P3 S6/S7): opt-in process-wide lock
     const rocblas_status st = rocsolver_dsygvd(
         d.handle, rocblas_eform_ax, rocblas_evect_original, rocblas_fill_lower,
         n, d.dF, n, d.dS, n, d.dEps, d.dE, d.dInfo);
     if (st != rocblas_status_success) return false;
-    if (hipDeviceSynchronize() != hipSuccess) return false;
+    if (curcuma_rocm::rocmSolverSync(d.stream) != hipSuccess) return false;   // -xtb.rocm_stream_sync
 
     rocblas_int info = 0;
     if (hipMemcpy(&info, d.dInfo, sizeof(rocblas_int), hipMemcpyDeviceToHost) != hipSuccess) return false;
@@ -5733,6 +6441,19 @@ void XtbHipContext::setFixedPoint(bool on)
     (void)on;
 #else
     if (m_impl) m_impl->fixed_point = on;
+#endif
+}
+
+// Claude Generated (Dec 3, 2026): -xtb.rocm_* kernel and precision switches, see the header. The Ozaki driver reads
+// them on its first use (ozOn), so a later call does not re-configure an emulation that already ran.
+void XtbHipContext::setRocmSwitches(const RocmSwitches& s)
+{
+#ifndef HAVE_ROCSOLVER
+    (void)s;
+#else
+    curcuma_rocm::rocmRequestSolverLock(s.solver_lock);    // process-wide, OR across methods
+    curcuma_rocm::rocmRequestStreamSync(s.stream_sync);
+    if (m_impl) m_impl->sw = s;
 #endif
 }
 
@@ -5979,6 +6700,7 @@ bool XtbHipContext::beginPotential(int nat, int nsh, const double* amat_sd, cons
     (void)nat; (void)nsh; (void)amat_sd; (void)amat_dd; (void)amat_sq; (void)dkernel; (void)qkernel;
     (void)gamma3; (void)max_bytes; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "scf: potential setup");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !m_impl->ok || !amat_sd || !amat_dd || !amat_sq || !dkernel || !qkernel || !gamma3) return false;
     m_impl->pot_error.clear();
     return m_impl->potBegin(nat, nsh, amat_sd, amat_dd, amat_sq, dkernel, qkernel, gamma3, max_bytes);
@@ -5992,6 +6714,7 @@ bool XtbHipContext::beginPotentialStored(int nat, int nsh, const double* xyz_boh
     (void)nat; (void)nsh; (void)xyz_bohr; (void)mrad; (void)dmp3; (void)dmp5; (void)dkernel; (void)qkernel;
     (void)gamma3; (void)max_bytes; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "scf: potential setup");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !m_impl->ok || !xyz_bohr || !mrad || !dkernel || !qkernel || !gamma3) return false;
     m_impl->pot_error.clear();
     return m_impl->potBeginStored(nat, nsh, xyz_bohr, mrad, dmp3, dmp5, dkernel, qkernel, gamma3, max_bytes);
@@ -6007,6 +6730,7 @@ bool XtbHipContext::beginPotentialOnTheFly(int nat, int nsh, const double* xyz_b
     (void)nat; (void)nsh; (void)xyz_bohr; (void)mrad; (void)dmp3; (void)dmp5; (void)dkernel; (void)qkernel;
     (void)gamma3; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "scf: potential setup");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !m_impl->ok || !xyz_bohr || !mrad || !dkernel || !qkernel || !gamma3) return false;
     m_impl->pot_error.clear();
     return m_impl->potBeginOtf(nat, nsh, xyz_bohr, mrad, dmp3, dmp5, dkernel, qkernel, gamma3);
@@ -6028,6 +6752,7 @@ bool XtbHipContext::solvePotential(const double* q_sh, const double* q_at, const
 #ifndef HAVE_ROCSOLVER
     (void)q_sh; (void)q_at; (void)dp_at; (void)qp_at; (void)W; (void)dWq; (void)eps_out; (void)fp32; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "scf: eigenvalue download (host loop)");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !m_impl->ok || !q_sh || !q_at || !dp_at || !qp_at || !W || !dWq || !eps_out) return false;
     return m_impl->resSolvePotential(q_sh, q_at, dp_at, qp_at, W, dWq, eps_out, fp32);
 #endif
@@ -6046,6 +6771,7 @@ bool XtbHipContext::beginSolvation(int nat, const double* born_mat, const double
 #ifndef HAVE_ROCSOLVER
     (void)nat; (void)born_mat; (void)v_shift; (void)max_bytes; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "scf: solvation setup");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !m_impl->ok || !born_mat) return false;
     return m_impl->solvBegin(nat, born_mat, v_shift, max_bytes);
 #endif
@@ -6074,6 +6800,7 @@ bool XtbHipContext::beginDispersionWeights(int nat, const double* cn, const doub
 #ifndef HAVE_ROCSOLVER
     (void)nat; (void)cn; (void)gi; (void)zeff; (void)refcn; (void)refcovcn; (void)refq; (void)nref; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "scf: resident loop setup");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !m_impl->ok || !cn || !gi || !zeff || !refcn || !refcovcn || !refq || !nref) return false;
     return m_impl->resBeginWeights(nat, cn, gi, zeff, refcn, refcovcn, refq, nref);
 #endif
@@ -6087,6 +6814,7 @@ bool XtbHipContext::beginResidentLoop(int nsh, int nat, int nao, double Tele, do
     (void)nsh; (void)nat; (void)nao; (void)Tele; (void)n_elec; (void)nocc_pairs; (void)q_sh0; (void)dp_at0;
     (void)qp_at0; (void)q_at0; (void)n0_sh; (void)n0_at; (void)alpha; (void)max_hist; (void)w0; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "scf: resident loop setup");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !m_impl->ok || nsh <= 0 || nat <= 0 || nao <= 0 || !q_sh0 || !dp_at0 || !qp_at0 || !q_at0
         || !n0_sh || !n0_at) return false;
     return m_impl->resBeginLoop(nsh, nat, nao, Tele, n_elec, nocc_pairs, q_sh0, dp_at0, qp_at0, q_at0, n0_sh,
@@ -6103,6 +6831,7 @@ bool XtbHipContext::beginResidentLoopGfn1(int nsh, int nat, int nao, double Tele
     (void)nsh; (void)nat; (void)nao; (void)Tele; (void)n_elec; (void)nocc_pairs; (void)q_sh0; (void)q_at0;
     (void)n0_sh; (void)n0_at; (void)gamma3_at; (void)alpha; (void)max_hist; (void)w0; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "scf: resident loop setup");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !m_impl->ok || nsh <= 0 || nat <= 0 || nao <= 0 || !q_sh0 || !q_at0 || !n0_sh || !n0_at
         || !gamma3_at) return false;
     return m_impl->resBeginLoopGfn1(nsh, nat, nao, Tele, n_elec, nocc_pairs, q_sh0, q_at0, n0_sh, n0_at,
@@ -6199,6 +6928,7 @@ bool XtbHipContext::residentLoopCharges(double* q_sh, double* q_at, double* dp_a
 #ifndef HAVE_ROCSOLVER
     (void)q_sh; (void)q_at; (void)dp_at; (void)qp_at; (void)eps; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "scf: converged charges download");   // Claude Generated (Nov 30, 2026)
     return m_impl && m_impl->ok && m_impl->resCharges(q_sh, q_at, dp_at, qp_at, eps);
 #endif
 }
@@ -6272,6 +7002,7 @@ bool XtbHipContext::beginDispersion(int nat, const int* Z, const double* sqrtZr4
     (void)nat; (void)Z; (void)sqrtZr4r2; (void)nref; (void)xyz_bohr; (void)c6_flat;
     (void)c6_flat_len; (void)s6; (void)s8; (void)a1; (void)a2; (void)cutoff; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "D4: reference data upload");   // Claude Generated (Nov 30, 2026)
     return m_impl && m_impl->ok && Z && sqrtZr4r2 && nref && xyz_bohr && c6_flat
         && m_impl->begDispersion(nat, Z, sqrtZr4r2, nref, xyz_bohr, c6_flat, c6_flat_len,
                                  s6, s8, a1, a2, cutoff);
@@ -6293,6 +7024,7 @@ bool XtbHipContext::dispersionGradient(int nat, const double* W, const double* d
     (void)nat; (void)W; (void)dWq; (void)dWc; (void)e_atom_out; (void)grad_out;
     (void)dEdcn_out; (void)dEdq_out; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "D4: dispersion gradient");   // Claude Generated (Nov 30, 2026)
     return m_impl && m_impl->ok && W && dWq && dWc && e_atom_out && grad_out && dEdcn_out && dEdq_out
         && m_impl->dispDispGrad(nat, W, dWq, dWc, e_atom_out, grad_out, dEdcn_out, dEdq_out);
 #endif
@@ -6305,6 +7037,7 @@ bool XtbHipContext::dispersionATM(int nat, const double* c6, const double* dc6dc
     (void)nat; (void)c6; (void)dc6dcn; (void)s9; (void)a1; (void)a2; (void)alp; (void)cutoff;
     (void)e_atom_out; (void)grad_out; (void)dEdcn_out; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "D4: ATM");   // Claude Generated (Nov 30, 2026)
     return m_impl && m_impl->ok && c6 && dc6dcn && e_atom_out && grad_out && dEdcn_out
         && m_impl->dispATM(nat, c6, dc6dcn, s9, a1, a2, alp, cutoff, e_atom_out, grad_out, dEdcn_out);
 #endif
@@ -6321,8 +7054,13 @@ bool XtbHipContext::d4PostScfDevice(int nat, const double* q_at, bool with_atm, 
     (void)grad_out; (void)dEdq_out; return false;
 #else
     if (!m_impl || !q_at || !rad || !en || !energy_out || !grad_out || !dEdq_out) return false;
-    return m_impl->d4PostScf(nat, q_at, with_atm, s9, a1, a2, alp, atm_cutoff, cn_cutoff, rad, en, kn, k4, k5, k6,
-                             energy_out, grad_out, dEdq_out);
+    m_impl->profStart();   // Claude Generated (Nov 30, 2026): CURCUMA_GPU_PROFILE marks
+    const bool done = m_impl->d4PostScf(nat, q_at, with_atm, s9, a1, a2, alp, atm_cutoff, cn_cutoff, rad, en, kn, k4,
+                                        k5, k6, energy_out, grad_out, dEdq_out);
+    m_impl->profMark("post-SCF: D4 (pairs, ATM)");
+    if (m_impl->prof && m_impl->pst_atm_ms >= 0.0)   // sub-phase, already inside the row above (hipEvent time)
+        m_impl->profAdd(m_impl->pst_atm_fast ? "  post-SCF: ATM kernel (fast)" : "  post-SCF: ATM kernel", m_impl->pst_atm_ms);
+    return done;
 #endif
 }
 bool XtbHipContext::d3DispersionDevice(int nat, const int* Z, const double* xyz_ang, int nt, const int* atom_type,
@@ -6338,6 +7076,7 @@ bool XtbHipContext::d3DispersionDevice(int nat, const int* Z, const double* xyz_
     (void)cn_cut_ang; (void)bohr_per_ang; (void)fold_unit; (void)need_gradient; (void)energy_out; (void)grad_out;
     return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "post-SCF: D3 dispersion");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !Z || !xyz_ang || !atom_type || !c6tab || !r6tab || !nref_tab || !refcn_tab || !rcov_ang
         || nrcov <= 0 || !energy_out || (need_gradient && !grad_out)) return false;
     return m_impl->d3Dispersion(nat, Z, xyz_ang, nt, atom_type, c6tab, r6tab, nref_tab, refcn_tab, rcov_ang, nrcov,
@@ -6353,6 +7092,7 @@ bool XtbHipContext::d4CovalentCnDevice(int nat, const int* Z, const double* xyz_
     (void)nat; (void)Z; (void)xyz_bohr; (void)rad; (void)en; (void)kn; (void)k4; (void)k5; (void)k6; (void)cutoff;
     (void)cn_out; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "post-SCF: D4 covalent CN");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !Z || !xyz_bohr || !rad || !en || !cn_out) return false;
     return m_impl->d4CovalentCn(nat, Z, xyz_bohr, rad, en, kn, k4, k5, k6, cutoff, cn_out);
 #endif
@@ -6395,6 +7135,7 @@ bool XtbHipContext::convergedPotentials(bool gfn2)
 #ifndef HAVE_ROCSOLVER
     (void)gfn2; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "grad: converged potentials");   // Claude Generated (Nov 30, 2026)
     return m_impl && m_impl->convPotentials(gfn2);
 #endif
 }
@@ -6420,6 +7161,7 @@ bool XtbHipContext::gradientTailDevice(int nat, bool is_gfn2, bool with_mp, cons
     (void)qp_at; (void)mrad; (void)cn; (void)rad; (void)vcn; (void)dmp3; (void)dmp5; (void)shift; (void)kexp;
     (void)rmax; (void)grad_out; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "grad: tail (multipole, CN chain)");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !xyz_bohr || !dEdcn || !rcov_au || !grad_out
         || (with_mp && (!q_at || !dp_at || !qp_at || !mrad || !cn || !rad || !vcn))) return false;
     return m_impl->gradTail(nat, is_gfn2, with_mp, xyz_bohr, dEdcn, rcov_au, q_at, dp_at, qp_at, mrad, cn, rad, vcn,
@@ -6434,6 +7176,7 @@ bool XtbHipContext::repulsionEnergyDevice(int nat, bool is_gfn2, const int* z, c
     (void)nat; (void)is_gfn2; (void)z; (void)xyz_bohr; (void)alpha; (void)zeff; (void)kexp; (void)rexp;
     (void)kexp_light; (void)energy_out; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "grad: repulsion energy");   // Claude Generated (Nov 30, 2026)
     if (!m_impl || !z || !xyz_bohr || !alpha || !zeff || !energy_out) return false;
     return m_impl->repEnergy(nat, is_gfn2, z, xyz_bohr, alpha, zeff, kexp, rexp, kexp_light, energy_out);
 #endif
@@ -6454,6 +7197,7 @@ bool XtbHipContext::eeqCharges(int N, const double* xyz_bohr, const double* chi,
     (void)N; (void)xyz_bohr; (void)chi; (void)gam; (void)alpha_sq; (void)cnf; (void)rcov_bohr;
     (void)total_charge; (void)q_out; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "EEQ: charges");   // Claude Generated (Nov 30, 2026)
     return m_impl && m_impl->ok && xyz_bohr && chi && gam && alpha_sq && cnf && rcov_bohr && q_out
         && m_impl->eeqChargesImpl(N, xyz_bohr, chi, gam, alpha_sq, cnf, rcov_bohr, total_charge, q_out);
 #endif
@@ -6463,6 +7207,7 @@ bool XtbHipContext::eeqChargeResponseGradient(int N, const double* dEdq, double*
 #ifndef HAVE_ROCSOLVER
     (void)N; (void)dEdq; (void)grad_add; return false;
 #else
+    Impl::ProfScope prof_scope(m_impl.get(), "EEQ: response gradient");   // Claude Generated (Nov 30, 2026)
     return m_impl && m_impl->ok && dEdq && grad_add && m_impl->eeqRespImpl(N, dEdq, grad_add);
 #endif
 }

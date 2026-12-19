@@ -86,6 +86,17 @@ public:
      * way, which is what conformer recombination needs (docs/CONFSEARCH_PROPOSALS.md, P0). Read
      * from config["dihedral_restraints"]; empty by default, so every existing run is unchanged. */
     Optimization::GeometryRestraints restraints;
+    /* Claude Generated (Dec 2026): hold_atoms / hold_bonds / hold_bond_force (docs/HOLD_ATOMS_BONDS.md),
+     * resolved against the molecule once, in the first InitializeOptimization(): held atoms are AND-ed into
+     * atom_constraints, held bonds become distance restraints at the start length. */
+    std::string hold_atoms_spec;
+    std::string hold_bonds_spec;
+    double hold_bond_force = 10.0;
+    bool hold_resolved = false;
+    /* Claude Generated (Dec 2026): the restraints of the configuration alone (without hold_bonds) and the
+     * current hold_bonds springs, so OptimizerDriver::setHeldBonds() can replace the springs. */
+    Optimization::GeometryRestraints config_restraints;
+    std::vector<Optimization::DistanceRestraint> hold_springs;
     /** Claude Generated (Aug 2026): reuse the calculator's existing molecule setup.
      *
      * Initialize() normally calls energy_calculator->setMolecule(), which re-derives the whole force
@@ -240,6 +251,12 @@ public:
     // Setters for context
     void setEnergyCalculator(EnergyCalculator* calculator);
     void setConstraints(const std::vector<int>& constraints);
+    /** @brief Claude Generated (Dec 2026): replace the hold_bonds springs (0-based pairs) between two
+     *  optimisations of the same driver, e.g. before ReinitializeKeepCalculator(). A pair held before keeps
+     *  its first target; a new pair is held at its length in @p at. Restraints of the configuration
+     *  (distance_restraints, dihedral_restraints) stay. Marks the hold as resolved, so a later
+     *  InitializeOptimization() does not add the hold_bonds text again. False on an invalid pair. */
+    bool setHeldBonds(const std::vector<std::pair<int, int>>& pairs, const Molecule& at, std::string* error = nullptr);
     void setConvergenceCriteria(double energy_thresh, double rmsd_thresh, double grad_thresh);
     void setTrajectoryFile(const std::string& filename);
     void setBasename(const std::string& basename);

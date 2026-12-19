@@ -13,7 +13,10 @@
 #include "d4_pair_c6.h"
 #include "d4_charge_scaling.h"  // shared exact dftd4 zeta (AP6b)
 #include "d4_ncoord.h"          // dftd4 EN-weighted covalent CN (GFN2 D4 path)
+#include "d4_eeq_tables.h"      // dftd4 EEQ-variant reference charges clsq/clsh (WP12 stage 4)
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"
+#include "src/core/energy_calculators/ff_methods/gfnff_cutoffs.h"  // Dec 2026 (LG0a): GFN-FF CN threshold 40 Bohr
+#include "src/core/energy_calculators/ff_methods/ordered_pair_grid.h"  // Dec 2026 (LG1b): ordered pair candidates
 #include "d4_reference_data_fixed.cpp"  // D4 reference data (365 lines)
 #include "d4_reference_cn_fortran.cpp"  // D4 reference CN data (Fortran dftd3param.f90 - January 2026)
 #include "d4_alphaiw_data.cpp"  // D4 alphaiw polarizability data
@@ -737,6 +740,30 @@ double D4ParameterGenerator::getZetaDerivative(int Z, double q) const
 // the current molecule. Returns false (→ rebuild) when the cache is empty or a molecule with a
 // new element is seen, so restricting the precompute to present elements stays correct even when
 // the same generator instance is reused across molecules with different element sets.
+// Claude Generated (Oct 2026, WP12 stage 4): select the reference-charge variant of the D4 model. Eeq loads
+// dftd4's clsq/clsh (set_refq_eeq, set_refalpha_eeq), Gfn2 restores refq/refh. Only the two charge tables
+// differ between the variants; hcount, ascale, refsys, alphaiw, refcovcn are shared (dftd4 reference.f90).
+void D4ParameterGenerator::setReferenceChargeVariant(ChargeVariant v)
+{
+    if (v == m_charge_variant) return;
+    m_charge_variant = v;
+    if (v == ChargeVariant::Eeq) {
+        using namespace curcuma::dispersion::d4eeq;
+        m_refq.assign(kRefElements, std::vector<double>(kMaxRef, 0.0));
+        m_refh_charges.assign(kRefElements, std::vector<double>(kMaxRef, 0.0));
+        for (int e = 0; e < kRefElements; ++e)
+            for (int r = 0; r < kMaxRef; ++r) {
+                m_refq[e][r] = kD4EeqRefQ[e][r];
+                m_refh_charges[e][r] = kD4EeqRefH[e][r];
+            }
+    } else {
+        m_refq = ::d4_refq;
+        m_refh_charges = ::d4_refh_charges;
+    }
+    m_c6_reference_cached = false;  // the alpha correction of computeC6Reference reads m_refh_charges
+    m_weights_cached = false;
+}
+
 bool D4ParameterGenerator::c6CacheCoversAtoms() const
 {
     if (!m_c6_reference_cached)
@@ -2124,9 +2151,11 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
 
 std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative(
     const std::vector<int>& atoms, const Matrix& geometry_bohr, CxxThreadPool* pool, int num_threads,
-    std::vector<GFNFFDispersion>* storage)
+    std::vector<GFNFFDispersion>* storage, D4CompactPairList* compact_out)
 {
     m_atoms = atoms;
+    if (storage)
+        compact_out = nullptr;   // H18: the L1 storage reuse (cell) keeps the full list
     // CURCUMA_GFNFF_STEPPHASE=1: phase times of a list build on stderr (timing only), Claude Generated (Nov 2026)
     static const bool gen_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
     auto gen_t = std::chrono::steady_clock::now();
@@ -2146,10 +2175,15 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
         // Nov 2026 (A3b): minimum image with a periodic cell (nullptr: non-periodic, unchanged)
         // L1 (Nov 2026, Claude Generated): with a cell the same CN from a cell list (bitwise, see
         // CNCalculator::calculateGFNFFCNPeriodicLocal); it declines (false) where it does not apply.
-        const bool local = m_cell.active && m_config.get<bool>("d4_cn_periodic_local", true)
-            && CNCalculator::calculateGFNFFCNPeriodicLocal(m_atoms, geometry_bohr, 1600.0, -7.5, 4.4, m_cell, m_cn_values);
+        // P12 F14 (Dec 5, 2026, Claude Generated): without a cell the non-periodic cell list of
+        // CNCalculator::calculateGFNFFCNLocal, also bitwise (-gfnff.d4_cn_cell_list, default true).
+        const bool local = m_cell.active
+            ? (m_config.get<bool>("d4_cn_periodic_local", true)
+               && CNCalculator::calculateGFNFFCNPeriodicLocal(m_atoms, geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, m_cell, m_cn_values))
+            : (m_config.get<bool>("d4_cn_local", true)
+               && CNCalculator::calculateGFNFFCNLocal(m_atoms, geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, m_cn_values));
         if (!local)
-            m_cn_values = CNCalculator::calculateGFNFFCN(m_atoms, geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
+            m_cn_values = CNCalculator::calculateGFNFFCN(m_atoms, geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, nullptr,
                 m_cell.active ? &m_cell : nullptr);
     }
 
@@ -2286,39 +2320,78 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
             r0sq_tab[static_cast<size_t>(a) * ne + b] = std::pow(a1 * std::sqrt(r4r2ij) + a2, 2);
         }
 
+    // Claude Generated (Dec 16, 2026, lgfnff LG1b): without a cell and from lgfnffGridMinAtoms() atoms the
+    // partners j > i of row i come from an OrderedPairGrid (superset within the build radius, ascending j);
+    // pair_in_list() keeps its exact test, so both passes see the pairs of the former i+1..N-1 scan in the
+    // same order and the list (and every sum over it) is bitwise unchanged. 3 cells per radius: fewer
+    // candidates at 60 Bohr than the 27-cell block of SpatialCellList.
+    OrderedPairGrid grid;
+    const bool use_grid = !periodic && n_at >= lgfnffGridMinAtoms(kLgfnffGridMinAtomsD4) && grid.build(geometry_bohr, disp_cutoff_bohr, 3);
+
     // Pass 1: pairs per row, then row offsets
     std::vector<size_t> row_offset(static_cast<size_t>(n_at) + 1, 0);
     {
-        #pragma omp parallel for schedule(dynamic, 10)
-        for (int i = 0; i < n_at; ++i) {
-            size_t c = 0;
-            for (int j = i + 1; j < n_at; ++j)
-                if (pair_in_list(i, j)) ++c;
-            row_offset[i + 1] = c;
+        #pragma omp parallel
+        {
+            std::vector<int> cand;
+            std::vector<uint64_t> cand_scratch;
+            #pragma omp for schedule(dynamic, 10)
+            for (int i = 0; i < n_at; ++i) {
+                size_t c = 0;
+                if (use_grid) {
+                    grid.candidates(i, OrderedPairGrid::Side::Upper, cand, cand_scratch);
+                    for (int j : cand)
+                        if (pair_in_list(i, j)) ++c;
+                } else {
+                    for (int j = i + 1; j < n_at; ++j)
+                        if (pair_in_list(i, j)) ++c;
+                }
+                row_offset[i + 1] = c;
+            }
         }
     }
     gen_lap("pass1_count");
     for (int i = 0; i < n_at; ++i) row_offset[i + 1] += row_offset[i];
-    all_pairs.resize(row_offset[n_at]);
+    const size_t n_pairs = row_offset[n_at];
+    if (compact_out) {   // Dec 2026 (H18): compact sink, the 48 B list is never allocated
+        std::vector<GFNFFDispersion>().swap(all_pairs);
+        compact_out->pairs.resize(n_pairs);
+    } else {
+        all_pairs.resize(n_pairs);
+    }
     // Lever 3 Opt A (Jun 2026): the in-cutoff pair list is captured for computeDC6DCN, which
     // only needs the entries the gradient consumer reads - exactly these pairs (i < j, within
     // the 60 Bohr cutoff, (i, j) order as D4DC6DCNPairs::lookup() requires);
     // updateCNValuesForGradient reuses it. Oct 2026: written in the same pass as the list.
-    m_dc6dcn.pairs.resize(all_pairs.size());
+    m_dc6dcn.pairs.resize(n_pairs);
     gen_lap("resize");
 
     // Pass 2: fill each row at its offset
     {
-        #pragma omp parallel for schedule(dynamic, 10)
+        #pragma omp parallel
+        {
+        std::vector<int> cand;            // LG1b: grid candidates of row i (j > i, ascending)
+        std::vector<uint64_t> cand_scratch;
+        #pragma omp for schedule(dynamic, 10)
         for (int i = 0; i < n_at; ++i) {
             size_t k = row_offset[i];
             const int atom_i = m_atoms[i];
-            for (int j = i + 1; j < n_at; ++j) {
+            if (use_grid) grid.candidates(i, OrderedPairGrid::Side::Upper, cand, cand_scratch);
+            const int n_j = use_grid ? static_cast<int>(cand.size()) : n_at - (i + 1);
+            for (int jj = 0; jj < n_j; ++jj) {
+                const int j = use_grid ? cand[jj] : i + 1 + jj;
                 if (!pair_in_list(i, j)) continue;
                 const int atom_j = m_atoms[j];
                 const size_t e = static_cast<size_t>(elem_slot[atom_i]) * ne + elem_slot[atom_j];
 
                 m_dc6dcn.pairs[k] = std::make_pair(i, j);
+                if (compact_out) {   // H18: the same C6 expression; r4r2/R0^2/zeta/r_cut go to the tables below
+                    D4PairCompact& c = compact_out->pairs[k++];
+                    c.i = i;
+                    c.j = j;
+                    c.C6 = getChargeWeightedC6(atom_i, atom_j, i, j);
+                    continue;
+                }
                 GFNFFDispersion& d = all_pairs[k++];
                 d.i = i;
                 d.j = j;
@@ -2340,6 +2413,7 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
                 // P1c (Apr 2026): Legacy D3 fields removed from GFNFFDispersion
             }
         }
+        }  // omp parallel (LG1b)
     }
 
     m_dc6dcn_pairs_valid = true;
@@ -2351,8 +2425,21 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
         computeDC6DCN(pool, num_threads);
     gen_lap("dc6dcn");
 
+    if (compact_out) {   // H18: element-pair tables = the values every full pair of that element pair holds
+        compact_out->K = ne;
+        compact_out->slot.resize(n_at);
+        for (int i = 0; i < n_at; ++i) {
+            const int Z = m_atoms[i];
+            compact_out->slot[i] = (Z >= 1 && Z <= MAX_ELEM) ? elem_slot[Z] : -1;
+        }
+        compact_out->r4r2 = r4r2_tab;
+        compact_out->r0sq = r0sq_tab;
+        compact_out->zeta = zeta_atom;
+        compact_out->rcut = m_pair_eval_cutoff_bohr;
+    }
+
     if (CurcumaLogger::get_verbosity() >= 3) {
-        CurcumaLogger::result_fmt("D4 native dispersion: {} pairs generated", all_pairs.size());
+        CurcumaLogger::result_fmt("D4 native dispersion: {} pairs generated{}", n_pairs, compact_out ? " (compact)" : "");
     }
 
     return all_pairs;

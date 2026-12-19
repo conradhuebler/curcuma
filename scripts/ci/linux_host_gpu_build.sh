@@ -14,6 +14,9 @@ ISA="${ISA:-avx512}"
 GPU="${GPU:-1}"
 case "$ISA" in avx512) ISA_FLAG=-DUSE_AVX512=ON;; avx2) ISA_FLAG=-DUSE_AVX2=ON;; *) echo "ISA must be avx512 or avx2"; exit 1;; esac
 ROCM_REPO_VERSION="${ROCM_REPO_VERSION:-7.2.1}"
+# oneMKL (BLAS/LAPACK for the CPU paths, USE_MKL): Intel's apt repository, core package only.
+MKL_PACKAGE="${MKL_PACKAGE:-intel-oneapi-mkl-core-devel-2026.2}"
+mkl_root() { ls -d /opt/intel/oneapi/mkl/2026.2 2>/dev/null || ls -d /opt/intel/oneapi/mkl/20* 2>/dev/null | sort -V | tail -n1; }
 
 report() { echo "[$1] $(df -h / | awk 'NR==2{print "disk free: "$4}') $(free -m | awk 'NR==2{print "mem used MB: "$3}')"; }
 
@@ -21,8 +24,15 @@ export PATH=/usr/local/cuda-12.8/bin:/opt/rocm/bin:$PATH
 case "${1:?configure|make|package}" in
 configure)
 report start
+wget -qO- https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB \
+    | gpg --dearmor | sudo tee /usr/share/keyrings/oneapi-archive-keyring.gpg > /dev/null
+echo "deb [signed-by=/usr/share/keyrings/oneapi-archive-keyring.gpg] https://apt.repos.intel.com/oneapi all main" \
+    | sudo tee /etc/apt/sources.list.d/oneAPI.list
 sudo apt-get update
 sudo apt-get install -y g++-12 gfortran-12 cmake patchelf wget gnupg ca-certificates
+sudo apt-get install -y --no-install-recommends "$MKL_PACKAGE"
+MKLROOT="$(mkl_root)"; ls "$MKLROOT"/lib/libmkl_core.so*
+report mkl
 
 if [ "$GPU" = 1 ]; then
 # CUDA toolkit (nvcc + cudart + cublas + cusolver)
@@ -61,13 +71,14 @@ else
     GPU_FLAGS=(-DUSE_CUDA=OFF -DUSE_ROCM=OFF)
 fi
 CXX=g++-12 CC=gcc-12 FC=gfortran-12 cmake "$SRC" -DCMAKE_BUILD_TYPE=Release \
-    $ISA_FLAG "${GPU_FLAGS[@]}" \
+    $ISA_FLAG "${GPU_FLAGS[@]}" -DUSE_MKL=ON -DMKL_ROOT="$MKLROOT" \
     -DUSE_XTB=OFF -DUSE_TBLITE=OFF -DUSE_D3=OFF -DUSE_D4=OFF -DUSE_Plumed=OFF > cmake.log 2>&1 \
     || { tail -n 60 cmake.log; exit 1; }
 
 ;;
 make)
     cd "$BUILD"
+    export LD_LIBRARY_PATH="$(mkl_root)/lib:${LD_LIBRARY_PATH:-}"  # MKL is linked with -L/-l, no RUNPATH
     # Two jobs at most, at low priority: nvcc, hipcc and gfnff_method.cpp need several GB each
     # and a full-speed -j4 starved the runner (lost communication).
     JOBS=$(awk -v n="$(nproc)" '/MemAvailable/{m=int($2/4000000); m=(m<n?m:n); print (m<2?(m<1?1:m):2)}' /proc/meminfo)
@@ -78,7 +89,7 @@ make)
 package)
     # ldd resolves the dependencies of the CUDA/ROCm libraries (e.g. libcusparse -> libnvJitLink)
     # only through the library path.
-    export LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64:/opt/rocm/lib:${LD_LIBRARY_PATH:-}
+    export LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64:/opt/rocm/lib:$(mkl_root)/lib:${LD_LIBRARY_PATH:-}
 mkdir -p "$OUT"
 bash "$SRC/scripts/ci/package_linux.sh" "$BUILD" "$OUT" "$ISA"
 ;;

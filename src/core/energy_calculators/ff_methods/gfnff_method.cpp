@@ -16,6 +16,8 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
+#include "pme.h"
 #include "src/tools/bmt_utils.h"
 #include "gfnff.h"
 #include "external_charges.h"
@@ -38,7 +40,7 @@
 // (the verbosity-2 parameter report only shows the last pass). Zero cost when unset.
 namespace {
 struct GfnffSetupProfile {
-    bool on = std::getenv("CURCUMA_GFNFF_PROFILE") != nullptr;
+    bool on = curcuma::gfnff::devflag("dev_profile");
     std::mutex mtx;
     std::vector<std::pair<std::string, double>> acc;
     void add(const char* name, double ms)
@@ -117,6 +119,7 @@ inline const bool s_q10 = [] { const char* e = std::getenv("CURCUMA_REACT_Q10");
 #include "src/core/energy_calculators/dispersion/d4param_generator.h"
 #include "src/core/energy_calculators/ff_methods/cn_calculator.h"
 #include "src/core/energy_calculators/ff_methods/rev_well_table_v2.h"  // rev-gfnff P3 (Sep 23, 2026): half-order eligibility
+#include "src/core/energy_calculators/ff_methods/ordered_pair_grid.h"  // Dec 2026 (lgfnff LG1): ordered cell-grid candidates
 #include "src/core/energy_calculators/ff_methods/fast_exp.h"  // Claude Generated (May 2026, WP-D Stage B): SIMD exp(-x^2) for dcn step 3
 #include "src/core/energy_calculators/ff_methods/param_generator_thread.h"  // Claude Generated (Feb 2026): Parallel parameter generation
 #include "src/core/config_manager.h"
@@ -124,6 +127,9 @@ inline const bool s_q10 = [] { const char* e = std::getenv("CURCUMA_REACT_Q10");
 #include <algorithm>
 #include <sstream>  // Claude Generated (Nov 17, 2026): rev_well_mixed_pairs parsing
 #include <fstream>
+#if defined(__linux__)
+#include <malloc.h>  // mallinfo2 for the verbosity-3 memory balance (Claude Generated, Dec 2026)
+#endif
 #include <functional>
 #include <future>  // Claude Generated (March 2026): std::async for parallel init phases
 #include <iostream>
@@ -647,6 +653,7 @@ GFNFF::GFNFF()
     m_eeq_solver = std::make_unique<EEQSolver>(eeq_config);
     m_eeq_solver->setRecordPhase1Definiteness(m_parameters.value("rev_react_p1_definite", false)); // Nov 2026, opt-in
     m_eeq_solver->setTables(m_tables); // Claude Generated (Sep 2026): runtime EEQ tables
+    refreshCutoffs();  // Dec 2026 (LG0a): cutoff set + EEQ base cutoff from one source
 
     // Initialize Hückel solver (Jan 2026 - Phase 1: Full Hückel implementation)
     m_huckel_solver = std::make_unique<HuckelSolver>();
@@ -743,6 +750,17 @@ GFNFF::GFNFF(const json& parameters)
     m_ewald_tolerance = m_parameters.value("ewald_tolerance", 1e-8);
     m_ewald_r_cut = m_parameters.value("ewald_r_cut", 0.0);
     m_ewald_alpha = m_parameters.value("ewald_alpha", 0.0);
+    curcuma::gfnff::loadDevOptions(m_parameters);              // Dec 2026: -gfnff.dev_* options
+    m_pme = m_parameters.value("pme", false);                  // Dec 2026: fallbacks == PARAM defaults
+    m_pme_spacing = m_parameters.value("pme_spacing", 1.0);
+    m_pme_order = m_parameters.value("pme_order", 6);
+    if (m_pme && (!(m_pme_spacing >= 0.2) || m_pme_order < 4 || m_pme_order > 12))
+        throw std::runtime_error("GFN-FF: pme_spacing must be >= 0.2 Bohr and pme_order must lie in 4..12");
+    // Claude Generated (Dec 17, 2026): with pme the dense EEQ matrix (direct Ewald) would not match the PME energy, the
+    // charges would not be stationary and gradient and virial would be off by the PME error (docs/GFNFF_PME.md).
+    // `auto` therefore always takes the matrix-free pcg, which applies the PME operator.
+    if (m_pme)
+        m_eeq_ewald_dense_max = 0;
     m_ewald_kernel_cache_mb = m_parameters.value("ewald_kernel_cache_mb", 1024.0);  // P1 (Nov 2026); fallback == PARAM default
 
     // frag_charge_model (Claude Generated, Sep 24, 2026; default flipped Sep 24, 2026 - see
@@ -911,6 +929,7 @@ GFNFF::GFNFF(const json& parameters)
     m_eeq_solver = std::make_unique<EEQSolver>(eeq_config);
     m_eeq_solver->setRecordPhase1Definiteness(m_parameters.value("rev_react_p1_definite", false)); // Nov 2026, opt-in
     m_eeq_solver->setTables(m_tables); // Claude Generated (Sep 2026): runtime EEQ tables
+    refreshCutoffs();  // Dec 2026 (LG0a): cutoff set + EEQ base cutoff from one source
 
     // Initialize Hückel solver (Jan 2026 - Phase 1: Full Hückel implementation)
     m_huckel_solver = std::make_unique<HuckelSolver>();
@@ -933,6 +952,18 @@ GFNFF::GFNFF(const json& parameters)
             "Recommended only for equilibrium dynamics - invalid for reactions or large conformational moves.",
             m_static_charges, m_static_cn));
     }
+}
+
+// Claude Generated (Dec 16, 2026, lgfnff LG0a): the one cutoff set. Read from m_parameters with the
+// fallbacks of the former per-site reads (= PARAM defaults); the EEQ solver gets the same
+// eeq_distance_cutoff (it resolves the eeq_solver scope first, as GFNFFCutoffs::fromParameters does).
+void GFNFF::refreshCutoffs()
+{
+    static_assert(GFNFFCutoffs::kD4BuildBohr == D4ParameterGenerator::PAIR_BUILD_CUTOFF_BOHR, "D4 build radius");
+    static_assert(GFNFFCutoffs::kD4EvalBohr == D4ParameterGenerator::PAIR_EVAL_CUTOFF_BOHR, "D4 eval radius");
+    m_cutoffs = GFNFFCutoffs::fromParameters(m_parameters);
+    if (m_eeq_solver)
+        m_eeq_solver->setEEQDistanceCutoffBase(m_cutoffs.eeq_distance_cutoff);
 }
 
 // Claude Generated (Apr 2026): Forward gfnff-level solver parameters to eeq_solver sub-config.
@@ -996,7 +1027,7 @@ void GFNFF::forwardEEQSolverParams(json& eeq_params) {
     // first, then from gfnff; its tolerance is pcg_tolerance (absolute), not eeq_ppcg_tol.
     for (const char* key : { "eeq_ppcg_min_nfrag", "eeq_ppcg_min_atoms", "eeq_ppcg_tol", "eeq_ppcg_max_iter",
              "eeq_ewald_precond", "eeq_ewald_precond_block", "eeq_ewald_tol", "eeq_ewald_extrapolation",
-             "eeq_ewald_extrapolation_order" }) {  // P1 (Nov 2026): periodic pcg preconditioner
+             "eeq_ewald_extrapolation_order", "eeq_fp32", "eeq_matrix_free" }) {  // P1 (Nov 2026): periodic pcg preconditioner
         if (m_parameters.contains(key) && !eeq.contains(key))
             eeq[key] = m_parameters[key];
     }
@@ -1024,13 +1055,13 @@ void GFNFF::forwardEEQSolverParams(json& eeq_params) {
 // Manual cutoff > 0 in m_parameters takes precedence over the heuristic.
 void GFNFF::applyEEQCutoffAutoIfRequested()
 {
-    if (!m_parameters.value("eeq_distance_cutoff_auto", false)) {
+    if (!m_cutoffs.eeq_distance_cutoff_auto) {
         return;  // feature off
     }
     if (!m_eeq_solver || !m_cached_topology.has_value()) {
         return;  // not ready — will be retried on the next Initialise
     }
-    const double user_cutoff = m_parameters.value("eeq_distance_cutoff", 0.0);
+    const double user_cutoff = m_cutoffs.eeq_distance_cutoff;
     if (user_cutoff > 0.0) {
         return;  // explicit user value wins
     }
@@ -1043,9 +1074,20 @@ void GFNFF::applyEEQCutoffAutoIfRequested()
     }
 
     constexpr double EEQ_AUTO_THRESHOLD_CHARGE = 0.5;   // e
-    constexpr double EEQ_AUTO_CUTOFF_BOHR = 30.0;
+    constexpr double EEQ_AUTO_CUTOFF_BOHR = GFNFFCutoffs::kEEQAutoCutoffBohr;
 
     if (nfrag == 1 && max_abs_charge < EEQ_AUTO_THRESHOLD_CHARGE) {
+        // Claude Generated (Dec 2026, lgfnff LG0b): above 200 atoms the override cuts the EEQ matrix
+        // (CPU solver only; the GPU wrapper never read it) while the Coulomb pair energy stays uncut,
+        // so the forces were not the derivative of the energy (pilot audit item 4). Refused there; at
+        // <= 200 atoms the solver ignores any cutoff, so the override has no numerical effect.
+        if (m_atomcount > GFNFFCutoffs::kEEQCutoffMinAtoms)
+            GFNFFCutoffs::refuse(fmt::format(
+                "GFN-FF: eeq_distance_cutoff_auto would cut only the EEQ matrix at {:.0f} Bohr for these {} atoms "
+                "(nfrag 1, max|q| {:.3f} e) while the Coulomb energy stays uncut (and the GPU path ignored it), so the "
+                "forces would not be the derivative of the energy. Refused. Use eeq_distance_cutoff {:.0f}, which "
+                "cuts the EEQ matrix and the pair energy at the same radius, or no cutoff (default).",
+                EEQ_AUTO_CUTOFF_BOHR, m_atomcount, max_abs_charge, EEQ_AUTO_CUTOFF_BOHR));
         m_eeq_solver->setEEQDistanceCutoff(EEQ_AUTO_CUTOFF_BOHR);
         m_eeq_cutoff_auto_active = true;
         if (CurcumaLogger::get_verbosity() >= 2) {
@@ -1067,6 +1109,8 @@ void GFNFF::applyEEQCutoffAutoIfRequested()
 GFNFF::~GFNFF() = default;
 
 CxxThreadPool* GFNFF::threadPool() const { return m_pool.get(); }
+
+static void gfnffMemCheckpoint(const char* label, const EEQSolver* eeq = nullptr);  // Dec 2026, defined with printProfileLine()
 
 std::unique_ptr<GFNFFParameterSet> GFNFF::makeParameterSetCache(const GFNFFParameterSet& p) const
 {
@@ -1146,6 +1190,10 @@ bool GFNFF::InitialiseMolecule()
         CurcumaLogger::error("GFN-FF initialization failed: No atoms in molecule");
         return false;
     }
+
+    // Claude Generated (Dec 2026, lgfnff LG0b): refuse cutoff combinations whose forces are not dE/dx
+    // (coulomb_r_cut, eeq_distance_cutoff at <= 200 atoms); throws with the consistent alternative.
+    m_cutoffs.validate(m_atomcount);
 
     // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): periodic cell and cutoff check before
     // any topology work; throws on a non-orthorhombic or too small cell, no-op without a cell.
@@ -1264,7 +1312,11 @@ bool GFNFF::InitialiseMolecule()
     // so we must NOT zero them after that!
     m_gradient = Matrix::Zero(m_atomcount, 3);
     m_charges = Vector::Zero(m_atomcount);
-    m_bond_orders = Vector::Zero(m_atomcount * (m_atomcount - 1) / 2);
+    gfnffMemCheckpoint("init_before_bond_orders");
+    // Dec 2026: only the length is kept; BondOrders() builds the (all-zero) vector on demand
+    // instead of holding N(N-1)/2 doubles for the lifetime of the object. 64-bit length.
+    m_bond_order_count = static_cast<Eigen::Index>(m_atomcount) * (m_atomcount - 1) / 2;
+    gfnffMemCheckpoint("init_after_bond_orders");
 
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::info("Initializing force field...");
@@ -1486,7 +1538,7 @@ const std::vector<std::pair<int,int>>& GFNFF::getCachedBondList() const {
     } else if (CurcumaLogger::get_verbosity() >= 4) {
         CurcumaLogger::info(fmt::format("GFNFF: Using cached bond list ({} bonds)", m_cached_bond_list->size()));
     }
-    if (std::getenv("CURCUMA_BONDDUMP")) {
+    if (curcuma::gfnff::devflag("dev_bonddump")) {
         static int call_no = 0;
         fmt::print("GETCACHEDBONDLIST call#{} -> {} bonds\n", ++call_no, m_cached_bond_list->size());
     }
@@ -1782,8 +1834,8 @@ void GFNFF::updateDynamicState(TopologyInfo& topo) const {
     topo.distance_matrix.resize(0, 0);  // No per-step distance matrix
 
     // P2b (Apr 2026): Configurable CN cutoff — neighbor list, accuracy-based, or full O(N²)
-    double cn_cutoff_bohr = m_parameters.value("cn_cutoff_bohr", 10.0);
-    double cn_accuracy = m_parameters.value("cn_accuracy", 1.0);
+    double cn_cutoff_bohr = m_cutoffs.cn_cutoff_bohr;  // Dec 2026 (LG0a)
+    double cn_accuracy = m_cutoffs.cn_accuracy;
     auto cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, cn_cutoff_bohr, cn_accuracy, -7.5, 4.4,
         &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
     topo.coordination_numbers = Eigen::Map<const Eigen::VectorXd>(cn_vec.data(), cn_vec.size());
@@ -1800,7 +1852,7 @@ void GFNFF::computeSharedDistances() const
     const int N = m_geometry_bohr.rows();
     m_shared_dist_too_close = false;
     if (N <= 0) return;
-    const int M = N * (N + 1) / 2;
+    const Eigen::Index M = static_cast<Eigen::Index>(N) * (N + 1) / 2;   // 64-bit (Dec 2026): int overflowed for N > 65535
     if (m_shared_dist_N != N) {
         m_shared_srab.resize(M);   // new allocation only when the atom count changes
         m_shared_dist_N = N;
@@ -1817,7 +1869,7 @@ void GFNFF::computeSharedDistances() const
         // Same striped row partitioning as dist_worker in eeq_solver.cpp:2990.
         bool local_too_close = false;
         for (int i = t_id; i < N; i += T) {
-            const int ii = i * (i + 1) / 2;
+            const size_t ii = static_cast<size_t>(i) * (i + 1) / 2;   // 64-bit (Dec 2026)
             const double xi = m_geometry_bohr(i, 0);
             const double yi = m_geometry_bohr(i, 1);
             const double zi = m_geometry_bohr(i, 2);
@@ -1858,6 +1910,173 @@ void GFNFF::computeSharedDistances() const
         worker(0, 1);
     }
     m_shared_dist_too_close = too_close.load();
+}
+
+// ---------------------------------------------------------------------------
+// Large-system profile at verbosity 3 (Claude Generated, Dec 2026)
+// Timing and allocation sizes only; nothing here feeds back into a numerical path.
+// ---------------------------------------------------------------------------
+
+namespace {
+/// VmRSS and VmHWM of this process in MB from /proc/self/status (-1 where unavailable).
+void readProcessMemoryMB(double& rss_mb, double& hwm_mb)
+{
+    rss_mb = hwm_mb = -1.0;
+#ifdef __linux__
+    std::ifstream in("/proc/self/status");
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("VmRSS:", 0) == 0)
+            rss_mb = std::atof(line.c_str() + 6) / 1024.0;
+        else if (line.rfind("VmHWM:", 0) == 0)
+            hwm_mb = std::atof(line.c_str() + 6) / 1024.0;
+    }
+#endif
+}
+}  // namespace
+
+/// Claude Generated (Dec 2026): VmRSS/VmHWM checkpoint line GFNFFMEMCP at verbosity >= 3 (set-up peak search).
+/// P1 (Dec 2026): with eeq != nullptr the line also lists the EEQ solver's non-empty buffers (name=MiB).
+static void gfnffMemCheckpoint(const char* label, const EEQSolver* eeq)
+{
+    // Also CURCUMA_GFNFF_MEMCP=1: the set-up may run below the user's verbosity (scoped by the capability)
+    static const bool env_on = [] { const char* e = curcuma::gfnff::devopt("dev_memcp"); return e && *e && *e != '0'; }();
+    if (CurcumaLogger::get_verbosity() < 3 && !env_on)
+        return;
+    double rss = 0, hwm = 0;
+    readProcessMemoryMB(rss, hwm);
+    std::string extra;
+    if (eeq)
+        for (const auto& [name, bytes] : eeq->memoryReport())
+            if (bytes > 0) extra += fmt::format(" [{}]={:.0f}MiB", name, static_cast<double>(bytes) / 1048576.0);
+    fmt::print(stderr, "GFNFFMEMCP {} rss_mb={:.0f} hwm_mb={:.0f}{}\n", label, rss, hwm, extra);
+}
+
+void GFNFF::printProfileLine(double t_calc_ms, double srab_ms, double d4list_ms, double lists_ms, double hbxb_ms,
+                             double ws_ms, const PrepTiming& prep) const
+{
+    const_cast<GFNFF*>(this)->m_prof_calls++;
+    double rss = 0, hwm = 0;
+    readProcessMemoryMB(rss, hwm);
+    EEQSolver::Phase2Profile p;
+    if (m_eeq_solver) p = m_eeq_solver->lastPhase2Profile();
+    const bool eeq_ran = prep.eeq_solve > 0.0 && p.valid;
+    if (!eeq_ran) p = EEQSolver::Phase2Profile{};
+    double tdisp = 0, tcoul = 0, tnbrep = 0, ws_exec = 0, ws_reduce = 0, ws_post = 0;
+    size_t nd4 = 0, nrep = 0, ncoul = 0, nhb = 0;
+    if (m_workspace) {
+        const FFTermTimings& tt = m_workspace->termTimings();
+        tdisp = tt.dispersion; tcoul = tt.coulomb; tnbrep = tt.nonbonded_rep;
+        ws_exec = m_workspace->lastExecuteMs(); ws_reduce = m_workspace->lastReduceMs(); ws_post = m_workspace->lastPostMs();
+        nd4 = m_workspace->d4PairCount();   // Dec 2026 (H11): no expansion of a compact list
+        nrep = m_workspace->nonbondedRepulsions().size();
+        ncoul = m_workspace->coulombPairs().size();
+        nhb = static_cast<size_t>(m_workspace->getHBondCount());
+    }
+    fmt::print(stderr,
+        "GFNFFPROF call={} N={} total={:.3f} srab={:.3f} d4list={:.3f} lists={:.3f} hbxb={:.3f} "
+        "prep={:.3f} cn={:.3f} dcn={:.3f} d4gw={:.3f} eeq={:.3f} qdist={:.3f} "
+        "eeq_corr={:.3f} eeq_srab={:.3f} eeq_matrix={:.3f} eeq_matrix_cached={} eeq_cachestore={:.3f} eeq_constr_rhs={:.3f} "
+        "eeq_deferred={} eeq_dispatch={:.3f} eeq_plaus={:.3f} eeq_total={:.3f} nfrag={} "
+        "ppcg={:.3f} ppcg_setup={:.3f} localinv={:.3f} localinv_rebuilt={} matvec={:.3f} n_matvec={} project={:.3f} "
+        "precond={:.3f} n_precond={} iters={} iters_disc={} "
+        "d4_pairs={} d4_built={} d4_build={:.3f} rep_pairs={} rep_built={} rep_build={:.3f} coul_pairs={} coul_built={} "
+        "coul_build={:.3f} hb={} ws={:.3f} ws_exec={:.3f} ws_reduce={:.3f} ws_post={:.3f} disp_cpu={:.3f} coul_cpu={:.3f} "
+        "nbrep_cpu={:.3f} rss_mb={:.0f} hwm_mb={:.0f}\n",
+        m_prof_calls, m_atomcount, t_calc_ms, srab_ms, d4list_ms, lists_ms, hbxb_ms,
+        prep.total, prep.cn, prep.dcn, prep.d4_gw, prep.eeq_solve, prep.charge_dist,
+        p.corrections_ms, p.srab_ms, p.matrix_ms, p.matrix_from_cache ? 1 : 0, p.matrix_cache_store_ms, p.constraints_rhs_ms,
+        p.constraints_deferred ? 1 : 0, p.dispatch_ms, p.plausibility_ms, p.total_ms, p.nfrag,
+        p.ppcg_total_ms, p.ppcg_setup_ms, p.localinv_ms, p.localinv_rebuilt ? 1 : 0, p.matvec_ms, p.n_matvec, p.project_ms,
+        p.precond_ms, p.n_precond, p.iters, p.iters_discarded,
+        nd4, m_prof_disp_built ? 1 : 0, m_prof_disp_build_ms, nrep, m_prof_rep_built ? 1 : 0, m_prof_rep_build_ms, ncoul,
+        m_prof_coul_built ? 1 : 0, m_prof_coul_build_ms, nhb, ws_ms, ws_exec, ws_reduce, ws_post, tdisp, tcoul, tnbrep, rss, hwm);
+}
+
+void GFNFF::printMemoryBalance() const
+{
+    std::vector<std::pair<std::string, size_t>> items;
+    auto vec = [](const auto& v) { return v.capacity() * sizeof(typename std::decay_t<decltype(v)>::value_type); };
+    items.emplace_back("GFNFF m_shared_srab (packed distances)", static_cast<size_t>(m_shared_srab.size()) * sizeof(double));
+    items.emplace_back(fmt::format("GFNFF m_last_nonbonded_reps (copy of WS list, {})", m_last_nonbonded_reps.size()), vec(m_last_nonbonded_reps));
+    items.emplace_back("GFNFF m_last_bonded_reps", vec(m_last_bonded_reps));
+    items.emplace_back(fmt::format("GFNFF m_last_dcn ({} pairs)", m_last_dcn.pairs.size()),
+                       vec(m_last_dcn.pairs) + static_cast<size_t>(m_last_dcn.diag.size()) * sizeof(double));
+    {
+        size_t s = vec(m_last_cn_neighbors);
+        for (const auto& v : m_last_cn_neighbors) s += vec(v);
+        items.emplace_back("GFNFF m_last_cn_neighbors (CN neighbour lists)", s);
+    }
+    items.emplace_back("GFNFF m_last_hbonds + m_last_xbonds", vec(m_last_hbonds) + vec(m_last_xbonds));
+    if (m_cached_topology) {
+        const auto& t = *m_cached_topology;
+        items.emplace_back(fmt::format("TOPO pi_bond_orders (sparse, {} stored of {} triangle slots)", t.pi_bond_orders.entries().size(),
+                                       t.pi_bond_orders.size()), t.pi_bond_orders.approxBytes());
+        auto sparse = [&](const SparseTopoTable& s) {
+            size_t b = vec(s.rows);
+            for (const auto& r : s.rows) b += vec(r);
+            return b;
+        };
+        items.emplace_back("TOPO topo_distances + bpair (sparse tables)", sparse(t.topo_distances) + sparse(t.bpair));
+        items.emplace_back("TOPO distance_matrix (dynamic state)", static_cast<size_t>(t.distance_matrix.size()) * sizeof(double));
+        size_t nb = 0;
+        for (const auto* l : { &t.neighbor_lists, &t.adjacency_list, &t.nb_full, &t.nb_hc, &t.nb_nometal, &t.rings, &t.atom_to_rings }) {
+            nb += vec(*l);
+            for (const auto& v : *l) nb += vec(v);
+        }
+        items.emplace_back("TOPO neighbour lists, rings", nb);
+    }
+    if (m_cached_parameter_set) {
+        const auto& c = *m_cached_parameter_set;
+        items.emplace_back("GFNFF m_cached_parameter_set (all lists)",
+            vec(c.bonds) + vec(c.angles) + vec(c.dihedrals) + vec(c.extra_dihedrals) + vec(c.inversions) + vec(c.storsions)
+            + vec(c.dispersions) + vec(c.bonded_repulsions) + vec(c.nonbonded_repulsions) + vec(c.coulombs) + vec(c.hbonds)
+            + vec(c.xbonds) + vec(c.atm_triples) + vec(c.batm_triples) + vec(c.bond_hb_data) + vec(c.vdws));
+    }
+    if (m_eeq_solver)
+        for (auto& e : m_eeq_solver->memoryReport()) items.push_back(e);
+    if (m_workspace)
+        for (auto& e : m_workspace->memoryReport()) items.push_back(e);
+    if (m_d4_generator)
+        for (auto& e : m_d4_generator->memoryReport()) items.push_back(e);
+
+    const double n2 = 8.0 * static_cast<double>(m_atomcount) * static_cast<double>(m_atomcount);
+    size_t total = 0;
+    fmt::print(stderr, "GFNFFMEM begin N={} (MB; N2eq = bytes / (8 N^2))\n", m_atomcount);
+    for (const auto& [name, bytes] : items) {
+        total += bytes;
+        if (bytes == 0) continue;
+        fmt::print(stderr, "GFNFFMEM {:>12.1f} MB  N2eq {:6.3f}  {}\n", bytes / 1048576.0, n2 > 0 ? bytes / n2 : 0.0, name);
+    }
+    double rss = 0, hwm = 0;
+    readProcessMemoryMB(rss, hwm);
+    fmt::print(stderr, "GFNFFMEM {:>12.1f} MB  N2eq {:6.3f}  SUM of listed allocations\n", total / 1048576.0, n2 > 0 ? total / n2 : 0.0);
+    fmt::print(stderr, "GFNFFMEM process VmRSS {:.0f} MB, VmHWM {:.0f} MB (N2eq {:.3f} / {:.3f})\n", rss, hwm,
+               n2 > 0 ? rss * 1048576.0 / n2 : 0.0, n2 > 0 ? hwm * 1048576.0 / n2 : 0.0);
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+    {
+        // glibc allocator view (all arenas): mmap'd blocks, in-use heap chunks, free chunks held by the arenas
+        const struct mallinfo2 mi = mallinfo2();
+        fmt::print(stderr, "GFNFFMEM malloc: mmap blocks {:.0f} MB ({}), heap in use {:.0f} MB, heap free (retained) {:.0f} MB, arena total {:.0f} MB\n",
+                   mi.hblkhd / 1048576.0, mi.hblks, mi.uordblks / 1048576.0, mi.fordblks / 1048576.0, mi.arena / 1048576.0);
+    }
+#endif
+#ifdef __linux__
+    {
+        // Anonymous mappings >= 64 MB (the large mmap'd allocations), to match against the table above
+        std::ifstream maps("/proc/self/maps");
+        std::string line;
+        while (std::getline(maps, line)) {
+            unsigned long long a = 0, b = 0;
+            char perms[8] = {0};
+            if (std::sscanf(line.c_str(), "%llx-%llx %7s", &a, &b, perms) != 3) continue;
+            const bool anon = line.find('/') == std::string::npos && line.find('[') == std::string::npos;
+            if (anon && b - a >= (64ull << 20))
+                fmt::print(stderr, "GFNFFMEM map {:>12.1f} MB  ({} bytes, {})\n", (b - a) / 1048576.0, b - a, perms);
+        }
+    }
+#endif
+    fmt::print(stderr, "GFNFFMEM end\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -1925,7 +2144,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
         } else {
             // WP-D Stage A (May 2026): capture cn_raw for dcn step-1 skip.
             // WP-D Stage C (May 2026): neighbor-list mode also returns the list for dcn step-3.
-            double cn_cutoff_bohr = m_parameters.value("cn_cutoff_bohr", 10.0);
+            double cn_cutoff_bohr = m_cutoffs.cn_cutoff_bohr;  // Dec 2026 (LG0a)
 #ifdef GFNFF_CN_DCN_FUSION
             // WP-D Stage D (May 2026): fused CN+DCN path — single pair loop computes both.
             // Only active when gradient is needed on CPU (gpu_only=false) with neighbor-list
@@ -2113,16 +2332,14 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
         if (!gpu_only && !reuse_cn) {
 #endif
             t0 = std::chrono::high_resolution_clock::now();
-            const double eeq_cut  = m_parameters.value("eeq_distance_cutoff", 0.0);
-            double disp_cut = m_parameters.value("dispersion_cutoff_bohr", 0.0);
-            if (disp_cut <= 0.0 && m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object())
-                disp_cut = m_parameters["gfnff"].value("dispersion_cutoff_bohr", 0.0);
+            const double eeq_cut  = m_cutoffs.eeq_distance_cutoff;     // Dec 2026 (LG0a)
+            const double disp_cut = m_cutoffs.dispersion_cutoff_bohr;
             // WP-Disp (Mai 2026): extend stencil for dispersion cutoff (Site D).
             // dC6(i,j)/dCN(i) * dCN(i)/dx_k requires CN derivatives to reach all j
             // in the active dispersion pair-list; stencil must cover that range.
             // Nov 2026 (A2): never below the CN range itself (only matters for cn_cutoff_bohr = 0
             // with cn_accuracy <= 0, the all-pairs CN; otherwise the CN range is <= 40).
-            double max_nonbonded_cut = std::max({ 40.0, eeq_cut, disp_cut, cnDerivativeRangeBohr() });
+            double max_nonbonded_cut = std::max({ GFNFFCutoffs::kCNDerivFloorBohr, eeq_cut, disp_cut, cnDerivativeRangeBohr() });
             // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A2): dCN_i/dx_k is non-zero only
             // for the pairs the CN sum itself contains, so the derivative never needs a range
             // beyond the CN one. The chain rule of dispersion/EEQ multiplies the per-atom dE/dCN_i
@@ -2205,7 +2422,16 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
         // Distribute to CPU ForceField/workspace (skip for GPU-only path)
         if (!gpu_only) {
             if (m_workspace) {
-                m_workspace->setCNDerivatives(m_last_cn, m_last_cnf, m_last_dcn);
+                // Claude Generated (Dec 18, 2026): with frozen CN (static_cn after the capture) the energy no longer
+                // depends on the coordinates through CN, so its derivative is the force without the CN chain rule
+                // (dE/dx of the frozen energy; CUDA and ROCm skip k_cn_chainrule). The capture-geometry dCN/dx used
+                // here before gave a force that is not the derivative of the energy (docs/GFNFF_PME_ROCM_PORT.md).
+                if (reuse_cn) {
+                    CNDerivStore no_dcn;
+                    m_workspace->setCNDerivatives(m_last_cn, m_last_cnf, no_dcn);
+                } else {
+                    m_workspace->setCNDerivatives(m_last_cn, m_last_cnf, m_last_dcn);
+                }
                 if (m_d4_generator) {
                     m_workspace->setDC6DCNPtr(&m_d4_generator->getDC6DCN());
                 }
@@ -2329,6 +2555,10 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
         bool weights_fresh = false;
         auto t_c6 = std::chrono::high_resolution_clock::now();
         auto* pool = threadPool();
+        // Dec 2026 (H18): a compact list gets the empty visitor list (fused mode); without the fused view the C6
+        // must be written per pair, so the list is expanded first (exact values).
+        if (m_workspace->d4IsCompact() && !m_d4_generator->fusedPairC6View())
+            (void)m_workspace->d4DispersionsForC6Refresh();
         m_workspace->forEachD4PairList([&](std::vector<GFNFFDispersion>& d4_pairs) {
             if (!weights_fresh) {
                 if (pool) pool->setActiveThreadCount(m_threads);
@@ -2367,8 +2597,11 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
 
     // Claude Generated (Oct 2026): hand the fused D4 view (or nullptr) to the CPU workspace after
     // the last generator update of this call; see requestFusedPairC6() above.
-    if (!gpu_only && m_workspace)
+    if (!gpu_only && m_workspace) {
         m_workspace->setD4FusedC6View(m_d4_generator ? m_d4_generator->fusedPairC6View() : nullptr);
+        // Dec 2026 (H11): per-atom zeta for the compact D4 pair storage of the workspace
+        m_workspace->setD4AtomZeta(m_d4_generator ? &m_d4_generator->atomZeta() : nullptr);
+    }
 
     // WP-P1 (May 2026): cache phase-timings into a member so MD diagnostics can read them
     // after every Calculation() pass, independent of whether the caller passed out_timing.
@@ -2557,7 +2790,7 @@ void GFNFF::updateHBXBIfNeeded(FFWorkspace* extra_ws)
     int old_xb_count = m_hb_reference ? m_hb_reference->nxb_count : 0;
     int old_disp_count = m_workspace ? m_workspace->dispersionPairCount() : 0;
 
-    static const bool hb_sub_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool hb_sub_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto hbs_t = std::chrono::steady_clock::now();
     auto hbs_lap = [&](const char* what) {
         if (!hb_sub_log) return;
@@ -2771,17 +3004,13 @@ GFNFF::HBDetectInputs GFNFF::prepareHBDetectInputs(const Vector& charges) const
         }
     }
 
-    const double hb_acc = m_parameters.value("hb_accuracy", 0.1);
-    const double thr1_override = m_parameters.value("hb_thr1_bohr2", 0.0);
-    const double thr2_override = m_parameters.value("hb_thr2_bohr2", 0.0);
-    in.hbthr1 = (thr1_override > 0.0) ? thr1_override : (200.0 - std::log10(hb_acc) * 50.0);
-    in.hbthr2 = (thr2_override > 0.0) ? thr2_override : (400.0 - std::log10(hb_acc) * 50.0);
+    in.hbthr1 = m_cutoffs.hbThr1SqBohr();  // Dec 2026 (LG0a)
+    in.hbthr2 = m_cutoffs.hbThr2SqBohr();
     in.min_pair_energy = m_parameters.value("hb_min_pair_energy_eh", 1e-9);
     // Below the cell-list threshold the host takes its legacy loop, and only its parallel variant (more than
     // hb_parallel_min_pairs AB pairs) prunes the weak case-1 triples; the serial variant keeps them. The same list
     // needs the same rule here (the AB pair count is the legacy one: no distance filter, j < i).
-    const int cell_threshold = m_parameters.value("nb_cell_list_min_atoms",
-        m_parameters.value("hb_cell_list_min_atoms", 800));
+    const int cell_threshold = m_cutoffs.nb_cell_list_min_atoms;  // Dec 2026 (LG0a)
     const bool legacy_branch = !(cell_threshold == 0 || n >= cell_threshold);
 
     // atom filter of the AB pairs (ab_atom_ok of the cell-list branch)
@@ -2933,6 +3162,8 @@ void GFNFF::updateNonbondedRepulsionIfNeeded(FFWorkspace* extra_ws)
     m_last_bonded_reps = std::move(bonded_rep);
     m_last_nonbonded_reps = std::move(nonbonded_rep);
     m_nb_rep_updated = true;
+    m_prof_rep_built = true;   // Dec 2026: verbosity-3 profile (timing only)
+    m_prof_rep_build_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - start_time).count();
 
     if (CurcumaLogger::get_verbosity() >= 2) {
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -3116,7 +3347,7 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
         return;
 
     auto start_time = std::chrono::high_resolution_clock::now();
-    const int old_count = m_workspace ? static_cast<int>(m_workspace->d4Dispersions().size()) : 0;
+    const int old_count = m_workspace ? static_cast<int>(m_workspace->d4PairCount()) : 0;   // H11: no expansion
 
     // Same generator, same filter as the setup build (generateDispersionPairsNative()):
     // C6 from the current CN, r4r2/R0 per element pair, zetac6 from the fixed Phase-1
@@ -3132,22 +3363,28 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
     // Same budget rule as generateGFNFFParameterSet().
     const int rebuild_threads = curcuma::intraParallelSuppressed() ? curcuma::intraThreadBudget() : m_threads;
     std::vector<GFNFFDispersion> pairs;
+    // Dec 2026 (H18): compact rebuild (no 48 B/pair list) under the set-up conditions, when the generator already runs
+    // the fused per-pair C6 and no second workspace takes a copy of the list.
+    D4CompactPairList compact;
+    const bool want_compact = m_workspace && !extra_ws && d4CompactBuildWanted() && m_d4_generator->fusedPairC6View();
     {
         curcuma::ScopedBlasThreads rebuild_omp_threads(rebuild_threads);
         // L1 (Nov 2026, Claude Generated): with a cell, build into the storage of the former list (same list)
         std::vector<GFNFFDispersion> storage;
-        const bool reuse = m_workspace && !m_skip_host_disp_pairs && m_cell_bohr_ortho.active
+        const bool reuse = m_workspace && !m_skip_host_disp_pairs && m_cell_bohr_ortho.active && !want_compact
                            && m_parameters.value("list_fast_rebuild", true);
         if (reuse)
             storage = m_workspace->releaseD4DispersionStorage();
         pairs = m_d4_generator->GenerateDispersionPairsNative(m_atoms, m_geometry_bohr,
                                                                threadPool(), rebuild_threads,
-                                                               reuse ? &storage : nullptr);
+                                                               reuse ? &storage : nullptr,
+                                                               (want_compact && !reuse) ? &compact : nullptr);
     }
     applyDispersionCutoff(pairs, false);
-    const int new_count = static_cast<int>(pairs.size());
+    const bool got_compact = !compact.pairs.empty();
+    const int new_count = static_cast<int>(got_compact ? compact.pairs.size() : pairs.size());
     {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the host D4 pair list (L1 gate), Claude Generated (Nov 2026)
-        static const bool hash_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+        static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log && !pairs.empty()) {
             std::uint64_t h = 1469598103934665603ull;
             auto mix = [&](const void* p, size_t bytes) {
@@ -3162,15 +3399,21 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
     }
 
     if (!m_skip_host_disp_pairs) {
-        if (extra_ws)
-            extra_ws->updateD4Dispersions(std::vector<GFNFFDispersion>(pairs));
-        if (m_workspace)
-            m_workspace->updateD4Dispersions(std::move(pairs));
+        if (got_compact) {
+            m_workspace->updateD4CompactPairs(std::move(compact));   // H18 (extra_ws excluded above)
+        } else {
+            if (extra_ws)
+                extra_ws->updateD4Dispersions(std::vector<GFNFFDispersion>(pairs));
+            if (m_workspace)
+                m_workspace->updateD4Dispersions(std::move(pairs));
+        }
     }
 
     m_disp_list_ref_geometry = m_geometry_bohr;
     m_disp_pairs_updated = true;
     ++m_disp_rebuild_count;
+    m_prof_disp_built = true;  // Dec 2026: verbosity-3 profile (timing only)
+    m_prof_disp_build_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - start_time).count();
 
     if (CurcumaLogger::get_verbosity() >= 2) {
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -3195,7 +3438,7 @@ void GFNFF::updateCoulombPairsIfNeeded(FFWorkspace* extra_ws)
         return;
     // Only the explicit list with a spatial EEQ cutoff can go stale. The implicit path has
     // no list; the explicit list without a cutoff already holds all N(N-1)/2 pairs.
-    if (!m_workspace || m_parameters.value("eeq_distance_cutoff", 0.0) <= 0.0)
+    if (!m_workspace || m_cutoffs.eeq_distance_cutoff <= 0.0)  // Dec 2026 (LG0a)
         return;
     if (!m_parameters.value("coulomb", true))
         return;
@@ -3228,6 +3471,8 @@ void GFNFF::updateCoulombPairsIfNeeded(FFWorkspace* extra_ws)
         extra_ws->updateCoulombPairs(std::vector<GFNFFCoulomb>(pairs));
     m_workspace->updateCoulombPairs(std::move(pairs));
     m_coul_pairs_updated = true;
+    m_prof_coul_built = true;  // Dec 2026: verbosity-3 profile (timing only)
+    m_prof_coul_build_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - start_time).count();
 
     if (CurcumaLogger::get_verbosity() >= 2) {
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -3463,9 +3708,9 @@ bool GFNFF::detectReactiveBondChanges()
     std::vector<int> h_neighbors(m_atomcount, 0);
     std::vector<int> sigma_count(m_atomcount, 0);
 
-    const std::vector<double>* pibo = nullptr;
+    const PiBondOrderTable* pibo = nullptr;   // Dec 2026: sparse table, 64-bit size check
     if (m_cached_topology && !m_cached_topology->pi_bond_orders.empty()
-        && static_cast<int>(m_cached_topology->pi_bond_orders.size()) >= m_atomcount * (m_atomcount + 1) / 2)
+        && m_cached_topology->pi_bond_orders.size() >= static_cast<std::int64_t>(m_atomcount) * (m_atomcount + 1) / 2)
         pibo = &m_cached_topology->pi_bond_orders;
     auto bond_order = [&](int i, int j) {
         double bo = 1.0; // sigma
@@ -4731,7 +4976,7 @@ bool GFNFF::rebuildReactiveTopology()
     static const bool s_r5_diff = [] { const char* e = std::getenv("CURCUMA_REACT_R5_DIFF"); return e && e[0] == '1'; }();
     std::unique_ptr<GFNFFParameterSet> r5_old_then, r5_old_now;
     std::vector<int> r5_hyb_then, r5_hyb_now;
-    std::vector<double> r5_pi_now;
+    PiBondOrderTable r5_pi_now;   // merge Dec 19, 2026: sparse table (feature/gfnff-large-systems)
     if (s_r5_diff && m_cached_parameter_set) {
         r5_old_then = std::make_unique<GFNFFParameterSet>(*m_cached_parameter_set);
         if (m_cached_topology)
@@ -4980,7 +5225,7 @@ void GFNFF::refreshReactBondOrders()
     if (!m_cached_topology)
         return;
     const auto& pibo = m_cached_topology->pi_bond_orders;
-    if (static_cast<int>(pibo.size()) < m_atomcount * (m_atomcount + 1) / 2)
+    if (pibo.size() < static_cast<std::int64_t>(m_atomcount) * (m_atomcount + 1) / 2)   // 64-bit (Dec 2026)
         return;
     const auto& hyb = m_cached_topology->hybridization;
     const bool have_hyb = static_cast<int>(hyb.size()) >= m_atomcount;
@@ -5103,6 +5348,9 @@ double GFNFF::calculationSingle(bool gradient)
     // Nov 2026 (CPU threading pass stage 4): stamps of the host phases for CURCUMA_GFNFF_PHASE=1 (timing only)
     using phclk = std::chrono::steady_clock;
     const auto ph0 = phclk::now();
+    m_prof_disp_built = m_prof_rep_built = m_prof_coul_built = false;   // Dec 2026: verbosity-3 profile
+    if (m_prof_calls == 0) gfnffMemCheckpoint("first_calculation_start");
+    m_prof_disp_build_ms = m_prof_rep_build_ms = m_prof_coul_build_ms = 0.0;
 
     // WP-FF-DistMatrix-Sharing (May 2026): compute packed sqrab/srab ONCE for this
     // energy/gradient call BEFORE any consumer reads m_shared_srab. Mirrors XTB
@@ -5121,11 +5369,27 @@ double GFNFF::calculationSingle(bool gradient)
     if (periodicEEQActive()) {
         if (m_eeq_solver) m_eeq_solver->setExternalDistances(nullptr, nullptr);
     } else {
-        computeSharedDistances();
-        if (m_eeq_solver) {
-            m_eeq_solver->setExternalDistances(&m_shared_srab, &m_shared_dist_too_close);
+        // Dec 2026: the solver's own distance buffer (written by the topology set-up only) is
+        // dead from here on; free it before m_shared_srab of the same size is allocated.
+        if (m_eeq_solver) m_eeq_solver->releaseOwnDistanceBuffer();
+        if (m_eeq_solver && m_eeq_solver->inlineDistancesUsable()) {
+            // Dec 2026 (H4): the Phase-2 build computes r_ij itself (same expression as
+            // computeSharedDistances), so the packed buffer is neither filled nor kept.
+            if (m_shared_srab.size() > 0) {
+                Eigen::VectorXd().swap(m_shared_srab);
+                m_shared_dist_N = 0;
+            }
+            m_shared_dist_too_close = false;
+            m_eeq_solver->setExternalDistances(nullptr, nullptr);
+            m_eeq_solver->setInlineDistances(true);
+        } else {
+            computeSharedDistances();
+            if (m_eeq_solver) {
+                m_eeq_solver->setExternalDistances(&m_shared_srab, &m_shared_dist_too_close);
+            }
         }
     }
+    if (m_prof_calls == 0) gfnffMemCheckpoint("call1_after_srab");
 
     // Reused-topology invalidation (Claude Generated Sep 2026). One GFNFF object may be
     // handed a series of geometries that are not one molecule's trajectory (batch single
@@ -5163,6 +5427,7 @@ double GFNFF::calculationSingle(bool gradient)
     const auto ph_srab = phclk::now();
     updateDispersionPairsIfNeeded(nullptr);
     const auto ph_d4list = phclk::now();
+    if (m_prof_calls == 0) gfnffMemCheckpoint("call1_after_d4list");
 
     // Phase A: CN + EEQ calculation (delegated to extracted helper)
     PrepTiming prep_timing{};  // zero-initialize so unused fields are 0.0
@@ -5180,6 +5445,7 @@ double GFNFF::calculationSingle(bool gradient)
     // symmetric X2- (-1/2, -1/2) would put that rounding on its knife edge - measured: up to
     // 37 kcal/mol moved on class-E react scans. The reported charges can therefore switch at the
     // point where two placements' weights cross 0.5; energy and force do not.
+    if (m_prof_calls == 0) gfnffMemCheckpoint("call1_after_prep");
 
     // Dynamic HB/XB re-detection (delegated to extracted helper)
     {
@@ -5200,6 +5466,7 @@ double GFNFF::calculationSingle(bool gradient)
     updateCoulombPairsIfNeeded(nullptr);
     m_lists_rebuild_pending = false;  // N2: every list above was rebuilt for the current cell
     const auto ph_lists = phclk::now();
+    if (m_prof_calls == 0) gfnffMemCheckpoint("call1_after_hbxb_lists");
 
     // Claude Generated (Feb 21, 2026): Enable per-component gradient storage for invariance diagnosis
     // Apr 2026: enabled unconditionally when gradient is requested so the NaN trap below
@@ -5266,6 +5533,7 @@ double GFNFF::calculationSingle(bool gradient)
             CurcumaLogger::info(fmt::format("rev_charge_state_ref: offset {:+.10f} Eh", o));
     }
     const auto ph_ws = phclk::now();
+    if (m_prof_calls == 0) gfnffMemCheckpoint("call1_after_workspace");
     t_threads = std::chrono::duration<double, std::milli>(
         std::chrono::high_resolution_clock::now() - t_ff_start).count();
 
@@ -5475,6 +5743,19 @@ double GFNFF::calculationSingle(bool gradient)
     // Claude Generated (February 2026): Total GFN-FF calculation timing at verbosity 1+
     auto calc_end = std::chrono::high_resolution_clock::now();
     auto calc_duration = std::chrono::duration_cast<std::chrono::milliseconds>(calc_end - calc_start);
+
+    // Claude Generated (Dec 2026, large-system profiling): one GFNFFPROF line per call and, once, the
+    // allocation table of the large buffers (verbosity >= 3; timing and sizes only).
+    if (CurcumaLogger::get_verbosity() >= 3) {
+        auto ms = [](phclk::time_point a, phclk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        printProfileLine(std::chrono::duration<double, std::milli>(calc_end - calc_start).count(),
+                         ms(ph_react, ph_srab), ms(ph_srab, ph_d4list), ms(ph_hbxb, ph_lists), t_hbxb_update,
+                         ms(ph_tail, ph_ws), prep_timing);
+        if (!m_memory_balance_printed) {
+            printMemoryBalance();
+            m_memory_balance_printed = true;
+        }
+    }
 
     // Claude Generated (April 2026): Consolidated timing summary table
     // Shows at verbosity >= 2 alongside printGFNFFEnergyReport.
@@ -5736,9 +6017,12 @@ Vector GFNFF::getTopologyCharges() const
     return topo.topology_charges;
 }
 
+/// Claude Generated (Dec 2026): the zero vector the former member m_bond_orders held, built on
+/// demand (no caller in the tree reads it: EnergyCalculator::BondOrders() is its only consumer
+/// and has no caller). Length N(N-1)/2 after InitialiseMolecule, 0 before, as before.
 Vector GFNFF::BondOrders() const
 {
-    return m_bond_orders;
+    return Vector::Zero(m_bond_order_count);
 }
 
 // =================================================================================
@@ -5844,6 +6128,7 @@ void GFNFF::setParameters(const json& parameters)
             m_workspace->setRev(m_rev_settings);
         }
     }
+    refreshCutoffs();  // Dec 2026 (LG0a): the cutoff set follows the parameters
 }
 
 // Claude Generated (Sep 2026, rev-gfnff WP1a): runtime parameter tables from -gfnff.param_file /
@@ -6965,38 +7250,27 @@ bool GFNFF::initializeForceField()
     m_pool = std::make_unique<CxxThreadPool>();
     m_pool->setProgressBar(CxxThreadPool::ProgressBarType::None);
 
-    // Claude Generated (WP-C, May 2026): cutoff configuration summary at init time.
-    // Visibility at verbosity >= 2 so operators can see which cutoffs are active without
-    // digging through code. Mirrors docs/wp4/cutoff-inventory.md.
+    // Claude Generated (WP-C, May 2026; Dec 2026 LG0a): cutoff configuration at init time, verbosity >= 2,
+    // from the one cutoff set m_cutoffs (gfnff_cutoffs.h). The former block printed a fixed
+    // "coulomb_pair_r_cut 100 Bohr" and "D3 38.73 Bohr" that no code used any more.
     if (CurcumaLogger::get_verbosity() >= 2) {
-        CurcumaLogger::info("GFN-FF cutoff configuration:");
-        const double cn_cut = m_parameters.value("cn_cutoff_bohr", 10.0);
-        const double cn_acc = m_parameters.value("cn_accuracy", 1.0);
-        const double eeq_cut = m_parameters.value("eeq_distance_cutoff", 0.0);
-        CurcumaLogger::param("  cn_cutoff_bohr",
-            fmt::format("{:.2f} Bohr  (per-step CN neighbor list)", cn_cut));
-        CurcumaLogger::param("  cn_accuracy",
-            fmt::format("{:.2f}  (used when cn_cutoff_bohr=0)", cn_acc));
-        if (m_cell_bohr_ortho.active)  // Nov 2026 (A2): with a cell the derivative range is the CN range
-            CurcumaLogger::param("  cn_deriv_cutoff",
-                fmt::format("{:.2f} Bohr  (periodic cell: CN range; topology-init CN 40 Bohr with minimum image)",
-                    cnDerivativeRangeBohr()));
-        else
-            CurcumaLogger::param("  cn_deriv_cutoff",
-                fmt::format("{:.2f} Bohr  (max(40, eeq_distance_cutoff, dispersion_cutoff_bohr, CN range))",
-                    std::max({ 40.0, eeq_cut, dispersionCutoffBohr(), cnDerivativeRangeBohr() })));
-        CurcumaLogger::param("  eeq_distance_cutoff",
-            fmt::format("{:.2f} Bohr  ({})", eeq_cut,
-                eeq_cut > 0.0 ? "OPT-IN - Hellmann-Feynman risk if inconsistent across sites"
-                              : "0 = full Coulomb (matches Fortran goed_gfnff)"));
-        CurcumaLogger::param("  coulomb_pair_r_cut",
-            std::string("100.00 Bohr  (per-pair, hardcoded; effective no-cutoff for typical chemistry)"));
+        CurcumaLogger::info("GFN-FF cutoff set (Bohr):");
+        std::string text = m_cutoffs.summary(m_cell_bohr_ortho.active);
+        size_t a = 0;
+        while (a < text.size()) {
+            size_t b = text.find('\n', a);
+            if (b == std::string::npos) b = text.size();
+            CurcumaLogger::param("  cutoffs", text.substr(a, b - a));
+            a = b + 1;
+        }
+        CurcumaLogger::param("  cn_deriv_cutoff", m_cell_bohr_ortho.active
+                ? fmt::format("{:.2f} Bohr  (periodic cell: CN range)", cnDerivativeRangeBohr())
+                : fmt::format("{:.2f} Bohr  (max(40, eeq_distance_cutoff, dispersion_cutoff_bohr, CN range); read only by the N^2 CN, cn_cutoff_bohr 0)",
+                      std::max({ GFNFFCutoffs::kCNDerivFloorBohr, m_cutoffs.eeq_distance_cutoff, dispersionCutoffBohr(), cnDerivativeRangeBohr() })));
         CurcumaLogger::param("  dispersion_r_cut",
-            fmt::format("D3: 38.73 Bohr (sqrt(dispthr=1500))  |  D4: {:.1f} Bohr (pair eval) / {:.1f} Bohr (pair generation){}",
+            fmt::format("D4 {:.1f} Bohr (pair eval) / {:.1f} Bohr (pair generation){}",
                 dispersionRadiiBohr().eval, dispersionRadiiBohr().build,
                 dispersionRadiiBohr().capped ? ", reduced to L_min/2" : ""));
-        CurcumaLogger::param("  hb_r_cut / xb_r_cut / rep_r_cut",
-            std::string("50.0 / 20.0 / 20.0 Bohr  (Struct defaults, set per pair)"));
     }
 
     if (CurcumaLogger::get_verbosity() >= 3) {
@@ -7395,9 +7669,11 @@ bool GFNFF::initializeForceField()
         // Keep a copy for external consumers (full pair lists only when a GPU wrapper asked
         // for them, bonded terms otherwise), then MOVE the set into the workspace. The former
         // two full copies cost ~3 s / 1.2 GB on a 3000-atom water box (B3, Sep 2026).
+        gfnffMemCheckpoint("before_workspace_lists");
         m_cached_parameter_set = makeParameterSetCache(ff_params);
         m_workspace->setInteractionLists(std::move(ff_params));
         syncReactSlotEEQ(); // Claude Generated (Oct 18, 2026): initial slot EEQ inputs (react mode)
+        gfnffMemCheckpoint("after_workspace_lists");
         if (m_record_hb_energies && !m_hb_energy_source)   // Oct 2026: a GPU source records on the device
             m_workspace->setRecordHBondEnergies(true);
 
@@ -7417,6 +7693,7 @@ bool GFNFF::initializeForceField()
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::success("ForceField initialization complete");
     }
+    gfnffMemCheckpoint("initializeForceField_end");
 
     return true;
 }
@@ -7457,6 +7734,7 @@ std::vector<std::pair<int, int>> GFNFF::coulomb14OOPairs(const std::vector<std::
 GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
 {
     SetupScope total_scope("TOTAL parameter set generation");
+    gfnffMemCheckpoint("paramset_start");
     // Same OpenMP budget as calculateTopologyInfo (dispersion pair generation uses OpenMP).
     const int gen_threads = curcuma::intraParallelSuppressed() ? curcuma::intraThreadBudget() : m_threads;
     curcuma::ScopedBlasThreads gen_omp_threads(gen_threads);
@@ -7520,6 +7798,10 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
 
     // Phase 1: Bonds (native — no JSON)
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
+    // Dec 2026: the Phase-2 solve of the topology set-up was the only user of the EEQ solver's own
+    // distance buffer (N(N+1)/2 doubles); release it now instead of carrying it through the set-up.
+    if (m_eeq_solver) m_eeq_solver->releaseOwnDistanceBuffer();
+    gfnffMemCheckpoint("after_topology", m_eeq_solver.get());   // Dec 2026: topology, Phase-1 EEQ, Hueckel
     params.bonds = generateBondsNative(topo_info);
     // INACTIVE (2026-12-13): Q2b EVB line stopped, criteria missed, no default candidate (docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md; reason at the PARAM in gfnff.h), rev_vb_bond_dissoc
     // rev_vb_bond_dissoc (stage 1b R3, Claude Generated, Dec 5, 2026): the diabat's forced bond is a fading well, i.e. its
@@ -7563,7 +7845,7 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
     // consequence: -gfnff.dump_params loses its Coulomb list (md5 yardstick changes by
     // construction), the energies do not.
     const bool coulomb_implicit = m_implicit_coulomb_pairs || m_parameters.value("coulomb_implicit", true);
-    if (coulomb_implicit && m_parameters.value("eeq_distance_cutoff", 0.0) <= 0.0) {
+    if (coulomb_implicit && m_cutoffs.eeq_distance_cutoff <= 0.0) {  // Dec 2026 (LG0a)
         params.coulombs.clear();
         params.coulomb_implicit = true;
         params.coulomb_implicit_rcut = coulombRCutBohr();
@@ -7619,7 +7901,9 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
 
     // Phase 7: Repulsion (native — no JSON)
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
+    gfnffMemCheckpoint("before_repulsion");
     auto [bonded_rep, nonbonded_rep] = generateRepulsionPairsNative();
+    gfnffMemCheckpoint("after_repulsion");
     m_rep_list_ref_geometry = m_geometry_bohr;  // Claude Generated (Sep 2026): skin reference
     params.bonded_repulsions = std::move(bonded_rep);
     params.nonbonded_repulsions = std::move(nonbonded_rep);
@@ -7628,7 +7912,7 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
     // Phase 8: Dispersion (native — D4/D3 generators still internal JSON, converted at boundary)
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     {
-        auto [disp_pairs, atm_triples, disp_method] = generateDispersionPairsNative();
+        auto [disp_pairs, atm_triples, disp_method] = generateDispersionPairsNative(&params.d4_compact);
         params.dispersions = std::move(disp_pairs);
         params.atm_triples = std::move(atm_triples);
         params.dispersion_method = disp_method;
@@ -7666,6 +7950,7 @@ GFNFFParameterSet GFNFF::generateGFNFFParameterSetImpl()
     // The runtime re-detection path at line ~1314 already uses topology_charges correctly.
     t0 = do_timing ? std::chrono::high_resolution_clock::now() : std::chrono::time_point<std::chrono::high_resolution_clock>{};
     if (m_parameters.value("hbond", true)) {
+        gfnffMemCheckpoint("after_dispersion");
         params.hbonds = detectHydrogenBondsNative(topo_info.topology_charges);
 
         params.xbonds = detectHalogenBondsNative(topo_info.topology_charges);
@@ -8965,15 +9250,15 @@ GFNFF::GFNFFBondParams GFNFF::getGFNFFBondParameters(int atom1, int atom2, int z
         CurcumaLogger::info("=== getGFNFFBondParameters() pibo Debug (first call) ===");
         CurcumaLogger::param("pi_bond_orders.size()", std::to_string(topo.pi_bond_orders.size()));
         CurcumaLogger::param("m_atomcount", std::to_string(m_atomcount));
-        CurcumaLogger::param("expected_size", std::to_string(m_atomcount * (m_atomcount + 1) / 2));
+        CurcumaLogger::param("expected_size", std::to_string(static_cast<std::int64_t>(m_atomcount) * (m_atomcount + 1) / 2));
     }
 
     if (!topo.pi_bond_orders.empty()) {
-        int pibo_idx = lin(atom1, atom2);
-        if (pibo_idx >= 0 && pibo_idx < static_cast<int>(topo.pi_bond_orders.size())) {
+        const std::int64_t pibo_idx = lin(atom1, atom2);   // 64-bit (Dec 2026)
+        if (pibo_idx >= 0 && pibo_idx < topo.pi_bond_orders.size()) {
             pibo = topo.pi_bond_orders[pibo_idx];
 
-            if (std::getenv("CURCUMA_PIBO_DUMP")) {
+            if (curcuma::gfnff::devflag("dev_pibo_dump")) {
                 fmt::print("PIBO {:4d} {:4d} {:12.8f}\n", atom1, atom2, pibo);
             }
 
@@ -9883,8 +10168,8 @@ GFNFF::GFNFFAngleParams GFNFF::getGFNFFAngleParameters(int atom_i, int atom_j, i
                     // Formula: sumppi = pbo(lin(j,i)) + pbo(lin(j,k))
                     //          f2 = 1.0 - sumppi*0.7
                     if (!topo_info.pi_bond_orders.empty()) {
-                        int idx_ji = lin(atom_j, atom_i);
-                        int idx_jk = lin(atom_j, atom_k);
+                        const std::int64_t idx_ji = lin(atom_j, atom_i);   // 64-bit (Dec 2026)
+                        const std::int64_t idx_jk = lin(atom_j, atom_k);
 
                         // Bounds check for safety
                         if (idx_ji < topo_info.pi_bond_orders.size() &&
@@ -10703,6 +10988,13 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
     for (int i = 0; i < N; ++i)
         rcov_bohr[i] = GFNFFParameters::gfnff_cn_rcov_bohr(cnAtoms()[i]);  // rev_cation_nonbonded (Nov 2026): a masked cation has Z 0 and radius 0
 
+    // Claude Generated (Dec 16, 2026, lgfnff LG1a): without a cell and from lgfnffGridMinAtoms() atoms the
+    // partners j < i of row i come from an OrderedPairGrid: a superset within the cutoff in ascending j,
+    // filtered by the unchanged test below. Every accepted pair, its order within the row and the row
+    // assignment to threads are those of the former 0..i-1 scan, so all sums keep their order (bitwise).
+    OrderedPairGrid grid;
+    const bool use_grid = !pbc && N >= lgfnffGridMinAtoms(kLgfnffGridMinAtomsCN) && grid.build(m_geometry_bohr, cn_cutoff_bohr);
+
     CNAndDerivResult result;
     result.cn_values.resize(N);
     result.cn_raw  = Vector::Zero(N);
@@ -10735,10 +11027,15 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
         // Interleaved row assignment for load-balancing (same pattern as DCN threading).
         auto worker = [&](int t_id) {
             auto& loc = tld[t_id];
+            std::vector<int> cand;            // LG1a: grid candidates of row i (j < i, ascending)
+            std::vector<uint64_t> cand_scratch;
             for (int i = t_id; i < N; i += T) {
                 if (rcov_bohr[i] == 0.0) continue;
                 Eigen::Vector3d ri = m_geometry_bohr.row(i);
-                for (int j = 0; j < i; ++j) {
+                if (use_grid) grid.candidates(i, OrderedPairGrid::Side::Lower, cand, cand_scratch);
+                const int n_j = use_grid ? static_cast<int>(cand.size()) : i;
+                for (int jj = 0; jj < n_j; ++jj) {
+                    const int j = use_grid ? cand[jj] : jj;
                     if (rcov_bohr[j] == 0.0) continue;
                     Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                     if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
@@ -10804,10 +11101,15 @@ GFNFF::CNAndDerivResult GFNFF::computeCNAndDerivativesFused(
     } else {
         // Sequential path
         result.dcn_store.pairs.reserve(static_cast<size_t>(N) * 40 + 100);
+        std::vector<int> cand;                // LG1a: grid candidates of row i (j < i, ascending)
+        std::vector<uint64_t> cand_scratch;
         for (int i = 0; i < N; ++i) {
             if (rcov_bohr[i] == 0.0) continue;
             Eigen::Vector3d ri = m_geometry_bohr.row(i);
-            for (int j = 0; j < i; ++j) {
+            if (use_grid) grid.candidates(i, OrderedPairGrid::Side::Lower, cand, cand_scratch);
+            const int n_j = use_grid ? static_cast<int>(cand.size()) : i;
+            for (int jj = 0; jj < n_j; ++jj) {
+                const int j = use_grid ? cand[jj] : jj;
                 if (rcov_bohr[j] == 0.0) continue;
                 Eigen::Vector3d r_ij_vec = m_geometry_bohr.row(j).transpose() - ri;
                 if (pbc) PBCUtils::applyMinimumImageOrtho(cell, r_ij_vec[0], r_ij_vec[1], r_ij_vec[2]);  // A2: minimum image
@@ -12206,7 +12508,7 @@ std::vector<double> GFNFF::computeMetallicCharacter() const
     // That is a SQUARED threshold (gfnff_cn.f90:73 does thr = sqrt(thr2)), so the
     // cutoff radius is 10 Bohr - not the 6 Bohr neighbour-list default used elsewhere.
     // Using 6 here leaves mchar ~1e-4 low; 10 reproduces Fortran mchar exactly.
-    constexpr double mchar_cutoff_bohr = 10.0;
+    constexpr double mchar_cutoff_bohr = GFNFFCutoffs::kMcharCNCutoffBohr;  // Dec 2026 (LG0a), = 10
     auto cn_res = CNCalculator::calculateGFNFFCNWithNeighbors(
         m_atoms, m_geometry_bohr, mchar_cutoff_bohr, kn, cnmax, nullptr, 1, &m_cell_bohr_ortho);
 
@@ -12362,7 +12664,7 @@ void GFNFF::buildNeighborListSet(GFNFFTopology& topo, std::vector<std::vector<in
         }
         return rthr_local * max_rco + qshift_margin_bohr;
     }();
-    const int nb_cell_threshold = m_parameters.value("nb_cell_list_min_atoms", 800);
+    const int nb_cell_threshold = m_cutoffs.nb_cell_list_min_atoms;  // Dec 2026 (LG0a)
     const bool use_nb_cell_list = geometric_nb
         && (nb_cell_threshold == 0 || m_atomcount >= nb_cell_threshold);
     SpatialCellList nb_cell_list;
@@ -12467,7 +12769,7 @@ void GFNFF::buildNeighborListSet(GFNFFTopology& topo, std::vector<std::vector<in
         nbdum[i] = (topo.itag[i] == -1) ? topo.nb_nometal[i] : topo.nb_full[i];
     }
 
-    if (std::getenv("CURCUMA_NBDIAG")) {
+    if (curcuma::gfnff::devflag("dev_nbdiag")) {
         for (int i = 0; i < m_atomcount; ++i) {
             fmt::print("NATNB {:5d} {:4d} {:4d} {:4d} {:4d} {:4d} {:12.6f}\n",
                        i + 1, m_atoms[i],
@@ -12480,7 +12782,7 @@ void GFNFF::buildNeighborListSet(GFNFFTopology& topo, std::vector<std::vector<in
     }
 }
 
-std::vector<double> GFNFF::calculatePiBondOrders(
+PiBondOrderTable GFNFF::calculatePiBondOrders(
     const std::vector<std::pair<int,int>>& bond_list,
     const std::vector<int>& hybridization,
     const std::vector<int>& pi_fragments,
@@ -12508,8 +12810,10 @@ std::vector<double> GFNFF::calculatePiBondOrders(
      *    - Much faster (no eigenvalue calculation)
      */
 
-    // Calculate size needed for triangular storage
-    int max_index = m_atomcount * (m_atomcount + 1) / 2;
+    // Size of the (virtual) triangle; 64-bit since Dec 2026 (int overflowed for N > 65535).
+    // Dec 2026: the result is a sparse PiBondOrderTable (huckel_solver.h): only the written
+    // bond entries are stored, unwritten pairs read +0.0 as in the former zero-filled vector.
+    const std::int64_t max_index = static_cast<std::int64_t>(m_atomcount) * (m_atomcount + 1) / 2;
 
     if (CurcumaLogger::get_verbosity() >= 3) {
         CurcumaLogger::info("=== calculatePiBondOrders() Debug ===");
@@ -12540,7 +12844,7 @@ std::vector<double> GFNFF::calculatePiBondOrders(
                                     : std::vector<int>(m_atomcount, 0);
 
         // Call the HuckelSolver
-        std::vector<double> pi_bond_orders = m_huckel_solver->calculatePiBondOrders(
+        PiBondOrderTable pi_bond_orders = m_huckel_solver->calculatePiBondOrders(
             m_atoms,
             hybridization,
             pi_fragments,
@@ -12552,15 +12856,19 @@ std::vector<double> GFNFF::calculatePiBondOrders(
             pi_atoms_final
         );
 
-        // Ensure correct size
-        if (pi_bond_orders.size() < static_cast<size_t>(max_index)) {
-            pi_bond_orders.resize(max_index, 0.0);
+        // The solver sets the virtual size N(N+1)/2 itself (former resize to max_index was a no-op
+        // for every caller: the solver's natoms is m_atomcount).
+        if (pi_bond_orders.size() < max_index) {
+            PiBondOrderTable grown;
+            grown.reset(max_index);
+            for (const auto& [idx, v] : pi_bond_orders.entries()) grown.set(idx, v);
+            pi_bond_orders = std::move(grown);
         }
 
         if (CurcumaLogger::get_verbosity() >= 2) {
-            int nonzero = 0;
-            for (double pbo : pi_bond_orders) {
-                if (std::abs(pbo) > 0.01) nonzero++;
+            int nonzero = 0;   // unwritten slots are 0 and never counted
+            for (const auto& entry : pi_bond_orders.entries()) {
+                if (std::abs(entry.second) > 0.01) nonzero++;
             }
             CurcumaLogger::success(fmt::format(
                 "Full Hückel: {}/{} non-zero " SYM_PI "-bond orders",
@@ -12570,7 +12878,7 @@ std::vector<double> GFNFF::calculatePiBondOrders(
         // DEBUG: Show first few pibo values (Claude Generated Jan 15, 2026)
         if (CurcumaLogger::get_verbosity() >= 3) {
             CurcumaLogger::info("=== Full Hückel: First 10 pibo values ===");
-            for (size_t k = 0; k < std::min(size_t(10), pi_bond_orders.size()); k++) {
+            for (std::int64_t k = 0; k < std::min<std::int64_t>(10, pi_bond_orders.size()); k++) {
                 if (std::abs(pi_bond_orders[k]) > 1e-6) {
                     CurcumaLogger::info(fmt::format("  pibo[{}] = {:.6f}", k, pi_bond_orders[k]));
                 }
@@ -12587,7 +12895,8 @@ std::vector<double> GFNFF::calculatePiBondOrders(
         CurcumaLogger::info("Using simplified approximation for " SYM_PI "-bond orders");
     }
 
-    std::vector<double> pi_bond_orders(max_index, 0.0);
+    PiBondOrderTable pi_bond_orders;
+    pi_bond_orders.reset(max_index);
 
     // Iterate through all bonds and estimate π-bond orders
     for (const auto& [atom_i, atom_j] : bond_list) {
@@ -12622,8 +12931,8 @@ std::vector<double> GFNFF::calculatePiBondOrders(
         // All other cases (sp3-sp3, sp3-sp2, sp3-sp, terminal, hypervalent) remain pbo=0.0
 
         // Store in triangular format using lin(i,j)
-        int idx = lin(atom_i, atom_j);
-        pi_bond_orders[idx] = pbo;
+        const std::int64_t idx = lin(atom_i, atom_j);
+        pi_bond_orders.set(idx, pbo);
 
         // Simplified-approx counterpart of the Fortran itmp bookkeeping (see the full-Hückel
         // path in HuckelSolver::calculatePiBondOrders): both ends of a conjugated bond count
@@ -12643,9 +12952,9 @@ std::vector<double> GFNFF::calculatePiBondOrders(
     }
 
     if (CurcumaLogger::get_verbosity() >= 2) {
-        int nonzero = 0;
-        for (double pbo : pi_bond_orders) {
-            if (pbo > 0.0) nonzero++;
+        int nonzero = 0;   // unwritten slots are 0 and never counted
+        for (const auto& entry : pi_bond_orders.entries()) {
+            if (entry.second > 0.0) nonzero++;
         }
         CurcumaLogger::success(fmt::format(
             "Simplified approx: {}/{} non-zero " SYM_PI "-bond orders",
@@ -12874,7 +13183,7 @@ std::vector<Bond> GFNFF::generateBondsNative(const TopologyInfo& topo_info) cons
             {
                 auto bond_params = getGFNFFBondParameters(i, j, m_atoms[i], m_atoms[j], distance, topo_info);
 
-                if (std::getenv("CURCUMA_BONDDUMP")) {
+                if (curcuma::gfnff::devflag("dev_bonddump")) {
                     double cn_i = (i < topo_info.coordination_numbers.size()) ? topo_info.coordination_numbers[i] : -1.0;
                     double cn_j = (j < topo_info.coordination_numbers.size()) ? topo_info.coordination_numbers[j] : -1.0;
                     double r0_dyn = (bond_params.r0_base_i + bond_params.cnfak_i * cn_i
@@ -13008,9 +13317,13 @@ std::vector<Angle> GFNFF::generateAnglesNative(const TopologyInfo& topo_info) co
 
     // CN VALUE cutoff: see explanatory comment at the constexpr definition in
     // generateGFNFFAngles (~ line 3500). Distinct from cn_deriv_cutoff_sq.
-    constexpr double cn_value_cutoff_sq = 40.0 * 40.0;
-    auto cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, cn_value_cutoff_sq, -7.5, 4.4,
-        nullptr, &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
+    constexpr double cn_value_cutoff_sq = GFNFFCutoffs::kTopologyCNThresholdSqBohr;  // Dec 2026 (LG0a), = 40 * 40
+    // Dec 2026 (lgfnff LG1c): same 40-Bohr CN as the topology; cell-list pass without a cell (bitwise, see there)
+    std::vector<double> cn_vec;
+    if (m_cell_bohr_ortho.active || m_atomcount < lgfnffGridMinAtoms(kLgfnffGridMinAtomsTopoCN)
+        || !CNCalculator::calculateGFNFFCNLocal(cnAtoms(), m_geometry_bohr, cn_value_cutoff_sq, -7.5, 4.4, cn_vec))
+        cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, cn_value_cutoff_sq, -7.5, 4.4,
+            nullptr, &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
     Vector coord_numbers = Eigen::Map<Vector>(cn_vec.data(), cn_vec.size());
 
     std::vector<Angle> angles_vec;
@@ -13184,7 +13497,7 @@ double GFNFF::estimateXBStrength(int A, int X, int B,
 std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& charges,
                                                                 std::vector<GFNFFHydrogenBond>* storage) const
 {
-    static const bool dhb_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    static const bool dhb_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto dhb_t = std::chrono::steady_clock::now();
     auto dhb_lap = [&](const char* what) {
         if (!dhb_log) return;
@@ -13324,11 +13637,8 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
     // the Fortran formula (gfnff_param.f90:553-554). Direct overrides (>0) win.
     double hbthr1, hbthr2;
     {
-        const double hb_acc = m_parameters.value("hb_accuracy", 0.1);
-        const double thr1_override = m_parameters.value("hb_thr1_bohr2", 0.0);
-        const double thr2_override = m_parameters.value("hb_thr2_bohr2", 0.0);
-        hbthr1 = (thr1_override > 0.0) ? thr1_override : (200.0 - std::log10(hb_acc) * 50.0);
-        hbthr2 = (thr2_override > 0.0) ? thr2_override : (400.0 - std::log10(hb_acc) * 50.0);
+        hbthr1 = m_cutoffs.hbThr1SqBohr();  // Dec 2026 (LG0a)
+        hbthr2 = m_cutoffs.hbThr2SqBohr();
     }
 
     // Nov 2026 (WP-PERIODIC-NONBONDED A4b): with a cell every distance below is a minimum-image distance.
@@ -13372,8 +13682,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
     // distance filter (now applied explicitly on r2 since the cell cutoff is larger).
     const double ab_cutoff = std::sqrt(hbthr1);  // ~15.81 Bohr
     (void)ab_cutoff;
-    const int hb_cell_threshold = m_parameters.value("nb_cell_list_min_atoms",
-        m_parameters.value("hb_cell_list_min_atoms", 800));
+    const int hb_cell_threshold = m_cutoffs.nb_cell_list_min_atoms;  // Dec 2026 (LG0a)
     SpatialCellList cell_list;
     bool have_cell_list = false;
     if (hb_cell_threshold == 0 || m_atomcount >= hb_cell_threshold) {
@@ -13498,7 +13807,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
         hb.q_H = charges[H];
         hb.q_A = charges[donor_A];
         hb.q_B = charges[acceptor_B];
-        hb.r_cut = 50.0;
+        hb.r_cut = GFNFFCutoffs::kHBEnergyRCutBohr;
         hb.case_type = case_type;
 
         for (int nb : topo_info.neighbor_lists[donor_A]) {
@@ -13568,7 +13877,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
             hb.acidity_A = current_acidity[donor_A];
             hb.acidity_B = current_acidity[acceptor_B];
             hb.q_H = charges[H]; hb.q_A = charges[donor_A]; hb.q_B = charges[acceptor_B];
-            hb.r_cut = 50.0;
+            hb.r_cut = GFNFFCutoffs::kHBEnergyRCutBohr;
             hb.case_type = case_type;
             for (int nb : topo_info.neighbor_lists[donor_A])
                 if (nb != H) hb.neighbors_A.push_back(nb);
@@ -13749,7 +14058,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
                     hb.acidity_A = current_acidity[i];
                     hb.acidity_B = current_acidity[j];
                     hb.q_H = charges[H]; hb.q_A = charges[i]; hb.q_B = charges[j];
-                    hb.r_cut = 50.0;
+                    hb.r_cut = GFNFFCutoffs::kHBEnergyRCutBohr;
                     out.push_back(std::move(hb));
                 }
             }
@@ -13869,7 +14178,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
                     hb.acidity_A = ca[donor_A];
                     hb.acidity_B = ca[acceptor_B];
                     hb.q_H = q[H]; hb.q_A = q[donor_A]; hb.q_B = q[acceptor_B];
-                    hb.r_cut = 50.0;
+                    hb.r_cut = GFNFFCutoffs::kHBEnergyRCutBohr;
                     hb.case_type = case_type;
                     for (int nb : ti.neighbor_lists[donor_A]) {
                         if (nb != H) hb.neighbors_A.push_back(nb);
@@ -13927,7 +14236,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
                                 hb.q_H = charges[H];
                                 hb.q_A = charges[i];
                                 hb.q_B = charges[j];
-                                hb.r_cut = 50.0;
+                                hb.r_cut = GFNFFCutoffs::kHBEnergyRCutBohr;
                                 local_hbonds.push_back(hb);
                             }
                         }
@@ -13994,7 +14303,7 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
                         hb.q_H = charges[H];
                         hb.q_A = charges[i];
                         hb.q_B = charges[j];
-                        hb.r_cut = 50.0;
+                        hb.r_cut = GFNFFCutoffs::kHBEnergyRCutBohr;
                         hbonds.push_back(hb);
                         nhb1_count++;
                     }
@@ -14148,9 +14457,7 @@ std::vector<GFNFFHalogenBond> GFNFF::detectHalogenBondsNative(const Vector& char
     // source as the HB list, so hb_accuracy / hb_thr2_bohr2 steer both consistently.
     double xb_thr2;
     {
-        const double hb_acc = m_parameters.value("hb_accuracy", 0.1);
-        const double thr2_override = m_parameters.value("hb_thr2_bohr2", 0.0);
-        xb_thr2 = (thr2_override > 0.0) ? thr2_override : (400.0 - std::log10(hb_acc) * 50.0);
+        xb_thr2 = m_cutoffs.hbThr2SqBohr();  // Dec 2026 (LG0a)
     }
     const double xb_cutoff = std::sqrt(xb_thr2);
 
@@ -14160,8 +14467,7 @@ std::vector<GFNFFHalogenBond> GFNFF::detectHalogenBondsNative(const Vector& char
 
     // Claude Generated (Apr 2026): Spatial cell list for O(N) B-atom lookup.
     // Threshold configurable via nb_cell_list_min_atoms (shared with HB and Coulomb).
-    const int xb_cell_threshold = m_parameters.value("nb_cell_list_min_atoms",
-        m_parameters.value("hb_cell_list_min_atoms", 800));
+    const int xb_cell_threshold = m_cutoffs.nb_cell_list_min_atoms;  // Dec 2026 (LG0a)
     bool use_cell_list = (xb_cell_threshold == 0 || m_atomcount >= xb_cell_threshold);
     SpatialCellList cell_list;
     if (use_cell_list) {
@@ -14221,7 +14527,7 @@ std::vector<GFNFFHalogenBond> GFNFF::detectHalogenBondsNative(const Vector& char
             xb.acidity_X = xb_acidity[m_atoms[X]];
             xb.q_X = charges[X];
             xb.q_B = charges[B];
-            xb.r_cut = 20.0;
+            xb.r_cut = GFNFFCutoffs::kXBRCutBohr;
 
             xbonds.push_back(xb);
 
@@ -14523,8 +14829,10 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfo() const
     m_frag_carry_nfrag = 0;
     m_frag_carry_list.clear();
     m_frag_carry_qfrag.clear();
+    gfnffMemCheckpoint("qloop_pass1_start", m_eeq_solver.get());   // P1 (Dec 2026)
     TopologyInfo topo = calculateTopologyInfoOnce();
     m_frag_split_pass = (topo.nfrag > 1) ? 1 : 0;
+    gfnffMemCheckpoint("qloop_pass1_end", m_eeq_solver.get());
 
     if (topo.topology_charges.size() != m_atomcount) return topo;
 
@@ -14582,7 +14890,9 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfo() const
         m_frag_carry_list = topo.fraglist;
         m_frag_carry_qfrag = topo.qfrag;
     }
+    gfnffMemCheckpoint("qloop_pass2_start", m_eeq_solver.get());   // P1 (Dec 2026)
     TopologyInfo topo2 = calculateTopologyInfoOnce();
+    gfnffMemCheckpoint("qloop_pass2_end", m_eeq_solver.get());
     // frag_charge_model ensemble: which q-loop pass decided the fragmentation (1 = pass 1 and
     // carried, 2 = pass 1 saw one fragment and the charge-shrunk pass 2 split it). The contact
     // window is anchored at that pass's bond threshold, so lambda = 0 exactly where the perceived
@@ -14659,7 +14969,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         return getCachedBondList();
     }();
 
-    if (std::getenv("CURCUMA_BONDDUMP")) {
+    if (curcuma::gfnff::devflag("dev_bonddump")) {
         for (const auto& [ai, aj] : bond_list) {
             fmt::print("BOND {:5d}({}) - {:5d}({})  r={:.3f} Bohr\n",
                        ai + 1, m_atoms[ai], aj + 1, m_atoms[aj],
@@ -14679,7 +14989,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
     topo_info.adjacency_list = nbdum;
 
     // Optional diff of the two hybridization assignments (energies unaffected).
-    if (std::getenv("CURCUMA_HYBDIFF")) {
+    if (curcuma::gfnff::devflag("dev_hybdiff")) {
         std::vector<int> itag_probe = topo_info.itag;
         std::vector<int> hyb_fortran = determineHybridizationFortran(topo_info, nbdum, itag_probe);
         std::vector<int> hyb_current = determineHybridization(topo_info.nb_full);
@@ -14761,8 +15071,14 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
     std::vector<double> cn_vec;
     {
         SetupScope sc("topo:   GFN-FF CN (full O(N^2))");
-        cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
-            &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
+        // Claude Generated (Dec 16, 2026, lgfnff LG1c): without a cell and from lgfnffGridMinAtoms() atoms
+        // the 40-Bohr CN comes from the cell-list pass of d4_cn_cell_list (calculateGFNFFCNLocal): pairs
+        // beyond twice the largest rcov sum add exactly +0.0 (erf saturated), the others are summed in
+        // ascending j as in the full scan, so the values are bitwise those of the full scan.
+        if (m_cell_bohr_ortho.active || m_atomcount < lgfnffGridMinAtoms(kLgfnffGridMinAtomsTopoCN)
+            || !CNCalculator::calculateGFNFFCNLocal(cnAtoms(), m_geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, cn_vec))
+            cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, nullptr,
+                &m_cell_bohr_ortho);  // Nov 2026 (A2): minimum image with a periodic cell
     }
     topo_info.coordination_numbers = Eigen::Map<Vector>(cn_vec.data(), cn_vec.size());
 
@@ -15052,6 +15368,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         // the default because nothing shows it to be the better rule (the S30L-23 case
         // where it looked better was decided against xtb's .CHRG line-2 parsing quirk,
         // a different branch entirely), while it is demonstrably worse here.
+        gfnffMemCheckpoint("topo_before_phase1", m_eeq_solver.get());
         const bool frag_autodetect = m_parameters.value("frag_charge_autodetect", false);
         if (m_frag_override.active) {
             // frag_charge_model ensemble variant: the group charges are prescribed.
@@ -15144,6 +15461,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         }
 
         {
+        gfnffMemCheckpoint("topo_after_phase1", m_eeq_solver.get());
             std::chrono::duration<double, std::milli> dt = std::chrono::high_resolution_clock::now() - phase_timer;
             m_param_gen_report.t_eeq_phase1 = static_cast<double>(dt.count());
             setupProfile().add("topo: EEQ phase 1", static_cast<double>(static_cast<double>(dt.count())));
@@ -15215,9 +15533,21 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
             CurcumaLogger::info("Computing Phase 2: Energy charges (nlist%q)");
         }
 
+        gfnffMemCheckpoint("topo_before_phase2_init", m_eeq_solver.get());
         // Claude Generated (WP2, May 2026): forward pool + thread count to parallelise Stage-4
         auto* pool_phase2 = threadPool();
         if (pool_phase2) pool_phase2->setActiveThreadCount(m_threads);
+        // Claude Generated (Dec 2026, P2-2): the set-up Phase 2 computes r_ij inside the matrix build (H4 inline
+        // distances, the expression of the own buffer) instead of filling the solver's own N(N+1)/2 distance buffer:
+        // 0.5 N^2 doubles and one pass less. Only where the energy path may use it too (no matrix cache); an
+        // external buffer (topology rebuild during a run) and the periodic solve ignore the flag.
+        const bool setup_inline_r = m_eeq_solver->inlineDistancesUsable();
+        const bool inline_before = m_eeq_solver->inlineDistances();
+        const bool plain_before = m_eeq_solver->inlineDistancesPlain();
+        if (setup_inline_r) {
+            m_eeq_solver->setInlineDistances(true);
+            m_eeq_solver->setInlineDistancesPlain(true);   // rounding of the own buffer: bitwise the former set-up
+        }
         topo_info.eeq_charges = m_eeq_solver->calculateFinalCharges(
             m_atoms,
             m_geometry_bohr,
@@ -15231,6 +15561,10 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
             pool_phase2,
             m_threads
         );
+        if (setup_inline_r) {   // P2-2: restore (Calculation() chooses per call)
+            m_eeq_solver->setInlineDistances(inline_before);
+            m_eeq_solver->setInlineDistancesPlain(plain_before);
+        }
 
         if (topo_info.eeq_charges.size() != m_atomcount) {
             CurcumaLogger::warn("calculateTopologyInfo: Phase 2 energy charges failed - using Phase 1 charges as fallback");
@@ -15251,6 +15585,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
                 topo_info.eeq_charges = m_ext_charges->q2;
             }
         }
+        gfnffMemCheckpoint("topo_after_phase2_init", m_eeq_solver.get());
 
         // Validate charge conservation for both charge systems
         double total_charge_qa = topo_info.topology_charges.sum();
@@ -15486,6 +15821,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         phase_timer = std::chrono::high_resolution_clock::now();
     }
 
+    gfnffMemCheckpoint("topo_before_pibo");
     topo_info.pi_bond_orders = calculatePiBondOrders(
         bond_list,
         topo_info.hybridization,
@@ -15535,6 +15871,7 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
     }
 
     // Initialize metal and aromatic flags
+    gfnffMemCheckpoint("topo_after_pibo");
     topo_info.is_metal.resize(m_atomcount, false);
     topo_info.is_aromatic.resize(m_atomcount, false);
 
@@ -15629,8 +15966,8 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
                 else if (hyb_i == 2 || hyb_j == 2) bb = 2;                          // sp-sp2
             }
             if (bb != 3 && bb < 5 && !topo_info.pi_bond_orders.empty()) {
-                int idx = lin(atom_i, atom_j);
-                double pibo_ij = (idx >= 0 && idx < static_cast<int>(topo_info.pi_bond_orders.size()))
+                const std::int64_t idx = lin(atom_i, atom_j);   // 64-bit (Dec 2026)
+                double pibo_ij = (idx >= 0 && idx < topo_info.pi_bond_orders.size())
                                      ? topo_info.pi_bond_orders[idx] : 0.0;
                 if (pibo_ij > 0.1) topo_info.bond_types[bond_idx] = 2;
             }
@@ -15803,7 +16140,7 @@ std::vector<GFNFFCoulomb> GFNFF::generateCoulombPairsNative() const
     const TopologyInfo& topo_info = getCachedTopology();
     const Vector& charges = topo_info.eeq_charges;
 
-    const double eeq_cut = m_parameters.value("eeq_distance_cutoff", 0.0);
+    const double eeq_cut = m_cutoffs.eeq_distance_cutoff;  // Dec 2026 (LG0a)
     const bool cutoff_active = (eeq_cut > 0.0);
     const double effective_r_cut = cutoff_active ? eeq_cut
                                                  : coulombRCutBohr();
@@ -15875,8 +16212,7 @@ std::vector<GFNFFCoulomb> GFNFF::generateCoulombPairsNative() const
     };
 
     if (cutoff_active) {
-        const int nb_threshold = m_parameters.value("nb_cell_list_min_atoms",
-            m_parameters.value("hb_cell_list_min_atoms", 800));
+        const int nb_threshold = m_cutoffs.nb_cell_list_min_atoms;  // Dec 2026 (LG0a)
         if (nb_threshold == 0 || m_atomcount >= nb_threshold) {
             // O(N) cell-list path: only neighbours within eeq_distance_cutoff are emitted.
             SpatialCellList cell_list;
@@ -16081,7 +16417,7 @@ std::pair<std::vector<GFNFFRepulsion>, std::vector<GFNFFRepulsion>> GFNFF::gener
         r.j = j;
         r.alpha = std::sqrt(repa_angewChem2020[zi] * repa_angewChem2020[zj]);
         r.repab = repz_i * repz_j * REPSCALB;
-        r.r_cut = 20.0;
+        r.r_cut = GFNFFCutoffs::kRepulsionRCutBohr;
         if (rev_blend) {
             r.blend = true;
             r.alpha_b = r.alpha;
@@ -16114,7 +16450,7 @@ std::pair<std::vector<GFNFFRepulsion>, std::vector<GFNFFRepulsion>> GFNFF::gener
     // bit-identical, but it culls the ~N² long-range pairs on a large system. Gated on
     // nb_cell_list_min_atoms (same knob as the HB list); small systems keep the O(N²)
     // path bit-identical.
-    constexpr double NB_REP_RCUT = 20.0;
+    constexpr double NB_REP_RCUT = GFNFFCutoffs::kRepulsionRCutBohr;  // Dec 2026 (LG0a), = 20
 
     // Claude Generated (Sep 2026): returns the pair instead of appending it, so the candidate
     // pairs can be evaluated in parallel (see below). Unchanged physics. hh_use_bpair/hh_table
@@ -16366,11 +16702,28 @@ bool GFNFF::repulsionDeviceInputs(RepulsionDeviceInputs& out) const
     out.hhfac = HHFAC;
     out.hh13 = HH13REP;
     out.hh14 = HH14REP;
-    out.build_radius_bohr = 20.0 + nonbondedSkinBohr();
+    out.build_radius_bohr = GFNFFCutoffs::kRepulsionRCutBohr + nonbondedSkinBohr();
     return true;
 }
 
-std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GFNFF::generateDispersionPairsNative() const
+bool GFNFF::d4CompactBuildWanted() const
+{
+    static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_d4_compact_build"); return e && std::string(e) == "0"; }();
+    if (off || m_keep_full_parameter_set || m_skip_host_disp_pairs)   // with a cell too (Dec 2026): the compact kernel forms the minimum image
+        return false;
+    // Merge Dec 19, 2026 (revgfnff): the rev family and the react topology mode keep and swap full D4 lists per
+    // topology corner and slot (FFWorkspace::swapState, prepareTransitionCorners), which the compact storage does not
+    // carry; a compact list there crashed react MD (cli_simplemd_18, cli_gfnff_25). Full list = the pre-merge path.
+    if (m_rev_settings.enabled || m_topology_mode == "react")
+        return false;
+    if (!m_parameters.value("dispersion_c6_update", true) || !m_parameters.value("disp_c6_fused", true))
+        return false;
+    const D4RadiiBohr rad = dispersionRadiiBohr();
+    return !rad.user_cutoff && !rad.capped;   // applyDispersionCutoff() would filter the full list
+}
+
+std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GFNFF::generateDispersionPairsNative(
+    D4CompactPairList* compact_out) const
 {
     auto disp_start = std::chrono::high_resolution_clock::now();
 
@@ -16395,6 +16748,8 @@ std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GF
         d4_input["d4_disp_half_contraction"] = m_parameters.value("disp_half_contraction", true);
         // L1 (Nov 2026, Claude Generated): periodic cell-list CN of the generator, bitwise equal to the full pass.
         d4_input["d4_cn_periodic_local"] = m_parameters.value("list_fast_rebuild", true);
+        // P12 F14 (Dec 5, 2026, Claude Generated): the same cell-list CN without a cell, bitwise equal to the full pass.
+        d4_input["d4_cn_local"] = m_parameters.value("d4_cn_cell_list", true);
         // Claude Generated (Sep 2026, Known Issue #35): with the per-step C6 refresh (dispersion_c6_update) the
         // Gaussian weights feed the ENERGY, not only dC6/dCN. The generator's CN-change cache
         // (d4_cn_cache_threshold, default 0.01) then lets C6 lag the geometry and jump when it
@@ -16412,8 +16767,10 @@ std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GF
         // Claude Generated (Oct 2026): the workspace may still hold the fused view of the
         // generator replaced here (reactive topology rebuild); drop it before it dangles. The new
         // pair list carries fresh C6; prepareCNAndEEQ() sets the view again.
-        if (m_workspace)
+        if (m_workspace) {
             m_workspace->setD4FusedC6View(nullptr);
+            m_workspace->setD4AtomZeta(nullptr);   // Dec 2026 (H11): same lifetime as the view
+        }
         m_d4_generator = std::make_unique<D4ParameterGenerator>(d4_config);
 
         const TopologyInfo& topo_info = getCachedTopology();
@@ -16427,7 +16784,14 @@ std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GF
         // Nov 2026 (A3b): periodic CN and minimum-image pair list with a cell (inactive: unchanged)
         m_d4_generator->setPeriodicCell(m_cell_bohr_ortho, dispersionRadiiBohr().build);
 
-        dispersions = m_d4_generator->GenerateDispersionPairsNative(m_atoms, m_geometry_bohr);
+        // Dec 2026 (H18): compact build for the CPU workspace. The fused per-pair C6 is requested here already
+        // (prepareCNAndEEQ requests it under the same conditions on the first call), so the generator does not
+        // store dC6/dCN per pair and the list is never expanded for a C6 refresh.
+        const bool compact = compact_out && d4CompactBuildWanted();
+        if (compact)
+            m_d4_generator->requestFusedPairC6();
+        dispersions = m_d4_generator->GenerateDispersionPairsNative(m_atoms, m_geometry_bohr, nullptr, 1, nullptr,
+                                                                     compact ? compact_out : nullptr);
 
         // WP-Disp (Mai 2026): optional distance cutoff on D4 pair list.
         // Sep 2026: moved into applyDispersionCutoff() so the MD pair-list rebuild
@@ -16492,10 +16856,8 @@ std::tuple<std::vector<GFNFFDispersion>, std::vector<ATMTriple>, std::string> GF
 double GFNFF::dispersionCutoffBohr() const
 {
     // WP-Disp (Mai 2026): top-level first (promotion loop), then the nested gfnff scope.
-    double disp_cut = m_parameters.value("dispersion_cutoff_bohr", 0.0);
-    if (disp_cut <= 0.0 && m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object())
-        disp_cut = m_parameters["gfnff"].value("dispersion_cutoff_bohr", 0.0);
-    return disp_cut;
+    // Dec 2026 (LG0a): read once into m_cutoffs (same lookup: flat key, then the gfnff scope).
+    return m_cutoffs.dispersion_cutoff_bohr;
 }
 
 GFNFF::D4RadiiBohr GFNFF::dispersionRadiiBohr() const
@@ -16505,12 +16867,12 @@ GFNFF::D4RadiiBohr GFNFF::dispersionRadiiBohr() const
     if (m_cutoffs_frozen)  // Nov 2026 (N2): absolute radii while the cell changes (freezeCutoffsForCellChanges)
         return m_frozen_d4;
     D4RadiiBohr r;
-    r.build = D4ParameterGenerator::PAIR_BUILD_CUTOFF_BOHR;
-    r.eval = D4ParameterGenerator::PAIR_EVAL_CUTOFF_BOHR;
+    r.build = GFNFFCutoffs::kD4BuildBohr;  // Dec 2026 (LG0a), static_assert = D4ParameterGenerator constants
+    r.eval = GFNFFCutoffs::kD4EvalBohr;
     const double user = dispersionCutoffBohr();
     if (user > 0.0) {
         r.user_cutoff = true;
-        r.build = std::min(r.build, user);
+        r.build = GFNFFCutoffs::d4BuildBohr(user);  // Dec 2026: cutoff + skin, the kernels cut at eval
         r.eval = std::min(r.eval, user);
     }
     r.eval_uncapped = r.eval;
@@ -16519,7 +16881,12 @@ GFNFF::D4RadiiBohr GFNFF::dispersionRadiiBohr() const
         if (!(r.eval < half)) {
             // Just below L_min/2: the minimum image is unique for every distance the kernel
             // evaluates (a pair at exactly L/2 has two equidistant images; it is excluded).
-            r.eval = std::nextafter(half, 0.0);
+            // Dec 17, 2026 (Claude Generated): a relative margin of 1e-12 instead of nextafter(L/2, 0).
+            // On a lattice-built box (water every L/10) 40500 pairs sit at exactly L/2; with the
+            // one-ulp cap their rounded minimum-image distance decided inclusion, so CPU, ROCm (and
+            // CUDA, same host radius) each counted another subset (CPU vs ROCm 8.3e-6 Eh at 3000
+            // atoms). The margin (~3e-11 Bohr) is far above the rounding of r (~1e-14 Bohr).
+            r.eval = half * (1.0 - 1e-12);
             r.build = std::min(r.build, r.eval + (D4ParameterGenerator::PAIR_BUILD_CUTOFF_BOHR
                                                   - D4ParameterGenerator::PAIR_EVAL_CUTOFF_BOHR));
             r.capped = true;
@@ -16577,7 +16944,7 @@ double GFNFF::dispersionSkinBohr() const
 double GFNFF::nonbondedSkinBohr() const
 {
     // Claude Generated (Sep 2026): Verlet skin of the repulsion and explicit-Coulomb lists.
-    return std::max(0.0, m_parameters.value("nonbonded_skin_bohr", 2.0));  // default 2 since Sep 27, 2026
+    return m_cutoffs.skinBohr();  // Dec 2026 (LG0a); default 2 since Sep 27, 2026
 }
 
 std::vector<std::pair<std::string, double>> GFNFF::activeCutoffsBohr() const
@@ -16588,7 +16955,7 @@ std::vector<std::pair<std::string, double>> GFNFF::activeCutoffsBohr() const
 
     // CN neighbour list (prepareCNAndEEQ, CNCalculator): cn_cutoff_bohr, or with 0 the
     // accuracy threshold cnthr = 100 - 50 log10(acc) Bohr^2 (acc 0 = all pairs).
-    const double cn_cutoff = m_parameters.value("cn_cutoff_bohr", 10.0);
+    const double cn_cutoff = m_cutoffs.cn_cutoff_bohr;
     if (cn_cutoff > 0.0)
         cut.emplace_back("cn_cutoff_bohr (CN neighbour list)", cn_cutoff);
     else
@@ -16603,7 +16970,7 @@ std::vector<std::pair<std::string, double>> GFNFF::activeCutoffsBohr() const
                          "with cn_cutoff_bohr = 0)", cnDerivativeRangeBohr());
     else
         cut.emplace_back("CN-derivative range max(40, eeq_distance_cutoff, dispersion_cutoff_bohr, CN range)",
-            std::max({ 40.0, m_parameters.value("eeq_distance_cutoff", 0.0), disp_cut, cnDerivativeRangeBohr() }));
+            std::max({ GFNFFCutoffs::kCNDerivFloorBohr, m_cutoffs.eeq_distance_cutoff, disp_cut, cnDerivativeRangeBohr() }));
 
     // D4 pair list (dispersionRadiiBohr(): D4ParameterGenerator, applyDispersionCutoff,
     // dispersionSkinBohr): built at 60 Bohr, evaluated at 50 Bohr, both capped by
@@ -16628,7 +16995,7 @@ std::vector<std::pair<std::string, double>> GFNFF::activeCutoffsBohr() const
                 rad.eval);
         } else {
             cut.emplace_back("D4 dispersion evaluation radius min(50, dispersion_cutoff_bohr)", rad.eval);
-            cut.emplace_back("D4 dispersion pair-list build radius min(60, dispersion_cutoff_bohr)", rad.build);
+            cut.emplace_back("D4 dispersion pair-list build radius (60, or dispersion_cutoff_bohr + 5)", rad.build);
         }
     }
 
@@ -16639,9 +17006,9 @@ std::vector<std::pair<std::string, double>> GFNFF::activeCutoffsBohr() const
     // skin trigger uses minimum-image displacements); the build radius 20 + skin may exceed L/2.
     if (m_parameters.value("repulsion", true)) {
         if (m_has_pbc) {
-            cut.emplace_back("repulsion evaluation radius 20", 20.0);
+            cut.emplace_back("repulsion evaluation radius 20", GFNFFCutoffs::kRepulsionRCutBohr);
         } else {
-            const double rep = 20.0 + (repulsionListIsDistanceFiltered() ? nonbondedSkinBohr() : 0.0);
+            const double rep = GFNFFCutoffs::kRepulsionRCutBohr + (repulsionListIsDistanceFiltered() ? nonbondedSkinBohr() : 0.0);
             cut.emplace_back("repulsion radius 20 (+ nonbonded_skin_bohr for the cell-list build)", rep);
         }
     }
@@ -16649,11 +17016,8 @@ std::vector<std::pair<std::string, double>> GFNFF::activeCutoffsBohr() const
     // HB / XB search (detectHydrogenBondsNative, detectHalogenBondsNative): A-B within
     // sqrt(hbthr1), A-H-B sum of squares and the XB A-B distance within hbthr2.
     if (m_parameters.value("hbond", true)) {
-        const double hb_acc = m_parameters.value("hb_accuracy", 0.1);
-        const double thr1_override = m_parameters.value("hb_thr1_bohr2", 0.0);
-        const double thr2_override = m_parameters.value("hb_thr2_bohr2", 0.0);
-        const double hbthr1 = (thr1_override > 0.0) ? thr1_override : (200.0 - std::log10(hb_acc) * 50.0);
-        const double hbthr2 = (thr2_override > 0.0) ? thr2_override : (400.0 - std::log10(hb_acc) * 50.0);
+        const double hbthr1 = m_cutoffs.hbThr1SqBohr();  // Dec 2026 (LG0a)
+        const double hbthr2 = m_cutoffs.hbThr2SqBohr();
         cut.emplace_back("HB A-B search radius sqrt(hbthr1)", std::sqrt(hbthr1));
         cut.emplace_back("HB A-H-B / XB A-B search radius sqrt(hbthr2)", std::sqrt(hbthr2));
         // Nov 2026 (A4b): which HB/XB radii must be below L_min/2. The search radii above, because the
@@ -16669,12 +17033,12 @@ std::vector<std::pair<std::string, double>> GFNFF::activeCutoffsBohr() const
         // r_XB > 20 Bohr: the image of B within it is unique only below L_min/2, so it is listed.
         // HB coordination number (computeHBCoordinationNumbers): erf term exactly 0 beyond ~2 rcov.
         if (m_has_pbc)
-            cut.emplace_back("XB evaluation radius r_XB 20", 20.0);
+            cut.emplace_back("XB evaluation radius r_XB 20", GFNFFCutoffs::kXBRCutBohr);
     }
 
     // Explicit Coulomb cutoff, only when set; without it Coulomb and EEQ are unbounded sums
     // that need an Ewald treatment, not part of A1.
-    const double coul = m_parameters.value("coulomb_r_cut", 0.0);
+    const double coul = m_cutoffs.coulomb_r_cut;  // Dec 2026 (LG0a)
     if (coul > 0.0)
         cut.emplace_back("coulomb_r_cut", coul);
     // Nov 2026 (B2): Ewald real-space loop radius max(ewald_r_cut, r_g). At configurePeriodicCell() the
@@ -16711,7 +17075,7 @@ double GFNFF::cnThresholdSqBohr() const
     // cn_cutoff_bohr = 0, the reference cnthr(cn_accuracy). Read by the per-step N^2 CN
     // (prepareCNAndEEQ), cnDerivativeRangeBohr(); updateDynamicState reaches the same formula
     // through CNCalculator::calculateGFNFFCN(..., cn_cutoff_bohr, cn_accuracy, ...).
-    return CNCalculator::gfnffAccuracyThresholdSqBohr(m_parameters.value("cn_accuracy", 1.0));
+    return CNCalculator::gfnffAccuracyThresholdSqBohr(m_cutoffs.cn_accuracy);  // Dec 2026 (LG0a)
 }
 
 double GFNFF::cnDerivativeRangeBohr() const
@@ -16719,7 +17083,7 @@ double GFNFF::cnDerivativeRangeBohr() const
     // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A2): the range of the per-step CN
     // (prepareCNAndEEQ, updateDynamicState): cn_cutoff_bohr with the neighbour list, else
     // sqrt(cnThresholdSqBohr()). CN-derivative range with a periodic cell, lower bound without.
-    const double cn_cutoff = m_parameters.value("cn_cutoff_bohr", 10.0);
+    const double cn_cutoff = m_cutoffs.cn_cutoff_bohr;  // Dec 2026 (LG0a)
     return cn_cutoff > 0.0 ? cn_cutoff : std::sqrt(std::max(0.0, cnThresholdSqBohr()));
 }
 
@@ -16851,11 +17215,8 @@ bool GFNFF::m_atm_enabled_for_virial_check() const
 /// or the direct overrides; the XB A-B list radius is hbthr2. Claude Generated (Nov 2026, HB-X).
 void GFNFF::hbSearchThresholds(double& thr1, double& thr2) const
 {
-    const double hb_acc = m_parameters.value("hb_accuracy", 0.1);
-    const double thr1_override = m_parameters.value("hb_thr1_bohr2", 0.0);
-    const double thr2_override = m_parameters.value("hb_thr2_bohr2", 0.0);
-    thr1 = (thr1_override > 0.0) ? thr1_override : (200.0 - std::log10(hb_acc) * 50.0);
-    thr2 = (thr2_override > 0.0) ? thr2_override : (400.0 - std::log10(hb_acc) * 50.0);
+    thr1 = m_cutoffs.hbThr1SqBohr();  // Dec 2026 (LG0a)
+    thr2 = m_cutoffs.hbThr2SqBohr();
 }
 
 void GFNFF::setWantVirial(bool v)
@@ -16994,7 +17355,7 @@ void GFNFF::configurePeriodicEwald()
     }
     // The cutoff-based electrostatics variants are truncations of the same sum and cannot combine with it;
     // the ALPB reaction field enters the EEQ matrix and the Coulomb energy non-periodically.
-    if (m_parameters.value("eeq_distance_cutoff", 0.0) > 0.0 || coulombRCutBohr() < std::numeric_limits<double>::infinity())
+    if (m_cutoffs.eeq_distance_cutoff > 0.0 || coulombRCutBohr() < std::numeric_limits<double>::infinity())
         throw std::runtime_error("GFN-FF: coulomb_ewald cannot be combined with eeq_distance_cutoff or coulomb_r_cut");
     if (m_solvation)
         throw std::runtime_error("GFN-FF: coulomb_ewald (periodic EEQ) cannot be combined with an implicit solvent");
@@ -17023,8 +17384,8 @@ double GFNFF::coulombRCutBohr() const
     // electrostatics cutoff, and neither does the EEQ solve that produces the charges; the
     // former 100 Bohr default truncated the energy of any system wider than ~53 Angstrom
     // (polymer_2x: +112.7 kcal/mol vs pprcht). <= 0 means no cutoff.
-    const double rc = m_parameters.value("coulomb_r_cut", 0.0);
-    return rc > 0.0 ? rc : std::numeric_limits<double>::infinity();
+    // Dec 2026 (LG0a): from m_cutoffs (gfnff_cutoffs.h).
+    return m_cutoffs.coulombRCutBohr();
 }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED B2)
@@ -17057,8 +17418,11 @@ curcuma::ewald::EwaldParameters GFNFF::ewaldParameters() const
     // L = 40.7 / 58.7 / 73.9 Bohr, prefactor 15); P1 (Nov 2026) stores the real-space kernel once per geometry,
     // which makes a real-space pair cheaper per EEQ iteration than a k vector, and moved the optimum of the MD step
     // (water boxes, 4 threads, ~6 pcg iterations) to 21 Bohr at L = 58 and 23 Bohr at L = 72.8, i.e. prefactor 17.5.
+    // Dec 2026: with pme the reciprocal part is cheap at any alpha, so the automatic radius stays fixed (18 Bohr)
+    curcuma::ewald::PmeHostOps::configure(m_pme, m_pme_spacing, m_pme_order);
     double r_cut = m_ewald_r_cut > 0.0 ? m_ewald_r_cut
-                                       : std::min(half, std::max(17.5 * std::sqrt(m_cell_bohr_ortho.minLength() / 40.0), r_g));
+        : m_pme ? std::min(half, std::max(18.0, r_g))
+                : std::min(half, std::max(17.5 * std::sqrt(m_cell_bohr_ortho.minLength() / 40.0), r_g));
     curcuma::ewald::EwaldParameters p = curcuma::ewald::chooseEwaldParameters(m_cell_bohr_ortho, m_ewald_tolerance, r_cut);
     if (m_ewald_alpha > 0.0) {
         p.alpha = m_ewald_alpha;
@@ -17083,7 +17447,7 @@ bool GFNFF::repulsionListIsDistanceFiltered() const
 {
     // Claude Generated (Sep 2026): same gate generateRepulsionPairsNative() uses to choose the
     // cell-list build (distance-filtered) over the O(N^2) build (every pair, no filter).
-    const int threshold = m_parameters.value("nb_cell_list_min_atoms", 800);
+    const int threshold = m_cutoffs.nb_cell_list_min_atoms;  // Dec 2026 (LG0a)
     return threshold == 0 || m_atomcount >= threshold;
 }
 
@@ -17797,7 +18161,7 @@ Matrix GFNFF::NumGradFixedCharges(double dx)
     Matrix numgrad = Matrix::Zero(m_atomcount, 3);
 
     auto energy_at = [&]() {
-        auto cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, 1600.0, -7.5, 4.4, nullptr,
+        auto cn_vec = CNCalculator::calculateGFNFFCN(cnAtoms(), m_geometry_bohr, GFNFFCutoffs::kTopologyCNThresholdSqBohr, -7.5, 4.4, nullptr,
             &m_cell_bohr_ortho);  // Nov 2026 (A2)
         m_workspace->setGeometry(m_geometry_bohr);
         const Vector cn = Vector::Map(cn_vec.data(), cn_vec.size()).eval();
