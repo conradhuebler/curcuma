@@ -451,6 +451,8 @@ Stand.
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
+- **Merge revgfnff nach devel/methods** (2026-12-19): Reihenfolge, Abnahme und sieben Entscheidungen (Merge-Form, Kampagnendaten, Opt-ins, ABI 51): [docs/REV_GFNFF_MERGE_PREP_2026-12-19.md](docs/REV_GFNFF_MERGE_PREP_2026-12-19.md).
+
 - **Onium-Paritätsklausel, Modus-Schalter `-gfnff.rev_share_onium_counterion`** (Q34/Q35/Q36, 2026-12-19): gültig nur noch `off`, `any_neutral`, `any_q` (bestehen K1-K8, Scorecard bitgleich b2); `en`, `any`, `en_noparity_charged`, `en_neutral` am 2026-12-19 gelöscht, `true` ist ein Fehler (Q36).
   Offen: `any_q` (Empfehlung der Vorab-Regel) oder `any_neutral` behalten, Preset-Kandidat? CUDA-Plugin für ABI 51 neu bauen: [Q35](docs/REV_GFNFF_Q35_ONIUM_VARIANTS_RESULT_2026-12-19.md), [Q36](docs/REV_GFNFF_Q36_ONIUM_CLEANUP_STRUCTINV_2026-12-19.md).
 
