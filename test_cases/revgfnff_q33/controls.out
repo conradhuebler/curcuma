@@ -1,0 +1,11 @@
+M2 baseline b2 (review: 75.4, 102.0, 31.6, 101.9, 74.7): 75.4 102.0 31.6 101.9 74.7
+BH76 n=76 b2 MAD 26.97 ME +4.13
+RSE43 n=43 b2 MAD 11.78 ME +5.37
+BH76RC n=30 b2 MAD 47.39 ME +7.33
+YBDE18 n=18 b2 MAD 23.14 ME +9.54
+W4-11 n=140 b2 MAD 46.84 ME -22.49
+verbosity 0 vs 3: max |dE| 3.09e-06 kcal/mol over n=20 (v3 energy printed to 1e-8 Eh)
+ring3 lever P/A2/first: real dE -19.9165, emulated -19.9165 kcal/mol (3 ring bonds, max r/r0 1.102)
+ring3 lever P/A1/last: real dE -19.9165, emulated -19.9165 kcal/mol (3 ring bonds, max r/r0 1.097)
+ring3 lever P/C/first: real dE -20.0081, emulated -20.0081 kcal/mol (3 ring bonds, max r/r0 1.114)
+ring3 lever P/A2/last: real dE +0.0000, emulated +0.0000 kcal/mol (0 ring bonds, max r/r0 0.000)

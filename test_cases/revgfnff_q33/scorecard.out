@@ -1,0 +1,38 @@
+### rule prereg
+  AHB21   n= 21 touched   0 MAD b2 8.75 | V0 +0.00 V1 +0.00 V2 +0.00
+  BH76    n= 76 touched  33 MAD b2 26.97 | V0 -1.74 V1 +1.14 V2 -0.92
+  CHB6    n=  6 touched   0 MAD b2 2.41 | V0 +0.00 V1 +0.00 V2 +0.00
+  G21EA   n= 25 touched  14 MAD b2 589.75 | V0 +18.07 V1 +6.75 V2 +5.80
+  G21IP   n= 36 touched   5 MAD b2 712.61 | V0 -1.49 V1 -2.43 V2 -1.49
+  IL16    n= 16 touched  12 MAD b2 71.07 | V0 -6.86 V1 +1.72 V2 +4.04
+  PA26    n= 26 touched   0 MAD b2 1009.29 | V0 +0.00 V1 +0.00 V2 +0.00
+  PArel   n= 20 touched   0 MAD b2 31.01 | V0 +0.00 V1 +0.00 V2 +0.00
+  PCONF21 n= 18 touched   0 MAD b2 1.69 | V0 +0.00 V1 +0.00 V2 +0.00
+  PX13    n= 13 touched   3 MAD b2 102.52 | V0 -0.18 V1 +0.00 V2 -0.46
+  S66     n= 66 touched   0 MAD b2 0.82 | V0 +0.00 V1 +0.00 V2 +0.00
+  SCONF   n= 17 touched   0 MAD b2 1.94 | V0 +0.00 V1 +0.00 V2 +0.00
+  W4-11   n=140 touched  35 MAD b2 46.84 | V0 +2.23 V1 -0.27 V2 +0.47
+  WCPT18  n= 18 touched  12 MAD b2 24.88 | V0 +16.64 V1 +8.80 V2 +12.17
+  PA 109 with rho 0 []
+  bitwise {'n_q5': 562, 'n_neutral': 390, 'neutral_changed': 98, 'neutral_closed_shell_changed': (40, ['BH76/NH', 'BH76/RKT11', 'BH76/RKT14', 'BH76/RKT17', 'BH76/RKT18', 'BH76/RKT19', 'BH76/RKT22', 'W4-11/alcl', 'W4-11/alf', 'W4-11/alh', 'W4-11/bf', 'W4-11/bh']), 'neutral_open_shell': 103, 'open_shell_unchanged': (45, ['BH76/RKT01', 'BH76/RKT03', 'BH76/RKT04', 'BH76/RKT05', 'BH76/RKT06', 'BH76/RKT07', 'BH76/RKT08', 'BH76/RKT10', 'BH76/RKT12', 'BH76/RKT13', 'BH76/RKT15', 'BH76/RKT16']), 'cations_changed': 4, 'anions_changed': 6, 'n_cations': 92, 'n_anions': 80}
+  closed-shell (even electrons) structures of the 975 with rho > 0: 59 ['IL16/008', 'IL16/144', 'IL16/147', 'IL16/148', 'IL16/150', 'IL16/152', 'IL16/152B', 'IL16/213', 'IL16/214', 'IL16/214B', 'IL16/228', 'IL16/229', 'IL16/229B', 'IL16/230', 'IL16/231', 'PArel/h4p2o71', 'PArel/h4p2o72', 'BH76/NH', 'BH76/RKT11', 'BH76/RKT14']
+  sugar {'n': 345, 'with_rho': 0}
+### rule L1
+  AHB21   n= 21 touched   0 MAD b2 8.75 | V0 +0.00 V1 +0.00 V2 +0.00
+  BH76    n= 76 touched  33 MAD b2 26.97 | V0 -1.74 V1 +1.03 V2 -0.77
+  CHB6    n=  6 touched   0 MAD b2 2.41 | V0 +0.00 V1 +0.00 V2 +0.00
+  G21EA   n= 25 touched  14 MAD b2 589.75 | V0 +13.83 V1 +11.20 V2 +6.24
+  G21IP   n= 36 touched   5 MAD b2 712.61 | V0 -1.49 V1 -2.43 V2 -1.49
+  IL16    n= 16 touched  12 MAD b2 71.07 | V0 -6.86 V1 +1.72 V2 +4.05
+  PA26    n= 26 touched   0 MAD b2 1009.29 | V0 +0.00 V1 +0.00 V2 +0.00
+  PArel   n= 20 touched   0 MAD b2 31.01 | V0 +0.00 V1 +0.00 V2 +0.00
+  PCONF21 n= 18 touched   0 MAD b2 1.69 | V0 +0.00 V1 +0.00 V2 +0.00
+  PX13    n= 13 touched   3 MAD b2 102.52 | V0 -0.18 V1 -0.17 V2 -0.41
+  S66     n= 66 touched   0 MAD b2 0.82 | V0 +0.00 V1 +0.00 V2 +0.00
+  SCONF   n= 17 touched   0 MAD b2 1.94 | V0 +0.00 V1 +0.00 V2 +0.00
+  W4-11   n=140 touched  35 MAD b2 46.84 | V0 +0.48 V1 -0.78 V2 -0.01
+  WCPT18  n= 18 touched  12 MAD b2 24.88 | V0 +16.64 V1 +8.80 V2 +12.16
+  PA 109 with rho 0 []
+  bitwise {'n_q5': 562, 'n_neutral': 390, 'neutral_changed': 98, 'neutral_closed_shell_changed': (40, ['BH76/NH', 'BH76/RKT11', 'BH76/RKT14', 'BH76/RKT17', 'BH76/RKT18', 'BH76/RKT19', 'BH76/RKT22', 'W4-11/alcl', 'W4-11/alf', 'W4-11/alh', 'W4-11/bf', 'W4-11/bh']), 'neutral_open_shell': 103, 'open_shell_unchanged': (45, ['BH76/RKT01', 'BH76/RKT03', 'BH76/RKT04', 'BH76/RKT05', 'BH76/RKT06', 'BH76/RKT07', 'BH76/RKT08', 'BH76/RKT10', 'BH76/RKT12', 'BH76/RKT13', 'BH76/RKT15', 'BH76/RKT16']), 'cations_changed': 4, 'anions_changed': 6, 'n_cations': 92, 'n_anions': 80}
+  closed-shell (even electrons) structures of the 975 with rho > 0: 59 ['IL16/008', 'IL16/144', 'IL16/147', 'IL16/148', 'IL16/150', 'IL16/152', 'IL16/152B', 'IL16/213', 'IL16/214', 'IL16/214B', 'IL16/228', 'IL16/229', 'IL16/229B', 'IL16/230', 'IL16/231', 'PArel/h4p2o71', 'PArel/h4p2o72', 'BH76/NH', 'BH76/RKT11', 'BH76/RKT14']
+  sugar {'n': 345, 'with_rho': 0}
