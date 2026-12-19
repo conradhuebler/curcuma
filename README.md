@@ -32,6 +32,7 @@ them in research. The labels used in this README and in the developer documentat
 |---|---|---|---|---|
 | `gfnff` | GFN-FF force field, native | **default of every capability**; fast (milliseconds per gradient) | pprcht/gfnff (the port source) and xtb 6.7.1, see the test sets below | soon ready |
 | `gfn2` | GFN2-xTB, native | the accurate choice, about 100x slower than `gfnff` | tblite and xtb 6.7.1; 15 of 16 small reference molecules within 1e-8 Eh of tblite | soon ready |
+| `gfn2-pairs`, `gfn1-pairs` | native xTB as sum over single molecules and molecule pairs, for assemblies of separate molecules (also `-xtb.fragment_mode porth2` for `gfn2`); AI-generated, one test system class, closed shell, gas phase, CPU | parallel over pairs | see [docs/XTB_PAIRS.md](docs/XTB_PAIRS.md), [docs/XTB_FRAGMENTS.md](docs/XTB_FRAGMENTS.md) | not production tested |
 | `gfn1` | GFN1-xTB, native | as `gfn2` | tblite and xtb 6.7.1; 14 of 16 small reference molecules within 1e-8 Eh of tblite | soon ready |
 | `hf`, `lda`, `pbe`, `b3lyp`, `tpss`, `scan` (also with `-d4`), `hf-3c` | ab-initio QM, native, Gaussian basis | Hartree-Fock and Kohn-Sham with analytic gradients; open shell for `hf`, `hf-3c`, `lda`, `pbe`, `b3lyp` | ORCA 6.1 and PySCF on small molecules, see [docs/QM_STATUS.md](docs/QM_STATUS.md) | WIP |
 | `mp2`, `ri-mp2`, `lmp2`, `ccsd`, double hybrids (`b2plyp`, `dsd-*`, ...) | correlated ab-initio QM, native | correlation on top of the native Hartree-Fock or Kohn-Sham | see [docs/QM_STATUS.md](docs/QM_STATUS.md) | WIP |

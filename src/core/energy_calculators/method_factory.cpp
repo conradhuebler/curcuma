@@ -44,6 +44,7 @@
 #include "qm_methods/eht_method.h"
 #include "qm_methods/external_gfnff_method.h"
 #include "qm_methods/native_xtb_method.h"
+#include "qm_methods/xtb_pair_method.h"
 #include "qm_methods/gfnff_method.h"
 #include "qm_methods/nddo_method.h"
 #include "ml_methods/deltaml_method.h"
@@ -648,6 +649,12 @@ const std::vector<MethodDescriptor>& MethodFactory::methodTable()
         { {"gfn2"}, "Quantum Methods (native)", "GFN2-xTB, native SCF (canonical; -gpu cuda|rocm|vulkan)",
           always, {{"Native xTB", always}},
           [](const std::string&, const json& c) { return createGFN2(c); } },
+        { {"gfn2-pairs"}, "Quantum Methods (native)", "GFN2-xTB as pair decomposition of separate molecules (approximation, parallel, CPU)",
+          always, {{"Native xTB", always}},
+          [](const std::string&, const json& c) -> std::unique_ptr<ComputationalMethod> { return std::make_unique<PairXtbMethod>(curcuma::xtb::MethodType::GFN2, c); } },
+        { {"gfn1-pairs"}, "Quantum Methods (native)", "GFN1-xTB as pair decomposition of separate molecules (approximation, parallel, CPU)",
+          always, {{"Native xTB", always}},
+          [](const std::string&, const json& c) -> std::unique_ptr<ComputationalMethod> { return std::make_unique<PairXtbMethod>(curcuma::xtb::MethodType::GFN1, c); } },
         { {"gfn1"}, "Quantum Methods (native)", "GFN1-xTB, native SCF (canonical; -gpu cuda|rocm|vulkan)",
           always, {{"Native xTB", always}},
           [](const std::string&, const json& c) { return createGFN1(c); } },

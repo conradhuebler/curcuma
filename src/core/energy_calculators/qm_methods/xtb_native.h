@@ -26,6 +26,8 @@
  */
 
 #pragma once
+#include <map>
+#include <cstdlib>
 
 #include "src/core/global.h"
 #include "src/core/blas_threads.h"  // blas::openblasPoolThreads (pthread OpenBLAS)
@@ -1559,6 +1561,14 @@ public:
     // work is too small, so conformer/batch/Hessian runs keep their coarse
     // molecule-level parallelism. See src/core/intra_parallel_context.h.
     void setIntraThreads(int n) { m_intra_threads = (n < 1) ? 1 : n; }
+    /// Fragment-wise modes (Claude Generated, Dec 2026): options normally given by the CURCUMA_FRAG* environment
+    /// variables (FRAGSPLIT, FRAGSIZES, FRAGSHIFT, FRAGWALL, ...); an entry here wins over the environment.
+    void setFragmentOptions(const std::map<std::string, std::string>& opts) { m_frag_opts = opts; }
+    const char* fragEnv(const char* key) const
+    {
+        const auto it = m_frag_opts.find(key);
+        return it != m_frag_opts.end() ? it->second.c_str() : std::getenv(key);
+    }
     int  intraThreads() const   { return m_intra_threads; }
 
     // GFN2 component audit (Claude Generated): SCF-free evaluation of every
@@ -2357,6 +2367,15 @@ private:
     // created lazily by ensurePool() only for a single large molecule and reused
     // across SCF iterations and geometry steps. unique_ptr to a forward-declared type;
     // ~XTB() is defined in the .cpp where CxxThreadPool is complete.
+    std::map<std::string, std::string> m_frag_opts;   ///< see setFragmentOptions
+    // Fragment-mode state of this object (Claude Generated). Per object, not global: several XTB objects run in parallel
+    // (Hessian, ConfSearch) and must not see each other's masks.
+    int    m_fs_na = 0;                 ///< atoms of the first fragment (0 = fragment mode off)
+    double m_fs_lambda = 1.0;           ///< scale of the inter-fragment electrostatics (frozen-lambda prototype)
+    bool   m_fs_inner = false;          ///< inside the frozen-lambda finite-difference loop
+    bool   m_fs_gmask = false;          ///< drop integral-derivative terms of cross-fragment atom pairs
+    bool   m_fs_blocksolve = false;     ///< F and S are block diagonal over fragments, diagonalise block by block
+    std::vector<int> m_fs_fid_g;        ///< fragment id per atom
     int m_intra_threads = 1;
     mutable std::unique_ptr<CxxThreadPool> m_pool;
 };

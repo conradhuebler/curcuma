@@ -22,6 +22,8 @@
 
 #include <fmt/format.h>
 #include <algorithm>
+#include <stdexcept>
+#include <map>
 #include <fstream>
 #include <iomanip>
 
@@ -129,6 +131,27 @@ void NativeXtbMethod::applyConfig()
     // SCF-convergence settings (mode, guess, damping, DIIS, level shift) from the
     // controller, reading the "xtb" scope with a top-level fallback.
     curcuma::xtb::applyXtbScfConfig(*m_xtb, m_parameters);
+
+    // Fragment-wise electronic structure (Claude Generated, Dec 2026): -xtb.fragment_mode porth|porth2 with
+    // -xtb.fragment_sizes; hands the settings to the solver instead of the CURCUMA_FRAG* environment variables.
+    {
+        const std::string fmode = scopedString("fragment_mode", "none");
+        std::map<std::string, std::string> opts;
+        if (fmode != "none" && !fmode.empty()) {
+            if (fmode != "porth" && fmode != "porth2")
+                throw std::runtime_error("-xtb.fragment_mode must be none, porth or porth2 (got '" + fmode + "')");
+            const std::string sizes = scopedString("fragment_sizes", "");
+            if (sizes.empty())
+                throw std::runtime_error("-xtb.fragment_mode " + fmode + " needs -xtb.fragment_sizes (comma separated atom counts of the molecules)");
+            const int first = std::stoi(sizes.substr(0, sizes.find(',')));
+            opts["CURCUMA_FRAGSPLIT"] = std::to_string(first) + ":" + fmode;
+            opts["CURCUMA_FRAGSIZES"] = sizes;
+            opts["CURCUMA_FRAGSHIFT"] = scopedString("fragment_shift", "0.04");
+            if (scopedBool("fragment_wall", true))
+                opts["CURCUMA_FRAGWALL"] = scopedString("fragment_wall_a", "392.5") + " " + scopedString("fragment_wall_d0", "1.71");
+        }
+        m_xtb->setFragmentOptions(opts);
+    }
 
     // CPCM-X: the conductor solver gets the same settings with solvent_model cpcmx (conductor COSMO set), the main
     // solver runs in the gas phase (xtb: cpxcalc = calc without solvation). Claude Generated (Nov 2026).
