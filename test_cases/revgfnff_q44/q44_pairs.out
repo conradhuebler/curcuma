@@ -1,0 +1,6 @@
+102 A disc 182.3 (heavy 72.0, H 110.3) raw 200.8 clo 1 reb 546 | B disc 132.4 (heavy 25.5, H 107.0) raw 146.0 clo 1 reb 479
+106 A disc 367.9 (heavy 367.9, H 0.0) raw 368.3 clo 2 reb 366 | B disc 5.8 (heavy 5.8, H 0.0) raw 25.8 clo 1 reb 436
+119 A disc 110.3 (heavy 103.7, H 6.6) raw 122.3 clo 2 reb 613 | B disc 81.2 (heavy 70.2, H 10.9) raw 108.2 clo 2 reb 610
+pairs differing 3 of 30
+disc diff: neg 3 pos 0 zero 27 boot frac mean>=0 0.04345 p97.5 0.0 p99 0.0
+top A heavy runs [(18.5, 128), (110.3, 119), (182.3, 102), (367.9, 106)]

@@ -1,0 +1,13 @@
+pairs 30
+discrete     n=30 A mean    23.61 (med 0.00) B mean     8.90 (med 0.00) B-A -14.71 CI [-40.80, +0.00] reduction 62.3 % runs with 0: A 24 B 24
+heavy        n=30 A mean    18.12 (med 0.00) B mean     3.38 (med 0.00) B-A -14.74 CI [-40.87, +0.00] reduction 81.3 % runs with 0: A 27 B 27
+honly        n=30 A mean     5.49 (med 0.00) B mean     5.52 (med 0.00) B-A +0.03 CI [-0.33, +0.43] reduction -0.6 % runs with 0: A 25 B 25
+raw          n=30 A mean    42.33 (med 17.35) B mean    28.61 (med 17.35) B-A -13.72 CI [-38.38, +0.00] reduction 32.4 % runs with 0: A 0 B 0
+rebuild_sum  n=30 A mean    46.01 (med 21.36) B mean    31.21 (med 21.36) B-A -14.79 CI [-40.95, +0.00] reduction 32.2 % runs with 0: A 0 B 0
+n_rebuild    n=30 A mean   453.23 (med 383.50) B mean   453.23 (med 402.00) B-A +0.00 CI [-6.70, +6.90] reduction 0.0 % runs with 0: A 0 B 0
+n_discrete   n=30 A mean     1.50 (med 0.00) B mean     0.37 (med 0.00) B-A -1.13 CI [-3.10, +0.00] reduction 75.6 % runs with 0: A 24 B 24
+n_heavy      n=30 A mean     1.13 (med 0.00) B mean     0.10 (med 0.00) B-A -1.03 CI [-2.93, +0.00] reduction 91.2 % runs with 0: A 27 B 27
+clo          n=30 A mean     0.93 (med 1.00) B mean     0.90 (med 1.00) B-A -0.03 CI [-0.10, +0.00] reduction 3.6 % runs with 0: A 14 B 14
+collapses A [] B []
+K1c effect: reduction >= 50 % ; CI excludes 0: False
+side effect Cl-O: upper bound 0.0 (<= 1.0: True )
