@@ -18206,9 +18206,28 @@ void GFNFF::setupRevSettings()
     // share_halonium_rule, x_bridge_share. Hardcoded fallback = PARAM default (false, bitwise the state before).
     rv.share_h_first = m_parameters.value("rev_share_h_first", false);
     rv.share_halonium_rule = m_parameters.value("rev_share_halonium_rule", false);
-    // Claude Generated (Dec 19, 2026, RWP-Q Q34): see RevSettings::share_onium_counterion. Fallback = PARAM default (false,
-    // bitwise the state before).
-    rv.share_onium_counterion = m_parameters.value("rev_share_onium_counterion", false);
+    // Claude Generated (Dec 19, 2026, RWP-Q Q34; mode string since Q35): see RevSettings::share_onium_counterion_mode.
+    // Fallback = PARAM default ("off", bitwise the state before). A JSON bool is the Q34 form: false = off, true = en.
+    {
+        std::string mode;
+        if (m_parameters.contains("rev_share_onium_counterion") && m_parameters["rev_share_onium_counterion"].is_boolean())
+            mode = m_parameters["rev_share_onium_counterion"].get<bool>() ? "en" : "off";
+        else
+            mode = m_parameters.value("rev_share_onium_counterion", std::string("off"));
+        static const std::pair<const char*, int> kModes[] = {
+            { "off", ONIUM_CI_OFF }, { "false", ONIUM_CI_OFF }, { "en", ONIUM_CI_EN }, { "true", ONIUM_CI_EN },
+            { "any", ONIUM_CI_ANY }, { "en_noparity_charged", ONIUM_CI_EN_NOPARITY_CHARGED },
+            { "en_neutral", ONIUM_CI_EN_NEUTRAL }, { "any_neutral", ONIUM_CI_ANY_NEUTRAL }, { "any_q", ONIUM_CI_ANY_Q }
+        };
+        int found = -1;
+        for (const auto& m : kModes)
+            if (mode == m.first)
+                found = m.second;
+        if (found < 0)
+            throw std::runtime_error("GFN-FF: rev_share_onium_counterion must be off|en|any|en_noparity_charged|en_neutral|"
+                                     "any_neutral|any_q (or true/false), got '" + mode + "'");
+        rv.share_onium_counterion_mode = found;
+    }
     rv.x_bridge_share = m_parameters.value("rev_x_bridge_share", false);
     // Claude Generated (Nov 14, 2026, TODO #35): see RevSettings::share_metal_pairs. Hardcoded fallback = default
     // (true = legacy, the metal pair stays in the valence share).
@@ -18633,6 +18652,7 @@ void GFNFF::fillRevPerAtom()
     for (int i = 0; i < m_atomcount; ++i)
         zsum += m_atoms[i];
     rv.closed_shell = (m_spin == 0) && (((zsum - m_charge) % 2) == 0);
+    rv.system_charge = m_charge;   // Claude Generated (Dec 19, 2026, RWP-Q Q35): mismatch check of the charge-gated modes
 }
 
 // rev-gfnff stage 1b (Claude Generated, Sep 2026): end a transition before s reached 1.

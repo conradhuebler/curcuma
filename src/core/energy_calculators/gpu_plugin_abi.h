@@ -152,10 +152,12 @@
 // 49 = Dec 2026, RWP-Q Q17: rev_well_tail_match_skip_h, RevSettings::well_tail_match_skip_h (FFWorkspace layout) (Claude Generated).
 // 50 = Dec 19, 2026, RWP-Q Q34: rev_share_onium_counterion, RevSettings::share_onium_counterion (FFWorkspace layout)
 //      (Claude Generated).
+// 51 = Dec 19, 2026, RWP-Q Q35: rev_share_onium_counterion becomes a mode string, RevSettings::share_onium_counterion (bool)
+//      -> share_onium_counterion_mode (int) plus RevSettings::system_charge (FFWorkspace layout) (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 50
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 51
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

@@ -371,6 +371,18 @@ struct SqePairData {
     double b_scale = 1.0;
 };
 
+/// Claude Generated (Dec 19, 2026, RWP-Q Q35): modes of RevSettings::share_onium_counterion_mode
+/// (PARAM rev_share_onium_counterion; test_cases/revgfnff_q35/PREREG.md section 2.2).
+enum OniumCounterionMode : int {
+    ONIUM_CI_OFF = 0,                 ///< off / false: b2, parity alternative always allowed
+    ONIUM_CI_EN = 1,                  ///< en / true: Q34, partner holds an atom with Pauling EN > C
+    ONIUM_CI_ANY = 2,                 ///< any: partner holds an atom with Z > 1
+    ONIUM_CI_EN_NOPARITY_CHARGED = 3, ///< en_noparity_charged: Q_tot != 0 -> no parity route; else en
+    ONIUM_CI_EN_NEUTRAL = 4,          ///< en_neutral: Q_tot != 0 -> b2; else en
+    ONIUM_CI_ANY_NEUTRAL = 5,         ///< any_neutral: Q_tot != 0 -> b2; else any
+    ONIUM_CI_ANY_Q = 6                ///< any_q: partner Z > 1, odd, centre-free, any rounded charge
+};
+
 struct RevSettings {
     bool enabled = false;
     bool bond_weight = true;      ///< bond well  x  b_ij
@@ -513,7 +525,15 @@ struct RevSettings {
     /// count, Qf <= 0, no centre, at least one atom with Pauling EN above carbon's) as such components; otherwise none
     /// of them passes through parity (Qf >= 1 is untouched). Separates H3O + H (radical pair) from NH4+ Cl-.
     /// false (default) = bitwise the state before. -gfnff.rev_share_onium_counterion.
-    bool share_onium_counterion = false;
+    /// Claude Generated (Dec 19, 2026, RWP-Q Q35, test_cases/revgfnff_q35/PREREG.md): the switch became a mode (String PARAM,
+    /// JSON bool still accepted: false = off, true = en). The modes differ in the partner predicate (en: an atom with Pauling
+    /// EN above carbon; any: an atom with Z > 1; q: Z > 1 and no sign test on the partner charge) and in a system-charge gate
+    /// (Q_tot = rounded sum of the topological charges): 0 off (b2), 1 en (Q34), 2 any, 3 en_noparity_charged (no parity
+    /// route when Q_tot != 0), 4 en_neutral (check only when Q_tot == 0), 5 any_neutral, 6 any_q (enum OniumCounterionMode).
+    int share_onium_counterion_mode = 0;
+    /// Claude Generated (Dec 19, 2026, RWP-Q Q35): system charge (GFNFF::m_charge), set with closed_shell; read only to check
+    /// the rounded topological charge sum of the charge-gated counter-ion modes (warning once on a mismatch).
+    int system_charge = 0;
     /// Claude Generated (Oct 17, 2026): uhf == 0 and (sum Z - charge) even; set per molecule by
     /// GFNFF::fillRevPerAtom(). Read only by the onium rule.
     bool closed_shell = true;

@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Test: rev_share_onium_counterion (RWP-Q Q34): counter-ion check of the odd-electron clause of the onium rule
+# Test: rev_share_onium_counterion (RWP-Q Q34, modes Q35): counter-ion check of the odd-electron clause of the onium rule
 # Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
 # Claude Generated (Dec 19, 2026) - AI-generated, machine-tested; human production testing pending
 # test_cases/revgfnff_q34/PREREG.md, docs/REV_GFNFF_Q34_ONIUM_ODD_ELECTRON_2026-12-19.md
@@ -12,6 +12,13 @@
 #   2. radical pair: on == off (1e-10 Eh), and on differs from b2 by >= 10 kcal/mol (the parity clause fired under b2)
 #   3. ion pair: on == b2 (md5; the acetate O is a counter-anion candidate, the onium rule stays)
 #   4. FD gate (all coordinates, h = 1e-4 A) < 1e-6 Eh/A for on at the radical pair
+# Q35 (Dec 19, 2026, mode string; test_cases/revgfnff_q35/PREREG.md K6), library structures methyl-radical.w4-11 and
+# allyl-fragment.wcpt18-ts6h2o placed 6 A from NH4 along -z (P4 NH4 + CH3, P3 NH4 + C3H5, neutral):
+#   5. legacy true == en and legacy false == off (md5, radical pair and ion pair)
+#   6. every new mode (any, en_noparity_charged, en_neutral, any_neutral, any_q): NH4 + H == rule off (1e-10 Eh)
+#   7. positive controls P3, P4: b2 differs from rule off (the parity clause fires), any / any_neutral / any_q == b2 (md5),
+#      en == rule off (the registered blind spot of en)
+#   8. an unknown mode is an error (no gradient file); FD gate of any_q at P3
 
 set -e
 
@@ -91,6 +98,38 @@ else:
     check("radical pair: on differs from b2 by >= 10 kcal/mol", abs(d) >= 10.0, f"{d:+.2f} kcal/mol")
     check("ion pair: on == b2 (md5)", R[("ion", "on")]["md5"] == R[("ion", "b2")]["md5"], f"{R[('ion', 'on')]['md5'][:12]} {R[('ion', 'b2')]['md5'][:12]}")
 fd(ON, S1, Y1, R[("rad", "on")]["G"], "FD gate on at the radical pair")
+
+# ---- Q35 modes
+def mode(m): return ["-gfnff.rev_share_onium_counterion", m]
+def shifted(path, dz=-6.0):
+    S, Y = load(path); return S, [[a, b, c + dz] for a, b, c in Y]
+S0, Y0 = load("ammonium.ideal-td.xyz")
+Sm, Ym = shifted("methyl-radical.w4-11.xyz"); Sa, Ya = shifted("allyl-fragment.wcpt18-ts6h2o.xyz")
+P4 = (S0 + Sm, Y0 + Ym); P3 = (S0 + Sa, Y0 + Ya)
+for s, S, Y in (("rad", S1, Y1), ("ion", S2, Y2)):
+    en = sp(mode("en"), S, Y); off = sp(mode("off"), S, Y)
+    check(f"legacy true == en ({s})", en["md5"] == R[(s, "on")]["md5"] and not en["md5"].startswith("FAIL"), f"{en['md5'][:12]} {R[(s, 'on')]['md5'][:12]}")
+    check(f"legacy false == off ({s})", off["md5"] == R[(s, "swoff")]["md5"] and not off["md5"].startswith("FAIL"), f"{off['md5'][:12]} {R[(s, 'swoff')]['md5'][:12]}")
+NEWMODES = ("any", "en_noparity_charged", "en_neutral", "any_neutral", "any_q")
+for m in NEWMODES:
+    e = sp(mode(m), S1, Y1)["E"]
+    ok = e is not None and E.get(("rad", "ruleoff")) is not None and abs(e - E[("rad", "ruleoff")]) < 1e-10
+    check(f"radical pair NH4 + H: {m} == onium rule off", ok, f"{m} {e} off {E.get(('rad', 'ruleoff'))}")
+PC = {}
+for name, (S, Y) in (("P4 NH4+CH3", P4), ("P3 NH4+C3H5", P3)):
+    r = {a: sp(x, S, Y) for a, x in (("b2", []), ("ruleoff", RULEOFF), ("en", mode("en")), ("any", mode("any")),
+                                       ("any_neutral", mode("any_neutral")), ("any_q", mode("any_q")))}
+    PC[name] = r
+    if any(v["E"] is None for v in r.values()):
+        check(f"{name}: all single points ran", False, str({a: v["md5"][:12] for a, v in r.items()})); continue
+    d = (r["b2"]["E"] - r["ruleoff"]["E"]) * K
+    check(f"{name}: b2 differs from rule off by >= 10 kcal/mol (parity clause fires)", abs(d) >= 10.0, f"{d:+.2f} kcal/mol")
+    for m in ("any", "any_neutral", "any_q"):
+        check(f"{name}: {m} == b2 (md5)", r[m]["md5"] == r["b2"]["md5"], f"{r[m]['md5'][:12]} {r['b2']['md5'][:12]}")
+    check(f"{name}: en == rule off (registered blind spot)", abs(r["en"]["E"] - r["ruleoff"]["E"]) < 1e-10, f"en {r['en']['E']} off {r['ruleoff']['E']}")
+bad = sp(mode("no_such_mode"), S1, Y1)
+check("unknown mode is an error", bad["E"] is None, bad["md5"])
+fd(mode("any_q"), P3[0], P3[1], PC["P3 NH4+C3H5"]["any_q"]["G"], "FD gate any_q at P3 NH4 + C3H5")
 sys.exit(1 if fails else 0)
 PYEOF
     local rc=$?

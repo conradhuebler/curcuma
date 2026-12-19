@@ -1,2 +1,4 @@
 ammonium.ideal-td
 acetate-ammonium-6a
+methyl-radical.w4-11
+allyl-fragment.wcpt18-ts6h2o

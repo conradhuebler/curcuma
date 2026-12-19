@@ -279,6 +279,26 @@
    "notes": "Copied unchanged from test_cases/GMTKN55-testset/AHB21/2/struc.xyz (scripts/fetch_testset.py fetch gmtkn55)"
   },
   {
+   "id": "allyl-fragment.wcpt18-ts6h2o",
+   "class": "small",
+   "file": "small/allyl-fragment.wcpt18-ts6h2o.xyz",
+   "format": "xyz",
+   "formula": "C3H5",
+   "natoms": 8,
+   "frames": 1,
+   "charge": 0,
+   "spin": 1,
+   "role": "non-equilibrium",
+   "size_bytes": 834,
+   "sha256": "2287fde2220e4351c6c42554a3a3f309528f95e10c278e6f9d9d565f90ca6880",
+   "provenance": {
+    "kind": "constructed",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset WCPT18, structure ts6h2o",
+    "description": "C3H5 fragment cut from the transition state WCPT18/ts6h2o (atoms 1, 2, 3, 4, 6, 10, 11, 12; coordinates unchanged); partner of the Q35 onium-radical positive control NH4 + C3H5 (test cli_gfnff_38)"
+   },
+   "derived_from": "GMTKN55 WCPT18 ts6h2o"
+  },
+  {
    "id": "amide-water30",
    "class": "clusters",
    "file": "clusters/amide-water30.xyz",
@@ -2337,6 +2357,25 @@
     "description": "methyl alpha-D-glucopyranoside by configuration analysis (scripts/pyranoside_stereo.py: D, gluco, alpha); former test_cases/c6h12o6/aGlu.xyz, comment line holds only the energy -725.737126388319 (level not recorded); sibling of methyl-a-d-galactopyranoside"
    },
    "legacy": true
+  },
+  {
+   "id": "methyl-radical.w4-11",
+   "class": "small",
+   "file": "small/methyl-radical.w4-11.xyz",
+   "format": "xyz",
+   "formula": "CH3",
+   "natoms": 4,
+   "frames": 1,
+   "charge": 0,
+   "spin": 1,
+   "role": "equilibrium",
+   "size_bytes": 507,
+   "sha256": "c874ff8188e6dc39e721d855d9d6782d0e79dba8bb69e40e9c3598acf249e28a",
+   "provenance": {
+    "kind": "database",
+    "reference": "Goerigk, Hansen, Bauer, Ehrlich, Najibi, Grimme, Phys. Chem. Chem. Phys. 19, 32184 (2017), GMTKN55 subset W4-11, structure ch3",
+    "description": "methyl radical CH3 (planar, C-H 1.078 A), UHF 1 in GMTKN55; partner of the Q35 onium-radical positive control NH4 + CH3 (test cli_gfnff_38)"
+   }
   },
   {
    "id": "methylamide-water25",
