@@ -1463,7 +1463,8 @@ void FFWorkspace::calcCoulombEwaldImpl(int p)
     auto& acc = m_accumulators[p];
     const int T = m_num_threads;
     // Dec 2026 (lgfnff, experimental): the mesh sum is evaluated once (partition 0, own threads)
-    if (auto* pme = curcuma::ewald::PmeHostOps::instanceIfEnabled(T); pme && acc.coulomb_potentials.size() != m_natoms) {
+    if (auto* pme = m_pme_host; pme && acc.coulomb_potentials.size() != m_natoms) {
+        pme->setThreads(T);
         if (p != 0)
             return;
         Matrix before;

@@ -32,6 +32,7 @@
 #include "gfnff_parameters.h"
 #include "ff_terms.h"  // Bond, Angle, Dihedral, Inversion, vdW, EQ, CNDerivStore, GeoGradMatrix
 #include "src/tools/pbc_utils.h"  // PBCUtils::OrthoCell (Nov 2026, A1)
+#include "pme.h"                // PmeHostOps (Dec 19, 2026)
 #include "ewald.h"                // curcuma::ewald::EwaldSum, periodic GFN-FF Coulomb (Nov 2026, B2)
 
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
@@ -478,6 +479,8 @@ public:
     /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3a): device back end of evaluateEwaldCoulomb() (CUDA hybrid;
     /// not owned, nullptr = CPU). calculate() never uses it.
     void setEwaldDeviceOps(curcuma::ewald::EwaldDeviceOps* dev) { m_ewald_device = dev; }
+    /// Host PME of the owning GFNFF (nullptr = direct Ewald), not owned. Claude Generated (Dec 19, 2026).
+    void setPmeHostOps(curcuma::ewald::PmeHostOps* pme) { m_pme_host = pme; }
     bool ewaldActive() const { return m_coulomb_ewald && m_ewald != nullptr; }
     const curcuma::ewald::EwaldSum* ewald() const { return m_ewald.get(); }
     /// Also accumulate dE_pair/dq_i (periodic Coulomb pair energy only, for the periodic EEQ, B3).
@@ -771,6 +774,7 @@ private:
     /// P1 (Nov 2026): pair list, real-space kernel values and phase table of the current geometry, shared with the
     /// periodic EEQ solver when GFNFF hands both the same object (setEwaldGeometryCache); else private.
     std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache;
+    curcuma::ewald::PmeHostOps* m_pme_host = nullptr;          ///< host PME of the owning GFNFF, not owned
     curcuma::ewald::EwaldDeviceOps* m_ewald_device = nullptr;  ///< A2/S3a: device Ewald of evaluateEwaldCoulomb (not owned)
     size_t m_ewald_kernel_cap_bytes = size_t(1024) << 20; ///< P1: memory cap of the stored kernel (ewald_kernel_cache_mb)
     curcuma::ewald::EwaldEnergyTerms m_ewald_terms;   ///< result split of the last calculate()

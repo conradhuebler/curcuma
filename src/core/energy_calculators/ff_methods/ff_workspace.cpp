@@ -634,8 +634,10 @@ double FFWorkspace::calculate(bool gradient)
         };
         const int T = (m_pool && m_num_threads > 1) ? m_num_threads : 1;
         // Dec 2026 (lgfnff, experimental): with PME the mesh object holds pair list and mesh data of this geometry
-        if (auto* pme = curcuma::ewald::PmeHostOps::instanceIfEnabled(T); pme && !m_want_coulomb_potentials)
+        if (auto* pme = m_pme_host; pme && !m_want_coulomb_potentials) {
+            pme->setThreads(T);
             pme->prepare(*m_ewald, pos, m_coul_alp);
+        }
         else
             m_ewald->buildGeometryCache(pos, &m_coul_alp, *m_ewald_cache, m_ewald_kernel_cap_bytes, T,
                 T > 1 ? curcuma::ewald::EwaldParallelFor(run) : curcuma::ewald::EwaldParallelFor());

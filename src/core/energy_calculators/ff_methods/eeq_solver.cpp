@@ -7543,7 +7543,7 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         // stopping rule) is this code in both cases. A device failure restarts the solve on the CPU path, counted.
         // Dec 2026 (lgfnff, experimental): without a device back end, CURCUMA_GFNFF_PME=1 puts the mesh sum behind the same interface
         curcuma::ewald::EwaldDeviceOps* const ewald_ops = m_ewald_device ? m_ewald_device
-            : static_cast<curcuma::ewald::EwaldDeviceOps*>(curcuma::ewald::PmeHostOps::instanceIfEnabled(T));
+            : static_cast<curcuma::ewald::EwaldDeviceOps*>(pmeHost(T));
         bool use_device = ewald_ops != nullptr;
         double setup_ms = 0.0;
         const auto t_setup = std::chrono::steady_clock::now();
@@ -7769,7 +7769,7 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
             static const curcuma::ewald::EwaldGeometryCache empty_cache;
             const PeriodicEEQOperator op(*m_ewald, m_periodic_last_on_device ? empty_cache : *m_ewald_cache, alpha_corrected,
                 diag_local, pool, T, m_periodic_last_on_device ? (m_ewald_device ? m_ewald_device
-                    : static_cast<curcuma::ewald::EwaldDeviceOps*>(curcuma::ewald::PmeHostOps::instanceIfEnabled(T))) : nullptr);
+                    : static_cast<curcuma::ewald::EwaldDeviceOps*>(pmeHost(T))) : nullptr);
             try {
                 Aq = op.apply(new_charges);
             } catch (const EwaldDeviceFailure&) {

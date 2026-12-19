@@ -3205,6 +3205,7 @@ private:
     bool m_pme = false;               ///< Dec 2026: PARAM pme
     double m_pme_spacing = 1.0;       ///< Dec 2026: PARAM pme_spacing (Bohr)
     int m_pme_order = 6;              ///< Dec 2026: PARAM pme_order
+    std::shared_ptr<curcuma::ewald::PmeHostOps> m_pme_host;  ///< Dec 19, 2026: host PME of this instance (null without pme); shared with the EEQ solver and the workspace
     double m_ewald_alpha = 0.0;       ///< Nov 2026 (B2): PARAM ewald_alpha, 0 = from the tolerance
     double m_ewald_kernel_cache_mb = 1024.0;  ///< Nov 2026 (P1): PARAM ewald_kernel_cache_mb
     std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache;  ///< Nov 2026 (P1): geometry data shared by the EEQ solver and the workspace

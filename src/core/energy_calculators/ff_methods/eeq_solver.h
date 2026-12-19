@@ -31,6 +31,7 @@
 #include "src/core/config_manager.h"
 #include "src/core/parameter_macros.h"
 #include "src/core/charge_extrapolation.h"
+#include "pme.h"              // PmeHostOps (Dec 19, 2026)
 #include "ewald.h"              // periodic EEQ matrix (B3, Nov 2026): EwaldSum, EwaldParameters
 #include "src/tools/pbc_utils.h"
 #include "gfnff_cutoffs.h"      // Dec 2026 (LG0a): GFNFFCutoffs::kEEQCutoffMinAtoms
@@ -626,6 +627,14 @@ public:
     /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3b): device back end of the matrix-free periodic pcg operator
     /// (CUDA hybrid; not owned, nullptr = CPU gathers). The CG stays here; a device failure is a counted fallback.
     void setEwaldDeviceOps(curcuma::ewald::EwaldDeviceOps* dev) { m_ewald_device = dev; }
+    /// Host PME of the owning GFNFF (nullptr = direct Ewald), not owned. Claude Generated (Dec 19, 2026).
+    void setPmeHostOps(curcuma::ewald::PmeHostOps* pme) { m_pme_host = pme; }
+    /// The host PME of this solver's GFNFF set for `threads` threads, nullptr without PME.
+    curcuma::ewald::PmeHostOps* pmeHost(int threads) const
+    {
+        if (m_pme_host) m_pme_host->setThreads(threads);
+        return m_pme_host;
+    }
     /// True when the last matrix-free periodic solve ran its operator on the device.
     bool lastPeriodicOnDevice() const { return m_periodic_last_on_device; }
     /// Diagnostics of the last periodic Phase-2 solve: CG iterations (0 on the dense path), solve time, path name.
@@ -1461,6 +1470,7 @@ private:
     std::string m_periodic_path;                        ///< "dense cholesky", "matrix-free pcg", ...
     PeriodicSolveProfile m_periodic_profile;            ///< P1: time split of the last matrix-free solve
     std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache; ///< P1: shared with the workspace (else private)
+    curcuma::ewald::PmeHostOps* m_pme_host = nullptr;         ///< host PME of the owning GFNFF, not owned
     curcuma::ewald::EwaldDeviceOps* m_ewald_device = nullptr; ///< A2/S3b: device operator (CUDA hybrid), not owned
     bool m_periodic_last_on_device = false;             ///< A2/S3b: the last pcg solve used m_ewald_device
     size_t m_ewald_kernel_cap = size_t(1024) << 20;     ///< P1: cap of the stored real-space kernel (bytes)

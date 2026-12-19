@@ -123,7 +123,9 @@
 
 // 44 (Dec 2026): EEQSolver gained m_ppcg_sparse (constant + sparse Phase-1 matrix).
 // 45 = Dec 2026, lgfnff: EwaldDeviceOps::configurePme (new virtual), FFWorkspaceGPU::setD4PairFP32.
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 45
+// 46 = Dec 19 2026: GFNFF gained m_pme_host (PmeHostOps per instance instead of a process-wide singleton), EEQSolver and
+//      FFWorkspace gained m_pme_host (pointer).
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 46
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \
