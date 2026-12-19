@@ -1,0 +1,3327 @@
+{
+ "binary": "/home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m_cuda/curcuma",
+ "structures": [
+  [
+   "PA/A9_Me2NH",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q2b_evb/f110_sp/A9_Me2NH/s.xyz",
+   0
+  ],
+  [
+   "WCPT18/ts7h2o",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/WCPT18/ts7h2o/struc.xyz",
+   0
+  ],
+  [
+   "W4-11/sif4",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/W4-11/sif4/struc.xyz",
+   0
+  ],
+  [
+   "PX13/nh3_4",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/PX13/nh3_4/struc.xyz",
+   0
+  ],
+  [
+   "S66/13",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/S66/13/struc.xyz",
+   0
+  ],
+  [
+   "BH76/ch3cl",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/BH76/ch3cl/struc.xyz",
+   0
+  ],
+  [
+   "PA/A9_Me2P",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q2b_evb/f110_sp/A9_Me2P/s.xyz",
+   -1
+  ],
+  [
+   "IL16/231B",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/IL16/231B/struc.xyz",
+   -1
+  ],
+  [
+   "AHB21/11",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/AHB21/11/struc.xyz",
+   -1
+  ],
+  [
+   "BH76/fch3clcomp1",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/BH76/fch3clcomp1/struc.xyz",
+   -1
+  ],
+  [
+   "IL16/214B",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/IL16/214B/struc.xyz",
+   -1
+  ],
+  [
+   "IL16/213A",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/IL16/213A/struc.xyz",
+   1
+  ],
+  [
+   "PA26/c2f6p",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/PA26/c2f6p/struc.xyz",
+   1
+  ],
+  [
+   "PArel/h4p2o72",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/PArel/h4p2o72/struc.xyz",
+   1
+  ],
+  [
+   "PA/A9_C2H5",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q2b_evb/f110_sp/A9_C2H5/s.xyz",
+   1
+  ],
+  [
+   "IL16/228A",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/IL16/228A/struc.xyz",
+   1
+  ],
+  [
+   "react/ch3nh_m",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q15/frames/ch3nh_m.xyz",
+   -1
+  ],
+  [
+   "react/h3o_w30",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q7/structs/h3o_w30.xyz",
+   1
+  ],
+  [
+   "react/cl_w30",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q7/structs/cl_w30.xyz",
+   -1
+  ],
+  [
+   "react/clch3cl_sn2ts",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/structures/clusters/chloride-ch3cl.sn2-ts.xyz",
+   -1
+  ]
+ ],
+ "table": {
+  "PA/A9_Me2NH": {
+   "q": 0,
+   "natoms": 10,
+   "B0": {
+    "dE": 1.6209256159527285e-14,
+    "dg": 9.305056725139593e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "skiph_off": {
+    "dE": 1.6209256159527285e-14,
+    "dg": 9.305056725139593e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (10 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (10 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "anion_hyb": {
+    "dE": 1.6209256159527285e-14,
+    "dg": 9.305056725139593e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 1.6209256159527285e-14,
+    "dg": 9.305056725139593e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 1.6209256159527285e-14,
+    "dg": 9.305056725139593e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "react": {
+    "dE": 1.6209256159527285e-14,
+    "dg": 9.305056725139593e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (10 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   }
+  },
+  "WCPT18/ts7h2o": {
+   "q": 0,
+   "natoms": 8,
+   "B0": {
+    "dE": 2.4646951146678475e-14,
+    "dg": 1.1857702320039465e-13,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "skiph_off": {
+    "dE": 2.4646951146678475e-14,
+    "dg": 1.1857702320039465e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (8 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (8 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "anion_hyb": {
+    "dE": 2.4646951146678475e-14,
+    "dg": 1.1857702320039465e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 2.4646951146678475e-14,
+    "dg": 1.1857702320039465e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 2.4646951146678475e-14,
+    "dg": 1.1857702320039465e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "react": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8493153419657749,
+     -0.8461890982403709
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (8 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.8493153419657749,
+     -0.8461890982403709
+    ]
+   }
+  },
+  "W4-11/sif4": {
+   "q": 0,
+   "natoms": 5,
+   "B0": {
+    "dE": 5.662137425588298e-15,
+    "dg": 1.0044719550179631e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "skiph_off": {
+    "dE": 5.662137425588298e-15,
+    "dg": 1.0044719550179631e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (5 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (5 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "anion_hyb": {
+    "dE": 5.662137425588298e-15,
+    "dg": 1.0044719550179631e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 5.662137425588298e-15,
+    "dg": 1.0044719550179631e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 5.662137425588298e-15,
+    "dg": 1.0044719550179631e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "react": {
+    "dE": 5.662137425588298e-15,
+    "dg": 1.0044719550179631e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (5 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   }
+  },
+  "PX13/nh3_4": {
+   "q": 0,
+   "natoms": 16,
+   "B0": {
+    "dE": 8.970602038971265e-14,
+    "dg": 4.678896159404644e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "skiph_off": {
+    "dE": 8.970602038971265e-14,
+    "dg": 4.678896159404644e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (16 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (16 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "anion_hyb": {
+    "dE": 8.970602038971265e-14,
+    "dg": 4.678896159404644e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 8.970602038971265e-14,
+    "dg": 4.678896159404644e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 8.970602038971265e-14,
+    "dg": 4.678896159404644e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "react": {
+    "dE": 8.970602038971265e-14,
+    "dg": 4.678896159404644e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (16 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   }
+  },
+  "S66/13": {
+   "q": 0,
+   "natoms": 18,
+   "B0": {
+    "dE": 2.398081733190338e-14,
+    "dg": 2.16458795332386e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "skiph_off": {
+    "dE": 2.398081733190338e-14,
+    "dg": 2.16458795332386e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (18 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (18 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "anion_hyb": {
+    "dE": 2.398081733190338e-14,
+    "dg": 2.16458795332386e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 2.398081733190338e-14,
+    "dg": 2.16458795332386e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 2.398081733190338e-14,
+    "dg": 2.16458795332386e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "react": {
+    "dE": 2.398081733190338e-14,
+    "dg": 2.16458795332386e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (18 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   }
+  },
+  "BH76/ch3cl": {
+   "q": 0,
+   "natoms": 5,
+   "B0": {
+    "dE": 2.886579864025407e-15,
+    "dg": 4.829470157119431e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "skiph_off": {
+    "dE": 2.886579864025407e-15,
+    "dg": 4.829470157119431e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (5 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (5 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "anion_hyb": {
+    "dE": 2.886579864025407e-15,
+    "dg": 4.829470157119431e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 2.886579864025407e-15,
+    "dg": 4.829470157119431e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 2.886579864025407e-15,
+    "dg": 4.829470157119431e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "react": {
+    "dE": 2.886579864025407e-15,
+    "dg": 4.829470157119431e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (5 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   }
+  },
+  "PA/A9_Me2P": {
+   "q": -1,
+   "natoms": 9,
+   "B0": {
+    "dE": 1.3322676295501878e-14,
+    "dg": 9.478529072737274e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "skiph_off": {
+    "dE": 1.3322676295501878e-14,
+    "dg": 9.478529072737274e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (9 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (9 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "anion_hyb": {
+    "dE": 1.3322676295501878e-14,
+    "dg": 9.457712391025552e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.1573120440202196,
+     -2.1553072977453325
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 1.2878587085651816e-14,
+    "dg": 9.47505962578532e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.170882092698206,
+     -2.1687511881034767
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 1.3322676295501878e-14,
+    "dg": 9.478529072737274e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.1596577778901773,
+     -2.1576314555308715
+    ]
+   },
+   "react": {
+    "dE": 1.3322676295501878e-14,
+    "dg": 9.478529072737274e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (9 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   }
+  },
+  "IL16/231B": {
+   "q": -1,
+   "natoms": 8,
+   "B0": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.5664552988070568e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "skiph_off": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.5664552988070568e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (8 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (8 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "anion_hyb": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.5664552988070568e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.5664552988070568e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.5664552988070568e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "react": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.419844211153888,
+     -2.418631028550789
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (8 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.419844211153888,
+     -2.418631028550789
+    ]
+   }
+  },
+  "AHB21/11": {
+   "q": -1,
+   "natoms": 7,
+   "B0": {
+    "dE": 1.4654943925052066e-14,
+    "dg": 2.0761170560490427e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "skiph_off": {
+    "dE": 1.4654943925052066e-14,
+    "dg": 2.0761170560490427e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (7 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (7 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "anion_hyb": {
+    "dE": 1.4654943925052066e-14,
+    "dg": 2.0761170560490427e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 1.4654943925052066e-14,
+    "dg": 2.0761170560490427e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 1.4654943925052066e-14,
+    "dg": 2.0761170560490427e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "react": {
+    "dE": 1.4210854715202004e-14,
+    "dg": 2.0598106553748607e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.2320995496352225,
+     -2.2296956721057257
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (7 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   }
+  },
+  "BH76/fch3clcomp1": {
+   "q": -1,
+   "natoms": 6,
+   "B0": {
+    "dE": 4.218847493575595e-15,
+    "dg": 1.9331758416285538e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "skiph_off": {
+    "dE": 4.218847493575595e-15,
+    "dg": 1.9331758416285538e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "anion_hyb": {
+    "dE": 4.218847493575595e-15,
+    "dg": 1.9331758416285538e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 4.218847493575595e-15,
+    "dg": 1.9331758416285538e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 4.218847493575595e-15,
+    "dg": 1.9331758416285538e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "react": {
+    "dE": 4.218847493575595e-15,
+    "dg": 3.3861802251067274e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.6286976972869538,
+     -1.6295921334244183
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   }
+  },
+  "IL16/214B": {
+   "q": -1,
+   "natoms": 5,
+   "B0": {
+    "dE": 5.551115123125783e-15,
+    "dg": 2.01574867908505e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "skiph_off": {
+    "dE": 5.551115123125783e-15,
+    "dg": 2.01574867908505e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (5 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (5 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "anion_hyb": {
+    "dE": 5.551115123125783e-15,
+    "dg": 2.01574867908505e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 5.551115123125783e-15,
+    "dg": 2.01574867908505e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 5.551115123125783e-15,
+    "dg": 2.01574867908505e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "react": {
+    "dE": 5.551115123125783e-15,
+    "dg": 2.01574867908505e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (5 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   }
+  },
+  "IL16/213A": {
+   "q": 1,
+   "natoms": 14,
+   "B0": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.205105873569039e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "skiph_off": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.205105873569039e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (14 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (14 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "anion_hyb": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.205105873569039e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.205105873569039e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.205105873569039e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "react": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.205105873569039e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (14 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   }
+  },
+  "PA26/c2f6p": {
+   "q": 1,
+   "natoms": 9,
+   "B0": {
+    "dE": 7.827072323607354e-15,
+    "dg": 6.608602554081244e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "skiph_off": {
+    "dE": 7.827072323607354e-15,
+    "dg": 5.79813974610488e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.34763986105080963,
+     0.34786963087320183
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (9 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (9 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "anion_hyb": {
+    "dE": 7.827072323607354e-15,
+    "dg": 6.608602554081244e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 7.827072323607354e-15,
+    "dg": 6.608602554081244e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 7.827072323607354e-15,
+    "dg": 6.608602554081244e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "react": {
+    "dE": 7.827072323607354e-15,
+    "dg": 6.608602554081244e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (9 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   }
+  },
+  "PArel/h4p2o72": {
+   "q": 1,
+   "natoms": 14,
+   "B0": {
+    "dE": 1.3933298959045715e-14,
+    "dg": 2.0310142456736457e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "skiph_off": {
+    "dE": 1.3933298959045715e-14,
+    "dg": 2.0310142456736457e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (14 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (14 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "anion_hyb": {
+    "dE": 1.3933298959045715e-14,
+    "dg": 2.0310142456736457e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 1.3933298959045715e-14,
+    "dg": 2.0310142456736457e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 1.3933298959045715e-14,
+    "dg": 2.0310142456736457e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "react": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (14 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   }
+  },
+  "PA/A9_C2H5": {
+   "q": 1,
+   "natoms": 7,
+   "B0": {
+    "dE": 8.715250743307479e-15,
+    "dg": 2.161881784701336e-13,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "skiph_off": {
+    "dE": 8.715250743307479e-15,
+    "dg": 2.161881784701336e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (7 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (7 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "anion_hyb": {
+    "dE": 8.715250743307479e-15,
+    "dg": 2.161881784701336e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 8.715250743307479e-15,
+    "dg": 2.161881784701336e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 8.715250743307479e-15,
+    "dg": 2.161881784701336e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "react": {
+    "dE": 8.715250743307479e-15,
+    "dg": 2.161881784701336e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (7 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   }
+  },
+  "IL16/228A": {
+   "q": 1,
+   "natoms": 11,
+   "B0": {
+    "dE": 3.885780586188048e-15,
+    "dg": 1.2545520178264269e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "skiph_off": {
+    "dE": 3.885780586188048e-15,
+    "dg": 1.2545520178264269e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (11 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (11 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "anion_hyb": {
+    "dE": 3.885780586188048e-15,
+    "dg": 1.2545520178264269e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 3.885780586188048e-15,
+    "dg": 1.2545520178264269e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 3.885780586188048e-15,
+    "dg": 1.2545520178264269e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "react": {
+    "dE": 3.885780586188048e-15,
+    "dg": 1.2545520178264269e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (11 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   }
+  },
+  "react/ch3nh_m": {
+   "q": -1,
+   "natoms": 6,
+   "B0": {
+    "dE": 1.5543122344752192e-15,
+    "dg": 1.329492071988625e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "skiph_off": {
+    "dE": 1.5543122344752192e-15,
+    "dg": 1.329492071988625e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "anion_hyb": {
+    "dE": 1.5543122344752192e-15,
+    "dg": 1.3156142841808105e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8420814193278796,
+     -1.8421953452343254
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 1.5543122344752192e-15,
+    "dg": 1.3239409568654992e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.9006865014674816,
+     -1.900826594401431
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 1.5543122344752192e-15,
+    "dg": 1.27675647831893e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.871770311211294,
+     -1.8719180553541053
+    ]
+   },
+   "react": {
+    "dE": 1.5543122344752192e-15,
+    "dg": 1.329492071988625e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   }
+  },
+  "react/h3o_w30": {
+   "q": 1,
+   "natoms": 94,
+   "B0": {
+    "dE": 6.323830348264892e-13,
+    "dg": 5.804298014444598e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "skiph_off": {
+    "dE": 6.323830348264892e-13,
+    "dg": 5.804298014444598e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (94 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (94 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "anion_hyb": {
+    "dE": 6.323830348264892e-13,
+    "dg": 5.804298014444598e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 6.323830348264892e-13,
+    "dg": 5.804298014444598e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 6.323830348264892e-13,
+    "dg": 5.804298014444598e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "react": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796451,
+     -9.425725730322764
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (94 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   }
+  },
+  "react/cl_w30": {
+   "q": -1,
+   "natoms": 91,
+   "B0": {
+    "dE": 7.371880883511039e-13,
+    "dg": 5.94177484991576e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "skiph_off": {
+    "dE": 7.371880883511039e-13,
+    "dg": 5.94177484991576e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (91 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (91 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "anion_hyb": {
+    "dE": 7.371880883511039e-13,
+    "dg": 5.94177484991576e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 7.371880883511039e-13,
+    "dg": 5.94177484991576e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 7.371880883511039e-13,
+    "dg": 5.94177484991576e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "react": {
+    "dE": 7.194245199571014e-13,
+    "dg": 5.925034768372583e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264405,
+     -11.389015342129202
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: revgfnff react with react_frag_charge_ensemble is not implemented on the GPU hybrid (rev_gpu_react), calculation on the CPU' (91 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 3,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   }
+  },
+  "react/clch3cl_sn2ts": {
+   "q": -1,
+   "natoms": 6,
+   "B0": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512790772653326,
+     -1.5148717001101792
+    ]
+   },
+   "skiph_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.5318880558243657,
+     -1.5334002950131305
+    ]
+   },
+   "onium_any_q": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512790772653326,
+     -1.5148717001101792
+    ]
+   },
+   "onium_any_neutral": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512790772653326,
+     -1.5148717001101792
+    ]
+   },
+   "anion_hyb": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512761351297789,
+     -1.5148422951233478
+    ]
+   },
+   "anion_hyb_keep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.5127873874987932,
+     -1.5148683171253963
+    ]
+   },
+   "anion_hyb_factor": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512761351297789,
+     -1.5148422951233478
+    ]
+   },
+   "react": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.4438430550507362,
+     -1.443480051554881
+    ]
+   },
+   "react_heavy_split": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.4722423732535395,
+     -1.4713056542752434
+    ]
+   }
+  }
+ }
+}

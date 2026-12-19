@@ -1,0 +1,6 @@
+H3O+H off          acts dE 0.000e+00 Eh; CPU-GPU dE 8.94e-15 dg 1.58e-14; GPU_Total frames 2; fallback lines 0; strict rc 0
+H3O+H any_q        acts dE 2.079e-01 Eh; CPU-GPU dE 0.00e+00 dg 0.00e+00; GPU_Total frames 0; fallback lines 1; strict rc 3
+H3O+H any_neutral  acts dE 2.079e-01 Eh; CPU-GPU dE 0.00e+00 dg 0.00e+00; GPU_Total frames 0; fallback lines 1; strict rc 3
+NH4+H off          acts dE 0.000e+00 Eh; CPU-GPU dE 9.44e-15 dg 1.03e-15; GPU_Total frames 2; fallback lines 0; strict rc 0
+NH4+H any_q        acts dE 2.417e-01 Eh; CPU-GPU dE 0.00e+00 dg 0.00e+00; GPU_Total frames 0; fallback lines 1; strict rc 3
+NH4+H any_neutral  acts dE 2.417e-01 Eh; CPU-GPU dE 0.00e+00 dg 0.00e+00; GPU_Total frames 0; fallback lines 1; strict rc 3

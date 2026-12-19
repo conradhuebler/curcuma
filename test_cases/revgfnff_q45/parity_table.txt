@@ -1,0 +1,10 @@
+arm                    n  acts     maxdE     maxdg  fb(gpu)  strict3  hyb fail
+B0                    20     0  7.37e-13  2.16e-13        1        1   20 []
+skiph_off             20     2  7.37e-13  2.16e-13        1        1   20 []
+onium_any_q           20     0  0.00e+00  0.00e+00       20       20   20 []
+onium_any_neutral     20     0  0.00e+00  0.00e+00       20       20   20 []
+anion_hyb             20     3  7.37e-13  2.16e-13        1        1   20 []
+anion_hyb_keep        20     3  7.37e-13  2.16e-13        1        1   20 []
+anion_hyb_factor      20     3  7.37e-13  2.16e-13        1        1   20 []
+react                 20     4  7.19e-13  2.16e-13        0        0   20 []
+react_heavy_split     20     3  0.00e+00  0.00e+00       20       20   20 []
