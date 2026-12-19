@@ -11,7 +11,9 @@ Code: `GFNFF::buildFragSoftCoupling()`, `finishFragSoftSolve()`, `fragSoftGradie
 - With the switch, touching groups A, B exchange charge t_AB through a conductance c_AB = c0 s(b_AB), b_AB = sum of the
   narrow bond order (`rev_bo2_*`) over the A-B pairs, s = cubic smoothstep on [b_lo, b_hi] (exactly 0 below b_lo).
 - Charges minimise 1/2 q^T A q - chi^T q + sum t^2/(2c) subject to C q - B t = Q: KKT block [[A, C^T], [C, -L]], L the
-  weighted contact Laplacian, dense LU. The total of every contact-connected set stays exact.
+  weighted contact Laplacian, dense LU. The total of every contact-connected set stays exact. Where the projected PCG is
+  resolved (`auto` from 500 atoms, or `solve_method ppcg`) the same system is solved thin since Q48 (Dec 19, 2026): A + C^T
+  L_c^+ C per contact component, one constraint per component ([REV_GFNFF_Q48_THIN_EEQ_2026-12-19.md](REV_GFNFF_Q48_THIN_EEQ_2026-12-19.md)).
 - Energy: workspace energy at the soft charges plus sum c (lambda_A - lambda_B)^2 / 2 (not in the term table). Gradient:
   stationary in q and t, so only -1/2 (dlambda)^2 dc/db db/dx is added; FD gate passed (below).
 - Phase 1 (topology charges, bond/angle parameters, alpeeq, dgam) is unchanged: a geometry-dependent Phase-1 coupling
@@ -37,7 +39,7 @@ Code: `GFNFF::buildFragSoftCoupling()`, `finishFragSoftSolve()`, `fragSoftGradie
 
 ## Not tested
 MD (energy conservation), optimisations, react topology mode (switch inactive there), periodic cells (inactive), GPU (the device EEQ does
-not know the switch; whether `-gpu cuda` falls back or ignores it was not checked), metals, large systems (dense LU of size N + nfrag per step), Phase-1 coupling.
+not know the switch; whether `-gpu cuda` falls back or ignores it was not checked), metals, Phase-1 coupling; large systems run the thin path since Q48 (K2 there: 1968 atoms, n = 1).
 
 ## Uebernahme (20.11.2026, Orchestrator)
 

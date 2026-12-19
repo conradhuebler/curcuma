@@ -33,6 +33,17 @@ The thresholds are arguments: `-gfnff.eeq_ppcg_min_atoms`, `-gfnff.eeq_ppcg_min_
 `ldlt` equals `cholesky` for an SPD A_nn (every gas-phase system). It is not a fallback: for an indefinite A_nn (implicit-solvation reaction
 field) the robust path is the augmented-LU fallback of `cholesky`, which `ldlt` does not reproduce.
 
+## revgfnff hooks on the thin path (Q48, Dec 19, 2026)
+
+Claude Generated — 🤖 AI-generated, ⚙️ machine-tested; human production testing pending. Where Phase 2 resolves to the
+projected PCG (`auto` from `eeq_ppcg_min_atoms`, or `ppcg`), revgfnff uses the same storage as plain gfnff (packed from
+1024 atoms, `eeq_fp32`, `eeq_matrix_free`); its matrix hooks enter as a correction operator H of the CG
+(`Phase2HookOperator`, `eeq_solver.h`): `coulomb_14_oo_scale` and `eeq_phase2_reg` as pair entries, `rev_frag_soft_charge`
+as C^T L_c^+ C per contact component with one constraint per component, `rev_charge_model sqe` as a CG in pair space
+(`solveSplitChargeSystemOp`; only without a pair hook). Below the threshold nothing changed (bitwise). Still dense: SQE
+together with a pair hook, Phase-1 SQE (`rev_sqe_phase1`), `rev_react_p1_definite`. A failed thin solve takes the dense
+path of before for that step (warning, counter). Measurements: [REV_GFNFF_Q48_THIN_EEQ_2026-12-19.md](REV_GFNFF_Q48_THIN_EEQ_2026-12-19.md).
+
 ## Periodic cell (coulomb_ewald, B3, Nov 2026)
 
 Claude Generated — 🤖 AI-generated, ⚙️ machine-tested (`pbc_eeq_ewald`); human production testing pending. With a cell and
