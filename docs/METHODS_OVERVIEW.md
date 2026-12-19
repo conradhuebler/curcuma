@@ -12,6 +12,7 @@ and machine-tested; none is TESTED or APPROVED by the operator.
 |---|---|---|---|---|---|
 | `gfn2` | native xTB | analytic | cuda, rocm, vulkan | [SQM_VALIDATION.md](SQM_VALIDATION.md) | `-scf_*`, `-xtb.*` |
 | `gfn1` | native xTB | analytic | cuda, rocm, vulkan | [SQM_WP2_gfn1_accuracy.md](SQM_WP2_gfn1_accuracy.md) | `-scf_*`, `-xtb.*` |
+| `gfn1-in-gfnff`, `gfn2-in-gfnff` | native xTB region inside GFN-FF (subtractive QM/MM, mechanical embedding; closed shell, CPU) | analytic | no | [HYBRID_QM_FF.md](HYBRID_QM_FF.md) | `-xtb.hybrid_qm_atoms`, `-xtb.hybrid_qm_charge` |
 | `gfn1-pairs`, `gfn2-pairs` | native xTB, many-body expansion cut after pairs (assemblies of separate molecules; closed shell, gas phase, CPU) | analytic | no | [XTB_PAIRS.md](XTB_PAIRS.md) | `-xtb.pair_cutoff`, `-xtb.pair_switch`, `-xtb.fragment_sizes` |
 | `eht` | native | none | no | none | `-threads` |
 | `pm3`, `am1`, `mndo`, `pm6` | native NDDO | analytic | no | [MNDO_INTEGRALS.md](MNDO_INTEGRALS.md) | `-scf_*` |
