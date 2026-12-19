@@ -507,6 +507,13 @@ struct RevSettings {
     /// I already carry the period >= 3 octet-expansion cap. Per-corner constant (bond list), no chain rule.
     /// false (default) = bitwise the state before. -gfnff.rev_share_halonium_rule.
     bool share_halonium_rule = false;
+    /// rev-gfnff RWP-Q Q34 (Claude Generated, Dec 19, 2026, opt-in): counter-ion check of the parity alternative of
+    /// condition (d) of the onium and halonium rules. An odd-electron component with Qf < 1 is accepted as the cation of
+    /// a neutral ion pair only when the corner bond list holds at least as many counter-anion candidates (odd electron
+    /// count, Qf <= 0, no centre, at least one atom with Pauling EN above carbon's) as such components; otherwise none
+    /// of them passes through parity (Qf >= 1 is untouched). Separates H3O + H (radical pair) from NH4+ Cl-.
+    /// false (default) = bitwise the state before. -gfnff.rev_share_onium_counterion.
+    bool share_onium_counterion = false;
     /// Claude Generated (Oct 17, 2026): uhf == 0 and (sum Z - charge) even; set per molecule by
     /// GFNFF::fillRevPerAtom(). Read only by the onium rule.
     bool closed_shell = true;

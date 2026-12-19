@@ -35,6 +35,7 @@
 #include "gfnff_geometry.h"
 #include "src/core/units.h"
 #include "src/core/periodic_table.h" // PeriodicTable::getMetalType (onium rule, Oct 2026)
+#include "src/core/element_tables.h"  // CurcumaElements::PAULING_EN (onium counter-ion check, Dec 2026)
 #include "src/core/curcuma_logger.h"
 #include "src/core/math_compat.h"
 #include "src/core/energy_calculators/dispersion/d4_pair_c6.h"  // fused D4 pair C6 (Oct 2026)
@@ -3779,6 +3780,46 @@ void FFWorkspace::prepareWellForms()
 // arguments, so it can be evaluated outside a populated FFWorkspace (the rev-gfnff pair-validity
 // gate, GFNFF::findInvalidPairValidityPairs, calls it directly). Verbatim body of the loop this
 // replaced in prepareConservingShare() below - no behaviour change there.
+/**
+ * @brief Counter-ion check of the parity alternative of onium/halonium condition (d) (RevSettings::share_onium_counterion)
+ *
+ * Claude Generated (Dec 19, 2026, RWP-Q Q34, test_cases/revgfnff_q34/PREREG.md). In a neutral closed-shell system
+ * GFN-FF gives every fragment the charge 0, so condition (d) reads an odd electron count as "cation of an ion pair".
+ * The topology alone cannot tell NH4+ Cl- from the radical pair NH4 + H or from two hypervalent radicals (methanol-
+ * dimer collapse, CH3-OH2 + CH-OH2). This test asks for the partner that must hold the extra electron:
+ *   cation-by-parity component : has a centre (after conditions (a)-(c)), Qf < 1, odd electron count;
+ *   counter-anion candidate    : no centre, Qf <= 0, odd electron count, and at least one atom whose Pauling
+ *                                electronegativity exceeds carbon's (2.55) - an acceptor for the extra electron.
+ * Returns true when the candidates are at least as many as the cation-by-parity components (or there are none).
+ * Per-corner constant (bond list and phase-1 charges only), no chain rule.
+ */
+static bool parityCounterionsPresent(const std::vector<int>& comp, int ncomp, const std::vector<double>& qcomp,
+                                     const std::vector<long>& zcomp, const std::vector<char>& centre,
+                                     const std::vector<int>& Z)
+{
+    const double en_carbon = CurcumaElements::PAULING_EN[6 - 1];
+    std::vector<char> has_centre(ncomp, 0), has_acceptor(ncomp, 0);
+    for (int i = 0; i < static_cast<int>(comp.size()); ++i) {
+        if (centre[i])
+            has_centre[comp[i]] = 1;
+        const int z = Z[i];
+        if (z >= 1 && z <= 86 && CurcumaElements::PAULING_EN[z - 1] > en_carbon)
+            has_acceptor[comp[i]] = 1;
+    }
+    int n_cation = 0, n_anion = 0;
+    for (int c = 0; c < ncomp; ++c) {
+        const long Qf = std::lround(qcomp[c]);
+        const bool odd = ((zcomp[c] - Qf) % 2) != 0;
+        if (!odd)
+            continue;
+        if (has_centre[c] && Qf < 1)
+            ++n_cation;
+        else if (!has_centre[c] && Qf <= 0 && has_acceptor[c])
+            ++n_anion;
+    }
+    return n_anion >= n_cation;
+}
+
 double FFWorkspace::shareCapForAtom(int Z, double qgroup_i, bool donor_i, bool onium_i, double valz, bool fix_h,
                                      bool& delivered_growth)
 {
@@ -3999,11 +4040,15 @@ void FFWorkspace::prepareShareCaps(bool fix_h)
                 qcomp[comp[i]] += m_topology_charges(i);
                 zcomp[comp[i]] += m_atom_types[i];
             }
+            // Claude Generated (Dec 19, 2026, RWP-Q Q34, opt-in RevSettings::share_onium_counterion): the parity
+            // alternative of (d) needs a counter-anion candidate per cation-by-parity component (parityCounterionsPresent).
+            const bool parity_ok = !m_rev.share_onium_counterion
+                || parityCounterionsPresent(comp, ncomp, qcomp, zcomp, onium, m_atom_types);
             for (int i = 0; i < N; ++i) {
                 if (!onium[i])
                     continue;
                 const long Qf = std::lround(qcomp[comp[i]]);
-                const bool odd_electrons = ((zcomp[comp[i]] - Qf) % 2) != 0;
+                const bool odd_electrons = parity_ok && ((zcomp[comp[i]] - Qf) % 2) != 0;
                 if (!(Qf >= 1 || odd_electrons))
                     onium[i] = 0;
             }
@@ -4059,11 +4104,20 @@ void FFWorkspace::prepareShareCaps(bool fix_h)
                 qcomp[comp[i]] += m_topology_charges(i);
                 zcomp[comp[i]] += m_atom_types[i];
             }
+            // Claude Generated (Dec 19, 2026, RWP-Q Q34, opt-in): the same counter-ion check as in the onium rule; a
+            // component with an F centre or an onium centre is never a counter-anion candidate.
+            bool parity_ok = true;
+            if (m_rev.share_onium_counterion) {
+                std::vector<char> centre(N, 0);
+                for (int i = 0; i < N; ++i)
+                    centre[i] = (halo[i] || onium[i]) ? 1 : 0;
+                parity_ok = parityCounterionsPresent(comp, ncomp, qcomp, zcomp, centre, m_atom_types);
+            }
             for (int i = 0; i < N; ++i) {
                 if (!halo[i])
                     continue;
                 const long Qf = std::lround(qcomp[comp[i]]);
-                const bool odd_electrons = ((zcomp[comp[i]] - Qf) % 2) != 0;
+                const bool odd_electrons = parity_ok && ((zcomp[comp[i]] - Qf) % 2) != 0;
                 if (Qf >= 1 || odd_electrons)
                     onium[i] = 1;
             }

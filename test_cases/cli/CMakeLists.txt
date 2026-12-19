@@ -217,6 +217,8 @@ set_tests_properties(cli_gfnff_36_rev_well_tail_match_anion_bond_factor PROPERTI
 # Claude Generated (Dec 2026, RWP-Q Q17): rev_well_tail_match_skip_h, the tail match without bonds to hydrogen
 add_cli_test(gfnff 37_rev_well_tail_match_skip_h)
 set_tests_properties(cli_gfnff_37_rev_well_tail_match_skip_h PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
+add_cli_test(gfnff 38_rev_share_onium_counterion)
+set_tests_properties(cli_gfnff_38_rev_share_onium_counterion PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

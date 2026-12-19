@@ -451,6 +451,9 @@ Stand.
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
+- **Onium-Paritätsklausel, Opt-in `-gfnff.rev_share_onium_counterion`** (Q34, 2026-12-19): Radikalpaare (n = 2) und Methanol-Frames (MAD 61,63 -> 50,25, n = 22) richtig, Vorab-Kriterium K3 verfehlt (WCPT18 +3,50: ts6h2o mit C3H5-Partner; n2h7-Scan +13,3, Ursache ungeprüft).
+  Behalten, als INACTIVE markieren oder löschen? Kandidat für neue Registrierung: Akzeptor "jedes Nicht-H-Atom", Parität in geladenen Systemen: [docs/REV_GFNFF_Q34_ONIUM_ODD_ELECTRON_2026-12-19.md](docs/REV_GFNFF_Q34_ONIUM_ODD_ELECTRON_2026-12-19.md).
+
 - **Geometrie-Wache `-md.geometry_abort_factor` (Default 10) ausserhalb ConfSearch** (Q32, 2026-12-14): PARAM-Kategorie "ConfSearch", wirkt aber in jeder `-md`; wandlose Vakuum-MD
   (verdampfende Moleküle) endet still mit rc 0. Default 0 ausserhalb ConfSearch, oder Rückgabewert != 0 bzw. Stoppgrund? Übrige CLI-MD-Tests sind nicht betroffen (37 Tests, 2026-12-14):
   [docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md](docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md).

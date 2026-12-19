@@ -18206,6 +18206,9 @@ void GFNFF::setupRevSettings()
     // share_halonium_rule, x_bridge_share. Hardcoded fallback = PARAM default (false, bitwise the state before).
     rv.share_h_first = m_parameters.value("rev_share_h_first", false);
     rv.share_halonium_rule = m_parameters.value("rev_share_halonium_rule", false);
+    // Claude Generated (Dec 19, 2026, RWP-Q Q34): see RevSettings::share_onium_counterion. Fallback = PARAM default (false,
+    // bitwise the state before).
+    rv.share_onium_counterion = m_parameters.value("rev_share_onium_counterion", false);
     rv.x_bridge_share = m_parameters.value("rev_x_bridge_share", false);
     // Claude Generated (Nov 14, 2026, TODO #35): see RevSettings::share_metal_pairs. Hardcoded fallback = default
     // (true = legacy, the metal pair stays in the valence share).

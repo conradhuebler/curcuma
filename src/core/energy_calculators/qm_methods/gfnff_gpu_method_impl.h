@@ -985,6 +985,12 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
         m_cpu_fallback_requested = true;
         m_cpu_fallback_reason = "GFN-FF: react_corner_consistent is not implemented on the GPU path, calculation on the CPU";
     }
+    // Claude Generated (Dec 19, 2026, RWP-Q Q34): rev_share_onium_counterion changes the onium/halonium share caps; measured on
+    // the CPU only (the device E_over and the host bonded terms were never run with it). Counted CPU fallback.
+    if (m_gfnff->revShareOniumCounterion()) {
+        m_cpu_fallback_requested = true;
+        m_cpu_fallback_reason = "GFN-FF: rev_share_onium_counterion is not implemented on the GPU path, calculation on the CPU";
+    }
     // Claude Generated (Dec 18, 2026, RWP8 Q12): react_contact_window_pair (per-element-pair react window) is measured on the
     // CPU only. Counted CPU fallback, never an untested device result.
     if (m_gfnff->reactContactWindowPair()) {
