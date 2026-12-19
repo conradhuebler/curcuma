@@ -1585,6 +1585,13 @@ if(Python3_Interpreter_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_hybrid_qmff.py
                      $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR})
     set_tests_properties(hybrid_qmff PROPERTIES TIMEOUT 600 LABELS "gfn2;gfnff;xtb_native")
+    # Claude Generated (Dec 2026): opt-in intermolecular pair repulsion -gfnff.pair_repulsion on a CHCl3 dimer: off = reference,
+    # single molecule unchanged, region switch, malformed specification, finite-difference gradient; docs/REV_GFNFF_TODO.md entry 22.
+    add_test(NAME gfnff_pair_repulsion
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_pair_repulsion.py
+                     $<TARGET_FILE:curcuma>)
+    set_tests_properties(gfnff_pair_repulsion PROPERTIES TIMEOUT 300 LABELS "gfnff")
     # Claude Generated (Nov 2026): EEQ solver sytrf (dsytrf + dsytrs on the augmented matrix, the solve of the Fortran
     # reference) against cholesky on the CPU: energy 1e-10 Eh, Phase-1/Phase-2 and MD charges 1e-10 e; docs/EEQ_SOLVER_CONTROL.md.
     add_test(NAME eeq_sytrf_cpu

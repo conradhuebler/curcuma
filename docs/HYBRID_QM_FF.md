@@ -50,6 +50,28 @@ curcuma -md system.xyz -method gfn2-in-gfnff -xtb.hybrid_qm_atoms 1-173 ...
 - 65-73 of the 200 molecules are in contact (< 4 A) with the 173-atom solute.
 - A tail of too-short contacts appears: Cl...H(solute) minimum 1.75 A (0.1 % of the Cl...H pairs below 2.5 A) and Cl...C(solute) below 2.8 A in about 8 pairs per frame. Whether this is GFN-FF's Cl description or the start structure is open.
 
+## Interface correction `-gfnff.pair_repulsion` (opt-in, Dec 19, 2026)
+
+GFN-FF holds the solute-solvent interface in the hybrid method (mechanical embedding), and GFN-FF is too soft there (docs/REV_GFNFF_TODO.md entry 22).
+The opt-in term E = A exp(-b r) acts between atoms of different fragments (topological molecules at set-up) on the non-bonded repulsion pair list:
+
+- `-gfnff.pair_repulsion "Cl-H:56350:4.3:x"`: list `El1-El2:A:b[:scope];...`, A in kcal/mol, b in 1/Angstrom; empty = off (reference). Scope `i`: both atoms inside the region, `x`: one inside and one outside (solute-solvent), `o`: both outside (solvent-solvent); no scope = every pair of different fragments.
+- `-gfnff.pair_repulsion_region 1-173` defines the region; without a region every pair counts as outside.
+- CPU only (`-gpu` falls back to the CPU, counted); plugin ABI 47; ctest `gfnff_pair_repulsion` (off = reference, single molecule unchanged, scopes, bad specification, FD gradient).
+- Fit (Cl...H of the solute against CHCl3, GFN2 minus GFN-FF interaction of one CHCl3 moved outward along its contact vector, jl22-bgal droplet frames of the hybrid MD, 10 molecules x 4 shifts per frame, points with a pair below 1.9 A left out; one machine, n = 1): training frame rms 9.7 -> 1.4 kcal/mol, held-out frame 9.2 -> 1.6 kcal/mol.
+  Valid only for Cl...H distances >= 1.9 A and for this solute class (sugar-receptor complex, CHCl3); no fit for H...H (amplitude 4 kcal/mol, left out), not tested for another solvent.
+- Effect: in a 20 ps GFN-FF MD of the 200-CHCl3 droplet (one start, seed 7) the shortest Cl...H(solute) distance rises from 1.84 to 2.38 A, the number of pairs below 2.48 A falls from 51 to 3.
+- Without a scope the term also acts between CHCl3 molecules: there it overshoots (CHCl3 dimers: GFN2 +7 to +9 kcal/mol, GFN-FF -1.5 to -3.6, with the term +13 to +22). Use scope `x`.
+
+### Open: chloroform in GFN-FF is too dense, Cl...Cl is not the cause (Dec 19, 2026)
+
+`scripts/solvent_droplet.py` now relaxes contacts after the grid placement (rigid-body moves, Cl...Cl >= 3.3 A, Cl...H >= 2.5 A): the start has no Cl...Cl pair below 3.0 A (shortest 3.30 A; the plain fcc grid had 93 below 3.0 A, shortest 2.35 A).
+GFN-FF alone (one start, seed 7, no correction) then makes 334 intermolecular Cl...Cl pairs below 3.0 A after `-opt` (shortest 2.63 A) and 250 after 20 ps MD (shortest 2.45 A); the droplet radius falls from 20.3 A (start) to 17.0 A (opt) and 18.6 A (MD end).
+A volume of 200 CHCl3 plus solute at 1.489 g/cm3 corresponds to about 19.6 A, so the droplet is clearly denser than the target (rough estimate from the largest distance, not a density measurement).
+The earlier dimer fit for Cl...Cl used dimers from the hybrid-MD frames, which hold several close contacts at once; a scan of 252 clean dimer points (inward and outward shifts of dimers from the well-packed start) gives GFN2 against GFN-FF interaction:
+Cl...Cl minimum 2.6-2.9 A: +2.3 / -0.8 kcal/mol, 2.9-3.2 A: -1.0 / -1.8, 3.2-3.5 A: -1.7 / -2.0, above 3.5 A: equal within 0.1; below 2.6 A GFN-FF is more repulsive (+47 against +18).
+A Cl...Cl pair term is therefore not supported. In the liquid, GFN-FF has -0.67 Eh (H-bond term, -2.1 kcal/mol per molecule) and -0.54 Eh (halogen-bond term, -1.7 kcal/mol per molecule) for the 200 solvent molecules alone; whether these or the sum of weak many-body terms compress the liquid is not separated.
+
 ## Not tested
 
 Chloroform liquid structure against experiment, the hybrid in MD (only single points ran), the solvent around the complex over longer times,

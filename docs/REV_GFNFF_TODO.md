@@ -577,6 +577,19 @@ Detail: `docs/WP-PERIODIC-NONBONDED.md` D1 and the plan of the experiment folder
   minimum stays at 3.7 to 3.9 A (experiment 3.3 A, memory): the missing gap between first and second shell is not a matter of one energy scale. n is small, the scatter of the baseline
   (0.012 g/cm^3 between three runs) is large, no orientational order parameter was computed: candidate evidence for missing angular (tetrahedral) coupling, not a result.
 
+### 22. Cl...H and H...H contacts between a solute and CHCl3 sit 0.3 to 0.5 A too close (candidate, one frame, eight contacts)
+
+Reference: native GFN2 on the same geometries (not an experiment). Frame of a 200-CHCl3 droplet around a 173-atom jl22-bgal complex after GFN-FF MD; the eight nearest CHCl3
+were moved rigidly along the contact vector, `E(solute+CHCl3) - E(solute) - E(CHCl3)` with GFN2 and GFN-FF (Dec 19, 2026, one machine, n = 1).
+
+- At the contact distance found in the GFN-FF MD (Cl...H 1.90 to 2.03 A) GFN2 is repulsive (+6 to +16 kcal/mol), GFN-FF attractive (-2 to -11).
+- GFN2 turns attractive only from about 2.3 to 2.8 A and is shallow there (-1 to -5 kcal/mol); GFN-FF is 3 to 6 kcal/mol deeper at the same distance.
+- Below 1.7 A GFN-FF is more repulsive than GFN2 (+70 against +35 to +45 at 1.6 A): the wall is steep but sets in too late. The difference vanishes beyond about 3 A.
+- Term split (three Cl...H contacts, same frames, GFN-FF `-verbosity 2` components against GFN2 Electronic/Dispersion; one machine, n = 1): dispersion agrees (-7.3 / -8.1, -9.1 / -9.2, -8.7 / -9.3 kcal/mol at the contact). GFN2 Electronic (contains exchange repulsion) is +24, +16, +25 there, GFN-FF nonbonded repulsion only +6.6, +3.3, +7.1; GFN-FF adds H-bond -2.6 to -3.4 and halogen-bond up to -5.8 on top, GFN2 has no such term. Coulomb of the pair is below 0.3 kcal/mol in both. The deficit is the short-range repulsion (3 to 4 times too weak at 1.9 to 2.0 A), not Coulomb or dispersion. Not separated: element-pair split of the repulsion (repA/repB of Cl and H) and H...H.
+- Consequence for `gfn2-in-gfnff` ([HYBRID_QM_FF.md](HYBRID_QM_FF.md)): mechanical embedding keeps this interface in GFN-FF, so the hybrid MD inherits it.
+- Opt-in fix implemented (Dec 19, 2026): `-gfnff.pair_repulsion "Cl-H:56350:4.3"` with `-gfnff.pair_repulsion_region`, see [HYBRID_QM_FF.md](HYBRID_QM_FF.md); fitted to frames of the same droplet (held-out frame rms 1.6 kcal/mol), not a general parametrisation. Per-system fit from the target's own contacts: the scan and fit scripts exist only in a scratch directory, not in the repository.
+- Also open: a GFN-FF CHCl3 droplet from a clean start (no Cl...Cl below 3.0 A) contracts and shows 250 to 334 Cl...Cl pairs below 3.0 A; the isolated Cl...Cl pair energy agrees with GFN2 down to 2.6 A (252 dimer points), so a pair term does not apply; cohesion of the liquid (H-bond and halogen-bond terms, -3.8 kcal/mol per molecule together) is the open suspect, see [HYBRID_QM_FF.md](HYBRID_QM_FF.md).
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

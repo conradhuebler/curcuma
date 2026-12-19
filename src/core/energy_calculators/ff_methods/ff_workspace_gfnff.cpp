@@ -1272,6 +1272,29 @@ void FFWorkspace::calcNonbondedRepulsionImpl(int p)
         double base_energy = rep.repab * exp_term / rij;
         acc.energy.nonbonded_rep += base_energy;
 
+        // Claude Generated (Dec 2026): opt-in intermolecular pair repulsion A exp(-b r), setPairRepulsionExtra()
+        if (m_prx_n > 0) {
+            const int ti = m_prx_type[rep.i], tj = m_prx_type[rep.j];
+            if (ti >= 0 && tj >= 0 && m_prx_frag[rep.i] != m_prx_frag[rep.j]) {
+                // pair class: 0 both inside the region, 1 one inside, 2 both outside (no region: every pair is class 2)
+                const int cls = m_prx_region.empty() ? 2 : (m_prx_region[rep.i] != m_prx_region[rep.j] ? 1 : (m_prx_region[rep.i] ? 0 : 2));
+                const int ix = (cls * m_prx_n + ti) * m_prx_n + tj;
+                const double a = m_prx_a[ix];
+                if (a != 0.0) {
+                    const double b = m_prx_b[ix];
+                    const double e_x = a * std::exp(-b * rij);
+                    acc.energy.nonbonded_rep += e_x;
+                    if (m_do_gradient) {
+                        Eigen::Vector3d gx = (-b * e_x / rij) * rij_vec;
+                        acc.gradient.row(rep.i) += gx.transpose();
+                        acc.gradient.row(rep.j) -= gx.transpose();
+                        if constexpr (VIRIAL)
+                            virialPair(acc.virial.repulsion, rij_vec, gx);
+                    }
+                }
+            }
+        }
+
         if (m_do_gradient) {
             double dEdr = (-base_energy / rij - 1.5 * rep.alpha * std::sqrt(rij) * base_energy);
             Eigen::Vector3d grad = dEdr * rij_vec / rij;

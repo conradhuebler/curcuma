@@ -80,6 +80,7 @@ struct SetupScope {
 #include <chrono>
 #include <cstring>
 #include <map>
+#include <sstream>
 #include <set>
 #include <unordered_map>
 #include <functional>
@@ -5023,6 +5024,80 @@ bool GFNFF::initializeForceField()
             if (coul_s != 1.0 && !m_solvent.empty() && m_solvent != "none")
                 throw std::runtime_error("GFN-FF: coulomb_scale != 1 is not supported with an implicit solvent");
             m_workspace->setRepulsionScale(rep_s);
+            {
+                // Claude Generated (Dec 2026): PARAM pair_repulsion "El1-El2:A:b;..." (A kcal/mol, b 1/Angstrom)
+                const std::string spec = m_parameters.value("pair_repulsion", std::string());
+                if (!spec.empty()) {
+                    std::vector<int> classes; // element class index by Z
+                    std::map<int, int> zclass;
+                    struct Row { int zi, zj; double a, b; int cls; }; // cls: -1 all, 0 inside, 1 cross, 2 outside
+                    std::vector<Row> rows;
+                    auto zOf = [](const std::string& s) {
+                        for (int z = 1; z < static_cast<int>(Elements::ElementAbbr.size()); ++z)
+                            if (Elements::ElementAbbr[z] == s) return z;
+                        throw std::runtime_error("GFN-FF: pair_repulsion: unknown element '" + s + "'");
+                    };
+                    std::stringstream ss(spec);
+                    std::string item;
+                    while (std::getline(ss, item, ';')) {
+                        if (item.empty()) continue;
+                        const auto c1 = item.find(':'), c2 = item.find(':', c1 == std::string::npos ? 0 : c1 + 1), dash = item.find('-');
+                        if (c1 == std::string::npos || c2 == std::string::npos || dash == std::string::npos || dash > c1)
+                            throw std::runtime_error("GFN-FF: pair_repulsion: expected El1-El2:A:b[:i|x|o], got '" + item + "'");
+                        const auto c3 = item.find(':', c2 + 1);
+                        int cls = -1;
+                        if (c3 != std::string::npos) {
+                            const std::string sc = item.substr(c3 + 1);
+                            if (sc == "i") cls = 0; else if (sc == "x") cls = 1; else if (sc == "o") cls = 2;
+                            else throw std::runtime_error("GFN-FF: pair_repulsion: scope must be i, x or o in '" + item + "'");
+                        }
+                        Row r{ zOf(item.substr(0, dash)), zOf(item.substr(dash + 1, c1 - dash - 1)),
+                               std::stod(item.substr(c1 + 1, c2 - c1 - 1)), std::stod(item.substr(c2 + 1, c3 == std::string::npos ? std::string::npos : c3 - c2 - 1)), cls };
+                        if (!std::isfinite(r.a) || !std::isfinite(r.b) || r.b <= 0.0)
+                            throw std::runtime_error("GFN-FF: pair_repulsion: A must be finite and b > 0 in '" + item + "'");
+                        rows.push_back(r);
+                        for (int z : { r.zi, r.zj }) if (!zclass.count(z)) { int k = static_cast<int>(zclass.size()); zclass[z] = k; }
+                    }
+                    const int nt = static_cast<int>(zclass.size());
+                    constexpr double kcal2eh = 1.0 / 627.5094740631, bohr = 0.529177210903;
+                    std::vector<double> A(3 * nt * nt, 0.0), Bt(3 * nt * nt, 0.0);
+                    for (const auto& r : rows) {
+                        const int ci = zclass[r.zi], cj = zclass[r.zj];
+                        for (int cl = 0; cl < 3; ++cl) {
+                            if (r.cls >= 0 && r.cls != cl) continue;
+                            for (auto [x, y] : { std::pair<int,int>{ ci, cj }, { cj, ci } }) {
+                                A[(cl * nt + x) * nt + y] = r.a * kcal2eh;
+                                Bt[(cl * nt + x) * nt + y] = r.b * bohr; // 1/Angstrom -> 1/Bohr
+                            }
+                        }
+                    }
+                    const auto& topo_x = getCachedTopology();
+                    std::vector<int> type(m_atomcount, -1), frag(m_atomcount, 0);
+                    for (int i = 0; i < m_atomcount; ++i) {
+                        auto it = zclass.find(m_atoms[i]);
+                        if (it != zclass.end()) type[i] = it->second;
+                        if (i < static_cast<int>(topo_x.fraglist.size())) frag[i] = topo_x.fraglist[i];
+                    }
+                    std::vector<char> region;
+                    const std::string rspec = m_parameters.value("pair_repulsion_region", std::string());
+                    if (!rspec.empty()) {
+                        region.assign(m_atomcount, 0);
+                        std::stringstream rs(rspec);
+                        std::string tok;
+                        while (std::getline(rs, tok, ',')) {
+                            if (tok.empty()) continue;
+                            const auto dash = tok.find('-');
+                            const int lo = std::stoi(tok.substr(0, dash)), hi = dash == std::string::npos ? lo : std::stoi(tok.substr(dash + 1));
+                            if (lo < 1 || hi < lo || hi > m_atomcount)
+                                throw std::runtime_error("GFN-FF: pair_repulsion_region: invalid range '" + tok + "'");
+                            for (int a = lo - 1; a < hi; ++a) region[a] = 1;
+                        }
+                    }
+                    m_workspace->setPairRepulsionExtra(std::move(type), std::move(frag), nt, std::move(A), std::move(Bt), std::move(region));
+                    if (CurcumaLogger::get_verbosity() >= 1)
+                        CurcumaLogger::warn("GFN-FF: pair_repulsion '" + spec + "' adds an intermolecular repulsion (opt-in, deviates from the reference parametrisation); fragment ids from the topology at set-up");
+                }
+            }
             m_workspace->setDispersionScale(disp_s);
             m_workspace->setCoulombScale(coul_s);
         }

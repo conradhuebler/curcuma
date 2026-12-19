@@ -2,7 +2,9 @@
 """Claude Generated (Dec 2026): put N solvent molecules (default chloroform) on a face-centred grid around a solute and
 write one xyz with the solute atoms first. A starting structure only: the molecules are randomly rotated and the grid
 spacing gives the liquid density, so contacts are rough; relax with -opt / a short MD (docs/HYBRID_QM_FF.md).
-Usage: solvent_droplet.py solute.xyz out.xyz [--n 200] [--density 1.489] [--seed 1] [--clearance 3.3]
+Usage: solvent_droplet.py solute.xyz out.xyz [--n 200] [--density 1.489] [--seed 1] [--clearance 3.3] [--relax 400]
+After the grid placement rigid-body Monte Carlo (downhill moves only) removes contacts closer than a per-element-pair distance
+(Cl...Cl 3.3, Cl...H 2.5, C...C 3.5 A, ...); the fcc grid with random rotations alone leaves Cl...Cl pairs at 2.4 A.
 No numpy needed. The geometry of CHCl3 is a fixed idealised one (C-H 1.09, C-Cl 1.77 A, Cl-C-Cl 110.4 deg).
 """
 import argparse, math, random, sys
@@ -12,6 +14,7 @@ ap.add_argument("solute"); ap.add_argument("out")
 ap.add_argument("--n", type=int, default=200)
 ap.add_argument("--density", type=float, default=1.489, help="g/cm3, grid spacing follows from it")
 ap.add_argument("--seed", type=int, default=1)
+ap.add_argument("--relax", type=int, default=400, help="sweeps of rigid-body contact relaxation (0 = off), see below")
 ap.add_argument("--clearance", type=float, default=3.3, help="minimal distance (A) of a solvent C or Cl from any solute atom")
 a = ap.parse_args()
 
@@ -85,6 +88,65 @@ for p in pts:
         out += mol; placed += 1
 if placed < a.n:
     sys.exit("only %d of %d molecules fit" % (placed, a.n))
+
+# --- contact relaxation: rigid-body moves, accepted when the contact penalty does not rise ---
+def d0(e1, e2):
+    k = tuple(sorted((e1, e2)))
+    tab = {("Cl", "Cl"): 3.3, ("Cl", "H"): 2.5, ("C", "Cl"): 3.3, ("C", "C"): 3.5, ("C", "H"): 2.7, ("H", "H"): 2.2}
+    if k in tab: return tab[k]
+    if "Cl" in k: return 2.6 if "H" in k else 3.2
+    if "H" in k: return 2.4
+    return 3.0
+def penalty(m_atoms, others):
+    e = 0.0
+    for el, x, y, z in m_atoms:
+        for el2, x2, y2, z2 in others:
+            dx = x - x2
+            if dx > 3.6 or dx < -3.6: continue
+            d = math.sqrt(dx * dx + (y - y2) ** 2 + (z - z2) ** 2)
+            lim = d0(el, el2)
+            if d < lim: e += (lim - d) ** 2
+    return e
+if a.relax > 0:
+    mols = [out[ns + 5 * m: ns + 5 * m + 5] for m in range(placed)]
+    rwall = max(math.dist(cen, at[1:]) for m in mols for at in m) + 1.5
+    def near(i):  # solute atoms and molecules within reach of molecule i, as one atom list
+        c = mols[i][0][1:]
+        lst = [at for at in solute if math.dist(c, at[1:]) < 12.0]
+        for j in range(placed):
+            if j != i and math.dist(c, mols[j][0][1:]) < 7.5: lst += mols[j]
+        return lst
+    for sweep in range(a.relax):
+        tot = 0.0
+        for i in range(placed):
+            others = near(i); e0 = penalty(mols[i], others)
+            if e0 < 1e-6: continue
+            step = 0.25 if sweep < a.relax // 2 else 0.1
+            for _ in range(8):
+                R = rot(rng); ang = rng.uniform(0.0, 0.25)
+                # small rotation: blend identity and a random rotation by interpolation of axis-angle is overkill; use rotation about a random axis
+                ax = [rng.gauss(0, 1) for _ in range(3)]; nn = math.sqrt(sum(v * v for v in ax)); ax = [v / nn for v in ax]
+                c_, s_ = math.cos(ang), math.sin(ang)
+                Rm = [[c_ + ax[0] ** 2 * (1 - c_), ax[0] * ax[1] * (1 - c_) - ax[2] * s_, ax[0] * ax[2] * (1 - c_) + ax[1] * s_],
+                      [ax[1] * ax[0] * (1 - c_) + ax[2] * s_, c_ + ax[1] ** 2 * (1 - c_), ax[1] * ax[2] * (1 - c_) - ax[0] * s_],
+                      [ax[2] * ax[0] * (1 - c_) - ax[1] * s_, ax[2] * ax[1] * (1 - c_) + ax[0] * s_, c_ + ax[2] ** 2 * (1 - c_)]]
+                cc = mols[i][0][1:]
+                new = []
+                for el, x, y, z in mols[i]:
+                    v = [x - cc[0], y - cc[1], z - cc[2]]
+                    q = [sum(Rm[r][k] * v[k] for k in range(3)) + cc[r] + rng.uniform(-step, step) * 0 for r in range(3)]
+                    new.append([el, *q])
+                t = [rng.uniform(-step, step) for _ in range(3)]
+                new = [(el, x + t[0], y + t[1], z + t[2]) for el, x, y, z in new]
+                if math.dist(cen, new[0][1:]) > rwall: continue
+                e1 = penalty(new, others)
+                if e1 <= e0:
+                    mols[i] = new; e0 = e1
+                    if e0 < 1e-6: break
+            tot += e0
+        if tot < 1e-4: break
+    out = list(solute) + [at for m in mols for at in m]
+    print("contact relaxation: %d sweeps, remaining penalty %.4f" % (sweep + 1, tot))
 with open(a.out, "w") as f:
     f.write("%d\n%s + %d CHCl3, seed %d, density %.3f g/cm3, droplet radius about %.1f A\n" %
             (len(out), a.solute, a.n, a.seed, a.density, max(math.dist(cen, s[1:]) for s in out[ns:])))
