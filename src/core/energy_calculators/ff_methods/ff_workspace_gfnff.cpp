@@ -34,6 +34,7 @@
 #include "src/core/curcuma_logger.h"
 #include "src/core/math_compat.h"
 #include "src/core/energy_calculators/dispersion/d4_pair_c6.h"  // fused D4 pair C6 (Oct 2026)
+#include "coulomb_farfield.h"  // shared far-field threshold, CPU and GPU (Dec 19, 2026)
 #include "coulomb_pair_simd.h"  // vectorised implicit Coulomb pairs (Dec 2026, C2-1)
 
 #include <fmt/core.h>
@@ -1295,7 +1296,7 @@ void FFWorkspace::calcNonbondedRepulsionImpl(int p)
 // 34 M grid points) and exp(-42.25) = 4.4e-19, so the derivative term gamma*exp*2/sqrt(pi)/r is ~3e-18
 // relative to erf/r^2, below half an ulp: the pair becomes q_i q_j / r and the force -q_i q_j / r^3 * d.
 // The test r^2 >= X2*(alpha_i+alpha_j) needs neither sqrt nor erf nor exp. Switch: -gfnff.farfield_shortcut.
-static constexpr double COULOMB_FARFIELD_GAMMA_R = 6.5;
+static constexpr double COULOMB_FARFIELD_GAMMA_R = curcuma_coulomb_farfield::kGammaR;   // 6.5, shared with the GPU kernels
 static constexpr double COULOMB_FARFIELD_X2 = COULOMB_FARFIELD_GAMMA_R * COULOMB_FARFIELD_GAMMA_R;  // 42.25
 
 template <bool VIRIAL>

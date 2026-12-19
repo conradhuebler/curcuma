@@ -37,6 +37,7 @@
 #include "src/core/energy_calculators/ff_methods/pme.h"  // Dec 2026 (lgfnff)
 #include "src/tools/bmt_utils.h"
 #include "eeq_solver.h"
+#include "coulomb_farfield.h"  // shared far-field threshold, CPU and GPU (Dec 19, 2026)
 #include "src/core/periodic_table.h"
 #include "gfnff_par.h"  // EEQ parameters (chi_eeq, gam_eeq, alpha_eeq, cnf_eeq)
 #include "cn_calculator.h"  // Shared CN calculation utility
@@ -124,7 +125,7 @@ void eeqMemCheckpoint(const char* label, const std::vector<std::pair<std::string
 // (gamma_ij r >= 6.5, gamma_ij = 1/sqrt(alpha_i+alpha_j)) erf is exactly 1.0 in FP64 (std::erf and
 // portable_erf from x >= 5.9216), so A_ij = 1/r. Test r^2 >= X2*(alpha_i+alpha_j) needs no sqrt/erf.
 // Same constant as COULOMB_FARFIELD_X2 in ff_workspace_gfnff.cpp. Switch: farfield_shortcut.
-constexpr double EEQ_FARFIELD_X2 = 6.5 * 6.5;
+constexpr double EEQ_FARFIELD_X2 = curcuma_coulomb_farfield::kX2;
 #if defined(CURCUMA_COULOMB_SIMD)
 static_assert(EEQ_FARFIELD_X2 == curcuma_coulomb_simd::kFarX2, "shared far-field threshold (coulomb_pair_simd.h)");
 #endif
