@@ -209,6 +209,27 @@
       "test": "permute",
       "limit": 0.0005,
       "why": "GFN-FF atom-order dependence (Known Issue #34): permuted H3N...BrF gives |dE| 2.6e-4 Eh (Nov 18, 2026, plain gfnff, md5-identical to release_cuda2 ae8242b7 on this structure); cause not analysed, not checked against pprcht"
+    },
+    {
+      "structure": "allyl-fragment.wcpt18-ts6h2o",
+      "method": "gfnff",
+      "test": "rotate",
+      "limit": 5e-05,
+      "why": "exact distance tie at a GFN-FF inversion centre in a mirror-symmetric (Cs) geometry, the #42 kink as for ammonia.ideal-c3v: with inversion_sort_xtb true (default since Nov 24, 2026) the roles of the two mirror-equal neighbours are picked by the last bit of their distances, so a rotation can swap them; the energy stays the same (|dE| <= 2e-15 Eh over 7 rotations) but the gradient belongs to the other role set; Q36 (Dec 19, 2026, docs/REV_GFNFF_Q36_ONIUM_CLEANUP_STRUCTINV_2026-12-19.md): centre C1 with neighbours C3/C6; roles swapped in 3 of 7 rotations, max|g' - R g| 2.42e-5 Eh/A (test rotation 2.32e-5), only on atoms 1, 2, 3, 6; 0 with inversion_sort_xtb false or inversion_role_rule orbit (n = 7 each) and 2e-15 after moving C3 by 1e-6 A in z; the loosened limit also covers the |dE| line of this test (measured 2.4e-14)"
+    },
+    {
+      "structure": "allyl-fragment.wcpt18-ts6h2o",
+      "method": "gfnff",
+      "test": "fd",
+      "limit": 2.5e-05,
+      "why": "exact distance tie at a GFN-FF inversion centre in a mirror-symmetric (Cs) geometry, the #42 kink as for ammonia.ideal-c3v: with inversion_sort_xtb true (default since Nov 24, 2026) the roles of the two mirror-equal neighbours are picked by the last bit of their distances, so a rotation can swap them; the energy stays the same (|dE| <= 2e-15 Eh over 7 rotations) but the gradient belongs to the other role set; Q36 (Dec 19, 2026, docs/REV_GFNFF_Q36_ONIUM_CLEANUP_STRUCTINV_2026-12-19.md): the displaced geometries of atom 1 z fall on both sides of the tie, so the central difference averages two branches: residual 1.27e-5 Eh/A at h = 0.01, 0.005, 0.0025, 0.001 and 0.0002 A (independent of h, n = 5 steps; a kink, not a gradient error); inversion_role_rule orbit gives 2e-13"
+    },
+    {
+      "structure": "formic-acid-water.proton-transfer-ts",
+      "method": "gfnff",
+      "test": "rotate",
+      "limit": 1e-07,
+      "why": "exact distance tie at a GFN-FF inversion centre in a mirror-symmetric (Cs) geometry, the #42 kink as for ammonia.ideal-c3v: with inversion_sort_xtb true (default since Nov 24, 2026) the roles of the two mirror-equal neighbours are picked by the last bit of their distances, so a rotation can swap them; the energy stays the same (|dE| <= 2e-15 Eh over 7 rotations) but the gradient belongs to the other role set; Q36 (Dec 19, 2026, docs/REV_GFNFF_Q36_ONIUM_CLEANUP_STRUCTINV_2026-12-19.md): centre C1 with neighbours O7/O8; roles swapped in 3 of 7 rotations, max|g' - R g| 3.66e-8 Eh/A, only on atoms 1, 2, 7, 8; 2e-15 with inversion_sort_xtb false, inversion_role_rule orbit, or O7 moved by 1e-6 A in z (n = 7 each); the loosened limit also covers the |dE| line (measured 1.3e-13)"
     }
   ]
 }

@@ -7,6 +7,8 @@ after the measurement. Energies in kcal/mol, kJ/mol in brackets; n is given with
 `test_cases/revgfnff_q35/` (untracked: `q35_measure.py`, `q35_k3.py`, `chain.sh`, logs `k12458.log`, `k7.log`, `ctest.log`,
 `scorecard_<mode>.log`).
 
+Modes removed on 2026-12-19 (commit 7cb77fd3 reproduces them): `en`, `any`, `en_noparity_charged`, `en_neutral`; `true` is an error since then ([Q36](REV_GFNFF_Q36_ONIUM_CLEANUP_STRUCTINV_2026-12-19.md)).
+
 ## Answer
 
 Two modes pass all criteria K1-K8: `any_neutral` and `any_q`. Both keep the Q34 gain on the radical pairs and the methanol

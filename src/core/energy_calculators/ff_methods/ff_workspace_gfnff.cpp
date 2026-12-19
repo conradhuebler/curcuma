@@ -35,7 +35,6 @@
 #include "gfnff_geometry.h"
 #include "src/core/units.h"
 #include "src/core/periodic_table.h" // PeriodicTable::getMetalType (onium rule, Oct 2026)
-#include "src/core/element_tables.h"  // CurcumaElements::PAULING_EN (onium counter-ion check, Dec 2026)
 #include "src/core/curcuma_logger.h"
 #include "src/core/math_compat.h"
 #include "src/core/energy_calculators/dispersion/d4_pair_c6.h"  // fused D4 pair C6 (Oct 2026)
@@ -3779,34 +3778,28 @@ void FFWorkspace::prepareWellForms()
 /**
  * @brief Counter-ion check of the parity alternative of onium/halonium condition (d) (RevSettings::share_onium_counterion_mode)
  *
- * Claude Generated (Dec 19, 2026, RWP-Q Q34, test_cases/revgfnff_q34/PREREG.md). In a neutral closed-shell system
+ * Claude Generated (Dec 19, 2026, RWP-Q Q34/Q35, test_cases/revgfnff_q35/PREREG.md). In a neutral closed-shell system
  * GFN-FF gives every fragment the charge 0, so condition (d) reads an odd electron count as "cation of an ion pair".
  * The topology alone cannot tell NH4+ Cl- from the radical pair NH4 + H or from two hypervalent radicals (methanol-
  * dimer collapse, CH3-OH2 + CH-OH2). This test asks for the partner that must hold the extra electron:
  *   cation-by-parity component : has a centre (after conditions (a)-(c)), Qf < 1, odd electron count;
- *   counter-anion candidate    : no centre, odd electron count, and the partner predicate:
- *     partner_en  (Q34)        : Qf <= 0 and at least one atom whose Pauling EN exceeds carbon's (2.55);
- *     partner_any (Q35 V-a)    : Qf <= 0 and at least one atom with Z > 1 (any heavy atom; the H atom stays out);
- *     partner_q   (Q35 V-d)    : at least one atom with Z > 1, any Qf (a charge-shifted pair NH3(+1) / NH4(0) pairs up).
+ *   counter-anion candidate    : no centre, odd electron count, at least one atom with Z > 1 (the H atom stays out), and
+ *     partner_any (Q35 V-a, mode any_neutral)  : Qf <= 0;
+ *     partner_q   (Q35 V-d, mode any_q)        : any Qf (a charge-shifted pair NH3(+1) / NH4(0) pairs up).
  * Returns true when the candidates are at least as many as the cation-by-parity components (or there are none).
- * Per-corner constant (bond list and phase-1 charges only), no chain rule. Q35 extended the predicate
- * (test_cases/revgfnff_q35/PREREG.md section 2.1); the en branch is the Q34 statement.
+ * Per-corner constant (bond list and phase-1 charges only), no chain rule. The Q34 partner test (Pauling EN above carbon,
+ * mode en) and the modes any, en_noparity_charged, en_neutral failed Q34/Q35 and were removed on 2026-12-19 (commit
+ * 7cb77fd3 reproduces them).
  */
-enum class OniumPartner { EN, ANY, Q };
 static bool parityCounterionsPresent(const std::vector<int>& comp, int ncomp, const std::vector<double>& qcomp,
                                      const std::vector<long>& zcomp, const std::vector<char>& centre,
-                                     const std::vector<int>& Z, OniumPartner partner)
+                                     const std::vector<int>& Z, bool partner_any_charge)
 {
-    const double en_carbon = CurcumaElements::PAULING_EN[6 - 1];
     std::vector<char> has_centre(ncomp, 0), has_acceptor(ncomp, 0);
     for (int i = 0; i < static_cast<int>(comp.size()); ++i) {
         if (centre[i])
             has_centre[comp[i]] = 1;
-        const int z = Z[i];
-        const bool acceptor = (partner == OniumPartner::EN)
-            ? (z >= 1 && z <= 86 && CurcumaElements::PAULING_EN[z - 1] > en_carbon)
-            : (z > 1);
-        if (acceptor)
+        if (Z[i] > 1)
             has_acceptor[comp[i]] = 1;
     }
     int n_cation = 0, n_anion = 0;
@@ -3817,7 +3810,7 @@ static bool parityCounterionsPresent(const std::vector<int>& comp, int ncomp, co
             continue;
         if (has_centre[c] && Qf < 1)
             ++n_cation;
-        else if (!has_centre[c] && (partner == OniumPartner::Q || Qf <= 0) && has_acceptor[c])
+        else if (!has_centre[c] && (partner_any_charge || Qf <= 0) && has_acceptor[c])
             ++n_anion;
     }
     return n_anion >= n_cation;
@@ -3826,18 +3819,19 @@ static bool parityCounterionsPresent(const std::vector<int>& comp, int ncomp, co
 /**
  * @brief parity_ok of condition (d) for the counter-ion mode (RWP-Q Q35, PREREG.md section 2.2, table "The modes")
  *
- * Claude Generated (Dec 19, 2026). mode 0 = off (true, no work); Q_tot = lround(sum of the phase-1 topological charges of the
- * whole system). The system-charge gate of modes 3-5 reads Q_tot only; system_charge is compared once for a warning.
+ * Claude Generated (Dec 19, 2026). mode off = true (no work); any_neutral: no check when Q_tot != 0 (Q_tot = lround of the
+ * sum of the phase-1 topological charges of the whole system; system_charge is compared once for a warning); any_q: one rule
+ * for every charge state.
  */
 static bool parityOkForMode(int mode, const std::vector<int>& comp, int ncomp, const std::vector<double>& qcomp,
                             const std::vector<long>& zcomp, const std::vector<char>& centre, const std::vector<int>& Z,
                             double qsum_all, int system_charge)
 {
-    if (mode == ONIUM_CI_OFF)
+    switch (mode) {
+    case ONIUM_CI_OFF:
         return true;
-    long Q_tot = 0;
-    if (mode == ONIUM_CI_EN_NOPARITY_CHARGED || mode == ONIUM_CI_EN_NEUTRAL || mode == ONIUM_CI_ANY_NEUTRAL) {
-        Q_tot = std::lround(qsum_all);
+    case ONIUM_CI_ANY_NEUTRAL: {
+        const long Q_tot = std::lround(qsum_all);
         if (Q_tot != system_charge) {
             static std::atomic<bool> warned{ false };
             if (!warned.exchange(true))
@@ -3845,22 +3839,12 @@ static bool parityOkForMode(int mode, const std::vector<int>& comp, int ncomp, c
                                                 "system charge {}; the mode gate uses the topological sum (warned once)",
                                                 Q_tot, system_charge));
         }
+        return Q_tot != 0 ? true : parityCounterionsPresent(comp, ncomp, qcomp, zcomp, centre, Z, false);
     }
-    switch (mode) {
-    case ONIUM_CI_EN:
-        return parityCounterionsPresent(comp, ncomp, qcomp, zcomp, centre, Z, OniumPartner::EN);
-    case ONIUM_CI_ANY:
-        return parityCounterionsPresent(comp, ncomp, qcomp, zcomp, centre, Z, OniumPartner::ANY);
-    case ONIUM_CI_EN_NOPARITY_CHARGED:
-        return Q_tot != 0 ? false : parityCounterionsPresent(comp, ncomp, qcomp, zcomp, centre, Z, OniumPartner::EN);
-    case ONIUM_CI_EN_NEUTRAL:
-        return Q_tot != 0 ? true : parityCounterionsPresent(comp, ncomp, qcomp, zcomp, centre, Z, OniumPartner::EN);
-    case ONIUM_CI_ANY_NEUTRAL:
-        return Q_tot != 0 ? true : parityCounterionsPresent(comp, ncomp, qcomp, zcomp, centre, Z, OniumPartner::ANY);
     case ONIUM_CI_ANY_Q:
-        return parityCounterionsPresent(comp, ncomp, qcomp, zcomp, centre, Z, OniumPartner::Q);
+        return parityCounterionsPresent(comp, ncomp, qcomp, zcomp, centre, Z, true);
     default:
-        return true;   // unreachable: GFNFF::setupRevSettings rejects unknown modes
+        return true;   // unreachable: GFNFF::setupRevSettings rejects unknown and removed modes
     }
 }
 

@@ -372,14 +372,12 @@ struct SqePairData {
 };
 
 /// Claude Generated (Dec 19, 2026, RWP-Q Q35): modes of RevSettings::share_onium_counterion_mode
-/// (PARAM rev_share_onium_counterion; test_cases/revgfnff_q35/PREREG.md section 2.2).
+/// (PARAM rev_share_onium_counterion; test_cases/revgfnff_q35/PREREG.md section 2.2). The values 1-4 (en = Q34, any,
+/// en_noparity_charged, en_neutral) failed Q34/Q35 and were removed on 2026-12-19 (commit 7cb77fd3 reproduces them); the
+/// numbers stay unused so that the field values (plugin ABI 51) keep their meaning.
 enum OniumCounterionMode : int {
     ONIUM_CI_OFF = 0,                 ///< off / false: b2, parity alternative always allowed
-    ONIUM_CI_EN = 1,                  ///< en / true: Q34, partner holds an atom with Pauling EN > C
-    ONIUM_CI_ANY = 2,                 ///< any: partner holds an atom with Z > 1
-    ONIUM_CI_EN_NOPARITY_CHARGED = 3, ///< en_noparity_charged: Q_tot != 0 -> no parity route; else en
-    ONIUM_CI_EN_NEUTRAL = 4,          ///< en_neutral: Q_tot != 0 -> b2; else en
-    ONIUM_CI_ANY_NEUTRAL = 5,         ///< any_neutral: Q_tot != 0 -> b2; else any
+    ONIUM_CI_ANY_NEUTRAL = 5,         ///< any_neutral: Q_tot != 0 -> b2; else partner Z > 1 with rounded charge <= 0
     ONIUM_CI_ANY_Q = 6                ///< any_q: partner Z > 1, odd, centre-free, any rounded charge
 };
 
@@ -519,17 +517,13 @@ struct RevSettings {
     /// I already carry the period >= 3 octet-expansion cap. Per-corner constant (bond list), no chain rule.
     /// false (default) = bitwise the state before. -gfnff.rev_share_halonium_rule.
     bool share_halonium_rule = false;
-    /// rev-gfnff RWP-Q Q34 (Claude Generated, Dec 19, 2026, opt-in): counter-ion check of the parity alternative of
+    /// rev-gfnff RWP-Q Q34/Q35 (Claude Generated, Dec 19, 2026, opt-in): counter-ion check of the parity alternative of
     /// condition (d) of the onium and halonium rules. An odd-electron component with Qf < 1 is accepted as the cation of
     /// a neutral ion pair only when the corner bond list holds at least as many counter-anion candidates (odd electron
-    /// count, Qf <= 0, no centre, at least one atom with Pauling EN above carbon's) as such components; otherwise none
-    /// of them passes through parity (Qf >= 1 is untouched). Separates H3O + H (radical pair) from NH4+ Cl-.
-    /// false (default) = bitwise the state before. -gfnff.rev_share_onium_counterion.
-    /// Claude Generated (Dec 19, 2026, RWP-Q Q35, test_cases/revgfnff_q35/PREREG.md): the switch became a mode (String PARAM,
-    /// JSON bool still accepted: false = off, true = en). The modes differ in the partner predicate (en: an atom with Pauling
-    /// EN above carbon; any: an atom with Z > 1; q: Z > 1 and no sign test on the partner charge) and in a system-charge gate
-    /// (Q_tot = rounded sum of the topological charges): 0 off (b2), 1 en (Q34), 2 any, 3 en_noparity_charged (no parity
-    /// route when Q_tot != 0), 4 en_neutral (check only when Q_tot == 0), 5 any_neutral, 6 any_q (enum OniumCounterionMode).
+    /// count, no centre, an atom with Z > 1; any_neutral also Qf <= 0) as such components; otherwise none of them passes
+    /// through parity (Qf >= 1 is untouched). Separates H3O + H (radical pair) from NH4+ Cl-. Modes (enum
+    /// OniumCounterionMode): 0 off (default, bitwise the state before), 5 any_neutral (check only when Q_tot == 0, Q_tot =
+    /// rounded sum of the topological charges), 6 any_q. -gfnff.rev_share_onium_counterion (String; JSON false = off).
     int share_onium_counterion_mode = 0;
     /// Claude Generated (Dec 19, 2026, RWP-Q Q35): system charge (GFNFF::m_charge), set with closed_shell; read only to check
     /// the rounded topological charge sum of the charge-gated counter-ion modes (warning once on a mismatch).

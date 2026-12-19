@@ -154,6 +154,7 @@
 //      (Claude Generated).
 // 51 = Dec 19, 2026, RWP-Q Q35: rev_share_onium_counterion becomes a mode string, RevSettings::share_onium_counterion (bool)
 //      -> share_onium_counterion_mode (int) plus RevSettings::system_charge (FFWorkspace layout) (Claude Generated).
+//      Dec 19, 2026 (RWP-Q Q36): modes 1-4 removed, values 0/5/6 kept; no layout change, ABI stays 51.
 
 #pragma once
 

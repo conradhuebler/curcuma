@@ -451,14 +451,13 @@ Stand.
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
-- **Onium-Paritätsklausel, Modus-Schalter `-gfnff.rev_share_onium_counterion`** (Q34/Q35, 2026-12-19): `any_neutral` und `any_q` bestehen K1-K8 (Scorecard bitgleich b2, Radikalpaare n = 2 und MD-Frames n = 22 wie Q34); `en`, `any`, `en_noparity_charged`, `en_neutral` fallen wie vorhergesagt.
-  Empfehlung nach Vorab-Regel: `any_q` opt-in behalten (Preset-Kandidat), `any_neutral` bis zur Entscheidung; die vier durchgefallenen Modi löschen? CUDA-Plugin für ABI 51 neu bauen: [docs/REV_GFNFF_Q35_ONIUM_VARIANTS_RESULT_2026-12-19.md](docs/REV_GFNFF_Q35_ONIUM_VARIANTS_RESULT_2026-12-19.md).
+- **Onium-Paritätsklausel, Modus-Schalter `-gfnff.rev_share_onium_counterion`** (Q34/Q35/Q36, 2026-12-19): gültig nur noch `off`, `any_neutral`, `any_q` (bestehen K1-K8, Scorecard bitgleich b2); `en`, `any`, `en_noparity_charged`, `en_neutral` am 2026-12-19 gelöscht, `true` ist ein Fehler (Q36).
+  Offen: `any_q` (Empfehlung der Vorab-Regel) oder `any_neutral` behalten, Preset-Kandidat? CUDA-Plugin für ABI 51 neu bauen: [Q35](docs/REV_GFNFF_Q35_ONIUM_VARIANTS_RESULT_2026-12-19.md), [Q36](docs/REV_GFNFF_Q36_ONIUM_CLEANUP_STRUCTINV_2026-12-19.md).
 
 - **Geometrie-Wache `-md.geometry_abort_factor` (Default 10) ausserhalb ConfSearch** (Q32, 2026-12-14): PARAM-Kategorie "ConfSearch", wirkt aber in jeder `-md`; wandlose Vakuum-MD
   (verdampfende Moleküle) endet still mit rc 0. Default 0 ausserhalb ConfSearch, oder Rückgabewert != 0 bzw. Stoppgrund? Übrige CLI-MD-Tests sind nicht betroffen (37 Tests, 2026-12-14):
   [docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md](docs/REV_GFNFF_Q32_SIMPLEMD18_2026-12-14.md).
 
-- **structinv_allyl_fragment_wcpt18_ts6h2o_gfnff schlägt fehl** (2026-12-19, neue Bibliotheksstruktur aus Q35, spin=1): Rotation 2,3e-5 gegen 1e-8, FD 1,27e-5 gegen 1e-5, plain gfnff, auch mit Binary eeaba8bb (unabhängig vom Q35-Schalter, wie `structinv_formic_acid_water_proton_transfer_ts_gfnff`). Entscheidung Betreiber: `known_deviations` mit Grund oder Struktur aus dem structinv-Lauf nehmen. [Q35](docs/REV_GFNFF_Q35_ONIUM_VARIANTS_RESULT_2026-12-19.md)
 - **EVB-Stufe 2 und das neue b2** (Q27/Q28, 2026-12-13): Tests 21/22 umgesetzt (21 auf Default-Preset mit Vorzeichenprüfung, 22 auf altes b2
   festgelegt). EVB-Zahlen gelten nur mit `-gfnff.rev_well_tail_match_skip_h false` (bitgleich reproduziert); Neukalibrierung der Element-h-Tabelle
   auf neuem b2 ist Überanpassung (LOO 14,44 gegen in-sample 8,27 kcal/mol, n = 14; Marcus 4,3). Entscheidung Betreiber 2026-12-13: EVB-Linie bleibt angehalten (F0.1); Opt-ins am 2026-12-13 als INACTIVE markiert, Loeschung spaeter (Zeile Q2b/Q5-Opt-ins). [Q28](docs/REV_GFNFF_Q28_EVB_AFTER_NEW_B2_2026-12-13.md)

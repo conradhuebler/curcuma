@@ -987,7 +987,7 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     }
     // Claude Generated (Dec 19, 2026, RWP-Q Q34): rev_share_onium_counterion changes the onium/halonium share caps; measured on
     // the CPU only (the device E_over and the host bonded terms were never run with it). Counted CPU fallback. Q35 (Dec 19,
-    // 2026): every mode but off (en, any, en_noparity_charged, en_neutral, any_neutral, any_q) takes this fallback.
+    // 2026): every mode but off (any_neutral, any_q since Q36) takes this fallback.
     if (m_gfnff->revShareOniumCounterion()) {
         m_cpu_fallback_requested = true;
         m_cpu_fallback_reason = "GFN-FF: rev_share_onium_counterion (any mode but off) is not implemented on the GPU path, calculation on the CPU";

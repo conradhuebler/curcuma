@@ -4,6 +4,8 @@ AI-generated, machine-tested only; human review pending. Pre-registration: `test
 before the code change and before any measurement; criteria unchanged). Runs: `test_cases/revgfnff_q34/` (untracked).
 Energies in kcal/mol, kJ/mol in brackets; n is given with every number.
 
+Modes removed on 2026-12-19 (commit 7cb77fd3 reproduces them): `en`, `any`, `en_noparity_charged`, `en_neutral`; `true` is an error since then ([Q36](REV_GFNFF_Q36_ONIUM_CLEANUP_STRUCTINV_2026-12-19.md)).
+
 ## Answer
 
 The clause does turn radical pairs into ion pairs; that is visible in the code and reproduced. A switch that asks for a

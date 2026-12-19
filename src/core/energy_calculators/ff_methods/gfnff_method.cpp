@@ -18207,25 +18207,35 @@ void GFNFF::setupRevSettings()
     rv.share_h_first = m_parameters.value("rev_share_h_first", false);
     rv.share_halonium_rule = m_parameters.value("rev_share_halonium_rule", false);
     // Claude Generated (Dec 19, 2026, RWP-Q Q34; mode string since Q35): see RevSettings::share_onium_counterion_mode.
-    // Fallback = PARAM default ("off", bitwise the state before). A JSON bool is the Q34 form: false = off, true = en.
+    // Fallback = PARAM default ("off", bitwise the state before). Valid: off, any_neutral, any_q; a JSON/CLI false = off.
+    // The modes en (Q34, also the meaning of a JSON true), any, en_noparity_charged and en_neutral failed Q34/Q35 and were
+    // removed on 2026-12-19 (commit 7cb77fd3 reproduces them). A true is an error, not a new mode: an -export_run file of
+    // Q34/Q35 with true meant en, and replaying it under another rule would change the energy without a message.
     {
+        static const char* kValid = "off, any_neutral, any_q (or false = off)";
         std::string mode;
-        if (m_parameters.contains("rev_share_onium_counterion") && m_parameters["rev_share_onium_counterion"].is_boolean())
-            mode = m_parameters["rev_share_onium_counterion"].get<bool>() ? "en" : "off";
+        const bool has_key = m_parameters.contains("rev_share_onium_counterion");
+        if (has_key && m_parameters["rev_share_onium_counterion"].is_boolean())
+            mode = m_parameters["rev_share_onium_counterion"].get<bool>() ? "true" : "off";
         else
             mode = m_parameters.value("rev_share_onium_counterion", std::string("off"));
         static const std::pair<const char*, int> kModes[] = {
-            { "off", ONIUM_CI_OFF }, { "false", ONIUM_CI_OFF }, { "en", ONIUM_CI_EN }, { "true", ONIUM_CI_EN },
-            { "any", ONIUM_CI_ANY }, { "en_noparity_charged", ONIUM_CI_EN_NOPARITY_CHARGED },
-            { "en_neutral", ONIUM_CI_EN_NEUTRAL }, { "any_neutral", ONIUM_CI_ANY_NEUTRAL }, { "any_q", ONIUM_CI_ANY_Q }
+            { "off", ONIUM_CI_OFF }, { "false", ONIUM_CI_OFF }, { "any_neutral", ONIUM_CI_ANY_NEUTRAL }, { "any_q", ONIUM_CI_ANY_Q }
         };
         int found = -1;
         for (const auto& m : kModes)
             if (mode == m.first)
                 found = m.second;
-        if (found < 0)
-            throw std::runtime_error("GFN-FF: rev_share_onium_counterion must be off|en|any|en_noparity_charged|en_neutral|"
-                                     "any_neutral|any_q (or true/false), got '" + mode + "'");
+        if (found < 0) {
+            static const char* kRemoved[] = { "true", "en", "any", "en_noparity_charged", "en_neutral" };
+            for (const char* r : kRemoved)
+                if (mode == r)
+                    throw std::runtime_error(std::string("GFN-FF: rev_share_onium_counterion '") + mode
+                                             + "' was removed on 2026-12-19 (failed RWP-Q Q34/Q35; true meant en; commit 7cb77fd3 "
+                                               "reproduces it); valid values: " + kValid);
+            throw std::runtime_error("GFN-FF: rev_share_onium_counterion must be one of " + std::string(kValid) + ", got '"
+                                     + mode + "'");
+        }
         rv.share_onium_counterion_mode = found;
     }
     rv.x_bridge_share = m_parameters.value("rev_x_bridge_share", false);
@@ -18652,7 +18662,7 @@ void GFNFF::fillRevPerAtom()
     for (int i = 0; i < m_atomcount; ++i)
         zsum += m_atoms[i];
     rv.closed_shell = (m_spin == 0) && (((zsum - m_charge) % 2) == 0);
-    rv.system_charge = m_charge;   // Claude Generated (Dec 19, 2026, RWP-Q Q35): mismatch check of the charge-gated modes
+    rv.system_charge = m_charge;   // Claude Generated (Dec 19, 2026, RWP-Q Q35): mismatch check of the charge-gated mode any_neutral
 }
 
 // rev-gfnff stage 1b (Claude Generated, Sep 2026): end a transition before s reached 1.
