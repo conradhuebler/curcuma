@@ -2156,8 +2156,8 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     m_atoms = atoms;
     if (storage)
         compact_out = nullptr;   // H18: the L1 storage reuse (cell) keeps the full list
-    // CURCUMA_GFNFF_STEPPHASE=1: phase times of a list build on stderr (timing only), Claude Generated (Nov 2026)
-    static const bool gen_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    // -gfnff.dev_stepphase true: phase times of a list build on stderr (timing only), Claude Generated (Nov 2026)
+    static const bool gen_log = curcuma::gfnff::devflag("dev_stepphase");
     auto gen_t = std::chrono::steady_clock::now();
     auto gen_lap = [&](const char* what) {
         if (!gen_log) return;
@@ -2188,8 +2188,8 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     }
 
     gen_lap("cn");
-    {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the CN bits of each list build (stderr), Claude Generated (Nov 2026, L1 gate)
-        static const bool hash_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+    {   // -gfnff.dev_listhash true: FNV-1a hash of the CN bits of each list build (stderr), Claude Generated (Nov 2026, L1 gate)
+        static const bool hash_log = curcuma::gfnff::devflag("dev_listhash");
         if (hash_log) {
             std::uint64_t h = 1469598103934665603ull;
             for (double v : m_cn_values) {

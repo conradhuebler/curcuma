@@ -1,5 +1,7 @@
 # RWP8 Q9: energy-consistent undo of react formations, `react_undo_energy_consistent` (Dec 9, 2026)
 
+> Dec 19, 2026 (Q47): environment variables replaced by parameters: `CURCUMA_REACT_FD`, `_FD_UNDO`, `_FD_ANY`, `_FD_AFTER_BEGIN`, `_FD_EVERY`, `_FD_H` by `-gfnff.dev_react_fd`, `dev_react_fd_undo`, `dev_react_fd_any`, `dev_react_fd_after_begin`, `dev_react_fd_every`, `dev_react_fd_h`.
+
 > Diagnoseschalter am 2026-12-14 entfernt (`CURCUMA_REACT_SURFJUMP`, `CURCUMA_REACT_WORKCHECK`), Befunde unverändert; reproduzieren mit Commit 48919c52. `CURCUMA_REACT_FD_UNDO` / `_ANY` / `_AFTER_BEGIN` bleiben (FD-Gates der ctests `cli_gfnff_25/30/31`).
 
 🤖 AI-generated, ⚙️ machine-tested only, human review pending. Opt-in PARAM `-gfnff.react_undo_energy_consistent`
@@ -115,3 +117,14 @@ refreshed during a flight); not built.
 - The switch also acts at begin and fading-well regenerations; the energetic effect there was not separated.
 - More Cl-O formations with the switch in 2 of 3 cl_w30 NVT runs (129 / 79 vs 14 / 37), n = 3, not explained.
 - GPU path, larger systems, other chemistry not tested.
+
+## 8. Cause: stale read of the EEQ distances, fixed in the large-systems branch (Dec 19, 2026, Q47)
+
+The undo defect of section 1 was a stale read: the slot regeneration inside `Calculation()` ran before
+`computeSharedDistances()`, so its set-up Phase-2 solve took r_ij of the previous step from the shared distance
+buffer, and those charges were then used as the call's charges. Since the merge of feature/gfnff-large-systems
+(d52c6bcd) the Phase-2 EEQ computes r_ij inline from the current geometry. Undo-call FD error without
+`react_undo_energy_consistent` (protocol of ctest `cli_gfnff_25`, seeds 42-44, 6 calls each): 2.3e-8 to 4.8e-8 Eh/A
+(18 of 18); the old read (`-gfnff.eeq_matrix_rebuild_eps_bohr 1e-300`) gives 1.9e-3 to 5.0e-3 Eh/A in 15 of 18 calls.
+With the switch on the values equal those with it off, bit for bit, in all 18. Details:
+[REV_GFNFF_Q47_DEV_PARAMS_REACT_REMEASURE_2026-12-19.md](REV_GFNFF_Q47_DEV_PARAMS_REACT_REMEASURE_2026-12-19.md).

@@ -130,8 +130,8 @@ void FFWorkspace::computeHBCoordinationNumbers(int p)
     // The per-H sums are formed afterwards on this thread in that order, so hb_cn_H, the entries and the CSR index
     // are bitwise the former ones for every thread count.
     const int ne = static_cast<int>(m_bond_hb_data.size());
-    // CURCUMA_GFNFF_STEPPHASE=1: one HBCN line per call on stderr (pairs, ms of the pair pass / copy / serial rest)
-    static const bool phase_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    // -gfnff.dev_stepphase true: one HBCN line per call on stderr (pairs, ms of the pair pass / copy / serial rest)
+    static const bool phase_log = curcuma::gfnff::devflag("dev_stepphase");
     const auto tp0 = std::chrono::steady_clock::now();
     // a block of fewer than ~32 entries is not worth a dispatch
     const int T = (m_pool && m_num_threads > 1) ? std::max(1, std::min(m_num_threads, ne / 32)) : 1;
@@ -426,10 +426,10 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
 
     bool use_dynamic_r0 = (m_d3_cn.size() > 0);
     const bool pbc = m_cell_bohr.active;  // Nov 2026 (A4a): minimum-image bond vector
-    // Claude Generated (Sep 14, 2026): the per-pair well-depth dump, same env gate as the share
-    // table of prepareValenceShare(). Read once per process.
+    // Claude Generated (Sep 14, 2026): the per-pair well-depth dump, same switch as the share
+    // table of prepareValenceShare() (-gfnff.dev_sharedump). Read once per process.
     static const bool s_share_dump = [] {
-        const char* d = std::getenv("CURCUMA_SHAREDUMP");
+        const char* d = curcuma::gfnff::devopt("dev_sharedump");
         return d && d[0] == '1';
     }();
     // rev-gfnff stage 3a(i) (Claude Generated, Sep 2026): take the pair's OWN erf-CN
@@ -656,8 +656,8 @@ void FFWorkspace::calcBondsImpl(FFAccumulator& acc, const std::vector<Bond>& lis
         energy = own_decay ? well : well * w;
         // Diagnostic (Claude Generated, Sep 26, 2026; _log/PI_STAR_STATUS.md section 12): the
         // RUNTIME well inputs, in particular r0_ij AFTER the stage-3a(i) pair-CN correction, which
-        // CURCUMA_BONDDUMP's r0_dyn does not include. Zero cost unless CURCUMA_WELLDUMP is set.
-        static const bool s_welldump = std::getenv("CURCUMA_WELLDUMP") != nullptr;
+        // the dev_bonddump r0_dyn does not include. Zero cost unless -gfnff.dev_welldump is set (former CURCUMA_WELLDUMP).
+        static const bool s_welldump = curcuma::gfnff::devflag("dev_welldump");
         if (s_welldump)
             fmt::print("WELLDUMP {}-{} r={:.6f} r0={:.6f} fc={:.6f} alpha={:.6f} form={} well={:.10f} w={:.6f} E={:.10f}\n",
                        bond.i + 1, bond.j + 1, rij, r0_ij, k_b, alpha_orig,
@@ -1758,8 +1758,8 @@ void FFWorkspace::calcDispersionImpl(int p)
 // contraction choices and with it the last bit of some energies (methanol, caffeine) even when it never executes,
 // so the default build carries no dump code at all (bitwise reference).
 #ifdef CURCUMA_PAIR_DUMP_ENABLED
-static const bool s_pair_dump = (std::getenv("CURCUMA_PAIR_DUMP") != nullptr);
-#define CURCUMA_PAIR_DUMP_PRINT(...) do { if (s_pair_dump) fmt::print(__VA_ARGS__); } while (0)
+static bool s_pair_dump() { static const bool on = curcuma::gfnff::devflag("dev_pair_dump"); return on; }
+#define CURCUMA_PAIR_DUMP_PRINT(...) do { if (s_pair_dump()) fmt::print(__VA_ARGS__); } while (0)
 #else
 #define CURCUMA_PAIR_DUMP_PRINT(...) do { } while (0)
 #endif
@@ -3521,7 +3521,7 @@ void FFWorkspace::prepareValenceShare()
     // visible (same convention as CURCUMA_NBDIAG / CURCUMA_BONDDUMP / CURCUMA_REVDUMP: zero cost
     // when unset). Columns: pair, r, w, tight b, g, sum/Val at both ends, the share arguments and
     // the resulting c.
-    if (const char* d = std::getenv("CURCUMA_SHAREDUMP"); d && d[0] == '1') {
+    if (const char* d = curcuma::gfnff::devopt("dev_sharedump"); d && d[0] == '1') {
         CurcumaLogger::result(fmt::format(
             "share dump: corner with {} bonds, onethree {}", nb, onethree ? 1 : 0));
         for (int p = 0; p < nb; ++p) {
@@ -5638,7 +5638,7 @@ void FFWorkspace::calcHBCoopImpl(int p)
         const double ww = b1.w * b2.w;
         const double E = k * ww * P * G;
         acc.energy.hbcoop += E;
-        static const bool coop_dump = (std::getenv("CURCUMA_HBCOOP_DUMP") != nullptr);  // diagnostics (Claude Generated, Nov 2026)
+        static const bool coop_dump = curcuma::gfnff::devflag("dev_hbcoop_dump");  // diagnostics (Claude Generated, Nov 2026)
         if (coop_dump) {
             const auto& h1 = m_hbonds[m_hbcoop_tr[pr.t1].hb];
             const auto& h2 = m_hbonds[m_hbcoop_tr[pr.t2].hb];
@@ -5805,7 +5805,7 @@ void FFWorkspace::calcHBQAssistImpl(int p)
         return Eigen::Vector3d(ref(0) + d0, ref(1) + d1, ref(2) + d2);
     };
     typename VirialRowsOf<VIRIAL>::type rows;
-    static const bool q_dump = (std::getenv("CURCUMA_HBQ_DUMP") != nullptr);  // diagnostics (Claude Generated, Nov 2026)
+    static const bool q_dump = curcuma::gfnff::devflag("dev_hbq_dump");  // diagnostics (Claude Generated, Nov 2026)
     for (int idx = begin; idx < end; ++idx) {
         const HBQTriple& t = m_hbq_tr[idx];
         const Eigen::Vector3d xH = m_geometry.row(t.H).transpose();
@@ -5950,7 +5950,7 @@ void FFWorkspace::buildIonQ2Pairs()
 
 void FFWorkspace::computeIonQ2Counts()
 {
-    static const bool q_dump = (std::getenv("CURCUMA_IONQ2_DUMP") != nullptr);  // diagnostics (Claude Generated, Nov 2026)
+    static const bool q_dump = curcuma::gfnff::devflag("dev_ionq2_dump");  // diagnostics (Claude Generated, Nov 2026)
     const bool pbc = m_cell_bohr.active;
     const double kn = m_ionq2.kn;
     for (size_t p = 0; p < m_ionq2_pairs.size(); ++p) {

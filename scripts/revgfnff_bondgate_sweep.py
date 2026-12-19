@@ -3,8 +3,8 @@
 v2 (section 2.1-rev).
 
 NO C++ CHANGE. This evaluates, in Python, the proposed rule(s) against the topology/budget
-data curcuma ALREADY writes: the env-var-gated debug dumps CURCUMA_BONDDUMP (per-bond
-topology) and CURCUMA_SHAREDUMP (per-corner share table -- claim sum S, nominal valence
+data curcuma ALREADY writes: the debug dumps -gfnff.dev_bonddump (former CURCUMA_BONDDUMP; per-bond
+topology) and -gfnff.dev_sharedump (former CURCUMA_SHAREDUMP; per-corner share table -- claim sum S, nominal valence
 ValZ, the charge/donor-rule cap, and the resulting effective valence Val = Val_i(b)), plus,
 for v2 only, the per-atom `topology_charges` (Phase-1 EEQ) and `is_metal` arrays that
 GFNFF::exportTopology() ALREADY writes into every run's `<basename>.topo.json` cache file
@@ -165,12 +165,10 @@ def run_curcuma(xyz_path, workdir, charge=0, spin=0, extra=None, timeout=180):
         cmd += ["-spin", str(spin)]
     if extra:
         cmd += extra
-    env = dict(os.environ)
-    env["CURCUMA_BONDDUMP"] = "1"
-    env["CURCUMA_SHAREDUMP"] = "1"
+    cmd += ["-gfnff.dev_bonddump", "true", "-gfnff.dev_sharedump", "true"]   # former CURCUMA_BONDDUMP/_SHAREDUMP
     try:
         r = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True,
-                            timeout=timeout, env=env)
+                            timeout=timeout)
     except subprocess.TimeoutExpired:
         return None
     return strip_ansi(r.stdout) + strip_ansi(r.stderr)
@@ -743,12 +741,10 @@ def run_reactive_md(frame_lines, temperature, maxtime, dt, workdir, seed=42, per
            "-maxtime", str(maxtime), "-md.time_step", str(dt),
            "-md.thermostat", "csvr", "-md.coupling", "10",
            "-md.rattle_12", "false", "-md.no_restart", "-md.seed", str(seed),
-           "-threads", "1", "-verbosity", "2", "-md.print_frequency", "1", "-no_bmt"]
-    env = dict(os.environ)
-    env["CURCUMA_BONDDUMP"] = "1"
-    env["CURCUMA_SHAREDUMP"] = "1"
+           "-threads", "1", "-verbosity", "2", "-md.print_frequency", "1", "-no_bmt",
+           "-gfnff.dev_bonddump", "true", "-gfnff.dev_sharedump", "true"]   # former CURCUMA_BONDDUMP/_SHAREDUMP
     r = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True,
-                        timeout=600, env=env)
+                        timeout=600)
     return strip_ansi(r.stdout) + strip_ansi(r.stderr)
 
 

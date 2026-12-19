@@ -1,0 +1,71 @@
+part (a) cl_w30 2000 K NVT, n per arm: {'N': 30, 'O': 30, 'NU': 30, 'PNU': 30}
+  N   discrete 23.61 heavy 18.12 honly 5.49 raw 42.33 rebuild_sum 86.76 n_rebuild 453.23 n_discrete 1.50 clo 0.93 collapses []
+  O   discrete 22.33 heavy 18.84 honly 3.50 raw 36.94 rebuild_sum 40.82 n_rebuild 450.07 n_discrete 1.20 clo 0.87 collapses []
+  NU  discrete 27.84 heavy 25.73 honly 2.11 raw 48.97 rebuild_sum 94.70 n_rebuild 457.53 n_discrete 2.17 clo 1.07 collapses []
+  PNU discrete 34.60 heavy 21.91 honly 12.69 raw 47.58 rebuild_sum 57.21 n_rebuild 429.63 n_discrete 1.50 clo 1.03 collapses [103]
+  N-O  discrete     n=30 mean   +1.276 CI [-29.585, +38.168]
+  N-O  heavy        n=30 mean   -0.713 CI [-28.027, +33.562]
+  N-O  honly        n=30 mean   +1.988 CI [-5.140, +11.394]
+  N-O  raw          n=30 mean   +5.392 CI [-26.275, +41.978]
+  N-O  rebuild_sum  n=30 mean  +45.947 CI [+9.929, +89.808]
+  N-O  n_rebuild    n=30 mean   +3.167 CI [-60.534, +72.670]
+  N-O  n_discrete   n=30 mean   +0.300 CI [-1.567, +2.800]
+  N-O  clo          n=30 mean   +0.067 CI [-0.533, +0.667]
+  NU-O  discrete     n=30 mean   +5.504 CI [-23.818, +39.616]
+  NU-O  heavy        n=30 mean   +6.891 CI [-20.786, +39.911]
+  NU-O  honly        n=30 mean   -1.387 CI [-6.256, +2.452]
+  NU-O  raw          n=30 mean  +12.035 CI [-18.337, +46.982]
+  NU-O  rebuild_sum  n=30 mean  +53.886 CI [+18.567, +96.275]
+  NU-O  n_rebuild    n=30 mean   +7.467 CI [-53.600, +83.334]
+  NU-O  n_discrete   n=30 mean   +0.967 CI [-1.034, +3.533]
+  NU-O  clo          n=30 mean   +0.200 CI [-0.433, +0.800]
+  NU-N  discrete     n=30 mean   +4.229 CI [-12.140, +20.435]
+  NU-N  heavy        n=30 mean   +7.603 CI [-5.408, +21.441]
+  NU-N  honly        n=30 mean   -3.375 CI [-12.005, +2.203]
+  NU-N  raw          n=30 mean   +6.643 CI [-10.859, +24.043]
+  NU-N  rebuild_sum  n=30 mean   +7.940 CI [-12.974, +28.621]
+  NU-N  n_rebuild    n=30 mean   +4.300 CI [-22.067, +30.034]
+  NU-N  n_discrete   n=30 mean   +0.667 CI [-0.467, +1.900]
+  NU-N  clo          n=30 mean   +0.133 CI [-0.100, +0.367]
+  NU-PNU discrete     n=30 mean   -6.757 CI [-45.703, +32.780]
+  NU-PNU heavy        n=30 mean   +3.816 CI [-25.910, +37.876]
+  NU-PNU honly        n=30 mean  -10.573 CI [-33.434, +2.630]
+  NU-PNU raw          n=30 mean   +1.393 CI [-37.753, +41.800]
+  NU-PNU rebuild_sum  n=30 mean  +37.492 CI [-9.626, +87.036]
+  NU-PNU n_rebuild    n=30 mean  +27.900 CI [-46.468, +114.701]
+  NU-PNU n_discrete   n=30 mean   +0.667 CI [-1.333, +3.233]
+  NU-PNU clo          n=30 mean   +0.033 CI [-0.533, +0.633]
+R1 (N vs O): True  R2 (NU vs O): True  collapses {'N': 0, 'O': 0, 'NU': 0, 'PNU': 1}
+part (c) NVE 1 ps, drift kcal/mol/ps
+  amide_w30  N   n=10 median -0.188 |median| 0.377 max|d| 4.69 collapses 0  per seed +0.12 -0.34 +0.20 -0.56 +4.69 -0.23 -0.41 -0.93 +0.44 -0.14
+  amide_w30  O   n=10 median -0.188 |median| 0.377 max|d| 4.69 collapses 0  per seed +0.12 -0.34 +0.20 -0.56 +4.69 -0.23 -0.41 -0.93 +0.44 -0.14
+  amide_w30  NU  n=10 median -0.139 |median| 0.306 max|d| 1.02 collapses 0  per seed +0.12 -0.34 +0.27 -0.70 +0.06 -0.16 -0.41 -1.02 +0.55 -0.12
+  amide_w30  PN  n=10 median -0.188 |median| 0.377 max|d| 4.69 collapses 0  per seed +0.12 -0.34 +0.20 -0.56 +4.69 -0.23 -0.41 -0.93 +0.44 -0.14
+  amide_w30  PNU n=10 median -2.198 |median| 2.198 max|d| 6.81 collapses 0  per seed -0.69 -2.67 -4.48 -6.81 -1.19 -1.18 -2.10 -3.05 -1.76 -2.29
+  amide_w30  |drift| N-O n=10 mean +0.000 CI [+0.000, +0.000] equal rows: 10
+  amide_w30  |drift| NU-N n=10 mean -0.431 CI [-1.377, +0.067] equal rows: 0
+  amide_w30  |drift| N-PN n=10 mean +0.000 CI [+0.000, +0.000] equal rows: 10
+  amide_w30  |drift| NU-PNU n=10 mean -2.246 CI [-3.344, -1.379] equal rows: 0
+  mamide_w25 N   n=10 median -0.770 |median| 0.770 max|d| 1.11 collapses 0  per seed -1.11 -0.86 -1.05 -0.42 -0.50 -0.76 -1.05 -0.03 -0.68 -0.78
+  mamide_w25 O   n=10 median -0.770 |median| 0.770 max|d| 1.11 collapses 0  per seed -1.11 -0.86 -1.05 -0.42 -0.50 -0.76 -1.05 -0.03 -0.68 -0.78
+  mamide_w25 NU  n=10 median -0.770 |median| 0.770 max|d| 1.11 collapses 0  per seed -1.11 -0.86 -1.05 -0.42 -0.50 -0.76 -1.05 -0.03 -0.68 -0.78
+  mamide_w25 PN  n=10 median -0.770 |median| 0.770 max|d| 1.11 collapses 0  per seed -1.11 -0.86 -1.05 -0.42 -0.50 -0.76 -1.05 -0.03 -0.68 -0.78
+  mamide_w25 PNU n=10 median -2.503 |median| 2.503 max|d| 3.69 collapses 0  per seed -2.86 -1.90 -3.27 -2.47 -1.52 -3.61 -2.53 -2.39 -3.69 -2.12
+  mamide_w25 |drift| N-O n=10 mean +0.000 CI [+0.000, +0.000] equal rows: 10
+  mamide_w25 |drift| NU-N n=10 mean +0.000 CI [-0.000, +0.000] equal rows: 8
+  mamide_w25 |drift| N-PN n=10 mean +0.000 CI [+0.000, +0.000] equal rows: 10
+  mamide_w25 |drift| NU-PNU n=10 mean -1.911 CI [-2.333, -1.504] equal rows: 0
+part (f) undo-call FD error, Eh/A
+  new_off  seed 42 rc 0 n 6: 2.8e-08 3.6e-08 3.3e-08 2.4e-08 3.7e-08 4.0e-08
+  new_on   seed 42 rc 0 n 6: 2.8e-08 3.6e-08 3.3e-08 2.4e-08 3.7e-08 4.0e-08
+  old_off  seed 42 rc 0 n 6: 2.7e-03 3.6e-08 3.3e-03 2.6e-03 3.3e-03 3.2e-03
+  old_on   seed 42 rc 0 n 6: 2.8e-08 3.6e-08 3.3e-08 2.4e-08 3.7e-08 4.0e-08
+  new_off  seed 43 rc 0 n 6: 2.3e-08 3.5e-08 2.9e-08 4.8e-08 3.9e-08 3.5e-08
+  new_on   seed 43 rc 0 n 6: 2.3e-08 3.5e-08 2.9e-08 4.8e-08 3.9e-08 3.5e-08
+  old_off  seed 43 rc 0 n 6: 3.4e-03 2.5e-03 4.2e-03 2.9e-03 4.2e-03 5.0e-03
+  old_on   seed 43 rc 0 n 6: 2.3e-08 3.5e-08 2.9e-08 4.8e-08 3.9e-08 3.5e-08
+  new_off  seed 44 rc 0 n 6: 4.2e-08 3.2e-08 2.8e-08 3.2e-08 3.7e-08 2.8e-08
+  new_on   seed 44 rc 0 n 6: 4.2e-08 3.2e-08 2.8e-08 3.2e-08 3.7e-08 2.8e-08
+  old_off  seed 44 rc 0 n 6: 1.9e-03 3.0e-03 4.7e-03 6.4e-06 3.7e-08 2.4e-03
+  old_on   seed 44 rc 0 n 6: 4.2e-08 3.2e-08 2.8e-08 3.2e-08 3.7e-08 2.8e-08
+R3: True (6 of 6 <= 1e-6)  negative control old_off > 1e-4: True

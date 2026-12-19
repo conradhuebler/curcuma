@@ -78,16 +78,15 @@ def scan(binary, base, workdir, extra=()):
                # better.  Claude Generated (Sep 20, 2026).
                "-gfnff.rev_well_form", "gauss",
                "-gfnff.reuse_topology_check", "false"] + list(extra)
-        env = dict(os.environ)
-        env["CURCUMA_SHAREDUMP"] = "1"
+        cmd += ["-gfnff.dev_sharedump", "true"]   # former CURCUMA_SHAREDUMP
         # rev-gfnff stage 3b (Claude Generated, Sep 20, 2026): the same run also dumps the
         # per-bond CONTINUOUS bond order (Bond::rev_order, printed by CURCUMA_BONDDUMP), so the
         # order table is keyed on exactly the number the force field will compute at runtime and
         # not on a chemical label parsed from the directory name. The two disagree in one place
         # and it matters: GFN-FF gives O2 hyb = 1 on both ends, so its ORDER comes out 3, not the
         # nominal 2 - keying on the runtime value is what keeps the table self-consistent.
-        env["CURCUMA_BONDDUMP"] = "1"
-        p = subprocess.run(cmd, capture_output=True, text=True, cwd=d, env=env)
+        cmd += ["-gfnff.dev_bonddump", "true"]   # former CURCUMA_BONDDUMP
+        p = subprocess.run(cmd, capture_output=True, text=True, cwd=d)
         orders = {}
         for ln in p.stdout.splitlines():
             m = RB.match(ANSI.sub("", ln).strip())

@@ -1,5 +1,7 @@
 # revgfnff `topology_mode react` on the GPU: analysis, design, stage R1 (Dec 4, 2026)
 
+> Dec 19, 2026 (Q47): environment variables replaced by parameters: `CURCUMA_REACTSCAN` by `-gfnff.dev_reactscan`, `CURCUMA_REACT_SCAN_CHECK` by `-gfnff.dev_react_scan_check`.
+
 🤖 AI-generated, ⚙️ machine-tested (CUDA, RTX 5080, one device, unshared during the runs), **not** human production
 tested. Opt-in PARAM `-gfnff.rev_gpu_react` (default `false` = the counted CPU fallback as before). Branch
 `agent/react-gpu` on f517d1ea; scripts and raw logs in the session scratchpad `rg/` (`parity.py`, `bitwise.py`,

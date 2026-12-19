@@ -92,21 +92,26 @@ struct SetupScope {
 // CURCUMA_REACT_WORKCHECK and the switch CURCUMA_Q10_PART were removed on 2026-12-14 (reproduce with commit 48919c52).
 namespace reactdiag {
 inline bool s_freeze = false;
-inline const GFNFF* rev_obj = nullptr; // last finishTransition revert: instance and its react call (CURCUMA_REACT_FD_UNDO)
+inline const GFNFF* rev_obj = nullptr; // last finishTransition revert: instance and its react call (dev_react_fd_undo)
 inline long rev_call = -1;
 inline const GFNFF* beg_obj = nullptr; // last rebuildReactiveTopology (begin/swap): instance and react call
 inline long beg_call = -1;
-// Claude Generated (Dec 16, 2026, RWP8 Q10): CURCUMA_REACT_Q10=1 prints one Q10UNDO line per undone formation with the
+// Claude Generated (Dec 16, 2026, RWP8 Q10): -gfnff.dev_react_q10 true (former CURCUMA_REACT_Q10=1) prints one Q10UNDO line per undone formation with the
 // decomposition of the undo jump (returned corner as stored, without the fading-well copy of the pair, with its HB/XB
 // lists re-detected on its own topology, regenerated slot). Diagnostic: four extra workspace evaluations per undo, no
-// state of the regenerated slot changes, so the trajectory is the one without the variable.
-inline const bool s_q10 = [] { const char* e = std::getenv("CURCUMA_REACT_Q10"); return e && e[0] == '1'; }();
+// state of the regenerated slot changes, so the trajectory is the one without the option.
+// Read on first use (after GFNFF::GFNFF loaded the -gfnff.dev_* options), Dec 19, 2026.
+inline bool q10()
+{
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_react_q10"); return e && e[0] == '1'; }();
+    return on;
+}
 } // namespace reactdiag
 #include "src/core/math_compat.h"
 #include "src/core/periodic_table.h"
 #include "src/core/functional_groups.h"  // Claude Generated (January 10, 2026): Amide detection
 #include <chrono>
-#include <cstdlib>  // Claude Generated (Sep 13, 2026): std::getenv for the CURCUMA_REVDUMP dump
+#include <cstdlib>  // std::atoi / std::atof for the -gfnff.dev_* diagnostics
 #include <cstring>
 #include <map>
 #include <set>
@@ -1639,7 +1644,7 @@ std::vector<std::pair<int,int>> GFNFF::perceiveGeometricBonds() const
     // frag_charge_window_bonds (Claude Generated, Dec 5, 2026, RWP3b): a corner variant of the ensemble fixes the bond
     // membership of the window pairs in both q-loop passes, so the charge-shrunk pass-2 radius cannot add or drop them.
     if (!m_bond_force_on.empty() || !m_bond_force_off.empty()) {
-        if (std::getenv("CURCUMA_BONDDUMP"))
+        if (curcuma::gfnff::devflag("dev_bonddump"))
             fmt::print("BOND_OVERRIDE on {} off {}\n", m_bond_force_on.size(), m_bond_force_off.size());
         std::vector<std::pair<int, int>> kept;
         kept.reserve(bonds.size() + m_bond_force_on.size());
@@ -2882,31 +2887,37 @@ static void reportReactJumpTerms(const char* tag, const FFEnergyComponents& a, c
         s, swap_bonded * k, w_ws, c_ws, r_ws, i_ws, j_ws));
 }
 
-static const bool s_react_scan_trace = std::getenv("CURCUMA_REACTSCAN") != nullptr; // Claude Generated (Sep 2026): per-scan trace of stretched bonds
-// Claude Generated (Nov 21, 2026, docs/REV_GFNFF_PT_STORM.md): CURCUMA_REACT_EVENTLOG=1 prints one line per rev react
+// Claude Generated (Sep 2026): per-scan trace of stretched bonds, -gfnff.dev_reactscan (former CURCUMA_REACTSCAN).
+// The dev options below are read on first use, after GFNFF::GFNFF loaded them (Dec 19, 2026).
+static bool s_react_scan_trace() { static const bool on = curcuma::gfnff::devflag("dev_reactscan"); return on; }
+// Claude Generated (Nov 21, 2026, docs/REV_GFNFF_PT_STORM.md): -gfnff.dev_react_eventlog true (former CURCUMA_REACT_EVENTLOG=1) prints one line per rev react
 // event (kind, pair, r/rcov) on stdout regardless of the per-thread verbosity, so that every SimpleMD "REACT rebuild #"
 // line can be attributed to its event kind. Log only; no numerical path reads it.
-static const bool s_react_event_log = std::getenv("CURCUMA_REACT_EVENTLOG") != nullptr;
+static bool s_react_event_log() { static const bool on = curcuma::gfnff::devflag("dev_react_eventlog"); return on; }
 // Per-term part of an event jump for the event log (kJ/mol), same terms as reportReactJumpTerms.
-// Claude Generated (Nov 21, 2026, docs/REV_GFNFF_PT_STORM.md): CURCUMA_REACT_FD=N runs up to N finite-difference checks
+// Claude Generated (Nov 21, 2026, docs/REV_GFNFF_PT_STORM.md): -gfnff.dev_react_fd N (former CURCUMA_REACT_FD=N) runs up to N finite-difference checks
 // of the fully assembled react surface DURING an MD run, at calls where a transition with a metal end is in flight (the
 // state a fresh -sp cannot reproduce): central differences of Calculation(false) with the scan suspended, against the
-// analytic gradient of the same call. CURCUMA_REACT_FD_H = step in Angstrom (default 1e-3), CURCUMA_REACT_FD_EVERY =
+// analytic gradient of the same call. dev_react_fd_h = step in Angstrom (default 1e-3), dev_react_fd_every =
 // minimum number of energy calls between two checks (default 4000). Diagnostic: it perturbs the run afterwards (EEQ
 // extrapolation history), so a trajectory with it is not bitwise the one without.
-static const int s_react_fd_checks = std::getenv("CURCUMA_REACT_FD") ? std::atoi(std::getenv("CURCUMA_REACT_FD")) : 0;
-static const double s_react_fd_h = std::getenv("CURCUMA_REACT_FD_H") ? std::atof(std::getenv("CURCUMA_REACT_FD_H")) : 1e-3;
-static const long s_react_fd_every = std::getenv("CURCUMA_REACT_FD_EVERY") ? std::atol(std::getenv("CURCUMA_REACT_FD_EVERY")) : 4000;
-// CURCUMA_REACT_FD_FORM=1: only at calls with a FORMING metal-pair transition on the tight switch (rev_metal_form_guard)
-static const bool s_react_fd_form = std::getenv("CURCUMA_REACT_FD_FORM") != nullptr;
-// Claude Generated (Dec 4, 2026, stage R2, docs/REV_GFNFF_REACT_GPU.md section 8): CURCUMA_REACT_SCAN_CHECK=1 runs the
+static int s_react_fd_checks() { static const int v = [] { const char* e = curcuma::gfnff::devopt("dev_react_fd"); return e ? std::atoi(e) : 0; }(); return v; }
+static double s_react_fd_h() { static const double v = [] { const char* e = curcuma::gfnff::devopt("dev_react_fd_h"); return e ? std::atof(e) : 1e-3; }(); return v; }
+static long s_react_fd_every() { static const long v = [] { const char* e = curcuma::gfnff::devopt("dev_react_fd_every"); return e ? std::atol(e) : 4000L; }(); return v; }
+// dev_react_fd_form true: only at calls with a FORMING metal-pair transition on the tight switch (rev_metal_form_guard)
+static bool s_react_fd_form() { static const bool on = curcuma::gfnff::devflag("dev_react_fd_form"); return on; }
+// Claude Generated (Dec 4, 2026, stage R2, docs/REV_GFNFF_REACT_GPU.md section 8): -gfnff.dev_react_scan_check true runs the
 // neighbour-list scan AND the O(N^2) loop in every react scan, compares their outputs bit for bit and aborts on the first
 // difference; at exit one line "REACT_SCAN_CHECK scans ... mismatches 0" on stderr. Diagnostic: the run keeps the full
 // loop's result, so a checked trajectory is the unchecked one (the comparison has no side effect).
-static const bool s_react_scan_check = [] {
-    const char* v = std::getenv("CURCUMA_REACT_SCAN_CHECK");
-    return v != nullptr && std::string(v) != "0";
-}();
+static bool s_react_scan_check()
+{
+    static const bool on = [] {
+        const char* v = curcuma::gfnff::devopt("dev_react_scan_check");
+        return v != nullptr && std::string(v) != "0";
+    }();
+    return on;
+}
 static std::atomic<long> s_react_scan_check_count { 0 };
 static std::atomic<long> s_react_scan_check_list_pairs { 0 };
 static std::atomic<long> s_react_scan_check_all_pairs { 0 };
@@ -3626,7 +3637,7 @@ bool GFNFF::updateReactScanNeighborList(const std::vector<double>& rcov, const s
 bool GFNFF::detectReactiveBondChanges()
 {
     const std::set<std::pair<int, int>> current(m_react_bonds.begin(), m_react_bonds.end());
-    if (s_react_scan_trace)
+    if (s_react_scan_trace())
         CurcumaLogger::info(fmt::format("REACT scan call {}: {} bonds, transition active {}", m_react_calls, current.size(),
             (m_rev_settings.enabled && m_rev_settings.blend && m_workspace && m_workspace->transitionActive()) ? 1 : 0));
     std::vector<std::pair<int, int>> next;
@@ -3797,7 +3808,7 @@ bool GFNFF::detectReactiveBondChanges()
     // atom below 0, a radical/cation centre at 1. Computed only when the gate or the scan trace
     // needs it; it is a topology constant, no geometry enters.
     std::vector<double> free_val;
-    const bool want_free = m_rev_settings.enabled && (m_rev_bo13_valence || s_react_scan_trace);
+    const bool want_free = m_rev_settings.enabled && (m_rev_bo13_valence || s_react_scan_trace());
     if (want_free) {
         free_val.assign(m_atomcount, 0.0);
         const std::vector<int>* hyb = (m_cached_topology && static_cast<int>(m_cached_topology->hybridization.size()) >= m_atomcount)
@@ -3815,7 +3826,7 @@ bool GFNFF::detectReactiveBondChanges()
             }
             free_val[i] = revValence(m_atoms[i]) - used;
         }
-        if (s_react_scan_trace) {
+        if (s_react_scan_trace()) {
             std::string line;
             for (int i = 0; i < m_atomcount; ++i)
                 line += fmt::format(" {:.2f}", free_val[i]);
@@ -3904,7 +3915,7 @@ bool GFNFF::detectReactiveBondChanges()
                 const bool in_transition = rev_blend && in_tr.count({ i, j }) > 0;
                 const bool metal_guarded = rev && m_rev_metal_form_guard && revMetalPair(i, j);
                 if (current.count({ i, j }) > 0) {
-                    if (rev && c_ij < 0.99 && s_react_scan_trace)
+                    if (rev && c_ij < 0.99 && s_react_scan_trace())
                         CurcumaLogger::info(fmt::format("REACT scan call {}: bond {}-{} r {:.4f} w {:.4f} c {:.4f} in_transition {} active {}",
                             m_react_calls, i + 1, j + 1, r, b_ij, c_ij, in_transition ? 1 : 0, m_workspace->transitionActive() ? 1 : 0));
                     // A topology bond starts breaking once its transition coordinate leaves the bonded plateau
@@ -3926,11 +3937,11 @@ bool GFNFF::detectReactiveBondChanges()
                         ++sigma_count[i];
                         ++sigma_count[j];
                     }
-                } else if (rev && s_react_scan_trace && b_ij > 0.5 * m_rev_bo_form
+                } else if (rev && s_react_scan_trace() && b_ij > 0.5 * m_rev_bo_form
                     && (CurcumaLogger::info(fmt::format("REACT scan call {}: pair {}-{} r {:.4f} w {:.4f} c {:.4f} fading {} one_three {} in_transition {} cooled {}",
                            m_react_calls, i + 1, j + 1, r, b_ij, c_ij, fading ? 1 : 0, one_three_raw ? 1 : 0, in_transition ? 1 : 0,
                            (m_rev_cooldown.count({ i, j }) && m_react_calls < m_rev_cooldown[{ i, j }]) ? 1 : 0)), false)) {
-                } else if (rev && one_three && !in_transition && o_ij > bo13_form && s_react_scan_trace
+                } else if (rev && one_three && !in_transition && o_ij > bo13_form && s_react_scan_trace()
                     && (CurcumaLogger::info(fmt::format("REACT 1,3 valence call {}: pair {}-{} r/rcov {:.3f} o {:.4f} free {:.3f} {:.3f} -> {}",
                            m_react_calls, i + 1, j + 1, r / thr, o_ij, free_val[i], free_val[j], valence_allows(i, j) ? "allow" : "block")), false)) {
                 } else if (rev ? (!in_transition && (one_three ? (o_ij > bo13_form && valence_allows(i, j)) : fading ? (c_ij > m_rev_tr_begin)
@@ -3964,7 +3975,7 @@ bool GFNFF::detectReactiveBondChanges()
     // other pair matters only as a formation candidate, i.e. at r < f thr, and that set lies inside the Verlet list.
     // The full loop stays for a periodic cell (minimum image, not built here) and for the CURCUMA_REACTSCAN trace
     // (it prints pairs the list does not hold).
-    const bool use_nl = m_react_scan_nl && !m_cell_bohr_ortho.active && !s_react_scan_trace
+    const bool use_nl = m_react_scan_nl && !m_cell_bohr_ortho.active && !s_react_scan_trace()
         && updateReactScanNeighborList(rcov, fat_val);
     if (m_cell_bohr_ortho.active) {
         scan([&](int i, int j) {
@@ -3993,7 +4004,7 @@ bool GFNFF::detectReactiveBondChanges()
             for (const auto& p : pairs)
                 visit(p.first, p.second, plain_distance);
         };
-        if (!s_react_scan_check) {
+        if (!s_react_scan_check()) {
             scan_list();
         } else {
             // CURCUMA_REACT_SCAN_CHECK=1: run the list scan and the full loop from the same state, compare every output
@@ -4181,7 +4192,7 @@ bool GFNFF::detectReactiveBondChanges()
         m_react_events.push_back(std::move(ev));
         if (m_react_events.size() > kReactEventLimit)
             m_react_events.erase(m_react_events.begin(), m_react_events.begin() + (m_react_events.size() - kReactEventLimit));
-        if (s_react_event_log) {
+        if (s_react_event_log()) {
             const double r_pair = (m_geometry_bohr.row(pair.first) - m_geometry_bohr.row(pair.second)).norm();
             const double thr_pair = (rcov[pair.first] + rcov[pair.second]) * fat_val[pair.first] * fat_val[pair.second];
             // Q11 (Dec 17, 2026): trailing instance tag, M = master, V<address> = frag-ensemble variant (each variant is a react
@@ -4874,16 +4885,20 @@ std::string mismatch(const GFNFFParameterSet& a, const GFNFFParameterSet& b)
 }
 
 inline std::atomic<long> s_check_sets { 0 };
-inline const bool s_check = [] {
-    const char* e = std::getenv("CURCUMA_REACT_R5_CHECK");
-    const bool on = e && e[0] == '1';
-    if (on)
-        std::atexit([] {
-            fmt::print(stderr, "REACT_R5_CHECK sets {} mismatches 0\n", s_check_sets.load());
-            std::fflush(stderr);
-        });
-    return on;
-}();
+inline bool s_check()   // -gfnff.dev_react_r5_check true (former CURCUMA_REACT_R5_CHECK=1), read on first use
+{
+    static const bool on_once = [] {
+        const char* e = curcuma::gfnff::devopt("dev_react_r5_check");
+        const bool on = e && e[0] == '1';
+        if (on)
+            std::atexit([] {
+                fmt::print(stderr, "REACT_R5_CHECK sets {} mismatches 0\n", s_check_sets.load());
+                std::fflush(stderr);
+            });
+        return on;
+    }();
+    return on_once;
+}
 
 } // namespace r5diff
 
@@ -4947,7 +4962,7 @@ bool GFNFF::rebuildReactiveTopology()
         curcuma::react_r5::Scope r5("B1 diag dE_jump: energy before (all corners)");
         if (curcuma::react_r5::profiling() && r5diff::s_last_finish_obj == this && r5diff::s_last_finish_call == m_react_calls)
             curcuma::react_r5::Profile::instance().add("B1 of them in the call of a finishTransition", 0.0);
-        if (s_react_event_log) { // Q13 (Dec 19, 2026): see finishTransition(), REACT_EVSTATE; log only
+        if (s_react_event_log()) { // Q13 (Dec 19, 2026): see finishTransition(), REACT_EVSTATE; log only
             double dmax = -1.0;
             if (m_last_eeq_geometry.rows() == m_geometry_bohr.rows() && m_last_eeq_geometry.cols() == m_geometry_bohr.cols())
                 dmax = (m_geometry_bohr - m_last_eeq_geometry).rowwise().norm().maxCoeff();
@@ -4969,11 +4984,11 @@ bool GFNFF::rebuildReactiveTopology()
     // field never adopted. The dropped change is re-detected at the next scan.
     const std::vector<std::pair<int, int>> old_bonds = m_forced_bonds;
 
-    // Claude Generated (Dec 5, 2026, stage R5 spike): CURCUMA_REACT_R5_DIFF=1 measures how far a react event's
+    // Claude Generated (Dec 5, 2026, stage R5 spike): -gfnff.dev_react_r5_diff true (former CURCUMA_REACT_R5_DIFF=1) measures how far a react event's
     // parameter change reaches. Three sets: the old slot as installed (generated at an earlier geometry), the old
     // bond list regenerated NOW (an extra generation, before the corners, like one more corner) and the new slot. The
     // geometry part (old then -> old now) and the topology part (old now -> new now) are printed as two lines.
-    static const bool s_r5_diff = [] { const char* e = std::getenv("CURCUMA_REACT_R5_DIFF"); return e && e[0] == '1'; }();
+    static const bool s_r5_diff = [] { const char* e = curcuma::gfnff::devopt("dev_react_r5_diff"); return e && e[0] == '1'; }();
     std::unique_ptr<GFNFFParameterSet> r5_old_then, r5_old_now;
     std::vector<int> r5_hyb_then, r5_hyb_now;
     PiBondOrderTable r5_pi_now;   // merge Dec 19, 2026: sparse table (feature/gfnff-large-systems)
@@ -5030,7 +5045,7 @@ bool GFNFF::rebuildReactiveTopology()
         m_static_topology_valid = false;
         if (!m_react_events.empty())
             m_react_events.pop_back();
-        if (s_react_event_log)
+        if (s_react_event_log())
             fmt::print("REACT_EV rollback 0 0 0 0 0 0 {}{}\n", m_frag_override.active ? "V" : "M", m_frag_override.active ? fmt::format("{}", fmt::ptr(this)) : std::string());
         return false;
     }
@@ -5054,7 +5069,7 @@ bool GFNFF::rebuildReactiveTopology()
         m_static_topology_valid = false;
         if (!m_react_events.empty())
             m_react_events.pop_back();
-        if (s_react_event_log)
+        if (s_react_event_log())
             fmt::print("REACT_EV rollback 0 0 0 0 0 0 {}{}\n", m_frag_override.active ? "V" : "M", m_frag_override.active ? fmt::format("{}", fmt::ptr(this)) : std::string());
     };
     if (m_eeq_solver)
@@ -5062,7 +5077,7 @@ bool GFNFF::rebuildReactiveTopology()
     try {
         curcuma::react_r5::Scope r5("B3 slot corner generateGFNFFParameterSet");
         ff_params = generateGFNFFParameterSet();
-        if (r5diff::s_check) {
+        if (r5diff::s_check()) {
             // Claude Generated (Dec 5, 2026, stage R5): CURCUMA_REACT_R5_CHECK=1 regenerates the slot set from the
             // same bond list at the same geometry and demands bitwise equality (the reproducibility a reused or
             // locally updated set relies on; a future local update is compared here). Aborts on a difference.
@@ -5181,7 +5196,7 @@ bool GFNFF::rebuildReactiveTopology()
         const double de = have ? (e_after - e_before) : std::numeric_limits<double>::quiet_NaN();
         if (!m_react_events.empty())
             m_react_events.back().de_jump_eh = de; // stays NaN when it could not be measured
-        if (s_react_event_log && have)
+        if (s_react_event_log() && have)
             printReactEventTerms(m_workspace->energyComponents(), comp_before, de);
         if (verb >= 1)
             CurcumaLogger::result(have ? fmt::format(
@@ -5293,7 +5308,7 @@ double GFNFF::Calculation(bool gradient)
     double e_out = e_master;
     if (m_frag_ensemble && !m_frag_is_variant && m_charge != 0 && m_initialized)
         e_out = fragEnsembleBlend(gradient, e_master);
-    if (gradient && s_react_fd_checks > 0 && !m_react_scan_suspended)
+    if (gradient && s_react_fd_checks() > 0 && !m_react_scan_suspended)
         reactTransitionFDCheck(); // diagnostic only (env CURCUMA_REACT_FD), restores energy and gradient
     // rev_charge_state_ref (Claude Generated, Nov 21, 2026): one line with the offset of the returned energy and its
     // features (sign*Z : |Q| w, blended like the energy), read by the table fit. Output only.
@@ -6135,6 +6150,8 @@ void GFNFF::setParameters(const json& parameters)
 // -gfnff.param_json plus the rev settings; called by the constructor and by setParameters().
 void GFNFF::loadParameterOverrides()
 {
+    // Dec 19, 2026 (Q47): the -gfnff.dev_* options before setupRevSettings() below reads dev_revdump (idempotent)
+    curcuma::gfnff::loadDevOptions(m_parameters);
     json overrides = json::object();
     const std::string pfile = m_parameters.value("param_file", std::string());
     if (!pfile.empty()) {
@@ -18275,26 +18292,26 @@ double GFNFF::revOverP(int Z) const
 void GFNFF::reactTransitionFDCheck()
 {
     static long last_call = -1000000000;
-    // Claude Generated (Dec 9, 2026, RWP8 Q9): CURCUMA_REACT_FD_UNDO=1 checks the calls in which a transition was undone
-    // (the state the undo leaves, transition in flight or not); CURCUMA_REACT_FD_ANY=1 every call with a transition in
+    // Claude Generated (Dec 9, 2026, RWP8 Q9): -gfnff.dev_react_fd_undo true checks the calls in which a transition was undone
+    // (the state the undo leaves, transition in flight or not); -gfnff.dev_react_fd_any true every call with a transition in
     // flight, not only metal pairs. Both freeze the react scan and every list refresh during the differences (reactdiag).
-    static const bool s_fd_undo = std::getenv("CURCUMA_REACT_FD_UNDO") != nullptr;
-    static const bool s_fd_any = std::getenv("CURCUMA_REACT_FD_ANY") != nullptr;
-    // CURCUMA_REACT_FD_AFTER_BEGIN=k (with _ANY): only the call k calls after the last begin (0 = the begin call itself)
-    static const long s_fd_after_begin = std::getenv("CURCUMA_REACT_FD_AFTER_BEGIN") ? std::atol(std::getenv("CURCUMA_REACT_FD_AFTER_BEGIN")) : -1;
+    static const bool s_fd_undo = curcuma::gfnff::devflag("dev_react_fd_undo");
+    static const bool s_fd_any = curcuma::gfnff::devflag("dev_react_fd_any");
+    // dev_react_fd_after_begin k (with dev_react_fd_any): only the call k calls after the last begin (0 = the begin call itself)
+    static const long s_fd_after_begin = [] { const char* e = curcuma::gfnff::devopt("dev_react_fd_after_begin"); return e ? std::atol(e) : -1L; }();
     if (s_fd_after_begin >= 0 && !(reactdiag::beg_obj == this && m_react_calls - reactdiag::beg_call == s_fd_after_begin))
         return;
     const bool undo_now = reactdiag::rev_obj == this && reactdiag::rev_call == m_react_calls;
-    if (m_react_fd_done >= s_react_fd_checks || m_topology_mode != "react" || !m_workspace)
+    if (m_react_fd_done >= s_react_fd_checks() || m_topology_mode != "react" || !m_workspace)
         return;
     if (s_fd_undo ? !undo_now : !m_workspace->transitionActive())
         return;
-    if (m_react_calls - last_call < s_react_fd_every)
+    if (m_react_calls - last_call < s_react_fd_every())
         return;
     std::string desc = undo_now ? " undo-call" : "";
     bool metal = s_fd_undo || s_fd_any;
     for (const RevTransition& tr : m_workspace->transitions()) {
-        metal = metal || (revMetalPair(tr.i, tr.j) && (!s_react_fd_form || (tr.forming && tr.tight)));
+        metal = metal || (revMetalPair(tr.i, tr.j) && (!s_react_fd_form() || (tr.forming && tr.tight)));
         desc += fmt::format(" [{}-{} {} tight {} s {:.4f} c {:.4f}]", tr.i + 1, tr.j + 1, tr.forming ? "form" : "break", tr.tight ? 1 : 0, tr.s, tr.c);
     }
     if (!metal)
@@ -18307,9 +18324,9 @@ void GFNFF::reactTransitionFDCheck()
     const GeoGradMatrix g_ana = m_gradient; // Eh/Bohr
     const double e_keep = m_energy_total;
     m_react_scan_suspended = true;
-    // CURCUMA_REACT_FD_H2 = a second step (Angstrom) at the same state, to separate truncation from a gradient defect
-    const double h2 = std::getenv("CURCUMA_REACT_FD_H2") ? std::atof(std::getenv("CURCUMA_REACT_FD_H2")) : 0.0;
-    for (const double h_a : { s_react_fd_h, h2 }) {
+    // dev_react_fd_h2 = a second step (Angstrom) at the same state, to separate truncation from a gradient defect
+    const double h2 = [] { const char* e = curcuma::gfnff::devopt("dev_react_fd_h2"); return e ? std::atof(e) : 0.0; }();
+    for (const double h_a : { s_react_fd_h(), h2 }) {
         if (h_a <= 0.0)
             continue;
         const Matrix g_fd = NumGrad(h_a * CurcumaUnit::Length::ANGSTROM_TO_BOHR); // Eh/Bohr, restores geometry and state
@@ -18956,12 +18973,12 @@ void GFNFF::setupRevSettings()
     }
     if (rv.bo_width >= 0.0 || rv.bo2_width >= 0.0)
         throw std::runtime_error("rev-gfnff: rev_bo_width and rev_bo2_width must be negative (b -> 1 inside the switching radius)");
-    // Claude Generated (Sep 13, 2026): CURCUMA_REVDUMP=1 prints every rev setting this run
+    // Claude Generated (Sep 13, 2026): -gfnff.dev_revdump true (former CURCUMA_REVDUMP=1) prints every rev setting this run
     // actually resolved. Added because the rev PARAMs are read in two places - PARAMs first, then
     // the rev section of the parameter tables - and a PARAM that is declared but never read into
     // the struct shows up in no other log line: -gfnff.rev_h_not_sp was one, inert in -sp AND in
     // -batch. Same convention as CURCUMA_NBDIAG / CURCUMA_HYBDIFF: zero cost when unset.
-    if (const char* d = std::getenv("CURCUMA_REVDUMP"); d && d[0] == '1') {
+    if (const char* d = curcuma::gfnff::devopt("dev_revdump"); d && d[0] == '1') {
         CurcumaLogger::result(fmt::format(
             "rev dump (struct): enabled {} bond_weight {} term_weights {} blend_repulsion {} over_coord {} "
             "valence_share {} share_onethree {} h_not_sp {} h_scope {} (h1 {} h2 {} r1 {}) blend {}",
@@ -19085,7 +19102,7 @@ GFNFF::CornerEEQ GFNFF::captureCornerEEQ(bool corner_generation)
     // Claude Generated (Dec 16, 2026, RWP8 Q10, docs/REV_GFNFF_Q10_UNDO_IN_PLACE_2026-12-16.md): a corner keeps the
     // topology it was generated on, so its H-bond / halogen-bond lists can be re-detected while it is stored
     // (refreshCornerHBXB). Only for corner generations (not the slot sync) and only with the switch or the diagnostic.
-    if (corner_generation && m_topology_mode == "react" && (reactCornerConsistent() || reactdiag::s_q10))
+    if (corner_generation && m_topology_mode == "react" && (reactCornerConsistent() || reactdiag::q10()))
     {
         // only the fields the two detections read (neighbour lists, hybridisation, pi fragments, Phase-1 charges,
         // fragments with their charges, the bond-distance table of the XB 1,4 test); the full TopologyInfo per corner and
@@ -20923,7 +20940,7 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
     const RevTransition tr = m_workspace->transitions()[t];
     const int verb = CurcumaLogger::get_verbosity();
     const bool diag = m_last_cn.size() == m_atomcount;
-    if (s_react_event_log)
+    if (s_react_event_log())
         fmt::print("REACT_EV {}_{}_{} {} {} {} {} {:.4f} {:.4f} {}{}\n", why, tr.forming ? "form" : "break", keep_new ? "kept" : "undone",
             tr.i + 1, tr.j + 1, m_atoms[tr.i], m_atoms[tr.j], tr.s, tr.c, m_frag_override.active ? "V" : "M",
             m_frag_override.active ? fmt::format("{}", fmt::ptr(this)) : std::string());
@@ -20941,7 +20958,7 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
         // Q13 (Claude Generated, Dec 19, 2026): the 'before' energy uses the charges/CN of this instance's last solve; print how
         // far the atoms moved since then (max |dr|, Bohr; -1 = unknown), so that a jump measured in a frag-ensemble variant that
         // was idle (weight 0, not evaluated) can be told from a jump of the surface. Log only.
-        if (s_react_event_log) {
+        if (s_react_event_log()) {
             double dmax = -1.0;
             if (m_last_eeq_geometry.rows() == m_geometry_bohr.rows() && m_last_eeq_geometry.cols() == m_geometry_bohr.cols())
                 dmax = (m_geometry_bohr - m_last_eeq_geometry).rowwise().norm().maxCoeff();
@@ -20962,7 +20979,7 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
     int q10_copy = 0;
     double q10_mid = 0.0, q10_nc = 0.0, q10_hb = 0.0;
     FFEnergyComponents q10_cmid, q10_cnc, q10_chb;
-    if (reactdiag::s_q10 && diag && !keep_new && tr.forming) {
+    if (reactdiag::q10() && diag && !keep_new && tr.forming) {
         q10 = true;
         m_workspace->setGeometry(m_geometry_bohr);
         q10_mid = m_workspace->calculate(false);
@@ -21073,7 +21090,7 @@ void GFNFF::finishTransition(int t, bool keep_new, const char* why)
         const double e1 = m_workspace->calculate(false);
         if (std::isfinite(e0) && std::isfinite(e1)) // not measurable before the first full step
             de = e1 - e0;
-        if (s_react_event_log && std::isfinite(de))
+        if (s_react_event_log() && std::isfinite(de))
             printReactEventTerms(m_workspace->energyComponents(), c0, de);
         if (q10 && std::isfinite(de)) {
             const double kc = CurcumaUnit::Energy::HARTREE_TO_KJMOL / 4.184;

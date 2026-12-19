@@ -32,6 +32,8 @@
 #include <string>
 #include <vector>
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
+
 namespace curcuma {
 namespace react_r5 {
 
@@ -47,7 +49,7 @@ struct Profile {
 
     Profile()
     {
-        const char* e = std::getenv("CURCUMA_REACT_R5_PROF");
+        const char* e = curcuma::gfnff::devopt("dev_react_r5_prof");   // former CURCUMA_REACT_R5_PROF
         on = e && e[0] == '1';
     }
     static Profile& instance();

@@ -110,7 +110,7 @@ def well_b(par, r, r0, kb, alpha):
     return -D * (2 * yc - yc * yc)
 
 def point(el, r, flags):
-    o = h.sp(h.dimer(el, r), flags, -1, 1, env_extra={"CURCUMA_WELLDUMP": "1"}, keep_stdout=True)
+    o = h.sp(h.dimer(el, r), list(flags) + ["-gfnff.dev_welldump", "true"], -1, 1, keep_stdout=True)   # former CURCUMA_WELLDUMP
     corners = []
     bond = None
     for l in o["stdout"].splitlines():

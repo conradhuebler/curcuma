@@ -1,5 +1,7 @@
 # revgfnff react mode: fragment-charge ensemble and proton assignment (Nov 20, 2026)
 
+> Dec 19, 2026 (Q47): environment variables replaced by parameters: `CURCUMA_FRAGENS_TRACE` by `-gfnff.dev_fragens_trace`.
+
 🤖 AI-generated, ⚙️ machine-tested; human production testing pending. Opt-in, both switches default `false` = bitwise
 the state before. CPU only (revgfnff react runs on the CPU anyway, counted GPU fallback). Code:
 `GFNFF::fragEnsembleBlend()` (`ff_methods/gfnff_frag_charge.cpp`), constructor block in `gfnff_method.cpp`.

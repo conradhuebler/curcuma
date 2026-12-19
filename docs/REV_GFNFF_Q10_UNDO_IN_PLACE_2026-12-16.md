@@ -1,5 +1,7 @@
 # RWP8 Q10: corner-consistent undo of react formations, `react_corner_consistent` (Dec 16, 2026)
 
+> Dec 19, 2026 (Q47): environment variables replaced by parameters: `CURCUMA_REACT_EVENTLOG` by `-gfnff.dev_react_eventlog`, `CURCUMA_REACT_Q10` by `-gfnff.dev_react_q10`.
+
 > Diagnoseschalter am 2026-12-14 entfernt (`CURCUMA_Q10_PART`, `CURCUMA_REACT_WORKCHECK`, `CURCUMA_REACT_SURFJUMP`), Befunde unverändert; reproduzieren mit Commit 48919c52. `CURCUMA_REACT_Q10` bleibt (ctest `cli_gfnff_30`).
 
 🤖 AI-generated, ⚙️ machine-tested only, human review pending. Opt-in PARAM `-gfnff.react_corner_consistent` (default

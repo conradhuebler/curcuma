@@ -8,11 +8,11 @@
 # Structure: OH- + 6 H2O (GMTKN55 WATER27, library id water27-ohm-h2o6), revgfnff react MD with react_frag_charge_ensemble
 # and react_frag_proton_assign, 800 K csvr, dt 0.25 fs, seed 42 (formations of O-H contacts and their undo within 0.5 ps).
 #   1. switch false == absent: react MD trajectory md5 equal (250 fs)
-#   2. CURCUMA_REACT_Q10 decomposition of every undo, switch on: no returned corner carries a fading-well copy of the
+#   2. -gfnff.dev_react_q10 decomposition of every undo, switch on: no returned corner carries a fading-well copy of the
 #      undone pair, and re-detecting its HB/XB lists at the undo changes nothing (|d_hb| < 1e-6 kcal/mol, n >= 3 undos)
-#   3. FD gate of the assembled surface in the undo calls (CURCUMA_REACT_FD_UNDO, h = 1e-4 A), switch on together with
+#   3. FD gate of the assembled surface in the undo calls (-gfnff.dev_react_fd_undo, h = 1e-4 A), switch on together with
 #      react_undo_energy_consistent: < 1e-6 Eh/A
-#   4. FD gate with a formation in flight (CURCUMA_REACT_FD_ANY, 4 calls after a begin, across the corner HB refresh),
+#   4. FD gate with a formation in flight (-gfnff.dev_react_fd_any, 4 calls after a begin, across the corner HB refresh),
 #      switch on: < 1e-6 Eh/A
 
 set -e
@@ -38,11 +38,12 @@ FDRE = re.compile(r"REACT_FD call (\d+) h \S+ A max\|FD-ana\| (\S+) Eh/A")
 ON = ["-gfnff.react_corner_consistent", "true"]
 fails = 0
 
-def md(extra, maxtime, env=None):
+def md(extra, maxtime, dev=None):
     d = tempfile.mkdtemp()
     shutil.copy(XYZ, os.path.join(d, "s.xyz"))
-    r = subprocess.run([B, "-md", "s.xyz", *MD, "-maxtime", str(maxtime), *extra], cwd=d, capture_output=True, text=True,
-                       timeout=600, env={**os.environ, **(env or {})})
+    r = subprocess.run([B, "-md", "s.xyz", *MD, "-maxtime", str(maxtime), *extra,
+                        *[x for k, v in (dev or {}).items() for x in ("-gfnff." + k, v)]], cwd=d, capture_output=True, text=True,
+                       timeout=600)
     trj = [os.path.join(a, f) for a, _, fs in os.walk(d) for f in fs if f.endswith(".trj.xyz")]
     h = hashlib.md5(re.sub(rb"\*\* Curcuma [^\n]*", b"", open(trj[0], "rb").read())).hexdigest() if trj else None
     out = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout)
@@ -65,20 +66,20 @@ def check(name, ok, detail):
 r0 = md([], 250); r1 = md(["-gfnff.react_corner_consistent", "false"], 250)
 check("switch false == absent (react MD trajectory md5, 250 fs)", r0[0] == 0 and r0[1] is not None and r0[1] == r1[1], f"{r0[1]} vs {r1[1]}")
 
-q = md(ON, 500, {"CURCUMA_REACT_Q10": "1"})[3]
+q = md(ON, 500, {"dev_react_q10": "true"})[3]
 check("undos decomposed with the switch on (n >= 3)", len(q) >= 3, f"n = {len(q)}")
 check("no fading-well copy of the undone pair in the returned corner", bool(q) and all(u["has_copy"] == 0 for u in q),
       f"{sum(1 for u in q if u['has_copy'] > 0)} of {len(q)}")
 check("returned corner's HB/XB lists current at the undo (|d_hb| < 1e-6 kcal/mol)", bool(q) and max(abs(u["hb"]) for u in q) < 1e-6,
       f"max {max((abs(u['hb']) for u in q), default=float('nan')):.2e}")
 
-FDU = {"CURCUMA_REACT_FD": "6", "CURCUMA_REACT_FD_UNDO": "1", "CURCUMA_REACT_FD_EVERY": "1", "CURCUMA_REACT_FD_H": "1e-4"}
+FDU = {"dev_react_fd": "6", "dev_react_fd_undo": "true", "dev_react_fd_every": "1", "dev_react_fd_h": "1e-4"}
 on = md(ON + ["-gfnff.react_undo_energy_consistent", "true"], 500, FDU)[2]
 check("undo calls checked (n >= 3)", len(on) >= 3, f"n = {len(on)}")
 check("FD gate in the undo calls, both switches on (< 1e-6 Eh/A, h = 1e-4 A)", bool(on) and max(v for _, v in on) < 1e-6,
       " ".join(f"{v:.1e}" for _, v in on))
-FDB = {"CURCUMA_REACT_FD": "6", "CURCUMA_REACT_FD_ANY": "1", "CURCUMA_REACT_FD_AFTER_BEGIN": "4", "CURCUMA_REACT_FD_EVERY": "1",
-       "CURCUMA_REACT_FD_H": "1e-4"}
+FDB = {"dev_react_fd": "6", "dev_react_fd_any": "true", "dev_react_fd_after_begin": "4", "dev_react_fd_every": "1",
+       "dev_react_fd_h": "1e-4"}
 fl = md(ON, 500, FDB)[2]
 check("FD gate with a formation in flight (4 calls after a begin), switch on (< 1e-6 Eh/A, n >= 3)",
       len(fl) >= 3 and max(v for _, v in fl) < 1e-6, " ".join(f"{v:.1e}" for _, v in fl))

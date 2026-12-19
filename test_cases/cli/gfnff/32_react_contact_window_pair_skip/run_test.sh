@@ -8,7 +8,7 @@
 # Structures: Cl- + H2O and F- + H2O (GMTKN55 AHB21/5 and AHB21/2, library ids ahb21-chloride-water,
 # ahb21-fluoride-water). The H-bonded H is moved along the X...H line (Cl: 2.45 -> 1.255 A, F: 2.00 -> 0.95 A, 0.005 A
 # steps; geometries made here), carried react topology (-batch_reuse_topology, react scan every call),
-# CURCUMA_REACT_EVENTLOG=1; key = md5 of the batch energies and the event lines.
+# -gfnff.dev_react_eventlog true; key = md5 of the batch energies and the event lines.
 #   1. pair true: skip absent == skip '' (Cl and F path)
 #   2. F path: pair true + skip F-H == pair false (F, O, H: F-H is the only table pair in the system)
 #   3. Cl path: pair true + skip F-H == pair true (no F in the system)
@@ -64,8 +64,8 @@ def path(sym, fr, extra, zx):
     d = tempfile.mkdtemp()
     open(f"{d}/p.xyz", "w").write("".join(xyz(sym, y) for y in fr))
     p = subprocess.run([B, "-sp", "p.xyz", *REACT, "-gfnff.react_check_every", "1", "-batch", "true", "-batch_reuse_topology", "true",
-                        "-batch_out", "p.jsonl", "-verbosity", "0", *extra], cwd=d, capture_output=True, text=True, timeout=600,
-                       env={**os.environ, "CURCUMA_REACT_EVENTLOG": "1"})
+                        "-batch_out", "p.jsonl", "-verbosity", "0", *extra, "-gfnff.dev_react_eventlog", "true"], cwd=d, capture_output=True,
+                       text=True, timeout=600)
     jl = open(f"{d}/p.jsonl").read() if os.path.exists(f"{d}/p.jsonl") else ""
     ev = [l for l in p.stdout.splitlines() if l.startswith("REACT_EV ")]
     shutil.rmtree(d, ignore_errors=True)

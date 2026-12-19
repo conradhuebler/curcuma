@@ -47,10 +47,9 @@ def welldump(binp, pair, cfg, r):
     method, flags = S.configs(pair)[cfg]
     d = tempfile.mkdtemp(dir=S.TMP)
     open(os.path.join(d, "m.xyz"), "w").write(f"2\n\n{A} 0 0 0\n{B} 0 0 {r:.10f}\n")
-    env = dict(os.environ, CURCUMA_WELLDUMP="1")
     p = subprocess.run([os.path.abspath(binp), "-sp", "m.xyz", "-method", method, "-charge", "-1",
-                        "-threads", "1", "-verbosity", "0", "-no_bmt", "-gfnff.cache_topology", "false"] + flags,
-                       cwd=d, capture_output=True, text=True, env=env)
+                        "-threads", "1", "-verbosity", "0", "-no_bmt", "-gfnff.cache_topology", "false", "-gfnff.dev_welldump", "true"] + flags,
+                       cwd=d, capture_output=True, text=True)
     m = RE.findall(p.stdout)
     if not m:
         return None

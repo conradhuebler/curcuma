@@ -59,6 +59,7 @@
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"
 #include "src/core/math_compat.h"
 #include "src/core/curcuma_logger.h"
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -1240,7 +1241,7 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
     // variant bookkeeping (entries, held instances, in use, distinct groupings, base fragments, released so far).
     // Diagnostics only, nothing numerical reads it (docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md, "Memory").
     {
-        static const long trace_every = [] { const char* s = std::getenv("CURCUMA_FRAGENS_TRACE"); return s ? std::atol(s) : 0L; }();
+        static const long trace_every = [] { const char* s = curcuma::gfnff::devopt("dev_fragens_trace"); return s ? std::atol(s) : 0L; }();
         if (trace_every > 0 && m_frag_step % trace_every == 0) {
             int held = 0, nneed = 0;
             std::set<std::string> groupings;

@@ -1404,7 +1404,7 @@ void GFNFFGpuMethodImpl<Backend>::reportReactSummary() const
 {
     if (!m_rev_react || (m_react_host_steps + m_react_dev_steps) == 0)
         return;
-    static const bool env = [] { const char* e = std::getenv("CURCUMA_REACT_GPU_SUMMARY"); return e && *e && *e != '0'; }();
+    static const bool env = curcuma::gfnff::devflag("dev_react_gpu_summary");   // former CURCUMA_REACT_GPU_SUMMARY
     if (CurcumaLogger::get_verbosity() < 1 && !env)
         return;
     const long n = m_react_host_steps + m_react_dev_steps;
@@ -2421,7 +2421,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                 const auto t_up1 = std::chrono::high_resolution_clock::now();
                 m_gpu_workspace->uploadRevHBCandidates(cand);
                 m_revhb_version = ws->hbListVersion();
-                static const bool up_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+                static const bool up_log = curcuma::gfnff::devflag("dev_stepphase");
                 if (up_log)   // diagnostics only (STEPPHASE), Nov 17, 2026
                     fmt::print(stderr, "REVHBUP n={} export={:.3f} upload={:.3f}\n", cand.A.size(),
                                std::chrono::duration<double, std::milli>(t_up1 - t_up0).count(),

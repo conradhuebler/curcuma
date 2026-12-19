@@ -1,5 +1,7 @@
 # The Pt react-event storm of revgfnff (Doebereiner Pt4), Nov 2026
 
+> Dec 19, 2026 (Q47): environment variables replaced by parameters: `CURCUMA_REACT_EVENTLOG` by `-gfnff.dev_react_eventlog`, `CURCUMA_REACT_FD` by `-gfnff.dev_react_fd`.
+
 > Status: 🤖 AI-generated, ⚙️ machine-tested. Human production testing pending. **GFN2 is not a reference**: the
 > event pattern of [REACTION_MD_EXAMPLES.md](REACTION_MD_EXAMPLES.md) (GFN2, closed shell) is the only comparison;
 > no DFT, CCSD(T) or experiment was used, and no metal parameter was changed or fitted.

@@ -49,6 +49,7 @@
 #include "src/core/elements.h"
 #include "src/core/energycalculator.h"
 #include "src/core/energy_calculators/ff_methods/gfnff.h" // Claude Generated (Sep 2026): react event API
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "src/core/units.h"
 #include "src/core/fileiterator.h"
 #include "src/core/global.h"
@@ -7289,10 +7290,10 @@ void SimpleMD::readVirial()
                                  "with a virial: CPU gfnff/gfn1/gfn2 with a cell, or the GFN-FF CUDA hybrid -gfnff.gpu_periodic true); "
                                  "run without compute_pressure");
     m_virial_trace_eh = ec->virial().trace();
-    // gpu_box S1 (revgfnff, Nov 2026; merge Nov 24, 2026: GFN-FF only): CURCUMA_GFNFF_VIRIAL_DUMP=1 prints the
+    // gpu_box S1 (revgfnff, Nov 2026; merge Nov 24, 2026: GFN-FF only): -gfnff.dev_virial_dump true (former CURCUMA_GFNFF_VIRIAL_DUMP=1) prints the
     // tensor and its per-term traces (Eh, full precision) on stderr at every read, for CPU/GPU comparisons;
     // diagnostics only, no effect on the run.
-    static const bool dump = [] { const char* e = std::getenv("CURCUMA_GFNFF_VIRIAL_DUMP"); return e && *e && std::string(e) != "0"; }();
+    static const bool dump = curcuma::gfnff::devflag("dev_virial_dump");
     GFNFF* gfnff = (dump && ec->Interface()) ? ec->Interface()->gfnffInstance() : nullptr;
     if (gfnff && gfnff->virialValid()) {
         const Eigen::Matrix3d x = gfnff->virial();

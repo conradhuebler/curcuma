@@ -1,5 +1,7 @@
 # revgfnff react, stage R5: local parameter regeneration (profile, locality, design, spike), Dec 5, 2026
 
+> Dec 19, 2026 (Q47): environment variables replaced by parameters: `CURCUMA_REACT_R5_CHECK` by `-gfnff.dev_react_r5_check`, `CURCUMA_REACT_R5_DIFF` by `-gfnff.dev_react_r5_diff`, `CURCUMA_REACT_R5_PROF` by `-gfnff.dev_react_r5_prof`.
+
 🤖 AI-generated, ⚙️ machine-tested (CPU Release build, `USE_CUDA=OFF`, 1 thread), **not** human production tested.
 Operator decision of Dec 5, 2026: stage R5 of [REV_GFNFF_REACT_GPU.md](REV_GFNFF_REACT_GPU.md) (section 6) as planning and
 spike work, nothing as default. Branch `agent/react-r5` on 99102bbd. Scripts and logs: `release/r5test/` of that worktree

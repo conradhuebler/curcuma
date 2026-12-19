@@ -1244,8 +1244,8 @@ void FFWorkspace::postProcess(bool gradient)
             E_self += 0.5 * q * q * (m_coul_gam(i) + sqrt_2_over_pi / std::sqrt(m_coul_alp(i)));
 #ifdef CURCUMA_PAIR_DUMP_ENABLED
             // Claude Generated (Nov 2026, sugar diagnosis): per-atom EEQ self terms and charge; compiled in only with
-            // -DCURCUMA_PAIR_DUMP_ENABLED (see ff_workspace_gfnff.cpp), switched by CURCUMA_PAIR_DUMP=1
-            static const bool pair_dump = (std::getenv("CURCUMA_PAIR_DUMP") != nullptr);
+            // -DCURCUMA_PAIR_DUMP_ENABLED (see ff_workspace_gfnff.cpp), switched by -gfnff.dev_pair_dump true
+            static const bool pair_dump = curcuma::gfnff::devflag("dev_pair_dump");
             if (pair_dump)
                 fmt::print("SELFE {:4d} q={:+.10f} chi={:+.10f} Een={:+.12f} Eself={:+.12f}\n", i + 1, q, chi, -q * chi,
                            0.5 * q * q * (m_coul_gam(i) + sqrt_2_over_pi / std::sqrt(m_coul_alp(i))));
@@ -1552,10 +1552,10 @@ void FFWorkspace::updateTransitions()
         // Claude Generated (Sep 2026): CURCUMA_BLENDDUMP=1 prints the stage-1b transition table
         // of every energy call - the only place the blend coordinate c, its window [w_a, w_b]
         // and the resulting corner weight s are visible per step. Same env-gate convention as
-        // CURCUMA_SHAREDUMP / CURCUMA_BONDDUMP: read once, zero cost when unset, log only (no
+        // -gfnff.dev_blenddump (former CURCUMA_BLENDDUMP): read once, zero cost when unset, log only (no
         // numerical path depends on it - see Known Issue #33).
         static const bool s_blend_dump = [] {
-            const char* d = std::getenv("CURCUMA_BLENDDUMP");
+            const char* d = curcuma::gfnff::devopt("dev_blenddump");
             return d && d[0] == '1';
         }();
         if (s_blend_dump)

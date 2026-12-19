@@ -11,7 +11,7 @@
 #   2. react MD 500 fs csvr 800 K: trajectory md5 false == absent == true (energies and forces unchanged)
 #   3. same runs: the 'FRAGENS variant react rebuild' lines agree in number and order; every line that differs is a
 #      finite dE_jump with the switch off and 'nan' with it on (no other value changes); the number of such lines is printed
-#   4. CURCUMA_REACT_EVENTLOG=1: every variant event set to nan belongs to an instance whose REACT_EVSTATE line shows
+#   4. -gfnff.dev_react_eventlog true: every variant event set to nan belongs to an instance whose REACT_EVSTATE line shows
 #      charges older than this step (eeq_disp_bohr > 0.06, one MD step moves an atom < 0.06 Bohr here); information if none
 
 set -e
@@ -54,8 +54,8 @@ def md(extra):
     d = tempfile.mkdtemp(); shutil.copy("amide-water30.xyz", f"{d}/s.xyz")
     p = subprocess.run([B, "-md", "s.xyz", *BASE, *extra, "-verbosity", "2", "-temperature", "800", "-maxtime", "500", "-md.time_step", "0.25",
                         "-md.thermostat", "csvr", "-md.coupling", "10", "-md.dump_frequency", "4", "-seed", "42", "-md.rev_dt_cap", "0",
-                        "-md.no_restart", "-md.wall_type", "spheric", "-md.wall_potential", "harmonic", "-md.wall_radius", "8.18"],
-                       cwd=d, capture_output=True, text=True, timeout=1200, env={**os.environ, "CURCUMA_REACT_EVENTLOG": "1"})
+                        "-md.no_restart", "-md.wall_type", "spheric", "-md.wall_potential", "harmonic", "-md.wall_radius", "8.18",
+                        "-gfnff.dev_react_eventlog", "true"], cwd=d, capture_output=True, text=True, timeout=1200)
     f = [os.path.join(r, x) for r, _, fs in os.walk(d) for x in fs if x.endswith(".trj.xyz")]
     h = hashlib.md5(re.sub(rb"\*\* Curcuma [^\n]*", b"", open(f[0], "rb").read())).hexdigest() if f else f"FAIL rc={p.returncode}"
     out = STRIP.sub("", p.stdout)
