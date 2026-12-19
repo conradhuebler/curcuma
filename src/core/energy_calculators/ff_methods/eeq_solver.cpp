@@ -1075,6 +1075,7 @@ EEQSolver::EEQSolver(const ConfigManager& config)
         m_localinv_radius  = m_config.get<double>("eeq_localinv_radius_bohr", 8.0);
         m_localinv_ext     = std::max(m_config.get<double>("eeq_localinv_ext_bohr", 10.0), m_localinv_radius);
         m_localinv_rebuild = m_config.get<double>("eeq_localinv_rebuild_bohr", 1.0);
+        m_localinv_clamp   = m_config.get<bool>("eeq_localinv_clamp", true);   // Claude Generated (Dec 2026)
     }
     if (m_config.get<int>("verbosity", 0) >= 2)
         CurcumaLogger::info(fmt::format("EEQ solver config: solve_method={}, ppcg auto at nfrag>={} & N>={}, tol={:.0e}, max_iter={}",
@@ -2180,7 +2181,7 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
     const Matrix& geometry_bohr, const std::vector<int>& frag, int nfrag,
     const std::function<void(const std::vector<int>& idx, double* out)>& fill_block,
     double radius_bohr, double ext_bohr, CxxThreadPool* pool, int num_threads,
-    bool want_dense_S_inverse, bool check_definite)
+    bool want_dense_S_inverse, bool check_definite, int clamp_mode)
 {
     const auto t0 = std::chrono::steady_clock::now();
     auto pc = std::make_shared<LocalInversePreconditioner>();
@@ -2335,15 +2336,39 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
         if (llt.info() != Eigen::Success) return finish(false, "symmetrised local inverse G is not positive definite");
     }
 
+    // H, S and the factor of S (moved to LocalInversePreconditioner::factorise, Dec 2026, unchanged operations).
+    // clamp_mode 2: the row sums are compensated before the first factorisation; clamp_mode 1: only when S
+    // is not positive definite, then once more (Claude Generated, Dec 2026, see the header).
+    std::string why;
+    if (clamp_mode >= 2) {
+        pc->clamped_rows = pc->clampRowSums();
+        pc->clamped = pc->clamped_rows > 0;
+    }
+    bool factorised = pc->factorise(num_threads, want_dense_S_inverse, why);
+    if (!factorised && clamp_mode == 1) {
+        const int nclamp = pc->clampRowSums();
+        if (nclamp > 0) {
+            pc->clamped_rows = nclamp;
+            factorised = pc->factorise(num_threads, want_dense_S_inverse, why);
+            pc->clamped = factorised;
+        }
+    }
+    if (!factorised) return finish(false, why.c_str());
+    return finish(true, nullptr);
+}
+
+bool LocalInversePreconditioner::factorise(int num_threads, bool want_dense_S_inverse, std::string& why)
+{
+    const int N = natoms;
     // H = G C^T (N x nfrag): H_if = sum_{j in f} G_ij, summed in column order of row i.
     std::vector<double> acc(nfrag, 0.0);
     std::vector<char> seen(nfrag, 0);
     std::vector<int> touched;
     std::vector<Eigen::Triplet<double>> htrip;
-    htrip.reserve(pc->G.nonZeros());
+    htrip.reserve(G.nonZeros());
     for (int i = 0; i < N; ++i) {
         touched.clear();
-        for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(pc->G, i); it; ++it) {
+        for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(G, i); it; ++it) {
             const int f = frag[it.col()];
             if (!seen[f]) { seen[f] = 1; touched.push_back(f); }
             acc[f] += it.value();
@@ -2351,24 +2376,24 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
         std::sort(touched.begin(), touched.end());
         for (int f : touched) { htrip.emplace_back(i, f, acc[f]); acc[f] = 0.0; seen[f] = 0; }
     }
-    pc->H.resize(N, nfrag);
-    pc->H.setFromTriplets(htrip.begin(), htrip.end());
+    H.resize(N, nfrag);
+    H.setFromTriplets(htrip.begin(), htrip.end());
 
     // S = C H (nfrag x nfrag), entries summed in atom order; factorised once per build.
     std::vector<Eigen::Triplet<double>> strip;
-    strip.reserve(pc->H.nonZeros());
+    strip.reserve(H.nonZeros());
     for (int i = 0; i < N; ++i)
-        for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(pc->H, i); it; ++it)
+        for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(H, i); it; ++it)
             strip.emplace_back(frag[i], static_cast<int>(it.col()), it.value());
     Eigen::SparseMatrix<double> S(nfrag, nfrag);
     S.setFromTriplets(strip.begin(), strip.end());
-    pc->S_llt.compute(S);
-    if (pc->S_llt.info() != Eigen::Success) return finish(false, "S = C G C^T is not positive definite");
+    S_llt.compute(S);
+    if (S_llt.info() != Eigen::Success) { why = "S = C G C^T is not positive definite"; return false; }
     if (want_dense_S_inverse) {
         const auto ts = std::chrono::steady_clock::now();
         // Columns of S^-1 are independent solves with the same factor: split them over the threads
         // (each column is computed by one thread in a fixed order, so the result does not depend on T).
-        pc->S_inv.resize(nfrag, nfrag);
+        S_inv.resize(nfrag, nfrag);
         const int Ts = std::max(1, std::min(num_threads, nfrag / 64 + 1));
         auto cols = [&](int t) {
             const int c0 = static_cast<int>(static_cast<long long>(nfrag) * t / Ts);
@@ -2376,7 +2401,7 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
             if (c1 <= c0) return;
             Matrix E = Matrix::Zero(nfrag, c1 - c0);
             for (int c = c0; c < c1; ++c) E(c, c - c0) = 1.0;
-            pc->S_inv.middleCols(c0, c1 - c0) = pc->S_llt.solve(E);
+            S_inv.middleCols(c0, c1 - c0) = S_llt.solve(E);
         };
         if (Ts > 1) {
             std::vector<std::thread> th;
@@ -2386,9 +2411,27 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
         } else {
             cols(0);
         }
-        pc->sinv_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
+        sinv_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
     }
-    return finish(true, nullptr);
+    return true;
+}
+
+int LocalInversePreconditioner::clampRowSums()
+{
+    // Row sums in column order (the same order as H), then G_ii += -s_i for s_i < 0. Row i only: the result of
+    // a row does not depend on the other rows, hence not on the thread count (serial anyway) or the atom order.
+    int changed = 0;
+    for (int i = 0; i < natoms; ++i) {
+        double sum = 0.0;
+        double* diag = nullptr;
+        for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(G, i); it; ++it) {
+            sum += it.value();
+            if (it.col() == i) diag = &it.valueRef();
+        }
+        if (sum < 0.0 && diag) { *diag -= sum; ++changed; }
+    }
+    clamped_rows = changed;
+    return changed;
 }
 
 // ---------------------------------------------------------------------------
@@ -2450,10 +2493,18 @@ Vector EEQSolver::solveWithProjectedPCG(
             };
             // Claude Generated (Oct 2026): no sparse-Cholesky definiteness check (check_definite = false); the
             // guards of the CG below replace it.
+            // Dec 2026: clamp_mode 1 repairs a build whose S is not positive definite, 2 (after one repair) clamps at once.
             m_localinv = buildLocalInverse(X, frag, nfrag, fill, m_localinv_radius, m_localinv_ext,
-                                           m_ppcg_pool, m_ppcg_threads, false, false);
+                                           m_ppcg_pool, m_ppcg_threads, false, false,
+                                           m_localinv_clamp ? (m_localinv_clamp_sticky ? 2 : 1) : 0);
             build_ms_this_call = m_localinv->build_ms;
             m_localinv_build_ms_total += m_localinv->build_ms;
+            if (m_localinv->ok && m_localinv->clamped) {
+                m_localinv_clamp_sticky = true;
+                ++m_localinv_clamps;
+                CurcumaLogger::info(fmt::format("EEQ ppcg localinv: negative row sums of G compensated on the diagonal in {} of {} rows (clamp)",
+                                                m_localinv->clamped_rows, natoms));
+            }
             // Claude Generated (Dec 2026): diagnostic dump of the FIRST build of the process for the locality
             // analysis (scripts/localinv_locality/, docs/EEQ_LOCALINV_LOCALITY_2026-12.md). Off unless
             // CURCUMA_LOCALINV_DUMP=<path prefix> is set. Writes <prefix>.meta (text), .A (N*N doubles, column
@@ -2658,26 +2709,44 @@ Vector EEQSolver::solveWithProjectedPCG(
     // the true projected residual |P(b - A q)| exceeds kTrueResidualFactor x tol (one extra dense matvec per
     // build). (c) catches a recurrence residual that drifted from the true one, which an indefinite G could cause
     // without ever producing rz <= 0. The solve is then repeated with Jacobi from the same start.
+    // Dec 2026: before that, a G that failed (a), (b) or (c) gets one repair by the row-sum clamp (see the header).
     constexpr double kTrueResidualFactor = 10.0;
     double true_res_ratio = -1.0;
-    const char* li_failure = nullptr;
-    if (!run_cg(li)) {
-        li_failure = "indefinite in the CG (rz <= 0 or pAp <= 0)";
-    } else if (li && !converged) {
-        li_failure = "no convergence with the local inverse";
-    } else if (li && !m_localinv->verified) {
-        matvec(q, Ap);
-        Vector r_true = rhs_atoms - Ap;
-        project(r_true);
-        true_res_ratio = r_true.norm() / tol_abs;
-        static const bool test_true_res_fail = [] { const char* e = std::getenv("CURCUMA_LOCALINV_TEST_INDEFINITE"); return e && std::atoi(e) == 3; }();
-        if (test_true_res_fail) true_res_ratio = 1e30;   // test hook, see buildLocalInverse
-        if (true_res_ratio <= kTrueResidualFactor) m_localinv->verified = true;
-        else li_failure = "true residual above the tolerance after the first solve";
+    // One CG attempt with pc; returns the reason of a failed guard, nullptr when the solve is usable.
+    auto attempt = [&](const LocalInversePreconditioner* pc) -> const char* {
+        if (!run_cg(pc)) return "indefinite in the CG (rz <= 0 or pAp <= 0)";
+        if (pc && !converged) return "no convergence with the local inverse";
+        if (pc && !m_localinv->verified) {
+            matvec(q, Ap);
+            Vector r_true = rhs_atoms - Ap;
+            project(r_true);
+            true_res_ratio = r_true.norm() / tol_abs;
+            static const bool test_true_res_fail = [] { const char* e = std::getenv("CURCUMA_LOCALINV_TEST_INDEFINITE"); return e && std::atoi(e) == 3; }();
+            if (test_true_res_fail) true_res_ratio = 1e30;   // test hook, see buildLocalInverse
+            if (true_res_ratio <= kTrueResidualFactor) m_localinv->verified = true;
+            else return "true residual above the tolerance after the first solve";
+        }
+        return nullptr;
+    };
+    const char* li_failure = attempt(li);
+    if (li_failure && li && m_localinv_clamp && !m_localinv->clamped) {
+        const int nclamp = m_localinv->clampRowSums();
+        std::string why;
+        if (nclamp > 0 && m_localinv->factorise(m_ppcg_threads, false, why)) {
+            iters_discarded += iters;
+            m_localinv->clamped = true;
+            m_localinv->verified = false;      // the true residual is checked again for the repaired G
+            m_localinv_clamp_sticky = true;
+            ++m_localinv_clamps;
+            CurcumaLogger::info(fmt::format("EEQ ppcg localinv: {} ({} iterations); negative row sums of G compensated in {} of {} rows, solve repeated",
+                                            li_failure, iters, nclamp, natoms));
+            true_res_ratio = -1.0;
+            li_failure = attempt(li);
+        }
     }
     if (li_failure) {
         // Never continue with an M that failed a guard: drop it, redo with Jacobi.
-        iters_discarded = iters;
+        iters_discarded += iters;
         ++m_localinv_runtime_fallbacks;
         CurcumaLogger::warn(fmt::format("EEQ ppcg localinv: preconditioner unusable ({}) after {} iterations, "
                                         "solve repeated with diagonal Jacobi (fallbacks so far: {})",
@@ -2694,10 +2763,10 @@ Vector EEQSolver::solveWithProjectedPCG(
     static const bool print_iters = [] { const char* e = std::getenv("CURCUMA_PPCG_ITERS"); return e && *e && *e != '0'; }();
     if (print_iters) {
         if (m_ppcg_localinv)
-            fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|=%.3e precond=%s build_ms=%.1f blocks_ms=%.1f check_ms=%.1f discarded=%d nnz_row=%.1f block=%.0f true_res/tol=%.3g\n",
+            fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|=%.3e precond=%s build_ms=%.1f blocks_ms=%.1f check_ms=%.1f discarded=%d nnz_row=%.1f block=%.0f true_res/tol=%.3g clamped=%d\n",
                     natoms, nfrag, iters, converged ? 1 : 0, r_norm, li ? "localinv" : "diag", build_ms_this_call,
                     build_ms_this_call > 0 ? m_localinv->blocks_ms : 0.0, build_ms_this_call > 0 ? m_localinv->check_ms : 0.0,
-                    iters_discarded, li ? li->nnz_per_row : 0.0, li ? li->mean_block : 0.0, true_res_ratio);
+                    iters_discarded, li ? li->nnz_per_row : 0.0, li ? li->mean_block : 0.0, true_res_ratio, (li && li->clamped) ? 1 : 0);
         else
             fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|=%.3e\n", natoms, nfrag, iters, converged ? 1 : 0, r_norm);
     }
@@ -3925,8 +3994,8 @@ void EEQSolver::printConvergenceSummary() {
     }
     if (m_ppcg_localinv && m_verbosity >= 2)
         CurcumaLogger::info(fmt::format(
-            "EEQ ppcg localinv: {} builds ({:.1f} ms in total), {} rejected builds, {} CG fallbacks to Jacobi{}",
-            m_localinv_builds, m_localinv_build_ms_total, m_localinv_build_failures, m_localinv_runtime_fallbacks,
+            "EEQ ppcg localinv: {} builds ({:.1f} ms in total), {} rejected builds, {} CG fallbacks to Jacobi, {} clamp repairs{}",
+            m_localinv_builds, m_localinv_build_ms_total, m_localinv_build_failures, m_localinv_runtime_fallbacks, m_localinv_clamps,
             m_localinv ? fmt::format(", last: {:.1f} entries/row, block {:.0f} atoms", m_localinv->nnz_per_row,
                                      m_localinv->mean_block) : std::string()));
     resetConvergenceStats();

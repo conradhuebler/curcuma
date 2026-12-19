@@ -37,7 +37,7 @@ are generated from the raw files in `scripts/localinv_locality/results_cpp/` by 
 4. **One large fragment (PEO chain, peptide, polystyrene, graphene, diamond):** iterations and kappa grow slowly with N for Jacobi and for
    localinv. localinv 8/10: PEO chain 14 (N = 1410), PEO + 1500 waters 16 (7320); kappa PEO chain 2.88 (1410), PEO + 500 waters 2.99 (2910), PEO + 1500 waters 3.09 (7320, Ritz).
    Graphene kappa 1.13, 1.50, 2.04, 2.96, 3.90 for N = 66, 194, 444, 1052, 1916 (iterations 6, 7, 8, 11, 12; Jacobi 20 to 56).
-5. **No fallback in 135 of 143 runs**, including all 75 runs on the repo structures (PDMAEMA with Cl-, a +2 polymer, Pt7, HgCl2, caffeine). Pt7 and HgCl2 (7 and 3 atoms) are smaller than R_ext, G is then the exact inverse and the case is trivial. All 27 fragment charges in the PDMAEMA/Cl- dump are zero; only the +2 polymer carries a charge (qfrag = 2). G depends on A only, so a charge does not change what these runs show. The 8 fallbacks are all hydrogen-terminated
+5. **No fallback in 135 of 143 runs** (of the first measurement series, before the clamp of the last section), including all 75 runs on the repo structures (PDMAEMA with Cl-, a +2 polymer, Pt7, HgCl2, caffeine). Pt7 and HgCl2 (7 and 3 atoms) are smaller than R_ext, G is then the exact inverse and the case is trivial. All 27 fragment charges in the PDMAEMA/Cl- dump are zero; only the +2 polymer carries a charge (qfrag = 2). G depends on A only, so a charge does not change what these runs show. The 8 fallbacks are all hydrogen-terminated
    diamond nanocrystals (one fragment, compact 3D) with R/R_ext = 6/8 (5 runs) or 8/10 (3 runs of N >= 2035).
 6. **The fallback is a window in R.** For the diamond crystals R = 3 to 5 works, R = 6 to 7 fails, R = 8 works at 741 atoms and fails from 2035 atoms,
    R = 10 works up to 9137 atoms; a larger R_ext does not help (table "radius scan"). Two kinds of rejection occur (reason letters below):
@@ -224,12 +224,39 @@ Clamp in the C++ code (about a day; criteria: the 8 failures plus diamond 13 at 
 
 Literature in the headers and scripts was not checked (Gould, Hribar and Nocedal 2001; Keller, Gould and Wathen 2000; Benzi 2002; Kolotilina and Yeremin 1993). Unverified associations from the analysis: restricted additive Schwarz (Cai and Sarkis 1999) for the construction, diagonal compensation of modified incomplete factorisations (Gustafsson 1978) for the clamp. Check at the source and delimit the novelty before citing.
 
+## Row-sum clamp in the C++ code (Dec 19, 2026, 🤖 ⚙️, CPU build only)
+
+Built after the second analysis: `LocalInversePreconditioner::clampRowSums()` adds max(0, -s_i) to G_ii (s_i the row sum of G) and
+`factorise()` (the former tail of `buildLocalInverse`, moved unchanged) rebuilds H and S. It runs only after a guard rejected G: at the build when
+S = C G C^T is not positive definite (`clamp_mode` 1), or in the solve when the CG finds G indefinite, does not converge or fails the
+true-residual check; then H and S are rebuilt and the solve repeated once; a G that fails again falls back to Jacobi. After one repair every later
+build of the solver is clamped at once (sticky), so an MD does not repeat the failed first attempt. `-eeq_solver.eeq_localinv_clamp false` restores the
+plain fallback. The PPCG print line gains `clamped=<0|1>`, the verbosity-2 summary the number of repairs. CUDA and ROCm builds are unchanged
+(`clamp_mode` 0); the plugin ABI version is raised to 35 because the shared class layouts changed (plugins must be rebuilt; not built or run here).
+
+Measured with the build of this branch (single points as above, same structures and settings):
+- **The 8 fallbacks are repaired** (iterations; Jacobi in brackets): diamond 235 atoms 6/8: 8 (34); 741 atoms 6/8: 9 (47); 2035 atoms 6/8: 11 and 8/10: 10 (63);
+  4407 atoms 6/8: 12 and 8/10: 12 (78); 9137 atoms 6/8: 13 and 8/10: 13 (96). These are exactly the numbers the Python replay of the second analysis predicted.
+  The intermediate radii 6.5/8.5, 7/9, 7.5/9.5 and 6/12 at 2035 atoms give 10 to 11, at 4407 atoms 12 to 13 (`results_cpp/clamp_radii_results.jsonl`).
+- **Nothing else changed:** 175 runs compared with the earlier results (`real_compare.py`, `clamp_regress_m*_results.jsonl`): 167 are identical in iterations,
+  printed energy and the whole PPCG line (residual norm, discarded iterations, true-residual ratio); the 8 that differ are the repaired ones.
+- **Dependence radius with a clamped G:** perturbation test on the 741 and 2035 atom crystals at 6/8 (one fragment; 0.02 A random displacement of the atoms of a slab, `real_run.py perturb --perturb-atoms`):
+  157 and 681 rows farther than R + R_ext = 14 bohr are bitwise identical, the largest distance of a changed row is 12.5 and 13.0 bohr; the dumped G has row sums of -1e-15 or more (the clamp was active).
+- **MD (300 steps, unrelaxed crystals):** 741 atoms 6/8: 9.7 iterations per step (Jacobi 42.9); 2035 atoms 6/8: 11.1 and 8/10: 9.9 (57.1); no warning, no solve on Jacobi, no discarded iterations (`clamp_md_results.jsonl`).
+- **Tests:** new ctest `gfnff_eeq_localinv_clamp` (two generated crystals: both repair paths, an untouched working setting, 1 and 4 threads, MD reproducibility); `gfnff_eeq_ppcg_guards`
+  adapted (mode 2, G_ii negated for every 10th atom, is now repaired by the clamp; the guards are tested with the clamp off, and modes 1, 3, 4 stay bit-identical to diag with it on);
+  `cli_gfnff_07_eeq_localinv`, `gfnff_param_fallbacks`, `method_catalog_consistency`, `method_catalog_knob_table` pass. The CLI test must be run with `CURCUMA=<build>/curcuma` (the `release/curcuma` of the tree is stale).
+  The rest of the suite was not run.
+- **Threads:** SP at 1 and 4 threads gives the same energy (1e-9) and the same iterations; the matrix itself differs by ~1e-13 between thread counts (as noted in `cli_gfnff_07`), so bitwise charges across thread counts are not a property of this code; at a fixed thread count two MD runs give bit-identical charges.
+- **Not tested:** the CUDA and ROCm builds (no clamp there; by the Python replay the CUDA variant without S would pass 4 of the 7 replayed cases, 235 and 741 atoms at 6/8 and 2035 and 4407 atoms at 8/10, and fail 2035 atoms at 6/8 and 9137 atoms at 6/8 and 8/10), other dense compact single fragments, relaxed structures, long MD, ctest outside the listed tests.
+- **Not a proof:** the clamp lifts the k = 0 mode of the symbol to zero; G can still be indefinite at other wave vectors in other lattices. The guards stay, and a repair that fails falls back to Jacobi as before.
+
 ## Not done, caveats
 
 - Only a CPU build; CUDA and ROCm device builds of the local inverse (separate code) were not measured; ctest was not run.
 - Generated structures are unrelaxed; one geometry per size; single points and short MD only (no long trajectories, no reactive events).
 - Elements: H, C, N, O (plus Na/Cl/Pt/Hg in tiny or charged cases); no large metal systems, no periodic cell (the periodic path uses pcg).
-- The repairs of fact 8 exist only in Python; cost and behaviour of an implementation in C++ (Lanczos for lambda_min, sparse factorisation for FSAI, rebuild policy in MD) are not measured.
+- Of the repairs of fact 8 only the row-sum clamp exists in C++ (section above); shift, FSAI and the others are Python only.
 - The hook dump is of the first build only; later rebuilds in MD were counted (iterations, builds, fallbacks) but their G was not analysed.
 - The charge of the +2 polymer was passed with `-charge 2`; that it took effect was not checked (the iteration counts do not show it).
 - Run directories with the dumps (7 GB) are outside the repo (`/home/conrad/src/claude_curcuma/localinv_runs`); the analysis texts name them.

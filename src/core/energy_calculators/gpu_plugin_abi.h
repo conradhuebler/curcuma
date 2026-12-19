@@ -97,10 +97,13 @@
 // 34 = Dec 5 2026, merge of the SCF state file (branch feature/wavefunction-restart, there numbered 32 and 33
 //      for different layouts than devel/methods): XTB m_wf_* members, GpuScfBackend::supportsScfState,
 //      residentGetState, residentSetMixer.
+// 35 = Dec 19 2026, EEQSolver gained m_localinv_clamp/_sticky/_clamps and LocalInversePreconditioner gained
+//      clamped, clamped_rows, factorise() and clampRowSums() (row-sum clamp of the local inverse, CPU ppcg only);
+//      the shared layouts changed, GPU plugins must be rebuilt (not built or run on a GPU for this change).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 34
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 35
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

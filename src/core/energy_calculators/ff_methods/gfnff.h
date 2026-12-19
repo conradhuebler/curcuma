@@ -313,6 +313,7 @@ PARAM(eeq_ppcg_precond, String, "localinv", "ppcg preconditioner: 'localinv' (sp
 PARAM(eeq_localinv_radius_bohr, Double, 8.0, "localinv: keep the inverse entries of atom pairs within this distance (Bohr).", "EEQ", {})
 PARAM(eeq_localinv_ext_bohr, Double, 10.0, "localinv: radius (Bohr) of the block inverted per atom, at least eeq_localinv_radius_bohr. The build cost grows with the cube of the atoms inside it.", "EEQ", {})
 PARAM(eeq_localinv_rebuild_bohr, Double, 1.0, "localinv: rebuild once an atom moved more than this (Bohr) since the last build; 0 rebuilds at every solve. A stale preconditioner changes the iteration count, not the charges.", "EEQ", {})
+PARAM(eeq_localinv_clamp, Bool, true, "localinv: when a guard rejects the local inverse (S = C G C^T not positive definite, or the CG finds it indefinite), add the negative row sums of G to its diagonal and retry once before the solve falls back to Jacobi. CPU ppcg only; the CUDA and ROCm builds do not use it. false restores the plain fallback.", "EEQ", {})
 PARAM(max_pcg_iterations, Int, 100, "Iteration cap of the pcg solver on the CPU; the GPU pcg uses 200 unless this is given.", "EEQ", {})
 PARAM(pcg_tolerance, Double, 1e-10, "Residual tolerance of the pcg solver; on the GPU also the absolute tolerance of ppcg.", "EEQ", {})
 PARAM(pcg_large_threshold, Int, 500, "Atom count above which the pcg solver uses the large-system cap and tolerance (pcg_large_system_*).", "EEQ", {})

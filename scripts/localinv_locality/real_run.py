@@ -97,6 +97,9 @@ def main():
     ap.add_argument("--extra", default="", help="extra curcuma arguments, one string")
     ap.add_argument("--shift-angstrom", type=float, default=3.0)
     ap.add_argument("--percentile", type=float, default=70.0)
+    ap.add_argument("--perturb-variant", default="li8-10", help="preconditioner variant of the perturbation runs")
+    ap.add_argument("--perturb-atoms", type=float, default=0.0,
+                    help="sigma in Angstrom: displace single atoms of the slab randomly (seed 1) instead of whole fragments; for one-fragment systems")
     ap.add_argument("items", nargs="+", help="NAME=FILE")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -113,32 +116,41 @@ def main():
                 resf.flush()
         else:
             # perturbation: run li8-10 on the structure, then shift whole fragments of the slab x > percentile
-            rec0 = run_one(a.curcuma, a.out, name + "_orig", xyz, "li8-10", a.threads, extra, True, a.timeout)
+            pv = a.perturb_variant
+            rec0 = run_one(a.curcuma, a.out, name + "_orig", xyz, pv, a.threads, extra, True, a.timeout)
             print(json.dumps(rec0), flush=True)
-            d0 = os.path.join(a.out, f"{name}_orig__li8-10")
+            d0 = os.path.join(a.out, f"{name}_orig__{pv}")
             frag = np.fromfile(os.path.join(d0, "dump.frag"), dtype=np.int32)
             comment, el, X = read_xyz(xyz)
             assert len(frag) == len(el), "fragment map and structure differ in atom count"
-            cen = np.array([X[frag == f].mean(0) for f in range(frag.max() + 1)])
-            cut = np.percentile(cen[:, 0], a.percentile)
-            sel = np.isin(frag, np.where(cen[:, 0] > cut)[0])
+            if a.perturb_atoms > 0:   # single atoms of the slab x > percentile, random displacement (one-fragment systems)
+                cut = np.percentile(X[:, 0], a.percentile)
+                sel = X[:, 0] > cut
+                disp = np.random.default_rng(1).normal(0.0, a.perturb_atoms, size=(len(X), 3))
+            else:
+                cen = np.array([X[frag == f].mean(0) for f in range(frag.max() + 1)])
+                cut = np.percentile(cen[:, 0], a.percentile)
+                sel = np.isin(frag, np.where(cen[:, 0] > cut)[0])
             raw = open(xyz).read().splitlines()
             p2 = os.path.join(a.out, f"{name}_shifted.xyz")
             with open(p2, "w") as f:
                 # lines of unmoved atoms stay verbatim (rewriting them with fewer digits changed A by 1e-10)
                 f.write(raw[0] + "\n" + raw[1] + "\n")
                 for i, line in enumerate(raw[2:2 + len(el)]):
-                    if sel[i]:
+                    if sel[i] and a.perturb_atoms > 0:
+                        t = line.split()
+                        f.write(f"{t[0]} " + " ".join(f"{float(t[1 + d]) + disp[i, d]:.17g}" for d in range(3)) + "\n")
+                    elif sel[i]:
                         t = line.split()
                         f.write(f"{t[0]} {float(t[1]) + a.shift_angstrom:.17g} {t[2]} {t[3]}\n")   # slab moves away from the rest
                     else:
                         f.write(line + "\n")
-            rec1 = run_one(a.curcuma, a.out, name + "_shifted", p2, "li8-10", a.threads, extra, True, a.timeout)
+            rec1 = run_one(a.curcuma, a.out, name + "_shifted", p2, pv, a.threads, extra, True, a.timeout)
             print(json.dumps(rec1), flush=True)
             for r in (rec0, rec1):
                 resf.write(json.dumps(r) + "\n")
             resf.flush()
-            print(f"compare: python real_perturb.py {d0}/dump {os.path.join(a.out, name + '_shifted__li8-10')}/dump")
+            print(f"compare: python real_perturb.py {d0}/dump {os.path.join(a.out, name + '_shifted__' + pv)}/dump")
 
 
 if __name__ == "__main__":
