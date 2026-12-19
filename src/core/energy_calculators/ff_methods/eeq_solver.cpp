@@ -2454,6 +2454,57 @@ Vector EEQSolver::solveWithProjectedPCG(
                                            m_ppcg_pool, m_ppcg_threads, false, false);
             build_ms_this_call = m_localinv->build_ms;
             m_localinv_build_ms_total += m_localinv->build_ms;
+            // Claude Generated (Dec 2026): diagnostic dump of the FIRST build of the process for the locality
+            // analysis (scripts/localinv_locality/, docs/EEQ_LOCALINV_LOCALITY_2026-12.md). Off unless
+            // CURCUMA_LOCALINV_DUMP=<path prefix> is set. Writes <prefix>.meta (text), .A (N*N doubles, column
+            // major, Eh), .X (N*3 doubles, Bohr), .frag (N int32), .b (N doubles), .qfrag (nfrag doubles), .qlast (N
+            // doubles, only with a warm start), .Gptr/.Gidx (int32), .Gval
+            // (double) = G in CSR form. No numerical path depends on it.
+            static std::atomic<bool> dump_done{ false };   // one dump per process, also with several solver instances in threads
+            static const char* dump_prefix = std::getenv("CURCUMA_LOCALINV_DUMP");
+            if (dump_prefix && *dump_prefix && !dump_done.exchange(true)) {
+                const std::string pre(dump_prefix);
+                auto wr = [&pre](const char* ext, const void* p, size_t sz, size_t n) {
+                    FILE* f = std::fopen((pre + ext).c_str(), "wb");
+                    if (!f) { CurcumaLogger::warn(fmt::format("CURCUMA_LOCALINV_DUMP: cannot write {}{}", pre, ext)); return false; }
+                    const bool ok = !n || std::fwrite(p, sz, n, f) == n;
+                    std::fclose(f);
+                    if (!ok) CurcumaLogger::warn(fmt::format("CURCUMA_LOCALINV_DUMP: short write to {}{}", pre, ext));
+                    return ok;
+                };
+                FILE* fa = std::fopen((pre + ".A").c_str(), "wb");
+                if (fa) {
+                    bool ok = true;
+                    for (int c = 0; c < natoms && ok; ++c)
+                        ok = std::fwrite(a + static_cast<size_t>(c) * lda, sizeof(double), static_cast<size_t>(natoms), fa) == static_cast<size_t>(natoms);
+                    std::fclose(fa);
+                    if (!ok) CurcumaLogger::warn(fmt::format("CURCUMA_LOCALINV_DUMP: short write to {}.A", pre));
+                } else {
+                    CurcumaLogger::warn(fmt::format("CURCUMA_LOCALINV_DUMP: cannot write {}.A", pre));
+                }
+                const Matrix Xrm = X;   // N x 3, copied to a known layout
+                std::vector<double> xs(static_cast<size_t>(natoms) * 3);
+                for (int i = 0; i < natoms; ++i) for (int d = 0; d < 3; ++d) xs[3 * i + d] = Xrm(i, d);
+                wr(".X", xs.data(), sizeof(double), xs.size());
+                wr(".frag", frag.data(), sizeof(int), frag.size());
+                wr(".b", rhs_atoms.data(), sizeof(double), static_cast<size_t>(natoms));
+                wr(".qfrag", rhs_constraints.data(), sizeof(double), static_cast<size_t>(nfrag));   // fragment charges
+                if (m_ppcg_last_q.size() == natoms)   // warm start of the CG (previous solve), shifted onto qfrag by the CG
+                    wr(".qlast", m_ppcg_last_q.data(), sizeof(double), static_cast<size_t>(natoms));
+                if (m_localinv->G.nonZeros() > 0) {
+                    wr(".Gptr", m_localinv->G.outerIndexPtr(), sizeof(int), static_cast<size_t>(natoms) + 1);
+                    wr(".Gidx", m_localinv->G.innerIndexPtr(), sizeof(int), static_cast<size_t>(m_localinv->G.nonZeros()));
+                    wr(".Gval", m_localinv->G.valuePtr(), sizeof(double), static_cast<size_t>(m_localinv->G.nonZeros()));
+                }
+                FILE* fm = std::fopen((pre + ".meta").c_str(), "w");
+                if (fm) {
+                    std::fprintf(fm, "N %d\nnfrag %d\nradius_bohr %.17g\next_bohr %.17g\nok %d\nnnz %ld\nnnz_per_row %.6f\nmean_block %.3f\nbuild_ms %.3f\ntol %.17g\n",
+                                 natoms, nfrag, m_localinv_radius, m_localinv_ext, m_localinv->ok ? 1 : 0,
+                                 static_cast<long>(m_localinv->G.nonZeros()), m_localinv->nnz_per_row, m_localinv->mean_block,
+                                 m_localinv->build_ms, m_ppcg_tol);
+                    std::fclose(fm);
+                }
+            }
             if (m_localinv->ok) {
                 ++m_localinv_builds;
             } else {

@@ -1,0 +1,26 @@
+{
+ "prefix": "/home/conrad/src/claude_curcuma/localinv_runs/m1/waterbox_12__li4-6/dump",
+ "N": 5184,
+ "nfrag": 1728,
+ "R": 4,
+ "Rext": 6,
+ "cpp_ok": 1,
+ "A_asym_max": 0.0,
+ "G_asym_max": 0.0,
+ "G_rmax": 3.999771782676652,
+ "G_nnz_row": 3.6261574074074074,
+ "py_iters_diag": 15,
+ "ritz_diag": [
+  0.31146237044081326,
+  0.7403950551882017
+ ],
+ "py_iters_li": 10,
+ "py_status_li": "ok",
+ "cpp_iters_li": null,
+ "ritz_li": [
+  0.8887366843254136,
+  1.254217867846521
+ ],
+ "ritz_kappa_li": 1.4112367475846033,
+ "ritz_kappa_diag": 2.377157324463688
+}

@@ -1,0 +1,18 @@
+waterbox_8__li8-10: jac 15 li 7 (ok) cold 7 ritzk 1.1100850270369462 exact [0.9796,1.0986] k=1.121 jac k=2.40 lminG 1.075e-01 nneg 0 lmax 3.858 sumG 1.9730e+02
+chain1410__li8-10: jac 63 li 14 (ok) cold 15 ritzk 2.874853081520496 exact [0.8827,2.5456] k=2.884 jac k=77.31 lminG 8.579e-02 nneg 0 lmax 3.628 sumG 1.6197e+02
+graphene_30__li8-10: jac 56 li 12 (ok) cold 13 ritzk 3.8315249415299064 exact [0.9223,3.5941] k=3.897 jac k=67.94 lminG 1.763e-01 nneg 0 lmax 3.494 sumG 3.5682e+02
+graphene_14__li10-12: jac 38 li 7 (ok) cold 7 ritzk 1.2669977131651644 exact [0.9158,1.4339] k=1.566 jac k=32.04 lminG 1.322e-01 nneg 0 lmax 3.474 sumG 6.5505e+01
+diamond_13__li10-12: jac 63 li 9 (ok) cold 8 ritzk 1.4406187259291783 exact [0.9431,1.3607] k=1.443 jac k=84.44 lminG 2.511e-02 nneg 0 lmax 3.520 sumG 7.4002e+01
+chain1410__li4-6: jac 63 li 31 (ok) cold 32 ritzk 17.019496514593943 exact [0.7805,13.5141] k=17.314 jac k=77.31 lminG 5.266e-01 nneg 0 lmax 3.553 sumG 8.5933e+02
+pep309__li4-6: jac 59 li 24 (ok) cold 24 ritzk 8.040954800356294 exact [0.4848,3.8980] k=8.041 jac k=56.07 lminG 3.028e-01 nneg 0 lmax 8.232 sumG 1.4878e+02
+peo2910__li8-10: jac 63 li 14 (ok) cold 15 ritzk 2.960168886187382 exact [0.9054,2.7032] k=2.986 jac k=77.55 lminG 8.746e-02 nneg 0 lmax 3.628 sumG 7.9971e+02
+diamond_9__li6-8: jac 47 li 0 (rejected_S) cold 0 ritzk None lminG -5.305e-02 nneg 1 lmax 3.579 sumG -1.2198e+01
+diamond_13__li8-10: jac 63 li 1 (indefinite_CG) cold 1 ritzk None lminG -7.429e-03 nneg 1 lmax 3.515 sumG 4.0806e+01
+diamond_17__li6-8 smallest eig(G): [-0.09740548 -0.06875935 -0.06875768 -0.06875609 -0.03295202 -0.03291413] sum(G)=S: -279.9835941011106 N 4407
+diamond_17__li8-10 smallest eig(G): [-0.01991927  0.00390382  0.00390783  0.00391277  0.03353804  0.03354343] sum(G)=S: 28.334105891810893 N 4407
+diamond_22__li6-8 smallest eig(G): [-0.10698775 -0.08834989 -0.08832595 -0.08829801 -0.06496087 -0.06494923] sum(G)=S: -701.9318133730848 N 9137
+diamond_22__li8-10 smallest eig(G): [-0.02797481 -0.01244029 -0.01242988 -0.01242014  0.00685369  0.00685789] sum(G)=S: -38.679213750695666 N 9137
+diamond_22__li10-12 smallest eig(G): [0.01323937 0.02427092 0.02427143 0.02427205 0.03886279 0.03886728] sum(G)=S: 202.15937482287717 N 9137
+diamond_17__li10-12 smallest eig(G): [0.01794102 0.03496281 0.03498841 0.03501414 0.05804081 0.05804401] sum(G)=S: 123.44694309796625 N 4407
+w216 moved 195 far rows 124 changed far 0 max dist changed 17.4906881860948 mid 191 changed mid 124 shift vec [[5.669178 0.       0.      ]]
+peo500 moved 450 far rows 1611 changed far 0 max dist changed 17.488838701330476 mid 536 changed mid 375 shift vec [[5.669178 0.       0.      ]]

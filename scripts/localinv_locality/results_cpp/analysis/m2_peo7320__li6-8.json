@@ -1,0 +1,26 @@
+{
+ "prefix": "/home/conrad/src/claude_curcuma/localinv_runs/m2/peo7320__li6-8/dump",
+ "N": 7320,
+ "nfrag": 1502,
+ "R": 6,
+ "Rext": 8,
+ "cpp_ok": 1,
+ "A_asym_max": 0.0,
+ "G_asym_max": 0.0,
+ "G_rmax": 5.99966977622489,
+ "G_nnz_row": 8.4,
+ "py_iters_diag": 76,
+ "ritz_diag": [
+  0.3009249767654079,
+  25.851162162979403
+ ],
+ "py_iters_li": 22,
+ "py_status_li": "ok",
+ "cpp_iters_li": null,
+ "ritz_li": [
+  0.8027398050590109,
+  4.500734504113242
+ ],
+ "ritz_kappa_li": 5.606716492378729,
+ "ritz_kappa_diag": 85.90567137646468
+}
