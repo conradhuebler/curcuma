@@ -537,6 +537,18 @@ public:
     // Term enable flags (match ForceField flags)
     void setDispersionEnabled(bool v) { m_dispersion_enabled = v; }
     void setHBondEnabled(bool v) { m_hbond_enabled = v; }
+    /// Claude Generated (Dec 2026): false skips the halogen-bond term only (PARAM gfnff.xbond), the H-bond term stays; CPU only, plugin ABI 48.
+    void setXBondEnabled(bool v) { m_xbond_enabled = v; }
+    /// Claude Generated (Dec 2026): scoped H-bond factors (PARAMs gfnff.hb_scale_inside/_cross/_outside with
+    /// pair_repulsion_region). A triple counts as inside when donor A and acceptor B are both in the region, cross when
+    /// one is, outside otherwise; its energy, gradient and virial are multiplied by hb_scale times the factor of its class.
+    /// The triples are stable-sorted by class (workspace copy only) and the unchanged kernel runs per class range. CPU only, ABI 48.
+    void setHBondScopeScales(std::vector<char> region, double s_in, double s_cross, double s_out)
+    {
+        m_hbs_region = std::move(region); m_hbs_f[0] = s_in; m_hbs_f[1] = s_cross; m_hbs_f[2] = s_out;
+        m_hbs_active = !m_hbs_region.empty() && (s_in != 1.0 || s_cross != 1.0 || s_out != 1.0);
+        sortHBondsByScope();
+    }
     void setRepulsionEnabled(bool v) { m_repulsion_enabled = v; }
     void setCoulombEnabled(bool v) { m_coulomb_enabled = v; }
 
@@ -797,6 +809,12 @@ private:
     // Term-enable flags
     bool m_dispersion_enabled = true;
     bool m_hbond_enabled = true;
+    bool m_xbond_enabled = true;
+    std::vector<char> m_hbs_region;           ///< setHBondScopeScales: region mask
+    double m_hbs_f[3] = { 1.0, 1.0, 1.0 };    ///< factors of the classes inside, cross, outside
+    bool m_hbs_active = false;
+    int m_hbs_end[3] = { 0, 0, 0 };           ///< end index of each class in the sorted m_hbonds
+    void sortHBondsByScope();                 ///< stable partition of m_hbonds by class, fills m_hbs_end
     bool m_repulsion_enabled = true;
     bool m_coulomb_enabled = true;
 
@@ -929,6 +947,7 @@ private:
     template <bool VIRIAL> void calcCoulombImpl(int p);
     template <bool VIRIAL> void calcCoulombEwaldImpl(int p);
     template <bool VIRIAL> void calcHydrogenBondsImpl(int p);
+    void calcHydrogenBondsScaledBy(int p, double s);  ///< the unchanged kernel on the partition range, contributions times s
     void calcHydrogenBondsScaled(int p);  ///< hb_scale != 1: the unchanged kernel, then its contributions times s
     enum class ScaledTerm { Repulsion, Dispersion, Coulomb };
     /// term-scale != 1 (Nov 2026): runs `kernel` (the unchanged calc*Impl), then multiplies what it added to the

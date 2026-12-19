@@ -2,7 +2,7 @@
 """Claude Generated (Dec 2026): put N solvent molecules (default chloroform) on a face-centred grid around a solute and
 write one xyz with the solute atoms first. A starting structure only: the molecules are randomly rotated and the grid
 spacing gives the liquid density, so contacts are rough; relax with -opt / a short MD (docs/HYBRID_QM_FF.md).
-Usage: solvent_droplet.py solute.xyz out.xyz [--n 200] [--density 1.489] [--seed 1] [--clearance 3.3] [--relax 400]
+Usage: solvent_droplet.py solute.xyz out.xyz [--solvent chcl3|water] [--n 200] [--density 1.489] [--seed 1] [--clearance 3.3] [--relax 400]
 After the grid placement rigid-body Monte Carlo (downhill moves only) removes contacts closer than a per-element-pair distance
 (Cl...Cl 3.3, Cl...H 2.5, C...C 3.5 A, ...); the fcc grid with random rotations alone leaves Cl...Cl pairs at 2.4 A.
 No numpy needed. The geometry of CHCl3 is a fixed idealised one (C-H 1.09, C-Cl 1.77 A, Cl-C-Cl 110.4 deg).
@@ -12,13 +12,15 @@ import argparse, math, random, sys
 ap = argparse.ArgumentParser()
 ap.add_argument("solute"); ap.add_argument("out")
 ap.add_argument("--n", type=int, default=200)
-ap.add_argument("--density", type=float, default=1.489, help="g/cm3, grid spacing follows from it")
+ap.add_argument("--solvent", choices=["chcl3", "water"], default="chcl3")
+ap.add_argument("--density", type=float, default=None, help="g/cm3 (default 1.489 CHCl3, 0.997 water), grid spacing follows from it")
 ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--relax", type=int, default=400, help="sweeps of rigid-body contact relaxation (0 = off), see below")
 ap.add_argument("--clearance", type=float, default=3.3, help="minimal distance (A) of a solvent C or Cl from any solute atom")
 a = ap.parse_args()
 
-MASS = 119.378  # g/mol CHCl3
+a.density = a.density or (1.489 if a.solvent == "chcl3" else 0.997)
+MASS = 119.378 if a.solvent == "chcl3" else 18.015  # g/mol
 vol = MASS / 6.02214076e23 / a.density * 1e24          # A^3 per molecule
 cell = (4.0 * vol) ** (1.0 / 3.0)                        # fcc cubic cell edge
 
@@ -39,7 +41,11 @@ def chcl3():
         ph = math.radians(120.0 * i)
         atoms.append(("Cl", 1.77 * math.sin(t) * math.cos(ph), 1.77 * math.sin(t) * math.sin(ph), -1.77 * math.cos(t)))
     return atoms
-MOL = chcl3()
+def water():
+    h = math.radians(104.52 / 2.0)
+    return [("O", 0.0, 0.0, 0.0), ("H", 0.9572 * math.sin(h), 0.0, 0.9572 * math.cos(h)), ("H", -0.9572 * math.sin(h), 0.0, 0.9572 * math.cos(h))]
+MOL = chcl3() if a.solvent == "chcl3" else water()
+NM = len(MOL)
 
 def rot(rng):
     # uniform random rotation matrix from a random unit quaternion
@@ -74,7 +80,7 @@ out = list(solute)
 placed = 0
 for p in pts:
     if placed >= a.n: break
-    if min(math.dist(p, s[1:]) for s in solute) < a.clearance + 0.5:
+    if min(math.dist(p, s[1:]) for s in solute) < a.clearance + (0.5 if a.solvent == "chcl3" else -0.3):
         continue
     R = rot(rng)
     mol = []
@@ -83,6 +89,7 @@ for p in pts:
         q = [R[r][0] * x + R[r][1] * y + R[r][2] * z + p[r] for r in range(3)]
         mol.append((el, *q))
         lim = a.clearance if el != "H" else a.clearance - 1.0
+        if a.solvent == "water": lim = a.clearance - 0.8
         if min(math.dist(q, s[1:]) for s in solute) < lim: ok = False
     if ok:
         out += mol; placed += 1
@@ -92,6 +99,11 @@ if placed < a.n:
 # --- contact relaxation: rigid-body moves, accepted when the contact penalty does not rise ---
 def d0(e1, e2):
     k = tuple(sorted((e1, e2)))
+    if "O" in k and "O" in k and a.solvent == "water" and k == ("O", "O"): return 2.5
+    if a.solvent == "water":
+        if k == ("H", "O"): return 1.7
+        if k == ("H", "H"): return 1.6
+        return 2.8 if "H" not in k else 2.0
     tab = {("Cl", "Cl"): 3.3, ("Cl", "H"): 2.5, ("C", "Cl"): 3.3, ("C", "C"): 3.5, ("C", "H"): 2.7, ("H", "H"): 2.2}
     if k in tab: return tab[k]
     if "Cl" in k: return 2.6 if "H" in k else 3.2
@@ -108,7 +120,7 @@ def penalty(m_atoms, others):
             if d < lim: e += (lim - d) ** 2
     return e
 if a.relax > 0:
-    mols = [out[ns + 5 * m: ns + 5 * m + 5] for m in range(placed)]
+    mols = [out[ns + NM * m: ns + NM * m + NM] for m in range(placed)]
     rwall = max(math.dist(cen, at[1:]) for m in mols for at in m) + 1.5
     def near(i):  # solute atoms and molecules within reach of molecule i, as one atom list
         c = mols[i][0][1:]
@@ -148,8 +160,8 @@ if a.relax > 0:
     out = list(solute) + [at for m in mols for at in m]
     print("contact relaxation: %d sweeps, remaining penalty %.4f" % (sweep + 1, tot))
 with open(a.out, "w") as f:
-    f.write("%d\n%s + %d CHCl3, seed %d, density %.3f g/cm3, droplet radius about %.1f A\n" %
-            (len(out), a.solute, a.n, a.seed, a.density, max(math.dist(cen, s[1:]) for s in out[ns:])))
+    f.write("%d\n%s + %d %s, seed %d, density %.3f g/cm3, droplet radius about %.1f A\n" %
+            (len(out), a.solute, a.n, a.solvent, a.seed, a.density, max(math.dist(cen, s[1:]) for s in out[ns:])))
     for s in out:
         f.write("%s %.6f %.6f %.6f\n" % s)
-print("solute atoms %d, placed %d CHCl3, total %d atoms; fcc cell %.2f A; droplet radius %.1f A" % (ns, placed, len(out), cell, max(math.dist(cen, s[1:]) for s in out[ns:])))
+print("solute atoms %d, placed %d %s, total %d atoms; fcc cell %.2f A; droplet radius %.1f A" % (ns, placed, a.solvent, len(out), cell, max(math.dist(cen, s[1:]) for s in out[ns:])))

@@ -64,21 +64,48 @@ r2, _ = run(dimer, ["-gfnff.pair_repulsion", SPEC + ":o", "-gfnff.pair_repulsion
 if abs(r2 - e0) > 1e-12: fail.append("scope o with a region over one molecule must not act on the cross pairs")
 r3, _ = run(dimer, ["-gfnff.pair_repulsion", SPEC + ":o"])
 if abs(r3 - e1) > 1e-12: fail.append("scope o without region acts on every pair")
+x1, _ = run(dimer, ["-gfnff.xbond", "true"])
+if abs(x1 - e0) > 1e-12: fail.append("xbond true differs from the reference")
+x0, _ = run(dimer, ["-gfnff.xbond", "false"])
+print("dimer E xbond off %.8f (reference %.8f)" % (x0, e0))
+if x0 is None: fail.append("xbond false does not run")
 bad, msg = run(dimer, ["-gfnff.pair_repulsion", "Cl-H:abc"])
 if bad is not None: fail.append("malformed specification accepted")
 # FD gate on the assembled energy
-_, g = run(dimer, ["-gfnff.pair_repulsion", SPEC], grad=True)
+_, g = run(dimer, ["-gfnff.pair_repulsion", SPEC, "-gfnff.xbond", "false"], grad=True)
 worst = 0.0
 for i, k in ((2, 0), (1, 2), (6, 1), (9, 2)):
     def e(h_):
         a = [list(x) for x in dimer]; a[i][k + 1] += h_
-        return run(a, ["-gfnff.pair_repulsion", SPEC])[0]
+        return run(a, ["-gfnff.pair_repulsion", SPEC, "-gfnff.xbond", "false"])[0]
     fd = lambda h_: (e(h_) - e(-h_)) / (2 * h_)
     f1, f2 = fd(0.004), fd(0.008)
     rich = (4 * f1 - f2) / 3
     err = abs(rich - g[i][k]); worst = max(worst, err)
     print("atom %d comp %d analytic %.8f fd %.8f diff %.2e" % (i + 1, k, g[i][k], rich, err))
 if worst > 1e-5: fail.append("FD gradient %.2e Eh/A" % worst)
+# scoped H-bond factors on a water dimer (region = molecule 1): every triple is a cross triple
+w1 = [["O", 0.0, 0.0, 0.0], ["H", 0.9572, 0.0, 0.0], ["H", -0.24, 0.9266, 0.0]]
+wd = w1 + [["O", 2.85, 0.1, 0.2], ["H", 3.4, 0.7, -0.3], ["H", 3.4, -0.6, 0.6]]
+REG = ["-gfnff.pair_repulsion_region", "1-3"]
+w0, _ = run(wd, [])
+wh, _ = run(wd, ["-gfnff.hb_scale", "0"])
+print("water dimer E %.8f, hb_scale 0 %.8f (HB %.2f kcal/mol)" % (w0, wh, (w0 - wh) * 627.5095))
+if not (w0 - wh) * 627.5095 < -0.5: fail.append("water dimer has no H-bond energy")
+wc, _ = run(wd, REG + ["-gfnff.hb_scale_cross", "0"])
+if abs(wc - wh) > 1e-10: fail.append("hb_scale_cross 0 differs from hb_scale 0 on a cross-only dimer: %.3e" % (wc - wh))
+wo, _ = run(wd, REG + ["-gfnff.hb_scale_inside", "0", "-gfnff.hb_scale_outside", "0"])
+if abs(wo - w0) > 1e-10: fail.append("inside/outside factors changed a cross-only dimer: %.3e" % (wo - w0))
+_, gw = run(wd, REG + ["-gfnff.hb_scale_cross", "0.3"], grad=True)
+for i, k in ((0, 0), (1, 0), (3, 1), (5, 2)):
+    def ew(h_):
+        a = [list(x) for x in wd]; a[i][k + 1] += h_
+        return run(a, REG + ["-gfnff.hb_scale_cross", "0.3"])[0]
+    f1 = (ew(0.004) - ew(-0.004)) / 0.008; f2 = (ew(0.008) - ew(-0.008)) / 0.016
+    rich = (4 * f1 - f2) / 3; err = abs(rich - gw[i][k]); worst = max(worst, err)
+    print("water atom %d comp %d analytic %.8f fd %.8f diff %.2e" % (i + 1, k, gw[i][k], rich, err))
+if worst > 1e-5: fail.append("FD gradient (scoped HB) %.2e Eh/A" % worst)
+
 if fail:
     print("FAIL:", "; ".join(fail)); sys.exit(1)
 print("OK")

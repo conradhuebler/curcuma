@@ -1184,6 +1184,13 @@ public:
     Vector getPartialCharges() const { return getCharges(); }
     /// The active implicit-solvation model (nullptr in the gas phase). Claude Generated (Nov 2026, CPCM-X segments).
     const ImplicitSolvationModel* solvationModel() const { return m_solvation.get(); }
+    /// Claude Generated (Dec 2026): fixed external point charges (positions in Angstrom, charges in e) acting on the
+    /// QM atoms, E = sum_A q_A V_A (see ExternalPointCharges). Uses the implicit-solvation slot, so it is refused with a
+    /// solvent and with GPU/periodic runs; empty input removes the charges. Call after InitialiseMolecule; it survives
+    /// UpdateMolecule. Returns false (message in errorMessage()) when refused.
+    bool setExternalPointCharges(const Matrix& xyz_angstrom, const Vector& charges);
+    /// Gradient on the external charges of the last gradient calculation, Eh/Angstrom (M x 3); empty without charges.
+    Matrix externalChargeGradient() const;
     Vector getCoordinationNumbers() const { return m_coordination_numbers; }
 
     /* ----- periodic cell (WP-PERIODIC-XTB, Claude Generated Nov 2026; xtb_periodic.cpp) -----

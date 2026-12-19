@@ -72,6 +72,79 @@ The earlier dimer fit for Cl...Cl used dimers from the hybrid-MD frames, which h
 Cl...Cl minimum 2.6-2.9 A: +2.3 / -0.8 kcal/mol, 2.9-3.2 A: -1.0 / -1.8, 3.2-3.5 A: -1.7 / -2.0, above 3.5 A: equal within 0.1; below 2.6 A GFN-FF is more repulsive (+47 against +18).
 A Cl...Cl pair term is therefore not supported. In the liquid, GFN-FF has -0.67 Eh (H-bond term, -2.1 kcal/mol per molecule) and -0.54 Eh (halogen-bond term, -1.7 kcal/mol per molecule) for the 200 solvent molecules alone; whether these or the sum of weak many-body terms compress the liquid is not separated.
 
+### Cluster of 30 CHCl3: which GFN-FF term shortens Cl...Cl (Dec 19, 2026)
+
+A blob of 30 CHCl3 from the clean start (no Cl...Cl below 3.0 A), optimised with GFN-FF (default, `-gfnff.hb_scale 0`, `-gfnff.xbond false`, `-gfnff.hbond false`) and with GFN2 (400 steps, not converged; one cluster, n = 1):
+
+| optimiser | Cl...Cl pairs < 3.0 A | shortest Cl...Cl | R_g of the C atoms |
+|---|---|---|---|
+| start | 0 | 3.30 A | 8.59 A |
+| GFN-FF default | 25 | 2.73 A | 6.42 A |
+| GFN-FF H-bond scale 0 (halogen bond on) | 32 | 2.71 A | 6.76 A |
+| GFN-FF halogen bond off | 7 | 2.79 A | 6.11 A |
+| GFN-FF both off | 0 | 3.00 A | 6.14 A |
+| GFN2 | 0 | 3.10 A | 7.08 A |
+
+GFN2 binding per molecule at the geometries (kcal/mol): GFN-FF default -2.8, H-bond term off -5.1, halogen bond off -3.7, both off -6.9, GFN2 optimum -7.5.
+GFN-FF binding per molecule at its own geometry -10.3 (GFN2 optimum geometry: -8.0).
+Reading: both the H-bond and the halogen-bond terms pull Cl...Cl below 3 A; each term alone leaves part of it, both off give a GFN2-like structure. The cluster is still 10 to 15 % more compact than the GFN2 one with every variant,
+so dispersion/Coulomb cohesion contribute too. `-gfnff.xbond false` (opt-in, CPU only, plugin ABI 48) switches off the halogen bond alone; the H-bond term has `-gfnff.hbond` (switches off both) and `-gfnff.hb_scale`.
+
+Scan of `hb_scale` with the halogen bond off (same cluster, n = 1): Cl...Cl pairs below 3.0 A / GFN2 binding per molecule at the geometry: scale 1 (halogen bond off only) 7 / -3.7; 0.75: 4 / -4.6; 0.5: 2 / -5.8; 0.25: 2 / -6.3; H-bond off 0 / -6.9.
+`hb_scale` is global and would also weaken the sugar-receptor hydrogen bonds; a solvent-solvent-only scale does not exist (the HB kernels would have to take a per-triple factor).
+A reference comparison with pprcht/gfnff or xtb was not possible here (neither program is installed).
+
+### Scoped H-bond factors `hb_scale_inside` / `hb_scale_cross` / `hb_scale_outside` (opt-in, Dec 19, 2026)
+
+Water droplet, interaction of the complex with the k nearest waters (GFN2 against GFN-FF), split into complex-water and water-water: water-water agrees (k = 20: GFN2 -22.4 / -16.4, GFN-FF -19.4 / -15.2 kcal/mol; k = 40: -71.1 / -84.4 against -62.3 / -85.8), the over-binding sits at the interface (complex-water k = 20: -39.7 / -59.0 against -105.5 / -111.9).
+GFN-FF terms of that interface (frame 41, k = 20, kcal/mol): H-bonds -68.9, Coulomb -44.0, dispersion -34.4, repulsion +42.9, bond (H-bond-modulated) -7.4; total -111.9.
+`-gfnff.hb_scale_cross S` with `-gfnff.pair_repulsion_region 1-173` multiplies only the H-bond triples with one of donor and acceptor in the region (the others are `hb_scale_inside`, `hb_scale_outside`; all multiply `hb_scale`; CPU only, plugin ABI 48; ctest `gfnff_pair_repulsion` on a water dimer, FD 5e-7 Eh/A).
+Complex-water interaction k = 20 (kcal/mol), GFN2 / S = 1 / 0.3 / 0.2 / 0: frames 20, 41 (fit): -39.7 / -105.5 / -58.3 / -51.6 / -38.1 and -59.0 / -111.9 / -63.8 / -56.9 / -43.2; frames 8, 31 (not used in the choice): -59.4 / -107.7 / -65.2 / -59.1 and -51.4 / -102.0 / -58.0 / -51.7.
+S = 0.2 reproduces GFN2 to 0.4 kcal/mol on the two held-out frames and within 12 kcal/mol on the two fit frames; at k = 40 (frames 20, 41) it leaves -84 against -75 / -83. One droplet, one machine, n = 1; the factor is a fit to this complex and to water, not a general parametrisation.
+MD check (20 ps GFN-FF, one start, with `hb_scale_cross 0.2` against without): the droplet stays together (one water more than 20 A from the complex at the end, none without), waters in contact with the complex (< 3.5 A) 87 against 97, shortest O(water)...H(complex) 2.06 against 1.80 A.
+Chloroform: `-gfnff.xbond false` with `hb_scale_outside 0.25` was only tested as a global `hb_scale 0.25` on the 30-molecule cluster (table above); the interface factor for CHCl3 is not fitted.
+
+### Fitting the factor per system: `scripts/fit_hb_interface_factor.py`
+
+The cross H-bond energy is linear in `hb_scale_cross` (the EEQ charges do not change), so two GFN-FF single points per sample (factor 0 and 1) and one GFN2 interaction give the least-squares factor directly.
+`fit_hb_interface_factor.py CURCUMA trj.xyz N_SOLUTE ATOMS_PER_SOLVENT FRAMES K [-- extra gfnff arguments]` does this for frames of a GFN-FF droplet MD (water, one start each, n = 1 droplet per system, k = 20 and 40 nearest waters, GFN2 as reference):
+
+| solute (atoms) | least-squares `hb_scale_cross` | rms residual at that factor | rms at factor 1 |
+|---|---|---|---|
+| jl22-bgal complex (173) | 0.163 | 4.9 kcal/mol | 60.1 |
+| receptor alone (146) | 0.199 | 5.1 | 72.8 |
+| galactoside alone (27) | 0.683 | 3.3 | 9.5 |
+| aaa-bglc complex (117) | 0.341 | 3.6 | 31.3 |
+| macrocycle-bgal complex (231) | 0.000 (residuals -12 / -3 at k = 20) | 8.6 | 63.3 |
+
+The factor is therefore not transferable between solutes (0 to 0.7); the fit per target system is the dynamic strategy. Samples are the same frames the factor is judged on (no hold-out except the jl22 frames 8 and 31 above).
+
+### Binding energy of the sugar in water: what the hybrid can and cannot say (Dec 19, 2026)
+
+Receptor and galactoside, frozen water environment of the complex droplet (6 frames of the GFN-FF MD): `E(R+S+W) - E(R+W) - E(S+W) + E(W)` with the hybrid method (QM region = the solute part), against the gas-phase GFN2 interaction at the same geometries: -34.9 / -38.2 / -35.4 / -40.2 / -37.3 / -38.4 kcal/mol (gas) against -36.1 / -38.5 / -35.6 / -40.9 / -39.1 / -37.4 (GFN-FF factor 1) and -35.9 / -38.2 / -35.3 / -40.5 / -38.9 / -37.1 (factor 0.163).
+Result: the water does not change the interaction by more than 2 kcal/mol, because with mechanical embedding the QM region does not feel the water and the solute-water terms of GFN-FF cancel in the difference. Using the three per-system factors in the three terms instead shifts the result by +8 to +10 kcal/mol (an inconsistency, not physics).
+A solvent effect on the binding therefore needs either electrostatic embedding (polarisation of the QM region by the water) or the free energy along a separation coordinate (umbrella sampling with `gfn2-in-gfnff`, about 1 s per step); neither was run.
+
+### Chloroform interface (Dec 19, 2026)
+
+20 ps GFN-FF MD from the clean start with `-gfnff.xbond false`, `hb_scale_outside 0.25`, `hb_scale_cross 0.25` and `pair_repulsion Cl-H:56350:4.3:x` (one start): Cl...Cl pairs below 3.0 A 144 (without these settings 250), shortest 2.55 A (2.45 A); Cl...H(complex) shortest 2.36 A; the droplet is looser (largest C distance 22.3 A against 18.6 A).
+The complex-CHCl3 interaction (k = 20, frames 20 and 41) is -76.8 / -82.8 kcal/mol with `hb_scale_cross 0` and -85.4 / -89.8 with 1, GFN2 -49.0 / -55.0: the over-binding of about 28 kcal/mol does not come from the cross H-bond term; which other terms (Coulomb, dispersion) is not separated.
+
+### Water droplet as a second solvent
+
+500 H2O around the same complex (`solvent_droplet.py --solvent water --n 500`), GFN-FF `-opt` and 20 ps MD (one start): no collapse and no short contacts (shortest O...O 2.55 A after `-opt`, 2.43 A in the MD, no O...H below 1.5 A), first O...O maximum 2.95 A in the core.
+GFN2 comparison and the interface correction are not done for water.
+
+## Electrostatic embedding `-xtb.hybrid_embedding electrostatic` (Dec 19, 2026, 🤖, ⚙️ acetic acid dimer only)
+
+The rest of the system enters the xTB Hamiltonian as fixed point charges Q_c (EEQ charges of the rest alone, frozen at set-up; `-xtb.hybrid_env_charges <file>` replaces them). Plain Coulomb, no damping. xTB energy E = sum_A q_A V_A with V_A = sum_c Q_c/r_Ac, added through the implicit-solvation slot (`ExternalPointCharges`, `src/core/solvation/external_point_charges.h`); `-xtb.external_charges <file>` ("x y z q" in A, e) does the same for a plain xTB run.
+
+Energy: E = E_FF(all, no Coulomb) - E_FF(region, no Coulomb) + [E_FF(rest) - E_FF(rest, no Coulomb)] + E_xTB(region in the field). The Coulomb term of GFN-FF between region and rest is removed, the one inside the rest is kept; the Coulomb inside the region is xTB. Gradient exact for fixed Q, including the force of the region on the rest.
+
+Checked: finite differences of the assembled energy, QM and MM atoms, max 1.6e-6 Eh/A (ctest `hybrid_qmff`, with fixed charges; without `hybrid_env_charges` every displaced geometry would freeze new charges, so a finite-difference test of the energy would be inconsistent by construction).
+
+Not checked, so not claimed: physical quality (no comparison against a full GFN2 reference of region plus solvent), charge quality (EEQ charges frozen at set-up are wrong after the solvent reorganises), over-polarisation by close point charges (no damping; very short region-solvent contacts raise the QM energy without bound), refusals against GPU/cell/solvent only by code reading. The binding energy in water with this embedding has not been computed yet. CPU only.
+
 ## Not tested
 
 Chloroform liquid structure against experiment, the hybrid in MD (only single points ran), the solvent around the complex over longer times,

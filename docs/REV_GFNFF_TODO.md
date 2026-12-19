@@ -588,7 +588,23 @@ were moved rigidly along the contact vector, `E(solute+CHCl3) - E(solute) - E(CH
 - Term split (three Cl...H contacts, same frames, GFN-FF `-verbosity 2` components against GFN2 Electronic/Dispersion; one machine, n = 1): dispersion agrees (-7.3 / -8.1, -9.1 / -9.2, -8.7 / -9.3 kcal/mol at the contact). GFN2 Electronic (contains exchange repulsion) is +24, +16, +25 there, GFN-FF nonbonded repulsion only +6.6, +3.3, +7.1; GFN-FF adds H-bond -2.6 to -3.4 and halogen-bond up to -5.8 on top, GFN2 has no such term. Coulomb of the pair is below 0.3 kcal/mol in both. The deficit is the short-range repulsion (3 to 4 times too weak at 1.9 to 2.0 A), not Coulomb or dispersion. Not separated: element-pair split of the repulsion (repA/repB of Cl and H) and H...H.
 - Consequence for `gfn2-in-gfnff` ([HYBRID_QM_FF.md](HYBRID_QM_FF.md)): mechanical embedding keeps this interface in GFN-FF, so the hybrid MD inherits it.
 - Opt-in fix implemented (Dec 19, 2026): `-gfnff.pair_repulsion "Cl-H:56350:4.3"` with `-gfnff.pair_repulsion_region`, see [HYBRID_QM_FF.md](HYBRID_QM_FF.md); fitted to frames of the same droplet (held-out frame rms 1.6 kcal/mol), not a general parametrisation. Per-system fit from the target's own contacts: the scan and fit scripts exist only in a scratch directory, not in the repository.
-- Also open: a GFN-FF CHCl3 droplet from a clean start (no Cl...Cl below 3.0 A) contracts and shows 250 to 334 Cl...Cl pairs below 3.0 A; the isolated Cl...Cl pair energy agrees with GFN2 down to 2.6 A (252 dimer points), so a pair term does not apply; cohesion of the liquid (H-bond and halogen-bond terms, -3.8 kcal/mol per molecule together) is the open suspect, see [HYBRID_QM_FF.md](HYBRID_QM_FF.md).
+- Also open: a GFN-FF CHCl3 droplet from a clean start (no Cl...Cl below 3.0 A) contracts and shows 250 to 334 Cl...Cl pairs below 3.0 A; the isolated Cl...Cl pair energy agrees with GFN2 down to 2.6 A (252 dimer points), so a pair term does not apply; in a 30-CHCl3 cluster the H-bond and the halogen-bond term each shorten Cl...Cl (25 pairs below 3.0 A with both, 0 with both off, GFN2 0), the cluster stays 10 to 15 % more compact than the GFN2 one with every variant; opt-in `-gfnff.xbond false` exists, a parametrisation fix does not; see [HYBRID_QM_FF.md](HYBRID_QM_FF.md).
+
+### 23. H-bond term over-binds a solute in water, factor differs per solute; halogen bonds in chloroform (candidate, one machine, n = 1 per system)
+
+Reference: native GFN2 on frames of GFN-FF droplet MDs (Dec 19, 2026); no pprcht/gfnff or xtb comparison was possible (not installed), so a port difference is not excluded. Numbers and scripts: [HYBRID_QM_FF.md](HYBRID_QM_FF.md).
+
+- Water-water interaction agrees with GFN2 (k = 20: -19.4 / -15.2 against -22.4 / -16.4 kcal/mol). The solute-water interaction is about twice GFN2 for k = 20 to 40 waters (jl22-bgal: -105 / -112 against -40 / -59); of the -112 the H-bond term is -69, Coulomb -44, dispersion -34, repulsion +43. A single water agrees within 2 kcal/mol.
+- The H-bond factor that matches GFN2 differs per solute: 0.16 (jl22-bgal), 0.20 (receptor), 0.68 (galactoside), 0.34 (aaa-bglc), 0 (macrocycle-bgal, residual remains).
+- Chloroform: 11250 halogen-bond triples for 200 CHCl3 (56 per molecule); with the halogen bond and the H-bond term off a 30-molecule cluster has no Cl...Cl pair below 3.0 A as GFN2 (25 with both on), and the GFN2 energy of the GFN-FF geometry rises from -2.8 to -6.9 kcal/mol per molecule (GFN2 optimum -7.5). The interface to a solute stays over-bound by about 28 kcal/mol (k = 20) even with the cross H-bond term at 0.
+
+Recommendations for rev-gfnff (candidates, to be checked against the reference implementation before any change):
+
+1. Check the H-bond term for a missing saturation or cooperativity: a donor or acceptor with several partners (water network) should not add up linearly; compare E_HB per acceptor for a solute in 1, 5, 20 waters with the Fortran reference.
+2. Check how the H-bond strength follows the charges (q_H, acidity, basicity from the EEQ charges): the needed factor between 0 and 0.7 suggests a charge or environment dependence that the term misses.
+3. Check the halogen-bond donor/acceptor selection for C-Cl in CHCl3 (56 triples per molecule is large) and whether Cl...Cl contacts below 3 A are an intended attraction.
+4. Cl...H repulsion at 1.9 to 2.0 A is 3 to 4 times weaker than GFN2 (entry 22).
+5. Until a parametrisation fix exists, a per-system fit is possible with the opt-in `-gfnff.hb_scale_cross` (region `-gfnff.pair_repulsion_region`) and `scripts/fit_hb_interface_factor.py`; it is a stop-gap, not a replacement for the above.
 
 ## How to add to this list
 

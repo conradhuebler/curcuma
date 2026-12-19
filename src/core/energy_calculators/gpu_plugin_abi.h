@@ -125,7 +125,8 @@
 // 45 = Dec 2026, lgfnff: EwaldDeviceOps::configurePme (new virtual), FFWorkspaceGPU::setD4PairFP32.
 // 46 = Dec 19 2026, XTB gained m_frag_opts and the m_fs_* fragment-mode members (xtb.fragment_mode).
 // 47 = Dec 19 2026, FFWorkspace gained m_prx_* (gfnff.pair_repulsion, extra intermolecular pair repulsion).
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 47
+// 48 = Dec 19 2026, FFWorkspace gained m_xbond_enabled (gfnff.xbond).
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 48
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

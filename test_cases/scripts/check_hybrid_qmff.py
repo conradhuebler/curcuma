@@ -76,6 +76,29 @@ if hyb and ffa and ffq and xq:
         worst = max(worst, abs((4 * D[0.004] - D[0.008]) / 3 - hyb[1][i][k]))   # Richardson
     check(worst < 1e-5, "gradient against central finite differences (Richardson, 4 components, QM and MM atoms): %.2e Eh/A <= 1e-5" % worst)
 
+# electrostatic embedding (Dec 2026): frozen charges from a file so the finite-difference displacements keep the same Q
+qf = os.path.join(tempfile.mkdtemp(prefix="hybq_"), "q.txt")
+open(qf, "w").write("\n".join("%.3f" % v for v in (0.31, -0.22, 0.05, -0.38, 0.17, 0.26, -0.11, -0.08)) + "\n")
+EM = HY + ["-xtb.hybrid_embedding", "electrostatic", "-xtb.hybrid_env_charges", qf]
+em = run(atoms, EM)
+check(em is not None and hyb is not None and abs(em[0] - hyb[0]) > 1e-4, "electrostatic embedding changes the energy against mechanical")
+if em:
+    worst = 0.0
+    for i, k in ((0, 0), (5, 1), (9, 2), (15, 0), (12, 1)):
+        D = {}
+        for h in (0.004, 0.008):
+            r = []
+            for sgn in (+1, -1):
+                a2 = [list(a) for a in atoms]
+                a2[i][k + 1] += sgn * h
+                q = run(a2, EM)
+                r.append(q[0] if q else float("nan"))
+            D[h] = (r[0] - r[1]) / (2 * h)
+        worst = max(worst, abs((4 * D[0.004] - D[0.008]) / 3 - em[1][i][k]))
+    check(worst < 1e-5, "electrostatic embedding: gradient against finite differences (QM and MM atoms): %.2e Eh/A <= 1e-5" % worst)
+check(run(atoms, HY + ["-xtb.hybrid_embedding", "bogus"]) is None, "unknown hybrid_embedding is refused")
+check(run(atoms, EM + ["-xtb.hybrid_env_charges", qf + ".missing"]) is None, "missing charge file is refused")
+
 check(run(atoms, ["-method", "gfn2-in-gfnff"]) is None, "no region given is refused")
 check(run(atoms, ["-method", "gfn2-in-gfnff", "-xtb.hybrid_qm_atoms", "1-16"]) is None, "region = whole system is refused")
 check(run(atoms, ["-method", "gfn2-in-gfnff", "-xtb.hybrid_qm_atoms", "1-40"]) is None, "region beyond the atom count is refused")

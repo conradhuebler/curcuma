@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <set>
 #include <sstream>
 
@@ -93,6 +94,9 @@ bool HybridMethod::setMolecule(const Mol& mol)
     m_ff_all.reset();
     m_ff_qm.reset();
     m_xtb_qm.reset();
+    m_ff_env.reset();
+    m_ff_env0.reset();
+    m_embed = false;
     if (mol.m_has_pbc)
         return fail("a unit cell is not supported");
     if (std::abs(mol.m_spin) > 1e-12)
@@ -118,12 +122,62 @@ bool HybridMethod::setMolecule(const Mol& mol)
     json xcfg = m_config;
     xcfg["xtb"]["fragment_mode"] = "none";
 
-    m_ff_all = MethodFactory::create("gfnff", ffcfg);
-    m_ff_qm = MethodFactory::create("gfnff", ffcfg);
+    const std::string emb = scopedString("hybrid_embedding", "mechanical");
+    if (emb != "mechanical" && emb != "electrostatic")
+        return fail("hybrid_embedding must be mechanical or electrostatic, got '" + emb + "'");
+    m_embed = (emb == "electrostatic");
+    json ffcfg_nc = ffcfg;                       // GFN-FF without its Coulomb term (electrostatic embedding)
+    ffcfg_nc["gfnff"]["coulomb"] = false;
+
+    m_ff_all = MethodFactory::create("gfnff", m_embed ? ffcfg_nc : ffcfg);
+    m_ff_qm = MethodFactory::create("gfnff", m_embed ? ffcfg_nc : ffcfg);
     m_xtb_qm = std::make_unique<NativeXtbMethod>(m_method, xcfg);
     if (!m_ff_all || !m_ff_qm || !m_xtb_qm)
         return fail("a sub-method could not be created");
-    for (ComputationalMethod* m : { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get() }) {
+    std::vector<ComputationalMethod*> kids = { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get() };
+    if (m_embed) {
+        m_env.clear();
+        std::set<int> inqm(m_qm.begin(), m_qm.end());
+        for (int i = 0; i < mol.m_number_atoms; ++i)
+            if (!inqm.count(i)) m_env.push_back(i);
+        Mol rest;
+        rest.m_number_atoms = static_cast<int>(m_env.size());
+        rest.m_charge = static_cast<int>(mol.m_charge) - sub.m_charge;
+        rest.m_spin = 0.0;
+        rest.m_geometry = Matrix(static_cast<int>(m_env.size()), 3);
+        rest.m_atoms.resize(m_env.size());
+        for (size_t k = 0; k < m_env.size(); ++k) {
+            rest.m_geometry.row(static_cast<int>(k)) = mol.m_geometry.row(m_env[k]);
+            rest.m_atoms[k] = mol.m_atoms[m_env[k]];
+        }
+        m_ff_env = MethodFactory::create("gfnff", ffcfg);
+        m_ff_env0 = MethodFactory::create("gfnff", ffcfg_nc);
+        if (!m_ff_env || !m_ff_env0)
+            return fail("a sub-method could not be created");
+        kids.push_back(m_ff_env.get()); kids.push_back(m_ff_env0.get());
+        for (ComputationalMethod* m : { m_ff_env.get(), m_ff_env0.get() }) {
+            m->setThreadCount(m_threads); m->setWarmStart(m_warm); m->setIterativeMode(m_iterative);
+        }
+        if (!m_ff_env->setMolecule(rest))
+            return fail("GFN-FF refused the rest of the system: " + m_ff_env->getErrorMessage());
+        if (!m_ff_env0->setMolecule(rest))
+            return fail("GFN-FF (no Coulomb) refused the rest of the system: " + m_ff_env0->getErrorMessage());
+        m_ff_env->calculateEnergy(false);          // frozen point charges: EEQ charges of the rest alone at this geometry
+        m_qenv = m_ff_env->getCharges();
+        const std::string qf = scopedString("hybrid_env_charges", "");   // fixed charges from a file (one per atom of the rest)
+        if (!qf.empty()) {
+            std::ifstream in(qf);
+            std::vector<double> v;
+            double x;
+            while (in >> x) v.push_back(x);
+            if (v.size() != m_env.size())
+                return fail("hybrid_env_charges '" + qf + "' holds " + std::to_string(v.size()) + " charges, the rest has " + std::to_string(m_env.size()) + " atoms");
+            for (size_t k = 0; k < v.size(); ++k) m_qenv(static_cast<int>(k)) = v[k];
+        }
+        if (m_qenv.size() != static_cast<int>(m_env.size()))
+            return fail("GFN-FF returned no charges for the rest of the system");
+    }
+    for (ComputationalMethod* m : kids) {
         m->setThreadCount(m_threads);
         m->setWarmStart(m_warm);
         m->setIterativeMode(m_iterative);
@@ -143,7 +197,13 @@ bool HybridMethod::updateGeometry(const Matrix& geometry)
         return fail("no molecule set");
     m_geometry = geometry;
     const Matrix g = regionGeometry();
-    return m_ff_all->updateGeometry(geometry) && m_ff_qm->updateGeometry(g) && m_xtb_qm->updateGeometry(g);
+    bool ok = m_ff_all->updateGeometry(geometry) && m_ff_qm->updateGeometry(g) && m_xtb_qm->updateGeometry(g);
+    if (m_embed) {
+        Matrix ge(static_cast<int>(m_env.size()), 3);
+        for (size_t k = 0; k < m_env.size(); ++k) ge.row(static_cast<int>(k)) = geometry.row(m_env[k]);
+        ok = ok && m_ff_env->updateGeometry(ge) && m_ff_env0->updateGeometry(ge);
+    }
+    return ok;
 }
 
 double HybridMethod::calculateEnergy(bool gradient)
@@ -151,15 +211,33 @@ double HybridMethod::calculateEnergy(bool gradient)
     if (!m_ff_all)
         return 0.0;
     clearError();
+    Matrix renv;
+    if (m_embed) {
+        // point charges of the rest into the xTB Hamiltonian (positions in Angstrom, charges frozen at set-up)
+        renv = Matrix(static_cast<int>(m_env.size()), 3);
+        for (size_t k = 0; k < m_env.size(); ++k) renv.row(static_cast<int>(k)) = m_geometry.row(m_env[k]);
+        auto* xtb = m_xtb_qm->xtbInstance();
+        if (!xtb || !xtb->setExternalPointCharges(renv, m_qenv)) {
+            fail("electrostatic embedding: " + std::string(xtb ? xtb->errorMessage() : "no xTB instance"));
+            return 0.0;
+        }
+    }
     m_e_ff_all = m_ff_all->calculateEnergy(gradient);
     m_e_ff_qm = m_ff_qm->calculateEnergy(gradient);
     m_e_xtb_qm = m_xtb_qm->calculateEnergy(gradient);
-    for (ComputationalMethod* m : { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get() })
+    if (m_embed) {
+        m_e_env = m_ff_env->calculateEnergy(gradient);
+        m_e_env0 = m_ff_env0->calculateEnergy(gradient);
+    }
+    std::vector<ComputationalMethod*> kids = { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get() };
+    if (m_embed) { kids.push_back(m_ff_env.get()); kids.push_back(m_ff_env0.get()); }
+    for (ComputationalMethod* m : kids)
         if (m->hasError()) {
             fail("a sub-calculation failed: " + m->getErrorMessage());
             return 0.0;
         }
     m_energy = m_e_ff_all + m_e_xtb_qm - m_e_ff_qm;
+    if (m_embed) m_energy += m_e_env - m_e_env0;
     m_charges = m_ff_all->getCharges();
     const Vector qx = m_xtb_qm->getCharges();
     for (size_t k = 0; k < m_qm.size() && static_cast<int>(k) < qx.size() && m_qm[k] < m_charges.size(); ++k)
@@ -170,6 +248,15 @@ double HybridMethod::calculateEnergy(bool gradient)
         const Matrix gf = m_ff_qm->getGradient();
         for (size_t k = 0; k < m_qm.size(); ++k)
             m_gradient.row(m_qm[k]) += gx.row(static_cast<int>(k)) - gf.row(static_cast<int>(k));
+        if (m_embed) {
+            const Matrix ge = m_ff_env->getGradient() - m_ff_env0->getGradient();
+            const Matrix gc = m_xtb_qm->xtbInstance()->externalChargeGradient();   // force of the region on the point charges
+            for (size_t k = 0; k < m_env.size(); ++k) {
+                m_gradient.row(m_env[k]) += ge.row(static_cast<int>(k));
+                if (gc.rows() == static_cast<int>(m_env.size()))
+                    m_gradient.row(m_env[k]) += gc.row(static_cast<int>(k));
+            }
+        }
     }
     return m_energy;
 }
@@ -177,32 +264,33 @@ double HybridMethod::calculateEnergy(bool gradient)
 json HybridMethod::getEnergyDecomposition() const
 {
     return json{ { "ff_all", m_e_ff_all }, { "xtb_region", m_e_xtb_qm }, { "ff_region", m_e_ff_qm }, { "total", m_energy },
+                 { "embedding", m_embed ? "electrostatic" : "mechanical" }, { "ff_rest", m_e_env }, { "ff_rest_no_coulomb", m_e_env0 },
                  { "region_atoms", static_cast<int>(m_qm.size()) } };
 }
 
 void HybridMethod::setThreadCount(int threads)
 {
     m_threads = std::max(1, threads);
-    for (ComputationalMethod* m : { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get() })
+    for (ComputationalMethod* m : { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get(), m_ff_env.get(), m_ff_env0.get() })
         if (m) m->setThreadCount(m_threads);
 }
 
 void HybridMethod::setWarmStart(bool on)
 {
     m_warm = on;
-    for (ComputationalMethod* m : { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get() })
+    for (ComputationalMethod* m : { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get(), m_ff_env.get(), m_ff_env0.get() })
         if (m) m->setWarmStart(on);
 }
 
 void HybridMethod::resetWarmStart()
 {
-    for (ComputationalMethod* m : { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get() })
+    for (ComputationalMethod* m : { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get(), m_ff_env.get(), m_ff_env0.get() })
         if (m) m->resetWarmStart();
 }
 
 void HybridMethod::setIterativeMode(bool on)
 {
     m_iterative = on;
-    for (ComputationalMethod* m : { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get() })
+    for (ComputationalMethod* m : { m_ff_all.get(), m_ff_qm.get(), m_xtb_qm.get(), m_ff_env.get(), m_ff_env0.get() })
         if (m) m->setIterativeMode(on);
 }

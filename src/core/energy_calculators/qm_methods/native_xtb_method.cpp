@@ -17,7 +17,9 @@
 #include "src/core/citation_registry.h"
 #include "src/core/energy_calculators/ff_methods/alpb_parameters.h"
 
+#include <array>
 #include <cstdio>
+#include <fstream>
 #include <cstdlib>
 
 #include <fmt/format.h>
@@ -355,6 +357,25 @@ bool NativeXtbMethod::setMolecule(const Mol& mol)
             handleError(m_xtb->hasError() ? m_xtb->errorMessage()
                                           : std::string("molecule initialization"));
             return false;
+        }
+
+        // External point charges from a file (Claude Generated, Dec 2026): -xtb.external_charges <file>, lines x y z q
+        // (Angstrom, e). The hybrid methods set them from code instead (XTB::setExternalPointCharges).
+        {
+            const std::string ecf = scopedString("external_charges", "");
+            if (!ecf.empty()) {
+                std::ifstream in(ecf);
+                if (!in) { handleError("-xtb.external_charges: cannot open '" + ecf + "'"); return false; }
+                std::vector<std::array<double, 4>> rows;
+                double x, y, z, q;
+                while (in >> x >> y >> z >> q) rows.push_back({ x, y, z, q });
+                Matrix R(rows.size(), 3); Vector Q(rows.size());
+                for (size_t i = 0; i < rows.size(); ++i) { R(i, 0) = rows[i][0]; R(i, 1) = rows[i][1]; R(i, 2) = rows[i][2]; Q(i) = rows[i][3]; }
+                if (!m_xtb->setExternalPointCharges(R, Q)) {
+                    handleError(m_xtb->errorMessage());
+                    return false;
+                }
+            }
         }
 
         // Periodic cell (WP-PERIODIC-XTB P2a, Claude Generated Nov 2026): the cell of the Mol goes to the

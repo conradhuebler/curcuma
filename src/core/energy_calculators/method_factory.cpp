@@ -590,6 +590,12 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
     for (const char* key : { "hb_scale", "repulsion_scale", "dispersion_scale", "coulomb_scale" })
         if (scaleFactor(key) != 1.0)
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("{} = {}", key, scaleFactor(key));
+    for (const char* key : { "hb_scale_inside", "hb_scale_cross", "hb_scale_outside" })
+        if (scaleFactor(key) != 1.0)
+            cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("{} = {}", key, scaleFactor(key));
+    if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains("xbond")
+        && gfnff_config["gfnff"]["xbond"].is_boolean() && !gfnff_config["gfnff"]["xbond"].get<bool>())
+        cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("xbond = false");
     if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains("pair_repulsion")
         && gfnff_config["gfnff"]["pair_repulsion"].is_string() && !gfnff_config["gfnff"]["pair_repulsion"].get<std::string>().empty())
         cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("pair_repulsion");

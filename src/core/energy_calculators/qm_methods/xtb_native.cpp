@@ -20,6 +20,7 @@
  */
 
 #include "xtb_native.h"
+#include "src/core/solvation/external_point_charges.h"
 #include "src/core/units.h"
 #include "xtb_coulomb.hpp"   // atom_hubbard_deriv_gfn1 (GFN1 resident loop)
 
@@ -306,6 +307,37 @@ bool XTB::InitialiseMolecule()
 // energySolvation returns the solvation free energy at the current charges.
 // Both are no-ops when no solvent is active. See docs/SQM_SOLVATION_WP.md.
 // ═══════════════════════════════════════════════════════════════════
+bool XTB::setExternalPointCharges(const Matrix& xyz_angstrom, const Vector& charges)
+{
+    auto* cur = dynamic_cast<ExternalPointCharges*>(m_solvation.get());
+    if (charges.size() == 0) {
+        if (cur) m_solvation.reset();
+        return true;
+    }
+    if (m_solvation && !cur) {
+        setHardError("external point charges cannot be combined with an implicit solvent");
+        return false;
+    }
+    if (m_gpu_scf || m_pbc) {
+        setHardError("external point charges are implemented for the CPU gas-phase SCF only");
+        return false;
+    }
+    if (!cur) {
+        auto pc = std::make_unique<ExternalPointCharges>();
+        cur = pc.get();
+        m_solvation = std::move(pc);
+    }
+    cur->setCharges(xyz_angstrom * AA_TO_AU, charges);
+    return true;
+}
+
+Matrix XTB::externalChargeGradient() const
+{
+    const auto* cur = dynamic_cast<const ExternalPointCharges*>(m_solvation.get());
+    if (!cur) return Matrix();
+    return cur->chargeGradient() * AA_TO_AU;   // Eh/Bohr -> Eh/Angstrom
+}
+
 void XTB::addSolvationPotential(Potential& pot) const
 {
     if (m_solvation)

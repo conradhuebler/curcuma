@@ -24,7 +24,11 @@
  *   E = E_FF(all) + E_xTB(region) - E_FF(region).
  * The gradient is the same combination, so it is exact for this energy. The region must not be covalently bonded to
  * the rest (no link atoms); the region and the rest are neutral separately unless -xtb.hybrid_qm_charge is given.
- * Mechanical embedding: the solvent does not polarise the xTB region (no point charges in the xTB Hamiltonian).
+ * Mechanical embedding (default): the solvent does not polarise the xTB region (no point charges in the xTB Hamiltonian).
+ * Electrostatic embedding (-xtb.hybrid_embedding electrostatic): the rest enters the xTB Hamiltonian as fixed point charges Q_c
+ * (EEQ charges of the rest alone, frozen at set-up), and the Coulomb term of GFN-FF between the region and the rest is removed:
+ *   E = E_FF(all, no Coulomb) - E_FF(region, no Coulomb) + [E_FF(rest) - E_FF(rest, no Coulomb)] + E_xTB(region in the field of Q).
+ * Exact gradient (Q are constants), including the forces the region exerts on the rest.
  * Not a reference method (docs/HYBRID_QM_FF.md).
  */
 class HybridMethod : public ComputationalMethod {
@@ -64,6 +68,12 @@ private:
     std::vector<int> m_qm;                             ///< atom indices of the xTB region (0-based, ascending)
     Matrix m_geometry;                                 ///< Angstrom
     std::unique_ptr<ComputationalMethod> m_ff_all, m_ff_qm, m_xtb_qm;
+    // electrostatic embedding (m_embed): the rest alone with and without Coulomb, its frozen charges
+    bool m_embed = false;
+    std::vector<int> m_env;                            ///< atom indices of the rest (0-based, ascending)
+    std::unique_ptr<ComputationalMethod> m_ff_env, m_ff_env0;
+    Vector m_qenv;                                     ///< fixed point charges of the rest, e
+    double m_e_env = 0.0, m_e_env0 = 0.0;
 
     double m_energy = 0.0, m_e_ff_all = 0.0, m_e_ff_qm = 0.0, m_e_xtb_qm = 0.0;
     Matrix m_gradient;

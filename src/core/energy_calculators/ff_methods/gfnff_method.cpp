@@ -5024,6 +5024,25 @@ bool GFNFF::initializeForceField()
             if (coul_s != 1.0 && !m_solvent.empty() && m_solvent != "none")
                 throw std::runtime_error("GFN-FF: coulomb_scale != 1 is not supported with an implicit solvent");
             m_workspace->setRepulsionScale(rep_s);
+            m_workspace->setXBondEnabled(m_parameters.value("xbond", true));
+            // region atoms (1-based list with ranges) of pair_repulsion_region; empty vector when the parameter is empty
+            auto parseRegion = [this]() {
+                std::vector<char> region;
+                const std::string rspec = m_parameters.value("pair_repulsion_region", std::string());
+                if (rspec.empty()) return region;
+                region.assign(m_atomcount, 0);
+                std::stringstream rs(rspec);
+                std::string tok;
+                while (std::getline(rs, tok, ',')) {
+                    if (tok.empty()) continue;
+                    const auto dash = tok.find('-');
+                    const int lo = std::stoi(tok.substr(0, dash)), hi = dash == std::string::npos ? lo : std::stoi(tok.substr(dash + 1));
+                    if (lo < 1 || hi < lo || hi > m_atomcount)
+                        throw std::runtime_error("GFN-FF: pair_repulsion_region: invalid range '" + tok + "'");
+                    for (int a = lo - 1; a < hi; ++a) region[a] = 1;
+                }
+                return region;
+            };
             {
                 // Claude Generated (Dec 2026): PARAM pair_repulsion "El1-El2:A:b;..." (A kcal/mol, b 1/Angstrom)
                 const std::string spec = m_parameters.value("pair_repulsion", std::string());
@@ -5078,24 +5097,26 @@ bool GFNFF::initializeForceField()
                         if (it != zclass.end()) type[i] = it->second;
                         if (i < static_cast<int>(topo_x.fraglist.size())) frag[i] = topo_x.fraglist[i];
                     }
-                    std::vector<char> region;
-                    const std::string rspec = m_parameters.value("pair_repulsion_region", std::string());
-                    if (!rspec.empty()) {
-                        region.assign(m_atomcount, 0);
-                        std::stringstream rs(rspec);
-                        std::string tok;
-                        while (std::getline(rs, tok, ',')) {
-                            if (tok.empty()) continue;
-                            const auto dash = tok.find('-');
-                            const int lo = std::stoi(tok.substr(0, dash)), hi = dash == std::string::npos ? lo : std::stoi(tok.substr(dash + 1));
-                            if (lo < 1 || hi < lo || hi > m_atomcount)
-                                throw std::runtime_error("GFN-FF: pair_repulsion_region: invalid range '" + tok + "'");
-                            for (int a = lo - 1; a < hi; ++a) region[a] = 1;
-                        }
-                    }
+                    std::vector<char> region = parseRegion();
                     m_workspace->setPairRepulsionExtra(std::move(type), std::move(frag), nt, std::move(A), std::move(Bt), std::move(region));
                     if (CurcumaLogger::get_verbosity() >= 1)
                         CurcumaLogger::warn("GFN-FF: pair_repulsion '" + spec + "' adds an intermolecular repulsion (opt-in, deviates from the reference parametrisation); fragment ids from the topology at set-up");
+                }
+            }
+            {
+                // Claude Generated (Dec 2026): scoped H-bond factors, see FFWorkspace::setHBondScopeScales
+                const double f_in = m_parameters.value("hb_scale_inside", 1.0), f_x = m_parameters.value("hb_scale_cross", 1.0),
+                             f_out = m_parameters.value("hb_scale_outside", 1.0);
+                for (double v : { f_in, f_x, f_out })
+                    if (!std::isfinite(v) || v < 0.0)
+                        throw std::runtime_error("GFN-FF: hb_scale_inside/_cross/_outside must be finite and >= 0");
+                if (f_in != 1.0 || f_x != 1.0 || f_out != 1.0) {
+                    std::vector<char> region = parseRegion();
+                    if (region.empty())
+                        region.assign(m_atomcount, 0);   // no region: every triple is of class outside
+                    m_workspace->setHBondScopeScales(std::move(region), f_in, f_x, f_out);
+                    if (CurcumaLogger::get_verbosity() >= 1)
+                        CurcumaLogger::warn(fmt::format("GFN-FF: H-bond factors inside {} / cross {} / outside {} (opt-in, deviates from the reference parametrisation)", f_in, f_x, f_out));
                 }
             }
             m_workspace->setDispersionScale(disp_s);
