@@ -606,6 +606,18 @@ Recommendations for rev-gfnff (candidates, to be checked against the reference i
 4. Cl...H repulsion at 1.9 to 2.0 A is 3 to 4 times weaker than GFN2 (entry 22).
 5. Until a parametrisation fix exists, a per-system fit is possible with the opt-in `-gfnff.hb_scale_cross` (region `-gfnff.pair_repulsion_region`) and `scripts/fit_hb_interface_factor.py`; it is a stop-gap, not a replacement for the above.
 
+### 24. H-bond term: nitrogen acceptors over-bind a water by 3 to 4 kcal/mol (candidate, one machine, n = 1 per system; refines entry 23)
+
+Reference: native GFN2 on the same geometries; no external reference program was available (pprcht/gfnff and xtb not installed).
+
+- Pure water clusters n = 2-13 at GFN2 geometries: GFN-FF binds 20 to 25 % **too weakly** per water (n = 13: -6.6 against -8.3 kcal/mol). Water dimer scans (O...O 2.3-4.0 A, donor tilt -60 to +90 degrees): GFN-FF within 1 kcal/mol, more repulsive at short range. The water-water HB term is not the problem. Sugar (27 atoms) + 1 to 12 waters at GFN2 geometries: GFN-FF 10 to 25 % too weak.
+- NH3...H2O and pyridine...H2O at the GFN2 optimum (H...N 1.88/1.89 A): GFN2 -5.4/-5.2, GFN-FF -8.4/-9.1 kcal/mol; the HB term is -6.3/-6.8 against -2.7 for the water dimer (O acceptor). `hb_basicity` is 1.68 for N and 0.67 for O (`gfnff_par.h`, from gfnff_param.f90:488-502), a factor 2.5 that the energy follows.
+- Receptor of jl22-bgal (146 atoms) + one rigid water, three N acceptor sites, H...N 2.0-2.2 A: GFN-FF over-binds by 2.6 to 4.3 kcal/mol (1.5 to 2 times GFN2); HB -6.0 to -7.1 per bridge.
+- Receptor + 12 waters: at GFN2-relaxed geometry GFN-FF -99.2, GFN2 -100.1 kcal/mol; at the GFN-FF-MD geometry GFN-FF -70.4, GFN2 -30.1. Of the FF HB energy at the interface (-48.6), -40 come from 9 water-O-H...N(receptor) triples (case 2 and 4, H...N below 2.3 A).
+- Reading (suspected, not tested by a change): the basicity of N is too large against GFN2 in the water environment, so MD in GFN-FF keeps N-bound waters that GFN2 does not stabilise, and the per-solute factor of entry 23 is the number of N acceptors in disguise.
+
+Recommendation for rev-gfnff: (1) check xhbas(7) = 1.68 against the reference parametrisation and against an external reference (DLPNO or CCSD(T) for NH3...H2O, pyridine...H2O, amine...H2O); (2) if confirmed, a lower N basicity or a basicity that depends on the N environment (amine, aromatic N, amide N); (3) fit on a set of N-acceptor/water dimers, not on a solute. Raw data: vault Labor entry 2026-12-20 03 00.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)
