@@ -563,6 +563,41 @@ GFNFF::GFNFF(const json& parameters)
 // Claude Generated (Dec 16, 2026, lgfnff LG0a): the one cutoff set. Read from m_parameters with the
 // fallbacks of the former per-site reads (= PARAM defaults); the EEQ solver gets the same
 // eeq_distance_cutoff (it resolves the eeq_solver scope first, as GFNFFCutoffs::fromParameters does).
+/**
+ * @brief Per-element factors of -gfnff.hb_basicity_scale ("N:0.5;O:1.2"), index = atomic number, default 1.
+ *
+ * Claude Generated (Dec 2026). Opt-in deviation from the reference parametrisation (xhbas, gfnff_param.f90:488-502).
+ */
+const std::vector<double>& GFNFF::hbBasicityScales() const
+{
+    if (!m_hb_bas_scale.empty())
+        return m_hb_bas_scale;
+    m_hb_bas_scale.assign(87, 1.0);
+    const std::string spec = m_parameters.value("hb_basicity_scale", std::string());
+    std::stringstream ss(spec);
+    std::string item;
+    while (std::getline(ss, item, ';')) {
+        if (item.empty()) continue;
+        const auto colon = item.find(':');
+        if (colon == std::string::npos)
+            throw std::runtime_error("GFN-FF: hb_basicity_scale: expected El:factor, got '" + item + "'");
+        const std::string el = item.substr(0, colon);
+        int z = 0;
+        for (int k = 1; k < static_cast<int>(Elements::ElementAbbr.size()) && k < 87; ++k)
+            if (Elements::ElementAbbr[k] == el) { z = k; break; }
+        if (z == 0)
+            throw std::runtime_error("GFN-FF: hb_basicity_scale: unknown element '" + el + "'");
+        double f = 0.0;
+        try { f = std::stod(item.substr(colon + 1)); } catch (const std::exception&) { f = -1.0; }
+        if (!std::isfinite(f) || f < 0.0)
+            throw std::runtime_error("GFN-FF: hb_basicity_scale: factor must be a number >= 0 in '" + item + "'");
+        m_hb_bas_scale[z] = f;
+    }
+    if (!spec.empty())
+        CurcumaLogger::warn("GFN-FF: hb_basicity_scale '" + spec + "' changes the H-bond basicity (opt-in, deviates from the reference parametrisation)");
+    return m_hb_bas_scale;
+}
+
 void GFNFF::refreshCutoffs()
 {
     static_assert(GFNFFCutoffs::kD4BuildBohr == D4ParameterGenerator::PAIR_BUILD_CUTOFF_BOHR, "D4 build radius");
@@ -2219,6 +2254,11 @@ GFNFF::HBDetectInputs GFNFF::prepareHBDetectInputs(const Vector& charges) const
             double phi_deg = curcuma_acos(std::clamp(cos_phi, -1.0, 1.0)) * 180.0 / M_PI;
             if (phi_deg < 150.0 && charges[i] > -0.4) in.basicity[i] = 1.46;
         }
+    }
+    {   // Claude Generated (Dec 2026): -gfnff.hb_basicity_scale
+        const auto& bs = hbBasicityScales();
+        for (int i = 0; i < n; ++i)
+            if (m_atoms[i] > 0 && m_atoms[i] < 87) in.basicity[i] *= bs[m_atoms[i]];
     }
     const bool amideh_order_bug = m_parameters.value("amideh_acidity_order_bug", false);
     for (int i = 0; i < n; ++i) {
@@ -10346,6 +10386,12 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
                 current_basicity[i] = 1.46;
             }
         }
+    }
+
+    {   // Claude Generated (Dec 2026): -gfnff.hb_basicity_scale, after all basicity overrides
+        const auto& bs = hbBasicityScales();
+        for (int i = 0; i < m_atomcount; ++i)
+            if (m_atoms[i] > 0 && m_atoms[i] < 87) current_basicity[i] *= bs[m_atoms[i]];
     }
 
     // Overrides for acidity (amide scaling)

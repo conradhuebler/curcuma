@@ -390,6 +390,7 @@ PARAM(pair_repulsion_region, String, "", "Atoms (1-based, list with ranges, e.g.
 PARAM(hb_scale_inside, Double, 1.0, "H-bond factor for triples whose donor and acceptor both lie in pair_repulsion_region (multiplies hb_scale). Deviates from the reference when != 1. CPU only.", "Advanced", {})
 PARAM(hb_scale_cross, Double, 1.0, "H-bond factor for triples with one of donor and acceptor in pair_repulsion_region and the other outside (solute-solvent). Deviates from the reference when != 1. CPU only.", "Advanced", {})
 PARAM(hb_scale_outside, Double, 1.0, "H-bond factor for triples with neither donor nor acceptor in pair_repulsion_region (solvent-solvent). Deviates from the reference when != 1. CPU only.", "Advanced", {})
+PARAM(hb_basicity_scale, String, "", "Factors on the H-bond basicity of acceptor elements, \"El:factor;El:factor\" (e.g. \"N:0.5\"): basicity(B) of every atom of that element is multiplied after the reference overrides (carbonyl/nitro O, carbene C); acidity, the halogen-bond term and the xhbas table are unchanged. Deviates from the reference parametrisation (N 1.68, O 0.67 are the reference values); GFN-FF over-binds a water at N acceptors by 3 to 4 kcal/mol against GFN2 (docs/REV_GFNFF_TODO.md entry 24). CPU only.", "Advanced", {})
 PARAM(repulsion_scale, Double, 1.0, "Diagnostic factor on the GFN-FF repulsion energy (bonded and non-bonded exponential repulsion, energy, gradient and virial); 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Advanced", {})
 PARAM(dispersion_scale, Double, 1.0, "Diagnostic factor on the GFN-FF D4 dispersion: pair term with its dC6/dCN force, and with a cell the homogeneous tail (E6 and E8, its dE/dCN force, its virial and the pressure_lrc correction); energy, gradient and virial. The ATM three-body term and BATM are not scaled. 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Dispersion", {})
 PARAM(coulomb_scale, Double, 1.0, "Diagnostic factor on the whole GFN-FF electrostatic energy component (pair term or Ewald real/reciprocal, self term -q chi + q^2 (gam + ...)/2, Ewald self/background terms, the chi(CN) chain rule); energy, gradient and virial. The EEQ charges stay unchanged (a scaled functional has the same minimum). Refused with an implicit solvent. 1.0 is the reference; any other value deviates from the reference parametrisation. CPU only (-gpu falls back to the CPU).", "Coulomb", {})
@@ -3030,6 +3031,9 @@ private:
         bool needs_update = true;  ///< Force update on first call
     };
 
+    /// Claude Generated (Dec 2026): factors of -gfnff.hb_basicity_scale by atomic number (1.0 = reference), parsed once.
+    const std::vector<double>& hbBasicityScales() const;
+    mutable std::vector<double> m_hb_bas_scale;
     mutable std::optional<HBReferenceGeometry> m_hb_reference;  ///< HB/XB reference geometry tracker
 
     /**

@@ -106,6 +106,35 @@ for i, k in ((0, 0), (1, 0), (3, 1), (5, 2)):
     print("water atom %d comp %d analytic %.8f fd %.8f diff %.2e" % (i + 1, k, gw[i][k], rich, err))
 if worst > 1e-5: fail.append("FD gradient (scoped HB) %.2e Eh/A" % worst)
 
+# hb_basicity_scale (Dec 2026): NH3...H2O, GFN2-optimised geometry; N factor acts on the N acceptor only
+nh = [["N", 0.0, 0.0, 0.0], ["H", 0.0, 0.94, 0.38], ["H", 0.814, -0.47, 0.38], ["H", -0.814, -0.47, 0.38],
+      ["O", 0.0, 0.0, -2.85], ["H", 0.0, 0.0, -1.88], ["H", 0.93, 0.0, -3.1]]
+BS = "-gfnff.hb_basicity_scale"
+e1, _ = run(nh, [])
+eN1, _ = run(nh, [BS, "N:1.0"])
+eN5, _ = run(nh, [BS, "N:0.5"])
+eN0, _ = run(nh, [BS, "N:0"])
+if abs(e1 - eN1) > 1e-10: fail.append("hb_basicity_scale N:1 differs from the default: %.3e" % (e1 - eN1))
+if not (eN0 > eN5 > e1): fail.append("NH3...H2O energy not monotonic in the N basicity factor: %.6f %.6f %.6f" % (e1, eN5, eN0))
+wA, _ = run(wd, [])
+wB, _ = run(wd, [BS, "N:0.5;C:0.5;S:3"])
+if abs(wA - wB) > 1e-10: fail.append("a factor on N/C/S changed a water dimer (O acceptor only): %.3e" % (wA - wB))
+wC, _ = run(wd, [BS, "O:0.5"])
+if not wC > wA + 1e-4: fail.append("O:0.5 did not weaken the water dimer H-bond")
+if run(nh, [BS, "Xx:0.5"])[0] is not None: fail.append("unknown element in hb_basicity_scale not refused")
+if run(nh, [BS, "N:-1"])[0] is not None: fail.append("negative factor not refused")
+if run(nh, [BS, "N0.5"])[0] is not None: fail.append("malformed item not refused")
+_, gn = run(nh, [BS, "N:0.5"], grad=True)
+worst = 0.0
+for i, k in ((0, 2), (4, 2), (5, 2), (6, 0)):
+    def en(h_):
+        a = [list(x) for x in nh]; a[i][k + 1] += h_
+        return run(a, [BS, "N:0.5"])[0]
+    f1 = (en(0.004) - en(-0.004)) / 0.008; f2 = (en(0.008) - en(-0.008)) / 0.016
+    worst = max(worst, abs((4 * f1 - f2) / 3 - gn[i][k]))
+print("hb_basicity_scale N:0.5 FD gradient worst %.2e" % worst)
+if worst > 1e-5: fail.append("FD gradient (hb_basicity_scale) %.2e Eh/A" % worst)
+
 if fail:
     print("FAIL:", "; ".join(fail)); sys.exit(1)
 print("OK")

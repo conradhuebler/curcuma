@@ -147,6 +147,10 @@ Not checked, so not claimed: physical quality (no comparison against a full GFN2
 
 Binding energy in frozen water (jl22-bgal + 500 H2O, six MD frames, n = 1 droplet; E(R+S+W) - E(R+W) - E(S+W) + E(W)): gas-phase GFN2 -34.9 ... -40.2 kcal/mol, mechanical -35.6 ... -40.9, electrostatic -34.5 ... -40.1 (hb_scale_cross 1) and -34.1 ... -39.7 (0.163); deviation from the gas phase at most 3 kcal/mol, no common sign. The embedding shows no solvent effect on the binding with a frozen environment (suspected: no reorganisation, so no dehydration cost); that needs a free-energy method (umbrella sampling). Raw numbers: vault Labor entry 2026-12-20 01 00.
 
+## `-gfnff.hb_basicity_scale` (Dec 20, 2026, opt-in, CPU only)
+
+`-gfnff.hb_basicity_scale "N:0.5"` multiplies the H-bond basicity of every acceptor atom of that element after the reference overrides (HB term only; acidity and halogen bonds unchanged). Why and how it was fitted: [REV_GFNFF_TODO.md](REV_GFNFF_TODO.md) entry 24. Not part of the scoped factors: it applies to every H-bond of that acceptor, also solvent-solvent and inside the solute. Not tested with the hybrid method on a droplet.
+
 ## Not tested
 
 Chloroform liquid structure against experiment, the hybrid in MD (only single points ran), the solvent around the complex over longer times,
