@@ -2328,22 +2328,34 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
     // non-converged localinv run and a failed true-residual check after each new build all redo the solve
     // with Jacobi), see solveWithProjectedPCG. A converged solve is correct for any G: the stopping test is
     // on the projected residual of A itself, the preconditioner only steers the iterates.
-    if (check_definite) {
-        const auto tc = std::chrono::steady_clock::now();
-        Eigen::SparseMatrix<double> Gc = pc->G;
-        Eigen::SimplicialLLT<Eigen::SparseMatrix<double>> llt(Gc);
-        pc->check_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc).count();
-        if (llt.info() != Eigen::Success) return finish(false, "symmetrised local inverse G is not positive definite");
-    }
-
-    // H, S and the factor of S (moved to LocalInversePreconditioner::factorise, Dec 2026, unchanged operations).
-    // clamp_mode 2: the row sums are compensated before the first factorisation; clamp_mode 1: only when S
-    // is not positive definite, then once more (Claude Generated, Dec 2026, see the header).
-    std::string why;
+    // Dec 2026: clamp_mode 2 compensates the row sums at once (also before the check below); clamp_mode 1 only
+    // after a failed check or a failed factorisation of S, then once more (see the header, "Row-sum clamp").
     if (clamp_mode >= 2) {
         pc->clamped_rows = pc->clampRowSums();
         pc->clamped = pc->clamped_rows > 0;
     }
+    if (check_definite) {
+        const auto tc = std::chrono::steady_clock::now();
+        auto definite = [&]() {
+            Eigen::SparseMatrix<double> Gc = pc->G;
+            Eigen::SimplicialLLT<Eigen::SparseMatrix<double>> llt(Gc);
+            return llt.info() == Eigen::Success;
+        };
+        bool def = definite();
+        if (!def && clamp_mode == 1) {
+            const int nclamp = pc->clampRowSums();
+            if (nclamp > 0) {
+                pc->clamped_rows = nclamp;
+                def = definite();
+                pc->clamped = def;
+            }
+        }
+        pc->check_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc).count();
+        if (!def) return finish(false, "symmetrised local inverse G is not positive definite");
+    }
+
+    // H, S and the factor of S (moved to LocalInversePreconditioner::factorise, Dec 2026, unchanged operations).
+    std::string why;
     bool factorised = pc->factorise(num_threads, want_dense_S_inverse, why);
     if (!factorised && clamp_mode == 1) {
         const int nclamp = pc->clampRowSums();

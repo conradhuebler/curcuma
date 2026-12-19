@@ -1555,6 +1555,13 @@ if(Python3_Interpreter_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_localinv_clamp.py
                      $<TARGET_FILE:curcuma>)
     set_tests_properties(gfnff_eeq_localinv_clamp PROPERTIES TIMEOUT 600 LABELS "gfnff;eeq")
+    # Claude Generated (Dec 2026): the same clamp on the CUDA device projected PCG (k_li_clamp_rowsums) and in the host build;
+    # skipped (77) without a CUDA plugin next to the binary or without a device.
+    add_test(NAME gfnff_gpu_eeq_localinv_clamp
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_localinv_clamp_gpu.py
+                     $<TARGET_FILE:curcuma>)
+    set_tests_properties(gfnff_gpu_eeq_localinv_clamp PROPERTIES TIMEOUT 900 LABELS "gfnff;eeq;gpu" RESOURCE_LOCK "gpu" SKIP_RETURN_CODE 77)
     # Claude Generated (Nov 2026): EEQ solver sytrf (dsytrf + dsytrs on the augmented matrix, the solve of the Fortran
     # reference) against cholesky on the CPU: energy 1e-10 Eh, Phase-1/Phase-2 and MD charges 1e-10 e; docs/EEQ_SOLVER_CONTROL.md.
     add_test(NAME eeq_sytrf_cpu

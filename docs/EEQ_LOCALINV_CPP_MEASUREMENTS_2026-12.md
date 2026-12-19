@@ -231,8 +231,8 @@ Built after the second analysis: `LocalInversePreconditioner::clampRowSums()` ad
 S = C G C^T is not positive definite (`clamp_mode` 1), or in the solve when the CG finds G indefinite, does not converge or fails the
 true-residual check; then H and S are rebuilt and the solve repeated once; a G that fails again falls back to Jacobi. After one repair every later
 build of the solver is clamped at once (sticky), so an MD does not repeat the failed first attempt. `-eeq_solver.eeq_localinv_clamp false` restores the
-plain fallback. The PPCG print line gains `clamped=<0|1>`, the verbosity-2 summary the number of repairs. CUDA and ROCm builds are unchanged
-(`clamp_mode` 0); the plugin ABI version is raised to 35 because the shared class layouts changed (plugins must be rebuilt; not built or run here).
+plain fallback. The PPCG print line gains `clamped=<0|1>`, the verbosity-2 summary the number of repairs. CUDA and ROCm builds were unchanged
+at this point (`clamp_mode` 0); the plugin ABI version is raised to 35 because the shared class layouts changed (plugins must be rebuilt). The GPU part follows in the next section (ABI 36).
 
 Measured with the build of this branch (single points as above, same structures and settings):
 - **The 8 fallbacks are repaired** (iterations; Jacobi in brackets): diamond 235 atoms 6/8: 8 (34); 741 atoms 6/8: 9 (47); 2035 atoms 6/8: 11 and 8/10: 10 (63);
@@ -248,12 +248,85 @@ Measured with the build of this branch (single points as above, same structures 
   `cli_gfnff_07_eeq_localinv`, `gfnff_param_fallbacks`, `method_catalog_consistency`, `method_catalog_knob_table` pass. The CLI test must be run with `CURCUMA=<build>/curcuma` (the `release/curcuma` of the tree is stale).
   The rest of the suite was not run.
 - **Threads:** SP at 1 and 4 threads gives the same energy (1e-9) and the same iterations; the matrix itself differs by ~1e-13 between thread counts (as noted in `cli_gfnff_07`), so bitwise charges across thread counts are not a property of this code; at a fixed thread count two MD runs give bit-identical charges.
-- **Not tested:** the CUDA and ROCm builds (no clamp there; by the Python replay the CUDA variant without S would pass 4 of the 7 replayed cases, 235 and 741 atoms at 6/8 and 2035 and 4407 atoms at 8/10, and fail 2035 atoms at 6/8 and 9137 atoms at 6/8 and 8/10), other dense compact single fragments, relaxed structures, long MD, ctest outside the listed tests.
+- **Not tested here (CPU build):** the GPU builds (next section), other dense compact single fragments, relaxed structures, long MD, ctest outside the listed tests.
 - **Not a proof:** the clamp lifts the k = 0 mode of the symbol to zero; G can still be indefinite at other wave vectors in other lattices. The guards stay, and a repair that fails falls back to Jacobi as before.
+
+## Row-sum clamp on the GPU (CUDA, Dec 19, 2026, 🤖 ⚙️ one RTX 5070 Ti sm_120)
+
+Reason: the CPU and the CUDA device build apply G differently (CPU: constraint form P_G r = G r - H S^-1 C G r, device: z = P G r without S), so the
+CPU repair did not reach the GPU. Built in the same way and tested on the GPU of this machine:
+- **Device build** (default): `k_li_clamp_rowsums` (one thread per row, the row sum in the stored ascending-column order, G_ii += max(0, -s_i)) on the device CSR of G.
+  Applied once after a guard fired in the solve (rz <= 0 / pAp <= 0 / stall, or the true residual > 2 tol), then the solve is repeated from the same start; a repaired G that fails again
+  falls back to Jacobi as before. After the first repair every later device build is clamped at once. A repair is an exact solve: no `reportGpuFallback`, `-gpu_strict true` stays 0.
+  `EEQSolverGPU::setLocalInverseClamp`, `LocalInverseDeviceStats::clamps`, trait `has_localinv_device_clamp` (CUDA true, ROCm false).
+- **Host build** (`CURCUMA_LOCALINV_HOST_BUILD=1`, the multi-GPU split, ROCm default for its host path; G, H and the dense S^-1 uploaded, constraint form with S as on the CPU):
+  `EEQSolver::buildLocalInverse(..., clamp_mode)` is called with 1, or 2 after one repair; the sparse-Cholesky check of G (`check_definite`) is repaired the same way. This path is shared code, so ROCm gets it (not built).
+- **ROCm device build:** no clamp (no HIP compiler on this machine). Plugin ABI 36 (layouts of `EEQSolverGPU`, the wrapper and the stats changed; plugins must be rebuilt).
+- The machine's NVIDIA userspace libraries were updated during the session (16:39, 620.85 against the kernel module 620.70): `nvidia-smi` then fails with "Driver/library version mismatch",
+  CUDA kept running; the GPU test script, which skips on a failing `nvidia-smi` like `cli_gfnff_07`, was therefore run with a stub `nvidia-smi` in `PATH`.
+
+Measured (MD, 10 steps of 0.5 fs, `-gpu cuda`, median of the device solves per step, in brackets the maximum; generated diamond crystals; GPU numbers are warm-started MD solves,
+the CPU numbers above are cold single points or 300-step MD, so the columns are not exactly comparable). "without the clamp" is the behaviour before this change.
+
+| CUDA device build | R/R_ext | without the clamp | with the clamp |
+|---|---|---|---|
+| d6 | 6/8 | 7 (9) | 7 (9) |
+| d6 | 8/10 | 6 (6) | 6 (6) |
+| d9 | 6/8 | 13 (14) | 13 (14) |
+| d9 | 8/10 | 7 (8) | 7 (8) |
+| d13 | 6/8 | Jacobi (fallback) | 10 (11) clamp |
+| d13 | 8/10 | 10 (12) | 10 (12) |
+| d17 | 6/8 | Jacobi (fallback) | 11 (13) clamp |
+| d17 | 8/10 | 16 (17) | 16 (17) |
+| d22 | 6/8 | Jacobi (fallback) | 12 (14) clamp |
+| d22 | 8/10 | Jacobi (fallback) | 12.5 (14) clamp |
+
+| CUDA host build | R/R_ext | without the clamp | with the clamp |
+|---|---|---|---|
+| d6 | 6/8 | Jacobi (rejected) | 7 (9) clamp |
+| d6 | 8/10 | 6 (6) | 6 (6) |
+| d9 | 6/8 | Jacobi (rejected) | 8 (9) clamp |
+| d9 | 8/10 | 8 (9) | 8 (9) |
+| d13 | 6/8 | Jacobi (rejected) | 9 (11) clamp |
+| d13 | 8/10 | Jacobi (rejected) | 8 (9) clamp |
+| d17 | 6/8 | Jacobi (rejected) | 11 (13) clamp |
+| d17 | 8/10 | Jacobi (rejected) | 10 (11) clamp |
+
+- **Without the clamp 4 of the 10 device cases break down** (2035 atoms at 6/8, 4407 at 6/8, 9137 at 6/8 and 8/10): the first solve stops (`converged=0`), the solve is repeated with Jacobi, a counted GPU fallback, all later solves run on Jacobi.
+  This set is smaller than on the CPU (8 of 8), as the Python replay of the second analysis had predicted (the CUDA form tolerates more); the device build has no S, so the CPU's "S not positive definite" rejection does not exist there.
+- **With the clamp all 10 run on localinv** (10 to 17 iterations per step, one repair in each of the 4 cases), the charges equal the GPU diag run within 3e-11 e (2035 atoms, 10 steps); `-gpu_strict true` exits with 3 without and 0 with the clamp.
+- **Host build:** without the clamp it is rejected in all 8 cases of the table (the sparse Cholesky of G is stricter than the device guards: also at 235 and 741 atoms where the device build works), with the clamp all run (7 to 11 iterations, with S as on the CPU).
+- **Unaffected systems:** water cube (1536 atoms), PEO chain, urea/water (6200), graphene 22, PEO/water (2910): the 10 device PPCG lines of every run are identical with and without the clamp.
+- **Tests:** new ctest `gfnff_gpu_eeq_localinv_clamp` (skipped without plugin and device); `cli_gfnff_07_eeq_localinv` GPU part (hook modes, `-gpu_strict`) passes unchanged; CPU tests as above.
+- **Application with S on the GPU (decision of Dec 19, 2026: the faster form stays the default).** The device build applies z = P G r, the CPU G r - H S^-1 C G r; the CPU-equal form on the GPU is the host build (`CURCUMA_LOCALINV_HOST_BUILD=1`, opt-in). Measured on this GPU (MD, 20 steps of 1 fs, 8 threads, one run each, total time includes the start-up):
+  urea/water (6200 atoms, 1400 fragments): device build 12 iterations, 14.7 ms per rebuild, 2.0 s; host build with S 10 iterations, 203 ms per rebuild (S^-1 itself 11.6 ms), 2.4 s;
+  PEO + 1500 waters (7320 atoms, 1502 fragments): 15 and 15 iterations, 8.8 against 36.6 ms per rebuild (S^-1 4.9 ms), 2.0 s both. The CPU form saves 0 to 2 iterations and costs 4 to 14 times the rebuild (mostly the block build of G on the host, not S^-1);
+  the dense S^-1 grows with nfrag^3 (extrapolated, not measured: about 80 ms at 2700 and 300 ms at 4096 fragments, the code limit `kLocalInvMaxNfrag`). A device-built G with H and S assembled on the device and S^-1 from the host would give the CPU form at about +12 ms per rebuild
+  (1400 fragments); not built, because the faster form is the default. The paper has to state that CPU and CUDA device apply G differently.
+- **Not done:** ROCm (device clamp not ported, not built, not run); the device assembly of S described above; wall time with the clamp on the GPU; multi-GPU split; other GPUs.
+
+## Decisions and their reasons
+
+- **Why a clamp at all.** The measurement series showed 8 of 143 solves falling back to Jacobi, all in one class (compact 3D single fragment, R 6 to 8 bohr),
+  with a known cause (negative truncated row sum of an interior atom, section "Second analysis"). A fallback is correct but forfeits the whole gain
+  (63 against 9 iterations at 2035 atoms), and in an MD it repeats at every rebuild. The default method of the EEQ paper should not fail on a class of systems it can repair.
+- **Why this repair (row-sum clamp) and not another.** It removes the cause instead of covering it, needs no global quantity (a shift needs lambda_min by Lanczos), keeps
+  the pattern and the dependence radius R + R_ext (FSAI has reach 2R and depends on the atom order), and was predicted by the replay before it was built (8 to 13 iterations, measured the same).
+- **Why only after a guard fired, and why sticky.** On systems that work the clamp would change 0 to 25 % of the rows; on demand every validated run stays bit-identical (167 of 175 runs identical, 8 repaired).
+  A system that needed it once needs it at every rebuild, so later builds are clamped at once and the failed first attempt is not repeated.
+- **Why the guards stay.** The clamp lifts the k = 0 mode of the symbol; other lattices can be indefinite elsewhere. A repair that fails again falls back to Jacobi as before.
+- **Why the plugin ABI is raised (35, then 36).** `EEQSolver`, `LocalInversePreconditioner`, `EEQSolverGPU` and the wrapper changed their layouts; a stale plugin would read wrong offsets. The loader refuses a plugin with another number.
+- **Why the GPU got a device kernel and a host path.** The device build exists because the host build is 4 to 14 times slower per rebuild; a repair that left the device would lose that. The host build is shared code (ROCm too) and needed the same repair, because its sparse-Cholesky check of G rejected all 8 cases.
+- **Why the faster form stays the default on the GPU (Conrad, Dec 19, 2026).** Speed has to win in the default: the device applies z = P G r, the CPU G r - H S^-1 C G r; the CPU form saves 0 to 2 iterations
+  and costs 4 to 14 times the rebuild in the host build (table above). Opt-in: `CURCUMA_LOCALINV_HOST_BUILD=1`. The paper states that CPU and CUDA device apply G differently.
+- **Why the guard tests were changed.** The clamp repairs the artificial mode 2 of `gfnff_eeq_ppcg_guards` (G_ii negated for every 10th atom); the guards are therefore tested with the clamp off,
+  and with it on modes 1, 3, 4 must stay bit-identical to diag while mode 2 must be repaired. The GPU hook modes (G -> -G, forced true-residual failure) the clamp cannot repair; the existing GPU test is unchanged and passes.
+- **Why ROCm is not ported.** No HIP compiler on the development machine; a change to HIP code that was never compiled is a risk without a test. The trait `has_localinv_device_clamp` keeps the new calls out of the HIP instantiation; the shared host path clamps.
+- **Why the dumps stay outside the repository.** 7 GB of raw matrices; the repository holds the scripts that reproduce them (`real_run.py`) and the evaluated results (`results_cpp/`).
 
 ## Not done, caveats
 
-- Only a CPU build; CUDA and ROCm device builds of the local inverse (separate code) were not measured; ctest was not run.
+- The first measurement series used a CPU build; the CUDA clamp is measured in its own section (one GPU), ROCm was not built; the full ctest was not run.
 - Generated structures are unrelaxed; one geometry per size; single points and short MD only (no long trajectories, no reactive events).
 - Elements: H, C, N, O (plus Na/Cl/Pt/Hg in tiny or charged cases); no large metal systems, no periodic cell (the periodic path uses pcg).
 - Of the repairs of fact 8 only the row-sum clamp exists in C++ (section above); shift, FSAI and the others are Python only.

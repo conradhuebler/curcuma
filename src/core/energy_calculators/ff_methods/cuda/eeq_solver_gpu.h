@@ -382,6 +382,16 @@ public:
      */
     void requestLocalInverseDeviceBuild(double radius_bohr, double ext_bohr);
     /**
+     * @brief Row-sum clamp of the device-built local inverse (Claude Generated, Dec 2026; eeq_localinv_clamp).
+     *
+     * With `on` a device-built G that made the CG break down (rz <= 0 / pAp <= 0 / stall) or fail the true-residual
+     * check gets one repair before the Jacobi re-solve: G_ii += max(0, -s_i) with s_i the row sum of G
+     * (k_li_clamp_rowsums, one thread per row, fixed order), then the solve is repeated with the repaired G; after the
+     * first repair every later device build is clamped at once. Maths: LocalInversePreconditioner in eeq_solver.h.
+     * Default on. Not part of the host-built G (EEQSolver::buildLocalInverse has its own clamp_mode).
+     */
+    void setLocalInverseClamp(bool on);
+    /**
      * K3 (Oct 2026, Claude Generated): cudaEvent_t (as void*) recorded on the workspace main stream
      * after the solve inputs (coordinates, rhs_atoms) are written. When set, the WP7-E projected PCG
      * waits on this event instead of the legacy-stream barrier, which also waited for dc6dcn and every
@@ -405,6 +415,7 @@ public:
         long   build_failures = 0;      ///< rejected device builds (pivot <= 0, pattern error, test hook)
         long   runtime_fallbacks = 0;   ///< solves redone with Jacobi (host or device build)
         long   residual_fallbacks = 0;  ///< part of runtime_fallbacks: true-residual check failed
+        long   clamps = 0;              ///< Dec 2026: solves repaired by the row-sum clamp of the device-built G (no fallback)
         double last_build_ms = 0.0;     ///< wall time of the last device build (host clock, synchronised)
         double total_build_ms = 0.0;
         double last_true_residual_ratio = 0.0;  ///< |P(b - A q)| / tol of the last accepted device-build solve

@@ -134,7 +134,20 @@ enum class EEQSolveMethod {
  * the CG), once, then H and S are rebuilt and the solve repeated; a G that fails again falls back to
  * Jacobi. After one such repair the following builds of the solver are clamped at once. The clamp is
  * no proof of definiteness (it lifts the k = 0 mode only); the guards stay. A converged result is
- * unchanged by it. Not in the CUDA/ROCm builds.
+ * unchanged by it. The CUDA device build has the same repair on its device CSR (k_li_clamp_rowsums, applied
+ * as z = P G r); the GPU host build calls buildLocalInverse with clamp_mode 1/2; the ROCm device build has none.
+ *
+ * Why this repair and why in this form (Dec 2026, docs/EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md):
+ *  - Cause, measured and predicted: the truncated row sum of an interior atom is negative for R between about 5.6 and 8.3 bohr
+ *    in H-terminated diamond, so G is indefinite along smooth charge modes. Compensating exactly that sum removes the
+ *    cause; a shift of the whole spectrum (G + delta I) or a different construction (FSAI, L^T L) also works but has a
+ *    global parameter (Lanczos for lambda_min) or a reach of 2R and depends on the atom order.
+ *  - Why only on demand: on systems that work the clamp would change 0 to 25 % of the rows (iterations -1 to +1);
+ *    after a guard fired it leaves every validated run bit-identical to the code without it (167 of 175 runs, 8 repaired).
+ *  - Why sticky: a system that needed the repair once needs it at every rebuild; the failed first attempt (a started CG
+ *    or a rejected factorisation of S) is not repeated.
+ *  - Why the diagonal and nothing else: pattern, symmetry and the dependence radius R + R_ext stay (s_i uses row i only).
+ *  - Why the guards stay: the clamp lifts the k = 0 mode only; other lattices may be indefinite elsewhere.
  *
  * Cost: build O(N n_ext^3 / 3) with n_ext ~ atoms within R_ext (independent per atom, parallel,
  * the result does not depend on the thread count); per CG iteration two sparse products and
@@ -969,8 +982,9 @@ public:
      * @param radius_bohr   R: entries kept per row; ext_bohr: R_ext, block that is inverted
      * @param check_definite sparse-Cholesky check of G (serial, O(build)); the CPU PPCG passes false
      *                      and relies on its CG guards (Claude Generated, Oct 2026)
-     * @param clamp_mode    0 = off, 1 = clamp the row sums once when S = C G C^T is not positive definite and
-     *                      retry, 2 = clamp at once (Claude Generated, Dec 2026; the GPU builds pass 0)
+     * @param clamp_mode    0 = off, 1 = clamp the row sums once when the check of G (check_definite) or the
+     *                      factorisation of S = C G C^T fails and retry, 2 = clamp at once (Claude Generated,
+     *                      Dec 2026; the CPU PPCG and the GPU host build pass 1, or 2 after one repair)
      * @return always non-null; ->ok tells whether it may be used
      * Claude Generated (Oct 2026). Result is bit-identical for any thread count.
      */

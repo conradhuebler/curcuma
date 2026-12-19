@@ -18,6 +18,7 @@
  *       static constexpr bool has_device_ppcg       = true;   // WP7-E projected PCG (ROCm too, Oct 2026)
  *       static constexpr bool has_localinv_upload   = true;   // host-built localinv upload (ROCm too, Oct 2026)
  *       static constexpr bool has_localinv_device_build = true; // device-built localinv (ROCm too, Oct 2026)
+ *       static constexpr bool has_localinv_device_clamp = true; // row-sum clamp of the device build (false on ROCm, Dec 2026)
  *       static constexpr bool has_cn_pair_skin      = true;   // K1 CN pair-list skin (ROCm too, Oct 2026)
  *       static constexpr bool has_cn_cutoff         = true;   // A16 CPU CN range on the device (false on ROCm)
  *       static constexpr bool has_stream_overlap    = true;   // false on ROCm (K2/K3, Oct 2026)
@@ -395,6 +396,10 @@ private:
     double m_eeq_localinv_radius = 8.0;
     double m_eeq_localinv_ext = 10.0;
     double m_eeq_localinv_rebuild = 1.0;
+    bool   m_eeq_localinv_clamp = true;        ///< eeq_localinv_clamp (Dec 2026): repair a rejected G by the row-sum clamp
+    bool   m_eeq_li_clamp_sticky = false;      ///< a host build needed the clamp once: later host builds clamp at once
+    long   m_eeq_li_clamps = 0;                ///< host builds clamped
+    long   m_eeq_li_seen_clamps = 0;           ///< device clamps already reported
     int    m_eeq_localinv_threads = 1;
     int    m_host_threads = 1;   ///< -threads: host threads of the staged list upload (Oct 2026)
     std::shared_ptr<LocalInversePreconditioner> m_eeq_li;   ///< last build (host: G, H, S; device: geometry only)
@@ -563,6 +568,7 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
         m_eeq_localinv_radius  = eeq_value("eeq_localinv_radius_bohr", 8.0);
         m_eeq_localinv_ext     = std::max(eeq_value("eeq_localinv_ext_bohr", 10.0), m_eeq_localinv_radius);
         m_eeq_localinv_rebuild = eeq_value("eeq_localinv_rebuild_bohr", 1.0);
+        m_eeq_localinv_clamp   = eeq_value("eeq_localinv_clamp", true);
         if (config.contains("threads") && config["threads"].is_number())
             m_eeq_localinv_threads = std::max(1, static_cast<int>(config["threads"].get<double>()));
         m_host_threads = m_eeq_localinv_threads;
@@ -2773,6 +2779,7 @@ void GFNFFGpuMethodImpl<Backend>::prepareLocalInverseGPU(int N, double cutoff_sq
                 rec->geometry = X;
                 rec->ok = true;
                 m_eeq_li = rec;
+                if constexpr (Backend::has_localinv_device_clamp) m_eeq_gpu->setLocalInverseClamp(m_eeq_localinv_clamp);
                 m_eeq_gpu->requestLocalInverseDeviceBuild(m_eeq_localinv_radius, m_eeq_localinv_ext);
                 return;
             }
@@ -2800,9 +2807,18 @@ void GFNFFGpuMethodImpl<Backend>::prepareLocalInverseGPU(int N, double cutoff_sq
                 }
             }
         };
+        // Dec 2026: clamp_mode 1 repairs a G rejected by the host checks (sparse Cholesky of G, S), 2 after one repair.
         m_eeq_li = EEQSolver::buildLocalInverse(X, frag, nfrag, fill, m_eeq_localinv_radius, m_eeq_localinv_ext,
-                                                nullptr, m_eeq_localinv_threads, /*want_dense_S_inverse=*/true);
+                                                nullptr, m_eeq_localinv_threads, /*want_dense_S_inverse=*/true,
+                                                /*check_definite=*/true,
+                                                m_eeq_localinv_clamp ? (m_eeq_li_clamp_sticky ? 2 : 1) : 0);
         m_eeq_li_build_ms += m_eeq_li->build_ms;
+        if (m_eeq_li->ok && m_eeq_li->clamped) {
+            m_eeq_li_clamp_sticky = true;
+            ++m_eeq_li_clamps;
+            CurcumaLogger::info(fmt::format("EEQ GPU ppcg localinv: negative row sums of G compensated in {} of {} rows (host build)",
+                                            m_eeq_li->clamped_rows, N));
+        }
         bool uploaded = false;
         double upload_ms = 0.0;
         if (m_eeq_li->ok) {
@@ -2848,6 +2864,13 @@ void GFNFFGpuMethodImpl<Backend>::finishLocalInverseGPU()
     if constexpr (Backend::has_localinv_device_build) {
         if (!m_eeq_localinv) return;
         const auto st = m_eeq_gpu->localInverseDeviceStats();
+        if constexpr (Backend::has_localinv_device_clamp) {
+            // Repairs by the device clamp are exact solves (no GPU fallback), reported once.
+            if (st.clamps > m_eeq_li_seen_clamps)
+                CurcumaLogger::info(fmt::format("EEQ GPU ppcg localinv: device clamp of the negative row sums repaired {} solve(s) "
+                                                "(total {})", st.clamps - m_eeq_li_seen_clamps, st.clamps));
+            m_eeq_li_seen_clamps = st.clamps;
+        }
         if (st.builds > m_eeq_li_seen_dev_builds) {
             m_eeq_li_builds += st.builds - m_eeq_li_seen_dev_builds;
             m_eeq_li_build_ms += st.last_build_ms;
