@@ -1,0 +1,185 @@
+975 main 68 hold-out 345 sugar 110 PT frames
+without energy: []
+
+Validation V0 vs measured Q16 X-H share (single points, n = 1388): changed measured 36, emulated 36
+  WCPT18/ts4                   measured  +11.533  emulated  +14.131  diff   +2.598
+  WCPT18/ts2                   measured   +9.579  emulated   +9.579  diff   -0.000
+  WCPT18/ts5                   measured   +9.302  emulated   +9.302  diff   -0.000
+  AHB21/3B                     measured   +5.911  emulated   +5.911  diff   +0.000
+  WCPT18/ts9                   measured   +4.667  emulated   +4.667  diff   +0.000
+  PX13/nh3_3_ts                measured   +3.841  emulated   +4.434  diff   +0.593
+  BH76/RKT19                   measured   +4.362  emulated   +4.362  diff   -0.000
+  BH76/RKT03                   measured   +4.299  emulated   +4.298  diff   -0.001
+  WCPT18/ts2h2o                measured   +3.426  emulated   +3.426  diff   -0.000
+  BH76/RKT20                   measured   +2.864  emulated   +2.864  diff   -0.000
+  BH76/RKT18                   measured   +2.829  emulated   +2.829  diff   -0.000
+  WCPT18/ts7                   measured   +2.105  emulated   +2.105  diff   +0.000
+  WCPT18/ts5h2o                measured   +1.951  emulated   +1.951  diff   -0.000
+  BH76/RKT05                   measured   +1.878  emulated   +1.876  diff   -0.002
+  BH76/RKT08                   measured   +1.813  emulated   +1.813  diff   -0.000
+  BH76/RKT21                   measured   +1.793  emulated   +1.793  diff   -0.000
+  BH76/hch3clts                measured   +1.579  emulated   +1.579  diff   -0.000
+  PArel/c2cl43                 measured   +1.553  emulated   +1.553  diff   -0.000
+  WCPT18/ts8                   measured   +1.520  emulated   +1.520  diff   +0.000
+  BH76/hfch3ts                 measured   +0.575  emulated   +1.151  diff   +0.575
+  AHB21/8B                     measured   +0.948  emulated   +0.948  diff   -0.000
+  PA26/c2h2p                   measured   +0.614  emulated   +0.614  diff   -0.000
+  BH76/RKT15                   measured   +0.482  emulated   +0.482  diff   +0.000
+  PA26/p2p                     measured   +0.397  emulated   +0.397  diff   -0.000
+  PA/A9_C2H5                   measured   +0.316  emulated   +0.316  diff   -0.000
+  WCPT18/ts4h2o                measured   +0.202  emulated   +0.202  diff   +0.000
+  BH76/RKT11                   measured   +0.075  emulated   +0.075  diff   -0.000
+  PArel/c2cl41                 measured   +0.059  emulated   +0.059  diff   -0.000
+  WCPT18/ts8h2o                measured   +0.054  emulated   +0.054  diff   -0.000
+  BH76/hcnts                   measured   +0.049  emulated   +0.049  diff   -0.000
+  BH76/RKT06                   measured   +0.021  emulated   +0.021  diff   -0.000
+  PX13/nh3_4_ts                measured   +0.010  emulated   +0.010  diff   -0.000
+  G21EA/EA_9                   measured   +0.006  emulated   +0.006  diff   +0.000
+  G21EA/EA_8                   measured   +0.000  emulated   +0.000  diff   +0.000
+  PX13/nh3_2_ts                measured   +0.000  emulated   +0.000  diff   +0.000
+  PA/A9_vinyl                  measured   +0.000  emulated   +0.000  diff   +0.000
+
+PT frames: measured X-H share (carried react topology) vs emulated (fresh static frames), kcal/mol
+  clh2o  fwd: measured max   +3.16 at 5, emulated max   +4.80 at 8
+  clh2o  bwd: measured max   +7.55 at 1, emulated max   +4.80 at 8
+  fh2o   fwd: measured max   +4.12 at 3, emulated max   +5.95 at 3
+  fh2o   bwd: measured max   +9.13 at 0, emulated max   +5.95 at 3
+  n2h7   fwd: measured max  +10.37 at 15, emulated max   +4.63 at 6
+  n2h7   bwd: measured max  +10.36 at 0, emulated max   +4.63 at 6
+
+### V0: changed single points {'m': 36, 'h': 0, 's': 0, 'p': 27}
+  AHB21   n  21 MAD b2   8.751 change  +0.327 kcal/mol ( +1.367 kJ/mol), reactions changed 2
+  PA26    n  26 MAD b2 1009.288 change  +0.039 kcal/mol ( +0.163 kJ/mol), reactions changed 2
+  PArel   n  20 MAD b2  31.009 change  -0.152 kcal/mol ( -0.637 kJ/mol), reactions changed 2
+  BH76    n  76 MAD b2  26.966 change  -0.039 kcal/mol ( -0.163 kJ/mol), reactions changed 20
+  PX13    n  13 MAD b2 102.518 change  +0.340 kcal/mol ( +1.424 kJ/mol), reactions changed 3
+  WCPT18  n  18 MAD b2  24.878 change  -0.356 kcal/mol ( -1.488 kJ/mol), reactions changed 10
+  G21EA   n  25 MAD b2 589.755 change  -0.000 kcal/mol ( -0.001 kJ/mol), reactions changed 2
+  PA anion: LOO 28.461 -> 28.461 (1 changed)
+  PA cation: LOO 24.584 -> 24.567 (1 changed)
+  hold-outs {'h1': {'ratio': 1.0000000012856933, 'n_changed': 0}, 'h2': {'ratio': 1.0, 'n_changed': 0}}
+  PT clh2o: largest frame change +4.80; static step 84.27 -> 86.37
+  PT fh2o: largest frame change +5.95; static step 114.99 -> 117.09
+  PT n2h7: largest frame change +4.63; static step 55.15 -> 52.48
+  largest: [('WCPT18/ts4', np.float64(14.13)), ('WCPT18/ts2', np.float64(9.58)), ('WCPT18/ts5', np.float64(9.3)), ('pt/fh2o/3', np.float64(5.95)), ('AHB21/3B', np.float64(5.91)), ('pt/clh2o/8', np.float64(4.8)), ('WCPT18/ts9', np.float64(4.67)), ('pt/n2h7/6', np.float64(4.63)), ('PX13/nh3_3_ts', np.float64(4.43)), ('BH76/RKT19', np.float64(4.36)), ('pt/clh2o/6', np.float64(4.3)), ('BH76/RKT03', np.float64(4.3))]
+
+### V1: changed single points {'m': 30, 'h': 0, 's': 0, 'p': 25}
+  AHB21   n  21 MAD b2   8.751 change  +0.327 kcal/mol ( +1.367 kJ/mol), reactions changed 2
+  PArel   n  20 MAD b2  31.009 change  -0.000 kcal/mol ( -0.000 kJ/mol), reactions changed 2
+  BH76    n  76 MAD b2  26.966 change  +0.031 kcal/mol ( +0.130 kJ/mol), reactions changed 16
+  PX13    n  13 MAD b2 102.518 change  +0.026 kcal/mol ( +0.110 kJ/mol), reactions changed 3
+  WCPT18  n  18 MAD b2  24.878 change  -0.114 kcal/mol ( -0.475 kJ/mol), reactions changed 10
+  G21EA   n  25 MAD b2 589.755 change  -0.000 kcal/mol ( -0.001 kJ/mol), reactions changed 2
+  PA anion: LOO 28.461 -> 28.461 (1 changed)
+  PA cation: LOO 24.584 -> 24.584 (0 changed)
+  hold-outs {'h1': {'ratio': 1.0000000012856933, 'n_changed': 0}, 'h2': {'ratio': 1.0, 'n_changed': 0}}
+  PT clh2o: largest frame change +4.80; static step 84.27 -> 86.37
+  PT fh2o: largest frame change +1.04; static step 114.99 -> 114.99
+  PT n2h7: largest frame change +1.50; static step 55.15 -> 56.41
+  largest: [('WCPT18/ts4', np.float64(13.13)), ('WCPT18/ts2', np.float64(9.58)), ('WCPT18/ts5', np.float64(9.3)), ('AHB21/3B', np.float64(5.91)), ('pt/clh2o/8', np.float64(4.8)), ('WCPT18/ts9', np.float64(4.67)), ('BH76/RKT03', np.float64(4.3)), ('pt/clh2o/9', np.float64(2.71)), ('pt/clh2o/6', np.float64(2.39)), ('pt/clh2o/7', np.float64(2.27)), ('WCPT18/ts7', np.float64(2.1)), ('WCPT18/ts5h2o', np.float64(1.95))]
+
+### V2: changed single points {'m': 36, 'h': 0, 's': 0, 'p': 27}
+  AHB21   n  21 MAD b2   8.751 change  +0.327 kcal/mol ( +1.367 kJ/mol), reactions changed 2
+  PA26    n  26 MAD b2 1009.288 change  +0.003 kcal/mol ( +0.013 kJ/mol), reactions changed 2
+  PArel   n  20 MAD b2  31.009 change  -0.027 kcal/mol ( -0.114 kJ/mol), reactions changed 2
+  BH76    n  76 MAD b2  26.966 change  +0.026 kcal/mol ( +0.108 kJ/mol), reactions changed 20
+  PX13    n  13 MAD b2 102.518 change  +0.090 kcal/mol ( +0.378 kJ/mol), reactions changed 3
+  WCPT18  n  18 MAD b2  24.878 change  +0.082 kcal/mol ( +0.343 kJ/mol), reactions changed 10
+  G21EA   n  25 MAD b2 589.755 change  -0.000 kcal/mol ( -0.001 kJ/mol), reactions changed 2
+  PA anion: LOO 28.461 -> 28.461 (1 changed)
+  PA cation: LOO 24.584 -> 24.582 (1 changed)
+  hold-outs {'h1': {'ratio': 1.0000000012856933, 'n_changed': 0}, 'h2': {'ratio': 1.0, 'n_changed': 0}}
+  PT clh2o: largest frame change +4.42; static step 84.27 -> 86.03
+  PT fh2o: largest frame change +0.96; static step 114.99 -> 115.00
+  PT n2h7: largest frame change +1.06; static step 55.15 -> 54.93
+  largest: [('WCPT18/ts5', np.float64(8.9)), ('WCPT18/ts2', np.float64(6.61)), ('AHB21/3B', np.float64(5.91)), ('WCPT18/ts4', np.float64(5.4)), ('pt/clh2o/8', np.float64(4.42)), ('WCPT18/ts9', np.float64(4.01)), ('BH76/RKT03', np.float64(3.87)), ('pt/clh2o/9', np.float64(2.67)), ('WCPT18/ts7', np.float64(1.96)), ('WCPT18/ts5h2o', np.float64(1.9)), ('BH76/RKT05', np.float64(1.87)), ('pt/clh2o/6', np.float64(1.87))]
+
+### V3: changed single points {'m': 33, 'h': 0, 's': 0, 'p': 19}
+  AHB21   n  21 MAD b2   8.751 change  +0.327 kcal/mol ( +1.367 kJ/mol), reactions changed 2
+  PA26    n  26 MAD b2 1009.288 change  +0.039 kcal/mol ( +0.163 kJ/mol), reactions changed 2
+  PArel   n  20 MAD b2  31.009 change  -0.152 kcal/mol ( -0.637 kJ/mol), reactions changed 2
+  BH76    n  76 MAD b2  26.966 change  -0.039 kcal/mol ( -0.163 kJ/mol), reactions changed 20
+  PX13    n  13 MAD b2 102.518 change  +0.317 kcal/mol ( +1.326 kJ/mol), reactions changed 1
+  WCPT18  n  18 MAD b2  24.878 change  -0.344 kcal/mol ( -1.441 kJ/mol), reactions changed 9
+  G21EA   n  25 MAD b2 589.755 change  -0.000 kcal/mol ( -0.001 kJ/mol), reactions changed 2
+  PA anion: LOO 28.461 -> 28.461 (1 changed)
+  PA cation: LOO 24.584 -> 24.567 (1 changed)
+  hold-outs {'h1': {'ratio': 1.0000000012856933, 'n_changed': 0}, 'h2': {'ratio': 1.0, 'n_changed': 0}}
+  PT clh2o: largest frame change +4.80; static step 84.27 -> 86.37
+  PT fh2o: largest frame change +5.95; static step 114.99 -> 117.09
+  PT n2h7: largest frame change +4.63; static step 55.15 -> 50.52
+  largest: [('WCPT18/ts4', np.float64(14.13)), ('WCPT18/ts2', np.float64(9.58)), ('WCPT18/ts5', np.float64(9.3)), ('pt/fh2o/3', np.float64(5.95)), ('AHB21/3B', np.float64(5.91)), ('pt/clh2o/8', np.float64(4.8)), ('WCPT18/ts9', np.float64(4.67)), ('pt/n2h7/6', np.float64(4.63)), ('BH76/RKT19', np.float64(4.36)), ('pt/clh2o/6', np.float64(4.3)), ('BH76/RKT03', np.float64(4.3)), ('PX13/nh3_3_ts', np.float64(4.12))]
+
+### V4: changed single points {'m': 22, 'h': 0, 's': 0, 'p': 0}
+  AHB21   n  21 MAD b2   8.751 change  +0.327 kcal/mol ( +1.367 kJ/mol), reactions changed 2
+  PA26    n  26 MAD b2 1009.288 change  +0.039 kcal/mol ( +0.163 kJ/mol), reactions changed 2
+  PArel   n  20 MAD b2  31.009 change  -0.155 kcal/mol ( -0.650 kJ/mol), reactions changed 2
+  BH76    n  76 MAD b2  26.966 change  +0.031 kcal/mol ( +0.130 kJ/mol), reactions changed 8
+  WCPT18  n  18 MAD b2  24.878 change  -0.049 kcal/mol ( -0.203 kJ/mol), reactions changed 6
+  G21EA   n  25 MAD b2 589.755 change  -0.000 kcal/mol ( -0.001 kJ/mol), reactions changed 2
+  PA anion: LOO 28.461 -> 28.461 (1 changed)
+  PA cation: LOO 24.584 -> 24.567 (1 changed)
+  hold-outs {'h1': {'ratio': 1.0000000012856933, 'n_changed': 0}, 'h2': {'ratio': 1.0, 'n_changed': 0}}
+  largest: [('WCPT18/ts4', np.float64(14.13)), ('WCPT18/ts2', np.float64(9.58)), ('WCPT18/ts5', np.float64(9.3)), ('AHB21/3B', np.float64(5.91)), ('WCPT18/ts9', np.float64(4.67)), ('BH76/RKT03', np.float64(4.3)), ('WCPT18/ts7', np.float64(2.1)), ('BH76/RKT05', np.float64(1.88)), ('BH76/hch3clts', np.float64(1.58)), ('PArel/c2cl43', np.float64(1.55)), ('WCPT18/ts8', np.float64(1.52)), ('BH76/hfch3ts', np.float64(1.15))]
+
+### V0nh: changed single points {'m': 31, 'h': 0, 's': 0, 'p': 9}
+  PA26    n  26 MAD b2 1009.288 change  +0.039 kcal/mol ( +0.163 kJ/mol), reactions changed 2
+  PArel   n  20 MAD b2  31.009 change  -0.155 kcal/mol ( -0.650 kJ/mol), reactions changed 2
+  BH76    n  76 MAD b2  26.966 change  -0.069 kcal/mol ( -0.290 kJ/mol), reactions changed 18
+  PX13    n  13 MAD b2 102.518 change  +0.340 kcal/mol ( +1.424 kJ/mol), reactions changed 3
+  WCPT18  n  18 MAD b2  24.878 change  -0.356 kcal/mol ( -1.488 kJ/mol), reactions changed 10
+  G21EA   n  25 MAD b2 589.755 change  -0.000 kcal/mol ( -0.001 kJ/mol), reactions changed 2
+  PA anion: LOO 28.461 -> 28.461 (1 changed)
+  PA cation: LOO 24.584 -> 24.567 (1 changed)
+  hold-outs {'h1': {'ratio': 1.0000000012856933, 'n_changed': 0}, 'h2': {'ratio': 1.0, 'n_changed': 0}}
+  PT n2h7: largest frame change +4.63; static step 55.15 -> 52.48
+  largest: [('WCPT18/ts4', np.float64(14.13)), ('WCPT18/ts2', np.float64(9.58)), ('WCPT18/ts5', np.float64(9.3)), ('WCPT18/ts9', np.float64(4.67)), ('pt/n2h7/6', np.float64(4.63)), ('PX13/nh3_3_ts', np.float64(4.43)), ('BH76/RKT19', np.float64(4.36)), ('BH76/RKT03', np.float64(4.3)), ('WCPT18/ts2h2o', np.float64(3.43)), ('BH76/RKT20', np.float64(2.86)), ('BH76/RKT18', np.float64(2.83)), ('WCPT18/ts7', np.float64(2.1))]
+
+### V1nh: changed single points {'m': 26, 'h': 0, 's': 0, 'p': 9}
+  PArel   n  20 MAD b2  31.009 change  -0.000 kcal/mol ( -0.000 kJ/mol), reactions changed 2
+  BH76    n  76 MAD b2  26.966 change  +0.001 kcal/mol ( +0.003 kJ/mol), reactions changed 14
+  PX13    n  13 MAD b2 102.518 change  +0.026 kcal/mol ( +0.110 kJ/mol), reactions changed 3
+  WCPT18  n  18 MAD b2  24.878 change  -0.114 kcal/mol ( -0.475 kJ/mol), reactions changed 10
+  G21EA   n  25 MAD b2 589.755 change  -0.000 kcal/mol ( -0.001 kJ/mol), reactions changed 2
+  PA anion: LOO 28.461 -> 28.461 (1 changed)
+  PA cation: LOO 24.584 -> 24.584 (0 changed)
+  hold-outs {'h1': {'ratio': 1.0000000012856933, 'n_changed': 0}, 'h2': {'ratio': 1.0, 'n_changed': 0}}
+  PT n2h7: largest frame change +1.50; static step 55.15 -> 56.41
+  largest: [('WCPT18/ts4', np.float64(13.13)), ('WCPT18/ts2', np.float64(9.58)), ('WCPT18/ts5', np.float64(9.3)), ('WCPT18/ts9', np.float64(4.67)), ('BH76/RKT03', np.float64(4.3)), ('WCPT18/ts7', np.float64(2.1)), ('WCPT18/ts5h2o', np.float64(1.95)), ('BH76/RKT05', np.float64(1.88)), ('BH76/RKT18', np.float64(1.72)), ('WCPT18/ts8', np.float64(1.52)), ('pt/n2h7/7', np.float64(1.5)), ('pt/n2h7/5', np.float64(1.23))]
+
+### V2nh: changed single points {'m': 31, 'h': 0, 's': 0, 'p': 9}
+  PA26    n  26 MAD b2 1009.288 change  +0.003 kcal/mol ( +0.013 kJ/mol), reactions changed 2
+  PArel   n  20 MAD b2  31.009 change  -0.027 kcal/mol ( -0.114 kJ/mol), reactions changed 2
+  BH76    n  76 MAD b2  26.966 change  -0.005 kcal/mol ( -0.019 kJ/mol), reactions changed 18
+  PX13    n  13 MAD b2 102.518 change  +0.090 kcal/mol ( +0.378 kJ/mol), reactions changed 3
+  WCPT18  n  18 MAD b2  24.878 change  +0.082 kcal/mol ( +0.343 kJ/mol), reactions changed 10
+  G21EA   n  25 MAD b2 589.755 change  -0.000 kcal/mol ( -0.001 kJ/mol), reactions changed 2
+  PA anion: LOO 28.461 -> 28.461 (1 changed)
+  PA cation: LOO 24.584 -> 24.582 (1 changed)
+  hold-outs {'h1': {'ratio': 1.0000000012856933, 'n_changed': 0}, 'h2': {'ratio': 1.0, 'n_changed': 0}}
+  PT n2h7: largest frame change +1.06; static step 55.15 -> 54.93
+  largest: [('WCPT18/ts5', np.float64(8.9)), ('WCPT18/ts2', np.float64(6.61)), ('WCPT18/ts4', np.float64(5.4)), ('WCPT18/ts9', np.float64(4.01)), ('BH76/RKT03', np.float64(3.87)), ('WCPT18/ts7', np.float64(1.96)), ('WCPT18/ts5h2o', np.float64(1.9)), ('BH76/RKT05', np.float64(1.87)), ('PX13/nh3_3_ts', np.float64(1.18)), ('BH76/RKT18', np.float64(1.14)), ('pt/n2h7/6', np.float64(1.06)), ('WCPT18/ts8', np.float64(1.05))]
+
+### V3nh: changed single points {'m': 28, 'h': 0, 's': 0, 'p': 1}
+  PA26    n  26 MAD b2 1009.288 change  +0.039 kcal/mol ( +0.163 kJ/mol), reactions changed 2
+  PArel   n  20 MAD b2  31.009 change  -0.155 kcal/mol ( -0.650 kJ/mol), reactions changed 2
+  BH76    n  76 MAD b2  26.966 change  -0.069 kcal/mol ( -0.290 kJ/mol), reactions changed 18
+  PX13    n  13 MAD b2 102.518 change  +0.317 kcal/mol ( +1.326 kJ/mol), reactions changed 1
+  WCPT18  n  18 MAD b2  24.878 change  -0.344 kcal/mol ( -1.441 kJ/mol), reactions changed 9
+  G21EA   n  25 MAD b2 589.755 change  -0.000 kcal/mol ( -0.001 kJ/mol), reactions changed 2
+  PA anion: LOO 28.461 -> 28.461 (1 changed)
+  PA cation: LOO 24.584 -> 24.567 (1 changed)
+  hold-outs {'h1': {'ratio': 1.0000000012856933, 'n_changed': 0}, 'h2': {'ratio': 1.0, 'n_changed': 0}}
+  PT n2h7: largest frame change +4.63; static step 55.15 -> 50.52
+  largest: [('WCPT18/ts4', np.float64(14.13)), ('WCPT18/ts2', np.float64(9.58)), ('WCPT18/ts5', np.float64(9.3)), ('WCPT18/ts9', np.float64(4.67)), ('pt/n2h7/6', np.float64(4.63)), ('BH76/RKT19', np.float64(4.36)), ('BH76/RKT03', np.float64(4.3)), ('PX13/nh3_3_ts', np.float64(4.12)), ('WCPT18/ts2h2o', np.float64(3.43)), ('BH76/RKT20', np.float64(2.86)), ('BH76/RKT18', np.float64(2.83)), ('WCPT18/ts7', np.float64(2.1))]
+
+### V4nh: changed single points {'m': 18, 'h': 0, 's': 0, 'p': 0}
+  PA26    n  26 MAD b2 1009.288 change  +0.039 kcal/mol ( +0.163 kJ/mol), reactions changed 2
+  PArel   n  20 MAD b2  31.009 change  -0.155 kcal/mol ( -0.650 kJ/mol), reactions changed 2
+  BH76    n  76 MAD b2  26.966 change  +0.001 kcal/mol ( +0.003 kJ/mol), reactions changed 6
+  WCPT18  n  18 MAD b2  24.878 change  -0.049 kcal/mol ( -0.203 kJ/mol), reactions changed 6
+  G21EA   n  25 MAD b2 589.755 change  -0.000 kcal/mol ( -0.001 kJ/mol), reactions changed 2
+  PA anion: LOO 28.461 -> 28.461 (1 changed)
+  PA cation: LOO 24.584 -> 24.567 (1 changed)
+  hold-outs {'h1': {'ratio': 1.0000000012856933, 'n_changed': 0}, 'h2': {'ratio': 1.0, 'n_changed': 0}}
+  largest: [('WCPT18/ts4', np.float64(14.13)), ('WCPT18/ts2', np.float64(9.58)), ('WCPT18/ts5', np.float64(9.3)), ('WCPT18/ts9', np.float64(4.67)), ('BH76/RKT03', np.float64(4.3)), ('WCPT18/ts7', np.float64(2.1)), ('BH76/RKT05', np.float64(1.88)), ('PArel/c2cl43', np.float64(1.55)), ('WCPT18/ts8', np.float64(1.52)), ('PA26/c2h2p', np.float64(0.61)), ('BH76/RKT15', np.float64(0.48)), ('PA26/p2p', np.float64(0.4))]

@@ -1,0 +1,8 @@
+ch4_C-H_rks      r_e 1.091 A frames 20 (0.82-3.82); rise to 1.2 r_e: ref  12.46  b2 ratio  0.78  +tail ratio  1.07
+hcn_HC-H_rks     r_e 1.069 A frames 20 (0.80-3.74); rise to 1.2 r_e: ref  14.01  b2 ratio  0.97  +tail ratio  1.17
+nh3_N-H_rks      r_e 1.014 A frames 20 (0.76-3.55); rise to 1.2 r_e: ref  14.01  b2 ratio  0.73  +tail ratio  1.05
+hf_H-F_rks       r_e 0.923 A frames 20 (0.69-3.23); rise to 1.2 r_e: ref  15.50  b2 ratio  0.57  +tail ratio  0.75
+hcl_H-Cl_rks     r_e 1.279 A frames 20 (0.96-4.48); rise to 1.2 r_e: ref  15.53  b2 ratio  0.50  +tail ratio  0.52
+h2o_O-H_rks      r_e 0.962 A frames 20 (0.72-3.37); rise to 1.2 r_e: ref  14.87  b2 ratio  0.84  +tail ratio  0.84
+ch3oh_HO-H_rks   r_e 0.960 A frames 20 (0.72-3.36); rise to 1.2 r_e: ref  14.71  b2 ratio  0.83  +tail ratio  0.83
+h2_H-H_rks       r_e 0.742 A frames 20 (0.56-2.60); rise to 1.2 r_e: ref   7.05  b2 ratio  0.13  +tail ratio  0.27
