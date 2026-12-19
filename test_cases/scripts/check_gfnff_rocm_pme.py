@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
 # Claude Generated (Dec 17, 2026, docs/GFNFF_PME.md section ROCm)
-"""GFN-FF on ROCm: smooth PME (-gfnff.pme true) of the periodic hybrid against the CPU PME and the device direct Ewald sum.
+"""GFN-FF on ROCm or CUDA (second argument, default rocm): smooth PME (-gfnff.pme true) of the periodic hybrid against the CPU PME and the device direct Ewald sum.
 
 Builds an orthorhombic water box of 8 x 9 x 10 molecules (2160 atoms, cell 24.8 x 27.9 x 31.0 A, unitcell in the XYZ
 comment line) and runs -sp -dump_gradient four times with -gfnff.ewald_r_cut 18 (same alpha everywhere):
@@ -15,8 +15,9 @@ Checks (limits fixed from the first measurement on one RX 9060 XT with margin):
   3. D vs C (default mesh): |dE| <= 1e-4 Eh, max |dG| <= 1e-5 Eh/A;
   4. no ROCm run prints the "pme is not available" warning, all ROCm runs pass -gpu_strict (no CPU fallback).
 
-Exit 0 = pass, 1 = fail, 77 = skipped (no ROCm plugin or no HIP device).
-Usage: check_gfnff_rocm_pme.py <curcuma-binary>
+Exit 0 = pass, 1 = fail, 77 = skipped (no plugin or no device of that backend).
+Usage: check_gfnff_rocm_pme.py <curcuma-binary> [rocm|cuda]
+The CUDA variant (Dec 19, 2026) uses the same limits; they were set from the ROCm measurement, see docs/GFNFF_PME.md.
 """
 import os
 import re
@@ -62,29 +63,33 @@ def main():
         print(__doc__)
         return 1
     binary = sys.argv[1]
-    plugin = os.path.join(os.path.dirname(os.path.abspath(binary)), "libcurcuma_rocm.so")
+    be = sys.argv[2] if len(sys.argv) > 2 else "rocm"
+    if be not in ("rocm", "cuda"):
+        print("backend must be rocm or cuda")
+        return 1
+    plugin = os.path.join(os.path.dirname(os.path.abspath(binary)), f"libcurcuma_{be}.so")
     if not os.path.exists(plugin):
-        print("SKIP: no ROCm plugin next to the binary")
+        print(f"SKIP: no {be} plugin next to the binary")
         return 77
     tmp = tempfile.mkdtemp(prefix="gfnff_rocm_pme_")
     try:
         box = os.path.join(tmp, "box.xyz")
         write_box(box)
         fine = ["-gfnff.pme", "true", "-gfnff.pme_order", "8", "-gfnff.pme_spacing", "0.6"]
-        specs = {"A": ("rocm", fine), "B": ("none", fine), "C": ("rocm", ["-gfnff.pme", "false"]),
-                 "D": ("rocm", ["-gfnff.pme", "true"])}
+        specs = {"A": (be, fine), "B": ("none", fine), "C": (be, ["-gfnff.pme", "false"]),
+                 "D": (be, ["-gfnff.pme", "true"])}
         res = {}
         ok = True
         for key, (gpu, extra) in specs.items():
             r, out = run(binary, box, os.path.join(tmp, key), gpu, extra)
             if r is None:
-                if key == "A" and ("no HIP device" in out or "No HIP" in out):
-                    print("SKIP: no HIP device")
+                if key == "A" and ("no HIP device" in out or "No HIP" in out or "no CUDA device" in out.lower()):
+                    print("SKIP: no device")
                     return 77
                 print(f"FAIL: run {key} failed\n" + out[-1500:])
                 return 1
-            if gpu == "rocm" and "pme is not available" in out:
-                print(f"FAIL: run {key} reports PME as not available on ROCm")
+            if gpu == be and "pme is not available" in out:
+                print(f"FAIL: run {key} reports PME as not available on {be}")
                 ok = False
             res[key] = r
         for pair, (lim_e, lim_g) in LIMITS.items():

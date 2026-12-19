@@ -686,6 +686,20 @@ if(USE_PCH)
 endif()
 add_test(NAME gfnff_gpu_pbc_virial COMMAND test_gfnff_gpu_pbc_virial WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_pbc_virial PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd" SKIP_RETURN_CODE 77)
+# Claude Generated (Dec 19, 2026): the CUDA counterparts of the ROCm PME tests (device PME against the CPU PME and the device
+# direct Ewald sum; virial against finite differences with PME) and the device cell lists against the all-pairs searches.
+# docs/GFNFF_PME_ROCM_PORT.md
+add_test(NAME gfnff_gpu_pbc_virial_pme COMMAND test_gfnff_gpu_pbc_virial --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_virial_pme PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+if(USE_CUDA)
+    find_package(Python3 COMPONENTS Interpreter)
+    add_test(NAME gfnff_gpu_pme
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_rocm_pme.py $<TARGET_FILE:curcuma> cuda)
+    set_tests_properties(gfnff_gpu_pme PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+    add_test(NAME gfnff_gpu_cell_lists
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_cell_lists.py $<TARGET_FILE:curcuma> cuda)
+    set_tests_properties(gfnff_gpu_cell_lists PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+endif()
 # Claude Generated (Nov 24, 2026, ROCm parity B2): the same test on the ROCm hybrid (HIP method class, -gpu rocm in (e)).
 if(USE_ROCM)
     add_executable(test_gfnff_rocm_pbc_virial unit/test_gfnff_gpu_pbc_virial.cpp)
@@ -1650,6 +1664,12 @@ if(Python3_Interpreter_FOUND)
                          ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_rocm_static_cn.py
                          $<TARGET_FILE:curcuma>)
         set_tests_properties(gfnff_rocm_static_cn
+            PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
+        add_test(NAME gfnff_rocm_cell_lists
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_cell_lists.py
+                         $<TARGET_FILE:curcuma> rocm)
+        set_tests_properties(gfnff_rocm_cell_lists
             PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
         # Native GFN2 on ROCm: -gpu_eigensolver_devices / -gpu_density_devices with two devices are refused with a
         # counted fallback (-gpu_strict exit 3), no multi-GPU eigensolver on ROCm.

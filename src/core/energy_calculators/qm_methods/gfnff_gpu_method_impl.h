@@ -622,6 +622,9 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
         if (extrap != "none") note("eeq_extrapolation " + extrap);
         if (eeq_value("eeq_fp32", false)) note("eeq_fp32");
         if (eeq_value("eeq_matrix_free", false)) note("eeq_matrix_free");
+        // Claude Generated (Dec 19, 2026): the device Coulomb and EEQ kernels always take the far-field shortcut (erf = 1
+        // from g r >= 6.0), so `farfield_shortcut false` (CPU: erf everywhere, threshold 6.5) has no effect there.
+        if (!eeq_value("farfield_shortcut", true)) note("farfield_shortcut false");
         if (!ignored.empty()) {
             const std::string msg = fmt::format("GFN-FF {}: {} ignored by the device EEQ (CPU EEQ switches; they act "
                                                 "only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)", Backend::name, ignored);
