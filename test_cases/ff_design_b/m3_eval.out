@@ -1,6 +1,0 @@
-K {'loo_mad': 18.83, 'n': 60, 'anion': 22.2, 'cation': 15.23}
-S {'loo_mad': 14.04, 'n': 60, 'anion': 22.0, 'cation': 5.52}
-slopes (all 64), kcal/mol per ln(1+n_heavy): {'anion': 19.42, 'cation': 27.7}
-ratio S/K LOO 0.746
-hold-out 4: {'K': 11.82, 'S': 26.99, 'ratio': 2.28, 'n': 38, 'bias_K': -5.93, 'bias_S': -26.84}
-H3: refuted (at least one of the two ratios > 0.85)
