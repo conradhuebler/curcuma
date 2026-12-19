@@ -1,0 +1,17 @@
+metal complexes: [(29, ['Na']), (30, ['Na'])]
+
+complex 29 metals ['Na']: ref -47.52
+  gfnff: E_int +85.5, err +133.0
+  b2: E_int +27.4, err +74.9
+  b1s: E_int +43.4, err +91.0
+  b0: E_int +66.1, err +113.6
+  terms gfnff {'Bond': 104.3, 'Angle': 5.5, 'Dihedral': 3.4, 'Dispersion': -11.9, 'Repulsion (bonded)': -3.1, 'Repulsion (nonbond)': 10.1, 'Coulomb': -9.8, 'H-bonds': -13.2, 'BATM': 0.1} Total 85.5
+  terms b2 {'Bond': 45.9, 'Angle': 5.5, 'Dihedral': 3.4, 'Dispersion': -11.9, 'Repulsion (bonded)': -3.1, 'Repulsion (nonbond)': 8.8, 'Coulomb': -9.8, 'H-bonds': -13.2, 'BATM': 0.1, 'HB cooperativity': 1.6} Total 27.4
+
+complex 30 metals ['Na']: ref -52.09
+  gfnff: E_int -60.9, err -8.8
+  b2: E_int -64.0, err -11.9
+  b1s: E_int -63.9, err -11.8
+  b0: E_int -57.9, err -5.8
+  terms gfnff {'Bond': -44.2, 'Angle': -3.2, 'Dihedral': 5.3, 'Dispersion': -17.8, 'Repulsion (bonded)': -2.1, 'Repulsion (nonbond)': 11.0, 'Coulomb': -0.8, 'H-bonds': -9.3, 'BATM': 0.4} Total -60.9
+  terms b2 {'Bond': -44.7, 'Angle': -3.2, 'Dihedral': 5.3, 'Dispersion': -17.8, 'Repulsion (bonded)': -2.1, 'Repulsion (nonbond)': 8.1, 'Coulomb': -0.8, 'H-bonds': -9.3, 'BATM': 0.4, 'HB cooperativity': 0.3} Total -64.0
