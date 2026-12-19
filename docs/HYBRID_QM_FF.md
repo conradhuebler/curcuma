@@ -143,7 +143,9 @@ Energy: E = E_FF(all, no Coulomb) - E_FF(region, no Coulomb) + [E_FF(rest) - E_F
 
 Checked: finite differences of the assembled energy, QM and MM atoms, max 1.6e-6 Eh/A (ctest `hybrid_qmff`, with fixed charges; without `hybrid_env_charges` every displaced geometry would freeze new charges, so a finite-difference test of the energy would be inconsistent by construction).
 
-Not checked, so not claimed: physical quality (no comparison against a full GFN2 reference of region plus solvent), charge quality (EEQ charges frozen at set-up are wrong after the solvent reorganises), over-polarisation by close point charges (no damping; very short region-solvent contacts raise the QM energy without bound), refusals against GPU/cell/solvent only by code reading. The binding energy in water with this embedding has not been computed yet. CPU only.
+Not checked, so not claimed: physical quality (no comparison against a full GFN2 reference of region plus solvent), charge quality (EEQ charges frozen at set-up are wrong after the solvent reorganises), over-polarisation by close point charges (no damping; very short region-solvent contacts raise the QM energy without bound), refusals against GPU/cell/solvent only by code reading. CPU only.
+
+Binding energy in frozen water (jl22-bgal + 500 H2O, six MD frames, n = 1 droplet; E(R+S+W) - E(R+W) - E(S+W) + E(W)): gas-phase GFN2 -34.9 ... -40.2 kcal/mol, mechanical -35.6 ... -40.9, electrostatic -34.5 ... -40.1 (hb_scale_cross 1) and -34.1 ... -39.7 (0.163); deviation from the gas phase at most 3 kcal/mol, no common sign. The embedding shows no solvent effect on the binding with a frozen environment (suspected: no reorganisation, so no dehydration cost); that needs a free-energy method (umbrella sampling). Raw numbers: vault Labor entry 2026-12-20 01 00.
 
 ## Not tested
 
