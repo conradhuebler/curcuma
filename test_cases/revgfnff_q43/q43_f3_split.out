@@ -1,0 +1,8 @@
+cl_w30_dt0.25_s103: plan calls |D_corner| 6.0 |D_inner| 0.0; no-plan calls |D_corner| 213.3 |D_inner| 1.1; one-call weight move inside a grouping p99 0.007 max 0.010
+   largest |D| (D, D_corner, D_inner, class, call): [(21.064, 21.064, 0.0, 'noplan', 1073), (-18.981, -18.981, 0.0, 'noplan', 1080), (-17.145, -17.145, 0.0, 'noplan', 1081), (14.57, 14.57, 0.0, 'noplan', 1074), (-10.197, -10.197, 0.0, 'noplan', 1079)]
+mamide_w25_dt0.25_s101: plan calls |D_corner| 3.7 |D_inner| 0.0; no-plan calls |D_corner| 1080.8 |D_inner| 1.3; one-call weight move inside a grouping p99 0.009 max 0.010
+   largest |D| (D, D_corner, D_inner, class, call): [(-4.998, -4.998, 0.0, 'noplan', 731), (-4.95, -4.95, 0.0, 'noplan', 730), (4.279, 4.279, 0.0, 'noplan', 722), (4.162, 4.162, 0.0, 'noplan', 1352), (4.118, 4.118, 0.0, 'noplan', 1287)]
+mamide_w25_dt0.25_s103: plan calls |D_corner| 62.2 |D_inner| 0.1; no-plan calls |D_corner| 679.0 |D_inner| 1.2; one-call weight move inside a grouping p99 0.009 max 0.010
+   largest |D| (D, D_corner, D_inner, class, call): [(-5.397, -5.397, 0.0, 'noplan', 481), (5.168, 5.168, 0.0, 'noplan', 477), (-5.159, -5.158, -0.001, 'noplan', 304), (4.786, 4.786, 0.0, 'noplan', 299), (-4.605, -4.605, -0.0, 'noplan', 324)]
+mamide_w25_dt0.0625_s103: plan calls |D_corner| 44.5 |D_inner| 0.0; no-plan calls |D_corner| 1441.2 |D_inner| 0.2; one-call weight move inside a grouping p99 0.009 max 0.010
+   largest |D| (D, D_corner, D_inner, class, call): [(2.563, 2.563, 0.0, 'noplan', 2191), (2.558, 2.558, -0.0, 'noplan', 2190), (2.393, 2.393, -0.0, 'noplan', 2192), (-2.351, -2.351, 0.0, 'noplan', 2203), (2.329, 2.329, 0.0, 'noplan', 2189)]

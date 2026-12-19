@@ -1,0 +1,11 @@
+cl_w30_dt0.25_s103: discrete 0.00 kcal/mol (n 0), drift 10.61 kcal/mol, discrete share 0.0 %
+mamide_w25_dt0.25_s101: discrete 0.00 kcal/mol (n 0), drift 10.77 kcal/mol, discrete share 0.0 %
+mamide_w25_dt0.25_s103: discrete 0.00 kcal/mol (n 0), drift 66.97 kcal/mol, discrete share 0.0 %
+mamide_w25_dt0.0625_s103: discrete 0.00 kcal/mol (n 0), drift 44.64 kcal/mol, discrete share 0.0 %
+cl_w30_B0_109: discrete 0.00 kcal/mol (n 0), drift 43.34 kcal/mol, discrete share 0.0 %
+cl_w30_B0_127: discrete 0.00 kcal/mol (n 0), drift 0.85 kcal/mol, discrete share 0.0 %
+cl_w30_B0Xh_102: discrete 182.31 kcal/mol (n 10), drift 18.51 kcal/mol, discrete share 90.8 %
+cl_w30_B0Xh_106: discrete 367.94 kcal/mol (n 28), drift 0.36 kcal/mol, discrete share 99.9 %
+cl_w30_B0Xh_119: discrete 110.33 kcal/mol (n 4), drift 12.01 kcal/mol, discrete share 90.2 %
+cl_w30_B0Xh_122: discrete 12.56 kcal/mol (n 1), drift 66.96 kcal/mol, discrete share 15.8 %
+cl_w30_B0Xh_128: discrete 18.47 kcal/mol (n 1), drift 45.92 kcal/mol, discrete share 28.7 %

@@ -1,0 +1,10 @@
+near4: 467.3 of 1269.9 kcal/mol (36.8 %)
+near40: 955.4 of 1269.9 kcal/mol (75.2 %)
+chance coverage (share of MD steps within 4 / 40 steps of a heavy-atom event), median over runs: 0.258 / 0.767
+runs 30 runs with any heavy-atom event 30
+  s106 sum 368.3 near4 180.3 near40 368.3 max 19.6 heavy steps 25
+  s102 sum 200.8 near4 76.4 near40 87.2 max 79.4 heavy steps 12
+  s119 sum 122.3 near4 107.1 near40 121.6 max 70.2 heavy steps 29
+  s122 sum 79.5 near4 2.9 near40 73.8 max 12.6 heavy steps 15
+  s128 sum 64.4 near4 41.9 near40 43.4 max 22.5 heavy steps 14
+  s115 sum 62.5 near4 12.1 near40 54.0 max 7.1 heavy steps 32

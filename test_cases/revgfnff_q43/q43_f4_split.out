@@ -1,0 +1,6 @@
+cl_w30_B0_109: plan calls |D_corner| 37.1 |D_inner| 0.0; no-plan calls |D_corner| 996.8 |D_inner| 6.3; one-call weight move inside a grouping p99 0.008 max 0.010
+   largest |D| (D, D_corner, D_inner, class, call): [(12.861, 12.861, 0.0, 'noplan', 1020), (-12.809, -12.809, 0.0, 'noplan', 1022), (-10.839, -10.839, 0.0, 'noplan', 694), (9.445, 9.445, 0.0, 'noplan', 1144), (9.309, 9.309, 0.0, 'noplan', 691)]
+cl_w30_B0_127: plan calls |D_corner| 0.8 |D_inner| 0.0; no-plan calls |D_corner| 115.1 |D_inner| 0.1; one-call weight move inside a grouping p99 0.006 max 0.010
+   largest |D| (D, D_corner, D_inner, class, call): [(5.484, 5.484, 0.0, 'noplan', 4223), (-5.353, -5.353, -0.0, 'noplan', 4227), (-5.337, -5.337, 0.0, 'noplan', 4228), (-5.271, -5.271, -0.0, 'noplan', 4174), (5.245, 5.199, 0.046, 'noplan', 4222)]
+cl_w30_B0Xh_106: plan calls |D_corner| 0.7 |D_inner| 0.0; no-plan calls |D_corner| 85.1 |D_inner| 0.0; one-call weight move inside a grouping p99 0.002 max 0.010
+   largest |D| (D, D_corner, D_inner, class, call): [(6.914, 6.914, 0.0, 'noplan', 7591), (-6.474, -6.474, 0.0, 'noplan', 7594), (-4.056, -4.056, 0.0, 'noplan', 7593), (3.265, 3.265, 0.0, 'noplan', 7592), (2.902, 2.902, 0.0, 'noplan', 7590)]

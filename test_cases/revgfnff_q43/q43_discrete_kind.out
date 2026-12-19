@@ -1,0 +1,5 @@
+cl_w30_B0Xh_102 {'heavy merge/cut': 4, 'H only': 6} {'heavy merge/cut': 72.0, 'H only': 110.3} {' | carrier HO -> HO': 6, 'ClHHHO | carrier HO -> HO': 4}
+cl_w30_B0Xh_106 {'heavy merge/cut': 28} {'heavy merge/cut': 367.9} {'ClHHHO | carrier HO -> HO': 28}
+cl_w30_B0Xh_119 {'heavy merge/cut': 2, 'H only': 2} {'heavy merge/cut': 103.7, 'H only': 6.6} {'ClHHHO | carrier HO -> HO': 2, ' | carrier HO -> HO': 2}
+cl_w30_B0Xh_122 {'H only': 1} {'H only': 12.6} {' | carrier HO -> HO': 1}
+cl_w30_B0Xh_128 {'H only': 1} {'H only': 18.5} {' | carrier HO -> HO': 1}

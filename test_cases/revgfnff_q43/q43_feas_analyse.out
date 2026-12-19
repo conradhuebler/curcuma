@@ -1,0 +1,6 @@
+cl_w30      dt 0.2500: lines     44 median 0.0009 p90 0.820 max 6.97 kcal/mol | sum/ps per run median 7.9 (runs 16, 0, 0, 21) | >=1: 81.8% | ratio median 1.00 sum 1.00 | all rebuild lines sum/ps 17, 0, 1, 75
+cl_w30      dt 0.1250: lines     49 median 0.0025 p90 0.072 max 0.13 kcal/mol | sum/ps per run median 0.2 (runs 1, 0, 0, 0) | >=1: 0.0% | ratio median 2.67 sum 0.03 | all rebuild lines sum/ps 1, 0, 0, 1
+cl_w30      dt 0.0625: lines     28 median 0.0000 p90 0.001 max 0.00 kcal/mol | sum/ps per run median 0.0 (runs 0, 0, 0, 0) | >=1: 0.0% | ratio median 0.00 sum 0.00 | all rebuild lines sum/ps 0, 0, 0, 0
+mamide_w25  dt 0.2500: lines    504 median 0.0195 p90 0.282 max 3.99 kcal/mol | sum/ps per run median 23.7 (runs 26, 22, 0, 134) | >=1: 66.5% | ratio median 1.00 sum 1.00 | all rebuild lines sum/ps 26, 22, 0, 134
+mamide_w25  dt 0.1250: lines    745 median 0.0044 p90 0.255 max 2.21 kcal/mol | sum/ps per run median 2.3 (runs 2, 3, 1, 123) | >=1: 34.3% | ratio median 0.23 sum 0.10 | all rebuild lines sum/ps 2, 3, 1, 123
+mamide_w25  dt 0.0625: lines    591 median 0.0013 p90 0.284 max 1.49 kcal/mol | sum/ps per run median 5.7 (runs 0, 11, 0, 89) | >=1: 26.3% | ratio median 0.06 sum 0.24 | all rebuild lines sum/ps 0, 11, 0, 89
