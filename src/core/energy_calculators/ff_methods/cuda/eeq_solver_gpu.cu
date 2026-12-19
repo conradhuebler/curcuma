@@ -34,6 +34,11 @@
 #include <type_traits>
 #include <vector>
 
+/// Far-field threshold of the EEQ matrix and matvec kernels in this file: 36 (GFNFF_COUL_FARFIELD_X2) or 1e300 (never) for
+/// -gfnff.farfield_shortcut false; the Coulomb kernels have their own copy d_cff_x2 in gfnff_kernels.cu (separate
+/// compilation: a constant shared across units failed silently). Claude Generated (Dec 19, 2026). Process-wide per device.
+__constant__ double d_cff_x2_eeq = GFNFF_COUL_FARFIELD_X2;
+
 // ============================================================================
 // Error-checking helpers
 // ============================================================================
@@ -487,7 +492,7 @@ void k_eeq_build_matrix(
             double r = sqrt(r_sq);
             const double asum = alpha[i] + alpha[j];
             double val;
-            if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) {
+            if (r_sq >= d_cff_x2_eeq * asum) {
                 // Far field (Claude Generated, Oct 2026): erf(gamma_ij r) == 1.0 exactly for
                 // gamma_ij r >= 6 (GFNFF_COUL_FARFIELD_X2), so 1/r is bit-identical to erf()/r.
                 val = 1.0 / r;
@@ -538,7 +543,7 @@ void k_eeq_build_cols(int N, int c0, int ncols,
             v = 0.0;
         } else {
             const double asum = alpha[i] + alpha[j];
-            if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) {
+            if (r_sq >= d_cff_x2_eeq * asum) {
                 // Far field (Claude Generated, Oct 2026): erf == 1.0 as in k_eeq_build_matrix; rsqrt (1 ulp)
                 // replaces the FP64 sqrt and division (r_sq >= 36 asum > 0, so no zero distance here)
                 v = rsqrt(r_sq);
@@ -581,7 +586,7 @@ __device__ __forceinline__ double eeq_offdiag_f64(int i, int j, const double* __
     if (cutoff_sq > 0.0 && r_sq > cutoff_sq) return 0.0;
     const double r = sqrt(r_sq);
     const double asum = alpha[i] + alpha[j];
-    if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) return 1.0 / r;
+    if (r_sq >= d_cff_x2_eeq * asum) return 1.0 / r;
     const double gamma_ij = 1.0 / sqrt(asum);
     return erf(gamma_ij * r) / r;
 }
@@ -750,7 +755,7 @@ void k_eeq_matvec_free_tiles_f32(int N, const double* __restrict__ cx, const dou
         xr[m] = static_cast<Acc>(sxr[lane + 32 * m]);
     }
     const float cut = static_cast<float>(cutoff_sq);
-    const float far2 = static_cast<float>(GFNFF_COUL_FARFIELD_X2);
+    const float far2 = static_cast<float>(d_cff_x2_eeq);
 #pragma unroll 2
     for (int k = 0; k < 16; ++k) {
         const int c = 16 * w + k;
@@ -825,7 +830,7 @@ __device__ __forceinline__ double eeq_offdiag_rsqrt(double xi, double yi, double
     if (cutoff_sq > 0.0 && r_sq > cutoff_sq) return 0.0;
     const double rinv = rsqrt(r_sq);
     const double asum = ai + aj;
-    if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) return rinv;
+    if (r_sq >= d_cff_x2_eeq * asum) return rinv;
     return erf(rsqrt(asum) * (r_sq * rinv)) * rinv;
 }
 
@@ -1133,6 +1138,12 @@ std::string EEQSolverGPU::splitStatus() const
     for (int d : I.split_devs) list += "," + std::to_string(d);
     return "EEQ matrix + PCG matvec on devices [" + list + "], " + std::to_string(I.split_builds)
         + " builds, " + std::to_string(I.split_matvecs) + " matvecs";
+}
+
+void EEQSolverGPU::setFarfieldShortcut(bool on)
+{
+    const double x2 = on ? GFNFF_COUL_FARFIELD_X2 : 1.0e300;
+    checkCudaEEQ(cudaMemcpyToSymbol(d_cff_x2_eeq, &x2, sizeof(double)), "far-field threshold upload");
 }
 
 void EEQSolverGPU::setMixedPrecision(bool enabled, int refine_iters)
@@ -4631,7 +4642,7 @@ void k_eeq_build_augmented(int N, int M,
                 const double r = sqrt(r_sq);
                 const double asum = alpha[i] + alpha[j];
                 // Far field (Claude Generated, Oct 2026): bit-identical, see k_eeq_build_matrix
-                if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) {
+                if (r_sq >= d_cff_x2_eeq * asum) {
                     v = 1.0 / r;
                 } else {
                     const double gamma_ij = 1.0 / sqrt(asum);

@@ -272,6 +272,11 @@ __device__ __forceinline__ void blockReduceAddEnergyFP(double local_E, double* e
 __constant__ double d_lattice[9];
 __constant__ double d_lattice_inv[9];
 __constant__ int    d_has_pbc;
+/// Far-field thresholds of the Coulomb and EEQ kernels (this and eeq_solver_hip.hiph, one translation unit): gamma r >= d_cff_gr
+/// and r^2 >= d_cff_x2 (alp_i + alp_j); 6 / 36, or 1e300 (never) for -gfnff.farfield_shortcut false, set by
+/// FFWorkspaceHip::setFarfieldShortcut(). Process-wide per device. Claude Generated (Dec 19, 2026, not compiled).
+__constant__ double d_cff_gr = GFNFF_COUL_FARFIELD_GAMMA_R;
+__constant__ double d_cff_x2 = GFNFF_COUL_FARFIELD_GAMMA_R * GFNFF_COUL_FARFIELD_GAMMA_R;
 
 /// Apply Minimum Image Convention to displacement vector (dx,dy,dz) in-place.
 /// Operates in Bohr (same units as GPU geometry). Zero overhead when d_has_pbc==0.
@@ -1468,7 +1473,7 @@ __global__ void k_coulomb(
             if (!isnan(qi) && !isnan(qj)) {
                 double gamma_r = gamma_ij[tid] * rij;
                 double erf_v, dEdr;
-                if (gamma_r >= GFNFF_COUL_FARFIELD_GAMMA_R) {   // far field: erf == 1, Gaussian < 2.3e-16
+                if (gamma_r >= d_cff_gr) {   // far field: erf == 1, Gaussian < 2.3e-16
                     erf_v = 1.0;
                     dEdr  = qi * qj * (-1.0 / (rij * rij));
                 } else {
@@ -1533,7 +1538,7 @@ __global__ void k_coulomb_gather(
                     double g       = csr_gamma[t];
                     double gamma_r = g * rij;
                     double erf_v, dEdr;
-                    if (gamma_r >= GFNFF_COUL_FARFIELD_GAMMA_R) {   // far field, see k_coulomb
+                    if (gamma_r >= d_cff_gr) {   // far field, see k_coulomb
                         erf_v = 1.0;
                         dEdr  = qa * qp * (-1.0 / (rij * rij));
                     } else {
@@ -1671,7 +1676,7 @@ void k_coulomb_tiles_hip(
                 if ((rij <= r_cut && rij >= 1e-10) && !isnan(qj)) {
                     const double asum = ai + sa[jj];
                     double erf_v, dEdr;
-                    if (r2 >= 36.0 * asum) {
+                    if (r2 >= d_cff_x2 * asum) {
                         erf_v = 1.0;
                         dEdr  = qi * qj * (-1.0 / (rij * rij));
                     } else {
@@ -1709,7 +1714,7 @@ void k_coulomb_tiles_hip(
             if (isnan(qj)) continue;
             const double asum = ai + sa[jj];
             double erf_v, dEdr;
-            if (r2 >= 36.0 * asum) {   // far field (gamma r >= GFNFF_COUL_FARFIELD_GAMMA_R): erf == 1, no erf/exp
+            if (r2 >= d_cff_x2 * asum) {   // far field (gamma r >= GFNFF_COUL_FARFIELD_GAMMA_R): erf == 1, no erf/exp
                 erf_v = 1.0;
                 dEdr  = qi * qj * (-1.0 / (rij * rij));
             } else {
@@ -1803,7 +1808,7 @@ void k_coulomb_tiles_fast_hip(
     double xi = 0, yi = 0, zi = 0, qi = 0, ai = 0;
     if (active) { xi = cx[i]; yi = cy[i]; zi = cz[i]; qi = charges[i]; ai = alpha[i]; }
     const double inv_sqrt_pi = 0.5641895835477563;
-    const double far_x2 = GFNFF_COUL_FARFIELD_GAMMA_R * GFNFF_COUL_FARFIELD_GAMMA_R;   // 36
+    const double far_x2 = d_cff_x2;   // 36, or never (farfield_shortcut false)
     const bool no_cut = isinf(r_cut);
     double gx = 0.0, gy = 0.0, gz = 0.0, local_E = 0.0;
     const bool fixmode = (d_gfnff_fix != 0);
@@ -1837,7 +1842,7 @@ void k_coulomb_tiles_fast_hip(
                     const double rij = sqrt(r2);
                     if ((rij <= r_cut && rij >= 1e-10) && !isnan(qj)) {
                         double erf_v, dEdr;
-                        if (r2 >= 36.0 * asum) {
+                        if (r2 >= d_cff_x2 * asum) {
                             erf_v = 1.0;
                             dEdr  = qi * qj * (-1.0 / (rij * rij));
                         } else {
@@ -1884,7 +1889,7 @@ void k_coulomb_tiles_fast_hip(
                 const double rij = sqrt(r2);
                 if (!(rij <= r_cut && rij >= 1e-10)) continue;
                 double erf_v, dEdr;
-                if (r2 >= 36.0 * asum) {
+                if (r2 >= d_cff_x2 * asum) {
                     erf_v = 1.0;
                     dEdr  = qi * qj * (-1.0 / (rij * rij));
                 } else {
@@ -9416,7 +9421,7 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_build_fragment_matrices(
             double r          = sqrt(r_sq);
             const double asum = alpha[gi] + alpha[gj];
             double val;
-            if (r_sq >= 36.0 * asum) val = 1.0 / r;   // far field: erf == 1.0, bit-identical
+            if (r_sq >= d_cff_x2 * asum) val = 1.0 / r;   // far field: erf == 1.0, bit-identical
             else                     val = erf((1.0 / sqrt(asum)) * r) / r;
             Af[lj * Nf + li] = val;  // lower triangle (col=lj, row=li)
             Af[li * Nf + lj] = val;  // upper triangle (col=li, row=lj)
@@ -13297,6 +13302,15 @@ static void appendDispSplitPartsHip(FFWorkspaceHipImpl& impl, int N, bool gradie
 /// Claude Generated (April 2026): Upload unit cell to GPU constant memory for PBC.
 /// cell_bohr_9 and cell_bohr_inv_9 are column-major 3x3 matrices (9 doubles each).
 /// Zero overhead when has_pbc==false because applyMIC() returns immediately.
+void FFWorkspaceHip::setFarfieldShortcut(bool on)
+{
+    const double gr = on ? GFNFF_COUL_FARFIELD_GAMMA_R : 1.0e300;
+    const double x2 = on ? GFNFF_COUL_FARFIELD_GAMMA_R * GFNFF_COUL_FARFIELD_GAMMA_R : 1.0e300;
+    hipError_t e = hipMemcpyToSymbol(HIP_SYMBOL(d_cff_gr), &gr, sizeof(double));
+    if (e == hipSuccess) e = hipMemcpyToSymbol(HIP_SYMBOL(d_cff_x2), &x2, sizeof(double));
+    if (e != hipSuccess) throw std::runtime_error(std::string("far-field threshold upload: ") + hipGetErrorString(e));
+}
+
 void FFWorkspaceHip::setUnitCell(const double* cell_bohr_9, const double* cell_bohr_inv_9, bool has_pbc)
 {
     // A2 (Nov 2026, Claude Generated; mirror of FFWorkspaceGPU::setUnitCell of S1): the constant symbols are one state

@@ -699,6 +699,9 @@ if(USE_CUDA)
     add_test(NAME gfnff_gpu_cell_lists
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_cell_lists.py $<TARGET_FILE:curcuma> cuda)
     set_tests_properties(gfnff_gpu_cell_lists PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+    add_test(NAME gfnff_gpu_farfield
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_farfield.py $<TARGET_FILE:curcuma> cuda)
+    set_tests_properties(gfnff_gpu_farfield PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu" SKIP_RETURN_CODE 77)
 endif()
 # Claude Generated (Nov 24, 2026, ROCm parity B2): the same test on the ROCm hybrid (HIP method class, -gpu rocm in (e)).
 if(USE_ROCM)
@@ -1671,6 +1674,12 @@ if(Python3_Interpreter_FOUND)
                          $<TARGET_FILE:curcuma> rocm)
         set_tests_properties(gfnff_rocm_cell_lists
             PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
+        add_test(NAME gfnff_rocm_farfield
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_farfield.py
+                         $<TARGET_FILE:curcuma> rocm)
+        set_tests_properties(gfnff_rocm_farfield
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm" SKIP_RETURN_CODE 77)
         # Native GFN2 on ROCm: -gpu_eigensolver_devices / -gpu_density_devices with two devices are refused with a
         # counted fallback (-gpu_strict exit 3), no multi-GPU eigensolver on ROCm.
         add_test(NAME xtb_rocm_multi_gpu_refusal

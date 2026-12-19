@@ -93,12 +93,12 @@ void k_eeq_build_matrix_hip(
         } else if (use_rsqrt) {
             const double inv_r = rsqrt(r_sq);
             const double asum = alpha[i] + aj;
-            if (r_sq >= 36.0 * asum) val = inv_r;   // far field: erf == 1.0
+            if (r_sq >= d_cff_x2 * asum) val = inv_r;   // far field: erf == 1.0
             else                     val = erf((1.0 / sqrt(asum)) * (r_sq * inv_r)) * inv_r;
         } else {
             double r = sqrt(r_sq);
             const double asum = alpha[i] + aj;
-            if (r_sq >= 36.0 * asum) val = 1.0 / r;   // far field: erf == 1.0, bit-identical
+            if (r_sq >= d_cff_x2 * asum) val = 1.0 / r;   // far field: erf == 1.0, bit-identical
             else                     val = erf((1.0 / sqrt(asum)) * r) / r;
         }
         col[i] = val;
@@ -215,7 +215,7 @@ __device__ __forceinline__ double eeq_offdiag_nm_hip(double dx, double dy, doubl
     const double r_sq = dx * dx + dy * dy + dz * dz;
     if (cutoff_sq > 0.0 && r_sq > cutoff_sq) return 0.0;
     const double inv_r = rsqrt(r_sq);
-    if (r_sq >= 36.0 * asum) return inv_r;   // far field: erf == 1.0
+    if (r_sq >= d_cff_x2 * asum) return inv_r;   // far field: erf == 1.0
     return erf((1.0 / sqrt(asum)) * (r_sq * inv_r)) * inv_r;
 }
 
@@ -847,6 +847,14 @@ EEQSolverHip::~EEQSolverHip()
         if (m_impl->handle)   rocblas_destroy_handle(m_impl->handle);
         if (m_impl->stream)   hipStreamDestroy(m_impl->stream);
     }
+}
+
+void EEQSolverHip::setFarfieldShortcut(bool on)
+{
+    // the thresholds are the constants of gfnff_rocm.hip (same translation unit); the workspace sets them too
+    const double x2 = on ? GFNFF_COUL_FARFIELD_GAMMA_R * GFNFF_COUL_FARFIELD_GAMMA_R : 1.0e300;
+    hipError_t e = hipMemcpyToSymbol(HIP_SYMBOL(d_cff_x2), &x2, sizeof(double));
+    if (e != hipSuccess) throw std::runtime_error(std::string("far-field threshold upload: ") + hipGetErrorString(e));
 }
 
 void EEQSolverHip::setMixedPrecision(bool enabled, int refine_iters)
@@ -1983,12 +1991,12 @@ void k_eeq_build_cols_hip(int N, int c0, int ncols,
             } else if (use_rsqrt) {
                 const double inv_r = rsqrt(r_sq);
                 const double asum = alpha[i] + alpha[j];
-                if (r_sq >= 36.0 * asum) val = inv_r;
+                if (r_sq >= d_cff_x2 * asum) val = inv_r;
                 else                     val = erf((1.0 / sqrt(asum)) * (r_sq * inv_r)) * inv_r;
             } else {
                 const double r = sqrt(r_sq);
                 const double asum = alpha[i] + alpha[j];
-                if (r_sq >= 36.0 * asum) val = 1.0 / r;
+                if (r_sq >= d_cff_x2 * asum) val = 1.0 / r;
                 else                     val = erf((1.0 / sqrt(asum)) * r) / r;
             }
         }
@@ -3582,7 +3590,7 @@ void k_eeq_build_augmented_hip(int N, int M,
             } else {
                 const double r = sqrt(r_sq);
                 const double asum = alpha[i] + alpha[j];
-                if (r_sq >= 36.0 * asum) v = 1.0 / r;   // far field: erf == 1.0, as k_eeq_build_matrix_hip
+                if (r_sq >= d_cff_x2 * asum) v = 1.0 / r;   // far field: erf == 1.0, as k_eeq_build_matrix_hip
                 else                     v = erf((1.0 / sqrt(asum)) * r) / r;
             }
         }

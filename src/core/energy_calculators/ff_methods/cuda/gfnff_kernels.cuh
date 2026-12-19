@@ -653,6 +653,8 @@ void upload_rcov_d3(const double* rcov, int n);
 /// Claude Generated (Nov 2026, S1): cell (column-major, Bohr), its inverse and the PBC flag into the constant symbols
 /// d_lattice / d_lattice_inv / d_has_pbc of gfnff_kernels.cu; returns the CUDA status of the copies.
 cudaError_t gfnffUploadCell(const double* lattice_9, const double* lattice_inv_9, int has_pbc);
+/// Far-field shortcut of the Coulomb kernels on (36) or off (never), `-gfnff.farfield_shortcut` (Dec 19, 2026).
+cudaError_t gfnffSetFarfield(bool on);
 
 // ============================================================================
 // Upload covalent radii table for HB/XB vdW radii to GPU constant memory

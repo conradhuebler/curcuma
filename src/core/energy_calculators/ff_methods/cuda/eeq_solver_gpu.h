@@ -75,6 +75,10 @@ public:
      */
     void setMixedPrecision(bool enabled, int refine_iters = 2);
 
+    /// `-gfnff.farfield_shortcut`: false evaluates erf for every pair of the EEQ matrix/matvec kernels (default: 1/r from
+    /// g r >= 6). The threshold is a device constant, process-wide per device. Claude Generated (Dec 19, 2026).
+    void setFarfieldShortcut(bool on);
+
     /**
      * @brief Split the projected-PCG EEQ solve (WP7-E) of ONE molecule over several GPUs.
      *

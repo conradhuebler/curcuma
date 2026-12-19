@@ -746,6 +746,9 @@ public:
         m_frozen_cn = frozen_cn;
         m_frozen_charges = frozen_charges;
     }
+    /// `-gfnff.farfield_shortcut` for the Coulomb kernels (device constant of gfnff_kernels.cu, process-wide per device).
+    /// Claude Generated (Dec 19, 2026).
+    void setFarfieldShortcut(bool on);
     bool frozenCN() const { return m_frozen_cn; }
     bool frozenCharges() const { return m_frozen_charges; }
 

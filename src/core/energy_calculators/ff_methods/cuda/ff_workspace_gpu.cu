@@ -1658,6 +1658,11 @@ FFWorkspaceGPU::~FFWorkspaceGPU()
     if (m_impl && m_impl->h_fix_bad) cudaFreeHost(m_impl->h_fix_bad);
 }
 
+void FFWorkspaceGPU::setFarfieldShortcut(bool on)
+{
+    checkCuda(gfnffSetFarfield(on), "far-field threshold upload");
+}
+
 // ============================================================================
 // Phase 8: CUDA Graph invalidation (Claude Generated March 2026)
 // INACTIVE (2026-12-05): no graph is ever captured (F6), so this only resets null handles; it stays

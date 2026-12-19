@@ -622,9 +622,6 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
         if (extrap != "none") note("eeq_extrapolation " + extrap);
         if (eeq_value("eeq_fp32", false)) note("eeq_fp32");
         if (eeq_value("eeq_matrix_free", false)) note("eeq_matrix_free");
-        // Claude Generated (Dec 19, 2026): the device Coulomb and EEQ kernels always take the far-field shortcut (erf = 1
-        // from g r >= 6.0), so `farfield_shortcut false` (CPU: erf everywhere, threshold 6.5) has no effect there.
-        if (!eeq_value("farfield_shortcut", true)) note("farfield_shortcut false");
         if (!ignored.empty()) {
             const std::string msg = fmt::format("GFN-FF {}: {} ignored by the device EEQ (CPU EEQ switches; they act "
                                                 "only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)", Backend::name, ignored);
@@ -1298,6 +1295,16 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
                                    cfg_get_bool("scf_mixed_precision", false));
             int  mp_iters = cfg_get_int("eeq_mixed_precision_iters", 2);
             m_eeq_gpu->setMixedPrecision(mp, mp_iters);
+            // Claude Generated (Dec 19, 2026): -gfnff.farfield_shortcut false reaches the device Coulomb and EEQ kernels
+            // (device constants, process-wide per device, set at every construction). Default: 1/r from g r >= 6.0 on the
+            // device, 6.5 on the CPU (erf is exactly 1 for both, difference < 2.3e-16).
+            {
+                const bool ff = cfg_get_bool("farfield_shortcut", true);
+                m_eeq_gpu->setFarfieldShortcut(ff);
+                if (m_gpu_workspace) m_gpu_workspace->setFarfieldShortcut(ff);
+                if (!ff && CurcumaLogger::get_verbosity() >= 1)
+                    CurcumaLogger::warn("GFN-FF GPU: far-field shortcut off (-gfnff.farfield_shortcut false), erf for every pair");
+            }
             if (mp && CurcumaLogger::get_verbosity() >= 1)
                 CurcumaLogger::info(fmt::format(
                     "GFN-FF GPU EEQ: FP32 factor + FP64 iterative refinement ({} step(s))",
