@@ -3683,7 +3683,7 @@ private:
     struct FragSoftEdge { int a = -1, b = -1; double bsum = 0.0, c = 0.0, dcdb = 0.0; };
     std::vector<FragSoftEdge> m_frag_soft_edges; ///< active contacts of the last solve (fragments 0-based)
     std::vector<int> m_frag_soft_atom_frag;      ///< atom -> fragment (0-based) of the last solve
-    Matrix m_frag_soft_L;                        ///< weighted Laplacian handed to the solver
+    std::vector<EEQSolver::FragSoftContact> m_frag_soft_contacts;   ///< contacts handed to the solver (Q48)
     Vector m_frag_soft_lambda;                   ///< fragment multipliers of the last soft solve (Eh/e)
     double m_frag_soft_de = 0.0;                 ///< transfer energy sum t^2/(2c) of the last solve (Eh)
     /// builds the contacts for the given constraint groups at the current geometry; true = at least one active

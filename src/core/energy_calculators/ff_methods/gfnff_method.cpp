@@ -2281,7 +2281,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
         // scope charged) the set-up charges stay and the result is bit-identical to the switch off
         if (eeq_charges_current && m_frag_soft && buildFragSoftCoupling(m_eeq_topo_cache)) {
             eeq_charges_current = false;
-            m_eeq_solver->setFragSoftLaplacian(nullptr); // installed again right before the solve
+            m_eeq_solver->setFragSoftCoupling(nullptr, 0); // installed again right before the solve
         }
     }
     if (do_timing) {
@@ -19590,7 +19590,7 @@ Matrix GFNFF::revSqeModelGradient(const Vector& q, const Vector& p, const EEQSol
  * b_ij = RevGFNFF::bondOrder(r_ij, R2_ij, rev_bo2_width) (1 at a bond, 0.1 at 1.61 x the covalent sum, ~4e-4 at a
  * water H...O contact); conductance c_AB = c0 * s(u), u = (b_AB - b_lo) / (b_hi - b_lo), s = 3u^2 - 2u^3 clamped to
  * [0, 1] (C1, exactly 0 below b_lo, so a system without such a contact keeps the integer constraint bit for bit).
- * Pairs beyond 2.5 R2 (b < 1e-35) are skipped. Fills m_frag_soft_L and installs it in the solver.
+ * Pairs beyond 2.5 R2 (b < 1e-35) are skipped. Fills m_frag_soft_contacts and installs them in the solver.
  * @return true when at least one contact has c_AB > 0
  */
 bool GFNFF::buildFragSoftCoupling(const std::optional<EEQSolver::TopologyInput>& ti)
@@ -19646,12 +19646,12 @@ bool GFNFF::buildFragSoftCoupling(const std::optional<EEQSolver::TopologyInput>&
     }
     if (m_frag_soft_edges.empty())
         return false;
-    m_frag_soft_L = Matrix::Zero(nf, nf);
-    for (const auto& e : m_frag_soft_edges) {
-        m_frag_soft_L(e.a, e.a) += e.c; m_frag_soft_L(e.b, e.b) += e.c;
-        m_frag_soft_L(e.a, e.b) -= e.c; m_frag_soft_L(e.b, e.a) -= e.c;
-    }
-    m_eeq_solver->setFragSoftLaplacian(&m_frag_soft_L);
+    // Q48 (Dec 19, 2026): the contacts go to the solver; it builds the dense Laplacian (same order and sums as here
+    // before) only on the dense KKT path, the thin path uses the contact components (no nfrag x nfrag matrix).
+    m_frag_soft_contacts.clear();
+    for (const auto& e : m_frag_soft_edges)
+        m_frag_soft_contacts.push_back({ e.a, e.b, e.c });
+    m_eeq_solver->setFragSoftCoupling(&m_frag_soft_contacts, nf);
     return true;
 }
 
@@ -19672,7 +19672,7 @@ void GFNFF::finishFragSoftSolve(bool attempted)
 {
     if (!m_eeq_solver) return;
     const bool solved = attempted && m_eeq_solver->fragSoftSolved();
-    m_eeq_solver->setFragSoftLaplacian(nullptr);
+    m_eeq_solver->setFragSoftCoupling(nullptr, 0);
     m_frag_soft_de = 0.0;
     if (!solved) {
         m_frag_soft_edges.clear();

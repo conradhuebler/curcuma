@@ -2224,6 +2224,74 @@ double EEQSolver::phase2OffdiagFree(int i, int j) const
                               m_fp32_free_in.farfield);
 }
 
+// Q48 (Claude Generated, Dec 19, 2026): the revgfnff hook corrections as an operator (header: Phase2HookOperator).
+// Serial and in a fixed order (atom index, list order, component index), so the result does not depend on the thread
+// count. Cost per product: O(N + listed pairs + sum_c k_c^2), against O(N^2) of the plain EEQ product.
+void EEQSolver::Phase2HookOperator::apply(const Vector& x, Vector& y) const
+{
+    const int n = static_cast<int>(x.size());
+    if (!diag.empty())
+        for (int i = 0; i < n; ++i) y(i) += diag[i] * x(i);
+    if (!nb.empty())
+        for (int i = 0; i < n; ++i) {
+            double s = 0.0;
+            for (const auto& [j, h] : nb[i]) s += h * x(j);
+            y(i) += s;
+        }
+    if (soft) {
+        const int nc = static_cast<int>(comp_frags.size());
+        std::vector<Vector> cx(nc);
+        for (int c = 0; c < nc; ++c) cx[c] = Vector::Zero(static_cast<int>(comp_frags[c].size()));
+        for (int i = 0; i < n; ++i) {
+            const int f = atom_frag[i];
+            if (f >= 0 && frag_comp[f] >= 0) cx[frag_comp[f]](frag_local[f]) += x(i);
+        }
+        for (int c = 0; c < nc; ++c) cx[c] = comp_Lp[c] * cx[c];
+        for (int i = 0; i < n; ++i) {
+            const int f = atom_frag[i];
+            if (f >= 0 && frag_comp[f] >= 0) y(i) += cx[frag_comp[f]](frag_local[f]);
+        }
+    }
+}
+
+double EEQSolver::Phase2HookOperator::element(int i, int j) const
+{
+    double h = 0.0;
+    if (i == j) {
+        if (!diag.empty()) h += diag[i];
+    } else if (!nb.empty()) {
+        for (const auto& [k, v] : nb[i])
+            if (k == j) h += v;
+    }
+    if (soft) {
+        const int fi = atom_frag[i], fj = atom_frag[j];
+        if (fi >= 0 && fj >= 0 && frag_comp[fi] >= 0 && frag_comp[fi] == frag_comp[fj])
+            h += comp_Lp[frag_comp[fi]](frag_local[fi], frag_local[fj]);
+    }
+    return h;
+}
+
+double EEQSolver::Phase2HookOperator::pairQuad(const Vector& q) const
+{
+    double s = 0.0;
+    const int n = static_cast<int>(q.size());
+    if (!diag.empty())
+        for (int i = 0; i < n; ++i) s += diag[i] * q(i) * q(i);
+    if (!nb.empty())
+        for (int i = 0; i < n; ++i)
+            for (const auto& [j, h] : nb[i]) s += q(i) * h * q(j);
+    return s;
+}
+
+size_t EEQSolver::Phase2HookOperator::bytes() const
+{
+    size_t b = diag.size() * sizeof(double) + atom_frag.size() * sizeof(int) + (frag_comp.size() + frag_local.size()) * sizeof(int);
+    for (const auto& l : nb) b += l.size() * sizeof(std::pair<int, double>) + sizeof(l);
+    for (const auto& m : comp_Lp) b += static_cast<size_t>(m.size()) * sizeof(double);
+    for (const auto& f : comp_frags) b += f.size() * sizeof(int);
+    return b;
+}
+
 /**
  * @brief Claude Generated (Dec 2026, C2-2): q1^T A q1 and q2^T A q2 of the Phase-2 atom block without a stored matrix
  * (-gfnff.eeq_matrix_free). Elements by the build's statements (phase2Elements8 / phase2ElementFromR), each pair once:
@@ -3153,6 +3221,11 @@ Vector EEQSolver::solveWithProjectedPCG(
     } else {
         Minv = A_nn.diagonal().cwiseInverse();
     }
+    // Q48 (Dec 19, 2026): revgfnff hook corrections of the thin path (null otherwise). Only the preconditioner and the
+    // products change; the stopping rule is the same, so the converged charges are those of A + H.
+    const Phase2HookOperator* const HK = m_ppcg_hook;
+    if (HK)
+        for (int i = 0; i < natoms; ++i) Minv(i) = 1.0 / (1.0 / Minv(i) + HK->element(i, i));
     std::vector<double> sM(nfrag, 0.0);
     for (int i = 0; i < natoms; ++i) sM[frag[i]] += Minv(i);
 
@@ -3165,8 +3238,11 @@ Vector EEQSolver::solveWithProjectedPCG(
     if (prof) m_p2prof.ppcg_setup_ms += ppms(t_pp_setup, t_pp_li);
     if (m_ppcg_localinv && m_ppcg_geometry && m_ppcg_geometry->rows() == natoms) {
         const Matrix& X = *m_ppcg_geometry;
+        // Q48: a different hook operator (pairs, contact components) also rebuilds the blocks
+        const size_t hook_sig = HK ? (1u + HK->comp_frags.size() * 7919u + HK->bytes()) : 0u;
         bool rebuild = !m_localinv || m_localinv->natoms != natoms || m_localinv->nfrag != nfrag
-            || m_localinv->frag != frag || m_localinv_rebuild <= 0.0;
+            || m_localinv->frag != frag || m_localinv_rebuild <= 0.0 || hook_sig != m_localinv_hook_sig;
+        m_localinv_hook_sig = hook_sig;
         if (!rebuild) {
             const double max_dr = (X - m_localinv->geometry).rowwise().norm().maxCoeff();
             rebuild = !(max_dr <= m_localinv_rebuild);
@@ -3174,27 +3250,31 @@ Vector EEQSolver::solveWithProjectedPCG(
         if (rebuild) {
             const double* a = (PK || FREE) ? nullptr : A_nn.data();
             const Eigen::Index lda = (PK || FREE) ? 0 : A_nn.outerStride();
-            auto fill = [this, a, lda, PK, PKF, FREE, kTsqrt2piFree](const std::vector<int>& idx, double* out) {
+            auto fill = [this, a, lda, PK, PKF, FREE, kTsqrt2piFree, HK](const std::vector<int>& idx, double* out) {
                 const int n = static_cast<int>(idx.size());
+                if (HK) {   // Q48: blocks of A + H; the base entries are added by the branches below
+                    for (int c = 0; c < n; ++c)
+                        for (int rr = c; rr < n; ++rr) out[static_cast<size_t>(c) * n + rr] = HK->element(idx[c], idx[rr]);
+                }
                 for (int c = 0; c < n; ++c) {
                     if (FREE) {   // C2-2 (Dec 2026): elements formed on the fly, equal to the stored FP64 values
                         const int ic = idx[c];
                         for (int rr = c; rr < n; ++rr)
-                            out[static_cast<size_t>(c) * n + rr] = (idx[rr] == ic)
+                            out[static_cast<size_t>(c) * n + rr] = (HK ? out[static_cast<size_t>(c) * n + rr] : 0.0) + ((idx[rr] == ic)
                                 ? m_fp32_free_in.gam[ic] + kTsqrt2piFree / std::sqrt(m_fp32_free_in.alpha[ic])
-                                : phase2OffdiagFree(ic, idx[rr]);
+                                : phase2OffdiagFree(ic, idx[rr]));
                         continue;
                     }
                     if (PKF) {   // C1 (Dec 2026): blocks of the FP32 matrix (the matrix the CG multiplies with)
-                        for (int rr = c; rr < n; ++rr) out[static_cast<size_t>(c) * n + rr] = PKF->atf(idx[c], idx[rr]);
+                        for (int rr = c; rr < n; ++rr) out[static_cast<size_t>(c) * n + rr] = (HK ? out[static_cast<size_t>(c) * n + rr] : 0.0) + PKF->atf(idx[c], idx[rr]);
                         continue;
                     }
                     if (PK) {   // Dec 2026 (H5): same values, read from the stored upper side
-                        for (int rr = c; rr < n; ++rr) out[static_cast<size_t>(c) * n + rr] = PK->at(idx[c], idx[rr]);
+                        for (int rr = c; rr < n; ++rr) out[static_cast<size_t>(c) * n + rr] = (HK ? out[static_cast<size_t>(c) * n + rr] : 0.0) + PK->at(idx[c], idx[rr]);
                         continue;
                     }
                     const double* col = a + static_cast<size_t>(idx[c]) * lda;
-                    for (int rr = c; rr < n; ++rr) out[static_cast<size_t>(c) * n + rr] = col[idx[rr]];
+                    for (int rr = c; rr < n; ++rr) out[static_cast<size_t>(c) * n + rr] = (HK ? out[static_cast<size_t>(c) * n + rr] : 0.0) + col[idx[rr]];
                 }
             };
             // Claude Generated (Oct 2026): no sparse-Cholesky definiteness check (check_definite = false); the
@@ -3381,9 +3461,10 @@ Vector EEQSolver::solveWithProjectedPCG(
     };
     auto matvec_any = [&](const Vector& x, Vector& y) {
         if (SP) { matvec_sparse(x, y); return; }
-        if (free_all) free_all(x, y);
-        else if (PKF) matvec_kernel_f32(x, y);
+        if (free_all) { free_all(x, y); return; }   // matvec_free adds the hook part itself
+        if (PKF) matvec_kernel_f32(x, y);
         else matvec_kernel(x, y);
+        if (HK) HK->apply(x, y);   // Q48
     };
     auto matvec = [&](const Vector& x, Vector& y) {   // Dec 2026: timing wrapper (verbosity 3)
         if (!prof) { matvec_any(x, y); return; }
@@ -3442,6 +3523,7 @@ Vector EEQSolver::solveWithProjectedPCG(
                 for (int I = 0; I < J; ++I) yj += mv_tpart.col(I).segment(j0, nj);
             }
         });
+        if (HK) HK->apply(x, y);   // Q48: also the FP64 restarts of eeq_fp32 see A + H
         ++free_used;
         ++m_fp32_free_matvecs;
         m_fp32_free_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf).count();
@@ -5625,9 +5707,14 @@ Vector EEQSolver::calculateFinalCharges(
         && !(m_verbosity >= 3 && natoms <= 100)
         && !m_reaction_field && !(m_matrix_rebuild_eps > 0.0)
         && ppcgMatvecBlock() == kPpcgMatvecBlockRows
-        // merge Dec 19, 2026: the revgfnff hooks below read or write the full dense A (split-charge solve,
-        // soft-fragment KKT solve, scaled 1,4 pairs, phase2 regularisation), so they keep the stored dense matrix
-        && !m_sqe_ctx && !m_frag_soft_L && m_scaled_pairs.empty() && !m_p2reg.enabled;
+        // Q48 (Dec 19, 2026): the revgfnff hooks soft-fragment charge, scaled 1,4 pairs and phase2 regularisation
+        // run on this path as corrections of the operator (Phase2HookOperator, thin_hooks below); only the
+        // split-charge (SQE) solve keeps the stored dense matrix (it assembles B^T A B from rows of A).
+        // Q48: SQE runs thin as well (solveSplitChargeSystemOp) unless a pair hook acts on the same matrix
+        && !(m_sqe_ctx && (!m_scaled_pairs.empty() || m_p2reg.enabled));
+    // Q48: soft-fragment charge (same condition as its dense KKT branch below) and the thin hook path
+    const bool soft_now = m_frag_soft_contacts && nfrag >= 2 && m_frag_soft_nfrag == nfrag;
+    const bool thin_hooks = ppcg_packable && (soft_now || !m_scaled_pairs.empty() || m_p2reg.enabled);
     // C2-2 (Dec 2026): -gfnff.eeq_matrix_free on the same path: no matrix at all (wins over eeq_fp32). Elsewhere
     // (direct solver resolved, reaction field, matrix cache, small-system diagnostics) the stored matrix is built.
     const bool matrix_free = m_eeq_matrix_free && ppcg_packable;
@@ -6155,7 +6242,8 @@ Vector EEQSolver::calculateFinalCharges(
             // Claude Generated (Nov 2026, coulomb_14_oo_scale): the scaled pairs of the Phase-2 matrix (same
             // factor as the workspace's pair kernel, so the charges minimise the evaluated functional). Applied
             // before the cache snapshot below, so a reused block carries the factor too. Empty = reference.
-            if (!m_scaled_pairs.empty()) {
+            // Q48: on the thin hook path the pairs enter as an operator correction instead (A may be empty there).
+            if (!m_scaled_pairs.empty() && !thin_hooks) {
                 for (const auto& [i, j] : m_scaled_pairs) {
                     if (i < 0 || j < 0 || i >= natoms || j >= natoms || i == j) continue;
                     A(i, j) *= m_scaled_pair_factor;
@@ -6323,6 +6411,7 @@ Vector EEQSolver::calculateFinalCharges(
         // built from gam, alp and r alone (no reaction field, no 1,4 scale), exactly as FFWorkspace::postProcess builds
         // the energy term, so the charges minimise the evaluated functional. Off = this block is skipped (reference).
         m_p2reg_npairs = 0;
+        m_p2reg_pairs.clear();
         if (m_p2reg.enabled) {
             Vector Ad(natoms);
             for (int i = 0; i < natoms; ++i)
@@ -6345,6 +6434,13 @@ Vector EEQSolver::calculateFinalCharges(
                     double lam, dlam;
                     if (!EEQPhase2Reg::pairLambda(m_p2reg, Ad(i), Ad(j), alpha_corrected(i), alpha_corrected(j), r_ij, lam, dlam))
                         continue;
+                    if (thin_hooks) {   // Q48: recorded for the operator (and a dense fallback), A is not touched
+                        m_p2reg_pairs.emplace_back(i, j, lam);
+                        ++m_p2reg_npairs;
+                        if (m_verbosity >= 3)
+                            CurcumaLogger::info(fmt::format("EEQ Phase 2 regularisation: pair {}-{} r = {:.6f} Bohr lambda = {:.12e}", i + 1, j + 1, r_ij, lam));
+                        continue;
+                    }
                     A(i, i) += lam;
                     A(j, j) += lam;
                     A(i, j) -= lam;
@@ -6380,7 +6476,73 @@ Vector EEQSolver::calculateFinalCharges(
         // construction (docs/REV_GFNFF_STAGE2.md, acceptance 1).
         Vector new_charges;
         bool free_now = false;   // C2-2: solved without any stored matrix (set on the dispatch branch below)
-        if (m_sqe_ctx && m_sqe_ctx->q0 && m_sqe_ctx->q0->size() == natoms) {
+        bool hook_quad = false;  // Q48: the thin hook solve succeeded; the plausibility forms add q^T H_pair q
+        if (m_sqe_ctx && m_sqe_ctx->q0 && m_sqe_ctx->q0->size() == natoms && (matrix_free || m_phase2_packed.active)) {
+            // Q48 (Claude Generated, Dec 19, 2026): SQE on the thin path, A as an operator: the packed FP64 block or the
+            // elements formed from the build inputs (matrix-free, and FP32 storage, which is not exact enough here).
+            if (m_sqe_ctx->terms) {
+                m_sqe_ctx->terms->alpha = alpha_corrected;
+                m_sqe_ctx->terms->cnf.resize(natoms);
+                for (int i = 0; i < natoms; ++i)
+                    m_sqe_ctx->terms->cnf(i) = getParameters(atoms[i], cn(i)).cnf;
+                m_sqe_ctx->terms->cutoff_sq = EEQ_CUTOFF_SQ;
+                m_sqe_ctx->terms->reaction_field = (m_reaction_field && m_reaction_field->rows() == natoms);
+            }
+            const PackedUpperBlocks* PKs = (m_phase2_packed.active && !m_phase2_packed.fp32) ? &m_phase2_packed : nullptr;
+            m_fp32_free_in = Phase2FreeInputs{ &geometry_bohr, alpha_corrected.data(), gam_corrected.data(), EEQ_CUTOFF_SQ, farfield };
+            constexpr double kT2pi = 0.797884560802866;   // TSQRT2PI of this function
+            std::vector<double> FX(natoms + 8, 0.0), FY(natoms + 8, 0.0), FZ(natoms + 8, 0.0);
+            for (int i = 0; i < natoms; ++i) { FX[i] = geometry_bohr(i, 0); FY[i] = geometry_bohr(i, 1); FZ[i] = geometry_bohr(i, 2); }
+            const double* al = alpha_corrected.data();
+            auto elemA = [&](int i, int j) -> double {
+                if (PKs) return PKs->at(i, j);
+                return (i == j) ? gam_corrected(i) + kT2pi / std::sqrt(al[i]) : phase2OffdiagFree(i, j);
+            };
+            auto applyA = [&](const Vector& v, Vector& y) {   // y = A v, rows split over the pool, fixed order per row
+                y.resize(natoms);
+                auto rows = [&](int t, int T) {
+                    alignas(64) double e8[8];
+                    for (int i = t; i < natoms; i += T) {
+                        double acc = 0.0;
+                        if (PKs) {
+                            for (int j = 0; j < natoms; ++j) acc += PKs->at(i, j) * v(j);
+                        } else {
+                            const double di = gam_corrected(i) + kT2pi / std::sqrt(al[i]);
+                            double a8[8] = {};
+                            int j = 0;
+                            for (; j + 8 <= natoms; j += 8) {
+                                phase2Elements8(i, j, FX.data(), FY.data(), FZ.data(), al, di, EEQ_CUTOFF_SQ, farfield, e8);
+                                for (int l = 0; l < 8; ++l) a8[l] = std::fma(e8[l], v(j + l), a8[l]);
+                            }
+                            for (; j < natoms; ++j) a8[0] = std::fma(elemA(i, j), v(j), a8[0]);
+                            acc = ((a8[0] + a8[1]) + (a8[2] + a8[3])) + ((a8[4] + a8[5]) + (a8[6] + a8[7]));
+                        }
+                        y(i) = acc;
+                    }
+                };
+                const int T = (pool && num_threads > 1 && natoms > 64) ? std::min(num_threads, natoms) : 1;
+                if (T > 1) {
+                    std::vector<std::future<void>> fut;
+                    for (int t = 1; t < T; ++t) fut.push_back(pool->enqueue(rows, t, T));
+                    rows(0, T);
+                    for (auto& f : fut) f.get();
+                } else {
+                    rows(0, 1);
+                }
+            };
+            bool ok = true;
+            new_charges = solveSplitChargeSystemOp(applyA, elemA, x.head(natoms), natoms, *m_sqe_ctx, ok);
+            if (!ok) {
+                CurcumaLogger::warn("EEQ/SQE: thin split-charge CG did not converge, dense matrix for this step");
+                ++m_thin_hook_fallbacks;
+                m_deferred_constraint_A = nullptr;
+                m_phase2_free_active = matrix_free;
+                expandPackedPhase2(natoms, nfrag);
+                m_phase2_free_active = false;
+                new_charges = solveSplitChargeSystem(MatrixCRef(A.topLeftCorner(natoms, natoms)), x.head(natoms), natoms, *m_sqe_ctx);
+            }
+            m_fp32_free_in = Phase2FreeInputs{};
+        } else if (m_sqe_ctx && m_sqe_ctx->q0 && m_sqe_ctx->q0->size() == natoms) {
             const MatrixCRef A_nn = A.topLeftCorner(natoms, natoms);
             // soft mu q0 rule (Claude Generated, Sep 24, 2026; _log/MU_CUSP_STATUS.md): hand
             // out the geometry-dependent ingredients of A and x so the caller can differentiate
@@ -6394,14 +6556,21 @@ Vector EEQSolver::calculateFinalCharges(
                 m_sqe_ctx->terms->reaction_field = (m_reaction_field && m_reaction_field->rows() == natoms);
             }
             new_charges = solveSplitChargeSystem(A_nn, x.head(natoms), natoms, *m_sqe_ctx);
-        } else if (m_frag_soft_L && nfrag >= 2 && m_frag_soft_L->rows() == nfrag && m_frag_soft_L->cols() == nfrag) {
-            // rev_frag_soft_charge (Claude Generated, Nov 20, 2026): the fragment rows read C q - L lambda = Q,
-            // so touching fragments exchange charge t = c (lambda_A - lambda_B); the total of every set of
-            // contact-connected fragments stays exact (L 1 = 0 on it). Dense LU on the full KKT matrix.
+        } else {
+        // rev_frag_soft_charge (Claude Generated, Nov 20, 2026): the fragment rows read C q - L lambda = Q,
+        // so touching fragments exchange charge t = c (lambda_A - lambda_B); the total of every set of
+        // contact-connected fragments stays exact (L 1 = 0 on it). Dense LU on the full KKT matrix.
+        // Q48: L is built here from the contacts, in the order and with the sums of the former GFNFF build.
+        auto dense_soft_solve = [&]() {
             m_deferred_constraint_A = defer_constraints ? &A : nullptr;
             fillDeferredConstraintBlock(natoms, nfrag);
             Matrix K = A.topLeftCorner(m, m);
-            K.bottomRightCorner(nfrag, nfrag) = -(*m_frag_soft_L);
+            Matrix L = Matrix::Zero(nfrag, nfrag);
+            for (const auto& e : *m_frag_soft_contacts) {
+                L(e.a, e.a) += e.c; L(e.b, e.b) += e.c;
+                L(e.a, e.b) -= e.c; L(e.b, e.a) -= e.c;
+            }
+            K.bottomRightCorner(nfrag, nfrag) = -L;
             const Vector sol = Eigen::PartialPivLU<Matrix>(K).solve(x.head(m));
             if (sol.allFinite()) {
                 new_charges = sol.head(natoms);
@@ -6411,13 +6580,188 @@ Vector EEQSolver::calculateFinalCharges(
                 CurcumaLogger::warn("EEQ Phase 2: soft fragment solve (rev_frag_soft_charge) not finite, integer constraint used");
                 new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "final charges");
             }
+        };
+        if (thin_hooks) {
+            // Q48 (Claude Generated, Dec 19, 2026): revgfnff hooks on the thin path. The stored (packed / FP32 / dense)
+            // or matrix-free plain EEQ block A runs the projected PCG with the correction operator H (scaled pairs,
+            // regularised pairs, soft-fragment components, see Phase2HookOperator); the right-hand side gains
+            // C^T L^+ Q and the constraint groups are the contact components. A failed solve takes the dense path
+            // of before (full matrix with the hooks written in, KKT LU or dispatchSolve) for this step.
+            Phase2HookOperator& H = m_p2hook;
+            H.clear();
+            H.active = true;
+            auto add_pair = [&](int i, int j, double h) {
+                if (H.nb.empty()) H.nb.resize(natoms);
+                H.nb[i].emplace_back(j, h);
+                H.nb[j].emplace_back(i, h);
+            };
+            if (!m_scaled_pairs.empty()) {
+                // A_ij s^k - A_ij with k = how often the pair is listed (the dense path multiplies once per listing)
+                std::map<std::pair<int, int>, int> times;
+                for (const auto& [i, j] : m_scaled_pairs) {
+                    if (i < 0 || j < 0 || i >= natoms || j >= natoms || i == j) continue;
+                    ++times[{ std::max(i, j), std::min(i, j) }];
+                }
+                for (const auto& [ij, k] : times) {
+                    const double a0 = phase2ElementFromR(dist(ij.first, ij.second), alpha_corrected(ij.first) + alpha_corrected(ij.second),
+                                                         EEQ_CUTOFF_SQ, farfield);
+                    add_pair(ij.first, ij.second, a0 * std::pow(m_scaled_pair_factor, k) - a0);
+                }
+            }
+            for (const auto& [i, j, lam] : m_p2reg_pairs) {
+                if (H.diag.empty()) H.diag.assign(natoms, 0.0);
+                H.diag[i] += lam;
+                H.diag[j] += lam;
+                add_pair(i, j, -lam);
+            }
+            // constraint groups and right-hand side
+            Vector rhs_atoms = x.head(natoms);
+            std::vector<int> group = atom_frag;
+            Vector rhs_groups = x.segment(natoms, nfrag);
+            int ngroups = nfrag;
+            std::vector<Vector> comp_LpQ;
+            if (soft_now) {
+                H.soft = true;
+                H.atom_frag = atom_frag;
+                // components of the contact graph (union-find over fragments, root = smallest fragment index)
+                std::vector<int> root(nfrag);
+                for (int f = 0; f < nfrag; ++f) root[f] = f;
+                std::function<int(int)> find = [&](int f) { return root[f] == f ? f : (root[f] = find(root[f])); };
+                for (const auto& e : *m_frag_soft_contacts) {
+                    const int ra = find(e.a), rb = find(e.b);
+                    if (ra != rb) root[std::max(ra, rb)] = std::min(ra, rb);
+                }
+                std::vector<char> touched(nfrag, 0);
+                for (const auto& e : *m_frag_soft_contacts) touched[e.a] = touched[e.b] = 1;
+                H.frag_comp.assign(nfrag, -1);
+                H.frag_local.assign(nfrag, -1);
+                std::vector<int> comp_of_root(nfrag, -1);
+                for (int f = 0; f < nfrag; ++f) {
+                    if (!touched[f]) continue;
+                    const int r = find(f);
+                    if (comp_of_root[r] < 0) { comp_of_root[r] = static_cast<int>(H.comp_frags.size()); H.comp_frags.emplace_back(); }
+                    const int c = comp_of_root[r];
+                    H.frag_comp[f] = c;
+                    H.frag_local[f] = static_cast<int>(H.comp_frags[c].size());
+                    H.comp_frags[c].push_back(f);
+                }
+                // L_c^+ = (L_c + J/k)^-1 - J/k for a connected Laplacian (J the all-ones matrix)
+                const int nc = static_cast<int>(H.comp_frags.size());
+                std::vector<Matrix> Lc(nc);
+                for (int c = 0; c < nc; ++c) Lc[c] = Matrix::Zero(H.comp_frags[c].size(), H.comp_frags[c].size());
+                for (const auto& e : *m_frag_soft_contacts) {
+                    const int c = H.frag_comp[e.a], la = H.frag_local[e.a], lb = H.frag_local[e.b];
+                    Lc[c](la, la) += e.c; Lc[c](lb, lb) += e.c;
+                    Lc[c](la, lb) -= e.c; Lc[c](lb, la) -= e.c;
+                }
+                H.comp_Lp.resize(nc);
+                comp_LpQ.resize(nc);
+                for (int c = 0; c < nc; ++c) {
+                    const int k = static_cast<int>(H.comp_frags[c].size());
+                    const Matrix J = Matrix::Constant(k, k, 1.0 / k);
+                    H.comp_Lp[c] = Eigen::FullPivLU<Matrix>(Lc[c] + J).inverse() - J;
+                    Vector Qc(k);
+                    for (int l = 0; l < k; ++l) Qc(l) = x(natoms + H.comp_frags[c][l]);
+                    comp_LpQ[c] = H.comp_Lp[c] * Qc;
+                }
+                for (int i = 0; i < natoms; ++i) {
+                    const int f = atom_frag[i];
+                    if (f >= 0 && H.frag_comp[f] >= 0) rhs_atoms(i) += comp_LpQ[H.frag_comp[f]](H.frag_local[f]);
+                }
+                // groups: one per component, one per fragment without a contact; totals = sum of Q_f
+                std::vector<int> fgroup(nfrag, -1);
+                std::vector<double> gq;
+                for (int f = 0; f < nfrag; ++f) {
+                    const int c = H.frag_comp[f];
+                    const int rep = (c >= 0) ? H.comp_frags[c][0] : f;
+                    if (fgroup[rep] < 0) { fgroup[rep] = static_cast<int>(gq.size()); gq.push_back(0.0); }
+                    fgroup[f] = fgroup[rep];
+                    gq[fgroup[f]] += x(natoms + f);
+                }
+                ngroups = static_cast<int>(gq.size());
+                rhs_groups = Eigen::Map<const Vector>(gq.data(), ngroups);
+                for (int i = 0; i < natoms; ++i) group[i] = atom_frag[i] >= 0 ? fgroup[atom_frag[i]] : -1;
+            }
+            if (CurcumaLogger::get_verbosity() >= 1) {   // the line of dispatchSolve, the hooks named at verbosity 2
+                const EEQSolveMethod mres = resolveMethod(m_solve_method, natoms, nfrag, m_ppcg_min_atoms, m_ppcg_min_nfrag);
+                reportSolverLine(fmt::format("EEQ solver (final charges): {}{} [CPU{}], N={}, nfrag={}", methodName(mres),
+                    m_solve_method == EEQSolveMethod::Auto ? " (auto)" : "", m_solver_line_suffix, natoms, nfrag));
+            }
+            CitationRegistry::cite("eeq_ppcg", "gfnff");
+            if (m_verbosity >= 2)
+                CurcumaLogger::info(fmt::format("EEQ Phase 2 thin hooks: {} pair entries, {} regularised pairs, {} contact components, {} constraint groups ({})",
+                    m_scaled_pairs.size(), m_p2reg_pairs.size(), H.comp_frags.size(), ngroups,
+                    matrix_free ? "matrix-free" : m_phase2_packed.active ? "packed" : "stored"));
+            m_deferred_constraint_A = defer_constraints ? &A : nullptr;
+            m_ppcg_packed = m_phase2_packed.active ? &m_phase2_packed : nullptr;
+            m_phase2_free_active = matrix_free;
+            if ((m_ppcg_packed && m_ppcg_packed->fp32) || matrix_free)
+                m_fp32_free_in = Phase2FreeInputs{ &geometry_bohr, alpha_corrected.data(), gam_corrected.data(), EEQ_CUTOFF_SQ, farfield };
+            static const Matrix kEmptyHook;
+            const bool stored_dense = !m_ppcg_packed && !matrix_free;
+            m_ppcg_atom_frag = &group;
+            m_ppcg_hook = &H;
+            Vector q_thin;
+            try {
+                q_thin = solveWithProjectedPCG(stored_dense ? MatrixCRef(A.topLeftCorner(natoms, natoms)) : MatrixCRef(kEmptyHook),
+                                               rhs_atoms, MatrixCRef(kEmptyHook), rhs_groups, natoms, ngroups);
+            } catch (...) {
+                m_ppcg_hook = nullptr;
+                m_ppcg_atom_frag = &atom_frag;
+                throw;
+            }
+            m_ppcg_hook = nullptr;
+            m_ppcg_atom_frag = &atom_frag;
+            if (q_thin.size() == natoms && q_thin.allFinite()) {
+                new_charges = q_thin;
+                free_now = m_phase2_free_active;
+                hook_quad = !H.diag.empty() || !H.nb.empty();
+                if (soft_now) {
+                    // lambda_f = (L^+ (C q - Q))_f inside a component; the per-component constant t of the KKT solution
+                    // is not formed (only differences lambda_A - lambda_B are read: transfer energy and its gradient)
+                    m_frag_soft_lambda = Vector::Zero(nfrag);
+                    for (int c = 0; c < static_cast<int>(H.comp_frags.size()); ++c) {
+                        const int k = static_cast<int>(H.comp_frags[c].size());
+                        Vector Cq = Vector::Zero(k);
+                        for (int i = 0; i < natoms; ++i)
+                            if (atom_frag[i] >= 0 && H.frag_comp[atom_frag[i]] == c) Cq(H.frag_local[atom_frag[i]]) += q_thin(i);
+                        const Vector lam = H.comp_Lp[c] * Cq - comp_LpQ[c];
+                        for (int l = 0; l < k; ++l) m_frag_soft_lambda(H.comp_frags[c][l]) = lam(l);
+                    }
+                    m_frag_soft_solved = true;
+                }
+            } else {
+                CurcumaLogger::warn("EEQ Phase 2: thin hook solve (projected PCG) failed, dense matrix with the hooks for this step");
+                ++m_thin_hook_fallbacks;
+                if (m_phase2_packed.active || m_phase2_free_active) expandPackedPhase2(natoms, nfrag);
+                else fillDeferredConstraintBlock(natoms, nfrag);
+                m_phase2_free_active = false;
+                m_ppcg_packed = nullptr;
+                free_now = false;
+                // the dense path's order: scaled pairs into the built block, then the regularisation
+                for (const auto& [i, j] : m_scaled_pairs) {
+                    if (i < 0 || j < 0 || i >= natoms || j >= natoms || i == j) continue;
+                    A(i, j) *= m_scaled_pair_factor;
+                    A(j, i) *= m_scaled_pair_factor;
+                }
+                for (const auto& [i, j, lam] : m_p2reg_pairs) {
+                    A(i, i) += lam; A(j, j) += lam; A(i, j) -= lam; A(j, i) -= lam;
+                }
+                if (soft_now) dense_soft_solve();
+                else new_charges = dispatchSolve(A, x, natoms, nfrag, total_charge, pool, num_threads, "final charges");
+            }
+            m_phase2_free_active = false;
+            m_fp32_free_in = Phase2FreeInputs{};
+            m_ppcg_packed = nullptr;
+            m_deferred_constraint_A = nullptr;
+        } else if (soft_now) {
+            dense_soft_solve();
         } else {
             // Oct 2026 (devel/methods): the projected PCG leaves the constraint block unwritten;
             // dispatchSolve fills it only before a direct-solver fallback. The split-charge
             // branch above reads only the natoms x natoms block and needs no constraint rows.
             // Merge Dec 19, 2026: the packed / FP32 / matrix-free Phase-2 storage of feature/gfnff-large-systems
-            // only on this branch (ppcg_packable is false while a split-charge, soft-fragment, scaled-pair or
-            // phase2-regularisation hook of revgfnff is active, so the branches above always see the dense A).
+            // on this branch; Q48: with a revgfnff hook the thin_hooks branch above takes it.
             m_deferred_constraint_A = defer_constraints ? &A : nullptr;
             m_ppcg_packed = m_phase2_packed.active ? &m_phase2_packed : nullptr;
             m_phase2_free_active = matrix_free;   // C2-2 (Dec 2026); reset by expandPackedPhase2 on a fallback
@@ -6429,6 +6773,7 @@ Vector EEQSolver::calculateFinalCharges(
             m_fp32_free_in = Phase2FreeInputs{};
             m_ppcg_packed = nullptr;
             m_deferred_constraint_A = nullptr;
+        }
         }
         m_ppcg_geometry = nullptr;
         m_ppcg_atom_frag = nullptr;
@@ -6635,6 +6980,10 @@ Vector EEQSolver::calculateFinalCharges(
                     quad_p1 += part1[b];
                     quad_p2 += part2[b];
                 }
+            }
+            if (hook_quad) {   // Q48: the dense path had the pair corrections inside A_nn
+                quad_p1 += m_p2hook.pairQuad(topology_charges);
+                quad_p2 += m_p2hook.pairQuad(new_charges);
             }
             double e_coul_p1 = 0.5 * quad_p1 - chi_term(topology_charges);
             double e_coul_p2 = 0.5 * quad_p2 - chi_term(new_charges);
@@ -6943,6 +7292,119 @@ Vector EEQSolver::solveSplitChargeSystem(const MatrixCRef& A_nn, const Vector& c
     return q;
 }
 
+// Q48 (Claude Generated, Dec 19, 2026): split-charge solve with A only as an operator (thin Phase-2 path), see header.
+// Same pair selection, kappa(b), frac terms and model energy as solveSplitChargeSystem; the dense LDL^T with ridge and
+// two refinement steps is replaced by Jacobi-preconditioned CG on the pair system (memory O(N + n_pair)).
+Vector EEQSolver::solveSplitChargeSystemOp(const std::function<void(const Vector&, Vector&)>& applyA,
+                                           const std::function<double(int, int)>& elemA, const Vector& chi, int natoms,
+                                           SqeContext& ctx, bool& ok) const
+{
+    ok = true;
+    const Vector& q0 = *ctx.q0;
+    ctx.solved = false;
+    Vector Aq0(natoms);
+    applyA(q0, Aq0);
+    ctx.mu = chi - Aq0;
+    if (!ctx.pairs)
+        return q0;
+    const std::vector<SqePair>& all = *ctx.pairs;
+    ctx.p = Vector::Zero(static_cast<int>(all.size()));
+    std::vector<int> keep;
+    for (int k = 0; k < static_cast<int>(all.size()); ++k) {
+        const SqePair& pr = all[k];
+        if (pr.i < 0 || pr.j < 0 || pr.i >= natoms || pr.j >= natoms || pr.i == pr.j) continue;
+        if (!(pr.b > ctx.bmin)) continue;
+        keep.push_back(k);
+    }
+    const int np = static_cast<int>(keep.size());
+    std::vector<double> kap(np);
+    for (int k = 0; k < np; ++k) {
+        const SqePair& pr = all[keep[k]];
+        kap[k] = sqeKappa(pr.kappa0, pr.b, ctx.kappa_form, ctx.kappa_exponent) + pr.kappa_x;
+    }
+    auto fill_e_model = [&](const Vector& qv, const Vector& pv) {
+        Vector Aq(natoms);
+        applyA(qv, Aq);
+        ctx.e_model = 0.5 * qv.dot(Aq) - chi.dot(qv);
+        for (int k = 0; k < np; ++k) ctx.e_model += 0.5 * kap[k] * pv(k) * pv(k);
+    };
+    if (np == 0) {
+        ctx.solved = true;
+        fill_e_model(q0, Vector());
+        return q0;
+    }
+    // frac pairs (rev-gfnff P3 alternative): A -> A + C_f with C_f(i_m, j_m) = C_f(j_m, i_m) = lambda_m / 2
+    std::vector<std::tuple<int, int, double>> frac;
+    for (const SqePair& pm : all)
+        if (pm.frac_c > 0.0 && pm.i >= 0 && pm.j >= 0 && pm.i < natoms && pm.j < natoms && pm.i != pm.j)
+            frac.emplace_back(pm.i, pm.j, 0.5 * pm.frac_c * (elemA(pm.i, pm.i) + elemA(pm.j, pm.j) - 2.0 * elemA(pm.i, pm.j)));
+    auto addCf = [&](const Vector& v, Vector& w) {   // w += C_f v
+        for (const auto& [i, j, h] : frac) { w(i) += h * v(j); w(j) += h * v(i); }
+    };
+    // rhs = -B^T (A q0 - chi) - B^T C_f q0
+    Vector g = Aq0 - chi;
+    addCf(q0, g);
+    Vector rhs(np), dM(np);
+    for (int k = 0; k < np; ++k) {
+        const SqePair& pr = all[keep[k]];
+        rhs(k) = -(g(pr.i) - g(pr.j));
+        double fdiag = 0.0;
+        for (const auto& [i, j, h] : frac)
+            if ((i == pr.i && j == pr.j) || (i == pr.j && j == pr.i)) fdiag -= 2.0 * h;
+        dM(k) = elemA(pr.i, pr.i) + elemA(pr.j, pr.j) - 2.0 * elemA(pr.i, pr.j) + kap[k] + fdiag;
+    }
+    Vector v(natoms), Av(natoms);
+    auto Mop = [&](const Vector& pv, Vector& out) {
+        v.setZero();
+        for (int k = 0; k < np; ++k) { const SqePair& pr = all[keep[k]]; v(pr.i) += pv(k); v(pr.j) -= pv(k); }
+        applyA(v, Av);
+        addCf(v, Av);
+        for (int k = 0; k < np; ++k) { const SqePair& pr = all[keep[k]]; out(k) = Av(pr.i) - Av(pr.j) + kap[k] * pv(k); }
+    };
+    Vector pvec = Vector::Zero(np), r = rhs, z(np), d(np), Md(np);
+    auto prec = [&](const Vector& rr, Vector& zz) {
+        for (int k = 0; k < np; ++k) zz(k) = (dM(k) > 0.0) ? rr(k) / dM(k) : rr(k);
+    };
+    prec(r, z);
+    d = z;
+    double rz = r.dot(z);
+    const double tol = m_ppcg_tol * (rhs.norm() + 1.0);
+    const int max_iter = std::max(m_ppcg_max_iter, 4 * np);
+    int it = 0;
+    bool conv = r.norm() <= tol;
+    while (!conv && it < max_iter) {
+        Mop(d, Md);
+        const double dMd = d.dot(Md);
+        if (!(dMd > 0.0)) break;
+        const double al = rz / dMd;
+        pvec += al * d;
+        r -= al * Md;
+        ++it;
+        if (r.norm() <= tol) { conv = true; break; }
+        prec(r, z);
+        const double rz2 = r.dot(z);
+        d = z + (rz2 / rz) * d;
+        rz = rz2;
+    }
+    if (!conv || !pvec.allFinite()) {
+        ok = false;
+        return Vector();
+    }
+    Vector q = q0;
+    for (int k = 0; k < np; ++k) {
+        const SqePair& pr = all[keep[k]];
+        ctx.p(keep[k]) = pvec(k);
+        q(pr.i) += pvec(k);
+        q(pr.j) -= pvec(k);
+    }
+    ctx.solved = true;
+    fill_e_model(q, pvec);
+    if (m_verbosity >= 3)
+        fmt::print(stderr, "[EEQ/SQE thin] {} of {} pairs active, CG {} iterations, max |p| = {:.4f} e\n",
+                   np, static_cast<int>(all.size()), it, pvec.cwiseAbs().maxCoeff());
+    return q;
+}
+
 Vector EEQSolver::calculateSplitCharges(
     const std::vector<int>& atoms,
     const Matrix& geometry_bohr,
@@ -7135,6 +7597,7 @@ std::vector<std::pair<std::string, size_t>> EEQSolver::memoryReport() const
                        + static_cast<size_t>(m_localinv->geometry.size()) * sizeof(double));
     }
     r.emplace_back("EEQ ppcg matvec scratch (transient per solve)", m_p2prof.matvec_scratch_bytes);
+    r.emplace_back("EEQ revgfnff hook operator (Q48 thin path)", m_p2hook.bytes());
     return r;
 }
 
