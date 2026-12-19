@@ -1,0 +1,25 @@
+{
+ "n": 975,
+ "ref_md5": "d5cb30cfd4c36373e663423034ba6cc6",
+ "new_md5": "477e49a06c8d398cd3efd451e046e5a5",
+ "default": {
+  "missing": 0,
+  "diff": []
+ },
+ "off": {
+  "missing": 0,
+  "diff": []
+ },
+ "false": {
+  "missing": 0,
+  "diff": []
+ },
+ "any_neutral": {
+  "missing": 0,
+  "diff": []
+ },
+ "any_q": {
+  "missing": 0,
+  "diff": []
+ }
+}
