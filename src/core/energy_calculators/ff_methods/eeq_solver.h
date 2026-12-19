@@ -41,6 +41,7 @@
 #include <deque>
 #include <functional>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <functional>
 #include <queue>
@@ -964,10 +965,21 @@ public:
      * With L set (nfrag x nfrag weighted Laplacian of the fragment contacts, conductances c_AB in e^2/Eh) the next
      * calculateFinalCharges() solves the KKT system [[A, C^T], [C, -L]] [q; lambda] = [chi; Q] instead of the
      * integer-constrained one: the minimum of 1/2 q^T A q - chi^T q + sum_AB t_AB^2 / (2 c_AB) subject to
-     * C q - B t = Q (B the contact incidence matrix), t = c (lambda_A - lambda_B). Dense LU of size N + nfrag.
+     * C q - B t = Q (B the contact incidence matrix), t = c (lambda_A - lambda_B). Dense LU of size N + nfrag; on the thin path (projected PCG resolved) the equivalent component form of Phase2HookOperator (Q48).
      * The pointer is read once per solve; the caller clears it. nullptr = the ordinary solve (bit-identical).
      */
-    void setFragSoftLaplacian(const Matrix* L) { m_frag_soft_L = L; m_frag_soft_solved = false; }
+    /// Q48 (Dec 19, 2026): contacts instead of the dense nfrag x nfrag Laplacian; the dense KKT path builds L from them
+    /// in the order given (the former GFNFF build order), the thin path forms the components.
+    struct FragSoftContact {
+        int a = 0, b = 0;   ///< fragments (0-based)
+        double c = 0.0;     ///< conductance c_AB (e^2/Eh)
+    };
+    void setFragSoftCoupling(const std::vector<FragSoftContact>* contacts, int nfrag)
+    {
+        m_frag_soft_contacts = contacts;
+        m_frag_soft_nfrag = contacts ? nfrag : 0;
+        m_frag_soft_solved = false;
+    }
     bool fragSoftSolved() const { return m_frag_soft_solved; }
     const Vector& fragSoftLambda() const { return m_frag_soft_lambda; }
     bool m_p1_indef_seen = false;
@@ -995,12 +1007,24 @@ private:
         ProbeGeometryTerms* terms = nullptr;         ///< out (optional): see ProbeGeometryTerms
     };
     SqeContext* m_sqe_ctx = nullptr;
-    const Matrix* m_frag_soft_L = nullptr;   ///< rev_frag_soft_charge contact Laplacian (nullptr = off)
+    const std::vector<FragSoftContact>* m_frag_soft_contacts = nullptr;   ///< rev_frag_soft_charge contacts (nullptr = off)
+    int m_frag_soft_nfrag = 0;                                            ///< fragment count the contacts refer to
     Vector m_frag_soft_lambda;               ///< fragment multipliers of the last soft solve (Eh/e)
     bool m_frag_soft_solved = false;         ///< the last Phase-2 solve used m_frag_soft_L
 
     /// rev-gfnff stage 2: solve (B^T A B + K) p = -B^T (A q0 - chi) and return q = q0 + B p
     Vector solveSplitChargeSystem(const MatrixCRef& A_nn, const Vector& chi, int natoms, SqeContext& ctx) const;
+    /**
+     * @brief Q48 (Claude Generated, Dec 19, 2026): the same split-charge solve without a stored matrix.
+     *
+     * A enters only through products (applyA) and single elements (elemA); the pair system (B^T A B + K + B^T C_f B) p
+     * = rhs is solved by Jacobi-preconditioned CG from p = 0 (rhs lies in the range of the singular cycle space, so CG
+     * stays in it and q = q0 + B p equals the dense ridge + refinement solution within the tolerance). ok = false when
+     * the CG did not reach |r| <= eeq_ppcg_tol (|rhs| + 1); the caller then takes the dense solve.
+     */
+    Vector solveSplitChargeSystemOp(const std::function<void(const Vector&, Vector&)>& applyA,
+                                    const std::function<double(int, int)>& elemA, const Vector& chi, int natoms,
+                                    SqeContext& ctx, bool& ok) const;
 
     /**
      * @brief Element-specific EEQ parameters
@@ -1541,11 +1565,49 @@ private:
     double m_scaled_pair_factor = 1.0;                ///< their factor in the Phase-2 matrix
     EEQPhase2Reg::Settings m_p2reg;                   ///< eeq_phase2_reg (Dec 4, 2026), disabled = reference
     int m_p2reg_npairs = 0;                           ///< regularised pairs of the last Phase-2 solve
+    /**
+     * @brief Q48 (Claude Generated, Dec 19, 2026): the revgfnff hooks of the Phase-2 matrix as a correction operator H
+     * of the projected PCG on the thin (packed / matrix-free) path, docs/REV_GFNFF_Q48_THIN_EEQ_2026-12-19.md.
+     *
+     * The solved system is (A + H) q + D^T t = b, D q = Q_D with A the plain EEQ block (stored packed, FP32, dense or
+     * not at all) and
+     *  - pair part: H_ij for listed pairs and H_ii (coulomb_14_oo_scale: (s - 1) A_ij; eeq_phase2_reg: -lambda_ij on
+     *    the pair, +lambda_ij on both diagonals), O(number of pairs) memory;
+     *  - soft part (rev_frag_soft_charge): C^T L_c^+ C per connected contact component c of the fragment graph. The
+     *    KKT system [[A, C^T], [C, -L]] [q; lambda] = [chi; Q] is exactly this one with the constraint groups D =
+     *    components (the Laplacian conserves the total of a component) and b = chi + C^T L^+ Q; lambda_f =
+     *    (L^+ (C q - Q))_f + t_comp(f). O(sum k_c^2) memory (k_c fragments in component c).
+     */
+    struct Phase2HookOperator {
+        bool active = false;
+        std::vector<double> diag;                              ///< H_ii (empty = none)
+        std::vector<std::vector<std::pair<int, double>>> nb;   ///< per atom (j, H_ij), j != i, symmetric (empty = none)
+        bool soft = false;
+        std::vector<int> atom_frag;                            ///< soft: fragment of each atom (0-based, -1 none)
+        std::vector<int> frag_comp;                            ///< soft: component of a fragment with a contact, else -1
+        std::vector<int> frag_local;                           ///< soft: position of the fragment inside its component
+        std::vector<std::vector<int>> comp_frags;              ///< soft: fragments of each component
+        std::vector<Matrix> comp_Lp;                           ///< soft: L_c^+ (pseudo-inverse of the component Laplacian)
+        void clear() { *this = Phase2HookOperator(); }
+        /// y += H x
+        void apply(const Vector& x, Vector& y) const;
+        /// H_ij (i == j: diagonal), for the Jacobi diagonal and the local-inverse blocks
+        double element(int i, int j) const;
+        /// q^T H_pair q (pair part only: the dense path's plausibility forms contained it in A_nn, not the soft part)
+        double pairQuad(const Vector& q) const;
+        size_t bytes() const;
+    };
+    Phase2HookOperator m_p2hook;
+    long m_thin_hook_fallbacks = 0;  ///< Q48: thin hook solves that took the dense path for one step
+    const Phase2HookOperator* m_ppcg_hook = nullptr;  ///< Q48: set only around the thin hook solve of Phase 2
+    /// Q48: replay list of the eeq_phase2_reg pairs (i, j, lambda) in the dense path's order, for the dense fallback
+    std::vector<std::tuple<int, int, double>> m_p2reg_pairs;
     bool   m_dgam_pi_membership = false; ///< from dgam_pi_membership (default false = reference index cutoff)
     bool   m_ppcg_localinv = false;     ///< set from eeq_ppcg_precond in the constructor (default localinv)
     double m_localinv_radius = 8.0;     ///< eeq_localinv_radius_bohr (kept entries per row)
     double m_localinv_ext = 10.0;       ///< eeq_localinv_ext_bohr (block that is inverted)
     double m_localinv_rebuild = 1.0;    ///< eeq_localinv_rebuild_bohr (0 = rebuild every solve)
+    size_t m_localinv_hook_sig = 0;     ///< Q48: signature of the hook operator the local inverse was built with
     std::shared_ptr<LocalInversePreconditioner> m_localinv;  ///< last build (also a failed one)
     const Matrix* m_ppcg_geometry = nullptr;  ///< Phase-2 geometry (Bohr) during dispatchSolve; null in Phase 1
     const std::vector<int>* m_ppcg_atom_frag = nullptr;  ///< Phase-2 atom -> fragment (0-based, -1 none) during dispatchSolve

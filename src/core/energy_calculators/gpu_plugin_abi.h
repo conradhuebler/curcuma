@@ -202,10 +202,13 @@
 // 52 = Dec 19, 2026, merge of origin/feature/gfnff-large-systems (ABI 45 there) into revgfnff (ABI 51): both lines
 //      used 33-45 for different layouts, so the number is raised past both; the core holds the union of both member
 //      sets (Claude Generated).
+// 53 = Dec 19, 2026, RWP-Q Q48 (thin EEQ for revgfnff): EEQSolver gained Phase2HookOperator m_p2hook, m_ppcg_hook,
+//      m_p2reg_pairs, m_thin_hook_fallbacks, m_localinv_hook_sig and the soft contacts (FragSoftContact) instead of the
+//      Laplacian pointer; GFNFF m_frag_soft_L (Matrix) became m_frag_soft_contacts (Claude Generated).
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 52
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 53
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

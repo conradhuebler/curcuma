@@ -549,6 +549,9 @@ Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projek
   den Gradienten um 3,7e-8 Eh/A (Grenze 1e-8; false: 2,3e-12, Energie 1,3e-13 in beiden), auch das devel-Binary; Grenze in
   `struct_test_policy.json` lockern (known_deviations) oder die Sortierung an Fast-Gleichständen stabilisieren?
 
+- revgfnff dünne EEQ (Q48, 2026-12-19): dicht bleiben SQE mit Paar-Hook, Phase-1-SQE, `rev_react_p1_definite`; nächster
+  Speicherhebel ist die volle D4-Liste (kompakte Liste seit Q46 für revgfnff aus; 4998 Atome 1174 statt 712 MB). Freigeben?
+  [docs/REV_GFNFF_Q48_THIN_EEQ_2026-12-19.md](docs/REV_GFNFF_Q48_THIN_EEQ_2026-12-19.md)
 - GFN-FF Opt-ins als Standard? `eeq_matrix_free` (12k -35 % bei 8 Threads, bei 1 Thread +33 %; 100k RSS 51,5 -> 13,3 GB), `eeq_fp32` (V2m1), `cuda_eeq_fp32` (nur automatisch, wo FP64 abgelehnt würde, mit Logzeile?): erst nach NVE mit Thermostat und längerer MD: [docs/GFNFF_LARGE_SYSTEMS_2026-12.md](docs/GFNFF_LARGE_SYSTEMS_2026-12.md).
 - lgfnff, sieben Entwurfsentscheidungen: Fernfeldform (fsw 15/30 oder sfneu 30), Schwellen (|ΔΔE| <= 0,07 kcal/mol), netto geladene Fragmente (verweigern?), `coulomb_r_cut` und Auto-Cutoff entfernen oder behalten, periodische Zellen (Ewald behalten?), GPU-Priorität, LG3 als `gfnff`-Standard: [docs/LGFNFF_DESIGN_2026-12-16.md](docs/LGFNFF_DESIGN_2026-12-16.md).
 - GFN-FF CPU ppcg: Standard `eeq_localinv_radius_bohr` 8 -> 10 (= ext; 12k -12 %, polymer_2x -10 % je Schritt, Klasse B) und/oder `eeq_extrapolation aspc` (Ordnung 2, -2 bis -4 %)? GPU-Pfade lesen denselben Radius (dort nicht gemessen): [docs/GFNFF_EEQ_WARMSTART_2026-12-16.md](docs/GFNFF_EEQ_WARMSTART_2026-12-16.md).
