@@ -573,6 +573,7 @@ const std::vector<double>& GFNFF::hbBasicityScales() const
     if (!m_hb_bas_scale.empty())
         return m_hb_bas_scale;
     m_hb_bas_scale.assign(87, 1.0);
+    m_hb_bas_conj_n = -1.0;
     const std::string spec = m_parameters.value("hb_basicity_scale", std::string());
     std::stringstream ss(spec);
     std::string item;
@@ -581,7 +582,11 @@ const std::vector<double>& GFNFF::hbBasicityScales() const
         const auto colon = item.find(':');
         if (colon == std::string::npos)
             throw std::runtime_error("GFN-FF: hb_basicity_scale: expected El:factor, got '" + item + "'");
-        const std::string el = item.substr(0, colon);
+        std::string el = item.substr(0, colon);
+        // Claude Generated (Dec 2026): "Nconj" = nitrogen with three neighbours that belongs to a pi system (pi_fragments > 0) (amino N conjugated
+        // to an aromatic or carbonyl system: aniline, aminotriazine, amide, pyrrole); replaces the "N" factor on these atoms.
+        const bool conj = (el == "Nconj");
+        if (conj) el = "N";
         int z = 0;
         for (int k = 1; k < static_cast<int>(Elements::ElementAbbr.size()) && k < 87; ++k)
             if (Elements::ElementAbbr[k] == el) { z = k; break; }
@@ -591,11 +596,23 @@ const std::vector<double>& GFNFF::hbBasicityScales() const
         try { f = std::stod(item.substr(colon + 1)); } catch (const std::exception&) { f = -1.0; }
         if (!std::isfinite(f) || f < 0.0)
             throw std::runtime_error("GFN-FF: hb_basicity_scale: factor must be a number >= 0 in '" + item + "'");
-        m_hb_bas_scale[z] = f;
+        if (conj) m_hb_bas_conj_n = f;
+        else m_hb_bas_scale[z] = f;
     }
     if (!spec.empty())
         CurcumaLogger::warn("GFN-FF: hb_basicity_scale '" + spec + "' changes the H-bond basicity (opt-in, deviates from the reference parametrisation)");
     return m_hb_bas_scale;
+}
+
+/// Claude Generated (Dec 2026): factor of -gfnff.hb_basicity_scale for atom i (Nconj on sp2 three-coordinate N, else element factor).
+double GFNFF::hbBasicityFactor(int i, const std::vector<int>& pi_fragments, const std::vector<std::vector<int>>& neighbors) const
+{
+    const auto& bs = hbBasicityScales();
+    const int z = m_atoms[i];
+    if (z <= 0 || z >= 87) return 1.0;
+    if (z == 7 && m_hb_bas_conj_n >= 0.0 && neighbors[i].size() == 3 && pi_fragments[i] > 0)
+        return m_hb_bas_conj_n;
+    return bs[z];
 }
 
 void GFNFF::refreshCutoffs()
@@ -2256,9 +2273,9 @@ GFNFF::HBDetectInputs GFNFF::prepareHBDetectInputs(const Vector& charges) const
         }
     }
     {   // Claude Generated (Dec 2026): -gfnff.hb_basicity_scale
-        const auto& bs = hbBasicityScales();
+        hbBasicityScales();
         for (int i = 0; i < n; ++i)
-            if (m_atoms[i] > 0 && m_atoms[i] < 87) in.basicity[i] *= bs[m_atoms[i]];
+            in.basicity[i] *= hbBasicityFactor(i, topo_info.pi_fragments, topo_info.neighbor_lists);
     }
     const bool amideh_order_bug = m_parameters.value("amideh_acidity_order_bug", false);
     for (int i = 0; i < n; ++i) {
@@ -10389,9 +10406,9 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
     }
 
     {   // Claude Generated (Dec 2026): -gfnff.hb_basicity_scale, after all basicity overrides
-        const auto& bs = hbBasicityScales();
+        hbBasicityScales();
         for (int i = 0; i < m_atomcount; ++i)
-            if (m_atoms[i] > 0 && m_atoms[i] < 87) current_basicity[i] *= bs[m_atoms[i]];
+            current_basicity[i] *= hbBasicityFactor(i, topo_info.pi_fragments, topo_info.neighbor_lists);
     }
 
     // Overrides for acidity (amide scaling)
@@ -12612,12 +12629,12 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
 
         // Phase 2.2: Aromaticity detection (Hückel 4n+2 rule)
         // Simplified: 6-membered rings in pi-systems are aromatic
-        if (topo_info.ring_sizes[i] == 6 && topo_info.pi_fragments[i] > 0 && topo_info.hybridization[i] == 2) {
+        if (topo_info.ring_sizes[i] == 6 && topo_info.pi_fragments[i] > 0 && topo_info.hybridization[i] > 0) {
             topo_info.is_aromatic[i] = true;
         }
         // 5-membered rings with heteroatoms (pyrrole, furan) are also aromatic
         else if (topo_info.ring_sizes[i] == 5 && topo_info.pi_fragments[i] > 0) {
-            if ((z == 7 || z == 8 || z == 16) && topo_info.hybridization[i] == 2) {
+            if ((z == 7 || z == 8 || z == 16) && topo_info.hybridization[i] > 0) {
                 topo_info.is_aromatic[i] = true;
             }
         }

@@ -151,8 +151,4 @@ Binding energy in frozen water (jl22-bgal + 500 H2O, six MD frames, n = 1 drople
 
 `-gfnff.hb_basicity_scale "N:0.5"` multiplies the H-bond basicity of every acceptor atom of that element after the reference overrides (HB term only; acidity and halogen bonds unchanged). Why and how it was fitted: [REV_GFNFF_TODO.md](REV_GFNFF_TODO.md) entry 24. Not part of the scoped factors: it applies to every H-bond of that acceptor, also solvent-solvent and inside the solute. Not tested with the hybrid method on a droplet.
 
-## Not tested
-
-Chloroform liquid structure against experiment, the hybrid in MD (only single points ran), the solvent around the complex over longer times,
-binding energy of the sugar in solvent, charged regions, GFN1, electrostatic embedding, energy conservation in NVE.
-The literature reference for the subtractive QM/MM scheme is not added (unchecked).
+Key `Nconj` (`"N:0.5;Nconj:0.15"`): replaces the N factor on nitrogen with three neighbours that belongs to a pi system (`pi_fragments > 0`: aniline, aminotriazine, amide, pyrrole type). Reason: at the receptor, three waters at conjugated amino N bind -0.6 to -1.1 kcal/mol in GFN2 but -3.5 to -6.7 in GFN-FF with N:0.5. Fit (two models only, water above the plane, GFN2 -3.4 and -3.9): aniline and 2-aminopyridine, factor 0.1 to 0.2 (0.15 chosen). Receptor + 12 H2O, error of the interaction energy against GFN2: MD geometry +18.3 (N:0.5) to +12.8 (with Nconj 0.15); relaxed geometry +16.1 to +16.5, unchanged. The rest there is water without N contact (0.5 to 1.2 kcal/mol too weak each) and many-body (GFN-FF -31, GFN2 -39). Not tested: amides, pyrrole, other receptors, GPU. The FD gradient of the aniline···H2O test geometry differs by 6e-5 Eh/A at the two amino H atoms, also without any factor (N:1); those components are not in the ctest.

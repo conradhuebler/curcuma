@@ -135,6 +135,32 @@ for i, k in ((0, 2), (4, 2), (5, 2), (6, 0)):
 print("hb_basicity_scale N:0.5 FD gradient worst %.2e" % worst)
 if worst > 1e-5: fail.append("FD gradient (hb_basicity_scale) %.2e Eh/A" % worst)
 
+# Nconj (Dec 2026): N with three neighbours in a pi system (aniline); aliphatic NH3 must not change
+an = [["C", 1.355398, -0.000001, 0.104098], ["C", 0.653206, 1.200727, 0.045764], ["C", -0.723585, 1.196374, -0.067329],
+      ["C", -1.418273, -0.000010, -0.125630], ["C", -0.723581, -1.196386, -0.067329], ["C", 0.653201, -1.200724, 0.045770],
+      ["H", 1.194326, 2.135231, 0.092778], ["H", -1.256735, 2.134613, -0.112439], ["H", -2.493794, -0.000003, -0.215942],
+      ["H", -1.256728, -2.134613, -0.112438], ["H", 1.194350, -2.135214, 0.092784], ["N", 2.739169, 0.000001, 0.297236],
+      ["H", 3.202120, 0.840897, -0.017596], ["H", 3.202128, -0.840898, -0.017579], ["O", 3.276545, -0.000004, 3.176672],
+      ["H", 2.934544, 0.000008, 2.270685], ["H", 4.232908, 0.000001, 3.110495]]
+a5, _ = run(an, [BS, "N:0.5"])
+a3, _ = run(an, [BS, "N:0.5;Nconj:0.3"])
+a0, _ = run(an, [BS, "N:0.5;Nconj:0"])
+if not (a0 > a3 > a5): fail.append("aniline...H2O not monotonic in Nconj: %.6f %.6f %.6f" % (a5, a3, a0))
+n5, _ = run(nh, [BS, "N:0.5"])
+n3, _ = run(nh, [BS, "N:0.5;Nconj:0"])
+if abs(n5 - n3) > 1e-10: fail.append("Nconj changed NH3...H2O (no pi system): %.3e" % (n5 - n3))
+if run(an, [BS, "Nconj:-1"])[0] is not None: fail.append("negative Nconj not refused")
+_, ga = run(an, [BS, "N:0.5;Nconj:0.15"], grad=True)
+worst = 0.0
+for i, k in ((11, 0), (11, 2), (14, 2), (15, 2)):
+    def en(h_):
+        a = [list(x) for x in an]; a[i][k + 1] += h_
+        return run(a, [BS, "N:0.5;Nconj:0.15"])[0]
+    f1 = (en(0.004) - en(-0.004)) / 0.008; f2 = (en(0.008) - en(-0.008)) / 0.016
+    worst = max(worst, abs((4 * f1 - f2) / 3 - ga[i][k]))
+print("hb_basicity_scale Nconj FD gradient worst %.2e" % worst)
+if worst > 1e-5: fail.append("FD gradient (Nconj) %.2e Eh/A" % worst)
+
 if fail:
     print("FAIL:", "; ".join(fail)); sys.exit(1)
 print("OK")
