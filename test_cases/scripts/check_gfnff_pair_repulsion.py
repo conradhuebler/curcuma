@@ -150,6 +150,8 @@ n5, _ = run(nh, [BS, "N:0.5"])
 n3, _ = run(nh, [BS, "N:0.5;Nconj:0"])
 if abs(n5 - n3) > 1e-10: fail.append("Nconj changed NH3...H2O (no pi system): %.3e" % (n5 - n3))
 if run(an, [BS, "Nconj:-1"])[0] is not None: fail.append("negative Nconj not refused")
+# the amino H atoms are left out on purpose: the inversion term of N sorts its neighbours from the geometry, a displacement
+# of 0.004 A can flip the order and then the FD differs by up to 1e-4 Eh/A (docs/HYBRID_QM_FF.md)
 _, ga = run(an, [BS, "N:0.5;Nconj:0.15"], grad=True)
 worst = 0.0
 for i, k in ((11, 0), (11, 2), (14, 2), (15, 2)):
