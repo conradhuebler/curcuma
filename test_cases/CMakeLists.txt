@@ -1689,6 +1689,14 @@ if(Python3_Interpreter_FOUND)
                          $<TARGET_FILE:curcuma> rocm)
         set_tests_properties(gfnff_rocm_cell_lists
             PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
+        # Claude Generated (Dec 20, 2026): row-sum clamp of the local inverse on the ROCm device build (k_li_clamp_rowsums_hip),
+        # same script as the CUDA test, two diamond crystals; skipped (77) without the plugin or a HIP device.
+        add_test(NAME gfnff_rocm_eeq_localinv_clamp
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_localinv_clamp_gpu.py
+                         $<TARGET_FILE:curcuma> rocm)
+        set_tests_properties(gfnff_rocm_eeq_localinv_clamp
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff;eeq;gpu;rocm" SKIP_RETURN_CODE 77)
         add_test(NAME gfnff_rocm_farfield
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_farfield.py

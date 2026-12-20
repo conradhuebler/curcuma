@@ -258,10 +258,10 @@ CPU repair did not reach the GPU. Built in the same way and tested on the GPU of
 - **Device build** (default): `k_li_clamp_rowsums` (one thread per row, the row sum in the stored ascending-column order, G_ii += max(0, -s_i)) on the device CSR of G.
   Applied once after a guard fired in the solve (rz <= 0 / pAp <= 0 / stall, or the true residual > 2 tol), then the solve is repeated from the same start; a repaired G that fails again
   falls back to Jacobi as before. After the first repair every later device build is clamped at once. A repair is an exact solve: no `reportGpuFallback`, `-gpu_strict true` stays 0.
-  `EEQSolverGPU::setLocalInverseClamp`, `LocalInverseDeviceStats::clamps`, trait `has_localinv_device_clamp` (CUDA true, ROCm false).
+  `EEQSolverGPU::setLocalInverseClamp`, `LocalInverseDeviceStats::clamps`, trait `has_localinv_device_clamp` (CUDA true; ROCm true since Dec 20, 2026).
 - **Host build** (`-gfnff.dev_localinv_host_build 1`, the multi-GPU split, ROCm default for its host path; G, H and the dense S^-1 uploaded, constraint form with S as on the CPU):
   `EEQSolver::buildLocalInverse(..., clamp_mode)` is called with 1, or 2 after one repair; the sparse-Cholesky check of G (`check_definite`) is repaired the same way. This path is shared code, so ROCm gets it (not built).
-- **ROCm device build:** no clamp (no HIP compiler on this machine). Plugin ABI 36 (layouts of `EEQSolverGPU`, the wrapper and the stats changed; plugins must be rebuilt).
+- **ROCm device build:** clamp ported Dec 20, 2026 (section "ROCm clamp" below). Plugin ABI 36 (layouts of `EEQSolverGPU`, the wrapper and the stats changed; plugins must be rebuilt).
 - The machine's NVIDIA userspace libraries were updated during the session (16:39, 620.85 against the kernel module 620.70): `nvidia-smi` then fails with "Driver/library version mismatch",
   CUDA kept running; the GPU test script, which skips on a failing `nvidia-smi` like `cli_gfnff_07`, was therefore run with a stub `nvidia-smi` in `PATH`.
 
@@ -303,7 +303,7 @@ the CPU numbers above are cold single points or 300-step MD, so the columns are 
   PEO + 1500 waters (7320 atoms, 1502 fragments): 15 and 15 iterations, 8.8 against 36.6 ms per rebuild (S^-1 4.9 ms), 2.0 s both. The CPU form saves 0 to 2 iterations and costs 4 to 14 times the rebuild (mostly the block build of G on the host, not S^-1);
   the dense S^-1 grows with nfrag^3 (extrapolated, not measured: about 80 ms at 2700 and 300 ms at 4096 fragments, the code limit `kLocalInvMaxNfrag`). A device-built G with H and S assembled on the device and S^-1 from the host would give the CPU form at about +12 ms per rebuild
   (1400 fragments); not built, because the faster form is the default. The paper has to state that CPU and CUDA device apply G differently.
-- **Not done:** ROCm (device clamp not ported, not built, not run); the device assembly of S described above; wall time with the clamp on the GPU; multi-GPU split; other GPUs.
+- **Not done:** the device assembly of S described above; wall time with the clamp on the GPU; multi-GPU split; other GPUs.
 
 ## Decisions and their reasons
 
@@ -321,7 +321,7 @@ the CPU numbers above are cold single points or 300-step MD, so the columns are 
   and costs 4 to 14 times the rebuild in the host build (table above). Opt-in: `-gfnff.dev_localinv_host_build 1`. The paper states that CPU and CUDA device apply G differently.
 - **Why the guard tests were changed.** The clamp repairs the artificial mode 2 of `gfnff_eeq_ppcg_guards` (G_ii negated for every 10th atom); the guards are therefore tested with the clamp off,
   and with it on modes 1, 3, 4 must stay bit-identical to diag while mode 2 must be repaired. The GPU hook modes (G -> -G, forced true-residual failure) the clamp cannot repair; the existing GPU test is unchanged and passes.
-- **Why ROCm is not ported.** No HIP compiler on the development machine; a change to HIP code that was never compiled is a risk without a test. The trait `has_localinv_device_clamp` keeps the new calls out of the HIP instantiation; the shared host path clamps.
+- **Why ROCm was not ported on Dec 19 (history; ported Dec 20, see "ROCm clamp").** No HIP compiler on the development machine; a change to HIP code that was never compiled is a risk without a test. The trait `has_localinv_device_clamp` keeps the new calls out of the HIP instantiation; the shared host path clamps.
 - **Why the dumps stay outside the repository.** 7 GB of raw matrices; the repository holds the scripts that reproduce them (`real_run.py`) and the evaluated results (`results_cpp/`).
 
 ## Not done, caveats
@@ -333,3 +333,15 @@ the CPU numbers above are cold single points or 300-step MD, so the columns are 
 - The hook dump is of the first build only; later rebuilds in MD were counted (iterations, builds, fallbacks) but their G was not analysed.
 - The charge of the +2 polymer was passed with `-charge 2`; that it took effect was not checked (the iteration counts do not show it).
 - Run directories with the dumps (7 GB) are outside the repo (`/home/conrad/src/claude_curcuma/localinv_runs`); the analysis texts name them.
+
+## ROCm clamp (Dec 20, 2026)
+
+Claude Generated. AI-generated, machine-tested on one RX 9060 XT (gfx1200), n = 1 run per case, no repetition.
+Port of the CUDA commit `5bffba19` to `rocm/eeq_solver_hip.hiph`: `k_li_clamp_rowsums_hip`, `liClampRowSumsHip`, sticky clamp after the first repair, the acceptance check as a lambda
+(`device_true_residual_check`, covers the FP32 and the FP64 branch), one repeated solve from the saved start `d_li_q0`, `EEQSolverHip::setLocalInverseClamp`, trait `has_localinv_device_clamp` true.
+`residual_fallbacks` is counted at the fallback site only (as on CUDA), so a repaired first failure is not a fallback.
+Test `gfnff_rocm_eeq_localinv_clamp` (`check_eeq_localinv_clamp_gpu.py <binary> rocm`), the two generated diamond crystals, 9 checks, all passed:
+2035 atoms at 6/8 bohr without the clamp the device CG breaks down (Jacobi re-solve, `-gpu_strict true` exit 3); with the clamp one repair, no fallback,
+device solves 12, 10, 10, 10, 10, 10, 10, 10, 10, 10 iterations, charges equal the diag run within 3.8e-11 e (10 steps), `-gpu_strict true` exit 0;
+235 atoms host build: rejected without, repaired with the clamp (iterations 9, 7, ...), charges within 3.7e-11 e.
+Not measured: wall time with the clamp on ROCm, other GPUs, multi-GPU, the FP32 branch of the check in a case that needs the repair (the 2035-atom case does not say which branch ran).

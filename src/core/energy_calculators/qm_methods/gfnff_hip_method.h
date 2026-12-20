@@ -57,9 +57,9 @@ struct GFNFFRocmBackend {
     /// Claude Generated (Oct 2026): device build of the local inverse (requestLocalInverseDeviceBuild,
     /// localInverseDeviceStats); the default, CURCUMA_LOCALINV_HOST_BUILD=1 selects the host build.
     static constexpr bool has_localinv_device_build = true;
-    /// Claude Generated (Dec 2026): the row-sum clamp of the device build (CUDA, setLocalInverseClamp) is not ported to HIP;
-    /// the host build (buildLocalInverse, shared wrapper code) clamps.
-    static constexpr bool has_localinv_device_clamp = false;
+    /// Claude Generated (Dec 2026): the row-sum clamp of the device build (k_li_clamp_rowsums_hip, EEQSolverHip::
+    /// setLocalInverseClamp, port of CUDA 5bffba19); the host build (buildLocalInverse, shared wrapper code) clamps as well.
+    static constexpr bool has_localinv_device_clamp = true;
     /// No released multi-GPU split on ROCm: the split path has never run with more than one device.
     static constexpr bool has_multi_gpu_split = false;
     /// Claude Generated (Nov 2026, ROCM_PARITY_A6): the projected-PCG EEQ split is compiled in (EEQSolverHip::
