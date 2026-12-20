@@ -2002,23 +2002,23 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
 }
 
 // Claude Generated (Dec 20, 2026): see gfnff.h. The CPU capture (end of prepareCNAndEEQ) needs m_last_cn of a CPU pass; the
-// device path has none, so the wrapper hands over the CN of the first completed step.
+// device path has none, so the wrapper hands over the CN of the first completed step. The charges of that step are
+// already in m_charges (storeChargesFromGPU or the CPU route of the wrapper); the device keeps them in d_charges and
+// the wrapper skips the Phase-2 solve and the upload once staticChargesFrozen() is true.
 void GFNFF::captureStaticCNFromDevice(const Vector& cn)
 {
     if (m_static_state_captured || m_static_device_handled || !(m_static_cn || m_static_charges)) return;
-    if (m_static_charges) {
+    if (cn.size() != m_atomcount || !cn.allFinite()) return;
+    if (m_static_charges && !(m_charges.size() == m_atomcount && m_charges.allFinite())) {
         m_static_device_handled = true;
-        {
-            CurcumaLogger::warn("GFN-FF static_charges (also static_all) has no effect on the GPU path without a cell: the charges "
-                                "of the device are not captured; static_cn alone is applied (-gfnff.static_cn true).");
-        }
+        CurcumaLogger::warn("GFN-FF static_charges: no finite charges after the first device step, the charges stay live.");
         return;
     }
-    if (cn.size() != m_atomcount || !cn.allFinite()) return;
     m_last_cn = cn;
     m_static_state_captured = true;
     m_static_device_handled = true;
-    CurcumaLogger::info(fmt::format("Static-mode captured: cn_size={} (CN of the first device step), frozen_cn=1", m_last_cn.size()));
+    CurcumaLogger::info(fmt::format("Static-mode captured: cn_size={}, charges_size={} (first device step), frozen_charges={}, frozen_cn={}",
+        m_last_cn.size(), m_charges.size(), m_static_charges, m_static_cn));
 }
 
 // ---------------------------------------------------------------------------

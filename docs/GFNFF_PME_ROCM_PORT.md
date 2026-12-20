@@ -38,7 +38,7 @@ Run on one RX 9060 XT (gfx1200), fixed-point accumulation (default), constructed
 | H-bond detection cell lists (`b62c5f7b`) | ported Dec 20, 2026: `k_hb_ab_rows_cells` (AB pairs) and `k_hb_hnb_cells` (hydrogens near each AB atom) over cell lists of their own (`buildHbCellsHip`, `HipHBDetectDev::cl_*`, `k_pcell_count` takes an optional atom list); `-gfnff.dev_hb_cells 0` = all-pairs kernels. 5184-atom water box, 40 steps: `.md.csv` columns time to T identical, AB pairs (69120) and hydrogen-neighbour entries identical at all 41 detections. 17496 atoms, 11 detections: AB search 9.3 -> 3.0 ms, hydrogen neighbours 16.9 -> 9.1 ms, whole detection unchanged within 1.4 ms (n = 1 run per mode, one RX 9060 XT). Test: `gfnff_rocm_cell_lists` now also switches `dev_hb_cells` |
 | D4 skin for a user cutoff | host code; the ROCm wrapper passes build and evaluation radius (`has_periodic_local_terms`), not run with a user cutoff |
 | static_cn at a D4 rebuild (`2c613e7f`) | same defect on ROCm, fixed the same way (no upload of the host weights with frozen CN) |
-| Compact D4 list with frozen CN | not enabled: with frozen CN no weight refresh runs, a rebuild leaves the u/v sums stale and the compact kernels refuse them; the compact list is also off with a cell on ROCm |
+| Compact D4 list with frozen CN and with a cell | on since Dec 20, 2026 (section "Frozen surface, static_charges, compact D4 list") |
 
 ROCm has no sort library: the cell list is a counting sort (`buildPairCellListHip`); the order inside a cell is
 arbitrary, the CN list is order-free (atomic slots in both paths, fixed-point sums), the repulsion rows are sorted.
@@ -125,7 +125,24 @@ state (`m_static_state_captured`) was set only at the end of `GFNFF::prepareCNAn
 "Static-mode captured" and Epot was identical with and without the option. With a cell the host route runs `prepareCNAndEEQ`, so the earlier `gfnff_rocm_static_cn` case did not show it.
 Fix: the wrapper (`gfnff_gpu_method_impl.h`, end of `calculateEnergy`) hands the CN of the first completed step to `GFNFF::captureStaticCNFromDevice` (once, `finalizeCNForCPU`), so
 `setStaticFlags` freezes the device CN, Gaussian weights, dC6/dCN and the CN chain rule from the second step on; plugin ABI 48. `static_charges` / `static_all` are not captured (charges live on the
-device): one warning. Check: caffeine, w1k (20 steps NVE) and a 192-atom water lattice without cell: CPU = ROCm, max |dEpot| and |dEtot| 0 at the printed 6 decimals; ROCm with against without
+device): one warning (replaced the same day, see the next section). Check: caffeine, w1k (20 steps NVE) and a 192-atom water lattice without cell: CPU = ROCm, max |dEpot| and |dEtot| 0 at the printed 6 decimals; ROCm with against without
 `static_cn`: 4.4e-3 Eh (caffeine), 8.4e-3 Eh (water lattice) in Epot, so the freeze is visible. Test `gfnff_rocm_static_cn` has the cell-free case with the "captured" line and the
-with/without difference. Not done: a finite-difference test of the frozen surface; CUDA (same wrapper, not built); static_charges on the device; the compact D4 list with frozen CN stays off on ROCm.
+with/without difference. Open at that time and done in the next section: FD test of the frozen surface, static_charges on the device, the compact D4 list with frozen CN. Still open: CUDA (same wrapper, not built).
 
+## Frozen surface, static_charges, compact D4 list (Dec 20, 2026)
+
+Claude Generated. One RX 9060 XT, n = 1 per case; CPU and ROCm run the same test source.
+
+- FD gate of the frozen surface: `test_gfnff_static_cn_fd [cpu|rocm] [static_cn|static_charges|static_all]` (ctest `gfnff_{static_cn,static_charges,static_all}_fd_cpu`, `gfnff_rocm_*_fd`). One instance per molecule: call 1
+  captures, call 2 at the same geometry gives the frozen gradient, then central differences (h = 2e-4 A, all 3N coordinates) of the energies of that instance. Caffeine and acetic acid dimer: max |g - g_FD| 9.4e-8 and
+  5.5e-8 Eh/A (static_cn), 9.9e-8 and 5.8e-8 (static_charges), 9.7e-8 and 6.4e-8 (static_all), CPU and ROCm alike; limit 1e-6. Negative control: the unfrozen gradient of call 1 misses the FD by 6.1e-2 and 7.9e-3 Eh/A
+  (static_cn, static_all). For static_charges alone that control does not apply: with Hellmann-Feynman gradients the frozen and the live gradient coincide, so the check shows that FD and gradient agree, not that charges are frozen; that
+  is the third check, E(frozen) against E(live) at a geometry moved by up to 0.05 A: 3.4e-3 / 1.4e-3 Eh (static_cn), 2.7e-4 / 5.1e-4 (static_charges), 3.7e-3 / 8.5e-4 (static_all).
+- `static_charges` and `static_all` on the device (no cell): `captureStaticCNFromDevice` takes the charges of the first device step from `m_charges` (set by `storeChargesFromGPU` or the CPU route of the wrapper); from the second step
+  `staticChargesFrozen()` makes the wrapper skip the Phase-2 solve and the upload, the device keeps `d_charges`. No plugin interface change (ABI stays 48). A step without finite charges leaves them live (one warning).
+- Compact D4 list with frozen CN: the "frozen CN" gate is gone. The weight pass that refreshes `d_disp_uv` does not run while CN is frozen, so the list build now forms the u/v sums of the kept weights (`launchDispC6PerPair`).
+  Check: 1536 atoms (8x8x8 water lattice, no cell), `static_cn`, 300 NVE steps with 3 rebuilds under frozen CN: compact against `-gfnff.dev_d4_compact false`, 31 printed rows, max difference 0 at 6 decimals (4 builds, all compact / all full).
+- Compact D4 list with a cell: the "periodic cell" gate is gone. The compact kernels already use the minimum image; new `k_dispersion_virial_gather_compact` (the directed-edge sweep of `k_dispersion_virial_gather` with C6 from the u/v sums and
+  the type-pair tables). Check: 1536-atom periodic water box, 200 NPT steps (Berendsen, cell updates: 21 list builds, all compact), with and without `static_cn`: compact against full list, 21 printed rows, max difference 0 over
+  the six printed columns (6 decimals); `gfnff_rocm_pbc_virial` (CPU against GPU virial, FD of the virial) passes.
+- Not done: CUDA build and run of the shared host code; non-orthorhombic cells; a bitwise (md5) comparison of compact against full list in a periodic run (compared at print resolution only).

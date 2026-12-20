@@ -35,6 +35,6 @@ virial gives the pressure (`-compute_pressure true`) and the barostats `-barosta
 
 - Triclinic cells are not periodic.
 - `-gfnff.static_cn true` freezes CN, its derivatives and the D4 weights after the first step; the force is the derivative of the frozen energy.
-  On the GPU `static_charges` and `static_all` have no effect (a warning says so); `static_cn` alone does.
+  `static_charges` freezes the EEQ charges of the first step, `static_all` both; this holds on the CPU and on the ROCm device. On CUDA not run.
 - Explicit `-gfnff.solve_method cholesky|lu|ldlt` stays dense under `pme` and is not the PME operator.
 - GPU runs on two devices and cells above 46341 atoms on the device were never run.

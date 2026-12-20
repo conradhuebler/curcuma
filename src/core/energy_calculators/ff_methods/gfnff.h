@@ -1659,8 +1659,8 @@ public:
     /// Claude Generated (Dec 20, 2026): static_cn on the device path. The normal GPU path never calls prepareCNAndEEQ after the
     /// topology build, the only place that captured the frozen state, so static_cn was silently ignored there. The GPU wrapper
     /// calls this after the first completed step with the CN of that step (m_last_cn = cn, state captured); the device then
-    /// skips its CN, Gaussian-weight and dC6/dCN kernels and the CN chain rule (setStaticFlags). static_charges is not captured
-    /// here (the charges live on the device): with it the call only warns once and the state stays uncaptured.
+    /// skips its CN, Gaussian-weight and dC6/dCN kernels and the CN chain rule (setStaticFlags). With static_charges the charges
+    /// of that step (already in m_charges) are frozen too: the wrapper then skips the Phase-2 solve and the upload.
     void captureStaticCNFromDevice(const Vector& cn);
 
     // WP-P1 (May 2026): last per-phase timings (ms) for MD diagnostics JSONL dump.

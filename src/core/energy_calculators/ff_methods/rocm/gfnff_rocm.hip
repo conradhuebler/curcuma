@@ -8523,6 +8523,59 @@ __global__ void k_dispersion_virial_gather(
     blockReduceAddVirial(v, vir);
 }
 
+/// k_dispersion_virial_gather on the compact D4 list (Claude Generated, Dec 20, 2026; CUDA k_dispersion_compact_virial): the
+/// same directed-edge sweep and statements, with C6 from the u/v sums of this step, r4r2ij and R0^2 from the type-pair tables,
+/// zetac6 = zeta_a zeta_p and the one r_cut of the compact list in place of the per-pair columns.
+__global__ void k_dispersion_virial_gather_compact(
+    int N, int ntypes, const int* __restrict__ csr_off, const int* __restrict__ csr_partner,
+    const int* __restrict__ atom_ctype, const double* __restrict__ uv, const double* __restrict__ gw,
+    const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom,
+    double r_cut, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz, double* vir)
+{
+    const int a = blockIdx.x;
+    const int lane = threadIdx.x, nlanes = blockDim.x;
+    double v[9] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    if (a < N) {
+        const double xa = cx[a], ya = cy[a], za = cz[a];
+        const int cta = atom_ctype[a];
+        const int s = csr_off[a], e = csr_off[a + 1];
+        for (int t = s + lane; t < e; t += nlanes) {
+            const int p = csr_partner[t];
+            double dx = xa - cx[p];
+            double dy = ya - cy[p];
+            double dz = za - cz[p];
+            applyMIC(dx, dy, dz);
+            const double r2 = dx*dx + dy*dy + dz*dz;
+            if (r2 <= r_cut * r_cut && r2 >= 1e-20) {
+                const int ctp = atom_ctype[p];
+                const double* vv = uv + (size_t)a * ntypes * (2 * D4_MAX_REF) + ctp * (2 * D4_MAX_REF) + D4_MAX_REF;
+                const double* gp = gw + p * D4_MAX_REF;
+                double c6 = 0.0;
+#pragma unroll
+                for (int r = 0; r < D4_MAX_REF; ++r)
+                    c6 += vv[r] * gp[r];
+                const int tp = cta * ntypes + ctp;
+                const double rr = r4r2_tab[tp];
+                const double zc = zeta_atom[a] * zeta_atom[p];
+                const double r4   = r2 * r2;
+                const double r6   = r4 * r2;
+                const double r0s  = r0sq_tab[tp];
+                const double r0_6 = r0s * r0s * r0s;
+                const double den6 = r6 + r0_6;
+                const double den8 = r6 * r2 + r0_6 * r0s;
+                const double inv  = 1.0 / (den6 * den8);
+                const double t6   = den8 * inv;
+                const double t8   = den6 * inv;
+                const double d6   = -6.0 * r4 * t6 * t6;
+                const double d8   = -8.0 * r4 * r2 * t8 * t8;
+                const double fac  = -c6 * zc * (d6 + 2.0 * rr * d8);
+                vir_pair(v, 0.5 * fac, dx, dy, dz);
+            }
+        }
+    }
+    blockReduceAddVirial(v, vir);
+}
+
 __global__ GFNFF_KERNEL_BOUNDS void k_repulsion_virial(
     int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const double* __restrict__ alpha,
     const double* __restrict__ repab, const double* __restrict__ r_cut, const double* __restrict__ cx,
@@ -14036,19 +14089,17 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
             throw std::runtime_error(fmt::format("GPU D4 pair build: CSR size {} != 2 x {} pairs", off[N], n));
 
         // Compact list (Claude Generated (Dec 2026), port of CUDA GA2): (i, j) and the CSR only when every reader of the
-        // per-pair columns is a compact kernel: no cell (virial and periodic paths read the columns), the fused uv path
+        // per-pair columns is a compact kernel: the cell is fine (minimum image in the kernels, k_dispersion_virial_gather_compact), the fused uv path
         // (per-step C6 refresh, symmetric C6 table, fused gather on, rocm_dc6dcn_tables off), the default gradient
-        // kernel (fixed point, half list, shuffle reduction: k_dispersion_halfgather_uv_shfl_compact), CN not frozen,
-        // no multi-GPU D4 split, and the values equal bit for bit to what k_disp_pairs_static writes (checked below).
+        // kernel (fixed point, half list, shuffle reduction: k_dispersion_halfgather_uv_shfl_compact), no multi-GPU D4 split
+        // (frozen CN is allowed since Dec 20, 2026: the u/v sums of the kept weights are rebuilt after the list, see below), and the values equal bit for bit to what k_disp_pairs_static writes (checked below).
         // -gfnff.dev_d4_compact false keeps the full list.
         bool compact = false;
         impl.disp_compact_off.clear();
         {
             const char* e = curcuma::gfnff::devopt("dev_d4_compact");
             if (e && std::string(e) == "0") impl.disp_compact_off = "dev_d4_compact false";
-            else if (impl.pbc_active) impl.disp_compact_off = "periodic cell";
             else if (!m_disp_c6_update) impl.disp_compact_off = "per-step C6 refresh off";
-            else if (m_frozen_cn) impl.disp_compact_off = "frozen CN";
             else if (!impl.c6_table_symmetric || !impl.disp_fused_enabled || impl.dc6_tab_enabled)
                 impl.disp_compact_off = "fused uv gather off (asymmetric C6 table, dev_rocm_disp_fused 0 or rocm_dc6dcn_tables)";
             else if (!(impl.fixed_point && impl.disp_half && impl.gather_shfl))
@@ -14149,6 +14200,12 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
             checkCuda(hipGetLastError(), "k_disp_rows_build launch");
         }
         impl.disp_compact = compact;
+        // Claude Generated (Dec 20, 2026): frozen CN (static_cn). The weight pass that refreshes d_disp_uv is skipped while CN is
+        // frozen, but the list build has just marked it stale; the compact kernels read it, so form the u/v sums of the kept
+        // weights (d_gw/d_dgw of the last CN update, never overwritten here) once per build. The full list needs nothing:
+        // k_disp_pairs_static wrote its columns from the same weights.
+        if (compact && m_frozen_cn)
+            launchDispC6PerPair(impl, N, m_disp_c6_update, m_block_size, impl.stream, /*with_uv=*/true);
         if (vramReportOnHip(m_verbosity))
             fmt::print("GFNFF-VRAM d4-build: {} pairs, {} list ({})\n", n, compact ? "compact 32 B/pair" : "full 88 B/pair",
                        compact ? "checked against k_disp_pairs_static" : impl.disp_compact_off);
@@ -15316,11 +15373,17 @@ double FFWorkspaceHip::launchChargeDependentAndFinish(bool gradient)
                 impl.hb_alpha.idx_B.ptr, impl.hb_alpha.rcov_sum.ptr, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
                 impl.coords.d_z.ptr, impl.d_zz_hb.ptr, 27.5, V + 9 * VIR_BOND);
         }
-        // Claude Generated (Dec 2026): the virial needs a cell and a compact D4 list is built only without one; a cell
-        // set after a compact build is refused here instead of reading the absent columns.
-        if (m_dispersion_enabled && impl.disp_compact)
-            throw std::runtime_error("GFN-FF ROCm: dispersion virial on a compact D4 list (built without a cell)");
-        if (m_dispersion_enabled && impl.disp.n > 0 && impl.disp.csr_N == N) {
+        if (m_dispersion_enabled && impl.disp_compact && impl.disp.n > 0 && impl.disp.csr_N == N) {
+            // Claude Generated (Dec 20, 2026): the compact list under a cell; its gradient kernel needs the u/v sums of this step
+            if (!impl.disp_uv_valid || impl.disp_pair_c6_current)
+                throw std::runtime_error("GFN-FF ROCm: dispersion virial on the compact D4 list without current u/v sums; "
+                                         "run with -gfnff.dev_d4_compact false");
+            k_dispersion_virial_gather_compact<<<std::max(1, impl.disp.csr_N), 64, 0, stream>>>(
+                impl.disp.csr_N, impl.disp_ntypes, impl.disp.csr_off.ptr, impl.disp.csr_partner.ptr, impl.d_atom_ctype.ptr,
+                impl.d_disp_uv.ptr, impl.d_gw.ptr, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
+                impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, V + 9 * VIR_DISP);
+        } else if (m_dispersion_enabled && impl.disp.n > 0 && impl.disp.csr_N == N) {
             // the C6 source of this step's gradient kernel (launchDispersionGatherHip)
             const bool uv = impl.disp_uv_valid && !impl.disp_pair_c6_current;
             k_dispersion_virial_gather<<<std::max(1, impl.disp.csr_N), 64, 0, stream>>>(
