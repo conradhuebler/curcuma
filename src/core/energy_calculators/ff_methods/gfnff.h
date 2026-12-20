@@ -1654,6 +1654,14 @@ public:
     // propagate them to FFWorkspaceGPU before launching kernels.
     bool staticCNFrozen() const { return m_static_cn && m_static_state_captured; }
     bool staticChargesFrozen() const { return m_static_charges && m_static_state_captured; }
+    /// true while captureStaticCNFromDevice has still to be called (static_cn or static_charges set, not yet handled)
+    bool staticCNRequested() const { return (m_static_cn || m_static_charges) && !m_static_device_handled; }
+    /// Claude Generated (Dec 20, 2026): static_cn on the device path. The normal GPU path never calls prepareCNAndEEQ after the
+    /// topology build, the only place that captured the frozen state, so static_cn was silently ignored there. The GPU wrapper
+    /// calls this after the first completed step with the CN of that step (m_last_cn = cn, state captured); the device then
+    /// skips its CN, Gaussian-weight and dC6/dCN kernels and the CN chain rule (setStaticFlags). static_charges is not captured
+    /// here (the charges live on the device): with it the call only warns once and the state stays uncaptured.
+    void captureStaticCNFromDevice(const Vector& cn);
 
     // WP-P1 (May 2026): last per-phase timings (ms) for MD diagnostics JSONL dump.
     const PrepTiming& getLastPrepTiming() const { return m_last_prep_timing; }
@@ -3079,6 +3087,7 @@ private:
     bool m_static_charges = false;          ///< If true, skip Phase-2 EEQ after first successful call
     bool m_static_cn = false;               ///< If true, skip CN/dcn/D4-weight recompute after first call
     bool m_static_state_captured = false;   ///< Becomes true once initial CN/charges have been captured
+    bool m_static_device_handled = false;   ///< captureStaticCNFromDevice ran (captured or warned); the device wrapper stops asking
 
     // WP-S3 (May 2026): runtime state of the EEQ cutoff auto-detection
     bool m_eeq_cutoff_auto_active = false;  ///< true if applyEEQCutoffAutoIfRequested set 30 Bohr

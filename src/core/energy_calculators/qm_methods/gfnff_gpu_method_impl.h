@@ -2861,6 +2861,14 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             m_cached_gradient += m_host_ewald_grad;
     }
 
+    // Claude Generated (Dec 20, 2026): static_cn without a CPU pass. The first completed device step has computed CN, the
+    // Gaussian weights and dC6/dCN; hand its CN to the GFNFF object so that the next step's setStaticFlags freezes them
+    // (the CPU captures at the end of prepareCNAndEEQ, which this path never calls). Once; see GFNFF::captureStaticCNFromDevice.
+    if (m_gpu_workspace && m_gfnff->staticCNRequested() && !m_gfnff->staticCNFrozen()) {
+        m_gpu_workspace->finalizeCNForCPU(m_gpu_cn_final);
+        m_gfnff->captureStaticCNFromDevice(m_gpu_cn_final);
+    }
+
     return m_last_energy;
 
     } catch (const std::exception& e) {

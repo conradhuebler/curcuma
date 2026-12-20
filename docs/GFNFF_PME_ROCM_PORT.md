@@ -117,3 +117,15 @@ Audit by reading (CPU, CUDA, ROCm, range `79cafb9d..HEAD`; no run): no model dif
 Far-field threshold unified (Dec 19, 2026): `coulomb_farfield.h` gives g r >= 6.5 (r^2 >= 42.25 (alp_i + alp_j)) to CPU, CUDA and ROCm; the GPU used 6.0 before (erf is exactly 1 from 5.9 on CUDA, 6.0 on HIP, the dropped Gaussian 2.3e-16 instead of 4.4e-19). CUDA: 3000-atom water cluster, GPU old against new 4.2e-16 Eh/A, CPU against GPU 6.8e-14 Eh/A before and after (summation order), CPU md5 unchanged; 51 CPU/GPU ctests pass. Consequence: md5 references of GPU runs with the non-periodic pair Coulomb (also the ROCm ones on the AMD machine) change in the last bits. ROCm not compiled. The Ewald Gaussian correction already shares one threshold (`GAUSSIAN_CORRECTION_XMAX`).
 
 PME per instance (Dec 19, 2026): the host PME object was a process-wide singleton set by the last calculator that built its Ewald parameters; it is now `GFNFF::m_pme_host`, passed to EEQ solver and workspace of that instance (plugin ABI 46, class layouts of GFNFF, EEQSolver, FFWorkspace). Check (q) of `pbc_eeq_ewald`: PME-on and PME-off instance of one process alternate three times on a 60-atom box, results equal the single runs bitwise; with the old code this was not run, so the check is not shown to detect the old defect. The device PME (CUDA, ROCm) always was per `EwaldDeviceOps` object. Still process-wide per device: the far-field constants of `farfield_shortcut` on the GPU.
+
+## static_cn on the device path without a cell (Dec 20, 2026)
+
+Claude Generated. One RX 9060 XT, n = 1 per case. Finding: with `-gfnff.static_cn true` the normal GPU path (nfrag 1 or fragment topology on the device) never froze anything. The frozen
+state (`m_static_state_captured`) was set only at the end of `GFNFF::prepareCNAndEEQ`, which this path does not call after the topology build; caffeine and w1k (1000 atoms) printed no
+"Static-mode captured" and Epot was identical with and without the option. With a cell the host route runs `prepareCNAndEEQ`, so the earlier `gfnff_rocm_static_cn` case did not show it.
+Fix: the wrapper (`gfnff_gpu_method_impl.h`, end of `calculateEnergy`) hands the CN of the first completed step to `GFNFF::captureStaticCNFromDevice` (once, `finalizeCNForCPU`), so
+`setStaticFlags` freezes the device CN, Gaussian weights, dC6/dCN and the CN chain rule from the second step on; plugin ABI 48. `static_charges` / `static_all` are not captured (charges live on the
+device): one warning. Check: caffeine, w1k (20 steps NVE) and a 192-atom water lattice without cell: CPU = ROCm, max |dEpot| and |dEtot| 0 at the printed 6 decimals; ROCm with against without
+`static_cn`: 4.4e-3 Eh (caffeine), 8.4e-3 Eh (water lattice) in Epot, so the freeze is visible. Test `gfnff_rocm_static_cn` has the cell-free case with the "captured" line and the
+with/without difference. Not done: a finite-difference test of the frozen surface; CUDA (same wrapper, not built); static_charges on the device; the compact D4 list with frozen CN stays off on ROCm.
+
