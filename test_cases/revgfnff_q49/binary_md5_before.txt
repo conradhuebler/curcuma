@@ -1,0 +1,1 @@
+477e49a06c8d398cd3efd451e046e5a5  bin/curcuma
