@@ -114,6 +114,7 @@ inline bool q10()
 #include <cstdlib>  // std::atoi / std::atof for the -gfnff.dev_* diagnostics
 #include <cstring>
 #include <map>
+#include <sstream>
 #include <set>
 #include <unordered_map>
 #include <functional>
@@ -962,6 +963,58 @@ GFNFF::GFNFF(const json& parameters)
 // Claude Generated (Dec 16, 2026, lgfnff LG0a): the one cutoff set. Read from m_parameters with the
 // fallbacks of the former per-site reads (= PARAM defaults); the EEQ solver gets the same
 // eeq_distance_cutoff (it resolves the eeq_solver scope first, as GFNFFCutoffs::fromParameters does).
+/**
+ * @brief Per-element factors of -gfnff.hb_basicity_scale ("N:0.5;O:1.2"), index = atomic number, default 1.
+ *
+ * Claude Generated (Dec 2026). Opt-in deviation from the reference parametrisation (xhbas, gfnff_param.f90:488-502).
+ */
+const std::vector<double>& GFNFF::hbBasicityScales() const
+{
+    if (!m_hb_bas_scale.empty())
+        return m_hb_bas_scale;
+    m_hb_bas_scale.assign(87, 1.0);
+    m_hb_bas_conj_n = -1.0;
+    const std::string spec = m_parameters.value("hb_basicity_scale", std::string());
+    std::stringstream ss(spec);
+    std::string item;
+    while (std::getline(ss, item, ';')) {
+        if (item.empty()) continue;
+        const auto colon = item.find(':');
+        if (colon == std::string::npos)
+            throw std::runtime_error("GFN-FF: hb_basicity_scale: expected El:factor, got '" + item + "'");
+        std::string el = item.substr(0, colon);
+        // Claude Generated (Dec 2026): "Nconj" = nitrogen with three neighbours that belongs to a pi system (pi_fragments > 0) (amino N conjugated
+        // to an aromatic or carbonyl system: aniline, aminotriazine, amide, pyrrole); replaces the "N" factor on these atoms.
+        const bool conj = (el == "Nconj");
+        if (conj) el = "N";
+        int z = 0;
+        for (int k = 1; k < static_cast<int>(Elements::ElementAbbr.size()) && k < 87; ++k)
+            if (Elements::ElementAbbr[k] == el) { z = k; break; }
+        if (z == 0)
+            throw std::runtime_error("GFN-FF: hb_basicity_scale: unknown element '" + el + "'");
+        double f = 0.0;
+        try { f = std::stod(item.substr(colon + 1)); } catch (const std::exception&) { f = -1.0; }
+        if (!std::isfinite(f) || f < 0.0)
+            throw std::runtime_error("GFN-FF: hb_basicity_scale: factor must be a number >= 0 in '" + item + "'");
+        if (conj) m_hb_bas_conj_n = f;
+        else m_hb_bas_scale[z] = f;
+    }
+    if (!spec.empty())
+        CurcumaLogger::warn("GFN-FF: hb_basicity_scale '" + spec + "' changes the H-bond basicity (opt-in, deviates from the reference parametrisation)");
+    return m_hb_bas_scale;
+}
+
+/// Claude Generated (Dec 2026): factor of -gfnff.hb_basicity_scale for atom i (Nconj on sp2 three-coordinate N, else element factor).
+double GFNFF::hbBasicityFactor(int i, const std::vector<int>& pi_fragments, const std::vector<std::vector<int>>& neighbors) const
+{
+    const auto& bs = hbBasicityScales();
+    const int z = m_atoms[i];
+    if (z <= 0 || z >= 87) return 1.0;
+    if (z == 7 && m_hb_bas_conj_n >= 0.0 && neighbors[i].size() == 3 && pi_fragments[i] > 0)
+        return m_hb_bas_conj_n;
+    return bs[z];
+}
+
 void GFNFF::refreshCutoffs()
 {
     static_assert(GFNFFCutoffs::kD4BuildBohr == D4ParameterGenerator::PAIR_BUILD_CUTOFF_BOHR, "D4 build radius");
@@ -2983,6 +3036,11 @@ GFNFF::HBDetectInputs GFNFF::prepareHBDetectInputs(const Vector& charges) const
             double phi_deg = curcuma_acos(std::clamp(cos_phi, -1.0, 1.0)) * 180.0 / M_PI;
             if (phi_deg < 150.0 && charges[i] > -0.4) in.basicity[i] = 1.46;
         }
+    }
+    {   // Claude Generated (Dec 2026): -gfnff.hb_basicity_scale
+        hbBasicityScales();
+        for (int i = 0; i < n; ++i)
+            in.basicity[i] *= hbBasicityFactor(i, topo_info.pi_fragments, topo_info.neighbor_lists);
     }
     const bool amideh_order_bug = m_parameters.value("amideh_acidity_order_bug", false);
     for (int i = 0; i < n; ++i) {
@@ -7644,6 +7702,109 @@ bool GFNFF::initializeForceField()
             if (coul_s != 1.0 && !m_solvent.empty() && m_solvent != "none")
                 throw std::runtime_error("GFN-FF: coulomb_scale != 1 is not supported with an implicit solvent");
             m_workspace->setRepulsionScale(rep_s);
+            m_workspace->setXBondEnabled(m_parameters.value("xbond", true));
+            // region atoms (1-based list with ranges) of pair_repulsion_region; empty vector when the parameter is empty
+            auto parseRegion = [this]() {
+                std::vector<char> region;
+                const std::string rspec = m_parameters.value("pair_repulsion_region", std::string());
+                if (rspec.empty()) return region;
+                region.assign(m_atomcount, 0);
+                std::stringstream rs(rspec);
+                std::string tok;
+                while (std::getline(rs, tok, ',')) {
+                    if (tok.empty()) continue;
+                    const auto dash = tok.find('-');
+                    const int lo = std::stoi(tok.substr(0, dash)), hi = dash == std::string::npos ? lo : std::stoi(tok.substr(dash + 1));
+                    if (lo < 1 || hi < lo || hi > m_atomcount)
+                        throw std::runtime_error("GFN-FF: pair_repulsion_region: invalid range '" + tok + "'");
+                    for (int a = lo - 1; a < hi; ++a) region[a] = 1;
+                }
+                return region;
+            };
+            {
+                // Claude Generated (Dec 2026): PARAM pair_repulsion "El1-El2:A:b;..." (A kcal/mol, b 1/Angstrom)
+                const std::string spec = m_parameters.value("pair_repulsion", std::string());
+                if (!spec.empty()) {
+                    // Merge Dec 20, 2026 (revgfnff): the fragment ids are those of the set-up topology; a react transition
+                    // (proton transfer, bond formation) would leave them stale and add the term between newly bonded atoms.
+                    if (m_topology_mode == "react")
+                        throw std::runtime_error("GFN-FF: pair_repulsion is not supported with topology_mode react (fragment ids are fixed at set-up)");
+                    std::vector<int> classes; // element class index by Z
+                    std::map<int, int> zclass;
+                    struct Row { int zi, zj; double a, b; int cls; }; // cls: -1 all, 0 inside, 1 cross, 2 outside
+                    std::vector<Row> rows;
+                    auto zOf = [](const std::string& s) {
+                        for (int z = 1; z < static_cast<int>(Elements::ElementAbbr.size()); ++z)
+                            if (Elements::ElementAbbr[z] == s) return z;
+                        throw std::runtime_error("GFN-FF: pair_repulsion: unknown element '" + s + "'");
+                    };
+                    std::stringstream ss(spec);
+                    std::string item;
+                    while (std::getline(ss, item, ';')) {
+                        if (item.empty()) continue;
+                        const auto c1 = item.find(':'), c2 = item.find(':', c1 == std::string::npos ? 0 : c1 + 1), dash = item.find('-');
+                        if (c1 == std::string::npos || c2 == std::string::npos || dash == std::string::npos || dash > c1)
+                            throw std::runtime_error("GFN-FF: pair_repulsion: expected El1-El2:A:b[:i|x|o], got '" + item + "'");
+                        const auto c3 = item.find(':', c2 + 1);
+                        int cls = -1;
+                        if (c3 != std::string::npos) {
+                            const std::string sc = item.substr(c3 + 1);
+                            if (sc == "i") cls = 0; else if (sc == "x") cls = 1; else if (sc == "o") cls = 2;
+                            else throw std::runtime_error("GFN-FF: pair_repulsion: scope must be i, x or o in '" + item + "'");
+                        }
+                        Row r{ zOf(item.substr(0, dash)), zOf(item.substr(dash + 1, c1 - dash - 1)),
+                               std::stod(item.substr(c1 + 1, c2 - c1 - 1)), std::stod(item.substr(c2 + 1, c3 == std::string::npos ? std::string::npos : c3 - c2 - 1)), cls };
+                        if (!std::isfinite(r.a) || !std::isfinite(r.b) || r.b <= 0.0)
+                            throw std::runtime_error("GFN-FF: pair_repulsion: A must be finite and b > 0 in '" + item + "'");
+                        rows.push_back(r);
+                        for (int z : { r.zi, r.zj }) if (!zclass.count(z)) { int k = static_cast<int>(zclass.size()); zclass[z] = k; }
+                    }
+                    const int nt = static_cast<int>(zclass.size());
+                    constexpr double kcal2eh = 1.0 / 627.5094740631, bohr = 0.529177210903;
+                    std::vector<double> A(3 * nt * nt, 0.0), Bt(3 * nt * nt, 0.0);
+                    for (const auto& r : rows) {
+                        const int ci = zclass[r.zi], cj = zclass[r.zj];
+                        for (int cl = 0; cl < 3; ++cl) {
+                            if (r.cls >= 0 && r.cls != cl) continue;
+                            for (auto [x, y] : { std::pair<int,int>{ ci, cj }, { cj, ci } }) {
+                                A[(cl * nt + x) * nt + y] = r.a * kcal2eh;
+                                Bt[(cl * nt + x) * nt + y] = r.b * bohr; // 1/Angstrom -> 1/Bohr
+                            }
+                        }
+                    }
+                    const auto& topo_x = getCachedTopology();
+                    std::vector<int> type(m_atomcount, -1), frag(m_atomcount, 0);
+                    for (int i = 0; i < m_atomcount; ++i) {
+                        auto it = zclass.find(m_atoms[i]);
+                        if (it != zclass.end()) type[i] = it->second;
+                        if (i < static_cast<int>(topo_x.fraglist.size())) frag[i] = topo_x.fraglist[i];
+                    }
+                    std::vector<char> region = parseRegion();
+                    m_workspace->setPairRepulsionExtra(std::move(type), std::move(frag), nt, std::move(A), std::move(Bt), std::move(region));
+                    if (CurcumaLogger::get_verbosity() >= 1)
+                        CurcumaLogger::warn("GFN-FF: pair_repulsion '" + spec + "' adds an intermolecular repulsion (opt-in, deviates from the reference parametrisation); fragment ids from the topology at set-up");
+                }
+            }
+            {
+                // Claude Generated (Dec 2026): scoped H-bond factors, see FFWorkspace::setHBondScopeScales
+                const double f_in = m_parameters.value("hb_scale_inside", 1.0), f_x = m_parameters.value("hb_scale_cross", 1.0),
+                             f_out = m_parameters.value("hb_scale_outside", 1.0);
+                for (double v : { f_in, f_x, f_out })
+                    if (!std::isfinite(v) || v < 0.0)
+                        throw std::runtime_error("GFN-FF: hb_scale_inside/_cross/_outside must be finite and >= 0");
+                if (f_in != 1.0 || f_x != 1.0 || f_out != 1.0) {
+                    std::vector<char> region = parseRegion();
+                    if (region.empty())
+                        region.assign(m_atomcount, 0);   // no region: every triple is of class outside
+                    m_workspace->setHBondScopeScales(std::move(region), f_in, f_x, f_out);
+                    // Merge Dec 20, 2026 (revgfnff): like hb_scale, the factors act on the GFN-FF H-bond kernel (incl. the
+                    // hb_cooperativity factor) only; the rev terms hb_coop_term and hb_qassist are own components and stay unscaled.
+                    if (CurcumaLogger::get_verbosity() >= 1 && m_rev_settings.enabled)
+                        CurcumaLogger::warn("GFN-FF: hb_scale_inside/_cross/_outside do not scale the rev H-bond terms hb_coop_term and hb_qassist (own components)");
+                    if (CurcumaLogger::get_verbosity() >= 1)
+                        CurcumaLogger::warn(fmt::format("GFN-FF: H-bond factors inside {} / cross {} / outside {} (opt-in, deviates from the reference parametrisation)", f_in, f_x, f_out));
+                }
+            }
             m_workspace->setDispersionScale(disp_s);
             m_workspace->setCoulombScale(coul_s);
         }
@@ -13587,6 +13748,12 @@ std::vector<GFNFFHydrogenBond> GFNFF::detectHydrogenBondsNative(const Vector& ch
         }
     }
 
+    {   // Claude Generated (Dec 2026): -gfnff.hb_basicity_scale, after all basicity overrides
+        hbBasicityScales();
+        for (int i = 0; i < m_atomcount; ++i)
+            current_basicity[i] *= hbBasicityFactor(i, topo_info.pi_fragments, topo_info.neighbor_lists);
+    }
+
     // Overrides for acidity (amide scaling)
     // Claude Generated (Sep 2026): the reference (gfnff_ini.f90:793-798) resets hbaci(i) and
     // scales hbaci(nb(1,i)) in the SAME loop, so the 0.8 of an amide H survives only when its
@@ -15903,12 +16070,12 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
 
         // Phase 2.2: Aromaticity detection (Hückel 4n+2 rule)
         // Simplified: 6-membered rings in pi-systems are aromatic
-        if (topo_info.ring_sizes[i] == 6 && topo_info.pi_fragments[i] > 0 && topo_info.hybridization[i] == 2) {
+        if (topo_info.ring_sizes[i] == 6 && topo_info.pi_fragments[i] > 0 && topo_info.hybridization[i] > 0) {
             topo_info.is_aromatic[i] = true;
         }
         // 5-membered rings with heteroatoms (pyrrole, furan) are also aromatic
         else if (topo_info.ring_sizes[i] == 5 && topo_info.pi_fragments[i] > 0) {
-            if ((z == 7 || z == 8 || z == 16) && topo_info.hybridization[i] == 2) {
+            if ((z == 7 || z == 8 || z == 16) && topo_info.hybridization[i] > 0) {
                 topo_info.is_aromatic[i] = true;
             }
         }

@@ -44,6 +44,8 @@
 #include "qm_methods/eht_method.h"
 #include "qm_methods/external_gfnff_method.h"
 #include "qm_methods/native_xtb_method.h"
+#include "qm_methods/xtb_pair_method.h"
+#include "hybrid_method.h"
 #include "qm_methods/gfnff_method.h"
 #include "qm_methods/nddo_method.h"
 #include "ml_methods/deltaml_method.h"
@@ -818,6 +820,24 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
         if (!src.empty() && src != "eeq")
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("charge_source = ") + src;
     }
+    // feature/hybrid-qmmm-gfnff (Dec 2026; merged into revgfnff Dec 20, 2026): scoped H-bond factors, xbond = false,
+    // hb_basicity_scale and pair_repulsion exist only in the CPU workspace / CPU HB set-up. Also with rev_gpu_hybrid
+    // (rev_host) they force the counted CPU fallback: the hybrid's device HB/XB and repulsion kernels do not apply them.
+    for (const char* key : { "hb_scale_inside", "hb_scale_cross", "hb_scale_outside" })
+        if (scaleFactor(key) != 1.0)
+            cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + fmt::format("{} = {}", key, scaleFactor(key));
+    auto gfnffValue = [&gfnff_config](const char* key) -> const json* {
+        if (gfnff_config.contains("gfnff") && gfnff_config["gfnff"].is_object() && gfnff_config["gfnff"].contains(key))
+            return &gfnff_config["gfnff"][key];
+        if (gfnff_config.contains(key))
+            return &gfnff_config[key];
+        return nullptr;
+    };
+    if (const json* v = gfnffValue("xbond"); v && v->is_boolean() && !v->get<bool>())
+        cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("xbond = false");
+    for (const char* key : { "hb_basicity_scale", "pair_repulsion" })
+        if (const json* v = gfnffValue(key); v && v->is_string() && !v->get<std::string>().empty())
+            cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string(key);
     if (gpu != "none" && !cpu_only_scale.empty()) {
         CurcumaLogger::warn("GFN-FF: " + cpu_only_scale + " is implemented on the CPU only; using CPU");
         curcuma::reportGpuFallback("GFN-FF: a CPU-only setting or term-scale factor (" + cpu_only_scale + ") is not applied by the GPU path, calculation on the CPU", gpu);   // "term-scale": category key read by pbc_xtb_gpu_combinations (devel A11)
@@ -878,6 +898,18 @@ const std::vector<MethodDescriptor>& MethodFactory::methodTable()
         { {"gfn2"}, "Quantum Methods (native)", "GFN2-xTB, native SCF (canonical; -gpu cuda|rocm|vulkan)",
           always, {{"Native xTB", always}},
           [](const std::string&, const json& c) { return createGFN2(c); } },
+        { {"gfn2-pairs"}, "Quantum Methods (native)", "GFN2-xTB as pair decomposition of separate molecules (approximation, parallel, CPU)",
+          always, {{"Native xTB", always}},
+          [](const std::string&, const json& c) -> std::unique_ptr<ComputationalMethod> { return std::make_unique<PairXtbMethod>(curcuma::xtb::MethodType::GFN2, c); } },
+        { {"gfn2-in-gfnff"}, "Quantum Methods (native)", "GFN2-xTB region inside a GFN-FF system (subtractive QM/MM, mechanical embedding; -xtb.hybrid_qm_atoms)",
+          always, {{"Native xTB + GFN-FF", always}},
+          [](const std::string&, const json& c) -> std::unique_ptr<ComputationalMethod> { return std::make_unique<HybridMethod>(curcuma::xtb::MethodType::GFN2, c); } },
+        { {"gfn1-in-gfnff"}, "Quantum Methods (native)", "GFN1-xTB region inside a GFN-FF system (subtractive QM/MM, mechanical embedding; -xtb.hybrid_qm_atoms)",
+          always, {{"Native xTB + GFN-FF", always}},
+          [](const std::string&, const json& c) -> std::unique_ptr<ComputationalMethod> { return std::make_unique<HybridMethod>(curcuma::xtb::MethodType::GFN1, c); } },
+        { {"gfn1-pairs"}, "Quantum Methods (native)", "GFN1-xTB as pair decomposition of separate molecules (approximation, parallel, CPU)",
+          always, {{"Native xTB", always}},
+          [](const std::string&, const json& c) -> std::unique_ptr<ComputationalMethod> { return std::make_unique<PairXtbMethod>(curcuma::xtb::MethodType::GFN1, c); } },
         { {"gfn1"}, "Quantum Methods (native)", "GFN1-xTB, native SCF (canonical; -gpu cuda|rocm|vulkan)",
           always, {{"Native xTB", always}},
           [](const std::string&, const json& c) { return createGFN1(c); } },

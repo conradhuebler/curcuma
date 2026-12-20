@@ -1,0 +1,10 @@
+# Follow-up of the two FD values above the 1e-6 Eh/A gate (q50_k3_fdloc.py, q50_k3_followup.py, q50_k6_split.py), Dec 20, 2026
+# K3 gfnff NH3-H2O, top 3 components |g - g_FD| (h = 1e-4 A), NEW = merge binary, REF = release_m 477e49a0:
+plain gfnff NEW ['4.4e-05 atom4 c2', '4.3e-05 atom3 c1', '3.1e-05 atom1 c2']
+plain gfnff REF ['4.4e-05 atom4 c2', '4.3e-05 atom3 c1', '3.1e-05 atom1 c2']
+gfnff switches NEW ['4.4e-05 atom4 c2', '4.3e-05 atom3 c1', '3.1e-05 atom1 c2']
+gfnff orbit NEW ['2.3e-08 atom6 c0', '2.2e-08 atom7 c0', '1.8e-08 atom1 c0']
+gfnff orbit + switches NH3-H2O: natoms 7, 21 components, max |g - g_FD| = 2.336e-08 Eh/A
+# K6 gfn2-in-gfnff worst component atom 1 y: h=2e-4 2.242e-06, h=1e-4 2.252e-06, h=5e-5 2.255e-06, Richardson 2.255e-06 Eh/A
+# split atom 1 y (h = 1e-4): gfnff all 7.1e-10, gfnff region 7.4e-10, gfn2 region 2.252e-06, gfn2 all 9.506e-07 Eh/A
+# REF binary, same: gfn2 region 2.252e-06, gfn2 all 9.506e-07 Eh/A (pre-existing in native GFN2, not the hybrid)

@@ -1184,6 +1184,18 @@ public:
     // Term enable flags (match ForceField flags)
     void setDispersionEnabled(bool v) { m_dispersion_enabled = v; }
     void setHBondEnabled(bool v) { m_hbond_enabled = v; }
+    /// Claude Generated (Dec 2026): false skips the halogen-bond term only (PARAM gfnff.xbond), the H-bond term stays; CPU only, plugin ABI 48.
+    void setXBondEnabled(bool v) { m_xbond_enabled = v; }
+    /// Claude Generated (Dec 2026): scoped H-bond factors (PARAMs gfnff.hb_scale_inside/_cross/_outside with
+    /// pair_repulsion_region). A triple counts as inside when donor A and acceptor B are both in the region, cross when
+    /// one is, outside otherwise; its energy, gradient and virial are multiplied by hb_scale times the factor of its class.
+    /// The triples are stable-sorted by class (workspace copy only) and the unchanged kernel runs per class range. CPU only, ABI 48.
+    void setHBondScopeScales(std::vector<char> region, double s_in, double s_cross, double s_out)
+    {
+        m_hbs_region = std::move(region); m_hbs_f[0] = s_in; m_hbs_f[1] = s_cross; m_hbs_f[2] = s_out;
+        m_hbs_active = !m_hbs_region.empty() && (s_in != 1.0 || s_cross != 1.0 || s_out != 1.0);
+        sortHBondsByScope();
+    }
     void setRepulsionEnabled(bool v) { m_repulsion_enabled = v; }
     void setCoulombEnabled(bool v) { m_coulomb_enabled = v; }
 
@@ -1533,6 +1545,18 @@ public:
     ///    constrained minimum, so the fixed-charge gradient times s is still the full gradient.
     /// Call before the first calculate() (the tail is scaled when GFNFF sets it).
     void setRepulsionScale(double s) { m_repulsion_scale = s; }
+    /// Claude Generated (Dec 2026): opt-in extra intermolecular pair repulsion E = A exp(-b r) on the non-bonded
+    /// repulsion pairs (PARAM gfnff.pair_repulsion, docs/REV_GFNFF_TODO.md entry 44). type[i] = element class of atom i
+    /// (-1 = none), frag[i] = fragment id, a_eh/b_bohr = ntype x ntype tables (Eh, 1/Bohr); pairs of one fragment are
+    /// skipped. CPU only, plugin ABI 47. An empty table switches it off.
+    /// region[i] != 0 marks the atoms of a region. a_eh/b_bohr hold 3 tables (pair class 0 inside-inside, 1 inside-outside,
+    /// 2 outside-outside; without a region every pair is class 2), each ntype x ntype.
+    void setPairRepulsionExtra(std::vector<int> type, std::vector<int> frag, int ntype,
+                               std::vector<double> a_eh, std::vector<double> b_bohr, std::vector<char> region = {})
+    {
+        m_prx_type = std::move(type); m_prx_frag = std::move(frag); m_prx_n = ntype;
+        m_prx_a = std::move(a_eh); m_prx_b = std::move(b_bohr); m_prx_region = std::move(region);
+    }
     void setDispersionScale(double s) { m_dispersion_scale = s; }
     void setCoulombScale(double s) { m_coulomb_scale = s; }
 
@@ -1656,6 +1680,12 @@ private:
     // Term-enable flags
     bool m_dispersion_enabled = true;
     bool m_hbond_enabled = true;
+    bool m_xbond_enabled = true;
+    std::vector<char> m_hbs_region;           ///< setHBondScopeScales: region mask
+    double m_hbs_f[3] = { 1.0, 1.0, 1.0 };    ///< factors of the classes inside, cross, outside
+    bool m_hbs_active = false;
+    int m_hbs_end[3] = { 0, 0, 0 };           ///< end index of each class in the sorted m_hbonds
+    void sortHBondsByScope();                 ///< stable partition of m_hbonds by class, fills m_hbs_end
     bool m_repulsion_enabled = true;
     bool m_coulomb_enabled = true;
     bool m_host_hybrid = false;   ///< Nov 2026: host part of the revgfnff GPU hybrid (setHostHybridTerms)
@@ -1754,6 +1784,10 @@ private:
     bool m_hb_cross_on = false;               ///< HB-X: setHBCrossing (plugin ABI 28)
     bool m_user_record_hb = false;            ///< HB-X: recording requested by setRecordHBondEnergies (m_record_hb_energies may be forced on)
     double m_hb_cross_h0 = 1.0, m_hb_cross_thr1 = 0.0, m_hb_cross_thr2 = 0.0, m_xb_cross_thr2 = 0.0;
+    std::vector<int> m_prx_type, m_prx_frag;  ///< setPairRepulsionExtra: element class and fragment id per atom
+    std::vector<char> m_prx_region;           ///< optional region mask (cross pairs only)
+    std::vector<double> m_prx_a, m_prx_b;     ///< A (Eh), b (1/Bohr), ntype x ntype
+    int m_prx_n = 0;
     double m_repulsion_scale = 1.0;           ///< term-scale diagnostic factors (setRepulsionScale, ...); 1.0 = reference, plugin ABI 7
     double m_dispersion_scale = 1.0;
     double m_coulomb_scale = 1.0;
@@ -2095,6 +2129,7 @@ private:
     /// COOP = false is the former kernel statement for statement; COOP = true adds the hb_cooperativity factor
     template <bool VIRIAL, bool COOP> void calcHydrogenBondsImpl(int p);
     template <bool VIRIAL> void calcHydrogenBondsDispatch(int p);  ///< picks the COOP instantiation from m_hb_coop
+    void calcHydrogenBondsScaledBy(int p, double s);  ///< the unchanged kernel on the partition range, contributions times s
     void calcHydrogenBondsScaled(int p);  ///< hb_scale != 1: the unchanged kernel, then its contributions times s
     enum class ScaledTerm { Repulsion, Dispersion, Coulomb };
     /// term-scale != 1 (Nov 2026): runs `kernel` (the unchanged calc*Impl), then multiplies what it added to the

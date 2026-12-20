@@ -296,6 +296,7 @@ void XTB::calculateGradient()
             const double dz_ij = xyz[3*iat+2] - xyz[3*jat+2];
             const double r2    = dx_ij*dx_ij + dy_ij*dy_ij + dz_ij*dz_ij;
             if (r2 < 1.0e-12) continue;
+            if (m_fs_gmask && m_fs_fid_g[iat] != m_fs_fid_g[jat]) continue;
             const double r     = std::sqrt(r2);
 
             const int zi = m_basis.z[iat];
@@ -622,7 +623,8 @@ void XTB::calculateGradient()
 
                 // dγ/dr = −r^{g−2}·γ^{g+1};  force scalar: q_is·q_js·dγ/dr
                 const double dgamma_dr = -std::pow(r1, gexp - 2.0) * std::pow(gamma, gexp + 1.0);
-                const double force     = m_wfn.q_sh(is) * m_wfn.q_sh(js) * dgamma_dr;
+                const double fs_scale  = (m_fs_na > 0 && (iat < m_fs_na) != (jat < m_fs_na)) ? m_fs_lambda : 1.0;
+                const double force     = fs_scale * m_wfn.q_sh(is) * m_wfn.q_sh(js) * dgamma_dr;
 
                 // dγ/dR_iat[k] = dgamma_dr · (R_iat − R_jat)[k] / r1
                 // G_iat += q_is·q_js·dgamma_dr · (R_iat−R_jat)
@@ -688,6 +690,7 @@ void XTB::calculateGradient()
                 const double g7 = g5 * g1 * g1;
 
                 const double rr_dmp = 0.5 * (m_mp_mrad[iat] + m_mp_mrad[jat]);
+                const double fs_scale = (m_fs_na > 0 && (iat < m_fs_na) != (jat < m_fs_na)) ? m_fs_lambda : 1.0;
 
                 const double fdmp3 = 1.0 / (1.0 + 6.0 * std::pow(rr_dmp * g1, mp_dmp3));
                 const double fdmp5 = 1.0 / (1.0 + 6.0 * std::pow(rr_dmp * g1, mp_dmp5));
@@ -714,8 +717,8 @@ void XTB::calculateGradient()
                 // fddr_SD: ∂E_SD/∂mrad (same value added to both iat and jat)
                 const double fddr_sd = 3.0 * diff_sd * mp_dmp3 * fdmp3 * g3
                                      * (fdmp3 / rr_dmp) * std::pow(rr_dmp * g1, mp_dmp3);
-                dEdr_mp(iat) += fddr_sd;
-                dEdr_mp(jat) += fddr_sd;
+                dEdr_mp(iat) += fs_scale * fddr_sd;
+                dEdr_mp(jat) += fs_scale * fddr_sd;
 
                 // ── DD (dipole-dipole) ────────────────────────────────────────────
                 const double dpidpj = m_wfn.dp_at(0,iat)*m_wfn.dp_at(0,jat)
@@ -737,8 +740,8 @@ void XTB::calculateGradient()
 
                 const double fddr_dd = 3.0 * edd * mp_dmp5 * fdmp5 * g5
                                      * (fdmp5 / rr_dmp) * std::pow(rr_dmp * g1, mp_dmp5);
-                dEdr_mp(iat) += fddr_dd;
-                dEdr_mp(jat) += fddr_dd;
+                dEdr_mp(iat) += fs_scale * fddr_dd;
+                dEdr_mp(jat) += fs_scale * fddr_dd;
 
                 // ── SQ (charge-quadrupole) ────────────────────────────────────────
                 // qp_at packing: (xx=0, xy=1, yy=2, xz=3, yz=4, zz=5)
@@ -770,10 +773,11 @@ void XTB::calculateGradient()
 
                 const double fddr_sq = eq * 3.0 * mp_dmp5 * fdmp5 * g5
                                      * (fdmp5 / rr_dmp) * std::pow(rr_dmp * g1, mp_dmp5);
-                dEdr_mp(iat) += fddr_sq;
-                dEdr_mp(jat) += fddr_sq;
+                dEdr_mp(iat) += fs_scale * fddr_sq;
+                dEdr_mp(jat) += fs_scale * fddr_sq;
 
                 // ── Apply forces (Newton's 3rd law) ───────────────────────────────
+                gx *= fs_scale; gy *= fs_scale; gz *= fs_scale;
                 m_gradient(iat, 0) += gx;  m_gradient(jat, 0) -= gx;
                 m_gradient(iat, 1) += gy;  m_gradient(jat, 1) -= gy;
                 m_gradient(iat, 2) += gz;  m_gradient(jat, 2) -= gz;

@@ -206,9 +206,19 @@
 //      m_p2reg_pairs, m_thin_hook_fallbacks, m_localinv_hook_sig and the soft contacts (FragSoftContact) instead of the
 //      Laplacian pointer; GFNFF m_frag_soft_L (Matrix) became m_frag_soft_contacts (Claude Generated).
 
+// Numbers 46-48 of branch feature/hybrid-qmmm-gfnff (built on the large-systems ABI 45; merged Dec 20, 2026; they
+// name other layouts than the revgfnff numbers 46-48 above):
+// 46 = Dec 19 2026, XTB gained m_frag_opts and the m_fs_* fragment-mode members (xtb.fragment_mode).
+// 47 = Dec 19 2026, FFWorkspace gained m_prx_* (gfnff.pair_repulsion, extra intermolecular pair repulsion).
+// 48 = Dec 19 2026, FFWorkspace gained m_xbond_enabled (gfnff.xbond); also, without a number of its own, the
+//      m_hbs_* members of the scoped H-bond factors (FFWorkspace) and m_hb_bas_scale/m_hb_bas_conj_n
+//      (gfnff.hb_basicity_scale, GFNFF).
+// 54 = Dec 20, 2026, merge of origin/feature/hybrid-qmmm-gfnff (ABI 48 there) into revgfnff (ABI 53): the core holds
+//      the union of both member sets (revgfnff 53 plus hybrid 46-48), the number is raised past both (Claude Generated).
+
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 53
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 54
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

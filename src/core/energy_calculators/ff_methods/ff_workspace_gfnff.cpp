@@ -2072,6 +2072,29 @@ void FFWorkspace::calcNonbondedRepulsionImpl(int p)
         acc.energy.nonbonded_rep += base_energy;
         CURCUMA_PAIR_DUMP_PRINT("PAIRE repn {:4d} {:4d} {:+.12f}\n", rep.i + 1, rep.j + 1, base_energy);  // Claude Generated (Nov 2026, sugar diagnosis)
 
+        // Claude Generated (Dec 2026): opt-in intermolecular pair repulsion A exp(-b r), setPairRepulsionExtra()
+        if (m_prx_n > 0) {
+            const int ti = m_prx_type[rep.i], tj = m_prx_type[rep.j];
+            if (ti >= 0 && tj >= 0 && m_prx_frag[rep.i] != m_prx_frag[rep.j]) {
+                // pair class: 0 both inside the region, 1 one inside, 2 both outside (no region: every pair is class 2)
+                const int cls = m_prx_region.empty() ? 2 : (m_prx_region[rep.i] != m_prx_region[rep.j] ? 1 : (m_prx_region[rep.i] ? 0 : 2));
+                const int ix = (cls * m_prx_n + ti) * m_prx_n + tj;
+                const double a = m_prx_a[ix];
+                if (a != 0.0) {
+                    const double b = m_prx_b[ix];
+                    const double e_x = a * std::exp(-b * rij);
+                    acc.energy.nonbonded_rep += e_x;
+                    if (m_do_gradient) {
+                        Eigen::Vector3d gx = (-b * e_x / rij) * rij_vec;
+                        acc.gradient.row(rep.i) += gx.transpose();
+                        acc.gradient.row(rep.j) -= gx.transpose();
+                        if constexpr (VIRIAL)
+                            virialPair(acc.virial.repulsion, rij_vec, gx);
+                    }
+                }
+            }
+        }
+
         if (m_do_gradient) {
             Eigen::Vector3d grad = dEdr * rij_vec / rij;
             acc.gradient.row(rep.i) += grad.transpose();
@@ -5183,6 +5206,19 @@ void FFWorkspace::calcHydrogenBondsDispatch(int p)
 
 void FFWorkspace::calcHydrogenBonds(int p)
 {
+    if (m_hbs_active) {  // scoped factors (Dec 2026): the kernel runs once per class range of this partition
+        const auto full = m_partitions[p].hbonds;
+        int start = 0;
+        for (int g = 0; g < 3; ++g) {
+            const int lo = std::max(full.first, start), hi = std::min(full.second, m_hbs_end[g]);
+            start = m_hbs_end[g];
+            if (lo >= hi) continue;
+            m_partitions[p].hbonds = { lo, hi };
+            calcHydrogenBondsScaledBy(p, m_hb_scale * m_hbs_f[g]);
+        }
+        m_partitions[p].hbonds = full;
+        return;
+    }
     if (m_hb_scale != 1.0) {  // hb_scale diagnostic (Nov 2026): the 1.0 path below stays the former code
         calcHydrogenBondsScaled(p);
         return;
@@ -5200,10 +5236,11 @@ void FFWorkspace::calcHydrogenBonds(int p)
 // prefactor, so this is exactly the energy s * E_HB with its consistent gradient and virial. Not touched: the HB
 // detection (same triples, pair-energy filter on the unscaled E_HB), the HB-CN modulation of the X-H bond
 // strength (calcBonds, bond energy and its CN chain rule), the halogen bonds, the counts.
-void FFWorkspace::calcHydrogenBondsScaled(int p)
+void FFWorkspace::calcHydrogenBondsScaled(int p) { calcHydrogenBondsScaledBy(p, m_hb_scale); }
+
+void FFWorkspace::calcHydrogenBondsScaledBy(int p, double s)
 {
     auto& acc = m_accumulators[p];
-    const double s = m_hb_scale;
     const FFEnergyComponents e0 = acc.energy;
     const bool grad = m_do_gradient;
     GeoGradMatrix g0, ghb0;

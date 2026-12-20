@@ -72,6 +72,7 @@ void FFWorkspace::setInteractionLists(GFNFFParameterSet&& params)
 
     m_hbonds = std::move(params.hbonds);
     ++m_hb_list_version;  // M4 (Nov 17, 2026): device copy of the rev H-bond candidates is stale
+    sortHBondsByScope();  // merge Dec 20, 2026: scoped H-bond factors need the class order (no-op when off)
     if (m_record_hb_energies)
         m_hb_triple_energy.assign(m_hbonds.size(), 0.0);
     m_xbonds = std::move(params.xbonds);
@@ -294,10 +295,28 @@ std::vector<std::pair<std::string, size_t>> FFWorkspace::memoryReport() const
     return r;
 }
 
+// Claude Generated (Dec 2026): class of a triple for the scoped H-bond factors: 0 donor and acceptor in the region,
+// 1 one of them, 2 neither (also without a region).
+void FFWorkspace::sortHBondsByScope()
+{
+    m_hbs_end[0] = m_hbs_end[1] = m_hbs_end[2] = static_cast<int>(m_hbonds.size());
+    if (!m_hbs_active) return;
+    ++m_hb_list_version;  // the order of m_hbonds changes (M4 device copy of the rev H-bond candidates)
+    auto cls = [this](const GFNFFHydrogenBond& h) {
+        const bool a = m_hbs_region[h.i] != 0, b = m_hbs_region[h.k] != 0;
+        return (a && b) ? 0 : ((a || b) ? 1 : 2);
+    };
+    std::stable_sort(m_hbonds.begin(), m_hbonds.end(), [&](const GFNFFHydrogenBond& x, const GFNFFHydrogenBond& y) { return cls(x) < cls(y); });
+    int c[3] = { 0, 0, 0 };
+    for (const auto& h : m_hbonds) ++c[cls(h)];
+    m_hbs_end[0] = c[0]; m_hbs_end[1] = c[0] + c[1]; m_hbs_end[2] = c[0] + c[1] + c[2];
+}
+
 void FFWorkspace::updateHBonds(const std::vector<GFNFFHydrogenBond>& hbonds)
 {
     m_hbonds = hbonds;
     ++m_hb_list_version;  // M4 (Nov 17, 2026)
+    sortHBondsByScope();
     if (m_record_hb_energies)
         m_hb_triple_energy.assign(m_hbonds.size(), 0.0);
     // Re-partition HB ranges only
@@ -925,7 +944,7 @@ void FFWorkspace::executeGFNFF(int p)
     // HB/XB three-body terms (device terms in the GPU hybrid; the HB list itself stays, see setHostHybridTerms)
     if (m_hbond_enabled && !m_host_hybrid) {
         t = tic(); calcHydrogenBonds(p); timings.hbond = toc(t);
-        t = tic(); calcHalogenBonds(p);  timings.xbond = toc(t);
+        if (m_xbond_enabled) { t = tic(); calcHalogenBonds(p);  timings.xbond = toc(t); }
         calcHBCrossing(p);   // HB-X (Nov 2026): pressure crossing estimator, virial only (separate pass, kernels untouched)
         calcXBCrossing(p);
     }
@@ -1499,6 +1518,10 @@ void FFWorkspace::swapState(TopologyState& st)
     std::swap(m_coulombs, st.coulombs);
     std::swap(m_hbonds, st.hbonds);
     ++m_hb_list_version;  // M4 (Nov 17, 2026)
+    // Merge Dec 20, 2026 (hybrid-qmmm-gfnff into revgfnff): the corner lists are built unsorted and m_hbs_end is one
+    // set for the workspace, so the scoped H-bond factors re-partition the swapped-in list (stable sort, off = no-op).
+    if (m_hbs_active)
+        sortHBondsByScope();
     std::swap(m_xbonds, st.xbonds);
     std::swap(m_atm_triples, st.atm_triples);
     std::swap(m_batm_triples, st.batm_triples);

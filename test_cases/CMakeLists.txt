@@ -1673,6 +1673,27 @@ if(Python3_Interpreter_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_ppcg_guards.py
                      $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR})
     set_tests_properties(gfnff_eeq_ppcg_guards PROPERTIES TIMEOUT 600 LABELS "gfnff;eeq")
+    # Claude Generated (Dec 2026): fragment-wise GFN2 (xtb.fragment_mode porth2) and gfn2-pairs on the acetic acid dimer:
+    # pairs = full for two molecules, porth2 energy and gradient (FD), refusals; docs/XTB_FRAGMENTS.md, docs/XTB_PAIRS.md.
+    add_test(NAME xtb_fragments_pairs
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_xtb_fragments.py
+                     $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR})
+    set_tests_properties(xtb_fragments_pairs PROPERTIES TIMEOUT 600 LABELS "gfn2;xtb_native")
+    # Claude Generated (Dec 2026): subtractive QM/MM gfn2-in-gfnff on the acetic acid dimer: energy and gradient equal the
+    # combination of the separate runs, gradient against finite differences, refusals; docs/HYBRID_QM_FF.md.
+    add_test(NAME hybrid_qmff
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_hybrid_qmff.py
+                     $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR})
+    set_tests_properties(hybrid_qmff PROPERTIES TIMEOUT 600 LABELS "gfn2;gfnff;xtb_native")
+    # Claude Generated (Dec 2026): opt-in intermolecular pair repulsion -gfnff.pair_repulsion on a CHCl3 dimer: off = reference,
+    # single molecule unchanged, region switch, malformed specification, finite-difference gradient; docs/REV_GFNFF_TODO.md entry 44.
+    add_test(NAME gfnff_pair_repulsion
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_pair_repulsion.py
+                     $<TARGET_FILE:curcuma>)
+    set_tests_properties(gfnff_pair_repulsion PROPERTIES TIMEOUT 300 LABELS "gfnff")
     # Claude Generated (Nov 2026): EEQ solver sytrf (dsytrf + dsytrs on the augmented matrix, the solve of the Fortran
     # reference) against cholesky on the CPU: energy 1e-10 Eh, Phase-1/Phase-2 and MD charges 1e-10 e; docs/EEQ_SOLVER_CONTROL.md.
     add_test(NAME eeq_sytrf_cpu

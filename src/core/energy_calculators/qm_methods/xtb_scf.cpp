@@ -610,6 +610,124 @@ bool XTB::solveEigen(const Matrix& F, const Matrix& S)
     const int nao = m_basis.nao;
     m_wfn.W_valid = false;            // only the purification path supplies W directly
 
+    // PROTOTYPE fragment-wise SCF (Claude Generated): in the masked fragment modes F and S have no inter-fragment
+    // blocks, so every fragment is diagonalised on its own (parallel over fragments); occupations are global
+    // (same Fermi level / lowest-orbital filling as the dense path), the density is built block by block.
+    if (m_fs_blocksolve && !openShell() && static_cast<int>(m_fs_fid_g.size()) == m_atomcount) {
+        int nf = 0;
+        for (int f : m_fs_fid_g) nf = std::max(nf, f + 1);
+        std::vector<std::vector<int>> aos(nf);
+        for (int sh = 0; sh < m_basis.nsh; ++sh)
+            for (int k = 0; k < m_basis.nao_sh[sh]; ++k)
+                aos[m_fs_fid_g[m_basis.sh2at[sh]]].push_back(m_basis.iao_sh[sh] + k);
+        std::vector<Eigen::MatrixXd> Cb(nf);
+        std::vector<Eigen::VectorXd> eb(nf);
+        std::vector<char> okb(nf, 1);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) if (nf > 1)
+#endif
+        for (int f = 0; f < nf; ++f) {
+            const int n = static_cast<int>(aos[f].size());
+            Eigen::MatrixXd Fb(n, n), Sb(n, n);
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j) { Fb(i, j) = F(aos[f][i], aos[f][j]); Sb(i, j) = S(aos[f][i], aos[f][j]); }
+            Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::MatrixXd> sol(Fb, Sb);
+            if (sol.info() != Eigen::Success) { okb[f] = 0; continue; }
+            eb[f] = sol.eigenvalues(); Cb[f] = sol.eigenvectors();
+        }
+        bool ok = true;
+        for (char c : okb) ok = ok && c;
+        if (ok) {
+            std::vector<std::array<int, 2>> order;   // (fragment, orbital) of the global ascending list
+            order.reserve(nao);
+            for (int f = 0; f < nf; ++f) for (int j = 0; j < static_cast<int>(eb[f].size()); ++j) order.push_back({ f, j });
+            std::stable_sort(order.begin(), order.end(), [&](const auto& a, const auto& b) { return eb[a[0]](a[1]) < eb[b[0]](b[1]); });
+            m_wfn.eps.resize(nao);
+            for (int r = 0; r < nao; ++r) m_wfn.eps(r) = eb[order[r][0]](order[r][1]);
+            Eigen::VectorXd occ = Eigen::VectorXd::Zero(nao);
+            // Claude Generated: neutral fragments keep their own electron count (no charge transfer between the
+            // separately solved fragments); only if every fragment has an even number of electrons and the
+            // fragment sum equals the total. CURCUMA_FRAGGLOBALOCC=1 restores the global filling.
+            std::vector<double> nel_f(nf, 0.0);
+            bool per_frag = !fragEnv("CURCUMA_FRAGGLOBALOCC") && m_wfn.n0_at.size() == m_atomcount;
+            if (per_frag) {
+                for (int a = 0; a < m_atomcount; ++a) nel_f[m_fs_fid_g[a]] += m_wfn.n0_at(a);
+                double tot = 0.0;
+                for (int f = 0; f < nf; ++f) {
+                    tot += nel_f[f];
+                    if (std::abs(nel_f[f] / 2.0 - std::round(nel_f[f] / 2.0)) > 1e-8) per_frag = false;
+                }
+                if (std::abs(tot - m_wfn.nocc) > 1e-8) per_frag = false;
+            }
+            if (per_frag) {
+                std::vector<int> rank_of_orb;   // global rank -> occupation, filled per fragment below
+                std::vector<std::vector<double>> of(nf);
+                for (int f = 0; f < nf; ++f) {
+                    const int n = static_cast<int>(eb[f].size());
+                    of[f].assign(n, 0.0);
+                    if (m_electronic_temp > 0.0) {
+                        const double kT = m_electronic_temp * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB;
+                        double lo = eb[f].minCoeff() - 1.0, hi = eb[f].maxCoeff() + 1.0;
+                        for (int bisect = 0; bisect < 100; ++bisect) {
+                            const double mu = 0.5 * (lo + hi);
+                            double ns = 0.0;
+                            for (int i = 0; i < n; ++i) ns += 2.0 / (1.0 + std::exp(std::min((eb[f](i) - mu) / kT, 500.0)));
+                            if (ns > nel_f[f]) hi = mu; else lo = mu;
+                            if (hi - lo < 1e-14) break;
+                        }
+                        const double mu = 0.5 * (lo + hi);
+                        for (int i = 0; i < n; ++i) of[f][i] = 2.0 / (1.0 + std::exp(std::min((eb[f](i) - mu) / kT, 500.0)));
+                    } else {
+                        const int no = static_cast<int>(std::lround(nel_f[f] / 2.0));
+                        for (int i = 0; i < no && i < n; ++i) of[f][i] = 2.0;
+                    }
+                }
+                for (int r = 0; r < nao; ++r) occ(r) = of[order[r][0]][order[r][1]];
+                // The final step and the gradient take the lowest nocc global orbitals as occupied. If the per-fragment
+                // filling is not ordered by energy (HOMO of one fragment above the LUMO of another), use the global filling.
+                for (int r = 1; r < nao; ++r)
+                    if (occ(r) > occ(r - 1) + 1e-8) { per_frag = false; occ.setZero(); break; }
+            }
+            if (!per_frag && m_electronic_temp > 0.0) {
+                const double kT = m_electronic_temp * CurcumaUnit::Constants::BOLTZMANN_HARTREE_K_XTB;
+                double mu_lo = m_wfn.eps.minCoeff() - 1.0, mu_hi = m_wfn.eps.maxCoeff() + 1.0;
+                for (int bisect = 0; bisect < 100; ++bisect) {
+                    const double mu = 0.5 * (mu_lo + mu_hi);
+                    double n_sum = 0.0;
+                    for (int i = 0; i < nao; ++i) n_sum += 2.0 / (1.0 + std::exp(std::min((m_wfn.eps(i) - mu) / kT, 500.0)));
+                    if (n_sum > m_wfn.nocc) mu_hi = mu; else mu_lo = mu;
+                    if (mu_hi - mu_lo < 1e-14) break;
+                }
+                const double mu_f = 0.5 * (mu_lo + mu_hi);
+                for (int i = 0; i < nao; ++i) occ(i) = 2.0 / (1.0 + std::exp(std::min((m_wfn.eps(i) - mu_f) / kT, 500.0)));
+            } else if (!per_frag) {
+                const int nocc = static_cast<int>(std::floor(m_wfn.nocc / 2.0));
+                if (nocc < 0 || nocc > nao) return false;
+                occ.head(nocc).setConstant(2.0);
+            }
+            std::vector<Eigen::VectorXd> ob(nf);
+            for (int f = 0; f < nf; ++f) ob[f] = Eigen::VectorXd::Zero(eb[f].size());
+            m_wfn.C.setZero(nao, nao);
+            for (int r = 0; r < nao; ++r) {
+                const int f = order[r][0], j = order[r][1];
+                ob[f](j) = occ(r);
+                for (size_t i = 0; i < aos[f].size(); ++i) m_wfn.C(aos[f][i], r) = Cb[f](i, j);
+            }
+            m_wfn.P.setZero(nao, nao);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) if (nf > 1)
+#endif
+            for (int f = 0; f < nf; ++f) {
+                const Eigen::MatrixXd Pb = Cb[f] * ob[f].asDiagonal() * Cb[f].transpose();
+                for (size_t i = 0; i < aos[f].size(); ++i)
+                    for (size_t j = 0; j < aos[f].size(); ++j) m_wfn.P(aos[f][i], aos[f][j]) = Pb(i, j);
+            }
+            m_wfn.focc = occ;
+            m_pseudo_c_valid = false;
+            return true;
+        }
+    }
+
     // Claude Generated (Sep 29, 2026): CURCUMA_DUMP_FS=<file> writes this call's F and S
     // (int nao, double nel, then F and S column-major) and overwrites it on every call, so
     // after the run it holds the last SCF iteration. Input for offline eigensolver-precision

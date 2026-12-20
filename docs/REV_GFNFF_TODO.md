@@ -958,6 +958,53 @@ reads `getCachedTopology()` (imetal_of) while the topology is being built; heap-
   minimum stays at 3.7 to 3.9 A (experiment 3.3 A, memory): the missing gap between first and second shell is not a matter of one energy scale. n is small, the scatter of the baseline
   (0.012 g/cm^3 between three runs) is large, no orientational order parameter was computed: candidate evidence for missing angular (tetrahedral) coupling, not a result.
 
+### 44. (branch numbering: entry 22 of feature/hybrid-qmmm-gfnff) Cl...H and H...H contacts between a solute and CHCl3 sit 0.3 to 0.5 A too close (candidate, one frame, eight contacts)
+
+Reference: native GFN2 on the same geometries (not an experiment). Frame of a 200-CHCl3 droplet around a 173-atom jl22-bgal complex after GFN-FF MD; the eight nearest CHCl3
+were moved rigidly along the contact vector, `E(solute+CHCl3) - E(solute) - E(CHCl3)` with GFN2 and GFN-FF (Dec 19, 2026, one machine, n = 1).
+
+- At the contact distance found in the GFN-FF MD (Cl...H 1.90 to 2.03 A) GFN2 is repulsive (+6 to +16 kcal/mol), GFN-FF attractive (-2 to -11).
+- GFN2 turns attractive only from about 2.3 to 2.8 A and is shallow there (-1 to -5 kcal/mol); GFN-FF is 3 to 6 kcal/mol deeper at the same distance.
+- Below 1.7 A GFN-FF is more repulsive than GFN2 (+70 against +35 to +45 at 1.6 A): the wall is steep but sets in too late. The difference vanishes beyond about 3 A.
+- Term split (three Cl...H contacts, same frames, GFN-FF `-verbosity 2` components against GFN2 Electronic/Dispersion; one machine, n = 1): dispersion agrees (-7.3 / -8.1, -9.1 / -9.2, -8.7 / -9.3 kcal/mol at the contact). GFN2 Electronic (contains exchange repulsion) is +24, +16, +25 there, GFN-FF nonbonded repulsion only +6.6, +3.3, +7.1; GFN-FF adds H-bond -2.6 to -3.4 and halogen-bond up to -5.8 on top, GFN2 has no such term. Coulomb of the pair is below 0.3 kcal/mol in both. The deficit is the short-range repulsion (3 to 4 times too weak at 1.9 to 2.0 A), not Coulomb or dispersion. Not separated: element-pair split of the repulsion (repA/repB of Cl and H) and H...H.
+- Consequence for `gfn2-in-gfnff` ([HYBRID_QM_FF.md](HYBRID_QM_FF.md)): mechanical embedding keeps this interface in GFN-FF, so the hybrid MD inherits it.
+- Opt-in fix implemented (Dec 19, 2026): `-gfnff.pair_repulsion "Cl-H:56350:4.3"` with `-gfnff.pair_repulsion_region`, see [HYBRID_QM_FF.md](HYBRID_QM_FF.md); fitted to frames of the same droplet (held-out frame rms 1.6 kcal/mol), not a general parametrisation. Per-system fit from the target's own contacts: the scan and fit scripts exist only in a scratch directory, not in the repository.
+- Also open: a GFN-FF CHCl3 droplet from a clean start (no Cl...Cl below 3.0 A) contracts and shows 250 to 334 Cl...Cl pairs below 3.0 A; the isolated Cl...Cl pair energy agrees with GFN2 down to 2.6 A (252 dimer points), so a pair term does not apply; in a 30-CHCl3 cluster the H-bond and the halogen-bond term each shorten Cl...Cl (25 pairs below 3.0 A with both, 0 with both off, GFN2 0), the cluster stays 10 to 15 % more compact than the GFN2 one with every variant; opt-in `-gfnff.xbond false` exists, a parametrisation fix does not; see [HYBRID_QM_FF.md](HYBRID_QM_FF.md).
+
+### 45. (branch entry 23) H-bond term over-binds a solute in water, factor differs per solute; halogen bonds in chloroform (candidate, one machine, n = 1 per system)
+
+Reference: native GFN2 on frames of GFN-FF droplet MDs (Dec 19, 2026); no pprcht/gfnff or xtb comparison was possible (not installed), so a port difference is not excluded. Numbers and scripts: [HYBRID_QM_FF.md](HYBRID_QM_FF.md).
+
+- Water-water interaction agrees with GFN2 (k = 20: -19.4 / -15.2 against -22.4 / -16.4 kcal/mol). The solute-water interaction is about twice GFN2 for k = 20 to 40 waters (jl22-bgal: -105 / -112 against -40 / -59); of the -112 the H-bond term is -69, Coulomb -44, dispersion -34, repulsion +43. A single water agrees within 2 kcal/mol.
+- The H-bond factor that matches GFN2 differs per solute: 0.16 (jl22-bgal), 0.20 (receptor), 0.68 (galactoside), 0.34 (aaa-bglc), 0 (macrocycle-bgal, residual remains).
+- Chloroform: 11250 halogen-bond triples for 200 CHCl3 (56 per molecule); with the halogen bond and the H-bond term off a 30-molecule cluster has no Cl...Cl pair below 3.0 A as GFN2 (25 with both on), and the GFN2 energy of the GFN-FF geometry rises from -2.8 to -6.9 kcal/mol per molecule (GFN2 optimum -7.5). The interface to a solute stays over-bound by about 28 kcal/mol (k = 20) even with the cross H-bond term at 0.
+
+Recommendations for rev-gfnff (candidates, to be checked against the reference implementation before any change):
+
+1. Check the H-bond term for a missing saturation or cooperativity: a donor or acceptor with several partners (water network) should not add up linearly; compare E_HB per acceptor for a solute in 1, 5, 20 waters with the Fortran reference.
+2. Check how the H-bond strength follows the charges (q_H, acidity, basicity from the EEQ charges): the needed factor between 0 and 0.7 suggests a charge or environment dependence that the term misses.
+3. Check the halogen-bond donor/acceptor selection for C-Cl in CHCl3 (56 triples per molecule is large) and whether Cl...Cl contacts below 3 A are an intended attraction.
+4. Cl...H repulsion at 1.9 to 2.0 A is 3 to 4 times weaker than GFN2 (entry 44).
+5. Until a parametrisation fix exists, a per-system fit is possible with the opt-in `-gfnff.hb_scale_cross` (region `-gfnff.pair_repulsion_region`) and `scripts/fit_hb_interface_factor.py`; it is a stop-gap, not a replacement for the above.
+
+### 46. (branch entry 24) H-bond term: nitrogen acceptors over-bind a water by 3 to 4 kcal/mol (candidate, one machine, n = 1 per system; refines entry 45)
+
+Reference: native GFN2 on the same geometries; no external reference program was available (pprcht/gfnff and xtb not installed).
+
+- Pure water clusters n = 2-13 at GFN2 geometries: GFN-FF binds 20 to 25 % **too weakly** per water (n = 13: -6.6 against -8.3 kcal/mol). Water dimer scans (O...O 2.3-4.0 A, donor tilt -60 to +90 degrees): GFN-FF within 1 kcal/mol, more repulsive at short range. The water-water HB term is not the problem. Sugar (27 atoms) + 1 to 12 waters at GFN2 geometries: GFN-FF 10 to 25 % too weak.
+- NH3...H2O and pyridine...H2O at the GFN2 optimum (H...N 1.88/1.89 A): GFN2 -5.4/-5.2, GFN-FF -8.4/-9.1 kcal/mol; the HB term is -6.3/-6.8 against -2.7 for the water dimer (O acceptor). `hb_basicity` is 1.68 for N and 0.67 for O (`gfnff_par.h`, from gfnff_param.f90:488-502), a factor 2.5 that the energy follows.
+- Receptor of jl22-bgal (146 atoms) + one rigid water, three N acceptor sites, H...N 2.0-2.2 A: GFN-FF over-binds by 2.6 to 4.3 kcal/mol (1.5 to 2 times GFN2); HB -6.0 to -7.1 per bridge.
+- Receptor + 12 waters: at GFN2-relaxed geometry GFN-FF -99.2, GFN2 -100.1 kcal/mol; at the GFN-FF-MD geometry GFN-FF -70.4, GFN2 -30.1. Of the FF HB energy at the interface (-48.6), -40 come from 9 water-O-H...N(receptor) triples (case 2 and 4, H...N below 2.3 A).
+- Reading (suspected, not tested by a change): the basicity of N is too large against GFN2 in the water environment, so MD in GFN-FF keeps N-bound waters that GFN2 does not stabilise, and the per-solute factor of entry 45 is the number of N acceptors in disguise.
+
+Reference code checked (Dec 20, 2026, pprcht/gfnff `src/core/param.f90`, shallow clone, not built: no Fortran compiler here): `xhbas(7) = 1.68`, `xhbas(8) = 0.67`, the same values as curcuma. The over-binding is a property of the GFN-FF parametrisation, not of the port.
+
+Opt-in switch `-gfnff.hb_basicity_scale "N:0.5"` (factor on the basicity of the acceptor element, HB term only, CPU only; ctest `gfnff_pair_repulsion`, FD gradient 7e-7 Eh/A). Fit on six GFN2-optimised N...H2O dimers (NH3, methylamine, dimethylamine, pyridine, imidazole, acetonitrile; the water placed by hand, n = 1 each): GFN2 -4.3 to -6.0, GFN-FF default -6.3 to -9.0 kcal/mol; rms of GFN-FF minus GFN2: 2.85 (factor 1), 1.7 (0.8), 0.65 (0.6), **0.48 (0.5)**, 0.85 (0.4), 1.38 (0.3). One factor fits all six N types (acetonitrile smallest). Transfer to the receptor (jl22-bgal, 146 atoms, 12 waters, not used in the fit): GFN-FF error against GFN2 at the FF-MD geometry +40.3 (factor 1) to +18.3 (0.5) kcal/mol; at the GFN2-relaxed geometry +0.9 to +16.1 (GFN-FF then too weak). The relaxation gain is GFN2 70, GFN-FF 29 (factor 1) and 36 (0.5). So the N basicity explains about half of the interface error and is not the whole story. Second step (Dec 20, 2026): `Nconj` factor for three-coordinate N in a pi system, see HYBRID_QM_FF.md; fitted on aniline and 2-aminopyridine only (0.15); explains about 5 of the remaining 18 kcal/mol at the receptor MD geometry, nothing at the relaxed one. Dec 20, 2026 check against native RI-MP2 (three N models, CH4...H2O): GFN2 binds amino N 1.4 to 1.9 kcal/mol weaker than MP2, so Nconj 0.15 (fitted to GFN2) is too low against MP2 (about 0.3 to 0.5 fits); N:0.5 is 1.3 too weak for NH3...H2O against MP2; water at C-H: GFN2 too attractive at short range, GFN-FF too weak at long range. Treat GFN2-fitted factors as provisional. Open: many-body part, a reference better than GFN2 (DLPNO or CCSD(T) with counterpoise).
+
+Recommendation for rev-gfnff: (1) the reference parameter xhbas(7) = 1.68 against an external reference (DLPNO or CCSD(T) for NH3...H2O, pyridine...H2O, amine...H2O); (2) if confirmed, a lower N basicity or a basicity that depends on the N environment (amine, aromatic N, amide N); (3) fit on a set of N-acceptor/water dimers, not on a solute. Raw data: vault Labor entry 2026-12-20 03 00.
+
+DLPNO-CCSD(T) check (Dec 20, 2026, [REV_GFNFF_Q49_N_ACCEPTOR_DLPNO_2026-12-20.md](REV_GFNFF_Q49_N_ACCEPTOR_DLPNO_2026-12-20.md), n = 10 complexes): over-binding real only for NH3, pyridine, aniline (+2.9/+3.0/+4.0 kcal/mol, n = 3); alkyl amines not over-bound (n = 3); GFN2 under-binds all six N complexes by 1.0 to 2.3 kcal/mol, so a factor fitted to GFN2 follows GFN2.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

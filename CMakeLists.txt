@@ -640,6 +640,8 @@ set(curcuma_core_SRC
         src/core/gpu_fallback.cpp
         src/core/energy_calculators/qm_methods/eht_method.cpp
         src/core/energy_calculators/qm_methods/native_xtb_method.cpp
+        src/core/energy_calculators/qm_methods/xtb_pair_method.cpp
+        src/core/energy_calculators/hybrid_method.cpp
         src/core/energy_calculators/qm_methods/nddo.cpp
         src/core/energy_calculators/qm_methods/nddo_method.cpp
         src/core/energy_calculators/qm_methods/qm_engine.cpp

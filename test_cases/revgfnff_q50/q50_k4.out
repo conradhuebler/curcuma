@@ -1,0 +1,14 @@
+== (1) switches with -gpu cuda
+gfnff -gfnff.hb_basicity_scale: rc 0, energy written True, warning: [WARN]  GFN-FF: hb_basicity_scale is implemented on the CPU only; using CPU; strict rc 3
+gfnff -gfnff.pair_repulsion: rc 0, energy written True, warning: [WARN]  GFN-FF: pair_repulsion is implemented on the CPU only; using CPU; strict rc 3
+gfnff -gfnff.hb_scale_cross: rc 0, energy written True, warning: [WARN]  GFN-FF: hb_scale_cross = 0.5 is implemented on the CPU only; using CPU; strict rc 3
+gfnff -gfnff.xbond: rc 0, energy written True, warning: [WARN]  GFN-FF: xbond = false is implemented on the CPU only; using CPU; strict rc 3
+revgfnff -gfnff.hb_basicity_scale: rc 0, energy written True, warning: [WARN]  GFN-FF: hb_basicity_scale is implemented on the CPU only; using CPU; strict rc 3
+revgfnff -gfnff.pair_repulsion: rc 0, energy written True, warning: [WARN]  GFN-FF: pair_repulsion is implemented on the CPU only; using CPU; strict rc 3
+revgfnff -gfnff.hb_scale_cross: rc 0, energy written True, warning: [WARN]  GFN-FF: hb_scale_cross = 0.5 is implemented on the CPU only; using CPU; strict rc 3
+revgfnff -gfnff.xbond: rc 0, energy written True, warning: [WARN]  GFN-FF: xbond = false is implemented on the CPU only; using CPU; strict rc 3
+== (2) default CPU against CUDA
+gfnff aniline.xyz: |dE| 1.42e-14 Eh, max |dg| 5.04e-14 Eh/A (strict rc 0)
+gfnff acetic-acid-dimer.xyz: |dE| 5.77e-15 Eh, max |dg| 8.55e-14 Eh/A (strict rc 0)
+revgfnff aniline.xyz: |dE| 2.49e-14 Eh, max |dg| 5.27e-14 Eh/A (strict rc 0)
+revgfnff acetic-acid-dimer.xyz: |dE| 2.22e-15 Eh, max |dg| 9.90e-14 Eh/A (strict rc 0)

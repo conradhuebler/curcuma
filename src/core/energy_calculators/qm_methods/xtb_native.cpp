@@ -20,6 +20,8 @@
  */
 
 #include "xtb_native.h"
+#include "src/core/solvation/external_point_charges.h"
+#include "src/core/units.h"
 #include "xtb_coulomb.hpp"   // atom_hubbard_deriv_gfn1 (GFN1 resident loop)
 
 #include "parameters/gfn1_params.hpp"
@@ -305,6 +307,37 @@ bool XTB::InitialiseMolecule()
 // energySolvation returns the solvation free energy at the current charges.
 // Both are no-ops when no solvent is active. See docs/SQM_SOLVATION_WP.md.
 // ═══════════════════════════════════════════════════════════════════
+bool XTB::setExternalPointCharges(const Matrix& xyz_angstrom, const Vector& charges)
+{
+    auto* cur = dynamic_cast<ExternalPointCharges*>(m_solvation.get());
+    if (charges.size() == 0) {
+        if (cur) m_solvation.reset();
+        return true;
+    }
+    if (m_solvation && !cur) {
+        setHardError("external point charges cannot be combined with an implicit solvent");
+        return false;
+    }
+    if (m_gpu_scf || m_pbc) {
+        setHardError("external point charges are implemented for the CPU gas-phase SCF only");
+        return false;
+    }
+    if (!cur) {
+        auto pc = std::make_unique<ExternalPointCharges>();
+        cur = pc.get();
+        m_solvation = std::move(pc);
+    }
+    cur->setCharges(xyz_angstrom * AA_TO_AU, charges);
+    return true;
+}
+
+Matrix XTB::externalChargeGradient() const
+{
+    const auto* cur = dynamic_cast<const ExternalPointCharges*>(m_solvation.get());
+    if (!cur) return Matrix();
+    return cur->chargeGradient() * AA_TO_AU;   // Eh/Bohr -> Eh/Angstrom
+}
+
 void XTB::addSolvationPotential(Potential& pot) const
 {
     if (m_solvation)
@@ -587,8 +620,154 @@ void XTB::setHardError(const std::string& msg)
     CurcumaLogger::error("XTB engine: " + msg);
 }
 
+
+// ---- PROTOTYPE cluster-block-diagonal matrices for the local final step (Claude Generated) ----
+// Index spaces: 0 = AO, 1 = occupied orbital, 2 = virtual orbital. Every matrix is block diagonal over the clusters
+// (rows and columns of block c are idx[rs][c] and idx[cs][c]); products are done block by block.
+namespace {
+struct FsParts { int nc = 0; std::vector<std::vector<int>> idx[3]; };
+template <class A> Eigen::MatrixXd fsSub(const A& M, const std::vector<int>& r, const std::vector<int>& c)
+{
+    Eigen::MatrixXd B(r.size(), c.size());
+    for (size_t i = 0; i < r.size(); ++i) for (size_t j = 0; j < c.size(); ++j) B(i, j) = M(r[i], c[j]);
+    return B;
+}
+struct FsBD {
+    const FsParts* p = nullptr; int rs = 0, cs = 0; std::vector<Eigen::MatrixXd> b;
+    FsBD() = default;
+    FsBD(const FsParts* pp, int r, int c) : p(pp), rs(r), cs(c), b(pp->nc)
+    { for (int k = 0; k < pp->nc; ++k) b[k] = Eigen::MatrixXd::Zero(pp->idx[r][k].size(), pp->idx[c][k].size()); }
+    template <class A> static FsBD fromDense(const FsParts* pp, int r, int c, const A& M)
+    { FsBD X; X.p = pp; X.rs = r; X.cs = c; X.b.resize(pp->nc); for (int k = 0; k < pp->nc; ++k) X.b[k] = fsSub(M, pp->idx[r][k], pp->idx[c][k]); return X; }
+    Eigen::MatrixXd toDense(int nr, int nc_) const
+    { Eigen::MatrixXd M = Eigen::MatrixXd::Zero(nr, nc_);
+      for (int k = 0; k < p->nc; ++k) for (size_t i = 0; i < p->idx[rs][k].size(); ++i) for (size_t j = 0; j < p->idx[cs][k].size(); ++j) M(p->idx[rs][k][i], p->idx[cs][k][j]) = b[k](i, j);
+      return M; }
+    FsBD t() const { FsBD X; X.p = p; X.rs = cs; X.cs = rs; X.b.resize(b.size()); for (size_t k = 0; k < b.size(); ++k) X.b[k] = b[k].transpose(); return X; }
+    FsBD inv() const { FsBD X = *this; for (auto& m : X.b) if (m.size()) m = Eigen::MatrixXd(m.ldlt().solve(Eigen::MatrixXd::Identity(m.rows(), m.cols()))); return X; }
+    FsBD invsqrt() const { FsBD X = *this; for (auto& m : X.b) if (m.size()) m = Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(m).operatorInverseSqrt(); return X; }
+    FsBD quot(const FsBD& o) const { FsBD X = *this; for (size_t k = 0; k < b.size(); ++k) X.b[k] = b[k].cwiseQuotient(o.b[k]); return X; }
+    double dot(const FsBD& o) const { double s = 0.0; for (size_t k = 0; k < b.size(); ++k) s += b[k].cwiseProduct(o.b[k]).sum(); return s; }
+    double absmax() const { double m = 0.0; for (const auto& x : b) if (x.size()) m = std::max(m, x.cwiseAbs().maxCoeff()); return m; }
+    FsBD sym() const { FsBD X = *this; for (size_t k = 0; k < b.size(); ++k) X.b[k] = 0.5 * (b[k] + b[k].transpose()); return X; }
+};
+FsBD operator*(const FsBD& a, const FsBD& c)
+{
+    FsBD X; X.p = a.p; X.rs = a.rs; X.cs = c.cs; X.b.resize(a.b.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) if (a.b.size() > 1)
+#endif
+    for (int k = 0; k < static_cast<int>(a.b.size()); ++k) X.b[k] = a.b[k] * c.b[k];
+    return X;
+}
+FsBD operator+(const FsBD& a, const FsBD& c) { FsBD X = a; for (size_t k = 0; k < a.b.size(); ++k) X.b[k] += c.b[k]; return X; }
+FsBD operator-(const FsBD& a, const FsBD& c) { FsBD X = a; for (size_t k = 0; k < a.b.size(); ++k) X.b[k] -= c.b[k]; return X; }
+FsBD operator*(double f, const FsBD& a) { FsBD X = a; for (auto& m : X.b) m *= f; return X; }
+} // namespace
+
 double XTB::Calculation(bool gradient)
 {
+    // INACTIVE (2026-12-19): the experimental switches of the fragment prototype (CURCUMA_FRAGSPLIT modes frozen/orth/orth2,
+    // FRAGCORR, FRAGNOLOCAL dense final step, FRAGPT2C coupled PT2, FRAGH, FRAGNORESP, FRAGLOCALEPS, FRAGNOBLOCK,
+    // FRAGGLOBALOCC, FRAGDEBUG, FRAGTIME) stay off unless set; they select numerical paths and are listed in
+    // docs/XTB_FRAGMENTS.md and TODO.md. The supported interface is -xtb.fragment_mode / fragment_sizes / fragment_shift / fragment_wall*.
+    // PROTOTYPE fragment split: CURCUMA_FRAGSPLIT="<atoms in fragment A>:frozen|polarized"
+    int fs_na = 0; bool fs_frozen = false, fs_orth = false, fs_pt2 = false;
+    double fs_e2 = 0.0;
+    const double fs_shift = fragEnv("CURCUMA_FRAGSHIFT") ? std::stod(fragEnv("CURCUMA_FRAGSHIFT")) : 0.0;   // level shift of the PT2 denominators (Eh)
+    Matrix fs_theta, fs_V2, fs_Foo2, fs_Fvv2, fs_Fov2, fs_Co2;   // PT2 amplitudes/blocks kept for the gradient
+    Matrix fs_gresp;   // orbital-response part of the porth gradient (Eh/Bohr)
+    Matrix fs_S, fs_H0;
+    decltype(m_dp_int) fs_dp; decltype(m_qp_int) fs_qp;
+    if (const char* e = fragEnv("CURCUMA_FRAGSPLIT")) {
+        std::string v(e);
+        fs_na = std::stoi(v.substr(0, v.find(':')));
+        const std::string fs_mode = v.substr(v.find(':') + 1);
+        fs_pt2 = fs_mode == "orth2" || fs_mode == "porth2";
+        fs_frozen = fs_mode == "frozen" || fs_mode == "orth" || fs_mode == "orth2";
+        fs_orth = fs_mode == "orth" || fs_mode == "porth" || fs_pt2;
+        if (fs_orth && gradient && fs_mode != "porth" && fs_mode != "porth2") { setHardError("FRAGSPLIT orth/porth: energies only"); return m_E_total; }
+    }
+    // PROTOTYPE n fragments (energies only): CURCUMA_FRAGSIZES="n1,n2,..." (atoms per fragment, in order); fid[atom] = fragment index
+    std::vector<int> fs_fid;
+    if (fs_na > 0) {
+        fs_fid.assign(m_atomcount, 1);
+        if (const char* e = fragEnv("CURCUMA_FRAGSIZES")) {
+            std::istringstream in(e); std::string tok; int a = 0, f = 0;
+            while (std::getline(in, tok, ',')) { const int n = std::stoi(tok); if (n <= 0 || a + n > m_atomcount) { setHardError("FRAGSIZES do not add up to the atom count"); return m_E_total; } for (int k = 0; k < n; ++k) fs_fid[a++] = f; ++f; }
+            if (a != m_atomcount) { setHardError("FRAGSIZES do not add up to the atom count"); return m_E_total; }
+            if (f > 2 && gradient && std::string(fragEnv("CURCUMA_FRAGSPLIT")).find(":porth") == std::string::npos) { setHardError("FRAGSIZES with more than 2 fragments: energies only"); return m_E_total; }
+            fs_na = fs_fid.empty() ? 0 : [&]{ int n = 0; while (n < m_atomcount && fs_fid[n] == 0) ++n; return n; }();
+        } else for (int i = 0; i < fs_na; ++i) fs_fid[i] = 0;
+    }
+    if (fs_na > 0) {
+        // Claude Generated: the fragment modes are closed shell, gas phase, finite systems on the host.
+        if (openShell()) { setHardError("fragment_mode: closed shell only (-spin must be 0)"); return m_E_total; }
+        if (m_solvent_model != 0) { setHardError("fragment_mode: no implicit solvent (the solvation terms are not fragment-wise)"); return m_E_total; }
+        if (m_pbc) { setHardError("fragment_mode: no unit cell"); return m_E_total; }
+        if (m_gpu_scf) { setHardError("fragment_mode: CPU only (-gpu cuda|rocm|vulkan does not apply the fragment masks)"); return m_E_total; }
+    }
+    // Written only while a fragment prototype is (or was) active: several XTB objects may run in parallel
+    // (pair decomposition, xtb_pair_method.cpp) and these globals are not thread safe.
+    if (fs_na > 0 || m_fs_na > 0) { m_fs_na = fs_na; m_fs_fid_g = fs_fid; m_fs_blocksolve = false; }
+    if (!m_fs_inner) m_fs_lambda = 1.0;
+    if (fs_na > 0 && fs_frozen && gradient && !m_fs_inner) {
+        double h = 0.01;
+        if (const char* e = fragEnv("CURCUMA_FRAGH")) h = std::stod(e);
+        double E[3]; Matrix G[3];
+        const double lam[3] = { h, -h, 0.0 };
+        m_fs_inner = true;
+        for (int k = 0; k < 3; ++k) {
+            m_fs_lambda = lam[k];
+            E[k] = Calculation(true);
+            G[k] = m_gradient;
+            if (m_has_error) { m_fs_inner = false; return m_E_total; }
+        }
+        m_fs_inner = false;
+        m_fs_lambda = 1.0;
+        m_E_total = E[2] + (E[0] - E[1]) / (2.0 * h);
+        m_gradient = G[2] + (G[0] - G[1]) / (2.0 * h);
+        if (const char* e = fragEnv("CURCUMA_FRAGCORR")) {
+            std::istringstream in(e);
+            double alpha, c[10], alpha2 = 0.0, c2[10] = {};
+            in >> alpha; for (double& x : c) in >> x;
+            if (in >> alpha2) for (double& x : c2) in >> x;   // optional short-range part
+            auto el = [](int z) { return z == 6 ? 0 : z == 1 ? 1 : z == 7 ? 2 : z == 8 ? 3 : -1; };
+            // element order C, H, N, O -> index of the unordered pair in CC CH CN CO HH HN HO NN NO OO
+            static const int idx[4][4] = {{0,1,2,3},{1,4,5,6},{2,5,7,8},{3,6,8,9}};
+            const double K = CurcumaUnit::Energy::HARTREE_TO_KCALMOL;
+            for (int i = 0; i < fs_na; ++i)
+                for (int j = fs_na; j < m_atomcount; ++j) {
+                    const int a = el(m_atoms[i]), b = el(m_atoms[j]);
+                    if (a < 0 || b < 0) { setHardError("FRAGCORR: H/C/N/O only"); return m_E_total; }
+                    const Eigen::RowVector3d v = m_geometry.row(i) - m_geometry.row(j);
+                    const double r = v.norm();
+                    const double ep = c[idx[a][b]] * std::exp(-alpha * r) / K;
+                    m_E_total += ep;
+                    m_gradient.row(i) -= alpha * ep * v / r;
+                    m_gradient.row(j) += alpha * ep * v / r;
+                    const double ep2 = c2[idx[a][b]] * std::exp(-alpha2 * r) / K;
+                    m_E_total += ep2;
+                    m_gradient.row(i) -= alpha2 * ep2 * v / r;
+                    m_gradient.row(j) += alpha2 * ep2 * v / r;
+                }
+        }
+        return m_E_total;
+    }
+    if (m_fs_inner) fs_frozen = true;
+    auto fs_mask = [&](auto& M) {
+        std::vector<int> inA(M.rows(), 0);
+        for (int sh = 0; sh < m_basis.nsh; ++sh)
+            for (int k = 0; k < m_basis.nao_sh[sh]; ++k)
+                inA[m_basis.iao_sh[sh] + k] = fs_fid[m_basis.sh2at[sh]];
+        for (int i = 0; i < M.rows(); ++i)
+            for (int j = 0; j < M.cols(); ++j)
+                if (inA[i] != inA[j]) M(i, j) = 0.0;
+    };
+    Matrix fs_gamma_full;
+    std::array<Eigen::MatrixXd, 3> fs_sd;
+    std::array<std::array<Eigen::MatrixXd, 3>, 3> fs_dd;
+    std::array<Eigen::MatrixXd, 6> fs_sq;
     // Reset the hard-error state for this evaluation (Claude Generated): genuine
     // solve breakdowns below set it so the wrapper refuses to return E=0 silently.
     m_has_error = false;
@@ -890,6 +1069,8 @@ double XTB::Calculation(bool gradient)
         getHamiltonianH0(se, S, H0);
         m_S  = std::move(S);    // Nov 26, 2026: move, the locals are not read again (was two nao x nao copies)
         m_H0 = std::move(H0);
+        if (fs_orth) { fs_S = m_S; fs_H0 = m_H0; }
+        if (fs_na > 0) { fs_mask(m_S); fs_mask(m_H0); m_fs_blocksolve = !fragEnv("CURCUMA_FRAGNOBLOCK"); }
         // Claude Generated (Aug 2026): catch a corrupt integral build where it happens, not three
         // steps later in the eigensolver. S is pure geometry, H0 additionally carries the
         // coordination numbers and self-energies, so this separates "bad geometry" from "bad CN/se".
@@ -952,9 +1133,16 @@ double XTB::Calculation(bool gradient)
         t_h0 = clock::now();
         // Orthonormalizer X = S^{-1/2}, built once here so every SCF iteration solves
         // the cheap standard eigenproblem instead of re-factorizing the constant S.
-        buildOrthonormalizer();
+        if (m_fs_blocksolve) m_X.resize(0, 0);   // fragment-wise SCF does not use the dense factor of the masked S
+        else buildOrthonormalizer();
         t_ortho = clock::now();
         buildGammaMatrix();   // Coulomb gamma (once per geometry)
+        if (fs_na > 0 && fs_frozen) {
+            fs_gamma_full = m_gamma;
+            for (int i = 0; i < m_basis.nsh; ++i)
+                for (int j = 0; j < m_basis.nsh; ++j)
+                    if (fs_fid[m_basis.sh2at[i]] != fs_fid[m_basis.sh2at[j]]) m_gamma(i, j) *= m_fs_inner ? m_fs_lambda : 0.0;
+        }
         t_gamma = clock::now();
     } else {
         // Device path: S/H0/Lowdin/gamma were fused in the device build above.
@@ -1018,6 +1206,27 @@ double XTB::Calculation(bool gradient)
             && m_gpu_scf->periodicStageOnDevice("devpot");
         setupMultipole(mp_on_device || defer || pbc_dev_ints, defer_amat);   // G1b: periodic AO ints on the device
         m_mp_ints_deferred = defer || pbc_dev_ints;
+        if (fs_na > 0) {
+            if (fs_orth) {   // the origin shift of the AO multipole integrals uses S: rebuild them with the unmasked S
+                const Matrix fs_Smask = m_S; m_S = fs_S;
+                setupMultipole(); ensureHostMultipoleIntegrals();
+                fs_dp = m_dp_int; fs_qp = m_qp_int; m_S = fs_Smask;
+            }
+            for (auto& M : m_dp_int) fs_mask(M);
+            for (auto& M : m_qp_int) fs_mask(M);
+            if (fs_frozen) {
+                ensureHostMultipoleMatrices();
+                fs_sd = m_mp_amat_sd; fs_dd = m_mp_amat_dd; fs_sq = m_mp_amat_sq;
+                auto z = [&](Eigen::MatrixXd& M) {
+                    for (int i = 0; i < M.rows(); ++i)
+                        for (int j = 0; j < M.cols(); ++j)
+                            if (fs_fid[i] != fs_fid[j]) M(i, j) *= m_fs_inner ? m_fs_lambda : 0.0;
+                };
+                for (auto& M : m_mp_amat_sd) z(M);
+                for (auto& r : m_mp_amat_dd) for (auto& M : r) z(M);
+                for (auto& M : m_mp_amat_sq) z(M);
+            }
+        }
         if (defer && verb >= 2)
             CurcumaLogger::info(fmt::format("SCF: host GFN2 multipole integrals deferred ({:.1f} GB; "
                                             "the device-resident loop builds its own)", mp_bytes / 1.0e9));
@@ -3062,6 +3271,412 @@ double XTB::Calculation(bool gradient)
         m_F = buildFock(m_H0, m_S, m_pot);
     post_mark("host Fock matrix");
 
+    if (m_fs_blocksolve) m_fs_blocksolve = false;
+    if (fs_na > 0) {
+        if (fs_frozen && !m_fs_inner) {
+            m_gamma = fs_gamma_full;
+            if (m_method == MethodType::GFN2) {
+                m_mp_amat_sd = fs_sd; m_mp_amat_dd = fs_dd; m_mp_amat_sq = fs_sq;
+            }
+        }
+        if (fs_orth) {
+            if (fragEnv("CURCUMA_FRAGDEBUG")) {
+                const int no = static_cast<int>(std::lround(m_wfn.nocc / 2.0));
+                const Eigen::MatrixXd Co = m_wfn.C.leftCols(no);
+                const Eigen::MatrixXd I1 = Co.transpose() * m_S * Co - Eigen::MatrixXd::Identity(no, no);
+                fmt::print(stderr, "FRAGDEBUG C {}x{} nocc {} |CtSC-1| {:.2e} |2CCt-P| {:.2e} E_band_masked {:.8f} E_band_2CCt {:.8f}\n",
+                           m_wfn.C.rows(), m_wfn.C.cols(), no, I1.cwiseAbs().maxCoeff(), (2.0 * Co * Co.transpose() - m_wfn.P).cwiseAbs().maxCoeff(),
+                           m_wfn.P.cwiseProduct(m_H0).sum(), (2.0 * Co * Co.transpose()).cwiseProduct(m_H0).sum());
+            }
+            const bool fs_verbose_time = fragEnv("CURCUMA_FRAGTIME") != nullptr;
+            auto fs_t0 = std::chrono::steady_clock::now();
+            auto fs_tick = [&](const char* w) { if (fragEnv("CURCUMA_FRAGTIME")) { const auto n = std::chrono::steady_clock::now(); fmt::print(stderr, "FRAGTIME {:<28} {:8.1f} ms\n", w, std::chrono::duration<double, std::milli>(n - fs_t0).count()); fs_t0 = n; } };
+            const Matrix fs_Sm = m_S, fs_H0m = m_H0; const auto fs_dpm = m_dp_int; const auto fs_qpm = m_qp_int; const Matrix fs_Pm = m_wfn.P;
+            m_S = fs_S; m_H0 = fs_H0; m_dp_int = fs_dp; m_qp_int = fs_qp;
+            const int nocc = static_cast<int>(std::lround(m_wfn.nocc / 2.0));
+            fs_tick("copies");
+            // PROTOTYPE local final step: fragments whose AO overlap stays below eps form independent clusters;
+            // orthogonalisation (M, P_o), the PT2 blocks and (with gradient) the response are done cluster by cluster.
+            bool fs_local_done = false;
+            FsParts fs_parts;
+            FsBD fsb_Co, fsb_V, fsb_th, fsb_Foo, fsb_Fvv, fsb_Fov;
+            Eigen::MatrixXd fs_Pl;
+            if (!fragEnv("CURCUMA_FRAGNOLOCAL") && !(gradient && fragEnv("CURCUMA_FRAGNORESP")) && static_cast<int>(fs_fid.size()) == m_atomcount) {
+                const double eps_ov = fragEnv("CURCUMA_FRAGLOCALEPS") ? std::stod(fragEnv("CURCUMA_FRAGLOCALEPS")) : 1.0e-8;
+                const int nao_l = m_basis.nao, nocc_l = static_cast<int>(std::lround(m_wfn.nocc / 2.0));
+                int nf = 0; for (int f : fs_fid) nf = std::max(nf, f + 1);
+                std::vector<int> ao2f(nao_l);
+                for (int sh = 0; sh < m_basis.nsh; ++sh) for (int k = 0; k < m_basis.nao_sh[sh]; ++k) ao2f[m_basis.iao_sh[sh] + k] = fs_fid[m_basis.sh2at[sh]];
+                std::vector<int> uf(nf); for (int f = 0; f < nf; ++f) uf[f] = f;
+                std::function<int(int)> fnd = [&](int x) { while (uf[x] != x) { uf[x] = uf[uf[x]]; x = uf[x]; } return x; };
+                for (int i = 0; i < nao_l; ++i) for (int j = i + 1; j < nao_l; ++j)
+                    if (ao2f[i] != ao2f[j] && std::fabs(m_S(i, j)) > eps_ov) uf[fnd(ao2f[i])] = fnd(ao2f[j]);
+                std::vector<int> cid(nf, -1); int nc = 0;
+                for (int f = 0; f < nf; ++f) { const int r = fnd(f); if (cid[r] < 0) cid[r] = nc++; cid[f] = cid[r]; }
+                fs_parts.nc = nc; for (auto& v : fs_parts.idx) v.assign(nc, {});
+                for (int i = 0; i < nao_l; ++i) fs_parts.idx[0][cid[ao2f[i]]].push_back(i);
+                for (int k = 0; k < nao_l; ++k) {
+                    int im = 0; double vm = -1.0;
+                    for (int i = 0; i < nao_l; ++i) if (std::fabs(m_wfn.C(i, k)) > vm) { vm = std::fabs(m_wfn.C(i, k)); im = i; }
+                    if (k < nocc_l) fs_parts.idx[1][cid[ao2f[im]]].push_back(k); else fs_parts.idx[2][cid[ao2f[im]]].push_back(k - nocc_l);
+                }
+                if (fs_verbose_time) fmt::print(stderr, "FRAGLOCAL {} clusters of {} fragments (eps {:.1e})\n", nc, nf, eps_ov);
+                const auto& aosc = fs_parts.idx[0]; const auto& occc = fs_parts.idx[1]; const auto& virc = fs_parts.idx[2];
+                const Eigen::MatrixXd Cfull = m_wfn.C;
+                std::vector<std::vector<int>> virK(nc);
+                for (int c = 0; c < nc; ++c) for (int a : virc[c]) virK[c].push_back(a + nocc_l);
+                fs_Pl = Eigen::MatrixXd::Zero(nao_l, nao_l);
+                fsb_Co = FsBD(&fs_parts, 0, 1); fsb_V = FsBD(&fs_parts, 0, 2); fsb_th = FsBD(&fs_parts, 1, 2);
+                fsb_Foo = FsBD(&fs_parts, 1, 1); fsb_Fvv = FsBD(&fs_parts, 2, 2); fsb_Fov = FsBD(&fs_parts, 1, 2);
+                std::vector<Eigen::MatrixXd> Sc(nc);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) if (nc > 1)
+#endif
+                for (int c = 0; c < nc; ++c) {
+                    Sc[c] = fsSub(m_S, aosc[c], aosc[c]);
+                    const Eigen::MatrixXd Cc = fsSub(Cfull, aosc[c], occc[c]);
+                    const Eigen::MatrixXd Mc = Cc.transpose() * Sc[c] * Cc;
+                    const Eigen::MatrixXd Pc = 2.0 * Cc * Mc.ldlt().solve(Cc.transpose());
+                    for (size_t i = 0; i < aosc[c].size(); ++i) for (size_t j = 0; j < aosc[c].size(); ++j) fs_Pl(aosc[c][i], aosc[c][j]) = Pc(i, j);
+                    fsb_Co.b[c] = Cc * Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(Mc).operatorInverseSqrt();
+                }
+                fs_tick("local: clusters, M, P_o");
+                m_wfn.P = fs_Pl;
+                updatePopulations(m_S);
+                if (fs_pt2) {
+                    Potential pot = m_pot;
+                    pot.reset();
+                    addCoulombShellPotential(pot);
+                    addThirdOrderPotential(pot);
+                    addMultipolePotential(pot);
+                    addDispersionPotential(pot);
+                    const Eigen::MatrixXd Fl = buildFock(m_H0, m_S, pot);
+                    std::vector<double> e2c(nc, 0.0);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) if (nc > 1)
+#endif
+                    for (int c = 0; c < nc; ++c) {
+                        using ES = Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>;
+                        if (virc[c].empty() || occc[c].empty()) continue;
+                        const Eigen::MatrixXd& Co = fsb_Co.b[c]; const Eigen::MatrixXd& S = Sc[c];
+                        const Eigen::MatrixXd F = fsSub(Fl, aosc[c], aosc[c]);
+                        Eigen::MatrixXd V = fsSub(Cfull, aosc[c], virK[c]);
+                        V -= Co * (Co.transpose() * S * V);
+                        const Eigen::MatrixXd MV = V.transpose() * S * V;
+                        V = V * ES(MV).operatorInverseSqrt();
+                        const Eigen::MatrixXd Foo = Co.transpose() * F * Co, Fvv = V.transpose() * F * V, Fov0 = Co.transpose() * F * V;
+                        ES eo(Foo), ev(Fvv);
+                        const Eigen::MatrixXd Fov = eo.eigenvectors().transpose() * Fov0 * ev.eigenvectors();
+                        Eigen::MatrixXd th(Fov.rows(), Fov.cols());
+                        double e = 0.0;
+                        for (int i = 0; i < Fov.rows(); ++i) for (int a = 0; a < Fov.cols(); ++a) {
+                            const double den = eo.eigenvalues()(i) - ev.eigenvalues()(a) - fs_shift;
+                            e += 2.0 * Fov(i, a) * Fov(i, a) / den;
+                            th(i, a) = Fov(i, a) / den;
+                        }
+                        e2c[c] = e;
+                        fsb_V.b[c] = V; fsb_Foo.b[c] = Foo; fsb_Fvv.b[c] = Fvv; fsb_Fov.b[c] = Fov0;
+                        fsb_th.b[c] = eo.eigenvectors() * th * ev.eigenvectors().transpose();
+                    }
+                    for (double e : e2c) fs_e2 += e;
+                    fs_tick("local: PT2 clusters");
+                }
+                fs_local_done = true;
+            }
+            const Eigen::MatrixXd Cocc = fs_local_done ? Eigen::MatrixXd() : Eigen::MatrixXd(m_wfn.C.leftCols(nocc));
+            const Eigen::MatrixXd M = fs_local_done ? Eigen::MatrixXd() : Eigen::MatrixXd(Cocc.transpose() * m_S * Cocc);
+            fs_tick("M=CoSCo");
+            if (!fs_local_done) { m_wfn.P = 2.0 * Cocc * M.ldlt().solve(Cocc.transpose());
+            fs_tick("P_o via ldlt");
+            updatePopulations(m_S);
+            fs_tick("updatePopulations"); }
+            if (fragEnv("CURCUMA_FRAGDEBUG")) {
+                Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(M);
+                const Eigen::MatrixXd fs_Sd = m_S;
+                Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> esS(fs_Sd);
+                fmt::print(stderr, "FRAGDEBUG M eig {:.3e} .. {:.3e} | S eig {:.3e} .. {:.3e} | S asym {:.1e} H0 asym {:.1e} max|H0| {:.3e} max|P| {:.3e} max|q_at| {:.3e} q_sh n {} dp max {:.3e} dpint max {:.3e} qpint max {:.3e}\n",
+                    es.eigenvalues().minCoeff(), es.eigenvalues().maxCoeff(), esS.eigenvalues().minCoeff(), esS.eigenvalues().maxCoeff(),
+                    (m_S - m_S.transpose()).cwiseAbs().maxCoeff(), (m_H0 - m_H0.transpose()).cwiseAbs().maxCoeff(), m_H0.cwiseAbs().maxCoeff(), m_wfn.P.cwiseAbs().maxCoeff(),
+                    m_wfn.q_at.cwiseAbs().maxCoeff(), m_wfn.q_sh.size(), m_wfn.dp_at.cwiseAbs().maxCoeff(), m_dp_int[0].cwiseAbs().maxCoeff(), m_qp_int[0].cwiseAbs().maxCoeff());
+            }
+            if (gradient && fs_pt2 && fragEnv("CURCUMA_FRAGNORESP")) { setHardError("porth2 gradient needs the orbital response"); return m_E_total; }
+            if (fs_pt2 && !fs_local_done) {
+                using ES = Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>;
+                Potential pot = m_pot;
+                pot.reset();
+                addCoulombShellPotential(pot);
+                addThirdOrderPotential(pot);
+                addMultipolePotential(pot);
+                addDispersionPotential(pot);
+                fs_tick("potential");
+                const Eigen::MatrixXd F = buildFock(m_H0, m_S, pot), S = m_S;
+                fs_tick("Fock");
+                const int nv = m_basis.nao - nocc;
+                const Eigen::MatrixXd Co = Cocc * ES(M).operatorInverseSqrt();
+                fs_tick("Co=Cocc M^-1/2 (eig)");
+                Eigen::MatrixXd V = m_wfn.C.rightCols(nv);
+                V -= Co * (Co.transpose() * S * V);
+                fs_tick("V projected");
+                const Eigen::MatrixXd MV = V.transpose() * S * V;
+                V = V * ES(MV).operatorInverseSqrt();
+                fs_tick("V orthonormalised (eig)");
+                const Eigen::MatrixXd Foo = Co.transpose() * F * Co, Fvv = V.transpose() * F * V;
+                fs_tick("Foo, Fvv");
+                ES eo(Foo), ev(Fvv);
+                fs_tick("eig Foo, Fvv");
+                const Eigen::MatrixXd Fov = eo.eigenvectors().transpose() * (Co.transpose() * F * V) * ev.eigenvectors();
+                fs_tick("Fov");
+                for (int i = 0; i < nocc; ++i)
+                    for (int a = 0; a < nv; ++a)
+                        fs_e2 += 2.0 * Fov(i, a) * Fov(i, a) / (eo.eigenvalues()(i) - ev.eigenvalues()(a) - fs_shift);
+                if (fragEnv("CURCUMA_FRAGPT2C")) {
+                    // EXPERIMENT (Claude Generated): coupled PT2. The first-order amplitudes t (occupied x virtual, in the
+                    // eigenbasis of Foo, Fvv) solve  (e_a - e_i + shift) t + R[t] = -Fov  with the response of the full
+                    // GFN2 Fock matrix R; E2 = 2 sum Fov*t (Hylleraas value of the quadratic model, equals the uncoupled
+                    // formula for R = 0). Energy only (no gradient), dense path.
+                    const Eigen::MatrixXd P_o = m_wfn.P; const Potential pot_keep = m_pot;
+                    const Eigen::MatrixXd Eo = eo.eigenvectors(), Ev = ev.eigenvectors();
+                    auto fockAt = [&](const Eigen::MatrixXd& Pd) {
+                        m_wfn.P = Pd; updatePopulations(m_S);
+                        Potential pt = m_pot; pt.reset();
+                        addCoulombShellPotential(pt); addThirdOrderPotential(pt); addMultipolePotential(pt); addDispersionPotential(pt);
+                        return Eigen::MatrixXd(buildFock(m_H0, m_S, pt));
+                    };
+                    auto Aop = [&](const Eigen::MatrixXd& tp) {   // tp in the eigenbasis
+                        const Eigen::MatrixXd t = Eo * tp * Ev.transpose();
+                        Eigen::MatrixXd dP = 2.0 * (Co * t * V.transpose());
+                        dP = dP + dP.transpose().eval();
+                        const double nrm = dP.cwiseAbs().maxCoeff();
+                        const double h = nrm > 0 ? 1.0e-3 / nrm : 1.0;
+                        const Eigen::MatrixXd dF = (fockAt(P_o + h * dP) - fockAt(P_o - h * dP)) / (2.0 * h);
+                        Eigen::MatrixXd R = Eo.transpose() * (Co.transpose() * dF * V) * Ev;
+                        for (int i = 0; i < nocc; ++i) for (int a = 0; a < nv; ++a)
+                            R(i, a) += (ev.eigenvalues()(a) - eo.eigenvalues()(i) + fs_shift) * tp(i, a);
+                        return R;
+                    };
+                    Eigen::MatrixXd t0(nocc, nv), diag(nocc, nv);
+                    for (int i = 0; i < nocc; ++i) for (int a = 0; a < nv; ++a) {
+                        diag(i, a) = ev.eigenvalues()(a) - eo.eigenvalues()(i) + fs_shift;
+                        t0(i, a) = -Fov(i, a) / diag(i, a);
+                    }
+                    Eigen::MatrixXd x = t0, r = -Fov - Aop(x), z = r.cwiseQuotient(diag), pp = z;
+                    double rz = r.cwiseProduct(z).sum();
+                    int it = 0;
+                    const double bn = Fov.norm();
+                    for (; it < 60 && r.norm() > 1e-7 * bn; ++it) {
+                        const Eigen::MatrixXd Ap = Aop(pp);
+                        const double al = rz / pp.cwiseProduct(Ap).sum();
+                        x += al * pp; r -= al * Ap;
+                        z = r.cwiseQuotient(diag);
+                        const double rz2 = r.cwiseProduct(z).sum();
+                        pp = z + (rz2 / rz) * pp; rz = rz2;
+                    }
+                    const double e2u = fs_e2, e2c = 2.0 * Fov.cwiseProduct(x).sum();
+                    fmt::print(stderr, "FRAGPT2C E2 uncoupled {:.8f} coupled {:.8f} CG iterations {}\n", e2u, e2c, it);
+                    fs_e2 = e2c;
+                    m_wfn.P = P_o; updatePopulations(m_S); m_pot = pot_keep;
+                }
+                if (gradient) {
+                    Matrix th(nocc, nv);
+                    for (int i = 0; i < nocc; ++i) for (int a = 0; a < nv; ++a) th(i, a) = Fov(i, a) / (eo.eigenvalues()(i) - ev.eigenvalues()(a) - fs_shift);
+                    fs_theta = eo.eigenvectors() * th * ev.eigenvectors().transpose();
+                    fs_Co2 = Co; fs_V2 = V; fs_Foo2 = Foo; fs_Fvv2 = Fvv; fs_Fov2 = Co.transpose() * F * V;
+                }
+            }
+            if (gradient) {
+              if (fs_local_done) {
+                // ---- local gradient: all orbital-space algebra cluster by cluster (FsBD), only O(N^2) dense operations remain ----
+                using BD = FsBD; const FsParts* PP = &fs_parts;
+                Potential pot = m_pot; pot.reset();
+                addCoulombShellPotential(pot); addThirdOrderPotential(pot); addMultipolePotential(pot); addDispersionPotential(pot);
+                m_pot = pot;
+                const Eigen::MatrixXd Fd = buildFock(m_H0, m_S, pot);
+                ensure_host_cn(); m_coordination_numbers = cn; ensureHostWavefunction();
+                const int nao = m_basis.nao, nv = nao - nocc;
+                const Matrix Sfull = m_S, Ho_full = m_H0; const auto dpf = m_dp_int; const auto qpf = m_qp_int; const Matrix Po = m_wfn.P; const Potential pot_o = m_pot;
+                const Eigen::MatrixXd Cfull = m_wfn.C;
+                BD Cocm(PP, 0, 1), Cvb(PP, 0, 2), Eo(PP, 1, 1), dEps(PP, 2, 1);
+                std::vector<Eigen::VectorXd> eoc(PP->nc), evc(PP->nc);
+                for (int c = 0; c < PP->nc; ++c) {
+                    std::vector<int> vk; for (int a : PP->idx[2][c]) vk.push_back(a + nocc);
+                    Cocm.b[c] = fsSub(Cfull, PP->idx[0][c], PP->idx[1][c]);
+                    Cvb.b[c] = fsSub(Cfull, PP->idx[0][c], vk);
+                    eoc[c].resize(PP->idx[1][c].size()); evc[c].resize(vk.size());
+                    for (size_t i = 0; i < PP->idx[1][c].size(); ++i) eoc[c](i) = m_wfn.eps(PP->idx[1][c][i]);
+                    for (size_t a = 0; a < vk.size(); ++a) evc[c](a) = m_wfn.eps(vk[a]);
+                    Eo.b[c] = Eigen::MatrixXd(eoc[c].asDiagonal());
+                    for (size_t a = 0; a < vk.size(); ++a) for (size_t i = 0; i < PP->idx[1][c].size(); ++i) dEps.b[c](a, i) = evc[c](a) - eoc[c](i);
+                }
+                const BD Sb = BD::fromDense(PP, 0, 0, Sfull);
+                const BD Mb = Cocm.t() * Sb * Cocm, Tb = Mb.inv(), Mih = Mb.invsqrt();
+                const BD Co = Cocm * Mih;
+                const BD Fb = BD::fromDense(PP, 0, 0, Fd);
+                auto setMasked = [&]() { m_S = fs_Sm; m_H0 = fs_H0m; m_dp_int = fs_dpm; m_qp_int = fs_qpm; };
+                auto setFull = [&]() { m_S = Sfull; m_H0 = Ho_full; m_dp_int = dpf; m_qp_int = qpf; };
+                auto buildPot = [&](Potential& pt) { pt = m_pot; pt.reset(); addCoulombShellPotential(pt); addThirdOrderPotential(pt); addMultipolePotential(pt); addDispersionPotential(pt); };
+                auto maskedFock = [&](const Matrix& Pd) { setMasked(); m_wfn.P = Pd; updatePopulations(m_S); Potential pt; buildPot(pt); m_pot = pt; return Matrix(buildFock(m_H0, m_S, pt)); };
+                auto dF = [&](const Matrix& Pdir) {
+                    const double nrm = Pdir.cwiseAbs().maxCoeff(); const double h = nrm > 0 ? 1.0e-3 / nrm : 1.0;
+                    const Matrix Fp = maskedFock(fs_Pm + h * Pdir), Fm = maskedFock(fs_Pm - h * Pdir);
+                    return Matrix((Fp - Fm) / (2.0 * h));
+                };
+                auto Aop = [&](const BD& u) {
+                    BD Pu = Cvb * u * Cocm.t(); Pu = Pu + Pu.t();
+                    const BD K = BD::fromDense(PP, 0, 0, dF(Matrix(2.0 * Pu.toDense(nao, nao))));
+                    BD R = Cvb.t() * K * Cocm;
+                    for (size_t k = 0; k < R.b.size(); ++k) R.b[k] += dEps.b[k].cwiseProduct(u.b[k]);
+                    return R;
+                };
+                BD Feff = Fb, W2(PP, 0, 0), X2u(PP, 2, 1);
+                Matrix gD2 = Matrix::Zero(m_atomcount, 3);
+                if (fs_pt2) {
+                    const BD &th = fsb_th, &Vq = fsb_V, &Co2 = fsb_Co, &Foo2 = fsb_Foo, &Fvv2 = fsb_Fvv, &Fov2 = fsb_Fov;
+                    const BD D2b = 2.0 * (Vq * th.t() * Co2.t() + Co2 * th * Vq.t()) + 2.0 * (Vq * th.t() * th * Vq.t()) - 2.0 * (Co2 * th * th.t() * Co2.t());
+                    const Matrix D2 = D2b.toDense(nao, nao);
+                    auto fullFock = [&](const Matrix& Pd) { setFull(); m_wfn.P = Pd; updatePopulations(m_S); Potential pt; buildPot(pt); m_pot = pt; return Matrix(buildFock(m_H0, m_S, pt)); };
+                    const double nd = D2.cwiseAbs().maxCoeff(), hd = nd > 0 ? 1.0e-3 / nd : 1.0;
+                    const Matrix G2 = (fullFock(Po + hd * D2) - fullFock(Po - hd * D2)) / (2.0 * hd);
+                    Feff = Fb + BD::fromDense(PP, 0, 0, G2);
+                    const BD Bm = 4.0 * (Foo2 * th) + 4.0 * (Fov2 * th.t() * th);
+                    const BD Y2 = Vq * Bm.t() * Co2.t(); W2 = 0.5 * (Y2 + Y2.t());
+                    {
+                        BD Aoo = -2.0 * (Fov2 * th.t()) + 2.0 * (Foo2 * th * th.t());
+                        BD Avv = -2.0 * (th.t() * Fov2) - 2.0 * (Fvv2 * th.t() * th);
+                        Aoo = Aoo.sym(); Avv = Avv.sym();
+                        W2 = W2 - (Co2 * Aoo * Co2.t() + Vq * Avv * Vq.t());
+                    }
+                    const BD X2 = 4.0 * (Fvv2 * th.t()) - 4.0 * (th.t() * Foo2) - 4.0 * (Fov2 * th.t() * th).t() - 4.0 * (th * th.t() * Fov2).t();
+                    X2u = Cvb.t() * Sb * Vq * X2 * Mih;
+                    auto GfullEv = [&](const Matrix& Pd) { setFull(); m_wfn.P = Pd; updatePopulations(m_S); Potential pt; buildPot(pt); m_pot = pt;
+                        m_wfn.W = Matrix::Zero(nao, nao); m_wfn.W_valid = true; calculateGradient(); return Matrix(m_gradient); };
+                    gD2 = (GfullEv(Po + hd * D2) - GfullEv(Po - hd * D2)) / (2.0 * hd);
+                }
+                const BD X = 4.0 * (Cvb.t() * (Feff - Sb * Cocm * Tb * Cocm.t() * Feff) * Cocm * Tb) + X2u;
+                BD z = X.quot(dEps), r = X - Aop(z), d = r.quot(dEps), p = d;
+                double rz = r.dot(d); int it = 0; double rmax = r.absmax();
+                for (; it < 80 && rmax > 1.0e-9; ++it) {
+                    const BD Ap = Aop(p); const double al = rz / p.dot(Ap);
+                    z = z + al * p; r = r - al * Ap; rmax = r.absmax();
+                    d = r.quot(dEps); const double rz2 = r.dot(d);
+                    p = d + (rz2 / rz) * p; rz = rz2;
+                }
+                if (fragEnv("CURCUMA_FRAGDEBUG")) fmt::print(stderr, "FRAGZ local iterations {} max|r| {:.2e}\n", it, rmax);
+                const BD Pzb0 = Cvb * z * Cocm.t(); const BD Pzb = Pzb0 + Pzb0.t();
+                const Matrix Pz = Pzb.toDense(nao, nao);
+                const BD Kz = BD::fromDense(PP, 0, 0, dF(Pz));
+                const BD Wz1 = (Cocm * Eo * z.t() * Cvb.t()).sym();
+                const Matrix Wresp = (Wz1 + Cocm * (Cocm.t() * Kz * Cocm) * Cocm.t()).toDense(nao, nao);
+                auto Gev = [&](const Matrix& Pd, const Matrix& Wd) {
+                    setMasked(); m_wfn.P = Pd; updatePopulations(m_S); Potential pt; buildPot(pt); m_pot = pt;
+                    m_wfn.W = Wd; m_wfn.W_valid = true; m_fs_gmask = true; calculateGradient(); m_fs_gmask = false;
+                    return Matrix(m_gradient);
+                };
+                const Matrix Z0 = Matrix::Zero(nao, nao);
+                const double nz = Pz.cwiseAbs().maxCoeff(), hz = nz > 0 ? 1.0e-3 / nz : 1.0;
+                const Matrix Gp = Gev(fs_Pm + hz * Pz, Z0), Gm = Gev(fs_Pm - hz * Pz, Z0);
+                const Matrix Gw = Gev(fs_Pm, -Wresp), G0 = Gev(fs_Pm, Z0);
+                fs_gresp = -0.5 * (Gp - Gm) / (2.0 * hz) + (Gw - G0) + gD2;
+                setFull(); m_wfn.P = Po; updatePopulations(m_S); m_pot = pot_o;
+                m_wfn.W = (2.0 * (Co * (Co.t() * Feff * Co) * Co.t()) + W2).toDense(nao, nao); m_wfn.W_valid = true;
+                (void)nv;
+              } else {
+                // EXPERIMENT: fixed-C gradient of the orthogonalised density, W = 2 Co (Co' F Co) Co', no orbital response
+                using ES = Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>;
+                Potential pot = m_pot;
+                pot.reset();
+                addCoulombShellPotential(pot);
+                addThirdOrderPotential(pot);
+                addMultipolePotential(pot);
+                addDispersionPotential(pot);
+                m_pot = pot;
+                const Eigen::MatrixXd F = buildFock(m_H0, m_S, pot);
+                const Eigen::MatrixXd Co = Cocc * ES(M).operatorInverseSqrt();
+                m_wfn.W = 2.0 * Co * (Co.transpose() * F * Co) * Co.transpose();
+                m_wfn.W_valid = true;
+                if (!fragEnv("CURCUMA_FRAGNORESP")) {
+                // ---- orbital response of the polarised fragment SCF (Z-vector); the masked Fock is differentiated numerically in P ----
+                ensure_host_cn(); m_coordination_numbers = cn; ensureHostWavefunction();
+                const int nao = m_basis.nao, nv = nao - nocc;
+                const Matrix Cocc_m = m_wfn.C.leftCols(nocc), Cv = m_wfn.C.rightCols(nv);
+                const Eigen::VectorXd eo = m_wfn.eps.head(nocc), ev = m_wfn.eps.tail(nv);
+                const Matrix Sfull = m_S, Ho_full = m_H0; const auto dpf = m_dp_int; const auto qpf = m_qp_int; const Matrix Po = m_wfn.P; const Potential pot_o = m_pot;
+                const Matrix Tm = M.inverse();
+                Matrix dEps(nv, nocc);
+                for (int a = 0; a < nv; ++a) for (int i = 0; i < nocc; ++i) dEps(a, i) = ev(a) - eo(i);
+                auto setMasked = [&]() { m_S = fs_Sm; m_H0 = fs_H0m; m_dp_int = fs_dpm; m_qp_int = fs_qpm; };
+                auto setFull = [&]() { m_S = Sfull; m_H0 = Ho_full; m_dp_int = dpf; m_qp_int = qpf; };
+                auto buildPot = [&](Potential& pt) { pt = m_pot; pt.reset(); addCoulombShellPotential(pt); addThirdOrderPotential(pt); addMultipolePotential(pt); addDispersionPotential(pt); };
+                // masked Fock at density Pd (state is left masked with m_wfn.P = Pd and m_pot = potential of Pd)
+                auto maskedFock = [&](const Matrix& Pd) { setMasked(); m_wfn.P = Pd; updatePopulations(m_S); Potential pt; buildPot(pt); m_pot = pt; return Matrix(buildFock(m_H0, m_S, pt)); };
+                auto dF = [&](const Matrix& Pdir) {   // dF/dP . Pdir at the polarised SCF density, central difference
+                    const double nrm = Pdir.cwiseAbs().maxCoeff(); const double h = nrm > 0 ? 1.0e-3 / nrm : 1.0;
+                    const Matrix Fp = maskedFock(fs_Pm + h * Pdir), Fm = maskedFock(fs_Pm - h * Pdir);
+                    return Matrix((Fp - Fm) / (2.0 * h));
+                };
+                auto Aop = [&](const Matrix& u) {
+                    Matrix Pu = Cv * u * Cocc_m.transpose(); Pu = (Pu + Pu.transpose()).eval();
+                    return Matrix(dEps.cwiseProduct(u) + Cv.transpose() * dF(2.0 * Pu) * Cocc_m);
+                };
+                Matrix Feff = F, W2 = Matrix::Zero(nao, nao), X2u = Matrix::Zero(nv, nocc), gD2 = Matrix::Zero(m_atomcount, 3);
+                if (fs_pt2) {
+                    const Matrix &th = fs_theta, &Vq = fs_V2, &Co2 = fs_Co2, &Foo2 = fs_Foo2, &Fvv2 = fs_Fvv2, &Fov2 = fs_Fov2;
+                    const Matrix D2 = 2.0 * (Vq * th.transpose() * Co2.transpose() + Co2 * th * Vq.transpose())
+                                    + 2.0 * Vq * th.transpose() * th * Vq.transpose() - 2.0 * Co2 * th * th.transpose() * Co2.transpose();
+                    auto fullFock = [&](const Matrix& Pd) { setFull(); m_wfn.P = Pd; updatePopulations(m_S); Potential pt; buildPot(pt); m_pot = pt; return Matrix(buildFock(m_H0, m_S, pt)); };
+                    const double nd = D2.cwiseAbs().maxCoeff(), hd = nd > 0 ? 1.0e-3 / nd : 1.0;
+                    const Matrix G2 = (fullFock(Po + hd * D2) - fullFock(Po - hd * D2)) / (2.0 * hd);
+                    Feff = F + G2;
+                    const Matrix Bm = 4.0 * Foo2 * th + 4.0 * Fov2 * th.transpose() * th;
+                    const Matrix Y2 = Vq * Bm.transpose() * Co2.transpose(); W2 = 0.5 * (Y2 + Y2.transpose());
+                    {   // renormalisation of the S-orthonormal bases under dS (symmetric, not a rotation: changes Foo/Fvv)
+                        Matrix Aoo = -2.0 * Fov2 * th.transpose() + 2.0 * Foo2 * th * th.transpose();
+                        Matrix Avv = -2.0 * th.transpose() * Fov2 - 2.0 * Fvv2 * th.transpose() * th;
+                        Aoo = (0.5 * (Aoo + Aoo.transpose())).eval(); Avv = (0.5 * (Avv + Avv.transpose())).eval();
+                        W2 -= Co2 * Aoo * Co2.transpose() + Vq * Avv * Vq.transpose();
+                    }
+                    const Matrix X2 = 4.0 * Fvv2 * th.transpose() - 4.0 * th.transpose() * Foo2 - 4.0 * (Fov2 * th.transpose() * th).transpose() - 4.0 * (th * th.transpose() * Fov2).transpose();
+                    X2u = Cv.transpose() * Sfull * Vq * X2 * ES(M).operatorInverseSqrt();
+                    auto GfullEv = [&](const Matrix& Pd) { setFull(); m_wfn.P = Pd; updatePopulations(m_S); Potential pt; buildPot(pt); m_pot = pt;
+                        m_wfn.W = Matrix::Zero(nao, nao); m_wfn.W_valid = true; calculateGradient(); return Matrix(m_gradient); };
+                    gD2 = (GfullEv(Po + hd * D2) - GfullEv(Po - hd * D2)) / (2.0 * hd);
+                }
+                const Matrix X = 4.0 * Cv.transpose() * (Feff - Sfull * Cocc_m * Tm * Cocc_m.transpose() * Feff) * Cocc_m * Tm + X2u;
+                Matrix z = X.cwiseQuotient(dEps), r = X - Aop(z), d = r.cwiseQuotient(dEps), p = d;
+                double rz = r.cwiseProduct(d).sum(); int it = 0; double rmax = r.cwiseAbs().maxCoeff();
+                for (; it < 80 && rmax > 1.0e-9; ++it) {
+                    const Matrix Ap = Aop(p); const double al = rz / p.cwiseProduct(Ap).sum();
+                    z += al * p; r -= al * Ap; rmax = r.cwiseAbs().maxCoeff();
+                    d = r.cwiseQuotient(dEps); const double rz2 = r.cwiseProduct(d).sum();
+                    p = d + (rz2 / rz) * p; rz = rz2;
+                }
+                if (fragEnv("CURCUMA_FRAGDEBUG")) fmt::print(stderr, "FRAGZ iterations {} max|r| {:.2e} |X| {:.3e} |z| {:.3e}\n", it, rmax, X.cwiseAbs().maxCoeff(), z.cwiseAbs().maxCoeff());
+                Matrix Pz = Cv * z * Cocc_m.transpose(); Pz = (Pz + Pz.transpose()).eval();
+                const Matrix Kz = dF(Pz);
+                Matrix Wz1 = Cocc_m * eo.asDiagonal() * z.transpose() * Cv.transpose(); Wz1 = (0.5 * (Wz1 + Wz1.transpose())).eval();
+                const Matrix Wresp = Wz1 + Cocc_m * (Cocc_m.transpose() * Kz * Cocc_m) * Cocc_m.transpose();
+                auto Gev = [&](const Matrix& Pd, const Matrix& Wd) {
+                    setMasked(); m_wfn.P = Pd; updatePopulations(m_S); Potential pt; buildPot(pt); m_pot = pt;
+                    m_wfn.W = Wd; m_wfn.W_valid = true; m_fs_gmask = true; calculateGradient(); m_fs_gmask = false;
+                    return Matrix(m_gradient);
+                };
+                const Matrix Z0 = Matrix::Zero(nao, nao);
+                const double nz = Pz.cwiseAbs().maxCoeff(), hz = nz > 0 ? 1.0e-3 / nz : 1.0;
+                const Matrix Gp = Gev(fs_Pm + hz * Pz, Z0), Gm = Gev(fs_Pm - hz * Pz, Z0);
+                const Matrix Gw = Gev(fs_Pm, -Wresp), G0 = Gev(fs_Pm, Z0);
+                fs_gresp = -0.5 * (Gp - Gm) / (2.0 * hz) + (Gw - G0) + gD2;
+                // restore the orthogonalised-density state for the fixed-C gradient
+                setFull(); m_wfn.P = Po; updatePopulations(m_S); m_pot = pot_o;
+                m_wfn.W = 2.0 * Co * (Co.transpose() * Feff * Co) * Co.transpose() + W2; m_wfn.W_valid = true;
+                }
+              }
+            }
+            if (CurcumaLogger::get_verbosity() >= 3)
+                CurcumaLogger::info(fmt::format("fragment mode: Tr(PS) {:.8f}, electrons {:.1f}", (m_wfn.P.cwiseProduct(m_S)).sum(), 2.0 * nocc));
+        }
+        if (CurcumaLogger::get_verbosity() >= 3)
+            CurcumaLogger::info(fmt::format("fragment mode: q(first fragment) {:.6f}, q(rest) {:.6f}",
+                   m_wfn.q_at.head(fs_na).sum(), m_wfn.q_at.tail(m_atomcount - fs_na).sum()));
+    }
     // Final energies
     // Claude Generated (Sep 2026): the device-resident step already evaluated these SCC energies
     // from the same converged output charges/moments the host would use (7320 atoms: 5 s of
@@ -3112,6 +3727,7 @@ double XTB::Calculation(bool gradient)
 
     m_E_total = m_E_electronic + m_E_repulsion
               + m_E_halogen_bond + m_E_dispersion + m_E_solvation;
+    m_E_total += fs_e2;
     post_mark("solvation + total");
     const auto t_energies = clock::now();
     if (verb >= 3 || std::getenv("CURCUMA_GPU_PROFILE")) {
@@ -3218,6 +3834,7 @@ double XTB::Calculation(bool gradient)
             if (!m_pbc) ensureHostMultipoleIntegrals();   // G1b: the periodic gradient reads no AO multipole integrals
             if (m_gpu_spin_loop) spinHostEnergyWeightedDensity();   // W of both spins for the host gradient
             calculateGradient();   // fills m_gradient in Eh/Bohr
+            if (fs_gresp.size() > 0) m_gradient += fs_gresp;
         }
 
         // Explicit solvation nuclear gradient ∂E_solv/∂R at the converged charges
@@ -3331,6 +3948,36 @@ double XTB::Calculation(bool gradient)
     if (!m_wf_save.empty() && m_scf_converged && !hasError())
         writeWavefunction(m_wf_iter_offset + m_scf_iterations, true, nullptr, nullptr, true);
 
+    // PROTOTYPE short-range wall (Claude Generated): E = A (d0 - r)^3 for r < d0 for every pair (H, N/O) in different
+    // fragments; keeps the fragment-wise porth/porth2 energy from pulling a proton across a fragment border
+    // (the second-order charge-transfer term overshoots below ~1.4 A H...acceptor). CURCUMA_FRAGWALL="A_kcal_per_A3 d0_A" (fit: 392.5 1.71, 233 scan points aaa+Glc).
+    // E and gradient added in Eh and Eh/Angstrom (m_gradient is already converted here).
+    if (fs_na > 0 && !hasError()) {
+        if (const char* e = fragEnv("CURCUMA_FRAGWALL")) {
+            std::istringstream in(e);
+            double A = 0.0, d0 = 0.0;
+            in >> A >> d0;
+            A /= CurcumaUnit::Energy::HARTREE_TO_KCALMOL;
+            double ew = 0.0;
+            for (int i = 0; i < m_atomcount; ++i) {
+                if (m_atoms[i] != 1) continue;
+                for (int j = 0; j < m_atomcount; ++j) {
+                    if ((m_atoms[j] != 7 && m_atoms[j] != 8) || fs_fid[i] == fs_fid[j]) continue;
+                    const Eigen::RowVector3d v = m_geometry.row(i) - m_geometry.row(j);
+                    const double r = v.norm();
+                    if (r >= d0) continue;
+                    const double x = d0 - r;
+                    ew += A * x * x * x;
+                    if (m_gradient.rows() == m_atomcount) {
+                        const Eigen::RowVector3d g = -3.0 * A * x * x * v / r;   // dE/dx_i
+                        m_gradient.row(i) += g;
+                        m_gradient.row(j) -= g;
+                    }
+                }
+            }
+            m_E_total += ew;
+        }
+    }
     {   // Claude Generated (Nov 2026): CURCUMA_XTB_ETRACE=1 prints every returned energy at full precision (diagnostic,
         // e.g. per MD step; the MD status line has 6 decimals)
         static const bool etrace = std::getenv("CURCUMA_XTB_ETRACE") != nullptr;

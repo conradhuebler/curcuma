@@ -1,0 +1,14 @@
+== (a) FD of the assembled surface
+gfnff NH3-H2O: natoms 7, 21 components, max |g - g_FD| = 4.431e-05 Eh/A
+gfnff aniline-H2O: natoms 17, 51 components, max |g - g_FD| = 1.877e-08 Eh/A, amino-H atoms [8, 9]: 6.611e-09
+gfnff CHCl3 dimer: natoms 10, 30 components, max |g - g_FD| = 1.101e-08 Eh/A
+revgfnff NH3-H2O: natoms 7, 21 components, max |g - g_FD| = 3.256e-08 Eh/A
+revgfnff aniline-H2O: natoms 17, 51 components, max |g - g_FD| = 2.631e-08 Eh/A, amino-H atoms [8, 9]: 7.174e-09
+revgfnff CHCl3 dimer: natoms 10, 30 components, max |g - g_FD| = 1.200e-08 Eh/A
+== (b) scoped factors all = s against hb_scale s
+gfnff NH3-H2O: E(hb_scale 0.7) -0.851432173762, scoped -0.851432173762, |dE| 0.00e+00 Eh, max |dg| 0.00e+00 Eh/A; E(scale 1) - E(0.7) -3.093e-03 Eh
+revgfnff aniline-H2O: E(hb_scale 0.7) -2.799940622666, scoped -2.799940622666, |dE| 0.00e+00 Eh, max |dg| 2.60e-18 Eh/A; E(scale 1) - E(0.7) -2.985e-03 Eh
+revgfnff react formic-acid-water TS: E(hb_scale 0.7) -0.961234689735, scoped -0.961234689735, |dE| 0.00e+00 Eh, max |dg| 0.00e+00 Eh/A; E(scale 1) - E(0.7) -1.279e-03 Eh
+revgfnff react hydronium-water2: E(hb_scale 0.7) 0.468025352310, scoped 0.468025352310, |dE| 0.00e+00 Eh, max |dg| 2.78e-17 Eh/A; E(scale 1) - E(0.7) -2.324e-03 Eh
+== (c) pair_repulsion with topology_mode react
+react + pair_repulsion: rc=1, gradient written=False, message: ['\x1b[1m\x1b[38;2;144;238;144m/home/conrad/src/curcuma_branches/merge_hybrid/release_q50/curcuma \x1b[0m\x1b[1m\x1b[38;2;144;238;144m-sp \x1b[0m\x1b[1m\x1b[38;2;144;238;144ms.xyz \x1b[0m\x1b[1m\x1b[38;2;144;238;144m-method \x1b[0m\x1b[1m\x1b[38;2;144;238;144mrevgfnff \x1b[0m\x1b[1m\x1b[38;2;144;238;144m-gfnff.topology_mode \x1b[0m\x1b[1m\x1b[38;2;144;238;144mreact \x1b[0m\x1b[1m\x1b[38;2;144;238;144m-gfnff.pair_repulsion \x1b[0m\x1b[1m\x1b[38;2;144;238;144mO-H:3000:3.5 \x1b[0m\x1b[1m\x1b[38;2;144;238;144m-charge \x1b[0m\x1b[1m\x1b[38;2;144;238;144m1 \x1b[0m\x1b[1m\x1b[38;2;144;238;144m-no_bmt \x1b[0m\x1b[1m\x1b[38;2;144;238;144m-threads \x1b[0m\x1b[1m\x1b[38;2;144;238;144m1 \x1b[0m\x1b[1m\x1b[38;2;144;238;144m-verbosity \x1b[0m\x1b[1m\x1b[38;2;144;238;144m0 \x1b[0m\x1b[1m\x1b[38;2;144;238;144m-gfnff.cache_topology \x1b[0m\x1b[1m\x1b[38;2;144;238;144mfalse \x1b[0m\x1b[1m\x1b[38;2;144;238;144m-dump_gradient \x1b[0m\x1b[1m\x1b[38;2;144;238;144mg.txt \x1b[0m']
