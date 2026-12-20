@@ -1,0 +1,10 @@
+
+=== water cube 343 mol, ONE fragment: N=1029 nfrag=1 corr=True min(gam+dgam)=-0.4724 min A_ii=0.8913
+  eig(A): min=0.26135 max=48.891 kappa=187.1
+  ||P_G(G=A^-1) - (PAP)^+||_max = 2.88e-14  (||K||_max=2.314)
+  eig(A on null(C)): min=0.26135 max=12.7382 kappa=48.7
+  diag           |E|2=2.723e+00 |E|inf=4.122e+00 rho=max|eig(GA)-1|=53.224 bound|E|inf*lmax=201.55 eig(GA)=[0.288,54.224] k(GA)=188.05 | null(C): [0.288,14.126] kappa=48.99 | minEig(G)=1.084e+00 k(S)=1.0 
+  li 4/6         |E|2=6.569e-01 |E|inf=1.238e+00 rho=max|eig(GA)-1|=27.579 bound|E|inf*lmax=60.54 eig(GA)=[0.696,28.579] k(GA)=41.05 | null(C): [0.696,7.682] kappa=11.03 | minEig(G)=4.146e-01 k(S)=1.0 nnz/row=4 block=11
+  li 6/8         |E|2=3.310e-01 |E|inf=6.727e-01 rho=max|eig(GA)-1|=12.889 bound|E|inf*lmax=32.89 eig(GA)=[0.814,13.889] k(GA)=17.05 | null(C): [0.815,3.910] kappa=4.80 | minEig(G)=2.662e-01 k(S)=1.0 nnz/row=11 block=27
+  li 8/10        |E|2=1.759e-01 |E|inf=4.462e-01 rho=max|eig(GA)-1|=5.087 bound|E|inf*lmax=21.81 eig(GA)=[0.911,6.087] k(GA)=6.68 | null(C): [0.911,2.040] kappa=2.24 | minEig(G)=1.136e-01 k(S)=1.0 nnz/row=27 block=49
+  li 10/12       |E|2=1.350e-01 |E|inf=3.539e-01 rho=max|eig(GA)-1|=2.676 bound|E|inf*lmax=17.30 eig(GA)=[0.919,3.676] k(GA)=4.00 | null(C): [0.919,1.481] kappa=1.61 | minEig(G)=6.459e-02 k(S)=1.0 nnz/row=49 block=74

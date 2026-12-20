@@ -1,0 +1,87 @@
+== m1:diamond_9__li6-8 N=741 nfrag=1 R/Rext=6/8 cpp_ok=0 Jacobi 47
+  cpp guards: 0 rejected_S
+  rebuild max diff 2.2e-15; row sums of G: mean -0.01646 min -0.1443 frac negative 0.692; full-block sums t: mean +0.04180 min -0.0297; dropped d: mean +0.05826
+  smallest eig(G): -5.3053e-02 +2.3222e-02 +2.3546e-02 +2.3871e-02 +1.1441e-01 +1.1447e-01
+  G con (LU S)           nnz/row   23.7 iters  16 ok       Sneg  1  PGA: neg 0 pos [0.2678, 4.4626] kappa 16.66 (n>2.00: 1)
+  G pgp                  nnz/row   23.7 iters  15 ok       Sneg -1  PGA: neg 0 pos [0.2678, 1.3027] kappa 4.86 (n>2.00: 0)
+  rowshift x1.0 con      nnz/row   23.7 iters   9 ok       Sneg  0  PGA: neg 0 pos [0.9467, 1.3540] kappa 1.43 (n>2.09: 0)
+  rowshift x1.5 con      nnz/row   23.7 iters  12 ok       Sneg  0  PGA: neg 0 pos [0.9491, 1.8537] kappa 1.95 (n>2.13: 0)
+  rowshift x3.0 con      nnz/row   23.7 iters  16 ok       Sneg  0  PGA: neg 0 pos [0.9520, 3.4250] kappa 3.60 (n>2.27: 7)
+  rowshift x1.5 pgp      nnz/row   23.7 iters  12 ok       Sneg -1  PGA: neg 0 pos [0.9491, 1.8604] kappa 1.96 (n>2.13: 0)
+  meanshift x1.5 con     nnz/row   23.7 iters   0 indef    Sneg  0  PGA: neg 1 pos [0.5405, 1.2866] kappa 2.38 (n>2.02: 0)
+  meanshift x3.0 con     nnz/row   23.7 iters   1 indef    Sneg  0  PGA: neg 1 pos [0.7895, 1.4007] kappa 1.77 (n>2.05: 0)
+  lump (G_ii+=d_i) con   nnz/row   23.7 iters  10 ok       Sneg  0  PGA: neg 0 pos [0.8871, 1.2915] kappa 1.46 (n>2.08: 0)
+  lump pgp               nnz/row   23.7 iters  10 ok       Sneg -1  PGA: neg 0 pos [0.8871, 1.5229] kappa 1.72 (n>2.08: 0)
+  lump+ (d_i>0 only) con nnz/row   23.7 iters   9 ok       Sneg  0  PGA: neg 0 pos [0.9452, 1.3001] kappa 1.38 (n>2.08: 0)
+  lanczos shift x1.01 con nnz/row   23.7 iters  12 ok       Sneg  0  PGA: neg 0 pos [0.0233, 1.4240] kappa 61.20 (n>2.05: 0)
+  lanczos shift x1.5 con nnz/row   23.7 iters  10 ok       Sneg  0  PGA: neg 0 pos [0.7368, 1.6009] kappa 2.17 (n>2.08: 0)
+  lanczos shift x3.0 con nnz/row   23.7 iters  12 ok       Sneg  0  PGA: neg 0 pos [1.0384, 2.4136] kappa 2.32 (n>2.17: 3)
+  fsai R=6               nnz/row   24.7 iters  12 ok       Sneg  0  PGA: neg 0 pos [0.6977, 1.4045] kappa 2.01 (n>2.00: 0)
+  fsai R=8               nnz/row   41.4 iters  10 ok       Sneg  0  PGA: neg 0 pos [0.7540, 1.1899] kappa 1.58 (n>2.00: 0)
+  invsqrt L^T L          nnz/row   47.3 iters  11 ok       Sneg  0  PGA: neg 0 pos [0.8827, 1.8767] kappa 2.13 (n>2.00: 0)
+  Gl^T A Gl (dense)      nnz/row  788.3 iters  23 ok       Sneg  0  PGA: neg 0 pos [0.0717, 2.7859] kappa 38.83 (n>1.99: 1)
+  min-abs symmetrisation: lambda_min -5.1440e-02 nneg 1
+  min-abs sym con        nnz/row   23.7 iters  16 ok       Sneg  1  PGA: neg 0 pos [0.2917, 5.1973] kappa 17.82 (n>2.00: 1)
+  eig(Gl) unsymmetrised: min real -5.3051e-02, max |imag| 0.00e+00, n(real<0) 1
+== m1:diamond_13__li6-8 N=2035 nfrag=1 R/Rext=6/8 cpp_ok=0 Jacobi 63
+  cpp guards: 0 rejected_S
+  rebuild max diff 3.6e-15; row sums of G: mean -0.04545 min -0.1426 frac negative 0.780; full-block sums t: mean +0.02686 min -0.0267; dropped d: mean +0.07231
+  smallest eig(G): -8.2457e-02 -3.7999e-02 -3.7977e-02 -3.7936e-02 +1.6738e-02 +1.6796e-02
+  G con (LU S)           nnz/row   25.0 iters   3 indef    Sneg  1  PGA: neg 3 pos [0.1879, 2.6787] kappa 14.25 (n>2.00: 1)
+  G pgp                  nnz/row   25.0 iters   3 indef    Sneg -1  PGA: neg 3 pos [0.1879, 1.3979] kappa 7.44 (n>2.00: 0)
+  rowshift x1.0 con      nnz/row   25.0 iters  11 ok       Sneg  0  PGA: neg 0 pos [0.9328, 1.5975] kappa 1.71 (n>2.10: 0)
+  rowshift x1.5 con      nnz/row   25.0 iters  15 ok       Sneg  0  PGA: neg 0 pos [0.9400, 2.6093] kappa 2.78 (n>2.15: 4)
+  rowshift x3.0 con      nnz/row   25.0 iters  21 ok       Sneg  0  PGA: neg 0 pos [0.9452, 5.9869] kappa 6.33 (n>2.30: 19)
+  rowshift x1.5 pgp      nnz/row   25.0 iters  15 ok       Sneg -1  PGA: neg 0 pos [0.9402, 2.6093] kappa 2.78 (n>2.15: 4)
+  meanshift x1.5 con     nnz/row   25.0 iters   0 indef    Sneg  0  PGA: neg 1 pos [0.5795, 1.7704] kappa 3.06 (n>2.07: 0)
+  meanshift x3.0 con     nnz/row   25.0 iters  14 ok       Sneg  0  PGA: neg 0 pos [1.0267, 2.8486] kappa 2.77 (n>2.14: 3)
+  lump (G_ii+=d_i) con   nnz/row   25.0 iters  11 ok       Sneg  0  PGA: neg 0 pos [0.8522, 1.3297] kappa 1.56 (n>2.09: 0)
+  lump pgp               nnz/row   25.0 iters  11 ok       Sneg -1  PGA: neg 0 pos [0.8523, 1.6589] kappa 1.95 (n>2.09: 0)
+  lump+ (d_i>0 only) con nnz/row   25.0 iters  10 ok       Sneg  0  PGA: neg 0 pos [0.9305, 1.5398] kappa 1.65 (n>2.09: 0)
+  lanczos shift x1.01 con nnz/row   25.0 iters  15 ok       Sneg  0  PGA: neg 0 pos [0.0463, 1.9457] kappa 41.98 (n>2.08: 0)
+  lanczos shift x1.5 con nnz/row   25.0 iters  13 ok       Sneg  0  PGA: neg 0 pos [1.0212, 2.6001] kappa 2.55 (n>2.13: 3)
+  lanczos shift x3.0 con nnz/row   25.0 iters  18 ok       Sneg  0  PGA: neg 0 pos [1.0663, 5.3175] kappa 4.99 (n>2.27: 16)
+  fsai R=6               nnz/row   26.0 iters  15 ok       Sneg  0  PGA: neg 0 pos [0.6701, 1.8486] kappa 2.76 (n>2.00: 0)
+  fsai R=8               nnz/row   43.3 iters  13 ok       Sneg  0  PGA: neg 0 pos [0.7063, 1.5148] kappa 2.14 (n>2.00: 0)
+  invsqrt L^T L          nnz/row   50.1 iters  14 ok       Sneg  0  PGA: neg 0 pos [0.8746, 2.9745] kappa 3.40 (n>2.00: 3)
+  Gl^T A Gl (dense)      nnz/row 2085.1 iters  39 ok       Sneg  0  PGA: neg 0 pos [0.0353, 3.7038] kappa 104.82 (n>1.99: 1)
+  min-abs symmetrisation: lambda_min -8.1578e-02 nneg 4
+  min-abs sym con        nnz/row   25.0 iters   3 indef    Sneg  1  PGA: neg 3 pos [0.2080, 2.8263] kappa 13.59 (n>2.00: 1)
+  eig(Gl) unsymmetrised: min real -8.2456e-02, max |imag| 0.00e+00, n(real<0) 4
+== m1:diamond_13__li8-10 N=2035 nfrag=1 R/Rext=8/10 cpp_ok=1 Jacobi 63
+  cpp guards: 1 indefinite_CG
+  rebuild max diff 3.1e-15; row sums of G: mean +0.02005 min -0.0526 frac negative 0.750; full-block sums t: mean +0.02650 min -0.0177; dropped d: mean +0.00645
+  smallest eig(G): -7.4293e-03 +2.9274e-02 +2.9285e-02 +2.9293e-02 +7.4859e-02 +7.4866e-02
+  G con (LU S)           nnz/row   42.3 iters   1 indef    Sneg  0  PGA: neg 1 pos [0.5695, 1.4262] kappa 2.50 (n>2.00: 0)
+  G pgp                  nnz/row   42.3 iters  12 ok       Sneg -1  PGA: neg 0 pos [0.5695, 1.4311] kappa 2.51 (n>2.00: 0)
+  rowshift x1.0 con      nnz/row   42.3 iters  10 ok       Sneg  0  PGA: neg 0 pos [0.9544, 1.6649] kappa 1.74 (n>2.03: 0)
+  rowshift x1.5 con      nnz/row   42.3 iters  12 ok       Sneg  0  PGA: neg 0 pos [0.9556, 1.8900] kappa 1.98 (n>2.05: 0)
+  rowshift x3.0 con      nnz/row   42.3 iters  14 ok       Sneg  0  PGA: neg 0 pos [0.9576, 2.8055] kappa 2.93 (n>2.09: 4)
+  rowshift x1.5 pgp      nnz/row   42.3 iters  11 ok       Sneg -1  PGA: neg 0 pos [0.9556, 1.8901] kappa 1.98 (n>2.05: 0)
+  lump (G_ii+=d_i) con   nnz/row   42.3 iters   9 ok       Sneg  0  PGA: neg 0 pos [0.8227, 1.1473] kappa 1.39 (n>2.03: 0)
+  lump pgp               nnz/row   42.3 iters  10 ok       Sneg -1  PGA: neg 0 pos [0.8227, 1.3905] kappa 1.69 (n>2.03: 0)
+  lump+ (d_i>0 only) con nnz/row   42.3 iters  10 ok       Sneg  0  PGA: neg 0 pos [0.9547, 1.6601] kappa 1.74 (n>2.03: 0)
+  lanczos shift x1.01 con nnz/row   42.3 iters  14 ok       Sneg  0  PGA: neg 0 pos [0.0045, 1.5099] kappa 337.34 (n>2.01: 0)
+  lanczos shift x1.5 con nnz/row   42.3 iters  12 ok       Sneg  0  PGA: neg 0 pos [0.2017, 1.5557] kappa 7.71 (n>2.01: 0)
+  lanczos shift x3.0 con nnz/row   42.3 iters  11 ok       Sneg  0  PGA: neg 0 pos [0.6314, 1.7165] kappa 2.72 (n>2.02: 0)
+  fsai R=8               nnz/row   43.3 iters  13 ok       Sneg  0  PGA: neg 0 pos [0.7063, 1.5148] kappa 2.14 (n>2.00: 0)
+  fsai R=10              nnz/row   96.2 iters  11 ok       Sneg  0  PGA: neg 0 pos [0.7586, 1.2338] kappa 1.63 (n>2.00: 0)
+  invsqrt L^T L          nnz/row   84.5 iters  13 ok       Sneg  0  PGA: neg 0 pos [0.8904, 2.5489] kappa 2.86 (n>2.00: 3)
+  Gl^T A Gl (dense)      nnz/row 2119.5 iters  17 ok       Sneg  0  PGA: neg 0 pos [0.2319, 2.0340] kappa 8.77 (n>2.00: 3)
+  min-abs symmetrisation: lambda_min -7.6146e-03 nneg 1
+  min-abs sym con        nnz/row   42.3 iters   1 indef    Sneg  0  PGA: neg 1 pos [0.5658, 1.4272] kappa 2.52 (n>2.00: 0)
+  eig(Gl) unsymmetrised: min real -7.4280e-03, max |imag| 0.00e+00, n(real<0) 1
+== m1:diamond_13__li10-12 N=2035 nfrag=1 R/Rext=10/12 cpp_ok=1 Jacobi 63
+  cpp guards: 9 ok
+  rebuild max diff 4.7e-15; row sums of G: mean +0.03636 min -0.0250 frac negative 0.177; full-block sums t: mean +0.02287 min -0.0161; dropped d: mean -0.01350
+  smallest eig(G): +2.5112e-02 +5.2208e-02 +5.2269e-02 +5.2330e-02 +8.9489e-02 +8.9493e-02
+  G con (LU S)           nnz/row   95.2 iters   9 ok       Sneg  0  PGA: neg 0 pos [0.9431, 1.3607] kappa 1.44 (n>2.00: 0)
+  G pgp                  nnz/row   95.2 iters   8 ok       Sneg -1  PGA: neg 0 pos [0.9431, 1.4205] kappa 1.51 (n>2.00: 0)
+  rowshift x1.0 con      nnz/row   95.2 iters   9 ok       Sneg  0  PGA: neg 0 pos [0.9454, 1.3923] kappa 1.47 (n>2.00: 0)
+  rowshift x1.5 con      nnz/row   95.2 iters   9 ok       Sneg  0  PGA: neg 0 pos [0.9463, 1.4089] kappa 1.49 (n>2.00: 0)
+  rowshift x3.0 con      nnz/row   95.2 iters   9 ok       Sneg  0  PGA: neg 0 pos [0.9484, 1.4609] kappa 1.54 (n>2.00: 0)
+  rowshift x1.5 pgp      nnz/row   95.2 iters   9 ok       Sneg -1  PGA: neg 0 pos [0.9463, 1.4292] kappa 1.51 (n>2.00: 0)
+  lump (G_ii+=d_i) con   nnz/row   95.2 iters   8 ok       Sneg  0  PGA: neg 0 pos [0.8328, 1.0204] kappa 1.23 (n>2.00: 0)
+  lump pgp               nnz/row   95.2 iters   8 ok       Sneg -1  PGA: neg 0 pos [0.8329, 1.2621] kappa 1.52 (n>2.00: 0)
+  lump+ (d_i>0 only) con nnz/row   95.2 iters   9 ok       Sneg  0  PGA: neg 0 pos [0.9437, 1.3681] kappa 1.45 (n>2.00: 0)
+  fsai R=10              nnz/row   96.2 iters  11 ok       Sneg  0  PGA: neg 0 pos [0.7586, 1.2338] kappa 1.63 (n>2.00: 0)

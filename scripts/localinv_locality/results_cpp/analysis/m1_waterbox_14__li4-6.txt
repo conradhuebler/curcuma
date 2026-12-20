@@ -1,0 +1,6 @@
+/home/conrad/src/claude_curcuma/localinv_runs/m1/waterbox_14__li4-6/dump: N=8232 nfrag=2743 R/Rext=4/6 cpp_ok=1 nnz/row=3.6 block=11
+  max|A - A^T| = 0.00e+00
+  G: nnz/row=3.6 max r_ij of a stored entry=3.9999 bohr (R=4)  max|G-G^T|=0.00e+00
+  Python replay (warm start as C++): Jacobi 17 iterations (converged=True), Ritz [0.170, 1.272]
+  Python replay of the C++ guards for G: ok (C++ build ok flag: 1)
+  Python replay: localinv 10 iterations (converged=True), C++ printed None; Ritz [0.846, 1.255]

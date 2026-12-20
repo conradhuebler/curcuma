@@ -1,0 +1,14 @@
+dumps with G: 143 max r/R: np.float64(0.9999999823996284)
+waterbox_14__li8-10 ['3/diag', '7/localinv', '7/diag', '7/localinv'] warn: 1 [CITE]    -> Local-inverse constraint preconditioner for fragment-constrained charge equilibration in GFN-FF (Huebler 2026)
+graphene_30__li8-10 ['35/diag', '12/localinv', '33/diag', '12/localinv'] warn: 1 [CITE]    -> Local-inverse constraint preconditioner for fragment-constrained charge equilibration in GFN-FF (Huebler 2026)
+diamond_22__li10-12 ['58/diag', '10/localinv', '56/diag', '10/localinv'] warn: 1 [CITE]    -> Local-inverse constraint preconditioner for fragment-constrained charge equilibration in GFN-FF (Huebler 2026)
+diamond_22__li8-10 ['58/diag', '96/diag', '56/diag', '96/diag'] warn: 2 [WARN]  EEQ ppcg localinv: preconditioner rejected (S = C G C^T is not positive definite), using diagonal Jacobi until the next rebuild (fai
+peo7320__li8-10 ['32/diag', '16/localinv', '34/diag', '16/localinv'] warn: 1 [CITE]    -> Local-inverse constraint preconditioner for fragment-constrained charge equilibration in GFN-FF (Huebler 2026)
+chain1410__li8-10 ['32/diag', '14/localinv', '34/diag', '14/localinv'] warn: 1 [CITE]    -> Local-inverse constraint preconditioner for fragment-constrained charge equilibration in GFN-FF (Huebler 2026)
+urea6200__li8-10 ['4/diag', '9/localinv', '8/diag', '9/localinv'] warn: 1 [CITE]    -> Local-inverse constraint preconditioner for fragment-constrained charge equilibration in GFN-FF (Huebler 2026)
+urea6200__diag ['4', '37', '8', '37'] warn: 1 [CITE]    -> Local-inverse constraint preconditioner for fragment-constrained charge equilibration in GFN-FF (Huebler 2026)
+pdma108_q2__li8-10 ['31/diag', '8/localinv', '33/diag', '30/diag', '8/localinv', '33/diag'] warn: 1 [CITE]    -> Local-inverse constraint preconditioner for fragment-constrained charge equilibration in GFN-FF (Huebler 2026)
+pt7__li8-10 ['2/diag', '1/localinv', '4/diag', '1/localinv'] warn: 1 [CITE]    -> Local-inverse constraint preconditioner for fragment-constrained charge equilibration in GFN-FF (Huebler 2026)
+pdma108_q2 qfrag: [2.]
+pdw182 qfrag: [0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0.
+ 0. 0. 0.]

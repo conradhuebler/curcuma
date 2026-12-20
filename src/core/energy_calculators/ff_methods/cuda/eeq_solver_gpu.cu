@@ -385,6 +385,11 @@ struct EEQSolverGPUImpl {
     CudaBuffer<double>  d_li_Gl_val, d_li_scratch;
     int                 m_li_max_smem = -1;           ///< opt-in shared memory per block (bytes), queried once
     EEQSolverGPU::LocalInverseDeviceStats m_li_stats;
+    // Claude Generated (Dec 2026): row-sum clamp of the device-built G (setLocalInverseClamp).
+    bool                m_li_clamp = true;            ///< eeq_localinv_clamp
+    bool                m_li_clamped = false;         ///< the current G was clamped
+    bool                m_li_clamp_sticky = false;    ///< a repair was needed once: later device builds clamp at once
+    CudaBuffer<int>     d_li_clamp_count;
     // Claude Generated (Oct 2026): dense LU of the augmented (N+nfrag) system
     // (solve_method lu, solveWithDeviceRHSAndGPUAugmentedLU).
     CudaBuffer<double>  d_aug_A;       ///< [M*M] augmented matrix, then its LU factor (column-major)
@@ -3431,10 +3436,14 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
 //   * no global definiteness check (the host's sparse Cholesky of G, 17 of 47 ms): every local
 //     pivot must be > 0 (a cheap necessary condition), the rest is checked by the CG itself
 //     (rz > 0, pAp > 0) and by a true residual after convergence (solveWithDeviceRHSAndGPUProjectedPCG);
+// Decision (Conrad, Dec 19, 2026): the faster form (no S) stays the default. Measured on an RTX 5070 Ti, urea400-water1000
+// (1400 fragments): the CPU-equal form (host build, S) needs 10 against 12 iterations and 203 against 14.7 ms per rebuild; the
+// dense S^-1 grows with nfrag^3. The CPU-equal form is the opt-in CURCUMA_LOCALINV_HOST_BUILD=1.
 // TODO(paper, eeq/eeq_solver_comm.tex): the CPU applies the constraint preconditioner P_G = G - G C^T S^-1 C G, the device
-// applies z = P G r (below). Measure the CG iteration counts of the device variant on peo201-chain, peo201-water500,
-// urea400-water1000 and peo201x2-water1500 and state them in the paper; check what happens after a failed device
-// projected CG when A itself is indefinite (the caller of solveWithDeviceRHSAndGPUProjectedPCG, not read yet).
+// applies z = P G r (below). Iteration counts of the device variant on diamond crystals, water, PEO chain, urea/water, graphene:
+// docs/EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md (GPU section); still to state in the paper: peo201x2-water1500 and
+// what happens after a failed device projected CG when A itself is indefinite (the caller of
+// solveWithDeviceRHSAndGPUProjectedPCG, not read yet). Row-sum clamp of the device-built G: k_li_clamp_rowsums (Dec 2026).
 //   * applied as z = P G r (orthogonal fragment projection) instead of G - H S^-1 H^T: no
 //     S = C G C^T, whose dense factorisation costs 4.2 ms (potrf) + 9.4 ms (potri) for nfrag = 1502
 //     on an RTX 5080. On the CPU this variant needs 0-2 more iterations (SP: polymer_2x 17 vs 16,
@@ -3695,6 +3704,41 @@ __global__ void k_li_symmetrize(int N, const int* __restrict__ rowptr, const int
     }
 }
 
+/// Row-sum clamp (Claude Generated, Dec 2026; why: LocalInversePreconditioner in eeq_solver.h). A device kernel and not a
+/// rebuild on the host, because the device build exists for speed (host build 4 to 14 times slower per rebuild, measured);
+/// a repair that left the device would lose that. One thread per row, the row sum s_i summed in the stored (ascending column)
+/// order; s_i < 0 adds -s_i to G_ii (the diagonal always exists in the pattern). G stays symmetric. Same operation as
+/// LocalInversePreconditioner::clampRowSums on the host. The integer counter is the number of rows changed.
+__global__ void k_li_clamp_rowsums(int N, const int* __restrict__ rowptr, const int* __restrict__ col,
+                                   double* __restrict__ Gval, int* changed)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    double sum = 0.0;
+    int dpos = -1;
+    for (int e = rowptr[i]; e < rowptr[i + 1]; ++e) {
+        sum += Gval[e];
+        if (col[e] == i) dpos = e;
+    }
+    if (sum < 0.0 && dpos >= 0) {
+        Gval[dpos] -= sum;
+        atomicAdd(changed, 1);
+    }
+}
+
+/// Launches k_li_clamp_rowsums on the device-built G and returns the number of rows changed (synchronises the stream).
+static int liClampRowSums(EEQSolverGPUImpl& impl, int N)
+{
+    if (impl.d_li_clamp_count.n < 1) impl.d_li_clamp_count.alloc(1);
+    cudaMemsetAsync(impl.d_li_clamp_count.ptr, 0, sizeof(int), impl.stream);
+    k_li_clamp_rowsums<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, impl.d_li_G_rowptr.ptr, impl.d_li_G_col.ptr,
+                                                                 impl.d_li_G_val.ptr, impl.d_li_clamp_count.ptr);
+    int h = 0;
+    checkCudaEEQ(cudaMemcpyAsync(&h, impl.d_li_clamp_count.ptr, sizeof(int), cudaMemcpyDeviceToHost, impl.stream), "D2H li clamp count");
+    checkCudaEEQ(cudaStreamSynchronize(impl.stream), "sync li clamp");
+    return h;
+}
+
 /// Test hook CURCUMA_LOCALINV_TEST_INDEFINITE: 1 = G -> -G (negative definite), 2 = G_ii -> -G_ii
 /// for every 10th atom (indefinite), 3 = G unchanged but the true-residual check fails every time.
 /// Only for exercising the fallbacks; 0 / unset = off.
@@ -3885,6 +3929,9 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
     impl.m_li_N = N;
     impl.m_li_nfrag = nfrag;
     impl.m_li_device = true;
+    impl.m_li_clamped = false;
+    // Dec 2026: after one repair every later device build is clamped at once (as the CPU solver does).
+    if (impl.m_li_clamp && impl.m_li_clamp_sticky) impl.m_li_clamped = liClampRowSums(impl, N) > 0;
     impl.m_li_valid = true;
     return true;
 }
@@ -4075,11 +4122,12 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
     bool ok = runProjectedPCG(impl, N, nfrag, d_rhs_atoms, impl.d_rhs.ptr, max_iter, tol);
     const auto tp3 = phase_clock();
     bool residual_failed = false;
-    if (ok && li_on && impl.m_li_device) {
-        // Acceptance of a device-built G (Claude Generated, Oct 2026): the device build has no
-        // global definiteness check, and an indefinite M can let the RECURSIVE residual of the CG
-        // drift away from the true one. One extra matvec: |P(b - A q)| must be <= 2 tol (the
-        // recursion gap from rounding is far below tol for a positive definite M).
+    // Acceptance of a device-built G (Claude Generated, Oct 2026): the device build has no global definiteness
+    // check, and an indefinite M can let the RECURSIVE residual of the CG drift away from the true one. One extra
+    // matvec: |P(b - A q)| must be <= 2 tol (the recursion gap from rounding is far below tol for a positive
+    // definite M). Dec 2026: a lambda, so that the solve after a clamp repair is checked the same way.
+    auto device_true_residual_check = [&]() {
+        if (!(ok && li_on && impl.m_li_device)) return;
         constexpr double kTrueResidualFactor = 2.0;
         double h_true_sq = impl.ppcg_true_sq;   // mixed solve: the last restart measured exactly this quantity
         if (h_true_sq < 0.0) {
@@ -4100,9 +4148,26 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
         if (!(h_true_sq <= kTrueResidualFactor * kTrueResidualFactor * tol * tol)) {
             ok = false;
             residual_failed = true;
-            impl.m_li_stats.residual_fallbacks += 1;
         } else {
             impl.m_li_stats.last_true_residual_ratio = ratio;
+        }
+    };
+    device_true_residual_check();
+    // Dec 2026: one repair of a device-built G by the row-sum clamp before the Jacobi re-solve. The solve is repeated
+    // from the same start with the repaired G; a repaired G that fails again falls back to Jacobi as before.
+    if (!ok && li_on && impl.m_li_device && impl.m_li_clamp && !impl.m_li_clamped) {
+        const int nclamp = liClampRowSums(impl, N);
+        if (nclamp > 0) {
+            impl.m_li_clamped = true;
+            impl.m_li_clamp_sticky = true;
+            CurcumaLogger::info(fmt::format("EEQ GPU ppcg localinv: {} - negative row sums of G compensated in {} of {} rows, solve repeated",
+                                            residual_failed ? "true residual above 2 tol" : "breakdown (rz <= 0 / pAp <= 0) or stall", nclamp, N));
+            checkCudaEEQ(cudaMemcpyAsync(impl.d_rhs.ptr, impl.d_li_q0.ptr, N * sizeof(double),
+                                          cudaMemcpyDeviceToDevice, impl.stream), "D2D localinv q0 restore (clamp)");
+            residual_failed = false;
+            ok = runProjectedPCG(impl, N, nfrag, d_rhs_atoms, impl.d_rhs.ptr, max_iter, tol);
+            device_true_residual_check();
+            if (ok) impl.m_li_stats.clamps += 1;
         }
     }
     if (phase_timing) {
@@ -4116,6 +4181,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
         impl.m_li_valid = false;   // never continue with this M; the host rebuilds or stays on Jacobi
         impl.m_li_runtime_fallbacks += 1;
         impl.m_li_stats.runtime_fallbacks += 1;
+        if (residual_failed) impl.m_li_stats.residual_fallbacks += 1;
         impl.m_li_stats.last_why = residual_failed ? "true residual above 2 tol" : "breakdown (rz <= 0 / pAp <= 0) or stall";
         CurcumaLogger::warn(fmt::format("EEQ GPU ppcg localinv: {}, solve repeated with diagonal "
                                         "Jacobi (fallbacks so far: {})", impl.m_li_stats.last_why,
@@ -4177,6 +4243,8 @@ bool EEQSolverGPU::setLocalInversePreconditioner(int N, int nfrag,
 void EEQSolverGPU::clearLocalInversePreconditioner() { m_impl->m_li_valid = false; }
 bool EEQSolverGPU::localInversePreconditionerActive() const { return m_impl->m_li_valid; }
 long EEQSolverGPU::localInverseRuntimeFallbacks() const { return m_impl->m_li_runtime_fallbacks; }
+
+void EEQSolverGPU::setLocalInverseClamp(bool on) { m_impl->m_li_clamp = on; }
 
 void EEQSolverGPU::requestLocalInverseDeviceBuild(double radius_bohr, double ext_bohr)
 {

@@ -95,7 +95,7 @@ enum class EEQSolveMethod {
 
 /**
  * @brief Local-inverse preconditioner for the projected PCG of the EEQ system (opt-in,
- *        `-eeq_solver.eeq_ppcg_precond localinv`). Claude Generated (Oct 2026).
+ *        `-eeq_solver.eeq_ppcg_precond localinv`, the default since Oct 10, 2026). Claude Generated (Oct 2026).
  *
  * **Problem.** The fragment-constrained EEQ system is the KKT system
  *     A q + C^T lambda = b,   C q = d,
@@ -112,7 +112,10 @@ enum class EEQSolveMethod {
  * q keeps satisfying C q = d; (ii) P_G is symmetric, P_G C^T = 0, and for r in null(C), r != 0,
  *     r^T P_G r = |G^1/2 r|^2 - |G^1/2 C^T S^-1 C G r|^2 > 0
  * (Cauchy-Schwarz in the G inner product; equality only for r in range(C^T), which is orthogonal
- * to null(C)) - P_G is positive definite on the tangent space exactly when G is SPD. (iii) For
+ * to null(C)) - P_G is positive definite on the tangent space when G is SPD. The converse does not
+ * hold: a G with one small negative eigenvalue and S < 0 can still give a positive definite P_G on
+ * null(C) (diamond crystal, docs/EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md); the build rejects S that
+ * is not positive definite regardless, so that case is a false alarm of the guard. (iii) For
  * G = A^-1, P_G = (P A P)^+ on null(C): the ideal preconditioner. The Jacobi path is the special
  * case G = diag(A)^-1, where S is diagonal (fragments are disjoint).
  *
@@ -121,10 +124,35 @@ enum class EEQSolveMethod {
  * (screening by the hardness diagonal). For each atom i: E_i = atoms within R_ext of i, invert
  * the dense block A[E_i,E_i] (here: Cholesky + one solve for the column of i), keep the entries
  * of row i with r_ij <= R. G_ij = (Gl_ij + Gl_ji)/2. Symmetrising does not guarantee
- * definiteness. The GPU host build checks G with a sparse Cholesky; the CPU solver (Oct 2026)
+ * definiteness (x^T G x = x^T Gl x: the symmetrisation does not matter, the truncation does). The GPU host build checks G with a sparse Cholesky; the CPU solver (Oct 2026)
  * skips that serial check and guards the CG instead: rz <= 0, pAp <= 0, no convergence, or a true
  * residual above 10 x tol after the first solve of a new build each mean Jacobi is used until the
  * next rebuild. S is always factorised (failure: Jacobi). A converged result is exact for any G.
+ *
+ * **Row-sum clamp** (Dec 2026, CPU ppcg, `eeq_localinv_clamp`, default on). For the constant vector
+ * x^T G x / N is the mean row sum s_i = sum_j G_ij of G. Truncating the inverse at R can make s_i
+ * negative in the interior of a dense compact system (H-terminated diamond: 5.6 < R < 8.3 bohr), which makes G
+ * indefinite along smooth charge modes and S = C G C^T negative for one fragment. clampRowSums() adds
+ * max(0, -s_i) to G_ii: the row sums become non-negative, the pattern and the dependence radius
+ * R + R_ext are unchanged (s_i uses row i only). It is applied only after a guard has rejected G
+ * (S not positive definite at the build, or rz <= 0 / pAp <= 0 / no convergence / true residual in
+ * the CG), once, then H and S are rebuilt and the solve repeated; a G that fails again falls back to
+ * Jacobi. After one such repair the following builds of the solver are clamped at once. The clamp is
+ * no proof of definiteness (it lifts the k = 0 mode only); the guards stay. A converged result is
+ * unchanged by it. The CUDA device build has the same repair on its device CSR (k_li_clamp_rowsums, applied
+ * as z = P G r); the GPU host build calls buildLocalInverse with clamp_mode 1/2; the ROCm device build has none.
+ *
+ * Why this repair and why in this form (Dec 2026, docs/EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md):
+ *  - Cause, measured and predicted: the truncated row sum of an interior atom is negative for R between about 5.6 and 8.3 bohr
+ *    in H-terminated diamond, so G is indefinite along smooth charge modes. Compensating exactly that sum removes the
+ *    cause; a shift of the whole spectrum (G + delta I) or a different construction (FSAI, L^T L) also works but has a
+ *    global parameter (Lanczos for lambda_min) or a reach of 2R and depends on the atom order.
+ *  - Why only on demand: on systems that work the clamp would change 0 to 25 % of the rows (iterations -1 to +1);
+ *    after a guard fired it leaves every validated run bit-identical to the code without it (167 of 175 runs, 8 repaired).
+ *  - Why sticky: a system that needed the repair once needs it at every rebuild; the failed first attempt (a started CG
+ *    or a rejected factorisation of S) is not repeated.
+ *  - Why the diagonal and nothing else: pattern, symmetry and the dependence radius R + R_ext stay (s_i uses row i only).
+ *  - Why the guards stay: the clamp lifts the k = 0 mode only; other lattices may be indefinite elsewhere.
  *
  * Cost: build O(N n_ext^3 / 3) with n_ext ~ atoms within R_ext (independent per atom, parallel,
  * the result does not depend on the thread count); per CG iteration two sparse products and
@@ -148,6 +176,18 @@ struct LocalInversePreconditioner {
     double blocks_ms = 0.0;    ///< part of build_ms: neighbour lists + dense block inverses
     double check_ms = 0.0;     ///< part of build_ms: sparse Cholesky of G (only with check_definite)
     double sinv_ms = 0.0;      ///< part of build_ms: dense S^-1 (GPU path only)
+    bool clamped = false;      ///< Claude Generated (Dec 2026): negative row sums of G were compensated (clampRowSums)
+    int clamped_rows = 0;      ///< rows changed by the last clampRowSums
+
+    /// H = G C^T, S = C H and the Cholesky factor of S (the dense S^-1 too when asked, columns split over
+    /// num_threads, result independent of it). false with `why` when S is not positive definite.
+    /// Claude Generated (Dec 2026): the tail of buildLocalInverse, moved here unchanged so that it can be repeated.
+    bool factorise(int num_threads, bool want_dense_S_inverse, std::string& why);
+
+    /// Adds max(0, -s_i) to G_ii for every row with a negative row sum s_i (summed in column order); returns the
+    /// number of rows changed. G stays symmetric; H, S and its factor are stale afterwards (call factorise).
+    /// Claude Generated (Dec 2026), see "Row-sum clamp" above.
+    int clampRowSums();
 
     /// z = P_G r = G r - H S^-1 C G r. Deterministic (fixed summation order).
     void apply(const Vector& r, Vector& z, Vector& t) const;
@@ -1014,6 +1054,9 @@ public:
      * @param radius_bohr   R: entries kept per row; ext_bohr: R_ext, block that is inverted
      * @param check_definite sparse-Cholesky check of G (serial, O(build)); the CPU PPCG passes false
      *                      and relies on its CG guards (Claude Generated, Oct 2026)
+     * @param clamp_mode    0 = off, 1 = clamp the row sums once when the check of G (check_definite) or the
+     *                      factorisation of S = C G C^T fails and retry, 2 = clamp at once (Claude Generated,
+     *                      Dec 2026; the CPU PPCG and the GPU host build pass 1, or 2 after one repair)
      * @return always non-null; ->ok tells whether it may be used
      * Claude Generated (Oct 2026). Result is bit-identical for any thread count.
      */
@@ -1021,7 +1064,7 @@ public:
         const Matrix& geometry_bohr, const std::vector<int>& frag, int nfrag,
         const std::function<void(const std::vector<int>& idx, double* out)>& fill_block,
         double radius_bohr, double ext_bohr, CxxThreadPool* pool, int num_threads,
-        bool want_dense_S_inverse = false, bool check_definite = true);
+        bool want_dense_S_inverse = false, bool check_definite = true, int clamp_mode = 0);
 
     long localInverseRuntimeFallbacks() const { return m_localinv_runtime_fallbacks; }
 
@@ -1233,6 +1276,9 @@ private:
     long   m_localinv_builds = 0;            ///< successful builds
     long   m_localinv_build_failures = 0;    ///< builds rejected (G or S not positive definite)
     long   m_localinv_runtime_fallbacks = 0; ///< solves restarted with Jacobi (rz <= 0 or pAp <= 0)
+    bool   m_localinv_clamp = true;          ///< eeq_localinv_clamp: repair a rejected G by the row-sum clamp (Dec 2026)
+    bool   m_localinv_clamp_sticky = false;  ///< a clamp was needed once: later builds are clamped at once
+    long   m_localinv_clamps = 0;            ///< builds or solves repaired by the clamp
     double m_localinv_build_ms_total = 0.0;  ///< wall time of all build attempts
     double m_matrix_rebuild_eps = 0.0;  ///< WP-EEQ-Matrix-Cache: max displacement before A_nn off-diag rebuild (0 = disabled)
 
