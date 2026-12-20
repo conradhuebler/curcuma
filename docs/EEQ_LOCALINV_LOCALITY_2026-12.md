@@ -106,7 +106,7 @@ or better in every run.
 
 ## Not done / open
 
-- **C++ measurement:** done the same day, see [EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md](EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md) (dump hook `CURCUMA_LOCALINV_DUMP`); it confirms R + R_ext and corrects two points of this document: the symmetrisation is not involved in the fallbacks, and the fallback concerns the default path.
+- **C++ measurement:** done the same day, see [EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md](EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md) (dump hook `-gfnff.dev_localinv_dump`); it confirms R + R_ext and corrects two points of this document: the symmetrisation is not involved in the fallbacks, and the fallback concerns the default path.
 - Parameters: gam/alpha/chi (H, C, O) from `gfnff_par.h`, charge factors from `eeq_solver.cpp` (~1467). Phase-1 charges of
   water (O -0.6, H +0.3) are guesses; right-hand side is -chi only; synthetic, non-equilibrated water lattice, n = 1 per size.
 - Not tested: ions, metals, charged fragments, protein/polymer fragments of real size, GPU device builds (CUDA/ROCm),

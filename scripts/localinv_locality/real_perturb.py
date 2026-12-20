@@ -1,4 +1,4 @@
-"""Perturbation test on two REAL dumps of the C++ local inverse (CURCUMA_LOCALINV_DUMP, see real_analyze.py).
+"""Perturbation test on two REAL dumps of the C++ local inverse (-gfnff.dev_localinv_dump, see real_analyze.py).
 
 Claude Generated (Dec 2026), AI-written, machine-run only; not reviewed by a human.
 Run curcuma twice on two structures that differ only in the position of a subset of atoms (real_run.py --perturb

@@ -3,8 +3,8 @@
 Claude Generated (Dec 2026), AI-written, machine-run only; not reviewed by a human.
 For every structure and every variant it runs `curcuma -sp <xyz> -method gfnff` in a fresh directory (the GFN-FF
 topology cache <basename>.topo.json lies next to the input and would otherwise be reused), with
-CURCUMA_PPCG_ITERS=1 (iteration count of every projected-PCG solve on stderr) and, for localinv variants,
-CURCUMA_LOCALINV_DUMP=<prefix> (dump of A, geometry, fragments, b and G of the first build, see real_analyze.py).
+-gfnff.dev_ppcg_iters true (iteration count of every projected-PCG solve on stderr) and, for localinv variants,
+-gfnff.dev_localinv_dump <prefix> (dump of A, geometry, fragments, b and G of the first build, see real_analyze.py).
 
 Variants: diag | li4-6 | li6-8 | li8-10 | li10-12  (localinv radius/extension in bohr; li8-10 = default)
 
@@ -48,11 +48,11 @@ def run_one(curcuma, outdir, name, xyz, variant, threads, extra, dump, timeout):
         vargs = ["-eeq_solver.eeq_ppcg_precond", "localinv", "-eeq_solver.eeq_localinv_radius_bohr", r_, "-eeq_solver.eeq_localinv_ext_bohr", e_]
     cmd = [curcuma, "-sp", base, "-method", "gfnff", "-no_bmt", "-threads", str(threads),
            "-eeq_solver.solve_method", "ppcg"] + vargs + extra
-    env = dict(os.environ, CURCUMA_PPCG_ITERS="1")
+    cmd += ["-gfnff.dev_ppcg_iters", "true"]
     if dump and variant != "diag":
-        env["CURCUMA_LOCALINV_DUMP"] = os.path.join(d, "dump")
+        cmd += ["-gfnff.dev_localinv_dump", os.path.join(d, "dump")]
     t0 = time.time()
-    p = subprocess.run(cmd, cwd=d, env=env, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=timeout)
     wall = time.time() - t0
     open(os.path.join(d, "stdout.txt"), "w").write(p.stdout)
     open(os.path.join(d, "stderr.txt"), "w").write(p.stderr)

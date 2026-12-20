@@ -2,7 +2,7 @@
 
 Claude Generated (Dec 2026), AI-written, machine-run only; not reviewed by a human.
 Runs `curcuma -md <xyz> -gpu cuda` (10 steps of 0.5 fs) with the device projected PCG and counts, from the output of
-CURCUMA_PPCG_ITERS=1: solves on localinv (iterations median/max), solves redone with Jacobi (warning "solve repeated with
+-gfnff.dev_ppcg_iters true: solves on localinv (iterations median/max), solves redone with Jacobi (warning "solve repeated with
 diagonal Jacobi"), device clamp repairs, rejected builds, GPU fallbacks. The GPU solves print `precond=localinv gpu`
 lines; the CPU-format PPCG lines belong to the set-up (Phase 1 and the first Phase 2 on the host) and are not counted.
 Usage: python real_gpu.py --curcuma BIN --out DIR --variants clamp,noclamp --radii 6-8,8-10 NAME=FILE [...]
@@ -27,7 +27,7 @@ def main():
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--max-time", type=float, default=5.0)
     ap.add_argument("--extra", default="")
-    ap.add_argument("--host-build", action="store_true", help="CURCUMA_LOCALINV_HOST_BUILD=1: G built on the host (constraint form with S, as the CPU)")
+    ap.add_argument("--host-build", action="store_true", help="-gfnff.dev_localinv_host_build 1: G built on the host (constraint form with S, as the CPU)")
     ap.add_argument("items", nargs="+")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -47,10 +47,10 @@ def main():
                        "-eeq_solver.solve_method", "ppcg", "-eeq_solver.eeq_localinv_radius_bohr", R,
                        "-eeq_solver.eeq_localinv_ext_bohr", E] + (["-eeq_solver.eeq_localinv_clamp", "false"] if v == "noclamp" else []) \
                       + (a.extra.split() if a.extra else [])
-                env = dict(os.environ, CURCUMA_PPCG_ITERS="1")
+                cmd += ["-gfnff.dev_ppcg_iters", "true"]
                 if a.host_build:
-                    env["CURCUMA_LOCALINV_HOST_BUILD"] = "1"
-                p = subprocess.run(cmd, cwd=d, env=env, capture_output=True, text=True, timeout=1800)
+                    cmd += ["-gfnff.dev_localinv_host_build", "1"]
+                p = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=1800)
                 out = ANSI.sub("", p.stdout + p.stderr)
                 open(os.path.join(d, "output.txt"), "w").write(out)
                 li = [int(re.search(r"iters=(\d+)", l).group(1)) for l in out.splitlines()

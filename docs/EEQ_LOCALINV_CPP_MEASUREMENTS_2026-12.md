@@ -9,11 +9,11 @@ are generated from the raw files in `scripts/localinv_locality/results_cpp/` by 
 - **Binary:** CPU-only build of this branch (`-DUSE_CUDA=OFF -DUSE_GFNFF=OFF`, Ninja, GCC 16.2.1, BLAS from oneMKL) in a separate directory.
   `release/` could not be reconfigured because `gfortran` is missing on the machine (`external/gfnff` needs it with `USE_GFNFF=ON`);
   the native GFN-FF does not. ctest was **not** run.
-- **Diagnostic hook (C++):** `CURCUMA_LOCALINV_DUMP=<prefix>` in `EEQSolver::solveWithProjectedPCG` writes, for the first local-inverse
+- **Diagnostic hook (C++):** `-gfnff.dev_localinv_dump <prefix>` in `EEQSolver::solveWithProjectedPCG` writes, for the first local-inverse
   build of the process, A (N x N), geometry, fragment map, right-hand side, fragment charges, the warm-start vector and G in CSR form.
   Off unless the variable is set; no numerical path depends on it.
 - **Runs:** `curcuma -sp <xyz> -method gfnff -eeq_solver.solve_method ppcg` (single point, 16 threads), preconditioner `diag` (Jacobi)
-  or `localinv` with radius/extension R/R_ext in bohr (8/10 = default); `CURCUMA_PPCG_ITERS=1` prints the iterations of every solve. A single
+  or `localinv` with radius/extension R/R_ext in bohr (8/10 = default); `-gfnff.dev_ppcg_iters true` prints the iterations of every solve. A single
   point usually solves the EEQ in the sequence Phase 1, Phase 2, Phase 1, Phase 2 (pdma108_q2 prints six lines); the table value is the second printed solve, which was the first Phase-2 solve (the dumped one) in the cases checked.
 - **Structures:** the repo test set (`test_cases/structures`: water216 box, PEO chain, PEO + 500 and + 1500 waters, urea/water mixture, peptide,
   polystyrene, trisaccharide, macrocycle, host-guest, PDMAEMA with Cl-, a +2 polymer with `-charge 2`, Pt7, HgCl2, caffeine) and generated,
@@ -220,7 +220,7 @@ Not supported: "independent of N" without restriction, "A^-1 is short ranged", "
 
 ### Missing measurements named by the analysis
 
-Clamp in the C++ code (about a day; criteria: the 8 failures plus diamond 13 at 6.5/8.5, 7/9, 7.5/9.5 and diamond 17 at 7.5/9.5 in at most 15 iterations; the 135 other runs unchanged; charges bitwise equal for 1, 4, 16 threads; perturbation test on a diamond case; ctest `gfnff_eeq_ppcg_guards`); other dense compact single fragments (amorphous polymer globule, protein, silicon or ionic crystal, metal cluster); chain series (PEO 500 to 10000 atoms) and graphene to about 8000 atoms; relaxed structures and 10 ps MD; wall time over N with `CURCUMA_GFNFF_PHASE=1`; GPU runs of the eight failures; a perturbation test with a single atom or an interior fragment; thread reproducibility of the dumps (1 against 16 threads); ctest. In a single point the Phase-1 solve always runs with Jacobi (56 to 58 iterations for diamond against about 10 in Phase 2), so localinv acts on part of the EEQ time only.
+Clamp in the C++ code (about a day; criteria: the 8 failures plus diamond 13 at 6.5/8.5, 7/9, 7.5/9.5 and diamond 17 at 7.5/9.5 in at most 15 iterations; the 135 other runs unchanged; charges bitwise equal for 1, 4, 16 threads; perturbation test on a diamond case; ctest `gfnff_eeq_ppcg_guards`); other dense compact single fragments (amorphous polymer globule, protein, silicon or ionic crystal, metal cluster); chain series (PEO 500 to 10000 atoms) and graphene to about 8000 atoms; relaxed structures and 10 ps MD; wall time over N with `-gfnff.dev_phase 1`; GPU runs of the eight failures; a perturbation test with a single atom or an interior fragment; thread reproducibility of the dumps (1 against 16 threads); ctest. In a single point the Phase-1 solve always runs with Jacobi (56 to 58 iterations for diamond against about 10 in Phase 2), so localinv acts on part of the EEQ time only.
 
 Literature in the headers and scripts was not checked (Gould, Hribar and Nocedal 2001; Keller, Gould and Wathen 2000; Benzi 2002; Kolotilina and Yeremin 1993). Unverified associations from the analysis: restricted additive Schwarz (Cai and Sarkis 1999) for the construction, diagonal compensation of modified incomplete factorisations (Gustafsson 1978) for the clamp. Check at the source and delimit the novelty before citing.
 
@@ -259,7 +259,7 @@ CPU repair did not reach the GPU. Built in the same way and tested on the GPU of
   Applied once after a guard fired in the solve (rz <= 0 / pAp <= 0 / stall, or the true residual > 2 tol), then the solve is repeated from the same start; a repaired G that fails again
   falls back to Jacobi as before. After the first repair every later device build is clamped at once. A repair is an exact solve: no `reportGpuFallback`, `-gpu_strict true` stays 0.
   `EEQSolverGPU::setLocalInverseClamp`, `LocalInverseDeviceStats::clamps`, trait `has_localinv_device_clamp` (CUDA true, ROCm false).
-- **Host build** (`CURCUMA_LOCALINV_HOST_BUILD=1`, the multi-GPU split, ROCm default for its host path; G, H and the dense S^-1 uploaded, constraint form with S as on the CPU):
+- **Host build** (`-gfnff.dev_localinv_host_build 1`, the multi-GPU split, ROCm default for its host path; G, H and the dense S^-1 uploaded, constraint form with S as on the CPU):
   `EEQSolver::buildLocalInverse(..., clamp_mode)` is called with 1, or 2 after one repair; the sparse-Cholesky check of G (`check_definite`) is repaired the same way. This path is shared code, so ROCm gets it (not built).
 - **ROCm device build:** no clamp (no HIP compiler on this machine). Plugin ABI 36 (layouts of `EEQSolverGPU`, the wrapper and the stats changed; plugins must be rebuilt).
 - The machine's NVIDIA userspace libraries were updated during the session (16:39, 620.85 against the kernel module 620.70): `nvidia-smi` then fails with "Driver/library version mismatch",
@@ -298,7 +298,7 @@ the CPU numbers above are cold single points or 300-step MD, so the columns are 
 - **Host build:** without the clamp it is rejected in all 8 cases of the table (the sparse Cholesky of G is stricter than the device guards: also at 235 and 741 atoms where the device build works), with the clamp all run (7 to 11 iterations, with S as on the CPU).
 - **Unaffected systems:** water cube (1536 atoms), PEO chain, urea/water (6200), graphene 22, PEO/water (2910): the 10 device PPCG lines of every run are identical with and without the clamp.
 - **Tests:** new ctest `gfnff_gpu_eeq_localinv_clamp` (skipped without plugin and device); `cli_gfnff_07_eeq_localinv` GPU part (hook modes, `-gpu_strict`) passes unchanged; CPU tests as above.
-- **Application with S on the GPU (decision of Dec 19, 2026: the faster form stays the default).** The device build applies z = P G r, the CPU G r - H S^-1 C G r; the CPU-equal form on the GPU is the host build (`CURCUMA_LOCALINV_HOST_BUILD=1`, opt-in). Measured on this GPU (MD, 20 steps of 1 fs, 8 threads, one run each, total time includes the start-up):
+- **Application with S on the GPU (decision of Dec 19, 2026: the faster form stays the default).** The device build applies z = P G r, the CPU G r - H S^-1 C G r; the CPU-equal form on the GPU is the host build (`-gfnff.dev_localinv_host_build 1`, opt-in). Measured on this GPU (MD, 20 steps of 1 fs, 8 threads, one run each, total time includes the start-up):
   urea/water (6200 atoms, 1400 fragments): device build 12 iterations, 14.7 ms per rebuild, 2.0 s; host build with S 10 iterations, 203 ms per rebuild (S^-1 itself 11.6 ms), 2.4 s;
   PEO + 1500 waters (7320 atoms, 1502 fragments): 15 and 15 iterations, 8.8 against 36.6 ms per rebuild (S^-1 4.9 ms), 2.0 s both. The CPU form saves 0 to 2 iterations and costs 4 to 14 times the rebuild (mostly the block build of G on the host, not S^-1);
   the dense S^-1 grows with nfrag^3 (extrapolated, not measured: about 80 ms at 2700 and 300 ms at 4096 fragments, the code limit `kLocalInvMaxNfrag`). A device-built G with H and S assembled on the device and S^-1 from the host would give the CPU form at about +12 ms per rebuild
@@ -318,7 +318,7 @@ the CPU numbers above are cold single points or 300-step MD, so the columns are 
 - **Why the plugin ABI is raised (35, then 36).** `EEQSolver`, `LocalInversePreconditioner`, `EEQSolverGPU` and the wrapper changed their layouts; a stale plugin would read wrong offsets. The loader refuses a plugin with another number.
 - **Why the GPU got a device kernel and a host path.** The device build exists because the host build is 4 to 14 times slower per rebuild; a repair that left the device would lose that. The host build is shared code (ROCm too) and needed the same repair, because its sparse-Cholesky check of G rejected all 8 cases.
 - **Why the faster form stays the default on the GPU (Conrad, Dec 19, 2026).** Speed has to win in the default: the device applies z = P G r, the CPU G r - H S^-1 C G r; the CPU form saves 0 to 2 iterations
-  and costs 4 to 14 times the rebuild in the host build (table above). Opt-in: `CURCUMA_LOCALINV_HOST_BUILD=1`. The paper states that CPU and CUDA device apply G differently.
+  and costs 4 to 14 times the rebuild in the host build (table above). Opt-in: `-gfnff.dev_localinv_host_build 1`. The paper states that CPU and CUDA device apply G differently.
 - **Why the guard tests were changed.** The clamp repairs the artificial mode 2 of `gfnff_eeq_ppcg_guards` (G_ii negated for every 10th atom); the guards are therefore tested with the clamp off,
   and with it on modes 1, 3, 4 must stay bit-identical to diag while mode 2 must be repaired. The GPU hook modes (G -> -G, forced true-residual failure) the clamp cannot repair; the existing GPU test is unchanged and passes.
 - **Why ROCm is not ported.** No HIP compiler on the development machine; a change to HIP code that was never compiled is a risk without a test. The trait `has_localinv_device_clamp` keeps the new calls out of the HIP instantiation; the shared host path clamps.

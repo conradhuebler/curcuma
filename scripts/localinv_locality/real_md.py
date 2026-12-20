@@ -2,7 +2,7 @@
 
 Claude Generated (Dec 2026), AI-written, machine-run only; not reviewed by a human.
 Runs `curcuma -md <xyz> -method gfnff -max_time T -time_step 1 -temperature 300 -seed 1` with the projected-PCG solver and the
-given preconditioner variant (see real_run.py) with CURCUMA_PPCG_ITERS=1 and parses the PPCG line of every EEQ solve:
+given preconditioner variant (see real_run.py) with -gfnff.dev_ppcg_iters true and parses the PPCG line of every EEQ solve:
   solves, iterations per solve (mean, max, last), builds (solves with build_ms > 0), total build time, solves that ran with
   Jacobi although localinv was requested (precond=diag), solves that discarded iterations (a guard fired during the solve).
 The structures are unrelaxed (generated); nothing here is a statement about the physics of the trajectory.
@@ -47,9 +47,9 @@ def main():
                 vargs = ["-eeq_solver.eeq_ppcg_precond", "localinv", "-eeq_solver.eeq_localinv_radius_bohr", r_, "-eeq_solver.eeq_localinv_ext_bohr", e_]
             cmd = [a.curcuma, "-md", base, "-method", "gfnff", "-no_bmt", "-threads", str(a.threads), "-max_time", str(a.max_time),
                    "-time_step", "1", "-temperature", "300", "-seed", "1", "-verbosity", "2", "-eeq_solver.solve_method", "ppcg"] + vargs
-            env = dict(os.environ, CURCUMA_PPCG_ITERS="1")
+            cmd += ["-gfnff.dev_ppcg_iters", "true"]
             t0 = time.time()
-            p = subprocess.run(cmd, cwd=d, env=env, capture_output=True, text=True, timeout=a.timeout)
+            p = subprocess.run(cmd, cwd=d, capture_output=True, text=True, timeout=a.timeout)
             wall = time.time() - t0
             open(os.path.join(d, "stderr.txt"), "w").write(p.stderr)
             open(os.path.join(d, "stdout.txt"), "w").write(p.stdout)

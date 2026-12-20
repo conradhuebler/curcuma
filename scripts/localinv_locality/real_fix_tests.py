@@ -1,7 +1,7 @@
 """Offline tests of ways to avoid the Jacobi fallback of the local inverse, on a REAL dump (C++ A, geometry, b, G).
 
 Claude Generated (Dec 2026), AI-written, machine-run only; not reviewed by a human; Python only, nothing here is in the C++ code.
-Reads a dump written with CURCUMA_LOCALINV_DUMP (see real_analyze.py) of a case where the C++ guards rejected G, or of a
+Reads a dump written with -gfnff.dev_localinv_dump (see real_analyze.py) of a case where the C++ guards rejected G, or of a
 working case, and compares candidates G' for the same A, b and warm start:
   cpp        the dumped G (what the C++ code built)
   py         G rebuilt here from the real A and geometry (must equal cpp: validates the Python builder)

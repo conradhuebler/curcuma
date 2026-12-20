@@ -1,4 +1,4 @@
-"""Analysis of a dump written by the C++ code (CURCUMA_LOCALINV_DUMP=<prefix>, EEQSolver::solveWithProjectedPCG).
+"""Analysis of a dump written by the C++ code (-gfnff.dev_localinv_dump <prefix>, EEQSolver::solveWithProjectedPCG).
 
 Claude Generated (Dec 2026), AI-written, machine-run only; not reviewed by a human.
 Unlike li.py this reads the REAL matrix A (Phase-2 EEQ matrix of curcuma), the real geometry, fragments, right-hand
