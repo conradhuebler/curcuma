@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
 # Claude Generated (Dec 19, 2026, docs/GFNFF_PME_ROCM_PORT.md)
-"""GFN-FF on CUDA or ROCm: the device cell lists (CN, repulsion, Ewald pairs) against the all-pairs searches.
+"""GFN-FF on CUDA or ROCm: the device cell lists (CN, repulsion, Ewald pairs, H-bond detection) against the all-pairs searches.
 
 Builds an orthorhombic water box of 18 x 18 x 18 molecules (17496 atoms, cell 55.8 A) with -gfnff.ewald_r_cut 12 (4 Ewald cells
 per edge; with pme the real-space radius is 18 A, 3 cells, which ROCm still searches all-pairs). The cell lists need at least
 three cells per edge, so smaller boxes silently take the old path and would test nothing and runs 40 MD steps of 0.5 fs twice:
   A  defaults (cell lists on)
-  B  -gfnff.dev_cn_cells 0 -gfnff.dev_rep_cells 0 -gfnff.dev_ewald_cells 0 (all-pairs searches)
+  B  -gfnff.dev_cn_cells 0 -gfnff.dev_rep_cells 0 -gfnff.dev_ewald_cells 0 -gfnff.dev_hb_cells 0 (all-pairs searches)
 and once more with -gfnff.pme true (A2, B2). Fixed-point accumulation is the default, so the potential energies of A and
 B must be identical to the printed 6 decimals; limit 1e-6 Eh.
 Exit 0 = pass, 1 = fail, 77 = skipped (no plugin or no device).
@@ -59,7 +59,7 @@ def main():
     try:
         box = os.path.join(tmp, "box.xyz")
         write_box(box)
-        off = ["-gfnff.dev_cn_cells", "0", "-gfnff.dev_rep_cells", "0", "-gfnff.dev_ewald_cells", "0"]
+        off = ["-gfnff.dev_cn_cells", "0", "-gfnff.dev_rep_cells", "0", "-gfnff.dev_ewald_cells", "0", "-gfnff.dev_hb_cells", "0"]
         ok = True
         for tag, pme in (("", []), ("+pme", ["-gfnff.pme", "true"])):
             a, oa = run(binary, box, os.path.join(tmp, "A" + tag), be, pme)

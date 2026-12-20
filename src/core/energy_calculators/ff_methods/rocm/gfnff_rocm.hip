@@ -7542,14 +7542,16 @@ __device__ __forceinline__ int pairCellNeighbourHip(double x, double y, double z
     return (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
 }
 
-/// Cell id of every atom and the atom count per cell (cnt zeroed before).
-__global__ void k_pcell_count(int N, const double* __restrict__ cx, const double* __restrict__ cy,
-                              const double* __restrict__ cz, double Lx, double Ly, double Lz, int3 nc,
-                              int* __restrict__ cid, int* __restrict__ cnt)
+/// Cell id of every atom and the atom count per cell (cnt zeroed before). Dec 2026 (H-bond cells): with a list the
+/// entries t = 0..N-1 are the atoms list[t] and the scatter stores the POSITION t (list == nullptr: t is the atom).
+__global__ void k_pcell_count(int N, const int* __restrict__ list, const double* __restrict__ cx,
+                              const double* __restrict__ cy, const double* __restrict__ cz, double Lx, double Ly,
+                              double Lz, int3 nc, int* __restrict__ cid, int* __restrict__ cnt)
 {
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= N) return;
-    const int c = pairCellIdHip(cx[t], cy[t], cz[t], Lx, Ly, Lz, nc);
+    const int a = list ? list[t] : t;
+    const int c = pairCellIdHip(cx[a], cy[a], cz[a], Lx, Ly, Lz, nc);
     cid[t] = c;
     atomicAdd(&cnt[c], 1);
 }
@@ -7984,6 +7986,71 @@ __global__ __launch_bounds__(256) void k_hb_ab_rows(
         const int pos = atomicAdd(d_counter, 1);
         if (pos < cap) { ab_i[pos] = i; ab_j[pos] = j; }
     }
+}
+
+/// Claude Generated (Dec 20, 2026, port of the CUDA k_hb_ab_pairs_cells, lgfnff): k_hb_ab_rows over a cell list. One
+/// workgroup per atom i, partners j > i from the 27 neighbouring cells (cell edge >= sqrt(thr1), >= 3 cells per edge, so
+/// no cell is visited twice), the same predicate on the same values; arrival order as in k_hb_ab_rows (the triples are
+/// ordered afterwards, so the order of the AB pairs does not matter).
+__global__ __launch_bounds__(256) void k_hb_ab_rows_cells(
+    int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const double* __restrict__ bas, const double* __restrict__ aci, const char* __restrict__ ab_ok, double thr1,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ atoms,
+    int cap, int* d_counter, int* ab_i, int* ab_j)
+{
+    const int i = blockIdx.x;
+    if (i >= N || !ab_ok[i]) return;
+    const double bi = bas[i], ai = aci[i];
+    for (int o = 0; o < 27; ++o) {
+        const int cell = pairCellNeighbourHip(cx[i], cy[i], cz[i], Lx, Ly, Lz, nc, o);
+        for (int t = cell_start[cell] + static_cast<int>(threadIdx.x); t < cell_start[cell + 1]; t += blockDim.x) {
+            const int j = atoms[t];
+            if (j <= i || !ab_ok[j]) continue;
+            if (d_hb_dist2(cx, cy, cz, i, j) > thr1) continue;
+            const double s1 = bi * aci[j], s2 = bas[j] * ai;
+            if (s1 < 1e-6 && s2 < 1e-6) continue;
+            const int pos = atomicAdd(d_counter, 1);
+            if (pos < cap) { ab_i[pos] = i; ab_j[pos] = j; }
+        }
+    }
+}
+
+/// Claude Generated (Dec 20, 2026, port of the CUDA k_hb_hnb_cells): k_hb_hnb over a cell list of the HB hydrogens
+/// (cell_atoms hold hyd_list POSITIONS hq, see k_pcell_count with a list; edge >= sqrt(thr2)). Atom a keeps the hydrogens
+/// of its 27 cells that pass the float test of k_hb_hnb, in cell order instead of hyd_list order: the entries are a
+/// superset of the hydrogens with double r_aH^2 <= thr2 either way, and k_hb_detect_rows_pbc decides with the double
+/// tests, its triples are ordered afterwards. count != nullptr: count pass; count == nullptr: write pass at off.
+__global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_hb_hnb_cells(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, const char* __restrict__ ab_ok, const int* __restrict__ hyd_list, double thr2,
+    double Lx, double Ly, double Lz, int3 nc, const int* __restrict__ cell_start, const int* __restrict__ cell_atoms,
+    int* __restrict__ count, const int* __restrict__ off, int* __restrict__ out)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    if (!ab_ok[a]) { if (count) count[a] = 0; return; }
+    const RowCellF fc = rowCellF();
+    const float thr_hi = static_cast<float>(thr2) * 1.0001f;
+    const double xa = cx[a], ya = cy[a], za = cz[a];
+    int c = 0;
+    const int base = count ? 0 : off[a];
+    for (int o = 0; o < 27; ++o) {
+        const int cell = pairCellNeighbourHip(xa, ya, za, Lx, Ly, Lz, nc, o);
+        for (int t = cell_start[cell]; t < cell_start[cell + 1]; ++t) {
+            const int hq = cell_atoms[t];
+            const int H = hyd_list[hq];
+            bool keep = true;
+            if (fc.ok) {
+                const float dx = hbWrapF(static_cast<float>(cx[H] - xa), fc.Lx, fc.iLx);
+                const float dy = hbWrapF(static_cast<float>(cy[H] - ya), fc.Ly, fc.iLy);
+                const float dz = hbWrapF(static_cast<float>(cz[H] - za), fc.Lz, fc.iLz);
+                keep = !(dx * dx + dy * dy + dz * dz > thr_hi);
+            }
+            if (!keep) continue;
+            if (!count) out[base + c] = hq;
+            ++c;
+        }
+    }
+    if (count) count[a] = c;
 }
 
 /// Claude Generated (Oct 2026): threads per AB pair (one workgroup per pair) in k_hb_detect_rows and capacity of its
@@ -9676,6 +9743,7 @@ struct HipHBDetectDev {
     CudaBuffer<int>    slot_cnt, slot_atom, atom_cnt; ///< gradient slots per triple, owning atom per slot, per atom
     CudaBuffer<int>    scan_tiles, totals;           ///< scan scratch; [5] totals (nb_B, nb_C, slots, longest rows)
     CudaBuffer<int>    hnb_cnt, hnb_off, hnb_idx;    ///< L1 (Nov 2026): HB hydrogens near each AB atom (k_hb_hnb)
+    CudaBuffer<int>    cl_cid, cl_cnt, cl_start, cl_fill, cl_atom;   ///< Dec 2026: own cell list of the detection (see buildHbCellsHip)
     int ab_cap = 0, cap = 0;
     int*   pin = nullptr;                           ///< pinned host stage of the (A, H, B) download
     size_t pin_n = 0;
@@ -12027,12 +12095,43 @@ static bool buildPairCellListHip(FFWorkspaceHipImpl& impl, const double* cx, con
     checkCuda(hipMemsetAsync(impl.cl_cnt.ptr, 0, sizeof(int) * ncell, stream), "cell list count reset");
     checkCuda(hipMemsetAsync(impl.cl_fill.ptr, 0, sizeof(int) * ncell, stream), "cell list fill reset");
     const LaunchConfig c = getLaunchConfigLight(N);
-    k_pcell_count<<<c.gridSize, c.blockSize, 0, stream>>>(N, cx, cy, cz, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
+    k_pcell_count<<<c.gridSize, c.blockSize, 0, stream>>>(N, nullptr, cx, cy, cz, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
                                                          impl.cl_cid.ptr, impl.cl_cnt.ptr);
     hbDeviceExclusiveScan(impl.cl_cnt.ptr, impl.cl_start.ptr, ncell, impl.cl_scan_tiles, nullptr, stream);
     k_pcell_scatter<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.cl_cid.ptr, impl.cl_start.ptr, impl.cl_fill.ptr,
                                                            impl.cl_atom.ptr);
     checkCuda(hipGetLastError(), "pair cell list launch");
+    return true;
+}
+
+/// Claude Generated (Dec 20, 2026, port of the CUDA build_cells lambda of detectHBondsOnDevice): cell list of n atoms
+/// (list == nullptr: atoms 0..n-1, else the atoms list[0..n-1], stored as positions) with cell edge >= sqrt(thr) in the
+/// DETECTION's own buffers (D.cl_*), so it never touches the lists of the CN and repulsion builds. false = all-pairs search:
+/// -gfnff.dev_hb_cells 0, no orthorhombic cell, fewer than 3 cells per edge, or the cell list switched off by
+/// setListFastRebuild(false). On true: D.cl_start[ncell + 1], D.cl_atom[n], nc.
+static bool buildHbCellsHip(FFWorkspaceHipImpl& impl, HipHBDetectDev& D, bool fast_rebuild, const double* cx,
+                            const double* cy, const double* cz, const int* list, int n, double thr, int3& nc)
+{
+    static const bool hb_cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_hb_cells"); return !e || std::string(e) != "0"; }();
+    if (!hb_cells_on || !impl.pbc_active || !fast_rebuild || impl.pbc_L[0] <= 0.0 || impl.pbc_L[1] <= 0.0
+        || impl.pbc_L[2] <= 0.0 || n <= 0 || !(thr > 0.0))
+        return false;
+    const double e = std::sqrt(thr) * 1.001 + 0.05;
+    const double fx = impl.pbc_L[0] / e, fy = impl.pbc_L[1] / e, fz = impl.pbc_L[2] / e;
+    if (fx < 3.0 || fy < 3.0 || fz < 3.0 || fx > 1024.0 || fy > 1024.0 || fz > 1024.0) return false;
+    nc = make_int3(static_cast<int>(fx), static_cast<int>(fy), static_cast<int>(fz));
+    const int ncell = nc.x * nc.y * nc.z;
+    hipStream_t stream = impl.stream;
+    D.cl_cid.ensure(n); D.cl_atom.ensure(n);
+    D.cl_cnt.ensure(ncell); D.cl_fill.ensure(ncell); D.cl_start.ensure(ncell + 1);
+    checkCuda(hipMemsetAsync(D.cl_cnt.ptr, 0, sizeof(int) * ncell, stream), "hb cell list count reset");
+    checkCuda(hipMemsetAsync(D.cl_fill.ptr, 0, sizeof(int) * ncell, stream), "hb cell list fill reset");
+    const LaunchConfig c = getLaunchConfigLight(n);
+    k_pcell_count<<<c.gridSize, c.blockSize, 0, stream>>>(n, list, cx, cy, cz, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc,
+                                                         D.cl_cid.ptr, D.cl_cnt.ptr);
+    hbDeviceExclusiveScan(D.cl_cnt.ptr, D.cl_start.ptr, ncell, D.scan_tiles, nullptr, stream);
+    k_pcell_scatter<<<c.gridSize, c.blockSize, 0, stream>>>(n, D.cl_cid.ptr, D.cl_start.ptr, D.cl_fill.ptr, D.cl_atom.ptr);
+    checkCuda(hipGetLastError(), "hb cell list launch");
     return true;
 }
 
@@ -12112,9 +12211,19 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     }
     int n_ab = 0;
     int ab_cap = std::max(D.ab_cap, 1 << 17);
+    // Dec 20, 2026 (ROCm port of the CUDA cell lists of the detection): AB pairs over the 27 cells around each atom
+    int3 nc_ab = make_int3(0, 0, 0);
+    const bool ab_cells = buildHbCellsHip(impl, D, m_list_fast_rebuild, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                                          impl.coords.d_z.ptr, nullptr, N, in.hbthr1, nc_ab);
     for (int attempt = 0; attempt < 4; ++attempt) {
         D.ab_i.ensure(ab_cap); D.ab_j.ensure(ab_cap);
         checkCuda(hipMemsetAsync(D.ab_counter.ptr, 0, sizeof(int), stream), "hb ab counter reset");
+        if (ab_cells)
+            k_hb_ab_rows_cells<<<std::max(1, N), 256, 0, stream>>>(
+                N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
+                in.hbthr1, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc_ab, D.cl_start.ptr, D.cl_atom.ptr, ab_cap,
+                D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
+        else
         k_hb_ab_rows<<<std::max(1, N), 256, 0, stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
             in.hbthr1, ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
@@ -12136,6 +12245,14 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (hb_fast && n_ab > 0) {
         D.hnb_cnt.ensure(N); D.hnb_off.ensure(N + 1);
         const LaunchConfig c = getLaunchConfigLight(N, m_block_size);
+        int3 nc_h = make_int3(0, 0, 0);
+        const bool hnb_cells = buildHbCellsHip(impl, D, m_list_fast_rebuild, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                                               impl.coords.d_z.ptr, D.hyd_list.ptr, n_hyd_all, in.hbthr2, nc_h);
+        if (hnb_cells)
+            k_hb_hnb_cells<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, D.ab_ok.ptr, D.hyd_list.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2],
+                nc_h, D.cl_start.ptr, D.cl_atom.ptr, D.hnb_cnt.ptr, nullptr, nullptr);
+        else
         k_hb_hnb<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.ab_ok.ptr, D.hyd_list.ptr, n_hyd_all, in.hbthr2, D.hnb_cnt.ptr, nullptr, nullptr);
         checkCuda(hipGetLastError(), "k_hb_hnb (count) launch");
@@ -12144,10 +12261,15 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         checkCuda(hipMemcpyAsync(&total, D.hnb_off.ptr + N, sizeof(int), hipMemcpyDeviceToHost, stream), "hnb total");
         checkCuda(hipStreamSynchronize(stream), "hnb count sync");
         D.hnb_idx.ensure(std::max(total, 1));
+        if (hnb_cells)
+            k_hb_hnb_cells<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr, D.ab_ok.ptr, D.hyd_list.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2],
+                nc_h, D.cl_start.ptr, D.cl_atom.ptr, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+        else
         k_hb_hnb<<<c.gridSize, c.blockSize, 0, stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.ab_ok.ptr, D.hyd_list.ptr, n_hyd_all, in.hbthr2, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
         checkCuda(hipGetLastError(), "k_hb_hnb (write) launch");
-        if (hd_log) fmt::print(stderr, "HBDEV n_ab {} hnb_total {}\n", n_ab, total);
+        if (hd_log) fmt::print(stderr, "HBDEV n_ab {} hnb_total {} cells ab {} hnb {}\n", n_ab, total, ab_cells ? 1 : 0, hnb_cells ? 1 : 0);
         hd_lap("h_neighbours");
     }
 
