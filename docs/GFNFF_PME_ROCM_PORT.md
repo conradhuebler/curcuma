@@ -145,4 +145,7 @@ Claude Generated. One RX 9060 XT, n = 1 per case; CPU and ROCm run the same test
 - Compact D4 list with a cell: the "periodic cell" gate is gone. The compact kernels already use the minimum image; new `k_dispersion_virial_gather_compact` (the directed-edge sweep of `k_dispersion_virial_gather` with C6 from the u/v sums and
   the type-pair tables). Check: 1536-atom periodic water box, 200 NPT steps (Berendsen, cell updates: 21 list builds, all compact), with and without `static_cn`: compact against full list, 21 printed rows, max difference 0 over
   the six printed columns (6 decimals); `gfnff_rocm_pbc_virial` (CPU against GPU virial, FD of the virial) passes.
-- Not done: CUDA build and run of the shared host code; non-orthorhombic cells; a bitwise (md5) comparison of compact against full list in a periodic run (compared at print resolution only).
+- Bitwise (Dec 21, 2026, same 1536-atom periodic box, `-gpu rocm -gfnff.gpu_periodic true`, n = 1): `-sp -dump_gradient` md5 7e0870346c24dbdd6b7c6b092a814c4c with the compact list and with `-gfnff.dev_d4_compact false`;
+  100 NPT steps (Berendsen, `-md_diagnostics`) `.diag.jsonl` md5 92931cccb5fe73304c0afbd30384ce6f for both, 100 lines each.
+- Non-orthorhombic cells: not a ROCm gap. `unitcell a b c 90 90 80` is refused by GFN-FF on the CPU and with `-gpu rocm` alike ("periodic cell is not orthorhombic ... only rectangular cells are supported", exit 1), so there is nothing to compare.
+- Not done: CUDA build and run of the shared host code.
