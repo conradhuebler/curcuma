@@ -1005,6 +1005,17 @@ Recommendation for rev-gfnff: (1) the reference parameter xhbas(7) = 1.68 agains
 
 DLPNO-CCSD(T) check (Dec 20, 2026, [REV_GFNFF_Q49_N_ACCEPTOR_DLPNO_2026-12-20.md](REV_GFNFF_Q49_N_ACCEPTOR_DLPNO_2026-12-20.md), n = 10 complexes): over-binding real only for NH3, pyridine, aniline (+2.9/+3.0/+4.0 kcal/mol, n = 3); alkyl amines not over-bound (n = 3); GFN2 under-binds all six N complexes by 1.0 to 2.3 kcal/mol, so a factor fitted to GFN2 follows GFN2.
 
+### 47. (branch entry 25) Further solute-water deviations from the jl22-bgal work, relevant to rev-gfnff and a new force field (candidates, one system, n = 1 per case)
+
+Reference: GFN2, and native RI-MP2/def2-TZVPP (QZVPP where noted) without counterpoise on GFN2-optimised geometries. GFN2 is not a safe reference: against MP2 it is too attractive at short C-H...O and too weak at amino N (entry 46).
+
+- **C-H...O at medium range:** CH4...H2O at 2.4-3.0 A, MP2 -0.55 to -0.70, GFN-FF -0.24 to -0.33, GFN2 -0.64 to -0.95 kcal/mol. GFN-FF is about 0.3 per contact too weak; no term of the HB/Coulomb/dispersion split has been identified as the cause. Not changed.
+- **N basicity by environment:** against MP2 the conjugated-N factor `Nconj` fits at 0.3 to 0.5 (aniline, 2-aminopyridine), the GFN2 fit gave 0.15. The N factors in the switch stay provisional. A new force field needs an acceptor strength that depends on the N environment (amine, aromatic, amide) and is fitted to a correlated reference, not GFN2.
+- **Many-body water at the receptor:** 12 waters at the relaxed receptor, water-water part GFN-FF -31, GFN2 -39 kcal/mol. Not analysed; pair-additive HB/Coulomb is suspected, not tested.
+- **Hybrid use:** the solvent part of `gfn2-in-gfnff` is only as good as these terms; the cross factors `hb_scale_cross` and `hb_basicity_scale` are GFN2 fits, not validated on other receptors, nor against GFN2 along the unbinding coordinate (umbrella series, COM distance: [UMBRELLA_Q.md](UMBRELLA_Q.md)).
+
+Raw data: vault Labor entries 2026-12-20 12 30 and 2026-12-21 09 00.
+
 ## How to add to this list
 
 An entry belongs here when an **external** reference (r²SCAN-3c, GFN2, DLPNO, experiment)

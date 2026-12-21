@@ -64,6 +64,52 @@ static int testUmbrellaCV(const std::function<void(bool, const std::string&)>& c
         check(W0 == 0.0 && g.cwiseAbs().maxCoeff() == 0.0, spec + ": W = 0 and gradient = 0 at q = q0");
     }
 
+    // Claude Generated Dec 2026: com,A,B (distance of mass-weighted group centres)
+    {
+        const std::string spec = "com,1-2+5,3+4+6,2.0,60";
+        SimpleMD::UmbrellaCV u;
+        check(SimpleMD::parseUmbrellaCV(spec, 6, u, err), "parse '" + spec + "'" + (err.empty() ? "" : " " + err));
+        check(u.ga.size() == 3 && u.gb.size() == 3 && std::abs(u.wa[0] - 1.0 / 3.0) < 1e-15, "com: groups and equal default weights");
+        const std::vector<double> m = { 12.0, 1.0, 16.0, 1.0, 14.0, 1.0 };
+        SimpleMD::setUmbrellaComMasses(u, [&](int i) { return m[i]; });
+        check(std::abs(u.wa[0] + u.wa[1] + u.wa[2] - 1.0) < 1e-15 && std::abs(u.wa[0] - 12.0 / 27.0) < 1e-15, "com: mass weights sum to 1");
+        double maxrel = 0.0;
+        for (int trial = 0; trial < 6; ++trial) {
+            Geometry R(6, 3);
+            for (int a = 0; a < 6; ++a)
+                for (int c = 0; c < 3; ++c)
+                    R(a, c) = U(rng);
+            Geometry g, gp, gm;
+            SimpleMD::umbrellaCVEnergy(u, R, g);
+            const double h = 1e-5;
+            for (int a = 0; a < 6; ++a)
+                for (int c = 0; c < 3; ++c) {
+                    Geometry Rp = R, Rm = R;
+                    Rp(a, c) += h;
+                    Rm(a, c) -= h;
+                    const double fd = (SimpleMD::umbrellaCVEnergy(u, Rp, gp) - SimpleMD::umbrellaCVEnergy(u, Rm, gm)) / (2 * h);
+                    maxrel = std::max(maxrel, std::abs(fd - g(a, c)) / std::max(g.cwiseAbs().maxCoeff(), 1e-12));
+                }
+            // translation invariance: the forces on the whole system sum to zero
+            check(g.colwise().sum().cwiseAbs().maxCoeff() < 1e-12, "com: forces sum to zero");
+        }
+        std::cout << "  " << spec << ": max rel. error analytic vs FD over 6 structures: " << maxrel << std::endl;
+        check(maxrel < 1e-6, "com gradient == central FD (rel. < 1e-6)");
+        // value: two groups on the x axis, centres 3.0 A apart
+        Geometry R(6, 3);
+        R << 0, 0, 0, 0, 0, 0, 3, 0, 0, 3, 0, 0, 0, 0, 0, 3, 0, 0;
+        double cv = 0.0;
+        Geometry g;
+        SimpleMD::umbrellaCVEnergy(u, R, g, &cv);
+        check(std::abs(cv - 3.0) < 1e-12, "com: centre distance of two point groups is 3.0 A");
+        for (const std::string bad : { "com,1-3,3-6,2,10", "com,1-3,4-9,2,10", "com,1-3,4-6,2", "com,1-3,4-6,2,0", "com,1-3,4-6,-1,10",
+                 "com,1-3,,2,10", "com,1+1,4-6,2,10", "com,a,4-6,2,10", "com,3-1,4-6,2,10" }) {
+            SimpleMD::UmbrellaCV d;
+            const bool rejected = !SimpleMD::parseUmbrellaCV(bad, 6, d, err);
+            check(rejected, "reject '" + bad + "'" + (rejected ? " (" + err + ")" : ""));
+        }
+    }
+
     // diff synonym gives exactly the umbrella_q numbers
     {
         SimpleMD::UmbrellaCV c;

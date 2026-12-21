@@ -1582,6 +1582,8 @@ bool SimpleMD::Initialise()
             CurcumaLogger::error("umbrella_cv: the extra potential is already in use (umbrella_cv is for plain -md only)");
             return false;
         }
+        if (m_umbrella_cv.type == UmbrellaCV::Com)
+            setUmbrellaComMasses(m_umbrella_cv, [this](int i) { return atomMass(i); });
         const UmbrellaCV u = m_umbrella_cv;
         m_extra_potential = [u](const Geometry& R, Geometry& g) { return umbrellaCVEnergy(u, R, g); };
         m_umbrella_cv_on = true;
@@ -1589,6 +1591,9 @@ bool SimpleMD::Initialise()
         if (u.type == UmbrellaCV::Dihedral)
             CurcumaLogger::result_fmt("umbrella_cv: phi({},{},{},{}), phi0 = {:.3f} deg, kappa = {:.6f} Eh/rad^2",
                 u.i + 1, u.j + 1, u.k + 1, u.l + 1, u.q0 * deg, u.kappa);
+        else if (u.type == UmbrellaCV::Com)
+            CurcumaLogger::result_fmt("umbrella_cv: q = distance of the mass-weighted centres of {} and {} atoms, q0 = {:.4f} A, kappa = {:.6f} Eh/A^2",
+                u.ga.size(), u.gb.size(), u.q0, u.kappa);
         else if (u.type == UmbrellaCV::Sum)
             CurcumaLogger::result_fmt("umbrella_cv: q = d({},{}) + d({},{}), q0 = {:.4f} A, kappa = {:.6f} Eh/A^2",
                 u.i + 1, u.j + 1, u.k + 1, u.l + 1, u.q0, u.kappa);
@@ -3173,6 +3178,8 @@ void SimpleMD::prepareRun()
         m_umbrella_cv_file.open(outputPath(Basename() + ".umbrella_cv.csv"));
         if (m_umbrella_cv.type == UmbrellaCV::Dihedral)
             m_umbrella_cv_file << "step,time_fs,cv_deg,dphi_deg,W_Eh,Epot_Eh,Ekin_Eh\n";
+        else if (m_umbrella_cv.type == UmbrellaCV::Com)
+            m_umbrella_cv_file << "step,time_fs,cv_A,d_com_A,unused,W_Eh,Epot_Eh,Ekin_Eh\n";
         else if (m_umbrella_cv.type == UmbrellaCV::Sum)
             m_umbrella_cv_file << "step,time_fs,cv_A,d_ij_A,d_kl_A,W_Eh,Epot_Eh,Ekin_Eh\n";
         else
@@ -4612,6 +4619,24 @@ double SimpleMD::umbrellaCVEnergy(const UmbrellaCV& u, const Geometry& R, Geomet
         return umbrellaQEnergy(q, R, grad, cv, a1, a2);
     }
     grad = Geometry::Zero(R.rows(), 3);
+    if (u.type == UmbrellaCV::Com) { // Claude Generated Dec 2026: distance of two mass-weighted group centres
+        Eigen::RowVector3d ca = Eigen::RowVector3d::Zero(), cb = Eigen::RowVector3d::Zero();
+        for (std::size_t n = 0; n < u.ga.size(); ++n)
+            ca += u.wa[n] * R.row(u.ga[n]);
+        for (std::size_t n = 0; n < u.gb.size(); ++n)
+            cb += u.wb[n] * R.row(u.gb[n]);
+        const Eigen::RowVector3d r = ca - cb;
+        const double d = r.norm(), dq = d - u.q0;
+        const Eigen::RowVector3d e = d > 0.0 ? Eigen::RowVector3d(r / d) : Eigen::RowVector3d::Zero();
+        for (std::size_t n = 0; n < u.ga.size(); ++n)
+            grad.row(u.ga[n]) += u.kappa * dq * u.wa[n] * e;
+        for (std::size_t n = 0; n < u.gb.size(); ++n)
+            grad.row(u.gb[n]) -= u.kappa * dq * u.wb[n] * e;
+        if (cv) *cv = d;
+        if (a1) *a1 = d;
+        if (a2) *a2 = 0.0;
+        return 0.5 * u.kappa * dq * dq;
+    }
     if (u.type == UmbrellaCV::Sum) {
         const Eigen::RowVector3d rij = R.row(u.i) - R.row(u.j), rkl = R.row(u.k) - R.row(u.l);
         const double d1 = rij.norm(), d2 = rkl.norm(), dq = (d1 + d2) - u.q0;
@@ -4658,8 +4683,72 @@ bool SimpleMD::parseUmbrellaCV(const std::string& spec, int natoms, UmbrellaCV& 
         out.kappa = q.kappa;
         return true;
     }
+    if (type == "com") { // Claude Generated Dec 2026: com,A,B,q0,kappa with A, B atom lists joined by '+'
+        std::vector<std::string> f;
+        std::stringstream ss(rest);
+        for (std::string t; std::getline(ss, t, ',');)
+            f.push_back(t);
+        if (comma == std::string::npos || f.size() != 4) {
+            error = "expected com,A,B,q0,kappa (5 fields; A and B atom lists joined by '+', e.g. 1-146)";
+            return false;
+        }
+        UmbrellaCV c;
+        c.type = UmbrellaCV::Com;
+        std::vector<int>* groups[2] = { &c.ga, &c.gb };
+        try {
+            for (int g = 0; g < 2; ++g) {
+                std::stringstream gs(f[g]);
+                for (std::string t; std::getline(gs, t, '+');) {
+                    t.erase(std::remove(t.begin(), t.end(), ' '), t.end());
+                    if (t.empty()) throw std::invalid_argument("empty list entry");
+                    const std::size_t dash = t.find('-');
+                    std::size_t pos = 0;
+                    const int lo = std::stoi(t, &pos);
+                    int hi = lo;
+                    if (dash != std::string::npos) {
+                        if (pos != dash) throw std::invalid_argument(t);
+                        std::size_t pos2 = 0;
+                        hi = std::stoi(t.substr(dash + 1), &pos2);
+                        if (dash + 1 + pos2 != t.size()) throw std::invalid_argument(t);
+                    } else if (pos != t.size())
+                        throw std::invalid_argument(t);
+                    if (lo < 1 || hi < lo || hi > natoms) {
+                        error = "atom range " + t + " outside 1.." + std::to_string(natoms);
+                        return false;
+                    }
+                    for (int a = lo; a <= hi; ++a)
+                        groups[g]->push_back(a - 1);
+                }
+                if (groups[g]->empty()) throw std::invalid_argument("empty group");
+            }
+            std::size_t p0 = 0, p1 = 0;
+            c.q0 = std::stod(f[2], &p0);
+            const double kcal = std::stod(f[3], &p1);
+            if (f[2].find_first_not_of(" ", p0) != std::string::npos || f[3].find_first_not_of(" ", p1) != std::string::npos)
+                throw std::invalid_argument("trailing characters");
+            if (!(kcal > 0.0) || !std::isfinite(kcal) || !std::isfinite(c.q0) || c.q0 < 0.0) {
+                error = "kappa must be > 0 (kcal/mol/A^2) and q0 >= 0 (A)";
+                return false;
+            }
+            c.kappa = CurcumaUnit::Energy::kcalmol_to_hartree(kcal);
+        } catch (const std::exception&) {
+            error = "non-numeric or empty field";
+            return false;
+        }
+        std::vector<int> all = c.ga;
+        all.insert(all.end(), c.gb.begin(), c.gb.end());
+        std::sort(all.begin(), all.end());
+        if (std::adjacent_find(all.begin(), all.end()) != all.end()) {
+            error = "groups A and B must be disjoint and without repeated atoms";
+            return false;
+        }
+        c.wa.assign(c.ga.size(), 1.0 / c.ga.size());
+        c.wb.assign(c.gb.size(), 1.0 / c.gb.size());
+        out = c;
+        return true;
+    }
     if (type != "sum" && type != "dihedral") {
-        error = "unknown type '" + type + "' (expected diff, sum or dihedral)";
+        error = "unknown type '" + type + "' (expected diff, sum, dihedral or com)";
         return false;
     }
     std::vector<std::string> f;
@@ -4717,6 +4806,20 @@ bool SimpleMD::parseUmbrellaCV(const std::string& spec, int natoms, UmbrellaCV& 
     out.q0 = type == "sum" ? v[0] : v[0] * CurcumaUnit::Constants::PI / 180.0;
     out.kappa = CurcumaUnit::Energy::kcalmol_to_hartree(v[1]);
     return true;
+}
+
+void SimpleMD::setUmbrellaComMasses(UmbrellaCV& u, const std::function<double(int)>& mass)
+{
+    auto fill = [&](const std::vector<int>& g, std::vector<double>& w) {
+        double tot = 0.0;
+        for (int a : g)
+            tot += mass(a);
+        w.resize(g.size());
+        for (std::size_t n = 0; n < g.size(); ++n)
+            w[n] = tot > 0.0 ? mass(g[n]) / tot : 1.0 / g.size();
+    };
+    fill(u.ga, u.wa);
+    fill(u.gb, u.wb);
 }
 
 void SimpleMD::WriteUmbrellaCV(int step, double time_fs)

@@ -539,12 +539,20 @@ public:
      *  Diff: q = d(i,j) - d(i,k) (k unused as 4th atom), Sum: q = d(i,j) + d(k,l) (q0 in A, kappa in Eh/A^2),
      *  Dihedral: signed IUPAC phi(i,j,k,l) (q0 in rad, kappa in Eh/rad^2). Atoms 0-based. */
     struct UmbrellaCV {
-        enum Type { Diff, Sum, Dihedral } type = Sum;
+        enum Type { Diff, Sum, Dihedral, Com } type = Sum;
         int i = -1, j = -1, k = -1, l = -1;
         double q0 = 0.0, kappa = 0.0;
+        /** Com: atoms (0-based) and weights (sum 1) of the two groups; the parser sets equal weights,
+         *  Initialise() replaces them by mass weights (setUmbrellaComMasses). */
+        std::vector<int> ga, gb;
+        std::vector<double> wa, wb;
     };
-    /** Parse "diff,i,j,k,q0,kappa" | "sum,i,j,k,l,q0,kappa" | "dihedral,i,j,k,l,phi0,kappa"
-     *  (atoms 1-based; q0 in A, phi0 in degrees; kappa in kcal/mol/A^2 or kcal/mol/rad^2). */
+    /** Mass weights w_a = m_a / sum(m) for both groups of a Com restraint; mass(i) is the mass of atom i (0-based). */
+    static void setUmbrellaComMasses(UmbrellaCV& u, const std::function<double(int)>& mass);
+    /** Parse "diff,i,j,k,q0,kappa" | "sum,i,j,k,l,q0,kappa" | "dihedral,i,j,k,l,phi0,kappa" | "com,A,B,q0,kappa"
+     *  (atoms 1-based; q0 in A, phi0 in degrees; kappa in kcal/mol/A^2 or kcal/mol/rad^2). For com, A and B are
+     *  disjoint atom lists joined by '+', ranges allowed, e.g. "com,1-146,147-173,8.0,2.0": q = distance of the
+     *  mass-weighted centres of A and B (Angstrom). */
     static bool parseUmbrellaCV(const std::string& spec, int natoms, UmbrellaCV& out, std::string& error);
     /** W = kappa/2 (q - q0)^2 in Eh (dihedral: q - q0 wrapped to [-pi, pi]); grad = dW/dR in Eh/A.
      *  Optional outputs: cv (A or rad), a1/a2 = d_ij/d_ik (diff), d_ij/d_kl (sum), dphi in rad (a1, dihedral).
@@ -1427,7 +1435,7 @@ private:
     PARAM(md_diagnostics_timing, Bool, false, "Add a timing_ms block to each <basename>.diag.jsonl record (per-phase wall-clock: CN/EEQ/dcn/D4-weights/FF/integrator/HBXB/I-O). GPU runs add a gpu sub-block with per-kernel-category times. Requires md_diagnostics=true. ~1-2 us per hook.", "Output", {})
     PARAM(umbrella_q, String, "", "Umbrella restraint on a distance difference, 'i,j,k,q0,kappa': q = d(i,j) - d(i,k) (atoms 1-based), W = kappa/2 (q - q0)^2 with q0 in Angstrom and kappa in kcal/mol/A^2. Empty = off. Plain -md only (not with NEB-MD). Writes <basename>.umbrella_q.csv. See docs/UMBRELLA_Q.md.", "System", {})
     PARAM(umbrella_q_frequency, Int, 20, "Write a line to <basename>.umbrella_q.csv every N steps (only with umbrella_q).", "System", {})
-    PARAM(umbrella_cv, String, "", "Umbrella restraint on a collective variable, W = kappa/2 (q - q0)^2, atoms 1-based: 'sum,i,j,k,l,q0,kappa' (q = d(i,j) + d(k,l), q0 in Angstrom, kappa in kcal/mol/A^2), 'dihedral,i,j,k,l,phi0,kappa' (signed IUPAC dihedral, trans 180, gauche +-60; phi0 in degrees, kappa in kcal/mol/rad^2, periodic), 'diff,i,j,k,q0,kappa' (same as umbrella_q). Empty = off. Excludes umbrella_q and NEB-MD. Writes <basename>.umbrella_cv.csv. See docs/UMBRELLA_Q.md.", "System", {})
+    PARAM(umbrella_cv, String, "", "Umbrella restraint on a collective variable, W = kappa/2 (q - q0)^2, atoms 1-based: 'sum,i,j,k,l,q0,kappa' (q = d(i,j) + d(k,l), q0 in Angstrom, kappa in kcal/mol/A^2), 'dihedral,i,j,k,l,phi0,kappa' (signed IUPAC dihedral, trans 180, gauche +-60; phi0 in degrees, kappa in kcal/mol/rad^2, periodic), 'diff,i,j,k,q0,kappa' (same as umbrella_q), 'com,A,B,q0,kappa' (q = distance of the mass-weighted centres of the atom groups A and B, lists joined by '+' with ranges, e.g. 'com,1-146,147-173,8.0,2.0'; q0 in Angstrom, kappa in kcal/mol/A^2). Empty = off. Excludes umbrella_q and NEB-MD. Writes <basename>.umbrella_cv.csv. See docs/UMBRELLA_Q.md.", "System", {})
     PARAM(umbrella_cv_frequency, Int, 20, "Write a line to <basename>.umbrella_cv.csv every N steps (only with umbrella_cv).", "System", {})
 
     // --- CSV Status Output (Claude Generated 2026) ---
