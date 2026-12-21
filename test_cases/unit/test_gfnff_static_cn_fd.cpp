@@ -11,12 +11,15 @@
  *   calls at x0 +- h e_k (all 3N coordinates, h = 2e-4 A, central) give the FD gradient of the frozen surface.
  * Checks: max |g - g_FD| <= LIMIT (1e-6 Eh/A); the unfrozen gradient of call 1 must miss g_FD by more than 20 x LIMIT
  * (otherwise the test cannot tell the surfaces apart).
- * Usage: test_gfnff_static_cn_fd [cpu|rocm] [static_cn|static_charges|static_all] (frozen charges: E(x; q0), no response term); exit 77 when rocm is requested and no device answers or it is not built.
+ * Usage: test_gfnff_static_cn_fd [cpu|rocm|cuda] [static_cn|static_charges|static_all] (frozen charges: E(x; q0), no response term); exit 77 when rocm or cuda is requested and no device answers or it is not built.
  */
 #include "src/core/curcuma_logger.h"
 #include "src/core/energy_calculators/qm_methods/gfnff_method.h"
 #ifdef GFNFF_STATICFD_ROCM
 #include "src/core/energy_calculators/qm_methods/gfnff_hip_method.h"
+#endif
+#ifdef GFNFF_STATICFD_CUDA
+#include "src/core/energy_calculators/qm_methods/gfnff_gpu_method.h"
 #endif
 #include "src/core/molecule.h"
 #include "test_molecule_registry.h"
@@ -41,8 +44,14 @@ static int g_failures = 0;
 
 static const char* g_mode = "static_cn";   // static_cn | static_charges | static_all
 
+static bool g_cuda = false;   // CUDA device method (built with GFNFF_STATICFD_CUDA)
+
 static std::unique_ptr<ComputationalMethod> make(bool rocm, const json& cfg)
 {
+#ifdef GFNFF_STATICFD_CUDA
+    if (g_cuda)
+        return std::make_unique<GFNFFGPUComputationalMethod>("gfnff", cfg);
+#endif
 #ifdef GFNFF_STATICFD_ROCM
     if (rocm)
         return std::make_unique<GFNFFHipComputationalMethod>("gfnff", cfg);
@@ -64,7 +73,7 @@ static int runCase(bool rocm, const char* name)
     auto meth = make(rocm, cfg);
     if (!meth->setMolecule(m) || meth->hasError()) {
         std::printf("  set-up failed for %s: %s\n", name, meth->getErrorMessage().c_str());
-        return rocm ? 77 : 1;
+        return (rocm || g_cuda) ? 77 : 1;
     }
     const int n = static_cast<int>(m.m_geometry.rows());
     const double e1 = meth->calculateEnergy(true);
@@ -122,9 +131,16 @@ int main(int argc, char** argv)
         return 77;
     }
 #endif
+    g_cuda = argc > 1 && std::strcmp(argv[1], "cuda") == 0;
+#ifndef GFNFF_STATICFD_CUDA
+    if (g_cuda) {
+        std::printf("built without CUDA: skipped\n");
+        return 77;
+    }
+#endif
     if (argc > 2)
         g_mode = argv[2];
-    std::printf("mode -gfnff.%s true, %s\n", g_mode, rocm ? "ROCm" : "CPU");
+    std::printf("mode -gfnff.%s true, %s\n", g_mode, rocm ? "ROCm" : (g_cuda ? "CUDA" : "CPU"));
     CurcumaLogger::set_verbosity(0);
     for (const char* name : { "caffeine", "acetic_acid_dimer" }) {
         const int r = runCase(rocm, name);
