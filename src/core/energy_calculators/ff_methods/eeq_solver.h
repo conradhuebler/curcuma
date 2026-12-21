@@ -1435,9 +1435,9 @@ private:
     };
     Phase2FreeInputs m_fp32_free_in;
     bool   m_eeq_fp32 = false;              ///< C1: -gfnff.eeq_fp32 (default false)
-    int    m_fp32_variant = 2;              ///< CURCUMA_EEQ_FP32_VARIANT 1 | 2 | 3 (measurement switch)
-    double m_fp32_rho = 1e-3;               ///< CURCUMA_EEQ_FP32_RHO (variant 2 round end)
-    int    m_fp32_max_free = 1;             ///< CURCUMA_EEQ_FP32_MAXFREE (0 = no cap)
+    int    m_fp32_variant = 2;              ///< -gfnff.dev_eeq_fp32_variant 1 | 2 | 3 (measurement switch)
+    double m_fp32_rho = 1e-3;               ///< -gfnff.dev_eeq_fp32_rho (variant 2 round end)
+    int    m_fp32_max_free = 1;             ///< -gfnff.dev_eeq_fp32_maxfree (0 = no cap)
     long   m_fp32_free_matvecs = 0;         ///< matrix-free FP64 products, all solves
     double m_fp32_free_ms = 0.0;            ///< their wall time
     /// Claude Generated (Dec 2026, C2-2): -gfnff.eeq_matrix_free (default false). On the projected-PCG path the

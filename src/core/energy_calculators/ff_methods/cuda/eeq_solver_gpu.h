@@ -48,7 +48,7 @@ public:
     /// @param fp32_matrix G3 (Dec 2026, Claude Generated; -gfnff.cuda_eeq_fp32, default false): the projected PCG keeps
     ///        the dense matrix only in FP32 storage (N^2 floats instead of doubles); the FP64 matrix is then not
     ///        allocated here, a dense direct path allocates it on first use. Changes results (class C); the variant
-    ///        is read from CURCUMA_EEQ_FP32_VARIANT (1, 2, 3), see eeq_solver_gpu.cu.
+    ///        is read from -gfnff.dev_eeq_fp32_variant (1, 2, 3), see eeq_solver_gpu.cu.
     explicit EEQSolverGPU(int max_natoms, bool fp32_matrix = false);
     ~EEQSolverGPU();
 
@@ -441,7 +441,7 @@ public:
      * @brief Device buffers of this solver as (name, bytes) pairs, for the VRAM report of the GPU wrapper.
      *
      * Claude Generated (Dec 2026): read-only bookkeeping (CudaBuffer element counts times element size), no
-     * runtime call; used by GFNFFGpuMethodImpl::reportDeviceMemory (CURCUMA_GFNFF_VRAM=1 or verbosity >= 3).
+     * runtime call; used by GFNFFGpuMethodImpl::reportDeviceMemory (-gfnff.dev_vram=1 or verbosity >= 3).
      * @param out appended to; one entry per buffer or buffer group, zero-sized ones included
      */
     void deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const;

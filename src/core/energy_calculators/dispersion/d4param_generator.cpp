@@ -15,6 +15,7 @@
 #include "d4_ncoord.h"          // dftd4 EN-weighted covalent CN (GFN2 D4 path)
 #include "d4_eeq_tables.h"      // dftd4 EEQ-variant reference charges clsq/clsh (WP12 stage 4)
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "src/core/energy_calculators/ff_methods/gfnff_cutoffs.h"  // Dec 2026 (LG0a): GFN-FF CN threshold 40 Bohr
 #include "src/core/energy_calculators/ff_methods/ordered_pair_grid.h"  // Dec 2026 (LG1b): ordered pair candidates
 #include "d4_reference_data_fixed.cpp"  // D4 reference data (365 lines)
@@ -1279,8 +1280,8 @@ double D4ParameterGenerator::getChargeWeightedC6(int Zi, int Zj, size_t atom_i, 
     // that ulp amplifies (Lyapunov) until the topology decisions themselves differ: the
     // c2h6/2000 K/frame-16 cell gave 90 rebuilds and max |dE_jump| +471.1 kJ/mol at
     // verbosity 1-3 against 136 and +0.6 at verbosity 4. The debug fall-through is now
-    // opened by CURCUMA_C6DEBUG instead (same convention as CURCUMA_BONDDUMP /
-    // CURCUMA_HUCKELDUMP), so the trajectory is verbosity-independent.
+    // opened by CURCUMA_C6DEBUG instead (same convention as -gfnff.dev_bonddump /
+    // -gfnff.dev_huckeldump), so the trajectory is verbosity-independent.
     static const bool s_c6_debug = (std::getenv("CURCUMA_C6DEBUG") != nullptr);
     if (m_c6_half_valid && !s_c6_debug
         && static_cast<int>(atom_i) < m_c6_half_natoms) {
@@ -2156,8 +2157,8 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     m_atoms = atoms;
     if (storage)
         compact_out = nullptr;   // H18: the L1 storage reuse (cell) keeps the full list
-    // CURCUMA_GFNFF_STEPPHASE=1: phase times of a list build on stderr (timing only), Claude Generated (Nov 2026)
-    static const bool gen_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_STEPPHASE"); return e && *e && std::string(e) != "0"; }();
+    // -gfnff.dev_stepphase=1: phase times of a list build on stderr (timing only), Claude Generated (Nov 2026)
+    static const bool gen_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto gen_t = std::chrono::steady_clock::now();
     auto gen_lap = [&](const char* what) {
         if (!gen_log) return;
@@ -2188,8 +2189,8 @@ std::vector<GFNFFDispersion> D4ParameterGenerator::GenerateDispersionPairsNative
     }
 
     gen_lap("cn");
-    {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the CN bits of each list build (stderr), Claude Generated (Nov 2026, L1 gate)
-        static const bool hash_log = [] { const char* e = std::getenv("CURCUMA_GFNFF_LISTHASH"); return e && *e && std::string(e) != "0"; }();
+    {   // -gfnff.dev_listhash=1: FNV-1a hash of the CN bits of each list build (stderr), Claude Generated (Nov 2026, L1 gate)
+        static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log) {
             std::uint64_t h = 1469598103934665603ull;
             for (double v : m_cn_values) {

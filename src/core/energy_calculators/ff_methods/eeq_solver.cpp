@@ -97,7 +97,7 @@ namespace {
 
 /// Claude Generated (Dec 2026, P1): set-up memory checkpoint of the EEQ solver, one line
 /// `GFNFFMEMCP eeq:<label> rss_mb=.. hwm_mb=.. <name>=<MiB> ...` on stderr. Same gate as GFNFF's
-/// gfnffMemCheckpoint (verbosity >= 3 or CURCUMA_GFNFF_MEMCP=1); prints only, no numerical path depends on it.
+/// gfnffMemCheckpoint (verbosity >= 3 or -gfnff.dev_memcp=1); prints only, no numerical path depends on it.
 bool eeqMemCheckpointOn()
 {
     static const bool env_on = [] { const char* e = curcuma::gfnff::devopt("dev_memcp"); return e && *e && *e != '0'; }();
@@ -153,7 +153,7 @@ inline void stream_store_fence()
 /// Rows per block of the threaded ppcg matvec (fixed, independent of the thread count => bitwise reproducible).
 constexpr int kPpcgMatvecBlockRows = 64;
 
-/// Claude Generated (Dec 2026): block size of the ppcg matvec; CURCUMA_PPCG_MATVEC_BLOCK=<rows> overrides it
+/// Claude Generated (Dec 2026): block size of the ppcg matvec; -gfnff.dev_ppcg_matvec_block=<rows> overrides it
 /// (measurement hook, changes rounding by ulp; the packed Phase-2 storage then stays off).
 int ppcgMatvecBlock()
 {
@@ -2975,11 +2975,11 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
     pc->nnz_per_row = static_cast<double>(pc->G.nonZeros()) / N;
     pc->mean_block = sum_block / N;
 
-    // Test hook: CURCUMA_LOCALINV_TEST_REJECT=1 treats every build as indefinite, so the Jacobi
+    // Test hook: -gfnff.dev_localinv_test_reject=1 treats every build as indefinite, so the Jacobi
     // fallback path can be exercised (cli_gfnff_07_eeq_localinv); no effect when unset.
     static const bool test_reject = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_reject"); return e && *e && *e != '0'; }();
-    if (test_reject) return finish(false, "rejected by CURCUMA_LOCALINV_TEST_REJECT");
-    // Claude Generated (Oct 2026): test hook CURCUMA_LOCALINV_TEST_INDEFINITE, same modes as the CUDA/ROCm
+    if (test_reject) return finish(false, "rejected by -gfnff.dev_localinv_test_reject");
+    // Claude Generated (Oct 2026): test hook -gfnff.dev_localinv_test_indefinite, same modes as the CUDA/ROCm
     // device build: 1 = G -> -G (negative definite), 2 = G_ii -> -G_ii for every 10th atom (indefinite),
     // 3 = G unchanged, the true-residual check fails (solveWithProjectedPCG). CPU only: 4 = G -> G - s v v^T with
     // v = e_i - e_j (j: first stored neighbour of i in the same fragment, every 10th atom i, s = 100 G_ii), so
@@ -3336,7 +3336,7 @@ Vector EEQSolver::solveWithProjectedPCG(
     // barrier, y_J = own_J + sum_{I<J} tpart_I[J] is summed with I ascending. Both the tile shapes and
     // every summation order are independent of the thread count (also T = 1 runs the same code), so the
     // result is bitwise identical for all -threads; it differs from a plain row-wise product by rounding.
-    // CURCUMA_PPCG_MATVEC_BLOCK=<rows> overrides the block size (measurement hook, changes rounding by ulp).
+    // -gfnff.dev_ppcg_matvec_block=<rows> overrides the block size (measurement hook, changes rounding by ulp).
     const int matvec_block = ppcgMatvecBlock();
     const int mv_nblocks = (natoms + matvec_block - 1) / matvec_block;
     // Dec 2026 (H7a): column-major, so column I (block row I's private slice) is contiguous; with the row-major
@@ -3781,7 +3781,7 @@ Vector EEQSolver::solveWithProjectedPCG(
         m_p2prof.iters += iters;
         m_p2prof.iters_discarded += iters_discarded;
     }
-    // Claude Generated (Oct 2026): CURCUMA_PPCG_ITERS=1 prints the iteration count of every solve, also in MD
+    // Claude Generated (Oct 2026): -gfnff.dev_ppcg_iters=1 prints the iteration count of every solve, also in MD
     // (the verbosity of the solver is fixed at construction); same variable and format as the GPU solver.
     static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
     if (print_iters && FREE)   // C2-2 (Dec 2026): one extra line, the FP64 lines below are unchanged
@@ -3798,7 +3798,7 @@ Vector EEQSolver::solveWithProjectedPCG(
         else
             fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|=%.3e\n", natoms, nfrag, iters, converged ? 1 : 0, r_norm);
     }
-    // H8 (Dec 2026): CURCUMA_PPCG_ITERS=1 adds one line per Phase-2 solve (the lines above are unchanged): start
+    // H8 (Dec 2026): -gfnff.dev_ppcg_iters=1 adds one line per Phase-2 solve (the lines above are unchanged): start
     // used, residual of the start over the tolerance, history length, guard reason (mode=none: the plain start).
     if (print_iters && m_ppcg_geometry && m_ppcg_geometry->rows() == natoms)
         fprintf(stderr, "EEQ-PPCG-START mode=%s used=%d r0/tol=%.3e iters=%d hist=%d step=%.4e reason=%s\n",
@@ -4763,8 +4763,8 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     // atom -> fragment map the PCG reads. The PCG product runs the dense tile kernels on views into the block rows
     // (m_ppcg_packed_tiles), so the charges are bitwise those of the full matrix; a direct-solver fallback expands the
     // full A first (m_packed_fallback_expand). Same gate as the packed Phase-2 matrix (size, resolved method, block).
-    // B5 (Dec 2026): CURCUMA_EEQ_P1_TEST_MIN_ATOMS lowers the size gate of the constant + sparse path for validation on
-    // small structures (only together with CURCUMA_EEQ_P1_SPARSE); CURCUMA_EEQ_P1_TRACE prints the path taken to stderr.
+    // B5 (Dec 2026): -gfnff.dev_eeq_p1_test_min_atoms lowers the size gate of the constant + sparse path for validation on
+    // small structures (only together with CURCUMA_EEQ_P1_SPARSE); -gfnff.dev_eeq_p1_trace prints the path taken to stderr.
     int p1_min_atoms = kPackedPhase2MinAtoms;
     if (const char* t = curcuma::gfnff::devopt("dev_eeq_p1_test_min_atoms"))
         if (const char* e = curcuma::gfnff::devopt("eeq_p1_sparse"))

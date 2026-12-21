@@ -179,7 +179,7 @@ __device__ __forceinline__ void blockReduceAddEnergy(double local_E, double* ene
 __constant__ double d_lattice[9];
 __constant__ double d_lattice_inv[9];
 __constant__ int    d_has_pbc;
-/// Far-field threshold r^2 >= d_cff_x2 (alp_i + alp_j) of the Coulomb kernels below: 36 (GFNFF_COUL_FARFIELD_X2), or
+/// Far-field threshold r^2 >= d_cff_x2 (alp_i + alp_j) of the Coulomb kernels below: 42.25 = 6.5^2 (GFNFF_COUL_FARFIELD_X2), or
 /// 1e300 (never) for -gfnff.farfield_shortcut false. Claude Generated (Dec 19, 2026). Per translation unit: set by
 /// gfnffSetFarfield() here, the EEQ kernels have their own copy in eeq_solver_gpu.cu. Process-wide per device.
 __constant__ double d_cff_x2 = GFNFF_COUL_FARFIELD_X2;
@@ -625,7 +625,7 @@ __global__ void k_coulomb_implicit(
 // on large systems (polymer_2x, 7320 atoms: 85 ms of ~180 ms per energy call, nsys Sep 29).
 // Thread t of tile (bi, bj) owns atom i = bi*T + t; it walks the j tile in a rotated order
 // (jj = (t + k) mod T) so that concurrent shared-memory atomics on the j gradients rarely collide.
-// Far field (Oct 2026): pairs with r^2 >= 36 (alp_i + alp_j) skip erf/exp (GFNFF_COUL_FARFIELD_X2);
+// Far field (Oct 2026): pairs with r^2 >= 42.25 (alp_i + alp_j) skip erf/exp (GFNFF_COUL_FARFIELD_X2);
 // polymer_2x: 11.2 -> 2.4 ms per call on an RTX 5080 (CUPTI, n = 22 calls), energy unchanged at 1e-13 Eh.
 // ============================================================================
 
@@ -4472,7 +4472,7 @@ __global__ __launch_bounds__(kDispRowThreads) void k_disp_rows_build(
 // (i, j) only and evaluates the rest in k_dispersion_compact with the statements of the kernels that wrote them
 // (k_disp_rows_build, k_dc6dcn_per_pair_tab, k_dispersion). Energy and gradient are fixed-point sums (fix_add),
 // so only the per-pair contribution has to be the same double; the summation order does not matter.
-// Gate: energy/gradient md5 and CURCUMA_GFNFF_LISTHASH=1 (k_disp_compact_expand rebuilds the full columns).
+// Gate: energy/gradient md5 and -gfnff.dev_listhash=1 (k_disp_compact_expand rebuilds the full columns).
 // ---------------------------------------------------------------------------
 
 /// GA2: r4r2ij and R0^2 per ordered element-type pair (ta = type of i, tb = type of j), statements of

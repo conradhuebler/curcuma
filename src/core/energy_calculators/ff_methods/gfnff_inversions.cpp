@@ -480,7 +480,7 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
             inv.potential_type = 0;
         }
 
-        // Diagnostic (env CURCUMA_GFNFF_INVDBG, print only): one line per term, 1-based
+        // Diagnostic (env -gfnff.dev_invdbg, print only): one line per term, 1-based
         // indices in the layout of the instrumented pprcht 'PPINV' line (centre, j, k, l).
         if (inversion_debug) {
             fmt::print("CURINV {:6d}{:6d}{:6d}{:6d}{:20.12f}{:20.12f}\n", i + 1, jj + 1, kk + 1, ll + 1,

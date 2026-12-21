@@ -31,7 +31,7 @@
 #include <cstdlib>
 #include <mutex>
 
-// Claude Generated (Sep 2026, large systems): CURCUMA_GFNFF_PROFILE=1 accumulates the wall time
+// Claude Generated (Sep 2026, large systems): -gfnff.dev_profile=1 accumulates the wall time
 // of every setup phase over BOTH q-loop topology passes and prints it once per molecule set-up
 // (the verbosity-2 parameter report only shows the last pass). Zero cost when unset.
 namespace {
@@ -51,7 +51,7 @@ struct GfnffSetupProfile {
     {
         if (!on || acc.empty()) return;
         std::lock_guard<std::mutex> lock(mtx);
-        std::string out = "GFN-FF setup profile (CURCUMA_GFNFF_PROFILE, summed over q-loop passes):\n";
+        std::string out = "GFN-FF setup profile (-gfnff.dev_profile, summed over q-loop passes):\n";
         for (const auto& e : acc)
             out += fmt::format("  {:<50s} {:10.1f} ms\n", e.first, e.second);
         CurcumaLogger::result(out);
@@ -1333,7 +1333,7 @@ void readProcessMemoryMB(double& rss_mb, double& hwm_mb)
 /// P1 (Dec 2026): with eeq != nullptr the line also lists the EEQ solver's non-empty buffers (name=MiB).
 static void gfnffMemCheckpoint(const char* label, const EEQSolver* eeq)
 {
-    // Also CURCUMA_GFNFF_MEMCP=1: the set-up may run below the user's verbosity (scoped by the capability)
+    // Also -gfnff.dev_memcp=1: the set-up may run below the user's verbosity (scoped by the capability)
     static const bool env_on = [] { const char* e = curcuma::gfnff::devopt("dev_memcp"); return e && *e && *e != '0'; }();
     if (CurcumaLogger::get_verbosity() < 3 && !env_on)
         return;
@@ -1482,7 +1482,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
 {
     // WP-P1 (May 2026): also collect timings when forcePhaseTiming() is set, so MD
     // diagnostics get non-zero values without requiring CurcumaLogger verbosity 2.
-    // Nov 2026 (stage 4): CURCUMA_GFNFF_PHASE=1 also fills the sub-phase stamps (timing only)
+    // Nov 2026 (stage 4): -gfnff.dev_phase=1 also fills the sub-phase stamps (timing only)
     const bool do_timing = (CurcumaLogger::get_verbosity() >= 2) || m_force_phase_timing || FFWorkspace::phaseTraceEnabled();
     auto t_prep_total = std::chrono::high_resolution_clock::now();  // always measure, negligible overhead
     double t_cn = 0.0, t_eeq_topo = 0.0, t_cnf = 0.0, t_dcn = 0.0, t_d4_gw = 0.0, t_eeq_solve = 0.0, t_charge_dist = 0.0;
@@ -2661,7 +2661,7 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
     applyDispersionCutoff(pairs, false);
     const bool got_compact = !compact.pairs.empty();
     const int new_count = static_cast<int>(got_compact ? compact.pairs.size() : pairs.size());
-    {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the host D4 pair list (L1 gate), Claude Generated (Nov 2026)
+    {   // -gfnff.dev_listhash=1: FNV-1a hash of the host D4 pair list (L1 gate), Claude Generated (Nov 2026)
         static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log && !pairs.empty()) {
             std::uint64_t h = 1469598103934665603ull;
@@ -3337,7 +3337,7 @@ double GFNFF::calculationSingle(bool gradient)
 
     // Claude Generated (Mar 2026): Timing infrastructure for sequential sections
     double t_cn = 0, t_threads = 0, t_hbxb_update = 0;
-    // Nov 2026 (CPU threading pass stage 4): stamps of the host phases for CURCUMA_GFNFF_PHASE=1 (timing only)
+    // Nov 2026 (CPU threading pass stage 4): stamps of the host phases for -gfnff.dev_phase=1 (timing only)
     using phclk = std::chrono::steady_clock;
     const auto ph0 = phclk::now();
     m_prof_disp_built = m_prof_rep_built = m_prof_coul_built = false;   // Dec 2026: verbosity-3 profile

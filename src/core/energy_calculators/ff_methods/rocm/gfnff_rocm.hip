@@ -273,7 +273,7 @@ __constant__ double d_lattice[9];
 __constant__ double d_lattice_inv[9];
 __constant__ int    d_has_pbc;
 /// Far-field thresholds of the Coulomb and EEQ kernels (this and eeq_solver_hip.hiph, one translation unit): gamma r >= d_cff_gr
-/// and r^2 >= d_cff_x2 (alp_i + alp_j); 6 / 36, or 1e300 (never) for -gfnff.farfield_shortcut false, set by
+/// and r^2 >= d_cff_x2 (alp_i + alp_j); 6.5 / 42.25, or 1e300 (never) for -gfnff.farfield_shortcut false, set by
 /// FFWorkspaceHip::setFarfieldShortcut(). Process-wide per device. Claude Generated (Dec 19, 2026, not compiled).
 __constant__ double d_cff_gr = GFNFF_COUL_FARFIELD_GAMMA_R;
 __constant__ double d_cff_x2 = GFNFF_COUL_FARFIELD_GAMMA_R * GFNFF_COUL_FARFIELD_GAMMA_R;
@@ -1583,7 +1583,7 @@ __global__ void k_coulomb_gather(
 // j gradients are accumulated in shared memory (rotated walk jj = (t + k) mod T so concurrent shared
 // atomics rarely hit the same slot) and added to the global gradient once per block.
 // Per pair the arithmetic is that of k_coulomb_dense (sqrt and division, no rsqrt; far field
-// r^2 >= 36 (alp_i + alp_j), i.e. gamma r >= 6, with erf == 1 exactly; r_cut / 1e-10 test before the
+// r^2 >= 42.25 (alp_i + alp_j), i.e. gamma r >= 6.5, with erf == 1 exactly; r_cut / 1e-10 test before the
 // far-field test; pairs with a NaN charge skipped; applyMIC), so per-pair energies and forces are
 // bit-identical to the old kernel and only the summation order changes.
 // Launch: grid dim3(nb, nb), nb = ceil(N / T), block T; blocks with bj < bi return at once.
@@ -1765,11 +1765,11 @@ void k_coulomb_tiles_hip(
 
 /// Claude Generated (Nov 30, 2026): k_coulomb_tiles_hip with a cheaper far field (-gfnff.rocm_coul_fast, default on).
 /// Pair energy of the erf-damped Coulomb term: E_ij = q_i q_j erf(gamma_ij r) / r, gamma_ij = 1 / sqrt(alp_i + alp_j).
-/// In the far field gamma_ij r >= GFNFF_COUL_FARFIELD_GAMMA_R (r^2 >= 36 (alp_i + alp_j)) erf is 1.0 in FP64 and
+/// In the far field gamma_ij r >= GFNFF_COUL_FARFIELD_GAMMA_R (r^2 >= 42.25 (alp_i + alp_j)) erf is 1.0 in FP64 and
 /// the pair is E = q_i q_j / r, dE/dx = -q_i q_j dx / r^3. Without a cutoff (r_cut infinite, the default) this
 /// kernel evaluates it as ri = rsqrt(r^2), e = q_i q_j ri, fac = -e ri ri (CUDA k_coulomb_tiles): on gfx1200
 /// rsqrt(double) is v_rsq_f64 plus one FP64 refinement step, against an expanded sqrt and three FP64 divisions
-/// (v_div_scale/v_rcp/v_div_fmas/v_div_fixup each) in the former form. r^2 >= 36 asum > 0, so the r >= 1e-10 guard
+/// (v_div_scale/v_rcp/v_div_fmas/v_div_fixup each) in the former form. r^2 >= 42.25 asum > 0, so the r >= 1e-10 guard
 /// cannot apply there. Near field and finite cutoffs keep the statements of k_coulomb_tiles_hip. Separate kernel
 /// (not a branch inside the former one), so the default kernel keeps its gfx1200 code and its bits
 /// (ff_methods/CLAUDE.md traps ROCm B2/L1 and A1-GPU). Results differ from the default in the last bits only.
@@ -1948,7 +1948,7 @@ void k_coulomb_tiles_fast_hip(
 /// Kernel time per step on the RX 9060 XT (gfx1200, 128x128 -> chosen shape, 101 calls each):
 /// 24 atoms 52 -> 24 us (32x8), 66: 141 -> 27 us, 114: 269 -> 36 us, 300: 182 -> 56 us,
 /// 600: 216 -> 131 us (32x16), 1002: 404 -> 233 us (32x16).
-/// CURCUMA_ROCM_COUL_TILE=TIxTJ forces a shape (128x128 = former kernel; 64x64, 32x32, 32x16, 32x8, 32x4).
+/// -gfnff.dev_rocm_coul_tile=TIxTJ forces a shape (128x128 = former kernel; 64x64, 32x32, 32x16, 32x8, 32x4).
 static void coulombTileShapeHip(int N, int& ti, int& tj)
 {
     static const int forced = [] {
@@ -9610,7 +9610,7 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_gather_rhs_fragments(
 #include "../ff_terms.h"   // Bond, Angle, Dihedral, Inversion structs
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"  // covalent_rad_d3
 
-#include <cstdlib>  // std::getenv (CURCUMA_GFNFF_GPU_FREEZE_HBQ opt-out)
+#include <cstdlib>  // (no environment variable is read here)
 #include <thread>
 #include <mutex>   // WP10: setGfnffFixModeHip
 #include <limits>  // WP10: quiet_NaN
@@ -10611,7 +10611,7 @@ struct FFWorkspaceHipImpl {
     /// k_hbonds only while setRecordHBondEnergies(true); allocated on first use, never otherwise.
     CudaBuffer<double> hb_triple_energy;
     /// Claude Generated (Oct 2026): device triple m is list entry hb_perm[m] (hbCasePermutation); empty =
-    /// identity (CURCUMA_ROCM_HB_GATHER=0). Kept for downloadHBondEnergies(), which returns list order.
+    /// identity (-gfnff.dev_rocm_hb_gather=0). Kept for downloadHBondEnergies(), which returns list order.
     std::vector<int> hb_perm;
 
     // Claude Generated (Oct 2026): atomic-free gather tables (FP64 atomicAdd is a CAS loop on gfx1200).
@@ -10621,7 +10621,7 @@ struct FFWorkspaceHipImpl {
     HBSlotTables hb_slots;
     HipHBDetectDev hbdet;            ///< Claude Generated (Oct 2026): device-side H-bond detection buffers
     HipRepStage    rep_stage;        ///< Claude Generated (Oct 2026): pinned stage of the repulsion list refresh
-    bool rep_gather_enabled = true;  ///< CURCUMA_ROCM_REP_GATHER=0 restores the pair kernel k_repulsion (non-bonded list)
+    bool rep_gather_enabled = true;  ///< -gfnff.dev_rocm_rep_gather=0 restores the pair kernel k_repulsion (non-bonded list)
     // WP9-A (Claude Generated, Oct 2026): tables and scratch of the device repulsion rebuild
     // (generateNonbondedRepulsionOnGPU); topology-constant, uploaded at every rebuild (small).
     CudaBuffer<int>       rep_valid, rep_metal, rep_hh_dist, rep_lo, rep_hi, rep_rowoff;
@@ -10634,7 +10634,7 @@ struct FFWorkspaceHipImpl {
     long rep_device_builds = 0;      ///< device rebuilds done (verbosity-2 summary at destruction)
     long rep_host_fallbacks = 0;     ///< device rebuilds that failed and were replaced by the host build
     bool rep_device_off = false;     ///< set after a failure: later rebuilds take the host build directly
-    bool hb_gather_enabled  = true;  ///< CURCUMA_ROCM_HB_GATHER=0 restores k_hbonds with atomicAdd
+    bool hb_gather_enabled  = true;  ///< -gfnff.dev_rocm_hb_gather=0 restores k_hbonds with atomicAdd
     /// WP10 (Claude Generated, Oct 2026): fixed-point step accumulators (-gfnff.rocm_fixed_point, see fix_add);
     /// d_grad, d_dEdcn, d_energies, d_zz_hb, d_cn_raw and d_hb_cn_per_atom hold integers until k_fix_to_double.
     bool fixed_point = false;
@@ -10692,7 +10692,7 @@ struct FFWorkspaceHipImpl {
     CudaBuffer<int>    d_disp_flag;       ///< [1] exceeded flag for displacement check
     RefCoordSoA        cn_ref_coords;     ///< K1 (Oct 2026, Claude Generated): geometry of the last CN pair-list build
     CudaBuffer<int>    d_cn_disp_flag;    ///< K1 (Oct 2026, Claude Generated): [1] flag for cnPairListStale()
-    // Claude Generated (Oct 2026): lean per-step bookkeeping (CURCUMA_ROCM_LEAN_STEP=0 restores the former
+    // Claude Generated (Oct 2026): lean per-step bookkeeping (-gfnff.dev_rocm_lean_step=0 restores the former
     // sequence): both displacement tests in one launch with one pinned read-back, no dc6dcn skip test
     // (its flag has no reader), CN host copies only when finalizeCNForCPU() asks, one zeroing kernel.
     bool               lean_step = true;
@@ -10700,7 +10700,7 @@ struct FFWorkspaceHipImpl {
     int*               h_disp_flags = nullptr;   ///< pinned [2] read-back of d_disp_flags2
     double             cn_stale_thr = -1.0;      ///< threshold of the last cnPairListStale() call (Bohr)
     /// Claude Generated (Oct 2026): all per-step kernels on the main stream (no worker streams, no
-    /// cross-stream events) below kRocmSingleStreamMaxAtoms; CURCUMA_ROCM_SINGLE_STREAM=1/0 forces it.
+    /// cross-stream events) below kRocmSingleStreamMaxAtoms; -gfnff.dev_rocm_single_stream=1/0 forces it.
     bool               single_stream = false;
     /// Claude Generated (Oct 2026): host mirrors of the two displacement references (x, y, z blocks of N),
     /// copied from the pinned geometry that setGeometry() uploaded. With single_stream the displacement
@@ -10792,7 +10792,7 @@ struct FFWorkspaceHipImpl {
         CudaBuffer<double> x, y, z, gw, uv, grad, dEdcn, E;
     };
     int  own_device = -1;
-    bool split_same_device = false;       ///< test hook CURCUMA_ROCM_SPLIT_SAME_DEVICE=1 (helpers may name this device)
+    bool split_same_device = false;       ///< test hook -gfnff.dev_rocm_split_same_device=1 (helpers may name this device)
     bool split_same_device_streams = false; ///< hook value "streams": a same-device helper gets its own stream
     std::vector<int> coul_split_devs;     ///< helper devices of both splits (empty = off)
     int  coul_split_min_atoms = 0;
@@ -10833,8 +10833,8 @@ struct FFWorkspaceHipImpl {
     bool disp_uv_valid        = false; ///< d_disp_uv matches d_gw/d_dgw (cleared when the pair list is replaced)
     bool disp_pair_c6_current = true;  ///< disp.C6 / dc6dcn_* hold the values of the last d_disp_uv
     bool c6_table_symmetric   = false; ///< C6ref(Zi,Zj,ri,rj) == C6ref(Zj,Zi,rj,ri) bitwise (fused gather allowed)
-    bool disp_fused_enabled   = true;  ///< CURCUMA_ROCM_DISP_FUSED=0 switches the fused gather off
-    // WP9-B (Claude Generated, Oct 2026): tabulated dc6dcn (-gfnff.rocm_dc6dcn_tables, CURCUMA_DC6DCN_TABLES
+    bool disp_fused_enabled   = true;  ///< -gfnff.dev_rocm_disp_fused=0 switches the fused gather off
+    // WP9-B (Claude Generated, Oct 2026): tabulated dc6dcn (-gfnff.rocm_dc6dcn_tables, -gfnff.dev_dc6dcn_tables
     // overrides): per-pair C6/dc6dcn from k_d4_partner_tables + k_dc6dcn_per_pair_tab; the fused gather is off.
     bool dc6_tab_enabled      = false;
     CudaBuffer<double> d_tabA, d_tabW;          ///< [N * disp_ntypes * D4_MAX_REF] each
@@ -11488,7 +11488,7 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
         m_impl->d_atom_ctype.upload(atom_ctype, stream);
         m_impl->d_disp_uv.alloc(natoms * m_impl->disp_ntypes * 2 * D4_MAX_REF);
         // WP9-B (Claude Generated, Oct 2026): tabulated dc6dcn. Switch from the method options, the CUDA
-        // environment name CURCUMA_DC6DCN_TABLES (0/1) overrides it; CURCUMA_ROCM_FAIL_DC6TAB=1 makes the table
+        // environment name -gfnff.dev_dc6dcn_tables (0/1) overrides it; -gfnff.dev_rocm_fail_dc6tab=1 makes the table
         // allocation fail (fault injection). A failed allocation keeps the k_disp_uv path, counted as a fallback.
         {
             const RocmGfnffOptions* opt = rocmGfnffOptionsSlot();
@@ -11499,7 +11499,7 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
                 try {
                     const char* f = curcuma::gfnff::devopt("dev_rocm_fail_dc6tab");
                     if (f && *f && std::string(f) != "0")
-                        throw std::runtime_error("fault injection CURCUMA_ROCM_FAIL_DC6TAB");
+                        throw std::runtime_error("fault injection -gfnff.dev_rocm_fail_dc6tab");
                     const int sz = natoms * m_impl->disp_ntypes * D4_MAX_REF;
                     m_impl->d_tabA.alloc(sz);
                     m_impl->d_tabW.alloc(sz);
@@ -11612,7 +11612,7 @@ FFWorkspaceHip::FFWorkspaceHip(const GFNFFParameterSet& params,
 // Destructor
 // ============================================================================
 
-// Claude Generated (Dec 2026): VRAM report of the shared wrapper (CURCUMA_GFNFF_VRAM=1 or verbosity >= 3).
+// Claude Generated (Dec 2026): VRAM report of the shared wrapper (-gfnff.dev_vram=1 or verbosity >= 3).
 // Bookkeeping only: element count times element size of the CudaBuffers; the groups of the big pair lists are
 // itemised, the rest of the workspace is not listed (the wrapper prints the device total beside it).
 template <class T>
@@ -12193,7 +12193,7 @@ static bool buildHbCellsHip(FFWorkspaceHipImpl& impl, HipHBDetectDev& D, bool fa
 /// triple is counted into its row (case, A) while it is emitted, the rows get their offsets by a device scan, the
 /// triples are scattered into their rows and k_hb_row_sort orders each row by (H, B). The result is the list
 /// sorted by (A, H, B) (the CUDA order) and then grouped by case type, stably, i.e. exactly what fillHBondSoA()
-/// with hbCasePermutation() uploads from that list. With CURCUMA_ROCM_HB_GATHER=0 the rows are the A alone (no
+/// with hbCasePermutation() uploads from that list. With -gfnff.dev_rocm_hb_gather=0 the rows are the A alone (no
 /// case grouping, no slot tables), as in updateHBonds(). The gradient-slot tables of the gather mode
 /// (buildHBSlotTables()) are built on the device as well: slot ranges by a scan, the per-atom slot lists by
 /// counting, scatter and a per-atom row sort of the slot indices (ascending, as on the host).
@@ -12208,7 +12208,7 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     const int N = m_natoms;
     hipStream_t stream = impl.stream;
     const bool gather = impl.hb_gather_enabled;   // case-grouped order and slot tables (fillHBondSoA with T)
-    // CURCUMA_GFNFF_STEPPHASE=1: phase times on stderr (timing only, synchronises the stream), Claude Generated (L1, Nov 2026)
+    // -gfnff.dev_stepphase=1: phase times on stderr (timing only, synchronises the stream), Claude Generated (L1, Nov 2026)
     static const bool hd_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto hd_t = std::chrono::steady_clock::now();
     auto hd_lap = [&](const char* what) {
@@ -12472,7 +12472,7 @@ int FFWorkspaceHip::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         hb_k.assign(pin + 2 * static_cast<size_t>(n), pin + 3 * static_cast<size_t>(n));
     }
     hd_lap("order_fill_download");
-    {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the (A, H, B) triples (L1 gate, as CUDA), Claude Generated (Nov 2026)
+    {   // -gfnff.dev_listhash=1: FNV-1a hash of the (A, H, B) triples (L1 gate, as CUDA), Claude Generated (Nov 2026)
         static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log) {
             std::uint64_t h = 1469598103934665603ull;
@@ -12514,7 +12514,7 @@ void FFWorkspaceHip::updateRepulsion(const std::vector<GFNFFRepulsion>& bonded_r
     // for the ROCm plugin. See GFNFF::updateNonbondedRepulsionIfNeeded().
     // Claude Generated (Oct 2026): -gfnff.gpu_staged_list_upload (default true) takes the pinned staged path with the
     // -threads host threads, same device bytes; false, or no pinned memory, keeps the serial path below.
-    dumpRepulsionListHip("host", nonbonded_reps);   // Claude Generated (Oct 2026): CURCUMA_ROCM_REP_DUMP only
+    dumpRepulsionListHip("host", nonbonded_reps);   // Claude Generated (Oct 2026): -gfnff.dev_rocm_rep_dump only
     if (m_staged_list_upload
         && stagedRepulsionUploadHip(*m_impl, bonded_reps, nonbonded_reps, m_impl->rep_gather_enabled, m_natoms,
                                     m_host_threads))
@@ -12526,7 +12526,7 @@ void FFWorkspaceHip::updateRepulsion(const std::vector<GFNFFRepulsion>& bonded_r
 }
 
 /// Claude Generated (Oct 2026, WP9-A): test dump of a non-bonded repulsion list, sorted by (i, j), to the file
-/// named by CURCUMA_ROCM_REP_DUMP (appended, one block per refresh: "# refresh <n> <source> <pairs>", then
+/// named by -gfnff.dev_rocm_rep_dump (appended, one block per refresh: "# refresh <n> <source> <pairs>", then
 /// "i j alpha repab r_cut" with 17 digits). Lets the device list be compared with the host list of the same geometry.
 static void dumpRepulsionListHip(const char* source, std::vector<GFNFFRepulsion> v)
 {
@@ -12599,12 +12599,12 @@ static std::vector<GFNFFRepulsion> repulsionHostBuildFromTables(const GFNFF::Rep
  * row build of the ROCm D4 list (k_rep_rows_count, two row-offset scans on the host, k_rep_rows_build,
  * k_rep_pairs_static, k_disp_csr_lower for the lower CSR half): pairs in ascending (i, j) and the gather CSR
  * built on the device (no host list, no index download). The bonded list is not touched (topology only).
- * A failure (or CURCUMA_ROCM_FAIL_REPDEV=1) builds the list on the host from the same tables and the host
+ * A failure (or -gfnff.dev_rocm_fail_repdev=1) builds the list on the host from the same tables and the host
  * coordinate mirror, uploads it as updateRepulsion() does, counts a GPU fallback and keeps the host build
  * for the rest of the run. Selected by -gfnff.gpu_rep_pairs_on_device (wrapper, trait has_device_repulsion_build).
  */
 // ----------------------------------------------------------------------------
-// CURCUMA_GFNFF_LISTHASH=1 (Claude Generated, Nov 2026, L1 gate; the CUDA listHashDisp / listHashRep of
+// -gfnff.dev_listhash=1 (Claude Generated, Nov 2026, L1 gate; the CUDA listHashDisp / listHashRep of
 // cuda/ff_workspace_gpu.cu): FNV-1a hashes of the device D4 pair list (indices and the five per-pair columns), of its
 // gather CSR, and of the device repulsion list (as a set, sorted by (i, j) on the host), on stderr after each build.
 // Diagnostics only (downloads the lists, no effect on the numbers).
@@ -12784,7 +12784,7 @@ void FFWorkspaceHip::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
     bool ok = !impl.rep_device_off;
     int n = 0;
     try {
-        if (ok && fail_inject) throw std::runtime_error("fault injection CURCUMA_ROCM_FAIL_REPDEV");
+        if (ok && fail_inject) throw std::runtime_error("fault injection -gfnff.dev_rocm_fail_repdev");
         if (ok) {
             impl.rep_valid.upload(in.valid);
             impl.rep_metal.upload(in.metal);
@@ -12992,7 +12992,7 @@ void FFWorkspaceHip::setCoulombEnabled(bool v)      { m_coulomb_enabled = v; }
 // Port of the CUDA split of ONE molecule (cuda/ff_workspace_gpu.cu: setCoulombSplitDevices, prepareCoulombSplit,
 // launchCoulombSplit, prepareDispSplit, launchDispSplitHelpers, appendDispSplitParts; docs/MULTI_GPU_GAPS.md F-3).
 // Opt-in on ROCm (-gfnff.rocm_multi_gpu_split true, wrapper gate of A6); only HIP peer copies, no RCCL. Never run
-// with more than one physical device; CURCUMA_ROCM_SPLIT_SAME_DEVICE=1 lets helper entries name the calculation's
+// with more than one physical device; -gfnff.dev_rocm_split_same_device=1 lets helper entries name the calculation's
 // own device (device-local copies), which runs every partition code path on one GPU: such a helper has no stream of
 // its own and its part runs on the calling stream before the own part (partitions one after the other). With the
 // value "streams" a same-device helper gets its own stream and event as a real helper device would; see
@@ -13008,7 +13008,7 @@ void FFWorkspaceHip::setCoulombEnabled(bool v)      { m_coulomb_enabled = v; }
 // k_dispersion_gather_uv_rows (copy of k_dispersion_gather_uv with a row offset and row-local CSR; per-edge pair
 // parameters gathered on the own device by k_split_edge_params_hip); per step coordinates, d_gw and d_disp_uv are
 // copied. Energy-only calls (pair k_dispersion) split contiguous PAIR ranges as CUDA does; the per-pair C6 slice is
-// copied per call. Other dispersion paths (per-pair gather without the fused C6: CURCUMA_ROCM_DISP_FUSED=0,
+// copied per call. Other dispersion paths (per-pair gather without the fused C6: -gfnff.dev_rocm_disp_fused=0,
 // tabulated dc6dcn, no per-step C6 refresh) stay on the own device for that call (counted in the status).
 // Partial gradient, dE/dCN and energy come back into part buffers on the own device and are added by
 // k_add_split_parts_hip (integer sums with -gfnff.rocm_fixed_point, as k_add_coulomb_parts / k_add_disp_parts).
@@ -13097,7 +13097,7 @@ void FFWorkspaceHipImpl::releaseDispSplit()
 }
 
 // Claude Generated (Nov 2026, ROCM_PARITY_SPL): configuration (CUDA FFWorkspaceGPU::setCoulombSplitDevices). The
-// own device is dropped from the helper list unless the test hook CURCUMA_ROCM_SPLIT_SAME_DEVICE=1 is set; with
+// own device is dropped from the helper list unless the test hook -gfnff.dev_rocm_split_same_device=1 is set; with
 // the hook the first entry is the calculation's own device itself ("0,0" = two participants on device 0), as in
 // EEQSolverHip::setSplitDevices.
 void FFWorkspaceHip::setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms)
@@ -14004,7 +14004,7 @@ void FFWorkspaceHip::uploadRefCN(const std::vector<std::vector<double>>& refcn)
 // Replaces the host O(N^2) GenerateDispersionPairsNative loop + the per-build H2D
 // upload of the pair SoA. ROCm-specific extra step: the per-atom CSR adjacency
 // (k_dispersion_gather). Default (Oct 2026): ordered build k_disp_rows_* with the CSR on
-// the device; CURCUMA_GPU_DISP_SORT=0: atomic-slot build, CSR rebuilt on the host.
+// the device; -gfnff.dev_gpu_disp_sort=0: atomic-slot build, CSR rebuilt on the host.
 // ============================================================================
 
 void FFWorkspaceHip::generateDispersionPairListOnGPU(
@@ -14049,7 +14049,7 @@ void FFWorkspaceHip::generateDispersionPairListOnGPU(
     if (!impl.d_disp_pair_counter.ptr) impl.d_disp_pair_counter.alloc(1);
 
     // Claude Generated (Oct 2026): ordered build (k_disp_rows_*): pairs in the host order i*N+j and
-    // the gather CSR built on the device, no index download. CURCUMA_GPU_DISP_SORT=0 keeps the
+    // the gather CSR built on the device, no index download. -gfnff.dev_gpu_disp_sort=0 keeps the
     // arrival-order build below (atomic slot, host CSR rebuild), as on CUDA.
     const char* env_sort = curcuma::gfnff::devopt("dev_gpu_disp_sort");
     if (!(env_sort && env_sort[0] == '0')) {
@@ -14952,7 +14952,7 @@ void FFWorkspaceHip::prepareAndLaunchChargeIndependent(bool gradient)
 // GPU's frozen HB charges therefore MATCH the reference; refreshing them to live charges
 // makes MD diverge from CPU/Fortran (verified: acetic-dimer 1000 fs heat-exchange CPU
 // 0.00709227 / GPU-frozen 0.00707467 / GPU-resident 0.00658143). This path is kept only
-// as an opt-in experiment — enable with CURCUMA_GFNFF_GPU_RESIDENT_HBQ=1.
+// as an opt-in experiment — enable with -gfnff.dev_gpu_resident_hbq=1.
 // Called by the orchestrator AFTER launchChargeDependentAndFinish() returns (impl.stream
 // idle, d_charges final) → no stream hazard with the captured graphs.
 void FFWorkspaceHip::refreshHBChargesFromDevice()
@@ -14988,7 +14988,7 @@ static void launchDispersionGatherHip(FFWorkspaceHipImpl& impl, hipStream_t sP)
         // ROCm: per-atom gather (grad + dEdcn accumulated locally) instead of the pair kernel —
         // the deferred gradient-mode k_dispersion's ~8M FP64 atomicAdd was the dominant MD cost.
         // Fused path (Oct 2026, default): C6 and dC6/dCN per edge from d_disp_uv, no per-pair C6/dc6dcn
-        // arrays. Otherwise (CURCUMA_ROCM_DISP_FUSED=0, no per-step C6 refresh, asymmetric C6 table,
+        // arrays. Otherwise (-gfnff.dev_rocm_disp_fused=0, no per-step C6 refresh, asymmetric C6 table,
         // stale d_disp_uv) the per-pair arrays are read via csr_pairidx. Both equal k_dispersion up to FP rounding.
         const int disp_block = 64;   // one workgroup per atom (power of two for the tree reduction)
         int grid = impl.disp.csr_N;
@@ -15873,7 +15873,7 @@ void FFWorkspaceHip::computeCN(const std::vector<int>& atom_types)
     // Stage 2: single block reduces d_block_max[] → d_dc6dcn_skip[0].
     // Asynchronous D2H copy of skip flag (read by caller in next step).
     // Oct 2026 (Claude Generated): skipped on the lean path - nothing reads the flag
-    // (FFWorkspaceGPU::shouldSkipDc6dcn() has no caller); CURCUMA_ROCM_LEAN_STEP=0 restores it.
+    // (FFWorkspaceGPU::shouldSkipDc6dcn() has no caller); -gfnff.dev_rocm_lean_step=0 restores it.
     if (!impl.lean_step) {
         // BOUNDS_LIGHT kernels — cap block at 256.
         LaunchConfig cfg_skip = getLaunchConfigLight(N, m_block_size);

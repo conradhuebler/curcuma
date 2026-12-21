@@ -147,7 +147,7 @@ __global__ void k_add_disp_parts(int N, int nparts, const double* __restrict__ g
 constexpr int GFNFF_COUL_TILE = 128;
 
 /**
- * @brief Far-field threshold of the erf-damped Coulomb pair, (gamma_ij r)^2 >= 36.
+ * @brief Far-field threshold of the erf-damped Coulomb pair, (gamma_ij r)^2 >= 42.25 (g r >= 6.5).
  *
  * Claude Generated (Oct 2026). Exact up to rounding, NOT a cutoff: for gamma_ij r >= 6.5 (6 until Dec 19, 2026), tested as
  * r^2 >= 42.25 (alp_i + alp_j) without sqrt or division, erf(gamma_ij r) is exactly 1.0 in FP64 (CUDA

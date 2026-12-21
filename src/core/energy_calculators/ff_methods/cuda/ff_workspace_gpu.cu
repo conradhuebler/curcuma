@@ -25,7 +25,7 @@
 #include "../ff_terms.h"   // Bond, Angle, Dihedral, Inversion structs
 #include "src/core/energy_calculators/ff_methods/gfnff_par.h"  // covalent_rad_d3
 
-#include <cstdlib>  // std::getenv (CURCUMA_GFNFF_GPU_FREEZE_HBQ opt-out)
+#include <cstdlib>  // (no environment variable is read here)
 
 #include "src/core/curcuma_logger.h"
 
@@ -616,7 +616,7 @@ void HBondSoA::upload(const std::vector<GFNFFHydrogenBond>& v,
 // FFWorkspaceGPUImpl — CUDA-internal state (not visible outside this .cu)
 // ============================================================================
 
-/// VRAM report switch (Claude Generated, Dec 2026): CURCUMA_GFNFF_VRAM=1 or verbosity >= 3. Output only.
+/// VRAM report switch (Claude Generated, Dec 2026): -gfnff.dev_vram=1 or verbosity >= 3. Output only.
 static bool vramReportEnabled(int verbosity)
 {
     static const bool env = [] { const char* e = curcuma::gfnff::devopt("dev_vram"); return e && *e && *e != '0'; }();
@@ -762,7 +762,7 @@ struct FFWorkspaceGPUImpl {
     };
     Dc6Tab dc6tab;                         ///< own device
     std::vector<int> host_atom_types;      ///< atomic numbers, kept for Dc6Tab::prepare
-    bool dc6_tab_enabled = true;           ///< CURCUMA_DC6DCN_TABLES=0 restores k_dc6dcn_per_pair
+    bool dc6_tab_enabled = true;           ///< -gfnff.dev_dc6dcn_tables=0 restores k_dc6dcn_per_pair
     // GA2 (Dec 2026, Claude Generated): compact D4 list, see generateDispersionPairListOnGPU. While disp_compact is
     // set, disp.idx_i/idx_j hold the pairs and the seven double columns of DispersionSoA are empty.
     bool   disp_compact = false;
@@ -1397,7 +1397,7 @@ FFWorkspaceGPU::FFWorkspaceGPU(const GFNFFParameterSet& params,
         }
     }
 
-    // Claude Generated (Sep 2026): upload phase timings with CURCUMA_GFNFF_PROFILE.
+    // Claude Generated (Sep 2026): upload phase timings with -gfnff.dev_profile.
     const bool up_prof = curcuma::gfnff::devflag("dev_profile");
     auto up_t = std::chrono::high_resolution_clock::now();
     auto up_mark = [&](const char* name) {
@@ -1496,7 +1496,7 @@ FFWorkspaceGPU::FFWorkspaceGPU(const GFNFFParameterSet& params,
     std::vector<int> h_atom_types = atom_types;  // copy
     m_impl->d_atom_types.upload(h_atom_types, stream);
     m_impl->host_atom_types = h_atom_types;
-    {   // Oct 2026: tabulated dc6dcn (CURCUMA_DC6DCN_TABLES=0 keeps k_dc6dcn_per_pair)
+    {   // Oct 2026: tabulated dc6dcn (-gfnff.dev_dc6dcn_tables=0 keeps k_dc6dcn_per_pair)
         const char* e = curcuma::gfnff::devopt("dev_dc6dcn_tables");
         m_impl->dc6_tab_enabled = !(e && *e == '0');
     }
@@ -2342,7 +2342,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     HBondSoA& soa = impl.hbonds;
     const int N = m_natoms;
     auto pol = thrust::cuda::par.on(impl.stream);
-    // CURCUMA_GFNFF_STEPPHASE=1: phase times on stderr (timing only), Claude Generated (Nov 2026)
+    // -gfnff.dev_stepphase=1: phase times on stderr (timing only), Claude Generated (Nov 2026)
     static const bool hd_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto hd_t = std::chrono::steady_clock::now();
     auto hd_lap = [&](const char* what) {
@@ -2562,7 +2562,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (hb_parent) { hb_parent->resize(n); soa.acceptor_parent.download(hb_parent->data(), n, impl.stream); }
     checkCuda(cudaStreamSynchronize(impl.stream), "hb triple download sync");
     hd_lap("download");
-    {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the (A, H, B) triples (L1 gate), Claude Generated (Nov 2026)
+    {   // -gfnff.dev_listhash=1: FNV-1a hash of the (A, H, B) triples (L1 gate), Claude Generated (Nov 2026)
         static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log) {
             std::uint64_t h = 1469598103934665603ull;
@@ -3029,7 +3029,7 @@ static void expandCompactDispersion(FFWorkspaceGPUImpl& impl)
     checkCuda(cudaStreamSynchronize(impl.stream), "d4 compact expand sync");
 }
 
-// CURCUMA_GFNFF_LISTHASH=1 (Claude Generated, Nov 2026, L1 gate): FNV-1a hash of the device D4 pair list (indices and
+// -gfnff.dev_listhash=1 (Claude Generated, Nov 2026, L1 gate): FNV-1a hash of the device D4 pair list (indices and
 // the five per-pair columns) after a build, on stderr; diagnostics only (downloads the list).
 // GA2 (Dec 2026): a compact list is hashed as the full list it stands for (columns expanded in chunks).
 static void listHashDisp(FFWorkspaceGPUImpl& impl, int n)
@@ -3090,7 +3090,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     ++impl.disp_gen;
     const int N = m_natoms;
     if (N <= 0) return;
-    // CURCUMA_GFNFF_STEPPHASE=1: phase times of the build on stderr (timing only), Claude Generated (Nov 2026)
+    // -gfnff.dev_stepphase=1: phase times of the build on stderr (timing only), Claude Generated (Nov 2026)
     static const bool db_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto db_t = std::chrono::steady_clock::now();
     auto db_lap = [&](const char* what) {
@@ -3144,7 +3144,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     // GA1 (Dec 2026, Claude Generated): also without a cell (there the float pre-filter is off and the pair test is
     // the double test of k_disp_pairs_count). The list is written in its final order, so the rebuild needs neither
     // the sort temporaries (20 B/pair) nor thrust's sort scratch (~12 B/pair): at 25380 atoms 3.3 GB less peak,
-    // which made the first D4 rebuild of an MD run out of memory. Gate: CURCUMA_GFNFF_LISTHASH=1 equal to the sort.
+    // which made the first D4 rebuild of an MD run out of memory. Gate: -gfnff.dev_listhash=1 equal to the sort.
     const bool rows_build = m_list_fast_rebuild;
 
     // Pass 1: count surviving pairs per row i.
@@ -3173,15 +3173,15 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     // the virial of a compact list comes from k_dispersion_compact_virial), per-step C6 refresh on the tabulated dc6dcn path (C6 and dC6/dCN then come
     // from the partner tables A/W of the step), no multi-GPU dispersion split (frozen CN is fine: weights and partner tables keep the values of the last CN update), and the type-pair tables
     // equal to what k_disp_rows_build writes (checked bit for bit at every build). Otherwise the full list as before.
-    // CURCUMA_GFNFF_D4_COMPACT=0 keeps the full list.
+    // -gfnff.dev_d4_compact=0 keeps the full list.
     bool compact = false;
     impl.disp_compact_off.clear();
     {
         static const bool env_off = [] { const char* e = curcuma::gfnff::devopt("dev_d4_compact"); return e && std::string(e) == "0"; }();
-        if (env_off) impl.disp_compact_off = "CURCUMA_GFNFF_D4_COMPACT=0";
+        if (env_off) impl.disp_compact_off = "-gfnff.dev_d4_compact=0";
         else if (!rows_build) impl.disp_compact_off = "list_fast_rebuild false";
         else if (!m_disp_c6_update) impl.disp_compact_off = "per-step C6 refresh off";
-        else if (!impl.dc6_tab_enabled) impl.disp_compact_off = "CURCUMA_DC6DCN_TABLES=0";
+        else if (!impl.dc6_tab_enabled) impl.disp_compact_off = "-gfnff.dev_dc6dcn_tables=0";
         else if (!impl.disp_compact_allowed || !impl.coul_split_devs.empty()) impl.disp_compact_off = "multi-GPU split";
         else if (h_count == 0) impl.disp_compact_off = "no pairs";
         else {
@@ -3285,7 +3285,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
     // takes its slot from a global atomic counter, so the order depended on which warp arrived first:
     // the dispersion kernels then summed in a run-dependent order and read the per-pair arrays with
     // less locality than the host list. Sort by key i*N+j (unique per pair), apply the permutation to
-    // the seven per-pair arrays (dc6dcn_ij/ji are filled later, per index). CURCUMA_GPU_DISP_SORT=0
+    // the seven per-pair arrays (dc6dcn_ij/ji are filled later, per index). -gfnff.dev_gpu_disp_sort=0
     // keeps the arrival order (for A/B timing).
     {
         const char* env_sort = curcuma::gfnff::devopt("dev_gpu_disp_sort");
@@ -3426,7 +3426,7 @@ void FFWorkspaceGPU::deviceMemoryReport(std::vector<std::pair<std::string, std::
 // generateRepulsionPairsNative() (26 ms per rebuild on polymer_2x with 16 threads) plus the
 // 6 ms upload. Same two-pass scheme as the D4 list above.
 // ============================================================================
-// CURCUMA_GFNFF_LISTHASH=1 (Claude Generated, Nov 2026, L1 gate): hash of the device repulsion list as a set (entries
+// -gfnff.dev_listhash=1 (Claude Generated, Nov 2026, L1 gate): hash of the device repulsion list as a set (entries
 // sorted by (i, j) on the host first, because the two-pass build places a row in atomic arrival order).
 static void listHashRep(FFWorkspaceGPUImpl& impl, int n)
 {
@@ -4322,7 +4322,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
 // GPU's frozen HB charges therefore MATCH the reference; refreshing them to live charges
 // makes MD diverge from CPU/Fortran (verified: acetic-dimer 1000 fs heat-exchange CPU
 // 0.00709227 / GPU-frozen 0.00707467 / GPU-resident 0.00658143). This path is kept only
-// as an opt-in experiment — enable with CURCUMA_GFNFF_GPU_RESIDENT_HBQ=1.
+// as an opt-in experiment — enable with -gfnff.dev_gpu_resident_hbq=1.
 // Called by the orchestrator AFTER launchChargeDependentAndFinish() returns (impl.stream
 // idle, d_charges final) → no stream hazard with the captured graphs.
 void FFWorkspaceGPU::refreshHBChargesFromDevice()
@@ -4471,7 +4471,7 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
     // Ewald pair energy and gradient at these charges; self term and TERM 1b below stay on the device.
     if (m_coulomb_enabled && m_coulomb_pair_on_device && impl.coulomb_implicit) {
         // Claude Generated (Sep 2026): each pair once (k_coulomb_tiles); the row-wise kernel
-        // evaluated every pair twice. CURCUMA_GFNFF_COULOMB_ROWWISE=1 selects the old kernel.
+        // evaluated every pair twice. -gfnff.dev_coulomb_rowwise=1 selects the old kernel.
         static const bool rowwise = [] {
             const char* e = curcuma::gfnff::devopt("dev_coulomb_rowwise");
             return e && *e && std::string(e) != "0";

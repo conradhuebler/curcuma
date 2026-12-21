@@ -941,8 +941,8 @@ struct HostPinned {
 struct GfnffEwaldHip::Impl {
     hipStream_t stream = nullptr;
     std::string err;
-    std::string fail_inject;   ///< CURCUMA_GFNFF_EWALD_DEVICE_FAIL
-    bool profile = false;      ///< CURCUMA_GFNFF_EWALD_PROFILE=1: synchronise after each phase and print EWALDPROF lines (stderr)
+    std::string fail_inject;   ///< -gfnff.dev_ewald_device_fail
+    bool profile = false;      ///< -gfnff.dev_ewald_profile=1: synchronise after each phase and print EWALDPROF lines (stderr)
     std::chrono::steady_clock::time_point tp;
     std::string prof;
     void mark(const char* what)
@@ -1162,7 +1162,7 @@ bool GfnffEwaldHip::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
         return false;
     }
     if (I.fail_inject == "prepare") {
-        I.err = "GfnffEwaldHip: fault injection (CURCUMA_GFNFF_EWALD_DEVICE_FAIL=prepare)";
+        I.err = "GfnffEwaldHip: fault injection (-gfnff.dev_ewald_device_fail=prepare)";
         I.valid = false;
         return false;
     }
@@ -1390,7 +1390,7 @@ bool GfnffEwaldHip::potentials(const Eigen::VectorXd& xin, Eigen::VectorXd& yout
         return false;
     }
     if (I.fail_inject == "potentials") {
-        I.err = "GfnffEwaldHip: fault injection (CURCUMA_GFNFF_EWALD_DEVICE_FAIL=potentials)";
+        I.err = "GfnffEwaldHip: fault injection (-gfnff.dev_ewald_device_fail=potentials)";
         return false;
     }
     if (xin.size() != I.N) {
@@ -1440,7 +1440,7 @@ bool GfnffEwaldHip::evaluate(const Eigen::VectorXd& qin, curcuma::ewald::EwaldEn
         return false;
     }
     if (I.fail_inject == "evaluate") {
-        I.err = "GfnffEwaldHip: fault injection (CURCUMA_GFNFF_EWALD_DEVICE_FAIL=evaluate)";
+        I.err = "GfnffEwaldHip: fault injection (-gfnff.dev_ewald_device_fail=evaluate)";
         return false;
     }
     if (qin.size() != I.N) {
