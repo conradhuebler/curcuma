@@ -62,7 +62,10 @@ def run(name, extra, env_add=None):
         shutil.copy(os.path.join(W, name + ".xyz"), os.path.join(d, "m.xyz"))
         env = dict(os.environ)
         env.update(env_add or {})
-        cmd = [curcuma, "-md", "m.xyz", "-method", "gfnff", "-gpu", BACKEND, "-no_bmt", "-threads", "4", "-verbosity", "2",
+        # -verbosity 3: SimpleMD runs its energy calculator one level below the run (simplemd.cpp, setVerbosity(v - 1)),
+        # and the two repair messages checked below are CurcumaLogger::info (level 2) inside the calculator; at -verbosity 2
+        # they are muted although the repair happens (M2, Dec 22, 2026, docs/REV_GFNFF_M2_GPU_LOCALINV_TEST_2026-12-22.md).
+        cmd = [curcuma, "-md", "m.xyz", "-method", "gfnff", "-gpu", BACKEND, "-no_bmt", "-threads", "4", "-verbosity", "3",
                "-gfnff.cache_topology", "false", "-eeq_solver.solve_method", "ppcg", "-gfnff.dev_ppcg_iters", "true", "-md.max_time", "5", "-md.time_step", "0.5",
                "-md.md_diagnostics", "true", "-md.print_frequency", "1", "-md.dump_frequency", "1", "-md.write_restart_frequency", "-1",
                "-md.seed", "7"]
