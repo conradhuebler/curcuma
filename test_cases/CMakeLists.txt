@@ -325,7 +325,7 @@ add_test(NAME xyz_comment_unitcell
          COMMAND test_xyz_comment_unitcell ${CMAKE_CURRENT_BINARY_DIR}/xyz_comment_unitcell)
 # PASS_REGULAR_EXPRESSION replaces the exit-code check: the success line is printed only on exit 0
 set_tests_properties(xyz_comment_unitcell PROPERTIES TIMEOUT 30 LABELS "unit;pbc"
-    PASS_REGULAR_EXPRESSION "no cell was read[^\n]*unitcell abc.*ALL 10 CHECKS PASSED")
+    PASS_REGULAR_EXPRESSION "no cell was read[^\n]*unitcell abc.*ALL 11 CHECKS PASSED")
 
 # Claude Generated (May 2026, WP-D Stage B): fast_exp_neg_sq_block unit test
 add_executable(test_fast_exp
@@ -914,6 +914,16 @@ if(USE_PCH)
 endif()
 add_test(NAME pbc_foundation COMMAND test_pbc_foundation WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_foundation PROPERTIES TIMEOUT 120 LABELS "pbc;gfnff")
+
+# Claude Generated (Dec 2026, docs/GFNFF_TRICLINIC_PLAN_2026-12.md stage 0): CellGeometry of skewed cells
+# (reduction, minimum image vs brute force, orthorhombic path = makeOrthoCell)
+add_executable(test_cell_geometry unit/test_cell_geometry.cpp)
+target_link_libraries(test_cell_geometry curcuma_core)
+if(USE_PCH)
+    target_precompile_headers(test_cell_geometry REUSE_FROM curcuma_core)
+endif()
+add_test(NAME cell_geometry COMMAND test_cell_geometry WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(cell_geometry PROPERTIES TIMEOUT 120 LABELS "unit;pbc")
 
 # Claude Generated (Nov 2026, WP-PERIODIC-XTB P1): periodic classical terms of the native GFN1/GFN2
 # (CN, repulsion, halogen bond, D3/D4 image sums): vacuum limit, supercell, lattice shift, brute force,

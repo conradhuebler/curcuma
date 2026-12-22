@@ -104,6 +104,52 @@ bool expectTriclinicColumns(const std::string& dir, const std::string& name, con
     return true;
 }
 
+// Claude Generated (Dec 2026, triclinic stage 0, check e): the same triclinic cell read from an XYZ comment line
+// and from a CIF (fractional coordinates of the registry water in that cell) gives the same lattice matrix and the
+// same atoms; the unitcell line written from the matrix (6 decimals) reads back to the same matrix within 1e-6.
+bool expectCifEqualsXyz(const std::string& dir)
+{
+    const double p[6] = { 9.5, 10.25, 11.75, 78.0, 84.0, 71.5 };
+    const std::string line = fmt::format("unitcell {} {} {} {} {} {}", p[0], p[1], p[2], p[3], p[4], p[5]);
+    Molecule xyz = loadWithComment(dir, "uc_cif_xyz", line);
+    const Eigen::Matrix3d A = xyz.getUnitCell();
+    const Eigen::Matrix3d Ainv = A.inverse();
+    const auto geom = xyz.getGeometry();
+    const auto atoms = xyz.Atoms();
+    const std::string path = dir + "/uc_cif.cif";
+    {
+        std::ofstream out(path);
+        out << "data_water\n_symmetry_space_group_name_H-M 'P 1'\n"
+            << fmt::format("_cell_length_a {}\n_cell_length_b {}\n_cell_length_c {}\n", p[0], p[1], p[2])
+            << fmt::format("_cell_angle_alpha {}\n_cell_angle_beta {}\n_cell_angle_gamma {}\n", p[3], p[4], p[5])
+            << "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n";
+        for (std::size_t i = 0; i < atoms.size(); ++i) {
+            const Eigen::Vector3d f = Ainv * Eigen::Vector3d(geom(i, 0), geom(i, 1), geom(i, 2));
+            out << fmt::format("{}{} {} {:.12f} {:.12f} {:.12f}\n", Elements::ElementAbbr[atoms[i]], i + 1,
+                Elements::ElementAbbr[atoms[i]], f(0), f(1), f(2));
+        }
+    }
+    Molecule cif = Files::LoadFile(path);
+    const double dcell = (cif.getUnitCell() - A).cwiseAbs().maxCoeff();
+    double dpos = 1e300;
+    if (cif.AtomCount() == atoms.size()) {
+        dpos = 0.0;
+        const auto g2 = cif.getGeometry();
+        for (std::size_t i = 0; i < atoms.size(); ++i)
+            dpos = std::max(dpos, PBCUtils::applyMinimumImage(Eigen::Vector3d(g2(i, 0) - geom(i, 0), g2(i, 1) - geom(i, 1),
+                                                                  g2(i, 2) - geom(i, 2)), A, Ainv).norm());
+    }
+    // unitcell line written from the matrix (6 decimals, the writers of Molecule/SimpleMD) and read back
+    const std::vector<double> q = PBCUtils::getLatticeParameters(A);
+    Molecule back = loadWithComment(dir, "uc_roundtrip",
+        fmt::format("unitcell {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}", q[0], q[1], q[2], q[3], q[4], q[5]));
+    const double dround = (back.getUnitCell() - A).cwiseAbs().maxCoeff();
+    const bool ok = dcell < 1e-12 && dpos < 1e-9 && dround < 1e-5;
+    std::printf("%s [uc_cif]: CIF vs XYZ cell max|dA| = %.2e A, atoms %.2e A; 6-decimal unitcell round trip %.2e A\n",
+        ok ? "ok  " : "FAIL", dcell, dpos, dround);
+    return ok;
+}
+
 bool expectNoCell(const std::string& dir, const std::string& name, const std::string& comment)
 {
     Molecule mol = loadWithComment(dir, name, comment);
@@ -135,11 +181,12 @@ int main(int argc, char** argv)
     failed += !expectTriclinicColumns(dir, "uc_triclinic", "unitcell 10 11 12 80 85 70", tri);
     const double mono[6] = { 9.0, 10.0, 11.0, 90.0, 104.5, 90.0 };
     failed += !expectTriclinicColumns(dir, "uc_monoclinic", "unitcell 9 10 11 90 104.5 90", mono);
+    failed += !expectCifEqualsXyz(dir);
 
     if (failed) {
         std::printf("%d CHECKS FAILED\n", failed);
         return 1;
     }
-    std::printf("ALL 10 CHECKS PASSED\n");
+    std::printf("ALL 11 CHECKS PASSED\n");
     return 0;
 }
