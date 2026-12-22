@@ -86,7 +86,7 @@ builds = [l for l in pp if re.search(r"build_ms=[1-9]|build_ms=0\.[1-9]", l)]
 ratios = [float(m.group(1)) for l in pp for m in [re.search(r"true_res/tol=([-0-9.e+]+)", l)] if m and float(m.group(1)) >= 0]
 check(len(builds) >= 1 and all("check_ms=0.0" in l for l in builds), f"{len(builds)} localinv builds, none with a definiteness check")
 check(len(ratios) >= 1 and max(ratios) <= 10.0, f"true-residual check after the first solve passed (max ratio {max(ratios) if ratios else -1:.3g})")
-check("unusable" not in log_p and "rejected" not in log_p and all("precond=localinv" in l for l in pp[-1:]),
+check("unusable" not in log_p and "preconditioner rejected" not in log_p and all("precond=localinv" in l for l in pp[-1:]),
       "no guard fired in the normal run, last solve on localinv")
 
 # 3. guards against an unusable G
@@ -111,7 +111,7 @@ rc_m, log_m, e_m, g_m, _ = run("sp", [], {"dev_localinv_test_indefinite": "2"})
 pm = ppcg_lines(log_m)
 it_li = [int(re.search(r"iters=(\d+)", l).group(1)) for l in pm if "precond=localinv" in l]
 it_dg = [int(re.search(r"iters=(\d+)", l).group(1)) for l in ppcg_lines(log_d)]   # the diag run: Phase 2 is the larger count
-check(rc_m == 0 and "unusable" not in log_m and "rejected" not in log_m and it_li and all("clamped=1" in l for l in pm if "precond=localinv" in l),
+check(rc_m == 0 and "unusable" not in log_m and "preconditioner rejected" not in log_m and it_li and all("clamped=1" in l for l in pm if "precond=localinv" in l),
       "mode 2 with the clamp: repaired, no fallback, solves on localinv with clamped=1")
 check(it_li and it_dg and max(it_li) < max(it_dg) and e_m is not None and abs(energy(e_m) - energy(e_d)) < 1e-8,
       f"mode 2 with the clamp: fewer iterations than diag ({it_li} against {it_dg}), energy equal to diag within 1e-8 Eh")

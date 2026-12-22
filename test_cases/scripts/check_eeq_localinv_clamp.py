@@ -13,6 +13,8 @@ Checks
   4. THREADS - SP with the clamp at 1 and 4 threads: same energy (printed precision) and same iteration counts.
   5. MD - 3 fs (6 steps) with eeq_localinv_rebuild_bohr 0 (a new G every step; after the first repair every build is clamped at once):
      no warning, every solve clamped=1, two runs give bit-identical per-step charges, charges equal the diag MD within 1e-8 e.
+The warning test matches "preconditioner rejected", not "rejected": the revgfnff MD end line "EEQ Phase-2 rejected
+solves: 0" contains the bare word (merge of devel into revgfnff, Dec 22, 2026).
 Usage: check_eeq_localinv_clamp.py CURCUMA_BINARY
 """
 import json, os, re, shutil, subprocess, sys, tempfile
@@ -82,7 +84,7 @@ for name, jacobi, warn in (("d6", 34, "unusable (indefinite in the CG"), ("d9", 
     check(rc_n == 0 and warn in log_n and not li_lines(pp_n), f"{name} 6/8 without the clamp: {warn.split(' (')[0]}, solves on Jacobi")
     rc_y, log_y, e_y, pp_y, _ = run("sp", name, R68)
     ph2 = li_lines(pp_y)
-    check(rc_y == 0 and "unusable" not in log_y and "rejected" not in log_y and ph2 and all("clamped=1" in l for l in ph2) and max(it(l) for l in ph2) <= 15,
+    check(rc_y == 0 and "unusable" not in log_y and "preconditioner rejected" not in log_y and ph2 and all("clamped=1" in l for l in ph2) and max(it(l) for l in ph2) <= 15,
           f"{name} 6/8 with the clamp: no warning, localinv with clamped=1 in {[it(l) for l in ph2]} iterations (Jacobi {jacobi})")
     check(e_c is not None and e_y is not None and abs(e_y - e_c) < 1e-8, f"{name} 6/8 with the clamp: energy = Schur-Cholesky to 1e-8 Eh ({(e_y or 0) - (e_c or 0):+.2e})")
 
@@ -105,7 +107,7 @@ rc_1, log_1, _, pp_1, q_1 = run("md", "d6", MDX)
 rc_2, _, _, _, q_2 = run("md", "d6", MDX)
 rc_d, _, _, _, q_d = run("md", "d6", ["-eeq_solver.eeq_ppcg_precond", "diag"])
 md_li = li_lines(pp_1)
-check(rc_1 == 0 and "unusable" not in log_1 and "rejected" not in log_1 and len(md_li) >= 5 and all("clamped=1" in l for l in md_li),
+check(rc_1 == 0 and "unusable" not in log_1 and "preconditioner rejected" not in log_1 and len(md_li) >= 5 and all("clamped=1" in l for l in md_li),
       f"MD: {len(md_li)} solves on localinv, all clamped=1, no warning")
 check(rc_2 == 0 and len(q_1) >= 5 and q_1 == q_2, f"MD: two runs give bit-identical charges ({len(q_1)} steps)")
 n = min(len(q_1), len(q_d))
