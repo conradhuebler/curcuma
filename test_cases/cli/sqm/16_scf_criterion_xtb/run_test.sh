@@ -6,7 +6,7 @@
 #
 #   (a) -scf_criterion default gives the same energy as no flag (nothing changes by default)
 #   (b) -scf_criterion xtb converges and its energy is within 1e-6 Eh of the default rule
-#   (c) -scf_accuracy 0.01 (tight) needs more iterations than -scf_accuracy 1 (the loose side is bounded below by the
+#   (c) -scf_accuracy 0.0001 (tight; 0.01 gives the same count for GFN1 benzene) needs more iterations than -scf_accuracy 1 (the loose side is bounded below by the
 #       FP32 phase of mixed precision, which never accepts convergence)
 #   (d) the flat flag and -xtb.scf_criterion give the same energy and iteration count
 #   (e) an unknown name is an error (non-zero exit)
@@ -31,7 +31,7 @@ main() {
         run "${METHOD}_base.log" -method "$METHOD"
         run "${METHOD}_def.log" -method "$METHOD" -scf_criterion default
         run "${METHOD}_xtb.log" -method "$METHOD" -scf_criterion xtb
-        run "${METHOD}_tight.log" -method "$METHOD" -scf_criterion xtb -scf_accuracy 0.01
+        run "${METHOD}_tight.log" -method "$METHOD" -scf_criterion xtb -scf_accuracy 0.0001
         run "${METHOD}_dotted.log" -method "$METHOD" -xtb.scf_criterion xtb
         local EB=$(energy_of ${METHOD}_base.log); local ED=$(energy_of ${METHOD}_def.log); local EX=$(energy_of ${METHOD}_xtb.log)
         local EDOT=$(energy_of ${METHOD}_dotted.log)
@@ -49,7 +49,7 @@ main() {
         fi
         TESTS_RUN=$((TESTS_RUN + 1))
         if [ -n "$IL" ] && [ -n "$IX" ] && [ "$IL" -gt "$IX" ]; then
-            echo -e "${GREEN}PASS${NC}: $METHOD: -scf_accuracy 0.01 needs more iterations ($IL > $IX)"; TESTS_PASSED=$((TESTS_PASSED + 1))
+            echo -e "${GREEN}PASS${NC}: $METHOD: -scf_accuracy 0.0001 needs more iterations ($IL > $IX)"; TESTS_PASSED=$((TESTS_PASSED + 1))
         else
             echo -e "${RED}FAIL${NC}: $METHOD: tight accuracy iterations $IL, normal $IX"; TESTS_FAILED=$((TESTS_FAILED + 1))
         fi

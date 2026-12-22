@@ -262,7 +262,10 @@ static void testOldKernel()
 {
     std::cout << "(d) former reparametrizeString kernel vs helper" << std::endl;
     std::mt19937 rng(5);
-    bool identical = true;
+    // Claude Generated (Dec 22, 2026): bitwise equality holds only when both copies of the arithmetic are contracted alike;
+    // with -march=native and -ffp-contract=fast the helper and the test's copy of the former kernel differ by a few ulp, so the
+    // gate is 1e-13 (relative to the largest coordinate) and the largest deviation is printed.
+    double maxdiff = 0.0, scale = 0.0;
     for (int trial = 0; trial < 20; ++trial) {
         std::vector<Geometry> R;
         Geometry g = randomGeometry(5, rng);
@@ -273,9 +276,13 @@ static void testOldKernel()
         const std::vector<Geometry> a = oldKernel(R);
         const std::vector<Geometry> b = reparametrizeEqualArclength(R, {});
         for (size_t i = 0; i < a.size(); ++i)
-            identical = identical && (a[i].array() == b[i].array()).all();
+            {
+                maxdiff = std::max(maxdiff, (a[i] - b[i]).cwiseAbs().maxCoeff());
+                scale = std::max(scale, a[i].cwiseAbs().maxCoeff());
+            }
     }
-    check(identical, "bit-identical on 20 random 9-frame paths");
+    std::cout << "   max |old - helper| = " << maxdiff << " (largest coordinate " << scale << ")" << std::endl;
+    check(maxdiff <= 1e-13 * std::max(1.0, scale), "former kernel and helper agree to 1e-13 on 20 random 9-frame paths");
 }
 
 /*! Cumulative plain (weighted) polyline arclength of a frame list. Claude Generated 2026. */
