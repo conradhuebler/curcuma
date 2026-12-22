@@ -1156,6 +1156,27 @@ endif()
 add_test(NAME pbc_triclinic COMMAND test_pbc_triclinic WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_triclinic PROPERTIES TIMEOUT 900 LABELS "pbc;gfnff" PASS_REGULAR_EXPRESSION "ALL PBC TRICLINIC CHECKS PASSED")
 
+# Claude Generated (Dec 2026, triclinic stage 5): MD, pressure and NPT in skewed cells (docs/GFNFF_TRICLINIC.md, stage 5).
+# cpu: cell update, equivalence, pressure, NPT, restart, refusals; cuda: CPU vs CUDA (77 without CUDA or device);
+# drift [cuda]: 1 ps NVE drift of a skewed water cell against the cube of equal density.
+add_executable(test_pbc_md_triclinic unit/test_pbc_md_triclinic.cpp)
+target_link_libraries(test_pbc_md_triclinic curcuma_core test_molecule_registry)
+if(USE_CUDA)
+    target_link_libraries(test_pbc_md_triclinic curcuma_cuda CUDA::cudart)
+    target_compile_definitions(test_pbc_md_triclinic PRIVATE USE_CUDA)
+endif()
+if(USE_PCH)
+    target_precompile_headers(test_pbc_md_triclinic REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_md_triclinic COMMAND test_pbc_md_triclinic cpu WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_md_triclinic PROPERTIES TIMEOUT 1800 LABELS "pbc;gfnff;simplemd" PASS_REGULAR_EXPRESSION "ALL PBC MD TRICLINIC CHECKS PASSED")
+add_test(NAME pbc_md_triclinic_drift COMMAND test_pbc_md_triclinic drift WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_md_triclinic_drift PROPERTIES TIMEOUT 3600 LABELS "pbc;gfnff;simplemd;long" PASS_REGULAR_EXPRESSION "ALL PBC MD TRICLINIC CHECKS PASSED")
+add_test(NAME gfnff_gpu_md_triclinic COMMAND test_pbc_md_triclinic cuda WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_md_triclinic PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd" SKIP_RETURN_CODE 77)
+add_test(NAME gfnff_gpu_md_triclinic_drift COMMAND test_pbc_md_triclinic drift cuda WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_md_triclinic_drift PROPERTIES TIMEOUT 3600 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd;long" SKIP_RETURN_CODE 77)
+
 # Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A4b): periodic hydrogen- and halogen-bond terms (minimum image)
 add_executable(test_pbc_hbond unit/test_pbc_hbond.cpp)
 target_link_libraries(test_pbc_hbond curcuma_core test_molecule_registry)
