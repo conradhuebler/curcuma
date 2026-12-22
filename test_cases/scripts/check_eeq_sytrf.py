@@ -9,7 +9,7 @@ Mode cpu (ctest eeq_sytrf_cpu): sytrf against cholesky on the CPU, fresh directo
                  and reference, Na2Cl2 (four isolated ions): |E(sytrf) - E(cholesky)| <= 1e-10 Eh (-dump_gradient,
                  15 decimals) and Phase-1 / Phase-2 charges (-eeq_solver.dump_charges) within 1e-10 e.
   3. MD        - caffeine, short MD (5 fs): per-step charges (-md_diagnostics) of sytrf within 1e-10 e of cholesky.
-Mode rocm (ctest eeq_sytrf_rocm, USE_ROCM builds; exit 77 = skip without the plugin or a HIP device): short MD with
+Mode rocm (ctest eeq_sytrf_rocm, USE_ROCM builds; exit 77 = skip without the plugin, a HIP device or LAPACK): short MD with
   -gpu rocm -gpu_strict true and sytrf against the CPU sytrf MD: the device path is named in the verbosity-1 line, no
   counted GPU fallback (exit code 0 under -gpu_strict), per-step charges within 1e-9 e (caffeine, trisaccharide-c18h32o16,
   macrocycle-bgal).
@@ -128,6 +128,12 @@ elif mode == "rocm":
     rc, log, _, _, _ = run(XYZ["caffeine"], ["-gpu", "rocm", S, "sytrf"])
     if re.search(r"no HIP device|hipErrorNoDevice|no usable HIP|plugin did not provide", log):
         print("SKIP  no usable ROCm device")
+        sys.exit(77)
+    # Claude Generated (Dec 2026): the device factorisation is followed by a host dsytrs; a build without LAPACK
+    # (USE_BLAS=OFF) cannot run it and falls back, which -gpu_strict turns into exit 3. That is a build property: skip.
+    rc, log, _, _, _ = run(XYZ["caffeine"], ["-gpu", "rocm", "-gpu_strict", "true", S, "sytrf"], md=True)
+    if "built without LAPACK" in log:
+        print("SKIP  curcuma built without LAPACK (USE_BLAS=OFF): the ROCm sytrf path needs the host dsytrs")
         sys.exit(77)
     for name in ("caffeine", "trisaccharide-c18h32o16", "macrocycle-bgal"):
         rc_g, log_g, _, _, q_g = run(XYZ[name], ["-gpu", "rocm", "-gpu_strict", "true", S, "sytrf"], md=True)

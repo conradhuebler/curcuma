@@ -1651,7 +1651,7 @@ if(Python3_Interpreter_FOUND)
     endif()
     if(USE_ROCM)
         # ROCm sytrf (device rocsolver_dsytrf, host dsytrs) against the CPU sytrf: MD charges 1e-9 e, no GPU fallback.
-        # Skipped (77) without the plugin or a HIP device.
+        # Skipped (77) without the plugin, a HIP device or LAPACK (USE_BLAS=OFF: no host dsytrs).
         add_test(NAME eeq_sytrf_rocm
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_sytrf.py
