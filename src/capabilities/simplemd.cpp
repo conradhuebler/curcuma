@@ -1143,6 +1143,14 @@ bool SimpleMD::Initialise()
     // GFN-FF with a cell has been replaced by the CPU method by now. Read by InitialiseWalls(), the DOF count
     // (InitConstrainedBonds), applyPeriodicBoundaryConditions() and RemoveRotation().
     m_periodic_energy = m_has_pbc && m_interface->hasPeriodicEnergy();
+    // Claude Generated (Dec 2026, triclinic stage 1): the CPU GFN-FF accepts skewed cells (coulomb_ewald false) for -sp,
+    // -opt and -dump_gradient; MD, pressure and NPT with them come with stage 5 of docs/GFNFF_TRICLINIC_PLAN_2026-12.md
+    // (cell-update path, cutoff freeze by perpendicular widths, restart and trajectory tests).
+    if (m_has_pbc && m_interface->hasSkewedGfnffCell()) {
+        CurcumaLogger::error("MD with a skewed (non-orthorhombic) periodic cell is not available yet (docs/GFNFF_TRICLINIC.md); "
+                             "single points, gradients and optimisations are");
+        return false;
+    }
     // Energy-method-setup boundary (Claude Generated, Jun 2026): EnergyCalculator construction +
     // setMolecule (e.g. GFN-FF parameter generation) leaves the global CurcumaLogger verbosity
     // clamped to 0 (it captures/restores around an already-clamped level), so the remaining setup

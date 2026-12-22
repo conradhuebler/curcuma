@@ -1,0 +1,99 @@
+# GFN-FF with skewed (triclinic) periodic cells
+
+Status: 🤖 AI-generated, ⚙️ machine-tested on constructed water/caffeine cells, CPU only, one machine (RTX 5090 host, 24 threads).
+Human production testing pending. Plan and decisions: [GFNFF_TRICLINIC_PLAN_2026-12.md](GFNFF_TRICLINIC_PLAN_2026-12.md); analysis:
+[GFNFF_TRICLINIC_ANALYSIS_2026-12.md](GFNFF_TRICLINIC_ANALYSIS_2026-12.md).
+
+## What works (Dec 22, 2026)
+
+| Stage | Content | State |
+|---|---|---|
+| 0a | lattice vectors are the columns of the cell matrix everywhere; 90 degrees give exact zeros | done |
+| 0 | `PBCUtils::CellGeometry` (`src/tools/cell_geometry.{h,cpp}`): reduction, minimum image, widths | done |
+| 1 | CPU short-range terms (CN, D4 pair term and tail, repulsion, bonded terms, HB/XB, topology) in skewed cells | done, needs `-gfnff.coulomb_ewald false` |
+| 2 | CPU Ewald Coulomb, periodic EEQ, virial | not implemented yet |
+| 3 | CPU PME | not implemented yet |
+| 4 | GPU (CUDA, ROCm) | not implemented: a skewed cell with `-gpu` is an error |
+| 5 | MD, pressure, NPT | not implemented: `-md` with a skewed GFN-FF cell is an error |
+
+Input: `unitcell a b c alpha beta gamma` on the XYZ comment line (Angstrom, degrees) or a CIF. Atoms, trajectory and restart keep the
+input cell; only the engine works in the reduced cell.
+
+## Design
+
+- **Convention**: `r = A s`, the columns of `A` are the lattice vectors; `Ainv` rows are the reciprocal vectors without 2 pi.
+- **Orthorhombic cells** (also a rectangular box written skewed, e.g. `(a, b + a, c)`) take the code of Nov 2026 (`CellGeometry::ortho`,
+  embedded `OrthoCell`); their results are bitwise those of the previous commit (gate B below).
+- **Reduction**: greedy reduction of the direct basis and of the reciprocal basis (A^-T); the candidate with the larger smallest
+  perpendicular width `w_min` wins (direct only when within relative 1e-12). Direct-only reduction (the plan) gave a smaller `w_min` than
+  the input in 56 of 10^4 random cells. Integer matrix `M` with `A_red = A_user M`, `det M = +-1`; an already reduced basis gives `M = I`.
+  Reference for greedy reduction in low dimension: P. Q. Nguyen, D. Stehle, "Low-dimensional lattice basis reduction revisited",
+  ACM Trans. Algorithms 5 (2009) 46, doi:10.1145/1597036.1597050 (bibliographic data checked; the statement that greedy reduction is
+  Minkowski reduction up to dimension 4 is quoted from memory, not checked against the text).
+- **Minimum image**: `s = Ainv d; s -= rint(s); d = A s` (statement order of the device `applyMIC`). Exact for `|d| < w_min/2`, therefore
+  every cutoff must be below `w_min/2` (`checkCutoffsAgainstCell`); a lattice vector is never shorter than `w_min`, so at most one image lies
+  within such a cutoff. `PBCUtils::minimumImageExact()` searches the images when the rounded vector is longer (D4 list build, whose
+  radius exceeds `w_min/2`: the list's skin argument needs the true distance).
+- **Cell list**: `SpatialCellList::build(coords, cutoff, CellGeometry)` bins wrapped fractional coordinates, `n_a = floor(w_a / cutoff)`.
+- **D4 radius**: the default evaluation radius is capped just below `w_min/2` of the engine cell (homogeneous tail beyond it), so the D4
+  pair energy depends on the engine cell's widths; compare cells of different width with a fixed `-gfnff.dispersion_cutoff_bohr`.
+- **Developer switches**: `-gfnff.dev_cell_general true` runs a rectangular cell through the skewed code; `-gfnff.dev_cell_reduce false`
+  keeps the input basis (the cutoff check then uses its widths). Verbosity 1 prints the engine cell and `M`.
+- **Code-generation trap**: a run-time cell-shape branch inside the HB and XB kernels moved the last bits of the orthorhombic gradient
+  (gate B, 1e-17 Eh/A); these kernels are templates `calcHydrogenBondsImpl<VIRIAL, SKEW>`, `calcHalogenBondsImpl<VIRIAL, SKEW>`, whose
+  `SKEW = false` instantiation is the former statement. Other kernels use `wsMinimumImage()` (branch, gate B bitwise).
+
+## Tests (stage 1)
+
+ctest `cell_geometry` (stage 0): 10^4 random cells skewed by random unimodular matrices, 25064 vectors below `w_min/2`:
+max |minimum image - brute force over 5^3 images| = 2.9e-11 A; `minimumImageExact` on 40000 vectors at any distance: lengths equal to
+1.5e-11 A (rounding alone was not the shortest image in 3618 of them); worst `w_min` / shortest vector 0.8195; hexagonal 0.866025, fcc
+primitive 0.816497; 4/4 sheared boxes reduce to the exact box.
+
+ctest `pbc_triclinic` (`test_cases/unit/test_pbc_triclinic.cpp`), CPU, `coulomb_ewald false`:
+
+| Test | System | Measured | Limit |
+|---|---|---|---|
+| T1 box written `(a, b + a, c)` | 41 molecules, 46.5 x 48 x 47 Bohr | every term and gradient bitwise equal | bitwise |
+| T1 `dev_cell_general` on the box | same | 1.1e-19 Eh (D4 tail), gradient 0 | 1e-10 Eh, 1e-9 Eh/Bohr |
+| T1 `(a, b, c + a)` with `dev_cell_reduce false` vs reduced | 204 atoms, 54/54/130 Bohr, 84/86/76 deg, D4 radius 22 | 7.1e-15 Eh, 3.3e-16 Eh/Bohr | 1e-10, 1e-9 |
+| T1 box `(a, b + a, c)` with `dev_cell_reduce false` | | refused (`w_min/2` = 16.7 Bohr < 20) | refusal |
+| T2 skewed cell `(Lx,0,0),(Lx/2,Ly,0),(0,0,Lz)` vs box `(Lx,2Ly,Lz)` with two copies, `coulomb false`, D4 radius 22 | 174 / 348 atoms | 5.7e-14 Eh per term, 1.2e-14 Eh/Bohr per copy (all pairs, cell list, 1 and 4 threads) | 1e-10, 1e-9 |
+| T2 negative control: general minimum image replaced by per-axis rounding | | FAIL, 8.4e-3 Eh (non-bonded repulsion), 5.1e-3 Eh/Bohr | must fail |
+| T3 `dev_cell_general` on orthorhombic boxes (water box with cell list, caffeine on a corner) | | 0 (bitwise) | 1e-11 relative |
+| T4 FD of the assembled gradient (plain Coulomb), 10 atoms nearest a face, 30 coordinates | 300 atoms, 52/54/56 Bohr, 78/82/68 deg | Richardson 1.4e-9 Eh/A; plain 8.5e-8 (h 2e-4 A) -> 2.1e-8 (h 1e-4 A) | 1e-8 Eh/A, quadratic |
+| T5 molecules moved by lattice vectors, `coulomb false` | 264 atoms | 7.1e-15 Eh, 1.4e-14 Eh/Bohr | 1e-10, 1e-9 |
+| T5 atom-wise wrap (torn molecules), all terms but BATM | | 2.1e-14 Eh, 1.0e-14 Eh/Bohr | 1e-10, 1e-9 |
+| T5 cell list vs all pairs | | same 2120 HB triples, 1.2e-17 Eh | 1e-10, 1e-9 |
+
+T3 is bitwise because the general kernel `d - A rint(Ainv d)` of a diagonal `A` performs the same operations as the per-axis form.
+
+## Gate B (bitwise identity of everything that is not skewed)
+
+Reference builds from `git worktree` at the pre-stage commit with the CMake options of `release/` (MKL, march native, CUDA sm_120).
+md5 of `-dump_gradient` (energy and gradient, 17 digits) at 1 and 16 threads for benzene, caffeine, methyl glucopyranoside, water8,
+hydronium-water2, urea-water197, peo201-water500 (no cell) and two orthorhombic water boxes (wbox8: cube 24.8 A, 1536 atoms; wrect:
+24.8 x 27.9 x 31.0 A, 2160 atoms); md5 of `.md.csv` (without the wall-clock columns) and `.diag.jsonl` of 200-step MD on wbox8 (NVE, NPT
+crescale, PME NVE; seed 7, 8 threads). CUDA: the same `-sp` set at 1 thread and NVE/PME MD with `-gpu cuda -gfnff.gpu_periodic true`.
+
+| Stage | Reference | CPU | CUDA |
+|---|---|---|---|
+| 0a | `2aab5904` | 18/18 `-sp` identical; MD nve/npt/pme differ (orthorhombic cells now exact zeros: charges 4.3e-14, Coulomb 3.9e-13 Eh after 200 steps) | no-cell 7/7 identical; boxes |dE| 0, |dG| 4.2e-16 Eh/A; MD differs; normalised SASS identical |
+| 0 | `3ff1783e` | 21/21 identical | 11/11 identical |
+| 1 | `3ff1783e` (stage 0 = 0a in every md5) | 21/21 identical (first attempt: wbox8/wrect gradients 1e-17 Eh/A off, see the code-generation trap) | 11/11 identical |
+
+Stage-0a md5 after the change (CPU, reference for later stages): MD nve `c7f42a93`, npt `2f345d4b`, pme `5536bc7b`; `-sp` wbox8 t1
+`21d74cf8`, wrect t1 `cb67b8a4`, benzene t1 `65450b05` (full lists in the gate logs of the session, not kept in the repository).
+
+Timing, orthorhombic (wbox8, 1536 atoms, 50 MD steps, n = 5, same machine, no other load): 1 thread 6.60 s before, 6.66 s after
+(+0.9 %); 16 threads 1.155 s before, 1.149 s after (no change).
+
+## Not tested / not implemented
+
+- GPU (CUDA, ROCm) with a skewed cell: refused (`MethodFactory::periodicCellNeedsCpu`, `GFNFFGpuMethodImpl::setMolecule`).
+- MD, pressure, barostat with a skewed GFN-FF cell: refused in `SimpleMD` (stage 5).
+- BATM (and ATM) use plain distances in every cell shape: a molecule torn across a face changes BATM (1.8e-3 Eh for 8 wrapped
+  coordinates in T5); whole-fragment wraps keep it right. Pre-existing for orthorhombic cells, out of scope of the plan.
+- No external triclinic GFN-FF reference exists; correctness rests on T1-T5, FD, supercell equivalence and the negative control.
+- Real crystal structures (molecular crystals from CIF) were not run; only constructed cells.
+- `topology_mode auto|react` with a skewed cell not run.

@@ -460,7 +460,7 @@ void FFWorkspace::setEwald(const curcuma::ewald::EwaldParameters& p)
 {
     if (!m_cell_bohr.active)
         throw std::runtime_error("FFWorkspace::setEwald: no periodic cell set");
-    m_ewald = std::make_unique<curcuma::ewald::EwaldSum>(m_cell_bohr, p);  // throws for r_cut > L_min/2
+    m_ewald = std::make_unique<curcuma::ewald::EwaldSum>(m_cell_bohr.oc, p);  // throws for r_cut > L_min/2; stage 1: orthorhombic only
     m_coulomb_ewald = true;
 }
 
@@ -1131,7 +1131,7 @@ void FFWorkspace::postProcessVirial(bool has_term1b, const Vector& qtmp, bool ta
         double d1 = m_geometry(e.i, 1) - m_geometry(e.j, 1);
         double d2 = m_geometry(e.i, 2) - m_geometry(e.j, 2);
         if (pbc)
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+            PBCUtils::minimumImage(m_cell_bohr, d0, d1, d2);
         const Eigen::Vector3d d(d0, d1, d2);
         const Eigen::Vector3d c(e.cx, e.cy, e.cz);
         const Eigen::Matrix3d outer = d * c.transpose();

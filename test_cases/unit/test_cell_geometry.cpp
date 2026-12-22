@@ -8,6 +8,8 @@
  * (at your option) any later version.
  *
  * Claude Generated (Dec 2026, docs/GFNFF_TRICLINIC_PLAN_2026-12.md stage 0). Checks:
+ *  (a') minimumImageExact() at any distance against the same brute force (lengths), plus the count of vectors where the
+ *       plain fractional rounding is not the shortest image.
  *  (a) minimum image of 10^4 random cells (skewed by random unimodular matrices) and pairs against a brute-force
  *      search over 5^3 images of the unskewed basis, for every pair whose minimum image is below w_min/2;
  *  (b) reduction: det M = +-1, A_red = A_user M, w_min not smaller than that of the user basis, idempotent;
@@ -100,6 +102,8 @@ int main()
     int n_inrange = 0, n_cells_reduced = 0;
     double worst_dev = 0.0, worst_ratio = 1e300, worst_lattice = 0.0;
     int bad_width = 0, bad_det = 0, bad_idem = 0;
+    int n_exact = 0, n_round_not_shortest = 0;  // minimumImageExact() at any distance
+    double worst_exact = 0.0;
     for (int c = 0; c < 10000; ++c) {
         const Eigen::Matrix3d N = randomNiceCell(rng);
         const Eigen::Matrix3i U = randomUnimodular(rng, 1 + c % 6);
@@ -150,8 +154,23 @@ int main()
             }
             if (m.norm() < wh * (1.0 - 1e-9) && m.norm() > b.norm() + 1e-9)
                 check(false, "minimum image longer than brute force below w_min/2");
+            // exact minimum image at any distance: same length as the brute force (ties may pick another image)
+            double ex = d(0), ey = d(1), ez = d(2);
+            PBCUtils::minimumImageExact(g, ex, ey, ez);
+            const Eigen::Vector3d e(ex, ey, ez);
+            const Eigen::Vector3d ne = Au.inverse() * (e - d);
+            for (int a = 0; a < 3; ++a)
+                worst_lattice = std::max(worst_lattice, std::abs(ne(a) - std::rint(ne(a))));
+            ++n_exact;
+            worst_exact = std::max(worst_exact, std::abs(e.norm() - b.norm()));
+            if (m.norm() > b.norm() + 1e-9)
+                ++n_round_not_shortest;
         }
     }
+    std::printf("(a') minimumImageExact on %d vectors at any distance: max ||exact| - |brute force|| = %.3e (limit 1e-9); "
+                "fractional rounding was not the shortest image in %d of them\n", n_exact, worst_exact, n_round_not_shortest);
+    check(worst_exact < 1e-9, "exact minimum image = brute force at any distance");
+    check(n_round_not_shortest > 0, "exact-image check not vacuous (rounding alone fails somewhere)");
     std::printf("(a) %d pairs below w_min/2: max |mic - brute force| = %.3e (limit 1e-9); lattice-vector residual %.3e\n",
         n_inrange, worst_dev, worst_lattice);
     check(n_inrange > 15000, "enough in-range pairs");

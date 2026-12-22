@@ -335,6 +335,49 @@ void minimumImageGeneral(const CellGeometry& cell, double& dx, double& dy, doubl
     minimumImageKernel(cell.A, cell.Ainv, dx, dy, dz);
 }
 
+void minimumImageExact(const CellGeometry& cell, double& dx, double& dy, double& dz)
+{
+    // Claude Generated (Dec 2026): see cell_geometry.h
+    if (!cell.active || cell.ortho) {
+        minimumImage(cell, dx, dy, dz);
+        return;
+    }
+    minimumImageKernel(cell.A, cell.Ainv, dx, dy, dz);
+    const double r2 = dx * dx + dy * dy + dz * dz;
+    const double half = 0.5 * cell.minWidth();
+    if (r2 < half * half)
+        return;  // unique and exact below w_min/2
+    const double r = std::sqrt(r2);
+    double s[3];
+    int lo[3], hi[3];
+    for (int k = 0; k < 3; ++k) {
+        s[k] = cell.Ainv[k] * dx + cell.Ainv[3 + k] * dy + cell.Ainv[6 + k] * dz;
+        const double reach = r / cell.width[k] * (1.0 + 1e-12);
+        lo[k] = static_cast<int>(std::ceil(s[k] - reach));
+        hi[k] = static_cast<int>(std::floor(s[k] + reach));
+    }
+    double best = r2, bx = dx, by = dy, bz = dz;
+    for (int n0 = lo[0]; n0 <= hi[0]; ++n0)
+        for (int n1 = lo[1]; n1 <= hi[1]; ++n1)
+            for (int n2 = lo[2]; n2 <= hi[2]; ++n2) {
+                if (n0 == 0 && n1 == 0 && n2 == 0)
+                    continue;
+                const double x = dx - (cell.A[0] * n0 + cell.A[3] * n1 + cell.A[6] * n2);
+                const double y = dy - (cell.A[1] * n0 + cell.A[4] * n1 + cell.A[7] * n2);
+                const double z = dz - (cell.A[2] * n0 + cell.A[5] * n1 + cell.A[8] * n2);
+                const double q = x * x + y * y + z * z;
+                if (q < best) {
+                    best = q;
+                    bx = x;
+                    by = y;
+                    bz = z;
+                }
+            }
+    dx = bx;
+    dy = by;
+    dz = bz;
+}
+
 std::string checkCutoffsAgainstCell(const CellGeometry& cell,
     const std::vector<std::pair<std::string, double>>& cutoffs, const std::string& unit)
 {
@@ -350,9 +393,9 @@ std::string checkCutoffsAgainstCell(const CellGeometry& cell,
     }
     if (msg.empty())
         return msg;
-    return fmt::format("periodic cell too small for the cutoffs in use (reduced cell, perpendicular widths w = {:.4f} x {:.4f} x "
+    return fmt::format("periodic cell too small for the cutoffs in use ({} cell, perpendicular widths w = {:.4f} x {:.4f} x "
                        "{:.4f} {}; every cutoff must be below half the smallest width):{}",
-        cell.width[0], cell.width[1], cell.width[2], unit, msg);
+        cell.reduced ? "reduced" : "engine", cell.width[0], cell.width[1], cell.width[2], unit, msg);
 }
 
 std::string describeCellGeometry(const CellGeometry& cell, const std::string& unit)

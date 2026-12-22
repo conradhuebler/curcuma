@@ -1131,6 +1131,16 @@ endif()
 add_test(NAME pbc_bonded_repulsion COMMAND test_pbc_bonded_repulsion WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(pbc_bonded_repulsion PROPERTIES TIMEOUT 300 LABELS "pbc;gfnff")
 
+# Claude Generated (Dec 2026, triclinic stage 1): GFN-FF with skewed cells, CPU short-range terms (T1-T5 of
+# docs/GFNFF_TRICLINIC_PLAN_2026-12.md: reduction, forced general path, supercell equivalence, FD, invariances)
+add_executable(test_pbc_triclinic unit/test_pbc_triclinic.cpp)
+target_link_libraries(test_pbc_triclinic curcuma_core test_molecule_registry)
+if(USE_PCH)
+    target_precompile_headers(test_pbc_triclinic REUSE_FROM curcuma_core)
+endif()
+add_test(NAME pbc_triclinic COMMAND test_pbc_triclinic WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(pbc_triclinic PROPERTIES TIMEOUT 900 LABELS "pbc;gfnff" PASS_REGULAR_EXPRESSION "ALL PBC TRICLINIC CHECKS PASSED")
+
 # Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A4b): periodic hydrogen- and halogen-bond terms (minimum image)
 add_executable(test_pbc_hbond unit/test_pbc_hbond.cpp)
 target_link_libraries(test_pbc_hbond curcuma_core test_molecule_registry)

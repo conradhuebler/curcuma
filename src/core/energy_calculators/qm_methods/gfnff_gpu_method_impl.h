@@ -713,6 +713,16 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     // (Ewald matrix, P1 pcg) and the Ewald Coulomb pair term on the host; hasPeriodicEnergy() is then true. The device
     // Ewald (S3) and the device periodic EEQ (S4) are not there yet.
     m_periodic_hybrid = false;
+    // Claude Generated (Dec 2026, triclinic stage 1): the device kernels and the uploaded lattice handle rectangular
+    // cells only until stage 4 of docs/GFNFF_TRICLINIC_PLAN_2026-12.md; a skewed cell is an error here (no silent
+    // CPU fallback: the counted Ewald fallback of Q5 comes with stage 4).
+    if (mol.m_has_pbc && !PBCUtils::isOrthorhombic(mol.m_unit_cell)) {
+        m_has_error = true;
+        m_error_message = "GFNFFGPUMethod: skewed (non-orthorhombic) periodic cells are not supported on the GPU yet "
+                          "(CPU only, docs/GFNFF_TRICLINIC.md); omit -gpu";
+        CurcumaLogger::error(m_error_message);
+        return false;
+    }
     if (mol.m_has_pbc) {
         const bool opt_in = m_gfnff->gpuPeriodicRequested();
         const bool ewald = m_gfnff->coulombEwaldRequested();

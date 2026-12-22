@@ -146,6 +146,16 @@ inline void minimumImage(const CellGeometry& cell, double& dx, double& dy, doubl
     minimumImageGeneral(cell, dx, dy, dz);
 }
 
+/*! \brief Exact minimum image at ANY distance, in place - Claude Generated (Dec 2026, triclinic stage 1)
+ *
+ * Orthorhombic and inactive: as minimumImage() (per-axis rounding is exact at every distance). General: the fractional
+ * rounding first; when the result is not below w_min/2 the lattice vectors n with |s_k - n_k| <= |d| / w_k (s = fractional
+ * coordinates of the rounded vector d, w_k = perpendicular widths) are searched, which contain the shortest image
+ * (its fractional coordinates are bounded by its length over the widths, and it is not longer than d). For Verlet-list
+ * builds whose radius exceeds w_min/2 (the D4 build radius): the list's skin argument needs the true minimum distance.
+ */
+void minimumImageExact(const CellGeometry& cell, double& dx, double& dy, double& dz);
+
 /*! \brief Cutoffs against half the smallest perpendicular width - Claude Generated (Dec 2026)
  *
  * Orthorhombic: checkCutoffsAgainstCell(cell.oc, ...) with its Nov 2026 message (w = L). General: every radius
