@@ -578,6 +578,47 @@ static void testP1Paths(const Mol& box, const char* label)
     check(dq < 1e-10, "aspc start vs plain start over 4 displaced steps: max |dq| (e)", dq, 1e-10);
 }
 
+// (q) Dec 19, 2026: pme is a property of the instance, not of the process (it was a process-wide singleton: the second
+// calculator's setting overwrote the first one's). Two instances, PME on and off, alternate on the same box; each must
+// reproduce what it gives alone, bitwise.
+static void testPmeInstances(const Mol& box, const char* label)
+{
+    std::printf("(q) pme per instance: %s (%d atoms)\n", label, box.m_number_atoms);
+    json on = json::object(), off = json::object();
+    on["pme"] = true;
+    off["pme"] = false;
+    double e_on_alone = 0.0, e_off_alone = 0.0;
+    Matrix g_on_alone, g_off_alone;
+    {
+        const Run a = runGFNFF(box, on, true);
+        e_on_alone = a.e_tot;
+        g_on_alone = a.grad;
+    }
+    {
+        const Run b = runGFNFF(box, off, true);
+        e_off_alone = b.e_tot;
+        g_off_alone = b.grad;
+    }
+    Run a = runGFNFF(box, on, true);
+    Run b = runGFNFF(box, off, true);   // created after a: must not switch a's PME off
+    check(a.ok && b.ok, "both instances set up", 0.0, 1e-300);
+    if (!(a.ok && b.ok))
+        return;
+    double worst = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        a.ff->UpdateMolecule(box.m_geometry);
+        const double ea = a.ff->Calculation(true);
+        const Matrix ga = a.ff->Gradient();
+        b.ff->UpdateMolecule(box.m_geometry);
+        const double eb = b.ff->Calculation(true);
+        const Matrix gb = b.ff->Gradient();
+        worst = std::max({ worst, std::abs(ea - e_on_alone), std::abs(eb - e_off_alone), maxAbsDiff(ga, g_on_alone),
+            maxAbsDiff(gb, g_off_alone) });
+    }
+    check(worst == 0.0, "alternating calls reproduce the single-instance results bitwise", worst, 1e-300);
+    check(std::abs(e_on_alone - e_off_alone) > 0.0, "PME and direct Ewald differ (the setting is not ignored)", std::abs(e_on_alone - e_off_alone), 1e-300);
+}
+
 static void testNoCell()
 {
     std::printf("(g0) no cell: coulomb_ewald default == false bitwise\n");
@@ -899,6 +940,7 @@ int main(int argc, char** argv)
         return 0;
     }
     testNoCell();
+    testPmeInstances(waterBox(20, 44.0, 20261105), "20 H2O, L = 44 Bohr");
     testP1Paths(waterBox(20, 44.0, 20261105), "20 H2O, L = 44 Bohr");
     testP1Paths(waterBox(18, 44.0, 20261106, { registryMol("hydronium_water2", 1) }), "H3O+ 2 H2O + 18 H2O, L = 44 Bohr (Q = +1)");
     const Mol box = waterBox(20, 44.0, 20261105);

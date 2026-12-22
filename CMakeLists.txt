@@ -354,6 +354,14 @@ endif()
 
 find_package(OpenMP)
 if (OPENMP_FOUND)
+    # Claude Generated 2026 - MSVC's plain -openmp is OpenMP 2.0 without "#pragma omp simd" (ewald, RI-MP2).
+    # -openmp:experimental adds the SIMD directives and keeps the redistributable vcomp runtime
+    # (-openmp:llvm would need libomp140, which Microsoft does not allow to redistribute).
+    # Constructs beyond 2.0 (collapse, max reductions) are guarded with _OPENMP in the sources.
+    if(MSVC)
+        set(OpenMP_C_FLAGS "-openmp:experimental")
+        set(OpenMP_CXX_FLAGS "-openmp:experimental")
+    endif()
     set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${OpenMP_C_FLAGS}")
     set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${OpenMP_EXE_LINKER_FLAGS}")
@@ -527,6 +535,7 @@ set(curcuma_core_SRC
         src/capabilities/optimisation/lbfgs.cpp
         src/capabilities/optimizer_interface.cpp
         src/capabilities/optimizer_driver.cpp
+        src/capabilities/hold_selection.cpp  # Claude Generated (Dec 2026): hold_atoms / hold_bonds grammar
         src/capabilities/optimizer_factory.cpp
         src/capabilities/ancopt_optimizer.cpp
         src/capabilities/lbfgspp_optimizer.cpp
@@ -607,12 +616,15 @@ set(curcuma_core_SRC
         src/core/solvation/cpcmx_smd.cpp
         src/core/energy_calculators/ff_methods/eeq_solver.cpp
         src/core/energy_calculators/ff_methods/ewald.cpp
+        src/core/energy_calculators/ff_methods/pme.cpp
+        src/core/energy_calculators/ff_methods/gfnff_dev_options.cpp
         src/core/energy_calculators/ff_methods/huckel_solver.cpp
         src/core/energy_calculators/qm_methods/qm_driver.cpp
         src/core/energy_calculators/qm_methods/ulyssesinterface.cpp
         src/core/energy_calculators/method_factory.cpp
         src/core/energy_calculators/method_catalog.cpp
         src/core/energy_calculators/gpu_plugin.cpp
+        src/core/blas_threads.cpp
         src/core/gpu_device_pool.cpp
         src/core/gpu_fallback.cpp
         src/core/energy_calculators/qm_methods/eht_method.cpp
@@ -1183,6 +1195,7 @@ if(USE_CUDA)
         src/core/energy_calculators/ff_methods/cuda/eeq_solver_gpu.cu
         src/core/energy_calculators/ff_methods/cuda/ewald_gpu.cu
         src/core/energy_calculators/ff_methods/cuda/gpu_utils.cpp
+        src/core/energy_calculators/ff_methods/cuda/eeq_matvec_host.cpp
         src/core/energy_calculators/qm_methods/gfnff_gpu_method.cpp
         # Claude Generated (2026-06): native xTB GPU kernels (compiled by nvcc).
         # The host-side wrapper (xtb_gpu_method.cpp) is added below as a normal source.
@@ -1250,7 +1263,7 @@ if(USE_CUDA)
         # Delta-ML: descriptor, kernel, forces and the fit's design block on the device
         src/core/ml/cuda/ml_model_cuda.cu)
     target_include_directories(curcuma_cuda PRIVATE ${PROJECT_SOURCE_DIR})
-    target_link_libraries(curcuma_cuda PRIVATE CUDA::cudart CUDA::cusolver CUDA::cublas)
+    target_link_libraries(curcuma_cuda PRIVATE CUDA::cudart CUDA::cusolver CUDA::cublas CUDA::cufft)
     target_sources(curcuma_cuda PRIVATE
         src/core/energy_calculators/qm_methods/cuda/xtb_distributed_eigensolver_loader.cpp)
 
@@ -1712,7 +1725,11 @@ endif()
 if(USE_MKL)
     target_include_directories(curcuma_core PRIVATE ${MKLROOT}/include)
     target_include_directories(curcuma_cap PRIVATE ${MKLROOT}/include)
-    target_link_libraries(curcuma_core -m64 -Wl,--no-as-needed -L${MKLROOT}/lib -lmkl_intel_lp64 -lmkl_gnu_thread -lmkl_core)
+    # Claude Generated (Dec 2026): -lgomp after the MKL libraries, as in Intel's link line for the
+    # gnu_thread layer. libmkl_gnu_thread needs libgomp's GOMP_* symbols without listing libgomp; a
+    # consumer whose own libgomp comes earlier on the line loses it to --as-needed (qurcuma's
+    # test_curcumaschemas, CI Dec 10, 2026). Here it stays under the --no-as-needed above.
+    target_link_libraries(curcuma_core -m64 -Wl,--no-as-needed -L${MKLROOT}/lib -lmkl_intel_lp64 -lmkl_gnu_thread -lmkl_core -lgomp -lpthread -lm -ldl)
 endif()
 if(WIN32) # Check if we are on Windows
 else()

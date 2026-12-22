@@ -1,0 +1,6 @@
+/home/conrad/src/claude_curcuma/localinv_runs/m2/urea6200__li4-6/dump: N=6200 nfrag=1400 R/Rext=4/6 cpp_ok=1 nnz/row=3.4 block=13
+  max|A - A^T| = 0.00e+00
+  G: nnz/row=3.4 max r_ij of a stored entry=3.9783 bohr (R=4)  max|G-G^T|=0.00e+00
+  Python replay (warm start as C++): Jacobi 37 iterations (converged=True), Ritz [0.165, 2.050]
+  Python replay of the C++ guards for G: ok (C++ build ok flag: 1)
+  Python replay: localinv 16 iterations (converged=True), C++ printed None; Ritz [0.763, 1.790]

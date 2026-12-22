@@ -909,6 +909,38 @@ const std::unordered_map<std::string, CitationData>& database()
             "}"
         }},
 
+        // === Native GFN1-xTB / GFN2-xTB / GFN-FF (Huebler 2026) ===
+        // Claude Generated (Dec 2026): cited by the native xTB and GFN-FF methods
+        { "curcuma_reimpl", {
+            "Agentic reimplementation and validation of GFN1-xTB, GFN2-xTB and GFN-FF in curcuma (Huebler 2026)",
+            "Hübler, C. Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and Benchmarks in curcuma. ChemRxiv 2026 (preprint, DOI: 10.26434/chemrxiv.15013543/v1)",
+            "huebler2026reimpl",
+            "@misc{huebler2026reimpl,\n"
+            "  author = {H{\\\"u}bler, Conrad},\n"
+            "  title = {Agentic Reimplementation of Extended Tight-Binding and Force-Field Methods from Fortran: Validation, Governance, and Benchmarks in curcuma},\n"
+            "  year = {2026},\n"
+            "  howpublished = {ChemRxiv preprint},\n"
+            "  doi = {10.26434/chemrxiv.15013543/v1},\n"
+            "  url = {https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013543/v1}\n"
+            "}"
+        }},
+
+        // === Projected-CG EEQ solver of GFN-FF (Huebler 2026) ===
+        // Claude Generated (Dec 2026): cited when the EEQ charges are solved with ppcg
+        { "eeq_ppcg", {
+            "Local-inverse constraint preconditioner for fragment-constrained charge equilibration in GFN-FF (Huebler 2026)",
+            "Hübler, C. A Local-Inverse Constraint Preconditioner for Fragment-Constrained Charge Equilibration in GFN-FF. ChemRxiv 2026 (preprint, DOI: 10.26434/chemrxiv.15013542/v1)",
+            "huebler2026eeqppcg",
+            "@misc{huebler2026eeqppcg,\n"
+            "  author = {H{\\\"u}bler, Conrad},\n"
+            "  title = {A Local-Inverse Constraint Preconditioner for Fragment-Constrained Charge Equilibration in {GFN-FF}},\n"
+            "  year = {2026},\n"
+            "  howpublished = {ChemRxiv preprint},\n"
+            "  doi = {10.26434/chemrxiv.15013542/v1},\n"
+            "  url = {https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013542/v1}\n"
+            "}"
+        }},
+
         // === Molecular dynamics ===
         { "csvr", {
             "Canonical Sampling through Velocity Rescaling (Bussi et al. 2007)",

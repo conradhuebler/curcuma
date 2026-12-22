@@ -37,7 +37,10 @@
 #include "../gfnff.h"                  // GFNFF::EEQGPUParams (WP2)
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -115,7 +118,7 @@ public:
      * pair ranges; every helper keeps its own copy of the pair data, C6 and dC6/dCN of its range
      * (rebuilt when the pair list changes) and returns partial gradient, dE/dCN and energy.
      * Off for periodic systems, below the Coulomb split's atom threshold, and with
-     * CURCUMA_GFNFF_DISP_SPLIT=0.
+     * -gfnff.dev_disp_split=0.
      */
     bool prepareDispSplit();
     void launchDispSplitHelpers(bool gradient);
@@ -434,6 +437,15 @@ public:
                                          double r_cut_eval_bohr = 50.0);   ///< S1: per-pair evaluation radius (GFNFF::dispersionRadiiBohr().eval)
 
     /**
+     * @brief Device buffers of the workspace as (name, bytes) pairs, for the VRAM report of the GPU wrapper.
+     *
+     * Claude Generated (Dec 2026): bookkeeping only (CudaBuffer element counts times element size). The per-pair
+     * D4 arrays are listed one by one (64 B per pair together), the other lists as groups.
+     * @param out appended to; one entry per buffer or group
+     */
+    void deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const;
+
+    /**
      * @brief Claude Generated (Nov 2026, S1): homogeneous long-range D4 tail beyond the evaluation radius
      * (WP-PERIODIC-NONBONDED A3c, D4ParameterGenerator::homogeneousDispersionTail()) evaluated on the device from the
      * current Gaussian weights; energy into FFEnergyComponents::disp_tail, dE/dCN into the CN chain rule.
@@ -525,6 +537,8 @@ public:
     /// L1 (Nov 2026, Claude Generated): periodic list rebuilds by the faster routes with identical lists
     /// (gfnff list_fast_rebuild; false = the former kernels). CUDA and ROCm (ROCm since Nov 24, 2026).
     void setListFastRebuild(bool on) { m_list_fast_rebuild = on; }
+    /// Dec 2026: FP32 per-pair arithmetic of the compact D4 kernel (gfnff gpu_d4_fp32). CUDA only.
+    void setD4PairFP32(bool on);
     double cnCutoffR2Max() const { return m_cn_r2_max; }
 
     /// K1 (Oct 2026, Claude Generated): true when an atom moved more than max_disp_bohr since
@@ -616,7 +630,7 @@ public:
     double launchChargeDependentAndFinish(bool gradient);
 
     /// Claude Generated (June 2026): OPT-IN device-resident HB charges (default OFF —
-    /// enable with CURCUMA_GFNFF_GPU_RESIDENT_HBQ=1). Gathers the live per-atom EEQ charges
+    /// enable with -gfnff.dev_gpu_resident_hbq=1). Gathers the live per-atom EEQ charges
     /// into the HB SoA q arrays for the NEXT step's HB term. Default-off because the
     /// reference + CPU freeze the HB charges at topology build, so the GPU's frozen HB
     /// charges already match and live charges make MD diverge (verified). Call post-step
@@ -732,6 +746,9 @@ public:
         m_frozen_cn = frozen_cn;
         m_frozen_charges = frozen_charges;
     }
+    /// `-gfnff.farfield_shortcut` for the Coulomb kernels (device constant of gfnff_kernels.cu, process-wide per device).
+    /// Claude Generated (Dec 19, 2026).
+    void setFarfieldShortcut(bool on);
     bool frozenCN() const { return m_frozen_cn; }
     bool frozenCharges() const { return m_frozen_charges; }
 

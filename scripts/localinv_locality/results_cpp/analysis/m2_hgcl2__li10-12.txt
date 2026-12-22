@@ -1,0 +1,10 @@
+/home/conrad/src/claude_curcuma/localinv_runs/m2/hgcl2__li10-12/dump: N=3 nfrag=1 R/Rext=10/12 cpp_ok=1 nnz/row=3.0 block=3
+  max|A - A^T| = 0.00e+00
+  G: nnz/row=3.0 max r_ij of a stored entry=8.5038 bohr (R=10)  max|G-G^T|=0.00e+00
+  Python replay (warm start as C++): Jacobi 1
+  Python replay of the C++ guards for G: ok (C++ build ok flag: 1)
+  Python replay: localinv 1
+  eig(A) = [0.3446, 1.080]  positive definite: True
+  P_G A on null(C), Jacobi:   [0.6226, 0.7456] kappa=1.20
+  P_G A on null(C), localinv: [1.0000, 1.0000] kappa=1.00  |G-A^-1|_2=2.610e-16  lambda_min(G)=9.259e-01
+  decay (r bohr: max, median): A^-1 | K=(PAP)^+

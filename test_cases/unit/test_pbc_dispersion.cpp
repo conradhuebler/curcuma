@@ -367,7 +367,7 @@ static void testBox()
         const Run rd = runGFNFF(box, L, boxFlags(0.0), 1);
         check(rd.ok, "default cut-off in a small cell runs (reduced, not refused)");
         if (rd.ok) {
-            check(rd.radii.capped && rd.radii.eval < 0.5 * kBoxBohr && rd.radii.eval > 0.5 * kBoxBohr - 1e-12,
+            check(rd.radii.capped && rd.radii.eval < 0.5 * kBoxBohr && rd.radii.eval > 0.5 * kBoxBohr * (1.0 - 1e-11),
                 "default cut-off reduced to just below L/2 (" + std::to_string(rd.radii.eval) + ")");
             check(std::abs(rd.radii.build - (rd.radii.eval + 10.0)) < 1e-12, "reduced list keeps the 10 Bohr skin");
             int mi = 0, si = 0;

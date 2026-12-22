@@ -17,6 +17,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
  */
+#include "src/core/blas_threads.h"
 #include "src/core/gpu_device_pool.h"
 #include "src/core/gpu_fallback.h"
 #include "src/core/intra_parallel_context.h"
@@ -2854,6 +2855,10 @@ int main(int argc, char **argv) {
     // overrides this global default). Declared at file scope below. Claude Generated.
     MKL_Set_Num_Threads(1);
 #endif
+    // Claude Generated (Dec 2026): the same serial default for a pthread OpenBLAS (Windows/macOS
+    // CI builds), whose pool otherwise spans every core in every call; MklThreadScope and
+    // ScopedBlasThreads raise it locally. A no-op for MKL, OpenMP-threaded or reference BLAS.
+    curcuma::blas::setOpenblasPoolThreads(1);
 
     General::StartUp(argc, argv);
 

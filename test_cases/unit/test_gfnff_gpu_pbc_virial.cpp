@@ -22,6 +22,8 @@
  *  (e) NPT smoke test: SimpleMD 20 steps, Berendsen every 2 steps, on the CPU and with -gpu cuda: both runs finish;
  *      cell edge and pressure reported, cell edges equal to 1e-6 A.
  * Extra structures: `test_gfnff_gpu_pbc_virial --xyz FILE [FILE...]` runs (a) on XYZ files with a unitcell comment.
+ * `test_gfnff_gpu_pbc_virial --pme [spacing order]` (Dec 17, 2026): checks (a) and (b) with the reciprocal part by
+ * smooth PME on CPU and GPU (-gfnff.pme true; the ROCm variant uses the device PME of rocm/ewald_hip.hip).
  * Exit 77 (ctest SKIP_RETURN_CODE) when built without CUDA.
  *
  * B2 (Nov 24, 2026, Claude Generated, ROCm parity, docs/ROCM_PARITY_B2.md): the same source builds the ROCm variant
@@ -191,11 +193,21 @@ static Mol compositeMol()
     return a;
 }
 
+/// --pme [spacing order] (Claude Generated, Dec 17, 2026): every instance, CPU and GPU, with -gfnff.pme (docs/GFNFF_PME.md)
+static bool g_pme = false;
+static double g_pme_spacing = 1.0;
+static int g_pme_order = 6;
+
 /// Settings of test_pbc_virial (fixed Ewald parameters, absolute D4 radius) plus the S2 opt-in. `fd` = the FD
 /// protocol (Ewald tolerance 1e-14, fixed alpha and r_cut); without it the defaults of a production run.
 static json config(int threads, bool fd)
 {
     json c = json::object();
+    if (g_pme) {
+        c["pme"] = true;
+        c["pme_spacing"] = g_pme_spacing;
+        c["pme_order"] = g_pme_order;
+    }
     c["verbosity"] = 0;
     c["threads"] = threads;
     c["cache_topology"] = false;
@@ -509,6 +521,14 @@ static void testNPT(const Mol& m)
 int main(int argc, char** argv)
 {
     CurcumaLogger::set_verbosity(0);
+    if (argc > 1 && std::strcmp(argv[1], "--pme") == 0) {   // Dec 17, 2026: checks (a) and (b) with PME on both sides
+        g_pme = true;
+        if (argc > 2) g_pme_spacing = std::atof(argv[2]);
+        if (argc > 3) g_pme_order = std::atoi(argv[3]);
+        std::printf("PME on: spacing %.2f Bohr, order %d\n", g_pme_spacing, g_pme_order);
+        argc = 1;
+        if (!std::getenv("GPU_VIRIAL_ONLY")) setenv("GPU_VIRIAL_ONLY", "ab", 1);
+    }
     if (argc > 2 && std::strcmp(argv[1], "--xyz") == 0) {
         for (int a = 2; a < argc; ++a) {
             FileIterator it(argv[a], true);

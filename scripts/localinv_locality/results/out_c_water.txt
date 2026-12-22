@@ -1,0 +1,8 @@
+water side=4 molfrag N=192 nfrag=64  diag:15  li4/6:10 (dq=4.3e-12)  li6/8:8 (dq=4.6e-12)  li8/10:7 (dq=3.8e-12)  li10/12:5 (dq=9.8e-12)
+water side=5 molfrag N=375 nfrag=125  diag:15  li4/6:10 (dq=5.5e-12)  li6/8:9 (dq=6.1e-12)  li8/10:7 (dq=6.5e-12)  li10/12:6 (dq=6.0e-12)
+water side=6 molfrag N=648 nfrag=216  diag:15  li4/6:11 (dq=1.0e-11)  li6/8:9 (dq=1.1e-11)  li8/10:7 (dq=1.1e-11)  li10/12:6 (dq=1.0e-11)
+water side=7 molfrag N=1029 nfrag=343  diag:15  li4/6:11 (dq=1.2e-11)  li6/8:9 (dq=1.2e-11)  li8/10:7 (dq=1.3e-11)  li10/12:6 (dq=1.2e-11)
+water side=8 molfrag N=1536 nfrag=512  diag:16  li4/6:11 (dq=2.8e-12)  li6/8:9 (dq=7.9e-12)  li8/10:8 (dq=2.4e-12)  li10/12:6 (dq=7.1e-12)
+water side=10 molfrag N=3000 nfrag=1000  diag:16  li4/6:11 (dq=8.2e-12)  li6/8:9 (dq=8.2e-12)  li8/10:8 (dq=8.6e-12)  li10/12:7 (dq=8.8e-12)
+water side=12 molfrag N=5184 nfrag=1728  diag:16  li4/6:11 (dq=1.1e-11)  li6/8:9 (dq=1.2e-11)  li8/10:8 (dq=1.0e-11)  li10/12:7 (dq=1.0e-11)
+water side=14 molfrag N=8232 nfrag=2744  diag:17  li8/10:8 (dq=2.3e-11)

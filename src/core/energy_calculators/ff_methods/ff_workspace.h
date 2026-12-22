@@ -32,6 +32,7 @@
 #include "gfnff_parameters.h"
 #include "ff_terms.h"  // Bond, Angle, Dihedral, Inversion, vdW, EQ, CNDerivStore, GeoGradMatrix
 #include "src/tools/pbc_utils.h"  // PBCUtils::OrthoCell (Nov 2026, A1)
+#include "pme.h"                // PmeHostOps (Dec 19, 2026)
 #include "ewald.h"                // curcuma::ewald::EwaldSum, periodic GFN-FF Coulomb (Nov 2026, B2)
 
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
@@ -361,6 +362,15 @@ public:
     /// dC6/dCN term). nullptr = stored per-pair values. Set by GFNFF::prepareCNAndEEQ().
     void setD4FusedC6View(const D4FusedC6View* view) { m_d4_fused_c6 = view; }
 
+    /// Claude Generated (Dec 2026, H11): per-atom zeta of the D4 generator (D4ParameterGenerator::atomZeta()),
+    /// needed by the compact D4 pair storage (see compactD4Pairs()); nullptr disables the compact storage.
+    void setD4AtomZeta(const std::vector<double>* zeta) { m_d4_atom_zeta = zeta; }
+
+    /// Claude Generated (Dec 2026, H11): number of D4 pairs, whichever storage (full or compact) holds them.
+    size_t d4PairCount() const { return m_d4_is_compact ? m_d4_compact.size() : m_d4_dispersions.size(); }
+    /// Dec 2026 (H18): the D4 list is held in compact storage.
+    bool d4IsCompact() const { return m_d4_is_compact; }
+
     /// Homogeneous long-range D4 tail (Claude Generated, Nov 2026, WP-PERIODIC-NONBONDED A3c): energy and
     /// dE_tail/dCN computed by GFNFF (D4ParameterGenerator::homogeneousDispersionTail) before calculate().
     /// postProcess() stores the energy as FFEnergyComponents::disp_tail and adds dEdcn to the CN chain
@@ -409,13 +419,13 @@ public:
     const FFEnergyComponents& energyComponents() const { return m_result_energy; }
     const FFTermTimings& termTimings() const { return m_result_timings; }
     /// Wall ms of the last calculate() on the calling thread: kernel partitions (incl. the pool join), reduce,
-    /// postProcess. Measured at verbosity >= 2 or with CURCUMA_GFNFF_PHASE=1, else -1 (timing only, no numerical
+    /// postProcess. Measured at verbosity >= 2 or with -gfnff.dev_phase=1, else -1 (timing only, no numerical
     /// effect). Static, thread-local storage in ff_workspace.cpp: no change of the class layout (plugin ABI).
     /// Claude Generated (Nov 2026)
     static double lastExecuteMs();
     static double lastReduceMs();
     static double lastPostMs();
-    /// CURCUMA_GFNFF_PHASE=1 (read once): one GFNFFPHASE line per GFNFF::Calculation on stderr (CPU path)
+    /// -gfnff.dev_phase=1 (read once): one GFNFFPHASE line per GFNFF::Calculation on stderr (CPU path)
     static bool phaseTraceEnabled();
     int threadCount() const { return m_num_threads; }
     const Vector& dEdcnTotal() const { return m_dEdcn_total; }
@@ -469,6 +479,8 @@ public:
     /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3a): device back end of evaluateEwaldCoulomb() (CUDA hybrid;
     /// not owned, nullptr = CPU). calculate() never uses it.
     void setEwaldDeviceOps(curcuma::ewald::EwaldDeviceOps* dev) { m_ewald_device = dev; }
+    /// Host PME of the owning GFNFF (nullptr = direct Ewald), not owned. Claude Generated (Dec 19, 2026).
+    void setPmeHostOps(curcuma::ewald::PmeHostOps* pme) { m_pme_host = pme; }
     bool ewaldActive() const { return m_coulomb_ewald && m_ewald != nullptr; }
     const curcuma::ewald::EwaldSum* ewald() const { return m_ewald.get(); }
     /// Also accumulate dE_pair/dq_i (periodic Coulomb pair energy only, for the periodic EEQ, B3).
@@ -575,13 +587,17 @@ public:
      * it holds ~9.5 M pairs (~0.7 GB), so a copy per rebuild is not affordable.
      */
     void updateD4Dispersions(std::vector<GFNFFDispersion>&& pairs);
+    /// Claude Generated (Dec 2026, H18): install a D4 list the generator emitted in compact form (MD rebuild);
+    /// same storage state as compactD4Pairs() leaves, without the 48 B/pair list ever existing.
+    void updateD4CompactPairs(D4CompactPairList&& list);
 
     /// L1 (Nov 2026, Claude Generated): hand the D4 pair list out as storage for the next build
     /// (GenerateDispersionPairsNative with storage); the workspace holds no pairs until updateD4Dispersions().
     std::vector<GFNFFDispersion> releaseD4DispersionStorage();
 
     /// Current D4 pair list (read-only; GPU re-upload source after a rebuild)
-    const std::vector<GFNFFDispersion>& d4Dispersions() const { return m_d4_dispersions; }
+    /// Dec 2026 (H11): a compact list is expanded back to the full one first (same values, see expandD4Pairs()).
+    const std::vector<GFNFFDispersion>& d4Dispersions() const { expandD4Pairs(); return m_d4_dispersions; }
     /// Claude Generated (Nov 2026, A4a): current non-bonded repulsion pair list (read-only; tests)
     const std::vector<GFNFFRepulsion>& nonbondedRepulsions() const { return m_nonbonded_reps; }
 
@@ -592,7 +608,7 @@ public:
      * the current-step Gaussian weights. The pair set itself must not be changed through this
      * accessor (the partition ranges would go stale) — use updateD4Dispersions() for that.
      */
-    std::vector<GFNFFDispersion>& d4DispersionsForC6Refresh() { return m_d4_dispersions; }
+    std::vector<GFNFFDispersion>& d4DispersionsForC6Refresh() { expandD4Pairs(); return m_d4_dispersions; }
 
     /**
      * @brief Replace the explicit Coulomb pair list and re-partition.
@@ -630,7 +646,7 @@ public:
 
     // Access master interaction list sizes (for diagnostics)
     int bondCount() const { return static_cast<int>(m_bonds.size()); }
-    int dispersionPairCount() const { return static_cast<int>(m_dispersions.size() + m_d4_dispersions.size()); }
+    int dispersionPairCount() const { return static_cast<int>(m_dispersions.size() + d4PairCount()); }
 
     /// Visit the installed D4 pair list so GFNFF can refresh the per-pair C6(CN) every call
     /// (Claude Generated, Sep 2026, Known Issue #32). Only C6 may be changed; the list itself
@@ -638,7 +654,13 @@ public:
     int forEachD4PairList(const std::function<void(std::vector<GFNFFDispersion>&)>& f)
     {
         int n = 0;
-        if (!m_d4_dispersions.empty()) {
+        if (m_d4_is_compact) {
+            // Dec 2026 (H11): compact storage exists only with the fused C6 view, where the visitor rewrites
+            // no C6 (it refreshes the generator's weights and returns); it gets an empty list, no expansion.
+            std::vector<GFNFFDispersion> none;
+            f(none);
+            ++n;
+        } else if (!m_d4_dispersions.empty()) {
             f(m_d4_dispersions);
             ++n;
         }
@@ -706,6 +728,11 @@ public:
     std::vector<GFNFFHBondEnergy> hydrogenBondEnergies() const;
     int getXBondCount() const { return static_cast<int>(m_xbonds.size()); }
 
+    /// Claude Generated (Dec 2026, large-system profiling): allocated bytes (vector capacities,
+    /// matrix sizes) of the interaction lists and per-partition accumulators, for the verbosity-3
+    /// memory balance of GFNFF. Reports allocations, not touched pages.
+    std::vector<std::pair<std::string, size_t>> memoryReport() const;
+
 private:
     int m_natoms = 0;
     int m_num_threads = 1;
@@ -747,6 +774,7 @@ private:
     /// P1 (Nov 2026): pair list, real-space kernel values and phase table of the current geometry, shared with the
     /// periodic EEQ solver when GFNFF hands both the same object (setEwaldGeometryCache); else private.
     std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache;
+    curcuma::ewald::PmeHostOps* m_pme_host = nullptr;          ///< host PME of the owning GFNFF, not owned
     curcuma::ewald::EwaldDeviceOps* m_ewald_device = nullptr;  ///< A2/S3a: device Ewald of evaluateEwaldCoulomb (not owned)
     size_t m_ewald_kernel_cap_bytes = size_t(1024) << 20; ///< P1: memory cap of the stored kernel (ewald_kernel_cache_mb)
     curcuma::ewald::EwaldEnergyTerms m_ewald_terms;   ///< result split of the last calculate()
@@ -774,7 +802,29 @@ private:
     std::vector<Dihedral> m_dihedrals, m_extra_dihedrals;
     std::vector<Inversion> m_inversions;
     std::vector<GFNFFSTorsion> m_storsions;
-    std::vector<GFNFFDispersion> m_dispersions, m_d4_dispersions;
+    std::vector<GFNFFDispersion> m_dispersions;
+    mutable std::vector<GFNFFDispersion> m_d4_dispersions;   // mutable: expandD4Pairs() from const readers (H11)
+
+    // Dec 2026 (H11): compact D4 pair storage, 16 B per pair instead of 48 B. r4r2ij and R0^2 depend only on
+    // the element pair, zetac6 = zeta_i * zeta_j, r_cut is one value for the list: compactD4Pairs() keeps
+    // (i, j, C6) per pair and those as tables, after checking bit for bit that they reproduce every stored
+    // value (otherwise the full list stays). calcD4DispersionCompactImpl() evaluates the same expressions.
+    // D4PairCompact: gfnff_parameters.h (Dec 2026, H18: shared with the generator's compact sink)
+    mutable std::vector<D4PairCompact> m_d4_compact;
+    mutable bool m_d4_is_compact = false;
+    bool m_d4_compact_rejected = false;      // the current full list failed the check: do not retry until a new list
+    std::vector<int> m_d4c_slot;             // [atom] element slot (copy of the fused view's slot array)
+    int m_d4c_K = 0;                         // slots
+    std::vector<double> m_d4c_r4r2, m_d4c_r0sq;   // [slot_i * K + slot_j]
+    std::vector<double> m_d4c_zeta;          // [atom] zeta (copy taken at compaction)
+    double m_d4c_rcut = 0.0;
+    const std::vector<double>* m_d4_atom_zeta = nullptr;
+    /// Convert the full D4 list into compact storage if allowed and exact (single-threaded, before the partitions run).
+    void compactD4Pairs();
+    /// Dec 2026 (H18): take over a compact list (setInteractionLists, updateD4CompactPairs); no repartition.
+    void installD4Compact(D4CompactPairList&& list);
+    /// Rebuild the full D4 list from compact storage (exactly the former values) and leave compact mode.
+    void expandD4Pairs() const;
     std::vector<GFNFFRepulsion> m_bonded_reps, m_nonbonded_reps;
     std::vector<GFNFFCoulomb> m_coulombs;
     std::vector<GFNFFHydrogenBond> m_hbonds;
@@ -861,6 +911,7 @@ private:
     template <bool VIRIAL> void calcSTorsionsImpl(int p);
     template <bool VIRIAL> void calcDispersionImpl(int p);
     template <bool VIRIAL> void calcD4DispersionImpl(int p);
+    template <bool VIRIAL> void calcD4DispersionCompactImpl(int p);   // Dec 2026 (H11)
     template <bool VIRIAL> void calcBondedRepulsionImpl(int p);
     template <bool VIRIAL> void calcNonbondedRepulsionImpl(int p);
     template <bool VIRIAL> void calcCoulombImpl(int p);
@@ -888,10 +939,15 @@ private:
 
     // === Helpers ===
 
-    /// Linear partition range for T threads
+    /// Linear partition range for T threads.
+    /// Claude Generated (Dec 2026): the products t * total and (t + 1) * total are formed in 64 bit;
+    /// in 32 bit they overflow once total > 2^31 / T, e.g. 460e6 D4 pairs at 8 threads (100k atoms),
+    /// which gave negative ranges and a SIGSEGV in the dispersion loop. The result still has to fit
+    /// an int (total < 2^31), as the pair lists are indexed by int.
     static std::pair<int,int> linearRange(int total, int t, int T) {
-        int begin = t * total / T;
-        int end = (t + 1) * total / T;
+        const std::int64_t tot = total;
+        const int begin = static_cast<int>(static_cast<std::int64_t>(t) * tot / T);
+        const int end = static_cast<int>(static_cast<std::int64_t>(t + 1) * tot / T);
         return {begin, end};
     }
 };

@@ -25,7 +25,7 @@
  * vectors and per-atom slices, same fixed-order sums (no atomics). The "warp" of the CUDA kernels is a group of 32
  * lanes here (shuffles with width 32, ballot shifted to the lane group), so the kernels also run on wave64 hardware.
  * Self, background and Gaussian background stay on the host (EwaldSum::selfAndBackground).
- * Fault injection: CURCUMA_GFNFF_EWALD_DEVICE_FAIL=prepare|potentials|evaluate; profile CURCUMA_GFNFF_EWALD_PROFILE=1.
+ * Fault injection: -gfnff.dev_ewald_device_fail=prepare|potentials|evaluate; profile -gfnff.dev_ewald_profile=1.
  *
  * No HIP type appears here: the g++-compiled wrapper (gfnff_hip_method.cpp) includes this header; the definitions are
  * in rocm/ewald_hip.hip (own hipcc translation unit).
@@ -49,6 +49,8 @@ public:
     bool potentials(const Eigen::VectorXd& x, Eigen::VectorXd& y) override;
     bool evaluate(const Eigen::VectorXd& q, curcuma::ewald::EwaldEnergyTerms& terms, Eigen::MatrixXd* grad,
         Eigen::Matrix3d* virial) override;
+    /// Dec 17, 2026: reciprocal part by smooth PME (PARAMs pme, pme_spacing, pme_order), own FFT in ewald_hip.hip
+    bool configurePme(bool on, double spacing, int order) override;
     std::string lastError() const override;
     double lastPrepareMs() const override;
 

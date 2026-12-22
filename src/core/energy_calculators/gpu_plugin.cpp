@@ -29,7 +29,9 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
-#include <link.h>
+#if defined(__linux__)
+#include <link.h> // link_map for dlinfo (glibc only; macOS has neither)
+#endif
 #include <limits.h>
 #include <unistd.h>
 #endif
@@ -75,10 +77,13 @@ std::string loadedPath(void* handle, const std::string& fallback)
     char buf[MAX_PATH];
     const DWORD n = ::GetModuleFileNameA(reinterpret_cast<HMODULE>(handle), buf, sizeof(buf));
     return (n > 0 && n < sizeof(buf)) ? std::string(buf, n) : fallback;
-#else
+#elif defined(__linux__)
     struct link_map* lm = nullptr;
     if (::dlinfo(handle, RTLD_DI_LINKMAP, &lm) == 0 && lm && lm->l_name && *lm->l_name)
         return std::string(lm->l_name);
+    return fallback;
+#else
+    (void)handle;
     return fallback;
 #endif
 }

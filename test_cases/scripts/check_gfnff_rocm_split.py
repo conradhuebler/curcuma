@@ -48,6 +48,12 @@ def flat(x):
     return [x]
 
 
+def hook_args(env_extra):
+    """The test hook is the developer option -gfnff.dev_rocm_split_same_device (the environment variable was removed)."""
+    v = (env_extra or {}).get("CURCUMA_ROCM_SPLIT_SAME_DEVICE")
+    return ["-gfnff.dev_rocm_split_same_device", v] if v else []
+
+
 def run(binary, xyz, workdir, extra, env_extra=None, expect_rc=0):
     os.makedirs(workdir, exist_ok=True)
     shutil.copy(xyz, workdir)
@@ -55,9 +61,8 @@ def run(binary, xyz, workdir, extra, env_extra=None, expect_rc=0):
     cmd = [binary, "-md", os.path.basename(xyz), "-method", "gfnff", "-gpu", "rocm",
            "-gpu_strict", "true", "-no_bmt", "-verbosity", "2", "-maxtime", "4", "-dt", "1",
            "-thermostat", "none", "-seed", "7", "-md_diagnostics", "true", "-dump", "1",
-           "-gpu_split_min_atoms", "0", "-gfnff.rocm_disp_half", "false"] + extra
+           "-gpu_split_min_atoms", "0", "-gfnff.rocm_disp_half", "false"] + extra + hook_args(env_extra)
     env = dict(os.environ)
-    env.update(env_extra or {})
     r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=900, env=env)
     if r.returncode != expect_rc:
         print(f"run {' '.join(extra)}: rc={r.returncode}, expected {expect_rc}\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}")
@@ -74,9 +79,8 @@ def run_sp(binary, xyz, workdir, extra, env_extra=None):
     shutil.copy(xyz, workdir)
     cmd = [binary, "-sp", os.path.basename(xyz), "-method", "gfnff", "-gpu", "rocm", "-gpu_strict", "true",
            "-no_bmt", "-verbosity", "2", "-dump_gradient", "grad.txt", "-gpu_split_min_atoms", "0",
-           "-gfnff.rocm_disp_half", "false"] + extra
+           "-gfnff.rocm_disp_half", "false"] + extra + hook_args(env_extra)
     env = dict(os.environ)
-    env.update(env_extra or {})
     r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=900, env=env)
     if r.returncode != 0:
         print(f"sp {' '.join(extra)}: rc={r.returncode}\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}")

@@ -37,6 +37,23 @@ bundle() {
 cp "$BUILD/curcuma" "$STAGE/base/$TOP/"
 bundle "$STAGE/base/$TOP"
 
+# oneMKL (USE_MKL builds): libmkl_core dlopens its CPU-specific kernels (def, mc3, avx2, avx512,
+# avx10 and the vml_* set) by absolute path from its own directory, which ldd does not show. They
+# are copied next to it, and the licence goes with them (Intel Simplified Software License:
+# redistribution of the unmodified binaries with the notice and terms).
+MKL_CORE=$(ldd "$STAGE/base/$TOP/curcuma" | awk '/libmkl_core/{print $3}')
+if [ -n "$MKL_CORE" ]; then
+    MKL_LIB=$(dirname "$(readlink -f "$MKL_CORE")")
+    for f in "$MKL_LIB"/libmkl_{def,mc3,avx,avx2,avx512,avx10}.so.[0-9]* "$MKL_LIB"/libmkl_vml_*.so.[0-9]*; do
+        if [ -e "$f" ]; then cp -L "$f" "$STAGE/base/$TOP/"; fi
+    done
+    LIC=$(find "$MKL_LIB/.." -path '*licensing*' -name license.txt | head -n1)
+    [ -n "$LIC" ] || { echo "oneMKL license.txt not found; it has to ship with the libraries"; exit 1; }
+    mkdir -p "$STAGE/base/$TOP/licenses/oneMKL"
+    cp "$LIC" "$(dirname "$LIC")/third-party-programs.txt" "$STAGE/base/$TOP/licenses/oneMKL/"
+    du -ch "$STAGE/base/$TOP"/libmkl_* | tail -n1
+fi
+
 for b in cuda rocm; do
     [ -f "$BUILD/libcurcuma_$b.so" ] || continue
     d="$STAGE/$b/$TOP"; mkdir -p "$d"
@@ -51,7 +68,10 @@ if [ -d "$STAGE/rocm/$TOP" ] && [ -d /opt/rocm/lib/rocblas/library ]; then
     rm -f "$STAGE"/rocm/"$TOP"/rocblas/library/*gfx9* "$STAGE"/rocm/"$TOP"/rocblas/library/*gfx8* "$STAGE"/rocm/"$TOP"/rocblas/library/*gfx7*
 fi
 
+# The MKL libraries keep their headers: the licence forbids modifying them, and they need no RUNPATH
+# (curcuma has all three linked MKL libraries as direct dependencies, see above for the rest).
 for f in "$STAGE"/*/"$TOP"/*.so* "$STAGE/base/$TOP/curcuma"; do
+    case "$(basename "$f")" in libmkl_*) continue;; esac
     patchelf --set-rpath '$ORIGIN' "$f" 2>/dev/null || true
 done
 

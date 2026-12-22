@@ -55,14 +55,19 @@ struct GFNFFRocmBackend {
     /// host (EEQSolver::buildLocalInverse) and uploaded (setLocalInversePreconditioner).
     static constexpr bool has_localinv_upload = true;
     /// Claude Generated (Oct 2026): device build of the local inverse (requestLocalInverseDeviceBuild,
-    /// localInverseDeviceStats); the default, CURCUMA_LOCALINV_HOST_BUILD=1 selects the host build.
+    /// localInverseDeviceStats); the default, -gfnff.dev_localinv_host_build=1 selects the host build.
     static constexpr bool has_localinv_device_build = true;
+    /// Claude Generated (Dec 2026): the row-sum clamp of the device build (k_li_clamp_rowsums_hip, EEQSolverHip::
+    /// setLocalInverseClamp, port of CUDA 5bffba19); the host build (buildLocalInverse, shared wrapper code) clamps as well.
+    static constexpr bool has_localinv_device_clamp = true;
     /// No released multi-GPU split on ROCm: the split path has never run with more than one device.
     static constexpr bool has_multi_gpu_split = false;
     /// Claude Generated (Nov 2026, ROCM_PARITY_A6): the projected-PCG EEQ split is compiled in (EEQSolverHip::
     /// setSplitDevices, port of the CUDA split) but runs only with -gfnff.rocm_multi_gpu_split true, with a warning;
-    /// checked on one GPU only (CURCUMA_ROCM_SPLIT_SAME_DEVICE=1). Coulomb-tile and D4 split: ROCM_PARITY_SPL.
+    /// checked on one GPU only (-gfnff.dev_rocm_split_same_device=1). Coulomb-tile and D4 split: ROCM_PARITY_SPL.
     static constexpr bool has_multi_gpu_split_opt_in = true;
+    /// G3 (Dec 2026): -gfnff.cuda_eeq_fp32 is CUDA only; ROCm keeps its own FP32 matvec (-gfnff.dev_rocm_eeq_fp32).
+    static constexpr bool has_eeq_fp32_matrix = false;
     /// K1 (Oct 2026, Claude Generated): CN pair list as a Verlet list with skin
     /// (gpu_cn_pair_skin_bohr), rebuilt on its own displacement test (cnPairListStale()).
     static constexpr bool has_cn_pair_skin = true;
@@ -205,6 +210,7 @@ public:
         o.eeq_event_order = get("rocm_eeq_event_order", o.eeq_event_order);   // Dec 2026 (P4 F1)
         o.disp_early      = get("rocm_disp_early", o.disp_early);               // Dec 2026 (P4 F2)
         o.eeq_matfree     = get("rocm_eeq_matfree", o.eeq_matfree);             // Dec 5, 2026 (P12 K9)
+        o.eeq_no_matrix   = get("rocm_eeq_no_matrix", o.eeq_no_matrix);         // Dec 2026 (Claude Generated)
         {
             const json* x = (g && g->contains("rocm_eeq_dense_check")) ? &(*g)["rocm_eeq_dense_check"]
                 : (config.contains("rocm_eeq_dense_check") ? &config["rocm_eeq_dense_check"] : nullptr);

@@ -52,6 +52,9 @@ Hessian, docking. Energies and gradients always come from `EnergyCalculator`. Do
 - Barostat placement: the next step's first half-kick uses the forces of the unscaled positions (no extra energy call; without a barostat bitwise the N1 step). Restart carries `cell` and the barostat state; the trajectory comment line ends with `unitcell a b c 90.0 90.0 90.0` only with a barostat
 - SimpleMD `print_frequency` is a time in fs (PARAM Double, `printDue()`); a restart re-seeds `m_rng` (explicit `-seed` wins over the file) and counts DOF via `countDegreesOfFreedom()` (WP-PERIODIC-NONBONDED F-MD)
 - A `Double` PARAM needs a floating default literal (`1000.0`): with `1000` the `std::any` cast fails, the key is missing from the defaults and `ConfigManager::get` throws (F-MD)
+- Held atoms (`hold_atoms`, `setHeldAtoms`): inverse mass 0, velocity and gradient rows 0; DOF 3 (N - N_held) minus the rotations about the held point/axis (`heldRotationModes`); COM removal = `RemoveHeldRotation`; wraps skip their fragments; barostat refused ([docs](../../docs/HOLD_ATOMS_BONDS.md))
+- Held bonds (`hold_bonds`): RATTLE pairs added in `applyHeldToConstraints` (also with `-rattle 0`, then `Rattle()` is the integrator); pairs of two held atoms are dropped; `-opt` turns them into distance restraints at the first `InitializeOptimization()`
+- Native `lbfgs`/`diis` get the driver's restraints through `LBFGS::bindExtraEnergy`; `LBFGS::initialize()` resets the constraint vector, so set constraints after it (Dec 2026 fix)
 - RATTLE uses raw distances (list and loops): valid through cell wraps (whole fragments move), but an input bond across a face stays unconstrained (warned, `rattleCrossingBonds()`); the 1-3 list only finds i > j > k chains (M1, TODO.md)
 
 ## Status

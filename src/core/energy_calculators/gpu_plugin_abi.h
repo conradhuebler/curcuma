@@ -97,10 +97,40 @@
 // 34 = Dec 5 2026, merge of the SCF state file (branch feature/wavefunction-restart, there numbered 32 and 33
 //      for different layouts than devel/methods): XTB m_wf_* members, GpuScfBackend::supportsScfState,
 //      residentGetState, residentSetMixer.
+// 35 = Dec 14 2026, feature/gfnff-large-systems (GFN-FF memory at large N): GFNFF lost m_bond_orders (Vector) and
+//      gained m_bond_order_count (Eigen::Index); GFNFFTopology::pi_bond_orders is a PiBondOrderTable (huckel_solver.h)
+//      instead of std::vector<double>; lin()/triIdx() return int64. EEQSolver layout unchanged (static helpers only).
+// 36 = Dec 14 2026, feature/gfnff-large-systems (levers H4, H5, H11): EEQSolver gained m_inline_distances,
+//      m_ppcg_packed and m_phase2_packed (PackedUpperBlocks, packed Phase-2 matrix); FFWorkspace gained the compact
+//      D4 pair storage (m_d4_compact, m_d4c_*, m_d4_atom_zeta; m_d4_dispersions is mutable).
+// 37 = Dec 14 2026, feature/gfnff-large-systems (lever H18): GFNFFParameterSet gained d4_compact (D4CompactPairList,
+//      gfnff_parameters.h); FFWorkspace member layout unchanged (D4PairCompact moved to gfnff_parameters.h).
+// 38 = Dec 15 2026, feature/gfnff-large-systems (C1, -gfnff.eeq_fp32): EEQSolver::PackedUpperBlocks gained fp32/fdata,
+//      EEQSolver gained m_fp32_free_in (Phase2FreeInputs), m_eeq_fp32 and the FP32 variant/counter members.
+// 39 = Dec 15 2026, feature/gfnff-large-systems (C2-2, -gfnff.eeq_matrix_free): EEQSolver gained m_eeq_matrix_free,
+//      m_phase2_free_active, m_free_fallbacks, m_matrix_free_skip_reported.
+// 40 = Dec 16 2026, feature/gfnff-large-systems (P2-1, packed Phase-1 EEQ matrix): EEQSolver gained
+//      m_ppcg_packed_tiles and m_packed_fallback_expand (std::function).
+// 41 = Dec 16 2026, feature/gfnff-large-systems (P2-2, set-up Phase 2 with inline distances): EEQSolver gained
+//      m_inline_plain.
+// 42 = Dec 16 2026, feature/gfnff-large-systems (H8, ppcg start vector from eeq_extrapolation): EEQSolver gained
+//      m_ppcg_q_hist, m_ppcg_hist_geom, m_ppcg_hist_frag, m_ppcg_hist_step, m_ppcg_hist_last_iters,
+//      m_eeq_extrap_max_step, m_ppcg_extrap_count, m_ppcg_extrap_resets.
+// 43 = Dec 16 2026, feature/gfnff-large-systems (lgfnff LG0a, one cutoff set): GFNFF gained m_cutoffs
+//      (GFNFFCutoffs), EEQSolver gained m_eeq_distance_cutoff_base.
 
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 34
+// 44 (Dec 2026): EEQSolver gained m_ppcg_sparse (constant + sparse Phase-1 matrix).
+// 45 = Dec 2026, lgfnff: EwaldDeviceOps::configurePme (new virtual), FFWorkspaceGPU::setD4PairFP32.
+// 46 = Dec 19 2026: GFNFF gained m_pme_host (PmeHostOps per instance instead of a process-wide singleton), EEQSolver and
+//      FFWorkspace gained m_pme_host (pointer).
+// 47 = Dec 20 2026, merge of fix/eeq-localinv-clamp (its layouts, numbered 35 and 36 there before the numbers 35-46 were taken here):
+//      EEQSolver gained m_localinv_clamp/_sticky/_clamps, LocalInversePreconditioner gained clamped, clamped_rows,
+//      factorise() and clampRowSums() (row-sum clamp of the local inverse); GFNFFGpuMethodImpl members for the clamp,
+//      EEQSolverGPU::setLocalInverseClamp, LocalInverseDeviceStats::clamps, Backend trait has_localinv_device_clamp.
+// 48 = Dec 20 2026: GFNFF::captureStaticCNFromDevice (new member function the GPU wrapper calls; static_cn on the device path).
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 48
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

@@ -19,10 +19,14 @@
  * the formulas are those of ewald.h/.cpp (B0/B2/N1), referenced per kernel below.
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "ewald_gpu.h"
 
 #include <cub/cub.cuh>
 #include <cuda_runtime.h>
+#include <cufft.h>
+
+#include <complex>
 
 #include <algorithm>
 #include <chrono>
@@ -134,6 +138,103 @@ __global__ void k_ew_fill(int N, const float* __restrict__ pf, CellArgs c, const
         }
         off += __popc(m);
     }
+}
+
+// ---- Cell list for the candidate search (Claude Generated, Dec 17 2026, lgfnff). Same predicate (ew_candidate) as
+// k_ew_count / k_ew_fill, tested against the atoms of the 27 surrounding cells instead of all N; the rows are sorted by j
+// afterwards, so the list is the one of the all-pairs kernels. -gfnff.dev_ewald_cells=0 keeps the all-pairs search.
+
+__device__ __forceinline__ int ew_cell_coord(float x, float L, int n)
+{
+    const int c = static_cast<int>(x / L * static_cast<float>(n));
+    return c < 0 ? 0 : (c >= n ? n - 1 : c);
+}
+
+__global__ void k_ew_cell_id(int N, const float* __restrict__ pf, CellArgs c, int3 nc, int* __restrict__ cid, int* __restrict__ atom)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    cid[i] = (ew_cell_coord(pf[3 * i], c.Lf[0], nc.x) * nc.y + ew_cell_coord(pf[3 * i + 1], c.Lf[1], nc.y)) * nc.z
+        + ew_cell_coord(pf[3 * i + 2], c.Lf[2], nc.z);
+    atom[i] = i;
+}
+
+/// first position of cell b in the sorted cell ids, b = 0 .. ncell (start[ncell] = N)
+__global__ void k_ew_cell_start(int N, int ncell, const int* __restrict__ cid_sorted, int* __restrict__ start)
+{
+    const int b = blockIdx.x * blockDim.x + threadIdx.x;
+    if (b > ncell) return;
+    int lo = 0, hi = N;
+    while (lo < hi) {
+        const int mid = (lo + hi) >> 1;
+        if (cid_sorted[mid] < b) lo = mid + 1; else hi = mid;
+    }
+    start[b] = lo;
+}
+
+/// One warp per atom. FILL false: count[i] = number of candidates; FILL true: nbr (unsorted) and owner from start[i]
+template <bool FILL>
+__global__ void k_ew_cells(int N, const float* __restrict__ pf, CellArgs c, int3 nc, const int* __restrict__ cell_start,
+    const int* __restrict__ atoms, int* __restrict__ count, const int* __restrict__ start, int* __restrict__ nbr, int* __restrict__ owner)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const int lane = threadIdx.x & 31;
+    if (i > N || (FILL && i == N)) return;
+    if (i == N) { if (lane == 0) count[N] = 0; return; }
+    const float fx = pf[3 * i], fy = pf[3 * i + 1], fz = pf[3 * i + 2];
+    const int cx = ew_cell_coord(fx, c.Lf[0], nc.x), cy = ew_cell_coord(fy, c.Lf[1], nc.y), cz = ew_cell_coord(fz, c.Lf[2], nc.z);
+    int n = 0;
+    int off = FILL ? start[i] : 0;
+    for (int ox = -1; ox <= 1; ++ox)
+        for (int oy = -1; oy <= 1; ++oy)
+            for (int oz = -1; oz <= 1; ++oz) {
+                const int cell = (((cx + ox + nc.x) % nc.x) * nc.y + (cy + oy + nc.y) % nc.y) * nc.z + (cz + oz + nc.z) % nc.z;
+                const int b = cell_start[cell], e = cell_start[cell + 1];
+                for (int base = b; base < e; base += 32) {
+                    int j = -1;
+                    bool hit = false;
+                    if (base + lane < e) {
+                        j = atoms[base + lane];
+                        hit = j != i && ew_candidate(j, pf, c, fx, fy, fz);
+                    }
+                    const unsigned m = __ballot_sync(FULL_MASK, hit);
+                    if (FILL) {
+                        if (hit) {
+                            const int slot = off + __popc(m & ((1u << lane) - 1u));
+                            nbr[slot] = j;
+                            owner[slot] = i;
+                        }
+                        off += __popc(m);
+                    } else
+                        n += __popc(m);
+                }
+            }
+    if (!FILL && lane == 0) count[i] = n;
+}
+
+constexpr int EW_ROW_SORT_MAX = 2048;   ///< longest row k_ew_sort_rows takes; longer rows use cub::DeviceSegmentedSort
+
+/// One block per row: ascending bitonic sort of the row in shared memory
+__global__ void k_ew_sort_rows(const int* __restrict__ start, const int* __restrict__ in, int* __restrict__ out)
+{
+    __shared__ int v[EW_ROW_SORT_MAX];
+    const int b = start[blockIdx.x], n = start[blockIdx.x + 1] - b;
+    int m = 32;
+    while (m < n) m <<= 1;
+    for (int t = threadIdx.x; t < m; t += blockDim.x) v[t] = t < n ? in[b + t] : 0x7fffffff;
+    __syncthreads();
+    for (int k = 2; k <= m; k <<= 1)
+        for (int j = k >> 1; j > 0; j >>= 1) {
+            for (int t = threadIdx.x; t < m; t += blockDim.x) {
+                const int u = t ^ j;
+                if (u > t) {
+                    const int a = v[t], c = v[u];
+                    if ((a > c) == ((t & k) == 0)) { v[t] = c; v[u] = a; }
+                }
+            }
+            __syncthreads();
+        }
+    for (int t = threadIdx.x; t < n; t += blockDim.x) out[b + t] = v[t];
 }
 
 /// One thread per entry: exact minimum-image test r^2 < r_cut^2 (FP64, PBCUtils::minimumImageOrtho) and the kernel
@@ -438,6 +539,141 @@ __global__ void k_ew_kitems(int nk, const double* __restrict__ kw, const double*
     o[6] = -ek * cc * ky * kz;
 }
 
+// ---- Smooth particle-mesh reciprocal sum (Claude Generated, Dec 2026, lgfnff; CURCUMA_GFNFF_PME=1). Same method as the CPU
+// PmeHostOps (pme.h, reference there); it replaces phase table, k_ew_sf and k_ew_kpass, the real-space kernels stay.
+
+/// Per atom and axis: B-spline weights M_p(f + j), their derivatives and the mesh indices floor(u) - j
+__global__ void k_pme_weights(int N, int p, int3 K, const double* __restrict__ pos, CellArgs c, double* __restrict__ w,
+    double* __restrict__ dw, int* __restrict__ idx)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= 3 * N) return;
+    const int a = t % 3;
+    const int Ka = a == 0 ? K.x : (a == 1 ? K.y : K.z);
+    const double u = pos[t] * c.inv_L[a] * Ka;
+    const double fl = floor(u), f = u - fl;
+    double m[12], low[12], old[12];
+    for (int j = 0; j < p; ++j) m[j] = low[j] = 0.0;
+    m[0] = f;
+    m[1] = 1.0 - f;
+    for (int n = 3; n <= p; ++n) {
+        if (n == p)
+            for (int j = 0; j < p; ++j) low[j] = m[j];
+        for (int j = 0; j < p; ++j) old[j] = m[j];
+        for (int j = 0; j < n; ++j) {
+            const double y = f + j;
+            m[j] = (y * old[j] + (n - y) * (j ? old[j - 1] : 0.0)) / (n - 1);
+        }
+    }
+    const int base = static_cast<int>(((static_cast<long long>(fl) % Ka) + Ka) % Ka);
+    const size_t o = static_cast<size_t>(t) * p;
+    for (int j = 0; j < p; ++j) {
+        w[o + j] = m[j];
+        dw[o + j] = low[j] - (j ? low[j - 1] : 0.0);
+        idx[o + j] = (base - j + Ka) % Ka;
+    }
+}
+
+/// Charges onto the mesh in fixed point (integer atomics commute, so the mesh is bitwise reproducible). One warp per atom.
+__global__ void k_pme_spread(int N, int p, int3 K, const double* __restrict__ q, double scale, const double* __restrict__ w,
+    const int* __restrict__ idx, unsigned long long* __restrict__ mesh)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const int lane = threadIdx.x & 31;
+    if (i >= N) return;
+    const size_t o = static_cast<size_t>(i) * 3 * p;
+    const double qs = q[i] * scale;
+    for (int e = lane; e < p * p * p; e += 32) {
+        const int a = e / (p * p), b = (e / p) % p, d = e % p;
+        const double v = qs * w[o + a] * w[o + p + b] * w[o + 2 * p + d];
+        const size_t g = (static_cast<size_t>(idx[o + a]) * K.y + idx[o + p + b]) * K.z + idx[o + 2 * p + d];
+        atomicAdd(mesh + g, static_cast<unsigned long long>(__double2ll_rn(v)));
+    }
+}
+
+__global__ void k_pme_to_double(size_t n, const unsigned long long* __restrict__ in, double inv_scale, double* __restrict__ out)
+{
+    const size_t g = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (g < n) out[g] = static_cast<double>(static_cast<long long>(in[g])) * inv_scale;
+}
+
+__global__ void k_pme_mul(size_t n, const double* __restrict__ G, cufftDoubleComplex* __restrict__ a)
+{
+    const size_t g = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (g >= n) return;
+    a[g].x *= G[g];
+    a[g].y *= G[g];
+}
+
+/// Energy and virial share per point of the half spectrum (z = 0 .. K_z/2; interior z planes count twice), layout of k_ew_kitems
+__global__ void k_pme_kitems(int3 K, CellArgs c, double alpha, const double* __restrict__ G, const cufftDoubleComplex* __restrict__ Q,
+    double* __restrict__ items)
+{
+    const int nzh = K.z / 2 + 1;
+    const int g = blockIdx.x * blockDim.x + threadIdx.x;
+    if (g >= K.x * K.y * nzh) return;
+    const int z = g % nzh, y = (g / nzh) % K.y, x = g / (nzh * K.y);
+    double* o = items + 7 * static_cast<size_t>(g);
+    if (x == 0 && y == 0 && z == 0) {
+        for (int a = 0; a < 7; ++a) o[a] = 0.0;
+        return;
+    }
+    const double TWO_PI = 6.283185307179586;
+    const double kx = TWO_PI * c.inv_L[0] * (x <= K.x / 2 ? x : x - K.x);
+    const double ky = TWO_PI * c.inv_L[1] * (y <= K.y / 2 ? y : y - K.y);
+    const double kz = TWO_PI * c.inv_L[2] * z;
+    const double mult = (z == 0 || z == K.z / 2) ? 1.0 : 2.0;
+    const double ek = 0.5 * mult * G[g] * (Q[g].x * Q[g].x + Q[g].y * Q[g].y);
+    const double cc = 2.0 * (1.0 / (kx * kx + ky * ky + kz * kz) + 1.0 / (4.0 * alpha * alpha));
+    o[0] = ek;
+    o[1] = ek * (1.0 - cc * kx * kx);
+    o[2] = ek * (1.0 - cc * ky * ky);
+    o[3] = ek * (1.0 - cc * kz * kz);
+    o[4] = -ek * cc * kx * ky;
+    o[5] = -ek * cc * kx * kz;
+    o[6] = -ek * cc * ky * kz;
+}
+
+/// Potential (GRAD = false) or q_i grad phi_i (GRAD = true) at the atoms, one warp per atom, into the slot the real-space kernels add
+template <bool GRAD>
+__global__ void k_pme_gather(int N, int p, int3 K, CellArgs c, const double* __restrict__ pot, const double* __restrict__ q,
+    const double* __restrict__ w, const double* __restrict__ dw, const int* __restrict__ idx, double* __restrict__ part)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const int lane = threadIdx.x & 31;
+    if (i >= N) return;
+    const size_t o = static_cast<size_t>(i) * 3 * p;
+    double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+    for (int e = lane; e < p * p * p; e += 32) {
+        const int a = e / (p * p), b = (e / p) % p, d = e % p;
+        const double v = pot[(static_cast<size_t>(idx[o + a]) * K.y + idx[o + p + b]) * K.z + idx[o + 2 * p + d]];
+        const double wx = w[o + a], wy = w[o + p + b], wz = w[o + 2 * p + d];
+        if (GRAD) {
+            s0 += dw[o + a] * wy * wz * v;
+            s1 += wx * dw[o + p + b] * wz * v;
+            s2 += wx * wy * dw[o + 2 * p + d] * v;
+        } else {
+            s0 += wx * wy * wz * v;
+        }
+    }
+    for (int sh = 16; sh > 0; sh >>= 1) {
+        s0 += __shfl_down_sync(FULL_MASK, s0, sh);
+        if (GRAD) {
+            s1 += __shfl_down_sync(FULL_MASK, s1, sh);
+            s2 += __shfl_down_sync(FULL_MASK, s2, sh);
+        }
+    }
+    if (lane == 0) {
+        if (GRAD) {
+            part[3 * i] = q[i] * s0 * K.x * c.inv_L[0];
+            part[3 * i + 1] = q[i] * s1 * K.y * c.inv_L[1];
+            part[3 * i + 2] = q[i] * s2 * K.z * c.inv_L[2];
+        } else {
+            part[i] = s0;
+        }
+    }
+}
+
 template <class T>
 struct DevBuf {
     T* p = nullptr;
@@ -451,6 +687,13 @@ struct DevBuf {
         const cudaError_t e = cudaMalloc(&p, std::max<size_t>(cnt, 1) * sizeof(T));
         if (e == cudaSuccess) n = cnt;
         return e;
+    }
+    /// for buffers whose size follows the pair count: grows with 1/8 headroom, so a slowly growing list does not
+    /// reallocate every step (Dec 17 2026: cudaFree + cudaMalloc of 850 MB per step at 98k atoms)
+    cudaError_t ensureSlack(size_t cnt)
+    {
+        if (cnt <= n && p) return cudaSuccess;
+        return ensure(cnt + cnt / 8);
     }
     ~DevBuf()
     {
@@ -483,8 +726,8 @@ struct HostPinned {
 struct GfnffEwaldGPU::Impl {
     cudaStream_t stream = nullptr;
     std::string err;
-    std::string fail_inject;   ///< CURCUMA_GFNFF_EWALD_DEVICE_FAIL
-    bool profile = false;      ///< CURCUMA_GFNFF_EWALD_PROFILE=1: synchronise after each phase and print EWALDPROF lines (stderr)
+    std::string fail_inject;   ///< -gfnff.dev_ewald_device_fail
+    bool profile = false;      ///< -gfnff.dev_ewald_profile=1: synchronise after each phase and print EWALDPROF lines (stderr)
     std::chrono::steady_clock::time_point tp;
     std::string prof;
     void mark(const char* what)
@@ -520,6 +763,119 @@ struct GfnffEwaldGPU::Impl {
     Eigen::VectorXd alp_key;
     CellArgs cell {};
 
+    // PME (Dec 2026)
+    bool pme = false;
+    int order = 6;
+    double spacing = 1.0;
+    int3 mesh { 0, 0, 0 };
+    size_t mesh_n = 0, mesh_half = 0;
+    cufftHandle plan_fwd = 0, plan_inv = 0;
+    bool plans = false;
+    DevBuf<double> G, mesh_r, w, dw;
+    DevBuf<cufftDoubleComplex> mesh_c;
+    DevBuf<unsigned long long> mesh_i;
+    DevBuf<int> midx;
+    ~Impl()
+    {
+        if (plans) {
+            cufftDestroy(plan_fwd);
+            cufftDestroy(plan_inv);
+        }
+    }
+    static int fftSize(int n)
+    {
+        for (int k = std::max(n, 16);; ++k) {
+            int r = k;
+            for (int f : { 2, 3, 5 })
+                while (r % f == 0) r /= f;
+            if (r == 1 && k % 2 == 0) return k;
+        }
+    }
+    bool setupMesh(const PBCUtils::OrthoCell& oc, double a, double volume)
+    {
+        int Kd[3];
+        for (int d = 0; d < 3; ++d) Kd[d] = fftSize(static_cast<int>(std::ceil(oc.L[d] / spacing)));
+        mesh = make_int3(Kd[0], Kd[1], Kd[2]);
+        const int nzh = Kd[2] / 2 + 1;
+        mesh_n = static_cast<size_t>(Kd[0]) * Kd[1] * Kd[2];
+        mesh_half = static_cast<size_t>(Kd[0]) * Kd[1] * nzh;
+        const double PI_ = 3.14159265358979323846;
+        std::vector<double> mp(order, 0.0);  // M_p(j), j = 0..p-1
+        mp[0] = 0.0;
+        mp[1] = 1.0;
+        for (int n = 3; n <= order; ++n) {
+            std::vector<double> old = mp;
+            for (int j = 0; j < n; ++j) mp[j] = (j * old[j] + (n - j) * (j ? old[j - 1] : 0.0)) / (n - 1);
+        }
+        std::vector<double> b2[3], kv[3];
+        for (int d = 0; d < 3; ++d) {
+            b2[d].resize(Kd[d]);
+            kv[d].resize(Kd[d]);
+            for (int m_ = 0; m_ < Kd[d]; ++m_) {
+                std::complex<double> s(0.0, 0.0);
+                for (int j = 0; j + 1 < order; ++j) s += mp[j + 1] * std::polar(1.0, 2.0 * PI_ * m_ * j / Kd[d]);
+                b2[d][m_] = std::norm(s);
+                kv[d][m_] = 2.0 * PI_ / oc.L[d] * (m_ <= Kd[d] / 2 ? m_ : m_ - Kd[d]);
+            }
+        }
+        std::vector<double> g(mesh_half, 0.0);
+        for (int x_ = 0; x_ < Kd[0]; ++x_)
+            for (int y_ = 0; y_ < Kd[1]; ++y_)
+                for (int z_ = 0; z_ < nzh; ++z_) {
+                    if (!x_ && !y_ && !z_) continue;
+                    const double k2 = kv[0][x_] * kv[0][x_] + kv[1][y_] * kv[1][y_] + kv[2][z_] * kv[2][z_];
+                    g[(static_cast<size_t>(x_) * Kd[1] + y_) * nzh + z_] = 4.0 * PI_ / volume * std::exp(-k2 / (4.0 * a * a)) / k2
+                        / (b2[0][x_] * b2[1][y_] * b2[2][z_]);
+                }
+        if (!ck(G.ensure(mesh_half), "alloc PME influence") || !ck(mesh_r.ensure(mesh_n), "alloc PME mesh")
+            || !ck(mesh_i.ensure(mesh_n), "alloc PME mesh") || !ck(mesh_c.ensure(mesh_half), "alloc PME spectrum")
+            || !ck(cudaMemcpyAsync(G.p, g.data(), mesh_half * sizeof(double), cudaMemcpyHostToDevice, stream), "upload PME influence")
+            || !ck(cudaStreamSynchronize(stream), "PME influence sync"))
+            return false;
+        if (plans) {
+            cufftDestroy(plan_fwd);
+            cufftDestroy(plan_inv);
+            plans = false;
+        }
+        if (cufftPlan3d(&plan_fwd, Kd[0], Kd[1], Kd[2], CUFFT_D2Z) != CUFFT_SUCCESS
+            || cufftPlan3d(&plan_inv, Kd[0], Kd[1], Kd[2], CUFFT_Z2D) != CUFFT_SUCCESS
+            || cufftSetStream(plan_fwd, stream) != CUFFT_SUCCESS || cufftSetStream(plan_inv, stream) != CUFFT_SUCCESS) {
+            err = "GfnffEwaldGPU: cuFFT plan creation failed";
+            valid = false;
+            return false;
+        }
+        plans = true;
+        return true;
+    }
+    /// mesh_r <- potential mesh of the device vector x; qmax = max |x_i| (sets the fixed-point scale); items: fill kitems
+    bool reciprocal(double qmax, bool items)
+    {
+        const double scale = 1099511627776.0 / (qmax > 0.0 ? qmax : 1.0);  // 2^40 / qmax
+        if (!ck(cudaMemsetAsync(mesh_i.p, 0, mesh_n * sizeof(unsigned long long), stream), "PME clear"))
+            return false;
+        k_pme_spread<<<(N + 7) / 8, 256, 0, stream>>>(N, order, mesh, x.p, scale, w.p, midx.p, mesh_i.p);
+        k_pme_to_double<<<static_cast<unsigned>((mesh_n + 255) / 256), 256, 0, stream>>>(mesh_n, mesh_i.p, 1.0 / scale, mesh_r.p);
+        if (cufftExecD2Z(plan_fwd, mesh_r.p, mesh_c.p) != CUFFT_SUCCESS) {
+            err = "GfnffEwaldGPU: cuFFT forward failed";
+            valid = false;
+            return false;
+        }
+        if (items)
+            k_pme_kitems<<<static_cast<unsigned>((mesh_half + 255) / 256), 256, 0, stream>>>(mesh, cell, alpha, G.p, mesh_c.p, kitems.p);
+        k_pme_mul<<<static_cast<unsigned>((mesh_half + 255) / 256), 256, 0, stream>>>(mesh_half, G.p, mesh_c.p);
+        if (cufftExecZ2D(plan_inv, mesh_c.p, mesh_r.p) != CUFFT_SUCCESS) {
+            err = "GfnffEwaldGPU: cuFFT inverse failed";
+            valid = false;
+            return false;
+        }
+        return true;
+    }
+
+    // cell list of the candidate search (Dec 17 2026)
+    bool use_cells = true;
+    int3 ncells { 0, 0, 0 };   ///< 0: all-pairs search
+    DevBuf<int> cid, cid_sorted, atom_id, atom_sorted, cell_start, nbr_raw;
+    DevBuf<unsigned char> sort_tmp;
     DevBuf<double> pos, alp, K, dK, re[3], im[3], kw, S, Sw, x, y, part, e_atom, v_atom, g, kitems, sums;
     DevBuf<float> pf;
     DevBuf<int> count, start, nbr, owner, knz;
@@ -565,10 +921,12 @@ struct GfnffEwaldGPU::Impl {
 GfnffEwaldGPU::GfnffEwaldGPU()
     : m(new Impl)
 {
-    if (const char* f = std::getenv("CURCUMA_GFNFF_EWALD_DEVICE_FAIL"))
+    if (const char* f = curcuma::gfnff::devopt("dev_ewald_device_fail"))
         m->fail_inject = f;
-    if (const char* f = std::getenv("CURCUMA_GFNFF_EWALD_PROFILE"))
+    if (const char* f = curcuma::gfnff::devopt("dev_ewald_profile"))
         m->profile = f[0] && std::strcmp(f, "0") != 0;
+    if (const char* f = curcuma::gfnff::devopt("dev_ewald_cells"))
+        m->use_cells = std::strcmp(f, "0") != 0;
     if (cudaStreamCreateWithFlags(&m->stream, cudaStreamNonBlocking) != cudaSuccess)
         m->stream = nullptr;
 }
@@ -577,6 +935,15 @@ GfnffEwaldGPU::~GfnffEwaldGPU()
 {
     if (m && m->stream)
         cudaStreamDestroy(m->stream);
+}
+
+bool GfnffEwaldGPU::configurePme(bool on, double spacing, int order)
+{
+    m->pme = on;
+    m->spacing = std::max(0.2, spacing);
+    m->order = std::min(12, std::max(4, order));
+    m->valid = false;
+    return true;
 }
 
 std::string GfnffEwaldGPU::lastError() const { return m->err; }
@@ -592,7 +959,7 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
         return false;
     }
     if (I.fail_inject == "prepare") {
-        I.err = "GfnffEwaldGPU: fault injection (CURCUMA_GFNFF_EWALD_DEVICE_FAIL=prepare)";
+        I.err = "GfnffEwaldGPU: fault injection (-gfnff.dev_ewald_device_fail=prepare)";
         I.valid = false;
         return false;
     }
@@ -620,7 +987,37 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
     const auto t0 = std::chrono::steady_clock::now();
     I.valid = false;
     I.begin();
-    if (!same_setup) {
+    if (!same_setup && I.pme) {
+        if (!I.setupMesh(cell, par.alpha, ew.volume()))
+            return false;
+        I.nk = ew.numberOfKVectors();
+        I.N = N;
+        I.alpha = par.alpha;
+        I.r_cut = par.r_cut;
+        I.k_max = par.k_max;
+        for (int a = 0; a < 3; ++a) {
+            I.L[a] = cell.L[a];
+            I.cell.L[a] = cell.L[a];
+            I.cell.inv_L[a] = cell.inv_L[a];
+            I.cell.Lf[a] = static_cast<float>(cell.L[a]);
+            I.cell.inv_Lf[a] = static_cast<float>(cell.inv_L[a]);
+        }
+        I.cell.rc2 = par.r_cut * par.r_cut;
+        I.cell.rcf2 = static_cast<float>((par.r_cut + 0.05) * (par.r_cut + 0.05));
+        I.nslice = 1;
+        const size_t nw = 3 * static_cast<size_t>(N) * I.order;
+        if (!I.ck(I.w.ensure(nw), "alloc PME weights") || !I.ck(I.dw.ensure(nw), "alloc PME weights") || !I.ck(I.midx.ensure(nw), "alloc PME indices")
+            || !I.ck(I.kitems.ensure(7 * I.mesh_half), "alloc PME items")
+            || !I.ck(I.pos.ensure(3 * static_cast<size_t>(N)), "alloc positions") || !I.ck(I.pf.ensure(3 * static_cast<size_t>(N)), "alloc positions")
+            || !I.ck(I.alp.ensure(N), "alloc alp") || !I.ck(I.count.ensure(N + 1), "alloc counts")
+            || !I.ck(I.start.ensure(N + 1), "alloc starts") || !I.ck(I.x.ensure(N), "alloc x") || !I.ck(I.y.ensure(N), "alloc y")
+            || !I.ck(I.part.ensure(3 * static_cast<size_t>(N)), "alloc partials")
+            || !I.ck(I.e_atom.ensure(N), "alloc atom energies") || !I.ck(I.v_atom.ensure(6 * static_cast<size_t>(N)), "alloc atom virials")
+            || !I.ck(I.g.ensure(3 * static_cast<size_t>(N)), "alloc gradient") || !I.ck(I.sums.ensure(16), "alloc sums")
+            || !I.ck(I.h_vec.ensure(3 * static_cast<size_t>(N)), "alloc pinned") || !I.ck(I.h_out.ensure(16), "alloc pinned"))
+            return false;
+    }
+    if (!same_setup && !I.pme) {
         // k tables: groups of <= KGROUP consecutive k with the same (n_x, n_y) and consecutive n_z (list order of EwaldSum)
         const std::vector<double> kt = ew.kVectorTable();
         const std::vector<int> kn = ew.kVectorIndices();
@@ -689,7 +1086,27 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
         return false;
     I.mark(same_setup ? "upload" : "setup+upload");
     k_ew_wrapf<<<(3 * N + 255) / 256, 256, 0, I.stream>>>(N, I.pos.p, I.cell, I.pf.p);
-    k_ew_count<<<(N + 1 + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.count.p);
+    {   // cells of edge >= r_cut + margin; fewer than three along an axis: all-pairs search
+        const double edge = par.r_cut + 0.10;
+        const int3 nc = make_int3(static_cast<int>(cell.L[0] / edge), static_cast<int>(cell.L[1] / edge), static_cast<int>(cell.L[2] / edge));
+        I.ncells = I.use_cells && nc.x >= 3 && nc.y >= 3 && nc.z >= 3 ? nc : make_int3(0, 0, 0);
+    }
+    if (I.ncells.x > 0) {
+        const int ncell = I.ncells.x * I.ncells.y * I.ncells.z;
+        if (!I.ck(I.cid.ensure(N), "alloc cells") || !I.ck(I.cid_sorted.ensure(N), "alloc cells") || !I.ck(I.atom_id.ensure(N), "alloc cells")
+            || !I.ck(I.atom_sorted.ensure(N), "alloc cells") || !I.ck(I.cell_start.ensure(ncell + 1), "alloc cells"))
+            return false;
+        k_ew_cell_id<<<(N + 255) / 256, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.ncells, I.cid.p, I.atom_id.p);
+        size_t sb = 0;
+        if (!I.ck(cub::DeviceRadixSort::SortPairs(nullptr, sb, I.cid.p, I.cid_sorted.p, I.atom_id.p, I.atom_sorted.p, N, 0, 32, I.stream), "cell sort size")
+            || !I.ck(I.sort_tmp.ensure(sb), "alloc cell sort")
+            || !I.ck(cub::DeviceRadixSort::SortPairs(I.sort_tmp.p, sb, I.cid.p, I.cid_sorted.p, I.atom_id.p, I.atom_sorted.p, N, 0, 32, I.stream), "cell sort"))
+            return false;
+        k_ew_cell_start<<<(ncell + 256) / 256, 256, 0, I.stream>>>(N, ncell, I.cid_sorted.p, I.cell_start.p);
+        k_ew_cells<false><<<(N + 1 + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.ncells, I.cell_start.p, I.atom_sorted.p,
+            I.count.p, nullptr, nullptr, nullptr);
+    } else
+        k_ew_count<<<(N + 1 + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.count.p);
     size_t tmp_bytes = 0;
     if (!I.ck(cub::DeviceScan::ExclusiveSum(nullptr, tmp_bytes, I.count.p, I.start.p, N + 1, I.stream), "scan size")
         || !I.ck(I.scan_tmp.ensure(tmp_bytes), "alloc scan")
@@ -704,15 +1121,43 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
         I.err = "GfnffEwaldGPU: pair count overflow";
         return false;
     }
-    if (!I.ck(I.nbr.ensure(total), "alloc pair list") || !I.ck(I.owner.ensure(total), "alloc pair list")
-        || !I.ck(I.K.ensure(total), "alloc kernel") || !I.ck(I.dK.ensure(total), "alloc kernel"))
+    if (!I.ck(I.nbr.ensureSlack(total), "alloc pair list") || !I.ck(I.owner.ensureSlack(total), "alloc pair list")
+        || !I.ck(I.K.ensureSlack(total), "alloc kernel") || !I.ck(I.dK.ensureSlack(total), "alloc kernel"))
         return false;
-    k_ew_fill<<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.start.p, I.nbr.p, I.owner.p);
+    I.mark("alloc");
+    if (I.ncells.x > 0 && total > 0) {
+        if (!I.ck(I.nbr_raw.ensureSlack(total), "alloc pair list"))
+            return false;
+        k_ew_cells<true><<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.ncells, I.cell_start.p, I.atom_sorted.p,
+            nullptr, I.start.p, I.nbr_raw.p, I.owner.p);
+        I.mark("fill");
+        int longest = 0;
+        size_t mb = 0;
+        if (!I.ck(cub::DeviceReduce::Max(nullptr, mb, I.count.p, I.count.p + N, N, I.stream), "row max size")
+            || !I.ck(I.scan_tmp.ensure(mb), "alloc row max")
+            || !I.ck(cub::DeviceReduce::Max(I.scan_tmp.p, mb, I.count.p, I.count.p + N, N, I.stream), "row max")
+            || !I.ck(cudaMemcpyAsync(&longest, I.count.p + N, sizeof(int), cudaMemcpyDeviceToHost, I.stream), "download row max")
+            || !I.ck(cudaStreamSynchronize(I.stream), "row max sync"))
+            return false;
+        size_t sb = 0;
+        if (longest <= EW_ROW_SORT_MAX)
+            k_ew_sort_rows<<<N, 128, 0, I.stream>>>(I.start.p, I.nbr_raw.p, I.nbr.p);
+        else if (!I.ck(cub::DeviceSegmentedSort::SortKeys(nullptr, sb, I.nbr_raw.p, I.nbr.p, total, N, I.start.p, I.start.p + 1, I.stream), "row sort size")
+            || !I.ck(I.sort_tmp.ensureSlack(sb), "alloc row sort")
+            || (I.mark("sortalloc"), false)
+            || !I.ck(cub::DeviceSegmentedSort::SortKeys(I.sort_tmp.p, sb, I.nbr_raw.p, I.nbr.p, total, N, I.start.p, I.start.p + 1, I.stream), "row sort"))
+            return false;
+    } else
+        k_ew_fill<<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.start.p, I.nbr.p, I.owner.p);
+    I.mark("list");
     if (total > 0)
         k_ew_kernel<<<static_cast<unsigned>((total + 255) / 256), 256, 0, I.stream>>>(total, I.pos.p, I.alp.p, I.cell, I.alpha,
             I.owner.p, I.nbr.p, I.K.p, I.dK.p);
-    I.mark("fill");
-    k_ew_phase<<<(3 * N + 127) / 128, 128, 0, I.stream>>>(N, I.pos.p, I.cell, I.phases());
+    I.mark("kernel");
+    if (I.pme)
+        k_pme_weights<<<(3 * N + 127) / 128, 128, 0, I.stream>>>(N, I.order, I.mesh, I.pos.p, I.cell, I.w.p, I.dw.p, I.midx.p);
+    else
+        k_ew_phase<<<(3 * N + 127) / 128, 128, 0, I.stream>>>(N, I.pos.p, I.cell, I.phases());
     if (!I.ck(cudaGetLastError(), "launch") || !I.ck(cudaStreamSynchronize(I.stream), "build sync"))
         return false;
     I.mark("phase");
@@ -741,7 +1186,7 @@ bool GfnffEwaldGPU::potentials(const Eigen::VectorXd& xin, Eigen::VectorXd& yout
         return false;
     }
     if (I.fail_inject == "potentials") {
-        I.err = "GfnffEwaldGPU: fault injection (CURCUMA_GFNFF_EWALD_DEVICE_FAIL=potentials)";
+        I.err = "GfnffEwaldGPU: fault injection (-gfnff.dev_ewald_device_fail=potentials)";
         return false;
     }
     if (xin.size() != I.N) {
@@ -754,11 +1199,18 @@ bool GfnffEwaldGPU::potentials(const Eigen::VectorXd& xin, Eigen::VectorXd& yout
     if (!I.ck(cudaMemcpyAsync(I.x.p, I.h_vec.p, N * sizeof(double), cudaMemcpyHostToDevice, I.stream), "upload x"))
         return false;
     I.begin();
-    I.structureFactors(I.x.p);
-    I.mark("sf");
-    k_ew_kpass<false><<<dim3((N + KPASS_ATOMS - 1) / KPASS_ATOMS, I.nslice), KPASS_ATOMS, 0, I.stream>>>(
-        N, I.kargs(), I.phases(), I.Sw.p, nullptr, I.nslice, I.part.p);
-    I.mark("kpot");
+    if (I.pme) {
+        if (!I.reciprocal(xin.cwiseAbs().maxCoeff(), false))
+            return false;
+        k_pme_gather<false><<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.order, I.mesh, I.cell, I.mesh_r.p, nullptr, I.w.p, I.dw.p, I.midx.p, I.part.p);
+        I.mark("pme");
+    } else {
+        I.structureFactors(I.x.p);
+        I.mark("sf");
+        k_ew_kpass<false><<<dim3((N + KPASS_ATOMS - 1) / KPASS_ATOMS, I.nslice), KPASS_ATOMS, 0, I.stream>>>(
+            N, I.kargs(), I.phases(), I.Sw.p, nullptr, I.nslice, I.part.p);
+        I.mark("kpot");
+    }
     k_ew_real_pot<<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.start.p, I.nbr.p, I.K.p, I.x.p, I.nslice, I.part.p, I.y.p);
     I.mark("real");
     if (!I.ck(cudaGetLastError(), "launch potentials")
@@ -784,7 +1236,7 @@ bool GfnffEwaldGPU::evaluate(const Eigen::VectorXd& qin, curcuma::ewald::EwaldEn
         return false;
     }
     if (I.fail_inject == "evaluate") {
-        I.err = "GfnffEwaldGPU: fault injection (CURCUMA_GFNFF_EWALD_DEVICE_FAIL=evaluate)";
+        I.err = "GfnffEwaldGPU: fault injection (-gfnff.dev_ewald_device_fail=evaluate)";
         return false;
     }
     if (qin.size() != I.N) {
@@ -798,8 +1250,14 @@ bool GfnffEwaldGPU::evaluate(const Eigen::VectorXd& qin, curcuma::ewald::EwaldEn
     std::memcpy(I.h_vec.p, qin.data(), N * sizeof(double));
     if (!I.ck(cudaMemcpyAsync(I.x.p, I.h_vec.p, N * sizeof(double), cudaMemcpyHostToDevice, I.stream), "upload q"))
         return false;
-    I.structureFactors(I.x.p);
-    if (want_g)
+    if (I.pme) {
+        if (!I.reciprocal(qin.cwiseAbs().maxCoeff(), true))
+            return false;
+        if (want_g)
+            k_pme_gather<true><<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.order, I.mesh, I.cell, I.mesh_r.p, I.x.p, I.w.p, I.dw.p, I.midx.p, I.part.p);
+    } else
+        I.structureFactors(I.x.p);
+    if (want_g && !I.pme)
         k_ew_kpass<true><<<dim3((N + KPASS_ATOMS - 1) / KPASS_ATOMS, I.nslice), KPASS_ATOMS, 0, I.stream>>>(
             N, I.kargs(), I.phases(), I.Sw.p, I.x.p, I.nslice, I.part.p);
     const dim3 rg((N + 7) / 8), rb(256);
@@ -815,8 +1273,9 @@ bool GfnffEwaldGPU::evaluate(const Eigen::VectorXd& qin, curcuma::ewald::EwaldEn
     else
         k_ew_real_eg<false, false><<<rg, rb, 0, I.stream>>>(N, I.pos.p, I.cell, I.start.p, I.nbr.p, I.K.p, I.dK.p, I.x.p,
             I.nslice, I.part.p, I.e_atom.p, gx, gy, gz, I.v_atom.p);
-    k_ew_kitems<<<(I.nk + 255) / 256, 256, 0, I.stream>>>(I.nk, I.kw.p, I.S.p, I.alpha, I.kitems.p);
-    k_ew_sum_items<7><<<1, 1024, 0, I.stream>>>(I.nk, I.kitems.p, I.sums.p);
+    if (!I.pme)
+        k_ew_kitems<<<(I.nk + 255) / 256, 256, 0, I.stream>>>(I.nk, I.kw.p, I.S.p, I.alpha, I.kitems.p);
+    k_ew_sum_items<7><<<1, 1024, 0, I.stream>>>(I.pme ? static_cast<int>(I.mesh_half) : I.nk, I.kitems.p, I.sums.p);
     k_ew_sum_items<1><<<1, 1024, 0, I.stream>>>(N, I.e_atom.p, I.sums.p + 7);
     if (want_v)
         k_ew_sum_items<6><<<1, 1024, 0, I.stream>>>(N, I.v_atom.p, I.sums.p + 8);

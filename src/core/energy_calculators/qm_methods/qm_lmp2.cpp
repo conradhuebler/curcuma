@@ -1655,7 +1655,7 @@ bool QMEngine::computeLMP2(const qmint::LMP2Options& opt, qmint::LMP2Result& res
             }
         std::vector<double> ed(distant.size(), 0.0);
 #pragma omp parallel for schedule(dynamic, 16) num_threads(threads)
-        for (size_t d = 0; d < distant.size(); ++d) {
+        for (std::ptrdiff_t d = 0; d < (std::ptrdiff_t)distant.size(); ++d) { // signed: OpenMP 2.0 (MSVC)
             const int i = distant[d].first, j = distant[d].second;
             const Eigen::Vector3d Rv = (cen.row(j) - cen.row(i)).transpose();
             const double R = Rv.norm();

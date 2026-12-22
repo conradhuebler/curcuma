@@ -31,7 +31,11 @@
 // WP12 (Oct 2026): the double-hybrid kernels are kept out of line on the host, so that adding them to the switch of
 // evaluateKernel does not change GCC's inlining (and FMA contraction) of the existing kernels: with them inlined, the
 // B3LYP gradient changed in the last bit (CPU dumps vs 602f727f), with noinline it is bitwise as before.
+#if defined(_MSC_VER)
+#define QM_HD_NOINLINE inline __declspec(noinline) // MSVC has no __attribute__
+#else
 #define QM_HD_NOINLINE inline __attribute__((noinline))
+#endif
 #endif
 
 // The project builds with -Winline; GCC may decline to inline the larger kernels into evaluateKernel (only a

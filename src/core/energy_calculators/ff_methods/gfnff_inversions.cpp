@@ -56,6 +56,7 @@
  * Based on: Fortran code by S. Spicher & S. Grimme
  */
 
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "gfnff.h"
 #include "gfnff_par.h"
 
@@ -356,7 +357,7 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
     const auto& topo_info = getCachedTopology();
     using namespace GFNFFParameters;
     const bool inversion_sort_xtb = m_parameters.value("inversion_sort_xtb", true);
-    const bool inversion_debug = std::getenv("CURCUMA_GFNFF_INVDBG") != nullptr;
+    const bool inversion_debug = curcuma::gfnff::devflag("dev_invdbg");
 
     for (int i = 0; i < m_atomcount; ++i) {
         int nb_count = static_cast<int>(topo_info.adjacency_list[i].size());
@@ -479,7 +480,7 @@ std::vector<Inversion> GFNFF::generateInversionsNative() const
             inv.potential_type = 0;
         }
 
-        // Diagnostic (env CURCUMA_GFNFF_INVDBG, print only): one line per term, 1-based
+        // Diagnostic (env -gfnff.dev_invdbg, print only): one line per term, 1-based
         // indices in the layout of the instrumented pprcht 'PPINV' line (centre, j, k, l).
         if (inversion_debug) {
             fmt::print("CURINV {:6d}{:6d}{:6d}{:6d}{:20.12f}{:20.12f}\n", i + 1, jj + 1, kk + 1, ll + 1,

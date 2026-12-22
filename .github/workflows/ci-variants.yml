@@ -14,6 +14,11 @@ name: CiVariants
 
 on:
   workflow_dispatch:
+    inputs:
+      gpu:
+        description: "Build the CUDA and ROCm plugins in the linux-gpu variants"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -43,6 +48,10 @@ jobs:
           mkdir -p smoke && tar -C smoke -xzf out/curcuma-linux-cpu.tar.gz
           docker run --rm -v "$PWD:/w" ubuntu:22.04 /w/smoke/curcuma-cpu/curcuma \
             -sp /w/test_cases/structures/medium/butane.anti.xyz -method gfnff 2>&1 | tail -n 15
+          docker run --rm -v "$PWD:/w" -e MKL_VERBOSE=1 ubuntu:22.04 /w/smoke/curcuma-cpu/curcuma \
+            -sp /w/test_cases/structures/medium/butane.anti.xyz -method gfn2 > gfn2.log 2>&1 || { tail -n 30 gfn2.log; exit 1; }
+          grep -m1 "MKL_VERBOSE oneMKL" gfn2.log || { echo "no oneMKL in the GFN2 run"; exit 1; }
+          tail -n 5 gfn2.log
 
       - uses: actions/upload-artifact@v4
         with:
@@ -52,6 +61,8 @@ jobs:
 
   linux-gpu:
     uses: ./.github/workflows/linux-gpu.yml
+    with:
+      gpu: ${{ inputs.gpu }}
 
   macos:
     runs-on: macos-14

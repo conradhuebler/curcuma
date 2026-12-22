@@ -1,0 +1,22 @@
+/home/conrad/src/claude_curcuma/localinv_runs/m1/diamond_9__li4-6/dump: N=741 nfrag=1 R/Rext=4/6 cpp_ok=1 nnz/row=4.6 block=24
+  max|A - A^T| = 0.00e+00
+  G: nnz/row=4.6 max r_ij of a stored entry=3.5841 bohr (R=4)  max|G-G^T|=0.00e+00
+  Python replay (warm start as C++): Jacobi 47 iterations (converged=True), Ritz [0.322, 14.120]
+  Python replay of the C++ guards for G: ok (C++ build ok flag: 1)
+  Python replay: localinv 19 iterations (converged=True), C++ printed None; Ritz [0.846, 4.953]
+  eig(A) = [0.2817, 48.392]  positive definite: True
+  P_G A on null(C), Jacobi:   [0.3210, 14.1203] kappa=43.99
+  P_G A on null(C), localinv: [0.7937, 4.9530] kappa=6.24  |G-A^-1|_2=5.590e-01  lambda_min(G)=3.579e-01
+  decay (r bohr: max, median): A^-1 | K=(PAP)^+
+      3.5: 7.58e-01 1.84e-02 | 7.58e-01 1.84e-02
+      6.5: 4.96e-02 7.75e-03 | 5.00e-02 7.75e-03
+      9.5: 1.33e-02 3.88e-04 | 1.40e-02 3.88e-04
+     12.5: 6.21e-03 3.97e-05 | 6.90e-03 3.97e-05
+     15.5: 3.45e-03 2.36e-06 | 4.16e-03 2.58e-06
+     18.5: 2.13e-03 3.77e-07 | 3.00e-03 3.90e-07
+     21.5: 1.08e-03 1.07e-07 | 1.92e-03 2.26e-07
+     24.5: 7.36e-04 2.68e-07 | 1.60e-03 8.92e-07
+     27.5: 6.10e-04 8.62e-07 | 1.49e-03 2.75e-06
+     30.5: 4.44e-04 2.24e-06 | 1.33e-03 9.68e-06
+     33.5: 3.39e-04 6.22e-05 | 1.22e-03 2.94e-04
+     36.5: 2.30e-04 1.41e-04 | 1.09e-03 7.02e-04
