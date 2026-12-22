@@ -1,0 +1,125 @@
+binary md5 of the model runs: b7e831264bca42be8f73596ca0e79eeb
+
+## Contacts of the geometries (optimum H...acceptor A), all in kcal/mol
+## E_HB of the monomers (kcal/mol, must be ~0 for the Cl-acceptor argument of M4)
+- chcl3_oh2: gfnff E_HB(A) -0.000 E_HB(B) +0.000 E_HB,int -2.29 E_XB,int +0.00; b2 E_HB(A) -0.000 E_HB(B) +0.000 E_HB,int -2.29 E_XB,int +0.00
+- ch3cl_oh2: gfnff E_HB(A) +0.000 E_HB(B) +0.000 E_HB,int -0.26 E_XB,int -0.59; b2 E_HB(A) +0.000 E_HB(B) +0.000 E_HB,int -0.26 E_XB,int -0.59
+- ch2cl2_oh2: gfnff E_HB(A) -0.000 E_HB(B) +0.000 E_HB,int -0.47 E_XB,int +0.00; b2 E_HB(A) -0.000 E_HB(B) +0.000 E_HB,int -0.47 E_XB,int +0.00
+- chcl3_chcl3: gfnff E_HB(A) -0.000 E_HB(B) -0.000 E_HB,int -0.81 E_XB,int -0.29; b2 E_HB(A) -0.000 E_HB(B) -0.000 E_HB,int -0.81 E_XB,int -0.29
+- chcl3_nh3: gfnff E_HB(A) +0.000 E_HB(B) +0.000 E_HB,int -0.99 E_XB,int +0.00; b2 E_HB(A) +0.000 E_HB(B) +0.000 E_HB,int -0.99 E_XB,int +0.00
+- hcl_oh2: gfnff E_HB(A) +0.000 E_HB(B) +0.000 E_HB,int -3.27 E_XB,int +0.00; b2 E_HB(A) +0.000 E_HB(B) +0.000 E_HB,int -3.27 E_XB,int +0.00
+- h2o_h2o: gfnff E_HB(A) +0.000 E_HB(B) +0.000 E_HB,int -2.61 E_XB,int +0.00; b2 E_HB(A) +0.000 E_HB(B) +0.000 E_HB,int -2.61 E_XB,int +0.00
+
+## Model E_int (kcal/mol) by H...acceptor distance (r in A, sorted; opt = optimum geometry)
+- chcl3_oh2: r = 1.60 1.80 2.00 2.20 2.40 2.60 2.60 2.80 3.00 3.20
+    gfnff    66.70   -0.01   -1.77   -2.74   -3.13   -3.10   -3.10   -2.85   -2.52   -2.17
+    b2       28.26    4.08   -1.81   -2.75   -3.13   -3.10   -3.10   -2.85   -2.52   -2.17
+    gfn2     19.65    7.74    2.07   -0.22   -0.98   -1.14   -1.14   -1.09   -0.98   -0.87
+- ch3cl_oh2: r = 1.60 1.80 2.00 2.20 2.40 2.60 2.80 2.90 3.00 3.20
+    gfnff   101.15    1.37   -1.59   -2.44   -2.59   -2.45   -2.21   -2.09   -1.95   -1.70
+    b2       63.10    5.44   -1.49   -2.34   -2.51   -2.39   -2.19   -2.08   -1.95   -1.70
+    gfn2     27.39   12.26    4.33    0.72   -0.74   -1.23   -1.32   -1.30   -1.26   -1.15
+- ch2cl2_oh2: r = 1.60 1.80 2.00 2.20 2.40 2.60 2.60 2.80 3.00 3.20
+    gfnff    87.58    5.89    1.02   -1.08   -1.93   -2.14   -2.14   -2.07   -1.87   -1.64
+    b2       49.12    9.90    0.99   -1.09   -1.93   -2.14   -2.14   -2.07   -1.87   -1.64
+    gfn2     38.03   15.34    4.05   -0.81   -2.55   -2.93   -2.93   -2.79   -2.47   -2.13
+- chcl3_chcl3: r = 1.60 1.80 2.00 2.20 2.40 2.60 2.60 2.80 3.00 3.20
+    gfnff    76.69   -1.27   -2.37   -2.63   -2.47   -2.12   -2.12   -1.74   -1.38   -1.09
+    b2       32.77    2.74   -2.35   -2.63   -2.47   -2.12   -2.12   -1.74   -1.38   -1.09
+    gfn2     17.99    7.41    2.07   -0.24   -1.05   -1.22   -1.22   -1.16   -1.02   -0.87
+- chcl3_nh3: r = 1.60 1.80 2.00 2.15 2.20 2.40 2.60 2.80 3.00 3.20
+    gfnff     2.40   -1.52   -2.70   -2.86   -2.85   -2.61   -2.26   -1.89   -1.54   -1.25
+    b2        2.40   -1.52   -2.70   -2.86   -2.85   -2.61   -2.26   -1.89   -1.54   -1.25
+    gfn2     -2.98   -5.80   -5.96   -5.46   -5.25   -4.38   -3.60   -2.97   -2.46   -2.07
+- hcl_oh2: r = 1.60 1.80 1.91 2.00 2.20 2.40 2.60 2.80 3.00 3.20
+    gfnff    -1.46   -4.63   -5.19   -5.30   -4.90   -4.14   -3.35   -2.66   -2.08   -1.62
+    b2       -1.47   -4.63   -5.19   -5.30   -4.90   -4.14   -3.35   -2.66   -2.08   -1.62
+    gfn2     -5.54   -6.33   -6.11   -5.79   -4.93   -4.09   -3.39   -2.82   -2.36   -2.00
+- h2o_h2o: r = 1.60 1.80 2.00 2.00 2.20 2.40 2.60 2.80 3.00 3.20
+    gfnff    -1.37   -4.79   -5.50   -5.50   -5.05   -4.11   -3.35   -2.71   -2.18   -1.76
+    b2       -1.37   -4.77   -5.49   -5.49   -5.04   -4.11   -3.35   -2.71   -2.18   -1.76
+    gfn2     -2.90   -4.95   -4.90   -4.89   -4.24   -3.54   -2.93   -2.45   -2.07   -1.76
+
+Reference T: systems complete 7/7: ['chcl3_oh2', 'ch3cl_oh2', 'ch2cl2_oh2', 'chcl3_chcl3', 'chcl3_nh3', 'hcl_oh2', 'h2o_h2o']
+
+## DLPNO E_int and model errors e = model - DLPNO (kcal/mol), per geometry
+- chcl3_oh2: r = 1.60 1.80 2.00 2.20 2.40 2.60 2.60 2.80 3.00 3.20
+    DLPNO    23.91   10.09    3.38    0.28   -1.03   -1.49   -1.49   -1.55   -1.45   -1.28
+    e gfnff   42.79  -10.10   -5.16   -3.03   -2.10   -1.61   -1.61   -1.30   -1.07   -0.88
+    e b2       4.36   -6.01   -5.19   -3.03   -2.10   -1.61   -1.61   -1.30   -1.07   -0.88
+    e gfn2    -4.26   -2.35   -1.31   -0.51    0.05    0.34    0.34    0.46    0.47    0.42
+    max T1 0.010
+- ch3cl_oh2: r = 1.60 1.80 2.00 2.20 2.40 2.60 2.80 2.90 3.00 3.20
+    DLPNO    34.15   16.00    6.68    2.12    0.03   -0.84   -1.10   -1.13   -1.12   -1.03
+    e gfnff   67.00  -14.63   -8.27   -4.56   -2.61   -1.61   -1.11   -0.96   -0.84   -0.67
+    e b2      28.96  -10.55   -8.17   -4.46   -2.54   -1.55   -1.09   -0.95   -0.84   -0.67
+    e gfn2    -6.76   -3.73   -2.36   -1.41   -0.77   -0.39   -0.22   -0.17   -0.14   -0.12
+    max T1 0.010
+- ch2cl2_oh2: r = 1.60 1.80 2.00 2.20 2.40 2.60 2.60 2.80 3.00 3.20
+    DLPNO    45.95   19.71    6.34    0.00   -2.65   -3.48   -3.48   -3.45   -3.08   -2.62
+    e gfnff   41.63  -13.81   -5.32   -1.09    0.72    1.33    1.33    1.38    1.20    0.97
+    e b2       3.17   -9.80   -5.35   -1.09    0.72    1.33    1.33    1.38    1.20    0.97
+    e gfn2    -7.92   -4.37   -2.29   -0.81    0.10    0.54    0.54    0.66    0.61    0.48
+    max T1 0.010
+- chcl3_chcl3: r = 1.60 1.80 2.00 2.20 2.40 2.60 2.60 2.80 3.00 3.20
+    DLPNO    22.04   10.05    4.13    1.36    0.13   -0.33   -0.33   -0.45   -0.44   -0.40
+    e gfnff   54.65  -11.32   -6.50   -3.99   -2.60   -1.79   -1.79   -1.29   -0.95   -0.69
+    e b2      10.74   -7.31   -6.48   -3.99   -2.60   -1.79   -1.79   -1.29   -0.95   -0.69
+    e gfn2    -4.04   -2.64   -2.06   -1.60   -1.17   -0.90   -0.90   -0.71   -0.58   -0.47
+    max T1 0.010
+- chcl3_nh3: r = 1.60 1.80 2.00 2.15 2.20 2.40 2.60 2.80 3.00 3.20
+    DLPNO     2.55   -2.79   -4.81   -5.18   -5.19   -4.85   -4.28   -3.67   -3.07   -2.54
+    e gfnff   -0.16    1.27    2.11    2.32    2.34    2.24    2.02    1.78    1.52    1.29
+    e b2      -0.15    1.27    2.11    2.32    2.34    2.24    2.02    1.78    1.52    1.29
+    e gfn2    -5.53   -3.01   -1.15   -0.28   -0.06    0.47    0.68    0.70    0.60    0.47
+    max T1 0.009
+- hcl_oh2: r = 1.60 1.80 1.91 2.00 2.20 2.40 2.60 2.80 3.00 3.20
+    DLPNO    -2.82   -4.72   -4.98   -4.96   -4.53   -3.90   -3.26   -2.70   -2.23   -1.86
+    e gfnff    1.35    0.09   -0.22   -0.34   -0.37   -0.24   -0.09    0.04    0.15    0.24
+    e b2       1.34    0.09   -0.22   -0.34   -0.37   -0.24   -0.09    0.04    0.15    0.24
+    e gfn2    -2.73   -1.61   -1.14   -0.83   -0.39   -0.19   -0.12   -0.12   -0.13   -0.14
+    max T1 0.010
+- h2o_h2o: r = 1.60 1.80 2.00 2.00 2.20 2.40 2.60 2.80 3.00 3.20
+    DLPNO    -1.54   -4.18   -4.68   -4.68   -4.34   -3.74   -3.11   -2.55   -2.09   -1.71
+    e gfnff    0.16   -0.61   -0.82   -0.82   -0.71   -0.37   -0.25   -0.16   -0.09   -0.04
+    e b2       0.17   -0.59   -0.80   -0.81   -0.69   -0.37   -0.25   -0.16   -0.09   -0.04
+    e gfn2    -1.36   -0.77   -0.22   -0.21    0.10    0.20    0.17    0.10    0.03   -0.05
+    max T1 0.010
+
+## M1 well depth (natural cubic spline minimum over the 10 points of each curve) and errors
+- chcl3_oh2: DLPNO r_min 2.75 E -1.56; gfnff r_min 1.88 E -5.88; revgfnff r_min 2.47 E -3.16; gfn2 r_min 2.62 E -1.14
+- ch3cl_oh2: DLPNO r_min 2.91 E -1.13; gfnff r_min 1.88 E -7.59; revgfnff r_min 2.30 E -2.64; gfn2 r_min 2.78 E -1.32
+- ch2cl2_oh2: DLPNO r_min 2.68 E -3.53; gfnff r_min 1.89 E -2.41; revgfnff r_min 2.63 E -2.14; gfn2 r_min 2.62 E -2.94
+- chcl3_chcl3: DLPNO r_min 2.85 E -0.45; gfnff r_min 1.88 E -7.82; revgfnff r_min 2.25 E -2.66; gfn2 r_min 2.62 E -1.22
+- chcl3_nh3: DLPNO r_min 2.18 E -5.19; gfnff r_min 2.15 E -2.86; revgfnff r_min 2.15 E -2.86; gfn2 r_min 1.90 E -6.14
+- hcl_oh2: DLPNO r_min 1.94 E -4.98; gfnff r_min 2.00 E -5.30; revgfnff r_min 2.00 E -5.30; gfn2 r_min 1.80 E -6.33
+- h2o_h2o: DLPNO r_min 1.97 E -4.69; gfnff r_min 1.98 E -5.50; revgfnff r_min 1.98 E -5.49; gfn2 r_min 1.88 E -5.13
+- all 7 systems, (a) optimum geometry: gfnff -0.25 +- 1.54 (n=7); b2 -0.25 +- 1.54 (n=7); gfn2 -0.26 +- 0.60 (n=7)
+- all 7 systems, (b) 2.0 A: gfnff -3.47 +- 3.80 (n=7); b2 -3.46 +- 3.78 (n=7); gfn2 -1.46 +- 0.81 (n=7)
+- all 7 systems, (b2) 1.8 A: gfnff -7.02 +- 6.98 (n=7); b2 -4.70 +- 4.90 (n=7); gfn2 -2.64 +- 1.22 (n=7)
+- all 7 systems, (c) well depth: gfnff -2.26 +- 3.79 (n=7); b2 -0.39 +- 1.67 (n=7); gfn2 -0.38 +- 0.71 (n=7)
+
+## M2 (O-H...Cl systems: well depth; rule: gfnff and b2 mean >= 1.0 deeper than DLPNO AND mean |gfn2 - DLPNO| <= 1.0)
+- gfnff: well depth difference to DLPNO per system chcl3_oh2 -4.33, ch3cl_oh2 -6.46, ch2cl2_oh2 +1.12; mean -3.22, mean |.| 3.97 (n=3)
+- b2: well depth difference to DLPNO per system chcl3_oh2 -1.60, ch3cl_oh2 -1.50, ch2cl2_oh2 +1.39; mean -0.57, mean |.| 1.50 (n=3)
+- gfn2: well depth difference to DLPNO per system chcl3_oh2 +0.41, ch3cl_oh2 -0.19, ch2cl2_oh2 +0.60; mean +0.27, mean |.| 0.40 (n=3)
+- M2 NOT CONFIRMED (n=3)
+  at the optimum geometry (r = 2.6 A, or free optimum): e gfnff -1.61, -0.96, +1.33; b2 -1.61, -0.95, +1.33; gfn2 +0.34, -0.17, +0.54
+
+## M3 (2.0 A point: gfnff e <= -3.0 in >= 3 of 4 Cl...H systems)
+- gfnff e(2.0 A): chcl3_oh2 -5.16, ch3cl_oh2 -8.27, ch2cl2_oh2 -5.32, chcl3_chcl3 -6.50 ; e(1.8 A): chcl3_oh2 -10.10, ch3cl_oh2 -14.63, ch2cl2_oh2 -13.81, chcl3_chcl3 -11.32
+- b2 e(2.0 A): chcl3_oh2 -5.19, ch3cl_oh2 -8.17, ch2cl2_oh2 -5.35, chcl3_chcl3 -6.48 ; e(1.8 A): chcl3_oh2 -6.01, ch3cl_oh2 -10.55, ch2cl2_oh2 -9.80, chcl3_chcl3 -7.31
+- gfn2 e(2.0 A): chcl3_oh2 -1.31, ch3cl_oh2 -2.36, ch2cl2_oh2 -2.29, chcl3_chcl3 -2.06 ; e(1.8 A): chcl3_oh2 -2.35, ch3cl_oh2 -3.73, ch2cl2_oh2 -4.37, chcl3_chcl3 -2.64
+- gfnff: 4 of 4 systems with e <= -3.0 -> CONFIRMED
+- b2: 4 of 4 systems with e <= -3.0 -> CONFIRMED
+- GFN2 within 3 kcal/mol of DLPNO at 2.0 A in 4 of 4; DLPNO E_int(2.0 A): chcl3_oh2 +3.38, ch3cl_oh2 +6.68, ch2cl2_oh2 +6.34, chcl3_chcl3 +4.13
+
+## M4 emulated hb_basicity_scale Cl:f (E_int - (1-f) E_HB,int), O-H...Cl systems only
+- gfnff f=0.5: depth e mean -3.22 -> -2.93, mean|e| 3.97 -> 3.74; opt-geometry mean|e| 1.30 -> 0.95; 2.0 A mean|e| 6.25 -> 5.91 (n=3) -> HELPS
+    per system depth e: chcl3_oh2 -4.33->-3.57, ch3cl_oh2 -6.46->-6.44, ch2cl2_oh2 +1.12->+1.21
+- gfnff f=0.3: depth e mean -3.22 -> -2.82, mean|e| 3.97 -> 3.65; opt-geometry mean|e| 1.30 -> 0.81; 2.0 A mean|e| 6.25 -> 5.77 (n=3) -> HELPS
+    per system depth e: chcl3_oh2 -4.33->-3.26, ch3cl_oh2 -6.46->-6.43, ch2cl2_oh2 +1.12->+1.25
+- b2 f=0.5: depth e mean -0.57 -> -0.08, mean|e| 1.50 -> 1.16; opt-geometry mean|e| 1.30 -> 0.95; 2.0 A mean|e| 6.24 -> 5.90 (n=3) -> HELPS
+    per system depth e: chcl3_oh2 -1.60->-0.43, ch3cl_oh2 -1.50->-1.43, ch2cl2_oh2 +1.39->+1.62
+- b2 f=0.3: depth e mean -0.57 -> +0.12, mean|e| 1.50 -> 1.05; opt-geometry mean|e| 1.30 -> 0.81; 2.0 A mean|e| 6.24 -> 5.76 (n=3) -> HELPS
+    per system depth e: chcl3_oh2 -1.60->+0.04, ch3cl_oh2 -1.50->-1.40, ch2cl2_oh2 +1.39->+1.72

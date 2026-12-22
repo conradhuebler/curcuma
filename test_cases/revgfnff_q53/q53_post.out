@@ -1,0 +1,14 @@
+grid-minimum well depth (post hoc), O-H...Cl systems, error to DLPNO grid minimum
+- gfnff f=1.0: chcl3_oh2 -1.58, ch3cl_oh2 -1.45, ch2cl2_oh2 +1.33; mean -0.57, mean|.| 1.46 (n=3)
+- gfnff f=0.5: chcl3_oh2 -0.41, ch3cl_oh2 -1.37, ch2cl2_oh2 +1.57; mean -0.07, mean|.| 1.12 (n=3)
+- gfnff f=0.3: chcl3_oh2 +0.06, ch3cl_oh2 -1.33, ch2cl2_oh2 +1.66; mean +0.13, mean|.| 1.02 (n=3)
+- b2 f=1.0: chcl3_oh2 -1.58, ch3cl_oh2 -1.38, ch2cl2_oh2 +1.33; mean -0.54, mean|.| 1.43 (n=3)
+- b2 f=0.5: chcl3_oh2 -0.41, ch3cl_oh2 -1.29, ch2cl2_oh2 +1.57; mean -0.04, mean|.| 1.09 (n=3)
+- b2 f=0.3: chcl3_oh2 +0.06, ch3cl_oh2 -1.25, ch2cl2_oh2 +1.66; mean +0.15, mean|.| 0.99 (n=3)
+- gfn2 f=1.0: chcl3_oh2 +0.41, ch3cl_oh2 -0.19, ch2cl2_oh2 +0.54; mean +0.25, mean|.| 0.38 (n=3)
+DLPNO duplicate check (optimum geometry = scan point 2.6 A), E_int difference:
+- chcl3_oh2: -0.0000 kcal/mol
+- ch2cl2_oh2: +0.0000 kcal/mol
+- chcl3_chcl3: +0.0000 kcal/mol
+- h2o_h2o: +0.0007 kcal/mol (opt 2.003 vs s2 2.0, geometries differ by 0.003 A)
+total ORCA wall (sum over 210 jobs, 1 core each): 26.6 core-h; max T1 0.010

@@ -1,0 +1,58 @@
+{
+ "chcl3_oh2": {
+  "na": 5,
+  "ih": 6,
+  "ix": 0,
+  "natoms": 8,
+  "donor": "B",
+  "acc": "Cl"
+ },
+ "ch3cl_oh2": {
+  "na": 5,
+  "ih": 7,
+  "ix": 1,
+  "natoms": 8,
+  "donor": "B",
+  "acc": "Cl"
+ },
+ "ch2cl2_oh2": {
+  "na": 5,
+  "ih": 6,
+  "ix": 0,
+  "natoms": 8,
+  "donor": "B",
+  "acc": "Cl"
+ },
+ "chcl3_chcl3": {
+  "na": 5,
+  "ih": 4,
+  "ix": 5,
+  "natoms": 10,
+  "donor": "A",
+  "acc": "Cl"
+ },
+ "chcl3_nh3": {
+  "na": 5,
+  "ih": 4,
+  "ix": 5,
+  "natoms": 9,
+  "donor": "A",
+  "acc": "N"
+ },
+ "hcl_oh2": {
+  "na": 2,
+  "ih": 1,
+  "ix": 2,
+  "natoms": 5,
+  "donor": "A",
+  "acc": "O"
+ },
+ "h2o_h2o": {
+  "na": 3,
+  "ih": 1,
+  "ix": 3,
+  "natoms": 6,
+  "donor": "A",
+  "acc": "O"
+ }
+}
