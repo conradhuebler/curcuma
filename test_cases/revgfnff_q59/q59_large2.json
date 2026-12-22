@@ -1,0 +1,160 @@
+{
+ "binary": "/home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m_cuda/curcuma",
+ "structures": [
+  [
+   "bulk/water216-box.sc-s1_q+1",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/structures/bulk/water216-box.sc-s1.xyz",
+   1
+  ],
+  [
+   "bulk/water216-box.sc-s1_q-1",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/structures/bulk/water216-box.sc-s1.xyz",
+   -1
+  ],
+  [
+   "bulk/peo201-water500_q-1",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/structures/bulk/peo201-water500.xyz",
+   -1
+  ]
+ ],
+ "table": {
+  "bulk/water216-box.sc-s1_q+1": {
+   "q": 1,
+   "natoms": 648,
+   "PLAIN": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 648 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (648 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -69.44447664944931,
+     -69.31635368937275
+    ]
+   },
+   "B0": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 648 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (648 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -69.45360934031818,
+     -69.32018123944255
+    ]
+   }
+  },
+  "bulk/water216-box.sc-s1_q-1": {
+   "q": -1,
+   "natoms": 648,
+   "PLAIN": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 648 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (648 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -71.93715020406205,
+     -71.83951319393861
+    ]
+   },
+   "B0": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 648 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (648 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -71.94554774417473,
+     -71.82726629334675
+    ]
+   }
+  },
+  "bulk/peo201-water500_q-1": {
+   "q": -1,
+   "natoms": 2910,
+   "PLAIN": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 2910 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (2910 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -368.3569380860807,
+     -367.8595559243115
+    ]
+   },
+   "B0": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 2910 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 6 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (2910 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -372.7906460223419,
+     -372.29112219566645
+    ]
+   }
+  }
+ }
+}
