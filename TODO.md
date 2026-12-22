@@ -530,6 +530,7 @@ Stand.
 
 Code-gebundene Entscheidungen, die bei Ihnen liegen. Fachliche Fragen und Projektstatus stehen im Vault und sind nur verlinkt.
 
+- **Hybrid-Merge, Entscheidungen Dec 22, 2026 (operator: ja, wie vorgeschlagen):** Aromatizitaets-Flag aus `0010dc92` (`hybridization == 2` -> `> 0`) bleibt, vor dem Merge nach devel mit dem gfnff-Paritaetslauf absichern; `pair_repulsion` mit react bleibt ein Fehler; die Faktoren pro System skalieren `hb_coop_term`/`hb_qassist` nicht (Warnung bleibt); Rezeptor-Wasser (Q52) nicht weiter verfolgt.
 - **Merge revgfnff nach devel/methods** (2026-12-19): Reihenfolge, Abnahme und sieben Entscheidungen (Merge-Form, Kampagnendaten, Opt-ins, ABI 51): [docs/REV_GFNFF_MERGE_PREP_2026-12-19.md](docs/REV_GFNFF_MERGE_PREP_2026-12-19.md).
 
 - **Onium-Paritätsklausel, Modus-Schalter `-gfnff.rev_share_onium_counterion`** (Q34/Q35/Q36, 2026-12-19): gültig nur noch `off`, `any_neutral`, `any_q` (bestehen K1-K8, Scorecard bitgleich b2); `en`, `any`, `en_noparity_charged`, `en_neutral` am 2026-12-19 gelöscht, `true` ist ein Fehler (Q36).
