@@ -16,12 +16,15 @@
 #include "src/core/curcuma_logger.h"
 #include "src/core/molecule.h"
 #include "src/tools/formats.h"
+#include "src/tools/pbc_utils.h"
 
 #include "test_molecule_registry.h"
 
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <vector>
+#include <algorithm>
 #include <string>
 
 namespace {
@@ -61,6 +64,46 @@ bool expectCell(const std::string& dir, const std::string& name, const std::stri
     return true;
 }
 
+// Claude Generated (Dec 2026, triclinic stage 0a): lattice vectors are the COLUMNS of the cell matrix, a right
+// angle gives an exactly diagonal matrix, and the six parameters come back from getLatticeParameters().
+bool expectExactDiagonal(const std::string& dir, const std::string& name, const std::string& comment, double a, double b, double c)
+{
+    Molecule mol = loadWithComment(dir, name, comment);
+    const Eigen::Matrix3d cell = mol.getUnitCell();
+    const Eigen::Matrix3d ref = Eigen::Vector3d(a, b, c).asDiagonal();
+    if (!mol.hasPBC() || !(cell == ref)) {
+        std::printf("FAIL [%s]: cell is not exactly diag(%g, %g, %g) for '%s' (max dev %.3e)\n", name.c_str(), a, b, c,
+            comment.c_str(), (cell - ref).cwiseAbs().maxCoeff());
+        return false;
+    }
+    std::printf("ok   [%s]: exactly diagonal (off-diagonal elements 0.0) for '%s'\n", name.c_str(), comment.c_str());
+    return true;
+}
+
+bool expectTriclinicColumns(const std::string& dir, const std::string& name, const std::string& comment,
+    const double p_ref[6])
+{
+    Molecule mol = loadWithComment(dir, name, comment);
+    if (!mol.hasPBC()) {
+        std::printf("FAIL [%s]: no cell for '%s'\n", name.c_str(), comment.c_str());
+        return false;
+    }
+    const Eigen::Matrix3d cell = mol.getUnitCell();
+    // a along x, b in the xy plane: column 0 = (a, 0, 0), column 1 has a zero z component
+    const bool layout = cell(1, 0) == 0.0 && cell(2, 0) == 0.0 && cell(2, 1) == 0.0 && cell(0, 0) == p_ref[0];
+    const std::vector<double> p = PBCUtils::getLatticeParameters(cell);
+    double dev = 0.0;
+    for (int k = 0; k < 6; ++k)
+        dev = std::max(dev, std::abs(p[k] - p_ref[k]));
+    if (!layout || dev > 1e-11) {
+        std::printf("FAIL [%s]: columns layout %d, parameter round trip dev %.3e for '%s'\n", name.c_str(), layout ? 1 : 0,
+            dev, comment.c_str());
+        return false;
+    }
+    std::printf("ok   [%s]: lattice vectors are columns, parameters round trip %.1e for '%s'\n", name.c_str(), dev, comment.c_str());
+    return true;
+}
+
 bool expectNoCell(const std::string& dir, const std::string& name, const std::string& comment)
 {
     Molecule mol = loadWithComment(dir, name, comment);
@@ -86,11 +129,17 @@ int main(int argc, char** argv)
     failed += !expectCell(dir, "uc_text_long", "unitcell 10 10 10 water box 432");
     failed += !expectCell(dir, "lattice_abc", "lattice 10 10 10");
     failed += !expectNoCell(dir, "uc_bad", "unitcell abc");
+    failed += !expectExactDiagonal(dir, "uc_exact", "unitcell 10 11 12 90 90 90", 10, 11, 12);
+    failed += !expectExactDiagonal(dir, "uc_exact_abc", "unitcell 10.5 11 12.25", 10.5, 11, 12.25);
+    const double tri[6] = { 10.0, 11.0, 12.0, 80.0, 85.0, 70.0 };
+    failed += !expectTriclinicColumns(dir, "uc_triclinic", "unitcell 10 11 12 80 85 70", tri);
+    const double mono[6] = { 9.0, 10.0, 11.0, 90.0, 104.5, 90.0 };
+    failed += !expectTriclinicColumns(dir, "uc_monoclinic", "unitcell 9 10 11 90 104.5 90", mono);
 
     if (failed) {
         std::printf("%d CHECKS FAILED\n", failed);
         return 1;
     }
-    std::printf("ALL 6 CHECKS PASSED\n");
+    std::printf("ALL 10 CHECKS PASSED\n");
     return 0;
 }

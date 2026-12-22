@@ -31,10 +31,8 @@ OrthoCell makeOrthoCell(const Eigen::Matrix3d& cell, std::string& error)
     error.clear();
     if (!isOrthorhombic(cell)) {
         error = fmt::format(
-            "periodic cell is not orthorhombic (cell matrix rows: [{:.6f} {:.6f} {:.6f}] [{:.6f} {:.6f} {:.6f}] "
-            "[{:.6f} {:.6f} {:.6f}]); only rectangular cells are supported. Triclinic cells also hit a known "
-            "convention mismatch in tools/pbc_utils.h (buildLatticeVectors() stores lattice vectors as rows, "
-            "applyMinimumImage() uses cell_inv * r as if they were columns).",
+            "periodic cell is not orthorhombic (cell matrix rows (lattice vectors are the columns): [{:.6f} {:.6f} {:.6f}] [{:.6f} {:.6f} {:.6f}] "
+            "[{:.6f} {:.6f} {:.6f}]); only rectangular cells are supported by this code path.",
             cell(0, 0), cell(0, 1), cell(0, 2), cell(1, 0), cell(1, 1), cell(1, 2), cell(2, 0), cell(2, 1), cell(2, 2));
         return oc;
     }

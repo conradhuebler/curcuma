@@ -1201,7 +1201,7 @@ bool SimpleMD::Initialise()
         }
         const Eigen::Matrix3d cell = m_molecule.getUnitCell();
         m_cell_volume_ang3 = std::abs(cell.determinant());
-        m_cell_edge_ang = std::min({ cell.row(0).norm(), cell.row(1).norm(), cell.row(2).norm() });
+        m_cell_edge_ang = std::min({ cell.col(0).norm(), cell.col(1).norm(), cell.col(2).norm() });
         m_total_mass_amu = 0.0;
         for (int i = 0; i < m_natoms; ++i)
             m_total_mass_amu += Elements::AtomicMass[m_atomtype[i]];
@@ -7034,7 +7034,7 @@ bool SimpleMD::applyBarostat()
         // The last valid state is the unscaled one: restore it, save it, stop.
         m_eigen_geometry /= mu;
         m_molecule.setGeometry(m_eigen_geometry);
-        const double l_new = std::min({ new_cell.row(0).norm(), new_cell.row(1).norm(), new_cell.row(2).norm() }) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+        const double l_new = std::min({ new_cell.col(0).norm(), new_cell.col(1).norm(), new_cell.col(2).norm() }) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
         const auto big = m_interface ? m_interface->largestActiveCutoffBohr() : std::pair<std::string, double>{ "", 0.0 };
         const std::string restart_name = snapshotPath(Basename() + ".npt_limit.json");
         {
@@ -7056,7 +7056,7 @@ bool SimpleMD::applyBarostat()
         m_ekin_pre_thermostat = m_Ekin;
     }
     m_cell_volume_ang3 = std::abs(new_cell.determinant());
-    m_cell_edge_ang = std::min({ new_cell.row(0).norm(), new_cell.row(1).norm(), new_cell.row(2).norm() });
+    m_cell_edge_ang = std::min({ new_cell.col(0).norm(), new_cell.col(1).norm(), new_cell.col(2).norm() });
     m_density_gcm3 = CurcumaUnit::Pressure::amu_per_angstrom3_to_gcm3(m_total_mass_amu, m_cell_volume_ang3);
     m_last_cell_scale = mu;
     ++m_pcoupl_events;
@@ -7072,7 +7072,9 @@ std::string SimpleMD::trajectoryComment() const
     while (!c.empty() && (c.back() == '\n' || c.back() == '\r'))
         c.pop_back();
     const Eigen::Matrix3d cell = m_molecule.getUnitCell();
-    c += fmt::format(" unitcell {:.6f} {:.6f} {:.6f} 90.0 90.0 90.0", cell.row(0).norm(), cell.row(1).norm(), cell.row(2).norm());
+    // Claude Generated (Dec 2026, triclinic stage 0a): the real lattice parameters (columns are the lattice vectors)
+    const std::vector<double> p = PBCUtils::getLatticeParameters(cell);
+    c += fmt::format(" unitcell {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}", p[0], p[1], p[2], p[3], p[4], p[5]);
     return c;
 }
 

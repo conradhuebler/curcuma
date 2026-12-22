@@ -325,7 +325,7 @@ add_test(NAME xyz_comment_unitcell
          COMMAND test_xyz_comment_unitcell ${CMAKE_CURRENT_BINARY_DIR}/xyz_comment_unitcell)
 # PASS_REGULAR_EXPRESSION replaces the exit-code check: the success line is printed only on exit 0
 set_tests_properties(xyz_comment_unitcell PROPERTIES TIMEOUT 30 LABELS "unit;pbc"
-    PASS_REGULAR_EXPRESSION "no cell was read[^\n]*unitcell abc.*ALL 6 CHECKS PASSED")
+    PASS_REGULAR_EXPRESSION "no cell was read[^\n]*unitcell abc.*ALL 10 CHECKS PASSED")
 
 # Claude Generated (May 2026, WP-D Stage B): fast_exp_neg_sq_block unit test
 add_executable(test_fast_exp

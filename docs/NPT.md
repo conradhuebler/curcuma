@@ -26,7 +26,7 @@ step just finished, `P = (2 Ekin + tr Xi) / (3 V)`. Isotropic only; cubic and or
 
 A barostat switches `compute_pressure` on: the status line gains `P`, `<P>` (bar), `V` (A^3), `rho` (g/cm^3) and `L`
 (shortest cell edge, A); the restart files carry `cell` (9 numbers, A), the barostat parameters, the step counter of
-the coupling and `<P>`; every trajectory frame carries `unitcell a b c 90.0 90.0 90.0` at the end of its comment line.
+the coupling and `<P>`; every trajectory frame carries `unitcell a b c alpha beta gamma` (6 decimals, the current cell; before Dec 2026 always `90.0 90.0 90.0`) at the end of its comment line.
 
 ```bash
 # 2 ps NPT of a water box after a CSVR heat-up (restart file edited: MaxTime)
