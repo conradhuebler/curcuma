@@ -10,7 +10,7 @@ import hashlib, os, re, shutil, subprocess, tempfile
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RUNS = os.path.join(HERE, 'runs')
+RUNS = os.environ.get('Q55_RUNS', os.path.join(HERE, 'runs'))   # Q56 reruns the Q55 scripts into its own runs directory
 REF = '/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q51/curcuma_release_m'
 EH2KCAL = 627.5094740631
 RC = {'H': .31, 'C': .76, 'N': .71, 'O': .66, 'Cl': .99, 'Na': 1.66, 'F': .57, 'Br': 1.20, 'S': 1.05, 'B': .84, 'P': 1.07,

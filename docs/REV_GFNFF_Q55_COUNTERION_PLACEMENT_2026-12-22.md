@@ -9,6 +9,8 @@ kJ/mol; charges in e; every number with its n.
   (commit `48d6114d`, sha256 in `PREREG.sha256`). Scripts `q55_*.py` next to it. Run data under `runs/` (not tracked).
 - Task: lever H1 / roadmap step 3 of [REV_GFNFF_FABLE_SYNTHESIS_SOLVENT_CHARGE_2026-12-22.md](REV_GFNFF_FABLE_SYNTHESIS_SOLVENT_CHARGE_2026-12-22.md).
 
+> Follow-up: the SN2 / BH76 defect of section 4.2 is removed in [Q56](REV_GFNFF_Q56_COUNTERION_HOST_GUARD_2026-12-22.md) (host filter and contact guard); the numbers below are the Q55 state.
+
 ## 0. Briefing
 
 **Recommendation: keep the switch as an opt-in, do not put it into a preset.** It does what it was built for (free Cl- carries

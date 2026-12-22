@@ -186,6 +186,18 @@ inline int counterionCharge(int z)
     }
 }
 
+/// frag_charge_counterion, host filter (Claude Generated, Dec 22, 2026, RWP-Q Q56): an atom that can carry a positive
+/// charge as a closed-shell centre - group 15 and 16 (lone pair: ammonium, oxonium, sulfonium, ...) or a metal. A group
+/// without one (CH3 in an SN2 transition state) never receives the positive rest charge of the pre-assignment.
+inline bool counterionHostAtom(int z)
+{
+    switch (z) {
+    case 7: case 15: case 33: case 51: case 83:
+    case 8: case 16: case 34: case 52: case 84: return true;
+    default: return z >= 1 && z <= 86 && PeriodicTable::getMetalType(z) > 0;
+    }
+}
+
 /// frag_charge_counterion: atom-aware open-shell count of one group at integer charge q. A one-atom group is closed shell
 /// only with a noble-gas electron count (Cl+ has an even count and is a triplet); every other group keeps the parity test
 /// of fragRankTerm. A group left without electrons costs G + 1, as there.
@@ -861,6 +873,53 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         }
         edges.resize(m_frag_max_edges);
     }
+    // ---- frag_charge_counterion, contact guard (Claude Generated, Dec 22, 2026, RWP-Q Q56; test_cases/revgfnff_q56/PREREG.md) ----
+    // An isolated halogen / alkali atom X inside the bonding window of a heavy non-metal atom j (s = r / r_thr between 1 and
+    // frag_charge_counterion_s_max) is not a free ion: lambda_X = prod_j L(s_Xj) is one more blended contact. Bit unset
+    // (weight lambda_X): X is pre-assigned as above; bit set (weight 1 - lambda_X): X is left to the old rule. The edge joins
+    // no fragments (f == g), so the corner's groups are unchanged; its gradient is the ordinary contact term below.
+    std::vector<int> guard_frag(edges.size(), -1);   // per edge: base fragment of the guarded atom, -1 = ordinary contact
+    if (counterion) {
+        const double sc = m_parameters.value("frag_charge_counterion_s_max", 1.25);   // fallback == PARAM default (gfnff.h)
+        if (sc > 1.0) {
+            std::vector<int> natom_f(F, 0);
+            for (int i = 0; i < m_atomcount; ++i) ++natom_f[fraglist[i] - 1];
+            std::vector<FragEdge> ge;
+            for (int i = 0; i < m_atomcount; ++i) {
+                if (natom_f[fraglist[i] - 1] != 1 || counterionCharge(m_atoms[i]) == 0) continue;
+                FragEdge e;
+                e.f = e.g = fraglist[i] - 1;
+                e.lambda = 1.0;
+                for (int j = 0; j < m_atomcount; ++j) {
+                    const int zj = m_atoms[j];
+                    if (j == i || zj == 1 || (zj >= 1 && zj <= 86 && PeriodicTable::getMetalType(zj) != 0)) continue;
+                    const double thr = fragPass1Threshold(i, j);
+                    if (thr <= 0.0) continue;
+                    const double r = pairVectorBohr(i, j).norm();
+                    if (r >= sc * thr) continue;
+                    double L, dL;
+                    fragWindowL(r / thr, sc, L, dL);
+                    e.contacts.push_back({ i, j, thr, L, dL });
+                    e.lambda *= L;
+                }
+                if (!e.contacts.empty()) ge.push_back(std::move(e));
+            }
+            constexpr size_t max_guard = 4;
+            if (ge.size() > max_guard) {
+                std::stable_sort(ge.begin(), ge.end(), [](const FragEdge& x, const FragEdge& y) { return x.lambda < y.lambda; });
+                ge.resize(max_guard);
+                if (!m_frag_warned_edges) {
+                    CurcumaLogger::warn("GFNFF frag_charge_counterion: more than 4 atomic ions inside a bonding window; the 4 closest are "
+                                        "blended, the others count as free ions");
+                    m_frag_warned_edges = true;
+                }
+            }
+            for (auto& e : ge) {
+                guard_frag.push_back(e.f);
+                edges.push_back(std::move(e));
+            }
+        }
+    }
     const int k = static_cast<int>(edges.size());
 
     // ---- free single-constraint Phase-1 charges (placement pre-selection only) ------------
@@ -1055,22 +1114,33 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         if (counterion) {
             std::vector<int> zion(G, 0);
             int nion = 0, qion = 0;
+            // Q56 contact guard: an atom whose guard bit is set in this corner is not pre-assigned
+            std::vector<char> bound(G, 0);
+            for (int e = 0; e < k; ++e)
+                if (guard_frag[e] >= 0 && ((mask >> e) & 1u)) bound[gid[guard_frag[e]]] = 1;
             for (int g = 0; g < G; ++g)
-                if (zlist[g].size() == 1 && (zion[g] = counterionCharge(zlist[g][0])) != 0) {
+                if (zlist[g].size() == 1 && !bound[g] && (zion[g] = counterionCharge(zlist[g][0])) != 0) {
                     ++nion;
                     qion += zion[g];
                 }
-            const int qrest = m_charge - qion, nrest = G - nion;
-            if (nion > 0 && !(nrest == 0 && qrest != 0)) {
-                std::vector<int> rest;
-                std::vector<long> nelec_r;
-                std::vector<double> qfree_r;
-                for (int g = 0; g < G; ++g)
-                    if (zion[g] == 0) {
-                        rest.push_back(g);
-                        nelec_r.push_back(nelec[g]);
-                        qfree_r.push_back(qfree_g[g]);
-                    }
+            const int qrest = m_charge - qion, nrest_all = G - nion;
+            // Q56 host filter: a positive rest charge is placed over the rest groups with a host atom only (the others stay 0)
+            std::vector<int> rest;
+            std::vector<long> nelec_r;
+            std::vector<double> qfree_r;
+            for (int g = 0; g < G; ++g) {
+                if (zion[g] != 0) continue;
+                if (qrest > 0) {
+                    bool host = false;
+                    for (int z : zlist[g]) host = host || counterionHostAtom(z);
+                    if (!host) continue;
+                }
+                rest.push_back(g);
+                nelec_r.push_back(nelec[g]);
+                qfree_r.push_back(qfree_g[g]);
+            }
+            const int nrest = static_cast<int>(rest.size());
+            if (nion > 0 && !(nrest_all == 0 && qrest != 0) && !(nrest == 0 && qrest != 0)) {
                 const int nq_r = std::abs(qrest);
                 const double unit_r = (qrest > 0) ? 1.0 : -1.0;
                 std::vector<std::vector<int>> comps_r;
@@ -1204,6 +1274,7 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
             gkey += fmt::format(",{}", group_of_atom[i]);
         if (window_bonds && k > 0) {
             for (int e = 0; e < k; ++e) {
+                if (guard_frag[e] >= 0) continue;   // Q56 contact guard: not a bond-membership contact
                 const auto& c = edges[e].contacts.front();
                 const auto pr = std::make_pair(std::min(c.i, c.j), std::max(c.i, c.j));
                 if ((mask >> e) & 1u) plan.force_on.insert(pr);
@@ -1225,6 +1296,20 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         plan.cls_W = std::move(cls_W);
         plan.cls_id = std::move(cls_id);
         plans.push_back(std::move(plan));
+    }
+    // Q56 contact guard: when every corner ends with the same placements (the guard changes nothing, e.g. the host filter
+    // has rejected the pre-assignment anyway) they are evaluated as ONE corner of weight 1, so the result is bitwise the
+    // one without the guard and the contact term of the gradient vanishes exactly.
+    if (counterion && plans.size() > 1) {
+        bool has_guard = false;
+        for (int e = 0; e < k; ++e) has_guard = has_guard || guard_frag[e] >= 0;
+        bool same = has_guard;
+        for (size_t n = 1; same && n < plans.size(); ++n)
+            same = plans[n].keys == plans[0].keys && plans[n].master == plans[0].master && plans[n].cls_W == plans[0].cls_W;
+        if (same) {
+            plans.resize(1);
+            plans[0].W = 1.0;
+        }
     }
     // frag_charge_counterion: a neutral system in which no corner accepted the pre-assignment keeps the master energy
     // (its all-neutral placement is the master's own charge model; no variant is built, the result is bitwise unchanged)
