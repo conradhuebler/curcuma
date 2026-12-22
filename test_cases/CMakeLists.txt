@@ -1775,3 +1775,23 @@ add_executable(cli_parser_test cli_parser/cli_parser_test.cpp)
 target_link_libraries(cli_parser_test curcuma_core)
 add_test(NAME cli_parser_golden COMMAND cli_parser_test ${CMAKE_CURRENT_SOURCE_DIR}/cli_parser/golden.json)
 set_tests_properties(cli_parser_golden PROPERTIES LABELS "unit;routing")
+
+# Claude Generated (Dec 22, 2026): with MKL (gnu_thread) the BLAS calls of the native QM code run on OpenMP threads whose
+# count follows the thread count of the run, so a 1 against 4 threads comparison is no longer bitwise; the checks assume a
+# BLAS that does not depend on it (the CI build has none). OMP and MKL pinned to one thread keep the gates meaningful; the
+# threaded BLAS path itself is not covered by these tests.
+if(USE_MKL AND NOT CMAKE_VERSION VERSION_LESS 3.28)   # set_property(TEST ... DIRECTORY) needs CMake 3.28
+    function(_curcuma_pin_blas_for_thread_tests dir)
+        get_property(_tests DIRECTORY ${dir} PROPERTY TESTS)
+        foreach(_t IN LISTS _tests)
+            if(_t MATCHES "^qm_.*(threads|vxcfd|grad_screen)")
+                set_property(TEST ${_t} DIRECTORY ${dir} APPEND PROPERTY ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;MKL_DYNAMIC=FALSE")
+            endif()
+        endforeach()
+        get_property(_subs DIRECTORY ${dir} PROPERTY SUBDIRECTORIES)
+        foreach(_s IN LISTS _subs)
+            _curcuma_pin_blas_for_thread_tests(${_s})
+        endforeach()
+    endfunction()
+    _curcuma_pin_blas_for_thread_tests(${CMAKE_CURRENT_SOURCE_DIR})
+endif()
