@@ -766,6 +766,318 @@ __device__ __forceinline__ void pme_fft_stage(const double2* __restrict__ src, d
     }
 }
 
+// ---- Skewed (triclinic) cells (Claude Generated, Dec 2026, triclinic stage 4; docs/GFNFF_TRICLINIC.md). Line-by-line
+// copy of the skew kernels of cuda/ewald_gpu.cu with the HIP differences of this file (GRP shuffle width, 32-lane ballot
+// of the wavefront, double2 potential mesh). NEVER COMPILED OR RUN: no HIP toolchain and no AMD GPU were available when it
+// was written; the wrapper refuses skewed cells on ROCm unless -gfnff.dev_rocm_triclinic true. The kernels above are
+// unchanged (gfx1200 ISA of the orthorhombic and cell-less paths, see the ROCm B2/L1 trap in ff_methods/CLAUDE.md).
+
+/// Gradient form of k_ew_kpass for a skewed cell: k = 2 pi Ainv^T n gives each k of a group (same n_x, n_y, consecutive
+/// n_z) its own k_x and k_y whenever the third reciprocal vector has x or y components, so all three components are
+/// taken per k (k_ew_kpass<true> shares k_x, k_y over the group, exact for boxes only). The potentials need no k.
+__global__ void k_ew_kpass_grad_skew(int N, KArgs k, PhaseArgs t, const double* __restrict__ Sw, const double* __restrict__ q,
+    int nslice, double* __restrict__ part)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int sl = blockIdx.y;
+    if (i >= N) return;
+    const int gb = static_cast<int>(static_cast<long long>(k.ngroups) * sl / nslice);
+    const int ge = static_cast<int>(static_cast<long long>(k.ngroups) * (sl + 1) / nslice);
+    double p0 = 0.0, p1 = 0.0, p2 = 0.0;
+    for (int gi = gb; gi < ge; ++gi) {
+        const int4 g = k.groups[gi];
+        double exr, exi;
+        ew_exy(t, N, i, g.z, g.w, exr, exi);
+        for (int c = 0; c < g.y; ++c) {
+            const int kk = g.x + c;
+            const int nz = k.knz[kk];
+            const int az = nz >= 0 ? nz : -nz;
+            const double zr = t.re[2][static_cast<size_t>(az) * N + i];
+            const double zi = (nz >= 0 ? 1.0 : -1.0) * t.im[2][static_cast<size_t>(az) * N + i];
+            const double Sr = Sw[2 * kk], Si = Sw[2 * kk + 1];
+            const double P = zr * Si - zi * Sr, O = zi * Si + zr * Sr;
+            const double tk = exr * P - exi * O;
+            p0 += tk * k.kw[4 * kk];
+            p1 += tk * k.kw[4 * kk + 1];
+            p2 += tk * k.kw[4 * kk + 2];
+        }
+    }
+    const size_t o = static_cast<size_t>(sl) * N + i;
+    const double qi = q[i];
+    part[3 * o] = qi * p0;
+    part[3 * o + 1] = qi * p1;
+    part[3 * o + 2] = qi * p2;
+}
+
+struct SkewArgs {
+    double A[9];      ///< reduced lattice, column-major, columns = lattice vectors (CellGeometry::A)
+    double Ainv[9];   ///< its inverse, column-major; row a = reciprocal vector b_a without 2 pi (CellGeometry::Ainv)
+    double rc2;       ///< r_cut^2
+};
+
+__global__ void k_ew_count_skew(int N, const double* __restrict__ pos, SkewArgs c, int* __restrict__ count)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const int lane = threadIdx.x & 31;
+    if (i > N) return;
+    if (i == N) { if (lane == 0) count[N] = 0; return; }
+    const double pix = pos[3 * i], piy = pos[3 * i + 1], piz = pos[3 * i + 2];
+    int n = 0;
+    for (int j = lane; j < N; j += 32) {
+        if (j == i) continue;
+        double dx = pos[3 * j] - pix, dy = pos[3 * j + 1] - piy, dz = pos[3 * j + 2] - piz;
+        PBCUtils::minimumImageKernel(c.A, c.Ainv, dx, dy, dz);
+        if (dx * dx + dy * dy + dz * dz < c.rc2) ++n;
+    }
+    for (int o = 16; o > 0; o >>= 1) n += __shfl_down_sync(FULL_MASK, n, o, GRP);
+    if (lane == 0) count[i] = n;
+}
+
+__global__ void k_ew_fill_skew(int N, const double* __restrict__ pos, SkewArgs c, const int* __restrict__ start,
+    int* __restrict__ nbr, int* __restrict__ owner)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const int lane = threadIdx.x & 31;
+    if (i >= N) return;
+    const double pix = pos[3 * i], piy = pos[3 * i + 1], piz = pos[3 * i + 2];
+    int off = start[i];
+    for (int base = 0; base < N; base += 32) {
+        const int j = base + lane;
+        bool hit = false;
+        if (j < N && j != i) {
+            double dx = pos[3 * j] - pix, dy = pos[3 * j + 1] - piy, dz = pos[3 * j + 2] - piz;
+            PBCUtils::minimumImageKernel(c.A, c.Ainv, dx, dy, dz);
+            hit = dx * dx + dy * dy + dz * dz < c.rc2;
+        }
+        const unsigned long long wb = __ballot(hit ? 1 : 0);
+        const unsigned m = static_cast<unsigned>(warpSize == 64 ? (wb >> (threadIdx.x & 32)) : wb);
+        if (hit) {
+            const int e = off + __popc(m & ((1u << lane) - 1u));
+            nbr[e] = j;
+            owner[e] = i;
+        }
+        off += __popc(m);
+    }
+}
+
+__global__ void k_ew_kernel_skew(long long M, const double* __restrict__ pos, const double* __restrict__ alp, SkewArgs c,
+    double alpha, const int* __restrict__ owner, const int* __restrict__ nbr, double* __restrict__ K, double* __restrict__ dK)
+{
+    const long long e = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (e >= M) return;
+    const int i = owner[e], j = nbr[e];
+    double dx = pos[3 * j] - pos[3 * i], dy = pos[3 * j + 1] - pos[3 * i + 1], dz = pos[3 * j + 2] - pos[3 * i + 2];
+    PBCUtils::minimumImageKernel(c.A, c.Ainv, dx, dy, dz);
+    const double r2 = dx * dx + dy * dy + dz * dz;
+    if (!(r2 < c.rc2)) {
+        K[e] = 0.0;
+        dK[e] = 0.0;
+        return;
+    }
+    double d;
+    K[e] = ew_pair_kernel(sqrt(r2), alpha, alp[i] + alp[j], d);
+    dK[e] = d;
+}
+
+__global__ void k_ew_phase_skew(int N, const double* __restrict__ pos, SkewArgs c, PhaseArgs t)
+{
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= 3 * N) return;
+    const int a = idx / N, i = idx % N;
+    double s = c.Ainv[a] * pos[3 * i] + c.Ainv[3 + a] * pos[3 * i + 1] + c.Ainv[6 + a] * pos[3 * i + 2];
+    s -= floor(s);
+    for (int n = 0; n <= t.nmax[a]; ++n) {
+        double sn, cs;
+        sincospi(2.0 * n * s, &sn, &cs);
+        t.re[a][static_cast<size_t>(n) * N + i] = cs;
+        t.im[a][static_cast<size_t>(n) * N + i] = sn;
+    }
+}
+
+template <bool GRAD, bool VIR>
+__global__ void k_ew_real_eg_skew(int N, const double* __restrict__ pos, SkewArgs c, const int* __restrict__ start,
+    const int* __restrict__ nbr, const double* __restrict__ K, const double* __restrict__ dK, const double* __restrict__ q,
+    int nslice, const double* __restrict__ part, double* __restrict__ e_atom, double* __restrict__ gx,
+    double* __restrict__ gy, double* __restrict__ gz, double* __restrict__ v_atom)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const int lane = threadIdx.x & 31;
+    if (i >= N) return;
+    const double qi = q[i];
+    const double pix = pos[3 * i], piy = pos[3 * i + 1], piz = pos[3 * i + 2];
+    double e = 0.0, g0 = 0.0, g1 = 0.0, g2 = 0.0;
+    double v[6] = { 0, 0, 0, 0, 0, 0 };  // xx yy zz xy xz yz
+    for (int ee = start[i] + lane; ee < start[i + 1]; ee += 32) {
+        const int j = nbr[ee];
+        const double qj = q[j];
+        e += K[ee] * qj;
+        if (GRAD) {
+            double dx = pos[3 * j] - pix, dy = pos[3 * j + 1] - piy, dz = pos[3 * j + 2] - piz;
+            PBCUtils::minimumImageKernel(c.A, c.Ainv, dx, dy, dz);
+            const double r = sqrt(dx * dx + dy * dy + dz * dz);
+            const double f = qi * qj * dK[ee] / r;
+            g0 -= f * dx;
+            g1 -= f * dy;
+            g2 -= f * dz;
+            if (VIR) {
+                const double h = -0.5 * f;
+                v[0] += h * dx * dx; v[1] += h * dy * dy; v[2] += h * dz * dz;
+                v[3] += h * dx * dy; v[4] += h * dx * dz; v[5] += h * dy * dz;
+            }
+        }
+    }
+    for (int o = 16; o > 0; o >>= 1) {
+        e += __shfl_down_sync(FULL_MASK, e, o, GRP);
+        if (GRAD) {
+            g0 += __shfl_down_sync(FULL_MASK, g0, o, GRP);
+            g1 += __shfl_down_sync(FULL_MASK, g1, o, GRP);
+            g2 += __shfl_down_sync(FULL_MASK, g2, o, GRP);
+        }
+        if (VIR)
+            for (int a = 0; a < 6; ++a) v[a] += __shfl_down_sync(FULL_MASK, v[a], o, GRP);
+    }
+    if (lane == 0) {
+        e_atom[i] = 0.5 * qi * e;
+        if (GRAD) {
+            double r0 = 0.0, r1 = 0.0, r2 = 0.0;
+            for (int sl = 0; sl < nslice; ++sl) {
+                const size_t o = 3 * (static_cast<size_t>(sl) * N + i);
+                r0 += part[o];
+                r1 += part[o + 1];
+                r2 += part[o + 2];
+            }
+            gx[i] = g0 + r0;
+            gy[i] = g1 + r1;
+            gz[i] = g2 + r2;
+        }
+        if (VIR)
+            for (int a = 0; a < 6; ++a) v_atom[6 * static_cast<size_t>(i) + a] = v[a];
+    }
+}
+
+__global__ void k_pme_weights_skew(int N, int p, int3 K, const double* __restrict__ pos, SkewArgs c, double* __restrict__ w,
+    double* __restrict__ dw, int* __restrict__ idx)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= 3 * N) return;
+    const int a = t % 3, i = t / 3;
+    const int Ka = a == 0 ? K.x : (a == 1 ? K.y : K.z);
+    const double s = c.Ainv[a] * pos[3 * i] + c.Ainv[3 + a] * pos[3 * i + 1] + c.Ainv[6 + a] * pos[3 * i + 2];
+    const double u = s * Ka;
+    const double fl = floor(u), f = u - fl;
+    double m[12], low[12], old[12];
+    for (int j = 0; j < p; ++j) m[j] = low[j] = 0.0;
+    m[0] = f;
+    m[1] = 1.0 - f;
+    for (int n = 3; n <= p; ++n) {
+        if (n == p)
+            for (int j = 0; j < p; ++j) low[j] = m[j];
+        for (int j = 0; j < p; ++j) old[j] = m[j];
+        for (int j = 0; j < n; ++j) {
+            const double y = f + j;
+            m[j] = (y * old[j] + (n - y) * (j ? old[j - 1] : 0.0)) / (n - 1);
+        }
+    }
+    const int base = static_cast<int>(((static_cast<long long>(fl) % Ka) + Ka) % Ka);
+    const size_t o = static_cast<size_t>(t) * p;
+    for (int j = 0; j < p; ++j) {
+        w[o + j] = m[j];
+        dw[o + j] = low[j] - (j ? low[j - 1] : 0.0);
+        idx[o + j] = (base - j + Ka) % Ka;
+    }
+}
+
+__device__ __forceinline__ void pme_k_skew(int3 K, const SkewArgs& c, int x, int y, int z, double* k)
+{
+    const double TWO_PI = 6.283185307179586;
+    const double m0 = x <= K.x / 2 ? x : x - K.x;
+    const double m1 = y <= K.y / 2 ? y : y - K.y;
+    const double m2 = z <= K.z / 2 ? z : z - K.z;
+    for (int d = 0; d < 3; ++d)
+        k[d] = TWO_PI * (m0 * c.Ainv[3 * d] + m1 * c.Ainv[3 * d + 1] + m2 * c.Ainv[3 * d + 2]);
+}
+
+/// k_pme_energy_blocks with the skewed k (half spectrum z = 0 .. K_z/2 of the full complex mesh)
+__global__ void k_pme_energy_blocks_skew(int3 K, SkewArgs c, double alpha, const double* __restrict__ G, const double2* __restrict__ Q,
+    double* __restrict__ out)
+{
+    const int nzh = K.z / 2 + 1;
+    const size_t nh = static_cast<size_t>(K.x) * K.y * nzh;
+    double s[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    for (size_t g = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; g < nh; g += static_cast<size_t>(gridDim.x) * blockDim.x) {
+        const int z = static_cast<int>(g % nzh);
+        const int y = static_cast<int>((g / nzh) % K.y);
+        const int x = static_cast<int>(g / (static_cast<size_t>(nzh) * K.y));
+        if (x == 0 && y == 0 && z == 0) continue;
+        double k[3];
+        pme_k_skew(K, c, x, y, z, k);
+        const double kx = k[0], ky = k[1], kz = k[2];
+        const double mult = (z == 0 || z == K.z / 2) ? 1.0 : 2.0;
+        const double2 q = Q[(static_cast<size_t>(x) * K.y + y) * K.z + z];
+        const double ek = 0.5 * mult * G[g] * (q.x * q.x + q.y * q.y);
+        const double cc = 2.0 * (1.0 / (kx * kx + ky * ky + kz * kz) + 1.0 / (4.0 * alpha * alpha));
+        s[0] += ek;
+        s[1] += ek * (1.0 - cc * kx * kx);
+        s[2] += ek * (1.0 - cc * ky * ky);
+        s[3] += ek * (1.0 - cc * kz * kz);
+        s[4] += -ek * cc * kx * ky;
+        s[5] += -ek * cc * kx * kz;
+        s[6] += -ek * cc * ky * kz;
+    }
+    __shared__ double sh[32][7];
+    const int warp = threadIdx.x / 32, lane = threadIdx.x & 31;
+#pragma unroll
+    for (int a = 0; a < 7; ++a) {
+        double v = s[a];
+        for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(FULL_MASK, v, o, GRP);
+        if (lane == 0) sh[warp][a] = v;
+    }
+    __syncthreads();
+    if (threadIdx.x < 7) {
+        double t = 0.0;
+        for (int w = 0; w < static_cast<int>(blockDim.x / 32); ++w) t += sh[w][threadIdx.x];
+        out[7 * static_cast<size_t>(blockIdx.x) + threadIdx.x] = t;
+    }
+}
+
+template <bool GRAD>
+__global__ void k_pme_gather_skew(int N, int p, int3 K, SkewArgs c, const double2* __restrict__ pot, const double* __restrict__ q,
+    const double* __restrict__ w, const double* __restrict__ dw, const int* __restrict__ idx, double* __restrict__ part)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const int lane = threadIdx.x & 31;
+    if (i >= N) return;
+    const size_t o = static_cast<size_t>(i) * 3 * p;
+    double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+    for (int e = lane; e < p * p * p; e += 32) {
+        const int a = e / (p * p), b = (e / p) % p, d = e % p;
+        const double v = pot[(static_cast<size_t>(idx[o + a]) * K.y + idx[o + p + b]) * K.z + idx[o + 2 * p + d]].x;
+        const double wx = w[o + a], wy = w[o + p + b], wz = w[o + 2 * p + d];
+        if (GRAD) {
+            s0 += dw[o + a] * wy * wz * v;
+            s1 += wx * dw[o + p + b] * wz * v;
+            s2 += wx * wy * dw[o + 2 * p + d] * v;
+        } else {
+            s0 += wx * wy * wz * v;
+        }
+    }
+    for (int sh = 16; sh > 0; sh >>= 1) {
+        s0 += __shfl_down_sync(FULL_MASK, s0, sh, GRP);
+        if (GRAD) {
+            s1 += __shfl_down_sync(FULL_MASK, s1, sh, GRP);
+            s2 += __shfl_down_sync(FULL_MASK, s2, sh, GRP);
+        }
+    }
+    if (lane == 0) {
+        if (GRAD) {
+            for (int d = 0; d < 3; ++d)
+                part[3 * i + d] = q[i] * (s0 * K.x * c.Ainv[3 * d] + s1 * K.y * c.Ainv[3 * d + 1] + s2 * K.z * c.Ainv[3 * d + 2]);
+        } else {
+            part[i] = s0;
+        }
+    }
+}
+
 struct PmeFftAxis {
     int K;          ///< transform length
     int B;          ///< lines per workgroup
@@ -977,6 +1289,10 @@ struct GfnffEwaldHip::Impl {
     Eigen::MatrixXd pos_key;
     Eigen::VectorXd alp_key;
     CellArgs cell {};
+    // skewed cell (Dec 2026, triclinic stage 4, never compiled): reduced lattice of the EwaldSum's CellGeometry; key A_key
+    bool skew = false;
+    SkewArgs sk {};
+    double A_key[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
     DevBuf<double> pos, alp, K, dK, re[3], im[3], kw, S, Sw, x, y, part, e_atom, v_atom, g, kitems, sums;
     DevBuf<float> pf;
@@ -1068,6 +1384,60 @@ struct GfnffEwaldHip::Impl {
             return false;
         return true;
     }
+    /// Mesh of a skewed cell (Dec 2026, triclinic stage 4, never compiled): K_a from |a_a|, k = 2 pi Ainv^T m
+    /// (PmeHostOps::prepareSkewed); the statements of setupMesh() otherwise.
+    bool setupMeshSkew(const PBCUtils::CellGeometry& cg, double a, double volume)
+    {
+        int Kd[3];
+        for (int d = 0; d < 3; ++d) Kd[d] = fftSize(static_cast<int>(std::ceil(cg.len[d] / spacing)));
+        mesh = make_int3(Kd[0], Kd[1], Kd[2]);
+        const int nzh = Kd[2] / 2 + 1;
+        mesh_n = static_cast<size_t>(Kd[0]) * Kd[1] * Kd[2];
+        mesh_half = static_cast<size_t>(Kd[0]) * Kd[1] * nzh;
+        const double PI_ = 3.14159265358979323846;
+        std::vector<double> mp(order, 0.0);  // M_p(j), j = 0..p-1
+        mp[0] = 0.0;
+        mp[1] = 1.0;
+        for (int n = 3; n <= order; ++n) {
+            std::vector<double> old = mp;
+            for (int j = 0; j < n; ++j) mp[j] = (j * old[j] + (n - j) * (j ? old[j - 1] : 0.0)) / (n - 1);
+        }
+        std::vector<double> b2[3];
+        for (int d = 0; d < 3; ++d) {
+            b2[d].resize(Kd[d]);
+            for (int m_ = 0; m_ < Kd[d]; ++m_) {
+                std::complex<double> s(0.0, 0.0);
+                for (int j = 0; j + 1 < order; ++j) s += mp[j + 1] * std::polar(1.0, 2.0 * PI_ * m_ * j / Kd[d]);
+                b2[d][m_] = std::norm(s);
+            }
+        }
+        std::vector<double> gh(mesh_half, 0.0);
+        for (int x_ = 0; x_ < Kd[0]; ++x_)
+            for (int y_ = 0; y_ < Kd[1]; ++y_)
+                for (int z_ = 0; z_ < nzh; ++z_) {
+                    if (!x_ && !y_ && !z_) continue;
+                    const double m0 = x_ <= Kd[0] / 2 ? x_ : x_ - Kd[0];
+                    const double m1 = y_ <= Kd[1] / 2 ? y_ : y_ - Kd[1];
+                    const double m2 = z_ <= Kd[2] / 2 ? z_ : z_ - Kd[2];
+                    double k[3];
+                    for (int c = 0; c < 3; ++c)
+                        k[c] = 2.0 * PI_ * (m0 * cg.Ainv[3 * c] + m1 * cg.Ainv[3 * c + 1] + m2 * cg.Ainv[3 * c + 2]);
+                    const double k2 = k[0] * k[0] + k[1] * k[1] + k[2] * k[2];
+                    gh[(static_cast<size_t>(x_) * Kd[1] + y_) * nzh + z_] = 4.0 * PI_ / volume * std::exp(-k2 / (4.0 * a * a)) / k2
+                        / (b2[0][x_] * b2[1][y_] * b2[2][z_]);
+                }
+        if (!fft.setup(Kd)) {
+            err = "GfnffEwaldHip: " + fft.err;
+            valid = false;
+            return false;
+        }
+        if (!ck(G.ensure(mesh_half), "alloc PME influence") || !ck(mesh_c.ensure(mesh_n), "alloc PME mesh")
+            || !ck(mesh_i.ensure(mesh_n), "alloc PME mesh")
+            || !ck(hipMemcpyAsync(G.p, gh.data(), mesh_half * sizeof(double), hipMemcpyHostToDevice, stream), "upload PME influence")
+            || !ck(hipStreamSynchronize(stream), "PME influence sync"))
+            return false;
+        return true;
+    }
     /// mesh_c (real part) <- potential mesh of the device vector x; qmax = max |x_i| (sets the fixed-point scale);
     /// items: energy and virial sums of the half spectrum into kitems (7 per block)
     bool reciprocal(double qmax, bool items)
@@ -1083,7 +1453,9 @@ struct GfnffEwaldHip::Impl {
             valid = false;
             return false;
         }
-        if (items)
+        if (items && skew)
+            k_pme_energy_blocks_skew<<<PME_EBLOCKS, 256, 0, stream>>>(mesh, sk, alpha, G.p, mesh_c.p, kitems.p);
+        else if (items)
             k_pme_energy_blocks<<<PME_EBLOCKS, 256, 0, stream>>>(mesh, cell, alpha, G.p, mesh_c.p, kitems.p);
         k_pme_mul<<<mg, 256, 0, stream>>>(mesh, G.p, mesh_c.p);
         if (!fft.exec(mesh_c.p, true, stream)) {
@@ -1173,7 +1545,13 @@ bool GfnffEwaldHip::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
     }
     const curcuma::ewald::EwaldParameters& par = ew.parameters();
     const PBCUtils::OrthoCell& cell = ew.cell();
-    const bool same_setup = I.valid && I.N == N && I.alpha == par.alpha && I.r_cut == par.r_cut && I.k_max == par.k_max
+    // Dec 2026 (triclinic stage 4, never compiled): a skewed EwaldSum carries an inactive OrthoCell; key = reduced lattice
+    const bool skew = ew.isSkewed();
+    const PBCUtils::CellGeometry& cg = ew.cellGeometry();
+    bool same_cell = (skew == I.skew);
+    for (int e = 0; e < 9 && same_cell && skew; ++e)
+        same_cell = (I.A_key[e] == cg.A[e]);
+    const bool same_setup = I.valid && same_cell && I.N == N && I.alpha == par.alpha && I.r_cut == par.r_cut && I.k_max == par.k_max
         && I.L[0] == cell.L[0] && I.L[1] == cell.L[1] && I.L[2] == cell.L[2] && I.nk == ew.numberOfKVectors();
     if (same_setup) {
         bool same = true;
@@ -1191,7 +1569,7 @@ bool GfnffEwaldHip::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
     I.valid = false;
     I.begin();
     if (!same_setup && I.pme) {   // Dec 17, 2026: mesh, influence function, FFT tables; no k tables or phase table
-        if (!I.setupMesh(cell, par.alpha, ew.volume()))
+        if (!(skew ? I.setupMeshSkew(cg, par.alpha, ew.volume()) : I.setupMesh(cell, par.alpha, ew.volume())))
             return false;
         I.nk = ew.numberOfKVectors();
         I.N = N;
@@ -1278,6 +1656,17 @@ bool GfnffEwaldHip::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
                 || !I.ck(I.im[a].ensure(static_cast<size_t>(I.nmax[a] + 1) * N), "alloc phase table"))
                 return false;
     }
+    if (!same_setup) {   // Dec 2026 (triclinic stage 4, never compiled)
+        I.skew = skew;
+        if (skew) {
+            for (int e = 0; e < 9; ++e) {
+                I.sk.A[e] = cg.A[e];
+                I.sk.Ainv[e] = cg.Ainv[e];
+                I.A_key[e] = cg.A[e];
+            }
+            I.sk.rc2 = par.r_cut * par.r_cut;
+        }
+    }
     // positions atom-major (x y z per atom), widths
     for (int i = 0; i < N; ++i)
         for (int a = 0; a < 3; ++a)
@@ -1288,8 +1677,11 @@ bool GfnffEwaldHip::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
     if (!I.ck(hipMemcpyAsync(I.alp.p, alp_h.data(), N * sizeof(double), hipMemcpyHostToDevice, I.stream), "upload alp"))
         return false;
     I.mark(same_setup ? "upload" : "setup+upload");
-    k_ew_wrapf<<<(3 * N + 255) / 256, 256, 0, I.stream>>>(N, I.pos.p, I.cell, I.pf.p);
-    {   // Dec 17, 2026 (as CUDA): cells of edge >= r_cut + margin; fewer than three along an axis: all-pairs search.
+    if (!skew)
+        k_ew_wrapf<<<(3 * N + 255) / 256, 256, 0, I.stream>>>(N, I.pos.p, I.cell, I.pf.p);
+    if (skew) {   // Dec 2026 (triclinic stage 4): exact FP64 all-pairs search, no cell list
+        I.ncells = make_int3(0, 0, 0);
+    } else {   // Dec 17, 2026 (as CUDA): cells of edge >= r_cut + margin; fewer than three along an axis: all-pairs search.
         // Unlike CUDA, 3 x 3 x 3 also takes the all-pairs search: the 27-cell stencil is then the whole box, nothing is
         // pruned and only the row sort is added (24000 atoms, direct sum: list 26.4 ms with cells vs 4.7 ms without).
         const double edge = par.r_cut + 0.10;
@@ -1310,7 +1702,9 @@ bool GfnffEwaldHip::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
         k_ew_cell_start<<<(ncell + 256) / 256, 256, 0, I.stream>>>(N, ncell, I.cid_sorted.p, I.cell_start.p);
         k_ew_cells<false><<<(N + 1 + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.ncells, I.cell_start.p, I.atom_sorted.p,
             I.count.p, nullptr, nullptr, nullptr);
-    } else
+    } else if (skew)
+        k_ew_count_skew<<<(N + 1 + 7) / 8, 256, 0, I.stream>>>(N, I.pos.p, I.sk, I.count.p);
+    else
         k_ew_count<<<(N + 1 + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.count.p);
     size_t tmp_bytes = 0;
     if (!I.ck(hipcub::DeviceScan::ExclusiveSum(nullptr, tmp_bytes, I.count.p, I.start.p, N + 1, I.stream), "scan size")
@@ -1350,15 +1744,24 @@ bool GfnffEwaldHip::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
             cell_fill = true;
         }
     }
-    if (!cell_fill)
+    if (!cell_fill && skew)
+        k_ew_fill_skew<<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.pos.p, I.sk, I.start.p, I.nbr.p, I.owner.p);
+    else if (!cell_fill)
         k_ew_fill<<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.start.p, I.nbr.p, I.owner.p);
     I.mark("list");
-    if (total > 0)
+    if (total > 0 && skew)
+        k_ew_kernel_skew<<<static_cast<unsigned>((total + 255) / 256), 256, 0, I.stream>>>(total, I.pos.p, I.alp.p, I.sk, I.alpha,
+            I.owner.p, I.nbr.p, I.K.p, I.dK.p);
+    else if (total > 0)
         k_ew_kernel<<<static_cast<unsigned>((total + 255) / 256), 256, 0, I.stream>>>(total, I.pos.p, I.alp.p, I.cell, I.alpha,
             I.owner.p, I.nbr.p, I.K.p, I.dK.p);
     I.mark("fill");
-    if (I.pme)
+    if (I.pme && skew)
+        k_pme_weights_skew<<<(3 * N + 127) / 128, 128, 0, I.stream>>>(N, I.order, I.mesh, I.pos.p, I.sk, I.w.p, I.dw.p, I.midx.p);
+    else if (I.pme)
         k_pme_weights<<<(3 * N + 127) / 128, 128, 0, I.stream>>>(N, I.order, I.mesh, I.pos.p, I.cell, I.w.p, I.dw.p, I.midx.p);
+    else if (skew)
+        k_ew_phase_skew<<<(3 * N + 127) / 128, 128, 0, I.stream>>>(N, I.pos.p, I.sk, I.phases());
     else
         k_ew_phase<<<(3 * N + 127) / 128, 128, 0, I.stream>>>(N, I.pos.p, I.cell, I.phases());
     if (!I.ck(hipGetLastError(), "launch") || !I.ck(hipStreamSynchronize(I.stream), "build sync"))
@@ -1406,7 +1809,10 @@ bool GfnffEwaldHip::potentials(const Eigen::VectorXd& xin, Eigen::VectorXd& yout
     if (I.pme) {
         if (!I.reciprocal(xin.cwiseAbs().maxCoeff(), false))
             return false;
-        k_pme_gather<false><<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.order, I.mesh, I.cell, I.mesh_c.p, nullptr, I.w.p, I.dw.p, I.midx.p, I.part.p);
+        if (I.skew)
+            k_pme_gather_skew<false><<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.order, I.mesh, I.sk, I.mesh_c.p, nullptr, I.w.p, I.dw.p, I.midx.p, I.part.p);
+        else
+            k_pme_gather<false><<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.order, I.mesh, I.cell, I.mesh_c.p, nullptr, I.w.p, I.dw.p, I.midx.p, I.part.p);
         I.mark("pme");
     } else {
         I.structureFactors(I.x.p);
@@ -1457,18 +1863,32 @@ bool GfnffEwaldHip::evaluate(const Eigen::VectorXd& qin, curcuma::ewald::EwaldEn
     if (I.pme) {
         if (!I.reciprocal(qin.cwiseAbs().maxCoeff(), true))
             return false;
-        if (want_g)
+        if (want_g && I.skew)
+            k_pme_gather_skew<true><<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.order, I.mesh, I.sk, I.mesh_c.p, I.x.p, I.w.p, I.dw.p, I.midx.p, I.part.p);
+        else if (want_g)
             k_pme_gather<true><<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.order, I.mesh, I.cell, I.mesh_c.p, I.x.p, I.w.p, I.dw.p, I.midx.p, I.part.p);
     } else
         I.structureFactors(I.x.p);
-    if (want_g && !I.pme)
+    if (want_g && !I.pme && I.skew)   // Dec 2026 (triclinic stage 4): per-k Cartesian k
+        k_ew_kpass_grad_skew<<<dim3((N + KPASS_ATOMS - 1) / KPASS_ATOMS, I.nslice), KPASS_ATOMS, 0, I.stream>>>(
+            N, I.kargs(), I.phases(), I.Sw.p, I.x.p, I.nslice, I.part.p);
+    else if (want_g && !I.pme)
         k_ew_kpass<true><<<dim3((N + KPASS_ATOMS - 1) / KPASS_ATOMS, I.nslice), KPASS_ATOMS, 0, I.stream>>>(
             N, I.kargs(), I.phases(), I.Sw.p, I.x.p, I.nslice, I.part.p);
     const dim3 rg((N + 7) / 8), rb(256);
     double* gx = I.g.p;
     double* gy = I.g.p + N;
     double* gz = I.g.p + 2 * static_cast<size_t>(N);
-    if (want_v)
+    if (I.skew && want_v)
+        k_ew_real_eg_skew<true, true><<<rg, rb, 0, I.stream>>>(N, I.pos.p, I.sk, I.start.p, I.nbr.p, I.K.p, I.dK.p, I.x.p,
+            I.nslice, I.part.p, I.e_atom.p, gx, gy, gz, I.v_atom.p);
+    else if (I.skew && want_g)
+        k_ew_real_eg_skew<true, false><<<rg, rb, 0, I.stream>>>(N, I.pos.p, I.sk, I.start.p, I.nbr.p, I.K.p, I.dK.p, I.x.p,
+            I.nslice, I.part.p, I.e_atom.p, gx, gy, gz, I.v_atom.p);
+    else if (I.skew)
+        k_ew_real_eg_skew<false, false><<<rg, rb, 0, I.stream>>>(N, I.pos.p, I.sk, I.start.p, I.nbr.p, I.K.p, I.dK.p, I.x.p,
+            I.nslice, I.part.p, I.e_atom.p, gx, gy, gz, I.v_atom.p);
+    else if (want_v)
         k_ew_real_eg<true, true><<<rg, rb, 0, I.stream>>>(N, I.pos.p, I.cell, I.start.p, I.nbr.p, I.K.p, I.dK.p, I.x.p,
             I.nslice, I.part.p, I.e_atom.p, gx, gy, gz, I.v_atom.p);
     else if (want_g)
