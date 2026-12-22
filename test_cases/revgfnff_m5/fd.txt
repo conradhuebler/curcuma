@@ -1,0 +1,6 @@
+old t.xyz cpu N=20 rc=0 coords=60 max|g-FD| = 4.06e-04 Eh/A
+new t.xyz cpu N=20 rc=0 coords=60 max|g-FD| = 8.81e-09 Eh/A
+old t.xyz cpu N=16 rc=0 coords=48 max|g-FD| = 4.26e-05 Eh/A
+new t.xyz cpu N=16 rc=0 coords=48 max|g-FD| = 1.09e-08 Eh/A
+old t.xyz cpu N=30 rc=0 coords=90 max|g-FD| = 2.72e-04 Eh/A
+new t.xyz cpu N=30 rc=0 coords=90 max|g-FD| = 1.08e-08 Eh/A

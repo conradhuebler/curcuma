@@ -1,0 +1,44 @@
+OLD binary non-zero rc/NaN: gmtkn55 ALK8/li4_me4 ['opt'] opt gnorm old/new 0.000707 5.5e-05
+OLD binary non-zero rc/NaN: gmtkn55 RSE43/P22 ['opt'] opt gnorm old/new 0.000828 1.1e-05
+molecule                              N   itO   itN    dE_opt   drift_o   drift_n    dEp[0]    dEp[1]  max|dEp| ok
+gmtkn55 ALK8/li4_me4                 20    16    16  -8.2e-05  -8.2e-04   7.3e-05   0.0e+00  -1.2e-04   3.3e-03 True
+gmtkn55 ALK8/li3_me                   7    35    35  -1.5e-05  -7.5e-05  -4.5e-05   0.0e+00  -2.4e-05   8.9e-04 True
+gmtkn55 ALK8/li2_ch4                  7    35    38  -9.0e-06  -1.5e-04  -1.6e-05   0.0e+00  -1.9e-05   1.8e-03 True
+gmtkn55 G21EA/EA_10                   4     8     8  -1.4e-05  -2.8e-05   1.1e-05   0.0e+00  -2.0e-05   7.7e-04 True
+gmtkn55 YBDE18/nf3-ch2                7    17    19  -3.1e-05   1.9e-05  -3.5e-05   0.0e+00  -1.1e-05   6.9e-04 False
+gmtkn55 RSE43/P22                     7    12    15  -1.0e-05   1.1e-04   3.4e-05   0.0e+00  -7.0e-06   2.9e-04 True
+gmtkn55 AL2X6/al2me6                 26    59    59  -6.0e-06   1.1e-04   9.2e-05   0.0e+00  -6.0e-06   2.6e-05 True
+gmtkn55 IL16/231                     19   103   103  -4.0e-06   5.7e-05   2.1e-05   0.0e+00  -4.0e-06   2.8e-05 True
+gmtkn55 IL16/230                     19   332   332  -5.0e-06   5.2e-05   1.8e-05   0.0e+00  -4.0e-06   7.0e-05 True
+gmtkn55 INV24/BN_Corannulene         30    96   103  -6.0e-06   1.2e-04   1.4e-04   0.0e+00  -2.0e-06   9.3e-05 True
+gmtkn55 INV24/BN_Corannulene_TS      30    33    34  -5.0e-06   1.4e-04   1.2e-04   0.0e+00  -4.0e-06   3.8e-05 True
+gmtkn55 AL2X6/al2me5                 23    84    83  -3.0e-06   5.0e-05   4.1e-05   0.0e+00  -3.0e-06   1.4e-05 True
+gmtkn55 MB16-43/33                   16   141   145  -3.0e-06  -1.5e-04  -7.9e-05   0.0e+00  -1.0e-06   1.6e-04 True
+gmtkn55 MB16-43/03                   16   101   101  -2.0e-06  -5.4e-05  -7.5e-05   0.0e+00  -2.0e-06   2.2e-05 False
+gmtkn55 BHDIV10/ts4                  11    68    74  -2.0e-06  -1.8e-05  -2.9e-05   0.0e+00  -2.0e-06   6.9e-05 False
+gmtkn55 NBPRC/bz                     12     8     7  -2.0e-06   4.5e-05   2.5e-05   0.0e+00  -1.0e-06   5.8e-05 True
+gmtkn55 INV24/BN_Sumanene            33    82    83  -2.0e-06   6.5e-05   8.6e-05   0.0e+00  -1.0e-06   5.0e-05 False
+gmtkn55 INV24/BN_Sumanene_TS         33    24    24  -1.0e-06   6.0e-05   9.5e-05   0.0e+00  -2.0e-06   4.5e-05 False
+s30lci 29/AB                        122   339   335   0.0e+00   3.3e-04   3.2e-04   0.0e+00   0.0e+00   1.3e-05 True
+gmtkn55 W4-11/clcn                    3     5     6   0.0e+00   2.0e-06   3.0e-06   0.0e+00  -1.0e-06   5.0e-06 True
+gmtkn55 MB16-43/20                   16   310   319   0.0e+00  -1.0e-05  -1.0e-05   0.0e+00   0.0e+00   2.1e-05 True
+gmtkn55 YBDE18/nme3-ch2              16    35    35  -1.0e-06   2.6e-05   2.6e-05   0.0e+00   0.0e+00   4.0e-06 True
+gmtkn55 YBDE18/nh3-ch2                7    17    17   0.0e+00   2.8e-05   2.9e-05   0.0e+00   0.0e+00   2.0e-06 True
+gmtkn55 BHROT27/methylamine_st        7    16    16   0.0e+00   3.0e-06   4.0e-06   0.0e+00   0.0e+00   3.0e-06 True
+gmtkn55 BHROT27/methylamine_ecl       7    40    41   0.0e+00   1.3e-05   1.5e-05   0.0e+00   0.0e+00   4.0e-06 True
+gmtkn55 ISOL24/i19e                  36   133   132   1.0e-06   9.6e-05   9.7e-05   0.0e+00   0.0e+00   1.0e-06 True
+affected n=26, all criteria pass: 21; failures per criterion: {'1': [], '2': ['gmtkn55 YBDE18/nf3-ch2', 'gmtkn55 MB16-43/03', 'gmtkn55 BHDIV10/ts4', 'gmtkn55 INV24/BN_Sumanene', 'gmtkn55 INV24/BN_Sumanene_TS'], '3': [], '4': []}
+opt |dE|  median 3.00e-06 max 8.20e-05
+opt iters equal: 11 of 26
+step-1 |dEpot| median 2.00e-06 max 1.16e-04
+max over run |dEpot| median 4.50e-05 max 3.29e-03
+drift old |d| median 5.70e-05 max 8.19e-04 | new median 3.50e-05 max 3.21e-04
+controls n=5:
+   ('gmtkn55 IDISP/antdimer', True, True, True, (201, 201))
+   ('gmtkn55 MCONF/38', True, True, True, (201, 201))
+   ('gmtkn55 UPU23/6p', True, True, True, (201, 201))
+   ('gmtkn55 Amino20x4/GLN_xap', True, True, True, (201, 201))
+   ('gmtkn55 S66/30A', True, True, True, (201, 201))
+# opt iterations new - old, n=26: [-4, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 3, 3, 4, 6, 7, 9]
+# opt E new - old (Eh), n=26: min -8.2e-05 max 1.0e-06
+# controls opt E/iters: [(-10.122283, 22), (-6.144929, 117), (-11.684778, 229), (-4.9227, 131), (-2.36481, 5)]
