@@ -53,12 +53,25 @@
  *    analytic tensor, relative 1e-6 per component (the isotropic criterion of test_pbc_virial); pair or triple list
  *    events inside the stencil are reported.
  *
+ * Stage 3 (Dec 2026): CPU smooth PME in skewed cells (T8).
+ * T8 (a) PmeHostOps against the direct Ewald sum of the same EwaldSum (pair + reciprocal energy, gradient, virial) on
+ *    300 Gaussian charges in the skewed cell (60,0,0), (30,56,0), (0,0,54) Bohr and, as the reference accuracy, on
+ *    the box (60,112,54) with two copies; the skewed error must not exceed 3 times the box error plus 1e-12 and must
+ *    fall when the mesh is refined (spacing 1.0 -> 0.5 Bohr, order 8);
+ *    (b) the PME energy's own gradient against its Richardson FD (h 1e-3, 5e-4 Bohr), 1e-9 Eh/Bohr: checks the chain
+ *    rule through Ainv independently of the mesh error; (c) the PME virial against strain derivatives of the PME
+ *    energy (six strains, spacing 0.97 Bohr and the reduction matrix kept, so that the mesh stays fixed; Richardson of
+ *    1e-5 and 2e-5), relative 1e-7;
+ *    (d) full GFN-FF with pme true on the skewed water cell: Richardson FD of the assembled gradient 1e-8 Eh/A and the
+ *    energy against pme false (mesh error, printed, limit 1e-5 Eh); 1 and 4 threads equal to 1e-12 Eh.
+ *
  * Geometries: registry "H2O_dimer" (one water of it) and "caffeine", rotated and placed by a fixed seed.
  * Exit 0 when every check passes; each failure prints one line starting with FAIL.
  */
 #include "src/core/curcuma_logger.h"
 #include "src/core/energy_calculators/ff_methods/ewald.h"
 #include "src/core/energy_calculators/ff_methods/gfnff.h"
+#include "src/core/energy_calculators/ff_methods/pme.h"
 #include "src/core/molecule.h"
 #include "src/core/units.h"
 #include "src/tools/cell_geometry.h"
@@ -1029,14 +1042,6 @@ static void testT6()
         const double relg = maxAbs(a.grad, b.grad) / std::max(1e-300, a.grad.cwiseAbs().maxCoeff());
         check(a.ok && b.ok && rel < 1e-11 && relg < 1e-11, "T6d box with dev_cell_general and Ewald: max relative term difference " + sci(rel) + ", gradient " + sci(relg) + " (limit 1e-11)");
     }
-    // (e) pme with a skewed cell is refused until stage 3
-    {
-        json p = json::object();
-        p["pme"] = true;
-        std::string err;
-        const Result r = runOnce(packCell(triclinicG(), 10, 0, 3), ewaldConfig(1, p), false, &err);
-        check(!r.ok && err.find("pme") != std::string::npos, "T6e pme with a skewed cell is refused (" + err.substr(0, 60) + "...)");
-    }
 }
 
 /// Energy terms and the analytic virial (model derivative, FFVirialComponents::total()) of one fresh instance
@@ -1136,6 +1141,206 @@ static void testT7()
     strainCheck("orthorhombic box 44 Bohr", box, ewaldConfig(1, fixed), { { 0, 1 }, { 0, 2 }, { 1, 2 } });
 }
 
+// ---------------------------------------------------------------------------------------------
+// T8: CPU PME in skewed cells (Claude Generated, Dec 2026, triclinic stage 3)
+struct PmeCmp {
+    double de = 0.0, dg = 0.0, dv = 0.0;  // relative deviations from the direct sum
+};
+static PmeCmp pmeVsEwald(const curcuma::ewald::EwaldSum& ew, const Eigen::MatrixXd& pos, const Eigen::VectorXd& q, const Eigen::VectorXd& alp,
+    double spacing, int order, int threads = 1)
+{
+    using namespace curcuma::ewald;
+    PmeHostOps pme(spacing, order);
+    pme.setThreads(threads);
+    pme.prepare(ew, pos, alp);
+    EwaldEnergyTerms tp;
+    Eigen::MatrixXd gp;
+    Eigen::Matrix3d vp;
+    pme.evaluate(q, tp, &gp, &vp);
+    // direct sum, same pieces
+    EwaldGeometryCache cache;
+    ew.buildGeometryCache(pos, &alp, cache, size_t(1) << 32);
+    EwaldResult rd;
+    rd.gradient = Eigen::MatrixXd::Zero(pos.rows(), 3);
+    ew.realSpaceRangeCached(cache, q, 0, static_cast<int>(cache.pairs.size()), true, false, rd);
+    ew.reciprocalRange(cache.table, q, 0, ew.numberOfKVectors(), true, false, rd);
+    Eigen::Matrix3d vd = Eigen::Matrix3d::Zero();
+    ew.realSpaceVirialRange(cache, q, 0, static_cast<int>(cache.pairs.size()), vd);
+    ew.reciprocalVirialRange(cache.table, q, 0, ew.numberOfKVectors(), vd);
+    PmeCmp c;
+    const double ed = rd.terms.real + rd.terms.reciprocal, ep = tp.real + tp.reciprocal;
+    c.de = std::abs(ep - ed) / std::abs(ed);
+    c.dg = (gp - rd.gradient).cwiseAbs().maxCoeff() / rd.gradient.cwiseAbs().maxCoeff();
+    c.dv = (vp - vd).cwiseAbs().maxCoeff() / vd.cwiseAbs().maxCoeff();
+    return c;
+}
+
+static double pmeEnergy(const curcuma::ewald::EwaldSum& ew, const Eigen::MatrixXd& pos, const Eigen::VectorXd& q, const Eigen::VectorXd& alp,
+    double spacing, int order, Eigen::MatrixXd* grad = nullptr, Eigen::Matrix3d* vir = nullptr)
+{
+    curcuma::ewald::PmeHostOps pme(spacing, order);
+    pme.prepare(ew, pos, alp);
+    curcuma::ewald::EwaldEnergyTerms t;
+    pme.evaluate(q, t, grad, vir);
+    return t.real + t.reciprocal;
+}
+
+static void testT8()
+{
+    using curcuma::ewald::EwaldSum;
+    std::printf("\n== T8: CPU PME in skewed cells ==\n");
+    const double Lx = 60.0, Ly = 56.0, Lz = 54.0;
+    Eigen::Matrix3d S = Eigen::Matrix3d::Zero();
+    S(0, 0) = Lx;
+    S(0, 1) = 0.5 * Lx;
+    S(1, 1) = Ly;
+    S(2, 2) = Lz;
+    const PBCUtils::CellGeometry gs = geomOf(S), gb = geomOf(Eigen::Vector3d(Lx, 2.0 * Ly, Lz).asDiagonal());
+    Eigen::MatrixXd pos;
+    Eigen::VectorXd q, alp;
+    const int N = 300;
+    randomCharges(N, S, 15, pos, q, alp);
+    Eigen::MatrixXd pos2(2 * N, 3);
+    Eigen::VectorXd q2(2 * N), alp2(2 * N);
+    for (int c = 0; c < 2; ++c) {
+        pos2.middleRows(c * N, N) = pos.rowwise() + c * S.col(1).transpose();
+        q2.segment(c * N, N) = q;
+        alp2.segment(c * N, N) = alp;
+    }
+    const double tol = 1e-12, s = std::sqrt(-std::log(tol)), rc = 14.0, al = s / rc;
+    const EwaldSum es(gs, al, rc, 2.0 * al * s), eb(gb, al, rc, 2.0 * al * s);
+    // (a)
+    PmeCmp cs[2], cb[2];
+    const double sp[2] = { 1.0, 0.5 };
+    for (int k = 0; k < 2; ++k) {
+        cs[k] = pmeVsEwald(es, pos, q, alp, sp[k], 8);
+        cb[k] = pmeVsEwald(eb, pos2, q2, alp2, sp[k], 8);
+        std::printf("     spacing %.2f Bohr, order 8: PME vs direct Ewald, skewed E %.2e G %.2e Xi %.2e | box E %.2e G %.2e Xi %.2e (relative)\n", sp[k],
+            cs[k].de, cs[k].dg, cs[k].dv, cb[k].de, cb[k].dg, cb[k].dv);
+    }
+    const bool within = cs[1].de <= 3.0 * cb[1].de + 1e-12 && cs[1].dg <= 3.0 * cb[1].dg + 1e-12 && cs[1].dv <= 3.0 * cb[1].dv + 1e-12;
+    const bool falls = cs[1].de < cs[0].de && cs[1].dg < cs[0].dg && cs[1].dv < cs[0].dv;
+    check(es.isSkewed() && within && falls,
+        "T8a skewed PME error at spacing 0.5 within 3x the box error + 1e-12 (E " + sci(cs[1].de) + " vs " + sci(cb[1].de) + ", G " + sci(cs[1].dg) + " vs " + sci(cb[1].dg)
+            + ", Xi " + sci(cs[1].dv) + " vs " + sci(cb[1].dv) + ") and falling with the mesh");
+    {
+        const PmeCmp c4 = pmeVsEwald(es, pos, q, alp, 0.5, 8, 4);
+        check(std::abs(c4.de - cs[1].de) < 1e-12 && std::abs(c4.dg - cs[1].dg) < 1e-12, "T8a 4 threads give the 1-thread PME result (|dE rel| " + sci(std::abs(c4.de - cs[1].de)) + ")");
+    }
+    // (b) the PME energy's own gradient
+    {
+        Eigen::MatrixXd g;
+        pmeEnergy(es, pos, q, alp, 1.0, 6, &g);
+        double err = 0.0, gm = 0.0;
+        const double hs[2] = { 1e-3, 5e-4 };
+        for (int i = 0; i < 8; ++i)
+            for (int k = 0; k < 3; ++k) {
+                double fd[2];
+                for (int hi = 0; hi < 2; ++hi) {
+                    Eigen::MatrixXd pp = pos, pm = pos;
+                    pp(i, k) += hs[hi];
+                    pm(i, k) -= hs[hi];
+                    fd[hi] = (pmeEnergy(es, pp, q, alp, 1.0, 6) - pmeEnergy(es, pm, q, alp, 1.0, 6)) / (2.0 * hs[hi]);
+                }
+                err = std::max(err, std::abs((4.0 * fd[1] - fd[0]) / 3.0 - g(i, k)));
+                gm = std::max(gm, std::abs(g(i, k)));
+            }
+        check(err < 1e-9 && gm > 1e-6, "T8b PME gradient vs Richardson FD of the PME energy (skewed, spacing 1, order 6): " + sci(err) + " Eh/Bohr (limit 1e-9, max |g| " + sci(gm) + ")");
+    }
+    // (c) PME virial vs strain derivatives of the PME energy. The mesh K_a = fftSize(ceil(|a_a| / spacing)) must not
+    // change under the strain: with spacing 1 Bohr the lengths 60 and 54 Bohr sit exactly on a step of ceil() (first run:
+    // xx, xy, zz off by 0.9), so the spacing is 0.97 Bohr (|a_a| / 0.97 = 61.9, 65.5, 55.7). The strained cells keep the
+    // reduction matrix M (rescaleCellGeometry, the barostat path): S has a reduction tie (|a_1| = |a_1 - a_0|), so a fresh
+    // reduction picks another basis for +h and -h of the xy shear and the mesh, hence the PME energy, changes (xy off by 0.43)
+    {
+        const double kSp = 0.97;
+        Eigen::Matrix3d X;
+        pmeEnergy(es, pos, q, alp, kSp, 6, nullptr, &X);
+        double worst = 0.0;
+        const char* ax = "xyz";
+        std::string msg;
+        for (int a = 0; a < 3; ++a)
+            for (int b = a; b < 3; ++b) {
+                Eigen::Matrix3d U = Eigen::Matrix3d::Zero();
+                if (a == b)
+                    U(a, a) = 1.0;
+                else
+                    U(a, b) = U(b, a) = 0.5;
+                double fd[2];
+                const double hs[2] = { 1e-5, 2e-5 };
+                for (int hi = 0; hi < 2; ++hi) {
+                    double e[2];
+                    for (int sg = 0; sg < 2; ++sg) {
+                        const Eigen::Matrix3d F = Eigen::Matrix3d::Identity() + (sg ? -1.0 : 1.0) * hs[hi] * U;
+                        std::string err2;
+                        const PBCUtils::CellGeometry g2 = PBCUtils::rescaleCellGeometry(gs, F * S, err2);
+                        const EwaldSum e2(g2, al, rc, 2.0 * al * s);
+                        const Eigen::MatrixXd p2 = (F * pos.transpose()).transpose();
+                        e[sg] = pmeEnergy(e2, p2, q, alp, kSp, 6);
+                    }
+                    fd[hi] = -(e[0] - e[1]) / (2.0 * hs[hi]);
+                }
+                const double rich = (4.0 * fd[0] - fd[1]) / 3.0;
+                const double rel = std::abs(rich - 0.5 * (X(a, b) + X(b, a))) / std::max(std::abs(rich), 1e-6 * X.cwiseAbs().maxCoeff());
+                worst = std::max(worst, rel);
+                msg += std::string(" ") + ax[a] + ax[b] + " " + sci(rel);
+            }
+        check(worst < 1e-7, "T8c PME virial vs strain FD of the PME energy (skewed, fixed mesh):" + msg + " (limit 1e-7)");
+    }
+    // (d) full GFN-FF with pme on the skewed water cell
+    {
+        const Eigen::Matrix3d G = triclinicG();
+        Mol m = packCell(G, 100, 0, 81);
+        json pm = json::object();
+        pm["coulomb_ewald"] = true;
+        pm["pme"] = true;
+        pm["eeq_ewald_tol"] = 1e-13;
+        pm["hb_update_force_every"] = 0;
+        json direct = pm;
+        direct["pme"] = false;
+        Instance ip(m, config(1, pm)), id(m, config(1, direct)), ip4(m, config(4, pm));
+        check(ip.ok && id.ok && ip4.ok, "T8d init (" + ip.error + id.error + ip4.error + ")");
+        if (!ip.ok || !id.ok || !ip4.ok)
+            return;
+        const Result rp = ip.evaluate(m.m_geometry, true), rd = id.evaluate(m.m_geometry, true), rp4 = ip4.evaluate(m.m_geometry, true);
+        const double dE = std::abs(rp.t.v[0] - rd.t.v[0]);
+        check(dE < 1e-5, "T8d GFN-FF pme vs direct Ewald on the skewed cell: |dE| " + sci(dE) + " Eh (mesh error, limit 1e-5), max |dG| " + sci(maxAbs(rp.grad, rd.grad)) + " Eh/Bohr");
+        check(std::abs(rp.t.v[0] - rp4.t.v[0]) < 1e-12 && maxAbs(rp.grad, rp4.grad) < 1e-12,
+            "T8d pme 4 threads vs 1: " + sci(std::abs(rp.t.v[0] - rp4.t.v[0])) + " Eh, " + sci(maxAbs(rp.grad, rp4.grad)) + " Eh/Bohr (limit 1e-12)");
+        const Eigen::Matrix3d Gi = G.inverse();
+        std::vector<std::pair<double, int>> dist;
+        for (int i = 0; i < m.m_number_atoms; ++i) {
+            const Eigen::Vector3d sfr = Gi * m.m_geometry.row(i).transpose();
+            double dmin = 1e300;
+            for (int k = 0; k < 3; ++k) {
+                const double f = sfr[k] - std::floor(sfr[k]);
+                dmin = std::min({ dmin, f / Gi.row(k).norm(), (1.0 - f) / Gi.row(k).norm() });
+            }
+            dist.push_back({ dmin, i });
+        }
+        std::sort(dist.begin(), dist.end());
+        double err_rich = 0.0, gmax = 0.0;
+        const double hs[2] = { 2e-4, 1e-4 };
+        for (int sidx = 0; sidx < 8; ++sidx) {
+            const int a = dist[sidx].second;
+            for (int k = 0; k < 3; ++k) {
+                double fd[2];
+                for (int hi = 0; hi < 2; ++hi) {
+                    Geometry gp = m.m_geometry, gm = m.m_geometry;
+                    gp(a, k) += hs[hi];
+                    gm(a, k) -= hs[hi];
+                    fd[hi] = (ip.evaluate(gp, false).t.v[0] - ip.evaluate(gm, false).t.v[0]) / (2.0 * hs[hi]);
+                }
+                const double an = rp.grad(a, k) * A2B;
+                err_rich = std::max(err_rich, std::abs((4.0 * fd[1] - fd[0]) / 3.0 - an));
+                gmax = std::max(gmax, std::abs(an));
+            }
+        }
+        check(err_rich < 1e-8, "T8d FD (Richardson of h 2e-4, 1e-4 A) of the assembled gradient with pme on the skewed cell: " + sci(err_rich)
+                + " Eh/A (limit 1e-8, max |g| " + sci(gmax) + ")");
+    }
+}
+
 int main(int argc, char** argv)
 {
     CurcumaLogger::set_verbosity(0);
@@ -1154,6 +1359,8 @@ int main(int argc, char** argv)
         testE1();
     if (only.empty() || only == "T6")
         testT6();
+    if (only.empty() || only == "T8")
+        testT8();
     if (only == "T6RECT") {
         g_t6_rect = true;
         testT6();

@@ -33,7 +33,7 @@ virial gives the pressure (`-compute_pressure true`) and the barostats `-barosta
 
 ## Limits
 
-- Skewed (triclinic) cells (Dec 2026): CPU `-sp`, `-opt`, gradients, Ewald Coulomb and periodic EEQ; no PME, no GPU, no MD ([GFNFF_TRICLINIC.md](GFNFF_TRICLINIC.md)).
+- Skewed (triclinic) cells (Dec 2026): CPU `-sp`, `-opt`, gradients, Ewald Coulomb, periodic EEQ, CPU PME; no GPU, no MD ([GFNFF_TRICLINIC.md](GFNFF_TRICLINIC.md)).
 - `-gfnff.static_cn true` freezes CN, its derivatives and the D4 weights after the first step; the force is the derivative of the frozen energy.
   `static_charges` freezes the EEQ charges of the first step, `static_all` both; this holds on the CPU and on the ROCm device. On CUDA not run.
 - Explicit `-gfnff.solve_method cholesky|lu|ldlt` stays dense under `pme` and is not the PME operator.

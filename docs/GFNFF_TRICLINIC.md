@@ -12,7 +12,7 @@ Human production testing pending. Plan and decisions: [GFNFF_TRICLINIC_PLAN_2026
 | 0 | `PBCUtils::CellGeometry` (`src/tools/cell_geometry.{h,cpp}`): reduction, minimum image, widths | done |
 | 1 | CPU short-range terms (CN, D4 pair term and tail, repulsion, bonded terms, HB/XB, topology) in skewed cells | done |
 | 2 | CPU Ewald Coulomb, periodic EEQ (dense and matrix-free), virial | done (default `coulomb_ewald true` works) |
-| 3 | CPU PME | not implemented yet: `-gfnff.pme true` with a skewed cell is an error |
+| 3 | CPU PME (`-gfnff.pme true`) | done |
 | 4 | GPU (CUDA, ROCm) | not implemented: a skewed cell with `-gpu` is an error |
 | 5 | MD, pressure, NPT | not implemented: `-md` with a skewed GFN-FF cell is an error |
 
@@ -43,6 +43,13 @@ input cell; only the engine works in the reduced cell.
   (n_a = floor(w_a m / r_cut) cells); r_cut <= w_min/2; V = |det A|. The virial formulas hold as they are: under
   r -> (1 + eps) r every lattice gives k -> (1 - eps) k for symmetric eps. An orthorhombic CellGeometry builds the former
   OrthoCell sum. The EEQ block preconditioner uses the same minimum image.
+- **PME** (`PmeHostOps`, skewed branch): mesh axis a along the reduced lattice vector a_a with K_a = fftSize(ceil(|a_a| / spacing)),
+  u_ia = K_a s_ia, k = 2 pi Ainv^T m (non-separable k^2 in the influence function), gradient dE/dr_i = sum_a dE/du_ia K_a Ainv(a, :),
+  virial from the Cartesian k of each mesh point. Smooth PME: Essmann et al., J. Chem. Phys. 103, 8577 (1995),
+  doi:10.1063/1.470117 (as cited in `pme.h`; that it covers triclinic cells is not checked against the text). The orthorhombic
+  statements are kept in separate branches. The PME energy depends on the basis of the mesh: a cell with a reduction tie
+  (two equally short choices) gets another mesh after a fresh reduction, so a running cell must keep its M
+  (`rescaleCellGeometry`, as `GFNFF::updateCell` does).
 - **Developer switches**: `-gfnff.dev_cell_general true` runs a rectangular cell through the skewed code; `-gfnff.dev_cell_reduce false`
   keeps the input basis (the cutoff check then uses its widths). Verbosity 1 prints the engine cell and `M`.
 - **Code-generation trap**: a run-time cell-shape branch inside the HB and XB kernels moved the last bits of the orthorhombic gradient
@@ -103,6 +110,24 @@ Full GFN-FF with `coulomb_ewald true` (fixed alpha 0.30, r_cut 18 Bohr, toleranc
 
 The negative control shows that the isotropic strain of `pbc_virial` cannot see an error in the off-diagonal virial; T7 can.
 
+## Tests (stage 3)
+
+`test_pbc_triclinic T8`:
+
+| Test | Measured | Limit |
+|---|---|---|
+| T8a PME vs direct Ewald, 300 Gaussian charges in (60,0,0),(30,56,0),(0,0,54) Bohr, order 8, spacing 1.0 / 0.5 Bohr | E 2.1e-6 / 2.6e-9, G 6.3e-6 / 2.3e-8, Xi 1.1e-4 / 1.1e-7 (relative) | at 0.5: within 3x the box |
+| same on the box (60,112,54) with two copies (orthorhombic PME) | E 1.7e-6 / 2.3e-9, G 6.8e-6 / 1.5e-8, Xi 8.4e-5 / 9.0e-8 | reference |
+| T8a 4 threads vs 1 | 0 | 1e-12 |
+| T8b PME gradient vs Richardson FD of the PME energy (spacing 1, order 6) | 7.5e-12 Eh/Bohr | 1e-9 |
+| T8c PME virial vs strain FD of the PME energy, six strains, spacing 0.97, M kept | 1e-10 to 1.6e-9 relative | 1e-7 |
+| T8d full GFN-FF, 300 atoms skewed water: pme vs direct Ewald | 1.2e-6 Eh, 5.5e-8 Eh/Bohr | 1e-5 Eh |
+| T8d pme 4 threads vs 1 | 4.3e-14 Eh, 1.1e-16 Eh/Bohr | 1e-12 |
+| T8d Richardson FD of the assembled gradient with pme, 24 coordinates at the faces | 6.1e-10 Eh/A | 1e-8 |
+
+Two first-run failures of T8c were test set-up, not code: the strained cell length crossed a step of ceil(|a|/spacing) (mesh
+changed, spacing 1.0 -> 0.97), and a fresh reduction of a tie cell switched the basis between +h and -h (now `rescaleCellGeometry`).
+
 ## Gate B (bitwise identity of everything that is not skewed)
 
 Reference builds from `git worktree` at the pre-stage commit with the CMake options of `release/` (MKL, march native, CUDA sm_120).
@@ -117,12 +142,19 @@ crescale, PME NVE; seed 7, 8 threads). CUDA: the same `-sp` set at 1 thread and 
 | 0 | `3ff1783e` | 21/21 identical | 11/11 identical |
 | 1 | `3ff1783e` (stage 0 = 0a in every md5) | 21/21 identical (first attempt: wbox8/wrect gradients 1e-17 Eh/A off, see the code-generation trap) | 11/11 identical |
 | 2 | `3ff1783e` | 21/21 identical (Ewald loops, pair search, EEQ preconditioner as `SKEW` templates from the start) | 11/11 identical |
+| 3 | `3ff1783e` | 21/21 identical (PME skewed branches outside the orthorhombic loops, gather loop as a generic-lambda template) | 11/11 identical |
 
 Stage-0a md5 after the change (CPU, reference for later stages): MD nve `c7f42a93`, npt `2f345d4b`, pme `5536bc7b`; `-sp` wbox8 t1
 `21d74cf8`, wrect t1 `cb67b8a4`, benzene t1 `65450b05` (full lists in the gate logs of the session, not kept in the repository).
 
-Timing, orthorhombic (wbox8, 1536 atoms, 50 MD steps, n = 5, same machine, no other load): 1 thread 6.60 s before, 6.66 s after
-(+0.9 %); 16 threads 1.155 s before, 1.149 s after (no change).
+Timing, orthorhombic (wbox8, 1536 atoms, 50 MD steps of 0.5 fs, same machine, no other load): stage 1, n = 5: 1 thread 6.60 s
+before, 6.66 s after (+0.9 %), 16 threads 1.155 / 1.149 s. After stage 3, interleaved runs of `3ff1783e` and the stage binaries
+(n = 3 each): 1 thread 6.51-6.67 s before, 6.54-6.79 s after; 16 threads 1.15-1.17 s before, 1.14-1.15 s after; with `pme true`
+1 thread 5.40-5.41 / 5.46 s (+1 %), 16 threads 1.72-1.73 / 1.73-1.76 s. No change beyond the run-to-run spread of about 2 %.
+
+ctest runs (release build, `ctest -j12 -R "pbc|ewald|^gfnff_|pme|cell_geometry|xyz_comment|method_catalog|cif"`): 140 of 140 passed
+(1 skipped, `gfnff_gpu_split_equals_single`, one GPU) after stage 2 and after stage 3; `ctest -L structinv -R gfnff` 80 of 80 after
+stage 3. The full ctest was not run.
 
 ## Not tested / not implemented
 
@@ -130,7 +162,6 @@ Timing, orthorhombic (wbox8, 1536 atoms, 50 MD steps, n = 5, same machine, no ot
 - MD, pressure, barostat with a skewed GFN-FF cell: refused in `SimpleMD` (stage 5). The virial itself is tested (T7), `updateCell` with a skewed cell is not.
 - BATM (and ATM) use plain distances in every cell shape: a molecule torn across a face changes BATM (1.8e-3 Eh for 8 wrapped
   coordinates in T5); whole-fragment wraps keep it right. Pre-existing for orthorhombic cells, out of scope of the plan.
-- `-gfnff.pme true` with a skewed cell: refused (stage 3).
 - Charged skewed cells (neutralising background) were not run. The matrix-free pcg EEQ was run once by CLI (375 atoms, 78/82/68 deg,
   `eeq_ewald_dense_max_atoms 0`): E_EEQ and the total energy equal to the dense path to the printed digits (1e-10 / 1e-8 Eh); no ctest.
 - No external triclinic GFN-FF reference exists; correctness rests on T1-T5, FD, supercell equivalence and the negative control.

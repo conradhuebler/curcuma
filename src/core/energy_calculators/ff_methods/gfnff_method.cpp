@@ -13649,14 +13649,8 @@ void GFNFF::configurePeriodicCell()
         CurcumaLogger::error("GFN-FF: " + error);
         throw std::runtime_error("GFN-FF: " + error);
     }
-    // Dec 2026 (triclinic stage 2): Ewald Coulomb and the periodic EEQ work in any cell (EwaldSum on CellGeometry);
-    // the mesh of pme is still rectangular (stage 3)
-    if (!cell.ortho && m_coulomb_ewald && m_pme) {
-        const std::string msg = "GFN-FF: -gfnff.pme with a skewed (non-orthorhombic) cell, or dev_cell_general, is not available yet "
-                                "(stage 3 of docs/GFNFF_TRICLINIC_PLAN_2026-12.md); the direct Ewald sum (pme false) is";
-        CurcumaLogger::error(msg);
-        throw std::runtime_error(msg);
-    }
+    // Dec 2026 (triclinic stages 2 and 3): Ewald Coulomb, the periodic EEQ and the CPU PME work in any cell shape
+    // (EwaldSum and PmeHostOps on CellGeometry); the GPU refuses skewed cells (MethodFactory::periodicCellNeedsCpu)
     // Nov 2026 (A3b): set before the check, because dispersionRadiiBohr() reduces the default D4
     // evaluation radius to the cell; reset when the check fails.
     m_cell_bohr = cell;
