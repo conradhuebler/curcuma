@@ -97,7 +97,9 @@ def md(xyz, charge, extra):
     d = os.path.join(work, f"md{count[0]}")
     os.mkdir(d)
     subprocess.run(["/bin/cp", "-f", xyz, os.path.join(d, "in.xyz")], check=True)
-    cmd = [curcuma, "-md", "in.xyz", "-method", "gfnff", "-charge", str(charge), "-no_bmt", "-verbosity", "1",
+    # M3 (Dec 22, 2026): -verbosity 2 because revgfnff's SimpleMD runs the energy calculator one level below the
+    # run; the checked "EEQ solver (final charges)" line is a calculator line at level 1. No threshold changed.
+    cmd = [curcuma, "-md", "in.xyz", "-method", "gfnff", "-charge", str(charge), "-no_bmt", "-verbosity", "2",
            "-threads", "2", "-gfnff.cache_topology", "false", "-md.max_time", "5", "-md.time_step", "0.5",
            "-md.thermostat", "csvr", "-md.temperature", "303", "-md.seed", "303", "-md.dump_frequency", "1",
            "-md.md_diagnostics", "true", "-md.write_restart_frequency", "-1", "-md.no_restart", "true"] + list(extra)

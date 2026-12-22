@@ -44,8 +44,11 @@ def run(xyz, extra, md=False):
     d = tempfile.mkdtemp(prefix="curcuma_sytrf_")
     try:
         shutil.copy(xyz, os.path.join(d, "m.xyz"))
-        cmd = [curcuma, "-md" if md else "-sp", "m.xyz", "-method", "gfnff", "-no_bmt", "-threads", "1", "-verbosity", "1",
-               "-gfnff.cache_topology", "false"]
+        # M3 (Dec 22, 2026): MD runs at -verbosity 2 because revgfnff's SimpleMD runs the energy calculator one level
+        # below the run (simplemd.cpp, setVerbosity(m_verbosity - 1)); the checked "EEQ solver (...)" lines are
+        # calculator lines at level 1. No threshold changed (docs/REV_GFNFF_M3_CPU_CUDA_MD_2026-12-22.md).
+        cmd = [curcuma, "-md" if md else "-sp", "m.xyz", "-method", "gfnff", "-no_bmt", "-threads", "1",
+               "-verbosity", "2" if md else "1", "-gfnff.cache_topology", "false"]
         if md:
             cmd += ["-max_time", "5", "-md_diagnostics", "true", "-dump_frequency", "1", "-md.seed", "7"]
         else:

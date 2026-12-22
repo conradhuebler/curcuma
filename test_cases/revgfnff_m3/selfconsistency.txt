@@ -1,0 +1,4 @@
+caff N=24 cpu E2-E0 0.00e+00 gpu E2-E0 2.72e-05 cpu-gpu f1 -4.17e-14 | gpu no_reuse E2-E0 0.00e+00
+peo N=1410 cpu E2-E0 1.42e-13 gpu E2-E0 1.36e-03 cpu-gpu f1 4.29e-12
+w216 N=648 cpu E2-E0 2.84e-13 gpu E2-E0 1.45e-02 cpu-gpu f1 -1.28e-13
+dia N=2035 cpu E2-E0 9.58e-06 gpu E2-E0 1.22e-04 cpu-gpu f1 9.64e-06 | gpu no_reuse E2-E0 3.41e-13

@@ -1,0 +1,10 @@
+new_cpu1     new_cpu8     rec0 dE 9.83e-12 dq 5.10e-15 dgn 1.67e-15 | rec9 dE 1.25e-11 dq 1.34e-14 | maxdE 1.25e-11
+new_gpu_a    new_gpu_b    rec0 dE 0.00e+00 dq 0.00e+00 dgn 0.00e+00 | rec9 dE 0.00e+00 dq 0.00e+00 | maxdE 0.00e+00
+new_cpu1     new_gpu_a    rec0 dE 9.57e-06 dq 7.59e-04 dgn 1.47e-05 | rec9 dE 6.43e-05 dq 7.86e-04 | maxdE 6.43e-05
+old_cpu1     old_cpu8     rec0 dE 9.83e-12 dq 5.10e-15 dgn 1.67e-15 | rec9 dE 1.25e-11 dq 1.34e-14 | maxdE 1.25e-11
+old_cpu1     old_gpu      rec0 dE 9.57e-06 dq 7.59e-04 dgn 1.47e-05 | rec9 dE 6.43e-05 dq 7.86e-04 | maxdE 6.43e-05
+old_cpu1     new_cpu1     rec0 dE 0.00e+00 dq 0.00e+00 dgn 0.00e+00 | rec9 dE 0.00e+00 dq 0.00e+00 | maxdE 0.00e+00
+old_gpu      new_gpu_a    rec0 dE 0.00e+00 dq 0.00e+00 dgn 0.00e+00 | rec9 dE 0.00e+00 dq 0.00e+00 | maxdE 0.00e+00
+dev_cpu1     new_cpu1     rec0 dE 0.00e+00 dq 0.00e+00 dgn 0.00e+00 | rec9 dE 0.00e+00 dq 0.00e+00 | maxdE 0.00e+00
+dev_cpu1     new_gpu_a    rec0 dE 9.57e-06 dq 7.59e-04 dgn 1.47e-05 | rec9 dE 6.43e-05 dq 7.86e-04 | maxdE 6.43e-05
+new_cpu1_ff0 new_gpu_ff0  rec0 dE 9.57e-06 dq 7.59e-04 dgn 1.47e-05 | rec9 dE 6.43e-05 dq 7.86e-04 | maxdE 6.43e-05
