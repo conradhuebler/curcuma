@@ -809,7 +809,7 @@ bool GFNFF::InitialiseMolecule()
     m_cutoffs.validate(m_atomcount);
 
     // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): periodic cell and cutoff check before
-    // any topology work; throws on a non-orthorhombic or too small cell, no-op without a cell.
+    // any topology work; throws on a degenerate or too small cell (any shape since Dec 2026), no-op without a cell.
     configurePeriodicCell();
 
     // Convert geometry from Angström to Bohr (GFN-FF parameters are in Bohr)
@@ -5092,7 +5092,7 @@ bool GFNFF::initializeForceField()
                         m_ewald_params.r_cut, np.r_cut));
                 m_ewald_params = np;
                 if (m_eeq_solver) {
-                    m_eeq_solver->setPeriodicEwald(m_cell_bohr.oc, np, m_eeq_ewald_dense_max);
+                    m_eeq_solver->setPeriodicEwald(m_cell_bohr, np, m_eeq_ewald_dense_max);
                     m_eeq_solver->setPmeHostOps(m_pme_host.get());
                 }
                 m_last_eeq_geometry.resize(0, 0);
@@ -13649,10 +13649,11 @@ void GFNFF::configurePeriodicCell()
         CurcumaLogger::error("GFN-FF: " + error);
         throw std::runtime_error("GFN-FF: " + error);
     }
-    if (!cell.ortho && m_coulomb_ewald) {
-        const std::string msg = "GFN-FF: a skewed (non-orthorhombic) cell, or dev_cell_general, needs -gfnff.coulomb_ewald false "
-                                "at this stage (the Ewald sum and the periodic EEQ of skewed cells come with stage 2 of "
-                                "docs/GFNFF_TRICLINIC_PLAN_2026-12.md); with it, Coulomb and the Phase-2 EEQ use plain distances";
+    // Dec 2026 (triclinic stage 2): Ewald Coulomb and the periodic EEQ work in any cell (EwaldSum on CellGeometry);
+    // the mesh of pme is still rectangular (stage 3)
+    if (!cell.ortho && m_coulomb_ewald && m_pme) {
+        const std::string msg = "GFN-FF: -gfnff.pme with a skewed (non-orthorhombic) cell, or dev_cell_general, is not available yet "
+                                "(stage 3 of docs/GFNFF_TRICLINIC_PLAN_2026-12.md); the direct Ewald sum (pme false) is";
         CurcumaLogger::error(msg);
         throw std::runtime_error(msg);
     }
@@ -13858,7 +13859,7 @@ void GFNFF::updateCell(const Eigen::Matrix3d& cell_angstrom)
         // and k_max of the set-up, for the Coulomb energy and the EEQ matrix alike (B3: one parameter set).
         m_workspace->setEwald(m_ewald_params);
         if (m_eeq_solver)
-            m_eeq_solver->updatePeriodicCell(cell.oc);  // stage 1: Ewald only for orthorhombic cells
+            m_eeq_solver->updatePeriodicCell(cell);
         if (m_ewald_cache)
             m_ewald_cache->valid = false;  // P1: pair list, kernel and phase table of the old lattice
     }
@@ -13899,7 +13900,7 @@ void GFNFF::configurePeriodicEwald()
     // P1 (Nov 2026): one geometry-data object (pair list, kernel values, phase table) for the solver and the workspace
     m_ewald_cache = std::make_shared<curcuma::ewald::EwaldGeometryCache>();
     if (m_eeq_solver) {
-        m_eeq_solver->setPeriodicEwald(m_cell_bohr.oc, ep, m_eeq_ewald_dense_max);
+        m_eeq_solver->setPeriodicEwald(m_cell_bohr, ep, m_eeq_ewald_dense_max);
         m_eeq_solver->setEwaldGeometryCache(m_ewald_cache, ewaldKernelCapBytes());
         m_eeq_solver->setPmeHostOps(m_pme_host.get());
     }
@@ -13954,7 +13955,7 @@ curcuma::ewald::EwaldParameters GFNFF::ewaldParameters() const
     double r_cut = m_ewald_r_cut > 0.0 ? m_ewald_r_cut
         : m_pme ? std::min(half, std::max(18.0, r_g))
                 : std::min(half, std::max(17.5 * std::sqrt(m_cell_bohr.minWidth() / 40.0), r_g));
-    curcuma::ewald::EwaldParameters p = curcuma::ewald::chooseEwaldParameters(m_cell_bohr.oc, m_ewald_tolerance, r_cut);
+    curcuma::ewald::EwaldParameters p = curcuma::ewald::chooseEwaldParameters(m_cell_bohr, m_ewald_tolerance, r_cut);
     if (m_ewald_alpha > 0.0) {
         p.alpha = m_ewald_alpha;
         p.k_max = 2.0 * m_ewald_alpha * std::sqrt(-std::log(m_ewald_tolerance));

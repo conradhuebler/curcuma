@@ -1,5 +1,5 @@
 /*
- * < Ewald summation for point charges in an orthorhombic periodic cell >
+ * < Ewald summation for point charges in a periodic cell (orthorhombic; any shape since Dec 2026) >
  * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
  *
  * This program is free software: you can redistribute it and/or modify
@@ -47,6 +47,23 @@ EwaldParameters chooseEwaldParameters(const PBCUtils::OrthoCell& cell, double to
     const double s = std::sqrt(-std::log(tolerance)); // exp(-s^2) = eps
     p.alpha = s / p.r_cut;                             // exp(-(alpha r_cut)^2) = eps
     p.k_max = 2.0 * p.alpha * s;                       // exp(-k_max^2/(4 alpha^2)) = eps
+    return p;
+}
+
+// Claude Generated (Dec 2026, triclinic stage 2): any cell shape
+EwaldParameters chooseEwaldParameters(const PBCUtils::CellGeometry& cell, double tolerance, double r_cut)
+{
+    if (cell.ortho)
+        return chooseEwaldParameters(cell.oc, tolerance, r_cut);
+    if (!cell.active)
+        throw std::invalid_argument("chooseEwaldParameters: the cell is not active");
+    if (!(tolerance > 0.0 && tolerance < 1.0))
+        throw std::invalid_argument("chooseEwaldParameters: tolerance must lie in (0, 1)");
+    EwaldParameters p;
+    p.r_cut = (r_cut > 0.0) ? r_cut : 0.5 * cell.minWidth();
+    const double s = std::sqrt(-std::log(tolerance));
+    p.alpha = s / p.r_cut;
+    p.k_max = 2.0 * p.alpha * s;
     return p;
 }
 
@@ -101,6 +118,57 @@ EwaldSum::EwaldSum(const PBCUtils::OrthoCell& cell, double alpha, double r_cut, 
     }
 }
 
+// Claude Generated (Dec 2026, triclinic stage 2): general cell, formulas in ewald.h
+EwaldSum::EwaldSum(const PBCUtils::CellGeometry& cell, double alpha, double r_cut, double k_max)
+{
+    if (cell.ortho) {
+        *this = EwaldSum(cell.oc, alpha, r_cut, k_max);  // the Nov 2026 sum, unchanged
+        m_geom = cell;
+        return;
+    }
+    if (!cell.active)
+        throw std::invalid_argument("EwaldSum: the cell is not active");
+    if (!(alpha > 0.0) || !(k_max > 0.0) || !(r_cut > 0.0))
+        throw std::invalid_argument("EwaldSum: alpha, r_cut and k_max must be positive");
+    // The rounding minimum image is the nearest image only below w_min/2 (cell_geometry.h); beyond it a pair could
+    // have two images inside r_cut.
+    if (r_cut > 0.5 * cell.minWidth() * (1.0 + 1e-12))
+        throw std::invalid_argument("EwaldSum: r_cut = " + std::to_string(r_cut)
+            + " Bohr exceeds half the smallest cell width " + std::to_string(0.5 * cell.minWidth()) + " Bohr");
+    m_skew = true;
+    m_geom = cell;
+    m_par.alpha = alpha;
+    m_par.r_cut = r_cut;
+    m_par.k_max = k_max;
+    m_volume = cell.volume;
+    // n_a = k . a_a / (2 pi), so |n_a| <= k_max |a_a| / (2 pi) for every |k| <= k_max.
+    for (int a = 0; a < 3; ++a)
+        m_nmax[a] = static_cast<int>(std::floor(k_max * cell.len[a] / (2.0 * kPi)));
+    const double k_max2 = k_max * k_max;
+    for (int nx = 0; nx <= m_nmax[0]; ++nx) {
+        for (int ny = -m_nmax[1]; ny <= m_nmax[1]; ++ny) {
+            if (nx == 0 && ny < 0)
+                continue;
+            for (int nz = -m_nmax[2]; nz <= m_nmax[2]; ++nz) {
+                if (nx == 0 && ny == 0 && nz <= 0)
+                    continue;
+                KVector kv;
+                kv.n[0] = nx;
+                kv.n[1] = ny;
+                kv.n[2] = nz;
+                // k_c = 2 pi sum_b n_b Ainv(b, c); Ainv column-major: Ainv(b, c) = Ainv[3 c + b]
+                for (int c = 0; c < 3; ++c)
+                    kv.k[c] = 2.0 * kPi * (nx * cell.Ainv[3 * c] + ny * cell.Ainv[3 * c + 1] + nz * cell.Ainv[3 * c + 2]);
+                const double k2 = kv.k[0] * kv.k[0] + kv.k[1] * kv.k[1] + kv.k[2] * kv.k[2];
+                if (k2 > k_max2)
+                    continue;
+                kv.weight = (4.0 * kPi / m_volume) * std::exp(-k2 / (4.0 * alpha * alpha)) / k2;
+                m_kvectors.push_back(kv);
+            }
+        }
+    }
+}
+
 // Claude Generated (Nov 2026)
 double EwaldSum::realSpaceKernel(double r, double alpha, double& dkernel_dr)
 {
@@ -125,9 +193,14 @@ double gaussianCorrectionRadius(const Eigen::VectorXd& alp)
 // atom index); range t writes its own list and the lists are concatenated in range order, so the result is the
 // serial list for every T.
 namespace {
+// Dec 2026 (triclinic stage 2): SKEW = true bins wrapped fractional coordinates s = Ainv r of the reduced cell with
+// nc_a = floor(w_a m / r_cut) cells per axis: a pair within r_cut has |ds_a| <= r_cut / w_a <= m / nc_a, i.e. it sits
+// at most m cells apart (minimum image); the distance test uses the general minimum image.
+template <bool SKEW>
 struct PairSearch {
     const Eigen::MatrixXd& positions;
     const PBCUtils::OrthoCell& cell;
+    const PBCUtils::CellGeometry& geom;
     double rc2;
     int N;
     int nc[3];
@@ -135,15 +208,19 @@ struct PairSearch {
     bool linked;
     std::vector<std::vector<int>> members;
 
-    PairSearch(const Eigen::MatrixXd& pos, const PBCUtils::OrthoCell& c, double r_cut)
-        : positions(pos), cell(c), rc2(r_cut * r_cut), N(static_cast<int>(pos.rows()))
+    PairSearch(const Eigen::MatrixXd& pos, const PBCUtils::OrthoCell& c, const PBCUtils::CellGeometry& g, double r_cut)
+        : positions(pos), cell(c), geom(g), rc2(r_cut * r_cut), N(static_cast<int>(pos.rows()))
     {
         // Cells of edge >= r_cut/m: every partner within r_cut sits in the (2m+1)^3 surrounding cells. P1 (Nov 2026):
         // m = 2 when every axis has >= 5 such cells (candidate volume 125 (r_cut/2)^3 instead of 27 r_cut^3, and
         // more slabs for the threads), else m = 1 with >= 3 cells (B0), else all pairs (the neighbours would not be distinct).
         for (int mm : { 2, 1 }) {
-            for (int a = 0; a < 3; ++a)
-                nc[a] = static_cast<int>(std::floor(cell.L[a] * mm / r_cut));
+            for (int a = 0; a < 3; ++a) {
+                if constexpr (SKEW)
+                    nc[a] = static_cast<int>(std::floor(geom.width[a] * mm / r_cut));
+                else
+                    nc[a] = static_cast<int>(std::floor(cell.L[a] * mm / r_cut));
+            }
             m = mm;
             if (nc[0] >= 2 * mm + 1 && nc[1] >= 2 * mm + 1 && nc[2] >= 2 * mm + 1)
                 break;
@@ -156,9 +233,14 @@ struct PairSearch {
         int cidx[3];
         for (int i = 0; i < N; ++i) {
             for (int a = 0; a < 3; ++a) {
-                double s = positions(i, a) * cell.inv_L[a];
-                s -= std::floor(s); // [0, 1)
-                cidx[a] = std::min(static_cast<int>(s * nc[a]), nc[a] - 1);
+                if constexpr (SKEW) {
+                    const double s = PBCUtils::wrappedFraction(geom, a, positions(i, 0), positions(i, 1), positions(i, 2));
+                    cidx[a] = std::min(static_cast<int>(s * nc[a]), nc[a] - 1);
+                } else {
+                    double s = positions(i, a) * cell.inv_L[a];
+                    s -= std::floor(s); // [0, 1)
+                    cidx[a] = std::min(static_cast<int>(s * nc[a]), nc[a] - 1);
+                }
             }
             members[(cidx[0] * nc[1] + cidx[1]) * nc[2] + cidx[2]].push_back(i);
         }
@@ -168,7 +250,10 @@ struct PairSearch {
         double dx = positions(j, 0) - positions(i, 0);
         double dy = positions(j, 1) - positions(i, 1);
         double dz = positions(j, 2) - positions(i, 2);
-        PBCUtils::applyMinimumImageOrtho(cell, dx, dy, dz);
+        if constexpr (SKEW)
+            PBCUtils::minimumImageGeneral(geom, dx, dy, dz);
+        else
+            PBCUtils::applyMinimumImageOrtho(cell, dx, dy, dz);
         return dx * dx + dy * dy + dz * dz;
     }
     /// outer index: (cx, cy) column of cells, or the atom index i on the all-pairs path
@@ -232,8 +317,13 @@ double pairKernel(double r, double alpha, double alp_sum, bool gaussian, double&
 
 std::vector<std::pair<int, int>> EwaldSum::realSpacePairs(const Eigen::MatrixXd& positions) const
 {
-    const PairSearch search(positions, m_cell, m_par.r_cut);
     std::vector<std::pair<int, int>> pairs;
+    if (m_skew) {
+        const PairSearch<true> search(positions, m_cell, m_geom, m_par.r_cut);
+        search.run(0, search.outerCount(), pairs);
+        return pairs;
+    }
+    const PairSearch<false> search(positions, m_cell, m_geom, m_par.r_cut);
     search.run(0, search.outerCount(), pairs);
     return pairs;
 }
@@ -245,12 +335,26 @@ void EwaldSum::realSpaceRange(const Eigen::MatrixXd& positions, const Eigen::Vec
     const std::vector<std::pair<int, int>>& pairs, int begin, int end, const Eigen::VectorXd* gaussian_alp,
     bool want_gradient, bool want_potentials, EwaldResult& acc) const
 {
+    if (m_skew)
+        realSpaceRangeT<true>(positions, charges, pairs, begin, end, gaussian_alp, want_gradient, want_potentials, acc);
+    else
+        realSpaceRangeT<false>(positions, charges, pairs, begin, end, gaussian_alp, want_gradient, want_potentials, acc);
+}
+
+template <bool SKEW>
+void EwaldSum::realSpaceRangeT(const Eigen::MatrixXd& positions, const Eigen::VectorXd& charges,
+    const std::vector<std::pair<int, int>>& pairs, int begin, int end, const Eigen::VectorXd* gaussian_alp,
+    bool want_gradient, bool want_potentials, EwaldResult& acc) const
+{
     const double alpha = m_par.alpha;
     for (int idx = begin; idx < end; ++idx) {
         const int i = pairs[idx].first, j = pairs[idx].second;
         double d[3] = { positions(j, 0) - positions(i, 0), positions(j, 1) - positions(i, 1),
             positions(j, 2) - positions(i, 2) };
-        PBCUtils::applyMinimumImageOrtho(m_cell, d[0], d[1], d[2]);
+        if constexpr (SKEW)
+            PBCUtils::minimumImageGeneral(m_geom, d[0], d[1], d[2]);
+        else
+            PBCUtils::applyMinimumImageOrtho(m_cell, d[0], d[1], d[2]);
         const double r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         double dK;
         const double K = pairKernel(r, alpha, gaussian_alp ? (*gaussian_alp)(i) + (*gaussian_alp)(j) : 0.0,
@@ -276,6 +380,8 @@ void EwaldSum::realSpaceRange(const Eigen::MatrixXd& positions, const Eigen::Vec
 // P1 (Nov 2026): stored as separate cos/sin arrays, n-major; the recursion is the same complex product as before.
 EwaldPhaseTable EwaldSum::phaseTable(const Eigen::MatrixXd& positions) const
 {
+    if (m_skew)
+        return phaseTableSkew(positions);
     const int N = static_cast<int>(positions.rows());
     EwaldPhaseTable t;
     t.natoms = N;
@@ -286,6 +392,37 @@ EwaldPhaseTable EwaldSum::phaseTable(const Eigen::MatrixXd& positions) const
         t.im[a].assign(static_cast<size_t>(N) * nn, 0.0);
         for (int i = 0; i < N; ++i) {
             const double ph = 2.0 * kPi * positions(i, a) * m_cell.inv_L[a];
+            const double c1 = std::cos(ph), s1 = std::sin(ph);
+            double c = 1.0, sn = 0.0;
+            for (int n = 1; n < nn; ++n) {
+                const double cn = c * c1 - sn * s1;
+                const double snn = c * s1 + sn * c1;
+                c = cn;
+                sn = snn;
+                t.re[a][static_cast<size_t>(n) * N + i] = c;
+                t.im[a][static_cast<size_t>(n) * N + i] = sn;
+            }
+        }
+    }
+    return t;
+}
+
+// Claude Generated (Dec 2026, triclinic stage 2): k.r = 2 pi sum_a n_a s_a with s = Ainv r, so the table holds
+// exp(i 2 pi n s_a) per fractional axis and the reciprocal loops stay as they are (they use n and the Cartesian k).
+EwaldPhaseTable EwaldSum::phaseTableSkew(const Eigen::MatrixXd& positions) const
+{
+    const int N = static_cast<int>(positions.rows());
+    EwaldPhaseTable t;
+    t.natoms = N;
+    const double* Ai = m_geom.Ainv;
+    for (int a = 0; a < 3; ++a) {
+        t.nmax[a] = m_nmax[a];
+        const int nn = m_nmax[a] + 1;
+        t.re[a].assign(static_cast<size_t>(N) * nn, 1.0);
+        t.im[a].assign(static_cast<size_t>(N) * nn, 0.0);
+        for (int i = 0; i < N; ++i) {
+            const double s = Ai[a] * positions(i, 0) + Ai[3 + a] * positions(i, 1) + Ai[6 + a] * positions(i, 2);
+            const double ph = 2.0 * kPi * s;
             const double c1 = std::cos(ph), s1 = std::sin(ph);
             double c = 1.0, sn = 0.0;
             for (int n = 1; n < nn; ++n) {
@@ -437,14 +574,19 @@ bool EwaldSum::buildGeometryCache(const Eigen::MatrixXd& positions, const Eigen:
     cache.k_max = m_par.k_max;
 
     // Pair list: slabs in parallel, concatenated in slab order (= the serial list)
-    const PairSearch search(cache.pos, m_cell, m_par.r_cut);
-    const int outer = search.outerCount();
     std::vector<std::vector<std::pair<int, int>>> part(T);
-    parallel([&](int t) {
-        const int b = static_cast<int>(static_cast<long long>(outer) * t / T);
-        const int e = static_cast<int>(static_cast<long long>(outer) * (t + 1) / T);
-        search.run(b, e, part[t]);
-    });
+    auto searchAll = [&](const auto& search) {
+        const int outer = search.outerCount();
+        parallel([&](int t) {
+            const int b = static_cast<int>(static_cast<long long>(outer) * t / T);
+            const int e = static_cast<int>(static_cast<long long>(outer) * (t + 1) / T);
+            search.run(b, e, part[t]);
+        });
+    };
+    if (m_skew)
+        searchAll(PairSearch<true>(cache.pos, m_cell, m_geom, m_par.r_cut));
+    else
+        searchAll(PairSearch<false>(cache.pos, m_cell, m_geom, m_par.r_cut));
     size_t npairs = 0;
     for (const auto& p : part)
         npairs += p.size();
@@ -460,21 +602,10 @@ bool EwaldSum::buildGeometryCache(const Eigen::MatrixXd& positions, const Eigen:
     if (kernel_bytes <= max_kernel_bytes && npairs > 0) {
         cache.kernel.resize(npairs);
         cache.dkernel.resize(npairs);
-        const double alpha = m_par.alpha;
-        const Eigen::MatrixXd& P = cache.pos;
-        const Eigen::VectorXd* alp = gaussian_alp ? &cache.alp : nullptr;
-        parallel([&](int t) {
-            const size_t b = npairs * static_cast<size_t>(t) / T, e = npairs * static_cast<size_t>(t + 1) / T;
-            for (size_t idx = b; idx < e; ++idx) {
-                const int i = cache.pairs[idx].first, j = cache.pairs[idx].second;
-                double d[3] = { P(j, 0) - P(i, 0), P(j, 1) - P(i, 1), P(j, 2) - P(i, 2) };
-                PBCUtils::applyMinimumImageOrtho(m_cell, d[0], d[1], d[2]);
-                const double r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-                double dK;
-                cache.kernel[idx] = pairKernel(r, alpha, alp ? (*alp)(i) + (*alp)(j) : 0.0, alp != nullptr, dK);
-                cache.dkernel[idx] = dK;
-            }
-        });
+        if (m_skew)
+            fillPairKernelsT<true>(cache, gaussian_alp, npairs, T, parallel);
+        else
+            fillPairKernelsT<false>(cache, gaussian_alp, npairs, T, parallel);
     } else {
         std::vector<double>().swap(cache.kernel);
         std::vector<double>().swap(cache.dkernel);
@@ -487,6 +618,31 @@ bool EwaldSum::buildGeometryCache(const Eigen::MatrixXd& positions, const Eigen:
     ++cache.builds;
     cache.build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return true;
+}
+
+// Kernel values of the cached pair list (P1, Nov 2026; template on the cell shape since Dec 2026)
+template <bool SKEW>
+void EwaldSum::fillPairKernelsT(EwaldGeometryCache& cache, const Eigen::VectorXd* gaussian_alp, size_t npairs, int T,
+    const std::function<void(const std::function<void(int)>&)>& parallel) const
+{
+        const double alpha = m_par.alpha;
+        const Eigen::MatrixXd& P = cache.pos;
+        const Eigen::VectorXd* alp = gaussian_alp ? &cache.alp : nullptr;
+        parallel([&](int t) {
+            const size_t b = npairs * static_cast<size_t>(t) / T, e = npairs * static_cast<size_t>(t + 1) / T;
+            for (size_t idx = b; idx < e; ++idx) {
+                const int i = cache.pairs[idx].first, j = cache.pairs[idx].second;
+                double d[3] = { P(j, 0) - P(i, 0), P(j, 1) - P(i, 1), P(j, 2) - P(i, 2) };
+                if constexpr (SKEW)
+                    PBCUtils::minimumImageGeneral(m_geom, d[0], d[1], d[2]);
+                else
+                    PBCUtils::applyMinimumImageOrtho(m_cell, d[0], d[1], d[2]);
+                const double r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                double dK;
+                cache.kernel[idx] = pairKernel(r, alpha, alp ? (*alp)(i) + (*alp)(j) : 0.0, alp != nullptr, dK);
+                cache.dkernel[idx] = dK;
+            }
+        });
 }
 
 void EwaldSum::realSpaceRangeCached(const EwaldGeometryCache& cache, const Eigen::VectorXd& charges, int begin, int end,
@@ -515,12 +671,29 @@ void EwaldSum::realSpaceRangeCached(const EwaldGeometryCache& cache, const Eigen
         acc.terms.real += e_real;
         return;
     }
+    if (m_skew)
+        realSpaceRangeCachedGradT<true>(cache, charges, begin, end, want_potentials, acc);
+    else
+        realSpaceRangeCachedGradT<false>(cache, charges, begin, end, want_potentials, acc);
+}
+
+// Gradient branch of realSpaceRangeCached (Dec 2026: template on the cell shape, SKEW = false is the Nov 2026 loop)
+template <bool SKEW>
+void EwaldSum::realSpaceRangeCachedGradT(const EwaldGeometryCache& cache, const Eigen::VectorXd& charges, int begin, int end,
+    bool want_potentials, EwaldResult& acc) const
+{
+    const double* q = charges.data();
+    const double* K = cache.kernel.data();
+    const auto* pr = cache.pairs.data();
     const Eigen::MatrixXd& P = cache.pos;
     const double* dK = cache.dkernel.data();
     for (int idx = begin; idx < end; ++idx) {
         const int i = pr[idx].first, j = pr[idx].second;
         double d[3] = { P(j, 0) - P(i, 0), P(j, 1) - P(i, 1), P(j, 2) - P(i, 2) };
-        PBCUtils::applyMinimumImageOrtho(m_cell, d[0], d[1], d[2]);
+        if constexpr (SKEW)
+            PBCUtils::minimumImageGeneral(m_geom, d[0], d[1], d[2]);
+        else
+            PBCUtils::applyMinimumImageOrtho(m_cell, d[0], d[1], d[2]);
         const double r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         acc.terms.real += q[i] * q[j] * K[idx];
         if (want_potentials) {
@@ -550,6 +723,16 @@ void EwaldSum::realSpaceRangeCached(const EwaldGeometryCache& cache, const Eigen
 void EwaldSum::realSpaceVirialRange(const EwaldGeometryCache& cache, const Eigen::VectorXd& charges, int begin, int end,
     Eigen::Matrix3d& virial) const
 {
+    if (m_skew)
+        realSpaceVirialRangeT<true>(cache, charges, begin, end, virial);
+    else
+        realSpaceVirialRangeT<false>(cache, charges, begin, end, virial);
+}
+
+template <bool SKEW>
+void EwaldSum::realSpaceVirialRangeT(const EwaldGeometryCache& cache, const Eigen::VectorXd& charges, int begin, int end,
+    Eigen::Matrix3d& virial) const
+{
     const Eigen::MatrixXd& P = cache.pos;
     const bool stored = cache.hasKernel();
     const Eigen::VectorXd* alp = cache.alp.size() ? &cache.alp : nullptr;
@@ -558,7 +741,10 @@ void EwaldSum::realSpaceVirialRange(const EwaldGeometryCache& cache, const Eigen
     for (int idx = begin; idx < end; ++idx) {
         const int i = cache.pairs[idx].first, j = cache.pairs[idx].second;
         double d[3] = { P(j, 0) - P(i, 0), P(j, 1) - P(i, 1), P(j, 2) - P(i, 2) };
-        PBCUtils::applyMinimumImageOrtho(m_cell, d[0], d[1], d[2]);
+        if constexpr (SKEW)
+            PBCUtils::minimumImageGeneral(m_geom, d[0], d[1], d[2]);
+        else
+            PBCUtils::applyMinimumImageOrtho(m_cell, d[0], d[1], d[2]);
         const double r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         double dK;
         if (stored) {
@@ -698,25 +884,10 @@ Eigen::MatrixXd EwaldSum::matrix(const Eigen::MatrixXd& positions, const Eigen::
     // CPU stage 2 (Nov 2026): the minimum-image pairs are distinct unordered pairs, so each element (i, j)/(j, i)
     // receives one value; contiguous pair ranges per thread give the serial bits.
     const std::vector<std::pair<int, int>> pairs = realSpacePairs(positions);
-    const long long npairs = static_cast<long long>(pairs.size());
-    PBCGather::runStripes(run, [&](int tid, int nth) {
-    for (long long idx = (npairs * tid) / nth; idx < (npairs * (tid + 1)) / nth; ++idx) {
-        const int i = pairs[idx].first, j = pairs[idx].second;
-        double dx = positions(j, 0) - positions(i, 0), dy = positions(j, 1) - positions(i, 1),
-               dz = positions(j, 2) - positions(i, 2);
-        PBCUtils::applyMinimumImageOrtho(m_cell, dx, dy, dz);
-        const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
-        double dK;
-        double K = realSpaceKernel(r, alpha, dK);
-        if (gaussian_alp) {
-            const double x = r / std::sqrt((*gaussian_alp)(i) + (*gaussian_alp)(j));
-            if (x < GAUSSIAN_CORRECTION_XMAX)
-                K -= std::erfc(x) / r;
-        }
-        A(i, j) += K;
-        A(j, i) += K;
-    }
-    });
+    if (m_skew)
+        matrixRealSpaceT<true>(positions, gaussian_alp, pairs, A, run);
+    else
+        matrixRealSpaceT<false>(positions, gaussian_alp, pairs, A, run);
     if (gaussian_alp) // (pi Q/V) sum_i q_i alp_i = 1/2 sum_ij q_i q_j (pi/V)(alp_i + alp_j)
         for (int i = 0; i < N; ++i)
             for (int j = 0; j < N; ++j)
@@ -754,6 +925,36 @@ Eigen::MatrixXd EwaldSum::matrix(const Eigen::MatrixXd& positions, const Eigen::
     A.diagonal().array() -= 2.0 * alpha / std::sqrt(kPi);
     A.array() -= kPi / (alpha * alpha * m_volume);
     return A;
+}
+
+// Real-space part of matrix() (Dec 2026: template on the cell shape, SKEW = false is the Nov 2026 loop)
+template <bool SKEW>
+void EwaldSum::matrixRealSpaceT(const Eigen::MatrixXd& positions, const Eigen::VectorXd* gaussian_alp,
+    const std::vector<std::pair<int, int>>& pairs, Eigen::MatrixXd& A, const PBCGather::StripeRunner* run) const
+{
+    const double alpha = m_par.alpha;
+    const long long npairs = static_cast<long long>(pairs.size());
+    PBCGather::runStripes(run, [&](int tid, int nth) {
+    for (long long idx = (npairs * tid) / nth; idx < (npairs * (tid + 1)) / nth; ++idx) {
+        const int i = pairs[idx].first, j = pairs[idx].second;
+        double dx = positions(j, 0) - positions(i, 0), dy = positions(j, 1) - positions(i, 1),
+               dz = positions(j, 2) - positions(i, 2);
+        if constexpr (SKEW)
+            PBCUtils::minimumImageGeneral(m_geom, dx, dy, dz);
+        else
+            PBCUtils::applyMinimumImageOrtho(m_cell, dx, dy, dz);
+        const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+        double dK;
+        double K = realSpaceKernel(r, alpha, dK);
+        if (gaussian_alp) {
+            const double x = r / std::sqrt((*gaussian_alp)(i) + (*gaussian_alp)(j));
+            if (x < GAUSSIAN_CORRECTION_XMAX)
+                K -= std::erfc(x) / r;
+        }
+        A(i, j) += K;
+        A(j, i) += K;
+    }
+    });
 }
 
 // Claude Generated (Nov 2026, B3): the diagonal of the reciprocal part is the same for every atom

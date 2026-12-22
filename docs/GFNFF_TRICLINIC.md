@@ -10,9 +10,9 @@ Human production testing pending. Plan and decisions: [GFNFF_TRICLINIC_PLAN_2026
 |---|---|---|
 | 0a | lattice vectors are the columns of the cell matrix everywhere; 90 degrees give exact zeros | done |
 | 0 | `PBCUtils::CellGeometry` (`src/tools/cell_geometry.{h,cpp}`): reduction, minimum image, widths | done |
-| 1 | CPU short-range terms (CN, D4 pair term and tail, repulsion, bonded terms, HB/XB, topology) in skewed cells | done, needs `-gfnff.coulomb_ewald false` |
-| 2 | CPU Ewald Coulomb, periodic EEQ, virial | not implemented yet |
-| 3 | CPU PME | not implemented yet |
+| 1 | CPU short-range terms (CN, D4 pair term and tail, repulsion, bonded terms, HB/XB, topology) in skewed cells | done |
+| 2 | CPU Ewald Coulomb, periodic EEQ (dense and matrix-free), virial | done (default `coulomb_ewald true` works) |
+| 3 | CPU PME | not implemented yet: `-gfnff.pme true` with a skewed cell is an error |
 | 4 | GPU (CUDA, ROCm) | not implemented: a skewed cell with `-gpu` is an error |
 | 5 | MD, pressure, NPT | not implemented: `-md` with a skewed GFN-FF cell is an error |
 
@@ -37,6 +37,12 @@ input cell; only the engine works in the reduced cell.
 - **Cell list**: `SpatialCellList::build(coords, cutoff, CellGeometry)` bins wrapped fractional coordinates, `n_a = floor(w_a / cutoff)`.
 - **D4 radius**: the default evaluation radius is capped just below `w_min/2` of the engine cell (homogeneous tail beyond it), so the D4
   pair energy depends on the engine cell's widths; compare cells of different width with a fixed `-gfnff.dispersion_cutoff_bohr`.
+- **Ewald sum** (`EwaldSum(CellGeometry, ...)`): k = 2 pi Ainv^T n for all integers n with |n_a| <= k_max |a_a| / (2 pi)
+  (n_a = k . a_a / (2 pi)) and |k| <= k_max; phase tables from the fractional coordinates s = Ainv r, so the reciprocal loops,
+  the dense matrix and the virial are unchanged; real-space pairs by a linked-cell search over wrapped fractions
+  (n_a = floor(w_a m / r_cut) cells); r_cut <= w_min/2; V = |det A|. The virial formulas hold as they are: under
+  r -> (1 + eps) r every lattice gives k -> (1 - eps) k for symmetric eps. An orthorhombic CellGeometry builds the former
+  OrthoCell sum. The EEQ block preconditioner uses the same minimum image.
 - **Developer switches**: `-gfnff.dev_cell_general true` runs a rectangular cell through the skewed code; `-gfnff.dev_cell_reduce false`
   keeps the input basis (the cutoff check then uses its widths). Verbosity 1 prints the engine cell and `M`.
 - **Code-generation trap**: a run-time cell-shape branch inside the HB and XB kernels moved the last bits of the orthorhombic gradient
@@ -68,6 +74,35 @@ ctest `pbc_triclinic` (`test_cases/unit/test_pbc_triclinic.cpp`), CPU, `coulomb_
 
 T3 is bitwise because the general kernel `d - A rint(Ainv d)` of a diagonal `A` performs the same operations as the per-axis form.
 
+## Tests (stage 2)
+
+Same file, parts E1, T6, T7 (`test_pbc_triclinic E1|T6|T7`). EwaldSum alone (E1, tolerance 1e-15):
+
+| Test | Measured | Limit |
+|---|---|---|
+| NaCl as 2-ion fcc primitive cell (general code) vs 8-ion cube (orthorhombic code), E_cube = 4 E_prim | 5.3e-14 rel | 1e-12 |
+| Madelung constant from the primitive cell vs 1.747564594633 (value of `test_ewald.cpp`, source not re-checked) | 1.6e-13 rel | 1e-9 |
+| 300 random charges in (80,0,0),(40,76,0),(0,0,72) Bohr vs box (80,152,72) with two copies, linked cells on both sides, point and Gaussian charges | E 0, gradient 2.5e-14, potentials 7.0e-15 (relative) | 1e-11 |
+| alpha independence (0.49, 0.29, 0.18 1/Bohr) | 1.66e-11 rel (box, orthorhombic code: 1.66e-11) | 1e-10 |
+| independent long-double sum over images and the full k sphere in the non-reduced basis (M = [1 0 -1; 0 1 1; 0 0 1]) | 1.2e-12 rel | 1e-11 |
+| matrix() q vs potentials(); diagonal() vs diag(matrix()) | 3.0e-13; 2.4e-11 (box: 7.3e-11) | 1e-12; 1e-10 |
+| Richardson FD of the energy vs gradient | 4.0e-10 Eh/Bohr (box: 7.2e-10) | 1e-9 |
+
+Full GFN-FF with `coulomb_ewald true` (fixed alpha 0.30, r_cut 18 Bohr, tolerance 1e-14, D4 radius 20 Bohr):
+
+| Test | Measured | Limit |
+|---|---|---|
+| T6a skewed cell vs box with two copies (174 / 348 atoms), 1 and 4 threads, `dgam_pi_membership true` | 7.8e-14 Eh per term, 1.1e-14 Eh/Bohr, charges 1.4e-14 e | 1e-9 each |
+| T6a with the default `dgam_pi_membership false` | 1.2e-4 Eh Coulomb, charges 1.5e-3 e, the same in a rectangular cell (control `T6RECT`) | (Known Issue #34: the nitrogen hardness correction depends on the atom numbering, the second copy has other indices) |
+| T6b (a, b, c + a) reduced vs `dev_cell_reduce false`; vs (a, b, c) | 3.6e-15 / 1.1e-14 Eh, 1.4e-15 Eh/Bohr | 1e-9 |
+| T6c Richardson FD of the assembled gradient, 300 atoms, 30 coordinates at the faces | 7.4e-10 Eh/A | 1e-8 |
+| T6d `dev_cell_general` on a box | 2.9e-15 relative terms, 9.5e-14 gradient | 1e-11 |
+| T7 virial vs strain FD (Richardson of h = 1e-5, 2e-5), skewed water cell, xx yy zz xy xz yz | 9e-11 to 1.6e-8 relative | 1e-6 |
+| T7 the three shears on an orthorhombic 44 Bohr box | 7.9e-9 to 1.3e-8 | 1e-6 |
+| T7 negative control: off-diagonal k_a k_b term of the reciprocal virial dropped | the three shears FAIL in both cells (rel 0.03-1.5), the diagonal passes | must fail |
+
+The negative control shows that the isotropic strain of `pbc_virial` cannot see an error in the off-diagonal virial; T7 can.
+
 ## Gate B (bitwise identity of everything that is not skewed)
 
 Reference builds from `git worktree` at the pre-stage commit with the CMake options of `release/` (MKL, march native, CUDA sm_120).
@@ -81,6 +116,7 @@ crescale, PME NVE; seed 7, 8 threads). CUDA: the same `-sp` set at 1 thread and 
 | 0a | `2aab5904` | 18/18 `-sp` identical; MD nve/npt/pme differ (orthorhombic cells now exact zeros: charges 4.3e-14, Coulomb 3.9e-13 Eh after 200 steps) | no-cell 7/7 identical; boxes |dE| 0, |dG| 4.2e-16 Eh/A; MD differs; normalised SASS identical |
 | 0 | `3ff1783e` | 21/21 identical | 11/11 identical |
 | 1 | `3ff1783e` (stage 0 = 0a in every md5) | 21/21 identical (first attempt: wbox8/wrect gradients 1e-17 Eh/A off, see the code-generation trap) | 11/11 identical |
+| 2 | `3ff1783e` | 21/21 identical (Ewald loops, pair search, EEQ preconditioner as `SKEW` templates from the start) | 11/11 identical |
 
 Stage-0a md5 after the change (CPU, reference for later stages): MD nve `c7f42a93`, npt `2f345d4b`, pme `5536bc7b`; `-sp` wbox8 t1
 `21d74cf8`, wrect t1 `cb67b8a4`, benzene t1 `65450b05` (full lists in the gate logs of the session, not kept in the repository).
@@ -91,9 +127,12 @@ Timing, orthorhombic (wbox8, 1536 atoms, 50 MD steps, n = 5, same machine, no ot
 ## Not tested / not implemented
 
 - GPU (CUDA, ROCm) with a skewed cell: refused (`MethodFactory::periodicCellNeedsCpu`, `GFNFFGpuMethodImpl::setMolecule`).
-- MD, pressure, barostat with a skewed GFN-FF cell: refused in `SimpleMD` (stage 5).
+- MD, pressure, barostat with a skewed GFN-FF cell: refused in `SimpleMD` (stage 5). The virial itself is tested (T7), `updateCell` with a skewed cell is not.
 - BATM (and ATM) use plain distances in every cell shape: a molecule torn across a face changes BATM (1.8e-3 Eh for 8 wrapped
   coordinates in T5); whole-fragment wraps keep it right. Pre-existing for orthorhombic cells, out of scope of the plan.
+- `-gfnff.pme true` with a skewed cell: refused (stage 3).
+- Charged skewed cells (neutralising background) were not run. The matrix-free pcg EEQ was run once by CLI (375 atoms, 78/82/68 deg,
+  `eeq_ewald_dense_max_atoms 0`): E_EEQ and the total energy equal to the dense path to the printed digits (1e-10 / 1e-8 Eh); no ctest.
 - No external triclinic GFN-FF reference exists; correctness rests on T1-T5, FD, supercell equivalence and the negative control.
 - Real crystal structures (molecular crystals from CIF) were not run; only constructed cells.
 - `topology_mode auto|react` with a skewed cell not run.

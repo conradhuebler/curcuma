@@ -460,7 +460,7 @@ void FFWorkspace::setEwald(const curcuma::ewald::EwaldParameters& p)
 {
     if (!m_cell_bohr.active)
         throw std::runtime_error("FFWorkspace::setEwald: no periodic cell set");
-    m_ewald = std::make_unique<curcuma::ewald::EwaldSum>(m_cell_bohr.oc, p);  // throws for r_cut > L_min/2; stage 1: orthorhombic only
+    m_ewald = std::make_unique<curcuma::ewald::EwaldSum>(m_cell_bohr, p);  // throws for r_cut > L_min/2 (w_min/2 of a skewed cell)
     m_coulomb_ewald = true;
 }
 
