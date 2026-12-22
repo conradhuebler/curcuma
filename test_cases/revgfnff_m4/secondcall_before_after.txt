@@ -1,0 +1,32 @@
+# m4_secondcall.py, n = 2837 structures, CPU 1 thread; before = HEAD b8a24ecf build, after = M4 build
+# set name | before: E3-E1 (Eh) max|q3-q1| (e) | after: E3-E1 max|q3-q1| | E2 after - before (Eh)
+gmtkn55 ALK8/li4_me4 | 1.15e-04 1.05e-02 | 0.00e+00 0.00e+00 | -1.16e-04
+gmtkn55 ALK8/li3_me | 2.44e-05 9.83e-03 | 0.00e+00 0.00e+00 | -2.46e-05
+gmtkn55 ALK8/li2_ch4 | 1.82e-05 8.55e-03 | 2.22e-16 2.22e-16 | -1.83e-05
+gmtkn55 G21EA/EA_10 | 1.79e-05 8.48e-03 | 0.00e+00 0.00e+00 | -1.79e-05
+gmtkn55 YBDE18/nf3-ch2 | 1.36e-05 1.18e-02 | -1.22e-15 9.44e-16 | -1.34e-05
+gmtkn55 RSE43/P22 | 8.37e-06 1.13e-02 | 0.00e+00 0.00e+00 | -8.57e-06
+gmtkn55 AL2X6/al2me6 | 6.01e-06 3.64e-03 | -4.44e-16 5.55e-16 | -5.97e-06
+gmtkn55 IL16/231 | 4.36e-06 8.07e-03 | -8.88e-16 1.11e-15 | -4.54e-06
+gmtkn55 IL16/230 | 4.26e-06 7.98e-03 | 0.00e+00 5.55e-16 | -4.44e-06
+gmtkn55 INV24/BN_Corannulene | 4.19e-06 4.50e-03 | 7.99e-15 1.67e-15 | -4.18e-06
+gmtkn55 INV24/BN_Corannulene_TS | 4.04e-06 4.39e-03 | -1.78e-15 2.12e-15 | -3.94e-06
+gmtkn55 AL2X6/al2me5 | 2.94e-06 3.61e-03 | -1.33e-15 3.33e-16 | -2.86e-06
+gmtkn55 MB16-43/33 | 2.48e-06 4.74e-03 | 4.44e-16 4.44e-16 | -2.49e-06
+gmtkn55 MB16-43/03 | 2.37e-06 3.22e-03 | -1.55e-15 2.78e-16 | -2.36e-06
+gmtkn55 BHDIV10/ts4 | 2.10e-06 3.11e-03 | 2.22e-16 2.22e-16 | -2.05e-06
+gmtkn55 NBPRC/bz | 1.88e-06 4.60e-03 | 1.78e-15 4.44e-16 | -1.92e-06
+gmtkn55 INV24/BN_Sumanene | 1.84e-06 3.72e-03 | 1.78e-15 2.08e-15 | -1.88e-06
+gmtkn55 INV24/BN_Sumanene_TS | 1.76e-06 3.45e-03 | 0.00e+00 1.22e-15 | -1.74e-06
+s30lci 29/AB | 6.58e-07 2.51e-03 | -1.07e-14 1.29e-15 | -6.70e-07
+gmtkn55 W4-11/clcn | 2.74e-07 1.11e-03 | 0.00e+00 0.00e+00 | -2.65e-07
+gmtkn55 MB16-43/20 | 2.57e-07 1.69e-03 | -4.44e-16 5.83e-16 | -2.43e-07
+gmtkn55 YBDE18/nme3-ch2 | 2.50e-07 1.04e-03 | -1.78e-15 5.27e-16 | -2.45e-07
+gmtkn55 YBDE18/nh3-ch2 | 2.40e-08 3.26e-04 | 1.11e-16 5.55e-17 | -2.41e-08
+gmtkn55 BHROT27/methylamine_st | 2.29e-08 3.19e-04 | -4.44e-16 3.33e-16 | -2.12e-08
+gmtkn55 BHROT27/methylamine_ecl | 2.22e-08 3.14e-04 | -3.33e-16 2.22e-16 | -2.16e-08
+gmtkn55 ISOL24/i19e | 1.08e-08 2.71e-04 | 0.00e+00 5.97e-16 | -1.06e-08
+mor41 PR21/mol.xyz | 7.11e-15 2.15e-09 | 7.11e-15 2.15e-09 | 0.00e+00
+mor41 _run/logs/PR21_gfn1_xtb/mol.xyz | 7.11e-15 2.15e-09 | 7.11e-15 2.15e-09 | 0.00e+00
+mor41 _run/logs/PR21_gfnff_xtb/mol.xyz | 7.11e-15 2.15e-09 | 7.11e-15 2.15e-09 | 0.00e+00
+# E1 (set-up) after - before: max 0.0e+00

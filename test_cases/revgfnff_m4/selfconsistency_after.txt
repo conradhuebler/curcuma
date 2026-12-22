@@ -1,0 +1,8 @@
+caffeine.xyz cpu 24 rc 0 dE31 0.00e+00 dq31 6.66e-16
+caffeine.xyz cuda 24 rc 0 dE31 7.11e-15 dq31 1.35e-15
+peo201-chain.xyz cpu 1410 rc 0 dE31 1.42e-13 dq31 1.68e-12
+peo201-chain.xyz cuda 1410 rc 0 dE31 1.71e-13 dq31 6.07e-12
+water216-box.sc-s1.xyz cpu 648 rc 0 dE31 2.84e-13 dq31 1.44e-11
+water216-box.sc-s1.xyz cuda 648 rc 0 dE31 2.84e-14 dq31 1.70e-11
+m.xyz cpu 2035 rc 0 dE31 -5.68e-14 dq31 1.80e-12
+m.xyz cuda 2035 rc 0 dE31 2.84e-13 dq31 2.18e-12

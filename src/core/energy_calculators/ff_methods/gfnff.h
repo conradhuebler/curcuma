@@ -1040,6 +1040,8 @@ public:
         /// rev-gfnff P2: the hybridisation Phase 1C computed dgam with (the GEODEP sp2 -> sp3
         /// promotion after the Hueckel section changes topo.hybridization later, so re-deriving
         /// dgam from the final array would change dgam even where qa did not change).
+        /// Since Dec 2026 (M4) set on every topology build (on a cache hit at the set-up Phase 2, except with rev_sqe_phase1) and
+        /// also the hybridisation input of the per-call Phase-2 EEQ in prepareCNAndEEQ().
         std::vector<int> rev_hyb_eeq;
     };
 
@@ -2097,8 +2099,14 @@ public:
      */
     void storeChargesFromGPU(const double* data, int n)
     {
-        if (n == m_charges.size())
+        if (n == m_charges.size()) {
             std::memcpy(m_charges.data(), data, n * sizeof(double));
+            // Claude Generated (Dec 2026, M4): m_charges now hold a device solve, so the key "m_charges belong to the
+            // host solve at m_last_eeq_geometry" is void. Without this the GPU shortcut "reusing cached CPU charges"
+            // (areEEQChargesCurrent) returned these charges when a reused calculator came back to the geometry of the
+            // last host solve (set-up -> moved -> set-up: +2.7e-5 to +1.45e-2 Eh, docs/REV_GFNFF_M4_TWO_DEFECTS_2026-12-22.md).
+            m_last_eeq_geometry.resize(0, 0);
+        }
     }
     // Claude Generated (WP4, May 2026): CNDerivStore replaces std::vector<SpMatrix>
     const CNDerivStore& getLastCNDerivatives() const { return m_last_dcn; }

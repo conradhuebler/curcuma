@@ -1,0 +1,4 @@
+struc.xyz cpu N=26 rc=0 coords=78 max|g-FD| = 7.96e-09 Eh/A
+m.xyz cpu N=2035 rc=0 coords=12 max|g-FD| = 8.55e-10 Eh/A
+struc.xyz cuda N=26 rc=0 coords=78 max|g-FD| = 8.17e-09 Eh/A
+m.xyz cuda N=2035 rc=0 coords=12 max|g-FD| = 1.55e-09 Eh/A

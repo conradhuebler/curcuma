@@ -1619,6 +1619,16 @@ if(Python3_Interpreter_FOUND)
                          $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR})
         set_tests_properties(gfnff_gpu_charge_groups
             PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;charge" SKIP_RETURN_CODE 77)
+
+        # Claude Generated (Dec 22, 2026, M4): a reused CUDA calculator returning to the set-up geometry must not reuse the
+        # charges of the last device solve ("reusing cached CPU charges"): f0 -> f0 + noise -> f0, E and q of call 3 equal
+        # call 1 within 1e-10; docs/REV_GFNFF_M4_TWO_DEFECTS_2026-12-22.md. Skipped (77) without plugin or device.
+        add_test(NAME gfnff_gpu_eeq_reuse
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_eeq_reuse.py
+                         $<TARGET_FILE:curcuma> ${CMAKE_SOURCE_DIR})
+        set_tests_properties(gfnff_gpu_eeq_reuse
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu" SKIP_RETURN_CODE 77)
     endif()
 
     # Claude Generated (Sep 2026): adaptive (step-rejecting) integrator.
@@ -1744,6 +1754,14 @@ if(Python3_Interpreter_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_localinv_clamp.py
                      $<TARGET_FILE:curcuma>)
     set_tests_properties(gfnff_eeq_localinv_clamp PROPERTIES TIMEOUT 600 LABELS "gfnff;eeq")
+    # Claude Generated (Dec 23, 2026, M4): a reused CPU calculator solves the same Phase-2 EEQ as the set-up at the set-up
+    # geometry (pre-GEODEP hybridisation and pre-Hueckel pi list), with and without a .topo.json hit; 235-atom diamond
+    # crystal, 1e-10 Eh / 1e-10 e; docs/REV_GFNFF_M4_TWO_DEFECTS_2026-12-22.md.
+    add_test(NAME gfnff_eeq_second_call
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_eeq_second_call.py
+                     $<TARGET_FILE:curcuma>)
+    set_tests_properties(gfnff_eeq_second_call PROPERTIES TIMEOUT 600 LABELS "gfnff;eeq")
     # Claude Generated (Dec 2026): the same clamp on the CUDA device projected PCG (k_li_clamp_rowsums) and in the host build;
     # skipped (77) without a CUDA plugin next to the binary or without a device.
     add_test(NAME gfnff_gpu_eeq_localinv_clamp

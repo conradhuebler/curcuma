@@ -2328,6 +2328,12 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
             eeq_topo.fraglist = topo_ptr->fraglist;
             eeq_topo.qfrag = topo_ptr->qfrag;
             eeq_topo.itag = topo_ptr->itag;  // real Fortran itag for the dxi carbene test
+            // Claude Generated (Dec 2026, M4): the pre-Hueckel pi-candidate list, exactly as the set-up Phase 2 gets it
+            // (calculateTopologyInfo, eeq_topology_input.is_pi); without it the per-call dgam/amide rules fell back to
+            // EEQSolver::detectPiSystem's inference from the final hybridisation.
+            eeq_topo.is_pi.assign(m_atomcount, 0);
+            for (int i = 0; i < m_atomcount && i < static_cast<int>(topo_ptr->pi_fragments.size()); ++i)
+                eeq_topo.is_pi[i] = (topo_ptr->pi_fragments[i] != 0) ? 1 : 0;
             eeq_topo.covalent_radii.resize(m_atomcount);
             for (int i = 0; i < m_atomcount; ++i) {
                 int z = m_atoms[i];
@@ -2465,7 +2471,12 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                 && m_react_slot_eeq && m_react_slot_eeq->topology_charges.size() == m_atomcount
                 && static_cast<int>(m_react_slot_eeq->hybridization.size()) == m_atomcount && m_react_slot_eeq->topo;
             const Vector& qa_in = slot_sync ? m_react_slot_eeq->topology_charges : topo_ptr->topology_charges;
-            const std::vector<int>& hyb_in = slot_sync ? m_react_slot_eeq->hybridization : topo_ptr->hybridization;
+            // Claude Generated (Dec 2026, M4): the hybridisation of the set-up Phase 2 (before the GEODEP promotion,
+            // TopologyInfo::rev_hyb_eeq), as the reference's gameeq; the final array differs on pyramidal 3-coordinated
+            // group-4 atoms (diamond crystal: 84 surface C, 9.6e-6 Eh). Empty (cache hit with rev_sqe_phase1): the final array as before.
+            const std::vector<int>& hyb_topo = (static_cast<int>(topo_ptr->rev_hyb_eeq.size()) == m_atomcount)
+                ? topo_ptr->rev_hyb_eeq : topo_ptr->hybridization;
+            const std::vector<int>& hyb_in = slot_sync ? m_react_slot_eeq->hybridization : hyb_topo;
             const std::optional<EEQSolver::TopologyInput>& ti_in = slot_sync ? m_react_slot_eeq->topo : m_eeq_topo_cache;
             const std::optional<Vector> alp_in = slot_sync ? m_react_slot_eeq->alpeeq : std::optional<Vector>(topo_ptr->alpeeq);
             const bool soft_on = !m_rev_sqe && buildFragSoftCoupling(ti_in); // rev_frag_soft_charge (Nov 20, 2026)
@@ -2551,7 +2562,10 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                 : m_eeq_solver->calculateFinalCharges(
                     m_atoms, m_geometry_bohr, m_charge,
                     topo_ptr->topology_charges, m_last_cn,
-                    topo_ptr->hybridization, m_eeq_topo_cache,
+                    // Claude Generated (Dec 2026, M4): set-up (pre-GEODEP) hybridisation, see the gradient path above
+                    (static_cast<int>(topo_ptr->rev_hyb_eeq.size()) == m_atomcount) ? topo_ptr->rev_hyb_eeq
+                                                                                     : topo_ptr->hybridization,
+                    m_eeq_topo_cache,
                     true, topo_ptr->alpeeq, pool, m_threads);
             if (m_frag_soft) finishFragSoftSolve(soft_on);
             if (do_timing) {
@@ -15717,8 +15731,12 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         topo_info.dgam = m_eeq_solver->calculateDgamFull(
             m_atoms, topo_info.topology_charges, topo_info.hybridization,
             topo_info.coordination_numbers, eeq_topology_input);
-        if (m_rev_sqe_phase1)
-            topo_info.rev_hyb_eeq = topo_info.hybridization; // P2 (Sep 23, 2026), see revApplyPhase1Sqe
+        // Claude Generated (Dec 2026, M4): kept for every run, not only rev_sqe_phase1. The per-call Phase-2 solve in
+        // prepareCNAndEEQ() must see the hybridisation the reference builds gameeq with (gfnff_ini.f90:643-672, BEFORE the
+        // GEODEP sp2 -> sp3 promotion at :1024-1032); the final array made the CPU per-call charges differ from the set-up
+        // ones (diamond crystal 7.5e-4 e, 9.6e-6 Eh; docs/REV_GFNFF_M4_TWO_DEFECTS_2026-12-22.md). revApplyPhase1Sqe reads
+        // it only with rev_sqe_phase1, where it was set before as well.
+        topo_info.rev_hyb_eeq = topo_info.hybridization; // P2 (Sep 23, 2026), see revApplyPhase1Sqe
         topo_info.is_amide_h = m_eeq_solver->detectAmideHydrogensFull(
             m_atoms, topo_info.hybridization, topo_info.coordination_numbers, eeq_topology_input);
 
@@ -15757,6 +15775,12 @@ GFNFF::TopologyInfo GFNFF::calculateTopologyInfoOnce() const
         // distances, the expression of the own buffer) instead of filling the solver's own N(N+1)/2 distance buffer:
         // 0.5 N^2 doubles and one pass less. Only where the energy path may use it too (no matrix cache); an
         // external buffer (topology rebuild during a run) and the periodic solve ignore the flag.
+        // Claude Generated (Dec 2026, M4): on a topology-cache hit Phase 1C (which sets rev_hyb_eeq) is skipped, but the
+        // array here is still the pre-GEODEP one this set-up Phase 2 uses; keep it for the per-call Phase 2
+        // (prepareCNAndEEQ). Without it a reused calculator fell back to the final array (al2me6, second run with
+        // .topo.json: 6.0e-6 Eh). Not with rev_sqe_phase1, whose revApplyPhase1Sqe keeps its former cache-hit input.
+        if (static_cast<int>(topo_info.rev_hyb_eeq.size()) != m_atomcount && !m_rev_sqe_phase1)
+            topo_info.rev_hyb_eeq = topo_info.hybridization;
         const bool setup_inline_r = m_eeq_solver->inlineDistancesUsable();
         const bool inline_before = m_eeq_solver->inlineDistances();
         const bool plain_before = m_eeq_solver->inlineDistancesPlain();
