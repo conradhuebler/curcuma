@@ -247,7 +247,7 @@ inline int& lgfnffGridMinAtomsOverride()
     static int v = -1;   ///< test hook: >= 0 replaces the default/env value (unit test lgfnff_cell_lists)
     return v;
 }
-/// Threshold of one grid path: test hook, else CURCUMA_LGFNFF_GRID_MIN_ATOMS (gate: 0 forces the grid, a huge value
+/// Threshold of one grid path: test hook, else -gfnff.dev_lgfnff_grid_min_atoms (gate: 0 forces the grid, a huge value
 /// the all-pairs path, for every site), else the site default.
 inline int lgfnffGridMinAtoms(int site_default)
 {

@@ -724,7 +724,41 @@ if(USE_PCH)
 endif()
 add_test(NAME gfnff_gpu_pbc_virial COMMAND test_gfnff_gpu_pbc_virial WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_pbc_virial PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd" SKIP_RETURN_CODE 77)
+# Claude Generated (Dec 19, 2026): the CUDA counterparts of the ROCm PME tests (device PME against the CPU PME and the device
+# direct Ewald sum; virial against finite differences with PME) and the device cell lists against the all-pairs searches.
+# docs/GFNFF_PME_ROCM_PORT.md
+add_test(NAME gfnff_gpu_pbc_virial_pme COMMAND test_gfnff_gpu_pbc_virial --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_virial_pme PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+if(USE_CUDA)
+    find_package(Python3 COMPONENTS Interpreter)
+    add_test(NAME gfnff_gpu_pme
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_rocm_pme.py $<TARGET_FILE:curcuma> cuda)
+    set_tests_properties(gfnff_gpu_pme PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+    add_test(NAME gfnff_gpu_cell_lists
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_cell_lists.py $<TARGET_FILE:curcuma> cuda)
+    set_tests_properties(gfnff_gpu_cell_lists PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+    add_test(NAME gfnff_gpu_farfield
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_farfield.py $<TARGET_FILE:curcuma> cuda)
+    set_tests_properties(gfnff_gpu_farfield PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu" SKIP_RETURN_CODE 77)
+endif()
 # Claude Generated (Nov 24, 2026, ROCm parity B2): the same test on the ROCm hybrid (HIP method class, -gpu rocm in (e)).
+# Claude Generated (Dec 20, 2026): FD gate of the frozen-CN surface (-gfnff.static_cn true), CPU always, ROCm device when built.
+add_executable(test_gfnff_static_cn_fd unit/test_gfnff_static_cn_fd.cpp)
+target_link_libraries(test_gfnff_static_cn_fd curcuma_core test_molecule_registry)
+foreach(_sm static_cn static_charges static_all)
+    add_test(NAME gfnff_${_sm}_fd_cpu COMMAND test_gfnff_static_cn_fd cpu ${_sm} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_${_sm}_fd_cpu PROPERTIES TIMEOUT 600 LABELS "gfnff;gradient")
+endforeach()
+if(USE_CUDA)
+    add_executable(test_gfnff_cuda_static_cn_fd unit/test_gfnff_static_cn_fd.cpp)
+    target_link_libraries(test_gfnff_cuda_static_cn_fd curcuma_core test_molecule_registry curcuma_cuda CUDA::cudart)
+    target_compile_definitions(test_gfnff_cuda_static_cn_fd PRIVATE USE_CUDA GFNFF_STATICFD_CUDA)
+    foreach(_sm static_cn static_charges static_all)
+        add_test(NAME gfnff_cuda_${_sm}_fd COMMAND test_gfnff_cuda_static_cn_fd cuda ${_sm} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(gfnff_cuda_${_sm}_fd PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;gradient"
+                             SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
 if(USE_ROCM)
     add_executable(test_gfnff_rocm_pbc_virial unit/test_gfnff_gpu_pbc_virial.cpp)
     target_link_libraries(test_gfnff_rocm_pbc_virial curcuma_core test_molecule_registry curcuma_rocm)
@@ -732,6 +766,14 @@ if(USE_ROCM)
     if(USE_PCH)
         target_precompile_headers(test_gfnff_rocm_pbc_virial REUSE_FROM curcuma_core)
     endif()
+    add_executable(test_gfnff_rocm_static_cn_fd unit/test_gfnff_static_cn_fd.cpp)
+    target_link_libraries(test_gfnff_rocm_static_cn_fd curcuma_core test_molecule_registry curcuma_rocm)
+    target_compile_definitions(test_gfnff_rocm_static_cn_fd PRIVATE USE_ROCM GFNFF_STATICFD_ROCM)
+    foreach(_sm static_cn static_charges static_all)
+        add_test(NAME gfnff_rocm_${_sm}_fd COMMAND test_gfnff_rocm_static_cn_fd rocm ${_sm} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(gfnff_rocm_${_sm}_fd PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm;gradient"
+                             SKIP_RETURN_CODE 77)
+    endforeach()
     add_test(NAME gfnff_rocm_pbc_virial COMMAND test_gfnff_rocm_pbc_virial WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     # Claude Generated (Dec 17, 2026): checks (a) GPU vs CPU and (b) FD of the virial with the device PME (docs/GFNFF_PME.md)
     add_test(NAME gfnff_rocm_pbc_virial_pme COMMAND test_gfnff_rocm_pbc_virial --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -1694,6 +1736,21 @@ if(Python3_Interpreter_FOUND)
                      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_pair_repulsion.py
                      $<TARGET_FILE:curcuma>)
     set_tests_properties(gfnff_pair_repulsion PROPERTIES TIMEOUT 300 LABELS "gfnff")
+    # Claude Generated (Dec 2026): row-sum clamp of the local inverse (eeq_localinv_clamp): two generated diamond crystals where
+    # the truncated G is not positive definite, both repair paths, untouched working setting, threads, MD;
+    # docs/EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md.
+    add_test(NAME gfnff_eeq_localinv_clamp
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_localinv_clamp.py
+                     $<TARGET_FILE:curcuma>)
+    set_tests_properties(gfnff_eeq_localinv_clamp PROPERTIES TIMEOUT 600 LABELS "gfnff;eeq")
+    # Claude Generated (Dec 2026): the same clamp on the CUDA device projected PCG (k_li_clamp_rowsums) and in the host build;
+    # skipped (77) without a CUDA plugin next to the binary or without a device.
+    add_test(NAME gfnff_gpu_eeq_localinv_clamp
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_localinv_clamp_gpu.py
+                     $<TARGET_FILE:curcuma>)
+    set_tests_properties(gfnff_gpu_eeq_localinv_clamp PROPERTIES TIMEOUT 900 LABELS "gfnff;eeq;gpu" RESOURCE_LOCK "gpu" SKIP_RETURN_CODE 77)
     # Claude Generated (Nov 2026): EEQ solver sytrf (dsytrf + dsytrs on the augmented matrix, the solve of the Fortran
     # reference) against cholesky on the CPU: energy 1e-10 Eh, Phase-1/Phase-2 and MD charges 1e-10 e; docs/EEQ_SOLVER_CONTROL.md.
     add_test(NAME eeq_sytrf_cpu
@@ -1713,7 +1770,7 @@ if(Python3_Interpreter_FOUND)
     endif()
     if(USE_ROCM)
         # ROCm sytrf (device rocsolver_dsytrf, host dsytrs) against the CPU sytrf: MD charges 1e-9 e, no GPU fallback.
-        # Skipped (77) without the plugin or a HIP device.
+        # Skipped (77) without the plugin, a HIP device or LAPACK (USE_BLAS=OFF: no host dsytrs).
         add_test(NAME eeq_sytrf_rocm
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_sytrf.py
@@ -1770,6 +1827,26 @@ if(Python3_Interpreter_FOUND)
                          $<TARGET_FILE:curcuma>)
         set_tests_properties(gfnff_rocm_static_cn
             PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
+        add_test(NAME gfnff_rocm_cell_lists
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_cell_lists.py
+                         $<TARGET_FILE:curcuma> rocm)
+        set_tests_properties(gfnff_rocm_cell_lists
+            PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
+        # Claude Generated (Dec 20, 2026): row-sum clamp of the local inverse on the ROCm device build (k_li_clamp_rowsums_hip),
+        # same script as the CUDA test, two diamond crystals; skipped (77) without the plugin or a HIP device.
+        add_test(NAME gfnff_rocm_eeq_localinv_clamp
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_eeq_localinv_clamp_gpu.py
+                         $<TARGET_FILE:curcuma> rocm)
+        set_tests_properties(gfnff_rocm_eeq_localinv_clamp
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff;eeq;gpu;rocm" SKIP_RETURN_CODE 77)
+        add_test(NAME gfnff_rocm_farfield
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_farfield.py
+                         $<TARGET_FILE:curcuma> rocm)
+        set_tests_properties(gfnff_rocm_farfield
+            PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;rocm" SKIP_RETURN_CODE 77)
         # Native GFN2 on ROCm: -gpu_eigensolver_devices / -gpu_density_devices with two devices are refused with a
         # counted fallback (-gpu_strict exit 3), no multi-GPU eigensolver on ROCm.
         add_test(NAME xtb_rocm_multi_gpu_refusal
@@ -1817,3 +1894,25 @@ add_executable(cli_parser_test cli_parser/cli_parser_test.cpp)
 target_link_libraries(cli_parser_test curcuma_core)
 add_test(NAME cli_parser_golden COMMAND cli_parser_test ${CMAKE_CURRENT_SOURCE_DIR}/cli_parser/golden.json)
 set_tests_properties(cli_parser_golden PROPERTIES LABELS "unit;routing")
+
+# Claude Generated (Dec 22, 2026): with MKL (gnu_thread) the BLAS calls of the native QM code run on OpenMP threads whose
+# count follows the thread count of the run, so a 1 against 4 threads comparison is no longer bitwise; the checks assume a
+# BLAS that does not depend on it (the CI build has none). OMP and MKL pinned to one thread keep the gates meaningful; the
+# threaded BLAS path itself is not covered by these tests. ScopedBlasThreads (qm_engine.cpp one-electron builders, qm_ri.cpp)
+# calls MKL_Set_Num_Threads(n) at run time, which the global variables cannot stop; the per-domain setting
+# MKL_DOMAIN_NUM_THREADS=MKL_DOMAIN_BLAS=1 outranks it (checked: the six remaining tests pass with it).
+if(USE_MKL AND NOT CMAKE_VERSION VERSION_LESS 3.28)   # set_property(TEST ... DIRECTORY) needs CMake 3.28
+    function(_curcuma_pin_blas_for_thread_tests dir)
+        get_property(_tests DIRECTORY ${dir} PROPERTY TESTS)
+        foreach(_t IN LISTS _tests)
+            if(_t MATCHES "^qm_.*(threads|vxcfd|grad_screen)")
+                set_property(TEST ${_t} DIRECTORY ${dir} APPEND PROPERTY ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;MKL_DYNAMIC=FALSE;MKL_DOMAIN_NUM_THREADS=MKL_DOMAIN_BLAS=1")
+            endif()
+        endforeach()
+        get_property(_subs DIRECTORY ${dir} PROPERTY SUBDIRECTORIES)
+        foreach(_s IN LISTS _subs)
+            _curcuma_pin_blas_for_thread_tests(${_s})
+        endforeach()
+    endfunction()
+    _curcuma_pin_blas_for_thread_tests(${CMAKE_CURRENT_SOURCE_DIR})
+endif()

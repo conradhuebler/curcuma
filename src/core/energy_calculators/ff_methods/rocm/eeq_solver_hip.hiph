@@ -38,7 +38,7 @@
 // sqrt(2/pi) — EEQ self-energy diagonal (matches cuda/eeq_solver_gpu.cu TSQRT2PI_GPU)
 __device__ constexpr double TSQRT2PI_HIP = 0.797884560802866;
 
-/// Mixed-precision projected PCG (Claude Generated, Oct 2026): default of CURCUMA_ROCM_EEQ_FP32.
+/// Mixed-precision projected PCG (Claude Generated, Oct 2026): default of -gfnff.dev_rocm_eeq_fp32.
 constexpr bool kRocmEeqFp32Default = true;
 
 // Build the N x N EEQ Coulomb matrix on device (column-major).
@@ -49,7 +49,7 @@ constexpr bool kRocmEeqFp32Default = true;
 // upper triangle A[i*N + j] (strided store), which only the LU fallback (rocsolver_dgetrf/dgetrs)
 // needs. The values are those of the former both-triangle kernel (port of
 // cuda/eeq_solver_gpu.cu::k_eeq_build_matrix): same expressions with i the row and j the column,
-// far field r^2 >= 36 (alpha_i + alpha_j) with erf == 1.0 exactly.
+// far field r^2 >= 42.25 (alpha_i + alpha_j) with erf == 1.0 exactly.
 // Claude Generated (Oct 2026): Af != nullptr also stores the lower triangle rounded to FP32
 // (same layout, ld N), read by the mixed-precision projected PCG (rocblas_ssymv).
 // use_rsqrt = true forms 1/r as rsqrt(r^2) (one FP64 reciprocal square root instead of sqrt and a
@@ -93,12 +93,12 @@ void k_eeq_build_matrix_hip(
         } else if (use_rsqrt) {
             const double inv_r = rsqrt(r_sq);
             const double asum = alpha[i] + aj;
-            if (r_sq >= 36.0 * asum) val = inv_r;   // far field: erf == 1.0
+            if (r_sq >= d_cff_x2 * asum) val = inv_r;   // far field: erf == 1.0
             else                     val = erf((1.0 / sqrt(asum)) * (r_sq * inv_r)) * inv_r;
         } else {
             double r = sqrt(r_sq);
             const double asum = alpha[i] + aj;
-            if (r_sq >= 36.0 * asum) val = 1.0 / r;   // far field: erf == 1.0, bit-identical
+            if (r_sq >= d_cff_x2 * asum) val = 1.0 / r;   // far field: erf == 1.0, bit-identical
             else                     val = erf((1.0 / sqrt(asum)) * r) / r;
         }
         col[i] = val;
@@ -215,7 +215,7 @@ __device__ __forceinline__ double eeq_offdiag_nm_hip(double dx, double dy, doubl
     const double r_sq = dx * dx + dy * dy + dz * dz;
     if (cutoff_sq > 0.0 && r_sq > cutoff_sq) return 0.0;
     const double inv_r = rsqrt(r_sq);
-    if (r_sq >= 36.0 * asum) return inv_r;   // far field: erf == 1.0
+    if (r_sq >= d_cff_x2 * asum) return inv_r;   // far field: erf == 1.0
     return erf((1.0 / sqrt(asum)) * (r_sq * inv_r)) * inv_r;
 }
 
@@ -464,6 +464,11 @@ struct EEQSolverHipImpl {
     int                 m_li_max_smem = -1;          ///< LDS per workgroup (bytes), queried once
     int                 m_li_wave = 0;               ///< wavefront size of the device, queried once
     EEQSolverHip::LocalInverseDeviceStats m_li_stats;
+    // Claude Generated (Dec 2026, port of CUDA 5bffba19): row-sum clamp of the device-built G (setLocalInverseClamp).
+    bool                m_li_clamp = true;           ///< eeq_localinv_clamp
+    bool                m_li_clamped = false;        ///< the current G was clamped
+    bool                m_li_clamp_sticky = false;   ///< a repair was needed once: later device builds clamp at once
+    CudaBuffer<int>     d_li_clamp_count;
 
     /// Claude Generated (Oct 2026): LDS bytes per workgroup for k_eeq_small_chol_schur_hip (WP5-A,
     /// small one-fragment systems); -1 until queried.
@@ -502,7 +507,7 @@ struct EEQSolverHipImpl {
         CudaBuffer<float>  Af, xf, yf;   ///< FP32 block, its input vector and result (mixed-precision matvec)
     };
     int  own_device = -1;
-    bool split_same_device = false;              ///< test hook CURCUMA_ROCM_SPLIT_SAME_DEVICE=1: helpers may name this device
+    bool split_same_device = false;              ///< test hook -gfnff.dev_rocm_split_same_device=1: helpers may name this device
     std::vector<int> split_devs;                 ///< helper devices (configured)
     int  split_min_atoms = 0;
     std::vector<std::unique_ptr<SplitPart>> split_parts;
@@ -513,7 +518,7 @@ struct EEQSolverHipImpl {
     CudaBuffer<float>  d_A_own_f, d_xf, d_yf;    ///< FP32 own block, FP32 input and result vectors
     bool   split_mixed_req = true;               ///< gpu_eeq_mixed_precision
     double mixed_rho = 1e-5;                     ///< gpu_eeq_mixed_rho: stored, not used (ROCm keeps its reliable-update scheme)
-    bool   split_mixed = false;                  ///< matvec of the split runs in FP32 (and CURCUMA_EEQ_MIXED != 0)
+    bool   split_mixed = false;                  ///< matvec of the split runs in FP32 (and -gfnff.dev_eeq_mixed != 0)
     hipEvent_t ev_split = nullptr;               ///< recorded on stream, waited on by the helpers
     bool   split_failed = false;
     std::string split_status;
@@ -849,6 +854,14 @@ EEQSolverHip::~EEQSolverHip()
     }
 }
 
+void EEQSolverHip::setFarfieldShortcut(bool on)
+{
+    // the thresholds are the constants of gfnff_rocm.hip (same translation unit); the workspace sets them too
+    const double x2 = on ? GFNFF_COUL_FARFIELD_GAMMA_R * GFNFF_COUL_FARFIELD_GAMMA_R : 1.0e300;
+    hipError_t e = hipMemcpyToSymbol(HIP_SYMBOL(d_cff_x2), &x2, sizeof(double));
+    if (e != hipSuccess) throw std::runtime_error(std::string("far-field threshold upload: ") + hipGetErrorString(e));
+}
+
 void EEQSolverHip::setMixedPrecision(bool enabled, int refine_iters)
 {
     m_impl->m_mixed_precision = enabled;
@@ -857,7 +870,7 @@ void EEQSolverHip::setMixedPrecision(bool enabled, int refine_iters)
 
 // Claude Generated (Nov 2026, ROCM_PARITY_A6): configuration of the multi-GPU split (port of the CUDA members,
 // same contract as eeq_solver_gpu.h). The own device is dropped from the helper list unless the test hook
-// CURCUMA_ROCM_SPLIT_SAME_DEVICE=1 is set, which lets one GPU run the split code with several participants.
+// -gfnff.dev_rocm_split_same_device=1 is set, which lets one GPU run the split code with several participants.
 void EEQSolverHip::setSplitDevices(const std::vector<int>& helper_devices, int min_atoms)
 {
     m_impl->releaseSplit();
@@ -1165,7 +1178,7 @@ static bool eeqBuildFactorSolveDevice(
     // Claude Generated (Oct 2026, found in WP9): the matrix build below runs on the solver's own (blocking)
     // stream and reads the coordinates the workspace uploads asynchronously on its streams; blocking streams
     // are not ordered against each other, only against the null stream. Without this wait the build could read
-    // the coordinates of the previous step (MD water dimer, CURCUMA_ROCM_EEQ_SMALL=0: 1 of 5 runs differed
+    // the coordinates of the previous step (MD water dimer, -gfnff.dev_rocm_eeq_small=0: 1 of 5 runs differed
     // by 1e-4 Eh from the first step on). Ordered as the small-system solve: behind an event on the workspace
     // main stream in the single-stream mode, else behind an event on the null stream (waits for all blocking streams).
     {
@@ -1588,7 +1601,7 @@ void k_eeq_small_chol_schur_hip(
 }
 
 /// Claude Generated (Oct 2026): run the small-system device EEQ (see k_eeq_small_chol_schur_hip) for nf
-/// fragments. Returns false, leaving the dense path to the wrapper, when CURCUMA_ROCM_EEQ_SMALL=0, the
+/// fragments. Returns false, leaving the dense path to the wrapper, when -gfnff.dev_rocm_eeq_small=0, the
 /// system does not fit (N > 128, nf > EEQ_SMALL_MAX_NF, LDS), the factor is to be reused (force_refactor
 /// false), mixed precision is on, the fragment map is missing, or the Cholesky meets a non-positive
 /// pivot. Both kernels run on the null stream, which orders them after all work on the (blocking)
@@ -1676,7 +1689,7 @@ static bool eeqSmallSolveHip(EEQSolverHipImpl& impl, int N, int nf,
 // nfrag^2 doubles go down instead of N (nfrag + 1). Same arithmetic as the host Schur step of the wrapper
 // (gfnff_gpu_method_impl.h): sums in ascending atom order (one thread per sum, nfrag == 1 over all atoms),
 // the same Gaussian elimination, q with separately rounded multiply and subtract (no FMA, as the host
-// build without -march=native). Switch -gfnff.rocm_device_schur; CURCUMA_ROCM_FAIL_SCHUR=1 injects a failure.
+// build without -march=native). Switch -gfnff.rocm_device_schur; -gfnff.dev_rocm_fail_schur=1 injects a failure.
 // =============================================================================================
 
 /// nfrag == 1: sums[0] = sum_i z1[i], sums[1] = sum_i Z2[i], each by one thread in ascending i (the host order).
@@ -1784,7 +1797,7 @@ static bool eeqDenseSchurHip(EEQSolverHipImpl& impl, int& last_N, int N, int nfr
         curcuma::reportGpuFallback("GFN-FF EEQ: ROCm device Schur failed, host Schur step", why);
         return false;
     };
-    if (fail_inject) return fail("fault injection CURCUMA_ROCM_FAIL_SCHUR");
+    if (fail_inject) return fail("fault injection -gfnff.dev_rocm_fail_schur");
     if (nfrag > 1 && (!impl.m_ppcg_topo_valid || impl.m_nfrag_topo != nfrag || impl.d_frag_atom_map.n < N))
         return fail("fragment topology not uploaded");
     if (!eeqBuildFactorSolveDevice(impl, last_N, N, nfrag, cx, cy, cz, d_alpha, d_gam, nullptr, d_rhs_atoms,
@@ -1944,11 +1957,11 @@ static void ppcgPreconditionHip(EEQSolverHipImpl& impl, int N, int nfrag, const 
 //   * the matrix elements use the expressions of k_eeq_build_matrix_hip (i the larger, j the smaller index; the
 //     rsqrt form exactly when the single-device ROCm build uses it, i.e. for the FP32 matvec), so a split element
 //     equals the single-device element of the same mode; only the summation order of the product differs;
-//   * the FP32 mode keeps the ROCm reliable-update scheme of runProjectedPCGHip (CURCUMA_ROCM_EEQ_FP32_DELTA);
+//   * the FP32 mode keeps the ROCm reliable-update scheme of runProjectedPCGHip (-gfnff.dev_rocm_eeq_fp32_delta);
 //     the CUDA defect-correction rounds (gpu_eeq_mixed_rho) are not used here;
 //   * d_A stays allocated (max_natoms^2, on first use since Dec 2026), so the split saves no memory on this device; it is filled
 //     only when the device build of the local inverse needs the dense matrix;
-//   * a helper equal to this device (test hook CURCUMA_ROCM_SPLIT_SAME_DEVICE=1) uses device-local copies.
+//   * a helper equal to this device (test hook -gfnff.dev_rocm_split_same_device=1) uses device-local copies.
 // The column dot products run in a fixed order per column, so the result does not depend on how many devices
 // share the columns (CUDA property, Oct 2026).
 // =============================================================================================
@@ -1983,12 +1996,12 @@ void k_eeq_build_cols_hip(int N, int c0, int ncols,
             } else if (use_rsqrt) {
                 const double inv_r = rsqrt(r_sq);
                 const double asum = alpha[i] + alpha[j];
-                if (r_sq >= 36.0 * asum) val = inv_r;
+                if (r_sq >= d_cff_x2 * asum) val = inv_r;
                 else                     val = erf((1.0 / sqrt(asum)) * (r_sq * inv_r)) * inv_r;
             } else {
                 const double r = sqrt(r_sq);
                 const double asum = alpha[i] + alpha[j];
-                if (r_sq >= 36.0 * asum) val = 1.0 / r;
+                if (r_sq >= d_cff_x2 * asum) val = 1.0 / r;
                 else                     val = erf((1.0 / sqrt(asum)) * r) / r;
             }
         }
@@ -2403,7 +2416,7 @@ static bool runProjectedPCGHip(EEQSolverHipImpl& impl, int N, int nfrag,
     impl.m_ppcg_total_iters += iters;
     impl.m_ppcg_total_mv64 += mv64;
     impl.m_ppcg_total_mv32 += mv32;
-    // CURCUMA_PPCG_ITERS=1 prints the iteration count of every solve (same hook as CUDA).
+    // -gfnff.dev_ppcg_iters=1 prints the iteration count of every solve (same hook as CUDA).
     static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
     if (print_iters)
         fprintf(stderr, "PPCG ROCm N=%d nfrag=%d iters=%d converged=%d |r|^2=%.3e precond=%s matvec=%s "
@@ -2920,7 +2933,42 @@ __global__ void k_li_symmetrize_hip(int N, const int* __restrict__ rowptr, const
     }
 }
 
-/// Test hook CURCUMA_LOCALINV_TEST_INDEFINITE (as CUDA): 1 = G -> -G, 2 = G_ii -> -G_ii for every
+/// Row-sum clamp (Claude Generated, Dec 2026, port of CUDA k_li_clamp_rowsums; why: LocalInversePreconditioner in
+/// eeq_solver.h). One thread per row, the row sum s_i summed in the stored (ascending column) order; s_i < 0 adds -s_i to
+/// G_ii (the diagonal always exists in the pattern), so G stays symmetric. Same operation as
+/// LocalInversePreconditioner::clampRowSums on the host. The counter is the number of rows changed.
+__global__ void k_li_clamp_rowsums_hip(int N, const int* __restrict__ rowptr, const int* __restrict__ col,
+                                       double* __restrict__ Gval, int* changed)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    double sum = 0.0;
+    int dpos = -1;
+    for (int e = rowptr[i]; e < rowptr[i + 1]; ++e) {
+        sum += Gval[e];
+        if (col[e] == i) dpos = e;
+    }
+    if (sum < 0.0 && dpos >= 0) {
+        Gval[dpos] -= sum;
+        atomicAdd(changed, 1);
+    }
+}
+
+/// Launches k_li_clamp_rowsums_hip on the device-built G and returns the number of rows changed (synchronises the
+/// stream); -1 if a HIP call failed.
+static int liClampRowSumsHip(EEQSolverHipImpl& impl, int N)
+{
+    if (impl.d_li_clamp_count.n < 1) impl.d_li_clamp_count.alloc(1);
+    if (hipMemsetAsync(impl.d_li_clamp_count.ptr, 0, sizeof(int), impl.stream) != hipSuccess) return -1;
+    k_li_clamp_rowsums_hip<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, impl.d_li_G_rowptr.ptr, impl.d_li_G_col.ptr,
+                                                                     impl.d_li_G_val.ptr, impl.d_li_clamp_count.ptr);
+    int h = 0;
+    if (hipMemcpyAsync(&h, impl.d_li_clamp_count.ptr, sizeof(int), hipMemcpyDeviceToHost, impl.stream) != hipSuccess) return -1;
+    if (hipStreamSynchronize(impl.stream) != hipSuccess) return -1;
+    return h;
+}
+
+/// Test hook -gfnff.dev_localinv_test_indefinite (as CUDA): 1 = G -> -G, 2 = G_ii -> -G_ii for every
 /// 10th atom, 3 = the true-residual check fails every time. 0 / unset = off.
 static int liTestModeHip()
 {
@@ -3103,12 +3151,12 @@ static bool buildLocalInverseOnDeviceHip(EEQSolverHipImpl& impl, int N, int nfra
     impl.m_li_stats.last_build_ms = build_ms;
     impl.m_li_stats.total_build_ms += build_ms;
 
-    // Test hook shared with the host build: CURCUMA_LOCALINV_TEST_REJECT=1 rejects every build.
+    // Test hook shared with the host build: -gfnff.dev_localinv_test_reject=1 rejects every build.
     static const bool test_reject = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_reject"); return e && *e && *e != '0'; }();
     if (h_fail == 1) why = "a dense block A[E,E] is not positive definite (local Cholesky pivot <= 0)";
     else if (h_fail == 2) why = "neighbour list of the device build inconsistent";
     else if (h_fail == 3) why = "pattern of the device-built G is not symmetric";
-    else if (test_reject) why = "rejected by CURCUMA_LOCALINV_TEST_REJECT";
+    else if (test_reject) why = "rejected by -gfnff.dev_localinv_test_reject";
     const bool ok = (h_fail == 0) && !test_reject;
 
     static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
@@ -3124,6 +3172,9 @@ static bool buildLocalInverseOnDeviceHip(EEQSolverHipImpl& impl, int N, int nfra
     impl.m_li_N = N;
     impl.m_li_nfrag = nfrag;
     impl.m_li_device = true;
+    impl.m_li_clamped = false;
+    // Dec 2026: after one repair every later device build is clamped at once (as the CPU solver does).
+    if (impl.m_li_clamp && impl.m_li_clamp_sticky) impl.m_li_clamped = liClampRowSumsHip(impl, N) > 0;
     impl.m_li_valid = true;
     return true;
 }
@@ -3169,8 +3220,8 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
         return false;
     }
 
-    // Mixed-precision matvec (Claude Generated, Oct 2026): CURCUMA_ROCM_EEQ_FP32=0 restores the FP64
-    // matvec, CURCUMA_ROCM_EEQ_FP32_DELTA sets the reliable-update factor (see runProjectedPCGHip).
+    // Mixed-precision matvec (Claude Generated, Oct 2026): -gfnff.dev_rocm_eeq_fp32=0 restores the FP64
+    // matvec, -gfnff.dev_rocm_eeq_fp32_delta sets the reliable-update factor (see runProjectedPCGHip).
     static const bool fp32_env = [] {
         const char* e = curcuma::gfnff::devopt("dev_rocm_eeq_fp32");
         return e && *e ? (*e != '0') : kRocmEeqFp32Default;
@@ -3184,7 +3235,7 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
 
     // Claude Generated (Nov 2026, ROCM_PARITY_A6): multi-GPU split when configured (opt-in in the wrapper) and N
     // is large enough. A split that fails to set up (status set) falls back to the single-device path for good.
-    // With the split, the FP32 mode is the split's (gpu_eeq_mixed_precision, CURCUMA_EEQ_MIXED) and the
+    // With the split, the FP32 mode is the split's (gpu_eeq_mixed_precision, -gfnff.dev_eeq_mixed) and the
     // single-device FP32 copy d_A_f32 is not used.
     const bool split_was_active = impl.split_active;   // before splitPrepareHip/releaseSplit reset it
     // Claude Generated (Dec 2026): the split builds column blocks and assembles d_A for the local inverse; with
@@ -3346,45 +3397,66 @@ bool EEQSolverHip::solveWithDeviceRHSAndGPUProjectedPCG(
     const bool use_fp32 = use_split ? impl.split_mixed : (want_fp32 && impl.m_fp32_A_valid);   // A6: split FP32 mode
     bool ok = runProjectedPCGHip(impl, N, nfrag, impl.d_ppcg_b.ptr, impl.d_rhs.ptr, max_iter, tol, use_fp32);
     bool residual_failed = false;
-    if (ok && li_on && impl.m_li_device && use_fp32 && impl.m_ppcg_last_true_sq >= 0.0) {
-        // The FP32 solve ended on the true FP64 residual |P(b - A q)| <= tol, which passes the
-        // acceptance check below (2 tol) without another matvec.
-        impl.m_li_stats.last_true_residual_ratio = (tol > 0.0) ? std::sqrt(impl.m_ppcg_last_true_sq) / tol : 0.0;
-        if (liTestModeHip() == 3) {   // test hook, as below
-            ok = false;
-            residual_failed = true;
-            impl.m_li_stats.residual_fallbacks += 1;
+    // Dec 2026 (port of CUDA 5bffba19): the acceptance check of a device-built G is a lambda, so that the solve after a
+    // clamp repair is checked the same way.
+    auto device_true_residual_check = [&]() {
+        if (ok && li_on && impl.m_li_device && use_fp32 && impl.m_ppcg_last_true_sq >= 0.0) {
+            // The FP32 solve ended on the true FP64 residual |P(b - A q)| <= tol, which passes the
+            // acceptance check below (2 tol) without another matvec.
+            impl.m_li_stats.last_true_residual_ratio = (tol > 0.0) ? std::sqrt(impl.m_ppcg_last_true_sq) / tol : 0.0;
+            if (liTestModeHip() == 3) {   // test hook, as below
+                ok = false;
+                residual_failed = true;
+            }
+        } else if (ok && li_on && impl.m_li_device) {
+            // Acceptance of a device-built G (Claude Generated, Oct 2026, port of the CUDA check): no global
+            // definiteness check was made, and an indefinite M can let the recursive CG residual drift from
+            // the true one. One extra matvec: |P(b - A q)| must be <= 2 tol.
+            constexpr double kTrueResidualFactor = 2.0;
+            double h_true_sq = std::numeric_limits<double>::infinity();
+            if (eeqMatvecHip(impl, N, impl.d_rhs.ptr, impl.d_pcg_Ap.ptr)) {
+                const int blk = 256, grd = (N + blk - 1) / blk;
+                k_pcg_init_residual<<<grd, blk, 0, impl.stream>>>(N, impl.d_ppcg_b.ptr, impl.d_pcg_Ap.ptr, impl.d_pcg_r.ptr);
+                ppcgProjectResidualHip(impl, N, nfrag, impl.d_pcg_r.ptr);
+                rocblas_set_pointer_mode(impl.handle, rocblas_pointer_mode_host);
+                if (rocblas_ddot(impl.handle, N, impl.d_pcg_r.ptr, 1, impl.d_pcg_r.ptr, 1, &h_true_sq) != rocblas_status_success)
+                    h_true_sq = std::numeric_limits<double>::infinity();
+            }
+            const double ratio = (tol > 0.0) ? std::sqrt(h_true_sq) / tol : 0.0;
+            static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
+            if (print_iters) fprintf(stderr, "LOCALINV ROCm true residual |P(b-Aq)|/tol=%.3f\n", ratio);
+            if (liTestModeHip() == 3) h_true_sq = std::numeric_limits<double>::infinity();   // test hook
+            if (!(h_true_sq <= kTrueResidualFactor * kTrueResidualFactor * tol * tol)) {
+                ok = false;
+                residual_failed = true;
+            } else {
+                impl.m_li_stats.last_true_residual_ratio = ratio;
+            }
         }
-    } else if (ok && li_on && impl.m_li_device) {
-        // Acceptance of a device-built G (Claude Generated, Oct 2026, port of the CUDA check): no global
-        // definiteness check was made, and an indefinite M can let the recursive CG residual drift from
-        // the true one. One extra matvec: |P(b - A q)| must be <= 2 tol.
-        constexpr double kTrueResidualFactor = 2.0;
-        double h_true_sq = std::numeric_limits<double>::infinity();
-        if (eeqMatvecHip(impl, N, impl.d_rhs.ptr, impl.d_pcg_Ap.ptr)) {
-            const int blk = 256, grd = (N + blk - 1) / blk;
-            k_pcg_init_residual<<<grd, blk, 0, impl.stream>>>(N, impl.d_ppcg_b.ptr, impl.d_pcg_Ap.ptr, impl.d_pcg_r.ptr);
-            ppcgProjectResidualHip(impl, N, nfrag, impl.d_pcg_r.ptr);
-            rocblas_set_pointer_mode(impl.handle, rocblas_pointer_mode_host);
-            if (rocblas_ddot(impl.handle, N, impl.d_pcg_r.ptr, 1, impl.d_pcg_r.ptr, 1, &h_true_sq) != rocblas_status_success)
-                h_true_sq = std::numeric_limits<double>::infinity();
-        }
-        const double ratio = (tol > 0.0) ? std::sqrt(h_true_sq) / tol : 0.0;
-        static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
-        if (print_iters) fprintf(stderr, "LOCALINV ROCm true residual |P(b-Aq)|/tol=%.3f\n", ratio);
-        if (liTestModeHip() == 3) h_true_sq = std::numeric_limits<double>::infinity();   // test hook
-        if (!(h_true_sq <= kTrueResidualFactor * kTrueResidualFactor * tol * tol)) {
-            ok = false;
-            residual_failed = true;
-            impl.m_li_stats.residual_fallbacks += 1;
-        } else {
-            impl.m_li_stats.last_true_residual_ratio = ratio;
+    };
+    device_true_residual_check();
+    // One repair of a device-built G by the row-sum clamp before the Jacobi re-solve: the solve is repeated from the same
+    // start with the repaired G; a repaired G that fails again falls back to Jacobi as before.
+    if (!ok && li_on && impl.m_li_device && impl.m_li_clamp && !impl.m_li_clamped) {
+        const int nclamp = liClampRowSumsHip(impl, N);
+        if (nclamp > 0) {
+            impl.m_li_clamped = true;
+            impl.m_li_clamp_sticky = true;
+            CurcumaLogger::info(fmt::format("EEQ GPU ppcg localinv: {} - negative row sums of G compensated in {} of {} rows, solve repeated",
+                                            residual_failed ? "true residual above 2 tol" : "breakdown (rz <= 0 / pAp <= 0) or stall", nclamp, N));
+            if (hipMemcpyAsync(impl.d_rhs.ptr, impl.d_li_q0.ptr, N * sizeof(double), hipMemcpyDeviceToDevice, impl.stream) != hipSuccess)
+                return false;
+            residual_failed = false;
+            ok = runProjectedPCGHip(impl, N, nfrag, impl.d_ppcg_b.ptr, impl.d_rhs.ptr, max_iter, tol, use_fp32);
+            device_true_residual_check();
+            if (ok) impl.m_li_stats.clamps += 1;
         }
     }
     if (!ok && li_on) {
         impl.m_li_valid = false;   // never continue with this M; the wrapper rebuilds or stays on Jacobi
         impl.m_li_runtime_fallbacks += 1;
         impl.m_li_stats.runtime_fallbacks += 1;
+        if (residual_failed) impl.m_li_stats.residual_fallbacks += 1;
         impl.m_li_stats.last_why = residual_failed ? "true residual above 2 tol" : "breakdown (rz <= 0 / pAp <= 0) or stall";
         CurcumaLogger::warn(fmt::format("EEQ GPU ppcg localinv: {}, solve repeated with diagonal Jacobi "
                                         "(fallbacks so far: {})", impl.m_li_stats.last_why,
@@ -3447,6 +3519,8 @@ bool EEQSolverHip::setLocalInversePreconditioner(int N, int nfrag,
 void EEQSolverHip::clearLocalInversePreconditioner() { m_impl->m_li_valid = false; }
 bool EEQSolverHip::localInversePreconditionerActive() const { return m_impl->m_li_valid; }
 long EEQSolverHip::localInverseRuntimeFallbacks() const { return m_impl->m_li_runtime_fallbacks; }
+
+void EEQSolverHip::setLocalInverseClamp(bool on) { m_impl->m_li_clamp = on; }
 
 /// Marks a device build of the local inverse for the next projected-PCG solve (Claude Generated,
 /// Oct 2026; same contract as the CUDA member, see eeq_solver_gpu.h).
@@ -3550,7 +3624,7 @@ bool   EEQSolverHip::isFragmentTopoValid() const { return m_impl->m_frag_topo_va
 
 /// Augmented EEQ matrix [A C^T; C 0] (M = N + nfrag), column-major, both triangles, one thread per
 /// element. The atom block uses the element expressions of k_eeq_build_matrix_hip (i the larger, j the
-/// smaller index; diagonal gam_i + sqrt(2/pi)/sqrt(alpha_i); far field r^2 >= 36 (alpha_i + alpha_j)
+/// smaller index; diagonal gam_i + sqrt(2/pi)/sqrt(alpha_i); far field r^2 >= 42.25 (alpha_i + alpha_j)
 /// gives 1/r), so it equals the matrix of the dense ROCm path; C(f, a) = 1 when atom a belongs to
 /// fragment f (atom_frag, 0-based); the nfrag x nfrag corner is zero. Port of the CUDA
 /// k_eeq_build_augmented (cuda/eeq_solver_gpu.cu).
@@ -3582,7 +3656,7 @@ void k_eeq_build_augmented_hip(int N, int M,
             } else {
                 const double r = sqrt(r_sq);
                 const double asum = alpha[i] + alpha[j];
-                if (r_sq >= 36.0 * asum) v = 1.0 / r;   // far field: erf == 1.0, as k_eeq_build_matrix_hip
+                if (r_sq >= d_cff_x2 * asum) v = 1.0 / r;   // far field: erf == 1.0, as k_eeq_build_matrix_hip
                 else                     v = erf((1.0 / sqrt(asum)) * r) / r;
             }
         }

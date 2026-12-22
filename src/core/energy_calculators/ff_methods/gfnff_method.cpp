@@ -35,7 +35,7 @@
 #include <mutex>
 #include "react_r5_profile.h"
 
-// Claude Generated (Sep 2026, large systems): CURCUMA_GFNFF_PROFILE=1 accumulates the wall time
+// Claude Generated (Sep 2026, large systems): -gfnff.dev_profile=1 accumulates the wall time
 // of every setup phase over BOTH q-loop topology passes and prints it once per molecule set-up
 // (the verbosity-2 parameter report only shows the last pass). Zero cost when unset.
 namespace {
@@ -61,7 +61,7 @@ struct GfnffSetupProfile {
     {
         if (!on || acc.empty()) return;
         std::lock_guard<std::mutex> lock(mtx);
-        std::string out = "GFN-FF setup profile (CURCUMA_GFNFF_PROFILE, summed over q-loop passes):\n";
+        std::string out = "GFN-FF setup profile (-gfnff.dev_profile, summed over q-loop passes):\n";
         for (const auto& e : acc)
             out += fmt::format("  {:<50s} {:10.1f} ms\n", e.first, e.second);
         CurcumaLogger::result(out);
@@ -765,8 +765,10 @@ GFNFF::GFNFF(const json& parameters)
     // Claude Generated (Dec 17, 2026): with pme the dense EEQ matrix (direct Ewald) would not match the PME energy, the
     // charges would not be stationary and gradient and virial would be off by the PME error (docs/GFNFF_PME.md).
     // `auto` therefore always takes the matrix-free pcg, which applies the PME operator.
-    if (m_pme)
+    if (m_pme) {
         m_eeq_ewald_dense_max = 0;
+        m_pme_host = std::make_shared<curcuma::ewald::PmeHostOps>(m_pme_spacing, m_pme_order);   // one per instance (Dec 19, 2026)
+    }
     m_ewald_kernel_cache_mb = m_parameters.value("ewald_kernel_cache_mb", 1024.0);  // P1 (Nov 2026); fallback == PARAM default
 
     // frag_charge_model (Claude Generated, Sep 24, 2026; default flipped Sep 24, 2026 - see
@@ -2001,7 +2003,7 @@ void readProcessMemoryMB(double& rss_mb, double& hwm_mb)
 /// P1 (Dec 2026): with eeq != nullptr the line also lists the EEQ solver's non-empty buffers (name=MiB).
 static void gfnffMemCheckpoint(const char* label, const EEQSolver* eeq)
 {
-    // Also CURCUMA_GFNFF_MEMCP=1: the set-up may run below the user's verbosity (scoped by the capability)
+    // Also -gfnff.dev_memcp=1: the set-up may run below the user's verbosity (scoped by the capability)
     static const bool env_on = [] { const char* e = curcuma::gfnff::devopt("dev_memcp"); return e && *e && *e != '0'; }();
     if (CurcumaLogger::get_verbosity() < 3 && !env_on)
         return;
@@ -2150,7 +2152,7 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
 {
     // WP-P1 (May 2026): also collect timings when forcePhaseTiming() is set, so MD
     // diagnostics get non-zero values without requiring CurcumaLogger verbosity 2.
-    // Nov 2026 (stage 4): CURCUMA_GFNFF_PHASE=1 also fills the sub-phase stamps (timing only)
+    // Nov 2026 (stage 4): -gfnff.dev_phase=1 also fills the sub-phase stamps (timing only)
     const bool do_timing = (CurcumaLogger::get_verbosity() >= 2) || m_force_phase_timing || FFWorkspace::phaseTraceEnabled();
     auto t_prep_total = std::chrono::high_resolution_clock::now();  // always measure, negligible overhead
     double t_cn = 0.0, t_eeq_topo = 0.0, t_cnf = 0.0, t_dcn = 0.0, t_d4_gw = 0.0, t_eeq_solve = 0.0, t_charge_dist = 0.0;
@@ -2727,6 +2729,26 @@ void GFNFF::prepareCNAndEEQ(bool gradient, bool gpu_only, const Vector* external
                                             i, sym, cn, q, hyb_s, frag));
         }
     }
+}
+
+// Claude Generated (Dec 20, 2026): see gfnff.h. The CPU capture (end of prepareCNAndEEQ) needs m_last_cn of a CPU pass; the
+// device path has none, so the wrapper hands over the CN of the first completed step. The charges of that step are
+// already in m_charges (storeChargesFromGPU or the CPU route of the wrapper); the device keeps them in d_charges and
+// the wrapper skips the Phase-2 solve and the upload once staticChargesFrozen() is true.
+void GFNFF::captureStaticCNFromDevice(const Vector& cn)
+{
+    if (m_static_state_captured || m_static_device_handled || !(m_static_cn || m_static_charges)) return;
+    if (cn.size() != m_atomcount || !cn.allFinite()) return;
+    if (m_static_charges && !(m_charges.size() == m_atomcount && m_charges.allFinite())) {
+        m_static_device_handled = true;
+        CurcumaLogger::warn("GFN-FF static_charges: no finite charges after the first device step, the charges stay live.");
+        return;
+    }
+    m_last_cn = cn;
+    m_static_state_captured = true;
+    m_static_device_handled = true;
+    CurcumaLogger::info(fmt::format("Static-mode captured: cn_size={}, charges_size={} (first device step), frozen_charges={}, frozen_cn={}",
+        m_last_cn.size(), m_charges.size(), m_static_charges, m_static_cn));
 }
 
 // ---------------------------------------------------------------------------
@@ -3456,7 +3478,7 @@ void GFNFF::updateDispersionPairsIfNeeded(FFWorkspace* extra_ws)
     applyDispersionCutoff(pairs, false);
     const bool got_compact = !compact.pairs.empty();
     const int new_count = static_cast<int>(got_compact ? compact.pairs.size() : pairs.size());
-    {   // CURCUMA_GFNFF_LISTHASH=1: FNV-1a hash of the host D4 pair list (L1 gate), Claude Generated (Nov 2026)
+    {   // -gfnff.dev_listhash=1: FNV-1a hash of the host D4 pair list (L1 gate), Claude Generated (Nov 2026)
         static const bool hash_log = [] { const char* e = curcuma::gfnff::devopt("dev_listhash"); return e && *e && std::string(e) != "0"; }();
         if (hash_log && !pairs.empty()) {
             std::uint64_t h = 1469598103934665603ull;
@@ -5425,7 +5447,7 @@ double GFNFF::calculationSingle(bool gradient)
 
     // Claude Generated (Mar 2026): Timing infrastructure for sequential sections
     double t_cn = 0, t_threads = 0, t_hbxb_update = 0;
-    // Nov 2026 (CPU threading pass stage 4): stamps of the host phases for CURCUMA_GFNFF_PHASE=1 (timing only)
+    // Nov 2026 (CPU threading pass stage 4): stamps of the host phases for -gfnff.dev_phase=1 (timing only)
     using phclk = std::chrono::steady_clock;
     const auto ph0 = phclk::now();
     m_prof_disp_built = m_prof_rep_built = m_prof_coul_built = false;   // Dec 2026: verbosity-3 profile
@@ -7836,12 +7858,15 @@ bool GFNFF::initializeForceField()
                     CurcumaLogger::info(fmt::format("GFN-FF Coulomb: Ewald real-space radius raised from {:.4f} to {:.4f} Bohr (Gaussian correction radius of the charge-corrected alpeeq)",
                         m_ewald_params.r_cut, np.r_cut));
                 m_ewald_params = np;
-                if (m_eeq_solver)
+                if (m_eeq_solver) {
                     m_eeq_solver->setPeriodicEwald(m_cell_bohr_ortho, np, m_eeq_ewald_dense_max);
+                    m_eeq_solver->setPmeHostOps(m_pme_host.get());
+                }
                 m_last_eeq_geometry.resize(0, 0);
             }
             const curcuma::ewald::EwaldParameters ep = m_ewald_params;
             m_workspace->setEwald(ep);
+            m_workspace->setPmeHostOps(m_pme_host.get());   // per instance since Dec 19, 2026
             if (!m_ewald_cache)
                 m_ewald_cache = std::make_shared<curcuma::ewald::EwaldGeometryCache>();
             m_workspace->setEwaldGeometryCache(m_ewald_cache, ewaldKernelCapBytes());  // P1: shared with the EEQ solver
@@ -17561,6 +17586,7 @@ void GFNFF::configurePeriodicEwald()
     if (m_eeq_solver) {
         m_eeq_solver->setPeriodicEwald(m_cell_bohr_ortho, ep, m_eeq_ewald_dense_max);
         m_eeq_solver->setEwaldGeometryCache(m_ewald_cache, ewaldKernelCapBytes());
+        m_eeq_solver->setPmeHostOps(m_pme_host.get());
     }
 }
 
@@ -17610,7 +17636,6 @@ curcuma::ewald::EwaldParameters GFNFF::ewaldParameters() const
     // which makes a real-space pair cheaper per EEQ iteration than a k vector, and moved the optimum of the MD step
     // (water boxes, 4 threads, ~6 pcg iterations) to 21 Bohr at L = 58 and 23 Bohr at L = 72.8, i.e. prefactor 17.5.
     // Dec 2026: with pme the reciprocal part is cheap at any alpha, so the automatic radius stays fixed (18 Bohr)
-    curcuma::ewald::PmeHostOps::configure(m_pme, m_pme_spacing, m_pme_order);
     double r_cut = m_ewald_r_cut > 0.0 ? m_ewald_r_cut
         : m_pme ? std::min(half, std::max(18.0, r_g))
                 : std::min(half, std::max(17.5 * std::sqrt(m_cell_bohr_ortho.minLength() / 40.0), r_g));

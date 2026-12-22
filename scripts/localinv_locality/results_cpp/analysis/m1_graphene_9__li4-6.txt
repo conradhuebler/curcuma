@@ -1,0 +1,24 @@
+/home/conrad/src/claude_curcuma/localinv_runs/m1/graphene_9__li4-6/dump: N=194 nfrag=1 R/Rext=4/6 cpp_ok=1 nnz/row=3.6 block=12
+  max|A - A^T| = 0.00e+00
+  G: nnz/row=3.6 max r_ij of a stored entry=2.6834 bohr (R=4)  max|G-G^T|=0.00e+00
+  Python replay (warm start as C++): Jacobi 29 iterations (converged=True), Ritz [0.337, 6.980]
+  Python replay of the C++ guards for G: ok (C++ build ok flag: 1)
+  Python replay: localinv 12 iterations (converged=True), C++ printed None; Ritz [0.826, 2.555]
+  eig(A) = [0.2894, 13.403]  positive definite: True
+  P_G A on null(C), Jacobi:   [0.3353, 6.9800] kappa=20.82
+  P_G A on null(C), localinv: [0.8059, 2.5570] kappa=3.17  |G-A^-1|_2=4.396e-01  lambda_min(G)=3.765e-01
+  decay (r bohr: max, median): A^-1 | K=(PAP)^+
+      3.5: 7.93e-01 7.59e-03 | 7.95e-01 7.93e-03
+      6.5: 4.70e-02 1.45e-03 | 4.73e-02 1.93e-03
+      9.5: 2.19e-02 2.95e-03 | 2.49e-02 3.09e-03
+     12.5: 1.06e-02 1.29e-03 | 1.35e-02 1.45e-03
+     15.5: 4.95e-03 6.79e-04 | 8.04e-03 8.55e-04
+     18.5: 6.18e-03 4.68e-04 | 9.32e-03 6.45e-04
+     21.5: 4.00e-03 3.35e-04 | 7.51e-03 5.23e-04
+     24.5: 4.16e-03 2.46e-04 | 7.14e-03 4.49e-04
+     27.5: 3.10e-03 2.04e-04 | 6.57e-03 4.40e-04
+     30.5: 1.67e-03 1.87e-04 | 3.99e-03 4.42e-04
+     33.5: 2.72e-03 1.69e-04 | 6.45e-03 4.48e-04
+     36.5: 2.29e-03 2.13e-04 | 6.75e-03 6.19e-04
+     39.5: 1.80e-03 1.60e-04 | 6.26e-03 5.50e-04
+     42.5: 1.33e-03 2.07e-04 | 5.06e-03 7.91e-04

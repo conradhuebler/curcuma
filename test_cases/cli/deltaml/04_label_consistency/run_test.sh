@@ -71,7 +71,7 @@ main() {
     done
     assert_equals "0" "$SP_FAILED" "all $NFRAMES fresh single points ran"
 
-    python3 -I "$SCRIPT_DIR/compare_labels.py" "$DS4" "$INPUT" fresh "$TOL_E" "$TOL_G" > compare.log 2>&1
+    python3 -I "$SCRIPT_DIR/check_label_consistency.py" "$DS4" "$INPUT" fresh "$TOL_E" "$TOL_G" > compare.log 2>&1
     local CMP=$?
     cat compare.log
     assert_equals "0" "$CMP" "stored labels equal fresh single points and follow the input order"

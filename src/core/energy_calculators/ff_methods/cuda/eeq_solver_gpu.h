@@ -48,7 +48,7 @@ public:
     /// @param fp32_matrix G3 (Dec 2026, Claude Generated; -gfnff.cuda_eeq_fp32, default false): the projected PCG keeps
     ///        the dense matrix only in FP32 storage (N^2 floats instead of doubles); the FP64 matrix is then not
     ///        allocated here, a dense direct path allocates it on first use. Changes results (class C); the variant
-    ///        is read from CURCUMA_EEQ_FP32_VARIANT (1, 2, 3), see eeq_solver_gpu.cu.
+    ///        is read from -gfnff.dev_eeq_fp32_variant (1, 2, 3), see eeq_solver_gpu.cu.
     explicit EEQSolverGPU(int max_natoms, bool fp32_matrix = false);
     ~EEQSolverGPU();
 
@@ -74,6 +74,10 @@ public:
      * @param refine_iters  Max FP64 residual / FP32 correction steps (default 2, min 1).
      */
     void setMixedPrecision(bool enabled, int refine_iters = 2);
+
+    /// `-gfnff.farfield_shortcut`: false evaluates erf for every pair of the EEQ matrix/matvec kernels (default: 1/r from
+    /// g r >= 6). The threshold is a device constant, process-wide per device. Claude Generated (Dec 19, 2026).
+    void setFarfieldShortcut(bool on);
 
     /**
      * @brief Split the projected-PCG EEQ solve (WP7-E) of ONE molecule over several GPUs.
@@ -392,6 +396,16 @@ public:
      */
     void requestLocalInverseDeviceBuild(double radius_bohr, double ext_bohr);
     /**
+     * @brief Row-sum clamp of the device-built local inverse (Claude Generated, Dec 2026; eeq_localinv_clamp).
+     *
+     * With `on` a device-built G that made the CG break down (rz <= 0 / pAp <= 0 / stall) or fail the true-residual
+     * check gets one repair before the Jacobi re-solve: G_ii += max(0, -s_i) with s_i the row sum of G
+     * (k_li_clamp_rowsums, one thread per row, fixed order), then the solve is repeated with the repaired G; after the
+     * first repair every later device build is clamped at once. Maths: LocalInversePreconditioner in eeq_solver.h.
+     * Default on. Not part of the host-built G (EEQSolver::buildLocalInverse has its own clamp_mode).
+     */
+    void setLocalInverseClamp(bool on);
+    /**
      * K3 (Oct 2026, Claude Generated): cudaEvent_t (as void*) recorded on the workspace main stream
      * after the solve inputs (coordinates, rhs_atoms) are written. When set, the WP7-E projected PCG
      * waits on this event instead of the legacy-stream barrier, which also waited for dc6dcn and every
@@ -415,6 +429,7 @@ public:
         long   build_failures = 0;      ///< rejected device builds (pivot <= 0, pattern error, test hook)
         long   runtime_fallbacks = 0;   ///< solves redone with Jacobi (host or device build)
         long   residual_fallbacks = 0;  ///< part of runtime_fallbacks: true-residual check failed
+        long   clamps = 0;              ///< Dec 2026: solves repaired by the row-sum clamp of the device-built G (no fallback)
         double last_build_ms = 0.0;     ///< wall time of the last device build (host clock, synchronised)
         double total_build_ms = 0.0;
         double last_true_residual_ratio = 0.0;  ///< |P(b - A q)| / tol of the last accepted device-build solve
@@ -426,7 +441,7 @@ public:
      * @brief Device buffers of this solver as (name, bytes) pairs, for the VRAM report of the GPU wrapper.
      *
      * Claude Generated (Dec 2026): read-only bookkeeping (CudaBuffer element counts times element size), no
-     * runtime call; used by GFNFFGpuMethodImpl::reportDeviceMemory (CURCUMA_GFNFF_VRAM=1 or verbosity >= 3).
+     * runtime call; used by GFNFFGpuMethodImpl::reportDeviceMemory (-gfnff.dev_vram=1 or verbosity >= 3).
      * @param out appended to; one entry per buffer or buffer group, zero-sized ones included
      */
     void deviceMemoryReport(std::vector<std::pair<std::string, std::size_t>>& out) const;

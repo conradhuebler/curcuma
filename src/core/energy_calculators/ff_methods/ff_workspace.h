@@ -34,6 +34,7 @@
 #include "gfnff_param_tables.h"  // Claude Generated (Sep 2026): runtime gen scalars
 #include "rev_bond_order.h"      // Claude Generated (Sep 2026): rev-gfnff stage 1 switching functions
 #include "src/tools/pbc_utils.h"  // PBCUtils::OrthoCell (Nov 2026, A1)
+#include "pme.h"                // PmeHostOps (Dec 19, 2026)
 #include "ewald.h"                // curcuma::ewald::EwaldSum, periodic GFN-FF Coulomb (Nov 2026, B2)
 #include "eeq_phase2_reg.h"       // eeq_phase2_reg (Dec 4, 2026)
 
@@ -1058,13 +1059,13 @@ public:
     const FFEnergyComponents& energyComponents() const { return m_result_energy; }
     const FFTermTimings& termTimings() const { return m_result_timings; }
     /// Wall ms of the last calculate() on the calling thread: kernel partitions (incl. the pool join), reduce,
-    /// postProcess. Measured at verbosity >= 2 or with CURCUMA_GFNFF_PHASE=1, else -1 (timing only, no numerical
+    /// postProcess. Measured at verbosity >= 2 or with -gfnff.dev_phase=1, else -1 (timing only, no numerical
     /// effect). Static, thread-local storage in ff_workspace.cpp: no change of the class layout (plugin ABI).
     /// Claude Generated (Nov 2026)
     static double lastExecuteMs();
     static double lastReduceMs();
     static double lastPostMs();
-    /// CURCUMA_GFNFF_PHASE=1 (read once): one GFNFFPHASE line per GFNFF::Calculation on stderr (CPU path)
+    /// -gfnff.dev_phase=1 (read once): one GFNFFPHASE line per GFNFF::Calculation on stderr (CPU path)
     static bool phaseTraceEnabled();
     int threadCount() const { return m_num_threads; }
     const Vector& dEdcnTotal() const { return m_dEdcn_total; }
@@ -1124,6 +1125,8 @@ public:
     /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3a): device back end of evaluateEwaldCoulomb() (CUDA hybrid;
     /// not owned, nullptr = CPU). calculate() never uses it.
     void setEwaldDeviceOps(curcuma::ewald::EwaldDeviceOps* dev) { m_ewald_device = dev; }
+    /// Host PME of the owning GFNFF (nullptr = direct Ewald), not owned. Claude Generated (Dec 19, 2026).
+    void setPmeHostOps(curcuma::ewald::PmeHostOps* pme) { m_pme_host = pme; }
     bool ewaldActive() const { return m_coulomb_ewald && m_ewald != nullptr; }
     const curcuma::ewald::EwaldSum* ewald() const { return m_ewald.get(); }
     /// Also accumulate dE_pair/dq_i (periodic Coulomb pair energy only, for the periodic EEQ, B3).
@@ -1666,6 +1669,7 @@ private:
     /// P1 (Nov 2026): pair list, real-space kernel values and phase table of the current geometry, shared with the
     /// periodic EEQ solver when GFNFF hands both the same object (setEwaldGeometryCache); else private.
     std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache;
+    curcuma::ewald::PmeHostOps* m_pme_host = nullptr;          ///< host PME of the owning GFNFF, not owned
     curcuma::ewald::EwaldDeviceOps* m_ewald_device = nullptr;  ///< A2/S3a: device Ewald of evaluateEwaldCoulomb (not owned)
     size_t m_ewald_kernel_cap_bytes = size_t(1024) << 20; ///< P1: memory cap of the stored kernel (ewald_kernel_cache_mb)
     curcuma::ewald::EwaldEnergyTerms m_ewald_terms;   ///< result split of the last calculate()

@@ -1,0 +1,20 @@
+{
+ "prefix": "/home/conrad/src/claude_curcuma/localinv_runs/m1/diamond_17__li6-8/dump",
+ "N": 4407,
+ "nfrag": 1,
+ "R": 6,
+ "Rext": 8,
+ "cpp_ok": 0,
+ "A_asym_max": 0.0,
+ "G_asym_max": 0.0,
+ "G_rmax": 5.9635789609497065,
+ "G_nnz_row": 25.931245745405036,
+ "py_iters_diag": 78,
+ "ritz_diag": [
+  0.3272901283571951,
+  45.55494020719654
+ ],
+ "py_iters_li": 0,
+ "py_status_li": "rejected_S",
+ "cpp_iters_li": null
+}

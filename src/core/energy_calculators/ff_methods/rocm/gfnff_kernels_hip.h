@@ -19,6 +19,7 @@
 
 #include <hip/hip_runtime.h>
 #include "gfnff_soa_hip.h"
+#include "../coulomb_farfield.h"
 
 // ============================================================================
 // Launch bounds (Phase 6: March 2026; HIP semantics corrected Dec 2, 2026, P6 / K6)
@@ -39,12 +40,13 @@
 #define D4_MAX_ELEM 118
 #define D4_MAX_REF  7
 
-/// Far-field threshold of the erf-damped Coulomb pair: gamma_ij r >= 6, tested as r^2 >= 36 (alp_i + alp_j).
+/// Far-field threshold of the erf-damped Coulomb pair: gamma_ij r >= 6.5 (6.0 until Dec 19, 2026), tested as
+/// r^2 >= 42.25 (alp_i + alp_j); one value for CPU, CUDA and ROCm (coulomb_farfield.h).
 /// Claude Generated (Oct 2026). Not a cutoff: HIP erf(x) is exactly 1.0 for x >= 6 in FP64 (0 of 3e8 sampled
 /// points in [6, 9] differ, gfx1200; between 5.9007 and 6.0 it is not yet 1.0, so the threshold stays at 6) and
 /// the Gaussian of the force is below exp(-36) = 2.3e-16. The pair is then q_i q_j / r (matrix element 1 / r).
 /// Same switch as CUDA GFNFF_COUL_FARFIELD_X2 (cuda/gfnff_kernels.cuh).
-#define GFNFF_COUL_FARFIELD_GAMMA_R 6.0
+#define GFNFF_COUL_FARFIELD_GAMMA_R (curcuma_coulomb_farfield::kGammaR)   // 6.5, shared with CPU and CUDA since Dec 19, 2026 (was 6.0)
 
 // ============================================================================
 // Pairwise kernels: 1 thread = 1 pair

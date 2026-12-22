@@ -111,28 +111,10 @@ void fft3(std::vector<std::complex<double>>& a, const int K[3], bool inverse, in
 
 } // namespace
 
-namespace {
-bool g_pme_on = false;
-double g_pme_spacing = 1.0;
-int g_pme_order = 6;
-} // namespace
-
-void PmeHostOps::configure(bool on, double spacing, int order)
+PmeHostOps::PmeHostOps(double spacing, int order)
+    : m_order(std::clamp(order, 4, MAX_ORDER))
+    , m_spacing(spacing)
 {
-    g_pme_on = on;
-    g_pme_spacing = spacing;
-    g_pme_order = order;
-}
-
-PmeHostOps* PmeHostOps::instanceIfEnabled(int threads)
-{
-    if (!g_pme_on)
-        return nullptr;
-    static PmeHostOps ops;
-    ops.m_threads = std::max(1, threads);
-    ops.m_spacing = g_pme_spacing;
-    ops.m_order = std::clamp(g_pme_order, 4, MAX_ORDER);
-    return &ops;
 }
 
 bool PmeHostOps::prepare(const EwaldSum& ew, const Eigen::MatrixXd& positions, const Eigen::VectorXd& alp)

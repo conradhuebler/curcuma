@@ -50,6 +50,9 @@ struct GFNFFCudaBackend {
     /// Device build of the local inverse (requestLocalInverseDeviceBuild). Claude Generated (Oct 2026,
     /// separate trait since ROCm has it too; on CUDA it was gated by has_device_schur, also true).
     static constexpr bool has_localinv_device_build = true;
+    /// Claude Generated (Dec 2026): row-sum clamp of the device-built local inverse (setLocalInverseClamp), see
+    /// LocalInversePreconditioner in eeq_solver.h. false on ROCm (not ported, no HIP compiler for the change).
+    static constexpr bool has_localinv_device_clamp = true;
     /// Multi-GPU split of one molecule (Coulomb tiles + EEQ PCG). Claude Generated (Sep 2026).
     static constexpr bool has_multi_gpu_split = true;
     /// Claude Generated (Nov 2026, ROCM_PARITY_A6): false = the split above is a released path (no opt-in switch).

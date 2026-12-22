@@ -57,6 +57,9 @@ RTX 5090, seconds per MD step, `pme` and `gpu_d4_fp32` on: 0.044 at 24000 atoms,
 | PME | 1.0256 | 3.05 at 2.93 A |
 | PME + FP32 | 1.0269 | 2.94 at 2.93 A |
 | PME + FP32 + D4 30 | 1.0254 | 3.00 at 2.93 A |
+| PME + FP32 + `static_all` (at 2c613e7f) | 1.0161 | 3.00 at 2.93 A |
+
+`static_all` lowers the density by about 1 % in this run (48 instead of 54 min). Which of the two freezes causes it has not been separated.
 
 NVE, 3000 atoms, 20 ps, `hb_update_force_every 1`: drift -0.014 mEh/ps (direct Ewald) and +0.010 mEh/ps (PME + FP32). D4 30 was not run in NVE.
 

@@ -10,6 +10,7 @@
  * Claude Generated (Dec 2026).
  */
 #include "eeq_matvec_host.h"
+#include "../coulomb_farfield.h"
 
 #include <algorithm>
 #include <atomic>
@@ -21,7 +22,7 @@ namespace {
 
 // Pairs (i, j) with row0 <= i < N and j <= i, each formed once: a_ij x_j goes to row i, a_ij x_i to row j.
 // a_ij = erf(r / sqrt(alpha_i + alpha_j)) / r, a_ii = gam_i + sqrt(2/pi) / sqrt(alpha_i), as in k_eeq_build_matrix;
-// for r^2 >= 36 (alpha_i + alpha_j) the erf is 1. Real = precision of the matrix element, sums are FP64.
+// for r^2 >= 42.25 (alpha_i + alpha_j) the erf is 1. Real = precision of the matrix element, sums are FP64.
 template <class Real>
 void chunkProduct(int i_begin, int i_end, const double* cx, const double* cy, const double* cz, const double* alpha,
                   const double* gam, double cutoff_sq, const double* v, double* y)
@@ -45,12 +46,12 @@ void chunkProduct(int i_begin, int i_end, const double* cx, const double* cy, co
                 const Real d2 = dx * dx + dy * dy + dz * dz;
                 r2[k] = d2;
                 a[k] = Real(1) / std::sqrt(d2);
-                near += d2 < Real(36) * (ai + static_cast<Real>(alpha[j0 + k])) ? 1 : 0;
+                near += d2 < Real(curcuma_coulomb_farfield::kX2) * (ai + static_cast<Real>(alpha[j0 + k])) ? 1 : 0;
             }
             if (near > 0)
                 for (int k = 0; k < n; ++k) {
                     const Real s = ai + static_cast<Real>(alpha[j0 + k]);
-                    if (r2[k] < Real(36) * s) a[k] *= std::erf(r2[k] * a[k] / std::sqrt(s));
+                    if (r2[k] < Real(curcuma_coulomb_farfield::kX2) * s) a[k] *= std::erf(r2[k] * a[k] / std::sqrt(s));
                 }
             if (cut > Real(0))
                 for (int k = 0; k < n; ++k)
