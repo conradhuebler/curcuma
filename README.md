@@ -254,7 +254,7 @@ solvation ([docs/SOLVATION.md](docs/SOLVATION.md)), temperature ramps
 ([docs/TEMPERATURE_RAMP.md](docs/TEMPERATURE_RAMP.md)), large-system MD
 ([docs/MD_LARGE_SYSTEMS.md](docs/MD_LARGE_SYSTEMS.md)), the per-step MD CSV file ([docs/MD_CSV_OUTPUT.md](docs/MD_CSV_OUTPUT.md)), PLUMED ([docs/PLUMED_HELP.md](docs/PLUMED_HELP.md)),
 reactive GFN-FF MD ([docs/GFNFF_REACT_TOPOLOGY.md](docs/GFNFF_REACT_TOPOLOGY.md), experimental; charged multi-fragment
-systems with opt-in `-gfnff.react_frag_charge_ensemble`, [docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md](docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md)), NEB-MD free-energy
+systems with opt-in `-gfnff.react_frag_charge_ensemble`, [docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md](docs/REV_GFNFF_REACT_FRAG_ENSEMBLE.md)), counter-ions as closed-shell ions in the GFN-FF charge placement (opt-in `-gfnff.frag_charge_counterion`, [docs/REV_GFNFF_Q55_COUNTERION_PLACEMENT_2026-12-22.md](docs/REV_GFNFF_Q55_COUNTERION_PLACEMENT_2026-12-22.md), experimental), NEB-MD free-energy
 barriers and rates (`-nebmd.pipeline`, [docs/NEB_MD.md](docs/NEB_MD.md), AI-generated, machine-tested, validated on ethane only), benchmark
 sets ([docs/TESTSET_RETRIEVAL.md](docs/TESTSET_RETRIEVAL.md)).
 

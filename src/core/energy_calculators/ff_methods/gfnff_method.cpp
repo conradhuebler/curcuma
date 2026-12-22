@@ -838,6 +838,10 @@ GFNFF::GFNFF(const json& parameters)
             CurcumaLogger::warn("GFNFF: frag_charge_model ensemble is not available in react topology mode - using the reference rule");
             m_frag_ensemble = false;
         }
+        // frag_charge_counterion (Claude Generated, Dec 22, 2026, RWP-Q Q55): part of the ensemble placement, read in
+        // fragEnsembleBlend() and Calculation() (no member, plugin ABI unchanged). Fallback == PARAM default in gfnff.h.
+        if (m_parameters.value("frag_charge_counterion", false) && !m_frag_ensemble && CurcumaLogger::get_verbosity() >= 1)
+            CurcumaLogger::warn("GFNFF: frag_charge_counterion has no effect without frag_charge_model ensemble (in topology_mode react: react_frag_charge_ensemble)");
     }
 
     // Claude Generated (Oct 2026): user EEQ charge groups. The cached topology holds Phase-1 charges that depend
@@ -5364,7 +5368,10 @@ double GFNFF::Calculation(bool gradient)
         return vbEvbCalculation(gradient);
     const double e_master = calculationSingle(gradient);
     double e_out = e_master;
-    if (m_frag_ensemble && !m_frag_is_variant && m_charge != 0 && m_initialized)
+    // frag_charge_counterion (Dec 22, 2026, RWP-Q Q55, opt-in): also a neutral system reaches the blend, which returns
+    // e_master at once unless an isolated halogen or alkali atom is present (fallback == PARAM default in gfnff.h)
+    if (m_frag_ensemble && !m_frag_is_variant && m_initialized
+        && (m_charge != 0 || m_parameters.value("frag_charge_counterion", false)))
         e_out = fragEnsembleBlend(gradient, e_master);
     if (gradient && s_react_fd_checks() > 0 && !m_react_scan_suspended)
         reactTransitionFDCheck(); // diagnostic only (env CURCUMA_REACT_FD), restores energy and gradient
@@ -17381,7 +17388,7 @@ std::string GFNFF::virialUnavailableReason() const
         return "";  // decided when the instance is initialised
     if (!periodicEEQActive())
         return "the Coulomb term and the EEQ are not periodic (coulomb_ewald false)";
-    if (m_frag_ensemble && m_charge != 0)
+    if (m_frag_ensemble && (m_charge != 0 || m_parameters.value("frag_charge_counterion", false)))   // fallback == PARAM default
         return "frag_charge_model ensemble blends several charge variants (use frag_charge_model reference)";
     if (m_solvation)
         return "an implicit solvent is set";

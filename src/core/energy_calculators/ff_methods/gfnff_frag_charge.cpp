@@ -175,6 +175,32 @@ bool fragLexGreater(const FragNZ& a, const FragNZ& b)
     return i < a.size() && i >= b.size();
 }
 
+/// frag_charge_counterion (Claude Generated, Dec 22, 2026, RWP-Q Q55): formal charge of an isolated atom whose closed-shell
+/// ion is one electron away from a noble gas - halogens -1, alkali metals +1; 0 = never pre-assigned (H, every other element).
+inline int counterionCharge(int z)
+{
+    switch (z) {
+    case 9: case 17: case 35: case 53: case 85: return -1;
+    case 3: case 11: case 19: case 37: case 55: case 87: return +1;
+    default: return 0;
+    }
+}
+
+/// frag_charge_counterion: atom-aware open-shell count of one group at integer charge q. A one-atom group is closed shell
+/// only with a noble-gas electron count (Cl+ has an even count and is a triplet); every other group keeps the parity test
+/// of fragRankTerm. A group left without electrons costs G + 1, as there.
+inline int counterionRankTerm(long nelec, int q, bool one_atom, int G)
+{
+    const long ne = nelec - q;
+    int r = 0;
+    if (one_atom) {
+        if (!(ne == 2 || ne == 10 || ne == 18 || ne == 36 || ne == 54 || ne == 86)) ++r;
+    } else if (ne & 1L)
+        ++r;
+    if (ne <= 0) r += G + 1;
+    return r;
+}
+
 void addScaled(FFEnergyComponents& a, const FFEnergyComponents& b, double w)
 {
     a.bond += w * b.bond; a.angle += w * b.angle; a.dihedral += w * b.dihedral; a.inversion += w * b.inversion;
@@ -722,6 +748,26 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
             heavy_edges.push_back(std::move(e));
         }
     }
+    // frag_charge_counterion (Claude Generated, Dec 22, 2026, RWP-Q Q55, opt-in; fallback == PARAM default in gfnff.h, no
+    // member: plugin ABI unchanged). A neutral system enters the ensemble only with the switch and only when the base
+    // fragmentation holds an isolated halogen or alkali atom; otherwise the master energy is returned as before.
+    const bool counterion = m_parameters.value("frag_charge_counterion", false);
+    if (m_charge == 0) {
+        bool any_ion = false;
+        if (counterion) {
+            std::vector<int> natom_f(F, 0), z_f(F, 0);
+            for (int i = 0; i < m_atomcount; ++i) {
+                ++natom_f[fraglist[i] - 1];
+                z_f[fraglist[i] - 1] = m_atoms[i];
+            }
+            for (int f = 0; f < F && !any_ion; ++f)
+                any_ion = natom_f[f] == 1 && counterionCharge(z_f[f]) != 0;
+        }
+        if (!any_ion) {
+            m_frag_prev_weights.clear();   // no blend in this call: a later plan-change line must not compare against it
+            return e_master;
+        }
+    }
     // exactly the master's own charge model -> nothing to blend (bit-identical to the reference)
     if (F < 2 && topo.nfrag < 2)
         return e_master;
@@ -929,6 +975,7 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         std::set<std::pair<int, int>> force_on, force_off;   // frag_charge_window_bonds (Dec 5, 2026)
     };
     std::vector<CornerPlan> plans;
+    int ci_corners = 0, ci_ions = 0;   // frag_charge_counterion: corners that use the pre-assigned placements, ions in the last one
     for (size_t ci = 0; ci < act_mask.size(); ++ci) {
         if (!act_use[ci])
             continue;
@@ -986,7 +1033,9 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
                 enumerate = false;
             }
         }
-        if (enumerate)
+        if (nq == 0)
+            comps.assign(1, std::vector<int>(G, 0));   // neutral system (frag_charge_counterion only): every group 0
+        else if (enumerate)
             comps = fragEnumeratePlacements(nq, unit, nelec, qfree_g, m_frag_max_placements);
         else
             comps = fragSelectPlacements(nq, unit, nelec, qfree_g, m_frag_max_placements, &exact_tiebreak);
@@ -995,7 +1044,95 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
                                 "their tie order may differ from the full enumeration");
             m_frag_warned_select = true;
         }
+        // ---- frag_charge_counterion (Claude Generated, Dec 22, 2026, RWP-Q Q55; test_cases/revgfnff_q55/PREREG.md) ----
+        // The rule above places |Q| units of ONE sign and ranks by parity, so a free Cl- in a cationic cluster comes out as
+        // Cl+ (16 electrons, even) and the chain loses two units. Here every one-atom group of a halogen (alkali metal) is
+        // fixed at -1 (+1), the remaining charge Q' = Q - sum z goes over the other groups by the unchanged rule, and the
+        // result is used when its atom-aware open-shell count (counterionRankTerm) is strictly lower than that of the old
+        // placements. A tie keeps the old placements, so a run in which the rule does not act is unchanged.
+        std::vector<std::vector<int>> ci_q;       // accepted placements, signed integer charge per group
+        std::vector<double> ci_S;                 // their free-charge scores (rest groups only; the ions are common to all)
+        if (counterion) {
+            std::vector<int> zion(G, 0);
+            int nion = 0, qion = 0;
+            for (int g = 0; g < G; ++g)
+                if (zlist[g].size() == 1 && (zion[g] = counterionCharge(zlist[g][0])) != 0) {
+                    ++nion;
+                    qion += zion[g];
+                }
+            const int qrest = m_charge - qion, nrest = G - nion;
+            if (nion > 0 && !(nrest == 0 && qrest != 0)) {
+                std::vector<int> rest;
+                std::vector<long> nelec_r;
+                std::vector<double> qfree_r;
+                for (int g = 0; g < G; ++g)
+                    if (zion[g] == 0) {
+                        rest.push_back(g);
+                        nelec_r.push_back(nelec[g]);
+                        qfree_r.push_back(qfree_g[g]);
+                    }
+                const int nq_r = std::abs(qrest);
+                const double unit_r = (qrest > 0) ? 1.0 : -1.0;
+                std::vector<std::vector<int>> comps_r;
+                if (nrest == 0 || nq_r == 0)
+                    comps_r.assign(1, std::vector<int>(nrest, 0));
+                else
+                    comps_r = fragSelectPlacements(nq_r, unit_r, nelec_r, qfree_r, m_frag_max_placements, nullptr);
+                auto rankOf = [&](const std::vector<int>& q) {
+                    int r = 0;
+                    for (int g = 0; g < G; ++g) r += counterionRankTerm(nelec[g], q[g], zlist[g].size() == 1, G);
+                    return r;
+                };
+                int r_old = std::numeric_limits<int>::max(), r_new = std::numeric_limits<int>::max();
+                for (const auto& cmp : comps) {
+                    std::vector<int> q(G);
+                    for (int g = 0; g < G; ++g) q[g] = static_cast<int>(unit) * cmp[g];
+                    r_old = std::min(r_old, rankOf(q));
+                }
+                std::vector<std::vector<int>> q_new;
+                std::vector<double> S_new;
+                for (const auto& cr : comps_r) {
+                    std::vector<int> q(zion);
+                    double S = 0.0;
+                    for (int n = 0; n < nrest; ++n) {
+                        q[rest[n]] = static_cast<int>(unit_r) * cr[n];
+                        if (nq_r > 0) S += fragScoreTerm(unit_r, cr[n], qfree_r[n], nq_r);
+                    }
+                    r_new = std::min(r_new, rankOf(q));
+                    q_new.push_back(std::move(q));
+                    S_new.push_back(S);
+                }
+                if (!q_new.empty() && r_new < r_old) {
+                    ci_q = std::move(q_new);
+                    ci_S = std::move(S_new);
+                    ++ci_corners;
+                    ci_ions = nion;
+                }
+            }
+        }
         std::vector<Cand> kept;
+        for (size_t n = 0; n < ci_q.size(); ++n) {   // counter-ion placements (empty unless the rule was accepted)
+            Cand c;
+            c.qg.assign(G, 0.0);
+            c.radicals = 0;
+            c.S = ci_S[n];
+            c.ea = std::numeric_limits<double>::quiet_NaN();
+            std::vector<std::string> parts;
+            for (int g = 0; g < G; ++g) {
+                c.qg[g] = static_cast<double>(ci_q[n][g]);
+                c.radicals += counterionRankTerm(nelec[g], ci_q[n][g], zlist[g].size() == 1, G);
+                if (ci_q[n][g] != 0) {
+                    std::string zs = fmt::format("{:+d}:", ci_q[n][g]);
+                    for (int z : zlist[g]) zs += fmt::format("{}.", z);
+                    parts.push_back(zs);
+                }
+            }
+            std::sort(parts.begin(), parts.end());
+            for (const auto& ps : parts) c.cls += ps + "/";
+            kept.push_back(std::move(c));
+        }
+        if (!ci_q.empty())
+            comps.clear();   // the old placements are not used in this corner
         for (const auto& cmp : comps) {
             Cand c;
             c.qg.assign(G, 0.0);
@@ -1006,7 +1143,8 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
             for (int g = 0; g < G; ++g) {
                 c.qg[g] = unit * cmp[g];
                 c.radicals += fragRankTerm(nelec[g], unit, cmp[g], G);
-                c.S += fragScoreTerm(unit, cmp[g], qfree_g[g], nq);
+                if (nq > 0)   // nq == 0 only with frag_charge_counterion (neutral system): score 0
+                    c.S += fragScoreTerm(unit, cmp[g], qfree_g[g], nq);
                 // frag_charge_atomic_ea (Sep 2026, opt-in, I2_CLF_STATUS.md), kept across the
                 // Oct 2026 bounded-selection refactor: see the use_ea branch below.
                 if (m_charge == -1 && cmp[g] == 1 && zlist[g].size() == 1)
@@ -1087,6 +1225,12 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         plan.cls_W = std::move(cls_W);
         plan.cls_id = std::move(cls_id);
         plans.push_back(std::move(plan));
+    }
+    // frag_charge_counterion: a neutral system in which no corner accepted the pre-assignment keeps the master energy
+    // (its all-neutral placement is the master's own charge model; no variant is built, the result is bitwise unchanged)
+    if (m_charge == 0 && ci_corners == 0) {
+        m_frag_prev_weights.clear();
+        return e_master;
     }
     if (mem_limited && !m_frag_warned_memory) {
         CurcumaLogger::warn(fmt::format("GFNFF frag_charge_model ensemble: the charge variants of {} atoms (~{:.0f} MB each) exceed "
@@ -1477,6 +1621,9 @@ double GFNFF::fragEnsembleBlend(bool gradient, double e_master, FragPlacementSum
         for (int e = 0; e < k; ++e)
             CurcumaLogger::info(fmt::format("  contact {}-{}: lambda = {:.6f} ({} atom pair(s))", edges[e].f + 1, edges[e].g + 1,
                 edges[e].lambda, edges[e].contacts.size()));
+        if (ci_corners > 0)
+            CurcumaLogger::info(fmt::format("  frag_charge_counterion: atomic ions pre-assigned in {} of {} corner(s) ({} ion(s) in the last one)",
+                ci_corners, plans.size(), ci_ions));
         for (int v = 0; v < nv; ++v)
             if (a[v] > 0.0)
                 CurcumaLogger::info(fmt::format("  variant {:<40s} weight {:.6f}  E - E(reference rule) = {:+.4f} kcal/mol",

@@ -219,6 +219,10 @@ add_cli_test(gfnff 37_rev_well_tail_match_skip_h)
 set_tests_properties(cli_gfnff_37_rev_well_tail_match_skip_h PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
 add_cli_test(gfnff 38_rev_share_onium_counterion)
 set_tests_properties(cli_gfnff_38_rev_share_onium_counterion PROPERTIES TIMEOUT 600 LABELS "gfnff;rev")
+# Claude Generated (Dec 22, 2026, RWP-Q Q55): -gfnff.frag_charge_counterion, isolated halogen / alkali atoms as closed-shell
+# ions in the ensemble placement (docs/REV_GFNFF_Q55_COUNTERION_PLACEMENT_2026-12-22.md).
+add_cli_test(gfnff 39_frag_charge_counterion)
+set_tests_properties(cli_gfnff_39_frag_charge_counterion PROPERTIES TIMEOUT 600 LABELS "gfnff;frag_charge")
 # Claude Generated (Nov 18, 2026): charges_fragment_project eeq (docs/EXTERNAL_CHARGES.md): neutral two-fragment TS
 # above the EEQ energy, Coulomb-only change for a charged complex, identity with the dumped EEQ charges, errors.
 add_cli_test(gfnff 13_external_charges_projection)

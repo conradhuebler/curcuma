@@ -1,0 +1,3 @@
+# Structures from test_cases/structures (id, optionally 'as <file name>'); see structures/README.md
+pdmaema-ab2-h2-water24-cl2.grad-defect as chain_cl2.xyz
+hydronium-water2 as h3op_h2o2.xyz

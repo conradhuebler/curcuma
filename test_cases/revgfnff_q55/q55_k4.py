@@ -4,7 +4,7 @@
 # Claude Generated (Dec 22, 2026, RWP-Q Q55; AI-generated, machine-run only, not reviewed).
 """Q55 K4: coupling of two neighbouring protonations, w = E(11) - E(10) - E(01) + E(00), on the 6 frozen stage-A dimers of
 task K of the new-force-field session (geometry = GFN2/ALPB minimum of pattern 11, N-H protons deleted; read only, copied
-to runs/k4). GFN2/ALPB reference: results/nachtrag1_sp.json of that campaign (not recomputed here).
+to runs/k4). GFN2/ALPB reference: results/nachtrag1_sp.json (patterns 00, 01, 10) and results/sp.json (pattern 11) of that campaign (not recomputed here).
 usage: python3 q55_k4.py --bin BIN --tag TAG --arm NAME -- <curcuma args of the arm>     -> runs/k4_<TAG>_<NAME>.json"""
 import argparse, json, os, shutil, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +30,7 @@ with ThreadPoolExecutor(a.jobs) as ex:
     res = list(ex.map(lambda j: L.sp(os.path.abspath(a.bin), j[2], j[1].count('1'), extra), jobs))
 E = {(c, p): r['E'] for (c, p, _), r in zip(jobs, res)}
 ref = json.load(open(f'{K}/results/nachtrag1_sp.json'))
+ref11 = json.load(open(f'{K}/results/sp.json'))   # pattern 11 = the optimised GFN2/ALPB structure of the registered run
 out = dict(binary=a.bin, md5=L.md5(a.bin), args=extra, w={}, w_gfn2={}, side={})
 for (c, p, f), r in zip(jobs, res):
     if p == '11' and r.get('q'):
@@ -38,7 +39,7 @@ for (c, p, f), r in zip(jobs, res):
 for c in CONFS:
     if any(E[(c, p)] is None for p in PATS): out['w'][c] = None; continue
     out['w'][c] = (E[(c, '11')] - E[(c, '10')] - E[(c, '01')] + E[(c, '00')]) * L.EH2KCAL
-    g = {p: ref.get(f'gfn2_alpb|V_{c}_p{p}', {}).get('E') for p in PATS}
+    g = {p: (ref11.get(f'gfn2_alpb|D_{c}_p11', {}) if p == '11' else ref.get(f'gfn2_alpb|V_{c}_p{p}', {})).get('E') for p in PATS}
     out['w_gfn2'][c] = (g['11'] - g['10'] - g['01'] + g['00']) * L.EH2KCAL if all(v is not None for v in g.values()) else None
 w = np.array([v for v in out['w'].values() if v is not None]); wg = np.array([out['w_gfn2'][c] for c in CONFS if out['w_gfn2'][c] is not None])
 print(a.arm, 'w', np.round(w, 2), 'mean %.2f SD %.2f n %d' % (w.mean(), w.std(ddof=1), len(w)))

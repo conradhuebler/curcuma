@@ -838,6 +838,11 @@ std::unique_ptr<ComputationalMethod> createNativeGfnff(const std::string& method
     for (const char* key : { "hb_basicity_scale", "pair_repulsion" })
         if (const json* v = gfnffValue(key); v && v->is_string() && !v->get<std::string>().empty())
             cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string(key);
+    // frag_charge_counterion (Claude Generated, Dec 22, 2026, RWP-Q Q55): the placements with pre-assigned atomic ions
+    // exist in the CPU ensemble only (GFNFF::fragEnsembleBlend); the GPU wrapper plans a net charge of one sign and skips
+    // neutral systems. Decided here on the host, so a plugin built before the switch cannot run it unnoticed.
+    if (const json* v = gfnffValue("frag_charge_counterion"); v && v->is_boolean() && v->get<bool>())
+        cpu_only_scale += (cpu_only_scale.empty() ? "" : ", ") + std::string("frag_charge_counterion = true");
     if (gpu != "none" && !cpu_only_scale.empty()) {
         CurcumaLogger::warn("GFN-FF: " + cpu_only_scale + " is implemented on the CPU only; using CPU");
         curcuma::reportGpuFallback("GFN-FF: a CPU-only setting or term-scale factor (" + cpu_only_scale + ") is not applied by the GPU path, calculation on the CPU", gpu);   // "term-scale": category key read by pbc_xtb_gpu_combinations (devel A11)
