@@ -179,6 +179,10 @@ __device__ __forceinline__ void blockReduceAddEnergy(double local_E, double* ene
 __constant__ double d_lattice[9];
 __constant__ double d_lattice_inv[9];
 __constant__ int    d_has_pbc;
+/// Far-field threshold r^2 >= d_cff_x2 (alp_i + alp_j) of the Coulomb kernels below: 42.25 = 6.5^2 (GFNFF_COUL_FARFIELD_X2), or
+/// 1e300 (never) for -gfnff.farfield_shortcut false. Claude Generated (Dec 19, 2026). Per translation unit: set by
+/// gfnffSetFarfield() here, the EEQ kernels have their own copy in eeq_solver_gpu.cu. Process-wide per device.
+__constant__ double d_cff_x2 = GFNFF_COUL_FARFIELD_X2;
 
 /// Apply Minimum Image Convention to displacement vector (dx,dy,dz) in-place.
 /// Operates in Bohr (same units as GPU geometry). Zero overhead when d_has_pbc==0.
@@ -821,7 +825,7 @@ __global__ void k_coulomb(
             if (!isnan(qi) && !isnan(qj)) {
                 const double g = gamma_ij[tid];
                 double fac;
-                if (g * g * r2 >= GFNFF_COUL_FARFIELD_X2) {
+                if (g * g * r2 >= d_cff_x2) {
                     // Far field (Claude Generated, Oct 2026): erf == 1, exp term < 2.3e-16, see
                     // GFNFF_COUL_FARFIELD_X2. E = qq/r, fac = dEdr/r = -qq/r^3. sqrt and division
                     // (no rsqrt): this path carries a per-pair cutoff, tested on rij above.
@@ -876,7 +880,7 @@ __global__ void k_coulomb_implicit(
                 applyMIC(dx, dy, dz);
                 double r2  = dx*dx + dy*dy + dz*dz;
                 const double asum = alp[i] + alp[j];
-                if (no_cut && r2 >= GFNFF_COUL_FARFIELD_X2 * asum) {
+                if (no_cut && r2 >= d_cff_x2 * asum) {
                     // Far field, no cutoff (Claude Generated, Oct 2026): same arithmetic as
                     // k_coulomb_tiles (erf == 1, exp term < 2.3e-16, rsqrt).
                     const double qj = charges[j];
@@ -893,7 +897,7 @@ __global__ void k_coulomb_implicit(
                 double qj = charges[j];
                 if (isnan(qj)) continue;
                 double fac;
-                if (r2 >= GFNFF_COUL_FARFIELD_X2 * asum) {
+                if (r2 >= d_cff_x2 * asum) {
                     // Far field inside a finite cutoff: sqrt and division (Claude Generated, Oct 2026).
                     e_half += 0.5 * (qi * qj / rij);
                     fac     = -(qi * qj) / (r2 * rij);
@@ -927,7 +931,7 @@ __global__ void k_coulomb_implicit(
 // on large systems (polymer_2x, 7320 atoms: 85 ms of ~180 ms per energy call, nsys Sep 29).
 // Thread t of tile (bi, bj) owns atom i = bi*T + t; it walks the j tile in a rotated order
 // (jj = (t + k) mod T) so that concurrent shared-memory atomics on the j gradients rarely collide.
-// Far field (Oct 2026): pairs with r^2 >= 36 (alp_i + alp_j) skip erf/exp (GFNFF_COUL_FARFIELD_X2);
+// Far field (Oct 2026): pairs with r^2 >= 42.25 (alp_i + alp_j) skip erf/exp (GFNFF_COUL_FARFIELD_X2);
 // polymer_2x: 11.2 -> 2.4 ms per call on an RTX 5080 (CUPTI, n = 22 calls), energy unchanged at 1e-13 Eh.
 // ============================================================================
 
@@ -989,7 +993,7 @@ __global__ void k_coulomb_tiles(
             const double asum = ai + sa[jj];
             const double qq   = qi * qj;
             double fac;
-            if (no_cut && r2 >= GFNFF_COUL_FARFIELD_X2 * asum) {
+            if (no_cut && r2 >= d_cff_x2 * asum) {
                 // Far field, no cutoff (Claude Generated, Oct 2026): erf(gamma r) == 1 and the exp
                 // term is < 2.3e-16 (GFNFF_COUL_FARFIELD_X2). rsqrt (1 ulp) replaces sqrt and two
                 // divisions. r2 >= 36 asum > 0, so the r < 1e-10 guard below cannot apply here.
@@ -1006,7 +1010,7 @@ __global__ void k_coulomb_tiles(
             }
             const double rij = sqrt(r2);
             if (rij > r_cut || rij < 1e-10) continue;
-            if (r2 >= GFNFF_COUL_FARFIELD_X2 * asum) {
+            if (r2 >= d_cff_x2 * asum) {
                 // Far field inside a finite cutoff: same shortcut with sqrt and division,
                 // taken after applyMIC and the unchanged cutoff test.
                 local_E += qq / rij;
@@ -2142,6 +2146,12 @@ __global__ __launch_bounds__(512) void k_inversions_vir(
 // Claude Generated (Nov 2026, S1): the cell symbols live in this translation unit; a cudaMemcpyToSymbol on an
 // `extern __constant__` declaration in another unit failed (the error then surfaced in the next checked call of
 // the workspace set-up as cudaErrorInvalidDevice), so the upload is done here and its status returned.
+cudaError_t gfnffSetFarfield(bool on)
+{
+    const double x2 = on ? GFNFF_COUL_FARFIELD_X2 : 1.0e300;
+    return cudaMemcpyToSymbol(d_cff_x2, &x2, sizeof(double));
+}
+
 cudaError_t gfnffUploadCell(const double* lattice_9, const double* lattice_inv_9, int has_pbc)
 {
     if (has_pbc) {
@@ -4768,7 +4778,7 @@ __global__ __launch_bounds__(kDispRowThreads) void k_disp_rows_build(
 // (i, j) only and evaluates the rest in k_dispersion_compact with the statements of the kernels that wrote them
 // (k_disp_rows_build, k_dc6dcn_per_pair_tab, k_dispersion). Energy and gradient are fixed-point sums (fix_add),
 // so only the per-pair contribution has to be the same double; the summation order does not matter.
-// Gate: energy/gradient md5 and CURCUMA_GFNFF_LISTHASH=1 (k_disp_compact_expand rebuilds the full columns).
+// Gate: energy/gradient md5 and -gfnff.dev_listhash=1 (k_disp_compact_expand rebuilds the full columns).
 // ---------------------------------------------------------------------------
 
 /// GA2: r4r2ij and R0^2 per ordered element-type pair (ta = type of i, tb = type of j), statements of
@@ -5955,7 +5965,7 @@ __global__ GFNFF_KERNEL_BOUNDS_LIGHT void k_eeq_build_fragment_matrices(
             double r          = sqrt(r_sq);
             const double asum = alpha[gi] + alpha[gj];
             // Far field (Claude Generated, Oct 2026): erf == 1.0 exactly, value bit-identical
-            double val        = (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum)
+            double val        = (r_sq >= d_cff_x2 * asum)
                                     ? 1.0 / r
                                     : erf((1.0 / sqrt(asum)) * r) / r;
             Af[lj * Nf + li] = val;  // lower triangle (col=lj, row=li)

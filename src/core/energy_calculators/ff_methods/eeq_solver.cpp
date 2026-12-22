@@ -37,6 +37,7 @@
 #include "src/core/energy_calculators/ff_methods/pme.h"  // Dec 2026 (lgfnff)
 #include "src/tools/bmt_utils.h"
 #include "eeq_solver.h"
+#include "coulomb_farfield.h"  // shared far-field threshold, CPU and GPU (Dec 19, 2026)
 #include "src/core/periodic_table.h"
 #include "gfnff_par.h"  // EEQ parameters (chi_eeq, gam_eeq, alpha_eeq, cnf_eeq)
 #include "cn_calculator.h"  // Shared CN calculation utility
@@ -96,7 +97,7 @@ namespace {
 
 /// Claude Generated (Dec 2026, P1): set-up memory checkpoint of the EEQ solver, one line
 /// `GFNFFMEMCP eeq:<label> rss_mb=.. hwm_mb=.. <name>=<MiB> ...` on stderr. Same gate as GFNFF's
-/// gfnffMemCheckpoint (verbosity >= 3 or CURCUMA_GFNFF_MEMCP=1); prints only, no numerical path depends on it.
+/// gfnffMemCheckpoint (verbosity >= 3 or -gfnff.dev_memcp=1); prints only, no numerical path depends on it.
 bool eeqMemCheckpointOn()
 {
     static const bool env_on = [] { const char* e = curcuma::gfnff::devopt("dev_memcp"); return e && *e && *e != '0'; }();
@@ -124,7 +125,7 @@ void eeqMemCheckpoint(const char* label, const std::vector<std::pair<std::string
 // (gamma_ij r >= 6.5, gamma_ij = 1/sqrt(alpha_i+alpha_j)) erf is exactly 1.0 in FP64 (std::erf and
 // portable_erf from x >= 5.9216), so A_ij = 1/r. Test r^2 >= X2*(alpha_i+alpha_j) needs no sqrt/erf.
 // Same constant as COULOMB_FARFIELD_X2 in ff_workspace_gfnff.cpp. Switch: farfield_shortcut.
-constexpr double EEQ_FARFIELD_X2 = 6.5 * 6.5;
+constexpr double EEQ_FARFIELD_X2 = curcuma_coulomb_farfield::kX2;
 #if defined(CURCUMA_COULOMB_SIMD)
 static_assert(EEQ_FARFIELD_X2 == curcuma_coulomb_simd::kFarX2, "shared far-field threshold (coulomb_pair_simd.h)");
 #endif
@@ -152,7 +153,7 @@ inline void stream_store_fence()
 /// Rows per block of the threaded ppcg matvec (fixed, independent of the thread count => bitwise reproducible).
 constexpr int kPpcgMatvecBlockRows = 64;
 
-/// Claude Generated (Dec 2026): block size of the ppcg matvec; CURCUMA_PPCG_MATVEC_BLOCK=<rows> overrides it
+/// Claude Generated (Dec 2026): block size of the ppcg matvec; -gfnff.dev_ppcg_matvec_block=<rows> overrides it
 /// (measurement hook, changes rounding by ulp; the packed Phase-2 storage then stays off).
 int ppcgMatvecBlock()
 {
@@ -1533,6 +1534,7 @@ EEQSolver::EEQSolver(const ConfigManager& config)
         m_localinv_radius  = m_config.get<double>("eeq_localinv_radius_bohr", 8.0);
         m_localinv_ext     = std::max(m_config.get<double>("eeq_localinv_ext_bohr", 10.0), m_localinv_radius);
         m_localinv_rebuild = m_config.get<double>("eeq_localinv_rebuild_bohr", 1.0);
+        m_localinv_clamp   = m_config.get<bool>("eeq_localinv_clamp", true);   // Claude Generated (Dec 2026)
     }
     // Claude Generated (Dec 2026, C1): FP32 storage of the Phase-2 projected-PCG matrix (opt-in, changes results).
     // Variant and round parameters are measurement switches in the environment (as on CUDA, docs/GFNFF_CPU_EEQ_FP32_2026-12-15.md).
@@ -2937,7 +2939,7 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
     const Matrix& geometry_bohr, const std::vector<int>& frag, int nfrag,
     const std::function<void(const std::vector<int>& idx, double* out)>& fill_block,
     double radius_bohr, double ext_bohr, CxxThreadPool* pool, int num_threads,
-    bool want_dense_S_inverse, bool check_definite)
+    bool want_dense_S_inverse, bool check_definite, int clamp_mode)
 {
     const auto t0 = std::chrono::steady_clock::now();
     auto pc = std::make_shared<LocalInversePreconditioner>();
@@ -3050,11 +3052,11 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
     pc->nnz_per_row = static_cast<double>(pc->G.nonZeros()) / N;
     pc->mean_block = sum_block / N;
 
-    // Test hook: CURCUMA_LOCALINV_TEST_REJECT=1 treats every build as indefinite, so the Jacobi
+    // Test hook: -gfnff.dev_localinv_test_reject=1 treats every build as indefinite, so the Jacobi
     // fallback path can be exercised (cli_gfnff_07_eeq_localinv); no effect when unset.
     static const bool test_reject = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_reject"); return e && *e && *e != '0'; }();
-    if (test_reject) return finish(false, "rejected by CURCUMA_LOCALINV_TEST_REJECT");
-    // Claude Generated (Oct 2026): test hook CURCUMA_LOCALINV_TEST_INDEFINITE, same modes as the CUDA/ROCm
+    if (test_reject) return finish(false, "rejected by -gfnff.dev_localinv_test_reject");
+    // Claude Generated (Oct 2026): test hook -gfnff.dev_localinv_test_indefinite, same modes as the CUDA/ROCm
     // device build: 1 = G -> -G (negative definite), 2 = G_ii -> -G_ii for every 10th atom (indefinite),
     // 3 = G unchanged, the true-residual check fails (solveWithProjectedPCG). CPU only: 4 = G -> G - s v v^T with
     // v = e_i - e_j (j: first stored neighbour of i in the same fragment, every 10th atom i, s = 100 G_ii), so
@@ -3084,23 +3086,59 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
     // non-converged localinv run and a failed true-residual check after each new build all redo the solve
     // with Jacobi), see solveWithProjectedPCG. A converged solve is correct for any G: the stopping test is
     // on the projected residual of A itself, the preconditioner only steers the iterates.
+    // Dec 2026: clamp_mode 2 compensates the row sums at once (also before the check below); clamp_mode 1 only
+    // after a failed check or a failed factorisation of S, then once more (see the header, "Row-sum clamp").
+    if (clamp_mode >= 2) {
+        pc->clamped_rows = pc->clampRowSums();
+        pc->clamped = pc->clamped_rows > 0;
+    }
     if (check_definite) {
         const auto tc = std::chrono::steady_clock::now();
-        Eigen::SparseMatrix<double> Gc = pc->G;
-        Eigen::SimplicialLLT<Eigen::SparseMatrix<double>> llt(Gc);
+        auto definite = [&]() {
+            Eigen::SparseMatrix<double> Gc = pc->G;
+            Eigen::SimplicialLLT<Eigen::SparseMatrix<double>> llt(Gc);
+            return llt.info() == Eigen::Success;
+        };
+        bool def = definite();
+        if (!def && clamp_mode == 1) {
+            const int nclamp = pc->clampRowSums();
+            if (nclamp > 0) {
+                pc->clamped_rows = nclamp;
+                def = definite();
+                pc->clamped = def;
+            }
+        }
         pc->check_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc).count();
-        if (llt.info() != Eigen::Success) return finish(false, "symmetrised local inverse G is not positive definite");
+        if (!def) return finish(false, "symmetrised local inverse G is not positive definite");
     }
 
+    // H, S and the factor of S (moved to LocalInversePreconditioner::factorise, Dec 2026, unchanged operations).
+    std::string why;
+    bool factorised = pc->factorise(num_threads, want_dense_S_inverse, why);
+    if (!factorised && clamp_mode == 1) {
+        const int nclamp = pc->clampRowSums();
+        if (nclamp > 0) {
+            pc->clamped_rows = nclamp;
+            factorised = pc->factorise(num_threads, want_dense_S_inverse, why);
+            pc->clamped = factorised;
+        }
+    }
+    if (!factorised) return finish(false, why.c_str());
+    return finish(true, nullptr);
+}
+
+bool LocalInversePreconditioner::factorise(int num_threads, bool want_dense_S_inverse, std::string& why)
+{
+    const int N = natoms;
     // H = G C^T (N x nfrag): H_if = sum_{j in f} G_ij, summed in column order of row i.
     std::vector<double> acc(nfrag, 0.0);
     std::vector<char> seen(nfrag, 0);
     std::vector<int> touched;
     std::vector<Eigen::Triplet<double>> htrip;
-    htrip.reserve(pc->G.nonZeros());
+    htrip.reserve(G.nonZeros());
     for (int i = 0; i < N; ++i) {
         touched.clear();
-        for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(pc->G, i); it; ++it) {
+        for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(G, i); it; ++it) {
             const int f = frag[it.col()];
             if (!seen[f]) { seen[f] = 1; touched.push_back(f); }
             acc[f] += it.value();
@@ -3108,24 +3146,24 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
         std::sort(touched.begin(), touched.end());
         for (int f : touched) { htrip.emplace_back(i, f, acc[f]); acc[f] = 0.0; seen[f] = 0; }
     }
-    pc->H.resize(N, nfrag);
-    pc->H.setFromTriplets(htrip.begin(), htrip.end());
+    H.resize(N, nfrag);
+    H.setFromTriplets(htrip.begin(), htrip.end());
 
     // S = C H (nfrag x nfrag), entries summed in atom order; factorised once per build.
     std::vector<Eigen::Triplet<double>> strip;
-    strip.reserve(pc->H.nonZeros());
+    strip.reserve(H.nonZeros());
     for (int i = 0; i < N; ++i)
-        for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(pc->H, i); it; ++it)
+        for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(H, i); it; ++it)
             strip.emplace_back(frag[i], static_cast<int>(it.col()), it.value());
     Eigen::SparseMatrix<double> S(nfrag, nfrag);
     S.setFromTriplets(strip.begin(), strip.end());
-    pc->S_llt.compute(S);
-    if (pc->S_llt.info() != Eigen::Success) return finish(false, "S = C G C^T is not positive definite");
+    S_llt.compute(S);
+    if (S_llt.info() != Eigen::Success) { why = "S = C G C^T is not positive definite"; return false; }
     if (want_dense_S_inverse) {
         const auto ts = std::chrono::steady_clock::now();
         // Columns of S^-1 are independent solves with the same factor: split them over the threads
         // (each column is computed by one thread in a fixed order, so the result does not depend on T).
-        pc->S_inv.resize(nfrag, nfrag);
+        S_inv.resize(nfrag, nfrag);
         const int Ts = std::max(1, std::min(num_threads, nfrag / 64 + 1));
         auto cols = [&](int t) {
             const int c0 = static_cast<int>(static_cast<long long>(nfrag) * t / Ts);
@@ -3133,7 +3171,7 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
             if (c1 <= c0) return;
             Matrix E = Matrix::Zero(nfrag, c1 - c0);
             for (int c = c0; c < c1; ++c) E(c, c - c0) = 1.0;
-            pc->S_inv.middleCols(c0, c1 - c0) = pc->S_llt.solve(E);
+            S_inv.middleCols(c0, c1 - c0) = S_llt.solve(E);
         };
         if (Ts > 1) {
             std::vector<std::thread> th;
@@ -3143,9 +3181,27 @@ std::shared_ptr<LocalInversePreconditioner> EEQSolver::buildLocalInverse(
         } else {
             cols(0);
         }
-        pc->sinv_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
+        sinv_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
     }
-    return finish(true, nullptr);
+    return true;
+}
+
+int LocalInversePreconditioner::clampRowSums()
+{
+    // Row sums in column order (the same order as H), then G_ii += -s_i for s_i < 0. Row i only: the result of
+    // a row does not depend on the other rows, hence not on the thread count (serial anyway) or the atom order.
+    int changed = 0;
+    for (int i = 0; i < natoms; ++i) {
+        double sum = 0.0;
+        double* diag = nullptr;
+        for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(G, i); it; ++it) {
+            sum += it.value();
+            if (it.col() == i) diag = &it.valueRef();
+        }
+        if (sum < 0.0 && diag) { *diag -= sum; ++changed; }
+    }
+    clamped_rows = changed;
+    return changed;
 }
 
 // ---------------------------------------------------------------------------
@@ -3279,11 +3335,70 @@ Vector EEQSolver::solveWithProjectedPCG(
             };
             // Claude Generated (Oct 2026): no sparse-Cholesky definiteness check (check_definite = false); the
             // guards of the CG below replace it.
+            // Dec 2026: clamp_mode 1 repairs a build whose S is not positive definite, 2 (after one repair) clamps at once.
             m_localinv = buildLocalInverse(X, frag, nfrag, fill, m_localinv_radius, m_localinv_ext,
-                                           m_ppcg_pool, m_ppcg_threads, false, false);
+                                           m_ppcg_pool, m_ppcg_threads, false, false,
+                                           m_localinv_clamp ? (m_localinv_clamp_sticky ? 2 : 1) : 0);
             if (prof) m_p2prof.localinv_rebuilt = true;
             build_ms_this_call = m_localinv->build_ms;
             m_localinv_build_ms_total += m_localinv->build_ms;
+            if (m_localinv->ok && m_localinv->clamped) {
+                m_localinv_clamp_sticky = true;
+                ++m_localinv_clamps;
+                CurcumaLogger::info(fmt::format("EEQ ppcg localinv: negative row sums of G compensated on the diagonal in {} of {} rows (clamp)",
+                                                m_localinv->clamped_rows, natoms));
+            }
+            // Claude Generated (Dec 2026): diagnostic dump of the FIRST build of the process for the locality
+            // analysis (scripts/localinv_locality/, docs/EEQ_LOCALINV_LOCALITY_2026-12.md). Off unless
+            // -gfnff.dev_localinv_dump <path prefix> is set. Writes <prefix>.meta (text), .A (N*N doubles, column
+            // major, Eh), .X (N*3 doubles, Bohr), .frag (N int32), .b (N doubles), .qfrag (nfrag doubles), .qlast (N
+            // doubles, only with a warm start), .Gptr/.Gidx (int32), .Gval
+            // (double) = G in CSR form. No numerical path depends on it.
+            static std::atomic<bool> dump_done{ false };   // one dump per process, also with several solver instances in threads
+            static const char* dump_prefix = curcuma::gfnff::devopt("dev_localinv_dump");
+            if (dump_prefix && *dump_prefix && !dump_done.exchange(true)) {
+                const std::string pre(dump_prefix);
+                auto wr = [&pre](const char* ext, const void* p, size_t sz, size_t n) {
+                    FILE* f = std::fopen((pre + ext).c_str(), "wb");
+                    if (!f) { CurcumaLogger::warn(fmt::format("dev_localinv_dump: cannot write {}{}", pre, ext)); return false; }
+                    const bool ok = !n || std::fwrite(p, sz, n, f) == n;
+                    std::fclose(f);
+                    if (!ok) CurcumaLogger::warn(fmt::format("dev_localinv_dump: short write to {}{}", pre, ext));
+                    return ok;
+                };
+                FILE* fa = std::fopen((pre + ".A").c_str(), "wb");
+                if (fa) {
+                    bool ok = true;
+                    for (int c = 0; c < natoms && ok; ++c)
+                        ok = std::fwrite(a + static_cast<size_t>(c) * lda, sizeof(double), static_cast<size_t>(natoms), fa) == static_cast<size_t>(natoms);
+                    std::fclose(fa);
+                    if (!ok) CurcumaLogger::warn(fmt::format("dev_localinv_dump: short write to {}.A", pre));
+                } else {
+                    CurcumaLogger::warn(fmt::format("dev_localinv_dump: cannot write {}.A", pre));
+                }
+                const Matrix Xrm = X;   // N x 3, copied to a known layout
+                std::vector<double> xs(static_cast<size_t>(natoms) * 3);
+                for (int i = 0; i < natoms; ++i) for (int d = 0; d < 3; ++d) xs[3 * i + d] = Xrm(i, d);
+                wr(".X", xs.data(), sizeof(double), xs.size());
+                wr(".frag", frag.data(), sizeof(int), frag.size());
+                wr(".b", rhs_atoms.data(), sizeof(double), static_cast<size_t>(natoms));
+                wr(".qfrag", rhs_constraints.data(), sizeof(double), static_cast<size_t>(nfrag));   // fragment charges
+                if (m_ppcg_last_q.size() == natoms)   // warm start of the CG (previous solve), shifted onto qfrag by the CG
+                    wr(".qlast", m_ppcg_last_q.data(), sizeof(double), static_cast<size_t>(natoms));
+                if (m_localinv->G.nonZeros() > 0) {
+                    wr(".Gptr", m_localinv->G.outerIndexPtr(), sizeof(int), static_cast<size_t>(natoms) + 1);
+                    wr(".Gidx", m_localinv->G.innerIndexPtr(), sizeof(int), static_cast<size_t>(m_localinv->G.nonZeros()));
+                    wr(".Gval", m_localinv->G.valuePtr(), sizeof(double), static_cast<size_t>(m_localinv->G.nonZeros()));
+                }
+                FILE* fm = std::fopen((pre + ".meta").c_str(), "w");
+                if (fm) {
+                    std::fprintf(fm, "N %d\nnfrag %d\nradius_bohr %.17g\next_bohr %.17g\nok %d\nnnz %ld\nnnz_per_row %.6f\nmean_block %.3f\nbuild_ms %.3f\ntol %.17g\n",
+                                 natoms, nfrag, m_localinv_radius, m_localinv_ext, m_localinv->ok ? 1 : 0,
+                                 static_cast<long>(m_localinv->G.nonZeros()), m_localinv->nnz_per_row, m_localinv->mean_block,
+                                 m_localinv->build_ms, m_ppcg_tol);
+                    std::fclose(fm);
+                }
+            }
             if (m_localinv->ok) {
                 ++m_localinv_builds;
             } else {
@@ -3310,7 +3425,7 @@ Vector EEQSolver::solveWithProjectedPCG(
     // barrier, y_J = own_J + sum_{I<J} tpart_I[J] is summed with I ascending. Both the tile shapes and
     // every summation order are independent of the thread count (also T = 1 runs the same code), so the
     // result is bitwise identical for all -threads; it differs from a plain row-wise product by rounding.
-    // CURCUMA_PPCG_MATVEC_BLOCK=<rows> overrides the block size (measurement hook, changes rounding by ulp).
+    // -gfnff.dev_ppcg_matvec_block=<rows> overrides the block size (measurement hook, changes rounding by ulp).
     const int matvec_block = ppcgMatvecBlock();
     const int mv_nblocks = (natoms + matvec_block - 1) / matvec_block;
     // Dec 2026 (H7a): column-major, so column I (block row I's private slice) is contiguous; with the row-major
@@ -3708,29 +3823,47 @@ Vector EEQSolver::solveWithProjectedPCG(
     // the true projected residual |P(b - A q)| exceeds kTrueResidualFactor x tol (one extra dense matvec per
     // build). (c) catches a recurrence residual that drifted from the true one, which an indefinite G could cause
     // without ever producing rz <= 0. The solve is then repeated with Jacobi from the same start.
+    // Dec 2026: before that, a G that failed (a), (b) or (c) gets one repair by the row-sum clamp (see the header).
     constexpr double kTrueResidualFactor = 10.0;
     double true_res_ratio = -1.0;
-    const char* li_failure = nullptr;
-    if (!run_solve(li)) {
-        li_failure = "indefinite in the CG (rz <= 0 or pAp <= 0)";
-    } else if (li && !converged) {
-        li_failure = "no convergence with the local inverse";
-    } else if (li && !m_localinv->verified) {
-        // C1 (Dec 2026): variants 2/3 check the FP64 residual (matrix-free); the FP32 matrix differs from A by
-        // |A - A32| |q| > tol, so the FP32 product would reject every build. Variant 1 checks its own (FP32) system.
-        if (fp32_refine) matvec_free(q, Ap);
-        else matvec(q, Ap);
-        Vector r_true = rhs_atoms - Ap;
-        project(r_true);
-        true_res_ratio = r_true.norm() / tol_abs;
-        static const bool test_true_res_fail = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_indefinite"); return e && std::atoi(e) == 3; }();
-        if (test_true_res_fail) true_res_ratio = 1e30;   // test hook, see buildLocalInverse
-        if (true_res_ratio <= kTrueResidualFactor) m_localinv->verified = true;
-        else li_failure = "true residual above the tolerance after the first solve";
+    // One CG attempt with pc; returns the reason of a failed guard, nullptr when the solve is usable.
+    auto attempt = [&](const LocalInversePreconditioner* pc) -> const char* {
+        if (!run_solve(pc)) return "indefinite in the CG (rz <= 0 or pAp <= 0)";
+        if (pc && !converged) return "no convergence with the local inverse";
+        if (pc && !m_localinv->verified) {
+            // C1 (Dec 2026): variants 2/3 check the FP64 residual (matrix-free); the FP32 matrix differs from A by
+            // |A - A32| |q| > tol, so the FP32 product would reject every build. Variant 1 checks its own (FP32) system.
+            if (fp32_refine) matvec_free(q, Ap);
+            else matvec(q, Ap);
+            Vector r_true = rhs_atoms - Ap;
+            project(r_true);
+            true_res_ratio = r_true.norm() / tol_abs;
+            static const bool test_true_res_fail = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_indefinite"); return e && std::atoi(e) == 3; }();
+            if (test_true_res_fail) true_res_ratio = 1e30;   // test hook, see buildLocalInverse
+            if (true_res_ratio <= kTrueResidualFactor) m_localinv->verified = true;
+            else return "true residual above the tolerance after the first solve";
+        }
+        return nullptr;
+    };
+    const char* li_failure = attempt(li);
+    if (li_failure && li && m_localinv_clamp && !m_localinv->clamped) {
+        const int nclamp = m_localinv->clampRowSums();
+        std::string why;
+        if (nclamp > 0 && m_localinv->factorise(m_ppcg_threads, false, why)) {
+            iters_discarded += iters;
+            m_localinv->clamped = true;
+            m_localinv->verified = false;      // the true residual is checked again for the repaired G
+            m_localinv_clamp_sticky = true;
+            ++m_localinv_clamps;
+            CurcumaLogger::info(fmt::format("EEQ ppcg localinv: {} ({} iterations); negative row sums of G compensated in {} of {} rows, solve repeated",
+                                            li_failure, iters, nclamp, natoms));
+            true_res_ratio = -1.0;
+            li_failure = attempt(li);
+        }
     }
     if (li_failure) {
         // Never continue with an M that failed a guard: drop it, redo with Jacobi.
-        iters_discarded = iters;
+        iters_discarded += iters;
         ++m_localinv_runtime_fallbacks;
         CurcumaLogger::warn(fmt::format("EEQ ppcg localinv: preconditioner unusable ({}) after {} iterations, "
                                         "solve repeated with diagonal Jacobi (fallbacks so far: {})",
@@ -3746,7 +3879,7 @@ Vector EEQSolver::solveWithProjectedPCG(
         m_p2prof.iters += iters;
         m_p2prof.iters_discarded += iters_discarded;
     }
-    // Claude Generated (Oct 2026): CURCUMA_PPCG_ITERS=1 prints the iteration count of every solve, also in MD
+    // Claude Generated (Oct 2026): -gfnff.dev_ppcg_iters=1 prints the iteration count of every solve, also in MD
     // (the verbosity of the solver is fixed at construction); same variable and format as the GPU solver.
     static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
     if (print_iters && FREE)   // C2-2 (Dec 2026): one extra line, the FP64 lines below are unchanged
@@ -3756,14 +3889,14 @@ Vector EEQSolver::solveWithProjectedPCG(
                 (fp32_refine || fp32_free_cg) ? m_fp32_variant : 1, fp32_refine ? rounds : 0, free_used, m_fp32_free_ms);
     if (print_iters) {
         if (m_ppcg_localinv)
-            fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|=%.3e precond=%s build_ms=%.1f blocks_ms=%.1f check_ms=%.1f discarded=%d nnz_row=%.1f block=%.0f true_res/tol=%.3g\n",
+            fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|=%.3e precond=%s build_ms=%.1f blocks_ms=%.1f check_ms=%.1f discarded=%d nnz_row=%.1f block=%.0f true_res/tol=%.3g clamped=%d\n",
                     natoms, nfrag, iters, converged ? 1 : 0, r_norm, li ? "localinv" : "diag", build_ms_this_call,
                     build_ms_this_call > 0 ? m_localinv->blocks_ms : 0.0, build_ms_this_call > 0 ? m_localinv->check_ms : 0.0,
-                    iters_discarded, li ? li->nnz_per_row : 0.0, li ? li->mean_block : 0.0, true_res_ratio);
+                    iters_discarded, li ? li->nnz_per_row : 0.0, li ? li->mean_block : 0.0, true_res_ratio, (li && li->clamped) ? 1 : 0);
         else
             fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|=%.3e\n", natoms, nfrag, iters, converged ? 1 : 0, r_norm);
     }
-    // H8 (Dec 2026): CURCUMA_PPCG_ITERS=1 adds one line per Phase-2 solve (the lines above are unchanged): start
+    // H8 (Dec 2026): -gfnff.dev_ppcg_iters=1 adds one line per Phase-2 solve (the lines above are unchanged): start
     // used, residual of the start over the tolerance, history length, guard reason (mode=none: the plain start).
     if (print_iters && m_ppcg_geometry && m_ppcg_geometry->rows() == natoms)
         fprintf(stderr, "EEQ-PPCG-START mode=%s used=%d r0/tol=%.3e iters=%d hist=%d step=%.4e reason=%s\n",
@@ -4728,8 +4861,8 @@ std::vector<Vector> EEQSolver::calculateTopologyChargesMultiRHS(
     // atom -> fragment map the PCG reads. The PCG product runs the dense tile kernels on views into the block rows
     // (m_ppcg_packed_tiles), so the charges are bitwise those of the full matrix; a direct-solver fallback expands the
     // full A first (m_packed_fallback_expand). Same gate as the packed Phase-2 matrix (size, resolved method, block).
-    // B5 (Dec 2026): CURCUMA_EEQ_P1_TEST_MIN_ATOMS lowers the size gate of the constant + sparse path for validation on
-    // small structures (only together with CURCUMA_EEQ_P1_SPARSE); CURCUMA_EEQ_P1_TRACE prints the path taken to stderr.
+    // B5 (Dec 2026): -gfnff.dev_eeq_p1_test_min_atoms lowers the size gate of the constant + sparse path for validation on
+    // small structures (only together with CURCUMA_EEQ_P1_SPARSE); -gfnff.dev_eeq_p1_trace prints the path taken to stderr.
     int p1_min_atoms = kPackedPhase2MinAtoms;
     if (const char* t = curcuma::gfnff::devopt("dev_eeq_p1_test_min_atoms"))
         if (const char* e = curcuma::gfnff::devopt("eeq_p1_sparse"))
@@ -5487,8 +5620,8 @@ void EEQSolver::printConvergenceSummary() {
     }
     if (m_ppcg_localinv && m_verbosity >= 2)
         CurcumaLogger::info(fmt::format(
-            "EEQ ppcg localinv: {} builds ({:.1f} ms in total), {} rejected builds, {} CG fallbacks to Jacobi{}",
-            m_localinv_builds, m_localinv_build_ms_total, m_localinv_build_failures, m_localinv_runtime_fallbacks,
+            "EEQ ppcg localinv: {} builds ({:.1f} ms in total), {} rejected builds, {} CG fallbacks to Jacobi, {} clamp repairs{}",
+            m_localinv_builds, m_localinv_build_ms_total, m_localinv_build_failures, m_localinv_runtime_fallbacks, m_localinv_clamps,
             m_localinv ? fmt::format(", last: {:.1f} entries/row, block {:.0f} atoms", m_localinv->nnz_per_row,
                                      m_localinv->mean_block) : std::string()));
     resetConvergenceStats();
@@ -8532,7 +8665,7 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
         // stopping rule) is this code in both cases. A device failure restarts the solve on the CPU path, counted.
         // Dec 2026 (lgfnff, experimental): without a device back end, CURCUMA_GFNFF_PME=1 puts the mesh sum behind the same interface
         curcuma::ewald::EwaldDeviceOps* const ewald_ops = m_ewald_device ? m_ewald_device
-            : static_cast<curcuma::ewald::EwaldDeviceOps*>(curcuma::ewald::PmeHostOps::instanceIfEnabled(T));
+            : static_cast<curcuma::ewald::EwaldDeviceOps*>(pmeHost(T));
         bool use_device = ewald_ops != nullptr;
         double setup_ms = 0.0;
         const auto t_setup = std::chrono::steady_clock::now();
@@ -8758,7 +8891,7 @@ Vector EEQSolver::calculateFinalChargesPeriodic(const std::vector<int>& atoms, c
             static const curcuma::ewald::EwaldGeometryCache empty_cache;
             const PeriodicEEQOperator op(*m_ewald, m_periodic_last_on_device ? empty_cache : *m_ewald_cache, alpha_corrected,
                 diag_local, pool, T, m_periodic_last_on_device ? (m_ewald_device ? m_ewald_device
-                    : static_cast<curcuma::ewald::EwaldDeviceOps*>(curcuma::ewald::PmeHostOps::instanceIfEnabled(T))) : nullptr);
+                    : static_cast<curcuma::ewald::EwaldDeviceOps*>(pmeHost(T))) : nullptr);
             try {
                 Aq = op.apply(new_charges);
             } catch (const EwaldDeviceFailure&) {

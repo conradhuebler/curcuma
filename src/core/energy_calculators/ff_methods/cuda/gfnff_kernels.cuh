@@ -18,6 +18,7 @@
 
 #include <cuda_runtime.h>
 #include "gfnff_soa.h"
+#include "../coulomb_farfield.h"   // shared far-field threshold (Dec 19, 2026)
 #include "gfnff_virial_slots.h"   // A1 (Nov 2026)
 
 // ============================================================================
@@ -174,19 +175,19 @@ __global__ void k_add_disp_parts(int N, int nparts, const double* __restrict__ g
 constexpr int GFNFF_COUL_TILE = 128;
 
 /**
- * @brief Far-field threshold of the erf-damped Coulomb pair, (gamma_ij r)^2 >= 36.
+ * @brief Far-field threshold of the erf-damped Coulomb pair, (gamma_ij r)^2 >= 42.25 (g r >= 6.5).
  *
- * Claude Generated (Oct 2026). Exact up to rounding, NOT a cutoff: for gamma_ij r >= 6, tested as
- * r^2 >= 36 (alp_i + alp_j) without sqrt or division, erf(gamma_ij r) is exactly 1.0 in FP64 (CUDA
+ * Claude Generated (Oct 2026). Exact up to rounding, NOT a cutoff: for gamma_ij r >= 6.5 (6 until Dec 19, 2026), tested as
+ * r^2 >= 42.25 (alp_i + alp_j) without sqrt or division, erf(gamma_ij r) is exactly 1.0 in FP64 (CUDA
  * erf returns 1.0 from x = 5.9007 on, erfc(6) = 2.2e-17 < half an ulp of 1) and the Gaussian
- * exp(-(gamma_ij r)^2) <= 2.3e-16. The pair is then q_i q_j / r, and its matrix element 1 / r, without
+ * exp(-(gamma_ij r)^2) <= 4.4e-19. The pair is then q_i q_j / r, and its matrix element 1 / r, without
  * evaluating erf or exp. Used by k_coulomb, k_coulomb_implicit, k_coulomb_tiles and the EEQ matrix
  * builds (k_eeq_build_matrix, k_eeq_build_augmented, k_eeq_build_fragment_matrices). The matrix
  * builds use 1.0 / r (bit-identical to erf()/r). k_coulomb_tiles and k_coulomb_implicit use rsqrt
  * (1 ulp) when r_cut is infinite (the default), and sqrt plus division inside a finite cutoff;
  * k_coulomb (stored pair list with per-pair cutoff) always uses sqrt plus division.
  */
-constexpr double GFNFF_COUL_FARFIELD_X2 = 36.0;
+constexpr double GFNFF_COUL_FARFIELD_X2 = curcuma_coulomb_farfield::kX2;   // 42.25 since Dec 19, 2026 (was 36)
 
 /**
  * @brief Implicit all-pairs Coulomb (erf-damped), each pair i<j evaluated ONCE.
@@ -681,6 +682,8 @@ void upload_rcov_d3(const double* rcov, int n);
 /// Claude Generated (Nov 2026, S1): cell (column-major, Bohr), its inverse and the PBC flag into the constant symbols
 /// d_lattice / d_lattice_inv / d_has_pbc of gfnff_kernels.cu; returns the CUDA status of the copies.
 cudaError_t gfnffUploadCell(const double* lattice_9, const double* lattice_inv_9, int has_pbc);
+/// Far-field shortcut of the Coulomb kernels on (36) or off (never), `-gfnff.farfield_shortcut` (Dec 19, 2026).
+cudaError_t gfnffSetFarfield(bool on);
 
 // ============================================================================
 // Upload covalent radii table for HB/XB vdW radii to GPU constant memory

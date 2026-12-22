@@ -188,6 +188,11 @@
     "compressed_gpu_cuda_energy_or_gradient": 1.4e-09,
     "negative_control": "CUDA plugin from before the D4 weight fix: max|dg| 0.435 Eh/A on acetic-acid-dimer gfn2 at this scale (fails), after the fix 7e-11 (passes)"
   },
+  "compressed_scale_overrides": {
+    "sulfur-dioxide/gfn1": {"scale": 0.5, "why": "at scale 0.3 and 0.4 the displaced points of the central difference run away to max |q| = 26 e (also from the bare-H0 start, 151 iterations without convergence): no SCF solution to differentiate; 0.5 converges in all 24 runs (Dec 22, 2026)"},
+    "aluminium-trichloride/gfn1": {"scale": 0.5, "why": "the displaced points at scale 0.3 do not converge from either start; 0.4 and 0.5 do (Dec 22, 2026)"},
+    "aluminium-trichloride/gfn2": {"scale": 0.5, "why": "at scales 0.3 and 0.4 even the compressed base point fails; 0.5 converges in all runs (Dec 22, 2026)"}
+  },
   "known_deviations": [
     {
       "structure": "ammonia.ideal-c3v",

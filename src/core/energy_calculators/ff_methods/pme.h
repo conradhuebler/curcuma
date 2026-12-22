@@ -49,11 +49,13 @@ public:
     std::string lastError() const override { return m_error; }
     double lastPrepareMs() const override { return m_prepare_ms; }
 
-    /// The process-wide instance shared by the EEQ solve and the workspace of a step, nullptr when PME is off.
-    /// One instance: not for concurrent calculators.
-    static PmeHostOps* instanceIfEnabled(int threads);
-    /// Switch and mesh settings of the process-wide instance (PARAMs pme, pme_spacing, pme_order).
-    static void configure(bool on, double spacing, int order);
+    /// One object per GFNFF instance (Dec 19, 2026; it was a process-wide singleton, so two calculators with different
+    /// `pme` settings overwrote each other): mesh settings from the PARAMs pme_spacing and pme_order. The EEQ solver and
+    /// the workspace of that instance share it; it holds the mesh data of the current geometry, so it is not thread safe
+    /// across calculators, which is why every calculator owns its own.
+    PmeHostOps(double spacing, int order);
+    /// Threads of the next prepare/convolve (the caller's partition count).
+    void setThreads(int threads) { m_threads = threads < 1 ? 1 : threads; }
 
 private:
     /// FFT[Q] -> (optionally virial) -> G -> IFFT, result in m_grid (real part = P).

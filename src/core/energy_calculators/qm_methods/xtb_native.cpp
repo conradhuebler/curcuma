@@ -3043,6 +3043,24 @@ double XTB::Calculation(bool gradient)
     // +3080 Eh with exit code 0. xtb and tblite stop with an error here too. The explicit opt-out
     // keeps the old behaviour for anyone who knowingly accepts a nearly converged energy.
     if (!m_scf_converged && !m_scf_allow_unconverged) {
+        // Claude Generated (Dec 22, 2026): an SCF that stalls from the EEQ (or warm-start) guess gets the same second chance as
+        // one that converges to an implausible charge distribution (see below): once from the bare-H0 guess, which is
+        // tblite's default start. Case: germane with every bond compressed to 0.3 of its length (struct_invariants
+        // "compressed", GFN1, -scf_threshold 1e-10): the EEQ start stalls at max|dq| 4.6e-7 after 151 iterations, the
+        // bare-H0 start converges in 42 iterations to the same energy as the plausible-charge retry of the base point. A second
+        // failure is still the hard error of Sep 2026; nothing unconverged is ever returned.
+        if (!m_in_scf_retry && !m_force_h0_guess) {
+            CurcumaLogger::warn_fmt("SCF did not converge from the initial guess (last max|dq| = {:.2e}); "
+                                    "repeating from the bare-H0 guess", dq_prev);
+            m_in_scf_retry = true;
+            m_force_h0_guess = true;
+            m_warmstart_q_sh.resize(0);
+            m_scf_history.clear();
+            const double e_retry = Calculation(gradient);
+            m_in_scf_retry = false;
+            m_force_h0_guess = false;
+            return e_retry;
+        }
         setHardError(fmt::format("native SCF did not converge within {} iterations (last max|dq| = {:.2e}); "
                                  "-scf_allow_unconverged true accepts the unconverged energy",
                                  m_scf_iterations, dq_prev));

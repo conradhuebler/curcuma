@@ -46,7 +46,7 @@ namespace {
  * @brief Device memory model of the single-GPU GFN-FF path (CUDA), split into the part that stays allocated and the
  * transient of a D4 pair-list rebuild. Claude Generated (Dec 2026), recalibrated after GA1/GA2 (Dec 15, 2026).
  *
- * Calibrated with the VRAM report (CURCUMA_GFNFF_VRAM=1) on one RTX 5080, PEO bulk without a cell, default
+ * Calibrated with the VRAM report (-gfnff.dev_vram=1) on one RTX 5080, PEO bulk without a cell, default
  * settings (ppcg + localinv, device D4 build, compact D4 list), n = 1 per size (docs/GFNFF_GPU_VRAM_2026-12-14.md):
  *   N = 12690: D4 list 38.75 M pairs (296 MiB), d_A 1229 MiB, d_A_blocks 137 MiB, cuBLAS symv stack ~1740 MiB,
  *              used after call 2: 3762 MiB above the context.
@@ -83,11 +83,11 @@ GfnffMemoryModel gfnffMemoryModel(int natoms, bool fp32_eeq = false)
     if (fp32_eeq) {
         // G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32: d_Af 4 N^2 (both triangles), the tile partials of the
         // matrix-free FP64 matvec 8 N ceil(N/128), no cuBLAS symv stack (own matvec kernel); other terms as below.
-        // B1 (Dec 2026): CURCUMA_EEQ_FP32_PACKED=1 stores the lower triangle in 128 x 128 tiles
+        // B1 (Dec 2026): -gfnff.dev_eeq_fp32_packed=1 stores the lower triangle in 128 x 128 tiles
         const char* e_packed = curcuma::gfnff::devopt("dev_eeq_fp32_packed");
         const double nT = std::ceil(N / 128.0);
         double matrix32 = (e_packed && std::atoi(e_packed) != 0) ? 4.0 * 16384.0 * 0.5 * nT * (nT + 1.0) : 4.0 * N * N;
-        // B6 (Dec 2026): CURCUMA_EEQ_GPU_FREE=1|2 stores no matrix
+        // B6 (Dec 2026): -gfnff.dev_eeq_gpu_free=1|2 stores no matrix
         const char* e_free = curcuma::gfnff::devopt("dev_eeq_gpu_free");
         if (e_free && (std::atoi(e_free) == 1 || std::atoi(e_free) == 2)) matrix32 = 0.0;
         const double dense32 = matrix32 + 8.0 * N * nT;

@@ -34,6 +34,11 @@
 #include <type_traits>
 #include <vector>
 
+/// Far-field threshold of the EEQ matrix and matvec kernels in this file: 42.25 = 6.5^2 (GFNFF_COUL_FARFIELD_X2) or 1e300 (never) for
+/// -gfnff.farfield_shortcut false; the Coulomb kernels have their own copy d_cff_x2 in gfnff_kernels.cu (separate
+/// compilation: a constant shared across units failed silently). Claude Generated (Dec 19, 2026). Process-wide per device.
+__constant__ double d_cff_x2_eeq = GFNFF_COUL_FARFIELD_X2;
+
 // ============================================================================
 // Error-checking helpers
 // ============================================================================
@@ -140,7 +145,7 @@ struct EEQSolverGPUImpl {
     double ppcg_true_sq = -1.0;                  ///< Oct 2026: |P(b-Aq)|^2 of the last mixed solve (measured with the FP64 matvec), <0 if unknown
     bool split_mixed_req = true;                 ///< Oct 2026: mixed precision requested (gpu_eeq_mixed_precision)
     double mixed_rho = 1e-5;                     ///< round reduction of the mixed solve (gpu_eeq_mixed_rho)
-    bool split_mixed = false;                    ///< Oct 2026: matvec of the split runs in FP32 (CURCUMA_EEQ_MIXED)
+    bool split_mixed = false;                    ///< Oct 2026: matvec of the split runs in FP32 (-gfnff.dev_eeq_mixed)
     CudaBuffer<double> d_ppcg_scal;              ///< PCG device scalars (Sep 2026, one sync per iteration)
     cudaEvent_t ev_split = nullptr;              ///< recorded on stream, waited on by helpers
     bool split_failed = false;
@@ -166,21 +171,21 @@ struct EEQSolverGPUImpl {
     // ── G3 (Dec 2026, Claude Generated): FP32 storage of the dense projected-PCG matrix (-gfnff.cuda_eeq_fp32) ──
     // With fp32_matrix the projected PCG keeps A only as d_Af (float, N x N, both triangles; the entries are formed
     // in FP64 and rounded once when written); the FP64 d_A is not allocated for it. Default: variant 2 with
-    // fp32_max_free = 1 (one matrix-free FP64 residual per solve, the last round accepted unchecked). Variants (CURCUMA_EEQ_FP32_VARIANT):
+    // fp32_max_free = 1 (one matrix-free FP64 residual per solve, the last round accepted unchecked). Variants (-gfnff.dev_eeq_fp32_variant):
     // 1 = every matvec on d_Af (no refinement); 2 = defect correction: rounds of FP32 CG stop at fp32_rho times their
     // starting residual, the true residual b - A q is then formed with the matrix-free FP64 matvec
     // (k_eeq_matvec_free_f64) and the CG restarts from it until |P r| <= tol; 3 = as 2 with rho = 0 (each round runs
-    // to tol in FP32, the FP64 residual is checked only at its end). Matvec on d_Af (CURCUMA_EEQ_FP32_MATVEC):
+    // to tol in FP32, the FP64 residual is checked only at its end). Matvec on d_Af (-gfnff.dev_eeq_fp32_matvec):
     // own = column dot products with FP64 vectors and FP64 sums (k_eeq_matvec_f32), ssymv = cublasSsymv on float
     // copies of the vectors.
     bool fp32_matrix = false;
     int  fp32_variant = 2;                       ///< default (Dec 15, 2026 measurements): V2 with one FP64 matvec
     double fp32_rho = 1e-3;
     bool fp32_ssymv = false;
-    int fp32_max_free = 1;                       ///< CURCUMA_EEQ_FP32_MAXFREE: cap on FP64 matrix-free matvecs per solve (0 = none)
-    bool fp32_free_rows = false;                 ///< CURCUMA_EEQ_FP32_FREE=rows: row kernel (sqrt, both triangles)
-    bool fp32_packed = false;                    ///< CURCUMA_EEQ_FP32_PACKED=1: d_Af holds the lower triangle in 128 x 128 tiles
-    int  free_mode = 0;                          ///< CURCUMA_EEQ_GPU_FREE: no stored matrix; 1 = FP32 products + FP64 correction, 2 = FP64 products
+    int fp32_max_free = 1;                       ///< -gfnff.dev_eeq_fp32_maxfree: cap on FP64 matrix-free matvecs per solve (0 = none)
+    bool fp32_free_rows = false;                 ///< -gfnff.dev_eeq_fp32_free=rows: row kernel (sqrt, both triangles)
+    bool fp32_packed = false;                    ///< -gfnff.dev_eeq_fp32_packed=1: d_Af holds the lower triangle in 128 x 128 tiles
+    int  free_mode = 0;                          ///< -gfnff.dev_eeq_gpu_free: no stored matrix; 1 = FP32 products + FP64 correction, 2 = FP64 products
     CudaBuffer<double> d_free_ag;                ///< [2 N + 1] alpha, gam, cutoff_sq for the local-inverse blocks (free_mode)
     CudaBufferBig<float> d_Af;                   ///< [N*N] FP32 matrix (fp32_matrix only)
     CudaBufferBig<double> d_free_P;              ///< [ceil(N/128) * N] tile partials of the matrix-free matvec
@@ -191,7 +196,7 @@ struct EEQSolverGPUImpl {
     const double* free_alpha = nullptr;
     const double* free_gam = nullptr;
     double free_cutoff_sq = 0.0;
-    // Claude Generated (Dec 2026): CURCUMA_EEQ_CPU_SHARE=<f> gives the lowest tile rows (about the fraction f of all
+    // Claude Generated (Dec 2026): -gfnff.dev_eeq_cpu_share=<f> gives the lowest tile rows (about the fraction f of all
     // pairs) of every matrix-free product to the host, which computes them while the device does the rest.
     double cpu_share = 0.0;
     int cpu_threads = 1;
@@ -380,6 +385,11 @@ struct EEQSolverGPUImpl {
     CudaBuffer<double>  d_li_Gl_val, d_li_scratch;
     int                 m_li_max_smem = -1;           ///< opt-in shared memory per block (bytes), queried once
     EEQSolverGPU::LocalInverseDeviceStats m_li_stats;
+    // Claude Generated (Dec 2026): row-sum clamp of the device-built G (setLocalInverseClamp).
+    bool                m_li_clamp = true;            ///< eeq_localinv_clamp
+    bool                m_li_clamped = false;         ///< the current G was clamped
+    bool                m_li_clamp_sticky = false;    ///< a repair was needed once: later device builds clamp at once
+    CudaBuffer<int>     d_li_clamp_count;
     // Claude Generated (Oct 2026): dense LU of the augmented (N+nfrag) system
     // (solve_method lu, solveWithDeviceRHSAndGPUAugmentedLU).
     CudaBuffer<double>  d_aug_A;       ///< [M*M] augmented matrix, then its LU factor (column-major)
@@ -435,7 +445,7 @@ __device__ constexpr double TSQRT2PI_GPU = 0.797884560802866;
  * Diagonal:   A(i,i) = gam[i] + sqrt(2/pi) / sqrt(alpha[i])
  * Off-diag:   gamma_ij = 1/sqrt(alpha[i] + alpha[j])
  *             A(i,j) = erf(gamma_ij * r_ij) / r_ij
- *             (= 1 / r_ij exactly when r_ij^2 >= 36 (alpha_i + alpha_j), no erf call there)
+ *             (= 1 / r_ij exactly when r_ij^2 >= 42.25 (alpha_i + alpha_j), no erf call there)
  *
  * Column-major layout: A[col*N + row].
  * Symmetric matrix → writes both lower and upper triangle for cuSOLVER potrs.
@@ -487,7 +497,7 @@ void k_eeq_build_matrix(
             double r = sqrt(r_sq);
             const double asum = alpha[i] + alpha[j];
             double val;
-            if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) {
+            if (r_sq >= d_cff_x2_eeq * asum) {
                 // Far field (Claude Generated, Oct 2026): erf(gamma_ij r) == 1.0 exactly for
                 // gamma_ij r >= 6 (GFNFF_COUL_FARFIELD_X2), so 1/r is bit-identical to erf()/r.
                 val = 1.0 / r;
@@ -538,7 +548,7 @@ void k_eeq_build_cols(int N, int c0, int ncols,
             v = 0.0;
         } else {
             const double asum = alpha[i] + alpha[j];
-            if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) {
+            if (r_sq >= d_cff_x2_eeq * asum) {
                 // Far field (Claude Generated, Oct 2026): erf == 1.0 as in k_eeq_build_matrix; rsqrt (1 ulp)
                 // replaces the FP64 sqrt and division (r_sq >= 36 asum > 0, so no zero distance here)
                 v = rsqrt(r_sq);
@@ -581,7 +591,7 @@ __device__ __forceinline__ double eeq_offdiag_f64(int i, int j, const double* __
     if (cutoff_sq > 0.0 && r_sq > cutoff_sq) return 0.0;
     const double r = sqrt(r_sq);
     const double asum = alpha[i] + alpha[j];
-    if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) return 1.0 / r;
+    if (r_sq >= d_cff_x2_eeq * asum) return 1.0 / r;
     const double gamma_ij = 1.0 / sqrt(asum);
     return erf(gamma_ij * r) / r;
 }
@@ -705,7 +715,7 @@ void k_eeq_matvec_f32_tiles(int N, const float* __restrict__ A, const double* __
 
 /**
  * @brief y = A x with the EEQ elements formed on the fly in FP32 (nothing stored), for the CG iterations of
- * CURCUMA_EEQ_GPU_FREE=1; the true residual is formed with k_eeq_matvec_free_tiles in FP64. Claude Generated (Dec 2026,
+ * -gfnff.dev_eeq_gpu_free=1; the true residual is formed with k_eeq_matvec_free_tiles in FP64. Claude Generated (Dec 2026,
  * size-limit plan B6). Tiling and partial sums as k_eeq_matvec_f32_tiles. Coordinate differences are taken in FP64 and
  * rounded once, so the relative error of r does not grow with the box size; sums are FP64.
  */
@@ -750,7 +760,7 @@ void k_eeq_matvec_free_tiles_f32(int N, const double* __restrict__ cx, const dou
         xr[m] = static_cast<Acc>(sxr[lane + 32 * m]);
     }
     const float cut = static_cast<float>(cutoff_sq);
-    const float far2 = static_cast<float>(GFNFF_COUL_FARFIELD_X2);
+    const float far2 = static_cast<float>(d_cff_x2_eeq);
 #pragma unroll 2
     for (int k = 0; k < 16; ++k) {
         const int c = 16 * w + k;
@@ -825,7 +835,7 @@ __device__ __forceinline__ double eeq_offdiag_rsqrt(double xi, double yi, double
     if (cutoff_sq > 0.0 && r_sq > cutoff_sq) return 0.0;
     const double rinv = rsqrt(r_sq);
     const double asum = ai + aj;
-    if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) return rinv;
+    if (r_sq >= d_cff_x2_eeq * asum) return rinv;
     return erf(rsqrt(asum) * (r_sq * rinv)) * rinv;
 }
 
@@ -1133,6 +1143,12 @@ std::string EEQSolverGPU::splitStatus() const
     for (int d : I.split_devs) list += "," + std::to_string(d);
     return "EEQ matrix + PCG matvec on devices [" + list + "], " + std::to_string(I.split_builds)
         + " builds, " + std::to_string(I.split_matvecs) + " matvecs";
+}
+
+void EEQSolverGPU::setFarfieldShortcut(bool on)
+{
+    const double x2 = on ? GFNFF_COUL_FARFIELD_X2 : 1.0e300;
+    checkCudaEEQ(cudaMemcpyToSymbol(d_cff_x2_eeq, &x2, sizeof(double)), "far-field threshold upload");
 }
 
 void EEQSolverGPU::setMixedPrecision(bool enabled, int refine_iters)
@@ -3034,7 +3050,7 @@ static void splitMatvec(EEQSolverGPUImpl& impl, int N, const double* x, double* 
     ++impl.split_matvecs;
 }
 
-/// CURCUMA_EEQ_F32_ACC=1: short FP32 partial sums in the FP32 matvec kernels. Claude Generated (Dec 2026).
+/// -gfnff.dev_eeq_f32_acc=1: short FP32 partial sums in the FP32 matvec kernels. Claude Generated (Dec 2026).
 static bool eeqShortF32Sums()
 {
     static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_eeq_f32_acc"); return e && *e && *e != '0'; }();
@@ -3273,7 +3289,7 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
 
     bool converged = (h_rnorm_sq <= tol * tol);
     int  iters     = 0;
-    // Oct 2026: mixed precision (CURCUMA_EEQ_MIXED): the iteration matvec runs on the FP32 copy of the matrix,
+    // Oct 2026: mixed precision (-gfnff.dev_eeq_mixed): the iteration matvec runs on the FP32 copy of the matrix,
     // everything else in FP64. The FP32 matvec perturbs A by ~1e-7 relative, so the recursion residual drifts
     // from b - A q; a round therefore stops at max(tol, rho * |r at its start|), the true residual is recomputed
     // with the FP64 matvec and the Krylov space is restarted from it (defect correction).
@@ -3349,7 +3365,7 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
 
         if (h_rnorm_sq <= round_tol * round_tol) {
             if (!mixed) { converged = true; break; }
-            // G3 (Dec 2026): FP32 matrix with a cap on the matrix-free FP64 matvecs (CURCUMA_EEQ_FP32_MAXFREE): once it
+            // G3 (Dec 2026): FP32 matrix with a cap on the matrix-free FP64 matvecs (-gfnff.dev_eeq_fp32_maxfree): once it
             // is reached, a round that ends at tol is accepted without a further FP64 check (recursive residual).
             if (fp32_refine && impl.fp32_max_free > 0 && impl.fp32_last_exact >= impl.fp32_max_free
                 && h_rnorm_sq <= tol * tol) {
@@ -3393,7 +3409,7 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
 
     impl.m_ppcg_total_calls += 1;
     impl.m_ppcg_total_iters += iters;
-    // Claude Generated (Sep 2026): CURCUMA_PPCG_ITERS=1 prints the iteration count of every solve.
+    // Claude Generated (Sep 2026): -gfnff.dev_ppcg_iters=1 prints the iteration count of every solve.
     static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
     if (print_iters)
         fprintf(stderr, "PPCG N=%d nfrag=%d iters=%d converged=%d |r|^2=%.3e rounds=%d%s%s\n",
@@ -3420,10 +3436,14 @@ static bool runProjectedPCG(EEQSolverGPUImpl& impl, int N, int nfrag,
 //   * no global definiteness check (the host's sparse Cholesky of G, 17 of 47 ms): every local
 //     pivot must be > 0 (a cheap necessary condition), the rest is checked by the CG itself
 //     (rz > 0, pAp > 0) and by a true residual after convergence (solveWithDeviceRHSAndGPUProjectedPCG);
+// Decision (Conrad, Dec 19, 2026): the faster form (no S) stays the default. Measured on an RTX 5070 Ti, urea400-water1000
+// (1400 fragments): the CPU-equal form (host build, S) needs 10 against 12 iterations and 203 against 14.7 ms per rebuild; the
+// dense S^-1 grows with nfrag^3. The CPU-equal form is the opt-in -gfnff.dev_localinv_host_build=1.
 // TODO(paper, eeq/eeq_solver_comm.tex): the CPU applies the constraint preconditioner P_G = G - G C^T S^-1 C G, the device
-// applies z = P G r (below). Measure the CG iteration counts of the device variant on peo201-chain, peo201-water500,
-// urea400-water1000 and peo201x2-water1500 and state them in the paper; check what happens after a failed device
-// projected CG when A itself is indefinite (the caller of solveWithDeviceRHSAndGPUProjectedPCG, not read yet).
+// applies z = P G r (below). Iteration counts of the device variant on diamond crystals, water, PEO chain, urea/water, graphene:
+// docs/EEQ_LOCALINV_CPP_MEASUREMENTS_2026-12.md (GPU section); still to state in the paper: peo201x2-water1500 and
+// what happens after a failed device projected CG when A itself is indefinite (the caller of
+// solveWithDeviceRHSAndGPUProjectedPCG, not read yet). Row-sum clamp of the device-built G: k_li_clamp_rowsums (Dec 2026).
 //   * applied as z = P G r (orthogonal fragment projection) instead of G - H S^-1 H^T: no
 //     S = C G C^T, whose dense factorisation costs 4.2 ms (potrf) + 9.4 ms (potri) for nfrag = 1502
 //     on an RTX 5080. On the CPU this variant needs 0-2 more iterations (SP: polymer_2x 17 vs 16,
@@ -3684,7 +3704,42 @@ __global__ void k_li_symmetrize(int N, const int* __restrict__ rowptr, const int
     }
 }
 
-/// Test hook CURCUMA_LOCALINV_TEST_INDEFINITE: 1 = G -> -G (negative definite), 2 = G_ii -> -G_ii
+/// Row-sum clamp (Claude Generated, Dec 2026; why: LocalInversePreconditioner in eeq_solver.h). A device kernel and not a
+/// rebuild on the host, because the device build exists for speed (host build 4 to 14 times slower per rebuild, measured);
+/// a repair that left the device would lose that. One thread per row, the row sum s_i summed in the stored (ascending column)
+/// order; s_i < 0 adds -s_i to G_ii (the diagonal always exists in the pattern). G stays symmetric. Same operation as
+/// LocalInversePreconditioner::clampRowSums on the host. The integer counter is the number of rows changed.
+__global__ void k_li_clamp_rowsums(int N, const int* __restrict__ rowptr, const int* __restrict__ col,
+                                   double* __restrict__ Gval, int* changed)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    double sum = 0.0;
+    int dpos = -1;
+    for (int e = rowptr[i]; e < rowptr[i + 1]; ++e) {
+        sum += Gval[e];
+        if (col[e] == i) dpos = e;
+    }
+    if (sum < 0.0 && dpos >= 0) {
+        Gval[dpos] -= sum;
+        atomicAdd(changed, 1);
+    }
+}
+
+/// Launches k_li_clamp_rowsums on the device-built G and returns the number of rows changed (synchronises the stream).
+static int liClampRowSums(EEQSolverGPUImpl& impl, int N)
+{
+    if (impl.d_li_clamp_count.n < 1) impl.d_li_clamp_count.alloc(1);
+    cudaMemsetAsync(impl.d_li_clamp_count.ptr, 0, sizeof(int), impl.stream);
+    k_li_clamp_rowsums<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, impl.d_li_G_rowptr.ptr, impl.d_li_G_col.ptr,
+                                                                 impl.d_li_G_val.ptr, impl.d_li_clamp_count.ptr);
+    int h = 0;
+    checkCudaEEQ(cudaMemcpyAsync(&h, impl.d_li_clamp_count.ptr, sizeof(int), cudaMemcpyDeviceToHost, impl.stream), "D2H li clamp count");
+    checkCudaEEQ(cudaStreamSynchronize(impl.stream), "sync li clamp");
+    return h;
+}
+
+/// Test hook -gfnff.dev_localinv_test_indefinite: 1 = G -> -G (negative definite), 2 = G_ii -> -G_ii
 /// for every 10th atom (indefinite), 3 = G unchanged but the true-residual check fails every time.
 /// Only for exercising the fallbacks; 0 / unset = off.
 static int liTestMode()
@@ -3857,12 +3912,12 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
     impl.m_li_stats.last_build_ms = build_ms;
     impl.m_li_stats.total_build_ms += build_ms;
 
-    // Test hook shared with the host build: CURCUMA_LOCALINV_TEST_REJECT=1 rejects every build.
+    // Test hook shared with the host build: -gfnff.dev_localinv_test_reject=1 rejects every build.
     static const bool test_reject = [] { const char* e = curcuma::gfnff::devopt("dev_localinv_test_reject"); return e && *e && *e != '0'; }();
     if (h_fail == 1) why = "a dense block A[E,E] is not positive definite (local Cholesky pivot <= 0)";
     else if (h_fail == 2) why = "neighbour list of the device build inconsistent";
     else if (h_fail == 3) why = "pattern of the device-built G is not symmetric";
-    else if (test_reject) why = "rejected by CURCUMA_LOCALINV_TEST_REJECT";
+    else if (test_reject) why = "rejected by -gfnff.dev_localinv_test_reject";
     const bool ok = (h_fail == 0) && !test_reject;
 
     static const bool print_iters = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_iters"); return e && *e && *e != '0'; }();
@@ -3874,6 +3929,9 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
     impl.m_li_N = N;
     impl.m_li_nfrag = nfrag;
     impl.m_li_device = true;
+    impl.m_li_clamped = false;
+    // Dec 2026: after one repair every later device build is clamped at once (as the CPU solver does).
+    if (impl.m_li_clamp && impl.m_li_clamp_sticky) impl.m_li_clamped = liClampRowSums(impl, N) > 0;
     impl.m_li_valid = true;
     return true;
 }
@@ -3915,7 +3973,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
                           || !impl.m_pcg_M_inv_valid
                           || (N != m_last_N);
 
-    // Claude Generated (Oct 2026): CURCUMA_PPCG_GPU_TIMING=1 synchronises after each phase and prints
+    // Claude Generated (Oct 2026): -gfnff.dev_ppcg_gpu_timing=1 synchronises after each phase and prints
     // matrix / local-inverse build / CG / true-residual wall times (measurement hook, adds syncs).
     static const bool phase_timing = [] { const char* e = curcuma::gfnff::devopt("dev_ppcg_gpu_timing"); return e && *e && *e != '0'; }();
     auto phase_clock = [&]() {
@@ -4064,11 +4122,12 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
     bool ok = runProjectedPCG(impl, N, nfrag, d_rhs_atoms, impl.d_rhs.ptr, max_iter, tol);
     const auto tp3 = phase_clock();
     bool residual_failed = false;
-    if (ok && li_on && impl.m_li_device) {
-        // Acceptance of a device-built G (Claude Generated, Oct 2026): the device build has no
-        // global definiteness check, and an indefinite M can let the RECURSIVE residual of the CG
-        // drift away from the true one. One extra matvec: |P(b - A q)| must be <= 2 tol (the
-        // recursion gap from rounding is far below tol for a positive definite M).
+    // Acceptance of a device-built G (Claude Generated, Oct 2026): the device build has no global definiteness
+    // check, and an indefinite M can let the RECURSIVE residual of the CG drift away from the true one. One extra
+    // matvec: |P(b - A q)| must be <= 2 tol (the recursion gap from rounding is far below tol for a positive
+    // definite M). Dec 2026: a lambda, so that the solve after a clamp repair is checked the same way.
+    auto device_true_residual_check = [&]() {
+        if (!(ok && li_on && impl.m_li_device)) return;
         constexpr double kTrueResidualFactor = 2.0;
         double h_true_sq = impl.ppcg_true_sq;   // mixed solve: the last restart measured exactly this quantity
         if (h_true_sq < 0.0) {
@@ -4089,9 +4148,26 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
         if (!(h_true_sq <= kTrueResidualFactor * kTrueResidualFactor * tol * tol)) {
             ok = false;
             residual_failed = true;
-            impl.m_li_stats.residual_fallbacks += 1;
         } else {
             impl.m_li_stats.last_true_residual_ratio = ratio;
+        }
+    };
+    device_true_residual_check();
+    // Dec 2026: one repair of a device-built G by the row-sum clamp before the Jacobi re-solve. The solve is repeated
+    // from the same start with the repaired G; a repaired G that fails again falls back to Jacobi as before.
+    if (!ok && li_on && impl.m_li_device && impl.m_li_clamp && !impl.m_li_clamped) {
+        const int nclamp = liClampRowSums(impl, N);
+        if (nclamp > 0) {
+            impl.m_li_clamped = true;
+            impl.m_li_clamp_sticky = true;
+            CurcumaLogger::info(fmt::format("EEQ GPU ppcg localinv: {} - negative row sums of G compensated in {} of {} rows, solve repeated",
+                                            residual_failed ? "true residual above 2 tol" : "breakdown (rz <= 0 / pAp <= 0) or stall", nclamp, N));
+            checkCudaEEQ(cudaMemcpyAsync(impl.d_rhs.ptr, impl.d_li_q0.ptr, N * sizeof(double),
+                                          cudaMemcpyDeviceToDevice, impl.stream), "D2D localinv q0 restore (clamp)");
+            residual_failed = false;
+            ok = runProjectedPCG(impl, N, nfrag, d_rhs_atoms, impl.d_rhs.ptr, max_iter, tol);
+            device_true_residual_check();
+            if (ok) impl.m_li_stats.clamps += 1;
         }
     }
     if (phase_timing) {
@@ -4105,6 +4181,7 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
         impl.m_li_valid = false;   // never continue with this M; the host rebuilds or stays on Jacobi
         impl.m_li_runtime_fallbacks += 1;
         impl.m_li_stats.runtime_fallbacks += 1;
+        if (residual_failed) impl.m_li_stats.residual_fallbacks += 1;
         impl.m_li_stats.last_why = residual_failed ? "true residual above 2 tol" : "breakdown (rz <= 0 / pAp <= 0) or stall";
         CurcumaLogger::warn(fmt::format("EEQ GPU ppcg localinv: {}, solve repeated with diagonal "
                                         "Jacobi (fallbacks so far: {})", impl.m_li_stats.last_why,
@@ -4166,6 +4243,8 @@ bool EEQSolverGPU::setLocalInversePreconditioner(int N, int nfrag,
 void EEQSolverGPU::clearLocalInversePreconditioner() { m_impl->m_li_valid = false; }
 bool EEQSolverGPU::localInversePreconditionerActive() const { return m_impl->m_li_valid; }
 long EEQSolverGPU::localInverseRuntimeFallbacks() const { return m_impl->m_li_runtime_fallbacks; }
+
+void EEQSolverGPU::setLocalInverseClamp(bool on) { m_impl->m_li_clamp = on; }
 
 void EEQSolverGPU::requestLocalInverseDeviceBuild(double radius_bohr, double ext_bohr)
 {
@@ -4631,7 +4710,7 @@ void k_eeq_build_augmented(int N, int M,
                 const double r = sqrt(r_sq);
                 const double asum = alpha[i] + alpha[j];
                 // Far field (Claude Generated, Oct 2026): bit-identical, see k_eeq_build_matrix
-                if (r_sq >= GFNFF_COUL_FARFIELD_X2 * asum) {
+                if (r_sq >= d_cff_x2_eeq * asum) {
                     v = 1.0 / r;
                 } else {
                     const double gamma_ij = 1.0 / sqrt(asum);

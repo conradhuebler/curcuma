@@ -34,7 +34,7 @@
  *    FP32 on the RTX 5080, and these passes are FP64-bound).
  *  - Every sum has a fixed order (warp shuffles, block trees, one-block final reductions): run to run bitwise.
  * Self, background and Gaussian background stay on the host (EwaldSum::selfAndBackground).
- * Fault injection for the fallback tests: CURCUMA_GFNFF_EWALD_DEVICE_FAIL=prepare|potentials|evaluate.
+ * Fault injection for the fallback tests: -gfnff.dev_ewald_device_fail=prepare|potentials|evaluate.
  */
 
 #pragma once

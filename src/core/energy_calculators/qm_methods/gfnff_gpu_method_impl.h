@@ -18,6 +18,7 @@
  *       static constexpr bool has_device_ppcg       = true;   // WP7-E projected PCG (ROCm too, Oct 2026)
  *       static constexpr bool has_localinv_upload   = true;   // host-built localinv upload (ROCm too, Oct 2026)
  *       static constexpr bool has_localinv_device_build = true; // device-built localinv (ROCm too, Oct 2026)
+ *       static constexpr bool has_localinv_device_clamp = true; // row-sum clamp of the device build (false on ROCm, Dec 2026)
  *       static constexpr bool has_cn_pair_skin      = true;   // K1 CN pair-list skin (ROCm too, Oct 2026)
  *       static constexpr bool has_cn_cutoff         = true;   // A16 CPU CN range on the device (false on ROCm)
  *       static constexpr bool has_stream_overlap    = true;   // false on ROCm (K2/K3, Oct 2026)
@@ -118,14 +119,14 @@ struct gfnffBackendVramReport<B, std::void_t<
     decltype(std::declval<const typename B::EEQSolver&>().deviceMemoryReport(
         std::declval<std::vector<std::pair<std::string, std::size_t>>&>()))>> : std::true_type {};
 
-/// VRAM report switch: CURCUMA_GFNFF_VRAM=1 or verbosity >= 3 (output only). Claude Generated (Dec 2026).
+/// VRAM report switch: -gfnff.dev_vram=1 or verbosity >= 3 (output only). Claude Generated (Dec 2026).
 inline bool gfnffVramReportEnabled()
 {
     static const bool env = [] { const char* e = curcuma::gfnff::devopt("dev_vram"); return e && *e && *e != '0'; }();
     return env || CurcumaLogger::get_verbosity() >= 3;
 }
 
-/// G3 (Dec 2026, Claude Generated): CURCUMA_GFNFF_EEQ_NO_REUSE=1 makes the first call solve the device EEQ instead of
+/// G3 (Dec 2026, Claude Generated): -gfnff.dev_eeq_no_reuse=1 makes the first call solve the device EEQ instead of
 /// reusing the set-up CPU charges (measurement hook for the accuracy and FD checks of -gfnff.cuda_eeq_fp32).
 inline bool eeqReuseDisabledForTest()
 {
@@ -234,7 +235,7 @@ private:
     // a March 2026 heap corruption whose cause (async uploads from destroyed temporaries) was fixed
     // in the same commit; measured Sep 2026: 54 MB per molecule of 1410 atoms, plus ~140 MB for
     // the leaked GFNFF object - 194 MB per structure in a GPU batch. Now freed normally;
-    // CURCUMA_GFNFF_GPU_LEAK=1 restores the old leak (safety valve for TECHNICAL_DEBT F-Q9).
+    // -gfnff.dev_gpu_leak=1 restores the old leak (safety valve for TECHNICAL_DEBT F-Q9).
     std::unique_ptr<GFNFFParameterSet> m_gpu_params;
     std::unique_ptr<GpuWorkspace>   m_gpu_workspace;
 
@@ -500,12 +501,16 @@ private:
     int    m_eeq_ppcg_min_atoms  = 500;    ///< ... and N>=this
     // Claude Generated (Oct 2026): local-inverse preconditioner of WP7-E (eeq_ppcg_precond localinv).
     // CUDA and ROCm (Oct 2026): built on the device (requestLocalInverseDeviceBuild, default,
-    // has_localinv_device_build) or, with CURCUMA_LOCALINV_HOST_BUILD=1 or the CUDA multi-GPU split,
+    // has_localinv_device_build) or, with -gfnff.dev_localinv_host_build=1 or the CUDA multi-GPU split,
     // on the host by EEQSolver::buildLocalInverse and uploaded as CSR (has_localinv_upload).
     bool   m_eeq_localinv = false;
     double m_eeq_localinv_radius = 8.0;
     double m_eeq_localinv_ext = 10.0;
     double m_eeq_localinv_rebuild = 1.0;
+    bool   m_eeq_localinv_clamp = true;        ///< eeq_localinv_clamp (Dec 2026): repair a rejected G by the row-sum clamp
+    bool   m_eeq_li_clamp_sticky = false;      ///< a host build needed the clamp once: later host builds clamp at once
+    long   m_eeq_li_clamps = 0;                ///< host builds clamped
+    long   m_eeq_li_seen_clamps = 0;           ///< device clamps already reported
     int    m_eeq_localinv_threads = 1;
     int    m_host_threads = 1;   ///< -threads: host threads of the staged list upload (Oct 2026)
     std::shared_ptr<LocalInversePreconditioner> m_eeq_li;   ///< last build (host: G, H, S; device: geometry only)
@@ -520,7 +525,7 @@ private:
     /// GPU fallback (curcuma::reportGpuFallback, -gpu_strict). Claude Generated (Oct 2026).
     void finishLocalInverseGPU();
     /// true when the local inverse for N atoms is built on the device (backend has the device build,
-    /// CURCUMA_LOCALINV_HOST_BUILD unset, and the solver can build it, e.g. no multi-GPU split).
+    /// -gfnff.dev_localinv_host_build unset, and the solver can build it, e.g. no multi-GPU split).
     /// Claude Generated (Oct 2026).
     bool localInverseDeviceBuildSelected(int N) const
     {
@@ -556,7 +561,7 @@ private:
     // though it had asked to. Mirrors GFNFF::m_force_phase_timing's do_timing OR-pattern.
     bool m_force_phase_timing = false;
 
-    /// Claude Generated (Dec 2026): VRAM report (CURCUMA_GFNFF_VRAM=1 or verbosity >= 3), printed only, no numerical
+    /// Claude Generated (Dec 2026): VRAM report (-gfnff.dev_vram=1 or verbosity >= 3), printed only, no numerical
     /// effect. Lists the device buffers of workspace and EEQ solver (backends with deviceMemoryReport(), CUDA) and the
     /// device memory in use (GPUUtils::getGPUMemoryInfo) after the set-up, after calls 1 and 2 and whenever a later call
     /// exceeds the previous maximum. A backend without the member (ROCm) prints nothing.
@@ -597,7 +602,7 @@ private:
 // Constructor
 // ---------------------------------------------------------------------------
 
-/// Claude Generated (Sep 2026, F-16): CURCUMA_GFNFF_GPU_LEAK=1 restores the old deliberate leak
+/// Claude Generated (Sep 2026, F-16): -gfnff.dev_gpu_leak=1 restores the old deliberate leak
 /// of the host GFNFF object and parameter set (safety valve for the unresolved F-Q9 heap issue).
 inline bool gfnffGpuLeakRequested()
 {
@@ -687,6 +692,7 @@ GFNFFGpuMethodImpl<Backend>::GFNFFGpuMethodImpl(const std::string& method_name,
         m_eeq_localinv_radius  = eeq_value("eeq_localinv_radius_bohr", 8.0);
         m_eeq_localinv_ext     = std::max(eeq_value("eeq_localinv_ext_bohr", 10.0), m_eeq_localinv_radius);
         m_eeq_localinv_rebuild = eeq_value("eeq_localinv_rebuild_bohr", 1.0);
+        m_eeq_localinv_clamp   = eeq_value("eeq_localinv_clamp", true);
         if (config.contains("threads") && config["threads"].is_number())
             m_eeq_localinv_threads = std::max(1, static_cast<int>(config["threads"].get<double>()));
         m_host_threads = m_eeq_localinv_threads;
@@ -745,7 +751,7 @@ GFNFFGpuMethodImpl<Backend>::~GFNFFGpuMethodImpl()
 {
     reportReactSummary();   // Dec 4, 2026 (rev_gpu_react): one line at verbosity >= 1, nothing otherwise
     // Claude Generated (Oct 2026): the HB energy source captures this object; unregister it first, so a
-    // GFNFF that outlives the wrapper (CURCUMA_GFNFF_GPU_LEAK) never calls into a destroyed one.
+    // GFNFF that outlives the wrapper (-gfnff.dev_gpu_leak) never calls into a destroyed one.
     if (m_gfnff)
         m_gfnff->setHBondEnergySource({}, {});
     if (m_gfnff)
@@ -758,7 +764,7 @@ GFNFFGpuMethodImpl<Backend>::~GFNFFGpuMethodImpl()
     m_gpu_workspace.reset();
 
     // Claude Generated (Sep 2026, F-16): freed normally now (it used to be leaked, ~140 MB per
-    // molecule of 1410 atoms, see m_gpu_params). CURCUMA_GFNFF_GPU_LEAK=1 keeps the old leak.
+    // molecule of 1410 atoms, see m_gpu_params). -gfnff.dev_gpu_leak=1 keeps the old leak.
     if (gfnffGpuLeakRequested()) {
         (void)m_gpu_params.release();
         (void)m_gfnff.release();
@@ -1602,7 +1608,7 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // Claude Generated (Sep 2026, F-16): keep only what the GPU path reads later (bonds and
         // the bond-HB cross-reference, see calculateEnergy); the rest (D4 pairs, repulsion
         // pairs, ...) is on the device now and is freed here. Old behaviour (leak the whole set)
-        // with CURCUMA_GFNFF_GPU_LEAK=1.
+        // with -gfnff.dev_gpu_leak=1.
         if (gfnffGpuLeakRequested()) {
             (void)m_gpu_params.release();
             m_gpu_params.reset(pending.release());
@@ -1786,6 +1792,8 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
             // Dec 17, 2026 (Claude Generated): in the periodic hybrid the device solver is never called for Phase 2, so it
             // is created without the N x N matrix (the lazy allocation of the FP32 mode).
             m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms, fp32_matrix || m_periodic_hybrid);
+            if (cfg_get_bool("rocm_eeq_no_matrix", false))
+                CurcumaLogger::warn("GFN-FF GPU EEQ: -gfnff.rocm_eeq_no_matrix is implemented on ROCm only, ignored");
             if (fp32_matrix && CurcumaLogger::get_verbosity() >= 1)
                 CurcumaLogger::warn("GFN-FF GPU EEQ: " + m_eeq_gpu->fp32MatrixStatus()
                                     + " (-gfnff.cuda_eeq_fp32, changes results; projected PCG only)");
@@ -1893,6 +1901,16 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
                                    cfg_get_bool("scf_mixed_precision", false));
             int  mp_iters = cfg_get_int("eeq_mixed_precision_iters", 2);
             m_eeq_gpu->setMixedPrecision(mp, mp_iters);
+            // Claude Generated (Dec 19, 2026): -gfnff.farfield_shortcut false reaches the device Coulomb and EEQ kernels
+            // (device constants, process-wide per device, set at every construction). Default: 1/r from g r >= 6.5 on the
+            // device and on the CPU (one threshold, coulomb_farfield.h; erf is exactly 1 in FP64 there).
+            {
+                const bool ff = cfg_get_bool("farfield_shortcut", true);
+                m_eeq_gpu->setFarfieldShortcut(ff);
+                if (m_gpu_workspace) m_gpu_workspace->setFarfieldShortcut(ff);
+                if (!ff && CurcumaLogger::get_verbosity() >= 1)
+                    CurcumaLogger::warn("GFN-FF GPU: far-field shortcut off (-gfnff.farfield_shortcut false), erf for every pair");
+            }
             if (mp && CurcumaLogger::get_verbosity() >= 1)
                 CurcumaLogger::info(fmt::format(
                     "GFN-FF GPU EEQ: FP32 factor + FP64 iterative refinement ({} step(s))",
@@ -1976,7 +1994,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     }
 
     auto t0 = std::chrono::high_resolution_clock::now();
-    // CURCUMA_GFNFF_STEPPHASE=1: GAP lines name the host sections that no phase timer covers (> 0.5 ms)
+    // -gfnff.dev_stepphase=1: GAP lines name the host sections that no phase timer covers (> 0.5 ms)
     static const bool gap_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto gap_t = t0;
     auto gap_lap = [&](const char* what) {
@@ -2169,7 +2187,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // (60 H2O in a 44 Bohr cell, CPU -16.0752005 vs GPU -16.0736371 Eh, forces consistent only from step 2). Step 2b
     // now follows the refresh (below), as on the CPU. A single point is unchanged (no refresh fires at step 0).
     auto t_hbxb_start = std::chrono::high_resolution_clock::now();
-    // CURCUMA_GFNFF_STEPPHASE=1: sub-timers of a fired refresh (stderr), Claude Generated (Oct 2026)
+    // -gfnff.dev_stepphase=1: sub-timers of a fired refresh (stderr), Claude Generated (Oct 2026)
     static const bool hb_phase_log = [] { const char* e = curcuma::gfnff::devopt("dev_stepphase"); return e && *e && std::string(e) != "0"; }();
     auto hb_t = std::chrono::steady_clock::now();
     auto hb_lap = [&](const char* what) {
@@ -2572,7 +2590,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             CurcumaLogger::info("EEQ GPU Phase 2: host EEQ route (coulomb_14_oo_scale / rev_frag_soft_charge) with the device CN");
         eeqCpuFragmentRoute();
     } else if (!eeqReuseDisabledForTest() && m_gfnff->areEEQChargesCurrent(m_gfnff->getGeometryBohr())) {
-        // G3 (Dec 2026): CURCUMA_GFNFF_EEQ_NO_REUSE=1 (measurement hook) skips this reuse, so a single point
+        // G3 (Dec 2026): -gfnff.dev_eeq_no_reuse=1 (measurement hook) skips this reuse, so a single point
         // solves the device EEQ (accuracy and FD checks of -gfnff.cuda_eeq_fp32); unset = unchanged.
         // Step A (Claude Generated, May 2026): Geometry unchanged since last EEQ solve.
         // Reuse the CPU charges (which the topology-stage CPU EEQ already computed,
@@ -3108,7 +3126,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
                     else
                         Backend::downloadDoubles(m_eeq_charges_gpu.data(),
                                                  m_eeq_gpu->getDeviceChargesPtr(), N);
-                    // Test hook (Claude Generated, Sep 2026): CURCUMA_EEQ_GPU_FORCE_REJECT=1
+                    // Test hook (Claude Generated, Sep 2026): -gfnff.dev_eeq_gpu_force_reject=1
                     // rejects every GPU EEQ solution, so the fallback below can be exercised on
                     // a well-conditioned molecule. Read once; zero cost when unset.
                     static const bool force_reject = [] {
@@ -3422,7 +3440,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // Claude Generated (June 2026): OPT-IN device-resident HB charges (default OFF).
     // The reference (Fortran) and CPU both freeze the H-bond charges at topology build,
     // so the GPU's frozen HB charges already match; refreshing to live charges makes MD
-    // diverge (verified). No-op unless CURCUMA_GFNFF_GPU_RESIDENT_HBQ=1. See
+    // diverge (verified). No-op unless -gfnff.dev_gpu_resident_hbq=1. See
     // GpuWorkspace::refreshHBChargesFromDevice().
     m_gpu_workspace->refreshHBChargesFromDevice();
     auto t4 = std::chrono::high_resolution_clock::now();
@@ -3448,7 +3466,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
 
     ++m_calc_count;
 
-    // Claude Generated (Oct 2026): CURCUMA_GFNFF_STEPPHASE=1 prints one line per calculator call
+    // Claude Generated (Oct 2026): -gfnff.dev_stepphase=1 prints one line per calculator call
     // (ms): cn, dlogdcn, hb_cn, hbxb (fired flag), launch, eeq_solve, coulomb+postprocess, total.
     {
         static const bool phase_log = [] {
@@ -3623,6 +3641,14 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
             m_cached_gradient += m_host_charge_terms_grad;
     }
 
+    // Claude Generated (Dec 20, 2026): static_cn without a CPU pass. The first completed device step has computed CN, the
+    // Gaussian weights and dC6/dCN; hand its CN to the GFNFF object so that the next step's setStaticFlags freezes them
+    // (the CPU captures at the end of prepareCNAndEEQ, which this path never calls). Once; see GFNFF::captureStaticCNFromDevice.
+    if (m_gpu_workspace && m_gfnff->staticCNRequested() && !m_gfnff->staticCNFrozen()) {
+        m_gpu_workspace->finalizeCNForCPU(m_gpu_cn_final);
+        m_gfnff->captureStaticCNFromDevice(m_gpu_cn_final);
+    }
+
     return m_last_energy;
 
     } catch (const std::exception& e) {
@@ -3653,7 +3679,7 @@ void GFNFFGpuMethodImpl<Backend>::prepareLocalInverseGPU(int N, double cutoff_sq
         if (!m_eeq_localinv) return;
         const int nfrag = m_eeq_nfrag;
         // Oct 2026: the default is the device build (CUDA, and ROCm since Oct 2026); the host build
-        // stays for the CUDA multi-GPU split and as comparison (CURCUMA_LOCALINV_HOST_BUILD=1).
+        // stays for the CUDA multi-GPU split and as comparison (-gfnff.dev_localinv_host_build=1).
         const bool device_build = localInverseDeviceBuildSelected(N);
         if (!device_build && nfrag > kLocalInvMaxNfrag) {
             if (!m_eeq_li) {
@@ -3696,6 +3722,7 @@ void GFNFFGpuMethodImpl<Backend>::prepareLocalInverseGPU(int N, double cutoff_sq
                 rec->geometry = X;
                 rec->ok = true;
                 m_eeq_li = rec;
+                if constexpr (Backend::has_localinv_device_clamp) m_eeq_gpu->setLocalInverseClamp(m_eeq_localinv_clamp);
                 m_eeq_gpu->requestLocalInverseDeviceBuild(m_eeq_localinv_radius, m_eeq_localinv_ext);
                 return;
             }
@@ -3723,9 +3750,18 @@ void GFNFFGpuMethodImpl<Backend>::prepareLocalInverseGPU(int N, double cutoff_sq
                 }
             }
         };
+        // Dec 2026: clamp_mode 1 repairs a G rejected by the host checks (sparse Cholesky of G, S), 2 after one repair.
         m_eeq_li = EEQSolver::buildLocalInverse(X, frag, nfrag, fill, m_eeq_localinv_radius, m_eeq_localinv_ext,
-                                                nullptr, m_eeq_localinv_threads, /*want_dense_S_inverse=*/true);
+                                                nullptr, m_eeq_localinv_threads, /*want_dense_S_inverse=*/true,
+                                                /*check_definite=*/true,
+                                                m_eeq_localinv_clamp ? (m_eeq_li_clamp_sticky ? 2 : 1) : 0);
         m_eeq_li_build_ms += m_eeq_li->build_ms;
+        if (m_eeq_li->ok && m_eeq_li->clamped) {
+            m_eeq_li_clamp_sticky = true;
+            ++m_eeq_li_clamps;
+            CurcumaLogger::info(fmt::format("EEQ GPU ppcg localinv: negative row sums of G compensated in {} of {} rows (host build)",
+                                            m_eeq_li->clamped_rows, N));
+        }
         bool uploaded = false;
         double upload_ms = 0.0;
         if (m_eeq_li->ok) {
@@ -3771,6 +3807,13 @@ void GFNFFGpuMethodImpl<Backend>::finishLocalInverseGPU()
     if constexpr (Backend::has_localinv_device_build) {
         if (!m_eeq_localinv) return;
         const auto st = m_eeq_gpu->localInverseDeviceStats();
+        if constexpr (Backend::has_localinv_device_clamp) {
+            // Repairs by the device clamp are exact solves (no GPU fallback), reported once.
+            if (st.clamps > m_eeq_li_seen_clamps)
+                CurcumaLogger::info(fmt::format("EEQ GPU ppcg localinv: device clamp of the negative row sums repaired {} solve(s) "
+                                                "(total {})", st.clamps - m_eeq_li_seen_clamps, st.clamps));
+            m_eeq_li_seen_clamps = st.clamps;
+        }
         if (st.builds > m_eeq_li_seen_dev_builds) {
             m_eeq_li_builds += st.builds - m_eeq_li_seen_dev_builds;
             m_eeq_li_build_ms += st.last_build_ms;

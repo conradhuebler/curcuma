@@ -42,6 +42,7 @@
  * the rounding of r^2.
  */
 #pragma once
+#include "coulomb_farfield.h"
 
 #include "src/core/math_compat.h"
 
@@ -61,7 +62,7 @@
 namespace curcuma_coulomb_simd {
 
 /// Far-field threshold (gamma r)^2 = 6.5^2, the same constant as COULOMB_FARFIELD_X2 in ff_workspace_gfnff.cpp.
-inline constexpr double kFarX2 = 42.25;
+inline constexpr double kFarX2 = curcuma_coulomb_farfield::kX2;   // 42.25
 
 /// Per-lane results of one block of W partners j0..j0+W-1 of atom i.
 struct LaneBuffer {

@@ -1,0 +1,6 @@
+/home/conrad/src/claude_curcuma/localinv_runs/m2/peo7320__li5-8/dump: N=7320 nfrag=1502 R/Rext=5/8 cpp_ok=1 nnz/row=6.2 block=17
+  max|A - A^T| = 0.00e+00
+  G: nnz/row=6.2 max r_ij of a stored entry=4.9999 bohr (R=5)  max|G-G^T|=0.00e+00
+  Python replay (warm start as C++): Jacobi 76 iterations (converged=True), Ritz [0.301, 25.851]
+  Python replay of the C++ guards for G: ok (C++ build ok flag: 1)
+  Python replay: localinv 28 iterations (converged=True), C++ printed None; Ritz [0.772, 7.579]

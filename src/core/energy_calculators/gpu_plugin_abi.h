@@ -216,9 +216,22 @@
 // 54 = Dec 20, 2026, merge of origin/feature/hybrid-qmmm-gfnff (ABI 48 there) into revgfnff (ABI 53): the core holds
 //      the union of both member sets (revgfnff 53 plus hybrid 46-48), the number is raised past both (Claude Generated).
 
+// Numbers 46-48 of origin/devel/methods (built on the large-systems ABI 45; merged Dec 22, 2026; they name other
+// layouts than the revgfnff numbers 46-48 and the hybrid-qmmm numbers 46-48 above):
+// 46 = Dec 19 2026: GFNFF gained m_pme_host (PmeHostOps per instance instead of a process-wide singleton), EEQSolver and
+//      FFWorkspace gained m_pme_host (pointer).
+// 47 = Dec 20 2026, merge of fix/eeq-localinv-clamp (its layouts, numbered 35 and 36 there before the numbers 35-46 were taken here):
+//      EEQSolver gained m_localinv_clamp/_sticky/_clamps, LocalInversePreconditioner gained clamped, clamped_rows,
+//      factorise() and clampRowSums() (row-sum clamp of the local inverse); GFNFFGpuMethodImpl members for the clamp,
+//      EEQSolverGPU::setLocalInverseClamp, LocalInverseDeviceStats::clamps, Backend trait has_localinv_device_clamp.
+// 48 = Dec 20 2026: GFNFF::captureStaticCNFromDevice (new member function the GPU wrapper calls; static_cn on the device path).
+// 55 = Dec 22, 2026, merge of origin/devel/methods (ABI 48 there) into revgfnff (ABI 54): both lines used 46-48 for
+//      different layouts, so the number is raised past both; the core holds the union of both member sets (revgfnff 54
+//      plus devel 46 m_pme_host, 47 local-inverse clamp, 48 captureStaticCNFromDevice) (Claude Generated).
+
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 54
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 55
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \

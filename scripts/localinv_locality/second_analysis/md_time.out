@@ -1,0 +1,12 @@
+water8 diag rep1 wall 4.360858044 s  ppcg_lines 304 phase_lines 301
+water8 li rep1 wall 4.401734855 s  ppcg_lines 304 phase_lines 301
+water8 diag rep2 wall 4.329453439 s  ppcg_lines 304 phase_lines 301
+water8 li rep2 wall 4.447437482 s  ppcg_lines 304 phase_lines 301
+d13 diag rep1 wall 2.691595017 s  ppcg_lines 104 phase_lines 101
+d13 li rep1 wall 2.382821171 s  ppcg_lines 104 phase_lines 101
+d13 diag rep2 wall 2.681574514 s  ppcg_lines 104 phase_lines 101
+d13 li rep2 wall 2.369506082 s  ppcg_lines 104 phase_lines 101
+water14 diag rep1 wall 8.779270205 s  ppcg_lines 34 phase_lines 31
+water14 li rep1 wall 7.610218630 s  ppcg_lines 34 phase_lines 31
+water14 diag rep2 wall 8.764047796 s  ppcg_lines 34 phase_lines 31
+water14 li rep2 wall 7.493855379 s  ppcg_lines 34 phase_lines 31

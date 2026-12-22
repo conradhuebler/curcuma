@@ -118,7 +118,7 @@ public:
      * pair ranges; every helper keeps its own copy of the pair data, C6 and dC6/dCN of its range
      * (rebuilt when the pair list changes) and returns partial gradient, dE/dCN and energy.
      * Off for periodic systems, below the Coulomb split's atom threshold, and with
-     * CURCUMA_GFNFF_DISP_SPLIT=0.
+     * -gfnff.dev_disp_split=0.
      */
     bool prepareDispSplit();
     void launchDispSplitHelpers(bool gradient);
@@ -680,7 +680,7 @@ public:
     double launchChargeDependentAndFinish(bool gradient);
 
     /// Claude Generated (June 2026): OPT-IN device-resident HB charges (default OFF —
-    /// enable with CURCUMA_GFNFF_GPU_RESIDENT_HBQ=1). Gathers the live per-atom EEQ charges
+    /// enable with -gfnff.dev_gpu_resident_hbq=1). Gathers the live per-atom EEQ charges
     /// into the HB SoA q arrays for the NEXT step's HB term. Default-off because the
     /// reference + CPU freeze the HB charges at topology build, so the GPU's frozen HB
     /// charges already match and live charges make MD diverge (verified). Call post-step
@@ -796,6 +796,9 @@ public:
         m_frozen_cn = frozen_cn;
         m_frozen_charges = frozen_charges;
     }
+    /// `-gfnff.farfield_shortcut` for the Coulomb kernels (device constant of gfnff_kernels.cu, process-wide per device).
+    /// Claude Generated (Dec 19, 2026).
+    void setFarfieldShortcut(bool on);
     bool frozenCN() const { return m_frozen_cn; }
     bool frozenCharges() const { return m_frozen_charges; }
 

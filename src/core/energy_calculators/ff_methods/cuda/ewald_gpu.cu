@@ -142,7 +142,7 @@ __global__ void k_ew_fill(int N, const float* __restrict__ pf, CellArgs c, const
 
 // ---- Cell list for the candidate search (Claude Generated, Dec 17 2026, lgfnff). Same predicate (ew_candidate) as
 // k_ew_count / k_ew_fill, tested against the atoms of the 27 surrounding cells instead of all N; the rows are sorted by j
-// afterwards, so the list is the one of the all-pairs kernels. CURCUMA_GFNFF_EWALD_CELLS=0 keeps the all-pairs search.
+// afterwards, so the list is the one of the all-pairs kernels. -gfnff.dev_ewald_cells=0 keeps the all-pairs search.
 
 __device__ __forceinline__ int ew_cell_coord(float x, float L, int n)
 {
@@ -726,8 +726,8 @@ struct HostPinned {
 struct GfnffEwaldGPU::Impl {
     cudaStream_t stream = nullptr;
     std::string err;
-    std::string fail_inject;   ///< CURCUMA_GFNFF_EWALD_DEVICE_FAIL
-    bool profile = false;      ///< CURCUMA_GFNFF_EWALD_PROFILE=1: synchronise after each phase and print EWALDPROF lines (stderr)
+    std::string fail_inject;   ///< -gfnff.dev_ewald_device_fail
+    bool profile = false;      ///< -gfnff.dev_ewald_profile=1: synchronise after each phase and print EWALDPROF lines (stderr)
     std::chrono::steady_clock::time_point tp;
     std::string prof;
     void mark(const char* what)
@@ -959,7 +959,7 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
         return false;
     }
     if (I.fail_inject == "prepare") {
-        I.err = "GfnffEwaldGPU: fault injection (CURCUMA_GFNFF_EWALD_DEVICE_FAIL=prepare)";
+        I.err = "GfnffEwaldGPU: fault injection (-gfnff.dev_ewald_device_fail=prepare)";
         I.valid = false;
         return false;
     }
@@ -1186,7 +1186,7 @@ bool GfnffEwaldGPU::potentials(const Eigen::VectorXd& xin, Eigen::VectorXd& yout
         return false;
     }
     if (I.fail_inject == "potentials") {
-        I.err = "GfnffEwaldGPU: fault injection (CURCUMA_GFNFF_EWALD_DEVICE_FAIL=potentials)";
+        I.err = "GfnffEwaldGPU: fault injection (-gfnff.dev_ewald_device_fail=potentials)";
         return false;
     }
     if (xin.size() != I.N) {
@@ -1236,7 +1236,7 @@ bool GfnffEwaldGPU::evaluate(const Eigen::VectorXd& qin, curcuma::ewald::EwaldEn
         return false;
     }
     if (I.fail_inject == "evaluate") {
-        I.err = "GfnffEwaldGPU: fault injection (CURCUMA_GFNFF_EWALD_DEVICE_FAIL=evaluate)";
+        I.err = "GfnffEwaldGPU: fault injection (-gfnff.dev_ewald_device_fail=evaluate)";
         return false;
     }
     if (qin.size() != I.N) {

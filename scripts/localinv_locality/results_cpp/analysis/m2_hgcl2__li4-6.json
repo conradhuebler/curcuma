@@ -1,0 +1,34 @@
+{
+ "prefix": "/home/conrad/src/claude_curcuma/localinv_runs/m2/hgcl2__li4-6/dump",
+ "N": 3,
+ "nfrag": 1,
+ "R": 4,
+ "Rext": 6,
+ "cpp_ok": 1,
+ "A_asym_max": 0.0,
+ "G_asym_max": 0.0,
+ "G_rmax": 0.0,
+ "G_nnz_row": 1.0,
+ "py_iters_diag": 1,
+ "py_iters_li": 1,
+ "py_status_li": "ok",
+ "cpp_iters_li": null,
+ "eigA": [
+  0.34457926465342587,
+  1.0800532299394228
+ ],
+ "spec_diag": [
+  0.6226207297812458,
+  0.7455614494815013
+ ],
+ "spec_li": [
+  0.7825913907373911,
+  0.8661374996761928
+ ],
+ "kappa_li": 1.1067557219867714,
+ "E_2": 1.0190864425222965,
+ "E_inf": 1.2133585087688803,
+ "G_lmin": 1.4960846243860353,
+ "decay_Ainv": [],
+ "decay_K": []
+}

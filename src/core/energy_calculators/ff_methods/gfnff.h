@@ -332,6 +332,7 @@ PARAM(eeq_localinv_ext_bohr, Double, 10.0, "localinv: radius (Bohr) of the block
 PARAM(eeq_localinv_rebuild_bohr, Double, 1.0, "localinv: rebuild once an atom moved more than this (Bohr) since the last build; 0 rebuilds at every solve. A stale preconditioner changes the iteration count, not the charges.", "EEQ", {})
 PARAM(eeq_fp32, Bool, false, "CPU projected-PCG EEQ (Phase 2): keep the dense EEQ matrix only in FP32 storage (half the memory and half the bytes per matvec). Entries are formed in FP64 and rounded once; the CG runs on the FP32 matrix and is corrected once with the true residual from a matrix-free FP64 product. Changes results (charges within about 1e-10 e of FP64 on the tested systems); off = FP64 matrix as before. Small systems take the projected PCG only with solve_method ppcg. Measurement variants: docs/GFNFF_CPU_EEQ_FP32_2026-12-15.md", "EEQ", {})
 PARAM(eeq_matrix_free, Bool, false, "CPU projected-PCG EEQ (Phase 2): store no EEQ matrix at all (saves about 4 N^2 bytes, 9.8 GB at 50k atoms); every CG product, the Jacobi diagonal, the local-inverse blocks and the plausibility check form the matrix elements from coordinates and EEQ parameters in FP64. Charges equal to the stored FP64 path within rounding (another summation order of the products). Faster at many threads on large systems, slower at 1 thread. Wins over eeq_fp32. A direct-solver fallback forms the full matrix for that step. Small systems take the projected PCG only with solve_method ppcg. docs/GFNFF_CPU_EEQ_FP32_2026-12-15.md", "EEQ", {})
+PARAM(eeq_localinv_clamp, Bool, true, "localinv: when a guard rejects the local inverse (S = C G C^T not positive definite, or the CG finds it indefinite), add the negative row sums of G to its diagonal and retry once before the solve falls back to Jacobi. CPU ppcg only; the CUDA and ROCm builds do not use it. false restores the plain fallback.", "EEQ", {})
 PARAM(max_pcg_iterations, Int, 100, "Iteration cap of the pcg solver on the CPU; the GPU pcg uses 200 unless this is given.", "EEQ", {})
 PARAM(pcg_tolerance, Double, 1e-10, "Residual tolerance of the pcg solver; on the GPU also the absolute tolerance of ppcg.", "EEQ", {})
 PARAM(pcg_large_threshold, Int, 500, "Atom count above which the pcg solver uses the large-system cap and tolerance (pcg_large_system_*).", "EEQ", {})
@@ -710,6 +711,7 @@ PARAM(dev_hybdiff, String, "", "Developer option (diagnostics or A/B switch), em
 PARAM(dev_invdbg, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_INVDBG.", "Developer", {})
 PARAM(dev_lgfnff_grid_min_atoms, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LGFNFF_GRID_MIN_ATOMS.", "Developer", {})
 PARAM(dev_listhash, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_LISTHASH.", "Developer", {})
+PARAM(dev_localinv_dump, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Path prefix: dump the first local-inverse build of the process for the locality analysis (scripts/localinv_locality/). Former environment variable CURCUMA_LOCALINV_DUMP.", "Developer", {})
 PARAM(dev_localinv_host_build, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LOCALINV_HOST_BUILD.", "Developer", {})
 PARAM(dev_localinv_test_indefinite, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LOCALINV_TEST_INDEFINITE.", "Developer", {})
 PARAM(dev_localinv_test_reject, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LOCALINV_TEST_REJECT.", "Developer", {})
@@ -773,7 +775,7 @@ PARAM(dev_cn_cells, String, "", "Developer option: 0 = build the CUDA coordinati
 PARAM(ewald_r_cut, Double, 0.0, "coulomb_ewald: real-space cutoff (Bohr) of the Ewald sum; 0 = automatic, min(L_min/2, max(17.5 sqrt(L_min/40), r_g)) (prefactor 15 before P1) with r_g = 6 sqrt(2 max alp_i) the radius beyond which every Gaussian correction erfc(g_ij r) is below 2e-17. The loop radius is max(ewald_r_cut, r_g) and must stay below L_min/2.", "Coulomb", {})
 PARAM(ewald_kernel_cache_mb, Double, 1024.0, "coulomb_ewald (P1): memory cap in MB of the real-space kernel values stored once per geometry (16 bytes per pair) and shared by the periodic EEQ iterations and the Coulomb energy; above it the kernel is evaluated in every matrix-vector product (slower, same numbers). 0 = never store.", "Coulomb", {})
 PARAM(ewald_alpha, Double, 0.0, "coulomb_ewald: splitting parameter alpha (1/Bohr); 0 = from ewald_tolerance and the cutoff. An explicit value keeps k_max = 2 alpha sqrt(-ln ewald_tolerance). For alpha-independence tests.", "Coulomb", {})
-PARAM(farfield_shortcut, Bool, true, "CPU Coulomb energy and EEQ matrix: use 1/r for erf(g r)/r where g r >= 6.5, where erf is exactly 1.0 in FP64. Bit-identical in the cases checked; false evaluates erf everywhere.", "Coulomb", {})
+PARAM(farfield_shortcut, Bool, true, "CPU Coulomb energy and EEQ matrix: use 1/r for erf(g r)/r where g r >= 6.5 (CPU and GPU), where erf is exactly 1.0 in FP64. Bit-identical in the cases checked; false evaluates erf everywhere. The CUDA and ROCm Coulomb and EEQ kernels honour it, with the same threshold (coulomb_farfield.h); the periodic Ewald hybrid does not use these kernels.", "Coulomb", {})
 // ---- Pair lists ----
 PARAM(nb_cell_list_min_atoms, Int, 800, "From this atom count on, non-bonded neighbours (repulsion, HB/XB, cutoff Coulomb) come from a cell list; below, all pairs are scanned. 0 = always the cell list.", "Pair lists", {"hb_cell_list_min_atoms"})
 PARAM(nonbonded_skin_bohr, Double, 2.0, "Verlet skin (Bohr) of the repulsion and cutoff Coulomb lists, rebuilt once an atom moved more than skin/2 (exact). Active from nb_cell_list_min_atoms on; 0 uses nonbonded_rebuild_every.", "Pair lists", {})
@@ -2194,6 +2196,14 @@ public:
     // propagate them to FFWorkspaceGPU before launching kernels.
     bool staticCNFrozen() const { return m_static_cn && m_static_state_captured; }
     bool staticChargesFrozen() const { return m_static_charges && m_static_state_captured; }
+    /// true while captureStaticCNFromDevice has still to be called (static_cn or static_charges set, not yet handled)
+    bool staticCNRequested() const { return (m_static_cn || m_static_charges) && !m_static_device_handled; }
+    /// Claude Generated (Dec 20, 2026): static_cn on the device path. The normal GPU path never calls prepareCNAndEEQ after the
+    /// topology build, the only place that captured the frozen state, so static_cn was silently ignored there. The GPU wrapper
+    /// calls this after the first completed step with the CN of that step (m_last_cn = cn, state captured); the device then
+    /// skips its CN, Gaussian-weight and dC6/dCN kernels and the CN chain rule (setStaticFlags). With static_charges the charges
+    /// of that step (already in m_charges) are frozen too: the wrapper then skips the Phase-2 solve and the upload.
+    void captureStaticCNFromDevice(const Vector& cn);
 
     // WP-P1 (May 2026): last per-phase timings (ms) for MD diagnostics JSONL dump.
     const PrepTiming& getLastPrepTiming() const { return m_last_prep_timing; }
@@ -3906,6 +3916,7 @@ private:
     bool m_static_charges = false;          ///< If true, skip Phase-2 EEQ after first successful call
     bool m_static_cn = false;               ///< If true, skip CN/dcn/D4-weight recompute after first call
     bool m_static_state_captured = false;   ///< Becomes true once initial CN/charges have been captured
+    bool m_static_device_handled = false;   ///< captureStaticCNFromDevice ran (captured or warned); the device wrapper stops asking
 
     // WP-S3 (May 2026): runtime state of the EEQ cutoff auto-detection
     bool m_eeq_cutoff_auto_active = false;  ///< true if applyEEQCutoffAutoIfRequested set 30 Bohr
@@ -4067,6 +4078,7 @@ private:
     bool m_pme = false;               ///< Dec 2026: PARAM pme
     double m_pme_spacing = 1.0;       ///< Dec 2026: PARAM pme_spacing (Bohr)
     int m_pme_order = 6;              ///< Dec 2026: PARAM pme_order
+    std::shared_ptr<curcuma::ewald::PmeHostOps> m_pme_host;  ///< Dec 19, 2026: host PME of this instance (null without pme); shared with the EEQ solver and the workspace
     double m_ewald_alpha = 0.0;       ///< Nov 2026 (B2): PARAM ewald_alpha, 0 = from the tolerance
     double m_ewald_kernel_cache_mb = 1024.0;  ///< Nov 2026 (P1): PARAM ewald_kernel_cache_mb
     std::shared_ptr<curcuma::ewald::EwaldGeometryCache> m_ewald_cache;  ///< Nov 2026 (P1): geometry data shared by the EEQ solver and the workspace
