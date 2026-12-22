@@ -139,6 +139,11 @@ def main():
     tol_all = policy["tolerances"]
     tol = dict(tol_all.get("default", {}))
     tol.update(tol_all.get(args.method, {}))
+    # Claude Generated (Dec 22, 2026): a structure whose SCF has no solution at the default compression (sulfur dioxide and
+    # aluminium trichloride: runaway charges of 25 e, also from the bare-H0 start) names a larger scale and the reason.
+    ov = policy.get("compressed_scale_overrides", {}).get("%s/%s" % (args.structure, args.method))
+    if ov:
+        tol["compressed_scale"] = ov["scale"]
 
     atoms = read_xyz(structure_path(args.structure))
     R = Runner(args)
