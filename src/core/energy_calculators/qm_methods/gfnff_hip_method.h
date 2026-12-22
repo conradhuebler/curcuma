@@ -118,6 +118,9 @@ struct GFNFFRocmBackend {
     /// the periodic hybrid (FFWorkspaceHip::setWantVirial/downloadVirial, *_vir kernels, *_virial pair kernels, HB/XB
     /// crossing kernels), assembled by the shared assembleHybridVirial(); -compute_pressure and the barostat run.
     static constexpr bool has_periodic_virial = true;
+    /// Dec 2026 (triclinic stage 4): the skewed-cell code of the CUDA port is written in the ROCm sources but was never
+    /// compiled or run; a skewed cell is an error unless -gfnff.dev_rocm_triclinic true (docs/GFNFF_TRICLINIC.md).
+    static constexpr bool has_triclinic_cells = false;
     /// B1 (Nov 2026): device Ewald sum of the periodic hybrid (GfnffEwaldHip, rocm/ewald_hip.hip; HIP port of
     /// GfnffEwaldGPU); defined in gfnff_hip_method.cpp. nullptr when no HIP stream could be created (the hybrid then
     /// keeps the host Ewald, counted fallback).

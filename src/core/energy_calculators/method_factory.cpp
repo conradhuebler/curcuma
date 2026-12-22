@@ -24,7 +24,6 @@
 #include "src/core/curcuma_logger.h"
 #include "src/core/parameter_registry.h"
 #include "src/core/gpu_fallback.h"
-#include "src/tools/pbc_utils.h"  // isOrthorhombic: skewed cells refused on the GPU (Dec 2026)
 
 // Method implementations
 #include "ff_methods/forcefield_method.h"
@@ -843,14 +842,9 @@ bool MethodFactory::periodicCellNeedsCpu(const Mol& mol, const ComputationalMeth
 {
     if (!mol.m_has_pbc || !isGpuGfnffMethod(method))
         return false;
-    // Claude Generated (Dec 2026, triclinic stage 1): a skewed cell is refused with -gpu until stage 4 of
-    // docs/GFNFF_TRICLINIC_PLAN_2026-12.md (device lattice upload, cell lists, Ewald); no silent swap to the CPU.
-    if (!PBCUtils::isOrthorhombic(mol.m_unit_cell)) {
-        const std::string msg = "GFN-FF: skewed (non-orthorhombic) periodic cells are supported on the CPU only so far "
-                                "(docs/GFNFF_TRICLINIC.md); omit -gpu";
-        CurcumaLogger::error(msg);
-        throw std::runtime_error(msg);
-    }
+    // Claude Generated (Dec 2026, triclinic stage 1-4): skewed cells follow the same rule as boxes since stage 4 of
+    // docs/GFNFF_TRICLINIC_PLAN_2026-12.md: CUDA runs them with -gfnff.gpu_periodic true; ROCm refuses them in the wrapper
+    // (hard error) unless -gfnff.dev_rocm_triclinic true; without gpu_periodic the counted CPU fallback below.
     // Claude Generated (Nov 2026, S1/S2): opt-in release of the device path. -gfnff.gpu_periodic true keeps the GPU:
     // with coulomb_ewald true (default) as the S2 hybrid (local terms on the device, periodic EEQ and Ewald Coulomb on
     // the host, periodic energy), with coulomb_ewald false as the S1 minimum-image Coulomb (non-periodic EEQ). A backend

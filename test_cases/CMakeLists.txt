@@ -758,6 +758,21 @@ if(USE_PCH)
 endif()
 add_test(NAME gfnff_gpu_pbc_ewald COMMAND test_gfnff_gpu_pbc_ewald WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_pbc_ewald PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+# Claude Generated (Dec 2026, triclinic stage 4): CUDA hybrid in skewed cells against the CPU (Ewald and PME), supercell,
+# FD gate, strain virial with shears, bitwise repeat. 77 without CUDA or a device.
+add_executable(test_gfnff_gpu_pbc_triclinic unit/test_gfnff_gpu_pbc_triclinic.cpp)
+target_link_libraries(test_gfnff_gpu_pbc_triclinic curcuma_core test_molecule_registry)
+if(USE_CUDA)
+    target_link_libraries(test_gfnff_gpu_pbc_triclinic curcuma_cuda CUDA::cudart)
+    target_compile_definitions(test_gfnff_gpu_pbc_triclinic PRIVATE USE_CUDA)
+endif()
+if(USE_PCH)
+    target_precompile_headers(test_gfnff_gpu_pbc_triclinic REUSE_FROM curcuma_core)
+endif()
+add_test(NAME gfnff_gpu_pbc_triclinic COMMAND test_gfnff_gpu_pbc_triclinic WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_triclinic PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+add_test(NAME gfnff_gpu_pbc_triclinic_pme COMMAND test_gfnff_gpu_pbc_triclinic --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_triclinic_pme PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
 # Claude Generated (Nov 24, 2026, ROCm parity B1): device Ewald of the ROCm hybrid (GfnffEwaldHip), checks (a)-(d) without
 # the hybrid virial (B2) plus (e) the device Ewald object vs the CPU EwaldSum incl. its pair virial; 77 without a HIP device.
 if(USE_ROCM)

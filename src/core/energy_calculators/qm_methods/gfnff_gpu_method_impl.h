@@ -713,15 +713,34 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     // (Ewald matrix, P1 pcg) and the Ewald Coulomb pair term on the host; hasPeriodicEnergy() is then true. The device
     // Ewald (S3) and the device periodic EEQ (S4) are not there yet.
     m_periodic_hybrid = false;
-    // Claude Generated (Dec 2026, triclinic stage 1): the device kernels and the uploaded lattice handle rectangular
-    // cells only until stage 4 of docs/GFNFF_TRICLINIC_PLAN_2026-12.md; a skewed cell is an error here (no silent
-    // CPU fallback: the counted Ewald fallback of Q5 comes with stage 4).
-    if (mol.m_has_pbc && !PBCUtils::isOrthorhombic(mol.m_unit_cell)) {
-        m_has_error = true;
-        m_error_message = "GFNFFGPUMethod: skewed (non-orthorhombic) periodic cells are not supported on the GPU yet "
-                          "(CPU only, docs/GFNFF_TRICLINIC.md); omit -gpu";
-        CurcumaLogger::error(m_error_message);
-        return false;
+    // Claude Generated (Dec 2026, triclinic stages 1-4 of docs/GFNFF_TRICLINIC_PLAN_2026-12.md; stages 1-3 refused skewed cells here).
+    // Dec 2026 (triclinic stage 4): CUDA runs skewed cells (reduced engine cell uploaded by uploadCellToDevice(), general
+    // minimum image of applyMIC, cell lists and float pre-filters off for a non-diagonal lattice, skewed device Ewald and
+    // PME in GfnffEwaldGPU, the D4 pair list from the host generator, whose exact minimum image covers build radii above
+    // w_min/2). ROCm carries the same code, never compiled: released only by -gfnff.dev_rocm_triclinic true.
+    const bool skew_input = mol.m_has_pbc && !PBCUtils::isOrthorhombic(mol.m_unit_cell);
+    if (skew_input) {
+        auto flag = [&](const char* k, bool d) {
+            if (m_parameters.contains("gfnff") && m_parameters["gfnff"].is_object() && m_parameters["gfnff"].contains(k))
+                return m_parameters["gfnff"].value(k, d);
+            return m_parameters.value(k, d);
+        };
+        if (!Backend::has_triclinic_cells && !flag("dev_rocm_triclinic", false)) {
+            m_has_error = true;
+            m_error_message = std::string("GFNFFGPUMethod: skewed (non-orthorhombic) periodic cells on ") + Backend::name
+                + ": the code is written but was never compiled or run (docs/GFNFF_TRICLINIC.md); omit -gpu, use -gpu cuda, "
+                  "or release it for testing with -gfnff.dev_rocm_triclinic true";
+            CurcumaLogger::error(m_error_message);
+            return false;
+        }
+        if (flag("coulomb", true) && !m_gfnff->coulombEwaldRequested()) {
+            m_has_error = true;
+            m_error_message = "GFNFFGPUMethod: a skewed periodic cell on the GPU needs coulomb_ewald true (the S1 minimum-image "
+                              "pair Coulomb of coulomb_ewald false reaches beyond half the cell width, where fractional rounding "
+                              "is not the nearest image); use the default or omit -gpu";
+            CurcumaLogger::error(m_error_message);
+            return false;
+        }
     }
     if (mol.m_has_pbc) {
         const bool opt_in = m_gfnff->gpuPeriodicRequested();
@@ -773,6 +792,11 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
             disp_dev = m_parameters["gfnff"].value("gpu_disp_pairs_on_device", disp_dev);
         else
             disp_dev = m_parameters.value("gpu_disp_pairs_on_device", disp_dev);
+        // Dec 2026 (triclinic stage 4): the D4 build radius may exceed w_min/2 of a skewed cell, where the device
+        // fractional rounding is not always the nearest image; the host generator builds with minimumImageExact (the
+        // list the CPU path uses), so a skewed user cell keeps the host-built D4 list.
+        if (skew_input)
+            disp_dev = false;
         m_disp_pairs_requested = disp_dev;
         m_gfnff->setSkipHostDispPairs(disp_dev);
         // Claude Generated (Sep 2026): the device enumerates the Coulomb pairs itself;
@@ -3409,7 +3433,10 @@ void GFNFFGpuMethodImpl<Backend>::uploadDispersionTailToDevice()
         std::vector<double> sqz(118, 0.0);
         for (int z = 1; z <= 118; ++z) sqz[z - 1] = d4->getSqrtZr4r2(z);
         const Eigen::Matrix3d cell = m_gfnff->getUnitCellBohr();
-        const double V = tail ? cell(0, 0) * cell(1, 1) * cell(2, 2) : 0.0;
+        // Dec 2026 (triclinic stage 4): the volume of a skewed (or reduced) engine cell is |det A| (GFNFF::cellVolumeBohr3(),
+        // the CPU tail's volume); a cell taken as given keeps the former product (bitwise).
+        const PBCUtils::CellGeometry& cg = m_gfnff->engineCellBohr();
+        const double V = !tail ? 0.0 : (cg.ortho && !cg.reduced) ? cell(0, 0) * cell(1, 1) * cell(2, 2) : m_gfnff->cellVolumeBohr3();
         m_seen_tail_rc = m_gfnff->dispersionRadiiBohr().eval;
         m_gpu_workspace->setDispersionTail(tail, m_seen_tail_rc, V, zeta, m_atom_types, sqz, d4->getRefN());
     }
@@ -3487,7 +3514,13 @@ void GFNFFGpuMethodImpl<Backend>::uploadCellToDevice()
     // Claude Generated (Nov 2026, S1): the cell (Bohr, column-major) and its Eigen inverse, as the CPU
     // PBCUtils::makeOrthoCell() derives inv_L (A1); has_pbc false clears a state left by another workspace.
     if (!m_gpu_workspace) return;
-    if (m_gfnff->hasPBC()) {
+    const PBCUtils::CellGeometry& cg = m_gfnff->engineCellBohr();
+    if (m_gfnff->hasPBC() && cg.active && (!cg.ortho || cg.reduced)) {
+        // Dec 2026 (triclinic stage 4): a skewed or reduced engine cell differs from the user cell; the device works in
+        // the reduced basis A_red = A_user M with the host's own inverse (the CPU minimumImageKernel uses the same Ainv).
+        // A non-diagonal lattice switches the float pre-filters and the cell lists off (FFWorkspaceGPU::setUnitCell).
+        m_gpu_workspace->setUnitCell(cg.A, cg.Ainv, true);
+    } else if (m_gfnff->hasPBC()) {
         const Eigen::Matrix3d cell_bohr = m_gfnff->getUnitCellBohr();
         const Eigen::Matrix3d cell_bohr_inv = cell_bohr.inverse();
         m_gpu_workspace->setUnitCell(cell_bohr.data(), cell_bohr_inv.data(), true);

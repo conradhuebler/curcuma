@@ -449,6 +449,7 @@ PARAM(dev_lgfnff_grid_min_atoms, String, "", "Developer option (diagnostics or A
 PARAM(dev_listhash, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_LISTHASH.", "Developer", {})
 PARAM(dev_cell_general, Bool, false, "Developer option (test hook, Dec 2026): treat a rectangular periodic cell as a general (skewed) one: fractional-rounding minimum image, perpendicular widths, the skewed-cell code of every term. Equal to the default path to rounding (ctest pbc_triclinic T3), not bitwise. docs/GFNFF_TRICLINIC.md.", "Developer", {})
 PARAM(dev_cell_reduce, Bool, true, "Developer option (test hook, Dec 2026): false skips the lattice reduction of a skewed cell; the minimum image then uses the input basis, exact only while every cutoff is below half its smallest perpendicular width (the cutoff check uses that basis). docs/GFNFF_TRICLINIC.md.", "Developer", {})
+PARAM(dev_rocm_triclinic, Bool, false, "Developer option (Dec 2026, triclinic stage 4): release skewed periodic cells on the ROCm GPU path. The ROCm code for skewed cells was written as a copy of the CUDA code but never compiled or run; without this switch a skewed cell with -gpu rocm is an error. CUDA needs no switch. docs/GFNFF_TRICLINIC.md.", "Developer", {})
 PARAM(dev_localinv_dump, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Path prefix: dump the first local-inverse build of the process for the locality analysis (scripts/localinv_locality/). Former environment variable CURCUMA_LOCALINV_DUMP.", "Developer", {})
 PARAM(dev_localinv_host_build, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LOCALINV_HOST_BUILD.", "Developer", {})
 PARAM(dev_localinv_test_indefinite, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_LOCALINV_TEST_INDEFINITE.", "Developer", {})
@@ -1584,6 +1585,9 @@ public:
     bool gpuPeriodicRequested() const { return m_gpu_periodic; }
     /// Claude Generated (Dec 2026, triclinic stage 1): the engine cell runs the general (skewed) code path.
     bool hasSkewedCell() const { return m_cell_bohr.active && !m_cell_bohr.ortho; }
+    /// Claude Generated (Dec 2026, triclinic stage 4): the reduced engine cell (Bohr) the GPU wrapper uploads; the user
+    /// cell (getUnitCellBohr) is a different basis whenever the reduction matrix M is not the identity.
+    const PBCUtils::CellGeometry& engineCellBohr() const { return m_cell_bohr; }
     /// true when the Phase-2 EEQ runs with the periodic Ewald matrix (cell and coulomb_ewald).
     bool periodicEEQActive() const;
     /// Claude Generated (Nov 2026, GPU_PERIODIC_GAPS A2/S3): hand the device Ewald back end (CUDA hybrid, owned by the

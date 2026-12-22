@@ -87,6 +87,9 @@ struct GFNFFCudaBackend {
     /// A1-GPU/HB-X (Nov 2026): device virial and HB/XB crossing kernels of the hybrid. Split from has_periodic_hybrid
     /// (B1, ROCm parity, Nov 24, 2026: ROCm has the hybrid without the virial); the CUDA code paths are unchanged.
     static constexpr bool has_periodic_virial = true;
+    /// Dec 2026 (triclinic stage 4, docs/GFNFF_TRICLINIC.md): skewed cells run on the device (reduced engine cell uploaded,
+    /// general minimum image, skewed device Ewald and PME); false = a skewed cell is an error unless -gfnff.dev_rocm_triclinic.
+    static constexpr bool has_triclinic_cells = true;
     /// Nov 2026 (GPU_PERIODIC_GAPS A2/S3): device Ewald sum of the periodic hybrid (GfnffEwaldGPU, cuda/ewald_gpu.cu);
     /// defined in gfnff_gpu_method.cpp. nullptr on a device failure (the hybrid then keeps the host Ewald).
     static std::unique_ptr<curcuma::ewald::EwaldDeviceOps> createEwaldDevice();
