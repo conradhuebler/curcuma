@@ -1,0 +1,1 @@
+make -j24 > ../test_cases/revgfnff_q58/build_cuda.log 2>&1  21451,53s user 500,27s system 1137% cpu 32:09,94 total

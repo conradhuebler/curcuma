@@ -1,0 +1,161 @@
+{
+ "binary": "/home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m_cuda/curcuma",
+ "structures": [
+  [
+   "bulk/water216-box.sc-s1",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/structures/bulk/water216-box.sc-s1.xyz",
+   0
+  ],
+  [
+   "bulk/peo201-water500",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/structures/bulk/peo201-water500.xyz",
+   0
+  ]
+ ],
+ "table": {
+  "bulk/water216-box.sc-s1": {
+   "q": 0,
+   "natoms": 648,
+   "PLAIN": {
+    "dE": 6.110667527536862e-13,
+    "dg": 3.3068825455728756e-12,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -70.94951734487853,
+     -70.82107906551857
+    ]
+   },
+   "B0": {
+    "dE": 5.826450433232822e-13,
+    "dg": 3.306716012119182e-12,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -70.9578985832715,
+     -70.82452772351165
+    ]
+   },
+   "thin_soft": {
+    "dE": 5.400124791776761e-13,
+    "dg": 3.152339500545054e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -70.95789858327147,
+     -70.82452772351165
+    ]
+   },
+   "thin_c14": {
+    "dE": 5.400124791776761e-13,
+    "dg": 3.3074376570851882e-12,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -70.95789858327147,
+     -70.82452772351165
+    ]
+   }
+  },
+  "bulk/peo201-water500": {
+   "q": 0,
+   "natoms": 2910,
+   "PLAIN": {
+    "dE": 7.617018127348274e-12,
+    "dg": 1.14601383938151e-12,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -367.3977144539214,
+     -366.89931155599305
+    ]
+   },
+   "B0": {
+    "dE": 7.389644451905042e-12,
+    "dg": 1.1459860838058944e-12,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -371.83142204875406,
+     -371.33454955490566
+    ]
+   },
+   "thin_soft": {
+    "dE": 7.73070496506989e-12,
+    "dg": 5.347805531741301e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -371.8314220487536,
+     -371.3345495549051
+    ]
+   },
+   "thin_c14": {
+    "dE": 6.764366844436154e-12,
+    "dg": 5.388051116383963e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -372.29676083641374,
+     -371.80044523528585
+    ]
+   }
+  }
+ }
+}
