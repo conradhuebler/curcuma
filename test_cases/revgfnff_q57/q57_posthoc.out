@@ -1,0 +1,21 @@
+## POST HOC (n = 22, gfnff)
+(a) share of Var[ln|E_main|] (sd of ln|E_main| = 0.310, n = 22); share_k = Cov(ln f_k, ln|E|)/Var; product of factors reproduces E to 1.3e-6
+   basicity_B    -0.0 %
+   acidity_A      0.0 %
+   Q_A           -0.0 %
+   Q_B            3.8 %
+   Q_H           -0.0 %
+   rdamp         11.6 %
+   damp_outl     35.7 %
+   outl_nb       26.9 %
+   outl_lp       22.0 %
+   scale         -0.0 %
+   sum 100.0 % (E differs from the factor product by <= 1.3e-6 relative)
+(b) R^2 of e on r(H...N) = 0.102 (Q^2 -0.048), on r(O...N) = 0.236 (Q^2 -0.003); corr(f_rad, r_HB) = -0.252; r_HB range 1.893-2.237 A, sd 0.091
+(c) f_rad + f_ang: R^2 0.607, adjusted 0.566, LOO Q^2 +0.497
+(c) f_rad + f_QB: R^2 0.620, adjusted 0.580, LOO Q^2 +0.493
+(c) f_rad + f_ang + f_QB: R^2 0.632, adjusted 0.570, LOO Q^2 +0.466
+(d) eta^2 of e on the 8 classes = 0.434 (Q54: 0.434); case type 2 (n = 15) mean e -1.31, case 4 (n = 7) mean e -0.52
+(e) e on E_HB,int: R^2 0.451; residual sd after regressing e on E_HB,int 1.26 kcal/mol (sd of e 1.65); a perfect HB term cannot be inferred from this
+(f) N-H...O(water) triples: sum per complex mean -0.000, min -0.000 kcal/mol (n = 22); not part of the main triple
+(g) f_rad fitted on the 17 non-aromatic, applied to the 5 aromatic: mean abs error 0.64 against 2.19 (constant); n = 5
