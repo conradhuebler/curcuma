@@ -1,0 +1,35 @@
+file,gfn2,gfnff,b2,csv_gfn2,csv_gfnff,d_gfnff_csv,d_gfn2_csv
+wasser w2.opt.xyz                  -5.03    -5.28    -5.27 | csv    -5.03    -5.28 dff   0.00 d2   0.00
+wasser c2.opt.xyz                  -5.03    -5.28    -5.26 | csv    -5.03    -5.28 dff   0.00 d2   0.00
+wasser c3.opt.xyz                 -15.02   -11.08   -14.14 | csv   -15.02   -11.08 dff   0.00 d2   0.00
+wasser c4.opt.xyz                 -28.01   -19.76   -25.98 | csv   -28.01   -19.76 dff   0.00 d2   0.00
+wasser c5.opt.xyz                 -30.29   -21.58   -27.71 | csv   -30.29   -21.58 dff   0.00 d2   0.00
+wasser c6.opt.xyz                 -39.66   -27.29   -33.64 | csv   -39.66   -27.29 dff   0.00 d2   0.00
+wasser c8.opt.xyz                 -64.86   -45.18   -54.50 | csv   -64.86   -45.18 dff   0.00 d2   0.00
+wasser c10.opt.xyz                -89.06   -63.11   -79.22 | csv   -89.06   -63.11 dff   0.00 d2   0.00
+wasser c13.opt.xyz               -108.05   -85.59  -103.54 | csv  -108.05   -85.59 dff   0.00 d2   0.00
+zucker s1.opt.xyz                  -6.91    -6.57    -6.60 | csv    -6.91    -6.57 dff   0.00 d2   0.00
+zucker s2.opt.xyz                 -15.87   -14.97   -16.11 | csv   -15.87   -14.97 dff   0.00 d2   0.00
+zucker s4.opt.xyz                 -31.62   -25.23   -29.06 | csv   -31.62   -25.23 dff   0.00 d2   0.00
+zucker s6.opt.xyz                 -57.66   -45.64   -53.88 | csv   -57.66   -45.64 dff   0.00 d2   0.00
+zucker s8.opt.xyz                 -75.56   -63.38   -73.03 | csv   -75.56   -63.38 dff   0.00 d2   0.00
+zucker s12.opt.xyz               -114.59   -92.99  -107.52 | csv  -114.59   -92.99 dff   0.00 d2   0.00
+rezept r2.opt.xyz                 -13.81   -18.70   -18.68 | csv   -13.81   -18.70 dff   0.00 d2   0.00
+rezept r6.opt.xyz                 -41.18   -44.24   -45.70 | csv   -41.18   -44.24 dff   0.00 d2   0.00
+rezept r12.opt.xyz               -100.06   -99.23  -107.29 | csv  -100.06   -99.23 dff   0.00 d2   0.00
+rezept r12.xyz                    -30.06   -70.41   -67.14 | csv   -30.06   -70.41 dff   0.00 d2   0.00
+n_akze MeCN_w.opt.xyz              -4.32    -6.32    -6.31 | csv      nan      nan dff    nan d2    nan
+n_akze aminopyridine_d.xyz         -3.91    -8.82    -8.88 | csv      nan      nan dff    nan d2    nan
+n_akze aminopyridine_w.opt.xyz     -3.91    -8.82    -8.88 | csv      nan      nan dff    nan d2    nan
+n_akze aniline_d.xyz               -3.36    -8.44    -8.43 | csv      nan      nan dff    nan d2    nan
+n_akze aniline_w.opt.xyz           -3.36    -8.44    -8.43 | csv      nan      nan dff    nan d2    nan
+n_akze imidazole_w.opt.xyz         -6.01    -8.50    -8.48 | csv      nan      nan dff    nan d2    nan
+n_akze me2NH_w.opt.xyz             -5.57    -8.30    -8.28 | csv      nan      nan dff    nan d2    nan
+n_akze meNH2_w.opt.xyz             -5.55    -8.35    -8.34 | csv      nan      nan dff    nan d2    nan
+n_akze nh3_w.opt.xyz               -5.42    -8.41    -8.40 | csv      nan      nan dff    nan d2    nan
+n_akze pyridine_w.opt.xyz          -5.23    -9.03    -9.02 | csv      nan      nan dff    nan d2    nan
+
+wassercluster: n=9 MAD gfnff 11.32 b2 4.08 (b2-gfnff -7.24); mean signed dev gfnff +11.21 b2 +3.97; b2-gfnff mean -7.23
+zucker_wasser: n=6 MAD gfnff 8.91 b2 2.75 (b2-gfnff -6.16); mean signed dev gfnff +8.91 b2 +2.67; b2-gfnff mean -6.24
+rezeptor_wasser: n=4 MAD gfnff 12.28 b2 13.43 (b2-gfnff +1.14); mean signed dev gfnff -11.87 b2 -13.43; b2-gfnff mean -1.56
+n_akzeptor_dimere: n=10 MAD gfnff 3.68 b2 3.68 (b2-gfnff +0.00); mean signed dev gfnff -3.68 b2 -3.68; b2-gfnff mean -0.00
