@@ -19,6 +19,11 @@ machine), then the ROCm gaps on a machine with a ROCm GPU. A gap is closed only 
 | GFN1/GFN2 periodic energy, gradient | complete (Gamma point, images, Ewald) | complete, device-resident SCF (closed shell, neutral), open shell and charged cells on the host-driven loop [measured Nov 23, 2026, `pbc_xtb_gpu_combinations`] | host-driven device loop with the CUDA stage kernels since Nov 24, 2026; device integrals (G1b) and resident GFN2 loop with a cell (R2-R4, closed shell, neutral) since Nov 25, 2026 (B4 below) [measured, ROCM_PARITY_A3, G1B, R25] | not built |
 | GFN1/GFN2 virial, pressure, barostat | complete (P4) | complete [reported: parity 1e-9 Eh, NPT smoke test] | virial measured against the CPU and FD; barostat run as a 20-step smoke test only (216 H2O) [measured, ROCM_PARITY_A3] | not built |
 
+Skewed (triclinic) cells, GFN-FF (Dec 22, 2026, 🤖, ⚙️ one RTX 5090): the CUDA hybrid runs them (reduced engine cell on the device,
+skew copies of the device Ewald/PME kernels, full 3 x 3 virial; CPU = CUDA to 1e-12, FD and strain gates, SASS of the former kernels
+unchanged); ROCm carries the same code, never compiled or run, refused unless `-gfnff.dev_rocm_triclinic true`; MD/NPT with a skewed
+cell is refused on every backend (stage 5): [GFNFF_TRICLINIC.md](GFNFF_TRICLINIC.md).
+
 Since A1 (Nov 23, 2026) GFN-FF NPT runs on CUDA through the S2 hybrid, since A2/S3 (Nov 23, 2026) with the Ewald sum and
 the EEQ operator on the device; what is left for GFN-FF on CUDA is speed (forced list rebuilds after each barostat step, the
 FP64-bound reciprocal sum) and the approximate pressure terms (A3). GFN2 is complete on CUDA for closed-shell neutral cells.

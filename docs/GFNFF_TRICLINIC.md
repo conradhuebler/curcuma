@@ -1,6 +1,7 @@
 # GFN-FF with skewed (triclinic) periodic cells
 
-Status: 🤖 AI-generated, ⚙️ machine-tested on constructed water/caffeine cells, CPU only, one machine (RTX 5090 host, 24 threads).
+Status: 🤖 AI-generated, ⚙️ machine-tested on constructed water/caffeine cells, CPU and CUDA (one RTX 5090, one machine, 24 threads);
+the ROCm code for skewed cells was written but never compiled or run.
 Human production testing pending. Plan and decisions: [GFNFF_TRICLINIC_PLAN_2026-12.md](GFNFF_TRICLINIC_PLAN_2026-12.md); analysis:
 [GFNFF_TRICLINIC_ANALYSIS_2026-12.md](GFNFF_TRICLINIC_ANALYSIS_2026-12.md).
 
@@ -13,7 +14,7 @@ Human production testing pending. Plan and decisions: [GFNFF_TRICLINIC_PLAN_2026
 | 1 | CPU short-range terms (CN, D4 pair term and tail, repulsion, bonded terms, HB/XB, topology) in skewed cells | done |
 | 2 | CPU Ewald Coulomb, periodic EEQ (dense and matrix-free), virial | done (default `coulomb_ewald true` works) |
 | 3 | CPU PME (`-gfnff.pme true`) | done |
-| 4 | GPU (CUDA, ROCm) | not implemented: a skewed cell with `-gpu` is an error |
+| 4 | GPU: CUDA hybrid (`-gpu cuda -gfnff.gpu_periodic true`), device Ewald, PME, virial | done for CUDA; ROCm written, never compiled or run, refused unless `-gfnff.dev_rocm_triclinic true`; Vulkan has no GFN-FF |
 | 5 | MD, pressure, NPT | not implemented: `-md` with a skewed GFN-FF cell is an error |
 
 Input: `unitcell a b c alpha beta gamma` on the XYZ comment line (Angstrom, degrees) or a CIF. Atoms, trajectory and restart keep the
@@ -55,6 +56,55 @@ input cell; only the engine works in the reduced cell.
 - **Code-generation trap**: a run-time cell-shape branch inside the HB and XB kernels moved the last bits of the orthorhombic gradient
   (gate B, 1e-17 Eh/A); these kernels are templates `calcHydrogenBondsImpl<VIRIAL, SKEW>`, `calcHalogenBondsImpl<VIRIAL, SKEW>`, whose
   `SKEW = false` instantiation is the former statement. Other kernels use `wsMinimumImage()` (branch, gate B bitwise).
+
+## GPU (stage 4, Dec 22, 2026)
+
+- **Wrapper** (`GFNFFGpuMethodImpl`): uploads the reduced engine cell `CellGeometry::A`/`Ainv` (`GFNFF::engineCellBohr()`) when the cell is
+  skewed or reduced; an orthorhombic cell with `M = I` keeps the former upload. D4 tail volume `|det A|`. The D4 pair list of a skewed cell
+  comes from the host generator (exact minimum image beyond `w_min/2`), not from the device builder. A skewed cell needs `coulomb_ewald
+  true` (the S1 minimum-image Coulomb would be wrong beyond `w_min/2`). Without `gpu_periodic` the counted CPU fallback of boxes applies.
+- **Local terms**: the device `applyMIC` is already the general rounding of `A`, `Ainv`; float pre-filters and the HB/CN/repulsion cell lists
+  are off for a non-diagonal lattice (`FFWorkspaceGPU::setUnitCell`), so skewed cells take the all-pairs builders.
+- **Device Ewald** (`cuda/ewald_gpu.cu`): copies of the cell-dependent kernels with suffix `_skew` (`SkewArgs`: A, Ainv, r_cut^2): exact FP64
+  all-pairs pair search, `PBCUtils::minimumImageKernel`, fractional phases `s = Ainv r`, PME weights `u = K_a s_a`, PME k = 2 pi Ainv^T m,
+  PME gather through Ainv, and `k_ew_kpass_grad_skew`. The orthorhombic kernels are unchanged: normalised SASS of all 715 former functions
+  of `libcurcuma_cuda.so` identical to `2e715ac9`, 12 new functions.
+- **Defect found by the strong-skew cell**: `k_ew_kpass<true>` shares k_x, k_y over a structure-factor group (same n_x, n_y, consecutive
+  n_z), exact only when the third reciprocal vector has no x, y components. Energy and virial (per-k values) were right, the gradient's y
+  component was 3.4e-2 Eh/A off; the skew pass takes all three components per k.
+- **ROCm** (`rocm/ewald_hip.hip`): the same copies with the HIP differences of that file (GRP shuffles, 32-lane ballot, double2 mesh,
+  `k_pme_energy_blocks_skew`). Never compiled (no hipcc or HIP headers on the machine), never run; trait `has_triclinic_cells = false`, so the
+  wrapper refuses skewed cells unless `-gfnff.dev_rocm_triclinic true`. `gfnff_rocm.hip` was not changed: its `applyMIC` and the
+  `setUnitCell` ortho test match CUDA by reading, not by a run.
+- No plugin ABI change (no interface or shared class layout change; `engineCellBohr()` is an inline accessor).
+
+ctest `gfnff_gpu_pbc_triclinic` and `gfnff_gpu_pbc_triclinic_pme` (`test_cases/unit/test_gfnff_gpu_pbc_triclinic.cpp`, label `gpu`, 77
+without CUDA), RTX 5090. Cells (Bohr): mild 52/54/56, 78/82/68 deg (384 atoms); strong (48,0,0),(76.8,50,0),(0,0,48), reduced by b - 2a (324
+atoms); the mild cell given as (a, b, c + a); a charged mild cell with one H3O+ (334 atoms, neutralising background). Ewald alpha 0.32, r_cut
+19, tolerance 1e-14; PME spacing 1 Bohr, order 6.
+
+| Test | Ewald | PME | Limit |
+|---|---|---|---|
+| G1 CUDA vs CPU, max over the four cells: energy | 4.3e-13 Eh | 8.4e-13 Eh | 1e-9 |
+| G1 gradient | 1.3e-13 Eh/A | 5.4e-13 Eh/A | 1e-9 |
+| G1 each of the 9 virial components (shears included) | 7.1e-13 Eh | 1.5e-11 Eh | 1e-7 |
+| G1 charges (dense EEQ, host Ewald matrix) | 0 | 1.6e-12 e | 1e-9 |
+| G1 device Ewald/PME used, no GPU fallback counted | yes | yes | |
+| G1 mild cell with the matrix-free pcg EEQ (`eeq_ewald_dense_max_atoms 0`): energy, gradient, charges; device operator called | 5.7e-14 Eh, 9.8e-14 Eh/A, 0 e | 3.6e-14 Eh, 3.3e-13 Eh/A, 1.2e-12 e | 1e-9 |
+| G1 (a, b, c + a) vs (a, b, c) on the GPU | 3.6e-14 Eh | | 1e-9 |
+| G2 skewed cell vs box with two copies on the GPU (174 / 348 atoms) | 8.5e-14 Eh, 1.9e-14 Eh/A, 1.1e-14 e | not run (different meshes) | 1e-9 |
+| G3 Richardson FD of the assembled GPU gradient, 300 atoms, 30 coordinates at the faces | 3.3e-9 Eh/A (h 1e-4 A) | 3.5e-9 Eh/A (h 5e-4 A) | 1e-8 |
+| G4 GPU virial vs strain FD, xx yy zz xy xz yz (fresh instance per strain) | 1.3e-9 to 9.9e-8 relative | not run (mesh may change) | 1e-6 |
+| G5 two GPU instances, two steps: E, gradient, charges, virial | bitwise | bitwise | bitwise |
+
+- PME FD step: the device PME spreads charges in fixed point (2^40 / max\|q\|); its energy carries noise of about 2e-12 Eh. At h = 1e-4 A the
+  GPU FD error was 1.9e-8 Eh/A on the skewed cell and 2.2e-8 on an orthorhombic box through the unchanged kernels (CPU 5e-10 / 5.9e-10);
+  3.5e-9 at 5e-4 A, 2.4e-9 at 1e-3 A. A property of the existing GPU PME, not of the skew code; G3 uses h = 5e-4 A under PME.
+- Negative controls (made, shown to fail, reverted; mild cell): per-axis Cartesian rounding instead of the general minimum image in the
+  skew Ewald pair kernels: energy 3.4e-3 Eh, gradient 5.8e-3 Eh/A, virial up to 8.8e-3 Eh, FAIL (charges stay equal: dense host EEQ);
+  off-diagonal terms of the skew PME reciprocal virial dropped: Xi_xy, Xi_xz, Xi_yz FAIL (4.4e-2, 4.4e-4, 3.1e-2 Eh), the rest passes.
+  The k_ew_kpass defect above was a third, unplanned one (G1 strong cell, 3.4e-2 Eh/A).
+- `--diag` prints the strong-cell diagnosis (device vs host Ewald, FD at the worst atom); `--g3box` the orthorhombic FD control.
 
 ## Tests (stage 1)
 
@@ -143,6 +193,7 @@ crescale, PME NVE; seed 7, 8 threads). CUDA: the same `-sp` set at 1 thread and 
 | 1 | `3ff1783e` (stage 0 = 0a in every md5) | 21/21 identical (first attempt: wbox8/wrect gradients 1e-17 Eh/A off, see the code-generation trap) | 11/11 identical |
 | 2 | `3ff1783e` | 21/21 identical (Ewald loops, pair search, EEQ preconditioner as `SKEW` templates from the start) | 11/11 identical |
 | 3 | `3ff1783e` | 21/21 identical (PME skewed branches outside the orthorhombic loops, gather loop as a generic-lambda template) | 11/11 identical |
+| 4 | `2e715ac9` | 21/21 identical | 11/11 identical; 200-step CUDA NPT crescale on wbox8 (cell 24.8 -> 24.41 A) identical by hand (`8650455b`; the gate script skips it with an out-of-date note); normalised SASS of all 715 former kernels identical |
 
 Stage-0a md5 after the change (CPU, reference for later stages): MD nve `c7f42a93`, npt `2f345d4b`, pme `5536bc7b`; `-sp` wbox8 t1
 `21d74cf8`, wrect t1 `cb67b8a4`, benzene t1 `65450b05` (full lists in the gate logs of the session, not kept in the repository).
@@ -154,15 +205,19 @@ before, 6.66 s after (+0.9 %), 16 threads 1.155 / 1.149 s. After stage 3, interl
 
 ctest runs (release build, `ctest -j12 -R "pbc|ewald|^gfnff_|pme|cell_geometry|xyz_comment|method_catalog|cif"`): 140 of 140 passed
 (1 skipped, `gfnff_gpu_split_equals_single`, one GPU) after stage 2 and after stage 3; `ctest -L structinv -R gfnff` 80 of 80 after
-stage 3. The full ctest was not run.
+stage 3. After stage 4: `ctest -j12 -R "pbc|ewald|^gfnff_|pme|cell_geometry|method_catalog|cif|gpu"` 628 of 628 passed (1 skipped,
+`gfnff_gpu_split_equals_single`), `ctest -L structinv -R gfnff` 80 of 80. Timing after stage 4 (wbox8, 50 NVE steps, interleaved, n = 3):
+CPU 16 threads 1.15-1.17 s before, 1.14-1.15 s after; CUDA 0.65-0.76 s before, 0.65 s after. The full ctest was not run.
 
 ## Not tested / not implemented
 
-- GPU (CUDA, ROCm) with a skewed cell: refused (`MethodFactory::periodicCellNeedsCpu`, `GFNFFGpuMethodImpl::setMolecule`).
-- MD, pressure, barostat with a skewed GFN-FF cell: refused in `SimpleMD` (stage 5). The virial itself is tested (T7), `updateCell` with a skewed cell is not.
+- ROCm with a skewed cell: code written, never compiled or run; refused unless `-gfnff.dev_rocm_triclinic true`. Vulkan: no GFN-FF backend.
+- CUDA: one GPU (RTX 5090), constructed cells below 400 atoms; the device D4 list builder, the cell lists and the multi-GPU EEQ split were not
+  run with a skewed cell (the first three are off for it by construction); large skewed systems and timing of the skewed GPU path not measured.
+- MD, pressure, barostat with a skewed GFN-FF cell: refused in `SimpleMD` (stage 5), CPU and GPU (`EnergyCalculator::hasSkewedGfnffCell`). The virial itself is tested (T7), `updateCell` with a skewed cell is not.
 - BATM (and ATM) use plain distances in every cell shape: a molecule torn across a face changes BATM (1.8e-3 Eh for 8 wrapped
   coordinates in T5); whole-fragment wraps keep it right. Pre-existing for orthorhombic cells, out of scope of the plan.
-- Charged skewed cells (neutralising background) were not run. The matrix-free pcg EEQ was run once by CLI (375 atoms, 78/82/68 deg,
+- Charged skewed cells: one cell with one H3O+ (G1, CPU = CUDA); not otherwise checked. The matrix-free pcg EEQ was run once by CLI (375 atoms, 78/82/68 deg,
   `eeq_ewald_dense_max_atoms 0`): E_EEQ and the total energy equal to the dense path to the printed digits (1e-10 / 1e-8 Eh); no ctest.
 - No external triclinic GFN-FF reference exists; correctness rests on T1-T5, FD, supercell equivalence and the negative control.
 - Real crystal structures (molecular crystals from CIF) were not run; only constructed cells.
