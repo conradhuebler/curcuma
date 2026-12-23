@@ -710,6 +710,7 @@ struct FFWorkspaceGPUImpl {
     double pbc_skew_w[3] = { 0, 0, 0 };   ///< skewed cell: perpendicular widths 1/|row a of Ainv| (Bohr), else 0 (Dec 23, 2026)
     double pbc_skew_A[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };   ///< skewed cell: the uploaded lattice (HbSkewF pre-screen)
     CudaBuffer<int> hb_cid, hb_atom, hb_cell_start;   ///< scratch of the H-bond cell lists
+    FFWorkspaceGPU::HbSearchStats hb_stats;   ///< search route of detectHBondsOnDevice (tests, Dec 23, 2026)
     std::vector<int> coul_split_devs;
     int coul_split_min_atoms = 0;
     std::vector<std::unique_ptr<CoulSplitPart>> coul_parts;
@@ -2335,6 +2336,8 @@ void FFWorkspaceGPU::updateHBonds(const std::vector<GFNFFHydrogenBond>& hbonds,
         m_last_hbonds.clear();
 }
 
+FFWorkspaceGPU::HbSearchStats FFWorkspaceGPU::hbSearchStats() const { return m_impl->hb_stats; }
+
 int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vector<int>& hb_i,
                                          std::vector<int>& hb_j, std::vector<int>& hb_k,
                                          std::vector<int>* hb_case, std::vector<int>* hb_parent)
@@ -2437,6 +2440,14 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         return true;
     };
     const bool ab_cells = build_cells(N, nullptr, in.hbthr1);
+    // Dec 23, 2026 (Claude Generated): record the route (read-only diagnostics, hbSearchStats())
+    ++impl.hb_stats.calls;
+    if (hb_skew) ++impl.hb_stats.skew_calls;
+    if (ab_cells) ++impl.hb_stats.ab_cell_calls;
+    impl.hb_stats.last_ab_cells[0] = ab_cells ? nc.x : 0;
+    impl.hb_stats.last_ab_cells[1] = ab_cells ? nc.y : 0;
+    impl.hb_stats.last_ab_cells[2] = ab_cells ? nc.z : 0;
+    impl.hb_stats.last_hnb_cells[0] = impl.hb_stats.last_hnb_cells[1] = impl.hb_stats.last_hnb_cells[2] = 0;
     int n_ab = 0;
     int ab_cap = std::max(D.ab_cap, 1 << 17);
     for (int attempt = 0; attempt < 4; ++attempt) {
@@ -2475,6 +2486,13 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         const int n_hyd = static_cast<int>(in.hb_hyd_list.size());
         D.hnb_cnt.ensure(N); D.hnb_off.ensure(N + 1);
         const bool hnb_cells = build_cells(n_hyd, D.hyd_list.ptr, in.hbthr2);
+        ++impl.hb_stats.hnb_calls;
+        if (hnb_cells) {
+            ++impl.hb_stats.hnb_cell_calls;
+            impl.hb_stats.last_hnb_cells[0] = nc.x;
+            impl.hb_stats.last_hnb_cells[1] = nc.y;
+            impl.hb_stats.last_hnb_cells[2] = nc.z;
+        }
         if (hnb_cells && hb_skew)
             k_hb_hnb_cells_skew<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 D.fx.ptr, D.fy.ptr, D.fz.ptr, D.ab_ok.ptr, skf, nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr, D.hnb_cnt.ptr, nullptr, nullptr);
@@ -2552,6 +2570,8 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (hd_log) fmt::print(stderr, "HBDEV n_entries {}\n", count);
     hd_lap("detect");
     if (count > cap) throw std::runtime_error("GPU H-bond detection: entry count exceeds the buffer after reruns");
+    impl.hb_stats.last_n_ab = n_ab;
+    impl.hb_stats.last_entries = count;
 
     const int n = count;
     soa.n = n;

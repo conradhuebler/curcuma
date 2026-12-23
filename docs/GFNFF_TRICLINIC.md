@@ -181,6 +181,49 @@ Checks (n = 1 per case, one RTX 5090):
 Left: Ewald pair search with three cells per axis still tests the whole box in FP32 (about 1.5 ms per step at 8232 atoms, direct sum);
 the CPU skew path stays about 10 % slower than a box (general minimum image, not addressed).
 
+### ctest G7: the skewed cell lists (Dec 23, 2026)
+
+The cells of G1-G6 have at most two search cells per axis, so the stage-6 lists ran there only through their all-pairs fallback.
+A list is active when n_a = floor(w_a / edge) >= 3 on every axis of the reduced cell (w_a = 1 / |row a of Ainv|): H-bond AB pairs
+edge sqrt(hbthr1) 1.001 + 0.05 = 15.88 Bohr (w_min >= 47.6), hydrogen lists sqrt(hbthr2) 1.001 + 0.05 = 21.28 Bohr (w_min >= 63.9),
+Ewald pair search r_cut + 0.10 Bohr (r_cut 19: w_min >= 57.3); all three also need `list_fast_rebuild` true (default), the Ewald one
+`dev_ewald_cells` not 0. Read-only counters report the route: `FFWorkspaceGPU::hbSearchStats()`, `GfnffEwaldGPU::searchInfo()` (host
+side, no kernel change, no plugin ABI change: both classes live only in the plugin and keep their layout, the counters sit in the
+pimpl structs).
+
+ctest `gfnff_gpu_pbc_triclinic_cells` and `..._cells_pme` (`test_gfnff_gpu_pbc_triclinic --cells [--pme]`, label `gpu`, 77 without
+CUDA; 3.2 s and 2.9 s wall on one RTX 5090). 450 waters and 2 caffeines (1398 atoms) per cell, 14 oxygens exactly on corners, edges
+and faces (fractions 0, 1/2, +-1e-12), every atom wrapped into the cell (torn molecules), a fifth then moved by one or two lattice
+vectors; Ewald alpha 0.22, r_cut 19 Bohr; `hb_min_pair_energy_eh` at its default 1e-9 (FP32 strength decision of `k_hb_detect_skew`
+runs). Cells (Bohr): 70/72/74, 80/85/75 deg (widths 67.5/68.7/72.8); (70,0,0), (112,72,0), (0,0,70), reduced by b - 2a
+(65.2/72/70); the first given as (a, b, c + a); the first once more with `hb_min_pair_energy_eh 0`. Search cells per axis in every
+case: Ewald 3, AB 4, hydrogen lists 3.
+
+| Check (each of the four cases, Ewald and PME) | Measured | Limit |
+|---|---|---|
+| route from the counters: Ewald, AB and hydrogen lists by the skewed cell lists; reference by all pairs | yes | must |
+| Ewald list entries: cell list = all pairs = host count (FP64, 5^3 images) | 158796 / 159294, difference 0 | 0 (pairs within 1e-9 Bohr of r_cut: none) |
+| AB pairs and H-bond triples: cell list = all pairs (`list_fast_rebuild false`: no cells, no FP32 pre-screen) | 5030 / 23539 (mild; 75404 triples with threshold 0), difference 0 | 0 |
+| CUDA cell lists vs CUDA all pairs: energy, gradient, charges, virial | bitwise | bitwise |
+| CUDA vs CPU, Ewald: energy, gradient, charges, 9 virial components | 6.5e-13 Eh, 1.4e-13 Eh/A, 0 e, 1.7e-12 Eh | 1e-9, 1e-9, 1e-9, 1e-7 |
+| CUDA vs CPU, PME | 9.7e-13 Eh, 4.5e-13 Eh/A, 1.2e-12 e, 2.7e-12 Eh | same |
+
+Negative controls (made in `release/`, both new ctests run, reverted; values of the mild cell, every case fails alike; each control
+fails both ctests with 21 to 29 FAIL lines, the older ctests could not see any of them):
+
+| Defect | Fails by |
+|---|---|
+| Ewald cell edge 0.6 r_cut | list 16740 entries short (vs all pairs and host); energy 1.4e-5 Eh, gradient 2.0e-5 Eh/A, charges 2.0e-5 e vs CPU; not bitwise |
+| H-bond cell edge 0.6 sqrt(thr) | 592 AB pairs and 3056 triples short; energy 3.1e-4 Eh, gradient 6.3e-5 Eh/A vs CPU; not bitwise |
+| Ewald FP32 threshold (0.9 r_cut)^2 | list 42930 entries short of the host count (the all-pairs kernels share the pre-screen, so cells = all pairs stays true); energy 3.2e-8 Eh, charges 3.6e-8 e, virial 9.6e-7 Eh vs CPU |
+| H-bond FP32 threshold 0.8 thr2 | 1407 triples short; energy 6.6e-5 Eh, gradient 2.3e-6 Eh/A vs CPU; not bitwise |
+
+Orthorhombic paths unchanged: normalised SASS of all 741 functions of `libcurcuma_cuda.so` identical to `65ab0d71` (worktree build,
+options of `release/`); gate B CPU 23/23, CUDA 14/14 md5 identical to `65ab0d71`.
+
+Not covered by G7: an MD run through the lists (rebuild with moving atoms; only the stage-6 CLI md5 runs), more than four search cells
+per axis, charged cells, ROCm (G7 needs the CUDA counters; the ROCm binary prints a skip, no ROCm ctest is registered).
+
 ## MD and NPT (stage 5, Dec 23, 2026)
 
 - `SimpleMD` accepts skewed GFN-FF cells on the CPU and with `-gpu cuda -gfnff.gpu_periodic true` (the stage-1 refusal is gone).
@@ -355,8 +398,8 @@ CPU 16 threads 1.15-1.17 s before, 1.14-1.15 s after; CUDA 0.65-0.76 s before, 0
 - Vulkan: no GFN-FF backend.
 - CUDA: one GPU (RTX 5090), ctests on constructed cells below 400 atoms; the CN/repulsion cell lists and the multi-GPU EEQ split were not
   run with a skewed cell (the cell lists are off for it by construction). Stage 6 (skewed H-bond/Ewald cell lists and pre-screens): water
-  lattices of 1536 to 17496 atoms in two cell shapes only, bitwise equal to the former all-pairs path; no ctest uses more than two cells
-  per axis, so the skewed cell lists are covered by the CLI comparison of stage 6, not by a ctest.
+  lattices of 1536 to 17496 atoms in two cell shapes only, bitwise equal to the former all-pairs path; ctest G7 covers the cell lists in
+  single points (1398 atoms, three cell shapes, 3 to 4 search cells per axis), list rebuilds during MD only the stage-6 CLI runs.
 - ROCm stage 6 mirror (`rocm/gfnff_rocm.hip`, `rocm/ewald_hip.hip`): NOT COMPILED (no hipcc on the CUDA machine) and never run; build and
   run the stage-6 checks on the AMD machine before relying on it.
 - MD and NPT in skewed cells (stage 5): constructed water cells only (lattice starts, 2 ps at most in a test, one 5 ps demo), no

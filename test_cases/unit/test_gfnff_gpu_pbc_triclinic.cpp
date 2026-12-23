@@ -32,6 +32,9 @@
  *  G6 D4 pair list on the device against the host generator (gpu_disp_pairs_on_device true / false) and the CPU, three cells (mild,
  *     narrow, strong skew) with dispersion_cutoff_bohr just below w_min/2, so the generation radius (evaluation + skin) exceeds w_min/2:
  *     energy 1e-10 Eh, gradient 1e-10 Eh/A, virial 1e-9 Eh between the lists, 1e-9 against the CPU; the device list must be the active one.
+ *  G7 (--cells, ctests *_cells and *_cells_pme; CUDA only): the skewed cell lists of stage 6 (H-bond AB pairs, hydrogen lists,
+ *     Ewald pair search) in cells wide enough for >= 3 search cells per axis, asserted from the search counters; CUDA vs CPU,
+ *     CUDA cell lists vs CUDA all pairs bit for bit, Ewald list length vs a host count (details at testCellLists).
  * Argument --neg runs only G1 on the mild cell (negative controls by hand); --diag prints the strong-cell diagnosis.
  * Exit 77 (ctest SKIP_RETURN_CODE) when built without CUDA or when no device answers.
  */
@@ -57,6 +60,7 @@ static const char* kGpuName = "CUDA";
 #include "src/core/energy_calculators/qm_methods/gfnff_method.h"
 #include "src/core/gpu_fallback.h"
 #include "src/core/molecule.h"
+#include "src/core/energy_calculators/ff_methods/gfnff_dev_options.h"
 #include "src/core/units.h"
 #include "src/tools/pbc_utils.h"
 #include "test_molecule_registry.h"
@@ -122,7 +126,10 @@ static Eigen::Vector3d bruteImage(const Eigen::Matrix3d& A, Eigen::Vector3d d)
 
 /// Rigid units (random orientation) in the cell A (Angstrom), heavy atoms at least dmin apart at the minimum image;
 /// `ncaff` caffeines (atoms displaced by up to 0.05 A), `nh3o` H3O+ (from hydronium_water2), `nwat` waters.
-static Mol packCell(const Eigen::Matrix3d& A, int nwat, int ncaff, unsigned seed, int nh3o = 0, double dmin = 2.9)
+/// `anchors` (G7, Dec 23, 2026): fractional points; the first waters are placed with their oxygen exactly there (any
+/// orientation), so atoms sit on faces, edges and corners of the cell. Empty: the former placement, same random sequence.
+static Mol packCell(const Eigen::Matrix3d& A, int nwat, int ncaff, unsigned seed, int nh3o = 0, double dmin = 2.9,
+    const std::vector<Eigen::Vector3d>& anchors = {})
 {
     const Mol d = registryMol("H2O_dimer");
     const Mol caf = registryMol("caffeine");
@@ -131,11 +138,17 @@ static Mol packCell(const Eigen::Matrix3d& A, int nwat, int ncaff, unsigned seed
     std::uniform_real_distribution<double> du(-0.05, 0.05);
     std::vector<Eigen::Vector3d> pos, heavy;
     std::vector<int> Z;
-    auto place = [&](const Geometry& g, const std::vector<int>& at, bool distort) -> bool {
+    auto place = [&](const Geometry& g, const std::vector<int>& at, bool distort, const Eigen::Vector3d* anchor = nullptr) -> bool {
         const int nat = static_cast<int>(at.size());
-        const Eigen::RowVector3d c = g.topRows(nat).colwise().mean();
+        Eigen::RowVector3d c = g.topRows(nat).colwise().mean();
+        if (anchor)   // pivot: the first heavy atom lands on the anchor
+            for (int i = 0; i < nat; ++i)
+                if (at[i] != 1) {
+                    c = g.row(i);
+                    break;
+                }
         for (int tries = 0; tries < 20000; ++tries) {
-            const Eigen::Vector3d p = A * Eigen::Vector3d(u(rng), u(rng), u(rng));
+            const Eigen::Vector3d p = anchor ? Eigen::Vector3d(A * *anchor) : Eigen::Vector3d(A * Eigen::Vector3d(u(rng), u(rng), u(rng)));
             Eigen::Quaterniond q(u(rng) - 0.5, u(rng) - 0.5, u(rng) - 0.5, u(rng) - 0.5);
             q.normalize();
             const Eigen::Matrix3d R = q.toRotationMatrix();
@@ -196,7 +209,8 @@ static Mol packCell(const Eigen::Matrix3d& A, int nwat, int ncaff, unsigned seed
         }
     }
     for (int k = 0; k < nwat; ++k)
-        placed += place(d.m_geometry.topRows(3), { d.m_atoms[0], d.m_atoms[1], d.m_atoms[2] }, false);
+        placed += place(d.m_geometry.topRows(3), { d.m_atoms[0], d.m_atoms[1], d.m_atoms[2] }, false,
+            k < static_cast<int>(anchors.size()) ? &anchors[k] : nullptr);
     check(placed == want, "packCell placed all molecules", placed, want);
     Mol m = d;
     m.m_number_atoms = static_cast<int>(pos.size());
@@ -596,6 +610,200 @@ static void diag()
     }
 }
 
+#ifndef GFNFF_PBC_TRICLINIC_ROCM
+// ---- G7: the skewed cell lists of stage 6 (Claude Generated, Dec 23, 2026) ------------------------------------------------
+// The cells of G1-G6 have at most two search cells per axis, so the fractional cell lists of the device H-bond search
+// (AB pairs, edge sqrt(hbthr1) = 15.9 Bohr; hydrogen neighbours, edge sqrt(hbthr2) = 21.3 Bohr) and of the Ewald pair search
+// (edge r_cut + 0.1 Bohr) never ran there. They need n_a = floor(w_a / edge) >= 3 on every axis (w_a perpendicular width of
+// the reduced cell), i.e. w_min >= 63.9 Bohr for the hydrogen-neighbour list. G7 uses cells with w_min 65 to 68 Bohr,
+// asserts from the search counters that every list took the cell route, and compares
+//  (a) CUDA (cell lists) against the CPU: charges, energy, gradient 1e-9; the 9 virial components 1e-7 Eh;
+//  (b) CUDA (cell lists) against CUDA without them (Ewald `dev_ewald_cells 0`, H-bonds `list_fast_rebuild false`: all pairs,
+//      no FP32 pre-screen of the H-bond search): energy, gradient, charges, virial bit for bit, same number of Ewald list
+//      entries, AB pairs and H-bond triples;
+//  (c) the Ewald list length against a host count of the minimum-image pairs below r_cut (5^3 image search in FP64).
+// The geometry is wrapped atom by atom into the cell (torn molecules), a fifth of the atoms is then moved by one or two
+// lattice vectors (positions outside the cell), and 14 waters have their oxygen exactly on a corner, an edge or a face.
+// Ewald alpha 0.22 (about the default of r_cut 19 Bohr), so that pairs near r_cut still weigh 1e-9 Eh each; hb_min_pair_energy_eh
+// at its default 1e-9 (the FP32 strength decision of k_hb_detect_skew runs), the mild cell once more with 0 (every triple kept).
+
+using DevWorkspace = FFWorkspaceGPU;
+
+/// Wrap every atom into [0, 1) (molecules torn across faces), then move a fifth of them by one or two lattice vectors
+static void tearAndScatter(Mol& m, unsigned seed)
+{
+    const Eigen::Matrix3d A = m.m_unit_cell, Ai = A.inverse();
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    const int shifts[4] = { -2, -1, 1, 2 };
+    for (int i = 0; i < m.m_number_atoms; ++i) {
+        Eigen::Vector3d s = Ai * m.m_geometry.row(i).transpose();
+        for (int k = 0; k < 3; ++k)
+            s[k] -= std::floor(s[k]);
+        if (u(rng) < 0.2)
+            s[static_cast<int>(u(rng) * 3.0) % 3] += shifts[static_cast<int>(u(rng) * 4.0) % 4];
+        m.m_geometry.row(i) = (A * s).transpose();
+    }
+}
+
+/// Host count of ordered pairs (i != j) whose shortest image is below rc (Bohr); `amb`: pairs within 1e-9 Bohr of rc
+static long long hostPairCount(const Mol& m, double rc, long long& amb)
+{
+    const Eigen::Matrix3d A = m.m_unit_cell * A2B, Ai = A.inverse();
+    std::vector<Eigen::Vector3d> img;
+    for (int i = -2; i <= 2; ++i)
+        for (int j = -2; j <= 2; ++j)
+            for (int k = -2; k <= 2; ++k)
+                img.push_back(A * Eigen::Vector3d(i, j, k));
+    long long n = 0;
+    amb = 0;
+    const int N = m.m_number_atoms;
+    for (int i = 0; i < N; ++i)
+        for (int j = i + 1; j < N; ++j) {
+            Eigen::Vector3d s = Ai * ((m.m_geometry.row(j) - m.m_geometry.row(i)).transpose() * A2B);
+            for (int k = 0; k < 3; ++k)
+                s[k] -= std::rint(s[k]);
+            const Eigen::Vector3d d0 = A * s;
+            double best = d0.squaredNorm();
+            for (const auto& t : img)
+                best = std::min(best, (d0 + t).squaredNorm());
+            const double r = std::sqrt(best);
+            if (r < rc)
+                n += 2;
+            if (std::abs(r - rc) < 1e-9)
+                amb += 2;
+        }
+    return n;
+}
+
+static Eigen::Matrix3d listCellMild() { return cellBohr(70, 72, 74, 80, 85, 75); }
+static Eigen::Matrix3d listCellStrong()   // a = (70,0,0), b = (112,72,0), c = (0,0,70) Bohr: reduced by b - 2a
+{
+    Eigen::Matrix3d S = Eigen::Matrix3d::Zero();
+    S.col(0) = Eigen::Vector3d(70, 0, 0) / A2B;
+    S.col(1) = Eigen::Vector3d(112, 72, 0) / A2B;
+    S.col(2) = Eigen::Vector3d(0, 0, 70) / A2B;
+    return S;
+}
+
+static Mol listCellMol(const Eigen::Matrix3d& A, unsigned seed)
+{
+    // oxygens on the 8 corners' representative, 3 edges, 3 faces (fractional 0 or 1/2), and near-face points
+    const std::vector<Eigen::Vector3d> anchors = { { 0, 0, 0 }, { 0.5, 0, 0 }, { 0, 0.5, 0 }, { 0, 0, 0.5 }, { 0.5, 0.5, 0 },
+        { 0.5, 0, 0.5 }, { 0, 0.5, 0.5 }, { 0.25, 0.75, 0 }, { 0, 0.25, 0.75 }, { 0.75, 0, 0.25 }, { 1e-12, 0.4, 0.6 },
+        { 0.6, 1.0 - 1e-12, 0.3 }, { 0.3, 0.6, -1e-12 }, { 0.999999, 0.999999, 0.15 } };
+    Mol m = packCell(A, 450, 2, seed, 0, 2.9, anchors);
+    tearAndScatter(m, seed + 1);
+    return m;
+}
+
+static json listConfig(const json& extra = json::object())
+{
+    json x = extra;
+    x["ewald_alpha"] = 0.22;
+    x["ewald_tolerance"] = 1e-10;
+    if (!x.contains("hb_min_pair_energy_eh"))
+        x["hb_min_pair_energy_eh"] = 1e-9;   // the default: weak case-1 triples dropped (FP32 strength decision of k_hb_detect_skew)
+    return config(4, x);
+}
+
+static void testCellLists(const std::string& label, const Mol& m, const json& extra = json::object())
+{
+    std::printf("G7 %s (%d atoms)\n", tag(label).c_str(), m.m_number_atoms);
+    const int fb0 = fallbackCount();
+    Instance gpu(true, m, listConfig(extra)), cpu(false, m, listConfig(extra));
+    // reference without cell lists: Ewald all-pairs search (read when the device Ewald is constructed), H-bond search over
+    // all pairs without the FP32 pre-screen (list_fast_rebuild false, per instance)
+    curcuma::gfnff::setDevOption("dev_ewald_cells", "0");
+    json xr = extra;
+    xr["list_fast_rebuild"] = false;
+    Instance ref(true, m, listConfig(xr));
+    check(gpu.ok && cpu.ok && ref.ok, tag(label) + ": instances (GPU cell lists, CPU, GPU all pairs)", gpu.ok && cpu.ok && ref.ok, 1);
+    if (!gpu.ok || !cpu.ok || !ref.ok) {
+        curcuma::gfnff::setDevOption("dev_ewald_cells", nullptr);
+        return;
+    }
+    const Result r = ref.evaluate(m.m_geometry, true);
+    curcuma::gfnff::setDevOption("dev_ewald_cells", nullptr);
+    const Result g = gpu.evaluate(m.m_geometry, true), c = cpu.evaluate(m.m_geometry, true);
+    check(g.ok && c.ok && r.ok, tag(label) + ": evaluated with virial", g.ok && c.ok && r.ok, 1);
+    if (!g.ok || !c.ok || !r.ok)
+        return;
+
+    // route: every list of the cell instance through the cell lists, none of the reference
+    const auto* ewg = dynamic_cast<const DeviceEwald*>(gpu.gpu->deviceEwald());
+    const auto* ewr = dynamic_cast<const DeviceEwald*>(ref.gpu->deviceEwald());
+    const DevWorkspace* wsg = gpu.gpu->getGPUWorkspace();
+    const DevWorkspace* wsr = ref.gpu->getGPUWorkspace();
+    if (!ewg || !ewr || !wsg || !wsr) {
+        check(false, tag(label) + ": device Ewald and workspace reachable", 0, 1);
+        return;
+    }
+    const auto si = ewg->searchInfo(), sr = ewr->searchInfo();
+    const auto hg = wsg->hbSearchStats(), hr = wsr->hbSearchStats();
+    std::printf("    Ewald cells %d %d %d (builds %ld cell / %ld all pairs); reference %d %d %d (%ld / %ld)\n", si.cells[0], si.cells[1],
+        si.cells[2], si.skew_cell_builds, si.skew_allpairs_builds, sr.cells[0], sr.cells[1], sr.cells[2], sr.skew_cell_builds,
+        sr.skew_allpairs_builds);
+    std::printf("    H-bond AB cells %d %d %d, H-neighbour cells %d %d %d (calls %ld, skew %ld, AB by cells %ld, H lists %ld by cells %ld)\n",
+        hg.last_ab_cells[0], hg.last_ab_cells[1], hg.last_ab_cells[2], hg.last_hnb_cells[0], hg.last_hnb_cells[1], hg.last_hnb_cells[2],
+        hg.calls, hg.skew_calls, hg.ab_cell_calls, hg.hnb_calls, hg.hnb_cell_calls);
+    std::printf("    reference H-bond search: calls %ld, AB by cells %ld, H lists %ld\n", hr.calls, hr.ab_cell_calls, hr.hnb_calls);
+    const int ew_min = std::min({ si.cells[0], si.cells[1], si.cells[2] });
+    const int ab_min = std::min({ hg.last_ab_cells[0], hg.last_ab_cells[1], hg.last_ab_cells[2] });
+    const int hn_min = std::min({ hg.last_hnb_cells[0], hg.last_hnb_cells[1], hg.last_hnb_cells[2] });
+    check(si.skew && ew_min >= 3 && si.skew_cell_builds >= 1 && si.skew_allpairs_builds == 0,
+        tag(label) + ": Ewald pair search by the skewed cell list (fewest cells per axis)", ew_min, 3);
+    check(hg.skew_calls >= 1 && hg.ab_cell_calls == hg.calls && ab_min >= 3, tag(label) + ": H-bond AB pairs by the skewed cell list (fewest cells)", ab_min, 3);
+    check(hg.hnb_calls >= 1 && hg.hnb_cell_calls == hg.hnb_calls && hn_min >= 3,
+        tag(label) + ": H-bond hydrogen lists by the skewed cell list (fewest cells)", hn_min, 3);
+    check(sr.skew && sr.cells[0] == 0 && sr.skew_allpairs_builds >= 1 && sr.skew_cell_builds == 0 && hr.calls >= 1 && hr.ab_cell_calls == 0
+              && hr.hnb_calls == 0,
+        tag(label) + ": reference ran the all-pairs searches", 1, 1);
+
+    // (c) Ewald list length against the host count
+    const double rc = gpu.meth->gfnffInstance()->activeEwaldParameters().r_cut;
+    long long amb = 0;
+    const long long nh = hostPairCount(m, rc, amb);
+    const long long ng = ewg->stats().full_pairs, nr = ewr->stats().full_pairs;
+    std::printf("    Ewald list entries: cells %lld, all pairs %lld, host %lld (r_cut %.4f Bohr, %lld within 1e-9 Bohr of it)\n", ng, nr, nh,
+        rc, amb);
+    check(ng == nr, tag(label) + ": Ewald list entries, cell list - all pairs", static_cast<double>(ng - nr), 0);
+    check(std::llabs(ng - nh) <= amb, tag(label) + ": Ewald list entries, cell list - host count", static_cast<double>(std::llabs(ng - nh)),
+        static_cast<double>(amb));
+    std::printf("    H-bond AB pairs %d / %d, triples %d / %d (cells / all pairs)\n", hg.last_n_ab, hr.last_n_ab, hg.last_entries, hr.last_entries);
+    check(hg.last_n_ab == hr.last_n_ab && hg.last_n_ab > 0, tag(label) + ": H-bond AB pairs, cells - all pairs", hg.last_n_ab - hr.last_n_ab, 0);
+    check(hg.last_entries == hr.last_entries && hg.last_entries > 0, tag(label) + ": H-bond triples, cells - all pairs",
+        hg.last_entries - hr.last_entries, 0);
+
+    // (a) against the CPU
+    std::printf("    E GPU %.12f CPU %.12f GPU all pairs %.12f\n", g.e, c.e, r.e);
+    check(maxAbsV(g.q, c.q) <= 1e-9, tag(label) + ": vs CPU, charges (e)", maxAbsV(g.q, c.q), 1e-9);
+    check(std::abs(g.e - c.e) <= 1e-9, tag(label) + ": vs CPU, energy (Eh)", std::abs(g.e - c.e), 1e-9);
+    check(maxAbs(g.grad, c.grad) <= 1e-9, tag(label) + ": vs CPU, gradient (Eh/A)", maxAbs(g.grad, c.grad), 1e-9);
+    check(maxAbs(g.vir, c.vir) <= 1e-7, tag(label) + ": vs CPU, 9 virial components (Eh)", maxAbs(g.vir, c.vir), 1e-7);
+    // (b) against the all-pairs searches on the device, bit for bit
+    const bool same = g.e == r.e && g.grad.size() == r.grad.size() && g.q.size() == r.q.size()
+        && std::memcmp(g.grad.data(), r.grad.data(), g.grad.size() * sizeof(double)) == 0
+        && std::memcmp(g.q.data(), r.q.data(), g.q.size() * sizeof(double)) == 0
+        && std::memcmp(g.vir.data(), r.vir.data(), 9 * sizeof(double)) == 0;
+    std::printf("    cells - all pairs: dE %.3e, dG %.3e, dq %.3e, dXi %.3e\n", std::abs(g.e - r.e), maxAbs(g.grad, r.grad), maxAbsV(g.q, r.q),
+        maxAbs(g.vir, r.vir));
+    check(same, tag(label) + ": cell lists vs all pairs on the device: energy, gradient, charges, virial bit for bit", same ? 0 : 1, 0);
+    check(fallbackCount() == fb0, tag(label) + ": no GPU fallback counted", fallbackCount() - fb0, 0);
+}
+
+static void runCellLists()
+{
+    const Mol mild = listCellMol(listCellMild(), 301);
+    testCellLists("list cell 70/72/74 Bohr, 80/85/75 deg", mild);
+    testCellLists("list cell (70,0,0), (112,72,0), (0,0,70) Bohr, reduced by b - 2a", listCellMol(listCellStrong(), 302));
+    Mol nonred = mild;
+    nonred.m_unit_cell.col(2) = mild.m_unit_cell.col(2) + mild.m_unit_cell.col(0);
+    testCellLists("list cell 70/72/74 Bohr given as (a, b, c + a)", nonred);
+    testCellLists("list cell 70/72/74 Bohr, every case-1 triple kept (hb_min_pair_energy_eh 0)", mild, json{ { "hb_min_pair_energy_eh", 0.0 } });
+}
+#endif
+
 static void runAll(bool neg_only)
 {
     const Mol mild = packCell(mildCell(), 120, 1, 12);
@@ -662,6 +870,19 @@ int main(int argc, char** argv)
         if (std::strcmp(argv[i], "--g3") == 0) {   // the FD gate alone
             testFD();
             return g_failures ? 1 : 0;
+        }
+        if (std::strcmp(argv[i], "--cells") == 0) {   // G7 alone (ctests gfnff_gpu_pbc_triclinic_cells[_pme])
+#ifdef GFNFF_PBC_TRICLINIC_ROCM
+            std::printf("G7 uses the CUDA search counters; not mirrored on ROCm: skipped\n");
+            return 77;
+#else
+            for (int k = i + 1; k < argc; ++k)
+                g_pme = g_pme || std::strcmp(argv[k], "--pme") == 0;
+            std::printf("GFN-FF %s skewed cell lists, %s\n", kGpuName, g_pme ? "PME" : "direct Ewald");
+            runCellLists();
+            std::printf("%s: %d failure(s)\n", g_failures ? "FAILED" : "PASSED", g_failures);
+            return g_failures ? 1 : 0;
+#endif
         }
         if (std::strcmp(argv[i], "--diag") == 0) {
             diag();

@@ -1355,6 +1355,7 @@ struct GfnffEwaldGPU::Impl {
     // cell list of the candidate search (Dec 17 2026)
     bool use_cells = true;
     int3 ncells { 0, 0, 0 };   ///< 0: all-pairs search
+    long skew_cell_builds = 0, skew_allpairs_builds = 0;   ///< searchInfo() (tests, Dec 23, 2026)
     DevBuf<int> cid, cid_sorted, atom_id, atom_sorted, cell_start, nbr_raw;
     DevBuf<unsigned char> sort_tmp;
     DevBuf<double> pos, alp, K, dK, re[3], im[3], kw, S, Sw, x, y, part, e_atom, v_atom, g, kitems, sums;
@@ -1429,6 +1430,18 @@ bool GfnffEwaldGPU::configurePme(bool on, double spacing, int order)
 
 std::string GfnffEwaldGPU::lastError() const { return m->err; }
 double GfnffEwaldGPU::lastPrepareMs() const { return m->last_prepare_ms; }
+
+GfnffEwaldGPU::SearchInfo GfnffEwaldGPU::searchInfo() const
+{
+    SearchInfo r;
+    r.skew = m->skew;
+    r.cells[0] = m->ncells.x;
+    r.cells[1] = m->ncells.y;
+    r.cells[2] = m->ncells.z;
+    r.skew_cell_builds = m->skew_cell_builds;
+    r.skew_allpairs_builds = m->skew_allpairs_builds;
+    return r;
+}
 
 // Claude Generated (Nov 2026, A2/S3): pair list, kernel values and phase table of this geometry on the device
 bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::MatrixXd& positions, const Eigen::VectorXd& alp)
@@ -1599,6 +1612,7 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
         const int3 nc = make_int3(static_cast<int>(I.sk_width[0] / edge), static_cast<int>(I.sk_width[1] / edge),
                                   static_cast<int>(I.sk_width[2] / edge));
         I.ncells = I.use_cells && nc.x >= 3 && nc.y >= 3 && nc.z >= 3 ? nc : make_int3(0, 0, 0);
+        ++(I.ncells.x > 0 ? I.skew_cell_builds : I.skew_allpairs_builds);
     } else {   // cells of edge >= r_cut + margin; fewer than three along an axis: all-pairs search
         const double edge = par.r_cut + 0.10;
         const int3 nc = make_int3(static_cast<int>(cell.L[0] / edge), static_cast<int>(cell.L[1] / edge), static_cast<int>(cell.L[2] / edge));

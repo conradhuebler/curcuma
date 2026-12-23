@@ -773,6 +773,11 @@ add_test(NAME gfnff_gpu_pbc_triclinic COMMAND test_gfnff_gpu_pbc_triclinic WORKI
 set_tests_properties(gfnff_gpu_pbc_triclinic PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
 add_test(NAME gfnff_gpu_pbc_triclinic_pme COMMAND test_gfnff_gpu_pbc_triclinic --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_pbc_triclinic_pme PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+# Dec 23, 2026 (G7): the skewed cell lists of stage 6 (>= 3 search cells per axis), CUDA only (search counters)
+add_test(NAME gfnff_gpu_pbc_triclinic_cells COMMAND test_gfnff_gpu_pbc_triclinic --cells WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_triclinic_cells PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+add_test(NAME gfnff_gpu_pbc_triclinic_cells_pme COMMAND test_gfnff_gpu_pbc_triclinic --cells --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(gfnff_gpu_pbc_triclinic_cells_pme PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
 # Claude Generated (Dec 2026, triclinic stage 4c): the same source with the HIP method class and GfnffEwaldHip; 77 without a HIP device.
 if(USE_ROCM)
     add_executable(test_gfnff_rocm_pbc_triclinic unit/test_gfnff_gpu_pbc_triclinic.cpp)
