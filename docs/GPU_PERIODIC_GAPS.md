@@ -23,7 +23,9 @@ Skewed (triclinic) cells, GFN-FF (Dec 22, 2026, 🤖, ⚙️ one RTX 5090): the 
 skew copies of the device Ewald/PME kernels, full 3 x 3 virial; CPU = CUDA to 1e-12, FD and strain gates, SASS of the former kernels
 unchanged); ROCm carries the same code, never compiled or run, refused unless `-gfnff.dev_rocm_triclinic true`; MD and isotropic NPT
 with a skewed cell run on the CPU and the CUDA hybrid since Dec 23, 2026 (stage 5, CPU = CUDA to 1e-12 over 30-40 steps,
-one RTX 5090); ROCm MD/NPT in skewed cells never run: [GFNFF_TRICLINIC.md](GFNFF_TRICLINIC.md).
+one RTX 5090); ROCm MD/NPT in skewed cells never run: [GFNFF_TRICLINIC.md](GFNFF_TRICLINIC.md). Skewed-cell step time (stage 6, Dec 23,
+2026, CUDA): fractional cell lists and FP32 pre-screens for the H-bond detection and the Ewald pair search bring an 8232-atom skewed water
+cell from 74.8 to 40.4 ms (box 39.0) and with PME from 53.1 to 16.2 ms (box 17.4), results bitwise unchanged; the ROCm mirror is not compiled.
 
 Since A1 (Nov 23, 2026) GFN-FF NPT runs on CUDA through the S2 hybrid, since A2/S3 (Nov 23, 2026) with the Ewald sum and
 the EEQ operator on the device; what is left for GFN-FF on CUDA is speed (forced list rebuilds after each barostat step, the

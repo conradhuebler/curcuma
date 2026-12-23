@@ -63,10 +63,11 @@ input cell; only the engine works in the reduced cell.
   skewed or reduced; an orthorhombic cell with `M = I` keeps the former upload. D4 tail volume `|det A|`. The D4 pair list of a skewed cell
   comes from the host generator (exact minimum image beyond `w_min/2`) when a backend's trait `skew_d4_pairs_on_device` is `false`; on ROCm and, since Dec 23, 2026, on CUDA (`true`, G6 below: bitwise equal to the host list on three cells, one RTX 5090, n = 1) the device builder runs. ROCm measurement: two water boxes in an 80/85/75 deg cell (1536 atoms, `w_min/2` = 22.8 Bohr below the pair-generation radius 32.8 Bohr; 8232 atoms), `-sp`, one RX 9060 XT, n = 1 cell shape: energy equal to the host list on all printed digits, gradient 1 of 4608 / 24696 components differs, by 4.2e-16 Eh/A; wall time of the 8232-atom `-sp` 8.85 s (3 runs) against 12.5 to 13.1 s (3 runs) with the host list. A skewed cell needs `coulomb_ewald
   true` (the S1 minimum-image Coulomb would be wrong beyond `w_min/2`). Without `gpu_periodic` the counted CPU fallback of boxes applies.
-- **Local terms**: the device `applyMIC` is already the general rounding of `A`, `Ainv`; float pre-filters and the HB/CN/repulsion cell lists
-  are off for a non-diagonal lattice (`FFWorkspaceGPU::setUnitCell`), so skewed cells take the all-pairs builders.
-- **Device Ewald** (`cuda/ewald_gpu.cu`): copies of the cell-dependent kernels with suffix `_skew` (`SkewArgs`: A, Ainv, r_cut^2): exact FP64
-  all-pairs pair search, `PBCUtils::minimumImageKernel`, fractional phases `s = Ainv r`, PME weights `u = K_a s_a`, PME k = 2 pi Ainv^T m,
+- **Local terms**: the device `applyMIC` is already the general rounding of `A`, `Ainv`; the orthorhombic float pre-filters and the
+  CN/repulsion cell lists are off for a non-diagonal lattice (`FFWorkspaceGPU::setUnitCell`); the H-bond detection has its own skewed
+  cell lists and pre-screen since stage 6 (section "GPU performance").
+- **Device Ewald** (`cuda/ewald_gpu.cu`): copies of the cell-dependent kernels with suffix `_skew` (`SkewArgs`: A, Ainv, r_cut^2): pair search
+  with an exact FP64 test (since stage 6 behind a fractional cell list and an FP32 pre-screen), `PBCUtils::minimumImageKernel`, fractional phases `s = Ainv r`, PME weights `u = K_a s_a`, PME k = 2 pi Ainv^T m,
   PME gather through Ainv, and `k_ew_kpass_grad_skew`. The orthorhombic kernels are unchanged: normalised SASS of all 715 former functions
   of `libcurcuma_cuda.so` identical to `2e715ac9`, 12 new functions.
 - **Defect found by the strong-skew cell**: `k_ew_kpass<true>` shares k_x, k_y over a structure-factor group (same n_x, n_y, consecutive
@@ -117,6 +118,68 @@ the PASS lines of G1/G2 (four cells, one run each): Ewald energy 9.2e-13 Eh, gra
 gradient 5.4e-13 Eh/A, virial 1.5e-11 Eh, charges 1.6e-12 e (limits as in the table). G3 FD: 3.3e-9 (Ewald), 3.7e-9 Eh/A (PME); G4 virial vs strain FD
 relative 1.8e-9 to 4.1e-7 (limit 1e-6); G5 bitwise (two instances). No GPU fallback counted. The negative control is the failed first PME run
 (`k_pme_mul` on the skewed mesh, see above); no further control was made on ROCm.
+
+## GPU performance (stage 6, Dec 23, 2026)
+
+Water lattices of equal atom count in a cube and in an 80/85/75 deg cell (box edge 3.4 A per molecule), 300 K MD, dt 0.5 fs, D4 radius
+20 Bohr, `hb_update_force_every 1`, one RTX 5090, 24 threads. Profile: CUPTI activity trace (scratch injection library, no Nsight on the
+machine), kernel time per step = (120-step run - 20-step run) / 100.
+
+Profile before the change, 8232 atoms, ms per step:
+
+| Kernel or phase | box, direct | skew, direct | box, PME | skew, PME |
+|---|---|---|---|---|
+| wall time per step | 37.9 | 75.0 | 17.6 | 53.3 |
+| sum of GPU kernels and copies | 33.4 | 68.9 | 11.9 | 47.0 |
+| H-bond detection (`k_hb_detect_pbc`) | 2.7 | 32.3 | 2.7 | 32.3 |
+| H-bond AB pairs (cells / all pairs) | 0.16 | 1.0 | 0.16 | 1.0 |
+| Ewald pair search (cells + row sort / FP64 all pairs) | 0.5 | 5.8 | 0.2 | 5.8 |
+| Ewald reciprocal and real-space kernels, D4, bonded, FFT | unchanged between box and skew (within 0.1 ms per kernel) | | | |
+
+Cause: a skewed cell switched off the float minimum-image pre-filters (they used the box edges), so every AB pair of the H-bond detection
+tested all 5488 HB hydrogens in FP64 (the RTX 5090 runs FP64 at 1/64 of FP32), and the Ewald pair search tested all N^2 pairs in FP64.
+Hypotheses not confirmed: PME spreading/gather/mesh (equal within 0.1 ms), host work per step (equal within the phase-timer resolution).
+
+Changes (skewed cells only; box kernels untouched, normalised SASS of all 727 former functions identical):
+- H-bond detection: cell lists in wrapped fractional coordinates of the reduced cell (`k_hb_cell_id_skew`, `k_hb_ab_pairs_cells_skew`,
+  `k_hb_hnb_cells_skew`), n_a = floor(w_a / edge) >= 3; a pair within the radius r has |s_a(d)| <= r / w_a < 1 / n_a, so the 27 neighbour
+  cells hold it. FP32 pre-screen (`HbSkewF`): wrapped fractional floats, d = A (ds - rint(ds)), threshold thr2 + 8 delta sqrt(thr2) + 1e-4
+  thr2 with delta = sqrt(3) max_c sum_a |A_ca| 3e-7 (float error bound of d), a component within 1e-6 of ds = 1/2 is never rejected.
+  `k_hb_detect_skew` (`hb_detect_body<true, true>`) applies the pre-screen before the FP64 tests and takes the float strength decision
+  (1 % band, as for boxes) from the FP64 minimum-image r^2 of the triple.
+- Ewald pair search: the same fractional cell list (`k_ew_cell_id_skew`, `k_ew_cells_skew`, edge r_cut + 0.10 Bohr) and FP32 pre-screen
+  (`SkewF`, rcf2 = (r_cut + 0.05 + 4 delta)^2) in front of the exact FP64 test, also in the all-pairs kernels (cells with n_a < 3); the rows are
+  sorted afterwards, so the pair list equals the former list entry by entry.
+
+Profile after, 8232 atoms: H-bond detection 2.05 ms + hydrogen lists 0.62 ms + AB pairs 0.17 ms; Ewald search 2.0 ms (direct) / 0.85 ms (PME);
+GPU sum 34.4 (direct) / 11.5 (PME) ms per step.
+
+MD step time (ms, median of 3, `perf.py` of the session; reference build of `1186ef83` and the new build run back to back):
+
+| Atoms | Case | box | skew before | skew after |
+|---|---|---|---|---|
+| 1536 | direct Ewald | 5.8 | 7.7 | 5.6 |
+| 1536 | PME | 4.2 | 6.0 | 3.9 |
+| 8232 | direct Ewald | 39.0 | 74.8 | 40.4 |
+| 8232 | PME | 17.4 | 53.1 | 16.2 |
+| 17496 | direct Ewald | 104.3 | 243.9 | 108.0 |
+| 17496 | PME | 36.7 | 177.5 | 37.0 |
+
+Checks (n = 1 per case, one RTX 5090):
+- Skewed results bitwise equal to the former all-pairs path (md5 of the `-dump_gradient` file, of `.md.csv` and `.diag.jsonl`): 16 of 16 cases
+  (1536, 8232 atoms 80/85/75 deg, 8232 atoms 70/100/110 deg, 17496 atoms; direct and PME; 40-step NVE and C-rescale NPT at 1536 and 8232).
+- CPU vs CUDA on the same cells (unchanged, since bitwise equal): energy 1.9e-12 to 6.6e-11 Eh (|E| up to 1.97e3 Eh), gradient 2.5e-14 to
+  1.3e-12 Eh/A.
+- Negative controls (made, shown to differ from the reference, reverted): Ewald cell edge 0.6 r_cut: energy 1.2e-4 to 1.6e-3 Eh; Ewald FP32
+  threshold (0.9 r_cut)^2: 4e-6 to 1.5e-5 Eh; H-bond cell edge 0.6 sqrt(thr): 4.6e-2 to 7.7e-2 Eh; H-bond FP32 threshold 0.8 thr2: 9e-3 to
+  1.9e-2 Eh.
+- Box path: gate B CPU 23/23 and CUDA 14/14 md5 identical to `1186ef83`; ctest `-R "pbc|ewald|^gfnff_|pme|cell_geometry|method_catalog|cif|gpu|triclinic"`
+  630 of 632 passed in parallel (two native-QM GPU tests that pass alone), `-L structinv -R gfnff` 80 of 80.
+- ROCm: the same changes mirrored in `rocm/gfnff_rocm.hip` (copy `k_hb_detect_rows_skew` of the periodic row kernel, fractional
+  `k_pcell_count_skew`) and `rocm/ewald_hip.hip` (same `> 27` cells rule as for boxes), NOT COMPILED and never run.
+
+Left: Ewald pair search with three cells per axis still tests the whole box in FP32 (about 1.5 ms per step at 8232 atoms, direct sum);
+the CPU skew path stays about 10 % slower than a box (general minimum image, not addressed).
 
 ## MD and NPT (stage 5, Dec 23, 2026)
 
@@ -290,8 +353,12 @@ CPU 16 threads 1.15-1.17 s before, 1.14-1.15 s after; CUDA 0.65-0.76 s before, 0
 ## Not tested / not implemented
 
 - Vulkan: no GFN-FF backend.
-- CUDA: one GPU (RTX 5090), constructed cells below 400 atoms; the cell lists and the multi-GPU EEQ split were not
-  run with a skewed cell (the first three are off for it by construction); large skewed systems and timing of the skewed GPU path not measured.
+- CUDA: one GPU (RTX 5090), ctests on constructed cells below 400 atoms; the CN/repulsion cell lists and the multi-GPU EEQ split were not
+  run with a skewed cell (the cell lists are off for it by construction). Stage 6 (skewed H-bond/Ewald cell lists and pre-screens): water
+  lattices of 1536 to 17496 atoms in two cell shapes only, bitwise equal to the former all-pairs path; no ctest uses more than two cells
+  per axis, so the skewed cell lists are covered by the CLI comparison of stage 6, not by a ctest.
+- ROCm stage 6 mirror (`rocm/gfnff_rocm.hip`, `rocm/ewald_hip.hip`): NOT COMPILED (no hipcc on the CUDA machine) and never run; build and
+  run the stage-6 checks on the AMD machine before relying on it.
 - MD and NPT in skewed cells (stage 5): constructed water cells only (lattice starts, 2 ps at most in a test, one 5 ps demo), no
   liquid equilibrium property compared with a box beyond the drift; ROCm run on constructed cells with the CUDA test; restart of a cell with a
   reduction tie re-reduces (M not in the restart file; with `pme` the mesh may differ at the PME discretisation level); restart
