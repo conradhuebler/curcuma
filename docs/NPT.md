@@ -11,7 +11,9 @@ pressure (since Nov 23, 2026 also the GFN-FF CUDA hybrid, `-gpu cuda -gfnff.gpu_
 A1-GPU; since Nov 24, 2026 the ROCm hybrid, `-gpu rocm -gfnff.gpu_periodic true`, [ROCM_PARITY_B2.md](ROCM_PARITY_B2.md):
 1728 H2O, 100 steps Berendsen, CPU = ROCm in every status column, one RX 9060 XT; C-rescale and long runs not run on ROCm). Every `pcoupl_interval` steps the cell edges and **every atom position** are scaled by the same factor mu
 (atomic scaling, consistent with the atomic virial of N1); the pressure used is the full instantaneous pressure of the
-step just finished, `P = (2 Ekin + tr Xi) / (3 V)`. Isotropic only; cubic and orthorhombic cells (scaled uniformly).
+step just finished, `P = (2 Ekin + tr Xi) / (3 V)`: the scalar pressure is the trace/3 of the full 3x3 virial tensor
+(shear components enter no coupling). Isotropic only: cubic, orthorhombic and, since Dec 23, 2026, skewed (triclinic)
+GFN-FF cells on the CPU and the CUDA hybrid, all scaled uniformly (section "Skewed cells" below).
 
 | parameter (module `simplemd`) | default | meaning |
 |---|---|---|
@@ -100,6 +102,22 @@ XB radius are absolute already. For the 432-water boxes of the W1 project (L0 = 
 at step ...; restart written: <basename>.npt_limit.json` holding the last valid state (`StopReason::CellLimit`, exit
 after `finalizeRun`). Larger boxes with the same water density are limited the same way (same absolute radii), i.e.
 by a density gain of 12.9 % at 432 waters and more at larger boxes.
+
+## Skewed cells (Dec 23, 2026, 🤖, ⚙️; [GFNFF_TRICLINIC.md](GFNFF_TRICLINIC.md) stage 5)
+
+- Isotropic scaling `cell -> mu cell` keeps angles and edge ratios (measured: 2e-14 deg, 9e-16 over 30 couplings), so the
+  reduced engine cell `A_red = A_user M` stays reduced: `GFNFF::updateCell` applies the stored `M`
+  (`rescaleCellGeometry`), it never re-reduces during a run. A re-reduction at a reduction tie switches the PME mesh basis
+  (3.9e-9 Eh in the test cell, ctest `pbc_md_triclinic` U-tie).
+- Limit: every cutoff below `w_min/2` of the reduced cell (smallest perpendicular width); the `NPT: cell shrank below the
+  cutoff limit` message reports `w_min` for a skewed cell (`L_min` for a box). D4, Ewald r_cut and the HB/XB radii are
+  frozen as for boxes; every pair list and the D4 list (host-built for skewed cells, also on CUDA) are rebuilt after every
+  cell change, so no skin argument crosses a cell change.
+- PME mesh: `K_a = fftSize(ceil(|a_a| / pme_spacing))` along the reduced vectors, re-evaluated at every cell change (as
+  for boxes); a step in `K_a` changes the PME discretisation error, not the basis. Ewald alpha, r_cut and k_max stay
+  at their set-up values; the k vectors follow the cell.
+- Anisotropic or shape-changing barostat names are refused; a rect wall (also `wall_potential pbc`) with a skewed cell is
+  refused (axis-aligned container).
 
 ## Refused
 

@@ -1,11 +1,11 @@
 # GFN-FF with skewed (triclinic) periodic cells
 
-Status: 🤖 AI-generated, ⚙️ machine-tested on constructed water/caffeine cells, CPU and CUDA (one RTX 5090, one machine, 24 threads);
+Status: 🤖 AI-generated, ⚙️ machine-tested on constructed water/caffeine cells (single points to MD and isotropic NPT), CPU and CUDA (one RTX 5090, one machine, 24 threads);
 the ROCm code for skewed cells was written but never compiled or run.
 Human production testing pending. Plan and decisions: [GFNFF_TRICLINIC_PLAN_2026-12.md](GFNFF_TRICLINIC_PLAN_2026-12.md); analysis:
 [GFNFF_TRICLINIC_ANALYSIS_2026-12.md](GFNFF_TRICLINIC_ANALYSIS_2026-12.md).
 
-## What works (Dec 22, 2026)
+## What works (Dec 23, 2026)
 
 | Stage | Content | State |
 |---|---|---|
@@ -15,7 +15,7 @@ Human production testing pending. Plan and decisions: [GFNFF_TRICLINIC_PLAN_2026
 | 2 | CPU Ewald Coulomb, periodic EEQ (dense and matrix-free), virial | done (default `coulomb_ewald true` works) |
 | 3 | CPU PME (`-gfnff.pme true`) | done |
 | 4 | GPU: CUDA hybrid (`-gpu cuda -gfnff.gpu_periodic true`), device Ewald, PME, virial | done for CUDA; ROCm written, never compiled or run, refused unless `-gfnff.dev_rocm_triclinic true`; Vulkan has no GFN-FF |
-| 5 | MD, pressure, NPT | not implemented: `-md` with a skewed GFN-FF cell is an error |
+| 5 | MD (NVE/NVT), pressure, isotropic NPT (Berendsen, C-rescale) | done for CPU and CUDA (section "MD and NPT"); ROCm through the shared wrapper code, never compiled |
 
 Input: `unitcell a b c alpha beta gamma` on the XYZ comment line (Angstrom, degrees) or a CIF. Atoms, trajectory and restart keep the
 input cell; only the engine works in the reduced cell.
@@ -78,7 +78,7 @@ input cell; only the engine works in the reduced cell.
   `setUnitCell` ortho test match CUDA by reading, not by a run.
 - No plugin ABI change (no interface or shared class layout change; `engineCellBohr()` is an inline accessor).
 
-ctest `gfnff_gpu_pbc_triclinic` and `gfnff_gpu_pbc_triclinic_pme` (`test_cases/unit/test_gfnff_gpu_pbc_triclinic.cpp`, label `gpu`, 77
+ctest `gfnff_gpu_pbc_triclinic` and `gfnff_gpu_pbc_triclinic_pme` (stage 4) (`test_cases/unit/test_gfnff_gpu_pbc_triclinic.cpp`, label `gpu`, 77
 without CUDA), RTX 5090. Cells (Bohr): mild 52/54/56, 78/82/68 deg (384 atoms); strong (48,0,0),(76.8,50,0),(0,0,48), reduced by b - 2a (324
 atoms); the mild cell given as (a, b, c + a); a charged mild cell with one H3O+ (334 atoms, neutralising background). Ewald alpha 0.32, r_cut
 19, tolerance 1e-14; PME spacing 1 Bohr, order 6.
@@ -105,6 +105,68 @@ atoms); the mild cell given as (a, b, c + a); a charged mild cell with one H3O+ 
   off-diagonal terms of the skew PME reciprocal virial dropped: Xi_xy, Xi_xz, Xi_yz FAIL (4.4e-2, 4.4e-4, 3.1e-2 Eh), the rest passes.
   The k_ew_kpass defect above was a third, unplanned one (G1 strong cell, 3.4e-2 Eh/A).
 - `--diag` prints the strong-cell diagnosis (device vs host Ewald, FD at the worst atom); `--g3box` the orthorhombic FD control.
+
+## MD and NPT (stage 5, Dec 23, 2026)
+
+- `SimpleMD` accepts skewed GFN-FF cells on the CPU and with `-gpu cuda -gfnff.gpu_periodic true` (the stage-1 refusal is gone).
+  Atoms, wrap (whole fragments by their fractional centre of mass, `PBCUtils::wrapFragmentsIntoCell`), trajectory frames
+  (`unitcell a b c alpha beta gamma`, 6 decimals) and restart (`cell`, 9 numbers) carry the user cell; only the engine works in
+  the reduced cell.
+- Barostats: Berendsen and C-rescale scale cell and positions isotropically; the pressure is `P = (2 K + tr Xi)/(3 V)` with the
+  trace of the full 3x3 virial (shear components are computed but enter no coupling). Isotropic scaling keeps the shape, so
+  `GFNFF::updateCell` applies the stored `M` (`rescaleCellGeometry`) and never re-reduces mid-run.
+- PME mesh rule: `K_a = fftSize(ceil(|a_a| / pme_spacing))` along the reduced vectors, re-evaluated at each cell change (as for
+  boxes); M, hence the mesh basis, stays. Ewald alpha, r_cut, k_max stay at their set-up values, the k set follows the cell.
+- Cutoff limit: every cutoff below `w_min/2` of the reduced cell, checked at every cell change (`checkCutoffsAgainstCell`); the
+  abort message reports `w_min`. Pair lists, HB/XB detection and the host-built D4 list are rebuilt after every cell change.
+- Refused: anisotropic or shape-changing barostat names (`aniso*`, `semi*`, `parrinello*`, `mttk`, `flexible`), rect walls
+  (also `wall_potential pbc`) with a skewed cell. Not changed: GPU code (the wrapper uploads `engineCellBohr()` every call).
+
+ctest `pbc_md_triclinic` (CPU), `gfnff_gpu_md_triclinic` (CUDA, 77 without), `pbc_md_triclinic_drift` and
+`gfnff_gpu_md_triclinic_drift` (label `long`), all in `test_cases/unit/test_pbc_md_triclinic.cpp`. Ewald alpha 0.30, r_cut 18 Bohr,
+tolerance 1e-14, D4 radius 20 Bohr, `hb_update_force_every 1`, dt 0.5 fs, seed 7.
+
+| Test | System | Measured | Limit |
+|---|---|---|---|
+| U updated instance vs fresh instance, mu 1.004, (a, b, c + a) input (M != I) | 128 H2O, 52/54/56 Bohr, 78/82/68 deg | Ewald 0 / 0 / 0; PME 7.1e-15 Eh, 1.3e-14 Eh/Bohr, virial 2.0e-14 Eh; M kept | 1e-11, 1e-11, 1e-10 |
+| U cell below w_min/2 | same | refused, message names w_min, instance unchanged | |
+| U-tie reduction tie (a = 50, b = c = 60 Bohr, b.a = -a^2/2, input (a, 2a + b, c)) | 120 H2O, PME | a fresh reduction flips M at mu = 1.000014 (1073 of 2000 scale factors for another tie cell); updated = old basis kept 3.6e-14 Eh; a re-reduction would move the PME energy by 3.9e-9 Eh | 1e-11; > 1e-9 |
+| E1 NVE (a, b, c) vs (a, b, c + a), 40 steps, same start velocities | 128 H2O | positions mod lattice 9.5e-14 A, Epot 9.2e-14 Eh | 1e-8, 1e-9 |
+| E2 NVE skewed cell vs box (Lx, 2Ly, Lz) with two copies, 40 steps | 174 / 348 atoms (caffeine + 50 H2O) | positions of both copies 7.2e-14 A, E_box - 2 E_skew 6.4e-14 Eh | 1e-8 |
+| E2 Berendsen NPT, same construction, 40 couplings | | positions 1.1e-13 A, energy 6.4e-14 Eh, scale factor 6.7e-16 (scale 1.001089 after 40 couplings) | 1e-8, 1e-8, scale 1e-12 |
+| E3 two CPU runs, 4 threads, 40 steps | 128 H2O | bitwise | bitwise |
+| P1 tr Xi vs -dE/d(eps) of an isotropic strain (Richardson, h = 1e-6, updateCell) | 128 H2O | 3.2e-8 relative (Xi_aa - tr/3 up to 0.42 Eh, off-diagonal 6.3e-3 Eh) | 1e-6 |
+| P1 SimpleMD reads tr Xi of the tensor | | 1.4e-14 relative | 1e-9 |
+| P2 shape under Berendsen / C-rescale, 30 couplings every step | 128 H2O | angles 2.1e-14 deg, ratios 6.7e-16, C - s C0 5.5e-16 (CPU and CUDA) | 1e-10, 1e-13, 1e-13 |
+| P3 direction: 512 H2O lattice in 80/85/75 deg, 200 fs CSVR, P_ref = mean of 40 NVE steps (-2559 bar); s = 0.97 / 1.03, 40 couplings with P0 = P_ref | 1536 atoms | Berendsen +4.40 % / -2.75 % volume, C-rescale +4.92 % / -2.23 %; CPU and CUDA identical to the printed digits | sign |
+| P4 collapse (P0 = 2e5 bar) | 1536 atoms | CellLimit after 7 steps at w_min 42.73 Bohr (start 45.47; HB radius 21.21) | |
+| R restart (Berendsen, 20 + 20 steps) | 128 H2O | cell exact; continued run 1.4e-4 Eh, 3.9e-5 A (box control 1.5e-4 Eh, 3.8e-5 A: the 6-decimal restart geometry) | 1e-3, 1e-4 |
+| R last trajectory frame read back by FileIterator | | 2.7e-7 A, same M | 5e-6 |
+| C1 CPU vs CUDA NVE, 40 steps, Ewald / PME | 128 H2O | 3.4e-13 / 2.4e-12 A, 2.5e-13 / 1.9e-12 Eh | 1e-8 |
+| C2 CPU vs CUDA NPT Berendsen / C-rescale, 30 couplings | 1536 atoms | 6.8e-13 / 6.3e-13 A, 5.5e-12 / 5.1e-12 Eh, cell 3.5e-13 / 3.4e-13 A | 1e-7, 1e-7, 1e-9 |
+| C3 two CUDA C-rescale runs | 1536 atoms | bitwise; no GPU fallback counted | bitwise |
+| Drift CPU: 250 fs CSVR, 1 ps NVE, slope of Etot | 512 H2O, skewed vs cube of the same volume | -7.9e-7 vs -8.6e-7 Eh/atom/ps (block s.e. 1.3e-7 / 1.0e-7), rms 1.6e-7 / 1.3e-7 Eh/atom | skew <= cube + 3 s.e. + 1e-7 |
+| Drift CUDA | same | -8.1e-7 vs -8.7e-7 Eh/atom/ps (block s.e. 1.3e-7 / 1.0e-7), rms 1.7e-7 / 1.3e-7 Eh/atom | same |
+
+Negative controls (made, shown to fail, reverted): `updateCell` with a fresh `makeCellGeometry` instead of `rescaleCellGeometry`:
+U-tie FAIL (-3.85e-9 Eh); SimpleMD pressure from `3 Xi_xx` instead of `tr Xi`: P1 FAIL (8.9e-2 relative). Both pass again after the
+revert.
+
+Demo (n = 1 each, CUDA, RTX 5090, not a ctest): the 512-water lattice in the 80/85/75 deg cell and in the cube of the same volume
+(start 1.004 g/cm^3), C-rescale + CSVR (T 300 K, coupling 100 fs, tau_p 1000 fs, every 10 steps), `dispersion_cutoff_bohr 20`, 20 ps
+(5 ps, then a restart). Angles stayed 80/85/75 to the printed 6 decimals. Density: skewed 1.004 -> 1.045 (2.3 ps) -> 1.027 +- 0.005,
+cube 1.004 -> 1.127 (2.3 ps) -> 1.040 +- 0.003 (mean over 10-20 ps, block standard error of four 2.5 ps blocks, which understates the
+correlation); the last 2 ps still drift (-0.021 and -0.007 g/cm^3/ps). The two lattice starts relax differently and neither run is
+equilibrated, so the 1.3 % difference is not a statement about the cell shape; the exact equivalence evidence is E2 (NPT supercell).
+5 ps took 136 s. With the default D4 radius (frozen at the start, 15 % density margin) the cube run stopped at 0.46 ps with CellLimit
+(density 1.153), the skewed one ran 5 ps (mean 1.048, standard deviation 0.004 over 3-5 ps).
+
+Gate B against `7ba91cf1` (worktree build with the options of `release/`): CPU 23/23 identical (7 structures and two boxes at 1 and 16
+threads; MD NVE, NPT crescale, NPT Berendsen, PME NVE, PME NPT crescale: `.md.csv` and `.diag.jsonl`), CUDA 14/14 identical
+(the same `-sp` set at 1 thread and all five MD cases; the gate script's note that the barostat refuses a GPU energy was out of date).
+No kernel or engine source changed in stage 5. Timing, 512-water cube, 500 NVE steps, wall clock including start-up, three
+interleaved runs each: CPU 16 threads 9.38 s (stage 5) vs 9.40 s (`7ba91cf1`), CUDA 2.57 vs 2.58 s; differences within the spread
+of the runs (0.1 s CPU, 0.03 s CUDA).
 
 ## Tests (stage 1)
 
@@ -214,7 +276,12 @@ CPU 16 threads 1.15-1.17 s before, 1.14-1.15 s after; CUDA 0.65-0.76 s before, 0
 - ROCm with a skewed cell: code written, never compiled or run; refused unless `-gfnff.dev_rocm_triclinic true`. Vulkan: no GFN-FF backend.
 - CUDA: one GPU (RTX 5090), constructed cells below 400 atoms; the device D4 list builder, the cell lists and the multi-GPU EEQ split were not
   run with a skewed cell (the first three are off for it by construction); large skewed systems and timing of the skewed GPU path not measured.
-- MD, pressure, barostat with a skewed GFN-FF cell: refused in `SimpleMD` (stage 5), CPU and GPU (`EnergyCalculator::hasSkewedGfnffCell`). The virial itself is tested (T7), `updateCell` with a skewed cell is not.
+- MD and NPT in skewed cells (stage 5): constructed water cells only (lattice starts, 2 ps at most in a test, one 5 ps demo), no
+  liquid equilibrium property compared with a box beyond the drift; ROCm never compiled or run; restart of a cell with a
+  reduction tie re-reduces (M not in the restart file; with `pme` the mesh may differ at the PME discretisation level); restart
+  files keep positions and velocities with 6 decimals (also for boxes); `GetFragments` finds bonds by fractional rounding in the
+  user cell, exact only below half the user cell's smallest width (an extremely non-reduced input basis was not run); NPT with
+  RATTLE, charged skewed cells, `topology_mode react` not run.
 - BATM (and ATM) use plain distances in every cell shape: a molecule torn across a face changes BATM (1.8e-3 Eh for 8 wrapped
   coordinates in T5); whole-fragment wraps keep it right. Pre-existing for orthorhombic cells, out of scope of the plan.
 - Charged skewed cells: one cell with one H3O+ (G1, CPU = CUDA); not otherwise checked. The matrix-free pcg EEQ was run once by CLI (375 atoms, 78/82/68 deg,

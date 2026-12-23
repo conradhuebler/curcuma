@@ -21,8 +21,9 @@ machine), then the ROCm gaps on a machine with a ROCm GPU. A gap is closed only 
 
 Skewed (triclinic) cells, GFN-FF (Dec 22, 2026, 🤖, ⚙️ one RTX 5090): the CUDA hybrid runs them (reduced engine cell on the device,
 skew copies of the device Ewald/PME kernels, full 3 x 3 virial; CPU = CUDA to 1e-12, FD and strain gates, SASS of the former kernels
-unchanged); ROCm carries the same code, never compiled or run, refused unless `-gfnff.dev_rocm_triclinic true`; MD/NPT with a skewed
-cell is refused on every backend (stage 5): [GFNFF_TRICLINIC.md](GFNFF_TRICLINIC.md).
+unchanged); ROCm carries the same code, never compiled or run, refused unless `-gfnff.dev_rocm_triclinic true`; MD and isotropic NPT
+with a skewed cell run on the CPU and the CUDA hybrid since Dec 23, 2026 (stage 5, CPU = CUDA to 1e-12 over 30-40 steps,
+one RTX 5090); ROCm MD/NPT in skewed cells never run: [GFNFF_TRICLINIC.md](GFNFF_TRICLINIC.md).
 
 Since A1 (Nov 23, 2026) GFN-FF NPT runs on CUDA through the S2 hybrid, since A2/S3 (Nov 23, 2026) with the Ewald sum and
 the EEQ operator on the device; what is left for GFN-FF on CUDA is speed (forced list rebuilds after each barostat step, the
