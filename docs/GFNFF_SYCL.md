@@ -48,8 +48,8 @@ Wall time per MD step from the difference of a 600- and a 100-step run (7320 ato
 
 | Matrix | before the tuning | after |
 |---|---|---|
-| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 15.1 ms (n = 1) |
-| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 12.3-12.4 ms |
+| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 14.0-14.2 ms |
+| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 11.3 ms |
 
 "Before" already contains the first tuned pair kernels. The CPU needs 145 ms. README numbers for this system: RTX 5090 9.9 ms,
 RTX 5080 16.4 ms, Radeon 25.0 ms, RTX A4500 39.1 ms; how they were measured is not recorded, so the comparison is approximate.
@@ -59,8 +59,8 @@ Kernel times per step (each launch waited for, FP64), first version against tune
 | Kernel | before | after | change |
 |---|---|---|---|
 | Coulomb tiles | 4.7 ms | 1.1 ms | far pairs in FP32 pairs, near pairs evaluated together, constants kept in registers, far forces summed per sub-group without atomics |
-| D4 dispersion | 4.5 ms | 2.3 ms | pairs within the cutoff collected into full groups of 32, fewer FP64 operations, reordered tables |
-| Repulsion | 2.3 ms | 0.5 ms | gradient of atom i added once per sub-group |
+| D4 dispersion | 4.5 ms | 1.4 ms | forces on j in separate x, y, z arrays, pairs within the cutoff collected into full groups of 32, fewer FP64 operations, reordered tables |
+| Repulsion | 2.3 ms | 0.34 ms | gradient of atom i added once per sub-group, forces on j in separate arrays |
 | Repulsion list | 1.8 ms | below 0.2 ms | row by row, as with a cell |
 | EEQ matrix | 1.7 ms | FP32 storage: 0.44 ms | near elements evaluated together, FP32 pairs |
 | EEQ products | 7.1 ms | 7.0 ms (FP32: 4.0) | limited by the memory bandwidth, about 540 GB/s |
@@ -127,6 +127,16 @@ systems equal to the CPU in the printed energies; mean MD energy within 1.1e-12 
 equal to it. Cost by doubling each part: distance 0.23 ms, sums on i 0.24, sums on j 0.26, near pairs 0.04. Slower, dropped:
 j atoms rotated through registers instead of local memory (2.71 ms).
 
+D4 and repulsion, forces on the atoms j (kernel sum 11.47 -> 10.45 ms per step). Doubling each part of the D4 kernel showed that
+the three force atomics limited it (+2.2 ms; damping, C6 sums and the dE/dCN atomic +0.14 to +0.18 each), not FP64 arithmetic as
+assumed before. The lanes of a sub-group update neighbouring atoms, and with x, y, z interleaved their targets are spread over
+three times as many cache lines. The forces now go to three separate arrays and are added to the gradient by a small kernel;
+integer sums, so the gradient has the same bits. D4 2.29 -> 1.54 ms, non-bonded repulsion 0.51 -> 0.34. D4 damping in FP32 pairs
+and range test in FP32: 1.54 -> 1.42. No gain: row of C6 references in local memory, parallel table reads. Checked: 119
+structures `-sp` against the CPU (energy equal as printed, gradient within 1.63e-13 Eh/A), MD of six systems equal to the CPU in
+the printed energies; 7320 atoms in a cell: single-point gradient within 8.4e-16 Eh/A of the version before, mean energy of 25
+MD steps within 2.5e-11 Eh (without a cell 6e-13).
+
 ## Candidates for CUDA and ROCm
 
 What made the SYCL kernels faster and is not specific to Intel GPUs. **None of it has been tried on CUDA or ROCm**; the gains
@@ -145,6 +155,8 @@ throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same b
 | CG: several loads in flight in `k_eeq_free_reduce` and `k_li_csr_spmv` | together about -0.2 ms | yes | the same kernels; ROCm `k_li_csr_spmv_hip` |
 | EEQ matrix in FP32 storage: distance and 1/r in FP32 pairs (`xe_diff`, `xe_norm2`, `xe_rsqrt_pair`) instead of FP64 | 0.60 -> 0.44 ms per build | 1 of 26.8 million elements differs by one ulp | `k_eeq_build_matrix_f32_tiles`, `_f32`. Candidate also for GeForce (FP64 at 1/64 of FP32). No fast-math flags allowed |
 | Coulomb far pairs in FP32 pairs (`xe_mul`, `xe_add`), tile sums in FP64 | 1.52 -> 1.08 ms | no, about 1e-12 Eh at 7320 atoms | `k_coulomb_tiles`, `k_coulomb_tiles_fast_hip` |
+| Forces on j in three separate arrays, added to the gradient at the end, instead of atomics on x, y, z interleaved | D4 2.29 -> 1.54 ms, repulsion 0.51 -> 0.34 | yes | every pair kernel with `add_grad(grad, j, ..)`: `k_dispersion_compact_rows`, `k_repulsion`; **try first**, measure per card |
+| D4 damping terms in FP32 pairs, range test in FP32 | 1.54 -> 1.42 ms | no, rounding | `k_dispersion_compact_rows` |
 | All-pairs list kernels: one row per warp instead of one pair per thread (no FP64 root and 64-bit loop to find i, j), one atomic per 32 pairs | CN lists 4.4 -> 0.8 ms, donor-acceptor pairs 1.35 -> 0.2 ms per rebuild | yes | `k_generate_cn_pairs_count`, `_write`, `k_hb_ab_pairs`, without a cell |
 | Repulsion list: bond keys of row i looked up once, then a few comparisons instead of a binary search per pair | 1.14 -> 0.90 ms per rebuild | yes | `k_rep_rows_count`, `k_rep_rows_build` |
 | Local inverse: threads per block | 7.4 -> 5.9 ms per build | yes | CUDA: measure with `-gfnff.dev_li_threads`; ROCm: `LI_THREADS_HIP` |

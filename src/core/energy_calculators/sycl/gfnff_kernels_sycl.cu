@@ -8,21 +8,11 @@
  * (at your option) any later version.
  *
  * Claude Generated (Dec 2026): SYCL versions of kernels of ff_methods/cuda/gfnff_kernels.cu and eeq_solver_gpu.cu, same arguments, formulas,
- * cutoffs and fixed-point sums, FP64 throughout. scripts/cuda2sycl.py starts them in place of the CUDA kernel (SYCL_KERNELS
+ * cutoffs and fixed-point sums; FP64 or FP32 pairs (XePair, about 46 bits). scripts/cuda2sycl.py starts them in place of the CUDA kernel (SYCL_KERNELS
  * there). A change of a formula in gfnff_kernels.cu must be repeated here; ctest -L sycl compares with the CPU.
  * Why separate: device_global constants are read again in every loop pass (they cannot be kept in a register across an
  * atomic), FP64 sqrt and division are slow against fma, and one lane in a rare branch stalls the other 31.
  */
-
-/// 1/x for x in the FP32 range: FP32 estimate and one third-order step (relative error of the order of 1e-16).
-__device__ __forceinline__ double xe_rcp(double x)
-{
-    const float f = static_cast<float>(x);
-    if (!(f > 1e-30f && f < 1e30f)) return 1.0 / x;
-    const double y = static_cast<double>(sycl::native::recip(f));
-    const double e = fma(-x, y, 1.0);
-    return fma(y, fma(e, e, e), y);
-}
 
 /// rsqrt() without its range test (two FP64 comparisons), for r^2 of pairs known to be apart: 1e-30 < x < 1e30. Same bits.
 __device__ __forceinline__ double xe_rsqrt(double x)
@@ -96,6 +86,18 @@ __device__ __forceinline__ void xe_add(XePair& a, XePair b)
     const float s = a.h + b.h, t = s - a.h;
     a.l += ((a.h - (s - t)) + (b.h - t)) + b.l;
     a.h = s;
+}
+/// 1/a for a in the FP32 range.
+__device__ __forceinline__ XePair xe_rcp_pair(XePair a)
+{
+    const float y = sycl::native::recip(a.h), e = sycl::fma(-a.h, y, 1.f) - a.l * y;
+    return { y, y * sycl::fma(e, e, e) };
+}
+/// a times a power of two or a small integer; exact up to the last bit of h, whose rounding error goes to l.
+__device__ __forceinline__ XePair xe_scale(XePair a, float f)
+{
+    const float p = a.h * f;
+    return { p, sycl::fma(a.h, f, -p) + a.l * f };
 }
 __device__ __forceinline__ double xe_value(XePair a) { return static_cast<double>(a.h) + static_cast<double>(a.l); }
 
@@ -224,6 +226,20 @@ __global__ void k_coulomb_tiles_sycl(
     blockReduceAddEnergy(local_E, energy);
 }
 
+/// Forces on the atoms j collected as three arrays x[N], y[N], z[N] behind the tables: the lanes of a sub-group update
+/// neighbouring atoms, whose components are neighbours in memory only in this order (atomics on x, y, z interleaved took most
+/// of the kernel time). k_disp_soa_sycl sets them to zero, k_soa_force_add_sycl adds them to the gradient; integer sums, same bits.
+__device__ __forceinline__ size_t xe_disp_force_offset(int N, int nt) { return static_cast<size_t>((nt + 1) * D4_MAX_REF) * N; }
+
+__global__ void k_soa_force_add_sycl(int N, const double* __restrict__ soa, double* __restrict__ grad)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    const unsigned long long* f = reinterpret_cast<const unsigned long long*>(soa);
+    unsigned long long* gu = reinterpret_cast<unsigned long long*>(grad);
+    for (int c = 0; c < 3; ++c) atomicAdd(gu + 3 * a + c, f[static_cast<size_t>(c) * N + a]);
+}
+
 /// W and dgw reordered to [type][reference][atom] and [reference][atom] (dgw behind W; energy only: null, not written): the
 /// lanes of a sub-group read neighbouring atoms j, which are neighbours in memory in this order. Claude Generated (Dec 2026).
 __global__ void k_disp_soa_sycl(int N, int nt, const double* __restrict__ W, const double* __restrict__ dgw, double* __restrict__ soa)
@@ -233,14 +249,15 @@ __global__ void k_disp_soa_sycl(int N, int nt, const double* __restrict__ W, con
     for (int t = 0; t < nt; ++t)
         for (int r = 0; r < D4_MAX_REF; ++r)
             soa[static_cast<size_t>(t * D4_MAX_REF + r) * N + a] = W[(static_cast<size_t>(a) * nt + t) * D4_MAX_REF + r];
+    for (int c = 0; c < 3; ++c) soa[xe_disp_force_offset(N, nt) + static_cast<size_t>(c) * N + a] = 0.0;   // integer 0 as well
     if (!dgw) return;
     for (int r = 0; r < D4_MAX_REF; ++r)
         soa[static_cast<size_t>(nt * D4_MAX_REF + r) * N + a] = dgw[static_cast<size_t>(a) * D4_MAX_REF + r];
 }
 
 /// k_dispersion_compact_rows with W = the tables of k_disp_soa_sycl: data of atom i read once per row; dE/dr / r needs neither r nor a division by it.
-/// FP64 arithmetic limits this kernel (atom tiles and data packed in blocks of four were slower): one reciprocal for both damping
-/// terms, one range test for the three force components, the energy rounded once per thread.
+/// The atomics on the atoms j limit this kernel (forces in separate arrays, see above), then the table reads. Damping terms in
+/// FP32 pairs, one range test for the three force components, the energy rounded once per thread. Atom tiles were slower.
 template <bool GRAD>
 __global__ void k_dispersion_compact_rows_sycl(
     int N, const int* __restrict__ row_off, int n, const int* __restrict__ /*idx_i*/, const int* __restrict__ idx_j,
@@ -258,8 +275,10 @@ __global__ void k_dispersion_compact_rows_sycl(
     const int warps = (gridDim.x * blockDim.x) >> 5;
     const bool pbc = d_has_pbc_dg.get() != 0;
     const double rc2 = r_cut * r_cut;
+    const float rc_lo = static_cast<float>(rc2) * (1.f - 1e-5f), rc_hi = static_cast<float>(rc2) * (1.f + 1e-5f);
     unsigned long long* gu = reinterpret_cast<unsigned long long*>(grad);
     unsigned long long* cu = reinterpret_cast<unsigned long long*>(dEdcn);
+    unsigned long long* fj = reinterpret_cast<unsigned long long*>(const_cast<double*>(W)) + xe_disp_force_offset(N, nt);
     for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
         unsigned long long gi0 = 0, gi1 = 0, gi2 = 0, ci = 0;
         const double xi = cx[i], yi = cy[i], zi = cz[i], zsi = zeta_atom[i];
@@ -283,8 +302,13 @@ __global__ void k_dispersion_compact_rows_sycl(
                     jt = idx_j[tid];
                     double dx = xi - cx[jt], dy = yi - cy[jt], dz = zi - cz[jt];
                     if (pbc) applyMIC(dx, dy, dz);
-                    const double r2 = dx * dx + dy * dy + dz * dz;
-                    in = r2 <= rc2 && r2 >= 1e-20;
+                    const float ax = static_cast<float>(dx), ay = static_cast<float>(dy), az = static_cast<float>(dz);
+                    const float rf = ax * ax + ay * ay + az * az;
+                    in = rf < rc_lo && rf > 1e-18f;
+                    if (!in && rf <= rc_hi) {   // next to the limit (or coincident atoms): decided in FP64
+                        const double r2 = dx * dx + dy * dy + dz * dz;
+                        in = r2 <= rc2 && r2 >= 1e-20;
+                    }
                 }
                 const unsigned m = __ballot_sync(0xffffffffu, in);
                 if (in) q[queued + __popc(m & ((1u << lane) - 1u))] = jt;
@@ -317,18 +341,26 @@ __global__ void k_dispersion_compact_rows_sycl(
                 for (int r = 0; r < nrj; ++r) dji += dgj[static_cast<size_t>(r) * N + j] * Aij[r];
             }
             const int tp = ti * nt + tj;
-            const double r42 = 2.0 * r4r2_tab[tp], r0s = r0sq_tab[tp], zeta = zsi * zeta_atom[j];
-            const double r4 = r2 * r2, r6 = r4 * r2, r0_6 = r0s * r0s * r0s;
-            const double n6 = r6 + r0_6, n8 = r6 * r2 + r0_6 * r0s, p = xe_rcp(n6 * n8), t6 = p * n8, t8 = p * n6;
-            const double disp = (t6 + r42 * t8) * zeta;
+            const double zeta = zsi * zeta_atom[j];
+            // damping in FP32 pairs: disp = 1/n6 + r42/n8, n6 = r^6 + r0^6, n8 = r^8 + r0^8
+            const XePair R2 = xe_split(r2), R0 = xe_split(r0sq_tab[tp]), r42 = xe_split(2.0 * r4r2_tab[tp]);
+            const XePair r4 = xe_mul(R2, R2), r6 = xe_mul(r4, R2), r06 = xe_mul(xe_mul(R0, R0), R0);
+            XePair n6 = r6, n8 = xe_mul(r6, R2);
+            xe_add(n6, r06);
+            xe_add(n8, xe_mul(r06, R0));
+            const XePair t6 = xe_rcp_pair(n6), t8 = xe_rcp_pair(n8), q8 = xe_mul(r42, t8);
+            XePair dsum = t6, fsum = xe_scale(xe_mul(xe_mul(r4, t6), t6), 6.f);
+            xe_add(dsum, q8);
+            xe_add(fsum, xe_scale(xe_mul(xe_mul(r6, t8), q8), 8.f));
+            const double disp = xe_value(dsum) * zeta;
             local_E -= c6 * disp;
-            const double fac = c6 * zeta * (6.0 * r4 * t6 * t6 + 8.0 * r42 * r6 * t8 * t8);
+            const double fac = c6 * zeta * xe_value(fsum);
             const bool small = fac * fac * r2 < 0.25;   // every component below 0.5
             const unsigned long long fx = xe_fix(fac * dx, small), fy = xe_fix(fac * dy, small), fz = xe_fix(fac * dz, small);
             gi0 += fx; gi1 += fy; gi2 += fz;
-            atomicAdd(gu + 3 * j, 0ull - fx);
-            atomicAdd(gu + 3 * j + 1, 0ull - fy);
-            atomicAdd(gu + 3 * j + 2, 0ull - fz);
+            atomicAdd(fj + j, 0ull - fx);
+            atomicAdd(fj + N + j, 0ull - fy);
+            atomicAdd(fj + 2 * static_cast<size_t>(N) + j, 0ull - fz);
             if (GRAD && dEdcn) {
                 ci += xe_fix(-dij * disp);
                 atomicAdd(cu + j, xe_fix(-dji * disp));
@@ -352,10 +384,12 @@ __global__ void k_dispersion_compact_rows_sycl(
 
 /// k_repulsion: E = repab exp(-alpha r^1.5) / r. If the 32 lanes hold pairs of one atom i (lists built row by row), its
 /// gradient is added once per sub-group.
-__global__ void k_repulsion_sycl(
+/// The force on j goes to fj[sj j + c sc], c = 0..2: the gradient itself (3, 1) or three separate arrays (1, N).
+__device__ __forceinline__ void xe_repulsion(
     int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const double* __restrict__ alpha,
     const double* __restrict__ repab, const double* __restrict__ r_cut,
-    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz, double* grad, double* energy)
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz, double* grad, double* energy,
+    unsigned long long* fj, size_t sj, size_t sc)
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
     const bool in = tid < n;
@@ -376,9 +410,9 @@ __global__ void k_repulsion_sycl(
                 local_E = repab[tid] * exp(-x) * ri;
                 const double fac = -local_E * (ri + 1.5 * a * sr) * ri;
                 fx = xe_fix(fac * dx); fy = xe_fix(fac * dy); fz = xe_fix(fac * dz);
-                atomicAdd(gu + 3 * j, 0ull - fx);
-                atomicAdd(gu + 3 * j + 1, 0ull - fy);
-                atomicAdd(gu + 3 * j + 2, 0ull - fz);
+                atomicAdd(fj + sj * j, 0ull - fx);
+                atomicAdd(fj + sj * j + sc, 0ull - fy);
+                atomicAdd(fj + sj * j + 2 * sc, 0ull - fz);
             }
         }
     }
@@ -396,6 +430,23 @@ __global__ void k_repulsion_sycl(
         atomicAdd(gu + 3 * i + 2, fz);
     }
     blockReduceAddEnergy(local_E, energy);
+}
+
+__global__ void k_repulsion_sycl(
+    int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const double* __restrict__ alpha,
+    const double* __restrict__ repab, const double* __restrict__ r_cut,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz, double* grad, double* energy)
+{
+    xe_repulsion(n, idx_i, idx_j, alpha, repab, r_cut, cx, cy, cz, grad, energy, reinterpret_cast<unsigned long long*>(grad), 3, 1);
+}
+
+/// k_repulsion with the forces on j in soa[3 N] (zero before), added to the gradient by k_soa_force_add_sycl.
+__global__ void k_repulsion_soa_sycl(
+    int N, double* __restrict__ soa, int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const double* __restrict__ alpha,
+    const double* __restrict__ repab, const double* __restrict__ r_cut,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz, double* grad, double* energy)
+{
+    xe_repulsion(n, idx_i, idx_j, alpha, repab, r_cut, cx, cy, cz, grad, energy, reinterpret_cast<unsigned long long*>(soa), 1, N);
 }
 
 // ---- EEQ matrix in 128 x 128 tiles (ff_methods/cuda/eeq_solver_gpu.cu) ----------------------------------------------

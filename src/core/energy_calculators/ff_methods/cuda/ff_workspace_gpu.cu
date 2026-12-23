@@ -780,7 +780,8 @@ struct FFWorkspaceGPUImpl {
     double disp_compact_rcut = 0.0;        ///< the r_cut every pair of the full list would hold
     CudaBuffer<double> d_disp_r4r2_tab, d_disp_r0sq_tab;   ///< [nt * nt] per ordered element-type pair
 #ifdef USE_SYCL
-    CudaBuffer<double> d_disp_soa;         ///< [(nt + 1) * MAX_REF * N] W and dgw reordered (k_disp_soa_sycl), written every step
+    CudaBuffer<double> d_disp_soa;         ///< [((nt + 1) * MAX_REF + 3) * N] W, dgw reordered and forces on j (k_disp_soa_sycl), written every step
+    CudaBuffer<double> d_rep_soa;          ///< [3 N] forces on j of the non-bonded repulsion, x, y, z apart (k_repulsion_soa_sycl)
 #endif
     std::string disp_compact_off;          ///< why the last build stayed full (diagnostics)
 
@@ -2958,7 +2959,7 @@ static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int bloc
 #ifdef USE_SYCL   // Dec 2026: the SYCL kernel reads W and dgw reordered (k_disp_soa_sycl)
         if (!impl.disp_pair_fp32) {
             const int N = impl.disp_compact_rows, nt = impl.dc6tab.nt;
-            impl.d_disp_soa.ensure((nt + 1) * D4_MAX_REF * N);
+            impl.d_disp_soa.ensure(((nt + 1) * D4_MAX_REF + 3) * N);
             k_disp_soa_sycl<<<(N + 255) / 256, 256, 0, st>>>(N, nt, W, gradient ? impl.d_dgw.ptr : nullptr, impl.d_disp_soa.ptr);
             W = impl.d_disp_soa.ptr;
         }
@@ -2968,6 +2969,12 @@ static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int bloc
             impl.d_gw.ptr, impl.d_dgw.ptr, impl.dc6tab.A.ptr, W, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
             impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             impl.d_dEdcn.ptr, impl.d_grad.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+#ifdef USE_SYCL
+        if (!impl.disp_pair_fp32) {
+            const int N = impl.disp_compact_rows;
+            k_soa_force_add_sycl<<<(N + 255) / 256, 256, 0, st>>>(N, impl.d_disp_soa.ptr + static_cast<size_t>((impl.dc6tab.nt + 1) * D4_MAX_REF) * N, impl.d_grad.ptr);
+        }
+#endif
         return;
     }
     launch_dispersion_compact(st, grid, block, gradient, impl.disp.n, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
@@ -4034,6 +4041,21 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
                 impl.d_grad.ptr,
                 &impl.d_energies.ptr[impl.E_NBREP]);
         } else {
+#ifdef USE_SYCL   // Dec 2026: forces on j in three separate arrays, then added to the gradient (same integers)
+            impl.d_rep_soa.ensure(3 * N);
+            k_zero_double<<<(3 * N + 255) / 256, 256, 0, sA>>>(impl.d_rep_soa.ptr, 3 * N);
+            k_repulsion_soa_sycl<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
+                N, impl.d_rep_soa.ptr, impl.nonbonded_rep.n,
+                impl.nonbonded_rep.idx_i.ptr,  impl.nonbonded_rep.idx_j.ptr,
+                impl.nonbonded_rep.alpha.ptr,  impl.nonbonded_rep.repab.ptr,
+                impl.nonbonded_rep.r_cut.ptr,
+                impl.coords.d_x.ptr,
+                impl.coords.d_y.ptr,
+                impl.coords.d_z.ptr,
+                impl.d_grad.ptr,
+                &impl.d_energies.ptr[impl.E_NBREP]);
+            k_soa_force_add_sycl<<<(N + 255) / 256, 256, 0, sA>>>(N, impl.d_rep_soa.ptr, impl.d_grad.ptr);
+#else
             k_repulsion<<<cfg.gridSize, cfg.blockSize, 0, sA>>>(
                 impl.nonbonded_rep.n,
                 impl.nonbonded_rep.idx_i.ptr,  impl.nonbonded_rep.idx_j.ptr,
@@ -4044,6 +4066,7 @@ void FFWorkspaceGPU::prepareAndLaunchChargeIndependent(bool gradient)
                 impl.coords.d_z.ptr,
                 impl.d_grad.ptr,
                 &impl.d_energies.ptr[impl.E_NBREP]);
+#endif
         }
     }
     // NOTE: k_coulomb is NOT launched here — it needs EEQ charges
