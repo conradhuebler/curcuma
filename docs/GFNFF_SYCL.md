@@ -76,19 +76,25 @@ energy rounded once per thread 2.78 -> 2.65 ms; fixed-point rounding with one ad
 tiles (4.7 ms, with a pair mask 6.3) and data packed in blocks of four doubles (2.85). 64 to 256 threads per group are equal,
 512 and 1024 slower.
 
-Large water boxes with the FP32 matrix. 41472 atoms: after the tuning, difference of a 60- and a 10-step run, n = 2; the same
-energies on one and two cards. 77760 atoms: before the tuning, n = 1.
+Large systems on one and two cards (`gpu_split_devices 0,1`: Coulomb tiles and EEQ products; D4, hydrogen bonds, lists and the local
+inverse stay on the first card). Water boxes, no cell, time per MD step from two run lengths (200 steps apart, 50 at 77760 atoms);
+the same energies on one and two cards.
 
-| Atoms | one B70 | two B70 |
-|---|---|---|
-| 41472 | 0.26 and 0.33 s | 0.29 and 0.29 s (4.2 + 1.8 GB) |
-| 77760 | 1.83 s (23.2 GB) (a) | 1.15 s (10.0 + 6.1 GB) |
+| Atoms | one B70 | two B70 | n | host memory |
+|---|---|---|---|---|
+| 7320 (polymer in water) | 7.3-7.7 ms | 8.1 ms | 2-3 | 0.7 GB |
+| 20736 | 53-54 ms | 48.5 ms | 1-2 | 4.5 GB |
+| 41472 | 152 ms | 127-128 ms | 3 | 12 GB |
+| 77760 | 0.43 s | 0.33 s | 1 | 33 GB |
 
-The second card adds memory; at 7320 atoms it costs time (17.5 against 16.4 ms, n = 1) and at 41472 atoms it gains nothing.
-Both columns are from before the product without a stored matrix (below), which one card uses and the split does not.
+The second card pays from about 20000 atoms on; below, the copies through host memory cost more than they save. At 77760 atoms the
+host memory is the next limit on this machine (59 GB). Never run two of this size at once: on Dec 23 that exhausted it. First
+version of the port: 1.83 s and 1.15 s at 77760 atoms.
 
-(a) before the packed storage. Host memory was 32 GB at 77760 atoms and is the next limit on this machine (59 GB); larger
-systems were not run. Never run two of this size at once: on Dec 23 that exhausted the host memory.
+Traps of the split: (1) submitting a copy between two cards blocks the caller while the helper's kernels run (SYCL host
+task in the queue), so the first card must be started before the copies back, otherwise the cards take turns; (2) copies *from* the first card run on its only
+compute engine, so the inputs of the helper must have been copied before its own kernel starts; (3) a list of helper devices alone switched
+the compact D4 list off (7.7 -> 19.8 ms at 7320 atoms). Equal tile counts are balanced within 10 %.
 
 Small EEQ kernels (kernel sum 13.99 -> 13.05 ms per step): fragment projection in one launch 0.85 -> 0.25 ms, reduction of the tile
 sums 0.37 -> 0.16, sparse product 0.23 -> 0.20, FP64 check product 1.04 -> 0.94 (near pairs evaluated together). No effect or
@@ -151,11 +157,11 @@ product 227 -> 94 microseconds, same number of CG steps, no matrix build. Formin
 less than reading it once the matrix no longer fits the cache. Decisive: the sums of the up to 16 terms of a lane run in FP32
 and only the partial sums in FP64 (277 microseconds with every term in FP64). erf = 1 in FP32 from x = 4 on, so fewer near pairs.
 Default from 3200 atoms on; MD step, stored against not stored: 3.32 / 3.44 ms at 2910 atoms, 3.60 / 3.58 at 3270, 4.45 / 4.04
-at 3720, 6.62 / 5.45 at 4920 (n = 3), 166 / 113 at 41472 (n = 1, 3.4 GB less by calculation). `-gfnff.dev_eeq_gpu_free 0` always
-stores the matrix, `1` never; `-gfnff.dev_eeq_f32_acc 0` restores FP64 sums. One molecule split over two cards still
-stores its tiles. No gain: 64-bit local atomics replaced by two 32-bit ones. Checked: MD of seven systems equal to the CPU in
+at 3720, 6.62 / 5.45 at 4920 (n = 3), 202 / 152 at 41472 (stored n = 1, 3.4 GB less by calculation). `-gfnff.dev_eeq_gpu_free 0` always
+stores the matrix, `1` never; `-gfnff.dev_eeq_f32_acc 0` restores FP64 sums. One molecule split over two cards uses
+it as well. No gain: 64-bit local atomics replaced by two 32-bit ones. Checked: MD of seven systems equal to the CPU in
 the printed energies, also 50000 A from the origin, three identical runs, 2 ps NVE with the same drift as the stored matrix
-(-2e-3 Eh/ps, start not equilibrated); 77760 atoms not run with it. Test: `gfnff_sycl_md`.
+(-2e-3 Eh/ps, start not equilibrated). Tests: `gfnff_sycl_md`, `gfnff_sycl_split`.
 
 ## Candidates for CUDA and ROCm
 

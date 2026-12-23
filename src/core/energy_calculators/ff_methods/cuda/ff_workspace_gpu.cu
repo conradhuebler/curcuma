@@ -718,6 +718,7 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<int> hb_cid, hb_atom, hb_cell_start;   ///< scratch of the H-bond cell lists
     std::vector<int> coul_split_devs;
     int coul_split_min_atoms = 0;
+    bool disp_split_wanted = true;               ///< false: only the Coulomb tiles are split, the D4 list stays compact
     std::vector<std::unique_ptr<CoulSplitPart>> coul_parts;
     int coul_split_natoms = -1;
     int coul_own_tiles = 0;
@@ -1724,7 +1725,7 @@ void FFWorkspaceGPU::invalidateGraph()
 static void expandCompactDispersion(FFWorkspaceGPUImpl& impl);   // GA2, defined with the D4 list build
 
 // Claude Generated (Sep 2026, F-3): multi-GPU Coulomb split, see ff_workspace_gpu.h.
-void FFWorkspaceGPU::setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms)
+void FFWorkspaceGPU::setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms, bool split_dispersion)
 {
     auto& impl = *m_impl;
     if (impl.own_device < 0) cudaGetDevice(&impl.own_device);
@@ -1734,7 +1735,8 @@ void FFWorkspaceGPU::setCoulombSplitDevices(const std::vector<int>& helper_devic
         if (d != impl.own_device) impl.coul_split_devs.push_back(d);
     // GA2 (Dec 2026): the dispersion split copies the full columns to the helpers, so with helper devices the D4 list
     // stays full; a compact list of the set-up build is expanded here (same values as the full build).
-    if (!impl.coul_split_devs.empty()) {
+    impl.disp_split_wanted = split_dispersion;
+    if (split_dispersion && !impl.coul_split_devs.empty()) {
         impl.disp_compact_allowed = false;
         expandCompactDispersion(impl);
     }
@@ -1824,7 +1826,6 @@ void FFWorkspaceGPU::launchCoulombSplit()
     const size_t b1 = sizeof(double) * static_cast<size_t>(N);
     double* E_slot = &impl.d_energies.ptr[impl.E_COUL];
     cudaEventRecord(impl.ev_coul, impl.stream_pairwise);   // coords + charges are final here
-    int h = 0;
     for (auto& pp : impl.coul_parts) {
         auto& P = *pp;
         cudaSetDevice(P.dev);
@@ -1834,11 +1835,28 @@ void FFWorkspaceGPU::launchCoulombSplit()
         cudaMemcpyPeerAsync(P.z.ptr, P.dev, impl.coords.d_z.ptr, impl.own_device, b1, P.stream);
         cudaMemcpyPeerAsync(P.q.ptr, P.dev, impl.d_charges.ptr, impl.own_device, b1, P.stream);
         cudaMemcpyPeerAsync(P.alp.ptr, P.dev, impl.d_coul_alp.ptr, impl.own_device, b1, P.stream);
+#ifdef USE_SYCL
+        // The copies read on this device's only compute engine: started after the kernel below they would wait for its end.
+        cudaEventRecord(P.done, P.stream);
+        cudaEventSynchronize(P.done);
+#endif
         cudaMemsetAsync(P.grad.ptr, 0, 3 * b1, P.stream);
         cudaMemsetAsync(P.E.ptr, 0, sizeof(double), P.stream);
         k_coulomb_tiles<<<P.t1 - P.t0, GFNFF_COUL_TILE, 0, P.stream>>>(
             N, P.tiles.ptr, P.alp.ptr, impl.coulomb_rcut, P.x.ptr, P.y.ptr, P.z.ptr, P.q.ptr,
             P.grad.ptr, P.E.ptr);
+    }
+    cudaSetDevice(impl.own_device);
+    if (impl.coul_own_tiles > 0)
+        k_coulomb_tiles<<<impl.coul_own_tiles, GFNFF_COUL_TILE, 0, impl.stream_pairwise>>>(
+            N, impl.d_coul_tiles.ptr, impl.d_coul_alp.ptr, impl.coulomb_rcut,
+            impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_charges.ptr, impl.d_grad.ptr, E_slot);
+    // After the launch on this device: with SYCL, submitting a copy between two GPUs blocks until the helper's kernel is done.
+    int h = 0;
+    for (auto& pp : impl.coul_parts) {
+        auto& P = *pp;
+        cudaSetDevice(P.dev);
         cudaMemcpyPeerAsync(impl.d_coul_part_grad.ptr + static_cast<size_t>(h) * 3 * N, impl.own_device,
                             P.grad.ptr, P.dev, 3 * b1, P.stream);
         cudaMemcpyPeerAsync(impl.d_coul_part_E.ptr + h, impl.own_device, P.E.ptr, P.dev,
@@ -1847,11 +1865,6 @@ void FFWorkspaceGPU::launchCoulombSplit()
         ++h;
     }
     cudaSetDevice(impl.own_device);
-    if (impl.coul_own_tiles > 0)
-        k_coulomb_tiles<<<impl.coul_own_tiles, GFNFF_COUL_TILE, 0, impl.stream_pairwise>>>(
-            N, impl.d_coul_tiles.ptr, impl.d_coul_alp.ptr, impl.coulomb_rcut,
-            impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
-            impl.d_charges.ptr, impl.d_grad.ptr, E_slot);
     for (auto& pp : impl.coul_parts)
         cudaStreamWaitEvent(impl.stream_pairwise, pp->done, 0);
     const int n3 = 3 * N;
@@ -1890,7 +1903,7 @@ bool FFWorkspaceGPU::prepareDispSplit()
         return e && std::string(e) == "0";
     }();
     constexpr int kMinPairs = 200000;   // below this the peer copies cost more than the kernels
-    if (env_off || !m_dispersion_enabled || impl.coul_split_devs.empty() || impl.disp_split_failed || impl.disp_compact
+    if (env_off || !impl.disp_split_wanted || !m_dispersion_enabled || impl.coul_split_devs.empty() || impl.disp_split_failed || impl.disp_compact
         || impl.pbc_active || m_natoms < impl.coul_split_min_atoms || impl.disp.n < kMinPairs
         || !impl.dc6dcn_gpu_ready || impl.refn_host.empty()) {
         if (!impl.disp_parts.empty()) {
@@ -3211,7 +3224,7 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
         else if (!rows_build) impl.disp_compact_off = "list_fast_rebuild false";
         else if (!m_disp_c6_update) impl.disp_compact_off = "per-step C6 refresh off";
         else if (!impl.dc6_tab_enabled) impl.disp_compact_off = "-gfnff.dev_dc6dcn_tables=0";
-        else if (!impl.disp_compact_allowed || !impl.coul_split_devs.empty()) impl.disp_compact_off = "multi-GPU split";
+        else if (!impl.disp_compact_allowed || (impl.disp_split_wanted && !impl.coul_split_devs.empty())) impl.disp_compact_off = "multi-GPU split";
         else if (h_count == 0) impl.disp_compact_off = "no pairs";
         else {
             if (!impl.dc6tab.ok()) impl.dc6tab.prepare(impl.host_atom_types, 48);

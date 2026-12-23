@@ -107,7 +107,7 @@ public:
      * @param helper_devices other devices (not this one); empty = off
      * @param min_atoms      use it only from this many atoms on
      */
-    void setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms);
+    void setCoulombSplitDevices(const std::vector<int>& helper_devices, int min_atoms, bool split_dispersion = true);
     std::string coulombSplitStatus() const;
     bool prepareCoulombSplit();
     void launchCoulombSplit();

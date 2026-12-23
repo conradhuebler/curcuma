@@ -1304,10 +1304,11 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
                 }
             }
             if (devs.size() > 1) {
-                // FP32 tile split: the EEQ only. The dispersion split needs the explicit pair list on this device (about
+                // FP32 tile split: EEQ and Coulomb tiles. The dispersion split needs the explicit pair list on this device (about
                 // 10 GB at 41000 atoms instead of the compact one) and would use up what the matrix split saves.
                 const bool tile_split = Backend::has_fp32_tile_split && eeqFp32Wanted();
-                if (!tile_split) m_gpu_workspace->setCoulombSplitDevices(devs, min_atoms);
+                if constexpr (Backend::has_fp32_tile_split) m_gpu_workspace->setCoulombSplitDevices(devs, min_atoms, !tile_split);
+                else m_gpu_workspace->setCoulombSplitDevices(devs, min_atoms);
                 m_eeq_gpu->setSplitMixedPrecision(cfg_get_bool("gpu_eeq_mixed_precision", true),
                                                   cfg_get_dbl("gpu_eeq_mixed_rho", 1e-5));
                 m_eeq_gpu->setSplitDevices(devs, std::max(min_atoms, cfg_get_int("gpu_split_eeq_min_atoms", 4000)));

@@ -571,7 +571,7 @@ template <bool SHORT>
 __global__ void k_eeq_matvec_free_tiles_f32_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy,
                                                  const double* __restrict__ cz, const double* __restrict__ alpha,
                                                  const double* __restrict__ gam, double cutoff_sq, const double* __restrict__ x,
-                                                 double* __restrict__ P)
+                                                 double* __restrict__ P, long long t_first)
 {
     constexpr float FAR2 = 16.0f;
     __shared__ sycl::float4 pj[128];   // x, y, z, x[j]
@@ -579,7 +579,7 @@ __global__ void k_eeq_matvec_free_tiles_f32_sycl(int N, const double* __restrict
     __shared__ double rows[8][128], cols[128];
     __shared__ unsigned long long fcol[128];
     int bi, bj;
-    eeq_tile_coords(blockIdx.x, bi, bj);
+    eeq_tile_coords(t_first + blockIdx.x, bi, bj);
     const int i0 = bi * 128, j0 = bj * 128;
     const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
     const double ox = cx[i0], oy = cy[i0], oz = cz[i0];
