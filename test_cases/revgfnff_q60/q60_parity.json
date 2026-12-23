@@ -1,0 +1,5684 @@
+{
+ "binary": "/home/conrad/src/curcuma_branches/revgfnff/curcuma/release_m_cuda/curcuma",
+ "structures": [
+  [
+   "PA/A9_Me2NH",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q2b_evb/f110_sp/A9_Me2NH/s.xyz",
+   0
+  ],
+  [
+   "WCPT18/ts7h2o",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/WCPT18/ts7h2o/struc.xyz",
+   0
+  ],
+  [
+   "W4-11/sif4",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/W4-11/sif4/struc.xyz",
+   0
+  ],
+  [
+   "PX13/nh3_4",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/PX13/nh3_4/struc.xyz",
+   0
+  ],
+  [
+   "S66/13",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/S66/13/struc.xyz",
+   0
+  ],
+  [
+   "BH76/ch3cl",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/BH76/ch3cl/struc.xyz",
+   0
+  ],
+  [
+   "PA/A9_Me2P",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q2b_evb/f110_sp/A9_Me2P/s.xyz",
+   -1
+  ],
+  [
+   "IL16/231B",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/IL16/231B/struc.xyz",
+   -1
+  ],
+  [
+   "AHB21/11",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/AHB21/11/struc.xyz",
+   -1
+  ],
+  [
+   "BH76/fch3clcomp1",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/BH76/fch3clcomp1/struc.xyz",
+   -1
+  ],
+  [
+   "IL16/214B",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/IL16/214B/struc.xyz",
+   -1
+  ],
+  [
+   "IL16/213A",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/IL16/213A/struc.xyz",
+   1
+  ],
+  [
+   "PA26/c2f6p",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/PA26/c2f6p/struc.xyz",
+   1
+  ],
+  [
+   "PArel/h4p2o72",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/PArel/h4p2o72/struc.xyz",
+   1
+  ],
+  [
+   "PA/A9_C2H5",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q2b_evb/f110_sp/A9_C2H5/s.xyz",
+   1
+  ],
+  [
+   "IL16/228A",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/GMTKN55-testset/IL16/228A/struc.xyz",
+   1
+  ],
+  [
+   "react/ch3nh_m",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q15/frames/ch3nh_m.xyz",
+   -1
+  ],
+  [
+   "react/h3o_w30",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q7/structs/h3o_w30.xyz",
+   1
+  ],
+  [
+   "react/cl_w30",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/revgfnff_q7/structs/cl_w30.xyz",
+   -1
+  ],
+  [
+   "react/clch3cl_sn2ts",
+   "/home/conrad/src/curcuma_branches/revgfnff/curcuma/test_cases/structures/clusters/chloride-ch3cl.sn2-ts.xyz",
+   -1
+  ]
+ ],
+ "table": {
+  "PA/A9_Me2NH": {
+   "q": 0,
+   "natoms": 10,
+   "PLAIN": {
+    "dE": 2.886579864025407e-14,
+    "dg": 9.450773497121645e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.370009267208425,
+     -1.369203991011094
+    ]
+   },
+   "B0": {
+    "dE": 1.6209256159527285e-14,
+    "dg": 9.305056725139593e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "skiph_off": {
+    "dE": 1.6209256159527285e-14,
+    "dg": 9.305056725139593e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "anion_hyb": {
+    "dE": 1.6209256159527285e-14,
+    "dg": 9.305056725139593e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "react": {
+    "dE": 1.6209256159527285e-14,
+    "dg": 9.305056725139593e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "thin_b0": {
+    "dE": 1.554312234475219e-14,
+    "dg": 8.704842402451618e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.376283200241301,
+     -1.375592301875393
+    ]
+   },
+   "thin_plain": {
+    "dE": 2.864375403532904e-14,
+    "dg": 8.416878305439468e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3700092672084248,
+     -1.3692039910110942
+    ]
+   },
+   "thin_soft": {
+    "dE": 1.554312234475219e-14,
+    "dg": 8.704842402451618e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.376283200241301,
+     -1.375592301875393
+    ]
+   },
+   "thin_c14": {
+    "dE": 1.554312234475219e-14,
+    "dg": 8.704842402451618e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.376283200241301,
+     -1.375592301875393
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 1.6209256159527285e-14,
+    "dg": 9.305056725139593e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.3762832002413012,
+     -1.3755923018753926
+    ]
+   }
+  },
+  "WCPT18/ts7h2o": {
+   "q": 0,
+   "natoms": 8,
+   "PLAIN": {
+    "dE": 2.7755575615628914e-14,
+    "dg": 1.2589929099249275e-13,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.9783632874946769,
+     -0.9751552333614835
+    ]
+   },
+   "B0": {
+    "dE": 2.4646951146678475e-14,
+    "dg": 1.1857702320039465e-13,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "skiph_off": {
+    "dE": 2.4646951146678475e-14,
+    "dg": 1.1857702320039465e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "anion_hyb": {
+    "dE": 2.4646951146678475e-14,
+    "dg": 1.1857702320039465e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "react": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8493153419657749,
+     -0.8461890982403709
+    ]
+   },
+   "thin_b0": {
+    "dE": 2.7977620220553945e-14,
+    "dg": 1.1458282239695805e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8993664293421008,
+     -0.8959076619988096
+    ]
+   },
+   "thin_plain": {
+    "dE": 3.108624468950438e-14,
+    "dg": 1.1790568521519162e-13,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.978363287494677,
+     -0.9751552333614832
+    ]
+   },
+   "thin_soft": {
+    "dE": 1.199040866595169e-14,
+    "dg": 1.1969765456587567e-13,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8994843889799142,
+     -0.8960290671867551
+    ]
+   },
+   "thin_c14": {
+    "dE": 2.7977620220553945e-14,
+    "dg": 1.1458282239695805e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8993664293421008,
+     -0.8959076619988096
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6744332224872852,
+     -0.6806762247382905
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.8986639176491116,
+     -0.895156190855711
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 2.4646951146678475e-14,
+    "dg": 1.1857702320039465e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.8993664293421005,
+     -0.8959076619988098
+    ]
+   }
+  },
+  "W4-11/sif4": {
+   "q": 0,
+   "natoms": 5,
+   "PLAIN": {
+    "dE": 6.8833827526759706e-15,
+    "dg": 1.1275702593849246e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.42250507824349354,
+     -0.422496506827412
+    ]
+   },
+   "B0": {
+    "dE": 5.662137425588298e-15,
+    "dg": 1.0044719550179631e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "skiph_off": {
+    "dE": 5.662137425588298e-15,
+    "dg": 1.0044719550179631e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "anion_hyb": {
+    "dE": 5.662137425588298e-15,
+    "dg": 1.0044719550179631e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "react": {
+    "dE": 5.662137425588298e-15,
+    "dg": 1.0044719550179631e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "thin_b0": {
+    "dE": 4.3298697960381105e-15,
+    "dg": 1.2021278901190273e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021525,
+     -0.6431324989921796
+    ]
+   },
+   "thin_plain": {
+    "dE": 6.2727600891321345e-15,
+    "dg": 1.1084883011491797e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.4225050782434922,
+     -0.4224965068274114
+    ]
+   },
+   "thin_soft": {
+    "dE": 4.3298697960381105e-15,
+    "dg": 1.2021278901190273e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021525,
+     -0.6431324989921796
+    ]
+   },
+   "thin_c14": {
+    "dE": 4.3298697960381105e-15,
+    "dg": 1.2021278901190273e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021525,
+     -0.6431324989921796
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 5.662137425588298e-15,
+    "dg": 1.0044719550179631e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6431391396021539,
+     -0.6431324989921803
+    ]
+   }
+  },
+  "PX13/nh3_4": {
+   "q": 0,
+   "natoms": 16,
+   "PLAIN": {
+    "dE": 9.281464485866309e-14,
+    "dg": 4.644548634580303e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0932669310877636,
+     -2.090279092048107
+    ]
+   },
+   "B0": {
+    "dE": 8.970602038971265e-14,
+    "dg": 4.678896159404644e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "skiph_off": {
+    "dE": 8.970602038971265e-14,
+    "dg": 4.678896159404644e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "anion_hyb": {
+    "dE": 8.970602038971265e-14,
+    "dg": 4.678896159404644e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "react": {
+    "dE": 8.970602038971265e-14,
+    "dg": 4.678896159404644e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "thin_b0": {
+    "dE": 1.056932319443149e-13,
+    "dg": 2.414561606212118e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799937
+    ]
+   },
+   "thin_plain": {
+    "dE": 1.0880185641326534e-13,
+    "dg": 2.417996358694552e-13,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0932669310877636,
+     -2.0902790920481054
+    ]
+   },
+   "thin_soft": {
+    "dE": 1.021405182655144e-13,
+    "dg": 4.709427292581836e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799937
+    ]
+   },
+   "thin_c14": {
+    "dE": 1.056932319443149e-13,
+    "dg": 2.414561606212118e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799937
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.0794272083331515,
+     -2.0763470452290615
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 8.970602038971265e-14,
+    "dg": 4.678896159404644e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.0976134342105657,
+     -2.094709667799939
+    ]
+   }
+  },
+  "S66/13": {
+   "q": 0,
+   "natoms": 18,
+   "PLAIN": {
+    "dE": 9.325873406851315e-15,
+    "dg": 2.0084628404859473e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.671242557669075,
+     -2.6674436461197817
+    ]
+   },
+   "B0": {
+    "dE": 2.398081733190338e-14,
+    "dg": 2.16458795332386e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "skiph_off": {
+    "dE": 2.398081733190338e-14,
+    "dg": 2.16458795332386e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "anion_hyb": {
+    "dE": 2.398081733190338e-14,
+    "dg": 2.16458795332386e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "react": {
+    "dE": 2.398081733190338e-14,
+    "dg": 2.16458795332386e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "thin_b0": {
+    "dE": 1.865174681370263e-14,
+    "dg": 1.0925850502108148e-11,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.599867009846146,
+     -2.5964592544368035
+    ]
+   },
+   "thin_plain": {
+    "dE": 9.769962616701378e-15,
+    "dg": 1.0924296189873672e-11,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.6712425576690766,
+     -2.6674436461197812
+    ]
+   },
+   "thin_soft": {
+    "dE": 1.865174681370263e-14,
+    "dg": 2.1267709815475655e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.599867009846146,
+     -2.5964592544368035
+    ]
+   },
+   "thin_c14": {
+    "dE": 1.865174681370263e-14,
+    "dg": 1.0925850502108148e-11,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.599867009846146,
+     -2.5964592544368035
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.582004605149335,
+     -2.5796804246431173
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 2.398081733190338e-14,
+    "dg": 2.16458795332386e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.5998670098461445,
+     -2.596459254436804
+    ]
+   }
+  },
+  "BH76/ch3cl": {
+   "q": 0,
+   "natoms": 5,
+   "PLAIN": {
+    "dE": 3.885780586188048e-15,
+    "dg": 4.990799440385274e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5601968069075375,
+     -0.5592231233716581
+    ]
+   },
+   "B0": {
+    "dE": 2.886579864025407e-15,
+    "dg": 4.829470157119431e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "skiph_off": {
+    "dE": 2.886579864025407e-15,
+    "dg": 4.829470157119431e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "anion_hyb": {
+    "dE": 2.886579864025407e-15,
+    "dg": 4.829470157119431e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "react": {
+    "dE": 2.886579864025407e-15,
+    "dg": 4.829470157119431e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "thin_b0": {
+    "dE": 2.3314683517128287e-15,
+    "dg": 4.836409051023338e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991038,
+     -0.5641398493655292
+    ]
+   },
+   "thin_plain": {
+    "dE": 3.1086244689504383e-15,
+    "dg": 4.9960036108132044e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5601968069075369,
+     -0.5592231233716574
+    ]
+   },
+   "thin_soft": {
+    "dE": 2.3314683517128287e-15,
+    "dg": 4.836409051023338e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991038,
+     -0.5641398493655292
+    ]
+   },
+   "thin_c14": {
+    "dE": 2.3314683517128287e-15,
+    "dg": 4.836409051023338e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991038,
+     -0.5641398493655292
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 2.886579864025407e-15,
+    "dg": 4.829470157119431e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.5650952643991044,
+     -0.56413984936553
+    ]
+   }
+  },
+  "PA/A9_Me2P": {
+   "q": -1,
+   "natoms": 9,
+   "PLAIN": {
+    "dE": 1.1102230246251565e-14,
+    "dg": 1.0148132334464322e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.1634299582680274,
+     -2.1610653291953223
+    ]
+   },
+   "B0": {
+    "dE": 1.3322676295501878e-14,
+    "dg": 9.478529072737274e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "skiph_off": {
+    "dE": 1.3322676295501878e-14,
+    "dg": 9.478529072737274e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "anion_hyb": {
+    "dE": 1.3322676295501878e-14,
+    "dg": 9.457712391025552e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.1573120440202196,
+     -2.1553072977453325
+    ]
+   },
+   "react": {
+    "dE": 1.3322676295501878e-14,
+    "dg": 9.478529072737274e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "thin_b0": {
+    "dE": 9.769962616701378e-15,
+    "dg": 2.5172572359899448e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.167308902516357,
+     -2.16503472921313
+    ]
+   },
+   "thin_plain": {
+    "dE": 7.105427357601002e-15,
+    "dg": 2.4684518751955098e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.1634299582680265,
+     -2.161065329195323
+    ]
+   },
+   "thin_soft": {
+    "dE": 9.769962616701378e-15,
+    "dg": 2.5172572359899448e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.167308902516357,
+     -2.16503472921313
+    ]
+   },
+   "thin_c14": {
+    "dE": 9.769962616701378e-15,
+    "dg": 2.5172572359899448e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.167308902516357,
+     -2.16503472921313
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 1.3322676295501878e-14,
+    "dg": 9.478529072737274e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.167308902516358,
+     -2.16503472921313
+    ]
+   }
+  },
+  "IL16/231B": {
+   "q": -1,
+   "natoms": 8,
+   "PLAIN": {
+    "dE": 3.241851231905457e-14,
+    "dg": 1.4502288259166107e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.3131088961982114,
+     -2.3119272813779967
+    ]
+   },
+   "B0": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.5664552988070568e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "skiph_off": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.5664552988070568e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "anion_hyb": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.5664552988070568e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "react": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.419844211153888,
+     -2.418631028550789
+    ]
+   },
+   "thin_b0": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.029776958150208e-12,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.4186486808460828
+    ]
+   },
+   "thin_plain": {
+    "dE": 3.241851231905457e-14,
+    "dg": 1.028963372839975e-12,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.3131088961982114,
+     -2.3119272813779985
+    ]
+   },
+   "thin_soft": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.029776958150208e-12,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.4186486808460828
+    ]
+   },
+   "thin_c14": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.029776958150208e-12,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.4186486808460828
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 2.042810365310288e-14,
+    "dg": 1.5664552988070568e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4198442111538863,
+     -2.418648680846081
+    ]
+   }
+  },
+  "AHB21/11": {
+   "q": -1,
+   "natoms": 7,
+   "PLAIN": {
+    "dE": 2.042810365310288e-14,
+    "dg": 2.029279522197669e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.451855636215897,
+     -2.449482169734109
+    ]
+   },
+   "B0": {
+    "dE": 1.4654943925052066e-14,
+    "dg": 2.0761170560490427e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "skiph_off": {
+    "dE": 1.4654943925052066e-14,
+    "dg": 2.0761170560490427e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "anion_hyb": {
+    "dE": 1.4654943925052066e-14,
+    "dg": 2.0761170560490427e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "react": {
+    "dE": 1.4210854715202004e-14,
+    "dg": 2.0598106553748607e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.2320995496352225,
+     -2.2296956721057257
+    ]
+   },
+   "thin_b0": {
+    "dE": 1.687538997430238e-14,
+    "dg": 2.0827090052577546e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635222,
+     -2.229695672105725
+    ]
+   },
+   "thin_plain": {
+    "dE": 2.2648549702353193e-14,
+    "dg": 2.0355245267111854e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.4518556362158965,
+     -2.449482169734108
+    ]
+   },
+   "thin_soft": {
+    "dE": 1.687538997430238e-14,
+    "dg": 2.0827090052577546e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635222,
+     -2.229695672105725
+    ]
+   },
+   "thin_c14": {
+    "dE": 1.687538997430238e-14,
+    "dg": 2.0827090052577546e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635222,
+     -2.229695672105725
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.2296169977373714,
+     -2.22726918672629
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 1.4654943925052066e-14,
+    "dg": 2.0761170560490427e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -2.232099549635223,
+     -2.229695672105726
+    ]
+   }
+  },
+  "BH76/fch3clcomp1": {
+   "q": -1,
+   "natoms": 6,
+   "PLAIN": {
+    "dE": 6.439293542825908e-15,
+    "dg": 1.8596235662471372e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.4553084919393016,
+     -1.4572344126710122
+    ]
+   },
+   "B0": {
+    "dE": 4.218847493575595e-15,
+    "dg": 1.9331758416285538e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "skiph_off": {
+    "dE": 4.218847493575595e-15,
+    "dg": 1.9331758416285538e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "anion_hyb": {
+    "dE": 4.218847493575595e-15,
+    "dg": 1.9331758416285538e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "react": {
+    "dE": 4.218847493575595e-15,
+    "dg": 3.3861802251067274e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.6286976972869538,
+     -1.6295921334244183
+    ]
+   },
+   "thin_b0": {
+    "dE": 3.9968028886505635e-15,
+    "dg": 1.8932772016810873e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.4602116655442487,
+     -1.4621281553106658
+    ]
+   },
+   "thin_plain": {
+    "dE": 7.327471962526033e-15,
+    "dg": 1.8193779816044753e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.4553084919393013,
+     -1.457234412671012
+    ]
+   },
+   "thin_soft": {
+    "dE": 3.9968028886505635e-15,
+    "dg": 1.8932772016810873e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.4602116655442487,
+     -1.4621281553106658
+    ]
+   },
+   "thin_c14": {
+    "dE": 3.9968028886505635e-15,
+    "dg": 1.8932772016810873e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.4602116655442487,
+     -1.4621281553106658
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 4.218847493575595e-15,
+    "dg": 1.9331758416285538e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.460211665544249,
+     -1.462128155310666
+    ]
+   }
+  },
+  "IL16/214B": {
+   "q": -1,
+   "natoms": 5,
+   "PLAIN": {
+    "dE": 1.0880185641326534e-14,
+    "dg": 1.8839096949108125e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8277206779856132,
+     -1.8291948727218696
+    ]
+   },
+   "B0": {
+    "dE": 5.551115123125783e-15,
+    "dg": 2.01574867908505e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "skiph_off": {
+    "dE": 5.551115123125783e-15,
+    "dg": 2.01574867908505e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "anion_hyb": {
+    "dE": 5.551115123125783e-15,
+    "dg": 2.01574867908505e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "react": {
+    "dE": 5.551115123125783e-15,
+    "dg": 2.01574867908505e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "thin_b0": {
+    "dE": 5.773159728050814e-15,
+    "dg": 1.3617579286417936e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.7696220852065172,
+     -1.7710931082093977
+    ]
+   },
+   "thin_plain": {
+    "dE": 1.1102230246251565e-14,
+    "dg": 1.5334955527634975e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8277206779856134,
+     -1.8291948727218705
+    ]
+   },
+   "thin_soft": {
+    "dE": 5.773159728050814e-15,
+    "dg": 1.3617579286417936e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.7696220852065172,
+     -1.7710931082093977
+    ]
+   },
+   "thin_c14": {
+    "dE": 5.773159728050814e-15,
+    "dg": 1.3617579286417936e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.7696220852065172,
+     -1.7710931082093977
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 5.551115123125783e-15,
+    "dg": 2.01574867908505e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.769622085206517,
+     -1.771093108209397
+    ]
+   }
+  },
+  "IL16/213A": {
+   "q": 1,
+   "natoms": 14,
+   "PLAIN": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.473988012345444e-15,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6476156455758053,
+     -0.6445509525148749
+    ]
+   },
+   "B0": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.205105873569039e-15,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "skiph_off": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.205105873569039e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "anion_hyb": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.205105873569039e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "react": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.205105873569039e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "thin_b0": {
+    "dE": 2.5424107263916085e-14,
+    "dg": 2.81902973187087e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799767,
+     -0.6513542650887688
+    ]
+   },
+   "thin_plain": {
+    "dE": 2.5424107263916085e-14,
+    "dg": 2.818509314828077e-13,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6476156455758055,
+     -0.6445509525148744
+    ]
+   },
+   "thin_soft": {
+    "dE": 2.5424107263916085e-14,
+    "dg": 2.81902973187087e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799767,
+     -0.6513542650887688
+    ]
+   },
+   "thin_c14": {
+    "dE": 2.5424107263916085e-14,
+    "dg": 2.81902973187087e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799767,
+     -0.6513542650887688
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 2.9531932455029164e-14,
+    "dg": 6.205105873569039e-15,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.6545339949799764,
+     -0.6513542650887694
+    ]
+   }
+  },
+  "PA26/c2f6p": {
+   "q": 1,
+   "natoms": 9,
+   "PLAIN": {
+    "dE": 9.658940314238862e-15,
+    "dg": 1.840194663316197e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.6802482650994511,
+     0.6819367774103207
+    ]
+   },
+   "B0": {
+    "dE": 7.827072323607354e-15,
+    "dg": 6.608602554081244e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "skiph_off": {
+    "dE": 7.827072323607354e-15,
+    "dg": 5.79813974610488e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.34763986105080963,
+     0.34786963087320183
+    ]
+   },
+   "anion_hyb": {
+    "dE": 7.827072323607354e-15,
+    "dg": 6.608602554081244e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "react": {
+    "dE": 7.827072323607354e-15,
+    "dg": 6.608602554081244e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "thin_b0": {
+    "dE": 2.3869795029440866e-15,
+    "dg": 1.1940448629843559e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.3478261748080687,
+     0.34788009129410596
+    ]
+   },
+   "thin_plain": {
+    "dE": 4.440892098500626e-15,
+    "dg": 1.1091128016005314e-13,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.6802482650994516,
+     0.6819367774103207
+    ]
+   },
+   "thin_soft": {
+    "dE": 2.3869795029440866e-15,
+    "dg": 1.1940448629843559e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.3478261748080687,
+     0.34788009129410596
+    ]
+   },
+   "thin_c14": {
+    "dE": 2.3869795029440866e-15,
+    "dg": 1.1940448629843559e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.3478261748080687,
+     0.34788009129410596
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 7.827072323607354e-15,
+    "dg": 6.608602554081244e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.34782617480806827,
+     0.34788009129410596
+    ]
+   }
+  },
+  "PArel/h4p2o72": {
+   "q": 1,
+   "natoms": 14,
+   "PLAIN": {
+    "dE": 1.8346435481930712e-14,
+    "dg": 1.4072076837123859e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.24258838584802037,
+     -0.24248033065839258
+    ]
+   },
+   "B0": {
+    "dE": 1.3933298959045715e-14,
+    "dg": 2.0310142456736457e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "skiph_off": {
+    "dE": 1.3933298959045715e-14,
+    "dg": 2.0310142456736457e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "anion_hyb": {
+    "dE": 1.3933298959045715e-14,
+    "dg": 2.0310142456736457e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "react": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "thin_b0": {
+    "dE": 6.161737786669619e-15,
+    "dg": 3.29472560345323e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.39139808366916923,
+     -0.3911668742084872
+    ]
+   },
+   "thin_plain": {
+    "dE": 1.3239409568654992e-14,
+    "dg": 3.276268145668837e-13,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.2425883858480188,
+     -0.24248033065839347
+    ]
+   },
+   "thin_soft": {
+    "dE": 6.161737786669619e-15,
+    "dg": 3.29472560345323e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.39139808366916923,
+     -0.3911668742084872
+    ]
+   },
+   "thin_c14": {
+    "dE": 6.161737786669619e-15,
+    "dg": 3.29472560345323e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.39139808366916923,
+     -0.3911668742084872
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.3913700333297877,
+     -0.39113799925433446
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 1.3933298959045715e-14,
+    "dg": 2.0310142456736457e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.3913980836691708,
+     -0.39116687420848634
+    ]
+   }
+  },
+  "PA/A9_C2H5": {
+   "q": 1,
+   "natoms": 7,
+   "PLAIN": {
+    "dE": 1.5987211554602254e-14,
+    "dg": 1.234429225505096e-13,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.4829336716376559,
+     0.48340989243538734
+    ]
+   },
+   "B0": {
+    "dE": 8.715250743307479e-15,
+    "dg": 2.161881784701336e-13,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "skiph_off": {
+    "dE": 8.715250743307479e-15,
+    "dg": 2.161881784701336e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "anion_hyb": {
+    "dE": 8.715250743307479e-15,
+    "dg": 2.161881784701336e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "react": {
+    "dE": 8.715250743307479e-15,
+    "dg": 2.161881784701336e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "thin_b0": {
+    "dE": 7.66053886991358e-15,
+    "dg": 2.1659063431656023e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "thin_plain": {
+    "dE": 1.2434497875801753e-14,
+    "dg": 1.234429225505096e-13,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.4829336716376559,
+     0.48340989243538734
+    ]
+   },
+   "thin_soft": {
+    "dE": 7.66053886991358e-15,
+    "dg": 2.1659063431656023e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "thin_c14": {
+    "dE": 7.66053886991358e-15,
+    "dg": 2.1659063431656023e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 8.715250743307479e-15,
+    "dg": 2.161881784701336e-13,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     0.36872690717020984,
+     0.3690721801157317
+    ]
+   }
+  },
+  "IL16/228A": {
+   "q": 1,
+   "natoms": 11,
+   "PLAIN": {
+    "dE": 1.0519363158323358e-14,
+    "dg": 1.2857770403940094e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19225895437477977,
+     -0.19066634189390066
+    ]
+   },
+   "B0": {
+    "dE": 3.885780586188048e-15,
+    "dg": 1.2545520178264269e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "skiph_off": {
+    "dE": 3.885780586188048e-15,
+    "dg": 1.2545520178264269e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "anion_hyb": {
+    "dE": 3.885780586188048e-15,
+    "dg": 1.2545520178264269e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "react": {
+    "dE": 3.885780586188048e-15,
+    "dg": 1.2545520178264269e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "thin_b0": {
+    "dE": 7.605027718682322e-15,
+    "dg": 1.2309597785531423e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765022,
+     -0.19455921545348082
+    ]
+   },
+   "thin_plain": {
+    "dE": 1.3627987627273797e-14,
+    "dg": 1.2621848011207248e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19225895437477933,
+     -0.19066634189389978
+    ]
+   },
+   "thin_soft": {
+    "dE": 7.605027718682322e-15,
+    "dg": 1.2309597785531423e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765022,
+     -0.19455921545348082
+    ]
+   },
+   "thin_c14": {
+    "dE": 7.605027718682322e-15,
+    "dg": 1.2309597785531423e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765022,
+     -0.19455921545348082
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 3.885780586188048e-15,
+    "dg": 1.2545520178264269e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -0.19610778061765066,
+     -0.1945592154534817
+    ]
+   }
+  },
+  "react/ch3nh_m": {
+   "q": -1,
+   "natoms": 6,
+   "PLAIN": {
+    "dE": 1.1102230246251565e-15,
+    "dg": 1.3350431871117507e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8953092963435068,
+     -1.8954321028023158
+    ]
+   },
+   "B0": {
+    "dE": 1.5543122344752192e-15,
+    "dg": 1.329492071988625e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "skiph_off": {
+    "dE": 1.5543122344752192e-15,
+    "dg": 1.329492071988625e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "anion_hyb": {
+    "dE": 1.5543122344752192e-15,
+    "dg": 1.3156142841808105e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8420814193278796,
+     -1.8421953452343254
+    ]
+   },
+   "react": {
+    "dE": 1.5543122344752192e-15,
+    "dg": 1.329492071988625e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "thin_b0": {
+    "dE": 8.43769498715119e-15,
+    "dg": 1.3350431871117507e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8989617791610511,
+     -1.8990411084365832
+    ]
+   },
+   "thin_plain": {
+    "dE": 7.771561172376096e-15,
+    "dg": 1.3739009929736312e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8953092963435068,
+     -1.8954321028023162
+    ]
+   },
+   "thin_soft": {
+    "dE": 8.43769498715119e-15,
+    "dg": 1.3350431871117507e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8989617791610511,
+     -1.8990411084365832
+    ]
+   },
+   "thin_c14": {
+    "dE": 8.43769498715119e-15,
+    "dg": 1.3350431871117507e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8989617791610511,
+     -1.8990411084365832
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 1.5543122344752192e-15,
+    "dg": 1.329492071988625e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.8989617791610514,
+     -1.8990411084365828
+    ]
+   }
+  },
+  "react/h3o_w30": {
+   "q": 1,
+   "natoms": 94,
+   "PLAIN": {
+    "dE": 6.146194664324867e-13,
+    "dg": 6.725869861057276e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.357167940455751,
+     -9.3372639464258
+    ]
+   },
+   "B0": {
+    "dE": 6.323830348264892e-13,
+    "dg": 5.804298014444598e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "skiph_off": {
+    "dE": 6.323830348264892e-13,
+    "dg": 5.804298014444598e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "anion_hyb": {
+    "dE": 6.323830348264892e-13,
+    "dg": 5.804298014444598e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "react": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796451,
+     -9.425725730322764
+    ]
+   },
+   "thin_b0": {
+    "dE": 6.679101716144942e-13,
+    "dg": 3.111268187527827e-12,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322798
+    ]
+   },
+   "thin_plain": {
+    "dE": 6.501466032204917e-13,
+    "dg": 2.986950964345425e-12,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.357167940455755,
+     -9.337263946425832
+    ]
+   },
+   "thin_soft": {
+    "dE": 6.679101716144942e-13,
+    "dg": 3.111268187527827e-12,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322798
+    ]
+   },
+   "thin_c14": {
+    "dE": 6.679101716144942e-13,
+    "dg": 3.111268187527827e-12,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322798
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -7.981503369749071,
+     -7.937921291839166
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -9.444756276059001,
+     -9.422337480566128
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 6.323830348264892e-13,
+    "dg": 5.804298014444598e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -9.448068679796448,
+     -9.425725730322768
+    ]
+   }
+  },
+  "react/cl_w30": {
+   "q": -1,
+   "natoms": 91,
+   "PLAIN": {
+    "dE": 6.856737400084967e-13,
+    "dg": 5.691280779984709e-14,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.356032316176984,
+     -11.337348094801362
+    ]
+   },
+   "B0": {
+    "dE": 7.371880883511039e-13,
+    "dg": 5.94177484991576e-14,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "skiph_off": {
+    "dE": 7.371880883511039e-13,
+    "dg": 5.94177484991576e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "anion_hyb": {
+    "dE": 7.371880883511039e-13,
+    "dg": 5.94177484991576e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "react": {
+    "dE": 7.194245199571014e-13,
+    "dg": 5.925034768372583e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264405,
+     -11.389015342129202
+    ]
+   },
+   "thin_b0": {
+    "dE": 7.318590178329032e-13,
+    "dg": 4.542227705073287e-12,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129197
+    ]
+   },
+   "thin_plain": {
+    "dE": 7.140954494389007e-13,
+    "dg": 7.2539300954854724e-12,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.356032316176984,
+     -11.337348094801364
+    ]
+   },
+   "thin_soft": {
+    "dE": 7.318590178329032e-13,
+    "dg": 4.542227705073287e-12,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129197
+    ]
+   },
+   "thin_c14": {
+    "dE": 7.318590178329032e-13,
+    "dg": 4.542227705073287e-12,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129197
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -10.380279269414066,
+     -10.362719943968791
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -11.396160511012807,
+     -11.376585042475718
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 7.371880883511039e-13,
+    "dg": 5.94177484991576e-14,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 2,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -11.408750884264403,
+     -11.389015342129195
+    ]
+   }
+  },
+  "react/clch3cl_sn2ts": {
+   "q": -1,
+   "natoms": 6,
+   "PLAIN": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 6 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.4451822552137554,
+     -1.4476498518728405
+    ]
+   },
+   "B0": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": null,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 6 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512790772653326,
+     -1.5148717001101792
+    ]
+   },
+   "skiph_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 6 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.5318880558243657,
+     -1.5334002950131305
+    ]
+   },
+   "anion_hyb": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 6 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512761351297789,
+     -1.5148422951233478
+    ]
+   },
+   "react": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 0,
+    "fb_gpu": [],
+    "fb_strict": [],
+    "hyb_gpu": 4,
+    "gputot_gpu": 2,
+    "E_cpu": [
+     -1.4438430550507362,
+     -1.443480051554881
+    ]
+   },
+   "thin_b0": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 6 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.5127907726533256,
+     -1.5148717001101786
+    ]
+   },
+   "thin_plain": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": true,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 6 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.4451822552137559,
+     -1.4476498518728398
+    ]
+   },
+   "thin_soft": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 6 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.5127907726533256,
+     -1.5148717001101786
+    ]
+   },
+   "thin_c14": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 6 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: CPU-only EEQ switch on the GPU path' (GFN-FF CUDA: eeq_matrix_free ignored by the device EEQ (CPU EEQ switches; they act only on host EEQ solves: set-up geometry, CPU fragment route, CPU fallback)) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.5127907726533256,
+     -1.5148717001101786
+    ]
+   },
+   "counterion": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (frag_charge_counterion = true) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512790772653326,
+     -1.5148717001101792
+    ]
+   },
+   "hb_basicity": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_basicity_scale) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512790772653326,
+     -1.5148717001101792
+    ]
+   },
+   "pair_rep": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (pair_repulsion) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512790772653326,
+     -1.5148717001101792
+    ]
+   },
+   "xbond_off": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (xbond = false) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512790772653326,
+     -1.5148717001101792
+    ]
+   },
+   "hb_scale_cross": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU - first: cuda"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: a CPU-only setting or term-scale factor (hb_scale_cross = 0.8) is not applied by the GPU path, calculation on the CPU' (cuda) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512790772653326,
+     -1.5148717001101792
+    ]
+   },
+   "dev_d4_compact": {
+    "dE": 0.0,
+    "dg": 0.0,
+    "acts": false,
+    "rc_cpu": 0,
+    "rc_gpu": 0,
+    "rc_strict": 3,
+    "fb_gpu": [
+     "[WARN]  GPU fallbacks during this run (use -gpu_strict true to stop at the first one):",
+     "[WARN]    1 x GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU - first: 6 atoms"
+    ],
+    "fb_strict": [
+     "[ERROR] -gpu_strict: GPU fallback 'GFN-FF: frag_charge_model ensemble blends 3 charge variant(s) over 1 corner(s) (0 window contact(s)) here; the GPU path runs a single placement only, calculation on the CPU' (6 atoms) - stopping (exit code 3)"
+    ],
+    "hyb_gpu": 0,
+    "gputot_gpu": 0,
+    "E_cpu": [
+     -1.512790772653326,
+     -1.5148717001101792
+    ]
+   }
+  }
+ }
+}
