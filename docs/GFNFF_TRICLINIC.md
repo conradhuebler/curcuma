@@ -61,7 +61,7 @@ input cell; only the engine works in the reduced cell.
 
 - **Wrapper** (`GFNFFGpuMethodImpl`): uploads the reduced engine cell `CellGeometry::A`/`Ainv` (`GFNFF::engineCellBohr()`) when the cell is
   skewed or reduced; an orthorhombic cell with `M = I` keeps the former upload. D4 tail volume `|det A|`. The D4 pair list of a skewed cell
-  comes from the host generator (exact minimum image beyond `w_min/2`) on CUDA (trait `skew_d4_pairs_on_device = false`); on ROCm (`true`) the device builder runs: two water boxes in an 80/85/75 deg cell (1536 atoms, `w_min/2` = 22.8 Bohr below the pair-generation radius 32.8 Bohr; 8232 atoms), `-sp`, one RX 9060 XT, n = 1 cell shape: energy equal to the host list on all printed digits, gradient 1 of 4608 / 24696 components differs, by 4.2e-16 Eh/A; wall time of the 8232-atom `-sp` 8.85 s (3 runs) against 12.5 to 13.1 s (3 runs) with the host list. A skewed cell needs `coulomb_ewald
+  comes from the host generator (exact minimum image beyond `w_min/2`) when a backend's trait `skew_d4_pairs_on_device` is `false`; on ROCm and, since Dec 23, 2026, on CUDA (`true`, G6 below: bitwise equal to the host list on three cells, one RTX 5090, n = 1) the device builder runs. ROCm measurement: two water boxes in an 80/85/75 deg cell (1536 atoms, `w_min/2` = 22.8 Bohr below the pair-generation radius 32.8 Bohr; 8232 atoms), `-sp`, one RX 9060 XT, n = 1 cell shape: energy equal to the host list on all printed digits, gradient 1 of 4608 / 24696 components differs, by 4.2e-16 Eh/A; wall time of the 8232-atom `-sp` 8.85 s (3 runs) against 12.5 to 13.1 s (3 runs) with the host list. A skewed cell needs `coulomb_ewald
   true` (the S1 minimum-image Coulomb would be wrong beyond `w_min/2`). Without `gpu_periodic` the counted CPU fallback of boxes applies.
 - **Local terms**: the device `applyMIC` is already the general rounding of `A`, `Ainv`; float pre-filters and the HB/CN/repulsion cell lists
   are off for a non-diagonal lattice (`FFWorkspaceGPU::setUnitCell`), so skewed cells take the all-pairs builders.
@@ -100,7 +100,7 @@ atoms); the mild cell given as (a, b, c + a); a charged mild cell with one H3O+ 
 | G3 Richardson FD of the assembled GPU gradient, 300 atoms, 30 coordinates at the faces | 3.3e-9 Eh/A (h 1e-4 A) | 3.5e-9 Eh/A (h 5e-4 A) | 1e-8 |
 | G4 GPU virial vs strain FD, xx yy zz xy xz yz (fresh instance per strain) | 1.3e-9 to 9.9e-8 relative | not run (mesh may change) | 1e-6 |
 | G5 two GPU instances, two steps: E, gradient, charges, virial | bitwise | bitwise | bitwise |
-| G6 D4 pair list on the device vs host generator, three cells with generation radius above `w_min/2` (ROCm only, CUDA keeps the host list): between the lists | 0 (bitwise: E, gradient, virial); E 1.0e-12 Eh against the CPU | 0 (bitwise: E, gradient, virial) | 1e-10 Eh, 1e-10 Eh/A, 1e-9 Eh |
+| G6 D4 pair list on the device vs host generator, three cells with generation radius above `w_min/2` (ROCm and CUDA): between the lists | 0 (bitwise: E, gradient, virial); E 1.0e-12 Eh against the CPU | 0 (bitwise: E, gradient, virial) | 1e-10 Eh, 1e-10 Eh/A, 1e-9 Eh |
 
 - PME FD step: the device PME spreads charges in fixed point (2^40 / max\|q\|); its energy carries noise of about 2e-12 Eh. At h = 1e-4 A the
   GPU FD error was 1.9e-8 Eh/A on the skewed cell and 2.2e-8 on an orthorhombic box through the unchanged kernels (CPU 5e-10 / 5.9e-10);
@@ -290,7 +290,7 @@ CPU 16 threads 1.15-1.17 s before, 1.14-1.15 s after; CUDA 0.65-0.76 s before, 0
 ## Not tested / not implemented
 
 - Vulkan: no GFN-FF backend.
-- CUDA: one GPU (RTX 5090), constructed cells below 400 atoms; the device D4 list builder, the cell lists and the multi-GPU EEQ split were not
+- CUDA: one GPU (RTX 5090), constructed cells below 400 atoms; the cell lists and the multi-GPU EEQ split were not
   run with a skewed cell (the first three are off for it by construction); large skewed systems and timing of the skewed GPU path not measured.
 - MD and NPT in skewed cells (stage 5): constructed water cells only (lattice starts, 2 ps at most in a test, one 5 ps demo), no
   liquid equilibrium property compared with a box beyond the drift; ROCm run on constructed cells with the CUDA test; restart of a cell with a

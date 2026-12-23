@@ -90,9 +90,9 @@ struct GFNFFCudaBackend {
     /// Dec 2026 (triclinic stage 4, docs/GFNFF_TRICLINIC.md): skewed cells run on the device (reduced engine cell uploaded,
     /// general minimum image, skewed device Ewald and PME); false = a skewed cell is an error.
     static constexpr bool has_triclinic_cells = true;
-    /// Claude Generated (Dec 2026): a skewed cell may use the device D4 pair list. false (CUDA): the host generator builds it (exact
-    /// minimum image beyond w_min/2); the device list was run against the host list on ROCm only.
-    static constexpr bool skew_d4_pairs_on_device = false;
+    /// Claude Generated (Dec 2026): a skewed cell may use the device D4 pair list (as on ROCm). The device list is compared with the
+    /// host generator (exact minimum image beyond w_min/2) by gate G6 of gfnff_gpu_pbc_triclinic.
+    static constexpr bool skew_d4_pairs_on_device = true;
     /// Nov 2026 (GPU_PERIODIC_GAPS A2/S3): device Ewald sum of the periodic hybrid (GfnffEwaldGPU, cuda/ewald_gpu.cu);
     /// defined in gfnff_gpu_method.cpp. nullptr on a device failure (the hybrid then keeps the host Ewald).
     static std::unique_ptr<curcuma::ewald::EwaldDeviceOps> createEwaldDevice();
