@@ -71,6 +71,16 @@ public:
     };
     const Stats& stats() const { return m_stats; }
 
+    /// Route of the pair search of the last rebuild (Claude Generated, Dec 23, 2026; read-only diagnostics for tests).
+    /// cells = 0: all-pairs search; the counters count rebuilds of a skewed cell by route.
+    struct SearchInfo {
+        bool skew = false;
+        int cells[3] = { 0, 0, 0 };
+        long skew_cell_builds = 0;
+        long skew_allpairs_builds = 0;
+    };
+    SearchInfo searchInfo() const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> m;
