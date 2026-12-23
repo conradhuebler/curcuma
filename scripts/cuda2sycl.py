@@ -35,7 +35,7 @@ SYCL_KERNELS = {k: k + "_sycl" for k in ("k_coulomb_tiles", "k_dispersion_compac
                                         "k_eeq_build_matrix_f32_tiles", "k_eeq_matvec_f32_tiles", "k_eeq_free_reduce",
                                         "k_li_csr_spmv", "k_eeq_matvec_free_tiles", "k_eeq_matvec_free_tiles_f32",
                                         "k_generate_cn_pairs_count",
-                                        "k_generate_cn_pairs_write", "k_hb_ab_pairs", "k_rep_rows_count", "k_rep_rows_build")}
+                                        "k_generate_cn_pairs_write", "k_hb_ab_pairs", "k_hb_hnb", "k_rep_rows_count", "k_rep_rows_build")}
 
 
 def blank_comments(s):

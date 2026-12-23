@@ -82,10 +82,10 @@ the same energies on one and two cards.
 
 | Atoms | one B70 | two B70 | n | host memory |
 |---|---|---|---|---|
-| 7320 (polymer in water) | 7.3-7.7 ms | 8.1 ms | 2-3 | 0.7 GB |
-| 20736 | 53-54 ms | 48.5 ms | 1-2 | 4.5 GB |
-| 41472 | 152 ms | 127-128 ms | 3 | 12 GB |
-| 77760 | 0.43 s | 0.33 s | 1 | 33 GB |
+| 7320 (polymer in water) | 7.9 ms | 8.3 ms | 2 | 0.7 GB |
+| 20736 | 44-45 ms | 39 ms | 2 / 1 | 4.5 GB |
+| 41472 | 132 ms | 106 ms | 2 / 1 | 12 GB |
+| 77760 (before the hydrogen-bond tuning) | 0.43 s | 0.33 s | 1 | 33 GB |
 
 The second card pays from about 20000 atoms on; below, the copies through host memory cost more than they save. At 77760 atoms the
 host memory is the next limit on this machine (59 GB). Never run two of this size at once: on Dec 23 that exhausted it. First
@@ -95,6 +95,15 @@ Traps of the split: (1) submitting a copy between two cards blocks the caller wh
 task in the queue), so the first card must be started before the copies back, otherwise the cards take turns; (2) copies *from* the first card run on its only
 compute engine, so the inputs of the helper must have been copied before its own kernel starts; (3) a list of helper devices alone switched
 the compact D4 list off (7.7 -> 19.8 ms at 7320 atoms). Equal tile counts are balanced within 10 %.
+
+Hydrogen bonds at 41472 atoms (4.1 million list entries, one card; step 152 -> 132 ms, unchanged at 7320 atoms with 54000 entries):
+`k_hbonds` 23.1 -> 8.0 ms, detection 15.7 -> 3.1 ms per step (12 steps, more rebuilds than in a long run). (1) The list is sorted by A, H, B, so the
+lanes of a sub-group add to the same atoms: equal atoms are summed in the sub-group first (`add_grad_shared`, 23.1 -> 13.0).
+(2) Own kernel for cases 1 and 2, every root and exponential once, `expo / (s - r_AB)` written as `k / r_AB` (13.0 -> 8.0); cases 3 and
+4 run the shared code. (3) The list of hydrogens near each atom, so far only for a cell, also without one (`k_hb_hnb_sycl`), one sub-group per
+atom. Slower: collecting the entries with expo <= 15 first (14.8 against 13.0), practically all entries of water pass that test.
+With a cell only (1) and the faster list apply. Checked: 119 structures and MD of seven systems equal to the CPU, FD <= 1.8e-6 on two; the
+urea-water cluster shows 1.1e-4, the same on the CPU and before the change, growing with a smaller displacement.
 
 Small EEQ kernels (kernel sum 13.99 -> 13.05 ms per step): fragment projection in one launch 0.85 -> 0.25 ms, reduction of the tile
 sums 0.37 -> 0.16, sparse product 0.23 -> 0.20, FP64 check product 1.04 -> 0.94 (near pairs evaluated together). No effect or
@@ -187,6 +196,9 @@ throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same b
 | D4 damping terms in FP32 pairs, range test in FP32 | 1.54 -> 1.42 ms | no, rounding | `k_dispersion_compact_rows` |
 | All-pairs list kernels: one row per warp instead of one pair per thread (no FP64 root and 64-bit loop to find i, j), one atomic per 32 pairs | CN lists 4.4 -> 0.8 ms, donor-acceptor pairs 1.35 -> 0.2 ms per rebuild | yes | `k_generate_cn_pairs_count`, `_write`, `k_hb_ab_pairs`, without a cell |
 | Repulsion list: bond keys of row i looked up once, then a few comparisons instead of a binary search per pair | 1.14 -> 0.90 ms per rebuild | yes | `k_rep_rows_count`, `k_rep_rows_build` |
+| Hydrogen bonds: forces of equal atoms summed in the warp before the atomic (`add_grad_shared`) | 23.1 -> 13.0 ms at 41472 atoms | yes | `k_hbonds`; **try first** |
+| Hydrogen bonds: roots, exponentials and reciprocals once for energy and gradient | 13.0 -> 8.0 ms at 41472 atoms | no, rounding | `k_hbonds`, cases 1 and 2 |
+| Hydrogen-bond detection without a cell: list of hydrogens near each atom instead of all of them per pair | 15.7 -> 3.1 ms at 41472 atoms | yes | `k_hb_hnb` needs the distance test without a cell, then `k_hb_detect_pbc` |
 | Local inverse: threads per block | 7.4 -> 5.9 ms per build | yes | CUDA: measure with `-gfnff.dev_li_threads`; ROCm: `LI_THREADS_HIP` |
 
 Order of work: first the entries with the same bits, each measured on the target card (the best variant differs between GPUs:

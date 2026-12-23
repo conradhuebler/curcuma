@@ -947,6 +947,183 @@ __global__ void k_hb_ab_pairs_sycl(int N, const double* __restrict__ cx, const d
     }
 }
 
+/// k_hb_hnb with one sub-group per atom, and with the distance test also without a cell (the shared kernel keeps every
+/// hydrogen there). Same set and order with a cell. Double differences rounded once to float, margin as in k_hb_hnb: a
+/// superset of the hydrogens with r^2 <= thr2, k_hb_detect_pbc applies the double test. Claude Generated (Dec 2026).
+__global__ void k_hb_hnb_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const char* __restrict__ ab_ok, const int* __restrict__ hyd_list, int n_hyd, double thr2,
+    int* __restrict__ count, const int* __restrict__ off, int* __restrict__ out)
+{
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
+    const bool pbc = d_has_pbc_dg.get() != 0;
+    const DispRowCell fc = dispRowCell();
+    const float thr_hi = static_cast<float>(thr2) * 1.0001f;
+    for (int a = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; a < N; a += warps) {
+        int c = 0;
+        if (ab_ok[a]) {
+            const double xa = cx[a], ya = cy[a], za = cz[a];
+            const int base = count ? 0 : off[a];
+            for (int h0 = 0; h0 < n_hyd; h0 += 32) {
+                const int hq = h0 + lane;
+                int H = -1;
+                bool keep = false;
+                if (hq < n_hyd) {
+                    H = hyd_list[hq];
+                    keep = true;
+                    if (!pbc || fc.ok) {
+                        float dx = static_cast<float>(cx[H] - xa), dy = static_cast<float>(cy[H] - ya), dz = static_cast<float>(cz[H] - za);
+                        if (pbc) { dx = hbWrapF(dx, fc.Lx, fc.iLx); dy = hbWrapF(dy, fc.Ly, fc.iLy); dz = hbWrapF(dz, fc.Lz, fc.iLz); }
+                        keep = !(dx * dx + dy * dy + dz * dz > thr_hi);
+                    }
+                }
+                const unsigned m = __ballot_sync(0xffffffffu, keep);
+                if (keep && !count) out[base + c + __popc(m & ((1u << lane) - 1u))] = H;
+                c += __popc(m);
+            }
+        }
+        if (count && lane == 0) count[a] = c;
+    }
+}
+
+/// k_hbonds without a cell: cases 1 and 2 (up to 4 neighbours of B), the other entries go to k_hbonds_body. Same terms; every
+/// root, exponential and reciprocal is formed once for energy and gradient, and with expo = k (s - r_AB) / r_AB the factor
+/// expo / (s - r_AB) of the reference gradient is k / r_AB. Results equal to rounding. Claude Generated (Dec 2026).
+__global__ void k_hbonds_sycl(
+    int n,
+    const int*    __restrict__ idx_i,
+    const int*    __restrict__ idx_j,
+    const int*    __restrict__ idx_k,
+    const int*    __restrict__ elem_A,
+    const int*    __restrict__ elem_B,
+    const double* __restrict__ q_H,
+    const double* __restrict__ q_A,
+    const double* __restrict__ q_B,
+    const double* __restrict__ basicity_A,
+    const double* __restrict__ basicity_B,
+    const double* __restrict__ acidity_A,
+    const double* __restrict__ acidity_B,
+    const double* __restrict__ r_cut,
+    const int*    __restrict__ case_type,
+    const int*    __restrict__ nb_B_offset,
+    const int*    __restrict__ nb_B_count,
+    const int*    __restrict__ nb_B_flat,
+    const int*    __restrict__ acceptor_parent,
+    const int*    __restrict__ nb_C_offset,
+    const int*    __restrict__ nb_C_count,
+    const int*    __restrict__ nb_C_flat,
+    const double* __restrict__ repz_B,
+    const double* __restrict__ cx,
+    const double* __restrict__ cy,
+    const double* __restrict__ cz,
+    double*                    grad,
+    double*                    energy,
+    double*       __restrict__ e_triple)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    long long e_sum = 0;
+    int A = -1, B = -1, H = -1, rest = n;
+    double ga[3] = { 0.0, 0.0, 0.0 }, gb[3] = { 0.0, 0.0, 0.0 }, gh[3] = { 0.0, 0.0, 0.0 };
+    if (tid < n) {
+        const int ct = case_type[tid], nb_cnt = ct >= 2 ? nb_B_count[tid] : 0;
+        if (ct > 2 || nb_cnt > 4) rest = tid;
+        else {
+            double E = 0.0;
+            const int a = idx_i[tid], h = idx_j[tid], b = idx_k[tid];
+            const double ax = cx[a], ay = cy[a], az = cz[a], bx = cx[b], by = cy[b], bz = cz[b], hx = cx[h], hy = cy[h], hz = cz[h];
+            const double ab[3] = { ax - bx, ay - by, az - bz }, ah[3] = { ax - hx, ay - hy, az - hz }, bh[3] = { bx - hx, by - hy, bz - hz };
+            const double ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2], ah2 = ah[0] * ah[0] + ah[1] * ah[1] + ah[2] * ah[2],
+                         bh2 = bh[0] * bh[0] + bh[1] * bh[1] + bh[2] * bh[2];
+            const double abi = rsqrt(ab2), ahi = rsqrt(ah2), bhi = rsqrt(bh2);
+            const double r_AB = ab2 * abi, sum = ah2 * ahi + bh2 * bhi;
+            const int eA = elem_A[tid] - 1, eB = elem_B[tid] - 1;
+            const double* cov = d_cov_radii_dg.get();
+            const double r_vdw = ((eA >= 0 && eA < 100) ? cov[eA] : 1.0) + ((eB >= 0 && eB < 100) ? cov[eB] : 1.0);
+            const double vdwi = 1.0 / r_vdw, k1 = 49.0 * vdwi, expo = k1 * (sum * abi - 1.0);
+            if (r_AB <= r_cut[tid] && r_AB >= 1e-10 && expo <= 15.0) {
+                A = a; B = b; H = h;
+                const double ab2i = abi * abi, ab3i = ab2i * abi;
+                const auto pow6 = [](double x) { const double x2 = x * x; return x2 * x2 * x2; };
+                const double u_long = 1.0 / (1.0 + pow6(ab2 * (1.0 / 85.0))), u_short = 1.0 / (1.0 + pow6(22.0 * r_vdw * ab2i));
+                const double env = u_long * u_short, ddamp = 12.0 * (u_long - u_short);   // p / (1 + p) = 1 - u
+                const double ex = exp(expo), t = 1.0 / (1.0 + ex), D = 2.0 * t;
+                const double wA = 1.0 + exp(15.0 * q_A[tid]), wB = 1.0 + exp(15.0 * q_B[tid]), wH = 1.0 + exp(-15.0 * q_H[tid]);
+                double f_ab, f_ah = 0.0, f_bh, aterm;   // forces along A-B, A-H, B-H; aterm = dE / d(damp_outl)
+                if (ct == 2) {
+                    const double S = acidity_A[tid] * basicity_B[tid] * 0.268 / (wA * wB * wH);
+                    double ca[4], cb[4], da[4][3], db[4][3], g[4], outl[4], len[4];
+                    const double kn = (eB == 6 && nb_cnt == 1 ? 2.0 : 11.20) * vdwi;
+                    const int off = nb_B_offset[tid];
+                    double T = 1.0;
+                    for (int m = 0; m < nb_cnt; ++m) {
+                        const int nb = nb_B_flat[off + m];
+                        const double x = cx[nb], y = cy[nb], z = cz[nb];
+                        da[m][0] = ax - x; da[m][1] = ay - y; da[m][2] = az - z;
+                        db[m][0] = bx - x; db[m][1] = by - y; db[m][2] = bz - z;
+                        const double a2 = da[m][0] * da[m][0] + da[m][1] * da[m][1] + da[m][2] * da[m][2];
+                        const double b2 = db[m][0] * db[m][0] + db[m][1] * db[m][1] + db[m][2] * db[m][2];
+                        ca[m] = rsqrt(a2); cb[m] = rsqrt(b2);
+                        len[m] = a2 * ca[m] + b2 * cb[m];
+                        const double e = exp(-kn * (len[m] * abi - 1.0)), tn = 1.0 / (1.0 + e);
+                        outl[m] = 2.0 * tn - 1.0;
+                        g[m] = e * tn * tn;
+                        T *= outl[m];
+                    }
+                    const double rbhd = env * 1.8 * bhi * bhi * bhi, rabd = -0.8 * env * ab3i, rdamp = rbhd + rabd;
+                    E = -S * rdamp * D * T;
+                    const double dterm = -S * D * T, nbterm = -S * rdamp * D;
+                    aterm = -S * rdamp * T;
+                    f_ab = (rdamp * ddamp - 3.0 * rabd) * ab2i * dterm;
+                    f_bh = -3.0 * rbhd * bhi * bhi * dterm;
+                    for (int m = 0; m < nb_cnt; ++m) {
+                        double others = 1.0;
+                        for (int o = 0; o < nb_cnt; ++o)
+                            if (o != m) others *= outl[o];
+                        const double w = 2.0 * nbterm * others * g[m] * kn * abi;
+                        f_ab -= w * len[m] * ab2i;
+                        double f[3];
+                        for (int c = 0; c < 3; ++c) {
+                            const double fa = w * ca[m] * da[m][c], fb = w * cb[m] * db[m][c];
+                            ga[c] += fa; gb[c] += fb; f[c] = -fa - fb;
+                        }
+                        add_grad(grad, nb_B_flat[off + m], f[0], f[1], f[2]);
+                    }
+                } else {
+                    const double ah4 = ah2 * ah2, bh4 = bh2 * bh2, den = 1.0 / (ah4 + bh4);
+                    const double caa = basicity_A[tid] / wA, cbb = basicity_B[tid] / wB, QH = 1.0 / wH;
+                    const double bas = (caa * ah4 + cbb * bh4) * den, aci = (acidity_B[tid] * ah4 + acidity_A[tid] * bh4) * den;
+                    const double rdamp = env * ab3i;
+                    aterm = -aci * bas * rdamp * QH;
+                    E = aterm * D;
+                    const double v = 4.0 * den * den * -rdamp * QH * D;
+                    const double w = v * ((caa - cbb) * aci + (acidity_B[tid] - acidity_A[tid]) * bas);
+                    f_ah = w * ah2 * bh4;
+                    f_bh = -w * bh2 * ah4;
+                    f_ab = (ddamp - 3.0) * ab2i * E;
+                }
+                const double tmp = -2.0 * aterm * ex * t * t * k1 * abi;
+                f_ab -= tmp * sum * ab2i;
+                f_ah += tmp * ahi;
+                f_bh += tmp * bhi;
+                for (int c = 0; c < 3; ++c) {
+                    const double x = f_ab * ab[c], y = f_ah * ah[c], z = f_bh * bh[c];
+                    ga[c] += x + y; gb[c] += z - x; gh[c] = -y - z;
+                }
+            }
+            e_sum = fix_round(E, GFNFF_FIX_ENERGY);
+            if (e_triple) e_triple[tid] = E;
+        }
+    }
+    if (__ballot_sync(0xffffffffu, rest < n))
+        k_hbonds_body<false, false>(n, idx_i, idx_j, idx_k, elem_A, elem_B, q_H, q_A, q_B, basicity_A, basicity_B, acidity_A,
+            acidity_B, r_cut, case_type, nb_B_offset, nb_B_count, nb_B_flat, acceptor_parent, nb_C_offset, nb_C_count, nb_C_flat,
+            repz_B, cx, cy, cz, grad, energy, e_triple, nullptr, rest, &e_sum);
+    // the list is sorted by A, H, B: equal atoms A and H within the sub-group
+    add_grad_shared(grad, A, ga[0], ga[1], ga[2]);
+    if (B >= 0) add_grad(grad, B, gb[0], gb[1], gb[2]);
+    add_grad_shared(grad, H, gh[0], gh[1], gh[2]);
+    blockReduceAddEnergyFix(e_sum, energy);
+}
+
 /// First position in the sorted keys that is not below key.
 __device__ __forceinline__ int xe_key_lower(const long long* keys, int n, long long key)
 {

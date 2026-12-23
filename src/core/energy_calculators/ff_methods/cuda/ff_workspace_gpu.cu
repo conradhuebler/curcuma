@@ -2458,17 +2458,22 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
     if (n_ab > ab_cap) throw std::runtime_error("GPU H-bond detection: AB pair count exceeds the buffer after reruns");
 
     // L1 (Nov 2026, Claude Generated): with a cell, the hydrogens near each AB atom for k_hb_detect_pbc
+#ifdef USE_SYCL
+    const bool hb_fast = m_list_fast_rebuild;   // Dec 2026: k_hb_hnb_sycl tests the distance without a cell too
+#else
     const bool hb_fast = impl.pbc_active && m_list_fast_rebuild;
+#endif
     if (hb_fast && n_ab > 0) {
         const int n_hyd = static_cast<int>(in.hb_hyd_list.size());
         D.hnb_cnt.ensure(N); D.hnb_off.ensure(N + 1);
+        const int hnb_blocks = kListRowPerWarp ? (N + 3) / 4 : (N + 127) / 128;   // one warp per atom, or one thread
         const bool hnb_cells = build_cells(n_hyd, D.hyd_list.ptr, in.hbthr2);
         if (hnb_cells)
             k_hb_hnb_cells<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 D.ab_ok.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
                 D.hnb_cnt.ptr, nullptr, nullptr);
         else
-        k_hb_hnb<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+        k_hb_hnb<<<hnb_blocks, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, D.hnb_cnt.ptr, nullptr, nullptr);
         exclusive_scan_int(D.hnb_cnt.ptr, D.hnb_off.ptr, N, impl.stream);
         int last[2] = { 0, 0 };
@@ -2483,7 +2488,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
                 D.ab_ok.ptr, in.hbthr2, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
                 nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
         else
-        k_hb_hnb<<<(N + 127) / 128, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+        k_hb_hnb<<<hnb_blocks, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
         checkCuda(cudaGetLastError(), "k_hb_hnb launch");
         checkCuda(cudaStreamSynchronize(impl.stream), "hnb write sync");

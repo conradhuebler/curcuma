@@ -30,6 +30,10 @@ __global__ void k_eeq_matvec_f32_tiles_sycl(int, const R*, const double*, double
 __global__ void k_generate_cn_pairs_count_sycl(int, const double*, const double*, const double*, const int*, double, double, int*);
 __global__ void k_generate_cn_pairs_write_sycl(int, const double*, const double*, const double*, const int*, double, double, int*,
                                                int*, int*, double*);
+__global__ void k_hbonds_sycl(int, const int*, const int*, const int*, const int*, const int*, const double*, const
+    double*, const double*, const double*, const double*, const double*, const double*, const double*, const int*, const
+    int*, const int*, const int*, const int*, const int*, const int*, const int*, const double*, const double*, const
+    double*, const double*, double*, double*, double*);
 __global__ void k_hb_ab_pairs_sycl(int, const double*, const double*, const double*, const double*, const double*, const char*,
                                    double, int, int*, int*, int*);
 __global__ void k_rep_rows_count_sycl(int, const double*, const double*, const double*, double, RepDevTables, int*);
