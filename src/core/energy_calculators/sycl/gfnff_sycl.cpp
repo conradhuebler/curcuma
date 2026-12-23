@@ -35,6 +35,9 @@ __global__ void k_hb_ab_pairs_sycl(int, const double*, const double*, const doub
 __global__ void k_rep_rows_count_sycl(int, const double*, const double*, const double*, double, RepDevTables, int*);
 __global__ void k_rep_rows_build_sycl(int, const double*, const double*, const double*, const int*, double, RepDevTables, const int*,
                                       int*, int*, double*, double*, double*);
+template <bool SHORT>
+__global__ void k_eeq_matvec_free_tiles_f32_sycl(int, const double*, const double*, const double*, const double*, const double*,
+                                                 double, const double*, double*);
 __global__ void k_eeq_matvec_free_tiles_sycl(int, int, const double*, const double*, const double*, const double*, const double*,
                                              double, const double*, double*, long long);
 __global__ void k_eeq_free_reduce_sycl(int, int, const double*, double*);

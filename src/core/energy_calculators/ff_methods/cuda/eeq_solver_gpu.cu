@@ -214,6 +214,7 @@ struct EEQSolverGPUImpl {
     // own = column dot products with FP64 vectors and FP64 sums (k_eeq_matvec_f32), ssymv = cublasSsymv on float
     // copies of the vectors.
     bool fp32_matrix = false;
+    bool free_auto = false;                       ///< SYCL default: free_mode set per solve, see kFreeAutoMinAtoms
     int  fp32_variant = 2;                       ///< default (Dec 15, 2026 measurements): V2 with one FP64 matvec
     double fp32_rho = 1e-3;
     bool fp32_ssymv = false;
@@ -1065,6 +1066,15 @@ EEQSolverGPU::EEQSolverGPU(int max_natoms, bool fp32_matrix, bool packed)
                 if (v == 2) m_impl->fp32_variant = 1;   // every product is the FP64 one: no defect correction
             }
         }
+#ifdef USE_SYCL
+        // Claude Generated (Dec 2026): on Intel GPUs forming the elements is faster than reading them once the matrix no
+        // longer fits the cache (docs/GFNFF_SYCL.md); -gfnff.dev_eeq_gpu_free 0 always stores the matrix, 1 never.
+        const char* e_free = curcuma::gfnff::devopt("dev_eeq_gpu_free");
+        if (m_impl->fp32_packed && !(e_free && *e_free)) {
+            m_impl->free_auto = true;
+            m_impl->free_mode = 1;
+        }
+#endif
         if (const char* s = curcuma::gfnff::devopt("dev_eeq_cpu_share"))
             if (m_impl->free_mode != 0) m_impl->cpu_share = std::clamp(std::atof(s), 0.0, 0.9);
         m_impl->cpu_threads = std::max(1u, std::thread::hardware_concurrency());
@@ -1158,7 +1168,7 @@ void EEQSolverGPU::setSplitDevices(const std::vector<int>& helper_devices, int m
 void EEQSolverGPU::setTileSplit(bool on)
 {
     if (m_impl->tile_N != 0) m_impl->releaseTiles();
-    m_impl->tile_split_req = on && m_impl->fp32_matrix && m_impl->free_mode == 0;
+    m_impl->tile_split_req = on && m_impl->fp32_matrix && (m_impl->free_mode == 0 || m_impl->free_auto);
 }
 
 // Claude Generated (Oct 2026): see eeq_solver_gpu.h.
@@ -1178,7 +1188,7 @@ std::string EEQSolverGPU::fp32MatrixStatus() const
         + (I.fp32_variant == 2 ? ", rho " + std::to_string(I.fp32_rho) : std::string())
         + (I.fp32_variant >= 2 ? ", at most " + (I.fp32_max_free > 0 ? std::to_string(I.fp32_max_free) : std::string("unlimited"))
                                      + " FP64 checks per solve" : std::string())
-        + ", matvec " + (I.fp32_ssymv ? "cublasSsymv" : "own FP64-sum kernel") + ", "
+        + ", matvec " + (I.free_mode == 1 ? "FP32 without a stored matrix" : I.fp32_ssymv ? "cublasSsymv" : "own FP64-sum kernel") + ", "
         + std::to_string(I.fp32_exact_matvecs) + " matrix-free FP64 matvecs, d_Af "
         + std::to_string(static_cast<long long>(I.d_Af.n) * 4 / 1048576) + " MiB, FP64 d_A "
         + std::to_string(static_cast<long long>(I.d_A.n) * 8 / 1048576) + " MiB)";
@@ -2954,7 +2964,13 @@ static bool splitWanted(const EEQSolverGPUImpl& impl, int N)
 /// -gfnff.dev_eeq_f32_acc=1: short FP32 partial sums in the FP32 matvec kernels. Claude Generated (Dec 2026).
 static bool eeqShortF32Sums()
 {
-    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_eeq_f32_acc"); return e && *e && *e != '0'; }();
+    static const bool on = [] { const char* e = curcuma::gfnff::devopt("dev_eeq_f32_acc");
+#ifdef USE_SYCL
+        return !(e && *e == '0');   // Dec 2026: FP64 runs at a small fraction of the FP32 rate
+#else
+        return e && *e && *e != '0';
+#endif
+    }();
     return on;
 }
 
@@ -4231,6 +4247,8 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUProjectedPCG(
     // G3 (Dec 2026, Claude Generated): FP32 matrix mode keeps only d_Af (allocated here on first use, refused
     // when the device lacks the memory); the matrix-free FP64 matvec reads this solve's inputs.
     const bool fp32_on = impl.fp32_matrix && !use_split;
+    constexpr int kFreeAutoMinAtoms = 3200;   // Arc Pro B70: equal at 3270 atoms, stored matrix 3 % faster per step at 2910
+    if (impl.free_auto) impl.free_mode = (N >= kFreeAutoMinAtoms && !impl.tile_split_req) ? 1 : 0;   // the split needs stored tiles
     const bool tiles = fp32_on && tilesWanted(impl, N) && tilesPrepare(impl, N);
     if (!tiles && impl.tile_N != 0) impl.releaseTiles();
     if (fp32_on) {

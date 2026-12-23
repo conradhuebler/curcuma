@@ -155,7 +155,10 @@ def main():
     elif mode == "md":
         res = [md("jl22-bgal", binary, path("clusters/jl22-bgal.conf6.xyz"), [], 20),
                md("peo201-water500", binary, path("bulk/peo201-water500.xyz"), [], 10),
-               md("peo201-water500 fp64", binary, path("bulk/peo201-water500.xyz"), ["-gfnff.cuda_eeq_fp32", "false"], 10)]
+               md("peo201-water500 fp64", binary, path("bulk/peo201-water500.xyz"), ["-gfnff.cuda_eeq_fp32", "false"], 10),
+               # product without a stored matrix: forced for a small system, by default from 3200 atoms on
+               md("urea-water197 no matrix", binary, path("clusters/urea-water-cluster197.unrelaxed.xyz"), ["-gfnff.dev_eeq_gpu_free", "1"], 20),
+               md("peo201x2-water1500", binary, path("bulk/peo201x2-water1500.gfnff-min.xyz"), [], 5)]
     elif mode == "solvers":
         res = [md(m, binary, path("clusters/urea-water-cluster197.unrelaxed.xyz"), ["-gfnff.solve_method", m], 5)
                for m in ("cholesky", "ppcg", "pcg", "lu")]   # not batched: it drops the coupling between fragments (0.02 Eh here)

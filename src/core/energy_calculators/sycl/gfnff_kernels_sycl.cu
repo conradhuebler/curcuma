@@ -563,6 +563,107 @@ __global__ void k_eeq_matvec_f32_tiles_sycl(int N, const R* __restrict__ A, cons
     }
 }
 
+/// k_eeq_matvec_free_tiles_f32 (y = A x for the CG iterations, elements formed in FP32, nothing stored). Coordinates relative to
+/// an atom of the tile, subtracted in FP64. Far pairs, erf(x) = 1 in FP32 from x = 4 on, in the first loop; the near pairs of a
+/// lane are marked there and evaluated afterwards. Their column part is summed in fixed point as in the FP64 kernel below.
+/// Partial sums as in k_eeq_matvec_f32_tiles_sycl. Claude Generated (Dec 2026).
+template <bool SHORT>
+__global__ void k_eeq_matvec_free_tiles_f32_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+                                                 const double* __restrict__ cz, const double* __restrict__ alpha,
+                                                 const double* __restrict__ gam, double cutoff_sq, const double* __restrict__ x,
+                                                 double* __restrict__ P)
+{
+    constexpr float FAR2 = 16.0f;
+    __shared__ sycl::float4 pj[128];   // x, y, z, x[j]
+    __shared__ float pa[128];
+    __shared__ double rows[8][128], cols[128];
+    __shared__ unsigned long long fcol[128];
+    int bi, bj;
+    eeq_tile_coords(blockIdx.x, bi, bj);
+    const int i0 = bi * 128, j0 = bj * 128;
+    const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
+    const double ox = cx[i0], oy = cy[i0], oz = cz[i0];
+    if (tid < 128) {
+        const int j = j0 + tid;
+        const bool in = j < N;
+        // a column behind the end sits far away and has weight 0
+        pj[tid] = in ? sycl::float4(static_cast<float>(cx[j] - ox), static_cast<float>(cy[j] - oy), static_cast<float>(cz[j] - oz),
+                                    static_cast<float>(x[j]))
+                     : sycl::float4(1e15f, 0.0f, 0.0f, 0.0f);
+        pa[tid] = in ? FAR2 * static_cast<float>(alpha[j]) : 0.0f;
+        fcol[tid] = 0ull;
+    }
+    __syncthreads();
+    using Acc = typename std::conditional<SHORT, float, double>::type;
+    const auto sg = syclrt::tw::get_sub_group();
+    const bool diag_tile = bi == bj;
+    const float cut = cutoff_sq > 0.0 ? static_cast<float>(cutoff_sq) : 1e38f;
+    float xi[4], yi[4], zi[4], ai[4], vi[4];
+    Acc acc[4];
+    unsigned near[4];
+#pragma unroll
+    for (int m = 0; m < 4; ++m) {
+        const int i = i0 + lane + 32 * m;
+        const bool in = i < N;
+        xi[m] = in ? static_cast<float>(cx[i] - ox) : -1e15f;
+        yi[m] = in ? static_cast<float>(cy[i] - oy) : 0.0f;
+        zi[m] = in ? static_cast<float>(cz[i] - oz) : 0.0f;
+        ai[m] = in ? FAR2 * static_cast<float>(alpha[i]) : 0.0f;
+        vi[m] = in ? static_cast<float>(x[i]) : 0.0f;
+        acc[m] = 0; near[m] = 0u;
+    }
+    for (int k = 0; k < 16; ++k) {
+        const int c = 16 * w + k;
+        const sycl::float4 q = pj[c];
+        const float aj = pa[c];
+        Acc s = 0;
+#pragma unroll
+        for (int m = 0; m < 4; ++m) {
+            const float dx = xi[m] - q.x(), dy = yi[m] - q.y(), dz = zi[m] - q.z();
+            const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
+            const bool is_near = r2 < ai[m] + aj;   // also the diagonal element
+            float a = sycl::native::rsqrt(r2);
+            a = (is_near || r2 > cut) ? 0.0f : a;
+            near[m] += is_near ? 1u << k : 0u;
+            acc[m] = fma(static_cast<Acc>(a), static_cast<Acc>(q.w()), acc[m]);
+            s = fma(static_cast<Acc>(a), static_cast<Acc>(vi[m]), s);
+        }
+        s = sycl::reduce_over_group(sg, s, sycl::plus<Acc>());
+        if (lane == 0) cols[c] = s;
+    }
+#pragma unroll
+    for (int m = 0; m < 4; ++m) {
+        double r = acc[m];
+        const int l = lane + 32 * m;
+        for (unsigned b = near[m]; b; b &= b - 1) {
+            const int c = 16 * w + static_cast<int>(sycl::ctz(b));
+            float a;
+            if (diag_tile && c == l) a = static_cast<float>(gam[i0 + l] + TSQRT2PI_GPU / sqrt(alpha[i0 + l]));
+            else {
+                const float dx = xi[m] - pj[c].x(), dy = yi[m] - pj[c].y(), dz = zi[m] - pj[c].z();
+                const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
+                if (r2 > cut) continue;
+                const float ri = sycl::native::rsqrt(r2);
+                a = ri * erff(4.0f * r2 * ri * sycl::native::rsqrt(ai[m] + pa[c]));   // 4 = sqrt(FAR2)
+            }
+            r = fma(static_cast<double>(a), static_cast<double>(pj[c].w()), r);
+            if (!diag_tile) atomicAdd(&fcol[c], xe_fix(static_cast<double>(a) * vi[m]));
+        }
+        rows[w][l] = r;
+    }
+    __syncthreads();
+    if (tid < 128) {
+        if (i0 + tid < N) {
+            double s = 0.0;
+            for (int q = 0; q < 8; ++q) s += rows[q][tid];
+            P[static_cast<size_t>(bj) * N + i0 + tid] = s;
+        }
+        if (!diag_tile && j0 + tid < N)
+            P[static_cast<size_t>(bi) * N + j0 + tid] =
+                cols[tid] + static_cast<double>(static_cast<long long>(fcol[tid])) * (1.0 / GFNFF_FIX_FORCE);
+    }
+}
+
 /// k_eeq_matvec_free_tiles (y = A x without a stored matrix, the residual check of the FP32 matrix): far pairs (erf = 1) in FP32
 /// pairs, near pairs marked in the first loop and evaluated in FP64 afterwards on filled lanes. The column part of the near
 /// pairs is summed in fixed point (scale 2^52), because the near columns of the lanes of a sub-group can coincide; the integer

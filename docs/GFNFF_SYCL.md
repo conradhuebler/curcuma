@@ -49,10 +49,11 @@ Wall time per MD step from the difference of a 600- and a 100-step run (7320 ato
 | Matrix | before the tuning | after |
 |---|---|---|
 | FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 14.0 ms |
-| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 10.7-10.8 ms |
+| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 7.8-7.9 ms (n = 3) |
 
 "Before" already contains the first tuned pair kernels. The CPU needs 145 ms. README numbers for this system: RTX 5090 9.9 ms,
-RTX 5080 16.4 ms, Radeon 25.0 ms, RTX A4500 39.1 ms; how they were measured is not recorded, so the comparison is approximate.
+RTX 5080 16.4 ms, Radeon 25.0 ms, RTX A4500 39.1 ms, commit `d35145bf` on
+other machines; CUDA uses the FP64 matrix by default, so the 5090 number has to be compared with the FP64 row as well.
 
 Kernel times per step (each launch waited for, FP64), first version against tuned:
 
@@ -62,8 +63,8 @@ Kernel times per step (each launch waited for, FP64), first version against tune
 | D4 dispersion | 4.5 ms | 1.4 ms | forces on j in separate x, y, z arrays, pairs within the cutoff collected into full groups of 32, fewer FP64 operations, reordered tables |
 | Repulsion | 2.3 ms | 0.34 ms | gradient of atom i added once per sub-group, forces on j in separate arrays |
 | Repulsion list | 1.8 ms | below 0.2 ms | row by row, as with a cell |
-| EEQ matrix | 1.7 ms | FP32 storage: 0.44 ms | near elements evaluated together, FP32 pairs |
-| EEQ products | 7.1 ms | 7.0 ms (FP32: 4.0) | limited by the memory bandwidth, about 540 GB/s |
+| EEQ matrix | 1.7 ms | FP32: none from 3200 atoms on, 0.44 ms below | near elements evaluated together, FP32 pairs |
+| EEQ products | 7.1 ms | 7.0 ms (FP32: 1.6) | FP64: limited by the memory bandwidth, about 540 GB/s; FP32: elements formed in the kernel |
 
 Traps found on the way: a default-constructed `sycl::context` costs 2 ms (it was in `cudaFree`, about 30 ms per hydrogen-bond
 list), `device_global` constants are read again in every loop pass, FP64 to int64 conversion and FP64 `sqrt` are slow on Xe2.
@@ -84,9 +85,10 @@ energies on one and two cards. 77760 atoms: before the tuning, n = 1.
 | 77760 | 1.83 s (23.2 GB) (a) | 1.15 s (10.0 + 6.1 GB) |
 
 The second card adds memory; at 7320 atoms it costs time (17.5 against 16.4 ms, n = 1) and at 41472 atoms it gains nothing.
+Both columns are from before the product without a stored matrix (below), which one card uses and the split does not.
 
 (a) before the packed storage. Host memory was 32 GB at 77760 atoms and is the next limit on this machine (59 GB); larger
-systems were not run.
+systems were not run. Never run two of this size at once: on Dec 23 that exhausted the host memory.
 
 Small EEQ kernels (kernel sum 13.99 -> 13.05 ms per step): fragment projection in one launch 0.85 -> 0.25 ms, reduction of the tile
 sums 0.37 -> 0.16, sparse product 0.23 -> 0.20, FP64 check product 1.04 -> 0.94 (near pairs evaluated together). No effect or
@@ -144,6 +146,17 @@ FP64 2e-15. The same test showed a defect of the FP32 pairs in the matrix and Co
 (jl22-bgal and peo201-chain moved by 50000 A along each axis: up to 2e-7 Eh and 1.1e-8 Eh/A against the CPU). Coordinates are now taken
 relative to an atom of the tile before the split: 0 and 8.2e-14 at the same place, no cost. Test: `gfnff_sycl_shifted`.
 
+FP32 product of the CG without a stored matrix (`k_eeq_matvec_free_tiles_f32_sycl`, kernel sum 9.92 -> 7.16 ms per step): one
+product 227 -> 94 microseconds, same number of CG steps, no matrix build. Forming an element (three differences, `rsqrt`) costs
+less than reading it once the matrix no longer fits the cache. Decisive: the sums of the up to 16 terms of a lane run in FP32
+and only the partial sums in FP64 (277 microseconds with every term in FP64). erf = 1 in FP32 from x = 4 on, so fewer near pairs.
+Default from 3200 atoms on; MD step, stored against not stored: 3.32 / 3.44 ms at 2910 atoms, 3.60 / 3.58 at 3270, 4.45 / 4.04
+at 3720, 6.62 / 5.45 at 4920 (n = 3), 166 / 113 at 41472 (n = 1, 3.4 GB less by calculation). `-gfnff.dev_eeq_gpu_free 0` always
+stores the matrix, `1` never; `-gfnff.dev_eeq_f32_acc 0` restores FP64 sums. One molecule split over two cards still
+stores its tiles. No gain: 64-bit local atomics replaced by two 32-bit ones. Checked: MD of seven systems equal to the CPU in
+the printed energies, also 50000 A from the origin, three identical runs, 2 ps NVE with the same drift as the stored matrix
+(-2e-3 Eh/ps, start not equilibrated); 77760 atoms not run with it. Test: `gfnff_sycl_md`.
+
 ## Candidates for CUDA and ROCm
 
 What made the SYCL kernels faster and is not specific to Intel GPUs. **None of it has been tried on CUDA or ROCm**; the gains
@@ -162,6 +175,7 @@ throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same b
 | CG: several loads in flight in `k_eeq_free_reduce` and `k_li_csr_spmv` | together about -0.2 ms | yes | the same kernels; ROCm `k_li_csr_spmv_hip` |
 | EEQ matrix in FP32 storage: distance and 1/r in FP32 pairs (`xe_diff`, `xe_norm2`, `xe_rsqrt_pair`) instead of FP64 | 0.60 -> 0.44 ms per build | 1 of 26.8 million elements differs by one ulp | `k_eeq_build_matrix_f32_tiles`, `_f32`. Candidate also for GeForce (FP64 at 1/64 of FP32). No fast-math flags allowed; subtract a tile origin in FP64 before the split |
 | FP64 check product of the CG in FP32 pairs | 0.86 -> 0.34 ms | no, about 3e-14 per element of y | `k_eeq_matvec_free_tiles` |
+| FP32 product of the CG without a stored matrix, sums of a lane in FP32 | 227 -> 94 microseconds per product, no matrix build | no, FP32 matrix is an approximation checked in FP64 | exists on CUDA with opt-in switches: `-gfnff.cuda_eeq_fp32 true -gfnff.dev_eeq_gpu_free 1 -gfnff.dev_eeq_f32_acc 1`; **measure first** |
 | Coulomb far pairs in FP32 pairs (`xe_mul`, `xe_add`), tile sums in FP64 | 1.52 -> 1.08 ms | no, about 1e-12 Eh at 7320 atoms | `k_coulomb_tiles`, `k_coulomb_tiles_fast_hip` |
 | Forces on j in three separate arrays, added to the gradient at the end, instead of atomics on x, y, z interleaved | D4 2.29 -> 1.54 ms, repulsion 0.51 -> 0.34 | yes | every pair kernel with `add_grad(grad, j, ..)`: `k_dispersion_compact_rows`, `k_repulsion`; **try first**, measure per card |
 | D4 damping terms in FP32 pairs, range test in FP32 | 1.54 -> 1.42 ms | no, rounding | `k_dispersion_compact_rows` |
