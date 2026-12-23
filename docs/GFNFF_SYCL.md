@@ -48,8 +48,8 @@ Wall time per MD step from the difference of a 600- and a 100-step run (7320 ato
 
 | Matrix | before the tuning | after |
 |---|---|---|
-| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 15.5 ms (n = 1) |
-| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 13.1-13.5 ms |
+| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 15.3-15.5 ms |
+| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 12.4-12.9 ms |
 
 "Before" already contains the first tuned pair kernels. The CPU needs 145 ms. README numbers for this system: RTX 5090 9.9 ms,
 RTX 5080 16.4 ms, Radeon 25.0 ms, RTX A4500 39.1 ms; how they were measured is not recorded, so the comparison is approximate.
@@ -58,11 +58,11 @@ Kernel times per step (each launch waited for, FP64), first version against tune
 
 | Kernel | before | after | change |
 |---|---|---|---|
-| Coulomb tiles | 4.7 ms | 1.6 ms | near pairs evaluated together, constants kept in registers, far forces summed per sub-group without atomics |
+| Coulomb tiles | 4.7 ms | 1.5 ms | near pairs evaluated together, constants kept in registers, far forces summed per sub-group without atomics |
 | D4 dispersion | 4.5 ms | 2.3 ms | pairs within the cutoff collected into full groups of 32, fewer FP64 operations, reordered tables |
 | Repulsion | 2.3 ms | 0.5 ms | gradient of atom i added once per sub-group |
 | Repulsion list | 1.8 ms | below 0.2 ms | row by row, as with a cell |
-| EEQ matrix | 1.7 ms | 0.9 ms | near elements evaluated together |
+| EEQ matrix | 1.7 ms | FP32 storage: 0.44 ms | near elements evaluated together, FP32 pairs |
 | EEQ products | 7.1 ms | 7.0 ms (FP32: 4.0) | limited by the memory bandwidth, about 540 GB/s |
 
 Traps found on the way: a default-constructed `sycl::context` costs 2 ms (it was in `cudaFree`, about 30 ms per hydrogen-bond
@@ -109,6 +109,17 @@ now follows the array length. Checked against the state before: checksums of the
 CN pairs and the final MD state file identical for eight cases (up to 7320 atoms, 25 to 40 steps, two of them with a cell and the
 cell lists switched off). Trap: `ri + r * s` in one expression becomes a fused multiply-add and changed the last bits of the CN.
 
+EEQ matrix (FP32 storage 0.89 -> 0.44 ms per build at 7320 atoms; kernel sum 12.52 -> 11.90 ms per step). The kernel is limited
+by FP64 arithmetic (distance 0.25 ms, root 0.19 ms, measured by doubling each part). Coordinates, differences, r^2 and the
+residual of 1/r are now FP32 pairs (`XePair`, about 46 bits). Of 26.8 million pairs of the 7320-atom system one element differs
+from the rounded FP64 value, by one ulp (peo201-chain: 7 of 993345). `rsqrt` without its range test (`xe_rsqrt`, same bits) in
+the FP64 matrix, the Coulomb tiles (1.61 -> 1.52 ms) and the FP64 check product (0.94 -> 0.86 ms). Final MD state against the
+state before: FP64 matrix bitwise equal (four systems), FP32 matrix equal in the six stored decimals of geometry and gradient,
+mean energy within 1.1e-13 Eh. No gain: erfc in FP32 for the near elements (0.01 ms). Block writes
+of 32 rows (`group_store`): no gain, 0.50 against 0.44 ms per build, and equal speed in an isolated test. Trap: with a `float`
+and the property `alignment<16>` `group_store` of oneAPI 2026.2 stores wrong values (1.0f arrives as 0x00000001), so the CG got a
+wrong matrix and the MD did not get past its start; passed as `unsigned int` with the same bits the values are right.
+
 ## Candidates for CUDA and ROCm
 
 What made the SYCL kernels faster and is not specific to Intel GPUs. **None of it has been tried on CUDA or ROCm**; the gains
@@ -125,6 +136,7 @@ throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same b
 | Repulsion: gradient of atom i added once per warp | 2.3 -> 0.5 ms with other changes | yes | `k_repulsion` |
 | CG: fragment projection in one kernel instead of memset, sum, factor, scatter; large fragments summed by the whole block | 0.85 -> 0.25 ms | no, rounding | `ppcgProjectResidual`, `ppcgProjectResidualHip` |
 | CG: several loads in flight in `k_eeq_free_reduce` and `k_li_csr_spmv` | together about -0.2 ms | yes | the same kernels; ROCm `k_li_csr_spmv_hip` |
+| EEQ matrix in FP32 storage: distance and 1/r in FP32 pairs (`xe_diff`, `xe_norm2`, `xe_rsqrt_pair`) instead of FP64 | 0.60 -> 0.44 ms per build | 1 of 26.8 million elements differs by one ulp | `k_eeq_build_matrix_f32_tiles`, `_f32`. Candidate also for GeForce (FP64 at 1/64 of FP32). No fast-math flags allowed |
 | All-pairs list kernels: one row per warp instead of one pair per thread (no FP64 root and 64-bit loop to find i, j), one atomic per 32 pairs | CN lists 4.4 -> 0.8 ms, donor-acceptor pairs 1.35 -> 0.2 ms per rebuild | yes | `k_generate_cn_pairs_count`, `_write`, `k_hb_ab_pairs`, without a cell |
 | Repulsion list: bond keys of row i looked up once, then a few comparisons instead of a binary search per pair | 1.14 -> 0.90 ms per rebuild | yes | `k_rep_rows_count`, `k_rep_rows_build` |
 | Local inverse: threads per block | 7.4 -> 5.9 ms per build | yes | CUDA: measure with `-gfnff.dev_li_threads`; ROCm: `LI_THREADS_HIP` |

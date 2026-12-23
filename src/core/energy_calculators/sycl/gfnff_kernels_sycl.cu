@@ -24,6 +24,14 @@ __device__ __forceinline__ double xe_rcp(double x)
     return fma(y, fma(e, e, e), y);
 }
 
+/// rsqrt() without its range test (two FP64 comparisons), for r^2 of pairs known to be apart: 1e-30 < x < 1e30. Same bits.
+__device__ __forceinline__ double xe_rsqrt(double x)
+{
+    const double y = sycl::native::rsqrt(static_cast<float>(x));
+    const double e = fma(-x * y, y, 1.0);
+    return fma(y * e, fma(0.375, e, 0.5), y);
+}
+
 /// llrint(v * 2^52) for |v| < 0.5 with one addition: v + 1.5 lies in [1, 2), where the last mantissa bit is 2^-52, so the
 /// addition rounds to the same integer (ties to even as well) and the mantissa holds it. Claude Generated (Dec 2026).
 static_assert(GFNFF_FIX_FORCE == 0x1p52, "xe_fix_half reads the mantissa at the scale 2^52");
@@ -87,7 +95,7 @@ __global__ void k_coulomb_tiles_sycl(
             const double r2 = dx * dx + dy * dy + dz * dz;
             if (r2 < cff * (ai + sa[jj])) { near[jj >> 5] |= 1u << (jj & 31); continue; }
             if (r2 > rc2) continue;
-            const double ri = rsqrt(r2);
+            const double ri = xe_rsqrt(r2);
             const double e = qi * qj * ri;
             const double fac = -e * ri * ri;
             const double fx = fac * dx, fy = fac * dy, fz = fac * dz;
@@ -305,47 +313,100 @@ __global__ void k_repulsion_sycl(
 
 // ---- EEQ matrix in 128 x 128 tiles (ff_methods/cuda/eeq_solver_gpu.cu) ----------------------------------------------
 
-/// k_eeq_build_matrix_f32_tiles: far elements (erf = 1) first, the near ones of each thread afterwards.
+/// Coordinate difference and reciprocal distance in FP32 pairs (value = h + l, about 46 bits): FP64 runs at a small fraction of
+/// the FP32 rate, and the matrix element is stored in FP32 anyway. Needs a compiler that keeps the order of the operations
+/// (-fp-model=precise). Claude Generated (Dec 2026).
+struct XePair { float h, l; };
+__device__ __forceinline__ XePair xe_split(double x) { const float h = static_cast<float>(x); return { h, static_cast<float>(x - h) }; }
+__device__ __forceinline__ XePair xe_diff(float ah, float al, float bh, float bl)
+{
+    const float s = ah - bh, t = s - ah;
+    return { s, ((ah - (s - t)) - (bh + t)) + (al - bl) };
+}
+/// Sum of squares; the error terms of the products and of both additions go to l.
+__device__ __forceinline__ XePair xe_norm2(XePair x, XePair y, XePair z)
+{
+    const float a = x.h * x.h, b = y.h * y.h, c = z.h * z.h;
+    const float ea = sycl::fma(x.h, x.h, -a), eb = sycl::fma(y.h, y.h, -b), ec = sycl::fma(z.h, z.h, -c);
+    const float s = a + b, t = s - a, es = (a - (s - t)) + (b - t);
+    const float r = s + c, u = r - s, er = (s - (r - u)) + (c - u);
+    const float cross = sycl::fma(x.h, x.l, sycl::fma(y.h, y.l, z.h * z.l));
+    return { r, (((ea + eb) + ec) + (es + er)) + 2.f * cross };
+}
+/// 1/sqrt(r.h + r.l) rounded to float: estimate y, residual 1 - r y^2 with the exact products, one correction.
+__device__ __forceinline__ float xe_rsqrt_pair(XePair r)
+{
+    const float y = sycl::native::rsqrt(r.h);
+    const float q = y * y, qe = sycl::fma(y, y, -q);
+    const float p = r.h * q, pe = sycl::fma(r.h, q, -p);
+    const float e = (((1.f - p) - pe) - r.h * qe) - r.l * q;
+    return sycl::fma(y, 0.5f * e, y);
+}
+
+/// k_eeq_build_matrix_f32_tiles: far elements (erf = 1) first, the near ones of each thread afterwards. FP32
+/// storage: distances in FP32 pairs, so a far element equals the rounded FP64 value except close to a tie, and the choice is
+/// made with a margin towards near (erf gives 1 there). Sub-group w: rows 32 (w & 3) .. +31 (one per lane),
+/// columns 64 (w >> 2) .. +63; each lane keeps two column atoms in registers and the sub-group reads them from there.
 template <typename R>
 __global__ void k_eeq_build_matrix_f32_tiles_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy,
                                                   const double* __restrict__ cz, const double* __restrict__ alpha,
                                                   const double* __restrict__ gam, R* __restrict__ A, double cutoff_sq, long long t0)
 {
-    __shared__ double px[256], py[256], pz[256], pa[256];   // atoms of the tile row, then of the tile column
     const long long t = t0 + blockIdx.x;
-    const int tid = threadIdx.x;
+    const auto sg = syclrt::tw::get_sub_group();
+    const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
     int bi, bj;
     eeq_tile_coords(t, bi, bj);
-    const int own = (tid < 128 ? bi * 128 : bj * 128 - 128) + tid;
-    const bool have = own < N;
-    px[tid] = have ? cx[own] : 0.0; py[tid] = have ? cy[own] : 0.0; pz[tid] = have ? cz[own] : 0.0; pa[tid] = have ? alpha[own] : 1.0;
-    __syncthreads();
     const double cff = d_cff_x2_eeq_dg.get();
-    const double rc2 = cutoff_sq > 0.0 ? cutoff_sq : 1e300;
+    const bool cut = cutoff_sq > 0.0;
+    const int l0 = 32 * (w & 3), i = bi * 128 + l0 + lane;
+    const bool have = i < N;
+    const double xi = have ? cx[i] : 0.0, yi = have ? cy[i] : 0.0, zi = have ? cz[i] : 0.0, ai = have ? alpha[i] : 1.0;
+    const float fi = static_cast<float>(cff * ai) * (1.f + 1e-6f);
+    const XePair xp = xe_split(xi), yp = xe_split(yi), zp = xe_split(zi);
     R* tile = A + ((t - t0) << 14);
-    const int l = tid & 127;                 // local row; the thread owns the columns c = (tid >> 7) + 2 k
-    const int i = bi * 128 + l;
-    const double xi = px[l], yi = py[l], zi = pz[l], ai = pa[l];
-    unsigned long long near = 0ull;
-    for (int k = 0; k < 64; ++k) {
-        const int c = (tid >> 7) + 2 * k, j = bj * 128 + c;
-        double v = 0.0;
-        if (i < N && j < N) {
-            const double dx = xi - px[128 + c], dy = yi - py[128 + c], dz = zi - pz[128 + c];
-            const double r2 = dx * dx + dy * dy + dz * dz;
-            if (i == j) v = gam[i] + TSQRT2PI_GPU / sqrt(ai);
-            else if (r2 < cff * (ai + pa[128 + c])) near |= 1ull << k;
-            else if (r2 <= rc2) v = rsqrt(r2);
+    for (int h = 0; h < 2; ++h) {
+        const int c0 = 64 * (w >> 2) + 32 * h, j0 = bj * 128 + c0, jl = j0 + lane, ncol = N - j0;
+        const bool hj = jl < N;
+        const double xl = hj ? cx[jl] : 0.0, yl = hj ? cy[jl] : 0.0, zl = hj ? cz[jl] : 0.0, al = hj ? alpha[jl] : 1.0;
+        const float fl = static_cast<float>(cff * al) * (1.f + 1e-6f);
+        const XePair xq = xe_split(xl), yq = xe_split(yl), zq = xe_split(zl);
+        const auto of = [&](auto v, int k) { return sycl::group_broadcast(sg, v, k); };
+        unsigned near = 0u;
+#pragma unroll
+        for (int k = 0; k < 32; ++k) {
+            const bool in = have && k < ncol;
+            R v;
+            bool far, beyond = false;
+            if constexpr (sizeof(R) == 4) {
+                const XePair r2 = xe_norm2(xe_diff(xp.h, xp.l, of(xq.h, k), of(xq.l, k)), xe_diff(yp.h, yp.l, of(yq.h, k), of(yq.l, k)),
+                                           xe_diff(zp.h, zp.l, of(zq.h, k), of(zq.l, k)));
+                far = r2.h > fi + of(fl, k);
+                v = xe_rsqrt_pair(r2);
+                if (cut) beyond = static_cast<double>(r2.h) + r2.l > cutoff_sq;
+            } else {
+                const double dx = xi - of(xl, k), dy = yi - of(yl, k), dz = zi - of(zl, k);
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                far = !(r2 < cff * (ai + of(al, k)));
+                v = xe_rsqrt(r2);
+                beyond = cut && r2 > cutoff_sq;
+            }
+            if (in && !far) near |= 1u << k;   // also the diagonal element
+            tile[((c0 + k) << 7) + l0 + lane] = (in && far && !beyond) ? v : R(0);
         }
-        tile[(c << 7) + l] = static_cast<R>(v);
-    }
-    for (; near; near &= near - 1) {
-        const int c = (tid >> 7) + 2 * static_cast<int>(sycl::ctz(near));
-        const double dx = xi - px[128 + c], dy = yi - py[128 + c], dz = zi - pz[128 + c];
-        const double r2 = dx * dx + dy * dy + dz * dz;
-        if (r2 > rc2) continue;
-        const double r = sqrt(r2);
-        tile[(c << 7) + l] = static_cast<R>(erf(r / sqrt(ai + pa[128 + c])) / r);
+        for (; near; near &= near - 1) {
+            const int k = static_cast<int>(sycl::ctz(near)), j = j0 + k;
+            double v;
+            if (i == j) v = gam[i] + TSQRT2PI_GPU / sqrt(ai);
+            else {
+                const double dx = xi - cx[j], dy = yi - cy[j], dz = zi - cz[j];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                if (cut && r2 > cutoff_sq) continue;
+                const double r = sqrt(r2);
+                v = erf(r / sqrt(ai + alpha[j])) / r;
+            }
+            tile[((c0 + k) << 7) + l0 + lane] = static_cast<R>(v);
+        }
     }
 }
 
@@ -433,7 +494,7 @@ __global__ void k_eeq_matvec_free_tiles_sycl(int N, int nT, const double* __rest
                 const double dx = xi - sx[cl], dy = yi - sy[cl], dz = zi - sz[cl];
                 const double r2 = dx * dx + dy * dy + dz * dz;
                 if (r2 < cff * (ai + sa[cl])) near[sub] |= 1u << cb;   // also the diagonal element (r2 = 0)
-                else if (r2 <= rc2) a = rsqrt(r2);
+                else if (r2 <= rc2) a = xe_rsqrt(r2);
             }
             racc = fma(a, sv[cl], racc);
             if (!diag_tile) wcs[w][cw] = fma(a, vi, wcs[w][cw]);
