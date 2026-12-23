@@ -1,0 +1,328 @@
+/*
+ * < GFN-FF pair kernels tuned for Intel GPUs (SYCL backend) >
+ * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Claude Generated (Dec 2026): SYCL versions of kernels of ff_methods/cuda/gfnff_kernels.cu and eeq_solver_gpu.cu, same arguments, formulas,
+ * cutoffs and fixed-point sums, FP64 throughout. scripts/cuda2sycl.py starts them in place of the CUDA kernel (SYCL_KERNELS
+ * there). A change of a formula in gfnff_kernels.cu must be repeated here; ctest -L sycl compares with the CPU.
+ * Why separate: device_global constants are read again in every loop pass (they cannot be kept in a register across an
+ * atomic), FP64 sqrt and division are slow against fma, and one lane in a rare branch stalls the other 31.
+ */
+
+/// 1/x for x in the FP32 range: FP32 estimate and one third-order step (relative error of the order of 1e-16).
+__device__ __forceinline__ double xe_rcp(double x)
+{
+    if (!(x > 1e-30 && x < 1e30)) return 1.0 / x;
+    const double y = static_cast<double>(sycl::native::recip(static_cast<float>(x)));
+    const double e = fma(-x, y, 1.0);
+    return fma(y, fma(e, e, e), y);
+}
+
+/// Same integer as fix_incr() with one comparison in the common case |v| < 64.
+__device__ __forceinline__ unsigned long long xe_fix(double v)
+{
+    if (fabs(v) < 64.0) return static_cast<unsigned long long>(llrint(v * GFNFF_FIX_FORCE));
+    return fix_incr(v, GFNFF_FIX_FORCE);
+}
+
+/// k_coulomb_tiles: far pairs (erf = 1) in the first loop, the near pairs of each atom are marked and evaluated afterwards,
+/// so that erf and exp run on filled SIMD lanes.
+__global__ void k_coulomb_tiles_sycl(
+    int natoms, const int* __restrict__ tiles, const double* __restrict__ alp, double r_cut,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const double* __restrict__ charges, double* grad, double* energy)
+{
+    constexpr int T = GFNFF_COUL_TILE;
+    __shared__ double sx[T], sy[T], sz[T], sq[T], sa[T];
+    __shared__ unsigned long long sgx[T], sgy[T], sgz[T];
+
+    const int bi = tiles[2 * blockIdx.x], bj = tiles[2 * blockIdx.x + 1];
+    const int t = threadIdx.x;
+    const int i = bi * T + t, jl = bj * T + t;
+    const bool have_j = jl < natoms;
+    sx[t] = have_j ? cx[jl] : 0.0; sy[t] = have_j ? cy[jl] : 0.0; sz[t] = have_j ? cz[jl] : 0.0;
+    sq[t] = have_j ? charges[jl] : nan(""); sa[t] = have_j ? alp[jl] : 1.0;
+    sgx[t] = 0ull; sgy[t] = 0ull; sgz[t] = 0ull;
+    __syncthreads();
+
+    const double cff = d_cff_x2_dg.get();
+    const bool pbc = d_has_pbc_dg.get() != 0;
+    const double rc2 = isinf(r_cut) ? r_cut : r_cut * r_cut;
+    const bool diag = bi == bj;
+    double local_E = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
+
+    if (i < natoms && !isnan(charges[i])) {
+        const double xi = cx[i], yi = cy[i], zi = cz[i], qi = charges[i], ai = alp[i];
+        unsigned near[T / 32];
+        for (int w = 0; w < T / 32; ++w) near[w] = 0u;
+        for (int k = 0; k < T; ++k) {
+            const int jj = (t + k) & (T - 1);
+            const double qj = sq[jj];
+            if ((diag && jj <= t) || isnan(qj)) continue;   // NaN also marks the slots behind the last atom
+            double dx = xi - sx[jj], dy = yi - sy[jj], dz = zi - sz[jj];
+            if (pbc) applyMIC(dx, dy, dz);
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 < cff * (ai + sa[jj])) { near[jj >> 5] |= 1u << (jj & 31); continue; }
+            if (r2 > rc2) continue;
+            const double ri = rsqrt(r2);
+            const double e = qi * qj * ri;
+            const double fac = -e * ri * ri;
+            const double fx = fac * dx, fy = fac * dy, fz = fac * dz;
+            local_E += e;
+            gx += fx; gy += fy; gz += fz;
+            atomicAdd(&sgx[jj], xe_fix(-fx));
+            atomicAdd(&sgy[jj], xe_fix(-fy));
+            atomicAdd(&sgz[jj], xe_fix(-fz));
+        }
+        for (int w = 0; w < T / 32; ++w) {
+            for (unsigned m = near[w]; m; m &= m - 1) {
+                const int jj = 32 * w + static_cast<int>(sycl::ctz(m));
+                double dx = xi - sx[jj], dy = yi - sy[jj], dz = zi - sz[jj];
+                if (pbc) applyMIC(dx, dy, dz);
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                if (r2 > rc2 || r2 < 1e-20) continue;
+                const double ri = rsqrt(r2);
+                const double gamma_ij = rsqrt(ai + sa[jj]);
+                const double gamma_r = gamma_ij * (r2 * ri);
+                const double erf_v = erf(gamma_r);
+                const double qq = qi * sq[jj];
+                const double derf = gamma_ij * exp(-gamma_r * gamma_r) * 1.1283791670955126;   // 2/sqrt(pi)
+                const double fac = qq * (derf - erf_v * ri) * ri * ri;
+                const double fx = fac * dx, fy = fac * dy, fz = fac * dz;
+                local_E += qq * erf_v * ri;
+                gx += fx; gy += fy; gz += fz;
+                atomicAdd(&sgx[jj], xe_fix(-fx));
+                atomicAdd(&sgy[jj], xe_fix(-fy));
+                atomicAdd(&sgz[jj], xe_fix(-fz));
+            }
+        }
+        add_grad(grad, i, gx, gy, gz);
+    }
+    __syncthreads();
+    if (have_j && (sgx[t] | sgy[t] | sgz[t]) != 0ull) {
+        unsigned long long* gu = reinterpret_cast<unsigned long long*>(grad) + 3 * jl;
+        atomicAdd(gu, sgx[t]);
+        atomicAdd(gu + 1, sgy[t]);
+        atomicAdd(gu + 2, sgz[t]);
+    }
+    blockReduceAddEnergy(local_E, energy);
+}
+
+/// k_dispersion_compact_rows: data of atom i read once per row; dE/dr / r needs neither r nor a division by it.
+template <bool GRAD>
+__global__ void k_dispersion_compact_rows_sycl(
+    int N, const int* __restrict__ row_off, int n, const int* __restrict__ /*idx_i*/, const int* __restrict__ idx_j,
+    const int* __restrict__ atom_types, const int* __restrict__ atype_idx, int nt,
+    const double* __restrict__ gw, const double* __restrict__ dgw, const double* __restrict__ A, const double* __restrict__ W,
+    const double* __restrict__ r4r2_tab, const double* __restrict__ r0sq_tab, const double* __restrict__ zeta_atom, double r_cut,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    double* dEdcn, double* grad, double* energy)
+{
+    long long local_Efx = 0;
+    const int lane = threadIdx.x & 31;
+    const int warps = (gridDim.x * blockDim.x) >> 5;
+    const bool pbc = d_has_pbc_dg.get() != 0;
+    const double rc2 = r_cut * r_cut;
+    unsigned long long* gu = reinterpret_cast<unsigned long long*>(grad);
+    unsigned long long* cu = reinterpret_cast<unsigned long long*>(dEdcn);
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+        unsigned long long gi0 = 0, gi1 = 0, gi2 = 0, ci = 0;
+        const double xi = cx[i], yi = cy[i], zi = cz[i], zsi = zeta_atom[i];
+        const int ti = atype_idx[i];
+        const int nri = d_refn_const_dg.get()[atom_types[i] - 1];
+        const double* Ai = A + static_cast<size_t>(i) * nt * D4_MAX_REF;
+        double dgi[D4_MAX_REF];
+        for (int r = 0; r < D4_MAX_REF; ++r) dgi[r] = (GRAD && r < nri) ? dgw[i * D4_MAX_REF + r] : 0.0;
+        const int row_end = i + 1 < N ? row_off[i + 1] : n;
+        for (int tid = row_off[i] + lane; tid < row_end; tid += 32) {
+            const int j = idx_j[tid];
+            double dx = xi - cx[j], dy = yi - cy[j], dz = zi - cz[j];
+            if (pbc) applyMIC(dx, dy, dz);
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 > rc2 || r2 < 1e-20) continue;
+            const int tj = atype_idx[j];
+            const int nrj = d_refn_const_dg.get()[atom_types[j] - 1];
+            const double* Aij = Ai + tj * D4_MAX_REF;
+            double c6 = 0.0, dji = 0.0, dij = 0.0;
+            for (int r = 0; r < nrj; ++r) {
+                const double a = Aij[r];
+                c6 += gw[j * D4_MAX_REF + r] * a;
+                if (GRAD) dji += dgw[j * D4_MAX_REF + r] * a;
+            }
+            if (GRAD) {
+                const double* Wji = W + (static_cast<size_t>(j) * nt + ti) * D4_MAX_REF;
+                for (int r = 0; r < nri; ++r) dij += dgi[r] * Wji[r];
+            }
+            const int tp = ti * nt + tj;
+            const double r42 = 2.0 * r4r2_tab[tp], r0s = r0sq_tab[tp], zeta = zsi * zeta_atom[j];
+            const double r4 = r2 * r2, r6 = r4 * r2, r0_6 = r0s * r0s * r0s;
+            const double t6 = xe_rcp(r6 + r0_6), t8 = xe_rcp(r6 * r2 + r0_6 * r0s);
+            const double disp = (t6 + r42 * t8) * zeta;
+            local_Efx += fix_round(-c6 * disp, GFNFF_FIX_ENERGY_DISP);
+            const double fac = c6 * zeta * (6.0 * r4 * t6 * t6 + 8.0 * r42 * r6 * t8 * t8);
+            const unsigned long long fx = xe_fix(fac * dx), fy = xe_fix(fac * dy), fz = xe_fix(fac * dz);
+            gi0 += fx; gi1 += fy; gi2 += fz;
+            atomicAdd(gu + 3 * j, 0ull - fx);
+            atomicAdd(gu + 3 * j + 1, 0ull - fy);
+            atomicAdd(gu + 3 * j + 2, 0ull - fz);
+            if (GRAD && dEdcn) {
+                ci += xe_fix(-dij * disp);
+                atomicAdd(cu + j, xe_fix(-dji * disp));
+            }
+        }
+        for (int o = 16; o > 0; o >>= 1) {
+            gi0 += __shfl_down_sync(0xFFFFFFFFu, gi0, o);
+            gi1 += __shfl_down_sync(0xFFFFFFFFu, gi1, o);
+            gi2 += __shfl_down_sync(0xFFFFFFFFu, gi2, o);
+            if (GRAD) ci += __shfl_down_sync(0xFFFFFFFFu, ci, o);
+        }
+        if (lane == 0) {
+            atomicAdd(gu + 3 * i, gi0);
+            atomicAdd(gu + 3 * i + 1, gi1);
+            atomicAdd(gu + 3 * i + 2, gi2);
+            if (GRAD && dEdcn) atomicAdd(cu + i, ci);
+        }
+    }
+    blockReduceAddEnergyFix(local_Efx, energy);
+}
+
+/// k_repulsion: E = repab exp(-alpha r^1.5) / r. If the 32 lanes hold pairs of one atom i (lists built row by row), its
+/// gradient is added once per sub-group.
+__global__ void k_repulsion_sycl(
+    int n, const int* __restrict__ idx_i, const int* __restrict__ idx_j, const double* __restrict__ alpha,
+    const double* __restrict__ repab, const double* __restrict__ r_cut,
+    const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz, double* grad, double* energy)
+{
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const bool in = tid < n;
+    double local_E = 0.0;
+    unsigned long long fx = 0, fy = 0, fz = 0;
+    int i = -1;
+    unsigned long long* gu = reinterpret_cast<unsigned long long*>(grad);
+    if (in) {
+        i = idx_i[tid];
+        const int j = idx_j[tid];
+        double dx = cx[i] - cx[j], dy = cy[i] - cy[j], dz = cz[i] - cz[j];
+        if (d_has_pbc_dg.get()) applyMIC(dx, dy, dz);
+        const double r2 = dx * dx + dy * dy + dz * dz, rc = r_cut[tid];
+        if (r2 <= rc * rc && r2 >= 1e-16) {
+            const double ri = rsqrt(r2), r = r2 * ri, sr = r * rsqrt(r), a = alpha[tid];
+            const double x = a * r * sr;
+            if (x <= 700.0 && !isnan(repab[tid])) {
+                local_E = repab[tid] * exp(-x) * ri;
+                const double fac = -local_E * (ri + 1.5 * a * sr) * ri;
+                fx = xe_fix(fac * dx); fy = xe_fix(fac * dy); fz = xe_fix(fac * dz);
+                atomicAdd(gu + 3 * j, 0ull - fx);
+                atomicAdd(gu + 3 * j + 1, 0ull - fy);
+                atomicAdd(gu + 3 * j + 2, 0ull - fz);
+            }
+        }
+    }
+    const auto sg = syclrt::tw::get_sub_group();
+    const int i0 = sycl::reduce_over_group(sg, i, sycl::maximum<int>());
+    if (sycl::all_of_group(sg, !in || i == i0)) {
+        fx = sycl::reduce_over_group(sg, fx, sycl::plus<unsigned long long>());
+        fy = sycl::reduce_over_group(sg, fy, sycl::plus<unsigned long long>());
+        fz = sycl::reduce_over_group(sg, fz, sycl::plus<unsigned long long>());
+        i = (sg.get_local_linear_id() == 0) ? i0 : -1;
+    }
+    if (i >= 0 && (fx | fy | fz) != 0ull) {
+        atomicAdd(gu + 3 * i, fx);
+        atomicAdd(gu + 3 * i + 1, fy);
+        atomicAdd(gu + 3 * i + 2, fz);
+    }
+    blockReduceAddEnergy(local_E, energy);
+}
+
+// ---- EEQ matrix in 128 x 128 tiles (ff_methods/cuda/eeq_solver_gpu.cu) ----------------------------------------------
+
+/// k_eeq_build_matrix_f32_tiles: far elements (erf = 1) first, the near ones of each thread afterwards.
+template <typename R>
+__global__ void k_eeq_build_matrix_f32_tiles_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+                                                  const double* __restrict__ cz, const double* __restrict__ alpha,
+                                                  const double* __restrict__ gam, R* __restrict__ A, double cutoff_sq, long long t0)
+{
+    __shared__ double px[256], py[256], pz[256], pa[256];   // atoms of the tile row, then of the tile column
+    const long long t = t0 + blockIdx.x;
+    const int tid = threadIdx.x;
+    int bi, bj;
+    eeq_tile_coords(t, bi, bj);
+    const int own = (tid < 128 ? bi * 128 : bj * 128 - 128) + tid;
+    const bool have = own < N;
+    px[tid] = have ? cx[own] : 0.0; py[tid] = have ? cy[own] : 0.0; pz[tid] = have ? cz[own] : 0.0; pa[tid] = have ? alpha[own] : 1.0;
+    __syncthreads();
+    const double cff = d_cff_x2_eeq_dg.get();
+    const double rc2 = cutoff_sq > 0.0 ? cutoff_sq : 1e300;
+    R* tile = A + ((t - t0) << 14);
+    const int l = tid & 127;                 // local row; the thread owns the columns c = (tid >> 7) + 2 k
+    const int i = bi * 128 + l;
+    const double xi = px[l], yi = py[l], zi = pz[l], ai = pa[l];
+    unsigned long long near = 0ull;
+    for (int k = 0; k < 64; ++k) {
+        const int c = (tid >> 7) + 2 * k, j = bj * 128 + c;
+        double v = 0.0;
+        if (i < N && j < N) {
+            const double dx = xi - px[128 + c], dy = yi - py[128 + c], dz = zi - pz[128 + c];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (i == j) v = gam[i] + TSQRT2PI_GPU / sqrt(ai);
+            else if (r2 < cff * (ai + pa[128 + c])) near |= 1ull << k;
+            else if (r2 <= rc2) v = rsqrt(r2);
+        }
+        tile[(c << 7) + l] = static_cast<R>(v);
+    }
+    for (; near; near &= near - 1) {
+        const int c = (tid >> 7) + 2 * static_cast<int>(sycl::ctz(near));
+        const double dx = xi - px[128 + c], dy = yi - py[128 + c], dz = zi - pz[128 + c];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        if (r2 > rc2) continue;
+        const double r = sqrt(r2);
+        tile[(c << 7) + l] = static_cast<R>(erf(r / sqrt(ai + pa[128 + c])) / r);
+    }
+}
+
+/// k_eeq_matvec_f32_tiles with the group sum of the hardware for the column sums (same values as the shuffle tree in the
+/// test of Dec 23, 2026; FP32 storage 223 against 267 microseconds at 7320 atoms, then limited by the memory bandwidth).
+template <bool SHORT, typename R>
+__global__ void k_eeq_matvec_f32_tiles_sycl(int N, const R* __restrict__ A, const double* __restrict__ x, double* __restrict__ P,
+                                            long long t_first)
+{
+    __shared__ double sxr[128], sxc[128], rows[8][128], cols[128];
+    const long long t = t_first + blockIdx.x;
+    int bi, bj;
+    eeq_tile_coords(t, bi, bj);
+    const int i0 = bi * 128, j0 = bj * 128;
+    const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
+    if (tid < 128) sxr[tid] = (i0 + tid < N) ? x[i0 + tid] : 0.0;
+    else           sxc[tid - 128] = (j0 + tid - 128 < N) ? x[j0 + tid - 128] : 0.0;
+    __syncthreads();
+    using Acc = typename std::conditional<SHORT, float, double>::type;
+    const auto sg = syclrt::tw::get_sub_group();
+    const R* tile = A + ((t - t_first) << 14);
+    const Acc x0 = static_cast<Acc>(sxr[lane]), x1 = static_cast<Acc>(sxr[lane + 32]);
+    const Acc x2 = static_cast<Acc>(sxr[lane + 64]), x3 = static_cast<Acc>(sxr[lane + 96]);
+    Acc t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+    for (int k = 0; k < 16; ++k) {
+        const int c = 16 * w + k;
+        const R* col = tile + (c << 7);
+        const Acc a0 = col[lane], a1 = col[lane + 32], a2 = col[lane + 64], a3 = col[lane + 96];
+        const Acc xc = static_cast<Acc>(sxc[c]);
+        t0 = fma(a0, xc, t0); t1 = fma(a1, xc, t1); t2 = fma(a2, xc, t2); t3 = fma(a3, xc, t3);
+        const Acc s = sycl::reduce_over_group(sg, fma(a3, x3, fma(a2, x2, fma(a1, x1, a0 * x0))), sycl::plus<Acc>());
+        if (lane == 0) cols[c] = s;
+    }
+    rows[w][lane] = t0; rows[w][lane + 32] = t1; rows[w][lane + 64] = t2; rows[w][lane + 96] = t3;
+    __syncthreads();
+    if (tid < 128) {
+        if (i0 + tid < N) {
+            double s = 0.0;
+            for (int q = 0; q < 8; ++q) s += rows[q][tid];
+            P[static_cast<size_t>(bj) * N + i0 + tid] = s;
+        }
+        if (bi != bj && j0 + tid < N) P[static_cast<size_t>(bi) * N + j0 + tid] = cols[tid];
+    }
+}

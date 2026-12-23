@@ -121,7 +121,7 @@ BLAS/LAPACK (eigensolvers, EEQ, SCF): `-DUSE_MKL=ON` with `MKLROOT` pointing at 
 
 On Windows (MinGW) select the generator `-G "MinGW Makefiles"`; [w64devkit](https://github.com/skeeto/w64devkit) provides a GCC with OpenMP; the Windows nightly build uses `-DUSE_PORTABLE_MATH=ON` ([docs/PORTABLE_ERF.md](docs/PORTABLE_ERF.md)).
 
-GPU backends (optional, one per build directory): `-DUSE_CUDA=ON` (run with `-gpu cuda`), `-DUSE_ROCM=ON -DCMAKE_PREFIX_PATH=/opt/rocm -DROCM_GPU_ARCH=gfxNNNN` (`-gpu rocm`), `-DUSE_VULKAN=ON` (`-gpu vulkan`). They are loaded at run time as plugins, so a CPU-only run does not touch them. Several GPUs, tuning and the EEQ solver choice: [docs/SQM_GPU.md](docs/SQM_GPU.md), [docs/MULTI_GPU.md](docs/MULTI_GPU.md), [docs/GPU_TUNING.md](docs/GPU_TUNING.md), [docs/EEQ_SOLVER_CONTROL.md](docs/EEQ_SOLVER_CONTROL.md).
+GPU backends (optional, one per build directory): `-DUSE_CUDA=ON` (run with `-gpu cuda`), `-DUSE_SYCL=ON` (`-gpu sycl`, Intel GPUs, GFN-FF only, needs oneAPI, [docs/GFNFF_SYCL.md](docs/GFNFF_SYCL.md)), `-DUSE_ROCM=ON -DCMAKE_PREFIX_PATH=/opt/rocm -DROCM_GPU_ARCH=gfxNNNN` (`-gpu rocm`), `-DUSE_VULKAN=ON` (`-gpu vulkan`). They are loaded at run time as plugins, so a CPU-only run does not touch them. Several GPUs, tuning and the EEQ solver choice: [docs/SQM_GPU.md](docs/SQM_GPU.md), [docs/MULTI_GPU.md](docs/MULTI_GPU.md), [docs/GPU_TUNING.md](docs/GPU_TUNING.md), [docs/EEQ_SOLVER_CONTROL.md](docs/EEQ_SOLVER_CONTROL.md).
 
 ## Using curcuma
 

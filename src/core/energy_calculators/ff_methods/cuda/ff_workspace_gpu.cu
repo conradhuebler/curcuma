@@ -3482,7 +3482,11 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
     auto cfg = getLaunchConfig64(static_cast<long long>(N) * (N - 1) / 2, m_block_size);   // GA3: 64-bit
 
     // L1 (Nov 2026, Claude Generated): with a cell the ordered row-block build (same pair set and values, (i, j) order)
+#ifdef USE_SYCL   // Dec 2026: on Intel GPUs also without a cell
+    const bool rows_build = m_list_fast_rebuild;
+#else
     const bool rows_build = impl.pbc_active && m_list_fast_rebuild;
+#endif
     // Dec 2026 (Claude Generated): with a cell of at least 3 build radii per edge, candidates from a cell list
     static const bool cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_rep_cells"); return !e || std::string(e) != "0"; }();
     int3 nc = make_int3(0, 0, 0);

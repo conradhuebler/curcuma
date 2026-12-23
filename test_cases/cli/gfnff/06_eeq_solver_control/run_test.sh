@@ -15,8 +15,7 @@
 #                  run on the device (Oct 2026) and their charges agree with the CPU solver of the same name to
 #                  1e-9 e in every MD step (chain, 1410 atoms); sytrf (augmented sytrf/sytrs, Nov 2026) is checked
 #                  the same way, the sytrf check was written without a CUDA device, first run on an RTX 5080 on Nov 17, 2026
-#   6. BATCHED   - the energy criterion: batched on a water dimer (O...O 2.8 A) warns with an estimated error
-#                  within a factor 3 of the measured E(batched) - E(cholesky)
+#   6. BATCHED   - the disabled solver batched ends with an error (it dropped the inter-fragment Coulomb)
 # The verbosity-1 line "EEQ solver (final charges): <name>[ (auto)] [CPU|GPU ...]" is what is read.
 
 set -e
@@ -135,16 +134,9 @@ if have_gpu:
               f"steps={n}, max |dq| = {dq:.2e} e")
 else:
     print("SKIP  GPU check (no CUDA plugin or device)")
-# batched energy criterion (CPU): estimate printed with the warning, compared with the measured error
-WD = "wdimer.xyz"
-rc, _, e_c, _ = sp(WD, [S, "cholesky"])
-rc2, _, e_b, out = sp(WD, [S, "batched"])
-m = re.search(r"EEQ batched \(final charges\): estimated energy error from the dropped inter-fragment coupling ([0-9.eE+-]+) Eh", out)
-est = float(m.group(1)) if m else None
-ok = rc == 0 and rc2 == 0 and est is not None and e_c is not None and e_b is not None and e_b > e_c \
-    and est / 3 < (e_b - e_c) < est * 3
-check("batched: energy-criterion warning matches the measured error", ok,
-      f"estimate {est} Eh, measured {(e_b - e_c) if (e_b is not None and e_c is not None) else None} Eh")
+# batched is disabled (Dec 23, 2026): it dropped the Coulomb coupling between fragments
+rc, _, _, out = sp("wdimer.xyz", [S, "batched"])
+check("batched: refused with an error", rc != 0 and "'batched' is disabled" in out, f"rc={rc}")
 sys.exit(1 if fails else 0)
 PYEOF
     local rc=$?

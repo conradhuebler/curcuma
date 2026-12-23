@@ -1,0 +1,34 @@
+/*
+ * < GFN-FF device code of the SYCL backend >
+ * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Claude Generated (Dec 2026): the CUDA sources in one translation unit, each rewritten by scripts/cuda2sycl.py at build time
+ * (CMakeLists.txt, USE_SYCL). One unit because kernels and their launches are spread over the files.
+ */
+#include "gfnff_sycl_names.h"
+
+#include "src/core/energy_calculators/ff_methods/cuda/ff_workspace_gpu.h"   // before the D4_MAX_REF macro of gfnff_kernels.cuh
+
+#include "gfnff_kernels.cuh"
+// Started inside the CUDA sources, defined in gfnff_kernels_sycl.cu, which uses their helper functions.
+template <bool GRAD>
+__global__ void k_dispersion_compact_rows_sycl(
+    int, const int*, int, const int*, const int*, const int*, const int*, int, const double*, const double*, const double*,
+    const double*, const double*, const double*, const double*, double, const double*, const double*, const double*, double*,
+    double*, double*);
+template <typename R>
+__global__ void k_eeq_build_matrix_f32_tiles_sycl(int, const double*, const double*, const double*, const double*, const double*, R*,
+                                                  double, long long);
+template <bool SHORT, typename R = float>
+__global__ void k_eeq_matvec_f32_tiles_sycl(int, const R*, const double*, double*, long long);
+
+#include "gfnff_kernels.cu.h"
+#include "eeq_solver_gpu.cu.h"
+#include "gfnff_kernels_sycl.cu.h"
+#include "ewald_gpu.cu.h"
+#include "ff_workspace_gpu.cu.h"

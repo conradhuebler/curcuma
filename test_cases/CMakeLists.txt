@@ -703,6 +703,19 @@ if(USE_CUDA)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_farfield.py $<TARGET_FILE:curcuma> cuda)
     set_tests_properties(gfnff_gpu_farfield PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu" SKIP_RETURN_CODE 77)
 endif()
+# Claude Generated (Dec 2026): Intel GPUs, docs/GFNFF_SYCL.md. Separate from USE_CUDA/USE_ROCM: only the plugin is tested.
+if(USE_SYCL)
+    find_package(Python3 COMPONENTS Interpreter)
+    foreach(_m sp md solvers fp32 periodic md_periodic split)
+        add_test(NAME gfnff_sycl_${_m}
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_sycl.py $<TARGET_FILE:curcuma>
+                         ${CMAKE_CURRENT_SOURCE_DIR}/structures ${_m})
+        set_tests_properties(gfnff_sycl_${_m} PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;sycl" SKIP_RETURN_CODE 77)
+    endforeach()
+    add_test(NAME gfnff_sycl_farfield
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_gpu_farfield.py $<TARGET_FILE:curcuma> sycl)
+    set_tests_properties(gfnff_sycl_farfield PROPERTIES TIMEOUT 900 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;sycl" SKIP_RETURN_CODE 77)
+endif()
 # Claude Generated (Nov 24, 2026, ROCm parity B2): the same test on the ROCm hybrid (HIP method class, -gpu rocm in (e)).
 # Claude Generated (Dec 20, 2026): FD gate of the frozen-CN surface (-gfnff.static_cn true), CPU always, ROCm device when built.
 add_executable(test_gfnff_static_cn_fd unit/test_gfnff_static_cn_fd.cpp)

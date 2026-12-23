@@ -57,6 +57,12 @@ struct GFNFFCudaBackend {
     static constexpr bool has_multi_gpu_split = true;
     /// Claude Generated (Nov 2026, ROCM_PARITY_A6): false = the split above is a released path (no opt-in switch).
     static constexpr bool has_multi_gpu_split_opt_in = false;
+    /// Claude Generated (Dec 2026): true = one molecule is split only with an explicit -gfnff.gpu_split_devices.
+    static constexpr bool multi_gpu_split_on_request = false;
+    /// Claude Generated (Dec 2026): cuda_eeq_fp32 with gpu_split_devices splits the FP32 tiles (setTileSplit).
+    static constexpr bool has_fp32_tile_split = false;
+    /// Claude Generated (Dec 2026): EEQ matrix of the projected PCG as packed lower triangle (EEQSolverGPU ctor).
+    static constexpr bool eeq_packed_matrix = false;
     /// G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32, FP32 storage of the projected-PCG matrix (EEQSolverGPU ctor).
     static constexpr bool has_eeq_fp32_matrix = true;
     /// K1 (Oct 2026): CN pair list as a Verlet list with skin (cnPairListStale(), setCNPairSkin()).

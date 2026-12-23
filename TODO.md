@@ -183,6 +183,9 @@ Stand.
   `d4_refcovcn` mit 4. Eintrag für Sr/Ba; Auswirkung auf GFN2 gegen tblite messen, dann korrigieren (`scripts/d4_export_eeq_tables.py` druckt den Vergleich). [WP12](docs/DFT_ROADMAP/WP12_doppelhybride.md) Stufe 4
 
 ## 2. Leistung
+
+- **SYCL/GFN-FF**: compile the shared `.cu` changes (tile argument, packed matrix) with nvcc and rerun the CUDA GFN-FF tests before a merge; then check `eeq_packed_matrix` on CUDA. [docs/GFNFF_SYCL.md](docs/GFNFF_SYCL.md)
+- **SYCL/GFN-FF, weiter beschleunigen**: EEQ-Produkte 7.0 ms (Speicherbandbreite), D4 2.9, Coulomb 2.6 ms bei 7320 Atomen; Neubau der lokalen Inversen +11 ms etwa jeden 8. Schritt. gfn1/gfn2 und QM auf SYCL offen.
 - **lgfnff, noch offen** (2026-12-16): LG2 Setup-Scans (Bindungsliste, Torsionen; Klasse A), LG3 exakte Phase-1-EEQ (Klasse B, entfernt die N²-Spitze), LG4 Fernfeld-Kernel plus dünne EEQ (Klasse C, nur lgfnff), LG5 D4-Switch, LG6 keine N²-Puffer, LG7 GPU, LG8 Abnahme: [docs/LGFNFF_DESIGN_2026-12-16.md](docs/LGFNFF_DESIGN_2026-12-16.md).
 - **Native xTB: Ladungsprüfung wiederholt in jedem MD-Schritt kalt vom H0-Start, wenn die Lösung dauerhaft über `4 e + |q_mol|` liegt** (2026-11-30, nur aus dem Quelltext gelesen, nicht gemessen; `xtb_native.cpp:3147-3176`, Wiederholung löscht Warmstart und Historie): trifft in GMTKN55 nur `G21EA/EA_16` (1 von 2462, gfn1).
   Vorschlag: nach einer durch Übereinstimmung beider Starts bestätigten Lösung die Wiederholung überspringen, solange der SCF vom Warmstart dieses Zustands folgt; Kennzeichen zurücksetzen bei plausibler Verteilung oder geänderter Topologie. Prüfen an einer kurzen GFN1-MD von `EA_16` (Schritte, Zeit je Schritt).
@@ -466,6 +469,8 @@ Offen, Aufrufer vor dem Löschen erneut suchen:
 - INACTIVE (2026-11-21) `-qm.ri_k_blocks atom` (Default `group`, `qm_ri.cpp` 4g, `makeColCompactTables` `shell_sub`): gemessen langsamer als `group` ((H2O)40, C32H66, C64H130; [docs/QM_RI_LOCALK_2026-11.md](docs/QM_RI_LOCALK_2026-11.md) 10.2), bleibt als Ausgangspunkt für ein Rang-Update mit Atomblöcken; `ctest -R qm_ri_localk_.*atom`.
 - INACTIVE (2026-11) Q-Index-Kompression `-qm.ri_qcomp_threshold` (Default 0, `qm_ri.cpp` 4e `qcompProject`): gemessen nicht vorteilhaft (0-3 % weniger Zeilen bei ~1e-7 Eh, Setup 4-7x), bleibt zur Transparenz/Reproduktion;
   `ctest -L qm_ri_qcomp`; löschen nach Entscheidung des Betreibers ([docs/QM_RI_QCOMP_2026-11.md](docs/QM_RI_QCOMP_2026-11.md#code)).
+- INACTIVE (2026-12-23) EEQ-Löser `batched` (verwirft die Coulomb-Kopplung zwischen Fragmenten, falsche Energien; Betreiberentscheidung): unerreichbar sind der `Batched`-Zweig in `eeq_solver.cpp`, `estimateBatchedError`,
+  `solveWithDeviceRHSAndGPUSchurBatched` (CUDA, ROCm-Stub) und PARAM `eeq_batched_max_error_eh`; löschen nach Entscheidung.
 - PARAM `gfnff.accuracy` (loose|normal|medium|high) bleibt: kein Leser bis jetzt, soll mit den Genauigkeitsprofilen (Eintrag oben) eine Bedeutung bekommen. Nicht entfernen; der Hilfetext sagt bis dahin "no effect".
 
 - INACTIVE (2026-12-05) K15 Mixed-Precision-Kernels, unerreichbar (`setMixedPrecision` ohne Aufrufer): ROCm `rocm/gfnff_rocm.hip` 1387-1430, 3836-3915, 4336-4462 (251 Zeilen Kernel), Dispatch-Zweige bei 13534, 13561, 13755, 13800 (etwa 40 Zeilen), Setter 15065, Deklarationen `rocm/gfnff_kernels_hip.h`; CUDA `cuda/gfnff_kernels.cu` 435-478, 2156-2235, 2547-2673, Dispatch/Setter in `cuda/ff_workspace_gpu.cu` (784, 3523, 4867), Deklarationen `cuda/gfnff_kernels.cuh`, `cuda/ff_workspace_gpu.h`. CUDA-Teil nur mit CUDA-Build loeschen. [docs/ROCM_P12_2026-12-05.md](docs/ROCM_P12_2026-12-05.md)

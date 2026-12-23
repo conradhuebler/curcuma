@@ -1193,7 +1193,7 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
             const bool fp32_matrix = cfg_get_bool("cuda_eeq_fp32", false);
             // Dec 17, 2026 (Claude Generated): in the periodic hybrid the device solver is never called for Phase 2, so it
             // is created without the N x N matrix (the lazy allocation of the FP32 mode).
-            m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms, fp32_matrix || m_periodic_hybrid);
+            m_eeq_gpu = std::make_unique<GpuEEQSolver>(natoms, fp32_matrix || m_periodic_hybrid, Backend::eeq_packed_matrix);
             if (cfg_get_bool("rocm_eeq_no_matrix", false))
                 CurcumaLogger::warn("GFN-FF GPU EEQ: -gfnff.rocm_eeq_no_matrix is implemented on ROCm only, ignored");
             if (fp32_matrix && CurcumaLogger::get_verbosity() >= 1)
@@ -1224,7 +1224,7 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
         // Nov 2026 (ROCM_PARITY_A6): a backend with has_multi_gpu_split_opt_in (ROCm) compiles the same block, but the
         // split runs only with -gfnff.rocm_multi_gpu_split true (never run with more than one device).
         if constexpr (Backend::has_multi_gpu_split || Backend::has_multi_gpu_split_opt_in) {
-            std::string spec = "auto";
+            std::string spec = Backend::multi_gpu_split_on_request ? "none" : "auto";
             for (const json* scope : { &gfnff_cfg, &m_parameters })
                 if (scope->contains("gpu_split_devices") && (*scope)["gpu_split_devices"].is_string()) {
                     spec = (*scope)["gpu_split_devices"].get<std::string>();
@@ -1283,10 +1283,14 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
                 }
             }
             if (devs.size() > 1) {
-                m_gpu_workspace->setCoulombSplitDevices(devs, min_atoms);
+                // FP32 tile split: the EEQ only. The dispersion split needs the explicit pair list on this device (about
+                // 10 GB at 41000 atoms instead of the compact one) and would use up what the matrix split saves.
+                const bool tile_split = Backend::has_fp32_tile_split && cfg_get_bool("cuda_eeq_fp32", false);
+                if (!tile_split) m_gpu_workspace->setCoulombSplitDevices(devs, min_atoms);
                 m_eeq_gpu->setSplitMixedPrecision(cfg_get_bool("gpu_eeq_mixed_precision", true),
                                                   cfg_get_dbl("gpu_eeq_mixed_rho", 1e-5));
                 m_eeq_gpu->setSplitDevices(devs, std::max(min_atoms, cfg_get_int("gpu_split_eeq_min_atoms", 4000)));
+                if constexpr (Backend::has_fp32_tile_split) m_eeq_gpu->setTileSplit(tile_split);
                 m_split_configured = true;
             }
         }

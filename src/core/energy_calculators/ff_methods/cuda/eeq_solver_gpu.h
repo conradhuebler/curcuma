@@ -49,7 +49,8 @@ public:
     ///        the dense matrix only in FP32 storage (N^2 floats instead of doubles); the FP64 matrix is then not
     ///        allocated here, a dense direct path allocates it on first use. Changes results (class C); the variant
     ///        is read from -gfnff.dev_eeq_fp32_variant (1, 2, 3), see eeq_solver_gpu.cu.
-    explicit EEQSolverGPU(int max_natoms, bool fp32_matrix = false);
+    /// packed (Dec 2026): the projected PCG stores only the lower triangle, in 128 x 128 tiles (FP64 or FP32).
+    explicit EEQSolverGPU(int max_natoms, bool fp32_matrix = false, bool packed = false);
     ~EEQSolverGPU();
 
     /// G3 (Dec 2026, Claude Generated): one line on the FP32 matrix mode (variant, matvec, FP64 matrix-free matvecs),
@@ -92,6 +93,10 @@ public:
      * @param min_atoms       use the split only from this many atoms on
      */
     void setSplitDevices(const std::vector<int>& helper_devices, int min_atoms);
+    /// FP32 matrix mode only (cuda_eeq_fp32): split the 128 x 128 tiles of the lower triangle over the devices of
+    /// setSplitDevices, 2 N^2 / n_gpu bytes each, instead of the FP64 column blocks. Claude Generated (Dec 2026); run on
+    /// two Intel GPUs (SYCL), never on CUDA, so only the SYCL wrapper calls it.
+    void setTileSplit(bool on);
     /**
      * @brief Mixed precision for the matvec of the split projected PCG (Claude Generated, Oct 2026).
      *

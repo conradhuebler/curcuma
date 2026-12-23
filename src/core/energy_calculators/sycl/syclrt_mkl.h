@@ -1,0 +1,76 @@
+/*
+ * < cuBLAS / cuSOLVER / cuFFT subset on oneMKL - Intel GPU backend >
+ * Copyright (C) 2026 Conrad Hübler <Conrad.Huebler@gmx.net>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Claude Generated (Dec 2026), see syclrt.h. Factorisations are synchronous: oneMKL reports a non-positive pivot as an
+ * exception, which is turned into the cuSOLVER `info` value here. Bunch-Kaufman (sytrf/sytrs) returns
+ * CUSOLVER_STATUS_NOT_SUPPORTED, oneMKL has no sytrs on the device.
+ */
+#pragma once
+#include "syclrt.h"
+
+enum cublasStatus_t { CUBLAS_STATUS_SUCCESS = 0, CUBLAS_STATUS_EXECUTION_FAILED = 9 };
+enum cusolverStatus_t { CUSOLVER_STATUS_SUCCESS = 0, CUSOLVER_STATUS_EXECUTION_FAILED = 6, CUSOLVER_STATUS_NOT_SUPPORTED = 9 };
+enum cublasFillMode_t { CUBLAS_FILL_MODE_LOWER, CUBLAS_FILL_MODE_UPPER };
+enum cublasOperation_t { CUBLAS_OP_N, CUBLAS_OP_T };
+enum cublasSideMode_t { CUBLAS_SIDE_LEFT, CUBLAS_SIDE_RIGHT };
+enum cublasPointerMode_t { CUBLAS_POINTER_MODE_HOST, CUBLAS_POINTER_MODE_DEVICE };
+enum cudaDataType { CUDA_R_32F, CUDA_R_64F };
+
+struct SyclrtLib {
+    cudaStream_t stream = nullptr;
+    bool device_ptr = false;
+};
+using cublasHandle_t = SyclrtLib*;
+using cusolverDnHandle_t = SyclrtLib*;
+using cusolverDnParams_t = void*;
+
+inline cublasStatus_t cublasCreate(cublasHandle_t* h) { *h = new SyclrtLib; return CUBLAS_STATUS_SUCCESS; }
+inline cublasStatus_t cublasDestroy(cublasHandle_t h) { delete h; return CUBLAS_STATUS_SUCCESS; }
+inline cublasStatus_t cublasSetStream(cublasHandle_t h, cudaStream_t s) { h->stream = s; return CUBLAS_STATUS_SUCCESS; }
+inline cublasStatus_t cublasSetPointerMode(cublasHandle_t h, cublasPointerMode_t m) { h->device_ptr = m == CUBLAS_POINTER_MODE_DEVICE; return CUBLAS_STATUS_SUCCESS; }
+inline cusolverStatus_t cusolverDnCreate(cusolverDnHandle_t* h) { *h = new SyclrtLib; return CUSOLVER_STATUS_SUCCESS; }
+inline cusolverStatus_t cusolverDnDestroy(cusolverDnHandle_t h) { delete h; return CUSOLVER_STATUS_SUCCESS; }
+inline cusolverStatus_t cusolverDnSetStream(cusolverDnHandle_t h, cudaStream_t s) { h->stream = s; return CUSOLVER_STATUS_SUCCESS; }
+
+cublasStatus_t cublasDaxpy(cublasHandle_t, int, const double*, const double*, int, double*, int);
+cublasStatus_t cublasDcopy(cublasHandle_t, int, const double*, int, double*, int);
+cublasStatus_t cublasDdot(cublasHandle_t, int, const double*, int, const double*, int, double*);
+cublasStatus_t cublasDsymv_64(cublasHandle_t, cublasFillMode_t, std::int64_t, const double*, const double*, std::int64_t, const double*, std::int64_t, const double*, double*, std::int64_t);
+cublasStatus_t cublasSsymv_64(cublasHandle_t, cublasFillMode_t, std::int64_t, const float*, const float*, std::int64_t, const float*, std::int64_t, const float*, float*, std::int64_t);
+inline cublasStatus_t cublasDsymv(cublasHandle_t h, cublasFillMode_t u, int n, const double* a, const double* A, int lda, const double* x, int ix, const double* b, double* y, int iy) { return cublasDsymv_64(h, u, n, a, A, lda, x, ix, b, y, iy); }
+inline cublasStatus_t cublasSsymv(cublasHandle_t h, cublasFillMode_t u, int n, const float* a, const float* A, int lda, const float* x, int ix, const float* b, float* y, int iy) { return cublasSsymv_64(h, u, n, a, A, lda, x, ix, b, y, iy); }
+cublasStatus_t cublasDsymm(cublasHandle_t, cublasSideMode_t, cublasFillMode_t, int, int, const double*, const double*, int, const double*, int, const double*, double*, int);
+
+cusolverStatus_t cusolverDnDpotrf_bufferSize(cusolverDnHandle_t, cublasFillMode_t, int, double*, int, int*);
+cusolverStatus_t cusolverDnSpotrf_bufferSize(cusolverDnHandle_t, cublasFillMode_t, int, float*, int, int*);
+cusolverStatus_t cusolverDnDpotrf(cusolverDnHandle_t, cublasFillMode_t, int, double*, int, double*, int, int*);
+cusolverStatus_t cusolverDnSpotrf(cusolverDnHandle_t, cublasFillMode_t, int, float*, int, float*, int, int*);
+cusolverStatus_t cusolverDnDpotrs(cusolverDnHandle_t, cublasFillMode_t, int, int, const double*, int, double*, int, int*);
+cusolverStatus_t cusolverDnSpotrs(cusolverDnHandle_t, cublasFillMode_t, int, int, const float*, int, float*, int, int*);
+cusolverStatus_t cusolverDnDpotri_bufferSize(cusolverDnHandle_t, cublasFillMode_t, int, double*, int, int*);
+cusolverStatus_t cusolverDnDpotri(cusolverDnHandle_t, cublasFillMode_t, int, double*, int, double*, int, int*);
+cusolverStatus_t cusolverDnDgetrf_bufferSize(cusolverDnHandle_t, int, int, double*, int, int*);
+cusolverStatus_t cusolverDnDgetrf(cusolverDnHandle_t, int, int, double*, int, double*, int*, int*);
+cusolverStatus_t cusolverDnDgetrs(cusolverDnHandle_t, cublasOperation_t, int, int, const double*, int, const int*, double*, int, int*);
+
+inline cusolverStatus_t cusolverDnDsytrf_bufferSize(cusolverDnHandle_t, int, double*, int, int*) { return CUSOLVER_STATUS_NOT_SUPPORTED; }
+inline cusolverStatus_t cusolverDnDsytrf(cusolverDnHandle_t, cublasFillMode_t, int, double*, int, int*, double*, int, int*) { return CUSOLVER_STATUS_NOT_SUPPORTED; }
+inline cusolverStatus_t cusolverDnXsytrs_bufferSize(cusolverDnHandle_t, cublasFillMode_t, std::int64_t, std::int64_t, cudaDataType, const void*, std::int64_t, const std::int64_t*, cudaDataType, void*, std::int64_t, std::size_t*, std::size_t*) { return CUSOLVER_STATUS_NOT_SUPPORTED; }
+inline cusolverStatus_t cusolverDnXsytrs(cusolverDnHandle_t, cublasFillMode_t, std::int64_t, std::int64_t, cudaDataType, const void*, std::int64_t, const std::int64_t*, cudaDataType, void*, std::int64_t, void*, std::size_t, void*, std::size_t, int*) { return CUSOLVER_STATUS_NOT_SUPPORTED; }
+
+// ---- cuFFT: 3D real <-> half-complex, out of place, unnormalised ----------------------------------------------------
+enum cufftResult { CUFFT_SUCCESS = 0, CUFFT_EXEC_FAILED = 6 };
+enum cufftType { CUFFT_D2Z, CUFFT_Z2D };
+using cufftHandle = int;
+struct cufftDoubleComplex { double x, y; };
+cufftResult cufftPlan3d(cufftHandle*, int nx, int ny, int nz, cufftType);
+cufftResult cufftSetStream(cufftHandle, cudaStream_t);
+cufftResult cufftExecD2Z(cufftHandle, double*, cufftDoubleComplex*);
+cufftResult cufftExecZ2D(cufftHandle, cufftDoubleComplex*, double*);
+cufftResult cufftDestroy(cufftHandle);
