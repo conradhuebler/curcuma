@@ -718,7 +718,7 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<int> hb_cid, hb_atom, hb_cell_start;   ///< scratch of the H-bond cell lists
     std::vector<int> coul_split_devs;
     int coul_split_min_atoms = 0;
-    bool disp_split_wanted = true;               ///< false: only the Coulomb tiles are split, the D4 list stays compact
+    bool disp_split_wanted = true;               ///< false: the D4 list stays compact (SYCL: split by launchDispCompactHelpers)
     std::vector<std::unique_ptr<CoulSplitPart>> coul_parts;
     int coul_split_natoms = -1;
     int coul_own_tiles = 0;
@@ -785,6 +785,42 @@ struct FFWorkspaceGPUImpl {
     CudaBuffer<double> d_rep_soa;          ///< [3 N] forces on j of the non-bonded repulsion, x, y, z apart (k_repulsion_soa_sycl)
 #endif
     std::string disp_compact_off;          ///< why the last build stayed full (diagnostics)
+#ifdef USE_SYCL
+    // Dec 2026 (Claude Generated): split of the compact D4 list over helper devices, see launchDispCompactHelpers
+    struct DispCompactPart {
+        int dev = -1, n = 0;
+        long weights_gen = -1;             ///< disp_weights_gen the tables of this device belong to
+        cudaStream_t stream = nullptr;
+        cudaEvent_t  done   = nullptr;
+        CudaBuffer<int> row_off, idx_j, atom_types, atype_idx, type_z;
+        CudaBuffer<double> x, y, z, cn, gw, dgw, c6flat, A, W, soa, r4r2, r0sq, zeta, grad, dEdcn, E;
+    };
+    std::vector<std::unique_ptr<DispCompactPart>> dcomp_parts;
+    CudaBuffer<int> d_dcomp_row_off;       ///< row starts of the own share, empty rows behind it
+    CudaBuffer<double> d_dcomp_grad, d_dcomp_dEdcn, d_dcomp_E;   ///< results of the helpers
+    cudaEvent_t ev_dcomp = nullptr;
+    int  dcomp_own_n = 0;                  ///< list entries of the own device
+    long dcomp_gen = -1;                   ///< disp_gen the helper lists belong to
+    bool dcomp_failed = false, dcomp_pending = false;   ///< pending: helpers launched, results not added yet
+    long disp_weights_gen = 0;             ///< bumped whenever d_gw / d_dgw change
+    const double* disp_weights_cn = nullptr;   ///< CN they were made from on this device; nullptr: uploaded by the host
+    std::vector<double> refcn_host;        ///< table of k_gaussian_weights for the helpers
+    void releaseDispCompactSplit() {
+        for (auto& pp : dcomp_parts) {
+            if (!pp) continue;
+            cudaSetDevice(pp->dev);
+            if (pp->stream) cudaStreamSynchronize(pp->stream);
+            for (auto* b : { &pp->row_off, &pp->idx_j, &pp->atom_types, &pp->atype_idx, &pp->type_z }) b->free();
+            for (auto* b : { &pp->x, &pp->y, &pp->z, &pp->cn, &pp->gw, &pp->dgw, &pp->c6flat, &pp->A, &pp->W, &pp->soa, &pp->r4r2,
+                             &pp->r0sq, &pp->zeta, &pp->grad, &pp->dEdcn, &pp->E }) b->free();
+            if (pp->done)   cudaEventDestroy(pp->done);
+            if (pp->stream) cudaStreamDestroy(pp->stream);
+        }
+        dcomp_parts.clear();
+        if (own_device >= 0) cudaSetDevice(own_device);
+        dcomp_gen = -1; dcomp_own_n = 0; dcomp_pending = false;
+    }
+#endif
 
     struct DispSplitPart {
         int dev = -1, p0 = 0, p1 = 0;
@@ -1619,6 +1655,10 @@ FFWorkspaceGPU::~FFWorkspaceGPU()
         if (m_impl->stream_threebody)cudaStreamSynchronize(m_impl->stream_threebody);
         // Claude Generated (Sep 2026): helper devices of the Coulomb split first (switches device).
         m_impl->releaseDispSplit();
+#ifdef USE_SYCL
+        m_impl->releaseDispCompactSplit();
+        if (m_impl->ev_dcomp) cudaEventDestroy(m_impl->ev_dcomp);
+#endif
         m_impl->releaseCoulSplit();
         if (m_impl->ev_coul) cudaEventDestroy(m_impl->ev_coul);
 
@@ -1736,6 +1776,10 @@ void FFWorkspaceGPU::setCoulombSplitDevices(const std::vector<int>& helper_devic
     // GA2 (Dec 2026): the dispersion split copies the full columns to the helpers, so with helper devices the D4 list
     // stays full; a compact list of the set-up build is expanded here (same values as the full build).
     impl.disp_split_wanted = split_dispersion;
+#ifdef USE_SYCL
+    impl.releaseDispCompactSplit();
+    impl.dcomp_failed = false;
+#endif
     if (split_dispersion && !impl.coul_split_devs.empty()) {
         impl.disp_compact_allowed = false;
         expandCompactDispersion(impl);
@@ -2968,13 +3012,196 @@ struct DispPairKey {
     __host__ __device__ long long operator()(int a, int b) const { return static_cast<long long>(a) * N + b; }
 };
 
+#ifdef USE_SYCL
+// ============================================================================
+// Split of the compact D4 list over several devices (Claude Generated, Dec 2026)
+// By default the helpers take the whole list (-gfnff.dev_disp_share 1): repulsion and hydrogen bonds run on the own device
+// meanwhile, and equal parts were slower. The list is cut at any entry. Every device runs k_dispersion_compact_rows on all rows with its own row starts; the rows of
+// the others are empty there. A helper gets its part of idx_j and the static data when the list is rebuilt, and per step
+// the coordinates and the coordination numbers: weights and partner tables are formed there with the same kernels. Forces and
+// dE/dCN are fixed-point sums, so they have the bits of the one-device run; the energy is rounded once per thread.
+// ============================================================================
+static bool prepareDispCompactSplit(FFWorkspaceGPUImpl& impl)
+{
+    static const bool off = [] { const char* e = curcuma::gfnff::devopt("dev_disp_split"); return e && std::string(e) == "0"; }();
+    static const double share = [] { const char* e = curcuma::gfnff::devopt("dev_disp_share"); return e && *e ? std::atof(e) : 1.0; }();   // of the helpers
+    const int N = impl.disp_compact_rows, nh = static_cast<int>(impl.coul_split_devs.size()), nd = impl.disp.n;
+    if (off || nh == 0 || impl.disp_split_wanted || impl.dcomp_failed || !impl.disp_compact || impl.disp_pair_fp32 || impl.pbc_active
+        || N < impl.coul_split_min_atoms || nd < 200000 || impl.refn_host.empty() || impl.refcn_host.empty() || !impl.d_gw.ptr) {
+        if (!impl.dcomp_parts.empty()) impl.releaseDispCompactSplit();
+        return false;
+    }
+    if (impl.dcomp_gen == impl.disp_gen && !impl.dcomp_parts.empty()) return true;
+    try {
+        const int own = impl.own_device, nt = impl.dc6tab.nt;
+        std::vector<int> off_all(N), o(N + 1);
+        checkCuda(cudaMemcpy(off_all.data(), impl.d_disp_row_off.ptr, sizeof(int) * N, cudaMemcpyDeviceToHost), "disp split: row starts");
+        const auto rows = [&](int lo, int hi) {   // row starts of the entries [lo, hi), counted from lo
+            for (int i = 0; i < N; ++i) o[i] = std::min(std::max(off_all[i], lo), hi) - lo;
+            o[N] = hi - lo;
+        };
+        const int own_n = static_cast<int>(nd * (1.0 - std::min(1.0, std::max(0.0, share))));
+        rows(0, own_n);
+        impl.d_dcomp_row_off.ensure(N + 1);
+        impl.d_dcomp_row_off.upload(o.data(), N + 1);
+        const bool fresh = impl.dcomp_parts.empty();
+        for (int h = 0; h < nh; ++h) {
+            if (fresh) {
+                auto p = std::make_unique<FFWorkspaceGPUImpl::DispCompactPart>();
+                p->dev = impl.coul_split_devs[h];
+                if (cudaSetDevice(p->dev) != cudaSuccess) throw std::runtime_error("cudaSetDevice(" + std::to_string(p->dev) + ") failed");
+                if (cudaStreamCreate(&p->stream) != cudaSuccess || cudaEventCreateWithFlags(&p->done, cudaEventDisableTiming) != cudaSuccess)
+                    throw std::runtime_error("stream/event setup failed on device " + std::to_string(p->dev));
+                upload_refn_const(impl.refn_host.data(), static_cast<int>(impl.refn_host.size()));
+                upload_refcn_const(impl.refcn_host.data(), static_cast<int>(impl.refcn_host.size()));
+                impl.dcomp_parts.push_back(std::move(p));
+            }
+            auto& P = *impl.dcomp_parts[h];
+            cudaSetDevice(P.dev);
+            cudaStreamSynchronize(P.stream);
+            const auto cut = [&](int k) { return own_n + static_cast<int>(static_cast<long long>(nd - own_n) * k / nh); };
+            const int lo = cut(h), hi = cut(h + 1);
+            P.n = hi - lo;
+            P.weights_gen = -1;
+            rows(lo, hi);
+            P.row_off.ensure(N + 1);
+            P.row_off.upload(o.data(), N + 1);
+            P.idx_j.ensure(std::max(P.n, 1));
+            for (auto* b : { &P.x, &P.y, &P.z, &P.cn, &P.zeta, &P.dEdcn }) b->ensure(N);
+            for (auto* b : { &P.gw, &P.dgw }) b->ensure(N * D4_MAX_REF);
+            for (auto* b : { &P.A, &P.W }) b->ensure(N * nt * D4_MAX_REF);
+            P.soa.ensure(((nt + 1) * D4_MAX_REF + 3) * N);
+            P.grad.ensure(3 * N); P.E.ensure(1); P.r4r2.ensure(nt * nt); P.r0sq.ensure(nt * nt); P.c6flat.ensure(impl.d_c6_flat.n);
+            P.atom_types.ensure(N); P.atype_idx.ensure(N); P.type_z.ensure(nt);
+            const auto cp = [&](void* d, const void* src, size_t bytes) {   // in pieces: the copies go through pinned host memory
+                constexpr size_t piece = size_t(32) << 20;
+                for (size_t a = 0; a < bytes; a += piece) {
+                    checkCuda(cudaMemcpyPeerAsync(static_cast<char*>(d) + a, P.dev, static_cast<const char*>(src) + a, own,
+                                                  std::min(piece, bytes - a), P.stream), "disp split: copy");
+                    checkCuda(cudaStreamSynchronize(P.stream), "disp split: copy");
+                }
+            };
+            cp(P.idx_j.ptr, impl.disp.idx_j.ptr + lo, sizeof(int) * static_cast<size_t>(P.n));
+            cp(P.atom_types.ptr, impl.d_atom_types.ptr, sizeof(int) * N);
+            cp(P.atype_idx.ptr, impl.dc6tab.atype_idx.ptr, sizeof(int) * N);
+            cp(P.type_z.ptr, impl.dc6tab.type_z.ptr, sizeof(int) * nt);
+            cp(P.c6flat.ptr, impl.d_c6_flat.ptr, sizeof(double) * impl.d_c6_flat.n);
+            cp(P.r4r2.ptr, impl.d_disp_r4r2_tab.ptr, sizeof(double) * nt * nt);
+            cp(P.r0sq.ptr, impl.d_disp_r0sq_tab.ptr, sizeof(double) * nt * nt);
+            cp(P.zeta.ptr, impl.d_disp_zeta_atom.ptr, sizeof(double) * N);
+        }
+        cudaSetDevice(own);
+        impl.d_dcomp_grad.ensure(3 * N * nh);
+        impl.d_dcomp_dEdcn.ensure(N * nh);
+        impl.d_dcomp_E.ensure(nh);
+        if (!impl.ev_dcomp) cudaEventCreateWithFlags(&impl.ev_dcomp, cudaEventDisableTiming);
+        impl.dcomp_own_n = own_n;
+        impl.dcomp_gen = impl.disp_gen;
+    } catch (const std::exception& e) {
+        impl.releaseDispCompactSplit();
+        impl.dcomp_failed = true;
+        CurcumaLogger::warn(std::string("GFN-FF GPU: D4 list not split over the devices (") + e.what() + ")");
+        return false;
+    }
+    return true;
+}
+
+/// Start the helpers; coordinates and weights are final on `st`. The results are fetched by addDispCompactParts().
+static void launchDispCompactHelpers(FFWorkspaceGPUImpl& impl, bool gradient, cudaStream_t st)
+{
+    const int N = impl.disp_compact_rows, own = impl.own_device, nt = impl.dc6tab.nt;
+    const size_t b1 = sizeof(double) * static_cast<size_t>(N);
+    cudaEventRecord(impl.ev_dcomp, st);
+    for (auto& pp : impl.dcomp_parts) {
+        auto& P = *pp;
+        cudaSetDevice(P.dev);
+        cudaStreamWaitEvent(P.stream, impl.ev_dcomp, 0);
+        cudaMemcpyPeerAsync(P.x.ptr, P.dev, impl.coords.d_x.ptr, own, b1, P.stream);
+        cudaMemcpyPeerAsync(P.y.ptr, P.dev, impl.coords.d_y.ptr, own, b1, P.stream);
+        cudaMemcpyPeerAsync(P.z.ptr, P.dev, impl.coords.d_z.ptr, own, b1, P.stream);
+        const bool weights = P.weights_gen != impl.disp_weights_gen;   // frozen CN: the tables of the last update stay
+        if (weights && impl.disp_weights_cn) cudaMemcpyPeerAsync(P.cn.ptr, P.dev, impl.disp_weights_cn, own, b1, P.stream);
+        else if (weights) {
+            cudaMemcpyPeerAsync(P.gw.ptr, P.dev, impl.d_gw.ptr, own, b1 * D4_MAX_REF, P.stream);
+            cudaMemcpyPeerAsync(P.dgw.ptr, P.dev, impl.d_dgw.ptr, own, b1 * D4_MAX_REF, P.stream);
+        }
+        cudaEventRecord(P.done, P.stream);   // before the own kernel starts: the copies need the same engine (launchCoulombSplit)
+        cudaEventSynchronize(P.done);
+        if (weights) {
+            if (impl.disp_weights_cn)
+                k_gaussian_weights<<<(N + 255) / 256, 256, 0, P.stream>>>(N, P.cn.ptr, P.atom_types.ptr, P.gw.ptr, P.dgw.ptr);
+            launch_dc6dcn_tabulated(P.stream, N, nt, 0, nullptr, nullptr, P.atom_types.ptr, P.atype_idx.ptr, P.type_z.ptr,
+                                    P.gw.ptr, P.dgw.ptr, P.c6flat.ptr, P.A.ptr, P.W.ptr, nullptr, nullptr, nullptr, 256);
+            P.weights_gen = impl.disp_weights_gen;
+        }
+        cudaMemsetAsync(P.grad.ptr, 0, 3 * b1, P.stream);
+        cudaMemsetAsync(P.dEdcn.ptr, 0, b1, P.stream);
+        cudaMemsetAsync(P.E.ptr, 0, sizeof(double), P.stream);
+        k_disp_soa_sycl<<<(N + 255) / 256, 256, 0, P.stream>>>(N, nt, P.W.ptr, gradient ? P.dgw.ptr : nullptr, P.soa.ptr);
+        launch_dispersion_compact_rows(P.stream, N, P.row_off.ptr, false, gradient, P.n, nullptr, P.idx_j.ptr, P.atom_types.ptr,
+            P.atype_idx.ptr, nt, P.gw.ptr, P.dgw.ptr, P.A.ptr, P.soa.ptr, P.r4r2.ptr, P.r0sq.ptr, P.zeta.ptr, impl.disp_compact_rcut,
+            P.x.ptr, P.y.ptr, P.z.ptr, P.dEdcn.ptr, P.grad.ptr, P.E.ptr);
+        k_soa_force_add_sycl<<<(N + 255) / 256, 256, 0, P.stream>>>(N, P.soa.ptr + static_cast<size_t>((nt + 1) * D4_MAX_REF) * N, P.grad.ptr);
+        checkCuda(cudaGetLastError(), "disp split: helper launch");
+    }
+    cudaSetDevice(own);
+    impl.dcomp_pending = true;
+}
+
+void FFWorkspaceGPU::launchDispersionHelpersEarly(bool gradient)
+{
+    auto& impl = *m_impl;
+    impl.dcomp_pending = false;
+    if (!m_dispersion_enabled || !impl.disp_compact || !impl.dc6dcn_gpu_ready || !impl.d_cn_final.ptr || !prepareDispCompactSplit(impl)) return;
+    if (!m_frozen_cn) {
+        ++impl.disp_weights_gen;
+        impl.disp_weights_cn = impl.d_cn_final.ptr;
+    }
+    launchDispCompactHelpers(impl, gradient, impl.stream);
+}
+
+/// Fetch and add the parts of the helpers. Called after everything else of the step is launched on this device: submitting
+/// a copy between two devices blocks until the kernels of the helper are done.
+static void addDispCompactParts(FFWorkspaceGPUImpl& impl, cudaStream_t st)
+{
+    if (!impl.dcomp_pending) return;
+    impl.dcomp_pending = false;
+    const int N = impl.disp_compact_rows, own = impl.own_device, nh = static_cast<int>(impl.dcomp_parts.size());
+    const size_t b1 = sizeof(double) * static_cast<size_t>(N);
+    for (int h = 0; h < nh; ++h) {
+        auto& P = *impl.dcomp_parts[h];
+        cudaSetDevice(P.dev);
+        cudaMemcpyPeerAsync(impl.d_dcomp_grad.ptr + static_cast<size_t>(h) * 3 * N, own, P.grad.ptr, P.dev, 3 * b1, P.stream);
+        cudaMemcpyPeerAsync(impl.d_dcomp_dEdcn.ptr + static_cast<size_t>(h) * N, own, P.dEdcn.ptr, P.dev, b1, P.stream);
+        cudaMemcpyPeerAsync(impl.d_dcomp_E.ptr + h, own, P.E.ptr, P.dev, sizeof(double), P.stream);
+        cudaEventRecord(P.done, P.stream);
+    }
+    cudaSetDevice(own);
+    for (auto& pp : impl.dcomp_parts) cudaStreamWaitEvent(st, pp->done, 0);
+    k_add_disp_parts<<<(3 * N + 255) / 256, 256, 0, st>>>(N, nh, impl.d_dcomp_grad.ptr, impl.d_dcomp_dEdcn.ptr, impl.d_dcomp_E.ptr,
+        impl.d_grad.ptr, impl.d_dEdcn.ptr, &impl.d_energies.ptr[impl.E_DISP]);
+    checkCuda(cudaGetLastError(), "disp split: add parts");
+}
+#endif
+
 /// GA2 (Dec 2026, Claude Generated): dispersion energy (and gradient) of the compact D4 list, see k_dispersion_compact.
 static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int block, bool gradient, cudaStream_t st)
 {
     static const bool rows_on = [] { const char* e = curcuma::gfnff::devopt("dev_d4_rows"); return !e || std::string(e) != "0"; }();
     if (rows_on) {
         const double* W = impl.dc6tab.W.ptr;
-#ifdef USE_SYCL   // Dec 2026: the SYCL kernel reads W and dgw reordered (k_disp_soa_sycl)
+        const int* row_off = impl.d_disp_row_off.ptr;
+        int n_own = impl.disp.n;
+#ifdef USE_SYCL
+        // usually started by launchDispersionHelpersEarly() already
+        const bool started = impl.dcomp_pending && impl.dcomp_gen == impl.disp_gen;
+        if (started || prepareDispCompactSplit(impl)) {
+            if (!started) launchDispCompactHelpers(impl, gradient, st);
+            row_off = impl.d_dcomp_row_off.ptr;
+            n_own = impl.dcomp_own_n;
+            if (n_own == 0) return;
+        }
+        // Dec 2026: the SYCL kernel reads W and dgw reordered (k_disp_soa_sycl)
         if (!impl.disp_pair_fp32) {
             const int N = impl.disp_compact_rows, nt = impl.dc6tab.nt;
             impl.d_disp_soa.ensure(((nt + 1) * D4_MAX_REF + 3) * N);
@@ -2982,7 +3209,7 @@ static void launchDispersionCompact(FFWorkspaceGPUImpl& impl, int grid, int bloc
             W = impl.d_disp_soa.ptr;
         }
 #endif
-        launch_dispersion_compact_rows(st, impl.disp_compact_rows, impl.d_disp_row_off.ptr, impl.disp_pair_fp32, gradient, impl.disp.n,
+        launch_dispersion_compact_rows(st, impl.disp_compact_rows, row_off, impl.disp_pair_fp32, gradient, n_own,
             impl.disp.idx_i.ptr, impl.disp.idx_j.ptr, impl.d_atom_types.ptr, impl.dc6tab.atype_idx.ptr, impl.dc6tab.nt,
             impl.d_gw.ptr, impl.d_dgw.ptr, impl.dc6tab.A.ptr, W, impl.d_disp_r4r2_tab.ptr, impl.d_disp_r0sq_tab.ptr,
             impl.d_disp_zeta_atom.ptr, impl.disp_compact_rcut, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
@@ -3665,6 +3892,10 @@ void FFWorkspaceGPU::computeDC6DCNOnGPU(const std::vector<std::vector<double>>& 
     const int gw_size = N * D4_MAX_REF;
     impl.d_gw.upload(m_h_gw_flat.data(), gw_size);
     impl.d_dgw.upload(m_h_dgw_flat.data(), gw_size);
+#ifdef USE_SYCL
+    ++impl.disp_weights_gen;
+    impl.disp_weights_cn = nullptr;
+#endif
 
     // Oct 2026: this path refreshes C6/dc6dcn of the WHOLE list on the own device; the helper copies
     // of the dispersion split would be stale, so drop them (rebuilt from the fresh C6 on next use).
@@ -3722,6 +3953,9 @@ void FFWorkspaceGPU::uploadRefCN(const std::vector<std::vector<double>>& refcn)
 
     // Upload to constant memory (Phase 8: L1-broadcast instead of global memory load)
     upload_refcn_const(refcn_flat.data(), flat_size);
+#ifdef USE_SYCL
+    m_impl->refcn_host = refcn_flat;
+#endif
 }
 
 // ============================================================================
@@ -3755,6 +3989,12 @@ void FFWorkspaceGPU::computeGaussianWeightsOnGPU(bool use_cn_final)
         impl.d_atom_types.ptr,
         impl.d_gw.ptr,
         impl.d_dgw.ptr);
+#ifdef USE_SYCL
+    ++impl.disp_weights_gen;
+    impl.disp_weights_cn = cn_buf;
+    if (impl.dcomp_pending)   // started by launchDispersionHelpersEarly() with the same CN
+        for (auto& pp : impl.dcomp_parts) pp->weights_gen = impl.disp_weights_gen;
+#endif
 
     // Oct 2026: the helpers of the dispersion split need coordinates + gw/dgw only; start them here,
     // before the own dc6dcn kernel, instead of after it (they used to wait ~4 ms for it).
@@ -4577,6 +4817,9 @@ double FFWorkspaceGPU::launchChargeDependentAndFinish(bool gradient)
             &impl.d_energies.ptr[impl.E_COUL]);
         checkCuda(cudaGetLastError(), "k_coulomb launch");
     }
+#ifdef USE_SYCL
+    addDispCompactParts(impl, impl.stream_pairwise);
+#endif
     // Re-record pairwise event to include k_coulomb completion.
     // WP4: event_p2_pairwise — phase-2-dedicated, never aliased with phase-1 graph.
     cudaEventRecord(impl.event_p2_pairwise, impl.stream_pairwise);
@@ -5117,6 +5360,9 @@ void FFWorkspaceGPU::setGeometry(const GeoGradMatrix& geom)
     auto& impl = *m_impl;
     const int N = m_natoms;
     if (geom.rows() != N) return;
+#ifdef USE_SYCL
+    impl.dcomp_pending = false;   // results of a step that was given up
+#endif
 
     // Fill pinned staging buffers in-place, then async DMA to GPU (SoA layout).
     // Claude Generated (Phase 10, March 2026): SoA pinned buffers for coalesced warp reads.

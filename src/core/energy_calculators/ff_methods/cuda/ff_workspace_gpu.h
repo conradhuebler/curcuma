@@ -123,6 +123,11 @@ public:
     bool prepareDispSplit();
     void launchDispSplitHelpers(bool gradient);
     void appendDispSplitParts(void* stream);
+#ifdef USE_SYCL
+    /// Dec 2026 (Claude Generated): start the helper devices on their part of the compact D4 list. Call after computeCN() and
+    /// before prepareAndLaunchChargeIndependent(): their input copies would wait for the kernels launched there.
+    void launchDispersionHelpersEarly(bool gradient);
+#endif
     std::string dispSplitStatus() const;
 
     /// WP5-A: D2D path — charges already on GPU after GPU Schur complement.

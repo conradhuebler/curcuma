@@ -1304,8 +1304,8 @@ bool GFNFFGpuMethodImpl<Backend>::initGPUWorkspace()
                 }
             }
             if (devs.size() > 1) {
-                // FP32 tile split: EEQ and Coulomb tiles. The dispersion split needs the explicit pair list on this device (about
-                // 10 GB at 41000 atoms instead of the compact one) and would use up what the matrix split saves.
+                // FP32 tile split: EEQ and Coulomb tiles, the compact D4 list by launchDispersionHelpersEarly(). The older dispersion
+                // split needs the explicit pair list on this device (about 10 GB at 41000 atoms) and stays off then.
                 const bool tile_split = Backend::has_fp32_tile_split && eeqFp32Wanted();
                 if constexpr (Backend::has_fp32_tile_split) m_gpu_workspace->setCoulombSplitDevices(devs, min_atoms, !tile_split);
                 else m_gpu_workspace->setCoulombSplitDevices(devs, min_atoms);
@@ -1815,6 +1815,7 @@ double GFNFFGpuMethodImpl<Backend>::calculateEnergy(bool gradient)
     // energy mode k_dispersion is launched inside Phase 1 on stream A, so the refresh has to be
     // enqueued BEFORE it, from d_cn_final (current step, computeCN above); the event_upload
     // fence in Phase 1 orders stream A after it.
+    if constexpr (Backend::has_fp32_tile_split) m_gpu_workspace->launchDispersionHelpersEarly(gradient);
     if (!gradient && !m_gpu_workspace->frozenCN()) {
         m_gpu_workspace->computeGaussianWeightsOnGPU(/*use_cn_final=*/true);
     }

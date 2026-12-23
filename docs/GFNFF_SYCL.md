@@ -76,20 +76,28 @@ energy rounded once per thread 2.78 -> 2.65 ms; fixed-point rounding with one ad
 tiles (4.7 ms, with a pair mask 6.3) and data packed in blocks of four doubles (2.85). 64 to 256 threads per group are equal,
 512 and 1024 slower.
 
-Large systems on one and two cards (`gpu_split_devices 0,1`: Coulomb tiles and EEQ products; D4, hydrogen bonds, lists and the local
-inverse stay on the first card). Water boxes, no cell, time per MD step from two run lengths (200 steps apart, 50 at 77760 atoms);
+Large systems on one and two cards (`gpu_split_devices 0,1`: Coulomb tiles and EEQ products in equal parts,
+D4 on the second card; hydrogen bonds, repulsion, lists and the local inverse stay on the first). Water boxes, no cell, time per MD step from two run lengths (200 steps apart, 50 at 77760 atoms);
 the same energies on one and two cards.
 
 | Atoms | one B70 | two B70 | n | host memory |
 |---|---|---|---|---|
-| 7320 (polymer in water) | 7.9 ms | 8.3 ms | 2 | 0.7 GB |
-| 20736 | 44-45 ms | 39 ms | 2 / 1 | 4.5 GB |
-| 41472 | 132 ms | 106 ms | 2 / 1 | 12 GB |
-| 77760 (before the hydrogen-bond tuning) | 0.43 s | 0.33 s | 1 | 33 GB |
+| 7320 (polymer in water) | 7.9 ms | 7.9 ms | 2 | 0.7 GB |
+| 20736 | 44-45 ms | 31 ms | 2 | 4.5 GB |
+| 41472 | 132 ms | 89-90 ms | 2 | 12 GB |
+| 77760 | 0.38 s | 0.23 s | 1 | 33 GB |
 
-The second card pays from about 20000 atoms on; below, the copies through host memory cost more than they save. At 77760 atoms the
+At 7320 atoms the second card neither helps nor costs, at 20736 it already saves 30 %. At 77760 atoms the
 host memory is the next limit on this machine (59 GB). Never run two of this size at once: on Dec 23 that exhausted it. First
 version of the port: 1.83 s and 1.15 s at 77760 atoms.
+
+D4 on the second card (`launchDispersionHelpersEarly`, `-gfnff.dev_disp_share` 0 to 1, default 1; `-gfnff.dev_disp_split 0` = first
+card only): the compact list is copied when it is rebuilt, per step only coordinates and coordination numbers; weights and tables
+are formed there. Forces are bitwise those of one card (single points, 7320 and 20736 atoms). It has to start before the first card
+gets repulsion and hydrogen bonds, otherwise its input copies wait 13 ms for them: 41472 atoms 105 ms without, 97 with
+equal parts started late, 91 started early (0.75, 0.9 and 1 equal; 1 best at 20736). The first card keeps its copy of the list, so no memory is saved.
+What limits now: ordinary steps take about 70 ms, steps with a rebuild about 170, of that 71 ms local inverse and 23 ms repulsion list on
+the first card.
 
 Traps of the split: (1) submitting a copy between two cards blocks the caller while the helper's kernels run (SYCL host
 task in the queue), so the first card must be started before the copies back, otherwise the cards take turns; (2) copies *from* the first card run on its only

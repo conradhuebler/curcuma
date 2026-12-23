@@ -416,6 +416,7 @@ PARAM(dev_d4_compact, String, "", "Developer option (diagnostics or A/B switch),
 PARAM(dev_d4_compact_build, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_D4_COMPACT_BUILD.", "Developer", {})
 PARAM(dev_d4_rows, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_D4_ROWS.", "Developer", {})
 PARAM(dev_dc6dcn_tables, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_DC6DCN_TABLES.", "Developer", {})
+PARAM(dev_disp_share, String, "", "Developer option (SYCL): share of the compact D4 list for the helper devices of gpu_split_devices, 0 to 1. Empty = 1, all of it on the helpers.", "Developer", {})
 PARAM(dev_disp_split, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_GFNFF_DISP_SPLIT.", "Developer", {})
 PARAM(dev_eeq_cpu_share, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_CPU_SHARE.", "Developer", {})
 PARAM(dev_eeq_cpu_share_timing, String, "", "Developer option (diagnostics or A/B switch), empty = off or built-in default. Former environment variable CURCUMA_EEQ_CPU_SHARE_TIMING.", "Developer", {})

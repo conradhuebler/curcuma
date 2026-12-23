@@ -34,6 +34,7 @@ const char* const known_options[] = {
     "dev_d4_compact_build",
     "dev_d4_rows",
     "dev_dc6dcn_tables",
+    "dev_disp_share",
     "dev_disp_split",
     "dev_eeq_cpu_share",
     "dev_eeq_cpu_share_timing",
