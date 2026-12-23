@@ -1,7 +1,7 @@
 # GFN-FF with skewed (triclinic) periodic cells
 
 Status: 🤖 AI-generated, ⚙️ machine-tested on constructed water/caffeine cells (single points to MD and isotropic NPT), CPU and CUDA (one RTX 5090, one machine, 24 threads);
-the ROCm code for skewed cells was written but never compiled or run.
+ROCm (one RX 9060 XT gfx1200) runs the same tests as CUDA; Dec 23, 2026.
 Human production testing pending. Plan and decisions: [GFNFF_TRICLINIC_PLAN_2026-12.md](GFNFF_TRICLINIC_PLAN_2026-12.md); analysis:
 [GFNFF_TRICLINIC_ANALYSIS_2026-12.md](GFNFF_TRICLINIC_ANALYSIS_2026-12.md).
 
@@ -14,8 +14,8 @@ Human production testing pending. Plan and decisions: [GFNFF_TRICLINIC_PLAN_2026
 | 1 | CPU short-range terms (CN, D4 pair term and tail, repulsion, bonded terms, HB/XB, topology) in skewed cells | done |
 | 2 | CPU Ewald Coulomb, periodic EEQ (dense and matrix-free), virial | done (default `coulomb_ewald true` works) |
 | 3 | CPU PME (`-gfnff.pme true`) | done |
-| 4 | GPU: CUDA hybrid (`-gpu cuda -gfnff.gpu_periodic true`), device Ewald, PME, virial | done for CUDA; ROCm written, never compiled or run, refused unless `-gfnff.dev_rocm_triclinic true`; Vulkan has no GFN-FF |
-| 5 | MD (NVE/NVT), pressure, isotropic NPT (Berendsen, C-rescale) | done for CPU and CUDA (section "MD and NPT"); ROCm through the shared wrapper code, never compiled |
+| 4 | GPU: CUDA hybrid (`-gpu cuda -gfnff.gpu_periodic true`), device Ewald, PME, virial | done for CUDA and ROCm (`-gpu rocm -gfnff.gpu_periodic true`); Vulkan has no GFN-FF |
+| 5 | MD (NVE/NVT), pressure, isotropic NPT (Berendsen, C-rescale) | done for CPU, CUDA and ROCm (section "MD and NPT") |
 
 Input: `unitcell a b c alpha beta gamma` on the XYZ comment line (Angstrom, degrees) or a CIF. Atoms, trajectory and restart keep the
 input cell; only the engine works in the reduced cell.
@@ -61,7 +61,7 @@ input cell; only the engine works in the reduced cell.
 
 - **Wrapper** (`GFNFFGpuMethodImpl`): uploads the reduced engine cell `CellGeometry::A`/`Ainv` (`GFNFF::engineCellBohr()`) when the cell is
   skewed or reduced; an orthorhombic cell with `M = I` keeps the former upload. D4 tail volume `|det A|`. The D4 pair list of a skewed cell
-  comes from the host generator (exact minimum image beyond `w_min/2`), not from the device builder. A skewed cell needs `coulomb_ewald
+  comes from the host generator (exact minimum image beyond `w_min/2`) on CUDA (trait `skew_d4_pairs_on_device = false`); on ROCm (`true`) the device builder runs: two water boxes in an 80/85/75 deg cell (1536 atoms, `w_min/2` = 22.8 Bohr below the pair-generation radius 32.8 Bohr; 8232 atoms), `-sp`, one RX 9060 XT, n = 1 cell shape: energy equal to the host list on all printed digits, gradient 1 of 4608 / 24696 components differs, by 4.2e-16 Eh/A; wall time of the 8232-atom `-sp` 8.85 s (3 runs) against 12.5 to 13.1 s (3 runs) with the host list. A skewed cell needs `coulomb_ewald
   true` (the S1 minimum-image Coulomb would be wrong beyond `w_min/2`). Without `gpu_periodic` the counted CPU fallback of boxes applies.
 - **Local terms**: the device `applyMIC` is already the general rounding of `A`, `Ainv`; float pre-filters and the HB/CN/repulsion cell lists
   are off for a non-diagonal lattice (`FFWorkspaceGPU::setUnitCell`), so skewed cells take the all-pairs builders.
@@ -72,10 +72,14 @@ input cell; only the engine works in the reduced cell.
 - **Defect found by the strong-skew cell**: `k_ew_kpass<true>` shares k_x, k_y over a structure-factor group (same n_x, n_y, consecutive
   n_z), exact only when the third reciprocal vector has no x, y components. Energy and virial (per-k values) were right, the gradient's y
   component was 3.4e-2 Eh/A off; the skew pass takes all three components per k.
-- **ROCm** (`rocm/ewald_hip.hip`): the same copies with the HIP differences of that file (GRP shuffles, 32-lane ballot, double2 mesh,
-  `k_pme_energy_blocks_skew`). Never compiled (no hipcc or HIP headers on the machine), never run; trait `has_triclinic_cells = false`, so the
-  wrapper refuses skewed cells unless `-gfnff.dev_rocm_triclinic true`. `gfnff_rocm.hip` was not changed: its `applyMIC` and the
-  `setUnitCell` ortho test match CUDA by reading, not by a run.
+- **ROCm** (`rocm/ewald_hip.hip`, stage 4c, run Dec 23, 2026 on one RX 9060 XT): the same copies with the HIP differences of that file
+  (GRP shuffles, 32-lane ballot, double2 mesh, `k_pme_energy_blocks_skew`); trait `has_triclinic_cells = true`, no switch. The code compiled
+  at the first attempt. One defect, found by the PME run: the ROCm PME mesh is the full complex spectrum and `k_pme_mul` read the influence
+  function of a plane z > K_z/2 from the entry (x, y, K_z - z); that is right for an orthorhombic cell (G is even per component) and wrong when
+  k = 2 pi Ainv^T m mixes components, where only the joint inversion holds. Before the fix (all four PME cells): charges 1.5e-2 e, energy
+  1.6e-3 Eh, gradient 3.8e-3 Eh/A, virial entries up to 1.6e-2 Eh, 47 FAIL; `k_pme_mul_skew` reads (-x, -y, K_z - z), the orthorhombic kernel is
+  unchanged. `gfnff_rocm.hip` was not changed (`applyMIC` is the same general rounding of `A`, `Ainv`; the cell-list and float pre-filter
+  switches of `setUnitCell` are off for a non-diagonal lattice, the D4 list of a skewed cell is the device list since Dec 23, 2026, see Wrapper).
 - No plugin ABI change (no interface or shared class layout change; `engineCellBohr()` is an inline accessor).
 
 ctest `gfnff_gpu_pbc_triclinic` and `gfnff_gpu_pbc_triclinic_pme` (stage 4) (`test_cases/unit/test_gfnff_gpu_pbc_triclinic.cpp`, label `gpu`, 77
@@ -96,6 +100,7 @@ atoms); the mild cell given as (a, b, c + a); a charged mild cell with one H3O+ 
 | G3 Richardson FD of the assembled GPU gradient, 300 atoms, 30 coordinates at the faces | 3.3e-9 Eh/A (h 1e-4 A) | 3.5e-9 Eh/A (h 5e-4 A) | 1e-8 |
 | G4 GPU virial vs strain FD, xx yy zz xy xz yz (fresh instance per strain) | 1.3e-9 to 9.9e-8 relative | not run (mesh may change) | 1e-6 |
 | G5 two GPU instances, two steps: E, gradient, charges, virial | bitwise | bitwise | bitwise |
+| G6 D4 pair list on the device vs host generator, three cells with generation radius above `w_min/2` (ROCm only, CUDA keeps the host list): between the lists | 0 (bitwise: E, gradient, virial); E 1.0e-12 Eh against the CPU | 0 (bitwise: E, gradient, virial) | 1e-10 Eh, 1e-10 Eh/A, 1e-9 Eh |
 
 - PME FD step: the device PME spreads charges in fixed point (2^40 / max\|q\|); its energy carries noise of about 2e-12 Eh. At h = 1e-4 A the
   GPU FD error was 1.9e-8 Eh/A on the skewed cell and 2.2e-8 on an orthorhombic box through the unchanged kernels (CPU 5e-10 / 5.9e-10);
@@ -105,6 +110,13 @@ atoms); the mild cell given as (a, b, c + a); a charged mild cell with one H3O+ 
   off-diagonal terms of the skew PME reciprocal virial dropped: Xi_xy, Xi_xz, Xi_yz FAIL (4.4e-2, 4.4e-4, 3.1e-2 Eh), the rest passes.
   The k_ew_kpass defect above was a third, unplanned one (G1 strong cell, 3.4e-2 Eh/A).
 - `--diag` prints the strong-cell diagnosis (device vs host Ewald, FD at the worst atom); `--g3box` the orthorhombic FD control.
+
+ROCm (Dec 23, 2026, one RX 9060 XT gfx1200, same source and cells: `test_gfnff_rocm_pbc_triclinic`, ctest `gfnff_rocm_pbc_triclinic` and
+`..._pme`, label `rocm`, 77 without a HIP device; enabled by `-gfnff.dev_rocm_triclinic` before it was run, the switch is removed). Largest value of
+the PASS lines of G1/G2 (four cells, one run each): Ewald energy 9.2e-13 Eh, gradient 1.3e-13 Eh/A, virial 3.6e-13 Eh, charges 0; PME energy 1.0e-12 Eh,
+gradient 5.4e-13 Eh/A, virial 1.5e-11 Eh, charges 1.6e-12 e (limits as in the table). G3 FD: 3.3e-9 (Ewald), 3.7e-9 Eh/A (PME); G4 virial vs strain FD
+relative 1.8e-9 to 4.1e-7 (limit 1e-6); G5 bitwise (two instances). No GPU fallback counted. The negative control is the failed first PME run
+(`k_pme_mul` on the skewed mesh, see above); no further control was made on ROCm.
 
 ## MD and NPT (stage 5, Dec 23, 2026)
 
@@ -122,7 +134,7 @@ atoms); the mild cell given as (a, b, c + a); a charged mild cell with one H3O+ 
 - Refused: anisotropic or shape-changing barostat names (`aniso*`, `semi*`, `parrinello*`, `mttk`, `flexible`), rect walls
   (also `wall_potential pbc`) with a skewed cell. Not changed: GPU code (the wrapper uploads `engineCellBohr()` every call).
 
-ctest `pbc_md_triclinic` (CPU), `gfnff_gpu_md_triclinic` (CUDA, 77 without), `pbc_md_triclinic_drift` and
+ctest `pbc_md_triclinic` (CPU), `gfnff_gpu_md_triclinic` (CUDA, 77 without), `gfnff_rocm_md_triclinic` and `gfnff_rocm_md_triclinic_drift` (ROCm, `test_pbc_md_rocm_triclinic`, same source), `pbc_md_triclinic_drift` and
 `gfnff_gpu_md_triclinic_drift` (label `long`), all in `test_cases/unit/test_pbc_md_triclinic.cpp`. Ewald alpha 0.30, r_cut 18 Bohr,
 tolerance 1e-14, D4 radius 20 Bohr, `hb_update_force_every 1`, dt 0.5 fs, seed 7.
 
@@ -147,6 +159,10 @@ tolerance 1e-14, D4 radius 20 Bohr, `hb_update_force_every 1`, dt 0.5 fs, seed 7
 | C3 two CUDA C-rescale runs | 1536 atoms | bitwise; no GPU fallback counted | bitwise |
 | Drift CPU: 250 fs CSVR, 1 ps NVE, slope of Etot | 512 H2O, skewed vs cube of the same volume | -7.9e-7 vs -8.6e-7 Eh/atom/ps (block s.e. 1.3e-7 / 1.0e-7), rms 1.6e-7 / 1.3e-7 Eh/atom | skew <= cube + 3 s.e. + 1e-7 |
 | Drift CUDA | same | -8.1e-7 vs -8.7e-7 Eh/atom/ps (block s.e. 1.3e-7 / 1.0e-7), rms 1.7e-7 / 1.3e-7 Eh/atom | same |
+| C1 CPU vs ROCm NVE, 40 steps, Ewald / PME | 128 H2O | 3.4e-13 / 2.4e-12 A, 4.9e-13 / 1.9e-12 Eh | 1e-8 |
+| C2 CPU vs ROCm NPT Berendsen / C-rescale, 30 couplings | 1536 atoms | 6.5e-13 / 7.0e-13 A, 5.1e-12 / 4.5e-12 Eh, cell 3.4e-13 / 3.7e-13 A | 1e-7, 1e-7, 1e-9 |
+| C3 two ROCm C-rescale runs | 1536 atoms | bitwise; no GPU fallback counted | bitwise |
+| Drift ROCm | same | -7.9e-7 vs -9.4e-7 Eh/atom/ps (block s.e. 1.1e-7 / 1.2e-7), rms 1.4e-7 / 1.5e-7 Eh/atom | same |
 
 Negative controls (made, shown to fail, reverted): `updateCell` with a fresh `makeCellGeometry` instead of `rescaleCellGeometry`:
 U-tie FAIL (-3.85e-9 Eh); SimpleMD pressure from `3 Xi_xx` instead of `tr Xi`: P1 FAIL (8.9e-2 relative). Both pass again after the
@@ -273,11 +289,11 @@ CPU 16 threads 1.15-1.17 s before, 1.14-1.15 s after; CUDA 0.65-0.76 s before, 0
 
 ## Not tested / not implemented
 
-- ROCm with a skewed cell: code written, never compiled or run; refused unless `-gfnff.dev_rocm_triclinic true`. Vulkan: no GFN-FF backend.
+- Vulkan: no GFN-FF backend.
 - CUDA: one GPU (RTX 5090), constructed cells below 400 atoms; the device D4 list builder, the cell lists and the multi-GPU EEQ split were not
   run with a skewed cell (the first three are off for it by construction); large skewed systems and timing of the skewed GPU path not measured.
 - MD and NPT in skewed cells (stage 5): constructed water cells only (lattice starts, 2 ps at most in a test, one 5 ps demo), no
-  liquid equilibrium property compared with a box beyond the drift; ROCm never compiled or run; restart of a cell with a
+  liquid equilibrium property compared with a box beyond the drift; ROCm run on constructed cells with the CUDA test; restart of a cell with a
   reduction tie re-reduces (M not in the restart file; with `pme` the mesh may differ at the PME discretisation level); restart
   files keep positions and velocities with 6 decimals (also for boxes); `GetFragments` finds bonds by fractional rounding in the
   user cell, exact only below half the user cell's smallest width (an extremely non-reduced input basis was not run); NPT with

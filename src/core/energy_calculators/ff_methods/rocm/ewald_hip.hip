@@ -628,6 +628,29 @@ __global__ void k_pme_mul(int3 K, const double* __restrict__ G, double2* __restr
     a[g].y *= f;
 }
 
+/// Claude Generated (Dec 2026, triclinic stage 4c). k_pme_mul for a skewed cell. The influence function G(m) of a skewed cell is even
+/// only under the joint inversion m -> -m, not per component: the mesh here is the full complex spectrum (CUDA keeps the
+/// half spectrum of a real transform), so the entry of a plane z >= K_z/2 + 1 is read from the mirrored point
+/// (-x mod K_x, -y mod K_y, K_z - z). Found by the skew PME run on the RX 9060 XT: mirroring z only (k_pme_mul) gave charges 1.5e-2 e off.
+__global__ void k_pme_mul_skew(int3 K, const double* __restrict__ G, double2* __restrict__ a)
+{
+    const size_t g = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const size_t n = static_cast<size_t>(K.x) * K.y * K.z;
+    if (g >= n) return;
+    const int nzh = K.z / 2 + 1;
+    const int z = static_cast<int>(g % K.z);
+    const size_t xy = g / K.z;
+    int x = static_cast<int>(xy / K.y), y = static_cast<int>(xy % K.y), zz = z;
+    if (z >= nzh) {
+        x = (K.x - x) % K.x;
+        y = (K.y - y) % K.y;
+        zz = K.z - z;
+    }
+    const double f = G[(static_cast<size_t>(x) * K.y + y) * nzh + zz];
+    a[g].x *= f;
+    a[g].y *= f;
+}
+
 /// Energy and virial of the half spectrum (z = 0 .. K_z/2; interior z planes count twice), the items of k_ew_kitems, summed
 /// per block in a fixed order (strided per thread, then the 32-lane and block trees). out: 7 values per block.
 __global__ void k_pme_energy_blocks(int3 K, CellArgs c, double alpha, const double* __restrict__ G, const double2* __restrict__ Q,
@@ -768,8 +791,9 @@ __device__ __forceinline__ void pme_fft_stage(const double2* __restrict__ src, d
 
 // ---- Skewed (triclinic) cells (Claude Generated, Dec 2026, triclinic stage 4; docs/GFNFF_TRICLINIC.md). Line-by-line
 // copy of the skew kernels of cuda/ewald_gpu.cu with the HIP differences of this file (GRP shuffle width, 32-lane ballot
-// of the wavefront, double2 potential mesh). NEVER COMPILED OR RUN: no HIP toolchain and no AMD GPU were available when it
-// was written; the wrapper refuses skewed cells on ROCm unless -gfnff.dev_rocm_triclinic true. The kernels above are
+// of the wavefront, double2 potential mesh). Compiled and run on an RX 9060 XT (gfx1200) against the CPU in Dec 2026 (ctest
+// gfnff_rocm_pbc_triclinic[_pme]); one difference from CUDA is not a copy: the PME mesh here is the full complex
+// spectrum, so k_pme_mul_skew mirrors a plane through the joint inversion. The kernels above are
 // unchanged (gfx1200 ISA of the orthorhombic and cell-less paths, see the ROCm B2/L1 trap in ff_methods/CLAUDE.md).
 
 /// Gradient form of k_ew_kpass for a skewed cell: k = 2 pi Ainv^T n gives each k of a group (same n_x, n_y, consecutive
@@ -1289,7 +1313,7 @@ struct GfnffEwaldHip::Impl {
     Eigen::MatrixXd pos_key;
     Eigen::VectorXd alp_key;
     CellArgs cell {};
-    // skewed cell (Dec 2026, triclinic stage 4, never compiled): reduced lattice of the EwaldSum's CellGeometry; key A_key
+    // skewed cell (Dec 2026, triclinic stage 4c): reduced lattice of the EwaldSum's CellGeometry; key A_key
     bool skew = false;
     SkewArgs sk {};
     double A_key[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -1384,7 +1408,7 @@ struct GfnffEwaldHip::Impl {
             return false;
         return true;
     }
-    /// Mesh of a skewed cell (Dec 2026, triclinic stage 4, never compiled): K_a from |a_a|, k = 2 pi Ainv^T m
+    /// Mesh of a skewed cell (Dec 2026, triclinic stage 4c): K_a from |a_a|, k = 2 pi Ainv^T m
     /// (PmeHostOps::prepareSkewed); the statements of setupMesh() otherwise.
     bool setupMeshSkew(const PBCUtils::CellGeometry& cg, double a, double volume)
     {
@@ -1457,7 +1481,10 @@ struct GfnffEwaldHip::Impl {
             k_pme_energy_blocks_skew<<<PME_EBLOCKS, 256, 0, stream>>>(mesh, sk, alpha, G.p, mesh_c.p, kitems.p);
         else if (items)
             k_pme_energy_blocks<<<PME_EBLOCKS, 256, 0, stream>>>(mesh, cell, alpha, G.p, mesh_c.p, kitems.p);
-        k_pme_mul<<<mg, 256, 0, stream>>>(mesh, G.p, mesh_c.p);
+        if (skew)
+            k_pme_mul_skew<<<mg, 256, 0, stream>>>(mesh, G.p, mesh_c.p);
+        else
+            k_pme_mul<<<mg, 256, 0, stream>>>(mesh, G.p, mesh_c.p);
         if (!fft.exec(mesh_c.p, true, stream)) {
             err = "GfnffEwaldHip: inverse " + fft.err;
             valid = false;
@@ -1545,7 +1572,7 @@ bool GfnffEwaldHip::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
     }
     const curcuma::ewald::EwaldParameters& par = ew.parameters();
     const PBCUtils::OrthoCell& cell = ew.cell();
-    // Dec 2026 (triclinic stage 4, never compiled): a skewed EwaldSum carries an inactive OrthoCell; key = reduced lattice
+    // Dec 2026 (triclinic stage 4c): a skewed EwaldSum carries an inactive OrthoCell; key = reduced lattice
     const bool skew = ew.isSkewed();
     const PBCUtils::CellGeometry& cg = ew.cellGeometry();
     bool same_cell = (skew == I.skew);
@@ -1656,7 +1683,7 @@ bool GfnffEwaldHip::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
                 || !I.ck(I.im[a].ensure(static_cast<size_t>(I.nmax[a] + 1) * N), "alloc phase table"))
                 return false;
     }
-    if (!same_setup) {   // Dec 2026 (triclinic stage 4, never compiled)
+    if (!same_setup) {   // Dec 2026 (triclinic stage 4c)
         I.skew = skew;
         if (skew) {
             for (int e = 0; e < 9; ++e) {

@@ -197,6 +197,8 @@ public:
     bool hasPeriodicEnergy() const override { return m_periodic_hybrid; }
     /// S2: true while the periodic hybrid is active (tests, diagnostics).
     bool periodicHybridActive() const { return m_periodic_hybrid; }
+    /// Claude Generated (Dec 2026): true when the D4 pair list was built on the device (tests, diagnostics).
+    bool dispPairsOnDevice() const { return m_disp_pairs_on_device; }
     /// S2: host Ewald pair energy (Eh) of the last step and its split; zero outside the hybrid.
     double hostEwaldEnergy() const { return m_host_ewald_energy; }
     const curcuma::ewald::EwaldEnergyTerms& hostEwaldTerms() const { return m_host_ewald_terms; }
@@ -717,7 +719,7 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
     // Dec 2026 (triclinic stage 4): CUDA runs skewed cells (reduced engine cell uploaded by uploadCellToDevice(), general
     // minimum image of applyMIC, cell lists and float pre-filters off for a non-diagonal lattice, skewed device Ewald and
     // PME in GfnffEwaldGPU, the D4 pair list from the host generator, whose exact minimum image covers build radii above
-    // w_min/2). ROCm carries the same code, never compiled: released only by -gfnff.dev_rocm_triclinic true.
+    // w_min/2). ROCm carries the same code (run on an RX 9060 XT, trait has_triclinic_cells).
     const bool skew_input = mol.m_has_pbc && !PBCUtils::isOrthorhombic(mol.m_unit_cell);
     if (skew_input) {
         auto flag = [&](const char* k, bool d) {
@@ -725,11 +727,10 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
                 return m_parameters["gfnff"].value(k, d);
             return m_parameters.value(k, d);
         };
-        if (!Backend::has_triclinic_cells && !flag("dev_rocm_triclinic", false)) {
+        if (!Backend::has_triclinic_cells) {
             m_has_error = true;
-            m_error_message = std::string("GFNFFGPUMethod: skewed (non-orthorhombic) periodic cells on ") + Backend::name
-                + ": the code is written but was never compiled or run (docs/GFNFF_TRICLINIC.md); omit -gpu, use -gpu cuda, "
-                  "or release it for testing with -gfnff.dev_rocm_triclinic true";
+            m_error_message = std::string("GFNFFGPUMethod: skewed (non-orthorhombic) periodic cells are not supported on ") + Backend::name
+                + " (docs/GFNFF_TRICLINIC.md); omit -gpu";
             CurcumaLogger::error(m_error_message);
             return false;
         }
@@ -794,8 +795,9 @@ bool GFNFFGpuMethodImpl<Backend>::setMolecule(const Mol& mol)
             disp_dev = m_parameters.value("gpu_disp_pairs_on_device", disp_dev);
         // Dec 2026 (triclinic stage 4): the D4 build radius may exceed w_min/2 of a skewed cell, where the device
         // fractional rounding is not always the nearest image; the host generator builds with minimumImageExact (the
-        // list the CPU path uses), so a skewed user cell keeps the host-built D4 list.
-        if (skew_input)
+        // list the CPU path uses), so a skewed user cell keeps the host-built D4 list on a backend whose device list was
+        // not compared with it (trait skew_d4_pairs_on_device; ROCm: compared, docs/GFNFF_TRICLINIC.md).
+        if (skew_input && !Backend::skew_d4_pairs_on_device)
             disp_dev = false;
         m_disp_pairs_requested = disp_dev;
         m_gfnff->setSkipHostDispPairs(disp_dev);

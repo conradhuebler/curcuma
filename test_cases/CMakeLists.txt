@@ -773,6 +773,19 @@ add_test(NAME gfnff_gpu_pbc_triclinic COMMAND test_gfnff_gpu_pbc_triclinic WORKI
 set_tests_properties(gfnff_gpu_pbc_triclinic PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
 add_test(NAME gfnff_gpu_pbc_triclinic_pme COMMAND test_gfnff_gpu_pbc_triclinic --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_pbc_triclinic_pme PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc" SKIP_RETURN_CODE 77)
+# Claude Generated (Dec 2026, triclinic stage 4c): the same source with the HIP method class and GfnffEwaldHip; 77 without a HIP device.
+if(USE_ROCM)
+    add_executable(test_gfnff_rocm_pbc_triclinic unit/test_gfnff_gpu_pbc_triclinic.cpp)
+    target_link_libraries(test_gfnff_rocm_pbc_triclinic curcuma_core curcuma_rocm test_molecule_registry)
+    target_compile_definitions(test_gfnff_rocm_pbc_triclinic PRIVATE USE_ROCM GFNFF_PBC_TRICLINIC_ROCM)
+    if(USE_PCH)
+        target_precompile_headers(test_gfnff_rocm_pbc_triclinic REUSE_FROM curcuma_core)
+    endif()
+    add_test(NAME gfnff_rocm_pbc_triclinic COMMAND test_gfnff_rocm_pbc_triclinic WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_pbc_triclinic PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
+    add_test(NAME gfnff_rocm_pbc_triclinic_pme COMMAND test_gfnff_rocm_pbc_triclinic --pme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_pbc_triclinic_pme PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;rocm" SKIP_RETURN_CODE 77)
+endif()
 # Claude Generated (Nov 24, 2026, ROCm parity B1): device Ewald of the ROCm hybrid (GfnffEwaldHip), checks (a)-(d) without
 # the hybrid virial (B2) plus (e) the device Ewald object vs the CPU EwaldSum incl. its pair virial; 77 without a HIP device.
 if(USE_ROCM)
@@ -1176,6 +1189,18 @@ add_test(NAME gfnff_gpu_md_triclinic COMMAND test_pbc_md_triclinic cuda WORKING_
 set_tests_properties(gfnff_gpu_md_triclinic PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd" SKIP_RETURN_CODE 77)
 add_test(NAME gfnff_gpu_md_triclinic_drift COMMAND test_pbc_md_triclinic drift cuda WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(gfnff_gpu_md_triclinic_drift PROPERTIES TIMEOUT 3600 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd;long" SKIP_RETURN_CODE 77)
+if(USE_ROCM)   # Claude Generated (Dec 2026): the same source with `-gpu rocm`
+    add_executable(test_pbc_md_rocm_triclinic unit/test_pbc_md_triclinic.cpp)
+    target_link_libraries(test_pbc_md_rocm_triclinic curcuma_core curcuma_rocm test_molecule_registry)
+    target_compile_definitions(test_pbc_md_rocm_triclinic PRIVATE USE_ROCM GFNFF_MD_TRICLINIC_ROCM)
+    if(USE_PCH)
+        target_precompile_headers(test_pbc_md_rocm_triclinic REUSE_FROM curcuma_core)
+    endif()
+    add_test(NAME gfnff_rocm_md_triclinic COMMAND test_pbc_md_rocm_triclinic rocm WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_md_triclinic PROPERTIES TIMEOUT 1800 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd;rocm" SKIP_RETURN_CODE 77)
+    add_test(NAME gfnff_rocm_md_triclinic_drift COMMAND test_pbc_md_rocm_triclinic drift rocm WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gfnff_rocm_md_triclinic_drift PROPERTIES TIMEOUT 3600 RESOURCE_LOCK "gpu" LABELS "gfnff_gpu;gpu;pbc;simplemd;long;rocm" SKIP_RETURN_CODE 77)
+endif()
 
 # Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A4b): periodic hydrogen- and halogen-bond terms (minimum image)
 add_executable(test_pbc_hbond unit/test_pbc_hbond.cpp)

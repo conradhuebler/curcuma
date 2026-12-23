@@ -54,8 +54,34 @@
 #include "test_molecule_registry.h"
 #include "json.hpp"
 
-#ifdef USE_CUDA
+// Claude Generated (Dec 2026, triclinic stage 5 on ROCm): the same source builds the ROCm variant (target test_pbc_md_rocm_triclinic,
+// GFNFF_MD_TRICLINIC_ROCM): `-gpu rocm`; the device probe is the HIP method class (no HIP header in this translation unit).
+// The mode words `cuda` and `rocm` both select the GPU runs.
+#ifdef GFNFF_MD_TRICLINIC_ROCM
+#include "src/core/energy_calculators/qm_methods/gfnff_hip_method.h"
+#define TRI_HAVE_GPU 1
+static const char* kGpuId = "rocm";
+static const char* kGpuLabel = "ROCm";
+static bool gpuDeviceAvailable()
+{
+    Mol w = TestMolecules::TestMoleculeRegistry::createMolecule("H2O_dimer", false).getMolInfo();
+    w.m_has_pbc = false;
+    GFNFFHipComputationalMethod probe("gfnff", json{ { "verbosity", 0 } });
+    return probe.setMolecule(w) && !probe.hasError();
+}
+#elif defined(USE_CUDA)
 #include <cuda_runtime_api.h>
+#define TRI_HAVE_GPU 1
+static const char* kGpuId = "cuda";
+static const char* kGpuLabel = "CUDA";
+static bool gpuDeviceAvailable()
+{
+    int n = 0;
+    return cudaGetDeviceCount(&n) == cudaSuccess && n >= 1;
+}
+#else
+static const char* kGpuId = "none";
+static const char* kGpuLabel = "no";
 #endif
 
 #include <algorithm>
@@ -317,8 +343,8 @@ static json mdController(const MDOpt& o)
     }
     c["threads"] = o.threads;
     if (o.gpu) {
-        md["gpu"] = "cuda";
-        c["gpu"] = "cuda";
+        md["gpu"] = kGpuId;
+        c["gpu"] = kGpuId;
     }
     return c;
 }
@@ -724,7 +750,7 @@ static void testP3(bool gpu)
     ref.pcoupl = 100000;
     const Track r = runMD(base, ref, 40, "pbc_md_tri_p3ref", &hv.second);
     const double p_ref = mean(r.p);
-    std::printf("P3%s: %d atoms, reference pressure (mean of 40 NVE steps after 200 fs CSVR) %.1f bar\n", gpu ? " CUDA" : "", base.m_number_atoms, p_ref);
+    std::printf("P3%s: %d atoms, reference pressure (mean of 40 NVE steps after 200 fs CSVR) %.1f bar\n", gpu ? (std::string(" ") + kGpuLabel).c_str() : "", base.m_number_atoms, p_ref);
     for (const char* b : { "berendsen", "crescale" }) {
         for (double s : { 0.97, 1.03 }) {
             MDOpt o = ref;
@@ -738,7 +764,7 @@ static void testP3(bool gpu)
             const double pm = mean(t.p);
             std::printf("P3 %s s=%.2f: mean P %.1f bar (P0 %.1f), V %.2f -> %.2f A^3 (%+.4f %%)\n", b, s, pm, p_ref, v0, v1, 100.0 * (v1 / v0 - 1.0));
             const bool right = s < 1.0 ? (pm > p_ref && v1 > v0) : (pm < p_ref && v1 < v0);
-            check(t.ok && right, std::string("P3 ") + b + (gpu ? " (CUDA)" : "") + (s < 1.0 ? ": compressed start (P > P0) gains volume" : ": expanded start (P < P0) loses volume"));
+            check(t.ok && right, std::string("P3 ") + b + (gpu ? std::string(" (") + kGpuLabel + ")" : std::string()) + (s < 1.0 ? ": compressed start (P > P0) gains volume" : ": expanded start (P < P0) loses volume"));
         }
     }
 }
@@ -887,13 +913,12 @@ static void compareTracks(const char* tag, const Track& a, const Track& b, const
 
 static int runCuda()
 {
-#ifndef USE_CUDA
-    std::printf("built without CUDA: skipped\n");
+#ifndef TRI_HAVE_GPU
+    std::printf("built without a GPU backend: skipped\n");
     return 77;
 #else
-    int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < 1) {
-        std::printf("no CUDA device: skipped\n");
+    if (!gpuDeviceAvailable()) {
+        std::printf("no %s device: skipped\n", kGpuLabel);
         return 77;
     }
     const int fb0 = fallbacks();
@@ -905,7 +930,7 @@ static int runCuda()
         og.gpu = true;
         const Track a = runMD(m0, oc, 40, "pbc_md_tri_c1cpu");
         const Track b = runMD(m0, og, 40, "pbc_md_tri_c1gpu", &a.v0);
-        compareTracks(pme ? "C1 NVE CPU vs CUDA, PME, 40 steps" : "C1 NVE CPU vs CUDA, Ewald, 40 steps", a, b, m0.m_unit_cell, 1e-8, 1e-8, 1e-15);
+        compareTracks((std::string("C1 NVE CPU vs ") + kGpuLabel + (pme ? ", PME, 40 steps" : ", Ewald, 40 steps")).c_str(), a, b, m0.m_unit_cell, 1e-8, 1e-8, 1e-15);
     }
     const Mol dense = latticeWater(denseSkewCell(), 8);
     for (const char* bar : { "berendsen", "crescale" }) {
@@ -918,19 +943,19 @@ static int runCuda()
         og.gpu = true;
         const Track a = runMD(dense, oc, 30, std::string("pbc_md_tri_c2cpu_") + bar);
         const Track b = runMD(dense, og, 30, std::string("pbc_md_tri_c2gpu_") + bar, &a.v0);
-        compareTracks((std::string("C2 NPT ") + bar + " CPU vs CUDA, 1536 atoms, 30 couplings").c_str(), a, b, dense.m_unit_cell, 1e-7, 1e-7, 1e-9);
+        compareTracks((std::string("C2 NPT ") + bar + std::string(" CPU vs ") + kGpuLabel + ", 1536 atoms, 30 couplings").c_str(), a, b, dense.m_unit_cell, 1e-7, 1e-7, 1e-9);
         if (std::string(bar) == "crescale") {
             const Track c = runMD(dense, og, 30, "pbc_md_tri_c3gpu", &a.v0);
             bool bitwise = c.ok && c.x.size() == b.x.size();
             for (size_t s = 0; bitwise && s < b.x.size(); ++s)
                 bitwise = (b.x[s].array() == c.x[s].array()).all() && b.epot[s] == c.epot[s] && (b.cell[s].array() == c.cell[s].array()).all();
-            check(bitwise, "C3 two CUDA NPT crescale runs, 30 steps: positions, energies and cells bitwise");
+            check(bitwise, std::string("C3 two ") + kGpuLabel + " NPT crescale runs, 30 steps: positions, energies and cells bitwise");
         }
     }
     testP2(true);
     testP3(true);
     const int fb1 = fallbacks();
-    check(fb1 == fb0, "CUDA runs counted no GPU fallback (" + std::to_string(fb1 - fb0) + ")");
+    check(fb1 == fb0, std::string(kGpuLabel) + " runs counted no GPU fallback (" + std::to_string(fb1 - fb0) + ")");
     return 0;
 #endif
 }
@@ -998,7 +1023,7 @@ static void testDrift(bool gpu)
     const Drift db = nveDrift(box, gpu, gpu ? "box_cuda" : "box_cpu");
     const double allowed = std::abs(db.slope) + 3.0 * std::sqrt(ds.se * ds.se + db.se * db.se) + 1e-7;
     check(ds.ok && db.ok && std::abs(ds.slope) <= allowed && ds.rms <= 2.0 * db.rms + 1e-7,
-        std::string("drift ") + (gpu ? "CUDA" : "CPU") + ": |slope| skewed " + sci(std::abs(ds.slope)) + " <= cube " + sci(std::abs(db.slope))
+        std::string("drift ") + (gpu ? kGpuLabel : "CPU") + ": |slope| skewed " + sci(std::abs(ds.slope)) + " <= cube " + sci(std::abs(db.slope))
             + " + 3 s.e. + 1e-7 = " + sci(allowed) + " Eh/atom/ps; rms skewed " + sci(ds.rms) + " <= 2 x cube " + sci(db.rms) + " + 1e-7");
 }
 
@@ -1006,21 +1031,20 @@ int main(int argc, char** argv)
 {
     CurcumaLogger::set_verbosity(0);
     const std::string mode = argc > 1 ? argv[1] : "cpu";
-    const bool cuda = argc > 2 && std::strcmp(argv[2], "cuda") == 0;
-    if (mode == "cuda") {
+    const bool cuda = argc > 2 && (std::strcmp(argv[2], "cuda") == 0 || std::strcmp(argv[2], "rocm") == 0);
+    if (mode == "cuda" || mode == "rocm") {
         const int rc = runCuda();
         if (rc == 77)
             return 77;
     } else if (mode == "drift") {
-#ifndef USE_CUDA
+#ifndef TRI_HAVE_GPU
         if (cuda) {
-            std::printf("built without CUDA: skipped\n");
+            std::printf("built without a GPU backend: skipped\n");
             return 77;
         }
 #else
-        int ndev = 0;
-        if (cuda && (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev < 1)) {
-            std::printf("no CUDA device: skipped\n");
+        if (cuda && !gpuDeviceAvailable()) {
+            std::printf("no %s device: skipped\n", kGpuLabel);
             return 77;
         }
 #endif

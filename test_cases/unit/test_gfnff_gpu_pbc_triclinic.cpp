@@ -29,16 +29,30 @@
  *  G4 GPU virial against strain derivatives of the GPU energy, xx yy zz and the three symmetric shears (fresh instance
  *     per strained cell, eps 1e-5 / 2e-5, Richardson), relative 1e-6 (Ewald) on the mild cell.
  *  G5 two GPU instances, two steps: energy, gradient, charges, virial bit for bit (Ewald and PME).
+ *  G6 D4 pair list on the device against the host generator (gpu_disp_pairs_on_device true / false) and the CPU, three cells (mild,
+ *     narrow, strong skew) with dispersion_cutoff_bohr just below w_min/2, so the generation radius (evaluation + skin) exceeds w_min/2:
+ *     energy 1e-10 Eh, gradient 1e-10 Eh/A, virial 1e-9 Eh between the lists, 1e-9 against the CPU; the device list must be the active one.
  * Argument --neg runs only G1 on the mild cell (negative controls by hand); --diag prints the strong-cell diagnosis.
  * Exit 77 (ctest SKIP_RETURN_CODE) when built without CUDA or when no device answers.
  */
 #include "src/core/curcuma_logger.h"
 #include "src/core/energy_calculators/ff_methods/gfnff.h"
-#ifdef USE_CUDA
+#ifdef GFNFF_PBC_TRICLINIC_ROCM
+// Claude Generated (Dec 2026, triclinic stage 4c on ROCm): the same source builds the ROCm variant (target
+// test_gfnff_rocm_pbc_triclinic, compiled with GFNFF_PBC_TRICLINIC_ROCM): HIP method class, GfnffEwaldHip, `-gpu rocm`.
+#define GFNFF_TRICLINIC_GPU 1
+#include "src/core/energy_calculators/ff_methods/rocm/ewald_hip.h"
+#include "src/core/energy_calculators/qm_methods/gfnff_hip_method.h"
+using GpuGfnffMethod = GFNFFHipComputationalMethod;
+using DeviceEwald = GfnffEwaldHip;
+static const char* kGpuName = "ROCm";
+#elif defined(USE_CUDA)
+#define GFNFF_TRICLINIC_GPU 1
 #include "src/core/energy_calculators/ff_methods/cuda/ewald_gpu.h"
 #include "src/core/energy_calculators/qm_methods/gfnff_gpu_method.h"
 using GpuGfnffMethod = GFNFFGPUComputationalMethod;
 using DeviceEwald = GfnffEwaldGPU;
+static const char* kGpuName = "CUDA";
 #endif
 #include "src/core/energy_calculators/qm_methods/gfnff_method.h"
 #include "src/core/gpu_fallback.h"
@@ -64,7 +78,7 @@ static struct RegistryInitializer {
     RegistryInitializer() { initialize_generated_registry(); }
 } registry_initializer;
 
-#ifdef USE_CUDA
+#ifdef GFNFF_TRICLINIC_GPU
 static int g_failures = 0;
 static void check(bool ok, const std::string& what, double value, double limit)
 {
@@ -348,6 +362,35 @@ static void testParity(const std::string& label, const Mol& m, bool force_pcg = 
     check(fallbackCount() == fb0, tag(label) + ": no GPU fallback counted", fallbackCount() - fb0, 0);
 }
 
+// G6 D4 pair list: device builder against the host generator, in cells whose D4 generation radius exceeds w_min/2
+// Claude Generated (Dec 2026). Three cells (mild, narrow, strong skew), `dispersion_cutoff_bohr` set 0.5 to 0.9 Bohr below w_min/2
+// (the evaluation radius must stay below it): the generation radius (evaluation + skin) is then above w_min/2 and the list
+// contains pairs there, where the device rounds fractional coordinates and the host uses the exact minimum image.
+static void testD4Lists(const std::string& label, const Mol& m, double cutoff_bohr)
+{
+    std::printf("G6 %s (%d atoms)\n", tag(label).c_str(), m.m_number_atoms);
+    const int fb0 = fallbackCount();
+    const json x = json{ { "dispersion_cutoff_bohr", cutoff_bohr } };
+    json xh = x, xd = x;
+    xh["gpu_disp_pairs_on_device"] = false;
+    xd["gpu_disp_pairs_on_device"] = true;
+    Instance host(true, m, config(4, xh)), dev(true, m, config(4, xd)), cpu(false, m, config(4, x));
+    check(host.ok && dev.ok && cpu.ok, tag(label) + ": instances (GPU host list, GPU device list, CPU)", host.ok && dev.ok && cpu.ok, 1);
+    if (!host.ok || !dev.ok || !cpu.ok)
+        return;
+    check(dev.gpu->dispPairsOnDevice() && !host.gpu->dispPairsOnDevice(), tag(label) + ": D4 list on the device / on the host as requested", 1, 1);
+    const Result h = host.evaluate(m.m_geometry, true), d = dev.evaluate(m.m_geometry, true), c = cpu.evaluate(m.m_geometry, true);
+    check(h.ok && d.ok && c.ok, tag(label) + ": evaluated with virial", h.ok && d.ok && c.ok, 1);
+    if (!h.ok || !d.ok || !c.ok)
+        return;
+    std::printf("    E device list %.12f host list %.12f CPU %.12f\n", d.e, h.e, c.e);
+    check(std::abs(d.e - h.e) <= 1e-10, tag(label) + ": device list vs host list, energy (Eh)", std::abs(d.e - h.e), 1e-10);
+    check(maxAbs(d.grad, h.grad) <= 1e-10, tag(label) + ": device list vs host list, gradient (Eh/A)", maxAbs(d.grad, h.grad), 1e-10);
+    check(maxAbs(d.vir, h.vir) <= 1e-9, tag(label) + ": device list vs host list, virial (Eh)", maxAbs(d.vir, h.vir), 1e-9);
+    check(std::abs(d.e - c.e) <= 1e-9 && maxAbs(d.grad, c.grad) <= 1e-9, tag(label) + ": device list vs CPU, energy (Eh)", std::abs(d.e - c.e), 1e-9);
+    check(fallbackCount() == fb0, tag(label) + ": no GPU fallback counted", fallbackCount() - fb0, 0);
+}
+
 // G2 supercell on the GPU
 static void testSupercell()
 {
@@ -561,6 +604,9 @@ static void runAll(bool neg_only)
         return;
     testParity("strong skew, reduction b - 2a", packCell(strongCell(), 100, 1, 13));
     testParity("mild skew, matrix-free pcg EEQ", mild, true);
+    testD4Lists("mild skew 52/54/56 Bohr (w_min/2 24.05 Bohr, cutoff 23.5)", mild, 23.5);
+    testD4Lists("narrow skew 52/54/56 Bohr, 70/74/64 deg (w_min/2 23.1 Bohr, cutoff 22.5)", packCell(cellBohr(52, 54, 56, 70, 74, 64), 100, 0, 15), 22.5);
+    testD4Lists("strong skew, reduction b - 2a (w_min/2 22.4 Bohr, cutoff 21.5)", packCell(strongCell(), 100, 1, 13), 21.5);
     Mol nonred = mild;
     nonred.m_unit_cell.col(2) = mild.m_unit_cell.col(2) + mild.m_unit_cell.col(0);
     testParity("mild cell given as (a, b, c + a)", nonred);
@@ -584,10 +630,10 @@ static void runAll(bool neg_only)
 
 int main(int argc, char** argv)
 {
-#ifndef USE_CUDA
+#ifndef GFNFF_TRICLINIC_GPU
     (void)argc;
     (void)argv;
-    std::printf("built without CUDA: skipped\n");
+    std::printf("built without a GPU backend: skipped\n");
     return 77;
 #else
     CurcumaLogger::set_verbosity(0);
@@ -596,7 +642,7 @@ int main(int argc, char** argv)
         w.m_has_pbc = false;
         GpuGfnffMethod probe("gfnff", json{ { "verbosity", 0 } });
         if (!probe.setMolecule(w) || probe.hasError()) {
-            std::printf("no CUDA device: skipped\n");
+            std::printf("no %s device: skipped\n", kGpuName);
             return 77;
         }
     }
@@ -622,7 +668,7 @@ int main(int argc, char** argv)
             return 0;
         }
     }
-    std::printf("GFN-FF CUDA hybrid in skewed cells, %s\n", g_pme ? "PME" : "direct Ewald");
+    std::printf("GFN-FF %s hybrid in skewed cells, %s\n", kGpuName, g_pme ? "PME" : "direct Ewald");
     runAll(neg);
     std::printf("%s: %d failure(s)\n", g_failures ? "FAILED" : "PASSED", g_failures);
     return g_failures ? 1 : 0;
