@@ -4,6 +4,7 @@
 """GFN-FF on Intel GPUs: energy and gradient of -gpu sycl against the CPU.
 
 Modes:  sp        molecules of test_cases/structures (gas phase)
+        shifted   the same far from the origin (FP32 pairs of the coordinates must not lose digits there)
         periodic  water box with a cell: Ewald sum and PME
         fp32      -gfnff.cuda_eeq_fp32 true (the default) and false
         split     one molecule on two GPUs, -gfnff.gpu_split_devices 0,1 (skipped with one GPU)
@@ -74,6 +75,17 @@ def compare(name, binary, xyz, gpu_extra, common=()):
     return ok
 
 
+def shifted(xyz, d):
+    """Copy of an XYZ file moved by (d, -d, d) Angstrom."""
+    fd, name = tempfile.mkstemp(suffix=".xyz", prefix="gfnff_sycl_shift_")
+    with open(xyz) as fh, os.fdopen(fd, "w") as out:
+        for k, line in enumerate(fh):
+            w = line.split()
+            out.write(line if k < 2 or len(w) < 4 else
+                      f"{w[0]} {float(w[1]) + d:.9f} {float(w[2]) - d:.9f} {float(w[3]) + d:.9f}\n")
+    return name
+
+
 def water_box():
     """1728 waters on a grid; the cell must exceed the cutoffs in use, water216-box is too small."""
     tmp = tempfile.mkdtemp(prefix="gfnff_sycl_box_")
@@ -115,6 +127,12 @@ def main():
     path = lambda f: os.path.join(root, f)
     if mode == "sp":
         res = [compare(os.path.basename(m), binary, path(m), []) for m in MOLECULES]
+    elif mode == "shifted":
+        res = []
+        for m in ("clusters/jl22-bgal.conf6.xyz", "bulk/peo201-chain.xyz"):
+            f = shifted(path(m), 50000.0)
+            res.append(compare("50000 A from the origin: " + os.path.basename(m), binary, f, []))
+            os.unlink(f)
     elif mode == "fp32":
         res = [compare(f"fp32 {v} peo201-water500", binary, path("bulk/peo201-water500.xyz"), ["-gfnff.cuda_eeq_fp32", v])
                for v in ("true", "false")]

@@ -48,8 +48,8 @@ Wall time per MD step from the difference of a 600- and a 100-step run (7320 ato
 
 | Matrix | before the tuning | after |
 |---|---|---|
-| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 14.0-14.2 ms |
-| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 11.3 ms |
+| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 14.0 ms |
+| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 10.7-10.8 ms |
 
 "Before" already contains the first tuned pair kernels. The CPU needs 145 ms. README numbers for this system: RTX 5090 9.9 ms,
 RTX 5080 16.4 ms, Radeon 25.0 ms, RTX A4500 39.1 ms; how they were measured is not recorded, so the comparison is approximate.
@@ -137,6 +137,13 @@ structures `-sp` against the CPU (energy equal as printed, gradient within 1.63e
 the printed energies; 7320 atoms in a cell: single-point gradient within 8.4e-16 Eh/A of the version before, mean energy of 25
 MD steps within 2.5e-11 Eh (without a cell 6e-13).
 
+FP64 check product: far pairs in FP32 pairs, 0.86 -> 0.34 ms per step (kernel sum 10.45 -> 9.94). The product itself, tested
+outside the program against `long double` for random charges, far pairs only: largest error 3e-14 (1410 atoms, tile origin);
+FP64 2e-15. The same test showed a defect of the FP32 pairs in the matrix and Coulomb kernels as committed on Dec 23
+(9e128456 to a89f969a): the split kept 48 bits of the absolute coordinate, so digits were lost far from the origin
+(jl22-bgal and peo201-chain moved by 50000 A along each axis: up to 2e-7 Eh and 1.1e-8 Eh/A against the CPU). Coordinates are now taken
+relative to an atom of the tile before the split: 0 and 8.2e-14 at the same place, no cost. Test: `gfnff_sycl_shifted`.
+
 ## Candidates for CUDA and ROCm
 
 What made the SYCL kernels faster and is not specific to Intel GPUs. **None of it has been tried on CUDA or ROCm**; the gains
@@ -153,7 +160,8 @@ throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same b
 | Repulsion: gradient of atom i added once per warp | 2.3 -> 0.5 ms with other changes | yes | `k_repulsion` |
 | CG: fragment projection in one kernel instead of memset, sum, factor, scatter; large fragments summed by the whole block | 0.85 -> 0.25 ms | no, rounding | `ppcgProjectResidual`, `ppcgProjectResidualHip` |
 | CG: several loads in flight in `k_eeq_free_reduce` and `k_li_csr_spmv` | together about -0.2 ms | yes | the same kernels; ROCm `k_li_csr_spmv_hip` |
-| EEQ matrix in FP32 storage: distance and 1/r in FP32 pairs (`xe_diff`, `xe_norm2`, `xe_rsqrt_pair`) instead of FP64 | 0.60 -> 0.44 ms per build | 1 of 26.8 million elements differs by one ulp | `k_eeq_build_matrix_f32_tiles`, `_f32`. Candidate also for GeForce (FP64 at 1/64 of FP32). No fast-math flags allowed |
+| EEQ matrix in FP32 storage: distance and 1/r in FP32 pairs (`xe_diff`, `xe_norm2`, `xe_rsqrt_pair`) instead of FP64 | 0.60 -> 0.44 ms per build | 1 of 26.8 million elements differs by one ulp | `k_eeq_build_matrix_f32_tiles`, `_f32`. Candidate also for GeForce (FP64 at 1/64 of FP32). No fast-math flags allowed; subtract a tile origin in FP64 before the split |
+| FP64 check product of the CG in FP32 pairs | 0.86 -> 0.34 ms | no, about 3e-14 per element of y | `k_eeq_matvec_free_tiles` |
 | Coulomb far pairs in FP32 pairs (`xe_mul`, `xe_add`), tile sums in FP64 | 1.52 -> 1.08 ms | no, about 1e-12 Eh at 7320 atoms | `k_coulomb_tiles`, `k_coulomb_tiles_fast_hip` |
 | Forces on j in three separate arrays, added to the gradient at the end, instead of atomics on x, y, z interleaved | D4 2.29 -> 1.54 ms, repulsion 0.51 -> 0.34 | yes | every pair kernel with `add_grad(grad, j, ..)`: `k_dispersion_compact_rows`, `k_repulsion`; **try first**, measure per card |
 | D4 damping terms in FP32 pairs, range test in FP32 | 1.54 -> 1.42 ms | no, rounding | `k_dispersion_compact_rows` |

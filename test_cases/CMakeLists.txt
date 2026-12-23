@@ -706,7 +706,7 @@ endif()
 # Claude Generated (Dec 2026): Intel GPUs, docs/GFNFF_SYCL.md. Separate from USE_CUDA/USE_ROCM: only the plugin is tested.
 if(USE_SYCL)
     find_package(Python3 COMPONENTS Interpreter)
-    foreach(_m sp md solvers fp32 periodic md_periodic split)
+    foreach(_m sp shifted md solvers fp32 periodic md_periodic split)
         add_test(NAME gfnff_sycl_${_m}
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gfnff_sycl.py $<TARGET_FILE:curcuma>
                          ${CMAKE_CURRENT_SOURCE_DIR}/structures ${_m})

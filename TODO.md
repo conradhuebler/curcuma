@@ -185,7 +185,7 @@ Stand.
 ## 2. Leistung
 
 - **SYCL/GFN-FF**: compile the shared `.cu` changes (tile argument, packed matrix) with nvcc and rerun the CUDA GFN-FF tests before a merge; then check `eeq_packed_matrix` on CUDA. [docs/GFNFF_SYCL.md](docs/GFNFF_SYCL.md)
-- **SYCL/GFN-FF, weiter beschleunigen**: EEQ-Produkte 4.0 ms in FP32 (Speicherbandbreite), D4 1.4 (Atomics auf Atom j), Coulomb 1.1, FP64-Kontrollprodukt 0.9 ms bei 7320 Atomen. Nächster Versuch: FP32-Paare (`XePair`) für das Kontrollprodukt. gfn1/gfn2 und QM auf SYCL offen.
+- **SYCL/GFN-FF, weiter beschleunigen**: EEQ-Produkte 3.9 ms in FP32 (Speicherbandbreite), D4 1.4 (Atomics auf Atom j), Coulomb 1.1, lokale Inverse 0.6 ms bei 7320 Atomen. Nächster Versuch: FP32-Produkt ohne gespeicherte Matrix, Fernpaare im Kernel gerechnet. gfn1/gfn2 und QM auf SYCL offen.
 - **CUDA und ROCm, GFN-FF: Techniken aus den SYCL-Kerneln übernehmen**: Kräfte auf Atom j in drei getrennten Feldern (bitgleich, zuerst probieren), Festkomma-Rundung mit einer Addition (bitgleich), D4-Warteschlange, Coulomb ohne Atomics, Fragmentprojektion in einem Kernel u. a.; auf keiner der beiden Plattformen probiert. Liste mit Reihenfolge: [docs/GFNFF_SYCL.md](docs/GFNFF_SYCL.md), "Candidates for CUDA and ROCm".
 - **GFN-FF, Topologie-Zwischenspeicher (topo.json)**: ein Lauf mit gelesener Topologie weicht in den letzten Bits von einem frisch gerechneten ab (periodische MD, 7320 Atome, SYCL; auch vor den Listenkerneln). Ursache und Verhalten auf CPU, CUDA, ROCm nicht geprüft.
 - **GFN-FF, Gradient gegen finite Differenzen**: urea-water-cluster197.unrelaxed weicht um 1.1e-4 Eh/A ab (12 zufällige Komponenten, h = 0.005 A; 1.6e-4 bei h = 0.0005 A; CPU und SYCL gleich). Ursache nicht untersucht, siehe auch den Eintrag zu Pt7.

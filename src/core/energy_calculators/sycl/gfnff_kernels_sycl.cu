@@ -39,7 +39,8 @@ __device__ __forceinline__ unsigned long long xe_fix(double v) { return xe_fix(v
 
 /// Coordinate difference and reciprocal distance in FP32 pairs (value = h + l, about 46 bits): FP64 runs at a small fraction of
 /// the FP32 rate, and the matrix element is stored in FP32 anyway. Needs a compiler that keeps the order of the operations
-/// (-fp-model=precise). Claude Generated (Dec 2026).
+/// (-fp-model=precise). A pair holds about 48 bits of the coordinate itself, so coordinates are taken relative to an atom of the
+/// tile (subtracted in FP64) before the split; otherwise a molecule far from the origin loses digits. Claude Generated (Dec 2026).
 struct XePair { float h, l; };
 __device__ __forceinline__ XePair xe_split(double x) { const float h = static_cast<float>(x); return { h, static_cast<float>(x - h) }; }
 __device__ __forceinline__ XePair xe_diff(float ah, float al, float bh, float bl)
@@ -127,7 +128,8 @@ __global__ void k_coulomb_tiles_sycl(
     sgx[t] = 0ull; sgy[t] = 0ull; sgz[t] = 0ull;
     for (int w = 0; w < 4; ++w) wx[w][t] = wy[w][t] = wz[w][t] = 0.0;   // also the pair (0, 0)
     const double cff = d_cff_x2_dg.get();
-    px[t] = xe_split(sx[t]); py[t] = xe_split(sy[t]); pz[t] = xe_split(sz[t]); pq[t] = xe_split(sq[t]);
+    const double ox = cx[bi * T], oy = cy[bi * T], oz = cz[bi * T];   // origin of the FP32 pairs, see XePair
+    px[t] = xe_split(sx[t] - ox); py[t] = xe_split(sy[t] - oy); pz[t] = xe_split(sz[t] - oz); pq[t] = xe_split(sq[t]);
     pc[t] = static_cast<float>(cff * sa[t]) * (1.f + 1e-6f);
     __syncthreads();
 
@@ -145,7 +147,7 @@ __global__ void k_coulomb_tiles_sycl(
         for (int w = 0; w < T / 32; ++w) near[w] = 0u;
         const int sw = t >> 5;
         if (!pbc) {
-            const XePair xp = xe_split(xi), yp = xe_split(yi), zp = xe_split(zi), qp = xe_split(qi);
+            const XePair xp = xe_split(xi - ox), yp = xe_split(yi - oy), zp = xe_split(zi - oz), qp = xe_split(qi);
             const float ci = static_cast<float>(cff * ai) * (1.f + 1e-6f);
             const float rcf = isinf(rc2) ? INFINITY : static_cast<float>(rc2) * (1.f - 1e-6f);   // above: decided in FP64
             XePair *ux = reinterpret_cast<XePair*>(&wx[sw][0]), *uy = reinterpret_cast<XePair*>(&wy[sw][0]), *uz = reinterpret_cast<XePair*>(&wz[sw][0]);
@@ -471,14 +473,15 @@ __global__ void k_eeq_build_matrix_f32_tiles_sycl(int N, const double* __restric
     const bool have = i < N;
     const double xi = have ? cx[i] : 0.0, yi = have ? cy[i] : 0.0, zi = have ? cz[i] : 0.0, ai = have ? alpha[i] : 1.0;
     const float fi = static_cast<float>(cff * ai) * (1.f + 1e-6f);
-    const XePair xp = xe_split(xi), yp = xe_split(yi), zp = xe_split(zi);
+    const double ox = cx[bi * 128], oy = cy[bi * 128], oz = cz[bi * 128];   // origin of the FP32 pairs, see XePair
+    const XePair xp = xe_split(xi - ox), yp = xe_split(yi - oy), zp = xe_split(zi - oz);
     R* tile = A + ((t - t0) << 14);
     for (int h = 0; h < 2; ++h) {
         const int c0 = 64 * (w >> 2) + 32 * h, j0 = bj * 128 + c0, jl = j0 + lane, ncol = N - j0;
         const bool hj = jl < N;
         const double xl = hj ? cx[jl] : 0.0, yl = hj ? cy[jl] : 0.0, zl = hj ? cz[jl] : 0.0, al = hj ? alpha[jl] : 1.0;
         const float fl = static_cast<float>(cff * al) * (1.f + 1e-6f);
-        const XePair xq = xe_split(xl), yq = xe_split(yl), zq = xe_split(zl);
+        const XePair xq = xe_split(xl - ox), yq = xe_split(yl - oy), zq = xe_split(zl - oz);
         const auto of = [&](auto v, int k) { return sycl::group_broadcast(sg, v, k); };
         unsigned near = 0u;
 #pragma unroll
@@ -560,9 +563,10 @@ __global__ void k_eeq_matvec_f32_tiles_sycl(int N, const R* __restrict__ A, cons
     }
 }
 
-/// k_eeq_matvec_free_tiles (FP64 y = A x without a stored matrix) with the near pairs (erf < 1) marked in the first loop and
-/// evaluated afterwards on filled lanes. Their column part is summed in fixed point (scale 2^52), because the near columns of
-/// the lanes of a sub-group can coincide; the integer sum does not depend on the order. Claude Generated (Dec 2026).
+/// k_eeq_matvec_free_tiles (y = A x without a stored matrix, the residual check of the FP32 matrix): far pairs (erf = 1) in FP32
+/// pairs, near pairs marked in the first loop and evaluated in FP64 afterwards on filled lanes. The column part of the near
+/// pairs is summed in fixed point (scale 2^52), because the near columns of the lanes of a sub-group can coincide; the integer
+/// sum does not depend on the order. Claude Generated (Dec 2026).
 __global__ void k_eeq_matvec_free_tiles_sycl(int N, int nT, const double* __restrict__ cx, const double* __restrict__ cy,
                                              const double* __restrict__ cz, const double* __restrict__ alpha,
                                              const double* __restrict__ gam, double cutoff_sq, const double* __restrict__ x,
@@ -570,45 +574,54 @@ __global__ void k_eeq_matvec_free_tiles_sycl(int N, int nT, const double* __rest
 {
     constexpr int T = 128;
     __shared__ double sx[T], sy[T], sz[T], sa[T], sv[T];
-    __shared__ double rs[2][T], wcs[8][64];
+    __shared__ XePair px[T], py[T], pz[T], pv[T], wcs[8][64];
+    __shared__ float pc[T];
+    __shared__ double rs[2][T];
     __shared__ unsigned long long fcol[T];
     int bi, bj;
     eeq_tile_coords(t_first + blockIdx.x, bi, bj);
     const int i0 = bi * T, j0 = bj * T;
     const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
+    const double cff = d_cff_x2_eeq_dg.get();
+    const double ox = cx[i0], oy = cy[i0], oz = cz[i0];   // origin of the FP32 pairs, see XePair
     if (tid < T) {
         const int j = j0 + tid;
         const bool in = j < N;
         sx[tid] = in ? cx[j] : 0.0; sy[tid] = in ? cy[j] : 0.0; sz[tid] = in ? cz[j] : 0.0;
         sa[tid] = in ? alpha[j] : 1.0; sv[tid] = in ? x[j] : 0.0;
         fcol[tid] = 0ull;
+        px[tid] = xe_split(sx[tid] - ox); py[tid] = xe_split(sy[tid] - oy); pz[tid] = xe_split(sz[tid] - oz); pv[tid] = xe_split(sv[tid]);
+        pc[tid] = static_cast<float>(cff * sa[tid]) * (1.f + 1e-6f);
     }
-    wcs[w][lane] = 0.0; wcs[w][lane + 32] = 0.0;
+    wcs[w][lane] = wcs[w][lane + 32] = XePair { 0.f, 0.f };
     __syncthreads();
-    const double cff = d_cff_x2_eeq_dg.get();
     const double rc2 = cutoff_sq > 0.0 ? cutoff_sq : 1e300;
     const int rl = 32 * (w & 3) + lane, i = i0 + rl;   // rows 32 (w & 3) .. +31, columns 64 (w >> 2) .. +63
     const bool row_in = i < N, diag_tile = bi == bj;
     const double xi = row_in ? cx[i] : 0.0, yi = row_in ? cy[i] : 0.0, zi = row_in ? cz[i] : 0.0;
     const double ai = row_in ? alpha[i] : 1.0, vi = row_in ? x[i] : 0.0;
     const int c0 = 64 * (w >> 2), ncol = N - j0;
-    double racc = 0.0;
+    const XePair xp = xe_split(xi - ox), yp = xe_split(yi - oy), zp = xe_split(zi - oz), vp = xe_split(vi);
+    const float ci = static_cast<float>(cff * ai) * (1.f + 1e-6f), rcf = static_cast<float>(fmin(rc2, 1e38)) * (1.f - 1e-6f);
+    XePair rfar { 0.f, 0.f };
     unsigned near[2] = { 0u, 0u };
     for (int sub = 0; sub < 2; ++sub) {
         for (int k = 0; k < 32; ++k) {
             const int cb = (lane + k) & 31, cw = sub * 32 + cb, cl = c0 + cw;   // 32 different columns per sub-group
-            double a = 0.0;
             if (row_in && cl < ncol) {
-                const double dx = xi - sx[cl], dy = yi - sy[cl], dz = zi - sz[cl];
-                const double r2 = dx * dx + dy * dy + dz * dz;
-                if (r2 < cff * (ai + sa[cl])) near[sub] |= 1u << cb;   // also the diagonal element (r2 = 0)
-                else if (r2 <= rc2) a = xe_rsqrt(r2);
+                const XePair r2 = xe_norm2(xe_diff(xp.h, xp.l, px[cl].h, px[cl].l), xe_diff(yp.h, yp.l, py[cl].h, py[cl].l),
+                                           xe_diff(zp.h, zp.l, pz[cl].h, pz[cl].l));
+                if (!(r2.h > ci + pc[cl])) near[sub] |= 1u << cb;   // also the diagonal element (r2 = 0)
+                else if (!(r2.h > rcf) || xe_value(r2) <= rc2) {
+                    const XePair a = xe_rsqrt_pair2(r2);
+                    xe_add(rfar, xe_mul(a, pv[cl]));
+                    if (!diag_tile) xe_add(wcs[w][cw], xe_mul(a, vp));
+                }
             }
-            racc = fma(a, sv[cl], racc);
-            if (!diag_tile) wcs[w][cw] = fma(a, vi, wcs[w][cw]);
             __syncwarp();
         }
     }
+    double racc = xe_value(rfar);
     for (int sub = 0; sub < 2; ++sub) {
         for (unsigned m = near[sub]; m; m &= m - 1) {
             const int cl = c0 + sub * 32 + static_cast<int>(sycl::ctz(m));
@@ -632,7 +645,7 @@ __global__ void k_eeq_matvec_free_tiles_sycl(int N, int nT, const double* __rest
         if (!diag_tile && j0 + tid < N) {
             const int h = tid >> 6, cw = tid & 63;
             P[static_cast<size_t>(bi) * N + j0 + tid] =
-                (((wcs[4 * h][cw] + wcs[4 * h + 1][cw]) + wcs[4 * h + 2][cw]) + wcs[4 * h + 3][cw])
+                (((xe_value(wcs[4 * h][cw]) + xe_value(wcs[4 * h + 1][cw])) + xe_value(wcs[4 * h + 2][cw])) + xe_value(wcs[4 * h + 3][cw]))
                 + static_cast<double>(static_cast<long long>(fcol[tid])) * (1.0 / GFNFF_FIX_FORCE);
         }
     }
