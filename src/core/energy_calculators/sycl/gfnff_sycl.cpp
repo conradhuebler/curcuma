@@ -45,6 +45,11 @@ __global__ void k_eeq_matvec_free_tiles_f32_sycl(int, const double*, const doubl
 __global__ void k_eeq_matvec_free_tiles_sycl(int, int, const double*, const double*, const double*, const double*, const double*,
                                              double, const double*, double*, long long);
 __global__ void k_eeq_free_reduce_sycl(int, int, const double*, double*);
+__global__ void k_li_spheres_sycl(int, const float4*, float4*);
+__global__ void k_li_neighbours_sycl(int, const double*, const double*, const double*, const float4*, const float4*,
+                                     const unsigned int*, double, double, int, int*, int*, int*);
+__global__ void k_li_blocks_f32_sycl(int, const int*, int, const double*, const double*, const double*, const int*, int,
+                                     const double*, const double*, double, const int*, const int*, int, int*, double*, int*);
 __global__ void k_li_csr_spmv_sycl(int, const int*, const int*, const double*, const double*, double*, int);
 template <bool PROJECT>
 __global__ void k_frag_sum_sycl(int, double*, const int*, const int*, const double*, double*);

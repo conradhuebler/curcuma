@@ -36,7 +36,7 @@ A change of any other CUDA kernel changes SYCL as well. Constructs the rewriter 
   go through pinned host memory.
 - The EEQ matrix of the projected PCG is stored as packed lower triangle (4 N^2 bytes in FP64, 2 N^2 in FP32).
 - `-gfnff.cuda_eeq_fp32 auto|true|false`: `auto` = FP32 on SYCL, FP64 on CUDA. The residual is checked with an FP64 product.
-- `-gfnff.dev_li_threads`: threads per atom block of the local-inverse build, GPU-specific (256 on SYCL, 128 on CUDA, ROCm has
+- `-gfnff.dev_li_threads` (blocks in FP64; the FP32 blocks choose the group size by local memory, see "Local inverse"): threads per atom block of the local-inverse build, GPU-specific (256 on SYCL, 128 on CUDA, ROCm has
   its own constant). Changes the time only. Arc Pro B70, 7320 atoms: 64: 11.3 ms, 128: 7.4, 192: 6.2, 256: 5.9, 384: 5.6,
   512: 6.0, 1024: 8.7 ms per build; same order at 309 and 1410 atoms. Other Intel GPUs not measured.
   One FP64 product takes 423 instead of 827 microseconds at 7320 atoms, because oneMKL `symv` reads the full matrix.
@@ -77,15 +77,17 @@ tiles (4.7 ms, with a pair mask 6.3) and data packed in blocks of four doubles (
 512 and 1024 slower.
 
 Large systems on one and two cards (`gpu_split_devices 0,1`: Coulomb tiles and EEQ products in equal parts,
-D4 on the second card; hydrogen bonds, repulsion, lists and the local inverse stay on the first). Water boxes, no cell, time per MD step from two run lengths (200 steps apart, 50 at 77760 atoms);
-the same energies on one and two cards.
+D4 on the second card, blocks of the local inverse in equal parts; hydrogen bonds, repulsion and lists stay on the first). Water
+boxes, no cell, time per MD step from two run lengths (1000 steps apart at 7320 atoms, 185 to 193 at 20736 and 41472, 40 at 77760);
+the same printed energies on one and two cards, except at 7320 atoms: there they differ in the last digit from step 801 on and by
+up to 7e-5 Eh after 1100 steps (a repeat on one card is identical).
 
 | Atoms | one B70 | two B70 | n | host memory |
 |---|---|---|---|---|
-| 7320 (polymer in water) | 7.9 ms | 7.9 ms | 2 | 0.7 GB |
-| 20736 | 44-45 ms | 31 ms | 2 | 4.5 GB |
-| 41472 | 132 ms | 89-90 ms | 2 | 12 GB |
-| 77760 | 0.38 s | 0.23 s | 1 | 33 GB |
+| 7320 (polymer in water) | 7.1 ms | 7.3 ms | 2 / 1 | 0.7 GB |
+| 20736 | 40 ms | 27 ms | 1 | 4.5 GB |
+| 41472 | 124 ms | 78 ms | 1 | 12 GB |
+| 77760 | 0.30 s | 0.22 s | 1 | 33 GB |
 
 At 7320 atoms the second card neither helps nor costs, at 20736 it already saves 30 %. At 77760 atoms the
 host memory is the next limit on this machine (59 GB). Never run two of this size at once: on Dec 23 that exhausted it. First
@@ -96,8 +98,23 @@ card only): the compact list is copied when it is rebuilt, per step only coordin
 are formed there. Forces are bitwise those of one card (single points, 7320 and 20736 atoms). It has to start before the first card
 gets repulsion and hydrogen bonds, otherwise its input copies wait 13 ms for them: 41472 atoms 105 ms without, 97 with
 equal parts started late, 91 started early (0.75, 0.9 and 1 equal; 1 best at 20736). The first card keeps its copy of the list, so no memory is saved.
-What limits now: ordinary steps take about 70 ms, steps with a rebuild about 170, of that 71 ms local inverse and 23 ms repulsion list on
-the first card.
+
+Local inverse (`k_li_blocks_f32_sycl`, `liBuildF32`): build at 41472 atoms 78 -> 27 ms on one card and 18 to 22 on two, at 7320 atoms
+7.0 -> 3.3 ms; same number of CG iterations in every step and the same energies (20 steps, 7320, 20736 and 41472 atoms).
+
+- Blocks in FP32, one sub-group per atom without a work-group barrier: 78 -> 69 ms. G is only a preconditioner, the solution is
+  checked with the FP64 product. If a pivot is not positive in FP32, the blocks are built in FP64 from then on.
+- Neighbours from an own kernel (`k_li_neighbours_sycl`: spheres around 32 atoms first, the FP64 test decides) instead of all
+  atoms per block: 69 -> 29 ms, and the count 5.2 -> 0.5 ms.
+- Classes of block size in steps of 8 atoms, group size with the least local memory per block: 29 -> 27 ms.
+- Two cards: atoms split by the sum of n^2; the second card searches its neighbours itself. It is still busy with D4 when the
+  blocks arrive (22 ms, 18 without D4 there). If it fails, for example without memory, the first card builds everything.
+
+`-gfnff.dev_li_fp32 0` = FP64 blocks, `-gfnff.dev_li_split 0` = first card only. Both fallbacks were exercised with injected
+faults (20736 atoms, same energies). Only used with the FP32 product without a stored matrix or with the tile split; otherwise the
+kernels of the CUDA port run.
+
+What limits now: the repulsion list (count 10 and write 13 ms per rebuild at 41472 atoms), only on the first card.
 
 Traps of the split: (1) submitting a copy between two cards blocks the caller while the helper's kernels run (SYCL host
 task in the queue), so the first card must be started before the copies back, otherwise the cards take turns; (2) copies *from* the first card run on its only
@@ -207,6 +224,8 @@ throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same b
 | Hydrogen bonds: forces of equal atoms summed in the warp before the atomic (`add_grad_shared`) | 23.1 -> 13.0 ms at 41472 atoms | yes | `k_hbonds`; **try first** |
 | Hydrogen bonds: roots, exponentials and reciprocals once for energy and gradient | 13.0 -> 8.0 ms at 41472 atoms | no, rounding | `k_hbonds`, cases 1 and 2 |
 | Hydrogen-bond detection without a cell: list of hydrogens near each atom instead of all of them per pair | 15.7 -> 3.1 ms at 41472 atoms | yes | `k_hb_hnb` needs the distance test without a cell, then `k_hb_detect_pbc` |
+| Local inverse: neighbour list from an own kernel with spheres around 32 atoms, not a search over all atoms per block | 69 -> 29 ms per build at 41472 atoms | yes (same list) | `k_li_count` writes the list, `k_li_blocks` reads it; **try first** at large N |
+| Local inverse: blocks in FP32, one warp per atom | 78 -> 69 ms at 41472 atoms | no, preconditioner only | `k_li_blocks`; gain depends on the FP64 rate |
 | Local inverse: threads per block | 7.4 -> 5.9 ms per build | yes | CUDA: measure with `-gfnff.dev_li_threads`; ROCm: `LI_THREADS_HIP` |
 
 Order of work: first the entries with the same bits, each measured on the target card (the best variant differs between GPUs:

@@ -797,6 +797,175 @@ __global__ void k_li_csr_spmv_sycl(int nrows, const int* __restrict__ rp, const 
     if (subtract) y[i] -= s; else y[i] = s;
 }
 
+/// Sphere (centre, radius) around 32 consecutive atoms for the search below; one sub-group per sphere.
+__global__ void k_li_spheres_sycl(int N, const float4* __restrict__ xf, float4* __restrict__ sphere)
+{
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5, nb = (N + 31) / 32;
+    const auto sg = syclrt::tw::get_sub_group();
+    for (int b = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; b < nb; b += warps) {
+        const float4 p = xf[std::min(32 * b + lane, N - 1)];
+        const auto mid = [&](float v) {
+            return 0.5f * (sycl::reduce_over_group(sg, v, sycl::minimum<float>()) + sycl::reduce_over_group(sg, v, sycl::maximum<float>()));
+        };
+        const float x = mid(p.x), y = mid(p.y), z = mid(p.z);
+        const float r2 = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y) + (p.z - z) * (p.z - z);
+        const float r = sqrtf(sycl::reduce_over_group(sg, r2, sycl::maximum<float>()));
+        if (lane == 0) sphere[b] = make_float4(x, y, z, r);
+    }
+}
+
+/// k_li_count that also writes the neighbours: list[i * cap ..] = atom << 1 | kept in ascending order without i. Counts are
+/// complete when cap is too small (the caller repeats). The pair is decided by the same FP64 test; spheres of 32 atoms
+/// only skip atoms that are certainly outside R_ext. Claude Generated (Dec 2026).
+__global__ void k_li_neighbours_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+                                     const float4* __restrict__ xf, const float4* __restrict__ sphere,
+                                     const unsigned int* __restrict__ maxabs, double E2, double R2, int cap,
+                                     int* __restrict__ nblk, int* __restrict__ nkeep, int* __restrict__ list)
+{
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5, nb = (N + 31) / 32;
+    const float E2f = li_prefilter_bound(E2, maxabs), reach = sqrtf(E2f) * (1.f + 1e-5f) + 1e-6f * __uint_as_float(*maxabs);
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+        const float4 pi = xf[i];
+        int n = 0, k = 1;
+        for (int b0 = 0; b0 < nb; b0 += 32) {
+            const int b = b0 + lane;
+            bool near = false;
+            if (b < nb) {
+                const float4 c = sphere[b];
+                const float fx = pi.x - c.x, fy = pi.y - c.y, fz = pi.z - c.z, d = reach + c.w * (1.f + 1e-5f);
+                near = fx * fx + fy * fy + fz * fz <= d * d;
+            }
+            for (unsigned m = __ballot_sync(0xffffffffu, near); m; m &= m - 1u) {
+                const int j = 32 * (b0 + static_cast<int>(sycl::ctz(m))) + lane;
+                bool in = false, kept = false;
+                if (j < N && j != i) {
+                    const float4 pj = xf[j];
+                    const float fx = pi.x - pj.x, fy = pi.y - pj.y, fz = pi.z - pj.z;
+                    if (fx * fx + fy * fy + fz * fz <= E2f) {
+                        const double r2 = li_r2(cx, cy, cz, i, j);
+                        in = r2 <= E2;
+                        kept = r2 <= R2;
+                    }
+                }
+                const unsigned h = __ballot_sync(0xffffffffu, in);
+                if (!h) continue;
+                const int p = n + __popc(h & ((1u << lane) - 1u));
+                if (in && p < cap) list[static_cast<size_t>(i) * cap + p] = (j << 1) | (kept ? 1 : 0);
+                n += __popc(h);
+                k += __popc(__ballot_sync(0xffffffffu, kept));
+            }
+        }
+        if (lane == 0) { nblk[i] = n + 1; nkeep[i] = k; }
+    }
+}
+
+/// Row i of the local inverse as k_li_blocks<double, 2> (no stored matrix), in FP32 and with one sub-group per atom: no
+/// barrier of the work-group, which took most of the time there. G is only a preconditioner; the solution is checked with
+/// the FP64 product. The neighbours come from k_li_neighbours_sycl. Atom i is put last: with
+/// B = L L^T row i of the inverse is then one backward solve, L^T x = e_n / L_nn. Left-looking factorisation, the elements are
+/// formed when their column is due (coordinates relative to atom i). Local memory per sub-group in floats: triangle, x,
+/// position and alpha, index. fail as in k_li_blocks (1: pivot <= 0, the caller repeats in FP64). Claude Generated (Dec 2026).
+__global__ void k_li_blocks_f32_sycl(int N, const int* __restrict__ atoms, int count,
+                                     const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+                                     const int* __restrict__ list, int cap, const double* __restrict__ alpha, const double* __restrict__ gam, double cutoff_sq,
+                                     const int* __restrict__ nblk, const int* __restrict__ rowptr, int n_max,
+                                     int* __restrict__ Gcol, double* __restrict__ Glval, int* fail)
+{
+    extern __shared__ float li_smemf[];
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, warps = (gridDim.x * blockDim.x) >> 5;
+    const int npk = n_max * (n_max + 1) / 2;
+    float* L = li_smemf + warp * (npk + 6 * n_max);
+    float *x = L + npk, *px = x + n_max, *py = px + n_max, *pz = py + n_max, *pa = pz + n_max;
+    int* idx = reinterpret_cast<int*>(pa + n_max);   // atom << 1 | kept
+    const auto sg = syclrt::tw::get_sub_group();
+    const float cutf = cutoff_sq > 0.0 ? static_cast<float>(cutoff_sq) : 3e38f;
+    for (int b = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; b < count; b += warps) {
+        const int i = atoms[b];
+        // (a) neighbours within R_ext in ascending order without i, then i
+        const int n = nblk[i];
+        if (n > n_max || n > cap + 1) {
+            if (lane == 0) atomicExch(fail, 2);
+            continue;
+        }
+        for (int p = lane; p < n - 1; p += 32) idx[p] = list[static_cast<size_t>(i) * cap + p];
+        if (lane == 0) idx[n - 1] = (i << 1) | 1;
+        __syncwarp();
+        for (int p = lane; p < n; p += 32) {
+            const int j = idx[p] >> 1;
+            px[p] = static_cast<float>(cx[j] - cx[i]); py[p] = static_cast<float>(cy[j] - cy[i]); pz[p] = static_cast<float>(cz[j] - cz[i]);
+            pa[p] = static_cast<float>(alpha[j]);
+        }
+        __syncwarp();
+        // (b) B = L L^T, column by column; the diagonal of L is stored as its reciprocal
+        bool ok = true;
+        float inv = 0.f;
+        for (int c = 0; c < n && ok; ++c) {
+            float* Lc = L + li_col(c, n);
+            const float xc = px[c], yc = py[c], zc = pz[c], ac = pa[c];
+            for (int r0 = c; r0 < n; r0 += 32) {
+                const int r = r0 + lane;
+                const bool on = r < n;
+                float v = 0.f;
+                if (on) {
+                    if (r == c) v = static_cast<float>(gam[idx[c] >> 1]) + static_cast<float>(TSQRT2PI_GPU) * sycl::native::rsqrt(ac);
+                    else {
+                        const float dx = px[r] - xc, dy = py[r] - yc, dz = pz[r] - zc, r2 = dx * dx + dy * dy + dz * dz;
+                        const float ri = sycl::native::rsqrt(r2), as = ac + pa[r];
+                        v = ri;
+                        if (r2 < 16.f * as) v = sycl::erf(r2 * ri * sycl::native::rsqrt(as)) * ri;   // erf(4) = 1 in FP32
+                        if (r2 > cutf) v = 0.f;
+                    }
+                }
+                for (int k = 0; k < c; ++k) {
+                    const float* Lk = L + li_col(k, n) - k;
+                    const float l = Lk[c];
+                    if (on) v = sycl::fma(-l, Lk[r], v);
+                }
+                if (r0 == c) {
+                    const float p = sycl::group_broadcast(sg, v, 0);
+                    ok = p > 0.f;
+                    inv = sycl::rsqrt(p);
+                }
+                if (on) Lc[r - c] = r == c ? inv : v * inv;
+            }
+            __syncwarp();
+        }
+        if (!ok) {
+            if (lane == 0) atomicExch(fail, 1);
+            continue;
+        }
+        // (c) L^T x = e_n / L_nn
+        if (lane == 0) x[n - 1] = inv * inv;
+        __syncwarp();
+        for (int c = n - 2; c >= 0; --c) {
+            const float* Lc = L + li_col(c, n) - c;
+            float s = 0.f;
+            for (int r = c + 1 + lane; r < n; r += 32) s = sycl::fma(Lc[r], x[r], s);
+            s = sycl::reduce_over_group(sg, s, sycl::plus<float>());
+            if (lane == 0) x[c] = -s * Lc[c];
+            __syncwarp();
+        }
+        // (d) kept entries of row i, ascending columns
+        if (lane == 0) {
+            int p = rowptr[i];
+            const int pend = rowptr[i + 1];
+            bool own = false;
+            for (int m = 0; m < n; ++m) {
+                const bool last = m == n - 1;
+                if (!own && (last || (idx[m] >> 1) > i)) {
+                    if (p < pend) { Gcol[p] = i; Glval[p] = x[n - 1]; }
+                    ++p;
+                    own = true;
+                }
+                if (last || !(idx[m] & 1)) continue;
+                if (p < pend) { Gcol[p] = idx[m] >> 1; Glval[p] = x[m]; }
+                ++p;
+            }
+            if (p != pend) atomicExch(fail, 2);
+        }
+    }
+}
+
 /// Fragment sums out[f] = sum of v over fragment f (PROJECT = false), or v -= mean of v over its fragment (PROJECT = true, one
 /// launch instead of sum, factor and scatter). One sub-group per fragment, eight fragments per block of 256 threads; a fragment
 /// with more than 256 atoms is summed by the whole block (one sub-group needed 44 dependent loads for 1410 atoms). Fixed order.
