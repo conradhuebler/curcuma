@@ -715,6 +715,7 @@ struct FFWorkspaceGPUImpl {
     int own_device = -1;
     bool pbc_active = false;
     double pbc_L[3] = { 0, 0, 0 };   ///< orthorhombic edge lengths in Bohr, 0: no cell or not orthorhombic (cell lists off)
+    CudaBuffer<float4> d_sphere, d_sphere_h;          ///< SYCL: spheres around 32 atoms / 32 hydrogens for the list searches
     CudaBuffer<int> hb_cid, hb_atom, hb_cell_start;   ///< scratch of the H-bond cell lists
     std::vector<int> coul_split_devs;
     int coul_split_min_atoms = 0;
@@ -1711,6 +1712,23 @@ FFWorkspaceGPU::~FFWorkspaceGPU()
     if (m_impl && m_impl->h_fix_bad) cudaFreeHost(m_impl->h_fix_bad);
 }
 
+
+#ifdef USE_SYCL
+/// Spheres around 32 consecutive atoms (or entries of list) of the current coordinates for the SYCL list kernels, which take them
+/// as last argument; nullptr with a cell (all partners are visited). Claude Generated (Dec 2026).
+static const float4* listSpheres(FFWorkspaceGPUImpl& impl, int n, const int* list = nullptr)
+{
+    if (impl.pbc_active || n <= 0) return nullptr;
+    auto& s = list ? impl.d_sphere_h : impl.d_sphere;
+    if (s.n < (n + 31) / 32) s.alloc((n + 31) / 32);
+    k_spheres_sycl<<<(n + 255) / 256, 256, 0, impl.stream>>>(n, list, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, s.ptr);
+    return s.ptr;
+}
+#define LIST_SPHERES(p) , p
+#else
+#define LIST_SPHERES(p)
+#endif
+
 void FFWorkspaceGPU::setFarfieldShortcut(bool on)
 {
     checkCuda(gfnffSetFarfield(on), "far-field threshold upload");
@@ -2488,7 +2506,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         else
         k_hb_ab_pairs<<<cfg.gridSize, cfg.blockSize, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr,
-            in.hbthr1, ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr);
+            in.hbthr1, ab_cap, D.ab_counter.ptr, D.ab_i.ptr, D.ab_j.ptr LIST_SPHERES(listSpheres(impl, N)));
         checkCuda(cudaGetLastError(), "k_hb_ab_pairs launch");
         checkCuda(cudaStreamSynchronize(impl.stream), "k_hb_ab_pairs sync");
         D.ab_counter.download(&n_ab, 1);
@@ -2518,7 +2536,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
                 D.hnb_cnt.ptr, nullptr, nullptr);
         else
         k_hb_hnb<<<hnb_blocks, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
-            D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, D.hnb_cnt.ptr, nullptr, nullptr);
+            D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, D.hnb_cnt.ptr, nullptr, nullptr LIST_SPHERES(listSpheres(impl, n_hyd, D.hyd_list.ptr)));
         exclusive_scan_int(D.hnb_cnt.ptr, D.hnb_off.ptr, N, impl.stream);
         int last[2] = { 0, 0 };
         checkCuda(cudaMemcpyAsync(&last[0], D.hnb_off.ptr + (N - 1), sizeof(int), cudaMemcpyDeviceToHost, impl.stream), "hnb off");
@@ -2533,7 +2551,8 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
                 nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
         else
         k_hb_hnb<<<hnb_blocks, 128, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
-            D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr);
+            D.ab_ok.ptr, D.hyd_list.ptr, n_hyd, in.hbthr2, nullptr, D.hnb_off.ptr, D.hnb_idx.ptr
+            LIST_SPHERES(impl.pbc_active ? nullptr : impl.d_sphere_h.ptr));
         checkCuda(cudaGetLastError(), "k_hb_hnb launch");
         checkCuda(cudaStreamSynchronize(impl.stream), "hnb write sync");
         if (hd_log) fmt::print(stderr, "HBDEV hnb_total {}\n", total);
@@ -2910,7 +2929,7 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
         impl.d_atom_types.ptr,
         m_cn_pair_cutoff_factor,  // cutoff_factor (Task #10: tunable)
         2.0 * m_cn_pair_skin_bohr, // K1 (Oct 2026): Verlet skin, 0 = legacy list
-        impl.d_cn_pair_counter.ptr);
+        impl.d_cn_pair_counter.ptr LIST_SPHERES(listSpheres(impl, N)));
     checkCuda(cudaStreamSynchronize(impl.stream), "k_generate_cn_pairs_count sync");
 
     // Download count
@@ -2949,7 +2968,7 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
         impl.d_cn_pair_counter.ptr,
         impl.d_cn_idx_i.ptr,
         impl.d_cn_idx_j.ptr,
-        impl.d_cn_rcov_sum.ptr);
+        impl.d_cn_rcov_sum.ptr LIST_SPHERES(impl.pbc_active ? nullptr : impl.d_sphere.ptr));
     checkCuda(cudaStreamSynchronize(impl.stream), "k_generate_cn_pairs_write sync");
 
     m_cn_pairs_on_gpu = true;
@@ -3423,8 +3442,13 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
 
     // Pass 1: count surviving pairs per row i.
     if (rows_build) {
+#ifdef USE_SYCL
+        k_disp_rows_sycl<<<(N + 7) / 8, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+            impl.d_atom_types.ptr, cutoff_sq, impl.d_disp_pair_counter.ptr, nullptr, nullptr, nullptr, listSpheres(impl, N));
+#else
         k_disp_rows_count<<<N, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             impl.d_atom_types.ptr, cutoff_sq, impl.d_disp_pair_counter.ptr);
+#endif
         checkCuda(cudaGetLastError(), "k_disp_rows_count launch");
     } else {
     cudaMemsetAsync(impl.d_disp_pair_counter.ptr, 0, sizeof(int) * N, impl.stream);
@@ -3521,8 +3545,14 @@ void FFWorkspaceGPU::generateDispersionPairListOnGPU(
         k_disp_atom_zeta<<<(N + 255) / 256, 256, 0, impl.stream>>>(N, impl.d_atom_types.ptr, impl.d_topo_q.ptr,
             impl.d_zeta_zeff.ptr, impl.d_zeta_c.ptr, impl.d_disp_zeta_atom.ptr);
         if (compact)   // GA2: same pairs and order, (i, j) only
+#ifdef USE_SYCL
+            k_disp_rows_sycl<<<(N + 7) / 8, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+                impl.d_atom_types.ptr, cutoff_sq, nullptr, impl.d_disp_row_off.ptr, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr,
+                impl.pbc_active ? nullptr : impl.d_sphere.ptr);
+#else
             launch_disp_rows_build_idx(impl.stream, N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
                 impl.d_atom_types.ptr, cutoff_sq, impl.d_disp_row_off.ptr, impl.disp.idx_i.ptr, impl.disp.idx_j.ptr);
+#endif
         else
         k_disp_rows_build<<<N, 256, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_atom_types.ptr, cutoff_sq,
@@ -3784,7 +3814,7 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
         checkCuda(cudaGetLastError(), "k_rep_pairs_cells count launch");
     } else if (rows_build) {
         k_rep_rows_count<<<kListRowPerWarp ? (N + 7) / 8 : N, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
-            cutoff_sq, t, impl.d_rep_counter.ptr);
+            cutoff_sq, t, impl.d_rep_counter.ptr LIST_SPHERES(listSpheres(impl, N)));
         checkCuda(cudaGetLastError(), "k_rep_rows_count launch");
     } else {
     cudaMemsetAsync(impl.d_rep_counter.ptr, 0, sizeof(int) * N, impl.stream);
@@ -3816,7 +3846,8 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
         else
         k_rep_rows_build<<<kListRowPerWarp ? (N + 7) / 8 : N, 256, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_atom_types.ptr,
-            cutoff_sq, t, impl.d_rep_row_off.ptr, nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr, nb.r_cut.ptr);
+            cutoff_sq, t, impl.d_rep_row_off.ptr, nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr, nb.r_cut.ptr
+            LIST_SPHERES(impl.pbc_active ? nullptr : impl.d_sphere.ptr));
         checkCuda(cudaGetLastError(), "k_rep_rows_build launch");
         checkCuda(cudaStreamSynchronize(impl.stream), "k_rep_rows_build sync");
         listHashRep(impl, h_count);

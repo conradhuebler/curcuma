@@ -27,25 +27,28 @@ __global__ void k_eeq_build_matrix_f32_tiles_sycl(int, const double*, const doub
 template <bool SHORT, typename R = float>
 __global__ void k_eeq_matvec_f32_tiles_sycl(int, const R*, const double*, double*, long long);
 
-__global__ void k_generate_cn_pairs_count_sycl(int, const double*, const double*, const double*, const int*, double, double, int*);
+__global__ void k_generate_cn_pairs_count_sycl(int, const double*, const double*, const double*, const int*, double, double, int*,
+                                               const float4*);
 __global__ void k_generate_cn_pairs_write_sycl(int, const double*, const double*, const double*, const int*, double, double, int*,
-                                               int*, int*, double*);
+                                               int*, int*, double*, const float4*);
 __global__ void k_hbonds_sycl(int, const int*, const int*, const int*, const int*, const int*, const double*, const
     double*, const double*, const double*, const double*, const double*, const double*, const double*, const int*, const
     int*, const int*, const int*, const int*, const int*, const int*, const int*, const double*, const double*, const
     double*, const double*, double*, double*, double*);
 __global__ void k_hb_ab_pairs_sycl(int, const double*, const double*, const double*, const double*, const double*, const char*,
-                                   double, int, int*, int*, int*);
-__global__ void k_rep_rows_count_sycl(int, const double*, const double*, const double*, double, RepDevTables, int*);
+                                   double, int, int*, int*, int*, const float4*);
+__global__ void k_rep_rows_count_sycl(int, const double*, const double*, const double*, double, RepDevTables, int*, const float4*);
 __global__ void k_rep_rows_build_sycl(int, const double*, const double*, const double*, const int*, double, RepDevTables, const int*,
-                                      int*, int*, double*, double*, double*);
+                                      int*, int*, double*, double*, double*, const float4*);
+__global__ void k_disp_rows_sycl(int, const double*, const double*, const double*, const int*, double, int*, const int*, int*, int*,
+                                 const float4*);
 template <bool SHORT>
 __global__ void k_eeq_matvec_free_tiles_f32_sycl(int, const double*, const double*, const double*, const double*, const double*,
                                                  double, const double*, double*, long long);
 __global__ void k_eeq_matvec_free_tiles_sycl(int, int, const double*, const double*, const double*, const double*, const double*,
                                              double, const double*, double*, long long);
 __global__ void k_eeq_free_reduce_sycl(int, int, const double*, double*);
-__global__ void k_li_spheres_sycl(int, const float4*, float4*);
+__global__ void k_spheres_sycl(int, const int*, const double*, const double*, const double*, float4*);
 __global__ void k_li_neighbours_sycl(int, const double*, const double*, const double*, const float4*, const float4*,
                                      const unsigned int*, double, double, int, int*, int*, int*);
 __global__ void k_li_blocks_f32_sycl(int, const int*, int, const double*, const double*, const double*, const int*, int,

@@ -4092,7 +4092,7 @@ static void liBuildF32(EEQSolverGPUImpl& impl, int N, const double* cx, const do
         cudaMemsetAsync(P.li_fail.ptr, 0, sizeof(int), P.stream);
         checkCudaEEQ(cudaMemcpyAsync(P.li_rowptr.ptr, rowptr.data(), (N + 1) * sizeof(int), cudaMemcpyHostToDevice, P.stream), "H2D li rowptr helper");
         k_li_pack_f<<<(N + 255) / 256, 256, 0, P.stream>>>(N, P.x.ptr, P.y.ptr, P.z.ptr, P.li_xf.ptr, P.li_maxabs.ptr);
-        k_li_spheres_sycl<<<(N + 255) / 256, 256, 0, P.stream>>>(N, P.li_xf.ptr, P.li_sphere.ptr);
+        k_spheres_sycl<<<(N + 255) / 256, 256, 0, P.stream>>>(N, nullptr, P.x.ptr, P.y.ptr, P.z.ptr, P.li_sphere.ptr);
         k_li_neighbours_sycl<<<(N + 7) / 8, 256, 0, P.stream>>>(N, P.x.ptr, P.y.ptr, P.z.ptr, P.li_xf.ptr, P.li_sphere.ptr, P.li_maxabs.ptr,
             E2, R2, cap, P.li_nblk.ptr, P.li_nkeep.ptr, P.li_list.ptr);
         liLaunchF32(P.stream, N, cut[h + 1], cut[h + 2], nblk, smem, order[h + 1], P.li_atoms, P.x.ptr, P.y.ptr, P.z.ptr, P.li_list.ptr, cap,
@@ -4170,7 +4170,7 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
     const bool li_f32 = li_f32_wanted && !impl.m_li_no_f32 && impl.fp32_matrix && (impl.free_mode != 0 || impl.tile_N != 0) && impl.split_N == 0;
     if (li_f32) {
         if (impl.d_li_sphere.n < (N + 31) / 32) impl.d_li_sphere.alloc((N + 31) / 32);
-        k_li_spheres_sycl<<<(N + 255) / 256, 256, 0, s>>>(N, impl.d_li_xf.ptr, impl.d_li_sphere.ptr);
+        k_spheres_sycl<<<(N + 255) / 256, 256, 0, s>>>(N, nullptr, cx, cy, cz, impl.d_li_sphere.ptr);
         for (bool again = true; again;) {
             impl.d_li_list.ensure(static_cast<size_t>(N) * impl.li_list_cap);
             k_li_neighbours_sycl<<<(N + 7) / 8, 256, 0, s>>>(N, cx, cy, cz, impl.d_li_xf.ptr, impl.d_li_sphere.ptr, impl.d_li_maxabs.ptr,

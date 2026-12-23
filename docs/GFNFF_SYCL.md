@@ -84,10 +84,10 @@ up to 7e-5 Eh after 1100 steps (a repeat on one card is identical).
 
 | Atoms | one B70 | two B70 | n | host memory |
 |---|---|---|---|---|
-| 7320 (polymer in water) | 7.1 ms | 7.3 ms | 2 / 1 | 0.7 GB |
-| 20736 | 40 ms | 27 ms | 1 | 4.5 GB |
-| 41472 | 124 ms | 78 ms | 1 | 12 GB |
-| 77760 | 0.30 s | 0.22 s | 1 | 33 GB |
+| 7320 (polymer in water) | 7.1-7.3 ms | 7.1-7.3 ms | 4 / 3 | 0.7 GB |
+| 20736 | 40 ms | 26 ms | 2 | 4.5 GB |
+| 41472 | 115-116 ms | 72 ms | 2 | 12 GB |
+| 77760 | 0.30 s | 0.16 s | 1 | 33 GB |
 
 At 7320 atoms the second card neither helps nor costs, at 20736 it already saves 30 %. At 77760 atoms the
 host memory is the next limit on this machine (59 GB). Never run two of this size at once: on Dec 23 that exhausted it. First
@@ -104,7 +104,7 @@ Local inverse (`k_li_blocks_f32_sycl`, `liBuildF32`): build at 41472 atoms 78 ->
 
 - Blocks in FP32, one sub-group per atom without a work-group barrier: 78 -> 69 ms. G is only a preconditioner, the solution is
   checked with the FP64 product. If a pivot is not positive in FP32, the blocks are built in FP64 from then on.
-- Neighbours from an own kernel (`k_li_neighbours_sycl`: spheres around 32 atoms first, the FP64 test decides) instead of all
+- Neighbours from an own kernel (`k_li_neighbours_sycl`: spheres first, see "List rebuild at large N"; the FP64 test decides) instead of all
   atoms per block: 69 -> 29 ms, and the count 5.2 -> 0.5 ms.
 - Classes of block size in steps of 8 atoms, group size with the least local memory per block: 29 -> 27 ms.
 - Two cards: atoms split by the sum of n^2; the second card searches its neighbours itself. It is still busy with D4 when the
@@ -114,7 +114,25 @@ Local inverse (`k_li_blocks_f32_sycl`, `liBuildF32`): build at 41472 atoms 78 ->
 faults (20736 atoms, same energies). Only used with the FP32 product without a stored matrix or with the tile split; otherwise the
 kernels of the CUDA port run.
 
-What limits now: the repulsion list (count 10 and write 13 ms per rebuild at 41472 atoms), only on the first card.
+List rebuild at large N (no cell): every pair list first tests spheres around 32 consecutive atoms (`k_spheres_sycl`, `xe_near`) in
+FP32 with a margin, then only the atoms of near blocks with the former FP64 test. Same lists in the same order. The gain needs
+atoms that are close in the file to be close in space, as in the polymers and water boxes measured; otherwise no block is left out.
+
+| List, 41472 atoms, one card | before | now, per rebuild |
+|---|---|---|
+| Repulsion, count and write | 10.1 + 12.7 ms | 1.1 + 2.5 ms |
+| CN pairs, count and write | 10.4 + 12.2 ms | 1.0 + 1.1 ms |
+| D4 pairs, count and write (also one sub-group per row, `k_disp_rows_sycl`) | 12.3 + 22.3 ms | 9.9 ms together |
+| Donor-acceptor pairs | 3.9 ms | 0.28 ms |
+| Hydrogens near donors and acceptors, per pass | 3.9 ms | 0.33 ms |
+
+MD step at 41472 atoms 124 -> 115 ms on one card and 78 -> 72 on two; unchanged at 7320 atoms. The lists are still built on the
+first card only, a split would now save about 2 ms per rebuild for the repulsion. Checked against the state before: checksums of
+the hydrogen-bond, repulsion and D4 lists, number of CN pairs and the final MD state file identical for ten systems without a cell
+(up to 41472 atoms, one of them 50000 A away from the origin) and one with a cell, cell lists on and off.
+
+What limits now at 41472 atoms (kernel times, one card, per step): Coulomb 31, EEQ products 24 + 9, D4 18, hydrogen bonds 8,
+repulsion 6 ms.
 
 Traps of the split: (1) submitting a copy between two cards blocks the caller while the helper's kernels run (SYCL host
 task in the queue), so the first card must be started before the copies back, otherwise the cards take turns; (2) copies *from* the first card run on its only
@@ -224,6 +242,7 @@ throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same b
 | Hydrogen bonds: forces of equal atoms summed in the warp before the atomic (`add_grad_shared`) | 23.1 -> 13.0 ms at 41472 atoms | yes | `k_hbonds`; **try first** |
 | Hydrogen bonds: roots, exponentials and reciprocals once for energy and gradient | 13.0 -> 8.0 ms at 41472 atoms | no, rounding | `k_hbonds`, cases 1 and 2 |
 | Hydrogen-bond detection without a cell: list of hydrogens near each atom instead of all of them per pair | 15.7 -> 3.1 ms at 41472 atoms | yes | `k_hb_hnb` needs the distance test without a cell, then `k_hb_detect_pbc` |
+| Pair lists without a cell: spheres around 32 consecutive atoms before the pair test (`xe_near`) | repulsion 23 -> 3.5, CN 23 -> 2.1 ms per rebuild at 41472 atoms | yes | `k_rep_rows_*` (used there only with a cell), `k_generate_cn_pairs_*`, `k_disp_rows_*`, `k_hb_ab_pairs`; **try first** at large N |
 | Local inverse: neighbour list from an own kernel with spheres around 32 atoms, not a search over all atoms per block | 69 -> 29 ms per build at 41472 atoms | yes (same list) | `k_li_count` writes the list, `k_li_blocks` reads it; **try first** at large N |
 | Local inverse: blocks in FP32, one warp per atom | 78 -> 69 ms at 41472 atoms | no, preconditioner only | `k_li_blocks`; gain depends on the FP64 rate |
 | Local inverse: threads per block | 7.4 -> 5.9 ms per build | yes | CUDA: measure with `-gfnff.dev_li_threads`; ROCm: `LI_THREADS_HIP` |

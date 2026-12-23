@@ -797,20 +797,47 @@ __global__ void k_li_csr_spmv_sycl(int nrows, const int* __restrict__ rp, const 
     if (subtract) y[i] -= s; else y[i] = s;
 }
 
-/// Sphere (centre, radius) around 32 consecutive atoms for the search below; one sub-group per sphere.
-__global__ void k_li_spheres_sycl(int N, const float4* __restrict__ xf, float4* __restrict__ sphere)
+/// Spheres (centre, radius) around 32 consecutive atoms, or around the atoms of 32 consecutive entries of list; one sub-group
+/// per sphere. Differences to the centre are formed in FP64, so the radius only needs a relative margin. A partner search
+/// over spheres first (xe_near) leaves out blocks that are certainly too far; it never decides a pair. Claude Generated (Dec 2026).
+__global__ void k_spheres_sycl(int n, const int* __restrict__ list, const double* __restrict__ cx, const double* __restrict__ cy,
+                               const double* __restrict__ cz, float4* __restrict__ sphere)
 {
-    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5, nb = (N + 31) / 32;
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5, nb = (n + 31) / 32;
     const auto sg = syclrt::tw::get_sub_group();
     for (int b = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; b < nb; b += warps) {
-        const float4 p = xf[std::min(32 * b + lane, N - 1)];
-        const auto mid = [&](float v) {
-            return 0.5f * (sycl::reduce_over_group(sg, v, sycl::minimum<float>()) + sycl::reduce_over_group(sg, v, sycl::maximum<float>()));
+        const int p = std::min(32 * b + lane, n - 1), a = list ? list[p] : p;
+        const auto mid = [&](double v) {
+            return static_cast<float>(0.5 * (sycl::reduce_over_group(sg, v, sycl::minimum<double>()) + sycl::reduce_over_group(sg, v, sycl::maximum<double>())));
         };
-        const float x = mid(p.x), y = mid(p.y), z = mid(p.z);
-        const float r2 = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y) + (p.z - z) * (p.z - z);
-        const float r = sqrtf(sycl::reduce_over_group(sg, r2, sycl::maximum<float>()));
+        const float x = mid(cx[a]), y = mid(cy[a]), z = mid(cz[a]);
+        const float dx = static_cast<float>(cx[a] - x), dy = static_cast<float>(cy[a] - y), dz = static_cast<float>(cz[a] - z);
+        const float r = sqrtf(sycl::reduce_over_group(sg, dx * dx + dy * dy + dz * dz, sycl::maximum<float>())) * (1.f + 1e-5f);
         if (lane == 0) sphere[b] = make_float4(x, y, z, r);
+    }
+}
+
+/// Calls f(p, valid) for the positions p = first .. n - 1 that may lie within radius of (x, y, z): 32 consecutive ones at a time in
+/// ascending order, one per lane, valid = p in range. Without spheres (nullptr, with a cell) every position is visited.
+template <typename F>
+__device__ __forceinline__ void xe_near(int n, int first, double x, double y, double z, double radius, const float4* sphere, F&& f)
+{
+    const int lane = threadIdx.x & 31, nb = (n + 31) / 32;
+    // FP32 with a margin for the rounding of the position (6e-8 of each coordinate) and of the distance
+    const float xf = static_cast<float>(x), yf = static_cast<float>(y), zf = static_cast<float>(z);
+    const float r = static_cast<float>(radius) * (1.f + 1e-5f) + 1.5e-7f * (fabsf(xf) + fabsf(yf) + fabsf(zf));
+    for (int b0 = first / 32; b0 < nb; b0 += 32) {
+        const int b = b0 + lane;
+        bool near = b < nb;
+        if (near && sphere) {
+            const float4 c = sphere[b];
+            const float dx = xf - c.x, dy = yf - c.y, dz = zf - c.z, d = r + c.w;
+            near = !(dx * dx + dy * dy + dz * dz > d * d);
+        }
+        for (unsigned m = __ballot_sync(0xffffffffu, near); m; m &= m - 1u) {
+            const int p = 32 * (b0 + static_cast<int>(sycl::ctz(m))) + lane;
+            f(p, p >= first && p < n);
+        }
     }
 }
 
@@ -822,39 +849,30 @@ __global__ void k_li_neighbours_sycl(int N, const double* __restrict__ cx, const
                                      const unsigned int* __restrict__ maxabs, double E2, double R2, int cap,
                                      int* __restrict__ nblk, int* __restrict__ nkeep, int* __restrict__ list)
 {
-    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5, nb = (N + 31) / 32;
-    const float E2f = li_prefilter_bound(E2, maxabs), reach = sqrtf(E2f) * (1.f + 1e-5f) + 1e-6f * __uint_as_float(*maxabs);
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
+    const float E2f = li_prefilter_bound(E2, maxabs);
+    const double radius = sqrt(E2);
     for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
         const float4 pi = xf[i];
         int n = 0, k = 1;
-        for (int b0 = 0; b0 < nb; b0 += 32) {
-            const int b = b0 + lane;
-            bool near = false;
-            if (b < nb) {
-                const float4 c = sphere[b];
-                const float fx = pi.x - c.x, fy = pi.y - c.y, fz = pi.z - c.z, d = reach + c.w * (1.f + 1e-5f);
-                near = fx * fx + fy * fy + fz * fz <= d * d;
-            }
-            for (unsigned m = __ballot_sync(0xffffffffu, near); m; m &= m - 1u) {
-                const int j = 32 * (b0 + static_cast<int>(sycl::ctz(m))) + lane;
-                bool in = false, kept = false;
-                if (j < N && j != i) {
-                    const float4 pj = xf[j];
-                    const float fx = pi.x - pj.x, fy = pi.y - pj.y, fz = pi.z - pj.z;
-                    if (fx * fx + fy * fy + fz * fz <= E2f) {
-                        const double r2 = li_r2(cx, cy, cz, i, j);
-                        in = r2 <= E2;
-                        kept = r2 <= R2;
-                    }
+        xe_near(N, 0, cx[i], cy[i], cz[i], radius, sphere, [&](int j, bool valid) {
+            bool in = false, kept = false;
+            if (valid && j != i) {
+                const float4 pj = xf[j];
+                const float fx = pi.x - pj.x, fy = pi.y - pj.y, fz = pi.z - pj.z;
+                if (fx * fx + fy * fy + fz * fz <= E2f) {
+                    const double r2 = li_r2(cx, cy, cz, i, j);
+                    in = r2 <= E2;
+                    kept = r2 <= R2;
                 }
-                const unsigned h = __ballot_sync(0xffffffffu, in);
-                if (!h) continue;
-                const int p = n + __popc(h & ((1u << lane) - 1u));
-                if (in && p < cap) list[static_cast<size_t>(i) * cap + p] = (j << 1) | (kept ? 1 : 0);
-                n += __popc(h);
-                k += __popc(__ballot_sync(0xffffffffu, kept));
             }
-        }
+            const unsigned h = __ballot_sync(0xffffffffu, in);
+            if (!h) return;
+            const int p = n + __popc(h & ((1u << lane) - 1u));
+            if (in && p < cap) list[static_cast<size_t>(i) * cap + p] = (j << 1) | (kept ? 1 : 0);
+            n += __popc(h);
+            k += __popc(__ballot_sync(0xffffffffu, kept));
+        });
         if (lane == 0) { nblk[i] = n + 1; nkeep[i] = k; }
     }
 }
@@ -1031,7 +1049,7 @@ __device__ __forceinline__ bool xe_cn_pair(double r2, double cut)
 template <bool WRITE>
 __device__ __forceinline__ void xe_cn_pairs(int N, const double* cx, const double* cy, const double* cz, const int* atom_types,
                                             double cutoff_factor, double extra_bohr, int* d_counter, int* idx_i, int* idx_j,
-                                            double* rcov_sum)
+                                            double* rcov_sum, const float4* sphere)
 {
     constexpr double CN_RCOV_SCALE = 4.0 / 3.0;
     const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
@@ -1046,11 +1064,10 @@ __device__ __forceinline__ void xe_cn_pairs(int N, const double* cx, const doubl
         if (zi < 1 || zi > 86) continue;
         const double xi = cx[i], yi = cy[i], zic = cz[i], ri = rcov[zi - 1] * CN_RCOV_SCALE;
         const double far = cutoff_factor * (ri + rmax) + extra_bohr, far2 = far * far * (1.0 + 1e-9);
-        for (int j0 = i + 1; j0 < N; j0 += 32) {
-            const int j = j0 + lane;
+        xe_near(N, i + 1, xi, yi, zic, far, sphere, [&](int j, bool valid) {
             bool in = false;
             double rs = 0.0;
-            if (j < N) {
+            if (valid) {
                 double dx = xi - cx[j], dy = yi - cy[j], dz = zic - cz[j];
                 if (pbc) applyMIC(dx, dy, dz);
                 const double r2 = dx * dx + dy * dy + dz * dz;
@@ -1063,13 +1080,13 @@ __device__ __forceinline__ void xe_cn_pairs(int N, const double* cx, const doubl
                     }
                 }
             }
-            if (!WRITE) { total += in; continue; }
+            if (!WRITE) { total += in; return; }
             const unsigned m = __ballot_sync(0xffffffffu, in);
-            if (!m) continue;
+            if (!m) return;
             int pos = lane == 0 ? atomicAdd(d_counter, __popc(m)) : 0;
             pos = sycl::group_broadcast(syclrt::tw::get_sub_group(), pos, 0) + __popc(m & ((1u << lane) - 1u));
             if (in) { idx_i[pos] = i; idx_j[pos] = j; rcov_sum[pos] = rs; }
-        }
+        });
     }
     if (!WRITE) {
         total = sycl::reduce_over_group(syclrt::tw::get_sub_group(), total, sycl::plus<int>());
@@ -1078,41 +1095,42 @@ __device__ __forceinline__ void xe_cn_pairs(int N, const double* cx, const doubl
 }
 
 __global__ void k_generate_cn_pairs_count_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy,
-    const double* __restrict__ cz, const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr, int* d_count)
+    const double* __restrict__ cz, const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr, int* d_count,
+    const float4* __restrict__ sphere)
 {
-    xe_cn_pairs<false>(N, cx, cy, cz, atom_types, cutoff_factor, extra_bohr, d_count, nullptr, nullptr, nullptr);
+    xe_cn_pairs<false>(N, cx, cy, cz, atom_types, cutoff_factor, extra_bohr, d_count, nullptr, nullptr, nullptr, sphere);
 }
 
 __global__ void k_generate_cn_pairs_write_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy,
     const double* __restrict__ cz, const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr, int* d_counter,
-    int* idx_i, int* idx_j, double* rcov_sum)
+    int* idx_i, int* idx_j, double* rcov_sum, const float4* __restrict__ sphere)
 {
-    xe_cn_pairs<true>(N, cx, cy, cz, atom_types, cutoff_factor, extra_bohr, d_counter, idx_i, idx_j, rcov_sum);
+    xe_cn_pairs<true>(N, cx, cy, cz, atom_types, cutoff_factor, extra_bohr, d_counter, idx_i, idx_j, rcov_sum, sphere);
 }
 
 __global__ void k_hb_ab_pairs_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     const double* __restrict__ bas, const double* __restrict__ aci, const char* __restrict__ ab_ok, double thr1, int cap,
-    int* d_counter, int* ab_i, int* ab_j)
+    int* d_counter, int* ab_i, int* ab_j, const float4* __restrict__ sphere)
 {
     const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
     const bool pbc = d_has_pbc_dg.get() != 0;
+    const double radius = sqrt(thr1);
     for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
         if (!ab_ok[i]) continue;
         const double xi = cx[i], yi = cy[i], zi = cz[i], bi = bas[i], ai = aci[i];
-        for (int j0 = i + 1; j0 < N; j0 += 32) {
-            const int j = j0 + lane;
+        xe_near(N, i + 1, xi, yi, zi, radius, sphere, [&](int j, bool valid) {
             bool in = false;
-            if (j < N && ab_ok[j]) {
+            if (valid && ab_ok[j]) {
                 double dx = xi - cx[j], dy = yi - cy[j], dz = zi - cz[j];
                 if (pbc) applyMIC(dx, dy, dz);
                 in = !(dx * dx + dy * dy + dz * dz > thr1) && !(bi * aci[j] < 1e-6 && bas[j] * ai < 1e-6);
             }
             const unsigned m = __ballot_sync(0xffffffffu, in);
-            if (!m) continue;
+            if (!m) return;
             int pos = lane == 0 ? atomicAdd(d_counter, __popc(m)) : 0;
             pos = sycl::group_broadcast(syclrt::tw::get_sub_group(), pos, 0) + __popc(m & ((1u << lane) - 1u));
             if (in && pos < cap) { ab_i[pos] = i; ab_j[pos] = j; }
-        }
+        });
     }
 }
 
@@ -1121,22 +1139,22 @@ __global__ void k_hb_ab_pairs_sycl(int N, const double* __restrict__ cx, const d
 /// superset of the hydrogens with r^2 <= thr2, k_hb_detect_pbc applies the double test. Claude Generated (Dec 2026).
 __global__ void k_hb_hnb_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     const char* __restrict__ ab_ok, const int* __restrict__ hyd_list, int n_hyd, double thr2,
-    int* __restrict__ count, const int* __restrict__ off, int* __restrict__ out)
+    int* __restrict__ count, const int* __restrict__ off, int* __restrict__ out, const float4* __restrict__ sphere)
 {
     const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
     const bool pbc = d_has_pbc_dg.get() != 0;
     const DispRowCell fc = dispRowCell();
     const float thr_hi = static_cast<float>(thr2) * 1.0001f;
+    const double radius = sqrt(1.0002 * thr2);   // spheres around the hydrogens in the order of hyd_list
     for (int a = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; a < N; a += warps) {
         int c = 0;
         if (ab_ok[a]) {
             const double xa = cx[a], ya = cy[a], za = cz[a];
             const int base = count ? 0 : off[a];
-            for (int h0 = 0; h0 < n_hyd; h0 += 32) {
-                const int hq = h0 + lane;
+            xe_near(n_hyd, 0, xa, ya, za, radius, sphere, [&](int hq, bool valid) {
                 int H = -1;
                 bool keep = false;
-                if (hq < n_hyd) {
+                if (valid) {
                     H = hyd_list[hq];
                     keep = true;
                     if (!pbc || fc.ok) {
@@ -1148,7 +1166,7 @@ __global__ void k_hb_hnb_sycl(int N, const double* __restrict__ cx, const double
                 const unsigned m = __ballot_sync(0xffffffffu, keep);
                 if (keep && !count) out[base + c + __popc(m & ((1u << lane) - 1u))] = H;
                 c += __popc(m);
-            }
+            });
         }
         if (count && lane == 0) count[a] = c;
     }
@@ -1318,21 +1336,24 @@ __device__ __forceinline__ bool xe_rep_pair(int N, int i, int j, double xi, doub
 }
 
 __global__ void k_rep_rows_count_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy,
-    const double* __restrict__ cz, double cutoff_sq, RepDevTables t, int* __restrict__ row_count)
+    const double* __restrict__ cz, double cutoff_sq, RepDevTables t, int* __restrict__ row_count,
+    const float4* __restrict__ sphere)
 {
     const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
     const bool pbc = d_has_pbc_dg.get() != 0;
     const DispRowCell fc = dispRowCell();
     const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    const double radius = sqrt(cutoff_sq);
     for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
         const double xi = cx[i], yi = cy[i], zi = cz[i];
         const int kb = xe_key_lower(t.bond_keys, t.n_bond_keys, static_cast<long long>(i) * N);
         const int ke = xe_key_lower(t.bond_keys, t.n_bond_keys, static_cast<long long>(i + 1) * N);
         int c = 0;
         if (t.valid[i])
-            for (int j = i + 1 + lane; j < N; j += 32)
-                c += pbc ? repRowPairWanted(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi)
-                         : xe_rep_pair(N, i, j, xi, yi, zi, cx, cy, cz, cutoff_sq, t, kb, ke);
+            xe_near(N, i + 1, xi, yi, zi, radius, sphere, [&](int j, bool valid) {
+                c += valid && (pbc ? repRowPairWanted(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi)
+                                   : xe_rep_pair(N, i, j, xi, yi, zi, cx, cy, cz, cutoff_sq, t, kb, ke));
+            });
         c = sycl::reduce_over_group(syclrt::tw::get_sub_group(), c, sycl::plus<int>());
         if (lane == 0) row_count[i] = c;
     }
@@ -1341,12 +1362,13 @@ __global__ void k_rep_rows_count_sycl(int N, const double* __restrict__ cx, cons
 /// k_rep_rows_build: the same list in the same order, pair values in the same statements.
 __global__ void k_rep_rows_build_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     const int* __restrict__ atom_types, double cutoff_sq, RepDevTables t, const int* __restrict__ row_off,
-    int* out_i, int* out_j, double* out_alpha, double* out_repab, double* out_rcut)
+    int* out_i, int* out_j, double* out_alpha, double* out_repab, double* out_rcut, const float4* __restrict__ sphere)
 {
     const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
     const bool pbc = d_has_pbc_dg.get() != 0;
     const DispRowCell fc = dispRowCell();
     const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    const double radius = sqrt(cutoff_sq);
     for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
         if (!t.valid[i]) continue;
         const double xi = cx[i], yi = cy[i], zic = cz[i];
@@ -1354,9 +1376,8 @@ __global__ void k_rep_rows_build_sycl(int N, const double* __restrict__ cx, cons
         const int kb = xe_key_lower(t.bond_keys, t.n_bond_keys, static_cast<long long>(i) * N);
         const int ke = xe_key_lower(t.bond_keys, t.n_bond_keys, static_cast<long long>(i + 1) * N);
         int base = row_off[i];
-        for (int j0 = i + 1; j0 < N; j0 += 32) {
-            const int j = j0 + lane;
-            const bool in = j < N && (pbc ? repRowPairWanted(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi)
+        xe_near(N, i + 1, xi, yi, zic, radius, sphere, [&](int j, bool valid) {
+            const bool in = valid && (pbc ? repRowPairWanted(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi)
                                           : xe_rep_pair(N, i, j, xi, yi, zic, cx, cy, cz, cutoff_sq, t, kb, ke));
             const unsigned m = __ballot_sync(0xffffffffu, in);
             if (in) {
@@ -1381,6 +1402,40 @@ __global__ void k_rep_rows_build_sycl(int N, const double* __restrict__ cx, cons
                 out_rcut[slot] = t.r_cut;
             }
             base += __popc(m);
+        });
+    }
+}
+
+/// D4 pair list as k_disp_rows_count (row_count set) and k_disp_rows_build_idx (row_off, out_i, out_j set), one sub-group per row i:
+/// same pairs in the same order. Without a cell the blocks of partners are chosen by their spheres. Claude Generated (Dec 2026).
+__global__ void k_disp_rows_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_sq, int* __restrict__ row_count, const int* __restrict__ row_off,
+    int* __restrict__ out_i, int* __restrict__ out_j, const float4* __restrict__ sphere)
+{
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
+    const DispRowCell fc = dispRowCell();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    const double radius = sqrt(cutoff_sq);
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+        const int zi = atom_types[i];
+        int c = 0;
+        if (zi >= 1 && zi <= D4_MAX_ELEM) {
+            const int base = row_count ? 0 : row_off[i];
+            xe_near(N, i + 1, cx[i], cy[i], cz[i], radius, sphere, [&](int j, bool valid) {
+                const bool in = valid && dispRowPairIn(cx, cy, cz, atom_types, i, j, cutoff_sq, fc, cut_lo, cut_hi);
+                if (row_count) { c += in; return; }
+                const unsigned m = __ballot_sync(0xffffffffu, in);
+                if (in) {
+                    const int slot = base + c + __popc(m & ((1u << lane) - 1u));
+                    out_i[slot] = i;
+                    out_j[slot] = j;
+                }
+                c += __popc(m);
+            });
+        }
+        if (row_count) {
+            c = sycl::reduce_over_group(syclrt::tw::get_sub_group(), c, sycl::plus<int>());
+            if (lane == 0) row_count[i] = c;
         }
     }
 }
