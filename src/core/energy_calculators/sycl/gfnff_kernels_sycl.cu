@@ -17,18 +17,27 @@
 /// 1/x for x in the FP32 range: FP32 estimate and one third-order step (relative error of the order of 1e-16).
 __device__ __forceinline__ double xe_rcp(double x)
 {
-    if (!(x > 1e-30 && x < 1e30)) return 1.0 / x;
-    const double y = static_cast<double>(sycl::native::recip(static_cast<float>(x)));
+    const float f = static_cast<float>(x);
+    if (!(f > 1e-30f && f < 1e30f)) return 1.0 / x;
+    const double y = static_cast<double>(sycl::native::recip(f));
     const double e = fma(-x, y, 1.0);
     return fma(y, fma(e, e, e), y);
 }
 
-/// Same integer as fix_incr() with one comparison in the common case |v| < 64.
-__device__ __forceinline__ unsigned long long xe_fix(double v)
+/// llrint(v * 2^52) for |v| < 0.5 with one addition: v + 1.5 lies in [1, 2), where the last mantissa bit is 2^-52, so the
+/// addition rounds to the same integer (ties to even as well) and the mantissa holds it. Claude Generated (Dec 2026).
+static_assert(GFNFF_FIX_FORCE == 0x1p52, "xe_fix_half reads the mantissa at the scale 2^52");
+__device__ __forceinline__ unsigned long long xe_fix_half(double v)
 {
-    if (fabs(v) < 64.0) return static_cast<unsigned long long>(llrint(v * GFNFF_FIX_FORCE));
-    return fix_incr(v, GFNFF_FIX_FORCE);
+    return static_cast<unsigned long long>(sycl::bit_cast<long long>(v + 1.5) - 0x3FF8000000000000ll);
 }
+
+/// Same integer as fix_incr() at the scale GFNFF_FIX_FORCE; small: the caller knows that |v| < 0.5.
+__device__ __forceinline__ unsigned long long xe_fix(double v, bool small)
+{
+    return small ? xe_fix_half(v) : fix_incr(v, GFNFF_FIX_FORCE);
+}
+__device__ __forceinline__ unsigned long long xe_fix(double v) { return xe_fix(v, fabs(v) < 0.5); }
 
 /// k_coulomb_tiles: far pairs (erf = 1) in the first loop, the near pairs of each atom are marked and evaluated afterwards,
 /// so that erf and exp run on filled SIMD lanes. Far forces on the j atoms: each sub-group (w) sums into its own column of
@@ -120,7 +129,23 @@ __global__ void k_coulomb_tiles_sycl(
     blockReduceAddEnergy(local_E, energy);
 }
 
-/// k_dispersion_compact_rows: data of atom i read once per row; dE/dr / r needs neither r nor a division by it.
+/// W and dgw reordered to [type][reference][atom] and [reference][atom] (dgw behind W; energy only: null, not written): the
+/// lanes of a sub-group read neighbouring atoms j, which are neighbours in memory in this order. Claude Generated (Dec 2026).
+__global__ void k_disp_soa_sycl(int N, int nt, const double* __restrict__ W, const double* __restrict__ dgw, double* __restrict__ soa)
+{
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= N) return;
+    for (int t = 0; t < nt; ++t)
+        for (int r = 0; r < D4_MAX_REF; ++r)
+            soa[static_cast<size_t>(t * D4_MAX_REF + r) * N + a] = W[(static_cast<size_t>(a) * nt + t) * D4_MAX_REF + r];
+    if (!dgw) return;
+    for (int r = 0; r < D4_MAX_REF; ++r)
+        soa[static_cast<size_t>(nt * D4_MAX_REF + r) * N + a] = dgw[static_cast<size_t>(a) * D4_MAX_REF + r];
+}
+
+/// k_dispersion_compact_rows with W = the tables of k_disp_soa_sycl: data of atom i read once per row; dE/dr / r needs neither r nor a division by it.
+/// FP64 arithmetic limits this kernel (atom tiles and data packed in blocks of four were slower): one reciprocal for both damping
+/// terms, one range test for the three force components, the energy rounded once per thread.
 template <bool GRAD>
 __global__ void k_dispersion_compact_rows_sycl(
     int N, const int* __restrict__ row_off, int n, const int* __restrict__ /*idx_i*/, const int* __restrict__ idx_j,
@@ -130,7 +155,10 @@ __global__ void k_dispersion_compact_rows_sycl(
     const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
     double* dEdcn, double* grad, double* energy)
 {
-    long long local_Efx = 0;
+    const double* dgj = W + static_cast<size_t>(nt * D4_MAX_REF) * N;
+    __shared__ int queue[8][64];   // 256 threads: one queue per sub-group
+    int* q = queue[threadIdx.x >> 5];
+    double local_E = 0.0;
     const int lane = threadIdx.x & 31;
     const int warps = (gridDim.x * blockDim.x) >> 5;
     const bool pbc = d_has_pbc_dg.get() != 0;
@@ -143,40 +171,65 @@ __global__ void k_dispersion_compact_rows_sycl(
         const int ti = atype_idx[i];
         const int nri = d_refn_const_dg.get()[atom_types[i] - 1];
         const double* Ai = A + static_cast<size_t>(i) * nt * D4_MAX_REF;
+        const double* Wi = W + static_cast<size_t>(ti * D4_MAX_REF) * N;   // W_j(r) = Wi[r N + j]
         double gi[D4_MAX_REF], dgi[D4_MAX_REF];
         for (int r = 0; r < D4_MAX_REF; ++r) {
             gi[r] = r < nri ? gw[i * D4_MAX_REF + r] : 0.0;
             dgi[r] = (GRAD && r < nri) ? dgw[i * D4_MAX_REF + r] : 0.0;
         }
         const int row_end = i + 1 < N ? row_off[i + 1] : n;
-        for (int tid = row_off[i] + lane; tid < row_end; tid += 32) {
-            const int j = idx_j[tid];
+        int tid = row_off[i] + lane, queued = 0;
+        for (;;) {
+            // the list reaches further than r_cut: collect 32 pairs within r_cut before the expensive part
+            while (queued < 32 && tid - lane < row_end) {
+                bool in = false;
+                int jt = -1;
+                if (tid < row_end) {
+                    jt = idx_j[tid];
+                    double dx = xi - cx[jt], dy = yi - cy[jt], dz = zi - cz[jt];
+                    if (pbc) applyMIC(dx, dy, dz);
+                    const double r2 = dx * dx + dy * dy + dz * dz;
+                    in = r2 <= rc2 && r2 >= 1e-20;
+                }
+                const unsigned m = __ballot_sync(0xffffffffu, in);
+                if (in) q[queued + __popc(m & ((1u << lane) - 1u))] = jt;
+                queued += __popc(m);
+                tid += 32;
+                __syncwarp();
+            }
+            if (queued == 0) break;
+            const int j = lane < queued ? q[lane] : -1;
+            const int behind = q[32 + lane];
+            __syncwarp();
+            q[lane] = behind;
+            __syncwarp();
+            queued = queued > 32 ? queued - 32 : 0;
+            if (j < 0) continue;
             double dx = xi - cx[j], dy = yi - cy[j], dz = zi - cz[j];
             if (pbc) applyMIC(dx, dy, dz);
             const double r2 = dx * dx + dy * dy + dz * dz;
-            if (r2 > rc2 || r2 < 1e-20) continue;
             const int tj = atype_idx[j];
             const int nrj = d_refn_const_dg.get()[atom_types[j] - 1];
             // C6 = sum_r g_i(r) W_j(r) with W_j(r) = sum_s C6ref(r, s) g_j(s): the row of W that dC6/dCN_i reads anyway
-            const double* Wji = W + (static_cast<size_t>(j) * nt + ti) * D4_MAX_REF;
             double c6 = 0.0, dji = 0.0, dij = 0.0;
             for (int r = 0; r < nri; ++r) {
-                const double v = Wji[r];
+                const double v = Wi[static_cast<size_t>(r) * N + j];
                 c6 += gi[r] * v;
                 if (GRAD) dij += dgi[r] * v;
             }
             if (GRAD) {
                 const double* Aij = Ai + tj * D4_MAX_REF;
-                for (int r = 0; r < nrj; ++r) dji += dgw[j * D4_MAX_REF + r] * Aij[r];
+                for (int r = 0; r < nrj; ++r) dji += dgj[static_cast<size_t>(r) * N + j] * Aij[r];
             }
             const int tp = ti * nt + tj;
             const double r42 = 2.0 * r4r2_tab[tp], r0s = r0sq_tab[tp], zeta = zsi * zeta_atom[j];
             const double r4 = r2 * r2, r6 = r4 * r2, r0_6 = r0s * r0s * r0s;
-            const double t6 = xe_rcp(r6 + r0_6), t8 = xe_rcp(r6 * r2 + r0_6 * r0s);
+            const double n6 = r6 + r0_6, n8 = r6 * r2 + r0_6 * r0s, p = xe_rcp(n6 * n8), t6 = p * n8, t8 = p * n6;
             const double disp = (t6 + r42 * t8) * zeta;
-            local_Efx += fix_round(-c6 * disp, GFNFF_FIX_ENERGY_DISP);
+            local_E -= c6 * disp;
             const double fac = c6 * zeta * (6.0 * r4 * t6 * t6 + 8.0 * r42 * r6 * t8 * t8);
-            const unsigned long long fx = xe_fix(fac * dx), fy = xe_fix(fac * dy), fz = xe_fix(fac * dz);
+            const bool small = fac * fac * r2 < 0.25;   // every component below 0.5
+            const unsigned long long fx = xe_fix(fac * dx, small), fy = xe_fix(fac * dy, small), fz = xe_fix(fac * dz, small);
             gi0 += fx; gi1 += fy; gi2 += fz;
             atomicAdd(gu + 3 * j, 0ull - fx);
             atomicAdd(gu + 3 * j + 1, 0ull - fy);
@@ -199,7 +252,7 @@ __global__ void k_dispersion_compact_rows_sycl(
             if (GRAD && dEdcn) atomicAdd(cu + i, ci);
         }
     }
-    blockReduceAddEnergyFix(local_Efx, energy);
+    blockReduceAddEnergyFix(fix_round(local_E, GFNFF_FIX_ENERGY_DISP), energy);
 }
 
 /// k_repulsion: E = repab exp(-alpha r^1.5) / r. If the 32 lanes hold pairs of one atom i (lists built row by row), its

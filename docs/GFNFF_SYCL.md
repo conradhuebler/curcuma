@@ -48,8 +48,8 @@ Wall time per MD step from the difference of a 600- and a 100-step run (7320 ato
 
 | Matrix | before the tuning | after |
 |---|---|---|
-| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 17.6-18.0 ms |
-| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 15.5-16.0 ms |
+| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 17.0-17.1 ms |
+| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 15.0 ms |
 
 "Before" already contains the first tuned pair kernels. The CPU needs 145 ms. README numbers for this system: RTX 5090 9.9 ms,
 RTX 5080 16.4 ms, Radeon 25.0 ms, RTX A4500 39.1 ms; how they were measured is not recorded, so the comparison is approximate.
@@ -59,7 +59,7 @@ Kernel times per step (each launch waited for, FP64), first version against tune
 | Kernel | before | after | change |
 |---|---|---|---|
 | Coulomb tiles | 4.7 ms | 1.6 ms | near pairs evaluated together, constants kept in registers, far forces summed per sub-group without atomics |
-| D4 dispersion | 4.5 ms | 2.8 ms | data of atom i read once, no `sqrt`, C6 from the W row |
+| D4 dispersion | 4.5 ms | 2.3 ms | pairs within the cutoff collected into full groups of 32, fewer FP64 operations, reordered tables |
 | Repulsion | 2.3 ms | 0.5 ms | gradient of atom i added once per sub-group |
 | Repulsion list | 1.8 ms | below 0.2 ms | row by row, as with a cell |
 | EEQ matrix | 1.7 ms | 0.9 ms | near elements evaluated together |
@@ -68,6 +68,12 @@ Kernel times per step (each launch waited for, FP64), first version against tune
 Traps found on the way: a default-constructed `sycl::context` costs 2 ms (it was in `cudaFree`, about 30 ms per hydrogen-bond
 list), `device_global` constants are read again in every loop pass, FP64 to int64 conversion and FP64 `sqrt` are slow on Xe2.
 The large register file (256 GRF) did not help.
+
+Dispersion, steps tried on the list kernel (7320 atoms, about 9.4 million list pairs): one reciprocal instead of two and the
+energy rounded once per thread 2.78 -> 2.65 ms; fixed-point rounding with one addition (`v + 1.5`, exact at the scale 2^52)
+2.54; W and dgw reordered 2.49; queue of the pairs within 50 Bohr (the list reaches 60) 2.29. Slower and dropped: 128 x 128 atom
+tiles (4.7 ms, with a pair mask 6.3) and data packed in blocks of four doubles (2.85). 64 to 256 threads per group are equal,
+512 and 1024 slower.
 
 Large water boxes with the FP32 matrix. 41472 atoms: after the tuning, difference of a 60- and a 10-step run, n = 2; the same
 energies on one and two cards. 77760 atoms: before the tuning, n = 1.
