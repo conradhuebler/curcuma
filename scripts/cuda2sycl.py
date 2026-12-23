@@ -32,7 +32,8 @@ for _f in ("nan", "llrint", "rint", "rintf", "trunc", "copysign", "rsqrt", "rsqr
 
 # Kernels with their own SYCL version (sycl/gfnff_kernels_sycl.cu, same arguments): the launch starts that one.
 SYCL_KERNELS = {k: k + "_sycl" for k in ("k_coulomb_tiles", "k_dispersion_compact_rows", "k_repulsion",
-                                        "k_eeq_build_matrix_f32_tiles", "k_eeq_matvec_f32_tiles")}
+                                        "k_eeq_build_matrix_f32_tiles", "k_eeq_matvec_f32_tiles", "k_eeq_free_reduce",
+                                        "k_li_csr_spmv", "k_eeq_matvec_free_tiles")}
 
 
 def blank_comments(s):

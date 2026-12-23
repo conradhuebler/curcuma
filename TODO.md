@@ -185,7 +185,8 @@ Stand.
 ## 2. Leistung
 
 - **SYCL/GFN-FF**: compile the shared `.cu` changes (tile argument, packed matrix) with nvcc and rerun the CUDA GFN-FF tests before a merge; then check `eeq_packed_matrix` on CUDA. [docs/GFNFF_SYCL.md](docs/GFNFF_SYCL.md)
-- **SYCL/GFN-FF, weiter beschleunigen**: EEQ-Produkte 7.0 ms (Speicherbandbreite), D4 2.9, Coulomb 2.6 ms bei 7320 Atomen; Neubau der lokalen Inversen +11 ms etwa jeden 8. Schritt. gfn1/gfn2 und QM auf SYCL offen.
+- **SYCL/GFN-FF, weiter beschleunigen**: EEQ-Produkte 4.0 ms in FP32 (Speicherbandbreite), D4 2.3, Coulomb 1.6, FP64-Kontrollprodukt 0.9 ms bei 7320 Atomen. gfn1/gfn2 und QM auf SYCL offen.
+- **CUDA und ROCm, GFN-FF: Techniken aus den SYCL-Kerneln übernehmen**: Festkomma-Rundung mit einer Addition (bitgleich), D4-Warteschlange, Coulomb ohne Atomics, Fragmentprojektion in einem Kernel u. a.; auf keiner der beiden Plattformen probiert. Liste mit Reihenfolge: [docs/GFNFF_SYCL.md](docs/GFNFF_SYCL.md), "Candidates for CUDA and ROCm".
 - **lgfnff, noch offen** (2026-12-16): LG2 Setup-Scans (Bindungsliste, Torsionen; Klasse A), LG3 exakte Phase-1-EEQ (Klasse B, entfernt die N²-Spitze), LG4 Fernfeld-Kernel plus dünne EEQ (Klasse C, nur lgfnff), LG5 D4-Switch, LG6 keine N²-Puffer, LG7 GPU, LG8 Abnahme: [docs/LGFNFF_DESIGN_2026-12-16.md](docs/LGFNFF_DESIGN_2026-12-16.md).
 - **Native xTB: Ladungsprüfung wiederholt in jedem MD-Schritt kalt vom H0-Start, wenn die Lösung dauerhaft über `4 e + |q_mol|` liegt** (2026-11-30, nur aus dem Quelltext gelesen, nicht gemessen; `xtb_native.cpp:3147-3176`, Wiederholung löscht Warmstart und Historie): trifft in GMTKN55 nur `G21EA/EA_16` (1 von 2462, gfn1).
   Vorschlag: nach einer durch Übereinstimmung beider Starts bestätigten Lösung die Wiederholung überspringen, solange der SCF vom Warmstart dieses Zustands folgt; Kennzeichen zurücksetzen bei plausibler Verteilung oder geänderter Topologie. Prüfen an einer kurzen GFN1-MD von `EA_16` (Schritte, Zeit je Schritt).

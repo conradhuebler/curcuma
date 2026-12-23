@@ -27,6 +27,13 @@ __global__ void k_eeq_build_matrix_f32_tiles_sycl(int, const double*, const doub
 template <bool SHORT, typename R = float>
 __global__ void k_eeq_matvec_f32_tiles_sycl(int, const R*, const double*, double*, long long);
 
+__global__ void k_eeq_matvec_free_tiles_sycl(int, int, const double*, const double*, const double*, const double*, const double*,
+                                             double, const double*, double*, long long);
+__global__ void k_eeq_free_reduce_sycl(int, int, const double*, double*);
+__global__ void k_li_csr_spmv_sycl(int, const int*, const int*, const double*, const double*, double*, int);
+template <bool PROJECT>
+__global__ void k_frag_sum_sycl(int, double*, const int*, const int*, const double*, double*);
+
 #include "gfnff_kernels.cu.h"
 #include "eeq_solver_gpu.cu.h"
 #include "gfnff_kernels_sycl.cu.h"

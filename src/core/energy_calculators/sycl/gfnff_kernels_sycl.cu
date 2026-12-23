@@ -390,3 +390,176 @@ __global__ void k_eeq_matvec_f32_tiles_sycl(int N, const R* __restrict__ A, cons
         if (bi != bj && j0 + tid < N) P[static_cast<size_t>(bi) * N + j0 + tid] = cols[tid];
     }
 }
+
+/// k_eeq_matvec_free_tiles (FP64 y = A x without a stored matrix) with the near pairs (erf < 1) marked in the first loop and
+/// evaluated afterwards on filled lanes. Their column part is summed in fixed point (scale 2^52), because the near columns of
+/// the lanes of a sub-group can coincide; the integer sum does not depend on the order. Claude Generated (Dec 2026).
+__global__ void k_eeq_matvec_free_tiles_sycl(int N, int nT, const double* __restrict__ cx, const double* __restrict__ cy,
+                                             const double* __restrict__ cz, const double* __restrict__ alpha,
+                                             const double* __restrict__ gam, double cutoff_sq, const double* __restrict__ x,
+                                             double* __restrict__ P, long long t_first)
+{
+    constexpr int T = 128;
+    __shared__ double sx[T], sy[T], sz[T], sa[T], sv[T];
+    __shared__ double rs[2][T], wcs[8][64];
+    __shared__ unsigned long long fcol[T];
+    int bi, bj;
+    eeq_tile_coords(t_first + blockIdx.x, bi, bj);
+    const int i0 = bi * T, j0 = bj * T;
+    const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
+    if (tid < T) {
+        const int j = j0 + tid;
+        const bool in = j < N;
+        sx[tid] = in ? cx[j] : 0.0; sy[tid] = in ? cy[j] : 0.0; sz[tid] = in ? cz[j] : 0.0;
+        sa[tid] = in ? alpha[j] : 1.0; sv[tid] = in ? x[j] : 0.0;
+        fcol[tid] = 0ull;
+    }
+    wcs[w][lane] = 0.0; wcs[w][lane + 32] = 0.0;
+    __syncthreads();
+    const double cff = d_cff_x2_eeq_dg.get();
+    const double rc2 = cutoff_sq > 0.0 ? cutoff_sq : 1e300;
+    const int rl = 32 * (w & 3) + lane, i = i0 + rl;   // rows 32 (w & 3) .. +31, columns 64 (w >> 2) .. +63
+    const bool row_in = i < N, diag_tile = bi == bj;
+    const double xi = row_in ? cx[i] : 0.0, yi = row_in ? cy[i] : 0.0, zi = row_in ? cz[i] : 0.0;
+    const double ai = row_in ? alpha[i] : 1.0, vi = row_in ? x[i] : 0.0;
+    const int c0 = 64 * (w >> 2), ncol = N - j0;
+    double racc = 0.0;
+    unsigned near[2] = { 0u, 0u };
+    for (int sub = 0; sub < 2; ++sub) {
+        for (int k = 0; k < 32; ++k) {
+            const int cb = (lane + k) & 31, cw = sub * 32 + cb, cl = c0 + cw;   // 32 different columns per sub-group
+            double a = 0.0;
+            if (row_in && cl < ncol) {
+                const double dx = xi - sx[cl], dy = yi - sy[cl], dz = zi - sz[cl];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                if (r2 < cff * (ai + sa[cl])) near[sub] |= 1u << cb;   // also the diagonal element (r2 = 0)
+                else if (r2 <= rc2) a = rsqrt(r2);
+            }
+            racc = fma(a, sv[cl], racc);
+            if (!diag_tile) wcs[w][cw] = fma(a, vi, wcs[w][cw]);
+            __syncwarp();
+        }
+    }
+    for (int sub = 0; sub < 2; ++sub) {
+        for (unsigned m = near[sub]; m; m &= m - 1) {
+            const int cl = c0 + sub * 32 + static_cast<int>(sycl::ctz(m));
+            double a;
+            if (diag_tile && cl == rl) a = gam[i] + TSQRT2PI_GPU / sqrt(ai);
+            else {
+                const double dx = xi - sx[cl], dy = yi - sy[cl], dz = zi - sz[cl];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                if (r2 > rc2) continue;
+                const double rinv = rsqrt(r2);
+                a = erf(rsqrt(ai + sa[cl]) * (r2 * rinv)) * rinv;
+            }
+            racc = fma(a, sv[cl], racc);
+            if (!diag_tile) atomicAdd(&fcol[cl], xe_fix(a * vi));
+        }
+    }
+    rs[w >> 2][rl] = racc;
+    __syncthreads();
+    if (tid < T) {
+        if (i0 + tid < N) P[static_cast<size_t>(bj) * N + i0 + tid] = rs[0][tid] + rs[1][tid];
+        if (!diag_tile && j0 + tid < N) {
+            const int h = tid >> 6, cw = tid & 63;
+            P[static_cast<size_t>(bi) * N + j0 + tid] =
+                (((wcs[4 * h][cw] + wcs[4 * h + 1][cw]) + wcs[4 * h + 2][cw]) + wcs[4 * h + 3][cw])
+                + static_cast<double>(static_cast<long long>(fcol[tid])) * (1.0 / GFNFF_FIX_FORCE);
+        }
+    }
+}
+
+// Small kernels of the projected CG (Dec 2026, Claude Generated). Their time is the latency of loads that wait for each other,
+// so several loads are started before the first value is used; the order of the additions does not change.
+
+/// k_eeq_free_reduce with eight loads in flight, same sum bit for bit.
+__global__ void k_eeq_free_reduce_sycl(int N, int nT, const double* __restrict__ P, double* __restrict__ y)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    const double* p = P + i;
+    const size_t n = N;
+    double s = 0.0;
+    int b = 0;
+    for (; b + 8 <= nT; b += 8, p += 8 * n) {
+        const double v0 = p[0], v1 = p[n], v2 = p[2 * n], v3 = p[3 * n], v4 = p[4 * n], v5 = p[5 * n], v6 = p[6 * n], v7 = p[7 * n];
+        s += v0; s += v1; s += v2; s += v3; s += v4; s += v5; s += v6; s += v7;
+    }
+    for (; b < nT; ++b, p += n) s += *p;
+    y[i] = s;
+}
+
+/// k_li_csr_spmv with eight entries in flight; entries behind the row end count as zero.
+__global__ void k_li_csr_spmv_sycl(int nrows, const int* __restrict__ rp, const int* __restrict__ col, const double* __restrict__ val,
+                                   const double* __restrict__ x, double* __restrict__ y, int subtract)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= nrows) return;
+    const int end = rp[i + 1];
+    double s = 0.0;
+    for (int e = rp[i]; e < end; e += 8) {
+        int c[8];
+        double v[8], xv[8];
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const int q = e + k < end ? e + k : end - 1;
+            c[k] = col[q];
+            v[k] = val[q];
+        }
+#pragma unroll
+        for (int k = 0; k < 8; ++k) xv[k] = x[c[k]];
+#pragma unroll
+        for (int k = 0; k < 8; ++k) s += e + k < end ? v[k] * xv[k] : 0.0;
+    }
+    if (subtract) y[i] -= s; else y[i] = s;
+}
+
+/// Fragment sums out[f] = sum of v over fragment f (PROJECT = false), or v -= mean of v over its fragment (PROJECT = true, one
+/// launch instead of sum, factor and scatter). One sub-group per fragment, eight fragments per block of 256 threads; a fragment
+/// with more than 256 atoms is summed by the whole block (one sub-group needed 44 dependent loads for 1410 atoms). Fixed order.
+template <bool PROJECT>
+__global__ void k_frag_sum_sycl(int nfrag, double* __restrict__ v, const int* __restrict__ off, const int* __restrict__ idx,
+                                const double* __restrict__ inv_frag_atoms, double* __restrict__ out)
+{
+    constexpr int kLarge = 256;
+    __shared__ double part[8];
+    const auto sg = syclrt::tw::get_sub_group();
+    const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5, f0 = 8 * blockIdx.x;
+    const auto sum = [&](int first, int end, int step) {
+        double a = 0.0;
+        for (int p = first; p < end; p += 4 * step) {
+            int c[4];
+            double x[4];
+#pragma unroll
+            for (int k = 0; k < 4; ++k) c[k] = idx[p + k * step < end ? p + k * step : end - 1];
+#pragma unroll
+            for (int k = 0; k < 4; ++k) x[k] = v[c[k]];
+#pragma unroll
+            for (int k = 0; k < 4; ++k) a += p + k * step < end ? x[k] : 0.0;
+        }
+        return sycl::reduce_over_group(sg, a, sycl::plus<double>());
+    };
+    const int f = f0 + w;
+    if (f < nfrag && off[f + 1] - off[f] <= kLarge) {
+        const int b = off[f], e = off[f + 1];
+        const double s = sum(b + lane, e, 32);
+        if (PROJECT) {
+            const double d = -s * inv_frag_atoms[f];
+            for (int p = b + lane; p < e; p += 32) v[idx[p]] += d;
+        } else if (lane == 0) out[f] = s;
+    }
+    for (int g = f0; g < f0 + 8 && g < nfrag; ++g) {
+        const int b = off[g], e = off[g + 1];
+        if (e - b <= kLarge) continue;
+        const double sw = sum(b + tid, e, 256);
+        __syncthreads();
+        if (lane == 0) part[w] = sw;
+        __syncthreads();
+        double s = 0.0;
+        for (int q = 0; q < 8; ++q) s += part[q];
+        if (PROJECT) {
+            const double d = -s * inv_frag_atoms[g];
+            for (int p = b + tid; p < e; p += 256) v[idx[p]] += d;
+        } else if (tid == 0) out[g] = s;
+    }
+}

@@ -2838,6 +2838,11 @@ bool EEQSolverGPU::solveWithDeviceRHSAndGPUPCG(
 // Deterministic fragment sum out[f] = sum_{i in f} v[i] (fixed order; replaces the atomicAdd k_frag_sum).
 static inline void fragSumDet(EEQSolverGPUImpl& impl, int nfrag, const double* d_v, double* d_out, cudaStream_t s)
 {
+#ifdef USE_SYCL
+    k_frag_sum_sycl<false><<<(nfrag + 7) / 8, 256, 0, s>>>(nfrag, const_cast<double*>(d_v), impl.d_frag_off.ptr, impl.d_frag_idx.ptr,
+                                                           nullptr, d_out);
+    return;
+#endif
     // many small fragments: one warp each (8 fragments per block); few large ones: one block each
     if (static_cast<long long>(impl.d_frag_idx.n) <= 64LL * nfrag)
         k_frag_sum_warp<<<(nfrag + 7) / 8, 256, 0, s>>>(nfrag, d_v, impl.d_frag_off.ptr, impl.d_frag_idx.ptr, d_out);
@@ -2849,6 +2854,11 @@ static inline void fragSumDet(EEQSolverGPUImpl& impl, int nfrag, const double* d
 // per-fragment mean (mirrors the CPU `project` lambda).
 static inline void ppcgProjectResidual(EEQSolverGPUImpl& impl, int N, int nfrag, double* d_v)
 {
+#ifdef USE_SYCL   // Dec 2026: one kernel instead of memset, sum, factor and scatter
+    k_frag_sum_sycl<true><<<(nfrag + 7) / 8, 256, 0, impl.stream>>>(nfrag, d_v, impl.d_frag_off.ptr, impl.d_frag_idx.ptr,
+                                                                    impl.d_frag_inv_atoms.ptr, nullptr);
+    return;
+#endif
     cudaMemsetAsync(impl.d_frag_sum_scratch.ptr, 0, (size_t)nfrag * sizeof(double), impl.stream);
     {
         fragSumDet(impl, nfrag, d_v, impl.d_frag_sum_scratch.ptr, impl.stream);

@@ -48,8 +48,8 @@ Wall time per MD step from the difference of a 600- and a 100-step run (7320 ato
 
 | Matrix | before the tuning | after |
 |---|---|---|
-| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 17.0-17.1 ms |
-| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 15.0 ms |
+| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 16.3 ms |
+| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 13.9-14.1 ms |
 
 "Before" already contains the first tuned pair kernels. The CPU needs 145 ms. README numbers for this system: RTX 5090 9.9 ms,
 RTX 5080 16.4 ms, Radeon 25.0 ms, RTX A4500 39.1 ms; how they were measured is not recorded, so the comparison is approximate.
@@ -87,6 +87,32 @@ The second card adds memory; at 7320 atoms it costs time (17.5 against 16.4 ms, 
 
 (a) before the packed storage. Host memory was 32 GB at 77760 atoms and is the next limit on this machine (59 GB); larger
 systems were not run.
+
+Small EEQ kernels (kernel sum 13.99 -> 13.05 ms per step): fragment projection in one launch 0.85 -> 0.25 ms, reduction of the tile
+sums 0.37 -> 0.16, sparse product 0.23 -> 0.20, FP64 check product 1.04 -> 0.94 (near pairs evaluated together). No effect or
+slower, dropped: own dot product instead of oneMKL (below 0.02 ms per step), check product with four rows per lane (1.16 ms), range
+test of `rsqrt` in FP32. The CG spends 5.9 ms per solve, 5.8 of it in kernels: launches and host waits are not the limit.
+
+## Candidates for CUDA and ROCm
+
+What made the SYCL kernels faster and is not specific to Intel GPUs. **None of it has been tried on CUDA or ROCm**; the gains
+below are from one Arc Pro B70 at 7320 atoms. FP64 savings may count more on GeForce and Radeon cards with little FP64
+throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same bits" = energies and forces do not change.
+
+| Technique | B70 | Same bits | Where on CUDA / ROCm |
+|---|---|---|---|
+| Fixed point at the scale 2^52 with one addition (`xe_fix_half`: bits of `v + 1.5`, for abs(v) < 0.5) instead of scaling and `llrint` | D4 -0.1 ms | yes, 2e8 values checked | `fix_incr`, `fix_add_u64`, `add_grad`; every pair kernel of both backends |
+| D4: queue of the pairs within 50 Bohr before the evaluation, the list reaches 60 | D4 -0.2 ms | forces yes, energy to rounding | `k_dispersion_compact_rows`; ROCm half-gather kernels |
+| D4: one reciprocal for both damping terms, C6 from the row of W that dC6/dCN reads, energy rounded once per thread | D4 -0.3 ms | no, rounding | the same kernels |
+| Coulomb tiles: far forces on j summed per warp in its own column, no atomic per pair | 2.6 -> 1.6 ms | no, rounding | `k_coulomb_tiles`; compare `k_coulomb_tiles_fast_hip` first |
+| Coulomb tiles: near pairs (erf, exp) marked and evaluated together | part of 4.7 -> 2.6 ms | no, rounding | the same kernels |
+| Repulsion: gradient of atom i added once per warp | 2.3 -> 0.5 ms with other changes | yes | `k_repulsion` |
+| CG: fragment projection in one kernel instead of memset, sum, factor, scatter; large fragments summed by the whole block | 0.85 -> 0.25 ms | no, rounding | `ppcgProjectResidual`, `ppcgProjectResidualHip` |
+| CG: several loads in flight in `k_eeq_free_reduce` and `k_li_csr_spmv` | together about -0.2 ms | yes | the same kernels; ROCm `k_li_csr_spmv_hip` |
+| Local inverse: threads per block | 7.4 -> 5.9 ms per build | yes | CUDA: measure with `-gfnff.dev_li_threads`; ROCm: `LI_THREADS_HIP` |
+
+Order of work: first the entries with the same bits, each measured on the target card (the best variant differs between GPUs:
+atom tiles for D4 were slower here, but the B70 result says nothing about other cards).
 
 ## Tested
 
