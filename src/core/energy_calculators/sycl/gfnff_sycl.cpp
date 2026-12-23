@@ -27,6 +27,14 @@ __global__ void k_eeq_build_matrix_f32_tiles_sycl(int, const double*, const doub
 template <bool SHORT, typename R = float>
 __global__ void k_eeq_matvec_f32_tiles_sycl(int, const R*, const double*, double*, long long);
 
+__global__ void k_generate_cn_pairs_count_sycl(int, const double*, const double*, const double*, const int*, double, double, int*);
+__global__ void k_generate_cn_pairs_write_sycl(int, const double*, const double*, const double*, const int*, double, double, int*,
+                                               int*, int*, double*);
+__global__ void k_hb_ab_pairs_sycl(int, const double*, const double*, const double*, const double*, const double*, const char*,
+                                   double, int, int*, int*, int*);
+__global__ void k_rep_rows_count_sycl(int, const double*, const double*, const double*, double, RepDevTables, int*);
+__global__ void k_rep_rows_build_sycl(int, const double*, const double*, const double*, const int*, double, RepDevTables, const int*,
+                                      int*, int*, double*, double*, double*);
 __global__ void k_eeq_matvec_free_tiles_sycl(int, int, const double*, const double*, const double*, const double*, const double*,
                                              double, const double*, double*, long long);
 __global__ void k_eeq_free_reduce_sycl(int, int, const double*, double*);

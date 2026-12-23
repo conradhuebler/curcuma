@@ -563,3 +563,195 @@ __global__ void k_frag_sum_sycl(int nfrag, double* __restrict__ v, const int* __
         } else if (tid == 0) out[g] = s;
     }
 }
+
+// All-pairs list kernels (Dec 2026, Claude Generated): one row i per sub-group, 32 partners j > i at a time. No pair number has to
+// be turned back into (i, j), a batch without a hit costs the distances only, and a batch with hits needs one atomic.
+
+/// Pair test of k_generate_cn_pairs_*: r < cutoff_factor (rcov_i + rcov_j) 4/3 + extra; the root only within 1e-9 of the limit.
+__device__ __forceinline__ bool xe_cn_pair(double r2, double cut)
+{
+    const double c2 = cut * cut;
+    if (r2 > c2 * (1.0 + 1e-9) || r2 < 1e-24) return false;
+    const double r = sqrt(r2);
+    return r < cut && r > 1e-10;
+}
+
+template <bool WRITE>
+__device__ __forceinline__ void xe_cn_pairs(int N, const double* cx, const double* cy, const double* cz, const int* atom_types,
+                                            double cutoff_factor, double extra_bohr, int* d_counter, int* idx_i, int* idx_j,
+                                            double* rcov_sum)
+{
+    constexpr double CN_RCOV_SCALE = 4.0 / 3.0;
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
+    const bool pbc = d_has_pbc_dg.get() != 0;
+    const double* rcov = d_rcov_d3_dg.get();
+    double rmax = 0.0;   // largest radius of the table: most pairs are rejected without the type of j
+    for (int z = lane; z < 86; z += 32) rmax = fmax(rmax, rcov[z]);
+    rmax = sycl::reduce_over_group(syclrt::tw::get_sub_group(), rmax, sycl::maximum<double>()) * CN_RCOV_SCALE;
+    int total = 0;
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+        const int zi = atom_types[i];
+        if (zi < 1 || zi > 86) continue;
+        const double xi = cx[i], yi = cy[i], zic = cz[i], ri = rcov[zi - 1] * CN_RCOV_SCALE;
+        const double far = cutoff_factor * (ri + rmax) + extra_bohr, far2 = far * far * (1.0 + 1e-9);
+        for (int j0 = i + 1; j0 < N; j0 += 32) {
+            const int j = j0 + lane;
+            bool in = false;
+            double rs = 0.0;
+            if (j < N) {
+                double dx = xi - cx[j], dy = yi - cy[j], dz = zic - cz[j];
+                if (pbc) applyMIC(dx, dy, dz);
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                if (!(r2 > far2)) {
+                    const int zj = atom_types[j];
+                    if (zj >= 1 && zj <= 86) {
+                        const double rj = rcov[zj - 1] * CN_RCOV_SCALE;   // own statement: no fused multiply-add, bits of the CUDA kernel
+                        rs = ri + rj;
+                        in = xe_cn_pair(r2, cutoff_factor * rs + extra_bohr);
+                    }
+                }
+            }
+            if (!WRITE) { total += in; continue; }
+            const unsigned m = __ballot_sync(0xffffffffu, in);
+            if (!m) continue;
+            int pos = lane == 0 ? atomicAdd(d_counter, __popc(m)) : 0;
+            pos = sycl::group_broadcast(syclrt::tw::get_sub_group(), pos, 0) + __popc(m & ((1u << lane) - 1u));
+            if (in) { idx_i[pos] = i; idx_j[pos] = j; rcov_sum[pos] = rs; }
+        }
+    }
+    if (!WRITE) {
+        total = sycl::reduce_over_group(syclrt::tw::get_sub_group(), total, sycl::plus<int>());
+        if (lane == 0 && total > 0) atomicAdd(d_counter, total);
+    }
+}
+
+__global__ void k_generate_cn_pairs_count_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr, int* d_count)
+{
+    xe_cn_pairs<false>(N, cx, cy, cz, atom_types, cutoff_factor, extra_bohr, d_count, nullptr, nullptr, nullptr);
+}
+
+__global__ void k_generate_cn_pairs_write_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, const int* __restrict__ atom_types, double cutoff_factor, double extra_bohr, int* d_counter,
+    int* idx_i, int* idx_j, double* rcov_sum)
+{
+    xe_cn_pairs<true>(N, cx, cy, cz, atom_types, cutoff_factor, extra_bohr, d_counter, idx_i, idx_j, rcov_sum);
+}
+
+__global__ void k_hb_ab_pairs_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const double* __restrict__ bas, const double* __restrict__ aci, const char* __restrict__ ab_ok, double thr1, int cap,
+    int* d_counter, int* ab_i, int* ab_j)
+{
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
+    const bool pbc = d_has_pbc_dg.get() != 0;
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+        if (!ab_ok[i]) continue;
+        const double xi = cx[i], yi = cy[i], zi = cz[i], bi = bas[i], ai = aci[i];
+        for (int j0 = i + 1; j0 < N; j0 += 32) {
+            const int j = j0 + lane;
+            bool in = false;
+            if (j < N && ab_ok[j]) {
+                double dx = xi - cx[j], dy = yi - cy[j], dz = zi - cz[j];
+                if (pbc) applyMIC(dx, dy, dz);
+                in = !(dx * dx + dy * dy + dz * dz > thr1) && !(bi * aci[j] < 1e-6 && bas[j] * ai < 1e-6);
+            }
+            const unsigned m = __ballot_sync(0xffffffffu, in);
+            if (!m) continue;
+            int pos = lane == 0 ? atomicAdd(d_counter, __popc(m)) : 0;
+            pos = sycl::group_broadcast(syclrt::tw::get_sub_group(), pos, 0) + __popc(m & ((1u << lane) - 1u));
+            if (in && pos < cap) { ab_i[pos] = i; ab_j[pos] = j; }
+        }
+    }
+}
+
+/// First position in the sorted keys that is not below key.
+__device__ __forceinline__ int xe_key_lower(const long long* keys, int n, long long key)
+{
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        const int mid = lo + (hi - lo) / 2;
+        if (keys[mid] < key) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+}
+
+/// repRowPairWanted without a cell, the data of atom i read once; kb..ke are the bond keys of row i (a handful, read in turn).
+__device__ __forceinline__ bool xe_rep_pair(int N, int i, int j, double xi, double yi, double zi, const double* cx, const double* cy,
+                                            const double* cz, double cutoff_sq, const RepDevTables& t, int kb, int ke)
+{
+    const double dx = xi - cx[j], dy = yi - cy[j], dz = zi - cz[j];
+    if (dx * dx + dy * dy + dz * dz > cutoff_sq) return false;
+    if (!t.valid[j]) return false;
+    const long long key = static_cast<long long>(i) * N + j;
+    for (int k = kb; k < ke; ++k)
+        if (t.bond_keys[k] == key) return false;
+    return true;
+}
+
+__global__ void k_rep_rows_count_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy,
+    const double* __restrict__ cz, double cutoff_sq, RepDevTables t, int* __restrict__ row_count)
+{
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
+    const bool pbc = d_has_pbc_dg.get() != 0;
+    const DispRowCell fc = dispRowCell();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+        const double xi = cx[i], yi = cy[i], zi = cz[i];
+        const int kb = xe_key_lower(t.bond_keys, t.n_bond_keys, static_cast<long long>(i) * N);
+        const int ke = xe_key_lower(t.bond_keys, t.n_bond_keys, static_cast<long long>(i + 1) * N);
+        int c = 0;
+        if (t.valid[i])
+            for (int j = i + 1 + lane; j < N; j += 32)
+                c += pbc ? repRowPairWanted(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi)
+                         : xe_rep_pair(N, i, j, xi, yi, zi, cx, cy, cz, cutoff_sq, t, kb, ke);
+        c = sycl::reduce_over_group(syclrt::tw::get_sub_group(), c, sycl::plus<int>());
+        if (lane == 0) row_count[i] = c;
+    }
+}
+
+/// k_rep_rows_build: the same list in the same order, pair values in the same statements.
+__global__ void k_rep_rows_build_sycl(int N, const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
+    const int* __restrict__ atom_types, double cutoff_sq, RepDevTables t, const int* __restrict__ row_off,
+    int* out_i, int* out_j, double* out_alpha, double* out_repab, double* out_rcut)
+{
+    const int lane = threadIdx.x & 31, warps = (gridDim.x * blockDim.x) >> 5;
+    const bool pbc = d_has_pbc_dg.get() != 0;
+    const DispRowCell fc = dispRowCell();
+    const float cut_lo = static_cast<float>(cutoff_sq) * (1.f - 1e-4f), cut_hi = static_cast<float>(cutoff_sq) * (1.f + 1e-4f);
+    for (int i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5; i < N; i += warps) {
+        if (!t.valid[i]) continue;
+        const double xi = cx[i], yi = cy[i], zic = cz[i];
+        const int zi = atom_types[i];
+        const int kb = xe_key_lower(t.bond_keys, t.n_bond_keys, static_cast<long long>(i) * N);
+        const int ke = xe_key_lower(t.bond_keys, t.n_bond_keys, static_cast<long long>(i + 1) * N);
+        int base = row_off[i];
+        for (int j0 = i + 1; j0 < N; j0 += 32) {
+            const int j = j0 + lane;
+            const bool in = j < N && (pbc ? repRowPairWanted(N, i, j, cx, cy, cz, cutoff_sq, t, fc, cut_lo, cut_hi)
+                                          : xe_rep_pair(N, i, j, xi, yi, zic, cx, cy, cz, cutoff_sq, t, kb, ke));
+            const unsigned m = __ballot_sync(0xffffffffu, in);
+            if (in) {
+                const int zj = atom_types[j];
+                double ff = 1.0;
+                if (zi == 1 && zj == 1) {
+                    ff = t.hhfac;
+                    const int k = repKeyFind(t.hh_keys, t.n_hh_keys, static_cast<long long>(i) * N + j);
+                    if (k >= 0) ff *= (t.hh_dist[k] == 2) ? t.hh13 : t.hh14;
+                } else if ((zi == 1 && t.metal[j]) || (zj == 1 && t.metal[i])) {
+                    ff = 0.85;
+                } else if ((zi == 1 && zj == 6) || (zj == 1 && zi == 6)) {
+                    ff = 0.91;
+                } else if ((zi == 1 && zj == 8) || (zj == 1 && zi == 8)) {
+                    ff = 1.04;
+                }
+                const int slot = base + __popc(m & ((1u << lane) - 1u));
+                out_i[slot] = i;
+                out_j[slot] = j;
+                out_alpha[slot] = sqrt(t.dum[i] * t.dum[j]) * ff;
+                out_repab[slot] = t.repz[i] * t.repz[j] * t.repscaln;
+                out_rcut[slot] = t.r_cut;
+            }
+            base += __popc(m);
+        }
+    }
+}

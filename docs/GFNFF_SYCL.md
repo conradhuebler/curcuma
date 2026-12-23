@@ -48,8 +48,8 @@ Wall time per MD step from the difference of a 600- and a 100-step run (7320 ato
 
 | Matrix | before the tuning | after |
 |---|---|---|
-| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 16.3 ms |
-| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 13.9-14.1 ms |
+| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 15.5 ms (n = 1) |
+| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 13.1-13.5 ms |
 
 "Before" already contains the first tuned pair kernels. The CPU needs 145 ms. README numbers for this system: RTX 5090 9.9 ms,
 RTX 5080 16.4 ms, Radeon 25.0 ms, RTX A4500 39.1 ms; how they were measured is not recorded, so the comparison is approximate.
@@ -93,6 +93,22 @@ sums 0.37 -> 0.16, sparse product 0.23 -> 0.20, FP64 check product 1.04 -> 0.94 
 slower, dropped: own dot product instead of oneMKL (below 0.02 ms per step), check product with four rows per lane (1.16 ms), range
 test of `rsqrt` in FP32. The CG spends 5.9 ms per solve, 5.8 of it in kernels: launches and host waits are not the limit.
 
+List rebuild (all-pairs kernels without a cell, about every tenth step; kernel sum 13.08 -> 12.52 ms per step). One row i per
+sub-group, 32 partners at a time, one atomic per batch with hits:
+
+| Part | before | after, per call |
+|---|---|---|
+| CN pairs, count and write | 2.2 + 2.2 ms | 0.36 + 0.42 ms |
+| Donor-acceptor pairs | 1.35 ms | 0.21 ms |
+| Repulsion pairs, count and write | 0.50 + 1.25 ms | 0.34 + 0.56 ms |
+| Sort of the hydrogen-bond triples (55000) | 2.05 ms | 0.38 ms |
+| Columns of the hydrogen-bond list (two scans) | 0.36 ms | 0.11 ms |
+
+The sort and the scan used fixed runs of 256 and 1024 values per work item, so a short array kept few items busy; the run length
+now follows the array length. Checked against the state before: checksums of the hydrogen-bond, repulsion and D4 lists, number of
+CN pairs and the final MD state file identical for eight cases (up to 7320 atoms, 25 to 40 steps, two of them with a cell and the
+cell lists switched off). Trap: `ri + r * s` in one expression becomes a fused multiply-add and changed the last bits of the CN.
+
 ## Candidates for CUDA and ROCm
 
 What made the SYCL kernels faster and is not specific to Intel GPUs. **None of it has been tried on CUDA or ROCm**; the gains
@@ -109,6 +125,8 @@ throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same b
 | Repulsion: gradient of atom i added once per warp | 2.3 -> 0.5 ms with other changes | yes | `k_repulsion` |
 | CG: fragment projection in one kernel instead of memset, sum, factor, scatter; large fragments summed by the whole block | 0.85 -> 0.25 ms | no, rounding | `ppcgProjectResidual`, `ppcgProjectResidualHip` |
 | CG: several loads in flight in `k_eeq_free_reduce` and `k_li_csr_spmv` | together about -0.2 ms | yes | the same kernels; ROCm `k_li_csr_spmv_hip` |
+| All-pairs list kernels: one row per warp instead of one pair per thread (no FP64 root and 64-bit loop to find i, j), one atomic per 32 pairs | CN lists 4.4 -> 0.8 ms, donor-acceptor pairs 1.35 -> 0.2 ms per rebuild | yes | `k_generate_cn_pairs_count`, `_write`, `k_hb_ab_pairs`, without a cell |
+| Repulsion list: bond keys of row i looked up once, then a few comparisons instead of a binary search per pair | 1.14 -> 0.90 ms per rebuild | yes | `k_rep_rows_count`, `k_rep_rows_build` |
 | Local inverse: threads per block | 7.4 -> 5.9 ms per build | yes | CUDA: measure with `-gfnff.dev_li_threads`; ROCm: `LI_THREADS_HIP` |
 
 Order of work: first the entries with the same bits, each measured on the target card (the best variant differs between GPUs:

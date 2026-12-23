@@ -38,12 +38,13 @@ private:
     void* m_p;
 };
 
-/// Scan in chunks: sums per chunk on the device, offsets on the host, scan inside each chunk on the device.
+/// Scan in chunks: sums per chunk on the device, offsets on the host, scan inside each chunk on the device. A chunk is read by
+/// one work item, load after load, so short arrays get short chunks (with 1024 fixed, 14000 values kept 14 items busy).
 template <class T> void scan(cudaStream_t s, const T* in, T* out, std::size_t n, bool inclusive)
 {
     if (n == 0) return;
     sycl::queue& q = queue_for(s);
-    constexpr std::size_t C = 1024;
+    const std::size_t C = std::clamp<std::size_t>(n / 4096, 32, 1024);
     const std::size_t nc = (n + C - 1) / C;
     WorkBuffer buf(q, nc * sizeof(T), true);
     T* sum = buf.as<T>();
@@ -64,13 +65,14 @@ template <class T> void scan(cudaStream_t s, const T* in, T* out, std::size_t n,
 }
 
 /// Stable sort of (key, value) pairs by a non-negative integer key: radix sort, 6 bits per pass, lowest digit first. Each
-/// work item counts and then places a run of 256 consecutive pairs in order, which keeps equal keys in their order.
+/// work item counts and then places a run of 64 to 256 consecutive pairs in order, which keeps equal keys in their order.
 template <class K, class V> void sort_pairs(cudaStream_t s, const K* kin, K* kout, const V* vin, V* vout, std::size_t n)
 {
     static_assert(std::is_integral_v<K>);
     if (n == 0) return;
     sycl::queue& q = queue_for(s);
-    constexpr std::size_t C = 256, W = 64;   // pairs per work item, items per group
+    constexpr std::size_t W = 64;   // items per group
+    const std::size_t C = std::clamp<std::size_t>(n / 4096, 64, 256);   // pairs per work item
     constexpr int bits = 6, D = 1 << bits;
     const std::size_t nc = (n + C - 1) / C;
     WorkBuffer hb(q, 2 * nc * sizeof(K), true), kb(q, n * sizeof(K), false), vb(q, n * sizeof(V), false);

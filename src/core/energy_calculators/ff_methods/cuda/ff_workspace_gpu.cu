@@ -642,6 +642,14 @@ struct HBDetectDev {
     CudaBuffer<int>    hnb_cnt, hnb_off, hnb_idx;   ///< L1 (Nov 2026): hydrogens near each AB atom (k_hb_hnb)
 };
 
+/// Launch shape of the all-pairs list kernels: the SYCL versions (sycl/gfnff_kernels_sycl.cu) take one row i per sub-group of 32,
+/// blocks of 256; the CUDA ones one pair per thread or one row per block. Claude Generated (Dec 2026).
+#ifdef USE_SYCL
+constexpr bool kListRowPerWarp = true;
+#else
+constexpr bool kListRowPerWarp = false;
+#endif
+
 struct FFWorkspaceGPUImpl {
     // Static SoA buffers (uploaded once at construction)
     DispersionSoA  disp;            ///< D4 dispersion pairs
@@ -2413,6 +2421,7 @@ int FFWorkspaceGPU::detectHBondsOnDevice(const GFNFFHBDetectInputs& in, std::vec
         int zero = 0;
         D.ab_counter.upload(&zero, 1);
         auto cfg = getLaunchConfig64(n_pairs, m_block_size);   // GA3: was narrowed to int
+        if (kListRowPerWarp) { cfg.gridSize = (N + 7) / 8; cfg.blockSize = 256; }
         if (ab_cells)
             k_hb_ab_pairs_cells<<<(N + 3) / 4, 128, 0, impl.stream>>>(
                 N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, D.bas.ptr, D.aci.ptr, D.ab_ok.ptr, in.hbthr1,
@@ -2806,6 +2815,7 @@ void FFWorkspaceGPU::generateCNPairListOnGPU()
 
     const long long n_total = static_cast<long long>(N) * (N - 1) / 2;   // GA3: 64-bit
     auto cfg = getLaunchConfig64(n_total, m_block_size);
+    if (kListRowPerWarp) { cfg.gridSize = (N + 7) / 8; cfg.blockSize = 256; }
     // Dec 2026 (Claude Generated): with a cell, candidates from a cell list instead of all N(N-1)/2 pairs
     static const bool cells_on = [] { const char* e = curcuma::gfnff::devopt("dev_cn_cells"); return !e || std::string(e) != "0"; }();
     int3 nc = make_int3(0, 0, 0);
@@ -3521,7 +3531,7 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
             impl.d_rep_counter.ptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
         checkCuda(cudaGetLastError(), "k_rep_pairs_cells count launch");
     } else if (rows_build) {
-        k_rep_rows_count<<<N, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
+        k_rep_rows_count<<<kListRowPerWarp ? (N + 7) / 8 : N, 256, 0, impl.stream>>>(N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr,
             cutoff_sq, t, impl.d_rep_counter.ptr);
         checkCuda(cudaGetLastError(), "k_rep_rows_count launch");
     } else {
@@ -3552,7 +3562,7 @@ void FFWorkspaceGPU::generateNonbondedRepulsionOnGPU(const GFNFF::RepulsionDevic
                 impl.d_atom_types.ptr, cutoff_sq, t, impl.pbc_L[0], impl.pbc_L[1], impl.pbc_L[2], nc, impl.hb_cell_start.ptr, impl.hb_atom.ptr,
                 nullptr, impl.d_rep_row_off.ptr, nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr, nb.r_cut.ptr);
         else
-        k_rep_rows_build<<<N, 256, 0, impl.stream>>>(
+        k_rep_rows_build<<<kListRowPerWarp ? (N + 7) / 8 : N, 256, 0, impl.stream>>>(
             N, impl.coords.d_x.ptr, impl.coords.d_y.ptr, impl.coords.d_z.ptr, impl.d_atom_types.ptr,
             cutoff_sq, t, impl.d_rep_row_off.ptr, nb.idx_i.ptr, nb.idx_j.ptr, nb.alpha.ptr, nb.repab.ptr, nb.r_cut.ptr);
         checkCuda(cudaGetLastError(), "k_rep_rows_build launch");
