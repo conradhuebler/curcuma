@@ -840,7 +840,7 @@ struct SkewArgs {
 };
 
 /// FP32 pre-screen of the skewed pair search (Claude Generated, Dec 23, 2026, triclinic stage 6; copy of cuda/ewald_gpu.cu,
-/// NOT COMPILED here: no hipcc on the machine where it was written, verify on the AMD machine). Wrapped fractional floats,
+/// compiled and run on an RX 9060 XT, Dec 23, 2026, docs/GFNFF_TRICLINIC.md). Wrapped fractional floats,
 /// d = A (ds - rint(ds)) in float, rcf2 = (r_cut + 0.05 + 4 delta)^2 (host bound), keep within 1e-6 of ds = 1/2.
 struct SkewF {
     float A[9];

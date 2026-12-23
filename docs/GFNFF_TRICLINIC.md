@@ -176,7 +176,7 @@ Checks (n = 1 per case, one RTX 5090):
 - Box path: gate B CPU 23/23 and CUDA 14/14 md5 identical to `1186ef83`; ctest `-R "pbc|ewald|^gfnff_|pme|cell_geometry|method_catalog|cif|gpu|triclinic"`
   630 of 632 passed in parallel (two native-QM GPU tests that pass alone), `-L structinv -R gfnff` 80 of 80.
 - ROCm: the same changes mirrored in `rocm/gfnff_rocm.hip` (copy `k_hb_detect_rows_skew` of the periodic row kernel, fractional
-  `k_pcell_count_skew`) and `rocm/ewald_hip.hip` (same `> 27` cells rule as for boxes), NOT COMPILED and never run.
+  `k_pcell_count_skew`) and `rocm/ewald_hip.hip` (same `> 27` cells rule as for boxes). Compiled and run on an RX 9060 XT gfx1200 (Dec 23, 2026): build exit 0; ctest `triclinic` (`-E drift`) 10 tests, 6 passed, 4 CUDA tests skipped; CLI md5 before/after (build of `18e6c9c2`, stage-6 mirror absent from the plugin, against `b7c54529`) over 5 water lattices (1536, 8232 and 17496 atoms at 80/85/75 deg, 8232 atoms at 70/74/64 and 60/70/105 deg), `-sp` direct and PME `-dump_gradient`: 10 of 10 identical; `-md` 50 steps with `-md_diagnostics` (`m.diag.jsonl`, 50 lines) on two cells, direct and PME: 4 of 4 identical; a repeat of the old build gives the same md5. MD wall time 28.6 to 18.1 s (direct) and 23.4 to 12.3 s (PME) at 8232 atoms, n = 1. The cell-list counters exist only in the CUDA code, so there is no ROCm ctest of the lists themselves (the CUDA test `gfnff_gpu_pbc_triclinic_cells` is not registered for ROCm); the md5 identity of large cells is the substitute.
 
 Left: Ewald pair search with three cells per axis still tests the whole box in FP32 (about 1.5 ms per step at 8232 atoms, direct sum);
 the CPU skew path stays about 10 % slower than a box (general minimum image, not addressed).
@@ -400,8 +400,8 @@ CPU 16 threads 1.15-1.17 s before, 1.14-1.15 s after; CUDA 0.65-0.76 s before, 0
   run with a skewed cell (the cell lists are off for it by construction). Stage 6 (skewed H-bond/Ewald cell lists and pre-screens): water
   lattices of 1536 to 17496 atoms in two cell shapes only, bitwise equal to the former all-pairs path; ctest G7 covers the cell lists in
   single points (1398 atoms, three cell shapes, 3 to 4 search cells per axis), list rebuilds during MD only the stage-6 CLI runs.
-- ROCm stage 6 mirror (`rocm/gfnff_rocm.hip`, `rocm/ewald_hip.hip`): NOT COMPILED (no hipcc on the CUDA machine) and never run; build and
-  run the stage-6 checks on the AMD machine before relying on it.
+- ROCm stage 6 mirror (`rocm/gfnff_rocm.hip`, `rocm/ewald_hip.hip`): compiled and run on one RX 9060 XT (see Box path above); no counter of
+  cells or pre-screen hits on ROCm, so whether the cell lists were taken is inferred from the MD time, not counted; list rebuilds and cell shapes beyond the five above not run.
 - MD and NPT in skewed cells (stage 5): constructed water cells only (lattice starts, 2 ps at most in a test, one 5 ps demo), no
   liquid equilibrium property compared with a box beyond the drift; ROCm run on constructed cells with the CUDA test; restart of a cell with a
   reduction tie re-reduces (M not in the restart file; with `pme` the mesh may differ at the PME discretisation level); restart
