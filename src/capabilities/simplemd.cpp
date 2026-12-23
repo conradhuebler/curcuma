@@ -59,6 +59,7 @@
 
 #include "src/tools/geometry.h"
 #include "src/tools/pbc_utils.h"  // fragment-wise PBC wrap (Nov 2026, A1)
+#include "src/tools/cell_geometry.h"  // perpendicular widths of a skewed cell (Dec 2026, triclinic stage 5)
 
 #include "external/CxxThreadPool/include/CxxThreadPool.hpp"
 
@@ -984,6 +985,12 @@ bool SimpleMD::Initialise()
         int verbosity = m_config.get<int>("verbosity", 0);
         if (verbosity >= 2) {
             Eigen::Matrix3d cell = m_molecule.getUnitCell();
+            if (!cell.isDiagonal()) {  // Claude Generated (Dec 2026, triclinic stage 5): a skewed cell has no "box"
+                const std::vector<double> p = PBCUtils::getLatticeParameters(cell);
+                CurcumaLogger::param("Periodic Boundary Conditions",
+                    fmt::format("enabled (cell: a b c = {:.6f} {:.6f} {:.6f} A, alpha beta gamma = {:.6f} {:.6f} {:.6f} deg)",
+                        p[0], p[1], p[2], p[3], p[4], p[5]));
+            } else
             CurcumaLogger::param("Periodic Boundary Conditions",
                                "enabled (box: " + std::to_string(cell(0,0)) + " x " +
                                std::to_string(cell(1,1)) + " x " +
@@ -1225,6 +1232,19 @@ bool SimpleMD::Initialise()
     // GFN-FF with a cell has been replaced by the CPU method by now. Read by InitialiseWalls(), the DOF count
     // (InitConstrainedBonds), applyPeriodicBoundaryConditions() and RemoveRotation().
     m_periodic_energy = m_has_pbc && m_interface->hasPeriodicEnergy();
+    // Claude Generated (Dec 2026, triclinic stage 5): MD, pressure and the isotropic barostats run in skewed GFN-FF cells
+    // (CPU and the CUDA hybrid). The engine works in the reduced cell A_red = A_user M; GFNFF::updateCell keeps M under
+    // isotropic scaling (no re-reduction mid-run: the PME mesh basis would change). Atoms, wrap, trajectory and restart use
+    // the user cell (fractional wrap of whole fragments, PBCUtils::wrapFragmentsIntoCell). The rectangular wall container
+    // is axis-aligned and cannot describe a skewed cell: refused (docs/GFNFF_TRICLINIC.md, stage 5).
+    m_skewed_cell = m_has_pbc && m_interface->hasSkewedGfnffCell();
+    if (m_skewed_cell && m_wall_type == 2) {
+        CurcumaLogger::error("wall_type rect (also wall_potential pbc) is not available with a skewed (non-orthorhombic) unit cell: "
+                             "the container is axis-aligned; drop the wall, the periodic energy wraps by the cell");
+        return false;
+    }
+    if (m_skewed_cell && m_verbosity >= 1)
+        CurcumaLogger::info("MD in a skewed periodic cell (GFN-FF works in the reduced cell; trajectory and restart carry the input cell)");
     // Energy-method-setup boundary (Claude Generated, Jun 2026): EnergyCalculator construction +
     // setMolecule (e.g. GFN-FF parameter generation) leaves the global CurcumaLogger verbosity
     // clamped to 0 (it captures/restores around an already-clamped level), so the remaining setup
@@ -1314,6 +1334,13 @@ bool SimpleMD::Initialise()
         m_barostat_type = BarostatType::Berendsen;
     } else if (barostat_lc == "crescale" || barostat_lc == "c-rescale") {
         m_barostat_type = BarostatType::CRescale;
+    } else if (barostat_lc.find("aniso") != std::string::npos || barostat_lc.find("semi") != std::string::npos
+        || barostat_lc.find("parrinello") != std::string::npos || barostat_lc == "mttk" || barostat_lc == "flexible") {
+        // Claude Generated (Dec 2026, triclinic stage 5): only isotropic scaling keeps the cell shape, so the reduction M of
+        // a skewed cell stays valid; a shape-changing barostat would need a re-reduction (and a new PME mesh basis) mid-run.
+        CurcumaLogger::error("barostat '" + m_barostat + "': anisotropic or shape-changing pressure coupling is not implemented; "
+                             "the isotropic barostats berendsen | crescale use P = tr(Xi)/3 of the full 3x3 virial");
+        return false;
     } else {
         CurcumaLogger::error("barostat: unknown type '" + m_barostat + "' (none | berendsen | crescale)");
         return false;
@@ -1353,7 +1380,7 @@ bool SimpleMD::Initialise()
         }
         const Eigen::Matrix3d cell = m_molecule.getUnitCell();
         m_cell_volume_ang3 = std::abs(cell.determinant());
-        m_cell_edge_ang = std::min({ cell.row(0).norm(), cell.row(1).norm(), cell.row(2).norm() });
+        m_cell_edge_ang = std::min({ cell.col(0).norm(), cell.col(1).norm(), cell.col(2).norm() });
         m_total_mass_amu = 0.0;
         for (int i = 0; i < m_natoms; ++i)
             m_total_mass_amu += Elements::AtomicMass[m_atomtype[i]];
@@ -7341,7 +7368,13 @@ bool SimpleMD::applyBarostat()
         // The last valid state is the unscaled one: restore it, save it, stop.
         m_eigen_geometry /= mu;
         m_molecule.setGeometry(m_eigen_geometry);
-        const double l_new = std::min({ new_cell.row(0).norm(), new_cell.row(1).norm(), new_cell.row(2).norm() }) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
+        // Dec 2026 (triclinic stage 5): a skewed cell is limited by its smallest perpendicular width w_min (reduced cell),
+        // not by its shortest edge; for a rectangular cell both are L_min.
+        std::string werr;
+        const PBCUtils::CellGeometry gnew = PBCUtils::makeCellGeometry(new_cell * CurcumaUnit::Length::ANGSTROM_TO_BOHR, werr);
+        const double l_new = m_skewed_cell && gnew.active
+            ? gnew.minWidth()
+            : std::min({ new_cell.col(0).norm(), new_cell.col(1).norm(), new_cell.col(2).norm() }) * CurcumaUnit::Length::ANGSTROM_TO_BOHR;
         const auto big = m_interface ? m_interface->largestActiveCutoffBohr() : std::pair<std::string, double>{ "", 0.0 };
         const std::string restart_name = snapshotPath(Basename() + ".npt_limit.json");
         {
@@ -7350,9 +7383,9 @@ bool SimpleMD::applyBarostat()
             restart[MethodName()[0]] = WriteRestartInformation();
             restart_file << restart << std::endl;
         }
-        CurcumaLogger::error(fmt::format("NPT: cell shrank below the cutoff limit L={:.4f} Bohr (needs > {:.4f} Bohr, {}) at step {} "
+        CurcumaLogger::error(fmt::format("NPT: cell shrank below the cutoff limit {}={:.4f} Bohr (needs > {:.4f} Bohr, {}) at step {} "
                                          "(t = {:.2f} fs, mu = {:.6f}, P = {:.2f} bar); restart written: {}. Reason: {}",
-            l_new, 2.0 * big.second, big.first, m_step, m_currentStep, mu, P, restart_name, e.what()));
+            m_skewed_cell ? "w_min" : "L", l_new, 2.0 * big.second, big.first, m_step, m_currentStep, mu, P, restart_name, e.what()));
         return false;
     }
     m_molecule.setUnitCell(new_cell, true);
@@ -7363,7 +7396,7 @@ bool SimpleMD::applyBarostat()
         m_ekin_pre_thermostat = m_Ekin;
     }
     m_cell_volume_ang3 = std::abs(new_cell.determinant());
-    m_cell_edge_ang = std::min({ new_cell.row(0).norm(), new_cell.row(1).norm(), new_cell.row(2).norm() });
+    m_cell_edge_ang = std::min({ new_cell.col(0).norm(), new_cell.col(1).norm(), new_cell.col(2).norm() });
     m_density_gcm3 = CurcumaUnit::Pressure::amu_per_angstrom3_to_gcm3(m_total_mass_amu, m_cell_volume_ang3);
     m_last_cell_scale = mu;
     ++m_pcoupl_events;
@@ -7379,7 +7412,9 @@ std::string SimpleMD::trajectoryComment() const
     while (!c.empty() && (c.back() == '\n' || c.back() == '\r'))
         c.pop_back();
     const Eigen::Matrix3d cell = m_molecule.getUnitCell();
-    c += fmt::format(" unitcell {:.6f} {:.6f} {:.6f} 90.0 90.0 90.0", cell.row(0).norm(), cell.row(1).norm(), cell.row(2).norm());
+    // Claude Generated (Dec 2026, triclinic stage 0a): the real lattice parameters (columns are the lattice vectors)
+    const std::vector<double> p = PBCUtils::getLatticeParameters(cell);
+    c += fmt::format(" unitcell {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}", p[0], p[1], p[2], p[3], p[4], p[5]);
     return c;
 }
 

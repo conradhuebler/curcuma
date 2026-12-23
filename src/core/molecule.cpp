@@ -1580,9 +1580,10 @@ void Molecule::appendVTFFile(const std::string& filename) const
 
         // Write unit cell if PBC active
         if (m_has_pbc) {
-            file << fmt::format("unitcell {:.6f} {:.6f} {:.6f} {:.2f} {:.2f} {:.2f}\n",
-                               m_unit_cell(0,0), m_unit_cell(1,1), m_unit_cell(2,2),
-                               90.0, 90.0, 90.0);  // Orthorhombic cell assumption
+            // Claude Generated (Dec 2026, triclinic stage 0a): the real lattice parameters, not the diagonal
+            const std::vector<double> p = PBCUtils::getLatticeParameters(m_unit_cell);
+            file << fmt::format("unitcell {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n",
+                               p[0], p[1], p[2], p[3], p[4], p[5]);
         }
 
         file << "\n";

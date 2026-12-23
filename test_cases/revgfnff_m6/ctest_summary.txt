@@ -1,0 +1,65 @@
+== m6_ctest_gfnff.log
+ 22/722 Test   #69: gfnff_gpu_pbc_terms ....................................***Skipped   0.01 sec
+ 23/722 Test   #70: gfnff_gpu_pbc_hybrid ...................................***Skipped   0.00 sec
+ 25/722 Test   #71: gfnff_gpu_pbc_virial ...................................***Skipped   0.00 sec
+ 26/722 Test   #72: gfnff_gpu_pbc_virial_pme ...............................***Skipped   0.00 sec
+ 29/722 Test   #76: gfnff_gpu_pbc_ewald ....................................***Skipped   0.01 sec
+ 31/722 Test   #77: gfnff_gpu_pbc_triclinic ................................***Skipped   0.01 sec
+ 32/722 Test   #78: gfnff_gpu_pbc_triclinic_pme ............................***Skipped   0.00 sec
+ 34/722 Test   #79: gfnff_gpu_pbc_triclinic_cells ..........................***Skipped   0.00 sec
+ 37/722 Test   #80: gfnff_gpu_pbc_triclinic_cells_pme ......................***Skipped   0.01 sec
+ 55/722 Test  #122: gfnff_gpu_md_triclinic .................................***Skipped   0.04 sec
+ 56/722 Test  #123: gfnff_gpu_md_triclinic_drift ...........................***Skipped   0.04 sec
+598/722 Test  #689: gfnff_gpu_eeq_localinv_clamp ...........................***Skipped   0.04 sec
+677/722 Test  #749: cli_gfnff_10_gpu_eeq_scope_flags .......................***Skipped   0.03 sec
+99% tests passed, 7 tests failed out of 722
+	 69 - gfnff_gpu_pbc_terms (Skipped)
+	 70 - gfnff_gpu_pbc_hybrid (Skipped)
+	 71 - gfnff_gpu_pbc_virial (Skipped)
+	 72 - gfnff_gpu_pbc_virial_pme (Skipped)
+	 76 - gfnff_gpu_pbc_ewald (Skipped)
+	 77 - gfnff_gpu_pbc_triclinic (Skipped)
+	 78 - gfnff_gpu_pbc_triclinic_pme (Skipped)
+	 79 - gfnff_gpu_pbc_triclinic_cells (Skipped)
+	 80 - gfnff_gpu_pbc_triclinic_cells_pme (Skipped)
+	122 - gfnff_gpu_md_triclinic (Skipped)
+	123 - gfnff_gpu_md_triclinic_drift (Skipped)
+	689 - gfnff_gpu_eeq_localinv_clamp (Skipped)
+	749 - cli_gfnff_10_gpu_eeq_scope_flags (Skipped)
+	487 - structff_aluminium_trichloride_uff (Failed)       structinv uff
+	488 - structff_aluminium_trichloride_uff-d3 (Failed)    structinv uff-d3
+	489 - structff_aluminium_trichloride_qmdff (Failed)     qmdff structinv
+	641 - structff_plumbane_uff (Failed)                    structinv uff
+	642 - structff_plumbane_uff-d3 (Failed)                 structinv uff-d3
+	690 - eeq_sytrf_cpu (Failed)                            eeq gfnff
+	802 - cli_confsearch_05_seed_cold_bias (Failed)         confsearch gfnff seeding
+== m6_ctest_pbc.log
+15/47 Test   #69: gfnff_gpu_pbc_terms .................***Skipped   0.01 sec
+16/47 Test   #70: gfnff_gpu_pbc_hybrid ................***Skipped   0.01 sec
+17/47 Test   #71: gfnff_gpu_pbc_virial ................***Skipped   0.01 sec
+18/47 Test   #72: gfnff_gpu_pbc_virial_pme ............***Skipped   0.01 sec
+19/47 Test   #76: gfnff_gpu_pbc_ewald .................***Skipped   0.00 sec
+20/47 Test   #77: gfnff_gpu_pbc_triclinic .............***Skipped   0.01 sec
+21/47 Test   #78: gfnff_gpu_pbc_triclinic_pme .........***Skipped   0.01 sec
+22/47 Test   #79: gfnff_gpu_pbc_triclinic_cells .......***Skipped   0.01 sec
+23/47 Test   #80: gfnff_gpu_pbc_triclinic_cells_pme ...***Skipped   0.01 sec
+38/47 Test   #99: pbc_xtb_gpu_parity ..................***Skipped 130.22 sec
+39/47 Test  #100: pbc_xtb_gpu_fallback ................***Skipped   0.02 sec
+41/47 Test  #102: pbc_xtb_gpu_combinations ............***Skipped   0.03 sec
+42/47 Test  #122: gfnff_gpu_md_triclinic ..............***Skipped   0.02 sec
+43/47 Test  #123: gfnff_gpu_md_triclinic_drift ........***Skipped   0.02 sec
+100% tests passed out of 47
+	 69 - gfnff_gpu_pbc_terms (Skipped)
+	 70 - gfnff_gpu_pbc_hybrid (Skipped)
+	 71 - gfnff_gpu_pbc_virial (Skipped)
+	 72 - gfnff_gpu_pbc_virial_pme (Skipped)
+	 76 - gfnff_gpu_pbc_ewald (Skipped)
+	 77 - gfnff_gpu_pbc_triclinic (Skipped)
+	 78 - gfnff_gpu_pbc_triclinic_pme (Skipped)
+	 79 - gfnff_gpu_pbc_triclinic_cells (Skipped)
+	 80 - gfnff_gpu_pbc_triclinic_cells_pme (Skipped)
+	 99 - pbc_xtb_gpu_parity (Skipped)
+	100 - pbc_xtb_gpu_fallback (Skipped)
+	102 - pbc_xtb_gpu_combinations (Skipped)
+	122 - gfnff_gpu_md_triclinic (Skipped)
+	123 - gfnff_gpu_md_triclinic_drift (Skipped)

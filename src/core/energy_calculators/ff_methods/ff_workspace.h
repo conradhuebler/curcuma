@@ -34,6 +34,7 @@
 #include "gfnff_param_tables.h"  // Claude Generated (Sep 2026): runtime gen scalars
 #include "rev_bond_order.h"      // Claude Generated (Sep 2026): rev-gfnff stage 1 switching functions
 #include "src/tools/pbc_utils.h"  // PBCUtils::OrthoCell (Nov 2026, A1)
+#include "src/tools/cell_geometry.h"  // PBCUtils::CellGeometry (Dec 2026, skewed cells)
 #include "pme.h"                // PmeHostOps (Dec 19, 2026)
 #include "ewald.h"                // curcuma::ewald::EwaldSum, periodic GFN-FF Coulomb (Nov 2026, B2)
 #include "eeq_phase2_reg.h"       // eeq_phase2_reg (Dec 4, 2026)
@@ -1102,8 +1103,8 @@ public:
     int eeqPhase2RegPairs() const { return m_eeq_p2reg_npairs; }
     /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A1): orthorhombic cell in Bohr. Stored only;
     /// no energy term applies the minimum image yet (A2). Inactive by default = non-periodic path.
-    void setPeriodicCell(const PBCUtils::OrthoCell& cell_bohr) { m_cell_bohr = cell_bohr; }
-    const PBCUtils::OrthoCell& periodicCell() const { return m_cell_bohr; }
+    void setPeriodicCell(const PBCUtils::CellGeometry& cell_bohr) { m_cell_bohr = cell_bohr; }
+    const PBCUtils::CellGeometry& periodicCell() const { return m_cell_bohr; }
     bool hasPeriodicCell() const { return m_cell_bohr.active; }
     int numThreads() const { return m_num_threads; }
 
@@ -1661,7 +1662,7 @@ private:
     EEQPhase2Reg::Settings m_eeq_p2reg;   ///< eeq_phase2_reg (Dec 4, 2026), disabled = reference
     int    m_eeq_p2reg_npairs = 0;
     /// Claude Generated (Nov 2026, A1): periodic orthorhombic cell in Bohr (inactive = no PBC).
-    PBCUtils::OrthoCell m_cell_bohr;
+    PBCUtils::CellGeometry m_cell_bohr;
     /// Claude Generated (Nov 2026, B2): Ewald sum of the GFN-FF Coulomb term, see setEwald().
     std::unique_ptr<curcuma::ewald::EwaldSum> m_ewald;
     bool m_coulomb_ewald = false;
@@ -1958,12 +1959,12 @@ private:
         return (w - m_rev.w_join) / denom;
     }
     /// Claude Generated (Nov 2026): pair vector x_i - x_j of a rev-gfnff term that runs outside the bonded kernels
-    /// (valence share, E_over, SQE hardness); with a periodic cell the minimum image (orthorhombic, as the kernels).
+    /// (valence share, E_over, SQE hardness); with a periodic cell the minimum image (any cell shape since merge M6; rev-gfnff refuses a skewed cell at set-up).
     /// Without a cell it is the former expression m_geometry.row(i) - m_geometry.row(j), bit for bit.
     Eigen::Vector3d revPairVector(int i, int j) const {
         Eigen::Vector3d d = m_geometry.row(i) - m_geometry.row(j);
         if (m_cell_bohr.active)
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d(0), d(1), d(2));
+            PBCUtils::minimumImage(m_cell_bohr, d(0), d(1), d(2));
         return d;
     }
     /// Claude Generated (Nov 2026): the atomic virial is requested for the running gradient call (as calculateSingle)
@@ -2130,16 +2131,17 @@ private:
         return it == m_coul_pair_scale.end() ? qj : qj * it->second;
     }
     template <bool VIRIAL> void calcCoulombEwaldImpl(int p);
-    /// COOP = false is the former kernel statement for statement; COOP = true adds the hb_cooperativity factor
-    template <bool VIRIAL, bool COOP> void calcHydrogenBondsImpl(int p);
-    template <bool VIRIAL> void calcHydrogenBondsDispatch(int p);  ///< picks the COOP instantiation from m_hb_coop
+    /// COOP = false is the former kernel statement for statement; COOP = true adds the hb_cooperativity factor.
+    /// Dec 2026 (triclinic stage 1, devel): SKEW = skewed engine cell; SKEW false is the former kernel verbatim
+    template <bool VIRIAL, bool COOP, bool SKEW = false> void calcHydrogenBondsImpl(int p);
+    template <bool VIRIAL> void calcHydrogenBondsDispatch(int p);  ///< picks the COOP and SKEW instantiation (m_hb_coop, cell shape)
     void calcHydrogenBondsScaledBy(int p, double s);  ///< the unchanged kernel on the partition range, contributions times s
     void calcHydrogenBondsScaled(int p);  ///< hb_scale != 1: the unchanged kernel, then its contributions times s
     enum class ScaledTerm { Repulsion, Dispersion, Coulomb };
     /// term-scale != 1 (Nov 2026): runs `kernel` (the unchanged calc*Impl), then multiplies what it added to the
     /// accumulator of partition p (fields of `term`) by s
     void calcTermScaled(int p, ScaledTerm term, double s, const std::function<void()>& kernel);
-    template <bool VIRIAL> void calcHalogenBondsImpl(int p);
+    template <bool VIRIAL, bool SKEW = false> void calcHalogenBondsImpl(int p);  ///< SKEW: as calcHydrogenBondsImpl
     template <bool VIRIAL> void calcATMGradientImpl(int p);
     template <bool VIRIAL> void calcBATMImpl(int p);
     /// N1: CN chain rule, Ewald background and D4 tail parts of the virial (postProcess, gradient calls only)

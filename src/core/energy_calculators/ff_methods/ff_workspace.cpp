@@ -505,7 +505,7 @@ void FFWorkspace::setEwald(const curcuma::ewald::EwaldParameters& p)
 {
     if (!m_cell_bohr.active)
         throw std::runtime_error("FFWorkspace::setEwald: no periodic cell set");
-    m_ewald = std::make_unique<curcuma::ewald::EwaldSum>(m_cell_bohr, p);  // throws for r_cut > L_min/2
+    m_ewald = std::make_unique<curcuma::ewald::EwaldSum>(m_cell_bohr, p);  // throws for r_cut > L_min/2 (w_min/2 of a skewed cell)
     m_coulomb_ewald = true;
 }
 
@@ -1150,7 +1150,7 @@ double FFWorkspace::cationInductionTerm(const GeoGradMatrix& geom, bool gradient
                 continue;
             Eigen::Vector3d d = geom.row(M) - geom.row(j);
             if (m_cell_bohr.active)
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d(0), d(1), d(2));
+                PBCUtils::minimumImage(m_cell_bohr, d(0), d(1), d(2));
             const double r2 = d.squaredNorm();
             const double r4 = r2 * r2;
             const double R0 = m_cation_ind.rcov[M] + m_cation_ind.rcov[j];
@@ -1187,7 +1187,7 @@ double FFWorkspace::cationWallTerm(const GeoGradMatrix& geom, bool gradient, Geo
                 continue;
             Eigen::Vector3d d = geom.row(M) - geom.row(j);
             if (m_cell_bohr.active)
-                PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d(0), d(1), d(2));
+                PBCUtils::minimumImage(m_cell_bohr, d(0), d(1), d(2));
             const double r = d.norm();
             if (r < 1e-10)
                 continue;
@@ -1872,7 +1872,7 @@ void FFWorkspace::postProcessVirial(bool has_term1b, const Vector& qtmp, bool ta
         double d1 = m_geometry(e.i, 1) - m_geometry(e.j, 1);
         double d2 = m_geometry(e.i, 2) - m_geometry(e.j, 2);
         if (pbc)
-            PBCUtils::applyMinimumImageOrtho(m_cell_bohr, d0, d1, d2);
+            PBCUtils::minimumImage(m_cell_bohr, d0, d1, d2);
         const Eigen::Vector3d d(d0, d1, d2);
         const Eigen::Vector3d c(e.cx, e.cy, e.cz);
         const Eigen::Matrix3d outer = d * c.transpose();

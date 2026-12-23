@@ -26,7 +26,7 @@
 class ConfigManager;  // Forward declaration — avoids circular include
 class CxxThreadPool;  // Forward declaration for the row-parallel CN pass
 namespace PBCUtils {
-struct OrthoCell;     // src/tools/pbc_utils.h; periodic CN (WP-PERIODIC-NONBONDED A2)
+struct CellGeometry;  // src/tools/cell_geometry.h; periodic CN (WP-PERIODIC-NONBONDED A2, any cell shape since Dec 2026)
 }
 
 /**
@@ -83,7 +83,7 @@ public:
         double kn = -7.5,
         double cnmax = 4.4,
         std::vector<double>* out_cn_raw = nullptr,  ///< WP-D (May 2026): optional raw CN output for reuse in dcn calculation
-        const PBCUtils::OrthoCell* cell = nullptr
+        const PBCUtils::CellGeometry* cell = nullptr
     );
 
     /**
@@ -124,7 +124,7 @@ public:
         double threshold,
         double kn,
         double cnmax,
-        const PBCUtils::OrthoCell& cell,
+        const PBCUtils::CellGeometry& cell,
         std::vector<double>& cn_values);
 
     /**
@@ -152,7 +152,7 @@ public:
         double cn_accuracy,
         double kn,
         double cnmax,
-        const PBCUtils::OrthoCell* cell = nullptr
+        const PBCUtils::CellGeometry* cell = nullptr
     );
 
     /// Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED A2): squared CN pair threshold in Bohr^2
@@ -187,7 +187,7 @@ public:
         double cnmax = 4.4,
         CxxThreadPool* pool = nullptr,
         int threads = 1,
-        const PBCUtils::OrthoCell* cell = nullptr
+        const PBCUtils::CellGeometry* cell = nullptr
     );
 
     /**
@@ -270,7 +270,7 @@ private:
         double cnmax,
         CxxThreadPool* pool,
         int threads,
-        const PBCUtils::OrthoCell& cell);
+        const PBCUtils::CellGeometry& cell);
 
     // Covalent radii from simple-dftd3 (Angstrom)
     // Data source: s-dftd3 atomic radii - 86 elements (H through Rn)

@@ -22,9 +22,10 @@ measurement HUD and its live plots. Pinned by the `geometry_tools` ctest.
 | `geometry.h` (`GeometryTools::`) | `Distance`, `Centroid`, rotation matrices, translate/rotate geometry |
 | `general.h` (`Tools::`) | String parsing/conversion, `mean`/`median`/`stdev`/`Histogram`, `CreateList()` range parser; global `RunTimer` |
 | `info.h` (`General::`) | `StartUp()` banner (version, git hash) |
-| `pbc_utils.h/.cpp` (`PBCUtils::`) | Lattice vectors from a,b,c,alpha,beta,gamma and back, minimum image, PBC distance, cell check; orthorhombic `OrthoCell` MIC (GPU `rint` arithmetic), cutoff-vs-L/2 check, fragment-wise wrap (Nov 2026) |
+| `pbc_utils.h/.cpp` (`PBCUtils::`) | Lattice vectors (columns of the cell matrix, `r = A s`) from a,b,c,alpha,beta,gamma and back, minimum image, PBC distance, cell check; orthorhombic `OrthoCell` MIC (GPU `rint` arithmetic), cutoff-vs-L/2 check, fragment-wise wrap (Nov 2026) |
 | `pbc_gather.h` (`PBCGather::`) | Gather form of symmetric pair loops with serial-order replay of energies/virials: thread-count independent, serial bits (Nov 2026) |
-| `spatial_cell_list.h` | Cell list for O(N) neighbour queries; `build(coords, cutoff, OrthoCell)` wraps around an orthorhombic cell (minimum-image distances, cutoff < L/2, Nov 2026); build cost does not pay off below roughly 800 atoms |
+| `cell_geometry.{h,cpp}`, `cell_mic_kernel.h` (`PBCUtils::`) | `CellGeometry` (Dec 2026): any cell shape, lattice reduction (`M`, `A_red = A_user M`), widths, fractional-rounding minimum image exact below `w_min/2`, `minimumImageExact()` at any distance; orthorhombic input = `makeOrthoCell` bit for bit; ctest `cell_geometry` |
+| `spatial_cell_list.h` | Cell list for O(N) neighbour queries; `build(coords, cutoff, OrthoCell)` wraps around an orthorhombic cell (minimum-image distances, cutoff < L/2, Nov 2026), `build(..., CellGeometry)` bins wrapped fractional coordinates of a skewed cell (Dec 2026); build cost does not pay off below roughly 800 atoms |
 | `string_similarity.h` (`StringUtils::`) | Levenshtein distance for "Did you mean" method suggestions |
 | `trajectory_writer.{h,cpp}` | TrajectoryWriter |
 | `bmt_utils.{h,cpp}` (`BMTUtils::`) | BMT output directories |

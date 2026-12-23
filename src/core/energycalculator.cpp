@@ -1053,6 +1053,12 @@ bool EnergyCalculator::hasPeriodicEnergy() const
     return m_method && m_method->hasPeriodicEnergy();
 }
 
+bool EnergyCalculator::hasSkewedGfnffCell() const
+{
+    const GFNFF* ff = m_method ? m_method->gfnffInstance() : nullptr;
+    return ff && ff->hasSkewedCell();
+}
+
 // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2; WP-PERIODIC-XTB P4 for gfn1/gfn2)
 void EnergyCalculator::setUnitCell(const Eigen::Matrix3d& cell_angstrom)
 {

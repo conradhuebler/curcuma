@@ -8473,7 +8473,7 @@ struct PeriodicBlockPreconditioner {
     std::vector<double> sM;         ///< s_f = sum_{i in f} u_i
     int jacobi_blocks = 0;          ///< blocks that fell back to the diagonal
 
-    PeriodicBlockPreconditioner(const std::string& mode, int max_block, const Matrix& geometry_bohr, const PBCUtils::OrthoCell& cell,
+    PeriodicBlockPreconditioner(const std::string& mode, int max_block, const Matrix& geometry_bohr, const PBCUtils::CellGeometry& cell,
         const Vector& alp, const Vector& diag_local, const Vector& diag_exact, const std::vector<int>& atom_frag, int nfrag)
     {
         const int N = static_cast<int>(alp.size());
@@ -8514,6 +8514,10 @@ struct PeriodicBlockPreconditioner {
             total += m * m;
         }
         inv.assign(total, 0.0);
+        // Dec 2026 (triclinic stage 2): generic lambda = template on the cell shape; the false instantiation is the
+        // Nov 2026 loop (a run-time branch inside such loops moved last bits in stage 1)
+        auto fillBlocks = [&](auto skew_tag) {
+        constexpr bool SKEW = decltype(skew_tag)::value;
         for (int b = 0; b < nb; ++b) {
             const int m = block_start[b + 1] - block_start[b];
             const int* at = &atoms_of_block[block_start[b]];
@@ -8529,7 +8533,10 @@ struct PeriodicBlockPreconditioner {
                     const int i = at[a], j = at[c];
                     double dx = geometry_bohr(j, 0) - geometry_bohr(i, 0), dy = geometry_bohr(j, 1) - geometry_bohr(i, 1),
                            dz = geometry_bohr(j, 2) - geometry_bohr(i, 2);
-                    PBCUtils::applyMinimumImageOrtho(cell, dx, dy, dz);
+                    if constexpr (SKEW)
+                        PBCUtils::minimumImageGeneral(cell, dx, dy, dz);
+                    else
+                        PBCUtils::applyMinimumImageOrtho(cell.oc, dx, dy, dz);
                     const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
                     Mb(a, c) = Mb(c, a) = std::erf(r / std::sqrt(alp(i) + alp(j))) / r;
                 }
@@ -8547,6 +8554,11 @@ struct PeriodicBlockPreconditioner {
                 for (int c = 0; c < m; ++c)
                     Binv[a * m + c] = 0.5 * (Mi(a, c) + Mi(c, a));
         }
+        };
+        if (cell.ortho)
+            fillBlocks(std::false_type{});
+        else
+            fillBlocks(std::true_type{});
         u = applyInverse(Vector::Ones(N));
         sM.assign(nfrag, 0.0);
         for (int i = 0; i < N; ++i)
@@ -8576,9 +8588,9 @@ struct PeriodicBlockPreconditioner {
 
 } // namespace
 
-void EEQSolver::setPeriodicEwald(const PBCUtils::OrthoCell& cell, const curcuma::ewald::EwaldParameters& p, int dense_max_atoms)
+void EEQSolver::setPeriodicEwald(const PBCUtils::CellGeometry& cell, const curcuma::ewald::EwaldParameters& p, int dense_max_atoms)
 {
-    m_ewald = std::make_unique<curcuma::ewald::EwaldSum>(cell, p);  // throws for r_cut > L_min/2
+    m_ewald = std::make_unique<curcuma::ewald::EwaldSum>(cell, p);  // throws for r_cut > L_min/2 (w_min/2)
     m_ewald_cell = cell;
     m_ewald_dense_max = dense_max_atoms;
     m_periodic_last_q.resize(0);
@@ -8588,7 +8600,7 @@ void EEQSolver::setPeriodicEwald(const PBCUtils::OrthoCell& cell, const curcuma:
 }
 
 // Claude Generated (Nov 2026, WP-PERIODIC-NONBONDED N2)
-void EEQSolver::updatePeriodicCell(const PBCUtils::OrthoCell& cell)
+void EEQSolver::updatePeriodicCell(const PBCUtils::CellGeometry& cell)
 {
     if (!m_ewald)
         throw std::runtime_error("EEQSolver::updatePeriodicCell: no periodic Ewald matrix set (setPeriodicEwald)");

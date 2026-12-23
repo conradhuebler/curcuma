@@ -283,6 +283,22 @@ public:
                              std::vector<int>& hb_k, std::vector<int>* hb_case = nullptr,
                              std::vector<int>* hb_parent = nullptr);
 
+    /// Search route of detectHBondsOnDevice() (Claude Generated, Dec 23, 2026): read-only diagnostics for tests.
+    /// Counts since construction; the `last_*` fields describe the most recent call (cells 0: all-pairs search).
+    /// Defined in the CUDA build only (ff_workspace_gpu.cu); the ROCm build shares this header and does not define it.
+    struct HbSearchStats {
+        long calls = 0;                 ///< detectHBondsOnDevice() calls
+        long skew_calls = 0;            ///< calls with a skewed cell (fractional cell lists possible)
+        long ab_cell_calls = 0;         ///< AB pair search through a cell list (box or skewed)
+        long hnb_cell_calls = 0;        ///< hydrogen-neighbour lists through a cell list (box or skewed)
+        long hnb_calls = 0;             ///< hydrogen-neighbour lists built at all (periodic fast route)
+        int last_ab_cells[3] = { 0, 0, 0 };
+        int last_hnb_cells[3] = { 0, 0, 0 };
+        int last_n_ab = 0;              ///< AB pairs of the last call
+        int last_entries = 0;           ///< triples emitted by the last call
+    };
+    HbSearchStats hbSearchStats() const;
+
     /// Re-upload HBond SoA after dynamic re-detection (called after updateHBXBIfNeeded)
     void updateHBonds(const std::vector<GFNFFHydrogenBond>& hbonds,
                       const std::vector<int>& atom_types);

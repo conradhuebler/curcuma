@@ -718,6 +718,7 @@ set(curcuma_core_SRC
         src/tools/trajectory_writer.cpp
         src/tools/bmt_utils.cpp
         src/tools/pbc_utils.cpp
+        src/tools/cell_geometry.cpp
         src/core/imagewriter.cpp
         src/core/parameter_registry.cpp
         src/core/config_manager.cpp

@@ -229,9 +229,17 @@
 //      different layouts, so the number is raised past both; the core holds the union of both member sets (revgfnff 54
 //      plus devel 46 m_pme_host, 47 local-inverse clamp, 48 captureStaticCNFromDevice) (Claude Generated).
 
+// Number 49 of origin/devel/methods (merged Dec 23, 2026; names another layout than the revgfnff number 49 above):
+// 49 = Dec 22 2026, triclinic stage 1: GFNFF::m_cell_bohr (was m_cell_bohr_ortho, OrthoCell) and FFWorkspace::m_cell_bohr are
+//      PBCUtils::CellGeometry, D4ParameterGenerator::m_cell too, GFNFF gained m_dev_cell_general/_reduce, SpatialCellList gained
+//      m_skew/m_geom; FFWorkspace::periodicCell() returns a CellGeometry.
+// 56 = Dec 23, 2026, merge of origin/devel/methods (ABI 49 there, triclinic cells stages 0-6) into revgfnff (ABI 55): the
+//      core holds the union of both member sets (revgfnff 55 plus devel 49 CellGeometry members); the number is raised
+//      past both (Claude Generated).
+
 #pragma once
 
-#define CURCUMA_GPU_PLUGIN_ABI_VERSION 55
+#define CURCUMA_GPU_PLUGIN_ABI_VERSION 56
 
 /// Defines `extern "C" int curcuma_<backend>_abi_version()` in a plugin entry file (use at file scope).
 #define CURCUMA_GPU_PLUGIN_DEFINE_ABI_VERSION(backend)                                                                \
