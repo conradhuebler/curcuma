@@ -726,8 +726,41 @@ struct SkewArgs {
     double rc2;       ///< r_cut^2
 };
 
+/// FP32 pre-screen of the skewed pair search (Claude Generated, Dec 23, 2026, triclinic stage 6): wrapped fractional
+/// coordinates s in [0, 1) as float (k_ew_fracf_skew), d = A (ds - rint(ds)) in float. Error of d per component below
+/// sum_a |A_ca| 3e-7 (two float roundings of s, one of the difference, the product); `rcf2` = (r_cut + 0.05 + 4 delta)^2 with
+/// delta = sqrt(3) max_c sum_a |A_ca| 3e-7 (host). A component |ds_a| within 1e-6 of 1/2 keeps the candidate (float and double
+/// rounding may pick other images there). The pre-screen only rejects; the exact FP64 test decides every kept candidate.
+struct SkewF {
+    float A[9];
+    float rcf2;
+};
+
+__device__ __forceinline__ bool ew_candidate_skew(const float* __restrict__ sf, int i, int j, const SkewF& f)
+{
+    float s0 = sf[3 * j] - sf[3 * i], s1 = sf[3 * j + 1] - sf[3 * i + 1], s2 = sf[3 * j + 2] - sf[3 * i + 2];
+    s0 -= rintf(s0); s1 -= rintf(s1); s2 -= rintf(s2);
+    if (fabsf(s0) > 0.499999f || fabsf(s1) > 0.499999f || fabsf(s2) > 0.499999f) return true;
+    const float dx = f.A[0] * s0 + f.A[3] * s1 + f.A[6] * s2;
+    const float dy = f.A[1] * s0 + f.A[4] * s1 + f.A[7] * s2;
+    const float dz = f.A[2] * s0 + f.A[5] * s1 + f.A[8] * s2;
+    return dx * dx + dy * dy + dz * dz < f.rcf2;
+}
+
+/// Wrapped fractional coordinates as float (pre-screen only)
+__global__ void k_ew_fracf_skew(int N, const double* __restrict__ pos, SkewArgs c, float* __restrict__ sf)
+{
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= 3 * N) return;
+    const int i = t / 3, a = t % 3;
+    double s = c.Ainv[a] * pos[3 * i] + c.Ainv[3 + a] * pos[3 * i + 1] + c.Ainv[6 + a] * pos[3 * i + 2];
+    s -= floor(s);
+    sf[t] = static_cast<float>(s);
+}
+
 /// One warp per atom i: number of j != i with minimum-image r^2 < r_cut^2 (count[N] = 0 for the scan)
-__global__ void k_ew_count_skew(int N, const double* __restrict__ pos, SkewArgs c, int* __restrict__ count)
+__global__ void k_ew_count_skew(int N, const double* __restrict__ pos, SkewArgs c, const float* __restrict__ sf, SkewF f,
+    int* __restrict__ count)
 {
     const int i = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
     const int lane = threadIdx.x & 31;
@@ -736,7 +769,7 @@ __global__ void k_ew_count_skew(int N, const double* __restrict__ pos, SkewArgs 
     const double pix = pos[3 * i], piy = pos[3 * i + 1], piz = pos[3 * i + 2];
     int n = 0;
     for (int j = lane; j < N; j += 32) {
-        if (j == i) continue;
+        if (j == i || !ew_candidate_skew(sf, i, j, f)) continue;
         double dx = pos[3 * j] - pix, dy = pos[3 * j + 1] - piy, dz = pos[3 * j + 2] - piz;
         PBCUtils::minimumImageKernel(c.A, c.Ainv, dx, dy, dz);
         if (dx * dx + dy * dy + dz * dz < c.rc2) ++n;
@@ -746,8 +779,8 @@ __global__ void k_ew_count_skew(int N, const double* __restrict__ pos, SkewArgs 
 }
 
 /// One warp per atom i: the pairs of k_ew_count_skew in ascending j, owner atom per entry
-__global__ void k_ew_fill_skew(int N, const double* __restrict__ pos, SkewArgs c, const int* __restrict__ start,
-    int* __restrict__ nbr, int* __restrict__ owner)
+__global__ void k_ew_fill_skew(int N, const double* __restrict__ pos, SkewArgs c, const float* __restrict__ sf, SkewF f,
+    const int* __restrict__ start, int* __restrict__ nbr, int* __restrict__ owner)
 {
     const int i = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
     const int lane = threadIdx.x & 31;
@@ -757,7 +790,7 @@ __global__ void k_ew_fill_skew(int N, const double* __restrict__ pos, SkewArgs c
     for (int base = 0; base < N; base += 32) {
         const int j = base + lane;
         bool hit = false;
-        if (j < N && j != i) {
+        if (j < N && j != i && ew_candidate_skew(sf, i, j, f)) {
             double dx = pos[3 * j] - pix, dy = pos[3 * j + 1] - piy, dz = pos[3 * j + 2] - piz;
             PBCUtils::minimumImageKernel(c.A, c.Ainv, dx, dy, dz);
             hit = dx * dx + dy * dy + dz * dz < c.rc2;
@@ -770,6 +803,76 @@ __global__ void k_ew_fill_skew(int N, const double* __restrict__ pos, SkewArgs c
         }
         off += __popc(m);
     }
+}
+
+// ---- Cell list of the skewed pair search (Claude Generated, Dec 23, 2026, triclinic stage 6). Bins in wrapped fractional
+// coordinates of the reduced cell, n_a = floor(w_a / (r_cut + 0.10 Bohr)) >= 3 (w_a = perpendicular width). A pair with
+// minimum-image r < r_cut has |s_a(d)| = |b_a . d| <= r / w_a < 1 / n_a: its bins differ by at most one per axis, so the 27
+// neighbour cells hold it. The test per candidate is the exact FP64 test of k_ew_count_skew; the rows are sorted by j
+// afterwards (k_ew_sort_rows), so the list equals the all-pairs list entry for entry.
+
+__device__ __forceinline__ int ew_frac_cell(const SkewArgs& c, int a, double x, double y, double z, int n)
+{
+    double s = c.Ainv[a] * x + c.Ainv[3 + a] * y + c.Ainv[6 + a] * z;
+    s -= floor(s);
+    const int b = static_cast<int>(s * n);
+    return b < 0 ? 0 : (b >= n ? n - 1 : b);
+}
+
+__global__ void k_ew_cell_id_skew(int N, const double* __restrict__ pos, SkewArgs c, int3 nc, int* __restrict__ cid,
+    int* __restrict__ atom)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    const double x = pos[3 * i], y = pos[3 * i + 1], z = pos[3 * i + 2];
+    cid[i] = (ew_frac_cell(c, 0, x, y, z, nc.x) * nc.y + ew_frac_cell(c, 1, x, y, z, nc.y)) * nc.z + ew_frac_cell(c, 2, x, y, z, nc.z);
+    atom[i] = i;
+}
+
+/// One warp per atom. FILL false: count[i] (and count[N] = 0); FILL true: nbr (unsorted) and owner from start[i]
+template <bool FILL>
+__global__ void k_ew_cells_skew(int N, const double* __restrict__ pos, SkewArgs c, const float* __restrict__ sf, SkewF f, int3 nc,
+    const int* __restrict__ cell_start,
+    const int* __restrict__ atoms, int* __restrict__ count, const int* __restrict__ start, int* __restrict__ nbr, int* __restrict__ owner)
+{
+    const int i = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const int lane = threadIdx.x & 31;
+    if (i > N || (FILL && i == N)) return;
+    if (i == N) { if (lane == 0) count[N] = 0; return; }
+    const double pix = pos[3 * i], piy = pos[3 * i + 1], piz = pos[3 * i + 2];
+    const int gx = ew_frac_cell(c, 0, pix, piy, piz, nc.x), gy = ew_frac_cell(c, 1, pix, piy, piz, nc.y);
+    const int gz = ew_frac_cell(c, 2, pix, piy, piz, nc.z);
+    int n = 0;
+    int off = FILL ? start[i] : 0;
+    for (int ox = -1; ox <= 1; ++ox)
+        for (int oy = -1; oy <= 1; ++oy)
+            for (int oz = -1; oz <= 1; ++oz) {
+                const int cell = (((gx + ox + nc.x) % nc.x) * nc.y + (gy + oy + nc.y) % nc.y) * nc.z + (gz + oz + nc.z) % nc.z;
+                const int b = cell_start[cell], e = cell_start[cell + 1];
+                for (int base = b; base < e; base += 32) {
+                    int j = -1;
+                    bool hit = false;
+                    if (base + lane < e) {
+                        j = atoms[base + lane];
+                        if (j != i && ew_candidate_skew(sf, i, j, f)) {
+                            double dx = pos[3 * j] - pix, dy = pos[3 * j + 1] - piy, dz = pos[3 * j + 2] - piz;
+                            PBCUtils::minimumImageKernel(c.A, c.Ainv, dx, dy, dz);
+                            hit = dx * dx + dy * dy + dz * dz < c.rc2;
+                        }
+                    }
+                    const unsigned m = __ballot_sync(FULL_MASK, hit);
+                    if (FILL) {
+                        if (hit) {
+                            const int slot = off + __popc(m & ((1u << lane) - 1u));
+                            nbr[slot] = j;
+                            owner[slot] = i;
+                        }
+                        off += __popc(m);
+                    } else
+                        n += __popc(m);
+                }
+            }
+    if (!FILL && lane == 0) count[i] = n;
 }
 
 /// k_ew_kernel with the general minimum image
@@ -1072,6 +1175,8 @@ struct GfnffEwaldGPU::Impl {
     // skewed cell (Dec 2026, triclinic stage 4): the reduced lattice of the EwaldSum's CellGeometry; key A_key
     bool skew = false;
     SkewArgs sk {};
+    double sk_width[3] = { 0, 0, 0 };   ///< perpendicular widths of the reduced cell (cell list of the skewed search)
+    SkewF skf {};                       ///< FP32 pre-screen of the skewed search (A as float, rcf2)
     double A_key[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
     // PME (Dec 2026)
@@ -1465,7 +1570,14 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
                 I.sk.Ainv[e] = cg.Ainv[e];
                 I.A_key[e] = cg.A[e];
             }
+            for (int a = 0; a < 3; ++a) I.sk_width[a] = cg.width[a];
             I.sk.rc2 = par.r_cut * par.r_cut;
+            double amax = 0.0;   // max_c sum_a |A_ca|: bound of the float error of d (SkewF)
+            for (int c = 0; c < 3; ++c)
+                amax = std::max(amax, std::abs(cg.A[c]) + std::abs(cg.A[3 + c]) + std::abs(cg.A[6 + c]));
+            const double delta = std::sqrt(3.0) * amax * 3e-7;
+            for (int e = 0; e < 9; ++e) I.skf.A[e] = static_cast<float>(cg.A[e]);
+            I.skf.rcf2 = static_cast<float>((par.r_cut + 0.05 + 4.0 * delta) * (par.r_cut + 0.05 + 4.0 * delta));
         }
     }
     // positions atom-major (x y z per atom), widths
@@ -1480,8 +1592,13 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
     I.mark(same_setup ? "upload" : "setup+upload");
     if (!skew)
         k_ew_wrapf<<<(3 * N + 255) / 256, 256, 0, I.stream>>>(N, I.pos.p, I.cell, I.pf.p);
-    if (skew) {   // Dec 2026 (triclinic stage 4): exact FP64 all-pairs search, no cell list
-        I.ncells = make_int3(0, 0, 0);
+    else
+        k_ew_fracf_skew<<<(3 * N + 255) / 256, 256, 0, I.stream>>>(N, I.pos.p, I.sk, I.pf.p);
+    if (skew) {   // Dec 23, 2026 (triclinic stage 6): fractional cell list (exact FP64 test per candidate); else all pairs
+        const double edge = par.r_cut + 0.10;
+        const int3 nc = make_int3(static_cast<int>(I.sk_width[0] / edge), static_cast<int>(I.sk_width[1] / edge),
+                                  static_cast<int>(I.sk_width[2] / edge));
+        I.ncells = I.use_cells && nc.x >= 3 && nc.y >= 3 && nc.z >= 3 ? nc : make_int3(0, 0, 0);
     } else {   // cells of edge >= r_cut + margin; fewer than three along an axis: all-pairs search
         const double edge = par.r_cut + 0.10;
         const int3 nc = make_int3(static_cast<int>(cell.L[0] / edge), static_cast<int>(cell.L[1] / edge), static_cast<int>(cell.L[2] / edge));
@@ -1492,6 +1609,9 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
         if (!I.ck(I.cid.ensure(N), "alloc cells") || !I.ck(I.cid_sorted.ensure(N), "alloc cells") || !I.ck(I.atom_id.ensure(N), "alloc cells")
             || !I.ck(I.atom_sorted.ensure(N), "alloc cells") || !I.ck(I.cell_start.ensure(ncell + 1), "alloc cells"))
             return false;
+        if (skew)
+            k_ew_cell_id_skew<<<(N + 255) / 256, 256, 0, I.stream>>>(N, I.pos.p, I.sk, I.ncells, I.cid.p, I.atom_id.p);
+        else
         k_ew_cell_id<<<(N + 255) / 256, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.ncells, I.cid.p, I.atom_id.p);
         size_t sb = 0;
         if (!I.ck(cub::DeviceRadixSort::SortPairs(nullptr, sb, I.cid.p, I.cid_sorted.p, I.atom_id.p, I.atom_sorted.p, N, 0, 32, I.stream), "cell sort size")
@@ -1499,10 +1619,14 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
             || !I.ck(cub::DeviceRadixSort::SortPairs(I.sort_tmp.p, sb, I.cid.p, I.cid_sorted.p, I.atom_id.p, I.atom_sorted.p, N, 0, 32, I.stream), "cell sort"))
             return false;
         k_ew_cell_start<<<(ncell + 256) / 256, 256, 0, I.stream>>>(N, ncell, I.cid_sorted.p, I.cell_start.p);
+        if (skew)
+            k_ew_cells_skew<false><<<(N + 1 + 7) / 8, 256, 0, I.stream>>>(N, I.pos.p, I.sk, I.pf.p, I.skf, I.ncells, I.cell_start.p, I.atom_sorted.p,
+                I.count.p, nullptr, nullptr, nullptr);
+        else
         k_ew_cells<false><<<(N + 1 + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.ncells, I.cell_start.p, I.atom_sorted.p,
             I.count.p, nullptr, nullptr, nullptr);
     } else if (skew)
-        k_ew_count_skew<<<(N + 1 + 7) / 8, 256, 0, I.stream>>>(N, I.pos.p, I.sk, I.count.p);
+        k_ew_count_skew<<<(N + 1 + 7) / 8, 256, 0, I.stream>>>(N, I.pos.p, I.sk, I.pf.p, I.skf, I.count.p);
     else
         k_ew_count<<<(N + 1 + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.count.p);
     size_t tmp_bytes = 0;
@@ -1526,6 +1650,10 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
     if (I.ncells.x > 0 && total > 0) {
         if (!I.ck(I.nbr_raw.ensureSlack(total), "alloc pair list"))
             return false;
+        if (skew)
+            k_ew_cells_skew<true><<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.pos.p, I.sk, I.pf.p, I.skf, I.ncells, I.cell_start.p, I.atom_sorted.p,
+                nullptr, I.start.p, I.nbr_raw.p, I.owner.p);
+        else
         k_ew_cells<true><<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.ncells, I.cell_start.p, I.atom_sorted.p,
             nullptr, I.start.p, I.nbr_raw.p, I.owner.p);
         I.mark("fill");
@@ -1546,7 +1674,7 @@ bool GfnffEwaldGPU::prepare(const curcuma::ewald::EwaldSum& ew, const Eigen::Mat
             || !I.ck(cub::DeviceSegmentedSort::SortKeys(I.sort_tmp.p, sb, I.nbr_raw.p, I.nbr.p, total, N, I.start.p, I.start.p + 1, I.stream), "row sort"))
             return false;
     } else if (skew)
-        k_ew_fill_skew<<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.pos.p, I.sk, I.start.p, I.nbr.p, I.owner.p);
+        k_ew_fill_skew<<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.pos.p, I.sk, I.pf.p, I.skf, I.start.p, I.nbr.p, I.owner.p);
     else
         k_ew_fill<<<(N + 7) / 8, 256, 0, I.stream>>>(N, I.pf.p, I.cell, I.start.p, I.nbr.p, I.owner.p);
     I.mark("list");
