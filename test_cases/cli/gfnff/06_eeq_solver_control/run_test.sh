@@ -126,7 +126,9 @@ have_gpu = os.path.exists(plugin) and shutil.which("nvidia-smi") is not None \
 if have_gpu:
     # Nov 2026: the sytrf entry was written without a CUDA device; first run on an RTX 5080 on Nov 17, 2026.
     for name, path in (("lu", "augmented LU"), ("ldlt", "LDL^T (sytrf)"), ("sytrf", "augmented sytrf/sytrs (upper)")):
-        rc_g, out_g, q_g = md_rc(["-gpu", "cuda", "-gpu_strict", "true", "-verbosity", "1", S, name], CH, True)
+        # Claude Generated (Dec 2026): revgfnff MD runs the calculator one verbosity level below the run (simplemd.cpp), so the
+        # "[GPU CUDA, <path>" line (calculator level 1) needs -verbosity 2 here (M2, M3).
+        rc_g, out_g, q_g = md_rc(["-gpu", "cuda", "-gpu_strict", "true", "-verbosity", "2", S, name], CH, True)
         rc_c, out_c, q_c = md_rc([S, name], CH, True)
         check(f"GPU MD: {name} runs on the device", rc_g == 0 and f"{name} [GPU CUDA, {path}" in out_g, f"rc={rc_g}")
         n = min(len(q_g), len(q_c))
