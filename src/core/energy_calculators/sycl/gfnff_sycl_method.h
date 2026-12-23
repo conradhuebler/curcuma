@@ -25,6 +25,9 @@ struct GFNFFSyclBackend : GFNFFCudaBackend {
     static constexpr bool has_fp32_tile_split = true;
     /// 423 instead of 827 microseconds per FP64 product at 7320 atoms (oneMKL symv reads the full matrix), half the memory.
     static constexpr bool eeq_packed_matrix = true;
+    /// FP32 matrix unless -gfnff.cuda_eeq_fp32 false: 16.7 instead of 18.6 ms per step at 7320 atoms, half the matrix memory;
+    /// the residual is checked with an FP64 product (operator decision, Dec 23, 2026).
+    static constexpr bool eeq_fp32_default = true;
 
     static std::unique_ptr<curcuma::ewald::EwaldDeviceOps> createEwaldDevice();
     static void downloadDoubles(double* host, const double* device, int n);

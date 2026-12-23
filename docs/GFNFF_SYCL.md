@@ -8,7 +8,7 @@
 ```bash
 cmake -DUSE_SYCL=ON .. && make -j4          # icpx and oneMKL SYCL from /opt/intel/oneapi or -DONEAPI_ROOT=...
 ./curcuma -md x.xyz -method gfnff -gpu sycl
-./curcuma -md x.xyz -method gfnff -gpu sycl -gfnff.cuda_eeq_fp32 true -gfnff.gpu_split_devices 0,1   # two GPUs
+./curcuma -md x.xyz -method gfnff -gpu sycl -gfnff.gpu_split_devices 0,1   # two GPUs
 ```
 
 The plugin is `libcurcuma_sycl.so`, loaded at run time like the CUDA and ROCm ones; the rest of curcuma keeps its compiler.
@@ -34,18 +34,22 @@ A change of any other CUDA kernel changes SYCL as well. Constructs the rewriter 
 - `-fp-model=precise` is required: the icpx default is fast-math and removes the NaN checks.
 - Every GPU has its own context. The two B70 have no peer access, and a shared context failed or hung; copies between GPUs
   go through pinned host memory.
-- The EEQ matrix of the projected PCG is stored as packed lower triangle (4 N^2 bytes in FP64, 2 N^2 with `cuda_eeq_fp32`).
+- The EEQ matrix of the projected PCG is stored as packed lower triangle (4 N^2 bytes in FP64, 2 N^2 in FP32).
+- `-gfnff.cuda_eeq_fp32 auto|true|false`: `auto` = FP32 on SYCL, FP64 on CUDA. The residual is checked with an FP64 product.
+- `-gfnff.dev_li_threads`: threads per atom block of the local-inverse build, GPU-specific (256 on SYCL, 128 on CUDA, ROCm has
+  its own constant). Changes the time only. Arc Pro B70, 7320 atoms: 64: 11.3 ms, 128: 7.4, 192: 6.2, 256: 5.9, 384: 5.6,
+  512: 6.0, 1024: 8.7 ms per build; same order at 309 and 1410 atoms. Other Intel GPUs not measured.
   One FP64 product takes 423 instead of 827 microseconds at 7320 atoms, because oneMKL `symv` reads the full matrix.
 
 ## Measured
 
 Wall time per MD step from the difference of a 600- and a 100-step run (7320 atoms, 16 CPU threads, n = 2 each, range below
-0.4 ms), so list rebuilds and the integrator are included:
+0.5 ms), so list rebuilds and the integrator are included:
 
 | Matrix | before the tuning | after |
 |---|---|---|
-| FP64 (default) | 24.0-24.3 ms | 18.5-18.8 ms |
-| FP32, residual checked in FP64 (`cuda_eeq_fp32`) | 22.2-22.3 ms | 16.7 ms |
+| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 17.6-18.0 ms |
+| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 15.5-16.0 ms |
 
 "Before" already contains the first tuned pair kernels. The CPU needs 145 ms. README numbers for this system: RTX 5090 9.9 ms,
 RTX 5080 16.4 ms, Radeon 25.0 ms, RTX A4500 39.1 ms; how they were measured is not recorded, so the comparison is approximate.
@@ -54,8 +58,8 @@ Kernel times per step (each launch waited for, FP64), first version against tune
 
 | Kernel | before | after | change |
 |---|---|---|---|
-| Coulomb tiles | 4.7 ms | 2.6 ms | near pairs evaluated together, constants kept in registers |
-| D4 dispersion | 4.5 ms | 2.9 ms | data of atom i read once, no `sqrt` |
+| Coulomb tiles | 4.7 ms | 1.6 ms | near pairs evaluated together, constants kept in registers, far forces summed per sub-group without atomics |
+| D4 dispersion | 4.5 ms | 2.8 ms | data of atom i read once, no `sqrt`, C6 from the W row |
 | Repulsion | 2.3 ms | 0.5 ms | gradient of atom i added once per sub-group |
 | Repulsion list | 1.8 ms | below 0.2 ms | row by row, as with a cell |
 | EEQ matrix | 1.7 ms | 0.9 ms | near elements evaluated together |
@@ -80,8 +84,8 @@ systems were not run.
 
 ## Tested
 
-- Energy and gradient against the CPU, `-sp`: 104 structures of `test_cases/structures` (metals included), energies equal to
-  the 8 printed decimals, gradient within 1.7e-13 Eh/A. One more structure (`polymerbuild-fragment-2xx`) fails on the CPU too.
+- Energy and gradient against the CPU, `-sp`: 118 structures of `test_cases/structures` (metals included), energies equal to
+  the 8 printed decimals, gradient within 1.7e-13 Eh/A. Two more (`polymerbuild-fragment-2xx`, `cg-spheres2`) fail on the CPU too.
 - MD of the 7320-atom system, 30 steps: energies equal to the CPU to the 6 printed decimals (FP64 and FP32 matrix), two runs
   give the same output.
 - `-opt` (lbfgs): caffeine, pep20, jl22-bgal, fi-pyridine equal to 6 decimals, macrocycle-bgal within 1e-6 Eh. The symmetric
@@ -90,8 +94,7 @@ systems were not run.
 - Cell lists against all-pairs searches, 17496 atoms (`check_gfnff_gpu_cell_lists.py`), Ewald and PME: difference 0.
 - `-sp` takes its charges from the CPU set-up. The device EEQ solver is covered by the MD comparison: 5 to 20 steps, energies
   equal to the 6 printed decimals for `cholesky`, `ppcg`, `pcg`, `lu`, FP32 matrix, two GPUs, Ewald and PME.
-- Finite differences of the assembled energy with the tuned kernels (6 structures, 12 components each, 0.02 A): within
-  4e-6 Eh/A. jl22-bgal needs 0.005 A (1.8e-6); with 0.02 A it gives 1.5e-4 on the CPU as well.
+- Finite differences of the assembled energy (6 structures, 12 components each, 0.005 A): within 1.8e-6 Eh/A.
 - ctest: `ctest -L sycl`.
 
 ## Not tested
@@ -105,7 +108,7 @@ The changes in the shared `.cu` files (first-tile argument, packed matrix, tile 
 - gfn1, gfn2 and the native QM methods: calculation on the CPU, counted as GPU fallback.
 - `solve_method sytrf` and `ldlt` (oneMKL has no `sytrs` on the device).
 - Implicit solvent: CPU fallback, as on CUDA. The segmented sort runs on the host.
-- The split of one molecule is off unless `gpu_split_devices` is set. Without `cuda_eeq_fp32` it uses the FP64 column blocks
+- The split of one molecule is off unless `gpu_split_devices` is set. With `cuda_eeq_fp32 false` it uses the FP64 column blocks
   of CUDA, which made two B70 slower than one (93 against 36 ms at 7320 atoms) and saved no memory.
 
 `solve_method batched` is disabled on every backend (it dropped the Coulomb coupling between fragments).

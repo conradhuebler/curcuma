@@ -3935,6 +3935,27 @@ static int liClampRowSums(EEQSolverGPUImpl& impl, int N)
     return h;
 }
 
+/// Threads per atom block of the local-inverse build. The best value depends on the GPU; the result does not depend on it
+/// (fixed operation order per element). Default 128 (CUDA) and 256 (SYCL; Arc Pro B70, 7320 atoms: 19.8 ms per build with 32
+/// threads, 7.4 with 128, 6.0 with 256). -gfnff.dev_li_threads: a multiple of 32 up to 1024. Claude Generated (Dec 2026).
+static int liThreads()
+{
+#ifdef USE_SYCL
+    constexpr int def = 256;
+#else
+    constexpr int def = 128;
+#endif
+    static const int n = [] {
+        const char* e = curcuma::gfnff::devopt("dev_li_threads");
+        if (!e || !*e) return def;
+        const int v = std::atoi(e);
+        if (v < 32 || v > 1024 || v % 32 != 0)
+            throw std::invalid_argument(std::string("-gfnff.dev_li_threads: '") + e + "' is not a multiple of 32 from 32 to 1024");
+        return v;
+    }();
+    return n;
+}
+
 /// Test hook -gfnff.dev_localinv_test_indefinite: 1 = G -> -G (negative definite), 2 = G_ii -> -G_ii
 /// for every 10th atom (indefinite), 3 = G unchanged but the true-residual check fails every time.
 /// Only for exercising the fallbacks; 0 / unset = off.
@@ -3976,7 +3997,7 @@ static bool buildLocalInverseOnDevice(EEQSolverGPUImpl& impl, int N, int nfrag, 
     if (impl.d_li_maxabs.n < 1) impl.d_li_maxabs.alloc(1);
     cudaMemsetAsync(impl.d_li_maxabs.ptr, 0, sizeof(unsigned int), s);
     k_li_pack_f<<<(N + 255) / 256, 256, 0, s>>>(N, cx, cy, cz, impl.d_li_xf.ptr, impl.d_li_maxabs.ptr);
-    constexpr int kThreads = 128;
+    const int kThreads = liThreads();
     k_li_count<<<N, kThreads, 0, s>>>(N, cx, cy, cz, impl.d_li_xf.ptr, impl.d_li_maxabs.ptr, E2, R2,
                                       impl.d_li_nblk.ptr, impl.d_li_nkeep.ptr);
     std::vector<int> nblk(N), nkeep(N);

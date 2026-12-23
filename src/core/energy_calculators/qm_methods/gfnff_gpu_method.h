@@ -65,6 +65,8 @@ struct GFNFFCudaBackend {
     static constexpr bool eeq_packed_matrix = false;
     /// G3 (Dec 2026, Claude Generated): -gfnff.cuda_eeq_fp32, FP32 storage of the projected-PCG matrix (EEQSolverGPU ctor).
     static constexpr bool has_eeq_fp32_matrix = true;
+    /// Claude Generated (Dec 2026): meaning of -gfnff.cuda_eeq_fp32 auto on this backend.
+    static constexpr bool eeq_fp32_default = false;
     /// K1 (Oct 2026): CN pair list as a Verlet list with skin (cnPairListStale(), setCNPairSkin()).
     static constexpr bool has_cn_pair_skin = true;
     /// A16 (Nov 2026): the device CN uses the CPU CN range (setCNCutoffR2Max: cn_cutoff_bohr / cnthr).

@@ -72,6 +72,8 @@ struct GFNFFRocmBackend {
     static constexpr bool has_fp32_tile_split = false;
     /// G3 (Dec 2026): -gfnff.cuda_eeq_fp32 is CUDA only; ROCm keeps its own FP32 matvec (-gfnff.dev_rocm_eeq_fp32).
     static constexpr bool has_eeq_fp32_matrix = false;
+    /// Claude Generated (Dec 2026): meaning of -gfnff.cuda_eeq_fp32 auto on this backend.
+    static constexpr bool eeq_fp32_default = false;
     /// K1 (Oct 2026, Claude Generated): CN pair list as a Verlet list with skin
     /// (gpu_cn_pair_skin_bohr), rebuilt on its own displacement test (cnPairListStale()).
     static constexpr bool has_cn_pair_skin = true;

@@ -31,7 +31,9 @@ __device__ __forceinline__ unsigned long long xe_fix(double v)
 }
 
 /// k_coulomb_tiles: far pairs (erf = 1) in the first loop, the near pairs of each atom are marked and evaluated afterwards,
-/// so that erf and exp run on filled SIMD lanes.
+/// so that erf and exp run on filled SIMD lanes. Far forces on the j atoms: each sub-group (w) sums into its own column of
+/// local memory; at step k its 32 lanes take 32 different j, so no atomic is needed, the order is fixed (same bits in every
+/// run), and one rounding to fixed point per atom replaces one per pair.
 __global__ void k_coulomb_tiles_sycl(
     int natoms, const int* __restrict__ tiles, const double* __restrict__ alp, double r_cut,
     const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
@@ -39,7 +41,8 @@ __global__ void k_coulomb_tiles_sycl(
 {
     constexpr int T = GFNFF_COUL_TILE;
     __shared__ double sx[T], sy[T], sz[T], sq[T], sa[T];
-    __shared__ unsigned long long sgx[T], sgy[T], sgz[T];
+    __shared__ unsigned long long sgx[T], sgy[T], sgz[T];   // near pairs, fixed point
+    __shared__ double wx[4][T], wy[4][T], wz[4][T];         // far pairs, one column per sub-group
 
     const int bi = tiles[2 * blockIdx.x], bj = tiles[2 * blockIdx.x + 1];
     const int t = threadIdx.x;
@@ -48,6 +51,7 @@ __global__ void k_coulomb_tiles_sycl(
     sx[t] = have_j ? cx[jl] : 0.0; sy[t] = have_j ? cy[jl] : 0.0; sz[t] = have_j ? cz[jl] : 0.0;
     sq[t] = have_j ? charges[jl] : nan(""); sa[t] = have_j ? alp[jl] : 1.0;
     sgx[t] = 0ull; sgy[t] = 0ull; sgz[t] = 0ull;
+    for (int w = 0; w < 4; ++w) wx[w][t] = wy[w][t] = wz[w][t] = 0.0;
     __syncthreads();
 
     const double cff = d_cff_x2_dg.get();
@@ -56,14 +60,19 @@ __global__ void k_coulomb_tiles_sycl(
     const bool diag = bi == bj;
     double local_E = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
 
-    if (i < natoms && !isnan(charges[i])) {
-        const double xi = cx[i], yi = cy[i], zi = cz[i], qi = charges[i], ai = alp[i];
+    const bool have_i = i < natoms;
+    const double qi = have_i ? charges[i] : nan("");
+    const bool active = !isnan(qi);
+    {
+        const double xi = have_i ? cx[i] : 0.0, yi = have_i ? cy[i] : 0.0, zi = have_i ? cz[i] : 0.0, ai = have_i ? alp[i] : 1.0;
         unsigned near[T / 32];
         for (int w = 0; w < T / 32; ++w) near[w] = 0u;
+        const int sw = t >> 5;
         for (int k = 0; k < T; ++k) {
-            const int jj = (t + k) & (T - 1);
+            __syncwarp();   // the next lane reads the slot this lane has just written
+            const int jj = (k & ~31) + ((t + k) & 31);   // the lanes of a sub-group: 32 different j
             const double qj = sq[jj];
-            if ((diag && jj <= t) || isnan(qj)) continue;   // NaN also marks the slots behind the last atom
+            if (!active || (diag && jj <= t) || isnan(qj)) continue;   // NaN also marks the slots behind the last atom
             double dx = xi - sx[jj], dy = yi - sy[jj], dz = zi - sz[jj];
             if (pbc) applyMIC(dx, dy, dz);
             const double r2 = dx * dx + dy * dy + dz * dz;
@@ -75,9 +84,7 @@ __global__ void k_coulomb_tiles_sycl(
             const double fx = fac * dx, fy = fac * dy, fz = fac * dz;
             local_E += e;
             gx += fx; gy += fy; gz += fz;
-            atomicAdd(&sgx[jj], xe_fix(-fx));
-            atomicAdd(&sgy[jj], xe_fix(-fy));
-            atomicAdd(&sgz[jj], xe_fix(-fz));
+            wx[sw][jj] -= fx; wy[sw][jj] -= fy; wz[sw][jj] -= fz;
         }
         for (int w = 0; w < T / 32; ++w) {
             for (unsigned m = near[w]; m; m &= m - 1) {
@@ -101,14 +108,14 @@ __global__ void k_coulomb_tiles_sycl(
                 atomicAdd(&sgz[jj], xe_fix(-fz));
             }
         }
-        add_grad(grad, i, gx, gy, gz);
+        if (active) add_grad(grad, i, gx, gy, gz);
     }
     __syncthreads();
-    if (have_j && (sgx[t] | sgy[t] | sgz[t]) != 0ull) {
+    if (have_j) {
         unsigned long long* gu = reinterpret_cast<unsigned long long*>(grad) + 3 * jl;
-        atomicAdd(gu, sgx[t]);
-        atomicAdd(gu + 1, sgy[t]);
-        atomicAdd(gu + 2, sgz[t]);
+        atomicAdd(gu, sgx[t] + xe_fix(((wx[0][t] + wx[1][t]) + wx[2][t]) + wx[3][t]));
+        atomicAdd(gu + 1, sgy[t] + xe_fix(((wy[0][t] + wy[1][t]) + wy[2][t]) + wy[3][t]));
+        atomicAdd(gu + 2, sgz[t] + xe_fix(((wz[0][t] + wz[1][t]) + wz[2][t]) + wz[3][t]));
     }
     blockReduceAddEnergy(local_E, energy);
 }
@@ -136,8 +143,11 @@ __global__ void k_dispersion_compact_rows_sycl(
         const int ti = atype_idx[i];
         const int nri = d_refn_const_dg.get()[atom_types[i] - 1];
         const double* Ai = A + static_cast<size_t>(i) * nt * D4_MAX_REF;
-        double dgi[D4_MAX_REF];
-        for (int r = 0; r < D4_MAX_REF; ++r) dgi[r] = (GRAD && r < nri) ? dgw[i * D4_MAX_REF + r] : 0.0;
+        double gi[D4_MAX_REF], dgi[D4_MAX_REF];
+        for (int r = 0; r < D4_MAX_REF; ++r) {
+            gi[r] = r < nri ? gw[i * D4_MAX_REF + r] : 0.0;
+            dgi[r] = (GRAD && r < nri) ? dgw[i * D4_MAX_REF + r] : 0.0;
+        }
         const int row_end = i + 1 < N ? row_off[i + 1] : n;
         for (int tid = row_off[i] + lane; tid < row_end; tid += 32) {
             const int j = idx_j[tid];
@@ -147,16 +157,17 @@ __global__ void k_dispersion_compact_rows_sycl(
             if (r2 > rc2 || r2 < 1e-20) continue;
             const int tj = atype_idx[j];
             const int nrj = d_refn_const_dg.get()[atom_types[j] - 1];
-            const double* Aij = Ai + tj * D4_MAX_REF;
+            // C6 = sum_r g_i(r) W_j(r) with W_j(r) = sum_s C6ref(r, s) g_j(s): the row of W that dC6/dCN_i reads anyway
+            const double* Wji = W + (static_cast<size_t>(j) * nt + ti) * D4_MAX_REF;
             double c6 = 0.0, dji = 0.0, dij = 0.0;
-            for (int r = 0; r < nrj; ++r) {
-                const double a = Aij[r];
-                c6 += gw[j * D4_MAX_REF + r] * a;
-                if (GRAD) dji += dgw[j * D4_MAX_REF + r] * a;
+            for (int r = 0; r < nri; ++r) {
+                const double v = Wji[r];
+                c6 += gi[r] * v;
+                if (GRAD) dij += dgi[r] * v;
             }
             if (GRAD) {
-                const double* Wji = W + (static_cast<size_t>(j) * nt + ti) * D4_MAX_REF;
-                for (int r = 0; r < nri; ++r) dij += dgi[r] * Wji[r];
+                const double* Aij = Ai + tj * D4_MAX_REF;
+                for (int r = 0; r < nrj; ++r) dji += dgw[j * D4_MAX_REF + r] * Aij[r];
             }
             const int tp = ti * nt + tj;
             const double r42 = 2.0 * r4r2_tab[tp], r0s = r0sq_tab[tp], zeta = zsi * zeta_atom[j];

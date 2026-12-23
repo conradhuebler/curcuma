@@ -5,9 +5,9 @@
 
 Modes:  sp        molecules of test_cases/structures (gas phase)
         periodic  water box with a cell: Ewald sum and PME
-        fp32      -gfnff.cuda_eeq_fp32 true (projected PCG on the FP32 matrix)
+        fp32      -gfnff.cuda_eeq_fp32 true (the default) and false
         split     one molecule on two GPUs, -gfnff.gpu_split_devices 0,1 (skipped with one GPU)
-        md        short MD, potential energy per step (device EEQ solver, FP64 and FP32 matrix)
+        md        short MD, potential energy per step (device EEQ solver, FP32 and FP64 matrix)
         solvers   the exact EEQ solve methods of the backend against the CPU default (no sytrf, ldlt)
         md_periodic  the same with a cell, Ewald and PME
 
@@ -116,7 +116,8 @@ def main():
     if mode == "sp":
         res = [compare(os.path.basename(m), binary, path(m), []) for m in MOLECULES]
     elif mode == "fp32":
-        res = [compare("fp32 peo201-water500", binary, path("bulk/peo201-water500.xyz"), ["-gfnff.cuda_eeq_fp32", "true"])]
+        res = [compare(f"fp32 {v} peo201-water500", binary, path("bulk/peo201-water500.xyz"), ["-gfnff.cuda_eeq_fp32", v])
+               for v in ("true", "false")]
     elif mode == "periodic":
         cell, tmp = water_box()
         res = [compare("Ewald water1728", binary, cell, ["-gfnff.gpu_periodic", "true"]),
@@ -127,7 +128,7 @@ def main():
         try:
             big = path("bulk/peo201x2-water1500.gfnff-min.xyz")
             res = [md("split", binary, big, ["-gfnff.gpu_split_devices", "0,1"] + x, 5)
-                   for x in ([], ["-gfnff.cuda_eeq_fp32", "true"])]
+                   for x in (["-gfnff.cuda_eeq_fp32", "false"], ["-gfnff.cuda_eeq_fp32", "true"])]
         except RuntimeError as e:
             if "device" in str(e).lower() and env:
                 print("SKIP: fewer than two GPUs visible")
@@ -136,7 +137,7 @@ def main():
     elif mode == "md":
         res = [md("jl22-bgal", binary, path("clusters/jl22-bgal.conf6.xyz"), [], 20),
                md("peo201-water500", binary, path("bulk/peo201-water500.xyz"), [], 10),
-               md("peo201-water500 fp32", binary, path("bulk/peo201-water500.xyz"), ["-gfnff.cuda_eeq_fp32", "true"], 10)]
+               md("peo201-water500 fp64", binary, path("bulk/peo201-water500.xyz"), ["-gfnff.cuda_eeq_fp32", "false"], 10)]
     elif mode == "solvers":
         res = [md(m, binary, path("clusters/urea-water-cluster197.unrelaxed.xyz"), ["-gfnff.solve_method", m], 5)
                for m in ("cholesky", "ppcg", "pcg", "lu")]   # not batched: it drops the coupling between fragments (0.02 Eh here)

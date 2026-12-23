@@ -66,6 +66,7 @@ const char* const known_options[] = {
     "dev_listhash",
     "dev_localinv_dump",
     "dev_localinv_host_build",
+    "dev_li_threads",
     "dev_localinv_test_indefinite",
     "dev_localinv_test_reject",
     "dev_memcp",
