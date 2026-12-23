@@ -47,10 +47,63 @@ __device__ __forceinline__ unsigned long long xe_fix(double v, bool small)
 }
 __device__ __forceinline__ unsigned long long xe_fix(double v) { return xe_fix(v, fabs(v) < 0.5); }
 
+/// Coordinate difference and reciprocal distance in FP32 pairs (value = h + l, about 46 bits): FP64 runs at a small fraction of
+/// the FP32 rate, and the matrix element is stored in FP32 anyway. Needs a compiler that keeps the order of the operations
+/// (-fp-model=precise). Claude Generated (Dec 2026).
+struct XePair { float h, l; };
+__device__ __forceinline__ XePair xe_split(double x) { const float h = static_cast<float>(x); return { h, static_cast<float>(x - h) }; }
+__device__ __forceinline__ XePair xe_diff(float ah, float al, float bh, float bl)
+{
+    const float s = ah - bh, t = s - ah;
+    return { s, ((ah - (s - t)) - (bh + t)) + (al - bl) };
+}
+/// Sum of squares; the error terms of the products and of both additions go to l.
+__device__ __forceinline__ XePair xe_norm2(XePair x, XePair y, XePair z)
+{
+    const float a = x.h * x.h, b = y.h * y.h, c = z.h * z.h;
+    const float ea = sycl::fma(x.h, x.h, -a), eb = sycl::fma(y.h, y.h, -b), ec = sycl::fma(z.h, z.h, -c);
+    const float s = a + b, t = s - a, es = (a - (s - t)) + (b - t);
+    const float r = s + c, u = r - s, er = (s - (r - u)) + (c - u);
+    const float cross = sycl::fma(x.h, x.l, sycl::fma(y.h, y.l, z.h * z.l));
+    return { r, (((ea + eb) + ec) + (es + er)) + 2.f * cross };
+}
+/// 1/sqrt(r.h + r.l) rounded to float: estimate y, residual 1 - r y^2 with the exact products, one correction.
+__device__ __forceinline__ float xe_rsqrt_pair(XePair r)
+{
+    const float y = sycl::native::rsqrt(r.h);
+    const float q = y * y, qe = sycl::fma(y, y, -q);
+    const float p = r.h * q, pe = sycl::fma(r.h, q, -p);
+    const float e = (((1.f - p) - pe) - r.h * qe) - r.l * q;
+    return sycl::fma(y, 0.5f * e, y);
+}
+/// 1/sqrt(r) as a pair: the step of xe_rsqrt with the correction kept apart.
+__device__ __forceinline__ XePair xe_rsqrt_pair2(XePair r)
+{
+    const float y = sycl::native::rsqrt(r.h);
+    const float q = y * y, qe = sycl::fma(y, y, -q);
+    const float p = r.h * q, pe = sycl::fma(r.h, q, -p);
+    const float e = (((1.f - p) - pe) - r.h * qe) - r.l * q;
+    return { y, y * e * sycl::fma(0.375f, e, 0.5f) };
+}
+__device__ __forceinline__ XePair xe_mul(XePair a, XePair b)
+{
+    const float p = a.h * b.h;
+    return { p, sycl::fma(a.h, b.l, sycl::fma(a.l, b.h, sycl::fma(a.h, b.h, -p))) };
+}
+/// a += b; the rounding error of the high parts is added to the low part.
+__device__ __forceinline__ void xe_add(XePair& a, XePair b)
+{
+    const float s = a.h + b.h, t = s - a.h;
+    a.l += ((a.h - (s - t)) + (b.h - t)) + b.l;
+    a.h = s;
+}
+__device__ __forceinline__ double xe_value(XePair a) { return static_cast<double>(a.h) + static_cast<double>(a.l); }
+
 /// k_coulomb_tiles: far pairs (erf = 1) in the first loop, the near pairs of each atom are marked and evaluated afterwards,
 /// so that erf and exp run on filled SIMD lanes. Far forces on the j atoms: each sub-group (w) sums into its own column of
 /// local memory; at step k its 32 lanes take 32 different j, so no atomic is needed, the order is fixed (same bits in every
-/// run), and one rounding to fixed point per atom replaces one per pair.
+/// run), and one rounding to fixed point per atom replaces one per pair. Without a cell the far pairs run in FP32 pairs
+/// (XePair, about 46 bits per pair, sums as pairs as well); near pairs and cells stay in FP64.
 __global__ void k_coulomb_tiles_sycl(
     int natoms, const int* __restrict__ tiles, const double* __restrict__ alp, double r_cut,
     const double* __restrict__ cx, const double* __restrict__ cy, const double* __restrict__ cz,
@@ -59,7 +112,9 @@ __global__ void k_coulomb_tiles_sycl(
     constexpr int T = GFNFF_COUL_TILE;
     __shared__ double sx[T], sy[T], sz[T], sq[T], sa[T];
     __shared__ unsigned long long sgx[T], sgy[T], sgz[T];   // near pairs, fixed point
-    __shared__ double wx[4][T], wy[4][T], wz[4][T];         // far pairs, one column per sub-group
+    __shared__ double wx[4][T], wy[4][T], wz[4][T];         // far pairs, one column per sub-group (without a cell: XePair)
+    __shared__ XePair px[T], py[T], pz[T], pq[T];
+    __shared__ float pc[T];
 
     const int bi = tiles[2 * blockIdx.x], bj = tiles[2 * blockIdx.x + 1];
     const int t = threadIdx.x;
@@ -68,10 +123,12 @@ __global__ void k_coulomb_tiles_sycl(
     sx[t] = have_j ? cx[jl] : 0.0; sy[t] = have_j ? cy[jl] : 0.0; sz[t] = have_j ? cz[jl] : 0.0;
     sq[t] = have_j ? charges[jl] : nan(""); sa[t] = have_j ? alp[jl] : 1.0;
     sgx[t] = 0ull; sgy[t] = 0ull; sgz[t] = 0ull;
-    for (int w = 0; w < 4; ++w) wx[w][t] = wy[w][t] = wz[w][t] = 0.0;
+    for (int w = 0; w < 4; ++w) wx[w][t] = wy[w][t] = wz[w][t] = 0.0;   // also the pair (0, 0)
+    const double cff = d_cff_x2_dg.get();
+    px[t] = xe_split(sx[t]); py[t] = xe_split(sy[t]); pz[t] = xe_split(sz[t]); pq[t] = xe_split(sq[t]);
+    pc[t] = static_cast<float>(cff * sa[t]) * (1.f + 1e-6f);
     __syncthreads();
 
-    const double cff = d_cff_x2_dg.get();
     const bool pbc = d_has_pbc_dg.get() != 0;
     const double rc2 = isinf(r_cut) ? r_cut : r_cut * r_cut;
     const bool diag = bi == bj;
@@ -85,7 +142,32 @@ __global__ void k_coulomb_tiles_sycl(
         unsigned near[T / 32];
         for (int w = 0; w < T / 32; ++w) near[w] = 0u;
         const int sw = t >> 5;
-        for (int k = 0; k < T; ++k) {
+        if (!pbc) {
+            const XePair xp = xe_split(xi), yp = xe_split(yi), zp = xe_split(zi), qp = xe_split(qi);
+            const float ci = static_cast<float>(cff * ai) * (1.f + 1e-6f);
+            const float rcf = isinf(rc2) ? INFINITY : static_cast<float>(rc2) * (1.f - 1e-6f);   // above: decided in FP64
+            XePair *ux = reinterpret_cast<XePair*>(&wx[sw][0]), *uy = reinterpret_cast<XePair*>(&wy[sw][0]), *uz = reinterpret_cast<XePair*>(&wz[sw][0]);
+            XePair pe { 0.f, 0.f }, sgi { 0.f, 0.f }, sgj { 0.f, 0.f }, sgk { 0.f, 0.f };
+            for (int k = 0; k < T; ++k) {
+                __syncwarp();
+                const int jj = (k & ~31) + ((t + k) & 31);
+                const XePair qj = pq[jj];
+                if (!active || (diag && jj <= t) || sycl::isnan(qj.h)) continue;
+                const XePair dx = xe_diff(xp.h, xp.l, px[jj].h, px[jj].l), dy = xe_diff(yp.h, yp.l, py[jj].h, py[jj].l);
+                const XePair dz = xe_diff(zp.h, zp.l, pz[jj].h, pz[jj].l);
+                const XePair r2 = xe_norm2(dx, dy, dz);
+                if (!(r2.h > ci + pc[jj])) { near[jj >> 5] |= 1u << (jj & 31); continue; }
+                if (r2.h > rcf && xe_value(r2) > rc2) continue;
+                const XePair ri = xe_rsqrt_pair2(r2);
+                const XePair e = xe_mul(xe_mul(qp, qj), ri);
+                const XePair fac = xe_mul(xe_mul(e, ri), ri);   // the force is -fac d
+                const XePair fx = xe_mul(fac, dx), fy = xe_mul(fac, dy), fz = xe_mul(fac, dz);
+                xe_add(pe, e);
+                xe_add(sgi, fx); xe_add(sgj, fy); xe_add(sgk, fz);
+                xe_add(ux[jj], fx); xe_add(uy[jj], fy); xe_add(uz[jj], fz);
+            }
+            local_E = xe_value(pe); gx = -xe_value(sgi); gy = -xe_value(sgj); gz = -xe_value(sgk);
+        } else for (int k = 0; k < T; ++k) {
             __syncwarp();   // the next lane reads the slot this lane has just written
             const int jj = (k & ~31) + ((t + k) & 31);   // the lanes of a sub-group: 32 different j
             const double qj = sq[jj];
@@ -130,9 +212,14 @@ __global__ void k_coulomb_tiles_sycl(
     __syncthreads();
     if (have_j) {
         unsigned long long* gu = reinterpret_cast<unsigned long long*>(grad) + 3 * jl;
-        atomicAdd(gu, sgx[t] + xe_fix(((wx[0][t] + wx[1][t]) + wx[2][t]) + wx[3][t]));
-        atomicAdd(gu + 1, sgy[t] + xe_fix(((wy[0][t] + wy[1][t]) + wy[2][t]) + wy[3][t]));
-        atomicAdd(gu + 2, sgz[t] + xe_fix(((wz[0][t] + wz[1][t]) + wz[2][t]) + wz[3][t]));
+        const auto far = [&](double (&w)[4][T]) {   // the four columns in fixed order
+            if (pbc) return ((w[0][t] + w[1][t]) + w[2][t]) + w[3][t];
+            const auto v = [&](int c) { return xe_value(sycl::bit_cast<XePair>(w[c][t])); };
+            return ((v(0) + v(1)) + v(2)) + v(3);
+        };
+        atomicAdd(gu, sgx[t] + xe_fix(far(wx)));
+        atomicAdd(gu + 1, sgy[t] + xe_fix(far(wy)));
+        atomicAdd(gu + 2, sgz[t] + xe_fix(far(wz)));
     }
     blockReduceAddEnergy(local_E, energy);
 }
@@ -312,36 +399,6 @@ __global__ void k_repulsion_sycl(
 }
 
 // ---- EEQ matrix in 128 x 128 tiles (ff_methods/cuda/eeq_solver_gpu.cu) ----------------------------------------------
-
-/// Coordinate difference and reciprocal distance in FP32 pairs (value = h + l, about 46 bits): FP64 runs at a small fraction of
-/// the FP32 rate, and the matrix element is stored in FP32 anyway. Needs a compiler that keeps the order of the operations
-/// (-fp-model=precise). Claude Generated (Dec 2026).
-struct XePair { float h, l; };
-__device__ __forceinline__ XePair xe_split(double x) { const float h = static_cast<float>(x); return { h, static_cast<float>(x - h) }; }
-__device__ __forceinline__ XePair xe_diff(float ah, float al, float bh, float bl)
-{
-    const float s = ah - bh, t = s - ah;
-    return { s, ((ah - (s - t)) - (bh + t)) + (al - bl) };
-}
-/// Sum of squares; the error terms of the products and of both additions go to l.
-__device__ __forceinline__ XePair xe_norm2(XePair x, XePair y, XePair z)
-{
-    const float a = x.h * x.h, b = y.h * y.h, c = z.h * z.h;
-    const float ea = sycl::fma(x.h, x.h, -a), eb = sycl::fma(y.h, y.h, -b), ec = sycl::fma(z.h, z.h, -c);
-    const float s = a + b, t = s - a, es = (a - (s - t)) + (b - t);
-    const float r = s + c, u = r - s, er = (s - (r - u)) + (c - u);
-    const float cross = sycl::fma(x.h, x.l, sycl::fma(y.h, y.l, z.h * z.l));
-    return { r, (((ea + eb) + ec) + (es + er)) + 2.f * cross };
-}
-/// 1/sqrt(r.h + r.l) rounded to float: estimate y, residual 1 - r y^2 with the exact products, one correction.
-__device__ __forceinline__ float xe_rsqrt_pair(XePair r)
-{
-    const float y = sycl::native::rsqrt(r.h);
-    const float q = y * y, qe = sycl::fma(y, y, -q);
-    const float p = r.h * q, pe = sycl::fma(r.h, q, -p);
-    const float e = (((1.f - p) - pe) - r.h * qe) - r.l * q;
-    return sycl::fma(y, 0.5f * e, y);
-}
 
 /// k_eeq_build_matrix_f32_tiles: far elements (erf = 1) first, the near ones of each thread afterwards. FP32
 /// storage: distances in FP32 pairs, so a far element equals the rounded FP64 value except close to a tie, and the choice is

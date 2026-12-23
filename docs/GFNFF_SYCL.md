@@ -48,8 +48,8 @@ Wall time per MD step from the difference of a 600- and a 100-step run (7320 ato
 
 | Matrix | before the tuning | after |
 |---|---|---|
-| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 15.3-15.5 ms |
-| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 12.4-12.9 ms |
+| FP64 (`cuda_eeq_fp32 false`) | 24.0-24.3 ms | 15.1 ms (n = 1) |
+| FP32, residual checked in FP64 (default) | 22.2-22.3 ms | 12.3-12.4 ms |
 
 "Before" already contains the first tuned pair kernels. The CPU needs 145 ms. README numbers for this system: RTX 5090 9.9 ms,
 RTX 5080 16.4 ms, Radeon 25.0 ms, RTX A4500 39.1 ms; how they were measured is not recorded, so the comparison is approximate.
@@ -58,7 +58,7 @@ Kernel times per step (each launch waited for, FP64), first version against tune
 
 | Kernel | before | after | change |
 |---|---|---|---|
-| Coulomb tiles | 4.7 ms | 1.5 ms | near pairs evaluated together, constants kept in registers, far forces summed per sub-group without atomics |
+| Coulomb tiles | 4.7 ms | 1.1 ms | far pairs in FP32 pairs, near pairs evaluated together, constants kept in registers, far forces summed per sub-group without atomics |
 | D4 dispersion | 4.5 ms | 2.3 ms | pairs within the cutoff collected into full groups of 32, fewer FP64 operations, reordered tables |
 | Repulsion | 2.3 ms | 0.5 ms | gradient of atom i added once per sub-group |
 | Repulsion list | 1.8 ms | below 0.2 ms | row by row, as with a cell |
@@ -120,6 +120,13 @@ of 32 rows (`group_store`): no gain, 0.50 against 0.44 ms per build, and equal s
 and the property `alignment<16>` `group_store` of oneAPI 2026.2 stores wrong values (1.0f arrives as 0x00000001), so the CG got a
 wrong matrix and the MD did not get past its start; passed as `unsigned int` with the same bits the values are right.
 
+Coulomb far pairs without a cell in FP32 pairs (1.52 -> 1.08 ms per step at 7320 atoms; kernel sum 11.91 -> 11.47): charges,
+1/r, forces and the sums over a tile are pairs, only the tile sums are FP64. Near pairs (erf < 1) and cells stay in FP64. Checked:
+119 structures `-sp` against the CPU, same energy in the 8 printed decimals, gradient within 1.63e-13 Eh/A as before; MD of six
+systems equal to the CPU in the printed energies; mean MD energy within 1.1e-12 Eh of the FP64 version; with a cell bitwise
+equal to it. Cost by doubling each part: distance 0.23 ms, sums on i 0.24, sums on j 0.26, near pairs 0.04. Slower, dropped:
+j atoms rotated through registers instead of local memory (2.71 ms).
+
 ## Candidates for CUDA and ROCm
 
 What made the SYCL kernels faster and is not specific to Intel GPUs. **None of it has been tried on CUDA or ROCm**; the gains
@@ -137,6 +144,7 @@ throughput. The code is in `sycl/gfnff_kernels_sycl.cu`, in CUDA syntax. "Same b
 | CG: fragment projection in one kernel instead of memset, sum, factor, scatter; large fragments summed by the whole block | 0.85 -> 0.25 ms | no, rounding | `ppcgProjectResidual`, `ppcgProjectResidualHip` |
 | CG: several loads in flight in `k_eeq_free_reduce` and `k_li_csr_spmv` | together about -0.2 ms | yes | the same kernels; ROCm `k_li_csr_spmv_hip` |
 | EEQ matrix in FP32 storage: distance and 1/r in FP32 pairs (`xe_diff`, `xe_norm2`, `xe_rsqrt_pair`) instead of FP64 | 0.60 -> 0.44 ms per build | 1 of 26.8 million elements differs by one ulp | `k_eeq_build_matrix_f32_tiles`, `_f32`. Candidate also for GeForce (FP64 at 1/64 of FP32). No fast-math flags allowed |
+| Coulomb far pairs in FP32 pairs (`xe_mul`, `xe_add`), tile sums in FP64 | 1.52 -> 1.08 ms | no, about 1e-12 Eh at 7320 atoms | `k_coulomb_tiles`, `k_coulomb_tiles_fast_hip` |
 | All-pairs list kernels: one row per warp instead of one pair per thread (no FP64 root and 64-bit loop to find i, j), one atomic per 32 pairs | CN lists 4.4 -> 0.8 ms, donor-acceptor pairs 1.35 -> 0.2 ms per rebuild | yes | `k_generate_cn_pairs_count`, `_write`, `k_hb_ab_pairs`, without a cell |
 | Repulsion list: bond keys of row i looked up once, then a few comparisons instead of a binary search per pair | 1.14 -> 0.90 ms per rebuild | yes | `k_rep_rows_count`, `k_rep_rows_build` |
 | Local inverse: threads per block | 7.4 -> 5.9 ms per build | yes | CUDA: measure with `-gfnff.dev_li_threads`; ROCm: `LI_THREADS_HIP` |
