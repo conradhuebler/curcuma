@@ -640,6 +640,13 @@ struct XtbGpuContext::Impl {
     CudaBuffer<double> dCprev64, dPsT64, dPsGov64, dPsWork64;
     void releasePseudoDiag()
     {
+#ifdef USE_SYCL
+        if (cprev_valid && dCprev32.ptr && carry_max > 0 && !loop_open && loop_nao >= PSEUDO_EARLY_MIN_NAO) {
+            dCarry = std::move(dCprev32);
+            carry_n = loop_nao;
+            carry_no = loop_nocc_pairs;
+        }
+#endif
         dCprev32.free(); dPsT.free(); dPsGov.free(); dPsWork.free(); dPsG.free(); dPsStats.free(); dPsMax.free();
 #ifdef USE_SYCL
         if (fc_valid && dPsT64.ptr) dFcT = std::move(dPsT64);   // the gradient still needs it
@@ -706,6 +713,26 @@ struct XtbGpuContext::Impl {
     /// converged charges; F is linear in them, so XtbGpuContext::fockTimesC adds F(v_new - v) C_o with an FP32 product.
     bool fc_valid = false;
     CudaBuffer<double> dFcT, dFcV;
+    /// Claude Generated (Dec 2026): the FP32 orbitals of the converged SCF, kept for the next geometry. carryOrbitals makes them
+    /// orthonormal for the new overlap matrix; the first step of the next SCF is then a rotation instead of a full solve.
+    CudaBuffer<float> dCarry;
+    int carry_n = 0, carry_no = 0;
+    int carry_max = 0;        ///< geometries in a row without a full solve, 0 = off
+    int carry_age = 0;        ///< geometries since the last full solve
+    int carry_steps_ref = 0;  ///< SCF steps of the geometry with the last full solve
+    int carry_rotations = 0;  ///< rotations in the running step, 0 = the usual single one
+    int scf_steps = 0;        ///< steps of the running SCF
+    bool carryOrbitals(int n);
+    /// Start of an SCF: CURCUMA_GPU_CARRY = geometries without a full solve (default 20, 0 = off). An SCF that took clearly more
+    /// steps than the one with the last full solve forces a full solve for the next geometry.
+    void beginCarry()
+    {
+        static const int cm = [] { const char* e = std::getenv("CURCUMA_GPU_CARRY"); return e && *e ? std::atoi(e) : 20; }();
+        carry_max = cm;
+        if (carry_age == 0) carry_steps_ref = scf_steps;
+        else if (scf_steps > carry_steps_ref + 4) carry_age = carry_max;
+        scf_steps = 0;
+    }
     bool storePotentials(int n);
     /// Claude Generated (Dec 2026): Cw = C (2 G) for an occupied block G close to diagonal: diagonal in FP64, the rest in FP32.
     bool scaleByGoo(const double* C, const double* G, double* Cw, int n, int no);
@@ -6406,6 +6433,35 @@ int XtbGpuContext::Impl::probeCholeskyFactor(int n)
     return (std::isfinite(rn) && std::isfinite(un) && rn <= 1e-10 * un) ? 1 : 0;
 }
 
+#ifdef USE_SYCL
+bool XtbGpuContext::Impl::carryOrbitals(int n)
+{
+    if (!dCarry.ptr || carry_n != n || carry_no != loop_nocc_pairs || loop_open || dens_compl) return false;
+    if (carry_age >= carry_max) return false;
+    const size_t nn = static_cast<size_t>(n) * n;
+    const int b = 256;
+    const float one = 1.0f, zero = 0.0f;
+    namespace pb = pseudo_blas;
+    dCprev32 = std::move(dCarry);
+    try { dLf.ensure(static_cast<int>(nn)); dPsT.ensure(static_cast<int>(nn)); dCf.ensure(static_cast<int>(nn)); dInfo.ensure(1); }
+    catch (...) { return false; }
+    // M = C^T S C = R^T R, C <- C R^-1; in this order the occupied orbitals mix among themselves only
+    k_d2f<<<static_cast<int>((nn + b - 1) / b), b, 0, stream>>>(dL.ptr, dLf.ptr, nn);
+    int lw = 0, info = 1;
+    if (pb::trmm(cublas, n, &one, dLf.ptr, dCprev32.ptr, dPsT.ptr) != CUBLAS_STATUS_SUCCESS
+        || pb::syrk(cublas, n, &one, dPsT.ptr, &zero, dCf.ptr) != CUBLAS_STATUS_SUCCESS
+        || pb::potrfSize(cusolver, n, dCf.ptr, &lw) != CUSOLVER_STATUS_SUCCESS)
+        return false;
+    try { dPsWork.ensure(std::max(1, lw)); } catch (...) { return false; }
+    if (pb::potrf(cusolver, n, dCf.ptr, dPsWork.ptr, lw, dInfo.ptr) != CUSOLVER_STATUS_SUCCESS) return false;
+    dInfo.download(&info, 1, stream);
+    if (cudaStreamSynchronize(stream) != cudaSuccess || info != 0) return false;
+    if (pb::trsm(cublas, n, &one, dCf.ptr, dCprev32.ptr) != CUBLAS_STATUS_SUCCESS) return false;
+    profMark("eig FP32: orbitals of the previous geometry");
+    return true;
+}
+#endif
+
 bool XtbGpuContext::Impl::pseudoDiagStep(int n)
 {
     const int no = loop_nocc_pairs, nv = n - no;
@@ -6430,6 +6486,16 @@ bool XtbGpuContext::Impl::pseudoDiagStep(int n)
                                                      dPsGov.ptr, dCf.ptr, dPsWork, dPsG.ptr, "eig FP32 pseudo: ");
     if (rc < 0) cprev_valid = false;
     if (rc != 1) return false;
+#ifdef USE_SYCL
+    // Orbitals of the previous geometry: one rotation is not enough for this Fock matrix, repeat it (F is still in dC).
+    for (int k = 1; k < carry_rotations; ++k) {
+        k_d2f<<<gnn, b, 0, stream>>>(dC.ptr, dCf.ptr, nn);
+        const int rk = pseudoRotateOrthonormalise<float>(n, no, dCf.ptr, dLf.ptr, dCprev32.ptr, dPsT.ptr,
+                                                         dPsGov.ptr, dCf.ptr, dPsWork, dPsG.ptr, "eig FP32 pseudo: ");
+        if (rk < 0) { cprev_valid = false; return false; }
+        if (rk == 0) return false;
+    }
+#endif
     // Hand the result to the density: C in FP64, orbital energies = the Rayleigh quotients.
     k_f2d<<<gnn, b, 0, stream>>>(dCprev32.ptr, dC.ptr, nn);
     if (cudaGetLastError() != cudaSuccess
@@ -7281,6 +7347,16 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
     const bool partial = (n_eig > 0 && n_eig < n);
     const bool closed_shell = !I.loop_open && std::fabs(I.loop_nelec - 2.0 * I.loop_nocc_pairs) < 1e-9;
     const bool step_ok = (I.in_resident_step && I.loop_nao == n) || (I.host_pseudo && I.host_pseudo_n == n);   // G1c
+#ifdef USE_SYCL
+    I.carry_rotations = 0;
+    if (I.scf_steps++ == 0 && I.in_resident_step && step_ok && fp32 && !partial && closed_shell && I.pseudo_enabled
+        && I.pseudo_early_max_dq > 1.0 && I.carryOrbitals(n)) {
+        I.cprev_valid = true;
+        I.last_dq = 1.0;   // the gates of an early step
+        ++I.carry_age;
+        I.carry_rotations = 2;   // 1: up to 20 instead of 7 iterations, 3: no further gain (1410 atoms, MD)
+    }
+#endif
     const bool pseudo_ok = I.pseudo_enabled && step_ok && !partial && closed_shell
         && (I.last_dq < I.pseudo_max_dq || (fp32 && n >= Impl::PSEUDO_EARLY_MIN_NAO && I.last_dq < I.pseudo_early_max_dq));
     static const bool pstrace = std::getenv("CURCUMA_PSEUDO_TRACE") != nullptr;
@@ -7317,6 +7393,9 @@ bool XtbGpuContext::eigensolveResidentFock(double* eps_out, bool fp32, int n_eig
         }
         ++I.pseudo_rejected;
     }
+#ifdef USE_SYCL
+    if (fp32) I.carry_age = 0;
+#endif
     const bool ok = eigensolveResidentFockFull(eps_out, fp32, n_eig, download_eps);
     if (ok) I.c_exact_eigenvectors = true;
     I.c_cols_valid = ok ? (partial ? n_eig : n) : 0;   // E1
@@ -12371,6 +12450,9 @@ bool XtbGpuContext::beginResidentLoop(int nsh, int nat, int nao, double Tele, do
     m_impl->cprev_valid = m_impl->cprev64_valid = false;
     m_impl->pseudo_consecutive = m_impl->pseudo_consecutive64 = 0;
     m_impl->pseudo_taken = m_impl->pseudo_rejected = 0;
+#ifdef USE_SYCL
+    m_impl->beginCarry();
+#endif
     return cudaStreamSynchronize(stream) == cudaSuccess;
 }
 
@@ -12418,6 +12500,9 @@ bool XtbGpuContext::beginResidentLoopGfn1(int nsh, int nat, int nao, double Tele
     m_impl->cprev_valid = m_impl->cprev64_valid = false;
     m_impl->pseudo_consecutive = m_impl->pseudo_consecutive64 = 0;
     m_impl->pseudo_taken = m_impl->pseudo_rejected = 0;
+#ifdef USE_SYCL
+    m_impl->beginCarry();
+#endif
     return cudaStreamSynchronize(stream) == cudaSuccess;
 }
 
@@ -13338,7 +13423,13 @@ bool XtbGpuContext::computeGradient(const double* P, const double* C, const doub
                 if (cudaGetLastError() != cudaSuccess) return false;
                 }
             }
-        } else if (cublasDgemm(m_impl->cublas, CUBLAS_OP_N, CUBLAS_OP_T, nao, nao, nocc_orbs,
+        }
+#ifdef USE_SYCL
+        else if (syclrtDgemmtLowerNT(m_impl->cublas, nao, nocc_orbs, m_impl->dCw.ptr, nao, m_impl->dC.ptr, nao, m_impl->dW.ptr, nao)
+                 == CUBLAS_STATUS_SUCCESS)
+            k_mirror_lower<<<grid_for_square(nao), dim3(16, 16), 0, stream>>>(m_impl->dW.ptr, nao);   // W is symmetric
+#endif
+        else if (cublasDgemm(m_impl->cublas, CUBLAS_OP_N, CUBLAS_OP_T, nao, nao, nocc_orbs,
                         &one, m_impl->dCw.ptr, nao, m_impl->dC.ptr, nao,
                         &zero, m_impl->dW.ptr, nao) != CUBLAS_STATUS_SUCCESS)
             return false;

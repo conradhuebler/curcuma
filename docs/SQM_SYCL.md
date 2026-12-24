@@ -129,6 +129,29 @@ to 1.2e-7 Eh/A at the default threshold (1410 atoms, gfn2; distance to the conve
 `-scf_threshold 1e-9`. A molecule with s, p and d shells on nine atoms: 1.2e-14 against the former kernels, 1.5e-10 against the CPU.
 `CURCUMA_GPU_GRAD_AO=1` and `CURCUMA_GPU_INTS_AO=1` select the former kernels.
 
+## Orbitals of the previous geometry
+
+In MD and optimisation the first SCF step of every geometry was a full FP32 eigensolve, 190 ms (gfn2) and 290 ms (gfn1) at 1410 atoms, a
+quarter to a third of the time on the card. Since Dec 24, 2026 the converged FP32 orbitals stay on the card (n^2 floats), are made
+orthonormal for the new overlap matrix (Cholesky of C^T S C) and rotated twice with the new Fock matrix. The gates of an early
+rotation step decide (gap above 0.05 Eh, angle below 0.05), otherwise the full solve runs. One rotation instead of two cost up to 13 more SCF
+iterations, three gained nothing. A full solve is forced after 20 geometries and after an SCF with more than 4 extra steps.
+`CURCUMA_GPU_CARRY=<n>` sets the 20, 0 switches it off.
+
+Used from 1000 basis functions on, closed shell, resident loop. Not used with a cell, spin polarisation or ALPB with gfn1 (other loop).
+
+| MD, ms per step, before / after | 648 atoms | 1410 | 2910 |
+|---|---|---|---|
+| gfn2 | 301 / 276 | 1112 / 881 | 3397 / 2751 |
+| gfn1 | 299 / 250 | 914 / 724 | 4742 / 3981 |
+
+(one run each; 6 to 20 steps; includes the product W below.) NVE, 648 atoms, 40 fs, against an MD with `-scf_threshold 1e-9`: the potential energy
+differs by at most 93 micro-Eh (gfn1) and 44 (gfn2), without the reuse 119 and 88; with the tight threshold the
+trajectories with and without reuse agree in all printed digits. 200 steps of 0.5 fs: 10 instead of 201 full solves.
+
+The energy-weighted density W is symmetric, only its lower triangle is computed: 30 to 15 ms (gfn2), 73 to 24 ms (gfn1) at 1410 atoms. W carries FP32
+corrections after the last SCF step, so the gradient changes by up to 1.8e-8 Eh/A (distance to the CPU unchanged, 3.8e-7 and 1.7e-7).
+
 ## FP64 steps without a full solve
 
 `-scf_pseudo_diag_fp64` (one rotation between occupied and virtual orbitals in FP64, started from the FP32 vectors) is on by default from

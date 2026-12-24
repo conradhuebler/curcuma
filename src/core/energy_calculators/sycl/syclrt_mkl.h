@@ -86,6 +86,8 @@ SYCLRT_XTB_DECL(D, double)
 SYCLRT_XTB_DECL(S, float)
 /// Upper triangle of the symmetric product C = A^T B (n x n), A and B k x n.
 cublasStatus_t syclrtDgemmtUpper(cublasHandle_t, int n, int k, const double* A, int lda, const double* B, int ldb, double* C, int ldc);
+/// Lower triangle of the symmetric product C = A B^T (n x n), A and B n x k.
+cublasStatus_t syclrtDgemmtLowerNT(cublasHandle_t, int n, int k, const double* A, int lda, const double* B, int ldb, double* C, int ldc);
 cublasStatus_t cublasSaxpy(cublasHandle_t, int, const float*, const float*, int, float*, int);
 
 // ---- cuFFT: 3D real <-> half-complex, out of place, unnormalised ----------------------------------------------------
